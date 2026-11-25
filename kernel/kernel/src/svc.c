@@ -396,6 +396,34 @@ static void sys_dma_free(int32_t dma_block_id, ewokos_addr_t vaddr) {
  * never has to force-revoke it mid-use. Returns 0 when a tracked mapping
  * was dropped, -1 when the caller had no such mapping.
  */
+/* Cacheable read alias of a sys_dma buffer in the mirror window above the
+   NC pool (see SYS_DMA_MAP_CACHED in syscalls.h).  The GPU is not CPU-cache
+   coherent on Orin, so the pool itself stays NC; this alias only accelerates
+   CPU reads, bracketed by SYS_DMA_SYNC invalidate. */
+static ewokos_addr_t sys_dma_map_cached(ewokos_addr_t vaddr, uint32_t size) {
+    proc_t* cproc = proc_get_proc(get_current_proc());
+    if(cproc == NULL || cproc->space == NULL || size == 0)
+        return 0;
+    if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
+        return 0;
+    size = ALIGN_UP(size, PAGE_SIZE);
+    if(vaddr < _sys_info.sys_dma.v_base ||
+            vaddr + size > (_sys_info.sys_dma.v_base + _sys_info.sys_dma.size))
+        return 0;
+    ewokos_addr_t phy = resolve_phy_address(cproc->space->vm, vaddr);
+    if(phy == 0)
+        return 0;
+    ewokos_addr_t alias = vaddr + _sys_info.sys_dma.size;
+    map_pages_size(cproc->space->vm, alias, phy, size, AP_RW_RW, PTE_ATTR_WRBACK);
+    flush_tlb();
+    if(dma_peer_map_by_paddr(cproc->info.pid, alias, phy, size) == -2) {
+        unmap_pages(cproc->space->vm, alias, size / PAGE_SIZE);
+        flush_tlb();
+        return 0;
+    }
+    return alias;
+}
+
 static int32_t sys_dma_unmap(ewokos_addr_t vaddr) {
     proc_t* cproc = proc_get_proc(get_current_proc());
     if(cproc == NULL)
@@ -792,8 +820,9 @@ static int32_t sys_dma_sync(ewokos_addr_t vaddr, uint32_t size, uint32_t op) {
     ewokos_addr_t end = vaddr + size;
     if(end < vaddr)
         return -1;
+    /* accept the NC pool and its cacheable mirror window (MAP_CACHED) */
     if(vaddr < _sys_info.sys_dma.v_base ||
-            end > (_sys_info.sys_dma.v_base + _sys_info.sys_dma.size))
+            end > (_sys_info.sys_dma.v_base + 2 * _sys_info.sys_dma.size))
         return -1;
 
     ewokos_addr_t cur = vaddr;
@@ -1124,6 +1153,9 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         return;
     case SYS_DMA_SYNC:
         ctx->gpr[0] = sys_dma_sync(arg0, (uint32_t)arg1, (uint32_t)arg2);
+        return;
+    case SYS_DMA_MAP_CACHED:
+        ctx->gpr[0] = sys_dma_map_cached(arg0, (uint32_t)arg1);
         return;
     case SYS_MMAP_ANON:
         ctx->gpr[0] = sys_mmap_anon((uint32_t)arg0, (uint32_t)arg1);

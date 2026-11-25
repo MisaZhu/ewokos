@@ -177,6 +177,13 @@ enum {
 	   bytes). Needed because EL0 cannot run DC CVAC/IVAC and a cacheable DMA
 	   alias is not kept coherent with the emulator's host writes under KVM. */
 	SYS_DMA_SYNC,
+
+	/* Cacheable read alias of a sys_dma buffer (arg0=NC vaddr, arg1=size):
+	   maps the same PA at vaddr + sys_dma.size with Normal-WB attributes so
+	   CPU reads run at cache speed. Returns the alias VA, 0 on failure.
+	   Caller must SYS_DMA_SYNC(op1) the alias after device writes, before
+	   reading; writes stay on the NC alias. CAP_DMA required. */
+	SYS_DMA_MAP_CACHED,
 	SYS_CALL_NUM
 };
 

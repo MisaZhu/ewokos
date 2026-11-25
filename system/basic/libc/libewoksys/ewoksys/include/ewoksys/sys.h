@@ -23,6 +23,7 @@ int sys_cache_sync(void* vaddr, unsigned int size);
    device reads), op1 invalidate-only (drop stale CPU lines after the device
    wrote). Returns 0 on success, -1 on a rejected range. */
 int sys_dma_sync(void* vaddr, unsigned int size, int op);
+void* sys_dma_map_cached(void* vaddr, unsigned int size);
 
 /*
  * Anonymous per-page-permission mappings drawn from the kernel's dedicated
