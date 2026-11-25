@@ -157,6 +157,11 @@ void dma_init(void) {
         _dma_peer_maps[i].peer_pid = 0;
     }
     dma_set(-1, _sys_info.sys_dma.phy_base, _sys_info.sys_dma.v_base, _sys_info.sys_dma.size, false);
+    /* block 1: GPU-only high pool (shared; GA10B allocates weights/KV here).
+       Registered only when the BSP reserved a physical range for it. */
+    if(_sys_info.sys_dma_gpu.size != 0 && _sys_info.sys_dma_gpu.phy_base != 0)
+        dma_set(-1, _sys_info.sys_dma_gpu.phy_base, _sys_info.sys_dma_gpu.v_base,
+                _sys_info.sys_dma_gpu.size, true);
 }
 
 void dma_free(int32_t dma_block_id, int32_t pid, ewokos_addr_t phy_addr) {

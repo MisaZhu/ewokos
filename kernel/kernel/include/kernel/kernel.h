@@ -36,6 +36,7 @@ typedef struct {
 	uint32_t kmalloc_size;
 	uint32_t dma_size;
 	uint32_t shm_contig_size;
+	uint32_t gpu_dma_size;
 } kernel_conf_t;
 
 extern kernel_conf_t _kernel_config;

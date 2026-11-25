@@ -59,6 +59,10 @@ typedef struct {
 	uint32_t       max_task_per_proc;
 	uint32_t       page_size;
 	uint8_t        platform_data[PLATFORM_DATA_SIZE];
+	/* appended: GPU-only DMA pool above the DMA32 reach (GMMU-translated
+	   devices).  size == 0 = not configured.  Kept last so existing field
+	   offsets (and prebuilt readers) are unchanged. */
+	dma_info_t     sys_dma_gpu;
 } sys_info_t;
 
 /*dynamic attr*/

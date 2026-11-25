@@ -128,6 +128,10 @@ void sys_info_config(void) {
         _sys_info.shm_contig.size = SHM_CONTIG_VA_MAX;
 
     _sys_info.sys_dma.v_base = DMA_V_BASE;
+    /* GPU-only pool (GMMU-translated, no DMA32 reach requirement); the BSP
+       reserves its physical range in arch_reserve_memory_pools. */
+    _sys_info.sys_dma_gpu.size = _kernel_config.gpu_dma_size;
+    _sys_info.sys_dma_gpu.v_base = DMA_END;
 
     if(arch_reserve_memory_pools())
         return;
