@@ -144,7 +144,7 @@ static uint32_t _graph_shm_seq = 0;
    fail when the key already exists. every shm segment is physically
    contiguous and device-reachable, so any canvas can ride the hardware
    g2d paths. */
-static graph_t* graph_new_shm(int32_t w, int32_t h) {
+graph_t* graph_new_shm(int32_t w, int32_t h) {
     graph_t* ret;
     uint32_t* pixels = NULL;
     int shm_id = -1;
