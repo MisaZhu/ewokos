@@ -144,7 +144,7 @@ static uint32_t _graph_shm_seq = 0;
    fail when the key already exists. every shm segment is physically
    contiguous and device-reachable, so any canvas can ride the hardware
    g2d paths. */
-static graph_t* graph_new_shm_row(int32_t w, int32_t h) {
+static graph_t* graph_new_shm(int32_t w, int32_t h) {
     graph_t* ret;
     uint32_t* pixels = NULL;
     int shm_id = -1;
@@ -213,14 +213,6 @@ static graph_t* graph_new_shm_row(int32_t w, int32_t h) {
     ret->shm_id = shm_id;
     ret->need_free = true; /* graph_free owns the shm canvas */
     return ret;
-}
-
-/* create a w x h graph backed by a shared-memory canvas (zero-copy
-   capable for g2d operations). every shm segment is physically
-   contiguous, so the canvas is always hardware-eligible; whether an
-   op actually offloads is decided per request in graph_g2d.c. */
-graph_t* graph_new_shm(int32_t w, int32_t h) {
-    return graph_new_shm_row(w, h);
 }
 
 graph_t* graph_dup(graph_t* g) {

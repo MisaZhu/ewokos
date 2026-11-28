@@ -1514,6 +1514,69 @@ static char* g2d_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* 
 	return NULL;
 }
 
+/* A2D-class backends decline packed pitches that are not a multiple of
+   64 bytes (the pitch fields are shr6, so the width must be a multiple
+   of 16). That geometry limit belongs to the engine, not to every canvas
+   owner: instead of pushing pitch padding up into the compositor/apps,
+   stage the rect through a pooled scratch canvas whose pitch IS aligned.
+   The rect travels with a radius-wide margin of real canvas pixels so
+   the kernel's boundary clamping sees the same neighborhood an in-place
+   blur would; the <=15 padding columns are edge-replicated. Only the
+   final copy-back writes the client canvas, and only after the GPU pass
+   succeeded. Called ONLY after a direct attempt answered G2D_ERR_FAILED
+   (declined, nothing submitted - submitted faults map to G2D_ERR_TIMEOUT
+   and must never be replayed). */
+static int32_t g2dd_blur_staged(const g2d_attached_t* dst,
+		int32_t x, int32_t y, int32_t w, int32_t h, int32_t radius) {
+	g2d_attached_t stage;
+	g2d_attached_t mip;
+	int64_t ex, ey, ex2, ey2;
+	int32_t ew, eh, aw;
+	int32_t ret;
+
+	ex = (int64_t)x - radius; if(ex < 0) ex = 0;
+	ey = (int64_t)y - radius; if(ey < 0) ey = 0;
+	ex2 = (int64_t)x + w + radius;
+	if(ex2 > (int64_t)dst->width) ex2 = (int64_t)dst->width;
+	ey2 = (int64_t)y + h + radius;
+	if(ey2 > (int64_t)dst->height) ey2 = (int64_t)dst->height;
+	ew = (int32_t)(ex2 - ex); eh = (int32_t)(ey2 - ey);
+	aw = (ew + 15) & ~15; /* 16-px rows -> 64-byte pitch */
+
+	if(g2d_tmp_acquire(aw, eh, &stage) != 0)
+		return G2D_ERR_FAILED;
+	/* the back end's mip scratch needs (rect_h-1)*pitch + rect_w*4
+	   bytes; eh full rows of the aligned pitch is a safe upper bound */
+	if(g2d_tmp_acquire(aw, eh, &mip) != 0) {
+		g2d_tmp_release(&stage);
+		return G2D_ERR_FAILED;
+	}
+
+	for(int32_t j = 0; j < eh; j++) {
+		const uint32_t* src = dst->buffer +
+				(uint32_t)(ey + j) * dst->width + (uint32_t)ex;
+		uint32_t* row = stage.buffer + (uint32_t)j * (uint32_t)aw;
+		memcpy(row, src, (size_t)ew * 4);
+		for(int32_t i = ew; i < aw; i++)
+			row[i] = src[ew - 1];
+	}
+
+	ret = bsp_g2d_gaussian_blur(stage.buffer, stage.phy,
+			mip.buffer, mip.phy, aw, eh,
+			x - (int32_t)ex, y - (int32_t)ey, w, h, radius);
+	if(ret == G2D_OK) {
+		for(int32_t i = 0; i < h; i++) {
+			memcpy(dst->buffer + (uint32_t)(y + i) * dst->width + (uint32_t)x,
+					stage.buffer + (uint32_t)(y - (int32_t)ey + i) * (uint32_t)aw +
+						(uint32_t)(x - (int32_t)ex),
+					(size_t)w * 4);
+		}
+	}
+	g2d_tmp_release(&mip);
+	g2d_tmp_release(&stage);
+	return ret;
+}
+
 /* GPU-only blur of a clipped canvas rect, in place. Exact backends use
    separable Q16 stages; QCOM8GEN3 uses a throughput-first bilinear mip cascade.
    Scratch guarantees (h-1) canvas-pitch rows plus one rect row. Backend
@@ -1565,21 +1628,24 @@ static int32_t g2dd_handle_gaussian_blur(proto_t* in) {
 				(uint64_t)(h - 1) * (uint32_t)dst.width * 4u +
 				(uint64_t)w * 4u);
 
+	ret = G2D_ERR_FAILED;
 	if(gpu_eligible) {
-		if(g2d_attach(&req.tmp, &tmp) != 0) {
-			g2d_detach(&dst);
-			return G2D_ERR_FAILED;
+		if(g2d_attach(&req.tmp, &tmp) == 0) {
+			ret = bsp_g2d_gaussian_blur(dst.buffer, dst.phy, tmp.buffer, tmp.phy, (int32_t)dst.width, (int32_t)dst.height, x, y, w, h, req.radius);
+			g2d_detach(&tmp);
 		}
-		ret = bsp_g2d_gaussian_blur(dst.buffer, dst.phy, tmp.buffer, tmp.phy, (int32_t)dst.width, (int32_t)dst.height, x, y, w, h, req.radius);
-		g2d_detach(&tmp);
-		g2d_detach(&dst);
-		return ret; /* 0 = G2D_OK, -1 = G2D_ERR_FAILED */
 	}
 
-	/* not runnable on the back end: fail without submitting anything
-	   (no CPU fallback in the driver - the caller decides). */
+	/* a declined canvas whose packed pitch misses the 64-byte engine
+	   alignment is staged through an aligned scratch here - the geometry
+	   limit is the daemon's to absorb, not the client's to pad around.
+	   FAILED means declined with nothing submitted, so this is not a
+	   fault replay; faults/timeouts skip staging and stay terminal. */
+	if(ret == G2D_ERR_FAILED && (dst.width % 16u) != 0)
+		ret = g2dd_blur_staged(&dst, x, y, w, h, req.radius);
+
 	g2d_detach(&dst);
-	return G2D_ERR_FAILED;
+	return ret; /* 0 = G2D_OK, -1 = G2D_ERR_FAILED */
 }
 
 /* portablegl GPU full-frame clear: attach the dst render target and hand

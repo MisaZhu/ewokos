@@ -105,34 +105,20 @@ static int g2d_reject(const graph_t* a, const graph_t* b, int32_t w, int32_t h) 
 	return G2D_ERR_FAILED;
 }
 
-/* QCOM8GEN3 A2D requires a 64-byte row pitch; V3D handles arbitrary widths.
-   Query once so normal dispatches do not add an IPC round trip. A failed
-   query keeps the conservative gate and is retried by the next call. */
-static int g2d_needs_aligned_pitch(void) {
-	static int required = -1;
-	uint32_t version = 0;
-
-	if(required < 0) {
-		if(g2d_get_version(&version) != 0)
-			return 1;
-		required = (version == 690) ? 1 : 0;
-	}
-	return required;
-}
-
 /* w/h describe the rect the operation actually touches: offloading is
    only worth the ipc round trip when that rect carries enough pixels, a
    canvas-only check would still send every thin frame band to the device.
    a 0 w or h means "no rect of my own" (rotate, scale) and falls back to
-   the full canvas dimensions. */
+   the full canvas dimensions.
+
+   no hardware geometry is checked here: row-pitch alignment and every
+   other engine restriction belong to g2dd, which stages or CPU-tails a
+   declined request itself. the client only proves the canvas is shm-backed
+   and the rect is worth the round trip. */
 static int g2d_check_graph(const graph_t* g, int32_t w, int32_t h) {
 	if(g == NULL || g->buffer == NULL)
 		return 0;
 	if(g->shm_id <= 0)
-		return 0;
-	/* every shm canvas is contiguous; the one hardware geometry limit
-	   left is the A2D 64-byte row pitch (QCOM8GEN3) */
-	if(((uint32_t)g->w * 4u) % 64u != 0 && g2d_needs_aligned_pitch())
 		return 0;
 	if(w <= 0)
 		w = g->w;
@@ -328,12 +314,17 @@ int graph_rotate_to_g2d(graph_t* g, graph_t* ret, int rot) {
    dispatcher falls back to) is cheaper than a round trip to the daemon for
    the very same software engine, so those are simply not offloaded.
 
-   the hardware (GPU) back end needs a scratch canvas (tmp) and only runs a
-   whole-canvas, 16-aligned, radius-2/4 blur; that is the only case tmp is
-   allocated for. any other rect goes to the driver's software engine, which
-   ignores tmp, so a zeroed tmp canvas is sent and no shm is allocated. tmp
-   is freed right after the call: caching it would pin a full-canvas shm
-   segment for the life of the process with no owner to release it. */
+   the canvas pitch does not gate the dispatch: when the packed pitch misses
+   the engine's 64-byte alignment, g2dd stages the rect through an aligned
+   scratch of its own and blurs there - padding canvases up to the hardware
+   geometry is the daemon's job, not every canvas owner's.
+
+   the hardware (GPU) back end needs a scratch canvas (tmp) for its direct
+   in-place pass; that is the only case tmp is allocated for. any other rect
+   goes to the driver's software engine, which ignores tmp, so a zeroed tmp
+   canvas is sent and no shm is allocated. tmp is freed right after the call:
+   caching it would pin a full-canvas shm segment for the life of the process
+   with no owner to release it. */
 /* the blur scratch is an inter-pass working surface the driver never
    reads after the dispatch: cache one per process and grow it on demand
    instead of allocating and freeing a w*h*4 shm segment per frame -
