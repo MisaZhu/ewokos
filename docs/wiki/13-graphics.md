@@ -154,8 +154,10 @@ Stringing three key points together:
    passes an `shm_id`;
 2. **Why physical contiguity**: the hardware 2D engine (and DMA) doesn't
    understand page tables — it works directly with physical addresses.
-   Ordinary `malloc` memory is physically scattered, so the kernel provides
-   a contiguous-memory pool, and `shm_contig_phy_addr` (Ch. 05's `shm.c`)
+   Ordinary `malloc` memory is physically scattered, so the kernel allocates
+   contiguous runs on demand from general RAM (a configured range constraint,
+   not a fixed carved-out pool; idle pages stay reusable), and
+   `shm_contig_phy_addr` (Ch. 05's `shm.c`)
    translates virtual addresses into physical ones;
 3. **Hence two kinds of canvas**: the pure-CPU canvas (`graph_new`) is
    flexible; the hardware-accelerated canvas (`graph_new_shm` + contiguous)
