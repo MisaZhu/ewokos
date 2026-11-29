@@ -8,6 +8,10 @@ extern "C"
 {
 #endif
 
+    /* Bound immediate/yield retries before sleeping to avoid tick-quantizing short RPCs. */
+    #define IPC_CALL_SPIN_RETRIES  64
+    #define IPC_CALL_YIELD_RETRIES 2048
+
     static inline int ipc_ping(int pid)
     {
         return syscall1(SYS_IPC_PING, (int32_t)pid);
@@ -62,12 +66,8 @@ extern "C"
             return -1;
 
         int ipc_id = 0;
-        /* System stability guard: the MULTI_TASK client-busy path returns
-         * IPC_ERROR_RETRY WITHOUT blocking. A tight `continue` would spin this
-         * client's core; several such clients livelock the system. Back off
-         * with a real sleep (>=200us, below that usleep busy-waits) so a busy
-         * server can at most slow its clients, never spin them. */
         uint32_t backoff = 500;
+        uint32_t retries = 0;
         while (true) {
             if (opkg == NULL)
                 call_id |= IPC_NON_RETURN;
@@ -75,14 +75,14 @@ extern "C"
 
             if (res < 0) {
                 if (res == IPC_ERROR_RETRY) {
-                    /* Unbounded: early boot has busy windows longer than any
-                     * fixed cap (PCIe cold-cycle, NVMe bring-up, the core/vfsd
-                     * registration storm); a capped retry turns a transient
-                     * busy server into a permanent boot failure. The sleeping
-                     * backoff keeps the wait from spinning the client's core. */
-                    usleep(backoff);
-                    if (backoff < 20000)
-                        backoff *= 2;
+                    retries++;
+                    if (retries > IPC_CALL_YIELD_RETRIES) {
+                        usleep(backoff);
+                        if (backoff < 20000)
+                            backoff *= 2;
+                    } else if (retries > IPC_CALL_SPIN_RETRIES) {
+                        sched_yield();
+                    }
                     continue;
                 }
                 return res;
@@ -98,15 +98,21 @@ extern "C"
         int res = -1;
         PF->clear(opkg);
         uint32_t rbackoff = 500;
+        uint32_t rretries = 0;
         while (true) {
             res = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)to_pid, (ewokos_addr_t)ipc_id, (ewokos_addr_t)opkg);
             if(res == 0)
                 break;
 
-            if (res == -1) { // retry: unbounded sleeping backoff (see above)
-                usleep(rbackoff);
-                if (rbackoff < 20000)
-                    rbackoff *= 2;
+            if (res == -1) {
+                rretries++;
+                if (rretries > IPC_CALL_YIELD_RETRIES) {
+                    usleep(rbackoff);
+                    if (rbackoff < 20000)
+                        rbackoff *= 2;
+                } else if (rretries > IPC_CALL_SPIN_RETRIES) {
+                    sched_yield();
+                }
                 continue;
             }
 
