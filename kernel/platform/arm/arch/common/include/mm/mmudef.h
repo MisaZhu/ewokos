@@ -17,6 +17,11 @@
 #define KERNEL_BASE                    0x80000000 //=2G virtual address start base.
 #define INTERRUPT_VECTOR_BASE          0xffff0000
 
+/* The kmalloc main window (up to 512MB) sits above the allocable direct map
+   and below MMIO_BASE, so the kernel half must leave VA room for it: cap
+   usable RAM at 1GB+128MB (no real 32-bit board has more than 1GB). */
+#define MAX_USABLE_MEM_SIZE            (1*GB + 128*MB)
+
 /* descriptor types */
 #define SMALL_PAGE_TYPE 2
 #define PAGE_DIR_2LEVEL_TYPE 1

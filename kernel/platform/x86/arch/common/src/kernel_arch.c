@@ -50,10 +50,9 @@ void arch_set_proc_vm(page_dir_entry_t* vm) {
     proc_pdpt[2] = kernel_pdpt[2];
     proc_pdpt[3] = kernel_pdpt[3];
 
-    // Keep the low DMA identity window available while leaving the rest of
-    // the user half private for per-process mappings.
-    map_pages_size(vm, _sys_info.sys_dma.phy_base, _sys_info.sys_dma.phy_base,
-            _sys_info.sys_dma.size, AP_RW_D, PTE_ATTR_NOCACHE);
+    /* No whole-range DMA identity pre-map: sys_dma_alloc() maps each buffer on
+     * demand into the high DMA_V_BASE window, so the range size costs no
+     * per-process page tables; the rest of the user half stays private. */
     flush_tlb();
 }
 
@@ -67,4 +66,17 @@ uint32_t arch_slave_resolve_core(uint32_t boot_core_id, uint32_t detected_cid) {
         return boot_core_id;
     }
     return detected_cid;
+}
+
+/*
+ * kmalloc window sync is a no-op on x86: the window (capped below
+ * KMALLOC_VA_LIMIT = 0xB0000000) lives entirely inside PDPT[2], whose entry
+ * every process copies at fork and whose PD is shared by reference - new
+ * PD/PT entries created by km_expand are visible in all address spaces
+ * automatically, and unmap_page clears leaf PTEs in the shared tables.
+ */
+void arch_sync_kmalloc(ewokos_addr_t vaddr, uint32_t pages, int32_t mapped) {
+    (void)vaddr;
+    (void)pages;
+    (void)mapped;
 }

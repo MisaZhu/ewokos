@@ -65,10 +65,10 @@ void arch_vm(page_dir_entry_t* vm) {
 }
 
 int32_t arch_relocate_dma_high(void) {
-    /* QEMU virt: every DMA user is 64-bit clean, so the sys_dma/shm_contig
-       windows can sit at the top of RAM, freeing one contiguous >4GB user
-       heap. Real boards keep the legacy low layout (32-bit DMA controllers,
-       32-bit firmware mailbox bus addresses). */
+    /* QEMU virt: every DMA user is 64-bit clean, so shm runs (GPU/accelerator
+       exchange buffers) can sit above 4GB when RAM is well above it, freeing
+       one contiguous >4GB user heap. Real boards keep the legacy low layout
+       (32-bit DMA controllers, 32-bit firmware mailbox bus addresses). */
     return 1;
 }
 
@@ -139,12 +139,6 @@ inline void __attribute__((optimize("O0"))) start_core(uint32_t core_id) {
 
 void kalloc_arch(void) {
     kalloc_append(P2V(_sys_info.allocable_phy_mem_base), P2V(_sys_info.allocable_phy_mem_top));
-}
-
-int32_t  check_mem_map_arch(ewokos_addr_t phy_base, uint32_t size) {
-    if(phy_base >= _sys_info.mmio.phy_base && size <= _sys_info.mmio.size)
-        return 0;
-    return -1;
 }
 
 int32_t mem_map_is_normal_ram_arch(ewokos_addr_t phy_base, uint32_t size) {

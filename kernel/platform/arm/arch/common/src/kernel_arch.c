@@ -10,6 +10,7 @@
  */
 #include <kernel/kernel.h>
 #include <kernel/hw_info.h>
+#include <kernel/proc.h>
 #include <mm/mmu.h>
 #include <kstring.h>
 
@@ -26,14 +27,37 @@ void arch_set_proc_vm(page_dir_entry_t* vm) {
         vm[i] = _kernel_info.kernel_vm[i];
     }
 
-    /*
-     * Keep the common low DMA identity window private per process. Boards that
-     * need additional low-half mappings can extend this through arch_clone_proc_vm().
-     */
-    map_pages_size(vm, _sys_info.sys_dma.phy_base, _sys_info.sys_dma.phy_base,
-            _sys_info.sys_dma.size, AP_RW_D, PTE_ATTR_NOCACHE);
+    /* No whole-range DMA identity pre-map: sys_dma_alloc() maps each buffer on
+     * demand into the high DMA_V_BASE window, and kernel-owned DMA is mapped by
+     * its BSP caller, so the range size costs no per-process page tables. Boards
+     * that need private low-half mappings extend arch_clone_proc_vm(). */
     if(arch_clone_proc_vm(vm, _kernel_info.kernel_vm) != 0)
         return;
     flush_dcache();
+    flush_tlb();
+}
+
+/*
+ * kmalloc window growth: L1 (1MB slot) entries are shared by value at fork,
+ * so a slot first populated by km_expand AFTER a process was created must be
+ * copied into every live process VM (the 1KB L2 tables below it are shared
+ * by reference and stay current automatically). Shrink needs no sync:
+ * unmap_page only clears leaf PTEs inside those shared L2 tables.
+ */
+void arch_sync_kmalloc(ewokos_addr_t vaddr, uint32_t pages, int32_t mapped) {
+    if(!mapped || pages == 0)
+        return;
+    uint32_t first = PAGE_DIR_INDEX(vaddr);
+    uint32_t last = PAGE_DIR_INDEX(vaddr + pages*PAGE_SIZE - 1);
+    for(int32_t pid = 0; pid < (int32_t)_kernel_config.max_task_num; pid++) {
+        proc_t* p = proc_get(pid);
+        if(p == NULL || p->info.type != TASK_TYPE_PROC ||
+                p->space == NULL || p->space->vm == NULL ||
+                p->space->vm == _kernel_info.kernel_vm)
+            continue;
+        for(uint32_t i = first; i <= last; i++)
+            p->space->vm[i] = _kernel_info.kernel_vm[i];
+        flush_dcache();
+    }
     flush_tlb();
 }

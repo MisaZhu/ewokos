@@ -18,7 +18,7 @@ GPU 处理后在邮箱里回一条"应答消息"：
 ```
 CPU: "给我一块 1024x768、32位色 的帧缓冲"  → 写 MAILBOX 寄存器
 GPU: 分配显存，回信"基地址=0x3E9F0000, 宽1024 高768"
-CPU: 把该物理地址映射进自己的内存（SYS_MEM_MAP），开始写像素
+CPU: 把该物理地址映射进自己的内存（SYS_MEM_MAP_NOCACHE），开始写像素
 ```
 
 邮箱协议实现在
@@ -132,7 +132,8 @@ canvas.phy = shm_contig_phy_addr(g->shm_id, (ewokos_addr_t)g->buffer);
    双方直接操作同一块物理页，IPC 只传一个 `shm_id`；
 2. **为什么要物理连续**：硬件 2D 引擎（以及 DMA）不认页表，
    它直接拿物理地址干活。普通 `malloc` 的内存物理上零散，
-   所以内核提供连续内存池，`shm_contig_phy_addr`（第 05 章的 `shm.c`）
+   所以内核按需从通用 RAM 中分配连续段（配置的是范围约束，
+   不是固定预留池；空闲页仍可被任何进程复用），`shm_contig_phy_addr`（第 05 章的 `shm.c`）
    负责把虚拟地址翻成物理地址；
 3. **于是有了两种画布**：纯 CPU 画布（`graph_new`）灵活，
    硬件加速画布（`graph_new_shm` + 连续）快。图形库自动挑合适的后端。

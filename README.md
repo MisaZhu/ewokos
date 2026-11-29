@@ -28,6 +28,8 @@ The build is intentionally machine-centric. Instead of one monolithic top-level 
 
 Recent work visible in the current branch includes:
 
+- Dynamic DMA / contiguous shared-memory allocation: `sys_dma` and `shm_contig` are now **range constraints over general allocable RAM** instead of static carve-outs — contiguous runs are claimed on demand (`mm_alloc_contig` with page-migration compaction), idle pages stay reusable by every process, and the old multi-block DMA registration API and cacheable-flag variants were removed; `sysinfo` reports live occupancy instead of configured pool sizes
+- Vulkan on Qualcomm 8gen3 (Adreno 690): the `projects/vulkan` stack runs real GPU graphics/compute dispatches on the board, and `vkolddisp` is now a retro CRT terminal wired to `/bin/shell`; a fullscreen GPU wedge was root-caused to the cooperative rasterizer's one-workgroup-per-textured-triangle dispatch shape and fixed by tessellating fullscreen coverage into a grid mesh (pixel-exact, GPU path kept)
 - Runtime dynamic loading (`dlopen`/`dlsym`/`dlclose`) on AArch64: a user-space ELF dynamic loader (`libdl`) over a new kernel anonymous-mapping window with real per-page **W^X** permissions, a cache-sync syscall, and a build-time generated host ABI export table — boot-verified by a self-test on `machine.virt` (see [Dynamic Library Support](#dynamic-library-support-dlopen))
 - Ext3 ported as the default root filesystem: `sdfsd` now serves journaled, crash-safe ext3, with automatic ext2-compatible fallback when no journal is present; the kernel boot loader reads ext2/ext3 directly
 - SD card write performance improvements, including Raspberry Pi SD driver speed-ups, removal of per-write verification, and write-cache flushing tuned for ext3

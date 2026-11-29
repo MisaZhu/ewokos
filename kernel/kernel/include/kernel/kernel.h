@@ -33,10 +33,6 @@ typedef struct {
 	uint32_t max_proc_num;
 	uint32_t max_task_num;
 	uint32_t max_task_per_proc;
-	uint32_t kmalloc_size;
-	uint32_t dma_size;
-	uint32_t shm_contig_size;
-	uint32_t gpu_dma_size;
 } kernel_conf_t;
 
 extern kernel_conf_t _kernel_config;
@@ -54,6 +50,9 @@ extern void arch_kernel_entry_early(void);
 /* install the kernel view into a fresh per-process address space (page-table
    layout is arch specific) */
 extern void arch_set_proc_vm(page_dir_entry_t* vm);
+/* publish kmalloc main-window growth (mapped=1) / shrink (mapped=0) of
+   [vaddr, vaddr+pages*PAGE_SIZE) to every live process address space */
+extern void arch_sync_kmalloc(ewokos_addr_t vaddr, uint32_t pages, int32_t mapped);
 /* resolve the logical core a secondary/AP core binds to during bring-up */
 extern uint32_t arch_slave_resolve_core(uint32_t boot_core_id, uint32_t detected_cid);
 

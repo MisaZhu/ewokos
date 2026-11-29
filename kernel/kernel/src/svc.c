@@ -334,6 +334,12 @@ static int32_t	sys_get_sys_state(sys_state_t* info) {
     info->mem.free = get_free_mem_size();
     info->mem.kfree = kmalloc_free_size();
     info->mem.shared = shm_alloced_size();
+    info->dma_used = dma_alloced_size();
+    info->free_1k = get_free_1k_size();
+    info->allocable_ram = get_allocable_ram_size();
+    ewokos_addr_t kc_base, kc_top;
+    arch_kernel_core_range(&kc_base, &kc_top);
+    info->kernel_ram = (kc_top > kc_base) ? (kc_top - kc_base) : 0;
     info->kernel_usec = _kernel_info.uptime_usec;
     svc_stat_lock();
     info->svc_total = _svc_total;
@@ -365,15 +371,15 @@ static int32_t sys_shm_ctrl(int32_t id, int32_t cmd) {
     return shm_ctrl(id, cmd);
 }
         
-static ewokos_addr_t sys_dma_alloc(int32_t dma_block_id, uint32_t size) {
+static ewokos_addr_t sys_dma_alloc(uint32_t size) {
     proc_t* cproc = proc_get_proc(get_current_proc());
     if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
         return 0;
 
-    ewokos_addr_t paddr = dma_alloc(dma_block_id, cproc->info.pid, size);
+    ewokos_addr_t paddr = dma_alloc(cproc->info.pid, size);
     if(paddr == 0)
         return 0;
-    ewokos_addr_t vaddr = dma_v_addr(dma_block_id, paddr);
+    ewokos_addr_t vaddr = dma_v_addr(paddr);
     if(vaddr == 0)
         return 0;
 
@@ -382,85 +388,134 @@ static ewokos_addr_t sys_dma_alloc(int32_t dma_block_id, uint32_t size) {
     return vaddr;
 }
 
-static void sys_dma_free(int32_t dma_block_id, ewokos_addr_t vaddr) {
+static void sys_dma_free(ewokos_addr_t vaddr) {
     proc_t* cproc = proc_get_proc(get_current_proc());
     if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
         return;
 
-    ewokos_addr_t paddr = dma_phy_addr(dma_block_id, vaddr);
+    ewokos_addr_t paddr = dma_phy_addr(vaddr);
     if(paddr == 0)
         return;
-    uint32_t size = dma_size(dma_block_id, cproc->info.pid, paddr);
-    dma_free(dma_block_id, cproc->info.pid, paddr);
+    uint32_t size = dma_size(cproc->info.pid, paddr);
+    dma_free(cproc->info.pid, paddr);
 
     unmap_pages(cproc->space->vm, vaddr, size/PAGE_SIZE);
     flush_tlb();
 }
 
-/*
- * Peer-side voluntary unmap of a cross-proc dma mapping installed by
- * SYS_MEM_MAP on a sys_dma range. This is the protocol half of the
- * dma peer-map tracking: a well-behaved peer (g2dd) drops the mapping
- * when it is done with a client's canvas, so the client's dma_release
- * never has to force-revoke it mid-use. Returns 0 when a tracked mapping
- * was dropped, -1 when the caller had no such mapping.
- */
-/* Cacheable read alias of a sys_dma buffer in the mirror window above the
-   NC pool (see SYS_DMA_MAP_CACHED in syscalls.h).  The GPU is not CPU-cache
-   coherent on Orin, so the pool itself stays NC; this alias only accelerates
-   CPU reads, bracketed by SYS_DMA_SYNC invalidate. */
-static ewokos_addr_t sys_dma_map_cached(ewokos_addr_t vaddr, uint32_t size) {
+static ewokos_addr_t sys_dma_phy(ewokos_addr_t vaddr) {
+    return dma_phy_addr(vaddr);
+}
+
+/* Raw physically-contiguous runs handed out by SYS_ALLOC_PHY_CONTIG. The page
+ * allocator marks a run busy but records no length, and adjacent runs make a
+ * forward bitmap scan ambiguous, so free-by-physical-base needs its own
+ * base->size registry. Mirrors the DMA node list (mm/dma.c); nodes live in the
+ * kernel heap. All access runs under the kernel lock (svc path). */
+typedef struct st_phy_contig {
+    ewokos_addr_t base;
+    uint32_t size;
+    int32_t pid;
+    struct st_phy_contig* next;
+    struct st_phy_contig* prev;
+} phy_contig_t;
+static phy_contig_t* _phy_contig_head = NULL;
+
+/* Claim a physically-contiguous run inside [phy_base, phy_base + phy_size)
+ * (phy_size == 0 = open upper end) and return its physical base, or 0. Same
+ * contiguous-physical primitive dma_alloc uses, but with a caller-specified
+ * range and no DMA-node tracking / user mapping: the caller owns the run and
+ * releases it with SYS_FREE_PHY_CONTIG (or it is reclaimed on process exit). */
+static ewokos_addr_t sys_alloc_phy_contig(uint32_t size, ewokos_addr_t phy_base,
+        ewokos_addr_t phy_size) {
     proc_t* cproc = proc_get_proc(get_current_proc());
-    if(cproc == NULL || cproc->space == NULL || size == 0)
-        return 0;
     if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
         return 0;
-    size = ALIGN_UP(size, PAGE_SIZE);
-    if(vaddr < _sys_info.sys_dma.v_base ||
-            vaddr + size > (_sys_info.sys_dma.v_base + _sys_info.sys_dma.size))
+    ewokos_addr_t base = mm_alloc_contig(size, phy_base, phy_size);
+    if(base == 0)
         return 0;
-    ewokos_addr_t phy = resolve_phy_address(cproc->space->vm, vaddr);
-    if(phy == 0)
-        return 0;
-    ewokos_addr_t alias = vaddr + _sys_info.sys_dma.size;
-    map_pages_size(cproc->space->vm, alias, phy, size, AP_RW_RW, PTE_ATTR_WRBACK);
-    flush_tlb();
-    if(dma_peer_map_by_paddr(cproc->info.pid, alias, phy, size) == -2) {
-        unmap_pages(cproc->space->vm, alias, size / PAGE_SIZE);
-        flush_tlb();
+
+    /* Record the extent and owner so SYS_FREE_PHY_CONTIG can recover the run
+     * from the base alone and proc_funeral can reclaim it on exit. If the
+     * registry node cannot be allocated, hand the run straight back rather
+     * than leaking an untrackable allocation. */
+    phy_contig_t* n = (phy_contig_t*)kcalloc(1, sizeof(phy_contig_t));
+    if(n == NULL) {
+        kfree_contig((void*)P2V(base), ALIGN_UP(size, PAGE_SIZE) / PAGE_SIZE);
         return 0;
     }
-    return alias;
+    n->base = base;
+    n->size = ALIGN_UP(size, PAGE_SIZE);
+    n->pid = cproc->info.pid;
+    n->next = _phy_contig_head;
+    if(_phy_contig_head != NULL)
+        _phy_contig_head->prev = n;
+    _phy_contig_head = n;
+    return base;
 }
 
-static int32_t sys_dma_unmap(ewokos_addr_t vaddr) {
+/* Release a run claimed by SYS_ALLOC_PHY_CONTIG by its physical base. Returns
+ * 0 on success, -1 if the base is unknown, the caller lacks CAP_DMA, or a
+ * block mapping still covers the run (cannot be revoked page-exactly). */
+static int32_t sys_free_phy_contig(ewokos_addr_t phy_base) {
     proc_t* cproc = proc_get_proc(get_current_proc());
-    if(cproc == NULL)
-        return -1;
-    return dma_peer_unmap(cproc->info.pid, vaddr);
-}
-
-static int32_t sys_dma_set(ewokos_addr_t phy_base, uint32_t size, bool shared) {
-    proc_t* cproc = get_current_proc();
-    if(cproc == NULL)
-        return -1;
     if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
         return -1;
-    return dma_set(cproc->info.pid, phy_base, phy_base, size, shared);
+    for(phy_contig_t* n = _phy_contig_head; n != NULL; n = n->next) {
+        if(n->base != phy_base)
+            continue;
+        /* Revoke any user mapping the caller built over the run (e.g. via
+         * SYS_MEM_MAP_NOCACHE) BEFORE the pages return to the allocator, so no stale
+         * PTE can resolve to a recycled page. -1 means a block descriptor
+         * covers the run and cannot be split here: refuse the free. */
+        int32_t revoked = arch_unmap_ptes_phy(cproc->space->vm, n->base, n->size);
+        if(revoked < 0)
+            return -1;
+        if(revoked > 0)
+            flush_tlb();
+        kfree_contig((void*)P2V(n->base), n->size / PAGE_SIZE);
+        if(n->prev != NULL)
+            n->prev->next = n->next;
+        else
+            _phy_contig_head = n->next;
+        if(n->next != NULL)
+            n->next->prev = n->prev;
+        kfree(n);
+        return 0;
+    }
+    return -1;
 }
 
-static ewokos_addr_t sys_dma_phy(int32_t dma_block_id, ewokos_addr_t vaddr) {
-    return dma_phy_addr(dma_block_id, vaddr);
+/* Reclaim every raw contig run owned by a dying process (proc_funeral,
+ * TASK_TYPE_PROC branch). The process's page tables are torn down by
+ * free_page_tables() right after, so its user mappings of these runs die with
+ * the space - only the physical runs and registry nodes need explicit release
+ * here, mirroring dma_release()/shm_release_orphans(). Kernel lock held. */
+void phy_contig_release_owner(int32_t pid) {
+    phy_contig_t* n = _phy_contig_head;
+    while(n != NULL) {
+        phy_contig_t* next = n->next;
+        if(n->pid == pid) {
+            kfree_contig((void*)P2V(n->base), n->size / PAGE_SIZE);
+            if(n->prev != NULL)
+                n->prev->next = n->next;
+            else
+                _phy_contig_head = n->next;
+            if(n->next != NULL)
+                n->next->prev = n->prev;
+            kfree(n);
+        }
+        n = next;
+    }
 }
 
-static ewokos_addr_t sys_shm_contig_phy(int32_t shm_id, ewokos_addr_t vaddr) {
-    return shm_contig_phy_addr(shm_id, vaddr);
+static ewokos_addr_t sys_shm_phy(int32_t shm_id, ewokos_addr_t vaddr) {
+    return shm_phy_addr(shm_id, vaddr);
 }
 
-static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint32_t size) {
+static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint32_t size, bool cache) {
     proc_t* cproc = proc_get_proc(get_current_proc());
     uint32_t attr;
-    int32_t is_normal_ram;
     if(size == 0)
         return 0;
 
@@ -470,9 +525,10 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
      * _sys_info.mmio.v_base, and DMA/framebuffer above it), which sit FAR above
      * the kernel's own image - so the target must NOT be restricted to user VA.
      * What it must never do is overlap the kernel's private core: the image,
-     * vsyscall page, page directories, allocable dirs and kmalloc arena, which
-     * are contiguous in [KERNEL_BASE, KMALLOC_END). Remapping over those would
-     * let a CAP_FRAME/CAP_DMA holder rewrite kernel text or page tables. The
+     * vsyscall page, page directories, allocable dirs, kmalloc bootstrap,
+     * the allocable direct map and the kmalloc window above it, all inside
+     * [KERNEL_BASE, KMALLOC_END). Remapping over those would
+     * let a CAP_FRAME holder rewrite kernel text or page tables. The
      * device windows and any user VA both fall outside that range and pass.
      */
     {
@@ -483,60 +539,22 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
             return 0; /* range overlaps the kernel core */
     }
 
-    /*
-     * The sys_dma pool is reserved driver memory carved out below the
-     * allocable heap. dma_alloc() maps its buffer only into the caller,
-     * so another root daemon (g2dd attaching a client's dma canvas) must
-     * be able to map the same physical range into itself. Same NOCACHE
-     * attribute as sys_dma_alloc() to avoid cache aliasing between the
-     * two mappings.
-     */
-    if(paddr >= _sys_info.sys_dma.phy_base &&
-            (paddr + size) <= (_sys_info.sys_dma.phy_base + _sys_info.sys_dma.size)) {
-        /* peer mappings into the sys_dma pool are DMA authority */
-        if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
-            return 0;
-        size = ALIGN_UP(size, PAGE_SIZE);
-        map_pages_size(cproc->space->vm, vaddr, paddr, size, AP_RW_RW, PTE_ATTR_SYS_DMA);
-        flush_tlb();
-        /*
-         * Record the cross-proc mapping so the owner's dma_release() can
-         * revoke it when the owner dies; without this the physical range
-         * becomes reusable while this peer still has it mapped (g2dd
-         * attaching a client's dma canvas). -2 means the tracking table is
-         * full: refuse and roll back rather than leave an unrevocable
-         * mapping. -1 (range not inside a live allocation) is allowed and
-         * simply untracked - there is no owner to attribute it to.
-         */
-        if(dma_peer_map_by_paddr(cproc->info.pid, vaddr, paddr, size) == -2) {
-            unmap_pages(cproc->space->vm, vaddr, size / PAGE_SIZE);
-            flush_tlb();
-            return 0;
-        }
-        return vaddr;
-    }
-
-    /*allocatable memory can only mapped by kernel,
-    userspace can map upper address such as MMIO/FRAMEBUFFER... */
-    if(check_mem_map_arch(paddr, size) != 0) {
-        return 0;
-    }
-    /* MMIO/framebuffer mappings need a covering CAP_FRAME cap with CAP_W
-       (CAP_ROOT bypasses, keeping every root driver working) */
+    /* The only gate is the capability check: a covering CAP_FRAME cap with
+       CAP_W (CAP_ROOT bypasses, keeping every root driver working). */
     if(!proc_cap_check_frame(cproc, paddr, size, CAP_W))
         return 0;
     size = ALIGN_UP(size, PAGE_SIZE);
 
     /*
-     * RAM (framebuffer) -> Normal Non-Cacheable: writes bypass cache
-     * so the HVS DMA sees them in DRAM; unlike Device-nGnRE the CPU
+     * RAM (framebuffer, dma buffers) -> Normal Non-Cacheable: writes bypass
+     * cache so the device sees them in DRAM; unlike Device-nGnRE the CPU
      * may combine consecutive stores into burst transactions.
      * MMIO / reserved carveouts -> Device-nGnRE: strict ordering for
      * register or firmware-owned regions.
      */
-    attr = PTE_ATTR_DEV;
-    is_normal_ram = mem_map_is_normal_ram_arch(paddr, size);
-    if(is_normal_ram)
+    if(cache)
+        attr = PTE_ATTR_DEV;
+    else
         attr = PTE_ATTR_NOCACHE;
     map_pages_size(cproc->space->vm, vaddr, paddr, size, AP_RW_RW, attr);
     flush_tlb();
@@ -544,7 +562,7 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
 }
 
 /*
- * SYS_MEM_MAP deliberately has no kernel-side allocation object: device and
+ * SYS_MEM_MAP_NOCACHE deliberately has no kernel-side allocation object: device and
  * firmware-owned ranges can be mapped at caller-selected virtual addresses.
  * Provide the matching voluntary teardown so a short-lived bootstrap mapping
  * cannot survive exec and pin firmware-owned RAM forever.  This only removes
@@ -808,59 +826,6 @@ static int32_t sys_cache_sync(ewokos_addr_t vaddr, uint32_t size) {
 }
 
 /*
- * SYS_DMA_SYNC: cache coherency for a user DMA range, walked through the
- * kernel alias (the caller's mapping may be Device/NC). op0 clean+invalidate
- * publishes CPU-written bytes to PoC before the device reads them; op1
- * invalidate-only drops stale CPU lines after the device wrote so the next
- * read fetches device data (a clean here would write the CPU's old bytes back
- * over the device's). EL0 cannot execute DC CVAC/IVAC itself.
- */
-static int32_t sys_dma_sync(ewokos_addr_t vaddr, uint32_t size, uint32_t op) {
-    proc_t* cproc = get_current_proc();
-    if(cproc == NULL || cproc->space == NULL)
-        return -1;
-    if(size == 0)
-        return 0;
-    if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
-        return -1;
-    /* The sys_dma window lives in kernel-half VA but is mapped AP_RW_RW for
-       DMA-authorized procs, so user_ptr_ok() (which rejects kernel VA) cannot
-       validate it. Restrict the sync to that window instead. */
-    ewokos_addr_t end = vaddr + size;
-    if(end < vaddr)
-        return -1;
-    /* accept the NC pool and its cacheable mirror window (MAP_CACHED) */
-    if(vaddr < _sys_info.sys_dma.v_base ||
-            end > (_sys_info.sys_dma.v_base + 2 * _sys_info.sys_dma.size))
-        return -1;
-
-    ewokos_addr_t cur = vaddr;
-    ewokos_addr_t stop = vaddr + size;
-    while(cur < stop) {
-        uint32_t chunk = (uint32_t)(PAGE_SIZE - (cur & (PAGE_SIZE - 1)));
-        if((ewokos_addr_t)chunk > stop - cur)
-            chunk = (uint32_t)(stop - cur);
-        ewokos_addr_t phy = resolve_phy_address(cproc->space->vm, cur);
-        if(phy != 0) {
-            /* The sys_dma pool is identity-mapped (VA==phy) and excluded from
-               the P2V allocable direct map, so P2V(phy) would be unmapped. */
-            ewokos_addr_t kva;
-            if(phy >= _sys_info.sys_dma.phy_base &&
-                    phy < (_sys_info.sys_dma.phy_base + _sys_info.sys_dma.size))
-                kva = phy;
-            else
-                kva = P2V(phy);
-            if(op == 1)
-                dcache_inval_range((const void*)kva, chunk);
-            else
-                dcache_flush_range((const void*)kva, chunk);
-        }
-        cur += chunk;
-    }
-    return 0;
-}
-
-/*
  * SYS_MMAP_ANON / SYS_MPROTECT / SYS_MUNMAP: the anonymous user-mapping window.
  *
  * These give a dynamic loader memory that is NOT the sbrk heap and that has
@@ -1022,8 +987,8 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
     case SYS_PROC_SHM_CTRL:
         ctx->gpr[0] = sys_shm_ctrl(arg0, arg1);
         return;
-    case SYS_SHM_CONTIG_PHY_ADDR:
-        ctx->gpr[0] = sys_shm_contig_phy(arg0, (ewokos_addr_t)arg1);
+    case SYS_SHM_PHY_ADDR:
+        ctx->gpr[0] = sys_shm_phy(arg0, (ewokos_addr_t)arg1);
         return;
     case SYS_THREAD:
         sys_thread(ctx, arg0, arg1, arg2);
@@ -1032,25 +997,28 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         sys_kprint((const char*)arg0, arg1);
         return;
     case SYS_MEM_MAP:
-        ctx->gpr[0] = sys_mem_map(arg0, arg1, (uint32_t)arg2);
+        ctx->gpr[0] = sys_mem_map(arg0, arg1, (uint32_t)arg2, true);
+        return;
+    case SYS_MEM_MAP_NOCACHE:
+        ctx->gpr[0] = sys_mem_map(arg0, arg1, (uint32_t)arg2, false);
         return;
     case SYS_MEM_UNMAP:
         ctx->gpr[0] = sys_mem_unmap(arg0, (uint32_t)arg1);
         return;
     case SYS_DMA_ALLOC:
-        ctx->gpr[0] = sys_dma_alloc(arg0, (uint32_t)arg1);
+        ctx->gpr[0] = sys_dma_alloc((uint32_t)arg0);
         return;
     case SYS_DMA_FREE:
-        sys_dma_free(arg0, arg1);
-        return;
-    case SYS_DMA_SET:
-        ctx->gpr[0] = sys_dma_set((ewokos_addr_t)arg0, (uint32_t)arg1, arg2);
+        sys_dma_free(arg0);
         return;
     case SYS_DMA_PHY_ADDR:
-        ctx->gpr[0] = sys_dma_phy(arg0, (ewokos_addr_t)arg1);
+        ctx->gpr[0] = sys_dma_phy(arg0);
         return;
-    case SYS_DMA_UNMAP:
-        ctx->gpr[0] = sys_dma_unmap((ewokos_addr_t)arg0);
+    case SYS_ALLOC_PHY_CONTIG:
+        ctx->gpr[0] = sys_alloc_phy_contig((uint32_t)arg0, arg1, arg2);
+        return;
+    case SYS_FREE_PHY_CONTIG:
+        ctx->gpr[0] = (ewokos_addr_t)sys_free_phy_contig(arg0);
         return;
     case SYS_CAP_MINT:
         ctx->gpr[0] = proc_cap_mint((uint32_t)arg0, (uint32_t)arg1, (cap_mint_arg_t*)arg2);
@@ -1162,12 +1130,6 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         return;
     case SYS_CACHE_SYNC:
         ctx->gpr[0] = sys_cache_sync(arg0, (uint32_t)arg1);
-        return;
-    case SYS_DMA_SYNC:
-        ctx->gpr[0] = sys_dma_sync(arg0, (uint32_t)arg1, (uint32_t)arg2);
-        return;
-    case SYS_DMA_MAP_CACHED:
-        ctx->gpr[0] = sys_dma_map_cached(arg0, (uint32_t)arg1);
         return;
     case SYS_MMAP_ANON:
         ctx->gpr[0] = sys_mmap_anon((uint32_t)arg0, (uint32_t)arg1);

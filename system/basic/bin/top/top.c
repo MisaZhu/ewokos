@@ -226,9 +226,26 @@ static void refresh(int8_t thread) {
 	sys_state_t sys_state;
 	sys_get_sys_info(&sys_info);
 	syscall1(SYS_GET_SYS_STATE, (ewokos_addr_t)&sys_state);
-	uint32_t fr_mem = sys_state.mem.free / (1024*1024);
+	/* Exact free capacity: whole-page list + split-page 1K chunks + kmalloc
+	   free blocks (kmalloc pages come from the same general RAM).
+	   Totals/used are measured against MANAGED RAM (kernel core + heap pages
+	   the allocator actually owns): firmware-reserved holes inside the
+	   usable span can never be allocated and are not consumption. */
+	ewokos_addr_t heap_ram = sys_state.allocable_ram;
+	ewokos_addr_t heap_span = sys_info.allocable_phy_mem_top -
+		sys_info.allocable_phy_mem_base;
+	if(heap_ram == 0 || heap_ram > heap_span)
+		heap_ram = heap_span;
+	ewokos_addr_t kernel_span = sys_info.allocable_phy_mem_base - sys_info.phy_offset;
+	ewokos_addr_t core = sys_state.kernel_ram ? sys_state.kernel_ram : kernel_span;
+	ewokos_addr_t managed = core + heap_ram;
+	ewokos_addr_t free_bytes = sys_state.mem.free + sys_state.free_1k + sys_state.mem.kfree;
+	if(free_bytes > managed)
+		free_bytes = managed;
+	uint32_t fr_mem = free_bytes / (1024*1024);
+	uint32_t used_mem = (managed - free_bytes) / (1024*1024);
 	uint32_t shm_mem = sys_state.mem.shared / (1024*1024);
-	uint32_t t_mem = sys_info.total_usable_mem_size / (1024*1024);
+	uint32_t t_mem = managed / (1024*1024);
 	uint32_t csec = (uint32_t)(sys_state.kernel_usec / 1000000);
 
 	int num = syscall0(SYS_GET_PROCS_NUM);
@@ -267,8 +284,8 @@ static void refresh(int8_t thread) {
 	get_screen_size(&rows, &cols);
 
 	printf(ESC_CURSOR_TOPLEFT);
-	printf("\033[1mtasks: %d, up %02d:%02d:%02d, memory: total %d MB, free %d MB, shm %d MB" ESC_CLEAR2EOL "\n",
-			num, csec/3600, (csec%3600)/60, csec%60, t_mem, fr_mem, shm_mem);
+	printf("\033[1mtasks: %d, up %02d:%02d:%02d, memory: total %d MB, used %d MB, free %d MB, shm %d MB" ESC_CLEAR2EOL "\n",
+			num, csec/3600, (csec%3600)/60, csec%60, t_mem, used_mem, fr_mem, shm_mem);
 	printf("cpu idle:");
 	for(uint32_t i=0; i<sys_info.cores; i++) {
 		int idle = sys_info.core_idles[i]/10000;

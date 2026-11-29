@@ -135,7 +135,7 @@ EFI Makefile 检查已有产物，缺失时提示先编译 kernel/system。
    GOT，而 GOT 可能在 ±4GB 之外；改为 `bsp/early_vectors.S` 的 `ldr =symbol`
    绝对字面量。
 3. UEFI `AllocatePages` 只保证 4KB 对齐，16KB 页内核映射 `INITRAMFS.IMG` 时必须
-   把缓冲区向上圆整到 16KB，否则 `SYS_MEM_MAP` 解析出的物理地址会比 bootinfo
+   把缓冲区向上圆整到 16KB，否则 `SYS_MEM_MAP_NOCACHE` 解析出的物理地址会比 bootinfo
    低 0x0-0x3FFF，用户态读到错误数据。
 4. RAM disk 必须在 `load_kernel_config()` 之前映射（`arch_vm()` 里做），不能等
    `init_allocable_mem()`。
@@ -204,3 +204,55 @@ EwokOS 侧保持纯用户态驱动：
 **代码/命令**：`nvprobe scan|gpt|bench [MB]|verify [MB]`；`make -C
 machines/qcom/8gen3/system/drivers/nvprobe`。下一步是 `nvmed` 块设备 daemon /
 `sdfsd` NVMe 后端与写路径。
+
+## 24.9 Vulkan GPU 调度实证（Adreno 690 全屏卡死根因与修复）
+
+`projects/vulkan` 栈在 8gen3 实机跑真实 GPU 图形/计算调度；`vkolddisp`
+已改造成接 `/bin/shell` 的复古 CRT 终端（Shadertoy lc3BRn 着色器链）。
+全屏化时整板卡死（ping 全断、看门狗重启），窗口模式正常。【实测+源码】
+
+**根因**（`projects/vulkan/libs/vulkan/src/spirv/spirv_to_glsl.c`
+`gen_raster_kernel`）：`cooperative = (fs && c.nsampler > 0)` —— 带纹理的
+FS 走协作形状：**每个三角形一个 8x8 workgroup**，64 lane 以 8 像素步长
+串行扫三角形包围盒。全屏单三角形（3 顶点覆盖 NDC）→ 全板 2560×1600
+压在**一个** workgroup 上（~64000 px/lane），超出 Adreno 调度看门狗 →
+GPU 楔死 → 整板冻结。窗口 800×480 每 lane 只有 ~6000 px（轻 10 倍）所以能活。
+
+**修复**：把全屏覆盖细分为 40×25 网格 = 2000 三角形 / 6000 顶点
+（≤ `VKCLIENT_MAX_VERTS` 20480）。每格 64×64 px → 64 px/lane、1000 个
+并行 workgroup（imgui 已验证的调度形态）。FS 只依赖 `gl_FragCoord`，
+细分逐像素不变；`cullMode=NONE` 无需绕序。修复后实机长时间稳定。【实测】
+
+**两个配套坑**：
+
+1. 覆盖纹理（窗口尺寸 RGBA8，CPU 写映射）更新后必须
+   `vkFlushMappedMemoryRanges`：GPU 后端按 backing 的 `content_version`
+   决定是否重做 TMU tiling，不 flush 会一直采样第一帧 → 灰屏无字符。
+2. 控制台设备节点名用 `pid + boot tick`（`/dev/vkconsole<pid>_<tic>`）：
+   pid 会回收，旧实例遗留节点会让 `vfs_mount` 拒绝同名挂载；
+   `device_run` 返回后还要终止 shell 会话释放挂载槽（vfsd 共 32 槽）。
+
+## 24.10 MMIO 映射属性与内存预留（源码核实）
+
+**MMIO 不需要从分配器"预留"**——结构性排除：所有 MMIO 窗口在 DRAM
+基址 `0x80000000` 之下；且 `kalloc_arch`/`arch_map_allocable_pages` 只发布
+UEFI 批准的 DRAM（`QCOM8GEN3_MEM_USABLE` 不含 EfiMemoryMappedIO 11/12）。
+**必须预留的是 DRAM 内的固件 carveout**：ramdisk、GOP framebuffer、
+bootinfo 页、内核核心、GPU zap 页 `0x8bf00000`（整页）、`_bi.resv[]`
+（ADSP/SLPI/CDSP 等）——实机 sysinfo 显示 firmware reserved 582.5M，
+漏掉会 boot 失败或踩坏固件。【实测+源码】
+
+**映射属性由 syscall 决定**（`kernel/kernel/src/svc.c` `sys_mem_map`，
+无物理白名单——`mem_map_is_normal_ram_arch` 已无调用者）：
+
+| syscall | 属性 | 用途 |
+|---|---|---|
+| `SYS_MEM_MAP` | Device-nGnRE（`PTE_ATTR_DEV`） | 寄存器/MMIO |
+| `SYS_MEM_MAP_NOCACHE` | Normal Non-Cacheable（MAIR 0x44） | 真实 DRAM（fb/ramdisk/SMEM） |
+
+8gen3 全部驱动（adreno_reg/adreno_rpmh/sdcc2/uartd/pcie/bsp_usb/spi/
+gpi/bsp_bt）用 `SYS_MEM_MAP` 映射寄存器。注意平台差异：raspi5/x86/ev3
+的驱动用 `SYS_MEM_MAP_NOCACHE` 映射寄存器（aarch64 上即 Normal-NC），
+这是各自平台已验证的运行方式；寄存器若误用 WRBACK 会因缓存/
+投机访问坏语义，DRAM framebuffer 若误用 Device 会因非对齐访问触发
+alignment abort（raspix 已实证）。

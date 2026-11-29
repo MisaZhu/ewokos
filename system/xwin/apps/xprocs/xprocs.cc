@@ -589,8 +589,21 @@ protected:
 		syscall1(SYS_GET_SYS_STATE, (ewokos_addr_t)(uint64_t)&sys_state);
 		char txt[32] = { 0 };
 
-		uint64_t total = sys_info.total_usable_mem_size;
-		uint64_t free = sys_state.mem.free;
+		/* Managed RAM: kernel core + heap pages the allocator actually owns;
+		   firmware-reserved holes inside the usable span can never be
+		   allocated and must not count as used. */
+		uint64_t heap_span = sys_info.allocable_phy_mem_top - sys_info.allocable_phy_mem_base;
+		uint64_t heap_ram = sys_state.allocable_ram;
+		if(heap_ram == 0 || heap_ram > heap_span)
+			heap_ram = heap_span;
+		uint64_t kernel_span = sys_info.allocable_phy_mem_base - sys_info.phy_offset;
+		uint64_t core = sys_state.kernel_ram ? sys_state.kernel_ram : kernel_span;
+		uint64_t total = core + heap_ram;
+		/* Exact free capacity: whole-page list + split-page 1K chunks +
+		   kmalloc free blocks (kmalloc pages come from the same RAM). */
+		uint64_t free = (uint64_t)sys_state.mem.free + sys_state.free_1k + sys_state.mem.kfree;
+		if(free > total)
+			free = total;
 		char used_mem_str[32] = {0};
 		memSizeStr(total - free, used_mem_str, 31);
 		char t_mem_str[32] = {0};

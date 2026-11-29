@@ -27,10 +27,22 @@
 #endif
 #define KERNEL_PAGE_DIR_END           (KERNEL_PAGE_DIR_BASE + KERNEL_PAGE_DIR_SIZE)
 
+/* Direct-map physical span, common to every arch: the page allocator's
+   metadata (refs + bitmap) is indexed across it, so KMALLOC_BOOT_SIZE below
+   needs it on 32-bit builds too. */
+#define ALLOCABLE_PHY_MEM_SPAN        \
+	(_sys_info.allocable_phy_mem_top - _sys_info.phy_offset)
+
 #define ALLOCABLE_PAGE_DIR_BASE       ALIGN_UP(KERNEL_PAGE_DIR_END, PAGE_DIR_SIZE)
 #if __aarch64__
+/* Size the page-table pool from the span the BSP actually direct-maps
+   (arch_allocable_pt_span). Weak default = the full address SPAN (top -
+   phy_offset), since the weak linear map covers it all; on contiguous boards
+   span == usable, unchanged. BSPs that map only the real DRAM runs (8gen3:
+   two banks with a 16GB hole left unmapped) override to the usable RAM size,
+   so the pool doesn't pay for L3 tables covering the never-mapped hole. */
 #define ALLOCABLE_L3_PAGE_TABLE_SIZE  \
-	((ALIGN_UP(_sys_info.total_usable_mem_size, PAGE_TABLE_SPAN_L3) / PAGE_TABLE_SPAN_L3) * PAGE_TABLE_SIZE)
+	((ALIGN_UP(arch_allocable_pt_span(), PAGE_TABLE_SPAN_L3) / PAGE_TABLE_SPAN_L3) * PAGE_TABLE_SIZE)
 /* Low identity mappings are also built from this pool after early boot. */
 #define ALLOCABLE_PAGE_DIR_EXTRA_SIZE (1*MB)
 #ifdef PAGE_SIZE_64K
@@ -38,7 +50,7 @@
 	(ALLOCABLE_L3_PAGE_TABLE_SIZE + ALLOCABLE_PAGE_DIR_EXTRA_SIZE)
 #else
 #define ALLOCABLE_L2_PAGE_TABLE_SIZE  \
-	((ALIGN_UP(_sys_info.total_usable_mem_size, PAGE_TABLE_SPAN_L2) / PAGE_TABLE_SPAN_L2) * PAGE_TABLE_SIZE)
+	((ALIGN_UP(ALLOCABLE_PHY_MEM_SPAN, PAGE_TABLE_SPAN_L2) / PAGE_TABLE_SPAN_L2) * PAGE_TABLE_SIZE)
 #define ALLOCABLE_PAGE_DIR_SIZE       \
 	(ALLOCABLE_L3_PAGE_TABLE_SIZE + ALLOCABLE_L2_PAGE_TABLE_SIZE + \
 	 ALLOCABLE_PAGE_DIR_EXTRA_SIZE)
@@ -48,8 +60,41 @@
 #endif
 #define ALLOCABLE_PAGE_DIR_END        (ALLOCABLE_PAGE_DIR_BASE + ALLOCABLE_PAGE_DIR_SIZE)
 
-#define KMALLOC_BASE                  ALLOCABLE_PAGE_DIR_END
-#define KMALLOC_END                   (KMALLOC_BASE + _sys_info.kmalloc_size)
+/* kmalloc bootstrap carve-out: the ONLY physically reserved kmalloc region.
+   It backs the early trunk used before the page allocator exists - including
+   the allocator's own metadata (_pages_ref.refs: 4 bytes per page, and the
+   occupancy bitmap: 1 bit per page), so it scales with the direct-map SPAN
+   (page metadata is indexed across the whole span, holes included): ~1.125MB
+   per GB of span plus a 2MB margin for early boot allocations. Identity-mapped
+   at boot. */
+#define KMALLOC_BOOT_BASE             ALLOCABLE_PAGE_DIR_END
+#define KMALLOC_BOOT_SIZE             \
+	ALIGN_UP((ALLOCABLE_PHY_MEM_SPAN / PAGE_SIZE) * 4 + \
+		((ALLOCABLE_PHY_MEM_SPAN / PAGE_SIZE) + 7) / 8 + (2*MB), PAGE_SIZE)
+#define KMALLOC_BOOT_END              (KMALLOC_BOOT_BASE + KMALLOC_BOOT_SIZE)
+
+/* kmalloc main window: a pure VA cap (max 512MB), NOT a reservation. It sits
+   ABOVE the allocable direct map (whose P2V aliases would otherwise collide
+   with window PTEs) and below KMALLOC_VA_LIMIT (MMIO_BASE by default); the
+   span is clamped to that gap. Pages are claimed from general RAM on demand
+   by km_expand (kalloc_page + map_page, the kmalloc_vm pattern) and returned
+   on tail shrink - exactly like dma/shm ranges. The gap is guaranteed by
+   layout, never by sacrificing physical pages: aarch64 shifts MMIO_BASE up
+   by a full KMALLOC_MAX_SIZE slot (VA is abundant) so the window always has
+   its full span even when usable fills MAX_USABLE_MEM_SIZE; 32-bit arches
+   pick MAX_USABLE_MEM_SIZE above any real board's RAM (arm 1G+128M, riscv 1G
+   vs <=1G boards) so a gap always remains; x86 pins KMALLOC_BASE/
+   KMALLOC_VA_LIMIT into the fixed hole between its MMIO and sys_dma windows
+   (see machines/x86/kernel/mm/mmu.h). */
+#define KMALLOC_MAX_SIZE              (512*MB)
+#ifndef KMALLOC_VA_LIMIT
+#define KMALLOC_VA_LIMIT              MMIO_BASE
+#endif
+#define KMALLOC_BASE                  \
+	ALIGN_UP(P2V(_sys_info.allocable_phy_mem_top), PAGE_SIZE)
+#define KMALLOC_END                   \
+	ALIGN_DOWN(((KMALLOC_BASE + KMALLOC_MAX_SIZE) < KMALLOC_VA_LIMIT ? \
+		(KMALLOC_BASE + KMALLOC_MAX_SIZE) : KMALLOC_VA_LIMIT), PAGE_SIZE)
 
 /* attribute shared by every mapping of the sys_dma window (kernel identity,
    per-process identity, dma_alloc, peer map). Machines whose DMA masters are
@@ -70,54 +115,53 @@
 #endif
 
 #define MMIO_MAX_SIZE                 (128*MB)
+#if __aarch64__
+/* Device windows sit a full kmalloc-window slot above the direct-map end:
+   the kmalloc window [P2V(allocable_top), +KMALLOC_MAX_SIZE) then always
+   fits below MMIO_BASE without capping allocable top. VA is abundant
+   (>=42-bit even with 64K pages), so this costs nothing physical - the
+   top-of-RAM pages stay allocable (QEMU virt, where usable == MAX_USABLE). */
+#define MMIO_BASE                     (KERNEL_BASE + MAX_USABLE_MEM_SIZE + KMALLOC_MAX_SIZE)
+#else
 #define MMIO_BASE                     (KERNEL_BASE + MAX_USABLE_MEM_SIZE)
+#endif
 #define MMIO_END                      (MMIO_BASE + MMIO_MAX_SIZE)
 
 #define DMA_V_BASE                    (MMIO_END)
-#define DMA_END                       (DMA_V_BASE + _sys_info.sys_dma.size)
 
 #define USER_STACK_TOP                (KERNEL_BASE - PAGE_SIZE)
 #define USER_STACK_MAX                (64*MB)
 #define USER_STACK_BOTTOM             (USER_STACK_TOP - USER_STACK_MAX)
 
-/* Scattered (kalloc-backed) shm virtual window. ONLY non-contig segments draw
-   addresses from here, so it is fully independent of the contig slab window
-   below. Boards without a g2d engine (QCOM8GEN3/GOP) put every canvas here: the
+/* Default maximum reachability range shared by sys_dma and shm physical
+   allocation. A pure address cap, NOT a reservation: the pages stay general
+   allocable RAM and are claimed on demand. The per-process whole-range DMA
+   identity pre-map was removed (sys_dma_alloc maps each buffer on demand into
+   the high DMA_V_BASE window), so the span no longer costs per-fork page
+   tables and a generous 1G default is safe. Small boards are clamped to their
+   arch_dma_range() hardware limit (publish_sys_dma_range only shrinks). */
+#define DMA_SHM_RANGE_DEFAULT         (1*GB)
+
+/* Shm virtual window. EVERY segment is backed by a dynamically claimed
+   physically-contiguous run of general RAM (the dma_alloc mechanism) and
+   mapped NOCACHE, so any of them can serve as a g2d/DMA canvas. Boards
+   without a g2d engine (QCOM8GEN3/GOP) put every canvas here too: the
    display keeps two full frames (scan-out shm + libdisplay's cache_g back
    buffer) and every window keeps ws_g, ws_g2 (fps_async), frame_g and often a
    frosted backdrop. A 3840x2160 canvas is 31.6MB, so 4K needs ~66MB just for
    the display and ~130MB for one full-screen window - the old 128MB window
    overflowed and graph_new_shm() returned NULL, leaving xwin_open() to fail
    while the app kept running with no window. Real 1080p sessions measure
-   ~57MB of scattered shm, i.e. ~230MB scaled to 4K, so 64-bit kernels get
-   256MB (~2x the 4K baseline); 32-bit ones keep 128MB. */
-#ifdef __aarch64__
-#define SHM_MAX_SIZE                  (256*MB)
-#else
-#define SHM_MAX_SIZE                  (128*MB)
-#endif
+   ~57MB of shm, i.e. ~230MB scaled to 4K. Both the virtual window and the
+   physical allocation cap default to DMA_SHM_RANGE_DEFAULT (1G): on aarch64
+   the user half is 256GB so this is trivial; on 32-bit (2GB user half) the
+   top-down stack/shm/kmalloc-vm/dl-window chain still leaves ~640MB below
+   DL_WINDOW_BASE for heap/load, ample for every 32-bit board's physical RAM. */
+#define SHM_MAX_SIZE                  DMA_SHM_RANGE_DEFAULT
 #define SHM_BASE                      (USER_STACK_BOTTOM - SHM_MAX_SIZE)
 
-/* Contiguous shm gets its OWN virtual window, separate from the scattered one,
-   so kernel.conf shm_contig_size is actually usable. Every IPC_CONTIG segment
-   maps a run of the reserved physical slab [shm_contig.phy_base, phy_base+size)
-   into this window, and the runtime bound in shm_alloc is exactly that slab
-   size - contig capacity is therefore governed by shm_contig_size alone, never
-   by SHM_MAX_SIZE. (Before this split both drew from one 128MB window, so at
-   1920x1080 a few full-screen canvases exhausted it and shmget failed even with
-   a 256MB slab reserved; clients then tore down xinfo and crashed reading it in
-   xwin_repaint.) SHM_CONTIG_VA_MAX is the STATIC reservation that anchors
-   KMALLOC_VM below the largest slab a board may configure; sys_info_config caps
-   shm_contig.size to it so the physical carve and this window always agree. */
-#ifdef __aarch64__
-#define SHM_CONTIG_VA_MAX             (512*MB)
-#else
-#define SHM_CONTIG_VA_MAX             (256*MB)
-#endif
-#define SHM_CONTIG_BASE               (SHM_BASE - SHM_CONTIG_VA_MAX)
-
 #define KMALLOC_VM_SIZE               (64*MB)
-#define KMALLOC_VM_BASE               (SHM_CONTIG_BASE - KMALLOC_VM_SIZE)
+#define KMALLOC_VM_BASE               (SHM_BASE - KMALLOC_VM_SIZE)
 
 /* Anonymous user-mapping window: the backing store for SYS_MMAP_ANON and where
    a dynamic loader's objects live. Enabled on EVERY architecture - it is the
@@ -135,9 +179,9 @@
    field, riscv permission bits), so read-only text works everywhere. The
    execute-never half of W^X is best-effort: aarch64 marks UXN/PXN through its
    arch_mark_pte_noexec, while other arches leave that hook as the weak no-op,
-   so their data pages may remain executable. On non-aarch64 SHM_CONTIG_VA_MAX
-   is halved to 256MB above precisely to fit this window inside the 2GB user
-   VA. */
+   so their data pages may remain executable. The top-down stack/shm/kmalloc-vm/
+   dl-window chain is sized to fit inside the 2GB user VA on 32-bit arches
+   (see SHM_MAX_SIZE above). */
 #define DL_WINDOW_SIZE                (256*MB)
 #define DL_WINDOW_BASE                (KMALLOC_VM_BASE - DL_WINDOW_SIZE)
 #define DL_WINDOW_END                 (KMALLOC_VM_BASE)
@@ -173,6 +217,50 @@ void unmap_pages(page_dir_entry_t *vm, ewokos_addr_t virtual_addr, uint32_t page
 
 int32_t map_page_ref(page_dir_entry_t *vm, ewokos_addr_t vaddr, ewokos_addr_t paddr, uint32_t permissions, uint32_t pte_attr);
 void unmap_page_ref(page_dir_entry_t *vm, ewokos_addr_t vaddr);
+
+/*
+ * Physical page migration. Arch hook: walk every leaf PTE of vm, count the
+ * ones mapping phy_from and, when apply != 0, retarget them to phy_to with
+ * the virtual address and all attribute bits unchanged. Returns the count,
+ * or -1 when a mapping cannot be retargeted page-exactly (block descriptor)
+ * or the arch has no implementation (weak default in mm/mmu.c).
+ */
+int32_t arch_retarget_ptes(page_dir_entry_t *vm, ewokos_addr_t phy_from,
+	ewokos_addr_t phy_to, int apply);
+/*
+ * Revoke user mappings of a physical run. Arch hook: walk the leaf PTEs of vm
+ * and invalidate (EntryType = 0) every one whose output address falls inside
+ * [phy_base, phy_base + phy_size), leaving identity / direct-map aliases alone.
+ * Returns the number of invalidated PTEs, or -1 when a block descriptor covers
+ * part of the run (cannot be revoked page-exactly) or the arch has no
+ * implementation (weak no-op default in mm/mmu.c returns 0). The caller owes a
+ * flush_tlb() before the pages are recycled. Used by SYS_FREE_PHY_CONTIG to
+ * drop a caller's SYS_MEM_MAP_NOCACHE mapping before its run returns to the allocator.
+ */
+int32_t arch_unmap_ptes_phy(page_dir_entry_t *vm, ewokos_addr_t phy_base,
+	ewokos_addr_t phy_size);
+/* Move page content phy_from -> phy_to and retarget every PTE of every
+ * address space accordingly; phy_from is returned to the page allocator.
+ * Returns the number of retargeted PTEs, or -1 (nothing changed). */
+int32_t page_move(ewokos_addr_t phy_from, ewokos_addr_t phy_to);
+
+/*
+ * Allocate size bytes of physically-contiguous memory inside the physical
+ * range [phy_base, phy_base + phy_size); phy_size == 0 means no range limit.
+ * size is rounded up to PAGE_SIZE, phy_base up to a page boundary, and the
+ * returned physical address is page-aligned. When no free run exists, movable
+ * user pages inside the range are compacted via page_move (same contract as
+ * dma_alloc: caller holds the kernel lock with pages quiescent). Returns the
+ * physical base of the run, or 0 on failure. Release with kfree_contig().
+ */
+ewokos_addr_t mm_alloc_contig(uint32_t size, ewokos_addr_t phy_base,
+	ewokos_addr_t phy_size);
+
+/* Rewrite the memory attribute of the kernel direct-map alias P2V(paddr) of
+ * one physical page (address/permissions preserved). Arch hook: aarch64
+ * overrides it; the weak default is a no-op for arches whose DMA attribute
+ * equals WRBACK. Caller owes dcache maintenance + flush_tlb around the flip. */
+void arch_set_direct_map_attr(ewokos_addr_t paddr, uint32_t pte_attr);
 
 void free_page_tables(page_dir_entry_t *vm);
 ewokos_addr_t resolve_kernel_address(page_dir_entry_t *vm, ewokos_addr_t virtual);

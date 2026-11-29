@@ -1055,8 +1055,9 @@ static int sdext_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
     return 0;
 }
 
-/* Machine-specific dev.cmd diagnostics (QCOM8GEN3: `devcmd / apst` reports the
- * NVMe autonomous power state configuration).  bsp_sdfsd_cmd is a weak
+/* Machine-specific dev.cmd hook (QCOM8GEN3: `devcmd / apst` reports the NVMe
+ * power policy, `sleep` / `wake` move the disk between its sleep state and
+ * PS0).  bsp_sdfsd_cmd is a weak
  * symbol - only the QCOM8GEN3 BSP defines it, every other machine resolves it
  * to NULL and declines, so the shared rootfs server needs no per-machine
  * #ifdef. */

@@ -8,6 +8,7 @@
 #include <mm/kmalloc_vm.h>
 #include <mm/dma.h>
 #include <mm/shm.h>
+#include <kernel/svc.h>
 #include <kernel/kevqueue.h>
 #include <kernel/semaphore.h>
 #include <kstring.h>
@@ -706,14 +707,13 @@ static int32_t proc_expand_mem(proc_t *proc, int32_t page_num) {
         return 0;
 
     /*
-     * Bound the sbrk heap only when the identity-mapped sys_dma window was
-     * relocated to the top of RAM (arch_relocate_dma_high, see
-     * sys_info_config): the heap then grows toward it and must stop at it.
-     * On the legacy low layout the window sits right above the kernel image
-     * - a few MB on boards that load low (e.g. raspix) - dead in the middle
-     * of the natural heap range, so no VA bound applies there; heaps that
-     * grow past it just overlay the (per-process, user-half) identity
-     * mapping in their own address space, as they always have. Real
+     * Bound the sbrk heap only when the DMA-reachable range starts above 4GB
+     * (a BSP may place it at the top of RAM): the heap then grows toward it
+     * and must stop at it. On the legacy low layout the range sits right
+     * above the kernel image - a few MB on boards that load low (e.g. raspix)
+     * - dead in the middle of the natural heap range, so no VA bound applies
+     * there; heaps that grow past it just overlay the (per-process, user-half)
+     * identity mapping in their own address space, as they always have. Real
      * exhaustion is still caught below by kalloc_page().
      */
     if(_sys_info.sys_dma.phy_base > (4ull*GB) &&
@@ -766,7 +766,14 @@ static int32_t get_free_pde(void) {
 }
 
 void proc_space_activate(proc_space_t* space) {
-    set_translation_table_base_asid(V2P(space->vm), proc_space_asid(space));
+    /* The proc root-table pool (_proc_vm) is kmalloc memory and may live in
+     * the page-backed main window ABOVE the direct map, where the linear
+     * V2P() formula yields a bogus physical address - loading it into TTBR
+     * kills the kernel half instantly. Walk the kernel tables instead;
+     * resolve_phy_address handles direct-map and window VAs alike. */
+    set_translation_table_base_asid(
+            resolve_phy_address(_kernel_info.kernel_vm, (ewokos_addr_t)space->vm),
+            proc_space_asid(space));
 }
 
 
@@ -1599,16 +1606,6 @@ void proc_funeral(proc_t* proc) {
         (proc->info.type == TASK_TYPE_THREAD && proc->thread_stack_base != 0);
     proc_space_activate(space);
     dma_release(proc->info.pid);
-    /*
-     * dma_release() revoked the mappings OTHER procs made of this proc's
-     * dma ranges (this proc as owner). Now drop the tracking entries where
-     * this proc was the PEER (it mapped another owner's dma range via
-     * sys_mem_map). No unmap is needed here: free_page_tables() below tears
-     * down this proc's whole vm. This keeps the bounded peer-map table
-     * reusable and stops a later owner-side revoke from walking a stale
-     * entry for a pid that may already be recycled.
-     */
-    dma_peer_map_forget_peer(proc->info.pid);
     proc_free_user_stack(proc);
 
     if(proc->info.type == TASK_TYPE_PROC) {
@@ -1643,11 +1640,20 @@ void proc_funeral(proc_t* proc) {
          * Reap shm segments this proc created via shm_get(IPC_CREAT) but
          * never attached: proc_unmap_shms only walks space->shms[], so an
          * unattached segment with refs==0 is invisible to that sweep and
-         * would otherwise leak a VA window slot and (for contig) a slab
-         * pool run until reboot. Runs after the attached sweep so segments
+         * would otherwise leak a VA window slot and its
+         * physical run until reboot. Runs after the attached sweep so segments
          * whose refs just dropped to zero have already been freed.
          */
         shm_release_orphans(proc->info.pid);
+
+        /*
+         * Reclaim raw physically-contiguous runs this proc claimed via
+         * SYS_ALLOC_PHY_CONTIG but never freed. The page allocator records no
+         * owner, so without this sweep the runs (and their registry nodes)
+         * would leak until reboot. The user mappings of them die with the
+         * space when free_page_tables() runs below.
+         */
+        phy_contig_release_owner(proc->info.pid);
 
         proc_space_activate(cproc->space);
         /*
@@ -1700,8 +1706,8 @@ void proc_funeral(proc_t* proc) {
          * never attached (refs <= 0). Such an orphan is invisible to the
          * owner proc's proc_unmap_shms / shm_release_orphans sweep, which is
          * keyed on the PROC's pid - not the thread's - so without this a
-         * thread-owned orphan leaks its VA window slot and (for contig) its
-         * slab pool run until reboot. Symmetric with the TASK_TYPE_PROC path
+         * thread-owned orphan leaks its VA window slot and its
+         * physical run until reboot. Symmetric with the TASK_TYPE_PROC path
          * above and safe: refs <= 0 means no vm maps the segment.
          */
         shm_release_orphans(proc->info.pid);

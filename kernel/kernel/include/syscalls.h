@@ -87,8 +87,8 @@ enum {
 	SYS_GET_PROCS_NUM,
 	SYS_GET_PROCS,
 
-	//map mmio memory for userspace access
 	SYS_MEM_MAP,
+	SYS_MEM_MAP_NOCACHE,
 	SYS_V2P,
 	SYS_P2V,
 
@@ -122,20 +122,24 @@ enum {
 	SYS_DMA_ALLOC,
 	SYS_DMA_FREE,
 	SYS_DMA_PHY_ADDR,
-	SYS_DMA_SET,
+	/* Reserved slot (former SYS_DMA_SET, removed: static DMA carve-out
+	   registration had no users; block 0 (the dynamic sys_dma range) is
+	   the only block). Kept so later syscall numbers do not shift. */
+	SYS_RESERVED2,
 
 	SYS_MMIO_RW,
 	SYS_PROC_PRIORITY,
 
-	SYS_SHM_CONTIG_PHY_ADDR,
+	SYS_SHM_PHY_ADDR,
 	SYS_PROC_SHM_CTRL,
 	SYS_BLOCK_TIMEOUT,
 	SYS_SEMAPHORE_ENTER_TIMEOUT,
 	SYS_SEMAPHORE_ALLOC_COUNT,
 	SYS_SEMAPHORE_GET_COUNT,
-	/* drop a cross-proc dma mapping installed by SYS_MEM_MAP on a sys_dma
-	   range (peer-side voluntary unmap; see dma_peer_unmap) */
-	SYS_DMA_UNMAP,
+	/* Reserved slot (former SYS_DMA_UNMAP, removed: sys_mem_map no longer
+	   tracks dma peer mappings; peers drop them with SYS_MEM_UNMAP). Kept
+	   so later syscall numbers do not shift; reusable by a future call. */
+	SYS_RESERVED1,
 
 	//capability management (see cap.h)
 	SYS_CAP_MINT,
@@ -169,13 +173,11 @@ enum {
 	SYS_MPROTECT,
 	SYS_MUNMAP,
 
-	/* DMA cache coherency for a user range (arg0=vaddr, arg1=size, arg2=op):
-	   op0 = clean+invalidate to PoC (publish CPU-written descriptors/buffers
-	   before notifying the device); op1 = invalidate-only to PoC (drop stale
-	   CPU lines after the device wrote, WITHOUT writing back the CPU's old
-	   bytes). Needed because EL0 cannot run DC CVAC/IVAC and a cacheable DMA
-	   alias is not kept coherent with the emulator's host writes under KVM. */
-	SYS_DMA_SYNC,
+	/* Reserved slot (former SYS_DMA_SYNC, removed: DMA memory is always
+	   Non-Cacheable, so user cache maintenance has no meaning). The number
+	   stays reserved so later syscall numbers and the svc_counter ABI do
+	   not shift for existing rootfs binaries; reusable by a future call. */
+	SYS_RESERVED0,
 
 	/* Fixed-number syscalls beyond the counted range: values sit above
 	 * SYS_CALL_NUM so sys_state_t's svc_counter[SYS_CALL_NUM] ABI is
@@ -183,7 +185,7 @@ enum {
 
 	/* Architecture-specific, privileged controls. */
 	SYS_PLATFORM_CTL,
-	/* Drop a caller-owned SYS_MEM_MAP window: arg0=VA, arg1=byte size. */
+	/* Drop a caller-owned SYS_MEM_MAP_NOCACHE window: arg0=VA, arg1=byte size. */
 	SYS_MEM_UNMAP,
 	/* madvise(DONTNEED)-style release of fully-free interior heap pages:
 	 * arg0=VA, arg1=byte size. Unmaps whole pages inside [malloc_base,
@@ -192,12 +194,23 @@ enum {
 	 * Returns pages released, or -1. */
 	SYS_MALLOC_RELEASE,
 
-	/* Cacheable read alias of a sys_dma buffer (arg0=NC vaddr, arg1=size):
-	   maps the same PA at vaddr + sys_dma.size with Normal-WB attributes so
-	   CPU reads run at cache speed. Returns the alias VA, 0 on failure.
-	   Caller must SYS_DMA_SYNC(op1) the alias after device writes, before
-	   reading; writes stay on the NC alias. CAP_DMA required. */
-	SYS_DMA_MAP_CACHED,
+	/* Allocate a physically-contiguous run from general RAM (thin wrapper
+	 * over mm_alloc_contig: kalloc_contig + page_move compaction).
+	 * arg0 = byte size, arg1 = physical range base, arg2 = physical range
+	 * size (0 = no upper limit). Returns the page-aligned physical base of
+	 * the run, or 0 on failure / lack of CAP_DMA. The run is claimed from
+	 * the page allocator (busy, refs==0) so compaction will not evacuate it;
+	 * release it with SYS_FREE_PHY_CONTIG. */
+	SYS_ALLOC_PHY_CONTIG,
+
+	/* Release a run claimed by SYS_ALLOC_PHY_CONTIG: arg0 = the physical
+	 * base it returned. The page allocator records no run length, so the
+	 * kernel keeps a base->size registry (mirrors the DMA node list) to
+	 * recover the extent, and revokes the caller's user mappings of the run
+	 * before recycling its pages. Returns 0 on success, -1 if the base is
+	 * unknown, the caller lacks CAP_DMA, or a block mapping covers the run.
+	 * Runs left unfreed at process exit are reclaimed by proc_funeral. */
+	SYS_FREE_PHY_CONTIG,
 	SYS_CALL_NUM
 };
 

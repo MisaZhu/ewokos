@@ -18,7 +18,11 @@ typedef struct {
 } mem_info_t;
 
 typedef struct {
-	uint32_t size;
+	/* ewokos_addr_t (not uint32_t): the sys_dma range may span >4GB of
+	   general RAM. Byte layout is unchanged - on 64-bit the old uint32_t
+	   already occupied an 8-byte-aligned slot before phy_base, and on
+	   32-bit ewokos_addr_t == uint32_t - so the user-space ABI is preserved. */
+	ewokos_addr_t size;
 	ewokos_addr_t phy_base;
 	ewokos_addr_t v_base;
 } dma_info_t;
@@ -35,6 +39,9 @@ typedef struct {
 	char           machine[MACHINE_MAX];
 	char           arch[ARCH_MAX];
 	ewokos_addr_t  total_phy_mem_size;
+	/* bytes currently backed in the dynamic kmalloc main window (pages
+	   claimed from general RAM on demand, max 512MB) - NOT a reserved
+	   capacity; the small bootstrap carve-out is part of the kernel core */
 	uint32_t       kmalloc_size;
 	ewokos_addr_t  total_usable_mem_size;
 	ewokos_addr_t  phy_offset;
@@ -45,10 +52,13 @@ typedef struct {
 	ewokos_addr_t  allocable_phy_mem_base;
 
 	mmio_info_t    mmio;
+	/* DMA-reachable physical address range [phy_base, phy_base+size),
+	   page-aligned. NOT a reserved carve-out: these pages stay general
+	   allocable RAM and dma_alloc draws contiguous runs from them (with
+	   page_move compaction). v_base is the identity DMA window base used
+	   by dma_v_addr()/dma_phy_addr(); the range only constrains where DMA
+	   buffers may land so limited DMA masters can reach them. */
 	dma_info_t     sys_dma;
-	/* reserved physically-contiguous slab backing IPC_CONTIG segments.
-	   size == 0 means the slab is not configured (contig shm fails) */
-	dma_info_t     shm_contig;
 	uint32_t       cores;
 	uint32_t       core_idles[MAX_CORE_NUM];
 	uint32_t       core_procs[MAX_CORE_NUM];
@@ -59,10 +69,6 @@ typedef struct {
 	uint32_t       max_task_per_proc;
 	uint32_t       page_size;
 	uint8_t        platform_data[PLATFORM_DATA_SIZE];
-	/* appended: GPU-only DMA pool above the DMA32 reach (GMMU-translated
-	   devices).  size == 0 = not configured.  Kept last so existing field
-	   offsets (and prebuilt readers) are unchanged. */
-	dma_info_t     sys_dma_gpu;
 } sys_info_t;
 
 /*dynamic attr*/
@@ -71,6 +77,48 @@ typedef struct {
 	uint64_t kernel_usec;
 	uint32_t svc_total;
 	uint32_t svc_counter[SYS_CALL_NUM];
+	/*
+	 * Appended last on purpose (same rule as vsyscall_info_t.fine): existing
+	 * offsets stay stable for partially-rebuilt trees. Precise occupancy
+	 * breakdown for memory reporting:
+	 * - dma_used: bytes held by DMA allocations (live + device-pinned).
+	 *   sys_dma is a range over general RAM, NOT a carve-out; only these
+	 *   bytes are actually occupied by the DMA layer.
+	 * - free_1k: free bytes in split-page 1K chunks, invisible to mem.free
+	 *   (whole-page list). Exact free capacity = mem.free + free_1k + mem.kfree.
+	 * Shm occupancy is mem.shared: every segment is a live contiguous run
+	 * of general RAM, and free blocks hold no pages.
+	 */
+	ewokos_addr_t dma_used;
+	ewokos_addr_t free_1k;
+	/*
+	 * Appended last (same ABI rule): general-RAM bytes actually managed by
+	 * the page allocator inside the allocable heap span. Firmware-reserved
+	 * holes (UEFI non-usable regions / bootinfo reservations / ramdisk / fb)
+	 * are never handed to the allocator, so they are absent here while still
+	 * lying inside total_usable_mem_size. Honest reporting:
+	 *   managed  = (allocable_phy_mem_base - phy_offset) + allocable_ram
+	 *   used     = managed - (mem.free + free_1k + mem.kfree)
+	 *   firmware = total_usable_mem_size - managed
+	 * "used" must never include the firmware holes - they are not consumed
+	 * by anything, the kernel simply may not touch them.
+	 */
+	ewokos_addr_t allocable_ram;
+	/*
+	 * Appended last (same ABI rule): kernel-core bytes reported by
+	 * arch_kernel_core_range() (bootinfo + image + page-table pool + bootstrap
+	 * carve-out). Zero on BSPs using the weak empty default (core is then the
+	 * reserved prefix below allocable_phy_mem_base). When nonzero it is the
+	 * honest kernel footprint: the firmware hand-off gap below the core is
+	 * NOT kernel memory and is excluded from managed RAM. Reporters:
+	 *   core      = kernel_ram ? kernel_ram
+	 *                        : (allocable_phy_mem_base - phy_offset)
+	 *   kernel mem = core
+	 *   managed    = core + allocable_ram
+	 * On the prefix layout core top == allocable_phy_mem_base, so the core
+	 * physical range is [allocable_phy_mem_base - core, allocable_phy_mem_base).
+	 */
+	ewokos_addr_t kernel_ram;
 } sys_state_t;
 
 typedef struct {
