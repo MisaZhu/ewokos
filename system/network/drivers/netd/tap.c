@@ -22,6 +22,8 @@
 #include "stack/util.h"
 #include "stack/net.h"
 #include "stack/ether.h"
+#include "stack/ip.h"
+#include "stack/arp.h"
 
 #include "stack/ether_tap.h"
 
@@ -94,9 +96,77 @@ struct ether_tap {
     uint8_t *rx_batch;
     size_t rx_len, rx_pos;
     int rx_batched;
+    /* NETDEV_LINK_QUERY: last generation the stack announced itself on;
+     * -1 while the device does not implement the query. */
+    int link_gen;
+    /* Device server pid, resolved once per open so the 1 Hz link poll is
+     * a single IPC to the device and never a vfsd name lookup. */
+    int dev_pid;
 };
 
 #define PRIV(x) ((struct ether_tap *)x->priv)
+
+/*
+ * Link-generation poll (1 Hz, main thread via the net timer). The IP layer
+ * announces its binding once, when the address is configured (ip.c ->
+ * arp_announce). A WLAN link that drops and re-associates later - possibly
+ * on a different AP/mesh node - leaves netd none the wiser, and until this
+ * station transmits something the LAN keeps delivering to its old location:
+ * the board is "up" but nobody can reach it. Re-announce on every generation
+ * change; the device reports 0 until the link has come up once, so a static
+ * address configured before the first association is announced as well.
+ */
+static struct net_device *link_dev;
+
+static int
+ether_tap_link_query(struct ether_tap *tap, int *gen)
+{
+    proto_t out;
+    int ok;
+
+    if (tap->dev_pid < 0) {
+        tap->dev_pid = dev_get_pid(tap->name);
+        if (tap->dev_pid < 0)
+            return -1;
+    }
+    PF->init(&out);
+    ok = dev_cntl_by_pid(tap->dev_pid, NETDEV_LINK_QUERY, NULL, &out) == 0 &&
+         out.size == 8;
+    if (ok)
+        *gen = proto_read_int(&out);
+    PF->clear(&out);
+    return ok ? 0 : -1;
+}
+
+static void
+ether_tap_link_timer(void)
+{
+    struct net_device *dev = link_dev;
+    struct ether_tap *tap;
+    struct net_iface *iface;
+    int gen;
+
+    if (!dev)
+        return;
+    tap = PRIV(dev);
+    if (tap->fd < 0 || tap->link_gen < 0)
+        return;
+    if (ether_tap_link_query(tap, &gen) != 0 || gen == tap->link_gen)
+        return;
+    iface = net_device_get_iface(dev, NET_IFACE_FAMILY_IP);
+    /* No address yet: ip.c announces when one is configured. A failed send
+     * (TX ring still waking up) keeps the old generation so the next tick
+     * retries instead of losing the announcement. */
+    if (!iface || ((struct ip_iface *)iface)->unicast == IP_ADDR_ANY) {
+        tap->link_gen = gen;
+        return;
+    }
+    if (arp_announce(iface) != 0)
+        return;
+    slog("netd: link generation %d -> %d on %s, address re-announced\n",
+         tap->link_gen, gen, tap->name);
+    tap->link_gen = gen;
+}
 
 static void
 ether_tap_rx_negotiate(struct ether_tap *tap)
@@ -122,6 +192,8 @@ ether_tap_reopen_locked(struct ether_tap *tap)
     }
     tap->fd = open(tap->name, O_RDWR | O_NONBLOCK);
     intr_set_poll_fd(tap->fd);
+    /* the device may have been restarted under a new pid */
+    tap->dev_pid = -1;
     ether_tap_rx_negotiate(tap);
     return tap->fd >= 0 ? 0 : -1;
 }
@@ -182,6 +254,13 @@ ether_tap_open(struct net_device *dev)
 
     pthread_mutex_init(&tap->lock, NULL);
     ether_tap_rx_negotiate(tap);
+    /* Baseline 0, not the current value: a link that is already up when the
+     * device opens still gets one announcement from the first timer tick,
+     * covering an address configured before the device could transmit. */
+    {
+        int gen;
+        tap->link_gen = ether_tap_link_query(tap, &gen) == 0 ? 0 : -1;
+    }
     return 0;
 };
 
@@ -643,6 +722,8 @@ ether_tap_init(const char *name, const char *addr)
     tap->rx_batch = NULL;
     tap->rx_len = tap->rx_pos = 0;
     tap->rx_batched = 0;
+    tap->link_gen = -1;
+    tap->dev_pid = -1;
     dev->priv = tap;
     dev->next = NULL;
     if (net_device_register(dev) == -1) {
@@ -651,6 +732,12 @@ ether_tap_init(const char *name, const char *addr)
         return NULL;
     }
     intr_request_irq(tap->irq, ether_tap_isr, NET_IRQ_SHARED, dev->name, dev);
+    if (!link_dev) {
+        struct timeval interval = {1, 0};
+        link_dev = dev;
+        if (net_timer_register("TAP link", interval, ether_tap_link_timer) == -1)
+            errorf("net_timer_register() failure");
+    }
     slog("ethernet device initialized, dev=%s", dev->name);
     return dev;
 }

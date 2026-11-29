@@ -46,8 +46,10 @@
  *   The sd layer serializes its own device IO on top of this.
  *
  *   Synchronous IPC back into vfsd (vfs_new_nodes/vfs_del_node) must
- *   happen OUTSIDE the lock: vfsd serves devices in single-task mode
- *   and would otherwise deadlock waiting on a locked-out sdfsd worker.
+ *   happen OUTSIDE the lock: vfsd's async driver worker may at that
+ *   moment be parked on this server (FS_CMD_KIDS) behind a locked-out
+ *   worker, so holding _fs_lock across a vfsd round trip can close a
+ *   wait cycle between the two daemons.
  */
 static pthread_rwlock_t _fs_lock = {0};
 static usbfs_stats_t _io_stats;
@@ -620,8 +622,17 @@ static void set_inode_stat(node_stat_t* stat, EXT3_INODE* inode) {
 #define NEW_NODES_BATCH 64
 
 /* Scan one directory's data blocks and collect its child entries.
- * Touches only the ext3 read path, safe under the shared fs lock. */
-static fsinfo_t* dir_collect_entries(ext3_t* ext3, EXT3_INODE* dir_inode, uint32_t* num) {
+ * Touches only the ext3 read path, safe under the shared fs lock.
+ *
+ * Returns 0 with *kids (always non-NULL, dispatcher frees it) and *num
+ * on success, -1 if any directory block or child inode could not be
+ * read.  A block read failure (NVMe/SD timeout) must fail the whole
+ * listing: the old code silently skipped the block, and vfsd caches the
+ * FS_CMD_KIDS reply as the directory's final content, so one transient
+ * media error left the directory missing entries until reboot.  Only a
+ * dangling inode number (corrupt dirent) is skipped. */
+static int dir_collect_entries(ext3_t* ext3, EXT3_INODE* dir_inode,
+        fsinfo_t** kids_out, uint32_t* num) {
     char *cp;
     EXT3_DIR_T  *dp;
     uint32_t block_size = ext3_block_size(ext3);
@@ -632,11 +643,18 @@ static fsinfo_t* dir_collect_entries(ext3_t* ext3, EXT3_INODE* dir_inode, uint32
     uint32_t kid_num = 0;
     uint32_t kid_cap = 0;
 
+    *kids_out = NULL;
+    *num = 0;
+
     for(uint32_t lbk = 0; lbk < blocks; lbk++) {
         memset(buf, 0, sizeof(buf));
         int32_t rd = ext3_read_block(ext3, dir_inode, buf, (int32_t)block_size, (int32_t)(lbk * block_size));
-        if(rd <= 0)
-            continue;
+        if(rd <= 0) {
+            slog("sdfsd: dir block %u/%u read failed (%d), listing aborted\n",
+                    lbk, blocks, rd);
+            free(kids);
+            return -1;
+        }
         dp = (EXT3_DIR_T *)buf;
         cp = buf;
 
@@ -649,12 +667,25 @@ static fsinfo_t* dir_collect_entries(ext3_t* ext3, EXT3_INODE* dir_inode, uint32
             if(dp->inode != 0 && !dirent_name_equals(dp, ".") && !dirent_name_equals(dp, "..")) {
                 int32_t ino = dp->inode;
                 EXT3_INODE ip_node;
-                if(ext3_node_by_ino(ext3, ino, &ip_node) == 0) {
+                if(ino <= 0 || (uint32_t)ino > ext3->super.s_inodes_count) {
+                    //corrupt dirent: nothing on the media to retry, skip it
+                    slog("sdfsd: dirent '%.*s' ino %d out of range, skipped\n",
+                            dp->name_len, dp->name, ino);
+                } else if(ext3_node_by_ino(ext3, ino, &ip_node) != 0) {
+                    slog("sdfsd: inode %d read failed, listing aborted\n", ino);
+                    free(kids);
+                    return -1;
+                } else {
                     int32_t type = dirent_type_to_fs(dp, &ip_node);
                     if(type == FS_TYPE_DIR || type == FS_TYPE_FILE) {
                         if(kid_num >= kid_cap) { //grow geometrically, one realloc per entry is O(n^2)
                             kid_cap = (kid_cap == 0) ? 16 : (kid_cap * 2);
-                            kids = realloc(kids, sizeof(fsinfo_t) * kid_cap);
+                            fsinfo_t* grown = realloc(kids, sizeof(fsinfo_t) * kid_cap);
+                            if(grown == NULL) {
+                                free(kids);
+                                return -1;
+                            }
+                            kids = grown;
                         }
                         fsinfo_t* f = &kids[kid_num];
                         memset(f, 0, sizeof(fsinfo_t));
@@ -672,8 +703,16 @@ static fsinfo_t* dir_collect_entries(ext3_t* ext3, EXT3_INODE* dir_inode, uint32
         }
     }
 
+    //empty directory: a non-NULL buffer tells the dispatcher "0 kids, OK"
+    //(NULL means failure, see vdevice.h)
+    if(kids == NULL) {
+        kids = malloc(sizeof(fsinfo_t));
+        if(kids == NULL)
+            return -1;
+    }
+    *kids_out = kids;
     *num = kid_num;
-    return kids;
+    return 0;
 }
 
 /* Register collected children with vfsd. Issues synchronous IPC back
@@ -704,7 +743,7 @@ static int sdext_mount(vdevice_t* dev, fsinfo_t* info, void* p) {
     info->state |= FS_STATE_KIDS_LOADED;
     int ret = ext3_node_by_fname(ext3, "/", &root_node);
     if(ret == 0)
-        kids = dir_collect_entries(ext3, &root_node, &num);
+        ret = dir_collect_entries(ext3, &root_node, &kids, &num);
     fs_unlock();
 
     if(ret != 0)
@@ -877,7 +916,9 @@ static fsinfo_t* sdext_kids(vdevice_t* dev, fsinfo_t* info_dir, uint32_t* num, v
         return NULL;
     }
 
-    fsinfo_t* ret = dir_collect_entries(ext3, &inode_dir, num);
+    fsinfo_t* ret = NULL;
+    if(dir_collect_entries(ext3, &inode_dir, &ret, num) != 0)
+        ret = NULL;
     fs_unlock();
     return ret;
 }

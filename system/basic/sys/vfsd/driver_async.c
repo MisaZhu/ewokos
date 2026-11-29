@@ -16,6 +16,18 @@ static void driver_async_process_close_job(driver_close_task_t* job);
 static void driver_async_process_dup_job(driver_dup_job_t* job);
 static void driver_async_process_kids_job(driver_kids_job_t* job);
 
+/*
+ * Directory whose FS_CMD_KIDS round trip the worker is executing right now
+ * (0 = none). Guarded by _driver_async_worker.lock. Together with the scan of
+ * the pending queue it lets queue_driver_kids_job() coalesce requests: a
+ * waiter that gave up after KIDS_LOAD_WAIT_BUDGET_US clears kids_loading, and
+ * without this the next access would push a second job for the same
+ * directory behind the one still parked on a slow driver, and so on - the
+ * single worker then replays the same listing N times once the driver
+ * answers, stretching the stall for every other close/dup/kids job.
+ */
+static uint32_t _driver_kids_inflight_node = 0;
+
 static void* driver_async_worker_entry(void* arg) {
     driver_async_worker_t* worker = (driver_async_worker_t*)arg;
     worker->thread = pthread_self();
@@ -26,13 +38,17 @@ static void* driver_async_worker_entry(void* arg) {
 
         pthread_mutex_lock(&worker->lock);
         job = queue_pop(&worker->jobs);
+        if(job != NULL) {
+            type = *((driver_async_job_type_t*)job);
+            if(type == DRIVER_ASYNC_JOB_KIDS)
+                _driver_kids_inflight_node = ((driver_kids_job_t*)job)->father_node_id;
+        }
         pthread_mutex_unlock(&worker->lock);
         if(job == NULL) {
             proc_block_by(VFSD_WAKE_TOKEN_DRIVER_ASYNC);
             continue;
         }
 
-        type = *((driver_async_job_type_t*)job);
         if(type == DRIVER_ASYNC_JOB_CLOSE)
             driver_async_process_close_job((driver_close_task_t*)job);
         else if(type == DRIVER_ASYNC_JOB_DUP)
@@ -534,7 +550,17 @@ static int32_t vfs_fetch_kids_from_driver(int32_t mount_pid, const fsinfo_t* inf
         return -1;
     }
 
-    *num = (uint32_t)proto_read_int(&out);
+    /*
+     * Reply: int32 num followed by num fsinfo_t. A negative num is the
+     * driver's failure report (vdevice do_kids: -1, errno) - never cache
+     * that as an empty directory; the next access retries the driver.
+     */
+    int32_t count = proto_read_int(&out);
+    if(count < 0) {
+        PF->clear(&out);
+        return -1;
+    }
+    *num = (uint32_t)count;
     int32_t sz = 0;
     fsinfo_t* out_infos = NULL;
     if(*num > 0) {
@@ -608,6 +634,19 @@ void vfs_drain_driver_kids_results(void) {
     }
 }
 
+/* caller must hold _driver_async_worker.lock */
+static bool kids_job_pending_locked(uint32_t father_node_id) {
+    if(_driver_kids_inflight_node == father_node_id)
+        return true;
+    for(queue_item_t* it = _driver_async_worker.jobs.head; it != NULL; it = it->next) {
+        driver_kids_job_t* job = (driver_kids_job_t*)it->data;
+        if(job != NULL && job->job_type == DRIVER_ASYNC_JOB_KIDS &&
+                job->father_node_id == father_node_id)
+            return true;
+    }
+    return false;
+}
+
 /* caller must hold _vfs_lock (write) - it stamps father->kids_loading */
 static bool queue_driver_kids_job(vfs_node_t* father, int32_t mount_pid) {
     driver_kids_job_t* job;
@@ -627,6 +666,14 @@ static bool queue_driver_kids_job(vfs_node_t* father, int32_t mount_pid) {
     vfs_fill_node_fsinfo(father, &job->father_info);
 
     pthread_mutex_lock(&_driver_async_worker.lock);
+    if(kids_job_pending_locked(job->father_node_id)) {
+        /* ride on the job already queued/in flight: its result clears
+         * kids_loading for this directory exactly like ours would */
+        pthread_mutex_unlock(&_driver_async_worker.lock);
+        free(job);
+        father->kids_loading = 1;
+        return true;
+    }
     queue_push(&_driver_async_worker.jobs, job);
     tid = _driver_async_worker.thread;
     pthread_mutex_unlock(&_driver_async_worker.lock);
@@ -641,8 +688,18 @@ static void driver_async_process_kids_job(driver_kids_job_t* job) {
     if(job == NULL)
         return;
 
+    /* _driver_kids_inflight_node was stamped by the worker loop under the
+     * same lock that popped this job, so there is no window in which the
+     * directory is neither queued nor marked in flight */
     job->res = vfs_fetch_kids_from_driver(job->mount_pid, &job->father_info,
             &job->num, &job->infos);
+
+    /* drop the in-flight mark BEFORE publishing the result: a requester
+     * that sees the mark is guaranteed a result still to come, one that
+     * misses it at worst queues a harmless duplicate */
+    pthread_mutex_lock(&_driver_async_worker.lock);
+    _driver_kids_inflight_node = 0;
+    pthread_mutex_unlock(&_driver_async_worker.lock);
 
     pthread_mutex_lock(&_driver_kids_results_lock);
     queue_push(&_driver_kids_results, job);

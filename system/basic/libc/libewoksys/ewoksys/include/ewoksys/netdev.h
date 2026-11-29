@@ -14,4 +14,14 @@
 #define NETDEV_RX_BATCH_FRAMES 16u
 #define NETDEV_RX_BATCH_BYTES (NETDEV_RX_BATCH_FRAMES * (2u + NETDEV_FRAME_MAX))
 
+/* Optional link-generation query. dev_cntl(LINK_QUERY) returns one integer
+ * that increments every time the link (re)becomes usable: 0 while it has
+ * never come up. A device that does not implement it returns nothing and
+ * the stack treats the link as permanently up. netd uses the transition to
+ * re-announce its IP->MAC binding (gratuitous ARP) after a WLAN reconnect:
+ * the association may land on a different AP/mesh node, and neighbours
+ * whose tables still point at the old location cannot reach the station
+ * until it transmits something. */
+#define NETDEV_LINK_QUERY     0x4e4c4b00
+
 #endif

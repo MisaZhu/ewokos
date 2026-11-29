@@ -132,6 +132,9 @@ static fsinfo_t* nfsd_kids(vdevice_t* dev, fsinfo_t* info_dir, uint32_t* num, vo
         return NULL;
     }
     *num = k.num;
+    //empty directory: non-NULL buffer with *num == 0 (NULL = failure, see vdevice.h)
+    if(k.arr == NULL)
+        k.arr = (fsinfo_t*)malloc(sizeof(fsinfo_t));
     return k.arr;
 }
 
