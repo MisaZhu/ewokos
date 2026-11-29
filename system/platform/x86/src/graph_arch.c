@@ -19,7 +19,7 @@ extern "C" {
    NEON mask). There are no cpu fallbacks: ARCH_BOOST is unconditional on x86
    and the *_cpu references are reached only through the non-BOOST dispatch in
    libgraph, never from here. The engines ignore phy (x86 works on the
-   virtual buffer), so 0,0 is passed for those. */
+   virtual buffer), so 0 is passed for it. */
 
 int graph_fill_arch(graph_t* g, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
     if(g == NULL || g->buffer == NULL || w <= 0 || h <= 0)
@@ -35,7 +35,7 @@ int graph_fill_arch(graph_t* g, int32_t x, int32_t y, int32_t w, int32_t h, uint
     /* opaque fill: memset / SSE row stores; translucent: g2d alpha fill
        (simd rows with scalar head/tail alignment, same blend math as blt) */
     if(color_a(color) == 0xff)
-        arch_g2d_fill(g->buffer, 0, 0, g->w, g->h, r.x, r.y, r.w, r.h, color);
+        arch_g2d_fill(g->buffer, 0, g->w, g->h, r.x, r.y, r.w, r.h, color);
     else
         arch_g2d_fill_alpha(g->buffer, g->w, g->h, r.x, r.y, r.w, r.h, color);
     return 0;
@@ -56,7 +56,7 @@ int graph_fill_triangle_arch(graph_t* g, int32_t x1, int32_t y1, int32_t x2, int
         cx = g->clip.x; cy = g->clip.y; cw = g->clip.w; ch = g->clip.h;
     }
 
-    arch_g2d_fill_triangle(g->buffer, 0, 0, g->w, g->h,
+    arch_g2d_fill_triangle(g->buffer, 0, g->w, g->h,
             x1, y1, x2, y2, x3, y3, cx, cy, cw, ch, color);
     return 0;
 }
@@ -92,8 +92,8 @@ int graph_blt_arch(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
 
     /* 1:1 copy of the clipped region (like aarch64, the destination size is
        sr.w/sr.h); the engine keeps overlapping copies within one buffer safe */
-    arch_g2d_blt(src->buffer, 0, 0, src->w, src->h, sr.x, sr.y, sr.w, sr.h,
-            dst->buffer, 0, 0, dst->w, dst->h, dr.x, dr.y, sr.w, sr.h);
+    arch_g2d_blt(src->buffer, 0, src->w, src->h, sr.x, sr.y, sr.w, sr.h,
+            dst->buffer, 0, dst->w, dst->h, dr.x, dr.y, sr.w, sr.h);
     return 0;
 }
 
@@ -123,8 +123,8 @@ int graph_blt_alpha_arch(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32
 
     /* 1:1 blend of the clipped region; the engine applies the same per-block
        transparent/opaque fast paths and div255 blend math as the cpu */
-    arch_g2d_blt_alpha(src->buffer, 0, 0, src->w, src->h, sr.x, sr.y, sr.w, sr.h,
-            dst->buffer, 0, 0, dst->w, dst->h, dr.x, dr.y, sr.w, sr.h, alpha);
+    arch_g2d_blt_alpha(src->buffer, 0, src->w, src->h, sr.x, sr.y, sr.w, sr.h,
+            dst->buffer, 0, dst->w, dst->h, dr.x, dr.y, sr.w, sr.h, alpha);
     return 0;
 }
 
@@ -211,7 +211,7 @@ int graph_gaussian_blur_arch(graph_t* g, int x, int y, int w, int h, int r) {
     grect_t ir = {x, y, w, h};
     if(!graph_insect(g, &ir))
         return 0;
-    arch_g2d_gaussian(g->buffer, 0, 0, g->w, g->h, ir.x, ir.y, ir.w, ir.h, r);
+    arch_g2d_gaussian(g->buffer, 0, g->w, g->h, ir.x, ir.y, ir.w, ir.h, r);
     return 0;
 }
 
@@ -225,8 +225,8 @@ int graph_scale_tof_arch(graph_t* g, graph_t* dst, double scale) {
        src/dst dimension ratio, so the SSE2 separable bilinear stays bit-exact */
     float fscale = (float)scale;
     uint32_t inv = (uint32_t)(65536.0f / fscale);
-    arch_g2d_scale_inv(g->buffer, 0, 0, g->w, g->h,
-            dst->buffer, 0, 0, dst->w, dst->h, inv, inv);
+    arch_g2d_scale_inv(g->buffer, 0, g->w, g->h,
+            dst->buffer, 0, dst->w, dst->h, inv, inv);
     return 0;
 }
 
@@ -237,8 +237,8 @@ int graph_scale_tof_fast_arch(graph_t* g, graph_t* dst, double scale) {
         return -1;
     float fscale = (float)scale;
     uint32_t inv = (uint32_t)(65536.0f / fscale);
-    arch_g2d_scale_inv(g->buffer, 0, 0, g->w, g->h,
-            dst->buffer, 0, 0, dst->w, dst->h, inv, inv);
+    arch_g2d_scale_inv(g->buffer, 0, g->w, g->h,
+            dst->buffer, 0, dst->w, dst->h, inv, inv);
     return 0;
 }
 
@@ -261,8 +261,8 @@ int graph_rotate_to_arch(graph_t* g, graph_t* dst, int rot) {
         return -1;
 
     /* quadrant rot codes map 1:1 to clockwise degrees */
-    arch_g2d_rotate(g->buffer, 0, 0, g->w, g->h,
-            dst->buffer, 0, 0, dst->w, dst->h, rot * 90);
+    arch_g2d_rotate(g->buffer, 0, g->w, g->h,
+            dst->buffer, 0, dst->w, dst->h, rot * 90);
     return 0;
 }
 

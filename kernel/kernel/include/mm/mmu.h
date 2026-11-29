@@ -27,6 +27,12 @@
 #endif
 #define KERNEL_PAGE_DIR_END           (KERNEL_PAGE_DIR_BASE + KERNEL_PAGE_DIR_SIZE)
 
+/* Direct-map physical span, common to every arch: the page allocator's
+   metadata (refs + bitmap) is indexed across it, so KMALLOC_BOOT_SIZE below
+   needs it on 32-bit builds too. */
+#define ALLOCABLE_PHY_MEM_SPAN        \
+	(_sys_info.allocable_phy_mem_top - _sys_info.phy_offset)
+
 #define ALLOCABLE_PAGE_DIR_BASE       ALIGN_UP(KERNEL_PAGE_DIR_END, PAGE_DIR_SIZE)
 #if __aarch64__
 /* Size the page-table pool from the span the BSP actually direct-maps
@@ -35,8 +41,6 @@
    span == usable, unchanged. BSPs that map only the real DRAM runs (8gen3:
    two banks with a 16GB hole left unmapped) override to the usable RAM size,
    so the pool doesn't pay for L3 tables covering the never-mapped hole. */
-#define ALLOCABLE_PHY_MEM_SPAN        \
-	(_sys_info.allocable_phy_mem_top - _sys_info.phy_offset)
 #define ALLOCABLE_L3_PAGE_TABLE_SIZE  \
 	((ALIGN_UP(arch_allocable_pt_span(), PAGE_TABLE_SPAN_L3) / PAGE_TABLE_SPAN_L3) * PAGE_TABLE_SIZE)
 /* Low identity mappings are also built from this pool after early boot. */
