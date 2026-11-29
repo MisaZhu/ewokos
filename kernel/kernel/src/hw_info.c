@@ -149,19 +149,6 @@ void sys_info_config(void) {
        (see mm/kmalloc.c) */
     _sys_info.allocable_phy_mem_base = arch_allocable_phy_base();
 
-    /* Guarantee the kmalloc main window a minimum span: it sits above the
-       direct map and below KMALLOC_VA_LIMIT, so when RAM fills
-       MAX_USABLE_MEM_SIZE (QEMU virt: MAX_USABLE tracks -m) the gap would be
-       zero and every post-enable kmalloc would fail. Cap the direct map top
-       to leave KMALLOC_WINDOW_MIN. total_usable_mem_size is NOT touched: the
-       bootstrap carve-out was already sized/mapped from it (refs array may
-       simply be oversized). x86 pins its window elsewhere and sets
-       KMALLOC_WINDOW_MIN 0, putting this cap above any possible top. */
-    ewokos_addr_t win_cap = V2P(ALIGN_DOWN(KMALLOC_VA_LIMIT - KMALLOC_WINDOW_MIN, PAGE_SIZE));
-    if(win_cap > _sys_info.allocable_phy_mem_base &&
-            _sys_info.allocable_phy_mem_top > win_cap)
-        _sys_info.allocable_phy_mem_top = win_cap;
-
     _sys_info.sys_dma.v_base = DMA_V_BASE;
 
     if(arch_reserve_memory_pools()) {

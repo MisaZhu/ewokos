@@ -78,19 +78,15 @@
    with window PTEs) and below KMALLOC_VA_LIMIT (MMIO_BASE by default); the
    span is clamped to that gap. Pages are claimed from general RAM on demand
    by km_expand (kalloc_page + map_page, the kmalloc_vm pattern) and returned
-   on tail shrink - exactly like dma/shm ranges. 32-bit arches shrink
-   MAX_USABLE_MEM_SIZE so the gap always exists (no real 32-bit board has
-   >1GB RAM); x86 pins KMALLOC_BASE/KMALLOC_VA_LIMIT into the fixed hole
-   between its MMIO and sys_dma windows (see machines/x86/kernel/mm/mmu.h). */
+   on tail shrink - exactly like dma/shm ranges. The gap is guaranteed by
+   layout, never by sacrificing physical pages: aarch64 shifts MMIO_BASE up
+   by a full KMALLOC_MAX_SIZE slot (VA is abundant) so the window always has
+   its full span even when usable fills MAX_USABLE_MEM_SIZE; 32-bit arches
+   pick MAX_USABLE_MEM_SIZE above any real board's RAM (arm 1G+128M, riscv 1G
+   vs <=1G boards) so a gap always remains; x86 pins KMALLOC_BASE/
+   KMALLOC_VA_LIMIT into the fixed hole between its MMIO and sys_dma windows
+   (see machines/x86/kernel/mm/mmu.h). */
 #define KMALLOC_MAX_SIZE              (512*MB)
-/* Minimum guaranteed window span. When RAM fills MAX_USABLE_MEM_SIZE (QEMU
-   virt derives MAX_USABLE from -m, so usable == MAX_USABLE always), the gap
-   above the direct map vanishes; sys_info_config() then caps allocable top
-   to keep at least this much window. x86 pins its window into a fixed hole
-   and overrides this to 0 (its cap lands above any possible top). */
-#ifndef KMALLOC_WINDOW_MIN
-#define KMALLOC_WINDOW_MIN            (64*MB)
-#endif
 #ifndef KMALLOC_VA_LIMIT
 #define KMALLOC_VA_LIMIT              MMIO_BASE
 #endif
@@ -119,11 +115,19 @@
 #endif
 
 #define MMIO_MAX_SIZE                 (128*MB)
+#if __aarch64__
+/* Device windows sit a full kmalloc-window slot above the direct-map end:
+   the kmalloc window [P2V(allocable_top), +KMALLOC_MAX_SIZE) then always
+   fits below MMIO_BASE without capping allocable top. VA is abundant
+   (>=42-bit even with 64K pages), so this costs nothing physical - the
+   top-of-RAM pages stay allocable (QEMU virt, where usable == MAX_USABLE). */
+#define MMIO_BASE                     (KERNEL_BASE + MAX_USABLE_MEM_SIZE + KMALLOC_MAX_SIZE)
+#else
 #define MMIO_BASE                     (KERNEL_BASE + MAX_USABLE_MEM_SIZE)
+#endif
 #define MMIO_END                      (MMIO_BASE + MMIO_MAX_SIZE)
 
 #define DMA_V_BASE                    (MMIO_END)
-#define DMA_END                       (DMA_V_BASE + _sys_info.sys_dma.size)
 
 #define USER_STACK_TOP                (KERNEL_BASE - PAGE_SIZE)
 #define USER_STACK_MAX                (64*MB)
