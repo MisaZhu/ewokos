@@ -766,7 +766,14 @@ static int32_t get_free_pde(void) {
 }
 
 void proc_space_activate(proc_space_t* space) {
-    set_translation_table_base_asid(V2P(space->vm), proc_space_asid(space));
+    /* The proc root-table pool (_proc_vm) is kmalloc memory and may live in
+     * the page-backed main window ABOVE the direct map, where the linear
+     * V2P() formula yields a bogus physical address - loading it into TTBR
+     * kills the kernel half instantly. Walk the kernel tables instead;
+     * resolve_phy_address handles direct-map and window VAs alike. */
+    set_translation_table_base_asid(
+            resolve_phy_address(_kernel_info.kernel_vm, (ewokos_addr_t)space->vm),
+            proc_space_asid(space));
 }
 
 

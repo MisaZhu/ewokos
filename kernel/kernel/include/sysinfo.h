@@ -39,6 +39,9 @@ typedef struct {
 	char           machine[MACHINE_MAX];
 	char           arch[ARCH_MAX];
 	ewokos_addr_t  total_phy_mem_size;
+	/* bytes currently backed in the dynamic kmalloc main window (pages
+	   claimed from general RAM on demand, max 512MB) - NOT a reserved
+	   capacity; the small bootstrap carve-out is part of the kernel core */
 	uint32_t       kmalloc_size;
 	ewokos_addr_t  total_usable_mem_size;
 	ewokos_addr_t  phy_offset;
@@ -88,6 +91,34 @@ typedef struct {
 	 */
 	ewokos_addr_t dma_used;
 	ewokos_addr_t free_1k;
+	/*
+	 * Appended last (same ABI rule): general-RAM bytes actually managed by
+	 * the page allocator inside the allocable heap span. Firmware-reserved
+	 * holes (UEFI non-usable regions / bootinfo reservations / ramdisk / fb)
+	 * are never handed to the allocator, so they are absent here while still
+	 * lying inside total_usable_mem_size. Honest reporting:
+	 *   managed  = (allocable_phy_mem_base - phy_offset) + allocable_ram
+	 *   used     = managed - (mem.free + free_1k + mem.kfree)
+	 *   firmware = total_usable_mem_size - managed
+	 * "used" must never include the firmware holes - they are not consumed
+	 * by anything, the kernel simply may not touch them.
+	 */
+	ewokos_addr_t allocable_ram;
+	/*
+	 * Appended last (same ABI rule): kernel-core bytes reported by
+	 * arch_kernel_core_range() (bootinfo + image + page-table pool + bootstrap
+	 * carve-out). Zero on BSPs using the weak empty default (core is then the
+	 * reserved prefix below allocable_phy_mem_base). When nonzero it is the
+	 * honest kernel footprint: the firmware hand-off gap below the core is
+	 * NOT kernel memory and is excluded from managed RAM. Reporters:
+	 *   core      = kernel_ram ? kernel_ram
+	 *                        : (allocable_phy_mem_base - phy_offset)
+	 *   kernel mem = core
+	 *   managed    = core + allocable_ram
+	 * On the prefix layout core top == allocable_phy_mem_base, so the core
+	 * physical range is [allocable_phy_mem_base - core, allocable_phy_mem_base).
+	 */
+	ewokos_addr_t kernel_ram;
 } sys_state_t;
 
 typedef struct {

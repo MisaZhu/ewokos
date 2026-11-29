@@ -1,7 +1,10 @@
 #ifndef KMALLOC_VM_H
 #define KMALLOC_VM_H
 
-/*km_alloc/km_free manage the kernel-reserved memory trunk(from KMALLOC_BASE, with size KMALLOC_SIZE), the memory trunk only reserved for kernel, not managed by MMU! */
+/* kmalloc_vm/kfree_vm manage a per-process page-backed window
+   [KMALLOC_VM_BASE, KMALLOC_VM_BASE+KMALLOC_VM_SIZE) in the user half:
+   pages are claimed from general RAM (kalloc_page) and mapped into the
+   given vm on demand - no physical reservation. */
 
 #include <stdint.h>
 #include <mm/mmu.h>

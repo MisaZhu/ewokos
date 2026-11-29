@@ -62,6 +62,27 @@ public:
 	inline ~Cores() {
 	}
 
+	/* Managed RAM: kernel core + heap pages the allocator actually owns.
+	   Firmware-reserved holes inside the usable span can never be
+	   allocated and must not count as used. */
+	uint64_t managedMemBytes() const {
+		uint64_t span = sysInfo.allocable_phy_mem_top - sysInfo.allocable_phy_mem_base;
+		uint64_t heap = sysState.allocable_ram;
+		if(heap == 0 || heap > span)
+			heap = span;
+		uint64_t kernel_span = sysInfo.allocable_phy_mem_base - sysInfo.phy_offset;
+		uint64_t core = sysState.kernel_ram ? sysState.kernel_ram : kernel_span;
+		return core + heap;
+	}
+
+	/* Exact free capacity: whole-page list + split-page 1K chunks + kmalloc
+	   free blocks (kmalloc pages come from the same general RAM). */
+	uint64_t freeMemBytes() const {
+		uint64_t free = (uint64_t)sysState.mem.free + sysState.free_1k + sysState.mem.kfree;
+		uint64_t total = managedMemBytes();
+		return (free > total) ? total : free;
+	}
+
 	void updateCores() {
 		sys_get_sys_info(&sysInfo);
 		syscall1(SYS_GET_SYS_STATE, (ewokos_addr_t)(uint64_t)&sysState);
@@ -73,8 +94,8 @@ public:
 		}
 
 		// Update memory data
-		uint64_t totalMem = sysInfo.total_usable_mem_size;
-		uint64_t freeMem = sysState.mem.free;
+		uint64_t totalMem = managedMemBytes();
+		uint64_t freeMem = freeMemBytes();
 		uint64_t usedMem = (totalMem > freeMem) ? (totalMem - freeMem) : 0;
 		uint32_t usedPercent = (totalMem > 0) ? (uint32_t)(usedMem * 100 / totalMem) : 0;
 
@@ -163,8 +184,8 @@ protected:
 
 	void drawMemTitle(graph_t* g, XTheme* theme, const grect_t& r) {
 		char s[64];
-		uint64_t totalMem = sysInfo.total_usable_mem_size;
-		uint64_t freeMem = sysState.mem.free;
+		uint64_t totalMem = managedMemBytes();
+		uint64_t freeMem = freeMemBytes();
 		uint64_t usedMem = (totalMem > freeMem) ? (totalMem - freeMem) : 0;
 		uint32_t usedPercent = (totalMem > 0) ? (uint32_t)(usedMem * 100 / totalMem) : 0;
 

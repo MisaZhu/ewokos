@@ -67,3 +67,16 @@ uint32_t arch_slave_resolve_core(uint32_t boot_core_id, uint32_t detected_cid) {
     }
     return detected_cid;
 }
+
+/*
+ * kmalloc window sync is a no-op on x86: the window (capped below
+ * KMALLOC_VA_LIMIT = 0xB0000000) lives entirely inside PDPT[2], whose entry
+ * every process copies at fork and whose PD is shared by reference - new
+ * PD/PT entries created by km_expand are visible in all address spaces
+ * automatically, and unmap_page clears leaf PTEs in the shared tables.
+ */
+void arch_sync_kmalloc(ewokos_addr_t vaddr, uint32_t pages, int32_t mapped) {
+    (void)vaddr;
+    (void)pages;
+    (void)mapped;
+}

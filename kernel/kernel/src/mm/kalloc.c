@@ -24,6 +24,12 @@ inline uint32_t page_ref_index(ewokos_addr_t paddr) {
 static __attribute__((__aligned__(PAGE_DIR_SIZE))) page_list_t *_free_list_page = 0;
 static __attribute__((__aligned__(1024))) page_list_t *_free_list1k = 0;
 static ewokos_addr_t _free_mem_size_page = 0;
+/* Total general-RAM bytes ever handed to the page allocator inside the
+ * allocable heap span. Firmware-reserved holes (UEFI non-usable regions,
+ * bootinfo reservations, ramdisk/fb exclusions) are never appended, so they
+ * are absent here while still lying inside total_usable_mem_size - reporters
+ * use this to split "used" from "firmware reserved" honestly. */
+static ewokos_addr_t _allocable_ram_size = 0;
 
 /*
  * Physical-page occupancy bitmap mirroring the page free list,
@@ -241,6 +247,7 @@ void kalloc_reset(void) {
     _free_list_page = 0;
     _free_list1k = 0;
     _free_mem_size_page = 0;
+    _allocable_ram_size = 0;
     _page_busy = 0;
     _page_busy_max = 0;
     _split_page_meta_free = 0;
@@ -268,7 +275,37 @@ uint32_t kalloc_append(ewokos_addr_t start, ewokos_addr_t end) {
         num++;
     }
     _free_mem_size_page += (ewokos_addr_t)num * PAGE_SIZE;
+    /* Count only the heap-span part: the early page-table pool appends
+     * (kernel/allocable page dirs) belong to the kernel core, not general
+     * RAM - either below allocable_phy_mem_base (prefix layout) or inside
+     * the BSP kernel-core hole (reclaimed hand-off gap). Append ranges are
+     * direct-map VAs; the span bounds are physical. */
+    ewokos_addr_t lo = ALIGN_UP(_sys_info.allocable_phy_mem_base, PAGE_SIZE);
+    ewokos_addr_t hi = ALIGN_DOWN(_sys_info.allocable_phy_mem_top, PAGE_SIZE);
+    ewokos_addr_t ab = V2P((ewokos_addr_t)start_address);
+    ewokos_addr_t at = V2P((ewokos_addr_t)end_address);
+    if(ab < lo)
+        ab = lo;
+    if(at > hi)
+        at = hi;
+    ewokos_addr_t cb, ct;
+    arch_kernel_core_range(&cb, &ct);
+    if(ab < ct && at > cb)
+        return num;
+    if(at > ab)
+        _allocable_ram_size += at - ab;
     return num;
+}
+
+/* Drop every page from the free lists without touching the allocable-RAM
+ * counter or the occupancy bitmap. Used once at boot after the direct map
+ * is built: the early page-table pool appends fed map_pages(), and leftover
+ * pool pages must NOT stay available as general RAM (they hold live page
+ * tables). kalloc_arch() re-adds only real free DRAM afterwards. */
+void kalloc_free_list_reset(void) {
+    _free_list_page = 0;
+    _free_list1k = 0;
+    _free_mem_size_page = 0;
 }
 
 /* kalloc allocates and returns a single available page. and removed from free list*/
@@ -358,6 +395,13 @@ ewokos_addr_t get_free_mem_size(void) {
      * intentionally not counted here, matching the previous implementation.
      */
     return _free_mem_size_page;
+}
+
+/* General-RAM bytes actually managed by the page allocator (heap span only).
+ * total_usable_mem_size minus kernel core minus this = firmware-reserved
+ * holes that can never be allocated and must not be reported as "used". */
+ewokos_addr_t get_allocable_ram_size(void) {
+    return _allocable_ram_size;
 }
 
 /* Free bytes held in split-page 1K chunks. A page split for kalloc1k() leaves

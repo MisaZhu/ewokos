@@ -58,8 +58,9 @@ static void set_kernel_vm(page_dir_entry_t* vm) {
     map_pages(vm, KERNEL_VSYSCALL_INFO_BASE, V2P(KERNEL_VSYSCALL_INFO_BASE), V2P(KERNEL_VSYSCALL_INFO_END), AP_RW_RW, PTE_ATTR_DEV);
     _kernel_info.vsyscall_info = (vsyscall_info_t*) KERNEL_VSYSCALL_INFO_BASE;
 
-    //map kernel malloc memory
-    map_pages(vm, KMALLOC_BASE, V2P(KMALLOC_BASE), V2P(KMALLOC_END), AP_RW_D, PTE_ATTR_WRBACK);
+    //map kmalloc bootstrap carve-out (identity-mapped reserve; the main
+    //kmalloc window above the direct map is page-backed on demand)
+    map_pages(vm, KMALLOC_BOOT_BASE, V2P(KMALLOC_BOOT_BASE), V2P(KMALLOC_BOOT_END), AP_RW_D, PTE_ATTR_WRBACK);
     //map allocatable memory page dir
     map_pages(vm, ALLOCABLE_PAGE_DIR_BASE, V2P(ALLOCABLE_PAGE_DIR_BASE), V2P(ALLOCABLE_PAGE_DIR_END), AP_RW_D, PTE_ATTR_WRBACK);
     //map MMIO to high(virtual) mem.
@@ -69,14 +70,30 @@ static void set_kernel_vm(page_dir_entry_t* vm) {
 
 static void reset_kernel_vm(void) {
     page_dir_entry_t* vm = (page_dir_entry_t*)KERNEL_PAGE_DIR_BASE;
-    //map kernel malloc memory
-    map_pages(vm, KMALLOC_BASE, V2P(KMALLOC_BASE), V2P(KMALLOC_END), AP_RW_D, PTE_ATTR_WRBACK);
+    //map kmalloc bootstrap carve-out (identity-mapped reserve)
+    map_pages(vm, KMALLOC_BOOT_BASE, V2P(KMALLOC_BOOT_BASE), V2P(KMALLOC_BOOT_END), AP_RW_D, PTE_ATTR_WRBACK);
     //map allocatable memory page dir
     map_pages(vm, ALLOCABLE_PAGE_DIR_BASE, V2P(ALLOCABLE_PAGE_DIR_BASE), V2P(ALLOCABLE_PAGE_DIR_END), AP_RW_D, PTE_ATTR_WRBACK);
     //map MMIO to high(virtual) mem.
     flush_tlb();
 }
 
+
+/*
+ * Direct-map the allocable physical span. Weak default: the span is one
+ * contiguous DRAM run, so a single linear map covers it. BSPs with
+ * discontiguous DRAM (8gen3: two banks separated by a 16GB physical hole)
+ * override this to map only the real DRAM runs - mapping the hole as
+ * cacheable would let CPU speculation touch non-existent DRAM (SError).
+ */
+__attribute__((weak)) int32_t arch_map_allocable_pages(page_dir_entry_t* vm) {
+    ewokos_addr_t cur = _sys_info.allocable_phy_mem_base;
+    ewokos_addr_t top = _sys_info.allocable_phy_mem_top;
+    if(cur < top && map_pages(vm, P2V(cur), cur, top,
+            AP_RW_D, PTE_ATTR_WRBACK) != 0)
+        return -1;
+    return 0;
+}
 
 static int32_t map_allocable_pages(page_dir_entry_t* vm) {
     /* sys_dma is a DMA-reachable range constraint over general RAM, not a
@@ -85,10 +102,7 @@ static int32_t map_allocable_pages(page_dir_entry_t* vm) {
      * while a DMA allocation / shm segment owns them (see dma.c and
      * mm/shm.c). The identity DMA window is mapped on demand by
      * sys_dma_alloc(), so no whole-range mapping is needed here. */
-    ewokos_addr_t cur = _sys_info.allocable_phy_mem_base;
-    ewokos_addr_t top = _sys_info.allocable_phy_mem_top;
-    if(cur < top && map_pages(vm, P2V(cur), cur, top,
-            AP_RW_D, PTE_ATTR_WRBACK) != 0)
+    if(arch_map_allocable_pages(vm) != 0)
         return -1;
     flush_tlb();
     return 0;
@@ -106,6 +120,43 @@ static int32_t map_allocable_pages(page_dir_entry_t* vm) {
 __attribute__((weak)) void arch_set_proc_vm(page_dir_entry_t* vm) {
     set_kernel_vm(vm);
     (void)map_allocable_pages(vm);
+    /* arches with a private kernel half (riscv) also need the currently
+       backed kmalloc window; arch_sync_kmalloc keeps it current afterwards */
+    for(ewokos_addr_t va = KMALLOC_BASE; va < kmalloc_backed_end(); va += PAGE_SIZE) {
+        ewokos_addr_t phy = resolve_phy_address(_kernel_info.kernel_vm, va);
+        map_page(vm, va, phy, AP_RW_D, PTE_ATTR_WRBACK);
+    }
+}
+
+/*
+ * Publish kmalloc main-window growth/shrink to every live process address
+ * space. Weak default maps/unmaps each page in every private kernel half
+ * (riscv rebuilds its kernel tables per process and traps run on the process
+ * VM). Arches that share kernel table entries by value at fork (aarch64/arm)
+ * override this to copy the newly created root/L1 entries; x86 shares the
+ * covering PDPT entry's PD by reference and overrides with a no-op.
+ * Called under the kernel lock with pages quiescent (same contract as
+ * page_move). Threads share their owner's space: TASK_TYPE_PROC only.
+ */
+__attribute__((weak)) void arch_sync_kmalloc(ewokos_addr_t vaddr, uint32_t pages, int32_t mapped) {
+    for(int32_t pid = 0; pid < (int32_t)_kernel_config.max_task_num; pid++) {
+        proc_t* p = proc_get(pid);
+        if(p == NULL || p->info.type != TASK_TYPE_PROC ||
+                p->space == NULL || p->space->vm == NULL ||
+                p->space->vm == _kernel_info.kernel_vm)
+            continue;
+        for(uint32_t i = 0; i < pages; i++) {
+            ewokos_addr_t va = vaddr + i*PAGE_SIZE;
+            if(mapped) {
+                ewokos_addr_t phy = resolve_phy_address(_kernel_info.kernel_vm, va);
+                map_page(p->space->vm, va, phy, AP_RW_D, PTE_ATTR_WRBACK);
+            }
+            else {
+                unmap_page(p->space->vm, va);
+            }
+        }
+    }
+    flush_tlb();
 }
 
 void set_vm(page_dir_entry_t* vm) {
@@ -140,6 +191,10 @@ static void init_allocable_mem(void) {
         kout_str("kernel: allocable page-table pool exhausted\n");
         halt();
     }
+    /* The early appends (kernel/allocable page dirs) fed map_pages(); drain
+       leftover pool pages so live page tables never sit in the general free
+       list. kalloc_arch() below re-adds only real free DRAM. */
+    kalloc_free_list_reset();
     
     //_pages_ref.max = kalloc_append(P2V(_sys_info.allocable_phy_mem_base), P2V(_sys_info.allocable_phy_mem_top));
     _pages_ref.max = (_sys_info.allocable_phy_mem_top - _sys_info.allocable_phy_mem_base) / PAGE_SIZE;
@@ -152,6 +207,9 @@ static void init_allocable_mem(void) {
      * reserved pools / firmware holes never look like free contiguous runs. */
     kalloc_busy_init(_pages_ref.max);
     kalloc_arch();
+    /* page allocator fully up: kmalloc may now claim general-RAM pages
+       for its dynamic main window (no reservation) */
+    kmalloc_page_mode_enable();
 }
 
 #ifdef KERNEL_SMP
@@ -244,7 +302,8 @@ __attribute__((weak)) void arch_show_config(void) {
           "  vsyscall info        Phy:0x%08x ~ 0x%08x (%d KB)\n"
           "  kernel page dir      Phy:0x%08x ~ 0x%08x (%d KB)\n"
           "  allocable page dir   Phy:0x%08x ~ 0x%08x (%d MB)\n"
-          "  kmalloc              Phy:0x%08x ~ 0x%08x (%d MB)\n"
+          "  kmalloc boot         Phy:0x%08x ~ 0x%08x (%d MB)\n"
+          "  kmalloc window       V:0x%08x ~ 0x%08x (%d MB max)\n"
           "  sys_dma_base         Phy:0x%08x ~ 0x%08x (%d MB)\n"
           "  allocable mem info   Phy:0x%08x ~ 0x%08x (%d MB)\n"
           "  max proc num         %d\n"
@@ -263,7 +322,8 @@ __attribute__((weak)) void arch_show_config(void) {
             V2P(KERNEL_VSYSCALL_INFO_BASE), V2P(KERNEL_VSYSCALL_INFO_END), KERNEL_VSYSCALL_INFO_SIZE / (1*KB),
             V2P(KERNEL_PAGE_DIR_BASE), V2P(KERNEL_PAGE_DIR_END), KERNEL_PAGE_DIR_SIZE / (1*KB),
             V2P(ALLOCABLE_PAGE_DIR_BASE), V2P(ALLOCABLE_PAGE_DIR_END), ALLOCABLE_PAGE_DIR_SIZE / (1*MB),
-            V2P(KMALLOC_BASE), V2P(KMALLOC_END), _sys_info.kmalloc_size / (1*MB),
+            V2P(KMALLOC_BOOT_BASE), V2P(KMALLOC_BOOT_END), KMALLOC_BOOT_SIZE / (1*MB),
+            KMALLOC_BASE, KMALLOC_END, (KMALLOC_END - KMALLOC_BASE) / (1*MB),
             _sys_info.sys_dma.phy_base, _sys_info.sys_dma.phy_base+_sys_info.sys_dma.size, _sys_info.sys_dma.size/(1*MB),
             _sys_info.allocable_phy_mem_base, _sys_info.allocable_phy_mem_top, (uint32_t)(get_free_mem_size() / (1*MB)),
             _kernel_config.max_proc_num,

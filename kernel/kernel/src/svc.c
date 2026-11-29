@@ -336,6 +336,10 @@ static int32_t	sys_get_sys_state(sys_state_t* info) {
     info->mem.shared = shm_alloced_size();
     info->dma_used = dma_alloced_size();
     info->free_1k = get_free_1k_size();
+    info->allocable_ram = get_allocable_ram_size();
+    ewokos_addr_t kc_base, kc_top;
+    arch_kernel_core_range(&kc_base, &kc_top);
+    info->kernel_ram = (kc_top > kc_base) ? (kc_top - kc_base) : 0;
     info->kernel_usec = _kernel_info.uptime_usec;
     svc_stat_lock();
     info->svc_total = _svc_total;
@@ -521,8 +525,9 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
      * _sys_info.mmio.v_base, and DMA/framebuffer above it), which sit FAR above
      * the kernel's own image - so the target must NOT be restricted to user VA.
      * What it must never do is overlap the kernel's private core: the image,
-     * vsyscall page, page directories, allocable dirs and kmalloc arena, which
-     * are contiguous in [KERNEL_BASE, KMALLOC_END). Remapping over those would
+     * vsyscall page, page directories, allocable dirs, kmalloc bootstrap,
+     * the allocable direct map and the kmalloc window above it, all inside
+     * [KERNEL_BASE, KMALLOC_END). Remapping over those would
      * let a CAP_FRAME holder rewrite kernel text or page tables. The
      * device windows and any user VA both fall outside that range and pass.
      */
