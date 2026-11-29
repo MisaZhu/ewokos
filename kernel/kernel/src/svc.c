@@ -434,6 +434,8 @@ static ewokos_addr_t sys_alloc_phy_contig(uint32_t size, ewokos_addr_t phy_base,
     ewokos_addr_t base = mm_alloc_contig(size, phy_base, phy_size);
     if(base == 0)
         return 0;
+    dma_pages_set_attr(base, ALIGN_UP(size, PAGE_SIZE) / PAGE_SIZE,
+            PTE_ATTR_SYS_DMA);
 
     /* Record the extent and owner so SYS_FREE_PHY_CONTIG can recover the run
      * from the base alone and proc_funeral can reclaim it on exit. If the
@@ -441,6 +443,8 @@ static ewokos_addr_t sys_alloc_phy_contig(uint32_t size, ewokos_addr_t phy_base,
      * than leaking an untrackable allocation. */
     phy_contig_t* n = (phy_contig_t*)kcalloc(1, sizeof(phy_contig_t));
     if(n == NULL) {
+        dma_pages_set_attr(base, ALIGN_UP(size, PAGE_SIZE) / PAGE_SIZE,
+                PTE_ATTR_WRBACK);
         kfree_contig((void*)P2V(base), ALIGN_UP(size, PAGE_SIZE) / PAGE_SIZE);
         return 0;
     }
@@ -473,6 +477,7 @@ static int32_t sys_free_phy_contig(ewokos_addr_t phy_base) {
             return -1;
         if(revoked > 0)
             flush_tlb();
+        dma_pages_set_attr(n->base, n->size / PAGE_SIZE, PTE_ATTR_WRBACK);
         kfree_contig((void*)P2V(n->base), n->size / PAGE_SIZE);
         if(n->prev != NULL)
             n->prev->next = n->next;
@@ -496,6 +501,7 @@ void phy_contig_release_owner(int32_t pid) {
     while(n != NULL) {
         phy_contig_t* next = n->next;
         if(n->pid == pid) {
+            dma_pages_set_attr(n->base, n->size / PAGE_SIZE, PTE_ATTR_WRBACK);
             kfree_contig((void*)P2V(n->base), n->size / PAGE_SIZE);
             if(n->prev != NULL)
                 n->prev->next = n->next;

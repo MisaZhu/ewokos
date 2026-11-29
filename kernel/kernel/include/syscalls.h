@@ -200,7 +200,9 @@ enum {
 	 * size (0 = no upper limit). Returns the page-aligned physical base of
 	 * the run, or 0 on failure / lack of CAP_DMA. The run is claimed from
 	 * the page allocator (busy, refs==0) so compaction will not evacuate it;
-	 * release it with SYS_FREE_PHY_CONTIG. */
+	 * its direct-map alias is non-cacheable until release, preventing stale
+	 * cached writes from racing device access. Release it with
+	 * SYS_FREE_PHY_CONTIG. */
 	SYS_ALLOC_PHY_CONTIG,
 
 	/* Release a run claimed by SYS_ALLOC_PHY_CONTIG: arg0 = the physical
