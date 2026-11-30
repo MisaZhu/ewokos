@@ -148,13 +148,15 @@ typedef struct {
    to let the driver resolve it with shm_phy_addr when it first attaches
    the segment - the driver caches the attach, so a client-side
    translation would be a syscall per canvas per request for nothing.
-   when dma != 0 the canvas lives in dma memory instead: addr is the
+   when dma == 1 the canvas lives in dma memory instead: addr is the
    buffer address returned by dma_alloc() (a vaddr in the sys_dma v
    window, mapped only into the allocator; the g2d driver mem-maps it
-   on attach) and shm_id is ignored. */
+   on attach) and shm_id is ignored.  dma == 2 selects a byte subrange
+   of a shm canvas: shm_id/size identify the whole segment, addr is the
+   byte offset, and w*h*4 describes the exposed span. */
 typedef struct {
 	int32_t shm_id;
-	uint8_t dma;      /* 0: shm canvas (shm_id), !=0: dma canvas (addr) */
+	uint8_t dma;      /* 0: shm, 1: dma, 2: shm byte subrange */
 	uint8_t reserved[3];
 	uint32_t size;  /* segment size in bytes, must be >= w*h*4 */
 	uint32_t w;
@@ -750,6 +752,14 @@ static inline g2d_canvas_t g2d_canvas(int32_t shm_id, uint32_t size, uint32_t w,
 	canvas.h = h;
 	canvas.addr = 0;
 	canvas.phy = 0;
+	return canvas;
+}
+
+static inline g2d_canvas_t g2d_canvas_shm_subrange(int32_t shm_id,
+		uint32_t segment_size, uint32_t offset, uint32_t span_bytes) {
+	g2d_canvas_t canvas = g2d_canvas(shm_id, segment_size, span_bytes / 4u, 1u);
+	canvas.dma = 2;
+	canvas.addr = offset;
 	return canvas;
 }
 
