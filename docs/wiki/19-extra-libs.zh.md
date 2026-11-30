@@ -46,9 +46,9 @@
 
 ### SDL2 家族——跨平台多媒体层
 
-[system/xwin/libs/SDL2/](../../system/xwin/libs/SDL2/) 来自"Raspberry Pi Baremetal"移植，
-是一整套 SDL2 及其官方扩展库，现已随核心系统的 `xwin` 阶段一起构建
-（`sdltest` 工具与 `sdl_tetris` 示例仍留在 `sw.extra/bin/`、`sw.extra/apps/`）：
+[projects/sdl2/](../../projects/sdl2/) 来自"Raspberry Pi Baremetal"移植，
+是一整套 SDL2 及其官方扩展库，现已随 `projects` 阶段一起构建
+（`sdltest` 工具仍留在 `sw.extra/bin/`）：
 
 | 库 | 链接名 | 用途 |
 |----|--------|------|
@@ -140,7 +140,7 @@
 | 我想…… | 用这个库 | 在哪 |
 |--------|----------|------|
 | 做全屏文本/字符 UI（菜单、面板） | curses（libcurses + libterminfo） | `sw.extra/libs/curses` |
-| 用 SDL 写游戏/多媒体（跨平台） | SDL2 + image/mixer/ttf/gfx | `system/xwin/libs/SDL2` |
+| 用 SDL 写游戏/多媒体（跨平台） | SDL2 + image/mixer/ttf/gfx | `projects/sdl2` |
 | 在窗口里嵌网页/视频控件 | widget++（WidgetWebview/WidgetVideo） | `projects/video/libs/widget++` |
 | 渲染 HTML/CSS 网页 | litehtml + gumbo | `projects/browser/libs` |
 | 做 3D/2D 图形数学运算 | cglm | `projects/saver/libs` |
