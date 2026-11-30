@@ -638,8 +638,19 @@ static uint32_t _disp_shm_seq = 1;
   0 / IPC_PRIVATE are forced to a non-private value.
   Every shm segment is backed by a dynamically claimed physically-
   contiguous run (display hardware and DMA need a single contiguous
-  physical buffer) and mapped Non-Cacheable in every process, since the
-  g2d hardware reads/writes it without snooping the CPU caches.*/
+  physical buffer). NOCACHE only when a real g2d server exists: on Pi4
+  the g2d engine reads/writes this canvas without snooping the CPU
+  caches; on CPU-only boards (no /dev/g2d, e.g. Pi3A) fbdisplayd's
+  flush copies it out with the CPU every frame, and a NOCACHE mapping
+  there collapses that read bandwidth several-fold. The HVS-scanned
+  buffer is the separate firmware fb, not this segment. */
+static int disp_shm_nocache(void) {
+    static int cached = -1;
+    if(cached < 0)
+        cached = (access("/dev/g2d", F_OK) == 0) ? 1 : 0;
+    return cached;
+}
+
 static int32_t shm_new_segment(uint32_t tag, uint32_t sz) {
     for(uint32_t i = 0; i < 4; i++) {
         uint32_t seq = _disp_shm_seq++;
@@ -648,8 +659,9 @@ static int32_t shm_new_segment(uint32_t tag, uint32_t sz) {
         if(key == 0 || key == IPC_PRIVATE)
             key = (key_t)(seq | 1u);
 
-        /* display framebuffer: HVS/g2d scan it out physically, NOCACHE */
-        int32_t id = shmget(key, sz, 0666 | IPC_CREAT | IPC_EXCL | SHM_NOCACHE);
+        /* intermediate canvas: NOCACHE only for hardware g2d consumers */
+        int32_t id = shmget(key, sz, 0666 | IPC_CREAT | IPC_EXCL |
+                (disp_shm_nocache() ? SHM_NOCACHE : 0));
         if(id != -1)
             return id;
     }
