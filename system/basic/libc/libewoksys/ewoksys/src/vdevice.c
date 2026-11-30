@@ -883,13 +883,33 @@ static void do_kids(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, voi
         return;
     }
 
-    fsinfo_t* kids = NULL;
-    uint32_t num;
-    if(dev != NULL && dev->kids != NULL)
-        kids = dev->kids(dev, &info, &num, p);
-    if(kids == NULL || num == 0)
+    /*
+     * Driver contract (see vdevice.h): NULL means the listing FAILED
+     * (media read error, bad inode...); an empty directory returns a
+     * non-NULL buffer with num == 0.  vfsd caches a successful reply as
+     * the directory's final kid list, so a failure must be reported as
+     * such (-1) and never as an empty directory, or one transient read
+     * error would leave the directory permanently empty until reboot.
+     * The array is heap memory owned by this dispatcher: free it after
+     * serializing, every FS_CMD_KIDS leaked it before.
+     * A driver without a kids callback (ramfsd...) mirrors its whole tree
+     * into vfsd at mount time: that tree is authoritative, reply "empty".
+     */
+    if(dev == NULL || dev->kids == NULL) {
+        PF->clear(out)->addi(out, 0);
         return;
-    PF->clear(out)->addi(out, num)->add(out, kids, sizeof(fsinfo_t)*num);
+    }
+    fsinfo_t* kids = NULL;
+    uint32_t num = 0;
+    kids = dev->kids(dev, &info, &num, p);
+    if(kids == NULL) {
+        PF->addi(out, -1)->addi(out, EIO);
+        return;
+    }
+    PF->clear(out)->addi(out, num);
+    if(num > 0)
+        PF->add(out, kids, sizeof(fsinfo_t)*num);
+    free(kids);
 }
 
 static void do_stat(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, void* p) {

@@ -64,13 +64,22 @@ int pthread_rwlock_destroy(pthread_rwlock_t *rwlock) {
 	return 0;
 }
 
+/*
+ * Reader-preferred policy (glibc default): a reader only waits for an
+ * ACTIVE writer, never for queued writers.  The old writer-preference
+ * (rdlock also waited on wr_waiters) let a sustained write stream --
+ * e.g. an scp upload through sdfsd's exclusive fs lock -- starve every
+ * rootfs reader system-wide until the IPC worker pool was exhausted.
+ * Writers may wait longer under heavy read load, which is the intended
+ * trade: the triggering writer slows down, unrelated readers keep running.
+ */
 int pthread_rwlock_rdlock(pthread_rwlock_t *rwlock) {
 	int res = rwlock_ensure(rwlock);
 	if(res != 0)
 		return res;
 
 	pthread_mutex_lock(&rwlock->lock);
-	while(rwlock->writer || rwlock->wr_waiters > 0)
+	while(rwlock->writer)
 		pthread_cond_wait(&rwlock->rcond, &rwlock->lock);
 	rwlock->readers++;
 	pthread_mutex_unlock(&rwlock->lock);
@@ -83,7 +92,7 @@ int pthread_rwlock_tryrdlock(pthread_rwlock_t *rwlock) {
 		return res;
 
 	pthread_mutex_lock(&rwlock->lock);
-	if(rwlock->writer || rwlock->wr_waiters > 0) {
+	if(rwlock->writer) {
 		pthread_mutex_unlock(&rwlock->lock);
 		return EBUSY;
 	}
@@ -100,7 +109,7 @@ int pthread_rwlock_timedrdlock(pthread_rwlock_t *rwlock, const struct timespec *
 		return EINVAL;
 
 	pthread_mutex_lock(&rwlock->lock);
-	while(rwlock->writer || rwlock->wr_waiters > 0) {
+	while(rwlock->writer) {
 		res = pthread_cond_timedwait(&rwlock->rcond, &rwlock->lock, abstime);
 		if(res == ETIMEDOUT) {
 			pthread_mutex_unlock(&rwlock->lock);

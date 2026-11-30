@@ -226,6 +226,9 @@ static fsinfo_t* fat32fs_kids(vdevice_t* dev, fsinfo_t* info_dir, uint32_t* num,
         (*num)++;
     }
     fat32_dirclose(&it);
+    //empty directory: non-NULL buffer with *num == 0 (NULL = failure, see vdevice.h)
+    if(ret == NULL)
+        ret = (fsinfo_t*)malloc(sizeof(fsinfo_t));
     return ret;
 }
 

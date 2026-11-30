@@ -45,6 +45,9 @@ typedef struct st_vdevice {
 	int (*fcntl)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* info, int cmd, proto_t* in, proto_t* out, void* p);
 	int (*set)(struct st_vdevice* dev, int from_pid, fsinfo_t* info, void* p);
 	int (*get)(struct st_vdevice* dev, int from_pid, const char* fname, fsinfo_t* info, void* p);
+	/* list a directory: returns a malloc'd fsinfo_t array (freed by the
+	 * dispatcher) with *num entries. NULL means the listing FAILED; an
+	 * empty directory must return a non-NULL buffer with *num == 0. */
 	fsinfo_t* (*kids)(struct st_vdevice* dev, fsinfo_t* info_dir, uint32_t* num, void* p);
 	char* (*cmd)(struct st_vdevice* dev, int from_pid, int argc, char**argv, void* p);
 	int (*mount)(struct st_vdevice* dev, fsinfo_t* mnt_point, void* p);
