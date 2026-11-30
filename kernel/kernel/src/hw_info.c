@@ -149,8 +149,6 @@ void sys_info_config(void) {
        (see mm/kmalloc.c) */
     _sys_info.allocable_phy_mem_base = arch_allocable_phy_base();
 
-    _sys_info.sys_dma.v_base = DMA_V_BASE;
-
     if(arch_reserve_memory_pools()) {
         /* BSP fully manages the physical layout (reserved GPU / firmware
            pools) and sets allocable_phy_mem_top itself. sys_dma is still a

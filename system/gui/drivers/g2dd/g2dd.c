@@ -294,7 +294,7 @@ static uint64_t _g2d_cache_swept = 0;
    allocations: shm runs are drawn from the same DMA-reachable range as
    dma_alloc, and pinned pages cannot be compacted away. cap the pinning
    at a quarter of that range, resolved once from sysinfo. */
-static uint64_t g2d_cache_budget(void) {
+static uint64_t g2d_cache_budget(const g2d_canvas_t* canvas) {
 	static uint64_t budget = 0;
 	sys_info_t si;
 
@@ -304,6 +304,11 @@ static uint64_t g2d_cache_budget(void) {
 		if(budget == 0)
 			budget = 4 * 1024 * 1024;
 	}
+	/* Compute subrange slabs are already held by their client; caching their
+	   mappings does not grow the physical footprint, and idle entries still
+	   drop the daemon reference after the TTL. */
+	if(canvas && canvas->dma == 2)
+		return budget * 3;
 	return budget;
 }
 
@@ -418,7 +423,7 @@ static void g2d_cache_drain(void) {
    a worker hitting the SAME id cond_waits until the filler broadcasts.
    The dma path uses its own _g2d_dma_lock so dma attach/detach never
    blocks shm cache operations and vice versa. */
-static int32_t g2d_attach(const g2d_canvas_t* canvas, g2d_attached_t* at) {
+static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 	void* p;
 	int32_t rc;
 
@@ -435,7 +440,7 @@ static int32_t g2d_attach(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 	at->shm_id = -1;
 	at->phy = 0;
 
-	if(canvas->dma != 0) {
+	if(canvas->dma == 1) {
 		/* dma canvas: addr is the dma buffer address in the allocator's
 		   sys_dma v window; map it into this process before use.
 		   Serialized by _g2d_dma_lock (not map_lock) so different
@@ -527,7 +532,7 @@ static int32_t g2d_attach(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 	   placeholder (filling=1, refs=1) prevents a second worker from
 	   duplicating the shmat for the same id; the second worker's
 	   g2d_cache_find() will cond_wait until we fill or clear it. */
-	while(_g2d_cache_bytes + canvas->size > g2d_cache_budget()) {
+	while(_g2d_cache_bytes + canvas->size > g2d_cache_budget(canvas)) {
 		g2d_attach_entry_t* lru = NULL;
 		for(uint32_t i = 0; i < G2D_ATTACH_CACHE_MAX; i++) {
 			g2d_attach_entry_t* c = &_g2d_attach_cache[i];
@@ -543,7 +548,7 @@ static int32_t g2d_attach(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 	}
 
 	e = g2d_cache_alloc();
-	if(e != NULL && _g2d_cache_bytes + canvas->size <= g2d_cache_budget()) {
+	if(e != NULL && _g2d_cache_bytes + canvas->size <= g2d_cache_budget(canvas)) {
 		/* reserve the placeholder under the lock */
 		e->shm_id = canvas->shm_id;
 		e->buffer = NULL;
@@ -651,6 +656,21 @@ static void g2d_detach(const g2d_attached_t* at) {
 	   the shmdt is what lets the kernel free the segment */
 	shmdt(at->buffer);
 	g2d_map_unlock();
+}
+
+static int32_t g2d_attach(const g2d_canvas_t* canvas, g2d_attached_t* at) {
+	int32_t rc = g2d_attach_base(canvas, at);
+	if(rc != 0 || canvas->dma != 2)
+		return rc;
+	uint64_t offset = canvas->addr;
+	uint64_t span = (uint64_t)canvas->w * canvas->h * sizeof(uint32_t);
+	if(offset > canvas->size || span > canvas->size - offset ||
+			(offset & 3u) != 0 || ((at->phy + offset) & 3u) != 0) {
+		g2d_detach(at);
+		return G2D_ERR_FAILED;
+	}
+	at->phy += offset;
+	return 0;
 }
 
 /* window clipping at the driver boundary: every rect handed to bsp_g2d
@@ -1458,7 +1478,7 @@ static char* g2d_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* 
 				(unsigned int)slots,
 				(unsigned int)G2D_ATTACH_CACHE_MAX,
 				(unsigned int)(bytes / 1024),
-				(unsigned int)(g2d_cache_budget() / 1024),
+				(unsigned int)(g2d_cache_budget(NULL) / 1024),
 				(unsigned long long)thits,
 				(unsigned long long)tmisses,
 				(unsigned int)tslots,
@@ -2140,14 +2160,22 @@ static int32_t g2dd_handle_cl_dispatch(proto_t* in) {
 	int32_t ret = G2D_ERR_FAILED;
 	uint32_t i;
 
-	if(in == NULL)
+	if(in == NULL) {
+		klog("cl_dispatch: null input\n");
 		return G2D_ERR_FAILED;
-	if(proto_read_to(in, &req, sizeof(req)) != sizeof(req))
+	}
+	if(proto_read_to(in, &req, sizeof(req)) != sizeof(req)) {
+		klog("cl_dispatch: short request size=%u expected=%u\n", in->size, sizeof(req));
 		return -10;
-	if(req.prog_handle < 0 || req.num_args > G2D_CL_MAX_ARGS)
+	}
+	if(req.prog_handle < 0 || req.num_args > G2D_CL_MAX_ARGS) {
+		klog("cl_dispatch: invalid handle or argument count\n");
 		return G2D_ERR_FAILED;
-	if(req.wg_size == 0 || req.wg_size > 256)
+	}
+	if(req.wg_size == 0 || req.wg_size > 256) {
+		klog("cl_dispatch: invalid workgroup size\n");
 		return G2D_ERR_FAILED;
+	}
 
 	memset(&d, 0, sizeof(d));
 	memset(at, 0, sizeof(at));
@@ -2165,12 +2193,17 @@ static int32_t g2dd_handle_cl_dispatch(proto_t* in) {
 			d.arg_size[i] = 0;
 			continue;
 		}
-		if(g2d_attach(&req.args[i], &at[i]) != 0) {
+		int arc = g2d_attach(&req.args[i], &at[i]);
+		if(arc != 0) {
+			klog("cl_dispatch: attach arg %u failed rc=%d shm=%d off=%llu size=%u\n",
+			         i, arc, req.args[i].shm_id,
+			         (unsigned long long)req.args[i].addr, req.args[i].size);
 			ret = G2D_ERR_FAILED;
 			goto done;
 		}
 		have[i] = 1;
 		if(at[i].phy == 0) {
+			klog("cl_dispatch: arg %u has no physical address\n", i);
 			ret = G2D_ERR_FAILED;
 			goto done;
 		}
@@ -2181,15 +2214,21 @@ static int32_t g2dd_handle_cl_dispatch(proto_t* in) {
 	if(req.num_uniforms > 0) {
 		if(req.unif.size < req.num_uniforms * 4u ||
 		   req.unif.w != req.num_uniforms) {
+			klog("cl_dispatch: uniform geometry n=%u size=%u w=%u\n",
+			         req.num_uniforms, req.unif.size, req.unif.w);
 			ret = G2D_ERR_FAILED;
 			goto done;
 		}
-		if(g2d_attach(&req.unif, &unif) != 0) {
+		int urc = g2d_attach(&req.unif, &unif);
+		if(urc != 0) {
+			klog("cl_dispatch: attach uniform failed rc=%d shm=%d size=%u\n",
+			         urc, req.unif.shm_id, req.unif.size);
 			ret = G2D_ERR_FAILED;
 			goto done;
 		}
 		have_unif = 1;
 		if(unif.buffer == NULL) {
+			klog("cl_dispatch: uniform has no CPU buffer\n");
 			ret = G2D_ERR_FAILED;
 			goto done;
 		}
@@ -2203,6 +2242,10 @@ done:
 	for(i = 0; i < req.num_args; i++)
 		if(have[i])
 			g2d_detach(&at[i]);
+	if(ret != G2D_OK)
+		klog("cl_dispatch: ret=%d handle=%d args=%u uniforms=%u wg=%u,%u,%u size=%u\n",
+		     ret, req.prog_handle, req.num_args, req.num_uniforms,
+		     req.wg_count[0], req.wg_count[1], req.wg_count[2], req.wg_size);
 	return ret;
 }
 

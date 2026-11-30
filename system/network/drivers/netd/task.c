@@ -43,9 +43,8 @@ extern int sock_id_from_tcp_desc(int tcp_desc);
 extern int sock_id_from_udp_desc(int udp_desc);
 extern void sock_init_maps(void);
 
-/* Clamp for the per-request recv scratch buffer: matches the 32KB TCP
- * receive window, so one SOCK_RECV drains a full window in one IPC. */
-#define TASK_IO_BUF_SIZE (1024 * 32)
+/* One SOCK_RECV can drain the full 256KB TCP receive buffer in one IPC. */
+#define TASK_IO_BUF_SIZE (1024 * 256)
 /* How often armed recv()/recvfrom() deadlines are swept. */
 #define TASK_TIMEOUT_TICK_US 200000
 /* Bounded drain of concurrent handlers before a socket id is closed. */

@@ -140,7 +140,9 @@
    the high DMA_V_BASE window), so the span no longer costs per-fork page
    tables and a generous 1G default is safe. Small boards are clamped to their
    arch_dma_range() hardware limit (publish_sys_dma_range only shrinks). */
+#ifndef DMA_SHM_RANGE_DEFAULT
 #define DMA_SHM_RANGE_DEFAULT         (1*GB)
+#endif
 
 /* Shm virtual window. EVERY segment is backed by a dynamically claimed
    physically-contiguous run of general RAM (the dma_alloc mechanism) and
