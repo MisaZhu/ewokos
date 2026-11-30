@@ -553,10 +553,10 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
 
     /*
      * RAM (framebuffer, dma buffers) -> Normal Non-Cacheable: writes bypass
-     * cache so the device sees them in DRAM; unlike Device-nGnRE the CPU
+     * cache so the device sees them in DRAM; unlike Device memory the CPU
      * may combine consecutive stores into burst transactions.
-     * MMIO / reserved carveouts -> Device-nGnRE: strict ordering for
-     * register or firmware-owned regions.
+     * MMIO / reserved carveouts -> Device (nGnRnE outer-shareable on
+     * aarch64): strict ordering for register or firmware-owned regions.
      */
     if(cache)
         attr = PTE_ATTR_DEV;

@@ -23,6 +23,11 @@ inline void set_pte_flags(page_table_entry_t* pte, uint32_t pte_attr) {
         pte->writeback = 1;
         pte->strongorder = 1;
     }
+    else if(pte_attr == PTE_ATTR_NOCACHE) { //nocache mem -> DEV encoding (see mmu_arch.h)
+        pte->cacheable = 0;
+        pte->writeback = 1;
+        pte->strongorder = 1;
+    }
     else if(pte_attr == PTE_ATTR_STRONG_ORDER) { //strong ordered mem
         pte->cacheable = 0;
         pte->writeback = 0;
