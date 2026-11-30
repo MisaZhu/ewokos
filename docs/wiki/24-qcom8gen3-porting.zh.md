@@ -243,7 +243,7 @@ bootinfo 页、内核核心、GPU zap 页 `0x8bf00000`（整页）、`_bi.resv[]
 漏掉会 boot 失败或踩坏固件。【实测+源码】
 
 **映射属性由 syscall 决定**（`kernel/kernel/src/svc.c` `sys_mem_map`，
-无物理白名单——`mem_map_is_normal_ram_arch` 已无调用者）：
+无物理白名单——原 `mem_map_is_normal_ram_arch` 钩子因无调用者已移除）：
 
 | syscall | 属性 | 用途 |
 |---|---|---|

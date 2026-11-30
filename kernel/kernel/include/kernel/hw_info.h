@@ -48,6 +48,5 @@ extern ewokos_addr_t arch_allocable_pt_span(void);
 extern void       arch_vm(page_dir_entry_t* vm);
 extern int32_t    arch_clone_proc_vm(page_dir_entry_t* vm, page_dir_entry_t* kernel_vm);
 extern void       kalloc_arch(void);
-extern int32_t    mem_map_is_normal_ram_arch(ewokos_addr_t phy_base, uint32_t size);
 extern void       sys_info_config(void);
 #endif
