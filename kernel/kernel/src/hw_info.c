@@ -102,7 +102,8 @@ void sys_info_init(void) {
  * fragmented) so limited DMA masters can reach its buffers.
  *
  * The BSP arch_dma_range() gives the hardware limit; the span defaults to
- * DMA_SHM_RANGE_DEFAULT (1G), intersected with that limit (only shrinks,
+ * CONTIG_PHY_RANGE_DEFAULT (1G), overridable via kernel.conf
+ * "contig_phy_range" (xxxM/xxxG), intersected with that limit (only shrinks,
  * never widens). The range is a pure address cap: dma_alloc draws runs on
  * demand and sys_dma_alloc maps each buffer into the high DMA_V_BASE
  * window, so the span costs no per-process page tables (the old whole-range
@@ -122,7 +123,9 @@ static void publish_sys_dma_range(void) {
         base = ALIGN_UP(_sys_info.allocable_phy_mem_base, PAGE_SIZE);
     if(top < base)
         top = base;
-    ewokos_addr_t span = DMA_SHM_RANGE_DEFAULT;
+    ewokos_addr_t span = _kernel_config.contig_phy_range;
+    if(span == 0)
+        span = CONTIG_PHY_RANGE_DEFAULT;
     /* the identity DMA window must stay addressable: on 32-bit arches
        DMA_V_BASE + span must not wrap past the top of the VA space */
     ewokos_addr_t va_room = ~(ewokos_addr_t)0 - DMA_V_BASE;

@@ -33,6 +33,10 @@ typedef struct {
 	uint32_t max_proc_num;
 	uint32_t max_task_num;
 	uint32_t max_task_per_proc;
+
+	/* kernel.conf "contig_phy_range": span cap of the dma/shm contiguous
+	   physical range, 0 = CONTIG_PHY_RANGE_DEFAULT */
+	ewokos_addr_t contig_phy_range;
 } kernel_conf_t;
 
 extern kernel_conf_t _kernel_config;

@@ -139,9 +139,10 @@
    identity pre-map was removed (sys_dma_alloc maps each buffer on demand into
    the high DMA_V_BASE window), so the span no longer costs per-fork page
    tables and a generous 1G default is safe. Small boards are clamped to their
-   arch_dma_range() hardware limit (publish_sys_dma_range only shrinks). */
-#ifndef DMA_SHM_RANGE_DEFAULT
-#define DMA_SHM_RANGE_DEFAULT         (1*GB)
+   arch_dma_range() hardware limit (publish_sys_dma_range only shrinks).
+   kernel.conf "contig_phy_range" (xxxM/xxxG) overrides this default span. */
+#ifndef CONTIG_PHY_RANGE_DEFAULT
+#define CONTIG_PHY_RANGE_DEFAULT      (1*GB)
 #endif
 
 /* Shm virtual window. EVERY segment is backed by a dynamically claimed
@@ -154,12 +155,12 @@
    the display and ~130MB for one full-screen window - the old 128MB window
    overflowed and graph_new_shm() returned NULL, leaving xwin_open() to fail
    while the app kept running with no window. Real 1080p sessions measure
-   ~57MB of shm, i.e. ~230MB scaled to 4K. Both the virtual window and the
-   physical allocation cap default to DMA_SHM_RANGE_DEFAULT (1G): on aarch64
-   the user half is 256GB so this is trivial; on 32-bit (2GB user half) the
+   ~57MB of shm, i.e. ~230MB scaled to 4K. The virtual window is fixed at
+   CONTIG_PHY_RANGE_DEFAULT (1G): on aarch64 the user half is 256GB so this
+   is trivial; on 32-bit (2GB user half) the
    top-down stack/shm/kmalloc-vm/dl-window chain still leaves ~640MB below
    DL_WINDOW_BASE for heap/load, ample for every 32-bit board's physical RAM. */
-#define SHM_MAX_SIZE                  DMA_SHM_RANGE_DEFAULT
+#define SHM_MAX_SIZE                  CONTIG_PHY_RANGE_DEFAULT
 #define SHM_BASE                      (USER_STACK_BOTTOM - SHM_MAX_SIZE)
 
 #define KMALLOC_VM_SIZE               (64*MB)

@@ -10,6 +10,30 @@
 
 kernel_conf_t _kernel_config;
 
+/* Parse a size string like "512M" / "2G" (K/M/G suffix, case-insensitive;
+   a bare number means bytes) into a 64-bit byte count. Returns 0 when the
+   string is malformed, so callers fall back to their default. */
+static ewokos_addr_t mem_size_atou(const char* s) {
+    ewokos_addr_t v = 0;
+    uint32_t i;
+    for(i = 0; s[i] >= '0' && s[i] <= '9'; i++)
+        v = v * 10 + (s[i] - '0');
+    if(i == 0)
+        return 0;
+
+    ewokos_addr_t unit = 1;
+    char c = s[i];
+    if(c == 'K' || c == 'k')
+        unit = (ewokos_addr_t)1 * KB;
+    else if(c == 'M' || c == 'm')
+        unit = (ewokos_addr_t)1 * MB;
+    else if(c == 'G' || c == 'g')
+        unit = (ewokos_addr_t)1 * GB;
+    else if(c != 0)
+        return 0;
+    return v * unit;
+}
+
 static void load_kernel_config_file() {
     sconf_t* sconf = sconf_load("/etc/kernel/kernel.conf");
     if(sconf == NULL)
@@ -43,6 +67,10 @@ static void load_kernel_config_file() {
     v = sconf_get(sconf, "uart_baud");
     if(v[0] != 0)
         _kernel_config.uart_baud = atoi(v);
+
+    v = sconf_get(sconf, "contig_phy_range");
+    if(v[0] != 0)
+        _kernel_config.contig_phy_range = mem_size_atou(v);
 
     sconf_free(sconf);
 }
