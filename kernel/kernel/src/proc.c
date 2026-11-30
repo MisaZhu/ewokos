@@ -274,13 +274,27 @@ int32_t procs_init(void) {
     int32_t i;
 
     uint32_t size = PAGE_DIR_SIZE + (_kernel_config.max_proc_num*sizeof(proc_vm_t));
-    ewokos_addr_t pde = (ewokos_addr_t)kmalloc(size);
+    ewokos_addr_t pde = 0;
+    if(PAGE_DIR_SIZE > PAGE_SIZE) {
+        /* A root table spanning several pages (ARM32 short-descriptor L1:
+         * 16KB = 4 pages) is walked by the MMU through its PHYSICAL base in
+         * TTBR, so it must be physically contiguous and aligned to its own
+         * size. The page-backed kmalloc window is only virtually contiguous
+         * (km_expand backs it page by page from the LIFO free list), so take
+         * the pool as one physically-contiguous direct-map run instead. */
+        pde = (ewokos_addr_t)kalloc_contig(ALIGN_UP(size, PAGE_SIZE) / PAGE_SIZE, 0, 0);
+        if(pde != 0)
+            pde = P2V(ALIGN_UP(V2P(pde), PAGE_DIR_SIZE));
+    }
+    else {
+        pde = ALIGN_UP((ewokos_addr_t)kmalloc(size), PAGE_DIR_SIZE);
+    }
     if(pde == 0) {
         printf("Panic: VMM process page dir entry table alloc failed (%d MB)!\n", size/1024/1024);
         return -1;
     }
 
-    _proc_vm = (proc_vm_t*)ALIGN_UP(pde, PAGE_DIR_SIZE);
+    _proc_vm = (proc_vm_t*)pde;
 
     size = _kernel_config.max_proc_num;
     _proc_vm_mark = (uint8_t*)kmalloc(size);
