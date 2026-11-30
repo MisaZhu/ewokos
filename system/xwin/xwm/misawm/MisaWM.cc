@@ -338,6 +338,35 @@ void MisaWM::drawDragFrame(graph_t* g, grect_t* r) {
 			r->w+wd*2, r->h+wd*2, wd, 0x88ffffff, false);
 }
 
+/*quarter-disk corner mask coverage, 16x16 subpixel samples per pixel (256
+  alpha levels, quantisation below one 8-bit step). The masks are cached per
+  radius so the dense grid costs nothing per frame; graph_fill_arc's 4x4 grid
+  quantised the edge alpha to 16 steps (visible stair-stepping on the 12px
+  arc) and paid an atan2f per sample for what is a pure distance test here -
+  every mask pixel sits on one side of the center, so the quadrant needs no
+  angle range at all.*/
+static void fillCornerMask(graph_t* mask, int cx, int cy, int r) {
+	float r2 = (float)(r * r);
+	for(int py = 0; py < r; py++) {
+		float y0 = (float)(py - cy);
+		for(int px = 0; px < r; px++) {
+			float x0 = (float)(px - cx);
+			int covered = 0;
+			for(int sy = 0; sy < 16; sy++) {
+				float y = y0 + ((float)sy + 0.5f) * 0.0625f;
+				float y2 = y * y;
+				for(int sx = 0; sx < 16; sx++) {
+					float x = x0 + ((float)sx + 0.5f) * 0.0625f;
+					if(x * x + y2 <= r2)
+						covered++;
+				}
+			}
+			uint32_t a = (uint32_t)(covered * 255 / 256);
+			mask->buffer[py * mask->w + px] = (a << 24) | 0x00ffffff;
+		}
+	}
+}
+
 void MisaWM::markFrameRound(graph_t* frame_g, grect_t* fr, int r) {
 	if(r <= 0)
 		r = 10;
@@ -355,10 +384,8 @@ void MisaWM::markFrameRound(graph_t* frame_g, grect_t* fr, int r) {
 		roundMask[i] = graph_new(NULL, r, r);
 		if(roundMask[i] == NULL || roundMask[i]->buffer == NULL)
 			return;
-		graph_clear(roundMask[i], 0);
 		const int cx[4] = {r, r, 0, 0}, cy[4] = {r, 0, r, 0};
-		const int start[4] = {90, 180, 0, 270};
-		graph_fill_arc(roundMask[i], cx[i], cy[i], r, start[i], start[i]+90, 0xffffffff);
+		fillCornerMask(roundMask[i], cx[i], cy[i], r);
 	}
 
 	graph_t* mask = roundMask[0];
@@ -384,8 +411,8 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 	  left the decoration ring already sitting in frame_g intact (it skipped
 	  clear_frame_ring) and re-blitted just the fresh content over the client
 	  area. That blit overwrote the rounded corner pixels where the radius reaches
-	  into the workspace, so all that is left is to re-cut the corners and redraw
-	  the 3D border arc. The frost cache, the four border bands, the title, the
+	  into the workspace, so all that is left is to redraw the 3D border arc
+	  and re-cut the corners. The frost cache, the four border bands, the title, the
 	  buttons and the client-area glass are all still valid and must NOT be
 	  touched: re-blending the translucent glass over itself would darken it.*/
 	bool contentOnly = xwm.draw.frame.content_only != 0;
@@ -412,8 +439,9 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 		if((info->style & XWIN_STYLE_NO_FRAME) == 0) {
 			int round = (int)xwm.theme.round;
 			if(round > 0) {
-				markFrameRound(frame_g, r, round);
+				/*arc first over the opaque base, mask cut last (see drawFrame below)*/
 				graph_round_3d(frame_g, r->x, r->y, r->w, r->h, round, 1, xwm.theme.frameBGColor, false);
+				markFrameRound(frame_g, r, round);
 			}
 		}
 		XWM::drawShadow(desktop_g, frame_g, info, top);
@@ -466,13 +494,19 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 	}
 
     if((info->style & XWIN_STYLE_NO_FRAME) == 0) {
-		/*round the corners: the arc mask cuts everything outside the rounded
-		corner to transparent, blending the glass edge into the shadow. Same
-		geometry ewokwm uses, so the compositor's frame_alpha path applies.*/
+		/*round the corners: draw the 3D border arc FIRST over the opaque
+		frost/content, then cut with the arc mask. The mask only lowers alpha
+		(RGB kept), so it must be the last step: blending the arc over already-
+		cut pixels would re-raise their alpha (cov + cov*(1-cov)) and bulge the
+		silhouette past the mask circle, and the non-premultiplied blend over a
+		partial-alpha dst would muddy the fringe color. With the mask last the
+		edge alpha is exactly the mask coverage and the fringe RGB is the pure
+		border color the arc drew over the opaque base. Same geometry ewokwm
+		uses, so the compositor's frame_alpha path applies.*/
 		int round = (int)xwm.theme.round;
 		if(round > 0) {
-			markFrameRound(frame_g, r, round);
 			graph_round_3d(frame_g, r->x, r->y, r->w, r->h, round, 1, xwm.theme.frameBGColor, false);
+			markFrameRound(frame_g, r, round);
 		}
 	}
 	if(contentOnly) {

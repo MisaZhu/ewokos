@@ -553,7 +553,13 @@ static inline void draw_round_corner_3d(graph_t* g, int32_t corner_x, int32_t co
     uint8_t upper_alpha = (upper_color >> 24) & 0xFF;
     uint8_t lower_alpha = (lower_color >> 24) & 0xFF;
 
-    float outer_radius = (float)r;
+    /*push the outer edge half a pixel outwards, same rationale as round.c's
+      draw_round_corner_round: the arc apex meets the straight edges smoothly,
+      and when an alpha mask cuts the corner at radius r afterwards (xwm frame
+      corners), the outer fringe pixel is fully covered by the ring so its RGB
+      is the pure border color instead of a ring/base mix; the mask clips the
+      bulge so the silhouette stays the exact mask circle*/
+    float outer_radius = (float)r + 0.5f;
     float inner_radius = (float)(r - rw);
     if (rw == 1)
         inner_radius -= 0.5f;
