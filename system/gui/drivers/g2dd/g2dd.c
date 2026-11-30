@@ -2152,16 +2152,30 @@ static int32_t g2dd_handle_cl_program(proto_t* in, int from_pid, int* handle_out
    client replays that launch on its CPU device) rather than the sticky
    G2D_ERR_NOT_SUPPORTED that would latch the whole GPU device off. */
 #ifdef BSP_CL_DEFERRED
-/* Buffers of the queued launch stay attached (pinned) until the back end has
-   collected it: every later launch or bsp_cl_finish() does that first. */
+/* Buffers of the queued launches stay attached (pinned) until the back end
+   has collected them: it has done so for every earlier batch once the last
+   launch of a batch returns, and for all of them after bsp_cl_finish().
+   [0, _g2dd_cl_defer_run) belong to earlier batches, the rest to this one. */
 static pthread_mutex_t _g2dd_cl_defer_lock = PTHREAD_MUTEX_INITIALIZER;
-static g2d_attached_t _g2dd_cl_defer_at[G2D_CL_MAX_ARGS];
+static g2d_attached_t _g2dd_cl_defer_at[2 * G2D_CL_BATCH_MAX * G2D_CL_MAX_ARGS];
 static uint32_t _g2dd_cl_defer_n = 0;
+static uint32_t _g2dd_cl_defer_run = 0;
 
 static void g2dd_cl_defer_release(void) {
 	for(uint32_t i = 0; i < _g2dd_cl_defer_n; i++)
 		g2d_detach(&_g2dd_cl_defer_at[i]);
 	_g2dd_cl_defer_n = 0;
+	_g2dd_cl_defer_run = 0;
+}
+
+static void g2dd_cl_defer_release_earlier(void) {
+	uint32_t run = _g2dd_cl_defer_run;
+	for(uint32_t i = 0; i < run; i++)
+		g2d_detach(&_g2dd_cl_defer_at[i]);
+	_g2dd_cl_defer_n -= run;
+	memmove(_g2dd_cl_defer_at, _g2dd_cl_defer_at + run,
+			_g2dd_cl_defer_n * sizeof(_g2dd_cl_defer_at[0]));
+	_g2dd_cl_defer_run = _g2dd_cl_defer_n;
 }
 
 static int32_t g2dd_handle_cl_finish(void) {
@@ -2179,7 +2193,7 @@ static int32_t g2dd_handle_cl_finish(void) {
 
 /* inline_unif: the launch's uniforms when they do not come in req.unif */
 static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
-		const uint32_t* inline_unif, int defer);
+		const uint32_t* inline_unif, int defer, int more);
 
 static int32_t g2dd_handle_cl_dispatch(proto_t* in, int defer) {
 	g2d_cl_dispatch_req_t req;
@@ -2192,7 +2206,7 @@ static int32_t g2dd_handle_cl_dispatch(proto_t* in, int defer) {
 		klog("cl_dispatch: short request size=%u expected=%u\n", in->size, sizeof(req));
 		return -10;
 	}
-	return g2dd_cl_dispatch_one(&req, NULL, defer);
+	return g2dd_cl_dispatch_one(&req, NULL, defer, 0);
 }
 
 #ifdef BSP_CL_DEFERRED
@@ -2215,9 +2229,11 @@ static int32_t g2dd_handle_cl_batch(proto_t* in) {
 		memcpy(&e, blob + i * sizeof(e), sizeof(e));
 		if(e.req.num_uniforms > G2D_CL_BATCH_UNIFORMS)
 			return G2D_ERR_FAILED;
-		int32_t ret = g2dd_cl_dispatch_one(&e.req, e.unif, 1);
-		if(ret != G2D_OK)
+		int32_t ret = g2dd_cl_dispatch_one(&e.req, e.unif, 1, i + 1 < head[0]);
+		if(ret != G2D_OK) {
+			g2dd_handle_cl_finish();
 			return ret;
+		}
 	}
 	return head[1] ? g2dd_handle_cl_finish() : G2D_OK;
 }
@@ -2229,7 +2245,7 @@ static int32_t g2dd_handle_cl_batch(proto_t* in) {
 #endif
 
 static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
-		const uint32_t* inline_unif, int defer) {
+		const uint32_t* inline_unif, int defer, int more) {
 	g2d_cl_dispatch_req_t req = *rq;
 	bsp_cl_dispatch_t d;
 	g2d_attached_t at[G2D_CL_MAX_ARGS];
@@ -2311,20 +2327,29 @@ static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
 #ifdef BSP_CL_DEFERRED
 	pthread_mutex_lock(&_g2dd_cl_defer_lock);
 	d.defer = defer ? 1 : 0;
+	d.more = defer && more;
 	ret = bsp_cl_dispatch(req.prog_handle, &d);
-	/* the back end collected the previously queued launch before this one */
-	g2dd_cl_defer_release();
-	if(defer && ret == G2D_OK) {
+	if(ret != G2D_OK) {
+		bsp_cl_finish();
+		g2dd_cl_defer_release();
+	}
+	else if(!defer) {
+		/* a synchronous launch runs behind everything queued */
+		g2dd_cl_defer_release();
+	}
+	else {
 		for(i = 0; i < req.num_args; i++) {
 			if(!have[i])
 				continue;
 			_g2dd_cl_defer_at[_g2dd_cl_defer_n++] = at[i];
 			have[i] = 0;
 		}
+		if(!more)
+			g2dd_cl_defer_release_earlier();
 	}
 	pthread_mutex_unlock(&_g2dd_cl_defer_lock);
 #else
-	(void)defer;
+	(void)defer; (void)more;
 	ret = bsp_cl_dispatch(req.prog_handle, &d);
 #endif
 done:
