@@ -144,6 +144,21 @@ static uint32_t _graph_shm_seq = 0;
    fail when the key already exists. every shm segment is physically
    contiguous and device-reachable, so any canvas can ride the hardware
    g2d paths. */
+
+/* NOCACHE is only warranted when a hardware 2d server actually exists:
+   g2dd registers /dev/g2d only after bsp_g2d_init() succeeds, and it is
+   launched before xserverd/apps in init.rd, so the node's presence is a
+   stable per-boot fact. On boards without g2dd (e.g. Pi3A) the canvas is
+   CPU-only: a NOCACHE mapping there drops read bandwidth several-fold
+   (uncached DRAM reads, no prefetch) and stalls the whole software
+   render/composite path, so keep such canvases cacheable WRBACK. */
+static int graph_shm_nocache(void) {
+    static int cached = -1;
+    if(cached < 0)
+        cached = (access("/dev/g2d", F_OK) == 0) ? 1 : 0;
+    return cached;
+}
+
 graph_t* graph_new_shm(int32_t w, int32_t h) {
     graph_t* ret;
     uint32_t* pixels = NULL;
@@ -180,8 +195,10 @@ graph_t* graph_new_shm(int32_t w, int32_t h) {
         key_t key = (key_t)(0x47525030u + (((uint32_t)getpid() & 0xffffu) << 16) +
                 (_graph_shm_seq & 0xffffu));
         _graph_shm_seq++;
-        /* device-backed canvas: g2d/HVS may address it physically, NOCACHE */
-        shm_id = shmget(key, (int)size, 0666 | IPC_CREAT | IPC_EXCL | SHM_NOCACHE);
+        /* NOCACHE only when a real g2d server exists; CPU-only boards
+           keep the canvas cacheable (see graph_shm_nocache above) */
+        shm_id = shmget(key, (int)size, 0666 | IPC_CREAT | IPC_EXCL |
+                (graph_shm_nocache() ? SHM_NOCACHE : 0));
     }
 
     if(shm_id <= 0) {
