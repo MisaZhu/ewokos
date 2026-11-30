@@ -957,6 +957,16 @@ static int sdext_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     return size;
 }
 
+/* One lock-held write chunk.  The exclusive fs lock spans synchronous
+ * device I/O inside ext3_write, so a single large write (scp uploads
+ * arrive as 64KB+ bursts) used to block every rootfs reader for the
+ * whole transfer -- seconds on a stalled SD/NVMe.  Splitting the write
+ * into bounded chunks releases the lock between them so readers can
+ * interleave; each chunk is equivalent to an independent write() call
+ * (concurrent writers to the same file may interleave at chunk
+ * boundaries, never mid-chunk). */
+#define SDFSD_WRITE_CHUNK (32 * 1024)
+
 static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         const void* buf, int size, off_t offset, void* p) {
     (void)dev;
@@ -966,23 +976,40 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     if(ino == 0)
         return -1;
 
-    fs_wrlock();
-    inode_cache_t* entry = inode_cache_get(ext3, info->node, (uint32_t)ino);
-    if(entry == NULL) {
+    const char* src = (const char*)buf;
+    int done = 0;
+    while(done < size) {
+        int chunk = size - done;
+        if(chunk > SDFSD_WRITE_CHUNK)
+            chunk = SDFSD_WRITE_CHUNK;
+
+        fs_wrlock();
+        inode_cache_t* entry = inode_cache_get(ext3, info->node, (uint32_t)ino);
+        if(entry == NULL) {
+            fs_unlock();
+            break;
+        }
+        /* data goes straight to the card (ordered mode); the inode and any
+         * indirect/bitmap updates are journaled by the next commit, which
+         * flush/close issue (a crash then only loses the tail of the file,
+         * never corrupts the fs) */
+        int wr = ext3_write(ext3, &entry->inode, src + done, chunk,
+                offset + done);
+        if(wr > 0) {
+            entry->dirty = 1;
+            done += wr;
+            /* snapshot under the lock: after unlock a concurrent last
+             * close may drop the cache entry */
+            set_fsinfo_stat(&info->stat, &entry->inode);
+        }
         fs_unlock();
-        return -1;
+
+        /* short write (media error mid-chunk): hand the retry decision
+         * back to the caller instead of spinning on a broken device */
+        if(wr < chunk)
+            break;
     }
-    /* data goes straight to the card (ordered mode); the inode and any
-     * indirect/bitmap updates are journaled by the next commit, which
-     * flush/close issue (a crash then only loses the tail of the file,
-     * never corrupts the fs) */
-    size = ext3_write(ext3, &entry->inode, buf, size, offset);
-    if(size >= 0) {
-        entry->dirty = 1;
-        set_fsinfo_stat(&info->stat, &entry->inode);
-    }
-    fs_unlock();
-    return size;
+    return done;
 }
 
 static int sdext_flush(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, void* p) {
