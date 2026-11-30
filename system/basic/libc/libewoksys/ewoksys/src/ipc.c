@@ -8,9 +8,15 @@ extern "C"
 {
 #endif
 
-    /* Bound immediate/yield retries before sleeping to avoid tick-quantizing short RPCs. */
+    /* A few immediate retries keep short RPCs off the tick quantum, but no
+     * yield phase: a yielding client stays runnable and burns a core the
+     * server could use, so past the spin window sleep instead (same policy
+     * as semaphore.c "real sleep, no yield-storm").  Sleep unbounded: early
+     * boot has busy windows longer than any fixed cap.  Note: the 8gen3
+     * boot slowness once attributed to the old yield phase was actually
+     * nvme stale-CQE handling (bisect r19-r22); this change is a contention
+     * policy choice, not that fix. */
     #define IPC_CALL_SPIN_RETRIES  64
-    #define IPC_CALL_YIELD_RETRIES 2048
 
     static inline int ipc_ping(int pid)
     {
@@ -75,13 +81,14 @@ extern "C"
 
             if (res < 0) {
                 if (res == IPC_ERROR_RETRY) {
-                    retries++;
-                    if (retries > IPC_CALL_YIELD_RETRIES) {
+                    /* Unbounded: early boot has busy windows longer than any
+                     * fixed cap (PCIe cold-cycle, NVMe bring-up, the core/vfsd
+                     * registration storm); sleeping keeps the client's core
+                     * free for the server. */
+                    if (++retries > IPC_CALL_SPIN_RETRIES) {
                         usleep(backoff);
                         if (backoff < 20000)
                             backoff *= 2;
-                    } else if (retries > IPC_CALL_SPIN_RETRIES) {
-                        sched_yield();
                     }
                     continue;
                 }
@@ -105,13 +112,11 @@ extern "C"
                 break;
 
             if (res == -1) {
-                rretries++;
-                if (rretries > IPC_CALL_YIELD_RETRIES) {
+                /* retry: unbounded sleeping backoff (see ipc_call above) */
+                if (++rretries > IPC_CALL_SPIN_RETRIES) {
                     usleep(rbackoff);
                     if (rbackoff < 20000)
                         rbackoff *= 2;
-                } else if (rretries > IPC_CALL_SPIN_RETRIES) {
-                    sched_yield();
                 }
                 continue;
             }
