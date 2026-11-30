@@ -362,6 +362,40 @@ int g2d_cl_dispatch(const g2d_cl_dispatch_req_t* req) {
     return g2d_send_struct(G2D_DEV_CNTL_CL_DISPATCH, req, sizeof(*req));
 }
 
+int g2d_cl_dispatch_deferred(const g2d_cl_dispatch_req_t* req) {
+    if(req == NULL)
+        return G2D_ERR_FAILED;
+    return g2d_send_struct(G2D_DEV_CNTL_CL_DISPATCH_DEFER, req, sizeof(*req));
+}
+
+int g2d_cl_finish(void) {
+    int32_t zero = 0;
+    return g2d_send_struct(G2D_DEV_CNTL_CL_FINISH, &zero, sizeof(zero));
+}
+
+int g2d_cl_dispatch_batch(const g2d_cl_batch_entry_t* entries, uint32_t count,
+        int finish) {
+    proto_t in;
+    proto_t out;
+    uint32_t head[2] = { count, finish ? 1u : 0u };
+    int ret;
+
+    int pid = g2d_dev_pid();
+    if(pid <= 0 || count > G2D_CL_BATCH_MAX || (count > 0 && entries == NULL))
+        return G2D_ERR_FAILED;
+
+    PF->init(&in)->add(&in, head, sizeof(head));
+    if(count > 0)
+        PF->add(&in, entries, count * sizeof(*entries));
+    PF->init(&out);
+    ret = dev_cntl_by_pid(pid, G2D_DEV_CNTL_CL_BATCH, &in, &out);
+    if(ret == 0)
+        ret = proto_read_int(&out);
+    PF->clear(&out);
+    PF->clear(&in);
+    return ret;
+}
+
 int g2d_cl_program_free(const g2d_cl_program_free_req_t* req) {
     if(req == NULL)
         return G2D_ERR_FAILED;

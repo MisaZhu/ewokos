@@ -54,14 +54,15 @@ static uint64_t _g2dd_req_cnt = 0;
 /* FILL_ALPHA is a synthetic slot (fill_triangle with a<0xff), so it must
    sit past the last real command slot - now CL_PROGRAM_FREE (the OpenCL
    compute commands were appended after GET_VERSION), not GET_VERSION. */
-#define G2DD_STAT_FILL_ALPHA (G2D_DEV_CNTL_CL_PROGRAM_FREE + 1) /* FILL_RECT, a<0xff */
+#define G2DD_STAT_FILL_ALPHA (G2D_DEV_CNTL_CL_BATCH + 1) /* FILL_RECT, a<0xff */
 #define G2DD_STAT_CMDS (G2DD_STAT_FILL_ALPHA + 1)
 static uint64_t _g2dd_stat_cnt[G2DD_STAT_CMDS];
 static uint64_t _g2dd_stat_ns[G2DD_STAT_CMDS];
 static const char* const _g2dd_stat_name[G2DD_STAT_CMDS] = {
 	"fill", "blit", "blit_alpha", "rotate", "scale", "clock", "blit_phy", "blur",
 	"rotate_phy", "fill_tri", "pgl_clear", "pgl_draw", "pgl_program", "version",
-	"cl_program", "cl_dispatch", "cl_free", "fill_alpha"
+	"cl_program", "cl_dispatch", "cl_free", "cl_defer", "cl_finish", "cl_batch",
+	"fill_alpha"
 };
 
 /* g2dd runs multi-task (device_run with multi_task=true): dev_cntl
@@ -2150,15 +2151,38 @@ static int32_t g2dd_handle_cl_program(proto_t* in, int from_pid, int* handle_out
    platform capability gap, so it answers the transient G2D_ERR_FAILED (the
    client replays that launch on its CPU device) rather than the sticky
    G2D_ERR_NOT_SUPPORTED that would latch the whole GPU device off. */
-static int32_t g2dd_handle_cl_dispatch(proto_t* in) {
+#ifdef BSP_CL_DEFERRED
+/* Buffers of the queued launch stay attached (pinned) until the back end has
+   collected it: every later launch or bsp_cl_finish() does that first. */
+static pthread_mutex_t _g2dd_cl_defer_lock = PTHREAD_MUTEX_INITIALIZER;
+static g2d_attached_t _g2dd_cl_defer_at[G2D_CL_MAX_ARGS];
+static uint32_t _g2dd_cl_defer_n = 0;
+
+static void g2dd_cl_defer_release(void) {
+	for(uint32_t i = 0; i < _g2dd_cl_defer_n; i++)
+		g2d_detach(&_g2dd_cl_defer_at[i]);
+	_g2dd_cl_defer_n = 0;
+}
+
+static int32_t g2dd_handle_cl_finish(void) {
+	pthread_mutex_lock(&_g2dd_cl_defer_lock);
+	int32_t ret = bsp_cl_finish();
+	g2dd_cl_defer_release();
+	pthread_mutex_unlock(&_g2dd_cl_defer_lock);
+	return ret;
+}
+#else
+static int32_t g2dd_handle_cl_finish(void) {
+	return G2D_OK;
+}
+#endif
+
+/* inline_unif: the launch's uniforms when they do not come in req.unif */
+static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
+		const uint32_t* inline_unif, int defer);
+
+static int32_t g2dd_handle_cl_dispatch(proto_t* in, int defer) {
 	g2d_cl_dispatch_req_t req;
-	bsp_cl_dispatch_t d;
-	g2d_attached_t at[G2D_CL_MAX_ARGS];
-	uint8_t have[G2D_CL_MAX_ARGS];
-	g2d_attached_t unif;
-	int have_unif = 0;
-	int32_t ret = G2D_ERR_FAILED;
-	uint32_t i;
 
 	if(in == NULL) {
 		klog("cl_dispatch: null input\n");
@@ -2168,6 +2192,53 @@ static int32_t g2dd_handle_cl_dispatch(proto_t* in) {
 		klog("cl_dispatch: short request size=%u expected=%u\n", in->size, sizeof(req));
 		return -10;
 	}
+	return g2dd_cl_dispatch_one(&req, NULL, defer);
+}
+
+#ifdef BSP_CL_DEFERRED
+static int32_t g2dd_handle_cl_batch(proto_t* in) {
+	uint32_t head[2];
+	int32_t size = 0;
+	const uint8_t* blob = NULL;
+
+	if(in == NULL || proto_read_to(in, head, sizeof(head)) != sizeof(head) ||
+	   head[0] > G2D_CL_BATCH_MAX)
+		return G2D_ERR_FAILED;
+	if(head[0] > 0) {
+		blob = (const uint8_t*)proto_read(in, &size);
+		if(blob == NULL ||
+		   (uint32_t)size != head[0] * sizeof(g2d_cl_batch_entry_t))
+			return G2D_ERR_FAILED;
+	}
+	for(uint32_t i = 0; i < head[0]; i++) {
+		g2d_cl_batch_entry_t e;
+		memcpy(&e, blob + i * sizeof(e), sizeof(e));
+		if(e.req.num_uniforms > G2D_CL_BATCH_UNIFORMS)
+			return G2D_ERR_FAILED;
+		int32_t ret = g2dd_cl_dispatch_one(&e.req, e.unif, 1);
+		if(ret != G2D_OK)
+			return ret;
+	}
+	return head[1] ? g2dd_handle_cl_finish() : G2D_OK;
+}
+#else
+static int32_t g2dd_handle_cl_batch(proto_t* in) {
+	(void)in;
+	return G2D_ERR_NOT_SUPPORTED;
+}
+#endif
+
+static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
+		const uint32_t* inline_unif, int defer) {
+	g2d_cl_dispatch_req_t req = *rq;
+	bsp_cl_dispatch_t d;
+	g2d_attached_t at[G2D_CL_MAX_ARGS];
+	uint8_t have[G2D_CL_MAX_ARGS];
+	g2d_attached_t unif;
+	int have_unif = 0;
+	int32_t ret = G2D_ERR_FAILED;
+	uint32_t i;
+
 	if(req.prog_handle < 0 || req.num_args > G2D_CL_MAX_ARGS) {
 		klog("cl_dispatch: invalid handle or argument count\n");
 		return G2D_ERR_FAILED;
@@ -2211,7 +2282,9 @@ static int32_t g2dd_handle_cl_dispatch(proto_t* in) {
 		d.arg_size[i] = req.args[i].size;
 	}
 
-	if(req.num_uniforms > 0) {
+	if(req.num_uniforms > 0 && inline_unif != NULL) {
+		d.unif = inline_unif;
+	} else if(req.num_uniforms > 0) {
 		if(req.unif.size < req.num_uniforms * 4u ||
 		   req.unif.w != req.num_uniforms) {
 			klog("cl_dispatch: uniform geometry n=%u size=%u w=%u\n",
@@ -2235,7 +2308,25 @@ static int32_t g2dd_handle_cl_dispatch(proto_t* in) {
 		d.unif = unif.buffer;
 	}
 
+#ifdef BSP_CL_DEFERRED
+	pthread_mutex_lock(&_g2dd_cl_defer_lock);
+	d.defer = defer ? 1 : 0;
 	ret = bsp_cl_dispatch(req.prog_handle, &d);
+	/* the back end collected the previously queued launch before this one */
+	g2dd_cl_defer_release();
+	if(defer && ret == G2D_OK) {
+		for(i = 0; i < req.num_args; i++) {
+			if(!have[i])
+				continue;
+			_g2dd_cl_defer_at[_g2dd_cl_defer_n++] = at[i];
+			have[i] = 0;
+		}
+	}
+	pthread_mutex_unlock(&_g2dd_cl_defer_lock);
+#else
+	(void)defer;
+	ret = bsp_cl_dispatch(req.prog_handle, &d);
+#endif
 done:
 	if(have_unif)
 		g2d_detach(&unif);
@@ -2353,7 +2444,16 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 		res = g2dd_handle_cl_program(in, from_pid, &prog_handle);
 		break;
 	case G2D_DEV_CNTL_CL_DISPATCH:
-		res = g2dd_handle_cl_dispatch(in);
+		res = g2dd_handle_cl_dispatch(in, 0);
+		break;
+	case G2D_DEV_CNTL_CL_DISPATCH_DEFER:
+		res = g2dd_handle_cl_dispatch(in, 1);
+		break;
+	case G2D_DEV_CNTL_CL_FINISH:
+		res = g2dd_handle_cl_finish();
+		break;
+	case G2D_DEV_CNTL_CL_BATCH:
+		res = g2dd_handle_cl_batch(in);
 		break;
 	case G2D_DEV_CNTL_CL_PROGRAM_FREE:
 		res = g2dd_handle_cl_program_free(in);

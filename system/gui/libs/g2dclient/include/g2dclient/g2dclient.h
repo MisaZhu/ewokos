@@ -38,7 +38,17 @@ enum {
 	   new last command), not GET_VERSION. */
 	G2D_DEV_CNTL_CL_PROGRAM,
 	G2D_DEV_CNTL_CL_DISPATCH,
-	G2D_DEV_CNTL_CL_PROGRAM_FREE
+	G2D_DEV_CNTL_CL_PROGRAM_FREE,
+	/* CL_DISPATCH_DEFER takes a CL_DISPATCH request but may answer as soon
+	   as the launch is queued; CL_FINISH (no payload beyond a dummy int)
+	   waits for the queued launch.  A back end without queueing runs the
+	   launch to completion and CL_FINISH is a no-op, so a client may always
+	   use the pair. */
+	G2D_DEV_CNTL_CL_DISPATCH_DEFER,
+	G2D_DEV_CNTL_CL_FINISH,
+	/* CL_BATCH carries up to G2D_CL_BATCH_MAX queued launches (uniforms
+	   inline) in one round trip, optionally followed by CL_FINISH. */
+	G2D_DEV_CNTL_CL_BATCH
 };
 
 /* portablegl GPU (V3D 3D-pipeline) offload.  Only the raspi5 back end
@@ -724,6 +734,15 @@ typedef struct {
 	g2d_canvas_t unif;
 } g2d_cl_dispatch_req_t;
 
+/* One CL_BATCH launch: req.unif is unused, the num_uniforms u32 values travel
+   in unif[] so the caller needs no per-launch uniform canvas. */
+#define G2D_CL_BATCH_MAX 8u
+#define G2D_CL_BATCH_UNIFORMS 64u
+typedef struct {
+	g2d_cl_dispatch_req_t req;
+	uint32_t unif[G2D_CL_BATCH_UNIFORMS];
+} g2d_cl_batch_entry_t;
+
 /* CL_PROGRAM_FREE request: release a program handle uploaded via CL_PROGRAM.
    Carried as a bare int32 handle (no canvas), so the back end can reap the
    GPU dma the program owns.  Answers G2D_OK or a negative G2D_ERR_* code. */
@@ -1103,6 +1122,16 @@ int g2d_pgl_program(const g2d_pgl_program_req_t* req);
    launch; g2d_cl_program_free() releases a handle and its GPU dma. */
 int g2d_cl_program(const g2d_cl_program_req_t* req);
 int g2d_cl_dispatch(const g2d_cl_dispatch_req_t* req);
+/* Queue one launch: it may still be running when this returns.  Until
+   g2d_cl_finish() (or the next g2d_cl_dispatch_deferred) returns, the caller
+   must not read, write or free any buffer the launch references.  A failure of
+   the queued launch is reported by whichever of the two calls collects it. */
+int g2d_cl_dispatch_deferred(const g2d_cl_dispatch_req_t* req);
+int g2d_cl_finish(void);
+/* Queue count launches in order (g2d_cl_dispatch_deferred semantics for each)
+   and, when finish is set, wait for all of them.  Stops at the first failure. */
+int g2d_cl_dispatch_batch(const g2d_cl_batch_entry_t* entries, uint32_t count,
+		int finish);
 int g2d_cl_program_free(const g2d_cl_program_free_req_t* req);
 
 /* query the g2d engine clock rate in Hz (as confirmed by the driver at
