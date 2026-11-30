@@ -118,6 +118,38 @@ struct ether_tap {
  */
 static struct net_device *link_dev;
 
+/*
+ * Periodic gratuitous ARP keepalive. The link-generation re-announce above
+ * only fires when the WLAN link drops and returns; on a link that stays up
+ * the peers' ARP caches still age out while the board is idle (macOS drops
+ * an unused entry after ~20 minutes). The peer then resolves us with a
+ * broadcast ARP request, and if that round fails the board is unreachable
+ * until it happens to transmit again - exactly the "idle, then nobody can
+ * ping us, but our own ping fixes it" report. Refresh the binding on a slow
+ * timer so a quiet board never depends on the peer's next resolution
+ * succeeding. Best effort: a congested TX ring just skips this round.
+ */
+#define ETHER_TAP_ARP_KEEPALIVE_S 60
+static struct net_device *arp_dev;
+
+static void
+ether_tap_arp_timer(void)
+{
+    struct net_device *dev = arp_dev;
+    struct ether_tap *tap;
+    struct net_iface *iface;
+
+    if (!dev)
+        return;
+    tap = PRIV(dev);
+    if (tap->fd < 0)
+        return;
+    iface = net_device_get_iface(dev, NET_IFACE_FAMILY_IP);
+    if (!iface || ((struct ip_iface *)iface)->unicast == IP_ADDR_ANY)
+        return;
+    arp_announce(iface);
+}
+
 static int
 ether_tap_link_query(struct ether_tap *tap, int *gen)
 {
@@ -736,6 +768,12 @@ ether_tap_init(const char *name, const char *addr)
         struct timeval interval = {1, 0};
         link_dev = dev;
         if (net_timer_register("TAP link", interval, ether_tap_link_timer) == -1)
+            errorf("net_timer_register() failure");
+    }
+    if (!arp_dev) {
+        struct timeval interval = {ETHER_TAP_ARP_KEEPALIVE_S, 0};
+        arp_dev = dev;
+        if (net_timer_register("TAP arp", interval, ether_tap_arp_timer) == -1)
             errorf("net_timer_register() failure");
     }
     slog("ethernet device initialized, dev=%s", dev->name);
