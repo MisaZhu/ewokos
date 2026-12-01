@@ -391,6 +391,90 @@ static void handle_ipc(int pid, int cmd, proto_t* in, proto_t* out, void* p) {
 
 /*----kernel event -------*/
 
+/*
+ * Bounded synchronous notify to vfsd for clone/exit.
+ *
+ * main() runs handle_event() with core's IPC service disabled, and only
+ * re-enables it around this call. An unbounded ipc_call_wait() here parks
+ * core's IPC service for as long as vfsd's clone/exit chain takes; when that
+ * chain stalls (vfsd worker pool saturated on a driver that never returns),
+ * core never leaves handle_event(), its IPC service stays down, and every
+ * new process spins in loadenv (CORE_CMD_GET_ENVS -> IPC_ERROR_RETRY). The
+ * whole fork chain wedges while core itself looks idle (usleep backoff).
+ *
+ * Cap the wait with a sleep-poll budget mirroring vfsd's clone_dup_ctx_wait.
+ * On expiry core releases the fork pair and recovers its IPC service; the
+ * request, once accepted, is still completed by vfsd asynchronously, so the
+ * normal case (vfsd answers in milliseconds) keeps full fork synchronization.
+ */
+#define CORE_VFS_CALL_BUDGET_US    2000000U
+#define CORE_VFS_CALL_STEP_MIN_US  500U
+#define CORE_VFS_CALL_STEP_MAX_US  20000U
+#define CORE_VFS_CALL_SPIN_RETRIES 64
+
+static int core_call_vfs_bounded(int pid, int cmd, proto_t* data) {
+    uint32_t waited = 0;
+    uint32_t step = CORE_VFS_CALL_STEP_MIN_US;
+    uint32_t retries = 0;
+    int ipc_id = -1;
+    int res;
+
+    /* phase 1: get the request accepted by vfsd */
+    while(true) {
+        res = syscall3(SYS_IPC_CALL, (ewokos_addr_t)pid,
+                (ewokos_addr_t)cmd, (ewokos_addr_t)data);
+        if(res >= 0) {
+            ipc_id = res;
+            break;
+        }
+        if(res != IPC_ERROR_RETRY)
+            return res;
+        if(waited >= CORE_VFS_CALL_BUDGET_US)
+            return -1;
+        if(++retries > CORE_VFS_CALL_SPIN_RETRIES) {
+            usleep(step);
+            waited += step;
+            step *= 2;
+            if(step > CORE_VFS_CALL_STEP_MAX_US)
+                step = CORE_VFS_CALL_STEP_MAX_US;
+        }
+    }
+
+    /* phase 2: await the return, sharing the same budget */
+    proto_t out;
+    PF->init(&out);
+    retries = 0;
+    while(true) {
+        res = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)pid,
+                (ewokos_addr_t)ipc_id, (ewokos_addr_t)&out);
+        if(res == 0)
+            break;
+        if(res == -1) {
+            if(waited >= CORE_VFS_CALL_BUDGET_US) {
+                res = -1;
+                break;
+            }
+            if(++retries > CORE_VFS_CALL_SPIN_RETRIES) {
+                usleep(step);
+                waited += step;
+                step *= 2;
+                if(step > CORE_VFS_CALL_STEP_MAX_US)
+                    step = CORE_VFS_CALL_STEP_MAX_US;
+            }
+            continue;
+        }
+        if(res < 0)
+            break;
+        if(res > 0)
+            PF->reserve(&out, res);
+        res = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)pid,
+                (ewokos_addr_t)ipc_id, (ewokos_addr_t)&out);
+        break;
+    }
+    PF->clear(&out);
+    return res;
+}
+
 static void do_proc_created(kevent_t* kev) {
     int fpid = kev->data[0];
     int cpid = kev->data[1];
@@ -400,9 +484,12 @@ static void do_proc_created(kevent_t* kev) {
         proto_t data;
         PF->init(&data)->addi(&data, fpid)->addi(&data, cpid);
         ipc_enable();
-        ipc_call_wait(pid, VFS_PROC_CLONE, &data);
+        int rc = core_call_vfs_bounded(pid, VFS_PROC_CLONE, &data);
         ipc_disable();
         PF->clear(&data);
+        if(rc != 0)
+            klog("core: vfsd clone notify gave up fpid=%d cpid=%d rc=%d, "
+                    "releasing fork pair (vfsd completes async)\n", fpid, cpid, rc);
     }
     do_proc_clone(fpid, cpid);
     /* Release the fork pair with the clone token they parked on; a
@@ -418,8 +505,11 @@ static void do_proc_exit(kevent_t* kev) {
     int vfs_pid = get_ipc_serv(IPC_SERV_VFS);
     if(vfs_pid > 0) {
         ipc_enable();
-        ipc_call_wait(vfs_pid, VFS_PROC_EXIT, &data);
+        int rc = core_call_vfs_bounded(vfs_pid, VFS_PROC_EXIT, &data);
         ipc_disable();
+        if(rc != 0)
+            klog("core: vfsd exit notify gave up pid=%d rc=%d "
+                    "(vfsd completes async)\n", pid, rc);
     }
 
     if(pid >= 0 && pid < _max_proc_table_num && _proc_info_table[pid].envs != NULL) {
