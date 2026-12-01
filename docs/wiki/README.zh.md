@@ -45,6 +45,8 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统（支持 ARM
 第 4 部分  完整系统（图形界面 → 制作镜像 → 烧录树莓派实机）
    │
 第 5 部分  ewokos 系列（库生态总览 → libc → 常用库 → 扩展库 → dlopen）
+   │
+第 6 部分  GPU 与计算（主流平台 GPU 支持 → KUDA CUDA 兼容层）
 ```
 
 ## 章节目录
@@ -100,6 +102,16 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统（支持 ARM
 | [18 EwokOS 常用库](18-libs.zh.md) | 基础库/图形库/窗口库/网络库速查；“我想干什么→用哪个库”对照表 | `system/*/libs/` |
 | [19 EwokOS 扩展库](19-extra-libs.zh.md) | `sw.extra`（SDL2/curses）与 `projects`（litehtml/cglm/ferox/portablegl/imgui/ffmpeg/widget++ 扩展控件）等选装库 | `sw.extra/`、`projects/` |
 | [25 运行时动态加载（dlopen）](25-dlopen.zh.md) | 为什么静态操作系统没有 `ld.so`；三部件设计——具备真正 W^X 的内核匿名窗口 + 缓存同步系统调用、`libdl` ELF 加载器、编译期生成的宿主 ABI 导出表；对象图、作用域与搜索路径；构建插件；`dltest` 自测 | `system/basic/libs/dl/`、`kernel/kernel/src/mm/mmu.c` |
+
+### 第 6 部分：GPU 与计算
+
+[13](13-graphics.zh.md) 的图形栈在这里继续深入：同一套用户态栈如何驱动四个
+真实 GPU 家族，以及一个 CUDA 兼容的计算层如何在手机级 GPU 上跑 LLM 推理。
+
+| 章节 | 内容 | 对应源码 |
+|------|------|----------|
+| [27 主流平台的 GPU 支持](27-gpu.zh.md) | 一套守护进程/IPC 形态驱动 VideoCore IV/VI/VII、Adreno 690 与 GA10B；零拷贝、粘性诚实 CPU 回退、缓存纪律；每机器着色器编译器与 `PGL_G3D`；各平台板级验证现状 | `system/gui/drivers/g2dd/`、`machines/*/system/libs/{videocore,adreno,ga10b,*compiler}` |
+| [28 KUDA：CUDA 兼容的计算层](28-kuda.zh.md) | `ku*`/`KU_*` driver API 子集（M0）；核心/BSP 分层与链接契约；模块/发射走查；内置 CPU 模拟器；Adreno 690 `ops.q8b` 后端的延迟批处理与 LLM 算子集；实测 decode 吞吐 | `projects/kuda/libs/kuda/`、`machines/qcom/8gen3/system/libs/kuda/` |
 
 ### 附录
 

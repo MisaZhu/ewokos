@@ -152,6 +152,52 @@
 | **ARGB** | Alpha-Red-Green-Blue | 每像素 32 位：8 位透明度+三通道颜色。 | 13 章 |
 | **字体渲染 / font** | — | 把字符轮廓转成像素点阵，由 fontd 服务提供。 | 13 章 |
 
+## 七之二、GPU 与计算
+
+| 术语 | 英文全称 | 含义与解释 | 出现于 |
+|---|---|---|---|
+| **BSP** | Board Support Package | 板级支持包：点亮特定板子芯片的每机器库/代码层；EwokOS 每个 GPU 家族在 `machines/<vendor>/<hw>` 下各有自己的 BSP。 | 27/28 章 |
+| **V3D** | — | Broadcom VideoCore 的 3D/计算块；版本 2.1（Pi 3）、4.2（Pi 4）、7.1（Pi 5）。 | 27 章 |
+| **QPU** | — | V3D 的 SIMD 向量处理单元；kernel 即 QPU 指令流。 | 27 章 |
+| **CSD** | Compute Shader Dispatch | 计算着色器派发：V3D 4.2+ 启动 compute kernel 的机制（Pi 5 的全部 GPU 工作都走它）。 | 27 章 |
+| **SRQ** | — | V3D 2.1 时代的 QPU 启动器（Pi 3 路径）。 | 27 章 |
+| **GMU** | Graphics Management Unit | 图形管理单元：Adreno 片上管理微控制器，经 RPMh 电源域启动。 | 27 章 |
+| **CP** | Command Processor | 命令处理器：Adreno 前端；驱动拥有其 ring 并提交 IB。 | 27/28 章 |
+| **RPMh** | Resource Power Manager hardened | Qualcomm 的电源域/时钟资源管理器固件接口。 | 27 章 |
+| **NIR** | New Intermediate Representation | mesa 的编译器中间表示；共享前端把 GLSL 降为 NIR，各机器后端消费它。 | 27 章 |
+| **ir3** | — | mesa freedreno 面向 Adreno 的着色器编译器后端（a6xx 目标）。 | 27/28 章 |
+| **SASS** | Shader ASSembly | NVIDIA 原生 GPU 机器指令集（GA10B 上为 sm_87）。 | 27 章 |
+| **cubin** | CUDA binary | CUDA 二进制：装着编译好的 NVIDIA GPU 代码（SASS）与 kernel 元数据的 ELF 容器。 | 27/28 章 |
+| **PTX** | Parallel Thread Execution | NVIDIA 虚拟指令集；KUDA 不做 JIT——离线用 `nvcc -cubin` 编译。 | 28 章 |
+| **JIT** | Just-In-Time compilation | 即时编译：加载/运行时才编译，而非提前编译。 | 28 章 |
+| **QMD** | Queue Meta Data | 队列元数据：NVIDIA 的发射描述符（GA10B 上为 v3.0），描述 compute 发射的 grid/block/参数。 | 27/28 章 |
+| **CE** | Copy Engine | 拷贝引擎：NVIDIA 的 DMA 拷贝引擎，无需 GR falcon 即可 blit。 | 27 章 |
+| **VIC** | Video Image Compositor | 视频图像合成器：Tegra 的独立 2D 引擎（填充/blit/缩放/旋转），已集成进 xwin。 | 27 章 |
+| **GMMU** | Graphics Memory Management Unit | 图形内存管理单元：GPU 的 MMU；GA10B 有真的（v2），VideoCore 没有（直接用物理地址）。 | 27 章 |
+| **SM** | Streaming Multiprocessor | 流式多处理器：NVIDIA 的计算簇单元（GA10B：8 个 SM）。 | 27/28 章 |
+| **GPC / TPC** | Graphics / Texture Processing Cluster | 图形/纹理处理簇：NVIDIA 在 SM 之上的层级（GA10B：1 GPC / 4 TPC）。 | 27 章 |
+| **UAV** | Unordered Access View | 无序访问视图：compute 着色器的可读写缓冲绑定（Adreno 的 SSBO 形态描述符）。 | 27 章 |
+| **CB0** | Constant Bank 0 | 常量 bank 0：Adreno 上恒等映射（`pa == iova`），NVIDIA 上 0x160 处放发射参数。 | 27/28 章 |
+| **IB** | Indirect Buffer | 间接缓冲：ring 引用的 GPU 命令缓冲；链式 IB 把多个发射合进一次提交。 | 28 章 |
+| **SSBO** | Shader Storage Buffer Object | 着色器存储缓冲对象：GLSL compute 的可读写缓冲绑定。 | 28 章 |
+| **warp** | — | 线程束：NVIDIA 的 32 线程调度单位；Adreno 的 wave 是 64（KUDA 在那里报告 warp 尺寸 64）。 | 28 章 |
+| **occupancy** | — | 占用率：给定寄存器/共享内存占用时每 SM 能装多少 block/warp；即 `kuOccupancy*` API。 | 28 章 |
+| **NDRange** | N-Dimensional Range | N 维执行范围：OpenCL 的 work-item 网格；每个 NDRange 一次 GPU 派发。 | 27 章 |
+| **KUDA** | — | EwokOS 的 CUDA driver API 兼容层（`ku*`/`KU_*` 前缀，保留 `CU*` 类型）。 | 28 章 |
+| **GEMV** | General Matrix-Vector multiply | 通用矩阵-向量乘：LLM decode 的带宽受限核心运算。 | 28 章 |
+| **RMSNorm** | Root Mean Square Normalization | 均方根归一化：Llama 系模型使用的归一化层。 | 28 章 |
+| **RoPE** | Rotary Position Embedding | 旋转位置编码：通过旋转 query/key 对施加的位置编码。 | 28 章 |
+| **SiLU** | Sigmoid Linear Unit | Sigmoid 线性单元：激活函数 x·sigmoid(x)，用于 Llama MLP。 | 28 章 |
+| **GQA** | Grouped-Query Attention | 分组查询注意力：多个 query 头共享 key/value 头的注意力变体。 | 28 章 |
+| **LLM** | Large Language Model | 大语言模型：Transformer 文本模型；KUDA 算子集在 Adreno 690 上跑它们的 decode。 | 27/28 章 |
+| **tok/s** | tokens per second | 每秒 token 数：decode 吞吐度量。 | 28 章 |
+| **Q4_K_M / Q6_K** | — | llama.cpp 的 K-quant 权重格式（4/6 位、按张量混合精度）。 | 28 章 |
+| **WPR** | Write Protected Region | 写保护区：GA10B 固件启动所用的安全 carve-out（WPR1）。 | 27 章 |
+| **PMU** | Power Management Unit | 电源管理单元：GA10B 上跑 RTOS 的电源微控制器；其 dmesg 环必须被 ack。 | 27 章 |
+| **FECS / GPCCS** | Front End / GPC Context Switch | 前端/GPC 上下文切换：负责上下文切换的 GR falcon 微控制器，启动时做 HS 签名。 | 27 章 |
+| **ACR-GSP** | Access Control Region – GPU System Processor | 访问控制区–GPU 系统处理器：NVIDIA 把 GPU 带出复位的安全启动路径。 | 27 章 |
+| **BPMP** | Boot and Power Management Processor | 启动与电源管理处理器：Tegra 上控制 GPU 时钟/复位的启动/电源协处理器。 | 27 章 |
+
 ## 八、通用概念
 
 | 术语 | 英文全称 | 含义与解释 | 出现于 |

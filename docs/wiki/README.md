@@ -52,6 +52,8 @@ Part 3  Userland (filesystem → init/shell → writing your own apps)
 Part 4  The full system (graphics → building images → flashing a real Pi)
    │
 Part 5  The ewokos library series (ecosystem overview → libc → common libs → extra libs → dlopen)
+   │
+Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer)
 ```
 
 ## Table of Contents
@@ -108,6 +110,17 @@ wonder "which library do I use for X", look here.
 | [18 Common Libraries](18-libs.md) | Quick reference for base/graphics/window/network libraries; an "I want to do X → use library Y" table | `system/*/libs/` |
 | [19 Extra Libraries](19-extra-libs.md) | Optional libraries in `sw.extra` (SDL2/curses) and `projects` (litehtml/cglm/ferox/portablegl/imgui/ffmpeg/widget++ extended widgets) | `sw.extra/`, `projects/` |
 | [25 Runtime Dynamic Loading (dlopen)](25-dlopen.md) | Why a static OS has no `ld.so`; the three-piece design — kernel anonymous window with real W^X + cache-sync syscall, the `libdl` ELF loader, and the build-time host ABI table; object graph, scope & search path; building a plugin; the `dltest` self-test | `system/basic/libs/dl/`, `kernel/kernel/src/mm/mmu.c` |
+
+### Part 6: GPU & Compute
+
+The graphics stack of [13](13-graphics.md) goes deeper here: how one user-space
+stack drives four real GPU families, and how a CUDA-compatible compute layer
+runs LLM inference on a phone-class GPU.
+
+| Chapter | Contents | Source |
+|------|------|----------|
+| [27 GPU Support Across the Mainstream Platforms](27-gpu.md) | One daemon/IPC shape for VideoCore IV/VI/VII, Adreno 690 and GA10B; zero copy, sticky honest CPU fallback, cache discipline; per-machine shader compilers and `PGL_G3D`; what is board-verified on each platform | `system/gui/drivers/g2dd/`, `machines/*/system/libs/{videocore,adreno,ga10b,*compiler}` |
+| [28 KUDA: a CUDA-Compatible Compute Layer](28-kuda.md) | The `ku*`/`KU_*` driver-API subset (M0); core/BSP split and link contract; module/launch walkthrough; the built-in CPU simulator; the Adreno 690 `ops.q8b` backend with deferred batching and LLM operator set; measured decode throughput | `projects/kuda/libs/kuda/`, `machines/qcom/8gen3/system/libs/kuda/` |
 
 ### Appendix
 
