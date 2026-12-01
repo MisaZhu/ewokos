@@ -7,6 +7,7 @@
 #include <ewoksys/vfs.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/syscall.h>
+#include <ewoksys/proc.h>
 #include <ewoksys/klog.h>
 #include <fcntl.h>
 #include <sd/sd.h>
@@ -145,6 +146,9 @@ static int _boot_mode = 0;
  * partition's first LBA; all block callbacks add it on every transfer. */
 static int _nvme_mode = 0;
 static uint64_t _nvme_partition_start = 0;
+/* Last LBA (inclusive) of the mounted partition; the raw block interface
+ * below refuses writes inside [_nvme_partition_start, _nvme_partition_end]. */
+static uint64_t _nvme_partition_end = 0;
 #endif
 
 static int usb_msc_io(int write, int32_t sector, void* buf, uint32_t count) {
@@ -357,7 +361,11 @@ static int nvme_find_first_ext3(uint64_t* start_lba) {
                     for (int j = 7; j >= 0; j--)
                         first = (first << 8) | e[32 + j];
                     if (first != 0 && nvme_probe_ext3_magic(first)) {
+                        uint64_t last = 0;
+                        for (int j = 7; j >= 0; j--)
+                            last = (last << 8) | e[40 + j];
                         *start_lba = first;
+                        _nvme_partition_end = last >= first ? last : first;
                         found = 1;
                     }
                 }
@@ -377,10 +385,15 @@ static int nvme_find_first_ext3(uint64_t* start_lba) {
         for (int i = 0; i < 4; i++) {
             const uint8_t* e = buf + 0x1be + i * 16;
             uint32_t first = 0;
-            for (int j = 3; j >= 0; j--)
+            uint32_t count = 0;
+            for (int j = 3; j >= 0; j--) {
                 first = (first << 8) | e[8 + j];
+                count = (count << 8) | e[12 + j];
+            }
             if (first != 0 && nvme_probe_ext3_magic(first)) {
                 *start_lba = first;
+                _nvme_partition_end = count != 0 ?
+                        (uint64_t)first + count - 1 : first;
                 return 0;
             }
         }
@@ -389,8 +402,59 @@ static int nvme_find_first_ext3(uint64_t* start_lba) {
     /* No partition table matched: a raw ext image spanning the whole
      * namespace. */
     if (nvme_probe_ext3_magic(0)) {
+        uint64_t total = bsp_nvme_get_block_count();
         *start_lba = 0;
+        _nvme_partition_end = total != 0 ? total - 1 : 0;
         return 0;
+    }
+    return -1;
+}
+
+/* Raw block access for the other partitions of the boot disk (ESP tools).
+ * One request moves at most SDFSD_BLK_MAX_LBAS; the bsp serialises the
+ * controller and bounds every command, so a worker never parks here. */
+static int nvme_blk_cntl(int from_pid, int cmd, proto_t* in, proto_t* out) {
+    uint32_t lba_size = nvme_lba_size();
+    uint64_t total = bsp_nvme_get_block_count();
+
+    if (cmd == SDFSD_CMD_BLK_INFO) {
+        PF->addi(out, (int32_t)lba_size)->addi64(out, (int64_t)total)
+          ->addi64(out, (int64_t)_nvme_partition_start)
+          ->addi64(out, (int64_t)_nvme_partition_end);
+        return 0;
+    }
+
+    procinfo_t pinfo;
+    if (proc_info(from_pid, &pinfo) != 0 || pinfo.uid != 0)
+        return -1;
+
+    uint64_t lba = (uint64_t)proto_read_int64(in);
+    uint32_t count = (uint32_t)proto_read_int(in);
+    if (count == 0 || count > SDFSD_BLK_MAX_LBAS || lba_size == 0 ||
+            lba >= total || count > total - lba)
+        return -1;
+    uint32_t bytes = count * lba_size;
+
+    if (cmd == SDFSD_CMD_BLK_READ) {
+        void* buf = malloc(bytes);
+        if (buf == NULL)
+            return -1;
+        int ret = bsp_nvme_read(lba, buf, count) == (int32_t)count ? 0 : -1;
+        if (ret == 0)
+            PF->add(out, buf, bytes);
+        free(buf);
+        return ret;
+    }
+    if (cmd == SDFSD_CMD_BLK_WRITE) {
+        int32_t sz = 0;
+        const void* data = proto_read(in, &sz);
+        if (data == NULL || sz != (int32_t)bytes)
+            return -1;
+        /* never let an ESP tool scribble over the live rootfs */
+        if (lba <= _nvme_partition_end &&
+                lba + count - 1 >= _nvme_partition_start)
+            return -1;
+        return bsp_nvme_write(lba, data, count) == (int32_t)count ? 0 : -1;
     }
     return -1;
 }
@@ -1112,6 +1176,10 @@ static int usb_wait_ready(void) {
 static int sdext_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
         proto_t* in, proto_t* out, void* p) {
     (void)dev; (void)from_pid; (void)in; (void)p;
+#ifdef SDFSD_HAS_NVME
+    if (cmd >= SDFSD_CMD_BLK_INFO && cmd <= SDFSD_CMD_BLK_WRITE)
+        return _nvme_mode ? nvme_blk_cntl(from_pid, cmd, in, out) : -1;
+#endif
     if (cmd != USBFS_CMD_STATS)
         return -1;
     usbfs_stats_t stats;
@@ -1190,8 +1258,9 @@ int main(int argc, char** argv) {
             klog("sdfsd: no ext3 partition on the nvme disk!\n");
             return -1;
         }
-        klog("sdfsd: nvme rootfs partition lba=%llu blocks=%llu lba_size=%u\n",
+        klog("sdfsd: nvme rootfs partition lba=%llu..%llu blocks=%llu lba_size=%u\n",
                 (unsigned long long)_nvme_partition_start,
+                (unsigned long long)_nvme_partition_end,
                 (unsigned long long)bsp_nvme_get_block_count(),
                 nvme_lba_size());
     }

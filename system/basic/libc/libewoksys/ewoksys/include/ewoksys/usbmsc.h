@@ -35,6 +35,17 @@ typedef struct {
  * unplug. The generic umount command is DEV_CMD_UMOUNT in ewoksys/vdevice.h. */
 #define USBFS_CMD_QUIT    21 /* device gone: best-effort flush and stop */
 
+/* Raw block access served by sdfsd on its rootfs node in NVMe ("-n") mode.
+ * The rootfs daemon is the only controller owner, so tools that must reach
+ * the other partitions of the boot disk (espwrite updating the FAT32 ESP)
+ * go through it instead of bringing up a second NVMe driver.  Units are the
+ * disk's own LBAs; WRITE is root-only and refuses any range that overlaps
+ * the mounted rootfs partition. */
+#define SDFSD_CMD_BLK_INFO  23 /* out: lba_size, lba_count(int64), part_start(int64), part_end(int64) */
+#define SDFSD_CMD_BLK_READ  24 /* in: lba(int64), count; out: count*lba_size data */
+#define SDFSD_CMD_BLK_WRITE 25 /* in: lba(int64), count, data; out: none (status only) */
+#define SDFSD_BLK_MAX_LBAS  8u
+
 /* max sectors per USBMSC_CMD_READ/WRITE request */
 #define USBMSC_MAX_SECTORS 8u
 
