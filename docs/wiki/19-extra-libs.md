@@ -58,10 +58,10 @@ vim. It consists of two static libraries:
 
 ### The SDL2 Family — a Cross-Platform Multimedia Layer
 
-[system/xwin/libs/SDL2/](../../system/xwin/libs/SDL2/) comes from the "Raspberry
+[projects/sdl2/](../../projects/sdl2/) comes from the "Raspberry
 Pi Baremetal" port — a complete set of SDL2 and its official extension
-libraries, now built in the core `xwin` phase (the `sdltest` tool and the
-`sdl_tetris` demo stay here in `sw.extra/bin/` and `sw.extra/apps/`):
+libraries, now built in the `projects` phase (the `sdltest` tool stays here
+in `sw.extra/bin/`):
 
 | Library | Link name | Purpose |
 |----|--------|------|
@@ -164,7 +164,7 @@ extension libraries. Their source code itself is a fine example of "porting
 | I want to… | Use this library | Where |
 |--------|----------|------|
 | build fullscreen text/character UIs (menus, panels) | curses (libcurses + libterminfo) | `sw.extra/libs/curses` |
-| write games/multimedia with SDL (cross-platform) | SDL2 + image/mixer/ttf/gfx | `system/xwin/libs/SDL2` |
+| write games/multimedia with SDL (cross-platform) | SDL2 + image/mixer/ttf/gfx | `projects/sdl2` |
 | embed web/video widgets in a window | widget++ (WidgetWebview/WidgetVideo) | `projects/video/libs/widget++` |
 | render HTML/CSS pages | litehtml + gumbo | `projects/browser/libs` |
 | do 3D/2D graphics math | cglm | `projects/saver/libs` |

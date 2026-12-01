@@ -53,6 +53,12 @@ void set_pte_permission(page_table_entry_t* pte, uint32_t permission);
 #define PTE_ATTR_WRTHR           2
 #define PTE_ATTR_WRBACK_ALLOCATE 3
 #define PTE_ATTR_STRONG_ORDER    4
+/* Same slot as arm/aarch64/x86 so the shared svc.c sys_mem_map paths
+ * compile. Without Svpbmt the base RV64 PTE has no cache-attribute field:
+ * set_pte_flags only acts under C906_EXTEND, where NOCACHE is aliased to
+ * the DEV encoding (conservative, ordering-safe) until a real NC encoding
+ * is validated on hardware. */
+#define PTE_ATTR_NOCACHE         5
 
 int32_t  map_page(page_dir_entry_t *vm, 
   uint32_t virtual_addr, 

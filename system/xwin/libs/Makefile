@@ -1,13 +1,12 @@
 all: x_libs
 	@echo "all done."
 
-DIRS = x x++ widget++ SDL2
+DIRS = x x++ widget++
 x_libs: $(DIRS)
 
-# build chain: x -> x++ -> widget++; SDL2's video backend sits on libx
+# build chain: x -> x++ -> widget++
 x++: x
 widget++: x++
-SDL2: x
 
 $(DIRS):
 	@$(MAKE) -C $@
