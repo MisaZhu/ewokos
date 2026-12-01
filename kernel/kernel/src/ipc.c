@@ -723,6 +723,7 @@ int32_t proc_ipc_wait(context_t* ctx, struct st_proc* serv_proc, proc_t* proc) {
         ipc_wait_item_set_server(item, serv_proc);
     }
     proc_ipc_server_unlock(&serv_proc->space->ipc_server);
+    proc->info.wait_for = serv_proc->info.pid;
     proc_block(ctx, proc);
     return 0;
 }
@@ -1089,6 +1090,7 @@ static int32_t proc_ipc_wait_pool(context_t* ctx, proc_t* serv_proc, proc_t* pro
         ipc_wait_item_set_server(item, serv_proc);
     }
     proc_ipc_server_unlock(server);
+    proc->info.wait_for = serv_proc->info.pid;
     proc_block(ctx, proc);
     return 0;
 }
@@ -1128,6 +1130,7 @@ static int32_t proc_ipc_wait_requester(context_t* ctx, proc_t* serv_proc, proc_t
         ipc_wait_item_set_server(item, serv_proc);
     }
     proc_ipc_server_unlock(server);
+    proc->info.wait_for = serv_proc->info.pid;
     proc_block(ctx, proc);
     return 0;
 }
@@ -1489,6 +1492,9 @@ void proc_ipc_get_return(context_t* ctx, int32_t serv_pid, uint32_t uid, proto_t
 
         if((ipc->call_id & IPC_NON_RETURN) == 0) {
             ctx->gpr[0] = -1;
+            /* Record the server we are parked on so BLOCK-state wait graphs
+             * are observable (top reads procinfo.wait_for via vsyscall). */
+            client_proc->info.wait_for = serv_pid;
             proc_block(ctx, client_proc);
             return;
         }
