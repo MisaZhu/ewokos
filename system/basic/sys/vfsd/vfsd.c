@@ -26,9 +26,6 @@ static void vfsd_init(void) {
 
     queue_init(&_zombie_tasks);
     pthread_mutex_init(&_driver_async_worker.lock, NULL);
-    queue_init(&_driver_async_worker.jobs);
-    pthread_mutex_init(&_driver_kids_results_lock, NULL);
-    queue_init(&_driver_kids_results);
     pthread_rwlock_init(&_vfs_lock, NULL);
     _nodes_hash = hashmap_new(0);
     if(_nodes_hash != NULL) {

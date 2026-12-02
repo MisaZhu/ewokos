@@ -198,6 +198,30 @@ static int32_t copy_on_write(proc_t* proc, ewokos_addr_t v_addr) {
         return -1;
     v_addr = ALIGN_DOWN(v_addr, PAGE_SIZE);
     ewokos_addr_t phy_addr = resolve_phy_address(proc->space->vm, v_addr);
+
+    /*
+     * The page is there and this space holds its only reference: there is
+     * nobody to copy it away from, it only has to become writable. That is
+     * also what is found when another thread of the same proc took the same
+     * fault first and has already backed or un-shared the page - threads
+     * faulting together are served one after the other under the kernel
+     * lock. Copying again would free the very page the first thread is
+     * storing into at this moment: its stores are lost, and they land in a
+     * page that is back in the allocator.
+     */
+    if(phy_addr != 0) {
+        uint32_t ri = page_ref_index(phy_addr);
+        if(ri < _pages_ref.max && _pages_ref.refs[ri] == 1) {
+            if(map_page(proc->space->vm, v_addr, phy_addr,
+                    AP_RW_RW, PTE_ATTR_WRBACK) != 0)
+                return -1;
+            if(v_addr >= USER_STACK_BOTTOM && v_addr < USER_STACK_TOP)
+                arch_mark_stack_pte_noexec(proc->space->vm, v_addr);
+            flush_tlb();
+            return 0;
+        }
+    }
+
     char *page = kalloc_page();
     if(page == NULL) {
         return -1;
@@ -215,13 +239,22 @@ static int32_t copy_on_write(proc_t* proc, ewokos_addr_t v_addr) {
                 v_addr,
                 V2P(page),
                 AP_RW_RW, PTE_ATTR_WRBACK) != 0) {
+        unmap_page_ref_commit();
         kfree_page(page);
         return -1;
     }
     if(v_addr >= USER_STACK_BOTTOM && v_addr < USER_STACK_TOP)
         arch_mark_stack_pte_noexec(proc->space->vm, v_addr);
+    unmap_page_ref_commit();
     flush_tlb();
     return 0;
+}
+
+/* Same backing step for the syscall-boundary checks (user_read_ok /
+ * user_write_ok in proc.c), which run it before the kernel touches a user
+ * buffer so an allocation failure fails the syscall instead of faulting. */
+int32_t proc_fault_in_page(proc_t* proc, ewokos_addr_t v_addr) {
+    return copy_on_write(proc, v_addr);
 }
 
 static inline uint8_t is_user_heap_or_stack_fault(proc_t* proc, ewokos_addr_t addr_fault) {
@@ -310,17 +343,53 @@ void abort_guard_leave(uint32_t core) {
  * <kernel/irq.h>.
  */
 
+/*
+ * A fault taken in USER mode is handled under the kernel lock, exactly like a
+ * syscall or an irq. Ending the faulting proc walks the task table, the ipc
+ * and semaphore queues, the kevent queue and the scheduler, and the dump goes
+ * through the kernel printf with its single static buffer. Several threads of
+ * one proc can fault on different cores at the same moment (a thread started
+ * on a bad entry is enough); doing all of that unserialized against each other
+ * and against the cores that ARE inside the kernel corrupts those structures.
+ *
+ * The current task is looked up again once the lock is held. It may have been
+ * ended from another core (its proc faulted or was killed there) while it was
+ * still in user mode here, and trapped before the kick arrived: NULL then
+ * means "nothing left to end", NOT a kernel fault. Halting on it stopped the
+ * core for good, together with every task bound to that core.
+ *
+ * User mode never holds the lock; the check only keeps a broken caller from
+ * deadlocking on itself.
+ */
+proc_t* abort_user_enter(uint32_t* locked) {
+    *locked = 0;
+    if(kernel_lock_check() == 0) {
+        kernel_lock();
+        *locked = 1;
+    }
+    return get_current_proc();
+}
+
+/* the fault was resolved: back to the task */
+void abort_user_leave(uint32_t locked) {
+    if(locked != 0)
+        kernel_unlock();
+}
+
+/* End the proc of the faulting task - or, with cproc NULL, just leave the
+ * already ended context - and switch to the next task. */
+void abort_user_kill(context_t* ctx, proc_t* cproc, uint32_t locked) {
+    proc_exit(ctx, cproc != NULL ? proc_get_proc(cproc) : NULL, -1);
+    if(locked != 0)
+        kernel_unlock();
+}
+
 void undef_abort_handler(context_t* ctx, uint32_t status) {
     (void)ctx;
     (void)status;
     __irq_disable();
     uint32_t core = abort_guard_enter("undef");
-    proc_t* cproc = get_current_proc();
-    if(cproc == NULL) {
-        printf("_kernel, undef instrunction abort!! (core %d)\n", core);
-        dump_ctx(ctx);
-        halt();
-    }
+    uint32_t locked = 0;
 
     if(abort_from_kernel(ctx)) {
         printf("_kernel, undef instruction abort in KERNEL mode!! (core %d) - kernel bug\n", core);
@@ -328,11 +397,18 @@ void undef_abort_handler(context_t* ctx, uint32_t status) {
         halt();
     }
 
+    proc_t* cproc = abort_user_enter(&locked);
+    if(cproc == NULL) {
+        abort_user_kill(ctx, NULL, locked);
+        abort_guard_leave(core);
+        return;
+    }
+
     printf("pid: %d(%s), undef instrunction abort!! (core %d)\n", cproc->info.pid, cproc->info.cmd, core);
     dump_ctx(&cproc->ctx);
 
     push_proc_core_dump(cproc, ctx, KEV_CORE_DUMP_UNDEF, status, (ewokos_addr_t)ctx->pc);
-    proc_exit(ctx, proc_get_proc(cproc), -1);
+    abort_user_kill(ctx, cproc, locked);
     abort_guard_leave(core);
 }
 
@@ -340,12 +416,19 @@ void prefetch_abort_handler(context_t* ctx, uint32_t status) {
     (void)ctx;
     __irq_disable();
     uint32_t core = abort_guard_enter("prefetch");
+    uint32_t locked = 0;
 
-    proc_t* cproc = get_current_proc();
-    if(cproc == NULL) {
-        printf("_kernel, prefetch abort!! (core %d)\n", core);
+    if(abort_from_kernel(ctx)) {
+        printf("_kernel, prefetch abort in KERNEL mode!! (core %d) code:0x%x - kernel bug\n", core, status);
         dump_ctx(ctx);
         halt();
+    }
+
+    proc_t* cproc = abort_user_enter(&locked);
+    if(cproc == NULL) {
+        abort_user_kill(ctx, NULL, locked);
+        abort_guard_leave(core);
+        return;
     }
     /*kprintf("handle prefetch abort: %d, status: 0x%x, addr: 0x%x\n", cproc->info.pid, status, ctx->pc);
 
@@ -363,19 +446,13 @@ void prefetch_abort_handler(context_t* ctx, uint32_t status) {
     }
     */
 
-    if(abort_from_kernel(ctx)) {
-        printf("_kernel, prefetch abort in KERNEL mode!! (core %d) code:0x%x - kernel bug\n", core, status);
-        dump_ctx(ctx);
-        halt();
-    }
-
     printf("pid: %d(%s), prefetch abort!! (core %d) code:0x%x\n", cproc->info.pid, cproc->info.cmd, core, status);
     arch_dump_prefetch_extra(ctx);
     dump_ctx(&cproc->ctx);
     arch_dump_user_fault(cproc, ctx);
 
     push_proc_core_dump(cproc, ctx, KEV_CORE_DUMP_PREFETCH, status, (ewokos_addr_t)ctx->pc);
-    proc_exit(ctx, proc_get_proc(cproc), -1);
+    abort_user_kill(ctx, cproc, locked);
     abort_guard_leave(core);
 }
 
@@ -383,14 +460,16 @@ void data_abort_handler(context_t* ctx, ewokos_addr_t addr_fault, uint32_t statu
     (void)ctx;
     __irq_disable();
     uint32_t core = abort_guard_enter("data");
-    proc_t* cproc = get_current_proc();
-    if(cproc == NULL) {
-        printf("_kernel, data abort!! core: %d, at: 0x%llX status: 0x%X\n", 
-            get_core_id(), (unsigned long long)addr_fault, status);
-        dump_ctx(ctx);
-        halt();
-    }
+    uint32_t locked = 0;
+    proc_t* cproc = NULL;
     if(abort_from_kernel(ctx)) {
+        cproc = get_current_proc();
+        if(cproc == NULL) {
+            printf("_kernel, data abort!! core: %d, at: 0x%llX status: 0x%X\n", 
+                get_core_id(), (unsigned long long)addr_fault, status);
+            dump_ctx(ctx);
+            halt();
+        }
         /* Kernel-mode access to the CURRENT proc's user heap/stack is legal:
          * syscalls copy results straight into user buffers (e.g. memcpy in
          * sys_get_sys_info). SYS_MALLOC_RELEASE leaves unmapped holes in that
@@ -424,6 +503,13 @@ void data_abort_handler(context_t* ctx, ewokos_addr_t addr_fault, uint32_t statu
     }
     //kprintf("handle data abort: %d, 0x%x, 0x%x\n", cproc->info.pid, status, addr_fault);
 
+    cproc = abort_user_enter(&locked);
+    if(cproc == NULL) {
+        abort_user_kill(ctx, NULL, locked);
+        abort_guard_leave(core);
+        return;
+    }
+
     uint32_t err = 0;
     const char* errmsg = "";
     ewokos_addr_t legel_addr_base = (cproc->space != NULL) ? cproc->space->rw_heap_base : 0;
@@ -437,15 +523,8 @@ void data_abort_handler(context_t* ctx, ewokos_addr_t addr_fault, uint32_t statu
 
     if(recoverable) {
         if(in_user_heap_or_stack) {
-            if (kernel_lock_check() > 0) {
-                abort_guard_leave(core);
-                return;
-            }
-
-            kernel_lock();
-            int32_t res = copy_on_write(cproc, addr_fault);
-            kernel_unlock();
-            if(res == 0) {
+            if(copy_on_write(cproc, addr_fault) == 0) {
+                abort_user_leave(locked);
                 abort_guard_leave(core);
                 return;
             }
@@ -481,7 +560,7 @@ void data_abort_handler(context_t* ctx, ewokos_addr_t addr_fault, uint32_t statu
     dump_ctx(ctx);
     arch_dump_user_fault(cproc, ctx);
     push_proc_core_dump(cproc, ctx, KEV_CORE_DUMP_DATA, status, addr_fault);
-    proc_exit(ctx, proc_get_proc(cproc), -1);
+    abort_user_kill(ctx, cproc, locked);
     abort_guard_leave(core);
 }
 

@@ -47,34 +47,92 @@
 #define IPC_WAKE_BATCH_LIMIT 2
 
 /* ----------------------------------------------------------------------
- * Syscall-boundary validation for a caller-supplied proto_t package.
+ * Syscall-boundary access to a caller-supplied proto_t package.
  *
- * proto_t embeds an inline buffer[] AND a nested `data` pointer, and the
- * IPC paths dereference BOTH: they read p->size / p->total_size / p->data
- * from the struct, then proto_copy() either reads `size` bytes out of
- * p->data (call, set_return) or writes up to `total_size` bytes into it
- * (get_return, get_arg). The kernel image is mapped at KERNEL_BASE in
- * every address space, so an unchecked p or p->data at/above KERNEL_BASE
- * would let a caller steer those copies into kernel memory - and the write
- * paths would become a kernel-write primitive. user_ptr_ok() is the shared
- * range predicate (see proc.c); this wraps it for the two-level shape.
+ * proto_t embeds an inline buffer[] AND a nested `data` pointer with its
+ * size / total_size, and all of it is caller memory: a wrong pointer must
+ * fail the call instead of faulting the kernel, and nothing read from the
+ * struct may be trusted twice. IPC syscalls hold kernel_lock, so the
+ * mappings cannot change under them, but another thread of the caller is
+ * free to rewrite the struct from user mode on another core between a
+ * check and the use it was meant to cover.
  *
- * NULL p (no payload) and p->data == NULL (empty proto) are both legal:
- * every deref site skips them. Otherwise the struct and the nested buffer
- * must lie in user VA; the buffer is bounded by max(size,total_size) so the
- * read paths (size) and write paths (total_size) are both covered. The
- * inline-buffer case passes naturally: p->data == (void*)p (buffer is the
- * first member), which the struct check already placed in user VA.
+ * So the struct is validated, its fields are read ONCE into a kernel-side
+ * view, and only the view is used from there on:
+ *  - user_proto_src() - the package is copied OUT of (call, set_return):
+ *    bounds the payload by PROTO_MAX_SIZE and makes it readable.
+ *  - user_proto_peek() + user_proto_fill() - the package is copied INTO
+ *    (get_return, get_arg): the payload is stored straight into the
+ *    caller's buffer. The kernel's proto_copy() is never run on a caller
+ *    struct - it frees and reallocates `data` with the kernel allocator.
+ *
+ * user_read_ok()/user_write_ok() walk the page tables (see proc.c), so an
+ * in-range but unmapped or read-only buffer is refused here too.
  * ---------------------------------------------------------------------- */
-static inline bool user_proto_ok(proc_t* proc, proto_t* p) {
+typedef struct {
+    void*    data;
+    uint32_t size;
+    uint32_t total_size;
+} user_proto_view_t;
+
+static bool user_proto_peek(proc_t* proc, proto_t* p, bool write, user_proto_view_t* view) {
+    view->data = NULL;
+    view->size = 0;
+    view->total_size = 0;
     if(p == NULL)
         return true;
-    if(!user_ptr_ok(proc, (ewokos_addr_t)p, sizeof(proto_t)))
+    if(write ? !user_write_ok(proc, (ewokos_addr_t)p, sizeof(proto_t)) :
+            !user_read_ok(proc, (ewokos_addr_t)p, sizeof(proto_t)))
         return false;
-    if(p->data == NULL)
+    volatile proto_t* vp = p;
+    view->data = vp->data;
+    view->size = vp->size;
+    view->total_size = vp->total_size;
+    return true;
+}
+
+/* NULL p (no payload) and an empty package are both legal and give size 0. */
+static bool user_proto_src(proc_t* proc, proto_t* p, user_proto_view_t* view) {
+    if(!user_proto_peek(proc, p, false, view))
+        return false;
+    if(view->data == NULL || view->size == 0) {
+        view->data = NULL;
+        view->size = 0;
         return true;
-    ewokos_addr_t n = (p->size > p->total_size) ? p->size : p->total_size;
-    return user_ptr_ok(proc, (ewokos_addr_t)p->data, n);
+    }
+    if(view->size > PROTO_MAX_SIZE)
+        return false;
+    return user_read_ok(proc, (ewokos_addr_t)view->data, view->size);
+}
+
+/*
+ * Store size bytes into the caller's package described by view, which the
+ * caller has already checked to be big enough. Returns -1 when the buffer
+ * the package points at cannot be written.
+ */
+static int32_t user_proto_fill(proc_t* proc, proto_t* p, const user_proto_view_t* view, const void* data, uint32_t size) {
+    if(size > 0) {
+        if(data == NULL || size > view->total_size ||
+                !user_write_ok(proc, (ewokos_addr_t)view->data, size))
+            return -1;
+        memcpy(view->data, data, size);
+    }
+    p->size = size;
+    p->offset = 0;
+    p->pre_alloc = false;
+    return 0;
+}
+
+/* a parked buffer bigger than this goes back to the allocator instead of
+ * staying with the slot for the next request */
+#define IPC_PROTO_KEEP_MAX (64*1024)
+
+static inline void ipc_proto_drop(proto_t* proto) {
+    if(proto->data != NULL && proto->data != proto->buffer &&
+            proto->total_size > IPC_PROTO_KEEP_MAX)
+        proto_release(proto);
+    else
+        proto_clear(proto);
 }
 
 /* ----------------------------------------------------------------------
@@ -224,7 +282,7 @@ static inline bool ipc_taskq_is_head_slot(const ipc_server_t* server, const ipc_
 static inline void ipc_task_reset(ipc_task_t* ipc) {
     if(ipc == NULL)
         return;
-    proto_clear(&ipc->arg_ret);
+    ipc_proto_drop(&ipc->arg_ret);
     ipc->uid = 0;
     ipc->counter = 0;
     ipc->state = IPC_IDLE;
@@ -245,33 +303,61 @@ static inline void ipc_task_reset(ipc_task_t* ipc) {
 int32_t proc_ipc_setup(context_t* ctx, ewokos_addr_t entry, ewokos_addr_t extra_data, uint32_t flags) {
     (void)ctx;
     proc_t* cproc = get_current_proc();
-    cproc->space->ipc_server.entry = entry;
-    cproc->space->ipc_server.extra_data = extra_data;
-    cproc->space->ipc_server.flags = flags;
+    proc_t* owner = proc_get_proc(cproc);
+    if(owner == NULL || owner->space == NULL)
+        return -1;
+    ipc_server_t* server = &owner->space->ipc_server;
     /*
      * IPC_MULTI_TASK / IPC_MULTI_CORE: the server proc itself never
      * executes ipc handlers. Every incoming request is served by a
      * kernel-spawned worker thread inside this proc, so requests run
      * concurrently and the server's main context is left untouched.
      */
-    cproc->space->ipc_server.multi_task =
-            ((flags & (IPC_MULTI_TASK | IPC_MULTI_CORE)) != 0);
+    bool multi_task = ((flags & (IPC_MULTI_TASK | IPC_MULTI_CORE)) != 0);
+
     /*
-     * Worker pool slot array, allocated for both pool modes; the pool
-     * starts EMPTY - slots are filled on demand by ipc_pool_assign() as
-     * requests arrive. Sizing differs by mode: IPC_MULTI_TASK gets the
-     * proc's own thread limit (max_task_per_proc) as its worker budget;
-     * IPC_MULTI_CORE keeps at most ONE worker per core, so the array
-     * only needs _sys_info.cores slots.
+     * Requests in flight were accepted under the current serving model and
+     * are completed by it (queue head + saved_state, or pool slot + worker).
+     * Switching the model under them would hand their SYS_IPC_END to the
+     * other one, which has nothing of theirs to finish.
      */
-    ipc_server_t* server = &cproc->space->ipc_server;
-    if(server->multi_task && server->pool == NULL) {
-        uint32_t num = ((flags & IPC_MULTI_CORE) != 0) ?
-                _sys_info.cores : _kernel_config.max_task_per_proc;
-        server->pool = (ipc_pool_worker_t*)kmalloc(num*sizeof(ipc_pool_worker_t));
-        memset(server->pool, 0, num*sizeof(ipc_pool_worker_t));
-        server->pool_num = num;
+    if(server->entry != 0 && server->multi_task != multi_task &&
+            (server->task_num > 0 || server->working || server->do_switch))
+        return -1;
+
+    /* Everything that can fail goes first: a refused setup changes nothing. */
+    if(multi_task) {
+        /*
+         * Worker pool slot array, allocated for both pool modes; the pool
+         * starts EMPTY - slots are filled on demand by ipc_pool_assign() as
+         * requests arrive. Sizing differs by mode: IPC_MULTI_TASK gets the
+         * proc's own thread limit (max_task_per_proc) as its worker budget;
+         * IPC_MULTI_CORE keeps at most ONE worker per core, so the array
+         * only needs _sys_info.cores slots.
+         */
+        if(server->pool == NULL) {
+            uint32_t num = ((flags & IPC_MULTI_CORE) != 0) ?
+                    _sys_info.cores : _kernel_config.max_task_per_proc;
+            ipc_pool_worker_t* pool = (ipc_pool_worker_t*)kmalloc(num*sizeof(ipc_pool_worker_t));
+            if(pool == NULL)
+                return -1;
+            memset(pool, 0, num*sizeof(ipc_pool_worker_t));
+            server->pool = pool;
+            server->pool_num = num;
+        }
     }
+    else {
+        /* the handler runs on the main context's own handler stack; it has
+         * to exist before the first request is accepted, not be found
+         * missing in the middle of the switch that delivers it */
+        if(!proc_inject_stack_ready(owner, &server->stack))
+            return -1;
+    }
+
+    server->entry = entry;
+    server->extra_data = extra_data;
+    server->flags = flags;
+    server->multi_task = multi_task;
     return 0;
 }
 
@@ -385,7 +471,13 @@ int32_t proc_ipc_do_task(context_t* ctx, proc_t* serv_proc, uint32_t core) {
     proc_lock_enter();
     proc_save_state(serv_proc, &serv_proc->space->ipc_server.saved_state, &serv_proc->space->ipc_server.saved_ipc_res);
     serv_proc->space->ipc_server.do_switch = true;
-    serv_proc->space->ipc_server.restore_pending = 0;
+    /*
+     * restore_pending is left alone. When set, the server is still on a cpu
+     * running a handler the watchdog gave up on, and proc->ctx already holds
+     * the scene to go back to: clearing it here would let the next switch
+     * save that dead handler's frame over it, and this request would then
+     * "return" into the dead handler instead of the main loop.
+     */
     proc_lock_leave();
 
     if((ipc->call_id & IPC_LAZY) == 0) {
@@ -423,12 +515,19 @@ static void ipc_free(ipc_task_t* ipc) {
  * FIFO ring tail otherwise. Returns NULL when no slot is available - the
  * caller then blocks the client on the server's wait queue. On success
  * the server is armed with the IPC timeout watchdog.
+ *
+ * data/size is the argument payload the caller has already validated
+ * (user_proto_src). When the kernel cannot hold a copy of it the slot is
+ * given back, NULL is returned and *nomem is set: that is not a "server
+ * busy" condition and nothing will wake a client parked for it.
  */
-ipc_task_t* proc_ipc_req(proc_t* serv_proc, proc_t* client_proc, int32_t call_id, proto_t* arg) {
+ipc_task_t* proc_ipc_req(proc_t* serv_proc, proc_t* client_proc, int32_t call_id, const void* data, uint32_t size, bool* nomem) {
     ipc_server_t* server = &serv_proc->space->ipc_server;
     ipc_task_t* ipc = NULL;
     //kprintf("ipc timeout check %d\n", usec);
 
+    if(nomem != NULL)
+        *nomem = false;
     proc_ipc_server_lock(server);
 
     if(ipc_taskq_is_full(server)) {
@@ -484,7 +583,13 @@ ipc_task_t* proc_ipc_req(proc_t* serv_proc, proc_t* client_proc, int32_t call_id
         }
     }
 
-    _ipc_uid++;
+    /*
+     * The uid travels back to the caller as the (signed) result of
+     * SYS_IPC_CALL, where anything negative reads as an error and -1 as
+     * "retry": keep it inside 1..INT32_MAX. 0 marks a free slot.
+     */
+    if(++_ipc_uid > 0x7fffffff)
+        _ipc_uid = 1;
     ipc_task_reset(ipc);
     ipc->uid = _ipc_uid;
     ipc->state = IPC_BUSY;
@@ -505,8 +610,14 @@ ipc_task_t* proc_ipc_req(proc_t* serv_proc, proc_t* client_proc, int32_t call_id
             client_proc->space->interrupt.state == INTR_STATE_WORKING) ? 1 : 0;
     ipc->call_id = call_id;
     ipc->counter = 0;
-    if(arg != NULL && arg->data != NULL) {
-        proto_copy(&ipc->arg_ret, arg->data, arg->size);
+    if(data != NULL && size > 0 &&
+            proto_copy(&ipc->arg_ret, data, size) != 0) {
+        /* not queued yet (the push is below): just hand the slot back */
+        ipc_task_reset(ipc);
+        if(nomem != NULL)
+            *nomem = true;
+        proc_ipc_server_unlock(server);
+        return NULL;
     }
     if(server->multi_task)
         server->task_num++;
@@ -678,6 +789,7 @@ void proc_ipc_clear(proc_t* serv_proc) {
     server->task_tail = 0;
     server->task_num = 0;
     server->do_switch = false;
+    server->working = false;
     server->restore_pending = 0;
     proc_ipc_server_unlock(server);
 
@@ -1245,6 +1357,19 @@ void proc_ipc_wakeup_all(struct st_proc* serv_proc) {
  * ====================================================================== */
 
 /*
+ * The calling context's reply slot now waits for exactly this request.
+ * SYS_IPC_SET_RETURN only delivers into a slot still waiting for its uid,
+ * so a reply that comes in after the client gave the request up (or moved
+ * on to another one) cannot be taken for the answer to a later call.
+ */
+static inline void ipc_call_mark_busy(proc_t* client_proc, ipc_task_t* ipc) {
+    ipc_res_t* res = proc_cur_ipc_res(client_proc);
+    res->uid = ipc->uid;
+    res->state = IPC_BUSY;
+    ipc_proto_drop(&res->data);
+}
+
+/*
  * SYS_IPC_CALL: the client side of an ipc request. Validates the target
  * server, allocates a task slot via proc_ipc_req(), and - for single-task
  * servers - hands the cpu to the server to run the handler. For multi_task
@@ -1262,9 +1387,11 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
         return;
     }
     /* arg is a caller-owned proto_t (struct + nested data buffer) that
-       proc_ipc_req() copies OUT of; reject a kernel-space payload first.
-       NULL arg (no payload) is legal. */
-    if(!user_proto_ok(client_proc, arg)) {
+       proc_ipc_req() copies OUT of: take one validated view of it and use
+       only that from here on. NULL arg (no payload) is legal. */
+    user_proto_view_t arg_view;
+    bool nomem = false;
+    if(!user_proto_src(client_proc, arg, &arg_view)) {
         ctx->gpr[0] = IPC_ERROR_NO_READY;
         return;
     }
@@ -1301,9 +1428,18 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
         return;
     }
 
+    /*
+     * IPC_NO_WAIT: the caller keeps its own clock (core and vfsd calling out
+     * to a server they cannot trust to ever answer). Wherever a plain call
+     * would park the caller on one of this server's wait queues it gets
+     * IPC_ERROR_RETRY back instead and stays runnable.
+     */
+    bool no_wait = (call_id & IPC_NO_WAIT) != 0;
+
     if(serv_proc->space->ipc_server.disabled) {
         ctx->gpr[0] = IPC_ERROR_RETRY; // blocked if server disabled, should retry
-        proc_ipc_wait(ctx, serv_proc, client_proc);
+        if(!no_wait)
+            proc_ipc_wait(ctx, serv_proc, client_proc);
         return;
     }
 
@@ -1346,9 +1482,17 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
          */
         uint32_t serv_uuid = serv_proc->info.uuid;
         while(true) {
-            ipc_task_t* ipc = proc_ipc_req(serv_proc, client_proc, call_id, arg);
+            ipc_task_t* ipc = proc_ipc_req(serv_proc, client_proc, call_id, arg_view.data, arg_view.size, &nomem);
+            if(ipc == NULL && nomem) {
+                /* no kernel memory for the argument: an error, not a wait -
+                 * no slot frees up to wake a client parked for this */
+                ctx->gpr[0] = IPC_ERROR_NO_READY;
+                return;
+            }
             if(ipc == NULL) { //all task slots busy
                 ctx->gpr[0] = IPC_ERROR_RETRY;
+                if(no_wait)
+                    return;
                 if(proc_ipc_wait(ctx, serv_proc, client_proc) == 0)
                     /*
                      * Really blocked: schedule() already rewrote the
@@ -1364,7 +1508,7 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
                     return;
             }
             else {
-                proc_cur_ipc_res(client_proc)->state = IPC_BUSY;
+                ipc_call_mark_busy(client_proc, ipc);
                 ctx->gpr[0] = ipc->uid;
                 proc_t* worker = ipc_pool_assign(serv_proc, ipc, client_proc->info.core);
                 if(worker != NULL) {
@@ -1404,6 +1548,8 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
                  * The attempt's slot is already closed above, so any task
                  * found now belongs to an earlier request of this client.
                  */
+                if(no_wait)
+                    return;
                 ipc_server_t* server = &serv_proc->space->ipc_server;
                 proc_ipc_server_lock(server);
                 bool client_busy = ipc_server_client_busy_locked(server,
@@ -1440,18 +1586,24 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
 
     if(serv_proc->space->interrupt.state != INTR_STATE_IDLE) {
         ctx->gpr[0] = IPC_ERROR_RETRY; // blocked if proc is on interrupt task, should retry
-        proc_interrupt_wait(ctx, serv_proc, client_proc);
+        if(!no_wait)
+            proc_interrupt_wait(ctx, serv_proc, client_proc);
         return;
     }
 
-    ipc_task_t* ipc = proc_ipc_req(serv_proc, client_proc, call_id, arg);
+    ipc_task_t* ipc = proc_ipc_req(serv_proc, client_proc, call_id, arg_view.data, arg_view.size, &nomem);
     if(ipc == NULL) {
+        if(nomem) {
+            ctx->gpr[0] = IPC_ERROR_NO_READY;
+            return;
+        }
         ctx->gpr[0] = IPC_ERROR_RETRY;
-        proc_ipc_wait(ctx, serv_proc, client_proc);
+        if(!no_wait)
+            proc_ipc_wait(ctx, serv_proc, client_proc);
         return;
     }
 
-    proc_cur_ipc_res(client_proc)->state = IPC_BUSY;
+    ipc_call_mark_busy(client_proc, ipc);
     ctx->gpr[0] = ipc->uid;
     if(ipc == proc_ipc_get_task(serv_proc))
         proc_ipc_do_task(ctx, serv_proc, client_proc->info.core);
@@ -1460,7 +1612,8 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
 /*
  * SYS_IPC_GET_RETURN: the client retrieves the server's reply for the
  * request identified by uid. Blocks (returning -1) until the reply lands
- * in the client's ipc_res_t; returns -2 if the request no longer exists.
+ * in the client's ipc_res_t - an IPC_NO_WAIT request returns -1 without
+ * blocking; returns -2 if the request no longer exists.
  * IPC_NON_RETURN requests carry no reply, so they return at once. If the
  * caller's buffer is too small the required size is returned instead.
  */
@@ -1471,9 +1624,10 @@ void proc_ipc_get_return(context_t* ctx, int32_t serv_pid, uint32_t uid, proto_t
         ctx->gpr[0] = -2;
         return;
     }
-    /* data is a caller-owned proto_t the reply is copied INTO; reject a
-       kernel-space target before proto_copy writes through it */
-    if(!user_proto_ok(client_proc, data)) {
+    /* data is a caller-owned proto_t the reply is copied INTO: check it and
+       read where its buffer is and how big, once */
+    user_proto_view_t view;
+    if(!user_proto_peek(client_proc, data, true, &view)) {
         ctx->gpr[0] = -2;
         return;
     }
@@ -1492,6 +1646,8 @@ void proc_ipc_get_return(context_t* ctx, int32_t serv_pid, uint32_t uid, proto_t
 
         if((ipc->call_id & IPC_NON_RETURN) == 0) {
             ctx->gpr[0] = -1;
+            if((ipc->call_id & IPC_NO_WAIT) != 0)
+                return; //the caller polls for the reply instead of parking
             /* Record the server we are parked on so BLOCK-state wait graphs
              * are observable (top reads procinfo.wait_for via vsyscall). */
             client_proc->info.wait_for = serv_pid;
@@ -1506,18 +1662,21 @@ void proc_ipc_get_return(context_t* ctx, int32_t serv_pid, uint32_t uid, proto_t
         return;
     }
 
-    if(data != NULL && data->data != NULL) {
-        if(data->total_size >= res->data.size)
-            proto_copy(data, res->data.data, res->data.size);
-        else {
-            ctx->gpr[0] = res->data.size; //return ret_arg size if input pkg not big enought
+    if(data != NULL && view.data != NULL) {
+        uint32_t size = (res->data.data != NULL) ? res->data.size : 0;
+        if(view.total_size < size) {
+            ctx->gpr[0] = size; //return ret_arg size if input pkg not big enought
             return;
         }
+        /* a buffer that cannot take the reply fails the call; the reply is
+         * dropped with it rather than left to answer some later request */
+        if(user_proto_fill(client_proc, data, &view, res->data.data, size) != 0)
+            ctx->gpr[0] = -2;
     }
 
     res->uid = 0;
     res->state = IPC_IDLE;
-    proto_clear(&res->data);
+    ipc_proto_drop(&res->data);
 }
 
 /*
@@ -1532,10 +1691,12 @@ int32_t proc_ipc_get_arg(uint32_t uid, int32_t* ipc_info, proto_t* arg) {
             cproc->space->ipc_server.entry == 0)
         return -1;
     /* ipc_info (2 ints) and arg (proto_t the request is copied INTO) are
-       caller-owned; reject kernel-space targets before writing through them */
-    if(!user_ptr_ok(cproc, (ewokos_addr_t)ipc_info, 2*sizeof(int32_t)))
+       caller-owned: both must be writable user memory, and arg's buffer
+       pointer and capacity are read once */
+    if(!user_write_ok(cproc, (ewokos_addr_t)ipc_info, 2*sizeof(int32_t)))
         return -1;
-    if(!user_proto_ok(cproc, arg))
+    user_proto_view_t view;
+    if(!user_proto_peek(cproc, arg, true, &view))
         return -1;
 
     ipc_task_t* ipc = proc_ipc_serving_task(cproc, uid);
@@ -1546,10 +1707,22 @@ int32_t proc_ipc_get_arg(uint32_t uid, int32_t* ipc_info, proto_t* arg) {
     ipc_info[1] = ipc->call_id;
 
     if(arg != NULL) {
-        if(arg->total_size >= ipc->arg_ret.size && ipc->arg_ret.data != NULL)
-            proto_copy(arg, ipc->arg_ret.data, ipc->arg_ret.size);
-        else
-            return ipc->arg_ret.size;
+        uint32_t size = (ipc->arg_ret.data != NULL) ? ipc->arg_ret.size : 0;
+        bool use_inline = false;
+        if(view.data == NULL && view.total_size == 0) {
+            /* an initialized-but-empty package: its inline buffer serves */
+            view.data = arg->buffer;
+            view.total_size = PROTO_BUFFER;
+            use_inline = true;
+        }
+        if(view.total_size < size)
+            return size;
+        if(user_proto_fill(cproc, arg, &view, ipc->arg_ret.data, size) != 0)
+            return -1;
+        if(use_inline) {
+            arg->data = arg->buffer;
+            arg->total_size = PROTO_BUFFER;
+        }
     }
     return 0;
 }
@@ -1560,31 +1733,45 @@ int32_t proc_ipc_get_arg(uint32_t uid, int32_t* ipc_info, proto_t* arg) {
  * woken here; that happens at SYS_IPC_END once the task slot is released,
  * to avoid RET->END races. Ignored for IPC_NON_RETURN requests.
  */
-void proc_ipc_set_return(uint32_t uid, proto_t* data) {
+int32_t proc_ipc_set_return(uint32_t uid, proto_t* data) {
     proc_t* cproc = get_current_proc();
     if(cproc == NULL || cproc->space == NULL ||
             cproc->space->ipc_server.entry == 0)
-        return;
-    /* data is a caller-owned proto_t the reply is copied OUT of; reject a
-       kernel-space source before proto_copy reads through it */
-    if(!user_proto_ok(cproc, data))
-        return;
+        return -1;
+    /* data is a caller-owned proto_t the reply is copied OUT of: take one
+       validated view of its payload */
+    user_proto_view_t view;
+    if(!user_proto_src(cproc, data, &view))
+        return -1;
 
     ipc_task_t* ipc = proc_ipc_serving_task(cproc, uid);
     if(ipc == NULL ||
             (ipc->call_id & IPC_NON_RETURN) != 0) {
-        return;
+        return -1;
     }
 
     proc_t* client_proc = proc_ipc_get_client(ipc);
-    if(client_proc != NULL) {
-        ipc_res_t* res = proc_ipc_client_res(client_proc, ipc);
-        res->state = IPC_RETURN;
-        res->uid = uid;
-        if(data != NULL) {
-            proto_copy(&res->data, data->data, data->size);
-        }
+    if(client_proc == NULL)
+        return -1;
+    ipc_res_t* res = proc_ipc_client_res(client_proc, ipc);
+    /*
+     * Deliver only into a slot that still waits for this very request (see
+     * ipc_call_mark_busy). A client that gave it up and issued another call
+     * has a slot waiting for a different uid: writing this reply there would
+     * make that call fail, or pass for its answer.
+     */
+    if(res == NULL || res->uid != ipc->uid ||
+            (res->state != IPC_BUSY && res->state != IPC_RETURN))
+        return -1;
+    if(proto_copy(&res->data, view.data, view.size) != 0) {
+        /* no kernel memory for the reply: the request fails on the client
+         * side (GET_RETURN reports it gone) instead of returning nothing */
+        res->uid = 0;
+        res->state = IPC_IDLE;
+        return -1;
     }
+    res->state = IPC_RETURN;
+    return 0;
 }
 
 /*
@@ -1665,24 +1852,47 @@ void proc_ipc_end(context_t* ctx) {
     proc_t* cproc = get_current_proc();
     proc_t* serv_proc = proc_get_proc(cproc);
     if(serv_proc == NULL || serv_proc->space == NULL ||
-            serv_proc->space->ipc_server.entry == 0)
+            serv_proc->space->ipc_server.entry == 0) {
+        ctx->gpr[0] = (ewokos_addr_t)-1;
         return;
+    }
 
     if(serv_proc->space->ipc_server.multi_task) {
         ipc_end_multi(ctx, cproc, serv_proc);
         return;
     }
 
-    ipc_task_t* ipc = proc_ipc_get_task(serv_proc);
-    if(ipc == NULL)
+    /*
+     * Single-task mode: the request ran on the server's MAIN context, and
+     * saved_state is the scene that context left when proc_switch() put the
+     * handler on it. Only that context, and only while the handler is open
+     * (working), has anything to go back to. A thread ending here would get
+     * the main context's frame; an END from the main loop, a second END, or
+     * one for a request that is queued but not yet delivered (IPC_LAZY)
+     * would apply a snapshot that was never taken - and each of them would
+     * close a request nobody served.
+     */
+    ipc_server_t* server = &serv_proc->space->ipc_server;
+    if(cproc != serv_proc || !server->working) {
+        ctx->gpr[0] = (ewokos_addr_t)-1;
+        /* the watchdog already gave this handler up and proc->ctx holds the
+         * scene to resume: go there now instead of back into the handler */
+        if(cproc == serv_proc && server->restore_pending != 0)
+            schedule(ctx);
         return;
+    }
+    server->working = false;
 
-    proc_t* client_proc = proc_ipc_get_client(ipc);
-    bool wake_return_client = ((ipc->call_id & IPC_NON_RETURN) == 0);
-    bool throughput_mode = ((serv_proc->space->ipc_server.flags & IPC_NON_BLOCK) != 0);
+    /* working implies the head is the request being served; should it be
+     * gone all the same, the scene is still restored and only the
+     * per-request part is skipped */
+    ipc_task_t* ipc = proc_ipc_get_task(serv_proc);
+    proc_t* client_proc = (ipc != NULL) ? proc_ipc_get_client(ipc) : NULL;
+    bool wake_return_client = (ipc != NULL && (ipc->call_id & IPC_NON_RETURN) == 0);
+    bool throughput_mode = ((server->flags & IPC_NON_BLOCK) != 0);
 
-    serv_proc->space->ipc_server.restore_pending = 0;
-    proc_restore_state(ctx, serv_proc, &serv_proc->space->ipc_server.saved_state, &serv_proc->space->ipc_server.saved_ipc_res);
+    server->restore_pending = 0;
+    proc_restore_state(ctx, serv_proc, &server->saved_state, &server->saved_ipc_res);
 
     /*
      * A server that was BLOCKed when the IPC arrived is made READY so it
@@ -1739,6 +1949,8 @@ void proc_ipc_end(context_t* ctx) {
  */
 int32_t proc_ipc_disable(void) {
     proc_t* cproc = proc_get_proc(get_current_proc());
+    if(cproc == NULL || cproc->space == NULL)
+        return -1;
     if(proc_ipc_task_count(cproc) > 0) //still serving requests (any slot/thread)
         return -1;
     cproc->space->ipc_server.disabled = true;
@@ -1748,11 +1960,14 @@ int32_t proc_ipc_disable(void) {
 /*
  * SYS_IPC_ENABLE: re-open a disabled server and let the parked waiters in.
  */
-void proc_ipc_enable(void) {
+int32_t proc_ipc_enable(void) {
     proc_t* cproc = proc_get_proc(get_current_proc());
+    if(cproc == NULL || cproc->space == NULL)
+        return -1;
     if(!cproc->space->ipc_server.disabled)
-        return;
+        return 0;
 
     cproc->space->ipc_server.disabled = false;
     proc_ipc_wakeup(cproc);
+    return 0;
 }

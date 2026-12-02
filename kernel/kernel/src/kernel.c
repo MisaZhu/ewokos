@@ -389,7 +389,10 @@ void _kernel_entry_c(void) {
     arch_show_config();
 
     kout_str("kernel: init kernel event      ... ");
-    kev_init();
+    if(kev_init() != 0) {
+        kout_str("[FAILED]\n");
+        halt();
+    }
     kout_str("[OK]\n");
 
     //printf("kernel: init DMA               ... ");

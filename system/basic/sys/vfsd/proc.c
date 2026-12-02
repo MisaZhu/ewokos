@@ -164,6 +164,14 @@ void clear_zombie(int32_t cpid) {
         memset(f, 0, sizeof(file_t));
     }
 
+    /*
+     * Whatever is still queued for this process AS A DRIVER (closes and dups
+     * of descriptors on a filesystem it mounted, the ones queued just above
+     * included) has nobody to go to any more, and must not be delivered to a
+     * later process that gets the same pid.
+     */
+    driver_async_forget_pid(cpid);
+
     _proc_fds_table[cpid].state = UNUSED;
     _proc_fds_table[cpid].uuid = 0;
     _proc_fds_table[cpid].owner_pid = 0;

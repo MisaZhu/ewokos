@@ -63,23 +63,60 @@ inline int32_t map_page_ref(page_dir_entry_t *vm, ewokos_addr_t vaddr, ewokos_ad
     return 0;
 }
 
+/*
+ * Pages whose last mapping reference was just dropped by unmap_page_ref().
+ *
+ * They must NOT go back to the page allocator yet. kfree_page() stores the
+ * free-list node in the first words of the page, and the page may be handed
+ * out again right away - but until the stale translation is gone from every
+ * core, another thread of the same proc running in user mode can still write
+ * through it. A store into the head of the page then rewrites the kernel's
+ * free list (a zero ends the list and loses every free page behind it, any
+ * other value is a pointer the kernel will follow), and a store anywhere
+ * lands in whatever the page was reused for.
+ *
+ * So the order is: clear the PTE, invalidate, and only then free. The pages
+ * wait here in between; unmap_page_ref_commit() does the invalidate once for
+ * the whole batch. All of this runs under the kernel lock.
+ */
+#define UNMAP_PENDING_MAX 1024
+static ewokos_addr_t _unmap_pending[UNMAP_PENDING_MAX];
+static uint32_t _unmap_pending_num = 0;
+
+int32_t unmap_page_ref_commit(void) {
+    uint32_t i;
+    if(_unmap_pending_num == 0)
+        return 0;
+    flush_tlb_nosweep();
+    for(i = 0; i < _unmap_pending_num; i++)
+        kfree_page((void*)P2V(_unmap_pending[i]));
+    _unmap_pending_num = 0;
+    return 1;
+}
+
+/*
+ * Drops the mapping and its page reference. A page that lost its last
+ * reference is only queued: every caller ends its unmap run with
+ * unmap_page_ref_commit() (a full queue commits by itself).
+ */
 inline void unmap_page_ref(page_dir_entry_t *vm, ewokos_addr_t virtual_addr) {
     ewokos_addr_t paddr = resolve_phy_address(vm, virtual_addr);
+    unmap_page(vm, virtual_addr);
     /* Unmapped hole (e.g. a heap page released by SYS_MALLOC_RELEASE and
      * later swept by a tail shrink): nothing to deref. Without this guard
      * the refcount of physical page 0 would be decremented instead. */
-    if(paddr == 0) {
-        unmap_page(vm, virtual_addr);
+    if(paddr == 0)
         return;
-    }
     uint32_t i = page_ref_index(paddr);
-    if(i < _pages_ref.max) {
-        if(_pages_ref.refs[i] > 0)
-            _pages_ref.refs[i]--;
-        if(_pages_ref.refs[i] == 0)
-            kfree_page((void*)P2V(paddr));
-    }
-    unmap_page(vm, virtual_addr);
+    if(i >= _pages_ref.max)
+        return;
+    if(_pages_ref.refs[i] > 0)
+        _pages_ref.refs[i]--;
+    if(_pages_ref.refs[i] != 0)
+        return;
+    if(_unmap_pending_num >= UNMAP_PENDING_MAX)
+        unmap_page_ref_commit();
+    _unmap_pending[_unmap_pending_num++] = paddr;
 }
 
 /* ------------------------------------------------------------------ */
@@ -371,6 +408,7 @@ ewokos_addr_t dl_window_alloc(proc_space_t* space, uint32_t size, uint32_t prot)
 failed:
     for(i = 0; i < p; i++)
         unmap_page_ref(space->vm, vaddr + (ewokos_addr_t)i * PAGE_SIZE);
+    unmap_page_ref_commit();
     flush_tlb();
     return 0;
 }
@@ -429,6 +467,7 @@ int32_t dl_window_free(proc_space_t* space, ewokos_addr_t vaddr, uint32_t size) 
         if(resolve_phy_address(space->vm, v) != 0)
             unmap_page_ref(space->vm, v);
     }
+    unmap_page_ref_commit();
 
     /* Release only the slots the range covers whole. libc rounds an mmap()
        length up to a slot and records that rounded length, so in practice
@@ -474,7 +513,8 @@ void dl_window_release(proc_space_t* space) {
             space->dl_slot_used[b] &= (uint8_t)~(1u << k);
         }
     }
-    flush_tlb_nosweep();
+    if(unmap_page_ref_commit() == 0)
+        flush_tlb_nosweep();
 }
 
 int32_t dl_window_clone(proc_space_t* to, proc_space_t* from) {

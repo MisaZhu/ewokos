@@ -34,6 +34,8 @@ typedef struct {
 void interrupt_init(void);
 
 int32_t interrupt_setup(struct st_proc* proc, uint32_t interrupt, ewokos_addr_t entry, ewokos_addr_t data);
+void    interrupt_release(struct st_proc* proc);
+bool    interrupt_registered(uint32_t irq);
 
 int32_t interrupt_send(context_t* ctx, uint32_t irq);
 

@@ -72,7 +72,7 @@ void semaphore_init(void);
 
 int32_t semaphore_alloc(void);
 int32_t semaphore_alloc_count(int32_t count);
-void    semaphore_free(uint32_t sem_id);
+int32_t semaphore_free(uint32_t sem_id);
 void    semaphore_enter(context_t* ctx, uint32_t sem_id);
 void    semaphore_enter_timeout(context_t* ctx, uint32_t sem_id, uint32_t timeout_usec);
 void    semaphore_try_enter(context_t* ctx, uint32_t sem_id);

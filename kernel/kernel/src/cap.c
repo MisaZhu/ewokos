@@ -317,12 +317,16 @@ int32_t proc_cap_mint(uint32_t type, uint32_t rights, cap_mint_arg_t* uarg) {
     uint64_t a = 0;
     uint64_t b = 0;
     if(uarg != NULL) {
-        /* the object args live in user memory: never deref a pointer that
-           could name kernel VA (B1 / isolation invariant) */
-        if(!user_ptr_ok(cproc, (ewokos_addr_t)uarg, sizeof(*uarg)))
+        /* the object args live in user memory: they must be readable user
+           pages (a bad pointer fails the call instead of faulting the
+           kernel), and are copied out bytewise - the caller picks the
+           address, so the struct's declared alignment is not a given */
+        cap_mint_arg_t karg;
+        if(!user_read_ok(cproc, (ewokos_addr_t)uarg, sizeof(*uarg)))
             return -1;
-        a = uarg->a;
-        b = uarg->b;
+        memcpy(&karg, (const void*)uarg, sizeof(karg));
+        a = karg.a;
+        b = karg.b;
     }
 
     switch(type) {
@@ -401,16 +405,18 @@ int32_t proc_cap_get(int32_t slot, cap_info_t* uinfo) {
     proc_t* cproc = cap_owner(get_current_proc());
     if(cproc == NULL || uinfo == NULL)
         return -1;
-    /* uinfo is written back into user memory: keep it out of kernel VA (B1) */
-    if(!user_ptr_ok(cproc, (ewokos_addr_t)uinfo, sizeof(*uinfo)))
+    /* uinfo is written back into user memory: it must be writable user
+       pages. Built in the kernel and stored in one copy. */
+    if(!user_write_ok(cproc, (ewokos_addr_t)uinfo, sizeof(*uinfo)))
         return -1;
-    memset(uinfo, 0, sizeof(cap_info_t));
-    uinfo->sid = cproc->sid;
-    if(slot < 0)
-        return 0;
     if(slot >= CNODE_SLOTS)
         return -1;
-    uinfo->cap = cproc->cnode.slots[slot];
+    cap_info_t kinfo;
+    memset(&kinfo, 0, sizeof(cap_info_t));
+    kinfo.sid = cproc->sid;
+    if(slot >= 0)
+        kinfo.cap = cproc->cnode.slots[slot];
+    memcpy((void*)uinfo, &kinfo, sizeof(cap_info_t));
     return 0;
 }
 
@@ -420,13 +426,19 @@ int32_t proc_cap_get(int32_t slot, cap_info_t* uinfo) {
  * sharing a cmd merge into that cmd's rule; the caps take effect at every
  * later exec of a matching image. Returns 0 or -1.
  */
-int32_t proc_cap_policy_add(const cap_policy_add_t* uarg) {
+int32_t proc_cap_policy_add(const cap_policy_add_t* user_arg) {
     proc_t* cproc = cap_owner(get_current_proc());
-    if(cproc == NULL || !cnode_has_root(&cproc->cnode) || uarg == NULL)
+    if(cproc == NULL || !cnode_has_root(&cproc->cnode) || user_arg == NULL)
         return -1;
-    /* uarg (incl. its cmd[256]) is read from user memory: validate first (B1) */
-    if(!user_ptr_ok(cproc, (ewokos_addr_t)uarg, sizeof(*uarg)))
+    /* the argument (incl. its cmd[256]) is read from user memory: it must be
+       readable user pages, and is copied once so the checks below and the
+       values installed are the same bytes */
+    cap_policy_add_t karg;
+    if(!user_read_ok(cproc, (ewokos_addr_t)user_arg, sizeof(*user_arg)))
         return -1;
+    memcpy(&karg, (const void*)user_arg, sizeof(karg));
+    karg.cmd[CAP_POLICY_CMD_MAX - 1] = 0;
+    const cap_policy_add_t* uarg = &karg;
     if(uarg->cmd[0] == 0 || uarg->type == CAP_INVALID || uarg->type > CAP_DMA)
         return -1; /* CAP_INVALID/unknown types are not installable */
 

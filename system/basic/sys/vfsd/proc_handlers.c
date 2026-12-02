@@ -13,10 +13,13 @@ void do_vfs_proc_clone(int32_t pid, proto_t* in) {
 
     bool child_dead = false;
     bool dup_wait_needed = false;
-    int32_t dup_wait_mount = 0;
-    /* fds whose async dup job could not be queued: synchronous fallback below */
+    /* fds whose dup is not waited for on a lane: one round trip each below */
     int32_t fb_fds[MAX_OPEN_FILE_PER_PROC];
     int32_t fb_num = 0;
+    /* everything this clone waits for drivers comes out of one budget */
+    uint64_t since = driver_clock();
+    int32_t trust_pid = 0;
+    bool trust = false;
     clone_dup_ctx_t* dup_ctx = clone_dup_ctx_create();
 
     pthread_rwlock_wrlock(&_vfs_lock);
@@ -74,16 +77,24 @@ void do_vfs_proc_clone(int32_t pid, proto_t* in) {
                  * closed while descriptors are still alive and writers get
                  * EPIPE / readers EOF mid-pipeline. The sync fallback below
                  * completes before the parent leaves VFS_PROC_CLONE.
+                 *
+                 * Nor does a driver that is not the system's: this handler waits
+                 * for the jobs it queues, core waits for this handler, and
+                 * every fork and exit in the system waits for core. Such a
+                 * driver is offered its dup below, once, without waiting.
                  */
                 if(dup_ctx != NULL &&
                         !FS_IS_TYPE(f->fsinfo.type, FS_TYPE_PIPE)) {
-                    queued = queue_driver_dup_job(dup_ctx, file->fsinfo.mount_pid,
-                            fpid, i, cpid, i, file);
+                    if(trust_pid != file->fsinfo.mount_pid) {
+                        trust_pid = file->fsinfo.mount_pid;
+                        trust = driver_trusted(trust_pid);
+                    }
+                    if(trust)
+                        queued = queue_driver_dup_job(dup_ctx, file->fsinfo.mount_pid,
+                                fpid, i, cpid, i, file);
                 }
                 if(queued) {
                     dup_wait_needed = true;
-                    if(dup_wait_mount <= 0)
-                        dup_wait_mount = file->fsinfo.mount_pid;
                 }
                 else if(fb_num < MAX_OPEN_FILE_PER_PROC) {
                     fb_fds[fb_num++] = i;
@@ -94,11 +105,14 @@ void do_vfs_proc_clone(int32_t pid, proto_t* in) {
     pthread_rwlock_unlock(&_vfs_lock);
 
     /*
-     * Synchronous fallback FS_CMD_DUP round-trips must happen OUTSIDE
-     * _vfs_lock: the target driver may call back into vfsd, and that
-     * callback would deadlock on the lock we still hold. The child's fd
-     * slot is re-validated under a short read lock before each round trip.
+     * FS_CMD_DUP round-trips must happen OUTSIDE _vfs_lock: the target
+     * driver may call back into vfsd, and that callback would deadlock on
+     * the lock we still hold. The child's fd slot is re-validated under a
+     * short read lock before each round trip.
      */
+    uint32_t lost_num = 0;
+    int32_t lost_mount = 0;
+    int32_t lost_fd = -1;
     for(int32_t k = 0; k < fb_num; k++) {
         int32_t fd_i = fb_fds[k];
         file_t snapshot;
@@ -117,9 +131,26 @@ void do_vfs_proc_clone(int32_t pid, proto_t* in) {
 
         if(snapshot.node == NULL)
             continue;
-        if(vfs_driver_dup_now(mount_pid, fpid, fd_i, cpid, fd_i, &snapshot) != 0) {
-            klog("vfsd: driver dup failed mount=%d from=%d:%d dup=%d:%d node=%u\n",
-                    mount_pid, fpid, fd_i, cpid, fd_i, snapshot.fsinfo.node);
+        int rc = vfs_driver_dup_clone(mount_pid, fpid, fd_i, cpid, fd_i, &snapshot, since);
+        bool lost = (rc != 0);
+        if(rc == IPC_ERROR_RETRY && !FS_IS_TYPE(snapshot.fsinfo.type, FS_TYPE_PIPE)) {
+            /*
+             * Not taken right now. Its lane delivers it when the driver is
+             * back, behind whatever is queued there already; nobody waits
+             * for that. (Not for a pipe end: see above, late is worse than
+             * never there.)
+             */
+            pthread_rwlock_rdlock(&_vfs_lock);
+            file_t* again = vfs_get_file(cpid, fd_i);
+            if(again != NULL && again->node == snapshot.node)
+                lost = !queue_driver_dup_job(NULL, mount_pid, fpid, fd_i, cpid, fd_i, again);
+            pthread_rwlock_unlock(&_vfs_lock);
+        }
+        if(lost) {
+            if(lost_num++ == 0) {
+                lost_mount = mount_pid;
+                lost_fd = fd_i;
+            }
             /*
              * The +1 never reached the driver: drop the driver_ref mark so
              * clear_zombie() does not ship an unmatched FS_CMD_CLOSE at exit
@@ -133,11 +164,18 @@ void do_vfs_proc_clone(int32_t pid, proto_t* in) {
             pthread_rwlock_unlock(&_vfs_lock);
         }
     }
+    if(lost_num > 0) {
+        /* one line per clone at most, and of those one a second */
+        uint32_t kept = 0;
+        if(driver_log_due(&kept))
+            klog("vfsd: clone %d->%d: %u driver dup(s) not delivered, first mount=%d fd=%d (%u reports kept back)\n",
+                    fpid, cpid, lost_num, lost_mount, lost_fd, kept);
+    }
 
     /* sleeps/waits on the driver dup completion: never under _vfs_lock */
     if(dup_ctx != NULL) {
         if(dup_wait_needed)
-            clone_dup_ctx_wait(dup_ctx, dup_wait_mount);
+            clone_dup_ctx_wait(dup_ctx, since);
         clone_dup_ctx_unref(dup_ctx);
     }
     /*

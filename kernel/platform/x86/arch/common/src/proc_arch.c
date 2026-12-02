@@ -47,3 +47,19 @@ int32_t arch_clone_pte_prot(page_dir_entry_t* to_vm, ewokos_addr_t vaddr,
         return -1;
     return 0;
 }
+
+/*
+ * User-visible access of the leaf PTE mapping vaddr, for the syscall-boundary
+ * buffer checks in proc.c (user_read_ok / user_write_ok): -1 = not mapped,
+ * 0 = mapped kernel-only, 1 = user read-only, 2 = user read-write.
+ */
+int32_t arch_user_page_access(page_dir_entry_t* vm, ewokos_addr_t vaddr) {
+    page_table_entry_t* pte = get_page_table_entry(vm, vaddr);
+    if(pte == NULL || !pte->present)
+        return -1;
+    if(!pte->us)
+        return 0;
+    if(!pte->rw)
+        return 1;
+    return 2;
+}

@@ -111,8 +111,14 @@ typedef enum {
     DRIVER_ASYNC_JOB_KIDS = 3,
 } driver_async_job_type_t;
 
+/*
+ * Every job starts with its type and a link: the lanes in driver_async.c
+ * chain jobs through the link itself, so handing a job over never allocates
+ * and therefore never fails for lack of memory.
+ */
 typedef struct {
     driver_async_job_type_t job_type;
+    void* next;
     int32_t pid;
     int32_t owner_pid;
     int32_t fd;
@@ -134,6 +140,7 @@ typedef struct clone_dup_ctx {
 
 typedef struct {
     driver_async_job_type_t job_type;
+    void* next;
     int32_t mount_pid;
     int32_t from_pid;
     int32_t from_fd;
@@ -151,12 +158,12 @@ typedef struct {
 typedef struct {
     pthread_t thread;
     pthread_mutex_t lock;
-    queue_t jobs;
     uint8_t started;
 } driver_async_worker_t;
 
 typedef struct {
     driver_async_job_type_t job_type;
+    void* next;
     int32_t mount_pid;
     uint32_t father_node_id;
     fsinfo_t father_info;
@@ -209,8 +216,6 @@ extern proc_fds_t* _proc_fds_table;
 extern uint32_t    _max_proc_table_num;
 extern queue_t     _zombie_tasks;
 extern driver_async_worker_t _driver_async_worker;
-extern queue_t _driver_kids_results;
-extern pthread_mutex_t _driver_kids_results_lock;
 
 /*
  * Concurrency model: vfsd runs with IPC_MULTI_TASK, so every incoming VFS
@@ -232,14 +237,20 @@ extern pthread_mutex_t _driver_kids_results_lock;
  *  - kernel syscalls (proc_info/proc_get_uuid/proc_wakeup_by/shmget/...)
  *    are fine: they never block on another user-space server.
  *
- * Nesting order (outer -> inner): _vfs_lock -> _driver_async_worker.lock,
- * _driver_kids_results_lock, clone_dup_ctx.lock. The async driver worker
- * and the dup/kids completion paths take those inner locks WITHOUT ever
- * holding _vfs_lock at the same time, except driver_dup_job_still_valid()
- * which takes _vfs_lock alone.
+ * Nesting order (outer -> inner): _vfs_lock -> _driver_async_worker.lock ->
+ * the driver health lock or a clone_dup_ctx.lock (never both, and neither
+ * ever wraps another lock); the kids results lock is a leaf taken on its
+ * own. The driver dispatcher and the kids threads
+ * take those inner locks WITHOUT ever holding _vfs_lock at the same time;
+ * where they need _vfs_lock (is this dup / this listing still wanted) they
+ * take it alone.
  *
- * Outbound driver IPC (FS_CMD_DUP waits, fallback dups) always runs OUTSIDE
- * _vfs_lock; node access across an unlock is re-validated by node_id.
+ * Outbound driver IPC always runs OUTSIDE _vfs_lock and is always bounded:
+ * a mount driver is just another process, and one that is disabled, busy
+ * for good or simply silent must cost its own clients a failed operation,
+ * never a parked vfsd thread (see driver_async.c). Only the system's drivers are
+ * waited for at all; anybody else's get their requests offered, not waited
+ * on. Node access across an unlock is re-validated by node_id.
  */
 extern pthread_rwlock_t _vfs_lock;
 
@@ -304,9 +315,15 @@ extern int32_t get_tracked_owner_pid(int32_t pid);
 /* ---- driver_async.c ---- */
 extern void start_driver_async_worker(void);
 extern void enqueue_driver_close_task(driver_close_task_t* task);
-extern void vfs_driver_close(int32_t pid, int32_t owner_pid, int32_t fd, file_t* file);
+extern int vfs_driver_close(int32_t pid, int32_t owner_pid, int32_t fd, file_t* file);
+extern void driver_async_forget_pid(int32_t pid);
 extern int vfs_driver_dup_now(int32_t mount_pid, int32_t from_pid, int32_t from_fd,
         int32_t dup_pid, int32_t dup_fd, const file_t* file);
+extern int vfs_driver_dup_clone(int32_t mount_pid, int32_t from_pid, int32_t from_fd,
+        int32_t dup_pid, int32_t dup_fd, const file_t* file, uint64_t since);
+extern uint64_t driver_clock(void);
+extern bool driver_trusted(int32_t pid);
+extern bool driver_log_due(uint32_t* kept);
 extern int vfs_driver_dup(int32_t from_pid, int32_t from_fd,
         int32_t dup_pid, int32_t dup_fd, file_t* file);
 extern void vfs_clear_fd_driver_ref(int32_t pid, int32_t fd, const vfs_node_t* node);
@@ -315,7 +332,7 @@ extern bool queue_driver_dup_job(clone_dup_ctx_t* ctx, int32_t mount_pid,
         int32_t dup_pid, int32_t dup_fd, file_t* file);
 extern clone_dup_ctx_t* clone_dup_ctx_create(void);
 extern void clone_dup_ctx_unref(clone_dup_ctx_t* ctx);
-extern void clone_dup_ctx_wait(clone_dup_ctx_t* ctx, int32_t mount_pid);
+extern void clone_dup_ctx_wait(clone_dup_ctx_t* ctx, uint64_t since);
 extern void vfs_drain_driver_kids_results(void);
 extern void vfs_ensure_kids_loaded(uint32_t node_id);
 

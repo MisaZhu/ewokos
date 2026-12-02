@@ -11,15 +11,16 @@ typedef struct {
 static signal_t _signals[SYS_SIG_NUM];
 
 static void _do_signal(int sig_no) {
-    if(sig_no < 0 ||
-            sig_no >= SYS_SIG_NUM ||
-            _signals[sig_no].func == NULL)
-        return;
     if(sig_no == SYS_SIG_KILL) {
         exit(0);
     }
 
-    _signals[sig_no].func(sig_no, _signals[sig_no].data);
+    /* this frame was entered by the kernel, not by a call: there is nothing
+       to return to, so every path has to leave through SYS_SIGNAL_END */
+    if(sig_no >= 0 &&
+            sig_no < SYS_SIG_NUM &&
+            _signals[sig_no].func != NULL)
+        _signals[sig_no].func(sig_no, _signals[sig_no].data);
     syscall0(SYS_SIGNAL_END);
 }
 

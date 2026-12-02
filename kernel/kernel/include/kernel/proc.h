@@ -4,6 +4,7 @@
 #include <kernel/ipc.h>
 #include <kernel/signal.h>
 #include <kernel/interrupt.h>
+#include <kernel/kevqueue.h>
 //#include <kernel/core.h>
 #include <mm/mmu.h>
 #include <mm/trunkmem.h>
@@ -66,8 +67,26 @@ typedef struct {
 typedef struct st_proc {
 	procinfo_t        info;
 	bool              is_core_idle_proc;
+	/*
+	 * The process that forked this one and may waitpid() it; -1 for none.
+	 * info.father_pid cannot serve: a fork from a thread records the thread
+	 * there, and SYS_DETACH clears it.
+	 */
+	int32_t           wait_owner_pid;
 
 	uint32_t          priority_count;
+	/*
+	 * Embedded links for the scheduler queues (ready queue of the task's
+	 * core, interrupt/ipc watchdog lists, priority ageing list). Making a
+	 * task ready or arming a watchdog must never depend on the kernel heap:
+	 * an allocation failing there would lose the task for good.
+	 */
+	queue_item_t      ready_item;
+	queue_item_t      interrupt_timeout_item;
+	queue_item_t      ipc_timeout_item;
+	queue_item_t      priority_item;
+	/* lifecycle events for the core proc, see <kernel/kevqueue.h> */
+	kev_proc_t        kev;
 	ipc_res_t         ipc_res;
 	ipc_queue_item_t  ipc_wait_item;
 	struct st_proc*   ipc_waiting_on;
@@ -139,7 +158,9 @@ extern int32_t _core_proc_pid;
 extern uint32_t _ipc_uid;
 
 extern int32_t procs_init(void);
-extern int32_t proc_load_elf(proc_t *proc, int32_t shm_id, uint32_t size);
+/* proc_load_elf: the old image is already gone, the proc cannot continue */
+#define PROC_LOAD_ELF_FATAL (-2)
+extern int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t size);
 extern int32_t proc_start(proc_t* proc, uint32_t entry);
 
 /*
@@ -241,6 +262,16 @@ extern proc_t* proc_get_proc(proc_t* proc);
    (never kernel space) before the kernel dereferences it on the caller's
    behalf - see the definition in proc.c for the exact predicate */
 extern bool    user_ptr_ok(proc_t* proc, ewokos_addr_t ptr, ewokos_addr_t size);
+/* user_ptr_ok plus a page-table walk: the kernel can read (user_read_ok) or
+   store to (user_write_ok) every byte without taking a fault it cannot
+   repair. Lazily backed heap/stack pages are backed here. Use these, not
+   user_ptr_ok, before the kernel itself dereferences a user pointer. */
+extern bool    user_read_ok(proc_t* proc, ewokos_addr_t ptr, ewokos_addr_t size);
+extern bool    user_write_ok(proc_t* proc, ewokos_addr_t ptr, ewokos_addr_t size);
+extern int32_t user_strnlen(proc_t* proc, const char* str, uint32_t max);
+extern int32_t arch_user_page_access(page_dir_entry_t* vm, ewokos_addr_t vaddr);
+/* back / un-share one user page (demand paging and copy-on-write), irq.c */
+extern int32_t proc_fault_in_page(proc_t* proc, ewokos_addr_t v_addr);
 extern int32_t get_proc_pid(int32_t pid);
 extern proc_t* proc_ipc_get_client(ipc_task_t* ipc);
 extern ipc_res_t* proc_cur_ipc_res(proc_t* proc);
@@ -251,6 +282,7 @@ extern proc_t* kfork_core_halt(uint32_t core);
 extern ewokos_addr_t thread_stack_alloc(proc_t* proc);
 extern void    thread_stack_free(proc_t* proc, ewokos_addr_t base);
 extern bool    proc_thread_stack_available(proc_t* proc);
+extern bool    proc_inject_stack_ready(proc_t* proc, ewokos_addr_t* stack);
 
 extern int32_t get_procs_num(void);
 extern int32_t get_procs(int32_t num, procinfo_t* procs);

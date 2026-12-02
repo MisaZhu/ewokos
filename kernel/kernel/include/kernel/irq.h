@@ -32,6 +32,16 @@ extern void     abort_guard_leave(uint32_t core);
  */
 extern int abort_from_kernel(context_t* ctx);
 
+/*
+ * User-mode fault bracket, shared with the arch fault dispatchers: takes the
+ * kernel lock and returns the faulting task, or NULL when that task was
+ * already ended from another core (then only abort_user_kill(ctx, NULL, ..)
+ * is left to do - it switches away). Exactly one of leave/kill ends it.
+ */
+extern proc_t* abort_user_enter(uint32_t* locked);
+extern void    abort_user_leave(uint32_t locked);
+extern void    abort_user_kill(context_t* ctx, proc_t* cproc, uint32_t locked);
+
 extern void irq_init_arch(void);
 extern void irq_enable_arch(uint32_t irq);
 extern void irq_enable_core_arch(uint32_t core, uint32_t irq);

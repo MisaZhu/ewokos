@@ -324,8 +324,27 @@ inline void* kalloc_page() {
     return result;
 }
 
+/* 1 when the bitmap tracks the page and says it sits in the free list */
+static inline int page_is_free(void* page) {
+    if(_page_busy == NULL)
+        return 0;
+    uint32_t i = busy_index(page);
+    if(i >= _page_busy_max)
+        return 0;
+    return busy_test(i) == 0;
+}
+
 /* kfree adds the given page to the _page free list. */
 inline void kfree_page(void *page) {
+    /*
+     * A page that already sits in the free list must not be linked a second
+     * time. The first time it is handed out its owner overwrites the list
+     * node, so when the list later reaches the second position it ends right
+     * there: every free page behind it is lost while the counter still
+     * reports it, and the page itself has been given to two owners.
+     */
+    if(page_is_free(page))
+        return;
     _free_list_page = page_list_prepend(_free_list_page, page);
     _free_mem_size_page += PAGE_SIZE;
     busy_mark(page, 0);

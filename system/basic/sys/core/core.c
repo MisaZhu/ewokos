@@ -62,6 +62,12 @@ typedef struct {
 } ipc_serv_t;
 
 static map_t _ipc_servs = NULL; //registered ipc servers, keyed by id
+
+/* the recorded owner still runs: its slot holds the generation we stored */
+static bool ipc_serv_alive(const ipc_serv_t* v) {
+    return v != NULL && proc_check_uuid(v->pid, v->uuid) != 0;
+}
+
 static int get_ipc_serv(const char* key) {
     ipc_serv_t *v;
     if(_ipc_servs == NULL || key == NULL)
@@ -69,6 +75,10 @@ static int get_ipc_serv(const char* key) {
     if(hashmap_get(_ipc_servs, key, (void**)&v) != MAP_OK || v == NULL) {
         return -1;
     }
+    /* The owner is gone, or its pid went to another process since: handing
+     * the pid out would send the client's requests to a stranger. */
+    if(!ipc_serv_alive(v))
+        return -1;
     return v->pid;
 }
 
@@ -83,13 +93,64 @@ static void do_ipc_serv_get(proto_t* in, proto_t* out) {
 
 /*
  * Only a handful of real ipc servers exist (vfs/log/sessiond/splashd) and a
- * server id is a short dotted name. Bound both the id length and the number of
- * distinct ids so a malicious client cannot register unlimited unique ids (or
- * an absurdly long one) and exhaust core's heap - core must stay alive no
- * matter what any other process does.
+ * server id is a short dotted name. Bound the id length, the number of
+ * distinct ids and the number one process may hold, so a malicious client
+ * cannot register unlimited unique ids (or an absurdly long one) and exhaust
+ * core's heap, nor fill the table and keep the real servers out - core must
+ * stay alive and useful no matter what any other process does.
  */
-#define IPC_SERV_MAX     64
-#define IPC_SERV_ID_MAX  64
+#define IPC_SERV_MAX            64
+#define IPC_SERV_ID_MAX         64
+#define IPC_SERV_PER_OWNER_MAX  8
+
+typedef struct {
+    int32_t pid;                  /* in: the owner to count ids for */
+    int32_t owned;                /* out: ids it holds */
+    bool    dead;                 /* out: an id whose owner is gone ... */
+    char    key[IPC_SERV_ID_MAX]; /* ... and its name */
+} ipc_serv_scan_t;
+
+static int ipc_serv_scan(map_t map, const char* key, any_t data, any_t arg) {
+    (void)map;
+    ipc_serv_scan_t* scan = (ipc_serv_scan_t*)arg;
+    ipc_serv_t* v = (ipc_serv_t*)data;
+    if(key == NULL || v == NULL)
+        return MAP_OK;
+    if(ipc_serv_alive(v)) {
+        if(v->pid == scan->pid)
+            scan->owned++;
+    }
+    else if(!scan->dead && strlen(key) < IPC_SERV_ID_MAX) {
+        strcpy(scan->key, key);
+        scan->dead = true;
+    }
+    return MAP_OK;
+}
+
+/*
+ * Drop the ids whose owner is gone and return how many pid holds. Nothing
+ * else removes a dead owner's id (it used to stay until somebody registered
+ * the same name), so dead ones could pile up to IPC_SERV_MAX and lock every
+ * later server out. The map is not changed while it is being walked: one
+ * dead id is picked per walk and removed afterwards.
+ */
+static int32_t ipc_serv_purge(int32_t pid) {
+    ipc_serv_scan_t scan;
+    while(true) {
+        memset(&scan, 0, sizeof(scan));
+        scan.pid = pid;
+        hashmap_iterate(_ipc_servs, ipc_serv_scan, &scan);
+        if(!scan.dead)
+            break;
+        ipc_serv_t* v = NULL;
+        if(hashmap_get(_ipc_servs, scan.key, (void**)&v) != MAP_OK ||
+                hashmap_remove(_ipc_servs, scan.key) != MAP_OK)
+            break; /* cannot get rid of it: do not walk forever */
+        if(v != NULL)
+            free(v);
+    }
+    return scan.owned;
+}
 
 static void do_ipc_serv_reg(int pid, proto_t* in, proto_t* out) {
     const char* ks_id = proto_read_str(in);
@@ -99,7 +160,14 @@ static void do_ipc_serv_reg(int pid, proto_t* in, proto_t* out) {
         return;
     }
 
-    uint32_t uuid = proc_get_uuid(pid);
+    /* an owner that cannot be told from a dead one must not hold an id */
+    uint32_t uuid = (pid >= 0) ? proc_get_uuid(pid) : 0;
+    if(uuid == 0) {
+        PF->addi(out, -1);
+        return;
+    }
+
+    int32_t owned = ipc_serv_purge(pid);
 
     /* Update in place when the id already exists: hashmap_put() overwrites the
      * stored value pointer WITHOUT freeing the old one, so re-registering via
@@ -115,7 +183,8 @@ static void do_ipc_serv_reg(int pid, proto_t* in, proto_t* out) {
          * core's forwarded VFS_PROC_EXIT/CLONE events) while still letting a
          * crashed server's replacement re-register the same id.
          */
-        if(v->pid != pid && proc_check_uuid(v->pid, v->uuid) != 0) {
+        bool mine = (v->pid == pid && v->uuid == uuid);
+        if(!mine && (ipc_serv_alive(v) || owned >= IPC_SERV_PER_OWNER_MAX)) {
             PF->addi(out, -1);
             return;
         }
@@ -125,7 +194,8 @@ static void do_ipc_serv_reg(int pid, proto_t* in, proto_t* out) {
         return;
     }
 
-    if(hashmap_length(_ipc_servs) >= IPC_SERV_MAX) {
+    if(owned >= IPC_SERV_PER_OWNER_MAX ||
+            hashmap_length(_ipc_servs) >= IPC_SERV_MAX) {
         PF->addi(out, -1);
         return;
     }
@@ -178,51 +248,40 @@ static void do_proc_get_cwd(int pid, proto_t* out) {
     PF->clear(out)->addi(out, 0)->adds(out, cwd == NULL ? NULL : CS(cwd));
 }
 
-static int get_fsinfo_by_name(const char* fname, fsinfo_t* info) {
-    proto_t in, out;
-    int pid = get_ipc_serv(IPC_SERV_VFS);
-    if(pid < 0 || fname == NULL)
-        return -1;
-    PF->init(&in)->adds(&in, fname);
-    PF->init(&out);
-    int res = ipc_call(pid, VFS_GET_BY_NAME, &in, &out);
-    PF->clear(&in);
-    if(res == 0) {
-        res = proto_read_int(&out); //res = node
-        if(res != 0) {
-            if(info != NULL)
-                proto_read_to(&out, info, sizeof(fsinfo_t));
-            res = 0;
-        }
-        else
-            res = -1;
-    }
-    PF->clear(&out);
-    return res;	
-}
-
+/*
+ * The cwd is kept as the process hands it over; core does not look it up.
+ * It used to ask vfsd, from inside this handler, whether the name exists and
+ * may be entered - and core serves one request at a time, so a vfsd that was
+ * slow to answer held up every other process's request to core with it.
+ * chdir() does that lookup itself now, before it calls: the wait is the
+ * caller's own. Nothing is given away by not checking here: a cwd is only
+ * read back by its own process (and its children) to expand relative names,
+ * and whatever name it builds from it goes through vfsd's checks when used.
+ */
 static void do_proc_set_cwd(int pid, proto_t* in, proto_t* out) {
     PF->addi(out, -1);
     if(pid < 0 || pid >= _max_proc_table_num)
         return;
 
     const char* s = proto_read_str(in);
-    /* a cwd is a path: anything longer than vfsd's path limit can never
-     * resolve, so refuse it up front instead of copying an arbitrary blob */
-    if(s == NULL || strlen(s) >= FS_FULL_NAME_MAX)
-        return;
-    fsinfo_t info;
-    if(get_fsinfo_by_name(s, &info) != 0) {
-        PF->addi(out, ENOENT);
-        return;
-    }
-    
-    if(vfs_check_access(pid, &info, X_OK) != 0) {
-        PF->addi(out, EPERM);
+    /* a cwd is an absolute path: anything longer than vfsd's path limit can
+     * never resolve, so refuse it up front instead of copying an arbitrary blob */
+    if(s == NULL || s[0] != '/' || strlen(s) >= FS_FULL_NAME_MAX) {
+        PF->addi(out, EINVAL);
         return;
     }
 
-    str_cpy(_proc_info_table[pid].cwd, s);
+    proc_info_t* info = &_proc_info_table[pid];
+    if(info->cwd == NULL) /* the boot-time str_new("/") failed for this slot */
+        info->cwd = str_new(s);
+    else if(str_cpy(info->cwd, s) == NULL) {
+        PF->addi(out, ENOMEM);
+        return;
+    }
+    if(info->cwd == NULL) {
+        PF->addi(out, ENOMEM);
+        return;
+    }
     PF->clear(out)->addi(out, 0);
 }
 
@@ -270,6 +329,10 @@ static void do_proc_set_env(int pid, proto_t* in, proto_t* out) {
     PF->addi(out, -1);
     if(pid < 0 || pid >= _max_proc_table_num)
         return;
+    /* hashmap_new() failed when the slot was last reset: try again now
+     * rather than leave it without an environment for good */
+    if(_proc_info_table[pid].envs == NULL)
+        _proc_info_table[pid].envs = hashmap_new(16);
     if(_proc_info_table[pid].envs == NULL)
         return;
     const char* key = proto_read_str(in);
@@ -342,8 +405,12 @@ static void do_proc_clone(int fpid, int cpid) {
             cpid < 0 || cpid >= _max_proc_table_num)
         return;
 
-    if(_proc_info_table[cpid].cwd != NULL && _proc_info_table[fpid].cwd != NULL) {
-        str_cpy(_proc_info_table[cpid].cwd, CS(_proc_info_table[fpid].cwd));
+    if(_proc_info_table[fpid].cwd != NULL) {
+        const char* cwd = CS(_proc_info_table[fpid].cwd);
+        if(_proc_info_table[cpid].cwd == NULL)
+            _proc_info_table[cpid].cwd = str_new(cwd);
+        else if(str_cpy(_proc_info_table[cpid].cwd, cwd) == NULL && cwd != NULL && cwd[0] != 0)
+            str_cpy(_proc_info_table[cpid].cwd, "/"); /* not the slot's last owner's */
     }
 
     if(_proc_info_table[cpid].envs != NULL) {
@@ -392,87 +459,142 @@ static void handle_ipc(int pid, int cmd, proto_t* in, proto_t* out, void* p) {
 /*----kernel event -------*/
 
 /*
- * Bounded synchronous notify to vfsd for clone/exit.
+ * Calling out of core.
  *
- * main() runs handle_event() with core's IPC service disabled, and only
- * re-enables it around this call. An unbounded ipc_call_wait() here parks
- * core's IPC service for as long as vfsd's clone/exit chain takes; when that
- * chain stalls (vfsd worker pool saturated on a driver that never returns),
- * core never leaves handle_event(), its IPC service stays down, and every
- * new process spins in loadenv (CORE_CMD_GET_ENVS -> IPC_ERROR_RETRY). The
- * whole fork chain wedges while core itself looks idle (usleep backoff).
+ * main() runs handle_event() with core's IPC service disabled and opens it
+ * again only around a call to another server, so core's own clients are
+ * served while it waits. A request served then runs ON this very context,
+ * at whatever instruction it had reached - and core has no malloc lock (it
+ * has no threads). Between ipc_enable() and ipc_disable() this context must
+ * therefore be neither inside the allocator nor half way through one of
+ * core's tables. The calls here take a request put together beforehand, use
+ * IPC_NO_WAIT attempts (the kernel never parks core on the peer, so the
+ * budget really is the longest core stays) and have the kernel drop the
+ * reply instead of copying it out, which could need a bigger buffer.
  *
- * Cap the wait with a sleep-poll budget mirroring vfsd's clone_dup_ctx_wait.
- * On expiry core releases the fork pair and recovers its IPC service; the
- * request, once accepted, is still completed by vfsd asynchronously, so the
- * normal case (vfsd answers in milliseconds) keeps full fork synchronization.
+ * The peer is not trusted to answer: it may be stuck on a driver, or be
+ * whoever registered the id after the real one died. Once a notify ran out
+ * of budget the next ones only get a short one until one is answered, so a
+ * silent vfsd costs core a quarter of a second per fork/exit, not two.
  */
-#define CORE_VFS_CALL_BUDGET_US    2000000U
-#define CORE_VFS_CALL_STEP_MIN_US  500U
-#define CORE_VFS_CALL_STEP_MAX_US  20000U
-#define CORE_VFS_CALL_SPIN_RETRIES 64
+#define CORE_VFS_BUDGET_US       2000000U
+#define CORE_VFS_BUDGET_SLOW_US  250000U
+#define CORE_LOG_BUDGET_US       200000U
 
-static int core_call_vfs_bounded(int pid, int cmd, proto_t* data) {
+/* 0: answered, IPC_ERROR_RETRY: the budget ran out, other negative: cannot */
+static int core_call_bounded(int pid, int cmd, const proto_t* data, uint32_t budget_usec) {
+    ipc_poll_t poll = {0, 0};
     uint32_t waited = 0;
-    uint32_t step = CORE_VFS_CALL_STEP_MIN_US;
-    uint32_t retries = 0;
-    int ipc_id = -1;
-    int res;
+    int ipc_id;
 
-    /* phase 1: get the request accepted by vfsd */
     while(true) {
-        res = syscall3(SYS_IPC_CALL, (ewokos_addr_t)pid,
-                (ewokos_addr_t)cmd, (ewokos_addr_t)data);
-        if(res >= 0) {
-            ipc_id = res;
+        ipc_id = ipc_call_try(pid, cmd, data, true);
+        if(ipc_id >= 0)
             break;
-        }
-        if(res != IPC_ERROR_RETRY)
-            return res;
-        if(waited >= CORE_VFS_CALL_BUDGET_US)
-            return -1;
-        if(++retries > CORE_VFS_CALL_SPIN_RETRIES) {
-            usleep(step);
-            waited += step;
-            step *= 2;
-            if(step > CORE_VFS_CALL_STEP_MAX_US)
-                step = CORE_VFS_CALL_STEP_MAX_US;
-        }
+        if(ipc_id != IPC_ERROR_RETRY)
+            return ipc_id;
+        if(waited >= budget_usec)
+            return IPC_ERROR_RETRY;
+        waited += ipc_poll_pause(&poll);
     }
 
-    /* phase 2: await the return, sharing the same budget */
-    proto_t out;
-    PF->init(&out);
-    retries = 0;
+    poll.tries = 0;
+    poll.step = 0;
     while(true) {
-        res = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)pid,
-                (ewokos_addr_t)ipc_id, (ewokos_addr_t)&out);
+        /* no package to copy the reply into: the kernel just drops it */
+        int res = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)pid,
+                (ewokos_addr_t)ipc_id, (ewokos_addr_t)0);
         if(res == 0)
-            break;
-        if(res == -1) {
-            if(waited >= CORE_VFS_CALL_BUDGET_US) {
-                res = -1;
+            return 0;
+        if(res != -1)
+            return IPC_ERROR_NO_READY;
+        if(waited >= budget_usec)
+            return IPC_ERROR_RETRY;
+        waited += ipc_poll_pause(&poll);
+    }
+}
+
+static bool _vfs_slow = false; /* the last notify to vfsd ran out of budget */
+
+/* called with core's IPC service disabled, returns with it disabled */
+static int core_notify_vfs(int vfs_pid, int cmd, const proto_t* data) {
+    uint32_t budget = _vfs_slow ? CORE_VFS_BUDGET_SLOW_US : CORE_VFS_BUDGET_US;
+    ipc_enable();
+    int rc = core_call_bounded(vfs_pid, cmd, data, budget);
+    ipc_disable();
+    _vfs_slow = (rc == IPC_ERROR_RETRY);
+    return rc;
+}
+
+/*
+ * Exits vfsd has not confirmed. An exit vfsd never hears of leaves the dead
+ * process's fds open in it: the far end of its pipes never sees EOF and
+ * whoever reads there waits forever. When the notify runs out of budget core
+ * cannot tell whether vfsd took it, so the pid is remembered and told again
+ * later; vfsd ignores an exit for a slot it already cleared (or that belongs
+ * to a newer process by then), which makes telling twice harmless. One bit
+ * per pid, so it cannot grow.
+ */
+#define EXIT_RESEND_BURST 16
+
+static uint32_t* _exit_pending = NULL;
+static uint32_t  _exit_pending_num = 0;
+static uint32_t  _exit_pending_next = 0;
+
+static void exit_pending_init(void) {
+    /* no memory for it: exits are told once, as before */
+    if(_max_proc_table_num > 0)
+        _exit_pending = (uint32_t*)calloc((_max_proc_table_num + 31) / 32, sizeof(uint32_t));
+}
+
+static void exit_pending_set(int pid, bool pending) {
+    if(_exit_pending == NULL || pid < 0 || pid >= _max_proc_table_num)
+        return;
+    uint32_t* w = &_exit_pending[pid >> 5];
+    uint32_t bit = 1U << (pid & 31);
+    if(pending && (*w & bit) == 0) {
+        *w |= bit;
+        _exit_pending_num++;
+    }
+    else if(!pending && (*w & bit) != 0) {
+        *w &= ~bit;
+        _exit_pending_num--;
+    }
+}
+
+/* called with core's IPC service disabled */
+static void exit_pending_flush(void) {
+    if(_exit_pending == NULL || _exit_pending_num == 0)
+        return;
+
+    int vfs_pid = get_ipc_serv(IPC_SERV_VFS);
+    for(int n = 0; n < EXIT_RESEND_BURST && _exit_pending_num > 0; n++) {
+        int pid = -1;
+        for(uint32_t i = 0; i < _max_proc_table_num; i++) {
+            uint32_t at = (_exit_pending_next + i) % _max_proc_table_num;
+            if((_exit_pending[at >> 5] & (1U << (at & 31))) != 0) {
+                pid = (int)at;
                 break;
             }
-            if(++retries > CORE_VFS_CALL_SPIN_RETRIES) {
-                usleep(step);
-                waited += step;
-                step *= 2;
-                if(step > CORE_VFS_CALL_STEP_MAX_US)
-                    step = CORE_VFS_CALL_STEP_MAX_US;
-            }
-            continue;
         }
-        if(res < 0)
-            break;
-        if(res > 0)
-            PF->reserve(&out, res);
-        res = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)pid,
-                (ewokos_addr_t)ipc_id, (ewokos_addr_t)&out);
-        break;
+        if(pid < 0) { /* the count and the bits disagree: trust the bits */
+            _exit_pending_num = 0;
+            return;
+        }
+        _exit_pending_next = ((uint32_t)pid + 1) % _max_proc_table_num;
+
+        int rc = IPC_ERROR_NO_READY;
+        if(vfs_pid > 0) {
+            proto_t data;
+            PF->init(&data)->addi(&data, pid);
+            _vfs_slow = true; /* telling again never gets the long budget */
+            rc = core_notify_vfs(vfs_pid, VFS_PROC_EXIT, &data);
+            PF->clear(&data);
+        }
+        if(rc == IPC_ERROR_RETRY)
+            return; /* still not answering: later */
+        exit_pending_set(pid, false); /* told, or nobody left to tell */
     }
-    PF->clear(&out);
-    return res;
 }
 
 static void do_proc_created(kevent_t* kev) {
@@ -483,11 +605,11 @@ static void do_proc_created(kevent_t* kev) {
     if(pid > 0) {
         proto_t data;
         PF->init(&data)->addi(&data, fpid)->addi(&data, cpid);
-        ipc_enable();
-        int rc = core_call_vfs_bounded(pid, VFS_PROC_CLONE, &data);
-        ipc_disable();
+        int rc = core_notify_vfs(pid, VFS_PROC_CLONE, &data);
         PF->clear(&data);
-        if(rc != 0)
+        if(rc == 0)
+            exit_pending_set(cpid, false); /* the clone cleared what the pid's last owner left */
+        else
             klog("core: vfsd clone notify gave up fpid=%d cpid=%d rc=%d, "
                     "releasing fork pair (vfsd completes async)\n", fpid, cpid, rc);
     }
@@ -500,25 +622,24 @@ static void do_proc_created(kevent_t* kev) {
 
 static void do_proc_exit(kevent_t* kev) {
     int pid = kev->data[0];
-    proto_t data;
-    PF->init(&data)->addi(&data, pid);
     int vfs_pid = get_ipc_serv(IPC_SERV_VFS);
     if(vfs_pid > 0) {
-        ipc_enable();
-        int rc = core_call_vfs_bounded(vfs_pid, VFS_PROC_EXIT, &data);
-        ipc_disable();
+        proto_t data;
+        PF->init(&data)->addi(&data, pid);
+        int rc = core_notify_vfs(vfs_pid, VFS_PROC_EXIT, &data);
+        PF->clear(&data);
+        exit_pending_set(pid, rc == IPC_ERROR_RETRY);
         if(rc != 0)
-            klog("core: vfsd exit notify gave up pid=%d rc=%d "
-                    "(vfsd completes async)\n", pid, rc);
+            klog("core: vfsd exit notify gave up pid=%d rc=%d%s\n", pid, rc,
+                    rc == IPC_ERROR_RETRY ? " (will tell it again)" : "");
     }
 
     if(pid >= 0 && pid < _max_proc_table_num && _proc_info_table[pid].envs != NULL) {
         hashmap_iterate(_proc_info_table[pid].envs, free_envs, NULL);
         hashmap_free(_proc_info_table[pid].envs);
+        /* NULL when out of memory: do_proc_set_env()/do_proc_clone() retry */
         _proc_info_table[pid].envs = hashmap_new(16);
     }
-
-    PF->clear(&data);
 }
 
 static const char* core_dump_reason_str(uint32_t reason) {
@@ -643,12 +764,23 @@ static void do_proc_core_dump(kevent_t* kev) {
     if(off <= 0)
         return;
 
-    proto_t in;
+    /*
+     * The request (what dev_cntl_by_pid() would send) is put together here,
+     * while no handler can run on this context. logd gets a bounded time to
+     * take it and is not waited for: the id is anybody's to register once
+     * the real logd is gone, and a crash report is not worth core's time.
+     */
+    proto_t in, req;
     PF->init(&in)->adds(&in, buf);
-    ipc_enable();
-    dev_cntl_by_pid(logd_pid, CTRL_WRITE, &in, NULL);
-    ipc_disable();
+    PF->init(&req)->addi(&req, CTRL_WRITE)->add(&req, in.data, in.size);
+    bool whole = (req.size > in.size); /* an item is left out when memory is short */
     PF->clear(&in);
+    if(whole) {
+        ipc_enable();
+        ipc_call_bounded(logd_pid, FS_CMD_DEV_CNTL, &req, NULL, CORE_LOG_BUDGET_US);
+        ipc_disable();
+    }
+    PF->clear(&req);
 }
 
 static void handle_event(kevent_t* kev) {
@@ -670,6 +802,7 @@ int main(int argc, char** argv) {
     (void)argv;
 
     core_init();
+    exit_pending_init();
     _ipc_servs = hashmap_new(16);
 
     ipc_serv_run(handle_ipc, NULL, NULL, IPC_NON_BLOCK);
@@ -680,10 +813,18 @@ int main(int argc, char** argv) {
         if(syscall1(SYS_GET_KEVENT, (ewokos_addr_t)&kev) == 0) {
             ipc_disable();
             handle_event(&kev);
+            /* vfsd answered just now: a good moment for the exits it owes */
+            if(_exit_pending_num > 0 && !_vfs_slow)
+                exit_pending_flush();
             ipc_enable();
         }
-        else
+        else {
+            if(_exit_pending_num > 0 && ipc_disable() == 0) {
+                exit_pending_flush();
+                ipc_enable();
+            }
             usleep(50000);
+        }
     }
 
     hashmap_free(_ipc_servs);

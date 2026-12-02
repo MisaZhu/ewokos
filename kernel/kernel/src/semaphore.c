@@ -64,6 +64,31 @@ static inline bool sem_is_binary(int32_t idx) {
 	return (_semaphores[idx].max_count == 1);
 }
 
+/*
+ * Who may operate on a semaphore.
+ *
+ * Ids are small integers in one system-wide table, so without a check any
+ * process could guess an id and take, or post, a lock that belongs to another
+ * one: holding a server's mutex permit wedges every thread of that server
+ * (vfsd and core guard their state with pthread mutexes, which are kernel
+ * semaphores underneath), and an unmatched quit() on a held binary semaphore
+ * lets two of its threads into the same critical section.
+ *
+ * A semaphore is usable by the process that created it and by that process's
+ * fork descendants, which inherit the ids together with the parent's memory
+ * image. Caller holds the proc lock, idx is valid.
+ */
+static bool sem_access_ok(int32_t idx, proc_t* task) {
+	proc_t* owner = proc_get_proc(task);
+	if(owner == NULL)
+		return false;
+	int32_t creater_pid = _semaphores[idx].creater_pid;
+	if(creater_pid == owner->info.pid)
+		return true;
+	proc_t* creater = proc_get(creater_pid);
+	return (creater != NULL && proc_childof(owner, creater) == 0);
+}
+
 /* All _waiters[] helpers below are called with the proc lock held. */
 
 static int32_t sem_waiter_add_locked(uint32_t sem_id, int32_t pid) {
@@ -317,20 +342,24 @@ void semaphore_clear_occupied(int32_t pid) {
 	proc_lock_leave();
 }
 
-void semaphore_free(uint32_t sem_id) {
+int32_t semaphore_free(uint32_t sem_id) {
 	if(sem_id == 0 || sem_id > SEMAPHORE_MAX)
-		return;
+		return -1;
 	int32_t idx = (int32_t)sem_id - 1;
 
 	proc_t* cproc = proc_get_proc(get_current_proc());
 	if(cproc == NULL)
-		return;
+		return -1;
 
+	int32_t res = -1;
 	proc_lock_enter();
 	/* creater_pid is the owner PROC, not the task, so compare like for like. */
-	if(_semaphores[idx].creater_pid == cproc->info.pid)
+	if(_semaphores[idx].creater_pid == cproc->info.pid) {
 		sem_reset_locked(idx);
+		res = 0;
+	}
 	proc_lock_leave();
+	return res;
 }
 
 /*
@@ -362,8 +391,9 @@ static void semaphore_enter_raw(context_t* ctx, uint32_t sem_id, uint32_t timeou
 	int32_t slot;
 
 	proc_lock_enter();
-	if(!sem_valid_idx(idx)) {
-		/* freed, or its owner died, since the unlocked check above */
+	if(!sem_valid_idx(idx) || !sem_access_ok(idx, cproc)) {
+		/* freed, or its owner died, since the unlocked check above - or
+		   simply not ours to wait on */
 		proc_lock_leave();
 		return;
 	}
@@ -498,7 +528,7 @@ void semaphore_try_enter(context_t* ctx, uint32_t sem_id) {
 	int32_t pid = cproc->info.pid;
 
 	proc_lock_enter();
-	if(!sem_valid_idx(idx)) {
+	if(!sem_valid_idx(idx) || !sem_access_ok(idx, cproc)) {
 		proc_lock_leave();
 		return;
 	}
@@ -530,7 +560,8 @@ int32_t semaphore_get_count(uint32_t sem_id) {
 	int32_t idx = (int32_t)sem_id - 1;
 
 	proc_lock_enter();
-	int32_t count = sem_valid_idx(idx) ? _semaphores[idx].count : -1;
+	int32_t count = (sem_valid_idx(idx) && sem_access_ok(idx, get_current_proc())) ?
+		_semaphores[idx].count : -1;
 	proc_lock_leave();
 	return count;
 }
@@ -538,9 +569,10 @@ int32_t semaphore_get_count(uint32_t sem_id) {
 /*
  * Return a permit and hand it to the oldest waiter.
  *
- * There is deliberately no owner check. A counting semaphore has to be postable
+ * There is deliberately no holder check. A counting semaphore has to be postable
  * by a task that never waited (sem_post), and pthread_cond_signal/broadcast post
- * into a waiter queue they do not own. What stops an unmatched quit() from
+ * into a waiter queue they do not own; only the process family is checked (see
+ * sem_access_ok). What stops an unmatched quit() from
  * corrupting a mutex is the max_count ceiling instead: on a binary semaphore
  * count is already 1 when it is free, so the quit is refused rather than quietly
  * making the lock admit two holders.
@@ -555,7 +587,7 @@ int32_t semaphore_quit(uint32_t sem_id) {
 		return -1;
 
 	proc_lock_enter();
-	if(!sem_valid_idx(idx) ||
+	if(!sem_valid_idx(idx) || !sem_access_ok(idx, cproc) ||
 			_semaphores[idx].count >= _semaphores[idx].max_count) {
 		proc_lock_leave();
 		return -1;

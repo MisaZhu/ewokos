@@ -128,9 +128,94 @@ extern "C"
                 PF->reserve(opkg, res);
 
             res = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)to_pid, (ewokos_addr_t)ipc_id, (ewokos_addr_t)opkg);
+            if (res != 0) //the reply was there a moment ago: anything but 0 is a failure
+                res = -1;
             break;
         }
         return res;
+    }
+
+    /*
+     * Calls for a caller that must not hang on its peer (core and vfsd calling
+     * out to servers they do not control). ipc_call() above waits inside the
+     * kernel for as long as the server stays disabled, busy or silent, and no
+     * user-space budget runs while it does. These carry IPC_NO_WAIT instead:
+     * the kernel answers at once and the caller decides how long to go on.
+     */
+    int ipc_call_try(int to_pid, int call_id, const proto_t *ipkg, bool reply)
+    {
+        if (to_pid < 0)
+            return IPC_ERROR_NO_READY;
+        call_id |= IPC_NO_WAIT;
+        if (!reply)
+            call_id |= IPC_NON_RETURN;
+        return syscall3(SYS_IPC_CALL, (ewokos_addr_t)to_pid, (ewokos_addr_t)call_id, (ewokos_addr_t)ipkg);
+    }
+
+    int ipc_reply_try(int to_pid, int ipc_id, proto_t *opkg)
+    {
+        int res = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)to_pid, (ewokos_addr_t)ipc_id, (ewokos_addr_t)opkg);
+        if (res > 0) { //opkg not big enough, must resize it.
+            PF->reserve(opkg, res);
+            res = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)to_pid, (ewokos_addr_t)ipc_id, (ewokos_addr_t)opkg);
+            if (res > 0)
+                res = IPC_ERROR_NO_READY;
+        }
+        if (res == -1)
+            return IPC_ERROR_RETRY;
+        return res < 0 ? IPC_ERROR_NO_READY : 0;
+    }
+
+    uint32_t ipc_poll_pause(ipc_poll_t *poll)
+    {
+        /* The first few pauses only give the cpu away: a pool worker serves on
+         * the caller's own core, so it cannot finish the request in the way
+         * while the caller keeps running. After that sleep for real, a little
+         * longer each time; a reply cuts the sleep short (the server's
+         * SYS_IPC_END wakes its client), a busy server does not. */
+        if (poll->tries < IPC_POLL_YIELDS) {
+            poll->tries++;
+            syscall0(SYS_YIELD);
+            return 0;
+        }
+        uint32_t step = poll->step;
+        if (step < IPC_POLL_STEP_MIN_US)
+            step = IPC_POLL_STEP_MIN_US;
+        usleep(step);
+        poll->step = (step * 2 > IPC_POLL_STEP_MAX_US) ? IPC_POLL_STEP_MAX_US : step * 2;
+        return step;
+    }
+
+    int ipc_call_bounded(int to_pid, int call_id, const proto_t *ipkg, proto_t *opkg, uint32_t budget_usec)
+    {
+        ipc_poll_t poll = {0, 0};
+        uint32_t waited = 0;
+        int ipc_id;
+
+        while (true) {
+            ipc_id = ipc_call_try(to_pid, call_id, ipkg, opkg != NULL);
+            if (ipc_id >= 0)
+                break;
+            if (ipc_id != IPC_ERROR_RETRY)
+                return ipc_id;
+            if (waited >= budget_usec)
+                return IPC_ERROR_RETRY;
+            waited += ipc_poll_pause(&poll);
+        }
+        if (opkg == NULL)
+            return 0;
+
+        PF->clear(opkg);
+        poll.tries = 0;
+        poll.step = 0;
+        while (true) {
+            int res = ipc_reply_try(to_pid, ipc_id, opkg);
+            if (res != IPC_ERROR_RETRY)
+                return res;
+            if (waited >= budget_usec)
+                return IPC_ERROR_RETRY;
+            waited += ipc_poll_pause(&poll);
+        }
     }
 
     inline int ipc_call_wait(int to_pid, int call_id, const proto_t *ipkg)

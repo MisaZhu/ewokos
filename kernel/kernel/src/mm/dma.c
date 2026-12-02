@@ -30,6 +30,8 @@ static struct {
 
 static dma_t* dma_new(ewokos_addr_t base, uint32_t size) {
     dma_t* ret = (dma_t*)kcalloc(1, sizeof(dma_t));
+    if(ret == NULL)
+        return NULL;
     ret->size = size;
     ret->base = base;
     return ret;
@@ -191,16 +193,26 @@ void dma_release(int32_t pid) {
 
 ewokos_addr_t dma_alloc(int32_t pid, uint32_t size) {
     size = ALIGN_UP(size, PAGE_SIZE);
+    if(size == 0)
+        return 0;
+
+    /* the tracking node first: a run nothing records could never be
+     * released again */
+    dma_t* n = dma_new(0, size);
+    if(n == NULL)
+        return 0;
 
     /* Draw a physically-contiguous run from general RAM inside the DMA
      * range, compacting via page_move when no free run exists. */
     ewokos_addr_t paddr = mm_alloc_contig(size, _dma.phy_base, _dma.size);
-    if(paddr == 0)
+    if(paddr == 0) {
+        kfree(n);
         return 0;
+    }
     /* No cached alias may survive while DMA owns the run: flip the
      * direct map to the NOCACHE DMA attribute. */
     dma_pages_set_attr(paddr, size / PAGE_SIZE, PTE_ATTR_SYS_DMA);
-    dma_t* n = dma_new(paddr, size);
+    n->base = paddr;
     n->pid = pid;
     n->next = _dma.head;
     if(_dma.head != NULL)
