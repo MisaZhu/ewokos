@@ -229,6 +229,7 @@ sock_open(int domain, int type, int protocol)
     switch (s->type) {
     case SOCK_STREAM:
         s->desc = tcp_open();
+        s->desc_gen = tcp_pcb_gen(s->desc);
         break;
     case SOCK_DGRAM:
         s->desc = udp_open();
@@ -267,7 +268,7 @@ sock_close(int id)
          * a duplicate FIN entry per attempt and, once exhausted, abandoned
          * the pcb without a sock -- leaking the slot forever.
          */
-        int ret = tcp_close(s->desc);
+        int ret = tcp_close(s->desc, s->desc_gen);
         if (ret != 0 && ret != -17) {
             errorf("sock_close: tcp_close desc=%d unexpected ret=%d", s->desc, ret);
         }
@@ -468,6 +469,7 @@ sock_accept(int id, struct sockaddr *addr, int *addrlen)
             new_s->family = s->family;
             new_s->type = s->type;
             new_s->desc = ret;
+            new_s->desc_gen = tcp_pcb_gen(ret);
             pthread_mutex_lock(&socks_lock);
             sock_map_register(new_s);
             pthread_mutex_unlock(&socks_lock);
@@ -476,7 +478,7 @@ sock_accept(int id, struct sockaddr *addr, int *addrlen)
         }
         errno = EMFILE;
         slog("sock accept EMFILE: sock_used=%d tcp_desc=%d\n", sock_used_count(), ret);
-        tcp_close(ret);
+        tcp_close(ret, tcp_pcb_gen(ret));
         return -1;
     }
     errno = EAFNOSUPPORT;
@@ -521,7 +523,7 @@ sock_recv(int id, void *buf, size_t n)
     }
     switch (s->family) {
     case AF_INET:
-        int ret = tcp_receive(s->desc, (uint8_t *)buf, n);
+        int ret = tcp_receive(s->desc, s->desc_gen, (uint8_t *)buf, n);
         if (ret < 0 && errno == 0) {
             /*
              * Some TCP paths still surface "would block / retry" as -1 without
@@ -550,7 +552,7 @@ sock_send(int id, const void *buf, size_t n)
     }
     switch (s->family) {
     case AF_INET:
-        return tcp_send(s->desc, (uint8_t *)buf, n);
+        return tcp_send(s->desc, s->desc_gen, (uint8_t *)buf, n);
     }
     errno = EINVAL;
     return -1;

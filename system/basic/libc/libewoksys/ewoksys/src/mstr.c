@@ -79,6 +79,131 @@ char *strerror(int errnum) {
         return "result out of range";
     case ETIMEDOUT:
         return "timed out";
+    /*
+     * Full coverage of the libewoksys errno enum plus the socket aliases.
+     * Without these, every I/O / socket failure (EPIPE, ECONNRESET, EIO,
+     * EBADF, ...) fell through to "unknown error", masking the real cause
+     * in diagnostics such as sshd's "write failed: unknown error (errno=14)"
+     * (14 == EPIPE). Aliases that share a value with an existing case
+     * (EWOULDBLOCK==EAGAIN, EDEADLOCK==EDEADLK, ENOTSUP==EOPNOTSUPP) are
+     * intentionally omitted to avoid duplicate case labels.
+     */
+    case EIO:
+        return "input/output error";
+    case EBADF:
+        return "bad file descriptor";
+    case EINTR:
+        return "interrupted system call";
+    case EPIPE:
+        return "broken pipe";
+    case E2BIG:
+        return "argument list too long";
+    case EACCES:
+        return "permission denied";
+    case ECHILD:
+        return "no child processes";
+    case EDEADLK:
+        return "resource deadlock avoided";
+    case EFAULT:
+        return "bad address";
+    case EMFILE:
+        return "too many open files";
+    case EMLINK:
+        return "too many links";
+    case ENAMETOOLONG:
+        return "file name too long";
+    case ENFILE:
+        return "too many open files in system";
+    case ENODEV:
+        return "no such device";
+    case ENOEXEC:
+        return "exec format error";
+    case ENOLCK:
+        return "no locks available";
+    case ENOSYS:
+        return "function not implemented";
+    case ENOSPC:
+        return "no space left on device";
+    case ENOTTY:
+        return "inappropriate ioctl for device";
+    case EISDIR:
+        return "is a directory";
+    case ENOTDIR:
+        return "not a directory";
+    case ENXIO:
+        return "no such device or address";
+    case ESRCH:
+        return "no such process";
+    case EILSEQ:
+        return "illegal byte sequence";
+    case EFBIG:
+        return "file too large";
+    case EROFS:
+        return "read-only file system";
+    case ESPIPE:
+        return "illegal seek";
+    case EXDEV:
+        return "cross-device link";
+    case EDOM:
+        return "numerical argument out of domain";
+    case ENOMSG:
+        return "no message of desired type";
+    case ENODATA:
+        return "no data available";
+    case EOVERFLOW:
+        return "value too large for defined data type";
+    case EMSGSIZE:
+        return "message too long";
+    case EPROTOTYPE:
+        return "protocol wrong type for socket";
+    case ENOPROTOOPT:
+        return "protocol not available";
+    case EPROTONOSUPPORT:
+        return "protocol not supported";
+    case ESOCKTNOSUPPORT:
+        return "socket type not supported";
+    case EOPNOTSUPP:
+        return "operation not supported";
+    case EPFNOSUPPORT:
+        return "protocol family not supported";
+    case EAFNOSUPPORT:
+        return "address family not supported";
+    case EADDRINUSE:
+        return "address already in use";
+    case EADDRNOTAVAIL:
+        return "cannot assign requested address";
+    case ENETDOWN:
+        return "network is down";
+    case ENETUNREACH:
+        return "network is unreachable";
+    case ENETRESET:
+        return "network dropped connection on reset";
+    case ECONNABORTED:
+        return "software caused connection abort";
+    case ECONNRESET:
+        return "connection reset by peer";
+    case ENOBUFS:
+        return "no buffer space available";
+    case EISCONN:
+        return "transport endpoint is already connected";
+    case ENOTCONN:
+        return "transport endpoint is not connected";
+    case ESHUTDOWN:
+        return "cannot send after transport endpoint shutdown";
+    case ETOOMANYREFS:
+        return "too many references";
+    case EHOSTDOWN:
+        return "host is down";
+    case EHOSTUNREACH:
+        return "no route to host";
+    case EALREADY:
+        return "operation already in progress";
+    case EINPROGRESS:
+        return "operation now in progress";
+    case ESTALE:
+        return "stale file handle";
+    case ECANCELED:
+        return "operation canceled";
     default:
         return "unknown error";
     }

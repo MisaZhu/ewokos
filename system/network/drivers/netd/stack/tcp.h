@@ -27,11 +27,13 @@ tcp_state(int id);
 extern int
 tcp_socket_error(int id);
 extern int
-tcp_close(int id);
+tcp_close(int id, uint32_t gen);
 extern ssize_t
-tcp_send(int id, uint8_t *data, size_t len);
+tcp_send(int id, uint32_t gen, uint8_t *data, size_t len);
 extern ssize_t
-tcp_receive(int id, uint8_t *buf, size_t size);
+tcp_receive(int id, uint32_t gen, uint8_t *buf, size_t size);
+extern uint32_t
+tcp_pcb_gen(int id);
 
 extern int
 tcp_open(void);
@@ -59,4 +61,7 @@ extern int
 tcp_timer_active(void);
 extern int
 tcp_inflight_pending(void);
+/* TEMP-STALL-TRACE: devcmd stat export (pcb table + segment ring). */
+extern int
+tcp_stat_dump(char *buf, int size);
 #endif

@@ -49,6 +49,14 @@ struct sock {
     int type;
     int protocol;
     int desc;
+    /*
+     * Incarnation id of the TCP pcb this desc was bound to (snapshot of
+     * tcp_pcb_gen() at sock_open / sock_accept). The pcb index is recycled
+     * after a release while this sock may still be alive; tcp_receive()/
+     * tcp_send()/tcp_close() compare it against the slot's current gen to
+     * refuse access to a recycled slot now owned by a different connection.
+     */
+    uint32_t desc_gen;
     // For RAW sockets
     struct icmp_packet *recv_queue;
     struct icmp_packet *recv_queue_tail;
