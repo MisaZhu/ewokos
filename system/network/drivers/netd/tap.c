@@ -103,13 +103,6 @@ struct ether_tap {
     /* Device server pid, resolved once per open so the 1 Hz link poll is
      * a single IPC to the device and never a vfsd name lookup. */
     int dev_pid;
-    /* TEMP-STALL-TRACE: counters only, no per-event logging (hot-path SD
-     * writes wedged the board once). batch_since_ms marks when the current
-     * retained batch first became non-empty; exported via devcmd stat. */
-    uint32_t batch_since_ms;
-    uint32_t flush_tries;
-    uint32_t flush_congested;
-    uint32_t flush_hardfail;
 };
 
 #define PRIV(x) ((struct ether_tap *)x->priv)
@@ -401,13 +394,7 @@ ether_tap_flush_locked(struct ether_tap *tap, int nowait)
 {
     while (tap->batch_len > 0) {
         ssize_t n = ether_tap_write_batch_once(tap, tap->batch, tap->batch_len, nowait);
-        tap->flush_tries++; /* TEMP-STALL-TRACE */
         if (n <= 0) {
-            /* TEMP-STALL-TRACE: -1 hard fd error vs -2 (TX_AGAIN) congestion */
-            if (n == -1)
-                tap->flush_hardfail++;
-            else
-                tap->flush_congested++;
             return (int)n; /* -1 or NET_DEVICE_TX_AGAIN: batch retained */
         }
         if ((size_t)n < tap->batch_len) {
@@ -416,7 +403,6 @@ ether_tap_flush_locked(struct ether_tap *tap, int nowait)
         tap->batch_len -= n;
     }
     tap->batch_frames = 0;
-    tap->batch_since_ms = 0; /* TEMP-STALL-TRACE: batch fully drained */
     return 0;
 }
 
@@ -508,12 +494,6 @@ ether_tap_write(struct net_device *dev, const uint8_t *frame, size_t flen)
         }
     }
     /* Append [u16 len][frame] to the batch */
-    if (tap->batch_len == 0) {
-        /* TEMP-STALL-TRACE: start of a new retained-batch lifetime */
-        struct timeval now;
-        gettimeofday(&now, NULL);
-        tap->batch_since_ms = (uint32_t)(now.tv_sec * 1000 + now.tv_usec / 1000);
-    }
     tap->batch[tap->batch_len] = (uint8_t)(flen & 0xff);
     tap->batch[tap->batch_len + 1] = (uint8_t)((flen >> 8) & 0xff);
     memcpy(tap->batch + tap->batch_len + 2, frame, flen);
@@ -777,8 +757,6 @@ ether_tap_init(const char *name, const char *addr)
     tap->rx_batched = 0;
     tap->link_gen = -1;
     tap->dev_pid = -1;
-    tap->batch_since_ms = 0; /* TEMP-STALL-TRACE */
-    tap->flush_tries = tap->flush_congested = tap->flush_hardfail = 0;
     dev->priv = tap;
     dev->next = NULL;
     if (net_device_register(dev) == -1) {
@@ -801,39 +779,4 @@ ether_tap_init(const char *name, const char *addr)
     }
     slog("ethernet device initialized, dev=%s", dev->name);
     return dev;
-}
-
-/* TEMP-STALL-TRACE: devcmd stat export of the TX-batch counters. A nonzero
- * held_ms with batch_len>0 means frames are sitting in the coalescer while
- * the device refuses them -- the "accepted by netd but never on the wire"
- * candidate. Counters only; no hot-path logging. */
-int
-ether_tap_stat_dump(char *buf, int size)
-{
-    struct net_device *dev = link_dev;
-    struct ether_tap *tap;
-    struct timeval now;
-    uint32_t now_ms, held_ms = 0;
-    size_t batch_len;
-    int frames, n;
-    uint32_t tries, congested, hardfail;
-
-    if (!dev || size <= 0)
-        return 0;
-    tap = PRIV(dev);
-    gettimeofday(&now, NULL);
-    now_ms = (uint32_t)(now.tv_sec * 1000 + now.tv_usec / 1000);
-    pthread_mutex_lock(&tap->lock);
-    batch_len = tap->batch_len;
-    frames = tap->batch_frames;
-    if (batch_len > 0 && tap->batch_since_ms != 0)
-        held_ms = now_ms - tap->batch_since_ms;
-    tries = tap->flush_tries;
-    congested = tap->flush_congested;
-    hardfail = tap->flush_hardfail;
-    pthread_mutex_unlock(&tap->lock);
-    n = snprintf(buf, size,
-        "tap %s batch_len=%zu frames=%d held_ms=%u flush_tries=%u congested=%u hardfail=%u\n",
-        dev->name, batch_len, frames, held_ms, tries, congested, hardfail);
-    return (n > size - 1) ? size - 1 : n;
 }

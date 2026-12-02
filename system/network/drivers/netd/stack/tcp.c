@@ -261,55 +261,6 @@ struct tcp_queue_entry {
 static mutex_t mutex = MUTEX_INITIALIZER;
 static struct tcp_pcb pcbs[TCP_PCB_SIZE];
 
-/* TEMP-STALL-TRACE: in-memory segment ring for the 6s first-prompt stall.
- * One record per outgoing segment at the tcp_output_segment() choke point
- * (ALL sizes -- a len threshold once hid the KEXINIT rex chain), plus peer
- * ACKs that advance snd.una and rex-timer decisions with their rto. Memory
- * only: no SD writes on the hot path (that wedged the whole board once).
- * Exported via devcmd /dev/net0 stat; remove after the stall is closed. */
-#define TCP_TRACE_RING 1024
-struct tcp_trace_ent {
-    uint32_t ms;
-    uint16_t lport;
-    uint16_t fport;
-    uint32_t seq;
-    uint32_t ack;
-    uint16_t len;
-    uint8_t flg;
-    uint8_t kind; /* 'T' tx, 'A' peer ack advancing una, 'R' rex decision */
-    int16_t ret;
-    uint32_t rto;
-};
-static struct tcp_trace_ent tcp_trace_ring[TCP_TRACE_RING];
-static uint32_t tcp_trace_idx;
-static uint32_t tcp_trace_cnt;
-static mutex_t tcp_trace_lock = MUTEX_INITIALIZER;
-
-static void
-tcp_trace_rec(uint8_t kind, uint16_t lport, uint16_t fport, uint32_t seq,
-              uint32_t ack, size_t len, uint8_t flg, int ret, uint32_t rto)
-{
-    struct timeval now;
-    struct tcp_trace_ent *e;
-
-    gettimeofday(&now, NULL);
-    mutex_lock(&tcp_trace_lock);
-    e = &tcp_trace_ring[tcp_trace_idx];
-    e->ms = (uint32_t)(now.tv_sec * 1000 + now.tv_usec / 1000);
-    e->lport = lport;
-    e->fport = fport;
-    e->seq = seq;
-    e->ack = ack;
-    e->len = (uint16_t)len;
-    e->flg = flg;
-    e->kind = kind;
-    e->ret = (int16_t)ret;
-    e->rto = rto;
-    tcp_trace_idx = (tcp_trace_idx + 1) % TCP_TRACE_RING;
-    if (tcp_trace_cnt < TCP_TRACE_RING)
-        tcp_trace_cnt++;
-    mutex_unlock(&tcp_trace_lock);
-}
 static inline void tcp_sched_wakeup_all(struct tcp_pcb *pcb)
 {
     sched_wakeup(&pcb->state_ctx);
@@ -844,10 +795,6 @@ tcp_retransmit_head(struct tcp_pcb *pcb)
     gettimeofday(&entry->last, NULL);
     entry->tx_pending = ret < 0;
     entry->rto = ret < 0 ? TCP_TX_RETRY : TCP_DEFAULT_RTO;
-    /* TEMP-STALL-TRACE: fast-rex / head retry path. */
-    tcp_trace_rec('R', ntoh16(pcb->local.port), ntoh16(pcb->foreign.port),
-                  entry->seq, pcb->rcv.nxt, entry->len, entry->flg,
-                  (int)ret, entry->rto);
 }
 
 /* NewReno keeps repairing holes on partial ACKs instead of waiting an RTO
@@ -957,10 +904,6 @@ tcp_retransmit_queue_emit(void *arg, void *data)
             if (entry->rto > TCP_RTO_MAX)
                 entry->rto = TCP_RTO_MAX;
         }
-        /* TEMP-STALL-TRACE: rex-timer decision with the backoff it armed. */
-        tcp_trace_rec('R', ntoh16(pcb->local.port), ntoh16(pcb->foreign.port),
-                      entry->seq, pcb->rcv.nxt, entry->len, entry->flg,
-                      (int)ret, entry->rto);
     }
 }
 
@@ -1099,9 +1042,6 @@ tcp_output_segment(uint32_t seq, uint32_t ack, uint8_t flg, uint16_t wnd, uint8_
             ip_endpoint_ntop(local, ep1, sizeof(ep1)),
             ip_endpoint_ntop(foreign, ep2, sizeof(ep2)));
     }
-    /* TEMP-STALL-TRACE: every outgoing segment, no size filter. */
-    tcp_trace_rec('T', ntoh16(local->port), ntoh16(foreign->port),
-                  seq, ack, len, flg, ret, 0);
     return ret;
 }
 
@@ -1537,9 +1477,6 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data, 
             pcb->snd.una = seg->ack;
             if (ack_advanced) {
                 struct tcp_queue_entry *head;
-                /* TEMP-STALL-TRACE: peer ACK moved una -- the wire proof. */
-                tcp_trace_rec('A', ntoh16(pcb->local.port), ntoh16(pcb->foreign.port),
-                              seg->seq, seg->ack, len, flags, 0, pcb->snd.wnd);
                 tcp_retransmit_queue_cleanup(pcb);
                 /* RFC 6298: restart the oldest outstanding segment's timer
                  * on new progress, not from its original send time. */
@@ -2713,64 +2650,6 @@ tcp_inflight_pending(void)
     mutex_unlock(&mutex);
     return pending;
 }
-
-/* TEMP-STALL-TRACE: devcmd stat export. pcb table + retransmit-queue head +
- * the full segment ring, oldest first. Caller supplies the buffer. */
-#define STAT_APPEND(...) do { \
-    n += snprintf(buf + n, size - n, __VA_ARGS__); \
-    if (n > size - 1) n = size - 1; \
-} while (0)
-
-int
-tcp_stat_dump(char *buf, int size)
-{
-    struct tcp_pcb *pcb;
-    struct timeval now;
-    int n = 0;
-    uint32_t i, cnt, start;
-
-    if (size <= 0)
-        return 0;
-    gettimeofday(&now, NULL);
-    mutex_lock(&mutex);
-    STAT_APPEND("pcb used=%d\n", tcp_pcb_used_count());
-    for (pcb = pcbs; pcb < tailof(pcbs) && n < size - 1; pcb++) {
-        struct tcp_queue_entry *head;
-        if (pcb->state == TCP_PCB_STATE_FREE)
-            continue;
-        head = queue_peek(&pcb->queue);
-        STAT_APPEND("pcb[%d] st=%d gen=%u %u->%u una=%u nxt=%u wnd=%u cwnd=%u q=%u",
-            (int)indexof(pcbs, pcb), pcb->state, pcb->gen,
-            ntoh16(pcb->local.port), ntoh16(pcb->foreign.port),
-            pcb->snd.una, pcb->snd.nxt, pcb->snd.wnd, pcb->cwnd,
-            pcb->queue.num);
-        if (head) {
-            struct timeval df, dl;
-            timersub(&now, &head->first, &df);
-            timersub(&now, &head->last, &dl);
-            STAT_APPEND(" head seq=%u len=%zu rto=%u pend=%u first_ms=%ld last_ms=%ld",
-                head->seq, head->len, head->rto, head->tx_pending,
-                (long)(df.tv_sec * 1000 + df.tv_usec / 1000),
-                (long)(dl.tv_sec * 1000 + dl.tv_usec / 1000));
-        }
-        STAT_APPEND("\n");
-    }
-    mutex_unlock(&mutex);
-
-    mutex_lock(&tcp_trace_lock);
-    cnt = tcp_trace_cnt;
-    start = (tcp_trace_idx + TCP_TRACE_RING - cnt) % TCP_TRACE_RING;
-    STAT_APPEND("ring cnt=%u\n", cnt);
-    for (i = 0; i < cnt && n < size - 1; i++) {
-        struct tcp_trace_ent *e = &tcp_trace_ring[(start + i) % TCP_TRACE_RING];
-        STAT_APPEND("%u %c %u>%u seq=%u ack=%u len=%u flg=%x ret=%d rto=%u\n",
-            e->ms, e->kind, e->lport, e->fport, e->seq, e->ack,
-            e->len, e->flg, e->ret, e->rto);
-    }
-    mutex_unlock(&tcp_trace_lock);
-    return n;
-}
-#undef STAT_APPEND
 
 int
 tcp_listen(int id, int backlog)

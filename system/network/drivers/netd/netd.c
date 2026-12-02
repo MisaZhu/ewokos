@@ -23,7 +23,6 @@
 #include "stack/net.h"
 #include "stack/ether.h"
 #include "stack/ip.h"
-#include "stack/tcp.h"
 #include "stack/loopback.h"
 #include "stack/ether_tap.h"
 
@@ -298,20 +297,6 @@ char* network_devcmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* 
         intr_set_sleep(0);
         json_var_unref(json_var);
         return strdup("wake\n");
-    }
-    /* TEMP-STALL-TRACE: observation port for the 6s first-prompt stall.
-     * Dumps the pcb table, retransmit-queue heads, the per-segment ring and
-     * the tap TX-batch counters. Remove together with the ring once closed. */
-    if(strcmp(argv[0], "stat") == 0) {
-        json_var_unref(json_var);
-        int size = 128 * 1024;
-        char* buf = malloc(size);
-        if(buf == NULL)
-            return strdup("stat: oom\n");
-        int n = tcp_stat_dump(buf, size);
-        if(n < size - 1)
-            ether_tap_stat_dump(buf + n, size - n);
-        return buf;
     }
     if(strcmp(argv[0], "ip") == 0) {
         struct ip_iface *iface =  NULL;

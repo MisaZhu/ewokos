@@ -61,7 +61,4 @@ extern int
 tcp_timer_active(void);
 extern int
 tcp_inflight_pending(void);
-/* TEMP-STALL-TRACE: devcmd stat export (pcb table + segment ring). */
-extern int
-tcp_stat_dump(char *buf, int size);
 #endif
