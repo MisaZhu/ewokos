@@ -124,9 +124,9 @@ inline long double abs(long double x) { return __builtin_fabsl(x); }
    <cmath>.
 
    Which of these are actually macros is platform-dependent, so all six are
-   undef'd unconditionally: EwokOS's <math.h> defines isnan/isinf/isfinite and
-   fpclassify but not isnormal or signbit, while macOS's defines isnormal and
-   signbit too.  Undefining a macro that was never defined is a no-op, so being
+   undef'd unconditionally: EwokOS's <math.h> defines isnan/isinf/isfinite,
+   fpclassify and signbit but not isnormal, while macOS's defines isnormal
+   too.  Undefining a macro that was never defined is a no-op, so being
    generous here costs nothing and keeps the header compilable against any
    libc's math.h - which matters because the verification harness builds these
    headers on the host as well as for the target.
