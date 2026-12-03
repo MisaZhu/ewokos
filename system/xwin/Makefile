@@ -8,7 +8,7 @@ all: mkdirs $(DIRS)
 	@echo "all done."
 
 # everything else links against the x libs
-drivers bin sbin xwm/opencde xwm/ewokwm xwm/misawm apps: libs
+drivers bin sbin xwm/opencde xwm/ewokwm xwm/misawm xwm/openlook apps: libs
 $(DIRS): mkdirs
 	@$(MAKE) -C $@
 
