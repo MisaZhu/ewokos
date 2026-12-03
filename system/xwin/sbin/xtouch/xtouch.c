@@ -993,7 +993,7 @@ int main(int argc, char** argv) {
                 tp_process_frame(&evt);
             }
             tp_tick();
-            usleep(2000);
+            usleep(10000);
         }
     }
 
