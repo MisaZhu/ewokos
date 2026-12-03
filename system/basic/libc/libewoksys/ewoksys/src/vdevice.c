@@ -1261,13 +1261,13 @@ static int do_remount(vdevice_t* dev, const char* mnt_point, int type, int mode)
             return -1;
         }
     }
-
     dev->mnt_info = target;
     if(do_mount(dev, type, mode) != 0) {
         slog("vdevice: remount mount failed path=%s\n", mnt_point);
         dev->mnt_info = old_info;
         return -1;
     }
+    dev->prev_mnt_node = old_info.node;
 
     slog("vdevice: remount mounted path=%s node=%u old=%u\n", mnt_point,
             (unsigned)dev->mnt_info.node, (unsigned)old_info.node);
@@ -1278,6 +1278,14 @@ static int do_remount(vdevice_t* dev, const char* mnt_point, int type, int mode)
      * the new mount and avoids tearing down a node that may still be part of
      * the old namespace during the root switch. */
     return 0;
+}
+
+void vdevice_wakeup(vdevice_t* dev, int event) {
+    if(dev == NULL)
+        return;
+    vfs_wakeup(dev->mnt_info.node, event);
+    if(dev->prev_mnt_node != 0 && dev->prev_mnt_node != dev->mnt_info.node)
+        vfs_wakeup(dev->prev_mnt_node, event);
 }
 
 static void sig_stop(int sig_no, void* p) {

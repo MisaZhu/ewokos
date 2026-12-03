@@ -29,6 +29,10 @@ typedef struct st_vdevice {
     bool loop_step_threaded;
 	char desc[DESC_MAX];
 	fsinfo_t mnt_info;
+	/* Node this daemon was mounted on before the last successful remount.
+	 * Readers that opened the device earlier are parked on that old node;
+	 * vdevice_wakeup() signals both so they are not stranded. */
+	ewokos_addr_t prev_mnt_node;
 	void* extra_data;
 	int (*dev_cntl)(struct st_vdevice* dev, int from_pid, int cmd, proto_t* in, proto_t* ret, void* p);
 	int (*open)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* info, int oflag, void* p);
@@ -63,6 +67,9 @@ typedef struct st_vdevice {
 
 extern int device_run(vdevice_t* dev, const char* mnt_point, int mnt_type, int mode, bool multi_task);
 extern void device_stop(vdevice_t* dev);
+/* Wake readers/waiters on the current mount node and, after a remount, on
+ * the previous node too (descriptors opened before the remount park there). */
+extern void vdevice_wakeup(vdevice_t* dev, int event);
 
 extern int dev_get_pid(const char* fname);
 
