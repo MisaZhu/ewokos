@@ -39,6 +39,37 @@ key_t ftok(const char* fname, int proj_id);
 int      ipc_call(int to_pid, int call_id, const proto_t* ipkg, proto_t* opkg);
 int      ipc_call_wait(int to_pid, int call_id, const proto_t* ipkg);
 
+/*
+ * The same call for a caller that must not hang on its peer: nothing here
+ * waits inside the kernel.
+ *
+ * ipc_call_try() makes one attempt to hand the request over. It returns the
+ * request id (>= 0), IPC_ERROR_RETRY when the server cannot take it right
+ * now, or another negative value when it never will. reply == false sends a
+ * request nobody answers; with reply == true the answer is collected with
+ * ipc_reply_try(): 0 once it is in opkg, IPC_ERROR_RETRY while the server has
+ * not answered, another negative value when the request is gone.
+ * ipc_poll_pause() paces the attempts and returns the time it slept in usec.
+ *
+ * ipc_call_bounded() puts the three together: 0 on success, IPC_ERROR_RETRY
+ * when budget_usec ran out first, another negative value on failure. A
+ * request that was already handed over when the budget ran out is still
+ * served, its answer is dropped.
+ */
+#define  IPC_POLL_YIELDS       8
+#define  IPC_POLL_STEP_MIN_US  500U
+#define  IPC_POLL_STEP_MAX_US  10000U
+
+typedef struct {
+uint32_t tries;
+uint32_t step;
+} ipc_poll_t;
+
+int      ipc_call_try(int to_pid, int call_id, const proto_t* ipkg, bool reply);
+int      ipc_reply_try(int to_pid, int ipc_id, proto_t* opkg);
+uint32_t ipc_poll_pause(ipc_poll_t* poll);
+int      ipc_call_bounded(int to_pid, int call_id, const proto_t* ipkg, proto_t* opkg, uint32_t budget_usec);
+
 void     ipc_ready(void);
 int      ipc_wait_ready(int pid);
 

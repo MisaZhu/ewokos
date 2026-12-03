@@ -103,7 +103,8 @@ void dump_ctx(context_t* ctx) {
 }
 
 void sync_exception_handle(uint64_t esr, uint64_t far, context_t* ctx){
-    proc_t* cproc = get_current_proc();
+    proc_t* cproc = NULL;
+    uint32_t locked = 0;
 
     uint32_t EC = (esr >> 26)&0x3F;
     uint32_t DFSC = esr & 0x3F;
@@ -127,6 +128,20 @@ void sync_exception_handle(uint64_t esr, uint64_t far, context_t* ctx){
      * vector and must not be inferred from a stale FAR value. */
 
     uint32_t abort_core = abort_guard_enter("sync");
+    int from_kernel = abort_from_kernel(ctx);
+    if(from_kernel) {
+        cproc = get_current_proc();
+    }
+    else {
+        /* user fault: serialized like a syscall, see abort_user_enter() */
+        cproc = abort_user_enter(&locked);
+        if(cproc == NULL) {
+            /* ended from another core before it trapped here */
+            abort_user_kill(ctx, NULL, locked);
+            abort_guard_leave(abort_core);
+            return;
+        }
+    }
     printf("\n--------------------core dump infomation------------------\n");
     /* Harden the dump: print the essential line FIRST, before the full
      * register dump - a dump_ctx that hangs on a smashed context/SP
@@ -145,16 +160,12 @@ void sync_exception_handle(uint64_t esr, uint64_t far, context_t* ctx){
         dump_user_fault_words(cproc, ctx);
     }
     printf("\n----------------------------------------------------------\n");
-    if(abort_from_kernel(ctx)) {
+    if(from_kernel) {
         printf("kernel: sync exception from KERNEL mode (EC=%x) - kernel bug, halting\n", EC);
         while(1);
     }
-    if(cproc != 0) {
-        proc_exit(ctx, proc_get_proc(cproc), -1);
-        abort_guard_leave(abort_core);
-        return;
-    }
-    while(1);
+    abort_user_kill(ctx, cproc, locked);
+    abort_guard_leave(abort_core);
 }
 
 /* ---- arch hooks declared in <kernel/irq.h> (see common kernel/src/irq.c) ---- */

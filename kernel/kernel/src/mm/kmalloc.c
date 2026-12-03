@@ -176,8 +176,12 @@ void *kmalloc(uint32_t size) {
 }
 
 void *kcalloc(uint32_t nmemb, uint32_t size) {
+    /* nmemb * size must not wrap into a short block the caller overruns */
+    if(nmemb == 0 || size == 0 || nmemb > 0xffffffffU / size)
+        return NULL;
     void* ret = kmalloc(nmemb * size);
-    memset(ret, 0, nmemb*size);
+    if(ret != NULL)
+        memset(ret, 0, nmemb*size);
     return ret;
 }
 

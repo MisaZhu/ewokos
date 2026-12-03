@@ -964,6 +964,32 @@ static __attribute__((unused)) int read_fd_all(int fd, void* buf, size_t len) {
     return 0;
 }
 
+/*
+ * Record a login-child setup failure to the persistent fail log. The shell /
+ * exec child runs become_login_process() after fork(); every failure there
+ * (dup2 / setenv / setuid / exec) previously called exit() with ZERO logging.
+ * A child that died before printing its prompt left the client with a live
+ * transport but a blank terminal (the anyscp "connected, no prompt" symptom)
+ * and no server-side trace. This makes each silent exit self-identifying:
+ * pid + stage + errno land in /sshd_fail.log alongside the connection-stage
+ * failures, so the blank-terminal root cause is no longer a blind spot.
+ */
+static void log_child_stage_fail(const char* stage) {
+    int saved_errno = errno;
+    int dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if(dfd >= 0) {
+        char dbuf[160];
+        int dlen = snprintf(dbuf, sizeof(dbuf),
+                "login child(pid=%d) failed at %s: %s (errno=%d)\n",
+                (int)getpid(), stage, strerror(saved_errno), saved_errno);
+        if(dlen > 0) { ssize_t wr = write(dfd, dbuf, (size_t)dlen); (void)wr; }
+        close(dfd);
+    }
+    slog("sshd: login child(pid=%d) failed at %s: errno=%d\n",
+            (int)getpid(), stage, saved_errno);
+    errno = saved_errno;
+}
+
 static int exec_program_direct(const char* name) {
     static const char* search_dirs[] = {"/bin/", "/sbin/"};
     char fpath[64];
@@ -972,8 +998,10 @@ static int exec_program_direct(const char* name) {
     int sz = 0;
     fsinfo_t info;
 
-    if(name == NULL || name[0] == 0)
+    if(name == NULL || name[0] == 0) {
+        log_child_stage_fail("exec:empty-cmd");
         return -1;
+    }
 
     memset(fpath, 0, sizeof(fpath));
     for(size_t i = 0; i < sizeof(fpath) - 1; i++) {
@@ -1000,9 +1028,12 @@ static int exec_program_direct(const char* name) {
                     break;
                 }
             }
-            if(!found)
+            if(!found) {
+                log_child_stage_fail("exec:find-relative");
                 return -1;
+            }
         } else {
+            log_child_stage_fail("exec:find-absolute");
             return -1;
         }
     }
@@ -1010,16 +1041,20 @@ static int exec_program_direct(const char* name) {
 
     /* Allocate shm and read file directly into it */
     int shm_id = shmget(0, sz, 0666);
-    if(shm_id <= 0)
+    if(shm_id <= 0) {
+        log_child_stage_fail("exec:shmget");
         return -1;
+    }
     uint8_t* shm_buf = (uint8_t*)shmat(shm_id, NULL, 0);
     if(shm_buf == NULL) {
+        log_child_stage_fail("exec:shmat");
         shmctl(shm_id, IPC_RMID, NULL);
         return -1;
     }
 
     int rd = vfs_readfile_to_buf(fpath, shm_buf, sz);
     if(rd < 0) {
+        log_child_stage_fail("exec:readfile");
         shmdt(shm_buf);
         shmctl(shm_id, IPC_RMID, NULL);
         return -1;
@@ -2886,11 +2921,14 @@ static void become_login_process(sshd_session_t* s, const char* cmd) {
             dup2(s->child_stdout[CHILD_STDOUT_WRITE], 1) < 0 ||
             dup2(s->child_stdout[CHILD_STDOUT_WRITE], 2) < 0 ||
             dup2(s->child_stdin[CHILD_STDIN_READ], VFS_BACKUP_FD0) < 0) {
+        log_child_stage_fail("dup2-stdio");
         exit(2);
     }
     if(use_ready) {
-        if(dup2(s->child_control[CHILD_CTRL_WRITE], VFS_BACKUP_FD1) < 0)
+        if(dup2(s->child_control[CHILD_CTRL_WRITE], VFS_BACKUP_FD1) < 0) {
+            log_child_stage_fail("dup2-control");
             exit(2);
+        }
     } else {
         close(VFS_BACKUP_FD1);
     }
@@ -2903,18 +2941,25 @@ static void become_login_process(sshd_session_t* s, const char* cmd) {
     if(setenv("CONSOLE_ID", "ssh") != 0 ||
             setenv("HOME", s->user_info.home) != 0 ||
             setenv("USER", s->user_info.user) != 0) {
+        log_child_stage_fail("setenv");
         exit(3);
     }
     if(core_set_env("CONSOLE_ID", "ssh") != 0 ||
             core_set_env("HOME", s->user_info.home) != 0 ||
             core_set_env("USER", s->user_info.user) != 0) {
+        log_child_stage_fail("core_set_env");
         exit(5);
     }
-    if(setgid(s->user_info.gid) != 0 || setuid(s->user_info.uid) != 0)
+    if(setgid(s->user_info.gid) != 0 || setuid(s->user_info.uid) != 0) {
+        log_child_stage_fail("setuid");
         exit(4);
+    }
 
     if(cmd != NULL && cmd[0] != 0) {
         (void)exec_program_direct(cmd);
+        log_child_stage_fail("exec-returned");
+    } else {
+        log_child_stage_fail("no-cmd");
     }
     exit(-1);
 }

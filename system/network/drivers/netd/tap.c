@@ -9,6 +9,7 @@
 #include <sys/errno.h>
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <poll.h>
 #include <pthread.h>
 #include <ewoksys/proto.h>

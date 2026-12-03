@@ -33,6 +33,7 @@
 #include <hid/hid_report.h>
 #include <hid/hid_joystick.h>
 #include <hid/hid_srv.h>
+#include <pthread.h>
 
 /* Older BSPs do not implement the QCOM8GEN3 MSC auto-mount policy hook. */
 extern void bsp_usb_set_msc_auto_mount(bool enabled) __attribute__((weak));
@@ -48,6 +49,79 @@ extern int  bsp_usb_uvc_cntl(vdevice_t* vdev, int from_pid, int cmd,
         proto_t* in, proto_t* out) __attribute__((weak));
 extern void bsp_usb_uvc_poll(void) __attribute__((weak));
 extern bool bsp_usb_uvc_streaming(void) __attribute__((weak));
+
+/* ---- multi-task serialization ----
+ * usbhostd runs multi-task: MSC/BT dev_cntl does synchronous xHCI I/O on
+ * kernel IPC workers, HID reads run on workers, and usb_step polls from its
+ * own loop thread. Previously single-task, dev_cntl ran in the ipc_disable
+ * interrupt context, so a burst of MSC commands starved sdfsd rootfs I/O on
+ * the shared USB disk and wedged the whole fork chain. Serialize all daemon
+ * state (_devs/_inputs, hid_srv subscriber queues) and hardware access under
+ * one recursive lock; the IPC main context only dispatches and never blocks
+ * on a transfer. EwokOS pthread mutexes are non-recursive (attributes are
+ * ignored), so build recursion on owner-tid + depth guarded by mutex+cond. */
+static pthread_mutex_t _usb_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  _usb_c = PTHREAD_COND_INITIALIZER;
+static pid_t _usb_owner = 0;
+static int _usb_depth = 0;
+
+static void usb_lock(void) {
+    pid_t self = gettid();
+    pthread_mutex_lock(&_usb_m);
+    while (_usb_owner != 0 && _usb_owner != self)
+        pthread_cond_wait(&_usb_c, &_usb_m);
+    _usb_owner = self;
+    _usb_depth++;
+    pthread_mutex_unlock(&_usb_m);
+}
+
+static void usb_unlock(void) {
+    pthread_mutex_lock(&_usb_m);
+    if (--_usb_depth == 0) {
+        _usb_owner = 0;
+        pthread_cond_broadcast(&_usb_c);
+    }
+    pthread_mutex_unlock(&_usb_m);
+}
+
+/* Locked vdevice callbacks. The HID callbacks are non-blocking (queue_pop
+ * returns EAGAIN on an empty queue); the consumer's wait happens outside in
+ * vfsd, so holding the lock across them cannot deadlock usb_step. */
+static int usb_open_locked(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
+        int oflag, void* p) {
+    usb_lock();
+    int r = hid_vdev_open(dev, fd, from_pid, node, oflag, p);
+    usb_unlock();
+    return r;
+}
+static int usb_close_locked(vdevice_t* dev, int fd, int from_pid,
+        ewokos_addr_t node, fsinfo_t* fsinfo, void* p) {
+    usb_lock();
+    int r = hid_vdev_close(dev, fd, from_pid, node, fsinfo, p);
+    usb_unlock();
+    return r;
+}
+static int usb_read_locked(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
+        void* buf, int size, off_t offset, void* p) {
+    usb_lock();
+    int r = hid_vdev_read(dev, fd, from_pid, node, buf, size, offset, p);
+    usb_unlock();
+    return r;
+}
+static int usb_fcntl_locked(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
+        int cmd, proto_t* in, proto_t* out, void* p) {
+    usb_lock();
+    int r = hid_vdev_fcntl(dev, fd, from_pid, info, cmd, in, out, p);
+    usb_unlock();
+    return r;
+}
+static uint32_t usb_poll_locked(vdevice_t* dev, int fd, int from_pid,
+        fsinfo_t* node, void* p) {
+    usb_lock();
+    uint32_t r = hid_vdev_check_poll_events(dev, fd, from_pid, node, p);
+    usb_unlock();
+    return r;
+}
 
 #ifndef USB_MAX_INPUTS
 #define USB_MAX_INPUTS 8
@@ -1733,7 +1807,16 @@ static bool usb_poll_inputs(vdevice_t* dev) {
 
 /* ---------------- main loop ---------------- */
 
+static int __usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
+        proto_t* in, proto_t* out, void* p);
 static int usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
+        proto_t* in, proto_t* out, void* p) {
+    usb_lock();
+    int r = __usb_dev_cntl(dev, from_pid, cmd, in, out, p);
+    usb_unlock();
+    return r;
+}
+static int __usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
         proto_t* in, proto_t* out, void* p) {
     (void)p;
     if (cmd >= USBHCI_CMD_INFO && cmd <= USBHCI_CMD_SETUP) {
@@ -1753,6 +1836,7 @@ static int usb_step(vdevice_t* dev, void* p) {
     bool got;
     (void)p;
 
+    usb_lock();
     if (now >= _next_scan_ms) {
         _next_scan_ms = now + (_usb_sleeping ?
             USB_SLEEP_SCAN_INTERVAL_MS : USB_SCAN_INTERVAL_MS);
@@ -1815,9 +1899,11 @@ static int usb_step(vdevice_t* dev, void* p) {
     /* live video: keep the loop at 1ms so isoc TDs are re-armed and
        frames assembled without waiting out the idle backoff */
     if (bsp_usb_uvc_streaming != NULL && bsp_usb_uvc_streaming()) {
+        usb_unlock();
         usleep(1000);
         return 0;
     }
+    usb_unlock();
     usleep(have_inputs ? _idle_sleep_us :
         (_usb_sleeping ? USB_SLEEP_IDLE_MAX_US : USB_NO_INPUT_SLEEP_US));
     return 0;
@@ -1831,7 +1917,14 @@ static int usb_step(vdevice_t* dev, void* p) {
  * keyboard=1 means a keyboard input slot is present -- a boot/report
  * keyboard, or a composite interface carrying a keyboard collection.
  */
+static char* __usb_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* p);
 static char* usb_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* p) {
+    usb_lock();
+    char* r = __usb_dev_cmd(dev, from_pid, argc, argv, p);
+    usb_unlock();
+    return r;
+}
+static char* __usb_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* p) {
     (void)dev;
     (void)from_pid;
     (void)p;
@@ -1905,15 +1998,21 @@ int main(int argc, char** argv) {
     memset(&dev, 0, sizeof(dev));
     strcpy(dev.desc, "usb-hid");
     dev.loop_step = usb_step;
-    dev.open = hid_vdev_open;
-    dev.close = hid_vdev_close;
-    dev.read = hid_vdev_read;
-    dev.fcntl = hid_vdev_fcntl;
-    dev.check_poll_events = hid_vdev_check_poll_events;
+    /* poll loop on its own thread so a MSC/BT transfer held under usb_lock
+     * by an IPC worker never stalls HID polling indefinitely */
+    dev.loop_step_threaded = true;
+    dev.open = usb_open_locked;
+    dev.close = usb_close_locked;
+    dev.read = usb_read_locked;
+    dev.fcntl = usb_fcntl_locked;
+    dev.check_poll_events = usb_poll_locked;
     /* USBMSC_CMD_* sector I/O for a claimed mass-storage device;
        platforms without MSC always return -1 */
     dev.dev_cntl = usb_dev_cntl;
     /* "kbd_state" text query: keyboard presence for hid_keybd's unplug detect */
     dev.cmd = usb_dev_cmd;
-    return device_run(&dev, mnt_point, FS_TYPE_CHAR, 0444, false);
+    /* multi-task: synchronous MSC/BT dev_cntl I/O runs on kernel IPC workers
+     * under usb_lock, off the ipc_disable main context that previously
+     * starved sdfsd rootfs I/O on the shared USB disk and wedged fork. */
+    return device_run(&dev, mnt_point, FS_TYPE_CHAR, 0444, true);
 }

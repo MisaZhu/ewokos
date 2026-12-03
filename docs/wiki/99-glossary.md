@@ -154,6 +154,52 @@
 | **ARGB** | Alpha-Red-Green-Blue | 32 bits per pixel: 8 bits of alpha + three color channels. | Ch. 13 |
 | **font rendering** | — | Turning character outlines into pixel rasters, provided by the fontd service. | Ch. 13 |
 
+## 7b. GPU & Compute
+
+| Term | Full name | Meaning and explanation | Appears in |
+|---|---|---|---|
+| **BSP** | Board Support Package | The per-machine library/code layer that brings a specific board's silicon up; in EwokOS each GPU family has its own BSP under `machines/<vendor>/<hw>`. | Ch. 27/28 |
+| **V3D** | — | Broadcom VideoCore's 3D/compute block; versions 2.1 (Pi 3), 4.2 (Pi 4), 7.1 (Pi 5). | Ch. 27 |
+| **QPU** | — | The V3D's SIMD vector processing unit; kernels are QPU instruction streams. | Ch. 27 |
+| **CSD** | Compute Shader Dispatch | The V3D 4.2+ mechanism that launches compute kernels (used for all Pi 5 GPU work). | Ch. 27 |
+| **SRQ** | — | The V3D 2.1-era QPU launcher (Pi 3 path). | Ch. 27 |
+| **GMU** | Graphics Management Unit | Adreno's on-GPU management microcontroller, booted over RPMh power domains. | Ch. 27 |
+| **CP** | Command Processor | Adreno's front-end command processor; the driver owns its ring and submits IBs. | Ch. 27/28 |
+| **RPMh** | Resource Power Manager hardened | Qualcomm's power-domain/clock resource manager firmware interface. | Ch. 27 |
+| **NIR** | New Intermediate Representation | mesa's compiler IR; the shared front end lowers GLSL to NIR, each machine back end consumes it. | Ch. 27 |
+| **ir3** | — | mesa freedreno's shader compiler back end for Adreno (a6xx target). | Ch. 27/28 |
+| **SASS** | Shader ASSembly | NVIDIA's native GPU machine instruction set (sm_87 on GA10B). | Ch. 27 |
+| **cubin** | CUDA binary | An ELF container of compiled NVIDIA GPU code (SASS) plus kernel metadata. | Ch. 27/28 |
+| **PTX** | Parallel Thread Execution | NVIDIA's virtual ISA; KUDA does not JIT it — compile offline with `nvcc -cubin`. | Ch. 28 |
+| **JIT** | Just-In-Time compilation | Compiling at load/run time instead of ahead of time. | Ch. 28 |
+| **QMD** | Queue Meta Data | The NVIDIA launch descriptor (v3.0 on GA10B) describing grid/block/params for a compute launch. | Ch. 27/28 |
+| **CE** | Copy Engine | NVIDIA's DMA copy engine; blits without GR falcons. | Ch. 27 |
+| **VIC** | Video Image Compositor | Tegra's separate 2D engine (fill/blit/scale/rotate), integrated into xwin. | Ch. 27 |
+| **GMMU** | Graphics Memory Management Unit | The GPU's MMU; GA10B has a real one (v2), VideoCore has none (physical addresses). | Ch. 27 |
+| **SM** | Streaming Multiprocessor | NVIDIA's compute cluster unit (GA10B: 8 SMs). | Ch. 27/28 |
+| **GPC / TPC** | Graphics / Texture Processing Cluster | NVIDIA's hierarchy above SMs (GA10B: 1 GPC / 4 TPC). | Ch. 27 |
+| **UAV** | Unordered Access View | A read/write buffer binding for compute shaders (Adreno SSBO-style descriptors). | Ch. 27 |
+| **CB0** | Constant Bank 0 | The first constant bank; on Adreno identity-mapped (`pa == iova`), on NVIDIA holds launch params at 0x160. | Ch. 27/28 |
+| **IB** | Indirect Buffer | A GPU command buffer referenced by the ring; chained IBs batch several launches into one submission. | Ch. 28 |
+| **SSBO** | Shader Storage Buffer Object | GLSL compute's read/write buffer binding. | Ch. 28 |
+| **warp** | — | NVIDIA's 32-thread scheduling unit; Adreno's wave is 64 (KUDA reports warp size 64 there). | Ch. 28 |
+| **occupancy** | — | How many blocks/warps fit per SM given register/shared-memory footprints; the `kuOccupancy*` API. | Ch. 28 |
+| **NDRange** | N-Dimensional Range | OpenCL's grid of work-items; one GPU dispatch per NDRange. | Ch. 27 |
+| **KUDA** | — | EwokOS's CUDA-driver-API-compatible layer (`ku*`/`KU_*` prefix, `CU*` types kept). | Ch. 28 |
+| **GEMV** | General Matrix-Vector multiply | The bandwidth-bound core operation of LLM decode. | Ch. 28 |
+| **RMSNorm** | Root Mean Square Normalization | The normalization layer used by Llama-style models. | Ch. 28 |
+| **RoPE** | Rotary Position Embedding | Position encoding applied by rotating query/key pairs. | Ch. 28 |
+| **SiLU** | Sigmoid Linear Unit | The activation x·sigmoid(x), used in Llama MLPs. | Ch. 28 |
+| **GQA** | Grouped-Query Attention | Attention variant sharing key/value heads across query heads. | Ch. 28 |
+| **LLM** | Large Language Model | Transformer text models; KUDA's operator set runs their decode on Adreno 690. | Ch. 27/28 |
+| **tok/s** | tokens per second | Decode throughput measure. | Ch. 28 |
+| **Q4_K_M / Q6_K** | — | llama.cpp K-quant weight formats (4/6-bit, mixed per-tensor precision). | Ch. 28 |
+| **WPR** | Write Protected Region | The secure carve-out GA10B firmware boots from (WPR1). | Ch. 27 |
+| **PMU** | Power Management Unit | GA10B's power microcontroller running an RTOS; its dmesg ring must be acked. | Ch. 27 |
+| **FECS / GPCCS** | Front End / GPC Context Switch | The GR falcon microcontrollers handling context switch, HS-signed at boot. | Ch. 27 |
+| **ACR-GSP** | Access Control Region – GPU System Processor | NVIDIA's secure-boot path lifting the GPU out of reset. | Ch. 27 |
+| **BPMP** | Boot and Power Management Processor | Tegra's boot/power coprocessor controlling GPU clocks/resets. | Ch. 27 |
+
 ## 8. General Concepts
 
 | Term | Full name | Meaning and explanation | Appears in |

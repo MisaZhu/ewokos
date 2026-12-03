@@ -42,70 +42,135 @@ static inline interrupt_item_t* get_interrupt(uint32_t irq) {
     return NULL;
 }
 
+/*
+ * True for a hardware line that currently has a registration. The paths
+ * that unmask a line after serving it ask first: unmasking one that was
+ * unregistered in the meantime leaves it firing with no handler.
+ */
+bool interrupt_registered(uint32_t irq) {
+    if(irq == 0 || irq >= IRQ_RAW_TOP)
+        return false;
+    return get_interrupt(irq) != NULL;
+}
+
+/* a registration is live only while the proc that made it is */
+static inline bool interrupt_item_owned(interrupt_item_t* item) {
+    return item->handler.uuid > 0 &&
+            proc_get_by_uuid((uint32_t)item->handler.uuid) != NULL;
+}
+
+/* first free slot; failing that, one whose owner is gone */
+static interrupt_item_t* interrupt_item_alloc(void) {
+    interrupt_item_t* item = get_interrupt(0);
+    if(item != NULL)
+        return item;
+    for(uint32_t i=0; i<SYS_INT_MAX; i++) {
+        item = &_interrupts[i];
+        if(!interrupt_item_owned(item)) {
+            irq_disable_arch(item->irq);
+            memset(item, 0, sizeof(interrupt_item_t));
+            return item;
+        }
+    }
+    return NULL;
+}
+
 int32_t interrupt_setup(proc_t* cproc, uint32_t interrupt, ewokos_addr_t entry, ewokos_addr_t data) {
+    /*
+     * The handler is injected into the owner's MAIN context (proc_switch),
+     * so the registration belongs to the owning proc even when a thread
+     * makes the call - a thread uuid here would never be delivered to.
+     * irq 0 marks a free slot and cannot be registered; only raw lines
+     * (below IRQ_RAW_TOP) are ever dispatched here, and the kernel's own
+     * timer/ipi numbers above it must never be masked on a user's behalf.
+     */
+    proc_t* owner = proc_get_proc(cproc);
+    if(owner == NULL || owner->space == NULL ||
+            interrupt == 0 || interrupt >= IRQ_RAW_TOP)
+        return -1;
+
     interrupt_item_t* item = get_interrupt(interrupt);
-    
+    /* a line somebody else holds is theirs to drop or to re-point */
+    if(item != NULL &&
+            item->handler.uuid != (int32_t)owner->info.uuid &&
+            interrupt_item_owned(item))
+        return -1;
+
     if(entry == 0) {//unregister interrupt
         if(item == NULL)
             return -1;
-        //irq_disable_arch(interrupt); //TODO
+        /* nobody is left to serve it: a line that stays enabled keeps
+         * firing with no handler to quiet the device */
+        irq_disable_arch(interrupt);
         memset(item, 0, sizeof(interrupt_item_t));
     }
     else { //register interrupt
+        /* the handler stack has to exist before the first irq arrives:
+         * irq context cannot back out of a delivery it has no stack for */
+        if(!proc_inject_stack_ready(owner, &owner->space->interrupt.stack))
+            return -1;
         if(item == NULL)
-            item = get_interrupt(0);
+            item = interrupt_item_alloc();
         if(item == NULL)
             return -1;
         item->irq = interrupt;
-        item->handler.uuid = cproc->info.uuid;
+        item->handler.uuid = owner->info.uuid;
         item->handler.entry = entry;
         item->handler.data = data;
-        irq_enable_core_arch(cproc->info.core, interrupt); //TODO
+        irq_enable_core_arch(owner->info.core, interrupt); //TODO
     }
     return 0;
 }
 
-static int32_t interrupt_send_raw(context_t* ctx, uint32_t interrupt,  interrupt_handler_t* intr) {
-    if(intr->uuid <= 0 || intr->entry == 0) {
-        ctx->gpr[0] = -1;
-        return -1;
+/*
+ * Drop every registration of a proc that is exiting or replacing its image
+ * (exec changes the uuid and the entry no longer means anything). The lines
+ * are masked: with nobody to acknowledge the device a level irq would fire
+ * back-to-back forever.
+ */
+void interrupt_release(proc_t* proc) {
+    if(proc == NULL || proc->info.uuid == 0)
+        return;
+    for(uint32_t i=0; i<SYS_INT_MAX; i++) {
+        interrupt_item_t* item = &_interrupts[i];
+        if(item->irq == 0 || item->handler.uuid != (int32_t)proc->info.uuid)
+            continue;
+        irq_disable_arch(item->irq);
+        memset(item, 0, sizeof(interrupt_item_t));
     }
+}
 
-    proc_t* cproc = get_current_proc();
-    proc_t* proc = proc_get_by_uuid(intr->uuid);
-    if(proc == NULL) {
-        ctx->gpr[0] = -1;
+/*
+ * Returns 0 when the interrupt was queued for (or latched on) the target,
+ * -1 otherwise. ctx is NOT a syscall frame on the hardware path - it is
+ * whatever task the irq happened to interrupt - so nothing here may write a
+ * return value into it; the soft-interrupt syscall does that itself.
+ */
+static int32_t interrupt_send_raw(context_t* ctx, uint32_t interrupt,  interrupt_handler_t* intr) {
+    if(intr->uuid <= 0 || intr->entry == 0)
         return -1;
-    }
+
+    /* delivery is to the main context only */
+    proc_t* proc = proc_get_proc(proc_get_by_uuid(intr->uuid));
+    if(proc == NULL || proc->space == NULL ||
+            proc->info.state == UNUSED ||
+            proc->info.state == ZOMBIE)
+        return -1;
 
     if(proc->space->interrupt.state != INTR_STATE_IDLE) {
         if(interrupt != IRQ_SOFT) {
             irq_disable_arch(interrupt);
             proc->space->interrupt.pending = 1;
-            ctx->gpr[0] = 0;
             return 0;
         }
-        ctx->gpr[0] = -1;
         return -1;
     }
+
+    if(!proc_inject_stack_ready(proc, &proc->space->interrupt.stack))
+        return -1;
 
     if(interrupt != IRQ_SOFT)
         irq_disable_arch(interrupt);
-
-    /*
-    if(proc->ipc_res.state != IPC_IDLE) {
-        //printf("inter err ipc req: intr:%d, pid:%d\n", interrupt, proc == NULL ? -1:proc->info.pid);
-        ctx->gpr[0] = -1;
-        return -1;
-    }
-
-    ipc_task_t* ipc = proc_ipc_get_task(proc); 
-    if(ipc != NULL) { //target proc still busy on ipc service task
-        printf("inter err ipc svr: intr:%d, pid:%d\n", interrupt, proc->info.pid);
-        ctx->gpr[0] = -1;
-        return -1;
-    }
-    */
 
     proc_save_state(proc, &proc->space->interrupt.saved_state, &proc->space->interrupt.saved_ipc_res);
     proc->space->interrupt.interrupt = interrupt;
@@ -114,28 +179,51 @@ static int32_t interrupt_send_raw(context_t* ctx, uint32_t interrupt,  interrupt
     proc->space->interrupt.state = INTR_STATE_START;
     proc->space->interrupt.counter = 0;
     proc->space->interrupt.pending = 0;
-    proc->space->interrupt.restore_pending = 0;
+    /* restore_pending stays as it is: if the watchdog just abandoned a
+     * handler this proc is still running, proc->ctx holds the scene to
+     * resume and the next switch has to drop the live frame first */
     proc_track_interrupt_timeout(proc);
 
     //if(interrupt != IRQ_SOFT)
         //irq_disable_cpsr(&proc->ctx); //disable interrupt on proc
 
-    proc_switch_multi_core(ctx, proc, cproc->info.core);
+    /* the interrupted task may already be a zombie (get_current_proc() is
+     * NULL then), so the core comes from the cpu, not from the task */
+    proc_switch_multi_core(ctx, proc, get_core_id());
     return 0;
 }
 
 int32_t  interrupt_send(context_t* ctx, uint32_t interrupt) {
     interrupt_item_t* item = get_interrupt(interrupt);
-    if(item == NULL)
+    if(interrupt == 0 || item == NULL)
         return -1;
 
     int32_t res = interrupt_send_raw(ctx, interrupt, &item->handler);
+    if(res != 0) {
+        /*
+         * Not deliverable - the owner died or cannot take it. Left enabled,
+         * an unacknowledged level irq re-enters the kernel the instant it
+         * returns and nothing else runs on this core again. Mask it; a
+         * registration without an owner is dropped so the slot can be
+         * reused, one with an owner gets the line back on its next setup.
+         */
+        irq_disable_arch(interrupt);
+        if(!interrupt_item_owned(item))
+            memset(item, 0, sizeof(interrupt_item_t));
+    }
     return res;
 }
 
+/*
+ * SYS_SOFT_INT. The caller writes its return value (0) before calling: a
+ * successful send may switch to the target, after which ctx is not the
+ * caller's frame any more. A refusal never switches.
+ */
 int32_t  interrupt_soft_send(context_t* ctx, int32_t to_pid, ewokos_addr_t entry, ewokos_addr_t data) {
     interrupt_handler_t intr;
-    proc_t* proc = proc_get(to_pid);
+    proc_t* proc = proc_get_proc(proc_get(to_pid));
+    if(proc == NULL || entry == 0)
+        return -1;
     intr.entry = entry;
     intr.uuid = proc->info.uuid;
     intr.data = data;
@@ -160,7 +248,11 @@ int32_t proc_interrupt_wait(context_t* ctx, struct st_proc* serv_proc, proc_t* p
      * entered SYS_BLOCK, we must consume that completed edge here instead of
      * sleeping until a later unrelated interrupt happens to wake us again.
      */
-    queue_push(&serv_proc->space->interrupt.wait_queue, item);
+    if(queue_push(&serv_proc->space->interrupt.wait_queue, item) != 0) {
+        /* not queued, so not blocked either: the caller retries by itself */
+        kfree(item);
+        return -1;
+    }
     if(serv_proc->space->interrupt.state == INTR_STATE_IDLE) {
         queue_item_t* it = queue_in(&serv_proc->space->interrupt.wait_queue, item);
         if(it != NULL) {
@@ -218,6 +310,32 @@ void proc_interrupt_wakeup_all(struct st_proc* serv_proc) {
 
 void interrupt_end(context_t* ctx) {
     proc_t* cproc = get_current_proc();
+    if(cproc == NULL) {
+        schedule(ctx);
+        return;
+    }
+
+    /*
+     * Only the main context, and only while it is inside a handler it was
+     * switched into (WORKING), has a saved scene to return to. A thread, a
+     * second END, or an END issued outside any handler would reset a state
+     * machine that is idle or belongs to a queued request, and restore a
+     * snapshot that was never taken.
+     */
+    if(cproc->info.type != TASK_TYPE_PROC ||
+            cproc->space == NULL ||
+            cproc->space->interrupt.state != INTR_STATE_WORKING) {
+        ctx->gpr[0] = (ewokos_addr_t)-1;
+        /* a handler that outlived its watchdog: the scene was already put
+         * back into cproc->ctx, let proc_switch() load it now instead of
+         * running on in the abandoned handler until the next tick */
+        if(cproc->info.type == TASK_TYPE_PROC &&
+                cproc->space != NULL &&
+                cproc->space->interrupt.restore_pending != 0)
+            schedule(ctx);
+        return;
+    }
+
     proc_interrupt_t* intr = &cproc->space->interrupt;
     uint32_t interrupt = intr->interrupt;
     ewokos_addr_t entry = intr->entry;
@@ -229,12 +347,6 @@ void interrupt_end(context_t* ctx) {
     intr->pending = 0;
     intr->restore_pending = 0;
     proc_untrack_interrupt_timeout(cproc);
-
-    if(cproc->info.state == UNUSED || cproc->info.state == ZOMBIE) {
-        proc_interrupt_wakeup(cproc);
-        schedule(ctx);
-        return;
-    }
 
     proc_restore_state(ctx, cproc, &cproc->space->interrupt.saved_state, &cproc->space->interrupt.saved_ipc_res);
     if(cproc->info.state == READY || cproc->info.state == RUNNING) {
@@ -266,7 +378,8 @@ void interrupt_end(context_t* ctx) {
         return;
     }
 
-    if(interrupt != IRQ_SOFT) {
+    /* not for a line the handler itself unregistered meanwhile */
+    if(interrupt_registered(interrupt)) {
         irq_enable_arch(interrupt);
     }
     intr->entry = 0;

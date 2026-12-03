@@ -149,8 +149,31 @@ static inline void vfs_update_file(fsinfo_t* info) {
 static inline void vfs_clear_file(int fd) {
     if(fd < 0 || fd >= MAX_OPEN_FILE_PER_PROC)
         return;
+    /*
+     * Detach the pipe ring once the LAST fd referencing it goes away.
+     * Both ends and every dup share a single shmat of the same segment,
+     * which the kernel counts as one attachment; keeping it past the last
+     * close pins the dead ring forever (piped's IPC_RMID only frees
+     * unattached segments) and exhausts the process's SHM_MAX slots -
+     * a long-lived pipe creator (e.g. the sshd listener's per-connection
+     * sync pipe) then silently loses every new pipe's shm fast path.
+     * Pointer identity is segment identity: distinct rings live at
+     * distinct addresses, so scanning _pipe_shm[] counts real sharers.
+     */
+    shm_pipe_t* ring = _pipe_shm[fd];
+    if(ring != NULL) {
+        bool still_shared = false;
+        for(uint32_t i = 0; i < MAX_OPEN_FILE_PER_PROC; i++) {
+            if(i != (uint32_t)fd && _pipe_shm[i] == ring) {
+                still_shared = true;
+                break;
+            }
+        }
+        if(!still_shared)
+            shmdt(ring);
+    }
     memset(&_fsfiles[fd], 0, sizeof(fsfile_t));
-    _pipe_shm[fd] = NULL; /* don't shmdt — other fds may share the same ring */
+    _pipe_shm[fd] = NULL;
     dev_io_on_close(fd); /* free this fd's private IO transfer buffer */
 }
 

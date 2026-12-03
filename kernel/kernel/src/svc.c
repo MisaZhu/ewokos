@@ -89,12 +89,23 @@ static inline bool svc_is_query_fastpath(int32_t code) {
     }
 }
 
-static void sys_kprint(const char* s, uint32_t len) {
+/* One SYS_KPRINT is written to the uart with interrupts off and the kernel
+ * lock held, so a single call is capped; a longer buffer is truncated and the
+ * written length returned. */
+#define SYS_KPRINT_MAX (16*1024)
+
+static int32_t sys_kprint(const char* s, uint32_t len) {
+    if(len == 0)
+        return 0;
+    if(len > SYS_KPRINT_MAX)
+        len = SYS_KPRINT_MAX;
     /* s is a user buffer of len bytes; never let the kernel read kernel VA on
-       the caller's behalf (isolation invariant, see user_ptr_ok) */
-    if(!user_ptr_ok(proc_get_proc(get_current_proc()), (ewokos_addr_t)s, len))
-        return;
+       the caller's behalf (isolation invariant, see user_ptr_ok), nor fault on
+       an unmapped page while it holds the uart lock */
+    if(!user_read_ok(get_current_proc(), (ewokos_addr_t)s, len))
+        return -1;
     kout(s, len);
+    return (int32_t)len;
 }
 
 static void sys_exit(context_t* ctx, int32_t res) {
@@ -122,14 +133,27 @@ static void sys_signal(context_t* ctx, int32_t pid, int32_t sig) {
     }
 
     ctx->gpr[0] = 0;
+    /*
+     * KILL and STOP end the target; they are not a request it may fail to
+     * hear. A task that is not runnable is ended here, and so is one with
+     * no handler to deliver to: the entry belongs to an image and is not
+     * inherited, so a fork child has none until it has exec'ed and its libc
+     * has started. Those used to get -1 whenever they were runnable - a
+     * child spinning after fork could not be killed at all.
+     */
     if((sig == SYS_SIG_KILL || sig == SYS_SIG_STOP) &&
             proc != cproc &&
-            proc->info.state != RUNNING &&
-            proc->info.state != READY) {
+            ((proc->info.state != RUNNING &&
+              proc->info.state != READY) ||
+             proc->space == NULL ||
+             proc->space->signal.entry == 0)) {
         proc_exit(ctx, proc, 0);
         return;
     }
-    proc_signal_send(ctx, proc, sig, true);
+    /* on success ctx may already be the target's frame: only a refusal,
+       which never switches, writes the result here */
+    if(proc_signal_send(ctx, proc, sig, true) != 0)
+        ctx->gpr[0] = -1;
 }
 
 static void sys_signal_end(context_t* ctx) {
@@ -164,6 +188,8 @@ static void sys_usleep(context_t* ctx, uint32_t count) {
     }
         */
 
+    /* written before the switch: ctx is the next task's frame afterwards */
+    ctx->gpr[0] = 0;
     proc_usleep(ctx, count);
 }
 
@@ -175,10 +201,11 @@ static ewokos_addr_t sys_msize(void) {
     return proc_msize(get_current_proc());
 }
 
-static void sys_free(ewokos_addr_t p) {
+static int32_t sys_free(ewokos_addr_t p) {
     if(p == 0)
-        return;
+        return -1;
     proc_free(get_current_proc());
+    return 0;
 }
 
 static void sys_fork(context_t* ctx) {
@@ -212,21 +239,27 @@ static void sys_fork(context_t* ctx) {
          * svc_handler holds kernel_lock across this sequence; event retrieval
          * and wakeup syscalls take that same lock, so they cannot interleave
          * here. Keep the state-before-event ordering explicit as well.
-         * kev_push takes proc_lock via proc_wakeup, so do not hold proc_lock
-         * around this call.
+         * kev_proc_created takes proc_lock via proc_wakeup, so do not hold
+         * proc_lock around this call.
          */
         cproc->ctx.gpr[0] = proc->info.pid;
         proc_park_clone(proc, proc->info.pid);
         proc_park_clone(cproc, proc->info.pid);
 
-        kev_push(KEV_PROC_CREATED, cproc->info.pid, proc->info.pid, 0);
+        kev_proc_created(proc, cproc->info.pid);
         schedule(ctx);
     }
 }
 
-static void sys_detach(void) {
+static int32_t sys_detach(void) {
     proc_t* cproc = get_current_proc();
+    /* A thread's father_pid is its owner link: proc_get_proc() walks it to
+       find the address-space owner, so clearing it would re-parent the thread
+       onto pid 0. Only a process may detach from its parent. */
+    if(cproc->info.type != TASK_TYPE_PROC)
+        return -1;
     cproc->info.father_pid = 0;
+    return 0;
 }
 
 static void sys_thread(context_t* ctx, ewokos_addr_t entry, ewokos_addr_t func, ewokos_addr_t arg) {
@@ -248,56 +281,70 @@ static void sys_waitpid(context_t* ctx, int32_t pid) {
 
 static void sys_load_elf(context_t* ctx, const char* cmd, int32_t shm_id, uint32_t elf_size) {
     proc_t* cproc = get_current_proc();
-    if(shm_id <= 0) {
-        printf("Panic: load elf shm_id is invalid!\n");
-        ctx->gpr[0] = -1;
+    char kcmd[PROC_INFO_MAX_CMD_LEN];
+    ctx->gpr[0] = -1;
+    if(shm_id <= 0)
+        return;
+
+    /* exec replaces the whole address space, so only its owner may ask for
+       it: a thread would free the heap the rest of the process runs on */
+    if(cproc->info.type != TASK_TYPE_PROC)
+        return;
+
+    /* cmd is a user string: bound and validate the scan, then keep a kernel
+       copy - the old image (cmd included) is gone once the load starts */
+    int32_t len = user_strnlen(cproc, cmd, PROC_INFO_MAX_CMD_LEN);
+    if(len < 0)
+        return;
+    memcpy(kcmd, cmd, (uint32_t)len);
+    kcmd[len] = 0;
+
+    int32_t res = proc_load_elf(cproc, kcmd, shm_id, elf_size);
+    if(res != 0) {
+        /* A rejected image leaves the caller untouched and just fails the
+           call. Once the old image has been torn down there is nothing to
+           return to: end the process instead of resuming it on freed pages. */
+        if(res == PROC_LOAD_ELF_FATAL)
+            proc_exit(ctx, cproc, -1);
         return;
     }
 
-    /* cmd is a user string: reject a kernel-space origin before strlen walks
-       it (length is bounded by the PROC_INFO_MAX_CMD_LEN check just below) */
-    if(!user_ptr_ok(cproc, (ewokos_addr_t)cmd, 1)) {
-        ctx->gpr[0] = -1;
-        return;
-    }
-
-    if(strlen(cmd) >= PROC_INFO_MAX_CMD_LEN) {
-        printf("Panic: proc cmd line too long!\n");
-        ctx->gpr[0] = -1;
-        return;
-    }
-
-    strcpy(cproc->info.cmd, cmd);
-    if(proc_load_elf(cproc, shm_id, elf_size) != 0) {
-        ctx->gpr[0] = -1;
-        return;
-    }
-
-    ctx->gpr[0] = 0;
     memcpy(ctx, &cproc->ctx, sizeof(context_t));
 }
 
 static int32_t sys_proc_set_uid(int32_t uid) {
     proc_t* cproc = get_current_proc();
-    if(!proc_cap_has(cproc, CAP_ROOT, 0))
+    proc_t* owner = proc_get_proc(cproc);
+    /* a negative uid marks a kernel-reserved task (see sys_signal) */
+    if(owner == NULL || uid < 0 || !proc_cap_has(cproc, CAP_ROOT, 0))
         return -1;
+    /* identity belongs to the process: the caps are dropped on the owner
+       below, so its uid must change with them even when a thread calls */
+    owner->info.uid = uid;
     cproc->info.uid = uid;
     /* becoming a real user revokes every capability on the owner proc */
-    proc_cap_on_setuid(proc_get_proc(cproc), uid);
+    proc_cap_on_setuid(owner, uid);
     return 0;
 }
 
 static int32_t sys_proc_set_gid(int32_t gid) {
     proc_t* cproc = get_current_proc();
-    if(!proc_cap_has(cproc, CAP_ROOT, 0))
+    proc_t* owner = proc_get_proc(cproc);
+    if(owner == NULL || !proc_cap_has(cproc, CAP_ROOT, 0))
         return -1;
+    owner->info.gid = gid;
     cproc->info.gid = gid;
     return 0;
 }
 
 static int32_t sys_proc_get_cmd(int32_t pid, char* cmd, int32_t sz) {
+    if(sz <= 0)
+        return -1;
+    /* nothing longer than a cmd line is ever copied out */
+    if(sz > PROC_INFO_MAX_CMD_LEN)
+        sz = PROC_INFO_MAX_CMD_LEN;
     /* cmd is a user buffer of sz bytes that the kernel writes into */
-    if(sz < 0 || !user_ptr_ok(proc_get_proc(get_current_proc()), (ewokos_addr_t)cmd, (ewokos_addr_t)sz))
+    if(!user_write_ok(get_current_proc(), (ewokos_addr_t)cmd, (ewokos_addr_t)sz))
         return -1;
     return proc_get_cmd_safe(pid, cmd, sz);
 }
@@ -315,7 +362,7 @@ static int32_t	sys_get_sys_info(sys_info_t* info, ewokos_addr_t size) {
         size = sizeof(sys_info_t);
     if(info == NULL || size != sizeof(sys_info_t))
         return -1;
-    if(!user_ptr_ok(proc_get_proc(get_current_proc()), (ewokos_addr_t)info, size))
+    if(!user_write_ok(get_current_proc(), (ewokos_addr_t)info, size))
         return -1;
     memcpy(info, &_sys_info, size);
     info->max_proc_num = _kernel_config.max_proc_num;
@@ -328,7 +375,7 @@ static int32_t	sys_get_sys_info(sys_info_t* info, ewokos_addr_t size) {
 static int32_t	sys_get_sys_state(sys_state_t* info) {
     if(info == NULL)
         return -1;
-    if(!user_ptr_ok(proc_get_proc(get_current_proc()), (ewokos_addr_t)info, sizeof(sys_state_t)))
+    if(!user_write_ok(get_current_proc(), (ewokos_addr_t)info, sizeof(sys_state_t)))
         return -1;
 
     info->mem.free = get_free_mem_size();
@@ -358,49 +405,70 @@ static int32_t sys_shm_get(int32_t id, uint32_t size, int32_t flag) {
 
 static void* sys_shm_map(int32_t id) {
     proc_t* cproc = proc_get_proc(get_current_proc());
+    if(cproc == NULL || cproc->space == NULL)
+        return NULL;
     void* ret = shm_proc_map(cproc, id);
     return ret;
 }
 
 static int32_t sys_shm_unmap(void* p) {
     proc_t* cproc = proc_get_proc(get_current_proc());
+    if(cproc == NULL || cproc->space == NULL)
+        return -1;
     return shm_proc_unmap(cproc, p);
 }
 
 static int32_t sys_shm_ctrl(int32_t id, int32_t cmd) {
-    return shm_ctrl(id, cmd);
+    proc_t* cproc = proc_get_proc(get_current_proc());
+    if(cproc == NULL || cproc->space == NULL)
+        return -1;
+    /* access to the segment (and CAP_DMA for the pin hold) is checked there */
+    return shm_proc_ctrl(cproc, id, cmd);
 }
         
 static ewokos_addr_t sys_dma_alloc(uint32_t size) {
     proc_t* cproc = proc_get_proc(get_current_proc());
-    if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
+    if(cproc == NULL || size == 0 || !proc_cap_has(cproc, CAP_DMA, CAP_W))
         return 0;
 
     ewokos_addr_t paddr = dma_alloc(cproc->info.pid, size);
     if(paddr == 0)
         return 0;
     ewokos_addr_t vaddr = dma_v_addr(paddr);
-    if(vaddr == 0)
+    /* dma_alloc rounded the run up to whole pages; map (and on failure
+       unmap) exactly what it tracks */
+    uint32_t msize = dma_size(cproc->info.pid, paddr);
+    if(vaddr == 0 || msize == 0 ||
+            map_pages_size(cproc->space->vm, vaddr, paddr, msize, AP_RW_RW, PTE_ATTR_SYS_DMA) != 0) {
+        /* page-table OOM part way through: never hand out a half-mapped
+           buffer, and give the physical run back */
+        if(vaddr != 0 && msize != 0)
+            unmap_pages(cproc->space->vm, vaddr, msize/PAGE_SIZE);
+        dma_free(cproc->info.pid, paddr);
+        flush_tlb();
         return 0;
-
-    map_pages_size(cproc->space->vm, vaddr, paddr, size, AP_RW_RW, PTE_ATTR_SYS_DMA);
+    }
     flush_tlb();
     return vaddr;
 }
 
-static void sys_dma_free(ewokos_addr_t vaddr) {
+static int32_t sys_dma_free(ewokos_addr_t vaddr) {
     proc_t* cproc = proc_get_proc(get_current_proc());
-    if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
-        return;
+    if(cproc == NULL || !proc_cap_has(cproc, CAP_DMA, CAP_W))
+        return -1;
 
     ewokos_addr_t paddr = dma_phy_addr(vaddr);
     if(paddr == 0)
-        return;
+        return -1;
+    /* size 0: not a run this process owns - nothing to free or unmap */
     uint32_t size = dma_size(cproc->info.pid, paddr);
+    if(size == 0)
+        return -1;
     dma_free(cproc->info.pid, paddr);
 
     unmap_pages(cproc->space->vm, vaddr, size/PAGE_SIZE);
     flush_tlb();
+    return 0;
 }
 
 static ewokos_addr_t sys_dma_phy(ewokos_addr_t vaddr) {
@@ -429,7 +497,7 @@ static phy_contig_t* _phy_contig_head = NULL;
 static ewokos_addr_t sys_alloc_phy_contig(uint32_t size, ewokos_addr_t phy_base,
         ewokos_addr_t phy_size) {
     proc_t* cproc = proc_get_proc(get_current_proc());
-    if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
+    if(cproc == NULL || size == 0 || !proc_cap_has(cproc, CAP_DMA, CAP_W))
         return 0;
     ewokos_addr_t base = mm_alloc_contig(size, phy_base, phy_size);
     if(base == 0)
@@ -463,11 +531,16 @@ static ewokos_addr_t sys_alloc_phy_contig(uint32_t size, ewokos_addr_t phy_base,
  * block mapping still covers the run (cannot be revoked page-exactly). */
 static int32_t sys_free_phy_contig(ewokos_addr_t phy_base) {
     proc_t* cproc = proc_get_proc(get_current_proc());
-    if(!proc_cap_has(cproc, CAP_DMA, CAP_W))
+    if(cproc == NULL || !proc_cap_has(cproc, CAP_DMA, CAP_W))
         return -1;
     for(phy_contig_t* n = _phy_contig_head; n != NULL; n = n->next) {
         if(n->base != phy_base)
             continue;
+        /* Only the owner may release a run: the revoke below covers the
+         * caller's page tables alone, so freeing someone else's run would
+         * leave its owner mapping pages the allocator hands out again. */
+        if(n->pid != cproc->info.pid)
+            return -1;
         /* Revoke any user mapping the caller built over the run (e.g. via
          * SYS_MEM_MAP_NOCACHE) BEFORE the pages return to the allocator, so no stale
          * PTE can resolve to a recycled page. -1 means a block descriptor
@@ -522,7 +595,7 @@ static ewokos_addr_t sys_shm_phy(int32_t shm_id, ewokos_addr_t vaddr) {
 static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint32_t size, bool cache) {
     proc_t* cproc = proc_get_proc(get_current_proc());
     uint32_t attr;
-    if(size == 0)
+    if(cproc == NULL || size == 0)
         return 0;
 
     /*
@@ -562,7 +635,13 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
         attr = PTE_ATTR_DEV;
     else
         attr = PTE_ATTR_NOCACHE;
-    map_pages_size(cproc->space->vm, vaddr, paddr, size, AP_RW_RW, attr);
+    if(map_pages_size(cproc->space->vm, vaddr, paddr, size, AP_RW_RW, attr) != 0) {
+        /* page-table OOM part way through: drop the partial mapping rather
+           than report success for a range that faults half way in */
+        unmap_pages(cproc->space->vm, ALIGN_DOWN(vaddr, PAGE_SIZE), size / PAGE_SIZE);
+        flush_tlb();
+        return 0;
+    }
     flush_tlb();
     return vaddr;
 }
@@ -591,6 +670,25 @@ static int32_t sys_mem_unmap(ewokos_addr_t vaddr, uint32_t size) {
     if(start < KMALLOC_END && end > KERNEL_BASE)
         return -1;
 
+    /*
+     * Tearing a mapping down takes the same authority as building it. The
+     * kernel-half device windows are reached through tables every process
+     * shares with the kernel, so an ungated unmap let any process pull the
+     * kernel's own MMIO (uart, interrupt controller) out from under it; in
+     * the user half it dropped heap/stack/shm PTEs behind the refcounts.
+     * CAP_ROOT keeps every root driver working; anyone else needs a
+     * CAP_FRAME cap over the frame behind each page it wants removed.
+     */
+    if(!proc_cap_has(cproc, CAP_ROOT, 0)) {
+        for(ewokos_addr_t v = start; v != end; v += PAGE_SIZE) {
+            if(arch_user_page_access(cproc->space->vm, v) < 0)
+                continue; /* nothing mapped here */
+            if(!proc_cap_check_frame(cproc,
+                    resolve_phy_address(cproc->space->vm, v), PAGE_SIZE, CAP_W))
+                return -1;
+        }
+    }
+
     unmap_pages(cproc->space->vm, start,
             (uint32_t)((end - start) / PAGE_SIZE));
     flush_tlb_range(start, (uint32_t)((end - start) / PAGE_SIZE));
@@ -611,26 +709,31 @@ static int32_t sys_proc_ping(int32_t pid) {
     return proc_get_ready_ping_safe(pid);
 }
 
-static void sys_proc_priority(int32_t pid, uint32_t priority) {
+static int32_t sys_proc_priority(int32_t pid, uint32_t priority) {
     proc_t* cproc = get_current_proc();
     if(!proc_cap_check_proc(cproc, pid, CAP_W))
-        return;
+        return -1;
 
     proc_t* proc = proc_get(pid);
     if(proc == NULL)
-        return;
+        return -1;
     proc->info.priority = priority;
+    return 0;
 }
 
-static void sys_proc_ready_ping(void) {
+static int32_t sys_proc_ready_ping(void) {
+    /* NULL when the caller is a thread whose owner proc already died */
     proc_t* proc = proc_get_proc(get_current_proc());
+    if(proc == NULL || proc->space == NULL)
+        return -1;
     proc->space->ready_ping = true;
+    return 0;
 }
 
 static void sys_get_kevent(context_t* ctx, kevent_t* kev) {
     ctx->gpr[0] = -1;
     /* kev is a user buffer the kernel writes an event into */
-    if(!user_ptr_ok(proc_get_proc(get_current_proc()), (ewokos_addr_t)kev, sizeof(kevent_t)))
+    if(!user_write_ok(get_current_proc(), (ewokos_addr_t)kev, sizeof(kevent_t)))
         return;
     if(kev_pop(kev) != 0) {
         //proc_block_on(ctx, -1, (uint32_t)kev_init);
@@ -667,6 +770,8 @@ static void set_block_evt(proc_t* proc, uint32_t event) {
 
 static void sys_proc_block(context_t* ctx, ewokos_addr_t token) {
     proc_t* cproc = get_current_proc();
+    /* written before any switch: ctx is the next task's frame afterwards */
+    ctx->gpr[0] = 0;
     if(cproc == NULL)
         return;
 
@@ -687,6 +792,7 @@ static void sys_proc_block(context_t* ctx, ewokos_addr_t token) {
 
 static void sys_proc_block_timeout(context_t* ctx, ewokos_addr_t token, uint32_t timeout_usec) {
     proc_t* cproc = get_current_proc();
+    ctx->gpr[0] = 0;
     if(cproc == NULL)
         return;
 
@@ -700,45 +806,38 @@ static void sys_proc_block_timeout(context_t* ctx, ewokos_addr_t token, uint32_t
     proc_block_by_timeout(ctx, cproc, token, timeout_usec);
 }
 
-static void sys_proc_wakeup(context_t* ctx, int32_t pid, ewokos_addr_t token) {
-    (void)ctx;
-    proc_t* cproc = proc_get_proc(get_current_proc());
+static int32_t sys_proc_wakeup(int32_t pid, ewokos_addr_t token) {
+    proc_t* cproc = get_current_proc();
     proc_t* proc = proc_get(pid);
+    /* an invalid/dead pid is an error for every caller, root included */
+    if(proc == NULL)
+        return -1;
     /*
      * Non-root may only wake a same-uid peer (same rule as sys_signal):
      * the shm-pipe data plane relies on reader/writer waking each other
      * directly with proc_wakeup_by(), and both ends of a pipe normally
      * run as the same user. Cross-user wakes stay root-only.
      */
-    if(cproc->info.uid > 0 &&
-            (proc == NULL || cproc->info.uid != proc->info.uid)) {
+    if(cproc->info.uid > 0 && cproc->info.uid != proc->info.uid) {
         /* CAP_PROCESS/CAP_W on the target overrides the same-uid rule */
-        if(proc == NULL || !proc_cap_check_proc(cproc, pid, CAP_W))
-            return;
+        if(!proc_cap_check_proc(cproc, pid, CAP_W))
+            return -1;
     }
     proc_wakeup_by(proc, token);
+    return 0;
 }
 
-static void sys_core_proc_ready(void) {
+static int32_t sys_core_proc_ready(void) {
     proc_t* cproc = get_current_proc();
     if(!proc_cap_has(cproc, CAP_ROOT, 0))
-        return;
+        return -1;
     _core_proc_ready = true;
     proc_set_core_pid_safe(cproc->info.pid);
+    return 0;
 }
 
 static int32_t sys_core_proc_pid(void) {
     return proc_get_core_pid_safe();
-}
-
-static int32_t sys_get_kernel_tic(uint32_t* sec, uint32_t* hi, uint32_t* low) {
-    if(sec != NULL)
-        *sec = _kernel_info.uptime_sec;
-    if(hi != NULL) 
-        *hi = _kernel_info.uptime_usec >> 32;
-    if(low != NULL)
-        *low = _kernel_info.uptime_usec & 0xffffffff;
-    return 0;
 }
 
 static int32_t sys_interrupt_setup(uint32_t interrupt, ewokos_addr_t entry, ewokos_addr_t data) {
@@ -753,37 +852,45 @@ static void sys_interrupt_end(context_t* ctx) {
 }
 
 static inline void sys_soft_int(context_t* ctx, int32_t to_pid, ewokos_addr_t entry, ewokos_addr_t data) {
-    ctx->gpr[0] = 0;
     proc_t* proc = proc_get_proc(get_current_proc());
-    if(!proc_cap_has(proc, CAP_IRQ, CAP_X))
+    /* -2: not permitted. libc only retries on -1, so this ends its loop. */
+    if(proc == NULL || !proc_cap_has(proc, CAP_IRQ, CAP_X)) {
         ctx->gpr[0] = -2;
-    interrupt_soft_send(ctx, to_pid, entry, data);
-}
-
-static inline int32_t sys_proc_uuid(int32_t pid) {
-    proc_t* proc = proc_get(pid);
-    if(proc == NULL)
-        return 0;
-    return proc->info.uuid;
+        return;
+    }
+    /* a successful send may switch to the target, after which ctx is not
+       this caller's frame: the result goes in first, a refusal (which never
+       switches) overwrites it. -1 is what libc retries on. */
+    ctx->gpr[0] = 0;
+    if(interrupt_soft_send(ctx, to_pid, entry, data) != 0)
+        ctx->gpr[0] = -1;
 }
 
 static inline void sys_mmio_rw(ewokos_addr_t arg0, uint32_t arg1, uint32_t arg2, context_t* ctx){
-        volatile uint32_t *reg = (volatile uint32_t *)arg0;
-        uint32_t val = arg1;
-        uint32_t mask = arg2;
+    volatile uint32_t *reg = (volatile uint32_t *)arg0;
+    uint32_t val = arg1;
+    uint32_t mask = arg2;
+    ewokos_addr_t base = _sys_info.mmio.v_base;
+    ewokos_addr_t size = _sys_info.mmio.size;
 
-        if(arg0 >= MMIO_BASE && arg0 < (MMIO_BASE + _sys_info.mmio.size)) {
-        /* kernel-mediated mmio writes need CAP_FRAME/CAP_W on the backing
-           physical range; previously any user proc could poke any register */
-        ewokos_addr_t paddr = arg0 - _sys_info.mmio.v_base + _sys_info.mmio.phy_base;
-        if(!proc_cap_check_frame(get_current_proc(), paddr, sizeof(uint32_t), CAP_W)) {
-            ctx->gpr[0] = 0;
-            return;
-        }
-        *reg &= ~(mask);
-        *reg |= (val & mask);
-        ctx->gpr[0] = *reg;
-    }
+    /* The result is the register value, so there is no out-of-band error
+       code: every refusal reads back as 0. The whole 32-bit register must
+       lie inside the mmio window and be word aligned - the range test and
+       the v->p conversion below use the same base. */
+    ctx->gpr[0] = 0;
+    if((arg0 & (sizeof(uint32_t) - 1)) != 0 ||
+            size < sizeof(uint32_t) ||
+            arg0 < base || (arg0 - base) > (size - sizeof(uint32_t)))
+        return;
+
+    /* kernel-mediated mmio writes need CAP_FRAME/CAP_W on the backing
+       physical range; previously any user proc could poke any register */
+    ewokos_addr_t paddr = arg0 - base + _sys_info.mmio.phy_base;
+    if(!proc_cap_check_frame(get_current_proc(), paddr, sizeof(uint32_t), CAP_W))
+        return;
+    *reg &= ~(mask);
+    *reg |= (val & mask);
+    ctx->gpr[0] = *reg;
 }
 
 /*
@@ -807,12 +914,17 @@ static inline void sys_mmio_rw(ewokos_addr_t arg0, uint32_t arg1, uint32_t arg2,
  * aarch64), so a core other than the one running this syscall cannot keep
  * fetching a stale line of the same physical page either.
  */
+#define SYS_CACHE_SYNC_MAX (64*MB)
+
 static int32_t sys_cache_sync(ewokos_addr_t vaddr, uint32_t size) {
     proc_t* cproc = get_current_proc();
     if(cproc == NULL || cproc->space == NULL)
         return -1;
     if(size == 0)
         return 0;
+    /* the walk below runs with irqs off under the kernel lock: bound it */
+    if(size > SYS_CACHE_SYNC_MAX)
+        return -1;
     /* never let a caller steer the clean over kernel VA (see user_ptr_ok) */
     if(!user_ptr_ok(cproc, vaddr, size))
         return -1;
@@ -823,8 +935,14 @@ static int32_t sys_cache_sync(ewokos_addr_t vaddr, uint32_t size) {
         uint32_t chunk = (uint32_t)(PAGE_SIZE - (cur & (PAGE_SIZE - 1)));
         if((ewokos_addr_t)chunk > stop - cur)
             chunk = (uint32_t)(stop - cur);
-        if(resolve_phy_address(cproc->space->vm, cur) != 0)
-            dcache_clean_code_range((const void*)resolve_kernel_address(cproc->space->vm, cur), chunk);
+        /* Only pages of managed RAM have a kernel alias in the direct map. A
+           device/frame mapping set up by SYS_MEM_MAP resolves to a physical
+           address whose P2V() is not mapped at all - cleaning through it
+           would fault in kernel mode - and never holds code to publish. */
+        ewokos_addr_t phy = resolve_phy_address(cproc->space->vm, cur);
+        if(phy != 0 && phy >= _pages_ref.phy_base &&
+                page_ref_index(phy) < _pages_ref.max)
+            dcache_clean_code_range((const void*)P2V(phy), chunk);
         cur += chunk;
     }
     invalidate_icache_all();
@@ -895,6 +1013,12 @@ static int32_t sys_munmap(ewokos_addr_t vaddr, uint32_t size) {
 
 static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ewokos_addr_t arg2, context_t* ctx) {
     switch(code) {
+    default:
+        /* unknown / reserved number: fail it. Without this the caller would
+           get back whatever the trap frame held in gpr[0] on entry - the
+           syscall number itself on aarch64 - which reads as success. */
+        ctx->gpr[0] = (ewokos_addr_t)-1;
+        return;
     case SYS_PLATFORM_CTL:
         ctx->gpr[0] = (ewokos_addr_t)-1;
         if(proc_cap_has(proc_get_proc(get_current_proc()), CAP_ROOT, 0))
@@ -904,7 +1028,7 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         sys_exit(ctx, arg0);
         return;
     case SYS_SIGNAL_SETUP:
-        sys_signal_setup(arg0);
+        ctx->gpr[0] = sys_signal_setup(arg0);
         return;
     case SYS_SIGNAL:
         sys_signal(ctx, arg0, arg1);
@@ -922,7 +1046,7 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         ctx->gpr[0] = sys_msize();
         return;
     case SYS_FREE:
-        sys_free(arg0);
+        ctx->gpr[0] = sys_free(arg0);
         return;
     case SYS_GET_PID:
         ctx->gpr[0] = sys_getpid(arg0);
@@ -934,18 +1058,19 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         sys_usleep(ctx, (uint32_t)arg0);
         return;
     case SYS_EXEC_ELF:
-        sys_load_elf(ctx, (const char*)arg0, (void*)arg1, (uint32_t)arg2);
+        sys_load_elf(ctx, (const char*)arg0, (int32_t)arg1, (uint32_t)arg2);
         return;
     case SYS_FORK:
         sys_fork(ctx);
         return;
     case SYS_DETACH:
-        sys_detach();
+        ctx->gpr[0] = sys_detach();
         return;
     case SYS_WAIT_PID:
         sys_waitpid(ctx, arg0);
         return;
     case SYS_YIELD: 
+        ctx->gpr[0] = 0;
         schedule(ctx);
         return;
     case SYS_PROC_SET_UID: 
@@ -1000,7 +1125,7 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         sys_thread(ctx, arg0, arg1, arg2);
         return;
     case SYS_KPRINT:
-        sys_kprint((const char*)arg0, arg1);
+        ctx->gpr[0] = sys_kprint((const char*)arg0, (uint32_t)arg1);
         return;
     case SYS_MEM_MAP:
         ctx->gpr[0] = sys_mem_map(arg0, arg1, (uint32_t)arg2, true);
@@ -1015,7 +1140,7 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         ctx->gpr[0] = sys_dma_alloc((uint32_t)arg0);
         return;
     case SYS_DMA_FREE:
-        sys_dma_free(arg0);
+        ctx->gpr[0] = sys_dma_free(arg0);
         return;
     case SYS_DMA_PHY_ADDR:
         ctx->gpr[0] = sys_dma_phy(arg0);
@@ -1051,7 +1176,7 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         proc_ipc_get_return(ctx, arg0, (uint32_t)arg1, (proto_t*)arg2);
         return;
     case SYS_IPC_SET_RETURN:
-        proc_ipc_set_return((uint32_t)arg0, (proto_t*)arg1);
+        ctx->gpr[0] = proc_ipc_set_return((uint32_t)arg0, (proto_t*)arg1);
         return;
     case SYS_IPC_END:
         proc_ipc_end(ctx);
@@ -1063,13 +1188,13 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         ctx->gpr[0] = sys_proc_ping(arg0);
         return;
     case SYS_IPC_READY:
-        sys_proc_ready_ping();
+        ctx->gpr[0] = sys_proc_ready_ping();
         return;
     case SYS_GET_KEVENT:
         sys_get_kevent(ctx, (kevent_t*)arg0);
         return;
     case SYS_WAKEUP:
-        sys_proc_wakeup(ctx, arg0, (uint32_t)arg1);
+        ctx->gpr[0] = sys_proc_wakeup((int32_t)arg0, arg1);
         return;
     case SYS_BLOCK:
         sys_proc_block(ctx, (uint32_t)arg0);
@@ -1078,7 +1203,7 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         sys_proc_block_timeout(ctx, (uint32_t)arg0, (uint32_t)arg1);
         return;
     case SYS_CORE_READY:
-        sys_core_proc_ready();
+        ctx->gpr[0] = sys_core_proc_ready();
         return;
     case SYS_CORE_PID:
         ctx->gpr[0] = sys_core_proc_pid();
@@ -1087,7 +1212,7 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         ctx->gpr[0] = proc_ipc_disable();
         return;
     case SYS_IPC_ENABLE:
-        proc_ipc_enable();
+        ctx->gpr[0] = proc_ipc_enable();
         return;
     case SYS_INTR_SETUP:
                 ctx->gpr[0] = sys_interrupt_setup((uint32_t)arg0, arg1, arg2);
@@ -1102,7 +1227,7 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         ctx->gpr[0] = semaphore_alloc_count((int32_t)arg0);
         return;
     case SYS_SEMAPHORE_FREE:
-        semaphore_free(arg0);
+        ctx->gpr[0] = semaphore_free(arg0);
         return;
     case SYS_SEMAPHORE_ENTER:
         semaphore_enter(ctx, arg0);
@@ -1132,7 +1257,7 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
                 sys_mmio_rw(arg0, (uint32_t)arg1, (uint32_t)arg2, ctx);
         return;
     case SYS_PROC_PRIORITY:
-        sys_proc_priority(arg0, (uint32_t)arg1);
+        ctx->gpr[0] = sys_proc_priority(arg0, (uint32_t)arg1);
         return;
     case SYS_CACHE_SYNC:
         ctx->gpr[0] = sys_cache_sync(arg0, (uint32_t)arg1);
@@ -1169,7 +1294,23 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
      * schedule()/proc_switch(): never resume a terminated context, schedule
      * away instead and leave the dead task for the reaper.
      */
-    if(get_current_proc() == NULL) {
+    proc_t* cproc = get_current_proc();
+    if(cproc == NULL) {
+        schedule(ctx);
+        kernel_unlock();
+        return;
+    }
+    /*
+     * A handler frame its watchdog already gave up on: the scene to resume
+     * is back in proc->ctx and proc_switch() drops this frame at the next
+     * switch-out. It must not get another call in first - the reply slot and
+     * the handler state it would act on belong to the restored flow again.
+     * Fail the call and switch now.
+     */
+    if(cproc->info.type == TASK_TYPE_PROC && cproc->space != NULL &&
+            (cproc->space->interrupt.restore_pending != 0 ||
+             cproc->space->ipc_server.restore_pending != 0)) {
+        ctx->gpr[0] = (ewokos_addr_t)-1;
         schedule(ctx);
         kernel_unlock();
         return;

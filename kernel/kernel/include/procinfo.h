@@ -40,6 +40,10 @@ enum {
 #define IPC_CAP_CHECK        0x08
 #define IPC_NON_RETURN       0x80000000
 #define IPC_LAZY             0x40000000
+/* caller-side: never park the caller in the kernel for this request - a
+   server that cannot take it answers IPC_ERROR_RETRY, a reply that is not
+   there yet answers -1, and the caller polls on its own clock */
+#define IPC_NO_WAIT          0x20000000
 #define IPC_NON_RETURN_MASK  0x1fffffff
 
 typedef struct {

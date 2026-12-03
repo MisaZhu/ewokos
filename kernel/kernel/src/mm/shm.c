@@ -196,12 +196,18 @@ static share_mem_t* shm_new(void) {
    alias. */
 static int32_t shm_map_pages(ewokos_addr_t addr, ewokos_addr_t paddr, uint32_t pages, uint32_t nocache) {
     uint32_t attr = nocache ? PTE_ATTR_NOCACHE : PTE_ATTR_WRBACK;
+    ewokos_addr_t base = addr;
     uint32_t i;
     for (i = 0; i < pages; i++) {
-        map_page(_kernel_info.kernel_vm,
+        if(map_page(_kernel_info.kernel_vm,
                 addr,
                 paddr,
-                AP_RW_D, attr);
+                AP_RW_D, attr) != 0) {
+            /* page-table OOM: a half mapped window is no segment at all */
+            unmap_pages(_kernel_info.kernel_vm, base, i);
+            flush_tlb();
+            return 0;
+        }
         flush_tlb_addr(addr);
         addr += PAGE_SIZE;
         paddr += PAGE_SIZE;
@@ -209,8 +215,16 @@ static int32_t shm_map_pages(ewokos_addr_t addr, ewokos_addr_t paddr, uint32_t p
     return 1;
 }
 
+static share_mem_t* shm_item_by_id(int32_t id);
+
 static int32_t shm_alloc(int32_t key, uint32_t size, int32_t flag) {
     uint32_t nocache = (flag & SHM_NOCACHE) != 0;
+    /* an empty segment has no backing to claim and one larger than the
+       whole window can never fit; refusing both here also keeps the
+       round-up below from wrapping a huge size down to a tiny one */
+    if(size == 0 || size > SHM_MAX_SIZE)
+        return -1;
+    bool fresh = false;
     size = ALIGN_UP(size, 32);
     ewokos_addr_t addr = shmem_tail;
     uint32_t pages = (size / PAGE_SIZE);
@@ -251,7 +265,7 @@ static int32_t shm_alloc(int32_t key, uint32_t size, int32_t flag) {
         }
     }
     else { // not found, need to expand pages for new block.
-        if((addr + size) >= (SHM_BASE + SHM_MAX_SIZE)) {
+        if((addr + (ewokos_addr_t)pages * PAGE_SIZE) > (SHM_BASE + SHM_MAX_SIZE)) {
             shm_phys_free(paddr, pages, nocache);
             return -1;
         }
@@ -261,6 +275,7 @@ static int32_t shm_alloc(int32_t key, uint32_t size, int32_t flag) {
             shm_phys_free(paddr, pages, nocache);
             return -1;
         }
+        fresh = true;
         i->addr = addr;
         if(_shm_head == NULL) {
             _shm_head = _shm_tail = i;
@@ -278,6 +293,16 @@ static int32_t shm_alloc(int32_t key, uint32_t size, int32_t flag) {
        mapping is mandatory or the segment has no backing at all. */
     if(shm_map_pages(addr, paddr, pages, nocache) == 0) {
         shm_phys_free(paddr, pages, nocache);
+        if(fresh) {
+            /* never became a segment: take the empty tail node off again,
+               the window tail has not moved so nothing else refers to it */
+            _shm_tail = i->prev;
+            if(_shm_tail != NULL)
+                _shm_tail->next = NULL;
+            else
+                _shm_head = NULL;
+            kfree(i);
+        }
         return -1;
     }
     i->pages = pages;
@@ -285,9 +310,18 @@ static int32_t shm_alloc(int32_t key, uint32_t size, int32_t flag) {
     if(addr == shmem_tail)
         shmem_tail += pages * PAGE_SIZE;
 
+    /* ids come from a counter that wraps on a long-lived system: never hand
+       out one that is not positive or that a live segment still carries
+       (i itself is not marked used yet, so it cannot match) */
+    int32_t nid;
+    do {
+        nid = id_counter;
+        id_counter = (id_counter >= 0x7fffffff) ? 1 : (id_counter + 1);
+    } while(shm_item_by_id(nid) != NULL);
+
     i->used = 1;
     i->key = key;
-    i->id = id_counter++;
+    i->id = nid;
     i->phy_base = paddr;
     proc_t* current_proc = get_current_proc();
     i->owner_pid = current_proc ? current_proc->info.pid : -1;
@@ -628,13 +662,7 @@ void shm_release_orphans(int32_t owner_pid) {
    destroying it cannot affect anyone; a still-attached one is left
    untouched and the call fails. Lets a creator back out cleanly when a
    follow-up step (e.g. its own shmat) fails right after shmget. */
-int32_t shm_ctrl(int32_t id, int32_t cmd) {
-    shm_lock();
-    share_mem_t* it = shm_item_by_id(id);
-    if(it == NULL) {
-        shm_unlock();
-        return -1;
-    }
+static int32_t shm_ctrl_it(share_mem_t* it, int32_t cmd) {
     int32_t ret = -1;
     if(cmd == IPC_RMID) {
         if(it->refs <= 0 && it->pins == 0) {
@@ -654,6 +682,54 @@ int32_t shm_ctrl(int32_t id, int32_t cmd) {
             ret = 0;
         }
     }
+    return ret;
+}
+
+/* kernel internal callers (loadinit) - no access check */
+int32_t shm_ctrl(int32_t id, int32_t cmd) {
+    shm_lock();
+    share_mem_t* it = shm_item_by_id(id);
+    if(it == NULL) {
+        shm_unlock();
+        return -1;
+    }
+    int32_t ret = shm_ctrl_it(it, cmd);
+    shm_unlock();
+    return ret;
+}
+
+/* SYS_SHM_CTRL on behalf of a user process. Segment ids are small global
+   integers anyone can guess, so the caller must be entitled to the segment:
+   destroying it takes the same write access attaching it would, and the
+   pin hold (which keeps a physical run alive for a device) is reserved to
+   holders of the DMA capability. */
+int32_t shm_proc_ctrl(proc_t* proc, int32_t id, int32_t cmd) {
+    if(proc == NULL)
+        return -1;
+
+    shm_lock();
+    share_mem_t* it = shm_item_by_id(id);
+    if(it == NULL) {
+        shm_unlock();
+        return -1;
+    }
+
+    bool allowed = false;
+    if(cmd == IPC_RMID)
+        allowed = (check_access(proc, it) & SHM_W) != 0;
+    else if(cmd == IPC_DMA_PIN || cmd == IPC_DMA_UNPIN)
+        allowed = proc_cap_has(proc, CAP_DMA, CAP_W);
+
+    int32_t ret = allowed ? shm_ctrl_it(it, cmd) : -1;
+    shm_unlock();
+    return ret;
+}
+
+/* size in bytes of a live segment, 0 when there is no such id */
+ewokos_addr_t shm_size(int32_t id) {
+    shm_lock();
+    share_mem_t* it = shm_item_by_id(id);
+    ewokos_addr_t ret = (it != NULL) ? ((ewokos_addr_t)it->pages * PAGE_SIZE) : 0;
     shm_unlock();
     return ret;
 }

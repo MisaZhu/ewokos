@@ -326,19 +326,14 @@ int32_t procs_init(void) {
     return 0;
 }
 
-static inline void proc_track_timeout_queue(queue_t* q, proc_t* proc) {
-    if(q == NULL || proc == NULL)
-        return;
-    if(queue_in(q, proc) == NULL)
-        queue_push(q, proc);
-}
-
-static inline void proc_untrack_timeout_queue(queue_t* q, proc_t* proc) {
-    if(q == NULL || proc == NULL)
-        return;
-    queue_item_t* it = queue_in(q, proc);
-    if(it != NULL)
-        queue_remove(q, it);
+/*
+ * The watchdog/ageing lists link each task through an item embedded in its
+ * proc_t (see <kernel/proc.h>), so tracking allocates nothing and cannot
+ * fail. A task already on the list keeps its place.
+ */
+static inline void proc_track_timeout_queue(queue_t* q, queue_item_t* it, proc_t* proc) {
+    if(!queue_linked_on(it, q))
+        queue_link(q, it, proc);
 }
 
 static inline void proc_track_priority_update(proc_t* proc) {
@@ -346,11 +341,12 @@ static inline void proc_track_priority_update(proc_t* proc) {
         return;
     if(proc->info.state != READY && proc->info.state != RUNNING)
         return;
-    proc_track_timeout_queue(&_priority_update_queue, proc);
+    proc_track_timeout_queue(&_priority_update_queue, &proc->priority_item, proc);
 }
 
 static inline void proc_untrack_priority_update(proc_t* proc) {
-    proc_untrack_timeout_queue(&_priority_update_queue, proc);
+    if(proc != NULL)
+        queue_unlink(&proc->priority_item);
 }
 
 void proc_track_interrupt_timeout(proc_t* proc) {
@@ -360,13 +356,14 @@ void proc_track_interrupt_timeout(proc_t* proc) {
         proc_lock_leave();
         return;
     }
-    proc_track_timeout_queue(&_interrupt_timeout_queue, proc);
+    proc_track_timeout_queue(&_interrupt_timeout_queue, &proc->interrupt_timeout_item, proc);
     proc_lock_leave();
 }
 
 void proc_untrack_interrupt_timeout(proc_t* proc) {
     proc_lock_enter();
-    proc_untrack_timeout_queue(&_interrupt_timeout_queue, proc);
+    if(proc != NULL)
+        queue_unlink(&proc->interrupt_timeout_item);
     proc_lock_leave();
 }
 
@@ -377,13 +374,24 @@ void proc_track_ipc_timeout(proc_t* proc) {
         proc_lock_leave();
         return;
     }
-    proc_track_timeout_queue(&_ipc_timeout_queue, proc);
+    proc_track_timeout_queue(&_ipc_timeout_queue, &proc->ipc_timeout_item, proc);
     proc_lock_leave();
 }
 
 void proc_untrack_ipc_timeout(proc_t* proc) {
     proc_lock_enter();
-    proc_untrack_timeout_queue(&_ipc_timeout_queue, proc);
+    if(proc != NULL)
+        queue_unlink(&proc->ipc_timeout_item);
+    proc_lock_leave();
+}
+
+/* A proc_t is about to be released: nothing may keep a link into it. */
+static inline void proc_unlink_queues(proc_t* proc) {
+    proc_lock_enter();
+    queue_unlink(&proc->ready_item);
+    queue_unlink(&proc->priority_item);
+    queue_unlink(&proc->interrupt_timeout_item);
+    queue_unlink(&proc->ipc_timeout_item);
     proc_lock_leave();
 }
 
@@ -408,17 +416,16 @@ proc_t* proc_get(int32_t pid) {
 }
 
 proc_t* proc_get_by_uuid(uint32_t uuid) {
-    proc_t* proc = NULL;
     for (uint32_t i = 0; i < _kernel_config.max_task_num; i++) {
-        proc = _task_table[i];
-        if(proc != NULL && proc->info.uuid == uuid) {
-            break;
-        }
+        proc_t* proc = _task_table[i];
+        if(proc == NULL || proc->info.uuid != uuid)
+            continue;
+        if(proc->info.state == UNUSED || proc->info.state == ZOMBIE)
+            continue;
+        return proc;
     }
-
-    if(proc == NULL || proc->info.state == UNUSED || proc->info.state == ZOMBIE)
-        return NULL;
-    return proc;
+    /* no match: must not fall back to whatever the last slot holds */
+    return NULL;
 }
 
 proc_t* get_current_proc(void) {
@@ -511,6 +518,95 @@ bool user_ptr_ok(proc_t* proc, ewokos_addr_t ptr, ewokos_addr_t size) {
     return true;
 }
 
+/*
+ * Weak default for targets without a PTE permission query: any mapped page is
+ * reported user read-write, which keeps the mapped/unmapped half of the checks
+ * below working. Every in-tree arch overrides this in its proc_arch.c.
+ */
+__attribute__((weak)) int32_t arch_user_page_access(page_dir_entry_t* vm, ewokos_addr_t vaddr) {
+    return (resolve_phy_address(vm, vaddr) != 0) ? 2 : -1;
+}
+
+/* the ranges data_abort_handler() backs on demand (see irq.c) */
+static inline bool user_lazy_range(proc_t* proc, ewokos_addr_t addr) {
+    if(addr >= proc->space->rw_heap_base && addr < proc->space->heap_size)
+        return true;
+    return (addr >= USER_STACK_BOTTOM && addr < USER_STACK_TOP);
+}
+
+/*
+ * user_ptr_ok() only proves [ptr, ptr+size) is user VA. A kernel-mode access
+ * to a page that is in range but unmapped (or, for a store, read-only) takes
+ * a same-EL data abort, and data_abort_handler() can only repair that inside
+ * the heap/stack - anywhere else it has to halt the machine, so a bad pointer
+ * from any process would stop the whole system. Walk the page tables up front
+ * instead: every page must already be accessible, or lie in the lazily backed
+ * heap/stack, in which case it is backed (or its COW share broken) right here
+ * so an out-of-memory condition fails the syscall rather than the fault
+ * handler. Breaking COW before the store also keeps the kernel from writing
+ * through a page still shared with a fork peer on arches whose kernel mapping
+ * of a user read-only page is writable. Caller holds kernel_lock, which is
+ * what keeps the page tables stable between this check and the access.
+ */
+static bool user_range_prepare(proc_t* proc, ewokos_addr_t ptr, ewokos_addr_t size, bool write) {
+    if(!user_ptr_ok(proc, ptr, size))
+        return false;
+    if(size == 0)
+        return true;
+    if(proc->space->vm == NULL)
+        return false;
+
+    ewokos_addr_t page = ALIGN_DOWN(ptr, PAGE_SIZE);
+    ewokos_addr_t last = ALIGN_DOWN(ptr + size - 1, PAGE_SIZE);
+    while(true) {
+        int32_t access = arch_user_page_access(proc->space->vm, page);
+        if(access == 0)
+            return false; /* mapped, but not for user mode */
+        if(access < 0 || (write && access != 2)) {
+            if(!user_lazy_range(proc, page))
+                return false;
+            if(proc_fault_in_page(proc, page) != 0)
+                return false;
+        }
+        if(page == last)
+            break;
+        page += PAGE_SIZE;
+    }
+    return true;
+}
+
+bool user_read_ok(proc_t* proc, ewokos_addr_t ptr, ewokos_addr_t size) {
+    return user_range_prepare(proc, ptr, size, false);
+}
+
+bool user_write_ok(proc_t* proc, ewokos_addr_t ptr, ewokos_addr_t size) {
+    return user_range_prepare(proc, ptr, size, true);
+}
+
+/*
+ * Length of the user string at str, or -1 when it is not NUL-terminated
+ * within max bytes or runs into memory the kernel cannot read. Validates one
+ * page at a time so the scan never leaves checked memory.
+ */
+int32_t user_strnlen(proc_t* proc, const char* str, uint32_t max) {
+    ewokos_addr_t p = (ewokos_addr_t)str;
+    uint32_t len = 0;
+    while(len < max) {
+        uint32_t chunk = (uint32_t)(PAGE_SIZE - (p & (PAGE_SIZE - 1)));
+        if(chunk > max - len)
+            chunk = max - len;
+        if(!user_read_ok(proc, p, chunk))
+            return -1;
+        for(uint32_t i = 0; i < chunk; i++) {
+            if(((const char*)p)[i] == 0)
+                return (int32_t)(len + i);
+        }
+        len += chunk;
+        p += chunk;
+    }
+    return -1;
+}
+
 static int32_t map_stack(proc_t* proc, ewokos_addr_t* stacks,
         ewokos_addr_t base, uint32_t pages, uint32_t initial_pages) {
     uint32_t first;
@@ -559,7 +655,8 @@ failed:
             stacks[i] = 0;
         }
     }
-    flush_tlb_nosweep();
+    if(unmap_page_ref_commit() == 0)
+        flush_tlb_nosweep();
     return -1;
 }
 
@@ -572,7 +669,8 @@ static void unmap_stack(proc_t* proc, ewokos_addr_t* stacks, ewokos_addr_t base,
         stacks[i] = 0;
     }
     /* unmap_page published the invalid descriptor per-line: TLB-only. */
-    flush_tlb_nosweep();
+    if(unmap_page_ref_commit() == 0)
+        flush_tlb_nosweep();
 }
 
 ewokos_addr_t thread_stack_alloc(proc_t* proc) {
@@ -617,6 +715,8 @@ ewokos_addr_t thread_stack_alloc(proc_t* proc) {
 
 void thread_stack_free(proc_t* proc, ewokos_addr_t base) {
     uint32_t i;
+    if(base == 0 || proc->space == NULL || proc->space->thread_stacks == NULL)
+        return;
     for(i=0; i<_kernel_config.max_task_per_proc; i++) {
         if(proc->space->thread_stacks[i].base == base)
             break;
@@ -648,6 +748,21 @@ bool proc_thread_stack_available(proc_t* proc) {
     return false;
 }
 
+/*
+ * Interrupt, signal and single-task ipc handlers each run on a private
+ * stack that is mapped on first use. Whoever commits to an injection must
+ * get the stack FIRST: by the time proc_switch() rewrites the frame it is
+ * too late to back out, and a failed allocation there used to leave sp at a
+ * few bytes below THREAD_STACK_PAGES*PAGE_SIZE - inside the heap.
+ */
+bool proc_inject_stack_ready(proc_t* proc, ewokos_addr_t* stack) {
+    if(proc == NULL || proc->space == NULL || stack == NULL)
+        return false;
+    if(*stack == 0)
+        *stack = thread_stack_alloc(proc);
+    return *stack != 0;
+}
+
 static inline void* proc_get_mem_tail(void* p) {
     proc_t* proc = (proc_t*)p;
     return (void*)proc->space->heap_size;
@@ -660,14 +775,16 @@ static void proc_shrink_mem(proc_t* proc, int32_t page_num) {
 
     int32_t i;
     for (i = 0; i < page_num; i++) {
+        /* nothing left below the break: never step under address 0 */
+        if (proc->space->heap_size < PAGE_SIZE)
+            break;
         ewokos_addr_t virtual_addr = proc->space->heap_size - PAGE_SIZE;
         unmap_page_ref(proc->space->vm, virtual_addr);
         proc->space->heap_size -= PAGE_SIZE;
-        if (proc->space->heap_size == 0)
-            break;
     }
     /* heap descriptors published per-line by unmap_page_ref: TLB-only. */
-    flush_tlb_nosweep();
+    if(unmap_page_ref_commit() == 0)
+        flush_tlb_nosweep();
 }
 
 /*
@@ -707,7 +824,7 @@ int32_t proc_release_mem(proc_t* proc, ewokos_addr_t addr, ewokos_addr_t size) {
         unmap_page_ref(proc->space->vm, v);
         released++;
     }
-    if(released > 0)
+    if(released > 0 && unmap_page_ref_commit() == 0)
         flush_tlb_nosweep();
     return released;
 }
@@ -740,6 +857,31 @@ static int32_t proc_expand_mem(proc_t *proc, int32_t page_num) {
         return -1;
     }
 
+    /*
+     * The heap grows up from 0 and everything above DL_WINDOW_BASE (dl
+     * window, kmalloc vm, shm window, user stack) belongs to somebody else:
+     * a break pushed past it would map heap pages over those PTEs.
+     */
+    ewokos_addr_t grow = (ewokos_addr_t)page_num * PAGE_SIZE;
+    if(proc->space->heap_size > DL_WINDOW_BASE ||
+            grow > (DL_WINDOW_BASE - proc->space->heap_size))
+        return -1;
+
+    /*
+     * A request that cannot be met is refused up front instead of draining
+     * the page allocator to the last page and handing it all back: that
+     * loop runs with the kernel locked and starves every other task of
+     * memory (and time) for nothing.
+     */
+    if(grow > get_free_mem_size()) {
+        printf("proc expand refused, free mem size: (0x%llx), pid:%d(%s), pages ask:%d\n",
+                (unsigned long long)get_free_mem_size(),
+                proc->info.pid,
+                proc->info.cmd,
+                page_num);
+        return -1;
+    }
+
     for (i = 0; i < page_num; i++) {
         void *page = kalloc_page();
         if(page == NULL) {
@@ -753,10 +895,16 @@ static int32_t proc_expand_mem(proc_t *proc, int32_t page_num) {
             break;
         }
         memset(page, 0, PAGE_SIZE);
-        map_page_ref(proc->space->vm,
+        if(map_page_ref(proc->space->vm,
                 proc->space->heap_size,
                 V2P(page),
-                AP_RW_RW, PTE_ATTR_WRBACK);
+                AP_RW_RW, PTE_ATTR_WRBACK) != 0) {
+            /* page-table OOM: the page never got mapped, so it is still ours */
+            kfree_page(page);
+            proc_shrink_mem(proc, i);
+            res = -1;
+            break;
+        }
         proc->space->heap_size += PAGE_SIZE;
     }
     /* Descriptor publication is arch-specific: aarch64 walks tables as
@@ -837,16 +985,44 @@ static inline void proc_ipc_res_snapshot_release(ipc_res_t* ipc_res) {
     ipc_res->state = IPC_IDLE;
 }
 
-static inline void proc_ipc_res_snapshot_copy(ipc_res_t* dst, const ipc_res_t* src) {
-    if(dst == NULL || src == NULL)
-        return;
+/*
+ * A handler injected into the main context borrows the task's reply slot
+ * for the calls it makes itself, so the slot of the flow underneath is
+ * parked in the handler's snapshot for the duration and handed back by
+ * proc_restore_state(). It is a hand-over, not a copy: nothing is
+ * allocated, so it cannot fail, and there is exactly one slot holding a
+ * given request - proc_ipc_client_res() delivers the reply there even while
+ * the flow that asked for it is parked. A copy taken earlier (when the
+ * handler was merely queued) went stale as the task kept running and then
+ * wiped a reply that arrived in between.
+ *
+ * The slot parked is the one the handler is about to use, i.e. what
+ * proc_cur_ipc_res() selects: the task's own, or the interrupt slot when a
+ * signal/ipc handler lands on top of an interrupt handler. Which one it was
+ * is recorded so it goes back to the same place.
+ */
+#define IPC_RES_PARKED_TASK 1
+#define IPC_RES_PARKED_INTR 2
 
-    proc_ipc_res_snapshot_clear(dst);
-    dst->uid = src->uid;
-    dst->state = src->state;
-    if(src->data.data != NULL && src->data.size != 0) {
-        proto_copy(&dst->data, src->data.data, src->data.size);
-    }
+static inline void proc_ipc_res_park(proc_t* proc, saved_state_t* saved_state, ipc_res_t* saved_ipc_res) {
+    ipc_res_t* live = proc_cur_ipc_res(proc);
+    saved_ipc_res->uid = live->uid;
+    saved_ipc_res->state = live->state;
+    proto_move(&saved_ipc_res->data, &live->data);
+    live->uid = 0;
+    live->state = IPC_IDLE;
+    saved_state->ipc_res_parked = (live == &proc->ipc_res) ? IPC_RES_PARKED_TASK : IPC_RES_PARKED_INTR;
+}
+
+static inline void proc_ipc_res_unpark(proc_t* proc, saved_state_t* saved_state, ipc_res_t* saved_ipc_res) {
+    ipc_res_t* live = &proc->ipc_res;
+    if(saved_state->ipc_res_parked == IPC_RES_PARKED_INTR && proc->space != NULL)
+        live = &proc->space->interrupt.ipc_res;
+    live->uid = saved_ipc_res->uid;
+    live->state = saved_ipc_res->state;
+    proto_move(&live->data, &saved_ipc_res->data);
+    saved_ipc_res->uid = 0;
+    saved_ipc_res->state = IPC_IDLE;
 }
 
 static inline void proc_resume_after_timeout(proc_t* proc) {
@@ -869,19 +1045,61 @@ static inline void proc_resume_after_timeout(proc_t* proc) {
     }
 }
 
+/*
+ * Taken when a handler is queued, before the wake that will run it changes
+ * the task's state. The frame and the reply slot are captured later, by
+ * proc_switch() at the moment the handler is injected: until then the task
+ * may still run its own flow and both keep changing.
+ */
 void proc_save_state(proc_t* proc, saved_state_t* saved_state, ipc_res_t* saved_ipc_res) {
     saved_state->state = proc->info.state;
     saved_state->sleep_counter = proc->sleep_counter;
-    proc_ipc_res_snapshot_copy(saved_ipc_res, &proc->ipc_res);
+    saved_state->ipc_res_parked = 0;
+    /* released here so that parking the slot at injection frees nothing */
+    proc_ipc_res_snapshot_release(saved_ipc_res);
 }
 
 void proc_restore_state(context_t* ctx, proc_t* proc, saved_state_t* saved_state, ipc_res_t* saved_ipc_res) {
+    /*
+     * Backstop. A snapshot is wiped once it has been applied, and no live
+     * task is ever saved as UNUSED, so this is a restore with nothing
+     * behind it. Applying it would mark the task UNUSED (the slot is then
+     * neither runnable nor reapable) and load an all-zero frame - a mode
+     * field of 0 is not a valid user mode on arm32, and zero selectors
+     * fault the iret on x86. The callers gate on their own "handler is
+     * open" state; this only keeps a missed case from reaching the frame.
+     */
+    if(saved_state->state == UNUSED) {
+        proc_ipc_res_snapshot_clear(saved_ipc_res);
+        return;
+    }
     proc->info.state = saved_state->state;
     proc->sleep_counter = saved_state->sleep_counter;
-    proc_ipc_res_snapshot_copy(&proc->ipc_res, saved_ipc_res);
+    /* a handler that was never injected never took the slot */
+    if(saved_state->ipc_res_parked != 0)
+        proc_ipc_res_unpark(proc, saved_state, saved_ipc_res);
     memcpy(ctx, &saved_state->ctx, sizeof(context_t));
     memset(saved_state, 0, sizeof(saved_state_t));
     proc_ipc_res_snapshot_clear(saved_ipc_res);
+}
+
+/*
+ * True while the task's registers live on a cpu rather than in proc->ctx,
+ * i.e. it is the current task of its core. A task keeps the core it was
+ * created on, so the per-core current pid is never stale for one that has
+ * been switched out.
+ *
+ * The watchdogs below put the restored scene into proc->ctx and use
+ * restore_pending to tell proc_switch() to drop the frame the handler is
+ * still running on. That is only right while such a frame exists. For a
+ * task that is off cpu proc->ctx already is the scene it resumes from, and
+ * a restore_pending left behind makes its NEXT switch-out throw away a
+ * whole time slice of the restored context instead - the registers go back
+ * to where they were at switch-in while the memory does not.
+ */
+static inline bool proc_frame_live(proc_t* proc) {
+    return proc->info.core < CPU_MAX_CORES &&
+            _current_proc[proc->info.core] == proc->info.pid;
 }
 
 static void proc_interrupt_timeout(proc_t* proc) {
@@ -892,13 +1110,23 @@ static void proc_interrupt_timeout(proc_t* proc) {
     proc_interrupt_t* intr = &proc->space->interrupt;
     uint32_t interrupt = intr->interrupt;
     uint32_t intr_state = intr->state;
+    bool discard = (intr_state == INTR_STATE_WORKING) && proc_frame_live(proc);
     intr->counter = 0;
     intr->state = INTR_STATE_IDLE;
     proc_untrack_interrupt_timeout(proc);
 
     if(proc->info.state != UNUSED && proc->info.state != ZOMBIE) {
+        /*
+         * START means the request was queued but proc_switch() has not
+         * injected it: saved_state.ctx was never captured (it is still the
+         * zeroes left by the previous restore) and the task's own frame is
+         * the one to keep. Only the state/ipc_res half of the snapshot is
+         * real, so feed the restore the frame it would otherwise destroy.
+         */
+        if(intr_state != INTR_STATE_WORKING)
+            memcpy(&intr->saved_state.ctx, &proc->ctx, sizeof(context_t));
         proc_restore_state(&proc->ctx, proc, &intr->saved_state, &intr->saved_ipc_res);
-        intr->restore_pending = (intr_state == INTR_STATE_WORKING) ? 1 : 0;
+        intr->restore_pending = discard ? 1 : 0;
         proc_resume_after_timeout(proc);
     }
     else {
@@ -909,7 +1137,7 @@ static void proc_interrupt_timeout(proc_t* proc) {
     intr->data = 0;
     intr->interrupt = 0;
 
-    if(interrupt != 0 && interrupt != IRQ_SOFT) {
+    if(interrupt_registered(interrupt)) {
         irq_enable_arch(interrupt);
     }
 
@@ -944,9 +1172,22 @@ static void proc_ipc_timeout(proc_t* proc) {
         client_proc = proc_ipc_get_client(ipc);
         client_uid = ipc->uid;
     }
+    /*
+     * The handler frame only exists once proc_switch() injected it. Before
+     * that (do_switch still set: IPC_LAZY, or a server that has not been
+     * switched in yet) saved_state.ctx is not captured and the server is
+     * still running its own frame - restoring would load zeroes over
+     * proc->ctx, and restore_pending would then make proc_switch() throw
+     * the live frame away for it.
+     */
+    bool injected = server->working;
+    bool discard = injected && proc_frame_live(proc);
     server->do_switch = false;
+    server->working = false;
+    if(!injected)
+        memcpy(&server->saved_state.ctx, &proc->ctx, sizeof(context_t));
     proc_restore_state(&proc->ctx, proc, &server->saved_state, &server->saved_ipc_res);
-    server->restore_pending = 1;
+    server->restore_pending = discard ? 1 : 0;
     proc_resume_after_timeout(proc);
 
     if(client_proc != NULL &&
@@ -1069,23 +1310,43 @@ void proc_switch(context_t* ctx, proc_t* to, bool quick){
      * context bound directly by ipc_pool_bind_locked() before the switch,
      * so a thread's saved ctx must be loaded untouched, never rewritten.
      */
+    /*
+     * Each branch needs its handler stack before it touches the frame. The
+     * senders allocate it up front (proc_inject_stack_ready), so a miss
+     * here means memory ran out in between: the request is left queued and
+     * `to` resumes its own context; the next switch-in retries and the
+     * interrupt/ipc watchdogs reclaim a request that never gets its stack.
+     */
     if(to->info.type == TASK_TYPE_PROC) {
         if (to->space->interrupt.state == INTR_STATE_START) {																				// have irq request to handle
+            if(!proc_inject_stack_ready(to, &to->space->interrupt.stack))
+                goto proc_switch_done;
             to->space->interrupt.state = INTR_STATE_WORKING; // clear irq request mask
             memcpy(&to->space->interrupt.saved_state.ctx, &to->ctx, sizeof(context_t)); // save "to" context to irq ctx, will restore after irq done.
+            /* the handler has a reply slot of its own (proc_cur_ipc_res), so
+             * the one underneath stays put; drop what a handler that never
+             * finished may have left in it */
+            proc_ipc_res_snapshot_clear(&to->space->interrupt.ipc_res);
             to->ctx.gpr[0] = to->space->interrupt.interrupt;
             to->ctx.gpr[1] = to->space->interrupt.data;
             to->ctx.pc = to->ctx.lr = to->space->interrupt.entry;
-            if(to->space->interrupt.stack == 0)
-                to->space->interrupt.stack = thread_stack_alloc(to);
             to->ctx.sp = ALIGN_DOWN(to->space->interrupt.stack + THREAD_STACK_PAGES * PAGE_SIZE, EWOK_STACK_ALIGN) - EWOK_STACK_INIT_BIAS;
         }
         else if (to->space->signal.do_switch) {																			 // have signal request to handle
-            memcpy(&to->space->signal.saved_state.ctx, &to->ctx, sizeof(context_t)); // save "to" context to ipc ctx, will restore after ipc done.
+            if(!proc_inject_stack_ready(to, &to->space->signal.stack))
+                goto proc_switch_done;
+            /*
+             * A KILL that preempts a handler still in progress keeps the
+             * scene saved for that handler: to->ctx is the handler's own
+             * frame now, not the context SYS_SIGNAL_END has to go back to.
+             */
+            if(!to->space->signal.working) {
+                memcpy(&to->space->signal.saved_state.ctx, &to->ctx, sizeof(context_t)); // save "to" context to ipc ctx, will restore after ipc done.
+                proc_ipc_res_park(to, &to->space->signal.saved_state, &to->space->signal.saved_ipc_res);
+            }
+            to->space->signal.working = true;
             to->ctx.gpr[0] = to->space->signal.sig_no;
             to->ctx.pc = to->ctx.lr = to->space->signal.entry;
-            if(to->space->signal.stack == 0)
-                to->space->signal.stack = thread_stack_alloc(to);
             to->ctx.sp = ALIGN_DOWN(to->space->signal.stack + THREAD_STACK_PAGES * PAGE_SIZE, EWOK_STACK_ALIGN) - EWOK_STACK_INIT_BIAS;
             to->space->signal.do_switch = false; // clear ipc request mask
         }
@@ -1095,12 +1356,14 @@ void proc_switch(context_t* ctx, proc_t* to, bool quick){
                 to->space->ipc_server.do_switch = false;
                 goto proc_switch_done;
             }
+            if(!proc_inject_stack_ready(to, &to->space->ipc_server.stack))
+                goto proc_switch_done;
             memcpy(&to->space->ipc_server.saved_state.ctx, &to->ctx, sizeof(context_t)); // save "to" context to ipc ctx, will restore after ipc done.
+            proc_ipc_res_park(to, &to->space->ipc_server.saved_state, &to->space->ipc_server.saved_ipc_res);
+            to->space->ipc_server.working = true;
             to->ctx.gpr[0] = ipc->uid;
             to->ctx.gpr[1] = to->space->ipc_server.extra_data;
             to->ctx.pc = to->ctx.lr = to->space->ipc_server.entry;
-            if(to->space->ipc_server.stack == 0)
-                to->space->ipc_server.stack = thread_stack_alloc(to);
             to->ctx.sp = ALIGN_DOWN(to->space->ipc_server.stack + THREAD_STACK_PAGES * PAGE_SIZE, EWOK_STACK_ALIGN) - EWOK_STACK_INIT_BIAS;
             to->space->ipc_server.do_switch = false; // clear ipc request mask
         }
@@ -1118,9 +1381,9 @@ proc_switch_done:
             proc_queue_remove_all(cproc);
             cproc->info.state = READY;
             if(quick)
-                queue_push_head(&_ready_queue[cproc->info.core], cproc);
+                queue_link_head(&_ready_queue[cproc->info.core], &cproc->ready_item, cproc);
             else
-                queue_push(&_ready_queue[cproc->info.core], cproc);
+                queue_link(&_ready_queue[cproc->info.core], &cproc->ready_item, cproc);
         }	
     }
 
@@ -1161,12 +1424,10 @@ static inline void proc_unmap_shms(proc_t *proc) {
     }
 }
 
+/* The ready link is embedded in the proc_t, so a task is on at most one
+ * ready queue - whichever core it was queued for - and exactly once. */
 static inline void proc_queue_remove_all(proc_t* proc) {
-    queue_item_t* it = queue_in(&_ready_queue[proc->info.core], proc);
-    while(it != NULL) {
-        queue_remove(&_ready_queue[proc->info.core], it);
-        it = queue_in(&_ready_queue[proc->info.core], proc);
-    }
+    queue_unlink(&proc->ready_item);
 }
 
 static inline void proc_ready_with_order(proc_t* proc, bool push_head) {
@@ -1185,35 +1446,31 @@ static inline void proc_ready_with_order(proc_t* proc, bool push_head) {
 
     proc_queue_remove_all(proc);
     if(push_head)
-        queue_push_head(&_ready_queue[proc->info.core], proc);
+        queue_link_head(&_ready_queue[proc->info.core], &proc->ready_item, proc);
     else
-        queue_push(&_ready_queue[proc->info.core], proc);
+        queue_link(&_ready_queue[proc->info.core], &proc->ready_item, proc);
 #else
     if(proc->priority_count == 0)
         proc->priority_count = proc->info.priority;
 
-    queue_item_t* ready_hit = queue_in(&_ready_queue[proc->info.core], proc);
-    if(ready_hit != NULL) {
-        if(push_head && ready_hit != _ready_queue[proc->info.core].head) {
-            queue_remove(&_ready_queue[proc->info.core], ready_hit);
-            ready_hit = NULL;
-        }
-        else {
-            proc_lock_leave();
-            /*
-             * Already queued - still kick the target core: if the IPI of the
-             * original enqueue was consumed by a handler pass that ran before
-             * the enqueue became visible, this re-kick heals the wedge.
-             */
-            proc_kick_ready_core(proc);
-            return;
-        }
+    queue_t* ready_queue = &_ready_queue[proc->info.core];
+    if(queue_linked_on(&proc->ready_item, ready_queue) &&
+            (!push_head || ready_queue->head == &proc->ready_item)) {
+        proc_lock_leave();
+        /*
+         * Already queued - still kick the target core: if the IPI of the
+         * original enqueue was consumed by a handler pass that ran before
+         * the enqueue became visible, this re-kick heals the wedge.
+         */
+        proc_kick_ready_core(proc);
+        return;
     }
 
+    /* linking moves the item: off another core's queue, or up to the head */
     if(push_head)
-        queue_push_head(&_ready_queue[proc->info.core], proc);
+        queue_link_head(ready_queue, &proc->ready_item, proc);
     else
-        queue_push(&_ready_queue[proc->info.core], proc);
+        queue_link(ready_queue, &proc->ready_item, proc);
 #endif
     proc_lock_leave();
     /*
@@ -1234,7 +1491,8 @@ void proc_ready(proc_t* proc) {
 
 proc_t* proc_get_core_ready(uint32_t core_id) {
     proc_lock_enter();
-    proc_t* ready = (proc_t*)_ready_queue[core_id].head;
+    queue_item_t* head = _ready_queue[core_id].head;
+    proc_t* ready = (head != NULL) ? (proc_t*)head->data : NULL;
     proc_lock_leave();
     return ready;
 }
@@ -1282,7 +1540,7 @@ proc_t* proc_get_next_ready(void) {
             }
             if(run < PROC_RUN_CAP)
                 break;
-            queue_push(&_ready_queue[core_id], next);
+            queue_link(&_ready_queue[core_id], &next->ready_item, next);
             next = queue_pop(&_ready_queue[core_id]);
         }
         if(next != NULL && next->info.state != READY && next->info.state != RUNNING)
@@ -1371,6 +1629,14 @@ static void proc_terminate(context_t* ctx, proc_t* proc) {
         return;
     proc_unready(proc, ZOMBIE);
     proc->zombie_since_usec = proc_account_now_usec();
+    /*
+     * Ended from another core, the task is still on its cpu - in user mode,
+     * or waiting for the kernel lock. Get it off now instead of at its next
+     * tick; until it has left, the reaper keeps its hands off it
+     * (proc_can_reap_locked).
+     */
+    if(proc_frame_live(proc))
+        proc_kick_ready_core(proc);
     proc_untrack_interrupt_timeout(proc);
     proc_untrack_ipc_timeout(proc);
     /*
@@ -1379,7 +1645,7 @@ static void proc_terminate(context_t* ctx, proc_t* proc) {
      * event to release those descriptors; otherwise device refs (for example
      * netd socket tasks) can stay pinned forever.
      */
-    kev_push(KEV_PROC_EXIT, proc->info.pid, 0, 0);
+    kev_proc_exit(proc);
 
     /*
      * Unlink this task's embedded ipc_wait_item from whatever server wait
@@ -1407,6 +1673,10 @@ static void proc_terminate(context_t* ctx, proc_t* proc) {
         for (i = 0; i < _kernel_config.max_task_num; i++) {
             proc_t *p = _task_table[i];
             if(p != NULL) {
+                /* nobody is left to wait for what this proc forked; the pid
+                   may be handed to an unrelated task later */
+                if(p->wait_owner_pid == proc->info.pid)
+                    p->wait_owner_pid = -1;
                 /*terminate forked from this proc*/
                 if(p->info.father_pid == proc->info.pid) { //terminate forked children, skip reloaded ones
                     if(p->info.type == TASK_TYPE_PROC)
@@ -1438,11 +1708,17 @@ static void proc_terminate(context_t* ctx, proc_t* proc) {
         proc_interrupt_wakeup_all(proc);
     
         if(proc->space != NULL && proc->space->interrupt.state != INTR_STATE_IDLE) {
-            if(proc->space->interrupt.interrupt != IRQ_SOFT) {
-                irq_enable_arch(proc->space->interrupt.interrupt);
-            }
             proc->space->interrupt.state = INTR_STATE_IDLE;
         }
+        /*
+         * The lines this proc served have nobody behind them now: drop the
+         * registrations and leave the lines masked (a restarted driver
+         * unmasks its line when it registers again). They used to be left
+         * registered and, if the proc died inside its handler, unmasked -
+         * the next edge then found no owner, and a level irq nobody
+         * acknowledges re-enters the kernel forever.
+         */
+        interrupt_release(proc);
         /* Keep waitpid() ownership until the bounded zombie grace expires. */
     }
     else if(proc->info.type == TASK_TYPE_THREAD) {
@@ -1578,16 +1854,27 @@ static void proc_wake_thread_stack_waiters(proc_space_t* space) {
     }
 }
 
+/*
+ * The task is gone from the task table. Its proc_t stays behind while the
+ * core proc has not taken the task's events yet; kev_pop() frees it then.
+ */
+static inline void proc_free_struct(proc_t* proc) {
+    if(!kev_proc_keep(proc))
+        kfree(proc);
+}
+
 void proc_funeral(proc_t* proc) {
     proc_t* cproc = get_current_proc();
     proc_space_t* space;
     if(cproc == NULL || cproc == proc || proc->info.state == UNUSED)
         return;
+    /* every exit below either frees the proc_t or leaves a zombie behind */
+    proc_unlink_queues(proc);
     space = proc->space;
     if(space == NULL) {
         proc_funeral_dump_target("space-null", cproc, proc);
         _task_table[proc->info.pid] = NULL;
-        kfree(proc);
+        proc_free_struct(proc);
         return;
     }
     if(proc->info.type == TASK_TYPE_PROC) {
@@ -1603,7 +1890,7 @@ void proc_funeral(proc_t* proc) {
         proc_funeral_dump_target("vm-null", cproc, proc);
         proc_funeral_dump_space("vm-null", space);
         _task_table[proc->info.pid] = NULL;
-        kfree(proc);
+        proc_free_struct(proc);
         return;
     }
 
@@ -1612,7 +1899,7 @@ void proc_funeral(proc_t* proc) {
         proc_funeral_dump_target("pde-bad", cproc, proc);
         proc_funeral_dump_space("pde-bad", space);
         _task_table[proc->info.pid] = NULL;
-        kfree(proc);
+        proc_free_struct(proc);
         return;
     }
 
@@ -1738,7 +2025,7 @@ void proc_funeral(proc_t* proc) {
     /* drop every capability before the slot leaves the task table */
     cap_cnode_init(&proc->cnode);
     _task_table[proc->info.pid] = NULL;
-    kfree(proc);
+    proc_free_struct(proc);
 }
 
 static inline bool proc_can_reap_locked(proc_t* proc) {
@@ -1749,6 +2036,15 @@ static inline bool proc_can_reap_locked(proc_t* proc) {
             proc->space->refs > 0) {
         return false;
     }
+    /*
+     * Ended from another core and not switched out yet: that core still
+     * runs on this task's stack and translation table. Burying it now frees
+     * both under a running cpu, and the table pages are handed to somebody
+     * else while that cpu still walks them. It leaves at its next kernel
+     * entry (proc_terminate kicked it); the next sweep takes it.
+     */
+    if(proc_frame_live(proc))
+        return false;
     return true;
 }
 
@@ -1797,6 +2093,16 @@ static proc_t* proc_take_next_zombie(bool force) {
 
 void proc_zombie_funeral(bool force) {
     proc_t* proc = NULL;
+    /*
+     * proc_funeral() needs a live current task to come back to and does
+     * nothing without one - which is the case on a core whose current task
+     * was ended from another core and has not been switched out yet. The
+     * zombies taken below are already out of the task table by then, so
+     * every one of them would be lost with its whole address space. Leave
+     * them for the next sweep.
+     */
+    if(get_current_proc() == NULL)
+        return;
     while((proc = proc_take_next_zombie(force)) != NULL) {
         proc_funeral(proc);
     }
@@ -1843,7 +2149,23 @@ void* proc_malloc(proc_t* proc, int64_t size) {
     ewokos_addr_t size_abs;
     ewokos_addr_t pages;
 
-    proc->space->heap_used += size;
+    if(proc == NULL || proc->space == NULL)
+        return NULL;
+
+    /*
+     * size is a raw user value. The break may neither drop below the loaded
+     * image (that would unmap the program and leave heap_size under
+     * malloc_base) nor climb into the windows above the heap; both ends are
+     * checked before heap_used moves, in arithmetic that cannot wrap.
+     */
+    int64_t limit = (int64_t)DL_WINDOW_BASE;
+    if(size > limit || size < -limit)
+        return NULL;
+    int64_t used = (int64_t)proc->space->heap_used + size;
+    if(used < (int64_t)proc->space->malloc_base || used > limit)
+        return NULL;
+
+    proc->space->heap_used = (ewokos_addr_t)used;
     delta = (int64_t)proc->space->heap_used - (int64_t)proc->space->heap_size;
 
     if(delta == 0)
@@ -1886,13 +2208,20 @@ void* proc_malloc(proc_t* proc, int64_t size) {
 }
 
 ewokos_addr_t proc_msize(proc_t* proc) {
+    if(proc == NULL || proc->space == NULL ||
+            proc->space->heap_size < proc->space->malloc_base)
+        return 0;
     return proc->space->heap_size - proc->space->malloc_base;
 }
 
 void proc_free(proc_t* proc) {
-    ewokos_addr_t size = proc_msize(proc);
-    uint32_t pages = (uint32_t)(size / PAGE_SIZE);
-    proc_shrink_mem(proc, pages);
+    ewokos_addr_t pages = proc_msize(proc) / PAGE_SIZE;
+    while(pages > 0) {
+        /* proc_shrink_mem counts in int32_t: a heap past 2^31 pages goes in slices */
+        int32_t n = (pages > 0x7fffffffu) ? 0x7fffffff : (int32_t)pages;
+        proc_shrink_mem(proc, n);
+        pages -= (ewokos_addr_t)n;
+    }
 }
 
 static inline uint32_t core_task_count_locked(uint32_t core) {
@@ -2003,7 +2332,7 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
         int32_t at = i + _last_create_pid;
         if(at >= _kernel_config.max_task_num)
             at = at % _kernel_config.max_task_num;
-        if (_task_table[at] == NULL) {
+        if (_task_table[at] == NULL && !kev_pid_reserved(at)) {
             _task_table[at] = (proc_t*)kmalloc(sizeof(proc_t));
             if(_task_table[at] == NULL) /* kmalloc exhausted */
                 return NULL;
@@ -2033,6 +2362,7 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
     proc->info.pid = index;
     proc->info.type = type;
     proc->info.father_pid = -1;
+    proc->wait_owner_pid = -1;
     proc->info.state = CREATED;
     proto_init(&proc->ipc_res.data);
     proc->ipc_wait_item.owner = proc;
@@ -2047,8 +2377,11 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
     proc->sid = cap_new_sid();
     if(parent != NULL) {
         proc_t* powner = proc_get_proc(parent);
-        if(powner != NULL)
+        if(powner != NULL) {
             cap_cnode_copy(&proc->cnode, &powner->cnode);
+            if(type == TASK_TYPE_PROC)
+                proc->wait_owner_pid = powner->info.pid;
+        }
         else
             proc_cap_grant_root(proc);
     }
@@ -2064,6 +2397,12 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
         }
     }
     else {
+        /* a thread lives in its creator's address space: no creator, no thread */
+        if(parent == NULL || parent->space == NULL) {
+            _task_table[index] = NULL;
+            kfree(proc);
+            return NULL;
+        }
         if(parent->space->thread_stacks == NULL) {
             parent->space->thread_stacks = (thread_stack_t*)kmalloc(_kernel_config.max_task_per_proc*sizeof(thread_stack_t));
             if(parent->space->thread_stacks == NULL) {
@@ -2112,61 +2451,282 @@ static inline void proc_free_heap(proc_t* proc) {
     proc->space->heap_used = 0;
 }
 
-static void proc_load_segment(proc_t* proc,
-        uint32_t vaddr,
+/*
+ * One program header, copied out of the image before anything is acted on:
+ * the image sits in a shm segment the caller (and whoever else has it
+ * attached) can still write, so what was validated must be what is loaded.
+ */
+typedef struct {
+    ewokos_addr_t vaddr;
+    ewokos_addr_t span;    /* address space covered: max(memsz, filesz) */
+    ewokos_addr_t filesz;  /* bytes taken from the image, clamped to it */
+    uint32_t      offset;  /* of those bytes inside the image */
+    uint32_t      flags;
+} elf_seg_t;
+
+#define ELF_PHNUM_MAX 64
+
+static int32_t proc_load_segment(proc_t* proc,
+        ewokos_addr_t vaddr,
         const uint8_t* src,
-        uint32_t filesz,
-        uint32_t memsz,
+        ewokos_addr_t filesz,
+        ewokos_addr_t span,
         bool exec) {
-    uint32_t copied = 0;
+    ewokos_addr_t done = 0;
 
-    while (copied < filesz) {
-        uint32_t cur_vaddr = vaddr + copied;
-        uint32_t page_off = cur_vaddr & (PAGE_SIZE - 1);
-        uint32_t chunk = PAGE_SIZE - page_off;
-        if (chunk > (filesz - copied))
-            chunk = filesz - copied;
+    while (done < span) {
+        ewokos_addr_t cur_vaddr = vaddr + done;
+        ewokos_addr_t chunk = PAGE_SIZE - (cur_vaddr & (PAGE_SIZE - 1));
+        bool from_file = done < filesz;
+        ewokos_addr_t left = (from_file ? filesz : span) - done;
+        if (chunk > left)
+            chunk = left;
 
-        ewokos_addr_t kaddr = resolve_kernel_address(proc->space->vm, cur_vaddr);
-        memcpy((void*)kaddr, src + copied, chunk);
         /*
-         * Code written through the kernel alias sits in this core's L1 D;
-         * push it to the point of unification so instruction fetch (after
-         * the I-cache drop at the end of proc_load_elf) reads the new image.
+         * The heap was grown over the whole span just before; a hole here
+         * means the address space is not what the loader believes, and the
+         * kernel alias of an unmapped page is not an address to write to.
          */
-        if(exec)
-            dcache_clean_code_range((const void*)kaddr, chunk);
-        copied += chunk;
+        if(resolve_phy_address(proc->space->vm, cur_vaddr) == 0)
+            return -1;
+        ewokos_addr_t kaddr = resolve_kernel_address(proc->space->vm, cur_vaddr);
+        if(from_file) {
+            /* Copy initialized bytes in page-sized chunks instead of byte-by-byte. */
+            memcpy((void*)kaddr, src + done, chunk);
+            /*
+             * Code written through the kernel alias sits in this core's L1 D;
+             * push it to the point of unification so instruction fetch (after
+             * the I-cache drop at the end of proc_load_elf) reads the new image.
+             */
+            if(exec)
+                dcache_clean_code_range((const void*)kaddr, chunk);
+        }
+        else {
+            memset((void*)kaddr, 0, chunk);
+        }
+        done += chunk;
+    }
+    return 0;
+}
+
+/*
+ * Read and check everything the loader will rely on, without touching the
+ * process: ELF header, program header table and every header's address
+ * range. Returns the kmalloc'ed segment table (caller frees) or NULL.
+ */
+static elf_seg_t* proc_elf_parse(const uint8_t* image, uint32_t size,
+        uint32_t* seg_num, ewokos_addr_t* entry) {
+    struct elf_header h32;
+    struct elf64_header h64;
+    bool is32;
+    uint64_t phoff, ph_entry;
+    uint32_t phnum, phsize, i;
+
+    if(size < sizeof(struct elf_header))
+        return NULL;
+    memcpy(&h32, image, sizeof(h32));
+    if(h32.ident.magic != ELF_MAGIC)
+        return NULL;
+
+    if(h32.ident.class == ELFCLASS_32) {
+        is32 = true;
+        if(h32.type != ELFTYPE_EXECUTABLE)
+            return NULL;
+        phoff = h32.phoff;
+        phnum = h32.phnum;
+        ph_entry = h32.entry;
+        phsize = sizeof(struct elf_program_header);
+    }
+    else if(h32.ident.class == ELFCLASS_64) {
+        is32 = false;
+        if(size < sizeof(struct elf64_header))
+            return NULL;
+        memcpy(&h64, image, sizeof(h64));
+        if(h64.type != ELFTYPE_EXECUTABLE)
+            return NULL;
+        phoff = h64.phoff;
+        phnum = h64.phnum;
+        ph_entry = h64.entry;
+        phsize = sizeof(struct elf64_program_header);
+    }
+    else {
+        return NULL;
     }
 
-    while (copied < memsz) {
-        uint32_t cur_vaddr = vaddr + copied;
-        uint32_t page_off = cur_vaddr & (PAGE_SIZE - 1);
-        uint32_t chunk = PAGE_SIZE - page_off;
-        if (chunk > (memsz - copied))
-            chunk = memsz - copied;
+    /* the whole header table must lie inside the image */
+    if(phnum == 0 || phnum > ELF_PHNUM_MAX)
+        return NULL;
+    if(phoff > size || (uint64_t)phnum * phsize > (uint64_t)size - phoff)
+        return NULL;
+    /* the entry point has to be an address the heap can hold */
+    if(ph_entry >= (uint64_t)DL_WINDOW_BASE)
+        return NULL;
 
-        ewokos_addr_t kaddr = resolve_kernel_address(proc->space->vm, cur_vaddr);
-        memset((void*)kaddr, 0, chunk);
-        copied += chunk;
+    elf_seg_t* segs = (elf_seg_t*)kmalloc(phnum * sizeof(elf_seg_t));
+    if(segs == NULL)
+        return NULL;
+
+    for(i = 0; i < phnum; i++) {
+        const uint8_t* ph = image + (uint32_t)phoff + i * phsize;
+        uint64_t vaddr, memsz, filesz, offset, span;
+        uint32_t flags;
+
+        if(is32) {
+            struct elf_program_header p;
+            memcpy(&p, ph, sizeof(p));
+            vaddr = p.vaddr;
+            memsz = p.memsz;
+            filesz = p.filesz;
+            offset = p.off;
+            flags = p.flags;
+        }
+        else {
+            struct elf64_program_header p;
+            memcpy(&p, ph, sizeof(p));
+            vaddr = p.vaddr;
+            memsz = p.memsz;
+            filesz = p.filesz;
+            offset = p.off;
+            flags = p.flags;
+        }
+
+        /* file bytes that are not in the image are not loaded */
+        if(offset >= size) {
+            offset = 0;
+            filesz = 0;
+        }
+        else if(filesz > (uint64_t)size - offset) {
+            filesz = (uint64_t)size - offset;
+        }
+
+        /*
+         * The segment has to fit in the heap range [0, DL_WINDOW_BASE). It
+         * covers whichever of memsz/filesz is larger, so the copy below can
+         * never run past the pages the heap was grown by.
+         */
+        span = (memsz > filesz) ? memsz : filesz;
+        if(vaddr > (uint64_t)DL_WINDOW_BASE ||
+                span > (uint64_t)DL_WINDOW_BASE - vaddr) {
+            kfree(segs);
+            return NULL;
+        }
+
+        segs[i].vaddr = (ewokos_addr_t)vaddr;
+        segs[i].span = (ewokos_addr_t)span;
+        segs[i].filesz = (ewokos_addr_t)filesz;
+        segs[i].offset = (uint32_t)offset;
+        segs[i].flags = flags;
+    }
+
+    *seg_num = phnum;
+    *entry = (ewokos_addr_t)ph_entry;
+    return segs;
+}
+
+static inline bool proc_shm_attached(proc_t* proc, int32_t shm_id) {
+    for(uint32_t i = 0; i < SHM_MAX; i++) {
+        if(proc->space->shms[i] == shm_id)
+            return true;
+    }
+    return false;
+}
+
+/*
+ * An exec throws the old image away, and with it everything that points
+ * into it: irq registrations (they carry the old uuid and a handler address
+ * that means nothing in the new image), a handler scene saved for the old
+ * image (restoring it later would resume the new image at an old-image pc),
+ * and requests accepted as an ipc server (the code that would answer them
+ * is gone, so they are failed now instead of left to their callers'
+ * timeouts). The handler stacks stay: they are plain anonymous pages.
+ */
+static void proc_exec_reset_handlers(proc_t* proc) {
+    proc_space_t* space = proc->space;
+
+    interrupt_release(proc);
+    proc_interrupt_t* intr = &space->interrupt;
+    if(intr->state != INTR_STATE_IDLE) {
+        intr->state = INTR_STATE_IDLE;
+        proc_untrack_interrupt_timeout(proc);
+        memset(&intr->saved_state, 0, sizeof(saved_state_t));
+        proc_ipc_res_snapshot_clear(&intr->saved_ipc_res);
+    }
+    intr->counter = 0;
+    intr->pending = 0;
+    intr->restore_pending = 0;
+    intr->entry = 0;
+    intr->data = 0;
+    intr->interrupt = 0;
+    proc_interrupt_wakeup_all(proc);
+
+    /* a signal still queued keeps its snapshot: proc_switch() takes the
+       frame when it delivers, and that will be the new image's */
+    signal_t* sig = &space->signal;
+    if(sig->working) {
+        sig->working = false;
+        if(!sig->do_switch) {
+            memset(&sig->saved_state, 0, sizeof(saved_state_t));
+            proc_ipc_res_snapshot_clear(&sig->saved_ipc_res);
+        }
+    }
+
+    ipc_server_t* server = &space->ipc_server;
+    if(server->entry != 0) {
+        proc_ipc_clear(proc);
+        proc_ipc_wakeup_all(proc);
+        memset(&server->saved_state, 0, sizeof(saved_state_t));
+        proc_ipc_res_snapshot_clear(&server->saved_ipc_res);
+        server->entry = 0;
+        server->extra_data = 0;
     }
 }
 
 /* proc_load loads the given ELF process image into the given process.
+ * cmd: new command line, NULL keeps the current one.
  * shm_id: shared memory id containing the ELF image (already populated by caller).
- * size: size of the ELF image. */
-int32_t proc_load_elf(proc_t *proc, int32_t shm_id, uint32_t size) {
-    uint32_t prog_header_offset = 0;
+ * size: size of the ELF image.
+ *
+ * Returns 0 on success. -1 means the image was refused and the process is
+ * exactly as it was (still attached to the shm if it was before), so the
+ * caller simply fails the exec. PROC_LOAD_ELF_FATAL means the old image has
+ * already been torn down: the process has nothing left to run and must be
+ * ended by the caller. */
+int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t size) {
     uint32_t prog_header_count = 0;
     uint32_t i = 0;
+    ewokos_addr_t entry = 0;
 
-    proc->info.uuid = ++_proc_uuid; //load elf means a totally new proc
+    if(proc == NULL || proc->space == NULL || shm_id <= 0)
+        return -1;
 
     /* Map the shm containing the ELF image directly - no memcpy needed */
+    bool was_attached = proc_shm_attached(proc, shm_id);
     uint8_t* proc_image = (uint8_t*)shm_proc_map(proc, shm_id);
     if(proc_image == NULL) {
         return -1;
     }
+
+    /*
+     * size is the caller's claim. Every offset below is checked against it,
+     * so it must not reach past the segment itself: the next thing in the
+     * shm window is somebody else's segment, or nothing at all.
+     */
+    elf_seg_t* segs = NULL;
+    if((ewokos_addr_t)size <= shm_size(shm_id))
+        segs = proc_elf_parse(proc_image, size, &prog_header_count, &entry);
+    if(segs == NULL) {
+        if(!was_attached)
+            shm_proc_unmap(proc, (void*)proc_image);
+        return -1;
+    }
+
+    /* ---- point of no return: the old image goes now ---- */
+
+    /* before the uuid changes: the irq table is keyed by the old one */
+    proc_exec_reset_handlers(proc);
+    proc->info.uuid = ++_proc_uuid; //load elf means a totally new proc
+    if(cmd != NULL)
+        sstrncpy(proc->info.cmd, cmd, PROC_INFO_MAX_CMD_LEN - 1);
 
     proc_free_heap(proc);
     proc->space->rw_heap_base = 0;
@@ -2176,23 +2736,14 @@ int32_t proc_load_elf(proc_t *proc, int32_t shm_id, uint32_t size) {
     dl_window_release(proc->space);
 #endif
 
-    /*read elf format from saved proc image*/
-    if (ELF_TYPE(proc_image) != ELFTYPE_EXECUTABLE) {
-        shm_proc_unmap(proc, (void*)proc_image);
-        return -1;
-    }
-
-    prog_header_count = ELF_PHNUM(proc_image);
-    uint32_t *debug = 0;
-    for (i = 0; i < prog_header_count; i++) {
+    int32_t res = 0;
+    for (i = 0; i < prog_header_count && res == 0; i++) {
         /* make enough room for this section */
-        uint32_t vaddr = ELF_PVADDR(proc_image, i);
-        uint32_t memsz = ELF_PSIZE(proc_image, i);
-        uint32_t filesz = ELF_PFILESZ(proc_image, i);
-        uint32_t offset = ELF_POFFSET(proc_image, i);
-        uint32_t flags = ELF_PFLAGS(proc_image, i);
+        ewokos_addr_t vaddr = segs[i].vaddr;
+        ewokos_addr_t span = segs[i].span;
+        uint32_t flags = segs[i].flags;
 
-        uint8_t rdonly = 0; 
+        uint8_t rdonly = 0;
         bool exec = (flags & 0x1) != 0; /* PF_X */
         if((flags & 0x2) == 0) {
             rdonly = 1;
@@ -2205,34 +2756,34 @@ int32_t proc_load_elf(proc_t *proc, int32_t shm_id, uint32_t size) {
         }
 
         ewokos_addr_t old_heap_size = proc->space->heap_size;
-        ewokos_addr_t need_heap_size = ALIGN_UP((ewokos_addr_t)vaddr + memsz, PAGE_SIZE);
+        ewokos_addr_t need_heap_size = ALIGN_UP(vaddr + span, PAGE_SIZE);
         if (proc->space->heap_size < need_heap_size) {
-            uint32_t expand_pages = (uint32_t)((need_heap_size - proc->space->heap_size) / PAGE_SIZE);
-            proc->space->heap_used += expand_pages * PAGE_SIZE;
-            if(proc_expand_mem(proc, expand_pages) != 0){ 
-                shm_proc_unmap(proc, (void*)proc_image);
-                return -1;
+            ewokos_addr_t expand_pages = (need_heap_size - proc->space->heap_size) / PAGE_SIZE;
+            if(expand_pages > 0x7fffffffu ||
+                    proc_expand_mem(proc, (int32_t)expand_pages) != 0) {
+                res = PROC_LOAD_ELF_FATAL;
+                break;
             }
+            proc->space->heap_used += expand_pages * PAGE_SIZE;
         }
 
-        /* Copy initialized bytes in page-sized chunks instead of byte-by-byte. */
-        if (offset < size) {
-            uint32_t copy_filesz = filesz;
-            if (copy_filesz > (size - offset))
-                copy_filesz = size - offset;
-            proc_load_segment(proc, vaddr, proc_image + offset, copy_filesz, memsz, exec);
+        if(proc_load_segment(proc, vaddr, proc_image + segs[i].offset,
+                segs[i].filesz, span, exec) != 0) {
+            res = PROC_LOAD_ELF_FATAL;
+            break;
         }
-        else
-            proc_load_segment(proc, vaddr, proc_image, 0, memsz, exec);
-        prog_header_offset += sizeof(struct elf_program_header);
 
         if(rdonly) {
             while (old_heap_size < proc->space->heap_size) {
                 ewokos_addr_t phy_page = (ewokos_addr_t)resolve_phy_address(proc->space->vm, old_heap_size);
-                map_page(proc->space->vm,
-                    old_heap_size,
-                    phy_page,
-                    AP_RW_R, PTE_ATTR_WRBACK);
+                if(phy_page == 0 ||
+                        map_page(proc->space->vm,
+                            old_heap_size,
+                            phy_page,
+                            AP_RW_R, PTE_ATTR_WRBACK) != 0) {
+                    res = PROC_LOAD_ELF_FATAL;
+                    break;
+                }
                 old_heap_size += PAGE_SIZE;
             }
             /*
@@ -2242,6 +2793,15 @@ int32_t proc_load_elf(proc_t *proc, int32_t shm_id, uint32_t size) {
              */
             flush_tlb();
         }
+    }
+    kfree(segs);
+
+    if(res != 0) {
+        /* half an image: the caller ends the process, which also drops
+           whatever heap got built and every shm it still has attached */
+        if(!was_attached)
+            shm_proc_unmap(proc, (void*)proc_image);
+        return res;
     }
 
     if(proc->space->rw_heap_base < 0x400)
@@ -2256,8 +2816,8 @@ int32_t proc_load_elf(proc_t *proc, int32_t shm_id, uint32_t size) {
     ewokos_addr_t user_stack_base =  proc_get_user_stack_base(proc);
     uint32_t pages = proc_get_user_stack_pages(proc);
     proc->ctx.sp = ALIGN_DOWN(user_stack_base + pages*PAGE_SIZE, EWOK_STACK_ALIGN) - EWOK_STACK_INIT_BIAS;
-    proc->ctx.pc = ELF_ENTRY(proc_image);
-    proc->ctx.lr = ELF_ENTRY(proc_image);
+    proc->ctx.pc = entry;
+    proc->ctx.lr = entry;
     /*
      * A new image gets new thread_locals: the block the previous image hung
      * off TPIDR_EL0 belongs to the old heap, and the new program must start
@@ -2470,6 +3030,22 @@ void proc_block_by_timeout(context_t* ctx, proc_t* proc, ewokos_addr_t token,
         proc_account_resume_current();
 }
 
+/*
+ * Who may wait for (and so reap) a task: a thread is joined from inside its
+ * own address space, a process is collected by the process that forked it.
+ * Anybody else used to be able to take a stranger's exit status away from
+ * its parent, and a task waiting for itself slept until it was killed.
+ */
+static bool proc_wait_allowed(proc_t* cproc, proc_t* p) {
+    if(p == cproc)
+        return false;
+    if(p->info.type == TASK_TYPE_THREAD)
+        return p->space != NULL && p->space == cproc->space;
+
+    proc_t* owner = proc_get_proc(cproc);
+    return owner != NULL && p->wait_owner_pid == owner->info.pid;
+}
+
 void proc_waitpid(context_t* ctx, int32_t pid) {
     proc_t* cproc = get_current_proc();
     proc_t* p;
@@ -2479,12 +3055,19 @@ void proc_waitpid(context_t* ctx, int32_t pid) {
 
     proc_lock_enter();
     p = _task_table[pid];
-    if(p == NULL || p->info.state == UNUSED) {
+    if(p == NULL || p->info.state == UNUSED || !proc_wait_allowed(cproc, p)) {
         proc_lock_leave();
         return;
     }
     if(p->info.state == ZOMBIE) {
         int32_t code = p->exit_code;
+        /*
+         * The exit code is collected here, so the grace a zombie is kept for
+         * its parent is over: one that cannot be buried right now (threads
+         * of it still to be reaped, or still on a cpu) goes with the next
+         * sweep instead of holding its slot for the whole grace.
+         */
+        p->zombie_since_usec = 0;
         proc_lock_leave();
         p = proc_take_zombie_by_pid(pid);
         if(p != NULL)
@@ -2697,10 +3280,20 @@ static int32_t proc_clone(proc_t* child, proc_t* parent) {
         if(phy_page_addr == 0)
             continue;
 
-        map_page_ref(child->space->vm,
+        if(map_page_ref(child->space->vm,
                 v_addr,
                 phy_page_addr,
-                AP_RW_R, PTE_ATTR_WRBACK); // share page table to child with read only permissions, and ref the page
+                AP_RW_R, PTE_ATTR_WRBACK) != 0) { // share page table to child with read only permissions, and ref the page
+            /*
+             * Page-table memory ran out. A child missing this page would
+             * later fault a zero page in where its parent has data, so the
+             * fork fails instead; heap_size covers what did get shared and
+             * the funeral of the child drops those references again.
+             */
+            child->space->heap_size = v_addr;
+            flush_tlb_nosweep();
+            return -1;
+        }
 
         map_page(parent->space->vm,
                 v_addr,
@@ -2782,6 +3375,14 @@ proc_t* kfork_raw(context_t* ctx, int32_t type, proc_t* parent) {
     if(type == TASK_TYPE_PROC) {
         if(proc_clone(child, parent) != 0) {
             printf("panic: kfork clone failed!!(%d)\n", parent->info.pid);
+            /*
+             * The half-built child never ran and nobody was told its pid:
+             * bury it. Detached, so the funeral sweep takes it at once
+             * instead of keeping a zombie for a parent that cannot wait on
+             * a fork that failed.
+             */
+            proc_terminate(ctx, child);
+            child->info.father_pid = 0;
             return NULL;
         }
         /*printf("clone: \n\tfather: 0x%x->0x%x\n\tchild:  0x%x->0x%x\n",
@@ -2798,6 +3399,9 @@ proc_t* kfork_raw(context_t* ctx, int32_t type, proc_t* parent) {
 proc_t* kfork(context_t* ctx, int32_t type) {
     proc_t* cproc = get_current_proc();
     proc_t* child = kfork_raw(ctx, type, cproc);
+    /* task table, thread stack slots or memory exhausted: the call fails */
+    if(child == NULL)
+        return NULL;
     core_attach(child);
 
     /*
@@ -3037,9 +3641,14 @@ int32_t get_procs_num(void) {
 int32_t get_procs(int32_t num, procinfo_t* procs) {
     if(procs == NULL)
         return -1;
-    /* procs is a user buffer of num entries; a negative/oversized count wraps
-       and is rejected (isolation invariant, see user_ptr_ok) */
-    if(num < 0 || !user_ptr_ok(proc_get_proc(get_current_proc()),
+    /* procs is a user buffer of num entries the kernel writes into: every
+       page of it must be writable user memory. No more than max_task_num
+       entries can ever be filled, so that also bounds the range walked. */
+    if(num < 0)
+        return -1;
+    if((uint32_t)num > _kernel_config.max_task_num)
+        num = (int32_t)_kernel_config.max_task_num;
+    if(!user_write_ok(proc_get_proc(get_current_proc()),
             (ewokos_addr_t)procs, (ewokos_addr_t)num * sizeof(procinfo_t)))
         return -1;
 
@@ -3063,9 +3672,9 @@ int32_t get_procs(int32_t num, procinfo_t* procs) {
 }
 
 int32_t get_proc(int32_t pid, procinfo_t *info) {
-    /* info is a user buffer the kernel writes sizeof(procinfo_t) into; this
-       also rejects a NULL info the old code would have dereferenced */
-    if(!user_ptr_ok(proc_get_proc(get_current_proc()), (ewokos_addr_t)info, sizeof(procinfo_t)))
+    /* info is a user buffer the kernel writes sizeof(procinfo_t) into: it
+       must be writable user memory (NULL included) */
+    if(!user_write_ok(proc_get_proc(get_current_proc()), (ewokos_addr_t)info, sizeof(procinfo_t)))
         return -1;
     proc_lock_enter();
     proc_t* proc = (pid >= 0 && pid < _kernel_config.max_task_num) ?
@@ -3077,7 +3686,7 @@ int32_t get_proc(int32_t pid, procinfo_t *info) {
 
     proc_refresh_runtime_stats_internal(false, true, proc_account_now_usec());
     memcpy(info, &proc->info, sizeof(procinfo_t));
-    info->heap_size = proc->space->heap_size;
+    info->heap_size = (proc->space != NULL) ? proc->space->heap_size : 0;
     proc_lock_leave();
     return 0;
 }
@@ -3616,13 +4225,32 @@ ipc_res_t* proc_cur_ipc_res(proc_t* proc) {
 }
 
 /*
- * Select the reply slot a given ipc task must deliver into, based on whether
- * the client issued the call from interrupt context. Used by the server side
- * (sys_ipc_set_return) and by proc_ipc_timeout when clearing the client.
+ * Select the reply slot a given ipc task must deliver into. Used by the
+ * server side (sys_ipc_set_return) and by the abort/timeout paths when
+ * clearing the client.
+ *
+ * While a signal/ipc handler runs on the client's main context, the slot of
+ * the flow underneath is parked in that handler's snapshot (see
+ * proc_ipc_res_park), so a request issued before the handler came in is
+ * looked up there first by its uid. Otherwise it is the slot of the context
+ * that issued the call: the interrupt slot or the task's own.
  */
+static inline bool proc_ipc_res_parked_for(saved_state_t* saved_state, ipc_res_t* saved_ipc_res, uint32_t uid) {
+    return saved_state->ipc_res_parked != 0 &&
+            saved_ipc_res->state != IPC_IDLE &&
+            saved_ipc_res->uid == uid;
+}
+
 ipc_res_t* proc_ipc_client_res(proc_t* client, ipc_task_t* ipc) {
     if(client == NULL || ipc == NULL)
         return NULL;
+    if(client->info.type == TASK_TYPE_PROC && client->space != NULL && ipc->uid != 0) {
+        proc_space_t* space = client->space;
+        if(proc_ipc_res_parked_for(&space->signal.saved_state, &space->signal.saved_ipc_res, ipc->uid))
+            return &space->signal.saved_ipc_res;
+        if(proc_ipc_res_parked_for(&space->ipc_server.saved_state, &space->ipc_server.saved_ipc_res, ipc->uid))
+            return &space->ipc_server.saved_ipc_res;
+    }
     if(ipc->client_intr && client->space != NULL)
         return &client->space->interrupt.ipc_res;
     return &client->ipc_res;
@@ -3631,6 +4259,10 @@ ipc_res_t* proc_ipc_client_res(proc_t* client, ipc_task_t* ipc) {
 proc_t* kfork_core_halt(uint32_t core) {
     proc_t* cproc = _task_table[0];
     proc_t* child = kfork_raw(NULL, TASK_TYPE_PROC, cproc);
+    if(child == NULL) {
+        printf("Panic: no idle task for core %d!\n", core);
+        return NULL;
+    }
     child->info.core = core;
     _cpu_cores[core].idle_proc = child;
     child->is_core_idle_proc = true;

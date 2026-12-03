@@ -1,0 +1,238 @@
+# 27 GPU Support Across the Mainstream Platforms
+
+> Language: **English** | [中文](27-gpu.zh.md)
+>
+> Goal: see how one and the same EwokOS graphics stack drives **four real GPU
+> families** — Broadcom VideoCore IV/VI (Raspberry Pi 1..4), VideoCore VII
+> (Raspberry Pi 5), Qualcomm Adreno 690 (SC8280XP / 8gen3) and NVIDIA GA10B
+> (Jetson Orin Nano) — through a shared daemon/IPC shape, per-machine shader
+> compilers, and a CPU-first fallback contract; and know what is verified on
+> each board today.
+>
+> This chapter builds on [13 Graphics & Windows](13-graphics.md),
+> [09 IPC](09-ipc.md) and [23 Cache Maintenance](23-cache.md). The
+> CUDA-compatible compute layer gets its own chapter:
+> [28 KUDA](28-kuda.md). Terminology is collected in the
+> [glossary](99-glossary.md).
+
+EwokOS has no hosted GPU driver stack (no DRM/KMS, no mesa gallium driver, no
+vendor kernel module). Every GPU is programmed **directly from user space**:
+a machine BSP library brings the silicon up, a shared daemon (`g2dd`) owns
+submission, and the `projects/` API stacks (GLES2/EGL, Vulkan, OpenCL, KUDA)
+compile shaders on the device and dispatch work over IPC. The invariant
+everywhere: **the CPU path is the reference; the GPU may only add speed,
+never change results.**
+
+Every code reference below points at a real file:
+
+| Layer | File |
+|---|---|
+| GLES2/EGL front end + engine adapter | [`projects/opengl/libs/gles/`](../../projects/opengl/libs/gles/) |
+| Shared mesa GLSL→NIR compiler front end | [`projects/opengl/libs/gles/pglcompiler/`](../../projects/opengl/libs/gles/pglcompiler/) |
+| Vulkan runtime (CPU + GPU devices) | [`projects/vulkan/libs/vulkan/src/`](../../projects/vulkan/libs/vulkan/src/) |
+| OpenCL runtime (CPU + GPU devices) | [`projects/opencl/libs/opencl/src/`](../../projects/opencl/libs/opencl/src/) |
+| 2D/3D/CL client library (IPC verbs) | [`system/gui/libs/g2dclient/`](../../system/gui/libs/g2dclient/) |
+| The shared GPU daemon | [`system/gui/drivers/g2dd/g2dd.c`](../../system/gui/drivers/g2dd/g2dd.c) |
+| Pi GPU library (V3D 2.1/4.2/7.1) | [`machines/raspi5/system/libs/videocore/`](../../machines/raspi5/system/libs/videocore/), `machines/raspix/system/libs/videocore/` |
+| Pi 5 shader compiler (V3D QPU) | [`machines/raspi5/system/libs/v3dcompiler/`](../../machines/raspi5/system/libs/v3dcompiler/) |
+| Adreno driver library | [`machines/qcom/8gen3/system/libs/adreno/`](../../machines/qcom/8gen3/system/libs/adreno/) |
+| Adreno shader compiler (ir3) | [`machines/qcom/8gen3/system/libs/adrenocompiler/`](../../machines/qcom/8gen3/system/libs/adrenocompiler/) |
+| GA10B driver library | [`machines/nvidia/orin.nano/system/libs/ga10b/`](../../machines/nvidia/orin.nano/system/libs/ga10b/) |
+| GA10B shader compiler (sm_87 SASS) | [`machines/nvidia/orin.nano/system/libs/nvcompiler/`](../../machines/nvidia/orin.nano/system/libs/nvcompiler/) |
+
+---
+
+## 27.1 One stack, many GPUs
+
+```
+ app: GLES2/EGL · Vulkan · OpenCL · KUDA          (projects/*)
+        │  CPU back end always present; GPU back end per machine
+        │  on-device shader compile (pglcompiler front end + machine back end)
+        ▼
+ g2dclient  ── IPC (/dev/g2d) ──►  g2dd daemon     (system/gui)
+        │  bsp_g2d_* (2D)   bsp_g3d_* (3D)   bsp_cl_* (compute)
+        ▼
+ machine BSP library                               (machines/<vendor>/<hw>)
+   libvideocore (Pi)   libadreno (8gen3)   libga10b + VIC (Orin Nano)
+        ▼
+ the GPU itself: QPU array / a6xx CP+SP / GA10B GR+CE
+```
+
+Three properties are shared by all ports:
+
+1. **Zero copy.** GPU work runs on the caller's buffers through their
+   *physical* addresses (contiguous `sys_dma` / `shm_contig` memory, see
+   [05 Memory & MMU](05-mmu.md)). There is no GPU MMU translation on the
+   VideoCore path at all; Adreno's CB0 is identity-mapped (`pa == iova`);
+   GA10B has a real GMMU but the driver still feeds it DMA pools.
+2. **Sticky, honest fallback.** A GPU path that declines (unsupported shader
+   shape, failed bring-up, ineligible buffer) reports failure; the API layer
+   latches to the CPU back end. A *submitted* dispatch is never replayed —
+   it may already have written the destination.
+3. **Cache discipline.** Every dispatch brackets itself with the right
+   clean/invalidate sequence for its silicon (V3D L2 + TMU write combiner,
+   Adreno UCHE, GA10B FB); `NOCACHE` canvases skip it. See
+   [23 Cache Maintenance](23-cache.md).
+
+## 27.2 Platform matrix
+
+| Machine | GPU | 2D | 3D (GLES offload) | Compute (CL / Vulkan / KUDA) | Shader compiler |
+|---|---|---|---|---|---|
+| `machines/raspix/` (Pi 3) | VideoCore IV, V3D 2.1 | QPU kernels via **SRQ** launcher | — | — | hand-written QPU assembly (`qpuasm.py`) |
+| `machines/raspix/` (Pi 4/CM4) | VideoCore VI, V3D 4.2 | QPU kernels via **CSD** | — | — | hand-written QPU assembly |
+| `machines/raspi5/` | VideoCore VII, V3D 7.1 (12 QPUs) | CSD, 8 kernels, banding/tiling | two-pass compute rasterizer | `bsp_cl` → V3D CSD | `v3dcompiler` (mesa V3D: NIR→VIR→QPU) |
+| `machines/qcom/8gen3/` | Adreno 690 (a6xx) | `adreno_2d` | two-pass compute rasterizer | `bsp_cl` → `CP_EXEC_CS` on the CP ring; KUDA BSP | `adrenocompiler` (mesa freedreno/ir3) |
+| `machines/nvidia/orin.nano/` | GA10B (Ampere, 1 GPC / 4 TPC / 8 SM, sm_87) | CE blit + **VIC** 2D engine | two-pass compute rasterizer | nvcc cubin → QMD launch on GR compute channels | `nvcompiler` (hand-written NIR→SASS→cubin) |
+
+The Raspberry Pi family also carries the deepest **2D** acceleration (fill,
+blit, alpha blend, rotate, scale, copy on ARGB8888, in place); the full
+three-generation VideoCore story — mailbox firmware interface, SRQ vs CSD
+launch, eligibility gates, banding/tile policy, vec4 fast path — is documented
+in [`machines/README.md`](../../machines/README.md) and not repeated here.
+
+## 27.3 Raspberry Pi 5: VideoCore VII (V3D 7.1)
+
+The Pi 5 port programs the V3D 7.1 QPU array as a **pure compute device**:
+the BCM2712 binner cannot rasterize real primitives, so even 3D geometry is
+transformed, lit and rasterized by CSD (Compute Shader Dispatch) compute
+shaders.
+
+- **Bring-up**: SMS power-up + hub AXI kick; registers reached through a
+  `SYS_MEM_MAP_NOCACHE` window (V3D sits outside the main MMIO window); V3D
+  clock pinned to max via the firmware mailbox.
+- **Compiler**: `machines/raspi5/system/libs/v3dcompiler` runs mesa's
+  `GLSL ES 3.10 → NIR → VIR → QPU` pipeline **on the device**.
+- **3D shape**: a per-vertex transform pass plus a one-lane-per-triangle
+  raster pass, pixel-exact against the CPU rasterizer; fullscreen coverage
+  is tessellated into a grid mesh (one workgroup per textured triangle
+  wedged the GPU — see the `vkolddisp` fix in the top-level README).
+- **Compute**: `bsp_cl.c` delegates to `libvideocore`'s `vc_cl`, zero-copy on
+  shm/dma buffers; lazy, idempotent, latched bring-up.
+- **Memory headroom**: the offload framebuffer grows geometrically, so
+  drag-to-resize collapses into a handful of reallocations instead of
+  exhausting the contiguous pool (which would silently latch apps to CPU).
+
+The `opengl` apps (`teapot`, `gears`, `3ddemo`, `matrix`, `Fireworks`,
+`imgui_demo`, `ocean`, ...) and the Vulkan/OpenCL demos all exercise this
+path through the same front ends.
+
+## 27.4 Qualcomm 8gen3: Adreno 690 (a6xx)
+
+The SC8280XP port drives the Adreno 690 the way the freedreno/turnip drivers
+do, but entirely from user space:
+
+- **Firmware & bring-up** (`libadreno`: `adreno_fw.c`, `adreno_gmu.c`,
+  `adreno_gpucc.c`, `adreno_rpmh.c`): Qualcomm-signed zap shader, GMU and SQE
+  firmwares are loaded from `/firmware` (packaged from the board's firmware
+  partition, never committed to git); the GMU (GPU Management Unit) is booted
+  over RPMh power domains, then the CP (Command Processor) ring is owned by
+  the driver (`adreno_ring.c`).
+- **Compiler**: `adrenocompiler` pairs the shared mesa GLSL→NIR front end
+  with mesa's **freedreno/ir3** back end (`adreno_backend.c`), performing the
+  compute NIR lowerings gallium normally does (system values, shared memory
+  offsets, uniforms→UBO 0 with byte offsets). Target is fixed:
+  `fd_dev_id {690, 0x060900ff}`.
+- **Compute dispatch**: `bsp_cl.c` loads the serialized
+  `adreno_prog_blob_t` through `adreno_3d_program_load` (the same table the
+  GLES path uses) and submits one `CP_EXEC_CS` per NDRange; `__global`
+  arguments bind as UAV descriptors at their resolved physical bases —
+  CB0 is identity-mapped, so this is zero copy.
+- **Textures**: compute sampling uses the a6xx **bindful** model — texture
+  and sampler descriptors live in separate BO regions pointed at by
+  `SP_CS_TEXMEMOBJ_BASE` / `SP_CS_SAMPLER_BASE`, preloaded with
+  `CP_LOAD_STATE6_FRAG`; an unbound sampled slot is *declined* back to the
+  CPU, never silently sampled as zero.
+- **Gating**: the whole path is opt-in via `ADRENO_ENABLE=1` plus a
+  successful `adreno_3d_init`; the probe result is sticky. One hardware
+  contract worth knowing: fullscreen compute output framebuffers must have
+  a **64-byte-aligned row pitch** — the a6xx line addressing wedges
+  otherwise (fixed in the daemon/client contract).
+- **NPU**: the Hexagon HTP is a separate accelerator (`libadrenonpu`,
+  `apps/nputest`), not part of the Adreno graphics path.
+
+Board-verified: GLES apps, the Vulkan apps (`vkteapot`, `vkmatrix`,
+`vkfonts`, `vkolddisp`), OpenCL demos, and KUDA-driven LLM inference
+([28 KUDA](28-kuda.md)).
+
+## 27.5 NVIDIA Jetson Orin Nano: GA10B (Ampere, sm_87)
+
+Retail Tegra234 parts have the `priv_sec_en` fuse set, so the GPU cannot be
+used without walking NVIDIA's full **secure boot chain**. The `libga10b`
+driver does exactly that, in user space (details and register evidence in
+[`ga10b-3d-handover.md`](../../machines/nvidia/orin.nano/docs/ga10b-3d-handover.md)):
+
+```
+BPMP power/clock/reset → chip detect (0x17b) → fuse topology (1 GPC/4 TPC/8 SM)
+ → ACR-GSP HS boot (WPR1 carve-out) → PMU RTOS boot (+ FBQ RPC: INIT_WPR_REGION,
+   BOOTSTRAP_GR_FALCONS) → FECS/GPCCS HS signature → FECS ctxsw INIT_DONE
+ → golden context save → per-channel compute/graphics channels
+```
+
+Two root-caused bring-up lessons are worth remembering: the PMU RTOS blocks
+on its debug-log ring until the host acks the read offset (a pure-polling
+driver must drain it), and the non-MIG golden context needs the global
+ctx buffers (pagepool / bundle cb / attrib cb) committed before the sw
+bundle, with per-channel addresses fixed up through a patch buffer.
+
+On top of that foundation:
+
+- **CE (Copy Engine)** blit passes without any GR falcons — the M0 sanity
+  check (`ga --hw ce`).
+- **Compute (M1)**: real `nvcc`-produced **sm_87 cubins** are parsed, uploaded
+  into a GMMU v2 VM and launched through **QMD v3.0** on GR compute channels
+  (`ga10b_compute.c`); `vectorAdd` (1024 elements, 4 blocks × 256 threads)
+  is board-verified. The cubin parser and QMD builder are shared with
+  `projects/kuda` ([28 KUDA](28-kuda.md)).
+- **3D**: `nvcompiler` is a hand-written pure-C **NIR → sm_87 SASS** back end
+  (encoder + liveness/linear-scan register allocation + structured control
+  flow), synthesizing a cubin that rides the same QMD path. It is validated
+  bit-exactly against nvcc 13.5 output and by a differential warp-emulator
+  oracle on the host. The real `ocean` shader compiles on-board in ~0.1 s and
+  renders 3840×2160 at 18–23 fps; `cube`/`teapot`/`3ddemo`/`matrix` run
+  concurrently on the X desktop through GA10B, and the `g3dtest` suite
+  compares 7 scenes pixel-exactly against the CPU reference.
+- **VIC**: the separate Video Image Compositor engine handles 2D
+  (fill/blit/scale/rotate) and is integrated into the xwin desktop
+  ([`vic-2d-handover.md`](../../machines/nvidia/orin.nano/docs/vic-2d-handover.md)).
+
+The base Orin port (UEFI loader, ramfs rescue shell, Ethernet) is described
+in [`machines/nvidia/orin.nano/README.md`](../../machines/nvidia/orin.nano/README.md).
+
+## 27.6 The shared compiler front end and `PGL_G3D`
+
+All three 3D-capable machines share one vendored mesa **GLSL→NIR front end**
+(`projects/opengl/libs/gles/pglcompiler`, upstream pin in `VENDORED.txt`).
+Each machine selects its own back end through two variables in its
+`system/make.inc`:
+
+```make
+export PGL_G3D=yes                     # build the GPU offload path at all
+PGL_G3D_COMPILER_DIR := .../libs/v3dcompiler      # raspi5
+#                       .../libs/adrenocompiler   # qcom/8gen3
+#                       .../libs/nvcompiler       # nvidia/orin.nano
+```
+
+The engine adapter (`gles/src/engine/pgl_engine.c`) picks CPU vs GPU per
+draw; the Vulkan and OpenCL runtimes reuse the same compiler contract
+(`pglcompiler.h`) for their GPU devices, transpiling SPIR-V / OpenCL-C to
+GLSL ES 3.10 compute first. Anything outside the GPU subset is **declined,
+never mis-compiled**, and runs on the CPU back end with identical results.
+
+## 27.7 Trying it
+
+| Platform | Build gate | What to run |
+|---|---|---|
+| raspi5 | `PGL_G3D=yes` in `machines/raspi5/system/make.inc` (default) | `teapot`, `ocean`, `vkteapot`, `cltest`, `vktest` |
+| qcom/8gen3 | `PGL_G3D=yes` + `ADRENO_ENABLE=1` at runtime | same GLES/Vulkan/CL apps; `kuda_vec_add /lib/kuda/ops.q8b` |
+| nvidia/orin.nano | `PGL_G3D=yes` (default) | `ga --hw ce/pmu/compute`, `g3dtest`, `ocean`, the four GLES demos |
+
+`vktest`/`cltest` run each benchmark twice (CPU device vs GPU device) and
+print a speedup table — on the Pi 5 V3D path the compute benches reach
+~40–270× over the CPU interpreter, which is also the quickest way to confirm
+the GPU path is really engaged (a silent CPU fallback shows ~1.0×).
+
+---
+
+Next: [28 KUDA: a CUDA-Compatible Compute Layer](28-kuda.md) — the driver-API
+compatibility layer, its core/BSP split, and how it drives LLM inference on
+Adreno 690.

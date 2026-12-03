@@ -70,6 +70,15 @@ tcp_seq_between(uint32_t seq, uint32_t first, uint32_t last)
 #define TCP_PCB_STATE_LAST_ACK    11
 
 #define TCP_DEFAULT_RTO 200000 /* micro seconds */
+/* Cap the data-retransmit backoff at 1s. Without a cap a single lost segment
+ * on lossy wifi doubles 200ms->400->800->1600->3200..., so one transient air
+ * loss of the ssh KEXINIT stalls the handshake ~6s (200+400+800+1600+3200)
+ * until a late retry lands. The peer's wifi power-save often only delivers a
+ * buffered downlink frame during a brief wake window; a bounded RTO keeps the
+ * retry cadence dense (<=1s) so a wake window is hit far sooner, while 1s is
+ * still well above the link RTT (no spurious retransmits). The persist timer
+ * already has its own 60s cap; data rex had none. */
+#define TCP_RTO_MAX 1000000 /* max data-rex backoff: 1 second */
 #define TCP_TX_RETRY 1000 /* local TX backpressure is not wire loss */
 #define TCP_RETRANSMIT_DEADLINE 15 /* seconds of total silence = dead peer.
                                     * Was 60: a blackholed CDN edge (accepts
@@ -166,6 +175,17 @@ struct tcp_pcb {
     int state;
     int mode; /* user command mode */
     int close_reason; /* 0=normal, 1=RST, 2=timeout */
+    /*
+     * Incarnation id. Bumped on EVERY tcp_pcb_alloc() so a recycled slot can
+     * never be mistaken for the connection a still-live sock bound to. The
+     * pcb index (desc) is reused after a release (peer RST / idle reap /
+     * close) even while the owning sock and its netd task are alive (refs>0);
+     * without this guard tcp_receive()/tcp_send()/tcp_close() on the stale
+     * desc would act on the NEW connection -- observed as the anyscp
+     * "Disconnected" failure: an old sock's late close queued a FIN on a
+     * freshly accepted connection that had taken over the slot.
+     */
+    uint32_t gen;
     struct ip_endpoint local;
     struct ip_endpoint foreign;
     struct {
@@ -240,6 +260,7 @@ struct tcp_queue_entry {
 
 static mutex_t mutex = MUTEX_INITIALIZER;
 static struct tcp_pcb pcbs[TCP_PCB_SIZE];
+
 static inline void tcp_sched_wakeup_all(struct tcp_pcb *pcb)
 {
     sched_wakeup(&pcb->state_ctx);
@@ -444,6 +465,8 @@ tcp_dump(const uint8_t *data, size_t len)
 
 static int pcb_alloc_count = 0;
 static int pcb_release_count = 0;
+/* Monotonic incarnation counter for tcp_pcb.gen (never reset, never reused). */
+static uint32_t tcp_gen_seq = 0;
 
 /* Forward declaration: tcp_pcb_alloc() evicts a TIME_WAIT pcb (defined below)
  * when the table is full. */
@@ -468,6 +491,7 @@ tcp_pcb_alloc(void)
             memset(pcb, 0, sizeof(*pcb));
             pcb->state = TCP_PCB_STATE_CLOSED;
             pcb->close_reason = 0;
+            pcb->gen = ++tcp_gen_seq;
             sched_ctx_init(&pcb->state_ctx);
             sched_ctx_init(&pcb->send_ctx);
             sched_ctx_init(&pcb->recv_ctx);
@@ -505,6 +529,7 @@ tcp_pcb_alloc(void)
         memset(pcb, 0, sizeof(*pcb));
         pcb->state = TCP_PCB_STATE_CLOSED;
         pcb->close_reason = 0;
+        pcb->gen = ++tcp_gen_seq;
         sched_ctx_init(&pcb->state_ctx);
         sched_ctx_init(&pcb->send_ctx);
         sched_ctx_init(&pcb->recv_ctx);
@@ -596,6 +621,21 @@ tcp_pcb_select(struct ip_endpoint *local, struct ip_endpoint *foreign)
                 return pcb;
             }
             if (pcb->foreign.addr == foreign->addr && pcb->foreign.port == foreign->port) {
+                /*
+                 * A released pcb keeps its stale endpoints (release must not
+                 * memset: waiters may still touch the sched_ctx). Returning a
+                 * FREE/CLOSED slot on an exact 4-tuple hit swallows a fresh
+                 * connection's SYN: tcp_segment_arrives has no FREE case, so
+                 * the segment falls through every state switch and is dropped
+                 * silently at the !ACK check -- the client times out and the
+                 * connect fails intermittently whenever the peer reuses the
+                 * same source port. Skip dead slots so the lookup falls
+                 * through to the LISTEN wildcard (new SYN) or to NULL
+                 * (late segment -> RST, RFC 793 closed-state processing).
+                 */
+                if (pcb->state == TCP_PCB_STATE_FREE || pcb->state == TCP_PCB_STATE_CLOSED) {
+                    continue;
+                }
                 return pcb;
             }
             if (pcb->state == TCP_PCB_STATE_LISTEN) {
@@ -629,6 +669,22 @@ static int
 tcp_pcb_id(struct tcp_pcb *pcb)
 {
     return indexof(pcbs, pcb);
+}
+
+/*
+ * Current incarnation id of a pcb slot, for the sock layer to snapshot when
+ * it binds a desc (sock_open / sock_accept). Plain read: the slot is stable at
+ * bind time, and the authoritative race-free comparison happens under the
+ * stack mutex inside tcp_receive()/tcp_send()/tcp_close(). Returns 0 for an
+ * invalid id.
+ */
+uint32_t
+tcp_pcb_gen(int id)
+{
+    if (id < 0 || id >= (int)countof(pcbs)) {
+        return 0;
+    }
+    return pcbs[id].gen;
 }
 
 static const char *
@@ -845,6 +901,8 @@ tcp_retransmit_queue_emit(void *arg, void *data)
             entry->rto = TCP_DEFAULT_RTO;
         } else {
             entry->rto *= 2;
+            if (entry->rto > TCP_RTO_MAX)
+                entry->rto = TCP_RTO_MAX;
         }
     }
 }
@@ -1080,7 +1138,13 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data, 
     char ep1[IP_ENDPOINT_STR_LEN];
     char ep2[IP_ENDPOINT_STR_LEN];
     pcb = tcp_pcb_select(local, foreign);
-    if (!pcb || pcb->state == TCP_PCB_STATE_CLOSED) {
+    /*
+     * FREE is treated like CLOSED: a released slot must never process
+     * segments (no state switch below has a FREE case, so it would fall
+     * through and drop the segment silently). tcp_pcb_select already skips
+     * dead slots; this guard is defense in depth.
+     */
+    if (!pcb || pcb->state == TCP_PCB_STATE_CLOSED || pcb->state == TCP_PCB_STATE_FREE) {
         if (TCP_FLG_ISSET(flags, TCP_FLG_RST)) {
             return;
         }
@@ -2658,7 +2722,7 @@ tcp_accept(int id, struct ip_endpoint *foreign)
  */
 
 ssize_t
-tcp_send(int id, uint8_t *data, size_t len)
+tcp_send(int id, uint32_t gen, uint8_t *data, size_t len)
 {
     struct tcp_pcb *pcb;
     ssize_t sent = 0;
@@ -2667,6 +2731,13 @@ tcp_send(int id, uint8_t *data, size_t len)
     mutex_lock(&mutex);
     pcb = tcp_pcb_get(id);
     if (!pcb) {
+        mutex_unlock(&mutex);
+        errno = ECONNRESET;
+        return -1;
+    }
+    /* Generation guard: never write into a recycled slot that now belongs to a
+     * different connection (see tcp_receive). Checked under the stack mutex. */
+    if (pcb->gen != gen) {
         mutex_unlock(&mutex);
         errno = ECONNRESET;
         return -1;
@@ -2828,7 +2899,7 @@ RETRY:
 }
 
 ssize_t
-tcp_receive(int id, uint8_t *data, size_t size)
+tcp_receive(int id, uint32_t gen, uint8_t *data, size_t size)
 {
     struct tcp_pcb *pcb;
     size_t remain, len;
@@ -2837,6 +2908,19 @@ tcp_receive(int id, uint8_t *data, size_t size)
     mutex_lock(&mutex);
     pcb = tcp_pcb_get(id);
     if (!pcb) {
+        mutex_unlock(&mutex);
+        errno = ECONNRESET;
+        return -1;
+    }
+    /*
+     * Generation guard (under the stack mutex, so it cannot race a concurrent
+     * release+realloc). The desc index is recycled after this connection's pcb
+     * was released (peer RST / idle reap / close) while the owning sock and its
+     * netd task were still alive. If the slot now holds a DIFFERENT incarnation,
+     * reading it would steal the new connection's bytes (cross-connection
+     * contamination). Report the old connection as reset instead.
+     */
+    if (pcb->gen != gen) {
         mutex_unlock(&mutex);
         errno = ECONNRESET;
         return -1;
@@ -2916,13 +3000,26 @@ tcp_receive(int id, uint8_t *data, size_t size)
 }
 
 int
-tcp_close(int id)
+tcp_close(int id, uint32_t gen)
 {
     struct tcp_pcb *pcb;
 
     mutex_lock(&mutex);
     pcb = tcp_pcb_get(id);
     if (!pcb) {
+        mutex_unlock(&mutex);
+        return -17;
+    }
+    /*
+     * Generation guard (see tcp_send/tcp_receive). A sock outlives its pcb
+     * when the peer resets the connection: the slot is released and the next
+     * accepted connection takes the same index while the old owner (e.g. an
+     * sshd child still tearing its session down) has not closed yet. Its
+     * late close must not queue a FIN on the new connection -- that killed a
+     * freshly accepted session before it could send its banner, and both
+     * ends logged the other side as having closed.
+     */
+    if (pcb->gen != gen) {
         mutex_unlock(&mutex);
         return -17;
     }

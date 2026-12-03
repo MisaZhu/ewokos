@@ -16,9 +16,17 @@ int32_t load_init_proc(void) {
     char* elf = read_fs(prog, &sz);
     if(elf == NULL)
         return -1;
+    if(sz <= 0) {
+        kfree(elf);
+        return -1;
+    }
 
     /* Create the init process first */
     proc_t *proc = proc_create(TASK_TYPE_PROC, NULL);
+    if(proc == NULL) {
+        kfree(elf);
+        return -1;
+    }
     strcpy(proc->info.cmd, prog);
     proc->info.uid = 0;
     proc_space_activate(proc->space);
@@ -38,8 +46,8 @@ int32_t load_init_proc(void) {
     memcpy(shm_buf, elf, sz);
     kfree(elf);
 
-    int32_t res = proc_load_elf(proc, shm_id, sz);
-    /* Note: shm is unmapped by proc_load_elf on success, or we clean up on failure */
+    /* cmd was set above; the shm stays attached on failure, so drop it here */
+    int32_t res = proc_load_elf(proc, NULL, shm_id, sz);
     if(res != 0) {
         shm_proc_unmap(proc, shm_buf);
         shm_ctrl(shm_id, 0); /* IPC_RMID */

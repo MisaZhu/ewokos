@@ -99,6 +99,7 @@ typedef struct {
 	uint32_t      pool_num;
 
     bool          do_switch;
+    bool          working; //single-task handler injected and SYS_IPC_END not seen yet: saved_state is live
 	uint8_t       restore_pending;
 	ewokos_addr_t stack; //mapped stack page
 
@@ -134,7 +135,7 @@ static inline void proc_ipc_server_unlock(ipc_server_t* server) {
 
 extern int32_t     proc_ipc_setup(context_t* ctx, ewokos_addr_t entry, ewokos_addr_t extra, uint32_t flags);
 extern int32_t     proc_ipc_do_task(context_t* ctx, struct st_proc* proc, uint32_t core);
-extern ipc_task_t* proc_ipc_req(struct st_proc* serv_proc, struct st_proc* client_proc, int32_t call_id, proto_t* arg);
+extern ipc_task_t* proc_ipc_req(struct st_proc* serv_proc, struct st_proc* client_proc, int32_t call_id, const void* data, uint32_t size, bool* nomem);
 extern uint32_t    proc_ipc_fetch(struct st_proc* serv_proc);
 extern ipc_task_t* proc_ipc_get_task(struct st_proc* serv_proc);
 extern uint32_t    proc_ipc_task_count(struct st_proc* serv_proc);
@@ -160,10 +161,10 @@ extern void        proc_ipc_wakeup_all(struct st_proc* serv_proc);
 extern void        proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* arg);
 extern void        proc_ipc_get_return(context_t* ctx, int32_t serv_pid, uint32_t uid, proto_t* data);
 extern int32_t     proc_ipc_get_arg(uint32_t uid, int32_t* ipc_info, proto_t* arg);
-extern void        proc_ipc_set_return(uint32_t uid, proto_t* data);
+extern int32_t     proc_ipc_set_return(uint32_t uid, proto_t* data);
 extern void        proc_ipc_end(context_t* ctx);
 extern int32_t     proc_ipc_disable(void);
-extern void        proc_ipc_enable(void);
+extern int32_t     proc_ipc_enable(void);
 extern bool        proc_ipc_sync_serving(struct st_proc* proc);
 
 #endif

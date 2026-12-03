@@ -1,0 +1,274 @@
+# 28 KUDA：CUDA 兼容的计算层
+
+> 语言: [English](28-kuda.md) | **中文**
+>
+> 目标：读懂 `projects/kuda`——EwokOS 上的 CUDA **driver API** 兼容层：
+> 它的 API 面承诺了什么（又刻意不承诺什么）、机器无关的核心如何与每机器
+> BSP（Board Support Package，板级支持包）后端分层、内置 CPU 模拟器如何让
+> 每个应用在没有 GPU 时照样可跑，以及已交付的 Adreno 690 后端如何把 GLSL
+> compute 着色器变成一套 CUDA 形态的算子集，在真实芯片上跑 LLM（Large
+> Language Model，大语言模型）推理。
+>
+> 请先读 [27 主流平台的 GPU 支持](27-gpu.zh.md) 了解本章依赖的守护进程/
+> IPC/编译器形态；[09 IPC](09-ipc.zh.md) 与
+> [05 内存管理与 MMU](05-mmu.zh.md) 解释传输通道与零拷贝缓冲。
+> 术语汇总见[术语表](99-glossary.zh.md)。
+
+KUDA 让 CUDA driver API 代码在 EwokOS 上**源码级原样**编译运行：同样的
+`CUresult`/`CUcontext`/`CUmodule`/`CUstream` 类型、同样的错误码、同样的
+`_v2` 命名约定——只有前缀从 `cu*`/`CU_*` 换成 `ku*`/`KU_*`（一次机械改名）。
+没有 PTX（Parallel Thread Execution，NVIDIA 中间指令集）JIT（Just-In-Time，
+即时编译），也不承诺超出各 BSP 接受范围的 NVIDIA 二进制兼容；契约是一个
+定义清晰子集的*源码*兼容，其余地方一律诚实返回
+`KUDA_ERROR_NOT_SUPPORTED`。
+
+下面每条代码引用都指向真实文件：
+
+| 部件 | 文件 |
+|---|---|
+| 公开 API 头（M0 子集） | [`projects/kuda/libs/kuda/include/kuda.h`](../../projects/kuda/libs/kuda/include/kuda.h) |
+| 核心状态与后端契约 | [`projects/kuda/libs/kuda/src/internal.h`](../../projects/kuda/libs/kuda/src/internal.h) |
+| 初始化 / 设备 / 上下文 / 句柄存活判定 | [`projects/kuda/libs/kuda/src/api.c`](../../projects/kuda/libs/kuda/src/api.c) |
+| 模块加载与函数查询 | [`projects/kuda/libs/kuda/src/module.c`](../../projects/kuda/libs/kuda/src/module.c) |
+| 发射校验与参数打包 | [`projects/kuda/libs/kuda/src/launch.c`](../../projects/kuda/libs/kuda/src/launch.c) |
+| 显存 / 流 / occupancy 包装 | [`mem.c`](../../projects/kuda/libs/kuda/src/mem.c)、[`stream.c`](../../projects/kuda/libs/kuda/src/stream.c)、[`occupancy.c`](../../projects/kuda/libs/kuda/src/occupancy.c) |
+| 内置 CPU 模拟后端 | [`projects/kuda/libs/kuda/src/backend_sim.c`](../../projects/kuda/libs/kuda/src/backend_sim.c) |
+| 模拟模块描述符格式 | [`projects/kuda/libs/kuda/include/kuda_sim.h`](../../projects/kuda/libs/kuda/include/kuda_sim.h) |
+| 弱符号 BSP 兜底 | [`projects/kuda/libs/kuda/src/bsp_default.c`](../../projects/kuda/libs/kuda/src/bsp_default.c) |
+| Adreno 690 KUDA BSP | [`machines/qcom/8gen3/system/libs/kuda/src/backend.c`](../../machines/qcom/8gen3/system/libs/kuda/src/backend.c)、[`image.c`](../../machines/qcom/8gen3/system/libs/kuda/src/image.c) |
+| `ops.q8b` 镜像格式 | [`machines/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h`](../../machines/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h) |
+| 宿主端算子镜像生成器 | [`machines/qcom/8gen3/system/libs/kuda/tools/generate.c`](../../machines/qcom/8gen3/system/libs/kuda/tools/generate.c) + `shaders/*.comp` |
+| 板级测试/基准应用 | [`machines/qcom/8gen3/system/libs/kuda/test/vec_add.c`](../../machines/qcom/8gen3/system/libs/kuda/test/vec_add.c) |
+| GA10B 对 cubin/QMD 的复用 | [`machines/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c`](../../machines/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c) |
+| 板级测试流程与实测结果 | [`q8b-kuda-test-flow.md`](../../machines/qcom/8gen3/docs/q8b-kuda-test-flow.md)、[`q8b-kuda-gemv-optimization.md`](../../machines/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md)、[`q8b-rebuild-llm-report-20261201.md`](../../machines/qcom/8gen3/docs/q8b-rebuild-llm-report-20261201.md) |
+
+---
+
+## 28.1 API 面：M0 承诺了什么
+
+`kuda.h` 声明 `KUDA_VERSION 12000`，对 **M0 子集**镜像 NVIDIA driver API：
+
+| 领域 | 函数 |
+|---|---|
+| 初始化 / 设备 | `kuInit`、`kuDriverGetVersion`、`kuDeviceGetCount/Get/GetName/TotalMem_v2/GetAttribute/ComputeCapability` |
+| 上下文 | `kuCtxCreate_v2`、`kuCtxDestroy_v2`、`kuCtxSetCurrent/GetCurrent/Synchronize/GetDevice` |
+| 模块 | `kuModuleLoad`（文件）、`kuModuleLoadData`（镜像）、`kuModuleUnload`、`kuModuleGetFunction` |
+| 函数属性 | `kuFuncGetAttribute`、`kuFuncSetAttribute`（动态共享内存 opt-in） |
+| 显存 | `kuMemAlloc_v2/Free_v2/GetInfo_v2`、`kuMemcpyHtoD/DtoH/DtoD_v2`、`kuMemsetD8/D32_v2` |
+| 发射 | `kuLaunchKernel`（`kernelParams` 与 `extra` 两种形式都支持） |
+| 流 / 事件 | 创建/销毁/同步/查询、`kuStreamWaitEvent`、`kuEventRecord/ElapsedTime` |
+| Occupancy（占用率） | `kuOccupancyMaxActiveBlocksPerMultiprocessor[WithFlags]`、`kuOccupancyMaxPotentialBlockSize[WithFlags]` |
+| 错误 | `kuGetErrorString`、`kuGetErrorName` |
+
+平名别名（`#define kuMemAlloc kuMemAlloc_v2`……）与 NVIDIA 头文件一致，
+所以既有 driver API 源码只需改前缀。
+
+**刻意不实现**（头文件里写明）：PTX JIT（离线用 `nvcc -cubin` 编译）、
+array/纹理、图形互操作、统一/托管内存、IPC 句柄、CUDA graph。
+
+**与 NVIDIA 的已声明偏差**：当前上下文是*进程级*而非线程级；库不是线程
+安全的；销毁上下文会连带释放其模块、流、事件与显存（CUDA 把这些留给调用者）。
+
+## 28.2 核心/BSP 分层与链接契约
+
+```
+ libkuda.a  (projects/kuda —— 机器无关)
+   api.c / module.c / mem.c / launch.c / stream.c / occupancy.c
+   负责: 句柄校验、对象生命周期、参数打包
+   内置: backend_sim.c (CPU 兜底，永远在场)
+        │  struct kuda_backend 虚表 (internal.h)
+        ▼
+ libkudabsp.a  (machines/<vendor>/<hw>/system/libs/kuda —— 每机器一份)
+   二进制镜像解析、设备模型、硬件提交、算子集
+   今天: machines/qcom/8gen3 (Adreno 690)
+```
+
+核心只通过 `struct kuda_backend` 虚表与后端对话——覆盖 probe、设备查询、
+上下文创建/销毁/同步、模块加载/卸载、分配/释放/memcpy/memset、launch，
+以及完整的流/事件操作集。凡触碰设备或镜像格式的代码都住在 BSP 里。
+
+跨越边界的有四个符号：`kuda_backend_bsp`（硬件后端选择器；返回 NULL 时
+`kuInit` 走模拟器）、`kuda_sim_module_ops`、`kuda_sim_device_attr` 与
+`kuda_sim_arch_ok`（BSP 提供模拟设备模型，让模拟器报告与本机 GPU 路径
+*相同的限制*）。`bsp_default.c` 提供**弱符号兜底**，只链核心也能活。要把
+强定义从 BSP 归档里拉出来，机器 Makefile 把 BSP 库放在 `--start-group`
+内、`libkuda.a` *之前*，并强制引用——下面是
+`machines/qcom/8gen3/system/libs/kuda/Makefile` 里真实的链接行：
+
+```make
+$(LD) -Ttext=100 $< -u kuda_backend_bsp -u kuda_sim_module_ops \
+        --start-group $(BSP_LIB) $(KUDA_LIB) --end-group \
+        -L$(BUILD_DIR)/lib -lg2dclient -lopenlibm $(EWOK_LIBC) -o $@
+```
+
+所有权基于侵入式链表：上下文拥有其模块、流、事件；模块拥有它发出去的函数
+句柄。销毁拥有者即销毁其所拥有的一切，因此没有句柄能活得比它指向的对象更久。
+
+## 28.3 核心走查
+
+**`api.c`——初始化与存活判定。** `kuInit` 向 `kuda_backend_bsp()` 要后端
+并调用其 `probe()`；若 BSP 报告零设备（驱动节点不存在、门控未开），核心
+回退到 `kuda_backend_sim()`。句柄校验从不解引用句柄本身：`kuda_ctx_live` /
+`kuda_mod_live` / `kuda_func_live` / `kuda_stream_live` / `kuda_event_live`
+遍历存活链表，因此指向已销毁对象的陈旧句柄会被拒绝，而不触碰已释放内存。
+`kuCtxCreate_v2` 创建即置为当前上下文；`kuCtxDestroy_v2` 按
+事件 → 流 → 模块级联销毁，再调后端的 `ctx_destroy`（释放上下文仍拥有的
+每一笔显存分配）。
+
+**`module.c`——一个加载器，两种镜像。** `kuModuleLoadData` 先看头四个
+字节：magic 为 `KUDA_SIM_MODULE_MAGIC`（`"ESIM"`）即模拟描述符表（C kernel
+孪生体）；其余一律交给 BSP 的 `module_load_image`——校验格式、接管一份
+拷贝（`mod->image_copy`）、填写格式无关的 kernel 表
+（`struct kuda_kernel_info`：名字、逐参数偏移/尺寸窗口、`param_base`——
+cubin cbank0 为 0x160——静态共享字节数、帧尺寸、寄存器数、cbank0 尺寸）。
+`kuModuleGetFunction` **每个 kernel 只发一个句柄**（重复查找返回同一对象）。
+`kuFuncGetAttribute` 从这张表作答（`PTX_VERSION` 恒 0——纯二进制；
+`BINARY_VERSION` 是模块的 arch 标签）；`kuFuncSetAttribute` 实现动态共享
+内存 opt-in，按设备的 `MAX_SHARED_MEMORY_PER_BLOCK_OPTIN` 减去 kernel
+静态共享尺寸来校验。
+
+**`launch.c`——校验、打包、派发。** `kuLaunchKernel` 先按设备属性校验
+grid/block 维度与线程总数；然后 `pack_params` 用每个参数的 BSP 声明
+偏移/尺寸，把 `kernelParams` 数组打包成零填充的参数窗口（栈上
+64×`uint64_t` 缓冲覆盖常见情形，更大的窗口走堆）。`extra` 形式
+（`KU_LAUNCH_PARAM_BUFFER_POINTER` / `_SIZE`）同样接受。静态+动态共享内存
+超过 opt-in 上限时，在任何提交之前就返回
+`KUDA_ERROR_LAUNCH_OUT_OF_RESOURCES`。打包好的窗口连同 grid/block/smem/
+stream 以 `struct kuda_launch_cfg` 交给后端。
+
+**`mem.c` / `stream.c` / `occupancy.c`** 是虚表之上带校验的薄包装；
+occupancy 计算使用设备属性与 kernel 的寄存器/共享占用。
+
+## 28.4 CPU 模拟后端
+
+`backend_sim.c` 是永远在场的兜底——与图形栈其余部分同一份"CPU 是参照"
+契约：
+
+- **显存即宿主内存**：每笔分配是一次带 16 字节跟踪头的 `malloc`；
+  `sim_range` 拿存活分配表校验每一次 memcpy/memset/launch 的参数
+  （重复释放会被拒绝）。模拟设备报告总量 8 GB。
+- **kernel 是 GPU 算子的 C 孪生体**，经 `kuda_sim.h` 描述符表注册。
+  harness 按 grid × block 循环，每线程调用一次孪生体，喂的是与 GPU 路径
+  完全相同的*打包参数窗口*——参数打包因此被同样地演练。孪生体必须逐线程
+  独立（无 `__syncthreads`/`__shared__`）；需要块级协作的 kernel 置
+  `KUDA_SIM_KERNEL_WHOLE_LAUNCH`，一次调用算完整次发射。
+- **真 cubin 可以绑定孪生体**：BSP 的镜像解析器在模拟路径上同样填 kernel
+  表，`sim_abi_matches` 会拒绝发射，除非 cubin 的参数布局与孪生体的
+  `param_size[]` 表一致——这是 GPU 版与 CPU 版算子之间一次廉价的
+  ABI（Application Binary Interface，应用二进制接口）交叉校验。
+- **流是空操作，事件是真的**：一切同步执行，但事件用 `CLOCK_MONOTONIC`
+  打时间戳，`kuEventElapsedTime` 依然量得出有意义的东西。
+- 模拟设备模型来自 BSP（`kuda_sim_device_attr`），所以在 8gen3 上跑模拟
+  报告的是 Adreno 形态的限制，而不是泛型数值。
+
+可选的算子树（`projects/kuda/libs/kuda/ops`，单源 `.cu` kernel：nvcc 编出
+GPU 版，`-DKUDA_SIM` 编出 C 孪生体）名副其实是*可选*的：缺席时弱符号
+`kuda_sim_module_ops` 兜底生效，硬件镜像路径照常工作。
+
+## 28.5 Adreno 690 BSP：GLSL compute 上的 CUDA 形态算子
+
+已交付的硬件后端位于 `machines/qcom/8gen3/system/libs/kuda`，走与 OpenCL
+相同的 `g2dd` / `g2dclient` 计算路径（[27.4](27-gpu.zh.md)）。
+
+**探测与设备模型。** `q8b_probe` 要求环境里有 `ADRENO_ENABLE` *且*
+`g2d_get_version() == 690`。设备模型报告：每 block 1024 线程、warp（线程
+束）尺寸 64、8 个 SM（Streaming Multiprocessor，流式多处理器）、每 block
+32 KB 共享内存、compute capability 6.0、总量 8 GB——刻意套在 a6xx 计算
+引擎外面的 CUDA 形态门面。
+
+**算子镜像：`ops.q8b`。** 这个 BSP 不吃 cubin，吃一种专用镜像（magic
+`0x3844514B`，`"KUDQ"`）：一个头、每 kernel 一条记录（名字、`local_size`、
+共享/帧/寄存器/cbank0 尺寸、参数窗口、指针序号、标量→uniform dword 映射、
+`rows_per_group`），以及序列化的 **ir3 程序 blob**。镜像在*宿主端*生成：
+`tools/generate.c` + `tools/Makefile.host` 把 `shaders/*.comp`（GLSL
+compute）经共享 mesa 前端与 freedreno/ir3 后端编译，再打包记录。
+`image.c` 加载时严格校验（local_size 乘积 ≤ 256、blob 8 字节对齐、blob
+尺寸 ≥ `adreno_prog_blob_t`、参数数量/尺寸上限），每个 blob 经
+`g2d_cl_program` 上传。
+
+**显存。** 分配来自 64 MB 物理连续 shm（shared memory，共享内存）池
+（最小分配 1 MB、256 字节对齐）；一块 256 字节的 uniform shm 承载标量
+参数。`CUdeviceptr` 就是池切片的宿主虚拟地址——GPU 读同一批物理页
+（零拷贝，CB0（Constant Bank 0，常量 bank 0）恒等映射）。
+
+**发射：延迟、批处理、链式。** 发射是*入队*而非提交：`q8b_launch` 把
+CUDA grid 换算成 workgroup（尊重记录里的 `local_size` 与 `rows_per_group`
+覆写），指针参数绑成 shm 子区间、标量绑成 uniform dword，然后调
+`g2d_cl_dispatch_deferred`。小发射（≤ 128 workgroup）攒进至多
+`G2D_CL_BATCH_MAX`（8）条的批次，经 `g2d_cl_dispatch_batch` 一起 flush——
+一个门铃、一个 fence。flush 发生在 CPU 触碰显存之前（`memcpy`/`free`/
+`ctx_sync` 都先调 `q8b_finish`），因为入队的发射可能还在跑。两个环境变量
+让 A/B 测试轻而易举：`KUDA_Q8B_SYNC=1` 每次发射都跑到底；
+`KUDA_Q8B_BATCH=0` 每次发射独占一次驱动往返。
+
+提交层还做过**链式 IB**（Indirect Buffer，间接缓冲）优化（一个 decode
+step 的诸发射构建进同一个 IB，且上一次提交还在执行时就开始构建）与
+**ring 排队**（用第二个暂存 IB 先敲门铃，再等上一个 fence）。板级 A/B
+数据见
+[`q8b-kuda-gemv-optimization.md`](../../machines/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md)。
+
+**算子集就是一套 LLM decode 栈。** `shaders/` 里有 `vec_add`、`vec_mul`、
+`gemv`（General Matrix-Vector multiply，通用矩阵-向量乘）、`rmsnorm`
+（Root Mean Square Normalization，均方根归一化）、`add_rmsnorm`、`silu`、
+`silu_mul`、`rope_*`（Rotary Position Embedding，旋转位置编码的各变体）、
+`argmax_f32`、`attention_decode_gqa(_sc)`（Grouped-Query Attention，分组
+查询注意力），以及面向 llama.cpp K-quant 权重的量化 GEMV kernel
+`q4k_gemv(3)` / `q6k_gemv(3)` / `q4k_row` / `q6k_row`。在 Radxa Dragon
+Q8B（Adreno 690）上的实测（来自上文链接的板级报告）：
+
+| 负载 | 结果 |
+|---|---|
+| `vec_add` 流式带宽（参照） | 46.69 GB/s |
+| Llama-3.2-1B Q4_K_M decode | 约 50.7 tok/s（16 token 与 96 token 两轮一致；tok/s 即每秒 token 数） |
+| Qwen3-4B Q4_K_M decode | 约 15.6–15.9 tok/s |
+| chain / ring A/B | 49.12 vs 48.45 tok/s；49.60 vs 49.07 tok/s |
+
+报告明确这些是当前实现的*实测*值，不是硬件峰值宣称——量化 GEMV kernel
+跑在 42–45 GB/s，对照 46.69 GB/s 的流式参照，剩余的每 step 差距在报告里
+逐项列明。
+
+## 28.6 GA10B：共用的 cubin/QMD 机器
+
+在 Orin Nano 上，KUDA 故事目前是 **M1 计算路径**而非 KUDA BSP：
+`ga10b_compute.c` 解析真实 nvcc sm_87 cubin（CUDA binary，CUDA 二进制
+模块），用来自 `projects/kuda` 的宿主验证过的 cubin 解析器与 QMD（Queue
+Meta Data，队列元数据）v3.0 构建器发射（其头注释点名
+`libs/kuda/src/cubin.c`、`qmd.c`），并共用 KUDA 核心也在用的 cbank0 参数
+窗口约定（`param_base` 0x160）。`vectorAdd` 已板级验证
+（[27.5](27-gpu.zh.md)）。GA10B 的 `libkudabsp.a` 将来插进同一张虚表即可，
+无需动核心；在那之前，Orin 上的 KUDA 应用跑 CPU 模拟器——任何没有 BSP
+的机器也都如此。
+
+## 28.7 动手试试
+
+构建（8gen3，仓库根目录下）：
+
+```sh
+# 核心 + BSP + 默认 ops.q8b 镜像
+make -C machines/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64
+# 板级测试应用（在 gui 库装好 libg2dclient 之后构建）
+make -C machines/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64 test
+# 改过 shaders/*.comp 后重新生成算子镜像（宿主工具链）
+make -C machines/qcom/8gen3/system/libs/kuda -f tools/Makefile.host image
+```
+
+板上运行（[`q8b-kuda-test-flow.md`](../../machines/qcom/8gen3/docs/q8b-kuda-test-flow.md)
+里的 `.rd` profile 会带着 `ADRENO_ENABLE=1` 启动 `g2dd`）：
+
+```sh
+kuda_vec_add /lib/kuda/ops.q8b            # 正确性: CPU 孪生体 vs GPU
+kuda_vec_add /lib/kuda/ops.q8b --bench    # 逐形状 ms/iter 与 GB/s
+KUDA_BENCH_FILTER=scan ...                # 只测单权重 shader
+KUDA_BENCH_FILTER=k3_ ...                 # 融合 kernel（输出 GB/s）
+KUDA_Q8B_SYNC=1 ...                       # 同步发射（调试/A-B）
+```
+
+测试应用经 `kuModuleLoad` 加载镜像、`kuModuleGetFunction` 查 kernel，
+把 GPU 结果与 CPU 参照对拍——与 `vktest`/`cltest` 同一套纪律。没有
+`ADRENO_ENABLE`（或机器没有 BSP）时，`kuInit` 透明落到模拟器，同一份
+源码照样跑。
+
+---
+
+回到 [27 主流平台的 GPU 支持](27-gpu.zh.md) 看同一套栈的图形侧；
+不认识的缩写请查[术语表](99-glossary.zh.md)。

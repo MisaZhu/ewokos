@@ -13,6 +13,14 @@ extern "C" {
 #define isnan(x) __builtin_isnan(x)
 #define isinf(x) __builtin_isinf_sign(x)
 #define isfinite(x) __builtin_isfinite(x)
+/* C99 7.12.3.6 signbit: nonzero when x carries the sign bit (-0, -inf and
+   negative NaN included), which a plain x < 0 comparison misses.  The
+   type-generic builtin covers float/double/long double from one name and
+   expands inline; without this macro a C caller emits an external `signbit`
+   call that nothing links, because openlibm only exports __signbit* behind
+   its own openlibm_math.h macro.  <cmath> undefines this and substitutes
+   typed std::signbit overloads, same as isnan/isinf/isfinite above. */
+#define signbit(x) __builtin_signbit(x)
 
 /* C99 7.12.3.1 classification.  The five FP_* values are the category numbers
    fpclassify returns; C99 only requires that they be distinct integer constant

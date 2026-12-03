@@ -434,12 +434,16 @@ static void do_vfs_dup2(int32_t pid, proto_t* in, proto_t* out) {
      * the dup2 overwrite is the one spot where a -1 must land before its
      * paired +1, otherwise piped's refcount transiently shows an extra live
      * descriptor. Non-pipe victims stay on the async queue (netd sockets may
-     * stall; dup2 of a socket must not wedge on them).
+     * stall; dup2 of a socket must not wedge on them). The synchronous close
+     * is bounded: when the driver does not take it in time the -1 is left to
+     * the driver's lane instead of being lost.
      */
     if(pipe_victim != NULL) {
-        vfs_driver_close(pipe_victim->pid, pipe_victim->owner_pid,
-                pipe_victim->fd, &pipe_victim->file);
-        free(pipe_victim);
+        if(vfs_driver_close(pipe_victim->pid, pipe_victim->owner_pid,
+                pipe_victim->fd, &pipe_victim->file) != 0)
+            enqueue_driver_close_task(pipe_victim); /* takes it over */
+        else
+            free(pipe_victim);
     }
 
     if(node == NULL) {
@@ -729,10 +733,16 @@ void handle(int pid, int cmd, proto_t* in, proto_t* out, void* p) {
     case VFS_GET_MOUNT_BY_ID:
         do_vfs_get_mount_by_id(in, out);
         break;
+    /* process lifecycle is reported by core alone: from anyone else these
+     * would hand out or wipe another process's descriptors */
     case VFS_PROC_CLONE:
+        if(pid != get_cored_pid())
+            break;
         do_vfs_proc_clone(pid, in);
         break;
     case VFS_PROC_EXIT:
+        if(pid != get_cored_pid())
+            break;
         do_vfs_proc_exit(pid, in);
         break;
     case VFS_BLOCK:

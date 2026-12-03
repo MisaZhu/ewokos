@@ -101,6 +101,7 @@ uint32_t resolve_phy_address(page_dir_entry_t *vm, uint32_t virtual) {
             }
         }
     }
+    return 0;
 }
 
 /*

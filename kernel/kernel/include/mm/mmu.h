@@ -220,6 +220,10 @@ void unmap_pages(page_dir_entry_t *vm, ewokos_addr_t virtual_addr, uint32_t page
 
 int32_t map_page_ref(page_dir_entry_t *vm, ewokos_addr_t vaddr, ewokos_addr_t paddr, uint32_t permissions, uint32_t pte_attr);
 void unmap_page_ref(page_dir_entry_t *vm, ewokos_addr_t vaddr);
+/* Ends a run of unmap_page_ref(): invalidates the TLB on every core and only
+ * then returns the pages that lost their last reference to the allocator.
+ * Returns 1 when it did that flush, 0 when nothing was waiting. */
+int32_t unmap_page_ref_commit(void);
 
 /*
  * Physical page migration. Arch hook: walk every leaf PTE of vm, count the

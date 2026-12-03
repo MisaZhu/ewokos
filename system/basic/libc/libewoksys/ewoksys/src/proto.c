@@ -9,6 +9,7 @@ extern "C" {
 #endif
 
 #define ALIGN_UP(x, alignment) (((x) + alignment - 1) & ~(alignment - 1))
+#define PROTO_ITEM_MAX 0x3fffffffu
 static proto_factor_t _proto_factor;
 
 inline static proto_factor_t* proto_init_data(proto_t* proto, void* data, uint32_t size) {
@@ -36,6 +37,11 @@ inline static proto_factor_t* proto_reserve(proto_t* proto, uint32_t size) {
     else {
         proto->data = malloc(size);
         proto->total_size = size;
+        if(proto->data == NULL) {
+            /* never leave a NULL buffer behind a non-zero capacity */
+            proto->data = proto->buffer;
+            proto->total_size = PROTO_BUFFER;
+        }
     }
 
     proto->size = 0;
@@ -84,6 +90,9 @@ inline static proto_factor_t* proto_copy(proto_t* proto, const void* data, uint3
 inline static proto_factor_t* proto_add(proto_t* proto, const void* item, uint32_t size) {
     uint32_t osize = size;
     void* new_data;
+    /* keep the size arithmetic below from wrapping around */
+    if(osize > PROTO_ITEM_MAX || proto->size > PROTO_ITEM_MAX)
+        return &_proto_factor;
     size = ALIGN_UP(osize, 4);
     uint32_t new_size = proto->size + size + 4;
     char* p = (char*)proto->data;
@@ -206,6 +215,8 @@ inline proto_factor_t* get_proto_factor() {
 
 inline proto_t* proto_new(void* data, uint32_t size) {
     proto_t* ret = (proto_t*)malloc(sizeof(proto_t));
+    if(ret == NULL)
+        return NULL;
     proto_init_data(ret, data, size);
     return ret;
 }
@@ -222,13 +233,27 @@ inline void* proto_read(proto_t* proto, int32_t *size) {
         return NULL;
     char* p = ((char*)proto->data) + proto->offset;
 
-    int32_t sz;
-    memcpy(&sz, p, 4);
+    /*
+     * The package may come from another process. An item whose length field
+     * does not fit in what is left of the package is not an item: the reading
+     * ends there, so the caller sees a missing item and never a pointer or a
+     * length that reaches past the package.
+     */
+    uint32_t remain = proto->size - proto->offset;
+    uint32_t sz = 0;
+    if(remain >= 4)
+        memcpy(&sz, p, 4);
+    if(remain < 4 || sz > PROTO_ITEM_MAX || sz > remain - 4) {
+        proto->offset = proto->size;
+        return NULL;
+    }
 
-    int32_t offsz = ALIGN_UP(sz, 4);
+    uint32_t offsz = ALIGN_UP(sz, 4);
+    if(offsz > remain - 4) //last item without its padding
+        offsz = remain - 4;
     proto->offset += (4 + offsz);
     if(size != NULL)
-        *size = sz;
+        *size = (int32_t)sz;
 
     if(sz == 0)
         return NULL;
@@ -240,11 +265,20 @@ inline int32_t proto_read_to(proto_t* proto, void* to, int32_t size) {
     void *p = proto_read(proto, &sz);
     if(sz > size)
         sz = size;
-    if(to == NULL || p == NULL || sz == 0)
+    if(to == NULL || p == NULL || sz <= 0)
         return 0;
         
     memcpy(to, p, sz);
     return sz;
+}
+
+/* a number item shorter than asked for reads as its low bytes, zero extended */
+static inline void proto_read_num(proto_t* proto, void* v, int32_t size) {
+    int32_t sz;
+    void *p = proto_read(proto, &sz);
+    if(p == NULL)
+        return;
+    memcpy(v, p, sz < size ? sz : size);
 }
 
 inline int32_t proto_read_proto(proto_t* proto, proto_t* to) {
@@ -257,34 +291,30 @@ inline int32_t proto_read_proto(proto_t* proto, proto_t* to) {
 }
 
 inline int32_t proto_read_int(proto_t* proto) {
-    void *p = proto_read(proto, NULL);
     int32_t v = 0;
-    if(p == NULL)
-        return 0;
-    memcpy(&v, p, sizeof(v));
+    proto_read_num(proto, &v, sizeof(v));
     return v;
 }
 
 inline int64_t proto_read_int64(proto_t* proto) {
-    void *p = proto_read(proto, NULL);
     int64_t v = 0;
-    if(p == NULL)
-        return 0;
-    memcpy(&v, p, sizeof(v));
+    proto_read_num(proto, &v, sizeof(v));
     return v;
 }
 
 inline ewokos_addr_t proto_read_addr(proto_t* proto) {
-    void *p = proto_read(proto, NULL);
     ewokos_addr_t v = 0;
-    if(p == NULL)
-        return 0;
-    memcpy(&v, p, sizeof(v));
+    proto_read_num(proto, &v, sizeof(v));
     return v;
 }
 
 inline const char* proto_read_str(proto_t* proto) {
-    return (const char*)proto_read(proto, NULL);
+    int32_t sz;
+    const char* p = (const char*)proto_read(proto, &sz);
+    /* a string that does not end inside its own item is not a string */
+    if(p == NULL || memchr(p, 0, sz) == NULL)
+        return NULL;
+    return p;
 }
 
 void proto_free(proto_t* proto) {

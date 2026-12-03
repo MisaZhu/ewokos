@@ -610,8 +610,11 @@ protected:
 		memSizeStr(total, t_mem_str, 31);
 		snprintf(txt, 31, "%s/%s", used_mem_str, t_mem_str);
 
-		graph_draw_text_font(g, r.x , r.y + r.h - 16,
-				txt, theme->getFont(), X::hidpiSize(12), 0xFF000000);
+		/* vertically center by the scaled font height so the text stays
+		   inside the hidpi-scaled widget at any scale (incl. fractional) */
+		int fontSize = X::hidpiSize(12);
+		graph_draw_text_font(g, r.x, r.y + (r.h - fontSize)/2,
+				txt, theme->getFont(), fontSize, 0xFF000000);
 	}
 
 	void onTimer(uint32_t timerFPS, uint32_t timerSteps) {
