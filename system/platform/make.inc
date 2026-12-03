@@ -34,18 +34,9 @@ final:
 	@cp -r $(BUILD_DIR)/rootfs/* $(FINAL_DIR)/
 	@rm -fr $(BUILD_DIR)/rootfs
 	@echo "all done."
-	
-extra: 
-	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/sw.extra
-	cp -r $(EWOKOS_ROOT_DIR)/sw.extra/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
-	@$(MAKE) final
 
 projs:
 	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects
 	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
 	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
-	@$(MAKE) final
-
-qt:
-	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/qt
 	@$(MAKE) final

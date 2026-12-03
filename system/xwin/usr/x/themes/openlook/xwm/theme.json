@@ -1,0 +1,17 @@
+{
+    "desktop_fg_color": "0xff555588",
+    "desktop_bg_color": "0xff8888aa",
+
+    "frame_bg_olor": "0xff8888bb",
+    "frame_fg_color": "0xff000000",
+
+    "font_size": 13,
+    "title_h": 20,
+    "frame_width": 4,
+    "shadow": 6,
+
+    "bg_effect": 1,
+    "alpha": 1,
+
+    "pattern": "/usr/system/images/patterns/pattern1.png"
+}

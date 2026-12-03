@@ -3,7 +3,7 @@ TARGET_DIR = $(BUILD_DIR)/rootfs
 ROOT_DIR = ..
 
 
-DIRS = libs drivers bin sbin xwm/opencde xwm/ewokwm xwm/misawm apps
+DIRS = libs drivers bin sbin xwm/opencde xwm/ewokwm xwm/misawm xwm/openlook apps
 all: mkdirs $(DIRS)
 	@echo "all done."
 
