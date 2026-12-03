@@ -305,12 +305,13 @@ void x_repaint(x_t* x, uint32_t display_index) {
     if(display->g == NULL || !display->need_repaint)
         return;
 
-    /*compositing writes straight into the scan-out dma now, so hold off
-      while the fb daemon is still pushing the previous frame to the panel;
-      otherwise it copies a half-drawn frame (tearing). need_repaint stays
-      set so the frame is retried on the next step.*/
-    if(display_busy(&display->display))
-        return;
+    /*no busy gate here: compositing lands in the off-screen back buffer
+      (cache_g), never in the fb shm the daemon is pushing. the presentation
+      gate lives in display_flush, which waits for busy before the
+      cache_g->fb sync and the push. holding the whole step back on busy
+      starved compositing whenever the daemon was saturated (drag-time
+      cursor pushes), dropping the content frame rate to a fraction of the
+      step rate.*/
 
     if(!all_win_ready(x)) {
         /*wait a few frames only: a client stuck before its first update

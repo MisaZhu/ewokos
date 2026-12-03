@@ -230,7 +230,7 @@ static void x_close(x_t* x) {
         x_display_t* display = &x->displays[i];
         if(!display->active)
             continue;
-        /* g and g_display both alias the scan-out dma graph here; display_close frees it. */
+        /* g and g_display both alias the off-screen back buffer here; display_close frees it. */
         display_close(&display->display);
         display->g = NULL;
         display->g_display = NULL;

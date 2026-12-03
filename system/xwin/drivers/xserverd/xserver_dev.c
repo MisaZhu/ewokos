@@ -375,11 +375,10 @@ int xserver_step(vdevice_t* dev, void* p) {
 
     /*the flush is a plain outbound IPC to the fb daemon and touches no
       window state, so it runs with the server lock released. It waits for
-      the daemon to finish copying: compositing now writes straight into
-      the scan-out dma, so the next frame must not overwrite it while the
-      daemon is still pushing it to the panel (tearing/flicker, seen on
-      real panels like raspix whose framebuffer is scanned out
-      continuously).*/
+      the daemon to finish pushing: display_flush syncs the back buffer into
+      the fb shm and the daemon reads that shm for the panel, so the sync
+      must not race an in-flight push (tearing/flicker, seen on real panels
+      like raspix whose framebuffer is scanned out continuously).*/
     for(uint32_t i=0; i<DISP_MAX; i++) {
         x_display_t* display = &x->displays[i];
         if(!display->active)

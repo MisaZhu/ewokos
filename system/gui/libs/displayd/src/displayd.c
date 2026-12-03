@@ -184,6 +184,16 @@ static g2d_canvas_t g2d_scanout_canvas(const graph_t* g, ewokos_addr_t phy) {
     return canvas;
 }
 
+/*the engine can serve dirty rects without a driver cpu rect hook: it
+  writes the panel physically, so a small rect (a cursor move) costs a
+  small dispatch instead of degrading into a full-frame push. the sticky
+  unsupported latch means a software-only 2d engine keeps the full-frame
+  cpu flush, exactly as before. */
+static int g2d_rect_capable(void) {
+    return has_g2d() == 0 && !_g2d_blt_phy_unsupported &&
+            _fbinfo.depth == 32 && _fbinfo.phy_base != 0;
+}
+
 /*1:1 push of the client rect (sx,sy,w,h) of a shm canvas to panel
   position (dx,dy) via g2d blit-to-phy. Returns the bytes written, or 0 to
   fall back to the cpu - permanently, once the driver has declined the op
@@ -858,11 +868,13 @@ static int32_t flush_dirty(disp_shm_t* shm, const grect_t* rects, uint32_t num) 
         uint32_t n = 0;
         if(_rotate == G_ROTATE_0) {
             /*a big enough rect goes to the engine as a physical blit; the
-              driver's rect hook (cpu into the NC mapping) takes the rest */
+              driver's rect hook (cpu into the NC mapping) takes the rest.
+              without a cpu hook the engine takes EVERY rect: a small
+              cursor rect must not degrade into a full-frame push */
             if(gw == _fbinfo.width && gh == _fbinfo.height &&
-                    (int64_t)r.w * r.h >= G2D_MIN_SIZE)
+                    ((int64_t)r.w * r.h >= G2D_MIN_SIZE || _flush_rect == NULL))
                 n = blit_g2d_rect(&_fbinfo, &g, r.x, r.y, r.w, r.h, r.x, r.y);
-            if(n == 0)
+            if(n == 0 && _flush_rect != NULL)
                 n = _flush_rect(&_fbinfo, &g, &r);
         }
         else
@@ -890,13 +902,15 @@ static int32_t do_flush(disp_shm_t* shm) {
 
     ctrl->busy = 1;
     int32_t res = -1;
-    /*dirty-rect flushing: rotate 0 needs the driver's rect hook; a rotated
-      panel is handled in-library, but only when it uses the generic
-      fbdisplayd_rotate_to (so the rect rotate matches its full-frame model).*/
+    /*dirty-rect flushing: rotate 0 needs the driver's rect hook or the
+      g2d physical-blit path (small rects on a hook-less gpu board must
+      not cost a full-frame push); a rotated panel is handled in-library,
+      but only when it uses the generic fbdisplayd_rotate_to (so the rect
+      rotate matches its full-frame model).*/
     int dirty_ok = (num > 0) && !is_zoomed();
     if(dirty_ok) {
         if(_rotate == G_ROTATE_0)
-            dirty_ok = (_flush_rect != NULL);
+            dirty_ok = (_flush_rect != NULL || g2d_rect_capable());
         else
             dirty_ok = (_fbdisplayd->flush_rotate == fbdisplayd_rotate_to) &&
                     (_fbinfo.depth == 32);
