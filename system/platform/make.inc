@@ -35,8 +35,50 @@ final:
 	@rm -fr $(BUILD_DIR)/rootfs
 	@echo "all done."
 
+# `make projs` builds every dir in projects/; `make projs <dir> ...` builds
+# only the named ones (e.g. `make projs vulkan`).  The extra goals are matched
+# against real projects/ subdirs and forwarded to projects/Makefile, which
+# still honors its ordering edges (vulkan: opengl, ...), so staged libs are
+# refreshed before the selected project links.  Anything not a projects/ dir
+# (clean, sd, ...) is left untouched.
+ifneq ($(filter projs,$(MAKECMDGOALS)),)
+PROJ_DIRS = $(notdir $(patsubst %/,%,$(wildcard $(EWOKOS_ROOT_DIR)/projects/*/)))
+PROJ_GOALS = $(filter $(PROJ_DIRS),$(filter-out projs,$(MAKECMDGOALS)))
+endif
+
+# `make clean projs` cleans only projects/ (system outputs and the staged SDK
+# are kept); `make clean projs <dir> ...` cleans just the named project dirs.
+# Each machine's clean recipe branches on CLEAN_PROJS_ONLY to projs_clean.
+ifneq ($(filter clean,$(MAKECMDGOALS)),)
+CLEAN_PROJS_ONLY = $(filter projs,$(MAKECMDGOALS))
+endif
+
 projs:
-	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects
+ifeq ($(CLEAN_PROJS_ONLY),)
+	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects $(PROJ_GOALS)
+else
+	@:
+endif
 	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
 	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
 	@$(MAKE) final
+
+# Projects-only clean, driven from the machine clean recipe.  PROJ_CLEAN_DIRS
+# is passed on the command line by the caller (a sub-make re-parses this file
+# with MAKECMDGOALS=projs_clean, so PROJ_GOALS would be empty here).
+projs_clean:
+ifneq ($(PROJ_CLEAN_DIRS),)
+	@for dir in $(PROJ_CLEAN_DIRS); do \
+		$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects/$$dir clean; \
+	done
+else
+	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects clean
+endif
+
+# Swallow the forwarded project-name goals here; otherwise the outer make
+# would die with "No rule to make target 'vulkan'" after projs finishes.
+ifneq ($(PROJ_GOALS),)
+.PHONY: $(PROJ_GOALS)
+$(PROJ_GOALS):
+	@:
+endif
