@@ -1,12 +1,6 @@
-[submodule "sw.extra"]
-	path = sw.extra
-	url = https://github.com/misazhu/ewokos.extra
-[submodule "machines"]
-	path = machines
-	url = https://github.com/MisaZhu/ewokos.machines
 [submodule "projects"]
 	path = projects
 	url = https://github.com/MisaZhu/ewokos.projects.git
-[submodule "qt"]
-	path = qt
-	url = https://github.com/MisaZhu/ewokos.qt.git
+[submodule "hardwares"]
+	path = hardwares
+	url = https://github.com/MisaZhu/ewokos.machines
