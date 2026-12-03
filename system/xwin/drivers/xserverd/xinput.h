@@ -11,7 +11,8 @@ enum {
 	FRAME_R_CLOSE,
 	FRAME_R_MIN,
 	FRAME_R_MAX,
-	FRAME_R_RESIZE
+	FRAME_R_RESIZE,
+	FRAME_R_RESIZE_LEFT
 };
 
 /*the topmost window under the pointer, win_frame_pos gets the frame

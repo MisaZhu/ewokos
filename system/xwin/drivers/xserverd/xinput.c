@@ -7,6 +7,7 @@
 #include <ewoksys/klog.h>
 #include "xinput.h"
 #include "xwin.h"
+#include "xwin_cmd.h" //x_get_min_size
 #include "xrepaint.h" //hide_cursor
 
 static int win_frame_pos_at(x_t* x, xwin_t* win, int32_t px, int32_t py) {
@@ -25,6 +26,8 @@ static int win_frame_pos_at(x_t* x, xwin_t* win, int32_t px, int32_t py) {
         res = FRAME_R_TITLE;
     else if(check_in_rect(px, py, &win->r_resize))
         res = FRAME_R_RESIZE;
+    else if(check_in_rect(px, py, &win->r_resize_left))
+        res = FRAME_R_RESIZE_LEFT;
     return res;
 }
 
@@ -130,6 +133,12 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
             x->current.old_pos.y = x->cursor.cpos.y;
             x->current.drag_state = X_win_DRAG_RESIZE;
         }
+        else if(pos == FRAME_R_RESIZE_LEFT) {//window resize, bottom-left corner
+            x->current.win_drag = win;
+            x->current.old_pos.x = x->cursor.cpos.x;
+            x->current.old_pos.y = x->cursor.cpos.y;
+            x->current.drag_state = X_win_DRAG_RESIZE_LEFT;
+        }
         else if(pos == FRAME_R_MAX || pos == FRAME_R_CLOSE) {
             return;
         }
@@ -167,10 +176,15 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
                 x->current.old_pos.y = x->cursor.cpos.y;
                 x->current.drag_state = X_win_DRAG_RESIZE;
             }
+            else if(pos == FRAME_R_RESIZE_LEFT) {//window resize, bottom-left
+                x->current.old_pos.x = x->cursor.cpos.x;
+                x->current.old_pos.y = x->cursor.cpos.y;
+                x->current.drag_state = X_win_DRAG_RESIZE_LEFT;
+            }
         }
     }
     else if(ev->state == MOUSE_STATE_UP) {
-        if(pos == FRAME_R_RESIZE) {//window resize
+        if(pos == FRAME_R_RESIZE || pos == FRAME_R_RESIZE_LEFT) {//window resize
             /*still clear the drag state before bailing out: returning early
               here used to skip the win_drag/drag_state reset at the end of this
               branch, so a button release over the resize corner could leave the
@@ -196,6 +210,29 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
                       not reach the client. window.event still aliases the mouse
                       event's "relative" flag here, which reads 1 == XEVT_WIN_CLOSE
                       for a touchpad and would otherwise close the window.*/
+                    ev->value.window.event = XEVT_WIN_NONE;
+                }
+            }
+            else if(x->current.drag_state == X_win_DRAG_RESIZE_LEFT) {
+                /*the left edge travels with the pointer while the right edge
+                  stays anchored: cap the travel at the minimum workspace width
+                  here, or the update path's min-size clamp would shrink the
+                  width afterwards and drag the anchored right edge along*/
+                int dx = x->current.pos_delta.x;
+                int dy = x->current.pos_delta.y;
+                if((win->xinfo->style & XWIN_STYLE_NO_TITLE) == 0) {
+                    int minw = 0, minh = 0;
+                    x_get_min_size(x, win, &minw, &minh);
+                    if(dx > win->xinfo->wsr.w - minw)
+                        dx = win->xinfo->wsr.w - minw;
+                }
+                if(dx != 0 || dy != 0) {
+                    ev->value.window.v0 = dx;
+                    ev->value.window.event = XEVT_WIN_RESIZE_LEFT;
+                }
+                else {
+                    /*a press+release on the corner with no movement must not
+                      reach the client (same rule as the bottom-right corner)*/
                     ev->value.window.event = XEVT_WIN_NONE;
                 }
             }

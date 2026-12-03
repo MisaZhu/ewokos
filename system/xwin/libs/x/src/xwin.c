@@ -915,6 +915,23 @@ int xwin_event_handle(xwin_t* xwin, xevent_t* ev) {
             xwin->on_resize(xwin);
         xwin_repaint(xwin);
     }
+    else if(ev->value.window.event == XEVT_WIN_RESIZE_LEFT) {
+        /*bottom-left corner drag: the left edge moves by v0 (the right edge
+          stays anchored, so the width shrinks by the same travel) and the
+          bottom edge by v1. Position and size change together in one staged
+          handoff so the compositor never pairs a new wsr with a stale winr.*/
+        grect_t wsr = xwin->xinfo->wsr;
+        wsr.x += ev->value.window.v0;
+        wsr.w -= ev->value.window.v0;
+        wsr.h += ev->value.window.v1;
+        xwin_stage_geom(xwin, &wsr, xwin->xinfo->state);
+        xwin_update_info(xwin, X_UPDATE_REBUILD | X_UPDATE_REFRESH);
+        if(xwin->on_move != NULL)
+            xwin->on_move(xwin);
+        if(xwin->on_resize != NULL)
+            xwin->on_resize(xwin);
+        xwin_repaint(xwin);
+    }
     else if(ev->value.window.event == XEVT_WIN_MOVE) {
         grect_t wsr = xwin->xinfo->wsr;
         wsr.x += ev->value.window.v0;

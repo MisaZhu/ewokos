@@ -15,6 +15,10 @@ int do_xwin_grab_mouse(int fd, int from_pid, proto_t* in, x_t* x);
 int x_win_space(x_t* x, proto_t* in, proto_t* out);
 int xwin_call_xim(x_t* x, proto_t* in, proto_t* out);
 
+/*the xwm's minimum workspace size for a window (100x100 fallback when xwm
+  is down); used by the update path clamp and the left-corner resize commit*/
+void x_get_min_size(x_t* x, xwin_t* win, int *w, int* h);
+
 /*Query every /dev/keyb* daemon for a physical-keyboard connection.
   Tri-state: 1 a keyboard is definitively attached, 0 definitively none,
   -1 the query failed (unknown). A -1 MUST be treated as "keep previous

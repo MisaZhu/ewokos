@@ -270,12 +270,13 @@ static void draw_frame(xwm_t* xwm, proto_t* in) {
     bool hasFrame = (info.style & XWIN_STYLE_NO_FRAME) == 0;
 
     if(hasTitle || hasFrame) {
-        grect_t rtitle, rclose, rmax, rmin, rresize;
+        grect_t rtitle, rclose, rmax, rmin, rresize, rresize_left;
         memset(&rtitle, 0, sizeof(grect_t));
         memset(&rclose, 0, sizeof(grect_t));
         memset(&rmax, 0, sizeof(grect_t));
         memset(&rmin, 0, sizeof(grect_t));
         memset(&rresize, 0, sizeof(grect_t));
+        memset(&rresize_left, 0, sizeof(grect_t));
 
         if(hasTitle) {
             if(xwm->get_title != NULL)
@@ -289,8 +290,16 @@ static void draw_frame(xwm_t* xwm, proto_t* in) {
         }
         /*the resize corner lives in the border ring, so it only exists on a
           framed window*/
-        if(hasFrame && xwm->get_resize != NULL)
+        if(hasFrame && xwm->get_resize != NULL) {
             xwm->get_resize(&info, &rresize, xwm->data);
+            /*the bottom-left grip mirrors the bottom-right one across the
+              frame rect (winr minus the right/bottom shadow bands), so it
+              sits flush against the left border exactly like the right grip
+              against the right one; no dedicated decorator hook needed*/
+            int32_t fw = rframe.w > 0 ? rframe.w : info.winr.w;
+            rresize_left = rresize;
+            rresize_left.x = fw - (rresize.x + rresize.w);
+        }
 
         if(hasTitle && !keep_decor) {
             if(xwm->draw_title != NULL && rtitle.w > 0 && rtitle.h > 0)
@@ -317,6 +326,8 @@ static void draw_frame(xwm_t* xwm, proto_t* in) {
                 if((info.style & XWIN_STYLE_NO_RESIZE) == 0) {
                     if(xwm->draw_resize != NULL && rresize.w > 0 && rresize.h > 0)
                         xwm->draw_resize(&frame_g, &info, &rresize, top, xwm->data);
+                    if(xwm->draw_resize != NULL && rresize_left.w > 0 && rresize_left.h > 0)
+                        xwm->draw_resize(&frame_g, &info, &rresize_left, top, xwm->data);
                 }
             }
 
@@ -346,12 +357,13 @@ static void get_frame_areas(xwm_t* xwm, proto_t* in, proto_t* out) {
     xinfo_t info;
     proto_read_to(in, &info, sizeof(xinfo_t));
 
-    grect_t rtitle, rclose, rmax, rmin, rresize;
+    grect_t rtitle, rclose, rmax, rmin, rresize, rresize_left;
     memset(&rtitle, 0, sizeof(grect_t));
     memset(&rclose, 0, sizeof(grect_t));
     memset(&rmax, 0, sizeof(grect_t));
     memset(&rmin, 0, sizeof(grect_t));
     memset(&rresize, 0, sizeof(grect_t));
+    memset(&rresize_left, 0, sizeof(grect_t));
 
     if((info.style & XWIN_STYLE_NO_TITLE) == 0) {
 
@@ -367,8 +379,18 @@ static void get_frame_areas(xwm_t* xwm, proto_t* in, proto_t* out) {
                 xwm->get_max(&info, &rmax, xwm->data);
             /*the resize corner is part of the border ring: a frameless window
               has none, so its hit area stays empty*/
-            if((info.style & XWIN_STYLE_NO_FRAME) == 0 && xwm->get_resize != NULL)
+            if((info.style & XWIN_STYLE_NO_FRAME) == 0 && xwm->get_resize != NULL) {
                 xwm->get_resize(&info, &rresize, xwm->data);
+                /*bottom-left hit area: mirror of the bottom-right corner
+                  across the frame rect (shadow bands live right/bottom only)*/
+                grect_t rframe;
+                memset(&rframe, 0, sizeof(grect_t));
+                if(xwm->get_frame != NULL)
+                    xwm->get_frame(&info, &rframe, xwm->data);
+                int32_t fw = rframe.w > 0 ? rframe.w : info.winr.w;
+                rresize_left = rresize;
+                rresize_left.x = fw - (rresize.x + rresize.w);
+            }
         }
     }
 
@@ -382,12 +404,15 @@ static void get_frame_areas(xwm_t* xwm, proto_t* in, proto_t* out) {
     rmax.y += info.winr.y;
     rresize.x += info.winr.x;
     rresize.y += info.winr.y;
+    rresize_left.x += info.winr.x;
+    rresize_left.y += info.winr.y;
 
     PF->add(out, &rtitle, sizeof(grect_t))->
         add(out, &rclose, sizeof(grect_t))->
         add(out, &rmin, sizeof(grect_t))->
         add(out, &rmax, sizeof(grect_t))->
-        add(out, &rresize, sizeof(grect_t));
+        add(out, &rresize, sizeof(grect_t))->
+        add(out, &rresize_left, sizeof(grect_t));
 }
 
 static void draw_desktop(xwm_t* xwm, proto_t* in) {

@@ -33,6 +33,10 @@ enum {
 	XEVT_WIN_VISIBLE,
 	XEVT_WIN_REPAINT,
 	XEVT_WIN_REORG,
+	/*bottom-left corner resize: v0 = left-edge travel (positive moves it
+	  right, shrinking the width; the right edge stays anchored), v1 =
+	  bottom-edge travel. Appended last so existing event numbers stay put.*/
+	XEVT_WIN_RESIZE_LEFT,
 };
 
 enum {

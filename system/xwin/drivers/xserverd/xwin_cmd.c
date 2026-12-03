@@ -28,6 +28,7 @@ static int x_update_frame_areas(x_t* x, xwin_t* win) {
         memset(&win->r_min, 0, sizeof(grect_t));
         memset(&win->r_max, 0, sizeof(grect_t));
         memset(&win->r_resize, 0, sizeof(grect_t));
+        memset(&win->r_resize_left, 0, sizeof(grect_t));
         win->frame_areas_valid = true;
         return -1;
     }
@@ -44,6 +45,7 @@ static int x_update_frame_areas(x_t* x, xwin_t* win) {
         proto_read_to(&out, &win->r_min, sizeof(grect_t));
         proto_read_to(&out, &win->r_max, sizeof(grect_t));
         proto_read_to(&out, &win->r_resize, sizeof(grect_t));
+        proto_read_to(&out, &win->r_resize_left, sizeof(grect_t));
         win->frame_areas_valid = true;
     }
     else {
@@ -58,6 +60,7 @@ static int x_update_frame_areas(x_t* x, xwin_t* win) {
         memset(&win->r_min, 0, sizeof(grect_t));
         memset(&win->r_max, 0, sizeof(grect_t));
         memset(&win->r_resize, 0, sizeof(grect_t));
+        memset(&win->r_resize_left, 0, sizeof(grect_t));
         win->frame_areas_valid = false;
         check_xwm(x); //refresh the liveness state
     }
@@ -65,7 +68,7 @@ static int x_update_frame_areas(x_t* x, xwin_t* win) {
     return res;
 }
 
-static void x_get_min_size(x_t* x, xwin_t* win, int *w, int* h) {
+void x_get_min_size(x_t* x, xwin_t* win, int *w, int* h) {
     *w = 100;
     *h = 100;
 

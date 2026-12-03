@@ -360,6 +360,13 @@ void get_drag_frame_rect(x_t* x, grect_t* r) {
         r->w += x->current.pos_delta.x;
         r->h += x->current.pos_delta.y;
     }
+    else if(x->current.drag_state == X_win_DRAG_RESIZE_LEFT)  {
+        /*bottom-left corner: the left edge follows the pointer, the right
+          edge stays put, so the rect shifts and narrows by the same travel*/
+        r->x += x->current.pos_delta.x;
+        r->w -= x->current.pos_delta.x;
+        r->h += x->current.pos_delta.y;
+    }
 }
 
 void draw_drag_frame(x_t* xp, uint32_t display_index) {

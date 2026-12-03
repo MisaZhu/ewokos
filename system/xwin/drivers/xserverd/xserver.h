@@ -38,7 +38,8 @@
 
 enum {
 	X_win_DRAG_MOVE = 1,
-	X_win_DRAG_RESIZE
+	X_win_DRAG_RESIZE,
+	X_win_DRAG_RESIZE_LEFT
 };
 
 typedef struct st_xwin {
@@ -131,6 +132,7 @@ typedef struct st_xwin {
 	grect_t r_min;
 	grect_t r_max;
 	grect_t r_resize;
+	grect_t r_resize_left;
 
 	struct st_xwin *next;
 	struct st_xwin *prev;
