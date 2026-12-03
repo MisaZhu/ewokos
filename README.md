@@ -487,8 +487,12 @@ make basic    # base userland only
 make network  # base userland + networking
 make gui      # framebuffer GUI stack
 make x        # full desktop stack
+make projs    # build the projects/ apps (after the system build)
+make projs vulkan opengl  # build only the named projects
 make sd       # generate ext3 rootfs image (FS=ext2 supported)
 make clean
+make clean projs          # clean only projects/, keep the system build
+make clean projs vulkan   # clean only the named projects
 ```
 
 ### `machine.virt/kernel`

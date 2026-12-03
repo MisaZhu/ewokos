@@ -75,9 +75,10 @@
 `projects`（[projects/](../../projects/)）里每个应用往往自带一个 `libs/`，
 放它专属的第三方库。这些库**不在核心构建链里**，跟着各自应用一起编。
 
-> 注意：`projects/Makefile` 的 `DIRS = macemu nesemu opengl doom cards mine previous`，
-> 即默认构建模拟器和游戏；`browser`、`saver`、`video` 是**可选/实验性**应用，
-> 需要时单独进入其目录构建。
+> 注意：`projects/Makefile` 的 `DIRS` 列出了默认构建的全部项目
+> （sdl2、macemu、nesemu、opengl、opencl、vulkan、imgui、games、ereader、
+> video、cube、oled_saver、camera、browser、git）。只构建或清理其中几个，
+> 可在机器的 `system/` 目录用 `make projs <目录> ...` / `make clean projs <目录> ...`（见 19.5）。
 
 ### browser——网页浏览
 
@@ -159,8 +160,22 @@
 3. **链接时把扩展库的 `.a` 加进去**，例如 SDL 程序在 `EWOK_LIB_GRAPH`/`EWOK_LIB_X`
    之外再链 `-lSDL2 -lSDL2_image -lSDL2_mixer ...`。
 
-> 顶层可用 `make extra`（在 `sw.extra`）触发扩展套件构建；
-> `projects` 则按其 `Makefile` 的 `DIRS` 或单独进入子目录构建。
+> 顶层可用 `make extra`（在 `sw.extra`）触发扩展套件构建。`projects` 由机器
+> `system/` 构建目录里的 `make projs` 驱动：构建 `projects/Makefile` 的 `DIRS`
+> 列出的全部目录，把应用装进 rootfs 并刷新 `build_<arch>/`。构建和清理都可以
+> 跟上项目名，只作用于指定的子集：
+>
+> ```bash
+> make projs                 # 构建全部 projects
+> make projs vulkan opengl   # 只构建 vulkan 和 opengl
+> make clean projs           # 只清理 projects/，保留系统构建产物
+> make clean projs vulkan    # 只清理指定的项目
+> ```
+>
+> 指定构建仍遵循 `projects/Makefile` 的依赖顺序（如 `vulkan: opengl`），
+> 项目链接的已暂存库会先做一遍增量检查。务必在机器的 `system/` 目录执行
+> `make projs`，而不是直接在 `projects/` 里：机器的 `make.inc` 会导出
+> GPU 后端所依赖的能力开关（ARCH/HW、`PGL_G3D` 等）。
 
 ## 19.6 本章小结
 
