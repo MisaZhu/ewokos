@@ -182,6 +182,11 @@ typedef struct {
 	                      rollover and must still tap*/
 	int32_t mt_pending_cx, mt_pending_cy; /*contact midpoint when pending began*/
 	int32_t mt_synth_id;  /*contact id owning the synthetic lone press*/
+	int32_t mt_drag_x, mt_drag_y; /*position of the last synthetic DRAG (the
+	                      DOWN position until the first one): travel is
+	                      measured against what the client actually saw, so
+	                      edges suppressed by the hold gate are carried into
+	                      the first DRAG instead of being lost*/
 	int32_t mt_last_x[X_TOUCH_MAX], mt_last_y[X_TOUCH_MAX];   /*last edge position per contact*/
 	int32_t mt_press_x[X_TOUCH_MAX], mt_press_y[X_TOUCH_MAX]; /*position at its PRESS edge*/
 	int mt_click_slack; /*extra UP->CLICK promotion distance for the

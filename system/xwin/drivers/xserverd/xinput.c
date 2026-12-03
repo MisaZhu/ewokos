@@ -453,10 +453,21 @@ void x_mt_diag_stats(uint32_t* frames, uint32_t* rel_only,
     }
 }
 
-/*a lone finger starts dragging only after this hold, the same gate the
-  legacy XEVT_TOUCH stream applies in xtouch: the jitter of a quick tap must
-  not reach the client as drag travel*/
+/*a lone finger that stays near its press point starts dragging only after
+  this hold, the same gate the legacy XEVT_TOUCH stream applies in xtouch:
+  the jitter of a quick tap must not reach the client as drag travel. A
+  finger that actually travels commits at once (MT_DRAG_SLOP below) - the
+  hold must not swallow the start of a real drag: MT frames are edge-only,
+  so MOVE edges dropped here are lost, not deferred, and a quick flick used
+  to reach the client ~100ms late with its early travel gone (measured on
+  robokala: first DRAG 103-128ms after press, 64-72px of travel missing).*/
 #define MT_DRAG_HOLD_MS 100
+
+/*travel from the PRESS point that commits the synthetic drag immediately,
+  without waiting out the hold: beyond tap jitter (which the UP->CLICK
+  promotion still tolerates up to MT_CLICK_SLACK), so a moving finger drags
+  right away while a stationary tap keeps its jitter protection*/
+#define MT_DRAG_SLOP 12
 
 /*a touch tap tolerates more travel than the 6px mouse click threshold:
   finger jitter and roll-off routinely exceed it, which used to eat the
@@ -689,13 +700,25 @@ static void touch_mt_handle(x_t* x, xevent_t* ev) {
                 x->current.mt_synth_down = true;
                 x->current.mt_synth_id = id;
                 x->current.mt_synth_ms = kernel_tic_ms(0);
+                x->current.mt_drag_x = px;
+                x->current.mt_drag_y = py;
             }
-            else if(first >= 0 &&
-                    (kernel_tic_ms(0) - x->current.mt_synth_ms) >= MT_DRAG_HOLD_MS) {
+            else if(first >= 0) {
                 touch_evt_t* t = &ev->value.touch.touchs[first];
-                if(t->x != x->mouse_state.last_pos.x ||
-                        t->y != x->mouse_state.last_pos.y) {
-                    mt_synth_mouse(x, MOUSE_STATE_DRAG, t->x, t->y);
+                /*commit on real travel from the press point, or once the
+                  hold expires for a finger that stayed near it*/
+                if((kernel_tic_ms(0) - x->current.mt_synth_ms) >= MT_DRAG_HOLD_MS ||
+                        abs_32(t->x - x->current.mt_press_x[id]) > MT_DRAG_SLOP ||
+                        abs_32(t->y - x->current.mt_press_y[id]) > MT_DRAG_SLOP) {
+                    /*compare against the last DELIVERED position, not the
+                      cursor: edges suppressed by the hold are carried into
+                      this DRAG instead of vanishing*/
+                    if(t->x != x->current.mt_drag_x ||
+                            t->y != x->current.mt_drag_y) {
+                        mt_synth_mouse(x, MOUSE_STATE_DRAG, t->x, t->y);
+                        x->current.mt_drag_x = t->x;
+                        x->current.mt_drag_y = t->y;
+                    }
                 }
             }
         }
