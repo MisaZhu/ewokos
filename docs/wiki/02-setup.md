@@ -95,15 +95,15 @@ The repository has several buildable targets:
 
 | Directory | Description |
 |------|------|
-| `machine.virt/` | QEMU `virt` machine, VirtIO peripherals, fast boot — **first choice for daily development** |
-| `machines/raspix/` | Raspberry Pi 2B/3B/4B, runs both in QEMU and on real hardware |
+| `porting.qemu/` | QEMU `virt` machine, VirtIO peripherals, fast boot — **first choice for daily development** |
+| `hardwares/raspix/` | Raspberry Pi 2B/3B/4B, runs both in QEMU and on real hardware |
 
-Get the full flow working with `machine.virt` first, then build `raspix`.
+Get the full flow working with `porting.qemu` first, then build `raspix`.
 
 ## 2.6 Follow Along: First Build and Run
 
 ```bash
-> cd machine.virt/system
+> cd porting.qemu/system
 > make            # full build: kernel + userland + SD image; ~10–30 min the first time
 > make run        # start QEMU
 ```
@@ -142,7 +142,7 @@ dissect it later.
 Building the Raspberry Pi target:
 
 ```bash
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make          # defaults to HW=raspix ARCH=aarch64 (see make.inc)
 > make run      # QEMU simulating a Pi 3B
 ```
@@ -154,7 +154,7 @@ Building the Raspberry Pi target:
 EwokOS builds with **layered recursive Make**; for now you only need the flow:
 
 ```
-machines/raspix/system/Makefile            ← entry point (chooses the board)
+hardwares/raspix/system/Makefile            ← entry point (chooses the board)
   ├── ../kernel/Makefile                   ← builds the kernel → kernel8.img
   ├── system/platform/aarch64/make.rule    ← defines the compiler and flags
   ├── system/basic/                        ← C library, init, shell, commands
@@ -183,7 +183,7 @@ debugging is the lifeline then. In two terminals:
 
 ```bash
 # Terminal 1: start in debug mode (halts on the first instruction, waiting for GDB)
-> cd machines/raspix/kernel
+> cd hardwares/raspix/kernel
 > make debug
 
 # Terminal 2: start GDB and auto-connect
@@ -257,8 +257,8 @@ hardware.
 - QEMU runs the whole system without flashing a card;
 - The real-hardware trio: a Pi (3B recommended), an SD card, a 3.3V USB-TTL
   serial cable;
-- Build entry points: `machine.virt/system` (development) or
-  `machines/raspix/system` (Raspberry Pi);
+- Build entry points: `porting.qemu/system` (development) or
+  `hardwares/raspix/system` (Raspberry Pi);
 - You have now booted a complete EwokOS once.
 
 Next chapter: we throw away everything ready-made and write our own

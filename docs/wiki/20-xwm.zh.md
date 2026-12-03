@@ -39,8 +39,9 @@
 1. **换肤 = 换进程**。仓库里现成四个窗口管理器：
    [opencde](../../system/xwin/xwm/opencde/)（CDE 风格，系统默认）、
    [ewokwm](../../system/xwin/xwm/ewokwm/)（圆角+阴影的现代风格）、
-   `mac1984`/`openlook`（在 [sw.extra/x/xwm/](../../sw.extra/x/xwm/)，
-   复古 Macintosh 与 OpenLook 风格）。改一行启动脚本就能整体换脸；
+   [misawm](../../system/xwin/xwm/misawm/) 与
+   [openlook](../../system/xwin/xwm/openlook/)（复古 OpenLook 风格）——
+   四个都在 `system/xwin/xwm/` 下。改一行启动脚本就能整体换脸；
 2. **xwm 崩了，桌面还在**。xserverd 检测到 xwm 死亡后自动退化成
    "无装饰模式"继续跑（20.7 节细讲），新 xwm 一启动立刻恢复——
    这就是微内核哲学在图形系统里的延续；
@@ -378,7 +379,7 @@ int main(int argc, char** argv) {
 }
 ```
 
-3. 改 `machines/<你的机器>/system/etc/x/xinit.rd`：
+3. 改 `hardwares/<你的机器>/system/etc/x/xinit.rd`：
 
 ```sh
 @export XTHEME=mywm

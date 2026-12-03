@@ -215,14 +215,14 @@ ewokos/
 │   ├── dev/                Device interfaces (a unified abstraction of UART, timer, SD)
 │   └── loadinit/           Code that loads the init process from the SD card
 │
-├── machines/               Board support packages (BSPs) for real hardware
+├── hardwares/               Board support packages (BSPs) for real hardware
 │   ├── raspix/             ★ Raspberry Pi 2B/3B/4B (this tutorial's target)
 │   │   ├── kernel/         Pi kernel config and drivers (UART, SD, interrupts)
 │   │   └── system/         Pi system build entry and boot scripts
 │   ├── miyoo/  orangepi/  raspi5/ ...     other boards
 │   └── x86/  virt.riscv/
 │
-├── machine.virt/           QEMU virtual target (most convenient for development)
+├── porting.qemu/           QEMU virtual target (most convenient for development)
 │   ├── kernel/             Kernel build for the VM
 │   └── system/             System build for the VM
 │
@@ -236,13 +236,13 @@ ewokos/
 │   ├── xwin/               X-style window system (xserverd, window managers)
 │   └── platform/           Per-architecture build rules (make.rule)
 │
-├── sw.extra/               Optional third-party software (SDL2 etc.)
+├── projects/               Optional larger projects (SDL2, browser, emulators, GPU stacks)
 ├── tools/                  SD-card creation scripts and boot firmware files
 └── docs/                   Documentation (the tutorial you're reading lives here)
 ```
 
 Remember one main line: **`kernel/` is the generic kernel,
-`machines/raspix/` is the Pi-specific layer, and `system/` is the userland
+`hardwares/raspix/` is the Pi-specific layer, and `system/` is the userland
 shared by all boards**. The build system stitches them together.
 
 ## 1.7 The EwokOS Boot Panorama
@@ -276,7 +276,7 @@ No need to understand the details yet — just get the system running
 (environment not installed yet? Jump to Ch. 02 and come back):
 
 ```bash
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make            # build the kernel + all userland + the SD image (first time ~10–30 min)
 > make run        # boot a simulated Pi with QEMU
 ```
@@ -299,7 +299,7 @@ into. Try `ls /`, `ps`, `uname`.
 - EwokOS is a microkernel: the kernel only does scheduling / memory /
   interrupts / syscalls / IPC; drivers and the filesystem are userland
   processes;
-- The source has three big parts: `kernel/` (the kernel), `machines/raspix/`
+- The source has three big parts: `kernel/` (the kernel), `hardwares/raspix/`
   (the Pi board layer), `system/` (userland).
 
 The tutorial's hands-on main line (each chapter has you build one link):

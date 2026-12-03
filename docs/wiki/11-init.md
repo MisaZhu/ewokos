@@ -87,7 +87,7 @@ shell**.
 ### `.rd` Script Syntax
 
 Take the Pi's basic boot script
-[etc/basic/init.rd](../../machines/raspix/system/etc/basic/init.rd) as an
+[etc/basic/init.rd](../../hardwares/raspix/system/etc/basic/init.rd) as an
 example:
 
 ```sh
@@ -115,7 +115,7 @@ Lines starting with `@` are special shell directives:
 | `@echo ...` | print |
 
 The full (graphical) system's script is at
-[etc/xwin/init.rd](../../machines/raspix/system/etc/xwin/init.rd); it
+[etc/xwin/init.rd](../../hardwares/raspix/system/etc/xwin/init.rd); it
 starts the display driver, fonts, the splash screen, the X server, and so
 on in sequence. Every `@/bin/splash -m "..." -p xx` line advances the boot
 progress bar once.
@@ -184,10 +184,10 @@ the prompt appears, waiting for your command
 A very satisfying experiment — modifying the boot flow:
 
 ```bash
-> cd machines/raspix/system/etc/basic
+> cd hardwares/raspix/system/etc/basic
 > edit init.rd, adding a line:
   @echo Hello from my init script!
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make && make sd          # rebuild and repack the image
 > make run
 ```

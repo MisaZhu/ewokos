@@ -283,7 +283,7 @@ bulk table copies or the exec code path.
 
 ## 23.6 ARMv7: The Cacheable Page-Walk Refactor
 
-ARMv7 (`raspix`, `machine.virt` arm32) originally walked page tables as
+ARMv7 (`raspix`, `porting.qemu` arm32) originally walked page tables as
 **non-cacheable**: `__set_translation_table_base` left `TTBR0`'s IRGN/RGN/S bits
 at zero. That meant the walker read tables straight from DRAM. But the kernel
 writes PTEs through its *cacheable* linear mapping (`P2V`), so a dirty PTE line

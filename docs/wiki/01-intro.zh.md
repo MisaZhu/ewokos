@@ -177,14 +177,14 @@ ewokos/
 │   ├── dev/                设备接口（串口、定时器、SD 卡的统一抽象）
 │   └── loadinit/           从 SD 卡加载 init 进程的代码
 │
-├── machines/               各个真实硬件板子的"板级支持包"(BSP)
+├── hardwares/               各个真实硬件板子的"板级支持包"(BSP)
 │   ├── raspix/             ★ 树莓派 2B/3B/4B（本教程的目标板）
 │   │   ├── kernel/         树莓派的内核配置与驱动（UART、SD 卡、中断）
 │   │   └── system/         树莓派的系统构建入口与启动脚本
 │   ├── miyoo/  orangepi/  raspi5/ ...     其他板子
 │   └── x86/  virt.riscv/
 │
-├── machine.virt/           QEMU 虚拟机目标（开发和实验最方便）
+├── porting.qemu/           QEMU 虚拟机目标（开发和实验最方便）
 │   ├── kernel/             虚拟机的内核构建
 │   └── system/             虚拟机的系统构建
 │
@@ -198,12 +198,12 @@ ewokos/
 │   ├── xwin/               X 风格窗口系统（xserverd、窗口管理器）
 │   └── platform/           各架构的编译规则（make.rule）
 │
-├── sw.extra/               可选的第三方软件（SDL2 等）
+├── projects/               可选的大型项目（SDL2、浏览器、模拟器、GPU 栈）
 ├── tools/                  SD 卡制作脚本与启动固件文件
 └── docs/                   文档（你正在读的教学就在这里）
 ```
 
-记住一条主线：**`kernel/` 是通用内核，`machines/raspix/` 是树莓派定制层，
+记住一条主线：**`kernel/` 是通用内核，`hardwares/raspix/` 是树莓派定制层，
 `system/` 是所有板子共享的用户态**。构建系统把它们拼在一起。
 
 ## 1.7 EwokOS 启动全景图
@@ -232,7 +232,7 @@ ewokos/
 现在不需要懂细节，先让系统跑起来看看（环境还没装？先跳到第 02 章装完再回来）：
 
 ```bash
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make            # 编译内核 + 全部用户态 + 生成 SD 卡镜像（第一次约 10~30 分钟）
 > make run        # 用 QEMU 模拟树莓派启动
 ```
@@ -251,7 +251,7 @@ ewokos/
   驱动崩了不死机、被迫学会 IPC；
 - EwokOS 是微内核：内核只做调度/内存/中断/系统调用/IPC，
   驱动和文件系统都是用户态进程；
-- 源码三大块：`kernel/`（内核）、`machines/raspix/`（树莓派板级）、`system/`（用户态）。
+- 源码三大块：`kernel/`（内核）、`hardwares/raspix/`（树莓派板级）、`system/`（用户态）。
 
 本教程的实验主线（每章都会让你亲手实现其中一环）：
 

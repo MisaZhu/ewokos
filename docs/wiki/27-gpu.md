@@ -33,12 +33,13 @@ Every code reference below points at a real file:
 | OpenCL runtime (CPU + GPU devices) | [`projects/opencl/libs/opencl/src/`](../../projects/opencl/libs/opencl/src/) |
 | 2D/3D/CL client library (IPC verbs) | [`system/gui/libs/g2dclient/`](../../system/gui/libs/g2dclient/) |
 | The shared GPU daemon | [`system/gui/drivers/g2dd/g2dd.c`](../../system/gui/drivers/g2dd/g2dd.c) |
-| Pi GPU library (V3D 2.1/4.2/7.1) | [`machines/raspi5/system/libs/videocore/`](../../machines/raspi5/system/libs/videocore/), `machines/raspix/system/libs/videocore/` |
-| Pi 5 shader compiler (V3D QPU) | [`machines/raspi5/system/libs/v3dcompiler/`](../../machines/raspi5/system/libs/v3dcompiler/) |
-| Adreno driver library | [`machines/qcom/8gen3/system/libs/adreno/`](../../machines/qcom/8gen3/system/libs/adreno/) |
-| Adreno shader compiler (ir3) | [`machines/qcom/8gen3/system/libs/adrenocompiler/`](../../machines/qcom/8gen3/system/libs/adrenocompiler/) |
-| GA10B driver library | [`machines/nvidia/orin.nano/system/libs/ga10b/`](../../machines/nvidia/orin.nano/system/libs/ga10b/) |
-| GA10B shader compiler (sm_87 SASS) | [`machines/nvidia/orin.nano/system/libs/nvcompiler/`](../../machines/nvidia/orin.nano/system/libs/nvcompiler/) |
+| Pi GPU library (V3D 2.1/4.2/7.1) | [`hardwares/raspi5/system/libs/videocore/`](../../hardwares/raspi5/system/libs/videocore/), `hardwares/raspix/system/libs/videocore/` |
+| Pi 5 shader compiler (V3D 7.1 QPU) | [`hardwares/raspi5/system/libs/v3dcompiler/`](../../hardwares/raspi5/system/libs/v3dcompiler/) |
+| Pi 4/CM4 shader compiler (V3D 4.2 QPU) | [`hardwares/raspix/system/libs/v3dcompiler/`](../../hardwares/raspix/system/libs/v3dcompiler/) |
+| Adreno driver library | [`hardwares/qcom/8gen3/system/libs/adreno/`](../../hardwares/qcom/8gen3/system/libs/adreno/) |
+| Adreno shader compiler (ir3) | [`hardwares/qcom/8gen3/system/libs/adrenocompiler/`](../../hardwares/qcom/8gen3/system/libs/adrenocompiler/) |
+| GA10B driver library | [`hardwares/nvidia/orin.nano/system/libs/ga10b/`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/) |
+| GA10B shader compiler (sm_87 SASS) | [`hardwares/nvidia/orin.nano/system/libs/nvcompiler/`](../../hardwares/nvidia/orin.nano/system/libs/nvcompiler/) |
 
 ---
 
@@ -52,7 +53,7 @@ Every code reference below points at a real file:
  g2dclient  ── IPC (/dev/g2d) ──►  g2dd daemon     (system/gui)
         │  bsp_g2d_* (2D)   bsp_g3d_* (3D)   bsp_cl_* (compute)
         ▼
- machine BSP library                               (machines/<vendor>/<hw>)
+ machine BSP library                               (hardwares/<vendor>/<hw>)
    libvideocore (Pi)   libadreno (8gen3)   libga10b + VIC (Orin Nano)
         ▼
  the GPU itself: QPU array / a6xx CP+SP / GA10B GR+CE
@@ -78,17 +79,25 @@ Three properties are shared by all ports:
 
 | Machine | GPU | 2D | 3D (GLES offload) | Compute (CL / Vulkan / KUDA) | Shader compiler |
 |---|---|---|---|---|---|
-| `machines/raspix/` (Pi 3) | VideoCore IV, V3D 2.1 | QPU kernels via **SRQ** launcher | — | — | hand-written QPU assembly (`qpuasm.py`) |
-| `machines/raspix/` (Pi 4/CM4) | VideoCore VI, V3D 4.2 | QPU kernels via **CSD** | — | — | hand-written QPU assembly |
-| `machines/raspi5/` | VideoCore VII, V3D 7.1 (12 QPUs) | CSD, 8 kernels, banding/tiling | two-pass compute rasterizer | `bsp_cl` → V3D CSD | `v3dcompiler` (mesa V3D: NIR→VIR→QPU) |
-| `machines/qcom/8gen3/` | Adreno 690 (a6xx) | `adreno_2d` | two-pass compute rasterizer | `bsp_cl` → `CP_EXEC_CS` on the CP ring; KUDA BSP | `adrenocompiler` (mesa freedreno/ir3) |
-| `machines/nvidia/orin.nano/` | GA10B (Ampere, 1 GPC / 4 TPC / 8 SM, sm_87) | CE blit + **VIC** 2D engine | two-pass compute rasterizer | nvcc cubin → QMD launch on GR compute channels | `nvcompiler` (hand-written NIR→SASS→cubin) |
+| `hardwares/raspix/` (Pi 3) | VideoCore IV, V3D 2.1 | QPU kernels via **SRQ** launcher | — (no CSD on V3D 2.1; CPU fallback) | — | hand-written QPU assembly (`qpuasm.py`) |
+| `hardwares/raspix/` (Pi 4/CM4) | VideoCore VI, V3D 4.2 | QPU kernels via **CSD** | two-pass compute rasterizer | Vulkan GPU device via CSD; no CL/KUDA | `v3dcompiler` (mesa V3D 4.2: NIR→VIR→QPU) |
+| `hardwares/raspi5/` | VideoCore VII, V3D 7.1 (12 QPUs) | CSD, 8 kernels, banding/tiling | two-pass compute rasterizer | `bsp_cl` → V3D CSD | `v3dcompiler` (mesa V3D: NIR→VIR→QPU) |
+| `hardwares/qcom/8gen3/` | Adreno 690 (a6xx) | `adreno_2d` | two-pass compute rasterizer | `bsp_cl` → `CP_EXEC_CS` on the CP ring; KUDA BSP | `adrenocompiler` (mesa freedreno/ir3) |
+| `hardwares/nvidia/orin.nano/` | GA10B (Ampere, 1 GPC / 4 TPC / 8 SM, sm_87) | CE blit + **VIC** 2D engine | two-pass compute rasterizer | nvcc cubin → QMD launch on GR compute channels | `nvcompiler` (hand-written NIR→SASS→cubin) |
 
 The Raspberry Pi family also carries the deepest **2D** acceleration (fill,
 blit, alpha blend, rotate, scale, copy on ARGB8888, in place); the full
 three-generation VideoCore story — mailbox firmware interface, SRQ vs CSD
 launch, eligibility gates, banding/tile policy, vec4 fast path — is documented
-in [`machines/README.md`](../../machines/README.md) and not repeated here.
+in [`hardwares/README.md`](../../hardwares/README.md) and not repeated here.
+
+The shared `raspix` image (one binary across Pi 3/4/5) enables the GLES
+offload too: its `v3dcompiler` is the same mesa Broadcom back end built for
+**V3D 4.2** (Pi 4/CM4). At init the client queries the live V3D version over
+the g2d dev-cntl channel and declines to the CPU/NEON rasterizer on
+unsupported silicon — Pi 3's V3D 2.1 has no CSD compute, and Pi 5 boards are
+served by the dedicated `raspi5` image (V3D 7.1), so enabling the GPU path
+on the shared binary is safe on every `raspix` board.
 
 ## 27.3 Raspberry Pi 5: VideoCore VII (V3D 7.1)
 
@@ -100,7 +109,7 @@ shaders.
 - **Bring-up**: SMS power-up + hub AXI kick; registers reached through a
   `SYS_MEM_MAP_NOCACHE` window (V3D sits outside the main MMIO window); V3D
   clock pinned to max via the firmware mailbox.
-- **Compiler**: `machines/raspi5/system/libs/v3dcompiler` runs mesa's
+- **Compiler**: `hardwares/raspi5/system/libs/v3dcompiler` runs mesa's
   `GLSL ES 3.10 → NIR → VIR → QPU` pipeline **on the device**.
 - **3D shape**: a per-vertex transform pass plus a one-lane-per-triangle
   raster pass, pixel-exact against the CPU rasterizer; fullscreen coverage
@@ -159,7 +168,7 @@ Board-verified: GLES apps, the Vulkan apps (`vkteapot`, `vkmatrix`,
 Retail Tegra234 parts have the `priv_sec_en` fuse set, so the GPU cannot be
 used without walking NVIDIA's full **secure boot chain**. The `libga10b`
 driver does exactly that, in user space (details and register evidence in
-[`ga10b-3d-handover.md`](../../machines/nvidia/orin.nano/docs/ga10b-3d-handover.md)):
+[`ga10b-3d-handover.md`](../../hardwares/nvidia/orin.nano/docs/ga10b-3d-handover.md)):
 
 ```
 BPMP power/clock/reset → chip detect (0x17b) → fuse topology (1 GPC/4 TPC/8 SM)
@@ -193,21 +202,21 @@ On top of that foundation:
   compares 7 scenes pixel-exactly against the CPU reference.
 - **VIC**: the separate Video Image Compositor engine handles 2D
   (fill/blit/scale/rotate) and is integrated into the xwin desktop
-  ([`vic-2d-handover.md`](../../machines/nvidia/orin.nano/docs/vic-2d-handover.md)).
+  ([`vic-2d-handover.md`](../../hardwares/nvidia/orin.nano/docs/vic-2d-handover.md)).
 
 The base Orin port (UEFI loader, ramfs rescue shell, Ethernet) is described
-in [`machines/nvidia/orin.nano/README.md`](../../machines/nvidia/orin.nano/README.md).
+in [`hardwares/nvidia/orin.nano/README.md`](../../hardwares/nvidia/orin.nano/README.md).
 
 ## 27.6 The shared compiler front end and `PGL_G3D`
 
-All three 3D-capable machines share one vendored mesa **GLSL→NIR front end**
+All four 3D-capable machines share one vendored mesa **GLSL→NIR front end**
 (`projects/opengl/libs/gles/pglcompiler`, upstream pin in `VENDORED.txt`).
 Each machine selects its own back end through two variables in its
 `system/make.inc`:
 
 ```make
 export PGL_G3D=yes                     # build the GPU offload path at all
-PGL_G3D_COMPILER_DIR := .../libs/v3dcompiler      # raspi5
+PGL_G3D_COMPILER_DIR := .../libs/v3dcompiler      # raspi5 (V3D 7.1) / raspix (V3D 4.2)
 #                       .../libs/adrenocompiler   # qcom/8gen3
 #                       .../libs/nvcompiler       # nvidia/orin.nano
 ```
@@ -222,7 +231,8 @@ never mis-compiled**, and runs on the CPU back end with identical results.
 
 | Platform | Build gate | What to run |
 |---|---|---|
-| raspi5 | `PGL_G3D=yes` in `machines/raspi5/system/make.inc` (default) | `teapot`, `ocean`, `vkteapot`, `cltest`, `vktest` |
+| raspi5 | `PGL_G3D=yes` in `hardwares/raspi5/system/make.inc` (default) | `teapot`, `ocean`, `vkteapot`, `cltest`, `vktest` |
+| raspix (Pi 4/CM4) | `PGL_G3D=yes` in `hardwares/raspix/system/make.inc` (default; runtime V3D-version gate picks Pi 4) | the same GLES demos; Vulkan apps |
 | qcom/8gen3 | `PGL_G3D=yes` + `ADRENO_ENABLE=1` at runtime | same GLES/Vulkan/CL apps; `kuda_vec_add /lib/kuda/ops.q8b` |
 | nvidia/orin.nano | `PGL_G3D=yes` (default) | `ga --hw ce/pmu/compute`, `g3dtest`, `ocean`, the four GLES demos |
 

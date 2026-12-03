@@ -34,7 +34,7 @@ So the first job of kernel development is: **produce a binary file
 the CPU starts running from there**.
 
 The corresponding configuration in the repo is
-[config.mk](../../machines/raspix/kernel/config.mk):
+[config.mk](../../hardwares/raspix/kernel/config.mk):
 
 ```make
 ARCH        = aarch64
@@ -383,8 +383,8 @@ more complete:
 | This chapter's hand-written code | EwokOS counterpart |
 |-------------|----------------|
 | `start.S` | [boot.S](../../kernel/platform/aarch64/arch/v8/boot.S) — also masks interrupts, sets the stack, parks secondary cores, but additionally handles the EL2→EL1 privilege switch (Ch. 04) |
-| linker script `kernel.ld` | [mkos.lds.S](../../machines/raspix/kernel/mkos.lds.S) — the address comes from `config.mk`'s `LOAD_ADDRESS` |
-| `uart_init/uart_putc` | [mini_uart.c](../../machines/raspix/kernel/lib/bcm283x/src/mini_uart.c) — almost identical to yours |
+| linker script `kernel.ld` | [mkos.lds.S](../../hardwares/raspix/kernel/mkos.lds.S) — the address comes from `config.mk`'s `LOAD_ADDRESS` |
+| `uart_init/uart_putc` | [mini_uart.c](../../hardwares/raspix/kernel/lib/bcm283x/src/mini_uart.c) — almost identical to yours |
 | `main()` | [_kernel_entry_c](../../kernel/kernel/src/kernel.c) — initializes memory, UART, the process table, loads init |
 
 Look at `mini_uart.c` in particular — the only difference from our code is

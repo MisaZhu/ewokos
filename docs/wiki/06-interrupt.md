@@ -70,7 +70,7 @@ Whatever the interrupt, the handling method is a fixed four-step template:
 ```
 
 Compare with the real code in EwokOS's Pi BSP
-([irq_pix.c](../../machines/raspix/kernel/bsp/pix/irq_pix.c), excerpt):
+([irq_pix.c](../../hardwares/raspix/kernel/bsp/pix/irq_pix.c), excerpt):
 
 ```c
 // ② Identify: check the status registers one by one
@@ -104,7 +104,7 @@ the platform layer:
 
 The Pi 3B, however, uses Broadcom's own interrupt controller (not a
 standard GIC), in
-[irq_pix.c](../../machines/raspix/kernel/bsp/pix/irq_pix.c):
+[irq_pix.c](../../hardwares/raspix/kernel/bsp/pix/irq_pix.c):
 
 ```c
 void irq_enable_pix(uint32_t irq) {
@@ -146,7 +146,7 @@ files are covered in Ch. 11) and defaults to 1024 — one timer interrupt
 **every ~0.98 ms**. That is the kernel's heartbeat.
 
 The Pi implementation
-([timer.c](../../machines/raspix/kernel/bsp/timer.c)) writes ARM's generic
+([timer.c](../../hardwares/raspix/kernel/bsp/timer.c)) writes ARM's generic
 timer registers directly:
 
 ```c
@@ -194,7 +194,7 @@ EwokOS's interrupt code comes in four layers with clear duties:
         │                  <arch>/arch/common/   generic layer calls: arch_irq_raw
         │                  src/irq.c             (which IRQ fired), arch_irq_timer_ack,
         │                                          irq_eoi_arch (EOI), …
-④ board layer              machines/raspix/bsp/  read the board's interrupt
+④ board layer              hardwares/raspix/bsp/  read the board's interrupt
                            irq_pix.c             registers; clear the flag, EOI
 ```
 
@@ -255,7 +255,7 @@ __irq_enable();
 
 ## 6.8 Exercises
 
-1. Boot the system under `machines/raspix/system`, run `ps`, and observe
+1. Boot the system under `hardwares/raspix/system`, run `ps`, and observe
    each process's `cpu` time statistics — they all come from the timer
    interrupt's bookkeeping;
 2. Read the `IRQ_TIMER0` branch in [irq.c](../../kernel/kernel/src/irq.c)

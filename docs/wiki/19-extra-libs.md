@@ -1,27 +1,29 @@
-# 19 EwokOS's Extra Libraries (sw.extra and projects)
+# 19 EwokOS's Extra Libraries (projects)
 
 > Language: **English** | [中文](19-extra-libs.zh.md)
 >
-> Goal: take stock of the libraries shipped in the two "extension"
-> submodules outside the core system — `sw.extra` (the extra software
-> suite) and `projects` (more applications): SDL2, curses, an HTML engine,
-> 3D, physics, a multimedia framework… This is the fourth article of the
-> "ewokos series", following [18](18-libs.md)'s core libraries.
+> Goal: take stock of the libraries shipped in the "extension"
+> submodule outside the core system — `projects` (more applications):
+> SDL2, an HTML engine, 3D, physics, a multimedia framework… This is the
+> fourth article of the "ewokos series", following [18](18-libs.md)'s
+> core libraries.
 
-The end of [18](18-libs.md) mentioned `sw.extra`. This chapter explains it
-together with `projects`: both are **independent git submodules**, not part
-of the core `system/` build chain, enabled on demand. They vendor a batch
-of "heavyweight" third-party libraries for advanced applications (a
+There used to be a second extension submodule, `sw.extra`; it has been
+**removed**. Its useful parts were absorbed into the main tree (curses
+into `system/gui/libs/`, SDL2/browser/git into `projects/`), and the rest
+(calculator, calendar, doom, mario_vm) was dropped. What remains is
+`projects`: an **independent git submodule**, not part of the core
+`system/` build chain, enabled on demand. It vendors a batch of
+"heavyweight" third-party libraries for advanced applications (a
 browser, a video player, 3D, emulators).
 
-## 19.1 The Two Extension Submodules
+## 19.1 The Extension Submodule
 
 | Submodule | Directory | Positioning | Built by default? |
 |--------|------|------|--------------|
-| **ewokos_extra** | [sw.extra/](../../sw.extra/) | the extra software suite: SDL2 multimedia, curses text UI, plus apps like vim / calculator / calendar | triggered separately by `make extra` |
-| **evokes.apps** | [projects/](../../projects/) | more applications: browser, video, screensaver, software 3D, plus a bunch of emulators and games | whatever `projects/Makefile`'s `DIRS` lists gets built |
+| **ewokos.projects** | [projects/](../../projects/) | more applications: browser, video, screensaver, software 3D, GPU API stacks, plus a bunch of emulators and games | whatever `projects/Makefile`'s `DIRS` lists gets built (via `make projs`) |
 
-Both follow the "manual, source-level dependency management" from Ch.
+It follows the "manual, source-level dependency management" from Ch.
 [16](16-libs-overview.md): third-party libraries are vendored into the
 directories as source, cross-compiled into static `.a` against the EwokOS
 SDK with customized Makefiles, then linked into their respective
@@ -34,34 +36,37 @@ build `system/` first before building the extensions.
 > extension libraries are "optional equipment" — you only compile them when
 > you want to run the corresponding applications.
 
-## 19.2 sw.extra's Libraries
+## 19.2 Where sw.extra's Libraries Went
 
-sw.extra's libraries are all in [sw.extra/libs/](../../sw.extra/libs/);
-the build list is in its [Makefile](../../sw.extra/libs/Makefile) (`DIRS =
-curses SDL2`).
+When `sw.extra` was removed, its libraries were relocated:
 
-### curses — Text Terminal UI
+| Old location | New location | Status |
+|---|---|---|
+| `sw.extra/libs/curses` | [system/gui/libs/curses/](../../system/gui/libs/curses/) | now a **core** gui library, built with the system |
+| `sw.extra`'s SDL2 family | [projects/sdl2/](../../projects/sdl2/) | built in the `projects` phase |
+| `sw.extra`'s browser (ewebrowser) | [projects/browser/](../../projects/browser/) | built in the `projects` phase |
+| `sw.extra`'s git | [projects/git/](../../projects/git/) | built in the `projects` phase |
+| `sw.extra/bin/vim` | [system/gui/bin/vim/](../../system/gui/bin/vim/) | rewritten as a small self-contained vim (no curses dependency) |
 
-[sw.extra/libs/curses/](../../sw.extra/libs/curses/) is a port of NetBSD
+### curses — Text Terminal UI (now a core library)
+
+[system/gui/libs/curses/](../../system/gui/libs/curses/) is a port of NetBSD
 curses, letting you draw "character interfaces" in a terminal (menus,
-panels, colored text) — the foundation of fullscreen text programs like
-vim. It consists of two static libraries:
+panels, colored text). It consists of two static libraries:
 
 | Library | Purpose |
 |----|------|
 | **libcurses** | screen drawing: windows, cursor, attributes, key input |
 | **libterminfo** | terminal capability handling: parses the terminfo database, outputs escape sequences via `tparm`/`tputs`; also provides a termcap compatibility layer (`tgetent`/`tgetstr`/`tgoto`, etc.) |
 
-> Companion apps: [sw.extra/bin/curse_test/](../../sw.extra/bin/curse_test/)
-> is curses's test program, while
-> [sw.extra/bin/vim/](../../sw.extra/bin/vim/) is the real "user".
+Since it now sits in `system/gui/libs`, it is built and staged into the
+SDK by the regular system build — no separate extension step needed.
 
 ### The SDL2 Family — a Cross-Platform Multimedia Layer
 
 [projects/sdl2/](../../projects/sdl2/) comes from the "Raspberry
 Pi Baremetal" port — a complete set of SDL2 and its official extension
-libraries, now built in the `projects` phase (the `sdltest` tool stays here
-in `sw.extra/bin/`):
+libraries, now built in the `projects` phase:
 
 | Library | Link name | Purpose |
 |----|--------|------|
@@ -77,14 +82,6 @@ in `sw.extra/bin/`):
 > The libraries and headers are installed into the system SDK
 > (`system/build_$(ARCH)/$(HW)/{lib,include/SDL2}`).
 
-### Others (Applications and Submodules)
-
-`sw.extra` also ships applications and tools — not "libraries" but worth
-knowing about: [apps/](../../sw.extra/apps/) (the calculator, the
-calendar), [bin/](../../sw.extra/bin/) (vim, doubao, curse_test),
-[x/xwm](../../sw.extra/x/) (a window manager). Additionally, `.gitmodules`
-declares **mario_vm** (a JavaScript VM submodule), fetched on demand.
-
 ## 19.3 projects' Libraries
 
 In `projects` ([projects/](../../projects/)), each application usually
@@ -93,8 +90,9 @@ libraries are **not in the core build chain** — they compile together with
 their own applications.
 
 > Note: `projects/Makefile`'s `DIRS` lists everything built by default
-> (sdl2, macemu, nesemu, opengl, opencl, vulkan, imgui, games, ereader,
-> video, cube, oled_saver, camera, browser, git). To build or clean only
+> (sdl2, minivmac, macemu, nesemu, opengl, opencl, vulkan, imgui, games,
+> ereader, video, cube, oled_saver, camera, browser, git, re3; saver and
+> nx11 are currently commented out). To build or clean only
 > selected projects, use `make projs <dir> ...` / `make clean projs <dir> ...`
 > from the machine's `system/` directory (see 19.5).
 
@@ -152,19 +150,19 @@ library's own [bin/mp4player.c](../../projects/video/libs/ffmpeg/bin/).
 
 ### Emulators and Games (No Dedicated libs)
 
-The **macemu / nesemu / minivmac / previous** (emulators) and **doom /
-cards / mine** (games) in `projects` **don't carry their own `libs/`
+The **macemu / nesemu / minivmac** (emulators) and **games** (`cards`,
+`mine`) in `projects` **don't carry their own `libs/`
 directories**: they link the core libraries directly (`EWOK_LIBC` /
 `EWOK_LIB_GRAPH` / `EWOK_LIB_X`); the few needing multimedia capabilities
-(e.g. `previous` links sw.extra's SDL2 family) additionally link the
-extension libraries. Their source code itself is a fine example of "porting
+additionally link the SDL2 family from `projects/sdl2`. Their source code
+itself is a fine example of "porting
 + adapting to EwokOS", suitable for advanced reading.
 
 ## 19.4 Extension-Library Quick Reference
 
 | I want to… | Use this library | Where |
 |--------|----------|------|
-| build fullscreen text/character UIs (menus, panels) | curses (libcurses + libterminfo) | `sw.extra/libs/curses` |
+| build fullscreen text/character UIs (menus, panels) | curses (libcurses + libterminfo) | `system/gui/libs/curses` (core) |
 | write games/multimedia with SDL (cross-platform) | SDL2 + image/mixer/ttf/gfx | `projects/sdl2` |
 | embed web/video widgets in a window | widget++ (WidgetWebview/WidgetVideo) | `projects/video/libs/widget++` |
 | render HTML/CSS pages | litehtml + gumbo | `projects/browser/libs` |
@@ -189,8 +187,7 @@ Extension libraries don't go into the core rootfs; the usage is
    links `-lSDL2 -lSDL2_image -lSDL2_mixer ...` in addition to
    `EWOK_LIB_GRAPH`/`EWOK_LIB_X`.
 
-> At the top level you can use `make extra` (in `sw.extra`) to trigger the
-> extension-suite build. `projects` is driven by `make projs` from the
+> `projects` is driven by `make projs` from the
 > machine's `system/` build directory: it builds every dir in
 > `projects/Makefile`'s `DIRS`, stages the apps into the rootfs and
 > refreshes `build_<arch>/`. Both building and cleaning accept project
@@ -212,10 +209,11 @@ Extension libraries don't go into the core rootfs; the usage is
 
 ## 19.6 Summary
 
-- **sw.extra** (the ewokos_extra submodule): `curses` (text UI), the
-  `SDL2` family (SDL2/image/mixer/ttf/gfx multimedia), plus apps like
-  vim/calculator/calendar and the mario_vm (JS VM) submodule;
-- **projects** (the evokes.apps submodule): libraries travel with their
+- The former **sw.extra** submodule is gone: `curses` (text UI) is now a
+  core gui library, the `SDL2` family (SDL2/image/mixer/ttf/gfx
+  multimedia), the browser and git live in `projects`, and vim was
+  rewritten as a small standalone editor in `system/gui/bin`;
+- **projects** (the ewokos.projects submodule): libraries travel with their
   apps — browser uses `litehtml`+`gumbo`, saver uses `cglm`+`ferox`, opengl
   uses `portablegl`+`imgui`+`glcommon`, video uses `ffmpeg` and the
   `widget++` extension widgets (WidgetWebview/WidgetVideo); emulators and

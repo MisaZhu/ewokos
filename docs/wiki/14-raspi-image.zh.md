@@ -40,7 +40,7 @@ core_freq=250        # 固定 GPU 时钟 → Mini UART 波特率稳定
 ## 14.2 构建所有产物
 
 ```bash
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make          # 生成 ../kernel/kernel8.img 和 rootfs
 > make sd       # 把 rootfs 打包成 root_aarch64.img（512MB ext3 镜像）
 ```
@@ -49,8 +49,8 @@ core_freq=250        # 固定 GPU 时钟 → Mini UART 波特率稳定
 
 | 文件 | 说明 |
 |------|------|
-| `machines/raspix/kernel/kernel8.img` | 内核（放分区 1） |
-| `machines/raspix/system/root_aarch64.img` | 根文件系统镜像（写入分区 2） |
+| `hardwares/raspix/kernel/kernel8.img` | 内核（放分区 1） |
+| `hardwares/raspix/system/root_aarch64.img` | 根文件系统镜像（写入分区 2） |
 
 > **重要避坑**：单独编译某个驱动/应用目录，只会更新
 > `system/build/aarch64/raspix/rootfs/` 下的文件，
@@ -75,7 +75,7 @@ FAT32（卷标 `bootfs`）→ 分区 2 用 `mke2fs -t ext3 -b 4096 -I 128` 格�
 ```bash
 # 1. 把固件和内核写进分区 1（FAT32，macOS 直接挂载）
 > cp tools/bootfs/raspix/* /Volumes/bootfs/
-> cp machines/raspix/kernel/kernel8.img /Volumes/bootfs/
+> cp hardwares/raspix/kernel/kernel8.img /Volumes/bootfs/
 > diskutil unmountDisk /dev/disk4
 ```
 
@@ -105,7 +105,7 @@ Linux 环境（或 Linux 虚拟机/QEMU）里写入。两种方式：
 > sudo mkfs.vfat -F 32 -n bootfs /dev/sdX1
 > sudo dd if=.../root_aarch64.img of=/dev/sdX2 bs=1M
 > sudo mount /dev/sdX1 /mnt/boot
-> sudo cp tools/bootfs/raspix/* machines/raspix/kernel/kernel8.img /mnt/boot/
+> sudo cp tools/bootfs/raspix/* hardwares/raspix/kernel/kernel8.img /mnt/boot/
 ```
 
 ## 14.5 接上串口，见证启动
@@ -159,7 +159,7 @@ kernel: init kernel malloc     ... [OK]
 3. 真机崩溃没有 GDB，串口日志是第一现场——养成在可疑路径加
    `klog/slog` 的习惯（第 15 章）；
 4. 不同型号差异：Pi2/3 的 MMIO 基址是 `0x3F000000`，Pi4 是 `0xFE000000`
-   ——这就是 [start.c](../../machines/raspix/kernel/bsp/start.c)
+   ——这就是 [start.c](../../hardwares/raspix/kernel/bsp/start.c)
    里按 CPU 型号分支映射页表的原因。
 
 ## 14.7 动手练习

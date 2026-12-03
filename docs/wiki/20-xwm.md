@@ -50,9 +50,10 @@ The benefits are immediate:
    window managers:
    [opencde](../../system/xwin/xwm/opencde/) (CDE style, the system
    default), [ewokwm](../../system/xwin/xwm/ewokwm/) (a modern style with
-   rounded corners + shadows), `mac1984`/`openlook` (in
-   [sw.extra/x/xwm/](../../sw.extra/x/xwm/), retro Macintosh and OpenLook
-   styles). Change one line of a boot script and the whole face changes;
+   rounded corners + shadows), [misawm](../../system/xwin/xwm/misawm/)
+   and [openlook](../../system/xwin/xwm/openlook/) (retro OpenLook
+   style) — all four live under `system/xwin/xwm/`. Change one line of a
+   boot script and the whole face changes;
 2. **If xwm crashes, the desktop survives**. After detecting xwm's death,
    xserverd automatically degrades into "undecorated mode" and keeps
    running (details in §20.7); the moment a new xwm starts, everything
@@ -439,7 +440,7 @@ int main(int argc, char** argv) {
 }
 ```
 
-3. Edit `machines/<your machine>/system/etc/x/xinit.rd`:
+3. Edit `hardwares/<your machine>/system/etc/x/xinit.rd`:
 
 ```sh
 @export XTHEME=mywm

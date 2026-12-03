@@ -79,7 +79,7 @@ static void switch_root(void) {
 ### `.rd` 脚本语法
 
 以树莓派的基础版启动脚本
-[etc/basic/init.rd](../../machines/raspix/system/etc/basic/init.rd) 为例：
+[etc/basic/init.rd](../../hardwares/raspix/system/etc/basic/init.rd) 为例：
 
 ```sh
 @/bin/ipcserv /drivers/raspix/uartd  /dev/tty0   # 串口驱动（终端）
@@ -106,7 +106,7 @@ static void switch_root(void) {
 | `@echo ...` | 打印 |
 
 完整版系统（带图形）的脚本在
-[etc/xwin/init.rd](../../machines/raspix/system/etc/xwin/init.rd)，
+[etc/xwin/init.rd](../../hardwares/raspix/system/etc/xwin/init.rd)，
 里面会依次启动显示驱动、字体、开机画面（splash）、X 服务器……
 每条 `@/bin/splash -m "..." -p xx` 就是开机进度条更新一次。
 
@@ -167,10 +167,10 @@ init(pid 0):
 一个很有成就感的实验——修改启动流程：
 
 ```bash
-> cd machines/raspix/system/etc/basic
+> cd hardwares/raspix/system/etc/basic
 > 编辑 init.rd，加一行：
   @echo Hello from my init script!
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make && make sd          # 重新构建并打包镜像
 > make run
 ```

@@ -33,8 +33,8 @@ SD 卡本质上是一串可以按扇区（512 字节）读写的存储器，
 ```
 
 树莓派的实现在
-[bsp/sd.c](../../machines/raspix/kernel/bsp/sd.c) 与
-[bcm283x/src/sd.c](../../machines/raspix/kernel/lib/bcm283x/src/sd.c)（含初始化序列、
+[bsp/sd.c](../../hardwares/raspix/kernel/bsp/sd.c) 与
+[bcm283x/src/sd.c](../../hardwares/raspix/kernel/lib/bcm283x/src/sd.c)（含初始化序列、
 时钟协商等繁琐细节，初学可跳过内部，记住接口）：
 
 ```c

@@ -188,16 +188,19 @@ Grid  Columns  Split  Splitter  Stage  Blank  SpriteAnim  SpriteWin
 | NTP 校时 | ntpc | `-lntpc` |
 | 用 C++ / STL / 对象-JSON 绑定 | c++ / stl / object++ | `-lewokstl` 等 |
 
-## 18.6 还有更多：sw.extra 里的第三方套件
+## 18.6 还有更多：projects 里的第三方套件
 
 本章列的是**核心系统自带**的库。仓库里还有一个独立的子模块
-[sw.extra/](../../sw.extra/)，收录了更大的第三方套件与应用，例如：
+[projects/](../../projects/)，收录了更大的第三方套件与应用，例如：
 
-- **SDL2**（[projects/sdl2/](../../projects/sdl2/)，随 `projects` 阶段构建）——跨平台多媒体/游戏开发层，其 `sdltest` 程序留在 `sw.extra`；
-- **curses**（[sw.extra/libs/curses/](../../sw.extra/libs/curses/)）——文本终端 UI（`libcurses` + `libterminfo`）；
-- **vim**、计算器、日历等应用（`widget++` 的扩展控件则在 `projects` 里，见 [19](19-extra-libs.zh.md)）。
+- **SDL2**（[projects/sdl2/](../../projects/sdl2/)，随 `projects` 阶段构建）——跨平台多媒体/游戏开发层；
+- **litehtml/gumbo**（浏览器）、**ffmpeg**（视频）、**portablegl**（3D）与 `widget++` 的扩展控件——见 [19](19-extra-libs.zh.md)。
 
-它们同样以源码 vendored、用定制 Makefile 交叉编译，但属于"扩展软件"，
+原来的 `sw.extra` 子模块已被移除：**curses**
+（[system/gui/libs/curses/](../../system/gui/libs/curses/)，`libcurses` + `libterminfo`）
+现在是核心 gui 库，**vim** 则在 [system/gui/bin/vim/](../../system/gui/bin/vim/)。
+
+`projects` 里的套件同样以源码 vendored、用定制 Makefile 交叉编译，但属于"扩展软件"，
 不在核心 `system/` 构建链里，按需启用。
 
 ## 18.7 本章小结
@@ -209,7 +212,7 @@ Grid  Columns  Split  Splitter  Stage  Blank  SpriteAnim  SpriteWin
   输入 keyb/mouse、音频 minimp3/ogg/vorbis，统一由 `EWOK_LIB_GRAPH` 链接；
 - **窗口库**（`xwin/libs`）：x → x++ → widget++（丰富 C++ 控件），由 `EWOK_LIB_X` 链接；
 - **网络库**（`network/libs`）：socket、ntpc、wolfssl、libtinyhttpsc、libwebsockets；
-- 更大的第三方套件（SDL2、curses、vim……）在独立子模块 `sw.extra/`。
+- 更大的第三方套件（SDL2、litehtml、ffmpeg……）在独立子模块 `projects/`；curses 现已并入 `gui/libs`。
 
 至此"ewokos 系列"三篇完结：你已经有了一张从 libc 到各类常用库的完整地图。
 接下来做什么？回到 [15 调试与进阶](15-debug.zh.md)，或挑一个库读它的源码——

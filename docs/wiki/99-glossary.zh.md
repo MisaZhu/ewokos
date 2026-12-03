@@ -148,7 +148,7 @@
 | **wsr / winr** | Workspace / Window Rect | 工作区矩形（应用绘制区）/ 窗口外框矩形（含标题栏、边框、阴影，由 xwm 计算）。 | 20 章 |
 | **frame_g** | Frame Graph | 每窗口的装饰层共享内存画布，xwm 在其上绘制标题栏/按钮/边框。 | 20 章 |
 | **热区 / frame areas** | — | 标题栏、关闭/最大化/最小化按钮、缩放角的命中测试矩形，xwm 计算、xserverd 缓存。 | 20 章 |
-| **主题 / theme** | — | 窗口外观风格包（ewokwm、mac1984、openlook 等），由 `XTHEME` 选择。 | 13 章 |
+| **主题 / theme** | — | 窗口外观风格包（ewokwm、misawm、openlook 等），由 `XTHEME` 选择。 | 13 章 |
 | **ARGB** | Alpha-Red-Green-Blue | 每像素 32 位：8 位透明度+三通道颜色。 | 13 章 |
 | **字体渲染 / font** | — | 把字符轮廓转成像素点阵，由 fontd 服务提供。 | 13 章 |
 
@@ -156,7 +156,7 @@
 
 | 术语 | 英文全称 | 含义与解释 | 出现于 |
 |---|---|---|---|
-| **BSP** | Board Support Package | 板级支持包：点亮特定板子芯片的每机器库/代码层；EwokOS 每个 GPU 家族在 `machines/<vendor>/<hw>` 下各有自己的 BSP。 | 27/28 章 |
+| **BSP** | Board Support Package | 板级支持包：点亮特定板子芯片的每机器库/代码层；EwokOS 每个 GPU 家族在 `hardwares/<vendor>/<hw>` 下各有自己的 BSP。 | 27/28 章 |
 | **V3D** | — | Broadcom VideoCore 的 3D/计算块；版本 2.1（Pi 3）、4.2（Pi 4）、7.1（Pi 5）。 | 27 章 |
 | **QPU** | — | V3D 的 SIMD 向量处理单元；kernel 即 QPU 指令流。 | 27 章 |
 | **CSD** | Compute Shader Dispatch | 计算着色器派发：V3D 4.2+ 启动 compute kernel 的机制（Pi 5 的全部 GPU 工作都走它）。 | 27 章 |

@@ -43,7 +43,7 @@ core_freq=250        # fixed GPU clock → stable Mini UART baud rate
 ## 14.2 Building All the Artifacts
 
 ```bash
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make          # produces ../kernel/kernel8.img and the rootfs
 > make sd       # packs the rootfs into root_aarch64.img (a 512MB ext3 image)
 ```
@@ -52,8 +52,8 @@ Where the artifacts live:
 
 | File | Description |
 |------|------|
-| `machines/raspix/kernel/kernel8.img` | the kernel (goes to partition 1) |
-| `machines/raspix/system/root_aarch64.img` | the root filesystem image (written to partition 2) |
+| `hardwares/raspix/kernel/kernel8.img` | the kernel (goes to partition 1) |
+| `hardwares/raspix/system/root_aarch64.img` | the root filesystem image (written to partition 2) |
 
 > **Important pitfall**: building a single driver/app directory only
 > updates the files under `system/build/aarch64/raspix/rootfs/` — it does
@@ -80,7 +80,7 @@ Then:
 ```bash
 # 1. Write the firmware and kernel into partition 1 (FAT32; macOS mounts it directly)
 > cp tools/bootfs/raspix/* /Volumes/bootfs/
-> cp machines/raspix/kernel/kernel8.img /Volumes/bootfs/
+> cp hardwares/raspix/kernel/kernel8.img /Volumes/bootfs/
 > diskutil unmountDisk /dev/disk4
 ```
 
@@ -110,7 +110,7 @@ in a Linux environment (or a Linux VM/QEMU). Two ways:
 > sudo mkfs.vfat -F 32 -n bootfs /dev/sdX1
 > sudo dd if=.../root_aarch64.img of=/dev/sdX2 bs=1M
 > sudo mount /dev/sdX1 /mnt/boot
-> sudo cp tools/bootfs/raspix/* machines/raspix/kernel/kernel8.img /mnt/boot/
+> sudo cp tools/bootfs/raspix/* hardwares/raspix/kernel/kernel8.img /mnt/boot/
 ```
 
 ## 14.5 Hook Up the Serial Cable and Witness the Boot
@@ -170,7 +170,7 @@ Experience from practice:
    build the habit of adding `klog/slog` on suspicious paths (Ch. 15);
 4. Model differences: Pi2/3's MMIO base is `0x3F000000`, Pi4's is
    `0xFE000000` — that's why
-   [start.c](../../machines/raspix/kernel/bsp/start.c) branches on the CPU
+   [start.c](../../hardwares/raspix/kernel/bsp/start.c) branches on the CPU
    model when mapping the page tables.
 
 ## 14.7 Exercises

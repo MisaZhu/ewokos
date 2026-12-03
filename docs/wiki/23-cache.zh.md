@@ -250,7 +250,7 @@ void flush_tlb_nosweep(void) {
 
 ## 23.6 ARMv7：可缓存页表走查改造
 
-ARMv7（`raspix`、`machine.virt` arm32）最初以**非缓存**方式走查页表：
+ARMv7（`raspix`、`porting.qemu` arm32）最初以**非缓存**方式走查页表：
 `__set_translation_table_base` 把 `TTBR0`（Translation Table Base Register，翻译表基址
 寄存器）的 IRGN/RGN/S 位全留为零。这意味着走查器直接从 DRAM 读页表。但内核是通过它的
 *可缓存*线性映射（`P2V`）写 PTE 的，于是一条脏 PTE 行可能滞留在 D-cache 中而走查器永远

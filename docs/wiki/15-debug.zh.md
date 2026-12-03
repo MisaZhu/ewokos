@@ -38,7 +38,7 @@ QEMU + GDB 是内核调试的瑞士军刀（第 02 章装好了环境）：
 
 ```bash
 # 终端 1
-> cd machines/raspix/kernel
+> cd hardwares/raspix/kernel
 > make debug          # QEMU 停在第一条指令，等 GDB
 
 # 终端 2
@@ -107,8 +107,8 @@ QEMU + GDB 是内核调试的瑞士军刀（第 02 章装好了环境）：
 
 ### 挑战级
 7. **实现一个新文件系统**（如简易的 FAT），作为新的挂载点服务；
-8. **给窗口系统写一个新主题/新应用**（参考 `projects/` 与 `sw.extra/`）；
-9. **移植到新板子**：照着 `machines/` 里任一套写启动代码与驱动——
+8. **给窗口系统写一个新主题/新应用**（参考 `projects/` 与 `system/xwin/`）；
+9. **移植到新板子**：照着 `hardwares/` 里任一套写启动代码与驱动——
    这是操作系统工程师的毕业作品。
 
 ### 延伸阅读

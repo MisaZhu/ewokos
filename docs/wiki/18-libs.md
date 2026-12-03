@@ -200,24 +200,27 @@ Network protocols and upper-level application protocols
 | synchronize time over NTP | ntpc | `-lntpc` |
 | use C++ / STL / object-JSON binding | c++ / stl / object++ | `-lewokstl` etc. |
 
-## 18.6 And More: Third-Party Suites in sw.extra
+## 18.6 And More: Third-Party Suites in projects
 
 What this chapter lists are the libraries **shipped with the core system**.
 The repo also has a separate submodule
-[sw.extra/](../../sw.extra/), collecting larger third-party suites and
+[projects/](../../projects/), collecting larger third-party suites and
 applications, for example:
 
 - **SDL2** ([projects/sdl2/](../../projects/sdl2/), built
   in the `projects` phase) — a cross-platform multimedia/game development
-  layer; its `sdltest` program lives in `sw.extra`;
-- **curses** ([sw.extra/libs/curses/](../../sw.extra/libs/curses/)) — text
-  terminal UI (`libcurses` + `libterminfo`);
-- **vim**, a calculator, a calendar, and other applications (the `widget++`
-  extension widgets are in `projects`, see [19](19-extra-libs.md)).
+  layer;
+- **litehtml/gumbo** (browser), **ffmpeg** (video), **portablegl** (3D) and
+  the `widget++` extension widgets — see [19](19-extra-libs.md).
 
-They are likewise vendored as source and cross-compiled with customized
-Makefiles, but they count as "extended software" — not part of the core
-`system/` build chain, enabled on demand.
+The former `sw.extra` submodule has been removed: **curses**
+([system/gui/libs/curses/](../../system/gui/libs/curses/), `libcurses` +
+`libterminfo`) is now a core gui library, and **vim** lives in
+[system/gui/bin/vim/](../../system/gui/bin/vim/).
+
+The `projects` suites are likewise vendored as source and cross-compiled
+with customized Makefiles, but they count as "extended software" — not
+part of the core `system/` build chain, enabled on demand.
 
 ## 18.7 Summary
 
@@ -232,8 +235,8 @@ Makefiles, but they count as "extended software" — not part of the core
   widgets), linked via `EWOK_LIB_X`;
 - **Network libraries** (`network/libs`): socket, ntpc, wolfssl,
   libtinyhttpsc, libwebsockets;
-- Bigger third-party suites (SDL2, curses, vim…) are in the separate
-  submodule `sw.extra/`.
+- Bigger third-party suites (SDL2, litehtml, ffmpeg…) are in the separate
+  submodule `projects/`; curses is now part of `gui/libs`.
 
 That concludes the three articles of the "ewokos series": you now hold a
 complete map from libc to the common libraries. What next? Go back to

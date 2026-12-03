@@ -129,7 +129,7 @@ sleep ...`.
 ### Step 4: Build and Run
 
 ```bash
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make basic      # rebuild only the basic layer (fast). After a first build
                   # or big changes, a full make is recommended
 > make sd         # pack the rootfs into the SD image
@@ -152,7 +152,7 @@ my pid = 42
 > **Pitfall warning**: running `make` only in a driver or app directory
 > does **not** automatically update the image file used for
 > flashing/running. After changing code you must go back to
-> `machines/raspix/system` and re-run `make sd`, or you'll still be running
+> `hardwares/raspix/system` and re-run `make sd`, or you'll still be running
 > the old program.
 
 ## 12.4 Advanced Play

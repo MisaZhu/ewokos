@@ -32,7 +32,7 @@
 让 GPU 固件把它放到内存 0x80000，然后 CPU 从那里开始跑**。
 
 仓库里的对应配置见
-[config.mk](../../machines/raspix/kernel/config.mk)：
+[config.mk](../../hardwares/raspix/kernel/config.mk)：
 
 ```make
 ARCH        = aarch64
@@ -355,8 +355,8 @@ Hello, OS! I am a bare-metal kernel.
 | 本章手写代码 | EwokOS 对应实现 |
 |-------------|----------------|
 | `start.S` | [boot.S](../../kernel/platform/aarch64/arch/v8/boot.S) —— 同样关中断、设栈、停从核，但还要处理 EL2→EL1 特权级切换（第 04 章） |
-| 链接脚本 `kernel.ld` | [mkos.lds.S](../../machines/raspix/kernel/mkos.lds.S) —— 地址由 `config.mk` 的 `LOAD_ADDRESS` 传入 |
-| `uart_init/uart_putc` | [mini_uart.c](../../machines/raspix/kernel/lib/bcm283x/src/mini_uart.c) —— 几乎和你写的一模一样 |
+| 链接脚本 `kernel.ld` | [mkos.lds.S](../../hardwares/raspix/kernel/mkos.lds.S) —— 地址由 `config.mk` 的 `LOAD_ADDRESS` 传入 |
+| `uart_init/uart_putc` | [mini_uart.c](../../hardwares/raspix/kernel/lib/bcm283x/src/mini_uart.c) —— 几乎和你写的一模一样 |
 | `main()` | [_kernel_entry_c](../../kernel/kernel/src/kernel.c) —— 初始化内存、串口、进程表，加载 init |
 
 重点看 `mini_uart.c`，它和我们的代码唯一的不同是寄存器基地址：

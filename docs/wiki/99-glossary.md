@@ -150,7 +150,7 @@
 | **wsr / winr** | Workspace / Window Rect | The workspace rect (where the app draws) / the window outer-frame rect (including title bar, borders, shadow; computed by xwm). | Ch. 20 |
 | **frame_g** | Frame Graph | Each window's decoration-layer shared-memory canvas, on which xwm draws the title bar/buttons/borders. | Ch. 20 |
 | **frame areas (hot zones)** | — | The hit-test rectangles for the title bar, close/maximize/minimize buttons, and resize corner — computed by xwm, cached by xserverd. | Ch. 20 |
-| **theme** | — | A window-appearance style pack (ewokwm, mac1984, openlook, etc.), chosen by `XTHEME`. | Ch. 13 |
+| **theme** | — | A window-appearance style pack (ewokwm, misawm, openlook, etc.), chosen by `XTHEME`. | Ch. 13 |
 | **ARGB** | Alpha-Red-Green-Blue | 32 bits per pixel: 8 bits of alpha + three color channels. | Ch. 13 |
 | **font rendering** | — | Turning character outlines into pixel rasters, provided by the fontd service. | Ch. 13 |
 
@@ -158,7 +158,7 @@
 
 | Term | Full name | Meaning and explanation | Appears in |
 |---|---|---|---|
-| **BSP** | Board Support Package | The per-machine library/code layer that brings a specific board's silicon up; in EwokOS each GPU family has its own BSP under `machines/<vendor>/<hw>`. | Ch. 27/28 |
+| **BSP** | Board Support Package | The per-machine library/code layer that brings a specific board's silicon up; in EwokOS each GPU family has its own BSP under `hardwares/<vendor>/<hw>`. | Ch. 27/28 |
 | **V3D** | — | Broadcom VideoCore's 3D/compute block; versions 2.1 (Pi 3), 4.2 (Pi 4), 7.1 (Pi 5). | Ch. 27 |
 | **QPU** | — | The V3D's SIMD vector processing unit; kernels are QPU instruction streams. | Ch. 27 |
 | **CSD** | Compute Shader Dispatch | The V3D 4.2+ mechanism that launches compute kernels (used for all Pi 5 GPU work). | Ch. 27 |

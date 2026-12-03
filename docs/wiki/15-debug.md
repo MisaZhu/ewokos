@@ -42,7 +42,7 @@ set up in Ch. 02):
 
 ```bash
 # terminal 1
-> cd machines/raspix/kernel
+> cd hardwares/raspix/kernel
 > make debug          # QEMU stops at the first instruction, waiting for GDB
 
 # terminal 2
@@ -119,9 +119,9 @@ You've mastered the main line. Below are directions from easy to hard:
 7. **Implement a new filesystem** (e.g. a simple FAT) as a new mount-point
    service;
 8. **Write a new theme or a new app for the window system** (refer to
-   `projects/` and `sw.extra/`);
+   `projects/` and `system/xwin/`);
 9. **Port to a new board**: write boot code and drivers following any set
-   in `machines/` — this is an OS engineer's graduation project.
+   in `hardwares/` — this is an OS engineer's graduation project.
 
 ### Further Reading
 - *ARM Architecture Reference Manual (ARMv8-A)* — authoritative but heavy;

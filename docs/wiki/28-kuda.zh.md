@@ -35,12 +35,12 @@ KUDA 让 CUDA driver API 代码在 EwokOS 上**源码级原样**编译运行：�
 | 内置 CPU 模拟后端 | [`projects/kuda/libs/kuda/src/backend_sim.c`](../../projects/kuda/libs/kuda/src/backend_sim.c) |
 | 模拟模块描述符格式 | [`projects/kuda/libs/kuda/include/kuda_sim.h`](../../projects/kuda/libs/kuda/include/kuda_sim.h) |
 | 弱符号 BSP 兜底 | [`projects/kuda/libs/kuda/src/bsp_default.c`](../../projects/kuda/libs/kuda/src/bsp_default.c) |
-| Adreno 690 KUDA BSP | [`machines/qcom/8gen3/system/libs/kuda/src/backend.c`](../../machines/qcom/8gen3/system/libs/kuda/src/backend.c)、[`image.c`](../../machines/qcom/8gen3/system/libs/kuda/src/image.c) |
-| `ops.q8b` 镜像格式 | [`machines/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h`](../../machines/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h) |
-| 宿主端算子镜像生成器 | [`machines/qcom/8gen3/system/libs/kuda/tools/generate.c`](../../machines/qcom/8gen3/system/libs/kuda/tools/generate.c) + `shaders/*.comp` |
-| 板级测试/基准应用 | [`machines/qcom/8gen3/system/libs/kuda/test/vec_add.c`](../../machines/qcom/8gen3/system/libs/kuda/test/vec_add.c) |
-| GA10B 对 cubin/QMD 的复用 | [`machines/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c`](../../machines/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c) |
-| 板级测试流程与实测结果 | [`q8b-kuda-test-flow.md`](../../machines/qcom/8gen3/docs/q8b-kuda-test-flow.md)、[`q8b-kuda-gemv-optimization.md`](../../machines/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md)、[`q8b-rebuild-llm-report-20261201.md`](../../machines/qcom/8gen3/docs/q8b-rebuild-llm-report-20261201.md) |
+| Adreno 690 KUDA BSP | [`hardwares/qcom/8gen3/system/libs/kuda/src/backend.c`](../../hardwares/qcom/8gen3/system/libs/kuda/src/backend.c)、[`image.c`](../../hardwares/qcom/8gen3/system/libs/kuda/src/image.c) |
+| `ops.q8b` 镜像格式 | [`hardwares/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h`](../../hardwares/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h) |
+| 宿主端算子镜像生成器 | [`hardwares/qcom/8gen3/system/libs/kuda/tools/generate.c`](../../hardwares/qcom/8gen3/system/libs/kuda/tools/generate.c) + `shaders/*.comp` |
+| 板级测试/基准应用 | [`hardwares/qcom/8gen3/system/libs/kuda/test/vec_add.c`](../../hardwares/qcom/8gen3/system/libs/kuda/test/vec_add.c) |
+| GA10B 对 cubin/QMD 的复用 | [`hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c) |
+| 板级测试流程与实测结果 | [`q8b-kuda-test-flow.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-test-flow.md)、[`q8b-kuda-gemv-optimization.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md)、[`q8b-rebuild-llm-report-20261201.md`](../../hardwares/qcom/8gen3/docs/q8b-rebuild-llm-report-20261201.md) |
 
 ---
 
@@ -78,9 +78,9 @@ array/纹理、图形互操作、统一/托管内存、IPC 句柄、CUDA graph�
    内置: backend_sim.c (CPU 兜底，永远在场)
         │  struct kuda_backend 虚表 (internal.h)
         ▼
- libkudabsp.a  (machines/<vendor>/<hw>/system/libs/kuda —— 每机器一份)
+ libkudabsp.a  (hardwares/<vendor>/<hw>/system/libs/kuda —— 每机器一份)
    二进制镜像解析、设备模型、硬件提交、算子集
-   今天: machines/qcom/8gen3 (Adreno 690)
+   今天: hardwares/qcom/8gen3 (Adreno 690)
 ```
 
 核心只通过 `struct kuda_backend` 虚表与后端对话——覆盖 probe、设备查询、
@@ -93,7 +93,7 @@ array/纹理、图形互操作、统一/托管内存、IPC 句柄、CUDA graph�
 *相同的限制*）。`bsp_default.c` 提供**弱符号兜底**，只链核心也能活。要把
 强定义从 BSP 归档里拉出来，机器 Makefile 把 BSP 库放在 `--start-group`
 内、`libkuda.a` *之前*，并强制引用——下面是
-`machines/qcom/8gen3/system/libs/kuda/Makefile` 里真实的链接行：
+`hardwares/qcom/8gen3/system/libs/kuda/Makefile` 里真实的链接行：
 
 ```make
 $(LD) -Ttext=100 $< -u kuda_backend_bsp -u kuda_sim_module_ops \
@@ -167,7 +167,7 @@ GPU 版，`-DKUDA_SIM` 编出 C 孪生体）名副其实是*可选*的：缺席�
 
 ## 28.5 Adreno 690 BSP：GLSL compute 上的 CUDA 形态算子
 
-已交付的硬件后端位于 `machines/qcom/8gen3/system/libs/kuda`，走与 OpenCL
+已交付的硬件后端位于 `hardwares/qcom/8gen3/system/libs/kuda`，走与 OpenCL
 相同的 `g2dd` / `g2dclient` 计算路径（[27.4](27-gpu.zh.md)）。
 
 **探测与设备模型。** `q8b_probe` 要求环境里有 `ADRENO_ENABLE` *且*
@@ -205,7 +205,7 @@ CUDA grid 换算成 workgroup（尊重记录里的 `local_size` 与 `rows_per_gr
 step 的诸发射构建进同一个 IB，且上一次提交还在执行时就开始构建）与
 **ring 排队**（用第二个暂存 IB 先敲门铃，再等上一个 fence）。板级 A/B
 数据见
-[`q8b-kuda-gemv-optimization.md`](../../machines/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md)。
+[`q8b-kuda-gemv-optimization.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md)。
 
 **算子集就是一套 LLM decode 栈。** `shaders/` 里有 `vec_add`、`vec_mul`、
 `gemv`（General Matrix-Vector multiply，通用矩阵-向量乘）、`rmsnorm`
@@ -245,14 +245,14 @@ Meta Data，队列元数据）v3.0 构建器发射（其头注释点名
 
 ```sh
 # 核心 + BSP + 默认 ops.q8b 镜像
-make -C machines/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64
+make -C hardwares/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64
 # 板级测试应用（在 gui 库装好 libg2dclient 之后构建）
-make -C machines/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64 test
+make -C hardwares/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64 test
 # 改过 shaders/*.comp 后重新生成算子镜像（宿主工具链）
-make -C machines/qcom/8gen3/system/libs/kuda -f tools/Makefile.host image
+make -C hardwares/qcom/8gen3/system/libs/kuda -f tools/Makefile.host image
 ```
 
-板上运行（[`q8b-kuda-test-flow.md`](../../machines/qcom/8gen3/docs/q8b-kuda-test-flow.md)
+板上运行（[`q8b-kuda-test-flow.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-test-flow.md)
 里的 `.rd` profile 会带着 `ADRENO_ENABLE=1` 启动 `g2dd`）：
 
 ```sh

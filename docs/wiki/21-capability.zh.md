@@ -180,7 +180,7 @@ EwokOS 的答案：**把策略灌进内核，让内核在每次 exec 时自己�
     命中就把声明的 cap 直接构建进新 cnode —— 发票完成
 ```
 
-策略文件长这样（[machine.virt 的真实配置](../../machine.virt/system/etc/basic/cap.json)，节选）：
+策略文件长这样（[porting.qemu 的真实配置](../../porting.qemu/system/etc/basic/cap.json)，节选）：
 
 ```json
 {

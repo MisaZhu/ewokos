@@ -23,7 +23,7 @@ adds runtime dynamic loading without giving up its static-link design.
 The short version: EwokOS does **not** grow an `ld.so`. Instead `dlopen()` is a
 plain library (`libdl`) that does, in user space, the subset of a dynamic
 linker's job that a plugin actually needs, on top of two new kernel primitives.
-It is implemented and boot-verified on **AArch64** (`machine.virt`); the
+It is implemented and boot-verified on **AArch64** (`porting.qemu`); the
 self-test `bin/dltest` reports **94 checks, 0 failures** under QEMU.
 
 Every code reference below points at a real file:
@@ -208,7 +208,7 @@ const dl_symbol_t __ewok_dl_abi[] = {
     { "printf", (uintptr_t)(void *)SYM_printf },
     …
 };
-const uint32_t __ewok_dl_abi_count = …;   /* ~730 on machine.virt */
+const uint32_t __ewok_dl_abi_count = …;   /* ~730 on porting.qemu */
 ```
 
 The references are emitted **strong, not weak** — and that is the whole
@@ -264,7 +264,7 @@ at first call.
 
 **Protect (W^X pass).** After `__clear_cache`, `dl_elf_protect` re-`mprotect`s
 each recorded `PT_LOAD` to its own permission — text becomes R+X, data RW —
-using the real kernel page size from `getpagesize()` (16 KB on `machine.virt`,
+using the real kernel page size from `getpagesize()` (16 KB on `porting.qemu`,
 which now reports the true value via `sys_info` rather than a hard-coded 4096).
 
 **Init/fini.** EwokOS's own `_start` never runs `.init_array`, so `dl_run_init`
@@ -341,7 +341,7 @@ works and searches the global scope); `dlerror()` is per-process, not per-thread
 ## 25.10 The self-test: what "94 checks, 0 failures" proves
 
 [`bin/dltest`](../../system/basic/bin/dltest/) is written to be *evidence*, not a
-demo. It prints a machine-greppable verdict and is run at boot on `machine.virt`.
+demo. It prints a machine-greppable verdict and is run at boot on `porting.qemu`.
 Among the plugins it ships: `libdlplug_a.so` (exercises every relocation type,
 `.init_array`/`.fini_array`, an intra-object PLT call, a host callback, and
 `dl_host_lookup`), `libdlplug_b.so` (`DT_NEEDED` on A, cross-object JUMP_SLOT and
@@ -357,7 +357,7 @@ What the passing run demonstrates:
   sonames dedup to one shared instance, and init/fini order is dependent-first.
 - **Read-only text is enforced** — the separate `wxfault` invocation stores into
   a plugin's read-only text and takes a real fault, and the kernel kills the
-  process. On AArch64 (`machine.virt`) that is a permission data abort
+  process. On AArch64 (`porting.qemu`) that is a permission data abort
   (`ESR 0x9200004f` = permission fault, level 3, write); because read-only text
   now holds on every arch, the x86 and arm32 dltest runs take the equivalent
   write-to-read-only fault instead of the old silent heap write.

@@ -97,10 +97,10 @@
 **注意**：内核 `drivers/gpu/drm/msm` 为 GPL-2.0-only（只读参考勿拷贝）；`msm_drm.h` uAPI 头文件按 MIT 可移植；Mesa freedreno/turnip 为 MIT 可复用。
 
 
-## 24.7 已落地实现（EwokOS `machines/qcom/8gen3/`）
+## 24.7 已落地实现（EwokOS `hardwares/qcom/8gen3/`）
 
 2026-10 已在 EwokOS 树内落地第一里程碑，源码与构建说明见
-`machines/qcom/8gen3/README.md`。要点：
+`hardwares/qcom/8gen3/README.md`。要点：
 
 | 项 | 实现 |
 |---|---|
@@ -115,8 +115,8 @@ QEMU 测试使用 QCOM8GEN3 的同一份代码，仅把 RAM_BASE/PL011/GICv2 换
 （`TEST_QEMU=1`）；QCOM 专属的 GENI/GICv3/PSCI/UFS/GOP 仍需实机确认。
 
 U 盘根文件系统使用 ext2/ext3 分区，目录内容直接对应完整 `rootfs`（至少要有
-`/etc/init.rd`、`/sbin`、`/drivers` 等）。先编译 `machines/qcom/8gen3/kernel` 和
-`machines/qcom/8gen3/system`，再执行 `make -C machines/qcom/8gen3/efi`，生成
+`/etc/init.rd`、`/sbin`、`/drivers` 等）。先编译 `hardwares/qcom/8gen3/kernel` 和
+`hardwares/qcom/8gen3/system`，再执行 `make -C hardwares/qcom/8gen3/efi`，生成
 `efi/BOOTAA64.EFI`、`efi/kernel.bin` 和 16 MB 的 `efi/initramfs.img`。
 EFI Makefile 检查已有产物，缺失时提示先编译 kernel/system。
 
@@ -172,7 +172,7 @@ EFI Makefile 检查已有产物，缺失时提示先编译 kernel/system。
 QCOM8GEN3 的两个 M.2 M-key 槽由固件完成 PCIe 控制器/链路/iATU/BAR 配置，
 EwokOS 侧保持纯用户态驱动：
 
-- `machines/qcom/8gen3/system/libs/bsp/src/nvme.c`：ECAM 枚举 → BAR0 映射 →
+- `hardwares/qcom/8gen3/system/libs/bsp/src/nvme.c`：ECAM 枚举 → BAR0 映射 →
   admin/I/O 队列 → identify → 批量读流水线；`nvprobe` 为实机探针。
 - 内核只加了一条放行：`check_mem_map_arch()` 允许 pcie2a（`0x5_0000_0000`
   ECAM / `0x5_1000_0000` / `0x5_2000_0000`）与 pcie3b（`0x4_4000_0000` …）
@@ -202,7 +202,7 @@ EwokOS 侧保持纯用户态驱动：
 根因在 `bsp_eth.c` 的 RX 环，待单独修。
 
 **代码/命令**：`nvprobe scan|gpt|bench [MB]|verify [MB]`；`make -C
-machines/qcom/8gen3/system/drivers/nvprobe`。下一步是 `nvmed` 块设备 daemon /
+hardwares/qcom/8gen3/system/drivers/nvprobe`。下一步是 `nvmed` 块设备 daemon /
 `sdfsd` NVMe 后端与写路径。
 
 ## 24.9 Vulkan GPU 调度实证（Adreno 690 全屏卡死根因与修复）

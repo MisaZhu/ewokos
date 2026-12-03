@@ -118,7 +118,7 @@ clean:
 ### 第 4 步：构建并运行
 
 ```bash
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make basic      # 只重建基础层（快）。首次或大改后建议 make 全量
 > make sd         # 把 rootfs 打包进 SD 镜像
 > make run
@@ -138,7 +138,7 @@ my pid = 42
 ```
 
 > **避坑提醒**：只 `make` 驱动或应用目录，**不会**自动更新烧录/运行用的
-> 镜像文件。改完代码必须回到 `machines/raspix/system` 重新 `make sd`，
+> 镜像文件。改完代码必须回到 `hardwares/raspix/system` 重新 `make sd`，
 > 否则跑的还是旧程序。
 
 ## 12.4 进阶玩法

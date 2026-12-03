@@ -35,12 +35,12 @@ Every code reference below points at a real file:
 | Built-in CPU simulation backend | [`projects/kuda/libs/kuda/src/backend_sim.c`](../../projects/kuda/libs/kuda/src/backend_sim.c) |
 | Sim module descriptor format | [`projects/kuda/libs/kuda/include/kuda_sim.h`](../../projects/kuda/libs/kuda/include/kuda_sim.h) |
 | Weak BSP fallbacks | [`projects/kuda/libs/kuda/src/bsp_default.c`](../../projects/kuda/libs/kuda/src/bsp_default.c) |
-| Adreno 690 KUDA BSP | [`machines/qcom/8gen3/system/libs/kuda/src/backend.c`](../../machines/qcom/8gen3/system/libs/kuda/src/backend.c), [`image.c`](../../machines/qcom/8gen3/system/libs/kuda/src/image.c) |
-| `ops.q8b` image format | [`machines/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h`](../../machines/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h) |
-| Host-side operator image generator | [`machines/qcom/8gen3/system/libs/kuda/tools/generate.c`](../../machines/qcom/8gen3/system/libs/kuda/tools/generate.c) + `shaders/*.comp` |
-| Board test / benchmark app | [`machines/qcom/8gen3/system/libs/kuda/test/vec_add.c`](../../machines/qcom/8gen3/system/libs/kuda/test/vec_add.c) |
-| GA10B cubin/QMD reuse | [`machines/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c`](../../machines/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c) |
-| Board test flow & measured results | [`q8b-kuda-test-flow.md`](../../machines/qcom/8gen3/docs/q8b-kuda-test-flow.md), [`q8b-kuda-gemv-optimization.md`](../../machines/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md), [`q8b-rebuild-llm-report-20261201.md`](../../machines/qcom/8gen3/docs/q8b-rebuild-llm-report-20261201.md) |
+| Adreno 690 KUDA BSP | [`hardwares/qcom/8gen3/system/libs/kuda/src/backend.c`](../../hardwares/qcom/8gen3/system/libs/kuda/src/backend.c), [`image.c`](../../hardwares/qcom/8gen3/system/libs/kuda/src/image.c) |
+| `ops.q8b` image format | [`hardwares/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h`](../../hardwares/qcom/8gen3/system/libs/kuda/include/q8b_kuda_image.h) |
+| Host-side operator image generator | [`hardwares/qcom/8gen3/system/libs/kuda/tools/generate.c`](../../hardwares/qcom/8gen3/system/libs/kuda/tools/generate.c) + `shaders/*.comp` |
+| Board test / benchmark app | [`hardwares/qcom/8gen3/system/libs/kuda/test/vec_add.c`](../../hardwares/qcom/8gen3/system/libs/kuda/test/vec_add.c) |
+| GA10B cubin/QMD reuse | [`hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c) |
+| Board test flow & measured results | [`q8b-kuda-test-flow.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-test-flow.md), [`q8b-kuda-gemv-optimization.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md), [`q8b-rebuild-llm-report-20261201.md`](../../hardwares/qcom/8gen3/docs/q8b-rebuild-llm-report-20261201.md) |
 
 ---
 
@@ -82,9 +82,9 @@ that to the caller).
    includes: backend_sim.c (CPU fallback, always present)
         │  struct kuda_backend vtable (internal.h)
         ▼
- libkudabsp.a  (machines/<vendor>/<hw>/system/libs/kuda — per machine)
+ libkudabsp.a  (hardwares/<vendor>/<hw>/system/libs/kuda — per machine)
    binary image parsing, device model, hardware submission, operator set
-   today: machines/qcom/8gen3 (Adreno 690)
+   today: hardwares/qcom/8gen3 (Adreno 690)
 ```
 
 The core talks to a backend only through `struct kuda_backend` — a vtable
@@ -100,7 +100,7 @@ GPU path). `bsp_default.c` provides **weak fallbacks** so a core-only link
 stays alive. To pull the strong definitions out of the BSP archive, the
 machine Makefile links it *before* `libkuda.a` inside `--start-group` and
 forces the references — this is the real link line from
-`machines/qcom/8gen3/system/libs/kuda/Makefile`:
+`hardwares/qcom/8gen3/system/libs/kuda/Makefile`:
 
 ```make
 $(LD) -Ttext=100 $< -u kuda_backend_bsp -u kuda_sim_module_ops \
@@ -190,7 +190,7 @@ works.
 ## 28.5 The Adreno 690 BSP: CUDA-shaped operators on GLSL compute
 
 The shipping hardware backend lives in
-`machines/qcom/8gen3/system/libs/kuda` and rides the same `g2dd` /
+`hardwares/qcom/8gen3/system/libs/kuda` and rides the same `g2dd` /
 `g2dclient` compute path as OpenCL ([27.4](27-gpu.md)).
 
 **Probe & device model.** `q8b_probe` requires `ADRENO_ENABLE` in the
@@ -235,7 +235,7 @@ one decode step build into a single Indirect Buffer while the previous
 submission is still executing) and **ring queueing** (a second staging IB
 rings the doorbell before waiting on the previous fence). Board A/B
 numbers are in
-[`q8b-kuda-gemv-optimization.md`](../../machines/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md).
+[`q8b-kuda-gemv-optimization.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md).
 
 **The operator set is an LLM decode stack.** `shaders/` contains `vec_add`,
 `vec_mul`, `gemv`, `rmsnorm`, `add_rmsnorm`, `silu`, `silu_mul`, `rope_*`
@@ -275,15 +275,15 @@ Build (8gen3, from the repository root):
 
 ```sh
 # core + BSP + default ops.q8b image
-make -C machines/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64
+make -C hardwares/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64
 # board test app (built after gui libs install libg2dclient)
-make -C machines/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64 test
+make -C hardwares/qcom/8gen3/system/libs kuda HW=8gen3 ARCH=aarch64 test
 # regenerate the operator image after editing shaders/*.comp (host toolchain)
-make -C machines/qcom/8gen3/system/libs/kuda -f tools/Makefile.host image
+make -C hardwares/qcom/8gen3/system/libs/kuda -f tools/Makefile.host image
 ```
 
 Run on the board (the `.rd` profile in
-[`q8b-kuda-test-flow.md`](../../machines/qcom/8gen3/docs/q8b-kuda-test-flow.md)
+[`q8b-kuda-test-flow.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-test-flow.md)
 starts `g2dd` with `ADRENO_ENABLE=1`):
 
 ```sh

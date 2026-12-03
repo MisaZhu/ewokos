@@ -31,12 +31,13 @@ Package，板级支持包）库把芯片点亮，共享守护进程（`g2dd`）�
 | OpenCL 运行时（CPU + GPU 设备） | [`projects/opencl/libs/opencl/src/`](../../projects/opencl/libs/opencl/src/) |
 | 2D/3D/CL 客户端库（IPC 动词） | [`system/gui/libs/g2dclient/`](../../system/gui/libs/g2dclient/) |
 | 共享 GPU 守护进程 | [`system/gui/drivers/g2dd/g2dd.c`](../../system/gui/drivers/g2dd/g2dd.c) |
-| 树莓派 GPU 库（V3D 2.1/4.2/7.1） | [`machines/raspi5/system/libs/videocore/`](../../machines/raspi5/system/libs/videocore/)、`machines/raspix/system/libs/videocore/` |
-| Pi 5 着色器编译器（V3D QPU） | [`machines/raspi5/system/libs/v3dcompiler/`](../../machines/raspi5/system/libs/v3dcompiler/) |
-| Adreno 驱动库 | [`machines/qcom/8gen3/system/libs/adreno/`](../../machines/qcom/8gen3/system/libs/adreno/) |
-| Adreno 着色器编译器（ir3） | [`machines/qcom/8gen3/system/libs/adrenocompiler/`](../../machines/qcom/8gen3/system/libs/adrenocompiler/) |
-| GA10B 驱动库 | [`machines/nvidia/orin.nano/system/libs/ga10b/`](../../machines/nvidia/orin.nano/system/libs/ga10b/) |
-| GA10B 着色器编译器（sm_87 SASS） | [`machines/nvidia/orin.nano/system/libs/nvcompiler/`](../../machines/nvidia/orin.nano/system/libs/nvcompiler/) |
+| 树莓派 GPU 库（V3D 2.1/4.2/7.1） | [`hardwares/raspi5/system/libs/videocore/`](../../hardwares/raspi5/system/libs/videocore/)、`hardwares/raspix/system/libs/videocore/` |
+| Pi 5 着色器编译器（V3D 7.1 QPU） | [`hardwares/raspi5/system/libs/v3dcompiler/`](../../hardwares/raspi5/system/libs/v3dcompiler/) |
+| Pi 4/CM4 着色器编译器（V3D 4.2 QPU） | [`hardwares/raspix/system/libs/v3dcompiler/`](../../hardwares/raspix/system/libs/v3dcompiler/) |
+| Adreno 驱动库 | [`hardwares/qcom/8gen3/system/libs/adreno/`](../../hardwares/qcom/8gen3/system/libs/adreno/) |
+| Adreno 着色器编译器（ir3） | [`hardwares/qcom/8gen3/system/libs/adrenocompiler/`](../../hardwares/qcom/8gen3/system/libs/adrenocompiler/) |
+| GA10B 驱动库 | [`hardwares/nvidia/orin.nano/system/libs/ga10b/`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/) |
+| GA10B 着色器编译器（sm_87 SASS） | [`hardwares/nvidia/orin.nano/system/libs/nvcompiler/`](../../hardwares/nvidia/orin.nano/system/libs/nvcompiler/) |
 
 ---
 
@@ -50,7 +51,7 @@ Package，板级支持包）库把芯片点亮，共享守护进程（`g2dd`）�
  g2dclient  ── IPC (/dev/g2d) ──►  g2dd 守护进程    (system/gui)
         │  bsp_g2d_* (2D)   bsp_g3d_* (3D)   bsp_cl_* (compute)
         ▼
- 机器 BSP 库                                       (machines/<vendor>/<hw>)
+ 机器 BSP 库                                       (hardwares/<vendor>/<hw>)
    libvideocore (Pi)   libadreno (8gen3)   libga10b + VIC (Orin Nano)
         ▼
  GPU 本体: QPU 阵列 / a6xx CP+SP / GA10B GR+CE
@@ -76,11 +77,11 @@ Package，板级支持包）库把芯片点亮，共享守护进程（`g2dd`）�
 
 | 机器 | GPU | 2D | 3D（GLES offload） | 计算（CL / Vulkan / KUDA） | 着色器编译器 |
 |---|---|---|---|---|---|
-| `machines/raspix/`（Pi 3） | VideoCore IV，V3D 2.1 | QPU kernel 走 **SRQ** 启动器 | — | — | 手写 QPU 汇编（`qpuasm.py`） |
-| `machines/raspix/`（Pi 4/CM4） | VideoCore VI，V3D 4.2 | QPU kernel 走 **CSD** | — | — | 手写 QPU 汇编 |
-| `machines/raspi5/` | VideoCore VII，V3D 7.1（12 个 QPU） | CSD，8 个 kernel，banding/tiling | 两遍 compute 光栅化器 | `bsp_cl` → V3D CSD | `v3dcompiler`（mesa V3D：NIR→VIR→QPU） |
-| `machines/qcom/8gen3/` | Adreno 690（a6xx） | `adreno_2d` | 两遍 compute 光栅化器 | `bsp_cl` → CP ring 上的 `CP_EXEC_CS`；KUDA BSP | `adrenocompiler`（mesa freedreno/ir3） |
-| `machines/nvidia/orin.nano/` | GA10B（Ampere，1 GPC / 4 TPC / 8 SM，sm_87） | CE blit + **VIC** 2D 引擎 | 两遍 compute 光栅化器 | nvcc cubin → GR compute 通道上的 QMD 发射 | `nvcompiler`（手写 NIR→SASS→cubin） |
+| `hardwares/raspix/`（Pi 3） | VideoCore IV，V3D 2.1 | QPU kernel 走 **SRQ** 启动器 | —（V3D 2.1 无 CSD，回退 CPU） | — | 手写 QPU 汇编（`qpuasm.py`） |
+| `hardwares/raspix/`（Pi 4/CM4） | VideoCore VI，V3D 4.2 | QPU kernel 走 **CSD** | 两遍 compute 光栅化器 | Vulkan GPU 设备走 CSD；无 CL/KUDA | `v3dcompiler`（mesa V3D 4.2：NIR→VIR→QPU） |
+| `hardwares/raspi5/` | VideoCore VII，V3D 7.1（12 个 QPU） | CSD，8 个 kernel，banding/tiling | 两遍 compute 光栅化器 | `bsp_cl` → V3D CSD | `v3dcompiler`（mesa V3D：NIR→VIR→QPU） |
+| `hardwares/qcom/8gen3/` | Adreno 690（a6xx） | `adreno_2d` | 两遍 compute 光栅化器 | `bsp_cl` → CP ring 上的 `CP_EXEC_CS`；KUDA BSP | `adrenocompiler`（mesa freedreno/ir3） |
+| `hardwares/nvidia/orin.nano/` | GA10B（Ampere，1 GPC / 4 TPC / 8 SM，sm_87） | CE blit + **VIC** 2D 引擎 | 两遍 compute 光栅化器 | nvcc cubin → GR compute 通道上的 QMD 发射 | `nvcompiler`（手写 NIR→SASS→cubin） |
 
 表中的缩写：QPU（V3D 的 SIMD 向量处理单元）、SRQ（V3D 2.1 时代的 QPU
 启动器）、CSD（Compute Shader Dispatch，计算着色器派发）、CP（Command
@@ -93,7 +94,14 @@ QMD（Queue Meta Data，队列元数据）。
 树莓派家族还带着最深的 **2D** 加速（填充、blit、alpha 混合、旋转、缩放、
 ARGB8888 原位拷贝）；三代 VideoCore 的完整故事——mailbox 固件接口、SRQ 与
 CSD 启动之别、资格门控、banding/tile 策略、vec4 快路径——记录在
-[`machines/README.md`](../../machines/README.md)，此处不再重复。
+[`hardwares/README.md`](../../hardwares/README.md)，此处不再重复。
+
+共享的 `raspix` 镜像（Pi 3/4/5 同一个二进制）也启用了 GLES offload：
+它的 `v3dcompiler` 是同一套 mesa Broadcom 后端，按 **V3D 4.2**（Pi 4/CM4）
+构建。客户端在初始化时通过 g2d dev-cntl 通道查询实机 V3D 版本，遇到
+不支持的芯片就回退到 CPU/NEON 光栅化器——Pi 3 的 V3D 2.1 没有 CSD
+计算，Pi 5 板子则由专门的 `raspi5` 镜像（V3D 7.1）服务，所以在共享
+二进制上启用 GPU 路径对每块 `raspix` 板子都是安全的。
 
 ## 27.3 树莓派 5：VideoCore VII（V3D 7.1）
 
@@ -104,7 +112,7 @@ Pi 5 移植把 V3D 7.1 的 QPU 阵列当作**纯计算设备**编程：BCM2712 �
 - **点亮**：SMS 上电 + hub AXI 踢一脚；寄存器通过 `SYS_MEM_MAP_NOCACHE`
   窗口访问（V3D 位于主 MMIO（Memory-Mapped I/O，内存映射 I/O）窗口之外）；
   V3D 时钟经固件 mailbox 钉在最高档。
-- **编译器**：`machines/raspi5/system/libs/v3dcompiler` 在**设备上**跑
+- **编译器**：`hardwares/raspi5/system/libs/v3dcompiler` 在**设备上**跑
   mesa 的 `GLSL ES 3.10 → NIR → VIR → QPU` 流水线（NIR 是 mesa 的中间表示）。
 - **3D 形态**：一遍逐顶点变换 + 一遍"每三角形一条 lane"的光栅化，与 CPU
   光栅化器像素级一致；全屏覆盖被细分成网格 mesh（曾经"每个带纹理三角形一个
@@ -156,7 +164,7 @@ SC8280XP 移植驱动 Adreno 690 的方式与 freedreno/turnip 驱动一致，�
 
 零售版 Tegra234 烧了 `priv_sec_en` 熔丝，不走完 NVIDIA 完整的**安全启动链**
 就无法使用 GPU。`libga10b` 驱动恰恰在用户态把这条链走完了（细节与寄存器证据
-见 [`ga10b-3d-handover.md`](../../machines/nvidia/orin.nano/docs/ga10b-3d-handover.md)）：
+见 [`ga10b-3d-handover.md`](../../hardwares/nvidia/orin.nano/docs/ga10b-3d-handover.md)）：
 
 ```
 BPMP 电源/时钟/复位 → 芯片识别 (0x17b) → 熔丝拓扑 (1 GPC/4 TPC/8 SM)
@@ -193,21 +201,21 @@ ctx 缓冲（pagepool / bundle cb / attrib cb）提交上去，再提交 sw bund
   运行，`g3dtest` 套件把 7 个场景与 CPU 参照做像素级比对。
 - **VIC**：独立的 Video Image Compositor 引擎负责 2D（填充/blit/缩放/旋转），
   已集成进 xwin 桌面
-  （[`vic-2d-handover.md`](../../machines/nvidia/orin.nano/docs/vic-2d-handover.md)）。
+  （[`vic-2d-handover.md`](../../hardwares/nvidia/orin.nano/docs/vic-2d-handover.md)）。
 
 Orin 基础移植（UEFI（Unified Extensible Firmware Interface，统一可扩展固件
 接口）加载器、ramfs 救援 shell、以太网）见
-[`machines/nvidia/orin.nano/README.md`](../../machines/nvidia/orin.nano/README.md)。
+[`hardwares/nvidia/orin.nano/README.md`](../../hardwares/nvidia/orin.nano/README.md)。
 
 ## 27.6 共享编译器前端与 `PGL_G3D`
 
-三台具备 3D 能力的机器共享同一个 vendored mesa **GLSL→NIR 前端**
+四台具备 3D 能力的机器共享同一个 vendored mesa **GLSL→NIR 前端**
 （`projects/opengl/libs/gles/pglcompiler`，上游版本钉在 `VENDORED.txt`）。
 每台机器通过自己 `system/make.inc` 里的两个变量选择后端：
 
 ```make
 export PGL_G3D=yes                     # 是否构建 GPU offload 路径
-PGL_G3D_COMPILER_DIR := .../libs/v3dcompiler      # raspi5
+PGL_G3D_COMPILER_DIR := .../libs/v3dcompiler      # raspi5（V3D 7.1）/ raspix（V3D 4.2）
 #                       .../libs/adrenocompiler   # qcom/8gen3
 #                       .../libs/nvcompiler       # nvidia/orin.nano
 ```
@@ -221,7 +229,8 @@ GPU 设备，先把 SPIR-V / OpenCL-C 转译成 GLSL ES 3.10 compute。凡超出
 
 | 平台 | 构建门控 | 跑什么 |
 |---|---|---|
-| raspi5 | `machines/raspi5/system/make.inc` 里 `PGL_G3D=yes`（默认） | `teapot`、`ocean`、`vkteapot`、`cltest`、`vktest` |
+| raspi5 | `hardwares/raspi5/system/make.inc` 里 `PGL_G3D=yes`（默认） | `teapot`、`ocean`、`vkteapot`、`cltest`、`vktest` |
+| raspix（Pi 4/CM4） | `hardwares/raspix/system/make.inc` 里 `PGL_G3D=yes`（默认；运行时 V3D 版本门控选中 Pi 4） | 同一批 GLES 演示；Vulkan 应用 |
 | qcom/8gen3 | `PGL_G3D=yes` + 运行时 `ADRENO_ENABLE=1` | 同一批 GLES/Vulkan/CL 应用；`kuda_vec_add /lib/kuda/ops.q8b` |
 | nvidia/orin.nano | `PGL_G3D=yes`（默认） | `ga --hw ce/pmu/compute`、`g3dtest`、`ocean`、四个 GLES 演示 |
 

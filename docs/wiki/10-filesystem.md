@@ -40,8 +40,8 @@ send a command (CMD17 = read single block / CMD18 = read multiple blocks)
 ```
 
 The Pi implementation is in
-[bsp/sd.c](../../machines/raspix/kernel/bsp/sd.c) and
-[bcm283x/src/sd.c](../../machines/raspix/kernel/lib/bcm283x/src/sd.c) (with
+[bsp/sd.c](../../hardwares/raspix/kernel/bsp/sd.c) and
+[bcm283x/src/sd.c](../../hardwares/raspix/kernel/lib/bcm283x/src/sd.c) (with
 tedious details like the init sequence and clock negotiation; beginners may
 skip the internals and just remember the interface):
 

@@ -59,7 +59,7 @@ CPU 硬件自动：停下 A，保存现场，跳进内核中断处理代码
 ```
 
 对照 EwokOS 树莓派 BSP 的真实代码
-（[irq_pix.c](../../machines/raspix/kernel/bsp/pix/irq_pix.c)，节选）：
+（[irq_pix.c](../../hardwares/raspix/kernel/bsp/pix/irq_pix.c)，节选）：
 
 ```c
 // ② 识别：逐个检查状态寄存器
@@ -88,7 +88,7 @@ CPU 刚返回又被同一个中断拉回来，系统表现为"卡死"。
 [gic.c](../../kernel/platform/aarch64/arch/common/src/gic.c)。
 
 树莓派 3B 用的却是博通自家的中断控制器（不是标准 GIC），
-在 [irq_pix.c](../../machines/raspix/kernel/bsp/pix/irq_pix.c)：
+在 [irq_pix.c](../../hardwares/raspix/kernel/bsp/pix/irq_pix.c)：
 
 ```c
 void irq_enable_pix(uint32_t irq) {
@@ -123,7 +123,7 @@ __irq_enable();                                    // 打开总中断开关
 `timer_freq` 来自配置文件 `/etc/kernel/kernel.conf`（第 11 章讲配置），
 默认 1024，即**每 ~0.98 毫秒**一次定时器中断——这就是内核的心跳。
 
-树莓派的实现（[timer.c](../../machines/raspix/kernel/bsp/timer.c)）
+树莓派的实现（[timer.c](../../hardwares/raspix/kernel/bsp/timer.c)）
 直接写 ARM 的通用定时器寄存器：
 
 ```c
@@ -167,7 +167,7 @@ EwokOS 的中断代码分四层，职责清晰：
 ③ 架构 C 层   kernel/platform/       实现通用层调用的 arch_* 钩子：
         │      <arch>/arch/common/   arch_irq_raw（哪个中断来了）、
         │      src/irq.c             arch_irq_timer_ack、irq_eoi_arch（EOI）…
-④ 板级层      machines/raspix/bsp/   读板子的中断寄存器；清中断标志、EOI
+④ 板级层      hardwares/raspix/bsp/   读板子的中断寄存器；清中断标志、EOI
                irq_pix.c             （End Of Interrupt，结束中断）
 ```
 
@@ -220,7 +220,7 @@ __irq_enable();
 
 ## 6.8 动手练习
 
-1. 在 `machines/raspix/system` 启动系统后运行 `ps`，
+1. 在 `hardwares/raspix/system` 启动系统后运行 `ps`，
    观察各进程的 `cpu` 时间统计——它们全部来自定时器中断的记账；
 2. 阅读 [irq.c](../../kernel/kernel/src/irq.c) 中处理 `IRQ_TIMER0` 的分支
    （`irq_do_timer0`），再对照 `kernel/platform/aarch64/arch/common/src/irq.c`

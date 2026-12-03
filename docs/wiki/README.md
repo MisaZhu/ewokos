@@ -108,7 +108,7 @@ wonder "which library do I use for X", look here.
 | [16 Library Ecosystem Overview](16-libs-overview.md) | Why the libraries are self-built, the five-layer map, the directory layout, `EWOK_LIBC`/`EWOK_LIB_GRAPH`/`EWOK_LIB_X` linking, the build & install flow | `system/platform/*/make.rule` |
 | [17 The EwokOS libc](17-libc.md) | The C-runtime puzzle: newlib + libgloss + libewoksys + openlibm + softfloat; the full call chain of `printf`; errno | `system/basic/libc/` |
 | [18 Common Libraries](18-libs.md) | Quick reference for base/graphics/window/network libraries; an "I want to do X → use library Y" table | `system/*/libs/` |
-| [19 Extra Libraries](19-extra-libs.md) | Optional libraries in `sw.extra` (SDL2/curses) and `projects` (litehtml/cglm/ferox/portablegl/imgui/ffmpeg/widget++ extended widgets) | `sw.extra/`, `projects/` |
+| [19 Extra Libraries](19-extra-libs.md) | Optional libraries in `projects` (SDL2/litehtml/cglm/ferox/portablegl/imgui/ffmpeg/widget++ extended widgets); the former `sw.extra` is gone — curses is now a core gui library | `projects/` |
 | [25 Runtime Dynamic Loading (dlopen)](25-dlopen.md) | Why a static OS has no `ld.so`; the three-piece design — kernel anonymous window with real W^X + cache-sync syscall, the `libdl` ELF loader, and the build-time host ABI table; object graph, scope & search path; building a plugin; the `dltest` self-test | `system/basic/libs/dl/`, `kernel/kernel/src/mm/mmu.c` |
 
 ### Part 6: GPU & Compute
@@ -119,8 +119,8 @@ runs LLM inference on a phone-class GPU.
 
 | Chapter | Contents | Source |
 |------|------|----------|
-| [27 GPU Support Across the Mainstream Platforms](27-gpu.md) | One daemon/IPC shape for VideoCore IV/VI/VII, Adreno 690 and GA10B; zero copy, sticky honest CPU fallback, cache discipline; per-machine shader compilers and `PGL_G3D`; what is board-verified on each platform | `system/gui/drivers/g2dd/`, `machines/*/system/libs/{videocore,adreno,ga10b,*compiler}` |
-| [28 KUDA: a CUDA-Compatible Compute Layer](28-kuda.md) | The `ku*`/`KU_*` driver-API subset (M0); core/BSP split and link contract; module/launch walkthrough; the built-in CPU simulator; the Adreno 690 `ops.q8b` backend with deferred batching and LLM operator set; measured decode throughput | `projects/kuda/libs/kuda/`, `machines/qcom/8gen3/system/libs/kuda/` |
+| [27 GPU Support Across the Mainstream Platforms](27-gpu.md) | One daemon/IPC shape for VideoCore IV/VI/VII, Adreno 690 and GA10B; zero copy, sticky honest CPU fallback, cache discipline; per-machine shader compilers and `PGL_G3D`; what is board-verified on each platform | `system/gui/drivers/g2dd/`, `hardwares/*/system/libs/{videocore,adreno,ga10b,*compiler}` |
+| [28 KUDA: a CUDA-Compatible Compute Layer](28-kuda.md) | The `ku*`/`KU_*` driver-API subset (M0); core/BSP split and link contract; module/launch walkthrough; the built-in CPU simulator; the Adreno 690 `ops.q8b` backend with deferred batching and LLM operator set; measured decode throughput | `projects/kuda/libs/kuda/`, `hardwares/qcom/8gen3/system/libs/kuda/` |
 
 ### Appendix
 
@@ -130,7 +130,7 @@ runs LLM inference on a phone-class GPU.
 
 ## Hardware Requirements
 
-- Any **Raspberry Pi 2B / 3B / 3B+ / Zero 2W / 4B** (supported by `machines/raspix` in this repository)
+- Any **Raspberry Pi 2B / 3B / 3B+ / Zero 2W / 4B** (supported by `hardwares/raspix` in this repository)
 - An SD card of at least 4 GB
 - A USB-to-TTL serial cable (for watching boot logs — highly recommended)
 - No Pi? The entire tutorial can be done in the QEMU emulator.

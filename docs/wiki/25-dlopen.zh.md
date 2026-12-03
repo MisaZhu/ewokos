@@ -20,7 +20,7 @@
 
 一句话概括：EwokOS **没有**长出一个 `ld.so`。相反，`dlopen()` 是一个普通的库
 （`libdl`），它在用户态完成动态链接器工作中插件真正需要的那一部分，架在两个新的
-内核原语之上。它在 **AArch64**（`machine.virt`）上实现并通过启动验证；自测程序
+内核原语之上。它在 **AArch64**（`porting.qemu`）上实现并通过启动验证；自测程序
 `bin/dltest` 在 QEMU 下报告 **94 项检查，0 失败**。
 
 下面每一处代码引用都指向真实文件：
@@ -193,7 +193,7 @@ const dl_symbol_t __ewok_dl_abi[] = {
     { "printf", (uintptr_t)(void *)SYM_printf },
     …
 };
-const uint32_t __ewok_dl_abi_count = …;   /* machine.virt 上约 730 个 */
+const uint32_t __ewok_dl_abi_count = …;   /* porting.qemu 上约 730 个 */
 ```
 
 这些引用被产出为**强引用，而非弱引用**——这正是整个机制的关键。一个未定义的*弱*
@@ -239,7 +239,7 @@ PAGE_SIZE`；AArch64 `-shared` 产出 `p_align = 0x10000`，所以基址按 64 K
 
 **保护（W^X 处理）。** 在 `__clear_cache` 之后，`dl_elf_protect` 把每个记录的
 `PT_LOAD` 按各自权限重新 `mprotect`——text 变为 R+X，data 变为 RW——使用来自
-`getpagesize()` 的真实内核页大小（`machine.virt` 上是 16 KB，它现在经 `sys_info`
+`getpagesize()` 的真实内核页大小（`porting.qemu` 上是 16 KB，它现在经 `sys_info`
 报告真实值，而不是硬编码的 4096）。
 
 **init/fini。** EwokOS 自己的 `_start` 从不运行 `.init_array`，所以 `dl_run_init`
@@ -311,7 +311,7 @@ dlclose(h);
 ## 25.10 自测程序：“94 项检查，0 失败”证明了什么
 
 [`bin/dltest`](../../system/basic/bin/dltest/) 被写成*证据*而非演示。它打印一个可被
-机器 grep 的结论，并在 `machine.virt` 上于启动时运行。它随附的插件包括：
+机器 grep 的结论，并在 `porting.qemu` 上于启动时运行。它随附的插件包括：
 `libdlplug_a.so`（演练每一种重定位类型、`.init_array`/`.fini_array`、一次对象内
 PLT 调用、一次宿主回调，以及 `dl_host_lookup`）、`libdlplug_b.so`（对 A 的
 `DT_NEEDED`、跨对象 JUMP_SLOT 与 GLOB_DAT）、`libdlplug_bad.so`（一个无法解析的
@@ -326,7 +326,7 @@ PLT 调用、一次宿主回调，以及 `dl_host_lookup`）、`libdlplug_b.so`�
 - **三种重定位类型都以正确的偏移施加**，依赖被加载，soname 去重为单一共享实例，
   init/fini 顺序为被依赖者在前。
 - **只读 text 被强制执行**——单独的 `wxfault` 调用向插件只读 text 写入，触发真实
-  缺页异常，内核杀掉该进程。在 AArch64（`machine.virt`）上这是一个权限 data abort
+  缺页异常，内核杀掉该进程。在 AArch64（`porting.qemu`）上这是一个权限 data abort
   （`ESR 0x9200004f` = 权限故障，level 3，写）；由于只读 text 现在在每个架构上都
   成立，x86 与 arm32 的 dltest 运行会触发等价的“写只读页”故障，而不再是旧的静默
   堆写入。

@@ -20,9 +20,9 @@ This repository is the main EwokOS source tree. It contains:
 - An X-like window system and desktop applications
 - Networking tools and services such as SSH, SCP, Telnet, HTTP, and ping
 - Machine-specific ports for QEMU, Raspberry Pi, x86, RISC-V, handhelds, and board variants
-- Extra software trees provided through submodules such as `projects/` and `sw.extra/`, plus native applications under `apps/`
+- Extra software through the `projects/` submodule (browser, emulators, games, GPU API stacks), plus machine-local apps under `hardwares/*/`
 
-The build is intentionally machine-centric. Instead of one monolithic top-level build, each target under `machine.virt/` or `machines/*/` provides its own kernel and rootfs recipes.
+The build is intentionally machine-centric. Instead of one monolithic top-level build, each target under `porting.qemu/` or `hardwares/*/` provides its own kernel and rootfs recipes.
 
 ## Latest Progress
 
@@ -30,11 +30,11 @@ Recent work visible in the current branch includes:
 
 - Dynamic DMA / contiguous shared-memory allocation: `sys_dma` and `shm_contig` are now **range constraints over general allocable RAM** instead of static carve-outs — contiguous runs are claimed on demand (`mm_alloc_contig` with page-migration compaction), idle pages stay reusable by every process, and the old multi-block DMA registration API and cacheable-flag variants were removed; `sysinfo` reports live occupancy instead of configured pool sizes
 - Vulkan on Qualcomm 8gen3 (Adreno 690): the `projects/vulkan` stack runs real GPU graphics/compute dispatches on the board, and `vkolddisp` is now a retro CRT terminal wired to `/bin/shell`; a fullscreen GPU wedge was root-caused to the cooperative rasterizer's one-workgroup-per-textured-triangle dispatch shape and fixed by tessellating fullscreen coverage into a grid mesh (pixel-exact, GPU path kept)
-- Three real GPU back ends now share one **OpenGL ES 2.0 / EGL** front end: Raspberry Pi 5 (VideoCore VII / V3D 7.1), Qualcomm 8gen3 (Adreno 690, mesa freedreno/ir3) and NVIDIA Jetson Orin Nano (GA10B Ampere, a hand-written NIR → sm_87 SASS compiler) — the same GLES apps run on CPU or any of the three GPUs without source changes
+- Four real GPU back ends now share one **OpenGL ES 2.0 / EGL** front end: Raspberry Pi 5 (VideoCore VII / V3D 7.1), Raspberry Pi 4/CM4 (VideoCore VI / V3D 4.2, the `raspix` image), Qualcomm 8gen3 (Adreno 690, mesa freedreno/ir3) and NVIDIA Jetson Orin Nano (GA10B Ampere, a hand-written NIR → sm_87 SASS compiler) — the same GLES apps run on CPU or any of the GPUs without source changes
 - **KUDA** (`projects/kuda`): a CUDA-driver-API-compatible compute layer (`kuInit`/`kuModuleLoad`/`kuLaunchKernel`, streams, events, occupancy) with a machine-independent core, a CPU simulation fallback and per-machine BSP back ends; on Adreno 690 its batched/chained compute launches drive quantized LLM inference at ~50 tok/s (Llama-3.2-1B Q4_K_M) and ~15.6 tok/s (Qwen3-4B Q4_K_M), board-measured
 - **OpenCL 1.2** (`projects/opencl`) and **Vulkan 1.0** (`projects/vulkan`) stacks: standard Khronos-style APIs with an always-present CPU device plus a GPU device on machines with a CL compute path (V3D CSD / Adreno); SPIR-V is interpreted on CPU or transpiled to on-device GLSL compute, with pixel-exact CPU fallback outside the GPU subset
-- New machine ports: `machines/qcom/8gen3/` (Radxa Dragon SC8280XP, UEFI + PXE boot, NVMe rootfs, Adreno 690 GPU + Hexagon NPU) and `machines/nvidia/orin.nano/` (Jetson Orin Nano Tegra234, UEFI boot, GA10B GPU with the full secure-boot chain and board-verified compute/3D)
-- Runtime dynamic loading (`dlopen`/`dlsym`/`dlclose`) on AArch64: a user-space ELF dynamic loader (`libdl`) over a new kernel anonymous-mapping window with real per-page **W^X** permissions, a cache-sync syscall, and a build-time generated host ABI export table — boot-verified by a self-test on `machine.virt` (see [Dynamic Library Support](#dynamic-library-support-dlopen))
+- New machine ports: `hardwares/qcom/8gen3/` (Radxa Dragon SC8280XP, UEFI + PXE boot, NVMe rootfs, Adreno 690 GPU + Hexagon NPU) and `hardwares/nvidia/orin.nano/` (Jetson Orin Nano Tegra234, UEFI boot, GA10B GPU with the full secure-boot chain and board-verified compute/3D)
+- Runtime dynamic loading (`dlopen`/`dlsym`/`dlclose`) on AArch64: a user-space ELF dynamic loader (`libdl`) over a new kernel anonymous-mapping window with real per-page **W^X** permissions, a cache-sync syscall, and a build-time generated host ABI export table — boot-verified by a self-test on `porting.qemu` (see [Dynamic Library Support](#dynamic-library-support-dlopen))
 - Ext3 ported as the default root filesystem: `sdfsd` now serves journaled, crash-safe ext3, with automatic ext2-compatible fallback when no journal is present; the kernel boot loader reads ext2/ext3 directly
 - SD card write performance improvements, including Raspberry Pi SD driver speed-ups, removal of per-write verification, and write-cache flushing tuned for ext3
 - Display rotation speed-ups via arch-accelerated `graph_rotate_to_arch` paths (ARM, AArch64, x86) and a faster display daemon
@@ -73,7 +73,7 @@ At a high level:
 - Networking tools including `ssh`, `scp`, `ping`, `host`, HTTPS test tooling, and WebSocket test tooling
 - Multiple machine ports for QEMU, Raspberry Pi families, x86, RISC-V, handheld devices, and special-purpose boards
 - Ext3 root filesystem image generation in-tree as the default (journaled, with ext2-compatible fallback); FAT32 support is also part of the broader stack
-- Real GPU acceleration on three GPU families — Broadcom VideoCore VII, Qualcomm Adreno 690 and NVIDIA GA10B (Ampere) — behind standard GLES2/EGL, Vulkan, OpenCL and CUDA-compatible (KUDA) APIs
+- Real GPU acceleration on four GPU targets — Broadcom VideoCore VI (Pi 4/CM4) and VII (Pi 5), Qualcomm Adreno 690 and NVIDIA GA10B (Ampere) — behind standard GLES2/EGL, Vulkan, OpenCL and CUDA-compatible (KUDA) APIs
 - Runtime dynamic loading (`dlopen`) of `ET_DYN` plugin `.so` objects on AArch64, with kernel-enforced W^X and a POSIX `<dlfcn.h>` API
 
 ## Directory Structure
@@ -94,11 +94,10 @@ ewokos/
 │   ├── network/              # Network tools, daemons, and related libraries
 │   ├── platform/             # Userland platform build rules
 │   └── xwin/                 # X-like window system, libs, apps, and WMs
-├── machine.virt/
+├── porting.qemu/
 │   ├── kernel/               # Recommended QEMU virt kernel target
 │   └── system/               # Recommended QEMU virt rootfs target
-├── machines/
-│   ├── docs/                 # SD card notes, screenshots, target-specific docs
+├── hardwares/
 │   ├── clockwork/            # Clockwork Pi PicoCalc target
 │   ├── lego.ev3/             # LEGO Mindstorms EV3 port
 │   ├── miyoo/                # Miyoo handheld port
@@ -107,15 +106,13 @@ ewokos/
 │   ├── qcom/                 # Qualcomm 8gen3 port (Adreno 690 GPU + Hexagon NPU)
 │   ├── raspi5/               # Raspberry Pi 5 port and add-ons
 │   ├── raspix/               # Raspberry Pi family ports and many overlays
-│   ├── versatilepb/          # ARM versatilepb QEMU target
 │   ├── virt.riscv/           # QEMU RISC-V virt target
 │   ├── x2lite.rk3128/        # RK3128 target
 │   └── x86/                  # x86 PC-style target
-├── projects/                 # Larger standalone projects: browser, ereader, games,
-│                             # imgui, macemu, minivmac, nesemu, nx11, opencl,
-│                             # opengl, kuda, re3, saver, sdl2, video, vulkan
-├── sw.extra/                 # Extra apps, SDL-based software, alternate WMs
-└── apps/                     # Standalone native applications (nputest)
+└── projects/                 # Larger standalone projects: browser, camera, cube,
+                              # ereader, games, git, imgui, kuda, llm, macemu,
+                              # minivmac, nesemu, nx11, opencl, opengl, re3,
+                              # saver, sdl2, video, vulkan
 ```
 
 ### Key Source Directories
@@ -127,18 +124,18 @@ ewokos/
 - `system/gui/`: display stack, graphics libraries, font and image support
 - `system/xwin/`: X client libraries, input helpers, window managers, and desktop apps
 - `system/network/`: network commands, libraries, and daemons
-- `machines/*/kernel/`: board support packages and per-target boot logic
-- `machines/*/system/`: per-target rootfs packaging, drivers, config, and init scripts
-- `machines/*/3rd/`: board overlays and third-party device integrations
+- `hardwares/*/kernel/`: board support packages and per-target boot logic
+- `hardwares/*/system/`: per-target rootfs packaging, drivers, config, and init scripts
+- `hardwares/*/3rd/`: board overlays and third-party device integrations
 
 ## Supported Architectures
 
 | Architecture | Tool Prefix | Notes |
 |-------------|-------------|-------|
 | ARM32 | `arm-none-eabi-` | Used by several classic ARM and embedded targets |
-| AArch64 | `aarch64-none-elf-` | Used by `machine.virt`, Raspberry Pi 5, and modern ARM64 ports |
-| RISC-V 64 | `riscv64-unknown-elf-` | Used by `machines/virt.riscv/` |
-| x86 / x86_64 | target-specific toolchain flow | Implemented in the dedicated `machines/x86/` port |
+| AArch64 | `aarch64-none-elf-` | Used by `porting.qemu`, Raspberry Pi 5, and modern ARM64 ports |
+| RISC-V 64 | `riscv64-unknown-elf-` | Used by `hardwares/virt.riscv/` |
+| x86 / x86_64 | target-specific toolchain flow | Implemented in the dedicated `hardwares/x86/` port |
 
 ## Target Support Matrix
 
@@ -146,20 +143,19 @@ Support below is based on the checked-in source tree and build recipes in this c
 
 | Target Path | Architecture | Typical Use | Current Support Level | Notes |
 |------------|--------------|-------------|-----------------------|-------|
-| `machine.virt/` | ARM32 / AArch64 | QEMU bring-up and development | Recommended, most complete | SMP, ext3 rootfs, VirtIO block/net/input/sound, 9P host share |
-| `machines/raspix/` | ARM family | Raspberry Pi family | Strong, board-focused | Broad add-on ecosystem under `3rd/`, Wi-Fi, camera, audio, LCD/touch overlays |
-| `machines/raspi5/` | AArch64 | Raspberry Pi 5 | Active and advancing | WLAN, USB host, Bluetooth HID (keyboard/mouse/gamepad), fan control, NVMe FS daemon, LCD HAT integrations; VideoCore VII GPU 2D/3D |
-| `machines/qcom/8gen3/` | AArch64 | Radxa Dragon QCOM8GEN3 (SC8280XP / 8cx Gen3) | Active hardware port | Adreno 690 GPU (GLES/Vulkan/OpenCL/KUDA), Hexagon NPU, UEFI + PXE boot, NVMe ext3 rootfs, WLAN/BT/USB |
-| `machines/nvidia/orin.nano/` | AArch64 | NVIDIA Jetson Orin Nano (Tegra234) | Bring-up port | GA10B GPU (secure boot + compute + 3D board-verified), UEFI loader, ramfs rescue shell, Ethernet, BPMP/PCIe/I2C/GPIO/SDHCI/xHCI foundation |
-| `machines/x86/` | x86 / x86_64 | PC-style QEMU target | Strong | Full machine-local kernel and system recipes with GUI/X stack |
-| `machines/virt.riscv/` | RISC-V 64 | QEMU RISC-V virt | Good kernel and desktop bring-up | Base, GUI, and X flow present; network integration is lighter than `machine.virt` |
-| `machines/versatilepb/` | ARM32 | QEMU ARM versatilepb | Stable classic target | Useful for smaller ARM bring-up and testing |
-| `machines/miyoo/` | ARM32 | Handheld target | Active port | Custom drivers for audio, graphics, storage, and handheld-specific setup |
-| `machines/orangepi/` | ARM / AArch64 family | Orange Pi board work | In-tree port | Kernel, system, and board packaging files are present |
-| `machines/lego.ev3/` | ARM32 | LEGO Mindstorms EV3 | In-tree port | Includes EV3-specific drivers and packaging flow |
-| `machines/x2lite.rk3128/` | ARM32 | RK3128 target | In-tree port | Kernel and system recipes are present |
-| `machines/clockwork/picocalc/` | ARM target | Clockwork Pi PicoCalc | Specialized target | Separate board package with custom kernel/system setup |
-| `machines/raspix/3rd/clockwork/uconsole/` | console/display environment | Clockwork uConsole support files | Specialized support tree | `raspix` overlay focused on device/display and board support assets |
+| `porting.qemu/` | ARM32 / AArch64 | QEMU bring-up and development | Recommended, most complete | SMP, ext3 rootfs, VirtIO block/net/input/sound, 9P host share |
+| `hardwares/raspix/` | ARM family | Raspberry Pi family | Strong, board-focused | Broad add-on ecosystem under `3rd/`, Wi-Fi, camera, audio, LCD/touch overlays |
+| `hardwares/raspi5/` | AArch64 | Raspberry Pi 5 | Active and advancing | WLAN, USB host, Bluetooth HID (keyboard/mouse/gamepad), fan control, NVMe FS daemon, LCD HAT integrations; VideoCore VII GPU 2D/3D |
+| `hardwares/qcom/8gen3/` | AArch64 | Radxa Dragon QCOM8GEN3 (SC8280XP / 8cx Gen3) | Active hardware port | Adreno 690 GPU (GLES/Vulkan/OpenCL/KUDA), Hexagon NPU, UEFI + PXE boot, NVMe ext3 rootfs, WLAN/BT/USB |
+| `hardwares/nvidia/orin.nano/` | AArch64 | NVIDIA Jetson Orin Nano (Tegra234) | Bring-up port | GA10B GPU (secure boot + compute + 3D board-verified), UEFI loader, ramfs rescue shell, Ethernet, BPMP/PCIe/I2C/GPIO/SDHCI/xHCI foundation |
+| `hardwares/x86/` | x86 / x86_64 | PC-style QEMU target | Strong | Full machine-local kernel and system recipes with GUI/X stack |
+| `hardwares/virt.riscv/` | RISC-V 64 | QEMU RISC-V virt | Good kernel and desktop bring-up | Base, GUI, and X flow present; network integration is lighter than `porting.qemu` |
+| `hardwares/miyoo/` | ARM32 | Handheld target | Active port | Custom drivers for audio, graphics, storage, and handheld-specific setup |
+| `hardwares/orangepi/` | ARM / AArch64 family | Orange Pi board work | In-tree port | Kernel, system, and board packaging files are present |
+| `hardwares/lego.ev3/` | ARM32 | LEGO Mindstorms EV3 | In-tree port | Includes EV3-specific drivers and packaging flow |
+| `hardwares/x2lite.rk3128/` | ARM32 | RK3128 target | In-tree port | Kernel and system recipes are present |
+| `hardwares/clockwork/picocalc/` | ARM target | Clockwork Pi PicoCalc | Specialized target | Separate board package with custom kernel/system setup |
+| `hardwares/raspix/3rd/clockwork/uconsole/` | console/display environment | Clockwork uConsole support files | Specialized support tree | `raspix` overlay focused on device/display and board support assets |
 
 ## Board and Peripheral Support
 
@@ -188,7 +184,7 @@ The tree already includes a large amount of board-specific and peripheral work.
 - User-space networking stack and daemons
 - `ssh`, `scp`, `ping`, `host`, `telnet`, `https_test`, and `ws_test`
 - `sshd`, `telnetd`, `httpd`, and machine-specific network drivers
-- Raspberry Pi WLAN work with Broadcom-related sources under `machines/raspix/` and `machines/raspi5/`
+- Raspberry Pi WLAN work with Broadcom-related sources under `hardwares/raspix/` and `hardwares/raspi5/`
 
 ### Graphics and Desktop
 
@@ -196,8 +192,8 @@ The tree already includes a large amount of board-specific and peripheral work.
 - Arch-accelerated graphics paths, including scaling and rotation (`graph_rotate_to_arch`) for ARM, AArch64, and x86
 - X client libraries in both C and C++ forms
 - Desktop apps such as `xterm`, `xread`, `ximg`, `xlog`, `xapps`, `clock`, `cards`, and `mine`
-- Alternate window managers and demos in `sw.extra/`
-- A software **OpenGL ES 2.0 / EGL** stack (`opengl`) with on-device GLSL compilers and real GPU offload on Raspberry Pi 5 (VideoCore VII), Qualcomm 8gen3 (Adreno 690) and Jetson Orin Nano (GA10B) — see [3D Graphics and OpenGL](#3d-graphics-and-opengl)
+- Alternate window managers under `system/xwin/xwm/` (`opencde`, `ewokwm`, `misawm`, `openlook`)
+- A software **OpenGL ES 2.0 / EGL** stack (`opengl`) with on-device GLSL compilers and real GPU offload on Raspberry Pi 5 (VideoCore VII), Raspberry Pi 4/CM4 (VideoCore VI, `raspix`), Qualcomm 8gen3 (Adreno 690) and Jetson Orin Nano (GA10B) — see [3D Graphics and OpenGL](#3d-graphics-and-opengl)
 - **Vulkan 1.0** (`vulkan`) and **OpenCL 1.2** (`opencl`) stacks with CPU + GPU devices, and **KUDA** (`kuda`), a CUDA-driver-API-compatible compute layer — see [GPU Compute: Vulkan, OpenCL and KUDA](#gpu-compute-vulkan-opencl-and-kuda)
 
 ### 3D Graphics and OpenGL
@@ -208,19 +204,21 @@ The `projects/opengl` tree provides a real **OpenGL ES 2.0 / EGL** stack that ru
 - **`portablegl`** (`libs/gles/portablegl`) — a small, self-contained OpenGL ES 2.x-style rasterizer (vertex/fragment shaders, VBOs, textures, depth test) that renders into an EwokOS framebuffer. It is the engine behind the GLES API.
 - **`glcommon`** (`libs/glcommon`) — math and GL helper utilities shared by the apps.
 - **`pglcompiler`** (`libs/gles/pglcompiler`) — the vendored **mesa GLSL → NIR front end** shared by every GPU-capable machine (upstream pin in `VENDORED.txt`). Each machine pairs it with its own back end, selected by `PGL_G3D_COMPILER_DIR` in the machine's `system/make.inc`:
-  - **`v3dcompiler`** (`machines/raspi5/system/libs/v3dcompiler`) — the mesa Broadcom V3D back end: GLSL ES 3.10 → NIR → VIR → **V3D 7.1 QPU** code, compiled on the device.
-  - **`adrenocompiler`** (`machines/qcom/8gen3/system/libs/adrenocompiler`) — the mesa freedreno/**ir3** back end targeting **Adreno 690** (a6xx, SC8280XP), with the compute NIR lowerings the gallium driver normally performs.
-  - **`nvcompiler`** (`machines/nvidia/orin.nano/system/libs/nvcompiler`) — a hand-written pure-C **NIR → sm_87 SASS** back end for **GA10B** (Ampere): SASS encoder + register allocator + structured control flow, synthesized into a cubin and launched through the GPU's QMD path. Validated bit-exactly against nvcc 13.5 sm_87 output and by a differential warp-emulator oracle on the host.
+  - **`v3dcompiler`** (`hardwares/raspi5/system/libs/v3dcompiler`) — the mesa Broadcom V3D back end: GLSL ES 3.10 → NIR → VIR → **V3D 7.1 QPU** code, compiled on the device.
+  - **`v3dcompiler`** (`hardwares/raspix/system/libs/v3dcompiler`) — the same mesa Broadcom back end built for **V3D 4.2** (Pi 4/CM4, VideoCore VI). The shared `raspix` image queries the live V3D version at init and declines to the CPU/NEON rasterizer on unsupported silicon (Pi 3's V3D 2.1 has no CSD compute; Pi 5 boards use the `raspi5` image).
+  - **`adrenocompiler`** (`hardwares/qcom/8gen3/system/libs/adrenocompiler`) — the mesa freedreno/**ir3** back end targeting **Adreno 690** (a6xx, SC8280XP), with the compute NIR lowerings the gallium driver normally performs.
+  - **`nvcompiler`** (`hardwares/nvidia/orin.nano/system/libs/nvcompiler`) — a hand-written pure-C **NIR → sm_87 SASS** back end for **GA10B** (Ampere): SASS encoder + register allocator + structured control flow, synthesized into a cubin and launched through the GPU's QMD path. Validated bit-exactly against nvcc 13.5 sm_87 output and by a differential warp-emulator oracle on the host.
 
 On most targets the GLES calls rasterize entirely on the CPU (`portablegl` with NEON acceleration where available, driven by the interpreter in `gles/src/glsl`). On GPU-capable machines the *same* app binary additionally offloads geometry to the real GPU — the engine adapter picks CPU vs GPU per draw, so no app-side change is needed:
 
 | Machine | GPU | Shader path | Dispatch path |
 |---------|-----|-------------|---------------|
-| `machines/raspi5/` | VideoCore VII (V3D 7.1, 12 QPUs) | mesa GLSL → NIR → VIR → QPU | CSD compute shaders via `g2dd` |
-| `machines/qcom/8gen3/` | Adreno 690 (a6xx) | mesa GLSL → NIR → ir3 | Adreno CP ring / IB submissions via `g2dd` |
-| `machines/nvidia/orin.nano/` | GA10B (Ampere, 8 SMs, sm_87) | hand-written NIR → SASS → cubin | QMD launches on GR compute channels |
+| `hardwares/raspi5/` | VideoCore VII (V3D 7.1, 12 QPUs) | mesa GLSL → NIR → VIR → QPU | CSD compute shaders via `g2dd` |
+| `hardwares/raspix/` (Pi 4/CM4) | VideoCore VI (V3D 4.2) | mesa GLSL → NIR → VIR → QPU | CSD compute shaders via `g2dd` |
+| `hardwares/qcom/8gen3/` | Adreno 690 (a6xx) | mesa GLSL → NIR → ir3 | Adreno CP ring / IB submissions via `g2dd` |
+| `hardwares/nvidia/orin.nano/` | GA10B (Ampere, 8 SMs, sm_87) | hand-written NIR → SASS → cubin | QMD launches on GR compute channels |
 
-Because the V3D 7.1 binner cannot rasterize real primitives on BCM2712, `opengl` transforms, lights, and rasterizes geometry in **CSD compute shaders** compiled by the vendored mesa compiler, dispatched through the `g2dd` daemon (`pgl_g3d → g2dclient → g2dd → bsp_g3d → vc_pgl3d`); the Adreno and GA10B paths use the same two-pass compute-rasterizer shape on their own silicon. The GPU path is gated by `PGL_G3D=yes`, exported from the `system/make.inc` of all three machines; its two-pass compute rasterizer (a per-vertex transform pass plus a one-lane-per-triangle raster pass) makes it faster than the CPU rasterizer for scenes such as the `teapot` demo. On the Orin Nano the real `ocean` shader compiles on-board (~0.1 s) and renders fullscreen 3840×2160 at 18–23 fps through GA10B. The GPU also stays engaged across window resizes — the offload framebuffer is allocated with grow-only geometric headroom, so a drag-to-resize collapses into a handful of reallocations instead of one per event and never exhausts the kernel's contiguous shared-memory pool (which would otherwise silently latch the app back to CPU).
+Because the V3D 7.1 binner cannot rasterize real primitives on BCM2712, `opengl` transforms, lights, and rasterizes geometry in **CSD compute shaders** compiled by the vendored mesa compiler, dispatched through the `g2dd` daemon (`pgl_g3d → g2dclient → g2dd → bsp_g3d → vc_pgl3d`); the Adreno and GA10B paths use the same two-pass compute-rasterizer shape on their own silicon. The GPU path is gated by `PGL_G3D=yes`, exported from the `system/make.inc` of all four machines; its two-pass compute rasterizer (a per-vertex transform pass plus a one-lane-per-triangle raster pass) makes it faster than the CPU rasterizer for scenes such as the `teapot` demo. On the Orin Nano the real `ocean` shader compiles on-board (~0.1 s) and renders fullscreen 3840×2160 at 18–23 fps through GA10B. The GPU also stays engaged across window resizes — the offload framebuffer is allocated with grow-only geometric headroom, so a drag-to-resize collapses into a handful of reallocations instead of one per event and never exhausts the kernel's contiguous shared-memory pool (which would otherwise silently latch the app back to CPU).
 
 The `opengl` apps (`teapot`, `gears`, `3ddemo`, `matrix`, `Fireworks`, `imgui_demo`) and the `shadertoy`-style fullscreen-compute demos exercise both paths through the same GLES2/EGL front end. The machine compiler back ends are validated on the host before ever running on the device — e.g. the `nvcompiler` differential oracle (`tests/host/Makefile.host`, a sm_87 warp emulator checked against a NIR reference interpreter and nvdisasm) and the Adreno shader host builds (`adrenocompiler/tests`).
 
@@ -245,16 +243,15 @@ An **OpenCL 1.2** API stack (`libOpenCL.a` + the `CL/` headers) exposing two dev
 The library is split into a machine-independent core and per-machine BSP back ends:
 
 - **`libkuda.a`** (`projects/kuda/libs/kuda`) — handle validation, object lifetime, launch-parameter packing, streams/events/occupancy, plus a built-in **CPU simulation back end** so the whole API works on machines without a GPU. Weak BSP fallbacks keep a core-only link alive everywhere.
-- **`libkudabsp.a`** (per machine, under `machines/<vendor>/<hw>/system/libs/kuda`) — binary-image parsing, the device model and the hardware back end. On **Adreno 690** (`machines/qcom/8gen3`) modules are precompiled GLSL compute operator images (`ops.q8b`, generated from `.comp` shaders through the ir3 compiler by a host tool); launches run through the `g2dd` CL path with **deferred batching** (small launches share one driver round trip), **chained IB submissions** (one doorbell + one fence per batch) and **ring queueing**, over pooled DMA/shm device memory. This operator layer powers on-device quantized LLM inference (Q4_K GEMV): board-measured **~50 tok/s** on Llama-3.2-1B Q4_K_M and **~15.6 tok/s** on Qwen3-4B Q4_K_M (see `machines/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md` and `q8b-kuda-test-flow.md`).
-- On **Jetson Orin Nano** the `ga10b` driver consumes real `nvcc`-produced **sm_87 cubins** and launches them through QMDs on GR compute channels (the full ACR/GSP secure-boot chain, PMU RTOS, FECS/GPCCS context switch and a `vectorAdd` cubin launch are board-verified); the cubin parser and QMD builder are shared with `projects/kuda`. See `machines/nvidia/orin.nano/docs/ga10b-3d-handover.md`.
+- **`libkudabsp.a`** (per machine, under `hardwares/<vendor>/<hw>/system/libs/kuda`) — binary-image parsing, the device model and the hardware back end. On **Adreno 690** (`hardwares/qcom/8gen3`) modules are precompiled GLSL compute operator images (`ops.q8b`, generated from `.comp` shaders through the ir3 compiler by a host tool); launches run through the `g2dd` CL path with **deferred batching** (small launches share one driver round trip), **chained IB submissions** (one doorbell + one fence per batch) and **ring queueing**, over pooled DMA/shm device memory. This operator layer powers on-device quantized LLM inference (Q4_K GEMV): board-measured **~50 tok/s** on Llama-3.2-1B Q4_K_M and **~15.6 tok/s** on Qwen3-4B Q4_K_M (see `hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md` and `q8b-kuda-test-flow.md`).
+- On **Jetson Orin Nano** the `ga10b` driver consumes real `nvcc`-produced **sm_87 cubins** and launches them through QMDs on GR compute channels (the full ACR/GSP secure-boot chain, PMU RTOS, FECS/GPCCS context switch and a `vectorAdd` cubin launch are board-verified); the cubin parser and QMD builder are shared with `projects/kuda`. See `hardwares/nvidia/orin.nano/docs/ga10b-3d-handover.md`.
 
 For the implementation walkthrough (core/BSP split, CPU simulator, `ops.q8b` format, launch batching and the LLM operator set), see the wiki chapter [28 KUDA: a CUDA-Compatible Compute Layer](docs/wiki/28-kuda.md) ([中文](docs/wiki/28-kuda.zh.md)).
 
 ### Extra Software
 
-- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `video`, and `saver`
-- `sw.extra/` contains demos and larger apps such as `doom`, `calculator`, `calendar`, and SDL-related pieces
-- `apps/nputest/` provides the QCOM8GEN3 native HTP test window and `npudemo` CLI, with bundled model resources
+- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `camera`, `cube`, `llm`, `video`, and `saver`
+- `hardwares/qcom/8gen3/system/bin/nputest/` provides the QCOM8GEN3 native HTP test window and `npudemo` CLI, with bundled model resources
 - Some installations depend on submodules being checked out locally
 
 ## Project Components
@@ -374,7 +371,7 @@ The graphics and window-system groups are also declared in `make.rule` as `EWOK_
 
 ## Dynamic Library Support (dlopen)
 
-EwokOS links every program statically, so there is no `ld.so` and no ELF interpreter. Runtime dynamic loading is provided instead as an explicit **plugin** facility: `dlopen()` loads an `ET_DYN` shared object built with `-fPIC -shared`, relocates it against the host's exported ABI, and returns an opaque handle. It is implemented and boot-verified on **AArch64** (`machine.virt`); the kernel anonymous-mapping window that enforces W^X exists only under `#ifdef __aarch64__`, and other architectures fall back to heap emulation without per-page permissions.
+EwokOS links every program statically, so there is no `ld.so` and no ELF interpreter. Runtime dynamic loading is provided instead as an explicit **plugin** facility: `dlopen()` loads an `ET_DYN` shared object built with `-fPIC -shared`, relocates it against the host's exported ABI, and returns an opaque handle. It is implemented and boot-verified on **AArch64** (`porting.qemu`); the kernel anonymous-mapping window that enforces W^X exists only under `#ifdef __aarch64__`, and other architectures fall back to heap emulation without per-page permissions.
 
 Three pieces cooperate:
 
@@ -401,7 +398,7 @@ dlclose(h);
 
 Two deliberate deviations from glibc/musl: `RTLD_LAZY` is accepted but binding is always eager, and `RTLD_NEXT` is refused by `dlsym()` (`RTLD_DEFAULT` works). `dlerror()` is per-process rather than per-thread.
 
-The `bin/dltest` app is a boot-time self-test that exercises the whole stack — host ABI, absolute/soname/`DT_NEEDED` loading, cross-object relocation, ctor/dtor ordering, refcounting, `dladdr`, error paths, eight simultaneous objects with slot release/reuse, and a `wxfault` mode that provably takes a data abort when writing to a plugin's read-only text. On `machine.virt` it reports **94 checks, 0 failures**.
+The `bin/dltest` app is a boot-time self-test that exercises the whole stack — host ABI, absolute/soname/`DT_NEEDED` loading, cross-object relocation, ctor/dtor ordering, refcounting, `dladdr`, error paths, eight simultaneous objects with slot release/reuse, and a `wxfault` mode that provably takes a data abort when writing to a plugin's read-only text. On `porting.qemu` it reports **94 checks, 0 failures**.
 
 For the full mechanism, see the wiki chapter [25 Runtime Dynamic Loading (dlopen)](docs/wiki/25-dlopen.md) ([中文](docs/wiki/25-dlopen.zh.md)).
 
@@ -422,28 +419,28 @@ sudo apt-get install make qemu-system-arm qemu-system-aarch64 qemu-system-misc e
 
 On macOS, install the same categories of tools with Homebrew or another package manager, plus the cross compilers required for the target architecture.
 
-## Quick Start with `machine.virt`
+## Quick Start with `porting.qemu`
 
-`machine.virt/` is the easiest place to start because it runs entirely in QEMU and has the most complete out-of-the-box development flow.
+`porting.qemu/` is the easiest place to start because it runs entirely in QEMU and has the most complete out-of-the-box development flow.
 
 ### 1. Build the Root Filesystem
 
 ```bash
-cd machine.virt/system
+cd porting.qemu/system
 make x
 make sd
 ```
 
-This stages the root filesystem under `system/build/virt/rootfs/` and creates `root_aarch64.img` under `system/build/virt/`. The image is ext3 by default; pass `FS=ext2` to `make sd` for an ext2 image instead.
+This stages the root filesystem under `system/build_aarch64/virt/rootfs/` and creates `root_aarch64.img` under `porting.qemu/system/`. The image is ext3 by default; pass `FS=ext2` to `make sd` for an ext2 image instead.
 
 ### 2. Build the Kernel
 
 ```bash
-cd machine.virt/kernel
+cd porting.qemu/kernel
 make
 ```
 
-The default `machine.virt` configuration is:
+The default `porting.qemu` configuration is:
 
 - `ARCH=aarch64`
 - `SMP=yes`
@@ -454,7 +451,7 @@ Recent kernel work also adds `64k` page support for AArch64-oriented ports.
 ### 3. Run in QEMU
 
 ```bash
-cd machine.virt/kernel
+cd porting.qemu/kernel
 make run
 ```
 
@@ -480,7 +477,7 @@ Default users from `system/basic/etc/passwd`:
 
 ## Useful Build Targets
 
-### `machine.virt/system`
+### `porting.qemu/system`
 
 ```bash
 make basic    # base userland only
@@ -495,7 +492,7 @@ make clean projs          # clean only projects/, keep the system build
 make clean projs vulkan   # clean only the named projects
 ```
 
-### `machine.virt/kernel`
+### `porting.qemu/kernel`
 
 ```bash
 make          # build the kernel image
@@ -514,7 +511,7 @@ make gdb
 
 ```bash
 # Build a 32-bit ARM virt rootfs and kernel
-cd machine.virt/system && make ARCH=arm x && make ARCH=arm sd
+cd porting.qemu/system && make ARCH=arm x && make ARCH=arm sd
 cd ../kernel && make ARCH=arm && make ARCH=arm run
 
 # Force a specific QEMU display backend
@@ -528,12 +525,12 @@ QEMU_HOSTFWD='hostfwd=tcp:127.0.0.1:2022-:22' make run
 
 Most machine ports follow the same pattern:
 
-1. Build the target root filesystem in `machines/<target>/system`
+1. Build the target root filesystem in `hardwares/<target>/system`
 2. Generate the ext2/ext3 image or board-specific storage image
-3. Build the kernel in `machines/<target>/kernel`
+3. Build the kernel in `hardwares/<target>/kernel`
 4. Run in QEMU or deploy to SD card, eMMC, or board storage as appropriate
 
-For SD-card-oriented flows, see `machines/docs/make_sd.md`.
+For SD-card-oriented flows, see `hardwares/README.md` and the per-target recipes under `hardwares/*/system`.
 
 ## Source Reading Guide
 
@@ -544,22 +541,21 @@ If you want to understand the codebase quickly, start here:
 3. `system/basic/sys/` for `init`, `core`, and `vfsd`
 4. `system/gui/` and `system/xwin/` for graphics, desktop, and X client APIs
 5. `system/network/` for daemons, tools, and protocol support
-6. `machine.virt/` for the simplest full boot path
-7. `machines/raspix/` and `machines/raspi5/` for the most active hardware bring-up work
+6. `porting.qemu/` for the simplest full boot path
+7. `hardwares/raspix/` and `hardwares/raspi5/` for the most active hardware bring-up work
 
 ## Documentation
 
 - [DeepWiki](https://deepwiki.com/MisaZhu/ewokos)
-- `machine.virt/` and `machines/*/` for target-specific build files
+- `porting.qemu/` and `hardwares/*/` for target-specific build files
 - `kernel/platform/` and `system/platform/` for architecture and build rules
-- `machines/docs/` for SD card notes, board docs, and screenshots
+- `hardwares/README.md` and per-target `docs/` trees for board notes and screenshots
 
 ## Notes on Submodules
 
 This repository may rely on submodules depending on your checkout state. The current `.gitmodules` file references trees such as:
 
-- `sw.extra`
-- `machines`
+- `hardwares`
 - `projects`
 
 If a directory mentioned in the documentation is missing locally, initialize submodules before building or exploring the full software set.

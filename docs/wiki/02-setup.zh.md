@@ -85,15 +85,15 @@ EwokOS 的 Makefile 用环境变量 `ewokos` 定位源码根目录，**默认值
 
 | 目录 | 说明 |
 |------|------|
-| `machine.virt/` | QEMU `virt` 虚拟机，外设是 VirtIO，启动快，**日常开发首选** |
-| `machines/raspix/` | 树莓派 2B/3B/4B，可 QEMU 模拟也可上真机 |
+| `porting.qemu/` | QEMU `virt` 虚拟机，外设是 VirtIO，启动快，**日常开发首选** |
+| `hardwares/raspix/` | 树莓派 2B/3B/4B，可 QEMU 模拟也可上真机 |
 
-建议先用 `machine.virt` 跑通全流程，再编译 `raspix`。
+建议先用 `porting.qemu` 跑通全流程，再编译 `raspix`。
 
 ## 2.6 跟着做：第一次编译并运行
 
 ```bash
-> cd machine.virt/system
+> cd porting.qemu/system
 > make            # 全量构建：内核 + 用户态 + SD 镜像，首次约 10~30 分钟
 > make run        # 启动 QEMU
 ```
@@ -131,7 +131,7 @@ init: /sbin/sdfsd          [ok]
 编译树莓派目标：
 
 ```bash
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make          # 默认 HW=raspix ARCH=aarch64（见 make.inc）
 > make run      # QEMU 模拟树莓派 3B
 ```
@@ -143,7 +143,7 @@ init: /sbin/sdfsd          [ok]
 EwokOS 用**分层递归 Make** 构建，你暂时只需要知道流程：
 
 ```
-machines/raspix/system/Makefile            ← 入口（选择板子）
+hardwares/raspix/system/Makefile            ← 入口（选择板子）
   ├── ../kernel/Makefile                   ← 编译内核 → kernel8.img
   ├── system/platform/aarch64/make.rule    ← 定义编译器与编译参数
   ├── system/basic/                        ← C 库、init、shell、命令
@@ -171,7 +171,7 @@ CFLAGS = -march=armv8-a -ffreestanding ...
 
 ```bash
 # 终端 1：以调试模式启动（暂停在第一条指令等待 GDB 连接）
-> cd machines/raspix/kernel
+> cd hardwares/raspix/kernel
 > make debug
 
 # 终端 2：启动 GDB 并自动连接
@@ -238,7 +238,7 @@ VCC   (红)   ───→  不接！（树莓派用自己的电源）
 - 交叉编译器让我们在自己的电脑上编译出树莓派可执行的代码；
 - QEMU 让我们不必烧卡就能运行整个系统；
 - 真机三件套：树莓派（推荐 3B）、SD 卡、3.3V USB-TTL 串口线；
-- 构建入口是 `machine.virt/system`（开发）或 `machines/raspix/system`（树莓派）；
+- 构建入口是 `porting.qemu/system`（开发）或 `hardwares/raspix/system`（树莓派）；
 - 你已经成功启动了一次完整的 EwokOS。
 
 下一章，我们抛弃所有现成的东西，从第一行汇编开始写一个属于自己的裸机程序。

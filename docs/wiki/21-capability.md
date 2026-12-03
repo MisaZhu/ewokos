@@ -210,7 +210,7 @@ thereafter, on every exec (whenever, however many times that process restarts):
 ```
 
 The policy file looks like this (excerpt from
-[machine.virt's real config](../../machine.virt/system/etc/basic/cap.json)):
+[porting.qemu's real config](../../porting.qemu/system/etc/basic/cap.json)):
 
 ```json
 {

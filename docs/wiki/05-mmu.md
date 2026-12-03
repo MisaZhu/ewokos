@@ -166,7 +166,7 @@ until the MMU is on. A classic chicken-and-egg problem. EwokOS's answer:
 **first enable the MMU with the simplest possible page table, then switch
 to the real one**.
 
-See `_boot_start` in [start.c](../../machines/raspix/kernel/bsp/start.c):
+See `_boot_start` in [start.c](../../hardwares/raspix/kernel/bsp/start.c):
 
 ```c
 void _boot_start(void) {

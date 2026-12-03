@@ -27,7 +27,7 @@ CPU: maps that physical address into its own memory (SYS_MEM_MAP_NOCACHE) and st
 ```
 
 The mailbox protocol is implemented in
-[mailbox.c](../../machines/raspix/kernel/lib/bcm283x/src/mailbox.c).
+[mailbox.c](../../hardwares/raspix/kernel/lib/bcm283x/src/mailbox.c).
 Three functions are enough to understand:
 
 ```c
@@ -85,7 +85,7 @@ philosophy. Layer by layer:
 ### ① The Display Driver: fbdisplayd
 
 The Pi's display driver is at
-[machines/raspix/system/drivers/fbdisplayd/](../../machines/raspix/system/drivers/fbdisplayd/).
+[hardwares/raspix/system/drivers/fbdisplayd/](../../hardwares/raspix/system/drivers/fbdisplayd/).
 It does two things: request the framebuffer via the mailbox; and turn
 `/dev/disp0` into "the screen" — any process can ask over IPC to flush its
 finished pixels to the screen. `displaymand` is the upper-level management
@@ -190,7 +190,7 @@ pool gives mouse events their own worker thread, handled instantly —
 **this is the most typical application of Ch. 09's "thread pool"**.
 
 The window manager (xwm) handles title bars, borders, and dragging, and
-supports multiple themes (`ewokwm`, `mac1984`, `openlook`, etc., chosen by
+supports multiple themes (`ewokwm`, `misawm`, `openlook`, etc., chosen by
 the `XTHEME` environment variable). xwm itself is an independent userland
 process; the IPC protocol between it and xserverd, the shared-memory
 drawing mechanism, and "how to write your own window manager" are covered
@@ -237,9 +237,9 @@ Four pieces, all under
   [VENDORED.txt](../../projects/opengl/libs/gles/pglcompiler/VENDORED.txt)),
   shared by every GPU-backed board behind the GPU-neutral `pglcompiler.h`
   contract (`pglc_*`). The NIR → machine-code **back end** lives with each
-  machine, next to its GPU driver: `machines/raspi5|raspix/system/libs/`
+  machine, next to its GPU driver: `hardwares/raspi5|raspix/system/libs/`
   `v3dcompiler` (mesa Broadcom `NIR → VIR → QPU`, V3D 4.2/7.1) and
-  `machines/qcom/8gen3/system/libs/adrenocompiler` (mesa freedreno `NIR → ir3`,
+  `hardwares/qcom/8gen3/system/libs/adrenocompiler` (mesa freedreno `NIR → ir3`,
   Adreno 690). The machine's `make.inc` exports `PGL_G3D=yes` and points
   `PGL_G3D_COMPILER_DIR` at its back end; the gles Makefile builds front and
   back end into private archives so GLSL ES 3.10 shaders are compiled to GPU
@@ -254,12 +254,12 @@ The catch: the V3D 7.1 *binner* cannot rasterize real primitives on BCM2712,
 so `opengl` does the whole transform → light → raster in **CSD compute
 shaders** compiled by the vendored mesa compiler, dispatched through the same
 `g2dd` daemon you met in ② (gated by `PGL_G3D=yes`, exported from the GPU
-machines' `machines/<hw>/system/make.inc`):
+machines' `hardwares/<hw>/system/make.inc`):
 
 ```
 portablegl (pgl_g3d)  →  g2dclient  →  g2dd  →  bsp_g3d  →  vc_pgl3d
-      →  machines/raspi5 .../videocore/src/v3d_3d.c  →  V3D CSD dispatch
-      →  machines/qcom/8gen3    .../adreno/src/adreno_3d.c  →  Adreno CP_EXEC_CS
+      →  hardwares/raspi5 .../videocore/src/v3d_3d.c  →  V3D CSD dispatch
+      →  hardwares/qcom/8gen3    .../adreno/src/adreno_3d.c  →  Adreno CP_EXEC_CS
 ```
 
 The compute rasterizer runs in **two passes**: pass 1 transforms and lights
@@ -287,7 +287,7 @@ port is compile-verified only — no SC8280XP hardware run yet.
 Build the full system with graphics and run it:
 
 ```bash
-> cd machines/raspix/system
+> cd hardwares/raspix/system
 > make          # the all target includes the x window system
 > make sd
 > make run      # QEMU will pop up a graphical window showing the Pi's "screen"
