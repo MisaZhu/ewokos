@@ -2956,6 +2956,16 @@ static void become_login_process(sshd_session_t* s, const char* cmd) {
     }
 
     if(cmd != NULL && cmd[0] != 0) {
+        /* Shell syntax (';' separators, pipes, redirects, background) must
+         * run through /bin/shell, not a bare exec. Hand the line over via
+         * EWOK_SHELL_CMD so no argv splitting/quoting is involved; plain
+         * commands (and sftp-server) keep the direct-exec path. */
+        if(strpbrk(cmd, ";|><&") != NULL &&
+                setenv("EWOK_SHELL_CMD", cmd) == 0 &&
+                core_set_env("EWOK_SHELL_CMD", cmd) == 0) {
+            (void)exec_program_direct("/bin/shell -c");
+            log_child_stage_fail("exec-shell-returned");
+        }
         (void)exec_program_direct(cmd);
         log_child_stage_fail("exec-returned");
     } else {

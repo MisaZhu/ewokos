@@ -451,10 +451,26 @@ int main(int argc, char* argv[]) {
     setbuf(stdout, NULL);
     setbuf(stderr, NULL);
 
-    int argind = doargs(argc, argv);
+    /* -c ['<command>']: run one command line (bash-style, ';' separators
+     * and pipes included) then exit. Used by sshd for one-shot exec
+     * requests. With no argument the line comes from EWOK_SHELL_CMD, so
+     * sshd can hand it over without argv splitting/quoting concerns. */
+    const char* oneshot = NULL;
+    bool has_c = false;
+    for(int i = 1; i < argc; i++) {
+        if(strcmp(argv[i], "-c") == 0) {
+            has_c = true;
+            oneshot = (i+1 < argc) ? argv[i+1] : getenv("EWOK_SHELL_CMD");
+            if(oneshot == NULL)
+                oneshot = "";
+            break;
+        }
+    }
+
+    int argind = has_c ? argc : doargs(argc, argv);
 
     int fd_in = 0;
-    if(argind < argc) {
+    if(!has_c && argind < argc) {
         fd_in = open(argv[argind], O_RDONLY);
         if(fd_in < 0)
             return -1;
@@ -468,6 +484,25 @@ int main(int argc, char* argv[]) {
         home = "/";
     chdir(home);
     str_t* cmdstr = str_new("");
+    if(oneshot != NULL) {
+        /* same segment loop as the interactive path, over the -c string */
+        char* cmd = (char*)oneshot;
+        add_history(cmd);
+        char* seg = cmd;
+        while(_terminated == 0) {
+            char* sep = find_unquoted_semicolon(seg);
+            if(sep != NULL) {
+                *sep = 0;
+                exec_segment(seg);
+                seg = sep + 1;
+                continue;
+            }
+            exec_segment(seg);
+            break;
+        }
+        free_history();
+        return 0;
+    }
     while(_terminated == 0) {
         if(fd_in == 0) {
             prompt();
