@@ -461,15 +461,12 @@ void _kernel_entry_c(void) {
 #endif
 
     //printf("kernel: set timer(fps): %6d ... ", _kernel_config.timer_freq);
-    printf("kernel: timer start\n");
-    timer_set_interval(0, _kernel_config.timer_freq);
-    printf("kernel: timer ready\n");
+    timer_set_interval(0, _kernel_config.timer_freq); 
     //printf("[ok]\n");
     //printf("kernel: start init process     ...\n"
         //   "---------------------------------------------------\n");
 
     __irq_enable();
-    printf("kernel: irq enabled\n");
     halt();
 
     kfree_page(_kernel_info.vsyscall_info);
