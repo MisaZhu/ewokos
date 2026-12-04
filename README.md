@@ -1,10 +1,12 @@
 # EwokOS
 
+> Language: **English** | [中文](README.zh.md)
+
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/MisaZhu/ewokos)
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/m/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/commits/main/)
 [![GitHub License](https://img.shields.io/github/license/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/blob/main/LICENSE)
 
-EwokOS is a lightweight microkernel operating system aimed at OS learning, system bring-up, and practical experimentation across QEMU and real embedded boards. The project combines a small kernel with a large user-space stack: core services, storage, graphics, an X-like desktop, networking, and board-specific drivers.
+EwokOS is a lightweight microkernel operating system **built for edge computing in the AI era**, adapted to a wide range of platforms: QEMU, Raspberry Pi families, x86, RISC-V, Qualcomm 8gen3, NVIDIA Jetson Orin Nano, handhelds, and more. EwokOS is **not a fork or modification of Linux or any other existing OS** — the kernel, user-space services, GUI/window system, and native C library (`libewoksys`) are all written from scratch for this project; only portable third-party libraries (zlib, wolfssl, FreeType, etc.) and the cross-toolchain runtime are bundled on top. The project combines a small kernel with a large user-space stack — core services, storage, graphics, an X-like desktop, networking, and board-specific drivers — so the system stays elastically composable, and drivers or application modules can be replaced and upgraded at runtime. Standard GPU/compute APIs (GLES2/EGL, Vulkan, OpenCL, and the CUDA-compatible KUDA) with always-present CPU fallbacks let the same app binaries run on every target, up to on-device quantized LLM inference on real boards (see [Why EwokOS Fits the AI Era](#why-ewokos-fits-the-ai-era)). EwokOS also remains a practical platform for OS learning, system bring-up, and hands-on experimentation.
 
 ## Author
 
@@ -64,6 +66,16 @@ At a high level:
 3. `init` starts core user-space services such as `core`, `vfsd`, and storage helpers.
 4. Machine-specific init scripts bring up console, GUI, network, and X sessions.
 5. When X is enabled, the default desktop session launches window manager and desktop tools.
+
+## Why EwokOS Fits the AI Era
+
+AI-driven development and AI workloads both favor systems that are small, recomposable, and forgiving of rapid change. EwokOS's microkernel design happens to provide exactly that:
+
+- **Elastic system configuration.** The kernel stays minimal; almost everything else — filesystems, display, networking, drivers — is a user-space service assembled per target. Each machine port composes its own rootfs from independent recipes (`make basic` / `network` / `gui` / `x`), so a system can scale from a headless sensor node to a full GPU desktop by adding or removing modules, not by re-architecting the kernel. An AI agent (or a product line) can generate a new device configuration by recombining existing services.
+- **Drivers and services that can be replaced at runtime.** Drivers are ordinary processes registered with the `core` service registry, not kernel code. The registry explicitly allows a replacement process to re-register the same service id once the previous owner is gone, so a driver or daemon can be upgraded by dropping in a new binary and restarting it — no kernel rebuild, no reboot, and clients re-discover the service through the same id. A buggy AI-generated driver crashes in user space and can be swapped out, instead of panicking the whole system.
+- **Application modules that upgrade themselves.** With the `dlopen` plugin facility (AArch64, kernel-enforced W^X), an application can load new `ET_DYN` modules from `/lib` at runtime against a stable host ABI. Shipping a new capability — a codec, an operator kernel, a UI plugin — means copying a `.so` into the rootfs, not relinking or reflashing the app. Combined with per-service upgrades above, the system supports continuous, piecemeal evolution rather than monolithic image updates.
+- **AI workloads already run on-device.** The KUDA compute layer drives quantized LLM inference on Adreno 690 (~50 tok/s on Llama-3.2-1B Q4_K_M), the Hexagon NPU has a native test stack, and every GPU API (GLES/Vulkan/OpenCL/KUDA) keeps an always-present CPU back end. The same app binary runs on any target and the hardware only adds speed — a natural fit for heterogeneous edge-AI deployment where the available accelerator varies board to board.
+- **A codebase an AI agent can actually own.** The kernel is small enough to read end to end, there is no hosted-libc or distro dependency chain, and the QEMU flow gives a complete build → boot → test loop (`make && make run`) on a laptop. That makes EwokOS a practical substrate for AI-assisted OS development: an agent can understand the whole system, modify a driver or service, and verify the change in an emulator within minutes.
 
 ## Highlights
 

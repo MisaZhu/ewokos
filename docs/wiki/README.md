@@ -7,10 +7,12 @@ We start from "what an OS actually is" and, step by step, read and build every p
 EwokOS with our own hands — ending with a system you helped build, running on a real
 Raspberry Pi.
 
-EwokOS is a real, runnable microkernel operating system (ARM32 / AArch64 / RISC-V / x86)
-with a modest, clearly structured codebase — an ideal learning vehicle. Every code
-walkthrough in this tutorial maps directly onto real source files in this repository;
-there are no toy examples.
+EwokOS is a real, runnable microkernel operating system **written entirely from scratch** — not a
+fork or modification of Linux or any other existing OS — and **built for edge computing in the AI
+era**. It is adapted to a wide range of platforms (ARM32 / AArch64 / RISC-V / x86: QEMU, Raspberry Pi
+families, Qualcomm 8gen3, NVIDIA Jetson Orin Nano, handhelds, and more), with a modest, clearly
+structured codebase — an ideal learning vehicle. Every code walkthrough in this tutorial maps
+directly onto real source files in this repository; there are no toy examples.
 
 ## Introduction: Operating Systems Are Not That Hard
 
