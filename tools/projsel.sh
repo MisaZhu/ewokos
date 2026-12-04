@@ -1,10 +1,16 @@
 #!/bin/bash
 # Interactive project selector for a bare `make projs` (no project goals).
-# Usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] <name> [<name> ...]
+# Usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] [-r DIR] [-s FILE] <name> ...
 #   -1          single-select mode: enter/space picks the cursor row (used
 #               by tools/projmenu.sh for the ARCH and HW menus)
 #   -t TITLE    box title (default "Select projects to build:")
 #   -d DEFAULT  start the cursor on this name if present
+#   -r DIR      projects root: append a short description to each row,
+#               taken from the H1 subtitle ("# name — description") of
+#               DIR/<name>/README.md, truncated to 64 characters
+#   -s FILE     remember the selection: preselect the names saved in FILE
+#               on startup, and overwrite FILE with the confirmed selection
+#               on enter (multi-select only; cancel leaves FILE untouched)
 #
 # Prints the chosen names as ONE space-separated line on stdout; all drawing
 # and keyboard input go through /dev/tty so stdout stays clean for the make
@@ -28,11 +34,15 @@ set -u
 single=0
 title="Select projects to build:"
 default=""
+descroot=""
+savefile=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -1) single=1; shift ;;
         -t) title="$2"; shift 2 ;;
         -d) default="$2"; shift 2 ;;
+        -r) descroot="$2"; shift 2 ;;
+        -s) savefile="$2"; shift 2 ;;
         --) shift; break ;;
         -*) echo "projsel: unknown option $1" >&2; exit 2 ;;
         *) break ;;
@@ -40,12 +50,37 @@ while [ $# -gt 0 ]; do
 done
 
 if [ $# -lt 1 ]; then
-    echo "usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] <name> ..." >&2
+    echo "usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] [-r DIR] [-s FILE] <name> ..." >&2
     exit 2
 fi
 
 names=("$@")
 count=$#
+
+# Display labels: name + optional README-derived description. Only the
+# names are ever printed on stdout; descriptions are decoration.
+labels=()
+i=0
+while [ $i -lt $count ]; do
+    d=""
+    if [ -n "$descroot" ] && [ -f "$descroot/${names[$i]}/README.md" ]; then
+        # H1 subtitle: "# <name> — <description>" (em dash separator)
+        line=$(head -1 "$descroot/${names[$i]}/README.md")
+        line=${line#\# }
+        line=${line#"${names[$i]}"}
+        while [ "${line:0:1}" = " " ]; do line=${line:1}; done
+        line=${line#—}
+        while [ "${line:0:1}" = " " ]; do line=${line:1}; done
+        d=${line:0:64}
+    fi
+    if [ -n "$d" ]; then
+        labels[$i]="${names[$i]}  $d"
+    else
+        labels[$i]="${names[$i]}"
+    fi
+    i=$((i + 1))
+done
+
 sel=()
 i=0
 while [ $i -lt $count ]; do
@@ -64,6 +99,21 @@ top=0
 msg=""
 warn=0
 drawn=0
+
+# -s FILE: restore the last confirmed selection (multi-select only).
+# Saved names no longer in the list are silently ignored.
+if [ $single -eq 0 ] && [ -n "$savefile" ] && [ -f "$savefile" ]; then
+    saved=$(tr '\n' ' ' < "$savefile" 2>/dev/null)
+    restored=0
+    i=0
+    while [ $i -lt $count ]; do
+        case " $saved " in
+            *" ${names[$i]} "*) sel[$i]=1; restored=1 ;;
+        esac
+        i=$((i + 1))
+    done
+    [ $restored -eq 1 ] && msg="(last selection restored)"
+fi
 
 if ! exec 3<>/dev/tty; then
     echo "projsel: no controlling tty; use 'make projs PROJS_NOSEL=1' to build all" >&2
@@ -141,7 +191,7 @@ draw() {
     [ ${#title} -gt $maxw ] && maxw=${#title}
     idx=$top
     while [ $idx -lt $count ] && [ $idx -lt $((top + win)) ]; do
-        [ ${#names[$idx]} -gt $((maxw - pad)) ] && maxw=$((${#names[$idx]} + pad))
+        [ ${#labels[$idx]} -gt $((maxw - pad)) ] && maxw=$((${#labels[$idx]} + pad))
         idx=$((idx + 1))
     done
     [ $maxw -gt $((cols - 4)) ] && maxw=$((cols - 4))
@@ -161,13 +211,13 @@ draw() {
     idx=$top
     while [ $idx -lt $((top + nshown)) ]; do
         if [ $single -eq 1 ]; then
-            if [ $idx -eq $cur ]; then content=" > ${names[$idx]}"; else content="   ${names[$idx]}"; fi
+            if [ $idx -eq $cur ]; then content=" > ${labels[$idx]}"; else content="   ${labels[$idx]}"; fi
         else
             if [ ${sel[$idx]} -eq 1 ]; then mark='x'; else mark=' '; fi
             if [ $idx -eq $cur ]; then
-                content=" > [$mark] ${names[$idx]}"
+                content=" > [$mark] ${labels[$idx]}"
             else
-                content="   [$mark] ${names[$idx]}"
+                content="   [$mark] ${labels[$idx]}"
             fi
         fi
         content=${content:0:$maxw}
@@ -285,6 +335,12 @@ while :; do
                 i=$((i + 1))
             done
             if [ -n "$out" ]; then
+                # persist the confirmed selection for the next run (-s);
+                # a read-only cache location must not fail the build
+                if [ -n "$savefile" ]; then
+                    mkdir -p "$(dirname "$savefile")" 2>/dev/null
+                    printf '%s\n' "${out# }" > "$savefile" 2>/dev/null
+                fi
                 echo "${out# }"
                 exit 0
             fi

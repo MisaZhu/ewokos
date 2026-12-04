@@ -90,8 +90,11 @@ if [ -z "$machine" ]; then
     exit 2
 fi
 
-# 3. projects menu (same canonical list as the machine-side projs menu)
+# 3. projects menu (same canonical list as the machine-side projs menu);
+# -r decorates each row with the project's README H1 subtitle (<=64 chars),
+# -s remembers the last confirmed selection in a per-user cache file
+# (same path as the machine-side projs recipe in system/platform/make.inc)
 dirs=$(make --no-print-directory -C "$root/projects" list_dirs)
-projs=$(bash "$SEL" $dirs) || exit $?
+projs=$(bash "$SEL" -r "$root/projects" -s "${XDG_CACHE_HOME:-$HOME/.cache}/ewokos/projs.last" $dirs) || exit $?
 
 echo "ARCH=$arch HW=$hw MACHINE=\"$machine\" PROJS=\"$projs\""

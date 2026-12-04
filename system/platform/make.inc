@@ -63,7 +63,7 @@ ifeq ($(CLEAN_PROJS_ONLY),)
 	@goals="$(PROJ_GOALS)"; \
 	if [ -z "$$goals" ] && [ -z "$(PROJS_NOSEL)" ] && [ -z "$(PROJ_DRYRUN)" ] && [ -t 0 ]; then \
 		dirs=$$($(MAKE) --no-print-directory -C $(EWOKOS_ROOT_DIR)/projects list_dirs); \
-		goals=$$(bash $(EWOKOS_ROOT_DIR)/tools/projsel.sh $$dirs); rc=$$?; \
+		goals=$$(bash $(EWOKOS_ROOT_DIR)/tools/projsel.sh -r $(EWOKOS_ROOT_DIR)/projects -s "$${XDG_CACHE_HOME:-$$HOME/.cache}/ewokos/projs.last" $$dirs); rc=$$?; \
 		if [ $$rc -eq 3 ]; then \
 			echo "projs: cancelled."; exit 0; \
 		elif [ $$rc -ne 0 ]; then \
