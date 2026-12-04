@@ -35,15 +35,20 @@ final:
 	@rm -fr $(BUILD_DIR)/rootfs
 	@echo "all done."
 
-# `make projs` builds every dir in projects/; `make projs <dir> ...` builds
-# only the named ones (e.g. `make projs vulkan`).  The extra goals are matched
-# against real projects/ subdirs and forwarded to projects/Makefile, which
-# still honors its ordering edges (vulkan: opengl, ...), so staged libs are
-# refreshed before the selected project links.  Anything not a projects/ dir
-# (clean, sd, ...) is left untouched.
+# `make projs` with no project goals opens an interactive checkbox menu
+# (tools/projsel.sh) to pick which projects/ dirs to build; `make projs <dir>
+# ...` builds only the named ones (e.g. `make projs vulkan`).  The extra goals
+# are matched against real projects/ subdirs and forwarded to projects/Makefile,
+# which still honors its ordering edges (vulkan: opengl, ...), so staged libs
+# are refreshed before the selected project links.  Anything not a projects/
+# dir (clean, sd, ...) is left untouched.  The menu is skipped (build all, the
+# legacy behavior) when stdin is not a tty, under make -n, or with
+# PROJS_NOSEL=1.  Cancelling the menu (projsel.sh exit 3) stops cleanly with
+# a message -- no build, no staging, and no make error.
 ifneq ($(filter projs,$(MAKECMDGOALS)),)
 PROJ_DIRS = $(notdir $(patsubst %/,%,$(wildcard $(EWOKOS_ROOT_DIR)/projects/*/)))
 PROJ_GOALS = $(filter $(PROJ_DIRS),$(filter-out projs,$(MAKECMDGOALS)))
+PROJ_DRYRUN = $(findstring n,$(firstword $(MAKEFLAGS)))
 endif
 
 # `make clean projs` cleans only projects/ (system outputs and the staged SDK
@@ -55,10 +60,31 @@ endif
 
 projs:
 ifeq ($(CLEAN_PROJS_ONLY),)
-	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects $(PROJ_GOALS)
+	@goals="$(PROJ_GOALS)"; \
+	if [ -z "$$goals" ] && [ -z "$(PROJS_NOSEL)" ] && [ -z "$(PROJ_DRYRUN)" ] && [ -t 0 ]; then \
+		dirs=$$($(MAKE) --no-print-directory -C $(EWOKOS_ROOT_DIR)/projects list_dirs); \
+		goals=$$(bash $(EWOKOS_ROOT_DIR)/tools/projsel.sh $$dirs); rc=$$?; \
+		if [ $$rc -eq 3 ]; then \
+			echo "projs: cancelled."; exit 0; \
+		elif [ $$rc -ne 0 ]; then \
+			exit $$rc; \
+		fi; \
+	fi; \
+	$(MAKE) HW=$(HW) projs_build PROJS_SEL="$$goals"
 else
 	@:
+	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
+	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
+	@$(MAKE) final
 endif
+
+# Build the selected projects and stage the result.  Split out of the projs
+# recipe so a menu cancel can skip build AND staging, and so `make -n` stays
+# a pure dry-run: the projs line contains $(MAKE) and therefore executes even
+# under -n -- anything chained onto it (cp, ...) would run for real.
+.PHONY: projs_build
+projs_build:
+	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects $(PROJS_SEL)
 	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
 	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
 	@$(MAKE) final
