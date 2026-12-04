@@ -16,19 +16,14 @@
 #include <stdio.h>
 #include <bsp/bsp_sd.h>
 #include <bsp/bsp_bootfs.h>
+#include <bsp/bsp_nvme.h>
 #include <ewoksys/usbmsc.h>
 #include <ewoksys/kernel_tic.h>
 
-/* The NVMe backend is optional: only machines whose libbsp provides the
- * shared <bsp/bsp_nvme.h> block API (raspi5/x86/qcom8gen3) build the "-n" mode.
- * The machine-specific bsp_nvme_init() owns controller bring-up; this file
- * only adds the partition-table offset and the ext3 block translation. */
-#if defined(__has_include)
-#  if __has_include(<bsp/bsp_nvme.h>)
-#    define SDFSD_HAS_NVME 1
-#    include <bsp/bsp_nvme.h>
-#  endif
-#endif
+/* The NVMe backend rides the shared <bsp/bsp_nvme.h> block API: the
+ * machine-specific bsp_nvme_init() owns controller bring-up (and fails
+ * on machines without an NVMe controller); this file only adds the
+ * partition-table offset and the ext3 block translation. */
 
 #define SD_BUFFER_SIZE (1024*1024*64) //64M buffer size
 
@@ -140,7 +135,6 @@ static uint32_t _usb_partition_start = 0;
 /* "-b" serves a firmware boot initramfs through the bsp_bootfs backend
  * implemented by this machine's libbsp (see <bsp/bsp_bootfs.h>). */
 static int _boot_mode = 0;
-#ifdef SDFSD_HAS_NVME
 /* "-n" serves the first ext3 partition of the NVMe disk through the
  * machine's bsp_nvme block backend.  _nvme_partition_start is the
  * partition's first LBA; all block callbacks add it on every transfer. */
@@ -149,7 +143,6 @@ static uint64_t _nvme_partition_start = 0;
 /* Last LBA (inclusive) of the mounted partition; the raw block interface
  * below refuses writes inside [_nvme_partition_start, _nvme_partition_end]. */
 static uint64_t _nvme_partition_end = 0;
-#endif
 
 static int usb_msc_io(int write, int32_t sector, void* buf, uint32_t count) {
     proto_t in, out;
@@ -230,7 +223,6 @@ static int32_t usb_read_sector(int32_t sector, void* buf) {
     return usb_msc_io(0, sector, buf, 1) == 0 ? SECTOR_SIZE : -1;
 }
 
-#ifdef SDFSD_HAS_NVME
 /* The ext3 library selects the device block size through
  * sd_set_block_size() (1024/2048/4096); every fs-block request below is
  * translated into that many NVMe LBAs at the partition offset. */
@@ -458,58 +450,47 @@ static int nvme_blk_cntl(int from_pid, int cmd, proto_t* in, proto_t* out) {
     }
     return -1;
 }
-#endif
 
 static int32_t rootfs_read_block(int32_t block, void* buf) {
     if (_boot_mode)
         return bsp_bootfs_read_block(block, buf);
-#ifdef SDFSD_HAS_NVME
     if (_nvme_mode)
         return nvme_ext_read_block(block, buf);
-#endif
     return _usb_mode ? usb_ext_read_block(block, buf) : sd_read(block, buf);
 }
 
 static int32_t rootfs_read_blocks(int32_t block, void* buf, uint32_t count) {
     if (_boot_mode)
         return bsp_bootfs_read_blocks(block, buf, count);
-#ifdef SDFSD_HAS_NVME
     if (_nvme_mode)
         return nvme_ext_read_blocks(block, buf, count);
-#endif
     return _usb_mode ? usb_ext_read_blocks(block, buf, count) : sd_read_blocks(block, buf, count);
 }
 
 static int32_t rootfs_write_block(int32_t block, const void* buf) {
     if (_boot_mode)
         return bsp_bootfs_write_block(block, buf);
-#ifdef SDFSD_HAS_NVME
     if (_nvme_mode)
         return nvme_ext_write_block(block, buf);
-#endif
     return _usb_mode ? usb_ext_write_block(block, buf) : sd_write(block, buf);
 }
 
 static int32_t rootfs_write_blocks(int32_t block, const void* buf, uint32_t count) {
     if (_boot_mode)
         return bsp_bootfs_write_blocks(block, buf, count);
-#ifdef SDFSD_HAS_NVME
     if (_nvme_mode)
         return nvme_ext_write_blocks(block, buf, count);
-#endif
     return _usb_mode ? usb_ext_write_blocks(block, buf, count) : sd_write_blocks(block, buf, count);
 }
 
 static int32_t rootfs_flush(void) {
     if (_boot_mode)
         return 0;
-#ifdef SDFSD_HAS_NVME
     /* Make every journal commit durable: the polled queue completes
      * writes into the device's volatile cache, so a reset can still lose
      * or reorder them without this barrier. */
     if (_nvme_mode)
         return bsp_nvme_flush() == 0 ? 0 : -1;
-#endif
     if (!_usb_mode)
         return sd_flush();
     proto_t in, out;
@@ -1176,10 +1157,8 @@ static int usb_wait_ready(void) {
 static int sdext_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
         proto_t* in, proto_t* out, void* p) {
     (void)dev; (void)from_pid; (void)in; (void)p;
-#ifdef SDFSD_HAS_NVME
     if (cmd >= SDFSD_CMD_BLK_INFO && cmd <= SDFSD_CMD_BLK_WRITE)
         return _nvme_mode ? nvme_blk_cntl(from_pid, cmd, in, out) : -1;
-#endif
     if (cmd != USBFS_CMD_STATS)
         return -1;
     usbfs_stats_t stats;
@@ -1191,12 +1170,11 @@ static int sdext_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
     return 0;
 }
 
-/* Machine-specific dev.cmd hook (QCOM8GEN3: `devcmd / apst` reports the NVMe
- * power policy, `sleep` / `wake` move the disk between its sleep state and
- * PS0).  bsp_sdfsd_cmd is a weak
- * symbol - only the QCOM8GEN3 BSP defines it, every other machine resolves it
+/* Machine-specific dev.cmd hook (e.g. NVMe power-policy reporting and
+ * sleep/wake verbs).  bsp_sdfsd_cmd is a weak symbol - only machines
+ * whose BSP defines it answer dev.cmd; every other machine resolves it
  * to NULL and declines, so the shared rootfs server needs no per-machine
- * #ifdef. */
+ * conditional. */
 extern char* bsp_sdfsd_cmd(int argc, char** argv) __attribute__((weak));
 
 static char* sdext_cmd(vdevice_t* dev, int from_pid, int argc,
@@ -1242,7 +1220,6 @@ int main(int argc, char** argv) {
         _usb_partition_start = get_rootfs_entry(usb_read_sector);
         klog("sdfsd: usb rootfs partition lba=%u\n", _usb_partition_start);
     }
-#ifdef SDFSD_HAS_NVME
     else if(argc >= 2 && strcmp(argv[1], "-n") == 0) {
         sd_mode = 0;
         mount_point = argc >= 3 ? argv[2] : "/";
@@ -1264,7 +1241,6 @@ int main(int argc, char** argv) {
                 (unsigned long long)bsp_nvme_get_block_count(),
                 nvme_lba_size());
     }
-#endif
     else if(bsp_sd_init() != 0) {
         return -1;
     }
@@ -1279,11 +1255,7 @@ int main(int argc, char** argv) {
     if(probed == EXT3_PROBE_NONE) {
         klog("sdfsd: no ext2/ext3 filesystem found on %s!\n",
                 _boot_mode ? "boot initramfs" :
-#ifdef SDFSD_HAS_NVME
                 (_nvme_mode ? "nvme disk" : (sd_mode ? "sd card" : "usb disk")));
-#else
-                (sd_mode ? "sd card" : "usb disk"));
-#endif
         if(_boot_mode)
             bsp_bootfs_unmap();
         else if(sd_mode)

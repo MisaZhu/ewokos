@@ -7,7 +7,6 @@
 #include <ewoksys/vfs.h>
 #include <ewoksys/vdevice.h>
 
-#include <sysinfo.h>
 #include <ewoksys/klog.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/proc.h>
@@ -17,34 +16,12 @@
 #include <ewoksys/usbmsc.h>
 
 #include "cap_policy.h"
+#include <bsp/bsp_init.h>
 
-#if defined(__has_include)
-# if __has_include(<qcom8gen3_platform.h>)
-#  include <qcom8gen3_platform.h>
-#  define INIT_HAS_RAMFS_RELEASE 1
-# endif
-# if __has_include(<machine_conf.h>)
-#  include <machine_conf.h>
-# endif
-#endif
-
-/* Per-machine driver namespace under /drivers.  Defaults to the QCOM8GEN3 layout
- * so existing machines are unchanged; a machine overrides it by installing
- * machine_conf.h (e.g. orin.nano defines INIT_DRIVER_DIR "orin.nano"). */
-#ifndef INIT_DRIVER_DIR
-# define INIT_DRIVER_DIR "8gen3"
-#endif
-
-#define INIT_PCIED_PATH "/drivers/" INIT_DRIVER_DIR "/pcied"
-#define INIT_PCIED_LEN  (sizeof(INIT_PCIED_PATH) - 1)
-
-/* Starting the PCIe owner before the USB host's first root-hub scan is a QCOM8GEN3
- * WCN6855 workaround: the PCIe cold-cycle churns the shared USB bus.  Machines
- * whose PCIe owner must not run at boot (orin.nano, where the C1 cold-own is
- * still disabled) set INIT_EARLY_PCIE_OWNER 0 in machine_conf.h. */
-#ifndef INIT_EARLY_PCIE_OWNER
-# define INIT_EARLY_PCIE_OWNER 1
-#endif
+/* Per-machine driver namespace and PCIe-owner path, answered at runtime
+ * by this machine's libbsp (bsp_init contract) -- no platform macros. */
+static char _pcied_path[64];
+static size_t _pcied_len;
 
 extern void* read_fs(const char* fname, off_t* size);
 
@@ -53,10 +30,10 @@ extern void* read_fs(const char* fname, off_t* size);
  * its own address space: SYS_MEM_MAP_NOCACHE windows (SD controller / RAM disk) are
  * not inherited across fork, so the backing store must be (re)established in
  * THIS process before read_fs().  That is the BSP's job: bsp_sd_init() both
- * registers the libsd callbacks and maps the windows.  On qcom8gen3 it re-maps the
- * SDCC2/RAM-disk windows while reusing the card identification the kernel
- * already published, so calling it per child is a cheap remap, not a card
- * re-probe.
+ * registers the libsd callbacks and maps the windows.  On platforms with a
+ * firmware ramdisk it re-maps the controller/RAM-disk windows while reusing
+ * the card identification the kernel already published, so calling it per
+ * child is a cheap remap, not a card re-probe.
  */
 static void exec_ready_notify(int fd, uint8_t ready) {
     if(fd >= 0) {
@@ -166,8 +143,8 @@ static int make_init_without_pcied(const char* source, const char* target) {
         off_t end = i < size ? i + 1 : i;
         int skip = 0;
         for(off_t j = line; j < i; j++) {
-            if(j + (off_t)INIT_PCIED_LEN <= i &&
-                    memcmp(text + j, INIT_PCIED_PATH, INIT_PCIED_LEN) == 0) {
+            if(j + (off_t)_pcied_len <= i &&
+                    memcmp(text + j, _pcied_path, _pcied_len) == 0) {
                 skip = 1;
                 break;
             }
@@ -286,7 +263,16 @@ static int rootfs_policy(void) {
 }
 
 static int start_usb_host(void) {
-    return run_before_vfs("/drivers/" INIT_DRIVER_DIR "/usbhostd /dev/usb0 --no-msc-mount");
+    char cmd[FS_FULL_NAME_MAX];
+    snprintf(cmd, sizeof(cmd), "/drivers/%s/usbhostd /dev/usb0 --no-msc-mount",
+            bsp_init_driver_dir());
+    return run_before_vfs(cmd);
+}
+
+static int start_pcie_owner(void) {
+    char cmd[FS_FULL_NAME_MAX];
+    snprintf(cmd, sizeof(cmd), "%s /dev/pcie0", _pcied_path);
+    return run_before_vfs(cmd);
 }
 
 static int start_bootfs(void) {
@@ -316,14 +302,6 @@ static void enable_usb_automount(void) {
     PF->clear(&in);
 }
 
-#ifdef INIT_HAS_RAMFS_RELEASE
-static uint32_t boot_source(void) {
-    sys_info_t info;
-    if (sys_get_sys_info(&info) != 0)
-        return QCOM8GEN3_BOOT_SOURCE_UNKNOWN;
-    return ((const qcom8gen3_platform_data_t*)info.platform_data)->rd.boot_source;
-}
-
 /* NVMe rootfs: sdfsd -n mounts the first ext3 partition of the NVMe disk
  * straight from the boot RAMFS (the block backend is linked into sdfsd via
  * the machine's libbsp, and the controller enumeration comes from the
@@ -351,7 +329,7 @@ static const char* rootfs_name(int selected) {
 }
 
 static int select_rootfs(int policy, int* usb_host_out, int* usb_root_out) {
-    uint32_t self = boot_source();
+    uint32_t self = bsp_init_boot_source();
     int usb_host = 0;
     int usb_root = 0;
     int selected = -1;
@@ -383,22 +361,22 @@ static int select_rootfs(int policy, int* usb_host_out, int* usb_root_out) {
     } else {
         /* Self first, followed by the fixed cross-device order.  Duplicate
          * backends are skipped because the daemon represents the whole class
-         * of devices currently visible to the QCOM8GEN3. */
+         * of devices currently visible to the machine. */
         uint32_t order[5];
         order[0] = self;
-        order[1] = QCOM8GEN3_BOOT_SOURCE_SD;
-        order[2] = QCOM8GEN3_BOOT_SOURCE_USB;
-        order[3] = QCOM8GEN3_BOOT_SOURCE_NVME;
-        order[4] = QCOM8GEN3_BOOT_SOURCE_NET;
+        order[1] = BSP_BOOT_SOURCE_SD;
+        order[2] = BSP_BOOT_SOURCE_USB;
+        order[3] = BSP_BOOT_SOURCE_NVME;
+        order[4] = BSP_BOOT_SOURCE_NET;
         int tried_sd = 0, tried_usb = 0, tried_nvme = 0, tried_net = 0;
         for (int i = 0; i < 5 && selected < 0; i++) {
             uint32_t source = order[i];
-            if (source == QCOM8GEN3_BOOT_SOURCE_SD) {
+            if (source == BSP_BOOT_SOURCE_SD) {
                 if (tried_sd++)
                     continue;
                 if (run_before_vfs("/sbin/sdfsd") == 0)
                     selected = ROOTFS_SD;
-            } else if (source == QCOM8GEN3_BOOT_SOURCE_USB) {
+            } else if (source == BSP_BOOT_SOURCE_USB) {
                 if (tried_usb++)
                     continue;
                 if (!usb_host && start_usb_host() == 0)
@@ -407,10 +385,10 @@ static int select_rootfs(int policy, int* usb_host_out, int* usb_root_out) {
                     usb_root = 1;
                     selected = ROOTFS_USB;
                 }
-            } else if (source == QCOM8GEN3_BOOT_SOURCE_NVME) {
+            } else if (source == BSP_BOOT_SOURCE_NVME) {
                 if (!tried_nvme++ && try_nvme_rootfs() == 0)
                     selected = ROOTFS_NVME;
-            } else if (source == QCOM8GEN3_BOOT_SOURCE_NET) {
+            } else if (source == BSP_BOOT_SOURCE_NET) {
                 if (!tried_net++)
                     (void)try_net_rootfs();
             }
@@ -420,7 +398,6 @@ static int select_rootfs(int policy, int* usb_host_out, int* usb_root_out) {
     *usb_root_out = usb_root;
     return selected;
 }
-#endif
 
 static int run_init(const char* init_file) {
     if(access(init_file, R_OK) != 0) {
@@ -481,8 +458,10 @@ static void idle(void) {
  * files.  Init idles afterwards and must not return: it is the first user
  * process. */
 static void rescue_shell(void) {
+    char cmd[FS_FULL_NAME_MAX];
     klog("init: starting rescue shell\n");
-    run_before_vfs("/drivers/" INIT_DRIVER_DIR "/uartd /dev/tty0");
+    snprintf(cmd, sizeof(cmd), "/drivers/%s/uartd /dev/tty0", bsp_init_driver_dir());
+    run_before_vfs(cmd);
     run_before_vfs("/sbin/sessiond");
     run_before_vfs("/bin/bgrun /bin/session -r -t /dev/tty0");
     while(true)
@@ -501,134 +480,133 @@ int main(int argc, char** argv) {
     if(getpid() != 0) //not first proc, must be cpu core idle
         idle();
 
+    snprintf(_pcied_path, sizeof(_pcied_path), "/drivers/%s/pcied",
+            bsp_init_driver_dir());
+    _pcied_len = strlen(_pcied_path);
+
     if(run_before_vfs("/sbin/core") != 0 ||
             run_before_vfs("/sbin/vfsd") != 0)
         return -1;
 
-#ifdef INIT_HAS_RAMFS_RELEASE
-    /* Mount the boot image at the initial root long enough to execute its
-     * early profile.  The same daemon is moved to /boot after the persistent
-     * rootfs replaces that initial root. */
-    if(start_bootfs() != 0)
-        return -1;
-    /* QCOM8GEN3 WCN6855 exposes WLAN on PCIe and Bluetooth on USB.  The PCIe
-     * owner cold-cycles the shared module (E-key rail, PERST, root-complex
-     * reset) during bring-up, and that power-cycle churns the USB bus (the
-     * BT function drops and re-enumerates).  When the rootfs itself lives
-     * on USB the early usbhostd is already scanning the live bus, so the
-     * churn lands on the rootfs device's transfers and transient read
-     * failures leak into the boot (observed: btd firmware open() fails with
-     * the file present).  Bring the PCIe owner up before the USB host's
-     * first root-hub scan for every rootfs source; the persistent
-     * profiles' pcied line is filtered once /dev/pcie0 is owned. */
-#if INIT_EARLY_PCIE_OWNER
-    if(run_before_vfs(INIT_PCIED_PATH " /dev/pcie0") == 0)
-        klog("init: PCIe owner ready before USB host\n");
-#endif
-    if(run_init("/etc/init.ramfs.rd") != 0)
-        klog("init: boot init profile unavailable\n");
-    _pcie_owner_active = dev_get_pid("/dev/pcie0") > 0;
-    int policy = rootfs_policy();
-    int usb_host = 0;
-    int usb_root = 0;
-    if(policy == ROOTFS_SELF) {
-        /* Two self-root shapes:
-         * - a full UI image packs the complete graphical system into the
-         *   boot RAMFS: run its xwin profile straight from the RAMFS --
-         *   nothing on any rootfs device is touched;
-         * - the bare bootstrap image packs no profile: keep the boot RAMFS
-         *   and drop to the serial rescue console (maintenance mode for
-         *   validating freshly built drivers). */
-        if(access("/etc/init.rd", R_OK) == 0) {
-            klog("init: rootfs=self; boot RAMFS carries the full UI\n");
-            /* SELF images ship /etc/init.rd WITHOUT the pcied line (pcied
-             * already owns /dev/pcie0 from init.ramfs.rd) plus the matching
-             * /etc/.init.rd.no-pcied copy that run_init's filter looks for.
-             * Do NOT call prepare_persistent_profiles() here: the bootfs
-             * write truncates the copy on failure and a half-written profile
-             * silently kills the UI. */
-            if(access(CAP_CONF_FILE, R_OK) == 0) {
-                cap_policy_load(CAP_CONF_FILE);
-                cap_policy_install(); /* kernel grants caps at matching exec */
-                switch_sys(1, 1); //run with sys user
+    if(bsp_init_has_bootfs()) {
+        /* Mount the boot image at the initial root long enough to execute its
+         * early profile.  The same daemon is moved to /boot after the persistent
+         * rootfs replaces that initial root. */
+        if(start_bootfs() != 0)
+            return -1;
+        /* On platforms whose PCIe bring-up power-cycles a module shared with
+         * the USB bus (WLAN on PCIe, BT on USB), the cold-cycle churns the bus
+         * while the early usbhostd is scanning it, and transient read failures
+         * leak into a USB rootfs boot.  Bring the PCIe owner up before the USB
+         * host's first root-hub scan for every rootfs source; the persistent
+         * profiles' pcied line is filtered once /dev/pcie0 is owned. */
+        if(bsp_init_early_pcie_owner()) {
+            if(start_pcie_owner() == 0)
+                klog("init: PCIe owner ready before USB host\n");
+        }
+        if(run_init("/etc/init.ramfs.rd") != 0)
+            klog("init: boot init profile unavailable\n");
+        _pcie_owner_active = dev_get_pid("/dev/pcie0") > 0;
+        int policy = rootfs_policy();
+        int usb_host = 0;
+        int usb_root = 0;
+        if(policy == ROOTFS_SELF) {
+            /* Two self-root shapes:
+             * - a full UI image packs the complete graphical system into the
+             *   boot RAMFS: run its xwin profile straight from the RAMFS --
+             *   nothing on any rootfs device is touched;
+             * - the bare bootstrap image packs no profile: keep the boot RAMFS
+             *   and drop to the serial rescue console (maintenance mode for
+             *   validating freshly built drivers). */
+            if(access("/etc/init.rd", R_OK) == 0) {
+                klog("init: rootfs=self; boot RAMFS carries the full UI\n");
+                /* SELF images ship /etc/init.rd WITHOUT the pcied line (pcied
+                 * already owns /dev/pcie0 from init.ramfs.rd) plus the matching
+                 * /etc/.init.rd.no-pcied copy that run_init's filter looks for.
+                 * Do NOT call prepare_persistent_profiles() here: the bootfs
+                 * write truncates the copy on failure and a half-written profile
+                 * silently kills the UI. */
+                if(access(CAP_CONF_FILE, R_OK) == 0) {
+                    cap_policy_load(CAP_CONF_FILE);
+                    cap_policy_install(); /* kernel grants caps at matching exec */
+                    switch_sys(1, 1); //run with sys user
+                }
+                else {
+                    switch_sys(0, 0); //run with root user
+                }
+                klog("init: self-root UI profile exited\n");
+                rescue_shell();
             }
             else {
-                switch_sys(0, 0); //run with root user
+                klog("init: rootfs=self; keeping boot RAMFS, switchroot skipped\n");
+                rescue_shell();
             }
-            klog("init: self-root UI profile exited\n");
-            rescue_shell();
+            while(true)
+                usleep(100000);
+        } else {
+            int selected = select_rootfs(policy, &usb_host, &usb_root);
+            if(selected < 0) {
+                klog("init: no rootfs backend succeeded\n");
+                rescue_shell();
+                return -1;
+            }
+            klog("init: rootfs selected=%s bootnet=%d\n",
+                    rootfs_name(selected), _bootnet);
         }
-        else {
-            klog("init: rootfs=self; keeping boot RAMFS, switchroot skipped\n");
-            rescue_shell();
+        if(policy != ROOTFS_SELF && _bootnet) {
+            /* Recovery profile: start the network from the boot image after the
+             * SD VFS is available, so SSH remains usable even if an older SD
+             * init script cannot reach its normal network stage. */
+            (void)run_before_vfs("/drivers/timerd");
+            (void)run_before_vfs("/drivers/piped /dev/pipe0");
+            char net_cmd[FS_FULL_NAME_MAX];
+            snprintf(net_cmd, sizeof(net_cmd), "/drivers/%s/net /dev/eth0",
+                    bsp_init_driver_dir());
+            (void)run_before_vfs(net_cmd);
+            (void)run_before_vfs("/drivers/netd /dev/net0 /dev/eth0");
+            /* sshd delegates password validation to sessiond.  Start it from
+             * the boot image as well, so the recovery profile remains usable
+             * even when the persistent rootfs has an older init script. */
+            (void)run_before_vfs("/sbin/sessiond --recovery");
+            (void)run_before_vfs("/sbin/sshd");
         }
-        while(true)
-            usleep(100000);
+        if(policy != ROOTFS_SELF) {
+            /* Move the boot filesystem to /boot and all device mounts from the
+             * RAMFS namespace into the new root's /dev. */
+            if(run_before_vfs_sync("/sbin/switchroot") != 0) {
+                klog("init: switchroot failed\n");
+                rescue_shell();
+                return -1;
+            }
+            /* For an SD root, finish the PCIe power/link transaction before
+             * publishing /dev/usb0 when the platform requires the early PCIe
+             * owner: starting usbhostd first lets its root-hub worker reset /
+             * re-enumerate a shared WLAN/BT function while the PCIe link is
+             * training.  USB-root booting already needs usbhostd before
+             * switchroot and is unchanged. */
+            if(bsp_init_early_pcie_owner()) {
+                if (!usb_host && !_pcie_owner_active) {
+                    if (start_pcie_owner() == 0) {
+                        _pcie_owner_active = 1;
+                        klog("init: PCIe owner ready before USB host\n");
+                    } else {
+                        klog("init: PCIe owner failed before USB host\n");
+                    }
+                }
+            }
+            /* A USB host used only for automounting starts in the persistent root.
+             * A host that supplied the USB rootfs was already moved by switchroot. */
+            if(!usb_host)
+                (void)start_usb_host();
+            if(!usb_root)
+                enable_usb_automount();
+        }
+        if(_pcie_owner_active)
+            prepare_persistent_profiles();
     } else {
-        int selected = select_rootfs(policy, &usb_host, &usb_root);
-        if(selected < 0) {
-            klog("init: no rootfs backend succeeded\n");
-            rescue_shell();
+        if(run_before_vfs("/sbin/sdfsd") != 0)
             return -1;
-        }
-        klog("init: rootfs selected=%s bootnet=%d\n",
-                rootfs_name(selected), _bootnet);
     }
-    if(policy != ROOTFS_SELF && _bootnet) {
-        /* Recovery profile: start the network from the boot image after the
-         * SD VFS is available, so SSH remains usable even if an older SD
-         * init script cannot reach its normal network stage. */
-        (void)run_before_vfs("/drivers/timerd");
-        (void)run_before_vfs("/drivers/piped /dev/pipe0");
-        (void)run_before_vfs("/drivers/" INIT_DRIVER_DIR "/net /dev/eth0");
-        (void)run_before_vfs("/drivers/netd /dev/net0 /dev/eth0");
-        /* sshd delegates password validation to sessiond.  Start it from
-         * the boot image as well, so the recovery profile remains usable
-         * even when the persistent rootfs has an older init script. */
-        (void)run_before_vfs("/sbin/sessiond --recovery");
-        (void)run_before_vfs("/sbin/sshd");
-    }
-    if(policy != ROOTFS_SELF) {
-        /* Move the boot filesystem to /boot and all device mounts from the
-         * RAMFS namespace into the new root's /dev. */
-        if(run_before_vfs_sync("/sbin/switchroot") != 0) {
-            klog("init: switchroot failed\n");
-            rescue_shell();
-            return -1;
-        }
-        /* QCOM8GEN3's WCN6855 exposes WLAN on PCIe and Bluetooth on USB.  The
-         * PCIe owner cold-cycles the shared module during link bring-up.
-         * Starting usbhostd first lets its root-hub worker reset/re-enumerate
-         * the Bluetooth function while LTSSM is training, which can hold the
-         * PCIe endpoint in Detect/Recovery.  For an SD root, finish the PCIe
-         * power/link transaction before publishing /dev/usb0.  USB-root
-         * booting already needs usbhostd before switchroot and is unchanged.
-         */
-#if defined(INIT_HAS_RAMFS_RELEASE)
-#if INIT_EARLY_PCIE_OWNER
-        if (!usb_host && !_pcie_owner_active) {
-            if (run_before_vfs(INIT_PCIED_PATH " /dev/pcie0") == 0) {
-                _pcie_owner_active = 1;
-                klog("init: PCIe owner ready before USB host\n");
-            } else {
-                klog("init: PCIe owner failed before USB host\n");
-            }
-        }
-#endif
-#endif
-        /* A USB host used only for automounting starts in the persistent root.
-         * A host that supplied the USB rootfs was already moved by switchroot. */
-        if(!usb_host)
-            (void)start_usb_host();
-        if(!usb_root)
-            enable_usb_automount();
-    }
-    if(_pcie_owner_active)
-        prepare_persistent_profiles();
-#else
-    if(run_before_vfs("/sbin/sdfsd") != 0)
-        return -1;
-#endif
 
     if(access(CAP_CONF_FILE, R_OK) == 0) { /* no policy file: no cap setup */
         cap_policy_load(CAP_CONF_FILE);
