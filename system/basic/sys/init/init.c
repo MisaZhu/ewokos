@@ -449,7 +449,16 @@ static void switch_sys(int32_t u_id, int32_t g_id) {
 }
 
 static void idle(void) {
-    while(1);
+    /* Wait clock-gated in the kernel (one WFI per call) instead of spinning
+     * at EL0: the hot spin kept every idle core at full frequency between
+     * IRQs and was the residual sleep-power floor. The IRQ-tail idle hook
+     * still PSCI-parks the core when powerd has armed the gate. An old
+     * kernel without SYS_IDLE_WFI answers -1; fall back to a slow sleep so
+     * a mismatched pair never hot-spins either. */
+    while(1) {
+        if(syscall0(SYS_IDLE_WFI) != 0)
+            usleep(10000);
+    }
 }
 
 /* The boot RAMFS cannot mount the persistent rootfs (no backend succeeded or

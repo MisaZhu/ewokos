@@ -173,11 +173,19 @@ enum {
 	SYS_MPROTECT,
 	SYS_MUNMAP,
 
-	/* Reserved slot (former SYS_DMA_SYNC, removed: DMA memory is always
-	   Non-Cacheable, so user cache maintenance has no meaning). The number
-	   stays reserved so later syscall numbers and the svc_counter ABI do
-	   not shift for existing rootfs binaries; reusable by a future call. */
-	SYS_RESERVED0,
+	/* Reused reserved slot (former SYS_DMA_SYNC, removed: DMA memory is
+	   always Non-Cacheable, so user cache maintenance has no meaning).
+	   The number stays put so later syscall numbers and the svc_counter
+	   ABI do not shift for existing rootfs binaries.
+	
+	   SYS_IDLE_WFI: one clock-gated WFI for the per-core idle proc, then
+	   return. The idle loop used to be an EL0 while(1) hot spin, burning
+	   full frequency between every IRQ; this lets it wait in the kernel
+	   instead. Served on the query fastpath so no kernel lock is held
+	   across the WFI. Only the core idle proc may call it; anyone else
+	   gets -1. Old kernels answer -1 too, so a new init falls back to a
+	   slow usleep loop rather than spinning. */
+	SYS_IDLE_WFI,
 
 	/* Fixed-number syscalls beyond the counted range: values sit above
 	 * SYS_CALL_NUM so sys_state_t's svc_counter[SYS_CALL_NUM] ABI is

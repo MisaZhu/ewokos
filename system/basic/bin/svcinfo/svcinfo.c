@@ -179,8 +179,8 @@ static inline const char* svc_name(int32_t code) {
         return "mprotect";
     case SYS_MUNMAP:
         return "munmap";
-    case SYS_RESERVED0:
-        return "reserved0";
+    case SYS_IDLE_WFI:
+        return "idle_wfi";
     case SYS_PLATFORM_CTL:
         return "platform_ctl";
     case SYS_MEM_UNMAP:

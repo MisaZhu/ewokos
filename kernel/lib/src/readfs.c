@@ -7,6 +7,10 @@
  * this weak hook unresolved and continue using their normal SD reader. */
 extern int32_t qcom8gen3_ramdisk_read_block(int32_t block, void* buf)
         __attribute__((weak));
+/* Reset the ramdisk reader's discovered block size before each filesystem
+ * init: read_fs() runs more than once per boot (kernel.conf, then /sbin/init)
+ * and the reader latches the superblock block size on its first block-1 read. */
+extern void qcom8gen3_ramdisk_read_reset(void) __attribute__((weak));
 
 /*
  * Boot-time rootfs file reader: probe the rootfs partition once and
@@ -15,6 +19,8 @@ extern int32_t qcom8gen3_ramdisk_read_block(int32_t block, void* buf)
  */
 void* read_fs(const char* fname, int32_t* sz) {
 	if(qcom8gen3_ramdisk_read_block != NULL) {
+		if(qcom8gen3_ramdisk_read_reset != NULL)
+			qcom8gen3_ramdisk_read_reset();
 		void* boot = read_ext3_with_reader(qcom8gen3_ramdisk_read_block, 0,
 				fname, sz);
 		if(boot != NULL)

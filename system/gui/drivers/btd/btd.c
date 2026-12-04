@@ -1033,6 +1033,12 @@ static void bt_le_autoconnect_retry_step(void) {
     uint64_t now = kernel_tic_ms(0);
     int i;
 
+    /* Board sleep: no reconnect scanning while the user is away, or the
+       advertising traffic keeps this core out of PSCI power-down. The wake
+       devcmd kicks the retry so bonded peripherals reconnect right away. */
+    if (_bt_sleeping) {
+        return;
+    }
     if (_le_autoconnect_retry_ms != 0 && now < _le_autoconnect_retry_ms) {
         return;
     }
@@ -1872,9 +1878,21 @@ static char* bt_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, voi
 
     /* powerd sleep/wake fan-out: relax the idle poll ceiling while the board
        sleeps so this core can stay PSCI-parked; real HCI traffic still resets
-       the backoff to the 2ms floor. */
+       the backoff to the 2ms floor. The poll ceiling alone is not enough:
+       with no HID link up the autoconnect retry keeps re-arming LE scans, and
+       the advertising reports reset the backoff every few ms, so the core
+       never parks. Stop the background scan on sleep (a manual foreground
+       scan is left alone) and re-arm reconnect at once on wake. */
     if (argc > 0 && (!strcmp(argv[0], "sleep") || !strcmp(argv[0], "wake"))) {
         _bt_sleeping = !strcmp(argv[0], "sleep");
+        if (_bt_sleeping) {
+            if (_scanning && !_scan_manual) {
+                bt_stop_scan();
+            }
+        }
+        else {
+            bt_le_autoconnect_kick();
+        }
         snprintf(ret, BT_CMD_RET_SZ, "%s\n", argv[0]);
         return ret;
     }

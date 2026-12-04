@@ -83,6 +83,7 @@ static inline bool svc_is_query_fastpath(int32_t code) {
     case SYS_CORE_PID:
     case SYS_GET_VSYSCALL_INFO:
     case SYS_GET_PROCS_NUM:
+    case SYS_IDLE_WFI:
         return true;
     default:
         return false;
@@ -1011,6 +1012,25 @@ static int32_t sys_munmap(ewokos_addr_t vaddr, uint32_t size) {
 #endif
 }
 
+/* One clock-gated WFI for the per-core idle proc (SYS_IDLE_WFI). The idle
+ * loop in init used to spin at EL0 between IRQs, holding the core at full
+ * frequency; waiting here keeps it clock-gated instead. Runs on the query
+ * fastpath: WFI must never hold the kernel lock, or every other core's
+ * syscall would spin behind a sleeping idle core until its next tick. The
+ * current-proc read is lock-free-safe: only this core switches its own
+ * current proc, and is_core_idle_proc is set at fork and never changes.
+ * WFI wakes on a pending IRQ even with PSTATE.I masked, so the disable the
+ * trap entry did cannot strand it; the IRQ is taken on the way back to EL0
+ * and the idle-hook (PSCI park when powerd armed the gate) still runs at
+ * its tail exactly as before. */
+static int32_t sys_idle_wfi(void) {
+    proc_t* cproc = get_current_proc();
+    if(cproc == NULL || !cproc->is_core_idle_proc)
+        return -1;
+    wfi();
+    return 0;
+}
+
 static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ewokos_addr_t arg2, context_t* ctx) {
     switch(code) {
     default:
@@ -1270,6 +1290,9 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         return;
     case SYS_MUNMAP:
         ctx->gpr[0] = sys_munmap(arg0, (uint32_t)arg1);
+        return;
+    case SYS_IDLE_WFI:
+        ctx->gpr[0] = (ewokos_addr_t)sys_idle_wfi();
         return;
     }
 }
