@@ -6,6 +6,7 @@
 #include <kernel/system.h>
 #include <kernel/hw_info.h>
 #include <kstring.h>
+#include <kprintf.h>
 #include <stddef.h>
 
 pages_ref_t _pages_ref;
@@ -606,6 +607,7 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t
         ewokos_addr_t win_lo = _pages_ref.phy_base + (ewokos_addr_t)start * PAGE_SIZE;
         ewokos_addr_t win_hi = win_lo + (ewokos_addr_t)npages * PAGE_SIZE;
         int fail = 0;
+        uint32_t moved = 0;
         for(uint32_t j = 0; j < npages; j++) {
             uint32_t i = start + j;
             if(!busy_test(i))
@@ -621,12 +623,17 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t
                 fail = 1;
                 break;
             }
+            moved++;
         }
         if(fail)
             continue;
         p = kalloc_contig(npages, phy_lo, phy_hi);
-        if(p != NULL)
+        if(p != NULL) {
+            /* PROBE large-alloc-reset: compaction succeeded after migrating pages */
+            printf("compact npages=%u moved=%u phy=0x%llx\n",
+                    npages, moved, (unsigned long long)V2P((ewokos_addr_t)p));
             return p;
+        }
     }
     return NULL;
 }

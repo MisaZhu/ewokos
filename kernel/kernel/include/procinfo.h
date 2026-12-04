@@ -59,7 +59,7 @@ typedef struct {
 	uint32_t start_sec;
 	uint32_t run_usec;
 	ewokos_addr_t heap_size;
-	uint32_t shm_size;
+	uint64_t shm_size;
 	uint32_t priority;
 	char     cmd[PROC_INFO_MAX_CMD_LEN];
 } procinfo_t;
