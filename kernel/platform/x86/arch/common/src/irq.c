@@ -137,7 +137,24 @@ void arch_irq_idle(void) {
 }
 
 uint8_t arch_fault_recoverable(uint32_t status) {
-    return (uint8_t)(((status & 0x5) == 0x5) || ((status & 0xD) == 0xD));
+    /*
+     * x86 #PF error code (NOT the ARM FSR the other ports decode):
+     *   bit0 P  0 = not-present page, 1 = protection violation
+     *   bit1 W  1 = write access
+     *   bit2 U  1 = user mode
+     *   bit3 RSVD  reserved PTE bit set
+     *   bit4 I/D  instruction fetch
+     * Recoverable user data faults are not-present pages (lazily reserved
+     * heap/stack, SYS_MALLOC_RELEASE holes, COW after fork - copy_on_write
+     * zero-fills them) and user writes to read-only pages (COW un-share).
+     * Reserved-bit violations and present-page read protection faults are
+     * genuine bugs and stay fatal.
+     */
+    if((status & 0x4) == 0 || (status & 0x8) != 0)
+        return 0;
+    if((status & 0x1) == 0)
+        return 1; /* not-present: demand page */
+    return (uint8_t)((status & 0x2) != 0); /* protection: write => COW */
 }
 
 int abort_from_kernel(context_t* ctx) {
