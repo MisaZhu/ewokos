@@ -84,7 +84,7 @@ endif
 # under -n -- anything chained onto it (cp, ...) would run for real.
 .PHONY: projs_build
 projs_build:
-	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects $(PROJS_SEL)
+	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects PROJS_NOSEL=1 $(PROJS_SEL)
 	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
 	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
 	@$(MAKE) final

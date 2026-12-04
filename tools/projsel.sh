@@ -1,6 +1,10 @@
 #!/bin/bash
 # Interactive project selector for a bare `make projs` (no project goals).
-# Usage: projsel.sh <project> [<project> ...]
+# Usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] <name> [<name> ...]
+#   -1          single-select mode: enter/space picks the cursor row (used
+#               by tools/projmenu.sh for the ARCH and HW menus)
+#   -t TITLE    box title (default "Select projects to build:")
+#   -d DEFAULT  start the cursor on this name if present
 #
 # Prints the chosen names as ONE space-separated line on stdout; all drawing
 # and keyboard input go through /dev/tty so stdout stays clean for the make
@@ -21,8 +25,22 @@
 
 set -u
 
+single=0
+title="Select projects to build:"
+default=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -1) single=1; shift ;;
+        -t) title="$2"; shift 2 ;;
+        -d) default="$2"; shift 2 ;;
+        --) shift; break ;;
+        -*) echo "projsel: unknown option $1" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+
 if [ $# -lt 1 ]; then
-    echo "usage: projsel.sh <project> ..." >&2
+    echo "usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] <name> ..." >&2
     exit 2
 fi
 
@@ -35,6 +53,13 @@ while [ $i -lt $count ]; do
     i=$((i + 1))
 done
 cur=0
+if [ -n "$default" ]; then
+    i=0
+    while [ $i -lt $count ]; do
+        [ "${names[$i]}" = "$default" ] && cur=$i
+        i=$((i + 1))
+    done
+fi
 top=0
 msg=""
 warn=0
@@ -89,26 +114,34 @@ draw() {
         printf '\033[%dA\r' $((drawn - 1)) >&3
     fi
 
-    title="Select projects to build:"
-    footer="'space' toggle  'a' all, 'n' none, 'i' invert, 'enter' build, 'q' cancel"
-    nsel=0
-    idx=0
-    while [ $idx -lt $count ]; do
-        [ ${sel[$idx]} -eq 1 ] && nsel=$((nsel + 1))
-        idx=$((idx + 1))
-    done
-    status="$nsel/$count selected"
-    # visible-range indicator whenever the list overflows the window
-    [ $count -gt $win ] && status="$status  ($((top + 1))-$((top + nshown)))"
-    status="$status  $msg"
+    if [ $single -eq 1 ]; then
+        footer="'enter' select, 'q' cancel"
+        status=""
+        [ $count -gt $win ] && status="($((top + 1))-$((top + nshown)))"
+        status="$status  $msg"
+    else
+        footer="'space' toggle  'a' all, 'n' none, 'i' invert, 'enter' build, 'q' cancel"
+        nsel=0
+        idx=0
+        while [ $idx -lt $count ]; do
+            [ ${sel[$idx]} -eq 1 ] && nsel=$((nsel + 1))
+            idx=$((idx + 1))
+        done
+        status="$nsel/$count selected"
+        # visible-range indicator whenever the list overflows the window
+        [ $count -gt $win ] && status="$status  ($((top + 1))-$((top + nshown)))"
+        status="$status  $msg"
+    fi
 
-    # box width follows the widest row, capped to the terminal
+    # box width follows the widest row, capped to the terminal; multi rows
+    # carry a "[x] " checkbox (name+7), single rows just the cursor (name+4)
+    if [ $single -eq 1 ]; then pad=4; else pad=7; fi
     maxw=${#footer}
     [ ${#status} -gt $maxw ] && maxw=${#status}
     [ ${#title} -gt $maxw ] && maxw=${#title}
     idx=$top
     while [ $idx -lt $count ] && [ $idx -lt $((top + win)) ]; do
-        [ ${#names[$idx]} -gt $((maxw - 7)) ] && maxw=$((${#names[$idx]} + 7))
+        [ ${#names[$idx]} -gt $((maxw - pad)) ] && maxw=$((${#names[$idx]} + pad))
         idx=$((idx + 1))
     done
     [ $maxw -gt $((cols - 4)) ] && maxw=$((cols - 4))
@@ -127,11 +160,15 @@ draw() {
     frame='\033[2K┌─'"$title""$tfill"'┐\r\n'
     idx=$top
     while [ $idx -lt $((top + nshown)) ]; do
-        if [ ${sel[$idx]} -eq 1 ]; then mark='x'; else mark=' '; fi
-        if [ $idx -eq $cur ]; then
-            content=" > [$mark] ${names[$idx]}"
+        if [ $single -eq 1 ]; then
+            if [ $idx -eq $cur ]; then content=" > ${names[$idx]}"; else content="   ${names[$idx]}"; fi
         else
-            content="   [$mark] ${names[$idx]}"
+            if [ ${sel[$idx]} -eq 1 ]; then mark='x'; else mark=' '; fi
+            if [ $idx -eq $cur ]; then
+                content=" > [$mark] ${names[$idx]}"
+            else
+                content="   [$mark] ${names[$idx]}"
+            fi
         fi
         content=${content:0:$maxw}
         printf -v padded '%-*s' "$maxw" "$content"
@@ -200,23 +237,30 @@ while :; do
         $'\001') cur=$((cur - win)); [ $cur -lt 0 ] && cur=0 ;;
         $'\002') cur=$((cur + win)); [ $cur -ge $count ] && cur=$((count - 1)) ;;
         ' ')
+            if [ $single -eq 1 ]; then
+                echo "${names[$cur]}"
+                exit 0
+            fi
             if [ ${sel[$cur]} -eq 1 ]; then sel[$cur]=0; else sel[$cur]=1; fi
             msg=""
             warn=0
             ;;
         a)
+            [ $single -eq 1 ] && continue
             i=0
             while [ $i -lt $count ]; do sel[$i]=1; i=$((i + 1)); done
             msg="(all)"
             warn=0
             ;;
         n)
+            [ $single -eq 1 ] && continue
             i=0
             while [ $i -lt $count ]; do sel[$i]=0; i=$((i + 1)); done
             msg="(none)"
             warn=0
             ;;
         i)
+            [ $single -eq 1 ] && continue
             i=0
             while [ $i -lt $count ]; do
                 if [ ${sel[$i]} -eq 1 ]; then sel[$i]=0; else sel[$i]=1; fi
@@ -230,6 +274,10 @@ while :; do
             exit 3
             ;;
         ''|$'\r'|$'\n')
+            if [ $single -eq 1 ]; then
+                echo "${names[$cur]}"
+                exit 0
+            fi
             out=""
             i=0
             while [ $i -lt $count ]; do
