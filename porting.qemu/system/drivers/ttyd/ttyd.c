@@ -157,7 +157,7 @@ static void interrupt_handle(uint32_t interrupt, ewokos_addr_t p) {
         vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
     }	
 
-    return 0;
+    return;
 }
 
 int main(int argc, char** argv) {
