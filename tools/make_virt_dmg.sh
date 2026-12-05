@@ -1,12 +1,12 @@
 #!/bin/bash
-# Package the machine.virt (QEMU aarch64 virt) build into a runnable macOS
+# Package the porting.qemu (QEMU aarch64 virt) build into a runnable macOS
 # .app bundle and a DMG image. The bundle carries its own qemu-system-aarch64
 # and all Homebrew shared-library dependencies, so it runs on any macOS
 # (Apple Silicon) box with nothing installed.
 #
 # Prerequisites (already built):
-#   machine.virt/kernel/kernel8.img
-#   machine.virt/system/root_aarch64.img
+#   porting.qemu/kernel/kernel8.img
+#   porting.qemu/system/root_aarch64.img
 # Prerequisites (installed, build host only):
 #   qemu-system-aarch64 (brew), hdiutil (macOS builtin)
 #
@@ -15,8 +15,8 @@
 set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "$0")/.." && pwd)
-KERNEL_IMG="$ROOT_DIR/machine.virt/kernel/kernel8.img"
-ROOTFS_IMG="$ROOT_DIR/machine.virt/system/root_aarch64.img"
+KERNEL_IMG="$ROOT_DIR/porting.qemu/kernel/kernel8.img"
+ROOTFS_IMG="$ROOT_DIR/porting.qemu/system/root_aarch64.img"
 OUT_DMG=${1:-"$ROOT_DIR/EwokOS-virt-aarch64.dmg"}
 
 APP_NAME="EwokOS-Virt"
@@ -24,8 +24,8 @@ STAGE=$(mktemp -d)
 APP_DIR="$STAGE/$APP_NAME.app"
 trap 'rm -rf "$STAGE"' EXIT
 
-[ -f "$KERNEL_IMG" ] || { echo "missing $KERNEL_IMG (run: make -C machine.virt/kernel)"; exit 1; }
-[ -f "$ROOTFS_IMG" ] || { echo "missing $ROOTFS_IMG (run: make -C machine.virt/system sd)"; exit 1; }
+[ -f "$KERNEL_IMG" ] || { echo "missing $KERNEL_IMG (run: make -C porting.qemu/kernel)"; exit 1; }
+[ -f "$ROOTFS_IMG" ] || { echo "missing $ROOTFS_IMG (run: make -C porting.qemu/system sd)"; exit 1; }
 QEMU_BIN=$(command -v qemu-system-aarch64) || { echo "qemu-system-aarch64 not found"; exit 1; }
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources" "$APP_DIR/Contents/Frameworks"
