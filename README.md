@@ -2,7 +2,7 @@
 
 > Language: **English** | [中文](README.zh.md)
 
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/MisaZhu/ewokos)
+[![Ask DeepWiki](docs/images/ask-deepwiki.svg)](https://deepwiki.com/MisaZhu/ewokos)
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/m/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/commits/main/)
 [![GitHub License](https://img.shields.io/github/license/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/blob/main/LICENSE)
 
