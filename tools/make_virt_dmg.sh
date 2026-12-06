@@ -155,13 +155,15 @@ if [ ! -f "\$ROOTFS" ]; then
     cp "\$RES/root_aarch64.img" "\$ROOTFS"
 fi
 
-# prefer hvf on Apple Silicon, fall back to tcg elsewhere
-ACCEL="-M virt,highmem=on,accel=hvf -cpu host"
+# Match the virt kernel's GICv3 setup. TCG needs a CPU that boots the 16 KiB image.
+ACCEL=hvf
+CPU=host
 if ! sysctl -n kern.hv_support 2>/dev/null | grep -q 1; then
-    ACCEL="-M virt,highmem=on,accel=tcg -cpu cortex-a72"
+    ACCEL=tcg
+    CPU=max
 fi
 
-QEMU_ARGS=(\$ACCEL -m 8192 -smp 4
+QEMU_ARGS=(-M "virt,highmem=on,gic-version=3,accel=\$ACCEL" -cpu "\$CPU" -m 8192 -smp 4
     -serial mon:stdio
     -device ramfb -display cocoa,zoom-to-fit=on,zoom-interpolation=on
     -kernel "\$RES/kernel8.img"
@@ -183,7 +185,12 @@ PID=\$!
 sleep 3
 if ! kill -0 \$PID 2>/dev/null; then
     ERR=\$(tail -1 "\$LOG" | cut -c1-160)
-    osascript -e "display dialog \\"EwokOS failed to start: \${ERR//\\"/'} (log: \$LOG)\\" with title \\"EwokOS-Virt\\" buttons {\\"OK\\"} default button 1 with icon stop" >/dev/null 2>&1
+    osascript - "\$ERR" "\$LOG" >/dev/null 2>&1 <<'APPLESCRIPT'
+on run argv
+    set startupError to "EwokOS failed to start: " & (item 1 of argv) & " (log: " & (item 2 of argv) & ")"
+    display dialog startupError with title "EwokOS-Virt" buttons {"OK"} default button 1 with icon stop
+end run
+APPLESCRIPT
     exit 1
 fi
 wait \$PID
