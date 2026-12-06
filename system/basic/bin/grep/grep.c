@@ -677,7 +677,7 @@ static void grep_fd(const char *fn, int fd, int close_fd) {
         }
     }
 
-    if (binary_match && !o_count) {
+    if (binary_match && !o_count && !o_files_w && !o_files_wo) {
         fprintf(stderr, "%s: %s: binary file matches\n", PROG, fn);
         g_context_output = 1;
     }
