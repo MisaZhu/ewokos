@@ -449,7 +449,9 @@ class FileGrid: public Grid {
 	}
 
 	void setCWD(const char* r) {
-		strcpy(cwd, r);
+		/* when r == cwd, only refresh label */
+		if(r != cwd)
+			strcpy(cwd, r);
 		if(cwdLabel != NULL)
 			cwdLabel->setLabel(cwd);
 	}
@@ -466,8 +468,9 @@ class FileGrid: public Grid {
 			}
 		}
 		if(cwd[0] == 0)
-			setCWD("/");
+			strcpy(cwd, "/");
 
+		setCWD(cwd);
 		fileWidget->enter(cwd);
 		readDir(cwd);
 		update();
