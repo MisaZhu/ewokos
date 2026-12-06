@@ -827,12 +827,16 @@ static int sdext_create(vdevice_t* dev, int pid, fsinfo_t* info_to, fsinfo_t* in
         return -1;
     }
     /* journal the new dirent + inode + bitmap updates now: a crash
-     * before the next commit must not lose the just-created entry */
+     * before the next commit must not lose the just-created entry.
+     * A failed commit does not undo the create: the entry stays linked
+     * in the cache and a later commit writes it out.  Returning an error
+     * here would make the client drop its node, and the next create of
+     * the same name would add a duplicate entry. */
     int ret = ext3_commit(ext3);
     fs_unlock();
 
     if(ret != 0)
-        return -1;
+        klog("sdfsd: create '%s': commit failed, kept for the next commit\n", info->name);
     info->data = ino;
     if(FS_IS_TYPE(info->type, FS_TYPE_DIR))
         info->state |= FS_STATE_KIDS_LOADED;

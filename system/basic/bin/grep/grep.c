@@ -64,13 +64,13 @@ static int o_quiet, o_no_msgs, o_only_matching;       /* -q -s -o */
 static int o_lineno, o_byteoff;                       /* -n -b */
 static int o_with_fn, o_without_fn;                   /* -H -h */
 static int o_init_tab, o_null_fn;                     /* -T -Z */
-static int o_after, o_before;                         /* -A -B (in lines) */
+static int o_after, o_before, o_context;              /* -A -B -C */
 static int o_recursive, o_deref_rec;                  /* -r -R */
 static int o_text, o_ignore_bin;                      /* -a -I */
 static int o_line_buf, o_null_data;                   /* --line-buffered -z */
 static int o_color = 2;                               /* 0 never 1 always 2 auto */
 static int o_use_color;                               /* resolved */
-static long long o_max_count = -1;                    /* -m */
+static long long o_max_count = -1;                    /* -m (-1 unlimited) */
 static int o_dir_action;   /* 0 read(default) 1 skip 2 recurse */
 static int o_dev_action;   /* 0 read(default) 1 skip */
 static char *o_label;
@@ -79,7 +79,7 @@ static int o_show_group_sep = 1;
 
 static int g_exit = 1;             /* 1 none matched, 0 matched, 2 error */
 static int g_show_fn;              /* resolved filename-prefix flag */
-static long long g_matched_lines;  /* total selected lines (for -m across files) */
+static int g_context_output;       /* a context group has been started */
 
 /* patterns */
 typedef struct {
@@ -407,7 +407,7 @@ typedef struct {
     off_t  boff;                 /* byte offset of the current line start */
     unsigned long lineno;
     int    eof;
-    int    binary;               /* a NUL was seen (text mode only) */
+    int    binary;               /* binary input detected */
 } rdr_t;
 
 static int rdr_line(rdr_t *r, const char **out, size_t *outlen) {
@@ -422,10 +422,14 @@ static int rdr_line(rdr_t *r, const char **out, size_t *outlen) {
             if (n <= 0) { r->eof = 1; break; }
             r->rlen = (size_t)n;
             r->rpos = 0;
+            if (!o_null_data && !o_text && !r->binary && memchr(r->rbuf, '\0', r->rlen)) {
+                if (o_ignore_bin) return 0;
+                r->binary = 1;
+            }
         }
         size_t start = r->rpos;
         while (r->rpos < r->rlen && r->rbuf[r->rpos] != sep) {
-            if (!o_null_data && r->rbuf[r->rpos] == '\0') r->binary = 1;
+            if (r->binary && r->rbuf[r->rpos] == '\0') break;
             r->rpos++;
         }
         if (r->llen + (r->rpos - start) + 1 > r->lcap) {
@@ -517,7 +521,7 @@ static void emit_colored(const char *line, size_t len, int is_ctx) {
 }
 
 static void emit_matches_only(const char *fn, const char *line, size_t len,
-                              unsigned long lineno, off_t boff) {
+                              unsigned long lineno, off_t boff, char sep) {
     size_t off = 0, so, eo;
     while (next_match(line, len, off, &so, &eo)) {
         if (o_word && !word_ok(line, len, so, eo)) {
@@ -525,7 +529,7 @@ static void emit_matches_only(const char *fn, const char *line, size_t len,
             if (off > len) break;
             continue;
         }
-        emit_prefix(fn, lineno, boff + (off_t)so, ':');
+        emit_prefix(fn, lineno, boff + (off_t)so, sep);
         col(C_SEL);
         fwrite(line + so, 1, eo - so, stdout);
         col(C_OFF);
@@ -575,20 +579,23 @@ typedef struct {
     long long sel_count;       /* selected lines in this file */
     unsigned long last_printed;
     int pending_after;         /* trailing context lines still to print */
-    int any_match;
-    int stop;                  /* -m limit reached */
 } scan_t;
 
 static void maybe_group_sep(scan_t *st, unsigned long lineno) {
-    if (!o_show_group_sep || (o_after == 0 && o_before == 0)) return;
-    if (st->last_printed != 0 && lineno != st->last_printed + 1) {
-        fputs(o_group_sep, stdout);
-        emit_newline();
+    if (!o_show_group_sep || !o_context) return;
+    if (g_context_output && (st->last_printed == 0 || lineno != st->last_printed + 1)) {
+        puts(o_group_sep);
+        if (o_line_buf) fflush(stdout);
     }
+    g_context_output = 1;
 }
 
 static void emit_context_line(const char *fn, const char *line, size_t len,
                               off_t boff, unsigned long lineno) {
+    if (o_only_matching) {
+        if (o_invert) emit_matches_only(fn, line, len, lineno, boff, '-');
+        return;
+    }
     emit_prefix(fn, lineno, boff, '-');
     if (o_use_color) emit_colored(line, len, 1);
     else emit_plain(line, len);
@@ -616,35 +623,18 @@ static void flush_before_ctx(scan_t *st) {
     ring_clear();
 }
 
-/* Returns 1 if the line was selected. */
-static int handle_line(scan_t *st, const char *line, size_t len,
-                       off_t boff, unsigned long lineno, int is_match) {
-    int selected = o_invert ? !is_match : is_match;
-
+static void handle_line(scan_t *st, const char *line, size_t len,
+                        off_t boff, unsigned long lineno, int selected) {
     if (selected) {
-        if (o_max_count >= 0 && g_matched_lines >= o_max_count) {
-            st->stop = 1;
-            return 0;
-        }
-        st->sel_count++;
-        g_matched_lines++;
-        st->any_match = 1;
-        /* count / filename / quiet modes: no line or context output */
-        if (o_count || o_files_w || o_files_wo || o_quiet) return 1;
         flush_before_ctx(st);
-        if (o_only_matching) {
-            maybe_group_sep(st, lineno);
-            emit_matches_only(st->fn, line, len, lineno, boff);
-        } else {
-            maybe_group_sep(st, lineno);
+        maybe_group_sep(st, lineno);
+        if (o_only_matching)
+            emit_matches_only(st->fn, line, len, lineno, boff, ':');
+        else
             emit_sel_line(st->fn, line, len, boff, lineno);
-        }
         st->last_printed = lineno;
         st->pending_after = o_after;
-        return 1;
-    }
-    if (o_count || o_files_w || o_files_wo || o_quiet) return 0;
-    if (st->pending_after > 0) {
+    } else if (st->pending_after > 0) {
         maybe_group_sep(st, lineno);
         emit_context_line(st->fn, line, len, boff, lineno);
         st->last_printed = lineno;
@@ -652,7 +642,6 @@ static int handle_line(scan_t *st, const char *line, size_t len,
     } else if (o_before > 0) {
         ring_push(line, len, boff, lineno);
     }
-    return 0;
 }
 
 /* Scan one already-open input. fn is the display name (never NULL). */
@@ -666,46 +655,33 @@ static void grep_fd(const char *fn, int fd, int close_fd) {
 
     const char *line;
     size_t len;
-    while (!st.stop && rdr_line(&r, &line, &len)) {
+    off_t match_end = 0;
+    int binary_match = 0;
+    while ((st.sel_count != o_max_count || st.pending_after > 0) && rdr_line(&r, &line, &len)) {
         r.lineno++;
-        if (!o_text && r.binary) {
-            if (o_ignore_bin) break;             /* -I: no match contribution */
-            if (st.any_match) {                  /* matched before the binary part */
-                if (g_exit != 2) g_exit = 0;
-                if (!o_quiet && !o_count && !o_files_w && !o_files_wo)
-                    printf("Binary file %s matches\n", fn);
-                break;
-            }
-            int is_match = line_matches(line, len);
-            if (!(o_invert ? !is_match : is_match)) continue;  /* not selected */
-            /* first selected line inside binary data: report and stop */
+        /* Once the limit is reached, remaining lines can only be context. */
+        int selected = st.sel_count != o_max_count && line_matches(line, len) != o_invert;
+        if (selected) {
             st.sel_count++;
-            g_matched_lines++;
-            st.any_match = 1;
+            if (st.sel_count == o_max_count) match_end = r.bpos;
             if (g_exit != 2) g_exit = 0;
-            if (o_quiet || o_files_wo) break;
+            if (o_quiet) break;
+            if (r.binary) binary_match = 1;
             if (o_files_w) { emit_fname(fn); break; }
-            if (o_count) {
-                if (g_show_fn) printf("%s:", fn);
-                printf("%lld", st.sel_count);
-                emit_newline();
-            } else {
-                printf("Binary file %s matches\n", fn);
-            }
-            break;
+            if (r.binary && !o_count && (o_files_wo || o_max_count < 0)) break;
         }
-        int is_match = line_matches(line, len);
-        int sel = handle_line(&st, line, len, r.boff, r.lineno, is_match);
-        if (sel) {
-            if (g_exit != 2) g_exit = 0;
-            if (o_quiet || o_files_w) {
-                if (o_files_w && !o_quiet) emit_fname(fn);
-                break;
-            }
+        if (r.binary) {
+            st.pending_after = 0;
+        } else if (!o_count && !o_files_w && !o_files_wo && !o_quiet) {
+            handle_line(&st, line, len, r.boff, r.lineno, selected);
         }
     }
 
-    if (o_files_wo && !o_quiet && !st.any_match) emit_fname(fn);
+    if (binary_match && !o_count && !o_files_w && !o_files_wo) {
+        fprintf(stderr, "%s: %s: binary file matches\n", PROG, fn);
+        g_context_output = 1;
+    }
+    if (o_files_wo && !o_quiet && st.sel_count == 0) emit_fname(fn);
     if (o_count && !o_quiet && !o_files_w && !o_files_wo) {
         if (g_show_fn) {
             col(C_FN);
@@ -718,7 +694,17 @@ static void grep_fd(const char *fn, int fd, int close_fd) {
         printf("%lld", st.sel_count);
         emit_newline();
     }
-    if (close_fd) close(fd);
+    ring_clear();
+    free(r.line);
+    if (close_fd) {
+        close(fd);
+    } else if (match_end > 0 && !o_quiet && !o_files_w && !o_files_wo) {
+        /* Undo read-ahead and context reads so regular stdin can be resumed. */
+        off_t unread = r.bpos - match_end + (off_t)(r.rlen - r.rpos);
+        struct stat sb;
+        if (unread > 0 && fstat(fd, &sb) == 0 && S_ISREG(sb.st_mode))
+            lseek(fd, -unread, SEEK_CUR);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -860,7 +846,7 @@ static void usage(FILE *f) {
         "  -I                        equivalent to --binary-files=without-match\n"
         "      --binary-files=TYPE   assume binary TYPE: binary, text, without-match\n"
         "  -z, --null-data           a data line ends in 0 byte, not newline\n"
-        "  -m, --max-count=NUM       stop after NUM selected lines\n"
+        "  -m, --max-count=NUM       stop after NUM selected lines per file\n"
         "      --line-buffered       flush output on every line\n"
         "\n"
         "Output control:\n"
@@ -942,8 +928,8 @@ int main(int argc, char **argv) {
         case 'm': {
             int ok;
             long v = parse_num(optarg, &ok);
-            if (!ok || v < 0) { fprintf(stderr, "%s: invalid max count\n", PROG); g_exit = 2; }
-            else o_max_count = (long long)v;
+            if (!ok) { fprintf(stderr, "%s: invalid max count\n", PROG); g_exit = 2; }
+            else o_max_count = v < 0 ? -1 : v;
             break;
         }
         case 'c': o_count = 1; break;
@@ -970,21 +956,21 @@ int main(int argc, char **argv) {
             int ok;
             long v = parse_num(optarg, &ok);
             if (!ok || v < 0) { fprintf(stderr, "%s: invalid context length argument\n", PROG); g_exit = 2; }
-            else o_after = (int)v;
+            else { o_after = (int)v; o_context = 1; }
             break;
         }
         case 'B': {
             int ok;
             long v = parse_num(optarg, &ok);
             if (!ok || v < 0) { fprintf(stderr, "%s: invalid context length argument\n", PROG); g_exit = 2; }
-            else o_before = (int)v;
+            else { o_before = (int)v; o_context = 1; }
             break;
         }
         case 'C': {
             int ok;
             long v = parse_num(optarg, &ok);
             if (!ok || v < 0) { fprintf(stderr, "%s: invalid context length argument\n", PROG); g_exit = 2; }
-            else { o_after = (int)v; o_before = (int)v; }
+            else { o_after = (int)v; o_before = (int)v; o_context = 1; }
             break;
         }
         case 1002: /* --binary-files */
@@ -1077,6 +1063,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s: options -H and -h are mutually exclusive\n", PROG);
         exit(2);
     }
+
+    /* -L still needs to list the inputs when no lines can be selected. */
+    if (o_max_count == 0 && (!o_files_wo || o_quiet)) return 1;
 
     o_use_color = (o_color == 1) || (o_color == 2 && isatty(1));
 
