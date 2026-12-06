@@ -40,13 +40,13 @@ jobs:
           mke2fs -V
 
       - name: Build kernel
-        run: make -C machine.virt/kernel -j$(sysctl -n hw.ncpu)
+        run: make -C porting.qemu/kernel -j$(sysctl -n hw.ncpu)
 
       - name: Build rootfs
-        run: make -C machine.virt/system
+        run: make -C porting.qemu/system
 
       - name: Create rootfs disk image
-        run: make -C machine.virt/system sd
+        run: make -C porting.qemu/system sd
 
       - name: Package DMG
         run: |

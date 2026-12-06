@@ -100,7 +100,7 @@ fi
 	echo "};"
 	echo ""
 	echo "const uint32_t __ewok_dl_abi_count ="
-	echo "\t(uint32_t)(sizeof(__ewok_dl_abi) / sizeof(__ewok_dl_abi[0]));"
+	printf '\t(uint32_t)(sizeof(__ewok_dl_abi) / sizeof(__ewok_dl_abi[0]));\n'
 } > "$OUT"
 
 echo "gen_export.sh: $count symbols -> $OUT"
