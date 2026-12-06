@@ -207,7 +207,8 @@ draw() {
 
     # raw mode disables ONLCR: a bare \n would drop a line WITHOUT returning
     # to column 0 (staircase menu), so every line ends with an explicit \r\n
-    frame='\033[2K┌─'"$title""$tfill"'┐\r\n'
+    # Decode only the fixed escapes so printf can write the frame literally.
+    frame=$'\033[2K┌─'"$title""$tfill"$'┐\r\n'
     idx=$top
     while [ $idx -lt $((top + nshown)) ]; do
         if [ $single -eq 1 ]; then
@@ -224,18 +225,18 @@ draw() {
         printf -v padded '%-*s' "$maxw" "$content"
         # the cursor row is highlighted in reverse video, borders stay normal
         if [ $idx -eq $cur ]; then
-            frame="$frame"'\033[2K│\033[7m '"$padded"' \033[0m│\r\n'
+            frame="$frame"$'\033[2K│\033[7m '"$padded"$' \033[0m│\r\n'
         else
-            frame="$frame"'\033[2K│ '"$padded"' │\r\n'
+            frame="$frame"$'\033[2K│ '"$padded"$' │\r\n'
         fi
         idx=$((idx + 1))
     done
     # divider separates the scrollable list from the fixed hint section
-    frame="$frame"'\033[2K├'"$fill"'┤\r\n'
+    frame="$frame"$'\033[2K├'"$fill"$'┤\r\n'
     # bottom hint + status stay normal video
     content=${footer:0:$maxw}
     printf -v padded '%-*s' "$maxw" "$content"
-    frame="$frame"'\033[2K│ '"$padded"' │\r\n'
+    frame="$frame"$'\033[2K│ '"$padded"$' │\r\n'
     content=${status:0:$maxw}
     printf -v padded '%-*s' "$maxw" "$content"
     # the nothing-selected warning is highlighted (bold/bright); escapes are
@@ -244,9 +245,9 @@ draw() {
         repl=$'\033[1m'"$msg"$'\033[0m'
         padded=${padded/"$msg"/"$repl"}
     fi
-    frame="$frame"'\033[2K│ '"$padded"' │\r\n'
-    frame="$frame"'\033[2K└'"$fill"'┘'
-    printf "$frame" >&3
+    frame="$frame"$'\033[2K│ '"$padded"$' │\r\n'
+    frame="$frame"$'\033[2K└'"$fill"'┘'
+    printf '%s' "$frame" >&3
     # erase whatever the previous (possibly taller) frame left below; ESC[J
     # never scrolls, so a tty shrink cannot push the title off-screen
     printf '\033[J' >&3
