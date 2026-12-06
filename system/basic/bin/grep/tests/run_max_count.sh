@@ -163,4 +163,28 @@ diff -u - remaining <<'EOF'
 hit bin3
 EOF
 
+# Match GNU grep 3.11's filename-only diagnostics with and without a limit.
+check 0 -l hit binary <<'EOF'
+binary
+EOF
+check 0 -L hit binary miss <<'EOF'
+miss
+EOF
+check 0 -m 1 -l hit binary <<'EOF'
+binary
+EOF
+check 0 -m 1 -L hit binary miss <<'EOF'
+miss
+EOF
+
+# Filename modes leave a seekable input at the reader's offset.
+for listing in -l -L; do
+    {
+        run_grep 0 -m 1 "$listing" hit
+        diff -u /dev/null stderr
+        cat > remaining
+    } < a
+    diff -u /dev/null remaining
+done
+
 printf 'grep max-count tests passed\n'
