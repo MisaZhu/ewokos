@@ -53,6 +53,14 @@ jobs:
           chmod +x tools/make_virt_dmg.sh
           tools/make_virt_dmg.sh EwokOS-virt-aarch64.dmg
 
+      - name: Test the packaged launcher
+        run: |
+          mount_dir=$(mktemp -d)
+          hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$mount_dir" EwokOS-virt-aarch64.dmg
+          trap 'hdiutil detach -quiet "$mount_dir" && rmdir "$mount_dir"' EXIT
+          app="$mount_dir/EwokOS-Virt.app"
+          python3 tools/tests/test_virt_dmg_launcher.py "$app" -v
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
