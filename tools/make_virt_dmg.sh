@@ -146,7 +146,7 @@ cat > "$APP_DIR/Contents/Resources/ewokos-launch.sh" <<LAUNCHER
 # EwokOS QEMU virt launcher (aarch64, GUI)
 RES="\$(cd "\$(dirname "\$0")/../Resources" && pwd)"
 # prefer the qemu bundled inside this app; fall back to PATH then brew
-QEMU="\$(cd "\$(dirname "\$0")" && pwd)/qemu-system-aarch64"
+QEMU="\$RES/../MacOS/qemu-system-aarch64"
 [ -x "\$QEMU" ] || QEMU="\$(command -v qemu-system-aarch64 || echo '$QEMU_BIN')"
 DATA_DIR="\$HOME/Library/Application Support/EwokOS"
 mkdir -p "\$DATA_DIR"
