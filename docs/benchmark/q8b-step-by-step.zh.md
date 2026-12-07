@@ -1,4 +1,4 @@
-# Q8B 手把手：构建、SD 卡、启动测试与预期结果
+# Q8B kuda 手把手：构建、SD 卡、启动测试与预期结果
 
 > 语言: [English](q8b-step-by-step.md) | **中文**
 
