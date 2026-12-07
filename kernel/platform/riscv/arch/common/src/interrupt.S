@@ -1,3 +1,5 @@
+#include <arch_context.h>
+
     .text
     .altmacro
 
@@ -8,7 +10,7 @@
 	.macro SAVE_ALL
     //switch to kernel irq static
     csrrw sp, sscratch, sp
-    addi sp, sp, -36 * 8
+    addi sp, sp, -RV64_TRAP_FRAME_SIZE
 
     //save geniric register
     sd x1,   1 * 8(sp)
@@ -50,6 +52,10 @@
     //save sp
     csrr t0, sscratch
     sd t0 , 2* 8(sp)
+    /* The C handler records stval and scause. Clear the spare frame fields. */
+    sd zero, 35 * 8(sp)
+    sd zero, 36 * 8(sp)
+    sd zero, 37 * 8(sp)
 	.endm
 
 /*
@@ -100,7 +106,7 @@
     ld x30, 30 * 8(sp)
     ld x31, 31 * 8(sp)
 
-    addi sp, sp, 36 * 8
+    addi sp, sp, RV64_TRAP_FRAME_SIZE
     csrrw sp, sscratch, sp
 	.endm
 

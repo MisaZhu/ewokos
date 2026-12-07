@@ -8,10 +8,10 @@
 #define GB (1024*MB)
 
 #define PAGE_SIZE (4*KB)
-#define PAGE_TABLE_SIZE (1*KB)
+#define PAGE_TABLE_SIZE PAGE_SIZE
 
-#define PAGE_DIR_NUM 4096
-#define PAGE_DIR_SIZE (PAGE_DIR_NUM*4)
+#define PAGE_DIR_NUM 512
+#define PAGE_DIR_SIZE PAGE_SIZE
 
 #define KERNEL_BASE                    0x80000000 //=2G virtual address start base.
 #define INTERRUPT_VECTOR_BASE          0xffff0000

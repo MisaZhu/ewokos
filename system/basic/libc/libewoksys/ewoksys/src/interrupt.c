@@ -2,6 +2,7 @@
 #include <ewoksys/syscall.h>
 #include <ewoksys/klog.h>
 #include <ewoksys/proc.h>
+#include <sched.h>
 #include <unistd.h>
 #include <stdlib.h>
 

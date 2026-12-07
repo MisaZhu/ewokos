@@ -47,7 +47,7 @@
 #endif
 
 /* SCAUSE */
-#define SCAUSE_IRQ_FLAG		(_AC(1, UL) << (__riscv_xlen - 1))
+#define SCAUSE_IRQ_FLAG		(1UL << (__riscv_xlen - 1))
 
 #define IRQ_U_SOFT		0
 #define IRQ_S_SOFT		1

@@ -1,12 +1,19 @@
 #ifndef ARCH_CONTEXT_H
 #define ARCH_CONTEXT_H
 
+#define RV64_TRAP_FRAME_SIZE (38 * 8)
+
+#ifndef __ASSEMBLER__
 #include <stdint.h>
 #include <stdbool.h>
+#include <ewokos_config.h>
 
 typedef struct {
   unsigned long pc;
-  unsigned long ra;
+  union {
+    unsigned long ra;
+    unsigned long lr;
+  };
   unsigned long sp;
   unsigned long gp;
   unsigned long tp;
@@ -39,10 +46,10 @@ typedef struct {
 
   unsigned long user_sp;
   unsigned long kernel_sp;
-  uint64_t lr;
 } context_t;
 
 #define CONTEXT_INIT(x) do{x.sstatus = 0x46020; \
                            x.sp-=sizeof(context_t); \
                         }while(0)
+#endif
 #endif
