@@ -58,6 +58,20 @@ static void input(int pid, mouse_evt_t* mevt) {
     PF->clear(&in);
 }
 
+/*travel from the press point that commits the drag immediately, without
+  waiting out the 100ms hold: beyond click jitter, so a moving pointer
+  drags right away while a stationary press keeps its jitter protection.
+  Same distance-commit rule the touch path applies in xserverd
+  (MT_DRAG_SLOP): drag clients (cards, sliders, splitters) act only on
+  MOUSE_STATE_DRAG, so a pure time hold freezes the dragged object for
+  the whole hold and swallows the start of a fast flick (measured on
+  8gen3: first DRAG 101-107ms after press, 64-312px of travel ignored).*/
+#define MOUSE_DRAG_SLOP 12
+
+static int abs_16(int v) {
+    return v < 0 ? -v : v;
+}
+
 int main(int argc, char** argv) {
     const char* dev_name = argc < 2 ? "/dev/mouse0":argv[1];
     int xpid = -1;
@@ -66,6 +80,11 @@ int main(int argc, char** argv) {
 
     uint64_t click_time = 0;
     uint64_t drag_time = 0;
+    /*accumulated travel from the press point while the left button is
+      held: REL events carry deltas, ABS events are diffed against the
+      press position (already screen-scaled above)*/
+    int drag_dx = 0, drag_dy = 0;
+    int drag_px = 0, drag_py = 0;
 
     int fd = open(dev_name, O_RDONLY);
     if(fd < 0) {
@@ -106,13 +125,31 @@ int main(int argc, char** argv) {
             //drag detect
             if(mevt.state == MOUSE_STATE_DOWN && mevt.button == MOUSE_BUTTON_LEFT ){
                 drag_time = kernel_tic_ms(0);
+                drag_dx = 0;
+                drag_dy = 0;
+                drag_px = mevt.x;
+                drag_py = mevt.y;
             }
 
             if(mevt.state == MOUSE_STATE_MOVE){
                 click_detect = 0;
                 click_time = 0;
-                if(drag_time != 0 && kernel_tic_ms(0) - drag_time > 100){
-                    mevt.state = MOUSE_STATE_DRAG;
+                if(drag_time != 0){
+                    if(mevt.type == MOUSE_TYPE_ABS){
+                        drag_dx = mevt.x - drag_px;
+                        drag_dy = mevt.y - drag_py;
+                    }
+                    else {
+                        drag_dx += mevt.x;
+                        drag_dy += mevt.y;
+                    }
+                    /*commit on real travel OR the expired hold: a fast
+                      drag must not lose its start to the time gate*/
+                    if(kernel_tic_ms(0) - drag_time > 100 ||
+                            abs_16(drag_dx) > MOUSE_DRAG_SLOP ||
+                            abs_16(drag_dy) > MOUSE_DRAG_SLOP){
+                        mevt.state = MOUSE_STATE_DRAG;
+                    }
                 }
             }
 
