@@ -27,7 +27,7 @@ int32_t arch_clone_pte_prot(page_dir_entry_t* to_vm, ewokos_addr_t vaddr,
      * riscv's get_page_table_entry returns the base of the leaf (level0) table,
      * not the entry for vaddr, so index it with PAGE_INDEX to reach the PTE.
      */
-    page_table_entry_t* table = get_page_table_entry(from_vm, (uint32_t)vaddr);
+    page_table_entry_t* table = get_page_table_entry(from_vm, vaddr);
     page_table_entry_t* src = (table != NULL) ? &table[PAGE_INDEX(vaddr)] : NULL;
     uint32_t ap = AP_RW_RW;
 
@@ -62,7 +62,7 @@ int32_t arch_clone_pte_prot(page_dir_entry_t* to_vm, ewokos_addr_t vaddr,
  */
 int32_t arch_user_page_access(page_dir_entry_t* vm, ewokos_addr_t vaddr) {
     /* get_page_table_entry returns the leaf table base, see arch_clone_pte_prot */
-    page_table_entry_t* table = get_page_table_entry(vm, (uint32_t)vaddr);
+    page_table_entry_t* table = get_page_table_entry(vm, vaddr);
     page_table_entry_t* pte = (table != NULL) ? &table[PAGE_INDEX(vaddr)] : NULL;
     if(pte == NULL || !pte->valid)
         return -1;

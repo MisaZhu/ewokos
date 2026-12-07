@@ -5,13 +5,16 @@
 #include <kernel/system.h>
 #include <kernel/kernel.h>
 
+_Static_assert(PAGE_DIR_NUM * sizeof(page_dir_entry_t) == PAGE_DIR_SIZE, "Sv39 root table size");
+_Static_assert(PAGE_DIR_NUM * sizeof(page_table_entry_t) == PAGE_TABLE_SIZE, "Sv39 lower table size");
+
 /*
  * map_page adds to the given virtual memory the mapping of a single virtual page
  * to a physical page.
  * Notice: virtual and physical address inputed must be all aliend by PAGE_SIZE !
  */
-int32_t map_page(page_dir_entry_t *vm, uint32_t virtual_addr,
-             uint32_t physical, uint32_t permissions, uint32_t pte_attr) {
+int32_t map_page(page_dir_entry_t *vm, ewokos_addr_t virtual_addr,
+             ewokos_addr_t physical, uint32_t permissions, uint32_t pte_attr) {
     page_table_entry_t *level1 = 0;
     page_table_entry_t *level0 = 0;
     uint32_t ppn2 = PAGE_DIR_PPN2(virtual_addr);
@@ -56,7 +59,7 @@ int32_t map_page(page_dir_entry_t *vm, uint32_t virtual_addr,
 }
 
 /* unmap_page clears the mapping for the given virtual address */
-void unmap_page(page_dir_entry_t *vm, uint32_t virtual_addr) {
+void unmap_page(page_dir_entry_t *vm, ewokos_addr_t virtual_addr) {
     page_table_entry_t *level1 = 0;
     page_table_entry_t *level0 = 0;
 
@@ -65,9 +68,9 @@ void unmap_page(page_dir_entry_t *vm, uint32_t virtual_addr) {
     uint32_t ppn0 = PAGE_DIR_PPN0(virtual_addr);
 
     if(vm[ppn2].valid){
-        level1 = P2V(BASE_TO_PAGE_TABLE(vm[ppn2].ppn));
+        level1 = (page_table_entry_t *)P2V(BASE_TO_PAGE_TABLE(vm[ppn2].ppn));
         if(level1[ppn1].valid){
-            level0 = P2V(BASE_TO_PAGE_TABLE(level1[ppn1].ppn));
+            level0 = (page_table_entry_t *)P2V(BASE_TO_PAGE_TABLE(level1[ppn1].ppn));
             if(level0[ppn0].valid){
                 level0[ppn0].valid = 0;
             }
@@ -84,7 +87,7 @@ void unmap_page(page_dir_entry_t *vm, uint32_t virtual_addr) {
  * given virtual address to physical address. This function can be used for
  * debugging if given virtual memory is constructed correctly.
  */
-uint32_t resolve_phy_address(page_dir_entry_t *vm, uint32_t virtual) {
+ewokos_addr_t resolve_phy_address(page_dir_entry_t *vm, ewokos_addr_t virtual) {
     page_table_entry_t *level1 = 0;
     page_table_entry_t *level0 = 0;
 
@@ -93,9 +96,9 @@ uint32_t resolve_phy_address(page_dir_entry_t *vm, uint32_t virtual) {
     uint32_t ppn0 = PAGE_DIR_PPN0(virtual);
 
     if(vm[ppn2].valid){
-        level1 = P2V(BASE_TO_PAGE_TABLE(vm[ppn2].ppn));
+        level1 = (page_table_entry_t *)P2V(BASE_TO_PAGE_TABLE(vm[ppn2].ppn));
         if(level1[ppn1].valid){
-            level0 = P2V(BASE_TO_PAGE_TABLE(level1[ppn1].ppn));
+            level0 = (page_table_entry_t *)P2V(BASE_TO_PAGE_TABLE(level1[ppn1].ppn));
             if(level0[ppn0].valid){
                 return BASE_TO_PAGE_TABLE(level0[ppn0].ppn) + (virtual&0xFFF);   
             }
@@ -107,17 +110,16 @@ uint32_t resolve_phy_address(page_dir_entry_t *vm, uint32_t virtual) {
 /*
 get page entry(virtual addr) by virtual address
 */
-page_table_entry_t* get_page_table_entry(page_dir_entry_t *vm, uint32_t virtual) {
+page_table_entry_t* get_page_table_entry(page_dir_entry_t *vm, ewokos_addr_t virtual) {
     page_table_entry_t *level1 = 0;
-    page_table_entry_t *level0 = 0;
 
     uint32_t ppn2 = PAGE_DIR_PPN2(virtual);
     uint32_t ppn1 = PAGE_DIR_PPN1(virtual);
 
     if(vm[ppn2].valid){
-        level1 = P2V(BASE_TO_PAGE_TABLE(vm[ppn2].ppn));
+        level1 = (page_table_entry_t *)P2V(BASE_TO_PAGE_TABLE(vm[ppn2].ppn));
         if(level1[ppn1].valid){
-            return P2V(BASE_TO_PAGE_TABLE(level1[ppn1].ppn));
+            return (page_table_entry_t *)P2V(BASE_TO_PAGE_TABLE(level1[ppn1].ppn));
         }
     }
     return NULL;
@@ -127,10 +129,10 @@ page_table_entry_t* get_page_table_entry(page_dir_entry_t *vm, uint32_t virtual)
 void free_page_tables(page_dir_entry_t *vm) {
     for(int ppn2 = 0 ; ppn2 < PAGE_DIR_NUM; ppn2++){
         if(vm[ppn2].valid){
-            page_table_entry_t *level1 = P2V(BASE_TO_PAGE_TABLE(vm[ppn2].ppn));
+            page_table_entry_t *level1 = (page_table_entry_t *)P2V(BASE_TO_PAGE_TABLE(vm[ppn2].ppn));
             for(int ppn1 = 0; ppn1 < PAGE_DIR_NUM; ppn1++){
                 if(level1[ppn1].valid){
-                    page_table_entry_t *level0 = P2V(BASE_TO_PAGE_TABLE(level1[ppn1].ppn));
+                    page_table_entry_t *level0 = (page_table_entry_t *)P2V(BASE_TO_PAGE_TABLE(level1[ppn1].ppn));
                     kfree_page(level0);
                 }
             }

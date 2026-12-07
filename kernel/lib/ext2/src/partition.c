@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <kprintf.h>
 #include <kstring.h>
 #include <mm/kmalloc.h>
 #include "gpt.h"

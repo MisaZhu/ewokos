@@ -6,30 +6,33 @@
 #include <kernel/system.h>
 #include <arch_context.h>
 #include <dev/timer.h>
+#include <kprintf.h>
+#include <sbi.h>
+#include <stddef.h>
 #include <stdint.h>
+
+_Static_assert(sizeof(context_t) == RV64_TRAP_FRAME_SIZE, "RV64 trap frame size");
+_Static_assert(offsetof(context_t, gpr) == 10 * 8, "RV64 trap frame argument registers");
+_Static_assert(offsetof(context_t, sstatus) == 32 * 8, "RV64 trap frame status register");
 
 void dump_ctx(context_t *ctx)
 {
-    printf("\nSP:  " "%016x" " GP:  " "%016x" " TP:  " "%016x" "\n",
+    printf("\nSP:  %016lx GP:  %016lx TP:  %016lx\n",
            ctx->sp, ctx->gp, ctx->tp);
-    printf("T0:  " "%016x" " T1:  " "%016x" " T2:  " "%016x" "\n",
+    printf("T0:  %016lx T1:  %016lx T2:  %016lx\n",
            ctx->t0, ctx->t1, ctx->t2);
-    printf("S0:  " "%016x" " S1:  " "%016x" " A0:  " "%016x" "\n",
+    printf("S0:  %016lx S1:  %016lx A0:  %016lx\n",
            ctx->s0, ctx->s1, ctx->gpr[0]);
-    printf("A1:  " "%016x" " A2:  " "%016x" " A3:  " "%016x" "\n",
+    printf("A1:  %016lx A2:  %016lx A3:  %016lx\n",
            ctx->gpr[1], ctx->gpr[2], ctx->gpr[3]);
-    printf("A4:  " "%016x" " A5:  " "%016x" " A6:  " "%016x" "\n",
+    printf("A4:  %016lx A5:  %016lx A6:  %016lx\n",
            ctx->gpr[4], ctx->gpr[5], ctx->gpr[6]);
-    printf("A7:  " "%016x" " S2:  " "%016x" " S3:  " "%016x" "\n",
-           ctx->gpr[7], ctx->gpr[8], ctx->gpr[9]);
-    printf("S4:  " "%016x" " S5:  " "%016x" " S6:  " "%016x" "\n",
-           ctx->gpr[10], ctx->gpr[11], ctx->gpr[12]);
-    printf("S7:  " "%016x" " S8:  " "%016x" " S9:  " "%016x" "\n",
-           ctx->gpr[13], ctx->gpr[14], ctx->gpr[15]);
-    printf("S10: " "%016x" " S11: " "%016x" " T3:  " "%016x" "\n",
-           ctx->gpr[16], ctx->gpr[17], ctx->gpr[18]);
-    printf("T4:  " "%016x" " T5:  " "%016x" " T6:  " "%016x" "\n",
-           ctx->gpr[19], ctx->gpr[20], ctx->gpr[21]);
+    printf("A7:  %016lx S2:  %016lx S3:  %016lx\n",
+           ctx->gpr[7], ctx->s2, ctx->s3);
+    printf("S4:  %016lx S5:  %016lx S6:  %016lx\n", ctx->s4, ctx->s5, ctx->s6);
+    printf("S7:  %016lx S8:  %016lx S9:  %016lx\n", ctx->s7, ctx->s8, ctx->s9);
+    printf("S10: %016lx S11: %016lx T3:  %016lx\n", ctx->s10, ctx->s11, ctx->t3);
+    printf("T4:  %016lx T5:  %016lx T6:  %016lx\n", ctx->t4, ctx->t5, ctx->t6);
 }
 
 static int instr_len(uint16_t i)
@@ -55,7 +58,7 @@ static void show_code(uint64_t epc)
 
 
 
-void panic(uint32_t code, uint64_t epc, uint64_t tval,  context_t *ctx)
+static void panic(unsigned long cause, unsigned long epc, unsigned long tval, context_t *ctx)
 {
 
     static const char * const exception_code[] = {
@@ -79,40 +82,48 @@ void panic(uint32_t code, uint64_t epc, uint64_t tval,  context_t *ctx)
 
     proc_t *proc = get_current_proc();
 
-    if (code < 16L)
-       printf("Unhandled exception: %s\n", exception_code[code]);
+    if (cause < 16)
+       printf("Unhandled exception: %s\n", exception_code[cause]);
     else
-       printf("Unhandled exception code: %d\n", code);
+       printf("Unhandled trap: scause=%016lx\n", cause);
 
-    printf("PROC: %s EPC: " "%016x" " RA: " "%016x" " TVAL: " "%016x" "\n",
+    printf("PROC: %s EPC: %016lx RA: %016lx TVAL: %016lx\n",
            proc?proc->info.cmd:"", epc, ctx->ra, tval);
 
     dump_ctx(ctx);
     show_code(epc);
-    sbi_srst_reset(0);
+    sbi_srst_reset(SBI_SRST_RESET_TYPE_SHUTDOWN, SBI_SRST_RESET_REASON_SYS_FAILURE);
     while(1);
 }
 
 
-uint64_t handle_trap(uint32_t cause, uint64_t epc, uint64_t tval,  context_t *ctx)
+void handle_trap(unsigned long cause, unsigned long epc, unsigned long tval, context_t *ctx)
 {
-    switch(cause){
-       case 5:
-              timer_clear_interrupt(0);
-              irq_handler(ctx);
-           break;
-       case 8:
-              ctx->pc += 4;
-              svc_handler(ctx->gpr[0], ctx->gpr[1], ctx->gpr[2], ctx->gpr[3], ctx); 
-              break;
-        case 15:
-              data_abort_handler(ctx, tval, 0x6);
-              break;
-       default:
-              panic(cause, epc, tval, ctx);
-              break;
+    ctx->scause = cause;
+    ctx->sbadaddr = tval;
+
+    switch (cause) {
+    case SCAUSE_IRQ_FLAG | IRQ_S_TIMER:
+        irq_handler(ctx);
+        break;
+    case EXC_SYSCALL:
+        ctx->pc += 4;
+        svc_handler(ctx->gpr[0], ctx->gpr[1], ctx->gpr[2], ctx->gpr[3], ctx);
+        break;
+    case EXC_LOAD_ACCESS:
+    case EXC_STORE_ACCESS:
+    case EXC_LOAD_PAGE_FAULT:
+    case EXC_STORE_PAGE_FAULT:
+        data_abort_handler(ctx, tval, cause);
+        break;
+    case EXC_INST_ACCESS:
+    case EXC_INST_PAGE_FAULT:
+        prefetch_abort_handler(ctx, cause);
+        break;
+    default:
+        panic(cause, epc, tval, ctx);
+        break;
     }
-    return epc;
 }
 
 /* ---- arch hooks declared in <kernel/irq.h> (see common kernel/src/irq.c) ---- */
@@ -135,7 +146,7 @@ void arch_irq_idle(void) {
 }
 
 uint8_t arch_fault_recoverable(uint32_t status) {
-    return (uint8_t)(((status & 0x5) == 0x5) || ((status & 0xD) == 0xD));
+    return status == EXC_LOAD_PAGE_FAULT || status == EXC_STORE_PAGE_FAULT;
 }
 
 int abort_from_kernel(context_t* ctx) {

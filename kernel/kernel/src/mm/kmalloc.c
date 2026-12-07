@@ -3,6 +3,7 @@
 #include <mm/trunkmem.h>
 #include <mm/mmu.h>
 #include <kernel/kernel.h>
+#include <kernel/system.h>
 #include <kstring.h>
 #include <kprintf.h>
 #include <stddef.h>
