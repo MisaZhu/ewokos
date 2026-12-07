@@ -1,6 +1,6 @@
 # Q8B kuda Step by Step: Build, SD Card, Boot Test and Expected Results
 
-> Language: **English** | [中文](q8b-step-by-step.zh.md)
+> Language: **English** | [中文](q8b-kuda-step-by-step.zh.md)
 
 <img width="1707" height="1280" alt="6322204facb86a6336dd310e416331dc" src="https://github.com/user-attachments/assets/51feac65-b2c1-47dd-a4a3-2f46868ef475" />
 

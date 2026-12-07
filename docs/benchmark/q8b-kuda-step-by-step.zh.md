@@ -1,6 +1,6 @@
 # Q8B kuda 手把手：构建、SD 卡、启动测试与预期结果
 
-> 语言: [English](q8b-step-by-step.md) | **中文**
+> 语言: [English](q8b-kuda-step-by-step.md) | **中文**
 
 <img width="1707" height="1280" alt="6322204facb86a6336dd310e416331dc" src="https://github.com/user-attachments/assets/ce82d1e7-6da2-4864-8de1-61c5c747e840" />
 
