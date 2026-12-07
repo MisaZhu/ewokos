@@ -1,4 +1,4 @@
-# Q8B kudos Step by Step: Build, SD Card, Boot Test and Expected Results
+# Q8B kuda Step by Step: Build, SD Card, Boot Test and Expected Results
 
 > Language: **English** | [中文](q8b-step-by-step.zh.md)
 
