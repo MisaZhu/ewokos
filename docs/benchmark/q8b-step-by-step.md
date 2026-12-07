@@ -435,6 +435,8 @@ frequency), so judge stability and thermals yourself; `Auto` and 3110 were not m
 The three fixes made along the way are committed: hardwares `adeb24d6` (SD slot probe),
 `7cf91d26` (GPU default-on), `82af4ba9` (this document); root repo `9e2cf29a3` (gitlink).
 
+<img width="773" height="156" alt="eb38f218a2f6a29bb7175f777dbaa16d" src="https://github.com/user-attachments/assets/2c336dfd-7594-44c6-8d97-90d60e9b4dba" />
+
 ---
 
 ## 8. Troubleshooting
