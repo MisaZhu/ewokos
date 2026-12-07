@@ -1,6 +1,9 @@
-# Q8B Step by Step: Build, SD Card, Boot Test and Expected Results
+# Q8B kuda Step by Step: Build, SD Card, Boot Test and Expected Results
 
-> Language: **English** | [中文](q8b-step-by-step.zh.md)
+> Language: **English** | [中文](q8b-kuda-step-by-step.zh.md)
+
+<img width="1707" height="1280" alt="6322204facb86a6336dd310e416331dc" src="https://github.com/user-attachments/assets/51feac65-b2c1-47dd-a4a3-2f46868ef475" />
+
 
 Board: Radxa Dragon Q8B (SC8280XP / Adreno 690). The flow is: **build → create the SD card →
 boot on the board → run the three models → compare against the expected results**. Pitfalls and
@@ -431,6 +434,8 @@ frequency), so judge stability and thermals yourself; `Auto` and 3110 were not m
 
 The three fixes made along the way are committed: hardwares `adeb24d6` (SD slot probe),
 `7cf91d26` (GPU default-on), `82af4ba9` (this document); root repo `9e2cf29a3` (gitlink).
+
+<img width="773" height="156" alt="eb38f218a2f6a29bb7175f777dbaa16d" src="https://github.com/user-attachments/assets/2c336dfd-7594-44c6-8d97-90d60e9b4dba" />
 
 ---
 
