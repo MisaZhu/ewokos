@@ -2,6 +2,9 @@
 
 > 语言: [English](q8b-step-by-step.md) | **中文**
 
+<img width="1707" height="1280" alt="6322204facb86a6336dd310e416331dc" src="https://github.com/user-attachments/assets/ce82d1e7-6da2-4864-8de1-61c5c747e840" />
+
+
 板：Radxa Dragon Q8B（SC8280XP / Adreno 690）。流程：**构建 → 制作 SD 卡 → 上板启动 →
 跑三模型 → 对照预期结果**。踩过的坑与诊断方法集中在第 8 章，主流程只写该做什么。
 
@@ -381,6 +384,8 @@ MT/s 与 SBL 打印的 MHz 是双倍数据率关系：`4184 ÷ 2 = 2092 MHz`（=
 实测/换算峰值：改前 86%、改后 84%——效率不变，提升来自频率本身。带宽 +18% **只兑现 +4–10%**
 （Llama/Qwen 已偏开销主导）。改完 DDR 后先重跑 `vec_add` bench 再比绝对值，别跨 BIOS 设置比。
 注意 4184 MT/s 高于 `Stock 3416 MT/s`（超出标称频率），稳定性与散热自行评估；`Auto` 与 3110 未测。
+
+<img width="773" height="156" alt="eb38f218a2f6a29bb7175f777dbaa16d" src="https://github.com/user-attachments/assets/eaa44ae1-059c-4453-8cdb-86a27f264d6e" />
 
 ---
 
