@@ -277,8 +277,7 @@ export LLM_Q4F=2           # 只对 Gemma
 
 ## 7. 预期结果
 
-本板在批量多 x prefill GEMM 之后的实测，按每 token 归一。完整记录（消融方法与已排除的瓶颈假设）见
-[orin-llm-perf-findings.md](orin-llm-perf-findings.md)。
+本板在批量多 x prefill GEMM 之后的实测，按每 token 归一。
 
 | 模型 | 场景 | prompt tok | prefill tok/s | decode tok/s |
 |---|---|---|---|---|
@@ -358,6 +357,42 @@ gemv q6k 64、add/mul/silu 64、attention 64、rope 56、emb row 24、lm_head 1�
   `--tokens 1` 可读纯 prefill 的 GB/s。
 - 同一 BASE 配置在长跑板 94.0 ms、复位后 81.3 ms，差 14%。比值跨启动有效，绝对值不可比。
 
+### 7.7 已排除的瓶颈假设
+
+| 假设 | 排除依据 |
+|---|---|
+| ALU 指令数 | 探针去掉主循环 63% 指令（434→160 条，IMAD 211→1），prefill 93.3→96.7 ms，慢 3.6%，3/3 轮一致 |
+| 张量管线 | T=1 单次 202 us vs T=8 单次 301 us，8 倍乘加只多 1.5 倍时间 |
+| DRAM 带宽 | q4k 有效 32.2 GB/s、q6k 约 19–22 GB/s，lm_head 92.45 GB/s，上限约 97 GB/s |
+| 占用率 16→20 warps | block 256/288/320 三点 A/B 全平（256: 79/80/93，288: 90，320: 91/93 ms） |
+| 占用率 24 warps | PB=6（110 ms）vs PB=8（93.3 ms），但受批次数混淆，未证实也未否证 |
+| digit 表构建 | 消融测得约 3% |
+| 发射开销 | q6k 64 次发射省 15.6 ms；若发射主导最多值 64×57 us ≈ 3.6 ms，实测 4.3 倍 |
+| 硬件计数器诊断 | BSP 的 PMU 只做 Falcon 固件/IRQ，无性能计数器 |
+
+**GEMV 核占 74% 但瓶颈仍未定位。**
+
+已撤回的判断：
+
+1. "被 ALU 发射锁住"（据 SASS 6.8 指令/IMMA）——探针实测推翻。指令占比 63% 不等于时间占比 63%。
+2. "prefill 发射受限，L=57 us 占 46%"——q6k 消融推翻。错误根源是把 NOQ4 剩余的 43 ms 全归给发射
+   开销，其中含 414 个非 GEMV 核的真实工作量。
+
+### 7.8 尚未检验的方向
+
+**访问模式。** lm_head 是 T=1（无 digit 表、8016 blocks、92.45 GB/s），多 x 核是 T=8（每 block
+619 条 prologue 建表、128 blocks、32.2 GB/s）。待做：同核同 T、只改 N 的扫描，N 从 2048 到 8192，
+看 GB/s 是否随 blocks 数上升。若上升，说明 128 blocks 填不满 8 SM（每 SM 2 驻留 = 16 槽，仅
+8 波），增加并行度即杠杆。
+
+已知约束对：
+
+- 减少批次数被 shared 内存卡住：BT = T·SEG·4·32·8 字节。T=8/SEG=4 已占 32,768 B；T=24/SEG=4 需
+  98 KB，超 48 KB 静态上限。SEG=2 虽把 shared 降到 17,536 B，但寄存器仍 100，blocks/SM 不变
+  （仍 2），且多屏障。
+- `__launch_bounds__` 有两种空操作：shared 超预算时编译器不压寄存器；或压不到目标寄存器数。
+  必须先算资源再编，并验 REG 是否真动。
+
 ---
 
 ## 8. 产物、备份与验证状态
@@ -370,7 +405,7 @@ gemv q6k 64、add/mul/silu 64、attention 64、rope 56、emb row 24、lm_head 1�
 | SD 控制器能被认出 | ⏳ 待验证 | `sdprobe` 一行已在 boot RAMFS profile；`bsp_sdmmc.c` 自述 hardware-unverified |
 | **SD rootfs 启用 + switchroot** | ⏳ **待验证** | 需按第 3 章改 4 处；当前树默认 `rootfs = self` 且无 `/etc/init.rd` |
 | 持久化 profile（`/etc/init.rd`） | ⏳ 待验证 | 树里没有，需自备（第 3 章给了最小版） |
-| GPU 服务与 cubin 跑通 | ✅ 历史上板验证 | `gpud` 日志与 `docs/benchmark/orin-llm-perf-findings.md` 的实测数据（PXE 时代） |
+| GPU 服务与 cubin 跑通 | ✅ 历史上板验证 | `gpud` 日志与第 7 章的实测数据（PXE 时代） |
 | SD 上的三模型速度 | ⏳ 未测 | 第 7 章数字来自 PXE/NFS 路径；SD 上未复测 |
 
 备份与产物：重编前先整目录备份 `hardwares/nvidia/orin.nano/{kernel,system,efi}` 的构建输出；
@@ -488,5 +523,4 @@ GPU 固件在 `GPU_FW_DIR`（**不在 git**），cubin 在 `projects/kuda/cubin`
 - `hardwares/nvidia/orin.nano/docs/`：`ga10b-3d-handover.md`、`nvcompiler-handover.md`、
   `vic-2d-handover.md`、`display-4k-handover.md`、`gpu-accel-research.md`、`ga10bd-audit/`
 - `projects/kuda/scripts/build_cubins.sh`、`projects/kuda/scripts/ops_all.cu`
-- `docs/benchmark/orin-llm-perf-findings.md`（及 `.en.md`）
 - `docs/wiki/27-gpu.md`、`docs/wiki/28-kuda.md`（及 `.zh.md`）

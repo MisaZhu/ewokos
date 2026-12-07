@@ -297,9 +297,7 @@ export LLM_Q4F=2           # Gemma only
 
 ## 7. Expected results
 
-Measured on this board after the batched multi-x prefill GEMM work, normalised per token. The full
-record — ablation method and the bottleneck hypotheses already ruled out — is
-[orin-llm-perf-findings.md](orin-llm-perf-findings.md).
+Measured on this board after the batched multi-x prefill GEMM work, normalised per token.
 
 | Model | Scenario | prompt tok | prefill tok/s | decode tok/s |
 |---|---|---|---|---|
@@ -389,6 +387,47 @@ fixed cost.
 - The same BASE config measured 94.0 ms on a long-running board and 81.3 ms after a reset — 14%
   apart. Ratios hold across boots, absolute values do not.
 
+### 7.7 Bottleneck hypotheses already ruled out
+
+| Hypothesis | Why it is ruled out |
+|---|---|
+| ALU instruction count | a probe removing 63% of the main-loop instructions (434→160, IMAD 211→1) made prefill 93.3→96.7 ms, i.e. 3.6% slower, consistent over 3/3 rounds |
+| Tensor pipe | T=1 single 202 us vs T=8 single 301 us: 8× the multiply-adds cost only 1.5× the time |
+| DRAM bandwidth | q4k effective 32.2 GB/s, q6k about 19–22 GB/s, lm_head 92.45 GB/s, ceiling about 97 GB/s |
+| Occupancy 16→20 warps | block 256/288/320 three-point A/B is flat (256: 79/80/93, 288: 90, 320: 91/93 ms) |
+| Occupancy 24 warps | PB=6 (110 ms) vs PB=8 (93.3 ms), but confounded by the batch count — neither confirmed nor refuted |
+| digit table construction | ablation measures about 3% |
+| Launch overhead | 64 q6k launches save 15.6 ms; if launches dominated the most it could be is 64×57 us ≈ 3.6 ms, measured 4.3× that |
+| Hardware counter diagnosis | the BSP PMU only handles Falcon firmware/IRQ, there are no performance counters |
+
+**GEMV kernels account for 74% but the bottleneck is still not located.**
+
+Retracted conclusions:
+
+1. "Locked by ALU issue" (from SASS 6.8 instructions/IMMA) — refuted by the probe measurement. A
+   63% instruction share is not a 63% time share.
+2. "Prefill is launch-bound, L=57 us is 46%" — refuted by the q6k ablation. The mistake was
+   attributing all 43 ms left after NOQ4 to launch overhead, when it contains the real work of
+   414 non-GEMV kernels.
+
+### 7.8 Directions not yet tested
+
+**Access pattern.** lm_head runs at T=1 (no digit table, 8016 blocks, 92.45 GB/s) while the
+multi-x kernels run at T=8 (619 prologue instructions per block building the table, 128 blocks,
+32.2 GB/s). To do: scan N from 2048 to 8192 with the same kernel and the same T, changing only N,
+and see whether GB/s rises with the block count. If it does, 128 blocks cannot fill 8 SMs (2
+resident per SM = 16 slots, only 8 waves), and more parallelism is the lever.
+
+Known constraint pairs:
+
+- Reducing the batch count is blocked by shared memory: BT = T·SEG·4·32·8 bytes. T=8/SEG=4 already
+  uses 32,768 B; T=24/SEG=4 would need 98 KB, above the 48 KB static limit. SEG=2 brings shared
+  down to 17,536 B, but registers stay at 100, blocks/SM is unchanged (still 2), and it adds
+  barriers.
+- `__launch_bounds__` has two kinds of no-op: when shared memory is over budget the compiler does
+  not squeeze registers, and it may also fail to reach the target register count. Always compute
+  the resources before compiling and verify that REG actually moved.
+
 ---
 
 ## 8. Artifacts, backups and verification status
@@ -401,7 +440,7 @@ fixed cost.
 | SD controller is detected | ⏳ to be verified | the `sdprobe` line is already in the boot RAMFS profile; `bsp_sdmmc.c` marks itself hardware-unverified |
 | **SD rootfs enabled + switchroot** | ⏳ **to be verified** | needs the four changes in chapter 3; the tree defaults to `rootfs = self` and has no `/etc/init.rd` |
 | Persistent profile (`/etc/init.rd`) | ⏳ to be verified | not in the tree; you must supply one (chapter 3 gives a minimal version) |
-| GPU service and cubin run | ✅ verified on board historically | `gpud` logs and the measured data in `docs/benchmark/orin-llm-perf-findings.md` (PXE era) |
+| GPU service and cubin run | ✅ verified on board historically | `gpud` logs and the measured data in chapter 7 (PXE era) |
 | Three-model speed on SD | ⏳ not measured | chapter 7 numbers come from the PXE/NFS path; not re-measured on SD |
 
 Backups and artifacts: back up the build outputs of
@@ -549,5 +588,4 @@ the A/B baseline is the NFS copy `ops104.cubin` with md5 `f6a201907aca312f483d95
 - `hardwares/nvidia/orin.nano/docs/`: `ga10b-3d-handover.md`, `nvcompiler-handover.md`,
   `vic-2d-handover.md`, `display-4k-handover.md`, `gpu-accel-research.md`, `ga10bd-audit/`
 - `projects/kuda/scripts/build_cubins.sh`, `projects/kuda/scripts/ops_all.cu`
-- `docs/benchmark/orin-llm-perf-findings.md` (and `.en.md`)
 - `docs/wiki/27-gpu.md`, `docs/wiki/28-kuda.md` (and `.zh.md`)
