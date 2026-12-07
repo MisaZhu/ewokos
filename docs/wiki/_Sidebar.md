@@ -42,3 +42,4 @@ Part 6: GPU & Compute / 第 6 部分：GPU 与计算
 
 Appendix / 附录
 * 99. [Glossary](99-glossary) · [术语表·专业名词速查](99-glossary.zh)
+* [Q8B Step by Step](q8b-step-by-step) · [Q8B 手把手：构建、SD 卡与启动测试](q8b-step-by-step.zh)
