@@ -221,6 +221,13 @@ enum {
 	 * unknown, the caller lacks CAP_DMA, or a block mapping covers the run.
 	 * Runs left unfreed at process exit are reclaimed by proc_funeral. */
 	SYS_FREE_PHY_CONTIG,
+
+	/* Cache maintenance on a user range, for drivers that keep a DMA buffer
+	 * cacheable. EL0 cannot run DC CVAC/CIVAC/IVAC on EwokOS, so a driver has
+	 * no other way to publish CPU-written bytes to the device or to drop
+	 * lines the device has overwritten. arg0 = user vaddr, arg1 = size,
+	 * arg2 = 0 clean / 1 invalidate / 2 clean+invalidate. Returns 0 or -1. */
+	SYS_CACHE_OP,
 	SYS_CALL_NUM
 };
 

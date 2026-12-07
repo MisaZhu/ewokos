@@ -20,6 +20,17 @@ extern vsyscall_info_t* _vsyscall_info;
 int sys_cache_sync(void* vaddr, unsigned int size);
 
 /*
+ * Cache maintenance on a user range, for drivers that keep a DMA buffer
+ * cacheable: EL0 cannot run DC CVAC/CIVAC/IVAC itself, so a driver has no
+ * other way to publish CPU-written bytes to the device or to drop lines the
+ * device has overwritten. op is 0 clean, 1 invalidate, 2 clean+invalidate.
+ */
+#define SYS_CACHE_OP_CLEAN        0
+#define SYS_CACHE_OP_INVAL        1
+#define SYS_CACHE_OP_CLEAN_INVAL  2
+int sys_cache_op(void* vaddr, unsigned int size, int op);
+
+/*
  * Anonymous per-page-permission mappings drawn from the kernel's dedicated
  * user-mapping window (SYS_MMAP_ANON / SYS_MPROTECT / SYS_MUNMAP; see
  * DL_WINDOW_* in the kernel's <mm/mmu.h>). These exist so a dynamic loader can

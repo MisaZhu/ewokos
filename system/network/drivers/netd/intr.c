@@ -228,7 +228,12 @@ void intr_step(void) {
          */
         for (entry = irq_vec; entry; entry = entry->next) {
             if (entry->irq == SIGIRQ) {
-                if (entry->handler(entry->irq, entry->dev) == 0) {
+                /* We are on the protocol thread: let the drain hand frames
+                 * straight to their handler instead of queueing a copy. */
+                net_direct_dispatch = 1;
+                int r = entry->handler(entry->irq, entry->dev);
+                net_direct_dispatch = 0;
+                if (r == 0) {
                     tap_pending = 1;
                     progress = 1;
                 }

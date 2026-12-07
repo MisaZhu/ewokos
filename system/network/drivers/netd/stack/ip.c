@@ -796,7 +796,7 @@ ip_output_device(struct ip_iface *iface, const uint8_t *data, size_t len, ip_add
 }
 
 static ssize_t
-ip_output_core(struct ip_iface *iface, uint8_t protocol, const uint8_t *data, size_t len, ip_addr_t src, ip_addr_t dst, ip_addr_t nexthop, uint16_t id, uint16_t offset)
+ip_output_core(struct ip_iface *iface, uint8_t protocol, const uint8_t *data, size_t len, ip_addr_t src, ip_addr_t dst, ip_addr_t nexthop, uint16_t id, uint16_t offset, size_t headroom)
 {
     struct ip_hdr *hdr;
     uint16_t hlen, total;
@@ -806,11 +806,14 @@ ip_output_core(struct ip_iface *iface, uint8_t protocol, const uint8_t *data, si
     hlen = sizeof(*hdr);
     total = hlen + len;
     /*
-     * Fast path: MTU-sized ethernet datagrams fit on the stack, avoiding one
-     * heap alloc/free per outgoing packet. Oversized loopback datagrams
-     * (mtu=64KB) still fall back to the heap.
+     * A caller that already left hlen bytes of writable headroom in front of
+     * its payload gets the header prepended in place; otherwise the datagram
+     * is assembled in a scratch buffer as before. The in-place path removes a
+     * full-payload copy from every outgoing packet.
      */
-    if (total <= sizeof(sbuf)) {
+    if (headroom >= hlen) {
+        buf = (uint8_t *)data - hlen;
+    } else if (total <= sizeof(sbuf)) {
         buf = sbuf;
     } else {
         buf = memory_alloc(total);
@@ -830,14 +833,15 @@ ip_output_core(struct ip_iface *iface, uint8_t protocol, const uint8_t *data, si
     hdr->src = src;
     hdr->dst = dst;
     hdr->sum = cksum16((uint16_t *)hdr, hlen, 0); /* don't convert byteorder */
-    memcpy(hdr+1, data, len);
+    if (headroom < hlen)
+        memcpy(hdr+1, data, len);
     /*errorf("dev=%s, iface=%s, protocol=%s(0x%02x), len=%u",
         NET_IFACE(iface)->dev->name, ip_addr_ntop(iface->unicast, addr, sizeof(addr)), ip_protocol_name(protocol), protocol, total);
     */
     ip_dump(buf, total);
 
     int ret = ip_output_device(iface, buf, total, nexthop);
-    if (buf != sbuf)
+    if (buf != sbuf && headroom < hlen)
         memory_free(buf);
     TRACE();
     return ret;
@@ -867,8 +871,23 @@ ip_generate_id(void)
     return (uint16_t)__sync_fetch_and_add(&id, 1);
 }
 
+static ssize_t ip_output_common(uint8_t protocol, uint8_t *data, size_t len,
+        ip_addr_t src, ip_addr_t dst, size_t headroom);
+
+ssize_t
+ip_output_prepend(uint8_t protocol, uint8_t *data, size_t len, ip_addr_t src, ip_addr_t dst)
+{
+    return ip_output_common(protocol, data, len, src, dst, sizeof(struct ip_hdr));
+}
+
 ssize_t
 ip_output(uint8_t protocol, const uint8_t *data, size_t len, ip_addr_t src, ip_addr_t dst)
+{
+    return ip_output_common(protocol, data, len, src, dst, 0);
+}
+
+static ssize_t
+ip_output_common(uint8_t protocol, uint8_t *data, size_t len, ip_addr_t src, ip_addr_t dst, size_t headroom)
 {
     struct ip_route *route;
     struct ip_iface *iface;
@@ -946,7 +965,7 @@ ip_output(uint8_t protocol, const uint8_t *data, size_t len, ip_addr_t src, ip_a
             }
             field = (uint16_t)((off / 8) | ((off + chunk < len) ? 0x2000 : 0));
             if (ip_output_core(iface, protocol, data + off, chunk,
-                               src_addr, dst, nexthop, id, field) == -1) {
+                               src_addr, dst, nexthop, id, field, headroom) == -1) {
                 ret = -1;
                 break;
             }
@@ -954,7 +973,7 @@ ip_output(uint8_t protocol, const uint8_t *data, size_t len, ip_addr_t src, ip_a
         return ret == 0 ? (ssize_t)len : ret;
     }
     id = ip_generate_id();
-    if (ip_output_core(iface, protocol, data, len, src_addr, dst, nexthop, id, 0) == -1) {
+    if (ip_output_core(iface, protocol, data, len, src_addr, dst, nexthop, id, 0, headroom) == -1) {
         TRACE(); 
         //errorf("ip_output_core() failure");
         return -1;

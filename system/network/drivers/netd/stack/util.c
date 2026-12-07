@@ -89,7 +89,8 @@ queue_push(struct queue_head *queue, void *data)
     if (!queue) {
         return NULL;
     }
-    entry = memory_alloc(sizeof(*entry));
+    /* every field is assigned below, so the zeroing calloc does is waste */
+    entry = malloc(sizeof(*entry));
     if (!entry) {
         return NULL;
     }
@@ -114,7 +115,7 @@ queue_push_front(struct queue_head *queue, void *data)
     if (!queue) {
         return NULL;
     }
-    entry = memory_alloc(sizeof(*entry));
+    entry = malloc(sizeof(*entry));
     if (!entry) {
         return NULL;
     }
@@ -269,14 +270,24 @@ ntoh32(uint32_t n)
 uint16_t
 cksum16(uint16_t *addr, uint16_t count, uint32_t init)
 {
-    uint32_t sum;
+    uint64_t sum = init;
+    uint32_t n = count;
 
-    sum = init;
-    while (count > 1) {
-        sum += *(addr++);
-        count -= 2;
+    /* Eight bytes per step: the ones'-complement sum is associative, so this
+       is the same result with a quarter of the loads on a full datagram. */
+    while (n >= 8) {
+        uint64_t v;
+        memcpy(&v, addr, sizeof(v));
+        sum += (uint64_t)(v & 0xffffffffu);
+        sum += (uint64_t)(v >> 32);
+        addr += 4;
+        n -= 8;
     }
-    if (count > 0) {
+    while (n > 1) {
+        sum += *(addr++);
+        n -= 2;
+    }
+    if (n > 0) {
         sum += *(uint8_t *)addr;
     }
     while (sum >> 16) {

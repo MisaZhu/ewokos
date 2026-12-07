@@ -32,6 +32,7 @@ static uint32_t fcntl_wait_event(int cmd) {
             return VFS_EVT_WR;
         case SOCK_RECV:
         case SOCK_RECVFROM:
+        case SOCK_RECVFROM_BATCH:
         case SOCK_ACCEPT:
             return VFS_EVT_RD;
         case SOCK_CONNECT:
@@ -47,6 +48,7 @@ static int fcntl_wait_uses_fd_visibility(int cmd) {
     switch (cmd) {
         case SOCK_RECV:
         case SOCK_RECVFROM:
+        case SOCK_RECVFROM_BATCH:
         case SOCK_ACCEPT:
         case SOCK_CONNECT:
         case SOCK_SEND:
@@ -285,6 +287,58 @@ int32_t recvfrom (int fd, void * buf, uint32_t n,
     PF->clear(&out);
 
     return ret;
+}
+
+/*
+ * Pull up to `max` datagrams with a single IPC. Returns the number of
+ * datagrams written into `buf` (each record is [u32 len][payload]), or -1.
+ * The per-datagram IPC of recvfrom() costs more than the rest of the receive
+ * path put together at line rate.
+ */
+int32_t recvfrom_batch(int fd, void *buf, uint32_t size, int max,
+        uint32_t *lens, struct sockaddr *addrs, uint32_t *addr_lens) {
+    proto_t in, out;
+    int ret;
+
+    if (buf == NULL || size == 0 || max <= 0)
+        return -1;
+    PF->init(&in)->addi(&in, (int32_t)size)->addi(&in, max);
+    PF->init(&out);
+    ret = do_vfs_fcntl(fd, SOCK_RECVFROM_BATCH, &in, &out);
+    if (ret != 0) {
+        PF->clear(&in);
+        PF->clear(&out);
+        return ret == VFS_ERR_RETRY ? -2 : -1;
+    }
+
+    uint8_t *out_buf = (uint8_t *)buf;
+    uint32_t pos = 0;
+    int count = 0;
+    for (;;) {
+        int32_t len = proto_read_int(&out);
+        if (len < 0)
+            break;
+        uint32_t alen = (uint32_t)proto_read_int(&out);
+        void *p = proto_read(&out, &len);
+        if (p == NULL || len <= 0 || pos + (uint32_t)len > size)
+            break;
+        memcpy(out_buf + pos, p, (size_t)len);
+        pos += (uint32_t)len;
+        if (lens != NULL)
+            lens[count] = (uint32_t)len;
+        void *ap = proto_read(&out, &alen);
+        if (addrs != NULL && addr_lens != NULL && ap != NULL) {
+            uint32_t n = addr_lens[count] < alen ? addr_lens[count] : alen;
+            memcpy(&addrs[count], ap, n);
+            addr_lens[count] = alen;
+        }
+        count++;
+        if (count >= max)
+            break;
+    }
+    PF->clear(&in);
+    PF->clear(&out);
+    return count;
 }
 
 int32_t sendmsg (int fd, const struct msghdr *message,int flags){

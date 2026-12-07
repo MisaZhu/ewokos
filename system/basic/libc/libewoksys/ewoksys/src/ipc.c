@@ -16,7 +16,15 @@ extern "C"
      * boot slowness once attributed to the old yield phase was actually
      * nvme stale-CQE handling (bisect r19-r22); this change is a contention
      * policy choice, not that fix. */
-    #define IPC_CALL_SPIN_RETRIES  64
+    /*
+     * A handler that does real work (a device write of a few KB, a batched
+     * socket read) routinely takes longer than a few dozen polls. Giving up
+     * after 64 and calling usleep() costs a whole timer tick -- usleep is
+     * quantised to the 1024Hz tick, so 500us becomes ~1ms -- which is far more
+     * than the handler needed. Spin long enough to cover a normal handler and
+     * let the sleeping backoff stay for genuinely slow servers.
+     */
+    #define IPC_CALL_SPIN_RETRIES  8192
 
     static inline int ipc_ping(int pid)
     {

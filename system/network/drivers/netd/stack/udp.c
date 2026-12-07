@@ -217,7 +217,9 @@ udp_input(const uint8_t *data, size_t len, ip_addr_t src, ip_addr_t dst, struct 
         mutex_unlock(&mutex);
         return;
     }
-    entry = memory_alloc(sizeof(*entry) + (len - sizeof(*hdr)));
+    /* every header field is assigned below and the payload is memcpy'd over,
+       so calloc's zeroing of ~1.5KB per datagram is pure overhead */
+    entry = malloc(sizeof(*entry) + (len - sizeof(*hdr)));
     if (!entry) {
         mutex_unlock(&mutex);
         errorf("memory_alloc() failure");
@@ -227,6 +229,13 @@ udp_input(const uint8_t *data, size_t len, ip_addr_t src, ip_addr_t dst, struct 
     entry->foreign.port = hdr->src;
     entry->len = len - sizeof(*hdr);
     memcpy(entry + 1, hdr + 1, entry->len);
+    /*
+     * Only the empty->non-empty edge needs a reader wakeup: a reader drains
+     * the queue until it is empty, so waking it again for every further frame
+     * of the same burst just repeats the task-list walk and the VFS wakeup
+     * queueing once per packet.
+     */
+    int was_empty = (queue_peek(&pcb->queue) == NULL);
     if (!queue_push(&pcb->queue, entry)) {
         mutex_unlock(&mutex);
         errorf("queue_push() failure");
@@ -236,7 +245,8 @@ udp_input(const uint8_t *data, size_t len, ip_addr_t src, ip_addr_t dst, struct 
     if (pcb->ctx.wc > 0) {
         sched_wakeup(&pcb->ctx);
     }
-    task_wakeup_udp_readers(udp_pcb_id(pcb));
+    if (was_empty)
+        task_wakeup_udp_readers(udp_pcb_id(pcb));
     mutex_unlock(&mutex);
 }
 ssize_t
@@ -247,7 +257,7 @@ udp_output(struct ip_endpoint *src, struct ip_endpoint *dst, const  uint8_t *dat
     uint16_t total, psum = 0;
     char ep1[IP_ENDPOINT_STR_LEN];
     char ep2[IP_ENDPOINT_STR_LEN];
-    uint8_t sbuf[2048];
+    uint8_t sbuf[2048 + IP_HDR_SIZE_MIN];
     uint8_t *buf;
 
     if (len > IP_PAYLOAD_SIZE_MAX - sizeof(*hdr)) {
@@ -255,13 +265,16 @@ udp_output(struct ip_endpoint *src, struct ip_endpoint *dst, const  uint8_t *dat
         return -1;
     }
     total = sizeof(*hdr) + len;
-    /* Fast path: MTU-sized datagrams avoid the per-packet heap alloc/free. */
-    if (total <= sizeof(sbuf)) {
-        buf = sbuf;
+    /* Fast path: MTU-sized datagrams avoid the per-packet heap alloc/free.
+       The datagram is built behind IP-header headroom so ip_output_prepend()
+       can put the header in place instead of copying the payload again. */
+    if (total + IP_HDR_SIZE_MIN <= sizeof(sbuf)) {
+        buf = sbuf + IP_HDR_SIZE_MIN;
     } else {
-        buf = malloc(total);
-        if(!buf)
+        uint8_t *raw = malloc(total + IP_HDR_SIZE_MIN);
+        if(!raw)
             return -1;
+        buf = raw + IP_HDR_SIZE_MIN;
     }
 
     hdr = (struct udp_hdr *)buf;
@@ -278,10 +291,10 @@ udp_output(struct ip_endpoint *src, struct ip_endpoint *dst, const  uint8_t *dat
     psum = ~cksum16((uint16_t *)&pseudo, sizeof(pseudo), 0);
     hdr->sum = cksum16((uint16_t *)hdr, total, psum);
     udp_dump((uint8_t *)hdr, total);
-    int ret = ip_output(IP_PROTOCOL_UDP, (uint8_t *)hdr, total, src->addr, dst->addr);
+    int ret = ip_output_prepend(IP_PROTOCOL_UDP, buf, total, src->addr, dst->addr);
     TRACE();
-    if (buf != sbuf)
-        free(buf);
+    if (buf != sbuf + IP_HDR_SIZE_MIN)
+        free(buf - IP_HDR_SIZE_MIN);
     if(ret < 0){
         errorf("ip_output() failure");
     }

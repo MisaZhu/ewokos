@@ -71,6 +71,8 @@ __el1_entry:
 	mrs     x0, sctlr_el1
 	bic     x0, x0, #(3 << 3)
 	bic     x0, x0, #(1 << 1)
+	orr     x0, x0, #(1 << 29)	/* UCI: let EL0 run DC CIVAC/CVAC/IVAC so
+					   drivers can keep DMA buffers cacheable */
 	msr     sctlr_el1, x0
 
     # Disable the MMU

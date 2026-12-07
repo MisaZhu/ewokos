@@ -702,6 +702,82 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
         PF->addi(out, ret < 0 ? sock_errno : 0);
         free(buf);
         break;
+    case SOCK_RECVFROM_BATCH: {
+        /*
+         * One IPC for a whole burst. At line rate a per-datagram IPC costs
+         * more than everything else in the receive path combined, so a reader
+         * that can take several datagrams at once should.
+         */
+        if (sock < 0) {
+            PF->addi(out, -1);
+            PF->addi(out, EBADF);
+            break;
+        }
+        if (!sock_readable(sock)) {
+            if (task_recv_should_timeout(task, sock)) {
+                PF->addi(out, -1);
+                PF->addi(out, ETIMEDOUT);
+                break;
+            }
+            res = VFS_ERR_RETRY;
+            break;
+        }
+        int32_t total = proto_read_int(in);
+        int32_t max = proto_read_int(in);
+        if (total > TASK_IO_BUF_SIZE)
+            total = TASK_IO_BUF_SIZE;
+        if (total < 0)
+            total = 0;
+        if (max <= 0)
+            max = 1;
+        buf = malloc(total > 0 ? total : 1);
+        if (buf == NULL) {
+            PF->addi(out, -1);
+            PF->addi(out, ENOMEM);
+            break;
+        }
+        int32_t count = 0;
+        int32_t used = 0;
+        int32_t last_errno = 0;
+        while (count < max && used < total) {
+            if (!sock_readable(sock))
+                break;
+            int32_t room = total - used;
+            errno = 0;
+            ret = sock_recvfrom(sock, buf + used, (uint32_t)room, &addr, &addrlen);
+            sock_errno = errno;
+            if (ret < 0 && sock_errno == 0)
+                sock_errno = EAGAIN;
+            if (ret < 0) {
+                last_errno = sock_errno;
+                break;
+            }
+            PF->addi(out, ret);
+            PF->addi(out, addrlen);
+            PF->add(out, buf + used, ret);
+            PF->add(out, &addr, addrlen);
+            used += ret;
+            count++;
+        }
+        if (count == 0) {
+            if (task_recv_should_timeout(task, sock)) {
+                PF->addi(out, -1);
+                PF->addi(out, ETIMEDOUT);
+                free(buf);
+                break;
+            }
+            free(buf);
+            res = VFS_ERR_RETRY;
+            break;
+        }
+        task_recv_done(task);
+        net_tx_tryflush();
+        /* negative length terminates the record list, then errno */
+        PF->addi(out, -1);
+        PF->addi(out, last_errno);
+        free(buf);
+        break;
+    }
     case SOCK_SETOPT: {
         int level = proto_read_int(in);
         int optname = proto_read_int(in);

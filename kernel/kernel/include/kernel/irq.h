@@ -83,6 +83,7 @@ extern void arch_irq_idle(void);
  * _slave_kernel_entry_c() for each AP.
  */
 extern void arch_enable_user_cnt(void);
+extern void arch_enable_user_cache_maint(void);
 /* whether a data-abort status describes a recoverable user page fault. */
 extern uint8_t arch_fault_recoverable(uint32_t status);
 /* snapshot the arch register file into a core-dump event. */

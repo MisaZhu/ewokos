@@ -299,6 +299,19 @@ __attribute__((weak)) uint32_t timer_fine_cnt(uint64_t* cnt) {
  *
  * CNTFRQ_EL0 reads are not gated by this register at all.
  */
+/*
+ * Let EL0 run DC CVAC / DC CIVAC / DC IVAC. A driver that keeps its DMA
+ * payload buffers cacheable has no other way to hand them to the device or to
+ * read back what the device wrote; without this every such instruction traps.
+ */
+void arch_enable_user_cache_maint(void) {
+    uint64_t val;
+    __asm__ volatile("mrs %0, SCTLR_EL1" : "=r" (val) : : "memory");
+    val |= (1UL << 29); /* UCI */
+    __asm__ volatile("msr SCTLR_EL1, %0" :: "r"(val) : "memory");
+    __asm__ volatile("isb" ::: "memory");
+}
+
 void arch_enable_user_cnt(void) {
     uint64_t val;
     __asm__ volatile("mrs %0, CNTKCTL_EL1" : "=r" (val) : : "memory");

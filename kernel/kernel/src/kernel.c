@@ -240,6 +240,7 @@ void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id
      * only covers the boot core.
      */
     arch_enable_user_cnt();
+    arch_enable_user_cache_maint();
     /*
      * Arm this AP's own per-core virtual timer (CNTV) and unmask its PPI in
      * the GIC. Without a local tick a CPU-bound task on this core is never
@@ -356,8 +357,14 @@ void _kernel_entry_c(void) {
 
     init_kernel_vm();  
 
+    arch_enable_user_cache_maint();
     uart_dev_init(19200);
     kout_str("\n=== ewokos booting ===\n\n");
+    {
+        uint64_t v;
+        __asm__ volatile("mrs %0, SCTLR_EL1" : "=r" (v));
+        printf("kernel: sctlr_el1=%llx uci=%d\n", v, (int)((v >> 29) & 1));
+    }
     kout_str("kernel: init kernel malloc     ... ");
     kmalloc_init(); //init kmalloc with min size for just early stage kernel load
     kout_str("[OK]\n");

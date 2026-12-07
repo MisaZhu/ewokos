@@ -140,7 +140,9 @@ net_protocol_enqueue(struct net_protocol *proto, const uint8_t *data, size_t len
     struct net_protocol_queue_entry *entry;
     int priority;
 
-    entry = memory_alloc(sizeof(*entry) + len);
+    /* every header field is assigned below and the payload is memcpy'd over,
+       so calloc's zeroing of a full frame per packet is pure overhead */
+    entry = malloc(sizeof(*entry) + len);
     if (!entry) {
         errorf("memory_alloc() failure");
         return -1;
@@ -356,6 +358,14 @@ net_tx_tryflush(void)
     }
 }
 
+/*
+ * Set by the protocol thread around its device drain. A frame pulled off the
+ * wire there is already on the thread that would run net_protocol_handler(),
+ * so queueing it costs a full-frame allocation, a full-frame copy and two
+ * mutex round trips per packet for nothing.
+ */
+int net_direct_dispatch;
+
 int
 net_input_handler(uint16_t type, const uint8_t *data, size_t len, struct net_device *dev)
 {
@@ -373,6 +383,10 @@ net_input_handler(uint16_t type, const uint8_t *data, size_t len, struct net_dev
             continue;
         }
         if (proto->type == type) {
+            if (net_direct_dispatch) {
+                proto->handler(data, len, dev);
+                return 0;
+            }
             return net_protocol_enqueue(proto, data, len, dev, type);
         }
     }

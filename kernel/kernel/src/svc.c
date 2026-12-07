@@ -427,6 +427,51 @@ static int32_t sys_shm_ctrl(int32_t id, int32_t cmd) {
     return shm_proc_ctrl(cproc, id, cmd);
 }
         
+#define CACHE_OP_CLEAN        0u
+#define CACHE_OP_INVAL        1u
+#define CACHE_OP_CLEAN_INVAL  2u
+#define CACHE_OP_MAX_SIZE     (1u << 20)
+#define CACHE_LINE            64u
+
+static void cache_op_kernel(ewokos_addr_t p, uint32_t size, uint32_t op) {
+    ewokos_addr_t a = p & ~(ewokos_addr_t)(CACHE_LINE - 1u);
+    ewokos_addr_t e = (p + size + CACHE_LINE - 1u) & ~(ewokos_addr_t)(CACHE_LINE - 1u);
+    for(; a < e; a += CACHE_LINE) {
+        if(op == CACHE_OP_CLEAN)
+            __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
+        else if(op == CACHE_OP_INVAL)
+            __asm__ volatile("dc ivac, %0" :: "r"(a) : "memory");
+        else
+            __asm__ volatile("dc civac, %0" :: "r"(a) : "memory");
+    }
+    __asm__ volatile("dsb sy" ::: "memory");
+}
+
+static ewokos_addr_t sys_cache_op(ewokos_addr_t vaddr, uint32_t size, uint32_t op) {
+    if(size == 0 || size > CACHE_OP_MAX_SIZE || op > CACHE_OP_CLEAN_INVAL)
+        return -1;
+    proc_t* cproc = proc_get_proc(get_current_proc());
+    if(cproc == NULL || cproc->space == NULL)
+        return -1;
+
+    uint32_t off = 0;
+    while(off < size) {
+        ewokos_addr_t va = vaddr + off;
+        ewokos_addr_t page = va & ~(ewokos_addr_t)(PAGE_SIZE - 1u);
+        ewokos_addr_t pa = resolve_phy_address(cproc->space->vm, page);
+        if(pa == 0)
+            return -1;
+        uint32_t chunk = PAGE_SIZE - (uint32_t)(va - page);
+        if(chunk > size - off)
+            chunk = size - off;
+        /* operate through the direct-map alias so the user mapping's
+           attributes are irrelevant to the cache operation itself */
+        cache_op_kernel(P2V(pa + (va - page)), chunk, op);
+        off += chunk;
+    }
+    return 0;
+}
+
 static ewokos_addr_t sys_dma_alloc(uint32_t size) {
     proc_t* cproc = proc_get_proc(get_current_proc());
     if(cproc == NULL || size == 0 || !proc_cap_has(cproc, CAP_DMA, CAP_W))
@@ -1281,6 +1326,9 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         return;
     case SYS_CACHE_SYNC:
         ctx->gpr[0] = sys_cache_sync(arg0, (uint32_t)arg1);
+        return;
+    case SYS_CACHE_OP:
+        ctx->gpr[0] = sys_cache_op(arg0, (uint32_t)arg1, (uint32_t)arg2);
         return;
     case SYS_MMAP_ANON:
         ctx->gpr[0] = sys_mmap_anon((uint32_t)arg0, (uint32_t)arg1);

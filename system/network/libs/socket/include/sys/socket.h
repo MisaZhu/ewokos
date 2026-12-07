@@ -116,6 +116,9 @@ struct msghdr {
 #define SOCK_SETOPT     12
 #define SOCK_GETOPT     13
 #define SOCK_PAIR       14
+/* Batch receive: one IPC returns up to `max` datagrams as
+   [i32 count][ (i32 len, i32 addrlen, payload, addr) * count ][i32 errno]. */
+#define SOCK_RECVFROM_BATCH 15
 
 #define SOCK_REQUEST    100
 #define SOCK_ACK        101
@@ -144,6 +147,9 @@ int32_t sendto (int fd, const void *buf, uint32_t n,
 int32_t recvfrom (int fd, void * buf, uint32_t n,
 			 int flags, struct sockaddr* addr,
 			 uint32_t * addr_len);
+
+int32_t recvfrom_batch(int fd, void *buf, uint32_t size, int max,
+        uint32_t *lens, struct sockaddr *addrs, uint32_t *addr_lens);
 
 int32_t sendmsg (int fd, const struct msghdr *message,int flags);
 
