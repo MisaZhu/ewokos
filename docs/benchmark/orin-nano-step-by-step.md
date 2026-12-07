@@ -1,5 +1,7 @@
 # Orin Nano Step by Step: Build, SD Card, Boot Test and LLM Benchmarks
 
+> Language: **English** | [中文](orin-nano-step-by-step.zh.md)
+
 Board: Jetson Orin Nano (6×Cortex-A78AE, GA10B / sm_87 / 8 SM), EwokOS.
 The flow is: **build → enable the SD rootfs → create the SD card → boot on the board → run the
 LLM → compare against the expected results**. Pitfalls and diagnostics are collected in chapter 9;
@@ -23,7 +25,7 @@ the main flow only says what to do.
 |---|---|
 | Cross toolchain | `brew install --cask gcc-aarch64-embedded` (provides `aarch64-none-elf-*`); `system/platform/aarch64/make.rule` hardcodes `AR/AS/CC/CXX/LD_BIN` to that prefix |
 | Host tools | `python3` (`mkpefi.py` / `mklz4.py`), `clang`/`clang++` (the machine `make.inc` sets `PGL_G3D=yes` and `PGL_G3D_FRONTEND=yes`) |
-| cubin build environment | **nvcc inside an OrbStack `debian` VM** (x86_64 under Rosetta): `$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` with `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`; repo script `projects/kuda/scripts/build_cubins.sh` |
+| cubin build environment | **CUDA nvcc on an x86_64 Linux host** (the kernels are compiled offline, not on the board): `$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` with `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`; repo script `projects/kuda/scripts/build_cubins.sh` |
 | GPU firmware | `efi/Makefile` has `GPU_FW_DIR ?= /Users/tony/work/gpu-fw/ga10b`, packed into the initramfs at `/fs/nvidia/ga10b`. **Those blobs are not in git**; without them the initramfs has no GPU firmware |
 | SD card | microSD (the board's slot is **SDMMC1**); large enough for the rootfs (plus optional models, ~8.3GB for all three) |
 | Serial | **J14 debug UART, 115200 8N1**, login `root`/`root` |
@@ -53,12 +55,13 @@ make -C efi                                  # -> efi/{BOOTAA64.EFI,kernel.bin,i
   does not build the kernel.
 - Changing kernel CFLAGS (e.g. `WATCHDOG=1`) **does not trigger a rebuild** (deps do not track
   CFLAGS) → `rm -rf bsp/aarch64/orin.nano_up` (or the matching dir) to force it.
-- **GPU kernel image ops.cubin** (built inside the OrbStack VM, see chapter 1):
+- **GPU kernel image ops.cubin** (compiled offline with nvcc, see chapter 1):
 
 ```bash
-NVCC='LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu $HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc'
-REPO=/mnt/mac/Users/tony/work/ewokos/projects/kuda
-orb -m debian bash -c "$NVCC -arch=sm_87 -cubin -o $REPO/cubin/ops.cubin $REPO/scripts/ops_all.cu"
+export LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu
+REPO=$HOME/work/ewokos/projects/kuda
+$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
+  -o $REPO/cubin/ops.cubin $REPO/scripts/ops_all.cu
 ```
 
   `ops_all.cu` is the aggregation TU for nvcc (`nvcc -cubin` takes a single input file). Kernel
@@ -173,7 +176,7 @@ sudo cp -rf system/build_aarch64/* /mnt/system/
 
 # optional: offline models
 sudo mkdir -p /mnt/system/models
-sudo cp /mnt/mac/Users/tony/work/nfs-orin/{llama,model,g4}.gguf /mnt/system/models/
+sudo cp $HOME/work/nfs-orin/{llama,model,g4}.gguf /mnt/system/models/
 sync; sudo umount /dev/sda2
 ```
 

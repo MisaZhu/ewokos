@@ -1,5 +1,7 @@
 # Orin Nano 手把手：构建、SD 卡、启动测试与 LLM 跑分
 
+> 语言: [English](orin-nano-step-by-step.md) | **中文**
+
 板：Jetson Orin Nano（6×Cortex-A78AE，GA10B / sm_87 / 8 SM），EwokOS。
 流程：**构建 → 启用 SD rootfs → 制作 SD 卡 → 上板启动 → 跑 LLM → 对照预期结果**。
 坑与诊断集中在第 9 章，主流程只写该做什么。
@@ -19,7 +21,7 @@
 |---|---|
 | 交叉工具链 | `brew install --cask gcc-aarch64-embedded`（提供 `aarch64-none-elf-*`）；`system/platform/aarch64/make.rule` 把 `AR/AS/CC/CXX/LD_BIN` 写死成这个前缀 |
 | 主机工具 | `python3`（`mkpefi.py` / `mklz4.py`）、`clang`/`clang++`（机器 `make.inc` 里 `PGL_G3D=yes` + `PGL_G3D_FRONTEND=yes`） |
-| cubin 构建环境 | **OrbStack `debian` VM 里的 nvcc**（x86_64，Rosetta）：`$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` + `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`；仓库脚本 `projects/kuda/scripts/build_cubins.sh` |
+| cubin 构建环境 | **x86_64 Linux 主机上的 CUDA nvcc**（核是离线编的，不在板上编）：`$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` + `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`；仓库脚本 `projects/kuda/scripts/build_cubins.sh` |
 | GPU 固件 | `efi/Makefile` 的 `GPU_FW_DIR ?= /Users/tony/work/gpu-fw/ga10b` → 打进 initramfs 的 `/fs/nvidia/ga10b`。**这批 blob 不在 git 里**，缺了 initramfs 就没有 GPU 固件 |
 | SD 卡 | microSD（板上是 **SDMMC1**）；容量要放得下 rootfs（+ 可选模型，三个模型合计 ~8.3GB） |
 | 串口 | **J14 debug UART，115200 8N1**，login `root`/`root` |
@@ -47,12 +49,13 @@ make -C efi                                  # -> efi/{BOOTAA64.EFI,kernel.bin,i
 - `make -C efi` 的 `kernel` 目标**只是 `cp -p ../kernel/kernel.bin kernel.bin`**，不编译内核。
 - 改内核 CFLAGS（如 `WATCHDOG=1`）**不会触发重建**（dep 不跟踪 CFLAGS）→
   `rm -rf bsp/aarch64/orin.nano_up`（或对应目录）强制重编。
-- **GPU 核镜像 ops.cubin**（OrbStack VM 里编，见 1 章）：
+- **GPU 核镜像 ops.cubin**（用 nvcc 离线编译，见 1 章）：
 
 ```bash
-NVCC='LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu $HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc'
-REPO=/mnt/mac/Users/tony/work/ewokos/projects/kuda
-orb -m debian bash -c "$NVCC -arch=sm_87 -cubin -o $REPO/cubin/ops.cubin $REPO/scripts/ops_all.cu"
+export LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu
+REPO=$HOME/work/ewokos/projects/kuda
+$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
+  -o $REPO/cubin/ops.cubin $REPO/scripts/ops_all.cu
 ```
 
   `ops_all.cu` 是给 nvcc 的聚合 TU（`nvcc -cubin` 只吃单文件）。核数上限
@@ -161,7 +164,7 @@ sudo cp -rf system/build_aarch64/* /mnt/system/
 
 # 可选：离线模型
 sudo mkdir -p /mnt/system/models
-sudo cp /mnt/mac/Users/tony/work/nfs-orin/{llama,model,g4}.gguf /mnt/system/models/
+sudo cp $HOME/work/nfs-orin/{llama,model,g4}.gguf /mnt/system/models/
 sync; sudo umount /dev/sda2
 ```
 
