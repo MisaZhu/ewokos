@@ -4,6 +4,7 @@
 #include <mm/dma.h>
 #include <mm/mmu.h>
 #include <mm/mmudef.h>
+#include <kernel/cap.h>
 #include <kernel/kernel.h>
 #include <kernel/hw_info.h>
 #include <kernel/proc.h>

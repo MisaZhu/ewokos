@@ -47,7 +47,7 @@ CFLAGS += $(OPTM) \
 	-I $(SRC_DIR)/kernel/include \
 	-I $(SRC_DIR)/dev/include \
 	-I $(ARCH_DIR)/$(ARCH) \
-	-I $(ARCH_DIR)/riscv/common/include \
+	-I $(ARCH_DIR)/common/include \
 	$(ARCH_CFLAGS) \
 	-Wstrict-prototypes \
 	-pedantic -Wall -Wextra -fPIC \
@@ -66,23 +66,19 @@ CFLAGS += $(OPTM) \
 	-fno-stack-protector
 
 START_OBJ=$(BSP_DIR)/start.o 
+BSP_OBJS ?= $(addprefix $(BSP_DIR)/$(BSP)/,sd.o cfi.o timer.o irq.o uart.o hw_info_arch.o)
 
 ARCH_OBJS += \
 	$(ARCH_DIR)/common/src/irq.o \
 	$(ARCH_DIR)/common/src/interrupt.o \
 	$(ARCH_DIR)/common/src/sbi.o \
-	$(BSP_DIR)/$(BSP)/sd.o  \
-	$(BSP_DIR)/$(BSP)/cfi.o  \
-	$(BSP_DIR)/$(BSP)/timer.o \
-	$(BSP_DIR)/$(BSP)/irq.o \
+	$(BSP_OBJS) \
 	$(ARCH_DIR)/$(ARCH)/system.o \
 	$(ARCH_DIR)/$(ARCH)/system_arch.o \
 	$(ARCH_DIR)/common/src/mmu_pte_flags.o \
 	$(ARCH_DIR)/common/src/mmu_arch.o \
 	$(ARCH_DIR)/common/src/proc_arch.o \
 	$(ARCH_DIR)/common/src/memcpy.o \
-	$(BSP_DIR)/$(BSP)/uart.o \
-	$(BSP_DIR)/$(BSP)/hw_info_arch.o \
 	$(ARCH_DIR)/$(ARCH)/boot.o 
 
 ifeq ($(SMP),yes)
@@ -128,6 +124,7 @@ KERNEL_OBJS = \
 	$(KERNEL_DIR)/mm/kalloc.o \
 	$(KERNEL_DIR)/mm/trunkmem.o \
 	$(KERNEL_DIR)/mm/kmalloc.o \
+	$(KERNEL_DIR)/mm/kmalloc_vm.o \
 	$(KERNEL_DIR)/mm/dma.o \
 	$(KERNEL_DIR)/mm/shm.o \
 	$(KERNEL_DIR)/mm/mmu.o \
@@ -196,9 +193,11 @@ all: $(OS_IMG)
 
 $(OS_IMG): $(OBJS) $(LDS) $(LDS_QEMU) $(START_OBJ)
 	$(LD) $(OBJS)  $(START_OBJ) $(LDFLAGS) -T $(LDS) -o $(BUILD_DIR)/$(OS_ELF)
+ifneq ($(strip $(LDS_QEMU)),)
 	$(LD) $(OBJS) $(START_OBJ) $(LDFLAGS) -T $(LDS_QEMU) -o $(BUILD_DIR)/$(OS_QEMU_ELF)
-	$(OBJCOPY) -O binary $(BUILD_DIR)/$(OS_ELF) $(BUILD_DIR)/$(OS_IMG)
 	$(OBJCOPY) -O binary $(BUILD_DIR)/$(OS_QEMU_ELF) $(BUILD_DIR)/$(OS_QEMU_IMG)
+endif
+	$(OBJCOPY) -O binary $(BUILD_DIR)/$(OS_ELF) $(BUILD_DIR)/$(OS_IMG)
 
 asm:
 	$(OBJDUMP) -D $(BUILD_DIR)/$(OS_ELF) > $(BUILD_DIR)/kernel.asm

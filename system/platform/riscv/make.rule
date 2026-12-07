@@ -7,6 +7,7 @@ LD_BIN = riscv64-unknown-elf-ld
 # ensure the output directory exists before linking (parallel-safe)
 LD = mkdir -p $(dir $@) && $(LD_BIN)
 OBJDUMP = riscv64-unknown-elf-objdump
+EWOK_LIBC = --start-group -lewoksys -lc -lgloss --end-group
 
 ARCH = riscv
 

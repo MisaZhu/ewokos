@@ -41,6 +41,27 @@ __irq_disable:
 	csrci	sstatus,2
 	ret
 
+.global __set_vector_table
+__set_vector_table:
+	csrw stvec, a0
+	ret
+
+.global __int_off
+__int_off:
+	csrrci a0, sstatus, 2
+	andi a0, a0, 2
+	ret
+
+.global __int_on
+__int_on:
+	andi a0, a0, 2
+	beqz a0, 1f
+	csrsi sstatus, 2
+	ret
+1:
+	csrci sstatus, 2
+	ret
+
 .global __smp_lock
 __smp_lock:
 	ret
