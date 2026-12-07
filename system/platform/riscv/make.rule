@@ -4,14 +4,40 @@ CCACHE := $(shell command -v ccache 2>/dev/null)
 CC = $(CCACHE) riscv64-unknown-elf-gcc
 CXX = $(CCACHE) riscv64-unknown-elf-c++
 LD_BIN = riscv64-unknown-elf-ld
-# ensure the output directory exists before linking (parallel-safe)
-LD = mkdir -p $(dir $@) && $(LD_BIN)
+# ensure the output directory exists before linking (parallel-safe);
+# -m elf64lriscv: xPack ld defaults to the elf32-littleriscv emulation.
+LD = mkdir -p $(dir $@) && $(LD_BIN) -m elf64lriscv
 OBJDUMP = riscv64-unknown-elf-objdump
-EWOK_LIBC = --start-group -lewoksys -lc -lgloss --end-group
+ARCH_CFLAGS = -march=$(RISCV_MARCH) -mabi=$(RISCV_MABI)
+# rv64gc has no Zbb, so __builtin_clzll lowers to __clzdi2 from libgcc.
+# The march/mabi flags select the rv64 multilib; without them the xPack
+# toolchain returns its default rv32/ilp32 libgcc.a.
+LIBGCC = $(shell $(CC) -march=$(RISCV_MARCH) -mabi=$(RISCV_MABI) -print-libgcc-file-name)
+EWOK_LIBC = --start-group -lewoksys -lc -lgloss --end-group $(LIBGCC)
+EWOK_LIB_GRAPH = -lfont -lfreetype -liconbuf -lgraph -lg2dclient -lpng -ljpeg -lgif -ltga -lsvg -lz -lopenlibm -ldisplayman -ldisplay -lkeyb -lmouse  $(BSP_LFLAGS)
+EWOK_LIB_X = -lwidget++ -lx++ -lx -ltinyjson -lclipboard -lewokstl
+
+# Plugins: -shared -nostdlib, linked via $(CC) (see the aarch64 rule for the
+# full rationale).  The march/mabi flags are required here too: without them
+# the xPack driver links with its default rv32/ilp32 emulation.
+# -fuse-ld=lld: the bare-metal riscv GNU ld (xPack AND Homebrew binutils) is
+# built without -shared support ("-shared not supported"); lld (brew install
+# lld) emits the ET_DYN objects libdl loads.  collect2 does not search PATH
+# for alternate linkers, so -B must point at the directory holding ld.lld.
+LLD_PATH := $(shell command -v ld.lld 2>/dev/null)
+EWOK_SO_FLAGS = -shared -nostdlib -march=$(RISCV_MARCH) -mabi=$(RISCV_MABI) \
+	$(if $(LLD_PATH),-B$(dir $(LLD_PATH))) -fuse-ld=lld
+EWOK_LIB_DL = -ldl $(EWOK_LIBC)
 
 ARCH = riscv
 
-CFLAGS = -mlittle-endian \
+# march/mabi must be explicit: some toolchains (e.g. xPack riscv-none-elf-gcc)
+# default to rv32/ilp32.  Overridable per machine before including this rule.
+RISCV_MARCH ?= rv64gc
+RISCV_MABI ?= lp64d
+
+CFLAGS = -march=$(RISCV_MARCH) -mabi=$(RISCV_MABI) \
+		-mlittle-endian \
 		-msmall-data-limit=1 \
 		-mno-relax \
 		-Wstrict-prototypes \
@@ -36,6 +62,7 @@ CFLAGS = -mlittle-endian \
 # -nostdinc++: EWOK_STL is the only C++ standard library in scope.  See the longer
 # note in system/platform/aarch64/make.rule.
 CXXFLAGS = \
+        -march=$(RISCV_MARCH) -mabi=$(RISCV_MABI) \
         -nostdinc++ \
         -pedantic -Wall -Wextra -fPIC  \
 		-msmall-data-limit=1 \
@@ -57,14 +84,14 @@ CXXFLAGS = \
         -fno-exceptions \
         -fno-use-cxa-atexit \
         -D__ewokos__=1 \
-        -std=c++11
+        -std=c++14
 
 CFLAGS += -D __bss_start__=__bss_start -D __bss_end__=__BSS_END__
 CXXFLAGS += -D __bss_start__=__bss_start -D __bss_end__=__BSS_END__
 CFLAGS +=  -g
-#CFLAGS +=  -O2
+CFLAGS +=  -O2
 CXXFLAGS +=  -g
-#CXXFLAGS +=  -O2
+CXXFLAGS +=  -O2
 
 STL_HEADERS_STAMP = $(BUILD_DIR)/include/.stl_headers_timestamp
 

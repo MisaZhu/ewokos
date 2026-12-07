@@ -53,6 +53,44 @@ void sbi_set_timer(uint64_t stime_value)
 }
 
 /**
+ * sbi_hart_start() - Start a stopped hart at the given physical address.
+ * @hartid: The hart to start.
+ * @start_addr: Physical entry address; the hart lands in S-mode with
+ *		satp = 0, a0 = hartid and a1 = @priv.
+ * @priv: Opaque value handed to the started hart in a1.
+ *
+ * Return: 0 on success, negative SBI error code otherwise.
+ */
+long sbi_hart_start(unsigned long hartid, unsigned long start_addr,
+		    unsigned long priv)
+{
+	struct sbiret ret;
+
+	ret = sbi_ecall(SBI_EXT_HSM, SBI_EXT_HSM_HART_START, hartid,
+			start_addr, priv, 0, 0, 0);
+	return ret.error;
+}
+
+/**
+ * sbi_hart_status() - Query the HSM state of a hart.
+ * @hartid: The hart to query.
+ * @status: Receives enum sbi_hsm_hart_status on success.
+ *
+ * Return: 0 on success, negative SBI error code otherwise (invalid hartid
+ * or no HSM extension).
+ */
+long sbi_hart_status(unsigned long hartid, long *status)
+{
+	struct sbiret ret;
+
+	ret = sbi_ecall(SBI_EXT_HSM, SBI_EXT_HSM_HART_STATUS, hartid,
+			0, 0, 0, 0, 0);
+	if (!ret.error && status)
+		*status = ret.value;
+	return ret.error;
+}
+
+/**
  * sbi_get_spec_version() - get current SBI specification version
  *
  * Return: version id

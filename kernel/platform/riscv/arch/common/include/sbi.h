@@ -155,6 +155,9 @@ void sbi_remote_sfence_vma_asid(const unsigned long *hart_mask,
 				unsigned long asid);
 #endif
 void sbi_set_timer(uint64_t stime_value);
+long sbi_hart_start(unsigned long hartid, unsigned long start_addr,
+		    unsigned long priv);
+long sbi_hart_status(unsigned long hartid, long *status);
 long sbi_get_spec_version(void);
 int sbi_get_impl_id(void);
 int sbi_get_impl_version(long *version);

@@ -62,6 +62,7 @@ extern FILE *stderr;
 int printf(const char *format, ...);
 int fprintf(FILE *stream, const char *format, ...);
 int vfprintf(FILE *stream, const char *format, va_list ap);
+int vprintf(const char *format, va_list ap);
 int fscanf(FILE *stream, const char *format, ...);
 int vfscanf(FILE *stream, const char *format, va_list ap);
 int sscanf(const char *str, const char *format, ...);

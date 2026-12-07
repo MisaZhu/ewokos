@@ -401,7 +401,8 @@ static vsyscall_info_t* sys_get_vsyscall_info(void) {
 }
 
 static int32_t sys_shm_get(int32_t id, uint32_t size, int32_t flag) {
-    return (int32_t)shm_get(id, size, flag);
+    int32_t res = (int32_t)shm_get(id, size, flag);
+    return res;
 }
 
 static void* sys_shm_map(int32_t id) {

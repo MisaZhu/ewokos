@@ -381,9 +381,10 @@ What the passing run demonstrates:
   no longer reports `W^X is NOT enforced`. The remaining gap is only the
   *execute-never* half: `arch_mark_pte_noexec` is implemented solely on AArch64
   (UXN/PXN), so on x86/arm32/riscv a window data page is still executable.
-  riscv additionally cannot run `dltest` at all — `libdl` has no `R_RISCV_*`
-  relocation branches and `system/platform/riscv` defines no `EWOK_SO_FLAGS`, so
-  the window is active there but dynamic loading is not yet wired up.
+  On riscv the dynamic-loading wiring is now in place: `libdl` has the
+  `R_RISCV_*` relocation branches and `system/platform/riscv` defines
+  `EWOK_SO_FLAGS` (plugins link via `ld.lld`, since the bare-metal riscv
+  GNU ld is built without `-shared` support).
 - No lazy binding, no copy relocations (a plugin reading a host *variable* is
   rejected; the host reading a plugin variable via `dlsym` works), no `RTLD_NEXT`
   interposition chain, no plugin TLS.

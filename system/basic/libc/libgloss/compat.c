@@ -3390,6 +3390,10 @@ int printf(const char *format, ...) {
     return ret;
 }
 
+int vprintf(const char *format, va_list ap) {
+    return vfprintf(stdout, format, ap);
+}
+
 FILE *fopen(const char *path, const char *mode) {
     int flags = O_RDONLY;
     FILE *stream;

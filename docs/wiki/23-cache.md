@@ -455,10 +455,17 @@ ARM provides **inner-shareable broadcast** forms, and EwokOS selects them under
 | I-cache invalidate | `ic iallu` | `ic ialluis` |
 | ARMv7 TLB all | `TLBIALL (c8,c7,0)` | `TLBIALLIS (c8,c3,0)` |
 | ARMv7 I-cache | `ICIALLU (c7,c5,0)` | `ICIALLUIS (c7,c1,0)` |
+| RISC-V TLB invalidate | `sfence.vma` | `sbi_remote_sfence_vma` (SBI IPI to every other hart) |
+| RISC-V I-cache | `fence.i` | `sbi_remote_fence_i` (SBI IPI to every other hart) |
 
 The barriers pair with the domain too: `dsb ish` (inner-shareable) for broadcast
 ops, `dsb nsh` (non-shareable) for the local-only fallback in
 `__flush_tlb_local`.
+
+On riscv there is no hardware broadcast instruction: the remote forms are
+synchronous SBI calls that IPI every other hart and wait for completion, so
+they cost far more than ARM's `is` ops — keep them off hot paths
+(`proc_switch`, for one, needs no remote fence).
 
 ## 23.10 Hard-Won Lessons (Read This Before Optimizing)
 

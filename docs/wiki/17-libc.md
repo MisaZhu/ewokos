@@ -200,10 +200,10 @@ EwokOS follows C's traditional `errno`:
 
 > **Note**: currently `errno` is a single global variable — **there is no
 > thread-local-storage (TLS) version**, so be careful in multithreaded
-> programs. Also, libc doesn't provide `vprintf`; use `vfprintf(stdout,
-> ...)` instead when needed. compat.o defines a global `optind`; if your
-> own program also uses a global of the same name, rename it to avoid a
-> link conflict.
+> programs. `vprintf` is provided as a thin wrapper over
+> `vfprintf(stdout, ...)` in `compat.c`. compat.o defines a global `optind`;
+> if your own program also uses a global of the same name, rename it to
+> avoid a link conflict.
 
 ## 17.7 Summary
 

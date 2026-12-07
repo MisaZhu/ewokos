@@ -48,7 +48,7 @@ $(LIBJPEG): $(OBJS) Makefile
 
 $(ARCH)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(JPEG_CFLAGS) -c $< -o $@
+	$(CC) $(ARCH_CFLAGS) $(JPEG_CFLAGS) -c $< -o $@
 
 clean:
 	rm -rf $(ARCH) libjpeg.a

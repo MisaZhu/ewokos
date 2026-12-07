@@ -83,7 +83,8 @@ ARCH_OBJS += \
 
 ifeq ($(SMP),yes)
 ARCH_OBJS += $(BSP_DIR)/$(BSP)/ipi.o \
-	$(BSP_DIR)/$(BSP)/core.o
+	$(BSP_DIR)/$(BSP)/core.o \
+	$(BSP_DIR)/$(BSP)/core_entry.o
 endif
 
 LIB_EXT2_DIR=$(SRC_DIR)/lib/ext2
@@ -187,7 +188,9 @@ OBJS = $(ARCH_OBJS) \
 DEP_FILES = $(OBJS:.o=.d) $(START_OBJ:.o=.d)
 -include $(DEP_FILES)
 
-LDFLAGS = -L $(ARCH_DIR)/$(ARCH)
+# -m elf64lriscv must be explicit: some toolchains (e.g. xPack) default ld
+# to the elf32-littleriscv emulation, which rejects the rv64 objects.
+LDFLAGS = -m elf64lriscv -L $(ARCH_DIR)/$(ARCH)
 
 all: $(OS_IMG) 
 

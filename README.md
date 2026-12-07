@@ -351,7 +351,7 @@ EWOK_LIBC = --start-group -lewoksys -lc -lgloss -lsoftfloat --end-group $(LIBGCC
 **C++** — `libcxx` (C++ runtime support) plus `libewokstl`, a lightweight STL subset:
 `string`/`wstring`, `vector`, `list`, `deque`, `queue`, `stack`, `set`, `map`, `unordered_set`, `unordered_map`, `algorithm`, `iterator`, `functional`, `memory`, `tuple`, `utility`, `iostream`/`sstream`/`fstream`, and the header-only `object++` (`UniObject`) helper.
 
-> The libc favors a compact, embedded-appropriate subset. A few hosted-libc features are intentionally absent or simplified — for example `vprintf` is not provided; use `vfprintf(stdout, ...)` instead.
+> The libc favors a compact, embedded-appropriate subset. A few hosted-libc features are intentionally absent or simplified — for example `errno` is a single global variable with no thread-local storage; `vprintf` is a thin wrapper over `vfprintf(stdout, ...)`.
 
 ### Commonly Bundled Libraries
 

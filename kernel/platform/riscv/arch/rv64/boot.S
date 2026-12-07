@@ -2,6 +2,10 @@
 
 .global __entry
 __entry:
+    /* OpenSBI releases exactly one boot hart (its id is not necessarily 0,
+       and fw_jump does not pass it in a0) and keeps the rest in HSM STOPPED
+       state until start_core() releases them, so no lottery is needed. */
+
     /* Disable interrupts */
     csrw    sie, zero
     csrw    sip, zero
