@@ -22,6 +22,11 @@
 #define KERNEL_PAGE_DIR_BASE          ALIGN_UP(KERNEL_VSYSCALL_INFO_END, PAGE_DIR_SIZE)
 #if __aarch64__
 #define KERNEL_PAGE_DIR_SIZE          (1*MB)
+#elif __riscv
+/* Sv39 walks 4K pages only: boot maps the 512MB QEMU initrd window (257
+   tables) plus the ~500MB allocable direct map (~251 tables) from this
+   early pool before allocable RAM is up, so it must hold both. */
+#define KERNEL_PAGE_DIR_SIZE          (4*MB)
 #else
 #define KERNEL_PAGE_DIR_SIZE          (256*KB)
 #endif

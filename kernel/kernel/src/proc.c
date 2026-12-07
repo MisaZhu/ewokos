@@ -1679,8 +1679,9 @@ static void proc_terminate(context_t* ctx, proc_t* proc) {
                     p->wait_owner_pid = -1;
                 /*terminate forked from this proc*/
                 if(p->info.father_pid == proc->info.pid) { //terminate forked children, skip reloaded ones
-                    if(p->info.type == TASK_TYPE_PROC)
+                    if(p->info.type == TASK_TYPE_PROC) {
                         proc_signal_send(ctx, p, SYS_SIG_STOP, false);
+                    }
                     else
                         /*
                          * Terminate a child THREAD with proc_terminate, NOT
@@ -2702,9 +2703,8 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
     /* Map the shm containing the ELF image directly - no memcpy needed */
     bool was_attached = proc_shm_attached(proc, shm_id);
     uint8_t* proc_image = (uint8_t*)shm_proc_map(proc, shm_id);
-    if(proc_image == NULL) {
+    if(proc_image == NULL)
         return -1;
-    }
 
     /*
      * size is the caller's claim. Every offset below is checked against it,

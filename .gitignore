@@ -35,3 +35,4 @@ system/network/libs/openssl/demos/**/*.pem
 system/basic/libs/dl/aarch64/gen/dl_export.c
 system/basic/libs/dl/arm/gen/dl_export.c
 system/basic/libs/dl/x86/gen/dl_export.c
+system/basic/libs/dl/riscv/gen/dl_export.c

@@ -1,8 +1,7 @@
 #include <csr.h>
 
-.global __core_id
-__core_id:
-	ret
+/* __core_id is provided by the BSP (bsp/core.c): it derives the logical
+   core from the per-hart kernel stack the caller is running on. */
 
 #define ENTRY(symbol)                    \
         .globl  symbol;                  \
@@ -18,6 +17,11 @@ __flush_dcache_all:
 .global __flush_tlb
 __flush_tlb:
 	sfence.vma
+	ret
+
+.global __invalidate_icache_all
+__invalidate_icache_all:
+	fence.i
 	ret
 
 .global __set_translation_table_base
@@ -62,10 +66,25 @@ __int_on:
 	csrci sstatus, 2
 	ret
 
+/* Ticket-free test-and-set spinlock: amoswap.w.aq acquires, the release
+   store publishes the unlock to the other harts. On the contended path spin
+   on a PLAIN load (not an atomic RMW every iteration) with the Zihintpause
+   hint: under QEMU multi-threaded TCG a bare amoswap spin loop hogs the host
+   slice of every contending vCPU and starves the lock holder, collapsing SMP
+   throughput unpredictably. pause (0x0100000F) yields the slice; it decodes
+   as a harmless fence nop on harts without Zihintpause. */
 .global __smp_lock
 __smp_lock:
-	ret
+	li t0, 1
+1:	amoswap.w.aq t1, t0, (a0)
+	beqz t1, 3f
+2:	.4byte 0x0100000F	/* pause */
+	lw t1, 0(a0)
+	bnez t1, 2b
+	j 1b
+3:	ret
 
 .global __smp_unlock
 __smp_unlock:
+	amoswap.w.rl zero, zero, (a0)
 	ret

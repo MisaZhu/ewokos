@@ -104,6 +104,7 @@ void handle_trap(unsigned long cause, unsigned long epc, unsigned long tval, con
 
     switch (cause) {
     case SCAUSE_IRQ_FLAG | IRQ_S_TIMER:
+    case SCAUSE_IRQ_FLAG | IRQ_S_SOFT:
         irq_handler(ctx);
         break;
     case EXC_SYSCALL:
@@ -129,7 +130,16 @@ void handle_trap(unsigned long cause, unsigned long epc, unsigned long tval, con
 /* ---- arch hooks declared in <kernel/irq.h> (see common kernel/src/irq.c) ---- */
 
 uint32_t arch_irq_raw(context_t* ctx) {
-    (void)ctx;
+    /* Decode the interrupt cause from the trap frame: S-mode software
+       interrupts are the SMP IPI line (SBI MSWI), timer interrupts the
+       per-hart tick. Anything else falls back to the BSP controller. */
+    if(ctx != NULL && (ctx->scause & SCAUSE_IRQ_FLAG) != 0) {
+        unsigned long code = ctx->scause & ~SCAUSE_IRQ_FLAG;
+        if(code == IRQ_S_SOFT)
+            return IRQ_IPI;
+        if(code == IRQ_S_TIMER)
+            return IRQ_TIMER0;
+    }
     return irq_get_arch();
 }
 
