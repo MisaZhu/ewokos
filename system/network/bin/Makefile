@@ -1,5 +1,5 @@
 
-DIRS = ipconfig ping host telnet ssh scp ws_test
+DIRS = ipconfig ping host telnet ssh scp ws_test wificonf
 all: $(DIRS)
 
 $(DIRS):
