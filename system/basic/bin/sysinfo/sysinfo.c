@@ -1,13 +1,41 @@
+/*
+ * sysinfo.c - curses system dashboard.
+ *
+ * Same data sources as the original one-shot listing: sys_info_t via
+ * sys_get_sys_info() (machine info + per-core runtime occupancy, the
+ * core_idles/procs/kernels fields are usec-per-second clamped to 1e6)
+ * and sys_state_t via SYS_GET_SYS_STATE (memory accounting, uptime,
+ * syscall counters). Refreshes once per second.
+ *
+ * Layout: title bar, MEMORY panel (usage bar + breakdown) beside a
+ * CPU CORES panel (per-core busy bars), then a full-width PHYSICAL MAP
+ * section. Rendering uses libcurses; input is poll-gated raw reads
+ * (EwokOS console read() blocks on an empty buffer regardless of VMIN,
+ * so nodelay getch() would hang). Both key encodings are accepted:
+ * EwokOS GUI consoles deliver single-byte keys, telnet/ssh VT100 ESC
+ * sequences. sshd sessions are pipes (isatty() == 0 even with -tt), so
+ * curses is always attempted like vim/wificonf; `sysinfo -l` requests
+ * the original plain-text listing for pipes/scripts, and a failed
+ * initscr falls back to it as well.
+ */
 #include <stdlib.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdbool.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/ioctl.h>
 #include <ewoksys/syscall.h>
 #include <ewoksys/sys.h>
+#include <ewoksys/kernel_tic.h>
 #include <sysinfo.h>
+#include <curses.h>
 
 static inline uint32_t addr_hi(ewokos_addr_t v) {
-    return (uint32_t)(v >> 32);
+    /* widen first: on 32-bit targets ewokos_addr_t is 32 bits and a
+       direct >>32 is undefined (and warns) */
+    return (uint32_t)(((uint64_t)v) >> 32);
 }
 
 static inline uint32_t addr_lo(ewokos_addr_t v) {
@@ -32,86 +60,140 @@ static const char* mem_desc(ewokos_addr_t size, char* ret, uint32_t len) {
     return ret;
 }
 
+/* one-decimal count description for syscall totals (not bytes) */
+static const char* cnt_desc(uint32_t v, char* ret, uint32_t len) {
+    if(v >= 1000000000u)
+        snprintf(ret, len, "%u.%uG", v / 1000000000u, (v % 1000000000u) / 100000000u);
+    else if(v >= 1000000u)
+        snprintf(ret, len, "%u.%uM", v / 1000000u, (v % 1000000u) / 100000u);
+    else if(v >= 1000u)
+        snprintf(ret, len, "%u.%uK", v / 1000u, (v % 1000u) / 100u);
+    else
+        snprintf(ret, len, "%u", v);
+    return ret;
+}
+
 static inline uint32_t percent(ewokos_addr_t used, ewokos_addr_t total) {
     /* 64-bit intermediate: on 32-bit targets used*100 overflows above ~42MB */
     return (total > 0) ? (uint32_t)((uint64_t)used * 100 / total) : 0;
 }
 
-int main(int argc, char* argv[]) {
+/* ---------------- data ---------------- */
+
+typedef struct {
+    sys_info_t info;
+    sys_state_t st;
+    ewokos_addr_t kernel_span;
+    ewokos_addr_t core;
+    ewokos_addr_t core_base;
+    ewokos_addr_t allocable_span;
+    ewokos_addr_t usable_end;
+    ewokos_addr_t reserved;
+    ewokos_addr_t reserved_end;
+    ewokos_addr_t heap_ram;
+    ewokos_addr_t managed;
+    ewokos_addr_t fw_reserved;
+    ewokos_addr_t kmalloc_cap;
+    ewokos_addr_t kmalloc_used;
+    ewokos_addr_t free_allocable;
+    ewokos_addr_t used_allocable;
+    ewokos_addr_t free_total;
+    ewokos_addr_t used_total;
+    ewokos_addr_t gap;
+} stats_t;
+
+static stats_t cur;
+static uint32_t svc_rate;
+static bool first_sample = true;
+static volatile sig_atomic_t quit_flag;
+static bool dirty = true;
+
+static void on_signal(int sig) {
+    (void)sig;
+    quit_flag = 1;
+}
+
+static void refresh_data(void) {
     sys_info_t sys_info;
     sys_state_t sys_state;
-
     sys_get_sys_info(&sys_info);
     syscall1(SYS_GET_SYS_STATE, (ewokos_addr_t)&sys_state);
 
+    uint32_t prev_svc = cur.st.svc_total;
+    cur.info = sys_info;
+    cur.st = sys_state;
+    svc_rate = first_sample ? 0 : (sys_state.svc_total - prev_svc);
+    first_sample = false;
+
     /* Exact accounting over MANAGED RAM (kernel core + heap pages actually
-       handed to the allocator):
+       handed to the allocator) - same model as the original listing:
        usable = managed + firmware-reserved holes + top reserved hole.
-       The sys_dma range is NOT a carve-out: its pages live in the
-       allocable span, and shm segments draw contiguous runs from the same
-       general RAM, so dma_used / shm bytes are a breakdown OF the
-       allocable usage, never added on top of it.
-       kmalloc_size is the dynamically backed byte count of the kmalloc
-       window (its pages come from the allocable span); kfree counts only
-       real free blocks, so kmalloc used = kmalloc_size - kfree exactly. */
-    ewokos_addr_t kernel_span = sys_info.allocable_phy_mem_base - sys_info.phy_offset;
-    /* Honest kernel footprint: the core (bootinfo + image + page-table pool +
-       bootstrap) when the BSP reports it; otherwise the whole reserved prefix
-       below the heap. The firmware hand-off gap below the core (8gen3: 256MB
-       of DSP carveouts / reserved regions) is NOT kernel memory. */
-    ewokos_addr_t core = sys_state.kernel_ram ? sys_state.kernel_ram : kernel_span;
-    ewokos_addr_t allocable_span = sys_info.allocable_phy_mem_top - sys_info.allocable_phy_mem_base;
-    /* Top reserved hole: only exists when the direct-map top sits below the
-       end of usable RAM. With discontiguous DRAM (8gen3: two banks + a 16GB
-       physical hole) the span reaches PAST phy_offset + usable, so clamp. */
-    ewokos_addr_t usable_end = sys_info.phy_offset + sys_info.total_usable_mem_size;
-    ewokos_addr_t reserved = (usable_end > sys_info.allocable_phy_mem_top) ?
-        (usable_end - sys_info.allocable_phy_mem_top) : 0;
-    ewokos_addr_t reserved_end = (usable_end > sys_info.allocable_phy_mem_top) ?
-        usable_end : sys_info.allocable_phy_mem_top;
-    /* Heap RAM actually handed to the page allocator: firmware-reserved
-       holes (UEFI non-usable regions, bootinfo reservations, ramdisk/fb)
-       inside the allocable span are never appended, so they must not be
-       reported as "used" - nothing consumes them, the kernel simply may
-       not touch them. managed = kernel core + real heap RAM. */
-    ewokos_addr_t heap_ram = sys_state.allocable_ram;
-    if(heap_ram == 0 || heap_ram > allocable_span)
-        heap_ram = allocable_span;
-    ewokos_addr_t managed = core + heap_ram;
-    ewokos_addr_t fw_reserved = (sys_info.total_usable_mem_size > managed) ?
-        (sys_info.total_usable_mem_size - managed) : 0;
-    ewokos_addr_t kmalloc_cap = sys_info.kmalloc_size;
-    ewokos_addr_t kmalloc_used = (kmalloc_cap > sys_state.mem.kfree) ?
-        (kmalloc_cap - sys_state.mem.kfree) : 0;
+       The sys_dma range is NOT a carve-out: dma_used / shm bytes are a
+       breakdown OF the allocable usage, never added on top of it. */
+    cur.kernel_span = sys_info.allocable_phy_mem_base - sys_info.phy_offset;
+    /* Honest kernel footprint: the core when the BSP reports it, otherwise
+       the whole reserved prefix below the heap. The firmware hand-off gap
+       below the core is NOT kernel memory. */
+    cur.core = sys_state.kernel_ram ? sys_state.kernel_ram : cur.kernel_span;
+    cur.core_base = sys_info.allocable_phy_mem_base - cur.core;
+    cur.gap = (sys_state.kernel_ram != 0 && cur.kernel_span > cur.core) ?
+        (cur.kernel_span - cur.core) : 0;
+    cur.allocable_span = sys_info.allocable_phy_mem_top - sys_info.allocable_phy_mem_base;
+    /* Top reserved hole: with discontiguous DRAM the span reaches PAST
+       phy_offset + usable, so clamp. */
+    cur.usable_end = sys_info.phy_offset + sys_info.total_usable_mem_size;
+    cur.reserved = (cur.usable_end > sys_info.allocable_phy_mem_top) ?
+        (cur.usable_end - sys_info.allocable_phy_mem_top) : 0;
+    cur.reserved_end = (cur.usable_end > sys_info.allocable_phy_mem_top) ?
+        cur.usable_end : sys_info.allocable_phy_mem_top;
+    /* Firmware-reserved holes inside the allocable span are never appended
+       to the allocator, so they must not be reported as "used". */
+    cur.heap_ram = sys_state.allocable_ram;
+    if(cur.heap_ram == 0 || cur.heap_ram > cur.allocable_span)
+        cur.heap_ram = cur.allocable_span;
+    cur.managed = cur.core + cur.heap_ram;
+    cur.fw_reserved = (sys_info.total_usable_mem_size > cur.managed) ?
+        (sys_info.total_usable_mem_size - cur.managed) : 0;
+    cur.kmalloc_cap = sys_info.kmalloc_size;
+    cur.kmalloc_used = (cur.kmalloc_cap > sys_state.mem.kfree) ?
+        (cur.kmalloc_cap - sys_state.mem.kfree) : 0;
     /* free 1K chunks sit in split pages that left the whole-page free list,
        so they must be added back for the exact free capacity */
-    ewokos_addr_t free_allocable = sys_state.mem.free + sys_state.free_1k;
-    ewokos_addr_t used_allocable = (heap_ram > free_allocable) ?
-        (heap_ram - free_allocable) : 0;
-    ewokos_addr_t free_total = free_allocable + sys_state.mem.kfree;
-    ewokos_addr_t used_total = (managed > free_total) ?
-        (managed - free_total) : 0;
-    ewokos_addr_t shm_total = sys_state.mem.shared;
+    cur.free_allocable = sys_state.mem.free + sys_state.free_1k;
+    cur.used_allocable = (cur.heap_ram > cur.free_allocable) ?
+        (cur.heap_ram - cur.free_allocable) : 0;
+    cur.free_total = cur.free_allocable + sys_state.mem.kfree;
+    cur.used_total = (cur.managed > cur.free_total) ?
+        (cur.managed - cur.free_total) : 0;
+    dirty = true;
+}
+
+/* ---------------- plain fallback (-l / no curses) ---------------- */
+
+static void plain_list(void) {
+    refresh_data();
+    sys_info_t* sys_info = &cur.info;
+    sys_state_t* sys_state = &cur.st;
 
     char s[16][32];
-    mem_desc(sys_info.total_phy_mem_size, s[0], 31);
-    mem_desc(sys_info.total_usable_mem_size, s[1], 31);
-    mem_desc(used_total, s[2], 31);
-    mem_desc(core, s[3], 31);
-    mem_desc(kmalloc_used, s[4], 31);
-    mem_desc(kmalloc_cap, s[5], 31);
-    mem_desc(sys_state.mem.kfree, s[6], 31);
-    mem_desc(sys_info.sys_dma.size, s[7], 31);
-    mem_desc(sys_state.dma_used, s[8], 31);
-    mem_desc(shm_total, s[9], 31);
-    mem_desc(reserved, s[10], 31);
-    mem_desc(free_allocable, s[11], 31);
-    mem_desc(heap_ram, s[12], 31);
-    mem_desc(managed, s[13], 31);
-    mem_desc(fw_reserved, s[14], 31);
+    mem_desc(sys_info->total_phy_mem_size, s[0], 31);
+    mem_desc(sys_info->total_usable_mem_size, s[1], 31);
+    mem_desc(cur.used_total, s[2], 31);
+    mem_desc(cur.core, s[3], 31);
+    mem_desc(cur.kmalloc_used, s[4], 31);
+    mem_desc(cur.kmalloc_cap, s[5], 31);
+    mem_desc(sys_state->mem.kfree, s[6], 31);
+    mem_desc(sys_info->sys_dma.size, s[7], 31);
+    mem_desc(sys_state->dma_used, s[8], 31);
+    mem_desc(sys_state->mem.shared, s[9], 31);
+    mem_desc(cur.reserved, s[10], 31);
+    mem_desc(cur.free_allocable, s[11], 31);
+    mem_desc(cur.heap_ram, s[12], 31);
+    mem_desc(cur.managed, s[13], 31);
+    mem_desc(cur.fw_reserved, s[14], 31);
     char used_alloc[32], mmio[32];
-    mem_desc(used_allocable, used_alloc, 31);
-    mem_desc(sys_info.mmio.size, mmio, 31);
+    mem_desc(cur.used_allocable, used_alloc, 31);
+    mem_desc(sys_info->mmio.size, mmio, 31);
 
     printf(
         "machine            %s\n"
@@ -121,50 +203,387 @@ int main(int argc, char* argv[]) {
         "usable mem size    %s\n"
         "mem used           %s/%s (%u%%)\n"
         "firmware reserved  %s (inside usable span, never allocable)\n",
-        sys_info.machine,
-        sys_info.arch, sys_info.page_size/1024,
-        sys_info.cores,
-        s[0],
-        s[1],
-        s[2], s[13], percent(used_total, managed),
+        sys_info->machine,
+        sys_info->arch, sys_info->page_size/1024,
+        sys_info->cores,
+        s[0], s[1],
+        s[2], s[13], percent(cur.used_total, cur.managed),
         s[14]);
-    /* Core physical range: [allocable_base - core, allocable_base) on the
-       prefix layout (core top == heap base). With no BSP core report
-       (kernel_ram == 0) core == kernel_span, so this is the whole prefix
-       [phy_offset, allocable_base). The firmware hand-off gap below the core
-       is shown separately - it is reserved firmware memory, not kernel. */
-    ewokos_addr_t core_base = sys_info.allocable_phy_mem_base - core;
     printf("kernel mem         phy:0x%08x%08x ~ 0x%08x%08x (%s)\n",
-        addr_hi(core_base), addr_lo(core_base),
-        addr_hi(sys_info.allocable_phy_mem_base),
-        addr_lo(sys_info.allocable_phy_mem_base),
+        addr_hi(cur.core_base), addr_lo(cur.core_base),
+        addr_hi(sys_info->allocable_phy_mem_base),
+        addr_lo(sys_info->allocable_phy_mem_base),
         s[3]);
-    if(sys_state.kernel_ram != 0 && kernel_span > core) {
+    if(cur.gap > 0) {
         char gap[32];
-        mem_desc(kernel_span - core, gap, 31);
+        mem_desc(cur.gap, gap, 31);
         printf("hand-off gap       %s below core (firmware/reserved, not kernel)\n", gap);
     }
     printf(
-        "kmalloc            used %s/%s (free %s)\n"
-        "sys_dma            phy:0x%08x%08x,V:0x%08x%08x range %s, used %s (%u%%)\n"
-        "shm used           %s\n"
+        "  kmalloc          used %s/%s (free %s)\n"
+        "  dma              phy:0x%08x%08x,V:0x%08x%08x range %s, used %s (%u%%)\n"
+        "  shm              %s\n"
         "reserved mem       phy:0x%08x%08x ~ 0x%08x%08x (%s)\n"
         "allocable mem      phy:0x%08x%08x ~ 0x%08x%08x (free %s/%s, used %s)\n"
         "mmio               phy:0x%08x%08x,V:0x%08x%08x (%s)\n",
         s[4], s[5], s[6],
-        addr_hi(sys_info.sys_dma.phy_base), addr_lo(sys_info.sys_dma.phy_base),
-        addr_hi(sys_info.sys_dma.v_base), addr_lo(sys_info.sys_dma.v_base),
-        s[7], s[8], percent(sys_state.dma_used, sys_info.sys_dma.size),
+        addr_hi(sys_info->sys_dma.phy_base), addr_lo(sys_info->sys_dma.phy_base),
+        addr_hi(sys_info->sys_dma.v_base), addr_lo(sys_info->sys_dma.v_base),
+        s[7], s[8], percent(sys_state->dma_used, sys_info->sys_dma.size),
         s[9],
-        addr_hi(sys_info.allocable_phy_mem_top), addr_lo(sys_info.allocable_phy_mem_top),
-        addr_hi(reserved_end), addr_lo(reserved_end),
+        addr_hi(sys_info->allocable_phy_mem_top), addr_lo(sys_info->allocable_phy_mem_top),
+        addr_hi(cur.reserved_end), addr_lo(cur.reserved_end),
         s[10],
-        addr_hi(sys_info.allocable_phy_mem_base), addr_lo(sys_info.allocable_phy_mem_base),
-        addr_hi(sys_info.allocable_phy_mem_top), addr_lo(sys_info.allocable_phy_mem_top),
+        addr_hi(sys_info->allocable_phy_mem_base), addr_lo(sys_info->allocable_phy_mem_base),
+        addr_hi(sys_info->allocable_phy_mem_top), addr_lo(sys_info->allocable_phy_mem_top),
         s[11], s[12], used_alloc,
-        addr_hi(sys_info.mmio.phy_base), addr_lo(sys_info.mmio.phy_base),
-        addr_hi(sys_info.mmio.v_base), addr_lo(sys_info.mmio.v_base),
+        addr_hi(sys_info->mmio.phy_base), addr_lo(sys_info->mmio.phy_base),
+        addr_hi(sys_info->mmio.v_base), addr_lo(sys_info->mmio.v_base),
         mmio);
+}
 
+/* ---------------- drawing ---------------- */
+
+static void draw_line(int row, int attr, const char* s) {
+    if(row < 0 || row >= LINES)
+        return;
+    move(row, 0);
+    clrtoeol();
+    if(attr)
+        attron(attr);
+    addnstr(s, COLS - 1);
+    if(attr)
+        attroff(attr);
+}
+
+/* horizontal occupancy bar: [████....] filling pct of width (solid block) */
+/* Bar colors: pair 1 = white BACKGROUND (fill), pair 2 = black dots.
+   The fill is a solid white block: a space on a white bg pair. A_REVERSE
+   is deliberately NOT used - turning reverse off forces curses to emit
+   sgr0, which re-establishes color BEFORE bold, and gterminal resolves
+   SGR 30 without the bold latch to pure black (invisible dots). With a
+   bg pair the fill->dots transition is color-only, A_BOLD stays latched
+   across the whole bar, and gterminal renders SGR 1;30 as gray 0x666666
+   (external terminals: bright black). */
+static int bar_color = 0;
+
+static void draw_bar(int row, int x, int width, uint32_t pct) {
+    if(width < 1 || row < 0 || row >= LINES || x < 0 || x >= COLS)
+        return;
+    if(pct > 100)
+        pct = 100;
+    int fill = (int)((uint64_t)width * pct / 100);
+    move(row, x);
+    /* attrset (not attron): replaces the whole attribute word, so switching
+       color pairs never ORs pair bits together; color_set/wcolor_set are
+       HAVE_WCHAR-only in this curses build and unavailable here */
+    attrset(A_BOLD);
+    addch('[');
+    attrset(A_BOLD | (bar_color ? COLOR_PAIR(1) : A_REVERSE));
+    for(int i = 0; i < fill && x + 1 + i < COLS - 1; i++)
+        addch(' ');
+    attrset(bar_color ? (A_BOLD | COLOR_PAIR(2)) : A_NORMAL);
+    for(int i = fill; i < width && x + 1 + i < COLS - 1; i++)
+        addch('.');
+    attrset(A_NORMAL);
+    if(x + width + 1 < COLS)
+        addch(']');
+}
+
+static void uptime_desc(uint64_t usec, char* ret, uint32_t len) {
+    uint64_t sec = usec / 1000000ULL;
+    uint32_t h = (uint32_t)(sec / 3600);
+    uint32_t m = (uint32_t)((sec % 3600) / 60);
+    uint32_t s = (uint32_t)(sec % 60);
+    if(h > 0)
+        snprintf(ret, len, "%uh%02um", h, m);
+    else if(m > 0)
+        snprintf(ret, len, "%um%02us", m, s);
+    else
+        snprintf(ret, len, "%us", s);
+}
+
+static void draw(void) {
+    int rows, cols;
+    getmaxyx(stdscr, rows, cols);
+    char line[224], a[32], b[32], c[32];
+
+    erase();
+    if(rows < 18 || cols < 60) {
+        draw_line(0, A_BOLD, "sysinfo: terminal too small (need 60x18)");
+        refresh();
+        return;
+    }
+
+    int colw = (cols - 1) / 2;        /* left panel 0..colw-1, divider colw */
+    uint32_t cores = cur.info.cores;
+    if(cores > MAX_CORE_NUM)
+        cores = MAX_CORE_NUM;
+
+    /* title: machine / arch / cores / uptime / syscall throughput */
+    char up[24], svc[24], rate[24];
+    uptime_desc(cur.st.kernel_usec, up, sizeof(up));
+    cnt_desc(cur.st.svc_total, svc, sizeof(svc));
+    cnt_desc(svc_rate, rate, sizeof(rate));
+    snprintf(line, sizeof(line), " sysinfo  %s  %s-%uk  %u cores  up %s  svc %s (+%s/s)",
+            cur.info.machine, cur.info.arch, cur.info.page_size/1024,
+            cur.info.cores, up, svc, rate);
+    draw_line(0, A_BOLD, line);
+
+    /* panel headers */
+    move(1, 0);
+    clrtoeol();
+    attron(A_UNDERLINE);
+    addnstr(" MEMORY", colw);
+    move(1, colw + 1);
+    addnstr(" CPU CORES", cols - colw - 2);
+    attroff(A_UNDERLINE);
+
+    /* MEMORY panel: usage headline + bar + breakdown */
+    uint32_t mem_pct = percent(cur.used_total, cur.managed);
+    mem_desc(cur.used_total, a, sizeof(a));
+    mem_desc(cur.managed, b, sizeof(b));
+    snprintf(line, sizeof(line), " used         %s/%s (%u%%)", a, b, mem_pct);
+    draw_line(2, A_BOLD, line);
+    draw_bar(3, 1, colw - 3, mem_pct);
+
+    mem_desc(cur.core, a, sizeof(a));
+    snprintf(line, sizeof(line), " kernel       %s", a);
+    draw_line(4, 0, line);
+    /* heap row shows used/total so the headline reconciles visibly:
+       used = kernel + heap-used. At 0.1G rounding heap-total vs free
+       looked identical and hid the ~tens-of-MB heap usage. */
+    ewokos_addr_t heap_used = (cur.used_total > cur.core) ?
+        (cur.used_total - cur.core) : 0;
+    mem_desc(heap_used, a, sizeof(a));
+    mem_desc(cur.heap_ram, b, sizeof(b));
+    snprintf(line, sizeof(line), " heap         %s/%s", a, b);
+    draw_line(5, 0, line);
+    /* kmalloc/dma/shm are subsets OF heap-used, not additive siblings:
+       kmalloc's main window claims general heap pages (km_expand ->
+       kalloc_page), the dma range is a constraint over the heap, and shm
+       segments are contiguous runs of general RAM. Indenting them under
+       the heap row shows the containment; values stay in the shared
+       column so the breakdown never reads as a sum. */
+    mem_desc(cur.kmalloc_used, a, sizeof(a));
+    mem_desc(cur.kmalloc_cap, b, sizeof(b));
+    snprintf(line, sizeof(line), "   kmalloc    %s/%s", a, b);
+    draw_line(6, 0, line);
+    mem_desc(cur.st.dma_used, a, sizeof(a));
+    mem_desc(cur.info.sys_dma.size, b, sizeof(b));
+    snprintf(line, sizeof(line), "   dma        %s/%s (%u%%)", a, b,
+            percent(cur.st.dma_used, cur.info.sys_dma.size));
+    draw_line(7, 0, line);
+    mem_desc(cur.st.mem.shared, a, sizeof(a));
+    snprintf(line, sizeof(line), "   shm        %s", a);
+    draw_line(8, 0, line);
+    mem_desc(cur.fw_reserved, a, sizeof(a));
+    snprintf(line, sizeof(line), " firmware     %s", a);
+    draw_line(9, 0, line);
+    mem_desc(cur.free_total, a, sizeof(a));
+    snprintf(line, sizeof(line), " free         %s", a);
+    draw_line(10, 0, line);
+
+    /* CPU panel: per-core busy bars (run_usec fields are usec-per-second,
+       clamped to 1e6 by the kernel, so /10000 gives percent directly) */
+    uint32_t busy_sum = 0;
+    for(uint32_t i = 0; i < cores; i++) {
+        uint32_t p = cur.info.core_procs[i] / 10000;
+        uint32_t k = cur.info.core_kernels[i] / 10000;
+        uint32_t busy = p + k;
+        if(busy > 100)
+            busy = 100;
+        busy_sum += busy;
+        int r = 2 + (int)i;
+        snprintf(line, sizeof(line), " core%u", i);
+        move(r, colw + 1);
+        addnstr(line, 7);
+        draw_bar(r, colw + 9, 10, busy);
+        snprintf(line, sizeof(line), "%3u%%", busy);
+        move(r, colw + 22);
+        addnstr(line, 4);
+    }
+    if(cores > 0 && 2 + (int)cores <= 10) {
+        snprintf(line, sizeof(line), " avg busy %3u%%", busy_sum / cores);
+        move(2 + (int)cores, colw + 1);
+        addnstr(line, colw);
+    }
+
+    /* panel divider AFTER the panel text: draw_line() clrtoeol() would
+       erase a divider painted first (it only survived on the bar row) */
+    for(int r = 1; r <= 10; r++)
+        mvaddch(r, colw, ACS_VLINE);
+
+    /* PHYSICAL MAP section: full-width rule with a tee where the panel
+       divider meets it */
+    for(int x = 0; x < cols - 1; x++)
+        mvaddch(11, x, ACS_HLINE);
+    mvaddch(11, colw, ACS_BTEE);
+    draw_line(12, A_BOLD, " PHYSICAL MAP");
+
+    mem_desc(cur.core, a, sizeof(a));
+    snprintf(line, sizeof(line), " kernel    0x%08x%08x ~ 0x%08x%08x (%s)",
+            addr_hi(cur.core_base), addr_lo(cur.core_base),
+            addr_hi(cur.info.allocable_phy_mem_base),
+            addr_lo(cur.info.allocable_phy_mem_base), a);
+    draw_line(13, 0, line);
+
+    mem_desc(cur.free_allocable, a, sizeof(a));
+    mem_desc(cur.heap_ram, b, sizeof(b));
+    snprintf(line, sizeof(line), " allocable 0x%08x%08x ~ 0x%08x%08x (free %s/%s)",
+            addr_hi(cur.info.allocable_phy_mem_base),
+            addr_lo(cur.info.allocable_phy_mem_base),
+            addr_hi(cur.info.allocable_phy_mem_top),
+            addr_lo(cur.info.allocable_phy_mem_top), a, b);
+    draw_line(14, 0, line);
+
+    /* dma/mmio rows: base addresses only. Their sizes carry no meaning
+       here (sys_dma is a reachability constraint over general RAM, mmio
+       is a fixed window); dma occupancy still shows in the MEMORY panel */
+    snprintf(line, sizeof(line), " dma_base  phy 0x%08x%08x V 0x%08x%08x",
+            addr_hi(cur.info.sys_dma.phy_base), addr_lo(cur.info.sys_dma.phy_base),
+            addr_hi(cur.info.sys_dma.v_base), addr_lo(cur.info.sys_dma.v_base));
+    draw_line(15, 0, line);
+
+    snprintf(line, sizeof(line), " mmio_base phy 0x%08x%08x V 0x%08x%08x",
+            addr_hi(cur.info.mmio.phy_base), addr_lo(cur.info.mmio.phy_base),
+            addr_hi(cur.info.mmio.v_base), addr_lo(cur.info.mmio.v_base));
+    draw_line(16, 0, line);
+
+    int r = 17;
+    if(cur.reserved > 0 && r < rows - 2) {
+        mem_desc(cur.reserved, a, sizeof(a));
+        snprintf(line, sizeof(line), " reserved  0x%08x%08x ~ 0x%08x%08x (%s)",
+                addr_hi(cur.info.allocable_phy_mem_top),
+                addr_lo(cur.info.allocable_phy_mem_top),
+                addr_hi(cur.reserved_end), addr_lo(cur.reserved_end), a);
+        draw_line(r++, 0, line);
+    }
+    if(cur.gap > 0 && r < rows - 2) {
+        mem_desc(cur.gap, a, sizeof(a));
+        snprintf(line, sizeof(line), " hand-off  %s below core (firmware, not kernel)", a);
+        draw_line(r++, 0, line);
+    }
+
+    /* footer: totals not shown elsewhere + help */
+    mem_desc(cur.info.total_phy_mem_size, a, sizeof(a));
+    mem_desc(cur.info.total_usable_mem_size, b, sizeof(b));
+    mem_desc(cur.managed, c, sizeof(c));
+    snprintf(line, sizeof(line), " phy %s  usable %s  managed %s  (1s refresh)", a, b, c);
+    draw_line(rows - 2, 0, line);
+    draw_line(rows - 1, A_REVERSE, " q/ESC:quit  -l:plain listing ");
+    refresh();
+}
+
+/* ---------------- input ---------------- */
+
+/* poll-gated raw key reader. Returns the raw byte, -1 on timeout (loop
+   tick), -3 when stdin is gone (pipe EOF/HUP: quit instead of spinning).
+   Accepts EwokOS console single-byte keys and VT100 ESC sequences. */
+static int read_key(void) {
+    struct pollfd pfd;
+    pfd.fd = 0;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    if(poll(&pfd, 1, 50) <= 0)
+        return -1;
+    if(pfd.revents & (POLLHUP | POLLERR | POLLNVAL))
+        return -3;
+
+    unsigned char c;
+    ssize_t n = read(0, &c, 1);
+    if(n == 0)
+        return -3;
+    if(n != 1)
+        return -1;
+    if(c != 0x1b)
+        return c;
+
+    /* ESC: a sequence follows within a few ms, a lone ESC quits */
+    if(poll(&pfd, 1, 60) <= 0)
+        return 0x1b;
+    if(read(0, &c, 1) != 1)
+        return 0x1b;
+    if(c != '[' && c != 'O')
+        return 0x1b;
+    /* drain the rest of the sequence; navigation keys are not used here */
+    while(poll(&pfd, 1, 60) > 0) {
+        if(read(0, &c, 1) != 1)
+            break;
+        if((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '~')
+            break;
+    }
+    return -2;
+}
+
+static void check_resize(void) {
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    if(ioctl(0, TIOCGWINSZ, &ws) != 0)
+        return;
+    if(ws.ws_row > 0 && ws.ws_col > 0 &&
+            (ws.ws_row != LINES || ws.ws_col != COLS)) {
+        resizeterm(ws.ws_row, ws.ws_col);
+        clearok(stdscr, TRUE);
+        dirty = true;
+    }
+}
+
+/* ---------------- main ---------------- */
+
+int main(int argc, char** argv) {
+    /* `sysinfo -l`: original one-shot plain listing for pipes/scripts */
+    if(argc > 1 && strcmp(argv[1], "-l") == 0) {
+        plain_list();
+        return 0;
+    }
+
+    /* the EwokOS shell does not export TERM; the compiled-in xterm
+       entry matches what consoled/xterm (gterminal) understand */
+    const char* term = getenv("TERM");
+    if(term == NULL || term[0] == 0)
+        setenv("TERM", "xterm", 1);
+
+    if(initscr() == NULL) {
+        plain_list();
+        return 0;
+    }
+    cbreak();
+    noecho();
+    curs_set(0);
+
+    /* white-on-default fill / gray dots; -1 background keeps the terminal's
+       own backdrop (no black box behind the bar on themed terminals) */
+    if(has_colors() && start_color() == OK && use_default_colors() == OK) {
+        init_pair(1, COLOR_BLACK, COLOR_WHITE);
+        init_pair(2, COLOR_BLACK, -1);
+        bar_color = 1;
+    }
+
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+
+    refresh_data();
+
+    uint64_t next_refresh = 0;
+    while(!quit_flag) {
+        uint64_t now = kernel_tic_ms(0);
+        if(now >= next_refresh) {
+            refresh_data();
+            check_resize();
+            next_refresh = now + 1000;
+        }
+        if(dirty) {
+            draw();
+            dirty = false;
+        }
+        int k = read_key();
+        if(k == -3)
+            quit_flag = 1;      /* stdin closed (ssh session gone) */
+        else if(k == 'q' || k == 0x1b)
+            quit_flag = 1;
+    }
+
+    endwin();
     return 0;
 }

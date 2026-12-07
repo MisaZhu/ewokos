@@ -141,8 +141,10 @@ int32_t load_init_proc(void) {
     char* elf = read_fs(prog, &sz);        // ★在 SD 卡的 ext2 里找文件
     if(elf != NULL) {
         proc_t *proc = proc_create(TASK_TYPE_PROC, NULL);
-        proc->info.uid = -1;               // uid=-1 是"内核亲自加载"的标记
-        proc_load_elf(proc, elf, sz);      // 解析 ELF 建立进程（第 07 章）
+        proc->info.uid = 0;                // init 以 root（uid 0）运行
+        int32_t shm_id = shm_get(0, sz, 0666); // ELF 拷进共享内存
+        memcpy(shm_proc_map(proc, shm_id), elf, sz);
+        proc_load_elf(proc, NULL, shm_id, sz); // 从 shm 解析 ELF 建立进程（第 07 章）
         ...
     }
 }

@@ -80,6 +80,7 @@ enum {
     SYS_KPRINT,          // 内核控制台打印
     // 进程内存管理
     SYS_MALLOC_EXPAND,   // 扩展堆
+    SYS_MALLOC_SIZE,     // 查询堆大小
     SYS_FREE,
     // 进程生命周期
     SYS_EXEC_ELF,        // 加载 ELF 可执行文件
@@ -87,6 +88,7 @@ enum {
     SYS_THREAD,          // 创建线程
     SYS_YIELD,           // 主动让出 CPU
     SYS_WAIT_PID,        // 等待子进程结束
+    SYS_WAIT_PID_AGAIN,  // 子进程尚存活、被唤醒后重试（非独立调用）
     SYS_USLEEP,          // 睡眠
     SYS_EXIT,            // 退出
     SYS_SIGNAL_SETUP,    // 信号
@@ -94,11 +96,12 @@ enum {
     // IPC（第 09 章）
     SYS_IPC_SETUP, SYS_IPC_CALL, SYS_IPC_END, ...
     // 共享内存 / 信号量 / DMA ...
-    SYS_CALL_NUM         // 总数（约 60 个）
+    SYS_CALL_NUM         // 计数上限（88）
 };
 ```
 
-注意数量：**只有约 60 个**。对比 Linux 的 300+，这就是微内核的体现——
+注意数量：**实际只有约 85 个系统调用**（枚举共 88 项，含 SYS_NONE 与 2 个保留槽）。
+对比 Linux 的 300+，这就是微内核的体现——
 文件系统、网络、设备控制统统不在内核，走 IPC（第 09 章）。
 内核只保留"必须用特权才能做"的事。
 
@@ -209,7 +212,7 @@ if(fd < 0) {
 
 - 系统调用的意义：牢笼坚固但要干活——安检门缝 + 稳定抽象 + 移植边界；
 - `svc #0` 是用户进入内核的唯一大门，编号和参数走寄存器；
-- 系统调用表只有约 60 项——微内核把其他服务都推给了 IPC；
+- 系统调用表只有约 85 项——微内核把其他服务都推给了 IPC；
 - 分发器 `_svc_handler` 按编号 switch，结果写入 `ctx->gpr[0]`；
 - 系统调用与中断共用异常通道：区别只在发起者（自愿请求 vs 硬件事件）；
 - 失败返回负数，C 库翻译成 `errno`。

@@ -98,6 +98,7 @@ enum {
     SYS_KPRINT,          // kernel console printing
     // process memory management
     SYS_MALLOC_EXPAND,   // expand the heap
+    SYS_MALLOC_SIZE,     // query the heap size
     SYS_FREE,
     // process lifecycle
     SYS_EXEC_ELF,        // load an ELF executable
@@ -105,6 +106,7 @@ enum {
     SYS_THREAD,          // create a thread
     SYS_YIELD,           // voluntarily yield the CPU
     SYS_WAIT_PID,        // wait for a child to finish
+    SYS_WAIT_PID_AGAIN,  // child still alive, re-check after wakeup (not a separate call)
     SYS_USLEEP,          // sleep
     SYS_EXIT,            // exit
     SYS_SIGNAL_SETUP,    // signals
@@ -112,11 +114,12 @@ enum {
     // IPC (Ch. 09)
     SYS_IPC_SETUP, SYS_IPC_CALL, SYS_IPC_END, ...
     // shared memory / semaphores / DMA ...
-    SYS_CALL_NUM         // total count (about 60)
+    SYS_CALL_NUM         // count limit (88)
 };
 ```
 
-Note the count: **only about 60**. Compare with Linux's 300+ — this is the
+Note the count: **only about 85 real syscalls** (88 enum entries, including
+SYS_NONE and 2 reserved slots). Compare with Linux's 300+ — this is the
 microkernel showing: the filesystem, networking, and device control all
 live outside the kernel and go through IPC (Ch. 09). The kernel keeps only
 the things that "cannot be done without privilege".
@@ -249,7 +252,7 @@ if(fd < 0) {
   boundary;
 - `svc #0` is the single gate from user mode into the kernel; the number
   and arguments travel in registers;
-- The syscall table has only about 60 entries — the microkernel pushes
+- The syscall table has only about 85 entries — the microkernel pushes
   every other service out to IPC;
 - The dispatcher `_svc_handler` switches on the number and writes results
   into `ctx->gpr[0]`;

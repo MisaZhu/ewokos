@@ -69,15 +69,20 @@ CPU 每次访问内存用的地址叫**虚拟地址（VA）**。MMU 是 CPU 里�
 ```
 
 翻译规则写在**页表（Page Table）**里，由操作系统维护。规则是**分页**的：
-虚拟内存被切成固定大小的**页**（EwokOS 用 4KB），页表说明"每一页映射到哪块物理内存，
+虚拟内存被切成固定大小的**页**，页表说明"每一页映射到哪块物理内存，
 权限是什么（可读/可写/可执行/是否允许 EL0 访问）"。
+
+页大小（`PAGE_SIZE`）按架构而定：ARM32/x86/RISC-V 固定 4KB；AArch64 可在
+构建时选 4/16/64KB（各板 `kernel/config.mk` 里的 `PAGE_SIZE` 变量）——
+raspi5/8gen3/orin/machine.virt 用 16KB，raspix 限 4KB。本章以 4KB 粒度为例。
 
 这就实现了隔离：进程 A 的页表里，根本没有内核内存的映射——
 A 想访问也无路可走（MMU 直接抛异常，交给第 04 章的异常机制处理）。
 
 ### AArch64 的四级页表
 
-AArch64 用 **4 级页表**（像目录套目录）翻译 48 位虚拟地址：
+AArch64 用 **4 级页表**（像目录套目录）翻译 48 位虚拟地址
+（4KB/16KB 粒度为 4 级，64KB 粒度为 3 级；下图以 4KB 为例）：
 
 ```
 虚拟地址 48 位:
@@ -103,8 +108,10 @@ AArch64 用 **4 级页表**（像目录套目录）翻译 48 位虚拟地址：
 
 ```c
 #define KERNEL_BASE  0x4000000000ull   // 256GB 处：内核虚拟地址起点
-// MMIO 紧跟在内核可用内存区之后
-#define MMIO_BASE    (KERNEL_BASE + MAX_USABLE_MEM_SIZE)
+// MMIO 紧跟在内核可用内存区 + kmalloc 窗口之后（AArch64）
+#define MMIO_BASE    (KERNEL_BASE + MAX_USABLE_MEM_SIZE + KMALLOC_MAX_SIZE)
+// 32 位平台（arm/x86/riscv）不预留 kmalloc 窗口：
+//   MMIO_BASE = KERNEL_BASE + MAX_USABLE_MEM_SIZE
 ```
 
 整体布局（AArch64）：
@@ -168,7 +175,7 @@ load_boot_pgt:
     ldr x1, =MAIR1VAL
     msr mair_el1, x1     ; 定义内存属性（普通内存可缓存 / 设备内存不缓存）
     msr ttbr0_el1, x0    ; 装入页表基地址
-    msr tcr_el1, x0      ; 配置页表格式（4KB 页、48 位地址……）
+    msr tcr_el1, x0      ; 配置页表格式（页粒度、48 位地址……）
     mrs x0, sctlr_el1
     ldr x1, =SCTLREL1VAL
     orr x0, x0, x1       ; M=1（开 MMU）+ C=1（开数据缓存）+ I=1（开指令缓存）
@@ -216,23 +223,23 @@ static void set_kernel_vm(page_dir_entry_t* vm) {
 各管各的事：
 
 1. **`kalloc`**（[kalloc.c](../../kernel/kernel/src/mm/kalloc.c)）：
-   以 4KB 物理页为单位，专门给**页表本身**分配内存（因为给普通内存分配页表时，
+   以物理页（PAGE_SIZE）为单位，专门给**页表本身**分配内存（因为给普通内存分配页表时，
    普通内存管理器可能还没就绪）；
 2. **`kmalloc`**（[kmalloc.c](../../kernel/kernel/src/mm/kmalloc.c)）：
    内核堆，分配任意大小的小对象（结构体、字符串），类似用户态的 `malloc`。
 
 ### kalloc 的两级设计：整页 + 1KB 小块
 
-如果内核只想分 1 个 128 字节的结构体，给整整 4KB 一页太浪费。
+如果内核只想分 1 个 128 字节的结构体，给整整一页（4KB 甚至 16KB）太浪费。
 所以 `kalloc` 在"整页"之外还维护了一套 **1KB 小块**机制：
 
 ```
 kalloc
  ├─ 整页路径：_free_list_page —— 一个链表，每个节点就藏在一个空闲页的开头
  │            （页反正闲着，拿它的头 8 字节当"下一个空闲页"的指针）
- └─ 小块路径：把一个 4KB 页切成 4 个 1KB 块，
+ └─ 小块路径：把一个物理页切成 1KB 块（4KB 页 4 块、16KB 页 16 块），
               用 split_page_meta_t 记录"这页被切了、哪几块空着"（free_mask）
-              需要小块就从这里拿，4 块都还回去就整页归还
+              需要小块就从这里拿，块全部还回去就整页归还
 ```
 
 **技巧在于"元数据复用空闲内存本身"**：空闲页/空闲块的链表节点

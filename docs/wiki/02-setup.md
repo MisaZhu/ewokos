@@ -121,7 +121,7 @@ kernel: load kernel config     ... [OK]
 (  ___ \|\     /|(  __  )| \  / \ (  __  )(  ___ \
 ...
   machine              virt
-  arch                 aarch64-4k
+  arch                 aarch64-16k
   cores                4
   ...
 -----------------------------------------------------

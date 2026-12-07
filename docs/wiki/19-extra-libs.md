@@ -4,7 +4,7 @@
 >
 > Goal: take stock of the libraries shipped in the "extension"
 > submodule outside the core system — `projects` (more applications):
-> SDL2, an HTML engine, 3D, physics, a multimedia framework… This is the
+> SDL2, an HTML engine, 3D, a multimedia framework… This is the
 > fourth article of the "ewokos series", following [18](18-libs.md)'s
 > core libraries.
 
@@ -91,9 +91,8 @@ their own applications.
 
 > Note: `projects/Makefile`'s `DIRS` lists everything built by default
 > (sdl2, minivmac, macemu, nesemu, opengl, opencl, vulkan, imgui, games,
-> ereader, video, cube, oled_saver, camera, browser, git, re3; saver and
-> nx11 are currently commented out). To build or clean only
-> selected projects, use `make projs <dir> ...` / `make clean projs <dir> ...`
+> ereader, video, oled_saver, camera, browser, git, nx11, re3). To build or
+> clean only selected projects, use `make projs <dir> ...` / `make clean projs <dir> ...`
 > from the machine's `system/` directory (see 19.5).
 
 ### browser — Web Browsing
@@ -108,18 +107,6 @@ their own applications.
 
 The corresponding app:
 [projects/browser/apps/xBrowser](../../projects/browser/apps/).
-
-### saver — Screensaver (2D Physics + GL Math)
-
-[projects/saver/libs/](../../projects/saver/libs/):
-
-| Library | Purpose |
-|----|------|
-| **cglm** | the OpenGL math library (C edition): vectors, matrices, quaternions, affine transforms, projections, etc. — the foundation of 3D/2D graphics computation |
-| **ferox** | a 2D rigid-body physics engine (the `FR_`-prefixed API): worlds, collision detection (broadphase), dynamics, friction |
-
-The corresponding app:
-[projects/saver/apps/saver](../../projects/saver/apps/).
 
 ### opengl — Software 3D Rendering
 
@@ -166,8 +153,6 @@ itself is a fine example of "porting
 | write games/multimedia with SDL (cross-platform) | SDL2 + image/mixer/ttf/gfx | `projects/sdl2` |
 | embed web/video widgets in a window | widget++ (WidgetWebview/WidgetVideo) | `projects/video/libs/widget++` |
 | render HTML/CSS pages | litehtml + gumbo | `projects/browser/libs` |
-| do 3D/2D graphics math | cglm | `projects/saver/libs` |
-| add 2D physics (collisions, rigid bodies) | ferox | `projects/saver/libs` |
 | run 3D without a GPU (software OpenGL) | portablegl + glcommon | `projects/opengl/libs` |
 | add a debug UI to a 3D program | imgui (Dear ImGui) | `projects/opengl/libs` |
 | decode/play audio and video | ffmpeg | `projects/video/libs` |
@@ -214,7 +199,7 @@ Extension libraries don't go into the core rootfs; the usage is
   multimedia), the browser and git live in `projects`, and vim was
   rewritten as a small standalone editor in `system/gui/bin`;
 - **projects** (the ewokos.projects submodule): libraries travel with their
-  apps — browser uses `litehtml`+`gumbo`, saver uses `cglm`+`ferox`, opengl
+  apps — browser uses `litehtml`+`gumbo`, opengl
   uses `portablegl`+`imgui`+`glcommon`, video uses `ffmpeg` and the
   `widget++` extension widgets (WidgetWebview/WidgetVideo); emulators and
   games link the core libraries directly;

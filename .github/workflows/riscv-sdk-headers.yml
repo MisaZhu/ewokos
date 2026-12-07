@@ -1,0 +1,26 @@
+name: RISC-V SDK headers
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rv64-headers:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Export and compile the public headers for RV64
+        run: |
+          make -f system/platform/make.inc kernel_heads ARCH=riscv \
+            EWOKOS_ROOT_DIR=. BUILD_DIR="$RUNNER_TEMP/rv64-sdk"
+          clang --target=riscv64-unknown-elf -march=rv64gc -mabi=lp64d \
+            -std=c11 -ffreestanding -I"$RUNNER_TEMP/rv64-sdk/include" \
+            -c system/platform/riscv/tests/sdk_headers.c -o "$RUNNER_TEMP/sdk_headers.o"
