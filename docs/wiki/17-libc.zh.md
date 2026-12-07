@@ -171,8 +171,9 @@ EwokOS 沿用 C 传统的 `errno`：
   libewoksys 自己用的精简枚举在 `include/sys/errno.h`。
 
 > **注意**：当前 `errno` 是单一全局变量，**没有线程本地存储（TLS）版本**，
-> 多线程程序里要留意。另外 libc 不提供 `vprintf`，需要时用 `vfprintf(stdout, ...)` 代替；
-> compat.o 里定义了全局 `optind`，自己的程序若也用了同名全局变量需改名以免链接冲突。
+> 多线程程序里要留意。`vprintf` 已提供，是 `compat.c` 里对
+> `vfprintf(stdout, ...)` 的薄封装；compat.o 里定义了全局 `optind`，
+> 自己的程序若也用了同名全局变量需改名以免链接冲突。
 
 ## 17.7 本章小结
 

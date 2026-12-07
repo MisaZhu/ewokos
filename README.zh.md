@@ -351,7 +351,7 @@ EWOK_LIBC = --start-group -lewoksys -lc -lgloss -lsoftfloat --end-group $(LIBGCC
 **C++** —— `libcxx`（C++ 运行时支持）加 `libewokstl`，一个轻量 STL 子集：
 `string`/`wstring`、`vector`、`list`、`deque`、`queue`、`stack`、`set`、`map`、`unordered_set`、`unordered_map`、`algorithm`、`iterator`、`functional`、`memory`、`tuple`、`utility`、`iostream`/`sstream`/`fstream`，以及 header-only 的 `object++`（`UniObject`）辅助。
 
-> libc 偏向紧凑、适合嵌入式的子集。少数宿主 libc 特性被有意省略或简化 —— 例如不提供 `vprintf`，请改用 `vfprintf(stdout, ...)`。
+> libc 偏向紧凑、适合嵌入式的子集。少数宿主 libc 特性被有意省略或简化 —— 例如 `errno` 是单一全局变量、没有线程本地存储；`vprintf` 已提供，是对 `vfprintf(stdout, ...)` 的薄封装。
 
 ### 常用内置库
 
