@@ -478,10 +478,28 @@ static int read_key(void) {
 	pfd.revents = 0;
 	if(poll(&pfd, 1, 50) <= 0)
 		return -1;
+	/* stdin gone (ssh pipe closed): quit instead of spinning */
+	if(pfd.revents & (POLLHUP | POLLERR | POLLNVAL))
+		return -3;
 
 	unsigned char c;
-	if(read(0, &c, 1) != 1)
+	ssize_t n = read(0, &c, 1);
+	if(n == 0)
+		return -3;
+	if(n != 1)
 		return -1;
+
+	/* EwokOS GUI consoles deliver arrows as single bytes (keydef.h:
+	   up=5 down=24 left=19 right=4); telnet/ssh sends VT100 sequences */
+	switch(c) {
+	case 5:   return KEY_UP;
+	case 24:  return KEY_DOWN;
+	case 19:  return KEY_LEFT;
+	case 4:   return KEY_RIGHT;
+	case 0xF0: return KEY_HOME;
+	case 0xF1: return KEY_END;
+	default: break;
+	}
 	if(c != 0x1b)
 		return c;
 
@@ -633,7 +651,9 @@ int main(int argc, char** argv) {
 			dirty = false;
 		}
 		int k = read_key();
-		if(k >= 0)
+		if(k == -3)
+			quit_flag = 1;      /* stdin closed (ssh session gone) */
+		else if(k >= 0)
 			handle_key(k);
 	}
 
