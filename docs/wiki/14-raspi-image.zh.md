@@ -39,6 +39,10 @@ core_freq=250        # 固定 GPU 时钟 → Mini UART 波特率稳定
 
 ## 14.2 构建所有产物
 
+> `hardwares/` 是 git 子模块。如果你的 checkout 里 `hardwares/raspix/` 是空的，
+> 先在仓库根目录执行一次：
+> `git submodule update --init --depth 1 hardwares`（见 §2.5）。
+
 ```bash
 > cd hardwares/raspix/system
 > make          # 生成 ../kernel/kernel8.img 和 rootfs

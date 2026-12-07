@@ -565,12 +565,14 @@ QEMU_HOSTFWD='hostfwd=tcp:127.0.0.1:2022-:22' make run
 
 ## 关于子模块
 
-本仓库可能依赖子模块，取决于 checkout 状态。当前 `.gitmodules` 引用了如下树：
+`hardwares/`（各板卡的 BSP 与系统构建配方）和 `projects/`（可选应用与重型库）是 git 子模块，普通 `git clone` 后它们是空目录：
 
-- `hardwares`
-- `projects`
+```bash
+git submodule update --init --depth 1 hardwares   # 磁盘上约 260MB，板卡构建需要
+git submodule update --init --depth 1 projects    # 仅在 `make projs` 及附带应用时需要
+```
 
-如果文档中提到的目录在本地缺失，请先初始化子模块再构建或探索完整软件集。
+如果文档里提到的目录在本地不存在，通常就是这个原因。
 
 ## 贡献
 
