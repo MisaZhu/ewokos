@@ -256,7 +256,17 @@ static void draw_line(int row, int attr, const char* s) {
         attroff(attr);
 }
 
-/* horizontal occupancy bar: [####....] filling pct of width */
+/* horizontal occupancy bar: [████....] filling pct of width (solid block) */
+/* Bar colors: pair 1 = white BACKGROUND (fill), pair 2 = black dots.
+   The fill is a solid white block: a space on a white bg pair. A_REVERSE
+   is deliberately NOT used - turning reverse off forces curses to emit
+   sgr0, which re-establishes color BEFORE bold, and gterminal resolves
+   SGR 30 without the bold latch to pure black (invisible dots). With a
+   bg pair the fill->dots transition is color-only, A_BOLD stays latched
+   across the whole bar, and gterminal renders SGR 1;30 as gray 0x666666
+   (external terminals: bright black). */
+static int bar_color = 0;
+
 static void draw_bar(int row, int x, int width, uint32_t pct) {
     if(width < 1 || row < 0 || row >= LINES || x < 0 || x >= COLS)
         return;
@@ -264,13 +274,18 @@ static void draw_bar(int row, int x, int width, uint32_t pct) {
         pct = 100;
     int fill = (int)((uint64_t)width * pct / 100);
     move(row, x);
+    /* attrset (not attron): replaces the whole attribute word, so switching
+       color pairs never ORs pair bits together; color_set/wcolor_set are
+       HAVE_WCHAR-only in this curses build and unavailable here */
+    attrset(A_BOLD);
     addch('[');
-    attron(A_BOLD);
+    attrset(A_BOLD | (bar_color ? COLOR_PAIR(1) : A_REVERSE));
     for(int i = 0; i < fill && x + 1 + i < COLS - 1; i++)
-        addch('#');
-    attroff(A_BOLD);
+        addch(' ');
+    attrset(bar_color ? (A_BOLD | COLOR_PAIR(2)) : A_NORMAL);
     for(int i = fill; i < width && x + 1 + i < COLS - 1; i++)
         addch('.');
+    attrset(A_NORMAL);
     if(x + width + 1 < COLS)
         addch(']');
 }
@@ -531,6 +546,14 @@ int main(int argc, char** argv) {
     cbreak();
     noecho();
     curs_set(0);
+
+    /* white-on-default fill / gray dots; -1 background keeps the terminal's
+       own backdrop (no black box behind the bar on themed terminals) */
+    if(has_colors() && start_color() == OK && use_default_colors() == OK) {
+        init_pair(1, COLOR_BLACK, COLOR_WHITE);
+        init_pair(2, COLOR_BLACK, -1);
+        bar_color = 1;
+    }
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
