@@ -68,6 +68,12 @@ $HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
   count limits are `KUDA_MAX_KERNELS 64` (`projects/kuda/libs/kuda/src/internal.h:30`) and
   `KUBIN_MAX_KERNELS 64` (`cubin.h:21`); exceeding them makes `kuModuleLoad` fail outright.
   `efi` packs the cubins from `projects/kuda/cubin` into the initramfs at `/fs/kuda`.
+- **The cubin must be rebuilt from the current `ops_all.cu`.** A stale image silently loses the
+  multi-x prefill kernels (`q4k_gemvc8r` / `q4k_gemvc6r`), and the engine then falls back to
+  single-column prefill — measured 186 ms vs 76 ms on the 24-token prose prompt, while decode is
+  unaffected. Verify the result with `cuobjdump -res-usage`: 64 functions is the
+  `KUDA_MAX_KERNELS` ceiling, and no entry may be `_Z…` mangled. The system build installs this
+  file as `/models/ops.cubin`.
 - **llm**: `make -C projects/llm HW=orin.nano ARCH=aarch64` (header order gguf → tok → engine →
   bin). Because `final` moves and deletes the rootfs, **confirm `system/build_aarch64/bin/llm` is
   your own build (by size/mtime) before packaging** instead of rebuilding blindly.

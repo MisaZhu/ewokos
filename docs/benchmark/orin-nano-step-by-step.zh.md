@@ -62,6 +62,10 @@ $HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
   `KUDA_MAX_KERNELS 64`（`projects/kuda/libs/kuda/src/internal.h:30`）与
   `KUBIN_MAX_KERNELS 64`（`cubin.h:21`），超了 `kuModuleLoad` 直接失败。
   `efi` 从 `projects/kuda/cubin` 把 cubin 打进 initramfs 的 `/fs/kuda`。
+- **cubin 必须用当前 `ops_all.cu` 重编。** 旧镜像会静默丢掉多 x prefill 核
+  （`q4k_gemvc8r` / `q4k_gemvc6r`），引擎 prefill 回落单列——24 token 散文场景实测 186 ms vs
+  76 ms，而 decode 不受影响。用 `cuobjdump -res-usage` 验：64 个函数即 `KUDA_MAX_KERNELS`
+  上限，且不能有 `_Z…` 修饰名。系统构建会把它装成 `/models/ops.cubin`。
 - **llm**：`make -C projects/llm HW=orin.nano ARCH=aarch64`（头文件顺序 gguf → tok → engine → bin）。
   因为 `final` 会搬走并删掉 `rootfs`，**打包前先确认 `system/build_aarch64/bin/llm` 是自己那份**
   （按 size/mtime 认），别急着重编。
