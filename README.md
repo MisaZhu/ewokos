@@ -260,6 +260,8 @@ The library is split into a machine-independent core and per-machine BSP back en
 
 For the implementation walkthrough (core/BSP split, CPU simulator, `ops.q8b` format, launch batching and the LLM operator set), see the wiki chapter [28 KUDA: a CUDA-Compatible Compute Layer](docs/wiki/28-kuda.md) ([中文](docs/wiki/28-kuda.zh.md)).
 
+To reproduce the board-measured numbers end to end (build → SD card → boot → run the models → compare against expected results), follow the step-by-step benchmark guides: [Q8B (Qualcomm 8gen3, Adreno 690) KUDA benchmarks](docs/benchmark/q8b-kuda-step-by-step.md) ([中文](docs/benchmark/q8b-kuda-step-by-step.zh.md)) and [Orin Nano (GA10B) LLM benchmarks](docs/benchmark/orin-nano-step-by-step.md) ([中文](docs/benchmark/orin-nano-step-by-step.zh.md)).
+
 ### Extra Software
 
 - `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `camera`, `cube`, `llm`, `video`, and `saver`
@@ -559,6 +561,9 @@ If you want to understand the codebase quickly, start here:
 ## Documentation
 
 - [DeepWiki](https://deepwiki.com/MisaZhu/ewokos)
+- Step-by-step board benchmark guides under `docs/benchmark/` — build → SD card → boot on the board → run the on-device LLM benchmarks → compare against expected results, with pitfalls and diagnostics collected in a dedicated chapter:
+  - [Q8B (Qualcomm 8gen3, Adreno 690) KUDA benchmarks](docs/benchmark/q8b-kuda-step-by-step.md) ([中文](docs/benchmark/q8b-kuda-step-by-step.zh.md))
+  - [Orin Nano (GA10B) LLM benchmarks](docs/benchmark/orin-nano-step-by-step.md) ([中文](docs/benchmark/orin-nano-step-by-step.zh.md))
 - `porting.qemu/` and `hardwares/*/` for target-specific build files
 - `kernel/platform/` and `system/platform/` for architecture and build rules
 - `hardwares/README.md` and per-target `docs/` trees for board notes and screenshots
