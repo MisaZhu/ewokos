@@ -158,8 +158,10 @@ int32_t load_init_proc(void) {
     char* elf = read_fs(prog, &sz);        // ★find the file in the SD card's ext2
     if(elf != NULL) {
         proc_t *proc = proc_create(TASK_TYPE_PROC, NULL);
-        proc->info.uid = -1;               // uid=-1 marks "loaded by the kernel itself"
-        proc_load_elf(proc, elf, sz);      // parse the ELF to build the process (Ch. 07)
+        proc->info.uid = 0;                // init runs as root (uid 0)
+        int32_t shm_id = shm_get(0, sz, 0666); // copy the ELF into shared memory
+        memcpy(shm_proc_map(proc, shm_id), elf, sz);
+        proc_load_elf(proc, NULL, shm_id, sz); // parse the ELF from shm to build the process (Ch. 07)
         ...
     }
 }

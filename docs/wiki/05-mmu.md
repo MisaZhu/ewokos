@@ -135,8 +135,10 @@ and [mmu.h](../../kernel/kernel/include/mm/mmu.h):
 
 ```c
 #define KERNEL_BASE  0x4000000000ull   // 256GB mark: start of kernel virtual addresses
-// MMIO immediately follows the kernel's usable memory region
-#define MMIO_BASE    (KERNEL_BASE + MAX_USABLE_MEM_SIZE)
+// MMIO follows the kernel's usable memory region + the kmalloc window (AArch64)
+#define MMIO_BASE    (KERNEL_BASE + MAX_USABLE_MEM_SIZE + KMALLOC_MAX_SIZE)
+// 32-bit platforms (arm/x86/riscv) reserve no kmalloc window:
+//   MMIO_BASE = KERNEL_BASE + MAX_USABLE_MEM_SIZE
 ```
 
 The overall layout (AArch64):

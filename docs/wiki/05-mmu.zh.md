@@ -108,8 +108,10 @@ AArch64 用 **4 级页表**（像目录套目录）翻译 48 位虚拟地址
 
 ```c
 #define KERNEL_BASE  0x4000000000ull   // 256GB 处：内核虚拟地址起点
-// MMIO 紧跟在内核可用内存区之后
-#define MMIO_BASE    (KERNEL_BASE + MAX_USABLE_MEM_SIZE)
+// MMIO 紧跟在内核可用内存区 + kmalloc 窗口之后（AArch64）
+#define MMIO_BASE    (KERNEL_BASE + MAX_USABLE_MEM_SIZE + KMALLOC_MAX_SIZE)
+// 32 位平台（arm/x86/riscv）不预留 kmalloc 窗口：
+//   MMIO_BASE = KERNEL_BASE + MAX_USABLE_MEM_SIZE
 ```
 
 整体布局（AArch64）：

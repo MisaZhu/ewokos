@@ -11,58 +11,78 @@
 直接从 SD 卡读取 `/sbin/init` 的 ELF 并创建进程。这个进程有几个特殊性：
 
 - **pid = 0**（EwokOS 的第一个进程编号从 0 开始）；
-- **uid = -1**（特殊标记：内核加载的，拥有最高信任）；
+- **uid = 0**（root：由内核加载，拥有最高信任；init 只拒绝 uid > 0 的进程）；
 - 它是所有进程的祖先，负责收留孤儿进程（第 07 章）。
 
 看 [init.c](../../system/basic/sys/init/init.c) 的 `main`：
 
 ```c
 int main(int argc, char** argv) {
-    if(((int16_t)getuid()) >= 0) {   // 不是内核加载的？拒绝运行
-        klog("process 'init' can only loaded by kernel!\n");
+    if(((int16_t)getuid()) > 0) {    // 不是 root？拒绝运行
+        klog("process 'init' can only loaded with root!\n");
         return -1;
     }
     if(getpid() != 0)                // 不是 0 号？说明是核心空闲进程
         idle();
 
-    klog("\n[init process started]\n");
     run_before_vfs("/sbin/core");    // ① 名字服务 + 系统协调
     run_before_vfs("/sbin/vfsd");    // ② 虚拟文件系统
-    run_before_vfs("/sbin/sdfsd");   // ③ SD 卡 ext2 文件系统
 
-    switch_root();                   // ④ 执行启动脚本
+    if(bsp_init_has_bootfs()) {      // ③ 带 boot 镜像的平台：
+        start_bootfs();              //    先挂 boot 镜像（sdfsd -b /）
+        run_init("/etc/init.ramfs.rd"); //    早期 profile
+        select_rootfs(...);          //    按策略选 SD/USB/NVMe 根文件系统
+        run_before_vfs_sync("/sbin/switchroot"); // boot 镜像移到 /boot，切根
+    } else {
+        run_before_vfs("/sbin/sdfsd"); // ③' 经典路径：SD 卡直接作根
+    }
+
+    if(access("/etc/cap.json", R_OK) == 0) {
+        cap_policy_load(...); cap_policy_install();
+        switch_sys(1, 1);            // ④ 有能力策略：降权到 sys 用户跑脚本
+    } else {
+        switch_sys(0, 0);            //    无策略：以 root 跑脚本
+    }
     while(true)
         usleep(100000);              // init 永不退出
 }
 ```
 
-注意 ①②③ 的执行时机：此时 **VFS 还不存在**，文件系统也还没挂载！
-所以这三个进程不能用"从文件加载"的方式启动，而是用 `run_before_vfs`：
+（节选省略了 bootnet 恢复、USB 热挂载等分支；`rootfs=self` 时直接在 boot RAMFS
+里跑完整 UI，不切根。）
+
+注意 ①② 的执行时机：此时**持久根文件系统的 VFS 还不存在**（vfsd 自己就是被加载
+的对象之一），所以 core、vfsd 不能用“从文件加载”的方式启动，而是用 `run_before_vfs`：
 
 ```c
-static void run_before_vfs(const char* cmd) {
+static int run_before_vfs(const char* cmd) {
     int pid = fork();
     if(pid == 0) {
-        exec_from_sd(cmd);   // 直接用内核态 SD 驱动读 ext2 拿 ELF，
-                             // 再调 SYS_EXEC_ELF 加载
+        exec_from_storage(prog, cmd, -1); // read_fs 读 ELF → 拷进 shm → SYS_EXEC_ELF
+        exit(-1);
     }
-    else
-        ipc_wait_ready(pid); // 父进程等服务真正就绪
+    return ipc_wait_ready(pid);  // 父进程等服务真正就绪
 }
 ```
 
+`exec_from_storage`（init.c 内的静态函数）用 `read_fs` 直接从启动存储（SD 卡 / ramdisk）
+读 ELF，拷进共享内存后走 `SYS_EXEC_ELF` 加载，绕开了尚不存在的 VFS 挂载表。
 这是典型的"鸡生蛋"解法：文件系统服务自己得用非常规手段先启动。
 
 ## 11.2 启动脚本：/etc/init.rd
 
-三个核心服务就位后，文件系统可用了，`init` 转入正常流程——
-按顺序执行 `/etc/init0.rd` ~ `/etc/init7.rd`（存在才执行），
-最后执行 `/etc/init.rd`：
+根文件系统就位后，`init` 转入正常流程 `switch_sys`——先 `setuid/setgid` 切换运行
+身份（有能力策略时降权到 uid=1 的 sys 用户，否则保持 root），再按顺序执行
+`/etc/init0.rd` ~ `/etc/init7.rd`（存在才执行），最后执行 `/etc/init.rd`：
 
 ```c
-static void switch_root(void) {
+static void switch_sys(int32_t u_id, int32_t g_id) {
     char initfile[32];
     uint8_t i = 0;
+
+    setuid(u_id);   // 先降权，再跑脚本
+    setgid(g_id);
+
     while(i < 8) {
         snprintf(initfile, 31, "/etc/init%d.rd", i);
         if(run_init(initfile) != 0)
@@ -145,12 +165,17 @@ session ──► 打开 /dev/tty0（串口设备文件，背后是 uartd 进程
 ```
 内核启动完成
   │
-  ├─ load_init_proc(): 从 SD 卡读 /sbin/init，创建进程0
+  ├─ load_init_proc(): 从 SD 卡读 /sbin/init，创建进程0（uid 0）
   ▼
 init(pid 0):
-  ├─ exec_from_sd /sbin/core      （名字服务）
-  ├─ exec_from_sd /sbin/vfsd      （VFS 挂载表建立）
-  ├─ exec_from_sd /sbin/sdfsd     （挂载 /，SD 卡文件系统）
+  ├─ run_before_vfs /sbin/core    （名字服务）
+  ├─ run_before_vfs /sbin/vfsd    （VFS 挂载表建立）
+  ├─ 根文件系统就位：
+  │     ├─ boot 镜像平台：sdfsd -b 挂 boot 镜像 → init.ramfs.rd
+  │     │    → 按策略选 SD/USB/NVMe 根 → switchroot（boot 镜像移到 /boot）
+  │     └─ 经典平台：sdfsd 直接挂载 /（SD 卡文件系统）
+  ├─ 有 /etc/cap.json：装能力策略，switch_sys(1,1) 降权到 sys 用户
+  │   无策略：switch_sys(0,0) 以 root 运行
   ├─ shell 执行 /etc/init0.rd ... /etc/init.rd
   │     ├─ uartd      → /dev/tty0
   │     ├─ timerd     → /dev/timer
@@ -189,7 +214,7 @@ init(pid 0):
 ## 11.7 本章小结
 
 - `init`（pid 0）是唯一的"内核直接加载"进程，之后它负责拉起一切；
-- VFS 就绪前，核心服务用 `exec_from_sd` 直接从 SD 卡加载；
+- VFS 就绪前，核心服务用 `exec_from_storage` 直接从启动存储加载；
 - 启动编排由 `/etc/init*.rd` 脚本完成，经 shell 解释，`@` 前缀是指令；
 - `session + shell` 把串口变成你面前的命令行。
 

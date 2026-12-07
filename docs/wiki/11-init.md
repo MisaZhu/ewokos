@@ -14,8 +14,8 @@ to read `/sbin/init`'s ELF straight off the SD card and create a process.
 This process has a few special traits:
 
 - **pid = 0** (EwokOS's process numbering starts from 0);
-- **uid = -1** (a special mark: loaded by the kernel, holding the highest
-  trust);
+- **uid = 0** (root: loaded by the kernel, holding the highest trust; init
+  only refuses processes with uid > 0);
 - It is the ancestor of all processes, responsible for adopting orphans
   (Ch. 07).
 
@@ -23,53 +23,76 @@ Look at `main` in [init.c](../../system/basic/sys/init/init.c):
 
 ```c
 int main(int argc, char** argv) {
-    if(((int16_t)getuid()) >= 0) {   // not loaded by the kernel? refuse to run
-        klog("process 'init' can only loaded by kernel!\n");
+    if(((int16_t)getuid()) > 0) {    // not root? refuse to run
+        klog("process 'init' can only loaded with root!\n");
         return -1;
     }
     if(getpid() != 0)                // not pid 0? then you're a core's idle process
         idle();
 
-    klog("\n[init process started]\n");
     run_before_vfs("/sbin/core");    // ① name service + system coordination
     run_before_vfs("/sbin/vfsd");    // ② the virtual filesystem
-    run_before_vfs("/sbin/sdfsd");   // ③ the SD card ext2 filesystem
 
-    switch_root();                   // ④ run the boot scripts
+    if(bsp_init_has_bootfs()) {      // ③ platforms with a boot image:
+        start_bootfs();              //    mount the boot image first (sdfsd -b /)
+        run_init("/etc/init.ramfs.rd"); //    early profile
+        select_rootfs(...);          //    pick SD/USB/NVMe rootfs by policy
+        run_before_vfs_sync("/sbin/switchroot"); // move boot image to /boot, switch root
+    } else {
+        run_before_vfs("/sbin/sdfsd"); // ③' classic path: SD card as root directly
+    }
+
+    if(access("/etc/cap.json", R_OK) == 0) {
+        cap_policy_load(...); cap_policy_install();
+        switch_sys(1, 1);            // ④ with a cap policy: drop to the sys user
+    } else {
+        switch_sys(0, 0);            //    no policy: run the scripts as root
+    }
     while(true)
         usleep(100000);              // init never exits
 }
 ```
 
-Note the timing of ①②③: at this point **the VFS doesn't exist yet** and no
-filesystem is mounted! So these three processes cannot be started by
-"loading from a file" — they use `run_before_vfs`:
+(The excerpt omits the bootnet-recovery and USB-automount branches; with
+`rootfs=self` the full UI runs straight from the boot RAMFS, no root switch.)
+
+Note the timing of ①②: at this point **the persistent rootfs VFS doesn't exist
+yet** (vfsd itself is one of the objects being loaded), so core and vfsd cannot
+be started by "loading from a file" — they use `run_before_vfs`:
 
 ```c
-static void run_before_vfs(const char* cmd) {
+static int run_before_vfs(const char* cmd) {
     int pid = fork();
     if(pid == 0) {
-        exec_from_sd(cmd);   // use the kernel-mode SD driver to read the ELF
-                             // from ext2 directly, then load it via SYS_EXEC_ELF
+        exec_from_storage(prog, cmd, -1); // read_fs reads ELF → copy to shm → SYS_EXEC_ELF
+        exit(-1);
     }
-    else
-        ipc_wait_ready(pid); // the parent waits until the service is truly ready
+    return ipc_wait_ready(pid);  // the parent waits until the service is truly ready
 }
 ```
 
+`exec_from_storage` (a static helper inside init.c) uses `read_fs` to read the
+ELF straight from boot storage (SD card / ramdisk), copies it into shared memory
+and loads it via `SYS_EXEC_ELF`, bypassing the not-yet-existing VFS mount table.
 This is the classic "chicken and egg" solution: the filesystem services
 themselves must be started by unconventional means first.
 
 ## 11.2 The Boot Scripts: /etc/init.rd
 
-With the three core services in place, the filesystem is usable, and `init`
-moves on to the normal flow — executing `/etc/init0.rd` ~ `/etc/init7.rd`
-in order (only those that exist), and finally `/etc/init.rd`:
+With the root filesystem in place, `init` moves on to the normal flow
+`switch_sys` — it first calls `setuid/setgid` to switch its running identity
+(with a cap policy it drops to the sys user, uid=1; otherwise it stays root),
+then executes `/etc/init0.rd` ~ `/etc/init7.rd` in order (only those that exist),
+and finally `/etc/init.rd`:
 
 ```c
-static void switch_root(void) {
+static void switch_sys(int32_t u_id, int32_t g_id) {
     char initfile[32];
     uint8_t i = 0;
+
+    setuid(u_id);   // drop privileges first, then run the scripts
+    setgid(g_id);
+
     while(i < 8) {
         snprintf(initfile, 31, "/etc/init%d.rd", i);
         if(run_init(initfile) != 0)
@@ -162,12 +185,17 @@ Stringing this chapter together with the previous ones:
 ```
 kernel startup complete
   │
-  ├─ load_init_proc(): read /sbin/init off the SD card, create process 0
+  ├─ load_init_proc(): read /sbin/init off the SD card, create process 0 (uid 0)
   ▼
 init (pid 0):
-  ├─ exec_from_sd /sbin/core      (the name service)
-  ├─ exec_from_sd /sbin/vfsd      (the VFS mount table is set up)
-  ├─ exec_from_sd /sbin/sdfsd     (mounts /, the SD card filesystem)
+  ├─ run_before_vfs /sbin/core    (the name service)
+  ├─ run_before_vfs /sbin/vfsd    (the VFS mount table is set up)
+  ├─ root filesystem ready:
+  │     ├─ boot-image platforms: sdfsd -b mounts the boot image → init.ramfs.rd
+  │     │    → pick SD/USB/NVMe root by policy → switchroot (boot image → /boot)
+  │     └─ classic platforms: sdfsd mounts / directly (the SD card filesystem)
+  ├─ with /etc/cap.json: install the cap policy, switch_sys(1,1) drops to sys user
+  │   no policy: switch_sys(0,0) runs as root
   ├─ the shell executes /etc/init0.rd ... /etc/init.rd
   │     ├─ uartd      → /dev/tty0
   │     ├─ timerd     → /dev/timer
@@ -209,8 +237,8 @@ C code needed.
 
 - `init` (pid 0) is the only "loaded directly by the kernel" process;
   afterwards it is responsible for bringing up everything;
-- Before the VFS is ready, the core services are loaded straight off the SD
-  card with `exec_from_sd`;
+- Before the VFS is ready, the core services are loaded straight from boot
+  storage with `exec_from_storage`;
 - Boot orchestration is done by the `/etc/init*.rd` scripts, interpreted by
   the shell, with `@`-prefixed directives;
 - `session + shell` turns the serial port into the command line in front of
