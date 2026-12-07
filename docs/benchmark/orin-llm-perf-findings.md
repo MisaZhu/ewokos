@@ -1,5 +1,7 @@
 # Orin Nano KUDA / LLM inference performance optimisation: measured record
 
+> Language: **English** | [中文](orin-llm-perf-findings.zh.md)
+
 Date: 2026-12-06
 Platform: Orin Nano (GA10B, sm_87, 8 SM), EwokOS
 Test vehicle: Llama-3.2-1B-Instruct (Q4_K), about 75 seconds per run

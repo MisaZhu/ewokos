@@ -1,5 +1,7 @@
 # Orin Nano KUDA / LLM 推理性能优化：实测记录
 
+> 语言: [English](orin-llm-perf-findings.md) | **中文**
+
 日期：2026-12-06
 平台：Orin Nano (GA10B, sm_87, 8 SM)，EwokOS
 测试载体：Llama-3.2-1B-Instruct (Q4_K)，单次运行约 75 秒
