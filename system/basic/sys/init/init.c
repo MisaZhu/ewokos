@@ -264,6 +264,14 @@ static int rootfs_policy(void) {
 
 static int start_usb_host(void) {
     char cmd[FS_FULL_NAME_MAX];
+    /* The boot profile (init.ramfs.rd) already starts a usbhostd; switchroot
+     * remounts it into the persistent root, so it keeps owning the controller.
+     * A second instance runs bsp_usb_init() again and resets xHCI underneath
+     * the first one, which wedges the bus and every device on it. */
+    if(dev_get_pid("/dev/usb0") > 0) {
+        klog("init: usb host already running\n");
+        return 0;
+    }
     snprintf(cmd, sizeof(cmd), "/drivers/%s/usbhostd /dev/usb0 --no-msc-mount",
             bsp_init_driver_dir());
     return run_before_vfs(cmd);

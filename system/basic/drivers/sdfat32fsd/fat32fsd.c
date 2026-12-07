@@ -294,7 +294,11 @@ static int32_t find_fat32_partition(int32_t forced_index) {
                 continue;
             if(forced_index >= 0 && (uint32_t)forced_index != i)
                 continue;
-            if(part.sys_type == 0x0B || part.sys_type == 0x0C) {
+            /* An explicit index means the caller already knows which
+             * partition it wants: an EFI system partition is FAT32 but
+             * typed 0xEF, so the type filter must not reject it. */
+            if(forced_index >= 0 ||
+                    part.sys_type == 0x0B || part.sys_type == 0x0C) {
                 _partition_start = part.start_sector;
                 return 0;
             }
