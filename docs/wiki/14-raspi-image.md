@@ -42,6 +42,10 @@ core_freq=250        # fixed GPU clock → stable Mini UART baud rate
 
 ## 14.2 Building All the Artifacts
 
+> `hardwares/` is a git submodule. If `hardwares/raspix/` is empty on this
+> checkout, run once from the repository root:
+> `git submodule update --init --depth 1 hardwares` (see §2.5).
+
 ```bash
 > cd hardwares/raspix/system
 > make          # produces ../kernel/kernel8.img and the rootfs

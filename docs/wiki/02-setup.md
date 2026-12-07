@@ -76,7 +76,7 @@ Get the EwokOS source (if you haven't) and place it at the recommended path:
 
 ```bash
 > mkdir -p ~/work && cd ~/work
-> git clone <EwokOS repository URL> ewokos
+> git clone https://github.com/MisaZhu/ewokos.git ewokos
 > cd ~/work/ewokos
 ```
 
@@ -99,6 +99,35 @@ The repository has several buildable targets:
 | `hardwares/raspix/` | Raspberry Pi 2B/3B/4B, runs both in QEMU and on real hardware |
 
 Get the full flow working with `porting.qemu` first, then build `raspix`.
+
+### Submodules: `hardwares/` and `projects/`
+
+Two trees in this repository are **git submodules**, so a plain `git clone`
+leaves them as empty directories:
+
+| Path | Repository | What is in it | When you need it |
+|------|------------|---------------|------------------|
+| `hardwares/` | [ewokos.hardwares](https://github.com/MisaZhu/ewokos.hardwares) | per-board BSP and system recipes (raspix, raspi5, the QEMU board, 8gen3, Orin Nano) | reads in Ch. 03, **required** in Ch. 14 |
+| `projects/` | [ewokos.projects](https://github.com/MisaZhu/ewokos.projects) | optional applications and heavy libraries (browser, emulators, OpenGL/Vulkan/KUDA stacks) | only from Ch. 19, or when you run `make projs` |
+
+Fetch the board tree once, shallow — about 260 MB on disk instead of the full
+history:
+
+```bash
+> git submodule update --init --depth 1 hardwares
+```
+
+Without it, the first commands of Ch. 14 (`cd hardwares/raspix/system`) fail
+with `No such file or directory`, and the reference-code links in Ch. 03–Ch. 14
+have nothing to open locally. The core build never reads `projects/`, so fetch
+it the same way only when you reach Ch. 19:
+
+```bash
+> git submodule update --init --depth 1 projects
+```
+
+> A source ZIP downloaded from GitHub has the same problem: submodule
+> contents are never packed into the archive.
 
 ## 2.6 Follow Along: First Build and Run
 

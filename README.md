@@ -565,12 +565,17 @@ If you want to understand the codebase quickly, start here:
 
 ## Notes on Submodules
 
-This repository may rely on submodules depending on your checkout state. The current `.gitmodules` file references trees such as:
+`hardwares/` (board BSPs and per-board system recipes) and `projects/`
+(optional applications and heavy libraries) are git submodules, so a plain
+`git clone` leaves them empty:
 
-- `hardwares`
-- `projects`
+```bash
+git submodule update --init --depth 1 hardwares   # ~260 MB on disk, needed for board builds
+git submodule update --init --depth 1 projects    # only for `make projs` and the apps it carries
+```
 
-If a directory mentioned in the documentation is missing locally, initialize submodules before building or exploring the full software set.
+If a directory mentioned in the documentation is missing locally, this is
+usually why.
 
 ## Contributing
 

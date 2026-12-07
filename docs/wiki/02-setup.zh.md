@@ -68,7 +68,7 @@
 
 ```bash
 > mkdir -p ~/work && cd ~/work
-> git clone <EwokOS 仓库地址> ewokos
+> git clone https://github.com/MisaZhu/ewokos.git ewokos
 > cd ~/work/ewokos
 ```
 
@@ -89,6 +89,31 @@ EwokOS 的 Makefile 用环境变量 `ewokos` 定位源码根目录，**默认值
 | `hardwares/raspix/` | 树莓派 2B/3B/4B，可 QEMU 模拟也可上真机 |
 
 建议先用 `porting.qemu` 跑通全流程，再编译 `raspix`。
+
+### 子模块：`hardwares/` 与 `projects/`
+
+仓库里有两个目录是 **git 子模块**，普通 `git clone` 之后它们是空目录：
+
+| 目录 | 仓库 | 里面是什么 | 什么时候需要 |
+|------|------|-----------|-------------|
+| `hardwares/` | [ewokos.hardwares](https://github.com/MisaZhu/ewokos.hardwares) | 各板卡的 BSP 与系统构建配方（raspix、raspi5、QEMU 板、8gen3、Orin Nano） | 第 03 章要读，**第 14 章必须** |
+| `projects/` | [ewokos.projects](https://github.com/MisaZhu/ewokos.projects) | 可选的应用和重型库（浏览器、模拟器、OpenGL/Vulkan/KUDA 栈） | 第 19 章起，或执行 `make projs` 时 |
+
+只需要拉板卡这棵树，浅克隆即可——磁盘上约 260MB，而不是完整历史：
+
+```bash
+> git submodule update --init --depth 1 hardwares
+```
+
+不拉的话，第 14 章开头 `cd hardwares/raspix/system` 会直接报
+`No such file or directory`，第 03~14 章的参考代码链接在本地也没有东西可打开。
+核心构建不会读 `projects/`，到第 19 章时再用同样的命令拉：
+
+```bash
+> git submodule update --init --depth 1 projects
+```
+
+> 从 GitHub 直接下载源码 ZIP 也一样：压缩包里不会包含子模块内容。
 
 ## 2.6 跟着做：第一次编译并运行
 
