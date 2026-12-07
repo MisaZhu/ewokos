@@ -345,9 +345,9 @@ PLT 调用、一次宿主回调，以及 `dl_host_lookup`）、`libdlplug_b.so`�
   因此 `wxfault` 模式（向 text 写入）在 x86 与 arm32 上也会触发真实故障并杀掉进程
   ——不再报告 `W^X is NOT enforced`。剩下的缺口只在 *execute-never* 这一半：
   `arch_mark_pte_noexec` 仅在 AArch64 上实现（UXN/PXN），所以在 x86/arm32/riscv 上
-  窗口数据页仍可执行。riscv 另外根本无法运行 `dltest`——`libdl` 没有 `R_RISCV_*`
-  重定位分支，`system/platform/riscv` 也未定义 `EWOK_SO_FLAGS`，所以窗口在那里已激活，
-  但动态加载尚未接通。
+  窗口数据页仍可执行。riscv 的动态加载接线现已就位：`libdl` 已有 `R_RISCV_*`
+  重定位分支，`system/platform/riscv` 也定义了 `EWOK_SO_FLAGS`（插件经
+  `ld.lld` 链接，因为裸机 riscv GNU ld 构建时不带 `-shared` 支持）。
 - 没有惰性绑定，没有拷贝重定位（插件读取宿主*变量*会被拒绝；宿主通过 `dlsym` 读
   插件变量则可用），没有 `RTLD_NEXT` 插桩链，插件没有 TLS。
 - `dlerror()` 是每进程的，所以两个线程并发失败时可能看到彼此的消息。

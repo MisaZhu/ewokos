@@ -405,9 +405,15 @@ dcache_flush_range((void*)P2V(paddr), pages * PAGE_SIZE);
 | 失效 I-cache | `ic iallu` | `ic ialluis` |
 | ARMv7 全 TLB | `TLBIALL (c8,c7,0)` | `TLBIALLIS (c8,c3,0)` |
 | ARMv7 I-cache | `ICIALLU (c7,c5,0)` | `ICIALLUIS (c7,c1,0)` |
+| RISC-V TLB 失效 | `sfence.vma` | `sbi_remote_sfence_vma`（向其他每个 hart 发 SBI IPI） |
+| RISC-V I-cache | `fence.i` | `sbi_remote_fence_i`（向其他每个 hart 发 SBI IPI） |
 
 屏障也与域配对：广播操作用 `dsb ish`（inner-shareable），
 `__flush_tlb_local` 里的仅本核回退用 `dsb nsh`（non-shareable）。
+
+riscv 没有硬件广播指令：远程形式是同步的 SBI 调用，向其他每个 hart 发 IPI
+并等待完成，开销远大于 ARM 的 `is` 操作——务必让它们远离热路径
+（例如 `proc_switch` 就不需要远程 fence）。
 
 ## 23.10 用血泪换来的教训（优化前请先读）
 
