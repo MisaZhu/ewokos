@@ -1,6 +1,7 @@
 #include <interrupt.h>
 #include <kernel/interrupt.h>
 #include <kernel/context.h>
+#include <kernel/core.h>
 #include <kernel/proc.h>
 #include <stddef.h>
 #include <kstring.h>

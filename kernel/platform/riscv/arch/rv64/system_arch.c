@@ -11,7 +11,6 @@
 #include <kernel/core.h>
 
 extern void __flush_dcache_all(void);
-extern void __invalidate_dcache_all(void);
 extern void __flush_tlb(void);
 extern void __set_translation_table_base(ewokos_addr_t base);
 #ifdef KERNEL_SMP
@@ -22,8 +21,10 @@ void flush_dcache(void) {
     __flush_dcache_all();
 }
 
-void invalidate_dcache(void) {
-    __invalidate_dcache_all();
+__attribute__((weak)) void invalidate_dcache(void) {
+    /* The shared RV64 port uses coherent memory. A BSP with non-coherent
+       DMA must provide the corresponding cache maintenance operations. */
+    __asm__ volatile("fence rw, rw" ::: "memory");
 }
 
 void invalidate_icache_all(void) {

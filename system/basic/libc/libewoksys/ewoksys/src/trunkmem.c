@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <pthread.h>
+#include <sched.h>
 #include <ewoksys/ewokdef.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/trunkmem.h>
