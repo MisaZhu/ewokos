@@ -220,9 +220,9 @@ static void plain_list(void) {
         printf("hand-off gap       %s below core (firmware/reserved, not kernel)\n", gap);
     }
     printf(
-        "kmalloc            used %s/%s (free %s)\n"
-        "sys_dma            phy:0x%08x%08x,V:0x%08x%08x range %s, used %s (%u%%)\n"
-        "shm used           %s\n"
+        "  kmalloc          used %s/%s (free %s)\n"
+        "  dma              phy:0x%08x%08x,V:0x%08x%08x range %s, used %s (%u%%)\n"
+        "  shm              %s\n"
         "reserved mem       phy:0x%08x%08x ~ 0x%08x%08x (%s)\n"
         "allocable mem      phy:0x%08x%08x ~ 0x%08x%08x (free %s/%s, used %s)\n"
         "mmio               phy:0x%08x%08x,V:0x%08x%08x (%s)\n",
@@ -343,40 +343,45 @@ static void draw(void) {
     uint32_t mem_pct = percent(cur.used_total, cur.managed);
     mem_desc(cur.used_total, a, sizeof(a));
     mem_desc(cur.managed, b, sizeof(b));
-    snprintf(line, sizeof(line), " used  %s/%s (%u%%)", a, b, mem_pct);
+    snprintf(line, sizeof(line), " used         %s/%s (%u%%)", a, b, mem_pct);
     draw_line(2, A_BOLD, line);
     draw_bar(3, 1, colw - 3, mem_pct);
 
     mem_desc(cur.core, a, sizeof(a));
-    snprintf(line, sizeof(line), " kernel   %s", a);
+    snprintf(line, sizeof(line), " kernel       %s", a);
     draw_line(4, 0, line);
     /* heap row shows used/total so the headline reconciles visibly:
        used = kernel + heap-used. At 0.1G rounding heap-total vs free
-       looked identical and hid the ~tens-of-MB heap usage. kmalloc/dma/
-       shm below are subsets of heap-used, not additive terms. */
+       looked identical and hid the ~tens-of-MB heap usage. */
     ewokos_addr_t heap_used = (cur.used_total > cur.core) ?
         (cur.used_total - cur.core) : 0;
     mem_desc(heap_used, a, sizeof(a));
     mem_desc(cur.heap_ram, b, sizeof(b));
-    snprintf(line, sizeof(line), " heap     %s/%s", a, b);
+    snprintf(line, sizeof(line), " heap         %s/%s", a, b);
     draw_line(5, 0, line);
-    mem_desc(cur.fw_reserved, a, sizeof(a));
-    snprintf(line, sizeof(line), " firmware %s", a);
-    draw_line(6, 0, line);
+    /* kmalloc/dma/shm are subsets OF heap-used, not additive siblings:
+       kmalloc's main window claims general heap pages (km_expand ->
+       kalloc_page), the dma range is a constraint over the heap, and shm
+       segments are contiguous runs of general RAM. Indenting them under
+       the heap row shows the containment; values stay in the shared
+       column so the breakdown never reads as a sum. */
     mem_desc(cur.kmalloc_used, a, sizeof(a));
     mem_desc(cur.kmalloc_cap, b, sizeof(b));
-    snprintf(line, sizeof(line), " kmalloc  %s/%s", a, b);
-    draw_line(7, 0, line);
+    snprintf(line, sizeof(line), "   kmalloc    %s/%s", a, b);
+    draw_line(6, 0, line);
     mem_desc(cur.st.dma_used, a, sizeof(a));
     mem_desc(cur.info.sys_dma.size, b, sizeof(b));
-    snprintf(line, sizeof(line), " dma      %s/%s (%u%%)", a, b,
+    snprintf(line, sizeof(line), "   dma        %s/%s (%u%%)", a, b,
             percent(cur.st.dma_used, cur.info.sys_dma.size));
-    draw_line(8, 0, line);
+    draw_line(7, 0, line);
     mem_desc(cur.st.mem.shared, a, sizeof(a));
-    snprintf(line, sizeof(line), " shm      %s", a);
+    snprintf(line, sizeof(line), "   shm        %s", a);
+    draw_line(8, 0, line);
+    mem_desc(cur.fw_reserved, a, sizeof(a));
+    snprintf(line, sizeof(line), " firmware     %s", a);
     draw_line(9, 0, line);
     mem_desc(cur.free_total, a, sizeof(a));
-    snprintf(line, sizeof(line), " free     %s", a);
+    snprintf(line, sizeof(line), " free         %s", a);
     draw_line(10, 0, line);
 
     /* CPU panel: per-core busy bars (run_usec fields are usec-per-second,
