@@ -196,7 +196,7 @@ typedef struct {
 
 Three things worth remembering:
 
-1. **The task slots are a fixed-length array** (8), not dynamically
+1. **The task slots are a fixed-length array** (16, `IPC_CTX_MAX`), not dynamically
    allocated — avoiding `kmalloc` while the service is busy; when full,
    later clients simply queue;
 2. **`entry` is the hijacking springboard**: after a client calls, the
@@ -393,7 +393,7 @@ each other**. That is the essence of a microkernel operating system.
   passing — all completed by the kernel's hand;
 - EwokOS IPC is synchronous RPC: the client blocks, the kernel relays, the
   server executes, the result wakes;
-- The kernel maintains an `ipc_server_t` per service: a fixed array of 8
+- The kernel maintains an `ipc_server_t` per service: a fixed array of 16
   task slots, the hijacking springboard `entry`, the restore point
   `saved_state`, and a wait queue for busy times; each request is one
   `ipc_task_t` slot;

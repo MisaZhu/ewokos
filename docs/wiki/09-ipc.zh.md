@@ -163,7 +163,7 @@ typedef struct {
     bool          disabled;      // 暂停接客（升级/维护时暂时不收新请求）
     bool          multi_task;    // 单任务？多线程池？
     ewokos_addr_t entry;         // ★ipc 入口函数的地址（上下文劫持的跳板）
-    ipc_task_t    tasks[IPC_CTX_MAX];  // 任务槽数组，IPC_CTX_MAX = 8
+    ipc_task_t    tasks[IPC_CTX_MAX];  // 任务槽数组，IPC_CTX_MAX = 16
     uint8_t       task_head, task_tail, task_num;   // 环形队列头尾
     ipc_pool_worker_t* pool;     // 多任务模式的工作线程池
     bool          do_switch;     // 单任务模式：内核已劫持上下文，待切换
@@ -175,7 +175,7 @@ typedef struct {
 
 三件事值得记牢：
 
-1. **任务槽是定长数组**（8 个），不是动态分配——避免服务忙时内核还得
+1. **任务槽是定长数组**（16 个，`IPC_CTX_MAX`），不是动态分配——避免服务忙时内核还得
    `kmalloc`；满了就让后来的客户端排队；
 2. **`entry` 是劫持跳板**：客户端调用后，内核让服务进程从 `entry`
    地址开始执行，而不是继续它原来的 `main` 循环；
@@ -337,7 +337,7 @@ libc 会在被唤醒后自动重发这次调用。这是微内核里最常见的
 
 - IPC 的实现方法有共享内存/管道/信号/消息传递，全都借内核之手完成；
 - EwokOS IPC 是同步 RPC：客户端阻塞、内核中转、服务端执行、结果唤醒；
-- 内核为每个服务维护 `ipc_server_t`：定长 8 个任务槽、劫持跳板 `entry`、
+- 内核为每个服务维护 `ipc_server_t`：定长 16 个任务槽、劫持跳板 `entry`、
   还原点 `saved_state`、忙时等待队列；一次请求就是一个 `ipc_task_t` 槽；
 - 单任务模式靠"上下文劫持"串行处理，`IPC_MULTI_TASK`/`IPC_MULTI_CORE`
   用按需孵化、泊车复用的工作线程池并行；

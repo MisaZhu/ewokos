@@ -49,7 +49,7 @@
 |---|---|---|---|
 | **MMU** | Memory Management Unit | The hardware inside the CPU that translates virtual addresses into physical ones. | Ch. 05 |
 | **VA / PA** | Virtual / Physical Address | Virtual address / physical address. | Ch. 05 |
-| **Page** | — | The smallest unit of memory management; 4KB in EwokOS. | Ch. 05 |
+| **Page** | — | The smallest unit of memory management; fixed 4KB on ARM32/x86/RISC-V, selectable 4/16/64KB on AArch64 (raspi5/8gen3/orin/machine.virt use 16KB, raspix is limited to 4KB). | Ch. 05 |
 | **Page Table** | — | The translation table recording "virtual page → physical page + permissions", maintained by the kernel. | Ch. 05 |
 | **PTE** | Page Table Entry | One mapping record of "virtual page → physical page", with permission and attribute bits. | Ch. 05 |
 | **TLB** | Translation Lookaside Buffer | The page-table translation cache; the hardware caches recent translations for speed. | Ch. 05 |
@@ -58,7 +58,7 @@
 | **MAIR** | Memory Attribute Indirection Register | Defines attributes like "cacheable memory / device memory". | Ch. 05 |
 | **CoW** | Copy-On-Write | At fork, parent and child share physical pages; only the one who writes first triggers a copy — implemented with page reference counts. | Ch. 05/07 |
 | **page reference count** | — | The `_pages_ref` array, recording how many page tables reference each physical page — the basis of CoW. | Ch. 05 |
-| **kalloc** | — | The kernel's physical-page allocator, in units of 4KB pages, also managing 1KB small blocks. | Ch. 05 |
+| **kalloc** | — | The kernel's physical-page allocator, in units of physical pages (PAGE_SIZE), also managing 1KB small blocks. | Ch. 05 |
 | **kmalloc** | — | The kernel heap, allocating small objects of any size, like userland malloc. | Ch. 05 |
 | **shm** | Shared Memory | Two processes mapping the same physical page, for zero-copy transfer of big data. | Ch. 09/13 |
 | **page fault** | — | The exception triggered by accessing an unmapped virtual page; the kernel uses it to allocate physical pages on demand. | Ch. 05 |
@@ -211,7 +211,7 @@
 | **toolchain** | — | The collection of cross-compiler + assembler + linker (e.g. aarch64-none-elf-gcc). | Ch. 02 |
 | **QEMU** | Quick Emulator | The open-source hardware emulator, running the system without a real machine. | Ch. 02 |
 | **rootfs** | Root Filesystem | The root filesystem image, containing all of the system's files, flashed into the SD card. | Ch. 12 |
-| **init** | — | Process number 1 (0 in EwokOS), the ancestor of all user processes, responsible for bringing up the whole system. | Ch. 11 |
+| **init** | — | Process number 0 (EwokOS's process numbering starts from 0), the ancestor of all user processes, responsible for bringing up the whole system. | Ch. 11 |
 | **shell** | — | The command-line interpreter, reading user input and executing commands. | Ch. 11 |
 | **spinlock** | — | A busy-waiting mutex, suited to the kernel's short critical sections (especially under SMP). | Ch. 07/09 |
 | **critical section** | — | A code segment only one execution flow may enter at a time. | Ch. 07 |

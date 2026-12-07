@@ -47,7 +47,7 @@
 |---|---|---|---|
 | **MMU** | Memory Management Unit | 内存管理单元，CPU 内把虚拟地址翻译成物理地址的硬件。 | 05 章 |
 | **VA / PA** | Virtual / Physical Address | 虚拟地址 / 物理地址。 | 05 章 |
-| **Page / 页** | — | 内存管理的最小单位，EwokOS 为 4KB。 | 05 章 |
+| **Page / 页** | — | 内存管理的最小单位；ARM32/x86/RISC-V 固定 4KB，AArch64 可选 4/16/64KB（raspi5/8gen3/orin/machine.virt 用 16KB，raspix 限 4KB）。 | 05 章 |
 | **Page Table / 页表** | — | 记录"虚拟页 → 物理页 + 权限"的翻译表，由内核维护。 | 05 章 |
 | **PTE** | Page Table Entry | 页表项，一条"虚拟页→物理页"的映射记录，含权限与属性位。 | 05 章 |
 | **TLB** | Translation Lookaside Buffer | 页表翻译缓存，硬件缓存最近的地址翻译以加速。 | 05 章 |
@@ -56,7 +56,7 @@
 | **MAIR** | Memory Attribute Indirection Register | 内存属性间接寄存器，定义"可缓存内存/设备内存"等属性。 | 05 章 |
 | **CoW** | Copy-On-Write | 写时复制。fork 时父子共享物理页，谁先写谁才复制，靠页引用计数实现。 | 05/07 章 |
 | **页引用计数** | — | `_pages_ref` 数组，记录每个物理页被几个页表引用，是 CoW 的依据。 | 05 章 |
-| **kalloc** | — | 内核物理页分配器，以 4KB 页为单位，兼管 1KB 小块。 | 05 章 |
+| **kalloc** | — | 内核物理页分配器，以物理页（PAGE_SIZE）为单位，兼管 1KB 小块。 | 05 章 |
 | **kmalloc** | — | 内核堆，分配任意大小小对象，类似用户态 malloc。 | 05 章 |
 | **shm** | Shared Memory | 共享内存，两进程映射同一物理页，用于零拷贝传大数据。 | 09/13 章 |
 | **缺页异常** | Page Fault | 访问了无映射的虚拟页触发的异常，内核借此按需分配物理页。 | 05 章 |
@@ -209,7 +209,7 @@
 | **工具链 / toolchain** | — | 交叉编译器+汇编器+链接器的集合（如 aarch64-none-elf-gcc）。 | 02 章 |
 | **QEMU** | Quick Emulator | 开源硬件模拟器，免真机即可运行系统。 | 02 章 |
 | **rootfs** | Root Filesystem | 根文件系统镜像，含系统所有文件，烧进 SD 卡。 | 12 章 |
-| **init** | — | 1 号进程，所有用户进程的祖先，负责拉起整个系统。 | 11 章 |
+| **init** | — | 0 号进程（EwokOS 的进程编号从 0 开始），所有用户进程的祖先，负责拉起整个系统。 | 11 章 |
 | **shell** | — | 命令行解释器，读取用户输入并执行命令。 | 11 章 |
 | **自旋锁 / spinlock** | — | 忙等待式互斥锁，适合内核短临界区（尤其 SMP）。 | 07/09 章 |
 | **临界区** | Critical Section | 同一时刻只允许一个执行流进入的代码段。 | 07 章 |
