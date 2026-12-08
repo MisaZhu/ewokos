@@ -428,6 +428,7 @@ static int32_t sys_shm_ctrl(int32_t id, int32_t cmd) {
     return shm_proc_ctrl(cproc, id, cmd);
 }
         
+#if defined(__aarch64__)
 #define CACHE_OP_CLEAN        0u
 #define CACHE_OP_INVAL        1u
 #define CACHE_OP_CLEAN_INVAL  2u
@@ -472,6 +473,7 @@ static ewokos_addr_t sys_cache_op(ewokos_addr_t vaddr, uint32_t size, uint32_t o
     }
     return 0;
 }
+#endif
 
 static ewokos_addr_t sys_dma_alloc(uint32_t size) {
     proc_t* cproc = proc_get_proc(get_current_proc());
@@ -1329,7 +1331,11 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         ctx->gpr[0] = sys_cache_sync(arg0, (uint32_t)arg1);
         return;
     case SYS_CACHE_OP:
+#if defined(__aarch64__)
         ctx->gpr[0] = sys_cache_op(arg0, (uint32_t)arg1, (uint32_t)arg2);
+#else
+        ctx->gpr[0] = (ewokos_addr_t)-1;
+#endif
         return;
     case SYS_MMAP_ANON:
         ctx->gpr[0] = sys_mmap_anon((uint32_t)arg0, (uint32_t)arg1);
