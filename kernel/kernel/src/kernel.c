@@ -360,11 +360,6 @@ void _kernel_entry_c(void) {
     arch_enable_user_cache_maint();
     uart_dev_init(19200);
     kout_str("\n=== ewokos booting ===\n\n");
-    {
-        uint64_t v;
-        __asm__ volatile("mrs %0, SCTLR_EL1" : "=r" (v));
-        printf("kernel: sctlr_el1=%llx uci=%d\n", v, (int)((v >> 29) & 1));
-    }
     kout_str("kernel: init kernel malloc     ... ");
     kmalloc_init(); //init kmalloc with min size for just early stage kernel load
     kout_str("[OK]\n");

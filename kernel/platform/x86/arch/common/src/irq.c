@@ -235,3 +235,6 @@ void arch_enable_user_cnt(void) {
         __asm__ volatile("mov %0, %%cr4" :: "r"(cr4));
     }
 }
+
+void arch_enable_user_cache_maint(void) {
+}

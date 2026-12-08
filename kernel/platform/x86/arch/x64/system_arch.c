@@ -54,6 +54,13 @@ void dcache_flush_range(const void* start, uint32_t size) {
     (void)size;
 }
 
+int arch_cache_op(const void* start, uint32_t size, uint32_t op) {
+    (void)start;
+    (void)size;
+    (void)op;
+    return -1;
+}
+
 void flush_tlb_addr(ewokos_addr_t addr) {
     __asm__ volatile("invlpg (%0)" :: "r"(addr) : "memory");
 }
