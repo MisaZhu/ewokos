@@ -209,6 +209,78 @@ int nfs_read(nfs_client_t* n, const nfs_fh3* fh, uint64_t offset,
     return ret;
 }
 
+/*
+ * Fetch `nreq` windows in one shot, all requests in flight together. The
+ * per-call cost of a synchronous read is dominated by the idle link between
+ * request and reply; issuing a batch keeps the connection busy.
+ * got[k] receives the byte count of each window, or 0 on failure.
+ */
+int nfs_read_multi(nfs_client_t* n, const nfs_fh3* fh, uint32_t nreq,
+                   const uint64_t* offsets, uint32_t count,
+                   void** bufs, uint32_t* got) {
+    if(nreq == 0 || nreq > NFS_MULTI_MAX)
+        return -1;
+    uint8_t args[NFS_MULTI_MAX][NFS_FH3_MAX + 32];
+    const uint8_t* argp[NFS_MULTI_MAX];
+    uint32_t arglen[NFS_MULTI_MAX];
+    uint8_t* reply[NFS_MULTI_MAX];
+    uint32_t reply_cap[NFS_MULTI_MAX];
+    uint32_t reply_len[NFS_MULTI_MAX];
+
+    /* reply staging survives across batches: a 1 MB allocation per window per
+       batch is 256 page faults each, and the driver only ever has one batch
+       in flight. */
+    static uint8_t* pool[NFS_MULTI_MAX];
+    static uint32_t pool_cap;
+    if(pool_cap < count + 256) {
+        for(int k = 0; k < NFS_MULTI_MAX; k++) {
+            free(pool[k]);
+            pool[k] = (uint8_t*)malloc(count + 256);
+            if(!pool[k]) {
+                pool_cap = 0;
+                return -1;
+            }
+        }
+        pool_cap = count + 256;
+    }
+
+    for(uint32_t k = 0; k < nreq; k++) {
+        xdr_t x;
+        xdr_init(&x, args[k], sizeof(args[k]));
+        xdr_put_fh3(&x, fh);
+        xdr_put_u64(&x, offsets[k]);
+        xdr_put_u32(&x, count);
+        argp[k] = args[k];
+        arglen[k] = x.len;
+        reply_cap[k] = count + 256;
+        reply[k] = pool[k];
+        got[k] = 0;
+    }
+
+    int done = rpc_call_multi(&n->rpc, n->rpc.nfs_port, NFS_PROGRAM, NFS_V3,
+                              NFSPROC3_READ, nreq, argp, arglen,
+                              reply, reply_cap, reply_len);
+
+    for(uint32_t k = 0; k < nreq; k++) {
+        if((int)k < done) {
+            xdr_t r;
+            xdr_init(&r, reply[k], reply_cap[k]);
+            r.len = reply_len[k];        /* xdr_need() bounds against len */
+            uint32_t status = xdr_get_u32(&r);
+            if(status == NFS3_OK) {
+                fattr3 fa;
+                xdr_get_post_attr(&r, &fa);
+                uint32_t nread = xdr_get_u32(&r);
+                xdr_get_u32(&r);                 /* eof */
+                uint32_t dlen = xdr_get_opaque(&r, bufs[k], count);
+                if(xdr_ok(&r))
+                    got[k] = dlen < nread ? dlen : nread;
+            }
+        }
+    }
+    return done;
+}
+
 int nfs_write(nfs_client_t* n, const nfs_fh3* fh, uint64_t offset,
               const void* buf, uint32_t count, uint32_t* wrote) {
     uint32_t args_cap = NFS_FH3_MAX + count + 64;

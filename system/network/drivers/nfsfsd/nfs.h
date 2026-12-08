@@ -65,7 +65,8 @@
 #define NF3FIFO 7
 
 #define NFS_FH3_MAX   64
-#define NFS_MAXDATA   (1024 * 1024)   /* 单次 READ/WRITE 上限(TCP 流式;FSINFO rtmax 协商前的保守上限) */
+#define NFS_MAXDATA   (1024 * 1024)
+#define NFS_MULTI_MAX 16  /* 单连接上同时在途的请求数上限 */
 #define NFS_MAXPATH   1024
 #define NFS_MAXNAME   255
 
@@ -138,6 +139,11 @@ int  rpc_init(rpc_client_t* c, uint32_t server_ip, int timeout_ms, int retries);
 void rpc_close(rpc_client_t* c);
 /* 建立 NFS over TCP 连接(流式,无 UDP datagram 尺寸限制,大块读高效) */
 int  rpc_tcp_connect(rpc_client_t* c, uint16_t port);
+int  rpc_call_multi(rpc_client_t* c, uint16_t port, uint32_t prog, uint32_t vers,
+                    uint32_t proc, uint32_t nreq,
+                    const uint8_t** args, const uint32_t* args_len,
+                    uint8_t** replies, const uint32_t* reply_caps,
+                    uint32_t* reply_lens);
 /* portmapper GETPORT:返回端口(主机序),失败 0 */
 uint16_t rpc_getport(rpc_client_t* c, uint32_t prog, uint32_t vers, uint32_t proto);
 /* 发起 RPC 调用:payload 为已编码的过程参数;reply 缓冲接收回复体(去掉 RPC 头)。
@@ -168,6 +174,9 @@ int nfs_lookup(nfs_client_t* n, const nfs_fh3* dir, const char* name,
                nfs_fh3* out_fh, fattr3* out_attr);
 int nfs_read(nfs_client_t* n, const nfs_fh3* fh, uint64_t offset,
              uint32_t count, void* buf, uint32_t* got, int* eof);
+int nfs_read_multi(nfs_client_t* n, const nfs_fh3* fh, uint32_t nreq,
+                   const uint64_t* offsets, uint32_t count,
+                   void** bufs, uint32_t* got);
 int nfs_write(nfs_client_t* n, const nfs_fh3* fh, uint64_t offset,
               const void* buf, uint32_t count, uint32_t* wrote);
 int nfs_readdirplus(nfs_client_t* n, const nfs_fh3* dir, uint64_t cookie,

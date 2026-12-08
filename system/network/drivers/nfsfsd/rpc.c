@@ -6,6 +6,18 @@
 #include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <ewoksys/klog.h>
+
+static inline uint64_t rpc_ticks(void) {
+    uint64_t v;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
+}
+static uint64_t _n_calls, _t_send, _t_recv, _t_parse, _n_recv;
+static uint64_t _t_first;      /* request sent -> first reply byte */
+/* rpc_call_multi() serves the readahead batch; count it separately so the
+   batched and the single-call paths can be told apart. */
+static uint64_t _m_calls, _m_ticks, _m_bytes;
 
 #ifndef SO_RCVBUF
 #define SO_RCVBUF 0x1002
@@ -152,6 +164,7 @@ static int tcp_recv_all(int fd, void* buf, uint32_t n) {
     uint8_t* p = (uint8_t*)buf;
     uint32_t got = 0;
     while(got < n) {
+        _n_recv++;
         int32_t k = recv(fd, p + got, n - got, 0);
         if(k <= 0)
             return -1;
@@ -163,6 +176,7 @@ static int tcp_recv_all(int fd, void* buf, uint32_t n) {
 /* TCP 传输:RPC record marking(RFC 1057 §10),流式无 datagram 尺寸限制 */
 static int rpc_call_tcp(rpc_client_t* c, const uint8_t* pkt, uint32_t pkt_len,
                         uint32_t xid, uint8_t* reply, uint32_t reply_cap) {
+    uint64_t t0 = rpc_ticks();
     uint8_t mark[4];
     uint32_t rec = pkt_len | 0x80000000u;   /* last fragment */
     mark[0] = (uint8_t)(rec >> 24); mark[1] = (uint8_t)(rec >> 16);
@@ -178,9 +192,16 @@ static int rpc_call_tcp(rpc_client_t* c, const uint8_t* pkt, uint32_t pkt_len,
         return -1;
     uint32_t total = 0;
     int result = -1;
+    uint64_t t1 = rpc_ticks();
+    _t_send += t1 - t0;
+    int first = 1;
     for(;;) {
         if(tcp_recv_all(c->tcp_sock, mark, 4) != 0)
             break;
+        if(first) {
+            _t_first += rpc_ticks() - t1;
+            first = 0;
+        }
         uint32_t hdr = ((uint32_t)mark[0] << 24) | ((uint32_t)mark[1] << 16) |
                        ((uint32_t)mark[2] << 8) | mark[3];
         uint32_t frag_len = hdr & 0x7FFFFFFFu;
@@ -191,12 +212,115 @@ static int rpc_call_tcp(rpc_client_t* c, const uint8_t* pkt, uint32_t pkt_len,
             break;
         total += frag_len;
         if(last) {
+            uint64_t t2 = rpc_ticks();
+            _t_recv += t2 - t1;
             result = parse_reply(rbuf, total, xid, reply, reply_cap);
+            _t_parse += rpc_ticks() - t2;
             break;
         }
     }
     free(rbuf);
+    _n_calls++;
+    if(_n_calls % 512 == 0)
+        klog("nfsfsd rpc: calls=%llu send=%llu first=%llu recv=%llu "
+                "parse=%llu ticks, recv_calls=%llu\n",
+                (unsigned long long)_n_calls,
+                (unsigned long long)(_t_send / _n_calls),
+                (unsigned long long)(_t_first / _n_calls),
+                (unsigned long long)(_t_recv / _n_calls),
+                (unsigned long long)(_t_parse / _n_calls),
+                (unsigned long long)(_n_recv / _n_calls));
     return result;
+}
+
+/*
+ * Issue several calls back to back on one TCP connection and collect their
+ * replies in order. NFSv3 over TCP allows concurrent requests, so keeping a
+ * few in flight is what stops the link going idle between request and reply;
+ * separate connections only split the same bandwidth between them.
+ *
+ * The server is single threaded per connection, so it answers in the order the
+ * requests arrived and no xid matching is needed here.
+ */
+int rpc_call_multi(rpc_client_t* c, uint16_t port, uint32_t prog, uint32_t vers,
+                   uint32_t proc, uint32_t nreq,
+                   const uint8_t** args, const uint32_t* args_len,
+                   uint8_t** replies, const uint32_t* reply_caps,
+                   uint32_t* reply_lens) {
+    if(nreq == 0 || !c->use_tcp || c->tcp_sock < 0)
+        return -1;
+
+    uint64_t m0 = rpc_ticks();
+    for(uint32_t k = 0; k < nreq; k++) {
+        uint32_t pkt_cap = args_len[k] + 256;
+        uint8_t* pkt = (uint8_t*)malloc(pkt_cap);
+        if(!pkt)
+            return -1;
+        xdr_t x;
+        xdr_init(&x, pkt, pkt_cap);
+        uint32_t xid = ++c->xid;
+        build_call(&x, xid, prog, vers, proc, c->uid, c->gid, args[k], args_len[k]);
+        int bad = !xdr_ok(&x);
+        uint8_t mark[4];
+        uint32_t rec = x.len | 0x80000000u;
+        mark[0] = (uint8_t)(rec >> 24); mark[1] = (uint8_t)(rec >> 16);
+        mark[2] = (uint8_t)(rec >> 8);  mark[3] = (uint8_t)rec;
+        int sr = bad ? -1 : tcp_send_all(c->tcp_sock, mark, 4);
+        if(sr == 0)
+            sr = tcp_send_all(c->tcp_sock, pkt, x.len);
+        free(pkt);
+        if(sr != 0)
+            return -1;
+    }
+
+    int ok = 0;
+    /* one scratch for every reply: they arrive in order and are parsed before
+       the next one is read, so a fresh 1 MB allocation per reply only buys
+       page faults. */
+    uint32_t rbuf_cap = 0;
+    for(uint32_t k = 0; k < nreq; k++)
+        if(reply_caps[k] + 1024 > rbuf_cap)
+            rbuf_cap = reply_caps[k] + 1024;
+    uint8_t* rbuf = (uint8_t*)malloc(rbuf_cap);
+    if(!rbuf)
+        return -1;
+    for(uint32_t k = 0; k < nreq; k++) {
+        uint32_t total = 0;
+        int got = 0;
+        for(;;) {
+            uint8_t mark[4];
+            if(tcp_recv_all(c->tcp_sock, mark, 4) != 0)
+                break;
+            uint32_t hdr = ((uint32_t)mark[0] << 24) | ((uint32_t)mark[1] << 16) |
+                           ((uint32_t)mark[2] << 8) | mark[3];
+            uint32_t frag_len = hdr & 0x7FFFFFFFu;
+            int last = (hdr & 0x80000000u) ? 1 : 0;
+            if(total + frag_len > rbuf_cap)
+                break;
+            if(tcp_recv_all(c->tcp_sock, rbuf + total, frag_len) != 0)
+                break;
+            total += frag_len;
+            if(last) { got = 1; break; }
+        }
+        if(!got)
+            break;
+        int pr = parse_reply(rbuf, total, c->xid - (nreq - 1 - k),
+                             replies[k], reply_caps[k]);
+        if(pr < 0)
+            break;
+        reply_lens[k] = (uint32_t)pr;
+        _m_bytes += total;
+        ok++;
+    }
+    free(rbuf);
+    _m_calls++;
+    _m_ticks += rpc_ticks() - m0;
+    if(_m_calls % 128 == 0)
+        klog("nfsfsd multi: calls=%llu avg=%llu ticks avg_bytes=%llu\n",
+                (unsigned long long)_m_calls,
+                (unsigned long long)(_m_ticks / _m_calls),
+                (unsigned long long)(_m_bytes / _m_calls));
+    return ok;
 }
 
 int rpc_call(rpc_client_t* c, uint16_t port, uint32_t prog, uint32_t vers,
