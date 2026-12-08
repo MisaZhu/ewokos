@@ -240,9 +240,7 @@ void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id
      * only covers the boot core.
      */
     arch_enable_user_cnt();
-#if defined(__aarch64__)
     arch_enable_user_cache_maint();
-#endif
     /*
      * Arm this AP's own per-core virtual timer (CNTV) and unmask its PPI in
      * the GIC. Without a local tick a CPU-bound task on this core is never
@@ -359,9 +357,7 @@ void _kernel_entry_c(void) {
 
     init_kernel_vm();  
 
-#if defined(__aarch64__)
     arch_enable_user_cache_maint();
-#endif
     uart_dev_init(19200);
     kout_str("\n=== ewokos booting ===\n\n");
 #if defined(__aarch64__)
