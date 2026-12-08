@@ -19,7 +19,9 @@
 /* The kmalloc main window (up to 512MB) sits above the allocable direct map
    and below MMIO_BASE, so the kernel half must leave VA room for it: cap
    usable RAM at 1GB (virt.riscv runs well below that). */
-#define MAX_USABLE_MEM_SIZE                   (1*GB) //max usable memory for 32bits OS
+#ifndef MAX_USABLE_MEM_SIZE
+#define MAX_USABLE_MEM_SIZE           (1*GB)
+#endif
 
 
 /* descriptor types */
