@@ -156,3 +156,6 @@ void arch_enable_user_cnt(void) {
     /* no user-readable counter on this platform */
 }
 #endif
+
+void arch_enable_user_cache_maint(void) {
+}

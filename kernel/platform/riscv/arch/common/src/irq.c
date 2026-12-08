@@ -267,3 +267,6 @@ __attribute__((weak)) uint32_t timer_fine_cnt(uint64_t* cnt) {
 void arch_enable_user_cnt(void) {
     csr_set(CSR_SCOUNTEREN, 0x2);   /* TM: bit 1 */
 }
+
+void arch_enable_user_cache_maint(void) {
+}
