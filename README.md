@@ -10,7 +10,7 @@ EwokOS is a lightweight microkernel operating system **built for edge computing 
 
 ## Author
 
-Misa.Z <misa.zhu@gmail.com>
+Misa.Z 
 
 ## What This Repository Contains
 
