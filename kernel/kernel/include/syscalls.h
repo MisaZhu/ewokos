@@ -228,6 +228,12 @@ enum {
 	 * lines the device has overwritten. arg0 = user vaddr, arg1 = size,
 	 * arg2 = 0 clean / 1 invalidate / 2 clean+invalidate. Returns 0 or -1. */
 	SYS_CACHE_OP,
+
+	/* Like SYS_DMA_ALLOC, but the returned buffer is mapped Write-Back so
+	 * the CPU can read device-written data at cached speed.  The driver must
+	 * invalidate the destination range (SYS_CACHE_OP) before a device write
+	 * and clean it after a CPU write, since the device bypasses the cache. */
+	SYS_DMA_ALLOC_CACHED,
 	SYS_CALL_NUM
 };
 

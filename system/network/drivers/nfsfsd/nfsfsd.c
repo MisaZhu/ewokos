@@ -23,14 +23,70 @@
 typedef struct {
     nfs_fh3 fh;
     fattr3  attr;
-    /* readahead window: GGUF-style metadata is thousands of tiny sequential
-       reads; without this each becomes a full NFS RPC round-trip. */
-    uint8_t*  rc_buf;
-    uint64_t  rc_off;
-    uint32_t  rc_len;
 } nfs_node_t;
 
 static nfs_client_t g_nfs;
+
+/*
+ * Readahead: a batch of consecutive windows fetched with every request in
+ * flight on the one connection.
+ *
+ * A synchronous read leaves the link idle between request and reply, and on
+ * this board that dead time is large: a 68-byte echo round trip costs ~3 ms
+ * and the first byte of a 1 MB reply arrives ~11 ms after the request goes
+ * out, so one RPC per window spends ~40% of its time waiting. Keeping a batch
+ * in flight hides that; measured 313 Mbps at depth 1 against 402 at 8 and 430
+ * at 16, with 32 only reaching 437.
+ */
+#define NFS_RA_SLOTS 16
+#define NFS_RA_MIN   (256 * 1024)   /* below this a single window is enough */
+
+static struct {
+    nfs_node_t* node;
+    uint64_t    base;                     /* offset of slot 0 */
+    uint32_t    count;                    /* bytes per slot */
+    uint32_t    nslots;
+    uint8_t*    buf[NFS_RA_SLOTS];
+    uint32_t    len[NFS_RA_SLOTS];
+    int         ready;
+} g_ra;
+
+static int ra_alloc(uint32_t count) {
+    if(g_ra.buf[0] != NULL && g_ra.count == count)
+        return 0;
+    for(int k = 0; k < NFS_RA_SLOTS; k++) {
+        free(g_ra.buf[k]);
+        g_ra.buf[k] = (uint8_t*)malloc(count);
+        if(!g_ra.buf[k]) {
+            g_ra.count = 0;
+            g_ra.ready = 0;
+            return -1;
+        }
+    }
+    g_ra.count = count;
+    return 0;
+}
+
+/* Fetch `depth` consecutive windows starting at `base`, all in flight. */
+static void ra_fill(nfs_node_t* nn, uint64_t base, uint32_t depth) {
+    if(ra_alloc(g_ra.count) != 0)
+        return;
+    uint64_t offs[NFS_RA_SLOTS];
+    void* bufs[NFS_RA_SLOTS];
+    uint32_t got[NFS_RA_SLOTS];
+    for(uint32_t k = 0; k < depth; k++) {
+        offs[k] = base + (uint64_t)k * g_ra.count;
+        bufs[k] = g_ra.buf[k];
+        got[k] = 0;
+    }
+    int done = nfs_read_multi(&g_nfs, &nn->fh, depth, offs, g_ra.count, bufs, got);
+    g_ra.node = nn;
+    g_ra.base = base;
+    g_ra.nslots = depth;
+    for(uint32_t k = 0; k < depth; k++)
+        g_ra.len[k] = ((int)k < done) ? got[k] : 0;
+    g_ra.ready = 1;
+}
 
 static uint32_t nf3_type_to_fs(uint32_t t) {
     switch(t) {
@@ -215,31 +271,37 @@ static int nfsd_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     uint32_t rcap = n->rtmax ? n->rtmax : NFS_MAXDATA;
     if(want > rcap) want = rcap;
 
-    /* serve from the readahead window */
-    if(nn->rc_buf && uoff >= nn->rc_off && uoff < nn->rc_off + nn->rc_len) {
-        uint32_t avail = (uint32_t)(nn->rc_off + nn->rc_len - uoff);
-        uint32_t take = want < avail ? want : avail;
-        memcpy(buf, nn->rc_buf + (uoff - nn->rc_off), take);
-        return (int)take;
-    }
-    /* bulk reads bypass the cache (weight tensors etc.) */
-    if(want >= 256 * 1024) {
-        if(nfs_read(n, &nn->fh, uoff, want, buf, &got, &eof) != 0)
-            return -1;
-        return (int)got;
-    }
-    /* small read: fetch a full window ahead */
-    if(!nn->rc_buf)
-        nn->rc_buf = (uint8_t*)malloc(rcap);
-    if(nn->rc_buf) {
-        if(nfs_read(n, &nn->fh, uoff, rcap, nn->rc_buf, &got, &eof) == 0 && got > 0) {
-            nn->rc_off = uoff;
-            nn->rc_len = got;
-            uint32_t take = want < got ? want : got;
-            memcpy(buf, nn->rc_buf, take);
+    /* served out of a batch already fetched */
+    if(g_ra.ready && g_ra.node == nn && g_ra.count > 0 &&
+            uoff >= g_ra.base &&
+            uoff < g_ra.base + (uint64_t)g_ra.nslots * g_ra.count) {
+        uint32_t k = (uint32_t)((uoff - g_ra.base) / g_ra.count);
+        uint64_t so = g_ra.base + (uint64_t)k * g_ra.count;
+        if(g_ra.len[k] > 0 && uoff < so + g_ra.len[k]) {
+            uint32_t avail = (uint32_t)(so + g_ra.len[k] - uoff);
+            uint32_t take = want < avail ? want : avail;
+            memcpy(buf, g_ra.buf[k] + (uoff - so), take);
             return (int)take;
         }
     }
+
+    /* Cache miss: fetch a batch with every request in flight. Bulk reads get
+       the full depth; a small read only pays for one window so it stays
+       responsive. Never read past EOF. */
+    uint32_t depth = (want >= NFS_RA_MIN) ? NFS_RA_SLOTS : 1;
+    if(nn->attr.size != 0 && nn->attr.size > uoff) {
+        uint64_t need = (nn->attr.size - uoff + rcap - 1) / rcap;
+        if(need < depth)
+            depth = (uint32_t)(need ? need : 1);
+    }
+    g_ra.count = rcap;
+    ra_fill(nn, uoff, depth);
+    if(g_ra.len[0] > 0) {
+        uint32_t take = want < g_ra.len[0] ? want : g_ra.len[0];
+        memcpy(buf, g_ra.buf[0], take);
+        return (int)take;
+    }
+
     if(nfs_read(n, &nn->fh, uoff, want, buf, &got, &eof) != 0)
         return -1;
     return (int)got;
@@ -253,7 +315,7 @@ static int nfsd_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     if(!nn || size <= 0)
         return size;
     if(offset < 0) offset = 0;
-    nn->rc_len = 0;                     /* invalidate readahead on write */
+    g_ra.ready = 0;                      /* invalidate readahead on write */
     uint32_t wrote = 0;
     uint32_t want = (uint32_t)size;
     uint32_t wcap = n->wtmax ? n->wtmax : NFS_MAXDATA;

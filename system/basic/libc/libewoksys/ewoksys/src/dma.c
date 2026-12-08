@@ -10,6 +10,10 @@ ewokos_addr_t dma_alloc(uint32_t size) {
     return syscall1(SYS_DMA_ALLOC, size);
 }
 
+ewokos_addr_t dma_alloc_cached(uint32_t size) {
+    return syscall1(SYS_DMA_ALLOC_CACHED, size);
+}
+
 void dma_free(ewokos_addr_t vaddr) {
     syscall1(SYS_DMA_FREE, vaddr);
 }
