@@ -27,4 +27,13 @@
 #define EAI_MEMORY    -10
 #define EAI_OVERFLOW  -12
 
+/* Legacy resolver error surface (gethostbyaddr etc.) */
+extern int h_errno;
+#define HOST_NOT_FOUND 1
+#define TRY_AGAIN      2
+#define NO_RECOVERY    3
+#define NO_DATA        4
+
+struct hostent *gethostbyaddr(const void *addr, socklen_t len, int type);
+
 #endif /* NETDB_H */

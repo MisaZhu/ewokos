@@ -8,9 +8,12 @@
 #include "ip.h"
 
 #define SOL_SOCKET  0xFFFF
+#define SO_REUSEADDR 0x0002
 #define SO_SNDTIMEO 0x1005
 #define SO_RCVTIMEO 0x1006
 #define SO_ERROR    0x1007
+
+#define TCP_NODELAY 0x01
 
 #define PF_UNSPEC   0
 #define PF_LOCAL    1
@@ -63,6 +66,18 @@ struct sock {
     // Timeout in microseconds
     struct timeval rcv_timeout;
     struct timeval snd_timeout;
+    /*
+     * SO_REUSEADDR: allow bind() over a dead (FREE/CLOSED) or TIME_WAIT
+     * pcb holding the same local endpoint, so servers can rebind their
+     * listen port immediately after a restart.
+     */
+    int reuseaddr;
+    /*
+     * TCP_NODELAY: the stack has no Nagle algorithm (segments are emitted
+     * as soon as the send path runs), so the flag is stored for
+     * getsockopt() round-trips only.
+     */
+    int nodelay;
 };
 
 struct sockaddr {

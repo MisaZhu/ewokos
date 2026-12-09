@@ -128,7 +128,8 @@ SSL_SRCS = \
 	src/tls13.c \
 	src/wolfio.c \
 	src/x509.c \
-	src/x509_str.c
+	src/x509_str.c \
+	support/crl_file.c
 
 SRCS = $(WOLFCRYPT_SRCS) $(SSL_SRCS)
 

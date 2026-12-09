@@ -83,8 +83,11 @@ int ewokos_generate_seed(unsigned char* output, unsigned int sz);
 /* Error strings */
 #define WOLFSSL_ERROR_CODES
 
-/* I/O */
-#define WOLFSSL_USER_IO
+/* I/O: keep wolfSSL's built-in socket callbacks (EmbedReceive/EmbedSend).
+ * WOLFSSL_USER_IO would leave CBIORecv/CBIOSend NULL unless every consumer
+ * registers its own callbacks; none of the in-tree users does, so TLS
+ * handshakes failed with SOCKET_ERROR_E before any byte hit the wire. */
+/* #define WOLFSSL_USER_IO */
 
 /* Time */
 #define WOLFSSL_USER_CURRTIME

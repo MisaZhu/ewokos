@@ -29,6 +29,9 @@ typedef struct pollfd {
 #define VFS_BACKUP_FD1 (MAX_OPEN_FILE_PER_PROC-2)
 
 void vfs_fullname(const char* fname, char* ret, uint32_t len);
+/* Resolve an open fd to its absolute path by walking the parent chain;
+ * returns 0 on success, -1 if the fd is invalid or the path overflows. */
+int  vfs_fd_fullname(int fd, char* ret, uint32_t len);
 
 int       vfs_get_flags(int fd);
 int       vfs_set_flags(int fd, int flags);

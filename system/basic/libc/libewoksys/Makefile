@@ -60,6 +60,8 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/src/unistd/setgid.o \
 	$(ARCH)/src/unistd/setuid.o \
 	$(ARCH)/src/unistd/chdir.o \
+	$(ARCH)/src/unistd/fchdir.o \
+	$(ARCH)/src/unistd/setgroups.o \
 	$(ARCH)/src/unistd/dup2.o \
 	$(ARCH)/src/unistd/dup.o \
 	$(ARCH)/src/unistd/pipe.o \
@@ -96,6 +98,7 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/src/signal/raise.o \
 	$(ARCH)/src/signal/signal.o \
 	$(ARCH)/src/signal/sigaction.o \
+	$(ARCH)/src/signal/sigsetjmp.o \
 	\
 	$(ARCH)/src/err/err.o \
 	\
@@ -103,6 +106,7 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/src/sys/stat/lstat.o \
 	$(ARCH)/src/sys/stat/mkfifo.o \
 	$(ARCH)/src/sys/stat/umask.o \
+	$(ARCH)/src/sys/stat/fstatat.o \
 	$(ARCH)/src/sys/select/select.o \
 	$(ARCH)/src/sys/utsname/uname.o \
 	$(ARCH)/src/sys/wait/wait.o \
@@ -141,6 +145,7 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/src/dirent/readdir.o \
 	$(ARCH)/src/dirent/closedir.o \
 	$(ARCH)/src/dirent/opendir.o \
+	$(ARCH)/src/dirent/fdopendir.o \
 	$(ARCH)/src/dirent/dirfd.o \
 	$(ARCH)/src/dirent/rewinddir.o \
 	$(ARCH)/src/dirent/seekdir.o \
@@ -181,6 +186,7 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/src/regex/regex.o \
 	$(ARCH)/src/pwd/pwd.o \
 	$(ARCH)/src/grp/grp.o \
+	$(ARCH)/src/grp/initgroups.o \
 	$(ARCH)/src/sys/inotify/inotify.o \
 	\
 	$(ARCH)/src/poll/poll.o \

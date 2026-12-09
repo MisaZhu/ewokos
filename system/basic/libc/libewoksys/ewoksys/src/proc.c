@@ -234,7 +234,8 @@ inline void proc_wakeup_by(int32_t pid, ewokos_addr_t token) {
 
 
 inline void proc_exec_elf(const char* cmd_line, int32_t shm_id, int32_t size) {
-    if(syscall3(SYS_EXEC_ELF, (ewokos_addr_t)cmd_line, (ewokos_addr_t)shm_id, (ewokos_addr_t)size) != 0)
+    int r = syscall3(SYS_EXEC_ELF, (ewokos_addr_t)cmd_line, (ewokos_addr_t)shm_id, (ewokos_addr_t)size);
+    if(r != 0)
         exit(-1);
 }
 

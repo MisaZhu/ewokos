@@ -5,14 +5,32 @@
 #include <netinet/in.h>
 
 #define SOL_SOCKET  0xFFFF
+#define SO_REUSEADDR 0x0002
 #define SO_SNDTIMEO 0x1005
 #define SO_RCVTIMEO 0x1006
 #define SO_ERROR    0x1007
 #define SO_KEEPALIVE 0x0008
 
+/*
+ * Standard recv/send flag constants (Linux values).  The current stack
+ * ignores them: sockets are driven non-blocking via fcntl(O_NONBLOCK),
+ * there is no SIGPIPE to suppress, and MSG_PEEK is not implemented, so
+ * callers must not rely on peek semantics (e.g. lighttpd mod_extforward
+ * PROXY-protocol sniffing is left unconfigured).
+ */
+#define MSG_OOB       0x01
+#define MSG_PEEK      0x02
+#define MSG_DONTROUTE 0x04
+#define MSG_TRUNC     0x20
+#define MSG_DONTWAIT  0x40
+#define MSG_WAITALL   0x100
+#define MSG_NOSIGNAL  0x4000
+
+typedef unsigned short int sa_family_t;
+
 struct sockaddr
 {
-  unsigned short int sa_family;
+  sa_family_t sa_family;
   unsigned char sa_data[14];
 };
 
@@ -65,14 +83,15 @@ struct ip {
 };
 
 
+/* POSIX layout: ss_family at offset 0 like struct sockaddr (no BSD
+ * ss_len byte), so generic code reading ss_family sees the real family. */
 struct sockaddr_storage {
-  	uint8_t  ss_len;         /* address length */
-    uint8_t  ss_family;     // address family
+    sa_family_t ss_family;     /* address family */
 
     // all this is padding, implementation specific, ignore it:
     char      __ss_pad1[6];
     int64_t   __ss_align;
-    char      __ss_pad2[6];
+    char      __ss_pad2[112];
 };
 
 struct msghdr {
@@ -95,7 +114,11 @@ struct msghdr {
 #define SOCK_RAW      3
 
 #define AF_UNSPEC 0
+#define AF_UNIX   1
 #define AF_INET   2
+/* Address-family constants only: the netd stack is IPv4-only and has no
+ * unix-domain transport; code may still reference these in comparisons. */
+#define AF_INET6  10
 
 
 #define NETD_SET_PROTOL    0

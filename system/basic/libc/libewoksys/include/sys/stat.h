@@ -126,6 +126,7 @@ int mkdir(const char* name, mode_t mode);
 int stat(const char* name, struct stat* buf);
 int lstat(const char* name, struct stat* buf);
 int fstat(int fd, struct stat* buf);
+int fstatat(int dirfd, const char* name, struct stat* buf, int flags);
 int mkfifo(const char* name, mode_t mode);
 mode_t umask(mode_t mask);
 

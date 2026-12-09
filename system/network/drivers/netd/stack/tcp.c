@@ -2360,7 +2360,7 @@ tcp_connect(int id, struct ip_endpoint *foreign)
 }
 
 int
-tcp_bind(int id, struct ip_endpoint *local)
+tcp_bind(int id, struct ip_endpoint *local, int reuseaddr)
 {
     struct tcp_pcb *pcb, *exist;
     char ep[IP_ENDPOINT_STR_LEN];
@@ -2378,6 +2378,26 @@ tcp_bind(int id, struct ip_endpoint *local)
         return -1;
     }
     exist = tcp_pcb_select(local, NULL);
+    if (exist && reuseaddr) {
+        /*
+         * SO_REUSEADDR: released pcbs keep their stale local endpoints and
+         * TIME_WAIT pcbs linger after close, so a plain first-match lookup
+         * would block a server rebind forever. Only a live (non-dead,
+         * non-TIME_WAIT) pcb on the same endpoint is a real conflict.
+         */
+        exist = NULL;
+        for (pcb = pcbs; pcb < tailof(pcbs); pcb++) {
+            if ((pcb->local.addr == IP_ADDR_ANY || pcb->local.addr == local->addr)
+                && pcb->local.port == local->port
+                && pcb->state != TCP_PCB_STATE_FREE
+                && pcb->state != TCP_PCB_STATE_CLOSED
+                && pcb->state != TCP_PCB_STATE_TIME_WAIT) {
+                exist = pcb;
+                break;
+            }
+        }
+        pcb = tcp_pcb_get(id);
+    }
     if (exist) {
         errorf("already bound, exist=%s", ip_endpoint_ntop(&exist->local, ep, sizeof(ep)));
         mutex_unlock(&mutex);

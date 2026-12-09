@@ -160,7 +160,14 @@ static int do_select(int nfds, fd_set *readfds, fd_set *writefds,
             events |= POLLOUT;
         }
         if (exceptfds != NULL && FD_ISSET(fd, exceptfds)) {
-            events |= POLLERR | POLLHUP | POLLNVAL;
+            /* Linux select() exceptfds reports out-of-band/error conditions,
+             * NOT hangup: POLLHUP belongs to readfds (read returns 0/EOF).
+             * Including HUP here makes poll-based servers (lighttpd select
+             * backend watches exceptfds on every fd) treat a normal peer
+             * close -- e.g. a CGI script exiting and closing its stdout
+             * pipe -- as a fatal FDEVENT_ERR and drop the client connection
+             * before the response is sent. */
+            events |= POLLERR | POLLNVAL;
         }
 
         fds[fd].fd = fd;
@@ -198,7 +205,7 @@ static int do_select(int nfds, fd_set *readfds, fd_set *writefds,
             FD_SET(fd, writefds);
             count++;
         }
-        if (exceptfds != NULL && (fds[fd].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+        if (exceptfds != NULL && (fds[fd].revents & (POLLERR | POLLNVAL)) != 0) {
             FD_SET(fd, exceptfds);
             count++;
         }

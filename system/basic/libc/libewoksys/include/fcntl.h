@@ -38,6 +38,15 @@
 
 #define FD_CLOEXEC 0x0001
 
+/* *at() family constants (POSIX values).  The VFS has no symlinks, so
+ * AT_SYMLINK_NOFOLLOW behaves like plain stat(); AT_EMPTY_PATH stats the
+ * dirfd itself. */
+#define AT_FDCWD            (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_REMOVEDIR        0x200
+#define AT_SYMLINK_FOLLOW   0x400
+#define AT_EMPTY_PATH       0x1000
+
 #define F_GETFD  1
 #define F_SETFD  2
 #define F_GETFL  3
