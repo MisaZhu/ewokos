@@ -501,6 +501,10 @@ static void do_read(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, voi
     int32_t rd = -1;
 
     proto_read_to(in, &seed_info, sizeof(fsinfo_t));
+    /* appended after fsinfo so older clients/servers stay compatible */
+    uint64_t bphys = 0;
+    if(in->size > in->offset)
+        bphys = (uint64_t)proto_read_int64(in);
     if(dev_fetch_file_seeded(fd, from_pid, node, &seed_info, &finfo) != 0) {
         PF->addi(out, -1);
         return;
@@ -513,7 +517,13 @@ static void do_read(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, voi
 
     if(dev != NULL && dev->read != NULL) {
         void* buf;
-        if(shm_id == -1) {
+        if(bphys != 0) {
+            /* the device fills the caller's own DMA buffer; this process
+             * never dereferences buf, it only needs to be non-NULL */
+            static char zc_dummy;
+            buf = &zc_dummy;
+        }
+        else if(shm_id == -1) {
             if(size > READ_BUF_SIZE)
                 buf = malloc(size);
             else
@@ -527,12 +537,16 @@ static void do_read(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, voi
             PF->addi(out, -1);
         }
         else {
-            rd = dev->read(dev, fd, from_pid, &finfo, buf, size, offset, p);
+            if(bphys != 0 && dev->read_phys != NULL)
+                rd = dev->read_phys(dev, fd, from_pid, &finfo, buf, bphys,
+                        size, offset, p);
+            else
+                rd = dev->read(dev, fd, from_pid, &finfo, buf, size, offset, p);
             PF->addi(out, rd);
             if(rd > 0) {
                 if(rd > size)
                     rd = size;
-                if(shm_id == -1) {
+                if(shm_id == -1 && bphys == 0) {
                     PF->add(out, buf, rd);
                 }
             }
@@ -541,7 +555,7 @@ static void do_read(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, voi
             }
 
             /* cached shm stays mapped; only free the malloc fallback */
-            if(shm_id == -1 && buf != buffer)
+            if(shm_id == -1 && bphys == 0 && buf != buffer)
                 free(buf);
         }
         if(shm_id != -1)

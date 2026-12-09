@@ -19,6 +19,9 @@ ewokos_addr_t dma_alloc(uint32_t size);
 ewokos_addr_t dma_alloc_cached(uint32_t size);
 void     dma_free(ewokos_addr_t vaddr);
 ewokos_addr_t dma_phy_addr(ewokos_addr_t vaddr);
+/* 1 when [va,va+size) lies inside a dma_alloc_cached() buffer this process
+ * owns; *phys then holds its DMA address. */
+int dma_range_cached(ewokos_addr_t va, uint32_t size, ewokos_addr_t* phys);
 
 
 #ifdef __cplusplus

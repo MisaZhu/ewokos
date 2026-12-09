@@ -166,6 +166,20 @@ typedef struct ext3_dir_entry_2 {
 
 typedef int32_t (*read_block_func_t)(int32_t block, void* buf);
 typedef int32_t (*read_blocks_func_t)(int32_t block, void* buf, uint32_t count);
+typedef int32_t (*read_blocks_phys_func_t)(int32_t block, void* buf, uint32_t count, uint64_t buf_phys);
+
+/* One contiguous extent of a read, in fs blocks, plus the physical address
+ * of the caller-buffer slice it fills. */
+typedef struct {
+	uint32_t block;
+	uint32_t blocks;
+	uint64_t buf_phys;
+} ext3_sg_run_t;
+typedef int32_t (*read_runs_phys_func_t)(const ext3_sg_run_t* runs, uint32_t n);
+/* Read n scattered fs blocks into one contiguous virtual buffer (metadata
+ * prefetch: leaf indirect blocks are usually not physically contiguous). */
+typedef int32_t (*read_scatter_func_t)(const uint32_t* blocks, uint32_t n, void* buf);
+
 typedef int32_t (*write_block_func_t)(int32_t block, const void* buf);
 typedef int32_t (*write_blocks_func_t)(int32_t block, const void* buf, uint32_t count);
 typedef int32_t (*flush_func_t)(void);
@@ -197,6 +211,11 @@ typedef struct {
 	/* raw fs-block IO (e.g. sd_read/sd_write), block size is the fs one */
 	read_block_func_t read_block;
 	read_blocks_func_t read_blocks;
+	read_blocks_phys_func_t read_blocks_phys;
+	/* optional: read several extents in one go, keeping the device busy
+	 * across their boundaries instead of draining per extent */
+	read_runs_phys_func_t read_runs_phys;
+	read_scatter_func_t read_scatter;
 	write_block_func_t write_block;
 	write_blocks_func_t write_blocks;
 	/* optional device barrier, called between journal IO phases */

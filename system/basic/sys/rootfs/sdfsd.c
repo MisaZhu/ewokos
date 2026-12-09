@@ -19,6 +19,7 @@
 #include <bsp/bsp_nvme.h>
 #include <ewoksys/usbmsc.h>
 #include <ewoksys/kernel_tic.h>
+#include <ewoksys/dma.h>
 
 /* The NVMe backend rides the shared <bsp/bsp_nvme.h> block API: the
  * machine-specific bsp_nvme_init() owns controller bring-up (and fails
@@ -48,6 +49,7 @@
  *   wait cycle between the two daemons.
  */
 static pthread_rwlock_t _fs_lock = {0};
+static void ra_invalidate(void);
 static usbfs_stats_t _io_stats;
 
 static uint32_t profile_us(void) {
@@ -250,6 +252,75 @@ static int32_t nvme_ext_read_blocks(int32_t block, void* buf, uint32_t count) {
     if (bsp_nvme_read(first, buf, (uint32_t)sectors) != (int32_t)sectors)
         return -1;
     return 0;
+}
+
+static int32_t nvme_ext_read_blocks_phys(int32_t block, void* buf, uint32_t count,
+        uint64_t buf_phys) {
+    uint32_t lba_size = nvme_lba_size();
+    uint32_t fs_block = sd_get_block_size();
+    if (block < 0 || lba_size == 0 || fs_block == 0 ||
+            fs_block % lba_size != 0 || count == 0)
+        return -1;
+    uint64_t sectors = (uint64_t)count * (fs_block / lba_size);
+    uint64_t first = _nvme_partition_start + (uint64_t)(uint32_t)block *
+            (fs_block / lba_size);
+    if (sectors > 0xffffffffULL)
+        return -1;
+    return bsp_nvme_read_phys(first, buf, buf_phys, (uint32_t)sectors) ==
+            (int32_t)sectors ? 0 : -1;
+}
+
+/* Leaf indirect blocks are scattered, so batching them needs a scatter read.
+ * The device fills this DMA bounce buffer and we copy into the caller's
+ * (non-DMA) stack buffer. */
+#define META_BOUNCE_BLOCKS 8
+static char* _meta_bounce;
+static uint64_t _meta_bounce_phys;
+static pthread_mutex_t _meta_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int32_t nvme_ext_read_scatter(const uint32_t* blocks, uint32_t n, void* buf) {
+    bsp_nvme_sg_t segs[META_BOUNCE_BLOCKS];
+    uint32_t lba_size = nvme_lba_size();
+    uint32_t fs_block = sd_get_block_size();
+    if (n == 0 || n > META_BOUNCE_BLOCKS || lba_size == 0 || fs_block == 0 ||
+            fs_block % lba_size != 0 || _meta_bounce == NULL)
+        return -1;
+    uint32_t ratio = fs_block / lba_size;
+    uint64_t total = (uint64_t)n * fs_block;
+    pthread_mutex_lock(&_meta_lock);
+    for (uint32_t i = 0; i < n; i++) {
+        segs[i].start_lba = _nvme_partition_start + (uint64_t)blocks[i] * ratio;
+        segs[i].buf_phys = _meta_bounce_phys + (uint64_t)i * fs_block;
+        segs[i].bytes = fs_block;
+    }
+    int32_t rc = bsp_nvme_read_sg(segs, n);
+    if (rc == (int32_t)total)
+        memcpy(buf, _meta_bounce, (size_t)total);
+    pthread_mutex_unlock(&_meta_lock);
+    return rc == (int32_t)total ? 0 : -1;
+}
+
+static int32_t nvme_ext_read_runs_phys(const ext3_sg_run_t* runs, uint32_t n) {
+    bsp_nvme_sg_t segs[64];
+    uint32_t lba_size = nvme_lba_size();
+    uint32_t fs_block = sd_get_block_size();
+    uint64_t total = 0;
+    if (n == 0 || n > 64 || lba_size == 0 || fs_block == 0 ||
+            fs_block % lba_size != 0)
+        return -1;
+    uint32_t ratio = fs_block / lba_size;
+    for (uint32_t i = 0; i < n; i++) {
+        if (runs[i].blocks == 0)
+            return -1;
+        segs[i].start_lba = _nvme_partition_start +
+                (uint64_t)runs[i].block * ratio;
+        segs[i].buf_phys = runs[i].buf_phys;
+        segs[i].bytes = (uint64_t)runs[i].blocks * fs_block;
+        total += segs[i].bytes;
+    }
+    if (total > 0x7fffffffULL)
+        return -1;
+    return bsp_nvme_read_sg(segs, n) == (int32_t)total ? 0 : -1;
 }
 
 static int32_t nvme_ext_read_block(int32_t block, void* buf) {
@@ -873,6 +944,7 @@ static int sdext_open(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, int 
     }
 
     if((oflag & O_TRUNC) != 0) {
+        ra_invalidate();
         if(ext3_truncate(ext3, (uint32_t)ino, &inode) != 0) {
             fs_unlock();
             return -1;
@@ -972,8 +1044,75 @@ static fsinfo_t* sdext_kids(vdevice_t* dev, fsinfo_t* info_dir, uint32_t* num, v
     return ret;
 }
 
-static int sdext_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
-        void* buf, int size, off_t offset, void* p) {
+/* Sequential-read window.  One read() is one IPC, and a small one paid a
+ * full device round trip, which held bulk reads near 230 MiB/s against a
+ * 1448 MiB/s disk.  Fetch a large span once and serve the following small
+ * requests from RAM; the device then runs in the streaming regime it is
+ * fast in.  Readers run in parallel under the shared fs lock, so the window
+ * has its own mutex; lock order is fs lock -> window.  Any write or close
+ * drops it. */
+#define RA_CAP (128u * 1024 * 1024)
+static struct {
+    char* buf;
+    int32_t ino;
+    off_t off;
+    uint32_t len;
+    pthread_mutex_t lock;
+} _ra = { NULL, -1, 0, 0, PTHREAD_MUTEX_INITIALIZER };
+
+static void ra_invalidate(void) {
+    pthread_mutex_lock(&_ra.lock);
+    _ra.ino = -1;
+    _ra.len = 0;
+    pthread_mutex_unlock(&_ra.lock);
+}
+
+/* Caller holds the fs lock.  Returns bytes copied, or <=0 on error/EOF. */
+static int ra_read(ext3_t* ext3, EXT3_INODE* inode, int32_t ino,
+        char* dst, int size, off_t offset, off_t fsize) {
+    /* A large request is already one big streaming device read, so the
+     * window would only add a copy (16 MiB: 970 bypassed vs 800 windowed).
+     * Smaller ones gain a lot from a large window (256 KiB: 594 vs 478 with
+     * a 32 MiB window, 228 with none). */
+    if(size >= 4194304)
+        return ext3_read(ext3, inode, dst, size, offset);
+    pthread_mutex_lock(&_ra.lock);
+    if(_ra.ino == ino && offset >= _ra.off &&
+            (uint64_t)(offset - _ra.off) + (uint64_t)size <= _ra.len) {
+        memcpy(dst, _ra.buf + (offset - _ra.off), (size_t)size);
+        pthread_mutex_unlock(&_ra.lock);
+        return size;
+    }
+    if(_ra.buf == NULL) {
+        _ra.buf = malloc(RA_CAP);
+        if(_ra.buf == NULL) {
+            pthread_mutex_unlock(&_ra.lock);
+            return ext3_read(ext3, inode, dst, size, offset);
+        }
+    }
+    uint32_t want = RA_CAP;
+    if((uint64_t)offset + want > (uint64_t)fsize)
+        want = (uint32_t)((uint64_t)fsize - (uint64_t)offset);
+    if(want < (uint32_t)size)
+        want = (uint32_t)size;
+    int got = ext3_read(ext3, inode, _ra.buf, (int)want, offset);
+    if(got <= 0) {
+        _ra.ino = -1;
+        _ra.len = 0;
+        pthread_mutex_unlock(&_ra.lock);
+        return got;
+    }
+    _ra.ino = ino;
+    _ra.off = offset;
+    _ra.len = (uint32_t)got;
+    int take = size < got ? size : got;
+    memcpy(dst, _ra.buf, (size_t)take);
+    pthread_mutex_unlock(&_ra.lock);
+    return take;
+}
+
+static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
+        void* buf, uint64_t buf_phys, int size, off_t offset, void* p) {
     (void)dev;
 
     ext3_t* ext3 = (ext3_t*)p;
@@ -1000,11 +1139,28 @@ static int sdext_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         size = -1;
 
     if(size > 0) {
-        size = ext3_read(ext3, &inode, buf, size, offset);
+        if(_boot_mode)
+            size = ext3_read(ext3, &inode, buf, size, offset);
+        else if(buf_phys != 0 && ext3->read_blocks_phys != NULL)
+            size = ext3_read_phys(ext3, &inode, buf, buf_phys, size, offset);
+        else
+            size = ra_read(ext3, &inode, ino, buf, size, offset,
+                    (off_t)info->stat.size);
     }
     fs_unlock();
     return size;
 }
+
+static int sdext_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
+        void* buf, int size, off_t offset, void* p) {
+    return sdext_read_inner(dev, fd, from_pid, info, buf, 0, size, offset, p);
+}
+
+static int sdext_read_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
+        void* buf, uint64_t buf_phys, int size, off_t offset, void* p) {
+    return sdext_read_inner(dev, fd, from_pid, info, buf, buf_phys, size, offset, p);
+}
+
 
 /* One lock-held write chunk.  The exclusive fs lock spans synchronous
  * device I/O inside ext3_write, so a single large write (scp uploads
@@ -1033,6 +1189,7 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
             chunk = SDFSD_WRITE_CHUNK;
 
         fs_wrlock();
+        ra_invalidate();
         inode_cache_t* entry = inode_cache_get(ext3, info->node, (uint32_t)ino);
         if(entry == NULL) {
             fs_unlock();
@@ -1085,6 +1242,7 @@ static int sdext_close(vdevice_t* dev, int fd, int from_pid, ewokos_addr_t node,
     ext3_t* ext3 = (ext3_t*)p;
 
     fs_wrlock();
+    ra_invalidate();
     int ret = inode_cache_flush(ext3, node, info);
     if(ret == 0)
         ret = ext3_commit(ext3);
@@ -1123,6 +1281,7 @@ static int sdext_unlink(vdevice_t* dev, fsinfo_t* info, const char* fname, void*
     ext3_t* ext3 = (ext3_t*)p;
 
     fs_wrlock();
+    ra_invalidate();
     int ret = FS_IS_TYPE(info->type, FS_TYPE_DIR) ? ext3_rmdir(ext3, fname) : ext3_unlink(ext3, fname);
     if(ret == 0) {
         /* best effort: the node must go away in vfsd regardless; on ext3
@@ -1311,6 +1470,24 @@ int main(int argc, char** argv) {
             (ext3_has_journal(&ext3) ? "rootfs:ext3" : "rootfs:ext2"));
     dev.mount = sdext_mount;
     dev.read = sdext_read;
+    if(_nvme_mode) {
+        /* Uniform bsp_nvme contract: take the fast paths only where the
+         * machine actually implements them, no machine #ifdefs here. */
+        uint32_t caps = bsp_nvme_caps();
+        if(caps & BSP_NVME_CAP_PHYS) {
+            ext3.read_blocks_phys = nvme_ext_read_blocks_phys;
+            dev.read_phys = sdext_read_phys;
+        }
+        if(caps & BSP_NVME_CAP_SG) {
+            ext3.read_runs_phys = nvme_ext_read_runs_phys;
+            dev.read_phys = sdext_read_phys;
+            _meta_bounce = (char*)dma_alloc_cached(META_BOUNCE_BLOCKS * sd_get_block_size());
+            if (_meta_bounce != NULL) {
+                _meta_bounce_phys = dma_phy_addr((ewokos_addr_t)_meta_bounce);
+                ext3.read_scatter = nvme_ext_read_scatter;
+            }
+        }
+    }
     dev.dev_cntl = sdext_dev_cntl;
     dev.cmd = sdext_cmd;
     dev.write = readonly ? NULL : sdext_write;

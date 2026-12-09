@@ -1,6 +1,7 @@
 #include <ewoksys/devcmd.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/vfs.h>
+#include <ewoksys/dma.h>
 #include <sys/shm.h>
 #include <sys/errno.h>
 #include <unistd.h>
@@ -156,7 +157,7 @@ int dev_open(int dev_pid, int fd, fsinfo_t* info, int oflag) {
 }
 
 #define SHM_ON  256
-#define SHM_MAX (1024*256)
+#define SHM_MAX (1024*1024*16)
 
 /*
  * Per-fd persistent transfer buffer cache.
@@ -196,8 +197,13 @@ static void* get_io_shm(io_shm_t* c, int fd, int dir) {
      * unique per (fd, direction, pid) and stable across calls so the
      * server-side mapping cache stays warm.
      */
+    /* The size tag keeps segments of different SHM_MAX apart: pids recycle,
+     * and shmget() returns an existing keyed segment WITHOUT resizing, so a
+     * leftover smaller segment from an older build would otherwise be handed
+     * back and the transfer would run off its end. */
     key_t key = ((key_t)(fd * IO_SHM_DIRS + dir + 1) << 16) |
-            (getpid() & 0xffff);
+            (getpid() & 0xffff) |
+            ((key_t)((SHM_MAX >> 18) & 0xff) << 24);
     int32_t shm_id = shmget(key, SHM_MAX, 0666|IPC_CREAT);
     if(shm_id == -1)
         return NULL;
@@ -241,13 +247,26 @@ void dev_io_on_fork(void) {
     }
 }
 
+static void* io_copy_half(void* arg) {
+    struct { char* d; const char* s; size_t n; }* j = arg;
+    memcpy(j->d, j->s, j->n);
+    return NULL;
+}
+
 int dev_read(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint32_t size) {
     int32_t shm_id = -1;
     void* shm = NULL;
     io_shm_t* io = NULL;
-    if(size > SHM_MAX)
+    ewokos_addr_t bphys = 0;
+    /* SHM_MAX bounds the bounce segment, not the transfer: a zero-copy read
+     * into a caller DMA buffer never touches shm, so it may be larger. */
+    int zc = (size >= 4194304 &&
+            dma_range_cached((ewokos_addr_t)buf, size, &bphys));
+    if(!zc && size > SHM_MAX)
         size = SHM_MAX;
-    if(size > SHM_ON && fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC) {
+    /* zc: the device fills this DMA buffer directly, and DMA memory is
+     * coherent by contract, so there is nothing to maintain or bounce. */
+    if(!zc && size > SHM_ON && fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC) {
         io = &_io_shm[fd][IO_SHM_READ];
         pthread_mutex_lock(&io->lock);
         shm = get_io_shm(io, fd, IO_SHM_READ);
@@ -268,14 +287,37 @@ int dev_read(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint3
         addi64(&in, offset)->
         addi(&in, shm_id)->
         add(&in, info, sizeof(fsinfo_t));
+    PF->addi64(&in, bphys);
 
     int res = -1;
     if(ipc_call(dev_pid, FS_CMD_READ, &in, &out) == 0) {
         int rd = proto_read_int(&out);
         res = rd;
         if(rd > 0) {
-            if(shm_id != -1 && shm != NULL)
-                memcpy(buf, shm, rd);
+            if(bphys != 0) {
+                /* already in the caller's buffer */
+            }
+            else if(shm_id != -1 && shm != NULL) {
+                /* A single core copies at ~4 GB/s; two halve the time on a
+                 * large transfer, which is the last non-overlapped cost in
+                 * the read path.  Only worth the thread churn when big. */
+                if(rd >= 4194304) {
+                    size_t half = (size_t)rd / 2;
+                    half &= ~(size_t)63;
+                    struct { char* d; const char* s; size_t n; } job = {
+                        (char*)buf + half, (const char*)shm + half,
+                        (size_t)rd - half };
+                    pthread_t t;
+                    if(pthread_create(&t, NULL, io_copy_half, &job) == 0) {
+                        memcpy(buf, shm, half);
+                        pthread_join(t, NULL);
+                    } else {
+                        memcpy(buf, shm, rd);
+                    }
+                } else {
+                    memcpy(buf, shm, rd);
+                }
+            }
             else
                 proto_read_to(&out, buf, rd);
         }
