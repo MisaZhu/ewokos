@@ -196,16 +196,29 @@ static int do_select(int nfds, fd_set *readfds, fd_set *writefds,
          * POSIX: select() returns the total number of bits set across all
          * three descriptor objects, so an fd ready for several conditions is
          * counted once per set it ends up in (not once per fd).
+         *
+         * The output sets MUST be a subset of the input sets. poll() (via
+         * vfs_poll) always reports POLLHUP/POLLERR/POLLNVAL even for fds whose
+         * requested events are 0, so an fd that was never in any input set can
+         * still come back with revents != 0 (e.g. an unregistered stderr that
+         * hung up). Gate every FD_SET on the input membership encoded in
+         * fds[fd].events (POLLIN iff it was in readfds, POLLOUT iff writefds,
+         * POLLERR|POLLNVAL iff exceptfds); otherwise select() would mark an
+         * unwatched fd ready and a caller indexing its own fd table by that
+         * number (lighttpd's select backend) dereferences a NULL slot.
          */
-        if (readfds != NULL && (fds[fd].revents & (POLLIN | POLLHUP)) != 0) {
+        if (readfds != NULL && (fds[fd].events & POLLIN) != 0 &&
+                (fds[fd].revents & (POLLIN | POLLHUP)) != 0) {
             FD_SET(fd, readfds);
             count++;
         }
-        if (writefds != NULL && (fds[fd].revents & POLLOUT) != 0) {
+        if (writefds != NULL && (fds[fd].events & POLLOUT) != 0 &&
+                (fds[fd].revents & POLLOUT) != 0) {
             FD_SET(fd, writefds);
             count++;
         }
-        if (exceptfds != NULL && (fds[fd].revents & (POLLERR | POLLNVAL)) != 0) {
+        if (exceptfds != NULL && (fds[fd].events & (POLLERR | POLLNVAL)) != 0 &&
+                (fds[fd].revents & (POLLERR | POLLNVAL)) != 0) {
             FD_SET(fd, exceptfds);
             count++;
         }
