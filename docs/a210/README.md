@@ -6,22 +6,22 @@
 
 ```mermaid
 flowchart TD
-    GGUF["Llama-3.2-1B Q4_K_M GGUF"] --> LLM["toqr-bench / libllm"]
+    GGUF["Llama-3.2-1B Q4_K_M GGUF"] --> LLM["a210-rvv-bench / libllm"]
     LLM -->|"提交算子与参数"| KUDA["KUDA · kuLaunchKernel"]
-    KUDA --> TOQR["A210 TOQR 后端"]
-    Module["llama-torq-tile.toqr"] -.-> TOQR
-    TOQR -->|"Q4_K / Q6_K GEMV"| Quant["分块重排权重并量化激活<br/>TORQ-Tile 整数微内核"]
-    TOQR -->|"FP32 GEMV、加法、乘法、SiLU"| Float["TORQ-Tile FP32 微内核"]
-    TOQR -->|"RMSNorm、RoPE、注意力、嵌入查表"| Other["适配 libllm 布局的 RVV 算子"]
+    KUDA --> TORQ["A210 TORQ 后端"]
+    Module["llama-torq-tile.toqr"] -.-> TORQ
+    TORQ -->|"Q4_K / Q6_K GEMV"| Quant["分块重排权重并量化激活<br/>TORQ-Tile 整数微内核"]
+    TORQ -->|"FP32 GEMV、加法、乘法、SiLU"| Float["TORQ-Tile FP32 微内核"]
+    TORQ -->|"RMSNorm、RoPE、注意力、嵌入查表"| Other["适配 libllm 布局的 RVV 算子"]
     Quant --> CPU["A210 玄铁 CPU · RVV 1.0"]
     Float --> CPU
     Other --> CPU
     CPU --> Output["libllm 根据 logits 选择下一个 token"]
 ```
 
-**TOQR** 是 EwokOS 的 A210 板级后端，负责按模块、算子名和参数签名选择执行函数。**TORQ-Tile** 是 [玄铁开源的 RISC-V 微内核库](https://github.com/XUANTIE-RV/torq-tile)，采用 Apache-2.0 许可证。注意力的 softmax 也复用了库里的 RVV 指数函数。用户态启用 RVV 后才注册 TOQR 计算设备。
+**TORQ** 是 EwokOS 的 A210 板级后端，负责按模块、算子名和参数签名选择执行函数。**TORQ-Tile** 是 [玄铁开源的 RISC-V 微内核库](https://github.com/XUANTIE-RV/torq-tile)，采用 Apache-2.0 许可证。注意力的 softmax 也复用了库里的 RVV 指数函数。用户态启用 RVV 后才注册 TORQ 计算设备。
 
-在 Q4_K/Q6_K GEMV 中，TOQR 只重排当前计算的权重块，每 256 个激活值动态量化为 INT8，然后调用 TORQ-Tile 微内核，以 FP32 累加并返回结果。GGUF 文件保持原格式。预填充按输入向量调用 GEMV，动态量化可能改变 logits 和生成的 token。
+在 Q4_K/Q6_K GEMV 中，TORQ 只重排当前计算的权重块，每 256 个激活值动态量化为 INT8，然后调用 TORQ-Tile 微内核，以 FP32 累加并返回结果。GGUF 文件保持原格式。预填充按输入向量调用 GEMV，动态量化可能改变 logits 和生成的 token。
 
 ## 1. 准备环境并构建
 
@@ -33,7 +33,7 @@ cd ewokos
 git submodule update --init projects hardwares third_party/torq-tile
 ```
 
-已克隆 EwokOS 时，在主分支执行 `git pull --ff-only`，然后运行同一条子模块命令。`third_party/torq-tile` 固定到 [TORQ-Tile v1.0.0 对应的提交](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2)。A210 构建会从该目录编译所需微内核，把它们静态链接进 `toqr-check` 和 `toqr-bench`。需要指定其他本地源码目录时，可以用 `TOQR_TILE_DIR` 覆盖。
+已克隆 EwokOS 时，在主分支执行 `git pull --ff-only`，然后运行同一条子模块命令。`third_party/torq-tile` 固定到 [TORQ-Tile v1.0.0 对应的提交](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2)。A210 构建会从该目录编译所需微内核，把它们静态链接进 `toqr-check` 和 `a210-rvv-bench`。需要指定其他本地源码目录时，可以用 `TOQR_TILE_DIR` 覆盖。
 
 从仓库根目录构建镜像。
 
@@ -61,7 +61,7 @@ booti ${kernel_addr} - ${dtb_addr}
 ```sh
 uname -a
 /bin/toqr-check
-/bin/toqr-bench --check
+/bin/a210-rvv-bench --check
 ```
 
 `uname -a` 应显示 `zhihe-a210`。自检依次验证向量加法和缓冲区边界、两种量化 GEMV，以及两层 Llama 的抽样 logits、最高分 token 和分发计数。预期串口标记如下。
@@ -112,8 +112,8 @@ booti 0x80200000 0xc8000000:${toqr_rdsize} 0xc7e00000
 两 token 测试覆盖模型加载、预填充和一次后续解码。通过后再运行默认的 96 token 测试。
 
 ```sh
-/bin/toqr-bench /models/model.gguf torq-tile 2
-/bin/toqr-bench /models/model.gguf torq-tile
+/bin/a210-rvv-bench /models/model.gguf torq-tile 2
+/bin/a210-rvv-bench /models/model.gguf torq-tile
 ```
 
 基准使用固定提示词 “Explain in one paragraph why the sky appears blue during the day.”、贪心采样和 512 token 上下文，并忽略 EOS。保留串口输出中的 `TOQR_IDS` 和 `TOQR_BENCH`。两 token 测试应产生两个 ID，报告 `arm=torq-tile`、`gen=2`、`decode_steps=1`，并且 `tile_launches`、`q4k_rvv_launches`、`q6k_rvv_launches` 都大于零。
@@ -125,7 +125,7 @@ booti 0x80200000 0xc8000000:${toqr_rdsize} 0xc7e00000
 ## 常见问题
 
 - **串口未出现登录提示。** 确认 UART4 能与 U-Boot 交互，再检查 DTB 是否匹配、TFTP 传输长度及内存地址。
-- **找不到 `toqr-bench` 或计算设备。** 确认已初始化 `third_party/torq-tile`，再重建镜像和文件系统，并核对用户态 RVV 是否启用。
+- **找不到 `a210-rvv-bench` 或计算设备。** 确认已初始化 `third_party/torq-tile`，再重建镜像和文件系统，并核对用户态 RVV 是否启用。
 - **链接缺少 `fmaxf` 或 `fabs`。** 核对子模块是否处于 EwokOS 主仓库记录的版本。当前构建从 EwokOS openlibm 提供这些符号。
 
 ## 源码位置
@@ -137,4 +137,4 @@ booti 0x80200000 0xc8000000:${toqr_rdsize} 0xc7e00000
 | `llama_ops_rvv.c`、`tile_attention_rvv.c` | 接入 FP32 微内核并实现配套 RVV 算子 |
 | `compile_toqr.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
 
-[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/a82f4be73a1098e1e4ee4251f8d5c180d1420067/zhihe/a210/system/libs/kuda)
+[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/f2a81c6fece4061b3544d02c330be8932a9d5a94/zhihe/a210/system/libs/kuda)

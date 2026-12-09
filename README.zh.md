@@ -34,7 +34,7 @@ Misa.Z <misa.zhu@gmail.com>
 - Qualcomm 8gen3（Adreno 690）上的 Vulkan：`projects/vulkan` 栈在板卡上运行真实的 GPU 图形/计算 dispatch，`vkolddisp` 现在是一个接到 `/bin/shell` 的复古 CRT 终端；一次全屏 GPU 卡死被定位到协作式光栅化器"每个带纹理三角形一个 workgroup"的 dispatch 形态，并通过把全屏覆盖细分为网格 mesh 修复（像素级精确，保留 GPU 路径）
 - 四个真实 GPU 后端共享同一个 **OpenGL ES 2.0 / EGL** 前端：Raspberry Pi 5（VideoCore VII / V3D 7.1）、Raspberry Pi 4/CM4（VideoCore VI / V3D 4.2，`raspix` 镜像）、Qualcomm 8gen3（Adreno 690，mesa freedreno/ir3）和 NVIDIA Jetson Orin Nano（GA10B Ampere，手写 NIR → sm_87 SASS 编译器）—— 同样的 GLES 应用无需改源码即可在 CPU 或任一 GPU 上运行
 - **KUDA**（`projects/kuda`）：兼容 CUDA 驱动 API 的计算层（`kuInit`/`kuModuleLoad`/`kuLaunchKernel`、stream、event、occupancy），拥有机器无关核心、CPU 模拟回退和按机器划分的 BSP 后端；在 Adreno 690 上，其批量化/链式计算 launch 驱动量化 LLM 推理达到约 50 tok/s（Llama-3.2-1B Q4_K_M）和约 15.6 tok/s（Qwen3-4B Q4_K_M），均为板卡实测
-- **玄铁 A210 上的 TORQ-Tile 加速**。KUDA 的 TOQR 后端为玄铁 CPU 提供基于 RVV 1.0 的量化 Llama 推理路径。量化 Q4_K/Q6_K 和 FP32 运算复用 [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) 微内核，其余模型算子也使用 RVV。从仓库根目录运行 `git submodule update --init projects hardwares third_party/torq-tile` 拉取固定版本，A210 构建会自动使用子模块。见 [A210 构建与性能验证说明](docs/a210/README.md)。
+- **玄铁 A210 上的 TORQ-Tile 加速**。KUDA 的 TORQ 后端为玄铁 CPU 提供基于 RVV 1.0 的量化 Llama 推理路径。量化 Q4_K/Q6_K 和 FP32 运算复用 [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) 微内核，其余模型算子也使用 RVV。从仓库根目录运行 `git submodule update --init projects hardwares third_party/torq-tile` 拉取固定版本，A210 构建会自动使用子模块。见 [A210 构建与性能验证说明](docs/a210/README.md)。
 - **OpenCL 1.2**（`projects/opencl`）和 **Vulkan 1.0**（`projects/vulkan`）栈：标准 Khronos 风格 API，始终存在一个 CPU 设备，在有 CL 计算路径的机器（V3D CSD / Adreno）上再加一个 GPU 设备；SPIR-V 在 CPU 上解释执行或转译为片上 GLSL 计算着色器，GPU 子集之外像素级精确地回退到 CPU
 - 新机器移植：`hardwares/qcom/8gen3/`（Radxa Dragon SC8280XP，UEFI + PXE 启动，NVMe rootfs，Adreno 690 GPU + Hexagon NPU）和 `hardwares/nvidia/orin.nano/`（Jetson Orin Nano Tegra234，UEFI 启动，GA10B GPU，完整安全启动链，计算/3D 已板卡验证）
 - AArch64 上的运行时动态加载（`dlopen`/`dlsym`/`dlclose`）：用户空间 ELF 动态加载器（`libdl`），基于新的内核匿名映射窗口，具备真正的按页 **W^X** 权限、cache 同步 syscall，以及构建期生成的宿主 ABI 导出表 —— 已在 `porting.qemu` 上通过自测试启动验证（见[动态库支持](#动态库支持dlopen)）
@@ -262,7 +262,7 @@ ewokos/
 - **`libkuda.a`**（`projects/kuda/libs/kuda`）—— 句柄校验、对象生命周期、launch 参数打包、stream/event/occupancy，并在纯核心构建中提供 **CPU 模拟后端**，运行受支持的模块。
 - **`libkudabsp.a`**（按机器，位于 `hardwares/<vendor>/<hw>/system/libs/kuda`）—— 二进制镜像解析、设备模型和硬件后端。在 **Adreno 690**（`hardwares/qcom/8gen3`）上，模块是预编译的 GLSL 计算算子镜像（`ops.q8b`，由宿主工具从 `.comp` 着色器经 ir3 编译器生成）；launch 走 `g2dd` CL 路径，带**延迟批处理**（小 launch 共享一次驱动往返）、**链式 IB 提交**（每批一次 doorbell + 一次 fence）和 **ring 排队**，使用池化的 DMA/shm 设备内存。该算子层驱动片上量化 LLM 推理（Q4_K GEMV）：板卡实测 Llama-3.2-1B Q4_K_M **约 50 tok/s**、Qwen3-4B Q4_K_M **约 15.6 tok/s**（见 `hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md` 和 `q8b-kuda-test-flow.md`）。
 - 在 **Jetson Orin Nano** 上，`ga10b` 驱动消费真实 `nvcc` 产出的 **sm_87 cubin**，通过 GR 计算通道上的 QMD launch（完整 ACR/GSP 安全启动链、PMU RTOS、FECS/GPCCS 上下文切换和 `vectorAdd` cubin launch 均已板卡验证）；cubin 解析器和 QMD 构建器与 `projects/kuda` 共享。见 `hardwares/nvidia/orin.nano/docs/ga10b-3d-handover.md`。
-- 在 **知合 A210**（`hardwares/zhihe/a210`）上，TOQR 后端把 `.toqr` 模块中的算子绑定到 TORQ-Tile 微内核和配套 RVV 实现。用户态 RVV 可用时才注册计算设备。Q4_K/Q6_K GEMV 会在运行时将激活量化为 INT8，可能改变 logits。[A210 接入指南](docs/a210/README.md)。
+- 在 **知合 A210**（`hardwares/zhihe/a210`）上，TORQ 后端把 `.toqr` 模块中的算子绑定到 TORQ-Tile 微内核和配套 RVV 实现。用户态 RVV 可用时才注册计算设备。Q4_K/Q6_K GEMV 会在运行时将激活量化为 INT8，可能改变 logits。[A210 接入指南](docs/a210/README.md)。
 
 实现详解（核心/BSP 划分、CPU 模拟器、`ops.q8b` 格式、launch 批处理和 LLM 算子集）见 wiki 章节 [28 KUDA：CUDA 兼容计算层](docs/wiki/28-kuda.zh.md)。
 
