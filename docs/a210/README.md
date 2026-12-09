@@ -33,7 +33,7 @@ cd ewokos
 git submodule update --init projects hardwares third_party/torq-tile
 ```
 
-已克隆 EwokOS 时，在主分支执行 `git pull --ff-only`，然后运行同一条子模块命令。`third_party/torq-tile` 固定到 [TORQ-Tile v1.0.0 对应的提交](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2)。A210 构建会从该目录编译所需微内核，把它们静态链接进 `toqr-check` 和 `a210-rvv-bench`。需要指定其他本地源码目录时，可以用 `TOQR_TILE_DIR` 覆盖。
+已克隆 EwokOS 时，在主分支执行 `git pull --ff-only`，然后运行同一条子模块命令。`third_party/torq-tile` 固定到 [TORQ-Tile v1.0.0 对应的提交](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2)。A210 构建会从该目录编译所需微内核，把它们静态链接进 `a210-rvv-check` 和 `a210-rvv-bench`。需要指定其他本地源码目录时，可以用 `TORQ_TILE_DIR` 覆盖。
 
 从仓库根目录构建镜像。
 
@@ -60,25 +60,25 @@ booti ${kernel_addr} - ${dtb_addr}
 
 ```sh
 uname -a
-/bin/toqr-check
+/bin/a210-rvv-check
 /bin/a210-rvv-bench --check
 ```
 
 `uname -a` 应显示 `zhihe-a210`。自检依次验证向量加法和缓冲区边界、两种量化 GEMV，以及两层 Llama 的抽样 logits、最高分 token 和分发计数。预期串口标记如下。
 
 ```text
-TOQR_TORQ_TILE_OK vec_add count=259 launches=2
-TOQR_QUANT_GEMV_OK formats=2 cases=4 rows=17
-TOQR_LLAMA_FIXTURE_OK positions=3 vocab=256
+TORQ_VEC_ADD_OK vec_add count=259 launches=2
+TORQ_QUANT_GEMV_OK formats=2 cases=4 rows=17
+TORQ_LLAMA_FIXTURE_OK positions=3 vocab=256
 ```
 
 ## 3. 用外部文件系统加载完整 GGUF
 
-获取 [Llama-3.2-1B-Instruct-Q4_K_M.gguf](https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/blob/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf)，也可使用 [ModelScope 镜像](https://www.modelscope.cn/models/bartowski/Llama-3.2-1B-Instruct-GGUF/files)。文件应为 807,694,464 字节。设置实际路径后核对 SHA-256，预期为 `6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83`。macOS 可用 `shasum -a 256 "$TOQR_MODEL"` 核对。
+获取 [Llama-3.2-1B-Instruct-Q4_K_M.gguf](https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/blob/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf)，也可使用 [ModelScope 镜像](https://www.modelscope.cn/models/bartowski/Llama-3.2-1B-Instruct-GGUF/files)。文件应为 807,694,464 字节。设置实际路径后核对 SHA-256，预期为 `6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83`。macOS 可用 `shasum -a 256 "$TORQ_MODEL"` 核对。
 
 ```sh
-export TOQR_MODEL="/path/to/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
-sha256sum "$TOQR_MODEL"
+export TORQ_MODEL="/path/to/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
+sha256sum "$TORQ_MODEL"
 ```
 
 核对通过后，从仓库根目录构建。
@@ -88,7 +88,7 @@ make -C hardwares/zhihe/a210/system rootfs model-rootfs
 make -C hardwares/zhihe/a210/kernel ROOTFS="$PWD/system/build_riscv/a210/rootfs.ext2"
 ```
 
-小镜像启动最多使用 128 MiB 的低端 DDR。完整模型通过 U-Boot 传入独立的只读 ext2 文件系统 `system/build_riscv/a210/toqr-model.ext2`，其中模型路径为 `/models/model.gguf`。内核构建的 `ROOTFS` 仍使用小的 `rootfs.ext2`。
+小镜像启动最多使用 128 MiB 的低端 DDR。完整模型通过 U-Boot 传入独立的只读 ext2 文件系统 `system/build_riscv/a210/a210-model.ext2`，其中模型路径为 `/models/model.gguf`。内核构建的 `ROOTFS` 仍使用小的 `rootfs.ext2`。
 
 将本次构建的 Image、模型文件系统和匹配的 DTB 放进 TFTP 目录。下例适用于 DDR 从 `0x80000000` 开始的 4 GiB EVB。先用 `bdinfo` 检查 DRAM 与 U-Boot 的重定位位置，再核对固件保留区。确认 Image、DTB 及其扩展空间、initrd 三者互不重叠且都处于可用地址范围。835 MiB 的示例 initrd 占用 `[0xc8000000, 0xfc300000)`，实际大小变化时重新计算。
 
@@ -98,11 +98,11 @@ tftpboot 0xc7e00000 a210-evb.dtb
 fdt addr 0xc7e00000
 fdt print / compatible
 fdt resize 0x10000
-tftpboot 0xc8000000 toqr-model.ext2
-setenv toqr_rdsize ${filesize}
+tftpboot 0xc8000000 a210-model.ext2
+setenv a210_rdsize ${filesize}
 setenv fdt_high 0xffffffffffffffff
 setenv initrd_high 0xffffffffffffffff
-booti 0x80200000 0xc8000000:${toqr_rdsize} 0xc7e00000
+booti 0x80200000 0xc8000000:${a210_rdsize} 0xc7e00000
 ```
 
 每条加载命令都应成功。保存 initrd 的 `filesize` 后再运行其他加载命令。两个 `*_high` 设置用于按指定地址交接 DTB 和 initrd。启动后应看到 `a210: model bootfs at ...` 和 `guest` 登录提示。
@@ -116,7 +116,7 @@ booti 0x80200000 0xc8000000:${toqr_rdsize} 0xc7e00000
 /bin/a210-rvv-bench /models/model.gguf torq-tile
 ```
 
-基准使用固定提示词 “Explain in one paragraph why the sky appears blue during the day.”、贪心采样和 512 token 上下文，并忽略 EOS。保留串口输出中的 `TOQR_IDS` 和 `TOQR_BENCH`。两 token 测试应产生两个 ID，报告 `arm=torq-tile`、`gen=2`、`decode_steps=1`，并且 `tile_launches`、`q4k_rvv_launches`、`q6k_rvv_launches` 都大于零。
+基准使用固定提示词 “Explain in one paragraph why the sky appears blue during the day.”、贪心采样和 512 token 上下文，并忽略 EOS。保留串口输出中的 `TORQ_IDS` 和 `TORQ_BENCH`。两 token 测试应产生两个 ID，报告 `arm=torq-tile`、`gen=2`、`decode_steps=1`，并且 `tile_launches`、`q4k_rvv_launches`、`q6k_rvv_launches` 都大于零。
 
 `prefill_tps` 衡量提示 token 的处理速度，`decode_tps` 衡量后续解码步数。首个生成 token 来自预填充。对比同一模型时，固定 GGUF、提示词、生成长度和采样设置。记录 CPU 频率和工具链版本，预热后跑五次，分别取两项吞吐的中位数。
 
@@ -135,6 +135,6 @@ booti 0x80200000 0xc8000000:${toqr_rdsize} 0xc7e00000
 | `backend.c`、`llama-torq-tile.toqr` | 模块注册、参数检查和 RVV 分发 |
 | `quant_gemv_rvv.c` | 重排量化权重、量化激活并调用 TORQ-Tile 量化微内核 |
 | `llama_ops_rvv.c`、`tile_attention_rvv.c` | 接入 FP32 微内核并实现配套 RVV 算子 |
-| `compile_toqr.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
+| `compile_torq.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
 
-[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/f2a81c6fece4061b3544d02c330be8932a9d5a94/zhihe/a210/system/libs/kuda)
+[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/8afc018e2f4c83258d92e30a81157443e4f4cd54/zhihe/a210/system/libs/kuda)
