@@ -141,7 +141,9 @@ QEMU_AUDIO_ENABLE ?= yes
 QEMU_SNAPSHOT ?= no
 QEMU_AUDIO_ID ?= audio0
 QEMU_AUDIO_ARGS = -audiodev $(QEMU_AUDIODEV),id=$(QEMU_AUDIO_ID)
-QEMU_HOSTFWD ?= hostfwd=tcp:127.0.0.1:2222-:22
+# Default forwards: ssh (2222->22) plus lighttpd HTTP/HTTPS (8080->80,
+# 8443->443) so the guest web server is reachable from the host browser.
+QEMU_HOSTFWD ?= hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:8443-:443
 ifeq ($(strip $(QEMU_HOSTFWD)),)
 QEMU_NETDEV ?= user,id=net0
 else
