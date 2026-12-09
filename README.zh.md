@@ -262,7 +262,7 @@ ewokos/
 - **`libkuda.a`**（`projects/kuda/libs/kuda`）—— 句柄校验、对象生命周期、launch 参数打包、stream/event/occupancy，并在纯核心构建中提供 **CPU 模拟后端**，运行受支持的模块。
 - **`libkudabsp.a`**（按机器，位于 `hardwares/<vendor>/<hw>/system/libs/kuda`）—— 二进制镜像解析、设备模型和硬件后端。在 **Adreno 690**（`hardwares/qcom/8gen3`）上，模块是预编译的 GLSL 计算算子镜像（`ops.q8b`，由宿主工具从 `.comp` 着色器经 ir3 编译器生成）；launch 走 `g2dd` CL 路径，带**延迟批处理**（小 launch 共享一次驱动往返）、**链式 IB 提交**（每批一次 doorbell + 一次 fence）和 **ring 排队**，使用池化的 DMA/shm 设备内存。该算子层驱动片上量化 LLM 推理（Q4_K GEMV）：板卡实测 Llama-3.2-1B Q4_K_M **约 50 tok/s**、Qwen3-4B Q4_K_M **约 15.6 tok/s**（见 `hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md` 和 `q8b-kuda-test-flow.md`）。
 - 在 **Jetson Orin Nano** 上，`ga10b` 驱动消费真实 `nvcc` 产出的 **sm_87 cubin**，通过 GR 计算通道上的 QMD launch（完整 ACR/GSP 安全启动链、PMU RTOS、FECS/GPCCS 上下文切换和 `vectorAdd` cubin launch 均已板卡验证）；cubin 解析器和 QMD 构建器与 `projects/kuda` 共享。见 `hardwares/nvidia/orin.nano/docs/ga10b-3d-handover.md`。
-- 在 **知合 A210**（`hardwares/zhihe/a210`）上，TORQ 后端把 `.toqr` 模块中的算子绑定到 TORQ-Tile 微内核和配套 RVV 实现。用户态 RVV 可用时才注册计算设备。Q4_K/Q6_K GEMV 会在运行时将激活量化为 INT8，可能改变 logits。[A210 接入指南](docs/a210/README.md)。
+- 在 **知合 A210**（`hardwares/zhihe/a210`）上，TORQ 后端把 `.torq` 模块中的算子绑定到 TORQ-Tile 微内核和配套 RVV 实现。用户态 RVV 可用时才注册计算设备。Q4_K/Q6_K GEMV 会在运行时将激活量化为 INT8，可能改变 logits。[A210 接入指南](docs/a210/README.md)。
 
 实现详解（核心/BSP 划分、CPU 模拟器、`ops.q8b` 格式、launch 批处理和 LLM 算子集）见 wiki 章节 [28 KUDA：CUDA 兼容计算层](docs/wiki/28-kuda.zh.md)。
 

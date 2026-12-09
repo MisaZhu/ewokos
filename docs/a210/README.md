@@ -9,7 +9,7 @@ flowchart TD
     GGUF["Llama-3.2-1B Q4_K_M GGUF"] --> LLM["a210-rvv-bench / libllm"]
     LLM -->|"提交算子与参数"| KUDA["KUDA · kuLaunchKernel"]
     KUDA --> TORQ["A210 TORQ 后端"]
-    Module["llama-torq-tile.toqr"] -.-> TORQ
+    Module["llama-torq-tile.torq"] -.-> TORQ
     TORQ -->|"Q4_K / Q6_K GEMV"| Quant["分块重排权重并量化激活<br/>TORQ-Tile 整数微内核"]
     TORQ -->|"FP32 GEMV、加法、乘法、SiLU"| Float["TORQ-Tile FP32 微内核"]
     TORQ -->|"RMSNorm、RoPE、注意力、嵌入查表"| Other["适配 libllm 布局的 RVV 算子"]
@@ -132,9 +132,9 @@ booti 0x80200000 0xc8000000:${a210_rdsize} 0xc7e00000
 
 | 文件 | 用途 |
 | --- | --- |
-| `backend.c`、`llama-torq-tile.toqr` | 模块注册、参数检查和 RVV 分发 |
+| `backend.c`、`llama-torq-tile.torq` | 模块注册、参数检查和 RVV 分发 |
 | `quant_gemv_rvv.c` | 重排量化权重、量化激活并调用 TORQ-Tile 量化微内核 |
 | `llama_ops_rvv.c`、`tile_attention_rvv.c` | 接入 FP32 微内核并实现配套 RVV 算子 |
 | `compile_torq.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
 
-[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/8afc018e2f4c83258d92e30a81157443e4f4cd54/zhihe/a210/system/libs/kuda)
+[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/13e3a82f4f1e3a960d7e9e08e6d0cc1e50cedac2/zhihe/a210/system/libs/kuda)
