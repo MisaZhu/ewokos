@@ -30,18 +30,12 @@ flowchart TD
 ```sh
 git clone --branch toqr-a210-integration https://github.com/luke-opus/ewokos.git
 cd ewokos
-git submodule update --init projects hardwares
+git submodule update --init projects hardwares third_party/torq-tile
 ```
 
-已有测试分支时，用 `git pull --ff-only` 更新后再同步子模块。另取一份 TORQ-Tile 源码并检出 [v1.0.0 对应的提交](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2)。
+已有测试分支时，用 `git pull --ff-only` 更新后再运行同一条子模块命令。`third_party/torq-tile` 固定到 [TORQ-Tile v1.0.0 对应的提交](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2)。A210 构建会从该目录编译所需微内核，把它们静态链接进 `toqr-check` 和 `toqr-bench`。需要指定其他本地源码目录时，可以用 `TOQR_TILE_DIR` 覆盖。
 
-```sh
-git clone https://github.com/XUANTIE-RV/torq-tile.git ../torq-tile
-git -C ../torq-tile checkout e3fccdf5464c91ba0e2a59bc29b6b912247a81f2
-export TOQR_TILE_DIR="$PWD/../torq-tile"
-```
-
-已有对应版本的源码时，直接将 `TOQR_TILE_DIR` 指向其目录。构建脚本以 freestanding 模式编译所需微内核，静态链接进 `toqr-check` 和 `toqr-bench`。从仓库根目录构建镜像。
+从仓库根目录构建镜像。
 
 ```sh
 make -C hardwares/zhihe/a210/system rootfs
@@ -87,7 +81,7 @@ export TOQR_MODEL="/path/to/Llama-3.2-1B-Instruct-Q4_K_M.gguf"
 sha256sum "$TOQR_MODEL"
 ```
 
-核对通过后，在仍设置了 `TOQR_TILE_DIR` 的环境中构建。
+核对通过后，从仓库根目录构建。
 
 ```sh
 make -C hardwares/zhihe/a210/system rootfs model-rootfs
@@ -131,7 +125,7 @@ booti 0x80200000 0xc8000000:${toqr_rdsize} 0xc7e00000
 ## 常见问题
 
 - **串口未出现登录提示。** 确认 UART4 能与 U-Boot 交互，再检查 DTB 是否匹配、TFTP 传输长度及内存地址。
-- **找不到 `toqr-bench` 或计算设备。** 确认用 `TOQR_TILE_DIR` 重建了镜像和文件系统，并核对用户态 RVV 是否启用。
+- **找不到 `toqr-bench` 或计算设备。** 确认已初始化 `third_party/torq-tile`，再重建镜像和文件系统，并核对用户态 RVV 是否启用。
 - **链接缺少 `fmaxf` 或 `fabs`。** 核对子模块是否与 PR 锁定的版本一致。当前构建从 EwokOS openlibm 提供这些符号。
 
 ## 源码位置
@@ -143,4 +137,4 @@ booti 0x80200000 0xc8000000:${toqr_rdsize} 0xc7e00000
 | `llama_ops_rvv.c`、`tile_attention_rvv.c` | 接入 FP32 微内核并实现配套 RVV 算子 |
 | `compile_toqr.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
 
-[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/2224bd1b8669720cdbdca856f28896cc2c6c5064/zhihe/a210/system/libs/kuda)
+[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/a82f4be73a1098e1e4ee4251f8d5c180d1420067/zhihe/a210/system/libs/kuda)
