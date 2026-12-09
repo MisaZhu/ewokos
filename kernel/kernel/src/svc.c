@@ -428,7 +428,7 @@ static int32_t sys_shm_ctrl(int32_t id, int32_t cmd) {
     return shm_proc_ctrl(cproc, id, cmd);
 }
         
-#define CACHE_OP_MAX_SIZE     (1u << 20)
+#define CACHE_OP_MAX_SIZE     (16u << 20)
 
 static ewokos_addr_t sys_cache_op(ewokos_addr_t vaddr, uint32_t size, uint32_t op) {
     if(size == 0 || size > CACHE_OP_MAX_SIZE || op > ARCH_CACHE_OP_CLEAN_INVAL)
@@ -436,6 +436,19 @@ static ewokos_addr_t sys_cache_op(ewokos_addr_t vaddr, uint32_t size, uint32_t o
     proc_t* cproc = proc_get_proc(get_current_proc());
     if(cproc == NULL || cproc->space == NULL)
         return -1;
+
+    ewokos_addr_t lin_pa;
+    if(dma_linear_range(vaddr, size, &lin_pa)) {
+        ewokos_addr_t page = vaddr & ~(ewokos_addr_t)(PAGE_SIZE - 1u);
+        ewokos_addr_t pa = resolve_phy_address(cproc->space->vm, page);
+        if(pa == 0)
+            return -1;
+        if(pa == (lin_pa & ~(ewokos_addr_t)(PAGE_SIZE - 1u))) {
+            if(arch_cache_op((const void*)P2V(lin_pa), size, op) != 0)
+                return -1;
+            return 0;
+        }
+    }
 
     uint32_t off = 0;
     while(off < size) {
@@ -447,11 +460,30 @@ static ewokos_addr_t sys_cache_op(ewokos_addr_t vaddr, uint32_t size, uint32_t o
         uint32_t chunk = PAGE_SIZE - (uint32_t)(va - page);
         if(chunk > size - off)
             chunk = size - off;
+        /* arch_cache_op ends in a full system barrier, so paying it per page
+           dominates the line loop for big ranges.  DMA buffers are physically
+           contiguous: coalesce them into one call per contiguous run. */
+        uint32_t run = chunk;
+        ewokos_addr_t next_pa = pa + chunk;
+        while(off + run < size) {
+            ewokos_addr_t nva = vaddr + off + run;
+            ewokos_addr_t npage = nva & ~(ewokos_addr_t)(PAGE_SIZE - 1u);
+            ewokos_addr_t npa = resolve_phy_address(cproc->space->vm, npage);
+            if(npa == 0)
+                return -1;
+            if(npa != next_pa)
+                break;
+            uint32_t add = PAGE_SIZE - (uint32_t)(nva - npage);
+            if(add > size - off - run)
+                add = size - off - run;
+            run += add;
+            next_pa += add;
+        }
         /* operate through the direct-map alias so the user mapping's
            attributes are irrelevant to the cache operation itself */
-        if(arch_cache_op((const void*)P2V(pa + (va - page)), chunk, op) != 0)
+        if(arch_cache_op((const void*)P2V(pa + (va - page)), run, op) != 0)
             return -1;
-        off += chunk;
+        off += run;
     }
     return 0;
 }
