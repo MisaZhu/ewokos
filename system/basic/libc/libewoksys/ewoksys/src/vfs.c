@@ -1380,6 +1380,12 @@ int vfs_read_pipe(int fd, ewokos_addr_t node, void* buf, uint32_t size, bool blo
 
 int vfs_read(int fd, fsinfo_t *info, void* buf, uint32_t size) {
     errno = 0;
+    /* Directories are listed with readdir(). The code below keeps no
+     * offset for them, so every read() would start over at offset 0. */
+    if(FS_IS_TYPE(info->type, FS_TYPE_DIR)) {
+        errno = EISDIR;
+        return -1;
+    }
     off_t offset = 0;
     if(FS_IS_TYPE(info->type, FS_TYPE_FILE) ||
             FS_IS_TYPE(info->type, FS_TYPE_CHAR)) {
