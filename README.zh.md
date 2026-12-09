@@ -166,7 +166,7 @@ ewokos/
 | `hardwares/nvidia/orin.nano/` | AArch64 | NVIDIA Jetson Orin Nano（Tegra234） | Bring-up 移植 | GA10B GPU（安全启动 + 计算 + 3D 已板卡验证）、UEFI loader、ramfs 救援 shell、以太网、BPMP/PCIe/I2C/GPIO/SDHCI/xHCI 基础 |
 | `hardwares/x86/` | x86 / x86_64 | PC 风格 QEMU 目标 | 强 | 完整的机器本地内核与系统配方，含 GUI/X 栈 |
 | `hardwares/virt.riscv/` | RISC-V 64 | QEMU RISC-V virt | 内核与桌面 bring-up 良好 | 基础、GUI 和 X 流程齐备；网络集成比 `porting.qemu` 轻 |
-| `hardwares/zhihe/a210/` | RISC-V 64 | 知合 A210，CPU RVV 推理 | 串口和计算适配 | 提供 UART4 和 TORQ-Tile。两层 Llama 通过 QEMU 验证，完整模型待上板验证。 |
+| `hardwares/zhihe/a210/` | RISC-V 64 | 知合 A210，CPU RVV 推理 | 串口和计算适配 | 提供 UART4 和 TORQ-Tile。实板通过自检，Llama 3.2 1B 成功生成 96 个 token。 |
 | `hardwares/miyoo/` | ARM32 | 掌机目标 | 活跃移植 | 音频、图形、存储的定制驱动和掌机特定设置 |
 | `hardwares/orangepi/` | ARM / AArch64 家族 | Orange Pi 板卡工作 | 树内移植 | 内核、系统和板卡打包文件齐备 |
 | `hardwares/lego.ev3/` | ARM32 | LEGO Mindstorms EV3 | 树内移植 | 含 EV3 特定驱动和打包流程 |

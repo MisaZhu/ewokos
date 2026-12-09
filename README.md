@@ -166,7 +166,7 @@ Support below is based on the checked-in source tree and build recipes in this c
 | `hardwares/nvidia/orin.nano/` | AArch64 | NVIDIA Jetson Orin Nano (Tegra234) | Bring-up port | GA10B GPU (secure boot + compute + 3D board-verified), UEFI loader, ramfs rescue shell, Ethernet, BPMP/PCIe/I2C/GPIO/SDHCI/xHCI foundation |
 | `hardwares/x86/` | x86 / x86_64 | PC-style QEMU target | Strong | Full machine-local kernel and system recipes with GUI/X stack |
 | `hardwares/virt.riscv/` | RISC-V 64 | QEMU RISC-V virt | Good kernel and desktop bring-up | Base, GUI, and X flow present; network integration is lighter than `porting.qemu` |
-| `hardwares/zhihe/a210/` | RISC-V 64 | Zhihe A210, CPU RVV inference | Serial and compute bring-up | UART4 and TORQ-Tile. Two-layer Llama checked in QEMU. Full-model board validation pending. |
+| `hardwares/zhihe/a210/` | RISC-V 64 | Zhihe A210, CPU RVV inference | Serial and compute bring-up | UART4 and TORQ-Tile. Board testing passed the self-checks and generated 96 tokens with Llama 3.2 1B. |
 | `hardwares/miyoo/` | ARM32 | Handheld target | Active port | Custom drivers for audio, graphics, storage, and handheld-specific setup |
 | `hardwares/orangepi/` | ARM / AArch64 family | Orange Pi board work | In-tree port | Kernel, system, and board packaging files are present |
 | `hardwares/lego.ev3/` | ARM32 | LEGO Mindstorms EV3 | In-tree port | Includes EV3-specific drivers and packaging flow |
