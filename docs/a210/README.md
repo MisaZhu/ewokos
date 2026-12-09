@@ -1,6 +1,6 @@
 # EwokOS 在 A210 上使用 TORQ-Tile
 
-本指南介绍如何在知合 A210 的玄铁 CPU 上构建和验证 EwokOS 的 RVV 1.0 推理路径。先启动带自检的小镜像，再用 Llama-3.2-1B-Instruct 的 Q4_K_M GGUF 验证完整模型。适用分支见 [EwokOS PR #246](https://github.com/MisaZhu/ewokos/pull/246)。
+本指南介绍如何在知合 A210 的玄铁 CPU 上构建和验证 EwokOS 的 RVV 1.0 推理路径。先启动带自检的小镜像，再用 Llama-3.2-1B-Instruct 的 Q4_K_M GGUF 验证完整模型。
 
 ## 从模型到 CPU
 
@@ -28,12 +28,12 @@ flowchart TD
 构建机需要 Git、GNU Make、Python 3.8+、宿主 C 编译器、`mke2fs` 和 RISC-V bare-metal 工具链。默认前缀是 `riscv64-unknown-elf-`。编译微内核需要 RVV 1.0 的 `__riscv_*` intrinsic 和 C++17 前端。用户态可通过 `CC`、`LD_BIN`、`AR` 指定工具链，`RVV_CC` 可单独指定向量编译器。内核通过 `CROSS_COMPILE` 指定前缀。
 
 ```sh
-git clone --branch toqr-a210-integration https://github.com/luke-opus/ewokos.git
+git clone --branch master https://github.com/MisaZhu/ewokos.git
 cd ewokos
 git submodule update --init projects hardwares third_party/torq-tile
 ```
 
-已有测试分支时，用 `git pull --ff-only` 更新后再运行同一条子模块命令。`third_party/torq-tile` 固定到 [TORQ-Tile v1.0.0 对应的提交](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2)。A210 构建会从该目录编译所需微内核，把它们静态链接进 `toqr-check` 和 `toqr-bench`。需要指定其他本地源码目录时，可以用 `TOQR_TILE_DIR` 覆盖。
+已克隆 EwokOS 时，在主分支执行 `git pull --ff-only`，然后运行同一条子模块命令。`third_party/torq-tile` 固定到 [TORQ-Tile v1.0.0 对应的提交](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2)。A210 构建会从该目录编译所需微内核，把它们静态链接进 `toqr-check` 和 `toqr-bench`。需要指定其他本地源码目录时，可以用 `TOQR_TILE_DIR` 覆盖。
 
 从仓库根目录构建镜像。
 
@@ -126,7 +126,7 @@ booti 0x80200000 0xc8000000:${toqr_rdsize} 0xc7e00000
 
 - **串口未出现登录提示。** 确认 UART4 能与 U-Boot 交互，再检查 DTB 是否匹配、TFTP 传输长度及内存地址。
 - **找不到 `toqr-bench` 或计算设备。** 确认已初始化 `third_party/torq-tile`，再重建镜像和文件系统，并核对用户态 RVV 是否启用。
-- **链接缺少 `fmaxf` 或 `fabs`。** 核对子模块是否与 PR 锁定的版本一致。当前构建从 EwokOS openlibm 提供这些符号。
+- **链接缺少 `fmaxf` 或 `fabs`。** 核对子模块是否处于 EwokOS 主仓库记录的版本。当前构建从 EwokOS openlibm 提供这些符号。
 
 ## 源码位置
 
