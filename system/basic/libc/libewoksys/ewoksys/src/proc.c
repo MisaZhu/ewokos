@@ -248,14 +248,19 @@ static void saveenv() {
         memset(buf, 0, sizeof(buf));
         char* key = buf;
         char* value = buf;
+        int split = 0;
         for(int i= 0;i < sizeof(buf)-1; i++){
             char c = (*env)[i];
             if(c == '\0'){
                 break;
             }
-            else if(c == '='){
+            /* split on the FIRST '=' only: the value may itself contain
+               '=' (CGI QUERY_STRING "j=1", ...); splitting on every '='
+               corrupts the key and the variable is lost across exec */
+            else if(c == '=' && !split){
                 buf[i] = '\0';
                 value = &buf[i+1];
+                split = 1;
             }else{
                 buf[i] = c;
             }

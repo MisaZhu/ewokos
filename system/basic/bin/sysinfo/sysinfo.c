@@ -16,7 +16,9 @@
  * sequences. sshd sessions are pipes (isatty() == 0 even with -tt), so
  * curses is always attempted like vim/wificonf; `sysinfo -l` requests
  * the original plain-text listing for pipes/scripts, and a failed
- * initscr falls back to it as well.
+ * initscr falls back to it as well.  `sysinfo -j` dumps the same
+ * refreshed sample as JSON for the web dashboard (www/sysinfo.html),
+ * which mirrors this curses layout and redraws once per second.
  */
 #include <stdlib.h>
 #include <unistd.h>
@@ -240,6 +242,71 @@ static void plain_list(void) {
         addr_hi(sys_info->mmio.phy_base), addr_lo(sys_info->mmio.phy_base),
         addr_hi(sys_info->mmio.v_base), addr_lo(sys_info->mmio.v_base),
         mmio);
+}
+
+/* ---------------- JSON feed (-j, web dashboard) ---------------- */
+
+/* 16-hex-digit physical address, widened first so 32-bit targets print
+   the same 0x%08x%08x shape the curses view uses */
+static void hex16(ewokos_addr_t v, char* ret) {
+    snprintf(ret, 17, "%08x%08x", addr_hi(v), addr_lo(v));
+}
+
+static void json_list(void) {
+    refresh_data();
+    char hb[17], he[17], db[17], dv[17], mb[17], mv[17], rb[17], re[17];
+    hex16(cur.core_base, hb);
+    hex16(cur.info.allocable_phy_mem_base, he);
+    hex16(cur.info.sys_dma.phy_base, db);
+    hex16(cur.info.sys_dma.v_base, dv);
+    hex16(cur.info.mmio.phy_base, mb);
+    hex16(cur.info.mmio.v_base, mv);
+    hex16(cur.info.allocable_phy_mem_top, rb);
+    hex16(cur.reserved_end, re);
+
+    printf("{\"machine\":\"%s\",\"arch\":\"%s\",\"page_k\":%u,"
+            "\"cores\":%u,\"uptime_us\":%llu,\"svc_total\":%u,\"core_busy\":[",
+            cur.info.machine, cur.info.arch, cur.info.page_size/1024,
+            cur.info.cores, (unsigned long long)cur.st.kernel_usec,
+            cur.st.svc_total);
+    uint32_t cores = cur.info.cores;
+    if(cores > MAX_CORE_NUM)
+        cores = MAX_CORE_NUM;
+    for(uint32_t i = 0; i < cores; i++) {
+        uint32_t busy = cur.info.core_procs[i]/10000 + cur.info.core_kernels[i]/10000;
+        if(busy > 100)
+            busy = 100;
+        printf("%s%u", i ? "," : "", busy);
+    }
+    printf("],\"mem\":{\"used\":%llu,\"managed\":%llu,\"core\":%llu,"
+            "\"heap_used\":%llu,\"heap_total\":%llu,"
+            "\"kmalloc_used\":%llu,\"kmalloc_cap\":%llu,"
+            "\"dma_used\":%llu,\"dma_size\":%llu,\"shm\":%llu,"
+            "\"firmware\":%llu,\"free\":%llu,\"free_alloc\":%llu,"
+            "\"phy_total\":%llu,\"usable\":%llu,"
+            "\"reserved\":%llu,\"gap\":%llu},",
+            (unsigned long long)cur.used_total,
+            (unsigned long long)cur.managed,
+            (unsigned long long)cur.core,
+            (unsigned long long)(cur.used_total > cur.core ? cur.used_total - cur.core : 0),
+            (unsigned long long)cur.heap_ram,
+            (unsigned long long)cur.kmalloc_used,
+            (unsigned long long)cur.kmalloc_cap,
+            (unsigned long long)cur.st.dma_used,
+            (unsigned long long)cur.info.sys_dma.size,
+            (unsigned long long)cur.st.mem.shared,
+            (unsigned long long)cur.fw_reserved,
+            (unsigned long long)cur.free_total,
+            (unsigned long long)cur.free_allocable,
+            (unsigned long long)cur.info.total_phy_mem_size,
+            (unsigned long long)cur.info.total_usable_mem_size,
+            (unsigned long long)cur.reserved,
+            (unsigned long long)cur.gap);
+    printf("\"map\":{\"core_base\":\"%s\",\"alloc_base\":\"%s\","
+            "\"alloc_top\":\"%s\",\"reserved_end\":\"%s\","
+            "\"dma_phy\":\"%s\",\"dma_v\":\"%s\","
+            "\"mmio_phy\":\"%s\",\"mmio_v\":\"%s\"}}\n",
+            hb, he, rb, re, db, dv, mb, mv);
 }
 
 /* ---------------- drawing ---------------- */
@@ -535,6 +602,11 @@ int main(int argc, char** argv) {
     /* `sysinfo -l`: original one-shot plain listing for pipes/scripts */
     if(argc > 1 && strcmp(argv[1], "-l") == 0) {
         plain_list();
+        return 0;
+    }
+    /* `sysinfo -j`: one-shot JSON sample for the web dashboard */
+    if(argc > 1 && strcmp(argv[1], "-j") == 0) {
+        json_list();
         return 0;
     }
 
