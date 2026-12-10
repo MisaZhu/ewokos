@@ -14,6 +14,12 @@ OPENLIBM_ARCH_DIR := amd64
 endif
 ifeq ($(ARCH),riscv)
 OPENLIBM_ARCH_DIR := riscv64
+# riscv 用硬件 fsqrt 覆盖软件位操作实现;需 -fno-math-errno,
+# 否则 clang 把 __builtin_sqrtf 编成 errno 自调用而非 fsqrt 指令
+SQRT_OBJS = $(ARCH)/riscv64/sqrtf.o
+$(ARCH)/riscv64/sqrtf.o: CFLAGS += -fno-math-errno
+else
+SQRT_OBJS = $(ARCH)/src/e_sqrt.o $(ARCH)/src/e_sqrtf.o
 endif
 
 LIB_LIBOPENLIBM_OBJS = $(ARCH)/$(OPENLIBM_ARCH_DIR)/fenv.o \
@@ -60,8 +66,7 @@ LIB_LIBOPENLIBM_OBJS = $(ARCH)/$(OPENLIBM_ARCH_DIR)/fenv.o \
 	$(ARCH)/src/e_remainderf.o \
 	$(ARCH)/src/e_sinh.o \
 	$(ARCH)/src/e_sinhf.o \
-	$(ARCH)/src/e_sqrt.o \
-	$(ARCH)/src/e_sqrtf.o \
+	$(SQRT_OBJS) \
 	$(ARCH)/src/k_cos.o \
 	$(ARCH)/src/k_cosf.o \
 	$(ARCH)/src/k_exp.o \
