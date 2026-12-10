@@ -123,6 +123,9 @@ int execvp(const char *file, char *const argv[]);
 int execl(const char *pathname, const char *arg, ...);
 
 int chdir(const char *path);
+int fchdir(int fd);
+/* EwokOS has no supplementary group list; setgroups() is a validated no-op. */
+int setgroups(size_t size, const gid_t *list);
 char *getcwd(char *buf, size_t size);
 int chown(const char *pathname, int uid, int gid);
 int unlink(const char *pathname);

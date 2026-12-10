@@ -405,7 +405,7 @@ sock_bind(int id, const struct sockaddr *addr, int addrlen)
         case AF_INET:
             ep.addr = ((struct sockaddr_in *)addr)->sin_addr;
             ep.port = ((struct sockaddr_in *)addr)->sin_port;
-            return tcp_bind(s->desc, &ep);
+            return tcp_bind(s->desc, &ep, s->reuseaddr);
         }
         return -1;
     case SOCK_DGRAM:
@@ -610,6 +610,12 @@ sock_setsockopt(int id, int level, int optname, const void *optval, int optlen)
     
     if (level == SOL_SOCKET) {
         switch (optname) {
+        case SO_REUSEADDR:
+            if (optlen == sizeof(int)) {
+                s->reuseaddr = *(const int *)optval ? 1 : 0;
+                return 0;
+            }
+            break;
         case SO_RCVTIMEO:
             if (optlen == sizeof(struct timeval)) {
                 struct timeval *timeout = (struct timeval *)optval;
@@ -621,6 +627,19 @@ sock_setsockopt(int id, int level, int optname, const void *optval, int optlen)
             if (optlen == sizeof(struct timeval)) {
                 struct timeval *timeout = (struct timeval *)optval;
                 memcpy(&s->snd_timeout, timeout, sizeof(struct timeval));
+                return 0;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    else if (level == IPPROTO_TCP) {
+        switch (optname) {
+        case TCP_NODELAY:
+            if (optlen == sizeof(int)) {
+                /* No Nagle in this stack; store for getsockopt() only. */
+                s->nodelay = *(const int *)optval ? 1 : 0;
                 return 0;
             }
             break;
@@ -660,6 +679,13 @@ sock_getsockopt(int id, int level, int optname, void *optval, int *optlen)
             }
             break;
         }
+        case SO_REUSEADDR:
+            if (*optlen >= sizeof(int)) {
+                *(int *)optval = s->reuseaddr;
+                *optlen = sizeof(int);
+                return 0;
+            }
+            break;
         case SO_RCVTIMEO:
             if (*optlen >= sizeof(struct timeval)) {
                 memcpy(optval, &s->rcv_timeout, sizeof(struct timeval));
@@ -671,6 +697,19 @@ sock_getsockopt(int id, int level, int optname, void *optval, int *optlen)
             if (*optlen >= sizeof(struct timeval)) {
                 memcpy(optval, &s->snd_timeout, sizeof(struct timeval));
                 *optlen = sizeof(struct timeval);
+                return 0;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    else if (level == IPPROTO_TCP) {
+        switch (optname) {
+        case TCP_NODELAY:
+            if (*optlen >= sizeof(int)) {
+                *(int *)optval = s->nodelay;
+                *optlen = sizeof(int);
                 return 0;
             }
             break;

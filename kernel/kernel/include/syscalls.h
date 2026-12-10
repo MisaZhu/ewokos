@@ -222,17 +222,20 @@ enum {
 	 * Runs left unfreed at process exit are reclaimed by proc_funeral. */
 	SYS_FREE_PHY_CONTIG,
 
-	/* Cache maintenance on a user range, for drivers that keep a DMA buffer
-	 * cacheable. EL0 cannot run DC CVAC/CIVAC/IVAC on EwokOS, so a driver has
-	 * no other way to publish CPU-written bytes to the device or to drop
-	 * lines the device has overwritten. arg0 = user vaddr, arg1 = size,
+	/* Cache maintenance on a user range. EL0 cannot run DC CVAC/CIVAC/IVAC
+	 * on EwokOS, so this is the only way to publish CPU-written bytes or drop
+	 * stale lines for memory the kernel does NOT guarantee coherent (ordinary
+	 * heap, MMIO-adjacent buffers). DMA allocations are coherent by contract
+	 * and must not be maintained here. arg0 = user vaddr, arg1 = size,
 	 * arg2 = 0 clean / 1 invalidate / 2 clean+invalidate. Returns 0 or -1. */
 	SYS_CACHE_OP,
 
 	/* Like SYS_DMA_ALLOC, but the returned buffer is mapped Write-Back so
-	 * the CPU can read device-written data at cached speed.  The driver must
-	 * invalidate the destination range (SYS_CACHE_OP) before a device write
-	 * and clean it after a CPU write, since the device bypasses the cache. */
+	 * the CPU can read device-written data at cached speed.  DMA memory is
+	 * coherent by contract: the kernel maps it Inner-Shareable Normal (see
+	 * set_pte_flags), so a coherent master's accesses snoop the CPU caches
+	 * and neither side needs cache maintenance.  Drivers must NOT invalidate
+	 * or clean DMA ranges - it is redundant work on the hot path. */
 	SYS_DMA_ALLOC_CACHED,
 	SYS_CALL_NUM
 };

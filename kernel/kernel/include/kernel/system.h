@@ -41,6 +41,13 @@ extern void dcache_clean_code_range(const void* start, uint32_t size);
 extern void dcache_flush_range(const void* start, uint32_t size);
 extern void dcache_inval_range(const void* start, uint32_t size);
 extern void invalidate_icache_all(void);
+/* SYS_CACHE_OP's per-line data cache operation on a kernel address range.
+   Returns 0 when the range was operated on, -1 when this architecture has no
+   such operation. */
+#define ARCH_CACHE_OP_CLEAN        0u
+#define ARCH_CACHE_OP_INVAL        1u
+#define ARCH_CACHE_OP_CLEAN_INVAL  2u
+extern int arch_cache_op(const void* start, uint32_t size, uint32_t op);
 
 #ifdef KERNEL_SMP
 #include <kernel/smp/ipi.h>

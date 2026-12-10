@@ -38,7 +38,7 @@ tcp_pcb_gen(int id);
 extern int
 tcp_open(void);
 extern int
-tcp_bind(int id, struct ip_endpoint *local);
+tcp_bind(int id, struct ip_endpoint *local, int reuseaddr);
 extern int
 tcp_connect(int id, struct ip_endpoint *foreign);
 extern int

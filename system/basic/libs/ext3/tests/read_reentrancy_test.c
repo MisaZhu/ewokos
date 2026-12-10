@@ -77,6 +77,26 @@ static void check_bytes(const char *buf, unsigned n, char expected) {
     for (unsigned i = 0; i < n; i++) assert(buf[i] == expected);
 }
 
+static char *sg_dst;
+static unsigned sg_runs, sg_calls;
+
+/* Stand-in for the device: fill each extent at its own buffer offset. */
+static int32_t sg_read_runs(const ext3_sg_run_t *runs, uint32_t n) {
+    uint32_t bytes = ext3_block_size(&fs);
+    sg_calls++;
+    for (uint32_t i = 0; i < n; i++) {
+        assert(runs[i].blocks > 0);
+        uint64_t off = runs[i].buf_phys - 0x100000;
+        for (uint32_t b = 0; b < runs[i].blocks; b++) {
+            char tmp[EXT3_MAX_BLOCK_SIZE];
+            assert(read_disk((int32_t)(runs[i].block + b), tmp) == 0);
+            memcpy(sg_dst + off + (uint64_t)b * bytes, tmp, bytes);
+        }
+        sg_runs++;
+    }
+    return 0;
+}
+
 int main(void) {
     for (unsigned log = 0; log <= 2; log++) {
         memset(&fs, 0, sizeof(fs));
@@ -94,6 +114,7 @@ int main(void) {
         /* Includes both the aligned fast path and a partial-block read. */
         for (int partial = 0; partial <= 1; partial++) {
             _cached_indirect_blk = _cached_indirect_dirty = 0;
+            for (unsigned _i = 0; _i < EXT3_IND_CACHE; _i++) _ind_cache[_i].blk = 0;
             nest_read = 1;
             unsigned n = partial ? bytes - 17 : bytes;
             assert(ext3_read(&fs, &inode, data, n, 12 * bytes + partial) == (int)n);
@@ -103,6 +124,7 @@ int main(void) {
 
         /* A sequential request should fetch its indirect block only once. */
         _cached_indirect_blk = _cached_indirect_dirty = 0;
+        for (unsigned _i = 0; _i < EXT3_IND_CACHE; _i++) _ind_cache[_i].blk = 0;
         indirect_reads = 0;
         assert(ext3_read(&fs, &inode, data, 4 * bytes, 12 * bytes) == (int)(4 * bytes));
         check_bytes(data, 4 * bytes, 'A');
@@ -120,6 +142,7 @@ int main(void) {
         assert(ext3_read(&fs, &inode, data, bytes, 12 * bytes) == (int)bytes);
         check_bytes(data, bytes, 'C');
         _cached_indirect_blk = _cached_indirect_dirty = 0;
+        for (unsigned _i = 0; _i < EXT3_IND_CACHE; _i++) _ind_cache[_i].blk = 0;
         /* Doubly indirect sequential reads need two index reads, not two
          * per data block (including speculative contiguous-run lookahead). */
         unsigned entries = bytes / 4;
@@ -127,15 +150,18 @@ int main(void) {
         inode.i_size = (12 + entries + entries * 2) * bytes;
         other = inode;
         other.i_block[13] = 11;
+        for (unsigned _i = 0; _i < EXT3_IND_CACHE; _i++) _ind_cache[_i].blk = 0;
         indirect_reads = 0;
         assert(ext3_read(&fs, &inode, data, 4 * bytes, (12 + entries) * bytes) == (int)(4 * bytes));
         check_bytes(data, 4 * bytes, 'A');
         assert(indirect_reads == 2);
         /* Crossing a leaf boundary reuses its parent and refreshes the leaf. */
+        for (unsigned _i = 0; _i < EXT3_IND_CACHE; _i++) _ind_cache[_i].blk = 0;
         indirect_reads = 0;
         assert(ext3_read(&fs, &inode, data, 4 * bytes, (12 + entries * 2 - 2) * bytes) == (int)(4 * bytes));
         check_bytes(data, 4 * bytes, 'A');
         assert(indirect_reads == 3);
+        for (unsigned _i = 0; _i < EXT3_IND_CACHE; _i++) _ind_cache[_i].blk = 0;
         nest_read = 1;
         assert(ext3_read(&fs, &inode, data, bytes, (12 + entries) * bytes) == (int)bytes);
         check_bytes(data, bytes, 'A');
@@ -149,12 +175,45 @@ int main(void) {
         inode.i_block[14] = 30;
         ext3_read_map_t map = {0};
         int32_t mapped = 0;
+        for (unsigned _i = 0; _i < EXT3_IND_CACHE; _i++) _ind_cache[_i].blk = 0;
         indirect_reads = 0;
         for(unsigned i = 0; i < 4; i++) {
             assert(ext3_map_data_block(&fs, &inode, 12 + entries + entries * entries + i, &mapped, &map) == 0);
             assert(mapped == (int32_t)(10000 + i));
         }
         assert(indirect_reads == 3);
+        /* Scattered phys read: one extent per block, so the run list must be
+         * collected, flushed and accounted without losing or reordering data. */
+        {
+            static char sgbuf[16 * EXT3_MAX_BLOCK_SIZE];
+            for (unsigned _i = 0; _i < EXT3_IND_CACHE; _i++) _ind_cache[_i].blk = 0;
+            _cached_indirect_blk = 1;
+            _cached_indirect_dirty = 1;
+            for (unsigned i = 0; i < entries; i++)
+                _cached_indirect_block[i] = (i % 2) ? 20000 + i : 10000 + i;
+            inode.i_block[12] = 1;
+            inode.i_block[13] = 0;
+            inode.i_block[14] = 0;
+            inode.i_size = (12 + 16) * bytes;
+            sg_dst = sgbuf;
+            sg_runs = sg_calls = 0;
+            fs.read_runs_phys = sg_read_runs;
+            assert(ext3_read_phys(&fs, &inode, sgbuf, 0x100000,
+                    16 * bytes, 12 * bytes) == (int)(16 * bytes));
+            for (unsigned i = 0; i < 16 * bytes; i++)
+                assert(sgbuf[i] == ((i / bytes) % 2 ? 'B' : 'A'));
+            assert(sg_runs == 16 && sg_calls >= 1);
+            /* A sub-block tail must flush the queued extents first. */
+            sg_runs = sg_calls = 0;
+            assert(ext3_read_phys(&fs, &inode, sgbuf, 0x100000,
+                    2 * bytes + 17, 12 * bytes) == (int)(2 * bytes + 17));
+            for (unsigned i = 0; i < 2 * bytes; i++)
+                assert(sgbuf[i] == ((i / bytes) % 2 ? 'B' : 'A'));
+            assert(sg_runs == 2);
+            fs.read_runs_phys = NULL;
+            _cached_indirect_blk = _cached_indirect_dirty = 0;
+            for (unsigned _i = 0; _i < EXT3_IND_CACHE; _i++) _ind_cache[_i].blk = 0;
+        }
         printf("ext3 read reentrancy: %u-byte blocks PASS\n", bytes);
     }
     return 0;

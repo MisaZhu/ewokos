@@ -398,8 +398,15 @@ static void do_dup(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, void
  * Only do_read/do_write use this: do_read_block's client still allocates an
  * ephemeral IPC_PRIVATE segment per call (new id each time), so caching there
  * would never hit and would just pin dead segments.
+ *
+ * Slots are few and cold entries are dropped: every cached slot pins a whole
+ * client bounce segment in the kernel, so a wide cache with no idle release
+ * turned an idle board's shm into hundreds of MB of empty transfer buffers.
  */
-#define SHM_CACHE_NUM 16
+#define SHM_CACHE_NUM 4
+/* an entry untouched for this many requests is cold: detach it so a dead
+   client's segment can die instead of being pinned by a warm-looking cache */
+#define SHM_CACHE_COLD 64
 typedef struct {
     int32_t  shm_id;
     void*    addr;
@@ -431,6 +438,20 @@ static void* shm_cache_get(int32_t shm_id) {
         return NULL;
 
     pthread_mutex_lock(&_shm_lock);
+    /* drop cold unpinned entries first: a cached mapping holds a kernel ref
+       on the client's segment, so dead clients' buffers die only once the
+       cache lets go (request-count aged, no clock syscall on the IO path) */
+    for(int i=0; i<SHM_CACHE_NUM; i++) {
+        if(_shm_cache[i].addr != NULL && _shm_cache[i].pins == 0 &&
+                (_shm_cache_tick - _shm_cache[i].lru) > SHM_CACHE_COLD) {
+            void* cold = _shm_cache[i].addr;
+            _shm_cache[i].addr = NULL;
+            _shm_cache[i].shm_id = -1;
+            pthread_mutex_unlock(&_shm_lock);
+            shmdt(cold);
+            pthread_mutex_lock(&_shm_lock);
+        }
+    }
     int free_i = -1, lru_i = -1;
     uint32_t lru_min = 0xffffffff;
     for(int i=0; i<SHM_CACHE_NUM; i++) {
@@ -501,6 +522,10 @@ static void do_read(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, voi
     int32_t rd = -1;
 
     proto_read_to(in, &seed_info, sizeof(fsinfo_t));
+    /* appended after fsinfo so older clients/servers stay compatible */
+    uint64_t bphys = 0;
+    if(in->size > in->offset)
+        bphys = (uint64_t)proto_read_int64(in);
     if(dev_fetch_file_seeded(fd, from_pid, node, &seed_info, &finfo) != 0) {
         PF->addi(out, -1);
         return;
@@ -513,7 +538,13 @@ static void do_read(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, voi
 
     if(dev != NULL && dev->read != NULL) {
         void* buf;
-        if(shm_id == -1) {
+        if(bphys != 0) {
+            /* the device fills the caller's own DMA buffer; this process
+             * never dereferences buf, it only needs to be non-NULL */
+            static char zc_dummy;
+            buf = &zc_dummy;
+        }
+        else if(shm_id == -1) {
             if(size > READ_BUF_SIZE)
                 buf = malloc(size);
             else
@@ -527,12 +558,16 @@ static void do_read(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, voi
             PF->addi(out, -1);
         }
         else {
-            rd = dev->read(dev, fd, from_pid, &finfo, buf, size, offset, p);
+            if(bphys != 0 && dev->read_phys != NULL)
+                rd = dev->read_phys(dev, fd, from_pid, &finfo, buf, bphys,
+                        size, offset, p);
+            else
+                rd = dev->read(dev, fd, from_pid, &finfo, buf, size, offset, p);
             PF->addi(out, rd);
             if(rd > 0) {
                 if(rd > size)
                     rd = size;
-                if(shm_id == -1) {
+                if(shm_id == -1 && bphys == 0) {
                     PF->add(out, buf, rd);
                 }
             }
@@ -541,7 +576,7 @@ static void do_read(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, voi
             }
 
             /* cached shm stays mapped; only free the malloc fallback */
-            if(shm_id == -1 && buf != buffer)
+            if(shm_id == -1 && bphys == 0 && buf != buffer)
                 free(buf);
         }
         if(shm_id != -1)

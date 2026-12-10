@@ -41,6 +41,9 @@ typedef struct st_vdevice {
 	int (*create)(struct st_vdevice* dev, int from_pid, fsinfo_t *info_to, fsinfo_t* info, void* p);
 	int (*close)(struct st_vdevice* dev, int fd, int from_pid, ewokos_addr_t node, fsinfo_t* fsinfo, void* p);
 	int (*read)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* info, void* buf, int size, off_t offset, void* p);
+	/* optional zero-copy read: buf_phys is the DMA-reachable physical address
+	 * of buf, 0 when unavailable. */
+	int (*read_phys)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* info, void* buf, uint64_t buf_phys, int size, off_t offset, void* p);
 	int (*write)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* info, const void* buf, int size, off_t offset, void* p);
 	int (*read_block)(struct st_vdevice* dev, int from_pid, void* buf, int size, int index, void* p);
 	int (*write_block)(struct st_vdevice* dev, int from_pid, const void* buf, int size, int index, void* p);

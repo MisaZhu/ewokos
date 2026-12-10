@@ -32,3 +32,20 @@ uint32_t bsp_nvme_get_block_size(void) {
 int32_t bsp_nvme_flush(void) {
     return 0;
 }
+
+/* Zero-copy / scattered read: not implemented on this machine.  Reporting no
+ * capability bits makes generic consumers use the ordinary read path. */
+int32_t bsp_nvme_read_phys(uint64_t start_lba, void* buf, uint64_t buf_phys,
+		uint32_t count) {
+    (void)start_lba; (void)buf; (void)buf_phys; (void)count;
+    return -1;
+}
+
+int32_t bsp_nvme_read_sg(const bsp_nvme_sg_t* segs, uint32_t nseg) {
+    (void)segs; (void)nseg;
+    return -1;
+}
+
+uint32_t bsp_nvme_caps(void) {
+    return 0;
+}

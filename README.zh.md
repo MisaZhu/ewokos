@@ -10,7 +10,7 @@ EwokOS 是一个**为 AI 时代边缘计算准备的**轻量级微内核操作�
 
 ## 作者
 
-Misa.Z <misa.zhu@gmail.com>
+Misa.Z 
 
 ## 仓库内容
 

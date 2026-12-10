@@ -423,6 +423,46 @@ void vfs_fullname(const char* fname, char* ret, uint32_t len) {
     str_free(fullname);
 }
 
+int vfs_fd_fullname(int fd, char* ret, uint32_t len) {
+    fsinfo_t info;
+    if(vfs_get_by_fd(fd, &info) != 0)
+        return -1;
+
+    /* Build the path backwards from the node up to the root, then copy
+     * it out front-to-back.  The walk stops when vfsd reports no parent
+     * (the root) or hands back the node itself. */
+    char buf[FS_FULL_NAME_MAX+1];
+    uint32_t pos = FS_FULL_NAME_MAX;
+    buf[pos] = 0;
+    int depth = 0;
+    while(depth++ < 64) {
+        uint32_t nlen = strlen(info.name);
+        if(nlen == 0 || strcmp(info.name, "/") == 0)
+            break;
+        if(pos < nlen + 1)
+            return -1;
+        pos -= nlen;
+        memcpy(buf + pos, info.name, nlen);
+        buf[--pos] = '/';
+
+        fsinfo_t parent;
+        if(vfs_get_parent_by_node(info.node, &parent) != 0)
+            break;
+        if(parent.node == info.node)
+            break;
+        info = parent;
+    }
+    if(pos == FS_FULL_NAME_MAX) { /* the node was the root itself */
+        buf[--pos] = '/';
+        buf[pos+1] = 0;
+    }
+    if(len == 0)
+        return -1;
+    strncpy(ret, buf + pos, len - 1);
+    ret[len-1] = 0;
+    return 0;
+}
+
 int vfs_open(fsinfo_t* info, int oflag) {
     proto_t in, out;
     PF->format(&in, "m,i", info, sizeof(fsinfo_t), (ewokos_addr_t)oflag);
@@ -1380,6 +1420,12 @@ int vfs_read_pipe(int fd, ewokos_addr_t node, void* buf, uint32_t size, bool blo
 
 int vfs_read(int fd, fsinfo_t *info, void* buf, uint32_t size) {
     errno = 0;
+    /* Directories are listed with readdir(). The code below keeps no
+     * offset for them, so every read() would start over at offset 0. */
+    if(FS_IS_TYPE(info->type, FS_TYPE_DIR)) {
+        errno = EISDIR;
+        return -1;
+    }
     off_t offset = 0;
     if(FS_IS_TYPE(info->type, FS_TYPE_FILE) ||
             FS_IS_TYPE(info->type, FS_TYPE_CHAR)) {

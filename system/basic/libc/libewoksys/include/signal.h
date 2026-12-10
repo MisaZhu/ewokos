@@ -15,6 +15,13 @@
  * numbers are all >= SYS_SIG_NUM, so signal()/sigaction() treat them as
  * invalid and become inert no-ops rather than aliasing the two real signals.
  */
+/*
+ * SIGHUP cannot use its usual number 1: that slot is SYS_SIG_KILL, which
+ * SIGTERM/SIGKILL already alias, and a shared value breaks switch statements
+ * that case on both (e.g. lighttpd's signal_handler).  9 is unused here, so
+ * SIGHUP takes it; like the other names below it is an inert no-op.
+ */
+#define SIGHUP    9
 #define SIGINT    2
 #define SIGQUIT   3
 #define SIGILL    4
@@ -98,6 +105,17 @@ struct sigaction {
 #define SA_RESTART   0x01
 #define SA_INTERRUPT 0x02
 #define SA_RESETHAND 0x04
+/*
+ * Remaining POSIX sa_flags constants.  sigaction() stores sa_flags but the
+ * kernel-side delivery path does not act on them yet; they exist so ported
+ * code (e.g. lighttpd's SA_NOCLDSTOP/SA_NODEFER usage) compiles unchanged.
+ * SA_SIGINFO is deliberately NOT defined: struct sigaction has no
+ * sa_sigaction member and the kernel cannot deliver siginfo_t, so ported
+ * code must take its plain sa_handler fallback path.
+ */
+#define SA_NOCLDSTOP 0x08
+#define SA_NOCLDWAIT 0x10
+#define SA_NODEFER   0x20
 
 #undef SIG_DFL
 #undef SIG_IGN

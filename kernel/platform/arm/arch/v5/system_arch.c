@@ -69,6 +69,13 @@ void dcache_flush_range(const void* start, uint32_t size) {
     __dcache_flush_range((ewokos_addr_t)start, (ewokos_addr_t)start + size);
 }
 
+int arch_cache_op(const void* start, uint32_t size, uint32_t op) {
+    (void)start;
+    (void)size;
+    (void)op;
+    return -1;
+}
+
 void flush_tlb_addr(ewokos_addr_t addr) {
     /* ARMv5/v6 lack the ARMv7 table-line publish path, so keep the original
      * whole D-cache clean plus TLB invalidate; a bare TLBI would leave dirty

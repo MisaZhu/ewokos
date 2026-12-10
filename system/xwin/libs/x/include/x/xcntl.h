@@ -48,7 +48,14 @@ enum {
 	X_DCNTL_NEXT_FOCUS,
 	X_DCNTL_CLOSE_FOCUS,
 	X_DCNTL_LAUNCHER,
-	X_DCNTL_GET_EVT_NODE
+	X_DCNTL_GET_EVT_NODE,
+	/*query the global pointer position (three ints: validity marker 1,
+	  then x, y in desktop pixels).  Mouse events are routed only to the
+	  window under the pointer, so a client that needs the position while
+	  the pointer is elsewhere (the NX11 XQueryPointer poll, classic xeyes)
+	  asks for it here instead.  An old server returns an empty proto, so
+	  the marker lets the client fall back instead of reading (0,0).*/
+	X_DCNTL_GET_POINTER
 };
 
 enum {

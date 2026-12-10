@@ -49,6 +49,8 @@ static inline int ext3_is_readonly(const ext3_t* ext3) {
  * superblock.  Returns EXT3_PROBE_EXT3, EXT3_PROBE_EXT2 or
  * EXT3_PROBE_NONE (not an ext filesystem).
  */
+int32_t ext3_read_phys(ext3_t* ext3, EXT3_INODE* node, char *buf, uint64_t buf_phys,
+		int32_t nbytes, off_t offset);
 int32_t ext3_probe(read_block_func_t read_block);
 
 void ext3_quit(ext3_t* ext3);

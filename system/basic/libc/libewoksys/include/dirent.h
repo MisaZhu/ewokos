@@ -36,6 +36,8 @@ typedef struct {
 } DIR;
 
 DIR*           opendir(const char* name);
+/* Takes ownership of fd: closedir() closes it. */
+DIR*           fdopendir(int fd);
 int            closedir(DIR* dirp);
 int            dirfd(DIR* dirp);
 long           telldir(DIR* dirp);

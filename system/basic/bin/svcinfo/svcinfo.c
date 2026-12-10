@@ -15,7 +15,12 @@
  * ESC sequences.
  *
  * A failed initscr falls back to the one-shot sorted plain-text listing;
- * `svcinfo -l` requests it explicitly for pipes/scripts.
+ * `svcinfo -l` requests it explicitly for pipes/scripts.  `svcinfo -2`
+ * is the same one-shot data rendered in two column-major columns with
+ * NO pagination (every service on one page).  `svcinfo -j` dumps the
+ * sorted sample as JSON for the web dashboard (www/svcinfo.html), which
+ * mirrors the curses layout, computes the per-second rates/'*' activity
+ * between polls and redraws once per second.
  * NOTE: EwokOS sshd sessions are pipes, not char ttys, so isatty() is 0
  * even under ssh -tt; gating curses on isatty would force the plain
  * listing there. Instead curses is always attempted (like vim/wificonf)
@@ -280,6 +285,45 @@ static void plain_list(void) {
     printf("\ntotal:  %u\n", total);
 }
 
+/* `svcinfo -2`: one-shot two-column listing, column-major like the
+ * curses view (left column holds the first half of the sorted list),
+ * but all services on a single page -- no pagination.  One-shot means
+ * no per-second rate sample, so the rate/'*' columns are omitted. */
+static void plain_list2(void) {
+    refresh_data();
+    int half = (SYS_CALL_NUM + 1) / 2;
+    printf("svcinfo  total: %u  (%d services, sorted by calls)\n",
+            total, SYS_CALL_NUM);
+    printf("  # %-28s %9s %4s |   # %-28s %9s %4s\n",
+            "SERVICE", "CALLS", "%", "SERVICE", "CALLS", "%");
+    for(int r = 0; r < half; r++) {
+        int li = r;
+        int ri = half + r;
+        int lc = order[li];
+        printf("%3d %-28s %9u %3u%%",
+                li + 1, svc_name(lc), svc_cnt[lc], svc_pct[lc]);
+        if(ri < SYS_CALL_NUM) {
+            int rc = order[ri];
+            printf(" | %3d %-28s %9u %3u%%",
+                    ri + 1, svc_name(rc), svc_cnt[rc], svc_pct[rc]);
+        }
+        printf("\n");
+    }
+}
+
+/* `svcinfo -j`: one-shot JSON sample (sorted like the curses view) for
+ * the web dashboard; rates/'*' are derived client-side between polls. */
+static void json_list(void) {
+    refresh_data();
+    printf("{\"total\":%u,\"services\":[", total);
+    for(int i = 0; i < SYS_CALL_NUM; i++) {
+        int c = order[i];
+        printf("%s{\"name\":\"%s\",\"calls\":%u,\"pct\":%u}",
+                i ? "," : "", svc_name(c), svc_cnt[c], svc_pct[c]);
+    }
+    printf("]}\n");
+}
+
 /* ---------------- drawing ---------------- */
 
 static void draw_line(int row, int attr, const char* s) {
@@ -513,6 +557,16 @@ int main(int argc, char** argv) {
     /* `svcinfo -l`: one-shot sorted plain listing for pipes/scripts */
     if(argc > 1 && strcmp(argv[1], "-l") == 0) {
         plain_list();
+        return 0;
+    }
+    /* `svcinfo -2`: one-shot two-column full listing (no pagination) */
+    if(argc > 1 && strcmp(argv[1], "-2") == 0) {
+        plain_list2();
+        return 0;
+    }
+    /* `svcinfo -j`: one-shot JSON sample for the web dashboard */
+    if(argc > 1 && strcmp(argv[1], "-j") == 0) {
+        json_list();
         return 0;
     }
 

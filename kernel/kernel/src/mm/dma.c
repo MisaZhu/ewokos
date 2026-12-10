@@ -221,6 +221,18 @@ ewokos_addr_t dma_alloc(int32_t pid, uint32_t size) {
     return paddr;
 }
 
+/* The pool is a linear map, so a range inside it translates without a page
+ * table walk.  Cache maintenance on big DMA buffers uses this to avoid one
+ * walk per page. */
+int dma_linear_range(ewokos_addr_t vaddr, uint32_t size, ewokos_addr_t* phy) {
+    if(_dma.v_base == 0 || size == 0)
+        return 0;
+    if(vaddr < _dma.v_base || vaddr + size > _dma.v_base + _dma.size)
+        return 0;
+    *phy = dma_phy_addr(vaddr);
+    return 1;
+}
+
 ewokos_addr_t dma_phy_addr(ewokos_addr_t vaddr) {
     return vaddr - _dma.v_base + _dma.phy_base;
 }

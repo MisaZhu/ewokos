@@ -13,13 +13,11 @@ void do_vfs_proc_clone(int32_t pid, proto_t* in) {
 
     bool child_dead = false;
     bool dup_wait_needed = false;
-    /* fds whose dup is not waited for on a lane: one round trip each below */
+    /* inherited device fds: one synchronous FS_CMD_DUP round trip each below */
     int32_t fb_fds[MAX_OPEN_FILE_PER_PROC];
     int32_t fb_num = 0;
     /* everything this clone waits for drivers comes out of one budget */
     uint64_t since = driver_clock();
-    int32_t trust_pid = 0;
-    bool trust = false;
     clone_dup_ctx_t* dup_ctx = clone_dup_ctx_create();
 
     pthread_rwlock_wrlock(&_vfs_lock);
@@ -65,38 +63,19 @@ void do_vfs_proc_clone(int32_t pid, proto_t* in) {
              */
             file->driver_ref = needs_driver_dup ? 1 : 0;
             if(needs_driver_dup) {
-                bool queued = false;
-
                 /*
-                 * Pipes never take the async dup queue: piped derives
-                 * reader/writer-closed from its descriptor refcount, and an
-                 * inherited pipe end must be counted BEFORE fork returns.
-                 * A queued +1 races the fast direct FS_CMD_CLOSE that libc
-                 * sends from any process (shell closing its pipe fds, a
-                 * quick child exiting); the transient zero marks the pipe
-                 * closed while descriptors are still alive and writers get
-                 * EPIPE / readers EOF mid-pipeline. The sync fallback below
-                 * completes before the parent leaves VFS_PROC_CLONE.
-                 *
-                 * Nor does a driver that is not the system's: this handler waits
-                 * for the jobs it queues, core waits for this handler, and
-                 * every fork and exit in the system waits for core. Such a
-                 * driver is offered its dup below, once, without waiting.
+                 * Fork-time driver dups MUST land before fork() returns:
+                 * a fast child (CGI fork+exec) sweeps its inherited
+                 * FD_CLOEXEC fds with real FS_CMD_CLOSE round trips the
+                 * instant it runs. An async dup queued on a stalled lane
+                 * is not waited for, so the child's close can reach the
+                 * driver FIRST and drop the last ref, destroying a socket
+                 * the parent still uses (lighttpd: parent recv() on the
+                 * accepted fd turns EBADF mid-CGI). Take the synchronous
+                 * fallback for every inherited device fd instead; pipes
+                 * keep their own sync path inside vfsd.
                  */
-                if(dup_ctx != NULL &&
-                        !FS_IS_TYPE(f->fsinfo.type, FS_TYPE_PIPE)) {
-                    if(trust_pid != file->fsinfo.mount_pid) {
-                        trust_pid = file->fsinfo.mount_pid;
-                        trust = driver_trusted(trust_pid);
-                    }
-                    if(trust)
-                        queued = queue_driver_dup_job(dup_ctx, file->fsinfo.mount_pid,
-                                fpid, i, cpid, i, file);
-                }
-                if(queued) {
-                    dup_wait_needed = true;
-                }
-                else if(fb_num < MAX_OPEN_FILE_PER_PROC) {
+                if(fb_num < MAX_OPEN_FILE_PER_PROC) {
                     fb_fds[fb_num++] = i;
                 }
             }

@@ -47,11 +47,16 @@ static void km_vm_unmap_pages(page_dir_entry_t *vm, ewokos_addr_t addr, uint32_t
 
         //get the kernel address for kalloc/kfree
         ewokos_addr_t kernel_addr = P2V(physical_addr);
-        kfree_page((void *)kernel_addr);
+        /* Revoke the writable PTE and invalidate every core's TLB BEFORE the
+         * page returns to the allocator (same order as km_shrink): a page must
+         * never re-enter the free list while a writable alias - or a stale TLB
+         * entry on another core - still resolves to it, or a concurrent store
+         * overwrites the free-list node and a later kalloc_contig() faults. */
         unmap_page(vm, addr);
+        flush_tlb();
+        kfree_page((void *)kernel_addr);
         addr += PAGE_SIZE;
     }
-    flush_tlb();
 }
 
 static int32_t km_vm_map_pages(page_dir_entry_t *vm, ewokos_addr_t addr, uint32_t pages) {

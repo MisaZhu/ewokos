@@ -7,11 +7,13 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <ewoksys/klog.h>
+#include <ewoksys/fine_cnt.h>
 
+/* Same free-running counter the kernel interpolates its clock from, read via
+   the arch-dispatched libc helper (CNTVCT_EL0 on aarch64, rdtime on riscv,
+   rdtsc on x86) so the RPC timing path builds on every target. */
 static inline uint64_t rpc_ticks(void) {
-    uint64_t v;
-    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(v));
-    return v;
+    return fine_cnt_read();
 }
 static uint64_t _n_calls, _t_send, _t_recv, _t_parse, _n_recv;
 static uint64_t _t_first;      /* request sent -> first reply byte */
@@ -34,7 +36,6 @@ static uint64_t _m_calls, _m_ticks, _m_bytes;
 
 static void fill_addr(struct sockaddr_in* a, uint32_t ip_net, uint16_t port_host) {
     memset(a, 0, sizeof(*a));
-    a->sin_len = sizeof(*a);
     a->sin_family = AF_INET;
     a->sin_port = htons(port_host);
     a->sin_addr.s_un.s_addr = ip_net;
