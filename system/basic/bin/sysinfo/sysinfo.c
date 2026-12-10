@@ -148,8 +148,11 @@ static void refresh_data(void) {
         (cur.usable_end - sys_info.allocable_phy_mem_top) : 0;
     cur.reserved_end = (cur.usable_end > sys_info.allocable_phy_mem_top) ?
         cur.usable_end : sys_info.allocable_phy_mem_top;
-    /* Firmware-reserved holes inside the allocable span are never appended
-       to the allocator, so they must not be reported as "used". */
+    /* Firmware-owned holes inside the allocable span are never appended
+       to the allocator, so they must not be reported as "used". They are
+       not OS overhead either: the OS never manages these pages, so the
+       MEMORY panel (used/free over managed RAM) does not list them; the
+       PHYSICAL MAP describes them as firmware-owned address holes. */
     cur.heap_ram = sys_state.allocable_ram;
     if(cur.heap_ram == 0 || cur.heap_ram > cur.allocable_span)
         cur.heap_ram = cur.allocable_span;
@@ -193,6 +196,7 @@ static void plain_list(void) {
     mem_desc(cur.heap_ram, s[12], 31);
     mem_desc(cur.managed, s[13], 31);
     mem_desc(cur.fw_reserved, s[14], 31);
+    mem_desc(cur.gap, s[15], 31);
     char used_alloc[32], mmio[32];
     mem_desc(cur.used_allocable, used_alloc, 31);
     mem_desc(sys_info->mmio.size, mmio, 31);
@@ -203,23 +207,27 @@ static void plain_list(void) {
         "cores              %u\n"
         "phy mem size       %s\n"
         "usable mem size    %s\n"
-        "mem used           %s/%s (%u%%)\n"
-        "firmware reserved  %s (inside usable span, never allocable)\n",
+        "mem used           %s/%s (%u%%)\n",
         sys_info->machine,
         sys_info->arch, sys_info->page_size/1024,
         sys_info->cores,
         s[0], s[1],
-        s[2], s[13], percent(cur.used_total, cur.managed),
-        s[14]);
+        s[2], s[13], percent(cur.used_total, cur.managed));
     printf("kernel mem         phy:0x%08x%08x ~ 0x%08x%08x (%s)\n",
         addr_hi(cur.core_base), addr_lo(cur.core_base),
         addr_hi(sys_info->allocable_phy_mem_base),
         addr_lo(sys_info->allocable_phy_mem_base),
         s[3]);
-    if(cur.gap > 0) {
-        char gap[32];
-        mem_desc(cur.gap, gap, 31);
-        printf("hand-off gap       %s below core (firmware/reserved, not kernel)\n", gap);
+    if(cur.fw_reserved > 0) {
+        /* firmware-owned, never managed by the OS: an address-map fact,
+           not a consumption item - kept out of the used/free accounting.
+           folds the hand-off gap detail in (gap>0 implies fw_reserved>0) */
+        ewokos_addr_t holes = (cur.fw_reserved > cur.gap) ?
+            (cur.fw_reserved - cur.gap) : 0;
+        char hbuf[32];
+        mem_desc(holes, hbuf, 31);
+        printf("firmware owned     %s (hand-off %s + fw holes %s; never allocable, not OS usage)\n",
+            s[14], s[15], hbuf);
     }
     printf(
         "  kmalloc          used %s/%s (free %s)\n"
@@ -444,12 +452,12 @@ static void draw(void) {
     mem_desc(cur.st.mem.shared, a, sizeof(a));
     snprintf(line, sizeof(line), "   shm        %s", a);
     draw_line(8, 0, line);
-    mem_desc(cur.fw_reserved, a, sizeof(a));
-    snprintf(line, sizeof(line), " firmware     %s", a);
-    draw_line(9, 0, line);
+    /* firmware-owned holes are NOT OS memory: the OS never manages them,
+       so they stay out of the used/free breakdown (used + free = managed)
+       and are described objectively in the PHYSICAL MAP section instead */
     mem_desc(cur.free_total, a, sizeof(a));
     snprintf(line, sizeof(line), " free         %s", a);
-    draw_line(10, 0, line);
+    draw_line(9, 0, line);
 
     /* CPU panel: per-core busy bars (run_usec fields are usec-per-second,
        clamped to 1e6 by the kernel, so /10000 gives percent directly) */
@@ -478,7 +486,7 @@ static void draw(void) {
 
     /* panel divider AFTER the panel text: draw_line() clrtoeol() would
        erase a divider painted first (it only survived on the bar row) */
-    for(int r = 1; r <= 10; r++)
+    for(int r = 1; r <= 9; r++)
         mvaddch(r, colw, ACS_VLINE);
 
     /* PHYSICAL MAP section: full-width rule with a tee where the panel
@@ -518,6 +526,19 @@ static void draw(void) {
     draw_line(16, 0, line);
 
     int r = 17;
+    if(cur.fw_reserved > 0 && r < rows - 2) {
+        /* objective address-map detail: firmware-owned = hand-off gap
+           below the core + firmware-reserved holes inside the allocable
+           span. None of it is OS-managed, so it is never counted as usage. */
+        ewokos_addr_t holes = (cur.fw_reserved > cur.gap) ?
+            (cur.fw_reserved - cur.gap) : 0;
+        mem_desc(cur.fw_reserved, a, sizeof(a));
+        mem_desc(cur.gap, b, sizeof(b));
+        mem_desc(holes, c, sizeof(c));
+        snprintf(line, sizeof(line), " fw-owned  %s (hand-off %s + fw holes %s; not OS memory)",
+                a, b, c);
+        draw_line(r++, 0, line);
+    }
     if(cur.reserved > 0 && r < rows - 2) {
         mem_desc(cur.reserved, a, sizeof(a));
         snprintf(line, sizeof(line), " reserved  0x%08x%08x ~ 0x%08x%08x (%s)",
@@ -526,11 +547,7 @@ static void draw(void) {
                 addr_hi(cur.reserved_end), addr_lo(cur.reserved_end), a);
         draw_line(r++, 0, line);
     }
-    if(cur.gap > 0 && r < rows - 2) {
-        mem_desc(cur.gap, a, sizeof(a));
-        snprintf(line, sizeof(line), " hand-off  %s below core (firmware, not kernel)", a);
-        draw_line(r++, 0, line);
-    }
+    /* hand-off gap detail already folded into the fw-owned row above */
 
     /* footer: totals not shown elsewhere + help */
     mem_desc(cur.info.total_phy_mem_size, a, sizeof(a));
