@@ -129,7 +129,7 @@ runs LLM inference on a phone-class GPU.
 | Chapter | Contents |
 |------|------|
 | [99 Glossary: A Quick Terminology Reference](99-glossary.md) | Every abbreviation and term: full English name, meaning, first-appearance chapter |
-| [Q8B Step by Step: Build, SD Card, Boot Test and Expected Results](q8b-step-by-step.md) | Manual build inside the platform directory, the MBR SD layout (EFI partition plus ext3 system partition), the boot test with expected serial output, measured three-model numbers, the UEFI DRAM frequency settings, and a troubleshooting chapter | `hardwares/qcom/8gen3/` |
+| [Q8B Step by Step: Build, SD Card, Boot Test and Expected Results](../../docs/benchmark/q8b-kuda-step-by-step.md) | Manual build inside the platform directory, the MBR SD layout (EFI partition plus ext3 system partition), the boot test with expected serial output, measured three-model numbers, the UEFI DRAM frequency settings, and a troubleshooting chapter | `hardwares/qcom/8gen3/` |
 
 ## Hardware Requirements
 

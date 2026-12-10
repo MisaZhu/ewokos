@@ -120,7 +120,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | 章节 | 内容 |
 |------|------|
 | [99 术语表·专业名词速查](99-glossary.zh.md) | 全部缩写与专业名词：英文全称、含义、首次出现章节 |
-| [Q8B 手把手：构建、SD 卡、启动测试与预期结果](q8b-step-by-step.zh.md) | 在平台目录内手工构建、MBR SD 布局（EFI 分区 + ext3 system 分区）、带预期串口输出的启动测试、三模型实测数字、UEFI DDR 频率设置，排查集中在最后一章 | `hardwares/qcom/8gen3/` |
+| [Q8B 手把手：构建、SD 卡、启动测试与预期结果](../../docs/benchmark/q8b-kuda-step-by-step.zh.md) | 在平台目录内手工构建、MBR SD 布局（EFI 分区 + ext3 system 分区）、带预期串口输出的启动测试、三模型实测数字、UEFI DDR 频率设置，排查集中在最后一章 | `hardwares/qcom/8gen3/` |
 
 ## 硬件要求
 
