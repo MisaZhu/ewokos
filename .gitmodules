@@ -4,3 +4,6 @@
 [submodule "hardwares"]
 	path = hardwares
 	url = https://github.com/MisaZhu/ewokos.hardwares.git
+[submodule "third_party/torq-tile"]
+	path = third_party/torq-tile
+	url = https://github.com/XUANTIE-RV/torq-tile.git
