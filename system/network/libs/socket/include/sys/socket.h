@@ -113,6 +113,9 @@ struct msghdr {
 #define SOCK_DGRAM    2
 #define SOCK_RAW      3
 
+/* Maximum listen() backlog accepted by the netd stack. */
+#define SOMAXCONN     128
+
 #define AF_UNSPEC 0
 #define AF_UNIX   1
 #define AF_INET   2

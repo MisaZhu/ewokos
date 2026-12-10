@@ -116,6 +116,8 @@ struct sigaction {
 #define SA_NOCLDSTOP 0x08
 #define SA_NOCLDWAIT 0x10
 #define SA_NODEFER   0x20
+/* No alternate signal stack support (no sigaltstack); inert like the rest. */
+#define SA_ONSTACK   0x40
 
 #undef SIG_DFL
 #undef SIG_IGN
@@ -134,6 +136,12 @@ int          sigdelset(sigset_t *set, int signum);
 int          sigismember(const sigset_t *set, int signum);
 int          sigaction(int signum, const struct sigaction *act, struct sigaction *oldact);
 int          sigprocmask(int how, const sigset_t *set, sigset_t *oldset);
+/* pthread_sigmask is sigprocmask here: EwokOS signal masks are per-process
+ * (the kernel delivers STOP/KILL process-wide), so the thread variant is a
+ * thin wrapper, defined in libgloss/compat.c. */
+int          pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset);
+/* Signal name lookup ("SIGINT" etc.); libgloss/compat.c. */
+char        *strsignal(int signum);
 
 #ifdef __cplusplus
 }

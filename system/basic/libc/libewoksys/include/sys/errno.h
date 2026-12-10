@@ -28,49 +28,53 @@ int *__errno(void);
 #undef	EBUSY
 #undef  EAFNOSUPPORT
 
-enum {
-	ENONE = 0,
-	EAGAIN,
-	ENOTEMPTY,
-	ENOENT,
-	EPERM,
-	ERANGE,
-	ETIMEDOUT,
-	EEXIST,
-	EINVAL,
-	ENOMEM,
-	EBUSY,
-	EIO,
-	EBADF,
-	EINTR,
-	EPIPE,
-	E2BIG,
-	EACCES,
-	ECHILD,
-	EDEADLK,
-	EFAULT,
-	EMFILE,
-	EMLINK,
-	ENAMETOOLONG,
-	ENFILE,
-	ENODEV,
-	ENOEXEC,
-	ENOLCK,
-	ENOSYS,
-	ENOSPC,
-	ENOTTY,
-	EISDIR,
-	ENOTDIR,
-	ENXIO,
-	ESRCH,
-	EILSEQ,
-	ENOTSUP,
-	EFBIG,
-	EROFS,
-	ESPIPE,
-	EXDEV,
-	EDOM
-};
+/*
+ * POSIX requires the E* names to be macros usable with #ifdef (CPython's
+ * errnomodule probes them that way), so they are #defines rather than an
+ * enum.  Values are the historical EwokOS numbering, unchanged.
+ * ENOTSUP is intentionally left to the EOPNOTSUPP alias further down.
+ */
+#define ENONE        0
+#define EAGAIN       1
+#define ENOTEMPTY    2
+#define ENOENT       3
+#define EPERM        4
+#define ERANGE       5
+#define ETIMEDOUT    6
+#define EEXIST       7
+#define EINVAL       8
+#define ENOMEM       9
+#define EBUSY        10
+#define EIO          11
+#define EBADF        12
+#define EINTR        13
+#define EPIPE        14
+#define E2BIG        15
+#define EACCES       16
+#define ECHILD       17
+#define EDEADLK      18
+#define EFAULT       19
+#define EMFILE       20
+#define EMLINK       21
+#define ENAMETOOLONG 22
+#define ENFILE       23
+#define ENODEV       24
+#define ENOEXEC      25
+#define ENOLCK       26
+#define ENOSYS       27
+#define ENOSPC       28
+#define ENOTTY       29
+#define EISDIR       30
+#define ENOTDIR      31
+#define ENXIO        32
+#define ESRCH        33
+#define EILSEQ       34
+/* 35 was ENOTSUP in the old enum; keep the hole so values stay put. */
+#define EFBIG        36
+#define EROFS        37
+#define ESPIPE       38
+#define EXDEV        39
+#define EDOM         40
 
 #ifndef EAFNOSUPPORT
 #define EAFNOSUPPORT 97
@@ -88,6 +92,9 @@ enum {
 #endif
 #ifndef EMSGSIZE
 #define EMSGSIZE 90
+#endif
+#ifndef ENOTSOCK
+#define ENOTSOCK 88
 #endif
 #ifndef EPROTOTYPE
 #define EPROTOTYPE 91
@@ -146,6 +153,9 @@ enum {
 #ifndef ETOOMANYREFS
 #define ETOOMANYREFS 109
 #endif
+#ifndef ECONNREFUSED
+#define ECONNREFUSED 111
+#endif
 #ifndef EHOSTDOWN
 #define EHOSTDOWN 112
 #endif
@@ -169,6 +179,10 @@ enum {
 #endif
 #ifndef ECANCELED
 #define ECANCELED 125
+#endif
+/* local value: Linux uses 40 but that slot is EDOM in EwokOS numbering */
+#ifndef ELOOP
+#define ELOOP 41
 #endif
 
 #endif

@@ -76,4 +76,12 @@
 #define DBL_MAX 1.7976931348623157e+308
 #define LDBL_MAX 1.1897314953572317650e+4932L
 
+/* All EwokOS targets use IEEE round-to-nearest, no excess precision. */
+#ifndef FLT_ROUNDS
+#define FLT_ROUNDS 1
+#endif
+#ifndef FLT_EVAL_METHOD
+#define FLT_EVAL_METHOD 0
+#endif
+
 #endif

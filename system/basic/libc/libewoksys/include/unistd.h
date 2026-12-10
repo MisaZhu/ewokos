@@ -187,6 +187,13 @@ long sysconf(int name);
  * return value.
  */
 long pathconf(const char *path, int name);
+/* fpathconf answers the same VFS-wide constants as pathconf (see sysconf.c);
+ * defined in libgloss/compat.c. */
+long fpathconf(int fd, int name);
+
+/* confstr() keys: only _CS_PATH has a real answer on EwokOS. */
+#define _CS_PATH 0
+size_t confstr(int name, char *buf, size_t len);
 
 int nice(int inc);
 int getpagesize(void);

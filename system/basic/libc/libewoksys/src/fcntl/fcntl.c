@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdarg.h>
+#include <errno.h>
 
 //int fcntl(int fd, int cmd, int data) {
 int fcntl(int fd, int cmd, ...) {
@@ -70,6 +71,11 @@ int fcntl(int fd, int cmd, ...) {
     int flags = va_arg(args, int);
     va_end(args);
         return vfs_set_flags(fd, flags);
+    }
+    else if(cmd == F_GETLK || cmd == F_SETLK || cmd == F_SETLKW) {
+        /* No lock manager in the VFS; see <fcntl.h>. */
+        errno = ENOSYS;
+        return -1;
     }
     else {
         proto_t in, out;

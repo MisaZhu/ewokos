@@ -69,6 +69,8 @@ char *tempnam(const char *dir, const char *pfx);
 char *realpath(const char *path, char *resolved);
 int posix_memalign(void **memptr, size_t alignment, size_t size);
 void *memalign(size_t alignment, size_t size);
+/* C11 aligned_alloc: thin wrapper over memalign (libgloss/compat.c). */
+void *aligned_alloc(size_t alignment, size_t size);
 void *valloc(size_t size);
 int rand_r(unsigned int *seedp);
 int system(const char *command);

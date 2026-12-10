@@ -47,4 +47,18 @@ typedef uint64_t uintmax_t;
 #define PRIxMAX PRIx64
 #define PRIXMAX PRIX64
 
+/* intptr_t/uintptr_t printf lengths (LP64: long, ILP32: int). */
+#if __SIZEOF_POINTER__ == 8
+#define __EWOK_PRIPTR_PREFIX "l"
+#else
+#define __EWOK_PRIPTR_PREFIX ""
+#endif
+
+#define PRIdPTR __EWOK_PRIPTR_PREFIX "d"
+#define PRIiPTR __EWOK_PRIPTR_PREFIX "i"
+#define PRIoPTR __EWOK_PRIPTR_PREFIX "o"
+#define PRIuPTR __EWOK_PRIPTR_PREFIX "u"
+#define PRIxPTR __EWOK_PRIPTR_PREFIX "x"
+#define PRIXPTR __EWOK_PRIPTR_PREFIX "X"
+
 #endif

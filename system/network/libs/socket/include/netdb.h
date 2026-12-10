@@ -36,4 +36,25 @@ extern int h_errno;
 
 struct hostent *gethostbyaddr(const void *addr, socklen_t len, int type);
 
+/* Service/protocol name lookup (static tables in src/netdb.c - EwokOS has no
+ * /etc/services or /etc/protocols).  Added for the CPython _socket module. */
+struct servent {
+    char *s_name;
+    char **s_aliases;
+    int s_port;       /* network byte order */
+    char *s_proto;
+};
+
+struct protoent {
+    char *p_name;
+    char **p_aliases;
+    int p_proto;
+};
+
+struct servent *getservbyname(const char *name, const char *proto);
+struct servent *getservbyport(int port, const char *proto);
+struct protoent *getprotobyname(const char *name);
+struct protoent *getprotobynumber(int proto);
+const char *hstrerror(int err);
+
 #endif /* NETDB_H */

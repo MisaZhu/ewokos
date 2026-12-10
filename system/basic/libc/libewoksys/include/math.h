@@ -168,6 +168,28 @@ double nearbyint(double x);
 float nearbyintf(float x);
 double scalbn(double x, int exp);
 float scalbnf(float x, int exp);
+/* C99 error/gamma and residue functions.  The symbols have always been in
+ * openlibm (nm libopenlibm.a) but were never declared here, so callers got
+ * implicit int-returning declarations - silently wrong for double results.
+ * tgamma is the one exception: openlibm lacks it, so libgloss/compat.c
+ * provides a Lanczos implementation (added for the CPython math/cmath
+ * modules). */
+double expm1(double x);
+float expm1f(float x);
+double log1p(double x);
+float log1pf(float x);
+double erf(double x);
+float erff(float x);
+double erfc(double x);
+float erfcf(float x);
+double lgamma(double x);
+float lgammaf(float x);
+double tgamma(double x);
+float tgammaf(float x);
+double nextafter(double x, double y);
+float nextafterf(float x, float y);
+double remquo(double x, double y, int *quo);
+float remquof(float x, float y, int *quo);
 
 #ifdef __cplusplus
 }

@@ -12,6 +12,7 @@
 #include <string.h>
 #include <ewoksys/vfs.h>
 #include <sys/time.h>
+#include <time.h>
 
 static uint32_t fcntl_wait_event(int cmd) {
     switch (cmd) {
@@ -136,8 +137,73 @@ int socket (int domain, int type, int protocol){
 }
 
 int socketpair (int domain, int type, int protocol,int fds[2]){
-    //TODO:
-    return -1;
+    /*
+     * netd has no unix-domain transport; emulate the stream socketpair
+     * that ported code (e.g. CPython asyncio's self-pipe) needs with a TCP
+     * connection over the loopback interface.  bind(port 0) does not
+     * allocate an ephemeral port in the stack and there is no getsockname
+     * yet, so pick a random high port and retry on conflict.
+     */
+    (void)domain;
+    (void)protocol;
+    if (type != SOCK_STREAM) {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    if (fds == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    int lfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (lfd < 0)
+        return -1;
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_un.s_addr = htonl(INADDR_LOOPBACK);
+
+    static uint32_t seq = 0;
+    uint32_t seed = (uint32_t)getpid() ^ (uint32_t)time(NULL) ^ (++seq * 2654435761u);
+    int bound = 0;
+    for (int i = 0; i < 64; i++) {
+        seed = seed * 1103515245u + 12345u;
+        addr.sin_port = htons((unsigned short)(49152 + (seed >> 16) % 16384));
+        if (bind(lfd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+            bound = 1;
+            break;
+        }
+    }
+    if (!bound) {
+        close(lfd);
+        errno = EADDRINUSE;
+        return -1;
+    }
+    if (listen(lfd, 1) != 0) {
+        close(lfd);
+        return -1;
+    }
+
+    int cfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (cfd < 0) {
+        close(lfd);
+        return -1;
+    }
+    if (connect(cfd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
+        close(cfd);
+        close(lfd);
+        return -1;
+    }
+    int afd = accept(lfd, NULL, NULL);
+    close(lfd);
+    if (afd < 0) {
+        close(cfd);
+        return -1;
+    }
+    fds[0] = cfd;
+    fds[1] = afd;
+    return 0;
 }
 
 int bind (int fd, const struct sockaddr* addr, uint32_t len){
