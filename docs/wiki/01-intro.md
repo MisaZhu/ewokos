@@ -220,7 +220,7 @@ ewokos/
 │   │   ├── kernel/         Pi kernel config and drivers (UART, SD, interrupts)
 │   │   └── system/         Pi system build entry and boot scripts
 │   ├── miyoo/  orangepi/  raspi5/ ...     other boards
-│   └── x86/  virt.riscv/
+│   └── x86/  qemu.riscv/
 │
 ├── porting.qemu/           QEMU virtual target (most convenient for development)
 │   ├── kernel/             Kernel build for the VM

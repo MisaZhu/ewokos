@@ -377,7 +377,7 @@ inline int32_t proc_malloc_release(void* addr, ewokos_addr_t size) {
  * Largest tick period proc_nsleep_precise() will trust as a spin budget, and
  * the budget it clamps to when the measured tick is larger or not yet known.
  * Reserving costs busy CPU per call, so on platforms with a coarse tick
- * (virt.riscv 4096us, lego.ev3 3906us, x86 10000us) the budget is capped here
+ * (qemu.riscv 4096us, lego.ev3 3906us, x86 10000us) the budget is capped here
  * instead of tracking the tick: a long sleep then overshoots its coarse part by
  * up to a tick, which the absolute spin target absorbs, and the spin itself
  * stays bounded. Platforms with no user-readable counter at all (x86, lego.ev3)

@@ -244,7 +244,7 @@ void arch_dump_prefetch_extra(context_t* ctx) {
  * <dev/timer.h>: the `time` CSR, published to userspace so libc can
  * interpolate the vsyscall clock between scheduler ticks.
  *
- * The frequency must match the one machines/virt.riscv/kernel/bsp/timer.c
+ * The frequency must match the one hardwares/qemu.riscv/kernel/bsp/timer.c
  * divides by in timer_read_sys_usec() (`csr_read(CSR_TIME)/10`), otherwise
  * libc's interpolated nsec drifts away from the kernel's own usec. QEMU virt
  * runs the timebase at exactly 10MHz; a board with a different timebase should

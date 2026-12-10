@@ -120,7 +120,7 @@ ewokos/
 │   ├── qcom/                 # Qualcomm 8gen3 移植（Adreno 690 GPU + Hexagon NPU）
 │   ├── raspi5/               # Raspberry Pi 5 移植及附件
 │   ├── raspix/               # Raspberry Pi 家族移植和大量 overlay
-│   ├── virt.riscv/           # QEMU RISC-V virt 目标
+│   ├── qemu.riscv/           # QEMU RISC-V virt 目标
 │   ├── x86/                  # x86 PC 风格目标
 │   └── zhihe/a210/           # 知合 A210 RV64 板级支持
 ├── projects/                 # 较大的独立项目：browser、camera、cube、
@@ -150,7 +150,7 @@ ewokos/
 |-------------|-------------|-------|
 | ARM32 | `arm-none-eabi-` | 多个经典 ARM 和嵌入式目标使用 |
 | AArch64 | `aarch64-none-elf-` | `porting.qemu`、Raspberry Pi 5 及现代 ARM64 移植使用 |
-| RISC-V 64 | `riscv64-unknown-elf-` | `hardwares/virt.riscv/` 和 `hardwares/zhihe/a210/` 使用 |
+| RISC-V 64 | `riscv64-unknown-elf-` | `hardwares/qemu.riscv/` 和 `hardwares/zhihe/a210/` 使用 |
 | x86 / x86_64 | 目标特定工具链流程 | 在专门的 `hardwares/x86/` 移植中实现 |
 
 ## 目标支持矩阵
@@ -165,7 +165,7 @@ ewokos/
 | `hardwares/qcom/8gen3/` | AArch64 | Radxa Dragon QCOM8GEN3（SC8280XP / 8cx Gen3） | 活跃硬件移植 | Adreno 690 GPU（GLES/Vulkan/OpenCL/KUDA）、Hexagon NPU、UEFI + PXE 启动、NVMe ext3 rootfs、WLAN/BT/USB |
 | `hardwares/nvidia/orin.nano/` | AArch64 | NVIDIA Jetson Orin Nano（Tegra234） | Bring-up 移植 | GA10B GPU（安全启动 + 计算 + 3D 已板卡验证）、UEFI loader、ramfs 救援 shell、以太网、BPMP/PCIe/I2C/GPIO/SDHCI/xHCI 基础 |
 | `hardwares/x86/` | x86 / x86_64 | PC 风格 QEMU 目标 | 强 | 完整的机器本地内核与系统配方，含 GUI/X 栈 |
-| `hardwares/virt.riscv/` | RISC-V 64 | QEMU RISC-V virt | 内核与桌面 bring-up 良好 | 基础、GUI 和 X 流程齐备；网络集成比 `porting.qemu` 轻 |
+| `hardwares/qemu.riscv/` | RISC-V 64 | QEMU RISC-V virt | 内核与桌面 bring-up 良好 | 基础、GUI 和 X 流程齐备；网络集成比 `porting.qemu` 轻 |
 | `hardwares/zhihe/a210/` | RISC-V 64 | 知合 A210，CPU RVV 推理 | 串口和计算适配 | 提供 UART4 和 TORQ-Tile。实板通过自检，Llama 3.2 1B 成功生成 96 个 token。 |
 | `hardwares/miyoo/` | ARM32 | 掌机目标 | 活跃移植 | 音频、图形、存储的定制驱动和掌机特定设置 |
 | `hardwares/orangepi/` | ARM / AArch64 家族 | Orange Pi 板卡工作 | 树内移植 | 内核、系统和板卡打包文件齐备 |

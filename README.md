@@ -120,7 +120,7 @@ ewokos/
 │   ├── qcom/                 # Qualcomm 8gen3 port (Adreno 690 GPU + Hexagon NPU)
 │   ├── raspi5/               # Raspberry Pi 5 port and add-ons
 │   ├── raspix/               # Raspberry Pi family ports and many overlays
-│   ├── virt.riscv/           # QEMU RISC-V virt target
+│   ├── qemu.riscv/           # QEMU RISC-V virt target
 │   ├── x86/                  # x86 PC-style target
 │   └── zhihe/a210/           # Zhihe A210 RV64 board support
 ├── projects/                 # Larger standalone projects: browser, camera, cube,
@@ -150,7 +150,7 @@ ewokos/
 |-------------|-------------|-------|
 | ARM32 | `arm-none-eabi-` | Used by several classic ARM and embedded targets |
 | AArch64 | `aarch64-none-elf-` | Used by `porting.qemu`, Raspberry Pi 5, and modern ARM64 ports |
-| RISC-V 64 | `riscv64-unknown-elf-` | Used by `hardwares/virt.riscv/` and `hardwares/zhihe/a210/` |
+| RISC-V 64 | `riscv64-unknown-elf-` | Used by `hardwares/qemu.riscv/` and `hardwares/zhihe/a210/` |
 | x86 / x86_64 | target-specific toolchain flow | Implemented in the dedicated `hardwares/x86/` port |
 
 ## Target Support Matrix
@@ -165,7 +165,7 @@ Support below is based on the checked-in source tree and build recipes in this c
 | `hardwares/qcom/8gen3/` | AArch64 | Radxa Dragon QCOM8GEN3 (SC8280XP / 8cx Gen3) | Active hardware port | Adreno 690 GPU (GLES/Vulkan/OpenCL/KUDA), Hexagon NPU, UEFI + PXE boot, NVMe ext3 rootfs, WLAN/BT/USB |
 | `hardwares/nvidia/orin.nano/` | AArch64 | NVIDIA Jetson Orin Nano (Tegra234) | Bring-up port | GA10B GPU (secure boot + compute + 3D board-verified), UEFI loader, ramfs rescue shell, Ethernet, BPMP/PCIe/I2C/GPIO/SDHCI/xHCI foundation |
 | `hardwares/x86/` | x86 / x86_64 | PC-style QEMU target | Strong | Full machine-local kernel and system recipes with GUI/X stack |
-| `hardwares/virt.riscv/` | RISC-V 64 | QEMU RISC-V virt | Good kernel and desktop bring-up | Base, GUI, and X flow present; network integration is lighter than `porting.qemu` |
+| `hardwares/qemu.riscv/` | RISC-V 64 | QEMU RISC-V virt | Good kernel and desktop bring-up | Base, GUI, and X flow present; network integration is lighter than `porting.qemu` |
 | `hardwares/zhihe/a210/` | RISC-V 64 | Zhihe A210, CPU RVV inference | Serial and compute bring-up | UART4 and TORQ-Tile. Board testing passed the self-checks and generated 96 tokens with Llama 3.2 1B. |
 | `hardwares/miyoo/` | ARM32 | Handheld target | Active port | Custom drivers for audio, graphics, storage, and handheld-specific setup |
 | `hardwares/orangepi/` | ARM / AArch64 family | Orange Pi board work | In-tree port | Kernel, system, and board packaging files are present |

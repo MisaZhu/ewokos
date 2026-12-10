@@ -182,7 +182,7 @@ ewokos/
 │   │   ├── kernel/         树莓派的内核配置与驱动（UART、SD 卡、中断）
 │   │   └── system/         树莓派的系统构建入口与启动脚本
 │   ├── miyoo/  orangepi/  raspi5/ ...     其他板子
-│   └── x86/  virt.riscv/
+│   └── x86/  qemu.riscv/
 │
 ├── porting.qemu/           QEMU 虚拟机目标（开发和实验最方便）
 │   ├── kernel/             虚拟机的内核构建
