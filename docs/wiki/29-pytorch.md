@@ -38,7 +38,9 @@ onto KUDA (`is_available`, `get_device_name`, `.to("kuda")`).
 Deliberate deviations (full table in
 [`projects/PyTorch/README.md`](../../projects/PyTorch/README.md)):
 no autograd (`no_grad` is a passthrough, `is_grad_enabled()` is `False`);
-dtypes are `float32` and `int64` only; save/load is an **npz zip of `.npy`
+compute dtypes are `float32` and `int64`, plus **weights-only** `q4_k`/`q6_k`
+quantized blob dtypes (consumed by `linear`, expanded by `dequantize()`);
+save/load is an **npz zip of `.npy`
 members, never pickle**; RNG is a deterministic port-friendly generator;
 `gelu` is the tanh approximation; uncovered ops fall back to the CPU path
 explicitly, never silently mis-compute.
@@ -52,7 +54,11 @@ image; `.to(device)` retags and clones. The dispatch table maps `add/mul` to
 `vec_add/vec_mul`, `mm` to `gemm`, `matvec/linear` to `gemv/gemm`, and
 `softmax/layer_norm/rms_norm/gelu/silu/argmax` to their fused kernels — the
 same operator family that powers LLM decode on Adreno 690
-([28.5](28-kuda.md)).
+([28.5](28-kuda.md)). Weights-only `q4_k`/`q6_k` tensors (raw ggml
+super-blocks wrapped via `torch.frombuffer(raw, dtype=torch.q4_k)`) are
+opaque to elementwise ops: `linear` dispatches them to the
+`q4k_gemv`/`q6k_gemv` kernels, and `t.dequantize()` expands them to fp32 —
+the same blocks `projects/llm` decodes with, now behind the torch API.
 
 One link-contract subtlety: `libkuda.a` alone carries only a **weak empty**
 sim-module descriptor; the strong 68-kernel table lives in the ops C twins.
@@ -80,7 +86,8 @@ outputs against a hand-computed pure-Python reference (tolerance 1e-4).
 
 ## 29.4 Verification
 
-- **C selftest**: 71 known-value assertions including CPU↔KUDA equivalence
+- **C selftest**: 83 known-value assertions including CPU↔KUDA equivalence
+  and Q4_K/Q6_K dequantize + quantized-linear checks
   (`tests/test_torch.c`, host runner `scripts/run_host_selftest.sh`).
 - **Python suite**: `data/test/pytorch/test_torch.py`, 23 unittest cases
   (factories, indexing, reductions, nn round-trips, npz I/O, cpu↔kuda
@@ -105,4 +112,5 @@ CPython port suite (`/data/test/python`, 119 tests) stays independent.
 ---
 
 Next to [28 KUDA: a CUDA-Compatible Compute Layer](28-kuda.md) for the layer
-underneath; unfamiliar abbreviations are in the [glossary](99-glossary.md).
+underneath and [30 vLLM on KUDA](30-vllm.md) for the serving engine built on
+top; unfamiliar abbreviations are in the [glossary](99-glossary.md).

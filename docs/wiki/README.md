@@ -55,7 +55,7 @@ Part 4  The full system (graphics → building images → flashing a real Pi)
    │
 Part 5  The ewokos library series (ecosystem overview → libc → common libs → extra libs → dlopen)
    │
-Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer → PyTorch on KUDA)
+Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer → PyTorch on KUDA → vLLM serving on KUDA)
 ```
 
 ## Table of Contents
@@ -124,7 +124,8 @@ subset brings framework-level inference to the same layer.
 |------|------|----------|
 | [27 GPU Support Across the Mainstream Platforms](27-gpu.md) | One daemon/IPC shape for VideoCore IV/VI/VII, Adreno 690 and GA10B; zero copy, sticky honest CPU fallback, cache discipline; per-machine shader compilers and `PGL_G3D`; what is board-verified on each platform | `system/gui/drivers/g2dd/`, `hardwares/*/system/libs/{videocore,adreno,ga10b,*compiler}` |
 | [28 KUDA: a CUDA-Compatible Compute Layer](28-kuda.md) | The `ku*`/`KU_*` driver-API subset (M0); core/BSP split and link contract; module/launch walkthrough; the built-in CPU simulator; the Adreno 690 `ops.q8b` backend with deferred batching and LLM operator set; measured decode throughput | `projects/kuda/libs/kuda/`, `hardwares/qcom/8gen3/system/libs/kuda/` |
-| [29 PyTorch on KUDA: An Inference-First torch Subset](29-pytorch.md) | **Milestone**: the `torch`/`torch.nn` inference surface (libtorch.a C core + static `_torch` builtin + pure-Python package) dispatching through KUDA on the CPython 3.12 port; host-master tensors, npz save/load, deviations from upstream; build/run and the 71-assertion C selftest + 23-case guest suite | `projects/PyTorch/`, `projects/python/3.12/` |
+| [29 PyTorch on KUDA: An Inference-First torch Subset](29-pytorch.md) | **Milestone**: the `torch`/`torch.nn` inference surface (libtorch.a C core + static `_torch` builtin + pure-Python package) dispatching through KUDA on the CPython 3.12 port; host-master tensors, npz save/load, weights-only Q4_K/Q6_K dtypes, deviations from upstream; build/run and the 83-assertion C selftest + 23-case guest suite | `projects/PyTorch/`, `projects/python/3.12/` |
+| [30 vLLM on KUDA: A vLLM-Compatible Serving Subset](30-vllm.md) | **Milestone**: the vLLM serving surface (`LLM`/`SamplingParams` offline API, continuous-batching engine with paged KV blocks + CoW + prefix caching, GGUF/HF/npz loading, OpenAI-compatible HTTP server with SSE) in pure Python over the torch subset; build/run and the 59-test host/guest suites + 13-check OpenAI protocol test | `projects/vLLM/` |
 
 ### Appendix
 

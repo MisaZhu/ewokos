@@ -195,7 +195,17 @@
 | **GQA** | Grouped-Query Attention | 分组查询注意力：多个 query 头共享 key/value 头的注意力变体。 | 28 章 |
 | **LLM** | Large Language Model | 大语言模型：Transformer 文本模型；KUDA 算子集在 Adreno 690 上跑它们的 decode。 | 27/28 章 |
 | **tok/s** | tokens per second | 每秒 token 数：decode 吞吐度量。 | 28 章 |
-| **Q4_K_M / Q6_K** | — | llama.cpp 的 K-quant 权重格式（4/6 位、按张量混合精度）。 | 28 章 |
+| **Q4_K_M / Q6_K** | — | llama.cpp 的 K-quant 权重格式（4/6 位、按张量混合精度）。 | 28/29/30 章 |
+| **vLLM 子集** | — | EwokOS 的 vLLM 兼容服务层（`projects/vLLM`）：torch 子集之上的 continuous-batching 引擎 + OpenAI 兼容 HTTP 服务器。 | 30 章 |
+| **_vllm** | — | 把 `projects/llm` 的 GGUF 解析/反量化与 tokenizer C 库桥接进 vllm 包的静态 CPython builtin。 | 30 章 |
+| **GGUF** | GPT-Generated Unified Format | llama.cpp 的模型容器：元数据 + 张量（含 K-quant）；vLLM 的加载格式之一。 | 30 章 |
+| **safetensors** | — | HuggingFace 的张量容器（JSON 头 + 原始数据，不用 pickle）；vLLM 的加载格式之一。 | 30 章 |
+| **KV cache** | Key/Value cache | 键/值缓存：缓存每 token 的 attention key/value，decode 无需重算前缀。 | 30 章 |
+| **paged KV / 块表** | — | 把 KV cache 切成固定大小的块；块表把逻辑块映射到引用计数的物理块，支撑 CoW 共享与前缀缓存。 | 30 章 |
+| **continuous batching** | — | 连续批处理：一次引擎 step 内混合 prefill 与 decode，新请求无需等待即可加入运行中的 batch。 | 30 章 |
+| **prefill / decode** | — | 预填充（一次处理全部 prompt token）与逐 token 生成两个阶段。 | 30 章 |
+| **SSE** | Server-Sent Events | 服务器推送事件：以 `data:` 行流式返回的 HTTP 格式；OpenAI `"stream": true` 的传输格式，以 `data: [DONE]` 收尾。 | 30 章 |
+| **FCFS** | First Come, First Served | 先来先服务：vLLM 子集的调度顺序。 | 30 章 |
 | **WPR** | Write Protected Region | 写保护区：GA10B 固件启动所用的安全 carve-out（WPR1）。 | 27 章 |
 | **PMU** | Power Management Unit | 电源管理单元：GA10B 上跑 RTOS 的电源微控制器；其 dmesg 环必须被 ack。 | 27 章 |
 | **FECS / GPCCS** | Front End / GPC Context Switch | 前端/GPC 上下文切换：负责上下文切换的 GR falcon 微控制器，启动时做 HS 签名。 | 27 章 |

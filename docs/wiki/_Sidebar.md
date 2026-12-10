@@ -40,6 +40,7 @@ Part 6: GPU & Compute / 第 6 部分：GPU 与计算
 * 27. [GPU Support Across Platforms](27-gpu) · [主流平台的 GPU 支持](27-gpu.zh)
 * 28. [KUDA: CUDA-Compatible Compute](28-kuda) · [KUDA：CUDA 兼容计算层](28-kuda.zh)
 * 29. [PyTorch on KUDA](29-pytorch) · [KUDA 上的 PyTorch](29-pytorch.zh)
+* 30. [vLLM on KUDA](30-vllm) · [KUDA 上的 vLLM](30-vllm.zh)
 
 Appendix / 附录
 * 99. [Glossary](99-glossary) · [术语表·专业名词速查](99-glossary.zh)

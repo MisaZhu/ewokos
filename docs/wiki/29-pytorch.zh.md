@@ -35,8 +35,10 @@ Flatten/Sequential`、`Module.to/cpu/cuda/state_dict/load_state_dict`、
 
 有意的偏差（完整表见
 [`projects/PyTorch/README.md`](../../projects/PyTorch/README.md)）：
-无 autograd（`no_grad` 是直通，`is_grad_enabled()` 恒 `False`）；dtype 仅
-`float32` 与 `int64`；save/load 是 **`.npy` 成员组成的 npz zip，绝不用
+无 autograd（`no_grad` 是直通，`is_grad_enabled()` 恒 `False`）；计算 dtype 仅
+`float32` 与 `int64`，另有**仅权重**的 `q4_k`/`q6_k` 量化 blob dtype
+（由 `linear` 消费、`dequantize()` 展开）；save/load 是 **`.npy` 成员组成的
+npz zip，绝不用
 pickle**；RNG 是确定性的移植友好生成器；`gelu` 为 tanh 近似；未覆盖的算子
 显式回退 CPU 路径，绝不静默误算。
 
@@ -48,7 +50,11 @@ tensor 是 host-master：数据始终住在进程内存里，device 标签只选
 `add/mul` 映到 `vec_add/vec_mul`、`mm` 映到 `gemm`、`matvec/linear` 映到
 `gemv/gemm`、`softmax/layer_norm/rms_norm/gelu/silu/argmax` 映到各自的融合
 kernel —— 与在 Adreno 690 上驱动 LLM decode 的是同一族算子
-（[28.5](28-kuda.zh.md)）。
+（[28.5](28-kuda.zh.md)）。仅权重的 `q4_k`/`q6_k` tensor（经
+`torch.frombuffer(raw, dtype=torch.q4_k)` 包裹的原始 ggml super-block）
+对逐元素算子不透明：`linear` 把它们 dispatch 到
+`q4k_gemv`/`q6k_gemv` 内核，`t.dequantize()` 把它们展开为 fp32 ——
+与 `projects/llm` decode 用的是同一批块，如今藏在 torch API 之后。
 
 一个链接契约细节：`libkuda.a` 单独只带**弱符号的空** sim 模块描述符；强的
 68 kernel 表住在 ops 的 C twin 里。在没有 BSP 的机器（如 `virt`）上，
@@ -75,7 +81,8 @@ python3 /lib/python3.12/site-packages/torch/examples/mlp.py    # 固定权重 ML
 
 ## 29.4 验证
 
-- **C 自测**：71 条已知值断言，含 CPU↔KUDA 等价性
+- **C 自测**：83 条已知值断言，含 CPU↔KUDA 等价性与 Q4_K/Q6_K 反量化 +
+  量化 linear 检查
   （`tests/test_torch.c`，宿主 runner `scripts/run_host_selftest.sh`）。
 - **Python 套件**：`data/test/pytorch/test_torch.py`，23 个 unittest 用例
   （工厂、索引、归约、nn 往返、npz I/O、cpu↔kuda 等价）—— 宿主 shim 与
@@ -99,5 +106,6 @@ guest 套件放在独立目录（`/data/test/pytorch`），与 CPython 移植套
 
 ---
 
-下层实现见 [28 KUDA：CUDA 兼容计算层](28-kuda.zh.md)；不熟悉的缩写见
+下层实现见 [28 KUDA：CUDA 兼容计算层](28-kuda.zh.md)，构建在其上的服务
+引擎见 [30 KUDA 上的 vLLM](30-vllm.zh.md)；不熟悉的缩写见
 [术语表](99-glossary.zh.md)。
