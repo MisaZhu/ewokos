@@ -268,6 +268,10 @@ KUDA_Q8B_SYNC=1 ...                       # 同步发射（调试/A-B）
 `ADRENO_ENABLE`（或机器没有 BSP）时，`kuInit` 透明落到模拟器，同一份
 源码照样跑。
 
+该层的第一个框架级消费者是 PyTorch 兼容推理子集（`projects/PyTorch`）：
+普通 `torch` Python 代码在 CPython 3.12 移植上经同一族算子 dispatch ——
+见 [29 KUDA 上的 PyTorch](29-pytorch.zh.md)。
+
 ---
 
 回到 [27 主流平台的 GPU 支持](27-gpu.zh.md) 看同一套栈的图形侧；

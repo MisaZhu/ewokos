@@ -37,6 +37,7 @@ Recent work visible in the current branch includes:
 - Vulkan on Qualcomm 8gen3 (Adreno 690): the `projects/vulkan` stack runs real GPU graphics/compute dispatches on the board, and `vkolddisp` is now a retro CRT terminal wired to `/bin/shell`; a fullscreen GPU wedge was root-caused to the cooperative rasterizer's one-workgroup-per-textured-triangle dispatch shape and fixed by tessellating fullscreen coverage into a grid mesh (pixel-exact, GPU path kept)
 - Four real GPU back ends now share one **OpenGL ES 2.0 / EGL** front end: Raspberry Pi 5 (VideoCore VII / V3D 7.1), Raspberry Pi 4/CM4 (VideoCore VI / V3D 4.2, the `raspix` image), Qualcomm 8gen3 (Adreno 690, mesa freedreno/ir3) and NVIDIA Jetson Orin Nano (GA10B Ampere, a hand-written NIR → sm_87 SASS compiler) — the same GLES apps run on CPU or any of the GPUs without source changes
 - **KUDA** (`projects/kuda`): a CUDA-driver-API-compatible compute layer (`kuInit`/`kuModuleLoad`/`kuLaunchKernel`, streams, events, occupancy) with a machine-independent core, a CPU simulation fallback and per-machine BSP back ends; on Adreno 690 its batched/chained compute launches drive quantized LLM inference at ~50 tok/s (Llama-3.2-1B Q4_K_M) and ~15.6 tok/s (Qwen3-4B Q4_K_M), board-measured
+- **PyTorch on KUDA** (`projects/PyTorch`): an inference-first, PyTorch-compatible `torch` subset — `libtorch.a` C core + static `_torch` CPython builtin + pure-Python `torch`/`torch.nn` package — whose operators dispatch through KUDA on the CPython 3.12 port; the compute layer's first framework-level consumer, verified by a 71-assertion C selftest, a 23-case guest suite and an MLP demo passing on cpu and kuda (see [wiki 29](docs/wiki/29-pytorch.md), [中文](docs/wiki/29-pytorch.zh.md))
 - **TORQ-Tile on XuanTie A210.** KUDA's TORQ back end provides an RVV 1.0 path for quantized Llama inference on the XuanTie CPU. It uses [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) microkernels for Q4_K/Q6_K and FP32 operations and runs the remaining model operators on RVV. Initialize the pinned TORQ-Tile source and the EwokOS dependencies with `git submodule update --init projects hardwares third_party/torq-tile`. The A210 build picks up the submodule automatically. See the [A210 integration guide (Chinese)](docs/a210/README.md).
 - **OpenCL 1.2** (`projects/opencl`) and **Vulkan 1.0** (`projects/vulkan`) stacks: standard Khronos-style APIs with an always-present CPU device plus a GPU device on machines with a CL compute path (V3D CSD / Adreno); SPIR-V is interpreted on CPU or transpiled to on-device GLSL compute, with pixel-exact CPU fallback outside the GPU subset
 - New machine ports: `hardwares/qcom/8gen3/` (Radxa Dragon SC8280XP, UEFI + PXE boot, NVMe rootfs, Adreno 690 GPU + Hexagon NPU) and `hardwares/nvidia/orin.nano/` (Jetson Orin Nano Tegra234, UEFI boot, GA10B GPU with the full secure-boot chain and board-verified compute/3D)
@@ -78,7 +79,7 @@ AI-driven development and AI workloads both favor systems that are small, recomp
 - **Elastic system configuration.** The kernel stays minimal; almost everything else — filesystems, display, networking, drivers — is a user-space service assembled per target. Each machine port composes its own rootfs from independent recipes (`make basic` / `network` / `gui` / `x`), so a system can scale from a headless sensor node to a full GPU desktop by adding or removing modules, not by re-architecting the kernel. An AI agent (or a product line) can generate a new device configuration by recombining existing services.
 - **Drivers and services that can be replaced at runtime.** Drivers are ordinary processes registered with the `core` service registry, not kernel code. The registry explicitly allows a replacement process to re-register the same service id once the previous owner is gone, so a driver or daemon can be upgraded by dropping in a new binary and restarting it — no kernel rebuild, no reboot, and clients re-discover the service through the same id. A buggy AI-generated driver crashes in user space and can be swapped out, instead of panicking the whole system.
 - **Application modules that upgrade themselves.** With the `dlopen` plugin facility (AArch64, kernel-enforced W^X), an application can load new `ET_DYN` modules from `/lib` at runtime against a stable host ABI. Shipping a new capability — a codec, an operator kernel, a UI plugin — means copying a `.so` into the rootfs, not relinking or reflashing the app. Combined with per-service upgrades above, the system supports continuous, piecemeal evolution rather than monolithic image updates.
-- **AI workloads already run on-device.** The KUDA compute layer drives quantized LLM inference on Adreno 690 (~50 tok/s on Llama-3.2-1B Q4_K_M), and the Hexagon NPU has a native test stack. Common compute APIs let applications reuse host-side code across board-specific execution paths.
+- **AI workloads already run on-device.** The KUDA compute layer drives quantized LLM inference on Adreno 690 (~50 tok/s on Llama-3.2-1B Q4_K_M), and the Hexagon NPU has a native test stack. Common compute APIs let applications reuse host-side code across board-specific execution paths. A PyTorch-compatible inference subset (`projects/PyTorch`) now brings the same operator family to ordinary `torch` Python code through the CPython 3.12 port.
 - **A codebase an AI agent can actually own.** The kernel is small enough to read end to end, there is no hosted-libc or distro dependency chain, and the QEMU flow gives a complete build → boot → test loop (`make && make run`) on a laptop. That makes EwokOS a practical substrate for AI-assisted OS development: an agent can understand the whole system, modify a driver or service, and verify the change in an emulator within minutes.
 
 ## Highlights
@@ -91,6 +92,7 @@ AI-driven development and AI workloads both favor systems that are small, recomp
 - Ext3 root filesystem image generation in-tree as the default (journaled, with ext2-compatible fallback); FAT32 support is also part of the broader stack
 - Real GPU acceleration on four GPU targets — Broadcom VideoCore VI (Pi 4/CM4) and VII (Pi 5), Qualcomm Adreno 690 and NVIDIA GA10B (Ampere) — behind standard GLES2/EGL, Vulkan, OpenCL and CUDA-compatible (KUDA) APIs
 - Runtime dynamic loading (`dlopen`) of `ET_DYN` plugin `.so` objects on AArch64, with kernel-enforced W^X and a POSIX `<dlfcn.h>` API
+- PyTorch-compatible inference subset (`torch` + `torch.nn`, npz save/load) over KUDA on the CPython 3.12 port — `import torch` works on the microkernel
 
 ## Directory Structure
 
@@ -128,8 +130,8 @@ ewokos/
 │   └── zhihe/a210/           # Zhihe A210 RV64 board support
 ├── projects/                 # Larger standalone projects: browser, camera, cube,
 │                             # ereader, games, git, imgui, kuda, llm, macemu,
-│                             # minivmac, nesemu, nx11, opencl, opengl, re3,
-│                             # saver, sdl2, video, vulkan
+│                             # minivmac, nesemu, nx11, opencl, opengl, PyTorch,
+│                             # re3, saver, sdl2, video, vulkan
 └── third_party/
     └── torq-tile/             # Pinned XuanTie RVV microkernels
 ```
@@ -271,9 +273,13 @@ For the implementation walkthrough (core/BSP split, CPU simulator, `ops.q8b` for
 
 To reproduce the board-measured numbers end to end (build → SD card → boot → run the models → compare against expected results), follow the step-by-step benchmark guides: [Q8B (Qualcomm 8gen3, Adreno 690) KUDA benchmarks](docs/benchmark/q8b-kuda-step-by-step.md) ([中文](docs/benchmark/q8b-kuda-step-by-step.zh.md)) and [Orin Nano (GA10B) LLM benchmarks](docs/benchmark/orin-nano-step-by-step.md) ([中文](docs/benchmark/orin-nano-step-by-step.zh.md)).
 
+#### PyTorch (`projects/PyTorch`) — torch-compatible inference on KUDA
+
+**Milestone:** an inference-first, PyTorch-compatible `torch` subset runs on the CPython 3.12 port: a `libtorch.a` C core (tensor lifecycle/views, CPU ops, KUDA glue, op→kernel dispatch), a static `_torch` CPython builtin, and a pure-Python `torch`/`torch.nn`/`torch.nn.functional` package with `nn.Module`, `state_dict` and npz `save`/`load`. Operators dispatch through KUDA — the same operator family behind on-device LLM decode — with an explicit CPU fallback outside the covered set; no autograd, float32/int64 only. Verified by a 71-assertion C selftest, a 23-case guest unittest suite (`/data/test/pytorch`) and a fixed-weight MLP demo passing on both `cpu` and `kuda`. See the wiki chapter [29 PyTorch on KUDA](docs/wiki/29-pytorch.md) ([中文](docs/wiki/29-pytorch.zh.md)) and `projects/PyTorch/README.md`.
+
 ### Extra Software
 
-- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `lighttpd`, `camera`, `cube`, `llm`, `video`, and `saver`
+- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `lighttpd`, `camera`, `cube`, `llm`, `PyTorch`, `video`, and `saver`
 - `hardwares/qcom/8gen3/system/bin/nputest/` provides the QCOM8GEN3 native HTP test window and `npudemo` CLI, with bundled model resources
 - Some installations depend on submodules being checked out locally
 
@@ -570,6 +576,7 @@ If you want to understand the codebase quickly, start here:
 ## Documentation
 
 - [DeepWiki](https://deepwiki.com/MisaZhu/ewokos)
+- Wiki chapter [29 PyTorch on KUDA](docs/wiki/29-pytorch.md) ([中文](docs/wiki/29-pytorch.zh.md)) — the PyTorch-compatible inference subset milestone on the KUDA compute layer
 - [A210 CPU RVV with TORQ-Tile (Chinese)](docs/a210/README.md) covers setup, boot from RAM, and model validation.
 - Step-by-step board benchmark guides under `docs/benchmark/` — build → SD card → boot on the board → run the on-device LLM benchmarks → compare against expected results, with pitfalls and diagnostics collected in a dedicated chapter:
   - [Q8B (Qualcomm 8gen3, Adreno 690) KUDA benchmarks](docs/benchmark/q8b-kuda-step-by-step.md) ([中文](docs/benchmark/q8b-kuda-step-by-step.zh.md))

@@ -186,6 +186,10 @@
 | **occupancy** | — | How many blocks/warps fit per SM given register/shared-memory footprints; the `kuOccupancy*` API. | Ch. 28 |
 | **NDRange** | N-Dimensional Range | OpenCL's grid of work-items; one GPU dispatch per NDRange. | Ch. 27 |
 | **KUDA** | — | EwokOS's CUDA-driver-API-compatible layer (`ku*`/`KU_*` prefix, `CU*` types kept). | Ch. 28 |
+| **PyTorch subset** | — | EwokOS's inference-first torch-compatible API (`projects/PyTorch`): tensors/nn/npz I/O dispatching through KUDA. | Ch. 29 |
+| **libtorch.a** | — | The subset's C core: tensor lifecycle/views, CPU ops, KUDA device glue, op→kernel dispatch. | Ch. 29 |
+| **_torch** | — | The static CPython builtin extension exposing the torch C core (no dlopen in this port). | Ch. 29 |
+| **npz** | NumPy Zip archive | Uncompressed zip of `.npy` members; the subset's save/load format (never pickle). | Ch. 29 |
 | **GEMV** | General Matrix-Vector multiply | The bandwidth-bound core operation of LLM decode. | Ch. 28 |
 | **RMSNorm** | Root Mean Square Normalization | The normalization layer used by Llama-style models. | Ch. 28 |
 | **RoPE** | Rotary Position Embedding | Position encoding applied by rotating query/key pairs. | Ch. 28 |

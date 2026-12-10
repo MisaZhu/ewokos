@@ -48,7 +48,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
    │
 第 5 部分  ewokos 系列（库生态总览 → libc → 常用库 → 扩展库 → dlopen）
    │
-第 6 部分  GPU 与计算（主流平台 GPU 支持 → KUDA CUDA 兼容层）
+第 6 部分  GPU 与计算（主流平台 GPU 支持 → KUDA CUDA 兼容层 → KUDA 上的 PyTorch）
 ```
 
 ## 章节目录
@@ -108,12 +108,14 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 ### 第 6 部分：GPU 与计算
 
 [13](13-graphics.zh.md) 的图形栈在这里继续深入：同一套用户态栈如何驱动四个
-真实 GPU 家族，以及一个 CUDA 兼容的计算层如何在手机级 GPU 上跑 LLM 推理。
+真实 GPU 家族，一个 CUDA 兼容的计算层如何在手机级 GPU 上跑 LLM 推理，
+以及一个 PyTorch 兼容的 torch 子集如何把框架级推理带到同一层上。
 
 | 章节 | 内容 | 对应源码 |
 |------|------|----------|
 | [27 主流平台的 GPU 支持](27-gpu.zh.md) | 一套守护进程/IPC 形态驱动 VideoCore IV/VI/VII、Adreno 690 与 GA10B；零拷贝、粘性诚实 CPU 回退、缓存纪律；每机器着色器编译器与 `PGL_G3D`；各平台板级验证现状 | `system/gui/drivers/g2dd/`、`hardwares/*/system/libs/{videocore,adreno,ga10b,*compiler}` |
 | [28 KUDA：CUDA 兼容的计算层](28-kuda.zh.md) | `ku*`/`KU_*` driver API 子集（M0）；核心/BSP 分层与链接契约；模块/发射走查；内置 CPU 模拟器；Adreno 690 `ops.q8b` 后端的延迟批处理与 LLM 算子集；实测 decode 吞吐 | `projects/kuda/libs/kuda/`、`hardwares/qcom/8gen3/system/libs/kuda/` |
+| [29 KUDA 上的 PyTorch：推理优先的 torch 子集](29-pytorch.zh.md) | **重大节点**：`torch`/`torch.nn` 推理面（libtorch.a C 核心 + 静态 `_torch` builtin + 纯 Python 包）在 CPython 3.12 移植上经 KUDA dispatch；host-master tensor、npz save/load、与上游的偏差；构建运行与 71 断言 C 自测 + 23 用例 guest 套件 | `projects/PyTorch/`、`projects/python/3.12/` |
 
 ### 附录
 

@@ -300,6 +300,11 @@ the same discipline as `vktest`/`cltest`. Without `ADRENO_ENABLE` (or on a
 machine without the BSP), `kuInit` transparently lands on the simulator and
 the same source still runs.
 
+The first framework-level consumer of this layer is the PyTorch-compatible
+inference subset (`projects/PyTorch`): ordinary `torch` Python code dispatches
+through the same operator family on the CPython 3.12 port — see
+[29 PyTorch on KUDA](29-pytorch.md).
+
 ---
 
 Back to [27 GPU Support Across the Mainstream Platforms](27-gpu.md) for the

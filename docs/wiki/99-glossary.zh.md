@@ -184,6 +184,10 @@
 | **occupancy** | — | 占用率：给定寄存器/共享内存占用时每 SM 能装多少 block/warp；即 `kuOccupancy*` API。 | 28 章 |
 | **NDRange** | N-Dimensional Range | N 维执行范围：OpenCL 的 work-item 网格；每个 NDRange 一次 GPU 派发。 | 27 章 |
 | **KUDA** | — | EwokOS 的 CUDA driver API 兼容层（`ku*`/`KU_*` 前缀，保留 `CU*` 类型）。 | 28 章 |
+| **PyTorch 子集** | — | EwokOS 推理优先的 torch 兼容 API（`projects/PyTorch`）：tensor/nn/npz I/O 经 KUDA dispatch。 | 29 章 |
+| **libtorch.a** | — | 子集的 C 核心：tensor 生命周期/视图、CPU 算子、KUDA 设备胶水、算子→kernel dispatch。 | 29 章 |
+| **_torch** | — | 把 torch C 核心暴露给 Python 的静态 CPython builtin 扩展（本移植无 dlopen）。 | 29 章 |
+| **npz** | NumPy Zip archive | `.npy` 成员组成的非压缩 zip；子集的 save/load 格式（绝不用 pickle）。 | 29 章 |
 | **GEMV** | General Matrix-Vector multiply | 通用矩阵-向量乘：LLM decode 的带宽受限核心运算。 | 28 章 |
 | **RMSNorm** | Root Mean Square Normalization | 均方根归一化：Llama 系模型使用的归一化层。 | 28 章 |
 | **RoPE** | Rotary Position Embedding | 旋转位置编码：通过旋转 query/key 对施加的位置编码。 | 28 章 |

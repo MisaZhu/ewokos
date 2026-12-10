@@ -1,0 +1,103 @@
+# 29 KUDA 上的 PyTorch：推理优先的 torch 子集
+
+> 语言: [English](29-pytorch.md) | **中文**
+
+**重大节点。** EwokOS 现在能在设备上运行 PyTorch 兼容的 tensor/nn API：
+`projects/PyTorch` 交付了一个推理优先的 `torch` 子集，其算子经
+[KUDA](28-kuda.zh.md)（CUDA 兼容计算层）dispatch，跑在
+[CPython 3.12 移植](https://github.com/MisaZhu/ewokos.projects/tree/main/python)
+之上。这是 KUDA 的第一个*框架级*消费者：此前该层的算子集服务于手写的
+LLM decode 循环（`projects/llm`）；而这次移植之后，普通的 `torch` Python
+代码 —— tensor、`nn.Module`、`state_dict`、`torch.save`/`torch.load` ——
+可以原样在 EwokOS 上运行：今天走 CPU 模拟器，随着算子覆盖的增长，逐步走上
+KUDA 的各板级后端（Adreno 690、GA10B、TORQ/RVV）。
+
+## 29.1 移植了什么（以及没移植什么）
+
+这**不是**把上游 PyTorch vendored 进来：上游的 autograd 引擎、dispatcher、
+ATen 内核群和 C++ 运行时放不进一个静态微内核用户态。移植改为用三层薄实现
+重写 torch API 的*推理面*：
+
+| 层 | 产物 | 职责 |
+|---|---|---|
+| C 核心 | `libtorch.a`（`libs/torch`） | tensor 生命周期/视图、可移植 CPU 算子、KUDA context/module/memory 胶水、算子→kernel dispatch 表 |
+| CPython 扩展 | `_torch`（`module/torchmodule.c`） | 静态 builtin 模块（本 Python 移植没有 `dlopen`）；tensor、工厂函数、索引、归约、激活 |
+| Python 包 | `torch/`（`__init__.py`、`nn.py`、`functional.py`、`_io.py`） | 熟悉的 `torch` / `torch.nn` / `torch.nn.functional` 面、`nn.Module` 树、npz save/load |
+
+承诺面：`tensor/zeros/ones/empty/full/arange`、shape/dtype/device 元数据、
+切片与整数索引、`reshape/view/transpose/t/cat`、`+ - * /` 与比较、
+`sum/mean/max/min/argmax`、`exp/log/sqrt/abs/neg`、
+`relu/silu/gelu/tanh/sigmoid/softmax`、`mm/matvec/linear`、
+`layer_norm/rms_norm`、`nn.Linear/LayerNorm/RMSNorm/ReLU/GELU/SiLU/
+Flatten/Sequential`、`Module.to/cpu/cuda/state_dict/load_state_dict`、
+`torch.save/load`（npz），以及映射到 KUDA 的 `torch.cuda` shim
+（`is_available`、`get_device_name`、`.to("kuda")`）。
+
+有意的偏差（完整表见
+[`projects/PyTorch/README.md`](../../projects/PyTorch/README.md)）：
+无 autograd（`no_grad` 是直通，`is_grad_enabled()` 恒 `False`）；dtype 仅
+`float32` 与 `int64`；save/load 是 **`.npy` 成员组成的 npz zip，绝不用
+pickle**；RNG 是确定性的移植友好生成器；`gelu` 为 tanh 近似；未覆盖的算子
+显式回退 CPU 路径，绝不静默误算。
+
+## 29.2 KUDA 如何承载算子
+
+tensor 是 host-master：数据始终住在进程内存里，device 标签只选择执行路径。
+一次 KUDA dispatch 的算子是同步的 上传 → `kuLaunchKernel` → 下载 往返，
+跑在 sim 模块的算子镜像上；`.to(device)` 重打标签并克隆。dispatch 表把
+`add/mul` 映到 `vec_add/vec_mul`、`mm` 映到 `gemm`、`matvec/linear` 映到
+`gemv/gemm`、`softmax/layer_norm/rms_norm/gelu/silu/argmax` 映到各自的融合
+kernel —— 与在 Adreno 690 上驱动 LLM decode 的是同一族算子
+（[28.5](28-kuda.zh.md)）。
+
+一个链接契约细节：`libkuda.a` 单独只带**弱符号的空** sim 模块描述符；强的
+68 kernel 表住在 ops 的 C twin 里。在没有 BSP 的机器（如 `virt`）上，
+`libtorch.a` 因此自己编译这些 twin（`-x c -DKUDA_SIM`），让强描述符在链接时
+胜出 —— 与 `projects/llm` 对其 BSP 库用的是同一契约。
+
+## 29.3 构建与运行
+
+```sh
+# 仓库根目录：stage libtorch.a/torch.h、安装 torch 包；python 有条件地
+# 拾取（WITH_TORCH）并把 _torch 编进解释器。没有 libtorch.a 时 python
+# 构建保持原样。
+make -C porting.qemu/system ARCH=aarch64 HW=virt projs PyTorch Python
+make -C porting.qemu/system ARCH=aarch64 HW=virt sd
+
+# guest 内
+python3 /data/test/pytorch/run_all.py                          # 23 个测试
+python3 /lib/python3.12/site-packages/torch/examples/mlp.py    # 固定权重 MLP
+```
+
+`examples/mlp.py` 用固定权重搭一个 `LayerNorm → Linear → ReLU → Linear`
+网络，经 `state_dict` 加载，把 cpu 与 kuda 的输出和手算的纯 Python 参照
+对拍（容差 1e-4）。
+
+## 29.4 验证
+
+- **C 自测**：71 条已知值断言，含 CPU↔KUDA 等价性
+  （`tests/test_torch.c`，宿主 runner `scripts/run_host_selftest.sh`）。
+- **Python 套件**：`data/test/pytorch/test_torch.py`，23 个 unittest 用例
+  （工厂、索引、归约、nn 往返、npz I/O、cpu↔kuda 等价）—— 宿主 shim 与
+  QEMU `virt` guest 均全绿。
+- **Demo**：MLP 示例在 `cpu` 与 `kuda` 两个 device 上均 PASS。
+
+guest 套件放在独立目录（`/data/test/pytorch`），与 CPython 移植套件
+（`/data/test/python`，119 个测试）互不影响。
+
+## 29.5 这个节点为什么重要
+
+- **微内核上的框架 API。** 在一个没有 Linux、没有 glibc、没有 C++ 运行时、
+  没有动态加载器的 OS 上，`import torch` 现在可用 —— 整栈是静态 C 加一个
+  纯 Python 包。
+- **一份源码，多种后端。** 同一份 torch 代码在任何机器上跑 KUDA CPU 模拟器，
+  并无源码改动地继承 KUDA 现在与将来的每个 BSP（Adreno 690 GLSL 镜像、
+  GA10B cubin、TORQ-Tile RVV）。
+- **真实模型的通路。** npz `state_dict` 交换加 nn 模块树，意味着别处训练
+  的权重可以导出后在设备上运行；算子集正是已被端侧 LLM decode 证明过的
+  那一套。
+
+---
+
+下层实现见 [28 KUDA：CUDA 兼容计算层](28-kuda.zh.md)；不熟悉的缩写见
+[术语表](99-glossary.zh.md)。

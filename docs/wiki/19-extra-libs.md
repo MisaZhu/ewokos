@@ -156,6 +156,15 @@ CGI wrappers for `sysinfo`/`top`/`svcinfo` (their `-j` JSON output modes
 feed the pages). The bundled `www/` docroot is a small web console: a live
 system dashboard, process top, service list, and a browser-based terminal.
 
+### PyTorch — torch-Compatible Inference on KUDA
+
+[projects/PyTorch/](../../projects/PyTorch/) is an inference-first,
+PyTorch-compatible `torch` subset: a `libtorch.a` C core, a static `_torch`
+CPython builtin and a pure-Python `torch`/`torch.nn` package, with operators
+dispatching through KUDA ([28](28-kuda.md)) on the CPython 3.12 port. A
+project milestone — the first framework-level API on the compute layer; see
+[29 PyTorch on KUDA](29-pytorch.md).
+
 ## 19.4 Extension-Library Quick Reference
 
 | I want to… | Use this library | Where |

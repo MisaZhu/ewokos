@@ -132,6 +132,14 @@
 封装（页面由它们的 `-j` JSON 输出模式供数）。自带 `www/` 根目录是一个小型
 Web 控制台：实时系统仪表盘、进程 top、服务列表和浏览器内终端。
 
+### PyTorch——KUDA 上的 torch 兼容推理
+
+[projects/PyTorch/](../../projects/PyTorch/) 是一个推理优先的 PyTorch 兼容
+`torch` 子集：`libtorch.a` C 核心、静态 `_torch` CPython builtin 与纯 Python
+`torch`/`torch.nn` 包，算子在 CPython 3.12 移植上经 KUDA（[28](28-kuda.zh.md)）
+dispatch。项目重大节点 —— 计算层上的第一个框架级 API；见
+[29 KUDA 上的 PyTorch](29-pytorch.zh.md)。
+
 ## 19.4 扩展库速查表
 
 | 我想…… | 用这个库 | 在哪 |
