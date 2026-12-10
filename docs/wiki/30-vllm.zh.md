@@ -9,8 +9,11 @@
 这是整个栈的**服务框架级**消费者：`projects/llm` 证明了 KUDA 上手写的
 量化 decode；`projects/PyTorch` 带来了框架级 tensor API；而这次移植之后，
 围绕它们的*引擎* —— 调度、paged attention 块、离线批处理 API 与 OpenAI
-端点 —— 跑在了 EwokOS 上：今天走 CPU 模拟器，随着算子覆盖的增长，逐步
-走上 KUDA 的各板级后端。
+端点 —— 跑在了 EwokOS 上。它继承 torch 子集与后端无关的 dispatch：目前
+在 QEMU `virt` 的 CPU 模拟器上验证；在板卡上同一份代码加载 KUDA BSP 算子
+镜像 —— GA10B 的 `ops.cubin` 已覆盖全部 dispatch kernel，Adreno 690 的
+`ops.q8b` 覆盖 LLM 形态算子子集、其余逐算子回退 CPU。服务栈本身的上板
+运行是下一步验证。
 
 ## 30.1 移植了什么（以及没移植什么）
 

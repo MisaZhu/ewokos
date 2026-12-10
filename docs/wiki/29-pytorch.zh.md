@@ -9,8 +9,11 @@
 之上。这是 KUDA 的第一个*框架级*消费者：此前该层的算子集服务于手写的
 LLM decode 循环（`projects/llm`）；而这次移植之后，普通的 `torch` Python
 代码 —— tensor、`nn.Module`、`state_dict`、`torch.save`/`torch.load` ——
-可以原样在 EwokOS 上运行：今天走 CPU 模拟器，随着算子覆盖的增长，逐步走上
-KUDA 的各板级后端（Adreno 690、GA10B、TORQ/RVV）。
+可以原样在 EwokOS 上运行。dispatch 与后端无关：在没有 BSP 的机器（如
+QEMU `virt`，本子集目前在此验证）上加载内置的 CPU 模拟器算子镜像；在板卡上
+经 `TORCH_KUDA_IMAGE` 加载 BSP 镜像 —— GA10B 的 `ops.cubin` 已覆盖子集
+dispatch 的全部 kernel，Adreno 690 的 `ops.q8b` 覆盖 LLM 形态的算子子集，
+其余按文档化契约逐算子回退 CPU。torch/vLLM 栈本身的上板运行是下一步验证。
 
 ## 29.1 移植了什么（以及没移植什么）
 
@@ -46,7 +49,8 @@ pickle**；RNG 是确定性的移植友好生成器；`gelu` 为 tanh 近似；�
 
 tensor 是 host-master：数据始终住在进程内存里，device 标签只选择执行路径。
 一次 KUDA dispatch 的算子是同步的 上传 → `kuLaunchKernel` → 下载 往返，
-跑在 sim 模块的算子镜像上；`.to(device)` 重打标签并克隆。dispatch 表把
+跑在已加载的算子镜像上（无 BSP 机器用内置 CPU sim 描述符，板卡用 BSP
+镜像）；`.to(device)` 重打标签并克隆。dispatch 表把
 `add/mul` 映到 `vec_add/vec_mul`、`mm` 映到 `gemm`、`matvec/linear` 映到
 `gemv/gemm`、`softmax/layer_norm/rms_norm/gelu/silu/argmax` 映到各自的融合
 kernel —— 与在 Adreno 690 上驱动 LLM decode 的是同一族算子

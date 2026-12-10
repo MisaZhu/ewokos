@@ -9,9 +9,14 @@ of the [CPython 3.12 port](https://github.com/MisaZhu/ewokos.projects/tree/main/
 This is the first *framework-level* consumer of KUDA: until now the layer's
 operator set served hand-written LLM decode loops (`projects/llm`); with this
 port, ordinary `torch` Python code — tensors, `nn.Module`, `state_dict`,
-`torch.save`/`torch.load` — runs unchanged on EwokOS, on the CPU simulator
-today and on KUDA's board back ends (Adreno 690, GA10B, TORQ/RVV) as their
-operator coverage grows.
+`torch.save`/`torch.load` — runs unchanged on EwokOS. The dispatch is
+back-end agnostic: on BSP-less machines (like QEMU `virt`, where the subset
+is verified today) it loads the built-in CPU-simulator operator image; on
+boards it loads the BSP image via `TORCH_KUDA_IMAGE` — the GA10B
+`ops.cubin` already carries every kernel the subset dispatches, and Adreno
+690's `ops.q8b` carries the LLM-shaped subset with the documented per-op
+CPU fallback for the rest. Board runs of the torch/vLLM stack itself are
+the next verification step.
 
 ## 29.1 What was ported (and what was not)
 
@@ -49,8 +54,9 @@ explicitly, never silently mis-compute.
 
 Tensors are host-master: the data always lives in process memory and the
 device tag selects the execution path. A KUDA-dispatched op is a synchronous
-upload → `kuLaunchKernel` → download round trip over the sim module's operator
-image; `.to(device)` retags and clones. The dispatch table maps `add/mul` to
+upload → `kuLaunchKernel` → download round trip over the loaded operator
+image (the built-in CPU-sim descriptor on BSP-less machines, the BSP image
+on boards); `.to(device)` retags and clones. The dispatch table maps `add/mul` to
 `vec_add/vec_mul`, `mm` to `gemm`, `matvec/linear` to `gemv/gemm`, and
 `softmax/layer_norm/rms_norm/gelu/silu/argmax` to their fused kernels — the
 same operator family that powers LLM decode on Adreno 690

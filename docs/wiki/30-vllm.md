@@ -10,9 +10,12 @@ server, built on the [PyTorch subset](29-pytorch.md) and the
 consumer of the stack. `projects/llm` proved hand-written quantized decode
 on KUDA; `projects/PyTorch` brought a framework-level tensor API; with this
 port the *engine* around them — scheduling, paged attention blocks, an
-offline batch API and an OpenAI endpoint — runs on EwokOS, on the CPU
-simulator today and on KUDA's board back ends as their operator coverage
-grows.
+offline batch API and an OpenAI endpoint — runs on EwokOS. It inherits the
+torch subset's back-end-agnostic dispatch: verified on the QEMU `virt` CPU
+simulator today, while on boards the same code loads the KUDA BSP operator
+image — the GA10B `ops.cubin` already covers every dispatched kernel, and
+Adreno 690's `ops.q8b` covers the LLM-shaped subset with per-op CPU
+fallback. Board runs of the serving stack are the next verification step.
 
 ## 30.1 What was ported (and what was not)
 
