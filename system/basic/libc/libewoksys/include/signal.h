@@ -44,6 +44,11 @@
 #define SIGIO     29
 #define SIGSYS    31
 
+/* Upper bound of the signal number space (names above go up to 31).
+ * Numbers >= SYS_SIG_NUM are register-only: handlers are recorded in libc
+ * but the kernel never delivers them. */
+#define NSIG      32
+
 /*
  * extern "C" is load-bearing here, and its absence was a real bug rather than a
  * stylistic one.  Every other header in this library - time.h, setjmp.h,
