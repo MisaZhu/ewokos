@@ -75,7 +75,7 @@
 
 > 注意：`projects/Makefile` 的 `DIRS` 列出了默认构建的全部项目
 > （sdl2、minivmac、macemu、nesemu、opengl、opencl、vulkan、imgui、games、
-> ereader、video、oled_saver、camera、browser、git、nx11、re3）。只构建或清理其中几个，
+> ereader、video、oled_saver、camera、browser、git、lighttpd、nx11、re3）。只构建或清理其中几个，
 > 可在机器的 `system/` 目录用 `make projs <目录> ...` / `make clean projs <目录> ...`（见 19.5）。
 
 ### browser——网页浏览
@@ -123,6 +123,15 @@
 再额外链 `projects/sdl2` 的 SDL2 家族。
 它们的源码本身就是“移植 + 适配 EwokOS”的范例，适合进阶阅读。
 
+### lighttpd——Web 服务器与 Web 控制台
+
+[projects/lighttpd/](../../projects/lighttpd/) 是上游 lighttpd 1.4.85 的静态移植
+（`upstream/` 保持零本地改动）。TLS 由原生 `mod_wolfssl` 模块对接树内 wolfSSL
+（`system/network/libs/wolfssl`）提供，全程无 OpenSSL。移植层（`port/ewokos/`）
+提供 `config.h`、静态模块注册，以及 `sysinfo`/`top`/`svcinfo` 的 ELF CGI
+封装（页面由它们的 `-j` JSON 输出模式供数）。自带 `www/` 根目录是一个小型
+Web 控制台：实时系统仪表盘、进程 top、服务列表和浏览器内终端。
+
 ## 19.4 扩展库速查表
 
 | 我想…… | 用这个库 | 在哪 |
@@ -134,6 +143,7 @@
 | 无 GPU 跑 3D（软件 OpenGL） | portablegl + glcommon | `projects/opengl/libs` |
 | 给 3D 程序加调试 UI | imgui（Dear ImGui） | `projects/opengl/libs` |
 | 解码/播放音视频 | ffmpeg | `projects/video/libs` |
+| 通过 HTTP(S) 提供网页/实时 Web 控制台 | lighttpd + wolfSSL | `projects/lighttpd` |
 
 ## 19.5 怎么用扩展库
 

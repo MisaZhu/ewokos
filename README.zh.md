@@ -30,6 +30,9 @@ Misa.Z
 
 当前分支中可见的近期工作包括：
 
+- **lighttpd Web 控制台**（`projects/lighttpd`）：上游 lighttpd 1.4.85 的静态移植，原生 wolfSSL TLS（`mod_wolfssl`，全程无 OpenSSL）；自带 `www` 根目录提供实时 `sysinfo`/`top`/`svcinfo` 仪表盘（由新增的 `-j` JSON 输出模式供数）和浏览器内终端，已接入 `virt` 启动流程
+- `xeyes`：经典 X11 眼睛演示，重建为无边框透明的 `XWIN_STYLE_SPRITE` 窗口，瞳孔通过新增的 `X_DCNTL_GET_POINTER` xserverd 控制项跟随全屏指针
+- 平台目录整理：`hardwares/virt.riscv` 更名为 `hardwares/qemu.riscv`，`x2lite.rk3128` 迁入 `hardwares/powkiddy/rk3128`（`HW=virt` 等构建标识符保持不变）
 - 动态 DMA / 连续共享内存分配：`sys_dma` 和 `shm_contig` 现在是**通用可分配 RAM 上的范围约束**，不再是静态预留区 —— 连续内存按需申请（`mm_alloc_contig` 配合页面迁移整理），空闲页面可被所有进程复用；旧的多块 DMA 注册 API 和 cacheable 标志变体已移除，`sysinfo` 报告实时占用而非配置的池大小
 - Qualcomm 8gen3（Adreno 690）上的 Vulkan：`projects/vulkan` 栈在板卡上运行真实的 GPU 图形/计算 dispatch，`vkolddisp` 现在是一个接到 `/bin/shell` 的复古 CRT 终端；一次全屏 GPU 卡死被定位到协作式光栅化器"每个带纹理三角形一个 workgroup"的 dispatch 形态，并通过把全屏覆盖细分为网格 mesh 修复（像素级精确，保留 GPU 路径）
 - 四个真实 GPU 后端共享同一个 **OpenGL ES 2.0 / EGL** 前端：Raspberry Pi 5（VideoCore VII / V3D 7.1）、Raspberry Pi 4/CM4（VideoCore VI / V3D 4.2，`raspix` 镜像）、Qualcomm 8gen3（Adreno 690，mesa freedreno/ir3）和 NVIDIA Jetson Orin Nano（GA10B Ampere，手写 NIR → sm_87 SASS 编译器）—— 同样的 GLES 应用无需改源码即可在 CPU 或任一 GPU 上运行
@@ -39,7 +42,7 @@ Misa.Z
 - 新机器移植：`hardwares/qcom/8gen3/`（Radxa Dragon SC8280XP，UEFI + PXE 启动，NVMe rootfs，Adreno 690 GPU + Hexagon NPU）和 `hardwares/nvidia/orin.nano/`（Jetson Orin Nano Tegra234，UEFI 启动，GA10B GPU，完整安全启动链，计算/3D 已板卡验证）
 - AArch64 上的运行时动态加载（`dlopen`/`dlsym`/`dlclose`）：用户空间 ELF 动态加载器（`libdl`），基于新的内核匿名映射窗口，具备真正的按页 **W^X** 权限、cache 同步 syscall，以及构建期生成的宿主 ABI 导出表 —— 已在 `porting.qemu` 上通过自测试启动验证（见[动态库支持](#动态库支持dlopen)）
 - Ext3 移植为默认根文件系统：`sdfsd` 现在提供带日志、崩溃安全的 ext3，无日志时自动以 ext2 兼容模式回退；内核 boot loader 直接读取 ext2/ext3
-- SD 卡写入性能改进，包括 Raspberry Pi SD 驱动提速、移除逐次写入校验，以及针对 ext3 调优的写缓存刷写
+- SD 卡写入性能改进，包括 Raspberry Pi SD 驱动提速、移除逐次写入校验，以及针对 ext3 调优的写缓存刷写；Raspberry Pi 5 的 SD 总线还在启动后切换到 50 MHz 高速模式
 - 通过架构加速的 `graph_rotate_to_arch` 路径（ARM、AArch64、x86）和更快的显示守护进程提升显示旋转速度
 - 较大的项目（browser、`macemu`、`minivmac`、`nesemu`、`opengl`、`video`、`saver`）迁入新的 `projects/` 树
 - `opengl` 栈现在基于 `portablegl` 暴露标准 **OpenGL ES 2.0 / EGL** API（`libGLESv2`/`libEGL`），在 Raspberry Pi 5、Qualcomm 8gen3 和 Jetson Orin Nano 上有真实 GPU 加速，且窗口缩放时保持启用
@@ -200,7 +203,7 @@ ewokos/
 
 - 用户空间网络栈和守护进程
 - `ssh`、`scp`、`ping`、`host`、`telnet`、`https_test` 和 `ws_test`
-- `sshd`、`telnetd`、`httpd` 和机器特定网络驱动
+- `sshd`、`telnetd`、`httpd`、`lighttpd`（wolfSSL TLS Web 服务器，带实时 Web 控制台，`projects/lighttpd`）和机器特定网络驱动
 - Raspberry Pi WLAN 工作，Broadcom 相关源码位于 `hardwares/raspix/` 和 `hardwares/raspi5/`
 
 ### 图形与桌面
@@ -208,7 +211,7 @@ ewokos/
 - Framebuffer 渲染、2D 辅助、字体、PNG/JPEG/GIF/SVG/TGA 支持
 - 架构加速的图形路径，包括 ARM、AArch64 和 x86 的缩放与旋转（`graph_rotate_to_arch`）
 - C 和 C++ 两种形式的 X 客户端库
-- 桌面应用，如 `xterm`、`xread`、`ximg`、`xlog`、`xapps`、`clock`、`cards` 和 `mine`
+- 桌面应用，如 `xterm`、`xread`、`ximg`、`xlog`、`xapps`、`xeyes`、`clock`、`cards` 和 `mine`
 - `system/xwin/xwm/` 下的备选窗口管理器（`opencde`、`ewokwm`、`misawm`、`openlook`）
 - 软件 **OpenGL ES 2.0 / EGL** 栈（`opengl`），带片上 GLSL 编译器，在 Raspberry Pi 5（VideoCore VII）、Raspberry Pi 4/CM4（VideoCore VI，`raspix`）、Qualcomm 8gen3（Adreno 690）和 Jetson Orin Nano（GA10B）上有真实 GPU 卸载 —— 见 [3D 图形与 OpenGL](#3d-图形与-opengl)
 - **Vulkan 1.0**（`vulkan`）和 **OpenCL 1.2**（`opencl`）栈，含 CPU + GPU 设备，以及 **KUDA**（`kuda`），一个 CUDA 驱动 API 兼容的计算层 —— 见 [GPU 计算：Vulkan、OpenCL 与 KUDA](#gpu-计算vulkanopencl-与-kuda)
@@ -270,7 +273,7 @@ ewokos/
 
 ### 额外软件
 
-- `projects/` 容纳较大的独立项目：web 浏览器、`ereader` TXT/PDF 阅读器、`macemu` 和 `minivmac` Macintosh 模拟器、`nesemu`、`re3`、`opengl` / `vulkan` / `opencl` / `kuda` GPU 栈、`sdl2`、`imgui`、`nx11`、`games`、`git`、`camera`、`cube`、`llm`、`video` 和 `saver`
+- `projects/` 容纳较大的独立项目：web 浏览器、`ereader` TXT/PDF 阅读器、`macemu` 和 `minivmac` Macintosh 模拟器、`nesemu`、`re3`、`opengl` / `vulkan` / `opencl` / `kuda` GPU 栈、`sdl2`、`imgui`、`nx11`、`games`、`git`、`lighttpd`、`camera`、`cube`、`llm`、`video` 和 `saver`
 - `hardwares/qcom/8gen3/system/bin/nputest/` 提供 QCOM8GEN3 原生 HTP 测试窗口和 `npudemo` CLI，附带模型资源
 - 部分安装依赖本地 checkout 的子模块
 

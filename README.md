@@ -30,6 +30,9 @@ The build is intentionally machine-centric. Instead of one monolithic top-level 
 
 Recent work visible in the current branch includes:
 
+- **lighttpd web console** (`projects/lighttpd`): a static port of upstream lighttpd 1.4.85 with native wolfSSL TLS (`mod_wolfssl`, no OpenSSL anywhere); the bundled `www` docroot serves live `sysinfo`/`top`/`svcinfo` dashboards (fed by the new `-j` JSON output modes) plus a browser-based terminal, wired into the `virt` boot
+- `xeyes`: the classic X11 eyes demo rebuilt as a frameless, transparent `XWIN_STYLE_SPRITE` window whose pupils follow the screen-wide pointer through the new `X_DCNTL_GET_POINTER` xserverd control
+- Platform tree tidy-up: `hardwares/virt.riscv` is now `hardwares/qemu.riscv`, and `x2lite.rk3128` moved to `hardwares/powkiddy/rk3128` (build identifiers such as `HW=virt` are unchanged)
 - Dynamic DMA / contiguous shared-memory allocation: `sys_dma` and `shm_contig` are now **range constraints over general allocable RAM** instead of static carve-outs — contiguous runs are claimed on demand (`mm_alloc_contig` with page-migration compaction), idle pages stay reusable by every process, and the old multi-block DMA registration API and cacheable-flag variants were removed; `sysinfo` reports live occupancy instead of configured pool sizes
 - Vulkan on Qualcomm 8gen3 (Adreno 690): the `projects/vulkan` stack runs real GPU graphics/compute dispatches on the board, and `vkolddisp` is now a retro CRT terminal wired to `/bin/shell`; a fullscreen GPU wedge was root-caused to the cooperative rasterizer's one-workgroup-per-textured-triangle dispatch shape and fixed by tessellating fullscreen coverage into a grid mesh (pixel-exact, GPU path kept)
 - Four real GPU back ends now share one **OpenGL ES 2.0 / EGL** front end: Raspberry Pi 5 (VideoCore VII / V3D 7.1), Raspberry Pi 4/CM4 (VideoCore VI / V3D 4.2, the `raspix` image), Qualcomm 8gen3 (Adreno 690, mesa freedreno/ir3) and NVIDIA Jetson Orin Nano (GA10B Ampere, a hand-written NIR → sm_87 SASS compiler) — the same GLES apps run on CPU or any of the GPUs without source changes
@@ -39,7 +42,7 @@ Recent work visible in the current branch includes:
 - New machine ports: `hardwares/qcom/8gen3/` (Radxa Dragon SC8280XP, UEFI + PXE boot, NVMe rootfs, Adreno 690 GPU + Hexagon NPU) and `hardwares/nvidia/orin.nano/` (Jetson Orin Nano Tegra234, UEFI boot, GA10B GPU with the full secure-boot chain and board-verified compute/3D)
 - Runtime dynamic loading (`dlopen`/`dlsym`/`dlclose`) on AArch64: a user-space ELF dynamic loader (`libdl`) over a new kernel anonymous-mapping window with real per-page **W^X** permissions, a cache-sync syscall, and a build-time generated host ABI export table — boot-verified by a self-test on `porting.qemu` (see [Dynamic Library Support](#dynamic-library-support-dlopen))
 - Ext3 ported as the default root filesystem: `sdfsd` now serves journaled, crash-safe ext3, with automatic ext2-compatible fallback when no journal is present; the kernel boot loader reads ext2/ext3 directly
-- SD card write performance improvements, including Raspberry Pi SD driver speed-ups, removal of per-write verification, and write-cache flushing tuned for ext3
+- SD card write performance improvements, including Raspberry Pi SD driver speed-ups, removal of per-write verification, and write-cache flushing tuned for ext3; the Raspberry Pi 5 SD bus additionally switches to 50 MHz high-speed mode after startup
 - Display rotation speed-ups via arch-accelerated `graph_rotate_to_arch` paths (ARM, AArch64, x86) and a faster display daemon
 - Larger projects (browser, `macemu`, `minivmac`, `nesemu`, `opengl`, `video`, `saver`) moved into the new `projects/` tree
 - The `opengl` stack now exposes a standard **OpenGL ES 2.0 / EGL** API (`libGLESv2`/`libEGL`) over `portablegl`, with real GPU acceleration on Raspberry Pi 5, Qualcomm 8gen3 and Jetson Orin Nano that stays engaged across window resizes
@@ -200,7 +203,7 @@ The tree already includes a large amount of board-specific and peripheral work.
 
 - User-space networking stack and daemons
 - `ssh`, `scp`, `ping`, `host`, `telnet`, `https_test`, and `ws_test`
-- `sshd`, `telnetd`, `httpd`, and machine-specific network drivers
+- `sshd`, `telnetd`, `httpd`, `lighttpd` (wolfSSL TLS web server with a live web console, `projects/lighttpd`), and machine-specific network drivers
 - Raspberry Pi WLAN work with Broadcom-related sources under `hardwares/raspix/` and `hardwares/raspi5/`
 
 ### Graphics and Desktop
@@ -208,7 +211,7 @@ The tree already includes a large amount of board-specific and peripheral work.
 - Framebuffer rendering, 2D helpers, fonts, PNG/JPEG/GIF/SVG/TGA support
 - Arch-accelerated graphics paths, including scaling and rotation (`graph_rotate_to_arch`) for ARM, AArch64, and x86
 - X client libraries in both C and C++ forms
-- Desktop apps such as `xterm`, `xread`, `ximg`, `xlog`, `xapps`, `clock`, `cards`, and `mine`
+- Desktop apps such as `xterm`, `xread`, `ximg`, `xlog`, `xapps`, `xeyes`, `clock`, `cards`, and `mine`
 - Alternate window managers under `system/xwin/xwm/` (`opencde`, `ewokwm`, `misawm`, `openlook`)
 - A software **OpenGL ES 2.0 / EGL** stack (`opengl`) with on-device GLSL compilers and real GPU offload on Raspberry Pi 5 (VideoCore VII), Raspberry Pi 4/CM4 (VideoCore VI, `raspix`), Qualcomm 8gen3 (Adreno 690) and Jetson Orin Nano (GA10B) — see [3D Graphics and OpenGL](#3d-graphics-and-opengl)
 - **Vulkan 1.0** (`vulkan`) and **OpenCL 1.2** (`opencl`) stacks with CPU + GPU devices, and **KUDA** (`kuda`), a CUDA-driver-API-compatible compute layer — see [GPU Compute: Vulkan, OpenCL and KUDA](#gpu-compute-vulkan-opencl-and-kuda)
@@ -270,7 +273,7 @@ To reproduce the board-measured numbers end to end (build → SD card → boot �
 
 ### Extra Software
 
-- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `camera`, `cube`, `llm`, `video`, and `saver`
+- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `lighttpd`, `camera`, `cube`, `llm`, `video`, and `saver`
 - `hardwares/qcom/8gen3/system/bin/nputest/` provides the QCOM8GEN3 native HTP test window and `npudemo` CLI, with bundled model resources
 - Some installations depend on submodules being checked out locally
 
