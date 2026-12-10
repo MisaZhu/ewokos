@@ -72,13 +72,10 @@ static inline long double fabsl(long double x) {
 	return __builtin_fabsl(x);
 }
 
-static inline double sqrt(double x) {
-	return __builtin_sqrt(x);
-}
-
-static inline float sqrtf(float x) {
-	return __builtin_sqrtf(x);
-}
+/* sqrt/sqrtf 必须是普通声明:同名 static inline 包 __builtin 时,
+ * clang 的 errno 回退路径会递归解析到自身,把 x>=0 折叠成 NaN 常量 */
+double sqrt(double x);
+float sqrtf(float x);
 
 double sin(double x);
 float sinf(float x);
