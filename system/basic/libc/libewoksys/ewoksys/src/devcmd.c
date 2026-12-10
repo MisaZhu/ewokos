@@ -157,7 +157,13 @@ int dev_open(int dev_pid, int fd, fsinfo_t* info, int oflag) {
 }
 
 #define SHM_ON  256
-#define SHM_MAX (1024*1024*16)
+/* Bounce segment cap. 16M (the NVMe throughput commit) pinned a full 16M
+   run per fd-direction for the fd's whole life even while idle, and the
+   server-side mapping cache pinned them again: an idle board showed ~1G
+   of shm that was nothing but empty transfer buffers. 1M keeps the
+   bounce path for every non-zero-copy transfer (>=4M DMA reads bypass
+   shm entirely) while an idle fd costs 2M instead of 32M. */
+#define SHM_MAX (1024*1024)
 
 /*
  * Per-fd persistent transfer buffer cache.
