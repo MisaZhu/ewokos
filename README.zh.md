@@ -116,11 +116,11 @@ ewokos/
 │   ├── miyoo/                # Miyoo 掌机移植
 │   ├── nvidia/               # NVIDIA Jetson Orin Nano 移植（GA10B GPU）
 │   ├── orangepi/             # Orange Pi 移植
+│   ├── powkiddy/             # PowKiddy RK3128 目标
 │   ├── qcom/                 # Qualcomm 8gen3 移植（Adreno 690 GPU + Hexagon NPU）
 │   ├── raspi5/               # Raspberry Pi 5 移植及附件
 │   ├── raspix/               # Raspberry Pi 家族移植和大量 overlay
 │   ├── virt.riscv/           # QEMU RISC-V virt 目标
-│   ├── x2lite.rk3128/        # RK3128 目标
 │   ├── x86/                  # x86 PC 风格目标
 │   └── zhihe/a210/           # 知合 A210 RV64 板级支持
 ├── projects/                 # 较大的独立项目：browser、camera、cube、
@@ -170,7 +170,7 @@ ewokos/
 | `hardwares/miyoo/` | ARM32 | 掌机目标 | 活跃移植 | 音频、图形、存储的定制驱动和掌机特定设置 |
 | `hardwares/orangepi/` | ARM / AArch64 家族 | Orange Pi 板卡工作 | 树内移植 | 内核、系统和板卡打包文件齐备 |
 | `hardwares/lego.ev3/` | ARM32 | LEGO Mindstorms EV3 | 树内移植 | 含 EV3 特定驱动和打包流程 |
-| `hardwares/x2lite.rk3128/` | ARM32 | RK3128 目标 | 树内移植 | 内核和系统配方齐备 |
+| `hardwares/powkiddy/rk3128/` | ARM32 | RK3128 目标 | 树内移植 | 内核和系统配方齐备 |
 | `hardwares/clockwork/picocalc/` | ARM 目标 | Clockwork Pi PicoCalc | 专用目标 | 独立板卡包，定制内核/系统设置 |
 | `hardwares/raspix/3rd/clockwork/uconsole/` | 控制台/显示环境 | Clockwork uConsole 支持文件 | 专用支持树 | 聚焦设备/显示和板卡支持资产的 `raspix` overlay |
 

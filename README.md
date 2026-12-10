@@ -116,11 +116,11 @@ ewokos/
 │   ├── miyoo/                # Miyoo handheld port
 │   ├── nvidia/               # NVIDIA Jetson Orin Nano port (GA10B GPU)
 │   ├── orangepi/             # Orange Pi port
+│   ├── powkiddy/             # PowKiddy RK3128 target
 │   ├── qcom/                 # Qualcomm 8gen3 port (Adreno 690 GPU + Hexagon NPU)
 │   ├── raspi5/               # Raspberry Pi 5 port and add-ons
 │   ├── raspix/               # Raspberry Pi family ports and many overlays
 │   ├── virt.riscv/           # QEMU RISC-V virt target
-│   ├── x2lite.rk3128/        # RK3128 target
 │   ├── x86/                  # x86 PC-style target
 │   └── zhihe/a210/           # Zhihe A210 RV64 board support
 ├── projects/                 # Larger standalone projects: browser, camera, cube,
@@ -170,7 +170,7 @@ Support below is based on the checked-in source tree and build recipes in this c
 | `hardwares/miyoo/` | ARM32 | Handheld target | Active port | Custom drivers for audio, graphics, storage, and handheld-specific setup |
 | `hardwares/orangepi/` | ARM / AArch64 family | Orange Pi board work | In-tree port | Kernel, system, and board packaging files are present |
 | `hardwares/lego.ev3/` | ARM32 | LEGO Mindstorms EV3 | In-tree port | Includes EV3-specific drivers and packaging flow |
-| `hardwares/x2lite.rk3128/` | ARM32 | RK3128 target | In-tree port | Kernel and system recipes are present |
+| `hardwares/powkiddy/rk3128/` | ARM32 | RK3128 target | In-tree port | Kernel and system recipes are present |
 | `hardwares/clockwork/picocalc/` | ARM target | Clockwork Pi PicoCalc | Specialized target | Separate board package with custom kernel/system setup |
 | `hardwares/raspix/3rd/clockwork/uconsole/` | console/display environment | Clockwork uConsole support files | Specialized support tree | `raspix` overlay focused on device/display and board support assets |
 

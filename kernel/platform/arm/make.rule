@@ -19,7 +19,7 @@ BSP_DIR=bsp
 BUILD_DIR = .
 
 # Object isolation is handled generically in common_objs.mk: objects are keyed
-# by the owning machine (MACHINE), so an SMP board (miyoo/x2lite/picocalc) can
+# by the owning machine (MACHINE), so an SMP board (miyoo/rk3128/picocalc) can
 # never link a UP board's (orangepi/lego.ev3) objects. Do not set a coarser
 # KERNEL_OBJ_DIR here.
 
