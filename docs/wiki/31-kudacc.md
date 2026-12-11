@@ -283,6 +283,30 @@ make -C projects/kudacc check-ops  # compile ops_all.cu for BOTH targets + valid
 projects/kuda/scripts/build_kfatbin.sh   # regenerate cubin/ops.kfatbin
 ```
 
+### Where things land — host tool, not the device rootfs
+
+kudacc is built and run **on the host** (macOS/Linux). It is deliberately
+kept out of `projects/Makefile`'s `DIRS`, so it never enters the ARCH/HW
+target menu, the cross-compiled build-all, or the device rootfs / SDK staging
+tree (`system/build_<ARCH>/<HW>/`). **There is no `kudacc` command to find in
+the rootfs** — do not look for it there.
+
+- **Commands → `projects/kudacc/bin/`** (`kudacc`, `kudacc-nv`, `kudacc-qc`,
+  plus `test_*` / `verify_*` / `ops_coverage`). The whole `bin/` is
+  **gitignored** local build output, not committed. The driver finds its two
+  backends *next to itself* (`exe_dir(argv[0])`), so the three executables
+  must stay together. Build and invoke from the host: `make -C projects
+  kudacc`, then `projects/kudacc/bin/kudacc …`.
+- **The GPU images are data, not rootfs executables.** Output goes to the
+  `-o` path (default `<input-base>.kfatbin` in the current directory); `-keep`
+  leaves the `.i/.kmeta/.glsl/.cubin/.q8b` intermediates in the current
+  directory, otherwise they live in a private `/tmp/kudacc.XXXXXX` removed on
+  exit. `check-ops` writes to `projects/kudacc/bin/ops-check/`;
+  `build_kfatbin.sh` regenerates the shipping `projects/kuda/cubin/ops.kfatbin`.
+- **On the device**, `libkuda` `kfatbin_select` picks the entry matching the
+  backend arch and feeds the existing `module_load_image` path — the image is
+  consumed as data at load time, not installed as a command.
+
 **What is verified today (M1):**
 
 - The whole in-tree operator TU compiles on **both** targets: **33 kernels,

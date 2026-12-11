@@ -262,6 +262,29 @@ make -C projects/kudacc check-ops  # 对两个目标编译 ops_all.cu + 校验�
 projects/kuda/scripts/build_kfatbin.sh   # 重新生成 cubin/ops.kfatbin
 ```
 
+### 产物落在哪里——宿主工具，不在设备 rootfs
+
+kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
+`projects/Makefile` 的 `DIRS` 之外，所以从不进入 ARCH/HW 目标菜单、
+交叉编译的 build-all，也不进入设备 rootfs / SDK staging 树
+（`system/build_<ARCH>/<HW>/`）。**rootfs 里根本没有 `kudacc` 命令**——
+别去那里找。
+
+- **命令 → `projects/kudacc/bin/`**（`kudacc`、`kudacc-nv`、`kudacc-qc`，
+  以及 `test_*` / `verify_*` / `ops_coverage`）。整个 `bin/` 都被
+  **gitignore**，是本地构建产物、不入库。驱动器在*自身旁边*定位两个
+  后端（`exe_dir(argv[0])`），所以这三个可执行文件必须放在一起。在宿主上
+  构建并调用：`make -C projects kudacc`，然后 `projects/kudacc/bin/kudacc …`。
+- **GPU 镜像是数据，不是 rootfs 可执行文件。** 输出写到 `-o` 路径
+  （默认当前目录下的 `<输入基名>.kfatbin`）；`-keep` 会把
+  `.i/.kmeta/.glsl/.cubin/.q8b` 中间产物留在当前目录，否则它们放在私有的
+  `/tmp/kudacc.XXXXXX` 里、退出时删除。`check-ops` 写到
+  `projects/kudacc/bin/ops-check/`；`build_kfatbin.sh` 重新生成出厂的
+  `projects/kuda/cubin/ops.kfatbin`。
+- **在设备上**，`libkuda` 的 `kfatbin_select` 按后端 arch 选中对应条目，
+  送入既有的 `module_load_image` 路径——镜像在加载时作为数据被消费，
+  而不是作为命令安装。
+
 **今天已验证的（M1）：**
 
 - 整个在树算子 TU 在**两个**目标上都能编译：**33 个 kernel，0 个翻译单元
