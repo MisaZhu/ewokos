@@ -74,7 +74,7 @@
 放它专属的第三方库。这些库**不在核心构建链里**，跟着各自应用一起编。
 
 > 注意：`projects/Makefile` 的 `DIRS` 列出了默认构建的全部项目
-> （sdl2、minivmac、macemu、nesemu、opengl、opencl、vulkan、imgui、games、
+> （sdl2、minivmac、macemu、nesemu、opengl、opencl、vulkan、imgui、3dapps、games、
 > ereader、video、oled_saver、camera、browser、git、lighttpd、nx11、re3）。只构建或清理其中几个，
 > 可在机器的 `system/` 目录用 `make projs <目录> ...` / `make clean projs <目录> ...`（见 19.5）。
 
@@ -100,7 +100,7 @@
 | **imgui** | Dear ImGui：即时模式 GUI，常用于 3D 程序的调试面板/工具界面 |
 | **glcommon** | 配合 portablegl 的通用 GL 辅助（数学、mesh、纹理加载等） |
 
-对应应用（[projects/opengl/apps/](../../projects/opengl/apps/)）：`3ddemo`、`gears`、`matrix`、
+对应应用（[projects/3dapps/opengl/](../../projects/3dapps/opengl/)）：`3ddemo`、`gears`、`matrix`、
 `Fireworks`、`imgui_demo` 等经典 3D 演示。
 
 ### video——视频播放
