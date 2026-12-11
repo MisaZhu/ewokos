@@ -1,0 +1,337 @@
+# 31 kudacc: A Fully In-House, Cross-Platform CUDA Compiler
+
+> Language: **English** | [中文](31-kudacc.zh.md)
+>
+> Goal: understand `projects/kudacc` — an nvcc-shaped device compiler that
+> turns **one** CUDA source into GPU binaries for **two different GPU
+> families** (NVIDIA GA10B / sm_87 and Qualcomm Adreno 690), with the entire
+> CUDA compilation pipeline written in-house and **no dependency on NVIDIA's
+> proprietary toolchain**. This chapter walks the unified-compilation
+> architecture stage by stage, with concrete diagrams.
+>
+> **Status: in development and verification.** The M1 device-compilation
+> pipeline is implemented and host-validated (the whole in-tree operator
+> subset compiles on both targets and every artifact passes its loader's
+> structural contract); on-device numerical parity is hardware-gated and not
+> yet signed off, and the host-compilation / launch-lowering milestones are
+> still ahead. Read this as a working design report, not a finished product.
+>
+> Read [28 KUDA](28-kuda.md) first for the driver-API layer and the two
+> backend image formats this compiler feeds; [27 GPU Support](27-gpu.md) for
+> the in-tree mesa-derived shader compilers the backends reuse. Terminology
+> is in the [glossary](99-glossary.md).
+
+## 31.1 The problem: two external dependencies
+
+Before kudacc, getting the KUDA operator set onto silicon needed two things
+that lived **outside** the project's own build:
+
+1. **NVIDIA's `nvcc`** (run inside an OrbStack VM) to compile the `.cu`
+   kernels into sm_87 cubins for the GA10B path.
+2. A **hand-written `kernel_spec[]` table** in
+   [`tools/generate.c`](../../hardwares/qcom/8gen3/system/libs/kuda/tools/generate.c)
+   that described each Adreno kernel's parameters by hand, paired with
+   hand-written `shaders/*.comp` GLSL — a second, parallel source of truth
+   for the same operators.
+
+So one operator family had two compile flows, two parameter descriptions,
+and a hard dependency on a proprietary compiler plus a VM. kudacc's goal is
+to collapse that into **one source, one frontend, one machine-neutral
+intermediate, and a per-target backend** — all built from in-tree sources
+with the host C/C++ compiler:
+
+```
+one .cu  ──►  one in-house frontend  ──►  one neutral IR  ──►  N backends  ──►  one container
+```
+
+"Unified compilation" here means precisely this: the CUDA-specific work
+(parsing, lowering, parameter layout, work-group shape) happens **once**, in
+a machine-independent form; only the final GLSL→ISA step is per-platform.
+
+## 31.2 The architecture at a glance
+
+The shape is an hourglass: many CUDA kernels narrow to one neutral
+intermediate, then widen again to per-target binaries.
+
+```
+                          one CUDA source (.cu)
+                                   │
+                 host cc -E -nostdinc  (include/ stub headers)
+                                   │  preprocessed TU (.i)
+                                   ▼
+                  ┌─────────────────────────────────┐
+                  │  kfe — in-house CUDA frontend    │  fork of opencl clc
+                  │  lex / parse / types / builtins  │  → AST (kfe_program)
+                  └─────────────────────────────────┘
+                                   │
+                                   ▼
+                  ┌─────────────────────────────────┐
+                  │  codegen — CUDA → GLSL ES 3.10   │  one compute shader
+                  │  + kmeta binary sidecar          │  per __global__ kernel
+                  └─────────────────────────────────┘
+                                   │
+            machine-neutral IR: GLSL text + kmeta records (the waist)
+                                   │
+                  ┌────────────────┴─────────────────┐
+                  ▼                                   ▼
+   ┌───────────────────────────┐      ┌───────────────────────────┐
+   │ kudacc-nv (executable)    │      │ kudacc-qc (executable)    │
+   │ pglcompiler FE → NIR      │      │ pglcompiler FE → NIR      │
+   │ gridDim → num_workgroups  │      │ gridDim → num_workgroups  │
+   │ nvcompiler → sm_87 SASS   │      │ adrenocompiler → ir3/a6xx │
+   │ nv_cubin_build_multi      │      │ pglc_program_serialize    │
+   └───────────────────────────┘      └───────────────────────────┘
+                  │ cubin (arch 87)                   │ q8b image (arch 690)
+                  └────────────────┬─────────────────┘
+                                   ▼
+                  ┌─────────────────────────────────┐
+                  │ kfatbin pack — "KFAT" container  │
+                  │ { entry arch=87, entry arch=690 }│
+                  └─────────────────────────────────┘
+                                   │ ops.kfatbin
+                                   ▼
+                  ┌─────────────────────────────────┐
+                  │ libkuda: kfatbin_probe / select  │
+                  │ by the active backend image_arch │
+                  └─────────────────────────────────┘
+                     │                        │
+                     ▼                        ▼
+           GA10B module_load_image    q8b module_load_image
+           (Orin Nano, sm_87)         (8gen3, Adreno 690)
+```
+
+Every box maps to a real file:
+
+| Stage | File |
+|---|---|
+| Driver / phase orchestration | [`src/driver.c`](../../projects/kudacc/src/driver.c) |
+| CUDA frontend (AST) | [`src/kfe/`](../../projects/kudacc/src/kfe/kfe.h) (`kfe_lex/parse/types/builtins`) |
+| GLSL codegen + sidecar | [`src/codegen/glsl.c`](../../projects/kudacc/src/codegen/glsl.c), [`src/kmeta.h`](../../projects/kudacc/src/kmeta.h) |
+| NVIDIA backend | [`backends/nv/main.c`](../../projects/kudacc/backends/nv/main.c) |
+| Adreno backend | [`backends/qc/main.c`](../../projects/kudacc/backends/qc/main.c) |
+| Container packer | [`src/kfatbin_pack.c`](../../projects/kudacc/src/kfatbin_pack.c) |
+| Container format + select | [`libs/kuda/src/kfatbin.h`](../../projects/kuda/libs/kuda/src/kfatbin.h) (libkuda) |
+| Freestanding stub headers | [`include/`](../../projects/kudacc/include) |
+
+## 31.3 Stage by stage: how one source becomes two binaries
+
+### Stage 0 — preprocess with freestanding stub headers
+
+The driver runs the host `cc -E -nostdinc -x c++` with `-D__CUDACC__
+-DKUDACC` and `-I include/` (the project's own freestanding stub headers:
+`stdint`, `math`, `float`, …). `KUDA_SIM` is deliberately **not** defined:
+kudacc always compiles the GPU branch, never the CPU twin. The result is a
+single preprocessed translation unit (`.i`) — exactly the phase model nvcc
+uses, so `-I/-D/-U/-std/-E` behave as a CUDA user expects.
+
+### Stage 1 — kfe, the in-house CUDA frontend
+
+[`kfe`](../../projects/kudacc/src/kfe/kfe.h) is forked from the project's own
+OpenCL `clc` frontend and extended for the CUDA subset the
+[`ops/*.cu`](../../projects/kuda/libs/kuda/ops) kernels use: `extern "C"`
+`__global__` kernels, `__device__` helpers, `__shared__`/`__constant__`,
+scalar and 1/2/3/4-vector arithmetic, `threadIdx/blockIdx/blockDim/gridDim`,
+the CUDA math aliases (`*f`), warp shuffles, `__byte_perm`, `__syncthreads`,
+unions used as bitcasts, and fp16 conversion intrinsics. It produces a typed
+AST (`kfe_program` → `kfe_function` → statements/expressions). Anything
+outside the subset (templates, WMMA, `double`, dynamic parallelism) is
+**declined with a `file:line` diagnostic**, not silently miscompiled.
+
+### Stage 2 — codegen: the machine-neutral waist
+
+[`glsl.c`](../../projects/kudacc/src/codegen/glsl.c) walks the AST for each
+kernel and emits **one GLSL ES 3.10 compute shader** plus a record in the
+binary **kmeta sidecar**. This is where CUDA semantics are lowered once, for
+all targets:
+
+| CUDA construct | GLSL lowering |
+|---|---|
+| pointer argument | a `uint` **byte offset** into one `std430` SSBO (binding = pointer ordinal) |
+| scalar argument | a default-block uniform named `p<ordinal>` |
+| `__shared__` array | a GLSL `shared` global |
+| `threadIdx` / `blockIdx` | `gl_LocalInvocationID` / `gl_WorkGroupID` |
+| `blockDim` | `gl_WorkGroupSize` (constant-folded from baked `local_size`) |
+| `gridDim` | injected uniforms `u_gdimx/y/z` (rewritten per backend, §31.5) |
+| `if (p)` / `p != NULL` | a bit in the `u_null_mask` uniform (one bit per SSBO) |
+| `__device__` helper | inlined (single trailing return) |
+| warp shuffle | emulated through `shared` memory + barriers |
+| 64-bit int (`size_t`) | 32-bit `int`/`uint` |
+
+The sidecar ([`kmeta.h`](../../projects/kudacc/src/kmeta.h)) is a freestanding
+binary blob — `kmeta_header` + one `kmeta_kernel` record per kernel + the GLSL
+text payload. Each record carries the name, baked `local_size[3]`, static
+`shared_size`, the parameter window (ordinal/kind/size/offset/binding),
+pointer ordinals, and flags (`grid_dim_present`, `null_mask_present`,
+`rows_per_group`, …). **The backends never re-parse CUDA** — they consume
+this sidecar, so the CUDA-specific knowledge lives in exactly one place.
+
+### Stage 3 — two backends, one shared frontend
+
+The driver spawns one backend **executable** per target. They are separate
+processes because `nvcompiler` and `adrenocompiler` both define the `pglc_*`
+contract symbols and cannot link into a single binary — mirroring nvcc's
+`cicc`/`ptxas` phase split. Both share the same first half:
+
+1. Compile the embedded GLSL through the in-tree
+   [`pglcompiler`](../../projects/opengl/libs/gles/pglcompiler) frontend →
+   linked NIR (`pglc_fe_compile_compute` → `pglc_fe_nir`).
+2. Reflect scalar uniforms (`p<ordinal>`) to dword offsets
+   (`pglc_fe_build_uniform_bindings`) and remap SSBO bindings
+   (`pglc_fe_ssbo_binding`) — the frontend renumbers blocks, so the declared
+   `layout(binding)` must be recovered for the launcher.
+3. Rewrite `gridDim` loads (§31.5).
+
+Then they diverge only in the ISA step and the container record:
+
+- **kudacc-nv**: `nvcompiler` lowers NIR → **sm_87 SASS**;
+  `nv_cubin_build_multi` packs every kernel into one multi-kernel cubin.
+  Parameters land at absolute cb0 offsets (`NV_UNIFORM_BASE_OFF + dword*4`
+  for scalars, `NV_SSBO_BASE_OFF + linked*8` for pointer base VAs).
+- **kudacc-qc**: `adrenocompiler` lowers NIR → **ir3 / a6xx**;
+  `pglc_program_serialize` lays out the `adreno_prog_blob_t` wire format, and
+  the backend builds a `q8b_kuda_record` (param window + scalar→dword
+  reflection + pointer ordinals) around each blob — the **same** container
+  `generate.c` emits, but driven by kfe metadata instead of a hand-written
+  `kernel_spec[]`.
+
+### Stage 4 — one container, runtime selection
+
+[`kfatbin_pack.c`](../../projects/kudacc/src/kfatbin_pack.c) wraps the
+per-target images into a `KFAT` container: a header plus one entry per arch
+(`arch=87` cubin, `arch=690` q8b), payloads 8-byte aligned. At load time
+libkuda's [`kfatbin_select`](../../projects/kuda/libs/kuda/src/kfatbin.h)
+picks the entry matching the active backend's `image_arch` and hands the
+payload to the existing `module_load_image` path. **One `.kfatbin` artifact
+runs on Orin Nano and on 8gen3** — the selection is the only thing that
+differs at runtime.
+
+## 31.4 One parameter ABI for both targets
+
+The reason a single source can feed two loaders is a shared parameter-window
+contract, declared once in kmeta and honored by both backends:
+
+```
+declaration order (ordinal):  p0:pointer  p1:pointer  p2:scalar  p3:scalar ...
+window layout (align to size): [ p0 : 8B ][ p1 : 8B ][ p2 : 4B ][ p3 : 4B ] ...
+                                ^ param_base 0x160 (cubin cbank0 convention)
+
+  nv cubin : KPARAM_INFO offset = absolute cb0 offset (param_base 0)
+             scalar → NV_UNIFORM_BASE_OFF + reflected dword*4
+             pointer→ NV_SSBO_BASE_OFF  + linked SSBO index*8
+  q8b image: rec.params[ordinal] = {offset,size} in the 0x160 window
+             rec.scalars[] maps p<ordinal> → uniform dword (reflection)
+             pointer_ordinals[] → SSBO bindings the launcher binds by VA
+```
+
+Because both sides lay arguments out by the **same ordinal/size rules**, the
+core's `kuLaunchKernel` parameter packing (`launch.c`) writes each argument
+exactly where each kernel reads it — no per-target packing code. This is the
+quiet invariant that makes "unified" more than a slogan.
+
+## 31.5 gridDim / blockDim without a format bump
+
+`gridDim` is the one builtin that is genuinely runtime-variable. Codegen
+emits it as `u_gdimx/y/z` uniforms; **both** backends rewrite those
+`load_uniform` ops to NIR `load_num_workgroups`, which each backend already
+reads from the dispatch grid the launcher fills:
+
+- **nv**: the QMD grid fields (`c[0][0x0c]`).
+- **qc**: the ir3 `IR3_DP_CS(num_work_groups_x)` driver param, filled per
+  dispatch by the `g2dd` daemon (`adreno_3d.c`: `dp[0]=grid[0] … dp[3]=3`).
+
+`blockDim` (`gl_WorkGroupSize`) is constant-folded from the baked
+`local_size`, so it needs no runtime wiring at all. The payoff: this reuses
+the *existing* grid fields on both targets — **no q8b record-format bump, no
+launch-path change**, and `generate.c` v1 images keep loading unchanged. (One
+reflection subtlety: `pglc_fe_build_uniform_bindings` iterates NIR uniform
+*variables*, so `u_gdim` survive reflection after the load rewrite; the q8b
+backend counts them separately when validating the uniform binding count.)
+
+## 31.6 What "fully in-house" means here
+
+The claim is specific and honest:
+
+- **No NVIDIA proprietary toolchain.** No `nvcc`, `ptxas`, `cicc`, no CUDA
+  SDK, no OrbStack/VM. The only external tool invoked is the host `cc -E`
+  for preprocessing.
+- **The CUDA pipeline is written in-house**: the `kfe` frontend, the
+  CUDA→GLSL codegen, the `kmeta` sidecar, the nvcc-shaped driver, the
+  `kfatbin` packer, and the per-target backend orchestration are all
+  project code (`projects/kudacc`).
+- **The GLSL→ISA stage reuses the project's own in-tree compilers** — the
+  mesa-derived `pglcompiler` frontend and the `nvcompiler` / `adrenocompiler`
+  backends that the graphics stack ([27](27-gpu.md)) already ships. These are
+  vendored open-source trees (they keep their upstream licenses); kudacc
+  contributes the CUDA-specific frontend and the metadata-driven packing
+  around them, not a from-scratch ISA emitter.
+
+So "cross-platform compilation, fully in-house" means: **one self-built CUDA
+front end and one neutral IR drive the project's own shader compilers to
+emit binaries for two GPU families, with nothing proprietary in the loop.**
+Adding a third target (e.g. VideoCore via the same GLSL stage) is a new
+backend executable, not a new frontend.
+
+## 31.7 Build, test, and current verification status
+
+Host clang/gcc only; kudacc is a host tool, **not** part of the EwokOS target
+image.
+
+```sh
+make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc
+make -C projects/kudacc test       # host suites: kfe / scope / codegen / pack
+make -C projects/kudacc check-ops  # compile ops_all.cu for BOTH targets + validate
+projects/kuda/scripts/build_kfatbin.sh   # regenerate cubin/ops.kfatbin
+```
+
+**What is verified today (M1):**
+
+- The whole in-tree operator TU compiles on **both** targets: **33 kernels,
+  0 translation-unit failures**, including the `gridDim` kernels and the
+  previously hard ones (`attention_decode`, `ssm_conv_silu`, `gdn_step`).
+- `bin/verify_multi` parses the cubin with the **real** `projects/kuda`
+  `cubin_parse` and checks every kernel's text/reg/exit/param-window fit.
+- `bin/verify_q8b` validates the q8b image against the exact structural
+  contract of the qcom8gen3 loader (`image.c q8b_module_parse`); the
+  `gridDim` kernels show driver params reserved (`dp=0/4`), proving the
+  `load_num_workgroups` rewrite took effect.
+- `--target all` produces one `ops.kfatbin` carrying both entries.
+
+**What is still in development / verification:**
+
+- **On-device numerical parity is hardware-gated.** There is no Adreno model
+  in QEMU and the q8b board has no host ssh route, so bit-exact GPU-vs-CPU
+  results are not yet signed off; the GA10B path runs via `projects/llm` on
+  Orin Nano. `check-ops` proves the *compilation pipeline and loader
+  contracts*, not numerical equivalence on silicon.
+- **M2 — host compilation + launch lowering** is not implemented: compiling
+  the host side, lowering `<<<grid,block,smem,stream>>>` to `kuLaunchKernel`,
+  a generated registration ctor embedding the kfatbin, and cudart-style
+  stubs over the driver API.
+- **M3 — wider language coverage**: templates/limited overloads, fp16
+  arithmetic, `-ptx` emission, WMMA/HMMA, more archs, multi-arch `-gencode`
+  entries.
+
+Treat the current state as a working, host-validated M1 device compiler
+inside a larger, still-evolving nvcc-compatibility effort.
+
+## 31.8 The CLI, shaped like nvcc from day one
+
+The driver accepts the nvcc device-compilation surface so existing build
+lines port with minimal change: `-o/-I/-D/-U/-E`, `-std=c++11/14/17`,
+`-arch=sm_87`, `-gencode arch=compute_87,code=sm_87`, `-cubin`, `-fatbin`,
+plus the kudacc extension `--target qcom8gen3|orin.nano|all` (default `all`)
+and `--kfatbin` (the default multi-arch mode). Benign flags (`-lineinfo`,
+`-G`, `-w`, …) warn-and-ignore; semantics-changing flags (`-use_fast_math`,
+`--fmad=false`, `-ftz=true`, …) and host-phase flags (`-c`, `-rdc=true`,
+`-ptx`, …) are **declined with diagnostics**. The full matrix is in the
+[kudacc README](../../projects/kudacc/README.md).
+
+"100% nvcc" is a staged target, not M1: the CLI and phase model are
+nvcc-shaped from the start so coverage can grow without rework.
+
+---
+
+Back to [28 KUDA: a CUDA-Compatible Compute Layer](28-kuda.md) for the
+driver-API layer these binaries plug into, or
+[27 GPU Support](27-gpu.md) for the shader compilers the backends reuse;
+unfamiliar abbreviations are in the [glossary](99-glossary.md).

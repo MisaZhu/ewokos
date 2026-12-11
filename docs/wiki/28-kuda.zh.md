@@ -272,6 +272,73 @@ KUDA_Q8B_SYNC=1 ...                       # 同步发射（调试/A-B）
 普通 `torch` Python 代码在 CPython 3.12 移植上经同一族算子 dispatch ——
 见 [29 KUDA 上的 PyTorch](29-pytorch.zh.md)。
 
+## 28.8 kudacc：自研的 nvcc 兼容设备编译器
+
+以上各节消费的都是*预构建*的算子镜像：`generate.c` 为 Adreno BSP 编译
+手写的 `shaders/*.comp`，GA10B 路径则解析 nvcc 产出的 cubin。
+[`projects/kudacc`](../../projects/kudacc/README.md) 把这两个外部依赖都
+去掉：它把 CPU 模拟器当作 C 孪生体编译的**同一份单源 `.cu` kernel**
+（`projects/kuda/libs/kuda/ops/*.cu`）直接编译成各平台 GPU 二进制，
+**既不需要 NVIDIA 工具链，也不需要手写的 `kernel_spec[]` 表**。
+
+```
+.cu ── host cc -E -nostdinc（include/ 桩头文件）
+    ── kfe        CUDA C 解析器（fork 自 opencl clc）→ AST
+    ── codegen    逐 kernel 的 GLSL ES 3.10 compute + kmeta 旁车
+    ── kudacc-nv  pglcompiler FE + nvcompiler     → sm_87 SASS → cubin
+    ── kudacc-qc  pglcompiler FE + adrenocompiler → ir3/a6xx  → q8b 镜像
+    ── kfatbin 打包 {sm_87 条目, q8b 条目}
+libkuda：按后端 arch 探测/选择 kfatbin → 既有 module_load_image 路径
+```
+
+**一个前端、两个后端、一个容器。** 驱动器
+（[`src/driver.c`](../../projects/kudacc/src/driver.c)）照搬 nvcc 的 phase
+设计：用 freestanding 桩头文件预处理、用 `kfe` 解析 CUDA、产出 GLSL
+ES 3.10 加一份二进制元数据旁车（[`src/kmeta.h`](../../projects/kudacc/src/kmeta.h)），
+再为每个目标 spawn 一个后端可执行文件。后端之所以是**独立可执行文件**，
+是因为 `nvcompiler` 与 `adrenocompiler` 都定义了 `pglc_*` 契约符号，
+无法链进同一个二进制。它们从不重新解析 CUDA：而是把内嵌的 GLSL 经
+共享的 `pglcompiler` 前端编译，把标量 uniform（`p<ordinal>`）反射到 dword
+偏移、重映射 SSBO binding，再打包产物。默认输出是同时含两个条目的
+`.kfatbin`；`libkuda` 在加载时按当前后端 arch 选择匹配的那一个，于是
+一份镜像既能在 Orin Nano 上跑、也能在 8gen3 上跑。
+
+**gridDim / blockDim 无需升级格式。** codegen 把 `gridDim` 发射为
+`u_gdimx/y/z` uniform，把 `blockDim` 发射为 `gl_WorkGroupSize`。两个后端
+都把 `u_gdim` 的 load 重写成 `load_num_workgroups`，各自从 launcher 早已
+填好的 dispatch grid 读取——nv 读 QMD 的 grid 字段（`c[0][0x0c]`），qc 读
+ir3 的 `IR3_DP_CS(num_work_groups_x)` 驱动参数（由 `g2dd` 守护进程在每次
+dispatch 时填入，见 `adreno_3d.c`）。`blockDim` 则从烘焙好的 `local_size`
+常量折叠。这复用了两个目标上*既有*的 grid 字段：无需改 q8b 记录格式、
+无需改发射路径，`generate.c` 的 v1 镜像也照旧加载。
+
+**构建、测试、使用**（仅宿主 clang/gcc；不属于 EwokOS 镜像）：
+
+```sh
+make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc
+make -C projects/kudacc test       # 宿主套件: kfe / scope / codegen / pack
+make -C projects/kudacc check-ops  # 对两个目标编译 ops_all.cu + 校验产物
+# 重新生成出货的多 arch 镜像：
+projects/kuda/scripts/build_kfatbin.sh   # → projects/kuda/cubin/ops.kfatbin
+```
+
+`check-ops` 在真实 ops TU（33 个 kernel，0 个 TU 失败）上跑完整流水线，
+并把每个产物对照其加载器契约校验：`verify_multi` 用**真实的**
+`projects/kuda` `cubin_parse` 解析 cubin；`verify_q8b` 把 q8b 镜像对照
+`image.c q8b_module_parse` 的精确结构契约校验。设备上的数值对拍受硬件
+限制（QEMU 没有 Adreno 模型；q8b 板没有宿主 ssh 通路）。
+
+CLI 从第一天起就是 nvcc 形态（`-o/-I/-D/-U/-E/-std/-arch=sm_87/-gencode/
+-cubin/-fatbin`，外加 `--target qcom8gen3|orin.nano|all` 扩展）；改变语义
+的 flag（`-use_fast_math`、`--fmad=false`……）与宿主阶段 flag（`-c`、
+`-rdc=true`、`-ptx`……）都带诊断信息拒绝。**M1** 是对整个在树 `extern "C"`
+C 风格子集的设备编译（无模板/WMMA/double）；**M2** 加入宿主编译与
+`<<<grid,block,smem,stream>>>` 到 `kuLaunchKernel` 的 lowering；**M3** 经
+同一 GLSL 阶段长出模板、fp16、`-ptx`、WMMA 与更多 arch。完整 CLI 矩阵
+与里程碑细节见 [kudacc README](../../projects/kudacc/README.md)；专章
+[31 kudacc](31-kudacc.zh.md) 逐阶段走查这套统一编译架构（附图）及其
+当前开发/验证状态。
+
 ---
 
 回到 [27 主流平台的 GPU 支持](27-gpu.zh.md) 看同一套栈的图形侧；

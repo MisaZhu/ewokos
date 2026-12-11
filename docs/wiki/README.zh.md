@@ -109,7 +109,8 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 
 [13](13-graphics.zh.md) 的图形栈在这里继续深入：同一套用户态栈如何驱动四个
 真实 GPU 家族，一个 CUDA 兼容的计算层如何在手机级 GPU 上跑 LLM 推理，
-以及一个 PyTorch 兼容的 torch 子集如何把框架级推理带到同一层上。
+一个 PyTorch 兼容的 torch 子集如何把框架级推理带到同一层上，以及一个
+全自研编译器如何把一份 CUDA 源码变成两个 GPU 家族的二进制。
 
 | 章节 | 内容 | 对应源码 |
 |------|------|----------|
@@ -117,6 +118,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [28 KUDA：CUDA 兼容的计算层](28-kuda.zh.md) | `ku*`/`KU_*` driver API 子集（M0）；核心/BSP 分层与链接契约；模块/发射走查；内置 CPU 模拟器；Adreno 690 `ops.q8b` 后端的延迟批处理与 LLM 算子集；实测 decode 吞吐 | `projects/kuda/libs/kuda/`、`hardwares/qcom/8gen3/system/libs/kuda/` |
 | [29 KUDA 上的 PyTorch：推理优先的 torch 子集](29-pytorch.zh.md) | **重大节点**：`torch`/`torch.nn` 推理面（libtorch.a C 核心 + 静态 `_torch` builtin + 纯 Python 包）在 CPython 3.12 移植上经 KUDA dispatch；host-master tensor、npz save/load、仅权重 Q4_K/Q6_K dtype、与上游的偏差；构建运行与 83 断言 C 自测 + 23 用例 guest 套件 | `projects/PyTorch/`、`projects/python/3.12/` |
 | [30 KUDA 上的 vLLM：vLLM 兼容的推理服务子集](30-vllm.zh.md) | **重大节点**：vLLM 服务面（`LLM`/`SamplingParams` 离线 API、带 paged KV 块 + CoW + 前缀缓存的 continuous-batching 引擎、GGUF/HF/npz 加载、带 SSE 的 OpenAI 兼容 HTTP 服务器）以纯 Python 构建在 torch 子集之上；构建运行与 59 用例宿主/guest 套件 + 13 项 OpenAI 协议检查 | `projects/vLLM/` |
+| [31 kudacc：全自研的跨平台 CUDA 编译器](31-kudacc.zh.md) | **开发中**：一份 CUDA 源码 → sm_87 cubin + Adreno 690 q8b，经自研前端（`kfe`）→ GLSL ES 3.10 + `kmeta` 旁车 → 两个后端 → `kfatbin`；统一编译架构、两目标共用一套参数 ABI、无需升级格式的 gridDim、“全自研”的诚实含义；构建测试与经宿主验证的 M1 vs 受硬件限制的数值对拍 | `projects/kudacc/`、`projects/kuda/libs/kuda/src/kfatbin.h` |
 
 ### 附录
 
