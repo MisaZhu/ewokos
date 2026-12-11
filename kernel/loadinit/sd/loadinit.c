@@ -9,8 +9,12 @@
 #include <dev/sd.h>
 #include <kstring.h>
 
+__attribute__((weak)) const char* arch_init_program(void) {
+    return "/sbin/init";
+}
+
 int32_t load_init_proc(void) {
-    const char* prog = "/sbin/init";
+    const char* prog = arch_init_program();
     int32_t sz;
 
     char* elf = read_fs(prog, &sz);

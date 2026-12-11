@@ -26,17 +26,16 @@
  * anything is built.
  *
  * Each task gets a block holding its own array of per-variable buffers. The
- * block hangs off TPIDR_EL0, which the kernel saves and restores as part of
- * the task context (proc_switch() in kernel/kernel/src/proc.c), so finding it
- * costs one register read - no syscall, and no pid-keyed table that a recycled
- * task id could alias onto a dead thread's storage.
+ * block hangs off the architecture's user TLS register, which the kernel saves
+ * and restores as part of the task context (proc_switch() in
+ * kernel/kernel/src/proc.c), so finding it costs one register read - no syscall,
+ * and no pid-keyed table that a recycled task id could alias onto dead storage.
  *
- * Everything below is aarch64-only because that is the only architecture the
- * kernel currently carries a TLS base for. Elsewhere the file compiles to
- * nothing and libgcc's own emulation is linked, exactly as before.
+ * AArch64 uses TPIDR_EL0; RISC-V uses tp. Other architectures keep libgcc's
+ * process-shared emulation until they gain a kernel-carried TLS base.
  */
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__riscv)
 
 /*
  * The control object the compiler emits for each thread_local, as
@@ -54,7 +53,7 @@ typedef struct {
 	void*    templ;
 } emutls_object_t;
 
-/* Per-task state, pointed to by TPIDR_EL0. */
+/* Per-task state, pointed to by the architecture's user TLS register. */
 typedef struct {
 	void**   slots;   /* slots[i] is this task's buffer for variable i   */
 	void**   chunks;  /* chunks[i] is the malloc it was carved out of    */
@@ -67,12 +66,20 @@ static uint32_t     _emutls_object_count = 0;
 
 static inline void* emutls_tls_get(void) {
 	uintptr_t v;
+#if defined(__aarch64__)
 	__asm__ volatile("mrs %0, tpidr_el0" : "=r"(v));
+#else
+	__asm__ volatile("mv %0, tp" : "=r"(v));
+#endif
 	return (void*)v;
 }
 
 static inline void emutls_tls_set(void* v) {
+#if defined(__aarch64__)
 	__asm__ volatile("msr tpidr_el0, %0" :: "r"((uintptr_t)v));
+#else
+	__asm__ volatile("mv tp, %0" :: "r"((uintptr_t)v));
+#endif
 }
 
 /*
@@ -106,7 +113,7 @@ static uint32_t emutls_index_of(emutls_object_t* obj) {
 }
 
 /*
- * The calling task's block, allocated on first use. No locking: TPIDR_EL0 is
+ * The calling task's block, allocated on first use. No locking: the TLS register is
  * private to the task, so two tasks initialising at the same time are
  * initialising two different blocks.
  */
@@ -206,7 +213,7 @@ void __emutls_register_common(emutls_object_t* obj, uint64_t size, uint64_t alig
 
 /*
  * Per-task cache of the kernel thread id, so thread_get_id()/pthread_self()
- * answers from a TPIDR_EL0 register read instead of trapping. This matters
+ * answers from the user TLS register instead of trapping. This matters
  * because thread_get_id() is called from inside the heap lock
  * (__malloc_lock -> proc_global_lock) on every malloc/free, and it must never
  * malloc there: a malloc would re-enter the heap lock and, needing the tid
@@ -221,7 +228,7 @@ void __emutls_register_common(emutls_object_t* obj, uint64_t size, uint64_t alig
  *                       path of thread_get_id() even under the heap lock.
  * __ewok_tls_init_tid:  store, creating the block if needed. The malloc
  *                       emutls_self() may perform is recursion-safe because
- *                       the block is published to TPIDR_EL0 only after that
+ *                       the block is published to the TLS register only after that
  *                       malloc returns, so a re-entrant thread_get_id() still
  *                       sees no block and takes one syscall rather than trying
  *                       to create the block again.
@@ -243,10 +250,10 @@ void __ewok_tls_init_tid(int32_t tid) {
 }
 
 /*
- * Clears the calling task's TLS block pointer (TPIDR_EL0). _start() calls this
+ * Clears the calling task's TLS block pointer. _start() calls this
  * first thing: a new image must begin with fresh thread_locals, and although
  * the kernel zeroes proc->tls_base for the new image it only reloads the
- * physical register on the next proc_switch, so immediately after exec TPIDR_EL0
+ * physical register on the next proc_switch, so immediately after exec it
  * still holds the pre-exec value - a pointer into the OLD image's heap, now
  * unmapped. Left alone, the first emutls access treats that stale pointer as a
  * live block and faults writing through it (e.g. __ewok_tls_init_tid storing
@@ -259,7 +266,7 @@ void __ewok_tls_reset(void) {
 /*
  * Releases everything the calling task's thread_locals occupy. Called from the
  * libc thread teardown path; the task is about to stop existing, so its
- * TPIDR_EL0 is cleared first - a block that is freed while the register still
+ * TLS register is cleared first - a block that is freed while the register still
  * points at it would be reused by the next variable this task touches.
  *
  * C++ thread_local destructors are not run: this toolchain has no

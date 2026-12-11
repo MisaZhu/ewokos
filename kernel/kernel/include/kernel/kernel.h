@@ -59,5 +59,7 @@ extern void arch_set_proc_vm(page_dir_entry_t* vm);
 extern void arch_sync_kmalloc(ewokos_addr_t vaddr, uint32_t pages, int32_t mapped);
 /* resolve the logical core a secondary/AP core binds to during bring-up */
 extern uint32_t arch_slave_resolve_core(uint32_t boot_core_id, uint32_t detected_cid);
+/* initial user program; weak default in kernel/loadinit/sd/loadinit.c */
+extern const char* arch_init_program(void);
 
 #endif

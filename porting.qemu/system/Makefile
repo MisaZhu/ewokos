@@ -50,11 +50,16 @@ gui: gui_sys
 x: x_sys
 	@$(MAKE) final
 
-basic_sys: kernel_heads ewok_heads
+platform_headers:
+	@mkdir -p $(BUILD_DIR)/include
+	@cp -p ../include/virt_platform.h ../include/machine_conf.h $(BUILD_DIR)/include/
+
+basic_sys: kernel_heads ewok_heads platform_headers
 	rm -f $(BUILD_DIR)/lib/libbsp.a
 	mkdir -p $(TARGET_DIR)/drivers/$(HW)
 	$(MAKE) -C libs
 	$(MAKE) -C $(SYS_ROOT_DIR)/basic
+	$(MAKE) -C $(SYS_ROOT_DIR)/basic/sys/boot
 	$(MAKE) -C drivers basic
 	@mkdir -p ${TARGET_DIR}/etc
 	@cp -Rp etc/basic/. ${TARGET_DIR}/etc/
@@ -79,13 +84,16 @@ x_sys: gui_sys network_sys
 kernel:
 	$(MAKE) -C $(HW_KERNEL_DIR)
 
+efi: kernel
+	$(MAKE) -C ../efi
+
 kclean:
 	$(MAKE) -C $(HW_KERNEL_DIR) clean
 
 run:
 	$(MAKE) -C $(HW_KERNEL_DIR) run
 
-CLEAN_DIRS = libs drivers $(SYS_ROOT_DIR)/xwin $(SYS_ROOT_DIR)/gui $(SYS_ROOT_DIR)/network $(SYS_ROOT_DIR)/basic
+CLEAN_DIRS = libs drivers $(SYS_ROOT_DIR)/xwin $(SYS_ROOT_DIR)/gui $(SYS_ROOT_DIR)/network $(SYS_ROOT_DIR)/basic $(SYS_ROOT_DIR)/basic/sys/boot
 clean:
 ifneq ($(CLEAN_PROJS_ONLY),)
 	@$(MAKE) projs_clean PROJ_CLEAN_DIRS="$(PROJ_GOALS)"
@@ -109,5 +117,6 @@ sd:
 
 	cd $(FINAL_DIR); \
 	find . -type f | e2cp -ap -G0 -O0 -d ../${SD}:/
+	@e2fsck -fy "${SD}" || test $$? -eq 1
 
 	@echo "==== ${FS} format sdcard image created  ====\n"

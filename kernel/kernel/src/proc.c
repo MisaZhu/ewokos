@@ -79,6 +79,18 @@ __attribute__((weak)) void arch_proc_tls_base_write(ewokos_addr_t v) {
 	(void)v;
 }
 
+__attribute__((weak)) bool arch_proc_heap_shrink_enabled(void) {
+	return true;
+}
+
+__attribute__((weak)) bool arch_proc_heap_release_enabled(void) {
+	return true;
+}
+
+__attribute__((weak)) void arch_proc_idle_init(proc_t* proc) {
+	(void)proc;
+}
+
 __attribute__((weak)) void arch_mark_pte_noexec(page_dir_entry_t* vm, ewokos_addr_t vaddr) {
 	(void)vm;
 	(void)vaddr;
@@ -802,6 +814,8 @@ static void proc_shrink_mem(proc_t* proc, int32_t page_num) {
 int32_t proc_release_mem(proc_t* proc, ewokos_addr_t addr, ewokos_addr_t size) {
     if(proc == NULL || proc->space == NULL || proc->space->vm == NULL)
         return -1;
+    if(!arch_proc_heap_release_enabled())
+        return 0;
     if(size == 0)
         return 0;
 
@@ -2187,7 +2201,14 @@ void* proc_malloc(proc_t* proc, int64_t size) {
         return (void*)proc->space->malloc_base;
 
     if(shrink != 0) {
-        //printf("kproc shrink pages: %d, size: %d\n", pages, size);
+        if(!arch_proc_heap_shrink_enabled())
+            return (void *)proc->space->malloc_base;
+        ewokos_addr_t max_pages = (proc->space->heap_size -
+                                   proc->space->malloc_base) / PAGE_SIZE;
+        if(pages > max_pages)
+            pages = max_pages;
+        if(pages == 0)
+            return (void *)proc->space->malloc_base;
         proc_shrink_mem(proc, (int32_t)pages);
     }
     else {
@@ -4266,6 +4287,7 @@ proc_t* kfork_core_halt(uint32_t core) {
     child->info.core = core;
     _cpu_cores[core].idle_proc = child;
     child->is_core_idle_proc = true;
+    arch_proc_idle_init(child);
 
     return child;
 }

@@ -5,6 +5,7 @@
 #include <kernel/context.h>
 #include <queue.h>
 #include <stddef.h>
+#include <ewokos_config.h>
 
 struct st_proc;
 

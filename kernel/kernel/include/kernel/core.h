@@ -14,6 +14,7 @@ extern uint32_t get_core_id(void);
 extern uint32_t get_cpu_cores(void);
 extern void     start_core(uint32_t core_id);
 extern void     cpu_core_ready(uint32_t core_id);
+extern void     arch_smp_report(void);
 #else
 
 #define CPU_MAX_CORES 1

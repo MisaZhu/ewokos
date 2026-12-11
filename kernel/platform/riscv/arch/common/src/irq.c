@@ -105,6 +105,7 @@ void handle_trap(unsigned long cause, unsigned long epc, unsigned long tval, con
     switch (cause) {
     case SCAUSE_IRQ_FLAG | IRQ_S_TIMER:
     case SCAUSE_IRQ_FLAG | IRQ_S_SOFT:
+    case SCAUSE_IRQ_FLAG | IRQ_S_EXT:
         irq_handler(ctx);
         break;
     case EXC_SYSCALL:

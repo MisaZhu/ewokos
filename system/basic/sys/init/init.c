@@ -23,6 +23,18 @@
 static char _pcied_path[64];
 static size_t _pcied_len;
 
+/* The rescue console's serial daemon is the one platform decision the bsp_init
+ * contract does not answer; machines without a uartd ship it in machine_conf.h
+ * (virt uses ttyd). */
+#if defined(__has_include)
+# if __has_include(<machine_conf.h>)
+#  include <machine_conf.h>
+# endif
+#endif
+#ifndef INIT_SERIAL_DRIVER
+# define INIT_SERIAL_DRIVER "uartd"
+#endif
+
 extern void* read_fs(const char* fname, off_t* size);
 
 /*
@@ -98,6 +110,8 @@ static int32_t exec_from_storage(const char* prog, const char* cmdline,
 #define ROOTFS_NET  5
 
 static int _bootnet;
+static int _ramfs_ready;
+static int _direct_root;
 
 /* Optional early PCIe owners survive switchroot.  Filter a duplicate entry
  * only when the early profile actually registered the host service. */
@@ -198,7 +212,9 @@ static int run_before_vfs_mode(const char* cmd, int wait_exit) {
 
     int pid = fork();
     if(pid == 0) {
-        if(exec_from_storage(prog, cmd, -1) != 0) {
+        int res = _ramfs_ready ? proc_exec(cmd) :
+                exec_from_storage(prog, cmd, -1);
+        if(res != 0) {
             klog("init: %s [failed]!\n", cmd);
             exit(-1);
         }
@@ -428,9 +444,7 @@ static int run_init(const char* init_file) {
     if(pid == 0) {
         char cmd[FS_FULL_NAME_MAX];
         snprintf(cmd, FS_FULL_NAME_MAX-1, "/bin/shell %s", exec_file);
-        //klog("\ninit: loading '%s' ... \n", init_file);
         if(proc_exec(cmd) != 0) {
-            //klog("[failed]!\n");
             exit(-1);
         }
     }
@@ -477,7 +491,8 @@ static void idle(void) {
 static void rescue_shell(void) {
     char cmd[FS_FULL_NAME_MAX];
     klog("init: starting rescue shell\n");
-    snprintf(cmd, sizeof(cmd), "/drivers/%s/uartd /dev/tty0", bsp_init_driver_dir());
+    snprintf(cmd, sizeof(cmd), "/drivers/%s/%s /dev/tty0",
+            bsp_init_driver_dir(), INIT_SERIAL_DRIVER);
     run_before_vfs(cmd);
     run_before_vfs("/sbin/sessiond");
     run_before_vfs("/bin/bgrun /bin/session -r -t /dev/tty0");
@@ -486,8 +501,8 @@ static void rescue_shell(void) {
 }
 
 int main(int argc, char** argv) {
-    (void)argc;
-    (void)argv;
+    _ramfs_ready = argc > 1 && strcmp(argv[1], "--ramfs-ready") == 0;
+    _direct_root = argc > 1 && strcmp(argv[1], "--direct-root") == 0;
 
     if(((int16_t)getuid()) > 0) {
         klog("process 'init' can only loaded with root!\n");
@@ -501,15 +516,21 @@ int main(int argc, char** argv) {
             bsp_init_driver_dir());
     _pcied_len = strlen(_pcied_path);
 
-    if(run_before_vfs("/sbin/core") != 0 ||
-            run_before_vfs("/sbin/vfsd") != 0)
+    /* /sbin/boot already brought up core, vfsd and the boot RAMFS before it
+     * re-executed init with --ramfs-ready; --direct-root means no firmware
+     * boot image exists and sdfsd has to serve the persistent rootfs itself. */
+    if(!_ramfs_ready &&
+            (run_before_vfs("/sbin/core") != 0 ||
+             run_before_vfs("/sbin/vfsd") != 0))
+        return -1;
+    if(_direct_root && run_before_vfs("/sbin/sdfsd") != 0)
         return -1;
 
-    if(bsp_init_has_bootfs()) {
+    if(!_direct_root && bsp_init_has_bootfs()) {
         /* Mount the boot image at the initial root long enough to execute its
          * early profile.  The same daemon is moved to /boot after the persistent
          * rootfs replaces that initial root. */
-        if(start_bootfs() != 0)
+        if(!_ramfs_ready && start_bootfs() != 0)
             return -1;
         /* On platforms whose PCIe bring-up power-cycles a module shared with
          * the USB bus (WLAN on PCIe, BT on USB), the cold-cycle churns the bus
@@ -620,7 +641,7 @@ int main(int argc, char** argv) {
         }
         if(_pcie_owner_active)
             prepare_persistent_profiles();
-    } else {
+    } else if(!_direct_root) {
         if(run_before_vfs("/sbin/sdfsd") != 0)
             return -1;
     }

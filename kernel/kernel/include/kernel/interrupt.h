@@ -2,6 +2,7 @@
 #define KINTR_H
 
 #include <stdint.h>
+#include <ewokos_config.h>
 #include <interrupt.h>
 #include <kernel/context.h>
 #include <kernel/ipc.h>

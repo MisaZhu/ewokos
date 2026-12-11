@@ -262,7 +262,8 @@ static inline uint8_t is_user_heap_or_stack_fault(proc_t* proc, ewokos_addr_t ad
         return 0;
 
     ewokos_addr_t legel_addr_base = proc->space->rw_heap_base;
-    uint8_t in_heap = (addr_fault >= legel_addr_base && addr_fault < proc->space->heap_size);
+    uint8_t in_heap = (addr_fault >= legel_addr_base &&
+                       addr_fault < proc->space->heap_size);
     uint8_t in_user_stack = (addr_fault >= USER_STACK_BOTTOM && addr_fault < USER_STACK_TOP);
     return (uint8_t)(in_heap || in_user_stack);
 }
@@ -541,8 +542,15 @@ void data_abort_handler(context_t* ctx, ewokos_addr_t addr_fault, uint32_t statu
         errmsg = "access denied";
     }
 
-    printf("\npid: %d(%s), core: %d, data abort at: 0x%llX, status: 0x%X\n", 
-            cproc->info.pid, cproc->info.cmd, cproc->info.core, (unsigned long long)addr_fault, status);
+    printf("\npid: %d(%s), core: %d, EPC: 0x%llX RA: 0x%llX, data abort at: 0x%llX, status: 0x%X\n",
+            cproc->info.pid, cproc->info.cmd, cproc->info.core,
+            (unsigned long long)ctx->pc,
+#ifdef __riscv
+            (unsigned long long)ctx->ra,
+#else
+            (unsigned long long)ctx->lr,
+#endif
+            (unsigned long long)addr_fault, status);
     printf("\tdebug: recov=%d in_heap_or_stack=%d heap(0x%llX->0x%llX) page_phy=0x%llX\n",
             recoverable,
             in_user_heap_or_stack,

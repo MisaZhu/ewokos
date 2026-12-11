@@ -224,6 +224,9 @@ __attribute__((weak)) uint32_t arch_slave_resolve_core(uint32_t boot_core_id, ui
     return detected_cid;
 }
 
+__attribute__((weak)) void arch_smp_report(void) {
+}
+
 void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id) {
     /*
      * Bind this AP to its logical core (arch hook), then switch to the full
@@ -267,6 +270,7 @@ void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id
         proc_account_resume_current();
     }
 
+    __irq_enable();
     halt();
 }
 #endif
@@ -468,6 +472,9 @@ void _kernel_entry_c(void) {
     //printf("kernel: start init process     ...\n"
         //   "---------------------------------------------------\n");
 
+#ifdef KERNEL_SMP
+    arch_smp_report();
+#endif
     __irq_enable();
     halt();
 

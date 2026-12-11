@@ -48,6 +48,9 @@ jobs:
       - name: Create rootfs disk image
         run: make -C porting.qemu/system sd
 
+      - name: Build EFI bootloader and initramfs
+        run: make -C porting.qemu/efi
+
       - name: Package DMG
         run: |
           chmod +x tools/make_virt_dmg.sh

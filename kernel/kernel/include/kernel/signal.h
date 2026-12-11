@@ -3,6 +3,7 @@
 
 #include <kernel/context.h>
 #include <kernel/ipc.h>
+#include <ewokos_config.h>
 
 struct st_proc;
 typedef struct {

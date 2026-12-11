@@ -200,6 +200,9 @@ extern void    proc_unmap_page(page_dir_entry_t *vm, ewokos_addr_t vaddr);
  */
 extern ewokos_addr_t arch_proc_tls_base_read(void);
 extern void          arch_proc_tls_base_write(ewokos_addr_t v);
+extern bool          arch_proc_heap_shrink_enabled(void);
+extern bool          arch_proc_heap_release_enabled(void);
+extern void          arch_proc_idle_init(proc_t* proc);
 extern void          arch_mark_pte_noexec(page_dir_entry_t* vm, ewokos_addr_t vaddr);
 extern void          arch_mark_stack_pte_noexec(page_dir_entry_t* vm, ewokos_addr_t vaddr);
 extern int32_t       arch_clone_pte_prot(page_dir_entry_t* to_vm, ewokos_addr_t vaddr,

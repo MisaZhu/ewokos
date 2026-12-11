@@ -1339,6 +1339,7 @@ static int sdext_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
  * to NULL and declines, so the shared rootfs server needs no per-machine
  * conditional. */
 extern char* bsp_sdfsd_cmd(int argc, char** argv) __attribute__((weak));
+extern int bsp_bootfs_writable(void) __attribute__((weak));
 
 static char* sdext_cmd(vdevice_t* dev, int from_pid, int argc,
         char** argv, void* p) {
@@ -1429,12 +1430,15 @@ int main(int argc, char** argv) {
     ext3_t ext3;
     /* Mount read-write; a damaged journal falls back to a read-only mount
      * below instead of being treated as an ext2 volume. */
-    int readonly = _boot_mode;
-    int32_t ret = _boot_mode ?
-            ext3_init_ro_ex2(&ext3, rootfs_read_block, rootfs_read_blocks,
-                    rootfs_write_block, rootfs_write_blocks, NULL, SD_BUFFER_SIZE) :
+    int boot_writable = _boot_mode && bsp_bootfs_writable != NULL &&
+            bsp_bootfs_writable();
+    int readonly = _boot_mode && !boot_writable;
+    int32_t ret = (!_boot_mode || boot_writable) ?
             ext3_init_ex2(&ext3, rootfs_read_block, rootfs_read_blocks,
-                    rootfs_write_block, rootfs_write_blocks, rootfs_flush, SD_BUFFER_SIZE);
+                    rootfs_write_block, rootfs_write_blocks,
+                    _boot_mode ? NULL : rootfs_flush, SD_BUFFER_SIZE) :
+            ext3_init_ro_ex2(&ext3, rootfs_read_block, rootfs_read_blocks,
+                    rootfs_write_block, rootfs_write_blocks, NULL, SD_BUFFER_SIZE);
     if(ret != 0) {
         if(ret == EXT3_ERR_JOURNAL) {
             klog("sdfsd: ext3 journal unusable (jbd=%d), run e2fsck!\n",

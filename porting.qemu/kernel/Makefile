@@ -77,6 +77,10 @@ ifeq ($(ARCH), aarch64)
 	OS_IMG = kernel8.img
 	OS_ELF = kernel8.elf
 	QEMU_CMD = qemu-system-aarch64
+	QEMU_EFI_FIRMWARE ?= $(firstword $(wildcard \
+		/opt/homebrew/share/qemu/edk2-aarch64-code.fd \
+		/usr/local/share/qemu/edk2-aarch64-code.fd \
+		/usr/share/qemu/edk2-aarch64-code.fd))
 	# The virt BSP hardcodes 8 GB of physical RAM (bsp/hw_info_arch.c) and only
 	# clamps it to MAX_USABLE_MEM_SIZE, so the size the kernel actually maps is
 	# MAX_USABLE_MEM_SIZE -- NOT whatever QEMU's -m provides.  Derive it from
@@ -89,7 +93,7 @@ ifeq ($(ARCH), aarch64)
 	# mapping, so guest DMA buffers must stay cacheable too: a Non-cacheable
 	# guest alias never sees used-ring writes left dirty in host CPU caches
 	# under KVM (userspace virtio would time out on every request).
-	ARCH_CFLAGS = -Wa,-march=armv8-a -DVIRT_GICV3 -DMAX_USABLE_MEM_SIZE='($(QEMU_MEM)ull*MB)' -DPTE_ATTR_SYS_DMA=PTE_ATTR_WRBACK
+	ARCH_CFLAGS = -Wa,-march=armv8-a -DVIRT_GICV3 -DMAX_USABLE_MEM_SIZE='($(QEMU_MEM)ull*MB)' -DPTE_ATTR_SYS_DMA=PTE_ATTR_WRBACK -I../include
 	ifeq ($(PAGE_SIZE),64k)
 		QEMU_RUN_ACCEL ?= tcg
 		QEMU_RUN_CPU ?= cortex-a72
@@ -167,34 +171,68 @@ endif
 include make.bsp
 include $(EWOKOS_ROOT_DIR)/kernel/platform/${ARCH}/make.rule
 
-ifeq ($(ARCH),arm)
-QEMU_ARGS += -kernel $(OS_ELF)
-else
-QEMU_ARGS += -kernel $(OS_IMG)
-endif
+QEMU_SNAPSHOT_ARGS =
+QEMU_ESP_MODE = rw
 ifeq ($(QEMU_SNAPSHOT),yes)
-QEMU_ARGS += -snapshot
+QEMU_SNAPSHOT_ARGS = -snapshot
+QEMU_ESP_MODE = ro
 endif
-QEMU_ARGS += -drive file=$(FINAL_SYS_DIR)/root_$(ARCH).img,format=raw,id=blk0,if=none -device virtio-blk-device,drive=blk0
-QEMU_ARGS += -netdev $(QEMU_NETDEV) -device $(QEMU_NET_DEVICE)
-QEMU_ARGS += -fsdev local,id=fsdev0,path=$(HOME),security_model=none -device virtio-9p-device,fsdev=fsdev0,mount_tag=hostshare
+QEMU_STORAGE_ARGS = -drive file=$(FINAL_SYS_DIR)/root_$(ARCH).img,format=raw,id=blk0,if=none -device virtio-blk-device,drive=blk0
+QEMU_COMMON_ARGS = -netdev $(QEMU_NETDEV) -device $(QEMU_NET_DEVICE)
+QEMU_COMMON_ARGS += -fsdev local,id=fsdev0,path=$(HOME),security_model=none -device virtio-9p-device,fsdev=fsdev0,mount_tag=hostshare
 
-QEMU_GUI_ARGS = $(QEMU_ARGS) -device virtio-tablet-device -device virtio-keyboard-device
+ifeq ($(ARCH),arm)
+QEMU_DIRECT_ARGS = -kernel $(OS_ELF) $(QEMU_SNAPSHOT_ARGS) $(QEMU_STORAGE_ARGS) $(QEMU_COMMON_ARGS)
+else
+QEMU_DIRECT_ARGS = -kernel $(OS_IMG) $(QEMU_SNAPSHOT_ARGS) $(QEMU_STORAGE_ARGS) $(QEMU_COMMON_ARGS)
+QEMU_EFI_ARGS = -bios $(QEMU_EFI_FIRMWARE) $(QEMU_SNAPSHOT_ARGS) $(QEMU_STORAGE_ARGS) \
+	-device qemu-xhci \
+	-drive file=fat:$(QEMU_ESP_MODE):../efi/build/esp,format=raw,id=esp0,if=none \
+	-device usb-storage,drive=esp0 $(QEMU_COMMON_ARGS)
+endif
+QEMU_ARGS = $(QEMU_DIRECT_ARGS)
+
+QEMU_GUI_DIRECT_ARGS = $(QEMU_DIRECT_ARGS) -device virtio-tablet-device -device virtio-keyboard-device
+QEMU_GUI_EFI_ARGS = $(QEMU_EFI_ARGS) -device virtio-tablet-device -device virtio-keyboard-device
 ifeq ($(QEMU_AUDIO_ENABLE),yes)
-QEMU_GUI_ARGS += $(QEMU_AUDIO_ARGS) -device virtio-sound-device,audiodev=$(QEMU_AUDIO_ID)
+QEMU_GUI_DIRECT_ARGS += $(QEMU_AUDIO_ARGS) -device virtio-sound-device,audiodev=$(QEMU_AUDIO_ID)
+QEMU_GUI_EFI_ARGS += $(QEMU_AUDIO_ARGS) -device virtio-sound-device,audiodev=$(QEMU_AUDIO_ID)
 endif
 
 asm:
 	$(OBJDUMP) -D $(BUILD_DIR)/$(OS_ELF) > $(BUILD_DIR)/kernel.asm
 
-run: 
-	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_GUI_ARGS) $(QEMU_STDERR_FILTER)
+efi: $(OS_IMG)
+	$(MAKE) -C ../efi
 
-run-headless:
-	$(QEMU_CMD) $(QEMU_RUN_FLAGS) $(QEMU_ARGS) $(QEMU_STDERR_FILTER)
+run: efi
+	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_GUI_EFI_ARGS) $(QEMU_STDERR_FILTER)
 
-run-gui:
-	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_GUI_ARGS) $(QEMU_STDERR_FILTER)
+run-efi: efi
+	@if [ -z "$(QEMU_EFI_FIRMWARE)" ] || [ ! -f "$(QEMU_EFI_FIRMWARE)" ]; then \
+		echo "ERROR: AArch64 EDK2 firmware not found; set QEMU_EFI_FIRMWARE=/path/to/edk2-aarch64-code.fd"; \
+		exit 1; \
+	fi
+	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_EFI_ARGS) $(QEMU_STDERR_FILTER)
+
+run-headless: efi
+	$(QEMU_CMD) $(QEMU_RUN_FLAGS) $(QEMU_EFI_ARGS) $(QEMU_STDERR_FILTER)
+
+run-headless-efi: efi
+	@if [ -z "$(QEMU_EFI_FIRMWARE)" ] || [ ! -f "$(QEMU_EFI_FIRMWARE)" ]; then \
+		echo "ERROR: AArch64 EDK2 firmware not found; set QEMU_EFI_FIRMWARE=/path/to/edk2-aarch64-code.fd"; \
+		exit 1; \
+	fi
+	$(QEMU_CMD) $(QEMU_RUN_FLAGS) $(QEMU_EFI_ARGS) $(QEMU_STDERR_FILTER)
+
+run-gui: efi
+	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_GUI_EFI_ARGS) $(QEMU_STDERR_FILTER)
+
+run-direct:
+	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_GUI_DIRECT_ARGS) $(QEMU_STDERR_FILTER)
+
+run-headless-direct:
+	$(QEMU_CMD) $(QEMU_RUN_FLAGS) $(QEMU_DIRECT_ARGS) $(QEMU_STDERR_FILTER)
 
 run-gui-hvf:
 	$(MAKE) run-gui QEMU_GUI_ACCEL=hvf QEMU_GUI_CPU=host

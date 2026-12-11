@@ -5,6 +5,9 @@
 kernel*.img
 root*.img
 kernel*.elf
+porting.qemu/efi/BOOTAA64.EFI
+porting.qemu/efi/kernel.bin
+porting.qemu/efi/initramfs.img
 kernel*.asm
 system/build
 .vscode/settings.json

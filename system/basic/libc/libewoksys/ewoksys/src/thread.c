@@ -32,7 +32,6 @@ static void thread_entry(thread_func_t func, void* p) {
      * read thread_locals themselves, so the block has to outlive them.
      */
     __ewok_emutls_thread_exit();
-    proc_exit();
     syscall1(SYS_EXIT, 0);
 }
 

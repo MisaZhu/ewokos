@@ -14,6 +14,7 @@ ARCH_VER	  = v8
 QEMU_MACHINE  = virt
 endif
 
+RAM_BASE      = 0x40000000
 LOAD_ADDRESS  = 0x40080000
 
 #----multi core(SMP)------

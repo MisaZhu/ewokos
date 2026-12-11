@@ -14,6 +14,15 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef __aarch64__
+#include <virt_platform.h>
+
+extern uint64_t virt_ramdisk_base;
+extern uint64_t virt_ramdisk_size;
+extern uint32_t virt_ramdisk_flags;
+static uint32_t _bootfs_block_sectors = 2U;
+#endif
+
 // Virtio MMIO register definitions
 #define VIRTIO_MMIO_MAGIC         0x00
 #define VIRTIO_MMIO_VERSION       0x04
@@ -242,6 +251,39 @@ int virtio_blk_rw(struct virtio_device *dev, void *buffer, uint32_t count, int w
 
 static struct virtio_device device;
 
+#ifdef __aarch64__
+static void* rd_ptr(int32_t sector, uint32_t count) {
+    uint64_t off = (uint64_t)(uint32_t)sector * 512ULL;
+    uint64_t end = off + (uint64_t)count * 512ULL;
+    if(virt_ramdisk_size == 0 || end < off || end > virt_ramdisk_size)
+        return NULL;
+    return (void*)P2V(virt_ramdisk_base + off);
+}
+
+int32_t bootfs_read_block(int32_t block, void* buf) {
+    uint8_t* src;
+    if(block < 0 || buf == NULL || virt_ramdisk_size == 0)
+        return -1;
+    if(block == 1 && _bootfs_block_sectors == 2U)
+        src = (uint8_t*)rd_ptr(2, 8U);
+    else
+        src = (uint8_t*)rd_ptr(block * (int32_t)_bootfs_block_sectors,
+                _bootfs_block_sectors);
+    if(src == NULL)
+        return -1;
+    memcpy(buf, src, (block == 1 && _bootfs_block_sectors == 2U) ? 4096U :
+            _bootfs_block_sectors * 512U);
+    if(block == 1 && _bootfs_block_sectors == 2U &&
+            ((uint32_t)((uint8_t*)buf)[24] <= 2U))
+        _bootfs_block_sectors = 2U << ((uint32_t)((uint8_t*)buf)[24]);
+    return 0;
+}
+
+void bootfs_read_reset(void) {
+    _bootfs_block_sectors = 2U;
+}
+#endif
+
 static int plat_dma_alloc(void** vaddr, void** paddr, int size){
     static __attribute__((__aligned__(PAGE_DIR_SIZE))) struct virtq_t virtq;
     memset(&virtq, 0, sizeof(virtq));
@@ -268,6 +310,10 @@ static uintptr_t virtio_blk_find_base(void) {
 }
 
 int32_t sd_init(void){
+#ifdef __aarch64__
+    if(virt_ramdisk_size != 0)
+        return 0;
+#endif
     uintptr_t base = virtio_blk_find_base();
 
     if(base == 0) {
