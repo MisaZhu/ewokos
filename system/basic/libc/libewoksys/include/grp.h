@@ -21,6 +21,8 @@ struct group *getgrent(void);
 void setgrent(void);
 void endgrent(void);
 struct group *fgetgrent(FILE *stream);
+/* No supplementary groups in EwokOS; initgroups() is a no-op returning 0. */
+int initgroups(const char *user, gid_t group);
 
 #ifdef __cplusplus
 }

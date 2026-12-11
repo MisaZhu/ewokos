@@ -17,6 +17,20 @@
  */
 typedef long jmp_buf[24];
 
+/*
+ * sigjmp_buf extends jmp_buf with an optional saved signal mask.
+ * sigsetjmp()/siglongjmp() are implemented in src/signal/sigsetjmp.c on
+ * top of the arch setjmp/longjmp plus sigprocmask().
+ */
+#include <signal.h>
+typedef struct {
+    jmp_buf __jb;
+    int __savemask;
+    sigset_t __mask;
+} __sigjmp_buf_t;
+/* array type so it decays to a pointer at call sites, like jmp_buf */
+typedef __sigjmp_buf_t sigjmp_buf[1];
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -24,6 +38,8 @@ extern "C" {
 int setjmp(jmp_buf env);
 void longjmp(jmp_buf env, int val) __attribute__((noreturn));
 void ewok_longjmp(jmp_buf env, int val);
+int sigsetjmp(sigjmp_buf env, int savemask);
+void siglongjmp(sigjmp_buf env, int val) __attribute__((noreturn));
 
 #ifdef __cplusplus
 }

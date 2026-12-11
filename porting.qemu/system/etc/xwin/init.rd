@@ -43,18 +43,22 @@
 @/bin/splash -m "start /dev/timed" -p 70
 @/bin/ipcserv /drivers/timed    /dev/time
 
-@/bin/splash -m "start telnetd" -p 72
-@/bin/bgrun /sbin/telnetd
+#@/bin/splash -m "start telnetd" -p 72
+#@/bin/bgrun /sbin/telnetd
 
 @/bin/splash -m "start sshd" -p 72
 @/bin/bgrun /sbin/sshd
 
-@/bin/splash -m "start /dev/null" -p 73
+
+@/bin/splash -m "start /dev/null" -p 74
 @/bin/ipcserv /drivers/nulld           /dev/null
 
-@/bin/splash -m "mount /tmp" -p 74
+@/bin/splash -m "mount /tmp" -p 75
 @/bin/ipcserv /drivers/piped           /dev/pipe0
 @/bin/ipcserv /drivers/ramfsd          /tmp
+
+@/bin/splash -m "start lighttpd" -p 76
+@/bin/bgrun /sbin/lighttpd -D -f /etc/lighttpd.conf
 
 #@/bin/splash -m "mount /mnt/share" -p 78
 #@/bin/ipcserv /drivers/virt/virtfsd

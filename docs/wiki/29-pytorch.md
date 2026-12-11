@@ -1,0 +1,122 @@
+# 29 PyTorch on KUDA: An Inference-First torch Subset
+
+> Language: **English** | [中文](29-pytorch.zh.md)
+
+**Milestone.** EwokOS now runs a PyTorch-compatible tensor/nn API on device:
+`projects/PyTorch` delivers an inference-first `torch` subset whose operators
+dispatch through [KUDA](28-kuda.md), the CUDA-compatible compute layer, on top
+of the [CPython 3.12 port](https://github.com/MisaZhu/ewokos.projects/tree/main/python).
+This is the first *framework-level* consumer of KUDA: until now the layer's
+operator set served hand-written LLM decode loops (`projects/llm`); with this
+port, ordinary `torch` Python code — tensors, `nn.Module`, `state_dict`,
+`torch.save`/`torch.load` — runs unchanged on EwokOS. The dispatch is
+back-end agnostic: on BSP-less machines (like QEMU `virt`, where the subset
+is verified today) it loads the built-in CPU-simulator operator image; on
+boards it loads the BSP image via `TORCH_KUDA_IMAGE` — the GA10B
+`ops.cubin` already carries every kernel the subset dispatches, and Adreno
+690's `ops.q8b` carries the LLM-shaped subset with the documented per-op
+CPU fallback for the rest. Board runs of the torch/vLLM stack itself are
+the next verification step.
+
+## 29.1 What was ported (and what was not)
+
+This is **not** a vendored upstream PyTorch: upstream's autograd engine,
+dispatcher, ATen kernel farm and C++ runtime do not fit a static microkernel
+userland. Instead the port re-implements the *inference surface* of the torch
+API in three thin layers:
+
+| Layer | Artifact | Role |
+|---|---|---|
+| C core | `libtorch.a` (`libs/torch`) | tensor lifecycle/views, portable CPU ops, KUDA context/module/memory glue, op→kernel dispatch table |
+| CPython extension | `_torch` (`module/torchmodule.c`) | static builtin module (this Python port has no `dlopen`); tensors, factories, indexing, reductions, activations |
+| Python package | `torch/` (`__init__.py`, `nn.py`, `functional.py`, `_io.py`) | the familiar `torch` / `torch.nn` / `torch.nn.functional` surface, `nn.Module` tree, npz save/load |
+
+Promised surface: `tensor/zeros/ones/empty/full/arange`, shape/dtype/device
+metadata, slicing and integer indexing, `reshape/view/transpose/t/cat`,
+`+ - * /` and comparisons, `sum/mean/max/min/argmax`,
+`exp/log/sqrt/abs/neg`, `relu/silu/gelu/tanh/sigmoid/softmax`,
+`mm/matvec/linear`, `layer_norm/rms_norm`, `nn.Linear/LayerNorm/RMSNorm/
+ReLU/GELU/SiLU/Flatten/Sequential`, `Module.to/cpu/cuda/state_dict/
+load_state_dict`, `torch.save/load` (npz), and a `torch.cuda` shim that maps
+onto KUDA (`is_available`, `get_device_name`, `.to("kuda")`).
+
+Deliberate deviations (full table in
+[`projects/PyTorch/README.md`](../../projects/PyTorch/README.md)):
+no autograd (`no_grad` is a passthrough, `is_grad_enabled()` is `False`);
+compute dtypes are `float32` and `int64`, plus **weights-only** `q4_k`/`q6_k`
+quantized blob dtypes (consumed by `linear`, expanded by `dequantize()`);
+save/load is an **npz zip of `.npy`
+members, never pickle**; RNG is a deterministic port-friendly generator;
+`gelu` is the tanh approximation; uncovered ops fall back to the CPU path
+explicitly, never silently mis-compute.
+
+## 29.2 How KUDA carries the ops
+
+Tensors are host-master: the data always lives in process memory and the
+device tag selects the execution path. A KUDA-dispatched op is a synchronous
+upload → `kuLaunchKernel` → download round trip over the loaded operator
+image (the built-in CPU-sim descriptor on BSP-less machines, the BSP image
+on boards); `.to(device)` retags and clones. The dispatch table maps `add/mul` to
+`vec_add/vec_mul`, `mm` to `gemm`, `matvec/linear` to `gemv/gemm`, and
+`softmax/layer_norm/rms_norm/gelu/silu/argmax` to their fused kernels — the
+same operator family that powers LLM decode on Adreno 690
+([28.5](28-kuda.md)). Weights-only `q4_k`/`q6_k` tensors (raw ggml
+super-blocks wrapped via `torch.frombuffer(raw, dtype=torch.q4_k)`) are
+opaque to elementwise ops: `linear` dispatches them to the
+`q4k_gemv`/`q6k_gemv` kernels, and `t.dequantize()` expands them to fp32 —
+the same blocks `projects/llm` decodes with, now behind the torch API.
+
+One link-contract subtlety: `libkuda.a` alone carries only a **weak empty**
+sim-module descriptor; the strong 68-kernel table lives in the ops C twins.
+On machines without a BSP (like `virt`), `libtorch.a` therefore compiles those
+twins itself (`-x c -DKUDA_SIM`) so the strong descriptor wins at link time —
+the same contract `projects/llm` uses with its BSP libraries.
+
+## 29.3 Building and running
+
+```sh
+# from the repository root: stages libtorch.a/torch.h, installs the torch
+# package; python picks it up conditionally (WITH_TORCH) and compiles _torch
+# into the interpreter.  Without libtorch.a python builds unchanged.
+make -C porting.qemu/system ARCH=aarch64 HW=virt projs PyTorch Python
+make -C porting.qemu/system ARCH=aarch64 HW=virt sd
+
+# in the guest
+python3 /data/test/pytorch/run_all.py                          # 23 tests
+python3 /lib/python3.12/site-packages/torch/examples/mlp.py    # fixed-weight MLP
+```
+
+`examples/mlp.py` builds a `LayerNorm → Linear → ReLU → Linear` network with
+fixed weights, loads it through `state_dict`, and compares cpu and kuda
+outputs against a hand-computed pure-Python reference (tolerance 1e-4).
+
+## 29.4 Verification
+
+- **C selftest**: 83 known-value assertions including CPU↔KUDA equivalence
+  and Q4_K/Q6_K dequantize + quantized-linear checks
+  (`tests/test_torch.c`, host runner `scripts/run_host_selftest.sh`).
+- **Python suite**: `data/test/pytorch/test_torch.py`, 23 unittest cases
+  (factories, indexing, reductions, nn round-trips, npz I/O, cpu↔kuda
+  equivalence) — green on the host shim and on the QEMU `virt` guest.
+- **Demo**: the MLP example passes on both `cpu` and `kuda` devices.
+
+The guest suite lives in its own directory (`/data/test/pytorch`) so the
+CPython port suite (`/data/test/python`, 119 tests) stays independent.
+
+## 29.5 Why this milestone matters
+
+- **Framework API on a microkernel.** `import torch` now works on an OS with
+  no Linux, no glibc, no C++ runtime and no dynamic loader — the whole stack
+  is static C plus a pure-Python package.
+- **One source, many back ends.** The same torch code runs on the KUDA CPU
+  simulator on any machine and inherits every current and future KUDA BSP
+  (Adreno 690 GLSL images, GA10B cubins, TORQ-Tile RVV) without source changes.
+- **A path for real models.** npz `state_dict` interchange plus the nn module
+  tree means weights trained elsewhere can be exported and run on device;
+  the operator set is the same one already proven by on-device LLM decode.
+
+---
+
+Next to [28 KUDA: a CUDA-Compatible Compute Layer](28-kuda.md) for the layer
+underneath and [30 vLLM on KUDA](30-vllm.md) for the serving engine built on
+top; unfamiliar abbreviations are in the [glossary](99-glossary.md).

@@ -38,12 +38,43 @@
 
 #define FD_CLOEXEC 0x0001
 
+/* *at() family constants (POSIX values).  The VFS has no symlinks, so
+ * AT_SYMLINK_NOFOLLOW behaves like plain stat(); AT_EMPTY_PATH stats the
+ * dirfd itself. */
+#define AT_FDCWD            (-100)
+#define AT_SYMLINK_NOFOLLOW 0x100
+#define AT_REMOVEDIR        0x200
+#define AT_SYMLINK_FOLLOW   0x400
+#define AT_EMPTY_PATH       0x1000
+
 #define F_GETFD  1
 #define F_SETFD  2
 #define F_GETFL  3
 #define F_SETFL  4
 #define F_DUPFD  5
 #define F_DUPFD_CLOEXEC 6
+
+/*
+ * POSIX record locking.  The VFS has no lock manager, so fcntl() rejects
+ * these commands with ENOSYS; the constants and struct flock exist so
+ * ported code (CPython's fcntl.flock/lockf fallbacks) compiles unchanged.
+ * Values continue the local F_* numbering (not the Linux one).
+ */
+#define F_GETLK  7
+#define F_SETLK  8
+#define F_SETLKW 9
+
+#define F_RDLCK 0
+#define F_WRLCK 1
+#define F_UNLCK 2
+
+struct flock {
+    short l_type;
+    short l_whence;
+    off_t l_start;
+    off_t l_len;
+    pid_t l_pid;
+};
 
 /* pipe2()/dup3() flags */
 #define O_NDELAY O_NONBLOCK

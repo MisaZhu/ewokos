@@ -81,9 +81,13 @@ static void do_vfs_get_parent(int32_t pid, proto_t* in, proto_t* out) {
     pthread_rwlock_rdlock(&_vfs_lock);
     vfs_node_t* node = vfs_get_node_by_id(node_id);
     /* Backend operations can inspect the parent directly without resolving
-     * a path and synchronously re-entering the same filesystem driver. */
+     * a path and synchronously re-entering the same filesystem driver.
+     * Regular clients need the walk too (fchdir/getcwd resolve an fd back
+     * to its absolute path): grant it when the node itself is readable,
+     * mirroring do_vfs_get_by_node above. */
     if(node != NULL && node->father != NULL &&
-            get_mount_pid(node) == vfs_fd_owner_pid(pid)) {
+            (get_mount_pid(node) == vfs_fd_owner_pid(pid) ||
+            vfsd_check_access(pid, &node->fsinfo, R_OK) == 0)) {
         parent_id = vfs_get_node_id(node->father);
         vfs_fill_node_fsinfo(node->father, &info);
     }

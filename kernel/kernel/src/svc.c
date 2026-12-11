@@ -506,8 +506,10 @@ static ewokos_addr_t sys_dma_alloc_attr(uint32_t size, uint32_t attr) {
            buffer, and give the physical run back */
         if(vaddr != 0 && msize != 0)
             unmap_pages(cproc->space->vm, vaddr, msize/PAGE_SIZE);
-        dma_free(cproc->info.pid, paddr);
+        /* same contract as sys_dma_free(): every core's TLB must drop the
+           half-mapped window BEFORE the run re-enters the free list */
         flush_tlb();
+        dma_free(cproc->info.pid, paddr);
         return 0;
     }
     flush_tlb();
@@ -534,10 +536,17 @@ static int32_t sys_dma_free(ewokos_addr_t vaddr) {
     uint32_t size = dma_size(cproc->info.pid, paddr);
     if(size == 0)
         return -1;
-    dma_free(cproc->info.pid, paddr);
-
+    /* Revoke the caller's writable DMA-window mapping and invalidate every
+     * core's TLB BEFORE the run returns to the page allocator. dma_free()
+     * hands the pages straight back to kalloc (free-list node written into
+     * the page head); a page must never re-enter the free list while a
+     * writable alias - or a stale TLB entry on another core running a thread
+     * of this proc - still resolves to it, or a concurrent user store
+     * overwrites that node and the next kalloc_contig() unlink faults on a
+     * garbage prev pointer. Mirrors sys_free_phy_contig()/shm_phys_free(). */
     unmap_pages(cproc->space->vm, vaddr, size/PAGE_SIZE);
     flush_tlb();
+    dma_free(cproc->info.pid, paddr);
     return 0;
 }
 

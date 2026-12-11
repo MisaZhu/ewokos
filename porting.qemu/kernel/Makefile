@@ -113,15 +113,27 @@ ifeq ($(ARCH), aarch64)
 	# the BSP's HVC CPU_ON would trap to an uninstalled EL2 vector.
 	QEMU_RUN_FLAGS = -M $(QEMU_MACHINE),highmem=on,gic-version=3,accel=$(QEMU_RUN_ACCEL) -cpu $(QEMU_RUN_CPU) -m $(QEMU_MEM) \
 		-serial mon:stdio -nographic
+	# GUI: guest serial goes through a unix-socket chardev, NOT mon:stdio.
+	# With -serial mon:stdio a terminal that stops draining (Ctrl-S flow
+	# control, frozen/scrolled terminal app) blocks QEMU's main-loop chardev
+	# write and freezes the whole guest mid-boot (sshd up, lighttpd never
+	# starts).  A socket chardev is non-blocking: a stalled/absent client only
+	# drops output, the guest keeps running.  The run targets attach the
+	# terminal to the socket with nc -U so tty0 stays interactive; every byte
+	# is also logged to $(QEMU_SERIAL_LOG), and the HMP monitor lives on
+	# $(QEMU_MONITOR_SOCK) (attach: nc -U $(QEMU_MONITOR_SOCK)).
 	QEMU_GUI_FLAGS = -M $(QEMU_MACHINE),highmem=on,gic-version=3,accel=$(QEMU_GUI_ACCEL) -cpu $(QEMU_GUI_CPU) -m $(QEMU_MEM) \
-		-serial mon:stdio -device ramfb \
+		-chardev socket,id=ser0,path=$(QEMU_SERIAL_SOCK),server=on,wait=off,logfile=$(QEMU_SERIAL_LOG) \
+		-serial chardev:ser0 -monitor unix:$(QEMU_MONITOR_SOCK),server=on,wait=off -device ramfb \
 		-display $(QEMU_GUI_DISPLAY)
 else
 	OS_IMG = kernel7.img
 	OS_ELF = kernel7.elf
 	QEMU_CMD = qemu-system-arm
 	QEMU_RUN_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a15 -m 1024 -serial mon:stdio -nographic
-	QEMU_GUI_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a15 -m 1024 -serial mon:stdio -device ramfb \
+	QEMU_GUI_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a15 -m 1024 \
+		-chardev socket,id=ser0,path=$(QEMU_SERIAL_SOCK),server=on,wait=off,logfile=$(QEMU_SERIAL_LOG) \
+		-serial chardev:ser0 -monitor unix:$(QEMU_MONITOR_SOCK),server=on,wait=off -device ramfb \
 		-display $(QEMU_GUI_DISPLAY)
 	ARCH_CFLAGS = -march=armv7ve -DEWOKOS_MACHINE_VIRT_ARM32
 endif
@@ -140,12 +152,18 @@ QEMU_GUI_DISPLAY = cocoa,zoom-to-fit=on,zoom-interpolation=on
 endif
 
 QEMU_AUDIO_ENABLE ?= yes
+# Guest serial sinks for the GUI targets (see QEMU_GUI_FLAGS note above).
+QEMU_SERIAL_LOG ?= serial_gui_$(ARCH).log
+QEMU_SERIAL_SOCK ?= qemu_serial_$(ARCH).sock
+QEMU_MONITOR_SOCK ?= qemu_monitor_$(ARCH).sock
 # Persist rootfs writes by default so ext2 changes made in the guest survive
 # reboot. Use `make ... QEMU_SNAPSHOT=yes` when a disposable session is needed.
 QEMU_SNAPSHOT ?= no
 QEMU_AUDIO_ID ?= audio0
 QEMU_AUDIO_ARGS = -audiodev $(QEMU_AUDIODEV),id=$(QEMU_AUDIO_ID)
-QEMU_HOSTFWD ?= hostfwd=tcp:127.0.0.1:2222-:22
+# Default forwards: ssh (2222->22) plus lighttpd HTTP/HTTPS (8080->80,
+# 8443->443) so the guest web server is reachable from the host browser.
+QEMU_HOSTFWD ?= hostfwd=tcp:127.0.0.1:2222-:22,hostfwd=tcp:127.0.0.1:8080-:80,hostfwd=tcp:127.0.0.1:8443-:443
 ifeq ($(strip $(QEMU_HOSTFWD)),)
 QEMU_NETDEV ?= user,id=net0
 else
@@ -205,7 +223,38 @@ asm:
 efi: $(OS_IMG)
 	$(MAKE) -C ../efi
 
-run: efi
+run: run-gui
+
+run-headless:
+	$(QEMU_CMD) $(QEMU_RUN_FLAGS) $(QEMU_ARGS) $(QEMU_STDERR_FILTER)
+
+# Launch QEMU in the background, then attach this terminal to the guest
+# serial socket so tty0 is interactive right here (guest echoes, host echo
+# off).  Ctrl-C stops the whole VM (isig stays on); the trap restores the
+# terminal even on abnormal exit.  opost+onlcr stay ON: the guest emits bare
+# LF, so the host must map LF->CRLF or the boot log staircases across the
+# screen (QEMU's old mon:stdio kept OPOST on for the same reason).
+# Serial is always logged to $(QEMU_SERIAL_LOG); HMP monitor:
+# nc -U $(QEMU_MONITOR_SOCK).
+run-gui:
+	@if [ -S $(QEMU_SERIAL_SOCK) ] && [ -n "$$(lsof -t $(QEMU_SERIAL_SOCK) 2>/dev/null)" ]; then \
+		echo "a VM is already running on $(QEMU_SERIAL_SOCK); stop it first (or rm the stale socket)"; \
+		exit 1; \
+	fi
+	@rm -f $(QEMU_SERIAL_SOCK) $(QEMU_MONITOR_SOCK)
+	@$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_GUI_DIRECT_ARGS) $(QEMU_STDERR_FILTER) & QPID=$$!; \
+	trap 'stty sane 2>/dev/null' INT EXIT; \
+	for i in $$(seq 1 100); do [ -S $(QEMU_SERIAL_SOCK) ] && break; sleep 0.1; done; \
+	if [ ! -S $(QEMU_SERIAL_SOCK) ]; then \
+		echo "QEMU failed to start (no $(QEMU_SERIAL_SOCK))"; kill $$QPID 2>/dev/null; exit 1; \
+	fi; \
+	echo "tty0 attached, Ctrl-C stops the VM; serial log: $(QEMU_SERIAL_LOG); monitor: nc -U $(QEMU_MONITOR_SOCK)"; \
+	stty raw -echo isig opost onlcr 2>/dev/null; \
+	nc -U $(QEMU_SERIAL_SOCK); \
+	stty sane 2>/dev/null; \
+	kill $$QPID 2>/dev/null; wait $$QPID 2>/dev/null; true
+
+run-gui-efi: efi
 	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_GUI_EFI_ARGS) $(QEMU_STDERR_FILTER)
 
 run-efi: efi
@@ -215,18 +264,12 @@ run-efi: efi
 	fi
 	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_EFI_ARGS) $(QEMU_STDERR_FILTER)
 
-run-headless: efi
-	$(QEMU_CMD) $(QEMU_RUN_FLAGS) $(QEMU_EFI_ARGS) $(QEMU_STDERR_FILTER)
-
 run-headless-efi: efi
 	@if [ -z "$(QEMU_EFI_FIRMWARE)" ] || [ ! -f "$(QEMU_EFI_FIRMWARE)" ]; then \
 		echo "ERROR: AArch64 EDK2 firmware not found; set QEMU_EFI_FIRMWARE=/path/to/edk2-aarch64-code.fd"; \
 		exit 1; \
 	fi
 	$(QEMU_CMD) $(QEMU_RUN_FLAGS) $(QEMU_EFI_ARGS) $(QEMU_STDERR_FILTER)
-
-run-gui: efi
-	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_GUI_EFI_ARGS) $(QEMU_STDERR_FILTER)
 
 run-direct:
 	$(QEMU_CMD) $(QEMU_GUI_FLAGS) $(QEMU_GUI_DIRECT_ARGS) $(QEMU_STDERR_FILTER)

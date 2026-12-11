@@ -22,13 +22,40 @@ typedef struct in_addr {
   } s_un;
 } IN_ADDR, *PIN_ADDR, *LPIN_ADDR;
 
+/* POSIX layout (family first, no BSD sin_len): sockaddr_in is marshalled
+ * verbatim over the SOCK_BIND/SOCK_CONNECT IPC and must match the wire
+ * layout netd parses (stack/sock.h).  sizeof stays 16; sin_port/sin_addr
+ * offsets are unchanged. */
 struct sockaddr_in {
-	uint8_t    sin_len;
-	uint8_t sin_family;
+	uint16_t   sin_family;
 	uint16_t   sin_port;
 	struct	    in_addr sin_addr;
 	int8_t	    sin_zero[8];
 };
+
+/* IPv6 address/socket layout (POSIX).  The stack itself is IPv4-only for
+ * now; these exist so portable code (wolfSSL IP SAN matching, inet_pton)
+ * compiles and parses IPv6 literals without a full v6 datapath. */
+struct in6_addr {
+	union {
+		uint8_t  __u6_addr8[16];
+		uint16_t __u6_addr16[8];
+		uint32_t __u6_addr32[4];
+	} __in6_u;
+};
+#define s6_addr   __in6_u.__u6_addr8
+#define s6_addr16 __in6_u.__u6_addr16
+#define s6_addr32 __in6_u.__u6_addr32
+
+struct sockaddr_in6 {
+	uint16_t	sin6_family;
+	uint16_t	sin6_port;
+	uint32_t	sin6_flowinfo;
+	struct in6_addr sin6_addr;
+	uint32_t	sin6_scope_id;
+};
+
+#define INET6_ADDRSTRLEN 46
 
 
 enum
@@ -126,6 +153,7 @@ enum
 #define	INADDR_ANY		((in_addr_t) 0x00000000)
 #define	INADDR_BROADCAST	((in_addr_t) 0xffffffff)
 #define	INADDR_NONE		((in_addr_t) 0xffffffff)
+#define	INADDR_LOOPBACK		((in_addr_t) 0x7f000001)
 #define	INADDR_DUMMY		((in_addr_t) 0xc0000008)
 
 #define INADDR_UNSPEC_GROUP	((in_addr_t) 0xe0000000) /* 224.0.0.0 */

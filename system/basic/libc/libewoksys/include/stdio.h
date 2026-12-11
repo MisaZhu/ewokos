@@ -80,6 +80,7 @@ int putchar(int c);
 int putc(int c, FILE *stream);
 int fputc(int c, FILE *stream);
 int fgetc(FILE *stream);
+int getc(FILE *stream);
 int ungetc(int c, FILE *stream);
 int feof(FILE *stream);
 void rewind(FILE *stream);

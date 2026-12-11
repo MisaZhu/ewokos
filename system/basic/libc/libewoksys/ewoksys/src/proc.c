@@ -234,7 +234,8 @@ inline void proc_wakeup_by(int32_t pid, ewokos_addr_t token) {
 
 
 inline void proc_exec_elf(const char* cmd_line, int32_t shm_id, int32_t size) {
-    if(syscall3(SYS_EXEC_ELF, (ewokos_addr_t)cmd_line, (ewokos_addr_t)shm_id, (ewokos_addr_t)size) != 0)
+    int r = syscall3(SYS_EXEC_ELF, (ewokos_addr_t)cmd_line, (ewokos_addr_t)shm_id, (ewokos_addr_t)size);
+    if(r != 0)
         exit(-1);
 }
 
@@ -247,14 +248,19 @@ static void saveenv() {
         memset(buf, 0, sizeof(buf));
         char* key = buf;
         char* value = buf;
+        int split = 0;
         for(int i= 0;i < sizeof(buf)-1; i++){
             char c = (*env)[i];
             if(c == '\0'){
                 break;
             }
-            else if(c == '='){
+            /* split on the FIRST '=' only: the value may itself contain
+               '=' (CGI QUERY_STRING "j=1", ...); splitting on every '='
+               corrupts the key and the variable is lost across exec */
+            else if(c == '=' && !split){
                 buf[i] = '\0';
                 value = &buf[i+1];
+                split = 1;
             }else{
                 buf[i] = c;
             }
@@ -371,7 +377,7 @@ inline int32_t proc_malloc_release(void* addr, ewokos_addr_t size) {
  * Largest tick period proc_nsleep_precise() will trust as a spin budget, and
  * the budget it clamps to when the measured tick is larger or not yet known.
  * Reserving costs busy CPU per call, so on platforms with a coarse tick
- * (virt.riscv 4096us, lego.ev3 3906us, x86 10000us) the budget is capped here
+ * (qemu.riscv 4096us, lego.ev3 3906us, x86 10000us) the budget is capped here
  * instead of tracking the tick: a long sleep then overshoots its coarse part by
  * up to a tick, which the absolute spin target absorbs, and the spin itself
  * stays bounded. Platforms with no user-readable counter at all (x86, lego.ev3)

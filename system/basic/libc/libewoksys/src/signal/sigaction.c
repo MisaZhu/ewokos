@@ -3,13 +3,13 @@
 #include <sys/errno.h>
 
 static sigset_t current_sigmask = 0;
-static sigset_t signal_masks[SYS_SIG_NUM];
-static int signal_flags[SYS_SIG_NUM];
+static sigset_t signal_masks[NSIG];
+static int signal_flags[NSIG];
 
 extern sighandler_t __sig_get_handler(int signum);
 
 static int valid_signal(int signum) {
-    return signum >= 0 && signum < SYS_SIG_NUM;
+    return signum >= 0 && signum < NSIG;
 }
 
 int sigemptyset(sigset_t *set) {

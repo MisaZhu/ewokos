@@ -6,7 +6,7 @@
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/m/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/commits/main/)
 [![GitHub License](https://img.shields.io/github/license/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/blob/main/LICENSE)
 
-EwokOS is a lightweight microkernel operating system **built for edge computing in the AI era**, adapted to a wide range of platforms: QEMU, Raspberry Pi families, x86, RISC-V, Qualcomm 8gen3, NVIDIA Jetson Orin Nano, handhelds, and more. EwokOS is **not a fork or modification of Linux or any other existing OS** — the kernel, user-space services, GUI/window system, and native C library (`libewoksys`) are all written from scratch for this project; only portable third-party libraries (zlib, wolfssl, FreeType, etc.) and the cross-toolchain runtime are bundled on top. The project combines a small kernel with a large user-space stack — core services, storage, graphics, an X-like desktop, networking, and board-specific drivers — so the system stays elastically composable, and drivers or application modules can be replaced and upgraded at runtime. Standard GPU/compute APIs (GLES2/EGL, Vulkan, OpenCL, and the CUDA-compatible KUDA) with always-present CPU fallbacks let the same app binaries run on every target, up to on-device quantized LLM inference on real boards (see [Why EwokOS Fits the AI Era](#why-ewokos-fits-the-ai-era)). EwokOS also remains a practical platform for OS learning, system bring-up, and hands-on experimentation.
+EwokOS is a lightweight microkernel operating system **built for edge computing in the AI era**, adapted to a wide range of platforms: QEMU, Raspberry Pi families, x86, RISC-V, Qualcomm 8gen3, NVIDIA Jetson Orin Nano, handhelds, and more. EwokOS is **not a fork or modification of Linux or any other existing OS** — the kernel, user-space services, GUI/window system, and native C library (`libewoksys`) are all written from scratch for this project; only portable third-party libraries (zlib, wolfssl, FreeType, etc.) and the cross-toolchain runtime are bundled on top. The project combines a small kernel with a large user-space stack — core services, storage, graphics, an X-like desktop, networking, and board-specific drivers — so the system stays elastically composable, and drivers or application modules can be replaced and upgraded at runtime. Standard graphics and compute APIs (GLES2/EGL, Vulkan, OpenCL, and the CUDA-compatible KUDA) let applications use software or board-specific back ends, including on-device quantized LLM inference on supported boards (see [Why EwokOS Fits the AI Era](#why-ewokos-fits-the-ai-era)). EwokOS also remains a practical platform for OS learning, system bring-up, and hands-on experimentation.
 
 ## Author
 
@@ -30,15 +30,21 @@ The build is intentionally machine-centric. Instead of one monolithic top-level 
 
 Recent work visible in the current branch includes:
 
+- **lighttpd web console** (`projects/lighttpd`): a static port of upstream lighttpd 1.4.85 with native wolfSSL TLS (`mod_wolfssl`, no OpenSSL anywhere); the bundled `www` docroot serves live `sysinfo`/`top`/`svcinfo` dashboards (fed by the new `-j` JSON output modes) plus a browser-based terminal, wired into the `virt` boot
+- `xeyes`: the classic X11 eyes demo rebuilt as a frameless, transparent `XWIN_STYLE_SPRITE` window whose pupils follow the screen-wide pointer through the new `X_DCNTL_GET_POINTER` xserverd control
+- Platform tree tidy-up: `hardwares/virt.riscv` is now `hardwares/qemu.riscv`, and `x2lite.rk3128` moved to `hardwares/powkiddy/rk3128` (build identifiers such as `HW=virt` are unchanged)
 - Dynamic DMA / contiguous shared-memory allocation: `sys_dma` and `shm_contig` are now **range constraints over general allocable RAM** instead of static carve-outs — contiguous runs are claimed on demand (`mm_alloc_contig` with page-migration compaction), idle pages stay reusable by every process, and the old multi-block DMA registration API and cacheable-flag variants were removed; `sysinfo` reports live occupancy instead of configured pool sizes
 - Vulkan on Qualcomm 8gen3 (Adreno 690): the `projects/vulkan` stack runs real GPU graphics/compute dispatches on the board, and `vkolddisp` is now a retro CRT terminal wired to `/bin/shell`; a fullscreen GPU wedge was root-caused to the cooperative rasterizer's one-workgroup-per-textured-triangle dispatch shape and fixed by tessellating fullscreen coverage into a grid mesh (pixel-exact, GPU path kept)
 - Four real GPU back ends now share one **OpenGL ES 2.0 / EGL** front end: Raspberry Pi 5 (VideoCore VII / V3D 7.1), Raspberry Pi 4/CM4 (VideoCore VI / V3D 4.2, the `raspix` image), Qualcomm 8gen3 (Adreno 690, mesa freedreno/ir3) and NVIDIA Jetson Orin Nano (GA10B Ampere, a hand-written NIR → sm_87 SASS compiler) — the same GLES apps run on CPU or any of the GPUs without source changes
 - **KUDA** (`projects/kuda`): a CUDA-driver-API-compatible compute layer (`kuInit`/`kuModuleLoad`/`kuLaunchKernel`, streams, events, occupancy) with a machine-independent core, a CPU simulation fallback and per-machine BSP back ends; on Adreno 690 its batched/chained compute launches drive quantized LLM inference at ~50 tok/s (Llama-3.2-1B Q4_K_M) and ~15.6 tok/s (Qwen3-4B Q4_K_M), board-measured
+- **PyTorch on KUDA** (`projects/PyTorch`): an inference-first, PyTorch-compatible `torch` subset — `libtorch.a` C core + static `_torch` CPython builtin + pure-Python `torch`/`torch.nn` package — whose operators dispatch through KUDA on the CPython 3.12 port; the compute layer's first framework-level consumer, verified by an 83-assertion C selftest, a 23-case guest suite and an MLP demo passing on cpu and kuda (see [wiki 29](docs/wiki/29-pytorch.md), [中文](docs/wiki/29-pytorch.zh.md))
+- **vLLM on KUDA** (`projects/vLLM`): a vLLM-compatible serving subset — an offline `LLM`/`SamplingParams` engine with continuous batching and paged KV blocks (copy-on-write fork, prefix caching), GGUF / HuggingFace safetensors / npz loading with Q4_K/Q6_K weights kept quantized through the KUDA `q4k_gemv`/`q6k_gemv` kernels, and an OpenAI-compatible HTTP server (`/v1/models`, `/v1/completions`, `/v1/chat/completions` with SSE streaming) — pure Python over the torch subset, verified by 59 host/guest engine tests, a 13-check OpenAI protocol suite and host→guest serving on QEMU virt (see [wiki 30](docs/wiki/30-vllm.md), [中文](docs/wiki/30-vllm.zh.md))
+- **TORQ-Tile on XuanTie A210.** KUDA's TORQ back end provides an RVV 1.0 path for quantized Llama inference on the XuanTie CPU. It uses [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) microkernels for Q4_K/Q6_K and FP32 operations and runs the remaining model operators on RVV. Initialize the pinned TORQ-Tile source and the EwokOS dependencies with `git submodule update --init projects hardwares third_party/torq-tile`. The A210 build picks up the submodule automatically. See the [A210 integration guide (Chinese)](docs/a210/README.md).
 - **OpenCL 1.2** (`projects/opencl`) and **Vulkan 1.0** (`projects/vulkan`) stacks: standard Khronos-style APIs with an always-present CPU device plus a GPU device on machines with a CL compute path (V3D CSD / Adreno); SPIR-V is interpreted on CPU or transpiled to on-device GLSL compute, with pixel-exact CPU fallback outside the GPU subset
 - New machine ports: `hardwares/qcom/8gen3/` (Radxa Dragon SC8280XP, UEFI + PXE boot, NVMe rootfs, Adreno 690 GPU + Hexagon NPU) and `hardwares/nvidia/orin.nano/` (Jetson Orin Nano Tegra234, UEFI boot, GA10B GPU with the full secure-boot chain and board-verified compute/3D)
 - Runtime dynamic loading (`dlopen`/`dlsym`/`dlclose`) on AArch64: a user-space ELF dynamic loader (`libdl`) over a new kernel anonymous-mapping window with real per-page **W^X** permissions, a cache-sync syscall, and a build-time generated host ABI export table — boot-verified by a self-test on `porting.qemu` (see [Dynamic Library Support](#dynamic-library-support-dlopen))
 - Ext3 ported as the default root filesystem: `sdfsd` now serves journaled, crash-safe ext3, with automatic ext2-compatible fallback when no journal is present; the kernel boot loader reads ext2/ext3 directly
-- SD card write performance improvements, including Raspberry Pi SD driver speed-ups, removal of per-write verification, and write-cache flushing tuned for ext3
+- SD card write performance improvements, including Raspberry Pi SD driver speed-ups, removal of per-write verification, and write-cache flushing tuned for ext3; the Raspberry Pi 5 SD bus additionally switches to 50 MHz high-speed mode after startup
 - Display rotation speed-ups via arch-accelerated `graph_rotate_to_arch` paths (ARM, AArch64, x86) and a faster display daemon
 - Larger projects (browser, `macemu`, `minivmac`, `nesemu`, `opengl`, `video`, `saver`) moved into the new `projects/` tree
 - The `opengl` stack now exposes a standard **OpenGL ES 2.0 / EGL** API (`libGLESv2`/`libEGL`) over `portablegl`, with real GPU acceleration on Raspberry Pi 5, Qualcomm 8gen3 and Jetson Orin Nano that stays engaged across window resizes
@@ -74,7 +80,7 @@ AI-driven development and AI workloads both favor systems that are small, recomp
 - **Elastic system configuration.** The kernel stays minimal; almost everything else — filesystems, display, networking, drivers — is a user-space service assembled per target. Each machine port composes its own rootfs from independent recipes (`make basic` / `network` / `gui` / `x`), so a system can scale from a headless sensor node to a full GPU desktop by adding or removing modules, not by re-architecting the kernel. An AI agent (or a product line) can generate a new device configuration by recombining existing services.
 - **Drivers and services that can be replaced at runtime.** Drivers are ordinary processes registered with the `core` service registry, not kernel code. The registry explicitly allows a replacement process to re-register the same service id once the previous owner is gone, so a driver or daemon can be upgraded by dropping in a new binary and restarting it — no kernel rebuild, no reboot, and clients re-discover the service through the same id. A buggy AI-generated driver crashes in user space and can be swapped out, instead of panicking the whole system.
 - **Application modules that upgrade themselves.** With the `dlopen` plugin facility (AArch64, kernel-enforced W^X), an application can load new `ET_DYN` modules from `/lib` at runtime against a stable host ABI. Shipping a new capability — a codec, an operator kernel, a UI plugin — means copying a `.so` into the rootfs, not relinking or reflashing the app. Combined with per-service upgrades above, the system supports continuous, piecemeal evolution rather than monolithic image updates.
-- **AI workloads already run on-device.** The KUDA compute layer drives quantized LLM inference on Adreno 690 (~50 tok/s on Llama-3.2-1B Q4_K_M), the Hexagon NPU has a native test stack, and every GPU API (GLES/Vulkan/OpenCL/KUDA) keeps an always-present CPU back end. The same app binary runs on any target and the hardware only adds speed — a natural fit for heterogeneous edge-AI deployment where the available accelerator varies board to board.
+- **AI workloads already run on-device.** The KUDA compute layer drives quantized LLM inference on Adreno 690 (~50 tok/s on Llama-3.2-1B Q4_K_M), and the Hexagon NPU has a native test stack. Common compute APIs let applications reuse host-side code across board-specific execution paths. A PyTorch-compatible inference subset (`projects/PyTorch`) now brings the same operator family to ordinary `torch` Python code through the CPython 3.12 port, and a vLLM-compatible serving subset (`projects/vLLM`) turns it into a batching inference engine with an OpenAI-compatible HTTP endpoint.
 - **A codebase an AI agent can actually own.** The kernel is small enough to read end to end, there is no hosted-libc or distro dependency chain, and the QEMU flow gives a complete build → boot → test loop (`make && make run`) on a laptop. That makes EwokOS a practical substrate for AI-assisted OS development: an agent can understand the whole system, modify a driver or service, and verify the change in an emulator within minutes.
 
 ## Highlights
@@ -87,6 +93,8 @@ AI-driven development and AI workloads both favor systems that are small, recomp
 - Ext3 root filesystem image generation in-tree as the default (journaled, with ext2-compatible fallback); FAT32 support is also part of the broader stack
 - Real GPU acceleration on four GPU targets — Broadcom VideoCore VI (Pi 4/CM4) and VII (Pi 5), Qualcomm Adreno 690 and NVIDIA GA10B (Ampere) — behind standard GLES2/EGL, Vulkan, OpenCL and CUDA-compatible (KUDA) APIs
 - Runtime dynamic loading (`dlopen`) of `ET_DYN` plugin `.so` objects on AArch64, with kernel-enforced W^X and a POSIX `<dlfcn.h>` API
+- PyTorch-compatible inference subset (`torch` + `torch.nn`, npz save/load) over KUDA on the CPython 3.12 port — `import torch` works on the microkernel
+- vLLM-compatible serving subset (`projects/vLLM`) over the torch subset — `from vllm import LLM` and an OpenAI-compatible HTTP server (SSE streaming) work on the microkernel
 
 ## Directory Structure
 
@@ -115,16 +123,19 @@ ewokos/
 │   ├── miyoo/                # Miyoo handheld port
 │   ├── nvidia/               # NVIDIA Jetson Orin Nano port (GA10B GPU)
 │   ├── orangepi/             # Orange Pi port
+│   ├── powkiddy/             # PowKiddy RK3128 target
 │   ├── qcom/                 # Qualcomm 8gen3 port (Adreno 690 GPU + Hexagon NPU)
 │   ├── raspi5/               # Raspberry Pi 5 port and add-ons
 │   ├── raspix/               # Raspberry Pi family ports and many overlays
-│   ├── virt.riscv/           # QEMU RISC-V virt target
-│   ├── x2lite.rk3128/        # RK3128 target
-│   └── x86/                  # x86 PC-style target
-└── projects/                 # Larger standalone projects: browser, camera, cube,
-                              # ereader, games, git, imgui, kuda, llm, macemu,
-                              # minivmac, nesemu, nx11, opencl, opengl, re3,
-                              # saver, sdl2, video, vulkan
+│   ├── qemu.riscv/           # QEMU RISC-V virt target
+│   ├── x86/                  # x86 PC-style target
+│   └── zhihe/a210/           # Zhihe A210 RV64 board support
+├── projects/                 # Larger standalone projects: browser, camera, cube,
+│                             # ereader, games, git, imgui, kuda, llm, macemu,
+│                             # minivmac, nesemu, nx11, opencl, opengl, PyTorch,
+│                             # re3, saver, sdl2, video, vLLM, vulkan
+└── third_party/
+    └── torq-tile/             # Pinned XuanTie RVV microkernels
 ```
 
 ### Key Source Directories
@@ -146,7 +157,7 @@ ewokos/
 |-------------|-------------|-------|
 | ARM32 | `arm-none-eabi-` | Used by several classic ARM and embedded targets |
 | AArch64 | `aarch64-none-elf-` | Used by `porting.qemu`, Raspberry Pi 5, and modern ARM64 ports |
-| RISC-V 64 | `riscv64-unknown-elf-` | Used by `hardwares/virt.riscv/` |
+| RISC-V 64 | `riscv64-unknown-elf-` | Used by `hardwares/qemu.riscv/` and `hardwares/zhihe/a210/` |
 | x86 / x86_64 | target-specific toolchain flow | Implemented in the dedicated `hardwares/x86/` port |
 
 ## Target Support Matrix
@@ -161,11 +172,12 @@ Support below is based on the checked-in source tree and build recipes in this c
 | `hardwares/qcom/8gen3/` | AArch64 | Radxa Dragon QCOM8GEN3 (SC8280XP / 8cx Gen3) | Active hardware port | Adreno 690 GPU (GLES/Vulkan/OpenCL/KUDA), Hexagon NPU, UEFI + PXE boot, NVMe ext3 rootfs, WLAN/BT/USB |
 | `hardwares/nvidia/orin.nano/` | AArch64 | NVIDIA Jetson Orin Nano (Tegra234) | Bring-up port | GA10B GPU (secure boot + compute + 3D board-verified), UEFI loader, ramfs rescue shell, Ethernet, BPMP/PCIe/I2C/GPIO/SDHCI/xHCI foundation |
 | `hardwares/x86/` | x86 / x86_64 | PC-style QEMU target | Strong | Full machine-local kernel and system recipes with GUI/X stack |
-| `hardwares/virt.riscv/` | RISC-V 64 | QEMU RISC-V virt | Good kernel and desktop bring-up | Base, GUI, and X flow present; network integration is lighter than `porting.qemu` |
+| `hardwares/qemu.riscv/` | RISC-V 64 | QEMU RISC-V virt | Good kernel and desktop bring-up | Base, GUI, and X flow present; network integration is lighter than `porting.qemu` |
+| `hardwares/zhihe/a210/` | RISC-V 64 | Zhihe A210, CPU RVV inference | Serial and compute bring-up | UART4 and TORQ-Tile. Board testing passed the self-checks and generated 96 tokens with Llama 3.2 1B. |
 | `hardwares/miyoo/` | ARM32 | Handheld target | Active port | Custom drivers for audio, graphics, storage, and handheld-specific setup |
 | `hardwares/orangepi/` | ARM / AArch64 family | Orange Pi board work | In-tree port | Kernel, system, and board packaging files are present |
 | `hardwares/lego.ev3/` | ARM32 | LEGO Mindstorms EV3 | In-tree port | Includes EV3-specific drivers and packaging flow |
-| `hardwares/x2lite.rk3128/` | ARM32 | RK3128 target | In-tree port | Kernel and system recipes are present |
+| `hardwares/powkiddy/rk3128/` | ARM32 | RK3128 target | In-tree port | Kernel and system recipes are present |
 | `hardwares/clockwork/picocalc/` | ARM target | Clockwork Pi PicoCalc | Specialized target | Separate board package with custom kernel/system setup |
 | `hardwares/raspix/3rd/clockwork/uconsole/` | console/display environment | Clockwork uConsole support files | Specialized support tree | `raspix` overlay focused on device/display and board support assets |
 
@@ -195,7 +207,7 @@ The tree already includes a large amount of board-specific and peripheral work.
 
 - User-space networking stack and daemons
 - `ssh`, `scp`, `ping`, `host`, `telnet`, `https_test`, and `ws_test`
-- `sshd`, `telnetd`, `httpd`, and machine-specific network drivers
+- `sshd`, `telnetd`, `httpd`, `lighttpd` (wolfSSL TLS web server with a live web console, `projects/lighttpd`), and machine-specific network drivers
 - Raspberry Pi WLAN work with Broadcom-related sources under `hardwares/raspix/` and `hardwares/raspi5/`
 
 ### Graphics and Desktop
@@ -203,7 +215,7 @@ The tree already includes a large amount of board-specific and peripheral work.
 - Framebuffer rendering, 2D helpers, fonts, PNG/JPEG/GIF/SVG/TGA support
 - Arch-accelerated graphics paths, including scaling and rotation (`graph_rotate_to_arch`) for ARM, AArch64, and x86
 - X client libraries in both C and C++ forms
-- Desktop apps such as `xterm`, `xread`, `ximg`, `xlog`, `xapps`, `clock`, `cards`, and `mine`
+- Desktop apps such as `xterm`, `xread`, `ximg`, `xlog`, `xapps`, `xeyes`, `clock`, `cards`, and `mine`
 - Alternate window managers under `system/xwin/xwm/` (`opencde`, `ewokwm`, `misawm`, `openlook`)
 - A software **OpenGL ES 2.0 / EGL** stack (`opengl`) with on-device GLSL compilers and real GPU offload on Raspberry Pi 5 (VideoCore VII), Raspberry Pi 4/CM4 (VideoCore VI, `raspix`), Qualcomm 8gen3 (Adreno 690) and Jetson Orin Nano (GA10B) — see [3D Graphics and OpenGL](#3d-graphics-and-opengl)
 - **Vulkan 1.0** (`vulkan`) and **OpenCL 1.2** (`opencl`) stacks with CPU + GPU devices, and **KUDA** (`kuda`), a CUDA-driver-API-compatible compute layer — see [GPU Compute: Vulkan, OpenCL and KUDA](#gpu-compute-vulkan-opencl-and-kuda)
@@ -238,7 +250,7 @@ For the full per-platform GPU story (VideoCore IV/VI/VII, Adreno 690, GA10B), se
 
 ### GPU Compute: Vulkan, OpenCL and KUDA
 
-Beyond GLES, `projects/` ships three standard-API compute/graphics stacks. All of them follow the same pattern: a device-agnostic runtime core with an always-present **CPU back end**, plus a **GPU back end** contributed by the machine BSP, so an app binary is identical on every target and the GPU can only add speed, never change results.
+Beyond GLES, `projects/` ships three standard-API compute/graphics stacks. These stacks expose device-independent APIs. Each target selects the software or board-specific execution back ends available for that build.
 
 #### Vulkan (`projects/vulkan`)
 
@@ -250,21 +262,30 @@ An **OpenCL 1.2** API stack (`libOpenCL.a` + the `CL/` headers) exposing two dev
 
 #### KUDA (`projects/kuda`) — CUDA-compatible driver API
 
-**KUDA** is a CUDA-driver-API-compatible compute layer: function names use the `ku*` prefix and enums `KU_*`, while the types (`CUresult`, `CUcontext`, `CUmodule`, `CUstream`, ...), error codes and `_v2` aliases follow NVIDIA's driver API, so CUDA driver-API sources compile against it with only the API-prefix rename. The implemented scope (M0) covers init/device/context, **cubin module loading**, function attributes, device memory management, kernel launch, streams/events and the occupancy API; PTX JIT (compile offline with `nvcc -cubin`), arrays/textures, graphics interop, unified memory, IPC and graphs are out of scope.
+**KUDA** is a CUDA-driver-API-compatible compute layer: function names use the `ku*` prefix and enums `KU_*`, while the types (`CUresult`, `CUcontext`, `CUmodule`, `CUstream`, ...), error codes and `_v2` aliases follow NVIDIA's driver API, so CUDA driver-API sources compile against it with only the API-prefix rename. The implemented scope (M0) covers init/device/context, **module loading** in formats supported by the back end, function attributes, device memory management, kernel launch, streams/events and the occupancy API; PTX JIT (compile offline with `nvcc -cubin`), arrays/textures, graphics interop, unified memory, IPC and graphs are out of scope.
 
 The library is split into a machine-independent core and per-machine BSP back ends:
 
-- **`libkuda.a`** (`projects/kuda/libs/kuda`) — handle validation, object lifetime, launch-parameter packing, streams/events/occupancy, plus a built-in **CPU simulation back end** so the whole API works on machines without a GPU. Weak BSP fallbacks keep a core-only link alive everywhere.
+- **`libkuda.a`** (`projects/kuda/libs/kuda`) — handle validation, object lifetime, launch-parameter packing, streams/events/occupancy, plus a built-in **CPU simulation back end** for supported modules in core-only builds.
 - **`libkudabsp.a`** (per machine, under `hardwares/<vendor>/<hw>/system/libs/kuda`) — binary-image parsing, the device model and the hardware back end. On **Adreno 690** (`hardwares/qcom/8gen3`) modules are precompiled GLSL compute operator images (`ops.q8b`, generated from `.comp` shaders through the ir3 compiler by a host tool); launches run through the `g2dd` CL path with **deferred batching** (small launches share one driver round trip), **chained IB submissions** (one doorbell + one fence per batch) and **ring queueing**, over pooled DMA/shm device memory. This operator layer powers on-device quantized LLM inference (Q4_K GEMV): board-measured **~50 tok/s** on Llama-3.2-1B Q4_K_M and **~15.6 tok/s** on Qwen3-4B Q4_K_M (see `hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md` and `q8b-kuda-test-flow.md`).
 - On **Jetson Orin Nano** the `ga10b` driver consumes real `nvcc`-produced **sm_87 cubins** and launches them through QMDs on GR compute channels (the full ACR/GSP secure-boot chain, PMU RTOS, FECS/GPCCS context switch and a `vectorAdd` cubin launch are board-verified); the cubin parser and QMD builder are shared with `projects/kuda`. See `hardwares/nvidia/orin.nano/docs/ga10b-3d-handover.md`.
+- On **Zhihe A210** (`hardwares/zhihe/a210`), the TORQ back end binds `.torq` module operators to TORQ-Tile microkernels and other RVV implementations. It registers a compute device when user-mode RVV is available. Q4_K/Q6_K GEMV quantizes activations to INT8 at runtime, which can change logits. [A210 integration guide (Chinese)](docs/a210/README.md).
 
 For the implementation walkthrough (core/BSP split, CPU simulator, `ops.q8b` format, launch batching and the LLM operator set), see the wiki chapter [28 KUDA: a CUDA-Compatible Compute Layer](docs/wiki/28-kuda.md) ([中文](docs/wiki/28-kuda.zh.md)).
 
 To reproduce the board-measured numbers end to end (build → SD card → boot → run the models → compare against expected results), follow the step-by-step benchmark guides: [Q8B (Qualcomm 8gen3, Adreno 690) KUDA benchmarks](docs/benchmark/q8b-kuda-step-by-step.md) ([中文](docs/benchmark/q8b-kuda-step-by-step.zh.md)) and [Orin Nano (GA10B) LLM benchmarks](docs/benchmark/orin-nano-step-by-step.md) ([中文](docs/benchmark/orin-nano-step-by-step.zh.md)).
 
+#### PyTorch (`projects/PyTorch`) — torch-compatible inference on KUDA
+
+**Milestone:** an inference-first, PyTorch-compatible `torch` subset runs on the CPython 3.12 port: a `libtorch.a` C core (tensor lifecycle/views, CPU ops, KUDA glue, op→kernel dispatch), a static `_torch` CPython builtin, and a pure-Python `torch`/`torch.nn`/`torch.nn.functional` package with `nn.Module`, `state_dict` and npz `save`/`load`. Operators dispatch through KUDA — the same operator family behind on-device LLM decode — with an explicit CPU fallback outside the covered set; no autograd, float32/int64 compute plus weights-only Q4_K/Q6_K quantized blobs. Verified by an 83-assertion C selftest, a 23-case guest unittest suite (`/data/test/pytorch`) and a fixed-weight MLP demo passing on both `cpu` and `kuda`. See the wiki chapter [29 PyTorch on KUDA](docs/wiki/29-pytorch.md) ([中文](docs/wiki/29-pytorch.zh.md)) and `projects/PyTorch/README.md`.
+
+#### vLLM (`projects/vLLM`) — vLLM-compatible serving on KUDA
+
+**Milestone:** a vLLM-compatible inference *and serving* stack runs on the CPython 3.12 port: an offline `LLM`/`SamplingParams` API, a continuous-batching `LLMEngine` with paged KV blocks (ref-counted physical blocks, copy-on-write fork for parallel sampling, optional prefix caching), GGUF / HuggingFace safetensors / npz model loading, and an OpenAI-compatible HTTP server (`GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `"stream": true` SSE). The engine, scheduler, sampler and protocol are pure Python over the torch subset; Q4_K/Q6_K projections stay quantized and dispatch to the KUDA `q4k_gemv`/`q6k_gemv` kernels. Launched as `python3 -m vllm.entrypoints.openai.api_server` (EwokOS execs only ELF, so the module form is the entrypoint — exactly as upstream vLLM). Verified by 59 host/guest engine tests, a 13-check OpenAI protocol suite driving a real subprocess server, and host→guest serving over QEMU user-net hostfwd. See the wiki chapter [30 vLLM on KUDA](docs/wiki/30-vllm.md) ([中文](docs/wiki/30-vllm.zh.md)) and `projects/vLLM/README.md`.
+
 ### Extra Software
 
-- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `camera`, `cube`, `llm`, `video`, and `saver`
+- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `lighttpd`, `camera`, `cube`, `llm`, `PyTorch`, `vLLM`, `video`, and `saver`
 - `hardwares/qcom/8gen3/system/bin/nputest/` provides the QCOM8GEN3 native HTP test window and `npudemo` CLI, with bundled model resources
 - Some installations depend on submodules being checked out locally
 
@@ -561,6 +582,9 @@ If you want to understand the codebase quickly, start here:
 ## Documentation
 
 - [DeepWiki](https://deepwiki.com/MisaZhu/ewokos)
+- Wiki chapter [29 PyTorch on KUDA](docs/wiki/29-pytorch.md) ([中文](docs/wiki/29-pytorch.zh.md)) — the PyTorch-compatible inference subset milestone on the KUDA compute layer
+- Wiki chapter [30 vLLM on KUDA](docs/wiki/30-vllm.md) ([中文](docs/wiki/30-vllm.zh.md)) — the vLLM-compatible serving subset milestone: continuous batching, paged KV cache and an OpenAI-compatible HTTP server on the microkernel
+- [A210 CPU RVV with TORQ-Tile (Chinese)](docs/a210/README.md) covers setup, boot from RAM, and model validation.
 - Step-by-step board benchmark guides under `docs/benchmark/` — build → SD card → boot on the board → run the on-device LLM benchmarks → compare against expected results, with pitfalls and diagnostics collected in a dedicated chapter:
   - [Q8B (Qualcomm 8gen3, Adreno 690) KUDA benchmarks](docs/benchmark/q8b-kuda-step-by-step.md) ([中文](docs/benchmark/q8b-kuda-step-by-step.zh.md))
   - [Orin Nano (GA10B) LLM benchmarks](docs/benchmark/orin-nano-step-by-step.md) ([中文](docs/benchmark/orin-nano-step-by-step.zh.md))
@@ -574,6 +598,7 @@ This repository may rely on submodules depending on your checkout state. The cur
 
 - `hardwares`
 - `projects`
+- [`third_party/torq-tile`](https://github.com/XUANTIE-RV/torq-tile) supplies the pinned Apache-2.0 microkernel sources for A210 RVV inference.
 
 If a directory mentioned in the documentation is missing locally, initialize submodules before building or exploring the full software set.
 

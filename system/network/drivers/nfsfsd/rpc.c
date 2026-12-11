@@ -36,7 +36,6 @@ static uint64_t _m_calls, _m_ticks, _m_bytes;
 
 static void fill_addr(struct sockaddr_in* a, uint32_t ip_net, uint16_t port_host) {
     memset(a, 0, sizeof(*a));
-    a->sin_len = sizeof(*a);
     a->sin_family = AF_INET;
     a->sin_port = htons(port_host);
     a->sin_addr.s_un.s_addr = ip_net;

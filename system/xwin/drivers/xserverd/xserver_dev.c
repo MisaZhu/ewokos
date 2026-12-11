@@ -174,6 +174,18 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
     else if(cmd == X_DCNTL_GET_EVT_NODE) {
         x_get_event_node(from_pid, ret);
     }
+    else if(cmd == X_DCNTL_GET_POINTER) {
+        /*global pointer position, independent of event routing: a client
+          only receives mouse events while the pointer is over one of its
+          windows (or it holds a grab), but a pointer query must answer
+          with the true desktop position wherever the pointer is. The
+          leading 1 marks the reply valid: an old server that does not
+          know this cmd returns an empty proto, which the client reads as
+          0 and falls back to its event-tracked position instead of (0,0)*/
+        PF->addi(ret, 1);
+        PF->addi(ret, x->cursor.cpos.x);
+        PF->addi(ret, x->cursor.cpos.y);
+    }
     else if(cmd == X_DCNTL_GET_DESKTOP_SPACE) {
         x_get_desktop_space(x, in, ret);
     }

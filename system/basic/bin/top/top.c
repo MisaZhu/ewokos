@@ -119,6 +119,238 @@ static int comp_load(const void* a, const void* b) {
 	return ea->proc->pid - eb->proc->pid; //stable order for equals
 }
 
+/* `top -l`: one-shot plain listing for pipes/scripts (the web top.cgi
+ * execs this).  Same data and sort order as the interactive view, but
+ * every process is listed (no screen-height paging), no ANSI escapes
+ * and no PROC-column truncation. */
+static void plain_list(int8_t thread) {
+	sys_info_t sys_info;
+	sys_state_t sys_state;
+	sys_get_sys_info(&sys_info);
+	syscall1(SYS_GET_SYS_STATE, (ewokos_addr_t)&sys_state);
+	/* same managed-RAM accounting as refresh() */
+	ewokos_addr_t heap_ram = sys_state.allocable_ram;
+	ewokos_addr_t heap_span = sys_info.allocable_phy_mem_top -
+		sys_info.allocable_phy_mem_base;
+	if(heap_ram == 0 || heap_ram > heap_span)
+		heap_ram = heap_span;
+	ewokos_addr_t kernel_span = sys_info.allocable_phy_mem_base - sys_info.phy_offset;
+	ewokos_addr_t core = sys_state.kernel_ram ? sys_state.kernel_ram : kernel_span;
+	ewokos_addr_t managed = core + heap_ram;
+	ewokos_addr_t free_bytes = sys_state.mem.free + sys_state.free_1k + sys_state.mem.kfree;
+	if(free_bytes > managed)
+		free_bytes = managed;
+	uint32_t fr_mem = free_bytes / (1024*1024);
+	uint32_t used_mem = (managed - free_bytes) / (1024*1024);
+	uint32_t shm_mem = sys_state.mem.shared / (1024*1024);
+	uint32_t t_mem = managed / (1024*1024);
+	uint32_t csec = (uint32_t)(sys_state.kernel_usec / 1000000);
+
+	int num = syscall0(SYS_GET_PROCS_NUM);
+	procinfo_t* procs = NULL;
+	task_entry_t* entries = NULL;
+	if(num > 0) {
+		procs = (procinfo_t*)malloc(sizeof(procinfo_t)*num);
+		entries = (task_entry_t*)malloc(sizeof(task_entry_t)*num);
+	}
+	if(procs == NULL || entries == NULL) {
+		if(procs != NULL) free(procs);
+		if(entries != NULL) free(entries);
+		return;
+	}
+
+	int got = syscall2(SYS_GET_PROCS, (ewokos_addr_t)num, (ewokos_addr_t)procs);
+	if(got < 0) {
+		free(procs);
+		free(entries);
+		return;
+	}
+	num = got;
+
+	int shown = 0;
+	for(int i=0; i<num; i++) {
+		procinfo_t* proc = &procs[i];
+		if(proc->type != TASK_TYPE_PROC && thread == 0)
+			continue;
+		entries[shown].proc = proc;
+		entries[shown].load = get_loading(procs, num, proc, thread);
+		shown++;
+	}
+	qsort(entries, shown, sizeof(task_entry_t), comp_load);
+
+	printf("tasks: %d, up %02d:%02d:%02d, memory: total %d MB, used %d MB, free %d MB, shm %d MB\n",
+			num, csec/3600, (csec%3600)/60, csec%60, t_mem, used_mem, fr_mem, shm_mem);
+	printf("cpu idle:");
+	for(uint32_t i=0; i<sys_info.cores; i++) {
+		int idle = sys_info.core_idles[i]/10000;
+		printf("  %d%%", idle > 100 ? 100 : idle);
+	}
+	printf("\n");
+	printf("OWNER    PID  FATH  CORE   STATE     TIME     HEAP    SHM    PROC\n");
+
+	for(int i=0; i<shown; i++) {
+		procinfo_t* proc = entries[i].proc;
+		uint32_t sec = csec - proc->start_sec;
+		char heap_size[32] = {0};
+		char shm_size[32] = {0};
+		char tail[PROC_INFO_MAX_CMD_LEN + 32];
+		snprintf(tail, sizeof(tail), "%s", get_cmd(proc));
+
+		if(proc->type == TASK_TYPE_THREAD) {
+			int n = strlen(tail);
+			snprintf(tail + n, sizeof(tail) - n, " [THRD:%d]", proc->father_pid);
+		}
+		else {
+			int tnum = (thread == 0) ? get_thread_num(procs, num, proc) : 0;
+			if(tnum > 0) {
+				int n = strlen(tail);
+				snprintf(tail + n, sizeof(tail) - n, " [%dt]", tnum);
+			}
+		}
+
+		printf("%-8s %-4d %-4d  %-6s %-9s %02d:%02d:%02d %-6s  %-5s  %s\n",
+			get_owner(proc),
+			proc->pid,
+			proc->father_pid,
+			get_core_loading(&sys_info, proc, entries[i].load),
+			get_state(proc),
+			sec / 3600,
+			(sec % 3600) / 60,
+			sec % 60,
+			get_mem_size_desc(proc->heap_size, heap_size),
+			get_mem_size_desc(proc->shm_size, shm_size),
+			tail);
+	}
+
+	free(procs);
+	free(entries);
+}
+
+/* escape a string for JSON output (quotes, backslashes, control chars) */
+static void json_str(const char* s) {
+	putchar('"');
+	for(; *s != 0; s++) {
+		unsigned char c = (unsigned char)*s;
+		if(c == '"' || c == '\\') {
+			putchar('\\');
+			putchar(c);
+		}
+		else if(c < 0x20) {
+			printf("\\u%04x", c);
+		}
+		else {
+			putchar(c);
+		}
+	}
+	putchar('"');
+}
+
+/* `top -j`: one-shot JSON sample for the web dashboard (same data and
+ * sort order as the interactive view); `-t` selects the thread view.
+ * The page mirrors the console's 2s refresh, height-capped list and
+ * width-truncated PROC column client-side from this feed. */
+static void json_list(int8_t thread) {
+	sys_info_t sys_info;
+	sys_state_t sys_state;
+	sys_get_sys_info(&sys_info);
+	syscall1(SYS_GET_SYS_STATE, (ewokos_addr_t)&sys_state);
+	/* same managed-RAM accounting as refresh() */
+	ewokos_addr_t heap_ram = sys_state.allocable_ram;
+	ewokos_addr_t heap_span = sys_info.allocable_phy_mem_top -
+		sys_info.allocable_phy_mem_base;
+	if(heap_ram == 0 || heap_ram > heap_span)
+		heap_ram = heap_span;
+	ewokos_addr_t kernel_span = sys_info.allocable_phy_mem_base - sys_info.phy_offset;
+	ewokos_addr_t core = sys_state.kernel_ram ? sys_state.kernel_ram : kernel_span;
+	ewokos_addr_t managed = core + heap_ram;
+	ewokos_addr_t free_bytes = sys_state.mem.free + sys_state.free_1k + sys_state.mem.kfree;
+	if(free_bytes > managed)
+		free_bytes = managed;
+	uint32_t fr_mem = free_bytes / (1024*1024);
+	uint32_t used_mem = (managed - free_bytes) / (1024*1024);
+	uint32_t shm_mem = sys_state.mem.shared / (1024*1024);
+	uint32_t t_mem = managed / (1024*1024);
+	uint32_t csec = (uint32_t)(sys_state.kernel_usec / 1000000);
+
+	int num = syscall0(SYS_GET_PROCS_NUM);
+	procinfo_t* procs = NULL;
+	task_entry_t* entries = NULL;
+	if(num > 0) {
+		procs = (procinfo_t*)malloc(sizeof(procinfo_t)*num);
+		entries = (task_entry_t*)malloc(sizeof(task_entry_t)*num);
+	}
+	if(procs == NULL || entries == NULL) {
+		if(procs != NULL) free(procs);
+		if(entries != NULL) free(entries);
+		printf("{\"error\":\"out of memory\"}\n");
+		return;
+	}
+	int got = syscall2(SYS_GET_PROCS, (ewokos_addr_t)num, (ewokos_addr_t)procs);
+	if(got < 0) {
+		free(procs);
+		free(entries);
+		printf("{\"error\":\"SYS_GET_PROCS failed\"}\n");
+		return;
+	}
+	num = got;
+
+	int shown = 0;
+	for(int i=0; i<num; i++) {
+		procinfo_t* proc = &procs[i];
+		if(proc->type != TASK_TYPE_PROC && thread == 0)
+			continue;
+		entries[shown].proc = proc;
+		entries[shown].load = get_loading(procs, num, proc, thread);
+		shown++;
+	}
+	qsort(entries, shown, sizeof(task_entry_t), comp_load);
+
+	printf("{\"tasks\":%d,\"up_sec\":%u,\"cores\":%u,\"threads\":%d,"
+		"\"mem\":{\"total\":%u,\"used\":%u,\"free\":%u,\"shm\":%u},\"idle\":[",
+		num, csec, sys_info.cores, (int)thread,
+		t_mem, used_mem, fr_mem, shm_mem);
+	for(uint32_t i=0; i<sys_info.cores; i++) {
+		int idle = sys_info.core_idles[i]/10000;
+		printf("%s%d", i ? "," : "", idle > 100 ? 100 : idle);
+	}
+	printf("],\"procs\":[");
+	for(int i=0; i<shown; i++) {
+		procinfo_t* proc = entries[i].proc;
+		uint32_t sec = csec - proc->start_sec;
+		char heap_size[32] = {0};
+		char shm_size[32] = {0};
+		char tail[PROC_INFO_MAX_CMD_LEN + 32];
+		snprintf(tail, sizeof(tail), "%s", get_cmd(proc));
+		if(proc->type == TASK_TYPE_THREAD) {
+			int n = strlen(tail);
+			snprintf(tail + n, sizeof(tail) - n, " [THRD:%d]", proc->father_pid);
+		}
+		else {
+			int tnum = (thread == 0) ? get_thread_num(procs, num, proc) : 0;
+			if(tnum > 0) {
+				int n = strlen(tail);
+				snprintf(tail + n, sizeof(tail) - n, " [%dt]", tnum);
+			}
+		}
+		printf("%s{\"owner\":", i ? "," : "");
+		json_str(get_owner(proc));
+		printf(",\"pid\":%d,\"father\":%d,\"core\":%d,\"load\":%u,\"state\":",
+			proc->pid, proc->father_pid, proc->core, entries[i].load);
+		json_str(get_state(proc));
+		printf(",\"sec\":%u,\"heap\":", sec);
+		json_str(get_mem_size_desc(proc->heap_size, heap_size));
+		printf(",\"shm\":");
+		json_str(get_mem_size_desc(proc->shm_size, shm_size));
+		printf(",\"cmd\":");
+		json_str(tail);
+		putchar('}');
+	}
+	printf("]}\n");
+
+	free(procs);
+	free(entries);
+}
+
 /* How long to wait for a terminal to answer the cursor-position report.
  * A real terminal replies within a few milliseconds even over a slow serial
  * line, so the timeout only bounds the wait for terminals that never answer. */
@@ -347,6 +579,25 @@ static int doargs(int argc, char* argv[], int8_t* thread, int* delay_ms) {
 	*thread = 0;
 	*delay_ms = 2000;
 
+	/* `top -j [-t]`: one-shot JSON sample for the web dashboard */
+	int json = 0;
+	for(int i=1; i<argc; i++) {
+		if(strcmp(argv[i], "-j") == 0)
+			json = 1;
+		else if(strcmp(argv[i], "-t") == 0)
+			*thread = 1;
+	}
+	if(json) {
+		json_list(*thread);
+		return 1;
+	}
+
+	/* `top -l`: one-shot plain listing (no paging, no ANSI) */
+	if(argc > 1 && strcmp(argv[1], "-l") == 0) {
+		plain_list(*thread);
+		return 1;
+	}
+
 	int c = 0;
 	while (c != -1) {
 		c = getopt (argc, argv, "td:");
@@ -380,8 +631,9 @@ int main(int argc, char* argv[]) {
 
 	int8_t thread;
 	int delay_ms;
-	if(doargs(argc, argv, &thread, &delay_ms) != 0)
-		return -1;
+	int rc = doargs(argc, argv, &thread, &delay_ms);
+	if(rc != 0)
+		return rc < 0 ? -1 : 0; //-l listing already printed
 
 	printf(ESC_CURSOR_HIDE ESC_CURSOR_TOPLEFT ESC_CLEAR_SCREEN);
 
@@ -394,13 +646,18 @@ int main(int argc, char* argv[]) {
 		pfd.events = POLLIN;
 		pfd.revents = 0;
 		if(poll(&pfd, 1, delay_ms) > 0) {
+			/* pipe sessions (ssh/CGI) hit EOF/HUP once the peer closes:
+			 * leaving the loop here keeps a detached top from spinning
+			 * forever on a dead stdin (same rule as svcinfo/wificonf) */
+			if(pfd.revents & (POLLHUP | POLLERR | POLLNVAL))
+				break;
 			char c = 0;
-			if(read(0, &c, 1) == 1) {
-				if(c == 'q' || c == 'Q' || c == 0x03) //'q' or ctrl-c
-					break;
-				if(c == 't' || c == 'T')
-					thread = !thread;
-			}
+			if(read(0, &c, 1) != 1)
+				break;
+			if(c == 'q' || c == 'Q' || c == 0x03) //'q' or ctrl-c
+				break;
+			if(c == 't' || c == 'T')
+				thread = !thread;
 		}
 	}
 

@@ -154,7 +154,7 @@ typedef struct {
  * tick_usec is the measured tick period, which lets libc reserve exactly one
  * tick of spin slack when it needs a precise long sleep (see proc.c). It is
  * measured rather than derived from timer_freq because some BSPs do not honour
- * that setting (machines/virt.riscv hardcodes a 40000-count reload).
+ * that setting (hardwares/qemu.riscv hardcodes a 40000-count reload).
  */
 typedef struct {
 	uint32_t seq;

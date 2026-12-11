@@ -3667,6 +3667,12 @@ int fputc(int c, FILE *stream) {
     return putc(c, stream);
 }
 
+/* getc is allowed to be a macro; here it is the ungetc-aware fgetc path,
+ * added for the CPython port which calls it as a function. */
+int getc(FILE *stream) {
+    return fgetc(stream);
+}
+
 int puts(const char *s) {
     int len = 0;
     if (s != NULL) {
@@ -3693,4 +3699,335 @@ int fflush(FILE *stream) {
 void setbuf(FILE *stream, char *buf) {
     (void)stream;
     (void)buf;
+}
+
+/* ------------------------------------------------------------------------
+ * CPython port supplement (projects/python/3.12).
+ *
+ * Interfaces the interpreter needs that the platform lacked.  Declared in
+ * libewoksys/include/{sys/random.h,langinfo.h,wchar.h,stdlib.h,unistd.h,
+ * signal.h,math.h}; kept here because compat.c is the established home for
+ * libc completion shims and is archived into both libc.a and libgloss.a.
+ * ---------------------------------------------------------------------- */
+#include <sys/random.h>
+#include <langinfo.h>
+#include <wchar.h>
+#include <signal.h>
+#include <math.h>
+#include <ewoksys/kernel_tic.h>
+#include <ewoksys/fsinfo.h>
+
+/* --- getrandom / getentropy ------------------------------------------- */
+
+static uint64_t random_state;
+static int random_seeded;
+
+static uint64_t random_mix64(uint64_t x) {
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ULL;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebULL;
+    x ^= x >> 31;
+    return x;
+}
+
+/* Same entropy sources wolfSSL's ewokos port mixes: the free-running kernel
+ * counter, wall time, pid and stack/output addresses.  Not cryptographic. */
+static void random_seed(void) {
+    struct timeval tv;
+    uint64_t nsec = 0;
+    uint64_t stack_addr = (uint64_t)(uintptr_t)&tv;
+
+    gettimeofday(&tv, NULL);
+    kernel_tic_nsec(&nsec);
+    random_state = 0x6a09e667f3bcc909ULL ^ nsec
+        ^ ((uint64_t)(uint32_t)getpid() << 32)
+        ^ ((uint64_t)tv.tv_sec << 20) ^ (uint64_t)tv.tv_usec
+        ^ (stack_addr >> 4);
+    random_state = random_mix64(random_state);
+    random_seeded = 1;
+}
+
+ssize_t getrandom(void *buf, size_t buflen, unsigned int flags) {
+    unsigned char *out = (unsigned char *)buf;
+    size_t total = buflen;
+
+    (void)flags;  /* GRND_NONBLOCK/GRND_RANDOM: no blocking pool exists */
+    if (buf == NULL && buflen > 0) {
+        errno = EFAULT;
+        return -1;
+    }
+    if (!random_seeded)
+        random_seed();
+    while (buflen > 0) {
+        uint64_t word;
+        size_t chunk = buflen > sizeof(word) ? sizeof(word) : buflen;
+        size_t i;
+        random_state += 0x9e3779b97f4a7c15ULL;
+        word = random_mix64(random_state);
+        for (i = 0; i < chunk; i++)
+            out[i] = (unsigned char)(word >> (i * 8));
+        out += chunk;
+        buflen -= chunk;
+    }
+    return (ssize_t)total;
+}
+
+int getentropy(void *buf, size_t buflen) {
+    if (buflen > 256) {
+        errno = EIO;
+        return -1;
+    }
+    return getrandom(buf, buflen, 0) == (ssize_t)buflen ? 0 : -1;
+}
+
+/* --- tgamma (openlibm has lgamma but no tgamma) ------------------------- */
+
+double tgamma(double x) {
+    /* Lanczos approximation, g=7, n=9 coefficients. */
+    static const double c[9] = {
+        0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+        771.32342877765313, -176.61502916214059, 12.507343278686905,
+        -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7
+    };
+    const double pi = 3.14159265358979323846;
+    double a, t;
+    int i;
+
+    if (__builtin_isnan(x))
+        return x;
+    if (x == __builtin_inf())
+        return x;
+    if (x == -__builtin_inf() || (x <= 0.0 && x == floor(x))) {
+        errno = EDOM;
+        return NAN;
+    }
+    if (x < 0.5) {
+        /* reflection: gamma(x) = pi / (sin(pi*x) * gamma(1-x)) */
+        return pi / (sin(pi * x) * tgamma(1.0 - x));
+    }
+    x -= 1.0;
+    a = c[0];
+    t = x + 7.5;
+    for (i = 1; i < 9; i++)
+        a += c[i] / (x + (double)i);
+    return sqrt(2.0 * pi) * pow(t, x + 0.5) * exp(-t) * a;
+}
+
+float tgammaf(float x) {
+    return (float)tgamma((double)x);
+}
+
+/* --- strsignal ---------------------------------------------------------- */
+
+char *strsignal(int signum) {
+    static const char *names[] = {
+        "0", "SIGKILL", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT",
+        "SIGBUS", "SIGFPE", "SIGHUP", "SIGUSR1", "SIGSEGV", "SIGUSR2",
+        "SIGPIPE", "SIGALRM", "15", "16", "SIGCHLD", "SIGCONT", "19",
+        "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "24", "25", "26", "27",
+        "SIGWINCH", "SIGIO", "30", "SIGSYS"
+    };
+    static char unknown[32];
+
+    if (signum >= 0 && signum < (int)(sizeof(names) / sizeof(names[0])))
+        return (char *)names[signum];
+    snprintf(unknown, sizeof(unknown), "Unknown signal %d", signum);
+    return unknown;
+}
+
+/* --- nl_langinfo (single C.UTF-8 locale) -------------------------------- */
+
+char *nl_langinfo(nl_item item) {
+    static const char *days[] = {
+        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+        "Saturday"
+    };
+    static const char *abdays[] = {
+        "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
+    };
+    static const char *months[] = {
+        "January", "February", "March", "April", "May", "June", "July",
+        "August", "September", "October", "November", "December"
+    };
+    static const char *abmonths[] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep",
+        "Oct", "Nov", "Dec"
+    };
+
+    switch (item) {
+    case CODESET:      return "UTF-8";
+    case D_T_FMT:      return "%a %b %e %H:%M:%S %Y";
+    case D_FMT:        return "%m/%d/%y";
+    case T_FMT:        return "%H:%M:%S";
+    case T_FMT_AMPM:   return "%I:%M:%S %p";
+    case AM_STR:       return "AM";
+    case PM_STR:       return "PM";
+    case RADIXCHAR:    return ".";
+    case THOUSEP:      return "";
+    case YESEXPR:      return "^[yY]";
+    case NOEXPR:       return "^[nN]";
+    case CRNCYSTR:     return "-";
+    case ERA: case ERA_D_FMT: case ERA_D_T_FMT: case ERA_T_FMT:
+    case ALT_DIGITS:   return "";
+    default:
+        if (item >= DAY_1 && item <= DAY_7)
+            return (char *)days[item - DAY_1];
+        if (item >= ABDAY_1 && item <= ABDAY_7)
+            return (char *)abdays[item - ABDAY_1];
+        if (item >= MON_1 && item <= MON_12)
+            return (char *)months[item - MON_1];
+        if (item >= ABMON_1 && item <= ABMON_12)
+            return (char *)abmonths[item - ABMON_1];
+        return "";
+    }
+}
+
+/* --- confstr / fpathconf / aligned_alloc / pthread_sigmask -------------- */
+
+size_t confstr(int name, char *buf, size_t len) {
+    const char *value;
+    size_t n;
+
+    if (name != _CS_PATH)
+        return 0;
+    value = "/bin";
+    n = strlen(value) + 1;
+    if (buf != NULL && len > 0) {
+        size_t copy = n < len ? n : len;
+        memcpy(buf, value, copy - 1);
+        buf[copy - 1] = '\0';
+    }
+    return n;
+}
+
+long fpathconf(int fd, int name) {
+    /* VFS-wide limits, same answers as pathconf() in sysconf.c; the fd is
+     * accepted but not consulted because no limit is per-mount here. */
+    (void)fd;
+    switch (name) {
+    case _PC_NAME_MAX:
+        return FS_NODE_NAME_MAX - 1;
+    case _PC_PATH_MAX:
+        return PATH_MAX;
+    default:
+        errno = EINVAL;
+        return -1;
+    }
+}
+
+void *aligned_alloc(size_t alignment, size_t size) {
+    if (alignment == 0 || (alignment & (alignment - 1)) != 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    return memalign(alignment, size);
+}
+
+int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset) {
+    return sigprocmask(how, set, oldset);
+}
+
+/* --- wcstombs / mbstowcs (locale-independent UTF-8 <-> UTF-32) ---------- */
+
+/* Decode one UTF-8 sequence at *pp, advancing past it.  Returns -1 on an
+ * invalid/overlong/surrogate sequence.  A NUL byte fails the continuation
+ * check, so a truncated sequence never reads past the terminator. */
+static int utf8_decode(const char **pp, uint32_t *cp) {
+    const unsigned char *s = (const unsigned char *)*pp;
+    unsigned char c = s[0];
+    uint32_t v;
+    int n, i;
+
+    if (c < 0x80) { v = c; n = 0; }
+    else if ((c & 0xE0) == 0xC0) { v = c & 0x1F; n = 1; }
+    else if ((c & 0xF0) == 0xE0) { v = c & 0x0F; n = 2; }
+    else if ((c & 0xF8) == 0xF0) { v = c & 0x07; n = 3; }
+    else return -1;
+
+    for (i = 1; i <= n; i++) {
+        unsigned char cc = s[i];
+        if ((cc & 0xC0) != 0x80)
+            return -1;
+        v = (v << 6) | (cc & 0x3F);
+    }
+    if ((n == 1 && v < 0x80) || (n == 2 && v < 0x800) ||
+        (n == 3 && v < 0x10000))
+        return -1;  /* overlong */
+    if (v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF))
+        return -1;
+    *pp = (const char *)(s + n + 1);
+    *cp = v;
+    return 0;
+}
+
+size_t mbstowcs(wchar_t *dest, const char *src, size_t n) {
+    const char *p = src;
+    size_t count = 0;
+
+    if (src == NULL) {
+        errno = EINVAL;
+        return (size_t)-1;
+    }
+    while (*p != '\0') {
+        uint32_t cp;
+        if (dest != NULL && count >= n)
+            break;
+        if (utf8_decode(&p, &cp) != 0) {
+            errno = EILSEQ;
+            return (size_t)-1;
+        }
+        if (dest != NULL)
+            dest[count] = (wchar_t)cp;
+        count++;
+    }
+    if (dest != NULL && count < n)
+        dest[count] = L'\0';
+    return count;
+}
+
+size_t wcstombs(char *dest, const wchar_t *src, size_t n) {
+    size_t count = 0;
+
+    if (src == NULL) {
+        errno = EINVAL;
+        return (size_t)-1;
+    }
+    while (*src != L'\0') {
+        uint32_t cp = (uint32_t)*src++;
+        char enc[4];
+        int len, i;
+
+        if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+            errno = EILSEQ;
+            return (size_t)-1;
+        }
+        if (cp < 0x80) { enc[0] = (char)cp; len = 1; }
+        else if (cp < 0x800) {
+            enc[0] = (char)(0xC0 | (cp >> 6));
+            enc[1] = (char)(0x80 | (cp & 0x3F));
+            len = 2;
+        } else if (cp < 0x10000) {
+            enc[0] = (char)(0xE0 | (cp >> 12));
+            enc[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            enc[2] = (char)(0x80 | (cp & 0x3F));
+            len = 3;
+        } else {
+            enc[0] = (char)(0xF0 | (cp >> 18));
+            enc[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            enc[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            enc[3] = (char)(0x80 | (cp & 0x3F));
+            len = 4;
+        }
+        if (dest != NULL) {
+            if (count + (size_t)len > n)
+                break;
+            for (i = 0; i < len; i++)
+                dest[count + (size_t)i] = enc[i];
+        }
+        count += (size_t)len;
+    }
+    if (dest != NULL && *src == L'\0' && count < n)
+        dest[count] = '\0';
+    return count;
 }

@@ -49,6 +49,36 @@
     //save status
     csrr t0, sstatus
     sd t0, 32 * 8(sp) 
+#ifdef RV64_USER_VECTOR
+    .option push
+    .option arch, +d, +v
+    li t1, 0x6000
+    and t1, t1, t0
+    beqz t1, 1f
+    .irp nr,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+        fsd f\nr, RV64_FP_OFFSET + 8 * \nr(sp)
+    .endr
+    frcsr t1
+    sd t1, RV64_FCSR_OFFSET(sp)
+1:
+    andi t1, t0, 0x600
+    beqz t1, 2f
+    csrrw t1, vstart, zero
+    sd t1, RV64_VSTART_OFFSET(sp)
+    csrr t1, vcsr
+    sd t1, RV64_VCSR_OFFSET(sp)
+    csrr t1, vl
+    sd t1, RV64_VL_OFFSET(sp)
+    csrr t1, vtype
+    sd t1, RV64_VTYPE_OFFSET(sp)
+    addi t1, sp, RV64_VECTOR_OFFSET
+    .irp nr,0,8,16,24
+        vs8r.v v\nr, (t1)
+        addi t1, t1, 8 * RV64_MAX_VLENB
+    .endr
+2:
+    .option pop
+#endif
     //save sp
     csrr t0, sscratch
     sd t0 , 2* 8(sp)
@@ -70,6 +100,37 @@
     ld  t0,   32 * 8(sp) 
     csrw   sstatus, t0
 
+#ifdef RV64_USER_VECTOR
+    .option push
+    .option arch, +d, +v
+    li t1, 0x6000
+    and t1, t1, t0
+    beqz t1, 1f
+    .irp nr,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+        fld f\nr, RV64_FP_OFFSET + 8 * \nr(sp)
+    .endr
+    ld t1, RV64_FCSR_OFFSET(sp)
+    fscsr t1
+1:
+    andi t1, t0, 0x600
+    beqz t1, 2f
+    csrw vstart, zero
+    addi t1, sp, RV64_VECTOR_OFFSET
+    .irp nr,0,8,16,24
+        vl8re8.v v\nr, (t1)
+        addi t1, t1, 8 * RV64_MAX_VLENB
+    .endr
+    ld t1, RV64_VL_OFFSET(sp)
+    ld t2, RV64_VTYPE_OFFSET(sp)
+    vsetvl zero, t1, t2
+    ld t1, RV64_VCSR_OFFSET(sp)
+    csrw vcsr, t1
+    ld t1, RV64_VSTART_OFFSET(sp)
+    csrw vstart, t1
+2:
+    csrw sstatus, t0
+    .option pop
+#endif
     //restor user stack pointer
     ld t0, 2 * 8(sp)
     csrw    sscratch, t0

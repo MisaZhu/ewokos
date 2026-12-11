@@ -300,6 +300,85 @@ the same discipline as `vktest`/`cltest`. Without `ADRENO_ENABLE` (or on a
 machine without the BSP), `kuInit` transparently lands on the simulator and
 the same source still runs.
 
+The first framework-level consumer of this layer is the PyTorch-compatible
+inference subset (`projects/PyTorch`): ordinary `torch` Python code dispatches
+through the same operator family on the CPython 3.12 port — see
+[29 PyTorch on KUDA](29-pytorch.md).
+
+## 28.8 kudacc: an in-house nvcc-compatible device compiler
+
+Everything above consumes *prebuilt* operator images: `generate.c` compiles
+hand-written `shaders/*.comp` for the Adreno BSP, and the GA10B path parses
+nvcc-produced cubins. [`projects/kudacc`](../../projects/kudacc/README.md)
+removes both external dependencies: it compiles the **same single-source
+`.cu` kernels** the CPU simulator builds as C twins
+(`projects/kuda/libs/kuda/ops/*.cu`) straight to per-platform GPU binaries
+with **no NVIDIA toolchain and no hand-written `kernel_spec[]` tables**.
+
+```
+.cu ── host cc -E -nostdinc (include/ stub headers)
+    ── kfe        CUDA C parser (fork of opencl clc) → AST
+    ── codegen    GLSL ES 3.10 compute per kernel + kmeta sidecar
+    ── kudacc-nv  pglcompiler FE + nvcompiler     → sm_87 SASS → cubin
+    ── kudacc-qc  pglcompiler FE + adrenocompiler → ir3/a6xx  → q8b image
+    ── kfatbin pack {sm_87 entry, q8b entry}
+libkuda: kfatbin probe/select by backend arch → existing module_load_image
+```
+
+**One frontend, two backends, one container.** The driver
+([`src/driver.c`](../../projects/kudacc/src/driver.c)) mirrors nvcc's phase
+design: preprocess with freestanding stub headers, parse CUDA with `kfe`,
+emit GLSL ES 3.10 plus a binary metadata sidecar
+([`src/kmeta.h`](../../projects/kudacc/src/kmeta.h)), then spawn one backend
+executable per target. The backends are **separate executables** because
+`nvcompiler` and `adrenocompiler` both define the `pglc_*` contract symbols
+and cannot link into one binary. They never re-parse CUDA: they compile the
+embedded GLSL through the shared `pglcompiler` frontend, reflect scalar
+uniforms (`p<ordinal>`) to dword offsets, remap SSBO bindings, and pack the
+artifact. The default output is a `.kfatbin` holding both entries; `libkuda`
+selects the one matching the active backend arch at load time, so a single
+image runs on Orin Nano *and* 8gen3.
+
+**gridDim / blockDim without a format bump.** Codegen emits `gridDim` as
+`u_gdimx/y/z` uniforms and `blockDim` as `gl_WorkGroupSize`. Both backends
+rewrite the `u_gdim` loads to `load_num_workgroups`, which each backend reads
+from the dispatch grid the launcher already fills — nv from the QMD grid
+fields (`c[0][0x0c]`), qc from the ir3 `IR3_DP_CS(num_work_groups_x)` driver
+param the `g2dd` daemon fills per dispatch (`adreno_3d.c`). `blockDim` is
+constant-folded from the baked `local_size`. This reuses the *existing* grid
+fields on both targets: no q8b record-format change, no launch-path change,
+and `generate.c` v1 images keep loading unchanged.
+
+**Build, test, use** (host clang/gcc only; not part of the EwokOS image):
+
+```sh
+make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc
+make -C projects/kudacc test       # host suites: kfe / scope / codegen / pack
+make -C projects/kudacc check-ops  # compile ops_all.cu for BOTH targets + validate
+# regenerate the shipping multi-arch image:
+projects/kuda/scripts/build_kfatbin.sh   # → projects/kuda/cubin/ops.kfatbin
+```
+
+`check-ops` runs the whole pipeline on the real ops TU (33 kernels, 0 TU
+failures) and validates each artifact against its loader contract:
+`verify_multi` parses the cubin with the **real** `projects/kuda`
+`cubin_parse`; `verify_q8b` checks the q8b image against the exact structural
+contract of `image.c q8b_module_parse`. Numerical on-device parity is
+hardware-gated (no Adreno model in QEMU; the q8b board has no host ssh route).
+
+The CLI is nvcc-shaped from day one (`-o/-I/-D/-U/-E/-std/-arch=sm_87/
+-gencode/-cubin/-fatbin`, plus the `--target qcom8gen3|orin.nano|all`
+extension); semantics-changing flags (`-use_fast_math`, `--fmad=false`, …)
+and host-phase flags (`-c`, `-rdc=true`, `-ptx`, …) are declined with
+diagnostics. **M1** is device compilation of the entire in-tree `extern "C"`
+C-style subset (no templates/WMMA/double); **M2** adds host compilation and
+`<<<grid,block,smem,stream>>>` lowering to `kuLaunchKernel`; **M3** grows
+templates, fp16, `-ptx`, WMMA and more archs through the same GLSL stage.
+See the [kudacc README](../../projects/kudacc/README.md) for the full CLI
+matrix and milestone detail, and the dedicated chapter
+[31 kudacc](31-kudacc.md) for a stage-by-stage walk of the unified-compilation
+architecture (with diagrams) and its current development/verification status.
+
 ---
 
 Back to [27 GPU Support Across the Mainstream Platforms](27-gpu.md) for the

@@ -26,6 +26,8 @@ extern "C" {
 #define RLIMIT_RSS    8
 #define RLIMIT_MEMLOCK 9
 #define RLIMIT_NLIMITS 10
+/* BSD spelling used by CPython's resource module. */
+#define RLIM_NLIMITS RLIMIT_NLIMITS
 
 #define PRIO_PROCESS 0
 #define PRIO_PGRP    1

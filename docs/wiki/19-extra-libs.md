@@ -91,7 +91,7 @@ their own applications.
 
 > Note: `projects/Makefile`'s `DIRS` lists everything built by default
 > (sdl2, minivmac, macemu, nesemu, opengl, opencl, vulkan, imgui, games,
-> ereader, video, oled_saver, camera, browser, git, nx11, re3). To build or
+> ereader, video, oled_saver, camera, browser, git, lighttpd, nx11, re3). To build or
 > clean only selected projects, use `make projs <dir> ...` / `make clean projs <dir> ...`
 > from the machine's `system/` directory (see 19.5).
 
@@ -145,6 +145,26 @@ additionally link the SDL2 family from `projects/sdl2`. Their source code
 itself is a fine example of "porting
 + adapting to EwokOS", suitable for advanced reading.
 
+### lighttpd — Web Server and Web Console
+
+[projects/lighttpd/](../../projects/lighttpd/) is a static port of upstream
+lighttpd 1.4.85 (the `upstream/` tree is kept at zero local diff). TLS comes
+from the native `mod_wolfssl` module against the in-tree wolfSSL
+(`system/network/libs/wolfssl`) — no OpenSSL anywhere. The port layer
+(`port/ewokos/`) supplies `config.h`, static module registration, and ELF
+CGI wrappers for `sysinfo`/`top`/`svcinfo` (their `-j` JSON output modes
+feed the pages). The bundled `www/` docroot is a small web console: a live
+system dashboard, process top, service list, and a browser-based terminal.
+
+### PyTorch — torch-Compatible Inference on KUDA
+
+[projects/PyTorch/](../../projects/PyTorch/) is an inference-first,
+PyTorch-compatible `torch` subset: a `libtorch.a` C core, a static `_torch`
+CPython builtin and a pure-Python `torch`/`torch.nn` package, with operators
+dispatching through KUDA ([28](28-kuda.md)) on the CPython 3.12 port. A
+project milestone — the first framework-level API on the compute layer; see
+[29 PyTorch on KUDA](29-pytorch.md).
+
 ## 19.4 Extension-Library Quick Reference
 
 | I want to… | Use this library | Where |
@@ -156,6 +176,7 @@ itself is a fine example of "porting
 | run 3D without a GPU (software OpenGL) | portablegl + glcommon | `projects/opengl/libs` |
 | add a debug UI to a 3D program | imgui (Dear ImGui) | `projects/opengl/libs` |
 | decode/play audio and video | ffmpeg | `projects/video/libs` |
+| serve pages / a live web console over HTTP(S) | lighttpd + wolfSSL | `projects/lighttpd` |
 
 ## 19.5 How to Use the Extension Libraries
 

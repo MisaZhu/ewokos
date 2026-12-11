@@ -186,6 +186,10 @@
 | **occupancy** | — | How many blocks/warps fit per SM given register/shared-memory footprints; the `kuOccupancy*` API. | Ch. 28 |
 | **NDRange** | N-Dimensional Range | OpenCL's grid of work-items; one GPU dispatch per NDRange. | Ch. 27 |
 | **KUDA** | — | EwokOS's CUDA-driver-API-compatible layer (`ku*`/`KU_*` prefix, `CU*` types kept). | Ch. 28 |
+| **PyTorch subset** | — | EwokOS's inference-first torch-compatible API (`projects/PyTorch`): tensors/nn/npz I/O dispatching through KUDA. | Ch. 29 |
+| **libtorch.a** | — | The subset's C core: tensor lifecycle/views, CPU ops, KUDA device glue, op→kernel dispatch. | Ch. 29 |
+| **_torch** | — | The static CPython builtin extension exposing the torch C core (no dlopen in this port). | Ch. 29 |
+| **npz** | NumPy Zip archive | Uncompressed zip of `.npy` members; the subset's save/load format (never pickle). | Ch. 29 |
 | **GEMV** | General Matrix-Vector multiply | The bandwidth-bound core operation of LLM decode. | Ch. 28 |
 | **RMSNorm** | Root Mean Square Normalization | The normalization layer used by Llama-style models. | Ch. 28 |
 | **RoPE** | Rotary Position Embedding | Position encoding applied by rotating query/key pairs. | Ch. 28 |
@@ -193,7 +197,17 @@
 | **GQA** | Grouped-Query Attention | Attention variant sharing key/value heads across query heads. | Ch. 28 |
 | **LLM** | Large Language Model | Transformer text models; KUDA's operator set runs their decode on Adreno 690. | Ch. 27/28 |
 | **tok/s** | tokens per second | Decode throughput measure. | Ch. 28 |
-| **Q4_K_M / Q6_K** | — | llama.cpp K-quant weight formats (4/6-bit, mixed per-tensor precision). | Ch. 28 |
+| **Q4_K_M / Q6_K** | — | llama.cpp K-quant weight formats (4/6-bit, mixed per-tensor precision). | Ch. 28/29/30 |
+| **vLLM subset** | — | EwokOS's vLLM-compatible serving layer (`projects/vLLM`): continuous-batching engine + OpenAI-compatible HTTP server over the torch subset. | Ch. 30 |
+| **_vllm** | — | Static CPython builtin bridging `projects/llm`'s GGUF parse/dequantize and tokenizer C libraries into the vllm package. | Ch. 30 |
+| **GGUF** | GPT-Generated Unified Format | llama.cpp's model container: metadata + tensors (incl. K-quants); one of the vLLM loading formats. | Ch. 30 |
+| **safetensors** | — | HuggingFace's tensor container (JSON header + raw data, no pickle); one of the vLLM loading formats. | Ch. 30 |
+| **KV cache** | Key/Value cache | Per-token attention keys/values cached so decode never recomputes the prefix. | Ch. 30 |
+| **paged KV / block table** | — | KV cache split into fixed-size blocks; a block table maps logical blocks to ref-counted physical ones, enabling CoW sharing and prefix caching. | Ch. 30 |
+| **continuous batching** | — | Mixing prefill and decode in one engine step so new requests join the running batch without waiting. | Ch. 30 |
+| **prefill / decode** | — | The prompt-processing phase (all prompt tokens at once) vs the token-by-token generation phase. | Ch. 30 |
+| **SSE** | Server-Sent Events | HTTP streaming of `data:` lines; the OpenAI `"stream": true` wire format, terminated by `data: [DONE]`. | Ch. 30 |
+| **FCFS** | First Come, First Served | The vLLM subset's scheduling order. | Ch. 30 |
 | **WPR** | Write Protected Region | The secure carve-out GA10B firmware boots from (WPR1). | Ch. 27 |
 | **PMU** | Power Management Unit | GA10B's power microcontroller running an RTOS; its dmesg ring must be acked. | Ch. 27 |
 | **FECS / GPCCS** | Front End / GPC Context Switch | The GR falcon microcontrollers handling context switch, HS-signed at boot. | Ch. 27 |

@@ -1,4 +1,4 @@
-DIRS = telnetd httpd sshd
+DIRS = telnetd sshd
 all: $(DIRS)
 
 $(DIRS):

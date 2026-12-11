@@ -82,3 +82,22 @@ int32_t arch_user_page_access(page_dir_entry_t* vm, ewokos_addr_t vaddr) {
         return 1;
     return 2;
 }
+
+
+#ifdef RV64_USER_VECTOR
+#include <arch_context.h>
+unsigned long riscv_user_vlenb;
+
+/* Called only on a board providing RVV, before the first user context. */
+unsigned long riscv_probe_user_vector(void)
+{
+    unsigned long saved, current, bytes = 0;
+    __asm__ volatile("csrrs %0, sstatus, %1" : "=r"(saved) : "r"(0x600UL));
+    __asm__ volatile("csrr %0, sstatus" : "=r"(current));
+    if (current & 0x600UL)
+        __asm__ volatile("csrr %0, 0xc22" : "=r"(bytes));
+    __asm__ volatile("csrw sstatus, %0" :: "r"(saved));
+    riscv_user_vlenb = bytes <= RV64_MAX_VLENB ? bytes : 0;
+    return riscv_user_vlenb;
+}
+#endif

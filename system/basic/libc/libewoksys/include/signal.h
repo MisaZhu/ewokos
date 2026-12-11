@@ -15,6 +15,13 @@
  * numbers are all >= SYS_SIG_NUM, so signal()/sigaction() treat them as
  * invalid and become inert no-ops rather than aliasing the two real signals.
  */
+/*
+ * SIGHUP cannot use its usual number 1: that slot is SYS_SIG_KILL, which
+ * SIGTERM/SIGKILL already alias, and a shared value breaks switch statements
+ * that case on both (e.g. lighttpd's signal_handler).  9 is unused here, so
+ * SIGHUP takes it; like the other names below it is an inert no-op.
+ */
+#define SIGHUP    9
 #define SIGINT    2
 #define SIGQUIT   3
 #define SIGILL    4
@@ -36,6 +43,11 @@
 #define SIGWINCH  28
 #define SIGIO     29
 #define SIGSYS    31
+
+/* Upper bound of the signal number space (names above go up to 31).
+ * Numbers >= SYS_SIG_NUM are register-only: handlers are recorded in libc
+ * but the kernel never delivers them. */
+#define NSIG      32
 
 /*
  * extern "C" is load-bearing here, and its absence was a real bug rather than a
@@ -98,6 +110,19 @@ struct sigaction {
 #define SA_RESTART   0x01
 #define SA_INTERRUPT 0x02
 #define SA_RESETHAND 0x04
+/*
+ * Remaining POSIX sa_flags constants.  sigaction() stores sa_flags but the
+ * kernel-side delivery path does not act on them yet; they exist so ported
+ * code (e.g. lighttpd's SA_NOCLDSTOP/SA_NODEFER usage) compiles unchanged.
+ * SA_SIGINFO is deliberately NOT defined: struct sigaction has no
+ * sa_sigaction member and the kernel cannot deliver siginfo_t, so ported
+ * code must take its plain sa_handler fallback path.
+ */
+#define SA_NOCLDSTOP 0x08
+#define SA_NOCLDWAIT 0x10
+#define SA_NODEFER   0x20
+/* No alternate signal stack support (no sigaltstack); inert like the rest. */
+#define SA_ONSTACK   0x40
 
 #undef SIG_DFL
 #undef SIG_IGN
@@ -116,6 +141,12 @@ int          sigdelset(sigset_t *set, int signum);
 int          sigismember(const sigset_t *set, int signum);
 int          sigaction(int signum, const struct sigaction *act, struct sigaction *oldact);
 int          sigprocmask(int how, const sigset_t *set, sigset_t *oldset);
+/* pthread_sigmask is sigprocmask here: EwokOS signal masks are per-process
+ * (the kernel delivers STOP/KILL process-wide), so the thread variant is a
+ * thin wrapper, defined in libgloss/compat.c. */
+int          pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset);
+/* Signal name lookup ("SIGINT" etc.); libgloss/compat.c. */
+char        *strsignal(int signum);
 
 #ifdef __cplusplus
 }
