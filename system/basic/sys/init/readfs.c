@@ -1,6 +1,4 @@
 #include <sd/sd.h>
-#include <ewoksys/klog.h>
-#include <ewoksys/syscall.h>
 #include <bsp/bsp_sd.h>
 #include <bsp/bsp_bootfs.h>
 #include <string.h>
@@ -29,7 +27,6 @@ static void* read_bootfs(const char* fname, off_t* size) {
     init_ret = ext3_init_ro_ex2(&ext3, bsp_bootfs_read_block,
             NULL, bsp_bootfs_write_block, NULL, NULL, SD_BUFFER_SIZE);
     if (init_ret != 0) {
-        klog("init: bootfs ext3 init failed %d (%s)\n", init_ret, fname);
         bsp_bootfs_unmap();
         return NULL;
     }
@@ -45,46 +42,23 @@ static void* read_bootfs(const char* fname, off_t* size) {
 static void* read_ext2(const char* fname, off_t* size) {
     ext2_t ext2;
     int32_t r = ext2_init_ex(&ext2, sd_read, ext_sd_read_blocks, NULL, SD_BUFFER_SIZE);
-    if(r != 0) {
-        klog("init: ext2 init fail %d (%s)\n", r, fname);
+    if(r != 0)
         return NULL;
-    }
     int32_t sz;
     void* ret = ext2_readfile(&ext2, fname, &sz);
-    klog("init: ext2 read %s -> %s\n", fname, ret ? "ok" : "NULL");
     if(ret != NULL && size != NULL)
         *size = sz;
     ext2_quit(&ext2);
     return ret;
 }
 
-/* ext3 path through the ext3 library: the journal is recovered on init and
- * the fs is committed/closed cleanly on quit; only the read API is used. */
-static void* read_ext3(const char* fname, off_t* size) {
-    ext3_t ext3;
-    int32_t r = ext3_init_ro_ex2(&ext3, sd_read, ext_sd_read_blocks, sd_write, NULL,
-            NULL, SD_BUFFER_SIZE);
-    if(r != 0) {
-        klog("init: ext3 init fail %d (%s)\n", r, fname);
-        return NULL;
-    }
-    void* ret = ext3_readfile(&ext3, fname, size);
-    klog("init: ext3 read %s -> %s\n", fname, ret ? "ok" : "NULL");
-    ext3_quit(&ext3);
-    return ret;
-}
-
 /* same contract as the kernel's read_fs: probe the partition and use the
  * matching reader (ext3 preferred when a usable journal is present) */
 void* read_fs(const char* fname, off_t* size) {
-    syscall2(SYS_KPRINT, (ewokos_addr_t)"[rf] enter\n", 11);
     void* boot = read_bootfs(fname, size);
     if (boot != NULL)
         return boot;
-    int si = bsp_sd_init();
-    syscall2(SYS_KPRINT, (ewokos_addr_t)"[rf] sd_done\n", 13);
-    klog("init: bsp_sd_init=%d (%s)\n", si, fname);
-    if (si != 0)
+    if (bsp_sd_init() != 0)
         return NULL;
     return read_ext2(fname, size);
 }

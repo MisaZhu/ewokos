@@ -1,6 +1,5 @@
 #include <readfs.h>
 #include <stddef.h>
-#include <kprintf.h>
 //#include <ext2read.h>
 #include <ext3read.h>
 
@@ -25,8 +24,6 @@ void* read_fs(const char* fname, int32_t* sz) {
 			return boot;
 	}
 	void* r = read_ext3(fname, sz);
-	printf("[readfs] %s -> %s sz=%d\n", fname, r ? "ok" : "NULL",
-	       r ? (int)*sz : -1);
 	return r;
 	/*if(ext3_probe_fs() == EXT3_PROBE_EXT3)
 		return read_ext3(fname, sz);
