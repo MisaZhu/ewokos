@@ -1,11 +1,11 @@
-# EwokOS OS Tutorial: From Zero to Your Own OS on a Raspberry Pi
+# EwokOS OS Tutorial: From Zero to Your Own Operating System
 
 > Language: **English** | [中文](README.zh.md)
 
 This is a tutorial written for readers with **absolutely no operating-system background**.
 We start from "what an OS actually is" and, step by step, read and build every part of
-EwokOS with our own hands — ending with a system you helped build, running on a real
-Raspberry Pi.
+EwokOS with our own hands — ending with a system you helped build, running in QEMU or
+on real hardware.
 
 EwokOS is a real, runnable microkernel operating system **written entirely from scratch** — not a
 fork or modification of Linux or any other existing OS — and **built for edge computing in the AI
@@ -32,7 +32,7 @@ EwokOS implementation:
 | Set | Milestone | Chapters |
 |---|---|---|
 | #1 | Bare-metal UART printing: nothing beats seeing it run the first time | [03](03-baremetal.md) |
-| — (deep dive) | First contact with ARM instructions and the Pi; don't hesitate, assembly is really simple; mixing C and asm, argument passing; first reading of a device interface (UART) and its registers | [03](03-baremetal.md) |
+| — (deep dive) | First contact with ARM instructions and the board; don't hesitate, assembly is really simple; mixing C and asm, argument passing; first reading of a device interface (UART) and its registers | [03](03-baremetal.md) |
 | #2 | Interrupts and clocks: the heartbeat that brings an OS to life | [06](06-interrupt.md) |
 | #3 | Memory and addresses: the meaning and implementation of virtual addresses; ARM execution states and privileges | [05](05-mmu.md), [04](04-exception.md) |
 | — (the crossing) | A magical journey through space-time: from kernel mode into userland, and what happens on the way | [04](04-exception.md) (§4.6) |
@@ -51,7 +51,7 @@ Part 2  The kernel (exceptions → memory → interrupts → processes → syste
    │
 Part 3  Userland (filesystem → init/shell → writing your own apps)
    │
-Part 4  The full system (graphics → building images → flashing a real Pi)
+Part 4  The full system (graphics → building images → flashing real hardware)
    │
 Part 5  The ewokos library series (ecosystem overview → libc → common libs → extra libs → dlopen)
    │
@@ -65,8 +65,8 @@ Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer �
 | Chapter | Contents | You will gain |
 |------|------|----------|
 | [01 Meet the Operating System](01-intro.md) | What/why an OS, microkernel vs monolithic, why write a microkernel, the EwokOS source map | A mental model of the whole system |
-| [02 Setting Up the Environment](02-setup.md) | Cross toolchain, QEMU, hardware prep (Pi / SD card / USB-TTL wiring), first build and run | Seeing EwokOS boot for the first time |
-| [03 The First Bare-Metal Program](03-baremetal.md) | Pi boot process, MMIO, a hand-written UART program; ARM instructions and registers, mixing C and assembly | Code set #1: your very first line of kernel code |
+| [02 Setting Up the Environment](02-setup.md) | Cross toolchain, QEMU, optional hardware prep (board / SD card / USB-TTL wiring), first build and run | Seeing EwokOS boot for the first time |
+| [03 The First Bare-Metal Program](03-baremetal.md) | Board boot process, MMIO, a hand-written UART program; ARM instructions and registers, mixing C and assembly | Code set #1: your very first line of kernel code |
 
 ### Part 2: The Kernel
 
@@ -75,7 +75,7 @@ Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer �
 | [04 CPU Privilege Levels & Exceptions](04-exception.md) | EL0–EL3, the exception vector table, context saving, crossing from kernel mode to userland | `kernel/platform/aarch64/arch/v8/boot.S`, `interrupt.S` |
 | [05 Memory Management & the MMU](05-mmu.md) | The meaning of virtual memory, page tables, the kernel memory layout, physical page allocation | `kernel/kernel/src/mm/` |
 | [23 Cache Maintenance](23-cache.md) | Why caches break coherence; clean/invalidate/flush, PoC/PoU, by-set-way vs by-VA; the portable cache API and its AArch64/ARMv7/x86 implementations; TLB/ASID, code-load and DMA handoff; SMP broadcast | `kernel/platform/<arch>/arch/<ver>/system_arch.c`, `system.S` |
-| [06 Interrupts & Timers](06-interrupt.md) | Pi interrupt sources, the four-step interrupt handling, the clock heartbeat | `kernel/kernel/src/irq.c`, `interrupt.c`, `kernel/platform/<arch>/arch/common/src/irq.c` |
+| [06 Interrupts & Timers](06-interrupt.md) | Board interrupt sources, the four-step interrupt handling, the clock heartbeat | `kernel/kernel/src/irq.c`, `interrupt.c`, `kernel/platform/<arch>/arch/common/src/irq.c` |
 | [07 Processes & the Scheduler](07-process.md) | The three essentials of a process, creating the first process, context switch, scheduling, fork and copy-on-write | `kernel/kernel/src/proc.c`, `schedule.c` |
 | [08 System Calls](08-syscall.md) | Why system calls exist, `svc #0`, dispatching, syscalls vs interrupts | `kernel/kernel/src/svc.c` |
 | [09 IPC: Inter-Process Communication](09-ipc.md) | How IPC works, data-exchange efficiency, synchronous RPC, communication as service | `kernel/kernel/src/ipc.c` |
@@ -96,7 +96,7 @@ Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer �
 | [13 Graphics & the Window System](13-graphics.md) | Framebuffer, the graphics library, an X-style window system | `system/gui/`, `system/xwin/` |
 | [20 The xwm Window Manager](20-xwm.md) | Mechanism/policy separation, the xwm↔xserverd IPC protocol, shared-memory decoration rendering, writing your own WM | `system/xwin/xwm/`, `system/xwin/libs/x/src/xwm.c` |
 | [22 The xserverd Compositor: Rendering Flow & Dirty Regions](22-xserverd-render.md) | The shared-memory UPDATE handshake, two-level dirty flags, `x_repaint` step by step, `draw_win` composite paths, dirty-rect packing and flush, cursor/drag fast paths | `system/xwin/drivers/xserverd/` |
-| [14 Images & Flashing to a Pi](14-raspi-image.md) | SD card images, partitioning, flashing, booting real hardware | `tools/makesd.sh`, `tools/bootfs/` |
+| [14 Images & Flashing to a Pi](14-raspi-image.md) | SD card images, partitioning, flashing, booting real hardware (Raspberry Pi as the worked example) | `tools/makesd.sh`, `tools/bootfs/` |
 | [15 Debugging & the Road Ahead](15-debug.md) | GDB debugging, the logging stack, what to do next | — |
 
 ### Part 5: The EwokOS Library Ecosystem (the ewokos series)
@@ -138,10 +138,13 @@ in-house compiler turns one CUDA source into binaries for two GPU families.
 
 ## Hardware Requirements
 
-- Any **Raspberry Pi 2B / 3B / 3B+ / Zero 2W / 4B** (supported by `hardwares/raspix` in this repository)
-- An SD card of at least 4 GB
-- A USB-to-TTL serial cable (for watching boot logs — highly recommended)
-- No Pi? The entire tutorial can be done in the QEMU emulator.
+- **No hardware needed**: the entire tutorial can be done in the QEMU emulator
+  (`porting.qemu`, the recommended starting point)
+- For a real-board experience, any supported target works — e.g. a Raspberry Pi
+  2B / 3B / 3B+ / Zero 2W / 4B (`hardwares/raspix`), Raspberry Pi 5 (`hardwares/raspi5`),
+  or another board listed in the project README's target support matrix
+- An SD card of at least 4 GB (for real-board targets)
+- A USB-to-TTL serial cable (for watching boot logs on real hardware — highly recommended)
 
 ## How to Use This Tutorial
 
@@ -160,7 +163,7 @@ in-house compiler turns one CUDA source into binaries for two GPU families.
 
 - Lines starting with `> ` are commands typed into a terminal
 - Comments inside code blocks are part of the tutorial — read them carefully
-- The main line is **AArch64 (64-bit Raspberry Pi)**; 32-bit differences are
+- The main line is **AArch64 (64-bit ARM)**; 32-bit differences are
   called out separately
 
 Happy learning. By the time you finish every chapter, your understanding of

@@ -1,9 +1,10 @@
-# EwokOS 操作系统教学：从零到树莓派上的自己的 OS
+# EwokOS 操作系统教学：从零到属于自己的操作系统
 
 > 语言: [English](README.md) | **中文**
 
 这是一套写给**完全没有操作系统基础**的读者的教程。我们会从"操作系统到底是什么"讲起，
-一步步读懂并亲手搭建 EwokOS 的每一个部分，最终把一套自己参与构建的操作系统跑在真实的树莓派上。
+一步步读懂并亲手搭建 EwokOS 的每一个部分，最终把一套自己参与构建的操作系统跑在 QEMU
+模拟器或真实硬件上。
 
 EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全从零编写** —— 不是 Linux 或任何其他现有
 操作系统的改造或分支 —— 并且**为 AI 时代的边缘计算而生**。它已适配众多平台
@@ -25,7 +26,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | 套数 | 里程碑 | 所在章节 |
 |---|---|---|
 | 第 1 套 | 裸机串口打印：没什么比第一次顺利运行更让人开心 | [03](03-baremetal.zh.md) |
-| —（解读） | 初步了解 ARM 指令和树莓派；不要犹豫，汇编其实很简单；C 与汇编混合、参数传递；首次解读设备接口（串口）与寄存器 | [03](03-baremetal.zh.md) |
+| —（解读） | 初步了解 ARM 指令与开发板；不要犹豫，汇编其实很简单；C 与汇编混合、参数传递；首次解读设备接口（串口）与寄存器 | [03](03-baremetal.zh.md) |
 | 第 2 套 | 中断与时钟：操作系统的心跳，赋予它生命 | [06](06-interrupt.zh.md) |
 | 第 3 套 | 内存与地址：虚拟地址的意义与实现；ARM 运行状态和权限 | [05](05-mmu.zh.md)、[04](04-exception.zh.md) |
 | —（穿越） | 一次奇妙的时空穿梭：从内核态穿越到用户态，以及穿越时发生了什么 | [04](04-exception.zh.md)（4.6 节） |
@@ -44,7 +45,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
    │
 第 3 部分  用户态（文件系统 → init/shell → 写自己的应用）
    │
-第 4 部分  完整系统（图形界面 → 制作镜像 → 烧录树莓派实机）
+第 4 部分  完整系统（图形界面 → 制作镜像 → 烧录真实硬件）
    │
 第 5 部分  ewokos 系列（库生态总览 → libc → 常用库 → 扩展库 → dlopen）
    │
@@ -58,8 +59,8 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | 章节 | 内容 | 你将获得 |
 |------|------|----------|
 | [01 认识操作系统](01-intro.zh.md) | 什么是/为什么需要 OS、微内核与宏内核之争、为什么写微内核、EwokOS 源码地图 | 对整个系统的心智模型 |
-| [02 开发环境搭建](02-setup.zh.md) | 交叉编译工具链、QEMU、硬件准备（树莓派/SD 卡/USB-TTL 接线）、首次编译运行 | 第一次看到 EwokOS 启动 |
-| [03 第一个裸机程序](03-baremetal.zh.md) | 树莓派启动原理、MMIO、手写串口程序；ARM 指令与寄存器解读、C/汇编混合编程 | 第一套代码：属于自己的第一行内核代码 |
+| [02 开发环境搭建](02-setup.zh.md) | 交叉编译工具链、QEMU、可选的硬件准备（开发板/SD 卡/USB-TTL 接线）、首次编译运行 | 第一次看到 EwokOS 启动 |
+| [03 第一个裸机程序](03-baremetal.zh.md) | 开发板启动原理、MMIO、手写串口程序；ARM 指令与寄存器解读、C/汇编混合编程 | 第一套代码：属于自己的第一行内核代码 |
 
 ### 第 2 部分：内核
 
@@ -68,7 +69,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [04 CPU 特权级与异常](04-exception.zh.md) | EL0~EL3、异常向量表、上下文保存、从内核态穿越到用户态 | `kernel/platform/aarch64/arch/v8/boot.S`、`interrupt.S` |
 | [05 内存管理与 MMU](05-mmu.zh.md) | 虚拟地址的意义、页表、内核内存布局、物理页分配 | `kernel/kernel/src/mm/` |
 | [23 缓存维护](23-cache.zh.md) | 缓存为何破坏一致性；clean/invalidate/flush、PoC/PoU、按 set/way 与按 VA；可移植缓存 API 及其 AArch64/ARMv7/x86 实现；TLB/ASID、代码加载与 DMA 交接；SMP 广播 | `kernel/platform/<arch>/arch/<ver>/system_arch.c`、`system.S` |
-| [06 中断与定时器](06-interrupt.zh.md) | 树莓派中断源、中断处理四步法、时钟心跳 | `kernel/kernel/src/irq.c`、`interrupt.c`、`kernel/platform/<arch>/arch/common/src/irq.c` |
+| [06 中断与定时器](06-interrupt.zh.md) | 开发板中断源、中断处理四步法、时钟心跳 | `kernel/kernel/src/irq.c`、`interrupt.c`、`kernel/platform/<arch>/arch/common/src/irq.c` |
 | [07 进程与调度器](07-process.zh.md) | 进程三要素、第一个进程的创建、上下文切换、调度、fork 与写时复制 | `kernel/kernel/src/proc.c`、`schedule.c` |
 | [08 系统调用](08-syscall.zh.md) | 系统调用的意义、`svc #0`、分发、与中断的异同 | `kernel/kernel/src/svc.c` |
 | [09 IPC 进程间通信](09-ipc.zh.md) | IPC 实现方法、数据交换效率、同步 RPC、通信即服务 | `kernel/kernel/src/ipc.c` |
@@ -89,7 +90,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [13 图形系统](13-graphics.zh.md) | Framebuffer、图形库、X 风格窗口系统 | `system/gui/`、`system/xwin/` |
 | [20 xwm 窗口管理器](20-xwm.zh.md) | 机制/策略分离、xwm↔xserverd IPC 协议、共享内存装饰绘制、写一个自己的 WM | `system/xwin/xwm/`、`system/xwin/libs/x/src/xwm.c` |
 | [22 xserverd 合成器：绘制流程与脏区机制](22-xserverd-render.zh.md) | 共享内存 UPDATE 握手、两级脏标记、`x_repaint` 逐步拆解、`draw_win` 合成路径、脏矩形打包与 flush、光标/拖拽快速路径 | `system/xwin/drivers/xserverd/` |
-| [14 烧录到树莓派](14-raspi-image.zh.md) | SD 卡镜像、分区、烧录、真机启动 | `tools/makesd.sh`、`tools/bootfs/` |
+| [14 烧录到树莓派](14-raspi-image.zh.md) | SD 卡镜像、分区、烧录、真机启动（以树莓派为实操示例） | `tools/makesd.sh`、`tools/bootfs/` |
 | [15 调试与进阶](15-debug.zh.md) | GDB 调试、日志体系、接下来做什么 | — |
 
 ### 第 5 部分：EwokOS 库生态（ewokos 系列）
@@ -129,10 +130,12 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 
 ## 硬件要求
 
-- 树莓派 **2B / 3B / 3B+ / Zero 2W / 4B** 任选其一（本仓库 `hardwares/raspix` 支持）
-- 一张 >= 4GB 的 SD 卡
-- 一根 USB 转 TTL 串口线（用于观察启动日志，强烈推荐）
-- 没有树莓派也可以：全程可以用 QEMU 模拟器完成学习
+- **不需要任何硬件**：全程可以用 QEMU 模拟器完成学习（推荐从 `porting.qemu` 入手）
+- 想体验真机时，任选一个受支持的目标即可——例如树莓派 2B / 3B / 3B+ / Zero 2W / 4B
+  （`hardwares/raspix`）、树莓派 5（`hardwares/raspi5`），或项目 README 目标支持矩阵中
+  列出的其他开发板
+- 一张 >= 4GB 的 SD 卡（真机目标需要）
+- 一根 USB 转 TTL 串口线（用于在真机上观察启动日志，强烈推荐）
 
 ## 如何使用本教程
 
@@ -147,6 +150,6 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 
 - `> ` 开头的行表示在终端里输入的命令
 - 代码块中的注释是教程的一部分，请认真阅读
-- 本教程以 **AArch64（树莓派 64 位）** 为主线讲解，32 位差异会单独说明
+- 本教程以 **AArch64（64 位 ARM）** 为主线讲解，32 位差异会单独说明
 
 祝学习愉快。当你完成全部章节时，你对"计算机是怎么工作的"的理解将彻底不同。
