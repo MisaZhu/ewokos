@@ -18,6 +18,32 @@
 extern void __flush_dcache_all(void);
 extern void __flush_tlb(void);
 extern void __set_translation_table_base(ewokos_addr_t base);
+
+/* Set by the board BSP when the cores implement Zicbom cache maintenance
+ * (e.g. K3 X100, RVA23).  Stays 0 on QEMU and cores without the extension,
+ * where the encodings below would trap. */
+int riscv_thead_cmo = 0;
+
+#define THEAD_CMO_LINE 64u
+/* cbo.inval/clean/flush a0 (Zicbom, rs1 fixed a0) */
+#define THEAD_CVA_A0   ".long 0x0015200f"   /* cbo.clean  */
+#define THEAD_IVA_A0   ".long 0x0005200f"   /* cbo.inval  */
+#define THEAD_CIVA_A0  ".long 0x0025200f"   /* cbo.flush  */
+
+static void thead_cmo_range(const void* start, uint32_t size, uint32_t op) {
+    uintptr_t a = (uintptr_t)start & ~(uintptr_t)(THEAD_CMO_LINE - 1);
+    uintptr_t end = (uintptr_t)start + size;
+    for(; a < end; a += THEAD_CMO_LINE) {
+        register uintptr_t a0 __asm__("a0") = a;
+        if(op == ARCH_CACHE_OP_CLEAN)
+            __asm__ volatile(THEAD_CVA_A0 :: "r"(a0) : "memory");
+        else if(op == ARCH_CACHE_OP_INVAL)
+            __asm__ volatile(THEAD_IVA_A0 :: "r"(a0) : "memory");
+        else
+            __asm__ volatile(THEAD_CIVA_A0 :: "r"(a0) : "memory");
+    }
+    __asm__ volatile("fence iorw, iorw" ::: "memory");
+}
 #ifdef KERNEL_SMP
 extern void __invalidate_icache_all(void);
 /* BSP-provided logical core -> physical hartid (SBI masks are physical). */
@@ -86,20 +112,24 @@ void flush_tlb_nosweep(void) {
 }
 
 void dcache_clean_code_range(const void* start, uint32_t size) {
-    (void)start;
-    (void)size;
+    if(!riscv_thead_cmo)
+        return;
+    thead_cmo_range(start, size, ARCH_CACHE_OP_CLEAN);
 }
 
 void dcache_flush_range(const void* start, uint32_t size) {
-    (void)start;
-    (void)size;
+    if(!riscv_thead_cmo)
+        return;
+    thead_cmo_range(start, size, ARCH_CACHE_OP_CLEAN_INVAL);
 }
 
 int arch_cache_op(const void* start, uint32_t size, uint32_t op) {
-    (void)start;
-    (void)size;
-    (void)op;
-    return -1;
+    if(!riscv_thead_cmo)
+        return -1;
+    if(op > ARCH_CACHE_OP_CLEAN_INVAL)
+        return -1;
+    thead_cmo_range(start, size, op);
+    return 0;
 }
 
 void flush_tlb_addr(ewokos_addr_t addr) {

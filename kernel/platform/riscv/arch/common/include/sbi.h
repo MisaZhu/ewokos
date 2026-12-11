@@ -166,5 +166,7 @@ int sbi_get_mvendorid(long *mvendorid);
 int sbi_get_marchid(long *marchid);
 int sbi_get_mimpid(long *mimpid);
 void sbi_srst_reset(unsigned long type, unsigned long reason);
+/* weak:板级可覆盖 panic 之后的复位类型(默认 SHUTDOWN) */
+unsigned long arch_panic_reset_type(void);
 
 #endif

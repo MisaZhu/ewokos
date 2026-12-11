@@ -420,7 +420,12 @@ void prefetch_abort_handler(context_t* ctx, uint32_t status) {
     uint32_t locked = 0;
 
     if(abort_from_kernel(ctx)) {
+        proc_t* kp = get_current_proc();
         printf("_kernel, prefetch abort in KERNEL mode!! (core %d) code:0x%x - kernel bug\n", core, status);
+        printf("PC: %016lx RA: %016lx BADADDR: %016lx proc:%d(%s)\n",
+               (unsigned long)ctx->pc, (unsigned long)ctx->ra,
+               (unsigned long)ctx->sbadaddr,
+               kp ? kp->info.pid : -1, kp ? kp->info.cmd : "?");
         dump_ctx(ctx);
         halt();
     }

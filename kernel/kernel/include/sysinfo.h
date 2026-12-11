@@ -27,7 +27,7 @@ typedef struct {
 	ewokos_addr_t v_base;
 } dma_info_t;
 
-#define PLATFORM_DATA_SIZE  64
+#define PLATFORM_DATA_SIZE  128
 
 #define MAX_CORE_NUM 8
 #define MAX_PROC_NUM 512

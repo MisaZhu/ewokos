@@ -400,8 +400,9 @@ bool vfs_resolve_path(const char* name, uint32_t* node_id_out) {
             *node_id_out = kid_id;
             return true;
         }
-        if(kid_id == 0)
+        if(kid_id == 0) {
             return false;
+        }
         cur_id = kid_id;
         j = i+1;
     }

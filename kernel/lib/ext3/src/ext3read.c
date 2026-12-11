@@ -2,6 +2,7 @@
 #include "ext3read.h"
 #include "partition.h"
 #include <kstring.h>
+#include <kprintf.h>
 #include <mm/kmalloc.h>
 #include <dev/sd.h>
 #include <stddef.h>
@@ -77,19 +78,25 @@ static int32_t sd_read_sectors(int32_t sector, void* buf, uint32_t count) {
 static int32_t sd_read(int32_t block, void* buf) {
     int32_t n = (int32_t)(_ext3_block_size / SECTOR_SIZE);
     int32_t sector = block * n + (int32_t)_partition.start_sector;
+    int32_t rc;
 
-        if(sd_read_sectors(sector, buf, (uint32_t)n) == 0)
+        if(sd_read_sectors(sector, buf, (uint32_t)n) == 0) {
+                printf("[ext3] rd blk=%d sec=%d ok %08x\n", block, sector, ((uint32_t*)buf)[0]);
                 return 0;
+        }
 
         char* p = (char*)buf;
+        rc = 0;
         while(n > 0) {
                 if(sd_read_sector(sector, p) != 0) {
+                        printf("[ext3] sd_read FAIL block=%d sector=%d\n", block, sector);
                         return -1;
                 }
                 sector++;
                 p += 512;
                 n--;
         }
+        printf("[ext3] rd1 blk=%d ok %08x\n", block, ((uint32_t*)buf)[0]);
         return 0;
 }
 
@@ -170,17 +177,22 @@ static int32_t ext3_init_with_reader(ext3_t* ext3,
     _ext3_block_size = EXT3_DEFAULT_BLOCK_SIZE;
 
     if (ext3->read_block(1, (char*)_io_buf) != 0) {
+        printf("[ext3] read super fail start=%d\n", start_sector);
         return -1;
     }
     memcpy(&ext3->super, _io_buf, sizeof(EXT3_SUPER));
     if (ext3_validate_super(ext3) != 0) {
+        printf("[ext3] validate fail magic=%x incompat=%x\n",
+               ext3->super.s_magic, ext3->super.s_feature_incompat);
         return -1;
     }
     _ext3_block_size = ext3_block_size(ext3);
     if (get_gds(ext3) != 0) {
+        printf("[ext3] get_gds fail bs=%d\n", _ext3_block_size);
         return -1;
     }
-
+    printf("[ext3] init ok start=%d bs=%d groups=%d\n",
+           start_sector, _ext3_block_size, ext3->group_num);
     return 0;
 }
 

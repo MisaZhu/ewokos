@@ -200,6 +200,13 @@ extern void    proc_unmap_page(page_dir_entry_t *vm, ewokos_addr_t vaddr);
  */
 extern ewokos_addr_t arch_proc_tls_base_read(void);
 extern void          arch_proc_tls_base_write(ewokos_addr_t v);
+/* Clear the user TLS base carried in a freshly cloned thread context. A new
+ * thread must start with its own thread_locals, not the creator's: on archs
+ * that save the thread register in the trap frame (riscv tp) the kfork context
+ * copy would otherwise hand the child the parent's emutls block, which the
+ * child then frees on exit. Archs that move TLS via proc_switch hooks instead
+ * (aarch64) leave tls_base zeroed at alloc and need nothing here. */
+extern void          arch_proc_thread_tls_reset(context_t* ctx);
 extern bool          arch_proc_heap_shrink_enabled(void);
 extern bool          arch_proc_heap_release_enabled(void);
 extern void          arch_proc_idle_init(proc_t* proc);

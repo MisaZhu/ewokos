@@ -18,7 +18,7 @@ $(INIT): $(INIT_OBJS) \
 		$(BUILD_DIR)/lib/libsd.a \
 		$(BUILD_DIR)/lib/libtinyjson.a \
 		$(BUILD_DIR)/lib/libext3.a 
-	$(LD) -Ttext=100 $(INIT_OBJS) -o $(INIT) $(LDFLAGS)  $(BSP_LFLAGS) -lsd -lext3 -ltinyjson  $(EWOK_LIBC) 
+	$(LD) -Ttext=100 $(INIT_OBJS) -o $(INIT) $(LDFLAGS)  $(BSP_LFLAGS) -lsd -lext3 -lext2 -ltinyjson  $(EWOK_LIBC) 
 
 clean:
 	rm -fr $(INIT) $(INIT_OBJS)

@@ -58,6 +58,11 @@ static void show_code(uint64_t epc)
 
 
 
+/* 板级可覆盖 panic 之后的复位方式;默认关机,保持既有行为。 */
+__attribute__((weak)) unsigned long arch_panic_reset_type(void) {
+    return SBI_SRST_RESET_TYPE_SHUTDOWN;
+}
+
 static void panic(unsigned long cause, unsigned long epc, unsigned long tval, context_t *ctx)
 {
 
@@ -92,7 +97,7 @@ static void panic(unsigned long cause, unsigned long epc, unsigned long tval, co
 
     dump_ctx(ctx);
     show_code(epc);
-    sbi_srst_reset(SBI_SRST_RESET_TYPE_SHUTDOWN, SBI_SRST_RESET_REASON_SYS_FAILURE);
+    sbi_srst_reset(arch_panic_reset_type(), SBI_SRST_RESET_REASON_SYS_FAILURE);
     while(1);
 }
 

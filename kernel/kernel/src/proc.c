@@ -79,6 +79,10 @@ __attribute__((weak)) void arch_proc_tls_base_write(ewokos_addr_t v) {
 	(void)v;
 }
 
+__attribute__((weak)) void arch_proc_thread_tls_reset(context_t* ctx) {
+	(void)ctx;
+}
+
 __attribute__((weak)) bool arch_proc_heap_shrink_enabled(void) {
 	return true;
 }
@@ -3413,6 +3417,10 @@ proc_t* kfork_raw(context_t* ctx, int32_t type, proc_t* parent) {
     }
     else {
         child->ctx.sp = ALIGN_DOWN(child->thread_stack_base + THREAD_STACK_PAGES*PAGE_SIZE, EWOK_STACK_ALIGN) - EWOK_STACK_INIT_BIAS;
+        /* A thread starts with fresh thread_locals: drop the creator's TLS base
+         * the context copy carried in, so it cannot free the parent's block. */
+        child->tls_base = 0;
+        arch_proc_thread_tls_reset(&child->ctx);
     }
     return child;
 }

@@ -21,6 +21,16 @@
 #include <kernel/proc.h>
 #include <mm/mmu_arch.h>
 
+/*
+ * riscv carries the user thread register (tp) in the trap frame, so a cloned
+ * thread context inherits the creator's tp. Clear it: the new thread must
+ * allocate its own emutls block rather than reuse - and on exit free - the
+ * creator's. aarch64 moves TLS through proc_switch hooks and needs no override.
+ */
+void arch_proc_thread_tls_reset(context_t* ctx) {
+    ctx->tp = 0;
+}
+
 int32_t arch_clone_pte_prot(page_dir_entry_t* to_vm, ewokos_addr_t vaddr,
                 void* page, page_dir_entry_t* from_vm) {
     /*
