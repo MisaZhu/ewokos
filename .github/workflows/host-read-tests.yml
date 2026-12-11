@@ -27,3 +27,6 @@ jobs:
 
       - name: Run USB read regression test
         run: sh system/basic/sys/rootfs/tests/run_usb_read.sh
+
+      - name: Run wc byte count tests
+        run: sh system/basic/bin/wc/tests/run_byte_count.sh
