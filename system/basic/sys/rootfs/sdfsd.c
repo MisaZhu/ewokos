@@ -1050,8 +1050,14 @@ static fsinfo_t* sdext_kids(vdevice_t* dev, fsinfo_t* info_dir, uint32_t* num, v
  * requests from RAM; the device then runs in the streaming regime it is
  * fast in.  Readers run in parallel under the shared fs lock, so the window
  * has its own mutex; lock order is fs lock -> window.  Any write or close
- * drops it. */
-#define RA_CAP (128u * 1024 * 1024)
+ * drops it.
+ *
+ * The cap is deliberately modest: a miss prefetches the whole window while
+ * holding the fs lock, so on a slow backend (SD in single-block PIO after an
+ * ADMA failure) a 128MB window stalled every reader for minutes.  8MB bounds
+ * the worst-case prefetch to a few seconds even degraded, and requests of
+ * 4MB+ already bypass the window as one streaming device read. */
+#define RA_CAP (8u * 1024 * 1024)
 static struct {
     char* buf;
     int32_t ino;
