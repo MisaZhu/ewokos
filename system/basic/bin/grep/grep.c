@@ -48,6 +48,7 @@
 #include <regex.h>
 #include <fnmatch.h>
 #include <ctype.h>
+#include <stdint.h>
 #include <sys/stat.h>
 
 #define PROG            "grep"
@@ -547,19 +548,36 @@ typedef struct {
     unsigned long lineno;
 } ctx_t;
 static ctx_t *g_ring;
-static int g_ring_n, g_ring_cap;
+static size_t g_ring_head, g_ring_n, g_ring_cap;
+
+static ctx_t *ring_at(size_t i) {
+    size_t slot = g_ring_head + i;
+    if (slot >= g_ring_cap) slot -= g_ring_cap;
+    return &g_ring[slot];
+}
 
 static void ring_push(const char *line, size_t len, off_t boff, unsigned long lineno) {
-    if (g_ring_n > 0 && g_ring_n >= o_before) {
-        free(g_ring[0].text);
-        memmove(g_ring, g_ring + 1, sizeof(ctx_t) * (size_t)(g_ring_n - 1));
-        g_ring_n--;
+    size_t limit = (size_t)o_before;
+    ctx_t *c;
+    if (g_ring_n == limit) {
+        c = &g_ring[g_ring_head];
+        free(c->text);
+        if (++g_ring_head == g_ring_cap) g_ring_head = 0;
+    } else {
+        /* The head only moves once we reach the limit, so growth preserves
+           the order of the still-contiguous entries. */
+        if (g_ring_n == g_ring_cap) {
+            size_t cap = g_ring_cap ? g_ring_cap * 2 : 8;
+            if (cap > limit) cap = limit;
+            if (cap > SIZE_MAX / sizeof(*g_ring)) {
+                fprintf(stderr, "%s: out of memory\n", PROG);
+                exit(2);
+            }
+            g_ring = xrealloc(g_ring, cap * sizeof(*g_ring));
+            g_ring_cap = cap;
+        }
+        c = &g_ring[g_ring_n++];
     }
-    if (g_ring_n >= g_ring_cap) {
-        g_ring_cap = g_ring_cap ? g_ring_cap * 2 : 8;
-        g_ring = xrealloc(g_ring, sizeof(ctx_t) * (size_t)g_ring_cap);
-    }
-    ctx_t *c = &g_ring[g_ring_n++];
     c->text = xmalloc(len ? len : 1);
     memcpy(c->text, line, len);
     c->len = len;
@@ -567,7 +585,8 @@ static void ring_push(const char *line, size_t len, off_t boff, unsigned long li
     c->lineno = lineno;
 }
 static void ring_clear(void) {
-    for (int i = 0; i < g_ring_n; i++) free(g_ring[i].text);
+    for (size_t i = 0; i < g_ring_n; i++) free(ring_at(i)->text);
+    g_ring_head = 0;
     g_ring_n = 0;
 }
 
@@ -612,12 +631,12 @@ static void emit_sel_line(const char *fn, const char *line, size_t len,
 /* file scanning                                                       */
 /* ------------------------------------------------------------------ */
 static void flush_before_ctx(scan_t *st) {
-    for (int i = 0; i < g_ring_n; i++) {
-        if (g_ring[i].lineno > st->last_printed) {
-            maybe_group_sep(st, g_ring[i].lineno);
-            emit_context_line(st->fn, g_ring[i].text, g_ring[i].len,
-                              g_ring[i].boff, g_ring[i].lineno);
-            st->last_printed = g_ring[i].lineno;
+    for (size_t i = 0; i < g_ring_n; i++) {
+        const ctx_t *c = ring_at(i);
+        if (c->lineno > st->last_printed) {
+            maybe_group_sep(st, c->lineno);
+            emit_context_line(st->fn, c->text, c->len, c->boff, c->lineno);
+            st->last_printed = c->lineno;
         }
     }
     ring_clear();
