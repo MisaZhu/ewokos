@@ -32,6 +32,16 @@ extern "C" {
 #define PT_SHLIB                5
 #define PT_PHDR                 6
 #define PT_TLS                  7
+/* GNU exception-handling frame header: marks an object whose .eh_frame
+   must be registered with the host unwinder after dlopen(). The segment
+   itself points at .eh_frame_hdr, not .eh_frame; libdl locates the actual
+   FDE table through the section headers. */
+#define PT_GNU_EH_FRAME         0x6474e550
+
+/* section header types / flags needed to find .eh_frame */
+#define SHT_PROGBITS            1
+#define SHF_ALLOC               0x2
+#define SHN_XINDEX              0xffff
 
 /* program header flags */
 #define PF_X                    0x1
@@ -174,6 +184,34 @@ typedef struct {
 	uint32_t nchain;
 } Elf_Hash_Header;
 
+/* Section headers. libdl only walks them to locate .eh_frame for exception
+   unwinding; both classes are provided like every other table here. */
+typedef struct {
+	uint32_t sh_name;
+	uint32_t sh_type;
+	uint32_t sh_flags;
+	uint32_t sh_addr;
+	uint32_t sh_offset;
+	uint32_t sh_size;
+	uint32_t sh_link;
+	uint32_t sh_info;
+	uint32_t sh_addralign;
+	uint32_t sh_entsize;
+} Elf32_Shdr;
+
+typedef struct {
+	uint32_t sh_name;
+	uint32_t sh_type;
+	uint64_t sh_flags;
+	uint64_t sh_addr;
+	uint64_t sh_offset;
+	uint64_t sh_size;
+	uint32_t sh_link;
+	uint32_t sh_info;
+	uint64_t sh_addralign;
+	uint64_t sh_entsize;
+} Elf64_Shdr;
+
 /*
  * Compile-time check that every struct above has the size the ELF ABI fixes
  * for it. A loader strides these tables by a byte count taken from the file
@@ -195,6 +233,8 @@ ELF_DYN_SIZE_CHECK(elf_dyn_sizechk_rela32, Elf32_Rela,       12);
 ELF_DYN_SIZE_CHECK(elf_dyn_sizechk_rel64,  Elf64_Rel,        16);
 ELF_DYN_SIZE_CHECK(elf_dyn_sizechk_rela64, Elf64_Rela,       24);
 ELF_DYN_SIZE_CHECK(elf_dyn_sizechk_hash,   Elf_Hash_Header,   8);
+ELF_DYN_SIZE_CHECK(elf_dyn_sizechk_shdr32, Elf32_Shdr,       40);
+ELF_DYN_SIZE_CHECK(elf_dyn_sizechk_shdr64, Elf64_Shdr,       64);
 
 /* --- AArch64 (AArch64 ELF ABI) --- */
 #define R_AARCH64_NONE          256

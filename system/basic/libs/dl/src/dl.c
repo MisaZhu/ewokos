@@ -226,6 +226,46 @@ dl_object_t* dl_object_find_by_addr(const void* addr) {
 /* init / fini                                                         */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Hand the object's .eh_frame to the host unwinder. A C++ plugin's frames
+ * are unknown to libgcc's static table until registered, so without this
+ * an exception could not unwind through dlopen()ed code. Must run BEFORE
+ * the constructors: a static constructor is itself allowed to throw.
+ *
+ * The host publishes __register_frame only when it linked a C++ runtime;
+ * a plain C host has no such symbol and the object simply keeps its frames
+ * unregistered - fine for C plugins, which never unwind. A registration
+ * failure is recorded as a dlerror() warning, not a load failure.
+ */
+static void dl_register_eh_frame(dl_object_t* o) {
+	void (*reg)(void*);
+	void* frames;
+
+	if(o->eh_frame == 0 || o->eh_frame_registered)
+		return;
+	frames = o->base + o->eh_frame;
+	if(!dl_span_ok(o, frames, o->eh_frame_sz)) {
+		dl_set_error("%s: .eh_frame lies outside the mapped span", o->path);
+		return;
+	}
+	reg = (void (*)(void*))dl_host_abi_lookup("__register_frame");
+	if(reg == NULL)
+		return;               /* host has no unwinder - nothing to do */
+	reg(frames);
+	o->eh_frame_registered = 1;
+}
+
+static void dl_deregister_eh_frame(dl_object_t* o) {
+	void (*dereg)(void*);
+
+	if(!o->eh_frame_registered)
+		return;
+	o->eh_frame_registered = 0;
+	dereg = (void (*)(void*))dl_host_abi_lookup("__deregister_frame");
+	if(dereg != NULL)
+		dereg(o->base + o->eh_frame);
+}
+
 static void dl_run_init(dl_object_t* o) {
 	uint32_t i, n;
 
@@ -237,6 +277,9 @@ static void dl_run_init(dl_object_t* o) {
 	 * find it already-initialised rather than recurse.
 	 */
 	o->inited = 1;
+
+	/* exception frames must be live before any constructor can throw */
+	dl_register_eh_frame(o);
 
 	/*
 	 * DT_INIT first, then DT_INIT_ARRAY - that is glibc's order and the one
@@ -270,6 +313,13 @@ static void dl_run_fini(dl_object_t* o) {
 	if(o == NULL || o->is_host || o->finishing || !o->inited)
 		return;
 	o->finishing = 1;
+
+	/*
+	 * Deregister before the destructors run: they may still throw, and once
+	 * fini returns the mapping goes away - a frame left registered would
+	 * point the unwinder at unmapped memory.
+	 */
+	dl_deregister_eh_frame(o);
 
 	if(o->dyn.fini_array != 0 && o->dyn.fini_arraysz >= sizeof(uintptr_t)) {
 		uintptr_t* arr = (uintptr_t*)(o->base + o->dyn.fini_array);

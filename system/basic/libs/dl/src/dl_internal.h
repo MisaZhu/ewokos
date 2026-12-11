@@ -135,6 +135,17 @@ typedef struct dl_object {
 	uint64_t       load_lo;   /* lowest PT_LOAD vaddr, alignment-masked */
 
 	/*
+	 * .eh_frame located via the section headers when PT_GNU_EH_FRAME is
+	 * present. Unbiased vaddr/size like every other address here; dl.c
+	 * registers base+eh_frame with the host unwinder before the object's
+	 * constructors run and deregisters it before fini. Zero when the
+	 * object carries no exception frames (plain C plugins).
+	 */
+	uint64_t       eh_frame;
+	uint64_t       eh_frame_sz;
+	int            eh_frame_registered;
+
+	/*
 	 * PT_LOAD segments, recorded during dl_elf_map's copy pass as offsets
 	 * from o->base with their p_flags, so dl_elf_protect() can re-permission
 	 * each one after the relocations are applied: text to read-only-and-

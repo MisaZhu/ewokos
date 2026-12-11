@@ -1,10 +1,12 @@
 /*
  * Host symbol publication and lookup.
  *
- * Two tables and one registry, searched in this order:
+ * Two tables, one registry and a small set of bulk tables, searched in this
+ * order:
  *
  *   runtime registry   - what the application published with dl_host_publish()
  *   core table         - libdl's own entry points (below)
+ *   published tables   - sorted static tables from dl_host_publish_table()
  *   generated table    - every global symbol of the EWOK_LIBC archives
  *
  * The generated table is dl_export.c, produced at build time by gen_export.sh.
@@ -43,6 +45,7 @@ static const dl_symbol_t dl_abi_core[] = {
 	DL_CORE_SYM(dl_host_abi_version),
 	DL_CORE_SYM(dl_host_lookup),
 	DL_CORE_SYM(dl_host_publish),
+	DL_CORE_SYM(dl_host_publish_table),
 	DL_CORE_SYM(dl_host_unpublish),
 	DL_CORE_SYM(dl_object_count),
 	DL_CORE_SYM(dladdr),
@@ -64,6 +67,18 @@ static const dl_symbol_t dl_abi_core[] = {
  */
 static dl_symbol_t dl_registry[DL_HOST_SYMS];
 static uint32_t    dl_registry_n = 0;
+
+/*
+ * Bulk static tables published with dl_host_publish_table(). A host with a
+ * large ABI of its own (an interpreter exporting its C API) generates one
+ * sorted const array at build time and registers it here; the registry above
+ * is deliberately too small for that job. Fixed slots, no allocation - the
+ * tables themselves live in the host's image for the whole process lifetime.
+ */
+#define DL_MAX_TABLES 4
+static const dl_symbol_t* dl_tables[DL_MAX_TABLES];
+static uint32_t           dl_table_counts[DL_MAX_TABLES];
+static uint32_t           dl_ntables = 0;
 
 uint32_t dl_host_abi_version(void) {
 	return EWOK_DL_ABI_VERSION;
@@ -126,6 +141,18 @@ void* dl_host_abi_lookup(const char* name) {
 	if(p != NULL)
 		return p;
 
+	/* published tables before the generated libc table: an application's
+	   own ABI wins over a same-named libc symbol, matching the registry's
+	   override semantics */
+	{
+		uint32_t i;
+		for(i = 0; i < dl_ntables; i++) {
+			p = table_find(dl_tables[i], dl_table_counts[i], name);
+			if(p != NULL)
+				return p;
+		}
+	}
+
 	return table_find(__ewok_dl_abi, __ewok_dl_abi_count, name);
 }
 
@@ -162,6 +189,38 @@ int dl_host_publish(const char* name, void* addr) {
 		dl_registry[dl_registry_n].name = name;
 		dl_registry[dl_registry_n].addr = (uintptr_t)addr;
 		dl_registry_n++;
+	}
+	dl_unlock();
+	return ret;
+}
+
+int dl_host_publish_table(const dl_symbol_t* table, uint32_t count) {
+	uint32_t i;
+	int ret = 0;
+
+	/* a head entry with no name or a zero address means the generator broke;
+	   refuse the whole table rather than binary search into nonsense */
+	if(table == NULL || count == 0 ||
+	   table[0].name == NULL || table[0].addr == 0)
+		return -1;
+
+	dl_lock();
+	for(i = 0; i < dl_ntables; i++) {
+		if(dl_tables[i] == table) {
+			/* same refusal rationale as dl_host_publish(): one table, one
+			   binding, no silent shadowing */
+			ret = -1;
+			break;
+		}
+	}
+	if(ret == 0) {
+		if(dl_ntables >= DL_MAX_TABLES) {
+			ret = -1;
+		} else {
+			dl_tables[dl_ntables] = table;
+			dl_table_counts[dl_ntables] = count;
+			dl_ntables++;
+		}
 	}
 	dl_unlock();
 	return ret;

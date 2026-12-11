@@ -85,6 +85,23 @@ extern const uint32_t    __ewok_dl_abi_count;
  */
 int dl_host_publish(const char* name, void* addr);
 
+/*
+ * Publish a whole build-time generated table of application-owned symbols.
+ * This is the bulk form of dl_host_publish() for hosts with a large ABI of
+ * their own (an interpreter exporting its C API, for example): the runtime
+ * registry is sized for a handful of callbacks, not thousands of entries.
+ *
+ * `table` must be sorted by strcmp(name) - the same invariant as the static
+ * ABI table, because lookup binary searches it - and must stay valid (and
+ * sorted) for the lifetime of the process; a generated const array is the
+ * normal choice. Entries with a NULL name or a 0 address are not tolerated
+ * at the head of the table. Returns 0 on success, -1 on bad arguments, when
+ * the same table pointer is already published, or when the table slots are
+ * exhausted. Adding entries to the ABI this way does not require an
+ * EWOK_DL_ABI_VERSION bump.
+ */
+int dl_host_publish_table(const dl_symbol_t* table, uint32_t count);
+
 /* Remove a symbol published by dl_host_publish(). Static ABI entries cannot
    be unpublished. Returns 0 on success, -1 when not found. */
 int dl_host_unpublish(const char* name);

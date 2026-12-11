@@ -61,6 +61,10 @@ typedef struct {
 	uint64_t phoff;
 	uint16_t phentsize;
 	uint16_t phnum;
+	uint64_t shoff;
+	uint16_t shentsize;
+	uint16_t shnum;
+	uint16_t shstrndx;
 } dl_ehdr_t;
 
 typedef struct {
@@ -94,6 +98,10 @@ static int read_ehdr(const uint8_t* img, uint32_t fsize, dl_ehdr_t* h) {
 		h->phoff     = e->phoff;
 		h->phentsize = e->phentsize;
 		h->phnum     = e->phnum;
+		h->shoff     = e->shoff;
+		h->shentsize = e->shentsize;
+		h->shnum     = e->shnum;
+		h->shstrndx  = e->shstrndx;
 	} else if(h->cls == ELFCLASS_32) {
 		const elf_header_t* e;
 		if(fsize < sizeof(elf_header_t))
@@ -105,6 +113,10 @@ static int read_ehdr(const uint8_t* img, uint32_t fsize, dl_ehdr_t* h) {
 		h->phoff     = e->phoff;
 		h->phentsize = e->phentsize;
 		h->phnum     = e->phnum;
+		h->shoff     = e->shoff;
+		h->shentsize = e->shentsize;
+		h->shnum     = e->shnum;
+		h->shstrndx  = e->shstrndx;
 	} else {
 		return -1;
 	}
@@ -149,6 +161,123 @@ static int read_phdr(const uint8_t* img, uint32_t fsize, const dl_ehdr_t* h,
 		p->align  = e->align;
 	}
 	return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* section headers: locating .eh_frame                                 */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+	uint32_t name;
+	uint32_t type;
+	uint64_t flags;
+	uint64_t addr;
+	uint64_t off;
+	uint64_t size;
+} dl_shdr_t;
+
+static int read_shdr(const uint8_t* img, uint32_t fsize, const dl_ehdr_t* h,
+                     uint32_t idx, dl_shdr_t* s) {
+	uint64_t at;
+
+	memset(s, 0, sizeof(*s));
+	/* the two real section-header layouts are 40 and 64 bytes */
+	if(h->shentsize < 40)
+		return -1;
+	at = h->shoff + (uint64_t)idx * h->shentsize;
+	if(at + h->shentsize < at)          /* wrapped */
+		return -1;
+	if(at + h->shentsize > fsize)
+		return -1;
+
+	if(h->cls == ELFCLASS_64) {
+		const Elf64_Shdr* e = (const Elf64_Shdr*)(img + at);
+		s->name  = e->sh_name;
+		s->type  = e->sh_type;
+		s->flags = e->sh_flags;
+		s->addr  = e->sh_addr;
+		s->off   = e->sh_offset;
+		s->size  = e->sh_size;
+	} else {
+		const Elf32_Shdr* e = (const Elf32_Shdr*)(img + at);
+		s->name  = e->sh_name;
+		s->type  = e->sh_type;
+		s->flags = e->sh_flags;
+		s->addr  = e->sh_addr;
+		s->off   = e->sh_offset;
+		s->size  = e->sh_size;
+	}
+	return 0;
+}
+
+/* Bounded name compare against a string table: both sides must terminate
+   inside their own bounds, so a truncated table can never read past it. */
+static int shstr_eq(const uint8_t* tab, uint64_t tabsz, uint64_t off,
+                    const char* want) {
+	uint64_t i = 0;
+	if(off >= tabsz)
+		return 0;
+	while(want[i] != 0) {
+		if(off + i >= tabsz || tab[off + i] != (uint8_t)want[i])
+			return 0;
+		i++;
+	}
+	return off + i < tabsz && tab[off + i] == 0;
+}
+
+/*
+ * Find the allocated .eh_frame section of an object that carries
+ * PT_GNU_EH_FRAME. The segment points at .eh_frame_hdr (a binary-search
+ * index), not at the FDE table __register_frame() wants, so the section
+ * headers are the direct route. Returns 0 and fills the address and size
+ * out-params with the UNBIASED section location; -1 when absent or
+ * malformed - the caller treats that as "no frames to register", not a load
+ * failure, since a stripped or unusual object may still be perfectly usable
+ * C code.
+ */
+static int find_eh_frame(const uint8_t* img, uint32_t fsize,
+                         const dl_ehdr_t* h, uint64_t* addr, uint64_t* size) {
+	dl_shdr_t str, s;
+	uint32_t shnum, shstrndx, i;
+
+	*addr = 0;
+	*size = 0;
+	if(h->shoff == 0 || h->shnum == 0)
+		return -1;
+
+	shnum    = h->shnum;
+	shstrndx = h->shstrndx;
+	/* extended numbering: the real counts live in section 0 */
+	if(shnum == SHN_XINDEX || shstrndx == SHN_XINDEX) {
+		if(read_shdr(img, fsize, h, 0, &s) != 0)
+			return -1;
+		if(shnum == SHN_XINDEX)
+			shnum = (uint32_t)s.size;
+		if(shstrndx == SHN_XINDEX)
+			shstrndx = s.name;   /* sh_link of section 0 */
+	}
+	if(shnum == 0 || shnum > 4096 || shstrndx >= shnum)
+		return -1;
+	if(read_shdr(img, fsize, h, shstrndx, &str) != 0)
+		return -1;
+	/* the name table is read from the file image at sh_offset */
+	if(str.size == 0 || str.off + str.size > fsize || str.off + str.size < str.off)
+		return -1;
+
+	for(i = 1; i < shnum; i++) {
+		if(read_shdr(img, fsize, h, i, &s) != 0)
+			return -1;
+		if(s.type != SHT_PROGBITS || (s.flags & SHF_ALLOC) == 0)
+			continue;
+		if(!shstr_eq(img + str.off, str.size, s.name, ".eh_frame"))
+			continue;
+		if(s.addr == 0 || s.size == 0)
+			return -1;
+		*addr = s.addr;
+		*size = s.size;
+		return 0;
+	}
+	return -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -209,7 +338,7 @@ dl_object_t* dl_elf_map(const uint8_t* img, uint32_t fsize, const char* path) {
 	dl_object_t* o;
 	uint64_t lo = ~0ull, hi = 0;
 	uint64_t dyn_off = 0, dyn_sz = 0;
-	int have_load = 0, have_dyn = 0, have_tls = 0;
+	int have_load = 0, have_dyn = 0, have_tls = 0, have_eh = 0;
 	uint32_t load_n = 0;
 	uint32_t i;
 	uint8_t* raw;
@@ -281,6 +410,8 @@ dl_object_t* dl_elf_map(const uint8_t* img, uint32_t fsize, const char* path) {
 			dyn_sz   = ph.filesz;
 		} else if(ph.type == PT_TLS) {
 			have_tls = 1;
+		} else if(ph.type == PT_GNU_EH_FRAME) {
+			have_eh = 1;
 		}
 	}
 
@@ -327,6 +458,22 @@ dl_object_t* dl_elf_map(const uint8_t* img, uint32_t fsize, const char* path) {
 	o->load_lo = lo;
 	o->span    = (uint32_t)(hi - lo);
 	o->refcount= 0;
+
+	/*
+	 * Exception frames: PT_GNU_EH_FRAME marks an object built with C++
+	 * exceptions (or -fasynchronous-unwind-tables). Locate the .eh_frame
+	 * FDE table now, from the file image's section headers; dl.c registers
+	 * it with the host unwinder before the constructors run. A missing or
+	 * malformed section table only means "nothing to register" - it must
+	 * not fail the load of an otherwise valid object.
+	 */
+	if(have_eh) {
+		uint64_t eh_addr = 0, eh_sz = 0;
+		if(find_eh_frame(img, fsize, &eh, &eh_addr, &eh_sz) == 0) {
+			o->eh_frame    = eh_addr;
+			o->eh_frame_sz = eh_sz;
+		}
+	}
 
 	/*
 	 * libgloss's mmap() is heap backed and only guarantees 4k alignment,

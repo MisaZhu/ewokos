@@ -14,8 +14,9 @@ $(BOOT): $(BOOT_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a \
 		$(BUILD_DIR)/lib/libbsp.a \
 		$(BUILD_DIR)/lib/libsd.a \
-		$(BUILD_DIR)/lib/libext3.a
-	$(LD) -Ttext=100 $(BOOT_OBJS) -o $(BOOT) $(LDFLAGS) $(BSP_LFLAGS) -lsd -lext3 $(EWOK_LIBC)
+		$(BUILD_DIR)/lib/libext3.a \
+		$(BUILD_DIR)/lib/libext2.a
+	$(LD) -Ttext=100 $(BOOT_OBJS) -o $(BOOT) $(LDFLAGS) $(BSP_LFLAGS) -lsd -lext3 -lext2 $(EWOK_LIBC)
 
 $(ARCH)/readfs.o: ../init/readfs.c
 	$(CC) $(CFLAGS) -c $< -o $@
