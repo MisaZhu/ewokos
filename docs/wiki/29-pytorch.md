@@ -28,7 +28,7 @@ API in three thin layers:
 | Layer | Artifact | Role |
 |---|---|---|
 | C core | `libtorch.a` (`libs/torch`) | tensor lifecycle/views, portable CPU ops, KUDA context/module/memory glue, op→kernel dispatch table |
-| CPython extension | `_torch` (`module/torchmodule.c`) | static builtin module (this Python port has no `dlopen`); tensors, factories, indexing, reductions, activations |
+| CPython extension | `_torch` (`module/torchmodule.c`) | dlopen'd `.so` in lib-dynload (built by the python port's `torch-ext` target, driven from PyTorch); tensors, factories, indexing, reductions, activations |
 | Python package | `torch/` (`__init__.py`, `nn.py`, `functional.py`, `_io.py`) | the familiar `torch` / `torch.nn` / `torch.nn.functional` surface, `nn.Module` tree, npz save/load |
 
 Promised surface: `tensor/zeros/ones/empty/full/arange`, shape/dtype/device
@@ -76,8 +76,8 @@ the same contract `projects/llm` uses with its BSP libraries.
 
 ```sh
 # from the repository root: stages libtorch.a/torch.h, installs the torch
-# package; python picks it up conditionally (WITH_TORCH) and compiles _torch
-# into the interpreter.  Without libtorch.a python builds unchanged.
+# package, then drives the python port's torch-ext target to link _torch as
+# a dlopen'd .so into lib-dynload.  Python itself builds unchanged.
 make -C porting.qemu/system ARCH=aarch64 HW=virt projs PyTorch Python
 make -C porting.qemu/system ARCH=aarch64 HW=virt sd
 

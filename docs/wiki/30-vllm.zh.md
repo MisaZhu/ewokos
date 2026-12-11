@@ -72,8 +72,9 @@ greedy/top-k/top-p 采样但无 beam search、logprobs 与 guided decoding；
 
 ```sh
 # 在仓库根目录：PyTorch stage libtorch.a/torch.h，vLLM stage gguf/tok 库
-# 并安装 vllm 包；python 按条件拾取（WITH_TORCH / WITH_VLLM）并把
-# _torch/_vllm 编译进解释器。
+# 并安装 vllm 包；随后各自驱动 python 移植的 torch-ext/vllm-ext 目标，
+# 把 _torch/_vllm 链接成 dlopen 的 .so 装进 lib-dynload。python 自身
+# 只构建纯解释器。
 make -C porting.qemu/system ARCH=aarch64 HW=virt projs PyTorch vLLM Python
 make -C porting.qemu/system ARCH=aarch64 HW=virt sd
 
