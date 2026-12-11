@@ -13,6 +13,9 @@ the main flow only says what to do.
 - Differences from the Q8B guide: the Orin GPU kernels are a **cubin compiled offline with nvcc**
   (there is no on-board shader compiler), the GPU is owned by the resident **`gpud`** daemon, and
   **the current tree does not enable the SD rootfs by default** — see chapter 3.
+  The in-house compiler kudacc (wiki ch. 31) has been started to remove the nvcc dependency;
+  verification is still in progress (on-device numerical parity pending), so this guide still
+  compiles with nvcc.
 - This document is written in the order "enable the SD rootfs first, then flash the card". **Every
   step that has not been verified on the board in the current tree is marked 【待验证】/to be
   verified**; what is verified is listed item by item in chapter 8.
@@ -25,7 +28,7 @@ the main flow only says what to do.
 |---|---|
 | Cross toolchain | `brew install --cask gcc-aarch64-embedded` (provides `aarch64-none-elf-*`); `system/platform/aarch64/make.rule` hardcodes `AR/AS/CC/CXX/LD_BIN` to that prefix |
 | Host tools | `python3` (`mkpefi.py` / `mklz4.py`), `clang`/`clang++` (the machine `make.inc` sets `PGL_G3D=yes` and `PGL_G3D_FRONTEND=yes`) |
-| cubin build environment | **CUDA nvcc on an x86_64 Linux host** (the kernels are compiled offline, not on the board): `$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` with `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`; repo script `projects/kuda/scripts/build_cubins.sh` |
+| cubin build environment | **CUDA nvcc on an x86_64 Linux host** (the kernels are compiled offline, not on the board): `$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` with `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`; repo script `projects/kuda/scripts/build_cubins.sh`. The in-house replacement kudacc has been started; verification is still in progress (wiki ch. 31) |
 | GPU firmware | `efi/Makefile` has `GPU_FW_DIR ?= /Users/tony/work/gpu-fw/ga10b`, packed into the initramfs at `/fs/nvidia/ga10b`. **Those blobs are not in git**; without them the initramfs has no GPU firmware |
 | SD card | microSD (the board's slot is **SDMMC1**); large enough for the rootfs (plus optional models, ~8.3GB for all three) |
 | Serial | **J14 debug UART, 115200 8N1**, login `root`/`root` |

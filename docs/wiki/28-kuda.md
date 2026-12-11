@@ -68,6 +68,12 @@ header, so existing driver-API sources need only the prefix rename.
 (compile offline with `nvcc -cubin`), arrays/textures, graphics interop,
 unified/managed memory, IPC handles, CUDA graphs.
 
+The in-house replacement, kudacc, has been started (see 28.8 and
+[31 kudacc](31-kudacc.md)); verification is still in progress — host-side
+compilation and loader-contract checks pass, but on-device numerical parity
+is not yet complete. The board-verified offline compilation path today is
+still `nvcc`.
+
 **Documented deviations from NVIDIA**: the current context is
 *process-wide*, not per-thread; the library is not thread-safe; destroying a
 context releases its modules, streams, events and device memory (CUDA leaves
@@ -314,6 +320,9 @@ removes both external dependencies: it compiles the **same single-source
 `.cu` kernels** the CPU simulator builds as C twins
 (`projects/kuda/libs/kuda/ops/*.cu`) straight to per-platform GPU binaries
 with **no NVIDIA toolchain and no hand-written `kernel_spec[]` tables**.
+**Status: started, verification still in progress** — host-side M1 checks
+pass, on-device numerical parity is not yet signed off; see
+[31 kudacc](31-kudacc.md) for the current verification status.
 
 ```
 .cu ── host cc -E -nostdinc (include/ stub headers)

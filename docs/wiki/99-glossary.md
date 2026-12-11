@@ -170,7 +170,7 @@
 | **ir3** | — | mesa freedreno's shader compiler back end for Adreno (a6xx target). | Ch. 27/28 |
 | **SASS** | Shader ASSembly | NVIDIA's native GPU machine instruction set (sm_87 on GA10B). | Ch. 27 |
 | **cubin** | CUDA binary | An ELF container of compiled NVIDIA GPU code (SASS) plus kernel metadata. | Ch. 27/28 |
-| **PTX** | Parallel Thread Execution | NVIDIA's virtual ISA; KUDA does not JIT it — compile offline with `nvcc -cubin`. | Ch. 28 |
+| **PTX** | Parallel Thread Execution | NVIDIA's virtual ISA; KUDA does not JIT it — compile offline with `nvcc -cubin`. The in-house replacement kudacc has been started (Ch. 31); verification is still in progress. | Ch. 28/31 |
 | **JIT** | Just-In-Time compilation | Compiling at load/run time instead of ahead of time. | Ch. 28 |
 | **QMD** | Queue Meta Data | The NVIDIA launch descriptor (v3.0 on GA10B) describing grid/block/params for a compute launch. | Ch. 27/28 |
 | **CE** | Copy Engine | NVIDIA's DMA copy engine; blits without GR falcons. | Ch. 27 |

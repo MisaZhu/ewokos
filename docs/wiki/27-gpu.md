@@ -191,7 +191,11 @@ On top of that foundation:
   into a GMMU v2 VM and launched through **QMD v3.0** on GR compute channels
   (`ga10b_compute.c`); `vectorAdd` (1024 elements, 4 blocks × 256 threads)
   is board-verified. The cubin parser and QMD builder are shared with
-  `projects/kuda` ([28 KUDA](28-kuda.md)).
+  `projects/kuda` ([28 KUDA](28-kuda.md)). The in-house nvcc replacement
+  kudacc has been started; verification is still in progress (host-side
+  checks pass, on-device numerical parity pending — see
+  [31 kudacc](31-kudacc.md)). The compute path currently consumes
+  nvcc-produced cubins.
 - **3D**: `nvcompiler` is a hand-written pure-C **NIR → sm_87 SASS** back end
   (encoder + liveness/linear-scan register allocation + structured control
   flow), synthesizing a cubin that rides the same QMD path. It is validated

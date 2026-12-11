@@ -66,6 +66,10 @@ KUDA 让 CUDA driver API 代码在 EwokOS 上**源码级原样**编译运行：�
 **刻意不实现**（头文件里写明）：PTX JIT（离线用 `nvcc -cubin` 编译）、
 array/纹理、图形互操作、统一/托管内存、IPC 句柄、CUDA graph。
 
+自研替代编译器 kudacc 已经启动（见 28.8 与 [31 kudacc](31-kudacc.zh.md)），
+验证仍在进行中：宿主侧编译与加载器契约验证已通过，设备上的数值对拍
+尚未完成；当前已板级验证的离线编译路径仍是 `nvcc`。
+
 **与 NVIDIA 的已声明偏差**：当前上下文是*进程级*而非线程级；库不是线程
 安全的；销毁上下文会连带释放其模块、流、事件与显存（CUDA 把这些留给调用者）。
 
@@ -280,6 +284,8 @@ KUDA_Q8B_SYNC=1 ...                       # 同步发射（调试/A-B）
 去掉：它把 CPU 模拟器当作 C 孪生体编译的**同一份单源 `.cu` kernel**
 （`projects/kuda/libs/kuda/ops/*.cu`）直接编译成各平台 GPU 二进制，
 **既不需要 NVIDIA 工具链，也不需要手写的 `kernel_spec[]` 表**。
+**状态：已启动，验证仍在进行中**——宿主侧 M1 验证已通过，设备数值
+对拍尚未签核；当前验证状态详见 [31 kudacc](31-kudacc.zh.md)。
 
 ```
 .cu ── host cc -E -nostdinc（include/ 桩头文件）

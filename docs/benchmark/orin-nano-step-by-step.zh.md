@@ -10,6 +10,8 @@
   `machines/nvidia/orin.nano` 在当前树里不存在**（子模块已改名），照抄会报路径错误。
 - 与 Q8B 那份的关键差别：Orin 的 GPU 核是 **nvcc 离线编的 cubin**（没有板上着色器编译器），
   GPU 由常驻 **`gpud`** 独占；并且**当前树默认不启用 SD rootfs**，见第 3 章。
+  自研编译器 kudacc（wiki 31 章）已经启动、目标是去掉 nvcc 依赖，验证仍在进行中
+  （设备数值对拍未完成），所以本文仍用 nvcc 编译。
 - 本文按"先把 SD rootfs 启用起来再刷卡"的顺序写。**凡是当前树里没有上板验证过的步骤都标了
   【待验证】**；已验证的部分在第 8 章逐项列出。
 
@@ -21,7 +23,7 @@
 |---|---|
 | 交叉工具链 | `brew install --cask gcc-aarch64-embedded`（提供 `aarch64-none-elf-*`）；`system/platform/aarch64/make.rule` 把 `AR/AS/CC/CXX/LD_BIN` 写死成这个前缀 |
 | 主机工具 | `python3`（`mkpefi.py` / `mklz4.py`）、`clang`/`clang++`（机器 `make.inc` 里 `PGL_G3D=yes` + `PGL_G3D_FRONTEND=yes`） |
-| cubin 构建环境 | **x86_64 Linux 主机上的 CUDA nvcc**（核是离线编的，不在板上编）：`$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` + `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`；仓库脚本 `projects/kuda/scripts/build_cubins.sh` |
+| cubin 构建环境 | **x86_64 Linux 主机上的 CUDA nvcc**（核是离线编的，不在板上编）：`$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` + `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`；仓库脚本 `projects/kuda/scripts/build_cubins.sh`。自研替代 kudacc 已启动、验证仍在进行中（wiki 31 章） |
 | GPU 固件 | `efi/Makefile` 的 `GPU_FW_DIR ?= /Users/tony/work/gpu-fw/ga10b` → 打进 initramfs 的 `/fs/nvidia/ga10b`。**这批 blob 不在 git 里**，缺了 initramfs 就没有 GPU 固件 |
 | SD 卡 | microSD（板上是 **SDMMC1**）；容量要放得下 rootfs（+ 可选模型，三个模型合计 ~8.3GB） |
 | 串口 | **J14 debug UART，115200 8N1**，login `root`/`root` |

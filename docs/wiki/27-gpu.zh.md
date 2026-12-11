@@ -192,7 +192,10 @@ ctx 缓冲（pagepool / bundle cb / attrib cb）提交上去，再提交 sw bund
 - **计算（M1）**：真实 `nvcc` 产出的 **sm_87 cubin** 被解析、上传进 GMMU v2
   虚拟机，并经 GR compute 通道上的 **QMD v3.0** 发射（`ga10b_compute.c`）；
   `vectorAdd`（1024 元素，4 block × 256 线程）已板级验证。cubin 解析器与
-  QMD 构建器与 `projects/kuda` 共用（[28 KUDA](28-kuda.zh.md)）。
+  QMD 构建器与 `projects/kuda` 共用（[28 KUDA](28-kuda.zh.md)）。自研的
+  nvcc 替代编译器 kudacc 已经启动，验证仍在进行中（宿主侧已过、设备
+  数值对拍未完成，见 [31 kudacc](31-kudacc.zh.md)）；当前计算路径仍消费
+  nvcc 产出的 cubin。
 - **3D**：`nvcompiler` 是手写的纯 C **NIR → sm_87 SASS** 后端（编码器 +
   活跃性分析/线性扫描寄存器分配 + 结构化控制流），合成的 cubin 走同一条
   QMD 路径。它与 nvcc 13.5 的输出逐位对齐验证，并在宿主上用差分 warp 模拟器
