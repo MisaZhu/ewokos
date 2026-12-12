@@ -10,7 +10,16 @@
 	.macro SAVE_ALL
     //switch to kernel irq static
     csrrw sp, sscratch, sp
+#if RV64_TRAP_FRAME_SIZE <= 2047
     addi sp, sp, -RV64_TRAP_FRAME_SIZE
+#elif RV64_TRAP_FRAME_SIZE <= 4096
+    addi sp, sp, -2048
+    addi sp, sp, -(RV64_TRAP_FRAME_SIZE - 2048)
+#else
+    addi sp, sp, -2048
+    addi sp, sp, -2048
+    addi sp, sp, -(RV64_TRAP_FRAME_SIZE - 4096)
+#endif
 
     //save geniric register
     sd x1,   1 * 8(sp)
@@ -167,7 +176,16 @@
     ld x30, 30 * 8(sp)
     ld x31, 31 * 8(sp)
 
+#if RV64_TRAP_FRAME_SIZE <= 2047
     addi sp, sp, RV64_TRAP_FRAME_SIZE
+#elif RV64_TRAP_FRAME_SIZE <= 4094
+    addi sp, sp, 2047
+    addi sp, sp, (RV64_TRAP_FRAME_SIZE - 2047)
+#else
+    addi sp, sp, 2047
+    addi sp, sp, 2047
+    addi sp, sp, (RV64_TRAP_FRAME_SIZE - 4094)
+#endif
     csrrw sp, sscratch, sp
 	.endm
 
