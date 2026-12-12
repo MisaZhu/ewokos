@@ -2134,6 +2134,7 @@ static inline void proc_kick_ready_core(proc_t* proc) {
     if(_cpu_cores[proc->info.core].actived &&
             proc->info.core != get_core_id()) {
         _cpu_cores[proc->info.core].need_resched = 1;
+        __sync_synchronize();
         ipi_send(proc->info.core);
     }
 #else
@@ -2250,42 +2251,50 @@ void proc_free(proc_t* proc) {
     }
 }
 
-static inline uint32_t core_task_count_locked(uint32_t core) {
-    uint32_t count = 0;
+static inline void core_load_locked(uint32_t core, const proc_t* self,
+        uint32_t* same_space_out, uint32_t* runnable_out, uint32_t* total_out) {
+    uint32_t same_space = 0;
+    uint32_t runnable = 0;
+    uint32_t total = 0;
+    bool track_space = (self != NULL && self->info.type == TASK_TYPE_THREAD &&
+            self->space != NULL);
 
     for(uint32_t i = 0; i < _kernel_config.max_task_num; i++) {
         proc_t* task = _task_table[i];
-        if(task == NULL || task->info.state == UNUSED || task->info.state == ZOMBIE)
+        if(task == NULL || task == self ||
+                task->info.state == UNUSED || task->info.state == ZOMBIE)
             continue;
         if(task->is_core_idle_proc || task->info.core != core)
             continue;
-        count++;
+        total++;
+        if(task->info.state == CREATED || task->info.state == READY ||
+                task->info.state == RUNNING)
+            runnable++;
+        if(track_space && task->space == self->space)
+            same_space++;
     }
-    return count;
+    *same_space_out = same_space;
+    *runnable_out = runnable;
+    *total_out = total;
 }
 
 static inline uint32_t core_fetch(proc_t* proc) {
     if(_sys_info.cores == 1 || proc->info.uid < 0)
         return 0;
 
-    //fetch the next core.
-    /*uint32_t ret = _use_core_id++; 
-    if(_use_core_id >= _sys_info.cores) 
-        _use_core_id = 1;
-    return ret;
-    */
-
     /*
-     * Pick the least loaded active core first, then use idle time as a
-     * tie-breaker.  Relying on idle time alone can collapse a burst of
-     * thread creations onto the same core because the accounting window has
-     * not yet reflected the freshly attached tasks.
+     * Spread sibling threads of the same process 1-per-core across active
+     * non-AI cores first (skipping cores reserved in core_ai_mask), then
+     * prefer the core with the fewest runnable tasks, fewest total tasks,
+     * and highest idle time.
      */
     uint32_t start = _use_core_id;
     if(start >= _sys_info.cores)
         start = 0;
 
     uint32_t ret = 0;
+    uint32_t best_same = 0xffffffffU;
+    uint32_t best_runnable = 0xffffffffU;
     uint32_t best_tasks = 0xffffffffU;
     uint32_t best_idle = 0;
     bool found = false;
@@ -2297,6 +2306,8 @@ static inline uint32_t core_fetch(proc_t* proc) {
         uint32_t i = (start + off) % _sys_info.cores;
         if(!_cpu_cores[i].actived || _cpu_cores[i].idle_proc == NULL)
             continue;
+        if((_sys_info.core_ai_mask & (1U << i)) != 0U)
+            continue;
 
         if(_cpu_cores[i].idle_proc->info.state == CREATED) {
             _use_core_id = (i + 1) % _sys_info.cores;
@@ -2304,11 +2315,22 @@ static inline uint32_t core_fetch(proc_t* proc) {
             return i;
         }
 
-        uint32_t task_count = core_task_count_locked(i);
+        uint32_t same_space = 0;
+        uint32_t runnable = 0;
+        uint32_t task_count = 0;
+        core_load_locked(i, proc, &same_space, &runnable, &task_count);
         uint32_t idle_usec = _cpu_cores[i].idle_proc->info.run_usec;
-        if(!found || task_count < best_tasks ||
-                (task_count == best_tasks && idle_usec > best_idle)) {
+        bool better = !found ||
+                (same_space < best_same) ||
+                (same_space == best_same && runnable < best_runnable) ||
+                (same_space == best_same && runnable == best_runnable &&
+                        task_count < best_tasks) ||
+                (same_space == best_same && runnable == best_runnable &&
+                        task_count == best_tasks && idle_usec > best_idle);
+        if(better) {
             ret = i;
+            best_same = same_space;
+            best_runnable = runnable;
             best_tasks = task_count;
             best_idle = idle_usec;
             found = true;
@@ -2321,6 +2343,122 @@ static inline uint32_t core_fetch(proc_t* proc) {
 
     _use_core_id = (ret + 1) % _sys_info.cores;
     return ret;
+}
+
+static int32_t core_fetch_domain_locked(proc_t* proc, bool want_ai) {
+    uint32_t ret = 0;
+    uint32_t best_same = 0xffffffffU;
+    uint32_t best_runnable = 0xffffffffU;
+    uint32_t best_tasks = 0xffffffffU;
+    uint32_t best_idle = 0;
+    bool found = false;
+
+    proc_refresh_runtime_stats_internal(true, false, proc_account_now_usec());
+
+    for(uint32_t i = 0; i < _sys_info.cores; i++) {
+        if(!_cpu_cores[i].actived || _cpu_cores[i].idle_proc == NULL)
+            continue;
+        bool is_ai = ((_sys_info.core_ai_mask & (1U << i)) != 0U);
+        if(is_ai != want_ai)
+            continue;
+
+        uint32_t same_space = 0;
+        uint32_t runnable = 0;
+        uint32_t task_count = 0;
+        core_load_locked(i, proc, &same_space, &runnable, &task_count);
+        uint32_t idle_usec = _cpu_cores[i].idle_proc->info.run_usec;
+        bool better = !found ||
+                (same_space < best_same) ||
+                (same_space == best_same && runnable < best_runnable) ||
+                (same_space == best_same && runnable == best_runnable &&
+                        task_count < best_tasks) ||
+                (same_space == best_same && runnable == best_runnable &&
+                        task_count == best_tasks && idle_usec > best_idle);
+        if(better) {
+            ret = i;
+            best_same = same_space;
+            best_runnable = runnable;
+            best_tasks = task_count;
+            best_idle = idle_usec;
+            found = true;
+        }
+    }
+    return found ? (int32_t)ret : -1;
+}
+
+void proc_bind_core(context_t* ctx, int32_t target) {
+    proc_lock_enter();
+    proc_t* cproc = get_current_proc();
+    if(cproc == NULL || cproc->is_core_idle_proc) {
+        ctx->gpr[0] = (ewokos_addr_t)-1;
+        proc_lock_leave();
+        return;
+    }
+    if(cproc->info.type == TASK_TYPE_PROC && cproc->space != NULL &&
+            (cproc->space->interrupt.state == INTR_STATE_WORKING ||
+             cproc->space->signal.working ||
+             cproc->space->ipc_server.working)) {
+        ctx->gpr[0] = (ewokos_addr_t)-1;
+        proc_lock_leave();
+        return;
+    }
+
+    int32_t dst = -1;
+    if(target == -1) {
+        dst = core_fetch_domain_locked(cproc, true);
+    } else if(target == -2) {
+        dst = core_fetch_domain_locked(cproc, false);
+    } else if(target >= 0 && (uint32_t)target < _sys_info.cores &&
+            _cpu_cores[target].actived && _cpu_cores[target].idle_proc != NULL) {
+        dst = target;
+    }
+
+    if(dst < 0) {
+        ctx->gpr[0] = (ewokos_addr_t)-1;
+        proc_lock_leave();
+        return;
+    }
+
+    uint32_t cur_core = get_core_id();
+    if((uint32_t)dst == cur_core) {
+        cproc->info.core = cur_core;
+        ctx->gpr[0] = (ewokos_addr_t)cur_core;
+        proc_lock_leave();
+        return;
+    }
+
+    /* Record syscall return value before freezing cproc->ctx for migration. */
+    ctx->gpr[0] = (ewokos_addr_t)(uint32_t)dst;
+    memcpy(&cproc->ctx, ctx, sizeof(context_t));
+#ifndef PROC_TLS_BASE_DISABLE
+    cproc->tls_base = arch_proc_tls_base_read();
+#endif
+#ifdef ARCH_FPU_STATE_SIZE
+    arch_fpu_save(cproc->ctx.fpu);
+#ifdef RISCV_FPU_RVV_CTX
+    if(((_sys_info.core_ai_mask >> cur_core) & 1U) !=
+            ((_sys_info.core_ai_mask >> (uint32_t)dst) & 1U)) {
+        /* Crossing heterogeneous RVV domains (X100 VLEN=256 <-> A100 VLEN=1024):
+         * drop saved RVV registers and reset sstatus.VS to INITIAL so the
+         * destination core never restores mismatched-VLEN vector state. */
+        uint64_t fpu_flags = 0;
+        memcpy(&fpu_flags, cproc->ctx.fpu, sizeof(fpu_flags));
+        fpu_flags &= ~2ULL;
+        memcpy(cproc->ctx.fpu, &fpu_flags, sizeof(fpu_flags));
+        cproc->ctx.sstatus = (cproc->ctx.sstatus & ~0x0600UL) | 0x0200UL;
+    }
+#endif
+#endif
+
+    proc_queue_remove_all(cproc);
+    set_current_proc(NULL);
+    cproc->info.core = (uint32_t)dst;
+    cproc->info.state = READY;
+    queue_link(&_ready_queue[(uint32_t)dst], &cproc->ready_item, cproc);
+    proc_lock_leave();
+
+    proc_kick_ready_core(cproc);
+    schedule(ctx);
 }
 
 static inline void core_attach(proc_t* proc) {

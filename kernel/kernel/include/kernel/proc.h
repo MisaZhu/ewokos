@@ -179,6 +179,7 @@ extern proc_t* proc_get_core_ready(uint32_t core_id);
 extern void    proc_switch_multi_core(context_t* ctx, proc_t* to, uint32_t core);
 extern void    proc_switch(context_t* ctx, proc_t* to, bool quick);
 extern void    set_current_proc(proc_t* proc);
+extern void    proc_bind_core(context_t* ctx, int32_t target);
 
 extern void    proc_map_page(page_dir_entry_t *vm, ewokos_addr_t vaddr, ewokos_addr_t paddr, uint32_t permissions);
 extern void    proc_unmap_page(page_dir_entry_t *vm, ewokos_addr_t vaddr);

@@ -29,7 +29,7 @@ typedef struct {
 
 #define PLATFORM_DATA_SIZE  128
 
-#define MAX_CORE_NUM 8
+#define MAX_CORE_NUM 16
 #define MAX_PROC_NUM 512
 #define MACHINE_MAX  32
 #define ARCH_MAX     16
@@ -69,6 +69,11 @@ typedef struct {
 	uint32_t       max_task_per_proc;
 	uint32_t       page_size;
 	uint8_t        platform_data[PLATFORM_DATA_SIZE];
+	/* Bitmask of heterogeneous AI compute cores (e.g. SpacemiT K3 A100
+	 * cores 8..15 with VLEN=1024 + IME2). Bit i == 1 means logical core i
+	 * is reserved for explicit AI threads (SYS_BIND_CORE) and excluded
+	 * from default general-purpose scheduling. Zero on homogeneous SoCs. */
+	uint32_t       core_ai_mask;
 } sys_info_t;
 
 /*dynamic attr*/
