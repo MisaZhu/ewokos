@@ -1,13 +1,14 @@
-AR = riscv64-unknown-elf-ar
-AS = riscv64-unknown-elf-as
+CROSS_COMPILE ?= riscv64-unknown-elf-
+AR = $(CROSS_COMPILE)ar
+AS = $(CROSS_COMPILE)as
 CCACHE := $(shell command -v ccache 2>/dev/null)
-CC = $(CCACHE) riscv64-unknown-elf-gcc
-CXX = $(CCACHE) riscv64-unknown-elf-c++
-LD_BIN = riscv64-unknown-elf-ld
+CC = $(CCACHE) $(CROSS_COMPILE)gcc
+CXX = $(CCACHE) $(CROSS_COMPILE)c++
+LD_BIN = $(CROSS_COMPILE)ld
 # ensure the output directory exists before linking (parallel-safe);
 # -m elf64lriscv: xPack ld defaults to the elf32-littleriscv emulation.
 LD = mkdir -p $(dir $@) && $(LD_BIN) -m elf64lriscv
-OBJDUMP = riscv64-unknown-elf-objdump
+OBJDUMP = $(CROSS_COMPILE)objdump
 ARCH_CFLAGS = -march=$(RISCV_MARCH) -mabi=$(RISCV_MABI)
 # rv64gc has no Zbb, so __builtin_clzll lowers to __clzdi2 from libgcc.
 # The march/mabi flags select the rv64 multilib; without them the xPack
