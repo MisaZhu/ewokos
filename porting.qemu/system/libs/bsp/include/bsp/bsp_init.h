@@ -34,4 +34,8 @@ const char* bsp_init_driver_dir(void);
  * module shared with the USB bus). */
 int bsp_init_early_pcie_owner(void);
 
+/* Rescue-console serial daemon name under /drivers/<driver_dir>
+ * (most machines ship uartd; virt uses ttyd). */
+const char* bsp_init_serial_driver(void);
+
 #endif

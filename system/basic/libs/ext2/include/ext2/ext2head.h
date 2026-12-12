@@ -14,6 +14,10 @@
 #define EXT2_SUPER_MAGIC 0xEF53
 
 #define EXT2_FEATURE_INCOMPAT_FILETYPE 0x0002
+/* Dirty-journal marker left by an unclean ext3 shutdown (or a host e2cp
+ * write).  Tolerated on read like the kernel boot reader does: the journal
+ * is never replayed here, the volume is read as ext2. */
+#define EXT2_FEATURE_INCOMPAT_RECOVER 0x0004
 
 #define EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER 0x0001
 #define EXT2_FEATURE_RO_COMPAT_LARGE_FILE  0x0002

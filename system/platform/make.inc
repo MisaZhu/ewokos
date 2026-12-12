@@ -33,6 +33,15 @@ final:
 	@mkdir -p $(FINAL_DIR)
 	@cp -r $(BUILD_DIR)/rootfs/* $(FINAL_DIR)/
 	@rm -fr $(BUILD_DIR)/rootfs
+# Permission normalization: init runs the boot profiles as uid 'sys' once a
+# cap policy is present, so every packed file must be other-readable and
+# every executable other-executable. A build step running under a restrictive
+# umask (e.g. 077) otherwise leaves 0700 binaries / 0600 data files that sys
+# cannot exec or read -- the daemons then die silently at boot (no GUI).
+# cp preserves those modes, and `sd` packs them verbatim (e2cp -ap).
+	@find $(FINAL_DIR) -type f -exec chmod a+r {} +
+	@find $(FINAL_DIR) -type d -exec chmod a+rx {} +
+	@find $(FINAL_DIR) -type f -perm -u+x -exec chmod a+x {} +
 	@echo "all done."
 
 # `make projs` with no project goals opens an interactive checkbox menu

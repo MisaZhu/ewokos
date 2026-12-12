@@ -19,3 +19,8 @@ const char* bsp_init_driver_dir(void) {
 int bsp_init_early_pcie_owner(void) {
     return 0;
 }
+
+/* virt's rescue console is the ttyd daemon, not uartd. */
+const char* bsp_init_serial_driver(void) {
+    return "ttyd";
+}
