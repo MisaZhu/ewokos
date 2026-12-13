@@ -393,8 +393,19 @@ const char* str_from_float(float i) {
 
 int str_to_int(const char* str) {
     int i = 0;
-    if(strstr(str, "0x") != NULL ||
-            strstr(str, "0x") != NULL)
+    if(str == NULL)
+        return 0;
+    /* Detect the 0x/0X prefix (after optional whitespace and sign), not a
+     * substring: the old strstr() check mis-parsed e.g. "100x" (contains "0x")
+     * as hex. strtoul() itself skips leading whitespace, so do the same here so
+     * " 0x10" is still recognised as hex. */
+    const char* p = str;
+    while(*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' ||
+            *p == '\v' || *p == '\f')
+        p++;
+    if(*p == '+' || *p == '-')
+        p++;
+    if(p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
         i = (int)strtoul(str, NULL, 16);
     else
         i = (int)strtoul(str, NULL,  10);
@@ -455,31 +466,6 @@ int str_to(const char* str, char c, str_t* res, uint8_t skipspace) {
 
     return i;
 }
-
-/*
-static void outc(char c, void* p) {
-    str_t* buf = (str_t*)p;
-    str_addc(buf, c);
-}
-
-str_t* str_format(str_t* str, const char *format, ...) {
-    str_reset(str);
-    va_list ap;
-    va_start(ap, format);
-    vprintf(outc, str, format, ap);
-    va_end(ap);
-    return str;
-}
-
-str_t* str_format_new(const char *format, ...) {
-    str_t* str = str_new(NULL);
-    va_list ap;
-    va_start(ap, format);
-    vprintf(outc, str, format, ap);
-    va_end(ap);
-    return str;
-}
-*/
 
 #ifdef __cplusplus
 }

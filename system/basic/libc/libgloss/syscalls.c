@@ -128,16 +128,6 @@ void kout_hex(const char *lable, int value) {
     kout_str("\n");
 }
 
-// int malloc_test(const char* func, int line){
-// 	void* tbuf = malloc(16);
-// 	kout_str("mtest: ");
-// 	kout_str(func);
-// 	kout_int(" ", line);
-// 	kout_hex(" ", tbuf);
-// 	free(tbuf);
-// 	return !!tbuf;
-// }
-
 /* Forward prototypes.  */
 int	_system		(const char *);
 int	_rename		(const char *, const char *);
@@ -193,10 +183,6 @@ struct fdent
 static struct fdent* 	findslot	(int);
 static int		newslot		(void);
 
-/* Register name faking - works in collusion with the linker.  */
-//register char * stack_ptr asm ("sp");
-
-
 /* following is copied from libc/stdio/local.h to check std streams */
 extern void   __sinit (struct _reent *);
 #define CHECK_INIT(ptr) \
@@ -234,9 +220,6 @@ get_errno (void)
 #ifdef ARM_RDI_MONITOR
   return do_AngelSWI (AngelSWI_Reason_Errno, NULL);
 #else
-//  register int r0 asm("r0");
-//  asm ("swi %a1" : "=r"(r0) : "i" (SWI_GetErrno));
-//  return r0;
     return -1;
 #endif
 }
@@ -542,7 +525,6 @@ void _libc_init(void){
 }
 
 void _libc_exit(void){
-  //dbg_kout(__func__);	
 }
 
 
@@ -697,26 +679,21 @@ _gettimeofday (struct timeval * tp, void * tzvp)
   return 0;
 }
 
-/* Return a clock that ticks at 100Hz.  */
-clock_t 
+clock_t
 _clock (void)
 {
-  /* CLOCKS_PER_SEC is 1000000 (microseconds) and the kernel tick counter is
-     microseconds - hand it over.  The old body left `timeval` uninitialised
-     and returned stack garbage; with times() built on that, Qt's
-     clock-change repair saw phantom drift on every event-loop pass and kept
-     pushing every QTimer's deadline forward, so none ever fired. */
+  /* CLOCKS_PER_SEC is microseconds, matching the kernel tick counter. */
   uint64_t usec = 0;
   kernel_tic(NULL, &usec);
   return (clock_t)usec;
 }
 
-/* Return a clock that ticks at 100Hz.  */
+/* Return a clock that ticks at 100Hz (sysconf(_SC_CLK_TCK) == 100), not µs. */
 clock_t
 _times (struct tms * tp)
 {
   dbg_kout(__func__);
-  clock_t timeval = _clock();
+  clock_t timeval = (clock_t)(_clock() / (CLOCKS_PER_SEC / 100));
 
   if (tp)
     {
@@ -862,11 +839,9 @@ void _exit(int err){
 }
 
 void __malloc_init(void){
-  //dbg_kout(__func__);
 }
 
 void __malloc_close(void){
-  //dbg_kout(__func__);
 }
 
 void _kill(int pid, int sig){

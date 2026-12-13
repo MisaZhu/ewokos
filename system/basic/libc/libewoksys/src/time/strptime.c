@@ -71,6 +71,12 @@ static const char *parse_name(const char *s, const char *names[], int count,
 }
 
 char *strptime(const char *s, const char *format, struct tm *tm) {
+	/* Track whether a full calendar date (Y/y + m + d) or a day-of-year (%j)
+	 * was supplied, so derived fields (tm_wday/tm_yday, and for %j tm_mon/
+	 * tm_mday) can be filled in at the end like glibc does — a strptime()
+	 * result must survive strptime -> mktime and direct tm_wday/tm_yday reads. */
+	int have_year = 0, have_mon = 0, have_mday = 0, have_yday = 0;
+
 	if (s == NULL || format == NULL || tm == NULL)
 		return NULL;
 
@@ -97,6 +103,7 @@ char *strptime(const char *s, const char *format, struct tm *tm) {
 			if (s == NULL)
 				return NULL;
 			tm->tm_year = v - 1900;
+			have_year = 1;
 			break;
 		}
 		case 'y': {
@@ -105,6 +112,7 @@ char *strptime(const char *s, const char *format, struct tm *tm) {
 			if (s == NULL)
 				return NULL;
 			tm->tm_year = (v >= 69) ? v : v + 100;
+			have_year = 1;
 			break;
 		}
 		case 'm': {
@@ -113,6 +121,7 @@ char *strptime(const char *s, const char *format, struct tm *tm) {
 			if (s == NULL || v < 1 || v > 12)
 				return NULL;
 			tm->tm_mon = v - 1;
+			have_mon = 1;
 			break;
 		}
 		case 'd':
@@ -124,6 +133,7 @@ char *strptime(const char *s, const char *format, struct tm *tm) {
 			if (s == NULL || v < 1 || v > 31)
 				return NULL;
 			tm->tm_mday = v;
+			have_mday = 1;
 			break;
 		}
 		case 'H': {
@@ -164,6 +174,7 @@ char *strptime(const char *s, const char *format, struct tm *tm) {
 			if (s == NULL || v < 1 || v > 366)
 				return NULL;
 			tm->tm_yday = v - 1;
+			have_yday = 1;
 			break;
 		}
 		case 'b':
@@ -174,6 +185,7 @@ char *strptime(const char *s, const char *format, struct tm *tm) {
 			if (s == NULL)
 				return NULL;
 			tm->tm_mon = v;
+			have_mon = 1;
 			break;
 		}
 		case 'a':
@@ -249,6 +261,33 @@ char *strptime(const char *s, const char *format, struct tm *tm) {
 			break;
 		}
 		format++;
+	}
+
+	/* Fill derived tm_wday/tm_yday (and mon/mday for %j) like glibc, using the
+	 * struct's defaults for whatever was not parsed. A time-only or bare-%j
+	 * format fills nothing. */
+	if (have_mon || have_mday || (have_yday && have_year)) {
+		struct tm calc = *tm;
+		if (have_yday && !have_mday) {
+			/* Derive tm_mon/tm_mday from day-of-year: mktime-style
+			 * normalisation expects mday, so start from Jan 1 + yday. */
+			calc.tm_mon = 0;
+			calc.tm_mday = 1 + tm->tm_yday;
+		}
+		calc.tm_isdst = 0;
+		/* timegm() interprets the fields as UTC and normalises them,
+		 * filling tm_wday/tm_yday/tm_mon/tm_mday consistently. */
+		(void)timegm(&calc);
+		tm->tm_wday = calc.tm_wday;
+		tm->tm_yday = calc.tm_yday;
+		if (have_yday && !have_mday) {
+			tm->tm_mon = calc.tm_mon;
+			tm->tm_mday = calc.tm_mday;
+		}
+	}
+	else if (have_year) {
+		/* Bare year, no month/day: glibc leaves tm_yday = -1; mktime re-derives it. */
+		tm->tm_yday = -1;
 	}
 
 	return (char *)s;

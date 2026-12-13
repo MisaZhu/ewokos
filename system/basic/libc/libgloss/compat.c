@@ -12,6 +12,11 @@
 #include <float.h>
 #include <time.h>
 #include <unistd.h>
+
+/* Correctly-rounded number<->string conversions (ported from musl 1.2.4, MIT):
+ * ewok_fmt_float() for printf %f/%e/%g/%a, ewok_strtod/strtof for parsing. */
+#include "fmt_float_musl.h"
+#include "strtod_musl.h"
 #include <getopt.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -40,6 +45,7 @@ extern int _isatty(int fd);
 extern pid_t _getpid(void);
 extern int _gettimeofday(struct timeval *tp, void *tzvp);
 extern clock_t _times(struct tms *tp);
+extern clock_t _clock(void);
 extern int _fork(void);
 extern void _exit(int err);
 extern void *__heap_end;
@@ -561,64 +567,18 @@ unsigned long long strtoull(const char *nptr, char **endptr, int base) {
     return (unsigned long long)strtoul(nptr, endptr, base);
 }
 
+/* strtod / strtof / strtold - C99 7.20.1.3, correctly rounded (musl floatscan
+ * in strtod_musl.c). strtold widens the double result. */
 double strtod(const char *nptr, char **endptr) {
-    const char *s = nptr;
-    double value = 0.0;
-    double frac_scale = 1.0;
-    int sign = 1;
-    int saw_digit = 0;
-    int exp_sign = 1;
-    long exp_value = 0;
+    return ewok_strtod(nptr, endptr);
+}
 
-    while (is_space(*s)) {
-        ++s;
-    }
-    if (*s == '+' || *s == '-') {
-        sign = (*s == '-') ? -1 : 1;
-        ++s;
-    }
+float strtof(const char *nptr, char **endptr) {
+    return ewok_strtof(nptr, endptr);
+}
 
-    while (*s >= '0' && *s <= '9') {
-        value = value * 10.0 + (double)(*s - '0');
-        saw_digit = 1;
-        ++s;
-    }
-
-    if (*s == '.') {
-        ++s;
-        while (*s >= '0' && *s <= '9') {
-            frac_scale *= 0.1;
-            value += (double)(*s - '0') * frac_scale;
-            saw_digit = 1;
-            ++s;
-        }
-    }
-
-    if ((*s == 'e' || *s == 'E') && saw_digit) {
-        const char *exp_start = s + 1;
-        if (*exp_start == '+' || *exp_start == '-') {
-            exp_sign = (*exp_start == '-') ? -1 : 1;
-            ++exp_start;
-        }
-        if (*exp_start >= '0' && *exp_start <= '9') {
-            s = exp_start;
-            while (*s >= '0' && *s <= '9') {
-                exp_value = exp_value * 10 + (*s - '0');
-                ++s;
-            }
-        }
-    }
-
-    if (endptr != NULL) {
-        *endptr = (char *)(saw_digit ? s : nptr);
-    }
-
-    value *= (double)sign;
-    while (exp_value > 0) {
-        value = (exp_sign > 0) ? (value * 10.0) : (value / 10.0);
-        --exp_value;
-    }
-    return value;
+long double strtold(const char *nptr, char **endptr) {
+    return (long double)ewok_strtod(nptr, endptr);
 }
 
 void srandom(unsigned int seed) {
@@ -669,15 +629,52 @@ double atof(const char *nptr) {
 }
 
 int abs(int j) {
-    return (j < 0) ? -j : j;
+    /* -(INT_MIN) is signed-overflow UB; compute the two's-complement magnitude
+     * in unsigned (|INT_MIN| wraps to INT_MIN), as glibc does. */
+    return (j < 0) ? (int)(0u - (unsigned)j) : j;
 }
 
 long labs(long j) {
-    return (j < 0) ? -j : j;
+    return (j < 0) ? (long)(0ul - (unsigned long)j) : j;
 }
 
 div_t div(int numer, int denom) {
     div_t ret;
+    /* INT_MIN / -1 (quotient unrepresentable in int) and x / 0 are both
+     * undefined in C (C99 6.5.5). We do NOT claim to match glibc here: on x86
+     * glibc leaves the hardware to raise SIGFPE for both cases; on ARM the
+     * SDIV instruction actually returns 0 for x/0 and wraps for MIN/-1. The
+     * raw `numer / denom` expression therefore traps on x86 and silently
+     * differs on ARM. Guarding gives one defined, portable result on every
+     * arch without a fault: two's-complement wrap for MIN/-1 (quot=MIN, rem=0)
+     * and {0,0} for /0. No conforming program depends on the UB outcome. */
+    if (numer == INT_MIN && denom == -1) { ret.quot = INT_MIN; ret.rem = 0; return ret; }
+    if (denom == 0) { ret.quot = 0; ret.rem = 0; return ret; }
+    ret.quot = numer / denom;
+    ret.rem = numer % denom;
+    return ret;
+}
+
+/*
+ * ldiv()/lldiv() were declared in <stdlib.h> (stdlib.h:47-48) but had no
+ * definition in any shipped archive, so every caller failed at link time with
+ * a bare "undefined reference". Same shape as div(); C99 7.20.6.2 leaves the
+ * rounding of a negative quotient implementation-defined, so we use the
+ * hardware's truncating division exactly as div() does.
+ */
+ldiv_t ldiv(long numer, long denom) {
+    ldiv_t ret;
+    if (numer == LONG_MIN && denom == -1) { ret.quot = LONG_MIN; ret.rem = 0; return ret; }
+    if (denom == 0) { ret.quot = 0; ret.rem = 0; return ret; }
+    ret.quot = numer / denom;
+    ret.rem = numer % denom;
+    return ret;
+}
+
+lldiv_t lldiv(long long numer, long long denom) {
+    lldiv_t ret;
+    if (numer == LLONG_MIN && denom == -1) { ret.quot = LLONG_MIN; ret.rem = 0; return ret; }
+    if (denom == 0) { ret.quot = 0; ret.rem = 0; return ret; }
     ret.quot = numer / denom;
     ret.rem = numer % denom;
     return ret;
@@ -986,6 +983,26 @@ static int ewok_reg_try_free(void *ptr) {
     return handled;
 }
 
+/* If `ptr` was handed out by ewok_reg_alloc() (memalign/aligned_alloc/
+ * posix_memalign/valloc with alignment > 8), return its registered usable
+ * size through *size and 1; otherwise 0. Reads only locked registry metadata,
+ * never the block header, so it is safe for over-aligned pointers whose head
+ * is not a trunk header. */
+static int ewok_reg_size(void *ptr, size_t *size) {
+    struct ewok_mem_reg *reg;
+
+    ewok_reg_lock();
+    for (reg = ewok_mem_reg_list; reg != NULL; reg = reg->next) {
+        if (reg->ptr == ptr) {
+            *size = reg->size;
+            ewok_reg_unlock();
+            return 1;
+        }
+    }
+    ewok_reg_unlock();
+    return 0;
+}
+
 /* Defined further down; used by malloc() to reject a corrupted result. */
 int ewok_ptr_in_heap(const void *p);
 
@@ -1078,6 +1095,7 @@ void *calloc(size_t nmemb, size_t size) {
 void *realloc(void *ptr, size_t size) {
     void *new_ptr;
     ewokos_addr_t old_size;
+    size_t reg_size;
 
     if (ptr == NULL) {
         return malloc(size);
@@ -1087,8 +1105,19 @@ void *realloc(void *ptr, size_t size) {
         return NULL;
     }
 
-    compat_heap_init();
-    old_size = trunk_msize(&compat_heap, (char *)ptr);
+    /*
+     * Over-aligned blocks come from ewok_reg_alloc(): their `raw` head is not a
+     * trunk header (it is the pre-alignment block), so trunk_msize(&compat_heap,
+     * ptr) would read garbage and memcpy that many bytes - an over-read. Consult
+     * the registry first for the true usable size; only a plain heap pointer may
+     * go through trunk_msize.
+     */
+    if (ewok_reg_size(ptr, &reg_size)) {
+        old_size = (ewokos_addr_t)reg_size;
+    } else {
+        compat_heap_init();
+        old_size = trunk_msize(&compat_heap, (char *)ptr);
+    }
     new_ptr = malloc(size);
     if (new_ptr == NULL) {
         return NULL;
@@ -1695,8 +1724,13 @@ clock_t times(struct tms *tp) {
 }
 
 clock_t clock(void) {
-    struct tms tm;
-    return _times(&tm);
+    /* C99 7.23.2.1: clock() returns processor time in CLOCKS_PER_SEC units
+     * (CLOCKS_PER_SEC == 1000000 here), NOT times()'s 100 Hz tick count. The
+     * old body reused _times()/tms (whose contract is 100 Hz clock ticks), so
+     * on any platform where sysconf(_SC_CLK_TCK) != CLOCKS_PER_SEC the two
+     * units disagreed. _clock() already returns microseconds, which is exactly
+     * CLOCKS_PER_SEC units. */
+    return (clock_t)_clock();
 }
 
 static void fill_tm_from_epoch(time_t epoch, struct tm *out) {
@@ -2430,502 +2464,18 @@ static void append_formatted_integer(char *buf, size_t size, size_t *pos,
     }
 }
 
-static void append_formatted_float(char *buf, size_t size, size_t *pos,
-        double value, const fmt_spec_t *spec) {
-    char out[128];
-    char int_digits[32];
-    size_t int_len;
-    size_t out_len = 0;
-    unsigned long long int_part;
-    unsigned long long frac_part = 0;
-    unsigned long long scale = 1;
-    int precision = spec->precision >= 0 ? spec->precision : 6;
-    int negative = 0;
-    char sign = 0;
-    int pad;
-    int i;
+/* Sink that appends printf float output straight into the vsnprintf buffer. */
+struct ewok_fp_sink {
+    char *str;
+    size_t size;
+    size_t *pos;
+};
 
-    if (precision > 18) {
-        precision = 18;
-    }
-
-    if (value != value) {
-        append_formatted_string(buf, size, pos, "nan", spec);
-        return;
-    }
-    if (value > DBL_MAX || value < -DBL_MAX) {
-        if (value < 0.0) {
-            append_formatted_string(buf, size, pos, "-inf", spec);
-        }
-        else if (spec->plus) {
-            append_formatted_string(buf, size, pos, "+inf", spec);
-        }
-        else if (spec->space) {
-            append_formatted_string(buf, size, pos, " inf", spec);
-        }
-        else {
-            append_formatted_string(buf, size, pos, "inf", spec);
-        }
-        return;
-    }
-
-    if (value < 0.0) {
-        negative = 1;
-        value = -value;
-    }
-    if (negative) {
-        sign = '-';
-    }
-    else if (spec->plus) {
-        sign = '+';
-    }
-    else if (spec->space) {
-        sign = ' ';
-    }
-
-    for (i = 0; i < precision; ++i) {
-        scale *= 10ULL;
-    }
-
-    if (precision > 0) {
-        double delta = 0.5;
-        for (i = 0; i < precision; ++i) {
-            delta /= 10.0;
-        }
-        value += delta;
-    }
-    else {
-        value += 0.5;
-    }
-
-    int_part = (unsigned long long)value;
-    if (precision > 0) {
-        double frac = value - (double)int_part;
-        if (frac < 0.0) {
-            frac = 0.0;
-        }
-        frac_part = (unsigned long long)(frac * (double)scale);
-        if (frac_part >= scale) {
-            ++int_part;
-            frac_part -= scale;
-        }
-    }
-
-    int_len = utoa_base(int_part, 10, 0, int_digits);
-    if (sign != 0) {
-        out[out_len++] = sign;
-    }
-    while (int_len > 0) {
-        out[out_len++] = int_digits[--int_len];
-    }
-    if (precision > 0 || spec->alt) {
-        out[out_len++] = '.';
-    }
-    if (precision > 0) {
-        for (i = precision - 1; i >= 0; --i) {
-            out[out_len + i] = (char)('0' + (frac_part % 10ULL));
-            frac_part /= 10ULL;
-        }
-        out_len += (size_t)precision;
-    }
-    out[out_len] = 0;
-
-    pad = spec->width - (int)out_len;
-    if (!spec->left && pad > 0) {
-        char pad_char = (spec->zero ? '0' : ' ');
-        if (pad_char == '0' && sign != 0) {
-            append_char(buf, size, pos, sign);
-            append_repeat(buf, size, pos, '0', pad);
-            append_mem(buf, size, pos, out + 1, out_len - 1);
-            return;
-        }
-        append_repeat(buf, size, pos, pad_char, pad);
-    }
-    append_mem(buf, size, pos, out, out_len);
-    if (spec->left && pad > 0) {
-        append_repeat(buf, size, pos, ' ', pad);
-    }
+static void ewok_fp_sink_emit(void *ctx, const char *s, size_t n) {
+    struct ewok_fp_sink *k = (struct ewok_fp_sink *)ctx;
+    append_mem(k->str, k->size, k->pos, s, n);
 }
 
-/*
- * Emit an already-built number string with field-width padding. Mirrors the
- * tail of append_formatted_float so the %e/%g/%a paths share one routine.
- */
-static void emit_padded(char *buf, size_t size, size_t *pos,
-        const char *out, int out_len, const fmt_spec_t *spec) {
-    int pad = spec->width - out_len;
-
-    if (!spec->left && pad > 0) {
-        char pad_char = spec->zero ? '0' : ' ';
-        if (pad_char == '0' && out_len > 0 &&
-                (out[0] == '-' || out[0] == '+' || out[0] == ' ')) {
-            append_char(buf, size, pos, out[0]);
-            append_repeat(buf, size, pos, '0', pad);
-            append_mem(buf, size, pos, out + 1, (size_t)(out_len - 1));
-            return;
-        }
-        append_repeat(buf, size, pos, pad_char, pad);
-    }
-    append_mem(buf, size, pos, out, (size_t)out_len);
-    if (spec->left && pad > 0) {
-        append_repeat(buf, size, pos, ' ', pad);
-    }
-}
-
-/* %e / %E : [-]d.ddddde[+-]DD  (exponent always at least two digits) */
-static void append_formatted_exp(char *buf, size_t size, size_t *pos,
-        double value, const fmt_spec_t *spec, int upper) {
-    char out[64];
-    char ebuf[8];
-    int out_len = 0;
-    int precision = spec->precision >= 0 ? spec->precision : 6;
-    int exponent = 0;
-    int en = 0;
-    int i;
-    char sign = 0;
-    char expch = upper ? 'E' : 'e';
-    unsigned long long ip;
-    unsigned long long fp = 0;
-    unsigned long long scale = 1;
-
-    if (precision > 17) {
-        precision = 17;
-    }
-
-    if (value != value) {
-        emit_padded(buf, size, pos, upper ? "NAN" : "nan", 3, spec);
-        return;
-    }
-    if (value > DBL_MAX || value < -DBL_MAX) {
-        if (value < 0.0) {
-            emit_padded(buf, size, pos, upper ? "-INF" : "-inf", 4, spec);
-        }
-        else {
-            emit_padded(buf, size, pos, upper ? "INF" : "inf", 3, spec);
-        }
-        return;
-    }
-
-    if (value < 0.0) {
-        sign = '-';
-        value = -value;
-    }
-    else if (spec->plus) {
-        sign = '+';
-    }
-    else if (spec->space) {
-        sign = ' ';
-    }
-
-    if (value != 0.0) {
-        while (value >= 10.0) { value /= 10.0; exponent++; }
-        while (value < 1.0)   { value *= 10.0; exponent--; }
-    }
-
-    {
-        double delta = 0.5;
-        for (i = 0; i < precision; ++i) {
-            delta /= 10.0;
-        }
-        value += delta;
-        if (value >= 10.0) { value /= 10.0; exponent++; }
-    }
-
-    ip = (unsigned long long)value;
-    if (precision > 0) {
-        double frac = value - (double)ip;
-        for (i = 0; i < precision; ++i) {
-            scale *= 10ULL;
-        }
-        fp = (unsigned long long)(frac * (double)scale);
-        if (fp >= scale) { fp = 0; ip++; }
-        if (ip >= 10ULL) { ip = 1ULL; exponent++; }
-    }
-
-    if (sign != 0) {
-        out[out_len++] = sign;
-    }
-    out[out_len++] = (char)('0' + (int)(ip % 10ULL));
-    if (precision > 0 || spec->alt) {
-        out[out_len++] = '.';
-    }
-    for (i = precision - 1; i >= 0; --i) {
-        out[out_len + i] = (char)('0' + (int)(fp % 10ULL));
-        fp /= 10ULL;
-    }
-    out_len += precision;
-    out[out_len++] = expch;
-    out[out_len++] = (exponent < 0) ? '-' : '+';
-    if (exponent < 0) {
-        exponent = -exponent;
-    }
-    do {
-        ebuf[en++] = (char)('0' + (exponent % 10));
-        exponent /= 10;
-    } while (exponent != 0);
-    while (en < 2) {
-        ebuf[en++] = '0';
-    }
-    for (i = en - 1; i >= 0; --i) {
-        out[out_len++] = ebuf[i];
-    }
-    out[out_len] = 0;
-
-    emit_padded(buf, size, pos, out, out_len, spec);
-}
-
-/* %a / %A : [-]0xh.hhhhp[+-]D  (IEEE-754 double bit decomposition, no libm) */
-static void append_formatted_hexfloat(char *buf, size_t size, size_t *pos,
-        double value, const fmt_spec_t *spec, int upper) {
-    union { double d; uint64_t u; } cvt;
-    const char *hexd = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    char xch = upper ? 'X' : 'x';
-    char pch = upper ? 'P' : 'p';
-    char out[128];
-    char raw[16];
-    char frac[80];
-    int out_len = 0;
-    int fl = 0;
-    int precision = spec->precision;
-    int sigdigits;
-    int bexp;
-    int dec_exp;
-    int lead;
-    int i;
-    char sign = 0;
-    uint64_t u;
-    uint64_t mant;
-
-    if (precision > 64) {
-        precision = 64;
-    }
-
-    cvt.d = value;
-    u = cvt.u;
-    bexp = (int)((u >> 52) & 0x7FFULL);
-    mant = u & 0xFFFFFFFFFFFFFULL;
-
-    if (bexp == 0x7FF) {
-        if (mant != 0ULL) {
-            emit_padded(buf, size, pos, upper ? "NAN" : "nan", 3, spec);
-        }
-        else if (u >> 63) {
-            emit_padded(buf, size, pos, upper ? "-INF" : "-inf", 4, spec);
-        }
-        else {
-            emit_padded(buf, size, pos, upper ? "INF" : "inf", 3, spec);
-        }
-        return;
-    }
-
-    if (u >> 63) {
-        sign = '-';
-    }
-    else if (spec->plus) {
-        sign = '+';
-    }
-    else if (spec->space) {
-        sign = ' ';
-    }
-
-    if (bexp == 0) {
-        lead = 0;
-        dec_exp = -1022;
-        if (mant == 0ULL) {
-            if (sign != 0) {
-                out[out_len++] = sign;
-            }
-            out[out_len++] = '0';
-            out[out_len++] = xch;
-            out[out_len++] = '0';
-            if (precision > 0 || spec->alt) {
-                out[out_len++] = '.';
-            }
-            for (i = 0; i < precision; ++i) {
-                out[out_len++] = '0';
-            }
-            out[out_len++] = pch;
-            out[out_len++] = '+';
-            out[out_len++] = '0';
-            out[out_len] = 0;
-            emit_padded(buf, size, pos, out, out_len, spec);
-            return;
-        }
-    }
-    else {
-        lead = 1;
-        dec_exp = bexp - 1023;
-    }
-
-    if (precision >= 0 && precision < 13) {
-        int shift = (13 - precision) * 4;
-        uint64_t half = 1ULL << (shift - 1);
-        uint64_t dropped = mant & ((half << 1) - 1ULL);
-        mant >>= shift;
-        if (dropped > half) {
-            mant++;
-            if (precision == 0 || mant >= (1ULL << (precision * 4))) {
-                mant = 0;
-                if (lead == 1) {
-                    dec_exp++;
-                }
-                else {
-                    lead = 1;
-                }
-            }
-        }
-        sigdigits = precision;
-    }
-    else {
-        sigdigits = 13;
-    }
-
-    for (i = sigdigits - 1; i >= 0; --i) {
-        raw[i] = hexd[mant & 0xFULL];
-        mant >>= 4;
-    }
-
-    if (precision < 0) {
-        for (i = 0; i < 13; ++i) {
-            frac[fl++] = raw[i];
-        }
-        if (!spec->alt) {
-            while (fl > 0 && frac[fl - 1] == '0') {
-                fl--;
-            }
-        }
-    }
-    else {
-        for (i = 0; i < sigdigits; ++i) {
-            frac[fl++] = raw[i];
-        }
-        while (fl < precision && fl < (int)sizeof(frac)) {
-            frac[fl++] = '0';
-        }
-    }
-
-    if (sign != 0) {
-        out[out_len++] = sign;
-    }
-    out[out_len++] = '0';
-    out[out_len++] = xch;
-    out[out_len++] = (char)('0' + lead);
-    if (fl > 0 || spec->alt) {
-        out[out_len++] = '.';
-        for (i = 0; i < fl; ++i) {
-            out[out_len++] = frac[i];
-        }
-    }
-    out[out_len++] = pch;
-    out[out_len++] = (dec_exp < 0) ? '-' : '+';
-    if (dec_exp < 0) {
-        dec_exp = -dec_exp;
-    }
-    {
-        char e2[8];
-        int en = 0;
-        do {
-            e2[en++] = (char)('0' + (dec_exp % 10));
-            dec_exp /= 10;
-        } while (dec_exp != 0);
-        for (i = en - 1; i >= 0; --i) {
-            out[out_len++] = e2[i];
-        }
-    }
-    out[out_len] = 0;
-
-    emit_padded(buf, size, pos, out, out_len, spec);
-}
-
-/* %g / %G : shorter of %e/%f, trailing zeros trimmed unless '#' */
-static void append_formatted_g(char *buf, size_t size, size_t *pos,
-        double value, const fmt_spec_t *spec, int upper) {
-    char tmpbuf[256];
-    size_t tpos = 0;
-    fmt_spec_t sub;
-    double av;
-    int X = 0;
-    int P;
-    int len;
-    int i;
-
-    if (value != value || value > DBL_MAX || value < -DBL_MAX) {
-        append_formatted_exp(buf, size, pos, value, spec, upper);
-        return;
-    }
-
-    P = (spec->precision >= 0) ? spec->precision : 6;
-    if (P == 0) {
-        P = 1;
-    }
-
-    av = (value < 0.0) ? -value : value;
-    if (av != 0.0) {
-        while (av >= 10.0) { av /= 10.0; X++; }
-        while (av < 1.0)   { av *= 10.0; X--; }
-    }
-
-    sub = *spec;
-    sub.width = 0;
-    sub.left = 0;
-    sub.zero = 0;
-
-    if (P > X && X >= -4) {
-        sub.precision = P - 1 - X;
-        if (sub.precision < 0) {
-            sub.precision = 0;
-        }
-        append_formatted_float(tmpbuf, sizeof(tmpbuf), &tpos, value, &sub);
-    }
-    else {
-        sub.precision = P - 1;
-        if (sub.precision < 0) {
-            sub.precision = 0;
-        }
-        append_formatted_exp(tmpbuf, sizeof(tmpbuf), &tpos, value, &sub, upper);
-    }
-
-    len = (int)tpos;
-    if (len > (int)sizeof(tmpbuf) - 1) {
-        len = (int)sizeof(tmpbuf) - 1;
-    }
-    tmpbuf[len] = 0;
-
-    if (!spec->alt) {
-        int epos = -1;
-        int end;
-        int hasdot = 0;
-        for (i = 0; i < len; ++i) {
-            if (tmpbuf[i] == 'e' || tmpbuf[i] == 'E') { epos = i; break; }
-        }
-        end = (epos >= 0) ? epos : len;
-        for (i = 0; i < end; ++i) {
-            if (tmpbuf[i] == '.') { hasdot = 1; break; }
-        }
-        if (hasdot) {
-            int k = end - 1;
-            int newlen;
-            while (k > 0 && tmpbuf[k] == '0') {
-                k--;
-            }
-            if (tmpbuf[k] == '.') {
-                k--;
-            }
-            newlen = k + 1;
-            if (epos >= 0) {
-                int en = len - epos;
-                for (i = 0; i < en; ++i) {
-                    tmpbuf[newlen + i] = tmpbuf[epos + i];
-                }
-                newlen += en;
-            }
-            len = newlen;
-            tmpbuf[len] = 0;
-        }
-    }
-
-    emit_padded(buf, size, pos, tmpbuf, len, spec);
-}
 
 int vsnprintf(char *str, size_t size, const char *format, va_list ap) {
     size_t pos = 0;
@@ -2993,26 +2543,29 @@ int vsnprintf(char *str, size_t size, const char *format, va_list ap) {
             break;
         case 'f':
         case 'F':
-            append_formatted_float(str, size, &pos, va_arg(ap, double), &spec);
-            break;
         case 'e':
-            append_formatted_exp(str, size, &pos, va_arg(ap, double), &spec, 0);
-            break;
         case 'E':
-            append_formatted_exp(str, size, &pos, va_arg(ap, double), &spec, 1);
-            break;
         case 'g':
-            append_formatted_g(str, size, &pos, va_arg(ap, double), &spec, 0);
-            break;
         case 'G':
-            append_formatted_g(str, size, &pos, va_arg(ap, double), &spec, 1);
-            break;
         case 'a':
-            append_formatted_hexfloat(str, size, &pos, va_arg(ap, double), &spec, 0);
+        case 'A': {
+            /* Correctly-rounded %f/%e/%g/%a (musl fmt_fp); streamed straight to
+             * the destination so any width/precision is safe. */
+            int conv = spec.spec | 32;          /* lowercase: f/e/g/a */
+            int upper = (spec.spec >= 'A' && spec.spec <= 'Z');
+            unsigned fl = 0;
+            struct ewok_fp_sink sink;
+            if (spec.alt)   fl |= EWF_ALT;
+            if (spec.zero)  fl |= EWF_ZERO;
+            if (spec.left)  fl |= EWF_LEFT;
+            if (spec.plus)  fl |= EWF_PLUS;
+            if (spec.space) fl |= EWF_SPACE;
+            sink.str = str; sink.size = size; sink.pos = &pos;
+            (void)ewok_fmt_float_emit(ewok_fp_sink_emit, &sink,
+                    FMT_GET_FLOAT(ap, spec.length),
+                    conv, upper, spec.precision, spec.width, fl);
             break;
-        case 'A':
-            append_formatted_hexfloat(str, size, &pos, va_arg(ap, double), &spec, 1);
-            break;
+        }
         case 'n':
             switch (spec.length) {
             case FMT_LEN_HH: *va_arg(ap, signed char *) = (signed char)pos; break;

@@ -21,7 +21,8 @@ CFLAGS += -march=armv5te
 endif
 endif
  
-LIBGLOSS_OBJS = $(ARCH)/syscalls.o $(ARCH)/compat.o
+LIBGLOSS_OBJS = $(ARCH)/syscalls.o $(ARCH)/compat.o \
+	$(ARCH)/fmt_float_musl.o $(ARCH)/strtod_musl.o
 
 LIBGLOSS = $(TARGET_DIR)/lib/libgloss.a
 LIBC = $(TARGET_DIR)/lib/libc.a
@@ -29,10 +30,10 @@ LIBC = $(TARGET_DIR)/lib/libc.a
 all: $(LIBGLOSS) $(LIBC)
 
 $(LIBGLOSS): $(LIBGLOSS_OBJS)
-	$(AR) rcs $(LIBGLOSS) $(LIBGLOSS_OBJS)
+	$(AR) rcsD $(LIBGLOSS) $(LIBGLOSS_OBJS)
 
 $(LIBC): $(LIBGLOSS_OBJS)
-	$(AR) rcs $(LIBC) $(LIBGLOSS_OBJS)
+	$(AR) rcsD $(LIBC) $(LIBGLOSS_OBJS)
 
 clean:
 	rm -f $(LIBGLOSS_OBJS)

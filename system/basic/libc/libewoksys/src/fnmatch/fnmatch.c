@@ -21,6 +21,16 @@ static int fnm_bracket(const char **pp, char c, int pathname, int period) {
         p++;
     }
 
+    /* POSIX 2.13.1: a ']' immediately after '[' (or after the '!'/'^') is a
+     * literal member, not the closing bracket. e.g. "[]a]" matches ']' or 'a'.
+     * Handle it before the loop, which otherwise treats the leading ']' as the
+     * terminator and makes the whole bracket match nothing. */
+    if (*p == ']') {
+        if (c == ']')
+            matched = 1;
+        p++;
+    }
+
     while (*p != '\0' && *p != ']') {
         char lo = *p++;
         if (*p == '-' && p[1] != '\0' && p[1] != ']') {
