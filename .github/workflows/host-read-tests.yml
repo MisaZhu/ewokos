@@ -33,3 +33,6 @@ jobs:
 
       - name: Run md5 stream tests
         run: sh system/basic/bin/md5/tests/run_stream.sh
+
+      - name: Run dump formatting and I/O tests
+        run: sh system/basic/bin/dump/tests/run_dump.sh

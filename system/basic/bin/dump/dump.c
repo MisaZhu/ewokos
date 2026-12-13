@@ -1,14 +1,7 @@
 #include <stdio.h>
 #include <unistd.h>
-#include <stdlib.h>
-#include <sys/errno.h>
+#include <errno.h>
 #include <string.h>
-
-static char rpl(char c) {
-    if(c < 0x20 || c > 0x7e || c == ' ')
-        return '.';
-    return c;
-}
 
 static int write_all_retry(int fd, const void* buf, size_t len) {
     const char* p = (const char*)buf;
@@ -31,74 +24,70 @@ static int write_all_retry(int fd, const void* buf, size_t len) {
     return 0;
 }
 
-#define BUF_SIZE 128
-int main(int argc, char* argv[]) {
-    int i = 0;
-    int ln = 0;
-    char out[128];
-    char* p = out;
-    (void)argc;
-    (void)argv;
+#define ROW_BYTES 16
+#define BUF_SIZE 4096
+/* Up to 20 decimal digits, two separators, hex, printable text and newline. */
+#define MAX_ROW_SIZE (20 + 2 + 3 * ROW_BYTES + 2 + ROW_BYTES + 1)
 
-    (void)write_all_retry(1, "      | 0  1  2  3  4  5  6  7  8  9  10 11 12 13 14 15 |\n",
-            strlen("      | 0  1  2  3  4  5  6  7  8  9  10 11 12 13 14 15 |\n"));
-    (void)write_all_retry(1, "      | ----------------------------------------------- |\n",
-            strlen("      | ----------------------------------------------- |\n"));
-    while(1) {
-        char buf[BUF_SIZE];
-        char str[17];
-        int res;
-        int saved_errno;
-        errno = 0;
-        res = read(0, buf, BUF_SIZE);
-        saved_errno = errno;
-        if(res > 0) {
-            int j;
-            for(j=0; j<res; ++j) {
-                unsigned char uc = (unsigned char)buf[j];
-                if(i == 0) {
-                    snprintf(p, 16, "%6d| ", ln);
-                    p += 8;
-                }
-                str[i] = rpl((char)uc);
-                snprintf(p, 4, "%02X ", (unsigned int)uc);
-                p += 3;
-                i++;
-                if(i == 16) {
-                    str[i] = 0;
-                    snprintf(p, 32, "| %s\n", str);
-                    (void)write_all_retry(1, out, strlen(out));
-                    p = out;
-                    i = 0;
-                    ln++;
-                }
-            }
-        }
-        else if(res == 0) {
-            if(i > 0) {
-                (void)write_all_retry(1, out, strlen(out));
-                str[i] = 0;
-                for(; i< 16; ++i)
-                    (void)write_all_retry(1, "   ", 3);
-                (void)write_all_retry(1, "| ", 2);
-                (void)write_all_retry(1, str, strlen(str));
-            }
-            break;
-        }
-        else {
-            if(saved_errno == EAGAIN || saved_errno == EINTR)
-                continue;
-            if(i > 0) {
-                (void)write_all_retry(1, out, strlen(out));
-                str[i] = 0;
-                for(; i< 16; ++i)
-                    (void)write_all_retry(1, "   ", 3);
-                (void)write_all_retry(1, "| ", 2);
-                (void)write_all_retry(1, str, strlen(str));
-            }
-            break;
-        }
+static size_t format_row(char* out, unsigned long long line,
+                         const unsigned char* data, size_t len) {
+    static const char hex[] = "0123456789ABCDEF";
+    char* p = out + snprintf(out, MAX_ROW_SIZE, "%6llu| ", line);
+    for(size_t i = 0; i < len; ++i) {
+        unsigned char c = data[i];
+        *p++ = hex[c >> 4];
+        *p++ = hex[c & 15];
+        *p++ = ' ';
     }
-    (void)write_all_retry(1, "\n", 1);
-    return 0;
+    size_t pad = 3 * (ROW_BYTES - len);
+    memset(p, ' ', pad);
+    p += pad;
+    *p++ = '|';
+    *p++ = ' ';
+    for(size_t i = 0; i < len; ++i) {
+        unsigned char c = data[i];
+        *p++ = (c > ' ' && c <= '~') ? (char)c : '.';
+    }
+    *p++ = '\n';
+    return (size_t)(p - out);
+}
+
+int main(void) {
+    static const char header[] =
+        "      | 0  1  2  3  4  5  6  7  8  9  10 11 12 13 14 15 |\n"
+        "      | ----------------------------------------------- |\n";
+    static unsigned char input[BUF_SIZE];
+    static char output[BUF_SIZE / ROW_BYTES * MAX_ROW_SIZE];
+    unsigned long long line = 0;
+    size_t pending = 0;
+
+    if(write_all_retry(1, header, sizeof(header) - 1) < 0)
+        return 1;
+
+    for(;;) {
+        ssize_t n = read(0, input + pending, sizeof(input) - pending);
+        if(n < 0 && (errno == EAGAIN || errno == EINTR))
+            continue;
+        if(n <= 0) {
+            /* A partial row supplies the final newline itself. */
+            size_t len = 1;
+            output[0] = '\n';
+            if(pending)
+                len = format_row(output, line, input, pending);
+            return write_all_retry(1, output, len) < 0 || n < 0;
+        }
+
+        size_t total = pending + (size_t)n;
+        size_t full = total - total % ROW_BYTES;
+        size_t used = 0;
+        for(size_t i = 0; i < full; i += ROW_BYTES)
+            used += format_row(output + used, line++, input + i, ROW_BYTES);
+
+        /* Flush complete rows before waiting for more input from a pipe. */
+        if(write_all_retry(1, output, used) < 0)
+            return 1;
+        pending = total - full;
+        if(pending)
+            memmove(input, input + full, pending);
+    }
 }
