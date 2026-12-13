@@ -134,7 +134,17 @@ static void redist_wake(uint32_t core) {
     uint32_t waker = rd32(rd, GICR_WAKER);
     waker &= ~GICR_WAKER_PROCESSOR_SLEEP;
     wr32(rd, GICR_WAKER, waker);
-    for (volatile uint32_t i = 0; i < 1000000; i++) {
+    /*
+     * GICv3 asks software to poll WAKER.ChildrenAsleep after clearing
+     * ProcessorSleep. QEMU's model keeps that bit set, so a big bound only
+     * burns MMIO exits: under hvf each read is a few microseconds and the old
+     * 1,000,000-iteration loop cost 0.8-5s per core. That stall is what made
+     * the secondaries miss the kernel's 1s bring-up window in
+     * start_core()/kernel.c and get reported as "N:FAIL" while running fine
+     * afterwards. The redistributor writes below take effect regardless, so
+     * poll briefly and move on.
+     */
+    for (volatile uint32_t i = 0; i < 1000; i++) {
         if (!(rd32(rd, GICR_WAKER) & GICR_WAKER_CHILDREN_ASLEEP))
             return;
     }
