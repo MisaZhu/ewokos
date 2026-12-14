@@ -150,11 +150,13 @@ all targets:
 | scalar argument | a default-block uniform named `p<ordinal>` |
 | `__shared__` array | a GLSL `shared` global |
 | `threadIdx` / `blockIdx` | `gl_LocalInvocationID` / `gl_WorkGroupID` |
-| `blockDim` | `gl_WorkGroupSize` (constant-folded from baked `local_size`) |
+| `blockDim` | injected uniforms `u_bdimx/y/z` (runtime block shape; `gl_WorkGroupSize` would constant-fold to the baked `local_size`, so it is not used) |
 | `gridDim` | injected uniforms `u_gdimx/y/z` (rewritten per backend, §31.5) |
 | `if (p)` / `p != NULL` | a bit in the `u_null_mask` uniform (one bit per SSBO) |
 | `__device__` helper | inlined (single trailing return) |
-| warp shuffle | emulated through `shared` memory + barriers |
+| warp shuffle | hardware `subgroupShuffle*` (`GL_KHR_shader_subgroup_shuffle`); shuffle in divergent flow needs `KUDACC_DIV_SHFL=1` |
+| half | carried as a `uint` bit pattern, converted at boundaries via `packHalf2x16`/`unpackHalf2x16` |
+| inline PTX `mma.sync` | private builtin `__intrinsic_imma`/`__intrinsic_imma8` → NIR intrinsic → backend IMMA (NV target only) |
 | 64-bit int (`size_t`) | 32-bit `int`/`uint` |
 
 The sidecar ([`kmeta.h`](../../projects/kudacc/src/kmeta.h)) is a freestanding
@@ -352,6 +354,73 @@ and `--kfatbin` (the default multi-arch mode). Benign flags (`-lineinfo`,
 
 "100% nvcc" is a staged target, not M1: the CLI and phase model are
 nvcc-shaped from the start so coverage can grow without rework.
+
+## 31.9 Capability declaration and the NVIDIA dialect (design frozen, not landed)
+
+**Status: the design is frozen, no code has changed, and the work is still in the testing
+phase.** Evidence and acceptance conventions live in
+[benchmark §8.15](../benchmark/orin-nano-step-by-step.md); the design chapter is
+[paper §12](../papers/kudacc_paper_en.pdf) (design addendum, appended pages).
+
+### Why a device-declared capability list is needed
+
+The waist of §31.3 lowers CUDA once into GLSL ES 3.10 for a "two-target common
+denominator". Today that denominator is implicit: codegen hardcodes the version and
+extensions, the frontend hardcodes switches and limits, and the authoritative device
+tables live only in the backends. The three are mutually unaware, so already-available
+capability sits idle — the frontend has long accepted fp16 types, subgroup arithmetic
+reductions and bitfield builtins, yet products still emulate half with bit patterns and
+reduce with shuffle trees — and cross-target constants can be wrong: an Adreno 690 wave
+is 64 threads while products hardcode masks and reduction rounds for 32.
+
+### kcaps: one source, three consumers
+
+Each chip's backend derives a capability declaration from the device table it already
+owns, in three faces: language (GLSL version and profile, extension set, subgroup feature
+bits), resource (shared cap, SSBO bindings and block size, wave width), hardware
+(tensor-core variants, integer dot product plus its compliant bit, fp16 arithmetic,
+64-bit and float atomics, uniform registers, hardware shuffle, narrow-element loads).
+The declaration has one source and three consumers: the frontend sets switches and limits
+from it, codegen picks lowering from it, and a host consistency test keeps it from
+drifting away from the device table. What a new chip must add shrinks to a backend plus
+this declaration — exactly the part of the "software entry tax" of §31.1 worth reducing.
+
+### Generation from the declaration, and a layered dialect
+
+Every hardcoded decision in codegen becomes a lookup: real fp16 types versus bit patterns,
+subgroup instructions versus shuffle trees, masks and rounds from the wave width, bitfield
+builtins for nibbles, dot/tensor variants from hardware bits. "Optimal" comes from offline
+calibration; acceptance looks at end-to-end throughput and per-kernel parity, not static
+instruction counts.
+
+The NVIDIA dialect has four tiers. Tier 0 maps int64, double, explicit fma and float
+atomics straight from desktop GLSL 4.50. Tier 1 private builtins add HMMA, `ldmatrix`,
+`cp.async`, warp sync with an explicit mask, and UR annotation. Tier 2 private types add
+int8/int16 vectors, dot product and real pointers. Tier 3 explicitly rejects recursion,
+function pointers and device allocation with hard errors — turning today's silently
+skipped templates into diagnostics. Every private primitive reuses the five-point chain
+already verified in §31.3 stage 3: kfe recognition → private builtin → GLSL emission →
+mesa builtin and NIR mapping → backend machine code.
+
+### An often-missed gate: the profile is decided by the source suffix
+
+Whether an extension is usable = context switch && language version >= the capability
+table's column for the active profile; and the profile is forced by the source's `es`
+suffix. The ES columns for int64, double and float atomics are "infinity", so they are
+never usable under ES even with the switch set; the desktop column is 0, always true.
+GLSL here is only a private IR (§31.3) — no external GLES driver must accept it — so the
+NV target may emit desktop 450 while QC stays ES 320, and the common denominator becomes
+an explicit intersection of two declarations. Note that the desktop default branch drops
+the SSBO limit to 4 bindings / 4096 B and must be overridden from the declaration.
+
+### Boundaries
+
+GLSL forbids recursion, unions, templates and function pointers; shared sizes must be
+compile-time constants and the frontend parses no specialization constants. These are
+essential language constraints, independent of version: they can be desugared or rejected,
+not "covered" by a dialect. Coverage is therefore defined as three measurable targets
+(full coverage of the subset ops actually use, coverage of the general compute subset,
+rejection with diagnostics for the rest), not the whole CUDA grammar.
 
 ---
 

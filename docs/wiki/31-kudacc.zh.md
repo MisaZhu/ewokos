@@ -139,11 +139,13 @@ intrinsic。它产出一棵带类型的 AST（`kfe_program` → `kfe_function` �
 | 标量参数 | 名为 `p<ordinal>` 的 default-block uniform |
 | `__shared__` 数组 | GLSL `shared` 全局 |
 | `threadIdx` / `blockIdx` | `gl_LocalInvocationID` / `gl_WorkGroupID` |
-| `blockDim` | `gl_WorkGroupSize`（从烘焙的 `local_size` 常量折叠） |
+| `blockDim` | 注入的 uniform `u_bdimx/y/z`（运行时块形状；`gl_WorkGroupSize` 会被常量折叠成烘焙的 `local_size`，故不用） |
 | `gridDim` | 注入的 uniform `u_gdimx/y/z`（逐后端重写，见 §31.5） |
 | `if (p)` / `p != NULL` | `u_null_mask` uniform 里的一个 bit（每 SSBO 一位） |
 | `__device__` 辅助函数 | 内联（单一尾部 return） |
-| warp shuffle | 经 `shared` 内存 + barrier 模拟 |
+| warp shuffle | 硬件 `subgroupShuffle*`（`GL_KHR_shader_subgroup_shuffle`）；发散流中的 shuffle 需 `KUDACC_DIV_SHFL=1` |
+| half | 以 `uint` 位模式承载，边界经 `packHalf2x16`/`unpackHalf2x16` 转换 |
+| 内联 PTX `mma.sync` | 私有 builtin `__intrinsic_imma`/`__intrinsic_imma8` → NIR intrinsic → 后端 IMMA（仅 NV 目标） |
 | 64 位整型（`size_t`） | 32 位 `int`/`uint` |
 
 旁车（[`kmeta.h`](../../projects/kudacc/src/kmeta.h)）是一个 freestanding
@@ -325,6 +327,56 @@ flag（`-c`、`-rdc=true`、`-ptx`……）**带诊断拒绝**。完整矩阵见
 
 "100% nvcc" 是一个分阶段目标，而非 M1：CLI 与 phase 模型从一开始就是
 nvcc 形态，于是覆盖面可以增长而无需返工。
+
+## 31.9 能力声明与 NVIDIA 方言（设计定稿，未落地）
+
+**状态：方案已定稿、代码未动，仍在测试阶段。** 证据与验收口径见
+[基准文档 §8.15](../benchmark/orin-nano-step-by-step.zh.md)，设计章节见
+[论文 §12](../papers/kudacc_paper_zh.pdf)（设计增补，追加页）。
+
+### 为什么需要一份设备自报的能力清单
+
+§31.3 的腰把 CUDA 一次性 lowering 成 GLSL ES 3.10，面向"两目标公共分母"。但这个分母目前
+是隐式的：codegen 写死版本与扩展、前端写死开关与上限、权威设备表只在后端。三者互不知情，
+于是已具备的能力被闲置——前端早已认得 fp16 类型、subgroup 算术归约与位域内建，产物却仍用
+位模式模拟 half、用 shuffle 树做归约；跨目标常量也可能错——Adreno 690 一个 wave 是 64
+线程，产物却按 32 写死掩码与归约轮数。
+
+### kcaps：单一来源，三个消费者
+
+每颗芯片的后端从它已有的设备表派生一份能力声明，分三面：语言面（GLSL 版本与 profile、
+扩展集合、subgroup 特性位）、资源面（shared 上限、SSBO 绑定数与块尺寸、wave 宽度）、
+硬件面（张量核变体、整数点积及其 compliant 位、fp16 算术、64 位与浮点原子、uniform
+寄存器、硬件 shuffle、窄元素 load）。声明只有一个来源、三个消费者：前端据此开开关与设
+上限，codegen 据此选 lowering，一个宿主一致性测试盯着声明别和设备表漂移。新芯片接入要补
+的从此只有后端与这份声明——正是 §31.1 那笔"软件入场税"最想减的部分。
+
+### 按声明生成，与分层方言
+
+codegen 里所有写死的决定改查声明：half 用真类型还是位模式、归约用 subgroup 指令还是
+shuffle 树、掩码与轮数按 wave 宽度、nibble 用位域内建、点积与张量核按硬件位选变体。
+"最优"由离线标定给出；验收看端到端吞吐与逐核对拍，不看静态指令数。
+
+NVIDIA 侧的方言分四层。第 0 层直接用桌面 GLSL 4.50 映射 int64、double、显式 fma 与浮点
+原子；第 1 层私有 builtin 补 HMMA、`ldmatrix`、`cp.async`、带显式掩码的 warp 同步、UR
+标注；第 2 层私有类型补 int8/int16 向量、点积、真指针；第 3 层对递归、函数指针、设备端
+分配明确拒绝并报错——把现在静默跳过模板的做法改成硬诊断。每条私有原语沿用 §31.3 阶段 3
+已验证的五点链路：kfe 识别 → 私有 builtin → GLSL 发射 → mesa 内建与 NIR 映射 → 后端发
+机器码。
+
+### 一个常被忽略的门控：profile 由源码后缀决定
+
+扩展能否使用 = 上下文开关 && 语言版本 ≥ 能力表里对应 profile 列的值；而 profile 由源码的
+`es` 后缀强制决定。能力表里 int64、double、浮点原子的 ES 列是"无穷大"，ES 下永远不可用，
+开开关也没用；桌面列是 0，恒真。GLSL 在本链路只是私有中间码（§31.3），没有外部 GLES 驱动
+需要接受它，所以 NV 目标可以发桌面 450、QC 留 ES 320，公共分母变成两份声明的显式交集。
+注意桌面默认分支会把 SSBO 上限打回 4 绑定 / 4096B，必须按声明覆盖。
+
+### 边界
+
+GLSL 禁止递归、union、模板与函数指针，shared 尺寸必须编译期常量且前端不解析特化常量——
+这些是语言本质约束，与版本无关，只能脱糖或拒绝，不能靠方言"覆盖"。覆盖率因此定义为三层
+可测目标（ops 实际子集全覆盖、通用计算子集覆盖、其余拒绝并给诊断），而非 CUDA 语法全集。
 
 ---
 

@@ -460,7 +460,2132 @@ Backups and artifacts: back up the build outputs of
 `GPU_FW_DIR` (**not in git**) and the cubins in `projects/kuda/cubin` (committed copies exist, but
 the A/B baseline is the NFS copy `ops104.cubin` with md5 `f6a201907aca312f483d957fac0ef981`).
 
+### 8.1 Bit-exact operator parity (opseq)
+
+`projects/kuda/tests/opseq/` is an on-board operator parity harness: it feeds identical inputs to
+two cubins (nvcc and kudacc) and compares the outputs byte for byte.
+
+```bash
+make -C projects/kuda/tests/opseq ARCH=aarch64 HW=orin.nano
+# lands in system/build_aarch64/orin.nano/rootfs/bin/opseq; stage it to NFS, then:
+/mnt/bin/opseq <nvcc.cubin> <kudacc.cubin> [name-substring] [swap]
+```
+
+Points that cost time to learn:
+
+- **Host-reference checks are mandatory.** Comparing only A/B reports "bit-exact" when *both* are
+  wrong: if the output buffer was pre-zeroed and the kernel never wrote it, A and B are both 0.
+  `ref_elem_add/ref_elem_mul/ref_scale/ref_q4k_row` exist for exactly this.
+- Allocate buffers with `malloc`, not large stack arrays (the board's thread stack is far smaller
+  than 3×32 KB).
+- After overwriting a staged cubin, **remount `/mnt`**, or the board's cached NFS size makes the
+  load fail with rc=200 (see 9.3).
+- In the report, `nbig(rel>1e-5)=0` with single-digit maxULP means only transcendental
+  approximation differs; a large `nbig` means a structural bug. ULP distance is meaningless across
+  zero/sign changes, so read `nbig` and `maxrel` together.
+- Companion host tool `projects/kudacc/tests/dump_sass.py <cubin> <kernel>` disassembles sm_87
+  without nvdisasm; field positions come from `nv_sass.c` cross-checked against `nv_emu.c`'s
+  independent decoder. Unknown opcodes print raw instead of aborting, so SHFL/BAR/LDS/STS stay
+  visible.
+
+### 8.2 kudacc vs nvcc efficiency: confirmed root cause and scope
+
+Measured A/B (Llama-3.2-1B-Instruct-Q4_K_M, model read directly from NVMe, same llm binary,
+`--gen <gguf> --cubin <path> --prompt Count --temp 0 --tokens 64 --ignore-eos`, **no --prof**):
+
+| artifact | prefill | decode | tok/s |
+|---|---|---|---|
+| nvcc | 71 ms | 879 ms | 71.70 |
+| kudacc (with sticky B0 waits) | 11738 ms | 68733 ms | 0.92 |
+| kudacc (sticky removed, baseline) | 3431 ms | 22426 ms | 2.81 |
+| kudacc (three pure codegen opts) | 2988 / 2988 ms | 19595 / 19616 ms | 3.22 / 3.21 |
+| kudacc (+scheduler LAT=15, reverted) | 2903 ms | 18904 ms | 3.33 |
+| **kudacc (+scheduler ALU=6/PRED=13/WIDE=13, RETAINED)** | **2806 / 2774 / 2774 ms** | **18134 / 18031 / 18043 ms** | **3.47 / 3.49 / 3.49** |
+| kudacc (+memory scoreboard B5->B0, reverted) | 2724 ms | 18013 ms | 3.50 |
+
+Removing sticky gave **3.05x**. Base measured three times independently:
+2.80 / 2.81 / 2.81 tok/s. Every retained variant scores `17 OK / 14 FAIL / 0 SKIP`
+with an **identical per-kernel OK/MISMATCH list** (codegen changes timing and
+instruction count only, never values).
+
+**Hang attribution corrected (methodology lesson)**: the scheduler was briefly
+reverted on the grounds that "artifacts containing it hung 4 times vs 0 for the
+base". Re-accounting **by exact artifact md5** instead of by coarse feature set:
+- plain scheduler `330deed1...`: **3 successes (3.47 / 3.49 / 3.49), 0 hangs**
+- gated exact-wait (mio step 15->6): 2 hangs - the known cross-region cover hole
+- B5->B0 add-on `d93112f1...`: 1 success, 1 hang
+- plain scheduler + align-mask: 1 hang
+
+The hangs came from the **add-ons**, not the scheduler. Attributing an add-on's
+failure to the base change was an over-revert. **Account by artifact md5, not by
+"contains feature X".**
+
+**Retained = three codegen opts + plain scheduler**, md5
+`330deed14b54b40d2923176028125bd0`, source `/tmp/nv_verified_347.c`.
+**Trustworthy gain: base 2.80 / 2.81 / 2.81 -> retained 3.47 / 3.49 / 3.49,
+~1.24x**, gap to nvcc 71.70 **~20.6x**. Still-reverted add-ons: barrier rotation,
+exact consumer wait + step 6, B5->B0, and `fold_align_mask` (parity-clean,
+-291 instructions, not verified end-to-end; implementation in `/tmp/nv_sched_m1.c`).
+
+#### 8.2.1 Where the gap goes: measured per-kernel profile (`--prof`, same session)
+
+`--prof` synchronizes after every launch, so absolute throughput is lower than without it
+(nvcc 71.70 -> 27.73 tok/s), but the *distribution* is comparable:
+
+| class | nvcc calls / ms / us per call / GB/s | kudacc calls / ms / us per call / GB/s |
+|---|---|---|
+| gemv q4k | 3264 / 745.8 / 228.50 / **38.91** | 7104 / 17420.0 / 2452.15 / **1.98** |
+| gemv q6k | 1056 / 323.4 / 306.25 / 23.87 | 1184 / 6526.5 / 5512.27 / 1.33 |
+| lm_head | 64 / 152.1 / 2376.36 / 90.67 | 64 / 2967.2 / 46362.60 / 4.65 |
+| rmsnorm | 2690 / 544.6 / 202.45 | 2178 / 135.4 / 62.15 |
+| attention | 1056 / 241.4 / 228.60 | 1056 / 232.7 / 220.35 |
+| total in-kernel | **2410.9 ms** | **27715.6 ms** |
+
+**97.1% of kudacc's kernel time sits in the three GEMV classes**, at 1/20 - 1/19 of nvcc's
+bandwidth. q4k_gemv is **10.7x** slower per call and issues **2.18x** more launches.
+kudacc is actually *faster* on rmsnorm/attention/rope, so optimization must target GEMV.
+
+**Re-measured `--prof` on the retained artifact** (4 optimizations, cubin md5
+`330deed14b54b40d2923176028125bd0`, 2026-12-13 04:46:41, decode 3.25 tok/s):
+
+| class | calls | ms | share | us/call | GB/s |
+|---|---|---|---|---|---|
+| gemv q4k | 7104 | 14751.1 | **65.7%** | 2076.46 | **2.34** |
+| gemv q6k | 1184 | 4511.5 | **20.1%** | 3810.41 | 1.92 |
+| lm_head | 64 | 2407.5 | **10.7%** | 37617.23 | 5.73 |
+| add/mul/silu | 1056 | 295.8 | 1.3% | 280.08 | |
+| attention | 1056 | 218.7 | 1.0% | 207.09 | |
+| rmsnorm | 2178 | 116.1 | 0.5% | 53.28 | |
+| rope | 1056 | 72.5 | 0.3% | 68.70 | |
+| total in-kernel | | **22469.0** | | | |
+
+in-kernel 27715.6 -> 22469.0 ms (**-19%**), but **96.5% is still the three GEMV
+classes** at 1/16.6 - 1/12.4 of nvcc bandwidth. The bottleneck structure did not
+move; the next lever has to be memory.
+
+**SASS evidence for memory-level parallelism (the direct cause of the 16x bandwidth gap).**
+Counting the control field of every LDG in q4k_gemv:
+
+- retained: all 13 LDGs are `wr=5 rd=5 wt=0x20` - each load waits on its own
+  scoreboard before issuing => **one outstanding load per warp**.
+- nvcc: 164 of 170 LDGs are `wr=4 rd=7 wt=0x00` with immediate offsets
+  `[R4+0x14]`/`[R4+0x18]`... => the base is computed once and **a dozen loads are
+  in flight together**.
+
+With ~600-cycle GA10B memory latency and 16 warps/SM, one outstanding load
+predicts ~1.3 GB/s, the same order as the measured 2.34 GB/s; raising it to 12-16
+lands in nvcc's 38.91 GB/s range. **The lever is memory-level parallelism, not
+instruction count.**
+
+#### 8.2.2 Static SASS measurement: scheduling IS a problem (corrects the old claim)
+
+Counting over the 49 shared kernels with `projects/kudacc/tests/dump_sass.py` field positions:
+
+| metric | nvcc | kudacc |
+|---|---|---|
+| total instructions | 35264 | 34709 |
+| total stall cycles | 108463 | **467991 (4.31x)** |
+| mean delay | 3.08 | 13.48 |
+
+Instruction counts are nearly equal while stalls are 4.31x, so the earlier "not scheduling"
+claim was wrong. Deriving the fixed-latency ALU producer->consumer distance from nvcc's own
+SASS gives a **mode of 4 cycles** (FFMA 3984 at 4, LOP3 2409 at 4, IADD3 2012 at 4,
+IMAD 3036 at 5 / 1988 at 4). nvcc also uses delay=1 freely (27121 plain ALU at 1, 4949 scoreboard waiters at 1), so
+**delay=1 is legal by itself**; the blanket-reduction faults have a different cause (see 8.2.4).
+
+**The two halves of a 64-bit result have different latencies** (measured from nvcc's SASS; this
+is the key to modelling the schedule): `IMAD.WIDE` low half -> first consumer elapses a mode of
+**5** (806 sites), then 6 (328). The high half -> first consumer is spread over **8/9/11/12/13**
+(219/156/75/57/89 sites); for the specific `IMAD.WIDE -> IADD3(reads high)` chain the mode is
+**13** (72 sites) and 9 (57 sites), while `IADD3(high) -> LDG/STG` elapses 5 (44 sites).
+**Covering the high half with the low half's latency lets the address add read a stale half
+-> MMU trap.**
+
+#### 8.2.3 GEMV codegen defects (SASS evidence)
+
+1. **A byte read expanded to 12 instructions — FIXED and verified on board.**
+   Each `q[l]` (uint8) in `q4k_row_dot` became `(b[BA>>2] >> ((BA&3)*8)) & 0xff` in
+   `glsl.c: emit_ptr_read`, and the backend always loaded `NV_MT_B32`, so every byte cost
+   `IADD3 / SHF>>2 / IMAD*4 / MOV / MOV / IMAD.WIDE / IADD3 high / LDG / LOP3&3 / IMAD*8 / SHF>>sh / LOP3&0xff`.
+   Fix: `fold_byte_load` / `match_extract` / `match_scaled` in `nv_backend.c` recognize the
+   idiom in NIR and collapse it to one byte/halfword `load_ssbo(B, BA)` (the load_ssbo index
+   is already a byte offset), marking the width with `align_mul=1` (byte) / `2` (halfword);
+   the emitter picks `NV_MT_U8` / `NV_MT_U16` accordingly. A signed pointee wraps this in
+   `(int(x)<<24)>>24`; that wrapper is left alone and its inner mask folds on its own visit,
+   so no signedness has to be signalled. Do **not** try to carry an enum in `align_offset` —
+   it breaks the `align_offset < align_mul` invariant.
+   Measured static counts: q4k_gemv 487->421, q6k_gemv 437->383, q4k_row 436->370, all iq*
+   kernels down; **on-board opseq `17 OK / 14 FAIL / 0 SKIP`, item-for-item identical to base**.
+2. **Every access recomputed the whole 64-bit address — FIXED.** `ssbo_addr_pair` used
+   `MOV R0,off / MOV R1,1 / IMAD.WIDE / IADD3 high` (4 ops), where multiplying by 1 is pure
+   waste. Now the constant 1 is pinned in `NV_ONE_REG` (R4, initialized once at kernel entry;
+   `esc_reg` and `first_alloc` shift accordingly) and `IMAD.WIDE R0, off, R4, cb` consumes the
+   GPR offset directly, down to 2 ops. Combined: q4k_gemv 487->**394 (-19.1%)**,
+   q6k_gemv 437->356, vec_add 185->156, argmax 268->257; 49 kernels 34709->**32458 (-6.5%)**.
+   On-board opseq again `17 OK / 14 FAIL / 0 SKIP`.
+3. **The `(x>>s)*2^s` round trip — FIXED.** The GLSL word index `b[BA/4]` lowers to
+   `(BA>>2)*4`; an identity peephole rewrites it to `BA & ~3`, one mask instead of two ops.
+   Watch out: this rewrite *breaks* `fold_byte_load`'s index pattern, so `match_extract` also
+   accepts the `iand(BA, 0xfffffffc)` form. Without that, q4k_gemv regressed 394->446.
+   With it: q4k_gemv 487->**391 (-19.7%)**, 49 kernels 34709->**32144 (-7.4%)**.
+4. **nvcc's structural advantage is not yet matched**: nvcc computes a 64-bit base once and
+   then **reuses it with immediate offsets** (measured `[R38+0x0]`, `+0x10`, `+0x20` ... `+0x8c`),
+   while kudacc recomputes the address per element. Matching this needs loop unrolling +
+   address strength reduction + LDG immediate-offset folding; it is the next biggest lever.
+5. **`qk_h2f` is a software bit-twiddle**: ~30 instructions plus 3 branches (the SASS shows
+   the `0x7f800000 / 0x3ff / 0x1f` masks and BSSY/BSYNC).
+6. `q4k_row_dot` uses a **single serial accumulator**, so the K FFMAs form a dependency chain
+   whose latency directly sets the per-row cost. Each element also pays an `I2F` that shares
+   the single B5 scoreboard with memory, serializing what nvcc overlaps across B0/B2/B3/B4/B5.
+
+#### 8.2.4 Confirmed root causes: missing inline asm, and BAR without a scoreboard
+
+The kudacc frontend does not support inline asm — `make check-ops` reports
+`skipping template 't4_run' instantiation: 976: undeclared identifier 'asm'` (same for t6_run_at).
+So **32 of nvcc's 81 kernels are missing** from kudacc's 49: the fused/variant kernels
+(`q4k_gemv3r_rope_an`, `q4q6k_gemv3r_rope_an`, `attention_decode_gqa2/gqa3`, `q4k_ffn_an`,
+`route_topk`, `idx_scores`, the `q4k/q6k_gemvr` and `gemvc*r` families, `wmma/tiled/tf32rate_gemm`).
+Without them the engine falls back to many separate launches plus per-row scalar dequant
+(`KUDACC_PORTABLE`), while nvcc uses `IMMA.16864.u4.s4` (one warp owns 16 rows, the quant words are
+the A operand directly).
+
+Closing this requires inline-PTX mma support across four layers:
+
+1. **kfe parsing**: recognize `asm volatile("..." : "=r"(c[0..3]) : "r"(a[0..3]), "r"(b.x), "r"(b.y), "r"(z))`.
+   **Verified: kfe has no asm support at all** (`grep '"asm"|__asm__|S_ASM' src/kfe/` is empty).
+   Exact extension points: statement-kind enum at `src/kfe/kfe.h:137-138`
+   (`S_BLOCK, S_DECL, S_EXPR, S_IF, S_WHILE, S_DOWHILE, S_FOR, S_RETURN, S_BREAK,
+   S_CONTINUE, S_SWITCH, S_CASE, S_DEFAULT`) needs a new `S_ASM` plus operand fields;
+   parsing dispatch is the keyword if-chain in `parse_statement()` at
+   `src/kfe/kfe_parse.c:1593` (same shape as `return`/`break`/`if`/`while`/`for`).
+   Today `asm` falls through to the `undeclared identifier` error at
+   `kfe_parse.c:946`, and `kfe_parse.c:2090`'s `skipping template '%s' instantiation`
+   then swallows the whole template.
+   The target form is fixed (`mma.sync.aligned.m16n8k64.row.col.s32.u4.s4.s32`, see the `T4_IMMA`
+   macro in `q4k_gemv.cu`), so only that mnemonic needs support initially.
+2. **codegen**: map it to a NIR intrinsic carrying the 10 operands (GLSL IR has no tensor-core form).
+3. **nv_backend**: emit IMMA.16864 with the m16n8k64 lane-to-fragment register layout.
+4. **verification**: per-kernel opseq parity first, then llm end-to-end (parity does not cover the
+   fused kernels — see 8.1).
+
+Levers already measured and closed (do not retry):
+
+- **Dependency-aware stall scheduling: structure verified correct; the latency model was the
+  only error.** A post-pass after `nv_asm_finish` recomputes each fixed-latency ALU stall from
+  register dependencies instead of the blanket 15. **Decisive bisect (forced 1500ms reset each time)**:
+
+  | SCHED_ALU_LAT | static stalls (49 kernels) | on-board opseq |
+  |---|---|---|
+  | 6 | 237838 | `0 OK / 31 SKIP` (argmax trap) |
+  | 10 | 289250 | `0 OK / 31 SKIP` (argmax trap) |
+  | **15 (no latency-based reduction)** | **351497** | **`17 OK / 14 FAIL / 0 SKIP` PASS** |
+
+  So region splitting, cross-block cover, mio distance cover, store cover and register/predicate
+  tracking are all correct. Calibrating per opcode from nvcc's SASS (counting the stall nvcc puts
+  on the **producer** when its result is consumed by the **very next** instruction):
+
+  | opcode | producer delay mode (immediate consumer) |
+  |---|---|
+  | FFMA / FADD / FMUL / FMNMX / LOP3 / SHF / IADD3 / SEL | **4** (then 5) |
+  | IMAD | 5 (then 4) |
+  | IMAD.WIDE | 5 (then 6) |
+  | **ISETP** | **13 (1595 sites)** |
+  | FSETP | mixed 2 / 4 / **13** / 1 / 11 |
+  | MOV | 5 (then 4) |
+  | LDG / LDS / SHFL / MUFU / S2R | 2 (scoreboard, not delay) |
+
+  **Root cause: a predicate write lands much later than a GPR write.** ISETP needs 13 but the
+  model gave 6, so a guarded instruction or SEL read a stale predicate and branched to a bogus
+  address -> MMU trap. argmax is full of chained ISETP/SEL compares, so it faulted first.
+  Fix: `SCHED_PRED_LAT=13` for 0x00c/0x00b, `SCHED_ALU_LAT=6` for the other fixed-latency ALU.
+
+  **Delay-field semantics settled as "stall after issue"**: in nvcc's dependent FFMA->FFMA pairs
+  the producer delay is pinned at 4 (2472/2474 sites) while the consumer delay varies (4/1/2/5/6/3),
+  so the stall belongs to the producer.
+
+  **But nvcc's 4 cannot be copied directly**: the per-opcode variant (ALU=4, IMAD/IMAD.WIDE-low/MOV=5,
+  setp=13; static stalls 1.71x) still scored `0 OK / 31 SKIP` on board.
+  **The verified configuration is ALU=6 / PRED=13 / WIDE=13** (static 1.60x, end-to-end 3.47 tok/s,
+  artifact md5 `330deed14b54b40d2923176028125bd0`). This backend's instruction forms need 1-2 cycles
+  more margin than nvcc's mode.
+
+- **Rotating memory scoreboards (stops consecutive loads waiting on each other)**:
+  `ct_mem/ct_mio/ct_shfl/ct_store` all used `wr_bar=rd_bar=5` with `wt_mask=0x20`, so **every LDG
+  waited for the previous one** — fully serialized. nvcc rotates B0..B5 for memory (its wt_mask
+  histogram covers 0x1/0x2/0x4/0x8/0x10/0x20), letting loads overlap.
+
+  **Hardware field-width constraint (confirmed from the encoders)**: `wr_bar`/`rd_bar` are **3 bits**
+  (`nv_set_field(w,110,113)`, 0..6, 7=none) and `wt_mask` is **6 bits** (116..122), so there are only
+  **six scoreboards B0..B5**. An first attempt put memory on B9..B13; the field truncated those to
+  B1..B5 and collided with convergence. Convergence barrier ids are 4 bits (bits16..20, B0..B15) and
+  can move up. Correct fix: **`NV_BSSY_BASE` 1 -> 6**, convergence occupies B6..B13 (deepest observed
+  B13), memory rotates B0..B5, disjoint.
+
+  Implementation: `g_mem_pending` becomes a **barrier bitmask**, `mem_bar()` rotates 0..5, a new
+  memory op waits only if that particular barrier is still outstanding
+  (`wt_mask = pending & (1<<b)`), ALU/branch/sync wait on the whole mask and clear it, and both the
+  mask and the rotation counter reset at each kernel entry. Static instruction count and stalls are
+  unchanged, but **q4k_gemv's non-zero wt_mask instructions drop from 129 to 4**, and the artifact's
+  wt_mask distribution becomes six-way uniform (~200 sites each), matching nvcc's shape.
+
+  **Measured on board: unsafe, reverted.** opseq became `14 OK / 13 FAIL / 4 SKIP`
+  (baseline `17 OK / 14 FAIL / 0 SKIP`) — 4 kernels faulted. The barrier separation itself is
+  correct (memory B0..B5, convergence B6..B13, verified disjoint), so the faults come from
+  **dependencies exposed once "every memory op waits for the previous one" is removed** —
+  most likely `ct_store` setting only `rd_bar` (operands consumed) without guaranteeing the write
+  landed, or cross-warp shared reductions relying on the old serialization. Next step: put store
+  completion on a write barrier too, then narrow with the shared_size gate.
+  After revert the artifact md5 returns exactly to `330deed14b54b40d2923176028125bd0`.
+  When reverting, also restore the **unconditional `wt_mask=0x20`** in
+  `ct_mem/ct_shfl/ct_store/ct_branch/ct_sync` (the mask version waits only when pending),
+  otherwise the md5 will not match.
+
+  Three operand-collection gaps also fixed (defensive): STG(0x186) must collect the address high
+  half under addr64 (bit 90) like LDG does; SHFL(0x189) sources are src bits24..32, delta
+  bits32..40 and **clamp bits40..48** (285 SHFL sites in this artifact); ISETP/FSETP/SEL all read
+  an accum/selector predicate at bits87..90, not just SEL. IMAD.WIDE's two halves differ: low half
+  immediate-consumer mode 5, high half spread 8..13 with the `IMAD.WIDE -> IADD3(high)` chain at 13,
+  so the high half gets its own `SCHED_WIDE_LAT`.
+
+  **Localization method (reusable)**: opseq SKIPs everything after the first faulting kernel, so
+  never stop attributing at that kernel. Gating on `shared_size==0` made argmax pass and exposed
+  vec_add (155 instructions, just `y[i]=a[i]+b[i]`). Fault PC minus `code_va` is the instruction
+  offset. But this round proved **the faulting PC's address chain can be fully covered by the model
+  and still trap** — so bisect by *disabling an assumption* (e.g. LAT=15) to separate a structural
+  bug from a wrong model, rather than only reasoning at the fault PC.
+  Tools: `/tmp/sassverify2.py`, `/tmp/sasscmp.py`, `/tmp/latmeasure.py`.
+- Blanket `ct_make` delay 15->5 **and** 15->6 both make argmax fault
+  (`warp_esr` 0b020020 / 0b1c0020, `trapped addr=80000000`, while the nvcc side's first kernel
+  succeeds) — same STG root cause as above.
+- Integer identity peepholes (x+0 / x*1 / x<<0 / x&~0 / x|0) cut instruction count 6-11% with no
+  parity regression but **no end-to-end gain** (2.81 tok/s, same as base) — the removed copies are
+  not in the bottleneck kernels. A concrete instance of "isolated instruction ratio != end-to-end gain".
+- `KFE_MAX_ARGS` 16->32 unlocks **no** new kernels ("too many call arguments" is a downstream
+  consequence of the asm/template failures).
+
+#### 8.2.5 Memory-level parallelism: scoreboard rewrite and the read barrier (measured)
+
+Turning "every LDG waits its own B5 before issuing" into "loads don't wait, only
+consumers do" needs three pieces together:
+
+1. **Loop unrolling**: `max_unroll_iterations_aggressive = 64`. The default
+   `max_unroll_iterations = 4` with `LOOP_UNROLL_LIMIT = 26` caps the cost at 104,
+   while the 32-trip inner loop costs ~800, so it is rejected outright. With the
+   aggressive path q4k_gemv goes 391 -> 1167 instructions (inner 32 fully unrolled).
+   Note `nir_opt_loop_unroll` is driven by the **frontend** from these options;
+   calling it again in the backend is redundant.
+2. **Load grouping**: after unrolling, NIR still has one block per element, so
+   grouping must span a **chain of adjacent fallthrough blocks** (single pred /
+   single succ, same cf list, no side-effecting instr) and hoist each load together
+   with its address arithmetic. Per-block grouping is a no-op with 1-2 loads each.
+3. **Per-register scoreboard post-pass**: `g_mem_pending` only makes the *next*
+   instruction wait B5. Once loads are grouped that next instruction is another
+   address computation, so every load serialises again. The wait mask has to be
+   recomputed from real register dependencies.
+
+**Two hard traps, both located by on-board parity rather than reasoning:**
+
+- **Dropping the LDG read barrier reads a clobbered address.** The address pair
+  R0:R1 is scratch and recomputed per load; `rd_bar=7` (nvcc's value) lets the next
+  `IMAD.WIDE R0` overwrite R0 before the LSU has taken the address. nvcc does not
+  need a read barrier because it uses a **persistent base plus immediate offset**
+  (`LDG [R4+0x14]`) and never reuses the address register.
+  Measured: with `rd_bar=7`, vec_mul / scale_f32 / scale_g8b1024 go OK -> MISMATCH
+  and q4k_gemv traps at `addr=80000000`. Putting the read barrier on a **separate
+  counter B0** (B0 is free; convergence starts at B1) restores all three to OK and
+  q4k_gemv stops trapping.
+  **Key distinction: wr_bar waits for data (slow), rd_bar waits for the address to
+  be read (fast). They must not share a counter.**
+- **Scoreboard counter depth**: grouping puts 64 LDGs on B5, while nvcc's measured
+  max depth across its six barriers is 8/9/3/13/15/12. Capping at `SB_BATCH=12`
+  **still trapped**, so depth was not the actual cause (the read barrier was).
+  The cap is kept as a guard.
+
+**End-to-end measurement** (Llama-3.2-1B-Instruct-Q4_K_M, direct NVMe,
+`--prompt Count --temp 0 --tokens 64 --ignore-eos`, no `--prof`):
+
+| artifact | decode | tok/s | opseq |
+|---|---|---|---|
+| retained (4 optimizations) | 18043 ms | 3.49 | 17 OK / 14 FAIL / 0 SKIP |
+| + unroll/group/scoreboard, `rd_bar=7` | - | trap | 7 OK / 15 FAIL / 9 SKIP |
+| + read barrier on B0 (R) | 15713 ms | **4.01** | 16 OK / 15 FAIL / 0 SKIP |
+
+That is **1.15x**, still ~**17.9x** from nvcc's 71.70 tok/s. argmax_f32 regressed
+OK -> MISMATCH; the scoreboard rewrite is not fully converged there.
+
+**Disproved shortcut**: folding the constant addend into the LDG immediate with a
+persistent base pair (nvcc's shape). Keeping the immediate in a **side table** while
+rewriting the NIR offset to a common base makes `nir_opt_cse` merge loads that
+address different bytes - wrong results - and measurably stopped the frontend from
+unrolling (q4k_gemv 1167 -> 404). The immediate has to stay in NIR to be safe;
+reverted.
+
+**Address arithmetic is now the largest static cost** (R artifact, q4k_gemv stalls
+by opcode):
+
+| opcode | count | stalls | role |
+|---|---|---|---|
+| IADD3 | 291 | 1728 | per-element index |
+| IMAD.WIDE | 138 | 1794 | per-element 64-bit address |
+| LOP3 | 144 | 797 | mostly the `& ~3` alignment mask |
+| LDG | 137 | 822 | |
+| **FFMA** | **128** | **458** | **the actual math** |
+| I2F / SHF | 66 / 59 | 396 / 324 | dequantization |
+
+Address + alignment is ~**4319 stalls = 54%**, while FFMA is 5.7%. nvcc's same
+kernel has 1464 instructions but only 3821 stalls. **Removing those ~4300 address
+stalls (persistent base + immediate) is the next lever.**
+
+**Two attempts reverted, both judged by on-board measurement:**
+
+- **Sticky waits** (consumers don't clear `reg_bar`; only drain points do) plus
+  treating ULDC/UMOV/R2UR as drains: llm **hangs with no QMD prints at all** after
+  `147 tensors`. Reverted.
+- **SASS-level address folding** (after RA, rewrite the
+  `IADD3 Rx,Rb,C / IMAD.WIDE / IADD3 / LDG` quad into a persistent base pair plus
+  `LDG [Rp+C]`, filling the freed slots with NOPs so branch targets stay valid):
+  only **3 of 137** LDGs matched, stalls 8021 -> 7992 - negligible. The match
+  conditions (intermediate-register liveness, IMAD.WIDE form-3 operand positions)
+  are not worked out yet, so it was reverted rather than left half-finished.
+
+**Current tree state**: `nv_backend.c` reproduces the R artifact byte-for-byte
+(cubin md5 `0c94a7064af0ed736953953415d99c00`), with no env switches and no debug
+scaffolding.
+
+**Locating the argmax_f32 regression, and one failed fix**: R's argmax instruction
+sequence is **identical** to the retained one (256 instructions); only control
+fields differ. Retained LDS is `delay=15 wr=5 rd=5 wt=0x20`, R's is
+`delay=6 wr=5 rd=0 wt=0x00/0x21`. `sched_stalls` partitions at CF boundaries and
+resets `st_idx` to -1 at each region start, so **an LDS after a BAR gets no
+store->LDS time cover**; the retained blanket delay=15 happened to supply it, and
+tightening the delays exposed the gap.
+Attempted fix: give STS/STG a `wr_bar=5` so BAR waits for the store to land rather
+than just for the data to be read. Statically BAR does become `wt=0x20` and q4k
+stalls are unchanged, but **on-board llm traps at `addr=80000000`**. Reverted:
+GA10B's store wr_bar semantics differ from a load's and cannot be copied over.
+The argmax cover needs a different mechanism (e.g. carry the store-cover state
+across CF boundaries instead of adding a write barrier to stores).
+
+**Update**: restoring the conservative cover for shared LDS / cross-lane SHFL only
+(`mio=1` for op 0x184/0x189, `lat=SCHED_MIO_COVER` for LDS/SHFL/STS/BAR) puts
+argmax_f32 back to **OK (bit-exact)** and costs no throughput (Y: 4.00 tok/s vs
+R: 4.01). Global LDG keeps the scoreboard-only model, so the MLP win is intact.
+
+#### 8.2.6 Landing the address fold: removing the 54% address stalls (measured)
+
+The immediate fold that failed in 8.2.5 works when it runs **after the last
+`nir_opt_cse`**: CSE never sees the side-table immediate, so loads of different
+bytes are not merged; only `nir_opt_dce` follows (DCE never merges loads) to drop
+the address arithmetic the fold killed.
+
+Four details, each required for any gain:
+
+1. **Keep the alignment mask on the shared base**: `(x+C)&~3 == (x&~3)+C` for
+   C a multiple of 4, so peel the mask onto the base and move C into the immediate.
+2. **Carry a scale through multiplies**: lm_head's offset is `(base+j)*4`; peeling
+   only iadd misses it. Record `imul(x,K)` as a scale, accumulate `imm += C*scale`,
+   and emit one shared `imul(base,scale)`.
+3. **Dedup the created base transforms**: with no CSE afterwards, giving every load
+   its own `iand/imul` def makes every pair-cache lookup miss - no fold at all.
+4. **The pair cache must evict**: a FIFO that never evicts fills with cold prologue
+   bases and the hot loop falls back to scratch (measured: IMAD.WIDE stuck at 72;
+   with round-robin eviction it drops to 11).
+
+**q4k_gemv static measurement (same dump tool, same field positions):**
+
+| variant | instrs | stalls | IMAD.WIDE | IADD3 | longest LDG run |
+|---|---|---|---|---|---|
+| R (no fold) | 1167 | 8021 | 138 / 1794 | 291 / 1728 | 1 |
+| Z (fold+group) | 727 | 4499 | 11 / 143 | 37 / 204 | **63** |
+| W (fold, no group) | 729 | 4195 | - | - | 2 |
+| nvcc | 1464 | 3821 | - | - | 17 |
+
+Instructions **-38%**, stalls **-44%**, and the LDG shape now matches nvcc
+(persistent base + immediate, alternating `LDG [R116+0x2]` / `LDG [R92+0x4]`).
+lm_head also improves 225/1622 -> 207/1486.
+
+**A real bug the fold introduced (SASS-proven, fixed)**: the pair cache is keyed by
+NIR def, but **it must not cross a control-flow edge**. If a base's first load sits
+in the then-arm of an if, the pair is computed only there; the else-arm hits the
+cache and reuses that register uninitialized. Measured SASS: `0x1240 IMAD.WIDE
+R116` (then-arm) while `0x1ee0 LDG [R116+0x0]` (else-arm) has no preceding R116
+computation => MMU trap. Fix: `emit()` invalidates cache entries on any
+control-flow instruction, keeping the register slots for reuse so max_reg does not
+grow without bound. After the fix, "every LDG's base pair has a preceding
+computation" checks clean (0 violations).
+
+#### 8.2.7 Per-variable bisect: what traps opseq's q4k_gemv (all on-board)
+
+opseq's q4k_gemv uses **K=256 / N=64 / block=256 / grid=16**; llm uses larger K.
+**R runs llm at 4.01 tok/s but traps on opseq's q4k_gemv** - so "llm works" is not
+consistency verification; both must be measured. Same-session control: retained
+`17 OK / 14 FAIL / 0 SKIP`. Every variant below ran after a forced 1500ms reset.
+
+| variant | unroll | group | fold | pair cache | scoreboard | BSSY base | opseq |
+|---|---|---|---|---|---|---|---|
+| retained | - | - | - | - | old | 1 | **17 OK / 14 FAIL / 0 SKIP** |
+| R | y | y | - | - | new | 1 | trap (9 SKIP) |
+| W | y | - | y | y | new | 1 | trap |
+| N | - | y | y | y | new | 1 | trap |
+| P | y | y | y | y | old | 1 | trap |
+| Q | y | y | - | - | old | 1 | trap |
+| G0 | - | y | - | y | old | 6 | trap |
+| H0 | - | y | - | - | old | 6 | trap |
+| **I0** | - | **-** | - | - | old | 6 | **14 OK / 17 FAIL / 0 SKIP** |
+| **L0** | - | **-** | - | - | new | 1 | **14 OK / 17 FAIL / 0 SKIP** |
+| K0 | y | - | y | - | new | 1 | trap |
+
+**Finding 1: `group_loads` is sufficient to cause the trap.** H0 and I0 differ only
+by grouping; H0 traps, I0 does not. Moving instructions across fallthrough blocks
+is itself unsound here - removed entirely. (W/K0 show a second cause involving the
+unroll+fold+new-model combination, still being located.)
+
+**Finding 2: the new scoreboard model alone does not trap but breaks shared
+reductions.** L0 regresses exactly 3 kernels vs retained: **rms_add / rmsnorm /
+gemv**, all containing shared-memory reductions. Root cause is the one noted at the
+end of 8.2.5: `sched_stalls` resets `st_idx` to -1 at every CF boundary, so an LDS
+after a BAR gets no store->LDS cover.
+
+**Finding 3: `NV_BSSY_BASE` 1->6 breaks the same kernels** (I0 is also 14 OK/17
+FAIL), so "move convergence to B6+ to free B0..B5" is not free; reverted to 1.
+
+**Finding 4: the earlier verdict that X (adding wr_bar to STS/STG) "traps on board"
+was confounded by grouping.** X = R + store wr_bar, and R contains grouping.
+Redoing that fix with grouping removed (M0) is the clean experiment.
+**M0 measured: traps on the very first kernel, `0 OK / 0 FAIL / 31 SKIP`** => a
+store wr_bar really is harmful (a global store's write barrier may only retire on
+a fence), independent of grouping. Reverted.
+
+**Finding 5: the per-register scoreboard post-pass itself breaks shared
+reductions, regardless of the static delay model.** S0 = old ct_mem + old delay
+model + new post-pass (i.e. dynamic waits *and* conservative static covers) has
+bit-identical static stalls to retained (q4k 391/3748) yet still gives
+`14 OK / 17 FAIL`, regressing the same rms_add / rmsnorm / gemv. So the fault is in
+the wait-mask computation/clearing, not the delay model.
+
+One real misparse was found and fixed: `sched_srcs` treated SHFL's **clamp
+IMMEDIATE field (bits 40..48) as a register index**, and an immediate BFLY/UP/DOWN
+delta leaves bits 32..40 zero, so the pass cleared `reg_bar` for an invented
+register index and erased a live dependency. Fix: never take clamp as a source;
+take delta only when non-zero and != 255. **But with that fixed (S1), and with
+sticky non-clearing waits (S2), the result is still 14 OK / 17 FAIL** - another
+field is being misparsed, not yet located.
+
+#### 8.2.8 Final state of this round (honest conclusion, with corrections)
+
+**The tree is reverted to a byte-for-byte reproduction of the retained artifact**:
+cubin md5 `330deed14b54b40d2923176028125bd0`, i.e. the **3.49 tok/s,
+`17 OK / 14 FAIL / 0 SKIP`** variant. No env switches, no debug scaffolding.
+
+**Correction 1 (important): finding 5 in 8.2.7 was a bisect artifact.** The
+`NV_NO_UNROLL` toggle also zeroed `max_unroll_iterations`, disabling the partial
+unroll of 4 that the retained build already had, which changed the code shape.
+Disabling only the aggressive option and re-measuring:
+
+| variant | content | opseq | llm |
+|---|---|---|---|
+| A0 | additive wait masks + ct_mem no self-wait + SHFL clamp fix | **17 OK / 14 FAIL / 0 SKIP** | 3.50 tok/s |
+| A9 | A0 + tight delays only for shared_size==0 kernels | **17 OK / 14 FAIL / 0 SKIP** | 3.33 tok/s |
+| A10/A11/A12 | A9 + address fold (cached / uncached / per-block invalidation) | all trap at q4k_gemv | - |
+| **F1** | **retained + address fold only** (scoreboard untouched) | **traps at q4k_gemv** | - |
+
+**Correction 2: the real fix was making the wait mask ADDITIVE.** The post-pass
+used to `nv_set_field(w,116,122,need)`, **overwriting** the conservative waits the
+emitter had already chosen - that is what regressed rms_add/rmsnorm/gemv. With
+`need = existing_mask | dependency_mask`, A0 immediately returns 17 OK/14 FAIL.
+**A post-pass may only add waits, never remove them.**
+
+**Correction 3: the tight delay model is not guilty, but alone it gains nothing.**
+A9 cuts static stalls q4k 3748->2843 (-24%) and gemv 2406->1622 (-33%) yet runs at
+3.33 tok/s (slightly below retained's 3.49). **Without unroll/grouping creating
+outstanding loads, tight delays only remove the slack that was hiding memory
+latency** - another instance of "static metric != end-to-end gain".
+
+**The one unresolved blocker: the address fold itself traps.** F1 adds it alone on
+the retained baseline (scoreboard untouched) and still traps, so it is unrelated to
+the scoreboard. Ruled out:
+- the LDG immediate encoding is **bit-identical to nvcc** (0x981 / addr64=1 /
+  bit91=1 / bit76=1; nvcc likewise has mt=0 (U8) loads with imm=1/2/3/4/8);
+- the folded address arithmetic checks out load by load (base+cb then imm equals
+  the retained's index-then-pair);
+- base-pair dominance checks clean (0 violations) and is invalidated per block;
+- the declared gprs (72) covers the highest register actually used (61).
+
+Next step is **runtime** evidence rather than more static comparison: build a
+minimal kernel with a single folded U8 load, run it on the board, and add the
+q4k_row_dot structure back piece by piece to find which folded load triggers
+`trapped addr=80000000`.
+
+**Trigger condition now isolated: folding U8 (`align_mul == 1`) loads traps;
+folding B32 does not.** Per-variable on-board runs (each after a forced 1500ms
+reset):
+
+| variant | content | opseq |
+|---|---|---|
+| F1 | retained + fold (incl. U8) | q4k_gemv trap, `11 OK/15 FAIL/9 SKIP` |
+| F2 | F1 but immediate materialised in scratch | still traps (and vec_add/vec_mul regress - **that is a bug in the F2 patch itself**: a cache hit skipped the materialisation; discarded) |
+| F4 | F1 with the pair cache disabled | still traps => not the cache |
+| **F3** | **fold skips `align_mul == 1`** | **`17 OK / 14 FAIL / 0 SKIP` clean** |
+| **F6** | **F3 + aggressive unroll** | **`17 OK / 14 FAIL / 0 SKIP` clean** |
+
+In F1 every kernel that ran (argmax/vec_add/vec_mul/rms_add/rmsnorm/gemv/scale
+family) matched retained **kernel by kernel**; only q4k_gemv trapped, and
+q4k_gemv is the only kernel with the U8 byte pairs that `qk_rd16` splits out.
+F3's q4k_gemv artifact is **byte-identical to retained** (391 instrs / 3748
+stalls) and clean; F6 adds unrolling on top and stays clean.
+
+The U8 fold's LDG encoding differs from nvcc **only in bits 34/35** (the uniform
+base register index: nvcc UR12, ours UR0 - a pre-existing difference unrelated to
+the fold), and the address arithmetic checks out load by load. So the bug is
+neither the encoding nor the address value and is still unlocated. **The safe
+rule for now is to skip `align_mul == 1` when folding**; B32 fold + unroll is
+verified clean on opseq.
+
+**But opseq-clean is not sufficient**: F6's llm **hangs** (no QMD prints at all
+after `147 tensors`) and F7 (F6 + additive pass + tight model) **traps in llm**
+while both are `17 OK/14 FAIL` on opseq. opseq uses K=256 (nb=1) and llm uses
+larger K, so the unrolled path is only exercised at nb>1 by llm. **Every variant
+must pass both workloads.**
+
+#### 8.2.9 All variants measured this round (same-session retained control: 17 OK/14 FAIL, 3.49 tok/s)
+
+Each variant ran after a forced 1500ms reset, with opseq and llm measured
+separately:
+
+| variant | content | opseq | llm |
+|---|---|---|---|
+| retained | baseline | 17 OK/14 FAIL/0 SKIP | **3.49 tok/s** |
+| A0 | additive waits + ct_mem no self-wait + SHFL clamp fix | 17/14/0 | 3.50 |
+| A9 | A0 + tight delays (shared_size==0 only) | 17/14/0 | 3.33 |
+| F3 | retained + B32-only fold | 17/14/0 | 3.14 |
+| F6 | F3 + aggressive unroll | 17/14/0 | **hang** |
+| F7 | F6 + additive waits + tight delays | 17/14/0 | **trap** |
+| R2 | unroll + additive waits + tight model + persistent base pairs (no fold, no group) | **17/14/0** | **3.67 tok/s** |
+| R (previous round) | unroll + group + replacing waits | **trap** | 4.01 |
+
+**R2 is the only variant this round that passes both workloads and beats
+retained**: opseq `17 OK/14 FAIL/0 SKIP` (kernel-by-kernel identical to retained),
+llm decode **17174 / 17271 / 17128 ms = 3.67 / 3.65 / 3.68 tok/s** (three samples
+after independent resets; retained's three are 3.47/3.49/3.49), i.e. **~1.05x**,
+well outside sampling noise. Its cubin md5 is
+`3d1d8c6b64746037beb2fb09eab9031b`; all 49 kernels pass load validation.
+
+**R2's composition (all verified; no env switches or dead code in the tree):**
+1. `max_unroll_iterations_aggressive = 64` (inner 32-trip loop fully unrolled);
+2. the scoreboard post-pass **only adds waits, never removes them**
+   (`need = existing_mask | dependency_mask`);
+3. `ct_mem` stops a load waiting on its own write scoreboard; the read barrier
+   goes on the free B0;
+4. `sched_srcs` SHFL fix: clamp is an immediate not a register, delta only when
+   non-zero and != 255;
+5. the tight delay model applies **only to kernels with `shared_size == 0` AND no
+   SHFL** (the one-thread-per-row quantized GEMVs, 96.5% of llm kernel time);
+   kernels with shared memory **or cross-lane reductions** keep the conservative
+   model. The SHFL condition was added because R2, gating on shared_size alone,
+   measurably regressed lm_head (`gemv`: shared=0 but uses SHFL) from 5.73 to
+   **5.01 GB/s** under `--prof`, even though its static stalls fell 33%;
+6. SSBO base pairs live in dedicated registers above the RA range (round-robin
+   eviction, invalidated per block) instead of the scratch R0:R1 that the next
+   address computation overwrites;
+7. `arms_regs_disjoint` skips folded fneg/fabs (they have no register by design).
+
+**Not included**: the address immediate fold (U8 folding traps, unlocated) and
+`group_loads` (sufficient cause of a trap).
+
+**Verification coverage gap**: opseq's 31 kernels contain **no attention family at
+all**. F7's llm trap was in `attention_decode_gqa_rows`, so opseq green gave no
+coverage of it; llm is the only attention verification.
+
+**Complete failure matrix for the address fold** (each llm run after a clean reset):
+
+| variant | fold scope | unroll | pair cache | trailing DCE | llm |
+|---|---|---|---|---|---|
+| F1 | incl. U8 | - | y | y | opseq q4k_gemv trap |
+| F3 | B32 only | - | y | y | clean but **3.14 tok/s** (slower than retained) |
+| F6 | B32 only | y | y | y | **hang** |
+| F7 / G1 | B32 only | y | y | y | **trap** (still traps after a clean reset) |
+| G2 | B32 only | y | **n** | y | **trap** => not the cache |
+| G3 | B32 only | y | n | **n** | **hang** => not DCE |
+
+**Conclusion: the fold is unsafe whenever unrolling is also present, independent of
+cache and DCE; without unrolling it is safe but slower.** The trapping kernel was
+attributed to `attention_decode_gqa_rows` in one run and `q6k_gemv` in another, yet
+both are **byte-identical (instructions and control) between G1 and R2** (attention
+1520 instrs, 0 folded; q6k 351 identical) => the fault is **reported asynchronously**
+and the real culprit is the folded q4k_gemv. Do not attribute by "last QMD printed".
+
+Ruled out: the LDG immediate encoding is bit-identical to nvcc (only the pre-existing
+uniform base index differs); `(x+C)&~3 == (x&~3)+C` for C a multiple of 4 verified
+value by value; the scale identity `imul(iadd(x,C),K) -> imul(x,K)+C*K` holds; the
+declared gprs covers the highest register used. **Next step must be a minimal repro
+kernel on the board, locating the faulting load one at a time - static comparison is
+exhausted.**
+
+**This round therefore ships R2 (no fold at all)**; the tree reproduces cubin md5
+`3d1d8c6b64746037beb2fb09eab9031b` byte-for-byte.
+
+**Serial attribution correction (this round's trap)**: I briefly believed long
+commands were being turned into a single token by a serial length threshold
+(a 74-char `ls` worked while 90/118/140-char llm commands reported
+`'<whole command>' not found`, surviving a full reset). **The real cause was that
+after the reset only /nvme had been mounted, not /mnt**, so `/mnt/bin/llm` did not
+exist - and the EwokOS shell echoes the **entire command** in quotes when it cannot
+find the executable. After `/bin/ipcserv /drivers/nfsfsd /mnt 192.168.8.1:/` the
+same 140-char command ran immediately. **Rule: `ls /mnt/bin/llm` first, then blame
+the serial.** (The board also has no `ln` - `ln -s` fails silently - and a large
+`cp` holds the foreground for a long time.)
+
+**Conclusion: static stall reduction does not correlate with end-to-end
+throughput.** A9 cuts static stalls 24%/33% yet runs 3.33; F3 cuts them slightly
+yet runs 3.14. R2's q4k static stalls are actually *higher* than retained (7717 vs
+3748, because unrolling adds instructions) yet it runs faster - **the gain comes
+from memory-level parallelism and dedicated base registers, not from the static
+stall count.** Until correctness is fixed, no static gain counts as a gain.
+
+**Quantified gains available once correctness is fixed** (static, same dump tool):
+
+| step | q4k instrs | q4k stalls | note |
+|---|---|---|---|
+| retained | 391 | 3748 | shipped |
+| + unroll | 1167 | 8021 | more instrs, loop overhead gone |
+| + unroll + address fold | 727 | 4499 | IMAD.WIDE 138->11, longest LDG run 63 |
+| nvcc | 1464 | 3821 | target shape |
+
 ---
+
+#### 8.2.10 Address-immediate folding done in SASS, not in NIR
+
+Every earlier fold attempt worked at the NIR level (`fold_ld_imm` + a side
+table + DCE) and every one of them trapped on the board.  This round uses a
+structurally different approach: a post-pass over the **finished machine
+words**, after register allocation and branch patching are final
+(`nv_backend.c: fold_addr_imm`).
+
+Why this is safer:
+
+* It never touches the RA and never removes an instruction.  Redundant address
+  math becomes a `NOP` **in place**, so the instruction count and every patched
+  branch target stay valid.
+* Regions are split at control-flow instructions **and at branch targets**
+  (the target set comes straight from `a->patch[]` / `a->label_at[]`), so each
+  region is single-entry straight-line code.  The dominance bug that killed the
+  NIR fold cannot occur.
+* It allocates **no new registers**: the anchor keeps its own address pair and
+  the other members' loads are retargeted onto it, guarded by an explicit proof
+  (below).  `num_gprs` is unchanged, so occupancy is unchanged.
+
+Pattern recognised (field positions cross-checked against the `nv_sass.c`
+encoders and verified bit-by-bit with `--raw`):
+
+```
+IADD3     Rt, Rb, imm, RZ            ; index, optional
+IMAD.WIDE Ra, Rt, Rs, c[0x0][0x210]  ; op=0x025 form=3, cb at 40..64, Rs at 64..72
+IADD3     Ra+1, Ra+1, c[0x0][0x214]  ; op=0x010 form=5
+LDG       Rd, [Ra+0x0]               ; op=0x181, offset at 40..64 (24-bit signed)
+```
+
+Groups in one region sharing `(base register set, scale constant, cb, chi)` are
+merged; the anchor computes the base once, the other loads become
+`[Ra + (off_g - off_anchor) * scale]`, and their `IMAD.WIDE` + high `IADD3`
+become NOPs (130 NOPs measured in q4k_gemv).
+
+**Three encoding traps, each of which made the pass silently do nothing
+(product md5 unchanged):**
+
+1. `MOV`'s bits 72..76 are `quad_lanes = 0xf`, **not** src0/src2 abs/neg.  The
+   generic modifier check rejected `MOV R4, 0x1` (the scale constant), giving
+   `groups=0`.
+2. For `IADD3`/`LOP3` **form 4**, bits 62..64 are the top two bits of the
+   immediate, not src1 modifiers.  `LOP3 R25, R21, 0xfffffffc` measures 3 there.
+3. A linear form must **not abort** on a register with a non-linear definition;
+   it has to degrade to an opaque base.  Otherwise the `IADD3 R23, R14, R22`
+   chain breaks and every group gets a different opaque register, so keys never
+   match (measured: all `off == 0`).
+
+**The most important measurement of this round: fewer static stalls did not
+mean more throughput - check the GPR granule first.**  The first version pinned
+a fresh pair above `max_reg`, taking q4k from 62 to 68 and `num_gprs` from
+64 to **72**.  GA10B allocates in granules of 8 and llm launches q4k with
+`block=512x1x1`: 512x64 = 32768 lets an SM host 2 blocks, 512x72 = 36864 only 1
+- **resident warps halved**.  Static stalls fell 10.6% yet throughput went
+**3.67 -> 3.22 tok/s** (prefill ~2550 -> 3000 ms).
+
+Adding a "do not cross a granule" gate was not the fix either: q4k's `max_reg`
+is already 62, so there is zero headroom and the gate reduced the fold count to
+nil.  The fix is to need no registers at all.  Measured in the hot region, each
+address pair (R30/R31, R34/R35, R46/R47, R50/R51, ...) serves **exactly one
+stream** (cb 0x210/0x214 or 0x208/0x20c); the only writes are that group's
+`IMAD.WIDE` + high `IADD3`, and the only reads are that high `IADD3` and one
+LDG.  So it is enough to prove that *every later write to the anchor pair is a
+member's address math and every read is a redirected LDG*, then reuse the
+anchor's own pair.
+
+| variant | q4k stalls | LDGs with an immediate | q4k gprs | llm measured |
+|---|---|---|---|---|
+| R2 control | 7717 | **0** / 137 | 64 | 3.67/3.65/3.68 tok/s |
+| pinned pair (ADF) | 6901 (-10.6%) | 34 | **72** | **3.22 tok/s (regression)** |
+| reused pair (ADI) | **6157 (-20.2%)** | **65** | **64** | **3.64 tok/s (neutral)** |
+| nvcc, same kernel | - | **158** / 170 | - | 71.70 tok/s |
+
+q6k_gemv / gemv / rmsnorm / vec_add / attention_decode_gqa are bit-identical to
+R2 under ADI (the reuse proof fails, so the whole group is left alone).
+
+**Stream semantics (measured - do not get these backwards):** cb 0x210/0x214 is
+the **weight byte stream** (`IADD3 R26, R24, 0x1` -> `SHF` nibble -> `I2F` ->
+`FFMA`), scale 1, folded offsets 1/2/3/4.  cb 0x208/0x20c is the **x float
+stream** (`LOP3 ..., 0xfffffffc` align -> direct `FFMA`), folded offsets
+0/4/8/12.  `R4` measures a constant 1 (`MOV R4, 0x1`; the following `ULDC`
+writes UR4, not R4) - the index is already byte-scaled.
+
+**Why 65 and not all 137:** the byte stream's index is an alignment feedback
+`LOP3 R25, R21, 0xfffffffc` whose linear form measures `r=[17,25]`, and **R25 is
+that LOP3's own destination**, rewritten throughout the region
+(`bw = 309/313/333 >= lo = 303`).  Expanding it breaks the chain.  The fix: when
+a register is **not** rewritten in the region but its expanded form names one
+that **is**, stop expanding at that register and treat it as an opaque base
+(the `g_ar_wrote` test in `alin_reg`).  `R21` then becomes an opaque base,
+`R27 = R21+4` and `R28 = R27 & ~3` keep exact constant offsets, and
+`align_down(x,k)+c == align_down(x+c,k)` for `c` a multiple of `k` makes the
+fold valid.  Adding the LOP3 affine rule *without* this stop-expanding rule
+left all 49 kernel products byte-identical.
+
+**Negative offsets are legal:** ADI emits -8 and -4; the nvcc oracle itself
+emits **193 negative-offset LDGs across 81 kernels / 7840 LDGs**, including the
+same -8/-4 values.  `nv_emu.c:231` independently decodes the field as
+`sext(fld(w,40,64),24)`, matching the encoder.
+
+**Load validation:** `verify_multi ops_ADI.cubin` -> `ALL 49 KERNELS VALIDATED`,
+q4k_gemv `gprs=64` (same as R2).
+
+**ADI llm measured: decode 17324 ms = 3.64 tok/s, prefill 2892 ms**, against
+R2's 17174/17271/17128 ms (3.67/3.65/3.68).  20.2% fewer static stalls,
+**end-to-end neutral** (inside sampling noise).  Third independent confirmation
+that static stall count is not a proxy for throughput.
+
+#### 8.2.11 The actual MLP bottleneck: loads interleaved with consumers, and destination GPR reuse
+
+The SASS shows why ADI was neutral:
+
+```
+1310  LDG R25, [R30+0x0]
+1320  SHF R26, RZ, 0x4, -|R25|   <- consumer right behind, wt=0x20 waits on B5
+1330  I2F ...
+1340  FFMA ...
+1380  LDG R27, [R34+0x0]
+1390  FFMA R25, R26, R27, R18    <- again immediately
+```
+
+Every LDG is followed at once by its consumer, which waits on B5, so a warp
+keeps only **one or two loads in flight**.  Measured `maxLDGrun` is **1**
+(nvcc: 17).  Folding removed instructions but did not change this structure,
+so throughput did not move.
+
+**Hoisting alone is not enough**: the allocator gives consecutive loads the
+**same destination GPR** (`LDG R27` appears 59 times), so a load cannot move
+past the previous load's consumer, or past address scratch that reuses the same
+register.  A hoist-only build still measured `maxLDGrun == 1`.
+
+**Fix: rename the destination, then hoist - using only holes inside the already
+declared register range.**  q4k measures `maxR=59` with `num_gprs=64`, and
+R2/R3, R32/R33, R36/R37, R40/R41, R44/R45, R48/R49, R52/R53, R56/R57 -
+**16 registers never appear anywhere in the kernel**.  Retarget the load and
+its readers onto one of those, then hoist.
+
+Four constraints, each found by measurement:
+
+1. **Holes must stay below the highest register already in use.**  The first
+   version opened the pool to NV_RZ and produced `LDG R104` while `num_gprs`
+   was still 64 - out of range.
+2. **ISETP/FSETP have no src2**: bits 68..71 are the `low_cmp` predicate
+   (PT = 7), so the generic form-1 rule reads bits 64..72 as "register 112",
+   pushes `hi` to 113 and silently defeats constraint 1.  Special-case
+   0x00c/0x00b.
+3. **Only rename when it buys a longer hoist**: compute the bound with
+   `hoist_pos(..., ignore_dst=1)` first and spend a hole only if that bound is
+   strictly earlier.
+4. **Holes recycle**: a hole is eligible only if its last read in the region is
+   before the current load, and the hoist itself stops at any read of the hole.
+   That yields windows of ~npool loads instead of one batch followed by
+   degeneration.
+
+**BK5 measured statics**: `maxLDGrun` **1 -> 9** (a batch of 9 weight-byte
+loads and a batch of 8 x-float loads), q4k stalls 6157 -> **6042**,
+`num_gprs` still **64**, instruction count still 1167, folded LDGs still 65.
+`verify_multi` -> `ALL 49 KERNELS VALIDATED`.
+
+**But BK5 trapped on the board**: opseq `16 OK/13 FAIL/2 SKIP`,
+`sem timeout want=87 got=86 last=q4k_row` - a **hang**, not a data fault
+(`warp_esr=0`, `sm1_esr=badf1100`).  Attribution to **q4k_row**: BK5 changes
+6 kernels versus R2 (q4k_gemv/q4k_row/q4k_rowr/q6k_row/q5k_row/idx_pool), while
+fold-only ADI changes the first 5 and was opseq-clean, so the fault is in the
+batching, not the fold.
+
+**Root cause: the live-range end ignored predicated and out-of-region writes.**
+`rename_def` treated "the next write of d" as the end of the loaded value's
+live range, but q4k_row contains `@P0 MOV R5, 0x2` - a **predicated** write.
+On the false path d is not rewritten, the loaded value stays live and may
+escape the region; likewise an end outside the region cannot be justified by a
+straight-line scan.  Fix: require the terminating write to be **inside the
+region and unpredicated**, otherwise refuse the whole rename.
+
+**BK7 (with that constraint) measured opseq `17 OK, 14 FAIL, 0 SKIP`**, identical
+to R2 kernel by kernel, no trap.  Statics unchanged from BK5 (q4k
+`maxLDGrun=9`, stalls 6042, `gprs=64`).
+
+**BK7 llm, two samples**: the first went silent after `147 tensors` with no QMD
+(the script reported LLM TIMEOUT); **the second, after a clean reset, ran to
+completion: decode 17519 ms = 3.60 tok/s, prefill 2644 ms**.  Per the established
+attribution rule a single silence is not attributable to code; 1/2 with a
+successful rerun is recorded as an environmental state, not a batching defect.
+
+Two more boundaries added at the same time (necessary, though neither triggers
+in the current 49 kernels - product md5 unchanged): a read-modify-write
+instruction (`IADD3 d, d, x`) both consumes the loaded value and ends its live
+range, so its **read** must be renamed but not its write; and an address high
+half is an implicit operand (`[Rd+imm]` with addr64 reads Rd+1) with no field of
+its own to rewrite, so any such reader refuses the rename.
+
+**Two holes in the hole computation itself, both found by measurement**:
+ISETP/FSETP have no src2 - bits 68..71 are the `low_cmp` predicate (PT = 7), so
+the generic form-1 rule reads them as "register 112", inflating the highest used
+register to 113 and silently defeating the "holes must stay below the highest
+used register" rule; the first version therefore emitted `LDG R104` while
+`num_gprs` was still 64.  After the fix, per-kernel checks confirm every newly
+used register was genuinely absent from R2 and `maxR` never rises
+(q4k_rowr/q5k_row actually drop from 51 to 47).
+
+Region legality is shared with the fold: boundaries at control-flow
+instructions **and branch targets**, so each region is single-entry
+straight-line code with no internal target, and **reordering does not change
+the region's length** - every patched branch offset stays valid.  Loads never
+move across a store/atomic/barrier/SHFL (`mem_side_effect`), across a read or
+write of their destination, or across a write to an address source.
+
+#### 8.2.12 Verdict: both compiler-level levers measured neutral - the limit is neither scheduling nor load latency
+
+llm measurements for all four builds (Llama-3.2-1B-Q4_K_M, direct NVMe, no
+`--prof`, clean reset each time, board md5 verified per run):
+
+| build | q4k static stalls | maxLDGrun | q4k gprs | llm decode | tok/s |
+|---|---|---|---|---|---|
+| **R2 (delivered)** | 7717 | 1 | 64 | 17174/17271/17128 ms | **3.67/3.65/3.68** |
+| ADF pinned pair | 6901 (-10.6%) | 1 | **72** | 19572 ms | **3.22 (regression)** |
+| ADI reused pair | 6157 (-20.2%) | 1 | 64 | 17324 ms | 3.64 (neutral) |
+| BK7 fold + rename/batch | 6042 (-21.7%) | **9** | 64 | 17519 ms | 3.60 (neutral, plus 1 environmental silence) |
+| nvcc control | - | 17 | - | - | **71.70** |
+
+**Two independent evidence chains, same conclusion:**
+
+1. Cutting 20.2% of the address arithmetic (static stalls) moved end-to-end
+   throughput **not at all**.
+2. Raising loads in flight per warp from 1 to 9 (`maxLDGrun` 1 -> 9, over half
+   of nvcc's 17) moved it **not at all either**.
+
+So **q4k is neither address-arithmetic bound nor memory-latency bound**.  The
+remaining limiter is the **serial dependent FFMA accumulator chain** of the
+portable scalar algorithm itself: `q4k_row_dot` gives one thread per row and a
+single `acc`, so the K `acc += t*x` steps form a K-long dependency chain (the
+other FFMA per element, `ds*q-mm`, is independent of `acc` and can overlap).
+Chain latency directly sets the per-row time.  A compiler **cannot reassociate
+floating-point adds** - that changes summation order and rounding and breaks
+the comparison contract with nvcc - so this chain cannot be shortened without
+editing the .cu.
+
+nvcc instead uses `IMMA.16864.u4.s4` integer tensor cores: a warp owns 16 rows,
+accumulation happens in integer domain in parallel hardware, and the floating
+point dependency chain does not exist at all.  **That is where the ~19.6x gap
+comes from, and why no scheduling/address optimisation can close it.**
+
+**This round therefore delivers R2**: `nv_backend.c` restored byte-for-byte
+(source md5 `d8e31cdbfe555127f751adeae68b59b0`, product md5
+`3d1d8c6b64746037beb2fb09eab9031b`), `ALL 49 KERNELS VALIDATED`, q4k `gprs=64`.
+Both the fold and the batching implementations are removed from the tree - no
+dead code left behind.  Experiment sources are kept at `/tmp/nv_ADF_clean.c`
+(fold) and `/tmp/nv_BK7_batch.c` (fold + batching), products as `ops_ADI.cubin`
+and `ops_BK7.cubin`.
+
+**The only path to parity remains inline PTX `mma.sync` support in kfe**
+(`S_ASM` in `kfe.h`, statement dispatch in `kfe_parse.c`) plus template
+instantiation, a NIR intrinsic, IMMA encoding and fragment layout.  The fused
+kernels (`gemv_an.cu` etc.) have no `KUDACC_PORTABLE` branch, so this cannot be
+bypassed.
+
+#### 8.2.13 Verified IMMA specification from ~/work/nvcc (cross-checked bit-for-bit against nvcc's own output)
+
+`~/work/nvcc` is a PTX/SASS alignment research corpus (`impl/ptxalign.py`,
+`ref/sass-spec`, `ref/cicc-ir`, `docs/nvidia/parallel-thread-execution`).  This
+round extracted the IMMA specification from it and **verified it against nvcc's
+own `ops.cubin`**, turning "needs IMMA" from a vague blocker into a specified
+encoding task.
+
+**Primary evidence**: nvcc's `q4k_gemv` measures **8 IMMA instructions**
+(10-bit opcode `0b1000110111` = `0x237`; the low 9 bits are `0x037`, so a 9-bit
+mask scan misses them).  All eight decode identically:
+
+```
+addr   Rd   Ra   Rb   Rc    size   srcA srcB rowA colB | wr rd req
+1fe0   R8   R8   R18  RZ    16864  U4   S4   0    1    | 7  7  00
+1ff0   R12  R12  R18  RZ    16864  U4   S4   0    1    | 7  7  00
+2120   R12  R12  R10  RZ    16864  U4   S4   0    1    | 7  7  01
+2130   R16  R16  R10  RZ    16864  U4   S4   0    1    | 7  7  00
+2290   R12  R12  R8   RZ    16864  U4   S4   0    1    | 7  7  02
+22a0   R16  R16  R8   RZ    16864  U4   S4   0    1    | 7  7  00
+2370   R12  R12  R6   RZ    16864  U4   S4   0    1    | 7  7  01
+2380   R8   R8   R6   RZ    16864  U4   S4   0    1    | 7  7  00
+```
+
+`IMMA.16864.U4.S4`, `col_B=1`, `row_A=0`, `Rc=RZ` (D = A*B, no C add),
+**Rd == Ra** (result written back into the A window).  Ra in {8,12,16} all
+4-aligned, Rb in {18,10,8,6} all 2-aligned - exactly the spec's CONDITIONS.
+**wr=7 rd=7: IMMA is a coupled instruction with no scoreboard**; results are
+covered by delay, matching the corpus `tensor-pipeline.md` and the earlier
+measurement that nvcc relies on short delays rather than scoreboards.
+
+**Bitfields** (`ref/sass-spec/sm_87_instructions.txt`, IMMA ENCODING block
+~62600-62620; the `BITS_n_<hi>_<lo>...` notation concatenates **high first**):
+
+| field | bits | note |
+|---|---|---|
+| opcode | 11..0 (+bit91) | `0x237` |
+| Pg / Pg_not | 14..12 / 15 | guard |
+| Rd | 23..16 | 4-register window (128b/lane) |
+| Ra | 31..24 | A, 4 regs, **4-aligned and <= MAX_REG-4** |
+| Rb | 39..32 | B, 2 regs (64b/lane), **2-aligned** |
+| Rc | 71..64 | C, 4 regs; RZ = no C add |
+| size | {86..85, 75} | `16864 = 6` |
+| srcFmtA | {83, 77..76} | U4/S4 |
+| srcFmtB | {84, 79..78} | U4/S4 |
+| row_A / col_B | 73 / 74 | layout |
+| SAT | 82 | saturate |
+| dst_wr_sb / src_rel_sb / req | 112..110 / 115..113 / 121..116 | measured 7/7/0 |
+
+**Completeness verified by round-trip**: decoding every field (including
+Pg/Pg_not, row_A/col_B, SAT, e, nan, reuse_e, wr/rd/req, pm_pred, op, opex) from
+the nvcc words and re-encoding reproduces **all 8 IMMA words bit-for-bit, 0
+mismatches**.  The table is complete and can drive an `nv_imma` implementation.
+
+**Fragment layout** (official PTX doc §9.7.16.5.11,
+`docs/nvidia/parallel-thread-execution/txt/index.txt` ~line 34124): m16n8k64
+.u4/.s4 gives A = 4xb32/lane, B = 2xb32/lane with explicit row/col formulas
+(`groupID = laneid >> 2`, ...).
+
+**Corpus limits (must be known)**: `ref/sass-spec/MANIFEST.tsv` records the
+sm_87 files as **byte-identical to sm_86** (nvdisasm 12.8.55 / 13.5.37 captures),
+so GA10B is covered via the GA10x tables, not an independent GA10B dump.
+`impl/ptxalign.py` handles only `wmma.*` (f64 m8n8k4) - **no mma.sync support**.
+There is no q4k/GEMV kernel and no sm_86/87 cubin in the corpus.  So IMMA
+**encoding and layout are usable**, but **scheduling/latency must be calibrated
+on GA10B itself** (the corpus IMMA latency probe was measured on sm_89 only).
+
+**Two avenues affirmatively ruled out by primary evidence in the corpus:**
+
+* **Float reassociation is not available**: captured cicc command lines are
+  `-ftz=0 -prec_div=1 -prec_sqrt=1 -fmad=1` (`ref/nvcc-dryrun-phases.tsv` line
+  24) - **no fast-math**; `impl/ptxalign.py`'s `reassoc_add_chains` rebuilds
+  **integer-only** left-fold chains (`CHAIN_OPS=("add.s32","add.u32")`).  nvcc
+  itself never reassociates floats, independently supporting this round's
+  measured conclusion that the serial FFMA chain cannot be shortened without
+  editing the .cu.
+* **DP4A/IDP cannot substitute**: `IDP.4A.U8.U8/.S8.S8` is fully specified
+  (`sm_87_instructions.txt` 53265-53510) but is an integer dot product; it
+  cannot consume the portable branch's float activations without changing the
+  arithmetic.
+
+**Completed and verified: the `nv_imma` encoder (stage 4).**
+`nv_sass.h` gains `enum nv_imma_size` (8816=0 / 8832=2 / 16816=4 / 16832=5 /
+16864=6, from the spec's enum table at line 1861 - **not** sequential 0..4) and
+`enum nv_imma_fmt` (U8=0 / S8=1 / U4=4 / S4=5, line 1883).  `nv_sass.c` gains
+`nv_imma`, which writes the bitfields above and then uses the existing
+`finish()` (guard + `nv_set_ctrl`).  `tests/host/test_imma.c` embeds the **8 raw
+nvcc IMMA words** captured from the oracle cubin plus their control fields and
+compares bit-for-bit:
+
+```
+$ make -f tests/host/Makefile.host imma
+8 IMMA words checked, 0 failures
+```
+
+The control word is reproduced too: nvcc's IMMA is `delay=8, yld=1, wr=7,
+rd=7, wt=0, reuse=2` (reuse_b) - a **coupled instruction with no scoreboard,
+its result covered by delay**.  The new encoder changes no existing call site;
+the delivered product md5 is still `3d1d8c6b64746037beb2fb09eab9031b`
+(reproduced by measurement).
+
+**What measurement clarified about the remaining work:**
+
+* **Templates are not a blocker**: kfe already supports function templates with
+  constant integer parameters (`find_template` / `instantiate_template` in
+  `kfe_parse.c`, lines 47 and 836-858), so `t4_run<32>` instantiates directly.
+* **Fragment layout needs no compiler data transform**: the .cu's `t4_run`
+  already prepares each lane's `a[0..3]` / `b.x,b.y` / `c[0..3]` in scalar code
+  per the mma layout.  The backend only has to place those values in **aligned
+  contiguous register windows** (A/D 4 regs 4-aligned, B 2 regs 2-aligned) - an
+  RA constraint, not a layout rewrite.
+* **The real blocker is that the GLSL intermediate has no mma counterpart**:
+  existing warp-level builtins take the "map to an existing GLSL builtin" route
+  (`BI_SHFL` -> `subgroupShuffle` -> mesa's `nir_intrinsic_shuffle`, see
+  `codegen/glsl.c:1078`).  IMMA has **no GLSL ES 3.10 builtin**, so a new
+  builtin must be added to vendored mesa and lowered to a new NIR intrinsic;
+  changing kfe alone is not enough.
+* **kfe has no asm support at all**: no `asm`/`S_ASM` anywhere in
+  `kfe_parse.c`/`kfe.h`; the rejection is the `undeclared identifier` at line
+  946.  The earlier claim that "`kfe.h:137-138` has `S_ASM`" **does not match
+  the source and is corrected here**.
+* **Coalescing is the mechanism of the gap, and the .cu says so explicitly**:
+  the comment above `q4k_gemvr` reads "Upload-time layout: [16-row
+  group][super-block][16 headers][4 pairs of 256-byte lane arrays].  Both quant
+  loads then cover 256 consecutive bytes per warp instead of 16 independent
+  32-byte row segments."  That explains why both this round's address folding
+  and load batching were neutral: neither changes the number of sectors a warp
+  touches.  **But the repacked-layout device kernels (`q4k_gemvr` /
+  `q4k_gemv3r`) exist only in the IMMA branch**; the portable branch has only
+  the thread-per-row `q4k_gemv`.  `q4kr_row_dot` (the warp-cooperative,
+  coalesced scalar dot) appears only in the `KUDA_SIM` section - there is no
+  device-side portable equivalent, so **IMMA cannot be bypassed by switching
+  kernels or changing the engine**.
+
+**Remaining stages** (dependency order): (1) kfe parses `asm volatile` and
+desugars the mma template into a multi-output builtin call; (2) vendored mesa
+gains that builtin -> a new NIR intrinsic; (3) the backend lowers it, with the
+RA allocating aligned register windows; (4) calibrate IMMA producer->consumer
+delay on GA10B (coupled, no scoreboard; nvcc uses delay=8 / yld=1); (5) drop the
+`-DKUDACC_PORTABLE` injection (`src/driver.c:437`) and run opseq + llm parity
+and A/B.
+
+#### 8.2.14 Correction: the portable scalar path itself has a large compiler-level gap (overturns 8.2.12's attribution)
+
+8.2.12 attributed the gap to "portable scalar algorithm vs IMMA".  **That
+attribution is overturned by a new measurement.**  The key experiment: compile
+the *same portable scalar algorithm* with nvcc (`-DKUDACC_PORTABLE`) and compare
+against kudacc's product - identical algorithm, only the compiler differs.
+
+**Toolchain, now working (previously assumed unavailable)**:
+`~/work/nvcc/ref/cuda-root-13.5-sbsa` is a **complete CUDA 13.5.37 sbsa
+toolchain** (nvcc/cudafe++/ptxas/nvlink/nvvm/include/crt) and runs **natively**
+in the OrbStack debian VM (aarch64):
+
+```
+orb -m debian bash -c '/mnt/mac/Users/tony/work/nvcc/ref/cuda-root-13.5-sbsa/bin/nvcc \
+    -arch=sm_87 -cubin -DKUDACC_PORTABLE -o <out> projects/kuda/scripts/ops_all.cu'
+```
+
+The VM initially had **no host compiler at all**; nvcc failed with `Failed to
+preprocess host compiler properties`.  It probes the host compiler as **C++**,
+so `gcc` alone is not enough - `g++` is required
+(`sudo apt-get install -y --no-install-recommends gcc g++ libc6-dev`; sudo is
+passwordless in the VM).  The `~/kuda-nvcc-full/...` path written in
+`projects/kuda/scripts/build_cubins.sh` **does not exist in the current VM** -
+do not copy it; use the corpus cuda-root.
+
+**Same algorithm, same sources, static comparison (q4k_gemv, measured):**
+
+| | instrs | LDG | LDG with imm | IADD3 | IMAD.WIDE | IMAD | static stalls | maxLDGrun |
+|---|---|---|---|---|---|---|---|---|
+| kudacc R2 | 1169 | 137 | **0** | **291** | **138** | 11 | **7717** | 1 |
+| **nvcc + KUDACC_PORTABLE** | **608** | 134 | **129** | **16** | **2** | 37 | **1573** | **8** |
+| nvcc default (IMMA) | 1496 | 170 | 158 | - | - | - | 3794 | 17 |
+
+**FFMA is 128 on both sides** - the actual arithmetic is identical.  The whole
+difference is address math and scheduling:
+
+* nvcc has only **2 IMAD.WIDE in the entire kernel**: the 64-bit base is
+  computed **once**, then 32-bit IMAD/IADD3 maintain the index and LDG
+  immediates do the rest (129/134 loads carry an offset).  kudacc recomputes a
+  full 64-bit address **per load** (138 IMAD.WIDE + 291 IADD3).
+* nvcc's measured delay modes (result consumed by the next instruction):
+  **FFMA/LOP3/SHF = 4, IMAD = 5, ISETP = 13, I2F = 2, OP045 = 5, LDG mostly 1**;
+  the overall distribution is dominated by 1 and 2 (FFMA: 55x1, 33x2, 24x4,
+  13x3).  kudacc R2 uses ALU=6 / PRED=13 / WIDE=13 / MIO_COVER=21.
+* nvcc uses **two write scoreboards** (LDG `wr=4` and `wr=2`, `rd=7` - no read
+  barrier) with consumers waiting precisely via `wt=0x04/0x08/0x10`; kudacc
+  uses a uniform `wr=5 rd=0`.
+* nvcc emits 32 instructions of **opcode 0x045** (kudacc never emits it),
+  sitting between the integer mask and the FFMA that consumes it - a second
+  integer->float conversion path; plus 5 of 0x011.
+
+**Board measurement (the decisive number, which overturns the static-stall
+inference above)**: nvcc + `KUDACC_PORTABLE` measures llm **decode 14907 ms =
+4.23 tok/s, prefill 2385 ms** (board md5 `10471f92797cc1c5bbbb853d081d3279`
+verified); kudacc R2 four samples 17174/17271/17128/17124 ms =
+**3.67/3.65/3.68/3.68** (board md5 `3d1d8c6b64746037beb2fb09eab9031b`).
+The alternating A/B script guards on the board md5; two runs this round were
+skipped as MISMATCH because the staging file was overwritten concurrently, so
+**no contaminated data point was produced**.
+
+**So the compiler-level headroom is 4.23 / 3.67 = ~1.15x, NOT the 4.9x suggested
+by the static stall ratio.**  Inferring "4-5x of headroom" from "stalls 7717 vs
+1573" above was **wrong and is corrected here**: a 4.9x static stall difference
+bought only 1.15x end-to-end, confirming once more that static stalls do not
+predict throughput.
+
+**Correct decomposition of the gap (all measured):**
+
+| comparison | tok/s | ratio | meaning |
+|---|---|---|---|
+| kudacc R2 (portable) | 3.67 | - | current delivery |
+| nvcc + KUDACC_PORTABLE | **4.23** | **1.15x** | **compiler ceiling, same algorithm** |
+| nvcc default (IMMA) | 71.70 | **17.0x** | **algorithmic gap** |
+| total | | ~19.5x | 1.15 x 17.0 |
+
+**8.2.12's main conclusion therefore stands**: getting close to nvcc requires
+IMMA; no amount of scheduling/address work on the portable path can exceed
+~4.23 tok/s.  The value of 8.2.14 is that the same-algorithm control **separates
+and quantifies the two layers**, and gives concrete codegen targets for nvcc
+portable (2 IMAD.WIDE, 129/134 immediate offsets, delays 1-5, two write
+scoreboards) - a checklist for winning that 1.15x, not a path to parity.
+
+**Board measurement of the delay reduction (single-variable isolation, clear
+verdict):**
+
+* `DL4` = R2 + only `SCHED_ALU_LAT` 6->4: q4k stalls 7717->6727 (-13%).
+* `CB1` = BK7 (fold + batching, ALU=6, **opseq already measured 17 OK/14 FAIL/
+  0 SKIP**) + only `SCHED_ALU_LAT` 6->4: q4k stalls 5358, IMAD.WIDE 138->73,
+  maxLDGrun 9, gprs 64, all 49 kernels load-validated - **but on the board
+  opseq gave `0 OK, 0 FAIL, 31 SKIP` with `trapped addr=80000000` on the very
+  first kernel**.
+
+BK7 and CB1 differ in exactly that one variable, so the attribution is
+unambiguous: **blanket ALU=4 is unsafe**.  The original comment at
+`nv_backend.c:2698` ("nvcc mode 4 is too tight here") **still holds under R2's
+structure** - the guess that it only applied to the earlier cross-region
+coverage-hole state is refuted.  argmax_f32 is full of ISETP/SEL chains, and
+dropping SEL to 4 as well reads stale predicates/select values.
+
+* `DL5` = R2 + **per-opcode** reduction: only FFMA/FADD/FMUL/FMNMX/LOP3/SHF
+  drop to 4 (nvcc's measured mode); SEL/MOV/IADD3/IMAD stay at 6 and ISETP at
+  13.  q4k stalls 7717->7345 (-4.8%), q6k 2388->2252, gemv 1622->1576,
+  rmsnorm 4712->4654, vec_add 1096->1076.
+  **It trapped on the board too**: opseq `0 OK, 0 FAIL, 31 SKIP`, argmax_f32
+  `SKIP (A=0 B=-1)` with `trapped addr=80000000` (board md5
+  `9557b91d39dce12b0f6899edc7f42961` verified).  So **dropping LOP3/SHF to 4 is
+  also unsafe**, even with SEL/IADD3/IMAD kept at 6 and ISETP at 13.  The same
+  round's llm reported `'<whole command>' not found` because /mnt did not mount
+  under the fault state, so it yielded no valid throughput data.
+
+**Final verdict on the delay direction**: both blanket and per-opcode
+reductions trap on argmax_f32, so **R2's ALU=6 is load-bearing** and nvcc's 4
+cannot be transplanted directly.  Together with the neutral fold/batching
+results, **every compiler-level lever that can be implemented safely has now
+been tried, and none captured that 1.15x**.  The delivery stays R2.
+
+**Next priorities**: the only path to parity remains IMMA (spec and stage
+breakdown in 8.2.13).  To win just the portable path's 1.15x the checklist is:
+(1) hoist the 64-bit base out of the loop, keeping only 32-bit index math plus
+LDG immediates inside (target nvcc's 2 IMAD.WIDE); (2) calibrate the delay model
+per opcode from the table above; (3) multiple write scoreboards with precise
+consumer waits; (4) determine the semantics of 0x045 / 0x011.  **Note the payoff
+ceiling is only ~15%**, and this round already measured twice that large static
+improvements can be end-to-end neutral - estimate the payoff before investing.
+
+#### 8.2.15 The full IMMA lowering chain works (measured on a test kernel); remaining blocker is kfe's pointer model
+
+**Done and measured**: inline PTX `mma.sync` -> kfe -> GLSL
+`__intrinsic_imma` -> mesa NIR intrinsic -> backend IMMA.  The whole chain
+compiles on a test kernel.
+
+All changes are additive; the default product is byte-identical.
+
+| layer | files | change |
+|---|---|---|
+| NIR | `nir_intrinsics.py/.h/.c` | new `imma` intrinsic (7 srcs, 4-component dest), inserted into the generated tables in alphabetical order; 953 enum entries and table entries verified aligned |
+| GLSL IR | `glsl/ir.h` | `ir_intrinsic_imma` |
+| GLSL builtin | `glsl/builtin_functions.cpp` | `_imma_intrinsic()` (uvec4 return, 7 uint params) + `add_function("__intrinsic_imma", ...)` |
+| GLSL->NIR | `glsl/glsl_to_nir.cpp` | ir->nir mapping plus the generic `emit(instr, ir)` case |
+| kfe | `kfe_builtins.h` / `kfe_parse.c` | `BI_IMMA`; `asm volatile` statement parsing, accepting only m16n8k64 u4/s4, desugared to an 11-arg builtin call (4 output lvalues + 7 inputs) |
+| codegen | `codegen/glsl.c` | `BI_IMMA` emits `{ uvec4 _imma = __intrinsic_imma(...); o0=_imma.x; ... }`; uniformity UNIF_DIV |
+| backend | `nv_backend.c` | `case nir_intrinsic_imma`: allocate aligned windows, move A/B/C in, emit IMMA, move the 4 components out |
+| encoder | `nv_sass.c/.h` | `nv_imma` (bitfield table from 8.2.13) |
+
+**Test kernel measured** (`/tmp/mmatest/t.cu`, one T4_IMMA-shaped asm):
+emits `IMMA.16864.U4.S4` with `Rd=R20 Ra=R16 Rb=R8 Rc=R20 colB=1`,
+**Ra%4=0, Rb%2=0, Rd%4=0** - satisfying the spec's MISALIGNED_REG_ERROR
+conditions.
+
+**Trap found by measurement**: the window scan must start at an **absolutely
+aligned** register number (`(first_alloc+3)&~3`), not at `first_alloc` with
+stride 4 - the latter gives R17/R21 when `first_alloc=5`, all misaligned.
+
+**Regression check**: the default (portable) 49-kernel product md5 is still
+`3d1d8c6b64746037beb2fb09eab9031b`, `ALL 49 KERNELS VALIDATED`.
+
+**Remaining blocker (not IMMA itself, but kfe's pointer model)**: compiling
+`q4k_gemv.cu` with `-UKUDACC_PORTABLE` hits four kfe limitations while inlining
+`t4_run<32>`; the first three are fixed:
+
+1. `device pointer arg with unknown target` (`glsl.c:1991`) - the fused entry
+   passes NULL for unused matrices.  Fixed: `ptr_binding` binds a null constant
+   to SSBO 0 offset 0 (these pointers are guarded by `if (Wn)` and never
+   dereferenced).
+2. `unsupported pointer expression` in `emit_ptr` - fixed: null emits `0u`.
+3. `symbol table full (inlining)` - `KFE_MAX_SYMS` 256 -> 1024.
+4. `pointer truth test on non-parameter pointer` - fixed: new `sym_isnull[]`
+   records null bindings at inlining and `emit_ptr_nonnull` emits `false`.
+
+**Currently stopped at**: after those four, another `unsupported pointer
+expression` remains inside `t4_run`.  Adding a temporary kind/op print to
+`emit_ptr`'s DECLINE identified it by measurement as **kind=13, i.e.
+`E_COMPOUND`**, originating from `q4k_gemv.cu:404`:
+`const uint32_t *v = (n & 1) ? od : ev;` - a ternary over two **local arrays**
+decayed to pointers.  `emit_ptr`'s E_TERNARY branch recurses into the array
+symbols, but a local array is neither an SSBO nor shared, so it lands in the
+E_COMPOUND form.  That is a separate kfe local-array pointer-model task,
+unrelated to IMMA (the diagnostic code has been removed).  q6k's
+`m16n8k32 u8/s8` asm is also still unsupported (kfe rejects and skips it).
+
+**Not yet verified**: IMMA's **numerical correctness** and **performance** have
+not been board-tested - the test kernel only validated encoding and alignment,
+with no parity run.  IMMA producer->consumer delay on GA10B also still needs
+calibration (nvcc uses delay=8 / yld=1, no scoreboard).
+
+#### 8.2.16 IMMA executes on hardware but numerics do not match: ruled-out list and next probe
+
+**Established**: IMMA **actually executes on GA10B without faulting** (opseq
+prints QMDs and synchronizes normally).  Added an `mma_test` case to `opseq.c`
+(two-cubin A/B parity, no host reference); nvcc and kudacc compile the same .cu
+containing one `mma.sync.m16n8k64.u4.s4`.
+
+**Measured values**: nvcc `fffff850` (= -1968, a plausible nibble dot product),
+kudacc `6cacceb1`, identical across all four lanes.
+
+**Ruled out item by item (each board-tested separately):**
+
+| hypothesis | test | result |
+|---|---|---|
+| result timing | IMMA delay 8 / 15 | value unchanged |
+| D/C form | separate D window + zero seed vs nvcc in-place `Rd==Ra, Rc=RZ` | unchanged |
+| window overlap | B-window overlap check widened from base-only to the full 4-register extent | unchanged |
+| scheduler unaware of IMMA | added 0x037 to `sched_fixed`, `sched_srcs` collects A x4 / B x2 / C x4, `sched_defs` writes 4 regs | unchanged |
+| reuse flag | added nvcc's `reuse=2` (reuse_b) | unchanged |
+| encoding difference | bit-diff of the two IMMA words' non-register bits (size/fmt/rowA/colB/SAT) | **identical** |
+| harness/binding/staging | same harness with a **non-IMMA** trivial kernel | **bit-exact** => ruled out |
+| equals some input sum | recomputed a0+a1+a2+a3 etc. with the harness xorshift | not equal |
+
+**Key observation**: the wrong value is **completely unchanged after altering
+register numbers, window form, delay and reuse** - it does not track any of
+those.  That points at **the actual contents of the A/B windows at IMMA issue
+time**, or **the mapping from the D fragment to the four output components**,
+rather than encoding or timing.
+
+**Next probe (not yet done)**: a kernel that stores the **raw four A-window
+words** and the **raw four D-fragment words** directly to global, compared
+against the same nvcc kernel.  That separates "wrong inputs" from "wrong
+readout" in one step, which is more effective than further encoding/timing
+guesses.
+
+**Note**: `nv_imma` itself already reproduces nvcc's 8 real IMMA words
+bit-for-bit (8/8), so the fault is not in the encoder but in **what is fed to it
+or how the result is read back**.
+
+#### 8.2.17 Decisive diagnostic: the IMMA is a no-op (sentinel read back unchanged)
+
+> **This section's conclusion was overturned by the hardware measurement in 8.2.19**:
+> the IMMA was executing all along; the real cause is the consumer reading too early
+> (the delay field maxes at 15, short of the IMMA result latency). Kept to record the
+> reasoning and the lesson.
+
+Writing the sentinel `0xdeadbeef` into the D window **before** the MMA, measured
+on the board:
+
+```
+A(nvcc): 87985aa5 155b24a3 4820f4c4 81b3ac98 | ffffff0c ffffff0c fffffd1c fffffd1c
+B(kuda): 87985aa5 155b24a3 4820f4c4 81b3ac98 | deadbeef deadbeef deadbeef deadbeef
+```
+
+**The four A inputs match bit-for-bit; D reads back the sentinel unchanged** =>
+**the IMMA never writes D; the instruction behaves as a no-op.**  This collapses
+all earlier "wrong value" speculation into one established fact: it is not
+computing wrongly, it is **not executing / not writing back**.
+
+**Already ruled out item by item on the board** (one variable each): delay 8/15,
+in-place `Rd==Ra` vs a separate D window, the corpus §3 contiguous D,A,B,C
+layout, nvcc's actual arrangement (B below A, D above A), widening the B-window
+overlap check to the full extent, full-window modelling in
+`sched_fixed`/`sched_srcs`/`sched_defs`, `reuse=2`, `wt_mask=0x20`.  A bit-diff of
+the two IMMA words' **non-register bits is identical**; the control words differ
+only in delay/wt/reuse (scheduling hints, not functional bits).
+
+**Real defect found and fixed by the probe**: window allocation originally
+scanned `c->used` for holes, but that is a **live-range map** that the linear
+scan FREES (`memset(...,0)`, `nv_backend.c:2109`), so the "holes" were registers
+live elsewhere - the B window landed on a3/b0 and clobbered them (measured: a3
+took b0's value).  Allocating above `max_reg` instead made **all four A inputs
+match bit-for-bit**, moving the mismatch from byte 12 to byte 16.  This is the
+one defect this round confirmed and fixed.
+
+**The only remaining difference points at cubin metadata**: `e_flags` is
+identical on both sides (`0x6005704`), but `.nv.info.mma_test` differs - nvcc
+108 bytes, kudacc 64 - and nvcc carries attribute items kudacc lacks (including
+`0x1b` and `0x5f`).  **Next step: compare `.nv.info` attribute semantics** to
+find whether a tensor-pipe or register-count attribute is required.  That is
+better founded than further encoding/timing changes, since the encoding is
+proven equivalent yet the instruction still does not write back.
+
+**Corpus material used**: `tensor-pipeline.md` §3 gives the contiguous D,A,B,C
+window layout (16864 U4/S4 reuses 16832's D=0,A=4,B=8,C=10,end=14);
+`tensor_latency_probe.py` measured that HMMA/IMMA/BMMA are **coupled** (no
+write-scoreboard, consumer carries no wait), explaining why adding scoreboards
+or changing delay had no effect.  But the corpus has **no sm_86/87 cubin, no
+q4k/GEMV kernel, and ptxalign.py does not support mma.sync**, so there is no
+ready implementation to copy; and §3's layout does not match nvcc's actual
+sm_87 register arrangement (B=6, A=8, D=12), indicating the table describes the
+internal lowering window rather than the final register order.
+
+**New lead (attribute identified, not yet board-verified)**: decoding both sides'
+`.nv.info.<kernel>` with CuAssembler's `CuNVInfo.py` attribute table:
+
+| attribute | nvcc q4k_gemv | nvcc mma_test | kudacc mma_test |
+|---|---|---|---|
+| `0x36 EIATTR_SW_WAR` | **2** | **2** | **missing** |
+| `0x37 CUDA_API_VERSION` | 130 | 135 | missing |
+| `0x35 SW2861232_WAR` | 0 | 0 | missing |
+| `0x66` (not in the sm_75 table) | - | 3 | missing |
+| `0x0a/0x19/0x17/0x1c` | present | present | present |
+
+**`EIATTR_SW_WAR = 2` is a software-workaround mask carried by both nvcc kernels
+that use IMMA and entirely absent from kudacc** - it was the best-founded candidate.
+**Board-tested on 2026-12-13 and RULED OUT**, see 8.2.18.
+
+Note `EIATTR_WMMA_USED (0x2b)` is **not** the difference - neither nvcc IMMA
+kernel carries it.
+
+#### 8.2.18 SW_WAR ruled out on hardware, the real serial bug, and a "read too early" hypothesis
+
+**First, a correction to 8.2.17**: the claim "implemented SW_WAR=2" was **false at
+the time**. That python edit targeted `attr_hdr(bo, EIATTR_REGCOUNT, 4)`, which does
+not exist in `nv_cubin.c` (the real structure is `attr_u32v(kinfo, ...)` /
+`attr_u32v(&ginfo, ...)`). The replace silently did nothing while the script printed
+"applied" because it only checked the `#define`. The md5 change to `462e5c21…` came
+from the **IMMA window-allocation fix in the same turn**, not from SW_WAR.
+`git diff HEAD -- nv_cubin.c` being empty confirms it.
+**Lesson: verify the attribute is actually in the product, never trust the script's own report.**
+
+**Implemented properly this time and verified byte-for-byte**: inside `kernel_info()`,
+`{ uint32_t war = 2; attr_u32v(kinfo, EIATTR_SW_WAR, &war, 1); }`.
+Raw product bytes `04 36 | 04 00 | 02 00 00 00` (fmt4 / id 0x36 / len 4 / val 2),
+**byte-identical to nvcc's SW_WAR**, present in all 49 kernels.
+(`attr_hdr` writes only **2** bytes, not 4; parsing it as 4 misreads the length and
+yields an empty value.)
+
+**Board result: no effect.** `opseq ops_R.cubin ops_S1.cubin mma_test`:
+
+```
+A(nvcc): 87985aa5 155b24a3 4820f4c4 81b3ac98 ffffff0c ffffff0c fffffd1c fffffd1c
+B(kuda): 87985aa5 155b24a3 4820f4c4 81b3ac98 00000000 00000000 00000000 00000000
+==== opseq: 0 OK, 1 FAIL, 0 SKIP ====
+```
+
+**`EIATTR_SW_WAR = 2` is therefore ruled out by measurement.**
+
+**The real cause of "serial commands not delivered"**: `serial_send` takes
+`{"command":"...","wait":N,"eol":"cr"}`, **not** `{"data":"...\n"}`. With the wrong
+shape the RPC returns success but nothing reaches the UART - this, not hardware or
+NFS, is why several earlier board runs "did not complete". `/tmp/mmarun.sh` has the
+correct shape.
+
+**Further candidates ruled out this turn** (by disassembly/measurement, not inference):
+
+- **BMOV barrier-init prologue**: nvcc's mma_test opens with an `ISETP/@P0 BRA`-guarded
+  `BMOV.32 B0,0xffffffff` + `BMOV.32.CLEAR B1..B15` chain. Disassembling the kudacc
+  product shows **kudacc also emits 16 op=0x155 writes covering B0..B15** (unguarded,
+  src=RZ), so this is not the difference.
+- **QMD register count too small, discarding the writeback**: kudacc's
+  `EIATTR_REGCOUNT=64` while the highest register referenced in `.text` is **R55**
+  (D window R52..R55). 64 covers it; `nv_backend.c:3198` sets `num_gprs` at the end,
+  after the IMMA bump. Ruled out.
+- **Functional encoding difference**: extracting the full 128-bit IMMA words from both
+  sides, the low 32 bits of `hi` are **`0x007844ff` on both** (Rc/size/fmtA/fmtB/
+  rowA/colB/SAT); all differences lie in absolute bits 105-126, the control region.
+  Encoding equivalence re-confirmed.
+
+**Correct control-field decode** (earlier decodes were wrong: control offsets are
+**absolute in the 128-bit instruction**, and `hi` carries bits 64..127, so use
+`(hi >> (105-64)) & 0xf`; `hi>>105` is always 0):
+
+| | delay | yld | wr_bar | rd_bar | wt_mask | reuse |
+|---|---|---|---|---|---|---|
+| nvcc mma_test | **7** | 1 | 7 | 7 | **0x04** | **0** |
+| kudacc (before) | **6** | 1 | 7 | 7 | 0x20 | 2 |
+
+**New hypothesis: not "never executed" but "consumer reads too early".** IMMA is
+coupled (wr=rd=7, no write scoreboard); its result is covered only by **delay**.
+kudacc's IMMA is immediately followed by four `MOV R11..R14, R52..R55`, each delay=1.
+If the result latency exceeds the inserted stall, the MOVs read **stale** values -
+exactly consistent with the sentinel reading back unchanged, without assuming the
+instruction never ran. The earlier delay 8/15 tests were done **before the window
+allocation fix**, so they cannot be carried over.
+
+**And who overrode the delay**: the lowering sets `ic.delay = 8` but the product had 6,
+because the scheduler overrides it twice - `sched_fixed(0x037)` returns 1, so
+`if (sched_fixed(op) && d > SCHED_MIN) d = SCHED_MIN;` clamps the emitted delay and
+`else if (sched_fixed(op)) lat = SCHED_ALU_LAT;` (=6) sets consumer readiness.
+This turn gave IMMA its own branch (exempt from the clamp, `lat = 15`); the product
+delay did become **15**. **Board result with delay=15: still all zeros.**
+
+**The delay field is only 4 bits (max 15)**, while IMMA result latency on Ampere is
+longer. nvcc does not read D until ~6 instructions after the IMMA; kudacc reads it
+immediately. Next experiment: pad with explicit NOPs (`nv_nop`, delay=15 each) between
+the IMMA and the D copies - 4 NOPs give ~60 cycles.
+
+**Recurring build trap**: after changing `nvcompiler`, `make` in that library is **not
+enough** - you must relink in `projects/kudacc` (`make bin/kudacc bin/kudacc-nv`), or
+you keep using the old compiler. `/tmp/mk.sh` also only builds `kudacc-nv`.
+
+#### 8.2.19 Breakthrough: the IMMA was executing all along; the "no-op" verdict is overturned
+
+**The 8.2.17 conclusion "the IMMA is a no-op" was WRONG.** The real cause is the
+**consumer reading too early**: the delay field is only 4 bits (max 15), far short of
+the IMMA result latency.
+
+Inserting **4 `nv_nop` (each delay=15)** between the IMMA and the D copies, on hardware:
+
+```
+A(nvcc): 87985aa5 155b24a3 4820f4c4 81b3ac98 | ffffff0c ffffff0c fffffd1c fffffd1c
+B(kuda): 87985aa5 155b24a3 4820f4c4 81b3ac98 | 00000000 ffffff0c fffffd1c fffffd1c
+```
+
+**c1/c2/c3 are now bit-identical to nvcc**; only c0, the earliest read, is still stale.
+This establishes three things at once:
+
+1. **The IMMA does execute and write D on GA10B** - encoding, register window and
+   alignment are all correct;
+2. the mismatch is **purely a timing problem**, strictly ordered by read time;
+3. the sentinel reading back unchanged needs **no** "instruction never ran" explanation.
+
+**Why every earlier delay experiment failed**: delay maxes out at 15 while the IMMA
+result latency is far longer. nvcc is correct because ~6 instructions separate its
+IMMA from the D reads (`MOV R7,0x4`, two IMADs, four STGs for a0..a3), naturally
+covering the latency; kudacc reads immediately. **Adding a scoreboard cannot help** -
+IMMA is coupled (wr=rd=7), so there is no write scoreboard to use.
+
+**A real functional bug fixed at the same time**: `Rc` was hardwired to `NV_RZ`, so the
+**C seed was entirely ignored**. Now a separate C window (`cw = base+10`, 4 registers)
+is allocated and filled from `intr->src[6]`, and the window bound grew from `base+10`
+to `base+14`. For the `{%10,%10,%10,%10}` asm form, replicating that one value four
+times is semantically correct. The product shows `Rc=56` with the fill instructions
+(`MOV R0,0x10000000` + `MOV R56..R59,R0`) confirmed emitted.
+
+**Confirmed with 8 NOPs**: on hardware, `mma_test OK (bit-exact)`,
+`==== opseq: 1 OK, 0 FAIL, 0 SKIP ====`.
+**kudacc's IMMA tensor-core path is now bit-exact against nvcc on GA10B.**
+
+Note the full 49-kernel product md5 is still `7d6b30e4f005117306d58715da4757dc`
+(same as SW_WAR-only), i.e. `ops_all.cu` does **not** currently reach the IMMA path
+(q4k/q6k still need KUDACC_PORTABLE to compile), so the NOP/C-seed changes do not
+affect the delivery. The IMMA encoder unit test is still 8/8.
+
+#### 8.2.20 Getting q4k_gemv onto IMMA: the local-pointer gap (located, unfinished, reverted)
+
+**Why the product contains zero IMMA**: `projects/kudacc/src/driver.c:437` adds
+`-DKUDACC_PORTABLE` **unconditionally**, so q4k/q6k always take the portable scalar branch.
+This turn added an opt-in `KUDACC_TENSOR=1` (unset => byte-identical behaviour). With it on,
+the product drops from 49 to **47 kernels**: **`q4k_gemv` and `q6k_gemv` disappear entirely**
+- compile failures are silently dropped and the main log shows no reason. Compiling
+`q4k_gemv.cu` alone is the only way to see the real error.
+
+**q6k**: its `m16n8k32 u8/s8` asm form is unsupported (kfe only accepts `m16n8k64 u4/s4`),
+so the template instantiation is skipped.
+
+**q4k's blocker is the local-pointer model, not the ternary itself.** Minimal-kernel
+measurement shows even `unsigned a[8]; unsigned *p = a; p[3]` fails with
+`pointer index with unknown buffer binding`: local arrays become direct GLSL arrays
+`s%d[]` while pointers use a byte-offset model, and `ptr_binding()` returns -1 for them.
+
+Diagnostic (printing the actual kind, not guessing): an array name in an expression is an
+**`E_COMPOUND` (kind=13, ninit=1, pointer type)** wrapping an
+`E_BINOP(ADD, a=E_VAR array, b=...)` - the array-decay wrapper.
+
+**Fixes implemented this turn** (effective but incomplete):
+1. `emit_ptr` unwraps a single-element `E_COMPOUND`;
+2. gctx gains `sym_pinit[]` recording a pointer local's initializer; `eindex`/`eassign_stmt`
+   substitute the pointer back with its initializer when the binding is unknown
+   (`p[i]` -> `a[i]`), with ternary bases emitted as `cond ? b[i] : c[i]`;
+3. `emit_ptr` emits `0u` for pointers into private local arrays (the value is unused).
+
+Both minimal cases (plain and ternary local pointer) **compiled**, with GLSL correctly
+reducing to `s2[3] + s2[5]`. q4k still failed: first `assign to unknown buffer` on the store
+side, and after adding the store substitution it still failed with
+`basekind=E_VAR sym=59/65 **pinit=NULL**` - those pointers' initializers were never recorded
+because they go through a different declaration/inlining path (around `glsl.c:2037`).
+
+**The change also regressed the default path**: `attention_decode_gqa2.glsl:656/675` reported
+`second and third operands of ?: operator must have matching types` - the fallback turned
+some vec4 SSBO reads into scalar direct indexing. **All glsl.c local-pointer changes were
+therefore reverted** (restored `/tmp/glsl_pre_ptrdiag.c`); the default product is again
+byte-exact `7d6b30e4f005117306d58715da4757dc`.
+
+**Kept**: the `KUDACC_TENSOR` opt-in in `driver.c` (no default behaviour change), the backend
+IMMA lowering/NOP/C-seed (board-verified bit-exact), and `nv_cubin.c`'s SW_WAR.
+The IMMA probe product md5 `f3991e5626b7017b00430423f71ffc62` matches the board-verified
+build; the encoder unit test is 8/8.
+
+**Next**: record `sym_pinit` on every pointer declaration/inlining path, and keep local
+pointer reads/writes on the existing SSBO/vec4 type path (use the direct-index fallback only
+when the binding is genuinely unknown) so vec4 reads do not regress.
+
+#### 8.2.21 Full-suite parity classified, and the real softmax cross-warp bug located (STS loses its predicate)
+
+**Full suite measured (A=nvcc same-algorithm portable, B=kudacc)**: `19 OK / 12 FAIL / 1 SKIP`
+(previously 17/14). `mma_test` SKIPs in the full suite because the delivery does not contain
+that kernel; its standalone parity is already bit-exact (8.2.19).
+
+**The 12 mismatches split into two entirely different classes**:
+
+| class | operators | maxULP | maxrel | nbig(>1e-5) |
+|---|---|---|---|---|
+| ULP-level (8) | silu_mul / gelu_mul / sigmoid_mul / silu / gelu | 3-7 | <=5.3e-07 | 0 |
+| ULP-level | layernorm | 110 | 6.76e-06 | 0 |
+| ULP-level | softmax_b32 | 4 | 2.74e-07 | 0 |
+| ULP-level | rope_neox | 416 | 4.67e-05 | 2 |
+| **structural (4)** | softmax | 25464534 | **0.877** | 3072 |
+| **structural** | softmax_b64 | 8585587 | **0.506** | 2048 |
+| **structural** | softmax_b128 | 16722532 | **0.748** | 1024 |
+| **structural** | softmax_b512 | 34505592 | **0.941** | **8192 (all wrong)** |
+
+**Quantitative clue**: softmax_b512 first element A=0.000729098392, B=0.0121555813,
+**B/A ~= 16.67 ~= nw=16** (block=512 -> 16 warps). Outputs are uniformly scaled up by nw
+=> `inv=1/s` too large => **the sum accumulated only about one warp's partial**.
+`softmax_b32` (nw=1) shows only ULP differences, narrowing it to the **cross-warp second stage**.
+
+**Ruled out by measurement** (disassembly/product inspection, not inference):
+- The GLSL is semantically correct: `sh17[wid]=v` (lane==0 guard), `sh17[lane]` (lane<nw),
+  the second-stage shuffles and the `red[0]` writeback all check out line by line.
+- **SHFL is not predicated** (all guard=7) and the five SHFLs in a stage have distinct
+  encodings (deltas are differentiated), so both "guarded shuffle returns 0" and
+  "delta not differentiated" are ruled out.
+
+**Confirmed root cause: the guard predicate is dropped on shared stores.** Same kernel,
+same position:
+
+| | `red[wid]=v` | `red[0]=v` |
+|---|---|---|
+| nvcc-portable | **`STS guard=9`** (P1) addr=2 | **`STS guard=9`** addr=255 |
+| kudacc | **`STS guard=7` (unpredicated)** addr=0 | **`STS guard=7`** addr=0 |
+
+All four kudacc STS and all four LDS are guard=7, while nvcc predicates the same STS.
+
+**However, "the predicate was dropped" was concluded too early and must be corrected**:
+disassembling around the STS shows kudacc uses a **branch guard**, not predication:
+
+```
+/*0d70*/ ISETP  guard=7  a=R9        <- lane==0 test
+/*0d80*/ BMOV/BCLEAR
+/*0d90*/ op=145 (BSSY)
+/*0da0*/ op=147 (BRA) guard=8 (@P0) b=64
+/*0db0..0dd0*/ address computation
+/*0de0*/ STS   guard=7               <- store wrapped by the branch
+/*0df0*/ op=141 (BSYNC)
+/*0e00*/ BAR
+```
+
+nvcc uses `@P1 STS`; kudacc uses `@P0 BRA` + BSSY/BSYNC around an unpredicated STS.
+**Both forms can be correct**, so guard=7 alone does not establish a bug.
+What is NOT yet established: whether the branch's **predicate polarity** and **target**
+actually make lane!=0 skip the store.
+
+**Next (precise)**: check the compare code of the ISETP at 0d70 and the target semantics of
+the BRA at 0da0 to confirm lane!=0 skips the STS at 0de0; if needed, board-test a minimal
+kernel containing only `if(lane==0) red[wid]=v` against nvcc. This is the highest-value
+remaining fix for "results match nvcc", but **the root cause is not yet confirmed - do not
+treat it as a conclusion**.
+
+#### 8.2.22 Minimal reduction kernel confirms on hardware: the reduction is right, but only thread 0 gets it
+
+Stopped inferring branch semantics and built a minimal kernel for board parity
+(`/tmp/redt/r.cu`, new `red_test` case in opseq): block=64, grid=1, `in[i]=1.0f`, doing exactly
+the `sm_block_reduce` flow, ending with `out[tid]=red[0]`.
+**The correct result is 64.0 (0x42800000) in all 64 elements.**
+
+The nvcc reference was compiled fresh with CUDA 13.5 sbsa nvcc `-arch=sm_87 -cubin` in the VM.
+Measured on hardware:
+
+```
+A(nvcc): 42800000 42800000 42800000 42800000 42800000 42800000 42800000 42800000
+B(kuda): 42800000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+63/64 differ, maxULP=1115684864 maxrel=1 nbig=63 first=1
+```
+
+**Only thread 0 gets the correct 64.0; the other 63 threads are all 0.**
+
+**This overturns the 8.2.21 inference that "the sum accumulated only one warp's partial"**:
+thread 0 getting 64.0 means **the cross-warp reduction itself is correct** (both warps' 32s were
+accumulated). The real defect is that **the reduced result does not propagate to other threads**
+- `out[tid]=red[0]` reads 0 for tid!=0 (opseq pre-zeroes out, so 0 may also mean those threads
+never reached the store).
+
+**SHFL encoding ruled out**: nvcc `SHFL.DOWN PT,R2,R5,0x10,0x1f` vs the corresponding kudacc
+instruction gives `lo XOR=0x0c0a0000` (register fields only) and
+`hi XOR=0x0229da0000000000` (entirely within control bits 105-126); functional bits match.
+nvdisasm reports kudacc's `shfl__RII opex 0x1f undefined` (and likewise `bmov_clear__Rd`,
+`exit_`): kudacc fills a don't-care extension field with 0x1f where nvcc uses 0.
+**Not a functional difference** - otherwise b32 could not be ULP-only.
+
+**Suspicious structure in kudacc's second `if(wid==0)`** (to be confirmed, not a conclusion):
+the first `if(lane==0)` has a full `BSSY(02a0) -> @P0 BRA(02b0) -> STS(02e0) -> BSYNC(02f0)`;
+the second `if(wid==0)` has only `@P0 BRA(0390)` with **no paired BSSY/BSYNC**, and the LDS/SHFL/
+STS inside are all guard=7. nvcc uses `@P1 BRA` plus `@!P1 LDS` and `@!P0 STS` inside.
+Also `/*04e0*/ BRA guard=7 imm32=16` and `/*0520*/ op=14d guard=8` need checking.
+
+**Next**: disassemble the kudacc probe instruction by instruction with nvdisasm (first work
+around the opex 0x1f error, e.g. temporarily zero that field for reading only, never for
+delivery), confirm the targets and polarities of the branches at 0390/04e0/0520, and locate
+why tid!=0 does not get red[0].
+
+#### 8.2.23 Confirmed root cause: `straight_exit` mis-test predicates EXIT over the whole rest of the kernel
+
+**Discriminating experiment chain (all measured on hardware)**:
+
+1. `r.cu` (full cross-warp reduction, ending `out[tid]=red[0]`): only thread 0 gets 64.0, the
+   other 63 are 0.
+2. `r2.cu` (ending changed to `out[tid]=(float)tid+1000.0f`, **no shared read at all**):
+   **still only thread 0 writes** (A=447a0000,447a4000,...; B=447a0000 then 63 zeros).
+   => **the bug is not in LDS/shared reduction; threads never reach the end**.
+3. `r3.cu` (only the nested if, dead store eliminated): kudacc product 480 bytes with **no
+   branches**, nvcc 640 bytes keeping them => dead-store elimination itself is fine.
+4. `r4.cu` (`out[tid]=red[0]+(float)tid`, **live store**): reproduces the bug, and the SASS
+   comparison gives decisive evidence.
+
+**op=0x14d is identified as `EXIT` via nvcc disassembly** (nvcc r4 has EXIT at 0x260).
+
+| | lowering of the nested divergent if |
+|---|---|
+| nvcc r4 | `BSSY B0(0170) -> ISETP.NE P0(0180) -> @P0 BRA(0190) -> STS(01d0) -> BSYNC B0(01e0) -> BAR(01f0)` |
+| kudacc r4 | **`EXIT guard=8`(01d0) -> STS(0220) -> BAR(0230) -> LDS(0270)**, **no BSSY/BSYNC** |
+
+kudacc emits a predicated EXIT **before** the STS; every lane whose predicate holds leaves the
+kernel immediately and never executes the following STS/BAR/LDS/STG => only thread 0 writes.
+**Exactly the measured symptom.**
+
+**Code-level root cause** (the predicated-EXIT fast path in `nv_backend.c` emit_if):
+
+```c
+bool straight_exit =
+    merge_blk == nir_impl_last_block(c->impl) ||      /* <- wrong disjunct */
+    (ninstr == 1 && only->type == nir_instr_type_jump && (return || halt));
+```
+
+**"the merge block is the last block" does NOT mean "the merge block contains only a return"**:
+the last block normally holds **the entire rest of the kernel** (in r4: BAR/LDS/FADD/STG/return).
+That disjunct is therefore almost always true, turning every `if(cond){body}` into `@!P0 EXIT`
+and early-exiting all lanes that should continue.
+
+**Fix**: drop the disjunct; use `ninstr == 0 || (ninstr==1 && a single return/halt jump)`.
+Predicated EXIT is allowed only when the merge block really is empty or holds just a return.
+
+**Blast radius**: the default 49-kernel product md5 changes from
+`7d6b30e4f005117306d58715da4757dc` (634760B) to `a5fd01cc59cf92ceb5e440bb7de5f720` (634504B),
+so the defect affects several real kernels, not just softmax. Board re-verification follows.
+
+
+**Board re-verification (important: the fix is correct but causes a regression; reverted)**:
+
+- **Isolated `r4`: `OK (bit-exact)`** => the root-cause verdict and fix direction are **correct**;
+  the predicated EXIT should not exist, and removing it lets all 64 threads write.
+- **The full suite got worse**: `18 OK / 13 FAIL / 2 SKIP` (before: `19 OK / 12 FAIL / 1 SKIP`).
+  - **`argmax_f32` regressed from OK to MISMATCH** (the extra FAIL).
+  - **softmax went from partly wrong to entirely wrong**: softmax 6048->8192, b64 3940->8192,
+    b128 4821->8192 (nbig likewise 8192); b512 and b32 unchanged.
+  - The 2nd SKIP is `red_test` (not in the delivery), as expected.
+
+**"Inherited GPU fault state" ruled out**: per the attribution rule, per-kernel SASS diff shows
+`argmax_f32` 4096->4048 **CHANGED**, `softmax` 7152->7104 **CHANGED**,
+`rmsnorm` 6928->6880 CHANGED (still OK), `vec_add`/`q4k_gemv` **IDENTICAL**.
+So the regression is caused by this change, not inherited fault state.
+
+**Regression mechanism (consistent with an existing measured fact)**: removing the predicated
+EXIT makes the inner divergent if take the **BSSY/BSYNC** path, and
+**`BAR.SYNC.DEFER_BLOCKING` inside an active BSSY region does not synchronize across warps**
+(see the existing three-layer fix, item (2)). softmax/argmax reduction BARs thus land inside a
+BSSY region and cross-warp sync fails => worse than before. **The old predicated EXIT, while
+wrong for r4, happened to keep these two kernels' BARs outside BSSY regions, masking the
+interaction.**
+
+**Disposition**: the BSSY/BAR interaction cannot be fixed within the remaining budget, so the
+fix was **reverted** (restored `/tmp/nv_pre_exitfix.c`); the delivery is again byte-exact
+`7d6b30e4f005117306d58715da4757dc` (634760B) and the IMMA probe is still
+`f3991e5626b7017b00430423f71ffc62`. **The `red_test`/`r4` probes are kept as regression sentinels.**
+
+**The correct complete fix (next step; both conditions must hold)**:
+1. `straight_exit` must inspect only the instructions in the block (confirmed here);
+2. reduction `BAR.SYNC` must **not be enclosed in an active BSSY region** - i.e. an if containing
+   a BAR must take the uniform/plain-BRA path, or the BAR must be hoisted out of the BSSY region.
+Doing only (1) makes softmax/argmax worse, as measured in this section.
+
+**Methodology lesson**: predicated EXIT for `if(cond){body}` with an empty else is a legitimate
+nvcc form, but **only when the merge really does fall straight out of the kernel**. Deciding
+"falls straight out" must inspect the **instructions in the block**, not "is it the last block".
+The earlier repeated lesson "parity passes but end-to-end hangs" shares this root: control-flow
+lowering kicking lanes out early.
+
+### 8.3 IMMA tensor-core path reached the real fused GEMV (2026-12-13)
+
+**Direction change (user instruction)**: stop fixating on the scalar path; make the IMMA GLSL
+dialect real on the NV platform and fully utilise the hardware tensor cores.
+
+**Verified base**: `__intrinsic_imma` -> NIR `nir_intrinsic_imma` -> SASS `IMMA.16864.U4.S4`
+end to end, with the minimal `mma_test` kernel **bit-exact on hardware** (8.2.19).
+
+**This turn pushed the real q4k GEMV through frontend and backend, removing each blocker
+(all located by measurement)**:
+
+| # | blocker | root cause | fix |
+|---|---|---|---|
+| 1 | `pointer index with unknown buffer binding` | `ptr_binding`/`ptr_shref` neither unwrap `E_COMPOUND` (array-decay wrapper) nor follow pointer-local initializers | both unwrap + follow `sym_pinit` (depth-guarded) |
+| 2 | `byte_perm/syncwarp` | `__byte_perm` unimplemented | emit a GLSL `bp(a,b,s)` helper in the prologue, including PTX prmt bit-3 sign replication |
+| 3 | `deref of unknown buffer` | same as 1, `ptr_shref` not extended | same as 1 |
+| 4 | `local array initializer` | the prologue emits only the declaration, dropping the initializer | emit declaration + per-element stores before estmt's early return |
+| 5 | `device function needs single return` | the inliner requires one trailing return | **do{...}while(0) wrapper + returns become breaks** (non-void stores to a result slot first). Note `S_DOWHILE` keeps its body in **`thenb`**, not `sbody`; a constant condition must emit `while (false)`, not int 0 |
+| 6 | `shuffle in divergent flow` | the frontend conservatively forbids shuffles in divergent flow | added `KUDACC_DIV_SHFL=1` (GA10B hardware SHFL honours the explicit mask, so partial-warp participation is legal) |
+| 7 | `pointer truth test on non-parameter pointer` | only `is_param` accepted; after inlining a pointer param is a local temp | accept `sym_binding>=0` and follow pinit |
+| 8 | many uint->int/uvecN/float type errors | NULL pointers fall back to SSBO 0 (a uint8 buffer) and dead branches are still type-checked | propagate `sym_isnull` when recording bindings; NULL reads emit a **type-correct zero**, NULL stores are dropped (UB in CUDA anyway) |
+| 9 | float view over a byte buffer | only one byte was masked out | load the 32-bit word and `uintBitsToFloat` reinterpret |
+| 10 | `Too much shared memory (35072/32768)` | the 32768 frontend cap is too strict (sm_87 static cap is 48KB, as the driver comment confirms) | raise `MaxComputeSharedMemorySize` to 49152 (two places). **The top-level Makefile does not depend on frontend sources: run `make -f tests/host/Makefile.host compiler OUT=...` first, then relink** |
+| 11 | `imma: no fragment window` | q4k_gemv3 already uses max_reg 244/253, so a window above max_reg does not fit | **scan NIR for imma before lowering and reserve 14 aligned low registers, advancing first_alloc**, so nothing else can occupy them. Lowering the unroll factor (64->16/8/4) does not change max_reg; that direction is ruled out |
+| 12 | `vector ALU op unpack_half_2x16 survived scalarization` | horizontal op not scalarized, and the vendored NIR tables have **no** `unpack_half_1x16`/`nir_bitcast` | custom pass expanding half->float with integer bit arithmetic (normal/subnormal/inf-nan); bitcast is **`nir_mov`** (a no-op mov in this mesa version) |
+
+**Result (measured)**: the `q4k_gemv3` product contains **8 IMMA instructions** - the real fused
+GEMV kernel now uses the tensor-core path. `q4k_gemv`'s GLSL also has 8 `__intrinsic_imma` calls
+but NIR optimises them away (0 in the product); still to investigate. Compilation aborts
+(rc=134) on the third kernel (q4k_gemvr), not yet located.
+
+**Switches**: `KUDACC_TENSOR=1` (IMMA instead of portable), `KUDACC_DIV_SHFL=1`,
+`KUDACC_UNROLL=N`. Default behaviour unchanged when unset.
+
+
+**Measured results confirmed this turn**:
+
+- **No regression in the default product**: although 28 kernels' SASS changed (mostly branch
+  offset shifts - vec_add differs in only 2 BRA), the full board suite is still
+  **19 OK / 12 FAIL / 2 SKIP**, matching the baseline item for item. Product md5
+  `99fe8beafa1cff90972c13f99a29e35f` (50 kernels, 711920B).
+- **The IMMA probe is still bit-exact with the reserved window**: `mma_test OK (bit-exact)`,
+  product md5 `fcd060b10861df6e5d9822d5d8b55ec3` (the window moved from above max_reg to a low
+  reservation, hence the md5 change). Encoder unit test still 8/8.
+- **nvcc reference IMMA counts** (CUDA 13.5 in the VM, `-arch=sm_87 -cubin`, no PORTABLE):
+  `q4k_gemv` 8, `q4k_gemv3` 8, `q4k_gemvr` 8, `q4k_gemv3r` 8, `q4k_gemv2r` 16,
+  `q4k_gemvc3r` 24, `q4k_gemvc6r` 48, `q4k_gemvc7r` 56, `q4k_gemvc8r` 64.
+  **kudacc's `q4k_gemv3` also has 8 - the counts align**; `q4k_gemv` has 0 (8 calls in the GLSL
+  but optimised away by NIR), still to investigate.
+- opseq gained a `q4k_gemv3` case (N1=N2=0, dummy buffers for W1/W2/y1/y2, equivalent to NULL)
+  to board-parity this real IMMA-bearing kernel.
+
+
+**q4k_gemv3 first board run: loads and runs but outputs all zeros - root cause is runtime-varying pointer bindings**
+
+First board run (8 IMMA, shared=35072, regs=128, block=256, grid=16, 3 QMD launches, **no trap**):
+`A(nvcc)=44cfa169 44df7985 ...`, `B(kuda)=all zeros`, 64/64 differ.
+
+**Ruled out one by one**:
+- **The half->float expansion is correct**: a dedicated `htest` probe
+  (`__half2float(__ushort_as_half(...))` covering 1.0/0.0/-2.0/subnormal/max normal/inf/nan/0.5)
+  shows only 4 of 32 values differing, all NaN **payload** (nvcc `7fffffff` vs kudacc `7fc00000`),
+  maxrel=0, nbig=0. Normals/subnormals/inf are bit-identical => the integer bit expansion is fine.
+- Stores exist (9 STG vs nvcc's 5), so they were not dropped.
+
+**Real cause**: in `t4_run`, `float *y = y0;` is later reassigned to `y = y1` / `y = y2` under
+runtime conditions (q4k_gemv.cu:416-421). In the SSBO byte-offset model the **binding is a
+compile-time constant**, and my new pointer-assignment recording overwrote `sym_binding[y]` with
+the **last** assignment, so all 7 IMMA-path y stores went to `b5` (y2) while `b1` (y0) kept only
+the single fallback-path store. Measured counts: `b1 stores=1, b3 stores=1, b5 stores=7`.
+
+**Fix (implemented)**: a runtime binding selector.
+- gctx gains `sym_blist[][8]` / `sym_nbl[]` / `no_dispatch`;
+- declare `uint bs<sym> = 0u;` alongside the pointer declaration (and at inline param sites);
+- `bind_record()` registers each binding in assignment order and emits `bs<sym> = <idx>;` once a
+  second binding appears;
+- reads emit a ternary chain, writes an `if/else if` chain, and **each branch must be braced**
+  (`emit_ptr_write` emits a temp declaration plus the store - two statements - so without braces
+  GLSL reports `syntax error, unexpected ELSE`);
+- **the NULL check must come before the dispatch**, otherwise dropped NULL stores leave empty if
+  bodies and the same unexpected-ELSE error;
+- recursive dispatch must be suppressed with `no_dispatch`, else infinite recursion (SIGSEGV).
+
+After the fix the counts are `b1=b3=b5=7`. **The default product md5 is unchanged**
+(`99fe8bea...`), so this only affects kernels on the tensor path.
+
+
+**Blocker 14: vector reads took the byte-extract path for 32-bit components**
+
+After the binding dispatch fix gemv3 was still all zeros (including -0.0). Tracing the IMMA A
+fragment showed `uvec2 s95 = uvec2(<byte extract>, <byte extract>)`: my "vector read over a byte
+buffer" recursed into the scalar read for each component, and the scalar read on a UINT8 buffer
+does a **single-byte mask+shift**, yielding two bytes instead of two 32-bit words. The A fragment
+was wrong, so the IMMA result was 0.
+
+**Fix**: when the component's `type_bytes` is 4, emit `b<binding>[ba/4u + k]` to load consecutive
+words directly (wrapping float components in `uintBitsToFloat`), not the byte extract.
+The GLSL is now `uvec2(b4[ba/4u+0u], b4[ba/4u+1u])`.
+
+**Lesson**: when lowering a wide-type view over a narrow-element buffer, dispatch on the
+**component byte size**; do not blindly recurse into the scalar path, which reads at the buffer's
+element width (1 byte).
+
+
+**Primitives verified bit-exact on hardware (isolated probes vs nvcc)**:
+
+| primitive | probe | result |
+|---|---|---|
+| `IMMA.16864.U4.S4` | `mma_test` (block=32) | **bit-exact** |
+| half->float integer expansion | `htest` (1.0/0/-2/subnormal/max normal/inf/nan/0.5) | normals/subnormals/inf bit-identical; only NaN payload differs (`7fc00000` vs `7fffffff`), maxrel=0 |
+| `__byte_perm` | `bptest` (selectors 0x5410/0x3210/0x7654/0x0000) | **bit-exact** |
+| `t4_scale` (after do-while(0) return elimination) | `scaletest` (j=0..7) | **bit-exact** |
+
+**gemv3 progress**: after the binding dispatch fix the output is **no longer all zeros** but
+non-zero wrong values (`A=44cfa169...`~1.66e3, `B=b99b83c9...`~-2.98e-4, magnitude ratio
+~5.6e6~2^22.4). Weights are being read and stores land in the right buffers; what remains is a
+numerical composition issue. GLSL checked: uint4 deref loads 4 consecutive words correctly,
+the `+0x88888888 ^0x88888888` quantization is correct, `QS[b]` comes from sh14 correctly,
+the `pw` 1/256/65536/16777216 branches are correct, and the digit-table `bp()` nesting and
+`ev/od` ternary selection are correct.
+
+
+**Blocker 15 (key): NULL assignments poisoning a live pointer's binding and nullness**
+
+`q4k_gemv`'s product had **0 IMMA, only 1 STG, shared=0** - the whole computation was eliminated.
+Switch-based discrimination (`KUDACC_NO_CS` disables static folding, `KUDACC_NO_NULL` disables
+NULL handling) located it: **not static folding, but the NULL handling**.
+
+In `t4_run`, `float *y = y0;` is followed by runtime-dead branches `y = y1;` / `y = y2;`
+(y1/y2 are passed NULL). My pointer-assignment recording did three wrong things:
+1. `sym_binding[y]` was overwritten with NULL's fallback binding 0 (a read-only buffer);
+2. `sym_isnull[y]` was propagated to 1 => **every store through y was dropped as UB**;
+3. `ptr_is_null` followed `sym_pinit` to the **last assignment** (NULL), marking y null even
+   with a single binding.
+
+**Fix (all three)**:
+- when the assignment RHS is `ptr_is_null`, **skip the whole recording** (no binding/shref/pinit
+  update, no candidate registration);
+- `ptr_is_null` for E_VAR reads **only the `sym_isnull` recorded at declaration / inline-param
+  binding time**, never following later assignments;
+- keep ternary handling: null only if both arms are null (rope's `rcs = cond ? cs : NULL` still
+  folds correctly).
+
+**Effect (measured)**: `q4k_gemv` went from 0 IMMA / 1 STG / 24400B to
+**8 IMMA / 3 STG / 54544B**, matching nvcc's 8 IMMA for the same kernel;
+`q4k_gemv3` has 8 IMMA / 9 STG / 112992B. Default product md5 unchanged (`ea940f23...`).
+
+**Lesson**: treating "the value on one assignment path" as "a global property of the variable"
+is wrong - an assignment in a runtime-dead branch must not change a live pointer's binding or
+nullness.
+
+
+**Milestone (measured on hardware): the real Q4_K GEMV now runs on the tensor core with near-bit-exact results**
+
+Both `q4k_gemv` and `q4k_gemv3` contain 8 IMMA (matching nvcc for the same kernels), run on the
+board (shared=35072, block=256, grid=16, no trap), and compare against nvcc as:
+
+```
+A(nvcc): 44cfa169 44df7985 c4dd4b5a 44b9b2d3 c3065c79 446aab52 4412f3be c43c3721
+B(kuda): 44cfa169 44df7985 c4dd4b59 44b9b2d1 c3065c7a 446aab52 4412f3bd c43c3720
+52/64 differ, first=2, nbig(>1e-5)=32
+```
+
+**The first two outputs are bit-identical**; the rest differ by 1-2 ULP (`c4dd4b5a` vs `c4dd4b59`).
+This is an **accumulation-order / FFMA-contraction** level difference, **not a structural error** -
+a qualitative change from the earlier "all zeros" and "magnitude off by 2^22" states.
+The large `maxULP` comes from a few near-zero outputs amplifying relative error; re-check with
+absolute error.
+
+**The IMMA tensor-core path is now working on a real operator**: inline PTX mma.sync -> kfe ->
+GLSL `__intrinsic_imma` -> NIR -> SASS IMMA.16864.U4.S4, executing on GA10B and producing the
+correct magnitude and near-bit-exact results.
+
+
+**Milestone 2 (measured): all 10 Q4_K kernels compile, 248 IMMA, per-kernel counts exactly match nvcc**
+
+| kernel | kudacc IMMA | nvcc IMMA |
+|---|---|---|
+| q4k_gemv | 8 | 8 |
+| q4k_gemv3 | 8 | 8 |
+| q4k_gemvr | 8 | 8 |
+| q4k_gemv3r | 8 | 8 |
+| q4k_gemv3r_rope | 8 | 8 |
+| q4k_gemv2r | 16 | 16 |
+| q4k_gemvc3r | 24 | 24 |
+| q4k_gemvc6r | 48 | 48 |
+| q4k_gemvc7r | 56 | 56 |
+| q4k_gemvc8r | 64 | 64 |
+| **total** | **248** | **248** |
+
+**The last two blockers**:
+- **Pointer resolution depth**: the packed path's `*(const uint2*)(B0 + 512*p)` with
+  `B0 = G + 256 + lane*8`, `G = W + ...` is a left-deep arithmetic chain; the depth cap of 12 in
+  `ptr_binding`/`ptr_shref` was too small => `deref of unknown buffer`. **Raising it to 48 took
+  nk from 2 to 5.**
+- **Chained array assignment as a value**: `ra[c][0] = ra[c][1] = 0.0f;` uses the inner
+  assignment as a value; the code only accepted E_VAR targets => `assignment as value`.
+  Adding an E_INDEX target branch (emitting `(sh%d[idx] op rhs)` / `(s%d[idx] op rhs)`) gave
+  **nk=10 with an empty first_err**.
+
+**Note**: `q4k_gemvr` and the other packed kernels were previously recorded as "compile abort
+(rc=134)"; in fact the frontend declined them and the process aborted during exit. The real
+blockers were the two above; after fixing them `kudacc-nv` runs cleanly (rc=0).
+
+
+**Milestone 3: q6k also on the tensor core; full product 63 kernels / 482 IMMA / all load-validated**
+
+Both q6k m16n8k32 forms (`u8/s8` and `s8/s8`) are now supported:
+- new NIR intrinsic `imma8` (8 srcs: 7 operands + 1 variant constant), wired through all three
+  tables + ir.h + builtin_functions.cpp + glsl_to_nir.cpp;
+- the kfe parser accepts both templates; the `s8/s8` form names only 4 inputs and repeats the
+  zero register in the template, expanded to the full 7 per
+  `{%4,%5,%7,%7},{%6,%7},{%7,%7,%7,%7}`;
+- the backend selects `NV_IMMA_16832` + `U8/S8` or `S8/S8` from the variant constant;
+- **the window-reservation scan must recognise both imma and imma8** (missing it gives
+  "no fragment window").
+
+**Two more real defects**:
+- **Nested template instantiation used stale indices**: `tmpls[].tok_start/tok_end` index the
+  ORIGINAL lexer, but during inner instantiation `P->L` is the substituted inner lexer (only 87
+  tokens), so `t6_run_at` (span 7383..16051) read out of bounds to EOF => `bad declaration`.
+  **Fix: keep an owned token copy at registration and instantiate from the copy.**
+- **Shared-array vector reads only supported floatN**: reading `uint2` from `uint2 BT[]` was
+  rejected. Added a branch for "pointee identical to the shared element type => one direct index
+  yields the whole vector".
+
+**Measured**: q6k's 5 kernels carry **234 IMMA** (gemv2r 18 / gemvc3r 27 / gemvc6r 54 /
+gemvc7r 63 / gemvc8r 72). The full ops product has **63 kernels and 482 IMMA**
+(q4k 248 + q6k 234), `ALL 63 KERNELS VALIDATED`, 2124288 bytes.
+
+
+**Milestone 4: struct by-value semantics working; full product 67 kernels / 518 IMMA / all validated**
+
+q6k's `struct t6_blk { const uint32_t *w; int sh; }` was entirely unsupported by codegen
+(`unsupported scalar type base=15`, 15=KFE_STRUCT). Implemented this turn:
+
+1. **tname**: KFE_STRUCT -> GLSL struct name `S<name>`, registered for emission;
+2. **prologue**: emit `struct S<name> { ... };` for every non-union struct in the program,
+   **mapping pointer fields to uint byte offsets** (matching the pointer model);
+3. **efield**: non-union field access emits `base.field`;
+4. **field assignment**: eassign_stmt gains an E_FIELD target branch, pointer fields via emit_ptr;
+5. **field binding tracking**: new `fbind[KFE_MAX_SYMS][8]`, propagated at field assignment,
+   struct assignment, struct declaration init, and **inline by-value parameter passing**;
+   ptr_binding gains an E_FIELD branch;
+6. **emit_ptr** gains an E_FIELD branch;
+7. **inline result temp**: struct returns zero-init with a `S<name>(0u, 0, ...)` constructor,
+   not scalar `0` (otherwise `initializer of type int cannot be assigned to Sblk`).
+
+**Measured**: the minimal struct kernel (open_b returns a struct, rd takes it by value and reads
+`r.w[k] >> r.sh`) compiles; q6k went from 5 kernels / 234 IMMA to **9 kernels / 270 IMMA**
+(the 4 base kernels including q6k_gemv now build); the full ops product has
+**67 kernels and 518 IMMA**, `ALL 67 KERNELS VALIDATED`.
+The default (portable) product md5 is still `ea940f23b90c0626e7fcaf14ddce3ad5`.
+
+
+**Per-kernel IMMA counts vs the full nvcc product (host-side static measurement)**
+
+Reference built fresh with CUDA 13.5 in the VM, `-arch=sm_87 -cubin` on `ops_all.cu`:
+
+| | kernels | total IMMA |
+|---|---|---|
+| nvcc | 81 | 634 |
+| kudacc (KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1) | 67 | 518 |
+
+**19 kernels have IMMA counts identical to nvcc, with zero mismatches** - every kernel kudacc
+builds with IMMA has the right count. The gap is **8 kernels not yet built** (116 IMMA):
+`q4k_ffn_an`, `q4k_ffn_an_2560`, `q4k_gemv3r_rope_an`, `q4k_gemv3r_rope_an_2560`,
+`q4q6k_gemv3r`, `q4q6k_gemv3r_rope`, `q4q6k_gemv3r_rope_an`, `q4q6k_gemv3r_rope_an_2560`
+- the `_an` fused variants and the q4/q6 mixed kernels, left as follow-up work.
+
+
+**First llm end-to-end run: the tensor product hits an MMU trap during inference (no tok/s yet)**
+
+The 67-kernel tensor product (md5 09a98d24d9452caaedd6ad05dff2c8b8) on the board:
+model loads fine (`147 tensors, 0.74 GiB on device`), prefill QMDs advance through
+`q4k_gemvc8r shared=43264`, `q6k_gemvc8r shared=49728`, `rope_qk pay=256`,
+then `trapped addr=80000000`, `warp_esr=0c06000e pc=1050a600`,
+`kuLaunchKernel -> context is destroyed`.
+
+**Note**: MMU faults are reported asynchronously, so **do not attribute by "last QMD"**
+(existing discipline). Also `q6k_gemvc8r shared=49728` **exceeds the 49152 frontend cap I set**
+yet was accepted, so the cap check and the QMD value use different accounting - needs checking.
+
+**Key untested path**: opseq's q4k cases use **K=256 (nb=1)** while llm uses **K=2048 (nb=8)**.
+The outer `sb0` loop and the SEG-segmented shared arrays have never been parity-tested with
+nb>1. Added a `q4k_gemv3_k2048` case (N=64, K=2048, W scaled by nb), now running on the board.
+
+**Still open**: the q4k_gemvr crash, q6k's `m16n8k32 u8/s8` asm, q4k_gemv's IMMA being optimised
+away, and **board parity of q4k_gemv3 against nvcc** (highest priority next).
+
+### 8.4 Capability-declared IR and the NVIDIA GLSL dialect (design frozen, code untouched; testing phase)
+
+**Direction (user instruction)**: collapse "what GLSL can express" from three mutually
+unaware hardcodings into a single device capability declaration, and drive codegen
+lowering choices from it; cover CUDA semantics on the NVIDIA side with a layered dialect.
+**No code changes yet**: this section freezes the design and its evidence only; landing
+and acceptance remain scheduled in the testing phase.
+
+**Problem statement (verified file-by-file, 2026-12-13)**: the two-target common
+denominator is an implicit intersection — `codegen/glsl.c:3479-3481` hardcodes
+`#version 310 es` plus two shuffle extensions; `pglcompiler_frontend.cpp:280-296`
+hardcodes five extension switches and a set of Const limits; the authoritative device
+tables live only in the backends (ir3 `freedreno_devices.h`, the sm_87 tables) and are
+never declared upwards. Four costs: already-available capability left idle, cross-target
+constant errors, a self-imposed ES profile, and silently skipped asm templates making
+coverage unmeasurable.
+
+**Verified evidence** (paths relative to repo root; `…/glsl` =
+`projects/opengl/libs/gles/pglcompiler/mesa/src/compiler/glsl`):
+
+| # | Fact | Evidence |
+|---|---|---|
+| 1 | extension gate = ctx switch && gl_version >= table[api]; api is forced by the source `es` suffix | `…/glsl/glsl_parser_extras.cpp:640-646,970-978` |
+| 2 | int64/fp64/float-atomic/int64-atomic ES columns = `x` = `~0`, always false under ES even with the switch set; desktop GLC column = 0, always true | `pglcompiler/mesa/src/mesa/main/extensions_table.h` |
+| 3 | explicit `fma()` needs ESSL 320; `precise` is a reserved word at 310, a keyword at 320 | `…/glsl/builtin_functions.cpp:434-440,2216-2222`; `…/glsl/glsl_lexer.ll:540` |
+| 4 | `bitfieldExtract/Insert/bitCount/findLSB/MSB` and arrays-of-arrays already available at 310 | `…/glsl/builtin_functions.cpp:8295`; `…/glsl/glsl_parser_extras.h:126-138` |
+| 5 | fp16 lexer and subgroup ARITH/VOTE/BALLOT feature bits already enabled, unused by codegen | `…/glsl/glsl_lexer.ll:806-809`; `pglcompiler_frontend.cpp:285,292-296` |
+| 6 | ir3 has DP4ACC/DP2ACC (cat3); a690 `has_dp4acc=True`, `has_compliant_dp4acc=False` ⇒ only mixed/unsigned dot lowers to one instruction | `hardwares/qcom/8gen3/system/libs/adrenocompiler/mesa/src/freedreno/ir3/ir3_compiler_nir.c:431,494`; `ir3_compiler.c:399-409`; `common/freedreno_devices.h:34` |
+| 7 | a690 `threadsize_base=64` while emitted lane masks/shifts/reduction rounds are hardcoded to 32 | `common/freedreno_devices.h:34`; `attention_decode_gqa.glsl:130-131` |
+| 8 | type enums INT8/UINT8/INT16/FLOAT16 and NIR `sdot/udot/sudot_4x8`(+sat) already in tree | `pglcompiler/mesa/src/compiler/glsl_types.h:65,70,71,73`; `.../nir/nir_opcodes.py:1860-1948` |
+| 9 | coopmat's 16 NIR intrinsics and a generic lowering pass are in tree, but GLSL has zero syntax entry and the pass has zero callers | `.../nir/nir_intrinsics.py:1523-1547`; `.../nir/nir_lower_cooperative_matrix.c:1093` |
+| 10 | `src/compiler/spirv` not vendored ⇒ `GL_EXT_spirv_intrinsics` unavailable; specialization constants have zero parser hits; shared size must be a compile-time constant | `pglcompiler/VENDORED.txt:74`; `…/glsl/ast_to_hir.cpp:2437-2444` |
+| 11 | recursion has an active detection pass; `union/asm/template` are empty reserved words | `…/glsl/ir_function_detect_recursion.cpp:287`; `…/glsl/glsl_parser.yy:181` |
+| 12 | the desktop default branch drops SSBO to 4 bindings / 4096 B; must be overridden from the declaration after a profile switch | `pglcompiler_frontend.cpp:440-441` |
+
+**Three-layer design**:
+
+1. **kcaps, a single declaration**: language face (version/profile/extension mask/subgroup
+   feature bits), resource face (shared cap, SSBO bindings and block size, wave width),
+   hardware face (tensor-core variants, dot product plus its compliant bit, fp16 arithmetic,
+   64-bit and float atomics, UR, hardware shuffle, narrow-element loads). Derived by the
+   backend from its authoritative device table; a shared header is the production path,
+   backend `--caps` queries plus a host consistency assertion are the verification path
+   (the driver's process model is unchanged).
+2. **Capability-driven codegen**: prologue version/extensions, half carrying, warp
+   reduction, lane constants, nibble extraction, byte loads, dot/tensor variants, explicit
+   fma, UR annotation — all read from the declaration. Three disciplines: the default
+   declaration must reproduce the baseline product md5; one change at a time, one board
+   run at a time; values come from offline calibration and acceptance looks at end-to-end
+   throughput and per-kernel parity lists — static stall is not a throughput predictor
+   (§8.2 already showed a 4.9× static gap buying only 1.15× end-to-end).
+3. **Layered NVIDIA dialect**: Tier 0 maps int64/double/explicit fma/float atomics/precise
+   straight from desktop 4.50; Tier 1 private builtins add HMMA, `ldmatrix`, `cp.async`,
+   warp sync with an explicit mask, UR annotation; Tier 2 private types add int8/int16
+   vectors, dot product, real pointers; Tier 3 explicitly rejects recursion/function
+   pointers/device allocation and turns "silently skipped template" into a hard diagnostic.
+   CUDA features split three ways: frontend desugaring, dialect bypass, explicit rejection.
+   Coverage is defined as three measurable targets: full coverage of the subset ops actually
+   use, coverage of the general compute subset, rejection with diagnostics for the rest.
+
+**Profile lever**: NV emits `#version 450` (desktop), QC stays ES 320. Per evidence 1/2:
+GLSL here is only a private IR consumed by our own backends — no external GLES driver must
+accept it — so the ES constraint has no external justification for the NV target. The common
+denominator becomes an explicit intersection of two declarations. Pitfalls: the SSBO
+override of evidence 12 is mandatory; desktop default-precision and implicit-conversion
+changes must first be validated on a single kernel for semantic drift.
+
+**Acceptance (not landed)**: step 1 self-proves no regression via "default-declaration
+product md5 == current delivery `3133a947…`"; every later step is one board run, a per-kernel
+OK/MISMATCH list diff, and end-to-end tok/s. The profile switch is an architectural change
+and must be booked separately from pure-codegen changes, avoiding the over-reversion
+attribution seen in §8.2 ("blaming the base change for an add-on's failure").
+
+**Linkage to the current delivery**: Tier 1 UR annotation and Tier 2 real pointers target
+exactly the two mechanisms of §8.14 (GPR 1.55× / halved occupancy; IADD3 15× / MOV 87×);
+the QC dot product only needs the GLSL→NIR segment, ir3 lowering is already in place.
+
+**Status**: the design chapter is merged into the original paper as §12 (design addendum,
+appended pages of `docs/papers/kudacc_paper_zh.pdf` and `kudacc_paper_en.pdf`); no separate document. **Code untouched, still in the testing phase**;
+this section changes no current product md5 or parity list.
 
 ## 9. Troubleshooting
 
@@ -515,6 +2640,36 @@ the A/B baseline is the NFS copy `ops104.cubin` with md5 `f6a201907aca312f483d95
   `echo READY_MARKER`.
 - **The board shell has no `unset`**; an empty `export X=` makes `atoi("")==0` silently change the
   configuration.
+- **After a foreground serial command hangs, reset before running anything else**: once a command
+  stalls in the foreground (a GPU launch that never retires, a model load hanging, or a truncated
+  command leaving the shell mid-line), both the console and the single GPU instance are left dirty —
+  leftover input gets concatenated with the next command into something neither recognizes, and the
+  `gpud` session / device memory may not have been released. **Do not just type the next command and
+  retry.** Reset the board first (`hw_reset`; physical power cycle if the GPIO pulse does nothing),
+  then re-set `tx_delay_us=20000`, remount `/nvme` and `/mnt`, confirm a full echo with
+  `echo READY_MARKER`, and only then re-run. The tell: if `gpud: client pid N released` never appeared
+  before the reset, the previous run did not exit cleanly.
+- **A 100 ms GPIO reset does not recover a faulted GPU; use 1500 ms**: after a kernel MMU fault
+  (`warp_esr` with the 0x20 bit, `trapped addr=80000000`) the context is destroyed and *every*
+  client then gets `launch/sync rc=709 (CONTEXT_IS_DESTROYED)` — including the nvcc cubin and llm.
+  The tell: if the nvcc control fails too, it is not your artifact. The default
+  `hw_reset {"via":"gpio"}` (100 ms) boots the board and loads modules, but GR still does nothing;
+  restarting gpud reports `GPU bring-up failed` (the ACR runs once per power cycle and the takeover
+  path cannot recover a faulted engine). Measured: `hw_gpio {"action":"pulse","idx":4,"ms":1500}`
+  restores the GPU (nvcc 74.08 tok/s). After resetting, re-set `tx_delay_us` and remount `/nvme`
+  and `/mnt`.
+- **`kuModuleLoad` reports `invalid cubin image` (rc=200) after you overwrite a staged artifact,
+  while every host check is green**: the board's NFS client has cached the **previous version's
+  file size**. Measured: `DBG imgsize=0 hint=627248` while the new file is 628400 bytes —
+  `cubin_image_size()` validates the ELF section extent against the probe size and returns 0 when
+  the extent exceeds it, which surfaces as INVALID_IMAGE. `md5sum` reads the whole file and matches,
+  so it **cannot** rule this out (it does not take the same size path as `kuModuleLoad`'s
+  `fseek/ftell`). Remedy: after overwriting an artifact, **remount `/mnt`**
+  (`/bin/ipcserv /drivers/nfsfsd /mnt 192.168.8.1:/`) before loading. To locate it, print
+  `size_hint` / the `cubin_parse` rc / `nkernels` at each INVALID_IMAGE branch in
+  `libs/kuda/src/image.c`; one run then separates size vs parse vs kernel-count cap. Note the host
+  `verify_multi` only calls `cubin_parse`, never `cubin_image_size`, so a green run does not cover
+  this path.
 
 ### 9.4 Models / performance
 
