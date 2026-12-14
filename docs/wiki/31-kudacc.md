@@ -355,13 +355,44 @@ and `--kfatbin` (the default multi-arch mode). Benign flags (`-lineinfo`,
 "100% nvcc" is a staged target, not M1: the CLI and phase model are
 nvcc-shaped from the start so coverage can grow without rework.
 
-## 31.9 Capability declaration and the NVIDIA dialect (audit revision, not landed)
+## 31.9 Capability declaration and the NVIDIA dialect (audit revision; P0/P1 landed)
 
-**Status: revised after the 2026-12-14 audit; refactoring has not started.** Keep the
-in-house kfe and extend CUDA/C++ in stages. GLSL is the sole cross-backend interchange
-language; internal NIR is allowed. Evidence and acceptance live in
+**Status: revised after the 2026-12-14 audit; baselines and the expected-kernel list (P0)
+plus ownership diagnostics and the target contract (P1) are implemented, later stages are
+not.** Keep the in-house kfe and extend CUDA/C++ in stages. GLSL is the sole cross-backend
+interchange language; internal NIR is allowed. Evidence and acceptance live in
 [benchmark §8.4](../benchmark/orin-nano-step-by-step.md), with the design in
-[paper §12](../papers/kudacc_paper_en.pdf). The following is a target design, not current support.
+[paper §11](../papers/kudacc_paper_en.pdf). The layered dialect and profile switch below
+remain a target design, not current support.
+
+### Landed: the kcaps declaration, the expected-kernel list, and fail-closed coverage
+
+`src/kcaps.h` is the shared vocabulary of three machine-readable surfaces: a backend
+`--caps` exports target identity, layout/ABI, resource limits and a four-dimensional
+status per capability (hardware present / compiler implemented / runtime contract
+available / test verified); `--report` records per-kernel emit or decline with a reason;
+`--expect` loads the expected-kernel manifest. The driver forwards `--caps` verbatim so
+the declaration stays single-source instead of copying constants.
+
+The expected list is independent of the sidecar: the driver scans the preprocessed text
+for `__global__` itself, so a silent frontend skip or a codegen decline cannot hide a
+missing kernel. kfe records the name and diagnostic of each dropped declaration, codegen
+reports every decline reason, and a backend decline must map to a declared capability or
+it is a hard error. Any requested kernel not emitted, any decline reason that disagrees
+with the manifest, any ghost or unregistered entry fails the whole compile and publishes
+no container. Without `--expect` the default is strict: every kernel in the TU must be
+emitted for every requested target.
+
+The manifest for `ops_all.cu` lives at `projects/kuda/scripts/ops_all.kernels` (67 kernels:
+NV 53 emitted / 14 registered declines, QC 54 / 13). `verify_multi` now requires exact set
+equality instead of "output is a subset of the sidecar". Acceptance: `make check-ops`
+includes `test-coverage` (1 positive + 6 negative cases; each negative tampers with the
+manifest and must fail with no container) and `test-kcaps` (declaration ABI agrees with the
+kmeta constants, warp32 stays separate from the physical subgroup, a hardware bit never
+reads as implemented). Artifacts from that run are byte-identical to the pre-change build.
+On-hardware e2e (one power cycle after reset): the full opseq suite is 85 OK, all bit-exact
+/ 0 FAIL / 7 SKIP (the 7 being pre-existing idle cases), and llm decoded 64 tokens at
+19.22 / 19.26 / 19.25 / 19.25 tok/s over four runs with coherent output.
 
 ### Why a backend-declared capability list is needed
 

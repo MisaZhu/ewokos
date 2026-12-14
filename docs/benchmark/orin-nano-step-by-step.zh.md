@@ -3318,11 +3318,12 @@ iadd/intrinsic，被 cast 挡住。已加 mov/i2i32/u2u32 剥离，并把 iadd �
 gqa2 的 BSSY B1 不是来自 `>>5` 表达式（`s34 = int(gl_LocalInvocationID.x) >> 5`
 本就能被原规则认出），B1 另有来源，待逐核定位。
 
-### 8.15 能力声明驱动的中间表示与 NVIDIA 方言（审计修订，重构未实施）
+### 8.15 能力声明驱动的中间表示与 NVIDIA 方言（审计修订；P0/P1 已落地）
 
 **方向（用户指示）**：继续自研 kfe，分阶段扩展 CUDA/C++；GLSL 作为唯一跨后端交换语言，
 NVIDIA 方言与标准或扩展 NIR 成对承载硬件语义，后端负责机器码。生产链不依赖 NVIDIA 编译
-工具，nvcc 仅作参考验证。**本节更新方案，不实施代码，也不将设计能力记为已支持。**
+工具，nvcc 仅作参考验证。**P0（基线与预期核名单）与 P1（所有权诊断、kcaps 目标契约）
+已实施；分层方言与 profile 切换仍是设计，不将设计能力记为已支持。**
 
 **问题定性（2026-12-14 审计）**：codegen、前端 context 与后端限制互不知情；前端接受类型
 不等于完整执行支持，类型宽度与数据布局尚不统一，声明被跳过又使产物核数掩盖缺失。CUDA
@@ -3366,7 +3367,7 @@ NVIDIA 方言与标准或扩展 NIR 成对承载硬件语义，后端负责机�
 改变 ABI。长期 nvcc 兼容绑定版本、C++ 标准、架构与编译阶段；本期设备 malloc/new、动态
 并行、printf 实现、RDC/device link 仅硬诊断登记，递归/间接调用未实现时同样拒绝。
 
-**验收（未落地）**：先固定源码、工具版本、命令/宏配置、目标与产物哈希，建立独立预期 kernel
+**验收（P0/P1 已落地）**：先固定源码、工具版本、命令/宏配置、目标与产物哈希，建立独立预期 kernel
 名单并核对解析 → GLSL → 二进制。任一请求 kernel/目标失败则整次失败，不发布残缺容器。
 仅同配置纯机械重构要求字节一致；语义修复以宿主正负例、内存安全、IR/编码/ABI 检查及真机
 差分验收，结构校验不代替数值验证。浮点按数学语义规定误差，端到端检查输出与多次吞吐读数。
@@ -3376,8 +3377,28 @@ NVIDIA 方言与标准或扩展 NIR 成对承载硬件语义，后端负责机�
 原子 → WMMA → UR/性能。WMMA 须贯通头文件、fragment、动态 shared、ldmatrix/HMMA 与异步
 等待；复用已有运行时。性能判断后置，完整模拟器不作为全部验证的前置条件。
 
-**状态**：本方案已同步 wiki §31.9 与中英文论文原件 §12，不另设文档；重构尚未实施，
-本次仅替换设计口径，不改变历史实测记录、现行编译产物或对拍名单。
+**状态**：本方案已同步 wiki §31.9 与中英文论文原件 §11，不另设文档。P0/P1 已落地：
+`src/kcaps.h` 统一 `--caps`／`--report`／`--expect` 三个机器可读面；预期核名单独立扫描
+预处理文本而非取自 sidecar；kfe 记录被丢弃声明的核名与诊断，codegen 输出逐核拒绝原因，
+后端拒绝必须归因到已声明能力；任一请求核未发射或名单不符即整次失败且不写容器。
+`ops_all.kernels` 登记 67 核（NV 53 发射／14 拒绝，QC 54／13），`verify_multi` 改为精确
+集合相等。`make check-ops` 现含 `test-coverage`（1 正例 + 6 负例）与 `test-kcaps`，
+全绿；该轮 cubin/q8b/kfatbin 与改动前逐字节一致（`a02d9276` / `8a840a37` / `39fe1ebf`），
+交付配置（`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`）产物复现板端已验证档 `a4fd7b8b`。
+真机 e2e（同一电源周期，复位后）：opseq 全套 **85 OK 全部 bit-exact / 0 FAIL / 7 SKIP**，
+7 个 SKIP 均为 `A=-1 B=-1` 的既有空转用例（sh2test/scaletest/bptest/htest/red_test/mma_test/gqa_sc）；
+llm（Llama-3.2-1B-Instruct Q4_K_M，NVMe 直读，64 tok）四次 decode **19.22 / 19.26 / 19.25 / 19.25 tok/s**，
+输出连贯、finish=length。
+
+**本轮排除的板端阻塞（与编译器无关）**：所有 `kuMemAlloc` 报 rc=2 out of memory，
+根因是板上 opseq/llm 客户端用旧 `sys_info_t` 头文件编译，内核 `sys_get_sys_info` 严格校验
+尺寸失配即返回 -1 → `client_mem_vbase()` 返回 0 → 分配全失败；显存实际 free 7.1G。
+重编客户端即恢复（`client_mem vbase=4868000000`）。注意 `ga10b_client_mem_alloc` 跑在
+**客户端进程**（libga10br），只重编 gpud 看不到任何新增打点。已在
+`ga10b_client_mem.c` 的三个失败点补 klog，把静默 OOM 变成可归因诊断。
+
+历史实测记录与对拍名单不改写；P2 起（类型布局/ABI、逐目标 profile、warp/内存、C++ 与
+数值/原子、WMMA、UR/性能）仍未实施。
 
 ## 9. 问题排查
 

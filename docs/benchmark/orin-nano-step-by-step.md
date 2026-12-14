@@ -2506,13 +2506,15 @@ nb>1. Added a `q4k_gemv3_k2048` case (N=64, K=2048, W scaled by nb), now running
 **Still open**: the q4k_gemvr crash, q6k's `m16n8k32 u8/s8` asm, q4k_gemv's IMMA being optimised
 away, and **board parity of q4k_gemv3 against nvcc** (highest priority next).
 
-### 8.4 Capability-declared IR and the NVIDIA GLSL dialect (audit revision, not implemented)
+### 8.4 Capability-declared IR and the NVIDIA GLSL dialect (audit revision; P0/P1 landed)
 
 **Direction (user instruction)**: keep the in-house kfe, extending CUDA/C++ in stages.
 GLSL is the sole cross-backend interchange language; the NVIDIA dialect and standard or
 extended NIR carry hardware semantics together, with machine code owned by the backend.
 The production chain needs no NVIDIA compiler tools; nvcc is a validation reference.
-**This updates the design only, not code or the list of implemented capabilities.**
+**P0 (baselines and the expected-kernel list) and P1 (ownership diagnostics, the kcaps
+target contract) are implemented; the layered dialect and profile switch remain design,
+and design capabilities are not recorded as supported.**
 
 **Problem statement (2026-12-14 audit)**: codegen, frontend context and backend limits
 are mutually unaware. Type acceptance does not prove execution support, type widths and
@@ -2567,7 +2569,7 @@ Long-term nvcc compatibility is scoped by version, C++ standard, architecture an
 phase. Device malloc/new, dynamic parallelism, printf implementation and RDC/device link
 receive hard diagnostics and ledger entries this phase, as do unimplemented recursion/indirect calls.
 
-**Acceptance (not landed)**: freeze source, tool versions, commands/macros, targets and
+**Acceptance (P0/P1 landed)**: freeze source, tool versions, commands/macros, targets and
 artifact hashes; compare parsing → GLSL → binary against independent expected kernel sets.
 Any requested kernel/target failure fails the build; publish no incomplete container.
 Byte identity applies only to same-configuration mechanical refactoring. Semantic fixes need
@@ -2582,9 +2584,35 @@ features → WMMA → UR/performance. WMMA needs headers, fragments, dynamic sha
 ldmatrix/HMMA and async waits, reusing the existing runtime. Performance work follows
 correctness; a complete emulator is not a prerequisite for every validation layer.
 
-**Status**: wiki §31.9 and §12 of the original bilingual papers are synchronized, with no
-separate document. Refactoring has not started; this replaces the design
-conventions only, changing no historical measurements, current compiler artifacts or parity lists.
+**Status**: wiki §31.9 and §11 of the original bilingual papers are synchronized, with no
+separate document. P0/P1 are implemented: `src/kcaps.h` unifies the three machine-readable
+surfaces `--caps` / `--report` / `--expect`; the expected-kernel list is scanned from the
+preprocessed text rather than taken from the sidecar; kfe records the name and diagnostic
+of each dropped declaration, codegen reports every per-kernel decline reason, and a backend
+decline must map to a declared capability. Any requested kernel not emitted, or any manifest
+disagreement, fails the whole compile and writes no container. `ops_all.kernels` registers
+67 kernels (NV 53 emitted / 14 declines, QC 54 / 13) and `verify_multi` now requires exact
+set equality. `make check-ops` includes `test-coverage` (1 positive + 6 negative cases) and
+`test-kcaps`, all green; that run's cubin/q8b/kfatbin are byte-identical to the pre-change
+build (`a02d9276` / `8a840a37` / `39fe1ebf`), and the delivery configuration
+(`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`) reproduces the board-validated archive `a4fd7b8b`.
+On-hardware e2e (one power cycle, after reset): the full opseq suite is **85 OK, all
+bit-exact / 0 FAIL / 7 SKIP**, the 7 skips being the pre-existing idle cases with
+`A=-1 B=-1` (sh2test/scaletest/bptest/htest/red_test/mma_test/gqa_sc); llm
+(Llama-3.2-1B-Instruct Q4_K_M, read straight from NVMe, 64 tokens) decoded at
+**19.22 / 19.26 / 19.25 / 19.25 tok/s** over four runs with coherent output, finish=length.
+
+**Board blocker ruled out this round (unrelated to the compiler)**: every `kuMemAlloc`
+returned rc=2 out of memory because the on-board opseq/llm clients had been compiled
+against an old `sys_info_t`; the kernel's `sys_get_sys_info` rejects a size mismatch, so
+`client_mem_vbase()` returned 0 and every allocation failed while 7.1G was actually free.
+Rebuilding the clients fixed it (`client_mem vbase=4868000000`). Note
+`ga10b_client_mem_alloc` runs in the **client process** (libga10br), so rebuilding gpud
+alone produces none of the new diagnostics. klog was added at the three failure points in
+`ga10b_client_mem.c`, turning a silent OOM into an attributable one.
+
+Historical measurements and parity lists are unchanged; P2 onward (layout/ABI, per-target
+profile, warp/memory, C++ and numeric/atomic, WMMA, UR/performance) is not implemented.
 
 ## 9. Troubleshooting
 
