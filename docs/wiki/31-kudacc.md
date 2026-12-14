@@ -355,72 +355,103 @@ and `--kfatbin` (the default multi-arch mode). Benign flags (`-lineinfo`,
 "100% nvcc" is a staged target, not M1: the CLI and phase model are
 nvcc-shaped from the start so coverage can grow without rework.
 
-## 31.9 Capability declaration and the NVIDIA dialect (design frozen, not landed)
+## 31.9 Capability declaration and the NVIDIA dialect (audit revision; P0/P1 landed)
 
-**Status: the design is frozen, no code has changed, and the work is still in the testing
-phase.** Evidence and acceptance conventions live in
-[benchmark §8.15](../benchmark/orin-nano-step-by-step.md); the design chapter is
-[paper §12](../papers/kudacc_paper_en.pdf) (design addendum, appended pages).
+**Status: revised after the 2026-12-14 audit; baselines and the expected-kernel list (P0)
+plus ownership diagnostics and the target contract (P1) are implemented, later stages are
+not.** Keep the in-house kfe and extend CUDA/C++ in stages. GLSL is the sole cross-backend
+interchange language; internal NIR is allowed. Evidence and acceptance live in
+[benchmark §8.4](../benchmark/orin-nano-step-by-step.md), with the design in
+[paper §11](../papers/kudacc_paper_en.pdf). The layered dialect and profile switch below
+remain a target design, not current support.
 
-### Why a device-declared capability list is needed
+### Landed: the kcaps declaration, the expected-kernel list, and fail-closed coverage
 
-The waist of §31.3 lowers CUDA once into GLSL ES 3.10 for a "two-target common
-denominator". Today that denominator is implicit: codegen hardcodes the version and
-extensions, the frontend hardcodes switches and limits, and the authoritative device
-tables live only in the backends. The three are mutually unaware, so already-available
-capability sits idle — the frontend has long accepted fp16 types, subgroup arithmetic
-reductions and bitfield builtins, yet products still emulate half with bit patterns and
-reduce with shuffle trees — and cross-target constants can be wrong: an Adreno 690 wave
-is 64 threads while products hardcode masks and reduction rounds for 32.
+`src/kcaps.h` is the shared vocabulary of three machine-readable surfaces: a backend
+`--caps` exports target identity, layout/ABI, resource limits and a four-dimensional
+status per capability (hardware present / compiler implemented / runtime contract
+available / test verified); `--report` records per-kernel emit or decline with a reason;
+`--expect` loads the expected-kernel manifest. The driver forwards `--caps` verbatim so
+the declaration stays single-source instead of copying constants.
+
+The expected list is independent of the sidecar: the driver scans the preprocessed text
+for `__global__` itself, so a silent frontend skip or a codegen decline cannot hide a
+missing kernel. kfe records the name and diagnostic of each dropped declaration, codegen
+reports every decline reason, and a backend decline must map to a declared capability or
+it is a hard error. Any requested kernel not emitted, any decline reason that disagrees
+with the manifest, any ghost or unregistered entry fails the whole compile and publishes
+no container. Without `--expect` the default is strict: every kernel in the TU must be
+emitted for every requested target.
+
+The manifest for `ops_all.cu` lives at `projects/kuda/scripts/ops_all.kernels` (67 kernels:
+NV 53 emitted / 14 registered declines, QC 54 / 13). `verify_multi` now requires exact set
+equality instead of "output is a subset of the sidecar". Acceptance: `make check-ops`
+includes `test-coverage` (1 positive + 6 negative cases; each negative tampers with the
+manifest and must fail with no container) and `test-kcaps` (declaration ABI agrees with the
+kmeta constants, warp32 stays separate from the physical subgroup, a hardware bit never
+reads as implemented). Artifacts from that run are byte-identical to the pre-change build.
+On-hardware e2e (one power cycle after reset): the full opseq suite is 85 OK, all bit-exact
+/ 0 FAIL / 7 SKIP (the 7 being pre-existing idle cases), and llm decoded 64 tokens at
+19.22 / 19.26 / 19.25 / 19.25 tok/s over four runs with coherent output.
+
+### Why a backend-declared capability list is needed
+
+The waist of §31.3 lowers CUDA once into GLSL ES 3.10 for an implicit two-target common
+denominator: codegen, frontend context and backend limits are hardcoded separately.
+Accepting fp16 tokens does not establish half-precision execution; frontend and codegen
+also disagree on type widths and layout, while skipped declarations distort coverage.
+CUDA logical warp32 and physical subgroups must be modeled separately: a wider Adreno
+wave does not justify changing the source program's 32-lane semantics.
 
 ### kcaps: one source, three consumers
 
-Each chip's backend derives a capability declaration from the device table it already
-owns, in three faces: language (GLSL version and profile, extension set, subgroup feature
-bits), resource (shared cap, SSBO bindings and block size, wave width), hardware
-(tensor-core variants, integer dot product plus its compliant bit, fp16 arithmetic,
-64-bit and float atomics, uniform registers, hardware shuffle, narrow-element loads).
-The declaration has one source and three consumers: the frontend sets switches and limits
-from it, codegen picks lowering from it, and a host consistency test keeps it from
-drifting away from the device table. What a new chip must add shrinks to a backend plus
-this declaration — exactly the part of the "software entry tax" of §31.1 worth reducing.
+One backend entry exports target identity and layout/ABI, hardware and resources,
+implemented compiler features, and runtime constraints. Test evidence is tracked separately;
+a hardware bit is not complete support. The driver consumes machine-readable `--caps`
+queries without merging backend processes. The frontend configures profile, extensions
+and limits; codegen chooses semantics-preserving lowering; consistency tests check the
+declaration against device tables and implementation. This describes an offline compilation
+target, not live board status or a resource reservation.
 
 ### Generation from the declaration, and a layered dialect
 
-Every hardcoded decision in codegen becomes a lookup: real fp16 types versus bit patterns,
-subgroup instructions versus shuffle trees, masks and rounds from the wave width, bitfield
-builtins for nibbles, dot/tensor variants from hardware bits. "Optimal" comes from offline
-calibration; acceptance looks at end-to-end throughput and per-kernel parity, not static
-instruction counts.
+Each target gets separate preprocessing, semantic analysis and AST, with independently
+owned lowering. Unify type layout and parameter ABI before extending references, templates
+and objects. Never silently narrow 64-bit types; preserve CUDA warp mask, width and
+convergence throughout. Separate per-target sidecars can retain the current format;
+upgrade only when the metadata contract actually changes.
 
-The NVIDIA dialect has four tiers. Tier 0 maps int64, double, explicit fma and float
-atomics straight from desktop GLSL 4.50. Tier 1 private builtins add HMMA, `ldmatrix`,
-`cp.async`, warp sync with an explicit mask, and UR annotation. Tier 2 private types add
-int8/int16 vectors, dot product and real pointers. Tier 3 explicitly rejects recursion,
-function pointers and device allocation with hard errors — turning today's silently
-skipped templates into diagnostics. Every private primitive reuses the five-point chain
-already verified in §31.3 stage 3: kfe recognition → private builtin → GLSL emission →
-mesa builtin and NIR mapping → backend machine code.
+The NVIDIA dialect retains four tiers. Tier 0 reuses standard GLSL entry points, but
+int64, double and atomics still require complete lowering and backend/library support.
+Tier 1 private builtins add HMMA, `ldmatrix`, `cp.async` and masked warp operations;
+Tier 2 private types add narrow integers and pointers; Tier 3 diagnoses unimplemented
+features. The chain is kfe → common GLSL plus NVIDIA dialect → standard or extended NIR
+→ backend representation → SASS, never bypassing GLSL. Stock NIR does not cover every
+NVIDIA feature: extensions must preserve side effects, memory ordering, convergence and
+async completion; encoding, register allocation and scheduling remain backend work.
+WMMA requires headers, fragment layout, dynamic shared memory, matrix and async operations.
 
-### An often-missed gate: the profile is decided by the source suffix
+### An often-missed gate: source and context must agree
 
-Whether an extension is usable = context switch && language version >= the capability
-table's column for the active profile; and the profile is forced by the source's `es`
-suffix. The ES columns for int64, double and float atomics are "infinity", so they are
-never usable under ES even with the switch set; the desktop column is 0, always true.
-GLSL here is only a private IR (§31.3) — no external GLES driver must accept it — so the
-NV target may emit desktop 450 while QC stays ES 320, and the common denominator becomes
-an explicit intersection of two declarations. Note that the desktop default branch drops
-the SSBO limit to 4 bindings / 4096 B and must be overridden from the declaration.
+Source `#version` is parsed, but must match the frontend context/profile and extension
+switches; the current compute entry is fixed to ES 310. Target NV desktop 450 and QC
+ES 320, validating each transition separately and overriding resource limits after defaults
+so desktop does not revert to 4 SSBO bindings / 4096 B. A profile change opens language
+entry points, not numeric or hardware implementation, and does not itself require an ABI change.
 
 ### Boundaries
 
-GLSL forbids recursion, unions, templates and function pointers; shared sizes must be
-compile-time constants and the frontend parses no specialization constants. These are
-essential language constraints, independent of version: they can be desugared or rejected,
-not "covered" by a dialect. Coverage is therefore defined as three measurable targets
-(full coverage of the subset ops actually use, coverage of the general compute subset,
-rejection with diagnostics for the rest), not the whole CUDA grammar.
+Long-term full nvcc compatibility is measured by version, C++ standard, architecture and
+compilation phase. A private dialect can extend standard GLSL, not replace execution
+machinery. Device malloc/new, dynamic parallelism, printf implementation and RDC/device
+link receive hard diagnostics and ledger entries this phase; unimplemented recursion and
+indirect calls are also rejected. Any requested kernel or target failure fails the build;
+no incomplete container is published, and rejection is not support. Order: baseline and
+kernel sets → ownership/diagnostics and target contract → layout/ABI → per-target profile
+→ control flow/warp/memory → C++ and numeric/atomic features → WMMA → UR and performance.
+Only same-configuration mechanical refactoring requires byte identity; semantic fixes need
+regressions and hardware parity, coverage needs independent expected sets, and performance
+needs correct output plus measured throughput.
 
 ---
 

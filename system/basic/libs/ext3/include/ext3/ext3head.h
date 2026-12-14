@@ -182,6 +182,7 @@ typedef int32_t (*read_scatter_func_t)(const uint32_t* blocks, uint32_t n, void*
 
 typedef int32_t (*write_block_func_t)(int32_t block, const void* buf);
 typedef int32_t (*write_blocks_func_t)(int32_t block, const void* buf, uint32_t count);
+typedef int32_t (*write_blocks_phys_func_t)(int32_t block, const void* buf, uint32_t count, uint64_t buf_phys);
 typedef int32_t (*flush_func_t)(void);
 
 /* forward declaration, see ext3/jbd.h (plain struct tag: jbd.h's typedef
@@ -218,6 +219,7 @@ typedef struct {
 	read_scatter_func_t read_scatter;
 	write_block_func_t write_block;
 	write_blocks_func_t write_blocks;
+	write_blocks_phys_func_t write_blocks_phys;
 	/* optional device barrier, called between journal IO phases */
 	flush_func_t flush;
 

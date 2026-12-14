@@ -450,7 +450,41 @@ int32_t jbd_recover(jbd_t* j) {
 
 /* ---------- revoke bookkeeping for the running txn ---------- */
 
+static uint32_t revoke_slot(uint32_t block, uint32_t mask) {
+	return (block * 2654435761u) & mask;
+}
+
+static int32_t jbd_revoke_hash_grow(jbd_t* j) {
+	uint32_t cap = j->revoke_hash_cap ? j->revoke_hash_cap * 2 : 64;
+	uint32_t* h = (uint32_t*)calloc(cap, sizeof(uint32_t));
+	if(h == NULL)
+		return -1;
+	uint32_t mask = cap - 1;
+	for(uint32_t i = 0; i < j->revoke_num; i++) {
+		uint32_t s = revoke_slot(j->revoke_list[i], mask);
+		while(h[s] != 0)
+			s = (s + 1) & mask;
+		h[s] = j->revoke_list[i] + 1;
+	}
+	free(j->revoke_hash);
+	j->revoke_hash = h;
+	j->revoke_hash_cap = cap;
+	return 0;
+}
+
 int32_t jbd_revoke(jbd_t* j, uint32_t block) {
+	if(j->revoke_hash_cap == 0 || j->revoke_num * 2 >= j->revoke_hash_cap) {
+		if(jbd_revoke_hash_grow(j) != 0)
+			return -1;
+	}
+	uint32_t mask = j->revoke_hash_cap - 1;
+	uint32_t key = block + 1;
+	uint32_t s = revoke_slot(block, mask);
+	while(j->revoke_hash[s] != 0) {
+		if(j->revoke_hash[s] == key)
+			return 0;
+		s = (s + 1) & mask;
+	}
 	if(j->revoke_num == j->revoke_cap) {
 		uint32_t cap = (j->revoke_cap == 0) ? 16 : (j->revoke_cap * 2);
 		uint32_t* list = (uint32_t*)realloc(j->revoke_list, cap * sizeof(uint32_t));
@@ -459,18 +493,42 @@ int32_t jbd_revoke(jbd_t* j, uint32_t block) {
 		j->revoke_list = list;
 		j->revoke_cap = cap;
 	}
-	for(uint32_t i = 0; i < j->revoke_num; i++) {
-		if(j->revoke_list[i] == block)
-			return 0;
-	}
 	j->revoke_list[j->revoke_num++] = block;
+	j->revoke_hash[s] = key;
 	return 0;
 }
 
 void jbd_cancel_revoke(jbd_t* j, uint32_t block) {
-	for(uint32_t i = 0; i < j->revoke_num; i++) {
-		if(j->revoke_list[i] == block) {
-			j->revoke_list[i] = j->revoke_list[j->revoke_num - 1];
+	if(j->revoke_hash_cap == 0)
+		return;
+	uint32_t mask = j->revoke_hash_cap - 1;
+	uint32_t key = block + 1;
+	uint32_t i = revoke_slot(block, mask);
+	while(j->revoke_hash[i] != 0) {
+		if(j->revoke_hash[i] == key)
+			break;
+		i = (i + 1) & mask;
+	}
+	if(j->revoke_hash[i] == 0)
+		return;
+	/* backward-shift deletion keeps linear probing intact */
+	uint32_t k = i;
+	for(;;) {
+		k = (k + 1) & mask;
+		if(j->revoke_hash[k] == 0)
+			break;
+		uint32_t home = revoke_slot(j->revoke_hash[k] - 1, mask);
+		if(((k - home) & mask) >= ((k - i) & mask)) {
+			j->revoke_hash[i] = j->revoke_hash[k];
+			i = k;
+		}
+	}
+	j->revoke_hash[i] = 0;
+	/* rare path (freed block rewritten as metadata in the same txn):
+	 * the dense list has no index, scan it once */
+	for(uint32_t n = 0; n < j->revoke_num; n++) {
+		if(j->revoke_list[n] == block) {
+			j->revoke_list[n] = j->revoke_list[j->revoke_num - 1];
 			j->revoke_num--;
 			return;
 		}
@@ -479,6 +537,8 @@ void jbd_cancel_revoke(jbd_t* j, uint32_t block) {
 
 void jbd_clear_revokes(jbd_t* j) {
 	j->revoke_num = 0;
+	if(j->revoke_hash != NULL)
+		memset(j->revoke_hash, 0, j->revoke_hash_cap * sizeof(uint32_t));
 }
 
 void jbd_free(jbd_t* j) {
@@ -488,6 +548,9 @@ void jbd_free(jbd_t* j) {
 	j->revoke_list = NULL;
 	j->revoke_num = 0;
 	j->revoke_cap = 0;
+	free(j->revoke_hash);
+	j->revoke_hash = NULL;
+	j->revoke_hash_cap = 0;
 }
 
 /* ---------- commit ---------- */

@@ -9,6 +9,7 @@
 #include <ewoksys/syscall.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/klog.h>
+#include <ewoksys/kernel_tic.h>
 #include <fcntl.h>
 #include <sd/sd.h>
 #include <sd/partition.h>
@@ -18,7 +19,6 @@
 #include <bsp/bsp_bootfs.h>
 #include <bsp/bsp_nvme.h>
 #include <ewoksys/usbmsc.h>
-#include <ewoksys/kernel_tic.h>
 #include <ewoksys/dma.h>
 
 /* The NVMe backend rides the shared <bsp/bsp_nvme.h> block API: the
@@ -51,6 +51,10 @@
 static pthread_rwlock_t _fs_lock = {0};
 static void ra_invalidate(void);
 static usbfs_stats_t _io_stats;
+/* VFS mount point of this daemon; path-based ops (unlink/rmdir) receive
+ * absolute VFS paths and must strip this prefix before resolving inside
+ * the ext3 namespace, whose root IS the mount point. */
+static const char* _sdfsd_mnt = "/";
 
 static uint32_t profile_us(void) {
     uint64_t ns = 0;
@@ -351,6 +355,22 @@ static int32_t nvme_ext_write_blocks(int32_t block, const void* buf,
 
 static int32_t nvme_ext_write_block(int32_t block, const void* buf) {
     return nvme_ext_write_blocks(block, buf, 1);
+}
+
+static int32_t nvme_ext_write_blocks_phys(int32_t block, const void* buf,
+        uint32_t count, uint64_t buf_phys) {
+    uint32_t lba_size = nvme_lba_size();
+    uint32_t fs_block = sd_get_block_size();
+    if (block < 0 || lba_size == 0 || fs_block == 0 ||
+            fs_block % lba_size != 0 || count == 0)
+        return -1;
+    uint64_t sectors = (uint64_t)count * (fs_block / lba_size);
+    uint64_t first = _nvme_partition_start + (uint64_t)(uint32_t)block *
+            (fs_block / lba_size);
+    if (sectors > 0xffffffffULL)
+        return -1;
+    return bsp_nvme_write_phys(first, buf, buf_phys, (uint32_t)sectors) ==
+            (int32_t)sectors ? 0 : -1;
 }
 
 static int32_t nvme_read_sector64(uint64_t lba, void* buf) {
@@ -1175,8 +1195,23 @@ static int sdext_read_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
  * into bounded chunks releases the lock between them so readers can
  * interleave; each chunk is equivalent to an independent write() call
  * (concurrent writers to the same file may interleave at chunk
- * boundaries, never mid-chunk). */
-#define SDFSD_WRITE_CHUNK (32 * 1024)
+ * boundaries, never mid-chunk).
+ *
+ * 32KB keeps slow SD backends fair, but caps NVMe file writes at QD1
+ * small-command rate.  Machines with a fast pipelined block backend
+ * override the cap via bsp_sdfsd_write_chunk() (orin.nano: 1MB, one
+ * pipelined device write, sub-millisecond lock hold). */
+#define SDFSD_WRITE_CHUNK_DEFAULT (32 * 1024)
+extern uint32_t bsp_sdfsd_write_chunk(void) __attribute__((weak));
+
+static uint32_t sdext_write_chunk_cap(void) {
+    if(bsp_sdfsd_write_chunk != NULL) {
+        uint32_t cap = bsp_sdfsd_write_chunk();
+        if(cap >= SDFSD_WRITE_CHUNK_DEFAULT)
+            return cap;
+    }
+    return SDFSD_WRITE_CHUNK_DEFAULT;
+}
 
 static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         const void* buf, int size, off_t offset, void* p) {
@@ -1189,10 +1224,11 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
 
     const char* src = (const char*)buf;
     int done = 0;
+    int chunk_cap = (int)sdext_write_chunk_cap();
     while(done < size) {
         int chunk = size - done;
-        if(chunk > SDFSD_WRITE_CHUNK)
-            chunk = SDFSD_WRITE_CHUNK;
+        if(chunk > chunk_cap)
+            chunk = chunk_cap;
 
         fs_wrlock();
         ra_invalidate();
@@ -1218,6 +1254,45 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
 
         /* short write (media error mid-chunk): hand the retry decision
          * back to the caller instead of spinning on a broken device */
+        if(wr < chunk)
+            break;
+    }
+    return done;
+}
+
+/* Zero-copy write: buf_phys addresses the caller's DMA buffer; this process
+ * never dereferences buf.  Full-block runs go straight to the device. */
+static int sdext_write_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
+        const void* buf, uint64_t buf_phys, int size, off_t offset, void* p) {
+    (void)dev; (void)buf;
+
+    ext3_t* ext3 = (ext3_t*)p;
+    int32_t ino = (int32_t)info->data;
+    if(ino == 0)
+        return -1;
+
+    int done = 0;
+    int chunk_cap = (int)sdext_write_chunk_cap();
+    while(done < size) {
+        int chunk = size - done;
+        if(chunk > chunk_cap)
+            chunk = chunk_cap;
+
+        fs_wrlock();
+        ra_invalidate();
+        inode_cache_t* entry = inode_cache_get(ext3, info->node, (uint32_t)ino);
+        if(entry == NULL) {
+            fs_unlock();
+            break;
+        }
+        int wr = ext3_write_phys(ext3, &entry->inode, (const char*)buf,
+                buf_phys + (uint64_t)done, chunk, offset + done);
+        if(wr > 0) {
+            entry->dirty = 1;
+            done += wr;
+            set_fsinfo_stat(&info->stat, &entry->inode);
+        }
+        fs_unlock();
         if(wr < chunk)
             break;
     }
@@ -1288,7 +1363,18 @@ static int sdext_unlink(vdevice_t* dev, fsinfo_t* info, const char* fname, void*
 
     fs_wrlock();
     ra_invalidate();
-    int ret = FS_IS_TYPE(info->type, FS_TYPE_DIR) ? ext3_rmdir(ext3, fname) : ext3_unlink(ext3, fname);
+    /* fname is an absolute VFS path; strip the mount prefix so ext3
+     * resolves it from its own root (which is the mount point). */
+    const char* rel = fname;
+    if(_sdfsd_mnt[1] != 0) {
+        size_t mlen = strlen(_sdfsd_mnt);
+        if(strncmp(fname, _sdfsd_mnt, mlen) == 0 &&
+                (fname[mlen] == '/' || fname[mlen] == 0))
+            rel = fname + mlen;
+        if(rel[0] == 0)
+            rel = "/";
+    }
+    int ret = FS_IS_TYPE(info->type, FS_TYPE_DIR) ? ext3_rmdir(ext3, rel) : ext3_unlink(ext3, rel);
     if(ret == 0) {
         /* best effort: the node must go away in vfsd regardless; on ext3
          * the removal is already durable in the journal once this commit
@@ -1487,6 +1573,10 @@ int main(int argc, char** argv) {
         if(caps & BSP_NVME_CAP_PHYS) {
             ext3.read_blocks_phys = nvme_ext_read_blocks_phys;
             dev.read_phys = sdext_read_phys;
+            if(!readonly) {
+                ext3.write_blocks_phys = nvme_ext_write_blocks_phys;
+                dev.write_phys = sdext_write_phys;
+            }
         }
         if(caps & BSP_NVME_CAP_SG) {
             ext3.read_runs_phys = nvme_ext_read_runs_phys;
@@ -1517,6 +1607,7 @@ int main(int argc, char** argv) {
      * worker can exist; multi_task serves each request in its own
      * kernel-spawned thread, the rwlock keeps writes exclusive */
     pthread_rwlock_init(&_fs_lock, NULL);
+    _sdfsd_mnt = mount_point;
     device_run(&dev, mount_point, FS_TYPE_DIR, 0777, true);
     ext3_quit(&ext3);
     if(_boot_mode)
