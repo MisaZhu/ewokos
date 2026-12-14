@@ -253,6 +253,18 @@ static int32_t ext3_read_blk(ext3_t* ext3, uint32_t blk, char* buf) {
  * synchronous write when the filesystem has no journal */
 static int32_t ext3_write_meta_blk(ext3_t* ext3, uint32_t blk, const char* buf) {
     ext3_ind_cache_invalidate_blk(blk);
+    /* keep the deferred single-indirect copy coherent: every indirect
+     * writer reads through ext3_read_indirect_block (which serves that
+     * copy first), so buf already includes its pending entries.  Without
+     * this, a stale static copy flushed later would erase mappings just
+     * journaled by ext3_leaf_run, orphaning its data blocks.  Do it before
+     * journaling: ext3_cache_set may auto-commit, which flushes the static
+     * copy recursively. */
+    if(blk != 0 && blk == _cached_indirect_blk) {
+        if(buf != (const char*)_cached_indirect_block)
+            memcpy(_cached_indirect_block, buf, ext3_block_size(ext3));
+        _cached_indirect_dirty = 0;
+    }
     if(ext3->journal == NULL)
         return ext3->write_block((int32_t)blk, buf);
     return ext3_cache_set(ext3, blk, buf);
