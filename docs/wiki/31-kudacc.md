@@ -355,11 +355,13 @@ and `--kfatbin` (the default multi-arch mode). Benign flags (`-lineinfo`,
 "100% nvcc" is a staged target, not M1: the CLI and phase model are
 nvcc-shaped from the start so coverage can grow without rework.
 
-## 31.9 Capability declaration and the NVIDIA dialect (audit revision; P0/P1 landed)
+## 31.9 Capability declaration and the NVIDIA dialect (audit revision; P0-P3 landed, P2 ABI / P4 advanced)
 
 **Status: revised after the 2026-12-14 audit; baselines and the expected-kernel list (P0)
-plus ownership diagnostics and the target contract (P1) are implemented, later stages are
-not.** Keep the in-house kfe and extend CUDA/C++ in stages. GLSL is the sole cross-backend
+plus ownership diagnostics and the target contract (P1), P2 single-source target layout /
+explicit narrowing / per-target ownership, and P3 per-target profiles (ES 3.20) are
+implemented, and P4 has started (shuffle mask/width tiered by provability and declared).
+P2's real int64/fp64 lowering, the rest of P4 and P5 onward are not.** Keep the in-house kfe and extend CUDA/C++ in stages. GLSL is the sole cross-backend
 interchange language; internal NIR is allowed. Evidence and acceptance live in
 [benchmark §8.4](../benchmark/orin-nano-step-by-step.md), with the design in
 [paper §11](../papers/kudacc_paper_en.pdf). The layered dialect and profile switch below
@@ -393,6 +395,166 @@ reads as implemented). Artifacts from that run are byte-identical to the pre-cha
 On-hardware e2e (one power cycle after reset): the full opseq suite is 85 OK, all bit-exact
 / 0 FAIL / 7 SKIP (the 7 being pre-existing idle cases), and llm decoded 64 tokens at
 19.22 / 19.26 / 19.25 / 19.25 tok/s over four runs with coherent output.
+
+### P2 first step: one target-layout source, narrowing no longer silent
+
+`kmeta.h` now carries the target scalar ABI constants (pointer / size_t / int64 / fp64 all
+8 bytes). kfe's `base_size`/`kfe_type_size`/`kfe_type_align` and codegen's `type_bytes` all
+read those constants instead of the host `sizeof` — previously kfe laid out frames at 8
+bytes while codegen computed strides at 4, so the two could diverge.
+
+int64/fp64 still have no lowering path, but `(size_t)` offsets and `double` accumulation
+appear throughout roughly 20 operators that are already bit-exact on hardware, so a blanket
+decline would be a large capability regression. The 32-bit mapping is therefore kept, but
+the narrowing is recorded in `gctx.narrow` and reported per kernel as a "declared width
+narrowing" diagnostic, printed by the driver and asserted by `test-coverage` (size_t and
+double must declare it; a 32-bit-only kernel must not claim it). Narrowing is now an
+explicit declared decision rather than a silent width change. Artifacts stay byte-identical
+(`a02d9276` / `8a840a37`) and the delivery archive still reproduces `a4fd7b8b`.
+
+### P2 second step: per-target ownership
+
+The driver no longer parses once, emits one sidecar and feeds both backends. Each requested
+target runs its own kfe parse → semantic AST → codegen → sidecar → backend, sharing nothing:
+kfe/codegen rewrite call nodes in place while hoisting, so a shared AST would let one
+target's lowering leak into the other's artifact. Sidecars land as `<base>.nv.kmeta` /
+`<base>.qc.kmeta`, with per-target reports and artifacts; the coverage gate judges each
+target against its own AST, decline list and sidecar. A single-target build produces only
+its own files. Two `test-coverage` cases assert both targets get their own set and that a
+single-target build leaks nothing. This is the prerequisite for P3 per-target profiles (a
+profile divergence is only possible with independent ownership); artifacts stay
+byte-identical and `make check-ops` is green with 12 cases.
+
+### P3: per-target profiles wired; desktop 450 blocked by the vendored frontend
+
+The frontend gained `pglc_fe_compile_compute_profile(src, opts, version, is_es, max_ssbo,
+max_ssbo_block, ...)`; the original `pglc_fe_compile_compute` delegates with (310, true, 0, 0)
+so the graphics path is unchanged. The profile entry overrides the SSBO limits after
+`shaders_create`: the desktop branch resets bindings/block size to 4/4096 while the base init
+uses 8 / 128 MiB, so any desktop attempt must override them explicitly rather than only
+changing the version.
+
+**The plan's "NV desktop 450" is currently unreachable**: `_mesa_is_desktop_gl_core` and
+`_mesa_is_desktop_gl_compat` in `mesa/src/mesa/main/context.h` sit inside `#if HAVE_OPENGL`
+with `#else return false`, and HAVE_OPENGL is defined nowhere in the pglcompiler tree, its
+Makefile, mesa/include or either host_config.h. The desktop version-table branch is therefore
+never taken: even with `API_OPENGL_CORE` and `GLSLVersion=450`, emitting `#version 450` fails
+with "Supported versions are: 1.00 ES, 3.00 ES, 3.10 ES, and 3.20 ES". This is compile-time
+trimming, not a parameter problem; desktop support needs HAVE_OPENGL plus the desktop paths
+that are not vendored.
+
+Both targets therefore move to **ES 3.20**, the highest ES profile this frontend supports.
+Codegen emits `#version` from `target_run.profile`, kcaps declares `language.glsl_profile`,
+and `test-kcaps` asserts per target that the declaration matches the emitted `#version`.
+ES310→ES320 is a pure language-entry advance for the current subset: artifacts stay
+byte-identical, confirming that a profile switch opens language entry points without
+implementing numeric or hardware capabilities.
+
+### P4 started: warp shuffle mask/width no longer silently dropped
+
+`__shfl*_sync(mask, var, lane, width)` used to emit only `subgroupShuffle*(var, lane)`,
+dropping mask and width. They are now handled by provability: a constant full mask emits
+directly; a constant partial mask emits only when the exchange provably stays inside it
+(XOR, and every participating lane's partner is also participating); a constant width != 32
+is a hard decline; a runtime mask/width cannot be proven at compile time, so the original
+lowering is kept but reported per kernel as "shuffle mask/width not provable" — the same
+discipline as the 64→32 narrowing: a registered gap, not a silent semantic change.
+Seven `test-coverage` cases cover the tiers.
+
+The delivery configuration's `q4k_ffn_an`/`_2560` use exactly such a runtime mask
+(`qmask = 0xffu << (threadIdx.x & 24)`, a per-lane aligned 8-lane segment), so they fall in
+the "kept and declared" tier and the delivery product still reproduces `a4fd7b8b`
+byte-for-byte — tightening the check did not regress capability.
+
+### `__syncwarp` landed: two kernels moved from declined to emitted
+
+`__syncwarp()` (omitted mask means full mask) now lowers to `subgroupBarrier()`, and the NV
+backend emits a subgroup-scope barrier as `WARPSYNC 0xffffffff` (it previously supported only
+workgroup scope and failed on anything else). A partial mask cannot be expressed by
+subgroupBarrier and is a hard decline; convergence is checked too — a new flow-flag bit 4
+marks syncwarp, and it is declined in non-warp-uniform branches and in predicated flow (a
+barrier cannot be predicated). The prologue adds `GL_KHR_shader_subgroup_basic`.
+
+`route_topk` and `idx_scores` therefore become emittable (default config NV 53→55, QC 54→56)
+and the artifacts change (cubin `3773bb7d`, q8b `29b1b1f2`). But **hardware differential
+acceptance found both numerically divergent**: opseq had no cases for them (so they were
+unaudited); after adding A/B comparison cases the board reports `route_topk MISMATCH buf2` and
+`idx_scores MISMATCH buf2`, while the other 85 kernels stay bit-exact. The cause is not
+syncwarp: both kernels **deliberately accumulate in `double` to match host FP order** (stated in
+their source comments), and the declared fp64→float narrowing changes that precision.
+
+The ledger therefore gains a third state, `diverge:<feature>`: emitted, but numerically
+divergent for a declared reason, and **not counted as supported** — exactly what separating
+"compiler implemented" from "test verified" in the four-dimensional status means. The gate
+requires a diverge kernel to actually be emitted and reports it separately. Current accounting:
+NV 53 emitted + 2 divergent + 12 declines, QC 54 + 2 + 11; delivery config 74 + 2 + 9. On board:
+opseq 85 OK / 2 FAIL (the two known divergent) / 7 SKIP, llm 19.39 tok/s with no regression.
+
+Conclusion: the syncwarp mechanism is correct and verified, but the **net usable capability gain
+is currently zero** — the only two kernels it unblocks are also blocked on fp64. Only three
+kernels in the library use `double` (idx_pool/idx_scores/route_topk) and idx_pool measures
+bit-exact, so a blanket double decline would regress a verified kernel; the real fix is P2's
+genuine fp64 lowering.
+
+The negative tests now rewrite the ledger by kernel name and assert exactly one entry matched,
+so a ledger change can no longer make a sed pattern miss and silently turn a test into a no-op
+(which is what happened this round when route_topk became emitted).
+
+### Out-of-scope features: hard diagnosis with capability attribution
+
+The plan requires device malloc/new, dynamic parallelism, printf and RDC/device link to be
+hard-diagnosed and registered this period. Previously printf fell through to a generic
+"unsupported CUDA builtin", malloc to "unresolved function call", and `<<<>>>` never reached
+the call path at all (the lexer splits it into `<<` `<`), leaving only a parse warning while the
+kernel was dropped. All three now hard-diagnose with attribution: `device printf not implemented
+(printf)`, `device-side allocation not implemented (device_malloc)`, `dynamic parallelism not
+implemented (dynamic_parallelism)`; `-rdc=true` remains in the driver's decline list. The
+coverage gate's error now carries the frontend drop reason or the codegen decline reason instead
+of only "lost before the backend". Four `test-coverage` cases assert the attribution and that no
+container is published.
+
+### Divergent-flow shuffle: from an invisible env switch to a declaration
+
+`KUDACC_DIV_SHFL` changes compiler semantics (it permits a shuffle inside a lane-divergent
+branch) and previously declared nothing. Now kcaps carries a `divergent_shuffle` capability
+whose compiler dimension follows that env, and codegen sets `gctx.div_shfl` when it actually
+takes that path, reporting per kernel "shuffle lowered in lane-divergent flow (convergence not
+guaranteed)". In the delivery configuration **13 kernels** carry this declaration — previously
+invisible. Three `test-coverage` cases assert: declined by default, compiles and declares when
+enabled, and the kcaps declaration tracks the env. Artifacts byte-identical.
+
+### SSBO ceiling 8->16 landed (with a pre-existing bug fixed)
+
+Raising the ceiling once dropped the delivery sidecar 77->46. The real cause was that codegen's
+six file-scope recursion guards (pb_depth, ps_depth, larr_depth, pn_depth, pnull_depth, cs_depth)
+were **never reset per kernel**: a decline unwinding through an early return left them elevated
+and every later kernel's ptr_binding returned -1. They are now reset at the top of
+kudacc_glsl_kernel — an independently valid fix. Also, the frontend must raise three limits
+together (MaxShaderStorageBufferBindings, Program[COMPUTE].MaxShaderStorageBlocks and
+MaxCombinedShaderStorageBlocks); raising only the first does nothing.
+
+Acceptance used an nvcc reference rebuilt from the same source with the delivery macros
+(`ops_nvten.cubin`, 85 kernels) plus four new opseq rope_an cases. The four kernels show a
+bounded ULP residual (maxULP<=128, maxrel<=1.17e-05, nbig<=1), not a layout bug; the other 85
+stay bit-exact; llm actually dispatches to `q4k_gemv3r_rope_an` with coherent output at
+19.07 tok/s. The four macros are therefore 16 and these kernels are `diverge:fp_residual`
+(emitted, verified, not bit-exact). Delivery accounting: 74 emitted + 6 divergent + 5 declines,
+product `47725c93`. Both libga10br (client) and gpud (daemon) carry the ceiling and must be
+rebuilt too.
+
+### Ledgers are per macro configuration, and mk.sh must check the exit code
+
+`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1` changes which kernels the TU emits, so the ledger must
+be per configuration: `ops_all.kernels` (default, 67 kernels: 53 emitted / 14 declines) and
+`ops_all.tensor.kernels` (delivery, 85: 74 emitted / 11 declines). `mk.sh` picks the ledger
+from the macros it is given.
+
+**Corrected acceptance bug**: `mk.sh` only checked whether `ops_all.cubin` existed. With
+`-keep` the backend writes the cubin before the driver's coverage gate runs, so the file is
+still there when the gate rejects — the old script copied a rejected intermediate out as if
+it were a good product. It now checks the driver's exit status. The driver also prints every
+codegen decline with its attribution (new `pointer_model` capability id), so a decline is no
+longer just a count.
 
 ### Why a backend-declared capability list is needed
 

@@ -328,10 +328,12 @@ flag（`-c`、`-rdc=true`、`-ptx`……）**带诊断拒绝**。完整矩阵见
 "100% nvcc" 是一个分阶段目标，而非 M1：CLI 与 phase 模型从一开始就是
 nvcc 形态，于是覆盖面可以增长而无需返工。
 
-## 31.9 能力声明与 NVIDIA 方言（审计修订；P0/P1 已落地）
+## 31.9 能力声明与 NVIDIA 方言（审计修订；P0–P3 已落地，P2 ABI/P4 部分推进）
 
 **状态：2026-12-14 审计后方案，基线与名单（P0）、所有权诊断与目标契约（P1）已实施，
-其余阶段未落地。** 继续自研 kfe，分阶段扩展 CUDA/C++；
+P2 目标布局单一来源／缩窄显式化／逐目标独立所有权、P3 逐目标 profile（ES 3.20）均已实施；
+P4 起步（shuffle mask/width 按可证明性分档并声明）。
+P2 的 int64/fp64 真实 lowering、P4 其余与 P5 起各阶段未落地。** 继续自研 kfe，分阶段扩展 CUDA/C++；
 GLSL 是唯一跨后端交换语言，内部允许使用 NIR。证据与验收见
 [基准文档 §8.15](../benchmark/orin-nano-step-by-step.zh.md)，设计章节见
 [论文 §11](../papers/kudacc_paper_zh.pdf)。下述分层方言与 profile 切换仍为目标设计，
@@ -352,11 +354,147 @@ GLSL 是唯一跨后端交换语言，内部允许使用 NIR。证据与验收�
 
 `ops_all.cu` 的名单落在 `projects/kuda/scripts/ops_all.kernels`（67 核：NV 53 发射
 ／14 登记拒绝，QC 54／13）。`verify_multi` 由"输出是 sidecar 子集"改为精确集合相等。
-验收：`make check-ops` 含 `test-coverage`（1 正例 + 6 负例，负例篡改名单必须失败
-且不出容器）与 `test-kcaps`（声明 ABI 与 kmeta 常量一致、warp32 与物理 subgroup
-分开、硬件位不冒充已实现）。该轮产物与改动前逐字节一致。真机 e2e（复位后同一电源周期）：
-opseq 全套 85 OK 全部 bit-exact／0 FAIL／7 SKIP（7 个均为既有空转用例），llm 64 tok
-四次 decode 19.22／19.26／19.25／19.25 tok/s、输出连贯。
+验收：`make check-ops` 含 `test-coverage`（7 个门控用例：1 正例 + 6 负例，负例篡改名单
+必须失败且不出容器；另 3 个缩窄声明用例）与 `test-kcaps`（声明 ABI 与 kmeta 常量一致、
+warp32 与物理 subgroup 分开、硬件位不冒充已实现）。该轮产物与改动前逐字节一致。
+真机 e2e（复位后同一电源周期）：opseq 全套 85 OK 全部 bit-exact／0 FAIL／7 SKIP
+（7 个均为既有空转用例），llm 64 tok 四次 decode 19.22／19.26／19.25／19.25 tok/s、输出连贯。
+
+### P2 第一步：目标布局单一来源，缩窄不再静默
+
+`kmeta.h` 增加目标标量 ABI 常量（指针／size_t／int64／fp64 均 8 字节），kfe 的
+`base_size`/`kfe_type_size`/`kfe_type_align` 与 codegen 的 `type_bytes` 一律取这些常量，
+不再用宿主 `sizeof`——此前 kfe 按 8 字节排帧而 codegen 按 4 字节算步长，两者会分叉。
+
+int64/fp64 仍无 lowering 通路，但 `(size_t)` 偏移与 `double` 累加在约 20 个已上板
+bit-exact 的算子里普遍存在，一律拒绝会造成大面积能力回退。因此保留 32 位映射，
+但把缩窄记入 `gctx.narrow` 并逐核输出「declared width narrowing」诊断，由 driver 打印、
+`test-coverage` 断言（size_t 与 double 必须声明、纯 32 位核不得虚报）。缩窄从此是
+显式声明的决定，而非静默改宽。该步产物仍逐字节一致（`a02d9276`／`8a840a37`），
+交付档仍复现 `a4fd7b8b`。
+
+### P2 第二步：逐目标独立所有权
+
+driver 不再"解析一次、发一份 sidecar、喂两个后端"。每个请求目标各自走
+kfe 解析 → 语义 AST → codegen → sidecar → 后端，互不共享：kfe/codegen 在 hoist 时
+原地改写 call 节点，共享 AST 会让一个目标的 lowering 渗进另一个目标的产物。
+sidecar 落为 `<base>.nv.kmeta` / `<base>.qc.kmeta`，report 与产物同样逐目标；
+覆盖门控按目标各自的 AST、拒绝名单与 sidecar 判定。单目标构建只产出自己那份。
+`test-coverage` 两个用例断言双目标各自成套、单目标不泄漏另一目标文件。
+该步为 P3 逐目标 profile 的前置（profile 分歧必须有独立所有权才可能），
+产物仍逐字节一致，`make check-ops` 12 用例全绿。
+
+### P3：逐目标 profile 已接通，desktop 450 被 vendored 前端结构性挡住
+
+前端新增 `pglc_fe_compile_compute_profile(src, opts, version, is_es, max_ssbo,
+max_ssbo_block, ...)`，原 `pglc_fe_compile_compute` 委托为 (310, true, 0, 0)，
+图形路径行为不变。profile 入口在 `shaders_create` 之后按参数覆盖 SSBO 上限：
+desktop 分支会把绑定数/块大小打回 4/4096，而基础 init 是 8 / 128 MiB，
+所以任何 desktop 尝试都必须显式覆盖，不能只改版本号。
+
+**方案里的"NV desktop 450"当前不可达**：`mesa/src/mesa/main/context.h` 的
+`_mesa_is_desktop_gl_core`/`_mesa_is_desktop_gl_compat` 都在 `#if HAVE_OPENGL` 内，
+`#else` 直接 `return false`；而 HAVE_OPENGL 在整棵 pglcompiler 树、其 Makefile、
+mesa/include 与两侧 host_config.h 中均未定义。于是 desktop 版本表分支永不进入，
+即使 context 传 `API_OPENGL_CORE`、`GLSLVersion=450`，发 `#version 450` 仍报
+"Supported versions are: 1.00 ES, 3.00 ES, 3.10 ES, and 3.20 ES"。这是编译期裁剪，
+不是参数问题；要 desktop 必须定义 HAVE_OPENGL 并补齐未 vendored 的 desktop 路径。
+
+因此两个目标都切到 **ES 3.20**（该前端支持的最高 ES profile）。codegen 按
+`target_run.profile` 发 `#version`，kcaps 增 `language.glsl_profile` 声明，
+`test-kcaps` 逐目标断言声明与实发 `#version` 一致。ES310→ES320 对当前子集是纯语言
+入口推进：产物逐字节不变，印证"切 profile 只开放语言入口，不自动实现数值或硬件能力"。
+
+### P4 起步：warp shuffle 的 mask/width 不再静默丢弃
+
+`__shfl*_sync(mask, var, lane, width)` 此前只发 `subgroupShuffle*(var, lane)`，
+mask 与 width 直接丢掉。现在按可证明性分档：常量全 mask 直接发；常量部分 mask
+仅当交换可证明留在 mask 内（XOR 且每个参与 lane 的伙伴也在 mask 内）才发；
+常量 width != 32 硬拒绝；运行时 mask/width 无法在编译期证明，保留原 lowering
+但逐核输出「shuffle mask/width not provable」声明，与 64→32 缩窄同一纪律——
+是登记在册的缺口，不是静默改语义。`test-coverage` 7 个用例覆盖各档。
+
+交付配置里 `q4k_ffn_an`/`_2560` 用的正是运行时 mask
+（`qmask = 0xffu << (threadIdx.x & 24)`，逐 lane 的 8-lane 对齐段），
+属"保留并声明"档，因此交付产物仍逐字节复现 `a4fd7b8b`，未因收紧校验而回退能力。
+
+### `__syncwarp` 已落地：两个核从拒绝转为发射
+
+`__syncwarp()`（省略 mask 即全 mask）现 lowering 为 `subgroupBarrier()`，NV 后端
+把 subgroup scope 的 barrier 发成 `WARPSYNC 0xffffffff`（此前只支持 workgroup scope，
+遇到 subgroup scope 直接 fail）。部分 mask 无法用 subgroupBarrier 表达，硬拒绝；
+汇聚性也要检查：新增 flow flag 位 4 标记 syncwarp，非 warp-uniform 分支与谓词化
+分支里都拒绝（barrier 不能被谓词化）。prologue 增 `GL_KHR_shader_subgroup_basic`。
+
+`route_topk`、`idx_scores` 因此从 `decline:warp_sync` 转为可发射（默认配置 NV
+53→55、QC 54→56），产物随之改变（cubin `3773bb7d`、q8b `29b1b1f2`）。但**真机差分
+验收判定这两个核数值失配**：opseq 原本没有它们的用例（等于没审），补上 A/B 对比
+用例后实测 `route_topk MISMATCH buf2`、`idx_scores MISMATCH buf2`，其余 85 核仍
+全 bit-exact。根因不是 syncwarp，而是这两个核**刻意用 `double` 累加以对齐 host FP
+顺序**（源码注释明写），被已声明的 fp64→float 缩窄改变了精度。
+
+因此名单新增第三态 `diverge:<feature>`：已发射、但按声明原因数值失配，**不计入
+已支持**——正是四维状态里"编译器已实现"与"测试已验证"必须分开的含义。门控要求
+diverge 核确实被发射，并单独计数报告。现口径：NV 53 发射 + 2 divergent + 12 拒绝，
+QC 54 + 2 + 11；交付配置 74 + 2 + 9。真机 opseq 85 OK / 2 FAIL（即这两个已知
+divergent）/ 7 SKIP，llm 19.39 tok/s 无回退。
+
+结论：syncwarp 机制本身正确且已验证，但**净可用能力增量目前为 0**——它解锁的两个
+核同时卡在 fp64。全库仅 3 个核用 `double`（idx_pool/idx_scores/route_topk），
+其中 idx_pool 实测 bit-exact，故不能一律拒绝 double（会回退已验证核）；
+真正解法是 P2 的 fp64 真实 lowering。
+
+负例测试也改为按核名改写名单并断言"恰好命中一条"，避免名单变动后 sed 模式
+失配、测试静默变成空操作（本轮就因 route_topk 转为发射而使两个负例失效）。
+
+### 本期不做项：硬诊断 + 能力归因（不再只是通用报错）
+
+方案要求设备 malloc/new、动态并行、printf、RDC/device link 本期"仅硬诊断登记"。
+此前 printf 落到通用的 "unsupported CUDA builtin"，malloc 落到 "unresolved
+function call"，而 `<<<>>>` 根本进不了 call 路径（词法切成 `<<` `<`），只留一条
+解析 warning 就把核丢掉。现在三者都带能力归因硬诊断：
+`device printf not implemented (printf)`、
+`device-side allocation not implemented (device_malloc)`、
+`dynamic parallelism not implemented (dynamic_parallelism)`；`-rdc=true` 仍在
+driver 拒绝列表。覆盖门控的报错也改为带出前端丢弃原因或 codegen 拒绝原因，
+不再只说"lost before the backend"。`test-coverage` 四个用例断言归因与不出容器。
+
+### 发散流 shuffle 由隐式 env 开关改为显式声明
+
+`KUDACC_DIV_SHFL` 会改变编译器语义（允许在 lane 发散分支里发 shuffle），此前无任何
+声明。现在：kcaps 增 `divergent_shuffle` 能力，其 compiler 维度按该 env 取值；
+codegen 在实际走这条路时置 `gctx.div_shfl` 并逐核输出
+「shuffle lowered in lane-divergent flow (convergence not guaranteed)」。
+交付配置下 **13 个核**带此声明——此前完全不可见。`test-coverage` 三个用例断言：
+默认拒绝、开启后编译并声明、kcaps 声明与 env 一致。产物逐字节不变。
+
+### SSBO 上限 8→16 已落地（附一个既有缺陷的修复）
+
+提升上限曾使交付配置 sidecar 77→46，真因是 codegen 六个文件作用域递归护栏
+（pb_depth/ps_depth/larr_depth/pn_depth/pnull_depth/cs_depth）**从不按核复位**：
+某核 decline 经早退路径展开后护栏残留高位，后续所有核 ptr_binding 一律返回 -1。
+已在 kudacc_glsl_kernel 开头统一复位（独立有效的修复）。另查明前端须同时抬
+`MaxShaderStorageBufferBindings`、`Program[COMPUTE].MaxShaderStorageBlocks` 与
+`MaxCombinedShaderStorageBlocks` 三个上限，只抬第一个无效。
+
+验收用同一份源码 + 交付宏重编的 nvcc 参考档 `ops_nvten.cubin`（85 核）做 A/B，
+并给 opseq 补了 4 个 rope_an 用例。实测这 4 核是有界 ULP 残差
+（maxULP≤128、maxrel≤1.17e-05、nbig≤1），非布局错；其余 85 核仍全 bit-exact；
+llm 实际 dispatch 到 `q4k_gemv3r_rope_an`，输出连贯、19.07 tok/s。
+故四宏定为 16，这 4 核记 `diverge:fp_residual`（已发射、已验证、非逐位一致）。
+交付口径 74 发射 + 6 divergent + 5 拒绝，产物 `47725c93`。
+注意客户端 libga10br 与守护 gpud 都含 SSBO 上限，必须一并重编。
+
+### 名单按宏配置分档，且 mk.sh 必须查退出码
+
+`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1` 会改变 TU 发射的核集合，所以名单必须分配置：
+`ops_all.kernels`（默认，67 核：53 发射/14 拒绝）与 `ops_all.tensor.kernels`
+（交付，85 核：74 发射/11 拒绝）。`mk.sh` 按传入的宏自动选名单。
+
+**已修的判据错误**：`mk.sh` 原来只看 `ops_all.cubin` 是否存在。带 `-keep` 时后端
+先写出 cubin，driver 的覆盖门控随后才判定，因此门控拒绝时文件仍在——旧脚本会把
+被拒绝的中间产物当成合格产物拷走。现改为查 driver 退出码。同时 driver 现在逐核
+打印 codegen 拒绝及其归因（新增 `pointer_model` 能力 id），拒绝不再只是一个计数。
 
 ### 为什么需要一份后端声明的能力清单
 

@@ -3318,7 +3318,7 @@ iadd/intrinsic，被 cast 挡住。已加 mov/i2i32/u2u32 剥离，并把 iadd �
 gqa2 的 BSSY B1 不是来自 `>>5` 表达式（`s34 = int(gl_LocalInvocationID.x) >> 5`
 本就能被原规则认出），B1 另有来源，待逐核定位。
 
-### 8.15 能力声明驱动的中间表示与 NVIDIA 方言（审计修订；P0/P1 已落地）
+### 8.15 能力声明驱动的中间表示与 NVIDIA 方言（审计修订；P0–P3 已落地，P4 起步）
 
 **方向（用户指示）**：继续自研 kfe，分阶段扩展 CUDA/C++；GLSL 作为唯一跨后端交换语言，
 NVIDIA 方言与标准或扩展 NIR 成对承载硬件语义，后端负责机器码。生产链不依赖 NVIDIA 编译
@@ -3397,8 +3397,90 @@ llm（Llama-3.2-1B-Instruct Q4_K_M，NVMe 直读，64 tok）四次 decode **19.2
 **客户端进程**（libga10br），只重编 gpud 看不到任何新增打点。已在
 `ga10b_client_mem.c` 的三个失败点补 klog，把静默 OOM 变成可归因诊断。
 
-历史实测记录与对拍名单不改写；P2 起（类型布局/ABI、逐目标 profile、warp/内存、C++ 与
-数值/原子、WMMA、UR/性能）仍未实施。
+历史实测记录与对拍名单不改写；P2 已完成第一步：`kmeta.h` 增目标标量 ABI 常量
+（指针/size_t/int64/fp64 均 8 字节），kfe 与 codegen 一律取该常量而非宿主 sizeof，
+消除"kfe 按 8 字节排帧、codegen 按 4 字节算步长"的分叉；int64/fp64 仍无 lowering，
+但 `(size_t)` 与 `double` 在约 20 个已上板 bit-exact 算子里普遍存在，故保留 32 位映射
+并把缩窄记入 `gctx.narrow`、逐核输出 declared width narrowing 诊断（`test-coverage`
+三个用例断言必须声明、纯 32 位核不得虚报），缩窄不再静默。该步产物仍逐字节一致。
+P2 第二步已完成：driver 改为逐目标独立所有权——每个请求目标各自 kfe 解析 → 语义 AST
+→ codegen → sidecar → 后端，互不共享（kfe/codegen 在 hoist 时原地改写 call 节点，
+共享 AST 会让一个目标的 lowering 渗进另一个目标的产物）；sidecar 落为
+`<base>.nv.kmeta` / `<base>.qc.kmeta`，report 与产物同样逐目标，覆盖门控按目标各自的
+AST/拒绝名单/sidecar 判定，单目标构建只产出自己那份。这是 P3 逐目标 profile 的前置。
+`make check-ops` 12 用例全绿，产物仍逐字节一致。
+P2 其余（int64/fp64 真实 lowering）仍未实施。
+
+**P3 逐目标 profile 已接通，但方案里的 desktop 450 结构性不可达**：前端新增
+`pglc_fe_compile_compute_profile(..., version, is_es, max_ssbo, max_ssbo_block, ...)`，
+原入口委托为 (310, true, 0, 0) 保持图形路径不变；profile 入口在默认 init 后覆盖 SSBO
+上限（desktop 分支会打回 4/4096，基础 init 是 8/128MiB）。`mesa/main/context.h` 的
+`_mesa_is_desktop_gl_core`/`_compat` 都在 `#if HAVE_OPENGL` 内且 `#else return false`，
+而 HAVE_OPENGL 在整棵 pglcompiler 树、Makefile、mesa/include 与两侧 host_config.h 均未定义，
+故 desktop 版本表分支永不进入：即使传 `API_OPENGL_CORE`+`GLSLVersion=450`，`#version 450`
+仍报 "Supported versions are: 1.00 ES, 3.00 ES, 3.10 ES, and 3.20 ES"。属编译期裁剪，
+要 desktop 须定义 HAVE_OPENGL 并补齐未 vendored 的 desktop 路径。
+因此两目标均切 **ES 3.20**（该前端最高 ES profile），codegen 按 `target_run.profile`
+发 `#version`，kcaps 增 `language.glsl_profile`，`test-kcaps` 逐目标断言声明与实发一致。
+ES310→ES320 对当前子集是纯语言入口推进：产物逐字节不变，真机 opseq 仍 85 OK/0 FAIL/7 SKIP、
+llm 19.24 tok/s、交付档仍 `a4fd7b8b`。
+
+**P4 起步：warp shuffle 的 mask/width 不再静默丢弃。** 此前 `__shfl*_sync(mask,var,lane,width)`
+只发 `subgroupShuffle*(var,lane)`。现按可证明性分档：常量全 mask 直接发；常量部分 mask 仅当
+交换可证明留在 mask 内（XOR 且每个参与 lane 的伙伴也参与）才发；常量 width != 32 硬拒绝；
+运行时 mask/width 保留原 lowering 但逐核声明「not provable」，与缩窄同一纪律。
+交付配置的 `q4k_ffn_an`/`_2560` 用运行时 mask（`0xffu << (threadIdx.x & 24)`，逐 lane 8-lane
+对齐段），属"保留并声明"档，故交付产物仍逐字节复现 `a4fd7b8b`，收紧校验未回退能力。
+`test-coverage` 增 7 个用例。
+
+**`__syncwarp` 已落地**：省略 mask 即全 mask，lowering 为 `subgroupBarrier()`，NV 后端把
+subgroup scope barrier 发成 `WARPSYNC 0xffffffff`（此前只支持 workgroup scope）；部分 mask
+硬拒绝；新增 flow flag 位 4，非 warp-uniform 分支与谓词化分支均拒绝。`route_topk`/`idx_scores` 由此转为可发射
+（默认 NV 53→55、QC 54→56，cubin `3773bb7d`、q8b `29b1b1f2`）。但补上 opseq A/B 用例后
+**真机实测这两个核数值失配**（其余 85 核仍全 bit-exact）：根因不是 syncwarp，而是它们
+刻意用 `double` 累加对齐 host FP 顺序，被已声明的 fp64→float 缩窄改变精度。故名单新增
+第三态 `diverge:<feature>`（已发射但数值失配，**不计入已支持**），门控要求其确实发射并
+单独计数。现口径 NV 53+2+12、QC 54+2+11、交付 74+2+9；真机 opseq 85 OK/2 FAIL/7 SKIP、
+llm 19.39 tok/s 无回退。syncwarp 机制正确，但净可用增量目前为 0——解锁的两核同时卡 fp64。
+全库仅 3 核用 double 且 idx_pool 实测 bit-exact，故不能一律拒绝 double；真解是 P2 的 fp64 lowering。
+
+**两条"低成本"路线本轮实测被证伪**：
+（1）fp64 真实 lowering 当前不可达——`nir_lower_double_ops.c` 在树但
+`lower_doubles_instr_to_soft` 需要 softfp64 NIR shader 且 `assert(softfp64 != NULL)`，
+而 softfp64 **未 vendored**；该文件不在任何构建里；NV 后端未设 lower_doubles，
+`nv_sass.h` 无任何 FP64 编码器（DADD/DMUL/DFMA 皆无）。需 vendoring + 接通 lowering
++ 写 FP64 编码器（或 float-pair 模拟），是完整里程碑。
+（2）提升 SSBO 上限——四个宏同步 8→16 后交付配置 sidecar 曾 77→46，大批核报
+"device pointer arg with unknown target"/"deref of unknown buffer"。
+**真因已查明并修复，且不是 SSBO 本身**：codegen 有六个文件作用域递归护栏
+（pb_depth/ps_depth/larr_depth/pn_depth/pnull_depth/cs_depth）**从不按核复位**，
+某核 decline 经早退路径展开后护栏残留高位，后续所有核的 ptr_binding 一律返回 -1。
+SSBO 提升只是让 rope_an 核走得更深从而暴露这个既有缺陷。已在 kudacc_glsl_kernel
+开头统一复位六个护栏（独立有效的 bug 修复，已保留，产物逐字节不变）。
+修复后 SSBO=12/16 均得 sidecar 81。另查明前端必须**同时抬三个上限**：
+链接期检查用 `Program[Stage].MaxShaderStorageBlocks` 与 `MaxCombinedShaderStorageBlocks`，
+只改 MaxShaderStorageBufferBindings 无效；已在 profile 入口三者同抬，交付配置 74→78 发射。
+**后续已落地**：用 VM 内 sbsa nvcc 13.5.37 以同一份源码 + 交付宏重编参考档
+`ops_nvten.cubin`（85 核，含 4 个 rope_an），并给 opseq 补了 4 个 A/B 用例
+（`rope_an_case`，注意 W2 在 q4q6k 变体里是 3360 B/块而非 2304）。实测这 4 核
+**不是布局错而是有界 ULP 残差**：maxULP≤128、maxrel≤1.17e-05、nbig(>1e-5)≤1，
+其余 85 核仍全 bit-exact。llm 实际会 dispatch 到 `q4k_gemv3r_rope_an`，
+输出连贯、19.07 tok/s（与提升前 19.28 同量级）。故四个宏定为 16，
+这 4 核记 `diverge:fp_residual`（已发射、已验证、非逐位一致），
+交付口径 74 发射 + 6 divergent + 5 拒绝，产物 `47725c93`。
+另需重编 libga10br 与 gpud（客户端/守护进程都含 SSBO 上限），只重编 opseq 不够。正面结论：cb0 布局只影响 kudacc 路径（`ga10b_kernel_launch_compute`
+是 nvcompiler cubin 专用，nvcc 参考档走另一条 param-window 路径），故改 NV_CB0_SIZE
+不破坏 opseq 的 nvcc A 侧；且各处一律用宏、无硬编码 8。另修两处构建陈旧：backend 目标补上 nv_meta.h /
+q8b_kuda_image.h 依赖；libfrontend.a 不跟踪 pglcompiler_frontend.cpp，改前端后须清
+nv-host 的 frontend 对象目录与归档再重编，否则跑旧前端。
+负例测试改为按核名改写并断言恰好命中一条，避免名单变动后 sed 失配使测试静默空转。
+`test-coverage` 共 22 用例。
+
+**名单按宏配置分档**：`ops_all.kernels`（默认 67 核：53/14）与 `ops_all.tensor.kernels`
+（交付 85 核：74/11），`mk.sh` 按宏自动选。**并修掉一个判据错误**：`mk.sh` 原来只看
+cubin 是否存在，而 `-keep` 下后端先写 cubin、门控后判定，门控拒绝时文件仍在，旧脚本会把
+被拒绝的中间产物当合格产物拷走；现改为查 driver 退出码。driver 现逐核打印 codegen 拒绝
+及归因（新增 `pointer_model` id）。P4 其余（汇聚语义、内存）与 P5 起仍未实施。
 
 ## 9. 问题排查
 
