@@ -394,6 +394,32 @@ net_input_handler(uint16_t type, const uint8_t *data, size_t len, struct net_dev
     return 0;
 }
 
+/*
+ * Queue-only variant of net_input_handler() for loopback transmit.
+ *
+ * loopback_transmit() runs on whichever thread sent the segment -- including
+ * IPC workers inside tcp_send()/tcp_close() while they hold the stack mutex.
+ * net_input_handler()'s inline path (net_direct_dispatch, a GLOBAL flag the
+ * protocol thread raises around the tap drain) would then re-enter
+ * tcp_receive() on that same thread; the response it emits re-locks the
+ * non-recursive stack mutex and self-deadlocks the worker while still holding
+ * the lock, wedging all of netd -- ICMP included, so ping/ssh/http die
+ * together. Always enqueue so loopback frames are processed by the protocol
+ * thread outside any sender's lock.
+ */
+int
+net_input_enqueue(uint16_t type, const uint8_t *data, size_t len, struct net_device *dev)
+{
+    struct net_protocol *proto;
+
+    for (proto = protocols; proto; proto = proto->next) {
+        if (proto->type == type)
+            return net_protocol_enqueue(proto, data, len, dev, type);
+    }
+    /* unsupported protocol */
+    return 0;
+}
+
 /* NOTE: must not be call after net_run() */
 int
 net_protocol_register(const char *name, uint16_t type, void (*handler)(const uint8_t *data, size_t len, struct net_device *dev))

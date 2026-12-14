@@ -114,6 +114,9 @@ extern int
 net_input_handler(uint16_t type, const uint8_t *data, size_t len, struct net_device *dev);
 
 extern int
+net_input_enqueue(uint16_t type, const uint8_t *data, size_t len, struct net_device *dev);
+
+extern int
 net_protocol_register(const char *name, uint16_t type, void (*handler)(const uint8_t *data, size_t len, struct net_device *dev));
 extern char *
 net_protocol_name(uint16_t type);
