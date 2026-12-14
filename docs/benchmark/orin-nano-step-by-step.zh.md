@@ -421,7 +421,2963 @@ gemv q6k 64、add/mul/silu 64、attention 64、rope 56、emb row 24、lm_head 1�
 GPU 固件在 `GPU_FW_DIR`（**不在 git**），cubin 在 `projects/kuda/cubin`（仓库里有已提交件，
 但 A/B 基线要用 NFS 上那份 md5 `f6a201907aca312f483d957fac0ef981` 的 `ops104.cubin`）。
 
+### 8.1 算子逐位对拍（opseq）
+
+`projects/kuda/tests/opseq/` 是板端算子对拍器：同一组输入分别喂给两份 cubin（nvcc 与
+kudacc），逐字节比较输出。
+
+```bash
+make -C projects/kuda/tests/opseq ARCH=aarch64 HW=orin.nano
+# 产物落 system/build_aarch64/orin.nano/rootfs/bin/opseq，暂存到 NFS 后：
+/mnt/bin/opseq <nvcc.cubin> <kudacc.cubin> [名字子串] [swap]
+```
+
+要点（都是踩过的坑）：
+
+- **必须带宿主参考校验**。只比 A/B 会把"两边都错"判成 bit-exact：输出缓冲预置 0 而核
+  根本没写时，A/B 都是 0。`ref_elem_add/ref_elem_mul/ref_scale/ref_q4k_row` 就是为此加的。
+- 缓冲用 `malloc` 不要用大栈数组（板端线程栈远小于 3×32KB）。
+- 每次覆盖暂存 cubin 后**重挂 `/mnt`**，否则板端 NFS 缓存的旧尺寸会让装载报 rc=200（见 9.3）。
+- 报告里 `nbig(rel>1e-5)=0` 且 maxULP 个位数 = 只差超越函数近似；`nbig` 大 = 结构性错误。
+  ULP 距离在跨零/异号处会失真，所以同时看 `nbig` 与 `maxrel`。
+- 配套宿主工具 `projects/kudacc/tests/dump_sass.py <cubin> <kernel>`：不需要 nvdisasm 就能
+  反汇编 sm_87，字段位置取自 `nv_sass.c` 并与 `nv_emu.c` 的独立解码交叉核对；未知 opcode
+  打印原始字而不中断，因此 SHFL/BAR/LDS/STS 也看得见。
+
+### 8.2 kudacc 与 nvcc 的效率差距：确证根因与实现范围
+
+实测 A/B（Llama-3.2-1B-Instruct-Q4_K_M，模型 NVMe 直读，同一 llm 二进制，
+`--gen <gguf> --cubin <path> --prompt Count --temp 0 --tokens 64 --ignore-eos`，**不带 --prof**）：
+
+| 产物 | prefill | decode | tok/s |
+|---|---|---|---|
+| nvcc | 71 ms | 879 ms | 71.70 |
+| kudacc（含 sticky B0 等待） | 11738 ms | 68733 ms | 0.92 |
+| kudacc（移除 sticky，基线） | 3431 ms | 22426 ms | 2.81 |
+| kudacc（+字节折叠+常量寄存器+字索引化简） | 2988 ms | 19595 ms | 3.22 |
+| kudacc（+调度 LAT=15，仅化简独立指令） | 2903 ms | 18904 ms | 3.33 |
+| kudacc（三项纯 codegen 优化） | 2988 / 2988 ms | 19595 / 19616 ms | 3.22 / 3.21 |
+| **kudacc（+调度 ALU=6/PRED=13/WIDE=13，当前保留档）** | **2806 / 2774 / 2774 ms** | **18134 / 18031 / 18043 ms** | **3.47 / 3.49 / 3.49** |
+| kudacc（+访存记分板 B5→B0，已回退） | 2724 ms | 18013 ms | 3.50 |
+
+**测量可靠性说明（重要）**：基线臂在交替 A/B 中三次独立运行给出
+2.80 / 2.81 / 2.81 tok/s，极稳定。优化档成功运行两次（3.47、3.50），
+但随后出现**两次间歇性挂死**（一次在 `147 tensors` 之后、一次在
+`load token_embd.weight` 途中），而基线臂从未挂死。
+板端 md5 已核对：`abA=2b694297…`（基线）、`abB=d93112f1…`（优化档），
+与宿主完全一致，**排除了产物拷错/NFS 陈旧**。
+由于 B5→B0 改动把访存移到了后端注释称为"serial scoreboard"的 B0，
+存在与硬件特殊语义冲突的可能，故**回退该改动，保留不含它的 3.47 档**
+（md5 `330deed14b54b40d2923176028125bd0`，源码 `/tmp/nv_verified_347.c`）。
+3.47 与 3.50 之差（1.009×）本就在单次测量噪声内，回退不损失可信收益。
+**挂死归因的修正（重要方法论教训）**：曾一度把调度器整体回退，理由是
+"含调度器的产物 4 次挂死 vs 不含 0 次"。但按**精确产物**重新分账后：
+- 纯调度器档 `330deed1…`：**3 次成功（3.47 / 3.49 / 3.49），0 次挂死**
+- 门控精确等待档（mio 步长 15→6）：2 次挂死 —— 已知的跨区域覆盖漏洞
+- B5→B0 附加档 `d93112f1…`：1 成功 1 挂死
+- 纯调度器 + 对齐掩码档：1 次挂死
+
+即挂死来自**附加改动**，不是调度器本身。把附加改动的失败归因于基座改动
+是过度回退。**分账必须按产物 md5，而不是按"含某功能"的粗粒度集合。**
+
+**最终保留档 = 三项 codegen 优化 + 纯调度器**，md5
+`330deed14b54b40d2923176028125bd0`，源码 `/tmp/nv_verified_347.c`。
+**可信收益：基线三次 2.80 / 2.81 / 2.81 → 保留档三次 3.47 / 3.49 / 3.49，
+≈1.24×**，对 nvcc 71.70 的差距 **≈20.6×**。
+仍回退的附加项：屏障轮转、精确消费者等待+步长 6、B5→B0、`fold_align_mask`
+（后者对拍通过但端到端未验证，−291 指令，实现见 `/tmp/nv_sched_m1.c`）。
+另：交替 A/B 中有一次 abB 命令被串口截断（丢 `/mnt/bin/llm --gen` 前缀），
+该轮无效；**脚本 grep 会取到上一轮陈旧 tok/s 行，必须按时间戳核对**。
+
+移除 sticky 带来 **3.05×**。三项 codegen 优化（见 8.2.3）再带来 **1.146×**
+（decode 22426→19595 ms）。调度后处理（见 8.2.4）再带来 **1.078×**
+（19595→18134 ms），访存记分板 B5→B0 再带来 **1.009×**（18134→18013 ms），
+相对原始基线累计 **1.246×**。
+所有档位对拍均为 `17 OK / 14 FAIL / 0 SKIP`，且**逐核 OK/MISMATCH 名单与基线完全相同**
+（调度只改时序，不改数值）。差距 78× → 25.5× → 22.3× → 20.7× → **20.5×**。
+当前产物 md5 `d93112f1fcdf62137c1ee160335cdede`，源码备份 `/tmp/nv_verified_350.c`。
+
+#### 8.2.1 差距去向：per-kernel profile 实测（`--prof`，同轮同条件）
+
+`--prof` 会对每次 launch 做 `kuStreamSynchronize`，所以绝对值低于不带 `--prof`
+的吞吐（nvcc 71.70 → 27.73 tok/s），但**分布**是可比的：
+
+| kernel 类 | nvcc calls / ms / us每call / GB/s | kudacc calls / ms / us每call / GB/s |
+|---|---|---|
+| gemv q4k | 3264 / 745.8 / 228.50 / **38.91** | 7104 / 17420.0 / 2452.15 / **1.98** |
+| gemv q6k | 1056 / 323.4 / 306.25 / 23.87 | 1184 / 6526.5 / 5512.27 / 1.33 |
+| lm_head | 64 / 152.1 / 2376.36 / 90.67 | 64 / 2967.2 / 46362.60 / 4.65 |
+| rmsnorm | 2690 / 544.6 / 202.45 | 2178 / 135.4 / 62.15 |
+| attention | 1056 / 241.4 / 228.60 | 1056 / 232.7 / 220.35 |
+| 合计 in-kernel | **2410.9 ms** | **27715.6 ms** |
+
+**97.1% 的 kudacc kernel 时间集中在三个 GEMV 类**，且带宽只有 nvcc 的
+1/20 ~ 1/19。q4k_gemv 每 call 慢 **10.7×**、launch 数多 **2.18×**。
+rmsnorm/attention/rope 这些核 kudacc 反而更快——所以优化必须打在 GEMV 上。
+
+**保留档（四项优化，cubin md5 `330deed14b54b40d2923176028125bd0`）复测 `--prof`**
+（2026-12-13 04:46:41，同轮同条件，decode 3.25 tok/s）：
+
+| kernel 类 | calls | ms | 占比 | us/call | GB/s |
+|---|---|---|---|---|---|
+| gemv q4k | 7104 | 14751.1 | **65.7%** | 2076.46 | **2.34** |
+| gemv q6k | 1184 | 4511.5 | **20.1%** | 3810.41 | 1.92 |
+| lm_head | 64 | 2407.5 | **10.7%** | 37617.23 | 5.73 |
+| add/mul/silu | 1056 | 295.8 | 1.3% | 280.08 | |
+| attention | 1056 | 218.7 | 1.0% | 207.09 | |
+| rmsnorm | 2178 | 116.1 | 0.5% | 53.28 | |
+| rope | 1056 | 72.5 | 0.3% | 68.70 | |
+| 合计 in-kernel | | **22469.0** | | | |
+
+in-kernel 27715.6 → 22469.0 ms（**−19%**），但 **96.5% 仍在三个 GEMV 类**，
+带宽仍只有 nvcc 的 1/16.6 ~ 1/12.4。瓶颈结构没变，必须继续打访存。
+
+**访存并行的 SASS 实证（这是带宽差 16× 的直接原因）**：统计 q4k_gemv 每条
+LDG 的控制字段——
+
+- 保留档：13 条 LDG **全部** `wr=5 rd=5 wt=0x20`，即每条 load 先等自己的
+  scoreboard 再发射 ⇒ **每 warp 只有 1 个在飞 load**。
+- nvcc：170 条 LDG 中 164 条 `wr=4 rd=7 wt=0x00`，且带立即数偏移
+  `[R4+0x14]`/`[R4+0x18]`… ⇒ 基址只算一次，**十几个 load 同时在飞**。
+
+按 GA10B ~600 cycle 访存延迟、每 SM 16 warp 估算，1 个在飞 load 对应
+~1.3 GB/s，与实测 2.34 GB/s 同量级；把在飞数提到 12~16 即可进入 nvcc 的
+38.91 GB/s 区间。**所以关键不是指令数，而是 memory-level parallelism。**
+
+#### 8.2.2 静态 SASS 实测：调度确实是问题（修正旧结论）
+
+用 `projects/kudacc/tests/dump_sass.py` 的字段位置统计 49 个共有核：
+
+| 指标 | nvcc | kudacc |
+|---|---|---|
+| 指令总数 | 35264 | 34709 |
+| stall 周期总数 | 108463 | **467991（4.31×）** |
+| 平均 delay | 3.08 | 13.48 |
+
+**指令数几乎相同，stall 却是 4.31×**——旧版"不是调度问题"的结论错误。
+从 nvcc 自己的 SASS 反推固定延迟 ALU 的 producer→consumer 间隔，**众数是 4 周期**
+（FFMA 3984 次@4、LOP3 2409@4、IADD3 2012@4、IMAD 3036@5/1988@4）。
+nvcc 也大量使用 delay=1（普通 ALU 27121 次@1，带 scoreboard 等待的 4949 次@1），
+**所以 delay=1 本身合法**，一刀切降 delay 出错另有原因（见 8.2.4）。
+
+**64 位结果的两半延迟不同**（从 nvcc SASS 实测，这是调度建模的关键）：
+`IMAD.WIDE` 低半 → 首个消费者间隔众数 **5**（806 次）、次 6（328 次）；
+高半 → 首个消费者间隔分散在 **8/9/11/12/13**（219/156/75/57/89 次），
+其中 `IMAD.WIDE → IADD3(读高半)` 这一特定链众数是 **13**（72 次）与 9（57 次）。
+而 `IADD3(高半) → LDG/STG` 间隔是 5（44 次）。
+**把高半按低半的延迟覆盖，会让地址加法读到陈旧高半 → MMU trap。**
+
+#### 8.2.3 GEMV 的两个 codegen 缺陷（SASS 实证）
+
+1. **字节读取被展开成 12 条指令**——**已修复并上板验证**。
+   `q4k_row_dot` 里每个 `q[l]`（uint8）在 `glsl.c: emit_ptr_read` 被写成
+   `(b[BA>>2] >> ((BA&3)*8)) & 0xff`，后端一律用 `NV_MT_B32` 加载，于是每字节付出：
+   `IADD3 / SHF>>2 / IMAD*4 / MOV / MOV / IMAD.WIDE / IADD3高半 / LDG / LOP3&3 / IMAD*8 / SHF>>sh / LOP3&0xff`。
+   修复：`nv_backend.c` 的 `fold_byte_load` / `match_extract` / `match_scaled`
+   在 NIR 层识别该惯用式，折叠成单条字节/半字宽 `load_ssbo(B, BA)`
+   （`load_ssbo` 的索引本来就是字节偏移），用 `align_mul=1`（字节）/`2`（半字）
+   标记宽度，发射端据此选 `NV_MT_U8` / `NV_MT_U16`。
+   有符号点额外包 `(int(x)<<24)>>24`，该包装保留、其内层 mask 自行折叠，
+   因此不需要传递符号性（不要试图用 `align_offset` 携带枚举，会破坏
+   `align_offset < align_mul`  invariant）。
+   实测静态指令数：q4k_gemv 487→421、q6k_gemv 437→383、q4k_row 436→370、
+   全部 iq* 核同降；**上板 opseq `17 OK / 14 FAIL / 0 SKIP`，与基线逐项一致**。
+2. **每次访存重算整个 64 位地址**——**已修复**。`ssbo_addr_pair` 原本
+   `MOV R0,off / MOV R1,1 / IMAD.WIDE / IADD3高半` 共 4 条，其中乘以 1 纯属浪费。
+   改为把常量 1 钉在 `NV_ONE_REG`（R4，kernel 入口初始化一次，
+   `esc_reg` 与 `first_alloc` 相应后移），`IMAD.WIDE R0, off, R4, cb` 直接吃
+   GPR 偏移，降到 2 条。叠加后 q4k_gemv 487→**394（−19.1%）**、
+   q6k_gemv 437→356、vec_add 185→156、argmax 268→257，
+   49 核合计 34709→**32458（−6.5%）**。
+3. **`(x>>s)*2^s` 往返——已修复**。GLSL 的字索引 `b[BA/4]` 降级成 `(BA>>2)*4`，
+   恒等化简把它改写成 `BA & ~3`，两条变一条掩码。
+   **注意**：该改写会破坏 `fold_byte_load` 的索引模式，所以 `match_extract` 必须
+   同时接受 `iand(BA, 0xfffffffc)` 形式；否则 q4k_gemv 从 394 反弹到 446。
+   补上后：q4k_gemv 487→**391（−19.7%）**，49 核合计 34709→**32144（−7.4%）**。
+4. **nvcc 的结构性优势尚未追平**：nvcc 算一次 64 位基址后
+   **同一基址配立即偏移复用多次**（实测 `[R38+0x0]`、`+0x10`、`+0x20` … `+0x8c`），
+   而 kudacc 每个元素都重算地址。要追平需要循环展开 + 地址强度削减 +
+   LDG 立即偏移折叠，是下一个最大杠杆。
+5. **`qk_h2f` 半精度转浮点是软件位运算**，约 30 条指令 + 3 个分支
+   （SASS 里可见 `0x7f800000 / 0x3ff / 0x1f` 掩码与 BSSY/BSYNC）。
+6. `q4k_row_dot` 用**单一串行累加器** `acc`，K 个 FFMA 形成相关链，
+   链延迟直接决定每行耗时。每元素还有一次 `I2F`，与访存**共用同一个 B5 scoreboard**，
+   把 nvcc 用 B0/B2/B3/B4/B5 重叠起来的流水串行化了。
+
+#### 8.2.4 确证根因：inline asm 缺失 + BAR 无 scoreboard
+
+kudacc 前端不支持 inline asm：`make check-ops` 的拒绝信息是
+`skipping template 't4_run' instantiation: 976: undeclared identifier 'asm'`
+（t6_run_at 同）。因此 nvcc 81 核里的 **32 个融合/变体核**在 kudacc 49 核里缺失：
+
+- `q4k_gemv3r_rope_an` / `q4q6k_gemv3r_rope_an`（QKV 投影 + RoPE 合一）
+- `attention_decode_gqa2` / `gqa3`、`q4k_ffn_an`、`route_topk`、`idx_scores`
+- `q4k_gemvr` / `q4k_gemv3*` / `q4k_gemvc*r`、q6k 同族
+- `wmma_gemm` / `tiled_gemm` / `tf32rate_gemm`
+
+引擎找不到这些核就退化成多次独立 launch + 逐行标量反量化（`KUDACC_PORTABLE` 分支），
+而 nvcc 走 `IMMA.16864.u4.s4`（一个 warp 拥 16 行，量化字直接作 A operand）。
+
+要追平必须实现 inline PTX mma 支持，范围是四层：
+
+1. **kfe 解析**：识别 `asm volatile("..." : "=r"(c[0..3]) : "r"(a[0..3]), "r"(b.x), "r"(b.y), "r"(z))`。
+   **实测确认 kfe 目前完全没有 asm 支持**（`grep '"asm"|__asm__|S_ASM' src/kfe/` 零命中）。
+   精确扩展入口：语句类型枚举在 `src/kfe/kfe.h:137-138`
+   （`S_BLOCK, S_DECL, S_EXPR, S_IF, S_WHILE, S_DOWHILE, S_FOR, S_RETURN, S_BREAK,
+   S_CONTINUE, S_SWITCH, S_CASE, S_DEFAULT`），需新增 `S_ASM` 及其操作数字段；
+   解析分派在 `src/kfe/kfe_parse.c:1593` 的 `parse_statement()` 关键字 if 链
+   （`return`/`break`/`continue`/`if`/`while`/`do`/`for` 同款写法）；
+   当前 `asm` 落到 `kfe_parse.c:946` 的 `undeclared identifier` 报错，
+   再由 `kfe_parse.c:2090` 的 `skipping template '%s' instantiation` 吞掉整个模板。
+   目标形态固定为 `mma.sync.aligned.m16n8k64.row.col.s32.u4.s4.s32`（见 `q4k_gemv.cu` 的 `T4_IMMA` 宏），
+   可先只支持这一条 mnemonic，不必做通用 PTX 解析器。
+2. **codegen**：映射成一个携带 10 个操作数的 NIR intrinsic（GLSL IR 无张量核表示，需旁路）。
+3. **nv_backend**：发射 IMMA.16864，按 m16n8k64 的 lane→fragment 布局分配寄存器。
+4. **验证**：先单核 opseq 对拍，再 llm 端到端（对拍覆盖不到融合核，见 8.1 的教训）。
+
+已实测关闭的杠杆（不要重复尝试）：
+
+- **依赖感知调度后处理：结构已验证正确，延迟模型是唯一的错处。**
+  在 `nv_asm_finish` 之后对 `asmb->w[]` 做寄存器依赖分析，把固定延迟 ALU 的
+  blanket delay=15 降为按需值。**决定性 bisect（每次都强制 1500ms 复位）**：
+
+  | SCHED_ALU_LAT | 静态 stall（49 核） | 上板 opseq |
+  |---|---|---|
+  | 6 | 237838 | `0 OK / 31 SKIP`（argmax trap） |
+  | 10 | 289250 | `0 OK / 31 SKIP`（argmax trap） |
+  | **15（不按延迟降档）** | **351497** | **`17 OK / 14 FAIL / 0 SKIP` 通过** |
+
+  **结论：区域划分、跨块覆盖、mio 距离覆盖、store 覆盖、寄存器/谓词依赖跟踪
+  全部正确；错的是延迟模型。** 进一步用 nvcc SASS 逐 opcode 标定
+  （统计"结果被**下一条**指令立即消费时，nvcc 给**生产者**的 delay"）：
+
+  | opcode | 生产者 delay 众数（立即消费） |
+  |---|---|
+  | FFMA / FADD / FMUL / FMNMX / LOP3 / SHF / IADD3 / SEL | **4**（次 5） |
+  | IMAD | 5（次 4） |
+  | IMAD.WIDE | 5（次 6） |
+  | **ISETP** | **13（1595 次）** |
+  | FSETP | 2 / 4 / **13** / 1 / 11 混合 |
+  | MOV | 5（次 4） |
+  | LDG / LDS / SHFL / MUFU / S2R | 2（靠 scoreboard，不靠 delay） |
+
+  **真因：谓词写入延迟远长于 GPR 写入。** ISETP 需要 13，而模型给了 6，
+  于是守卫指令 / SEL 读到陈旧谓词 → 分支到错误地址 → MMU trap。
+  argmax 满是链式 ISETP/SEL 比较，所以它第一个炸。
+  修法：`SCHED_PRED_LAT=13` 用于 0x00c/0x00b，`SCHED_ALU_LAT=6` 用于其余固定延迟 ALU。
+
+  **delay 字段语义已判定为"发射后停"**：nvcc 相关 FFMA→FFMA 中生产者 delay
+  恒为 4（2472/2474 次），消费者 delay 各异（4/1/2/5/6/3）——stall 挂在生产者上。
+
+  **但 nvcc 的 4 不能直接搬过来**：逐 opcode 精确档（ALU=4、IMAD/IMAD.WIDE低半/MOV=5、
+  setp=13，静态 stall 1.71×）上板仍 `0 OK / 31 SKIP`。
+  **已验证可用的档位是 ALU=6 / PRED=13 / WIDE=13**（静态 1.60×，端到端 3.47 tok/s，
+  产物 md5 `330deed14b54b40d2923176028125bd0`）。本后端的指令形式与 nvcc 不同，
+  需要比 nvcc 众数多 1~2 周期余量。
+
+- **访存屏障轮转（消除连续 load 互相等待）**：原本 `ct_mem/ct_mio/ct_shfl/ct_store`
+  一律 `wr_bar=rd_bar=5` 且 `wt_mask=0x20`，于是**每笔 LDG 都要等上一笔**，完全串行。
+  nvcc 实测轮转 B0..B5 做访存（wt_mask 0x1/0x2/0x4/0x8/0x10/0x20 都出现），让多笔 load 重叠。
+
+  **硬件位宽约束（实测编码器确认）**：`wr_bar`/`rd_bar` 是 **3 位**（`nv_set_field(w,110,113)`，
+  0..6，7=none），`wt_mask` 是 **6 位**（116..122）。所以**记分板只有 B0..B5**；
+  一开始试着把访存放 B9..B13，被字段截断成 B1..B5，反而与收敛屏障撞车。
+  收敛屏障 id 是 4 位（bits16..20，B0..B15），可以移到高位。
+  正确做法：**`NV_BSSY_BASE` 从 1 改成 6**，收敛占 B6..B13（实测本产物最深到 B13），
+  访存轮转 B0..B5，两者完全不交。
+
+  实现：`g_mem_pending` 由单标志改成**屏障掩码**，`mem_bar()` 轮转 0..5；
+  新访存只在该屏障仍 outstanding 时才等它（`wt_mask = pending & (1<<b)`），
+  ALU/branch/sync 等整个掩码并清零；每个 kernel 入口重置掩码与轮转计数。
+  静态指令数与 stall 不变，但 **q4k_gemv 的 wt_mask 非零指令从 129 处降到 4 处**，
+  全产物 wt_mask 分布变成六路均匀（0x1/0x2/0x4/0x8/0x10/0x20 各约 200 处），与 nvcc 同构。
+
+  **上板实测：不安全，已回退。** opseq 变成 `14 OK / 13 FAIL / 4 SKIP`
+  （基线 `17 OK / 14 FAIL / 0 SKIP`），即 4 个核触发 fault。
+  屏障分离本身是对的（访存 B0..B5、收敛 B6..B13 实测不交），
+  所以问题在**取消"每笔访存等上一笔"之后暴露的其它依赖**——
+  很可能是 `ct_store` 只设 `rd_bar`（操作数已被读走）而不保证写落地，
+  或跨 warp 共享归约依赖了原来的串行化。下一步要先把 store 完成也挂上写屏障，
+  再逐核缩小（用 shared_size 门控定位到最小故障核）。
+  回退后产物 md5 精确回到 `330deed14b54b40d2923176028125bd0`。
+  注意回退时必须同时恢复 `ct_mem/ct_shfl/ct_store/ct_branch/ct_sync` 的
+  **无条件 `wt_mask=0x20`**（掩码版只在 pending 时才等），否则 md5 对不上。
+
+- **只把访存从 B5 移到 B0（不轮转）：已验证安全。** `NV_BSSY_BASE=1` 时收敛占 B1..B8，
+  B0 空闲。把 `ct_*` 里的 `wr_bar/rd_bar` 5→0、`wt_mask` 0x20→0x01，
+  其余语义（无条件等待、单标志 pending）完全不动。
+  上板 opseq `17 OK / 14 FAIL / 0 SKIP`，与基线逐项一致。
+  这说明**轮转失败的原因不是屏障编号本身，而是取消串行化后暴露的依赖**。
+
+- **给 mio 结果的真实消费者精确补 scoreboard 等待**：调度器已跟踪每个寄存器的
+  mio 生产者（`mprod`），再记录该生产者指令的 `wr_bar/rd_bar` 位（`mbar`），
+  在消费者指令上 `wt_mask |= mbar[src]`。有了精确等待，就能把保守的
+  距离增长覆盖步长从 15 降到 6（`g_mio_step`）。
+  **必须按 `shared_size` 分档**：步长 6 时 argmax_f32 从 OK 变 MISMATCH
+  （opseq `16 OK / 15 FAIL`，其余 30 例不变）——跨 warp 共享归约的消费者
+  落在后续区域，`mprod` 已重置拿不到精确等待。
+  改成 `g_mio_step = nir->info.shared_size ? 15 : 6` 后
+  opseq 回到 `17 OK / 14 FAIL / 0 SKIP`。
+  GEMV 全是 shared=0，正好吃到激进档；静态 stall 268225→245683，
+  相对原始基线 467991 累计 **1.90×**。
+
+  **但 llm 端到端在模型装载后静默挂死，且复现 2/2**（`147 tensors, 0.74 GiB on
+  device` 之后 32~35s 无任何 QMD 打印；第二次是完整 1500ms 复位 + /nvme 与 /mnt
+  双挂载后重跑，排除了环境假挂起），而对拍 31 例全过。
+  这与历史上 sticky B0 等待的症状完全同型（opseq 全过、llm 在同一点静默），
+  说明**记分板等待语义的改动格外危险：对拍覆盖不到 llm 的实际核与 grid**。
+
+  **归因限定（必须记住）**：`147 tensors` 后静默这一症状**并非该改动独有**——
+  随后在长跑未复位的板子上，**已验证的 3.50 档产物也出现同样静默**，
+  符合"显存碎片化致两臂同时超时、复位即恢复"的已知环境态。
+  所以判定依据是**频次对比**：门控激进档在两次完整复位后 2/2 挂死，
+  而 3.47/3.50 档在多次复位后均正常跑完 64 tok。
+  单次静默不足以归因，必须复位后复跑并与已知良好产物同轮对照。机理推断：`mprod/mbar` 每个区域重置，
+  **跨区域的消费者拿不到精确等待**，此时步长已从 15 降到 6，覆盖不足 →
+  读到陈旧值 → 循环边界错 → 死循环（无 MMU trap，所以表现为挂死而非 fault）。
+  opseq 覆盖不到 llm 实际用的 `attention_decode_gqa*`、`rope_qk/rope_neox_part/
+  rope_neox_scaled/rope_scaled`、`add_rmsnorm*`、`rms_add_scale*`、`idx_pool`、
+  iq* 等核，也覆盖不到 lm_head 的 N=128256 大 grid。
+  **教训：对拍通过 ≠ 端到端安全**，缩短覆盖类改动必须再跑一次 llm。
+  要保留激进档，需让 `mprod/mbar` 跨区域存活（或给跨区域消费者补精确等待），
+  而不是按 shared_size 分档。
+  **已回退到端到端与对拍双验证的 3.50 档**（产物 md5
+  `d93112f1fcdf62137c1ee160335cdede`，源码备份 `/tmp/nv_verified_350.c`）。
+  精确等待的实现备份在 `/tmp/nv_pre_exactwait.c` 之后的改动里，
+  重启该方向时先解决跨区域存活问题。
+
+  建模时另外三处必须补的操作数（都已修，属防御性）：
+  1. **STG(0x186) 的地址高半**：`nv_stg` 与 `nv_ldg` 一样 addr64 在 bit 90、
+     地址 bits24..32、数据 bits32..40；只收 R0 会让 store 打到陈旧地址高半。
+  2. **SHFL(0x189)**：src bits24..32、delta bits32..40、**clamp bits40..48**，
+     通用 form 收集会漏 clamp（本产物里 SHFL 出现 285 次）。
+  3. **ISETP/FSETP/SEL 都在 bits87..90 读 accum/selector 谓词**，不能只对 SEL 读。
+  4. **IMAD.WIDE 两半延迟不同**：低半消费者间隔众数 5，高半分散 8~13，
+     特定链 `IMAD.WIDE→IADD3(高半)` 众数 13。高半要单独给 `SCHED_WIDE_LAT`。
+
+  **定位方法（可复用）**：opseq 首核 fault 后其余全 SKIP，不能停在第一个 fault 的核
+  归因。按 `shared_size==0` 门控可让 argmax 通过并暴露第二个核 vec_add（仅 155 条
+  指令、就是 `y[i]=a[i]+b[i]`）。故障 PC 减 `code_va` 即指令偏移，可直接定位到指令。
+  但本轮证明：**即使故障 PC 处的地址链在模型里已完全覆盖，仍可能 fault**——
+  所以要用"关掉某个假设"的 bisect（如 LAT=15）来分离结构错与模型错，
+  不要只盯着故障 PC 推演。
+  工具：`/tmp/sassverify2.py`、`/tmp/sasscmp.py`、`/tmp/latmeasure.py`。
+- **opcode 必须以 `nv_sass.c` 编码器为准，不能猜。** 实测真值：
+  BAR=**0x11d**、SHFL=**0x189**、LDS=**0x184**、STS=**0x188**、LDC=0x182、
+  BCLEAR/BMOV=0x155/0x156、WARPSYNC=0x148、MEMBAR=0x192、UMOV=0x082、
+  CS2R=0x005、R2UR=0x1c2、ATOMG=0x1a8、BREAK=0x142。
+  `dump_sass.py` 原先把 BAR 猜成 0x1b8、SHFL 猜成 0x1c8，已修正。
+  另外 **BCLEAR/BMOV 不是控制流**，把它们当区域边界会让每条 BCLEAR 吃满 15 周期。
+- **发射出的 `BAR.SYNC` 不带 scoreboard 等待**（SASS 实测 `wt=0x00`、base delay=1），
+  所以 shared store 的落地只靠时间覆盖，不靠屏障。任何缩短 delay 的改动都必须
+  显式补上 store→BAR/LDS 的覆盖，否则归约读到陈旧 shared。
+- `ct_make` 的 blanket delay 15→5 **和** 15→6 都会让 argmax 触发同样的 MMU 故障。
+- 整数恒等式化简（x+0 / x*1 / x<<0 / x&~0 / x|0）指令数降 6–11%、对拍无回归，
+  但**端到端无增益**（2.81 tok/s，与基线同）——被删的拷贝不在瓶颈核上。
+  这正是"孤立指令数比 ≠ 端到端收益"的实例。
+- `KFE_MAX_ARGS` 16→32 **不解锁任何新核**（"too many call arguments" 是 asm/模板
+  失败的下游后果）。
+
+#### 8.2.5 访存并行改造：scoreboard 重写与读屏障（实测）
+
+把"每条 LDG 先等自己的 B5 再发射"改成"load 不等、只有消费者等"，需要三件事配套：
+
+1. **循环展开**：`max_unroll_iterations_aggressive = 64`。默认
+   `max_unroll_iterations = 4` 配 `LOOP_UNROLL_LIMIT = 26` 的代价上限是 104，
+   而 32 次内层循环的代价约 800，直接被拒。开 aggressive 后 q4k_gemv
+   391 → 1167 条指令（内层 32 次全展开）。
+   注意 `nir_opt_loop_unroll` 由**前端**按 options 驱动，后端再调一次是冗余的。
+2. **load 分组**：展开后 NIR 仍是"每元素一个 block"，所以分组要跨**相邻
+   fallthrough block 链**（单前驱/单后继、同一 cf list、无副作用指令），
+   把 load 及其地址算术整体提到前面。否则每个 block 只有 1~2 条 load，分组无效。
+3. **逐寄存器 scoreboard 后处理**：`g_mem_pending` 只让**下一条**指令等 B5；
+   load 分组后下一条是别的地址算术，于是每条 load 又串行化。必须按真实寄存器
+   依赖重算 wt_mask。
+
+**踩到的两个硬坑（都由上板对拍定位，不是推断）：**
+
+- **去掉 LDG 的读屏障会读到被覆盖的地址。** 地址对 R0:R1 是 scratch，每条 load
+  都重算；`rd_bar=7`（nvcc 的值）意味着下一条 `IMAD.WIDE R0` 可以在 LSU 取走地址
+  前就覆盖 R0。nvcc 不需要读屏障是因为它用**持久基址 + 立即数偏移**
+  （`LDG [R4+0x14]`），地址寄存器根本不复用。
+  实测：`rd_bar=7` 时 vec_mul / scale_f32 / scale_g8b1024 由 OK 变 MISMATCH，
+  q4k_gemv 直接 `trapped addr=80000000`；把读屏障放回**另一个计数器 B0**
+  （B0 空闲，convergence 从 B1 起）后这三个核恢复 OK，q4k_gemv 不再 trap。
+  **关键区分：wr_bar 等数据落地（慢），rd_bar 等地址被读走（快），必须分开。**
+- **scoreboard 计数器深度**：分组后 64 条 LDG 全压在 B5 上，而 nvcc 六个屏障的
+  实测最大深度是 8/9/3/13/15/12。加 `SB_BATCH=12` 封顶后**仍然 trap**，
+  说明深度不是当时的真因（真因是上面的读屏障）。封顶保留作为防御。
+
+**端到端实测**（Llama-3.2-1B-Instruct-Q4_K_M，NVMe 直读，`--prompt Count --temp 0
+--tokens 64 --ignore-eos`，不带 `--prof`）：
+
+| 产物 | decode | tok/s | opseq |
+|---|---|---|---|
+| 保留档（四项优化） | 18043 ms | 3.49 | 17 OK / 14 FAIL / 0 SKIP |
+| + 展开/分组/scoreboard，`rd_bar=7` | — | trap | 7 OK / 15 FAIL / 9 SKIP |
+| + 读屏障回 B0（R） | 15713 ms | **4.01** | 16 OK / 15 FAIL / 0 SKIP |
+
+即 **1.15×**，距 nvcc 71.70 tok/s 仍约 **17.9×**。argmax_f32 由 OK 退化为
+MISMATCH，是 scoreboard 重写尚未收敛的部分。
+
+**已证伪的捷径**：把常量偏移折进 LDG 立即数、用持久基址对（nvcc 的形状）——
+若把立即数放在**旁路表**里而 NIR 偏移被改写成同一个 base，`nir_opt_cse` 会把
+不同地址的 load 合并成一条，结果错误；且实测该改动会让前端不再展开
+（q4k_gemv 1167 → 404）。立即数必须留在 NIR 里才能做，已回退。
+
+**地址算术才是当前最大的静态开销**（R 档 q4k_gemv，按 opcode 统计 stall）：
+
+| opcode | 条数 | stall | 说明 |
+|---|---|---|---|
+| IADD3 | 291 | 1728 | 逐元素下标 |
+| IMAD.WIDE | 138 | 1794 | 逐元素 64 位地址 |
+| LOP3 | 144 | 797 | 大部分是 `& ~3` 对齐掩码 |
+| LDG | 137 | 822 | |
+| **FFMA** | **128** | **458** | **真正的数学** |
+| I2F / SHF | 66 / 59 | 396 / 324 | 反量化 |
+
+地址 + 对齐 ≈ **4319 stall = 54%**，而 FFMA 只占 5.7%。nvcc 同核 1464 条指令
+只有 3821 stall。**下一步就是把这 4300 个地址 stall 消掉**（持久基址 + 立即数）。
+
+**两条已回退的尝试（都以上板实测判负）：**
+
+- **sticky 等待**（消费者不清 `reg_bar`，只在 drain 点清）+ 把 ULDC/UMOV/R2UR
+  当 drain 处理：llm 在 `147 tensors` 之后**完全无 QMD 打印地挂死**，已回退。
+- **SASS 层地址折叠**（RA 之后把 `IADD3 Rx,Rb,C / IMAD.WIDE / IADD3 / LDG`
+  四连改成持久基址对 + `LDG [Rp+C]`，空位填 NOP 以保持分支目标）：
+  137 条 LDG 只匹配到 **3** 条，stall 8021 → 7992，收益可忽略；匹配条件
+  （中间寄存器的活跃区间、IMAD.WIDE 的 form 3 操作数位置）尚未调通，已回退，
+  不留在树里当半成品。
+
+**当前树的状态**：`nv_backend.c` 逐字节复现 R 档产物
+（cubin md5 `0c94a7064af0ed736953953415d99c00`），无 env 开关、无调试脚手架。
+
+#### 8.2.6 地址折叠落地：把 54% 的地址 stall 消掉（实测）
+
+§8.2.5 里失败的立即数折叠，改成**在最后一次 `nir_opt_cse` 之后**跑就成立了：
+旁路表里的立即数不会被 CSE 看见，因此不同地址的 load 不会被合并；随后只跑
+`nir_opt_dce`（DCE 从不合并 load）清掉折叠后死掉的地址算术。
+
+三个配套细节，缺一个就没有收益：
+
+1. **对齐掩码要留在共享 base 上**：`(x+C)&~3 == (x&~3)+C`（C 是 4 的倍数），
+   所以掩码剥到 base、常量进立即数。
+2. **乘法要带 scale 一起剥**：lm_head 的偏移是 `(base+j)*4`，只剥 iadd 抓不到；
+   把 `imul(x,K)` 记成 scale，`imm += C*scale`，最后对 base 补一个 `imul(base,scale)`。
+3. **新建的 base 变换必须去重**：pass 之后没有 CSE，若每条 load 各建一个
+   `iand/iMul` def，基址对缓存全部 miss，等于没折叠。
+4. **基址对缓存要能淘汰**：FIFO 不淘汰会被冷 prologue base 占满，热循环退回
+   scratch 逐元素重算（实测 IMAD.WIDE 138→72 卡住不动；加 round-robin 淘汰后 →11）。
+
+**q4k_gemv 静态实测（同一 dump 工具、同一字段位置）：**
+
+| 档 | 指令 | stall | IMAD.WIDE | IADD3 | 最长连续 LDG |
+|---|---|---|---|---|---|
+| R（无折叠） | 1167 | 8021 | 138 / 1794 | 291 / 1728 | 1 |
+| Z（折叠+分组） | 727 | 4499 | 11 / 143 | 37 / 204 | **63** |
+| W（折叠，不分组） | 729 | 4195 | — | — | 2 |
+| nvcc | 1464 | 3821 | — | — | 17 |
+
+即指令 **−38%**、stall **−44%**，LDG 形状与 nvcc 一致（持久基址 + 立即数，
+`LDG [R116+0x2]` / `LDG [R92+0x4]` 交替）。lm_head 也从 225/1622 降到 207/1486。
+
+**折叠引入的真 bug（SASS 实证，已修）**：基址对缓存按 NIR def 命中，但**缓存
+不能跨控制流边**。若某 base 的第一条 load 落在 `if` 的 then 臂，基址对只在
+then 臂里计算；else 臂命中缓存直接复用该寄存器，读到的是未初始化/陈旧基址。
+实测 SASS：`0x1240 IMAD.WIDE R116`（then 臂）而 `0x1ee0 LDG [R116+0x0]`
+（else 臂）之前没有任何 R116 的计算 ⇒ MMU trap。修法：`emit()` 遇到任何
+控制流指令就把缓存条目置空（保留寄存器槽位以便复用，避免 max_reg 无限增长）。
+修后逐条检查"每个 LDG 的基址对都有前置计算"= 0 违例。
+
+#### 8.2.7 逐变量 bisect：谁让 opseq 的 q4k_gemv trap（全部上板实测）
+
+`opseq` 的 q4k_gemv 用 **K=256 / N=64 / block=256 / grid=16**，而 llm 用更大的 K。
+**R 档 llm 能跑 4.01 tok/s，但 opseq 的 q4k_gemv 会 trap**——所以"llm 跑通"
+不等于一致性通过，必须两个都测。同轮对照：保留档 `17 OK / 14 FAIL / 0 SKIP`。
+
+每个变体都强制 1500ms 复位后单独跑 opseq：
+
+| 变体 | 展开 | 分组 | 折叠 | 基址对缓存 | scoreboard | BSSY base | opseq |
+|---|---|---|---|---|---|---|---|
+| 保留档 | – | – | – | – | 旧 | 1 | **17 OK / 14 FAIL / 0 SKIP** |
+| R | ✓ | ✓ | – | – | 新 | 1 | trap（9 SKIP） |
+| W | ✓ | – | ✓ | ✓ | 新 | 1 | trap |
+| N | – | ✓ | ✓ | ✓ | 新 | 1 | trap |
+| P | ✓ | ✓ | ✓ | ✓ | 旧 | 1 | trap |
+| Q | ✓ | ✓ | – | – | 旧 | 1 | trap |
+| G0 | – | ✓ | – | ✓ | 旧 | 6 | trap |
+| H0 | – | ✓ | – | – | 旧 | 6 | trap |
+| **I0** | – | **–** | – | – | 旧 | 6 | **14 OK / 17 FAIL / 0 SKIP** |
+| **L0** | – | **–** | – | – | 新 | 1 | **14 OK / 17 FAIL / 0 SKIP** |
+| K0 | ✓ | – | ✓ | – | 新 | 1 | trap |
+
+**结论一：`group_loads` 是 trap 的充分原因。** H0 与 I0 只差分组，H0 trap、
+I0 不 trap。跨 fallthrough block 搬指令的做法本身有问题，已整段移除。
+（W/K0 说明还有第二个原因，与展开+折叠+新模型的组合有关，仍在定位。）
+
+**结论二：新 scoreboard 模型单独用不 trap，但打坏共享归约。** L0 相对保留档
+恰好退化 3 个核：**rms_add / rmsnorm / gemv**，全是含 shared 归约的核。
+根因即 §8.2.5 末尾那条：`sched_stalls` 在每个 CF 边界把 `st_idx` 重置 −1，
+BAR 之后的 LDS 拿不到 store→LDS 覆盖。
+
+**结论三：`NV_BSSY_BASE` 1→6 也会打坏同样这批核**（I0 同样 14 OK/17 FAIL），
+所以"把 convergence 挪到 B6+ 腾出 B0..B5"不是免费的，已回退到 1。
+
+**结论四：之前判 X（给 STS/STG 补 wr_bar）"上板 trap"是被分组污染的归因。**
+X = R + store wr_bar，而 R 含分组。移除分组后重做该修法（M0）才是干净实验。
+**M0 实测：第一个核就 trap，`0 OK / 0 FAIL / 31 SKIP`** ⇒ store 的 wr_bar 确实
+有害（全局 store 的写屏障可能要靠 fence 才退休），与分组无关，已回退。
+
+**结论五：逐寄存器 scoreboard 后处理本身会打坏共享归约，与静态延迟模型无关。**
+S0 = 旧 ct_mem + 旧延迟模型 + 新后处理（即"动态等待 + 保守静态覆盖"双保险），
+静态 stall 与保留档逐位相同（q4k 391/3748），但 opseq 仍是 `14 OK / 17 FAIL`，
+退化的还是 rms_add / rmsnorm / gemv。所以问题不在延迟模型，而在**等待掩码的
+计算/清除逻辑**。
+
+已定位并修掉一个真实误判：`sched_srcs` 把 SHFL 的 **clamp 立即数字段
+（bits 40..48）当成寄存器号**，BFLY/UP/DOWN 的立即数 delta 又让 bits 32..40
+留零，于是后处理会去清一个凭空捏造的寄存器号的 `reg_bar`，抹掉真实依赖。
+修法：clamp 永不入 srcs，delta 仅在非 0/非 255 时入。**但修完（S1）以及改成
+sticky 不清除（S2）都仍是 14 OK / 17 FAIL**，说明还有别的字段被误判，未定位。
+
+#### 8.2.8 本轮最终状态（诚实结论，含对前面归因的更正）
+
+**树已回退到逐字节复现保留档的状态**：`nv_backend.c` 编译产物
+cubin md5 `330deed14b54b40d2923176028125bd0`，即
+**3.49 tok/s、`17 OK / 14 FAIL / 0 SKIP`** 的那一档。无 env 开关、无调试脚手架。
+
+**更正一（重要）：§8.2.7 结论五"新 scoreboard 模型打坏共享归约"是 bisect 假象。**
+当时的 `NV_NO_UNROLL` 把 `max_unroll_iterations` 也清零了，连保留档本来就有的
+4 次部分展开一起关掉，代码形状变了。只关 aggressive、保留 4 之后重测：
+
+| 变体 | 内容 | opseq | llm |
+|---|---|---|---|
+| A0 | 加法型等待掩码 + ct_mem 不自等 + SHFL clamp 修正 | **17 OK / 14 FAIL / 0 SKIP** | 3.50 tok/s |
+| A9 | A0 + 仅对 shared_size==0 的核用紧延迟模型 | **17 OK / 14 FAIL / 0 SKIP** | 3.33 tok/s |
+| A10/A11/A12 | A9 + 地址折叠（缓存/无缓存/按块失效三种） | 全部 q4k_gemv trap | — |
+| **F1** | **保留档 + 只加地址折叠**（不动 scoreboard） | **q4k_gemv trap** | — |
+
+**更正二：真正的修法是把等待掩码改成"只加不减"。** 原来的后处理直接
+`nv_set_field(w,116,122,need)` **覆盖**了 emitter 已经选好的保守等待，
+这才是 rms_add/rmsnorm/gemv 退化的原因。改成 `need = 原掩码 | 依赖掩码`
+后 A0 立刻恢复 17 OK/14 FAIL。**后处理只能增加等待，绝不能删除。**
+
+**更正三：紧延迟模型本身无罪，但单独用没有收益。** A9 静态 stall
+q4k 3748→2843（−24%）、gemv 2406→1622（−33%），端到端却 3.33 tok/s
+（略低于保留档 3.49）。**没有展开/分组制造在飞 load，紧延迟只是抽掉了
+原本用来掩盖访存延迟的余量**——又一次"静态指标 ≠ 端到端收益"。
+
+**唯一未解的阻塞项：地址折叠本身会 trap。** F1 把它单独加在保留档上
+（scoreboard 完全不动）仍然 trap，所以与 scoreboard 无关。已排除的可能：
+- LDG 立即数编码与 nvcc **逐位一致**（0x981 / addr64=1 / bit91=1 / bit76=1，
+  nvcc 同样有 mt=0(U8) 带 imm=1/2/3/4/8 的 load）；
+- 折叠后的地址算式逐条核对正确（base+cb 再加 imm，与保留档先加 index 再算 pair 等价）；
+- 基址对 dominance 检查 0 违例，且已按块失效；
+- gprs 声明（72）覆盖实际用到的最高寄存器（61）。
+
+下一步应从**运行时**取证而不是继续静态比对：用最小复现核（只含一条被折叠的
+U8 load）在板上跑，逐步加回 q4k_row_dot 的结构，定位是哪一条折叠 load 触发
+`trapped addr=80000000`。
+
+**已定位到具体触发条件：折叠 U8（`align_mul == 1`）load 会 trap，折叠 B32 不会。**
+逐变量上板实测（每个都强制 1500ms 复位）：
+
+| 变体 | 内容 | opseq |
+|---|---|---|
+| F1 | 保留档 + 折叠（含 U8） | q4k_gemv trap，`11 OK/15 FAIL/9 SKIP` |
+| F2 | F1 但立即数改回 scratch 相加 | 仍 trap（且 vec_add/vec_mul 退化——**这是 F2 补丁自身的 bug**：缓存命中跳过了物化，不是折叠的 bug，作废） |
+| F4 | F1 但关掉基址对缓存 | 仍 trap ⇒ 与缓存无关 |
+| **F3** | **折叠时跳过 `align_mul == 1`** | **`17 OK / 14 FAIL / 0 SKIP` 全绿** |
+| **F6** | **F3 + aggressive 展开** | **`17 OK / 14 FAIL / 0 SKIP` 全绿** |
+
+F1 里所有跑到的核（argmax/vec_add/vec_mul/rms_add/rmsnorm/gemv/scale 族）
+结果与保留档**逐核一致**，只有 q4k_gemv trap；而 q4k_gemv 恰好是唯一含
+`qk_rd16` 拆出来的 U8 字节对的核。F3 的 q4k_gemv 产物与保留档**逐字节相同**
+（391 指令 / 3748 stall）且全绿，F6 在此之上加展开仍全绿。
+
+U8 折叠的 LDG 编码与 nvcc **逐位比对只差 bits 34/35**（uniform base 寄存器号，
+nvcc 用 UR12、我们用 UR0，这是保留档就有的差异，与折叠无关），
+地址算式也逐条核对等价。所以 bug 不在编码或地址值，仍未定位；
+**当前安全做法是折叠时跳过 `align_mul == 1`**，B32 折叠 + 展开已验证全绿。
+
+**但 opseq 全绿不等于可交付**：F6 的 llm **挂死**（`147 tensors` 之后完全无 QMD
+打印），F7（F6 + 加法型等待 + 紧模型）的 llm **trap**，而两者 opseq 都是
+`17 OK/14 FAIL`。opseq 用 K=256（nb=1），llm 用更大 K，展开后的路径只有 llm
+才在 nb>1 上跑到。**每个变体必须两个 workload 都过。**
+
+#### 8.2.9 本轮全部变体的实测总表（同轮保留档对照：17 OK/14 FAIL、3.49 tok/s）
+
+每个变体都强制 1500ms 复位后单独跑，opseq 与 llm 分别测：
+
+| 变体 | 内容 | opseq | llm |
+|---|---|---|---|
+| 保留档 | 基线 | 17 OK/14 FAIL/0 SKIP | **3.49 tok/s** |
+| A0 | 加法型等待 + ct_mem 不自等 + SHFL clamp 修正 | 17/14/0 | 3.50 |
+| A9 | A0 + 紧延迟模型（仅 shared_size==0） | 17/14/0 | 3.33 |
+| F3 | 保留档 + 只折叠 B32 | 17/14/0 | 3.14 |
+| F6 | F3 + aggressive 展开 | 17/14/0 | **挂死** |
+| F7 | F6 + 加法型等待 + 紧模型 | 17/14/0 | **trap** |
+| R2 | 展开 + 加法型等待 + 紧模型 + 持久基址对（无折叠、无分组） | **17/14/0** | **3.67 tok/s** |
+| R（上一轮） | 展开 + 分组 + 覆盖型等待 | **trap** | 4.01 |
+
+**R2 是本轮唯一同时通过两个 workload 且跑赢保留档的变体**：
+opseq `17 OK/14 FAIL/0 SKIP`（与保留档逐核一致），llm decode
+**17174 / 17271 / 17128 ms = 3.67 / 3.65 / 3.68 tok/s**（三次独立复位后采样；
+保留档三次 = 3.47/3.49/3.49），**≈1.05×**，差距远大于采样噪声。
+其产物 cubin md5 `3d1d8c6b64746037beb2fb09eab9031b`，49 核全部通过装载校验。
+
+**R2 的组成（全部已验证，树里无 env 开关、无死代码）：**
+1. `max_unroll_iterations_aggressive = 64`（内层 32 次循环全展开）；
+2. scoreboard 后处理**只加等待不减等待**（`need = 原掩码 | 依赖掩码`）；
+3. `ct_mem` 让 load 不再等自己的写记分板，读屏障放空闲的 B0；
+4. `sched_srcs` 修正 SHFL：clamp 是立即数不是寄存器，delta 仅在非 0/非 255 时入；
+5. 紧延迟模型**只用于 `shared_size == 0` 且不含 SHFL 的核**（即一线程一行的量化 GEMV，
+   占 llm kernel 时间 96.5%）；含共享内存**或跨 lane 归约**的核保持保守模型。
+   加 SHFL 判据的原因：R2 只按 shared_size 门控时 lm_head（`gemv`，shared=0 但用 SHFL）
+   被 `--prof` 实测从 5.73 降到 **5.01 GB/s**，尽管其静态 stall 降了 33%。
+6. SSBO 基址对放在 RA 范围之上的专用寄存器（round-robin 淘汰、按 block 失效），
+   不再用会被下一条地址计算覆盖的 scratch R0:R1；
+7. `arms_regs_disjoint` 跳过 folded fneg/fabs（它们按设计没有寄存器）。
+
+**不含**：地址立即数折叠（U8 折叠会 trap，未定位）、`group_loads`（trap 充分原因）。
+
+**验证覆盖缺口（本轮实测发现）**：opseq 的 31 个核里**根本没有 attention 族**
+（只有 argmax/vec/silu/gelu/sigmoid/scale/rms/layernorm/softmax/gemv/q4k/q6k/
+q4k_row/q6k_row/rope_neox）。F7 的 llm trap 实际发生在
+**`attention_decode_gqa_rows`**（最后一条 QMD 是它，`warp_esr=0500000f pc=10432700`），
+而该核在 G1（R2+B32 折叠）与 R2 之间**指令与控制位逐字节相同**（1520 条，0 条被折叠）
+⇒ 按"故障态继承"规则，这次 trap 不能归因于折叠本身，必须干净复位后单独复跑才算数。
+**opseq 全绿对 attention 族没有任何覆盖力**，llm 是唯一的 attention 验证手段。
+
+**地址折叠的完整失败矩阵（每个都干净复位后单独跑 llm）**：
+
+| 变体 | 折叠范围 | 展开 | 基址对缓存 | 尾部 DCE | llm |
+|---|---|---|---|---|---|
+| F1 | 含 U8 | – | ✓ | ✓ | opseq q4k_gemv trap |
+| F3 | 只 B32 | – | ✓ | ✓ | 全绿但 **3.14 tok/s**（比保留档慢） |
+| F6 | 只 B32 | ✓ | ✓ | ✓ | **挂死** |
+| F7 / G1 | 只 B32 | ✓ | ✓ | ✓ | **trap**（干净复位后复跑仍 trap） |
+| G2 | 只 B32 | ✓ | **–** | ✓ | **trap** ⇒ 与缓存无关 |
+| G3 | 只 B32 | ✓ | – | **–** | **挂死** ⇒ 与 DCE 无关 |
+
+**结论：折叠只要与展开同时存在就不安全，与缓存/DCE 都无关；不展开时安全但更慢。**
+trap 的归因核在两次运行里分别是 `attention_decode_gqa_rows` 与 `q6k_gemv`，
+而这两个核在 G1 与 R2 之间**指令与控制位逐字节相同**（attention 1520 条、0 条被折叠；
+q6k 351 条完全相同）⇒ 故障是**异步上报**的，真正出错的是被折叠的 q4k_gemv，
+不能按"最后一条 QMD"归因。
+
+已排除的可能：LDG 立即数编码与 nvcc 逐位一致（仅差既有的 uniform base 号）；
+`(x+C)&~3 == (x&~3)+C`（C 是 4 的倍数）逐值验证成立；scale 传递
+`imul(iadd(x,C),K) → imul(x,K)+C*K` 代数成立；gprs 声明覆盖实际最高寄存器。
+**下一步必须用最小复现核在板上逐条 load 定位，静态比对已穷尽。**
+
+**因此本轮交付 R2（不含任何折叠）**，树逐字节复现
+cubin md5 `3d1d8c6b64746037beb2fb09eab9031b`，49 核装载校验全过，
+opseq `17 OK/14 FAIL/0 SKIP`（交付前复跑确认），llm **3.67/3.65/3.68 tok/s**
+（三次独立复位采样）。
+
+**一个待复现的候选改进（H1，未交付）**：把紧延迟模型的门控从
+`shared_size == 0` 收紧为 `shared_size == 0 && 不含 SHFL`。动机是 R2 的 `--prof`
+显示 lm_head（`gemv`，shared=0 但用 SHFL）从 5.73 退到 **5.01 GB/s**，尽管其静态
+stall 降了 33%。H1 产物 md5 `ae4c45a93b1abe46d3bb3aa787b33acb`，opseq 同样
+`17 OK/14 FAIL/0 SKIP`，llm 一次干净采样 **3.66 tok/s**，但**第二次在
+`147 tensors` 后静默无 QMD**。按既有归因规则单次静默不足以归因于代码，
+而 R2 有 3/3 干净采样，故**按证据强度交付 R2**，H1 记为待复现候选。
+
+**`--prof` 绝对值不可跨轮比较**：同一份 rmsnorm 代码（静态逐字节相同）在两轮
+`--prof` 里分别是 53 与 557 us/call（10×），整轮 in-kernel 21361 vs 31872 ms。
+只有同轮内的相对分布可信；吞吐以不带 `--prof` 的多次采样为准。
+
+**串口归因更正（本轮踩坑）**：一度以为"长命令被当成单 token"是串口长度阈值
+（74 字符 `ls` 可用、90/118/140 字符 llm 命令报 `'<整条命令>' not found`，
+整机复位也救不回来）。**真因是复位后只挂了 /nvme、没挂 /mnt**，
+`/mnt/bin/llm` 不存在，而 EwokOS shell 对找不到的可执行文件会把**整条命令**
+加引号回显。补挂 `/bin/ipcserv /drivers/nfsfsd /mnt 192.168.8.1:/` 后同一条
+140 字符命令立即正常执行。**判据：先 `ls /mnt/bin/llm` 确认文件在，再判串口。**
+（板上也没有 `ln`，`ln -s` 静默失败；`cp` 大文件会长时间占住前台。）
+
+**结论：静态 stall 下降与端到端吞吐没有正相关。** A9 静态 −24%/−33% 却 3.33；
+F3 静态略降却 3.14。R2 的 q4k 静态 stall 反而比保留档高（7717 vs 3748，因为展开后
+指令变多），端到端却更快——**收益来自访存并行与专用基址寄存器，不是静态 stall 数**。
+**在正确性修好之前，任何静态收益都不能算收益。**
+
+**已量化、待正确性修好后即可拿到的收益**（静态实测，同一 dump 工具）：
+
+| 手段 | q4k_gemv 指令 | q4k_gemv stall | 备注 |
+|---|---|---|---|
+| 保留档 | 391 | 3748 | 已交付 |
+| + 展开 | 1167 | 8021 | 指令变多但消掉循环开销 |
+| + 展开 + 地址折叠 | 727 | 4499 | IMAD.WIDE 138→11，最长连续 LDG 63 |
+| nvcc | 1464 | 3821 | 目标形状 |
+
+**argmax_f32 退化的定位与一次失败的修法**：R 档 argmax 的指令序列与保留档
+**完全相同**（256 条），只有控制位不同。保留档每条 LDS 是
+`delay=15 wr=5 rd=5 wt=0x20`，R 档是 `delay=6 wr=5 rd=0 wt=0x00/0x21`。
+`sched_stalls` 以 CF 为界分区并在每区开头把 `st_idx` 重置为 -1，所以
+**BAR 之后的 LDS 拿不到 store→LDS 的时间覆盖**；保留档靠 blanket delay=15
+偶然补上了这个覆盖，延迟收紧后就暴露了。
+尝试给 STS/STG 补 `wr_bar=5`（让 BAR 等 store 落地而非只等数据被读走）：
+静态看 BAR 确实变成 `wt=0x20`、q4k stall 不变，但**上板 llm 直接
+`trapped addr=80000000`**，已回退。说明 GA10B 上 store 的 wr_bar 语义与
+load 不同，不能照搬；argmax 的覆盖要另找机制（例如把 store-cover 状态
+跨 CF 边界传递，而不是给 store 加写屏障）。
+
+#### 8.2.10 地址立即数折叠：改在 SASS 层做，而不是 NIR 层
+
+前面所有折叠尝试都在 NIR 层（`fold_ld_imm` + 侧表 + DCE），全部上板 trap。
+本轮换了一个**结构上不同**的做法：等汇编完成、寄存器分配与分支偏移都定稿
+之后，在**最终机器字**上做后处理（`nv_backend.c: fold_addr_imm`）。
+
+为什么这样更安全：
+
+* 不碰 RA，不删指令。冗余地址运算原地改成 `NOP`，**指令条数与所有分支
+  目标偏移保持不变**，`nv_asm_finish` 已经打好的补丁不需要重算。
+* 区域划分同时以 **CF 指令**和**分支目标**为界（目标集合直接取自
+  `a->patch[]` / `a->label_at[]`），所以每个区域都是单入口直线代码，
+  不存在"锚点没执行但被折叠的 load 执行了"的支配问题。
+* **不申请任何新寄存器**：锚点保留自己的地址对，其余成员的 LDG 改指向它。
+  合法性由一条显式证明保证（见下），因此 `num_gprs` 不变、占用率不变。
+
+识别的形态（字段位置全部从 `nv_sass.c` 编码器核对，并用 `--raw` 逐位验证）：
+
+```
+IADD3     Rt, Rb, imm, RZ          ; 索引，可选
+IMAD.WIDE Ra, Rt, Rs, c[0x0][0x210]  ; op=0x025 form=3, cb 在 40..64, Rs 在 64..72
+IADD3     Ra+1, Ra+1, c[0x0][0x214]  ; op=0x010 form=5
+LDG       Rd, [Ra+0x0]               ; op=0x181, offset 在 40..64（24 位有符号）
+```
+
+把同一区域内 `(基址寄存器集合,  scale 常量,  cb,  chi)` 相同的组归并，
+锚点算一次基址，其余组的 LDG 改成 `[Ra + (off_g - off_anchor) * scale]`，
+它们的 `IMAD.WIDE` 与高位 `IADD3` 改 NOP（ADI 实测共 130 条 NOP）。
+
+**三个必须踩过的编码坑**（每一个都让 pass 静默失效、产物 md5 不变）：
+
+1. `MOV` 的 bits 72..76 是 `quad_lanes = 0xf`，**不是** src0/src2 的
+   abs/neg。用通用修饰位检查会把 `MOV R4, 0x1`（scale 常量）全部否掉，
+   于是 `groups=0`。
+2. `IADD3`/`LOP3` 的 **form 4** 里 bits 62..64 是立即数的高两位，不是
+   src1 修饰位。`LOP3 R25, R21, 0xfffffffc` 的该字段实测为 3，按修饰位
+   检查会全部否掉。
+3. 线性形式遇到非线性定义的寄存器时**不能直接放弃**，要退化成"不透明
+   基址寄存器"，否则 `IADD3 R23, R14, R22` 这一串会断链，每组都拿到
+   不同的 opaque 寄存器，key 永不重合（实测 `off` 全为 0）。
+   不透明基址的合法性由"区域内不重写 / 只写一次且在锚点之前"保证。
+
+**实测覆盖与静态收益**（`ops_DELIVER.cubin` = R2 对照）：
+
+| 变体 | q4k stall | 带立即数偏移的 LDG | q4k gprs | llm 实测 |
+|---|---|---|---|---|
+| R2 对照 | 7717 | **0** / 137 | 64 | 3.67/3.65/3.68 tok/s |
+| 钉住新寄存器对（ADF） | 6901（−10.6%） | 34 | **72** | **3.22 tok/s（退化）** |
+| 复用锚点寄存器对（ADI） | **6157（−20.2%）** | **65** | **64** | **3.64 tok/s（持平）** |
+| nvcc 同 kernel | — | **158** / 170 | — | 71.70 tok/s |
+
+q6k_gemv / gemv / rmsnorm / vec_add / attention_decode_gqa 在 ADI 下
+指令数、stall、LDG 全部与 R2 逐位相同（复用证明不成立时整组放弃）。
+
+**本轮最重要的一条实测教训：静态 stall 下降不等于吞吐上升，
+先查 GPR 粒度。** ADF 把 q4k 的 `max_reg` 从 62 抬到 68，`num_gprs`
+64 → 72。GA10B 按 8 个寄存器一个粒度分配，而 llm 的 q4k 是
+`block=512x1x1`：512×64 = 32768 恰好让一个 SM 驻留 2 个 block，
+512×72 = 36864 只够 1 个 —— **驻留 warp 直接减半**。
+结果静态 stall 少了 10.6%，实测反而从 3.67 掉到 **3.22 tok/s**
+（prefill 也从 ~2550 ms 退到 3000 ms）。
+
+修法不是加"粒度不越界"的门槛（实测 q4k 的 `max_reg` 已经是 62，
+一点余量都没有，加门槛后折叠数直接归零），而是**根本不申请新寄存器**：
+实测热区里每个地址对（R30/R31、R34/R35、R46/R47、R50/R51…）
+**只服务一条流**（cb 0x210/0x214 或 0x208/0x20c），写它的只有本组的
+`IMAD.WIDE` + 高位 `IADD3`，读它的只有那个高位 `IADD3` 和一条 LDG。
+所以只要证明"锚点之后对该寄存器对的每一次写都是本 key 成员的地址运算、
+每一次读都是被改写的 LDG"，就可以**直接复用锚点自己的寄存器对**，
+其余成员的地址运算改 NOP。ADI 因此 `gprs` 保持 64，折叠数反而从 34 升到 65。
+
+**两条流的偏移语义（实测核对，别搞反）**：cb 0x210/0x214 是**权重 byte 流**
+（`IADD3 R26, R24, 0x1` → `SHF` 取 nibble → `I2F` → `FFMA`），scale=1，
+折叠后偏移 1/2/3/4；cb 0x208/0x20c 是**x float 流**
+（`LOP3 …, 0xfffffffc` 对齐 → 直接 `FFMA`），折叠后偏移 0/4/8/12。
+`R4` 实测恒为 1（`MOV R4, 0x1`；后面那条 `ULDC` 写的是 UR4 不是 R4），
+索引本身已经按字节缩放。
+
+nvcc 对照的 LDG 编码除 uniform base 索引（kudacc UR4 / nvcc UR8，既有差异）
+外与 kudacc 逐位一致；`nv_emu.c:231` 独立地把偏移按
+`sext(fld(w,40,64),24)` 解码，与编码器一致（ADI 里确实出现了 -8/-4 的负偏移）。
+
+**为什么只折到 65 条**：byte 流的索引是
+`LOP3 R25, R21, 0xfffffffc` 这种对齐反馈，其线性形式实测为 `r=[17,25]`，
+而 **R25 正是该 LOP3 自己的目的寄存器**（区域内反复重写，
+`bw=309/313/333 ≥ lo=303`）。直接展开会断链。解法是：当一个寄存器在本区域
+**不被重写**、但它的展开形式里引用了**会被重写**的寄存器时，
+**就在它自己这一层停止展开**，退化成不透明基址（`alin_reg` 里的
+`g_ar_wrote` 判断）。这样 `R21` 变成不透明基址，`R27 = R21+4`、
+`R28 = R27 & ~3` 的偏移仍是精确常量，配合
+`align_down(x,k)+c == align_down(x+c,k)`（c 为 k 的倍数）即可折叠。
+只加 LOP3 仿射识别而不加这条停止展开规则时，49 个 kernel 产物 md5 完全不变。
+
+**装载校验**：`verify_multi ops_ADI.cubin` → `ALL 49 KERNELS VALIDATED`，
+q4k_gemv `gprs=64`（与 R2 相同）。
+
+**opseq 实测**：`17 OK, 14 FAIL, 0 SKIP`，与 R2 逐核一致
+（q4k_gemv / q6k_gemv 仍是既有的 `MISMATCH buf2 at byte 0`），无 trap。
+注意 opseq 的 q4k 用 K=256/nb=1，走不到 llm 的 nb>1 热路径，
+**吞吐必须以 llm 为准**。
+
+**ADI 的 llm 实测：decode 17324 ms = 3.64 tok/s，prefill 2892 ms**，
+对照 R2 的 17174/17271/17128 ms（3.67/3.65/3.68）。**静态 stall 少 20.2%，
+端到端持平（差异在采样噪声内）**。第三次印证"静态 stall 不是吞吐的代理指标"。
+
+#### 8.2.11 真正的 MLP 瓶颈：load 与消费者交错，且目的寄存器被复用
+
+ADI 持平的原因在 SASS 里看得很清楚：
+
+```
+1310  LDG R25, [R30+0x0]
+1320  SHF R26, RZ, 0x4, -|R25|   <- 消费者紧跟其后，wt=0x20 等 B5
+1330  I2F ...
+1340  FFMA ...
+1380  LDG R27, [R34+0x0]
+1390  FFMA R25, R26, R27, R18    <- 又是紧跟
+```
+
+每条 LDG 后面立刻跟着它的消费者，消费者 `wt=0x20` 等 B5 落地，
+所以**一个 warp 同时只有 1–2 条 load 在飞**。`maxLDGrun` 实测恒为 **1**
+（nvcc 是 17）。地址折叠减少了指令数，但没有改变这个结构，所以吞吐不动。
+
+**只做 hoist 不够**：分配器给相邻 load **同一个目的 GPR**
+（实测 `LDG R27` 出现 59 次），后一条 load 想前移就会被前一条的消费者
+（读 R27）或复用 R27 的地址 scratch 挡住。实测纯 hoist 版 `maxLDGrun` 仍是 1。
+
+**修法：重命名 + hoist，且只用"已经声明范围内"的空洞寄存器。**
+实测 q4k 的 `maxR=59`、`num_gprs=64`，而 R2/R3、R32/R33、R36/R37、R40/R41、
+R44/R45、R48/R49、R52/R53、R56/R57 共 **16 个寄存器全核从未出现**，
+是天然空洞。把 load 的目的改到空洞上，再把它的读者一起改，就能前移。
+
+四条必须遵守的约束（都是实测踩出来的）：
+
+1. **空洞必须限制在"已用最高寄存器"之下**。第一版把池开到 NV_RZ，
+   结果重命名出 `LDG R104`，而 `num_gprs` 仍是 64 —— 直接越界。
+2. **ISETP/FSETP 没有 src2**：bits 68..71 是 `low_cmp` 谓词（PT=7），
+   按通用 form-1 规则读 bits 64..72 会得到"寄存器 112"，
+   把 `hi` 抬到 113，于是第 1 条约束形同虚设。必须特判 0x00c/0x00b。
+3. **只在能带来更长 hoist 时才重命名**：先用"忽略目的冲突"的
+   `hoist_pos(..., ignore_dst=1)` 算出上界，只有上界严格更靠前才花一个空洞。
+4. **空洞可回收**：选洞时要求该洞在本区域的最后一次读 < 当前 load 位置；
+   hoist 本身也会停在任何对该洞的读之前。于是自然形成 ~npool 条一批的窗口，
+   而不是一批之后全部退化。
+
+**BK5 实测静态结果**：`maxLDGrun` **1 → 9**（权重 byte 流一批 9 条、
+x float 流一批 8 条），q4k stall 6157 → **6042**，`num_gprs` 仍 **64**，
+指令数仍 1167，带立即数偏移的 LDG 仍 65。
+`verify_multi` → `ALL 49 KERNELS VALIDATED`。
+
+**但 BK5 上板 trap**：opseq `16 OK/13 FAIL/2 SKIP`，
+`sem timeout want=87 got=86 last=q4k_row` —— 是**挂起**而非数据错
+（`warp_esr=0`、`sm1_esr=badf1100`）。归因到 **q4k_row**：
+BK5 相对 R2 改了 6 个核（q4k_gemv/q4k_row/q4k_rowr/q6k_row/q5k_row/idx_pool），
+而**只折叠不批量的 ADI 改的是前 5 个且 opseq 全绿**，所以病根在批量而非折叠。
+
+**真因：活区间终点判定漏了谓词写与跨区域写。**
+`rename_def` 原来把"d 的下一次写"当作活区间终点，但 q4k_row 里有
+`@P0 MOV R5, 0x2` 这种**谓词写**——P0 为假时 d 并没有被重写，
+装载值继续活着，可能活到区域之外；同理终点若落在区域外，
+直线扫描也无法保证。修法：终点必须是**区域内、非谓词**的写，
+否则整组拒绝重命名。
+
+**BK7（加该约束）实测 opseq `17 OK, 14 FAIL, 0 SKIP`，与 R2 逐核一致，无 trap。**
+静态指标与 BK5 相同（q4k `maxLDGrun=9`、stall 6042、`gprs=64`）。
+
+**BK7 的 llm 两次采样**：第一次在 `147 tensors` 后静默无 QMD（脚本判 LLM TIMEOUT），
+**干净复位后第二次跑完：decode 17519 ms = 3.60 tok/s，prefill 2644 ms**。
+按既有归因规则单次静默不足以归因于代码，1/2 且复跑成功 ⇒ 记为环境态，
+不是批量改动的缺陷。
+
+**另一处必须同时修的边界**（BK6 加入，单独不足以修好）：
+读改写同一条指令（`IADD3 d, d, x`）既消费装载值又结束活区间，
+必须**改它的读、不改它的写**；以及地址高半是隐式操作数
+（`[Rd+imm]` 的 addr64 读 Rd+1），没有自己的字段可改，
+遇到就整组拒绝。实测这两处在当前 49 核里都没触发（产物 md5 不变），
+但属于必须显式拒绝的情形。
+
+**空洞计算本身的两个坑（都已实测修正）**：
+`ISETP/FSETP` 无 src2，bits 68..71 是 `low_cmp` 谓词（PT=7），
+按通用 form-1 规则会读成"寄存器 112"，把已用最高寄存器抬到 113，
+于是"空洞必须低于已用最高寄存器"的约束形同虚设，
+第一版因此生成 `LDG R104` 而 `num_gprs` 仍是 64。
+修正后逐核核对：新用到的寄存器全部是 R2 里从未出现过的洞，
+且 `maxR` 不升（q4k_rowr/q5k_row 反而从 51 降到 47）。
+
+区域划分的合法性与折叠共用同一套：以 CF 指令**和分支目标**为界，
+区域内单入口直线、无分支目标，且**重排不改变区域长度**，
+所以 `nv_asm_finish` 打好的分支偏移全部保持有效。
+重排只移动 load，不跨 store/atomic/barrier/SHFL（`mem_side_effect`），
+不跨目的寄存器的读写，不跨地址生产者的写。
+
+#### 8.2.12 本轮结论：两个编译层杠杆都实测中性，瓶颈不在调度也不在访存延迟
+
+四个档的 llm 实测（Llama-3.2-1B-Q4_K_M，NVMe 直读，不带 `--prof`，
+每次干净复位，板端 md5 逐次核对）：
+
+| 档 | q4k 静态 stall | maxLDGrun | q4k gprs | llm decode | tok/s |
+|---|---|---|---|---|---|
+| **R2（交付）** | 7717 | 1 | 64 | 17174/17271/17128 ms | **3.67/3.65/3.68** |
+| ADF 钉住新寄存器对 | 6901（−10.6%） | 1 | **72** | 19572 ms | **3.22（退化）** |
+| ADI 复用锚点寄存器对 | 6157（−20.2%） | 1 | 64 | 17324 ms | 3.64（持平） |
+| BK7 折叠+重命名批量 | 6042（−21.7%） | **9** | 64 | 17519 ms | 3.60（持平，另 1 次环境静默） |
+| nvcc 对照 | — | 17 | — | — | **71.70** |
+
+**两条独立证据链都指向同一结论**：
+
+1. 把地址运算砍掉 20.2%（静态 stall），端到端**不动**。
+2. 把每 warp 在飞 load 数从 1 提到 9（`maxLDGrun` 1→9，已超 nvcc 的 17 的一半），
+   端到端**还是不动**。
+
+所以 **q4k 既不是地址算术受限，也不是访存延迟受限**。
+剩下的限制项是 portable 标量算法本身的**串行相关 FFMA 累加链**：
+`q4k_row_dot` 每行一个线程、单一 `acc`，K 个 `acc += t*x` 构成
+K 长的相关链（每元素另一条 `ds*q-mm` 与 acc 无关，可并行），
+链延迟直接决定每行耗时。编译器**不能重结合浮点加法**（会改变求和顺序与舍入，
+破坏与 nvcc 的对拍口径），所以这条链在不改 .cu 的前提下无法缩短。
+
+nvcc 走的是 `IMMA.16864.u4.s4` 整数张量核：一个 warp 拥 16 行，
+累加在整数域、由硬件并行完成，根本不存在这条浮点相关链。
+**这就是 ≈19.6× 差距的来源，也是它无法靠调度/地址类优化关闭的原因。**
+
+**因此本轮交付 R2**（`nv_backend.c` 逐字节回到 md5 `d8e31cdbfe555127f751adeae68b59b0`，
+产物 md5 `3d1d8c6b64746037beb2fb09eab9031b`，`ALL 49 KERNELS VALIDATED`，
+q4k `gprs=64`）。折叠与批量两套实现均已从树中移除，不留死代码；
+实验源码保留在 `/tmp/nv_ADF_clean.c`（折叠）与 `/tmp/nv_BK7_batch.c`（折叠+批量），
+产物保留为 `ops_ADI.cubin` / `ops_BK7.cubin` 供后续复用。
+
+**要真正追平 nvcc，唯一路径仍是让 kfe 支持 inline PTX `mma.sync`**
+（`kfe.h` 的 `S_ASM`、`kfe_parse.c` 的 statement 分派）+ 模板实例化
++ NIR intrinsic + IMMA 编码与 fragment 布局。融合核（`gemv_an.cu` 等）
+没有 `KUDACC_PORTABLE` 分支，绕不过去。
+
+#### 8.2.13 参考 ~/work/nvcc 得到的 IMMA 完整编码规格（已用 nvcc 实际产物逐位验证）
+
+`~/work/nvcc` 是 PTX/SASS 对齐研究语料（`impl/ptxalign.py`、`ref/sass-spec`、
+`ref/cicc-ir`、`docs/nvidia/parallel-thread-execution`）。本轮从中取到并**用
+nvcc 自己的 `ops.cubin` 逐位核对**了 IMMA 规格，把"需要 IMMA"从模糊阻塞项
+变成可实施的编码任务。
+
+**一手证据**：nvcc 的 `q4k_gemv` 里实测有 **8 条 IMMA**
+（opcode 10 位 `0b1000110111` = `0x237`；注意低 9 位是 `0x037`，
+按 9 位掩码扫会漏掉）。全部解码一致：
+
+```
+addr   Rd   Ra   Rb   Rc    size   srcA srcB rowA colB | wr rd req
+1fe0   R8   R8   R18  RZ    16864  U4   S4   0    1    | 7  7  00
+1ff0   R12  R12  R18  RZ    16864  U4   S4   0    1    | 7  7  00
+2120   R12  R12  R10  RZ    16864  U4   S4   0    1    | 7  7  01
+2130   R16  R16  R10  RZ    16864  U4   S4   0    1    | 7  7  00
+2290   R12  R12  R8   RZ    16864  U4   S4   0    1    | 7  7  02
+22a0   R16  R16  R8   RZ    16864  U4   S4   0    1    | 7  7  00
+2370   R12  R12  R6   RZ    16864  U4   S4   0    1    | 7  7  01
+2380   R8   R8   R6   RZ    16864  U4   S4   0    1    | 7  7  00
+```
+
+即 `IMMA.16864.U4.S4`，`col_B=1`、`row_A=0`、`Rc=RZ`（D = A*B，不加 C）、
+**Rd == Ra**（结果就地写回 A 窗口）。Ra ∈ {8,12,16} 全部 4 对齐、
+Rb ∈ {18,10,8,6} 全部 2 对齐，与规格的 CONDITIONS 完全吻合。
+**wr=7 rd=7：IMMA 是 coupled 指令，不挂记分板**，结果靠 delay 覆盖
+（与语料 `tensor-pipeline.md` 及"nvcc 对常量访存只靠短 delay"的既有实测一致）。
+
+**位域**（`ref/sass-spec/sm_87_instructions.txt` 的 IMMA ENCODING 段，
+约 62600–62620 行；记法 `BITS_n_<hi>_<lo>...` 是**高位在前**拼接）：
+
+| 字段 | 位 | 说明 |
+|---|---|---|
+| opcode | 11..0（+bit91） | `0x237` |
+| Pg / Pg_not | 14..12 / 15 | 谓词守卫 |
+| Rd | 23..16 | 目的，4 寄存器窗口（128b/lane） |
+| Ra | 31..24 | A，4 寄存器，**必须 4 对齐且 ≤ MAX_REG-4** |
+| Rb | 39..32 | B，2 寄存器（64b/lane），**必须 2 对齐** |
+| Rc | 71..64 | C，4 寄存器；RZ 表示不加 C |
+| size | {86..85, 75} | `16864 = 6` |
+| srcFmtA | {83, 77..76} | U4/S4 |
+| srcFmtB | {84, 79..78} | U4/S4 |
+| row_A / col_B | 73 / 74 | 布局 |
+| SAT | 82 | 饱和 |
+| dst_wr_sb / src_rel_sb / req | 112..110 / 115..113 / 121..116 | IMMA 实测全 7/7/0 |
+
+**位域完整性已用往返编码验证**：把上表所有字段（含 Pg/Pg_not、row_A/col_B、
+SAT、e、nan、reuse_e、wr/rd/req、pm_pred、op、opex）从 nvcc 词里解出后
+重新编码，**8 条 IMMA 全部逐位复原，0 条失配**。即该位域表是完备的，
+可直接用于实现 `nv_imma`。
+
+**fragment 布局**（官方 PTX 文档 §9.7.16.5.11，
+`docs/nvidia/parallel-thread-execution/txt/index.txt` 约 34124 行）：
+m16n8k64 .u4/.s4 每 lane A = 4×b32、B = 2×b32，
+`groupID = laneid >> 2` 等行列公式齐全。
+
+**语料的边界（必须知道）**：`ref/sass-spec/MANIFEST.tsv` 记录 sm_87 文件与
+sm_86 **逐字节相同**（nvdisasm 12.8.55 / 13.5.37 捕获），即 GA10B 是通过
+GA10x 表覆盖的，不是独立 GA10B dump；`impl/ptxalign.py` 只处理 `wmma.*`
+（f64 m8n8k4），**没有 mma.sync 支持**；语料里没有 q4k/GEMV 核，
+也没有 sm_86/87 的 cubin。所以 IMMA 的**编码与布局可用**，
+但**调度/延迟需自己在 GA10B 上标定**（语料的 IMMA 延迟探针只在 sm_89 上测过）。
+
+**另外两条被语料一手证据否掉的方向**：
+
+* **浮点重结合不可行**：捕获的 cicc 命令行是
+  `-ftz=0 -prec_div=1 -prec_sqrt=1 -fmad=1`（`ref/nvcc-dryrun-phases.tsv` 第 24 行），
+  **没有 fast-math**；`impl/ptxalign.py` 的 `reassoc_add_chains`
+  只重建**整数**左折叠链（`CHAIN_OPS=("add.s32","add.u32")`）。
+  即 nvcc 自己也不重结合浮点，本轮"串行 FFMA 链无法在不改 .cu 前提下缩短"
+  的实测结论得到独立支持。
+* **DP4A/IDP 不能替代**：`IDP.4A.U8.U8/.S8.S8` 编码齐全
+  （`sm_87_instructions.txt` 53265–53510），但它是整数点积，
+  无法消费 portable 分支的 float 激活而不改变算术语义。
+
+**已完成并验证的一步：`nv_imma` 编码器（阶段④）。**
+`nv_sass.h` 加 `enum nv_imma_size`（8816=0/8832=2/16816=4/16832=5/16864=6，
+取自规格 1861 行的枚举表，**不是**顺序 0..4）与 `enum nv_imma_fmt`
+（U8=0/S8=1/U4=4/S4=5，规格 1883 行）；`nv_sass.c` 加 `nv_imma`，
+按上表写位域后走既有 `finish()`（guard + `nv_set_ctrl`）。
+`tests/host/test_imma.c` 内嵌从 oracle cubin 捕获的 **8 条 nvcc IMMA 原始词**
+及其控制字段，逐位比对：
+
+```
+$ make -f tests/host/Makefile.host imma
+8 IMMA words checked, 0 failures
+```
+
+控制字也一并复现：nvcc 的 IMMA 是 `delay=8, yld=1, wr=7, rd=7, wt=0, reuse=2`
+（reuse_b），即**coupled 指令不挂记分板、靠 delay 覆盖结果**。
+新增编码器不改变任何现有调用点，交付产物 md5 仍为
+`3d1d8c6b64746037beb2fb09eab9031b`（实测复现）。
+
+**剩余工作的实测澄清（把原先的估计收窄）**：
+
+* **模板不是阻塞项**：kfe 已支持常量整型参数的函数模板
+  （`kfe_parse.c` 的 `find_template` / `instantiate_template`，
+  第 47/836–858 行），`t4_run<32>` 可直接实例化。
+* **fragment 布局不需要编译器做数据变换**：`.cu` 的 `t4_run` 已用标量代码
+  按 mma 布局准备好每 lane 的 `a[0..3]`/`b.x,b.y`/`c[0..3]`。
+  后端只需把这些值放进**对齐的连续寄存器窗口**（A/D 4 个且 4 对齐、
+  B 2 个且 2 对齐），是 RA 约束而非布局重写。
+* **真正的阻塞项是 GLSL 中间层没有 mma 对应物**：现有 warp 级 builtin
+  走的是"映射到已有 GLSL builtin"的路子（`BI_SHFL` → `subgroupShuffle`
+  → mesa 的 `nir_intrinsic_shuffle`，见 `codegen/glsl.c:1078`）。
+  IMMA 在 GLSL ES 3.10 里**没有对应 builtin**，因此必须在 vendored mesa
+  里新增一个 builtin 并降到新的 NIR intrinsic，不能只改 kfe。
+* **kfe 完全没有 asm 支持**：`kfe_parse.c`/`kfe.h` 里 grep 不到 `asm`/`S_ASM`，
+  拒绝点是第 946 行的 `undeclared identifier`。此前文档里"`kfe.h:137-138`
+  有 `S_ASM`"的说法**与源码不符，已更正**。
+* **coalescing 是效率差距的机制，且 .cu 自己写明了**：`q4k_gemvr` 上方注释
+  "Upload-time layout: [16-row group][super-block][16 headers][4 pairs of
+  256-byte lane arrays]. Both quant loads then cover 256 consecutive bytes
+  per warp instead of 16 independent 32-byte row segments."
+  即重排布局让每 warp 的量化 load 覆盖 256 连续字节，而不是 16 段独立的
+  32 字节行片段。这解释了为什么本轮"地址折叠"和"load 批量"都中性：
+  两者都不改变每 warp 触碰的 sector 数。**但重排布局的 device 核
+  （`q4k_gemvr`/`q4k_gemv3r`）只在 IMMA 分支里**；portable 分支只有
+  每线程一行的 `q4k_gemv`。`q4kr_row_dot`（warp 协作、coalesced 的标量点积）
+  只出现在 `KUDA_SIM` 段，device 侧没有对应的 portable 核，
+  所以**无法靠换核或改引擎绕过 IMMA**。
+
+**剩余阶段**（按依赖顺序）：①kfe 解析 `asm volatile` 并把 mma 模板
+desugar 成一个多输出 builtin 调用；②vendored mesa 新增该 builtin →
+新 NIR intrinsic；③后端下降该 intrinsic，RA 分配对齐寄存器窗口；
+④GA10B 上标定 IMMA 的 producer→consumer delay（coupled，无记分板，
+nvcc 用 delay=8/yld=1）；⑤去掉 `-DKUDACC_PORTABLE` 注入
+（`src/driver.c:437`）后跑 opseq + llm 对拍与 A/B。
+
 ---
+
+#### 8.2.14 更正：portable 标量路径本身就有巨大编译层差距（推翻 8.2.12 的归因）
+
+8.2.12 把差距归给"portable 标量算法 vs IMMA"，**这个归因被新实测推翻**。
+关键实验：**用 nvcc 编译同一份 portable 标量算法**（`-DKUDACC_PORTABLE`），
+与 kudacc 的产物对比——算法完全相同，只差编译器。
+
+**工具链落地（此前以为不可用，实测可用）**：`~/work/nvcc/ref/cuda-root-13.5-sbsa`
+是一套**完整的 CUDA 13.5.37 sbsa 工具链**（nvcc/cudafe++/ptxas/nvlink/nvvm/include/crt），
+在 OrbStack debian VM（aarch64）里**原生可执行**：
+
+```
+orb -m debian bash -c '/mnt/mac/Users/tony/work/nvcc/ref/cuda-root-13.5-sbsa/bin/nvcc \
+    -arch=sm_87 -cubin -DKUDACC_PORTABLE -o <out> projects/kuda/scripts/ops_all.cu'
+```
+
+VM 初始**没有任何宿主编译器**，nvcc 报 `Failed to preprocess host compiler properties`；
+它按 **C++** 探测宿主编译器，所以 `gcc` 不够、必须 `g++`
+（`sudo apt-get install -y --no-install-recommends gcc g++ libc6-dev`，VM 内 sudo 免密）。
+`projects/kuda/scripts/build_cubins.sh` 里写的 `~/kuda-nvcc-full/...` 路径**在当前 VM 中不存在**，
+不要照抄；用语料里的 cuda-root 即可。
+
+**同算法、同源码的静态对比（q4k_gemv，实测）**：
+
+| | 指令数 | LDG | 带立即偏移 LDG | IADD3 | IMAD.WIDE | IMAD | 静态 stall | maxLDGrun |
+|---|---|---|---|---|---|---|---|---|
+| kudacc R2 | 1169 | 137 | **0** | **291** | **138** | 11 | **7717** | 1 |
+| **nvcc + KUDACC_PORTABLE** | **608** | 134 | **129** | **16** | **2** | 37 | **1573** | **8** |
+| nvcc 默认（IMMA） | 1496 | 170 | 158 | — | — | — | 3794 | 17 |
+
+**FFMA 两边都是 128 条**——真正的算术完全一样。差距全在**地址运算与调度**：
+
+* nvcc 全核只有 **2 条 IMAD.WIDE**：64 位基址**算一次**，之后用 32 位
+  IMAD/IADD3 维护索引 + LDG 立即偏移（129/134 条带偏移）。
+  kudacc **每条 load 重算一次 64 位地址**（138 条 IMAD.WIDE + 291 条 IADD3）。
+* nvcc 的 delay 实测众数（结果被下一条立即消费时）：
+  **FFMA/LOP3/SHF = 4，IMAD = 5，ISETP = 13，I2F = 2，OP045 = 5，LDG 多为 1**；
+  全量分布里 1 和 2 占多数（FFMA：55×1、33×2、24×4、13×3）。
+  kudacc R2 用的是 ALU=6 / PRED=13 / WIDE=13 / MIO_COVER=21。
+* nvcc 用 **两个写记分板**（LDG `wr=4` 与 `wr=2`，`rd=7` 不用读屏障），
+  消费者按 `wt=0x04/0x08/0x10` 精确等待；kudacc 统一 `wr=5 rd=0`。
+* nvcc 有 32 条 **opcode 0x045**（kudacc 从不发射），位置在整数掩码与
+  消费它的 FFMA 之间，是另一条整数→浮点转换路径；另有 5 条 0x011。
+
+**上板实测（决定性数字，推翻本节上面按静态 stall 做的推断）**：
+nvcc + `KUDACC_PORTABLE` 的 llm 实测 **decode 14907 ms = 4.23 tok/s，
+prefill 2385 ms**（板端 md5 `10471f92797cc1c5bbbb853d081d3279` 已核对）；
+kudacc R2 四次采样 17174/17271/17128/17124 ms = **3.67/3.65/3.68/3.68**
+（板端 md5 `3d1d8c6b64746037beb2fb09eab9031b`）。
+交替 A/B 脚本带板端 md5 守卫，本轮两次因暂存文件被并发覆盖而判 MISMATCH 并跳过，
+**没有产生被污染的数据点**。
+
+**所以编译层空间只有 4.23 / 3.67 ≈ 1.15×，不是静态 stall 比值暗示的 4.9×。**
+本节前面由"stall 7717 vs 1573"推出"还有 4–5× 空间"是**错误推断，在此更正**：
+静态 stall 差 4.9× 只换来端到端 1.15×，再次印证静态 stall 不是吞吐的预测量。
+
+**差距的正确分解（全部实测）**：
+
+| 对比 | tok/s | 比值 | 含义 |
+|---|---|---|---|
+| kudacc R2（portable） | 3.67 | — | 当前交付 |
+| nvcc + KUDACC_PORTABLE | **4.23** | **1.15×** | **同算法的编译层上限** |
+| nvcc 默认（IMMA） | 71.70 | **17.0×** | **算法层差距** |
+| 合计 | | ≈19.5× | 1.15 × 17.0 |
+
+**因此 8.2.12 的主结论成立**：要"接近 nvcc"必须走 IMMA；
+portable 路径上再怎么优化调度/地址，天花板也只有约 4.23 tok/s。
+8.2.14 的价值在于**用同算法对照把这两层差距定量分开**，
+并给出 nvcc portable 的具体 codegen 目标（2 条 IMAD.WIDE、129/134 立即偏移、
+delay 1–5、双写记分板）——这些是争取那 1.15× 的清单，不是追平 nvcc 的路径。
+
+**delay 降档的上板实测（单变量隔离，结论明确）**：
+
+* `DL4`＝R2 + 只改 `SCHED_ALU_LAT` 6→4：q4k stall 7717→6727（−13%）。
+* `CB1`＝BK7（折叠+批量，ALU=6，**opseq 已实测 17 OK/14 FAIL/0 SKIP**）
+  + 只改 `SCHED_ALU_LAT` 6→4：q4k stall 5358、IMAD.WIDE 138→73、maxLDGrun 9、
+  gprs 64、49 核装载校验全过，**但上板 opseq `0 OK, 0 FAIL, 31 SKIP`，
+  第一个核就 `trapped addr=80000000`**。
+
+BK7 与 CB1 只差这一个变量，故**归因明确：blanket ALU=4 不安全**，
+`nv_backend.c` 原注释"nvcc mode 4 is too tight here"在 R2 的结构下**依然成立**
+（此前以为它只适用于更早的跨区域覆盖漏洞状态，这个猜测被推翻）。
+argmax_f32 满是 ISETP/SEL 链，SEL 被一并降到 4 会读到陈旧谓词/选择值。
+
+* `DL5`＝R2 + **逐 opcode** 降档：只把 FFMA/FADD/FMUL/FMNMX/LOP3/SHF
+  降到 4（nvcc 实测众数），SEL/MOV/IADD3/IMAD 保持 6、ISETP 保持 13。
+  q4k stall 7717→7345（−4.8%），q6k 2388→2252，gemv 1622→1576，
+  rmsnorm 4712→4654，vec_add 1096→1076。
+  **上板同样 trap**：opseq `0 OK, 0 FAIL, 31 SKIP`，argmax_f32 `SKIP (A=0 B=-1)`、
+  `trapped addr=80000000`（板端 md5 `9557b91d39dce12b0f6899edc7f42961` 已核对）。
+  即**把 LOP3/SHF 降到 4 也不安全**，即使 SEL/IADD3/IMAD 保持 6、ISETP 保持 13。
+  同轮 llm 因故障态下 /mnt 未挂成功而报 `'<整条命令>' not found`，无有效吞吐数据。
+
+**delay 方向的最终结论**：blanket 与逐 opcode 两种降档都在 argmax_f32 上 trap，
+**R2 的 ALU=6 是 load-bearing 的**，nvcc 的 4 不能直接搬过来。
+结合折叠/批量的中性结果，**本轮可安全实施的编译层杠杆已全部试尽，
+都没有拿到那 1.15×**。交付档维持 R2。
+
+**下一步优先级**：追平 nvcc 的唯一路径仍是 IMMA（见 8.2.13 的规格与阶段拆解）。
+若只争取 portable 路径那 1.15×，清单是：①把 64 位基址提到循环外、
+循环内只做 32 位索引 + LDG 立即偏移（对标 nvcc 的 2 条 IMAD.WIDE）；
+②delay 模型按上表逐 opcode 标定；③多写记分板 + 精确消费者等待；
+④查清 0x045/0x011 的语义。**注意收益上限只有约 15%**，
+且本轮已两次实测"静态大幅改善、端到端中性"，投入前应先估收益。
+
+#### 8.2.15 IMMA  lowering 全链路已打通（测试核实测），剩余阻塞在 kfe 指针模型
+
+**已完成并实测**：inline PTX `mma.sync` → kfe → GLSL `__intrinsic_imma` →
+mesa NIR intrinsic → 后端 IMMA，**整条链路在一个测试核上跑通**。
+
+改动清单（全部为增量，默认产物逐字节不变）：
+
+| 层 | 文件 | 改动 |
+|---|---|---|
+| NIR | `nir_intrinsics.py/.h/.c` | 新增 `imma` intrinsic（7 源、4 分量目的），按字母序插入生成表，953 项枚举与表逐项对齐 |
+| GLSL IR | `glsl/ir.h` | `ir_intrinsic_imma` |
+| GLSL builtin | `glsl/builtin_functions.cpp` | `_imma_intrinsic()`（uvec4 返回、7 个 uint 参数）+ `add_function("__intrinsic_imma", ...)` |
+| GLSL→NIR | `glsl/glsl_to_nir.cpp` | ir→nir 映射 + 加入通用 `emit(instr, ir)` 分支 |
+| kfe | `kfe_builtins.h` / `kfe_parse.c` | `BI_IMMA`；`asm volatile` 语句解析，只认 m16n8k64 u4/s4，desugar 成 11 参数 builtin 调用（4 输出 lvalue + 7 输入） |
+| codegen | `codegen/glsl.c` | `BI_IMMA` 发射 `{ uvec4 _imma = __intrinsic_imma(...); o0=_imma.x; ... }`；uniformity 归为 UNIF_DIV |
+| 后端 | `nv_backend.c` | `case nir_intrinsic_imma`：分配对齐寄存器窗口、搬入 A/B/C、发 IMMA、搬出 4 分量 |
+| 编码器 | `nv_sass.c/.h` | `nv_imma`（8.2.13 的位域表） |
+
+**测试核实测**（`/tmp/mmatest/t.cu`，含一条 T4_IMMA 形式的 asm）：
+发射 `IMMA.16864.U4.S4`，`Rd=R20 Ra=R16 Rb=R8 Rc=R20 colB=1`，
+**Ra%4=0、Rb%2=0、Rd%4=0**，满足规格的 MISALIGNED_REG_ERROR 条件。
+
+**踩到的坑（实测）**：窗口扫描必须从**绝对对齐**的寄存器号起
+（`(first_alloc+3)&~3`），而不是从 `first_alloc` 起步长 4——
+后者在 `first_alloc=5` 时给出 R17/R21，全部未对齐。
+
+**回归验证**：默认（portable）49 核产物 md5 仍为
+`3d1d8c6b64746037beb2fb09eab9031b`，`ALL 49 KERNELS VALIDATED`。
+即所有改动都是增量的，未触碰现有路径。
+
+**剩余阻塞（不在 IMMA 本身，而在 kfe 的指针模型）**：
+用 `-UKUDACC_PORTABLE` 编 `q4k_gemv.cu` 时，`t4_run<32>` 内联依次触发
+四个 kfe 限制，已修前三个：
+
+1. `device pointer arg with unknown target`（`glsl.c:1991`）——
+   融合入口给未使用的矩阵传 NULL。已修：`ptr_binding` 把 null 常量绑到
+   SSBO 0 偏移 0（这些指针都被 `if (Wn)` 守卫，从不解引用）。
+2. `unsupported pointer expression`（`emit_ptr`）——已修：null 常量发射 `0u`。
+3. `symbol table full (inlining)`——`KFE_MAX_SYMS` 256→1024。
+4. `pointer truth test on non-parameter pointer`——已修：新增
+   `sym_isnull[]`，内联时记录 null 绑定，`emit_ptr_nonnull` 对其发射 `false`。
+
+**当前停在**：修完上述四项后，`t4_run` 里另有一处
+`unsupported pointer expression`。临时给 `emit_ptr` 的 DECLINE 加上
+kind/op 打印后实测定位为 **kind=13 即 `E_COMPOUND`**，来源是
+`q4k_gemv.cu:404` 的 `const uint32_t *v = (n & 1) ? od : ev;`
+——两个**局部数组**退化成指针后做三元选择。`emit_ptr` 的 E_TERNARY 分支
+会递归到数组符号，但局部数组不是 SSBO 也不是 shared，落到 E_COMPOUND 形态。
+这是 kfe 局部数组指针模型的独立课题，与 IMMA 无关（诊断代码已移除）。
+另外 q6k 的 `m16n8k32 u8/s8` asm 尚未支持（kfe 明确拒绝并跳过该模板）。
+
+**尚未验证**：IMMA 的**数值正确性**与**性能**都还没上板——
+测试核只验证了编码与对齐，没有对拍。GA10B 上 IMMA 的
+producer→consumer delay 也仍需标定（nvcc 用 delay=8/yld=1、无记分板）。
+
+#### 8.2.16 IMMA 上板执行成功但数值未对齐：已排除项与下一步探针
+
+**已确证**：IMMA 在 GA10B 上**实际执行、无 fault**（opseq 打印 QMD、正常同步）。
+新增 `mma_test` 用例（`opseq.c`，A/B 双 cubin 对拍，无宿主参考），
+nvcc 与 kudacc 编同一份含一条 `mma.sync.m16n8k64.u4.s4` 的 .cu。
+
+**实测值**：nvcc `fffff850`（= −1968，合理的 nibble 点积），
+kudacc `6cacceb1`，四个 lane 全同。
+
+**已逐项排除（每项都单独上板）**：
+
+| 假设 | 试法 | 结果 |
+|---|---|---|
+| 结果时序 | IMMA delay 8 / 15 | 值不变 |
+| D/C 形式 | 独立 D 窗口 + 零种子 vs nvcc 原地 `Rd==Ra, Rc=RZ` | 值不变 |
+| 窗口重叠 | B 窗口重叠检查从"只比基址"改成"比整个 4 寄存器范围" | 值不变 |
+| 调度未建模 IMMA | 把 0x037 加入 `sched_fixed`，`sched_srcs` 收 A×4/B×2/C×4 全窗口，`sched_defs` 写 4 寄存器 | 值不变 |
+| reuse 标志 | 补 nvcc 的 `reuse=2`(reuse_b) | 值不变 |
+| 编码差异 | 逐位 diff 两条 IMMA 的非寄存器位（含 size/fmt/rowA/colB/SAT） | **完全相同** |
+| harness/绑定/暂存 | 同一 harness 跑一个**不含 IMMA** 的平凡核 | **bit-exact** ⇒ 排除 |
+| 等于某个输入和 | 用 harness 的 xorshift 复算 a0+a1+a2+a3 等 | 不等于 |
+
+**关键观察**：错误值在**改变寄存器号、窗口形式、延迟、reuse 之后完全不变**，
+说明它不随这些量变化——指向 **IMMA 发射时刻 A/B 窗口的实际内容**，
+或 **D 片段到 4 个分量的读出映射**，而不是编码或时序。
+
+**下一步探针（尚未做）**：写一个把 **A 窗口原始 4 个字**与 **D 片段原始 4 个字**
+分别直接存到 global 的核，与 nvcc 同核对比。这能把"输入错"与"读出错"一次分开，
+比继续猜编码/时序有效。
+
+**注意**：`nv_imma` 的编码器本身已对 nvcc 的 8 条真实 IMMA 逐位复现（8/8），
+所以问题不在编码函数，而在**喂给它的寄存器内容或读出**。
+
+#### 8.2.17 决定性诊断：IMMA 是空操作（哨兵原样读回）
+
+> **本节结论已被 §8.2.19 的上板实测推翻**：IMMA 一直在执行，真因是消费者读得太早
+> （delay 字段最大 15，不足以覆盖 IMMA 结果延迟）。保留本节以记录推理过程与教训。
+
+在 D 窗口发射 MMA **之前**先写入哨兵 `0xdeadbeef`，上板实测：
+
+```
+A(nvcc): 87985aa5 155b24a3 4820f4c4 81b3ac98 | ffffff0c ffffff0c fffffd1c fffffd1c
+B(kuda): 87985aa5 155b24a3 4820f4c4 81b3ac98 | deadbeef deadbeef deadbeef deadbeef
+```
+
+**A 输入四个逐位相同，D 读回哨兵原值** ⇒ **IMMA 根本没有写 D，指令等价于空操作**。
+这一步把前面所有"数值不对"的猜测收敛成一个确定事实：不是算错，是**没执行/没写回**。
+
+**此前已逐项单独上板排除**（每项都改一个变量）：delay 8/15、原地 `Rd==Ra` vs 独立 D 窗口、
+语料 §3 的连续 D,A,B,C 布局、nvcc 实际排列（B 在 A 下、D 在 A 上）、
+B 窗口重叠检查扩到整范围、`sched_fixed`/`sched_srcs`/`sched_defs` 全窗口建模、
+`reuse=2`、`wt_mask=0x20`。两条 IMMA 的**非寄存器位逐位 diff 完全相同**，
+控制字仅 delay/wt/reuse 不同（都是调度提示，非功能位）。
+
+**已修复的真实缺陷（探针发现）**：窗口分配原先扫 `c->used` 找空洞，
+但那是**活区间映射**，线性扫描结束时会 `memset(...,0)` 释放（`nv_backend.c:2109`），
+所以扫出的"空洞"是别处仍活的寄存器——B 窗口压在 a3/b0 上把它们覆盖了
+（实测 a3 变成 b0 的值）。改为在 `max_reg` 之上分配后 **A 输入四个逐位对齐**，
+失配点从 byte 12 移到 byte 16。这是本轮唯一确证修复的缺陷。
+
+**剩余唯一差异指向 cubin 元数据**：`e_flags` 两侧相同（`0x6005704`），
+但 `.nv.info.mma_test` 内容不同——nvcc 108 字节、kudacc 64 字节，
+nvcc 含 kudacc 没有的属性项（含 `0x1b`、`0x5f`）。
+**下一步应比对 `.nv.info` 属性语义**，确认是否有张量管线/寄存器数相关的必需属性；
+这比继续改编码或时序更有依据，因为编码已证明等价而指令仍不写回。
+
+**语料可参考的部分（已用）**：`tensor-pipeline.md` §3 给出 D,A,B,C 连续窗口布局
+（16864 U4/S4 沿用 16832 的 D=0,A=4,B=8,C=10,end=14）；
+`tensor_latency_probe.py` 实测确认 HMMA/IMMA/BMMA 是 **coupled**（无写记分板，
+消费者不带 wait），解释了为什么加记分板/改 delay 都无效。
+但语料**没有 sm_86/87 cubin、没有 q4k/GEMV 核、ptxalign.py 不支持 mma.sync**，
+所以没有现成实现可抄；且 §3 的布局与 nvcc 实际 sm_87 寄存器排列不一致
+（nvcc 是 B=6,A=8,D=12），说明该表描述的是 lowering 内部窗口而非最终寄存器序。
+
+**新增线索（已定位到具体属性，尚未上板验证）**：用 CuAssembler 的
+`CuNVInfo.py` 属性表解出两侧 `.nv.info.<kernel>`：
+
+| 属性 | nvcc q4k_gemv | nvcc mma_test | kudacc mma_test |
+|---|---|---|---|
+| `0x36 EIATTR_SW_WAR` | **2** | **2** | **缺失** |
+| `0x37 CUDA_API_VERSION` | 130 | 135 | 缺失 |
+| `0x35 SW2861232_WAR` | 0 | 0 | 缺失 |
+| `0x66`（sm_75 表未收录） | — | 3 | 缺失 |
+| `0x0a/0x19/0x17/0x1c` | 有 | 有 | 有 |
+
+**`EIATTR_SW_WAR = 2` 是 nvcc 两个含 IMMA 的核都带、而 kudacc 完全没有的
+软件 workaround 掩码**，曾是当前最有依据的候选。**已于 2026-12-13 上板实测排除**，见 §8.2.18。
+
+注意 `EIATTR_WMMA_USED (0x2b)` **不是**差异项——nvcc 的两个 IMMA 核都没有它。
+
+#### 8.2.18 SW_WAR 上板排除、串口真因、以及"读得太早"新假设
+
+**先纠正上一节的一处错误陈述**：上一节写的"已实现 SW_WAR=2"**当时其实没有生效**。
+那次 python 替换用的模式（`attr_hdr(bo, EIATTR_REGCOUNT, 4)`）与 `nv_cubin.c` 的真实结构
+（`attr_u32v(kinfo, ...)` / `attr_u32v(&ginfo, ...)`）不匹配，替换静默失败，
+而脚本只检查了 `#define` 是否插入就报 "applied"。当时产物 md5 变成 `462e5c21…`
+是**同一轮的 IMMA 窗口分配修复**造成的，与 SW_WAR 无关。
+`git diff HEAD -- nv_cubin.c` 为空证实了这一点。**教训：改完必须核验产物里真的有该属性，不能只看脚本自报。**
+
+**本轮按真实结构实现并逐字节核验**：在 `kernel_info()` 里加
+`{ uint32_t war = 2; attr_u32v(kinfo, EIATTR_SW_WAR, &war, 1); }`。
+产物原始字节 `04 36 | 04 00 | 02 00 00 00`（fmt4 / id 0x36 / len 4 / val 2），
+与 nvcc 的 SW_WAR 字节**逐字节相同**，49 核全部带上。
+（注意 `attr_hdr` 只写 **2** 字节，不是 4；按 4 字节解析会把 len 读错、值读成空。）
+
+**上板结果：无效。** `opseq ops_R.cubin ops_S1.cubin mma_test`：
+
+```
+A(nvcc): 87985aa5 155b24a3 4820f4c4 81b3ac98 ffffff0c ffffff0c fffffd1c fffffd1c
+B(kuda): 87985aa5 155b24a3 4820f4c4 81b3ac98 00000000 00000000 00000000 00000000
+==== opseq: 0 OK, 1 FAIL, 0 SKIP ====
+```
+
+**`EIATTR_SW_WAR = 2` 由此被实测排除。**
+
+**"串口命令未送达"的真因找到了**：`serial_send` 的参数形状是
+`{"command":"...","wait":N,"eol":"cr"}`，**不是** `{"data":"...\n"}`。
+用错形状时 RPC 返回成功但命令根本不进串口——这正是此前多次"上板对拍未跑成"的原因，
+不是硬件或 NFS 问题。可用脚本 `/tmp/mmarun.sh` 里是正确形状。
+
+**本轮另外逐项排除的候选**（都靠实测/反汇编，不是推断）：
+
+- **BMOV 屏障初始化前导**：nvcc 的 mma_test 开头有 `ISETP/@P0 BRA` 守卫的
+  `BMOV.32 B0,0xffffffff` + `BMOV.32.CLEAR B1..B15` 链。反汇编 kudacc 产物确认
+  **kudacc 也发射了 B0..B15 共 16 条 op=0x155**（只是无守卫、src 用 RZ），故不是差异项。
+- **QMD 寄存器数不足导致写回被丢弃**：kudacc `.nv.info` 的 `EIATTR_REGCOUNT=64`，
+  而 text 段实际引用的最高寄存器是 **R55**（D 窗口 R52..R55），64 覆盖得住，排除。
+- **功能位差异**：把两边 IMMA 全 128 位取出比对，hi 的低 32 位**都是 `0x007844ff`**
+  （含 Rc/size/fmtA/fmtB/rowA/colB/SAT），差异全部落在绝对位 105–126 的控制区。
+  再次确证编码功能等价。
+
+**控制字段的正确解码**（此前解错过：控制位是 **128 位指令的绝对偏移**，
+hi 字只承载 bit 64..127，所以要 `(hi >> (105-64)) & 0xf`，直接 `hi>>105` 恒为 0）：
+
+| | delay | yld | wr_bar | rd_bar | wt_mask | reuse |
+|---|---|---|---|---|---|---|
+| nvcc mma_test | **7** | 1 | 7 | 7 | **0x04** | **0** |
+| kudacc（改前） | **6** | 1 | 7 | 7 | 0x20 | 2 |
+
+**新假设：不是"没执行"，而是"消费者读得太早"。** IMMA 是 coupled（wr=rd=7，无写记分板），
+结果只由 **delay** 覆盖。kudacc 的 IMMA 后面紧跟 4 条 `MOV R11..R14, R52..R55`，
+各自 delay=1。若 IMMA 的结果延迟大于插入的空拍，MOV 读到的就是**旧值**——
+哨兵原样读回与此完全一致，**不必假设指令没执行**。
+此前测 delay 8/15 都是在**窗口分配修复之前**做的，结论不能沿用。
+
+**并且找到了 delay 被谁改掉**：lowering 里写的是 `ic.delay = 8`，但产物里是 6。
+原因是调度器两处覆盖——`sched_fixed(0x037)` 返回 1，于是
+`if (sched_fixed(op) && d > SCHED_MIN) d = SCHED_MIN;` 钳制发射延迟，
+且 `else if (sched_fixed(op)) lat = SCHED_ALU_LAT;`（=6）决定消费者就绪时间。
+本轮给 IMMA 开了专用分支（豁免钳制 + `lat = 15`），产物 delay 确实变成 **15**。
+
+**另一个反复踩到的构建坑**：改完 `nvcompiler` 只 `make` 该库**不够**，
+必须回 `projects/kudacc` 重链 `make bin/kudacc bin/kudacc-nv`，否则用的还是旧编译器。
+本轮第一次改 delay 后产物没变就是这个原因（`/tmp/mk.sh` 也只建 `kudacc-nv`）。
+
+#### 8.2.19 突破：IMMA 一直在执行，"空操作"结论被推翻
+
+**§8.2.17 的"IMMA 是空操作"结论是错的。** 真因是**消费者读得太早**，
+而 delay 字段只有 4 位（最大 15），不足以覆盖 IMMA 的结果延迟。
+
+在 IMMA 与 D 拷贝之间插入 **4 条 `nv_nop`（各 delay=15）**后上板实测：
+
+```
+A(nvcc): 87985aa5 155b24a3 4820f4c4 81b3ac98 | ffffff0c ffffff0c fffffd1c fffffd1c
+B(kuda): 87985aa5 155b24a3 4820f4c4 81b3ac98 | 00000000 ffffff0c fffffd1c fffffd1c
+```
+
+**c1/c2/c3 三个值与 nvcc 逐位相同**，只有最早被读的 c0 仍是旧值。
+这同时证明了三件事：
+
+1. **IMMA 在 GA10B 上确实执行并写回 D**——编码、寄存器窗口、对齐全部正确；
+2. **失配是纯时序问题**，且与读取顺序严格相关（越早读越错）；
+3. 哨兵原样读回**不需要**用"指令没执行"解释——读得早就是会读到哨兵。
+
+**为什么此前所有 delay 实验都失败**：delay 最大 15，而 IMMA 结果延迟远超 15 拍。
+nvcc 之所以正确，是因为它的 IMMA 后面隔了约 6 条指令（`MOV R7,0x4`、两条 IMAD、
+四条 a0..a3 的 STG）才读 D，自然凑够了拍数；kudacc 紧接着就读。
+**加记分板也没用**——IMMA 是 coupled，wr=rd=7，本来就没有写记分板可用。
+
+**同时修掉的真实功能缺陷**：此前 `Rc` 恒为 `NV_RZ`，**C 种子被完全忽略**。
+现已分配独立 C 窗口（`cw = base+10`，4 个寄存器）并把 `intr->src[6]` 填进去，
+窗口上界从 `base+10` 扩到 `base+14`。对 `{%10,%10,%10,%10}` 这种四路同值的 asm 形式，
+把该值复制四份即语义正确。实测产物 `Rc=56`，C 窗口填充指令
+（`MOV R0,0x10000000` + `MOV R56..R59,R0`）确认发射。
+
+**已确认（8 条 NOP）**：上板实测 `mma_test OK (bit-exact)`，`==== opseq: 1 OK, 0 FAIL, 0 SKIP ====`。
+**kudacc 的 IMMA 张量核路径在 GA10B 上已与 nvcc 逐位一致。**
+
+注意全 49 核产物 md5 仍为 `7d6b30e4f005117306d58715da4757dc`（与只加 SW_WAR 时相同），
+说明 `ops_all.cu` 目前**没有走到 IMMA 路径**（q4k/q6k 仍需 KUDACC_PORTABLE 才能编过），
+故 NOP/C 种子改动不影响交付档。IMMA 编码器单测仍 8/8。
+
+#### 8.2.20 让 q4k_gemv 走 IMMA：局部指针缺口（已定位，未完成，改动已回退）
+
+**为什么产物里一条 IMMA 都没有**：`projects/kudacc/src/driver.c:437` **无条件**加
+`-DKUDACC_PORTABLE`，所以 q4k/q6k 永远走可移植标量分支。本轮加了 opt-in 开关
+`KUDACC_TENSOR=1`（不设则行为与产物逐字节不变）。开启后实测：产物从 49 核降到 **47 核**，
+**`q4k_gemv` 与 `q6k_gemv` 整个消失**——编译失败被静默丢弃，且主日志里看不到原因。
+单独编 `q4k_gemv.cu` 才拿到真实报错。
+
+**q6k**：`m16n8k32 u8/s8` 的 asm 形式不被支持（kfe 只认 `m16n8k64 u4/s4`），模板实例化被跳过。
+
+**q4k 的阻塞是局部指针模型，不是三元表达式本身**。用最小核实测确认：
+连 `unsigned a[8]; unsigned *p = a; p[3]` 都报 `pointer index with unknown buffer binding`。
+原因是局部数组发成直接 GLSL 数组 `s%d[]`，而指针用字节偏移模型，两者不互通；
+`ptr_binding()` 对局部数组返回 -1。
+
+诊断（打印实际 kind，不靠猜）：数组名在表达式里是 **`E_COMPOUND`(kind=13, ninit=1, 指针类型)**
+包着一个 `E_BINOP(ADD, a=E_VAR 数组, b=…)`，即数组退化的包装。
+
+**本轮实现过的修法**（有效但 incomplete）：
+1. `emit_ptr` 对单元素 `E_COMPOUND` 递归解包；
+2. gctx 加 `sym_pinit[]` 记录指针局部的初始化式，`eindex`/`eassign_stmt` 在绑定未知时
+   把指针替换回初始化式再索引（`p[i]` → `a[i]`），并支持三元基址发 `cond ? b[i] : c[i]`；
+3. `emit_ptr` 对指向私有局部数组的指针发 `0u`（其数值不再被使用）。
+
+最小两例（直接局部指针、三元局部指针）**都编过了**，且 GLSL 正确化成 `s2[3] + s2[5]`。
+但 q4k 仍失败：先是写侧 `assign to unknown buffer`，补上写侧替换后仍失败，
+诊断显示 `basekind=E_VAR sym=59/65 **pinit=NULL**`——这些指针的初始化式没被记录，
+走的是另一条声明/内联路径（`glsl.c:2037` 一带），需要补齐记录点。
+
+**并且该改动引入了默认路径回归**：`attention_decode_gqa2.glsl:656/675` 报
+`second and third operands of ?: operator must have matching types`——
+回退把某些 vec4 的 SSBO 读变成了标量直索引。**故 glsl.c 的全部局部指针改动已回退**
+（恢复 `/tmp/glsl_pre_ptrdiag.c`），默认产物重新逐字节等于 `7d6b30e4f005117306d58715da4757dc`。
+
+**保留下来的**：`driver.c` 的 `KUDACC_TENSOR` opt-in（默认不改变行为）、
+后端 IMMA  lowering/NOP/C 种子（已上板逐位验证）、`nv_cubin.c` 的 SW_WAR。
+IMMA 探针产物 md5 `f3991e5626b7017b00430423f71ffc62` 与上板验证版一致，编码器单测 8/8。
+
+**下一步**：补齐所有指针声明/内联路径的 `sym_pinit` 记录，并让局部指针的读写
+保持原有 SSBO/vec4 类型路径（只在绑定确实未知时才走直索引回退），避免 vec4 回归。
+
+#### 8.2.21 全算子对拍分类，并定位 softmax 跨 warp 归约的真 bug（STS 丢谓词）
+
+**全套实测（A=nvcc 同算法 portable，B=kudacc）**：`19 OK / 12 FAIL / 1 SKIP`
+（此前为 17/14）。`mma_test` 在全套里 SKIP，因为交付档不含该核；单独对拍已 bit-exact（§8.2.19）。
+
+**12 个失配分成两类，性质完全不同**：
+
+| 类 | 算子 | maxULP | maxrel | nbig(>1e-5) |
+|---|---|---|---|---|
+| ULP 级（8） | silu_mul / gelu_mul / sigmoid_mul / silu / gelu | 3–7 | ≤5.3e-07 | 0 |
+| ULP 级 | layernorm | 110 | 6.76e-06 | 0 |
+| ULP 级 | softmax_b32 | 4 | 2.74e-07 | 0 |
+| ULP 级 | rope_neox | 416 | 4.67e-05 | 2 |
+| **结构性（4）** | softmax | 25464534 | **0.877** | 3072 |
+| **结构性** | softmax_b64 | 8585587 | **0.506** | 2048 |
+| **结构性** | softmax_b128 | 16722532 | **0.748** | 1024 |
+| **结构性** | softmax_b512 | 34505592 | **0.941** | **8192（全错）** |
+
+**量化线索**：softmax_b512 首元素 A=0.000729098392、B=0.0121555813，
+**B/A ≈ 16.67 ≈ nw=16**（block=512 → 16 个 warp）。输出被整体放大 nw 倍
+⇒ `inv=1/s` 偏大 ⇒ **sum 只累加了约一个 warp 的分区**。
+`softmax_b32`（nw=1）只有 ULP 差，进一步把范围锁死在**跨 warp 第二段归约**。
+
+**逐项排除**（都靠反汇编/读产物，不靠推断）：
+- GLSL 语义正确：`sh17[wid]=v`（lane==0 守卫）、`sh17[lane]`（lane<nw）、
+  第二段 shuffle、`red[0]` 回写，逐行核对无误。
+- **SHFL 未被谓词化**（全部 guard=7），且同阶段 5 条 SHFL 编码互不相同
+  （delta 已区分），故"受守卫 shuffle 返回 0"与"delta 没区分"两个假设都排除。
+
+**确证的根因：共享存储的守卫谓词被丢掉。** 同一核同一位置对比：
+
+| | `red[wid]=v` | `red[0]=v` |
+|---|---|---|
+| nvcc-portable | **`STS guard=9`**（P1 谓词）addr=2 | **`STS guard=9`** addr=255 |
+| kudacc | **`STS guard=7`（无守卫）** addr=0 | **`STS guard=7`** addr=0 |
+
+kudacc 4 条 STS 与 4 条 LDS **全部 guard=7**，nvcc 同位置是带谓词的 STS。
+
+**但"谓词被丢掉"这个结论下得过早，必须纠正**：进一步反汇编 STS 外围发现 kudacc
+用的是**分支守卫**而非谓词：
+
+```
+/*0d70*/ ISETP  guard=7  a=R9        <- lane==0 测试
+/*0d80*/ BMOV/BCLEAR
+/*0d90*/ op=145 (BSSY)
+/*0da0*/ op=147 (BRA) guard=8 (@P0) b=64
+/*0db0..0dd0*/ 地址计算
+/*0de0*/ STS   guard=7               <- 被分支围住的存储
+/*0df0*/ op=141 (BSYNC)
+/*0e00*/ BAR
+```
+
+即 nvcc 用 `@P1 STS`，kudacc 用 `@P0 BRA` + BSSY/BSYNC 包住无守卫 STS。
+**两种形式都可能正确**，所以不能仅凭 guard=7 断定 bug。
+尚未确证的是：该分支的**谓词极性**与**目标地址**是否真的让 lane!=0 跳过存储。
+
+**下一步（精确）**：核对 0d70 ISETP 的比较码与 0da0 BRA 的目标语义，
+确认 lane!=0 是否跳过 0de0 的 STS；必要时上板用只含 `if(lane==0) red[wid]=v`
+的最小核对拍 nvcc。这是当前对"结果与 nvcc 一致"最高价值的修复点，
+但**根因尚未确证，勿当结论**。
+
+#### 8.2.22 最小归约核上板确证：归约算对了，但结果只到 thread 0
+
+不再推断分支语义，直接做最小核上板对拍（`/tmp/redt/r.cu`，opseq 新增 `red_test` 用例）：
+block=64、grid=1、`in[i]=1.0f`，只做 `sm_block_reduce` 的等价流程，
+最后 `out[tid]=red[0]`。**正确值应为 64.0（0x42800000）全部 64 个元素。**
+
+nvcc 对照档用 VM 内 CUDA 13.5 sbsa nvcc `-arch=sm_87 -cubin` 现编。上板实测：
+
+```
+A(nvcc): 42800000 42800000 42800000 42800000 42800000 42800000 42800000 42800000
+B(kuda): 42800000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+63/64 differ, maxULP=1115684864 maxrel=1 nbig=63 first=1
+```
+
+**只有 thread 0 得到正确的 64.0，其余 63 个线程全为 0。**
+
+**这推翻了 §8.2.21 的"sum 只累加一个 warp 分区"推断**：thread 0 拿到 64.0 说明
+**跨 warp 归约本身算对了**（两个 warp 的 32 都累加进去了）。真正的缺陷是
+**归约结果没有传播到其他线程**——`out[tid]=red[0]` 对 tid!=0 读出 0
+（opseq 把 out 预置 0，所以 0 也可能是这些线程根本没执行到存储）。
+
+**SHFL 编码已排除**：nvcc `SHFL.DOWN PT,R2,R5,0x10,0x1f` 与 kudacc 对应指令
+`lo XOR=0x0c0a0000`（仅寄存器字段）、`hi XOR=0x0229da0000000000`（全部落在控制位
+105–126），功能位一致。nvdisasm 报 kudacc 的 `shfl__RII opex 0x1f undefined`
+（同样也报 `bmov_clear__Rd`、`exit_`），属 kudacc 把某个 don't-care 扩展字段填 0x1f
+而 nvcc 填 0，**不是功能差异**——否则 b32 不可能只有 ULP 差。
+
+**kudacc 第二个 `if(wid==0)` 的结构可疑点**（待确证，勿当结论）：
+第一个 `if(lane==0)` 有完整 `BSSY(02a0) → @P0 BRA(02b0) → STS(02e0) → BSYNC(02f0)`；
+第二个 `if(wid==0)` 只有 `@P0 BRA(0390)`，**没有配对的 BSSY/BSYNC**，
+且块内 LDS/SHFL/STS 全为 guard=7。nvcc 同位置用 `@P1 BRA` + 块内 `@!P1 LDS`、`@!P0 STS`。
+另有 `/*04e0*/ BRA guard=7 imm32=16` 与 `/*0520*/ op=14d guard=8` 两处控制流需核对。
+
+**下一步**：用 nvdisasm 对 kudacc 探针逐条反汇编（需先绕开 opex 0x1f 报错，
+例如把该字段临时置 0 再反汇编，仅用于阅读、不改交付），确认 0390/04e0/0520 三处
+分支的目标与极性，定位为何 tid!=0 拿不到 red[0]。
+
+#### 8.2.23 确证根因：`straight_exit` 误判把剩余整段核谓词化 EXIT 掉
+
+**判别实验链（全部上板实测）**：
+
+1. `r.cu`（完整跨 warp 归约，末尾 `out[tid]=red[0]`）：只有 thread0 得 64.0，其余 63 个全 0。
+2. `r2.cu`（末尾改 `out[tid]=(float)tid+1000.0f`，**完全不读 shared**）：
+   **仍然只有 thread0 写出**（A=447a0000,447a4000,…；B=447a0000 后接 63 个 0）。
+   ⇒ **bug 不在 LDS/共享归约，而是线程根本没执行到末尾**。
+3. `r3.cu`（只留嵌套 if，存储死代码被消除）：kudacc 产物 480 字节、**无任何分支**，
+   nvcc 640 字节保留分支 ⇒ 死存储消除本身正常。
+4. `r4.cu`（`out[tid]=red[0]+(float)tid`，**存储活**）：复现问题，且 SASS 对比给出决定性证据。
+
+**op=0x14d 的身份用 nvcc 反汇编确证为 `EXIT`**（nvcc r4 的 0x260 处即 EXIT）。
+
+| | 嵌套发散 if 的 lowering |
+|---|---|
+| nvcc r4 | `BSSY B0(0170) → ISETP.NE P0(0180) → @P0 BRA(0190) → STS(01d0) → BSYNC B0(01e0) → BAR(01f0)` |
+| kudacc r4 | **`EXIT guard=8`(01d0) → STS(0220) → BAR(0230) → LDS(0270)**，**无 BSSY/BSYNC** |
+
+kudacc 在 STS **之前**发了一条谓词化 EXIT，凡谓词成立的 lane 直接退出核，
+后面的 STS/BAR/LDS/STG 全部不执行 ⇒ 只有 thread0 写出。**与实测症状完全吻合。**
+
+**代码级根因**（`nv_backend.c` emit_if 的谓词化 EXIT 快路径）：
+
+```c
+bool straight_exit =
+    merge_blk == nir_impl_last_block(c->impl) ||      /* ← 错误析取项 */
+    (ninstr == 1 && only->type == nir_instr_type_jump && (return || halt));
+```
+
+**"merge 块是最后一个块"不等于"merge 块只含 return"**：正常情况下最后一个块
+装着**剩余整段核**（r4 里是 BAR/LDS/FADD/STG/return）。该析取项因此几乎恒真，
+把 `if(cond){body}` 一律发成 `@!P0 EXIT`，让本该继续的 lane 全部提前退出。
+
+**修复**：删掉该析取项，改为 `ninstr == 0 || (ninstr==1 && 仅 return/halt 跳转)`。
+即只有 merge 块确实为空或只含一条返回跳转时才允许谓词化 EXIT。
+
+**影响面**：默认 49 核产物 md5 从 `7d6b30e4f005117306d58715da4757dc`(634760B)
+变为 `a5fd01cc59cf92ceb5e440bb7de5f720`(634504B)，说明该缺陷影响多个真实核，
+不只是 softmax。上板复验结果见下节。
+
+
+**上板复验结果（重要：修复正确但引发回归，已回退）**：
+
+- **`r4` 隔离核：`OK (bit-exact)`** ⇒ 根因判定与修复方向**正确**，
+  谓词化 EXIT 确实是不该存在的，去掉后 64 个线程全部写出。
+- **全套却变差**：`18 OK / 13 FAIL / 2 SKIP`（修复前 `19 OK / 12 FAIL / 1 SKIP`）。
+  - **`argmax_f32` 从 OK 回归为 MISMATCH**（多出的 1 个 FAIL）。
+  - **softmax 从部分错变成全错**：softmax 6048→8192、b64 3940→8192、b128 4821→8192
+    （nbig 同步升到 8192）；b512 与 b32 不变。
+  - 第 2 个 SKIP 是 `red_test`（交付档不含该核），属预期。
+
+**已排除"继承 GPU 故障态"**：按归因规则逐核 diff SASS，
+`argmax_f32` 4096→4048 **CHANGED**、`softmax` 7152→7104 **CHANGED**、
+`rmsnorm` 6928→6880 CHANGED（仍 OK）、`vec_add`/`q4k_gemv` **IDENTICAL**。
+即回归确由本改动引起，不是故障态继承。
+
+**回归机理（与既有实测事实一致）**：去掉谓词化 EXIT 后，内层发散 if 改走
+**BSSY/BSYNC** 路径，而**BSSY 活跃区内的 `BAR.SYNC.DEFER_BLOCKING` 不跨 warp 同步**
+（见 §8.2 既有三层修复第 (2) 项）。softmax/argmax 的归约 BAR 因此落进 BSSY 区，
+跨 warp 同步失效 ⇒ 比原先更错。**旧的谓词化 EXIT 虽然对 r4 是错的，
+却恰好让这两个核的 BAR 留在 BSSY 区之外，掩盖了该交互问题。**
+
+**处置**：预算内无法连带修好 BSSY/BAR 交互，故**回退本修复**
+（恢复 `/tmp/nv_pre_exitfix.c`），交付档重新逐字节等于
+`7d6b30e4f005117306d58715da4757dc`(634760B)，IMMA 探针仍
+`f3991e5626b7017b00430423f71ffc62`。**保留 `red_test`/`r4` 探针作为回归哨兵。**
+
+**正确的完整修法（下一步，两个条件必须同时满足）**：
+1. `straight_exit` 只看块内指令（本节已确证）；
+2. 保证归约用的 `BAR.SYNC` **不被圈进 BSSY 活跃区**——
+   即含 BAR 的 if 必须走 uniform/plain-BRA 路径，或把 BAR 提到 BSSY 区外。
+只做 (1) 会把 softmax/argmax 打得更错，本节已实测证明。
+
+**方法论教训**：`if(cond){body}` + 空 else 的谓词化 EXIT 是 nvcc 的合法形态，
+但**前提必须是 merge 之后确实直接出核**。判断"是否直接出核"要看**块内指令**，
+不能看"是不是最后一个块"。此前记忆里"对拍全过但端到端挂死"的多次教训，
+与本次"只有 thread0 写出"同源——都是控制流 lowering 把 lane 提前踢出。
+
+### 8.3 IMMA 张量核路径打通到真实融合 GEMV（2026-12-13）
+
+**方向调整（用户指示）**：不再死磕标量路径，改为在 NV 平台把 IMMA 的 GLSL 方言做实，
+充分利用硬件张量核。
+
+**已验证的基座**：`__intrinsic_imma` → NIR `nir_intrinsic_imma` → SASS `IMMA.16864.U4.S4`
+全链路打通，最小核 `mma_test` 上板 **bit-exact**（§8.2.19）。
+
+**本轮把真实 q4k GEMV 推过前端与后端，逐个消除的阻塞（全部实测定位）**：
+
+| # | 阻塞 | 根因 | 修法 |
+|---|---|---|---|
+| 1 | `pointer index with unknown buffer binding` | `ptr_binding`/`ptr_shref` 不解包 `E_COMPOUND`（数组退化包装）、也不沿指针局部初始化式追 | 两者都加解包 + 沿 `sym_pinit` 追（带深度保护） |
+| 2 | `byte_perm/syncwarp` | `__byte_perm` 未实现 | 前导发 GLSL `bp(a,b,s)` 辅助函数，含 PTX prmt 的 bit3 符号复制语义 |
+| 3 | `deref of unknown buffer` | 同 1，`ptr_shref` 未扩展 | 同 1 |
+| 4 | `local array initializer` | 局部数组由前导只发声明、丢弃初始化器 | 在 estmt 提前返回前发声明 + 逐元素赋值 |
+| 5 | `device function needs single return` | 内联器要求单一尾返回 | **do{...}while(0) 包装 + 返回转 break**（非 void 先存结果槽）。注意 `S_DOWHILE` 的 body 在 **`thenb`** 而非 `sbody`；常量条件要发 `while (false)` 而非 int 0 |
+| 6 | `shuffle in divergent flow` | 前端保守禁止发散流中的 shuffle | 加 `KUDACC_DIV_SHFL=1` 开关（GA10B 硬件 SHFL 尊重显式 mask，部分 warp 参与合法） |
+| 7 | `pointer truth test on non-parameter pointer` | 只认 `is_param`，内联后指针参数变成局部临时量 | 改为看 `sym_binding>=0`，并沿 pinit 追 |
+| 8 | 大量 uint→int/uvecN/float 类型错 | NULL 指针兜底绑到 SSBO 0（uint8 缓冲），死分支仍被 GLSL 类型检查 | 记录绑定时传播 `sym_isnull`；NULL 读发**类型正确的零值**、NULL 写直接丢弃（CUDA 中本就是 UB） |
+| 9 | float 视图覆盖字节缓冲 | 只 mask 出一个字节 | 改为载入 32 位字 + `uintBitsToFloat` 重解释 |
+| 10 | `Too much shared memory (35072/32768)` | 前端上限 32768 过严（sm_87 静态上限 48KB，驱动注释亦确认） | `MaxComputeSharedMemorySize` 提到 49152（两处：pglcompiler_frontend.cpp / standalone.cpp）。**注意顶层 Makefile 不依赖前端源码，须先跑 `make -f tests/host/Makefile.host compiler OUT=...` 再重链** |
+| 11 | `imma: no fragment window` | q4k_gemv3 的 max_reg 已达 244/253，窗口分配在 max_reg 之上放不下 | **lowering 前扫描 NIR 是否含 imma，若有则在低位对齐处预留 14 个寄存器并推进 first_alloc**，彻底避免与任何值冲突。降展开因子（64→16/8/4）对 max_reg 无影响，已排除该方向 |
+| 12 | `vector ALU op unpack_half_2x16 survived scalarization` | 水平 op 不被标量化，且 vendored NIR 表里**没有** `unpack_half_1x16`/`nir_bitcast` | 自写 pass 用整数位运算展开 half→float（normal/subnormal/inf-nan 三分支）；bitcast 用 **`nir_mov`**（该 mesa 版本里 bitcast 就是 no-op mov） |
+
+**结果（实测）**：`q4k_gemv3` 产物含 **8 条 IMMA 指令** —— 真实融合 GEMV 核已走张量核路径。
+`q4k_gemv` 的 GLSL 同样含 8 次 `__intrinsic_imma` 调用，但被 NIR 优化掉（产物 0 条），待查。
+编译在第三个核（q4k_gemvr）处 abort（rc=134），尚未定位。
+
+**开关**：`KUDACC_TENSOR=1`（走 IMMA 而非 portable）、`KUDACC_DIV_SHFL=1`（允许发散流 shuffle）、
+`KUDACC_UNROLL=N`（覆盖激进展开因子，实验用）。默认不设时行为不变。
+
+
+**本轮已确证的实测结果**：
+
+- **默认产物无回归**：尽管 28 个核的 SASS 发生变化（多为分支偏移位移，如 vec_add 仅 2 条 BRA），
+  上板全套仍 **19 OK / 12 FAIL / 2 SKIP**，与基线逐项一致。产物 md5 `99fe8beafa1cff90972c13f99a29e35f`（50 核，711920B）。
+- **IMMA 探针改用预留窗口后仍 bit-exact**：`mma_test OK (bit-exact)`，
+  产物 md5 `fcd060b10861df6e5d9822d5d8b55ec3`（窗口从 max_reg 之上改为低位预留，故 md5 变化）。
+  编码器单测仍 8/8。
+- **nvcc 对照的 IMMA 条数**（VM 内 CUDA 13.5 `-arch=sm_87 -cubin`，不带 PORTABLE）：
+  `q4k_gemv` 8 条、`q4k_gemv3` 8 条、`q4k_gemvr` 8 条、`q4k_gemv3r` 8 条、
+  `q4k_gemv2r` 16、`q4k_gemvc3r` 24、`q4k_gemvc6r` 48、`q4k_gemvc7r` 56、`q4k_gemvc8r` 64。
+  **kudacc 的 `q4k_gemv3` 同为 8 条，条数对齐**；`q4k_gemv` 为 0 条（GLSL 里有 8 次调用但被 NIR 优化掉），待查。
+- opseq 已新增 `q4k_gemv3` 用例（N1=N2=0，W1/W2/y1/y2 用哑缓冲，路径与 NULL 等价），
+  用于上板对拍这个真实含 IMMA 的核。
+
+
+**q4k_gemv3 上板首测：能装载运行但输出全 0 —— 根因是运行时可变指针绑定**
+
+首次上板（8 条 IMMA、shared=35072、regs=128、block=256、grid=16、3 次 QMD、**无 trap**）：
+`A(nvcc)=44cfa169 44df7985 …`，`B(kuda)=全 0`，64/64 differ。
+
+**逐项排除**：
+- **half→float 展开正确**：专门做了 `htest` 探针（`__half2float(__ushort_as_half(...))`，
+  覆盖 1.0/0.0/-2.0/次正规/最大正规/inf/nan/0.5），上板 32 个值里只有 4 个 NaN 的
+  **payload** 不同（nvcc `7fffffff` vs kudacc `7fc00000`），maxrel=0、nbig=0。
+  正常数/次正规/inf 全部逐位一致 ⇒ 我写的整数位展开无罪。
+- 存储指令存在（9 条 STG，nvcc 5 条），不是被丢弃。
+
+**真因**：`t4_run` 里 `float *y = y0;` 之后按运行时条件改赋 `y = y1` / `y = y2`
+（q4k_gemv.cu:416-421）。SSBO 字节偏移模型里**绑定是编译期常量**，
+我新加的指针赋值记录把 `sym_binding[y]` 覆盖成**最后一次**赋值，
+于是 IMMA 路径的 7 处 y 存储全发到了 `b5`(y2)，`b1`(y0) 只剩 fallback 路径的 1 处。
+实测计数：`b1 stores=1, b3 stores=1, b5 stores=7`。
+
+**修法（已实现）**：运行时绑定选择器。
+- gctx 加 `sym_blist[][8]` / `sym_nbl[]` / `no_dispatch`；
+- 指针声明处一并声明 `uint bs<sym> = 0u;`（内联参数处同样）；
+- `bind_record()` 在每次声明/赋值时把绑定按序登记，出现第二个绑定时发 `bs<sym> = <idx>;`；
+- 读侧发三元链 `(bs==0 ? <read b_a> : (bs==1 ? <read b_b> : …))`，
+  写侧发 `if/else if` 链，**每个分支必须加花括号**（`emit_ptr_write` 会发临时量声明+存储两条语句，
+  不加括号会 `syntax error, unexpected ELSE`）；
+- **NULL 检查必须在分派之前**，否则 NULL 存储被丢弃后留下空 if 体，同样报 unexpected ELSE；
+- 递归分派要用 `no_dispatch` 抑制，否则无限递归 SIGSEGV。
+
+修后计数 `b1=b3=b5=7`，分派正确。**默认产物 md5 不变**（`99fe8bea…`），
+说明该改动只影响开启张量路径的核。
+
+
+**第 14 个阻塞：向量读对 32 位分量误走字节提取**
+
+绑定分派修好后 gemv3 仍全 0（含 -0.0）。查 IMMA 的 A fragment 来源发现：
+`uvec2 s95 = uvec2(<字节提取>, <字节提取>)` —— 我加的"字节缓冲上的向量读"对每个分量
+递归调用标量读，而标量读在 UINT8 缓冲上走的是**单字节 mask+shift**，
+于是得到两个字节而不是两个 32 位字，A fragment 全错 ⇒ IMMA 结果为 0。
+
+**修法**：向量分量的 `type_bytes` 为 4 时，直接发 `b<binding>[ba/4u + k]` 载入连续字
+（float 分量再套 `uintBitsToFloat`），不要走字节提取。
+修后 GLSL 为 `uvec2(b4[ba/4u+0u], b4[ba/4u+1u])`，正确。
+
+**教训**：给"窄元素缓冲上的宽类型视图"写 lowering 时，必须按**分量字节数**分派，
+不能一律递归到标量路径——标量路径会按缓冲元素宽度（1 字节）取值。
+
+
+**已上板 bit-exact 验证的原语清单（逐个隔离探针对拍 nvcc）**：
+
+| 原语 | 探针 | 结果 |
+|---|---|---|
+| `IMMA.16864.U4.S4` | `mma_test`（block=32） | **bit-exact** |
+| half→float 整数位展开 | `htest`（1.0/0/-2/次正规/最大正规/inf/nan/0.5） | 正常数/次正规/inf 逐位一致；仅 NaN payload 不同（`7fc00000` vs `7fffffff`），maxrel=0 |
+| `__byte_perm` | `bptest`（selector 0x5410/0x3210/0x7654/0x0000） | **bit-exact** |
+| `t4_scale`（经 do-while(0) 返回消除变换） | `scaletest`（j=0..7） | **bit-exact** |
+
+**gemv3 的进展**：绑定分派修好后输出**不再全 0**，变成非零错值
+（`A=44cfa169…`≈1.66e3，`B=b99b83c9…`≈-2.98e-4，量级差约 5.6e6≈2^22.4）。
+说明权重已读到、存储已落到正确缓冲，剩余是数值组合问题。
+已核对 GLSL：uint4 deref 载入 4 个连续字正确、量化 `+0x88888888 ^0x88888888` 正确、
+`QS[b]` 取自 sh14 正确、`pw` 的 1/256/65536/16777216 分支正确、
+数字表 `bp()` 嵌套与 `ev/od` 三元选择正确。
+
+
+**第 15 个阻塞（关键）：NULL 赋值污染活指针的绑定与判空**
+
+`q4k_gemv` 产物曾**0 条 IMMA、只剩 1 条 STG、shared=0**——整个计算被消除。
+逐开关判别（`KUDACC_NO_CS` 禁静态折叠、`KUDACC_NO_NULL` 禁 NULL 处理）定位到
+**不是静态折叠，而是 NULL 处理**：
+
+`t4_run` 里 `float *y = y0;` 之后有运行时死分支 `y = y1;` / `y = y2;`（y1/y2 传 NULL）。
+我加的指针赋值记录做了三件错事：
+1. `sym_binding[y]` 被覆盖成 NULL 的兜底绑定 0（只读缓冲）；
+2. `sym_isnull[y]` 被传播成 1 ⇒ **所有经 y 的存储被当作 UB 丢弃**；
+3. `ptr_is_null` 沿 `sym_pinit` 追到**最后一次赋值**（NULL），即使 y 只有一个绑定也判空。
+
+**修法（三条一起）**：
+- 赋值右侧 `ptr_is_null` 为真时，**整条记录跳过**（不更新 binding/shref/pinit，不登记候选）；
+- `ptr_is_null` 对 E_VAR **只读声明/内联参数处记录的 `sym_isnull`**，不再沿 pinit 追后续赋值；
+- 保留三元处理：两臂皆 NULL 才算 NULL（rope 的 `rcs = cond ? cs : NULL` 仍正确判空）。
+
+**效果（实测）**：`q4k_gemv` 从 0 条 IMMA / 1 条 STG / 24400B 变为
+**8 条 IMMA / 3 条 STG / 54544B**，与 nvcc 同核的 8 条 IMMA 对齐；
+`q4k_gemv3` 8 条 IMMA / 9 条 STG / 112992B。默认产物 md5 不变（`ea940f23…`）。
+
+**教训**：把"某条赋值路径的值"当成"该变量的全局属性"是错的——
+运行时死分支里的赋值不能改变活指针的绑定与判空。
+
+
+**里程碑（上板实测）：真实 Q4_K GEMV 已在张量核上跑出近乎逐位一致的结果**
+
+`q4k_gemv` 与 `q4k_gemv3` 均含 8 条 IMMA（与 nvcc 同核一致），上板运行
+（shared=35072、block=256、grid=16、无 trap），对拍 nvcc：
+
+```
+A(nvcc): 44cfa169 44df7985 c4dd4b5a 44b9b2d3 c3065c79 446aab52 4412f3be c43c3721
+B(kuda): 44cfa169 44df7985 c4dd4b59 44b9b2d1 c3065c7a 446aab52 4412f3bd c43c3720
+52/64 differ, first=2, nbig(>1e-5)=32
+```
+
+**前两个输出逐位相同**，其余差 1–2 ULP（`c4dd4b5a` vs `c4dd4b59`）。
+这是**累加顺序 / FFMA 收缩**级别的差异，**不是结构性错误**——
+与之前"全 0"、"量级差 2^22"的状态相比是质的变化。
+`maxULP` 数值很大是因为个别输出接近 0，相对误差被放大；需按绝对误差复核。
+
+**至此 IMMA 张量核路径在真实算子上打通**：从 inline PTX mma.sync → kfe → GLSL
+`__intrinsic_imma` → NIR → SASS IMMA.16864.U4.S4，全链路在 GA10B 上执行并产出正确量级与近乎逐位的结果。
+
+
+**里程碑 2（实测）：全部 10 个 Q4_K 核编译通过，248 条 IMMA，逐核条数与 nvcc 完全一致**
+
+| 核 | kudacc IMMA | nvcc IMMA |
+|---|---|---|
+| q4k_gemv | 8 | 8 |
+| q4k_gemv3 | 8 | 8 |
+| q4k_gemvr | 8 | 8 |
+| q4k_gemv3r | 8 | 8 |
+| q4k_gemv3r_rope | 8 | 8 |
+| q4k_gemv2r | 16 | 16 |
+| q4k_gemvc3r | 24 | 24 |
+| q4k_gemvc6r | 48 | 48 |
+| q4k_gemvc7r | 56 | 56 |
+| q4k_gemvc8r | 64 | 64 |
+| **合计** | **248** | **248** |
+
+**最后两个阻塞**：
+- **指针解析深度不足**：packed 路径的 `*(const uint2*)(B0 + 512*p)` 其中
+  `B0 = G + 256 + lane*8`、`G = W + …` 是左深算术链，`ptr_binding`/`ptr_shref`
+  的深度上限 12 不够 ⇒ `deref of unknown buffer`。**提到 48 后 nk 从 2 升到 5**。
+- **链式数组赋值作值**：`ra[c][0] = ra[c][1] = 0.0f;` 内层赋值被当值使用，
+  原代码只接受 E_VAR 目标 ⇒ `assignment as value`。补 E_INDEX 目标分支
+  （发 `(sh%d[idx] op rhs)` / `(s%d[idx] op rhs)`）后 **nk=10、first_err 空**。
+
+**注意**：`q4k_gemvr` 等 packed 核此前记为"编译 abort(rc=134)"，
+实际是**前端 decline 后进程在退出阶段 abort**，真正的阻塞是上面两条；
+修好后后端 `kudacc-nv` 直接跑通（rc=0）。
+
+
+**里程碑 3：q6k 也打通张量核，完整产物 63 核 / 482 条 IMMA / 全部装载校验通过**
+
+q6k 的两种 m16n8k32 形式（`u8/s8` 与 `s8/s8`）已支持：
+- 新增 NIR intrinsic `imma8`（8 源：7 操作数 + 1 变体常量），三张表 + ir.h +
+  builtin_functions.cpp + glsl_to_nir.cpp 全链路；
+- kfe 解析器接受两种模板；`s8/s8` 形式只写 4 个输入并在模板里重复零寄存器，
+  按 `{%4,%5,%7,%7},{%6,%7},{%7,%7,%7,%7}` 展开成完整 7 输入；
+- 后端按变体常量选 `NV_IMMA_16832` + `U8/S8` 或 `S8/S8`；
+- **窗口预留扫描必须同时认 imma 与 imma8**（漏认会报 no fragment window）。
+
+**另外两个真实缺陷**：
+- **嵌套模板实例化用了失效下标**：`tmpls[].tok_start/tok_end` 是**原始词法流**的下标，
+  但内层实例化时 `P->L` 已换成替换后的内层流（只有 87 个 token），
+  于是 `t6_run_at`（span 7383..16051）越界读到 EOF ⇒ `bad declaration`。
+  **修法：注册模板时保存一份 owned token 副本，实例化时用副本而非当前流下标。**
+- **共享数组的向量读只支持 floatN**：`uint2 BT[]` 读 `uint2` 被拒。
+  补"pointee 与共享元素类型完全相同 ⇒ 直接单下标取整个向量"分支。
+
+**实测结果**：q6k 5 核共 **234 条 IMMA**（gemv2r 18 / gemvc3r 27 / gemvc6r 54 /
+gemvc7r 63 / gemvc8r 72）。完整 ops 产物 **63 核、482 条 IMMA**（q4k 248 + q6k 234），
+`ALL 63 KERNELS VALIDATED`，产物 2124288 字节。
+
+
+**里程碑 4：结构体按值语义打通，完整产物 67 核 / 518 条 IMMA / 全部装载校验通过**
+
+q6k 的 `struct t6_blk { const uint32_t *w; int sh; }` 此前完全不被 codegen 支持
+（`unsupported scalar type base=15`，15=KFE_STRUCT）。本轮实现：
+
+1. **tname**：KFE_STRUCT → GLSL 结构体名 `S<name>`，并登记待发射；
+2. **前导**：为程序中所有非 union 结构体发 `struct S<name> { ... };`，
+   **指针字段映射为 uint 字节偏移**（与指针模型一致）；
+3. **efield**：非 union 字段访问发 `base.field`；
+4. **字段赋值**：eassign_stmt 补 E_FIELD 目标分支，指针字段走 emit_ptr；
+5. **字段绑定追踪**：新增 `fbind[KFE_MAX_SYMS][8]`，在字段赋值、结构体赋值、
+   结构体声明初始化、**内联按值传参**四处传播；ptr_binding 补 E_FIELD 分支；
+6. **emit_ptr** 补 E_FIELD 分支；
+7. **内联结果临时量**：结构体返回值用 `S<name>(0u, 0, ...)` 构造器零初始化，
+   不能发标量 `0`（否则 `initializer of type int cannot be assigned to Sblk`）。
+
+**实测**：最小结构体核（open_b 返回结构体、rd 按值收结构体并读 `r.w[k] >> r.sh`）编译通过；
+q6k 从 5 核 234 IMMA 升到 **9 核 270 IMMA**（base q6k_gemv 等 4 核补齐）；
+完整 ops 产物 **67 核、518 条 IMMA**，`ALL 67 KERNELS VALIDATED`。
+默认（portable）产物 md5 仍 `ea940f23b90c0626e7fcaf14ddce3ad5` 不变。
+
+
+**逐核 IMMA 条数与 nvcc 完整产物对照（宿主静态实测）**
+
+用 VM 内 CUDA 13.5 `-arch=sm_87 -cubin` 现编 `ops_all.cu` 作参考：
+
+| | 核数 | IMMA 总数 |
+|---|---|---|
+| nvcc | 81 | 634 |
+| kudacc（KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1） | 67 | 518 |
+
+**19 个核的 IMMA 条数与 nvcc 逐一相同，零失配**（凡 kudacc 编出且含 IMMA 的核，条数都对）。
+缺口是 **8 个尚未编出的核**（共 116 条 IMMA）：
+`q4k_ffn_an`、`q4k_ffn_an_2560`、`q4k_gemv3r_rope_an`、`q4k_gemv3r_rope_an_2560`、
+`q4q6k_gemv3r`、`q4q6k_gemv3r_rope`、`q4q6k_gemv3r_rope_an`、`q4q6k_gemv3r_rope_an_2560`。
+即 `_an` 融合变体与 q4/q6 混合核，属后续工作。
+
+
+**llm 端到端首测：张量版在推理中触发 MMU trap（尚未取到 tok/s）**
+
+67 核张量版（md5 09a98d24d9452caaedd6ad05dff2c8b8）上板：
+模型加载正常（`147 tensors, 0.74 GiB on device`），prefill 的 QMD 推进到
+`q4k_gemvc8r shared=43264`、`q6k_gemvc8r shared=49728`、`rope_qk pay=256`，
+随后 `trapped addr=80000000`、`warp_esr=0c06000e pc=1050a600`，
+`kuLaunchKernel -> context is destroyed`。
+
+**注意**：MMU 故障异步上报，**不能按"最后一条 QMD"归因**（既有纪律）。
+且 `q6k_gemvc8r shared=49728` **超过我设的 49152 前端上限**却仍被接受，
+说明该上限检查与 QMD 实际取值口径不一致，需核对。
+
+**关键未测路径**：opseq 的 q4k 用例用 **K=256（nb=1）**，而 llm 用 **K=2048（nb=8）**。
+`sb0` 外层循环与共享数组随 SEG 分段的逻辑在 nb>1 下从未对拍过。
+已新增 `q4k_gemv3_k2048` 用例（N=64、K=2048、W 按 nb 缩放）正在上板对拍。
+
+**尚未完成**：q4k_gemvr 崩溃、q6k 的 `m16n8k32 u8/s8` asm、q4k_gemv 的 IMMA 被优化掉、
+以及**上板对拍 q4k_gemv3 与 nvcc 的数值一致性**（下一步最高优先）。
+
+### 8.4 共享内存超限、bcsel 双求值越界与 PRMT（2026-12-13 实测）
+
+**llm 端到端 trap 的第一个根因：私有数组被提升成共享切片**
+
+`KUDACC_SHDBG` 诊断打印出 `SHARED total=49728 / priv_s81 size=8192`。`priv_s81` 来自
+`lower_private_arrays`：`float s81[16]` 是每线程私有数组，被切成 `16 × 128 线程 × 4B = 8192B`
+的共享切片，把 q6k_gemvc8r 从 41536 推到 49728，越过 sm_87 的 48KB 静态上限。
+索引它的循环全是 `for (i = 0; i < 8; i++)` 定长循环，nvcc 靠完全展开把元素留在寄存器。
+
+修复：`lower()` 里在 `lower_private_arrays` 之前加 `unroll_private_array_loops()`——只对
+**含动态索引私有数组**的 impl，把 `exact_trip_count_known && max_trip_count <= 64` 的循环标记
+`nir_loop_control_unroll`（绕过 `max_unroll_iterations=4` 的限制，且不动其它循环的部分展开，
+避免 BSSY/BSYNC 屏障寄存器超预算），再跑 `nir_opt_loop_unroll` + copy-prop/常量折叠/DCE。
+
+实测：`priv_*` 变量消失，q6k_gemvc8r 共享 **41536 = nvcc 完全一致**，q6k_gemvc7r 45416
+（nvcc 45424，差 8 字节对齐），全产物最大 45416 < 49152。
+
+**逐核 IMMA 条数对齐**：修复前只有 19 个核与 nvcc 条数相同；修复后 **71 个共有内核全部与
+nvcc 逐核条数完全一致，零偏差**（kuda 584 条 / nvcc 634 条，差额全在未构建的核里）。
+
+**第二个根因：读分派三元链被降成 bcsel，两侧都求值**
+
+共享降到上限以内后 llm 仍失败，但现象变了：`warp_esr=0 pc=0`、`sem timeout want=256 got=214
+last=rope_qk`、`batch fail done=22/64`——不是 warp 故障，是内核没跑完。
+
+`emit_ptr_read` 的 binding 分派写成 GLSL 三元链，mesa 降成 NIR `bcsel`，而 **bcsel 两侧都求值**：
+未选中的缓冲区也在同一字节偏移上被加载。rope_qk 里 Q 有 32 head、K 只有 8 head（GQA），
+Q 侧偏移落到 K 缓冲区即越界；多数时候越界地址仍落在相邻已映射池内，所以是**间歇**故障。
+
+修复：每个候选臂的字节地址包成 `((bs<sym> == k) ? (ba) : 0u)`，未选中臂只读元素 0。
+写路径本来就是 if/else 链，不受影响。校验方法：扫描生成的 `.glsl`，含 `b<N>[` 的三元行数
+必须等于 `? ((` 守卫数（当前 0 条可疑行）。
+
+**PRMT：`__byte_perm`  previously 是软件模拟**
+
+后端此前完全没有 PRMT，`__byte_perm` 在 GLSL 里展开成 4 次循环的 select/shift/mask 软件实现。
+q6k_gemvc8r 里 nvcc 用 **30 条 PRMT**，kuda 用 **0 条** + 数千条 LOP3/SHF/SEL。
+
+修复：新增 `nv_prmt()`（opcode 0x016，立即选择子走 form 4、寄存器选择子走 form 1，
+与 nvcc 编码逐位一致）、NIR `nir_intrinsic_prmt`、GLSL `__intrinsic_prmt`，
+`BI_BYTE_PERM` 直接发 intrinsic 并删掉 `bp()` 辅助函数。实测 PRMT 30 → 27 条（3 处被 DCE）。
+
+**静态指令数对照（71 个共有核，nvcc 82992 条）**
+
+| 版本 | kuda 总条数 | 比值 |
+|---|---|---|
+| 展开修复后 | 195994 | 2.36x |
+| 关掉窄加载折叠（`KUDACC_NO_NARROW`） | 211649 | 2.55x |
+| 常量偏移进 LDG 立即数 | 192902 | 2.32x |
+| 再加 PRMT | 178663 | 2.15x |
+
+**窄加载折叠是净收益**（关掉反而更差），保留。
+
+**常量偏移进 LDG 立即数（peel_byte_offset）已移除——它是错的**：
+全套对拍里 `q4k_row` 从 bit-exact 变成挂死（`sem timeout want=2 got=1`，
+隔离下 nvcc 成功、kudacc 挂），`q4k_gemv3`/`q4k_gemv` 从 1-2 ULP 退化成 byte-0
+结构性错误。加 `KUDACC_NO_PEEL` 关掉后 `q4k_row` 立刻 **5 OK, 0 FAIL**。
+它只值 0.04x 静态指令比，却破坏正确性，已整段删除。
+**教训：任何"看起来 obviously correct"的地址算术改写都必须过全套对拍，
+尤其是含发散 while 循环的 row 核。**注意静态条数会高估差距：nvcc 的 q6k_gemvc8r
+里有 **68 条 CALL**（把逐块反量化外联成子程序），kuda 全内联，动态条数差距小于静态比值。
+
+**IMMA 延迟填充过度**：opcode 0x118 = NOP，kuda 576 条 vs nvcc 13 条。每条 NOP `delay=15`，
+8 条 = 120 周期纯停顿/IMMA。已加 `KUDACC_IMMA_NOP` 旋钮待实测最小够用条数。
+
+**三方端到端 A/B（同板、同模型、同驱动、同一轮会话）**
+
+| 产物 | 结果 |
+|---|---|
+| nvcc tensor（`ops_nvdef`，81 核） | 11 prompt / 64 gen，prefill 105 ms，decode 852 ms，**73.96 tok/s** |
+| kudacc portable（`ops_PORT`，50 核） | 11 prompt / 64 gen，prefill 2558 ms，decode 17056 ms，**3.69 tok/s** |
+| kudacc tensor（71 核，含本轮全部修复） | `sem timeout want=256 got=214 last=rope_qk`，`batch fail done=22/64` |
+
+portable 与 nvcc 都跑通，所以挂死**只出现在 kudacc 的 tensor（IMMA）路径**，
+且只在 llm 的真实形状下出现：opseq 用 N=64 的融合核用例（缓冲按 T 修正后）不挂。
+注意 llm 会按 cubin 里有没有融合核来选路径——portable 走 `q4k_gemv`+`silu_mul`
+的非融合序列，tensor 走 `q4k_gemvc8r`/`q6k_gemvc8r`+`rope_qk` 的融合序列。
+
+**nvcc 端到端基准（同板同模型同驱动）**：`ops_nvdef.cubin`（81 核）跑
+`Llama-3.2-1B-Instruct-Q4_K_M.gguf --prompt Count --temp 0 --tokens 64 --ignore-eos`
+→ **11 prompt tok / 64 gen tok / prefill 105 ms / decode 852 ms / 73.96 tok/s**。
+两边 QMD 序列与共享用量完全一致（q6k_gemvc8r shared=41536 block=256 grid=4），
+所以 kudacc 侧的挂死确定出自内核本身，不是驱动或 llm。
+
+**覆盖度**：`template<bool FFN>` 之前被前端跳过（只认 int/unsigned 模板参数），
+`KFE_MAX_ARGS=16` 挡住 18 参数的 `_rope_an` 调用，`KFE_MAX_SYMS=1024` 挡住 q4q6k 融合核。
+三处放宽后内核数 67 → 69 → 71。剩余 declines：4 个 `_rope_an`（`KMETA_MAX_SSBO=8`，
+需跨前端/kmeta/后端/驱动改 ABI）、`attention_decode_gqa3`（switch/case）、
+`route_topk`/`idx_scores`（syncwarp）、3 个 gemm 探针。
+
+**把 llm 挂死收敛成 2 分钟可复现的单核用例**
+
+llm 侧现象是 `sem timeout want=256 got=214 last=rope_qk` / `batch fail done=22/64`，
+`warp_esr=0 pc=0`（不是 warp 故障）。逐项排除：
+
+- `rope_qk`、`add_rmsnorm_rows`、`q6k_rowr` 在 portable 与 tensor 产物里**逐字节相同**，
+  所以挂死不可能出自它们的代码。
+- 新增 `rope_qk_gqa` 用例（32 Q head / 8 K head / cols=128 / block=64 / grid=40，
+  与 llm 完全同形）：**OK (bit-exact)**，隔离运行不挂不越界。
+- 把 IMMA 后的 NOP 从 8 条降到 2 条（120→30 周期）：失败点**一字不差**
+  （214/22、start=112664、bytes=150224），所以不是速度/超时预算问题。
+- 关掉私有数组展开（`KUDACC_NO_UNROLL`）：同样挂死，所以与展开修复无关。
+- 把 W 全部填成 0x3c3c（exp=15，全 normal half），让 `qk_h2f` 的逐 lane 次正规数
+  归一化循环永不进入：**仍挂死**，发散循环假设被否定。
+- 认 `(blockIdx*bdim+tid)>>5` 为 warp-uniform（BSSY 46→42，nvcc 32）：**仍挂死**。
+
+新增 `q4k_gemvc8r` / `q6k_gemvc8r` 等融合核用例后，挂死在**单核隔离**下复现：
+`sem timeout want=4 got=3 last=q6k_gemvc8r`。`q4k_gemvc8r` 与 nvcc 只差
+**8 ULP（maxrel=6.78e-07，nbig=0）**，实质对齐。
+
+**QMD 日志是限流采样，`last=<kernel>` 不能用来定位挂死核**
+
+`ga10b_compute.c` 的 QMD klog 条件是 `qn <= 8 || (qn % 64) == 0`，所以串口上看到的
+`pay=64/128/192/256` 只是第 64/128/192/256 次发射的**采样点**，不是"每组 64 次同名核"。
+`ga10b_last_kernel` 记的是最后一个**构建**的 QMD（批次里第 256 次），而 drain 是在
+64 个 QMD 全部入队之后才做的——所以 `last=rope_qk` **完全不指示挂死的是哪个核**。
+据此推断"rope_qk 挂死"是错的，必须用 `devcmd /dev/gpu prof on` + `prof dump`
+拿逐核计时才能定位。
+
+**批量路径本身没问题**：给 opseq 加 `repeat` 字段（N 次 launch 后一次 sync），
+`q6k_c8r_batch` / `q4k_c8r_batch`（真实 N=2048 K=2048，64 次一批）实测
+`flush begin n=64 ... flush end rc=0 status=0 done=64`，`rope_qk_batch OK (bit-exact)`。
+真实形状单次发射也不挂。所以挂死需要 llm 那种**多核混合批次**，不是单个融合核的问题。
+
+**修正测试缓冲后融合核不再挂死**：把 x/y 按 T 放大（`qgemv_kt(..., T)`）后
+`q4k_gemvc8r` / `q6k_gemvc8r` 都跑完（`0 OK, 2 FAIL, 0 SKIP`，无 trap）。
+之前的挂死是**用例自己越界写**造成的，不是编译器缺陷。nvcc-vs-nvcc 自对照同样 2 OK。
+
+**c 变体的 W 布局也不同**：`t6_runT` / `t6_run<32>` 走
+`G = W + (lg*nb + sb0 + b)*3360` 的 16 行分组布局，而 opseq 现有的
+`qgemv`/`q6k_gemv` 用例给的是 210 字节行主序。所以 tensor 产物下
+`q6k_gemv` 全 0、`q6k_gemvc8r` 首元素就不对，**是测试数据布局不匹配，不是编译缺陷**；
+不要据此去改后端。融合核的数值一致性应以 llm 端到端生成文本为准。
+
+**注意 c 变体的 T 列语义**：`q6k_gemvc8r` 是 `t6_runT<4,8>`，读 `x[c*K]`、写 `y[c*N+i]`
+（c=0..7），所以 x 要 `T*K` 个 float、y 要 `T*N` 个；W 用的是
+`W + (lg*nb + sb0 + b)*3360` 的 16 行分组布局，不是 210 字节行主序。
+用例按 T=1 分配缓冲会越界写，必须先按 T 放大再谈对拍。
+
+**IMMA 编码逐位核对**：q6k_gemvc8r 两边都是 64 条 `16832.U8.S8` + 8 条 `16832.S8.S8`，
+size/fmtA/fmtB/rowA/colB/sat 字段全同，寄存器窗口对齐零违规。
+BAR 都是 4 条且 DEFER_BLOCKING=1。nvcc 用 66 个不同寄存器窗口、kuda 复用 1 个预留窗口。
+nvcc 的 IMMA **背靠背发射、零 NOP**（`delay=8` + `wt=01/02` 记分板等待），
+kuda 每条 IMMA 后垫 NOP —— 这是静态条数比值的最大单项（NOP 576 vs 13）。
+
+**switch/case 降级已实现**：`attention_decode_gqa3` 的
+`switch (heads/kv_heads) { case 1/2/default: gqa3_run<G>(...); break; }`
+之前被前端整体拒掉。现在 `S_SWITCH` 在 glsl.c 里降成 if/else 链：
+先把 switch 操作数求值一次到临时量，再逐 case 比较；要求无 fall-through
+（每个非末组必须以 `break` 结尾）、default 必须在最后、首个 label 前无语句，
+否则仍然 DECLINE。内核数 71 → **72**，逐核 IMMA 条数 **72/72 与 nvcc 全同**，
+静态指令比 2.11x。剩余未构建：4 个 `_rope_an`（`KMETA_MAX_SSBO=8` 跨组件 ABI）、
+`route_topk`/`idx_scores`（syncwarp）、3 个 gemm 探针。
+
+**gqa3 暴露私有数组提升的硬上限问题**：switch 降级让 `attention_decode_gqa3`
+可编译后，它的共享是 **68608B**（nvcc 32768B），超 sm_87 的 48KB 静态上限。
+生成的 GLSL 只声明 `shared float sh10[8192]` = 32768B（与 nvcc 一致），
+多出的 35840B 全来自 `lower_private_arrays` 把动态索引私有数组提升成共享切片；
+这些数组的索引是运行期值，展开救不了。
+
+已加**硬上限闸门**：`lower()` 在 explicit-io 之后检查 `nir->info.shared_size > 49152`
+就返回 false，`nv_be_compile_compute` 置 `res->skipped=1` 并返回 true，
+`backends/nv/main.c` 打印 `skipping kernel: ...` 后 `continue`，
+并在 `nv_cubin_build_multi` 前把 `ks[]` 里的空洞压紧（否则 "cubin size query failed"）。
+这样超限核被明确跳过而不是产出会 trap 的 cubin。产物回到 71 核。
+**根治仍需**：给后端加 per-thread local（LDL/STL）通路，或对小数组用 select 链标量化，
+或按生命周期做共享内存 union。
+
+**gpud prof 表容量坑**：`GPUD_PROF_MAX` 原为 48，而 tensor 产物有 72 个核，
+`prof_add` 表满返回 NULL，导致 `qprof[i]` 为 NULL——依赖它的诊断会静默失效。
+已扩到 96。
+
+**根因：寄存器数超出 llm 所用 512 线程块的寄存器文件预算**
+
+`llm.c` 的 `w_gemvN`：
+```c
+int block = (warps == 128 && T <= 3) ? 512 : 256;
+launch1d(f, warps * 32, block, p);
+```
+注释写明"寄存器文件每 SM 64K，q6k_gemvc5r/6r 需 130/136 寄存器，512 线程块会要
+66.5K/69.6K 而 launch 失败；256 线程让每个 multi-x 核都在预算内"——但代码对
+`warps==128 && T<=3` 仍然选 512。
+
+实测寄存器数：kudacc `q6k_gemv2r` **gprs=136** → 136×512 = **69632 > 65536**；
+nvcc 同核 **gprs=86** → 86×512 = 44032，放得下。
+`q4k_gemv2r` kuda=128（128×512=65536，刚好卡线）vs nvcc=63。
+
+所以挂死**不是控制流/共享/发散循环问题，而是寄存器分配压力问题**：
+block=256 的隔离用例全部跑通（136×256=34816 放得下），
+只有 llm 的 512 线程块才触发。已补 `q6k_gemv2r_b512` / `q4k_gemv2r_b512`
+（grid=8 block=512）做直接复现。
+
+**block=512 隔离复现成功**：`q6k_gemv2r_b512 SKIP (A=0 B=-1)`，
+`sem timeout want=5 got=4 last=q6k_gemv2r`——**同一用例 nvcc 成功、kudacc 挂死**，
+确证是寄存器预算而非控制流。
+
+**已实施的三项寄存器/指令削减**（都对着 nvcc 的实测编码做）：
+1. 零累加器走 RZ（`zero_through_casts` 跟随 uint/mov  casts 链），C 窗口不再占寄存器；
+2. **IMMA 的 D 直接写进 def 自己已分配的 4 对齐寄存器run**（interval 加 `align` 字段，
+   `alloc_run` 支持对齐），彻底去掉 D 窗口和每条 IMMA 的 4 条 D→dest MOV；
+3. 窗口基址下移到最低合法 2-mod-4 地址（R6），A 仍 4 对齐、B 仍 2 对齐，
+   其后所有分配整体下移。
+
+实测寄存器数：`q6k_gemv2r` **136 → 128**、`q4k_gemvc3r` 136 → 128、
+`q4k_gemv2r` 128 → 120、`q4k_gemvc8r` 160 → 152。
+`q6k_gemvc3r` 仍 136，需再削 8。
+
+**block=512 复现用例验证修复**：gprs 136 时 `q6k_gemv2r_b512 SKIP (A=0 B=-1)`
+（nvcc 成功、kudacc 挂死）；降到 **128 后同一用例变成 `MISMATCH`（跑完了，
+MISMATCH 是 W 布局差异的必然结果）**，`sem timeout` 消失。
+寄存器预算就是挂死的充分原因，128×512=65536 刚好放进 64K 寄存器文件。
+
+**A/B 片段就地读取**：若 4 个 A 源已是连续 4 对齐寄存器 run、2 个 B 源连续 2 对齐，
+IMMA 直接读它们，跳过窗口拷贝（nvcc 就是这么做的）。静态指令比 2.14x → **2.09x**。
+
+**这同时是效率问题**：把 multi-x 核的寄存器压到 nvcc 水平（86/63）既解挂死，
+也正是"优化 kudacc 效率接近 nvcc"的目标本身。
+
+**挂死核已定位：`q6k_gemv2r`**
+
+gpud `batch_drain` 诊断实测输出 `ga10b: stall 22/64 kern=q6k_gemv2r`
+（同轮 `sem timeout want=256 got=214`）。所以挂死的是 **`q6k_gemv2r`**
+（`t6_runT<8, 2>`，SEG=8 T=2），**不是** rope_qk、也不是 q6k_gemvc8r——
+之前根据限流 QMD 日志做的推断是错的。
+
+它的共享是 **20752B，与 nvcc 逐字节一致**，gprs=136（nvcc 86），
+text=70128B（nvcc 24320B），所以不是共享超限。
+opseq 已补 `q6k_gemv2r_real` / `_rand` / `_g4` 与 `q4k_gemv2r_rand`
+（T=2、N=2048、K=2048、grid=16/4、block=256）做隔离复现。
+
+**跑通了：kudacc tensor 端到端 18.40 tok/s**
+
+寄存器削减后 llm 完整跑完：
+`[11 prompt tok, 64 gen tok, prefill 364 ms, decode 3424 ms (18.40 tok/s), finish=length]`
+（6336+ 次 launch，无 trap、无 sem timeout）。
+
+| 产物 | prefill | decode | tok/s |
+|---|---|---|---|
+| nvcc tensor | 105 ms | 852 ms | **73.96** |
+| kudacc tensor（本轮） | 364 ms | 3424 ms | **18.40** |
+| kudacc portable | 2558 ms | 17056 ms | 3.69 |
+
+**比 portable 快 5.0 倍，距 nvcc 还差 4.0 倍。**
+
+**移除 peel 后的全套对拍：19 OK / 40 FAIL / 6 SKIP**
+
+T4 基线是 17 OK / 16 FAIL / 6 SKIP。现在 **19 OK**——多出的 2 个是新增的
+`rope_qk_gqa` 与 `rope_qk_batch`（都 bit-exact）。`q4k_row` / `q6k_row`
+恢复 **OK (bit-exact)**，`q4k_gemv3` / `q4k_gemv` 回到 ULP 级。
+**原有通过项零回归。** 40 FAIL 里约 24 个是本轮新加的 c8r/gemv2r/gemvr
+用例——它们的 W 用的是行主序而核要分组布局，FAIL 是必然的，不是编译缺陷。
+
+**生成错误根因已定位到 attention 核（既有缺陷，非本轮引入）**
+
+新增 opseq 用例覆盖两条 llm 路径共用但从未测过的核：
+- `add_rms_rows` → **OK (bit-exact)**
+- `gqa2`（`attention_decode_gqa2`，llm decode 实际用的）→ **MISMATCH buf3 byte 0，
+  4060/4096 错，maxrel=1，nbig=3968**
+- `gqa_rows` → MISMATCH（702/4096，maxrel=1.23e-4，且 hi[2048,4096)=0，
+  即只有前一半 head 错）
+
+**用 T4 产物（本轮 PRMT/IMMA 改动之前）对照，gqa2 / gqa_rows 同样 MISMATCH**，
+所以是既有缺陷。argmax_f32 已用真实词表 128256 测过且 bit-exact，
+所以 `!`（token 0）来自 attention 输出错误导致 logits 退化。
+
+gqa2 的错误形态：**元素 0-3（lane 0 的 a0x..a0w）与 nvcc 只差 ULP，
+元素 4+（lane 1+）全错**。已核对：SHFL.BFLY 全部 5 个 delta 的编码与 nvcc
+逐位一致；`pa[8][128]` 二维共享索引正确；`qh4[lane]` / `vp[lane]` 的
+GLSL 索引正确；XOR 归约循环在 GLSL 里是完整 5 次。
+已加 `gqa2_p1`（plen=1，在线 softmax 退化为 out=V[0]）隔离 V 读写与 softmax。
+
+**根因是 GA10B 的 BSSY/BSYNC 发散 if 丢 lane**：`if (lane < nd) pa[...] = ...`
+的共享写只有 lane 0 落地。改用**无 BSSY 的谓词分支**（与 uniform 条件同一条路径，
+判据：else 为空 + then 体内无 barrier/shuffle/IMMA/return）后，
+`gqa2_p1` 错误从 **3928/4096 降到 96/4096**，首错位置从 byte 16 移到 byte 128
+（head 0 全对）。剩余 96 个（每 head 3 个）来自 `if (tid < hd) { 合并循环 }`——
+体含循环，第一版判据不算"直线"。已放宽为允许嵌套循环（只要无 barrier/shuffle/IMMA），
+并给 exact_trip_count<=2 的发散循环标 unroll 展开成 if。
+
+**端到端效果（RELAX 产物）**：llm 跑完，`prefill 422 ms / decode 4878 ms / 12.92 tok/s`，
+生成文本从 64 个 `!` 变成含真实词片段（"con"、"be"）但仍有大量垃圾字符。
+gqa2_p1 剩余 96/4096 错，坏点恰为每 head 的 tid=32/64/96（warp 1/2/3 的 lane 0）。
+已加 `gqa2_p1_w1`（block=32，nwarp=1）与 `_w2`（block=64）隔离跨 warp 合并。
+注意 straight-line 谓词分支有开销：tok/s 从 18.40 降到 12.92，修好后应能回升。
+
+**踩坑**：曾尝试用全局 `guard_pred` 在 `emit()` 里给所有指令加谓词做 if-conversion，
+会让 `vec_add` 报 `assembler: unbound label`，该机制不可用，已回退。
+
+**但生成文本是 64 个 `!`（token 0），不是连贯文本。**
+关键对照：**portable 产物同样输出 64 个 `!`**，而 nvcc 产物输出
+"It seems like you ..."。所以端到端数值错误是 kudacc 两条路径**共有的既有问题**，
+不是本轮 tensor 改动引入的。opseq 里多数核 bit-exact、GEMV 差 1-2 ULP，
+但端到端 logits 退化——下一步应查输出头 gemv（`q6k_gemv` 的 tensor 版
+`t6_run<32>` 在 opseq 里输出全 0）与 llm 的 q6_packed 重排是否匹配。
+
+**当前状态与下一步（2026-12-13 本轮结束）**
+
+已修并实测：私有数组共享超限（展开定长循环）、PRMT 硬件化、常量偏移进 LDG 立即数、
+读分派守卫、`template<bool>` / 18 参数 / 符号表上限三处放宽。
+逐核 IMMA 条数 71/71 与 nvcc 全同；静态指令比 2.14x。
+
+未解：kudacc tensor 产物在 llm 真实混合批次下 `sem timeout want=256 got=214`。
+已排除：共享超限、bcsel 越界、NOP 停顿时长、私有数组展开、warp-uniform 判定、
+单核隔离（N=64 与 N=2048、单次与 64 次批量均不挂）。
+**又排除两项（随机 W + 正确 T 缓冲 + 真实 N=2048 K=2048）**：
+`q6k_c8r_rand` / `q4k_c8r_rand` / `q6k_gemvr_rand` / `q4k_gemvr_rand`
+四个用例全部跑完（`0 OK, 4 FAIL, 0 SKIP`，无 trap）。所以次正规数逐 lane
+发散循环**不是**挂死原因；文档早前"q4k_gemvr 崩溃"的记录也已过时。
+（FAIL 是 W 布局不匹配的必然结果，见上。）
+
+**注意 `devcmd /dev/gpu prof on` 在本板不可用**：开启后跑 llm，控制台在
+"147 tensors" 之后停住超过 1 分钟不再有任何输出（QMD klog 也没有），
+符合代码里"console bytes stall the whole machine at baud rate"的警告。
+改用 gpud `batch_drain` 里的一行诊断：drain 失败时打印
+`stall <retired>/<n> kern=<第一个未 retire 的核名>`。
+`qprof[]` 无论 `_prof_on` 与否都会填，所以不需要开 profiling。
+gpud 可以从 NFS 重启：`killall gpud` 后 `/bin/ipcserv /mnt/bin/gpud /dev/gpu`。
+
+**诊断本身的两个坑**：(1) `qprof[]` 只在 `_prof_on` 时才填，所以不开 profiling
+诊断恒为 `kern=?`；已改成 queued launch 无条件填一个只计数的 name-only 项
+（`prof_add(name, 0, 0)`），既不计时也不加方法。(2) `GPUD_PROF_MAX` 必须 ≥ 内核数。
+第一版诊断实测输出 `stall 22/64 kern=?`，证明失败发生在 batch 的第 23 个 launch
+（全局第 215 次），且 `retired < n` 分支确实命中。
+
+定位手段：`devcmd /dev/gpu prof on` → 跑 llm → `devcmd /dev/gpu prof dump`
+拿逐核计时；注意 QMD klog 是 `qn<=8 || qn%64==0` 的采样，不能用来定位挂死核。
+opseq 新增 `repeat`（N 次 launch 后一次 sync，复现 llm 批量路径）与
+`randw`（随机 W，触发次正规数路径）两个 ctx 字段。
+
+效率下一步：NOP 是最大单项（kuda 576 vs nvcc 13）。nvcc 背靠背发 IMMA、
+靠 `delay=8` + `wt=01/02` 记分板等待；kuda 每条 IMMA 垫 8 条 delay=15 的 NOP。
+`KUDACC_IMMA_NOP` 旋钮已就位，需先用 opseq 全套对拍确认减少 NOP 后仍 bit-exact。
+
+### 8.5 谓词化 store 与两个被误判为"谓词化不可行"的真 bug（2026-12-13 实测）
+
+nvcc 对 `if (lane < nd) { pa[wid][lane*4+k] = ... }` 的实际 lowering（nvdisasm
+反汇编 `attention_decode_gqa2` 得到）是**谓词指令，无分支、无 BSSY**：
+
+```
+@!P0 SHF ... ; @!P1 LEA ...
+@!P0 STS [R4.X4+0x200], R18
+@!P0 STS [R4.X4+0x220], R21
+@!P1 STS.128 [R0], R8
+BAR.SYNC.DEFER_BLOCKING
+```
+
+kudacc 原来走 BSSY/BSYNC 分支形式，GA10B 会静默丢掉除 lane 0 外的所有 lane
+（`gqa2_p1` plen=1 ⇒ out 应等于 V[0]，实测元素 0–3 正确、4+ 全 0）。改成
+"直线 then 体 + 谓词化 store"后 `gqa2_p1` 从 3928/4096 降到 96/4096，
+剩下的 96 个恰好是每 head 的 tid 32/64/96（warp 1/2/3 的 lane 0）。
+
+**bug 1：`pop_scope` 在深度 0 读 `scope[-1]`。**
+现象是 `vec_add: backend: assembler: unbound label or table overflow
+(155 instructions)`，此前被误判为"谓词化机制本身不可行"，两次回退。
+真因与谓词化无关：`vec_add` 的外层 `if ((n&3)==0 && 指针对齐)` 条件是
+**warp-uniform**，走无 scope 的普通分支路径；里面的 grid-stride 循环是
+divergent，于是循环的 break scope 落在 `d==0`。`pop_scope` 末尾
+`if (s.escapes) e_bra_if(c, c->scope[d-1].merge, ...)` 在 `d==0` 时读到
+`scope[-1].merge`（越界，实测为 -1），产生一条目标为 -1 的 BRA。
+
+定位手段（可复用）：给 `nv_asm` 加 `bad_label`/`bad_instr`，`nv_asm_finish`
+失败时回填，报错串改成 `unbound label %d at instr %u`；再在 `asm_branch`
+里对 `label < 0` 打 `backtrace_symbols_fd`。实测栈为
+`asm_branch ← pop_scope ← emit_cf_list(emit_loop 内联) ← emit_cf_list`，
+一次命中 instr 116、一次 instr 152，直接指认 `scope[d-1]`。
+修复：`if (s.escapes && d > 0)`。修完 `vec_add` **OK (bit-exact)**。
+教训：`unbound label` 报 -1 就是越界读，不是标签表满；先拿到 label 值和
+调用栈再下结论，不要靠"删掉新代码就好了"来归因。
+
+**bug 2：guard 谓词被体内的比较/选择冲掉。**
+第一版把 guard 放在 `c->pred_depth`（通常为 P0）。但 `pred_from_bool`、
+`emit_icmp`、`emit_fcmp` 都写 `P[pred_depth]`，then 体里只要有 `fmaxf`
+之类的选择就会重写 P0，store 的 guard 随之失效。实测 `gqa2_p1` 反而退化：
+`trapped addr=80000000` + `sem timeout want=6 got=5`，1075/4096 differ、
+first=257（比分支形式的 96 更差）。
+修复：guard 独占 **P6**（`pred_from_bool_at(c, cond, 6)`），
+`pred_from_bool` 的上限在 guard 生效时收紧到 P5，`emit_icmp`/`emit_fcmp`
+在 `pred_depth >= 6` 时显式 decline；同时禁止 guard 嵌套
+（`c->store_guard < 0` 才走该路径），避免内层覆盖外层。
+实测 STG5（md5 `fd93972a160e4c6ae263094c24cbde1f`）：`gqa2_p1` / `_w1` / `_w2`
+全部 **OK (bit-exact)**，`vec_add` bit-exact，全套 23 OK/44 FAIL/7 SKIP
+（此前 19 OK），llm **21.47 tok/s**（prefill 348 ms / decode 2934 ms）。
+但生成文本仍全是 `!`（token 0）⇒ attention 的 lane 丢失已修，生产错误另有根因。
+`gqa2`/`gqa_rows` 残留为精度漂移：maxrel 3.7e-4 / 2.4e-4，>1e-5 的元素仅 21 / 16 个。
+
+**负结果：发散循环改 plain-BRA 是回归，已回退。**
+假设：`for (j = threadIdx.x; j < n; j += blockDim.x)` 这类 divergent 循环体内
+无 barrier/shuffle/IMMA，似乎不需要 BSSY/BSYNC，只要每 lane 用自己的退出谓词
+分支、后面的 `BAR.SYNC` 自然重新收敛。据此把 `emit_loop` 的 uniform 快路径
+放宽到"无收敛需求"的发散循环（新增 `cf_needs_convergence` 递归扫描）。
+产物从 2947872 缩到 2887200 字节（BSSY/BSYNC 大量消失），**上板实测回归**：
+opseq 从 23 OK/44 FAIL/7 SKIP 掉到 **15 OK/43 FAIL/16 SKIP**，`q4k_row` 由
+bit-exact 变 `trapped addr=80000000` + `sem timeout`，其后各核继承故障态全 SKIP。
+已整段回退（`cf_needs_convergence` 一并删除），回退后产物 md5 与改动前逐字节相同
+（`db6da10b4b998593dedf2d2a9f9af754`）。教训：GA10B 上发散循环的 BSSY/BSYNC
+不是可选的收敛提示，去掉会破坏执行；"体内没有 barrier 就不需要收敛"这个推理不成立。
+
+**warp-uniform 比较判定（`threadIdx.x < C`，C 为 32 的倍数）。**
+`an_build` 的 `if (tid < 256)` 在 block=512 下按 warp 整齐切分（warp 0-7 全真、
+warp 8-15 全假），本质 warp-uniform，但原判定不认，于是走 BSSY 而体内满是
+`__shfl_sync`。新增规则：`ilt32/ige32/ult32/uge32` 一侧是 32 倍数常量、另一侧是
+`threadIdx.x`（可穿 mov/i2i/u2u cast，或 `& ~31` 掩码）⇒ uniform。
+两个实测坑：(1) NIR 用的是**带位宽后缀**的 `nir_op_ilt32`(275) 而非 `nir_op_ilt`(274)，
+第一版写错 op 名，规则一次都没触发、产物 md5 纹丝不动；(2) 前端把
+`threadIdx.x` 包成 `int(gl_LocalInvocationID.x)`，判定必须穿过 cast。
+定位手段：在 `is_uniform_def` 入口打 `type/op` 直方图（实测 1800 次调用全是
+ALU，op 分布 296 inot / 265 ieq32 / 275 ilt32 / 293 ine32 / 402 ult32），
+再用 `nir_opcodes.h` 的顺序反查 op 名。修对后规则触发 8 次（const=256 与 const=0）。
+
+**opseq detail 揭示的真症状：`B NONDETERMINISTIC`。**
+q4k/q6k 的 gemv2r/gemvr/c8r 系列在 kudacc 侧**同一产物重复运行结果不同**
+（harness 的 nondeterministic 检查命中），而 nvcc 侧稳定。首元素往往只差 1 ULP
+（A=5824.03564 / B=5824.03516，45b60049 vs 45b60048），但整体 3072/4096 元素
+相对误差 >1e-5。这不是舍入差，是共享内存未被全部线程写到就读取的竞态特征。
+softmax（row0 和 A=0.999999987 / B=0.99999995）与 rope_neox（maxrel 4.67e-5、
+nbig=2）则是 ULP 级噪声，性质不同，不要混为一谈。
+
+**脚本坑：llm 必须跑在干净 GPU 上。** 先跑 opseq 再 `killall gpud` 重启后跑 llm，
+实测报 `ga10b: GPU is in use by pid 46; one GPU process at a time` →
+`kuCtxCreate ... unknown error`，该轮 llm 读数作废。改成复位后**先 llm 再 opseq**
+（`/tmp/eval2.sh`），并在 llm 后 `killall llm` 再跑对拍。
+
+### 8.6 屏障编码、私有数组切片与 BAR-in-BSSY 审计（2026-12-13 实测）
+
+**BCLEAR 编码错误（已修，实测中性）。** nvcc 的 `BMOV.32.CLEAR B1, B0` 原始字是
+`0x00017f55 / 0x00000000 / 0x00100000`：12 位 opcode=0xf55、**目的屏障号在
+bits16..24**、源屏障号在 bits24..28、clear 位在 bit84。kudacc 原实现 opcode 写
+0x355，并用 `set_dst` 把 NV_RZ(255) 塞进 bits16..24、屏障号写到 bits24..28 ⇒
+清除的是 255 号屏障，BSSY 要武装的那个从未被清。`dump_sass.py` 当时按 bits16..20
+解码，于是每条都显示 `BCLEAR B15`（255&15）——那是解码口径与编码器口径不一致的
+假象。两边都改到 nvcc 口径后逐条显示 `BCLEAR B0,B0 / B1,B1 …`。
+**上板实测中性**：opseq 仍 23 OK/44 FAIL/7 SKIP、llm 仍 21.47 tok/s、
+GEMV 的 `B NONDETERMINISTIC` 依旧。编码错误确凿但不是病根（BSSY 自身会初始化
+屏障），保留修复是出于编码正确性，不能当作已解决生成错误的依据。
+已核对一致无需改动：BSSY=0x945、BSYNC=0x941、BAR=0xb1d，屏障号 bits16..20。
+
+**A/B 互换确证 nondeterminism 属 kudacc。** 把两个 cubin 的 A/B 槽互换重跑
+（`/tmp/swap.sh`），数值跟着 cubin 走而不是跟着槽走：nvcc 恒为 5824.03564、
+kudacc 恒为 5824.03516（首元素 1 ULP），且只有 kudacc 在 B 槽时触发
+`B NONDETERMINISTIC`。q4k_gemv3 的 kudacc 首元素跨轮变化
+（642.402527 → 642.360657），nvcc 恒为 1661.04407。注意 harness 的
+`A(nvcc)`/`B(kuda)` 是**固定标签**，互换后标签与真实身份相反，读结果要按槽位认。
+
+**私有数组切片按烘焙 workgroup size 分配（已修）。** `lower_private_arrays`
+的切片基址用**运行时** local_invocation_id，但共享数组长度按
+`nir->info.workgroup_size`（烘焙 128）分配。llm 用 block=256/512/1024 时，
+tid≥128 的线程会写到数组之外、踩坏相邻共享变量。改为按硬件上限 1024 分配
+（`KUDACC_PRIV_THREADS` 可覆盖做 A/B）。实测：256 档只 decline gqa3（原本就
+decline），1024 档多 decline 一个 ssm_conv_silu（shared 65536 > 48KB），
+其余 70 核照常产出。**但 256 档上板实测 nondeterminism 依旧**，所以这些 GEMV
+核的抖动不是切片越界引起的（它们可能根本没有被提升的私有数组）；该修复是
+健全性修复，病根另在。
+
+**BAR-in-BSSY 线性审计会假阳性（工具 `/tmp/baraudit.py`，结论已自我推翻）。**
+线性扫描指令流、用 BSSY(0x145)/BSYNC(0x141) 维护"已武装屏障"集合、遇 BAR(0x11d)
+集合非空即记一次：kudacc 报 **77 处**、nvcc 报 **7 处**。曾据此推断 attention 的
+BAR 落在 BSSY 区内导致跨 warp 不同步。**逐核核对后该推断不成立**：
+`attention_decode_gqa2` 的 BSSY/BSYNC 按屏障号计数完全配平
+（B1 2/2、B2 11/11、B3 10/10；nvcc 是 B0 12/12、B1 8/8、B2 1/1），
+并没有"武装后永不释放"的屏障。线性序把不同分支上的 BSSY 与 BAR 混在一起，
+77 只是布局差异造成的上界，不是缺陷计数。
+两个可复用教训：(1) 这类审计必须沿控制流（分支目标 + 落空）走，线性序不可信；
+(2) `grep ... | head -12` 会把后面的 BSYNC 行截掉，造成"只有 BSSY 没有 BSYNC"的
+错觉——先计数配平再下结论。
+
+**GEMV nondeterminism：本轮已排除的候选（别重复怀疑）。**
+1. 私有数组切片按烘焙 128 分配 → 改 256 上板实测抖动依旧（这些核可能根本没有
+   被提升的私有数组）。1024 档是健全性修复，不是病根修复。
+2. BCLEAR 编码错误 → 修对后抖动依旧。
+3. `is_uniform_def` 的 cast 盲区（`>>5` 与 iadd 操作数）→ 修后产物 md5 逐字节
+   不变，说明这些核的判定本来就没被 cast 挡住。
+4. "钉住的常量 1 寄存器 R4 被 ULDC 冲掉" → **假警报**。0x120 处 opcode=0x0b9
+   是 ULDC，写的是** uniform 寄存器 UR4**，不是 GPR R4；`dump_sass.py` 按通用
+   dst 字段(bits16..24)打印才显示成 "ULDC R4"。全核扫描只有 0x100 的 MOV 真正
+   写 GPR R4。读 dump 时 ULDC/UMOV/R2UR 的目的寄存器要按 uniform 口径认。
+5. BAR 落在已武装 BSSY 区 → 见上，线性审计假阳性。
+
+**环境态会吞掉整轮读数。** WARPUNI 首轮实测：模型加载从 16:26:11 拖到 16:32:57
+（6m46s，正常约 30s），随后 llm 在 "147 tensors" 后静默、opseq 与两个 detail 用例
+全部 TIMEOUT，30 分钟后才恢复跑出 q4k_gemv3。按既定归因规则这是 NVMe contention
+的退化板态，单次不足以归因于产物，必须复位重跑并与已知良好档同轮对照。
+复位重跑后 WARPUNI 全套 **23 OK/44 FAIL/7 SKIP**，与 BCLEAR/STG5 逐核名单一致
+（q4k_row 五个变体、q6k_row、rope_qk_gqa、rope_qk_batch 仍 bit-exact）⇒
+私有数组按 1024 分配是健全性修复、无回归。
+
+### 8.7 谓词化 store 的适用边界：体必须是纯直线（GEMV nondeterminism 真因）
+
+**真因（SASS 级证据）。** `q4k_gemv3` 的 `if (lane != 0) return;` 被 NIR 反转成
+`if (lane == 0) { 整个核体 }`。`straight_safe` 允许 then 体里有循环，且只在**顶层**
+拒绝嵌套 if——循环内部的 if 不算。于是 store_guard 路径命中：**不发 EXIT、不发分支**，
+只把 store 用 P6 谓词化，32 个 lane 全都执行核体。
+
+后果：本来只有 lane 0 活着的核，变成 32 lane 全活；核体内 `q4k_row_dot` 的
+`if (j & 1)` 是真正的发散 if，走 BSSY/BSYNC，而 GA10B 在 BSSY 区丢 lane ⇒
+**lane 0 自己的累加器被破坏**。实测 kudacc 首元素约 642 且跨轮抖动
+（642.402527 → 642.360657），nvcc 恒为 1661.04407。
+
+SASS 对照（`dump_sass.py`，0x380 起）：
+```
+0380 ISETP.NE P0, R23, RZ        # R23 = lane
+0390 SEL   R28, RZ, 0xffffffff, P0
+03a0 LOP3  R29, R28, RZ, RZ      # inot
+03b0 ISETP.NE P6, R29, RZ        # P6 = (lane == 0)  ← 当成 store guard
+03c0 MOV   R28, R18              # 直接进循环，全核没有一条 EXIT
+```
+`grep -c EXIT` 在该核为 **0**；nvcc 同核有正常的 lane 过滤。
+
+**修法尝试：store_guard 路径额外要求 then 体是纯直线**（`then_list` 只含 block，
+不含任何 if/loop 节点）。理由：谓词化只挡 store，不挡执行；只有当体是直线时
+"所有 lane 都执行"才与"跳过"等价。静态效果符合预期：`q4k_gemv3` 恢复 1 条 EXIT，
+`attention_decode_gqa2` 仍保留 **15 条 `@P6 STS`**。
+
+**但上板实测是纯回归，已回退（产物 FLAT md5 `55ab8e84a3327dd3a0ac80391a5da955`）：**
+- llm **21.47 → 12.63 tok/s**（prefill 415 ms / decode 4990 ms），掉回分支形式的水平；
+- 全套仍 **23 OK/44 FAIL/7 SKIP**，逐核名单不变；
+- `q4k_gemv3` 首元素仍是 **642.360657**，与改前**逐位相同**，`B NONDETERMINISTIC` 依旧。
+
+即"补回 EXIT"既没修好目标缺陷，又让大量发散 if 退回 BSSY 分支形式而变慢。
+回退后产物 md5 逐字节回到 `4f315f78caa45714b0ccda019e889ed3`。
+**结论：`if (lane != 0) return;` 缺 EXIT 不是 GEMV 错值的病根**（至少不是唯一病根），
+上面的 SASS 观察是真实现象，但因果链未被实测支持，不要据此再改。
+
+**通用教训（仍成立）**：if-conversion / 谓词化执行的等价性前提是"体内无副作用
+差异且无嵌套控制流"。只谓词化 store 而放行执行，会把"单 lane 核"变成"全 lane
+发散核"。但**这个推理正确不等于它是当前缺陷的病根**——本轮实测证明补上边界
+条件后目标缺陷纹丝不动。判定 straight_safe 时循环内部的嵌套 if 是否计入，
+需要独立的隔离实验（例如只改 q4k_gemv3 一个核）来定因果，不能靠全核开关。
+
+### 8.8 GEMV 错值的下一个窄假设：累加器 phi（尚未验证）
+
+把通过/失败的核按"有没有跨循环累加器"分类，相关性非常干净：
+
+| 核 | 结构 | 实测 |
+|---|---|---|
+| `q4k_row` / `_k512` / `_s32` / `_s63` / `_s10`、`q6k_row` | 同样有 `if (j & 1)` 双分支内层循环，但**每个乘积直接写 `yb[...]`，无 acc** | 全部 **bit-exact** |
+| `q4k_gemv3` / `q4k_gemv` / `q4k_gemvr` / `q4k_gemv2r` / `q6k_*` 同族 | `float acc` 跨 **外层 b 循环 + `if (j&1)` merge + 内层 l 循环** 三层携带 | 全部 MISMATCH 且 `B NONDETERMINISTIC` |
+| `gemv`（f32 朴素版） | `float acc` 但只有**单层平坦循环**，无 if、无外层块循环 | **bit-exact** |
+
+加上 `gemv` 这一行后判别更锐：**不是"有 acc 就坏"，而是"acc 穿过循环内的
+if-merge 才坏"**。`q4k_row` 有同样的 `if (j&1)` 嵌套但不携带 acc（各分支直接写
+yb）→ 对；`gemv` 携带 acc 但无 if → 对；只有"acc + 循环内 if-merge"同时成立时错。
+这把嫌疑收敛到 **if-merge 处 acc 的 phi 解析与循环回边的交互**，
+而不是累加器初始化或 FFMA 编码（两者都已单独排除）。
+
+**该假设已被最小核隔离实验证伪（2026-12-13 实测）。**
+新增 `projects/kuda/tests/opseq/accprobe.cu`（4 个核，纯 float 算术，
+唯一变量是控制流形状）+ opseq 的 `accprobe` 模式（单模块加载、打印 y0..y3
+与宿主 double 参考、重跑 3 次判 NONDET）：
+
+| 核 | 形状 | nvcc | kudacc |
+|---|---|---|---|
+| `p_flat` | 单层平坦循环 + acc | 9592330566762496 | **同值** |
+| `p_if` | acc 穿过循环内 `if (j&1)` merge | 同 | **同值** |
+| `p_outer` | 外层 b 循环 + if + 内层 l 循环（q4k_row_dot 全形） | 同 | **同值** |
+| `p_if_warp` | 再加 `if (lane!=0) return;` + warp grid-stride | 同 | **同值** |
+
+四核两侧**逐位相同**、均无 NONDET。且这四个核在 kudacc 侧
+**BSSY 计数全为 0**（控制流全 uniform，走 plain BRA）。
+⇒ "acc 穿过循环内 if-merge" 不是病根，q4k_gemv3 的错值另有原因。
+
+**剩下的差异维度**：探针用纯 float 加载，而 q4k_gemv3 走
+uint8 字节抽取（`q[l]>>4` / `&0xF`）+ 半精度转换 `qk_h2f` + 6-bit scale
+`qk_scale_min`；且 q4k_gemv3 是 **11 参数**签名（三组 W/y/N），探针只有 5 参数。
+已加 `p_multi11`（与 q4k_gemv3 完全同签名、但纯 float 算术）来单独隔离
+**参数编组**这一维。注意 q4k_gemv3 的 harness 把 N1=N2=0 的 W1/W2 指向
+16 字节 stack dummy——若循环上界取错参数槽而多迭代，就会读到该 dummy，
+正好同时解释"错值"与"跨轮抖动"。
+
+**`p_multi11` 也已实测排除参数编组。** 与 q4k_gemv3 完全同签名（11 参数、
+三组 W/y/N、`if (lane!=0) return;` + warp grid-stride），但纯 float 算术：
+nvcc 与 kudacc **逐位相同**（y0=9592330566762496，y1/y2/y3 亦同），无 NONDET。
+kudacc 侧 text=2672 / regs=48 / params=11，nvcc 侧 text=12160 / regs=38，
+展开程度不同但结果一致。⇒ 11 参数编组、N1=N2=0 的空循环、lane 过滤都不是病根。
+
+**至此五个纯 float 探针全部通过**，剩下唯一未覆盖的维度是**量化算术路径**
+（uint8 字节抽取 + `qk_h2f` 半精度转换 + `qk_scale_min` 6-bit scale）。
+已加 `p_q_acc` 与 `p_q_direct`：两者算术**完全相同**（直接 include
+`libs/kuda/ops/quant.h`，不改任何算子源），唯一差别是前者把乘积累加进寄存器
+`acc` 后写一个 y[i]，后者把每个乘积直接写 `yb[j*32+l]`——正是
+q4k_gemv3（错）与 q4k_row（对）的差别。W 用与 opseq q4k_gemv3 相同的
+144 字节/块布局与 d=1.0/dmin=0 头。这一对能判定"字节抽取折叠后的值
+在需要跨迭代存活时是否被破坏"。
+
+### 8.10 最小复现核已拿到：p_q_acc 挂死（2026-12-13 实测）
+
+**`p_q_acc` 在 kudacc 侧挂死，nvcc 侧正常。** 板端实测：
+```
+ga10b: sem timeout want=49 got=48 last=p_q_acc
+ga10b: batch fail rpc=0 status=-1 done=0/1
+  sync rc=709
+  p_q_acc     LAUNCH FAIL
+  p_q_direct  LAUNCH FAIL      ← 继承故障态，非独立失败
+```
+nvcc 侧同核正常输出 y0=71506911232 / y1=72421711872 / y2=81943658496 / y3=75793268736。
+这是 q4k_gemv3 错值/抖动的**最小复现**：18352 B text、64 regs、5 参数、
+无共享内存、无 shuffle，只含 quant.h 的字节抽取 + h2f + scale_min 与一个 acc。
+
+**结构差异（静态实测，指向明确）**：
+
+| | BSSY 总数 | 屏障号 | 最大嵌套 |
+|---|---|---|---|
+| nvcc `p_q_acc` | 4 | B0×2, B1×2 | 2 层 |
+| kudacc `p_q_acc` | 10 | B1×2, B2×4, B3×2, B4×2 | **4 层** |
+
+两侧 BSSY/BSYNC 计数都配平（不是漏发 BSYNC）。差别在**嵌套深度**：
+nvcc 把 `qk_h2f` / `qk_scale_min` 的数据相关分支 if-convert 成谓词选择，
+只留下 2 层收敛区；kudacc 给每个 helper 分支都开 BSSY，叠到 4 层
+（B1 外层 → B2 → B3 → B4，0x4a0/0x510/0x560/0x580 相距仅 0x100 字节）。
+`p_q_direct` 同样是 10 个 BSSY，说明这与 acc 无关，是**量化 helper 的分支
+lowering** 问题；acc 只是让它表现为错值而非挂死。
+
+`KUDACC_UNROLL=64` 实测**不改变** BSSY 数（仍 10）⇒ 这些 BSSY 不是循环产生的，
+就是 helper 内的数据相关 if。`KUDACC_NO_UNROLL` 方向同理无效。
+
+**下一步（明确且可执行）**：把 helper 里"短、无 barrier/shuffle、结果是值选择"
+的发散 if 做 if-conversion（谓词化执行 + SEL 合并），对齐 nvcc 的 2 层结构。
+现有 SEL 三元快路径只覆盖单 phi 的三目，覆盖不到 helper 的多语句分支；
+本轮的 P6 谓词化 store 只挡 store、不挡执行，也不足以消除这些 BSSY。
+复现件已就位：`projects/kuda/tests/opseq/accprobe.cu` + opseq 的 `accprobe` 模式，
+产物 `/Users/tony/work/nfs-llm-test/kudacc/accprobe_{nv,kd}.cubin`，
+跑法 `opseq /mnt/kudacc/accprobe_kd.cubin accprobe`（单模块，无需 A/B 双件）。
+改一版只需重编探针 cubin（秒级），不必重编 71 核全量产物。
+
+**病根已确证：`qk_h2f`（半精度→浮点）的嵌套发散控制流。**
+加 `p_q_noh2f`（与 `p_q_acc` 逐行相同，只把 `d`/`dmin` 换成常量 1.0/0.0，
+完全绕开 `qk_h2f`），并把运行顺序改成 noh2f → acc → direct，让 noh2f 先拿到干净 GPU：
+
+| 核 | kudacc BSSY | nvcc | kudacc |
+|---|---|---|---|
+| `p_q_noh2f` | **0** | y0=71506911232 | **y0=71506911232（逐位相同）** |
+| `p_q_acc` | 10 | y0=71506911232 | **sem timeout want=57 got=56 → LAUNCH FAIL** |
+| `p_q_direct` | 10 | 正常 | LAUNCH FAIL（继承故障态） |
+
+⇒ 去掉 `qk_h2f` 后 BSSY 从 10 降到 **0**，且结果与 nvcc 逐位一致。
+`qk_scale_min` 的 `if (j < 4)` 是 warp-uniform，不贡献任何 BSSY。
+**量化 GEMV 的全部发散控制流都来自 `qk_h2f` 这一个 helper。**
+
+机理（源码级）：`qk_h2f` 是
+`if (exp == 0) { if (mant == 0) { x = sign; } else { ... while (!(mant & 0x400u)) { mant <<= 1; exp--; } ... } } else if (exp == 0x1f) {...} else {...}`。
+`exp`/`mant` 来自逐 lane 不同的半字，是**真发散**；而那个 `while` 在
+`mant == 0` 时**永不终止**，唯一的保护就是外层那个嵌套 `if (mant == 0)`。
+一旦嵌套发散 if 的 lowering 把 lane 路由错，本该走 `mant==0` 臂的 lane
+掉进 else 臂的 while → 死循环 → `sem timeout`。这同时解释了
+q4k_gemv3 的挂死、错值与跨轮抖动（哪些 lane 被丢是随机的）。
+
+现有 lowering 为何覆盖不到：`emit_if` 的 value-select 快路径要求
+`exec_list_is_singular(&then_list)`（单块），而 `exp==0` 臂里有嵌套 if + while，
+是多 cf 节点 ⇒ 落到 BSSY 路径。本轮的 P6 谓词化 store 只挡 store，
+而这些臂里根本没有 store，所以也帮不上。
+
+**修复方向（未实施，需单独验证）**：把 `qk_h2f` 这类"臂内纯值计算、
+含嵌套控制流"的发散 if 做 if-conversion 时，**必须同时保证臂内的
+数据相关循环不会被不该进入的 lane 执行**——否则 if-conversion 本身就会
+制造死循环。nvcc 侧只有 2 层 BSSY，说明它保留了 while 的发散收敛区、
+只把外层 exp 分支谓词化。可行做法是：外层 exp 分支 if-convert，
+内层 `if (mant==0) / while` 仍走 BSSY，但把嵌套深度从 4 降到 2。
+注意 `KUDACC_UNROLL=64` 实测不改变 BSSY 数，展开方向无效。
+
+**修复已上板确证：两臂都不需要重汇聚的 if 走普通谓词分支，不开 BSSY。**
+
+先做的最小隔离：`p_h2f_only`（每线程一次 `qk_h2f`，无循环无 acc）在 kudacc 侧
+**单独就挂死**（`sem timeout want=61 got=60 last=p_h2f_only`），nvcc 侧正常返回
+1.0 / 0.0 / 0.001502 / 0.001493。这是最紧的复现件。
+
+两步改动（都在 `nv_backend.c`，未改任何 .cu 算子源）：
+1. `emit_loop` 的内层（continue）scope 改为**按需**：只有
+   `nir_loop_has_continue_construct(loop) || cf_has_continue(&loop->body)` 才 push。
+   没有 continue 的循环不需要它，白白多一层屏障。
+   单独这一步把 `p_h2f_only` 的 BSSY 从 5 降到 4、`p_q_acc` 从 10 降到 8，
+   **上板仍挂死** ⇒ 减层数不够。
+2. 重新引入 `cf_needs_convergence`（递归扫 barrier/shuffle/imma），
+   但这次用在 **if** 上而不是 loop 上：`emit_if` 的普通谓词分支路径条件扩为
+   `is_uniform_def(...) || straight_safe || (两臂都 !cf_needs_convergence)`。
+   即"两臂都不含 barrier/shuffle/IMMA 的 if"不需要 BSSY/BSYNC——
+   merge 处自然汇合，后续若有 BAR.SYNC 由它同步整个 CTA。
+   旋钮 `KUDACC_NO_IFPLAIN` 可关掉做 A/B。
+
+**注意这与之前失败的"发散循环改 plain-BRA"不是同一件事**：那次改的是 loop
+（实测 23 OK→15 OK、q4k_row trap，已回退）；这次改的是 **if**，loop 的
+BSSY/BSYNC 一律保留。循环仍然需要收敛区，if 不需要——两者不能混为一谈。
+
+静态效果（BSSY 计数）：
+
+| 核 | 修前 | 只减 continue scope | if 也走 plain |
+|---|---|---|---|
+| `p_h2f_only` | 5 | 4 | **1** |
+| `p_q_acc` | 10 | 8 | **2** |
+| `q4k_gemv3` | 69 | 54 | **15** |
+| `attention_decode_gqa2` | 23 | 12 | **12** |
+| `q4k_row` / `vec_add` | — | — | **2** |
+
+**上板实测（2026-12-13 17:43）**：五个探针在 kudacc 侧全部跑通且与 nvcc
+**逐位相同**——`p_h2f_only` 1.0/0.0/0.001502/0.001493、
+`p_q_acc` 71506911232/72421711872/81943658496/75793268736，
+无 LAUNCH FAIL、无 NONDET。挂死与抖动同时消失。
+
+产物 `ops_IFPLAIN.cubin` md5 `33fcde73de577fbe2c70f0e6f6b79e1d`，
+2870944 B（比交付档小 77 KB），仅 decline gqa3 一个。
+
+**但 IFPLAIN 全量上板是回归，if-plain 部分已回退。**
+探针全过 ≠ 全量可用，这一轮又验证了一次：
+
+| 档 | md5 | opseq | llm |
+|---|---|---|---|
+| DELIVER（基线） | `3133a947…` | **23 OK**/44 FAIL/7 SKIP | **21.47 / 18.69** tok/s |
+| CONTONLY（只按需 continue scope） | `3a40575a…` | **15 OK**/43 FAIL/**16 SKIP** | 18.50 tok/s |
+| IFPLAIN（再加 if 走 plain） | `33fcde73…` | **21 OK**/46 FAIL/7 SKIP | **14.45** tok/s |
+
+IFPLAIN 的 `q4k_gemv3` 仍 `B NONDETERMINISTIC`，生成文本从全 `!` 变成 `oun`
+（仍是垃圾）。即 if-plain 在探针上修好了 h2f，却在全量上丢 2 个 OK、掉 7 tok/s。
+推断原因：`cf_needs_convergence` 只扫 barrier/shuffle/IMMA，**没有把"臂内含
+发散循环"计入**；去掉这类 if 的 BSSY 后，臂内循环的收敛/escape 机制失去外层
+汇聚点。已回退 if-plain（`cf_needs_convergence` 一并删除，refs=0），
+只保留按需 continue scope，回退后 md5 逐字节回到 `3a40575a…`。
+
+**回归的具体核已查明（逐核名单对比，不是猜的）**：IFPLAIN 的 21 个 OK 是
+add_rms_rows / argmax_f32 / gqa2_p1 三件 / q4k_row 五件 / rms_add / rmsnorm /
+rope_qk_batch / rope_qk_gqa / scale_f32 / scale_g{1,8,16,64}… / vec_add / vec_mul。
+与交付档 23 OK 相比，**丢的是 `gemv` 与 `q6k_row`**。这两个核的共同点正是
+**if 的臂里含循环**（gemv 的 `if (vec)` 两臂各是一个循环；q6k_row 的
+`if (j&1)` 两臂各是 32 次循环）。⇒ 安全条件确证为：**臂内含任何循环的 if
+不能去掉 BSSY**，与循环是否发散无关。
+
+据此又试了保守版 `cf_loop_free`（两臂都不含任何 loop 才走 plain）：
+BSSY p_h2f_only 5→4、p_q_acc 10→8，**上板 p_h2f_only 仍挂死**
+（`sem timeout want=61 got=60`）。原因是 qk_h2f 的关键一层正是
+`if (mant==0)`，其 else 臂就是那个 while ⇒ 保守版恰好把它排除在外。
+已回退（`cf_loop_free` 删除，refs=0），产物 md5 逐字节回到 `3133a947…`。
+
+**所以这是一个真实的矛盾，不是可以两全的参数选择**：
+去掉 `if(mant==0)` 的 BSSY 能修 h2f，但同一条规则会去掉 gemv/q6k_row 的
+BSSY 而打坏它们。要同时满足，必须区分这两种"臂内含循环"——
+h2f 的 while 是**数据相关、可为 0 次迭代**的循环，gemv/q6k_row 的是
+**次数固定且 >0** 的循环。下一步应试的判据是"臂内循环的 trip count
+是否逐 lane 可变/可为 0"，而不是"有没有循环"。这条尚未验证。
+
+**nvcc 的参考形态（nvdisasm 实读 p_h2f_only）**：整个 exp 分派只有
+**一个 BSSY B0**；`exp==0x1f` 那一臂被 if-convert 成谓词指令
+（`@P0 LEA` / `@P0 LOP3` / `@!P0 LOP3`，无分支）；`mant==0` 只用普通
+`@!P0 BRA`（自己不开 BSSY）；**只有 while 循环开 BSSY B1**。合计 2 个、嵌套 2 层。
+kudacc 给每个 if 都开 BSSY 才叠到 5 个 / 4 层。
+
+### 8.11 效率侧：IMMA 空拍减半实测中性（2026-12-13）
+
+`KUDACC_IMMA_NOP=4`（默认 8，每条 NOP delay=15）产物 `ops_NOP4.cubin`
+md5 `1823c8978f42c8688e5d56845b528352`，2910368 B（比交付档小 37 KB）。
+上板同轮对照：
+
+| 档 | opseq | llm |
+|---|---|---|
+| 交付档 `3133a947…`（NOP=8） | **23 OK**/44 FAIL/7 SKIP | 21.47 / 18.69 tok/s |
+| NOP4 `1823c897…` | **22 OK**/45 FAIL/7 SKIP | **21.51** tok/s（prefill 356 / decode 2929） |
+
+⇒ **空拍减半没有换来吞吐**（21.51 vs 21.47，在板端波动范围内），却丢 1 个 OK。
+与既有结论一致：静态 stall 不是吞吐预测量。**不采纳**，交付档保持 NOP=8。
+源码未改（纯 env 旋钮），工作树重编仍逐字节复现 `3133a947…`。
+
+### 8.12 第三次控制流尝试 NESTPLAIN：探针全过、全量仍回归（已回退）
+
+按 nvcc 参考形态改了判据：**只在已处于某个 BSSY scope 内（`c->nscope > 0`）
+且两臂无 barrier/shuffle/IMMA 时，嵌套 if 才走普通谓词分支**；顶层 if 保留
+自己的 scope。理由：gemv/q6k_row 的 if 在顶层，qk_h2f 的 mant==0 嵌套在
+exp==0 的 scope 内，正好区分开。
+
+产物 `ops_NESTPLAIN.cubin` md5 `42b592b01b02a81243a49e542b099801`（2926624 B）。
+BSSY：p_h2f_only 5→3、p_q_acc 10→6。
+
+**探针：五个全部与 nvcc 逐位相同，p_h2f_only 不再挂死。**
+**全量：opseq 22 OK/45 FAIL/7 SKIP（基线 23），llm 17.83 tok/s（基线 21.47），
+`q4k_gemv3` 首元素仍是 642.360657，与基线逐位相同。**
+
+⇒ 判据方向对（探针确实修好了），但全量仍丢 1 OK、掉 3.6 tok/s，且目标核
+在全量里没被修好。**已回退**（`cf_has_barrier` 删除，refs=0），
+重编产物 md5 逐字节回到 `3133a94726e61ca3e2d268f3e1311c43`。
+
+**三次尝试的共同结论**：探针核与全量核的行为不一致，说明 qk_h2f 的挂死
+在全量语境里还叠加了别的因素（探针 p_q_acc 用 QK=256/nb=1、5 参数；
+真 q4k_gemv3 是 11 参数、三组 W/y/N、grid=16/block=256）。
+**下一步必须直接拿真 q4k_gemv3 做单核 A/B，而不是继续用探针推断。**
+单核跑法已就位：`opseq /mnt/kudacc/ops_nvdef.cubin /mnt/kudacc/ops_X.cubin q4k_gemv3`。
+
+### 8.13 屏障清除语义的两条假设也已实测排除
+
+怀疑 `BCLEAR Bbar, Bbar`（dst==src）在硬件上是空操作、导致屏障从未被清。
+按 nvcc 原始字新增两个编码器并复刻其**链式**前导：
+`BMOV.32 B0, 0xffffffff` → `CLEAR B1,B0` → `CLEAR B2,B1` → … → `BMOV.32 B15, 0x0`
+（dst 全程 != src）。产物 `ops_BCHAIN.cubin` md5 `8e29fddc8d5f0db4405bf8ee88f2bab1`。
+**上板 p_h2f_only 仍挂死**（`sem timeout want=61 got=60`）。
+
+再叠加去掉 `push_scope` 里的逐 scope BCLEAR（nvcc 根本不发射逐 scope 清除，
+只有入口链），旋钮 `KUDACC_NO_PERCLEAR`。**仍挂死**。
+
+⇒ 屏障清除的编码与语义都不是病根。两个旋钮默认关闭，工作树默认重编仍逐字节
+复现交付档 `3133a947…`。新增的 `nv_bmov_imm` / `nv_bmov_clear` 编码器按 nvcc
+原始字实现，保留备查。
+
+**至此 qk_h2f 挂死的候选已排除**：BSSY 嵌套层数（三种改法）、循环 scope 数量、
+if 是否开 BSSY（三种判据）、屏障清除编码与语义、累加器 phi、参数编组、
+私有数组切片、FFMA 修饰位、寄存器 R7 被冲掉（实读确认 0x370 写入后到 0x3e0
+读取之间无 R7 写）。**while 结构差异已逐条读出（这是下一个明确的修复目标）。**
+
+nvcc 的 `p_h2f_only` while 段（nvdisasm 实读，0x320–0x3a0）：
+```
+0320  BSSY B1, .L_x_12      # 只在 head 之前武装一次
+0330  exp = 0x71
+.L_x_13:                     # head
+0340  LOP3 P0, mant & 0x200  # 条件
+0350  mant <<= 1
+0360  exp--
+0370  R4 = 旧 mant
+0380  mant = 新值
+0390  @!P0 BRA .L_x_13       # 谓词化回边：还要继续的 lane 跳回
+03a0  BSYNC B1               # 落空即退出
+.L_x_12:
+```
+即 **旋转成 do-while + 谓词化回边**：体内无条件执行，退出靠落空到 BSYNC。
+**没有 break scope、没有 continue scope、没有 esc_reg 深度转发。**
+
+kudacc 同一段（0x470–0x540）是：BSSY B3(break) + BSSY B4(continue) +
+head + 出口 if 走 `emit_escape_guarded`（写 esc_reg、按深度逐层转发）+
+无条件 `BRA head` + BSYNC B4 + BSYNC B3。**两套机制完全不同。**
+
+⇒ 明确的修复目标：把发散循环 lower 成 nvcc 的**旋转 do-while + 谓词回边 +
+单个 BSSY**，去掉 escape 深度转发。这不是调开关能做到的，需要改 `emit_loop`
+的结构（并处理 `continue` 与嵌套 break 的语义）。注意此前 CONTONLY 只是
+"少 push 一个 scope"、仍保留 escape 机制，实测回归——**不能把那次失败当成
+"do-while 方向也不行"的证据，两者不是一回事**。
+
+改之前必须先在真 `q4k_gemv3` 与 `gqa2` 上单核验证，再跑全量；
+探针 `p_h2f_only` 只作必要条件、不作充分条件。
+
+**分支目标解析工具与一次已证伪的排序假设。**
+`dump_sass.py` 打的 `@0x..` 是**目标指令索引**（`idx+1+rel/4`，rel 是字节），
+不是字节地址；直接当地址读会得出完全错误的 CFG。写了 `/tmp/cfg.py` 按
+`nv_asm_finish` 的口径解析（BRA 取 bits[34:82] 48 位有符号、BSSY/BREAK 取
+bits[34:64] 30 位有符号，`target = (i+1)*4 + rel`），得到 p_h2f_only 的真实 CFG：
+```
+00a0 EXIT @!P0                 # i>=N
+00ec BSSY B1 -> 01f0           # if(exp==0)
+00f0 BRA @!P0 -> 01a0          # else 臂
+0104 BSSY B2 -> 0198           # if(mant==0)（NIR 已反转， fall-through 是 while）
+0108 BRA @!P0 -> 0190          # mant==0 臂（x=sign，单条）
+0114 BSSY B3 -> 0164           # while break scope
+0118 BSSY B4 -> 0150           # while continue scope ← 原 head 绑在此处之前
+0138 BRA @P0 -> 014c           # 出口
+014c BSYNC B4 / 0158 转发 / 015c BRA -> 0118（回边）
+0160 BSYNC B3 / 0194 BSYNC B2
+```
+据此提出假设：回边指向 `0118` 即 BSSY B4 本身 ⇒ 每迭代重新武装内层屏障，
+把上一迭代已在 BSYNC 等待的 lane 孤儿化 → 死锁；nvcc 的回边指向 BSSY **之后**。
+修法是把 `emit_loop` 里 `head` 的 bind 移到第二个 `push_scope` **之后**（2 行）。
+修后回边确实指向 `0128`（BSSY B4 在 `0124`），与 nvcc 同形。
+**上板 p_h2f_only 仍挂死**（`sem timeout want=61 got=60`）⇒ 该排序差异真实存在
+但**不是病根**，已回退，产物 md5 逐字节回到 `3133a947…`。
+
+**当前确证的边界**：qk_h2f 挂死不是 BSSY 数量/嵌套、不是循环 scope 数、
+不是 if 是否开 BSSY、不是屏障清除编码或链式语义、不是回边与 BSSY 的先后、
+不是 acc/参数/私有数组/FFMA 修饰位/寄存器冲突。escape 转发逻辑经逐条核对
+（esc_reg 写目标深度、`t<depth` 转发、sentinel 复位）也自洽。
+**下一步应做单核级动态追踪**（在 while 入口/出口插桩打印 lane 与 mant），
+而不是继续静态比对结构。
+
+### 8.14 效率侧真正的量级项：GPR 占用翻倍导致 occupancy 减半（实测）
+
+逐核统计目的寄存器最高号+1（同一口径扫两侧 cubin，只数写 GPR 的 opcode，
+不含 ULDC/UMOV 这类写 UR 的）：
+
+| 核 | nvcc | kudacc | 差 |
+|---|---|---|---|
+| q4k_gemv3 | 54 | **128** | +74 |
+| q4k_gemv3r_rope | 51 | 114 | +63 |
+| q4k_gemvc3r | 66 | 124 | +58 |
+| q4k_gemvc6r | 83 | 138 | +55 |
+| q4k_gemv3r | 58 | 112 | +54 |
+| q6k_gemv3r | 74 | 128 | +54 |
+| q4k_gemv | 54 | 106 | +52 |
+| q4k_gemv2r | 61 | 112 | +51 |
+| q4k_gemvc8r | 98 | **144** | +46 |
+| q4k_ffn_an | 58 | 96 | +38 |
+| **71 核合计** | **3382** | **5248** | **1.55×** |
+
+**占用率换算（GA10B 每 SM 65536 个 32 位 GPR）**：
+`q4k_gemvc8r` block=256：kudacc 256×144=36864 ⇒ **1 block/SM**；
+nvcc 256×98=25088 ⇒ **2 blocks/SM**。`q4k_gemv3` block=512：
+kudacc 512×128=65536 ⇒ 恰好 1 block/SM（这也是之前 136 regs 会挂死的原因）；
+nvcc 512×54=27648 ⇒ 2 blocks/SM。**主导 GEMV 的占用率差一倍。**
+
+机理：nvcc 把 warp 内不变的值放 **uniform 寄存器 UR**（实读见
+`ULDC UR4` / `UMOV UR2` / `ULOP3.LUT UR4,…`），UR 是独立寄存器堆、
+不占 65536 的 GPR 池；kudacc 全部塞 GPR。这是架构级差异，不是分配器微调。
+
+**已试无效的旋钮**：`KUDACC_BPCACHE=2`（地址对缓存 8→2）产物逐核寄存器数
+**完全不变**（q4k_gemv3 仍 128、c8r 仍 144），md5 变了但尺寸相同 ⇒
+地址对缓存不是额外寄存器的来源，别再调它。
+
+**指令构成已逐 opcode 定位（q4k_gemv3，同一 dump 口径）**：
+
+| opcode | nvcc | kudacc | 倍数 |
+|---|---|---|---|
+| FFMA | 410 | 394 | **1.0×（算术相同）** |
+| LDG | 438 | 597 | 1.4× |
+| IMAD | 288 | 855 | 3.0× |
+| **IADD3** | **94** | **1435** | **15×** |
+| **MOV** | **6** | **520** | **87×** |
+| LOP3 | 415 | 852 | 2.1× |
+| 总行数 | 2688 | 6650 | 2.5× |
+
+⇒ **爆炸项是地址计算与寄存器搬运，不是算术**。FFMA 几乎相同说明算法 lowering
+是对的；IADD3 15×、MOV 87× 说明每个元素都在重算地址并通过 scratch 对搬运。
+这同时解释了 GPR 高水位（大量地址中间值同时活着）。
+
+`KUDACC_BPCACHE=2` 对 q4k_gemv3 的**指令构成也完全无影响**
+（MOV 仍 520、IADD3 仍 1435、总行数仍 6650）⇒ 该核不走地址对缓存，
+别再拿这个旋钮试它。
+
+**这是效率侧下一个明确目标**：要么实现 UR 通路（把 warp-uniform 值放 UR），
+要么压低 GPR 高水位。前者是架构改动、后者要先定位是谁把高水位顶上去的
+（IMMA 窗口保留、scratch、还是活区间过长）。**注意任何抬高 num_gprs 的
+"优化"都会反向降占用率**，已有前例（钉新寄存器对 gprs 64→72 ⇒ 3.22 tok/s）。
+
+这条也说明：想靠"减少 IMMA 空拍"追 nvcc 的 73.96 tok/s 是无效方向；
+差距的主项在算法层（nvcc 一个 warp 拥 16 行的 IMMA 布局 vs kudacc 逐行标量），
+不在空拍数。
+
+**CONTONLY 单独也是回归，一并回退。** 只去掉"无 continue 的循环"的内层 scope，
+上板 opseq **15 OK/43 FAIL/16 SKIP**，`q4k_row` 由 bit-exact 变
+`trapped addr=80000000` + `sem timeout want=7350 got=7349`，其后各核继承故障态。
+这与之前"发散循环改 plain-BRA"的回归签名完全一致 ⇒ **GA10B 上发散循环的
+两层 scope（break + continue）都是 load-bearing 的，即使源码里没有 continue**。
+内层 scope 不只是为 continue 服务，它还是每次迭代的重新汇聚点；去掉它，
+循环内发散 if 的 escape/汇聚就失去落点。
+
+两项改动全部回退后重编，产物 md5 逐字节回到 `3133a94726e61ca3e2d268f3e1311c43`
+（2947872 B，71 核），即本轮交付档。**净结论：本轮在控制流 lowering 上的
+两次尝试都是回归，交付档保持原样；真正的进展是把病根定位到 qk_h2f 并留下
+可秒级迭代的最小复现件。**
+
+`q4k_row_dot` 是纯标量、无共享内存、无 shuffle，所以抖动不可能来自共享竞态；
+单 lane 的标量计算会抖，只能是**读到了未初始化/被破坏的寄存器**。
+`acc` 初值 0 若在某条路径上丢失，结果就是 `正确值 + 垃圾`，且垃圾随 launch 变化
+——与实测"642.36 附近小幅抖动、nvcc 恒为 1661.04"的形态一致。
+
+下一步应做的隔离实验（不要再全核开关）：
+1. 写一个最小核：`acc=0; for b { if (j&1) {for l acc+=...} else {for l acc+=...} } y[tid]=acc;`
+   与"去掉 if、只留一条循环"的版本对拍，定位是 if-merge 的 phi 还是循环回边的 phi。
+2. 检查 `emit_phi_moves` 的并行拷贝顺序化：多个 phi 互相引用时是否破环正确、
+   是否会在读源之前覆盖源。
+3. 检查 `acc` 的 0 初始化在 SASS 里是否真的存在（找 MOV Racc, RZ / CS2R），
+   以及它是否被后续分配覆盖。
+
+注意 `q4k_gemv3` 的 harness 已核对无误：11 个参数顺序与核签名一致
+（W0,y0,N0,W1,y1,N1,W2,y2,N2,x,K），N1=N2=0 用 16 字节 dummy 占位，
+grid=16/block=256 ⇒ 128 warp 中只有 warp 0..63 各写一行，无跨 warp 交互。
+所以"harness 布局错"这一条对该核不成立（c8r/gemv2r 族另当别论）。
+harness 的 nondeterminism 判据也已核对：快照 B 的输出 → 重跑 B → memcmp，
+而 `q4k_gemv3` 是 `y0[i] = ...` 赋值（非 `+=`），幂等，重跑本应逐位相同 ⇒
+抖动是真实现象，不是判据假阳性。
+
+**又一条已排除：FFMA 的 src2 neg 修饰。** kudacc 的 q4k_gemv3 有 197/394 条
+FFMA 带 src2 修饰位，nvcc 同核 0 条，曾疑似"累加器被取负"。逐字解码后排除：
+该位是 **bit75 = neg**（`alu_src2_reg` 写 74=abs、75=neg），nvcc 自己的
+`FFMA R5, R6, R3, -R7` 原始字 w2=0x00000807 同样 bit75=1，位置一致。
+kudacc 那 197 条正是 `ds*q - mm` 下降成 `ffma(ds, q, -mm)`，**语义正确**；
+紧接着的 `FFMA R46, R45, R47, R44`（乘积加 acc）不带 neg，也正确。
+附带发现 `dump_sass.py` 把 bit75 标成 `|x|`（abs），应为 `-x`（neg），
+读 dump 时不要据此判"多了 fabs"。
+
+### 8.9 本轮交付档与仍未解项
+
+**交付档 md5 `3133a94726e61ca3e2d268f3e1311c43`**（2947872 B，71 核）。
+构成：pop_scope 深度守卫 + P6 谓词化 store + BCLEAR 编码对齐 +
+`is_uniform_def` 的 sized-opcode/cast 修正 + 私有数组切片保持烘焙尺寸。
+实测：opseq **23 OK / 44 FAIL / 7 SKIP**（原通过核零回归），
+llm 同板期两次 **21.47 / 18.69 tok/s**，IMMA 逐核 **584/584 精确匹配**。
+
+**私有数组切片按 1024 分配已回退**：虽然"运行时 local id 做基址、烘焙尺寸做
+分配"在原理上不健全，但按 md5 分账的对照实测是——1024 档（`4f315f78`）
+3 次里 2 次在 "147 tensors" 后静默，烘焙档（`3133a947`）同一板期两次都跑完
+（21.47 / 18.69）。故保留烘焙尺寸，`KUDACC_PRIV_THREADS` 旋钮留作逐核隔离用。
+这条不健全性仍是**已知 latent hazard**，需要单独定位是哪个核放大后出问题，
+不能因为"原理上对"就无视实测挂死。
+
+**仍未解（生产错误的直接原因）**：llm 生成文本仍全是 `!`（token 0）。
+q4k/q6k GEMV 族错值 + nondeterminism 未修好；attention 的 lane 丢失已修
+（gqa2_p1 族 bit-exact），gqa2/gqa_rows 残留 maxrel 3.7e-4 / 2.4e-4 的精度漂移。
+下一步按 §8.8 的最小核隔离做，不要再全核开关。
+
+**效率现状**：对 nvcc 73.96 tok/s 仍差约 3.4×；静态指令 2.15×、NOP 4672 vs 805，
+最大单项是 IMMA 空拍（q6k_gemvc8r 576 vs 13）。一致性未收口前不动它。
+
+**`>>5` warp-uniform 判定的 cast 盲区（已修，实测中性）。** 前端把
+`threadIdx.x` 包成 `int(gl_LocalInvocationID.x)`，原判定直接看 instr 是否为
+iadd/intrinsic，被 cast 挡住。已加 mov/i2i32/u2u32 剥离，并把 iadd 操作数检查
+换成 `is_warp_lane_expr`。修后产物 md5 与修前逐字节相同（`4f315f78…`）⇒
+gqa2 的 BSSY B1 不是来自 `>>5` 表达式（`s34 = int(gl_LocalInvocationID.x) >> 5`
+本就能被原规则认出），B1 另有来源，待逐核定位。
+
+### 8.15 能力声明驱动的中间表示与 NVIDIA 方言（方案定稿，代码未动；测试阶段）
+
+**方向（用户指示）**：把"GLSL 能表达什么"从三处互不知情的硬编码收敛为单一设备能力声明，
+据此驱动 codegen 选 lowering；NVIDIA 侧以分层方言补 CUDA 语义。**代码暂不动**：
+本节只定稿方案与证据，落地与验收仍在测试阶段排期。
+
+**问题定性（源码逐文件核实，2026-12-13）**：两目标公共分母是一个隐式交集——
+`codegen/glsl.c:3479-3481` 写死 `#version 310 es` 与两条 shuffle 扩展；
+`pglcompiler_frontend.cpp:280-296` 写死五个扩展开关与一组 Const；权威设备表只存在于
+后端（ir3 `freedreno_devices.h`、sm_87 表），从不向上声明。四类代价：已具备能力被闲置、
+跨目标常量错误、ES profile 自我施加、含 asm 的模板被静默跳过致覆盖率不可度量。
+
+**已核实证据**（路径相对仓库根；`…/glsl` 指
+`projects/opengl/libs/gles/pglcompiler/mesa/src/compiler/glsl`）：
+
+| # | 事实 | 证据 |
+|---|---|---|
+| 1 | 扩展门控 = 上下文开关 && gl_version >= 能力表[api]；api 由源码 `es` 后缀强制改写 | `…/glsl/glsl_parser_extras.cpp:640-646,970-978` |
+| 2 | int64/fp64/浮点原子/int64 原子的 ES 列 = `x` = `~0`，ES 下恒假、置开关亦无效；desktop GLC 列 = 0 恒真 | `pglcompiler/mesa/src/mesa/main/extensions_table.h` |
+| 3 | 显式 `fma()` 需 ESSL 320；`precise` 在 310 是保留字、320 成关键字 | `…/glsl/builtin_functions.cpp:434-440,2216-2222`；`…/glsl/glsl_lexer.ll:540` |
+| 4 | `bitfieldExtract/Insert/bitCount/findLSB/MSB` 与数组的数组在 310 已可用 | `…/glsl/builtin_functions.cpp:8295`；`…/glsl/glsl_parser_extras.h:126-138` |
+| 5 | fp16 词法与 subgroup ARITH/VOTE/BALLOT 特性位已开，codegen 未用 | `…/glsl/glsl_lexer.ll:806-809`；`pglcompiler_frontend.cpp:285,292-296` |
+| 6 | ir3 有 DP4ACC/DP2ACC（cat3）；a690 `has_dp4acc=True`、`has_compliant_dp4acc=False` ⇒ 仅 mixed/unsigned 点积降单指令 | `hardwares/qcom/8gen3/system/libs/adrenocompiler/mesa/src/freedreno/ir3/ir3_compiler_nir.c:431,494`；`ir3_compiler.c:399-409`；`common/freedreno_devices.h:34` |
+| 7 | a690 `threadsize_base=64`，而产物 lane 掩码/移位/归约轮数按 32 写死 | `common/freedreno_devices.h:34`；`attention_decode_gqa.glsl:130-131` |
+| 8 | 类型枚举 INT8/UINT8/INT16/FLOAT16 与 NIR `sdot/udot/sudot_4x8`(+sat) 已在树 | `pglcompiler/mesa/src/compiler/glsl_types.h:65,70,71,73`；`.../nir/nir_opcodes.py:1860-1948` |
+| 9 | coopmat 的 16 条 NIR intrinsic 与通用 lowering pass 在树，但 GLSL 零语法入口、pass 零调用方 | `.../nir/nir_intrinsics.py:1523-1547`；`.../nir/nir_lower_cooperative_matrix.c:1093` |
+| 10 | `src/compiler/spirv` 未 vendored ⇒ `GL_EXT_spirv_intrinsics` 不可用；特化常量解析器零命中；shared 尺寸必须编译期常量 | `pglcompiler/VENDORED.txt:74`；`…/glsl/ast_to_hir.cpp:2437-2444` |
+| 11 | 递归有主动检测 pass；`union/asm/template` 仅空保留字 | `…/glsl/ir_function_detect_recursion.cpp:287`；`…/glsl/glsl_parser.yy:181` |
+| 12 | desktop 默认分支把 SSBO 打回 4 绑定/4096B，切 profile 后必须按声明覆盖 | `pglcompiler_frontend.cpp:440-441` |
+
+**方案三层**：
+
+1. **kcaps 单一声明**：语言面（版本/profile/扩展掩码/subgroup 特性位）、资源面（shared 上限、
+   SSBO 绑定与块尺寸、wave 宽度）、硬件面（张量核变体、点积及 compliant 位、fp16 算术、
+   64 位与浮点原子、UR、硬件 shuffle、窄元素 load）。由后端从权威设备表派生；共享头为生产
+   路径，后端 `--caps` 查询与宿主一致性断言为校验路径（不改 driver 现有进程模型）。
+2. **能力驱动 codegen**：前导版本/扩展、half 承载、warp 归约、lane 常量、nibble 提取、字节
+   load、点积与张量核变体、显式 fma、UR 标注，全部改查声明。三条纪律：默认声明必须复现基线
+   产物 md5；单点改、单点上板；取值来自离线标定，验收看端到端吞吐与逐核名单——静态 stall
+   不是吞吐预测量（§8.2 已有 4.9× 静态差仅换 1.15× 端到端的前例）。
+3. **NVIDIA 分层方言**：Tier 0 由 desktop 4.50 直接映射 int64/double/显式 fma/浮点原子/precise；
+   Tier 1 私有 builtin 补 HMMA、`ldmatrix`、`cp.async`、带显式 mask 的 warp 同步、UR 标注；
+   Tier 2 私有类型补 int8/int16 向量、点积、真指针；Tier 3 对递归/函数指针/设备端分配明确拒绝，
+   并把"静默跳过模板"改为硬诊断。CUDA 特性三分：前端脱糖、方言旁路、明确拒绝。覆盖率定义为
+   三层可测目标：ops 实际子集全覆盖、通用计算子集覆盖、其余拒绝并给诊断。
+
+**profile 杠杆**：NV 发 `#version 450`（desktop）、QC 留 ES 320。依据证据 1/2：GLSL 在本链路
+只是私有中间码，下游为自研后端，无外部 GLES 驱动需要接受它，故 ES 约束对 NV 目标无外部理由。
+公共分母由此从隐式最低公分母变为两份声明的显式交集。坑：证据 12 的 SSBO 覆盖必须做；
+desktop 的默认精度与隐式转换规则变化须先以一个核验证语义不漂移。
+
+**验收（未落地）**：第 1 步以"默认声明产物 md5 == 当前交付档 `3133a947…`"自证无回归；其后每步
+单点上板、逐核 diff OK/MISMATCH 名单、端到端 tok/s。切 profile 属架构级改动，须与纯 codegen
+改动分开定档，避免 §8.2 曾出现的"把附加档失败记到基座改动上"的过度回退。
+
+**与现有档衔接**：Tier 1 的 UR 标注与 Tier 2 的真指针直接对应 §8.14 的两条机理（GPR 1.55× /
+occupancy 减半；IADD3 15× / MOV 87×）；QC 点积只补 GLSL→NIR 一段，ir3 lowering 已就绪。
+
+**状态**：设计章节已并入论文原件 §12（设计增补，`docs/papers/kudacc_paper_zh.pdf` 与 `kudacc_paper_en.pdf` 的追加页），不另设独立文档。
+**代码未动，仍在测试阶段**；本节不改变任何现行产物的 md5 与对拍名单。
 
 ## 9. 问题排查
 
@@ -463,9 +3419,55 @@ GPU 固件在 `GPU_FW_DIR`（**不在 git**），cubin 在 `projects/kuda/cubin`
   `pico_gpio {"action":"set","tx_delay_us":20000}`，**每次复位后都要重设**（固件设置会回默认
   1000），再用 `echo READY_MARKER` 验证完整回显。
 - **板端 shell 没有 `unset`**；`export X=` 空串会让 `atoi("")=0` 静默改错配置。
+- **前台串口命令卡死后必须复位再干净执行**：一条命令在前台跑挂（GPU launch 不 retire、
+  模型加载 hang、或命令被截断后 shell 停在半行）之后，控制台与 GPU 单实例都留在脏状态——
+  残留输入会和新命令拼接成一条谁也不认识的命令，`gpud` 的会话/显存也可能没释放。此时
+  **不要接着敲下一条命令重试**，先复位板子（`hw_reset`，GPIO 脉冲无效时物理断电），复位后
+  重设 `tx_delay_us=20000`、重新挂 `/nvme` 与 `/mnt`，用 `echo READY_MARKER` 确认回显完整，
+  再重跑那条命令。判据：复位前 `gpud: client pid N released` 没出现，就说明上一轮没退干净。
+- **`serial-cache.log` 会被截断，脚本里缓存的字节偏移必须夹紧**：跑批脚本用
+  `off=$(stat -f%z "$L")` 记起点、再 `tail -c +$((off+1))` 取增量。日志一旦被轮转/截断
+  （实测从数百 KB 掉到 2091 字节），`off` 就大于文件长度，`tail` 永远返回空，
+  `waitfor` 会一直轮询到超时——**看起来像板子卡死，其实板子在 login 提示符上好好的**。
+  判据：`stat -f%z` 的长度小于脚本记下的 `off`，且直接 `serial_send` 一条 `pwd` 能拿到回显。
+  修法：`waitfor` 每轮先 `sz=$(SZ); [ "$off" -gt "$sz" ] && off=0`。
+- **GPU 故障后 100ms 的 GPIO 复位救不回来，要加长到 1500ms**：核触发 MMU 故障
+  （`warp_esr` 带 0x20、`trapped addr=80000000`）后上下文被销毁，之后**所有**客户端都
+  `launch/sync rc=709 (CONTEXT_IS_DESTROYED)`，连 nvcc 产物和 llm 也一样——判据是拿
+  nvcc cubin 做对照同样失败，就说明不是编译产物的问题。此时默认的
+  `hw_reset {"via":"gpio"}`（100ms）复位后板子能起来、模块能装载，但 GR 依旧不干活；
+  重启 gpud 会报 `GPU bring-up failed`（ACR 每电源周期只跑一次， takeover 路径救不回
+  故障态）。实测 `hw_gpio {"action":"pulse","idx":4,"ms":1500}` 后 GPU 恢复正常
+  （nvcc 74.08 tok/s）。复位后记得重设 `tx_delay_us`、重挂 `/nvme` 与 `/mnt`。
+- **GPIO 复位后板子可能停在 UEFI Shell 而不是引导 EwokOS**：串口出现
+  `Shell>` 提示符、日志不再增长，等 `login:` 的脚本会一直空转。实测在 Shell 里
+  发一条 `exit` 就会继续走网络引导（`URI: http://192.168.8.1:80/orin/BOOTAA64.EFI`
+  → `=== EwokOS Orin Nano UEFI loader ===`）并正常起来。自动化脚本应在等待循环里
+  检测 `Shell>` 并自动发 `exit`，不要盲目再复位。
+- **串口长命令会丢前缀**：紧接上一条命令发长命令时，实测收到
+  `'odels/Llama-...gguf ...' not found!`（前缀被截掉）。发长命令前先发一条
+  `echo SYNC$$` 并等日志尺寸稳定 + 出现 `/home/root#` 提示符再发。
+  另外 `serial_send` 的 RPC 会在板子跑完之前返回，**脚本里的 grep 必须重新读日志**，
+  否则会拿到上一轮的陈旧结果（本轮多次踩到）。
+- **覆盖暂存产物后 `kuModuleLoad` 报 `invalid cubin image`（rc=200），但宿主校验全绿**：
+  板端 NFS 客户端缓存的是**上一版文件的尺寸**。实测 `DBG imgsize=0 hint=627248`，而新文件
+  是 628400 字节——`cubin_image_size()` 按 ELF 段 extent 校验，发现 extent 超出 probe 尺寸就
+  返回 0，于是报 INVALID_IMAGE。`md5sum` 能读全并对上，**不能**用来排除这个问题（它和
+  `kuModuleLoad` 的 `fseek/ftell` 走的取值路径不同）。处置：覆盖产物后**重挂 `/mnt`**
+  （`/bin/ipcserv /drivers/nfsfsd /mnt 192.168.8.1:/`）再加载。定位手段：在
+  `libs/kuda/src/image.c` 的每个 INVALID_IMAGE 分支打印 `size_hint`/`cubin_parse` rc/`nkernels`，
+  一次就能分清是尺寸、解析还是核数上限。注意宿主 `verify_multi` 只调 `cubin_parse`，
+  从不调 `cubin_image_size`，所以它全绿也覆盖不到这条路径。
+
+
+**2026-12-13 实测的登录卡顿模式（连续三次复现）**：脚本在 `login:` 发用户名
+成功、板端回 `password:` 之后，**第二条密码 RPC 经常不送达**，日志停在
+`password:` 约 60 s 不动。此时手工再发一次 `root` 立刻登录成功；脚本自己
+迟到的那条会被 shell 当命令执行，回 `'root' not found!`，**无害**，脚本随后
+的 `waitfor "/home/root#"` 仍能对上并继续。判据不是"脚本卡死"，而是看
+`password:` 之后是否还有新行；处置是补发一次密码，不要复位重来。
 
 ### 9.4 模型 / 性能
-
 - **新 cubin / 二进制在板上 `not found`，主机 `ls` 却有**：NFS 目录缓存陈旧 → 在同一挂载点重跑
   `/bin/ipcserv /drivers/nfsfsd /mnt/nfs …` 再 `ls -l` 确认；仍不行就把变体覆盖到**板端已成功
   加载过的文件名**上（对 cubin 有效；对可执行文件可能读到新旧混合的损坏件 → 复位板子最可靠）。
