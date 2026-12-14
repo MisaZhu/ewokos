@@ -1199,8 +1199,8 @@ static int sdext_read_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
  *
  * 32KB keeps slow SD backends fair, but caps NVMe file writes at QD1
  * small-command rate.  Machines with a fast pipelined block backend
- * override the cap via bsp_sdfsd_write_chunk() (orin.nano: 1MB, one
- * pipelined device write, sub-millisecond lock hold). */
+ * override the cap via bsp_sdfsd_write_chunk() (orin.nano: 4MB, one
+ * pipelined device write, ~1ms lock hold). */
 #define SDFSD_WRITE_CHUNK_DEFAULT (32 * 1024)
 extern uint32_t bsp_sdfsd_write_chunk(void) __attribute__((weak));
 
@@ -1433,6 +1433,14 @@ static int sdext_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
 extern char* bsp_sdfsd_cmd(int argc, char** argv) __attribute__((weak));
 extern int bsp_bootfs_writable(void) __attribute__((weak));
 
+/* Optional NVMe bring-up diagnostics: only machines whose driver retains
+ * the last init checkpoint define these (weak, NULL elsewhere), so a
+ * board whose console only shows the final error line still reports
+ * where controller init died. */
+extern int bsp_nvme_last_init_stage(void) __attribute__((weak));
+extern uint32_t bsp_nvme_last_cc(void) __attribute__((weak));
+extern uint32_t bsp_nvme_last_csts(void) __attribute__((weak));
+
 static char* sdext_cmd(vdevice_t* dev, int from_pid, int argc,
         char** argv, void* p) {
     (void)dev; (void)from_pid; (void)p;
@@ -1483,7 +1491,13 @@ int main(int argc, char** argv) {
          * PCIe owner must already be running (init starts it before the
          * rootfs selection). */
         if(bsp_nvme_init() != 0) {
-            klog("sdfsd: nvme controller init failed!\n");
+            if(bsp_nvme_last_init_stage != NULL)
+                klog("sdfsd: nvme controller init failed! "
+                        "stage=%d cc=0x%08x csts=0x%08x\n",
+                        bsp_nvme_last_init_stage(), bsp_nvme_last_cc(),
+                        bsp_nvme_last_csts());
+            else
+                klog("sdfsd: nvme controller init failed!\n");
             return -1;
         }
         _nvme_mode = 1;

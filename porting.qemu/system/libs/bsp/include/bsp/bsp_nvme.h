@@ -52,6 +52,11 @@ typedef struct {
 int32_t bsp_nvme_read_phys(uint64_t start_lba, void *buf, uint64_t buf_phys,
 		uint32_t count);
 
+/* Write from a caller DMA buffer with no bounce copy.
+ * Returns count, or negative on error / unsupported. */
+int32_t bsp_nvme_write_phys(uint64_t start_lba, const void *buf,
+		uint64_t buf_phys, uint32_t count);
+
 /* Read several extents keeping the device pipeline full across their
  * boundaries.  Returns total bytes read, or negative on error / unsupported. */
 int32_t bsp_nvme_read_sg(const bsp_nvme_sg_t *segs, uint32_t nseg);
