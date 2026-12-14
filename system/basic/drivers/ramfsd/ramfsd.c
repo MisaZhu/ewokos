@@ -245,12 +245,13 @@ static int ramfs_unlink(vdevice_t* dev, fsinfo_t* info, const char* fname, void*
     (void)p;
 
     ramfs_file_t* file = ramfs_get_file(info);
-    if(file != NULL) {
+    int res = vfs_del_node(info->node);
+    if(res == 0 && file != NULL) {
         if(file->buf != NULL)
             free(file->buf);
         free(file);
     }
-    return vfs_del_node(info->node);
+    return res;
 }
 
 /* chmod/chown (and the post-write data writeback) land here after vfsd's

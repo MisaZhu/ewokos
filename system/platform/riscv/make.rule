@@ -1,13 +1,14 @@
-AR = riscv64-unknown-elf-ar
-AS = riscv64-unknown-elf-as
+CROSS_COMPILE ?= riscv64-unknown-elf-
+AR = $(CROSS_COMPILE)ar
+AS = $(CROSS_COMPILE)as
 CCACHE := $(shell command -v ccache 2>/dev/null)
-CC = $(CCACHE) riscv64-unknown-elf-gcc
-CXX = $(CCACHE) riscv64-unknown-elf-c++
-LD_BIN = riscv64-unknown-elf-ld
+CC = $(CCACHE) $(CROSS_COMPILE)gcc
+CXX = $(CCACHE) $(CROSS_COMPILE)c++
+LD_BIN = $(CROSS_COMPILE)ld
 # ensure the output directory exists before linking (parallel-safe);
 # -m elf64lriscv: xPack ld defaults to the elf32-littleriscv emulation.
 LD = mkdir -p $(dir $@) && $(LD_BIN) -m elf64lriscv
-OBJDUMP = riscv64-unknown-elf-objdump
+OBJDUMP = $(CROSS_COMPILE)objdump
 ARCH_CFLAGS = -march=$(RISCV_MARCH) -mabi=$(RISCV_MABI)
 # rv64gc has no Zbb, so __builtin_clzll lowers to __clzdi2 from libgcc.
 # The march/mabi flags select the rv64 multilib; without them the xPack
@@ -97,6 +98,21 @@ CXXFLAGS +=  -g
 CXXFLAGS +=  -O2
 
 STL_HEADERS_STAMP = $(BUILD_DIR)/include/.stl_headers_timestamp
+
+# Cross-HW guard: objects in this tree are keyed by $(ARCH) only, but they
+# are compiled against the per-HW staged SDK (build_$(ARCH)/$(HW)/include).
+# When a different HW built here last, those objects (and their .d header
+# references into the other HW's include tree) must not be reused: drop them
+# and let the pattern rules recompile -- switching machines never needs a
+# clean.  This runs at PARSE time, not as a recipe: a recipe-time purge races
+# under -j with explicit object rules that have no stamp prerequisite (e.g.
+# dltest's plugin_many%.o), deleting objects between compile and link.  At
+# parse time no recipe has started yet, and the stale .d files are gone
+# before the -include below can pull them in.  Same-HW builds are untouched,
+# so incremental builds stay incremental.
+ifneq ($(shell cat $(ARCH)/.hw-current 2>/dev/null),$(HW))
+$(shell mkdir -p $(ARCH) && find $(ARCH) -name '*.o' -delete 2>/dev/null; find $(ARCH) -name '*.d' -delete 2>/dev/null; echo "$(HW)" > $(ARCH)/.hw-current)
+endif
 
 $(ARCH)/%.o: %.c
 	@mkdir -p $(dir $@)

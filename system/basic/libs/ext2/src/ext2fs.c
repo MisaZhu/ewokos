@@ -27,7 +27,12 @@ static uint8_t _cached_indirect_dirty = 0;
 static uint32_t _cached_indirect_block[EXT2_MAX_BLOCK_SIZE / sizeof(uint32_t)];
 
 static int32_t ext2_validate_super(ext2_t* ext2) {
-    uint32_t unsupported_incompat = ext2->super.s_feature_incompat & ~EXT2_FEATURE_INCOMPAT_FILETYPE;
+    /* RECOVER (dirty ext3 journal) is tolerated exactly like the kernel's
+     * boot reader (kernel/lib/ext2/src/partition.c): read as ext2, no
+     * journal replay.  Rejecting it dead-ended the boot after any unclean
+     * shutdown or host-side image write. */
+    uint32_t unsupported_incompat = ext2->super.s_feature_incompat &
+        ~(EXT2_FEATURE_INCOMPAT_FILETYPE | EXT2_FEATURE_INCOMPAT_RECOVER);
     uint32_t unsupported_ro = ext2->super.s_feature_ro_compat &
         ~(EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER | EXT2_FEATURE_RO_COMPAT_LARGE_FILE);
 

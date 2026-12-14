@@ -47,7 +47,9 @@ int main(int argc, char* argv[]) {
     //printf("run: %-42s ", argv[1]);
     printf("run: %s ", argv[1]);
     int ret = stat(argv[1], &buf);
-    if(ret >= 0 && buf.st_mode & X_OK){
+    /* X_OK only tests the others-execute bit (0001).  Windows-built images
+     * (mke2fs -d) come out 0770, so test any execute bit instead. */
+    if(ret >= 0 && (buf.st_mode & (S_IXUSR|S_IXGRP|S_IXOTH))){
         str_t* cmd = str_new("");
         for(int i=1; i<argc; i++) {
             str_add(cmd, argv[i]);

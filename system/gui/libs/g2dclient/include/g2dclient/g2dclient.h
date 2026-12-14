@@ -153,26 +153,32 @@ typedef struct {
    same segment and operates on it in place. the driver owns no canvas
    of its own, every request carries the canvases it works on.
    every shm segment is physically contiguous (device-reachable), so
-   hardware 2d paths can always work on its physical addresses; phy may
-   carry the resolved physical base of the segment, or 0 (the usual case)
-   to let the driver resolve it with shm_phy_addr when it first attaches
-   the segment - the driver caches the attach, so a client-side
-   translation would be a syscall per canvas per request for nothing.
+   hardware 2d paths can always work on its physical addresses. the
+   physical base is ALWAYS resolved by the driver with shm_phy_addr on
+   the first attach (and cached afterwards); phy is a security boundary,
+   not an optimization: a non-zero phy is only cross-checked against the
+   resolved base and the request is rejected on mismatch, never trusted
+   as an address for the hardware. size is likewise validated against
+   the kernel's real segment bounds on attach, so a claim reaching past
+   the segment is rejected.
    when dma == 1 the canvas lives in dma memory instead: addr is the
    buffer address returned by dma_alloc() (a vaddr in the sys_dma v
    window, mapped only into the allocator; the g2d driver mem-maps it
    on attach) and shm_id is ignored.  dma == 2 selects a byte subrange
    of a shm canvas: shm_id/size identify the whole segment, addr is the
-   byte offset, and w*h*4 describes the exposed span. */
+   byte offset, and w*h*4 describes the exposed span (offset+span is
+   bounded by the validated segment size). */
 typedef struct {
 	int32_t shm_id;
 	uint8_t dma;      /* 0: shm, 1: dma, 2: shm byte subrange */
 	uint8_t reserved[3];
-	uint32_t size;  /* segment size in bytes, must be >= w*h*4 */
+	uint32_t size;  /* segment size in bytes, must be >= w*h*4 and fit
+	                   the kernel's real segment bounds */
 	uint32_t w;
 	uint32_t h;
 	ewokos_addr_t addr; /* dma address of the buffer when dma != 0 */
-	ewokos_addr_t phy;  /* physical base of the buffer (0 = driver resolves) */
+	ewokos_addr_t phy;  /* 0, or the exact physical base the driver will
+	                       resolve (mismatch rejects); never trusted */
 } g2d_canvas_t;
 
 typedef struct {

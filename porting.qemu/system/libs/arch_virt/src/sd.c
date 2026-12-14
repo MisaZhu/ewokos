@@ -14,8 +14,12 @@ virtio_dev_t dev;
 int32_t virt_sd_init(void) {
     /* virtio_get() maps the virtio-mmio region itself (narrowed) */
     dev = virtio_get(VIRTIO_ID_BLOCK);
-        if (!dev || virtio_init(dev, (1u << 9)) != 0) {
-        slog("Virtio-blk init failed\n");
+    if (!dev) {
+        klog("virt_sd: virtio_get(BLOCK) failed\n");
+        return -1;
+    }
+    if (virtio_init(dev, (1u << 9)) != 0) {
+        klog("virt_sd: virtio_init failed\n");
         return -1;
     }
     return 0;

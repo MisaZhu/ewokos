@@ -237,6 +237,16 @@ enum {
 	 * and neither side needs cache maintenance.  Drivers must NOT invalidate
 	 * or clean DMA ranges - it is redundant work on the hot path. */
 	SYS_DMA_ALLOC_CACHED,
+
+	/* Bind the calling task/thread to a specific logical core or HMP
+	 * domain (SpacemiT K3 X100 <-> A100 switching):
+	 *   arg0 >= 0 : explicit logical core ID in [0, cores).
+	 *   arg0 == -1: least-loaded AI core (bit set in core_ai_mask).
+	 *   arg0 == -2: least-loaded regular (non-AI) core.
+	 * Cross-domain migration discards stale RVV register state so the
+	 * target core never restores mismatched VLEN registers.
+	 * Returns the bound logical core ID, or -1 on error. */
+	SYS_BIND_CORE,
 	SYS_CALL_NUM
 };
 

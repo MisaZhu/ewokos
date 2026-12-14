@@ -106,6 +106,36 @@ static void write_counts(unsigned long long lines, unsigned long long words,
     putchar('\n');
 }
 
+static ssize_t read_retry(int fd, char* buf) {
+    while(1) {
+        ssize_t n = read(fd, buf, IO_BUFSIZE);
+        if(n >= 0 || (errno != EAGAIN && errno != EINTR))
+            return n;
+        errno = 0;
+    }
+}
+
+/* Skip most of a large regular file for byte counts. Read the last block
+   instead of trusting st_size alone. If the seek lands past the actual EOF
+   or the read fails, return to the original offset and count normally. */
+static int count_file_prefix(int fd, char* buf, unsigned long long* bytes) {
+    struct stat st;
+    if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= IO_BUFSIZE)
+        return 0;
+
+    off_t start = lseek(fd, 0, SEEK_CUR);
+    off_t tail = st.st_size - IO_BUFSIZE;
+    if(start < 0 || start >= tail || lseek(fd, tail, SEEK_SET) < 0)
+        return 0;
+
+    ssize_t n = read_retry(fd, buf);
+    if(n > 0) {
+        *bytes = (unsigned long long)(tail - start) + (unsigned long long)n;
+        return 0;
+    }
+    return lseek(fd, start, SEEK_SET) < 0 ? errno : 0;
+}
+
 /* Read FD, count it, print its line and fold it into the totals.  FILE_X is the
    name to display (NULL for implicit standard input, "-" for an explicit one).
    Returns 0 on success, non-zero on a read error. */
@@ -117,13 +147,12 @@ static int wc_count(int fd, const char* file_x) {
     char buf[IO_BUFSIZE];
     int need_scan = print_lines || print_words || print_linelength;
 
-    while(1) {
-        ssize_t n = read(fd, buf, IO_BUFSIZE);
+    if(print_bytes && !need_scan)
+        err = count_file_prefix(fd, buf, &bytes);
+
+    while(!err) {
+        ssize_t n = read_retry(fd, buf);
         if(n < 0) {
-            if(errno == EAGAIN || errno == EINTR) {
-                errno = 0;
-                continue;
-            }
             err = errno;
             break;
         }

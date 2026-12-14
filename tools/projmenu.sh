@@ -93,8 +93,11 @@ fi
 # 3. projects menu (same canonical list as the machine-side projs menu);
 # -r decorates each row with the project's README H1 subtitle (<=64 chars),
 # -s remembers the last confirmed selection in a per-user cache file
-# (same path as the machine-side projs recipe in system/platform/make.inc)
+# (same path as the machine-side projs recipe in system/platform/make.inc),
+# -D feeds it the projects/Makefile ordering edges (list_deps) so picking a
+# project also selects the projects it depends on
 dirs=$(make --no-print-directory -C "$root/projects" list_dirs)
-projs=$(bash "$SEL" -r "$root/projects" -s "${XDG_CACHE_HOME:-$HOME/.cache}/ewokos/projs.last" $dirs) || exit $?
+deps=$(make --no-print-directory -C "$root/projects" list_deps 2>/dev/null)
+projs=$(bash "$SEL" -r "$root/projects" -s "${XDG_CACHE_HOME:-$HOME/.cache}/ewokos/projs.last" -D "$deps" $dirs) || exit $?
 
 echo "ARCH=$arch HW=$hw MACHINE=\"$machine\" PROJS=\"$projs\""

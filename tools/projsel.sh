@@ -1,6 +1,6 @@
 #!/bin/bash
 # Interactive project selector for a bare `make projs` (no project goals).
-# Usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] [-r DIR] [-s FILE] <name> ...
+# Usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] [-r DIR] [-s FILE] [-D DEPS] <name> ...
 #   -1          single-select mode: enter/space picks the cursor row (used
 #               by tools/projmenu.sh for the ARCH and HW menus)
 #   -t TITLE    box title (default "Select projects to build:")
@@ -11,8 +11,16 @@
 #   -s FILE     remember the selection: preselect the names saved in FILE
 #               on startup, and overwrite FILE with the confirmed selection
 #               on enter (multi-select only; cancel leaves FILE untouched)
+#   -D DEPS     dependency edges as "name:dep,dep name:dep ..." (the output
+#               of `make -C projects list_deps`); multi-select only.  Picking
+#               a project also selects everything it depends on, transitively
+#               -- the same projects make would build first anyway.  Those
+#               rows show as [+] and follow their dependents: they drop out
+#               again once nothing selected needs them, and cannot be cleared
+#               while something does.  Names not in the list are ignored.
 #
-# Prints the chosen names as ONE space-separated line on stdout; all drawing
+# Prints the chosen names (dependencies included) as ONE space-separated line
+# on stdout; all drawing
 # and keyboard input go through /dev/tty so stdout stays clean for the make
 # recipe that captures it (system/platform/make.inc).  Cancel (q/Esc/Ctrl-C)
 # exits 3 with no output so the recipe stops cleanly (not a make error).
@@ -36,6 +44,7 @@ title="Select projects to build:"
 default=""
 descroot=""
 savefile=""
+depspec=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -1) single=1; shift ;;
@@ -43,6 +52,7 @@ while [ $# -gt 0 ]; do
         -d) default="$2"; shift 2 ;;
         -r) descroot="$2"; shift 2 ;;
         -s) savefile="$2"; shift 2 ;;
+        -D) depspec="$2"; shift 2 ;;
         --) shift; break ;;
         -*) echo "projsel: unknown option $1" >&2; exit 2 ;;
         *) break ;;
@@ -50,7 +60,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ $# -lt 1 ]; then
-    echo "usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] [-r DIR] [-s FILE] <name> ..." >&2
+    echo "usage: projsel.sh [-1] [-t TITLE] [-d DEFAULT] [-r DIR] [-s FILE] [-D DEPS] <name> ..." >&2
     exit 2
 fi
 
@@ -81,12 +91,65 @@ while [ $i -lt $count ]; do
     i=$((i + 1))
 done
 
+# man[] holds the rows the user picked; sel[] is what will be built:
+# 0 = no, 1 = picked, 2 = pulled in as a dependency of a picked row.
+# depidx[i] lists the indexes of names[i]'s direct dependencies (-D).
+man=()
 sel=()
+depidx=()
 i=0
 while [ $i -lt $count ]; do
-    sel[$i]=0          # default: nothing selected; pick with space or a
+    man[$i]=0          # default: nothing selected; pick with space or a
+    sel[$i]=0
+    depidx[$i]=""
     i=$((i + 1))
 done
+
+# index of name $1 in names[] -> $found (-1 when absent)
+index_of() {
+    found=-1
+    local a=0
+    while [ $a -lt $count ]; do
+        if [ "${names[$a]}" = "$1" ]; then found=$a; return; fi
+        a=$((a + 1))
+    done
+}
+
+if [ $single -eq 0 ]; then
+    for tok in $depspec; do
+        case "$tok" in *:*) ;; *) continue ;; esac
+        index_of "${tok%%:*}"
+        [ $found -lt 0 ] && continue
+        di=$found
+        deplist=${tok#*:}
+        for dn in ${deplist//,/ }; do
+            index_of "$dn"
+            [ $found -lt 0 ] || [ $found -eq $di ] && continue
+            depidx[$di]="${depidx[$di]} $found"
+        done
+    done
+fi
+
+# sel[] = man[] plus the transitive dependencies of every selected row
+resolve() {
+    local a b changed
+    a=0
+    while [ $a -lt $count ]; do sel[$a]=${man[$a]}; a=$((a + 1)); done
+    changed=1
+    while [ $changed -eq 1 ]; do
+        changed=0
+        a=0
+        while [ $a -lt $count ]; do
+            if [ ${sel[$a]} -ne 0 ]; then
+                for b in ${depidx[$a]}; do
+                    if [ ${sel[$b]} -eq 0 ]; then sel[$b]=2; changed=1; fi
+                done
+            fi
+            a=$((a + 1))
+        done
+    done
+}
+
 cur=0
 if [ -n "$default" ]; then
     i=0
@@ -108,10 +171,11 @@ if [ $single -eq 0 ] && [ -n "$savefile" ] && [ -f "$savefile" ]; then
     i=0
     while [ $i -lt $count ]; do
         case " $saved " in
-            *" ${names[$i]} "*) sel[$i]=1; restored=1 ;;
+            *" ${names[$i]} "*) man[$i]=1; restored=1 ;;
         esac
         i=$((i + 1))
     done
+    resolve
     [ $restored -eq 1 ] && msg="(last selection restored)"
 fi
 
@@ -172,12 +236,15 @@ draw() {
     else
         footer="'space' toggle  'a' all, 'n' none, 'i' invert, 'enter' build, 'q' cancel"
         nsel=0
+        nauto=0
         idx=0
         while [ $idx -lt $count ]; do
-            [ ${sel[$idx]} -eq 1 ] && nsel=$((nsel + 1))
+            [ ${sel[$idx]} -ne 0 ] && nsel=$((nsel + 1))
+            [ ${sel[$idx]} -eq 2 ] && nauto=$((nauto + 1))
             idx=$((idx + 1))
         done
         status="$nsel/$count selected"
+        [ $nauto -gt 0 ] && status="$status, $nauto as dependency [+]"
         # visible-range indicator whenever the list overflows the window
         [ $count -gt $win ] && status="$status  ($((top + 1))-$((top + nshown)))"
         status="$status  $msg"
@@ -214,7 +281,7 @@ draw() {
         if [ $single -eq 1 ]; then
             if [ $idx -eq $cur ]; then content=" > ${labels[$idx]}"; else content="   ${labels[$idx]}"; fi
         else
-            if [ ${sel[$idx]} -eq 1 ]; then mark='x'; else mark=' '; fi
+            case ${sel[$idx]} in 1) mark='x' ;; 2) mark='+' ;; *) mark=' ' ;; esac
             if [ $idx -eq $cur ]; then
                 content=" > [$mark] ${labels[$idx]}"
             else
@@ -292,21 +359,47 @@ while :; do
                 echo "${names[$cur]}"
                 exit 0
             fi
-            if [ ${sel[$cur]} -eq 1 ]; then sel[$cur]=0; else sel[$cur]=1; fi
+            prev=("${sel[@]}")
+            if [ ${man[$cur]} -eq 1 ]; then man[$cur]=0; else man[$cur]=1; fi
+            resolve
+            # say what the dependency edges did to the other rows
+            added=""
+            dropped=""
+            needed=""
+            i=0
+            while [ $i -lt $count ]; do
+                if [ $i -ne $cur ]; then
+                    [ ${sel[$i]} -ne 0 ] && [ ${prev[$i]} -eq 0 ] && added="$added ${names[$i]}"
+                    [ ${sel[$i]} -eq 0 ] && [ ${prev[$i]} -ne 0 ] && dropped="$dropped ${names[$i]}"
+                    if [ ${sel[$i]} -ne 0 ]; then
+                        case " ${depidx[$i]} " in *" $cur "*) needed="$needed ${names[$i]}" ;; esac
+                    fi
+                fi
+                i=$((i + 1))
+            done
             msg=""
+            if [ ${man[$cur]} -eq 1 ]; then
+                [ -n "$added" ] && msg="(+$added: needed by ${names[$cur]})"
+            elif [ ${sel[$cur]} -ne 0 ]; then
+                msg="(${names[$cur]} stays: needed by${needed})"
+            elif [ -n "$dropped" ]; then
+                msg="(-$dropped: no longer needed)"
+            fi
             warn=0
             ;;
         a)
             [ $single -eq 1 ] && continue
             i=0
-            while [ $i -lt $count ]; do sel[$i]=1; i=$((i + 1)); done
+            while [ $i -lt $count ]; do man[$i]=1; i=$((i + 1)); done
+            resolve
             msg="(all)"
             warn=0
             ;;
         n)
             [ $single -eq 1 ] && continue
             i=0
-            while [ $i -lt $count ]; do sel[$i]=0; i=$((i + 1)); done
+            while [ $i -lt $count ]; do man[$i]=0; i=$((i + 1)); done
+            resolve
             msg="(none)"
             warn=0
             ;;
@@ -314,9 +407,10 @@ while :; do
             [ $single -eq 1 ] && continue
             i=0
             while [ $i -lt $count ]; do
-                if [ ${sel[$i]} -eq 1 ]; then sel[$i]=0; else sel[$i]=1; fi
+                if [ ${sel[$i]} -ne 0 ]; then man[$i]=0; else man[$i]=1; fi
                 i=$((i + 1))
             done
+            resolve
             msg="(inverted)"
             warn=0
             ;;
@@ -330,17 +424,21 @@ while :; do
                 exit 0
             fi
             out=""
+            picked=""
             i=0
             while [ $i -lt $count ]; do
-                [ ${sel[$i]} -eq 1 ] && out="$out ${names[$i]}"
+                [ ${sel[$i]} -ne 0 ] && out="$out ${names[$i]}"
+                [ ${man[$i]} -eq 1 ] && picked="$picked ${names[$i]}"
                 i=$((i + 1))
             done
             if [ -n "$out" ]; then
                 # persist the confirmed selection for the next run (-s);
-                # a read-only cache location must not fail the build
+                # a read-only cache location must not fail the build.  Only
+                # the picked rows are saved: their dependencies are derived
+                # again on restore, so they keep following the edges.
                 if [ -n "$savefile" ]; then
                     mkdir -p "$(dirname "$savefile")" 2>/dev/null
-                    printf '%s\n' "${out# }" > "$savefile" 2>/dev/null
+                    printf '%s\n' "${picked# }" > "$savefile" 2>/dev/null
                 fi
                 echo "${out# }"
                 exit 0

@@ -1,5 +1,5 @@
 # tools
-CROSS_COMPILE=riscv64-unknown-elf-
+CROSS_COMPILE ?= riscv64-unknown-elf-
 AR = ${CROSS_COMPILE}ar
 AS = ${CROSS_COMPILE}as
 CCACHE := $(shell command -v ccache 2>/dev/null)
@@ -31,6 +31,11 @@ endif
 
 ifeq ($(C906_EXTEND),yes)
 CFLAGS +=  -DC906_EXTEND
+endif
+
+ifeq ($(FPU_RVV_CTX),yes)
+CFLAGS += -DRISCV_FPU_RVV_CTX
+ASFLAGS += -DRISCV_FPU_RVV_CTX
 endif
 
 ifeq ($(DEBUG),yes)
@@ -75,6 +80,7 @@ ARCH_OBJS += \
 	$(BSP_OBJS) \
 	$(ARCH_DIR)/$(ARCH)/system.o \
 	$(ARCH_DIR)/$(ARCH)/system_arch.o \
+	$(ARCH_DIR)/$(ARCH)/fpu_rvv.o \
 	$(ARCH_DIR)/common/src/mmu_pte_flags.o \
 	$(ARCH_DIR)/common/src/mmu_arch.o \
 	$(ARCH_DIR)/common/src/proc_arch.o \

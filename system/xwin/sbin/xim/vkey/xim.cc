@@ -78,7 +78,8 @@ enum KeyAction {
     KA_SPACE,
     KA_RETURN,
     KA_GLOBE,
-    KA_ARROW         // cursor key: ch carries KEY_UP/DOWN/LEFT/RIGHT
+    KA_ARROW,        // cursor key: ch carries KEY_UP/DOWN/LEFT/RIGHT
+    KA_ESC           // escape key: emits KEY_ESC
 };
 
 #define MAX_KEYS_PER_ROW 12
@@ -151,9 +152,10 @@ static IOSKey layout_qwerty[MAX_ROWS][MAX_KEYS_PER_ROW] = {
         {"","",KEY_UP,0,KT_FUNC,1.0f,KA_ARROW},
         {"/","?",'/','?',KT_NORMAL,1.0f,KA_NONE},
     },
-    // Row 3: 123 globe , space . left down right
+    // Row 3: 123 esc globe , space . left down right
     {
         {"123","",0,0,KT_FUNC,1.0f,KA_TO_NUMBERS},
+        {"esc","",0,0,KT_FUNC,1.0f,KA_ESC},
         {"","",0,0,KT_FUNC,1.0f,KA_GLOBE},
         {",",";",',',';',KT_NORMAL,1.0f,KA_NONE},
         {"space","",' ',0,KT_SPACE,-1.0f,KA_SPACE},
@@ -209,9 +211,10 @@ static IOSKey layout_numbers[MAX_ROWS][MAX_KEYS_PER_ROW] = {
         {"","",KEY_UP,0,KT_FUNC,1.0f,KA_ARROW},
         {"#","", '#',0,KT_NORMAL,1.0f,KA_NONE},
     },
-    // Row 3: ABC globe , space . left down right
+    // Row 3: ABC esc globe , space . left down right
     {
         {"ABC","",0,0,KT_FUNC,1.0f,KA_TO_ALPHA},
+        {"esc","",0,0,KT_FUNC,1.0f,KA_ESC},
         {"","",0,0,KT_FUNC,1.0f,KA_GLOBE},
         {",","", ',',0,KT_NORMAL,1.0f,KA_NONE},
         {"space","",' ',0,KT_SPACE,-1.0f,KA_SPACE},
@@ -267,9 +270,10 @@ static IOSKey layout_symbols[MAX_ROWS][MAX_KEYS_PER_ROW] = {
         {"","",KEY_UP,0,KT_FUNC,1.0f,KA_ARROW},
         {"&","", '&',0,KT_NORMAL,1.0f,KA_NONE},
     },
-    // Row 3: ABC globe , space . left down right
+    // Row 3: ABC esc globe , space . left down right
     {
         {"ABC","",0,0,KT_FUNC,1.0f,KA_TO_ALPHA},
+        {"esc","",0,0,KT_FUNC,1.0f,KA_ESC},
         {"","",0,0,KT_FUNC,1.0f,KA_GLOBE},
         {",","", ',',0,KT_NORMAL,1.0f,KA_NONE},
         {"space","",' ',0,KT_SPACE,-1.0f,KA_SPACE},
@@ -949,6 +953,10 @@ protected:
             /*a cursor key is not a character: a pending one-shot shift
               stays armed for the letter that follows*/
             input(kr->ch);
+            break;
+        case KA_ESC:
+            /*escape is not a character either: leave shift armed*/
+            input(KEY_ESC);
             break;
         case KA_GLOBE:
             /* Cycle layouts: QWERTY -> Numbers -> Symbols -> QWERTY */

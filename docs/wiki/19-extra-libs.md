@@ -90,7 +90,7 @@ libraries are **not in the core build chain** — they compile together with
 their own applications.
 
 > Note: `projects/Makefile`'s `DIRS` lists everything built by default
-> (sdl2, minivmac, macemu, nesemu, opengl, opencl, vulkan, imgui, games,
+> (sdl2, minivmac, macemu, nesemu, opengl, opencl, vulkan, imgui, 3dapps, games,
 > ereader, video, oled_saver, camera, browser, git, lighttpd, nx11, re3). To build or
 > clean only selected projects, use `make projs <dir> ...` / `make clean projs <dir> ...`
 > from the machine's `system/` directory (see 19.5).
@@ -119,7 +119,7 @@ The corresponding app:
 | **glcommon** | general GL helpers to go with portablegl (math, meshes, texture loading, etc.) |
 
 The corresponding apps
-([projects/opengl/apps/](../../projects/opengl/apps/)): classic 3D demos
+([projects/3dapps/opengl/](../../projects/3dapps/opengl/)): classic 3D demos
 like `3ddemo`, `gears`, `matrix`, `Fireworks`, `imgui_demo`.
 
 ### video — Video Playback

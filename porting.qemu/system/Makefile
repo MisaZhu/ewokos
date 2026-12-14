@@ -52,7 +52,7 @@ x: x_sys
 
 platform_headers:
 	@mkdir -p $(BUILD_DIR)/include
-	@cp -p ../include/virt_platform.h ../include/machine_conf.h $(BUILD_DIR)/include/
+	@cp -p ../include/virt_platform.h $(BUILD_DIR)/include/
 
 basic_sys: kernel_heads ewok_heads platform_headers
 	rm -f $(BUILD_DIR)/lib/libbsp.a

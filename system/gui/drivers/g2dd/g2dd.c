@@ -179,7 +179,9 @@ typedef struct {
 	uint32_t* buffer;
 	uint32_t width;
 	uint32_t height;
-	uint32_t size; /* mapped byte size of a dma canvas (for SYS_MEM_UNMAP) */
+	uint32_t size; /* validated exposed byte size: dma mapped size (for
+	                  SYS_MEM_UNMAP), kernel-bounded shm claim, or the
+	                  dma==2 subrange span */
 	uint8_t dma; /* dma canvas: buffer is a dma address, no shmdt */
 	uint8_t cached; /* mapping is owned by the attach cache: detach only
 	                   drops the cache reference, never shmdt()s */
@@ -415,6 +417,32 @@ static void g2d_cache_drain(void) {
 	_g2d_attach_sweep_ms = 0;
 }
 
+/* Resolve a freshly shmat'ed shm canvas against the kernel. The physical
+   base comes from shm_phy_addr ONLY: a client-supplied canvas->phy is at
+   most a cross-check (mismatch rejects), never an input to the hardware -
+   g2dd holds the device authority, so trusting a request's phy would let
+   any local client aim the 2D/GPU engine at arbitrary physical memory,
+   bypassing the kernel's CAP_FRAME gate on mem_map. The claimed size is
+   bounded the same way: the kernel resolves a vaddr only inside the
+   segment, so resolving the LAST claimed byte rejects any size reaching
+   past the segment into whatever sits next in physical memory. Runs off
+   _g2d_map_lock (two syscalls). */
+static int32_t g2d_shm_resolve(const g2d_canvas_t* canvas, void* p,
+		ewokos_addr_t* phy_out) {
+	ewokos_addr_t phy = shm_phy_addr(canvas->shm_id, (ewokos_addr_t)p);
+	if(phy == 0)
+		return G2D_ERR_FAILED;
+	if(shm_phy_addr(canvas->shm_id,
+			(ewokos_addr_t)p + canvas->size - 1) == 0)
+		return G2D_ERR_FAILED;
+	if(canvas->phy != 0 && canvas->phy != phy)
+		return G2D_ERR_FAILED;
+	if(!g2d_addr_aligned((ewokos_addr_t)p) || !g2d_addr_aligned(phy))
+		return G2D_ERR_FAILED;
+	*phy_out = phy;
+	return 0;
+}
+
 /* attach a request canvas; rejects undersized segments so the mapping
    can never be written past its end. The shm cache path uses a
    placeholder + cond_wait protocol: the table slot is reserved under
@@ -432,7 +460,9 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 		return G2D_ERR_FAILED;
 	if(canvas->w == 0 || canvas->h == 0)
 		return G2D_ERR_FAILED;
-	if(canvas->size < canvas->w * canvas->h * sizeof(uint32_t))
+	/* 64-bit product: w*h in uint32 wraps (65536x65536 -> 0) and would
+	   let an oversized geometry through the size gate */
+	if((uint64_t)canvas->size < (uint64_t)canvas->w * canvas->h * sizeof(uint32_t))
 		return G2D_ERR_FAILED;
 
 	/* at is a caller stack variable: every field detach looks at has to
@@ -486,14 +516,11 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 		at->width = canvas->w;
 		at->height = canvas->h;
 		at->dma = 0;
-		at->phy = canvas->phy;
-		if(at->phy == 0)
-			at->phy = shm_phy_addr(canvas->shm_id, (ewokos_addr_t)p);
-		if(!g2d_addr_aligned((ewokos_addr_t)p) ||
-				!g2d_addr_aligned(at->phy)) {
+		if(g2d_shm_resolve(canvas, p, &at->phy) != 0) {
 			shmdt(p);
 			return G2D_ERR_FAILED;
 		}
+		at->size = canvas->size;
 		return 0;
 	}
 
@@ -514,6 +541,15 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 	   syscall */
 	g2d_attach_entry_t* e = g2d_cache_find(canvas->shm_id);
 	if(e != NULL) {
+		/* the entry's phy and bytes were resolved/validated against the
+		   kernel when it was filled; a request claiming more bytes than
+		   that, or a phy disagreeing with the cached base, is rejected -
+		   never served the cached mapping with the request's own numbers */
+		if(canvas->size > e->bytes ||
+				(canvas->phy != 0 && canvas->phy != e->phy)) {
+			g2d_map_unlock();
+			return G2D_ERR_FAILED;
+		}
 		_g2d_cache_hits++;
 		e->refs++;
 		e->last_ms = now_ms;
@@ -522,6 +558,7 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 		at->height = canvas->h;
 		at->dma = 0;
 		at->phy = e->phy;
+		at->size = e->bytes;
 		at->cached = 1;
 		at->shm_id = canvas->shm_id;
 		g2d_map_unlock();
@@ -562,26 +599,20 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 		_g2d_cache_bytes += canvas->size;
 		g2d_map_unlock();
 
-		/* expensive page-table walk happens outside the lock so
-		   workers attaching different ids run in parallel */
+		/* expensive page-table walk and kernel-side phy/size validation
+		   happen outside the lock so workers attaching different ids
+		   run in parallel */
 		p = shmat(canvas->shm_id, 0, 0);
-		ewokos_addr_t phy = canvas->phy;
-		if(p != (void*)-1 && phy == 0)
-			phy = shm_phy_addr(canvas->shm_id, (ewokos_addr_t)p);
+		ewokos_addr_t phy = 0;
+		int32_t rrc = (p == (void*)-1) ? G2D_ERR_FAILED :
+			g2d_shm_resolve(canvas, p, &phy);
 
 		g2d_map_lock();
-		if(p == (void*)-1) {
-			/* shmat failed: clear the placeholder so waiters
-			   don't hang, then let them retry on their own. */
-			e->used = 0;
-			e->filling = 0;
-			_g2d_cache_bytes -= canvas->size;
-			g2d_map_unlock();
-			return G2D_ERR_FAILED;
-		}
-		if(!g2d_addr_aligned((ewokos_addr_t)p) ||
-				!g2d_addr_aligned(phy)) {
-			shmdt(p);
+		if(rrc != 0) {
+			/* shmat or validation failed: clear the placeholder so
+			   waiters don't hang, then let them retry on their own. */
+			if(p != (void*)-1)
+				shmdt(p);
 			e->used = 0;
 			e->filling = 0;
 			_g2d_cache_bytes -= canvas->size;
@@ -598,6 +629,7 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 		at->height = canvas->h;
 		at->dma = 0;
 		at->phy = phy;
+		at->size = canvas->size;
 		at->cached = 1;
 		at->shm_id = canvas->shm_id;
 		g2d_map_unlock();
@@ -615,14 +647,11 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 	at->width = canvas->w;
 	at->height = canvas->h;
 	at->dma = 0;
-	at->phy = canvas->phy;
-	if(at->phy == 0)
-		at->phy = shm_phy_addr(canvas->shm_id, (ewokos_addr_t)p);
-	if(!g2d_addr_aligned((ewokos_addr_t)p) ||
-			!g2d_addr_aligned(at->phy)) {
+	if(g2d_shm_resolve(canvas, p, &at->phy) != 0) {
 		shmdt(p);
 		return G2D_ERR_FAILED;
 	}
+	at->size = canvas->size;
 	return 0;
 }
 
@@ -665,12 +694,18 @@ static int32_t g2d_attach(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 		return rc;
 	uint64_t offset = canvas->addr;
 	uint64_t span = (uint64_t)canvas->w * canvas->h * sizeof(uint32_t);
-	if(offset > canvas->size || span > canvas->size - offset ||
+	/* at->size is the kernel-validated segment size (never the request's
+	   own claim), so offset+span is bounded by the real segment. The
+	   exposed size handed on is the SPAN, not the whole segment: the phy
+	   already carries the offset, so passing the full segment size would
+	   let the backend reach past the segment end by offset bytes. */
+	if(offset > at->size || span > at->size - offset ||
 			(offset & 3u) != 0 || ((at->phy + offset) & 3u) != 0) {
 		g2d_detach(at);
 		return G2D_ERR_FAILED;
 	}
 	at->phy += offset;
+	at->size = (uint32_t)span;
 	return 0;
 }
 
@@ -1698,6 +1733,9 @@ static int32_t g2dd_handle_pgl_clear(proto_t* in) {
 	return ret;
 }
 
+/* forward: ownership probe defined with the PGL owner table below */
+static int g2dd_pgl_prog_owned(int h, int from_pid);
+
 /* portablegl GPU primitive draw: attach the render target plus the two
    CPU-computed vertex canvases (pos float3, col byte4) and hand their
    physical bases to the back end zero-copy.  All three must be
@@ -1705,7 +1743,7 @@ static int32_t g2dd_handle_pgl_clear(proto_t* in) {
    answers G2D_ERR_NOT_SUPPORTED.  The back end applies its own state /
    geometry gate and declines (G2D_ERR_NOT_SUPPORTED) anything outside the
    supported subset, never drawing it incorrectly. */
-static int32_t g2dd_handle_pgl_draw(proto_t* in) {
+static int32_t g2dd_handle_pgl_draw(proto_t* in, int from_pid) {
 	g2d_pgl_req_t req;
 	g2d_attached_t dst;
 	g2d_attached_t pos;
@@ -1736,6 +1774,13 @@ static int32_t g2dd_handle_pgl_draw(proto_t* in) {
 		return G2D_ERR_FAILED;
 	if(req.nverts == 0 || req.nverts > G2D_PGL_MAX_VERTS)
 		return G2D_ERR_FAILED;
+	/* a compiled-shader draw must name a live program owned by the
+	   requester; fixed-function draws (prog_handle < 0) carry no handle */
+	if(req.prog_handle >= 0 && !g2dd_pgl_prog_owned(req.prog_handle, from_pid)) {
+		slog("g2dd: pgl_draw handle %d not owned by pid %d\n",
+		     req.prog_handle, from_pid);
+		return G2D_ERR_FAILED;
+	}
 	/* col is optional on two paths: the TEX_MOD fixed-function path (uv
 	   replaces it in attribute slot 1) and the compiled-shader path
 	   (prog_handle >= 0), where a pos-only program (e.g. shadertoy's
@@ -2009,6 +2054,28 @@ static void g2dd_prog_record(int h, int from_pid) {
 	o->uuid = (proc_info(pid, &pi) == 0) ? pi.uuid : 0;
 }
 
+/* self-locking ownership probe for the draw path (forward-declared above
+   g2dd_handle_pgl_draw): a compiled-shader draw must name a live PGL
+   program owned by the requester, same rule as the CL dispatch gate. */
+static int g2dd_pgl_prog_owned(int h, int from_pid) {
+	g2dd_prog_owner_t* o;
+	int pid, ok;
+
+	if(h < 0 || h >= G2DD_PROG_OWNERS)
+		return 0;
+	pthread_mutex_lock(&_g2dd_prog_lock);
+	o = &_g2dd_prog_owner[h];
+	ok = o->used && g2dd_prog_owner_alive(o);
+	if(ok) {
+		pid = proc_getpid(from_pid);
+		if(pid < 0)
+			pid = from_pid;
+		ok = (o->pid == pid);
+	}
+	pthread_mutex_unlock(&_g2dd_prog_lock);
+	return ok;
+}
+
 static int32_t g2dd_handle_pgl_program(proto_t* in, int from_pid, int* handle_out) {
 	g2d_pgl_program_req_t req;
 	g2d_attached_t blob;
@@ -2099,6 +2166,28 @@ static void g2dd_cl_prog_record(int h, int from_pid) {
 	o->used = 1;
 	o->pid = pid;
 	o->uuid = (proc_info(pid, &pi) == 0) ? pi.uuid : 0;
+}
+
+/* caller holds _g2dd_cl_prog_lock: a dispatch/free must name a LIVE CL
+   program owned by the requesting process. Handles are small integers
+   anyone can guess and the device node is world-writable, so without
+   this check any local client could dispatch through - or free - another
+   process's program. The uuid probe in owner_alive rules out a recycled
+   pid inheriting the handle. */
+static int g2dd_cl_prog_owned(int h, int from_pid) {
+	g2dd_prog_owner_t* o;
+	int pid;
+
+	if(h < 0 || h >= G2DD_PROG_OWNERS)
+		return 0;
+	o = &_g2dd_cl_prog_owner[h];
+	if(!o->used || !g2dd_prog_owner_alive(o))
+		return 0;
+	/* a thread's request is owned by its process, same rule as record */
+	pid = proc_getpid(from_pid);
+	if(pid < 0)
+		pid = from_pid;
+	return o->pid == pid;
 }
 
 static int32_t g2dd_handle_cl_program(proto_t* in, int from_pid, int* handle_out) {
@@ -2193,9 +2282,9 @@ static int32_t g2dd_handle_cl_finish(void) {
 
 /* inline_unif: the launch's uniforms when they do not come in req.unif */
 static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
-		const uint32_t* inline_unif, int defer, int more);
+		const uint32_t* inline_unif, int defer, int more, int from_pid);
 
-static int32_t g2dd_handle_cl_dispatch(proto_t* in, int defer) {
+static int32_t g2dd_handle_cl_dispatch(proto_t* in, int defer, int from_pid) {
 	g2d_cl_dispatch_req_t req;
 
 	if(in == NULL) {
@@ -2206,11 +2295,11 @@ static int32_t g2dd_handle_cl_dispatch(proto_t* in, int defer) {
 		klog("cl_dispatch: short request size=%u expected=%u\n", in->size, sizeof(req));
 		return -10;
 	}
-	return g2dd_cl_dispatch_one(&req, NULL, defer, 0);
+	return g2dd_cl_dispatch_one(&req, NULL, defer, 0, from_pid);
 }
 
 #ifdef BSP_CL_DEFERRED
-static int32_t g2dd_handle_cl_batch(proto_t* in) {
+static int32_t g2dd_handle_cl_batch(proto_t* in, int from_pid) {
 	uint32_t head[2];
 	int32_t size = 0;
 	const uint8_t* blob = NULL;
@@ -2229,7 +2318,7 @@ static int32_t g2dd_handle_cl_batch(proto_t* in) {
 		memcpy(&e, blob + i * sizeof(e), sizeof(e));
 		if(e.req.num_uniforms > G2D_CL_BATCH_UNIFORMS)
 			return G2D_ERR_FAILED;
-		int32_t ret = g2dd_cl_dispatch_one(&e.req, e.unif, 1, i + 1 < head[0]);
+		int32_t ret = g2dd_cl_dispatch_one(&e.req, e.unif, 1, i + 1 < head[0], from_pid);
 		if(ret != G2D_OK) {
 			g2dd_handle_cl_finish();
 			return ret;
@@ -2238,14 +2327,15 @@ static int32_t g2dd_handle_cl_batch(proto_t* in) {
 	return head[1] ? g2dd_handle_cl_finish() : G2D_OK;
 }
 #else
-static int32_t g2dd_handle_cl_batch(proto_t* in) {
+static int32_t g2dd_handle_cl_batch(proto_t* in, int from_pid) {
 	(void)in;
+	(void)from_pid;
 	return G2D_ERR_NOT_SUPPORTED;
 }
 #endif
 
 static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
-		const uint32_t* inline_unif, int defer, int more) {
+		const uint32_t* inline_unif, int defer, int more, int from_pid) {
 	g2d_cl_dispatch_req_t req = *rq;
 	bsp_cl_dispatch_t d;
 	g2d_attached_t at[G2D_CL_MAX_ARGS];
@@ -2255,8 +2345,19 @@ static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
 	int32_t ret = G2D_ERR_FAILED;
 	uint32_t i;
 
-	if(req.prog_handle < 0 || req.num_args > G2D_CL_MAX_ARGS) {
-		klog("cl_dispatch: invalid handle or argument count\n");
+	if(req.num_args > G2D_CL_MAX_ARGS) {
+		klog("cl_dispatch: invalid argument count\n");
+		return G2D_ERR_FAILED;
+	}
+	/* the handle must name a live program owned by the requester; this
+	   also bounds it to the owner table. Brief lock, released before any
+	   attach (lock order: never hold two at once). */
+	pthread_mutex_lock(&_g2dd_cl_prog_lock);
+	int owned = g2dd_cl_prog_owned(req.prog_handle, from_pid);
+	pthread_mutex_unlock(&_g2dd_cl_prog_lock);
+	if(!owned) {
+		slog("cl_dispatch: handle %d not owned by pid %d\n",
+		     req.prog_handle, from_pid);
 		return G2D_ERR_FAILED;
 	}
 	if(req.wg_size == 0 || req.wg_size > 256) {
@@ -2295,7 +2396,9 @@ static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
 			goto done;
 		}
 		d.arg_phy[i] = at[i].phy;
-		d.arg_size[i] = req.args[i].size;
+		/* the attach-validated exposed size, never the request's claim
+		   (a dma==2 subrange exposes its span, not the whole segment) */
+		d.arg_size[i] = at[i].size;
 	}
 
 	if(req.num_uniforms > 0 && inline_unif != NULL) {
@@ -2365,7 +2468,7 @@ done:
 	return ret;
 }
 
-static int32_t g2dd_handle_cl_program_free(proto_t* in) {
+static int32_t g2dd_handle_cl_program_free(proto_t* in, int from_pid) {
 	g2d_cl_program_free_req_t req;
 	int32_t ret;
 
@@ -2377,6 +2480,14 @@ static int32_t g2dd_handle_cl_program_free(proto_t* in) {
 		return G2D_ERR_NOT_SUPPORTED;
 
 	pthread_mutex_lock(&_g2dd_cl_prog_lock);
+	/* only the owning process may free its program: a guessed handle
+	   from another client must not tear down a live launch's kernel */
+	if(!g2dd_cl_prog_owned(req.prog_handle, from_pid)) {
+		pthread_mutex_unlock(&_g2dd_cl_prog_lock);
+		slog("cl_program_free: handle %d not owned by pid %d\n",
+		     req.prog_handle, from_pid);
+		return G2D_ERR_FAILED;
+	}
 	ret = bsp_cl_program_free(req.prog_handle);
 	memset(&_g2dd_cl_prog_owner[req.prog_handle], 0,
 		sizeof(_g2dd_cl_prog_owner[0]));
@@ -2460,7 +2571,7 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 		res = g2dd_handle_pgl_clear(in);
 		break;
 	case G2D_DEV_CNTL_PGL_DRAW:
-		res = g2dd_handle_pgl_draw(in);
+		res = g2dd_handle_pgl_draw(in, from_pid);
 		break;
 	case G2D_DEV_CNTL_PGL_PROGRAM:
 		res = g2dd_handle_pgl_program(in, from_pid, &prog_handle);
@@ -2469,19 +2580,19 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 		res = g2dd_handle_cl_program(in, from_pid, &prog_handle);
 		break;
 	case G2D_DEV_CNTL_CL_DISPATCH:
-		res = g2dd_handle_cl_dispatch(in, 0);
+		res = g2dd_handle_cl_dispatch(in, 0, from_pid);
 		break;
 	case G2D_DEV_CNTL_CL_DISPATCH_DEFER:
-		res = g2dd_handle_cl_dispatch(in, 1);
+		res = g2dd_handle_cl_dispatch(in, 1, from_pid);
 		break;
 	case G2D_DEV_CNTL_CL_FINISH:
 		res = g2dd_handle_cl_finish();
 		break;
 	case G2D_DEV_CNTL_CL_BATCH:
-		res = g2dd_handle_cl_batch(in);
+		res = g2dd_handle_cl_batch(in, from_pid);
 		break;
 	case G2D_DEV_CNTL_CL_PROGRAM_FREE:
-		res = g2dd_handle_cl_program_free(in);
+		res = g2dd_handle_cl_program_free(in, from_pid);
 		break;
 	default:
 		/* an unknown command is a capability this driver does not

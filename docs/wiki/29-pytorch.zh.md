@@ -24,7 +24,7 @@ ATen 内核群和 C++ 运行时放不进一个静态微内核用户态。移植�
 | 层 | 产物 | 职责 |
 |---|---|---|
 | C 核心 | `libtorch.a`（`libs/torch`） | tensor 生命周期/视图、可移植 CPU 算子、KUDA context/module/memory 胶水、算子→kernel dispatch 表 |
-| CPython 扩展 | `_torch`（`module/torchmodule.c`） | 静态 builtin 模块（本 Python 移植没有 `dlopen`）；tensor、工厂函数、索引、归约、激活 |
+| CPython 扩展 | `_torch`（`module/torchmodule.c`） | dlopen 的 `.so`，装在 lib-dynload（由 PyTorch 驱动 python 移植的 `torch-ext` 目标构建）；tensor、工厂函数、索引、归约、激活 |
 | Python 包 | `torch/`（`__init__.py`、`nn.py`、`functional.py`、`_io.py`） | 熟悉的 `torch` / `torch.nn` / `torch.nn.functional` 面、`nn.Module` 树、npz save/load |
 
 承诺面：`tensor/zeros/ones/empty/full/arange`、shape/dtype/device 元数据、
@@ -68,9 +68,9 @@ kernel —— 与在 Adreno 690 上驱动 LLM decode 的是同一族算子
 ## 29.3 构建与运行
 
 ```sh
-# 仓库根目录：stage libtorch.a/torch.h、安装 torch 包；python 有条件地
-# 拾取（WITH_TORCH）并把 _torch 编进解释器。没有 libtorch.a 时 python
-# 构建保持原样。
+# 仓库根目录：stage libtorch.a/torch.h、安装 torch 包，然后驱动 python
+# 移植的 torch-ext 目标，把 _torch 链接成 dlopen 的 .so 装进 lib-dynload。
+# python 自身构建保持原样。
 make -C porting.qemu/system ARCH=aarch64 HW=virt projs PyTorch Python
 make -C porting.qemu/system ARCH=aarch64 HW=virt sd
 

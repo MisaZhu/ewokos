@@ -1,14 +1,9 @@
 #include <stdio.h>
 #include <ewoksys/syscall.h>
-#if defined(__has_include)
-# if __has_include(<machine_conf.h>)
-#  include <machine_conf.h>
-# endif
-#endif
 
-#ifndef MACHINE_PLATFORM_RESET
+/* SYS_PLATFORM_CTL op 1 is the kernel's generic PSCI SYSTEM_RESET ABI
+ * (same value on every machine); no machine header is consulted here. */
 #define MACHINE_PLATFORM_RESET 1u
-#endif
 
 /* Reset the board via PSCI SYSTEM_RESET (TF-A BL31).  Requires root
  * (SYS_PLATFORM_CTL is CAP_ROOT-gated).  Used by the automation pipeline to

@@ -33,6 +33,15 @@ final:
 	@mkdir -p $(FINAL_DIR)
 	@cp -r $(BUILD_DIR)/rootfs/* $(FINAL_DIR)/
 	@rm -fr $(BUILD_DIR)/rootfs
+# Permission normalization: init runs the boot profiles as uid 'sys' once a
+# cap policy is present, so every packed file must be other-readable and
+# every executable other-executable. A build step running under a restrictive
+# umask (e.g. 077) otherwise leaves 0700 binaries / 0600 data files that sys
+# cannot exec or read -- the daemons then die silently at boot (no GUI).
+# cp preserves those modes, and `sd` packs them verbatim (e2cp -ap).
+	@find $(FINAL_DIR) -type f -exec chmod a+r {} +
+	@find $(FINAL_DIR) -type d -exec chmod a+rx {} +
+	@find $(FINAL_DIR) -type f -perm -u+x -exec chmod a+x {} +
 	@echo "all done."
 
 # `make projs` with no project goals opens an interactive checkbox menu
@@ -41,7 +50,9 @@ final:
 # are matched against real projects/ subdirs and forwarded to projects/Makefile,
 # which still honors its ordering edges (vulkan: opengl, ...), so staged libs
 # are refreshed before the selected project links.  Anything not a projects/
-# dir (clean, sd, ...) is left untouched.  The menu is skipped (build all, the
+# dir (clean, sd, ...) is left untouched.  The menu knows the same edges
+# (projects/Makefile list_deps -> projsel.sh -D): picking a project also
+# selects the projects it depends on.  The menu is skipped (build all, the
 # legacy behavior) when stdin is not a tty, under make -n, or with
 # PROJS_NOSEL=1.  Cancelling the menu (projsel.sh exit 3) stops cleanly with
 # a message -- no build, no staging, and no make error.
@@ -63,7 +74,8 @@ ifeq ($(CLEAN_PROJS_ONLY),)
 	@goals="$(PROJ_GOALS)"; \
 	if [ -z "$$goals" ] && [ -z "$(PROJS_NOSEL)" ] && [ -z "$(PROJ_DRYRUN)" ] && [ -t 0 ]; then \
 		dirs=$$($(MAKE) --no-print-directory -C $(EWOKOS_ROOT_DIR)/projects list_dirs); \
-		goals=$$(bash $(EWOKOS_ROOT_DIR)/tools/projsel.sh -r $(EWOKOS_ROOT_DIR)/projects -s "$${XDG_CACHE_HOME:-$$HOME/.cache}/ewokos/projs.last" $$dirs); rc=$$?; \
+		deps=$$($(MAKE) --no-print-directory -C $(EWOKOS_ROOT_DIR)/projects list_deps 2>/dev/null); \
+		goals=$$(bash $(EWOKOS_ROOT_DIR)/tools/projsel.sh -r $(EWOKOS_ROOT_DIR)/projects -s "$${XDG_CACHE_HOME:-$$HOME/.cache}/ewokos/projs.last" -D "$$deps" $$dirs); rc=$$?; \
 		if [ $$rc -eq 3 ]; then \
 			echo "projs: cancelled."; exit 0; \
 		elif [ $$rc -ne 0 ]; then \

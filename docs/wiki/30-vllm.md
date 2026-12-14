@@ -81,8 +81,9 @@ MLP). Every covered torch operator dispatches through KUDA exactly as in
 
 ```sh
 # from the repository root: PyTorch stages libtorch.a/torch.h, vLLM stages
-# the gguf/tok libs + installs the vllm package; python picks them up
-# conditionally (WITH_TORCH / WITH_VLLM) and compiles _torch/_vllm in.
+# the gguf/tok libs + installs the vllm package; each then drives the python
+# port's torch-ext/vllm-ext target to link _torch/_vllm as dlopen'd .so's
+# into lib-dynload.  Python itself builds the plain interpreter only.
 make -C porting.qemu/system ARCH=aarch64 HW=virt projs PyTorch vLLM Python
 make -C porting.qemu/system ARCH=aarch64 HW=virt sd
 

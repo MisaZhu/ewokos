@@ -271,7 +271,7 @@ __attribute__((weak)) uint32_t timer_fine_cnt(uint64_t* cnt) {
  * written by each hart on entry - the common kernel calls this per core.
  */
 void arch_enable_user_cnt(void) {
-    csr_set(CSR_SCOUNTEREN, 0x2);   /* TM: bit 1 */
+    csr_set(CSR_SCOUNTEREN, 0x7);   /* CY | TM | IR: bits 0..2 */
 }
 
 void arch_enable_user_cache_maint(void) {

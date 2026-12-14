@@ -18,6 +18,7 @@ JPEG_CFLAGS = -Wno-incompatible-pointer-types \
         -DHAVE_CONFIG_H \
         -I. \
         -O2 -ffreestanding \
+        -MMD -MP \
         -std=gnu99
 
 all: $(LIBJPEG)
@@ -46,6 +47,11 @@ $(LIBJPEG): $(OBJS) Makefile
 	$(AR) rcs $@ $(OBJS)
 	cp -r *.h $(TARGET_DIR)/include
 
+# NOTE: keep this rule's target/prerequisite patterns IDENTICAL to the generic
+# $(ARCH)/%.o: %.c in make.rule -- an identical pattern redefinition overrides
+# it, which is how JPEG_CFLAGS (the -I paths, -DHAVE_CONFIG_H) reach the
+# compile.  Adding any extra prerequisite here would make both rules coexist
+# and make would pick the generic one (no -I -> toolchain newlib headers).
 $(ARCH)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ARCH_CFLAGS) $(JPEG_CFLAGS) -c $< -o $@

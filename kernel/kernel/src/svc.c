@@ -1105,6 +1105,11 @@ static int32_t sys_idle_wfi(void) {
     proc_t* cproc = get_current_proc();
     if(cproc == NULL || !cproc->is_core_idle_proc)
         return -1;
+#ifdef KERNEL_SMP
+    __sync_synchronize();
+    if(_cpu_cores[get_core_id()].need_resched != 0)
+        return 0;
+#endif
     wfi();
     return 0;
 }
@@ -1377,6 +1382,9 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         return;
     case SYS_IDLE_WFI:
         ctx->gpr[0] = (ewokos_addr_t)sys_idle_wfi();
+        return;
+    case SYS_BIND_CORE:
+        proc_bind_core(ctx, (int32_t)arg0);
         return;
     }
 }

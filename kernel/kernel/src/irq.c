@@ -163,6 +163,7 @@ static inline void _irq_handler(uint32_t cid, context_t* ctx) {
     else if(irq == IRQ_IPI) {
 #ifdef KERNEL_SMP
         ipi_clear(get_core_id());
+        __sync_synchronize();
 #endif
     }
 #ifdef KERNEL_SMP
@@ -189,6 +190,11 @@ inline void irq_handler(context_t* ctx) {
 
     proc_t* cproc = get_current_proc();
     if(cproc != NULL && cproc->is_core_idle_proc) {
+#ifdef KERNEL_SMP
+        __sync_synchronize();
+        if(_cpu_cores[cid].need_resched != 0)
+            return;
+#endif
         arch_irq_idle();
     }
 }

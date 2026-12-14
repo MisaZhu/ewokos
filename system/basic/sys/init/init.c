@@ -18,22 +18,11 @@
 #include "cap_policy.h"
 #include <bsp/bsp_init.h>
 
-/* Per-machine driver namespace and PCIe-owner path, answered at runtime
- * by this machine's libbsp (bsp_init contract) -- no platform macros. */
+/* Per-machine driver namespace, PCIe-owner path and rescue-console serial
+ * daemon, answered at runtime by this machine's libbsp (bsp_init contract)
+ * -- no platform macros. */
 static char _pcied_path[64];
 static size_t _pcied_len;
-
-/* The rescue console's serial daemon is the one platform decision the bsp_init
- * contract does not answer; machines without a uartd ship it in machine_conf.h
- * (virt uses ttyd). */
-#if defined(__has_include)
-# if __has_include(<machine_conf.h>)
-#  include <machine_conf.h>
-# endif
-#endif
-#ifndef INIT_SERIAL_DRIVER
-# define INIT_SERIAL_DRIVER "uartd"
-#endif
 
 extern void* read_fs(const char* fname, off_t* size);
 
@@ -492,7 +481,7 @@ static void rescue_shell(void) {
     char cmd[FS_FULL_NAME_MAX];
     klog("init: starting rescue shell\n");
     snprintf(cmd, sizeof(cmd), "/drivers/%s/%s /dev/tty0",
-            bsp_init_driver_dir(), INIT_SERIAL_DRIVER);
+            bsp_init_driver_dir(), bsp_init_serial_driver());
     run_before_vfs(cmd);
     run_before_vfs("/sbin/sessiond");
     run_before_vfs("/bin/bgrun /bin/session -r -t /dev/tty0");
