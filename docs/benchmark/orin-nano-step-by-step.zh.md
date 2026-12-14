@@ -3318,66 +3318,66 @@ iadd/intrinsic，被 cast 挡住。已加 mov/i2i32/u2u32 剥离，并把 iadd �
 gqa2 的 BSSY B1 不是来自 `>>5` 表达式（`s34 = int(gl_LocalInvocationID.x) >> 5`
 本就能被原规则认出），B1 另有来源，待逐核定位。
 
-### 8.15 能力声明驱动的中间表示与 NVIDIA 方言（方案定稿，代码未动；测试阶段）
+### 8.15 能力声明驱动的中间表示与 NVIDIA 方言（审计修订，重构未实施）
 
-**方向（用户指示）**：把"GLSL 能表达什么"从三处互不知情的硬编码收敛为单一设备能力声明，
-据此驱动 codegen 选 lowering；NVIDIA 侧以分层方言补 CUDA 语义。**代码暂不动**：
-本节只定稿方案与证据，落地与验收仍在测试阶段排期。
+**方向（用户指示）**：继续自研 kfe，分阶段扩展 CUDA/C++；GLSL 作为唯一跨后端交换语言，
+NVIDIA 方言与标准或扩展 NIR 成对承载硬件语义，后端负责机器码。生产链不依赖 NVIDIA 编译
+工具，nvcc 仅作参考验证。**本节更新方案，不实施代码，也不将设计能力记为已支持。**
 
-**问题定性（源码逐文件核实，2026-12-13）**：两目标公共分母是一个隐式交集——
-`codegen/glsl.c:3479-3481` 写死 `#version 310 es` 与两条 shuffle 扩展；
-`pglcompiler_frontend.cpp:280-296` 写死五个扩展开关与一组 Const；权威设备表只存在于
-后端（ir3 `freedreno_devices.h`、sm_87 表），从不向上声明。四类代价：已具备能力被闲置、
-跨目标常量错误、ES profile 自我施加、含 asm 的模板被静默跳过致覆盖率不可度量。
+**问题定性（2026-12-14 审计）**：codegen、前端 context 与后端限制互不知情；前端接受类型
+不等于完整执行支持，类型宽度与数据布局尚不统一，声明被跳过又使产物核数掩盖缺失。CUDA
+逻辑 warp32 必须映射到物理 subgroup，而非按物理 wave 宽改写源程序常量。参考产物、不同
+宏配置与历史交付档不能混为同一基线。
 
-**已核实证据**（路径相对仓库根；`…/glsl` 指
-`projects/opengl/libs/gles/pglcompiler/mesa/src/compiler/glsl`）：
+**已核实证据**（`K` = `projects/kudacc`，`F` = `projects/opengl/libs/gles/pglcompiler`，
+`N` = `hardwares/nvidia/orin.nano/system/libs/nvcompiler`）：
 
 | # | 事实 | 证据 |
 |---|---|---|
-| 1 | 扩展门控 = 上下文开关 && gl_version >= 能力表[api]；api 由源码 `es` 后缀强制改写 | `…/glsl/glsl_parser_extras.cpp:640-646,970-978` |
-| 2 | int64/fp64/浮点原子/int64 原子的 ES 列 = `x` = `~0`，ES 下恒假、置开关亦无效；desktop GLC 列 = 0 恒真 | `pglcompiler/mesa/src/mesa/main/extensions_table.h` |
-| 3 | 显式 `fma()` 需 ESSL 320；`precise` 在 310 是保留字、320 成关键字 | `…/glsl/builtin_functions.cpp:434-440,2216-2222`；`…/glsl/glsl_lexer.ll:540` |
-| 4 | `bitfieldExtract/Insert/bitCount/findLSB/MSB` 与数组的数组在 310 已可用 | `…/glsl/builtin_functions.cpp:8295`；`…/glsl/glsl_parser_extras.h:126-138` |
-| 5 | fp16 词法与 subgroup ARITH/VOTE/BALLOT 特性位已开，codegen 未用 | `…/glsl/glsl_lexer.ll:806-809`；`pglcompiler_frontend.cpp:285,292-296` |
-| 6 | ir3 有 DP4ACC/DP2ACC（cat3）；a690 `has_dp4acc=True`、`has_compliant_dp4acc=False` ⇒ 仅 mixed/unsigned 点积降单指令 | `hardwares/qcom/8gen3/system/libs/adrenocompiler/mesa/src/freedreno/ir3/ir3_compiler_nir.c:431,494`；`ir3_compiler.c:399-409`；`common/freedreno_devices.h:34` |
-| 7 | a690 `threadsize_base=64`，而产物 lane 掩码/移位/归约轮数按 32 写死 | `common/freedreno_devices.h:34`；`attention_decode_gqa.glsl:130-131` |
-| 8 | 类型枚举 INT8/UINT8/INT16/FLOAT16 与 NIR `sdot/udot/sudot_4x8`(+sat) 已在树 | `pglcompiler/mesa/src/compiler/glsl_types.h:65,70,71,73`；`.../nir/nir_opcodes.py:1860-1948` |
-| 9 | coopmat 的 16 条 NIR intrinsic 与通用 lowering pass 在树，但 GLSL 零语法入口、pass 零调用方 | `.../nir/nir_intrinsics.py:1523-1547`；`.../nir/nir_lower_cooperative_matrix.c:1093` |
-| 10 | `src/compiler/spirv` 未 vendored ⇒ `GL_EXT_spirv_intrinsics` 不可用；特化常量解析器零命中；shared 尺寸必须编译期常量 | `pglcompiler/VENDORED.txt:74`；`…/glsl/ast_to_hir.cpp:2437-2444` |
-| 11 | 递归有主动检测 pass；`union/asm/template` 仅空保留字 | `…/glsl/ir_function_detect_recursion.cpp:287`；`…/glsl/glsl_parser.yy:181` |
-| 12 | desktop 默认分支把 SSBO 打回 4 绑定/4096B，切 profile 后必须按声明覆盖 | `pglcompiler_frontend.cpp:440-441` |
+| 1 | compute 固定 ES 310 context；源码 `#version` 仍被解析并检查匹配 | `F/pglcompiler_frontend.cpp:889-918`；`F/mesa/src/compiler/glsl/glsl_parser_extras.cpp:407-515` |
+| 2 | kfe 的 long/double 为 8 字节，codegen 按 4 字节处理；部分目标尺寸取宿主 sizeof | `K/src/kfe/kfe_types.c:24-60`；`K/src/codegen/glsl.c:163-217` |
+| 3 | 顶层解析失败会转为 warning 并跳过声明 | `K/src/kfe/kfe_parse.c:1831-1844` |
+| 4 | `projects/kuda/cubin/ops.cubin` 是 nvcc 参考构建输出路径，不是 kudacc 基线来源 | `projects/kuda/scripts/build_cubins.sh:23-30` |
+| 5 | cubin 校验只要求输出核属于 sidecar，允许少核 | `K/tests/verify_multi.c:41-49` |
+| 6 | shuffle 发射丢失 CUDA mask/width；现有 WARPSYNC 编码接口仅收立即数 mask | `K/src/codegen/glsl.c:1558-1570`；`N/nv_sass.c:752-757` |
+| 7 | IMMA 的 NIR 源定义为 SUBGROUP_FLAGS，生成表却为 CAN_ELIMINATE 与 CAN_REORDER | `F/mesa/src/compiler/nir/nir_intrinsics.py:626-627`；`nir_intrinsics.c:5150-5177` |
+| 8 | mma.h 为空壳；实际 WMMA 还依赖 fragment、引用、数组指针及异步访存 | `K/include/mma.h:11-13`；`projects/kuda/libs/kuda/ops/gpu/wmma_gemm.cu:41-113` |
+| 9 | 驱动已有动态 shared launch 入口，仍需接通编译器表示与资源校验 | `hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c:214-244` |
+| 10 | desktop 默认 SSBO 为 4 绑定/4096B；扩大 NV 绑定数还会移动纹理区与 cb0 大小 | `F/pglcompiler_frontend.cpp:447-448`；`N/nv_meta.h:19-34` |
+| 11 | driver 目前仅生成一份 sidecar；GLSL offset/length 本身不要求多目标格式升级 | `K/src/driver.c:475-505`；`K/src/kmeta.h:64-88` |
+| 12 | NIR 的跨线程依赖标记与 CAN_REORDER 不兼容；新增 intrinsic 不能只补操作码 | `F/mesa/src/compiler/nir/nir.h:2203-2225` |
 
 **方案三层**：
 
-1. **kcaps 单一声明**：语言面（版本/profile/扩展掩码/subgroup 特性位）、资源面（shared 上限、
-   SSBO 绑定与块尺寸、wave 宽度）、硬件面（张量核变体、点积及 compliant 位、fp16 算术、
-   64 位与浮点原子、UR、硬件 shuffle、窄元素 load）。由后端从权威设备表派生；共享头为生产
-   路径，后端 `--caps` 查询与宿主一致性断言为校验路径（不改 driver 现有进程模型）。
-2. **能力驱动 codegen**：前导版本/扩展、half 承载、warp 归约、lane 常量、nibble 提取、字节
-   load、点积与张量核变体、显式 fma、UR 标注，全部改查声明。三条纪律：默认声明必须复现基线
-   产物 md5；单点改、单点上板；取值来自离线标定，验收看端到端吞吐与逐核名单——静态 stall
-   不是吞吐预测量（§8.2 已有 4.9× 静态差仅换 1.15× 端到端的前例）。
-3. **NVIDIA 分层方言**：Tier 0 由 desktop 4.50 直接映射 int64/double/显式 fma/浮点原子/precise；
-   Tier 1 私有 builtin 补 HMMA、`ldmatrix`、`cp.async`、带显式 mask 的 warp 同步、UR 标注；
-   Tier 2 私有类型补 int8/int16 向量、点积、真指针；Tier 3 对递归/函数指针/设备端分配明确拒绝，
-   并把"静默跳过模板"改为硬诊断。CUDA 特性三分：前端脱糖、方言旁路、明确拒绝。覆盖率定义为
-   三层可测目标：ops 实际子集全覆盖、通用计算子集覆盖、其余拒绝并给诊断。
+1. **kcaps 单一声明**：后端单一入口导出目标身份/布局/ABI、硬件与资源、编译器已实现能力、
+   运行时约束，测试证据另行关联。driver 通过机器可读 `--caps` 查询使用声明，保持分进程；
+   前端、codegen 与一致性测试共同消费，不把硬件位或语言开关当作完整支持。
+2. **能力驱动 codegen**：各目标独立预处理、语义 AST 与 lowering 所有权；先统一类型布局、
+   参数 ABI 和最小指针路径，再扩引用/模板/对象。保留 CUDA warp32、mask/width/汇聚语义，
+   禁止静默缩窄。逐目标 sidecar 可先沿用 v1，实际元数据/ABI 需求改变时再同步升级消费者。
+3. **NVIDIA 分层方言**：Tier 0 复用标准 GLSL 入口，但 int64/double/原子仍需完整 lowering、
+   表示与后端/运行库；Tier 1 私有 builtin 补矩阵、异步访存和带 mask 的 warp 原语；Tier 2
+   私有类型补窄整数、指针；Tier 3 对未实现项硬诊断。链路为 kfe → GLSL 公共语义与 NV 方言
+   → 标准或扩展 NIR → 后端表示 → SASS。原生 NIR 不承诺全部 NVIDIA 特性，扩展须保留副作用、
+   内存顺序、线程汇聚与异步完成；编码、寄存器分配和调度留在后端，不能绕过 GLSL。
 
-**profile 杠杆**：NV 发 `#version 450`（desktop）、QC 留 ES 320。依据证据 1/2：GLSL 在本链路
-只是私有中间码，下游为自研后端，无外部 GLES 驱动需要接受它，故 ES 约束对 NV 目标无外部理由。
-公共分母由此从隐式最低公分母变为两份声明的显式交集。坑：证据 12 的 SSBO 覆盖必须做；
-desktop 的默认精度与隐式转换规则变化须先以一个核验证语义不漂移。
+**profile 杠杆**：拟分别切到 NV desktop 450、QC ES 320，同步源码、前端 API/context、扩展
+与资源限制，在默认初始化后覆盖上限。切 profile 不自动实现 fp16/int64/fp64/原子，也不自动
+改变 ABI。长期 nvcc 兼容绑定版本、C++ 标准、架构与编译阶段；本期设备 malloc/new、动态
+并行、printf 实现、RDC/device link 仅硬诊断登记，递归/间接调用未实现时同样拒绝。
 
-**验收（未落地）**：第 1 步以"默认声明产物 md5 == 当前交付档 `3133a947…`"自证无回归；其后每步
-单点上板、逐核 diff OK/MISMATCH 名单、端到端 tok/s。切 profile 属架构级改动，须与纯 codegen
-改动分开定档，避免 §8.2 曾出现的"把附加档失败记到基座改动上"的过度回退。
+**验收（未落地）**：先固定源码、工具版本、命令/宏配置、目标与产物哈希，建立独立预期 kernel
+名单并核对解析 → GLSL → 二进制。任一请求 kernel/目标失败则整次失败，不发布残缺容器。
+仅同配置纯机械重构要求字节一致；语义修复以宿主正负例、内存安全、IR/编码/ABI 检查及真机
+差分验收，结构校验不代替数值验证。浮点按数学语义规定误差，端到端检查输出与多次吞吐读数。
 
-**与现有档衔接**：Tier 1 的 UR 标注与 Tier 2 的真指针直接对应 §8.14 的两条机理（GPR 1.55× /
-occupancy 减半；IADD3 15× / MOV 87×）；QC 点积只补 GLSL→NIR 一段，ir3 lowering 已就绪。
+**与现有档衔接**：历史测量不改写，也不指定旧哈希或固定核数为新基线。实施顺序为基线与名单
+→ 所有权/诊断及目标契约 → 类型布局/ABI → 逐目标 profile → 控制流/warp/内存 → C++ 与数值/
+原子 → WMMA → UR/性能。WMMA 须贯通头文件、fragment、动态 shared、ldmatrix/HMMA 与异步
+等待；复用已有运行时。性能判断后置，完整模拟器不作为全部验证的前置条件。
 
-**状态**：设计章节已并入论文原件 §12（设计增补，`docs/papers/kudacc_paper_zh.pdf` 与 `kudacc_paper_en.pdf` 的追加页），不另设独立文档。
-**代码未动，仍在测试阶段**；本节不改变任何现行产物的 md5 与对拍名单。
+**状态**：本方案已同步 wiki §31.9 与中英文论文原件 §12，不另设文档；重构尚未实施，
+本次仅替换设计口径，不改变历史实测记录、现行编译产物或对拍名单。
 
 ## 9. 问题排查
 

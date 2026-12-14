@@ -2506,86 +2506,85 @@ nb>1. Added a `q4k_gemv3_k2048` case (N=64, K=2048, W scaled by nb), now running
 **Still open**: the q4k_gemvr crash, q6k's `m16n8k32 u8/s8` asm, q4k_gemv's IMMA being optimised
 away, and **board parity of q4k_gemv3 against nvcc** (highest priority next).
 
-### 8.4 Capability-declared IR and the NVIDIA GLSL dialect (design frozen, code untouched; testing phase)
+### 8.4 Capability-declared IR and the NVIDIA GLSL dialect (audit revision, not implemented)
 
-**Direction (user instruction)**: collapse "what GLSL can express" from three mutually
-unaware hardcodings into a single device capability declaration, and drive codegen
-lowering choices from it; cover CUDA semantics on the NVIDIA side with a layered dialect.
-**No code changes yet**: this section freezes the design and its evidence only; landing
-and acceptance remain scheduled in the testing phase.
+**Direction (user instruction)**: keep the in-house kfe, extending CUDA/C++ in stages.
+GLSL is the sole cross-backend interchange language; the NVIDIA dialect and standard or
+extended NIR carry hardware semantics together, with machine code owned by the backend.
+The production chain needs no NVIDIA compiler tools; nvcc is a validation reference.
+**This updates the design only, not code or the list of implemented capabilities.**
 
-**Problem statement (verified file-by-file, 2026-12-13)**: the two-target common
-denominator is an implicit intersection — `codegen/glsl.c:3479-3481` hardcodes
-`#version 310 es` plus two shuffle extensions; `pglcompiler_frontend.cpp:280-296`
-hardcodes five extension switches and a set of Const limits; the authoritative device
-tables live only in the backends (ir3 `freedreno_devices.h`, the sm_87 tables) and are
-never declared upwards. Four costs: already-available capability left idle, cross-target
-constant errors, a self-imposed ES profile, and silently skipped asm templates making
-coverage unmeasurable.
+**Problem statement (2026-12-14 audit)**: codegen, frontend context and backend limits
+are mutually unaware. Type acceptance does not prove execution support, type widths and
+layout disagree, and skipped declarations hide missing kernels. CUDA logical warp32 must
+map to physical subgroups, not be rewritten to the physical wave width. Reference outputs,
+different macro configurations and historical deliveries are not interchangeable baselines.
 
-**Verified evidence** (paths relative to repo root; `…/glsl` =
-`projects/opengl/libs/gles/pglcompiler/mesa/src/compiler/glsl`):
+**Verified evidence** (`K` = `projects/kudacc`, `F` =
+`projects/opengl/libs/gles/pglcompiler`, `N` =
+`hardwares/nvidia/orin.nano/system/libs/nvcompiler`):
 
 | # | Fact | Evidence |
 |---|---|---|
-| 1 | extension gate = ctx switch && gl_version >= table[api]; api is forced by the source `es` suffix | `…/glsl/glsl_parser_extras.cpp:640-646,970-978` |
-| 2 | int64/fp64/float-atomic/int64-atomic ES columns = `x` = `~0`, always false under ES even with the switch set; desktop GLC column = 0, always true | `pglcompiler/mesa/src/mesa/main/extensions_table.h` |
-| 3 | explicit `fma()` needs ESSL 320; `precise` is a reserved word at 310, a keyword at 320 | `…/glsl/builtin_functions.cpp:434-440,2216-2222`; `…/glsl/glsl_lexer.ll:540` |
-| 4 | `bitfieldExtract/Insert/bitCount/findLSB/MSB` and arrays-of-arrays already available at 310 | `…/glsl/builtin_functions.cpp:8295`; `…/glsl/glsl_parser_extras.h:126-138` |
-| 5 | fp16 lexer and subgroup ARITH/VOTE/BALLOT feature bits already enabled, unused by codegen | `…/glsl/glsl_lexer.ll:806-809`; `pglcompiler_frontend.cpp:285,292-296` |
-| 6 | ir3 has DP4ACC/DP2ACC (cat3); a690 `has_dp4acc=True`, `has_compliant_dp4acc=False` ⇒ only mixed/unsigned dot lowers to one instruction | `hardwares/qcom/8gen3/system/libs/adrenocompiler/mesa/src/freedreno/ir3/ir3_compiler_nir.c:431,494`; `ir3_compiler.c:399-409`; `common/freedreno_devices.h:34` |
-| 7 | a690 `threadsize_base=64` while emitted lane masks/shifts/reduction rounds are hardcoded to 32 | `common/freedreno_devices.h:34`; `attention_decode_gqa.glsl:130-131` |
-| 8 | type enums INT8/UINT8/INT16/FLOAT16 and NIR `sdot/udot/sudot_4x8`(+sat) already in tree | `pglcompiler/mesa/src/compiler/glsl_types.h:65,70,71,73`; `.../nir/nir_opcodes.py:1860-1948` |
-| 9 | coopmat's 16 NIR intrinsics and a generic lowering pass are in tree, but GLSL has zero syntax entry and the pass has zero callers | `.../nir/nir_intrinsics.py:1523-1547`; `.../nir/nir_lower_cooperative_matrix.c:1093` |
-| 10 | `src/compiler/spirv` not vendored ⇒ `GL_EXT_spirv_intrinsics` unavailable; specialization constants have zero parser hits; shared size must be a compile-time constant | `pglcompiler/VENDORED.txt:74`; `…/glsl/ast_to_hir.cpp:2437-2444` |
-| 11 | recursion has an active detection pass; `union/asm/template` are empty reserved words | `…/glsl/ir_function_detect_recursion.cpp:287`; `…/glsl/glsl_parser.yy:181` |
-| 12 | the desktop default branch drops SSBO to 4 bindings / 4096 B; must be overridden from the declaration after a profile switch | `pglcompiler_frontend.cpp:440-441` |
+| 1 | Compute fixes an ES 310 context; source `#version` is still parsed and checked against it | `F/pglcompiler_frontend.cpp:889-918`; `F/mesa/src/compiler/glsl/glsl_parser_extras.cpp:407-515` |
+| 2 | kfe sizes long/double at 8 bytes, codegen at 4; some target sizes use host sizeof | `K/src/kfe/kfe_types.c:24-60`; `K/src/codegen/glsl.c:163-217` |
+| 3 | Top-level parse failures become warnings and skipped declarations | `K/src/kfe/kfe_parse.c:1831-1844` |
+| 4 | `projects/kuda/cubin/ops.cubin` is the nvcc reference build output path, not kudacc baseline provenance | `projects/kuda/scripts/build_cubins.sh:23-30` |
+| 5 | The cubin validator only requires output kernels to be a subset of the sidecar | `K/tests/verify_multi.c:41-49` |
+| 6 | Shuffle emission drops CUDA mask/width; the current WARPSYNC encoder accepts an immediate mask only | `K/src/codegen/glsl.c:1558-1570`; `N/nv_sass.c:752-757` |
+| 7 | IMMA's source definition uses SUBGROUP_FLAGS, but its generated table uses CAN_ELIMINATE and CAN_REORDER | `F/mesa/src/compiler/nir/nir_intrinsics.py:626-627`; `nir_intrinsics.c:5150-5177` |
+| 8 | mma.h is a stub; actual WMMA also needs fragments, references, array pointers and async memory operations | `K/include/mma.h:11-13`; `projects/kuda/libs/kuda/ops/gpu/wmma_gemm.cu:41-113` |
+| 9 | A dynamic-shared launch entry already exists; compiler representation and resource validation still need connecting | `hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c:214-244` |
+| 10 | Desktop defaults to 4 SSBO bindings / 4096 B; increasing NV bindings also moves texture offsets and cb0 size | `F/pglcompiler_frontend.cpp:447-448`; `N/nv_meta.h:19-34` |
+| 11 | The driver currently emits one sidecar; GLSL offset/length alone does not require a multi-target format upgrade | `K/src/driver.c:475-505`; `K/src/kmeta.h:64-88` |
+| 12 | NIR cross-thread dependence flags are incompatible with CAN_REORDER; an intrinsic needs more than an opcode | `F/mesa/src/compiler/nir/nir.h:2203-2225` |
 
 **Three-layer design**:
 
-1. **kcaps, a single declaration**: language face (version/profile/extension mask/subgroup
-   feature bits), resource face (shared cap, SSBO bindings and block size, wave width),
-   hardware face (tensor-core variants, dot product plus its compliant bit, fp16 arithmetic,
-   64-bit and float atomics, UR, hardware shuffle, narrow-element loads). Derived by the
-   backend from its authoritative device table; a shared header is the production path,
-   backend `--caps` queries plus a host consistency assertion are the verification path
-   (the driver's process model is unchanged).
-2. **Capability-driven codegen**: prologue version/extensions, half carrying, warp
-   reduction, lane constants, nibble extraction, byte loads, dot/tensor variants, explicit
-   fma, UR annotation — all read from the declaration. Three disciplines: the default
-   declaration must reproduce the baseline product md5; one change at a time, one board
-   run at a time; values come from offline calibration and acceptance looks at end-to-end
-   throughput and per-kernel parity lists — static stall is not a throughput predictor
-   (§8.2 already showed a 4.9× static gap buying only 1.15× end-to-end).
-3. **Layered NVIDIA dialect**: Tier 0 maps int64/double/explicit fma/float atomics/precise
-   straight from desktop 4.50; Tier 1 private builtins add HMMA, `ldmatrix`, `cp.async`,
-   warp sync with an explicit mask, UR annotation; Tier 2 private types add int8/int16
-   vectors, dot product, real pointers; Tier 3 explicitly rejects recursion/function
-   pointers/device allocation and turns "silently skipped template" into a hard diagnostic.
-   CUDA features split three ways: frontend desugaring, dialect bypass, explicit rejection.
-   Coverage is defined as three measurable targets: full coverage of the subset ops actually
-   use, coverage of the general compute subset, rejection with diagnostics for the rest.
+1. **kcaps, one declaration**: a single backend entry exports target identity/layout/ABI,
+   hardware/resources, implemented compiler features and runtime constraints; test evidence
+   is tracked separately. The driver consumes machine-readable `--caps` queries, retaining
+   separate processes. Frontend, codegen and consistency tests share the declaration;
+   hardware bits or language switches are not complete support.
+2. **Capability-driven codegen**: independent preprocessing, semantic AST and lowering
+   ownership per target. Unify layout, parameter ABI and the minimal pointer path before
+   extending references/templates/objects. Preserve CUDA warp32, mask/width/convergence;
+   never silently narrow types. Per-target sidecars may retain v1; upgrade consumers together
+   only when actual metadata/ABI requirements change.
+3. **Layered NVIDIA dialect**: Tier 0 reuses standard GLSL entry points, but int64/double/
+   atomics require complete lowering, representation and backend/library support. Tier 1
+   adds matrix, async-memory and masked-warp builtins; Tier 2 adds narrow-integer and pointer
+   types; Tier 3 diagnoses unimplemented features. The chain is kfe → common GLSL plus NV
+   dialect → standard or extended NIR → backend representation → SASS. Stock NIR does not
+   promise every NVIDIA feature: extensions must preserve side effects, memory ordering,
+   convergence and async completion. Encoding, allocation and scheduling stay in the backend;
+   no hardware path bypasses GLSL.
 
-**Profile lever**: NV emits `#version 450` (desktop), QC stays ES 320. Per evidence 1/2:
-GLSL here is only a private IR consumed by our own backends — no external GLES driver must
-accept it — so the ES constraint has no external justification for the NV target. The common
-denominator becomes an explicit intersection of two declarations. Pitfalls: the SSBO
-override of evidence 12 is mandatory; desktop default-precision and implicit-conversion
-changes must first be validated on a single kernel for semantic drift.
+**Profile lever**: target NV desktop 450 and QC ES 320 in separate transitions, synchronizing
+source, frontend API/context, extensions and limits, with resource overrides after defaults.
+A profile change implements neither fp16/int64/fp64/atomics nor an ABI change by itself.
+Long-term nvcc compatibility is scoped by version, C++ standard, architecture and compilation
+phase. Device malloc/new, dynamic parallelism, printf implementation and RDC/device link
+receive hard diagnostics and ledger entries this phase, as do unimplemented recursion/indirect calls.
 
-**Acceptance (not landed)**: step 1 self-proves no regression via "default-declaration
-product md5 == current delivery `3133a947…`"; every later step is one board run, a per-kernel
-OK/MISMATCH list diff, and end-to-end tok/s. The profile switch is an architectural change
-and must be booked separately from pure-codegen changes, avoiding the over-reversion
-attribution seen in §8.2 ("blaming the base change for an add-on's failure").
+**Acceptance (not landed)**: freeze source, tool versions, commands/macros, targets and
+artifact hashes; compare parsing → GLSL → binary against independent expected kernel sets.
+Any requested kernel/target failure fails the build; publish no incomplete container.
+Byte identity applies only to same-configuration mechanical refactoring. Semantic fixes need
+positive/negative host tests, memory-safety, IR/encoding/ABI checks and hardware differential
+runs. Structural validation is not numerical validation. Define floating tolerances by math
+semantics; check end-to-end output as well as repeated throughput readings.
 
-**Linkage to the current delivery**: Tier 1 UR annotation and Tier 2 real pointers target
-exactly the two mechanisms of §8.14 (GPR 1.55× / halved occupancy; IADD3 15× / MOV 87×);
-the QC dot product only needs the GLSL→NIR segment, ir3 lowering is already in place.
+**Linkage to prior deliveries**: preserve historical measurements, but use no old hash or
+fixed kernel count as the new baseline. Order: baseline/sets → ownership/diagnostics and target
+contract → layout/ABI → per-target profile → control flow/warp/memory → C++ and numeric/atomic
+features → WMMA → UR/performance. WMMA needs headers, fragments, dynamic shared memory,
+ldmatrix/HMMA and async waits, reusing the existing runtime. Performance work follows
+correctness; a complete emulator is not a prerequisite for every validation layer.
 
-**Status**: the design chapter is merged into the original paper as §12 (design addendum,
-appended pages of `docs/papers/kudacc_paper_zh.pdf` and `kudacc_paper_en.pdf`); no separate document. **Code untouched, still in the testing phase**;
-this section changes no current product md5 or parity list.
+**Status**: wiki §31.9 and §12 of the original bilingual papers are synchronized, with no
+separate document. Refactoring has not started; this replaces the design
+conventions only, changing no historical measurements, current compiler artifacts or parity lists.
 
 ## 9. Troubleshooting
 
