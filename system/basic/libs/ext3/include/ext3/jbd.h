@@ -94,10 +94,15 @@ typedef struct jbd {
 	uint32_t recovered_txns;
 	uint32_t recovered_blocks;
 
-	/* revoke list for the transaction being built (ext3 layer appends) */
+	/* revoke list for the transaction being built (ext3 layer appends).
+	 * revoke_hash is an open-addressed membership index (block+1, 0=empty)
+	 * so revoke/cancel stay O(1) even when a truncate frees millions of
+	 * blocks; the dense list is what commit writes as revoke records. */
 	uint32_t* revoke_list;
 	uint32_t revoke_num;
 	uint32_t revoke_cap;
+	uint32_t* revoke_hash;
+	uint32_t revoke_hash_cap;
 
 	/* raw journal superblock image (block_size bytes) */
 	char sb[JBD_MAX_BLOCK_SIZE];

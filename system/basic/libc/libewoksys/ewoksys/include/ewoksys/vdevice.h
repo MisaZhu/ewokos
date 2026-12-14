@@ -45,6 +45,9 @@ typedef struct st_vdevice {
 	 * of buf, 0 when unavailable. */
 	int (*read_phys)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* info, void* buf, uint64_t buf_phys, int size, off_t offset, void* p);
 	int (*write)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* info, const void* buf, int size, off_t offset, void* p);
+	/* optional zero-copy write: buf_phys is the DMA-reachable physical address
+	 * of the caller's source buffer; this process never dereferences buf. */
+	int (*write_phys)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* info, const void* buf, uint64_t buf_phys, int size, off_t offset, void* p);
 	int (*read_block)(struct st_vdevice* dev, int from_pid, void* buf, int size, int index, void* p);
 	int (*write_block)(struct st_vdevice* dev, int from_pid, const void* buf, int size, int index, void* p);
 	int32_t (*shm)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* fsinfo, int* size, void* p);

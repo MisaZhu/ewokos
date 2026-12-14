@@ -618,7 +618,21 @@ static void do_write(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, vo
     }
     */
     
-    if(dev != NULL && dev->write != NULL) {
+    if(dev != NULL && shm_id == -2 && dev->write_phys != NULL) {
+        /* zero-copy: the device reads the caller's DMA buffer directly */
+        size = proto_read_int(in);
+        uint64_t bphys = (uint64_t)proto_read_int64(in);
+        static char zc_dummy;
+        int wr2 = dev->write_phys(dev, fd, from_pid, &finfo, &zc_dummy,
+                bphys, size, offset, p);
+        finfo.state |= FS_STATE_CHANGED;
+        dev_update_file(fd, from_pid, &finfo);
+        PF->addi(out, wr2);
+        PF->add(out, &finfo, sizeof(fsinfo_t));
+        if(wr2 < 0)
+            PF->addi(out, errno);
+    }
+    else if(dev != NULL && dev->write != NULL) {
         void* data;
         if(shm_id == -1)
             data = proto_read(in, &size);
@@ -822,15 +836,22 @@ static void do_unlink(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, v
     }
     
     /* unlink/rmdir permission is controlled by the containing directory,
-     * not by the mode of the entry being removed (Git objects are 0444). */
+     * not by the mode of the entry being removed (Git objects are 0444).
+     * uid 0 bypasses the directory gate (POSIX can_write_any_file): this
+     * also keeps root able to unlink when the parent walk is unavailable
+     * for a mounted filesystem's nodes. */
     fsinfo_t dir_info;
-    if(vfs_get_parent_by_node(info.node, &dir_info) != 0 ||
+    int have_dir = (vfs_get_parent_by_node(info.node, &dir_info) == 0);
+    procinfo_t caller;
+    int is_root = (proc_info(from_pid, &caller) == 0 && caller.uid <= 0);
+    if(!is_root &&
+            (!have_dir ||
             vfs_check_access(from_pid, &dir_info, W_OK) != 0 ||
-            vfs_check_access(from_pid, &dir_info, X_OK) != 0) {
+            vfs_check_access(from_pid, &dir_info, X_OK) != 0)) {
         PF->addi(out, -1)->addi(out, EPERM);
         return;
     }
-    if((dir_info.stat.mode & S_ISVTX) != 0) {
+    if(have_dir && (dir_info.stat.mode & S_ISVTX) != 0) {
         procinfo_t procinfo;
         if(proc_info(from_pid, &procinfo) != 0 ||
                 (procinfo.uid > 0 && procinfo.uid != dir_info.stat.uid &&

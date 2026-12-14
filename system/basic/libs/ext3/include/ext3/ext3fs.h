@@ -73,6 +73,11 @@ int32_t ext3_read_block(ext3_t* ext3, EXT3_INODE* node, char *buf, int32_t nbyte
 
 int32_t ext3_write(ext3_t* ext3, EXT3_INODE* node, const char *data, int32_t nbytes, off_t offset);
 
+/* Zero-copy write from a caller DMA buffer (buf_phys); full-block runs go
+ * straight to the device.  Returns bytes written (short on sub-block tail). */
+int32_t ext3_write_phys(ext3_t* ext3, EXT3_INODE* node, const char *data,
+		uint64_t buf_phys, int32_t nbytes, off_t offset);
+
 int32_t ext3_truncate(ext3_t* ext3, uint32_t ino, EXT3_INODE* node);
 
 uint32_t ext3_ino_by_fname(ext3_t* ext3, const char* fname, EXT3_DIR_T* dirp);

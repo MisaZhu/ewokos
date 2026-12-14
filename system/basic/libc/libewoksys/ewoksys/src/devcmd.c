@@ -342,19 +342,29 @@ int dev_write(int dev_pid, int fd, fsinfo_t* info, off_t offset, const void* buf
     int32_t shm_id = -1;
     void* shm = NULL;
     io_shm_t* io = NULL;
-    if(size > SHM_MAX)
-        size = SHM_MAX;
-    if(size >= SHM_ON && fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC) {
-        io = &_io_shm[fd][IO_SHM_WRITE];
-        pthread_mutex_lock(&io->lock);
-        shm = get_io_shm(io, fd, IO_SHM_WRITE);
-        if(shm != NULL) {
-            shm_id = io->shm_id;
-            memcpy(shm, buf, size);
-        }
-        else {
-            pthread_mutex_unlock(&io->lock);
-            io = NULL;
+    /* zero-copy: a large write from a DMA-reachable caller buffer goes
+     * straight to the device (shm_id=-2 sentinel), no shm bounce copy */
+    ewokos_addr_t bphys = 0;
+    int zc = (size >= 4194304 &&
+            dma_range_cached((ewokos_addr_t)buf, size, &bphys));
+    if(zc) {
+        shm_id = -2;
+    }
+    else {
+        if(size > SHM_MAX)
+            size = SHM_MAX;
+        if(size >= SHM_ON && fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC) {
+            io = &_io_shm[fd][IO_SHM_WRITE];
+            pthread_mutex_lock(&io->lock);
+            shm = get_io_shm(io, fd, IO_SHM_WRITE);
+            if(shm != NULL) {
+                shm_id = io->shm_id;
+                memcpy(shm, buf, size);
+            }
+            else {
+                pthread_mutex_unlock(&io->lock);
+                io = NULL;
+            }
         }
     }
 
@@ -366,7 +376,11 @@ int dev_write(int dev_pid, int fd, fsinfo_t* info, off_t offset, const void* buf
         addi64(&in, offset)->
         addi(&in, shm_id)->
         add(&in, info, sizeof(fsinfo_t));
-    if(shm_id == -1)
+    if(zc) {
+        PF->addi(&in, size);
+        PF->addi64(&in, bphys);
+    }
+    else if(shm_id == -1)
         PF->add(&in, buf, size);
     else
         PF->addi(&in, size);
