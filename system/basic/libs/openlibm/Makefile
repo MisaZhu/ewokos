@@ -158,6 +158,7 @@ LIB_LIBOPENLIBM_OBJS = $(ARCH)/$(OPENLIBM_ARCH_DIR)/fenv.o \
 	$(ARCH)/src/s_isfinite.o \
 	$(ARCH)/src/s_isinf.o \
 	$(ARCH)/src/s_isnan.o \
+	$(ARCH)/ldouble/s_isnormal.o \
 	$(ARCH)/src/s_llrint.o \
 	$(ARCH)/src/s_llrintf.o \
 	$(ARCH)/src/s_llround.o \
