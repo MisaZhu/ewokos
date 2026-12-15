@@ -4594,6 +4594,42 @@ exactly what the run boundaries prevent.
 partial placement) are measured dead ends. The 47% unreordered population is blocked by the spacing
 guards that make placement fail, and those guards are load-bearing.
 
+### 8.53 Re-profile after the big gains: q6k_gemvr is now co-top (2026-12-15)
+
+The 8.41 profile predates 8.49/8.50. Re-measured with GPU queue timestamps, same 11 prompt + 32
+generated tokens, decode 640 ms (48.41 tok/s), **total GPU 767045 us (was 961741)**:
+
+| kernel | calls | total us | avg us | was avg | change |
+|---|---|---|---|---|---|
+| **q4k_ffn_an** | 512 | 217775 | **425** | 693 | **-39%** |
+| **q6k_gemvr** | 288 | 216224 | **751** | 770 | **-2.5%** |
+| q4k_gemvr | 768 | 90216 | 117 | 139 | -16% |
+| q4k_gemvc8r | 96 | 79175 | 825 | — | — |
+| q4q6k_gemv3r_rope_an | 224 | 42504 | 190 | 244 | -22% |
+| q4k_gemv3r_rope_an | 256 | 42528 | 166 | 232 | -28% |
+| attention_decode_gqa2 | 672 | 30409 | 45 | 50 | -10% |
+| q4k_gemv2r | 96 | 26996 | 281 | 263 | +7% |
+| q6k_rowr | 41 | 25911 | 632 | 835 | -24% |
+
+**q6k_gemvr is now tied with q4k_ffn_an for the largest share (~28% each) and it barely moved.** The
+compiler-side fixes helped the q4k family far more than q6k. nvcc's q6k_gemvr is 392 us, so ours is
+1.92x.
+
+Shape comparison for q6k_gemvr: ours 1677 instr / 8590 stall (avg 5.12) vs nvcc 1272 / 3407 (2.68).
+Excess is **IADD3 291 vs 82 (+209)**, LOP3 274 vs 144, SHF 152 vs 93, MOV 108, SEL 73, and 53
+IMAD.WIDE. IADD3 shapes: 117 immediate, 116 register-register, 53 constant-bank (the 64-bit address
+high-half fixes, one per IMAD.WIDE).
+
+**Tried and reverted**: hoisting the loop-invariant `lane*8` and `g*16` into named bases in `T6_HALFR`
+so the shared base is syntactic. IADD3 291 -> 289 and stall 8590 -> **8808 (worse)** -- CSE was already
+sharing what it could, and the extra named bases perturbed the schedule. The address chains are
+`(base + 512 + r41 + r42) * stride`, three sequential adds; reducing them needs reassociation
+(`(base+512) + (r41+r42)` gives depth 2), not hoisting, and the vendored frontend ships no generic
+`nir_opt_algebraic` to do it.
+
+**Priority for the next attempt is q6k_gemvr, not q4k_ffn_an** -- equal cost, less improved, and its
+excess is concentrated in one opcode class.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
