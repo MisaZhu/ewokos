@@ -5449,6 +5449,36 @@ w=12 与 w=7 时 gqa3 确实编出并通过（87 OK、`dialog` `text same`），
 **修法必须在编译器侧做共享空间打包**——合并互斥的 `gqa3_run<G>` 分支的提升切片。
 这是该约 2.4% 的唯一剩余路线，且是有界特性：对提升的共享变量做生命期分析，然后复用偏移。
 
+### 8.64 共享空间打包让 gqa3 满 warp 上线：长上下文 +11%（2026-12-16）
+
+实现了 8.63 要求的打包，作为共享 explicit-IO  lowering 之后的一个 pass：
+
+- 收集每个 `nir_var_mem_shared` 变量的字节偏移与自然尺寸；
+- 全局编号指令，记录每个变量首/末 `load_shared`/`store_shared` 访问位置；
+- 按首次访问排序并贪心分配偏移，**访问区间不相交时允许字节范围重叠**（候选按 16 字节对齐）；
+- 改写每个访问的 `nir_intrinsic_base` 与每个变量的 `data.location`，再下调 `info.shared_size`。
+
+三个互斥的 `gqa3_run<G>` 分支现在共用其提升切片，于是
+**`attention_decode_gqa3` 以原始 `GQA3_SMEM = 8192`、w = 16 发射**——不改源码、不减 warp。
+原本干脆不存在的核现在存在，引擎会选它。
+
+| 用例 | 改前（gqa2 回退） | 改后（gqa3） | 收益 |
+|---|---|---|---|
+| repeat | 49.15 | **49.24** | +0.2% |
+| counting | 49.77 | 49.69 | −0.2% |
+| **long（1000 tok）** | **41.17** | **45.73** | **+11.1%** |
+
+**长上下文收益才是重点**：attention 开销随上下文增长，gqa3 的 2.6 倍优势在 1000 token 上累积，
+短用例几乎无感。这是自常量掩码 select 折叠以来最大的单项收益。
+
+对拍 87 OK / 6 既有失配 / 7 SKIP，`dialog` **`text same`**，宿主 46 + 185 PASS，
+kcaps ALL PASSED，覆盖 **33/33**。三个宏档都能构建（tensor `01080a08`、portable `a7faac5f`、
+divshfl `bee5119c`）。
+
+**三个名单文件都需要更新**，且覆盖闸门逐一拦住：先以
+`ledger stale: gqa3 emitted ... but registered decline:shared_cap` 拒绝 tensor 名单，
+再对 `ops_all.kernels` 同样拒绝（其 qc 列本就写 `emit`）。失败关闭的闸门让声明在各档间保持诚实。
+
 ## 9. 问题排查
 
 ### 9.1 构建

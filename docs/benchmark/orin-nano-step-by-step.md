@@ -4944,6 +4944,41 @@ compiler-side shared-space packing** -- merge the promoted slices of the mutuall
 `gqa3_run<G>` branches. That is now the only remaining route for this ~2.4%, and it is a bounded
 feature: liveness over the promoted shared vars, then offset reuse.
 
+### 8.64 Shared-space packing lands gqa3 at full warps: +11% on long context (2026-12-16)
+
+Implemented the packing 8.63 called for, as a pass after shared explicit-IO lowering:
+
+- collect every `nir_var_mem_shared` variable's byte offset and natural size;
+- number instructions globally and record each variable's first/last `load_shared`/`store_shared`
+  access position;
+- sort by first access and greedily assign offsets, **allowing byte-range overlap when the access
+  intervals are disjoint** (16-byte aligned candidates);
+- rewrite `nir_intrinsic_base` on every access and `data.location` on every variable, then lower
+  `info.shared_size`.
+
+The three mutually exclusive `gqa3_run<G>` branches now share their promoted slices, so
+**`attention_decode_gqa3` emits with the original `GQA3_SMEM = 8192` and w = 16** -- no source change,
+no warp reduction. The kernel that was simply absent is now present and the engine selects it.
+
+| case | before (gqa2 fallback) | after (gqa3) | gain |
+|---|---|---|---|
+| repeat | 49.15 | **49.24** | +0.2% |
+| counting | 49.77 | 49.69 | -0.2% |
+| **long (1000 tok)** | **41.17** | **45.73** | **+11.1%** |
+
+**The long-context gain is the point**: attention cost grows with context, so gqa3's 2.6x advantage
+compounds over 1000 tokens, while the short cases barely notice. This is the largest single gain since
+the constant-mask select fold.
+
+Parity 87 OK / 6 pre-existing FAIL / 7 SKIP, `dialog` **`text same`**, host 46 + 185 PASS,
+kcaps ALL PASSED, coverage **33/33**. All three macro configurations build (tensor `01080a08`,
+portable `a7faac5f`, divshfl `bee5119c`).
+
+**Ledger updates were required in all three files**, and the coverage gate caught each one: it first
+rejected `ledger stale: gqa3 emitted ... but registered decline:shared_cap` for the tensor ledger, then
+the same for `ops_all.kernels` (whose qc column already said `emit`). The fail-closed gate is what kept
+the declaration honest across configurations.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
