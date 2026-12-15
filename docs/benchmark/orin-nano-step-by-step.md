@@ -3457,6 +3457,33 @@ constraints.
 backend has no encoders) or a kernel algorithm with fewer simultaneously-live addresses and
 induction variables — not emission-time rematerialisation.**
 
+### 8.27 Precise peak composition and two more negatives (2026-12-15)
+
+A temporary diagnostic (since removed) gave the **per-def composition and defining block** at
+q4k_gemvr's peak: 111 live components, **65 of them defined in the peak's own block (blk 126)**;
+by op: iadd 37, phi 19, load_ssbo 16, ishr 6, imul 5, b32csel 4, imma8 4, plus scattered others.
+The 37 iadds **appear in groups of four** (defs 6232/6234/6236/6238, then 6248/...), i.e. the
+addresses of the four `T4_PAIR` expansions; their definition indices are far below the peak
+position, so **all four pairs' addresses are computed together** with the loads afterwards.
+
+Two attempts followed from that, both rejected and reverted:
+
+1. **The "constant-bank reads are variable-latency and hold the stall floor up" hypothesis**:
+   `encode_alu` forms 3/5 carry a cb source (including `MOV Rd,c[0x0][..]`). Raising those to 13
+   still hangs at `argmax_f32` with ALU 4 (`sem timeout want=2 got=1`), and ALU 5 still gives
+   33 OK/59 FAIL; a three-class profile adding "multiply 6" hangs too. **cb is not the source of
+   the 6-cycle floor**; ALU 6 is hard (now confirmed across 8 variants).
+2. **Turning the four T4_PAIR expansions into `for (p=0;p<4;p++)` and marking IMMA-bearing
+   loops `dont_unroll`** in the backend (so only one pair's addresses/fragments are live):
+   parity stays 86/6/7 and instruction count drops **3280**, but **regs rise 112 -> 120** —
+   a variable `p` forces `t4_scale` down its runtime-shift branch instead of constant
+   extraction, adding live values. Throughput 29.17/29.79 vs 29.29/29.91 baseline, slightly worse.
+
+**Overall**: the register peak is insensitive to these transformations of this kernel. Roughly
+15 attempts across stalls, occupancy, access width/order, rematerialisation and unroll/roll
+have all been neutral or worse. Another step up needs **a different decode kernel structure** or
+backend infrastructure for **live-range splitting/spilling (LDL/STL)**.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
