@@ -4835,6 +4835,38 @@ with the session's repeated finding that static stall is not a reliable throughp
 direction is now closed with a full explanation rather than an open bug -- and the two placement/gating
 lessons are recorded for any future address rewrite.
 
+### 8.61 A declined kernel costs 2.6x on attention: gqa3 and private-array promotion (2026-12-15)
+
+Comparing kernel *variants* between the two products, not just their speeds: nvcc's profile uses
+`attention_decode_gqa3` at **17.5 us**, ours uses `attention_decode_gqa2` at **45 us** -- 2.6x. The
+engine prefers gqa3 when present (`llm.c` gates on `f_gqa3`), and **gqa3 is absent from our cubin**.
+
+The ledger says why: `attention_decode_gqa3 decline:shared_cap`, and the build log gives
+`shared 68608 exceeds the 48KB sm_87 cap`. **But the source declares only `__shared__ float sm[8192]`
+= 32768 B.**
+
+Dumping the shared variables of the declining shader: **every entry is `priv_*`** -- promoted private
+arrays -- and they come in identical pairs (512/512, 2048/2048, 1024/1024, 4096/4096, 8192/8192...).
+`gqa3_run<G>` is instantiated for G = 1, 2, 4; after inlining, each copy's small dynamically-indexed
+arrays are separate variables, and `lower_private_arrays` promotes **each** to a per-thread shared
+slice of `len * nthreads` elements. With 512 threads a 4-float array costs 8192 B, and the copies add
+up past the cap. **nvcc keeps them in registers -- its gqa3 uses 72 GPRs.**
+
+**Tried**: a cap-aware guard in `lower_private_arrays` (sum existing shared, skip promotion if
+`have + esz*len*nthreads > 49152`). It computes correctly but the **product is byte-identical**: without
+the promotion gqa3 still cannot compile, because dynamic private indexing has no register/local
+lowering path. So the guard alone is not enough.
+
+**What this needs**: either shared-space packing (merge promoted slices with disjoint lifetimes, or
+dedup identical ones), or a register/local-memory path for small dynamically-indexed private arrays.
+The LDL/STL encoders exist but spilling is not implemented. **Payoff if fixed: attention is 4% of GPU
+time and gqa3 is 2.6x faster, so ~2.4% decode** -- plus it closes a real capability gap where kudacc
+declines a kernel nvcc compiles.
+
+**Note this is a capability gap, not a tuning one**: the kernel is not slow, it is *absent*, and the
+engine silently falls back. The ledger recorded it honestly (`decline:shared_cap`), which is what made
+it findable.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
