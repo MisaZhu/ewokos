@@ -1,13 +1,12 @@
 #include <Widget/WidgetWin.h>
 #include <Widget/WidgetX.h>
 #include <Widget/Blank.h>
-#include <Widget/Label.h>
 #include <x++/X.h>
 #include <unistd.h>
 #include <fcntl.h>
-#include <ewoksys/vdevice.h>
-#include <ewoksys/kernel_tic.h>
+#include <stdio.h>
 #include <time.h>
+#include "QuickPanel.h"
 
 using namespace Ewok;
 
@@ -15,6 +14,7 @@ class PowerInfo : public Widget {
 	int powerFD;
 	int batt;
 	int charging;
+	QuickPanel* panel;
 
 	/*lightning bolt, drawn as two overlapping triangles since libgraph
 	  has no filled polygon, zigzag reads well even at small sizes*/
@@ -80,6 +80,13 @@ protected:
 			drawBat(g, theme, rb, batt);
 	}
 
+	bool onMouse(xevent_t* ev) {
+		if(ev->state != MOUSE_STATE_CLICK || panel == NULL)
+			return false;
+		panel->toggle(this);
+		return true;
+	}
+
 	void onTimer(uint32_t timerFPS, uint32_t timerSteps) {
 		bool changed = false;
 		if((timerSteps % 4) == 0) {
@@ -110,8 +117,11 @@ public:
 		powerFD = -1;
 		batt = 0;
 		charging = 0;
+		panel = NULL;
 		setAlpha(true);
 	}
+
+	inline void setPanel(QuickPanel* p) { panel = p; }
 	
 	inline ~PowerInfo() {
 		if(powerFD > 0)
@@ -168,6 +178,8 @@ public:
 };
 
 class RWidget: public RootWidget {
+	QuickPanel* panel;
+	Widget* powerInfo;
 protected:
 	void onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 		graph_set(g, r.x, r.y, r.w, r.h, 0x44000000);
@@ -178,6 +190,22 @@ protected:
 		graph_draw_text_font(g, r.x+4, r.y, logo,
 					theme->getFont(), theme->basic.fontSize, 0xffcccccc);
 	}
+
+	/*the bar is a NO_FOCUS window, so pressing it never unfocuses the
+	  panel; a press anywhere on the bar outside the battery still counts
+	  as "outside" and must close the panel (battery presses toggle it)*/
+	bool onEvent(xevent_t* ev) {
+		if(ev->type == XEVT_MOUSE && ev->state == MOUSE_STATE_DOWN &&
+				panel != NULL && powerInfo != NULL && panel->shown()) {
+			grect_t r = powerInfo->getScreenArea();
+			if(!check_in_rect(ev->value.mouse.x, ev->value.mouse.y, &r))
+				panel->hide();
+		}
+		return Container::onEvent(ev);
+	}
+public:
+	RWidget(): panel(NULL), powerInfo(NULL) { }
+	void setPanel(QuickPanel* p, Widget* pi) { panel = p; powerInfo = pi; }
 };
 
 int main(int argc, char** argv) {
@@ -199,9 +227,13 @@ int main(int argc, char** argv) {
 	datetime->fix(X::hidpiSize(96), 0);
 	root->add(datetime);
 
+	QuickPanel* panel = new QuickPanel();
+
 	PowerInfo* powerInfo = new PowerInfo();
 	powerInfo->fix(X::hidpiSize(48), 0);
+	powerInfo->setPanel(panel);
 	root->add(powerInfo);
+	root->setPanel(panel, powerInfo);
 
 	win.open(&x, -1, 0, 0, scr.size.w, X::hidpiSize(20), "statusbar", XWIN_STYLE_NO_FOCUS | XWIN_STYLE_SYSBOTTOM | XWIN_STYLE_NO_FRAME | XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_BG_EFFECT);
 	win.setTimer(2);
