@@ -3375,6 +3375,13 @@ the reduce ate it" from "the GEMV never got faster". This round rebuilt the spli
 | baseline (128 warps, 16/SM) | 336 | 212.5 | **10.59** |
 | split-K nsplit=2 (256 warps, 32/SM) | 408 | 284.7 | **7.91** |
 
+**⚠️ This section's conclusion was overturned later the same day — see §8.26.** It assumed
+split-K doubled resident warps; in fact `q4k_gemvr_sk regs=112`, so 512x112=57344 means
+**GPR still allows only 1 block/SM**. The shared space freed by SEG=16 had no register
+headroom to pair with, so residency stayed at 16 warps/SM and grid=16 was merely 2 waves.
+The bandwidth drop below is therefore "same resident warps, half the work per warp, plus
+reduce and wave overhead", and **does not imply warp count is not the limiter**.
+
 **Doubling resident warps dropped bandwidth from 10.59 to 7.91 GB/s.** So the reduce did not
 eat a gain — the GEMV itself got slower. (408 = 336 + 72 reduce launches, counted in the same
 category.)
@@ -3392,6 +3399,45 @@ warps grid-stride over 16 row groups, sustaining sequential streams.
 warps cooperate on one row group, split by super-block and reduced through shared memory, so
 concurrent addresses differ by 2304 B instead of 73728 B), not more warps. split-K was fully
 reverted again; the product is back to `be139539`.
+
+### 8.26 Correction: occupancy is set by registers, warps/SM ~ 2048/regs (2026-12-15)
+
+**The "warp count is not the bottleneck" conclusion of §8.23/§8.25 is withdrawn.** Board MAP
+log: `q4k_gemvr_sk regs=112`. 512 threads x 112 = 57344, and 65536/57344 = 1, so **GPR allows
+only 1 block/SM**; SEG=16 dropping shared to 17536 (2 by shared) could not help. split-K never
+raised resident warps.
+
+**The real occupancy formula**: warps/SM ~ 65536/(regs x 32) = **2048/regs**, bounded further
+by block granularity and shared. regs 112 -> 18 (16 achievable); regs 64 -> 32. **Registers
+are the occupancy lever**; shared is only a second condition that must hold simultaneously.
+
+**Bandwidth does scale with warp count** (same prof basis):
+
+| kernel | warps | GB/s |
+|---|---|---|
+| decode gemv q4k | 128 | **10.59** |
+| decode gemv q4k (cap 64) | 64 | **6.80** |
+| lm_head (same kernel) | 256 | **28.33** |
+| lm_head (cap 64) | 64 | **14.57** |
+
+Both roughly halve when warps halve. At the same 64 warps lm_head gets 14.57 vs decode 6.80
+(2.1x), so lm_head is also more efficient per warp (grid-strides ~16 row groups, sustaining
+long sequential streams).
+
+**Precise quantitative target**: block=512 needs **regs <= 64 and shared <= 24576** for 2
+blocks/SM (32 warps/SM); block=256 needs **regs <= 85 and shared <= 16384** for 3 blocks/SM
+(24 warps/SM; SEG=14 gives ~15344). SEG=16 already provides shared 17536, so **the only
+blocker is regs 112**. nvcc has regs 60 but shared 35072, so it too runs 1 block/SM today —
+occupancy is equal and the gap is per-warp efficiency; if kudacc reaches <=64 with SEG=16 it
+would exceed nvcc's occupancy.
+
+**Register-reduction attempt that did not work**: moving T4_PAIR's `ah[4]` masking after the
+first IMMA (so the two four-register fragment windows are not live together) — parity stays
+86/6/7, instruction count unchanged, **regs still 112**. The peak is not set by al/ah overlap
+but by **19 loop-carried phis + 37 simultaneously-live address iadds** (nested-loop induction
+variables and invariant bases). Reaching <=85 requires **rematerialising** those cheap
+addresses instead of holding them in registers, a route that previously failed on backend
+constraints.
 
 ## 9. Troubleshooting
 
