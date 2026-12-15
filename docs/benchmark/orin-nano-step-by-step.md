@@ -3599,6 +3599,27 @@ target; length is preserved so all external indices and labels stay valid.
 Also read slots must be form-aware (only form 1 has a src1 register; [32:40] is an immediate or
 cb in forms 2/4/5).
 
+**Follow-up: control replay + LSU spacing took parity from 24 to 48 OK (same day)**. Adding the
+prerequisite from §8.30 -- replaying the emitter's scoreboard protocol after reordering -- and
+then locating missing hazards step by step moved OK count **24 -> 30 -> 48** (of 87):
+
+| version | parity |
+|---|---|
+| reorder only, no control recompute | 24 OK / 20 FAIL / 56 SKIP (context destroyed) |
+| + per-class control replay (run-entry pending from the predecessor's wr/rd==5, fix successor wt) | 30 OK / 14 FAIL / 56 SKIP |
+| + **minimum spacing for the asynchronous LSU address take** (no write to an already-placed load's address registers within 8) | **48 OK / 43 FAIL / 9 SKIP** |
+| + extend the exit wt fix to all classes | no change (not the residual cause) |
+
+The third is a genuinely missing hazard: **the LSU takes the address later than issue and nothing
+waits that handshake**, so reordering can compress the "load -> address-register rewrite" gap
+until the scratch pair is clobbered early. With the spacing constraint the mass context death
+disappears.
+
+**The remaining 43 value errors are not yet located**; the next attempt starts from 48 OK.
+Candidates: predicate timing against guarded consumers, MIO variable-latency ops interacting with
+run boundaries, and load-destination vs write-scoreboard ordering. All reverted; product back to
+`e6cf4fcf`.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
