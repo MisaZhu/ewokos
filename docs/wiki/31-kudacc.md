@@ -812,6 +812,34 @@ Where to look next: the **multiple-consumer path for a 64-bit def** -- `get_opnd
 `comp` 0/1, and how the two halves are read when a value feeds more than one instruction. The
 single-consumer case works, so the difference is in that path, not in the instruction encoding.
 
+### P2 fp64: one of the two faults found and fixed -- FP64 result latency (2026-12-16)
+
+**`p_dbl_two` is now bit-correct and the NONDET flag is gone.** The cause was neither allocation nor
+the multi-consumer read path: it was **producer latency**. FP64 results are not ready at the ALU's
+6 cycles. With 6, a second consumer of a converted value reads stale bits; with the field maximum
+15 the same kernel is exact and deterministic. The backend now raises the stall to 15 for every
+fp64 op (`def->bit_size == 64 || src bit_size == 64`). Five lines; the delivery product is unchanged
+because fp64 is still opt-in.
+
+**The earlier "latency ruled out" conclusion was wrong, and the reason matters.** That experiment
+set `ct.delay = 15` but the build silently did not happen -- `make bin/kudacc-nv` was invoked from
+the *nvcompiler* directory, where the target does not exist, so `&&` short-circuited and the board
+ran the previous image. Reading the delay back out of the staged cubin showed **6, not 15**. This is
+the third stale-build incident in this investigation; the rule is now: **after any compiler edit,
+read the changed field back out of the artifact before trusting a board result.** Building from
+`projects/kudacc` and verifying the field takes ten seconds and invalidates nothing.
+
+**What remains broken: DADD.** With correct operands (R6:R7 = 0.0 verified from the MOV immediates,
+R10:R11 = the converted addend), a 15-cycle stall, and an encoding that matches nvcc's word for word
+in w0/w1/w2, `DADD` still yields 0 -- for both a 0.0 and a 1.0 seed. `p_dbl_rt`/`p_dbl_two` (no fp64
+ALU) are exact; `p_dbl_one`/`p_dbl_seed`/`p_dbl_obs`/`p_dbl_add` (one DADD) are 0; DMUL hangs. So the
+conversion half of fp64 is now correct and the arithmetic half is not.
+
+Since the words match, the next step is to stop comparing against a *sampled* nvcc instruction and
+instead **diff a whole nvcc fp64 region against ours instruction by instruction**, including the
+surrounding control flow -- or find a GA10B erratum/enable for the FP64 pipe. The seed experiment
+already rules out min/max and multiply interpretations of `0x029`, since both would leave 1.0.
+
 The probes are kept in `accprobe.cu` and ordered **before** the float cases, because `p_dbl_fma`'s
 hang otherwise kills every later probe in the run.
 
