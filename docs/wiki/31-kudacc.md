@@ -600,6 +600,42 @@ The negative tests now rewrite the ledger by kernel name and assert exactly one 
 so a ledger change can no longer make a sed pattern miss and silently turn a test into a no-op
 (which is what happened this round when route_topk became emitted).
 
+### P2 fp64: the GA10B encodings, recovered from nvcc's own artifact (2026-12-16)
+
+Genuine fp64 is the one remaining item that converts a *declared divergence* into a supported
+capability: `idx_scores` and `route_topk` accumulate in `double` on purpose, so narrowing to float
+is what makes them diverge. Implementing it needs no new toolchain -- the nvcc reference cubin
+already contains those two kernels, so the encodings can be read straight out of it with
+`dump_sass.py`'s section reader (no container, no nvcc).
+
+Census of the low 9 opcode bits in `.text.idx_scores` / `.text.route_topk`, then the operand
+structure of each candidate:
+
+| opcode | instr | n | even (64-bit pair) dst | sources | nvcc delay mode |
+|---|---|---|---|---|---|
+| `0x028` | **DMUL** | 7 | **7/7** | s0, s1 | 1 (5/7) |
+| `0x029` | **DADD** | 29 | **29/29** | s0, s2 (s1 = 0) | 7 (18/29) |
+| `0x02a` | **DSETP** | 2 | **2/2** | s0, s1; dst is a predicate | 14 (2/2) |
+| `0x02b` | **DFMA** | 48 | **48/48** | s0, s1, s2 | 6-7 (33/48) |
+
+**Every destination of all four is even-aligned**, i.e. a 64-bit register pair -- 86/86. That is the
+decisive evidence, not the opcode numbering: `0x028/0x029/0x02a/0x02b` sit immediately after
+`FMUL 0x020 / FADD 0x021 / FFMA 0x023` and mirror them, with DFMA carrying the accumulator in s2 and
+DADD using the FADD form (s0, s2). DSETP writes a predicate, matching FSETP.
+
+Latency is only slightly above FP32 -- DADD/DFMA producer->consumer mode **7** against the ALU 6,
+DSETP **14** against the predicate 13 -- so the existing `s2class` scheme extends with one FP64 class
+rather than a new mechanism. (FP64 *throughput* is a separate matter from latency and is not visible
+in the delay field.)
+
+Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
+pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
+64-bit load/store types); F2F for the double<->float conversions at the kernel boundary; then stop
+declaring the fp64 narrowing for orin.nano and move the two ledger entries from `diverge:fp64` to
+`emit`. Acceptance is already defined and hard: `idx_scores` and `route_topk` must go bit-exact, taking
+opseq from 87 OK / 6 FAIL to 89 OK / 4 FAIL, with `idx_pool` (the third `double` user, currently
+bit-exact) not regressing.
+
 ### Out-of-scope features: hard diagnosis with capability attribution
 
 The plan requires device malloc/new, dynamic parallelism, printf and RDC/device link to be
