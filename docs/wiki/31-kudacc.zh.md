@@ -400,7 +400,8 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 
 **今天已验证的（M1）：**
 
-- 整个在树算子 TU 在**两个**目标上都能编译，**0 个翻译单元失败**，包括
+- 整个在树算子 TU 在**两个全覆盖 GPU 目标**（nv/qc）上都能编译，
+  **0 个翻译单元失败**，包括
   `gridDim` kernel 以及此前较难的（`attention_decode`、`ssm_conv_silu`、
   `gdn_step`）。按宏配置分档的核名单（默认 67 核、交付配置 85 核）及其
   发射/拒绝/失配口径见 §31.9。
@@ -409,7 +410,18 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 - `bin/verify_q8b` 把 q8b 镜像对照 qcom8gen3 加载器（`image.c
   q8b_module_parse`）的精确结构契约校验；`gridDim` kernel 显示出已预留的
   驱动参数（`dp=0/4`），证明 `load_num_workgroups` 重写生效。
-- `--target all` 产出一个同时含两个条目的 `ops.kfatbin`。
+- `bin/verify_v3d` 复刻 raspi5 加载器的结构校验（`image.c
+  v3d_module_parse`），并在给定旁车时双向交叉核对 V3D 子集策略：每条
+  记录都能在旁车里解析，每个在子集内的旁车 kernel 都在镜像里。
+- `--target all` 产出一个携带所有已构建条目的 `ops.kfatbin`。
+- **V3D 路径已在 raspi5 上板级验证**（2026-12-16 实测，完整日志见
+  [raspi5 基准指南](../benchmark/raspi5-kuda-step-by-step.zh.md)）：
+  37 kernel 的 `ops.v3d` 通过 `/bin/kuda_vec_add`（独立 CPU 参照，
+  `RASPI5 V3D KUDA vec_add PASS`）与 `/bin/kuda_graph`
+  （`RASPI5_V3D_GRAPH_OK`）；`llm --selftest` 在 14 个模型家族上
+  **0 FAIL / 489 PASS**（量化 logits 对 double 参照 max_diff ≈
+  1.6e-5…2.5e-5，容差 2e-3）；流式 `vec_add` 实测约 8.99 GB/s，
+  对照约 9.9 GB/s 的 TMU 上限；小型合成模型解码约 11.2 tok/s。
 - **RV 路径的数值验证不需要硬件**：`make check-rv` 编译真实算子 TU
   加 57 个自定义 CUDA kernel
   （[`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu)），
@@ -464,14 +476,40 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 可复现 out-of-tree 构建，以及 kudacc 源码的 Apache-2.0 SPDX 对齐。
 
 请把当前状态当作一个更大、仍在演进的 nvcc 兼容工程里，一个可工作的 M1
-设备编译器——两个目标均经宿主验证，GA10B 已板级验证。
+设备编译器——所有目标均经宿主验证，GA10B 与 raspi5 已板级验证。
+
+### raspi5 V3D kernel 优化战役（2026-12-16）
+
+上面的板上数字，伴随着一轮针对可移植算子的 kernel 级优化战役，全部在
+实体 Pi 5 上做了 A/B 验证（测量日志：
+[raspi5 基准指南 §5](../benchmark/raspi5-kuda-step-by-step.zh.md)）：
+
+- **Grid 塌缩**（`// v3d_grid_stride`）：CSD 每个 workgroup 固定约 0.9 µs
+  的建立开销，让数千 group 的发射慢如爬行（约 2.5 GB/s）；塌缩成 24 个
+  常驻 workgroup（每 QPU 2 个）后 `vec_add` 达到约 8.99 GB/s，逼近约
+  9.9 GB/s 的 TMU 流式上限。
+- **q4k 整字加载 + 仿射因式分解**（`KUDACC_PORTABLE`）：144 字节的 Q4_K
+  超块是 4 字节对齐的，于是 dequant-dot 每块读 1 个 `uint4` 头 + 8 个
+  `uint4` 量化字（36 次字加载，对比约 150 次逐字节抽取），配运行时边界
+  的滚动循环，让同一时刻只有一个 `uint4` 存活（展开的循环体在 V3D 上会
+  溢出到 TMU scratch）。仿射因式分解（`ds*sum(q*x) - dm*sum(x)`）省掉
+  逐权重的 scale 乘法。算子级 A/B（两份仅 `q4k_gemv` 不同的 37-kernel
+  镜像）：三个形状分别 **+5.3% / +5.1% / +3.7%**；小型合成模型解码
+  11.07 → **11.20 tok/s**（+1.2%，与 `--prof` 归因吻合）。仿射版镜像
+  是部署默认；spill = 0 B。
+- **q6k——已关闭，负结果。** Q6_K 的 210 字节步长只有 2 字节对齐，
+  整字加载技巧需要运行时 funnel 重对齐，让 TMU 操作翻倍：实测*回退*
+  0.43 → 0.32 GB/s（解码 11.2 → 9.7 tok/s）。单独 hoist scale 是中性的
+  ——瓶颈在逐字节 TMU 加载，不在算术。两个变体都先通过正确性、再因
+  性能被否决；源码已回退。q6k 真正的余量需要更少的每字节 TMU 操作
+  （向量化字节解包或布局重排）。
 
 ## 31.8 从第一天起就形似 nvcc 的 CLI
 
 驱动器接受 nvcc 的设备编译面，让既有构建行以最小改动迁移：
 `-o/-I/-D/-U/-E`、`-std=c++11/14/17`、`-arch=sm_87`、
 `-gencode arch=compute_87,code=sm_87`、`-cubin`、`-fatbin`，外加 kudacc 扩展
-`--target qcom8gen3|orin.nano|riscv64|spacemit.k3|all`（默认 `all`；
+`--target qcom8gen3|orin.nano|raspi5|riscv64|spacemit.k3|all`（默认 `all`；
 构建了 `kudacc-rv` 时自动追加 RV 条目）、`--kfatbin`（默认的
 多 arch 模式）与 RV 路径 flag `--rvk`、`--rv-march=<isa>`、
 `--strict-fp32`、`--trace-passes`。良性 flag（`-lineinfo`、`-G`、`-w`……）警告并忽略；改变

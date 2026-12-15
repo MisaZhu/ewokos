@@ -62,6 +62,8 @@ Every code reference below points at a real file:
 | A210 TORQ graph replay (ordered TORQ launch dispatch) | [`hardwares/zhihe/a210/system/libs/kuda/backend.c`](../../hardwares/zhihe/a210/system/libs/kuda/backend.c) |
 | A210 TORQ graph board test | [`hardwares/zhihe/a210/system/libs/kuda/graph.c`](../../hardwares/zhihe/a210/system/libs/kuda/graph.c) |
 | K3 graph board test (no degradation) | [`hardwares/spacemit/k3/system/libs/kuda/test/graph.c`](../../hardwares/spacemit/k3/system/libs/kuda/test/graph.c) |
+| raspi5 V3D BSP graph replay (ordered `v3d_launch` dispatch) | [`hardwares/raspi5/system/libs/kuda/src/backend.c`](../../hardwares/raspi5/system/libs/kuda/src/backend.c) |
+| raspi5 graph board test (no degradation) | [`hardwares/raspi5/system/libs/kuda/test/graph.c`](../../hardwares/raspi5/system/libs/kuda/test/graph.c) |
 
 ---
 
@@ -296,6 +298,20 @@ the inherited sim launch. Instantiate and exec destroy stay the
 host-services no-ops. One `kuGraphLaunch` runs the whole batch in order
 and returns when it is complete — no degradation here either.
 
+### raspi5 VideoCore VII: ordered replay on the synchronous CL path
+
+The V3D backend
+([`backend.c`](../../hardwares/raspi5/system/libs/kuda/src/backend.c))
+fills all three callbacks with the same contract: instantiate is a no-op
+(each CSD control-list dispatch runs to completion synchronously, nothing
+to pre-build), exec replays the topologically ordered launches through the
+same `v3d_launch` an ordinary `kuLaunchKernel` uses — including the
+grid-collapse and uniform-packing paths — skipping empty join nodes and
+stopping at the first error. **No `NOT_SUPPORTED` degradation on this
+path**, and unlike the other backends this one is already verified on real
+silicon: `/bin/kuda_graph` prints `RASPI5_V3D_GRAPH_OK` on the physical
+Pi 5 (§32.8).
+
 ## 32.7 Teardown ordering (a use-after-free lesson)
 
 `kuda_graph_destroy` must clear **every reference to the graph's nodes
@@ -321,6 +337,7 @@ both host suites with ASan + UBSan.
 | K3 RVV backend (host stub) | real `k3_kuda_backend.c` + real core + real ops registry linked against scalar `k3ai_vec_add/mul` and syscall/clock shims; board test `test/graph.c`: explicit chain, cycle refusal, empty join, replay, SetParams, capture — instantiate/launch succeed, numeric checks pass | **`K3_GRAPH_OK`**, exit 0 |
 | 8gen3 q8b backend (host stub) | real `backend.c` + `image.c` + real core linked against recording g2d stubs (probe answers Adreno 690); board test `test/graph.c`: instantiate/launch succeed and **every replay dispatches through `q8b_launch`** (dispatch-count assertions; numeric output is board-only, no GPU on the host) | **`Q8B_GRAPH_OK`**, exit 0 |
 | A210 TORQ backend (host stub) | real `backend.c` + host services + real core linked against scalar `toqr_rvv_vec_add/mul`; board test `graph.c`: explicit chain, cycle refusal, empty join, replay (dispatch-count checked via `toqr_launches`), SetParams, capture — numeric checks pass | **`TORQ_GRAPH_OK`**, exit 0 |
+| raspi5 V3D backend (real board) | board test `test/graph.c` on the physical Pi 5: explicit chain, cycle refusal, empty join, replay through `v3d_launch`, SetParams, capture — numeric checks against independent CPU references on the real V3D 7.1 QPUs (2026-12-16, [measurement log](../benchmark/raspi5-kuda-step-by-step.md)) | **`RASPI5_V3D_GRAPH_OK`**, exit 0 |
 | 8gen3 board (real device) | graph suite 185 PASS; M0 46 PASS (JSON receipt: `backend=sim`, `machine=aarch64`); `kuda_vec_add` rc=0 on the real Adreno GPU; historical `kuda_graph_notsup` rc=0 receipt predates the graph callbacks (degradation + capture isolation + post-capture GPU correctness) | **all green** (graph board run pending toolchain/board) |
 
 Honest scope note: the Orin graph batch path is verified at driver level
@@ -331,7 +348,9 @@ backend objects (RVV intrinsics compile out under the `__riscv_vector`
 guard or are stubbed except the ops each test exercises; the q8b run
 asserts dispatch counts because the host has no GPU); the on-board
 `/bin/k3_kuda_graph`, `/bin/kuda_graph` and `/bin/a210-rvv-graph` runs need
-the respective toolchains and boards. Every shipped BSP now fills the
+the respective toolchains and boards. The raspi5 replay is the exception
+that already ran on silicon: `/bin/kuda_graph` on the physical Pi 5 prints
+`RASPI5_V3D_GRAPH_OK` (2026-12-16). Every shipped BSP now fills the
 graph callbacks — the core's `NOT_SUPPORTED` degradation remains the
 contract for any future backend without a graph path.
 
@@ -372,6 +391,13 @@ On the A210 board (built by `compile_torq.py`, expects `/etc/toqr/ops.torq`):
 
 ```sh
 /bin/a210-rvv-graph                       # explicit + capture, prints TORQ_GRAPH_OK
+```
+
+On the raspi5 board (built with `make -C hardwares/raspi5/system/libs/kuda
+ARCH=aarch64 HW=raspi5 test`, expects `/lib/kuda/ops.v3d`):
+
+```sh
+/bin/kuda_graph                           # explicit + capture, prints RASPI5_V3D_GRAPH_OK
 ```
 
 ---
