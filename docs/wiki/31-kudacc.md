@@ -3,14 +3,16 @@
 > Language: **English** | [中文](31-kudacc.zh.md)
 >
 > Goal: understand `projects/kudacc` — an nvcc-shaped device compiler that
-> turns **one** CUDA source into device binaries for **three target
-> families** (NVIDIA GA10B / sm_87, Qualcomm Adreno 690, and RV64+RVV /
+> turns **one** CUDA source into device binaries for **four target
+> families** (NVIDIA GA10B / sm_87, Qualcomm Adreno 690, Broadcom
+> VideoCore VII / V3D 7.1 on raspi5, and RV64+RVV /
 > SpacemiT IME2 on the K3 A100 cores), with the entire CUDA compilation
 > pipeline written in-house and **no dependency on NVIDIA's proprietary
 > toolchain**. This chapter walks the unified-compilation
 > architecture stage by stage, with concrete diagrams.
 >
-> **Status: in development, with the GA10B side board-verified.** The M1
+> **Status: in development, with the GA10B and raspi5 sides board-verified.**
+> The M1
 > device-compilation pipeline is implemented and host-validated (the whole
 > in-tree operator subset compiles on both targets and every artifact passes
 > its loader's structural contract). On GA10B (Orin Nano) the kudacc-compiled
@@ -18,7 +20,13 @@
 > (the opseq differential suite; the few declared divergences are tracked in
 > §31.9) and drives coherent LLM decoding at ~19 tok/s; on Adreno 690 (q8b)
 > compilation and loader contracts are verified, but on-device numerical
-> parity remains hardware-gated. The RV64+RVV backend (`kudacc-rv`,
+> parity remains hardware-gated. The V3D backend (`kudacc-v3d`,
+> `--target raspi5`) compiles the subset that fits the V3D CSD CL route
+> (≤4 SSBO pointers, no shared memory, no shuffle, ≤256 threads) into a
+> 37-kernel `ops.v3d` image that is **board-verified on raspi5**: the
+> on-board correctness suite passes, `llm --selftest` is 0 FAIL / 489 PASS
+> across 14 model families, and quantized LLM decoding runs on the compiled
+> image (§31.7). The RV64+RVV backend (`kudacc-rv`,
 > `--target riscv64|spacemit.k3`) is QEMU-verified end to end (built-in ops
 > plus 57 custom CUDA kernels at VLEN=1024 and VLEN=256) and board-verified
 > on the SpacemiT K3 by `k3_rvk_check`, with GGUF LLM inference running on
@@ -26,7 +34,7 @@
 > milestones are still ahead. Read this as a working design report, not a
 > finished product.
 >
-> Read [28 KUDA](28-kuda.md) first for the driver-API layer and the two
+> Read [28 KUDA](28-kuda.md) first for the driver-API layer and the
 > backend image formats this compiler feeds; [27 GPU Support](27-gpu.md) for
 > the in-tree mesa-derived shader compilers the backends reuse. Terminology
 > is in the [glossary](99-glossary.md).
@@ -82,21 +90,26 @@ intermediate, then widen again to per-target binaries.
                                    │
             machine-neutral IR: GLSL text + kmeta records (the waist)
                                    │
-                  ┌────────────────┴─────────────────┐
-                  ▼                                   ▼
-   ┌───────────────────────────┐      ┌───────────────────────────┐
-   │ kudacc-nv (executable)    │      │ kudacc-qc (executable)    │
-   │ pglcompiler FE → NIR      │      │ pglcompiler FE → NIR      │
-   │ gridDim → num_workgroups  │      │ gridDim → num_workgroups  │
-   │ nvcompiler → sm_87 SASS   │      │ adrenocompiler → ir3/a6xx │
-   │ nv_cubin_build_multi      │      │ pglc_program_serialize    │
-   └───────────────────────────┘      └───────────────────────────┘
-                  │ cubin (arch 87)                   │ q8b image (arch 690)
-                  └────────────────┬─────────────────┘
-                                   ▼
+            ┌──────────────────────┼──────────────────────┐
+            ▼                      ▼                      ▼
+   ┌─────────────────┐   ┌─────────────────┐   ┌──────────────────┐
+   │ kudacc-nv       │   │ kudacc-qc       │   │ kudacc-v3d       │
+   │ pglcompiler FE  │   │ pglcompiler FE  │   │ pglcompiler FE   │
+   │ → NIR           │   │ → NIR           │   │ → NIR            │
+   │ gridDim →       │   │ gridDim →       │   │ gdim/bdim stay   │
+   │ num_workgroups  │   │ num_workgroups  │   │ uniforms         │
+   │ nvcompiler →    │   │ adrenocompiler →│   │ v3dcompiler →    │
+   │ sm_87 SASS      │   │ ir3/a6xx        │   │ V3D 7.1 QPU      │
+   │ nv_cubin_build  │   │ pglc_program_   │   │ v3d image pack   │
+   │ _multi          │   │ serialize       │   │ (subset gate)    │
+   └─────────────────┘   └─────────────────┘   └──────────────────┘
+            │ cubin (arch 87)     │ q8b (arch 690)     │ v3d (arch 71)
+            └──────────────────────┼──────────────────────┘
+                                   ▼   (+ kudacc-rv .rvk entry, arch 900)
                   ┌─────────────────────────────────┐
                   │ kfatbin pack — "KFAT" container  │
-                  │ { entry arch=87, entry arch=690 }│
+                  │ { 87 cubin, 690 q8b, 71 v3d,     │
+                  │   900 rvk }                      │
                   └─────────────────────────────────┘
                                    │ ops.kfatbin
                                    ▼
@@ -104,10 +117,11 @@ intermediate, then widen again to per-target binaries.
                   │ libkuda: kfatbin_probe / select  │
                   │ by the active backend image_arch │
                   └─────────────────────────────────┘
-                     │                        │
-                     ▼                        ▼
-           GA10B module_load_image    q8b module_load_image
-           (Orin Nano, sm_87)         (8gen3, Adreno 690)
+                     │                │               │
+                     ▼                ▼               ▼
+           GA10B module_load   q8b module_load   v3d module_load
+           (Orin Nano, sm_87)  (8gen3, Adreno)   (raspi5, V3D 7.1)
+                               (+ K3 rvk module_load, RV64+RVV)
 ```
 
 Every box maps to a real file:
@@ -119,6 +133,9 @@ Every box maps to a real file:
 | GLSL codegen + sidecar | [`src/codegen/glsl.c`](../../projects/kudacc/src/codegen/glsl.c), [`src/kmeta.h`](../../projects/kudacc/src/kmeta.h) |
 | NVIDIA backend | [`backends/nv/main.c`](../../projects/kudacc/backends/nv/main.c) |
 | Adreno backend | [`backends/qc/main.c`](../../projects/kudacc/backends/qc/main.c) |
+| V3D backend | [`backends/v3d/main.c`](../../projects/kudacc/backends/v3d/main.c) (`kudacc-v3d`) |
+| v3d image format | [`hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h) |
+| v3d host structural check | [`tests/verify_v3d.c`](../../projects/kudacc/tests/verify_v3d.c) |
 | RV codegen + passes | [`src/codegen/rv_analysis.c`](../../projects/kudacc/src/codegen/rv_analysis.c), `rv_emit_base.c`, `rv_pass_spmd.c`, `rv_pass_sm.c`, `rv_pass_red.c`, `rv_pass_qdot.c`, [`targets/spacemit_ime2.c`](../../projects/kudacc/src/codegen/targets/spacemit_ime2.c) |
 | RISC-V backend | [`backends/rv/main.c`](../../projects/kudacc/backends/rv/main.c) (`kudacc-rv`) |
 | RVK image format | [`libs/kuda/src/rvk_image.h`](../../projects/kuda/libs/kuda/src/rvk_image.h) (libkuda, ABI v5) |
@@ -153,6 +170,50 @@ IME2 weight tile cache; `projects/llm` accepts `.rvk`/`.kfatbin` modules
 for GGUF inference. The end-to-end flow (build, QEMU verification, board
 deployment, `k3_rvk_check`, LLM) is documented in the
 [K3 Quickstart](../../hardwares/spacemit/k3/docs/QUICKSTART.md).
+
+### The V3D branch: a fourth target through the same GLSL waist
+
+`kudacc-v3d` ([`backends/v3d/main.c`](../../projects/kudacc/backends/v3d/main.c))
+is the proof that adding a GPU target is a new backend executable, not a new
+frontend: it consumes the **same kmeta sidecar** and compiles each kernel's
+embedded GLSL through the shared `pglcompiler` frontend plus the raspi5
+`v3dcompiler` (NIR → V3D 7.1 QPU), then packs the compute-only program blobs
+into a `KVD7`-magic `v3d` image
+([`v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h)).
+Parameter placement mirrors the q8b backend exactly (pointer ordinals →
+SSBO bindings, `p<ordinal>` scalars → reflected uniform dwords, the same
+0x160 parameter window), so the core's launch packing is unchanged.
+
+Two things are genuinely V3D-specific:
+
+- **A compile-time subset gate.** The CSD CL route has 4 SSBO binding
+  points, no shared memory and a 256-thread workgroup limit. Kernels
+  outside it (shared/barriers, shuffle emulation, >4 pointers, >256 threads)
+  are **omitted with an explicit notice — never silently miscompiled**;
+  consumers guard the NULL function handle. Every emitted kernel runs on
+  the GPU; this is not a CPU downgrade. `verify_v3d` cross-checks both
+  directions of the policy against the sidecar.
+- **No gridDim NIR rewrite.** The CSD QUNIFORM interpreter has no
+  num-workgroups / workgroup-size slot, so `u_gdim*`/`u_bdim*` stay ordinary
+  uniforms: the record carries their reflected dword offsets (`0xffff` for
+  dead-stripped components) and the raspi5 launcher packs the reshaped
+  dispatch grid / baked block shape per launch.
+
+The `v3dcompiler` itself gained three lowering passes for the kudacc codegen
+([`v3d_backend.c`](../../hardwares/raspi5/system/libs/v3dcompiler/v3d_backend.c)):
+`ffma` expands to `fmul + fadd` (the QPU has separate ADD/MUL pipes and no
+fused multiply-add), `expf` becomes the native `exp2` SFU op scaled by
+log2(e), and the combined `pack/unpack_half_2x16` opcodes split into the
+VFPACK / FMOV+UNPACK_L forms the QPU actually has.
+
+On the kernel side, the portable ops gained a `// v3d_grid_stride` pragma
+(recorded in kmeta as `grid_stride`): the launcher may collapse such a
+kernel's dispatch to 24 persistent workgroups, because the CSD charges a
+fixed ~0.9 µs setup per workgroup. The `KUDACC_PORTABLE` q4k GEMV also gained
+a whole-word-load dequant path (one `uint4` live at a time, rolled loops to
+stay under the unroll cap and avoid TMU scratch spills) with affine scale
+factoring — the measured A/B is in §31.7 and the
+[raspi5 benchmark guide](../benchmark/raspi5-kuda-step-by-step.md).
 
 ## 31.3 Stage by stage: how one source becomes two binaries
 
@@ -210,12 +271,13 @@ pointer ordinals, and flags (`grid_dim_present`, `null_mask_present`,
 `rows_per_group`, …). **The backends never re-parse CUDA** — they consume
 this sidecar, so the CUDA-specific knowledge lives in exactly one place.
 
-### Stage 3 — two backends, one shared frontend
+### Stage 3 — the GPU backends, one shared frontend
 
 The driver spawns one backend **executable** per target. They are separate
-processes because `nvcompiler` and `adrenocompiler` both define the `pglc_*`
-contract symbols and cannot link into a single binary — mirroring nvcc's
-`cicc`/`ptxas` phase split. Both share the same first half:
+processes because `nvcompiler`, `adrenocompiler` and `v3dcompiler` each
+define the `pglc_*` contract symbols and cannot link into a single binary —
+mirroring nvcc's `cicc`/`ptxas` phase split. All three share the same first
+half:
 
 1. Compile the embedded GLSL through the in-tree
    [`pglcompiler`](../../projects/opengl/libs/gles/pglcompiler) frontend →
@@ -238,22 +300,27 @@ Then they diverge only in the ISA step and the container record:
   reflection + pointer ordinals) around each blob — the **same** container
   `generate.c` emits, but driven by kfe metadata instead of a hand-written
   `kernel_spec[]`.
+- **kudacc-v3d**: `v3dcompiler` lowers NIR → **V3D 7.1 QPU**; the backend
+  packs compute-only `g2d_pgl_program_blob_t` payloads into `v3d_kuda_record`s
+  with the same parameter ABI, applying the V3D subset gate (§31.2) and
+  keeping gridDim/blockDim as ordinary uniforms.
 
 ### Stage 4 — one container, runtime selection
 
 [`kfatbin_pack.c`](../../projects/kudacc/src/kfatbin_pack.c) wraps the
 per-target images into a `KFAT` container: a header plus one entry per arch
-(`arch=87` cubin, `arch=690` q8b), payloads 8-byte aligned. At load time
+(`arch=87` cubin, `arch=690` q8b, `arch=71` v3d, `arch=900` rvk), payloads
+8-byte aligned. At load time
 libkuda's [`kfatbin_select`](../../projects/kuda/libs/kuda/src/kfatbin.h)
 picks the entry matching the active backend's `image_arch` and hands the
 payload to the existing `module_load_image` path. **One `.kfatbin` artifact
-runs on Orin Nano and on 8gen3** — the selection is the only thing that
-differs at runtime.
+runs on Orin Nano, 8gen3, raspi5 and the SpacemiT K3** — the selection is
+the only thing that differs at runtime.
 
-## 31.4 One parameter ABI for both targets
+## 31.4 One parameter ABI for every target
 
-The reason a single source can feed two loaders is a shared parameter-window
-contract, declared once in kmeta and honored by both backends:
+The reason a single source can feed every loader is a shared parameter-window
+contract, declared once in kmeta and honored by all backends:
 
 ```
 declaration order (ordinal):  p0:pointer  p1:pointer  p2:scalar  p3:scalar ...
@@ -266,24 +333,30 @@ window layout (align to size): [ p0 : 8B ][ p1 : 8B ][ p2 : 4B ][ p3 : 4B ] ...
   q8b image: rec.params[ordinal] = {offset,size} in the 0x160 window
              rec.scalars[] maps p<ordinal> → uniform dword (reflection)
              pointer_ordinals[] → SSBO bindings the launcher binds by VA
+  v3d image: the same record layout as q8b (params/scalars/pointer_ordinals),
+             plus gdim/bdim dword offsets the launcher packs per launch
 ```
 
-Because both sides lay arguments out by the **same ordinal/size rules**, the
+Because every side lays arguments out by the **same ordinal/size rules**, the
 core's `kuLaunchKernel` parameter packing (`launch.c`) writes each argument
 exactly where each kernel reads it — no per-target packing code. This is the
 quiet invariant that makes "unified" more than a slogan.
 
 ## 31.5 gridDim / blockDim without a format bump
 
-`gridDim` is the one builtin that is genuinely runtime-variable on **both**
-targets. Codegen
-emits it as `u_gdimx/y/z` uniforms; **both** backends rewrite those
+`gridDim` is the one builtin that is genuinely runtime-variable on every
+target. Codegen
+emits it as `u_gdimx/y/z` uniforms; the nv and qc backends rewrite those
 `load_uniform` ops to NIR `load_num_workgroups`, which each backend already
 reads from the dispatch grid the launcher fills:
 
 - **nv**: the QMD grid fields (`c[0][0x0c]`).
 - **qc**: the ir3 `IR3_DP_CS(num_work_groups_x)` driver param, filled per
   dispatch by the `g2dd` daemon (`adreno_3d.c`: `dp[0]=grid[0] … dp[3]=3`).
+- **v3d**: no rewrite at all — the CSD QUNIFORM interpreter has no
+  num-workgroups slot, so the record carries the reflected `u_gdim*`/`u_bdim*`
+  dword offsets and the raspi5 launcher packs the reshaped grid / baked
+  block shape into the per-launch uniform blob (§31.2).
 
 `blockDim` is likewise a runtime value: codegen emits `u_bdimx/y/z` uniforms
 instead of `gl_WorkGroupSize` (which would constant-fold to the baked
@@ -311,7 +384,8 @@ The claim is specific and honest:
   `kfatbin` packer, and the per-target backend orchestration are all
   project code (`projects/kudacc`).
 - **The GLSL→ISA stage reuses the project's own in-tree compilers** — the
-  mesa-derived `pglcompiler` frontend and the `nvcompiler` / `adrenocompiler`
+  mesa-derived `pglcompiler` frontend and the `nvcompiler` /
+  `adrenocompiler` / `v3dcompiler`
   backends that the graphics stack ([27](27-gpu.md)) already ships. These are
   vendored open-source trees (they keep their upstream licenses); kudacc
   contributes the CUDA-specific frontend and the metadata-driven packing
@@ -319,9 +393,10 @@ The claim is specific and honest:
 
 So "cross-platform compilation, fully in-house" means: **one self-built CUDA
 front end and one neutral IR drive the project's own shader compilers to
-emit binaries for two GPU families, with nothing proprietary in the loop.**
-Adding a third target (e.g. VideoCore via the same GLSL stage) is a new
-backend executable, not a new frontend.
+emit binaries for three GPU families, with nothing proprietary in the loop.**
+Adding a target is a new backend executable, not a new frontend — the V3D
+backend (§31.2) landed exactly that way, reusing the raspi5 `v3dcompiler`
+the graphics stack already ships.
 
 ## 31.7 Build, test, and current verification status
 
@@ -329,7 +404,7 @@ Host clang/gcc only; kudacc is a host tool, **not** part of the EwokOS target
 image.
 
 ```sh
-make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc + kudacc-rv
+make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc + kudacc-v3d + kudacc-rv
 make -C projects/kudacc test       # host suites: kfe / scope / codegen / pack
 make -C projects/kudacc check-ops  # compile ops_all.cu for the GPU targets + validate
 make -C projects/kudacc check-passes  # RV pass-hit / soundness CI assertions
@@ -346,9 +421,10 @@ tree (`system/build_<ARCH>/<HW>/`). **There is no `kudacc` command to find in
 the rootfs** — do not look for it there.
 
 - **Commands → `projects/kudacc/bin/`** (`kudacc`, `kudacc-nv`, `kudacc-qc`,
+  `kudacc-v3d`, `kudacc-rv`,
   plus `test_*` / `verify_*` / `ops_coverage`). The whole `bin/` is
-  **gitignored** local build output, not committed. The driver finds its two
-  backends *next to itself* (`exe_dir(argv[0])`), so the three executables
+  **gitignored** local build output, not committed. The driver finds its
+  backends *next to itself* (`exe_dir(argv[0])`), so the executables
   must stay together. Build and invoke from the host: `make -C projects
   kudacc`, then `projects/kudacc/bin/kudacc …`.
 - **The GPU images are data, not rootfs executables.** Output goes to the
@@ -363,7 +439,8 @@ the rootfs** — do not look for it there.
 
 **What is verified today (M1):**
 
-- The whole in-tree operator TU compiles on **both** targets with **0
+- The whole in-tree operator TU compiles on **both full-coverage GPU
+  targets** (nv/qc) with **0
   translation-unit failures**, including the `gridDim` kernels and the
   previously hard ones (`attention_decode`, `ssm_conv_silu`, `gdn_step`).
   The per-configuration kernel ledgers (67 kernels default, 85 in the
@@ -375,7 +452,21 @@ the rootfs** — do not look for it there.
   contract of the qcom8gen3 loader (`image.c q8b_module_parse`); the
   `gridDim` kernels show driver params reserved (`dp=0/4`), proving the
   `load_num_workgroups` rewrite took effect.
-- `--target all` produces one `ops.kfatbin` carrying both entries.
+- `bin/verify_v3d` mirrors the raspi5 loader's structural validation
+  (`image.c v3d_module_parse`) and, given the sidecar, cross-checks both
+  directions of the V3D subset policy: every record resolves in the sidecar,
+  and every in-subset sidecar kernel is present in the image.
+- `--target all` produces one `ops.kfatbin` carrying every built entry.
+- **The V3D path is board-verified on raspi5** (2026-12-16 measurement,
+  full log in the
+  [raspi5 benchmark guide](../benchmark/raspi5-kuda-step-by-step.md)):
+  the 37-kernel `ops.v3d` passes `/bin/kuda_vec_add` (independent CPU
+  references, `RASPI5 V3D KUDA vec_add PASS`) and `/bin/kuda_graph`
+  (`RASPI5_V3D_GRAPH_OK`); `llm --selftest` is **0 FAIL / 489 PASS** across
+  14 model families (quantized logits max_diff ≈ 1.6e-5…2.5e-5 against a
+  double reference, tol 2e-3); streaming `vec_add` measures ~8.99 GB/s
+  against a ~9.9 GB/s TMU ceiling; a small synthetic model decodes at
+  ~11.2 tok/s.
 - **The RV path is numerically verified without hardware**: `make check-rv`
   compiles the real ops TU plus 57 custom CUDA kernels
   ([`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu))
@@ -441,15 +532,44 @@ out-of-tree builds of the KUDA images and the host LLM simulator, and
 Apache-2.0 SPDX alignment across the kudacc sources.
 
 Treat the current state as a working M1 device compiler — host-validated on
-both targets, board-verified on GA10B — inside a larger, still-evolving
-nvcc-compatibility effort.
+every target, board-verified on GA10B and raspi5 — inside a larger,
+still-evolving nvcc-compatibility effort.
+
+### The raspi5 V3D kernel campaign (2026-12-16)
+
+The board numbers above came with a kernel-level optimization campaign on
+the portable ops, all A/B-verified on the physical Pi 5 (measurement log:
+[raspi5 benchmark guide §5](../benchmark/raspi5-kuda-step-by-step.md)):
+
+- **Grid collapse** (`// v3d_grid_stride`): the CSD's fixed ~0.9 µs
+  per-workgroup setup made thousands-of-groups launches crawl (~2.5 GB/s);
+  collapsing to 24 persistent workgroups (2 per QPU) took `vec_add` to
+  ~8.99 GB/s, near the ~9.9 GB/s TMU streaming ceiling.
+- **q4k whole-word loads + affine factoring** (`KUDACC_PORTABLE`): the
+  144-byte Q4_K super-block is 4-byte aligned, so the dequant-dot reads one
+  `uint4` header + eight `uint4` quant loads per block (36 word loads vs
+  ~150 byte extracts), with a runtime-bound rolled loop so only one `uint4`
+  is live (unrolled bodies spill to TMU scratch on V3D). Affine factoring
+  (`ds*sum(q*x) - dm*sum(x)`) drops the per-weight scale multiplies.
+  Op-level A/B (two 37-kernel images differing only in `q4k_gemv`):
+  **+5.3% / +5.1% / +3.7%** on three shapes; decode on the small synthetic
+  model 11.07 → **11.20 tok/s** (+1.2%, matching the `--prof` attribution).
+  The affine image is the deployed default; spill = 0 B.
+- **q6k — closed, negative result.** Q6_K's 210-byte stride is only 2-byte
+  aligned, so the word-load trick needs a runtime funnel realign that
+  doubles TMU ops: it *regressed* 0.43 → 0.32 GB/s (decode 11.2 → 9.7
+  tok/s). Scale-hoist alone was neutral — the bottleneck is byte-wise TMU
+  loads, not arithmetic. Both variants passed correctness before being
+  rejected on perf; the source was reverted. Real q6k headroom needs fewer
+  TMU ops per byte (vectorized byte unpack or a layout repack).
 
 ## 31.8 The CLI, shaped like nvcc from day one
 
 The driver accepts the nvcc device-compilation surface so existing build
 lines port with minimal change: `-o/-I/-D/-U/-E`, `-std=c++11/14/17`,
 `-arch=sm_87`, `-gencode arch=compute_87,code=sm_87`, `-cubin`, `-fatbin`,
-plus the kudacc extension `--target qcom8gen3|orin.nano|riscv64|spacemit.k3|all`
+plus the kudacc extension
+`--target qcom8gen3|orin.nano|raspi5|riscv64|spacemit.k3|all`
 (default `all`; the RV entry is added when `kudacc-rv` is built),
 `--kfatbin` (the default multi-arch mode) and the RV-path flags `--rvk`,
 `--rv-march=<isa>`, `--strict-fp32`, `--trace-passes`. Benign flags (`-lineinfo`,

@@ -3,24 +3,31 @@
 > 语言: [English](31-kudacc.md) | **中文**
 >
 > 目标：读懂 `projects/kudacc`——一个 nvcc 形态的设备编译器，把**同一份**
-> CUDA 源码编译成**三个目标家族**（NVIDIA GA10B / sm_87、Qualcomm
-> Adreno 690，以及 K3 A100 核上的 RV64+RVV / SpacemiT IME2）的设备二进制；
+> CUDA 源码编译成**四个目标家族**（NVIDIA GA10B / sm_87、Qualcomm
+> Adreno 690、raspi5 上的 Broadcom VideoCore VII / V3D 7.1，以及 K3 A100
+> 核上的 RV64+RVV / SpacemiT IME2）的设备二进制；
 > 整条 CUDA 编译流水线全自研，**不依赖 NVIDIA
 > 的专有工具链**。本章逐阶段走查这套统一编译架构，并给出具体架构图。
 >
-> **状态：仍在开发中，GA10B 一侧已板级验证。** M1 设备编译流水线已实现并
+> **状态：仍在开发中，GA10B 与 raspi5 两侧已板级验证。** M1 设备编译流水线
+> 已实现并
 > 通过宿主验证（整个在树算子子集在两个目标上都能编译，每个产物都通过其
 > 加载器的结构契约）。在 GA10B（Orin Nano）上，kudacc 编译的算子集已对照
 > nvcc 参考档**板级验证逐位一致**（opseq 差分套件；少数已声明的失配见
 > §31.9），并驱动连贯的 LLM 解码约 19 tok/s；在 Adreno 690（q8b）上编译与
-> 加载器契约已验证，但设备的数值对拍仍受硬件限制。RV64+RVV 后端
+> 加载器契约已验证，但设备的数值对拍仍受硬件限制。V3D 后端
+> （`kudacc-v3d`，`--target raspi5`）把适配 V3D CSD CL 路径的子集
+> （≤4 个 SSBO 指针、无共享内存、无 shuffle、≤256 线程）编译成 37 kernel
+> 的 `ops.v3d` 镜像，并**已在 raspi5 上板级验证**：板上正确性套件通过，
+> `llm --selftest` 在 14 个模型家族上 0 FAIL / 489 PASS，量化 LLM 解码
+> 已跑在编译产物上（§31.7）。RV64+RVV 后端
 > （`kudacc-rv`，`--target riscv64|spacemit.k3`）已经 QEMU 端到端验证
 > （内置算子 + 57 个自定义 CUDA kernel，VLEN=1024 与 VLEN=256 双档），
 > 并在 SpacemiT K3 上经 `k3_rvk_check` 板级验证，GGUF LLM 推理已跑在
 > 编译产物上。宿主编译/发射 lowering
 > 等里程碑还在后面。请把本章当作一份正在演进的设计报告，而非已完成产品。
 >
-> 请先读 [28 KUDA](28-kuda.zh.md) 了解本编译器喂入的 driver API 层与两种
+> 请先读 [28 KUDA](28-kuda.zh.md) 了解本编译器喂入的 driver API 层与各
 > 后端镜像格式；[27 GPU 支持](27-gpu.zh.md) 了解后端复用的在树 mesa 派生
 > 着色器编译器。术语见[术语表](99-glossary.zh.md)。
 
@@ -72,21 +79,26 @@ lowering、参数布局、work-group 形状）只发生**一次**，以机器无
                                    │
             机器无关 IR：GLSL 文本 + kmeta 记录（沙漏的腰）
                                    │
-                  ┌────────────────┴─────────────────┐
-                  ▼                                   ▼
-   ┌───────────────────────────┐      ┌───────────────────────────┐
-   │ kudacc-nv (可执行文件)    │      │ kudacc-qc (可执行文件)    │
-   │ pglcompiler FE → NIR      │      │ pglcompiler FE → NIR      │
-   │ gridDim → num_workgroups  │      │ gridDim → num_workgroups  │
-   │ nvcompiler → sm_87 SASS   │      │ adrenocompiler → ir3/a6xx │
-   │ nv_cubin_build_multi      │      │ pglc_program_serialize    │
-   └───────────────────────────┘      └───────────────────────────┘
-                  │ cubin (arch 87)                   │ q8b 镜像 (arch 690)
-                  └────────────────┬─────────────────┘
-                                   ▼
+            ┌──────────────────────┼──────────────────────┐
+            ▼                      ▼                      ▼
+   ┌─────────────────┐   ┌─────────────────┐   ┌──────────────────┐
+   │ kudacc-nv       │   │ kudacc-qc       │   │ kudacc-v3d       │
+   │ pglcompiler FE  │   │ pglcompiler FE  │   │ pglcompiler FE   │
+   │ → NIR           │   │ → NIR           │   │ → NIR            │
+   │ gridDim →       │   │ gridDim →       │   │ gdim/bdim 保留   │
+   │ num_workgroups  │   │ num_workgroups  │   │ 为 uniform       │
+   │ nvcompiler →    │   │ adrenocompiler →│   │ v3dcompiler →    │
+   │ sm_87 SASS      │   │ ir3/a6xx        │   │ V3D 7.1 QPU      │
+   │ nv_cubin_build  │   │ pglc_program_   │   │ v3d 镜像打包     │
+   │ _multi          │   │ serialize       │   │ （子集门禁）     │
+   └─────────────────┘   └─────────────────┘   └──────────────────┘
+            │ cubin (arch 87)     │ q8b (arch 690)     │ v3d (arch 71)
+            └──────────────────────┼──────────────────────┘
+                                   ▼   （+ kudacc-rv .rvk 条目, arch 900）
                   ┌─────────────────────────────────┐
                   │ kfatbin 打包 — "KFAT" 容器       │
-                  │ { 条目 arch=87, 条目 arch=690 }  │
+                  │ { 87 cubin, 690 q8b, 71 v3d,     │
+                  │   900 rvk }                      │
                   └─────────────────────────────────┘
                                    │ ops.kfatbin
                                    ▼
@@ -94,10 +106,11 @@ lowering、参数布局、work-group 形状）只发生**一次**，以机器无
                   │ libkuda: kfatbin_probe / select  │
                   │ 按当前后端 image_arch 选择       │
                   └─────────────────────────────────┘
-                     │                        │
-                     ▼                        ▼
-           GA10B module_load_image    q8b module_load_image
-           (Orin Nano, sm_87)         (8gen3, Adreno 690)
+                     │                │               │
+                     ▼                ▼               ▼
+           GA10B module_load   q8b module_load   v3d module_load
+           (Orin Nano, sm_87)  (8gen3, Adreno)   (raspi5, V3D 7.1)
+                               （+ K3 rvk module_load, RV64+RVV）
 ```
 
 每个框都对应真实文件：
@@ -109,6 +122,9 @@ lowering、参数布局、work-group 形状）只发生**一次**，以机器无
 | GLSL codegen + 旁车 | [`src/codegen/glsl.c`](../../projects/kudacc/src/codegen/glsl.c)、[`src/kmeta.h`](../../projects/kudacc/src/kmeta.h) |
 | NVIDIA 后端 | [`backends/nv/main.c`](../../projects/kudacc/backends/nv/main.c) |
 | Adreno 后端 | [`backends/qc/main.c`](../../projects/kudacc/backends/qc/main.c) |
+| V3D 后端 | [`backends/v3d/main.c`](../../projects/kudacc/backends/v3d/main.c)（`kudacc-v3d`） |
+| v3d 镜像格式 | [`hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h) |
+| v3d 宿主结构校验 | [`tests/verify_v3d.c`](../../projects/kudacc/tests/verify_v3d.c) |
 | RV codegen + 优化 pass | [`src/codegen/rv_analysis.c`](../../projects/kudacc/src/codegen/rv_analysis.c)、`rv_emit_base.c`、`rv_pass_spmd.c`、`rv_pass_sm.c`、`rv_pass_red.c`、`rv_pass_qdot.c`、[`targets/spacemit_ime2.c`](../../projects/kudacc/src/codegen/targets/spacemit_ime2.c) |
 | RISC-V 后端 | [`backends/rv/main.c`](../../projects/kudacc/backends/rv/main.c)（`kudacc-rv`） |
 | RVK 镜像格式 | [`libs/kuda/src/rvk_image.h`](../../projects/kuda/libs/kuda/src/rvk_image.h)（libkuda，ABI v5） |
@@ -139,6 +155,46 @@ ABI v5 携带 `hw_caps`：镜像在加载时探测 IME2 支持，因此新 `.kfa
 缓存；`projects/llm` 接受 `.rvk`/`.kfatbin` 模块跑 GGUF 推理。端到端
 流程（构建、QEMU 验证、上板部署、`k3_rvk_check`、LLM）见
 [K3 快速上手](../../hardwares/spacemit/k3/docs/QUICKSTART.zh.md)。
+
+### V3D 分支：经同一 GLSL 腰部的第四个目标
+
+`kudacc-v3d`（[`backends/v3d/main.c`](../../projects/kudacc/backends/v3d/main.c)）
+恰恰证明了"加一个 GPU 目标是新增一个后端可执行文件，而不是新增一个
+前端"：它消费**同一份 kmeta 旁车**，把每个 kernel 内嵌的 GLSL 经共享
+`pglcompiler` 前端加 raspi5 的 `v3dcompiler`（NIR → V3D 7.1 QPU）编译，
+再把纯 compute 的程序 blob 打包成 `KVD7` magic 的 `v3d` 镜像
+（[`v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h)）。
+参数排布与 q8b 后端完全一致（指针 ordinal → SSBO binding、`p<ordinal>`
+标量 → 反射 uniform dword、同一个 0x160 参数窗口），所以核心的发射打包
+无需改动。
+
+真正 V3D 专属的有两点：
+
+- **编译期子集门禁。** CSD CL 路径只有 4 个 SSBO binding 点、无共享内存、
+  workgroup 上限 256 线程。子集之外的 kernel（共享/屏障、shuffle 仿真、
+  >4 指针、>256 线程）**带明确提示被略去——绝不悄悄误编译**；消费方
+  对 NULL 函数句柄设防。每个发射出的 kernel 都跑在 GPU 上；这不是 CPU
+  降级。`verify_v3d` 把该策略与旁车双向交叉核对。
+- **不做 gridDim NIR 重写。** CSD 的 QUNIFORM 解释器没有
+  num-workgroups / workgroup-size 槽位，所以 `u_gdim*`/`u_bdim*` 保留为
+  普通 uniform：记录携带它们反射出的 dword 偏移（被死代码消除的分量记
+  `0xffff`），raspi5 launcher 每次发射打包重整后的 dispatch grid /
+  烘焙的 block 形状。
+
+`v3dcompiler` 本身为 kudacc codegen 新增了三个 lowering pass
+（[`v3d_backend.c`](../../hardwares/raspi5/system/libs/v3dcompiler/v3d_backend.c)）：
+`ffma` 展开为 `fmul + fadd`（QPU 的 ADD/MUL 管线分离，没有融合乘加）；
+`expf` 变成原生 `exp2` SFU 指令乘 log2(e)；组合的
+`pack/unpack_half_2x16` opcode 拆成 QPU 实际拥有的 VFPACK /
+FMOV+UNPACK_L 形式。
+
+kernel 一侧，portable 算子新增了 `// v3d_grid_stride` pragma（在 kmeta
+里记为 `grid_stride`）：launcher 可把这类 kernel 的 dispatch 折叠到 24
+个常驻 workgroup，因为 CSD 每个 workgroup 收约 0.9 µs 的固定建立开销。
+`KUDACC_PORTABLE` 的 q4k GEMV 还新增了整字加载 dequant 路径（同一时刻
+只有一个 `uint4` 存活，循环保持 rolled 以避开 unroll 上限、防止 TMU
+scratch spill）加 affine 尺度因子分解——实测 A/B 见 §31.7 与
+[raspi5 基准指南](../benchmark/raspi5-kuda-step-by-step.zh.md)。
 
 ## 31.3 逐阶段：一份源码如何变成两个二进制
 
@@ -192,11 +248,12 @@ intrinsic，以及**常量整型函数模板**（`template<int N>…`，编译�
 **后端从不重新解析 CUDA**——它们消费这份旁车，于是 CUDA 专属知识只存在
 于一个地方。
 
-### 阶段 3 — 两个后端，一个共享前端
+### 阶段 3 — GPU 诸后端，一个共享前端
 
 驱动器为每个目标 spawn 一个后端**可执行文件**。它们是独立进程，因为
-`nvcompiler` 与 `adrenocompiler` 都定义了 `pglc_*` 契约符号，无法链进同一个
-二进制——照搬 nvcc 的 `cicc`/`ptxas` phase 拆分。两者共享同样的前半段：
+`nvcompiler`、`adrenocompiler` 与 `v3dcompiler` 各自定义了 `pglc_*` 契约
+符号，无法链进同一个
+二进制——照搬 nvcc 的 `cicc`/`ptxas` phase 拆分。三者共享同样的前半段：
 
 1. 把内嵌 GLSL 经在树
    [`pglcompiler`](../../projects/opengl/libs/gles/pglcompiler) 前端编译 →
@@ -218,21 +275,26 @@ intrinsic，以及**常量整型函数模板**（`template<int N>…`，编译�
   blob 构建一条 `q8b_kuda_record`（参数窗口 + 标量→dword 反射 + 指针
   ordinal）——与 `generate.c` 发射的**同一种**容器，只是由 kfe 元数据驱动，
   而非手写的 `kernel_spec[]`。
+- **kudacc-v3d**：`v3dcompiler` 把 NIR lowering → **V3D 7.1 QPU**；后端把
+  纯 compute 的 `g2d_pgl_program_blob_t` payload 打包进 `v3d_kuda_record`，
+  参数 ABI 相同，套用 V3D 子集门禁（§31.2），gridDim/blockDim 保留为
+  普通 uniform。
 
 ### 阶段 4 — 一个容器，运行时选择
 
 [`kfatbin_pack.c`](../../projects/kudacc/src/kfatbin_pack.c) 把逐目标镜像
  wrap 进一个 `KFAT` 容器：一个 header 加每 arch 一个条目（`arch=87` cubin、
-`arch=690` q8b），payload 按 8 字节对齐。加载时 libkuda 的
+`arch=690` q8b、`arch=71` v3d、`arch=900` rvk），payload 按 8 字节对齐。
+加载时 libkuda 的
 [`kfatbin_select`](../../projects/kuda/libs/kuda/src/kfatbin.h) 选出匹配当前
 后端 `image_arch` 的条目，把 payload 交给既有的 `module_load_image` 路径。
-**一份 `.kfatbin` 产物既能在 Orin Nano 上跑、也能在 8gen3 上跑**——运行时
-唯一不同的就是这次选择。
+**一份 `.kfatbin` 产物能在 Orin Nano、8gen3、raspi5 与 SpacemiT K3 上跑**
+——运行时唯一不同的就是这次选择。
 
-## 31.4 两个目标共用一套参数 ABI
+## 31.4 所有目标共用一套参数 ABI
 
-一份源码能喂两个加载器，靠的是一套共享的参数窗口契约：在 kmeta 里声明
-一次，两个后端都遵守：
+一份源码能喂每个加载器，靠的是一套共享的参数窗口契约：在 kmeta 里声明
+一次，所有后端都遵守：
 
 ```
 声明顺序 (ordinal):  p0:pointer  p1:pointer  p2:scalar  p3:scalar ...
@@ -245,22 +307,27 @@ intrinsic，以及**常量整型函数模板**（`template<int N>…`，编译�
   q8b 镜像 : rec.params[ordinal] = 0x160 窗口里的 {offset,size}
              rec.scalars[] 把 p<ordinal> → uniform dword（反射）
              pointer_ordinals[] → launcher 按 VA 绑定的 SSBO binding
+  v3d 镜像 : 与 q8b 相同的记录布局（params/scalars/pointer_ordinals），
+             另带 launcher 每次发射打包的 gdim/bdim dword 偏移
 ```
 
-因为两侧都按**同样的 ordinal/size 规则**排布参数，核心的 `kuLaunchKernel`
+因为每一侧都按**同样的 ordinal/size 规则**排布参数，核心的 `kuLaunchKernel`
 参数打包（`launch.c`）把每个参数恰好写到每个 kernel 读取的位置——没有
 逐目标的打包代码。这条安静的不变量，才是"统一"不止于口号的原因。
 
 ## 31.5 gridDim / blockDim 无需升级格式
 
-`gridDim` 是唯一在**两个**目标上都真正运行时可变的 builtin。codegen 把它发射为
-`u_gdimx/y/z` uniform；**两个**后端都把这些 `load_uniform` op 重写成 NIR
+`gridDim` 是唯一在各目标上都真正运行时可变的 builtin。codegen 把它发射为
+`u_gdimx/y/z` uniform；nv 与 qc 后端把这些 `load_uniform` op 重写成 NIR
 `load_num_workgroups`，而每个后端本就从 launcher 填好的 dispatch grid 读取
 它：
 
 - **nv**：QMD（Queue Meta Data，队列元数据）的 grid 字段（`c[0][0x0c]`）。
 - **qc**：ir3 的 `IR3_DP_CS(num_work_groups_x)` 驱动参数，由 `g2dd` 守护进程
   在每次 dispatch 时填入（`adreno_3d.c`：`dp[0]=grid[0] … dp[3]=3`）。
+- **v3d**：完全不重写——CSD 的 QUNIFORM 解释器没有 num-workgroups 槽位，
+  所以记录携带反射出的 `u_gdim*`/`u_bdim*` dword 偏移，由 raspi5 launcher
+  把重塑后的 grid / 烘焙的 block 形状打进每次发射的 uniform blob（§31.2）。
 
 `blockDim` 同样是运行时值：codegen 发射 `u_bdimx/y/z` uniform，而不用
 `gl_WorkGroupSize`（后者会被常量折叠成烘焙的 `local_size`）。nv 后端把它们
@@ -284,21 +351,22 @@ binding 数量时把它们单独计数。）
   自有代码（`projects/kudacc`）。
 - **GLSL→ISA 阶段复用项目自有的在树编译器**——mesa 派生的 `pglcompiler`
   前端，以及图形栈（[27](27-gpu.zh.md)）早已交付的 `nvcompiler` /
-  `adrenocompiler` 后端。它们是 vendored 的开源树（保留上游许可证）；
+  `adrenocompiler` / `v3dcompiler` 后端。它们是 vendored 的开源树（保留上游许可证）；
   kudacc 贡献的是 CUDA 专属前端与围绕它们的元数据驱动打包，而非一个
   从零写的 ISA 发射器。
 
 所以"跨平台编译、全自研"的意思是：**一个自建的 CUDA 前端加一个中立 IR，
-驱动项目自有的着色器编译器，为两个 GPU 家族发射二进制，回路里没有任何
-专有东西。** 加第三个目标（例如经同一 GLSL 阶段的 VideoCore）是新增一个
-后端可执行文件，而不是新增一个前端。
+驱动项目自有的着色器编译器，为三个 GPU 家族发射二进制，回路里没有任何
+专有东西。** 加一个目标是新增一个后端可执行文件，而不是新增一个前端——
+V3D 后端（§31.2）正是这样落地的，复用图形栈早已交付的 raspi5
+`v3dcompiler`。
 
 ## 31.7 构建、测试与当前验证状态
 
 仅宿主 clang/gcc；kudacc 是宿主工具，**不**属于 EwokOS 目标镜像。
 
 ```sh
-make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc + kudacc-rv
+make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc + kudacc-v3d + kudacc-rv
 make -C projects/kudacc test       # 宿主套件: kfe / scope / codegen / pack
 make -C projects/kudacc check-ops  # 对 GPU 目标编译 ops_all.cu + 校验产物
 make -C projects/kudacc check-passes  # RV 优化 pass 命中/健全性 CI 断言
@@ -314,11 +382,12 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 （`system/build_<ARCH>/<HW>/`）。**rootfs 里根本没有 `kudacc` 命令**——
 别去那里找。
 
-- **命令 → `projects/kudacc/bin/`**（`kudacc`、`kudacc-nv`、`kudacc-qc`，
-  以及 `test_*` / `verify_*` / `ops_coverage`）。整个 `bin/` 都被
-  **gitignore**，是本地构建产物、不入库。驱动器在*自身旁边*定位两个
-  后端（`exe_dir(argv[0])`），所以这三个可执行文件必须放在一起。在宿主上
-  构建并调用：`make -C projects kudacc`，然后 `projects/kudacc/bin/kudacc …`。
+- **命令 → `projects/kudacc/bin/`**（`kudacc`、`kudacc-nv`、`kudacc-qc`、
+  `kudacc-v3d`、`kudacc-rv`，以及 `test_*` / `verify_*` / `ops_coverage`）。
+  整个 `bin/` 都被 **gitignore**，是本地构建产物、不入库。驱动器在*自身
+  旁边*定位各后端（`exe_dir(argv[0])`），所以这些可执行文件必须放在一起。
+  在宿主上构建并调用：`make -C projects kudacc`，然后
+  `projects/kudacc/bin/kudacc …`。
 - **GPU 镜像是数据，不是 rootfs 可执行文件。** 输出写到 `-o` 路径
   （默认当前目录下的 `<输入基名>.kfatbin`）；`-keep` 会把
   `.i/.kmeta/.glsl/.cubin/.q8b` 中间产物留在当前目录，否则它们放在私有的

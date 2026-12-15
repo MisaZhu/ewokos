@@ -1,0 +1,491 @@
+# raspi5 kuda 手把手：构建、SD 卡、启动测试与预期结果
+
+> 语言: [English](raspi5-kuda-step-by-step.md) | **中文**
+
+板：Raspberry Pi 5（BCM2712，4×Cortex-A76 / VideoCore VII **V3D 7.1**），EwokOS。流程：
+**构建 → 制作 SD 卡 → 上板启动 → 跑 kuda 自检与 llm 基准 → 对照预期结果**。踩过的坑与诊断方法
+集中在第 8 章，主流程只写该做什么。
+
+- 机器目录是 `hardwares/raspi5`（子模块；旧文档里的 `machines/raspi5` 已改名）。
+  `system/make.inc` 导出 `HW=raspi5 ARCH=aarch64 ARCH_VER=v8`，多数子 make 会自动带上；
+  顶层 `kernel` / `system` / `projects` 调用仍显式传 `HW=raspi5 ARCH=aarch64`。
+- Pi 5 由 **Raspberry Pi GPU 固件**（`start4.elf` / `fixup4.dat` / `bootcode.bin` + `config.txt` +
+  `bcm2712` 设备树）在 FAT32 分区上引导，随后把我们的内核以 `kernel8.img` 之名加载到 `0x80000`
+  （`kernel/config.mk`）。第 3 章据此编写。
+- 第 5 章数字来自 **2026-12-16 在运行中的板子上的实测**（代码基线 hardwares `859947b` /
+  projects `9ef0cc98`），经 SSH `192.168.0.15` 访问。第 3–4 章的 SD 卡 / 串口启动流程依据 wiki 第 14 章
+  （[14-raspi-image.zh.md](../wiki/14-raspi-image.zh.md)）与 [tools/makesd.sh](../../tools/makesd.sh)；
+  第 5 章所用板子已刷好系统、通过网络访问，故本次未重跑的刷机步骤标注 **【待新卡验证】**。
+- GPU 核是 **由自研 `kudacc` 编译的可移植 V3D QPU 镜像（`ops.v3d`）**（wiki 第 31 章），既不是 nvcc
+  cubin，也不是板上着色器编译器。`kudacc --target raspi5` 打包 QPU 镜像；同一份 `ops/*.cu` 源码还能
+  编出 CPU sim 孪生体（`-DKUDA_SIM`）。
+
+---
+
+## 1. 前置条件
+
+| 项 | 要求 |
+|---|---|
+| 交叉工具链 | `brew install --cask gcc-aarch64-embedded`（Arm GNU Toolchain，提供 `aarch64-none-elf-*`）；`kernel/platform/aarch64/make.rule` 硬编码该前缀。确认 `which aarch64-none-elf-gcc`，不在 PATH 就把它的 `bin/` 加进去 |
+| 主机工具 | `python3`、`clang`/`clang++`（或 `gcc`/`g++`）——`kudacc` 是**主机**工具；机器 `kuda/Makefile` 钉住 `HOST_CC`/`HOST_CXX`，交叉编译器不会漏进去 |
+| SD 制作环境 | macOS 可分区 + 格式化 FAT32 bootfs（`tools/makesd.sh`，需 `brew install e2fsprogs` 提供 `mke2fs`）；**ext3 rootfs 必须在 Linux 下写入**（VM/QEMU 或真实 Linux 主机）——macOS 挂不了 ext3 |
+| 串口 | 115200 8N1，接 Pi 5 调试 UART（GPIO14/15，排针 8/10）；`ls /dev/cu.usbserial*` 找线。登录 `root`/`root` |
+| 网络（可选） | 本次板子跑 `sshd` 于 `192.168.0.15`；`scp`/`ssh` 是换 `ops.v3d`、跑 `llm` 的便捷路径，无需串口线 |
+| 模型 | 小型合成模型用 `llm --synth` 在板上生成（无需下载）；真实 `*.gguf` 可拷进 rootfs，但加载任何 ≥0.3 GB 之前先看**大分配冻结**坑（8.5） |
+
+---
+
+## 2. 构建
+
+**所有机器侧构建都在 `hardwares/raspi5` 目录内执行**（`final` 的 `FINAL_DIR = build_$(ARCH)`
+相对当前目录，在别处调用产物会落错地方，`make sd` 就会打包错误的树）。
+
+```bash
+cd hardwares/raspi5
+
+make -C kernel HW=raspi5 ARCH=aarch64     # -> kernel/kernel_2712.img  (BUILD_DIR = .)
+make -C system x HW=raspi5 ARCH=aarch64   # 用户态；final 落到 system/build_aarch64/
+```
+
+`system` 目标递进：`basic ⊂ network ⊂ gui ⊂ x`（`x` 默认，含桌面与全部驱动）。
+**`kuda_vec_add` / `kuda_graph` 只能在 `gui` 阶段链接**——它们需要 `libg2dclient`，由 `gui/libs`
+在 `make -C libs/kuda test` 之前刚好装好（`system/Makefile` 的 `gui_sys`）。全新 SDK 上只编 `basic`
+是链不出来的。
+
+### 2.1 raspi5 测试栈（ops.v3d / kuda_vec_add / llm）
+
+```bash
+# 1) KUDA 核镜像 ops.v3d + sim/bsp 库。IMAGE 规则先编 kudacc（主机），
+#    再把 projects/kuda/scripts/ops_all.cu 编成 V3D 镜像。
+cd hardwares/raspi5
+make -C system/libs/kuda HW=raspi5 ARCH=aarch64
+#    -> system/build_aarch64/raspi5/rootfs/lib/kuda/ops.v3d
+
+# 2) 测试程序（kuda_vec_add, kuda_graph）-> rootfs/bin/
+make -C system/libs/kuda test HW=raspi5 ARCH=aarch64
+
+# 3) llm：必须按 gguf -> tok -> engine -> bin 顺序（头文件由各 lib 装进 SDK）
+cd projects/llm
+for d in gguf tok engine; do make -C libs/$d HW=raspi5 ARCH=aarch64; done
+make -C bin/llm HW=raspi5 ARCH=aarch64
+```
+
+`make -C system x` 已在 `gui_sys` 里跑了 kuda `test` 链接，`final` 又把 `rootfs/*` 拷进
+`system/build_aarch64/`，所以完整 `x` 构建后三个产物通常已在 final 树里。若单独构建，确认它们落位：
+
+| 产物 | 生成于 | final 位置 |
+|---|---|---|
+| `ops.v3d` | `system/build_aarch64/raspi5/rootfs/lib/kuda/ops.v3d` | `system/build_aarch64/lib/kuda/ops.v3d` |
+| `kuda_vec_add` | `system/build_aarch64/raspi5/rootfs/bin/kuda_vec_add` | `system/build_aarch64/bin/kuda_vec_add` |
+| `kuda_graph` | `system/build_aarch64/raspi5/rootfs/bin/kuda_graph` | `system/build_aarch64/bin/kuda_graph` |
+| `llm` | `system/build_aarch64/raspi5/rootfs/bin/llm` | `system/build_aarch64/bin/llm` |
+
+### 2.2 只重编核镜像（kudacc）
+
+只改了 `projects/kuda/libs/kuda/ops/*.cu` 某个核时，不必全量构建系统：
+
+```bash
+# 先编一次主机编译器（优先 clang，缺则 gcc）
+make -C projects/kudacc bin/kudacc bin/kudacc-v3d CC=cc HOST_CC=clang HOST_CXX=clang++ AR=ar
+
+# 把整个 ops TU 编成 V3D 镜像
+projects/kudacc/bin/kudacc --target raspi5 -o /tmp/ops.v3d projects/kuda/scripts/ops_all.cu
+```
+
+镜像是 `KVD7` 容器（魔数 `0x3744564b`）；raspi5 载荷是 V3D QPU 核表。要证明改动**只隔离到一个核**
+（第 5 章用的 A/B 纪律），应逐核 diff 两个镜像——blob 字节、spill 字节、代码是否相同——而不是只信
+源码 diff。本次用的辅助脚本会打印 `kernel / blobA / blobB / spillA / spillB / code` 与 `differing=N`
+计数；目标是所改核 `differing=1` 且 `spill=0`。
+
+### 2.3 打包 rootfs 镜像（`make sd`）
+
+```bash
+cd hardwares/raspi5/system
+make sd HW=raspi5 ARCH=aarch64        # -> root_aarch64.img（512 MB ext3，-b 4096 -I 128）
+```
+
+`make sd` 造一个 512 MB ext3 镜像，再把整个 `FINAL_DIR`（`build_aarch64/`）`e2cp` 进去。
+**只编单个驱动/app 目录只更新 `build_aarch64/raspi5/rootfs/`，不会重打 `root_aarch64.img`。**
+刷机前必须重跑 `make sd`，否则刷的是旧系统（wiki 14.2）。拿不准就比 mtime：`root_aarch64.img`
+必须比刚编的二进制新。
+
+---
+
+## 3. SD 卡制作
+
+Pi 5 SD 卡有两个 MBR 分区（wiki 14.1）：
+
+```
+SD 卡
+├── 分区 1（FAT32，卷标 bootfs，MBR 类型 0x0C）   ← GPU 固件只读 FAT32
+│   ├── bootcode.bin / start4.elf / fixup4.dat      GPU 固件（Pi 5 用带 *4 的文件）
+│   ├── bcm2712-rpi-5-b.dtb（+ 其它型号 dtb）        设备树
+│   ├── config.txt                                  启动配置（[pi5] 段）
+│   └── kernel8.img                                 ★ 我们的内核（kernel_2712.img 改名）
+│
+└── 分区 2（ext3，卷标 rootfs，MBR 类型 0x83）
+    └── 完整根文件系统（build_aarch64/ 的拷贝或 root_aarch64.img）
+```
+
+各型号 Pi 的固件与 `config.txt` 都在 [tools/bootfs/raspix/](../../tools/bootfs/raspix/)，开箱即用。
+**内核在卡上必须叫 `kernel8.img`**：`config.txt` 设了 `arm_64bit=1` 且无 `kernel=` 覆盖，固件按默认
+`kernel8.img` 加载到 `0x80000`——把 `kernel/kernel_2712.img` 以该名拷过去。
+
+### 3.1 分区 + 格式化（macOS）
+
+```bash
+diskutil list                              # 务必确认盘号——别选成硬盘
+sudo tools/makesd.sh /dev/disk4
+```
+
+`makesd.sh` 卸载卡、用 `fdisk` 写新 MBR（p1 FAT32/LBA `0x0C` start 2048 size 262144 = 128 MiB；
+p2 Linux `0x83` start 264192 到末尾），p1 用 `newfs_msdos -F 32 -v bootfs`、p2 用
+`mke2fs -t ext3 -b 4096 -I 128` 格式化。它刻意避开 `diskutil partitionDisk`（本机会在
+DiskArbitration 上死锁），并拒绝操作 `/dev/disk0`。
+
+### 3.2 bootfs（p1，macOS 直接挂 FAT32）
+
+```bash
+cp tools/bootfs/raspix/* /Volumes/bootfs/
+cp hardwares/raspi5/kernel/kernel_2712.img /Volumes/bootfs/kernel8.img   # ★ 改名
+sync; diskutil unmountDisk /dev/disk4
+```
+
+`config.txt` `[pi5]` 带 `disable_fw_kms_setup=1`、`max_framebuffers=2`、`dtparam=pciex1`、
+`gpu_freq=1150`、`over_voltage_delta=25000`；`[all]` 带 `arm_64bit=1`、`enable_uart=1`、
+`force_turbo=1`。GPU 频率 / 电压旋钮是 raspi5 的调优面（第 6 章）。
+
+### 3.3 rootfs（p2，必须从 Linux 写入）
+
+macOS 挂不了 ext3——**别**用第三方 ext3 驱动（会破坏权限、符号链接、设备节点）。在 Linux VM / 主机里
+把卡透传为 `/dev/sdX`：
+
+```bash
+# 方法 A（推荐）：把打包镜像直接 dd 进分区 2
+sudo dd if=root_aarch64.img of=/dev/sdX2 bs=1M conv=fsync
+sudo e2fsck -f /dev/sdX2
+
+# 方法 B：用 e2cp 把 final 树拷进去
+sudo e2cp -rap build_aarch64/* /dev/sdX2:/
+```
+
+拷完确认 p2 上测试栈齐全：
+
+```
+etc/init.rd  etc/kernel/kernel.conf
+bin/llm  bin/kuda_vec_add  bin/kuda_graph
+lib/kuda/ops.v3d
+drivers/raspi5/{g2dd,net,uartd,...}
+```
+
+### 3.4 拔卡前校验 **【待新卡验证】**
+
+```bash
+sudo fsck.vfat -n /dev/sdX1; sudo e2fsck -fn /dev/sdX2
+sudo fdisk -l /dev/sdX | tail -6           # MBR，p1=0x0C，p2=0x83 在最后
+# bootfs 必须含 kernel8.img（不是 kernel_2712.img）+ start4.elf + config.txt + 一个 bcm2712 dtb
+```
+
+---
+
+## 4. 启动测试
+
+### 4.1 串口控制台
+
+上电前接好 USB-TTL 线（交叉：线 RX → Pi TX，线 TX → Pi RX）：
+
+```
+USB-TTL 线            Pi 5 40-pin 排针
+─────────────────────────────────────
+GND（黑）  ──────────► Pin 6  (GND)
+RXD（白）  ──────────► Pin 8  (GPIO14 TXD)
+TXD（绿）  ──────────► Pin 10 (GPIO15 RXD)
+```
+
+```bash
+screen /dev/cu.usbserial-XXXX 115200      # macOS，Ctrl-A K 退出
+# 或：minicom -D /dev/ttyUSB0 -b 115200   # Linux
+```
+
+### 4.2 预期串口输出
+
+```text
+=== ewokos booting ===
+kernel: init kernel malloc     ... [OK]
+kernel: init sd                ... [OK]
+kernel: load kernel config     ... [OK]
+kernel: remapping kernel mem   ... [OK]
+  machine              Raspberry Pi 5
+  arch                 aarch64-16k
+  cores                4
+-----------------------------------------------------
+kernel: init kernel event      ... [OK]
+kernel: loading init ... [ok]
+kernel: start cores ... 0 1 2 3
+
+init: rootfs selected=sd bootnet=0
+switchroot: bootfs pid=... /boot
+[/dev/tty0] login:
+```
+
+### 4.3 判定
+
+| 看到 | 含义 |
+|---|---|
+| `kernel: start cores ... 0 1 2 3`（无 `N:FAIL`） | SMP 正常 |
+| `init: rootfs selected=sd bootnet=0` | SD rootfs 挂上了 |
+| `[/dev/tty0] login:` 出现一次并等待输入 | 启动完成，串口输入可用 |
+| `init: no rootfs backend succeeded` | rootfs 没挂上 → 8.3 |
+| 串口完全无输出 | 查 `enable_uart=1`、RX/TX 交叉、内核是否名为 `kernel8.img` → 8.2 |
+
+### 4.4 跑 kuda 自检与 llm 基准
+
+登录后（`root`/`root`）或经 SSH。V3D 后端经 `g2dd` 探测；健康的 `kuda_vec_add` 打印
+`device: VideoCore VII (V3D 7.1)`，以 `RASPI5 V3D KUDA vec_add PASS` 结束。
+
+```sh
+# 正确性 + 性能：47 项检查（vec_add / eltwise / rope / gelu / q4k / q6k / q8_0 / q4_0 /
+# silu_mul / rope_qk），随后 perf_vec_add、perf_q4k_gemv、perf_copy_latency。
+/bin/kuda_vec_add                       # 默认 /lib/kuda/ops.v3d
+/bin/kuda_vec_add /lib/kuda/ops.v3d     # 显式镜像路径（argv[1]）
+
+# llm 正确性门：14 个模型族 GPU logits 对 double 参考
+/bin/llm --selftest /lib/kuda/ops.v3d
+
+# 生成小型合成模型（ramfs /tmp，重启即失）并基准 decode
+/bin/llm --synth /tmp/small.gguf E=1024 L=4 KV=4 HD=64 FF=4096 V=4096 CTX=256
+/bin/llm --bench /tmp/small.gguf --pp 16 --tg 127 --cubin /lib/kuda/ops.v3d --prof
+```
+
+- **`llm` 必须显式 `--cubin /lib/kuda/ops.v3d`。** 默认 cubin 串是 `ops.cubin`，`resolve_cubin`
+  把它变成*相对*路径 → `kuModuleLoad ... file not found`（`projects/llm/bin/llm/llm.c`）。
+  以 `.v3d`/`.cubin`/`.fatbin`/`.q8b` 结尾的路径按文件用。
+- **`--bench` 把 ctx 钳到模型训练的 `n_ctx`。** `CTX=128` 时会以
+  `prompt 16 tokens + 127 new > ctx 128` 中止；用 `CTX=256` 合成让 `pp16+tg127` 放得下。
+  省略 `--ctx` 会自动取 `pp+tg+64`（这里 =207）。
+- `--prof` 打印按类别的核时占比（rmsnorm / attention / gemv q4k / gemv q6k / lm_head / …），
+  权重流式类别带 GB/s——即 5.4 的归因表。
+- 板上诊断用 **`slog`** 而非 `klog`，且**没有 `/proc/meminfo`**（这是 EwokOS，不是 Linux）；见 8.5。
+
+---
+
+## 5. 预期结果（2026-12-16 实测）
+
+### 5.1 平台状态与正确性
+
+| 检查 | 预期 |
+|---|---|
+| `kuda_vec_add /lib/kuda/ops.v3d` | 全部检查 OK，以 `RASPI5 V3D KUDA vec_add PASS` 结束，无 `mismatch` |
+| `llm --selftest /lib/kuda/ops.v3d` | **0 FAIL / 489 PASS**，14 族（llama / mistral / qwen2 / qwen3 / gemma / gemma2 / phi3 × F32 / 量化）；量化 logits `max_diff ≈ 1.6e-5 … 2.5e-5`（容差 `2e-3`），F32 `≈ 1e-6` |
+| `ops.v3d`（部署的 affine 镜像） | **37 核 / 155516 B / md5 `2c98bbce…`** |
+| `llm` | 713200 B / md5 `49f7f543…` |
+| `kuda_vec_add` | 313200 B / md5 `e8e08450…` |
+
+> `--selftest` 末尾的 `gemma4` 合成在 GPU 物理区碎片化时可能打印 `device alloc failed … rc=2`（8.5）；
+> 那是分配失败，**不是**核正确性失败——看 14 族的 PASS/FAIL 集合，别看末尾那次加载。
+
+### 5.2 流式带宽（`perf_vec_add`）
+
+| 形状 | 结果 |
+|---|---|
+| `vec_add n=1048576`（2 读 1 写） | **≈1.40 ms/launch，≈8.99 GB/s** |
+| workgroup 扫描，`wg=3`（6 CSD 组） | **≈9.9 GB/s**——TMU 流式天花板 |
+
+启动器的 `// v3d_grid_stride` pragma 把 dispatch 收敛到 `V3D_GS_MAX_WG=24` 个 CSD 组；
+`local_size=128`、`block=256` ⇒ CSD 组 = 2×grid，故 `wg=3/6` 探到帽以下。组少 = 每 workgroup 固定
+CSD 建立成本主导；组多 = TMU 流式天花板。这 ~9–10 GB/s 就是量化 gemv 核对照的**硬件总线天花板**。
+
+### 5.3 q4k gemv 算子级 A/B（`perf_q4k_gemv`，反序复跑）
+
+两个 37 核镜像**仅** `q4k_gemv` 不同（逐核 codegen diff 证明隔离）：pre-affine md5 `77f5d651…`
+（156156 B）vs affine md5 `2c98bbce…`（155516 B）。affine 变体在 `q4k_quad_dot`（PORTABLE）里把
+每权重 scale 提出点积：`ds*sum(q*x) - dm*sum(x)`；blob 8836→8196 B，spill=0。
+
+| 形状 (N, K) | pre-affine | affine | 差 |
+|---|---|---|---|
+| 4096, 4096 | 9.831 ms / 0.96 GB/s | 9.305–9.310 ms / 1.01 GB/s | **+5.3%** |
+| 14336, 4096 | 34.258 ms | 32.50 ms | **+5.1%** |
+| 4096, 14336 | 37.40 ms | 36.04 ms | **+3.7%** |
+
+正确性全 PASS；反序复跑计时稳定到 <0.1%。
+
+### 5.4 Decode A/B + 核时归因（小型合成模型）
+
+模型 `E=1024 L=4 KV=4 HD=64 FF=4096 V=4096`（设备上 0.04 GiB，可靠加载），`--pp 16 --tg 127`，
+greedy temp 0，反序复跑：
+
+| 镜像 | tg126 decode | tok/s |
+|---|---|---|
+| pre-affine | 11468.5 / 11475.1 ms | 11.07 |
+| **affine（部署）** | 11343.6 / 11336.6 ms | **11.20** |
+
+**+1.2% decode**，与下面 `--prof` 归因一致（gemv q4k 占核时 28.8% × 5.3% 算子增益 ≈ 1.5%）。
+
+`--prof` 分解（affine 镜像，核内 ≈12.25 s）：
+
+| 类别 | 占比 | GB/s | 备注 |
+|---|---:|---:|---|
+| gemv q6k | **39.3%** | 0.43 | 剩余主要成本 |
+| gemv q4k | 28.8% | 0.97 | affine 分解后 |
+| attention | 19.1% | — | 次大目标 |
+| lm_head | 8.2% | 0.44 | q6k 行点积 |
+| rmsnorm | 3.9% | — | |
+| add/mul/silu、rope、emb、logits d2h、argmax | 各 <1% | — | |
+
+### 5.5 q6k 优化——关闭，负面结果
+
+q6k（gemv q6k 39.3% + lm_head 8.2% ≈ decode 的 47%，~0.43 GB/s，每字节比 q4k 慢 ~2.3×）
+试了两条路；**都正确，都不更快**：
+
+| 变体 | gemv q6k | GB/s | decode tg126 |
+|---|---|---|---|
+| 基线 affine | 4810.0 ms | 0.43 | 11243.2 ms / 11.21 tok/s |
+| 仅提 scale（`s*sum(q*x)`） | 4833.6 ms | 0.43 | 11276.0 ms / 11.17 tok/s（中性） |
+| 整字加载 + funnel 重对齐 | 6461.4 ms | 0.32 | 13133.6 ms / 9.67 tok/s（**回退**） |
+
+机理：Q6_K 超块步长 **210 B = 2 字节对齐**（Q4_K 是 144 B = 4 对齐），整字加载需运行时 funnel
+重对齐 `(w[q]>>sh)|(w[q+1]<<(32-sh))`；编译器丢不掉额外的 `w[q+1]` 加载 → TMU 操作约**翻倍**。
+q4k 的整字加载技巧迁移不过来。仅提 scale 乘法是中性的，因为瓶颈是**逐字节 TMU 加载**而非算术。
+两个变体都先过了主机差分（`bad=0`）与板上自检，再因性能被否；源码回退到基线，affine 镜像保持部署。
+q6k 真正的余量在于减少每字节 TMU 操作（向量化字节解包，或 4 对齐的布局重排），而非因式分解。
+
+### 5.6 背景：raspi5 对比 8gen3
+
+1B 形状合成模型（V=8192）在 **raspi5 上 ~1.0 tok/s**，而 **8gen3 上 ~55 tok/s**
+（Llama-3.2-1B Q4_K_M，wiki 第 28 章）。差距分解为 ~6× 不可约硬件带宽（~9 GB/s V3D vec_add vs
+~56 GB/s Adreno）加 ~10× 未完成的核优化（q4k 有效 ~1.0 GB/s 对 ~9 GB/s 总线天花板）。完全优化后的
+raspi5 在该形状上**预计 ~14 tok/s**——是预估，不是实测；完整 1B decode A/B 被大分配冻结（8.5）挡住，
+故 5.3–5.4 的可复现基准用小型模型。
+
+---
+
+## 6. 调优面：config.txt GPU 频率与核镜像 A/B 方法
+
+### 6.1 config.txt GPU 频率
+
+Pi 5 的 GPU 频率 / 电压在 `config.txt` `[pi5]` 里设置：
+
+| 键 | 本次值 | 作用 |
+|---|---|---|
+| `gpu_freq` | 1150 | V3D 时钟（MHz） |
+| `over_voltage_delta` | 25000 | 额外 GPU 电压（µV）以维持该时钟 |
+| `force_turbo` | 1（`[all]`） | 钉住时钟，关闭动态调频 |
+
+**【待验证】** 本次未测不同 `gpu_freq` 下的带宽扫描，故不要引用时钟→GB/s 曲线。
+任何时钟/电压改动后，先重跑 `kuda_vec_add` 确认 `vec_add` GB/s 真的变了，再比较绝对 decode 数字，
+且绝不跨时钟设置比较。抬高 `over_voltage_delta` 时自行判断散热与稳定性。
+
+### 6.2 核镜像 A/B 纪律（本次已验证）
+
+把一次 decode 变化归因到单个核的可复现做法：
+
+1. **特性范围正确性门**——对改动的 `q6k_row_dot`/`q4k_quad_dot` 体做主机差分（随机块、两种对齐）
+   → `bad=0`；再板上 `llm --selftest` → 0 FAIL。
+2. **codegen 隔离证明**——构建镜像，逐核 diff 对基线镜像；要求所改核 `differing=1` 且 `spill=0`
+   （一处源码编辑可能扰动无关核）。
+3. **先部署再跑**——`scp` 镜像到 `/lib/kuda/ops.v3d`，板上确认 md5。
+4. **预热 + 反序**——跑 优化→基线→优化→基线；算子级 <0.1% 漂移当噪声。
+5. **若优化更慢，定位机理并重构或回退**——不上线回退（q6k 整字加载变体正是这样回退的）。
+
+---
+
+## 7. 产物、备份与板上验证
+
+- 主机备份：`.tmp/q6k_gemv.cu.bak`（基线 q6k 源码，md5 `559773f4…`）、
+  `.tmp/ops_affine.v3d`（部署的基线镜像，md5 `2c98bbce…`）、`.tmp/ops_preaffine.v3d`
+  （md5 `77f5d651…`）；主机差分 harness `.tmp/q6k_host_diff.c`。
+- 设备辅助：`.tmp/dscp9.sh`（scp）、`.tmp/rsh15.py`（25 s）/ `.tmp/rsh15_long.py`（280 s）、
+  `.tmp/v3d_diff.py`（逐核镜像 diff）。
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| V3D 后端探测 | ✅ 板上确认 | `kuda_vec_add` 打印 `device: VideoCore VII (V3D 7.1)` → `RASPI5 V3D KUDA vec_add PASS` |
+| ops.v3d 加载 + 14 族自检 | ✅ 板上确认 | `llm --selftest` 0 FAIL / 489 PASS |
+| q4k affine 算子增益 | ✅ 板上确认 | 反序 `perf_q4k_gemv` +5.3% / +5.1% / +3.7% |
+| q4k affine decode 增益 | ✅ 板上确认 | 小模型 tg126 11.07→11.20 tok/s（+1.2%） |
+| q6k 加速 | ❌ 负面，已回退 | 整字加载回退 0.43→0.32 GB/s；仅提 scale 中性（5.5） |
+| 本次 SD 刷机 + 串口启动 | ⏳ 未重跑 | 板子经 SSH 访问；流程依 wiki 第 14 章 + makesd.sh |
+| 完整 1B 模型 decode A/B | ⏳ 受阻 | ≥0.3 GB 连续加载冻结板子（8.5） |
+
+---
+
+## 8. 排错
+
+### 8.1 构建
+
+- **`aarch64-none-elf-gcc: No such file or directory`**：装成了 `aarch64-elf-gcc`（formula，
+  `aarch64-elf-*` 前缀）；make.rule 硬编码 `aarch64-none-elf-*`。装
+  `brew install --cask gcc-aarch64-embedded`，或在 PATH 上软链该前缀。
+- **`basic` 构建里 `kuda_vec_add` 链不出**：它需要 `gui` 阶段才装的 `libg2dclient`。
+  编 `make -C system x`（至少 `gui`），再 `make -C system/libs/kuda test`。
+- **`make -C system/libs/kuda` 用交叉编译器编 kudacc**：IMAGE 规则把 `CC=cc HOST_CC/HOST_CXX`
+  钉到主机编译器；手动调 kudacc 也照做——交叉 `aarch64-none-elf-gcc` 绝不能编主机工具。
+- **库变了二进制没变**：重编库不会重链消费者。删 `llm` / `kuda_vec_add` 目标二进制强制重链；
+  用 `aarch64-none-elf-objdump -d <bin> | grep '<新符号>'` 确认。
+- **`make sd` 打了旧系统**：`make sd` 读 `FINAL_DIR`（`build_aarch64/`），不是逐目录 `rootfs/`。
+  重跑 `make -C system x`（或 `final`）再 `make sd`；比 mtime。
+
+### 8.2 SD 卡 / 固件
+
+- **内核不加载**：固件默认加载 `kernel8.img`（`arm_64bit=1`，无 `kernel=` 覆盖）。我们的构建产物是
+  `kernel_2712.img`——**在 bootfs 上改名为 `kernel8.img`**。
+- **Pi 5 要带 `*4` 的固件**：`start4.elf` / `fixup4.dat`（不是 Pi 3/4 的 `start.elf` / `fixup.dat`）。
+  `tools/bootfs/raspix/` 两套都带；全拷过去。
+- **串口无输出**：确认 `enable_uart=1`、RX/TX 交叉、115200 8N1、对的 `cu.usbserial*` 设备
+  （Q8B 的线是另一根——别混）。
+- **从 macOS 拷完 ext3 损坏**：别在 macOS 用第三方驱动挂 ext3；从 Linux 写 p2（`dd` 镜像或 `e2cp`）。
+
+### 8.3 启动 / rootfs 挂不上
+
+- **`init: no rootfs backend succeeded`**：SD rootfs 没挂上。raspi5 直接从 SD 启动，交给 `sdfsd` 的
+  固件 bootfs 为空（`bsp_bootfs_map()` 恒失败，`bsp_init_has_bootfs()` 返回 0 → init 走传统物理 SD
+  路径）。检查 ext3 分区是 `-b 4096 -I 128`，且 `kernel.conf` `rootfs =` 选了 `sd`/`auto`。
+- **`rootfs =` 策略**：`sd` / `usb` / `self` / `nvme` / `auto`；`auto` 试
+  `self → sd → usb → nvme → net`。SD 启动用 `auto` 或 `sd`。
+
+### 8.4 llm / kuda 运行时
+
+- **`kuModuleLoad ... file not found`**：漏了 `--cubin`；默认 `ops.cubin` 解析成相对路径。
+  显式传 `--cubin /lib/kuda/ops.v3d`。
+- **`prompt N tokens + M new > ctx K` 后退出**：`--bench`/交互 ctx 钳到模型 `n_ctx`；
+  用更大 `CTX`（如 256）合成，或减小 `--pp`/`--tg`。
+- **重启后立刻 `cannot parse GGUF`**：`/tmp` 是 ramfs，合成模型没了；重跑
+  `llm --synth /tmp/small.gguf …`。
+- **`device count != 1 (V3D probe declined?)`**：`g2dd` 没跑或 V3D 探测失败；跑 `kuda_vec_add` /
+  `llm` 前确认 g2d 守护进程在。
+
+### 8.5 GPU 物理内存冻结（最大的坑）
+
+- **症状**：加载 ≥0.3 GB 模型（或往 `/data` 写 ~600 MB 文件）打印
+  `device alloc failed <tensor> (<N> B), rc=2`，随后**整板冻结**——SSH 超时，不**物理断电重启**
+  无法恢复。
+- **根因**（引擎注释，`projects/llm/libs/engine/src/llm.c` ~L1779）：每个设备缓冲是独立的
+  **物理连续** `g2d_shm_alloc_phy` 段。主机缓存长到几 GiB 后碎片化 GPU 物理区；下一个连续请求落入
+  内核**页迁移压缩，它持内核锁并冻结整板**。没有 `/proc/meminfo` 可查（EwokOS，不是 Linux）。
+- **应对**：用**小型合成模型**（0.04 GiB）与算子级 `kuda_vec_add` harness（~33 MB 分配）做基准，
+  它们可靠加载。`llm_free` 正常退出会释放设备内存（`dev_free(1)` + `kuCtxDestroy`）；CHECK 中止退出
+  会泄漏 shm 直到重启。
+- **出错即停**：加载失败或板子无响应时，停下来报告——别在长 sleep/重试循环里轮询。
+
+### 8.6 性能抖动
+
+- **所有核一致变慢 = 平台状态**，不是代码：重跑 `kuda_vec_add` 看 `vec_add` GB/s（健康 ~9 GB/s），
+  再信 decode 数字。
+- **跨启动 / 跨时钟设置的绝对数字**：任何 `config.txt` 改动后重跑带宽基准；绝不跨 `gpu_freq` 比较。
+- **单样本差值**：一次性 decode 变慢是观察，不是结论——用反序复跑确认（q4k +1.2% 与 q6k 中性
+  都复跑过）。
+
+---
+
+## 参考
+
+- Wiki 第 14 章——构建镜像并刷到 Raspberry Pi：
+  [14-raspi-image.zh.md](../wiki/14-raspi-image.zh.md)（[English](../wiki/14-raspi-image.md)）
+- Wiki 第 28 章——KUDA LLM decode 栈与 8gen3 数字：
+  [28-kuda.zh.md](../wiki/28-kuda.zh.md)（[English](../wiki/28-kuda.md)）
+- Wiki 第 31 章——自研 kudacc 编译器：
+  [31-kudacc.zh.md](../wiki/31-kudacc.zh.md)（[English](../wiki/31-kudacc.md)）
+- 兄弟板指南：[q8b-kuda-step-by-step.zh.md](q8b-kuda-step-by-step.zh.md)（Adreno 690）、
+  [orin-nano-step-by-step.zh.md](orin-nano-step-by-step.zh.md)（GA10B）
+- SD 分区脚本：[tools/makesd.sh](../../tools/makesd.sh)；固件 + config.txt：
+  [tools/bootfs/raspix/](../../tools/bootfs/raspix/)
