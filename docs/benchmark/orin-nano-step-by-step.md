@@ -4350,6 +4350,27 @@ divergence bookkeeping, on the kernel that is 41% of decode. It touches register
 divergent emission together -- the area with the documented GA10B single-lane phi quirk -- so it needs
 the `dialog` gate, not just opseq.
 
+**Implemented and measured: the phi form almost never occurs.** Added the coalescing pass (detect
+`if (c) x = op(x, y)` with empty else, check that every read of the live-in is the op or that phi,
+check the register is free across the phi's interval, then give the phi the live-in's register and
+emit the op predicated in place via a forced destination + guard in `emit_alu`). Instrumented over the
+whole library:
+
+- **39 phis** reached the merge-block scan, but only **1** passed the "then-source is a whitelisted
+  single-component ALU in the then block" test.
+- That one (`fadd`) was **correctly rejected**: its live-in has a third reader, an `ffma` in a
+  *different block*, which would see the value the predicated op overwrites.
+- Product byte-identical (`4cd031bb`), so the pass fired nowhere. Reverted rather than keep ~120 lines
+  of inert code.
+
+**Refinement of the diagnosis**: NIR has already turned most of these divergent accumulations into
+`b32csel` ALU in the merge block, not into an if with phis -- which is why the phi scan finds almost
+nothing. So the coalescing has to be done on the **`b32csel(c, op(x,y), x)` ALU pattern**, not on phis.
+That is harder in one specific way: the op is emitted *before* the select, so its guard predicate
+(which `pred_for_cond` establishes at the select) cannot be applied retroactively. It needs the
+fuse-away shape -- mark the op dead, re-emit it predicated at the select's position -- and therefore
+the live-range extension rule (extend the op's operands to the consumer's position) as well.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
