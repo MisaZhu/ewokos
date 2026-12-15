@@ -4113,6 +4113,49 @@ full parity (87 OK). But it saved only **28 of 2013 instructions** and measured 
 37.11 vs 37.85, long 31.42 vs 32.03. Wide loads need aligned consecutive register runs, which
 constrains the allocator and gives the scheduler fewer independent loads to overlap. Reverted.
 
+### 8.43 Reuse the comparison's predicate instead of re-deriving it (2026-12-15)
+
+Following 8.42, `q4k_ffn_an` had **88 `ISETP.NE P,R,RZ`** against nvcc's 15. Those are
+`pred_from_bool` re-deriving a predicate from a 0/~0 mask that a comparison had *already* turned into
+a predicate. The backend had a cache for exactly this (`pred_cache_reg` / `pred_cache_p`), but
+**`emit()` clears it on every instruction**, so it only helped when the comparison was the immediately
+preceding emitted word. Any intervening ALU -- which is the normal case -- forced a 13-cycle
+re-derivation on a dependency chain.
+
+Replaced with `pred_def[8]`: for each predicate, the def index whose comparison result it currently
+holds. It is invalidated only when that predicate is actually written (`pred_from_bool_at`, the
+hardcoded P0 writers, the tanh path's `pd`), and wholesale at `pred_depth++/--` so nothing is reused
+across a divergence boundary. `pred_for_cond(c, def, opnd)` skips the conversion when
+`pred_def[pred_depth]` already equals the condition's def. All seven consumers (the `b32csel` case and
+the six if-lowering sites) now pass the condition def.
+
+| | instr | stall | SEL | ISETP.NE |
+|---|---|---|---|---|
+| before | 2013 | 12694 | 148 | **88** |
+| after | 1984 | 12113 | 148 | **59** |
+
+Product shrank 100 KB across the library. Measured:
+
+| case | before | after |
+|---|---|---|
+| repeat | 37.83 | **38.22** |
+| counting | 38.31 | **38.71** |
+| long | 32.03 | **32.38** |
+
+Parity 87 OK / 6 pre-existing FAIL / 7 SKIP, `dialog` **`text same`**, host 46 + 185 PASS,
+kcaps ALL PASSED, coverage 33/33.
+
+**Still open on this kernel**: 148 SEL (nvcc 2) of which 48 are `SEL R,RZ,0xffffffff,P` mask
+materialisations. One was observed writing a register that the *next* instruction overwrites -- fully
+dead. Skipping mask materialisation is not safe on its own, because a later `pred_from_bool` would
+then read an unwritten register; it needs the mask's uses to be provably predicate-only *and* the
+predicate guaranteed live. The 76 remaining `SEL R,R,R,P` are genuine source ternaries that nvcc
+avoids by predication.
+
+**Also tested and reverted**: `max_unroll_iterations` 4 -> 8 (product 60 KB smaller, parity 87 OK, but
+repeat 36.28 vs 37.83), and unrolling provably-uniform <=8-trip loops in the no-dynamic-array branch
+(no effect -- the digit-table `n` loop was already unrolled, so the SELs are not from it).
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
