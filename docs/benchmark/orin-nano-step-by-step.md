@@ -4712,6 +4712,33 @@ against the unlifted form, rather than trusting the algebra.
 (status -1) -- inserting an instruction while iterating it. A separate pass with
 `nir_foreach_instr_safe` is required.
 
+### 8.57 The reassociation win and its bug are the same population (2026-12-15)
+
+Localised 8.56's failure instead of guessing. The 28 failures are **all row-path kernels**:
+`q4k_row`, `q4k_row_k512`, `q4k_row_s32/s63/s10`, `q4k_gemvr_real/rand`, `q4k_gemv2r_real/rand/b512`,
+`q4k_c8r_batch/rand`. `q4k_row` mismatches at **byte 2** -- a very early, small offset. These are the
+strided (non-packed) kernels with divergent while loops, which 8.x already noted are the most sensitive
+to address rewrites.
+
+Two restrictions tried:
+
+- **Require the lifted constant to be word-aligned (`c & 3 == 0`)**, on the theory that byte-level
+  constants were disturbing narrow `LDG.U8/U16` peel: **no effect, still 65 OK / 28 FAIL**. So it is
+  not byte-level constants.
+- **Fire only on the exact target pattern** -- the outer add single-use and feeding an `imul`/`ishl` by
+  a constant >= 16 (the super-block index): **parity restored, 87 OK, `dialog` `text same`** -- but
+  **q6k base pairs back to 53, IADD3 291, stall 8590, repeat 49.11**. The restriction excludes exactly
+  the reassociations that produced the gain.
+
+**So the beneficial reassociations and the correctness-breaking ones are the same set.** That is a
+sharper statement than "there is a bug": restricting the pattern cannot separate them, so the fix has
+to be in *how the collapsed base is used*, not in which rewrites are allowed. The concrete next step is
+to audit, per access, the peeled base def and immediate against the unlifted form -- specifically in
+the row kernels, where the base varies per warp and the lifted constant may be landing on a pair
+cached for a different row.
+
+Reverted (the restricted pass is correct but neutral, so it is not worth its complexity).
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
