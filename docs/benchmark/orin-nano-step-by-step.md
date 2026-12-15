@@ -4565,6 +4565,35 @@ non-speculative options left are (a) shortening the chains themselves -- the sha
 are still 3-4 dependent steps where nvcc uses fewer -- and (b) a global register coalescing pass. Neither
 is a parameter change.
 
+### 8.52 Scheduler coverage measured, and three more closures (2026-12-15)
+
+**Instrumented the scheduler over the whole library**: 12178 runs, of which only **5145 (42%) place
+completely**; 70497 of 133849 instructions (53%) get reordered, so **47% get no reordering at all**.
+Length buckets: 4238 runs of 1-2, 4286 of 3-8, 3085 of 9-32, 468 of 33-96, **101 over 96**.
+
+Three attempts on that, all measured:
+
+- **Raise the cap 96 -> 384** (arrays too), so the 101 oversized runs are no longer skipped: parity
+  87 OK, `dialog` `text same`, repeat **49.15 vs 49.12 -- neutral**. Those long runs are not where the
+  decode time is. Reverted.
+- **Keep the placed prefix when the greedy pass stalls**, appending the unplaced tail in original
+  order instead of discarding the whole run: **30 OK / 14 FAIL / 56 SKIP and `dialog` `text DIFFER`**.
+  The tail's original spacing is valid against the *original* prefix, not against a reordered one.
+  **Abandoning the run is a correctness requirement, not an oversight.** Reverted.
+- **IMAD fusion room here**: of the `IMAD dst,a,b,RZ` -> `IADD3 dst2,dst,add,RZ` pairs, only **3 have a
+  register addend** and 15 an immediate. IMAD has one immediate field (nvcc's forms are
+  `IMAD R,|R|,IMM,R` and `IMAD R,RZ,RZ,IMM` -- never two immediates), so the 15 cannot fuse, and
+  materialising the multiplier to free the field costs a MOV, giving back the saving. No room.
+
+**Also checked**: nvcc's unknown `OP01c` is not a bit-field extract -- 4 occurrences, writing R0 from
+R112/R114, predicate-shaped. So the 79 `SHF -> LOP3` pairs (`(x>>sh)&mask`) are inherent two-step
+extractions that nvcc also performs; its advantage is interleaving other work between them, which is
+exactly what the run boundaries prevent.
+
+**Net**: the scheduler's reach is now quantified, and the two obvious ways to extend it (bigger runs,
+partial placement) are measured dead ends. The 47% unreordered population is blocked by the spacing
+guards that make placement fail, and those guards are load-bearing.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
