@@ -4398,6 +4398,55 @@ unrolled chain rather than per step -- i.e. a global coalescing/copy-propagation
 peephole. That is a substantially larger piece of work than the two attempts here, and both attempts
 are now measured and documented so it is not re-explored blindly.
 
+### 8.48 Fold the two 6-bit layouts into one word (2026-12-15)
+
+Acting on the dequantisation integer bloat identified in 8.42/8.47. Both q4_K helpers computed
+**both** layouts and then selected:
+
+```
+t4_min:  lo = (h.z >> sh) & 63;
+         hi = ((h.w >> sh) >> 4 & 0xF) | (((h.z >> sh) >> 6 & 3) << 4);
+         return t < 2 ? lo : hi;                    /* ~7 ops + SEL per call */
+t4_scale: j < 4 ? (h.y >> 8j) & 63
+                : ((h.w >> sh) & 0xF) | (((h.y >> sh) >> 6 & 3) << 4);
+```
+
+Both layouts are the same shape -- six bits per byte -- so each can be folded into a single word once:
+
+```
+mins:   u = ((h.w >> 4) & 0x0f0f0f0f) | ((h.z >> 2) & 0x30303030);
+        src = t < 2 ? h.z : u;   value = (src >> sh) & 63
+scales: u = (h.w & 0x0f0f0f0f) | ((h.y >> 2) & 0x30303030);
+        value = j < 4 ? (h.y >> 8j) & 63 : (u >> 8(j-4)) & 63
+```
+
+For the mins, `t` is lane-invariant so `t4_msrc(h, t)` is hoisted once per header and each call becomes
+a shift and a mask. For the scales `j` is a compile-time constant, so the branch folds and the `u`
+expression is identical across all four high sub-blocks -- **NIR's CSE shares it without any macro
+changes**, which is why the scale edit is three lines.
+
+`q4k_ffn_an`, cumulative:
+
+| | instr | stall | SHF | LOP3 | SEL |
+|---|---|---|---|---|---|
+| before | 1909 | 10446 | 202 | 336 | 148 |
+| mins folded | 1869 | 10286 | 178 | 324 | 144 |
+| **+ scales folded** | **1821** | **10046** | **150** | **304** | 144 |
+
+| case | before | after |
+|---|---|---|
+| repeat | 39.60 | **40.23** |
+| counting | 40.04 | **40.66** |
+| long | 33.42 | **33.85** |
+
+**+1.6% / +1.5% / +1.3%.** Parity 87 OK / 6 pre-existing FAIL / 7 SKIP, `dialog` **`text same`**,
+host 46 + 185 PASS, coverage 33/33. Numerically identical by construction -- the folded word is the
+same bits, just assembled once.
+
+**Note this is a source-level change, not a compiler change**: the compiler could not remove the dead
+arm because `t` is a runtime value, so both arms were genuinely computed. Expressing the two layouts
+as one word removes the work rather than asking the compiler to prove it away.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
