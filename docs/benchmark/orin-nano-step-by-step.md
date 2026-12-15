@@ -3861,6 +3861,9 @@ address operands allow) is what realised it:
 | + per-load barriers | 35.12 | 30.42 | {0..5} |
 | **+ load priority (`60e2cde7`)** | **35.47** | **30.79** | {0..5} |
 
+Shipped triple verified on `60e2cde7`: repeat **35.47**, counting **36.07**, long **30.79**; suite
+87 OK / 6 pre-existing FAIL / 7 SKIP, host 46 + 185 PASS, kcaps ALL PASSED, coverage 33/33.
+
 **Two follow-ups, both negative and reverted:**
 
 - **Retrying the source-level load hoist on top of the multi-scoreboard build.** The earlier hoist
