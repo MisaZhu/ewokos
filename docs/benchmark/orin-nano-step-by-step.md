@@ -4225,6 +4225,44 @@ overlap, because `SHFL` (and `IMMA`, `BAR`, branches) chop the reduction into ru
 is 4. Instruction-count reductions like 8.44 help, but the 2.5x stall gap needs independent work
 *within* those short runs, which is a different problem from reordering.
 
+### 8.45 The blanket-stall population, and why opseq alone is not enough (2026-12-15)
+
+**Measured the stall population.** `q4k_ffn_an` delay histogram: **1326 of 1909 instructions (69%)
+carry delay exactly 6** -- the emitter's blanket `ct_alu` value, never retimed. Only 240 sit at the
+retimed floor of 2. nvcc: 689 at delay 1, 434 at delay 2, average 2.40 vs our 6.12. Those 1326
+instructions account for 7956 of 11676 stall cycles (68%).
+
+**Why they are never retimed**: `nv_schedule_runs` only retimes runs of length >= 3 that place
+completely, and `SHFL` / `IMMA` / `BAR` / branches chop the reduction into runs of median length 4.
+
+**The insight is sound**: delay assignment does not reorder, so it need not stop at SHFL/IMMA/BAR --
+only real control flow bounds a straight line. Implemented `nv_retime_straight`, a forward cycle pass
+over regions bounded only by branches and label/patch targets, shortening only fixed-latency ALU
+producers and never increasing a delay.
+
+It took two correctness fixes to get even to parity:
+1. Shortening predicate producers as well as ALU broke it (40 OK); restricting to plain ALU did not
+   fix it (41 OK).
+2. **`s2sets` misparses operands for opcodes outside the known classes**, so a garbage `[16:24]` field
+   was treated as a written register and marked ready early. Making unknown opcodes opaque -- assume
+   they may read *any* value still in flight, and only credit a destination for opcodes that have one
+   -- restored **87 OK**.
+
+Result: stall 11676 -> 10446 (-10.5%), delay-6 count 1326 -> 1014, repeat **39.64** (+2.3%),
+long **33.44** (+2.4%), counting 40.06, host 46 + 185 PASS, kcaps and coverage green.
+
+**But `dialog` reported `text DIFFER`.** The full-model multi-turn transcript changed even though the
+whole kernel suite passed. Adding an LSU address-take cycle guard (do not shorten a producer that
+sits between a load and a rewrite of its address registers within 8 slots) did **not** fix it. The
+hazard is not localised, so the entire pass was reverted; product back to `1554bbe3` and `dialog`
+back to **`text same`**, which establishes causality.
+
+**Validation lesson, and it is the important one**: **opseq 87 OK is not sufficient for timing
+changes.** The kernel suite exercises fixed shapes; the multi-turn dialog exercises longer contexts
+and kernel/shape combinations opseq does not reach. Any change to stalls, scoreboards or ordering must
+pass `dialog` (`text same`) as well, and a `text DIFFER` there is a real regression even with a green
+suite. This is the second time a timing change looked clean on opseq and was not.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
