@@ -4217,6 +4217,32 @@ shared 68608 > 48KB）处失败，但 `-keep` 的证据已完整写出，可直�
 此前记的"移动后全块重编号 O(n²)"主因其实是这个重复移动。
 另注本 vendored NIR 没有 `nir_instr_block()`，用 `instr->block`。
 
+### 8.29 溢出基础设施：LDL/STL 编码器落地（2026-12-15）
+
+降 regs 的所有指令级路线都无效后，唯一剩下的是**活跃区间切分/溢出**，而它卡在"后端没有
+本地内存编码器"。本轮把这块补齐。
+
+**逼出 nvcc 参考**：普通压力 nvcc 会重排避开溢出；用 `-maxrregcount=24` 配 64 元素交叉
+索引数组（`a[i]*a[(i*13+j*7)&63]` 双层 unroll）才真正溢出，得到 742 LDL / 372 STL。
+
+**编码**（与 shared 绝对形式同形，无 .X4）：`STL` op12=`0x387`、`LDL` op12=`0x983`；
+addr [24:32]、data [32:40]、字节立即数 [40:64]、mt [73:76]，另有 **cache policy
+[84:87]：存 1、重载 3**（漏掉它 word2 就与 nvcc 不符）。已加 `nv_ldl`/`nv_stl` 与
+`tests/host/test_ldl.c`（4 词逐位对齐，`make -f tests/host/Makefile.host ldl`）。
+
+**基址**：nvcc prologue 为 `MOV R1, c[0x0][0x28]` 再加负偏置，即从窗口顶向下寻址。
+**驱动侧本就齐备**：`CB0_STACK_PTR=0x28` 注释写明是 per-thread 栈顶，
+`cb0[0x28/4]=align16(max(frame_size,min_stack))`。整条链路
+`nir->scratch_size → meta.local_bytes → cubin fs[] → 驱动 frame_size → 本地分配` 已通。
+
+**尚缺**：分配器超预算时给 def 分本地槽（def 处 STL、各 use 处 LDL）、设 scratch_size、
+prologue 取 R1 并加 `-local_bytes`。注意 **R1 在 4 条 per-instruction scratch 池内**，
+做持久基址必须移出该池。
+
+**成本预期要实测**：参考里 LDL:STL ≈ 2:1（每个溢出值平均重载两次）。峰值 111 压到 64
+需溢出约 47 个 ⇒ 热循环约 +94 条本地访存/迭代，很可能吃掉占用率收益。故溢出只应用于冷值。
+本轮只落地编码器，产物逐字节不变（`e6cf4fcf`）。
+
 ## 9. 问题排查
 
 ### 9.1 构建

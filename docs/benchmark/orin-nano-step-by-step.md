@@ -3526,6 +3526,39 @@ into an array first, then process each at most once**; the same pass then compil
 The previously recorded "O(n^2) block renumbering after each move" was mainly this repeated
 moving. Also note this vendored NIR has no `nir_instr_block()`; use `instr->block`.
 
+### 8.29 Spill infrastructure: LDL/STL encoders landed (2026-12-15)
+
+With every instruction-level route to lower regs exhausted, the only one left is live-range
+splitting/spilling, which was blocked on the backend having no local-memory encoders. This
+round fills that in.
+
+**Forcing an nvcc reference**: at ordinary pressure nvcc restructures to avoid spilling;
+`-maxrregcount=24` with a 64-element cross-indexed array (`a[i]*a[(i*13+j*7)&63]`, doubly
+unrolled) actually spills, giving 742 LDL / 372 STL.
+
+**Encoding** (same shape as the shared absolute form, no .X4): `STL` op12=`0x387`, `LDL`
+op12=`0x983`; addr [24:32], data [32:40], byte immediate [40:64], mt [73:76], plus a **cache
+policy at [84:87]: 1 for stores, 3 for reloads** (omitting it makes word2 differ from nvcc).
+Added `nv_ldl`/`nv_stl` and `tests/host/test_ldl.c` (four words bit-exact;
+`make -f tests/host/Makefile.host ldl`).
+
+**Base**: nvcc's prologue is `MOV R1, c[0x0][0x28]` plus a negative bias, i.e. addressing
+downward from the window top. **The driver side already exists**: `CB0_STACK_PTR=0x28` is
+documented as the per-thread stack top and `cb0[0x28/4]=align16(max(frame_size,min_stack))`.
+The whole chain `nir->scratch_size -> meta.local_bytes -> cubin fs[] -> driver frame_size ->
+local allocation` is already wired.
+
+**Still missing**: the allocator assigning a local slot when over budget (STL at the def, LDL
+at each use), setting scratch_size, and a prologue loading R1 with a `-local_bytes` bias. Note
+**R1 sits inside the 4-slot per-instruction scratch pool**, so a persistent base must be moved
+out of it.
+
+**Cost must be measured**: the reference has LDL:STL ~ 2:1 (each spilled value reloaded twice
+on average). Going from a 111 peak to 64 means spilling ~47, i.e. ~+94 local accesses per hot
+loop iteration, which may well eat the occupancy gain. Spilling should therefore target cold
+values only. This round lands the encoders only; the operator image is byte-identical
+(`e6cf4fcf`).
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
