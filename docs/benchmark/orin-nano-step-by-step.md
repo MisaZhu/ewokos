@@ -6195,6 +6195,31 @@ value-select wall does not apply.
 Also visible in the same measurement: we issue **64% more LDG** in the c8r loop (82 vs 50) for the
 same data, and 320-360 IMMA padding NOPs where nvcc has none. Those are separate, smaller items.
 
+### 8.89 UR: even the unambiguous class fails, so the defect is in the emission mechanism (2026-12-16)
+
+8.87's fault was attributed to `is_uniform_def` possibly being unsound. Tested that directly by
+restricting promotion to **`load_uniform` results only** -- kernel parameters, warp-uniform by
+construction, needing no syntactic argument. Same whitelist, same scratch+`UMOV` emission.
+
+Two results, both negative:
+
+1. **It does not fire on any kernel that matters.** q4k_ffn_an, q4k_gemvr, q6k_gemvr, q4k_gemvc8r and
+   route_topk are all **byte-identical** in gprs and instruction count (88/96/112/144/32). Their
+   parameter loads either have spans under the threshold or feed consumers outside the
+   UR-readable set. So even a correct implementation of this class would not have helped the
+   kernels that carry the gap.
+2. **Parity still collapses: 78 OK / 15 FAIL / 7 SKIP.** With uniformity beyond doubt, the fault
+   cannot be the uniformity analysis. **The defect is in the UR emission mechanism itself** --
+   the `UMOV` placement, the freed-GPR reuse, or a consumer slot that cannot actually read a UR.
+
+Reverted; product rebuilt byte-identical to `9cf777af`, coverage 36/36, kcaps PASSED.
+
+**Conclusion for P7**: the UR route is closed for now on two independent grounds -- the consumer
+whitelist caps the achievable saving below the occupancy threshold (8.87), and the emission mechanism
+is not yet correct even for the safest class (here). Any future attempt must first make a **single
+promoted parameter** correct in isolation before promoting a class, and must re-check whether the
+kernels that carry the gap are even eligible.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
