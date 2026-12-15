@@ -3383,7 +3383,7 @@ NVIDIA 方言与标准或扩展 NIR 成对承载硬件语义，后端负责机�
 后端拒绝必须归因到已声明能力；任一请求核未发射或名单不符即整次失败且不写容器。
 `ops_all.kernels` 登记 67 核（NV 53 发射／14 拒绝，QC 54／13），`verify_multi` 改为精确
 集合相等。`make check-ops` 现含 `test-coverage`（1 正例 + 6 负例）与 `test-kcaps`，
-全绿；该轮 cubin/q8b/kfatbin 与改动前逐字节一致（`a02d9276` / `8a840a37` / `39fe1ebf`），
+全绿；该轮 cubin/ops.q8b/kfatbin 与改动前逐字节一致（`a02d9276` / `8a840a37` / `39fe1ebf`），
 交付配置（`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`）产物复现板端已验证档 `a4fd7b8b`。
 真机 e2e（同一电源周期，复位后）：opseq 全套 **85 OK 全部 bit-exact / 0 FAIL / 7 SKIP**，
 7 个 SKIP 均为 `A=-1 B=-1` 的既有空转用例（sh2test/scaletest/bptest/htest/red_test/mma_test/gqa_sc）；
@@ -3436,7 +3436,7 @@ llm 19.24 tok/s、交付档仍 `a4fd7b8b`。
 **`__syncwarp` 已落地**：省略 mask 即全 mask，lowering 为 `subgroupBarrier()`，NV 后端把
 subgroup scope barrier 发成 `WARPSYNC 0xffffffff`（此前只支持 workgroup scope）；部分 mask
 硬拒绝；新增 flow flag 位 4，非 warp-uniform 分支与谓词化分支均拒绝。`route_topk`/`idx_scores` 由此转为可发射
-（默认 NV 53→55、QC 54→56，cubin `3773bb7d`、q8b `29b1b1f2`）。但补上 opseq A/B 用例后
+（默认 NV 53→55、QC 54→56，cubin `3773bb7d`、ops.q8b `29b1b1f2`）。但补上 opseq A/B 用例后
 **真机实测这两个核数值失配**（其余 85 核仍全 bit-exact）：根因不是 syncwarp，而是它们
 刻意用 `double` 累加对齐 host FP 顺序，被已声明的 fp64→float 缩窄改变精度。故名单新增
 第三态 `diverge:<feature>`（已发射但数值失配，**不计入已支持**），门控要求其确实发射并
@@ -3493,7 +3493,7 @@ bb 硬件控制里 `eud` 适配器未在位，环境内没有 8gen3 板。故 QC
 不含后端 lowering 追加的 scratch，因此对 3 个核低于产物真实值
 （iq1m_gemv 0 vs 2048、ssm_conv_silu 0 vs 8192、route_topk 1408 vs 2176）。
 **这不是分配 bug**：NV 启动路径用 cubin 里解析出的 `k->shared_size`
-（launch.c/qmd.c/occupancy.c），q8b 记录的 `shared_size` 取自后端 blob 头
+（launch.c/qmd.c/occupancy.c），Adreno 记录的 `shared_size` 取自后端 blob 头
 `ak->shared_size`（ir3 真值），两者都不是 sidecar 那个字段。sidecar 的该字段
 目前只是信息性的。另注意 iq1m_gemv/ssm_conv_silu 在 QC 侧真值就是 0——
 ir3 有原生 subgroup 操作，而 NV 把 shuffle 降到 shared scratch，故 shared 需求

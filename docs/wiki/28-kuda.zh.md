@@ -79,7 +79,7 @@ graph 路径的后端诚实返回 `NOT_SUPPORTED` 降级；见专章
 [31 kudacc](31-kudacc.zh.md)）：在 GA10B（Orin Nano）上其编译的算子集已
 对照 nvcc 参考档板级验证逐位一致，并驱动连贯的 LLM 解码约 19 tok/s；
 在 raspi5（VideoCore VII）上编译出的 V3D 算子镜像已通过板上正确性套件
-并驱动量化 LLM 解码（28.6）；Adreno q8b 一侧已通过编译与加载器契约验证，
+并驱动量化 LLM 解码（28.6）；Adreno 一侧已通过编译与加载器契约验证，
 设备数值对拍仍受硬件限制。
 
 **与 NVIDIA 的已声明偏差**：当前上下文是*进程级*而非线程级；库不是线程
@@ -390,7 +390,7 @@ llm --selftest /lib/kuda/ops.v3d          # 14 家族 GPU vs double 门禁
 去掉：它把 CPU 模拟器当作 C 孪生体编译的**同一份单源 `.cu` kernel**
 （`projects/kuda/libs/kuda/ops/*.cu`）直接编译成各平台 GPU 二进制，
 **既不需要 NVIDIA 工具链，也不需要手写的 `kernel_spec[]` 表**。
-**状态：GA10B 已板级验证，raspi5 已板级验证，q8b 对拍受硬件限制，
+**状态：GA10B 已板级验证，raspi5 已板级验证，Adreno 对拍受硬件限制，
 RV64+RVV 已经 QEMU 与 K3 板级验证**——编译出的算子集在
 Orin Nano 上对照 nvcc 参考档逐位一致（opseq），Llama 解码约 19 tok/s；
 raspi5 上 V3D 镜像通过板上正确性套件并驱动量化 LLM 解码（28.6）；
@@ -404,10 +404,10 @@ Adreno 一侧宿主 M1 验证已通过，设备数值对拍尚未签核；RV 路
     ── kfe        CUDA C 解析器（fork 自 opencl clc）→ AST
     ── codegen    逐 kernel 的 GLSL ES 3.10 compute + kmeta 旁车
     ── kudacc-nv  pglcompiler FE + nvcompiler     → sm_87 SASS → cubin
-    ── kudacc-qc  pglcompiler FE + adrenocompiler → ir3/a6xx  → q8b 镜像
+    ── kudacc-qc  pglcompiler FE + adrenocompiler → ir3/a6xx  → Adreno 镜像
     ── kudacc-v3d pglcompiler FE + v3dcompiler    → V3D 7.1 QPU → v3d 镜像
     ── kudacc-rv  RV64/RVV C99 codegen + 交叉 cc + ld.lld → .rvk PIC 镜像
-    ── kfatbin 打包 {sm_87 条目, q8b 条目, v3d 条目, rvk 条目}
+    ── kfatbin 打包 {sm_87 条目, adreno 条目, v3d 条目, rvk 条目}
 libkuda：按后端 arch 探测/选择 kfatbin → 既有 module_load_image 路径
 ```
 
@@ -433,7 +433,7 @@ launcher 早已填好的 dispatch grid 读取——nv 读 QMD 的 grid 字段
 （`c[0][0x0c]`），qc 读 ir3 的 `IR3_DP_CS(num_work_groups_x)` 驱动参数
 （由 `g2dd` 守护进程在每次 dispatch 时填入，见 `adreno_3d.c`）。v3d 后端
 保留它们为普通 uniform（CSD 没有 num-workgroups QUNIFORM），由 launcher
-每次发射打包数值。这复用了两个 GPU 目标上*既有*的 grid 字段：无需改 q8b
+每次发射打包数值。这复用了两个 GPU 目标上*既有*的 grid 字段：无需改 Adreno
 记录格式、无需改发射路径，`generate.c` 的 v1 镜像也照旧加载。
 
 **构建、测试、使用**（仅宿主 clang/gcc；不属于 EwokOS 镜像）：
@@ -448,7 +448,7 @@ projects/kuda/scripts/build_kfatbin.sh   # → projects/kuda/cubin/ops.kfatbin
 
 `check-ops` 在真实 ops TU（33 个 kernel，0 个 TU 失败）上跑完整流水线，
 并把每个产物对照其加载器契约校验：`verify_multi` 用**真实的**
-`projects/kuda` `cubin_parse` 解析 cubin；`verify_q8b` 把 q8b 镜像对照
+`projects/kuda` `cubin_parse` 解析 cubin；`verify_q8b` 把 Adreno 镜像对照
 `image.c q8b_module_parse` 的精确结构契约校验；`verify_v3d` 镜像 raspi5
 加载器的校验，并把 V3D 子集策略与旁车双向交叉核对。Adreno 上的设备数值
 对拍受硬件限制（QEMU 没有 Adreno 模型；q8b 板没有宿主 ssh 通路）；

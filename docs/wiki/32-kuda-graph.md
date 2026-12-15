@@ -271,9 +271,9 @@ degradation on this path**. The `a100_blob` backend variant
 overrides `graph_exec` the same way so replay goes through its A100
 mailbox launch instead of the inherited sim launch.
 
-### 8gen3 Adreno: ordered replay through the q8b dispatch
+### 8gen3 Adreno: ordered replay through the Adreno dispatch
 
-The q8b backend
+The Adreno backend
 ([`backend.c`](../../hardwares/qcom/8gen3/system/libs/kuda/src/backend.c))
 fills all three callbacks: instantiate is a no-op (the driver already
 batches small launches), exec replays the topologically ordered launches
@@ -335,7 +335,7 @@ both host suites with ASan + UBSan.
 | Orin driver (host stub) | `test_graph_tpl.c`: real `ga10b_dev.c` + `ga10b_compute.c` + cubin/QMD builders, recording stubs for bring-up/DMA/queue — asserts template cb0 head, exactly-two-field QMD patch, **one doorbell per exec** (`submit == 1`, per-node launch == 0), param-window overlay, bad kernel index, params-size mismatch, queue-full retry | **PASS** (also under ASan + UBSan) |
 | Orin MMIO side | `check_graph_doorbell` in `test_integration.c` (defer-doorbell queueing + single submit at the register level) | present, **firmware-gated** (SKIPs without the signed blobs) |
 | K3 RVV backend (host stub) | real `k3_kuda_backend.c` + real core + real ops registry linked against scalar `k3ai_vec_add/mul` and syscall/clock shims; board test `test/graph.c`: explicit chain, cycle refusal, empty join, replay, SetParams, capture — instantiate/launch succeed, numeric checks pass | **`K3_GRAPH_OK`**, exit 0 |
-| 8gen3 q8b backend (host stub) | real `backend.c` + `image.c` + real core linked against recording g2d stubs (probe answers Adreno 690); board test `test/graph.c`: instantiate/launch succeed and **every replay dispatches through `q8b_launch`** (dispatch-count assertions; numeric output is board-only, no GPU on the host) | **`Q8B_GRAPH_OK`**, exit 0 |
+| 8gen3 Adreno backend (host stub) | real `backend.c` + `image.c` + real core linked against recording g2d stubs (probe answers Adreno 690); board test `test/graph.c`: instantiate/launch succeed and **every replay dispatches through `q8b_launch`** (dispatch-count assertions; numeric output is board-only, no GPU on the host) | **`Q8B_GRAPH_OK`**, exit 0 |
 | A210 TORQ backend (host stub) | real `backend.c` + host services + real core linked against scalar `toqr_rvv_vec_add/mul`; board test `graph.c`: explicit chain, cycle refusal, empty join, replay (dispatch-count checked via `toqr_launches`), SetParams, capture — numeric checks pass | **`TORQ_GRAPH_OK`**, exit 0 |
 | raspi5 V3D backend (real board) | board test `test/graph.c` on the physical Pi 5: explicit chain, cycle refusal, empty join, replay through `v3d_launch`, SetParams, capture — numeric checks against independent CPU references on the real V3D 7.1 QPUs (2026-12-16, [measurement log](../benchmark/raspi5-kuda-step-by-step.md)) | **`RASPI5_V3D_GRAPH_OK`**, exit 0 |
 | 8gen3 board (real device) | graph suite 185 PASS; M0 46 PASS (JSON receipt: `backend=sim`, `machine=aarch64`); `kuda_vec_add` rc=0 on the real Adreno GPU; historical `kuda_graph_notsup` rc=0 receipt predates the graph callbacks (degradation + capture isolation + post-capture GPU correctness) | **all green** (graph board run pending toolchain/board) |
@@ -345,7 +345,7 @@ on the host (what the driver writes and how often it rings); the
 register-level integration check needs the signed firmware set. The K3,
 8gen3 and TORQ graph replays are verified on the host against the real
 backend objects (RVV intrinsics compile out under the `__riscv_vector`
-guard or are stubbed except the ops each test exercises; the q8b run
+guard or are stubbed except the ops each test exercises; the Adreno run
 asserts dispatch counts because the host has no GPU); the on-board
 `/bin/k3_kuda_graph`, `/bin/kuda_graph` and `/bin/a210-rvv-graph` runs need
 the respective toolchains and boards. The raspi5 replay is the exception

@@ -84,7 +84,7 @@ and [31 kudacc](31-kudacc.md)): on GA10B (Orin Nano) its compiled operator
 set is board-verified bit-exact against an nvcc reference and drives coherent
 LLM decoding at ~19 tok/s; on raspi5 (VideoCore VII) the compiled V3D operator
 image passes the on-board correctness suite and drives quantized LLM decoding
-(28.6); the Adreno q8b side passes compilation and loader
+(28.6); the Adreno side passes compilation and loader
 contracts, with on-device numerical parity still hardware-gated.
 
 **Documented deviations from NVIDIA**: the current context is
@@ -436,7 +436,7 @@ removes both external dependencies: it compiles the **same single-source
 `.cu` kernels** the CPU simulator builds as C twins
 (`projects/kuda/libs/kuda/ops/*.cu`) straight to per-platform GPU binaries
 with **no NVIDIA toolchain and no hand-written `kernel_spec[]` tables**.
-**Status: GA10B board-verified, raspi5 board-verified, q8b parity
+**Status: GA10B board-verified, raspi5 board-verified, Adreno parity
 hardware-gated, RV64+RVV QEMU- and K3-board-verified** — the compiled
 operator set is bit-exact against an nvcc reference on Orin Nano (opseq) and
 decodes Llama at ~19 tok/s; on raspi5 the V3D image passes the on-board
@@ -452,10 +452,10 @@ cores, with GGUF LLM inference on the compiled images; see
     ── kfe        CUDA C parser (fork of opencl clc) → AST
     ── codegen    GLSL ES 3.10 compute per kernel + kmeta sidecar
     ── kudacc-nv  pglcompiler FE + nvcompiler     → sm_87 SASS → cubin
-    ── kudacc-qc  pglcompiler FE + adrenocompiler → ir3/a6xx  → q8b image
+    ── kudacc-qc  pglcompiler FE + adrenocompiler → ir3/a6xx  → Adreno image
     ── kudacc-v3d pglcompiler FE + v3dcompiler    → V3D 7.1 QPU → v3d image
     ── kudacc-rv  RV64/RVV C99 codegen + cross cc + ld.lld → .rvk PIC image
-    ── kfatbin pack {sm_87 entry, q8b entry, v3d entry, rvk entry}
+    ── kfatbin pack {sm_87 entry, adreno entry, v3d entry, rvk entry}
 libkuda: kfatbin probe/select by backend arch → existing module_load_image
 ```
 
@@ -485,7 +485,7 @@ from the QMD grid fields (`c[0][0x0c]`), qc from the ir3
 dispatch (`adreno_3d.c`). The v3d backend keeps them as ordinary uniforms
 (the CSD has no num-workgroups QUNIFORM) and the launcher packs the values
 per launch. This reuses the *existing* grid
-fields on both GPU targets: no q8b record-format change, no launch-path change,
+fields on both GPU targets: no Adreno record-format change, no launch-path change,
 and `generate.c` v1 images keep loading unchanged.
 
 **Build, test, use** (host clang/gcc only; not part of the EwokOS image):
@@ -501,7 +501,7 @@ projects/kuda/scripts/build_kfatbin.sh   # → projects/kuda/cubin/ops.kfatbin
 `check-ops` runs the whole pipeline on the real ops TU (33 kernels, 0 TU
 failures) and validates each artifact against its loader contract:
 `verify_multi` parses the cubin with the **real** `projects/kuda`
-`cubin_parse`; `verify_q8b` checks the q8b image against the exact structural
+`cubin_parse`; `verify_q8b` checks the Adreno image against the exact structural
 contract of `image.c q8b_module_parse`; `verify_v3d` mirrors the raspi5
 loader's validation and cross-checks the V3D subset policy against the
 sidecar. Numerical on-device parity on Adreno is

@@ -18,7 +18,7 @@
 > its loader's structural contract). On GA10B (Orin Nano) the kudacc-compiled
 > operator set is now **board-verified bit-exact** against an nvcc reference
 > (the opseq differential suite; the few declared divergences are tracked in
-> §31.9) and drives coherent LLM decoding at ~19 tok/s; on Adreno 690 (q8b)
+> §31.9) and drives coherent LLM decoding at ~19 tok/s; on Adreno 690 (Q8B board)
 > compilation and loader contracts are verified, but on-device numerical
 > parity remains hardware-gated. The V3D backend (`kudacc-v3d`,
 > `--target raspi5`) compiles the subset that fits the V3D CSD CL route
@@ -104,12 +104,12 @@ intermediate, then widen again to per-target binaries.
    │ nv_cubin_build  │   │ pglc_program_   │   │ v3d image pack   │
    │ _multi          │   │ serialize       │   │ (subset gate)    │
    └─────────────────┘   └─────────────────┘   └──────────────────┘
-            │ cubin (arch 87)     │ q8b (arch 690)     │ v3d (arch 71)
+            │ cubin (arch 87)     │ adreno (arch 690)  │ v3d (arch 71)
             └──────────────────────┼──────────────────────┘
                                    ▼   (+ kudacc-rv .rvk entry, arch 900)
                   ┌─────────────────────────────────┐
                   │ kfatbin pack — "KFAT" container  │
-                  │ { 87 cubin, 690 q8b, 71 v3d,     │
+                  │ { 87 cubin, 690 adreno, 71 v3d,  │
                   │   900 rvk }                      │
                   └─────────────────────────────────┘
                                    │ ops.kfatbin
@@ -118,10 +118,10 @@ intermediate, then widen again to per-target binaries.
                   │ libkuda: kfatbin_probe / select  │
                   │ by the active backend image_arch │
                   └─────────────────────────────────┘
-                     │                │               │
-                     ▼                ▼               ▼
-           GA10B module_load   q8b module_load   v3d module_load
-           (Orin Nano, sm_87)  (8gen3, Adreno)   (raspi5, V3D 7.1)
+                     │                  │                │
+                     ▼                  ▼                ▼
+           GA10B module_load   adreno module_load   v3d module_load
+           (Orin Nano, sm_87)  (8gen3, Adreno)      (raspi5, V3D 7.1)
                                (+ K3 rvk module_load, RV64+RVV)
 ```
 
@@ -181,7 +181,7 @@ embedded GLSL through the shared `pglcompiler` frontend plus the raspi5
 `v3dcompiler` (NIR → V3D 7.1 QPU), then packs the compute-only program blobs
 into a `KVD7`-magic `v3d` image
 ([`v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h)).
-Parameter placement mirrors the q8b backend exactly (pointer ordinals →
+Parameter placement mirrors the Adreno backend exactly (pointer ordinals →
 SSBO bindings, `p<ordinal>` scalars → reflected uniform dwords, the same
 0x160 parameter window), so the core's launch packing is unchanged.
 
@@ -312,7 +312,7 @@ Then they diverge only in the ISA step and the container record:
 
 [`kfatbin_pack.c`](../../projects/kudacc/src/kfatbin_pack.c) wraps the
 per-target images into a `KFAT` container: a header plus one entry per arch
-(`arch=87` cubin, `arch=690` q8b, `arch=71` v3d, `arch=900` rvk), payloads
+(`arch=87` cubin, `arch=690` adreno, `arch=71` v3d, `arch=900` rvk), payloads
 8-byte aligned. At load time
 libkuda's [`kfatbin_select`](../../projects/kuda/libs/kuda/src/kfatbin.h)
 picks the entry matching the active backend's `image_arch` and hands the
@@ -333,10 +333,10 @@ window layout (align to size): [ p0 : 8B ][ p1 : 8B ][ p2 : 4B ][ p3 : 4B ] ...
   nv cubin : KPARAM_INFO offset = absolute cb0 offset (param_base 0)
              scalar → NV_UNIFORM_BASE_OFF + reflected dword*4
              pointer→ NV_SSBO_BASE_OFF  + linked SSBO index*8
-  q8b image: rec.params[ordinal] = {offset,size} in the 0x160 window
-             rec.scalars[] maps p<ordinal> → uniform dword (reflection)
-             pointer_ordinals[] → SSBO bindings the launcher binds by VA
-  v3d image: the same record layout as q8b (params/scalars/pointer_ordinals),
+  adreno image: rec.params[ordinal] = {offset,size} in the 0x160 window
+                rec.scalars[] maps p<ordinal> → uniform dword (reflection)
+                pointer_ordinals[] → SSBO bindings the launcher binds by VA
+  v3d image: the same record layout as adreno (params/scalars/pointer_ordinals),
              plus gdim/bdim dword offsets the launcher packs per launch
 ```
 
@@ -369,10 +369,10 @@ cb0[0x00]; the qc backend rewrites to the same NIR op but keeps the folded
 constant equal to the baked `local_size` (the Adreno backend rejects
 variable-size blobs, and the launcher reshapes every dispatch to
 `rec->local_size`). The payoff: this reuses the *existing* grid/block fields
-on both targets — **no q8b record-format bump, no launch-path change**, and
+on both targets — **no Adreno record-format bump, no launch-path change**, and
 `generate.c` v1 images keep loading unchanged. (One
 reflection subtlety: `pglc_fe_build_uniform_bindings` iterates NIR uniform
-*variables*, so `u_gdim` survive reflection after the load rewrite; the q8b
+*variables*, so `u_gdim` survive reflection after the load rewrite; the Adreno
 backend counts them separately when validating the uniform binding count.)
 
 ## 31.6 What "fully in-house" means here
@@ -451,7 +451,7 @@ the rootfs** — do not look for it there.
   are in §31.9.
 - `bin/verify_multi` parses the cubin with the **real** `projects/kuda`
   `cubin_parse` and checks every kernel's text/reg/exit/param-window fit.
-- `bin/verify_q8b` validates the q8b image against the exact structural
+- `bin/verify_q8b` validates the Adreno image against the exact structural
   contract of the qcom8gen3 loader (`image.c q8b_module_parse`); the
   `gridDim` kernels show driver params reserved (`dp=0/4`), proving the
   `load_num_workgroups` rewrite took effect.
@@ -485,7 +485,7 @@ the rootfs** — do not look for it there.
 
 **What is still in development / verification:**
 
-- **The q8b side of on-device numerical parity is hardware-gated.** On
+- **The Adreno side of on-device numerical parity is hardware-gated.** On
   GA10B (Orin Nano) the kudacc-compiled operators are board-verified: the
   opseq differential suite is bit-exact against an nvcc reference (declared
   divergences tracked in §31.9) and `projects/llm` decodes coherently at
@@ -767,7 +767,7 @@ marks syncwarp, and it is declined in non-warp-uniform branches and in predicate
 barrier cannot be predicated). The prologue adds `GL_KHR_shader_subgroup_basic`.
 
 `route_topk` and `idx_scores` therefore become emittable (default config NV 53→55, QC 54→56)
-and the artifacts change (cubin `3773bb7d`, q8b `29b1b1f2`). But **hardware differential
+and the artifacts change (cubin `3773bb7d`, ops.q8b `29b1b1f2`). But **hardware differential
 acceptance found both numerically divergent**: opseq had no cases for them (so they were
 unaudited); after adding A/B comparison cases the board reports `route_topk MISMATCH buf2` and
 `idx_scores MISMATCH buf2`, while the other 85 kernels stay bit-exact. The cause is not

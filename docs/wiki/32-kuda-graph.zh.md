@@ -230,9 +230,9 @@ K3 KUDA BSP
 同样覆盖了 `graph_exec`，让回放走它自己的 A100 邮箱发射而不是继承来的
 sim 发射。
 
-### 8gen3 Adreno：经由 q8b 分发的有序回放
+### 8gen3 Adreno：经由 Adreno 分发的有序回放
 
-q8b 后端
+Adreno 后端
 （[`backend.c`](../../hardwares/qcom/8gen3/system/libs/kuda/src/backend.c)）
 填齐三个回调：instantiate 是空操作（驱动本就合批小发射），exec 把拓扑
 有序的发射逐一经由普通 `kuLaunchKernel` 所用的同一个 `q8b_launch` 回放
@@ -283,7 +283,7 @@ V3D 后端
 | Orin 驱动（宿主桩） | `test_graph_tpl.c`：真链 `ga10b_dev.c` + `ga10b_compute.c` + cubin/QMD 构建器，bring-up/DMA/队列为记录型桩——断言模板 cb0 头、恰两处 QMD 补丁、**每次 exec 一次门铃**（`submit == 1`、逐节点 launch == 0）、参数窗口覆盖、坏内核索引、参数尺寸不匹配、队列满重试 | **PASS**（ASan + UBSan 下亦 PASS） |
 | Orin MMIO 侧 | `test_integration.c` 的 `check_graph_doorbell`（寄存器级的延迟门铃入队 + 单次 submit） | 存在，**受固件门禁**（无签名固件则 SKIP） |
 | K3 RVV 后端（宿主桩） | 真链 `k3_kuda_backend.c` + 真核心 + 真 ops 注册表，对标量 `k3ai_vec_add/mul` 与 syscall/时钟桩链接；板载测试 `test/graph.c`：显式链、拒环、空 join、回放、SetParams、捕获——instantiate/launch 成功、数值校验通过 | **`K3_GRAPH_OK`**，exit 0 |
-| 8gen3 q8b 后端（宿主桩） | 真链 `backend.c` + `image.c` + 真核心，对记录型 g2d 桩链接（probe 应答 Adreno 690）；板载测试 `test/graph.c`：instantiate/launch 成功且**每次回放都经 `q8b_launch` 分发**（发射计数断言；数值输出仅板上可验，宿主无 GPU） | **`Q8B_GRAPH_OK`**，exit 0 |
+| 8gen3 Adreno 后端（宿主桩） | 真链 `backend.c` + `image.c` + 真核心，对记录型 g2d 桩链接（probe 应答 Adreno 690）；板载测试 `test/graph.c`：instantiate/launch 成功且**每次回放都经 `q8b_launch` 分发**（发射计数断言；数值输出仅板上可验，宿主无 GPU） | **`Q8B_GRAPH_OK`**，exit 0 |
 | A210 TORQ 后端（宿主桩） | 真链 `backend.c` + host services + 真核心，对标量 `toqr_rvv_vec_add/mul` 链接；板载测试 `graph.c`：显式链、拒环、空 join、回放（经 `toqr_launches` 核发射计数）、SetParams、捕获——数值校验通过 | **`TORQ_GRAPH_OK`**，exit 0 |
 | raspi5 V3D 后端（真板） | 实体 Pi 5 上的板载测试 `test/graph.c`：显式链、拒环、空 join、经 `v3d_launch` 回放、SetParams、捕获——在真实 V3D 7.1 QPU 上对独立 CPU 参照做数值校验（2026-12-16，[测量日志](../benchmark/raspi5-kuda-step-by-step.zh.md)） | **`RASPI5_V3D_GRAPH_OK`**，exit 0 |
 | 8gen3 板载（真机） | graph 套件 185 PASS；M0 46 PASS（JSON 回执：`backend=sim`、`machine=aarch64`）；`kuda_vec_add` 在真实 Adreno GPU 上 rc=0；历史 `kuda_graph_notsup` rc=0 回执早于 graph 回调（降级 + 捕获隔离 + 捕获后 GPU 正确性） | **全绿**（graph 板上运行待工具链/板子） |
@@ -291,7 +291,7 @@ V3D 后端
 诚实的范围说明：Orin graph 批处理路径在宿主驱动层验证（驱动写了什么、
 敲了几次门铃）；寄存器级集成检查需要签名固件集。K3、8gen3 与 TORQ 的
 graph 回放针对真后端对象在宿主验证（RVV 内建在 `__riscv_vector` 守卫下
-编译为空，或除各测试用到的算子外打桩；q8b 一轮因宿主无 GPU 而断言发射
+编译为空，或除各测试用到的算子外打桩；Adreno 一轮因宿主无 GPU 而断言发射
 计数）；板上 `/bin/k3_kuda_graph`、`/bin/kuda_graph` 与
 `/bin/a210-rvv-graph` 运行需要各自的工具链与板子。raspi5 回放是已经跑过
 真芯片的例外：实体 Pi 5 上 `/bin/kuda_graph` 打印 `RASPI5_V3D_GRAPH_OK`

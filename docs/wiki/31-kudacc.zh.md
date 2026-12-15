@@ -14,7 +14,7 @@
 > 通过宿主验证（整个在树算子子集在两个目标上都能编译，每个产物都通过其
 > 加载器的结构契约）。在 GA10B（Orin Nano）上，kudacc 编译的算子集已对照
 > nvcc 参考档**板级验证逐位一致**（opseq 差分套件；少数已声明的失配见
-> §31.9），并驱动连贯的 LLM 解码约 19 tok/s；在 Adreno 690（q8b）上编译与
+> §31.9），并驱动连贯的 LLM 解码约 19 tok/s；在 Adreno 690（Q8B 板）上编译与
 > 加载器契约已验证，但设备的数值对拍仍受硬件限制。V3D 后端
 > （`kudacc-v3d`，`--target raspi5`）把适配 V3D CSD CL 路径的子集
 > （≤4 个 SSBO 指针、无共享内存、无 shuffle、≤256 线程）编译成 39 kernel
@@ -93,12 +93,12 @@ lowering、参数布局、work-group 形状）只发生**一次**，以机器无
    │ nv_cubin_build  │   │ pglc_program_   │   │ v3d 镜像打包     │
    │ _multi          │   │ serialize       │   │ （子集门禁）     │
    └─────────────────┘   └─────────────────┘   └──────────────────┘
-            │ cubin (arch 87)     │ q8b (arch 690)     │ v3d (arch 71)
+            │ cubin (arch 87)     │ adreno (arch 690)  │ v3d (arch 71)
             └──────────────────────┼──────────────────────┘
                                    ▼   （+ kudacc-rv .rvk 条目, arch 900）
                   ┌─────────────────────────────────┐
                   │ kfatbin 打包 — "KFAT" 容器       │
-                  │ { 87 cubin, 690 q8b, 71 v3d,     │
+                  │ { 87 cubin, 690 adreno, 71 v3d,  │
                   │   900 rvk }                      │
                   └─────────────────────────────────┘
                                    │ ops.kfatbin
@@ -107,10 +107,10 @@ lowering、参数布局、work-group 形状）只发生**一次**，以机器无
                   │ libkuda: kfatbin_probe / select  │
                   │ 按当前后端 image_arch 选择       │
                   └─────────────────────────────────┘
-                     │                │               │
-                     ▼                ▼               ▼
-           GA10B module_load   q8b module_load   v3d module_load
-           (Orin Nano, sm_87)  (8gen3, Adreno)   (raspi5, V3D 7.1)
+                     │                  │                │
+                     ▼                  ▼                ▼
+           GA10B module_load   adreno module_load   v3d module_load
+           (Orin Nano, sm_87)  (8gen3, Adreno)      (raspi5, V3D 7.1)
                                （+ K3 rvk module_load, RV64+RVV）
 ```
 
@@ -165,7 +165,7 @@ ABI v5 携带 `hw_caps`：镜像在加载时探测 IME2 支持，因此新 `.kfa
 `pglcompiler` 前端加 raspi5 的 `v3dcompiler`（NIR → V3D 7.1 QPU）编译，
 再把纯 compute 的程序 blob 打包成 `KVD7` magic 的 `v3d` 镜像
 （[`v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h)）。
-参数排布与 q8b 后端完全一致（指针 ordinal → SSBO binding、`p<ordinal>`
+参数排布与 Adreno 后端完全一致（指针 ordinal → SSBO binding、`p<ordinal>`
 标量 → 反射 uniform dword、同一个 0x160 参数窗口），所以核心的发射打包
 无需改动。
 
@@ -287,7 +287,7 @@ intrinsic，以及**常量整型函数模板**（`template<int N>…`，编译�
 
 [`kfatbin_pack.c`](../../projects/kudacc/src/kfatbin_pack.c) 把逐目标镜像
  wrap 进一个 `KFAT` 容器：一个 header 加每 arch 一个条目（`arch=87` cubin、
-`arch=690` q8b、`arch=71` v3d、`arch=900` rvk），payload 按 8 字节对齐。
+`arch=690` adreno、`arch=71` v3d、`arch=900` rvk），payload 按 8 字节对齐。
 加载时 libkuda 的
 [`kfatbin_select`](../../projects/kuda/libs/kuda/src/kfatbin.h) 选出匹配当前
 后端 `image_arch` 的条目，把 payload 交给既有的 `module_load_image` 路径。
@@ -307,10 +307,10 @@ intrinsic，以及**常量整型函数模板**（`template<int N>…`，编译�
   nv cubin : KPARAM_INFO offset = 绝对 cb0 偏移 (param_base 0)
              标量 → NV_UNIFORM_BASE_OFF + 反射 dword*4
              指针 → NV_SSBO_BASE_OFF  + 链接后 SSBO 索引*8
-  q8b 镜像 : rec.params[ordinal] = 0x160 窗口里的 {offset,size}
-             rec.scalars[] 把 p<ordinal> → uniform dword（反射）
-             pointer_ordinals[] → launcher 按 VA 绑定的 SSBO binding
-  v3d 镜像 : 与 q8b 相同的记录布局（params/scalars/pointer_ordinals），
+  adreno 镜像 : rec.params[ordinal] = 0x160 窗口里的 {offset,size}
+              rec.scalars[] 把 p<ordinal> → uniform dword（反射）
+              pointer_ordinals[] → launcher 按 VA 绑定的 SSBO binding
+  v3d 镜像 : 与 adreno 相同的记录布局（params/scalars/pointer_ordinals），
              另带 launcher 每次发射打包的 gdim/bdim dword 偏移
 ```
 
@@ -338,9 +338,9 @@ intrinsic，以及**常量整型函数模板**（`template<int N>…`，编译�
 cb0[0x00] 读取发射时的 CTA 形状；qc 后端重写成同一个 NIR op，但保持折叠
 常量等于烘焙的 `local_size`（Adreno 后端拒绝变尺寸 blob，launcher 会把每次
 dispatch 重塑为 `rec->local_size`）。收益是：这复用了两个目标上*既有*的
-grid/block 字段——**无需升级 q8b 记录格式、无需改发射路径**，`generate.c`
+grid/block 字段——**无需升级 Adreno 记录格式、无需改发射路径**，`generate.c`
 的 v1 镜像也照旧加载。（一个反射细节：`pglc_fe_build_uniform_bindings` 遍历的是 NIR uniform
-*变量*，所以 load 重写后 `u_gdim` 仍留在反射里；q8b 后端在校验 uniform
+*变量*，所以 load 重写后 `u_gdim` 仍留在反射里；Adreno 后端在校验 uniform
 binding 数量时把它们单独计数。）
 
 ## 31.6 这里说的"全自研"是什么意思
@@ -410,7 +410,7 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   发射/拒绝/失配口径见 §31.9。
 - `bin/verify_multi` 用**真实的** `projects/kuda` `cubin_parse` 解析 cubin，
   检查每个 kernel 的 text/reg/exit/参数窗口适配。
-- `bin/verify_q8b` 把 q8b 镜像对照 qcom8gen3 加载器（`image.c
+- `bin/verify_q8b` 把 Adreno 镜像对照 qcom8gen3 加载器（`image.c
   q8b_module_parse`）的精确结构契约校验；`gridDim` kernel 显示出已预留的
   驱动参数（`dp=0/4`），证明 `load_num_workgroups` 重写生效。
 - `bin/verify_v3d` 复刻 raspi5 加载器的结构校验（`image.c
@@ -441,7 +441,7 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 
 **仍在开发/验证中的：**
 
-- **q8b 一侧的设备数值对拍仍受硬件限制。** 在 GA10B（Orin Nano）上，
+- **Adreno 一侧的设备数值对拍仍受硬件限制。** 在 GA10B（Orin Nano）上，
   kudacc 编译的算子已板级验证：opseq 差分套件对照 nvcc 参考档逐位一致
   （已声明的失配见 §31.9），`projects/llm` 解码连贯、约 19 tok/s。QEMU 没有
   Adreno 模型，q8b 板没有宿主 ssh 通路，所以 Adreno 上 GPU-vs-CPU 的逐位
@@ -672,7 +672,7 @@ mask 与 width 直接丢掉。现在按可证明性分档：常量全 mask 直�
 分支里都拒绝（barrier 不能被谓词化）。prologue 增 `GL_KHR_shader_subgroup_basic`。
 
 `route_topk`、`idx_scores` 因此从 `decline:warp_sync` 转为可发射（默认配置 NV
-53→55、QC 54→56），产物随之改变（cubin `3773bb7d`、q8b `29b1b1f2`）。但**真机差分
+53→55、QC 54→56），产物随之改变（cubin `3773bb7d`、ops.q8b `29b1b1f2`）。但**真机差分
 验收判定这两个核数值失配**：opseq 原本没有它们的用例（等于没审），补上 A/B 对比
 用例后实测 `route_topk MISMATCH buf2`、`idx_scores MISMATCH buf2`，其余 85 核仍
 全 bit-exact。根因不是 syncwarp，而是这两个核**刻意用 `double` 累加以对齐 host FP

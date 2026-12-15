@@ -2593,7 +2593,7 @@ decline must map to a declared capability. Any requested kernel not emitted, or 
 disagreement, fails the whole compile and writes no container. `ops_all.kernels` registers
 67 kernels (NV 53 emitted / 14 declines, QC 54 / 13) and `verify_multi` now requires exact
 set equality. `make check-ops` includes `test-coverage` (1 positive + 6 negative cases) and
-`test-kcaps`, all green; that run's cubin/q8b/kfatbin are byte-identical to the pre-change
+`test-kcaps`, all green; that run's cubin/ops.q8b/kfatbin are byte-identical to the pre-change
 build (`a02d9276` / `8a840a37` / `39fe1ebf`), and the delivery configuration
 (`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`) reproduces the board-validated archive `a4fd7b8b`.
 On-hardware e2e (one power cycle, after reset): the full opseq suite is **85 OK, all
@@ -2660,7 +2660,7 @@ tightening the check did not regress capability. `test-coverage` gained 7 cases.
 the NV backend emitting a subgroup-scope barrier as `WARPSYNC 0xffffffff` (it previously
 supported only workgroup scope); a partial mask is a hard decline, and a new flow-flag bit 4
 declines it in non-warp-uniform and predicated flow. `route_topk`/`idx_scores` become emittable
-(default NV 53->55, QC 54->56; cubin `3773bb7d`, q8b `29b1b1f2`). But after adding opseq A/B
+(default NV 53->55, QC 54->56; cubin `3773bb7d`, ops.q8b `29b1b1f2`). But after adding opseq A/B
 cases, **hardware measurement found both numerically divergent** (the other 85 stay bit-exact):
 the cause is not syncwarp but their deliberate `double` accumulation to match host FP order,
 changed by the declared fp64->float narrowing. The ledger gains a third state
@@ -2728,7 +2728,7 @@ validation must not be counted as numerical acceptance.
 and omits scratch that backend lowering adds, so it is below the artifact's true value for three
 kernels (iq1m_gemv 0 vs 2048, ssm_conv_silu 0 vs 8192, route_topk 1408 vs 2176). **This is not an
 allocation bug**: the NV launch path uses `k->shared_size` parsed from the cubin
-(launch.c/qmd.c/occupancy.c), and the q8b record takes `ak->shared_size` from the backend blob
+(launch.c/qmd.c/occupancy.c), and the Adreno record takes `ak->shared_size` from the backend blob
 header (ir3's true value) — neither uses the sidecar field, which is currently informational.
 Note iq1m_gemv/ssm_conv_silu genuinely need 0 on QC: ir3 has native subgroup operations while NV
 lowers shuffle to shared scratch, so shared demand is inherently per-target. `verify_q8b` now
