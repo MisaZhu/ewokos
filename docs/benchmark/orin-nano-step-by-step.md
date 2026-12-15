@@ -3952,6 +3952,38 @@ on `nd->dyn_smem`; without the driver rebuild the link fails on `ga10b_dev_graph
 `ga10b_dev_graph_exec`. Note `SYS_ROOT_DIR` resolves to `ewokos/system`, **not**
 `hardwares/nvidia/orin.nano/system` -- the latter's `build_aarch64` is a stale leftover.
 
+### 8.39 Block size 512 for the quantised GEMV launches (2026-12-15)
+
+Following 8.38, the launch geometry was swept with `KUDA_GEMV_WARPS` (runtime override, 16..2048):
+
+| warp cap | repeat | long | note |
+|---|---|---|---|
+| 64 | 27.34 | — | far worse: halves latency hiding |
+| 128 | 35.63 | 30.95 | forces `block=512` via the `warps == 128` rule |
+| 256 (default) | 35.40 | 30.79 | large-N launches get `block=256` |
+| 512 | 35.33 | — | neutral: cap not binding for the dominant launches |
+
+**The mechanism is the block-size rule, not the cap.** The launcher used
+`warps == 128 ? 512 : 256`, so any launch whose warp count was not exactly 128 got a 256-thread
+block. These kernels are limited to **one block per SM** (GPR at 96 registers for 512 threads;
+35072 B shared for 256), so a 256-thread block resident alone gives **8 warps/SM instead of 16** --
+half the latency hiding for no benefit. Capping warps at 128 accidentally selected 512 and recovered it.
+
+Making it explicit -- `launch1d(f, warps * 32, 512, p)` -- gets the same result without distorting the
+warp count:
+
+| product | repeat | long |
+|---|---|---|
+| before (`warps == 128 ? 512 : 256`) | 35.40 | 30.79 |
+| **always 512** | **35.62** | **30.94** |
+
+**Correctness checked at the engine level**, not just opseq: the `dialog` case reports **`text same`**
+against the reference transcript (6 turns). This matters because opseq launches the kernels with its
+own geometry and would not catch an engine launch-geometry regression.
+
+Note this is a *small* gain (+0.6% / +0.5%), consistent with 8.38: occupancy is a second-order effect
+here, not the 2x the earlier diagnosis assumed.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
