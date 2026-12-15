@@ -877,9 +877,18 @@ So the fp64 **add and conversion** path works. Every earlier hypothesis was wron
 the encodings, allocation, alignment and operand contents were all correct, and the fault was a missing
 **dependency barrier**, which no amount of static instruction-word comparison could reveal.
 
-**Scope caveat**: `p_dbl_fma` (the DMUL probe) hung *before* the fix and has **not been re-run since**,
-so DMUL is not yet verified. It is not in the parity suite either, because the only kernels that would
-use it (`idx_scores`) still divide in double and stay narrowed. Treat DMUL as untested, not working.
+**Scope caveat resolved -- DMUL verified too.** `p_dbl_fma` (double sum of products, i.e. DMUL +
+DADD) now runs and gives **9592306944442368** against the double reference **9592307194667224**, while
+the float-accumulating control `p_flat` gives 9592330566762496. The double path is ~93x closer to the
+reference, which is the expected result of accumulating in double and rounding once to float. So
+**DADD, DMUL, DFMA and both F2F directions are all verified**; the earlier hang was the same missing
+scoreboard.
+
+Getting that verdict required fixing a harness bug I had introduced: reordering `kn[]` left the
+`t == 7` special buffer layout for `p_multi11` applied to whatever kernel landed at index 7. That
+corrupted GPU state and cascaded `rc=709` into every later probe, so `p_dbl_fma`'s `LAUNCH FAIL` was
+collateral, not a DMUL verdict. The special case is now selected **by kernel name**, not index --
+the same fix already applied to the reference selection.
 
 The `delay = 15` change from the previous round was a partial workaround that happened to cover the
 conversion-only case; it is replaced by the scoreboard, which is the actual mechanism.
