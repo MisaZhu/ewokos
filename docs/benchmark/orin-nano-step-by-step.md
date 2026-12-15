@@ -3439,6 +3439,24 @@ variables and invariant bases). Reaching <=85 requires **rematerialising** those
 addresses instead of holding them in registers, a route that previously failed on backend
 constraints.
 
+**Two rematerialisation attempts to lower regs were made, both failed and reverted (2026-12-15)**:
+
+- The first used the backend's existing 4-slot per-instruction scratch pool (R0..R3) to hold
+  recomputed values: operand reads inside `get_opnd` already occupy temps, so one more nesting
+  level reports `backend: out of scratch registers`. That is the recorded "four scratch
+  registers per instruction" constraint.
+- The second reserved **one dedicated remat register above the allocated defs** and forbade
+  "an operand is itself remat" during marking, pinning nesting depth to 1. It compiles, but
+  parity is **33 OK / 59 FAIL (wrong values)** and **regs stay 112 with ~1520 more
+  instructions**. Reason: single-use defs with a constant operand are mostly not the peak
+  contributors (the peak is 19 loop-carried phis plus 37 address iadds whose operands are not
+  constant or have more than one use), so the peak does not move; and recomputing at the use
+  perturbs emission order and scratch reuse.
+
+**Conclusion: lowering regs needs real live-range splitting/spilling (LDL/STL, for which the
+backend has no encoders) or a kernel algorithm with fewer simultaneously-live addresses and
+induction variables — not emission-time rematerialisation.**
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
