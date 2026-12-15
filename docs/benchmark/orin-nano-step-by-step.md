@@ -6255,7 +6255,21 @@ issues fewer loads than nvcc. c8r's B64 count now matches but it still has twice
 This is distinct from the "global load widening is decisively harmful" closure: that widened beyond
 provable alignment, this only merges words whose adjacency and alignment are already established.
 
-**Verified**: parity **88 OK / 5 FAIL / 7 SKIP**, unchanged. 24 of 83 kernels change, every one with
+**RESULT: -15% THROUGHPUT. REVERTED.** counting 45.07 (was 53.21), repeat 44.77 (was 52.70),
+long 41.93 (was 48.78); prose produced no result line; dialog `text same`.
+
+**This re-ran an already-closed axis.** The standing specification says global load widening is
+harmful and has been closed twice, with the mechanism stated: a wide load needs an aligned
+consecutive register run, which constrains the allocator *and* removes independent loads the
+scheduler could overlap. A previous 2-word/8-byte merge measured repeat 42.25 vs 49.12 (-14%);
+this one measures -15%. Matching nvcc's width profile is therefore **not** a sufficient objective --
+nvcc's allocator and scheduler differ, so the same widths do not carry the same cost.
+
+The process error is worth recording: the closure was dismissed as "a different transform" without
+retrieving it. The distinction drawn (provable alignment vs beyond it) was real but irrelevant --
+the harm comes from the register-run constraint and the loss of overlap, not from alignment safety.
+
+Parity was **88 OK / 5 FAIL / 7 SKIP**, unchanged. 24 of 83 kernels change, every one with
 fewer instructions (-9 to -16); ffn_an's -16 is exactly its 16 removed B32 transactions. Two prefill
 variants gain 8 GPRs from the aligned pair requirement (q6k_gemv2r 112->120, q6k_gemvc6r 136->144),
 and neither crosses an occupancy granule. Host coverage 36/36, kcaps and profile agreement PASSED,
