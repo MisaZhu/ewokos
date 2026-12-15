@@ -744,6 +744,74 @@ halves** of the accumulator so the actual bits are visible, rather than inferrin
 that rounds to zero. Both experiments were reverted; the product rebuilds byte-identical to
 `e5aa11d5`.
 
+**Three more experiments, all negative, all reverted (2026-12-16).**
+
+- **Bit-level readout is not expressible today.** `union { double d; uint32_t u[2]; }` declines with
+  `unsupported index base`; the struct-field variant fails in the frontend. So "just print the raw
+  halves" needs a codegen feature first, not a probe.
+- **4-aligned pairs instead of 2-aligned: no change.** The one structural difference between the
+  passing round-trip probe (pair at R8) and the failing ones (pair at R10) was alignment; forcing
+  `iv->align = 4` for 64-bit defs changed nothing. nvcc itself uses 2-aligned pairs (dst 14, 22, 26),
+  so this was a long shot and is now closed.
+- **`p_dbl_obs`, an operand-observation probe, had a race** -- threads `i > 0` also wrote `y[1..3]`,
+  overwriting lane 0's observations. Fixed to lane-0-only (the `NONDET` flag disappeared, confirming
+  the race). With it fixed the result stands: **the addend converted back to float is 0 *before* the
+  add**, while `p_dbl_rt` performs the identical conversion correctly.
+
+That last point is the sharpest clue and it moves the suspicion **off the DADD opcode**: in
+`p_dbl_obs` the sequence is `F2F fwd dst=10 s1=8` then `F2F rev dst=8 s1=10`, structurally identical
+to the passing `p_dbl_rt` (`fwd dst=8 s1=5`, `rev dst=5 s1=8`), with the same size fields
+(`w2=00201800` / `00301000`) and no intervening write to R8/R9/R10/R11. Same instructions, same
+shape, different registers -- and a different answer. So the fault tracks **which registers the
+64-bit values land in**, i.e. allocation or liveness, not the arithmetic encoding.
+
+Next concrete step: dump `def_reg` and the interval (`start`, `end`, `ncomp`, `align`) for every
+64-bit def in `p_dbl_obs` and `p_dbl_rt` and diff them. That compares the allocator's actual decision
+against the emitted code, which is the one thing the SASS dump cannot show.
+
+### P2 fp64: the fault is NOT the arithmetic -- two live doubles alone reproduce it (2026-12-16)
+
+`p_dbl_two` holds **two live `double` values and performs no fp64 arithmetic at all** -- just
+`double a = 1.0; double v = (double)W[..];` and four `(float)` reads of them. Result:
+
+```
+y0 = (float)a = 1.0        correct
+y1 = (float)v = nan        WRONG
+y2 = (float)a = 1.0        correct
+y3 = (float)v = 4294967.0  correct   <-- the SAME value as y1
+```
+
+**The same value reads back NaN and then correct, and the run is flagged NONDET.** So the defect is
+in how a 64-bit value is produced/read when it has more than one consumer -- not in DADD, not in the
+encodings, and not in allocation. `p_dbl_rt` passes only because it has a single consumer.
+
+The allocator was checked directly (`NV_DBG_RA`): `p_dbl_rt` gives its one double `reg=8 ncomp=2
+align=2`, `p_dbl_obs` gives `def0 reg=6`, `def19 reg=10`, `def21 reg=12`, all `ncomp=2 align=2` with
+non-overlapping live ranges. **The allocation is correct.**
+
+Four further experiments, all negative, all reverted:
+
+| experiment | result |
+|---|---|
+| express `a += v` as `DFMA(v, 1.0, a)` | still 0 -- not a DADD identity error |
+| force `iv->align = 4` for 64-bit defs | no change (nvcc itself uses 2-aligned pairs) |
+| classify F2F as a 17-cycle conversion | no change |
+| pair-aware `s2sets` + classify DMUL/DADD/DFMA | no change |
+| force delay 15 after a 64-bit-producing F2F | no change -- not producer latency |
+
+Two methodology traps caught in this round, worth keeping:
+
+- **A probe race**: `p_dbl_obs` had threads `i > 0` also writing `y[1..3]`, overwriting lane 0's
+  observations. The harness's `NONDET` flag is what exposed it. Fixed to lane-0-only.
+- **A stale cubin**: a build invoked from the wrong directory silently produced nothing, so the
+  board ran the previous image and reported `LAUNCH FAIL` for a kernel that was simply absent. That
+  looked exactly like a resource-declaration bug. Always confirm the kernel is present in the ELF
+  section list before believing a launch failure.
+
+Where to look next: the **multiple-consumer path for a 64-bit def** -- `get_opnd(c, d, comp)` with
+`comp` 0/1, and how the two halves are read when a value feeds more than one instruction. The
+single-consumer case works, so the difference is in that path, not in the instruction encoding.
+
 The probes are kept in `accprobe.cu` and ordered **before** the float cases, because `p_dbl_fma`'s
 hang otherwise kills every later probe in the run.
 
