@@ -3718,6 +3718,26 @@ counted in *slots*, so the floor also sets their cycle meaning: 16 cycles vs 8.
 
 Cumulative **+73% / +75% / +76%**. Host suites 46 PASS + 185 PASS, parity unchanged.
 
+### 8.33 Load waits belong on the consumer, not the next instruction (2026-12-15)
+
+The emitter put the B5 wait on whatever instruction happened to follow a load, so every load
+serialised against its successor even when unrelated. Tracking which registers still owe a load
+result and putting `wt = 0x20` on the **first instruction that actually reads one** lets independent
+work overlap the memory latency. Waiting on B5 satisfies every outstanding load, so the awaiting set
+clears wholesale; a non-load overwrite clears just that register. Any set still awaiting at run exit
+forces the wait onto the successor as before.
+
+This had been tried before as a *parity* hypothesis at 48 OK and showed "no change" -- correctly, since
+it is not a parity fix. It is a throughput change, and it needed the parity work finished first.
+
+| product | repeat | counting | long |
+|---|---|---|---|
+| demand-driven stalls (`fe29bb0f`) | 34.38 | 35.03 | 29.83 |
+| **+ consumer-targeted load waits (`4c1c4a54`)** | **35.13** | — | **30.35** |
+
+Parity 87 OK / 6 FAIL / 7 SKIP. Cumulative session decode **19.84 -> 35.13 (+77%)**; long
+**16.98 -> 30.35 (+79%)**. nvcc reference 72.72, so the gap is now **2.07x**.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
