@@ -936,6 +936,38 @@ per barrier (nvcc never exceeds 15; a past attempt that pressed 64 LDGs onto one
 `addr=80000000`). `route_topk` has only a handful of fp64 ops so it is far from the limit, but a
 fp64-heavy kernel would need the outstanding count bounded per barrier, not just the scoreboard set.
 
+### P2 fp64 division: every primitive recovered and verified (2026-12-16)
+
+The last fp64 item is double division (`idx_scores`' `sum / D`). All the encodings it needs are now
+pinned against nvcc's own words, and **no new encoder is required**:
+
+- **`MUFU.RCP64` is subop 6** (the subop field is bits 74-80; 4 = RCP, 5 = RSQ). Verified: our
+  `nv_mufu(w, 13, gpr(15), 6, ...)` reproduces nvcc's `000d7308 0000000f 00001800` exactly.
+  Its destination is **odd** -- it writes only the HIGH half of the reciprocal estimate, and the
+  following `MOV` supplies the low half. Added as `NV_MUFU_RCP64`.
+- **The refinement uses negated DFMA with a high-half immediate.** nvcc's
+  `0e12742b 3ff00000 0000010c` is `DFMA` with src0 negated and the immediate `0x3ff00000` -- the high
+  half of double 1.0, low half zero. Our existing `nv_dfma` reproduces it **exactly** when the
+  immediate is passed as the **third** argument: `nv_dfma(w, dst, neg(d), r, nv_imm(0x3ff00000))`.
+  Passing it second yields form 4 instead of form 2 and does not match -- the same form trap already
+  recorded for LOP3.
+
+nvcc's chain (idx_scores, at 0x0c20):
+
+```
+MUFU.RCP64 R13, R15          ; high half of rcp(R14:R15)
+MOV        R12, R1           ; low half
+DFMA R18, -R14, R12, 1.0hi   ; residual
+DFMA R18,  R18, R18, R18
+DFMA R12,  R12, R18, R12     ; refine reciprocal
+DFMA R18, -R14, R12, 1.0hi
+DFMA R12,  R12, R18, R12
+```
+
+What remains is the lowering itself: reproduce this chain with the correct operand roles under form 2
+(the swap permutes which slot is the multiplier), and confirm bit-exactness against the harness's
+double reference. The primitives are no longer the unknown.
+
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
 64-bit load/store types); F2F for the double<->float conversions at the kernel boundary; then stop
