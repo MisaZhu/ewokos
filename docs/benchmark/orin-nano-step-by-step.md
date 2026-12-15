@@ -6079,6 +6079,43 @@ pool alongside `used[]`, and `is_uniform_def` must be sound for every value it p
 already used to elide BSSY, so an unsound promotion would be a correctness bug, not just a
 performance one.
 
+### 8.86 UR promotion: the consumer constraint, measured (2026-12-16)
+
+Two measurements that bound the design before writing it.
+
+**What the uniform GPR holders are** (instrumented allocator, all kernels, scalar 32-bit defs with
+`is_uniform_def` true): dominated by integer address arithmetic -- `iadd` 4534, `iand` 2093,
+`imul` 1842, `ushr` 1377, `ishr` 588, `ishl` 474 -- plus `load_uniform` and `load_shared`. Restricting
+to long-lived values (span >= 20 instructions), the population is `iadd` 447, `imul` 254, `iand` 147,
+`ishr` 73, `ushr` 53, `load_shared` 50, `load_uniform` 31. So this is address-base arithmetic, not
+constants (constants already fold to immediates and hold no register).
+
+**Which instructions can read a UR.** Counting operand forms across the whole nvcc artifact:
+form 6 (UR in the src1 slot) 1823, form 7 (UR in the src2 slot) 2517. Attributing them by opcode:
+
+| opcode | form 6 | form 7 | note |
+|---|---|---|---|
+| IADD3 `0x010` | **940** | -- | the main UR consumer |
+| ISETP `0x00c` | **374** | -- | |
+| IMAD `0x024` | 162 | 230 | |
+| MOV `0x002` | 58 | -- | |
+| UMOV `0x082` | 130 | -- | UR-to-UR |
+| SHFL `0x189` | -- | 949 | clamp/delta field, not a UR read |
+| BCLEAR `0x155` | -- | 1305 | barrier bookkeeping, not a UR read |
+
+**`LOP3` and `SHF` never appear with form 6 or 7** -- they cannot read a uniform register. That is a
+hard constraint, and it matters because `iand`/`ushr`/`ishl` are a large share of the uniform
+population: those values cannot simply be promoted and read back by their existing consumers.
+
+So the promotable set is **values whose every consumer is IADD3 / ISETP / IMAD / MOV or a memory
+op**. The promotion pass must check all uses, not just uniformity of the def. nvcc's own UR writes
+are few (UMOV 8, ULDC 31 across the three biggest GEMVs), consistent with URs being used for
+long-lived address bases rather than as a general spill pool.
+
+Implementation consequence: the scratch+`UMOV` shape from 8.85 is still right, but promotion must be
+gated on a **use-side whitelist**, and a uniform value feeding a LOP3/SHF must stay in a GPR (or be
+copied back, which would defeat the saving).
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

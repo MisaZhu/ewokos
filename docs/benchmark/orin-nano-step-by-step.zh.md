@@ -6385,6 +6385,31 @@ GPR 差距的既有根因是：nvcc 把 warp 内不变值放**统一寄存器**�
 `used[]` 旁开一个 UR 池，且 `is_uniform_def` 对它提升的每个值都必须可靠——它已被用于省略 BSSY，
 所以不可靠的提升是正确性缺陷而不只是性能问题。
 
+### 8.86 UR 提升：消费者约束，实测（2026-12-16）
+
+两项测量，在动手前把设计边界定住。
+
+**统一 GPR 持有者是什么**（插桩分配器，全核，`is_uniform_def` 为真的 32 位标量 def）：以整数地址算术
+为主——`iadd` 4534、`iand` 2093、`imul` 1842、`ushr` 1377、`ishr` 588、`ishl` 474——外加 `load_uniform`
+与 `load_shared`。只取长命值（跨度 >= 20 条指令）：`iadd` 447、`imul` 254、`iand` 147、`ishr` 73、
+`ushr` 53、`load_shared` 50、`load_uniform` 31。所以这是地址基址算术，不是常量（常量已折成立即数，
+不占寄存器）。
+
+**哪些指令能读 UR。** 全 nvcc 产物按操作数 form 计数：form 6（UR 在 src1 槽）1823、form 7（UR 在
+src2 槽）2517。按 opcode 归属：IADD3 `0x010` form6 **940**；ISETP `0x00c` form6 **374**；
+IMAD `0x024` form6 162 / form7 230；MOV `0x002` form6 58；UMOV `0x082` form6 130（UR 到 UR）。
+SHFL `0x189` form7 949 与 BCLEAR `0x155` form7 1305 不是 UR 读，分别是 clamp/delta 字段与屏障簿记。
+
+**`LOP3` 与 `SHF` 从不出现 form 6/7**——它们读不了统一寄存器。这是硬约束，且很关键：`iand`/`ushr`/
+`ishl` 占统一群体很大比例，这些值不能简单提升后由原有消费者读回。
+
+所以可提升集合是**所有消费者都是 IADD3 / ISETP / IMAD / MOV 或访存指令的值**。提升 pass 必须检查
+全部使用点，而不只是 def 的一致性。nvcc 自身的 UR 写很少（三个最大 GEMV 合计 UMOV 8、ULDC 31），
+与"UR 用于长命地址基址而非通用溢出池"一致。
+
+实现推论：8.85 的 scratch+`UMOV` 形态仍然正确，但提升必须以**使用侧白名单**为门；喂给 LOP3/SHF 的
+统一值必须留在 GPR（或拷回，那就抵消了节省）。
+
 ## 9. 问题排查
 
 ### 9.1 构建
