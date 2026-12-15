@@ -49,7 +49,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
    │
 第 5 部分  ewokos 系列（库生态总览 → libc → 常用库 → 扩展库 → dlopen）
    │
-第 6 部分  GPU 与计算（主流平台 GPU 支持 → KUDA CUDA 兼容层 → KUDA 上的 PyTorch → KUDA 上的 vLLM 服务）
+第 6 部分  GPU 与计算（主流平台 GPU 支持 → KUDA CUDA 兼容层 → KUDA 上的 PyTorch → KUDA 上的 vLLM 服务 → 全自研 kudacc 编译器 → KUDA graph）
 ```
 
 ## 章节目录
@@ -110,8 +110,9 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 
 [13](13-graphics.zh.md) 的图形栈在这里继续深入：同一套用户态栈如何驱动四个
 真实 GPU 家族，一个 CUDA 兼容的计算层如何在手机级 GPU 上跑 LLM 推理，
-一个 PyTorch 兼容的 torch 子集如何把框架级推理带到同一层上，以及一个
-全自研编译器如何把一份 CUDA 源码变成两个 GPU 家族的二进制。
+一个 PyTorch 兼容的 torch 子集如何把框架级推理带到同一层上，一个
+全自研编译器如何把一份 CUDA 源码变成两个 GPU 家族的二进制，以及
+CUDA 兼容的 graph 如何以一次门铃编排整批发射。
 
 | 章节 | 内容 | 对应源码 |
 |------|------|----------|
@@ -120,6 +121,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [29 KUDA 上的 PyTorch：推理优先的 torch 子集](29-pytorch.zh.md) | **重大节点**：`torch`/`torch.nn` 推理面（libtorch.a C 核心 + 静态 `_torch` builtin + 纯 Python 包）在 CPython 3.12 移植上经 KUDA dispatch；host-master tensor、npz save/load、仅权重 Q4_K/Q6_K dtype、与上游的偏差；构建运行与 83 断言 C 自测 + 23 用例 guest 套件 | `projects/PyTorch/`、`projects/python/3.12/` |
 | [30 KUDA 上的 vLLM：vLLM 兼容的推理服务子集](30-vllm.zh.md) | **重大节点**：vLLM 服务面（`LLM`/`SamplingParams` 离线 API、带 paged KV 块 + CoW + 前缀缓存的 continuous-batching 引擎、GGUF/HF/npz 加载、带 SSE 的 OpenAI 兼容 HTTP 服务器）以纯 Python 构建在 torch 子集之上；构建运行与 59 用例宿主/guest 套件 + 13 项 OpenAI 协议检查 | `projects/vLLM/` |
 | [31 kudacc：全自研的跨平台 CUDA 编译器](31-kudacc.zh.md) | **开发中，GA10B 已板级验证**：一份 CUDA 源码 → sm_87 cubin + Adreno 690 q8b，经自研前端（`kfe`）→ GLSL ES 3.10 + `kmeta` 旁车 → 两个后端 → `kfatbin`；统一编译架构、两目标共用一套参数 ABI、无需升级格式的 gridDim/blockDim、“全自研”的诚实含义；构建测试、GA10B 板级验证的算子逐位对拍（LLM 约 19 tok/s）vs 仍受硬件限制的 q8b 一侧，以及 kcaps 能力声明／失败即整体失败的覆盖设计 | `projects/kudacc/`、`projects/kuda/libs/kuda/src/kfatbin.h` |
+| [32 KUDA Graph：CUDA 兼容的发射编排](32-kuda-graph.zh.md) | M0 之上的 CUDA graph 面：`CUgraph`/`CUgraphExec`/`CUgraphNode` 对象模型、带参数快照与拒环的显式建图、唯一发射入口上的流捕获与 event fork/join、实例化预构建 GA10B QMD 模板实现一次门铃的批次回放、无 graph 路径后端的诚实 `NOT_SUPPORTED` 降级；宿主 + sanitizer + 8gen3 板载验证 | `projects/kuda/libs/kuda/src/graph.c`、`hardwares/nvidia/orin.nano/system/libs/{kuda,ga10b}/` |
 
 ### 附录
 

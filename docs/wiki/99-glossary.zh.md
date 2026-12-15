@@ -170,7 +170,12 @@
 | **cubin** | CUDA binary | CUDA 二进制：装着编译好的 NVIDIA GPU 代码（SASS）与 kernel 元数据的 ELF 容器。 | 27/28 章 |
 | **PTX** | Parallel Thread Execution | NVIDIA 虚拟指令集；KUDA 不做 JIT——离线用 `nvcc -cubin` 编译。自研替代 kudacc 已启动（31 章），验证仍在进行中。 | 28/31 章 |
 | **JIT** | Just-In-Time compilation | 即时编译：加载/运行时才编译，而非提前编译。 | 28 章 |
-| **QMD** | Queue Meta Data | 队列元数据：NVIDIA 的发射描述符（GA10B 上为 v3.0），描述 compute 发射的 grid/block/参数。 | 27/28 章 |
+| **QMD** | Queue Meta Data | 队列元数据：NVIDIA 的发射描述符（GA10B 上为 v3.0），描述 compute 发射的 grid/block/参数。 | 27/28/32 章 |
+| **CUDA Graph** | — | 计算图：录制一组内核发射及其依赖、之后一次调用回放；KUDA 实现 `cuGraph*` driver API 面（`kuGraph*`），节点只有 kernel/empty 两种。 | 32 章 |
+| **graph 实例化 / exec** | Graph instantiation / executable graph | 把建好/捕获的图变成可回放对象（`kuGraphInstantiate` → `CUgraphExec`）：拓扑序 + 后端预构建；`kuGraphLaunch` 回放 exec。 | 32 章 |
+| **流捕获 / stream capture** | — | 把发射录进 graph 而不提交（`kuStreamBeginCapture`/`EndCapture`）；KUDA 里是 `kuLaunchKernel` 上的一次标志检查，经 event fork/join（分叉/汇合）。 | 32 章 |
+| **门铃 / doorbell** | — | 通知 GPU 有新工作入队的寄存器写；GA10B 上 KUDA graph exec 为**整个批次只敲一次**（`defer_doorbell`）。 | 27/32 章 |
+| **QMD 模板 / QMD template** | — | GA10B 上 graph 实例化时为每个节点预构建的 QMD + cb0 镜像；exec 把它拷入队列槽，只补 cb0 地址与 release 载荷两个字段。 | 32 章 |
 | **CE** | Copy Engine | 拷贝引擎：NVIDIA 的 DMA 拷贝引擎，无需 GR falcon 即可 blit。 | 27 章 |
 | **VIC** | Video Image Compositor | 视频图像合成器：Tegra 的独立 2D 引擎（填充/blit/缩放/旋转），已集成进 xwin。 | 27 章 |
 | **GMMU** | Graphics Memory Management Unit | 图形内存管理单元：GPU 的 MMU；GA10B 有真的（v2），VideoCore 没有（直接用物理地址）。 | 27 章 |

@@ -172,7 +172,12 @@
 | **cubin** | CUDA binary | An ELF container of compiled NVIDIA GPU code (SASS) plus kernel metadata. | Ch. 27/28 |
 | **PTX** | Parallel Thread Execution | NVIDIA's virtual ISA; KUDA does not JIT it — compile offline with `nvcc -cubin`. The in-house replacement kudacc has been started (Ch. 31); verification is still in progress. | Ch. 28/31 |
 | **JIT** | Just-In-Time compilation | Compiling at load/run time instead of ahead of time. | Ch. 28 |
-| **QMD** | Queue Meta Data | The NVIDIA launch descriptor (v3.0 on GA10B) describing grid/block/params for a compute launch. | Ch. 27/28 |
+| **QMD** | Queue Meta Data | The NVIDIA launch descriptor (v3.0 on GA10B) describing grid/block/params for a compute launch. | Ch. 27/28/32 |
+| **CUDA Graph** | — | A recorded set of kernel launches and their dependencies, replayed with one call; KUDA implements the `cuGraph*` driver-API surface (`kuGraph*`) with kernel/empty nodes only. | Ch. 32 |
+| **graph instantiation / exec** | — | Turning a built/captured graph into a replayable object (`kuGraphInstantiate` → `CUgraphExec`): topological order + backend pre-build; `kuGraphLaunch` replays the exec. | Ch. 32 |
+| **stream capture** | — | Recording launches into a graph instead of submitting them (`kuStreamBeginCapture`/`EndCapture`); in KUDA a single flag check at `kuLaunchKernel`, with event fork/join. | Ch. 32 |
+| **doorbell** | — | The register write that tells the GPU new work is queued; a KUDA graph exec on GA10B rings it **once for the whole batch** (`defer_doorbell`). | Ch. 27/32 |
+| **QMD template** | — | A per-node QMD + cb0 image pre-built at graph instantiation on GA10B; exec copies it into a queue slot and patches only the cb0 address and release payload. | Ch. 32 |
 | **CE** | Copy Engine | NVIDIA's DMA copy engine; blits without GR falcons. | Ch. 27 |
 | **VIC** | Video Image Compositor | Tegra's separate 2D engine (fill/blit/scale/rotate), integrated into xwin. | Ch. 27 |
 | **GMMU** | Graphics Memory Management Unit | The GPU's MMU; GA10B has a real one (v2), VideoCore has none (physical addresses). | Ch. 27 |

@@ -32,6 +32,7 @@ KUDA 让 CUDA driver API 代码在 EwokOS 上**源码级原样**编译运行：�
 | 模块加载与函数查询 | [`projects/kuda/libs/kuda/src/module.c`](../../projects/kuda/libs/kuda/src/module.c) |
 | 发射校验与参数打包 | [`projects/kuda/libs/kuda/src/launch.c`](../../projects/kuda/libs/kuda/src/launch.c) |
 | 显存 / 流 / occupancy 包装 | [`mem.c`](../../projects/kuda/libs/kuda/src/mem.c)、[`stream.c`](../../projects/kuda/libs/kuda/src/stream.c)、[`occupancy.c`](../../projects/kuda/libs/kuda/src/occupancy.c) |
+| CUDA 兼容 graph（建图、捕获、实例化、回放） | [`projects/kuda/libs/kuda/src/graph.c`](../../projects/kuda/libs/kuda/src/graph.c)——专章 [32](32-kuda-graph.zh.md) |
 | 内置 CPU 模拟后端 | [`projects/kuda/libs/kuda/src/backend_sim.c`](../../projects/kuda/libs/kuda/src/backend_sim.c) |
 | 模拟模块描述符格式 | [`projects/kuda/libs/kuda/include/kuda_sim.h`](../../projects/kuda/libs/kuda/include/kuda_sim.h) |
 | 弱符号 BSP 兜底 | [`projects/kuda/libs/kuda/src/bsp_default.c`](../../projects/kuda/libs/kuda/src/bsp_default.c) |
@@ -58,14 +59,17 @@ KUDA 让 CUDA driver API 代码在 EwokOS 上**源码级原样**编译运行：�
 | 发射 | `kuLaunchKernel`（`kernelParams` 与 `extra` 两种形式都支持） |
 | 流 / 事件 | 创建/销毁/同步/查询、`kuStreamWaitEvent`、`kuEventRecord/ElapsedTime` |
 | Occupancy（占用率） | `kuOccupancyMaxActiveBlocksPerMultiprocessor[WithFlags]`、`kuOccupancyMaxPotentialBlockSize[WithFlags]` |
+| Graph | `kuGraphCreate/Destroy/AddKernelNode/AddEmptyNode/AddDependencies/GetNodes/KernelNodeSetParams/Instantiate/ExecDestroy/Launch`、`kuStreamBeginCapture/EndCapture/IsCapturing/GetCaptureInfo`——见 [32 KUDA Graph](32-kuda-graph.zh.md) |
 | 错误 | `kuGetErrorString`、`kuGetErrorName` |
 
 平名别名（`#define kuMemAlloc kuMemAlloc_v2`……）与 NVIDIA 头文件一致，
 所以既有 driver API 源码只需改前缀。
 
 **刻意不实现**（头文件里写明）：PTX JIT（离线用自研 `kudacc` 或
-`nvcc -cubin` 编译）、array/纹理、图形互操作、统一/托管内存、IPC 句柄、
-CUDA graph。
+`nvcc -cubin` 编译）、array/纹理、图形互操作、统一/托管内存、IPC 句柄。
+CUDA graph **已实现**——完整的 `cuGraph*` driver API 面加流捕获，无
+graph 路径的后端诚实返回 `NOT_SUPPORTED` 降级；见专章
+[32 KUDA Graph](32-kuda-graph.zh.md)。
 
 自研替代编译器 kudacc 已远超起步阶段（见 28.8 与
 [31 kudacc](31-kudacc.zh.md)）：在 GA10B（Orin Nano）上其编译的算子集已
@@ -233,17 +237,21 @@ Q8B（Adreno 690）上的实测（来自上文链接的板级报告）：
 跑在 42–45 GB/s，对照 46.69 GB/s 的流式参照，剩余的每 step 差距在报告里
 逐项列明。
 
-## 28.6 GA10B：共用的 cubin/QMD 机器
+## 28.6 GA10B：共用的 cubin/QMD 机器与 Orin KUDA BSP
 
-在 Orin Nano 上，KUDA 故事目前是 **M1 计算路径**而非 KUDA BSP：
 `ga10b_compute.c` 解析真实 nvcc sm_87 cubin（CUDA binary，CUDA 二进制
 模块），用来自 `projects/kuda` 的宿主验证过的 cubin 解析器与 QMD（Queue
 Meta Data，队列元数据）v3.0 构建器发射（其头注释点名
 `libs/kuda/src/cubin.c`、`qmd.c`），并共用 KUDA 核心也在用的 cbank0 参数
 窗口约定（`param_base` 0x160）。`vectorAdd` 已板级验证
-（[27.5](27-gpu.zh.md)）。GA10B 的 `libkudabsp.a` 将来插进同一张虚表即可，
-无需动核心；在那之前，Orin 上的 KUDA 应用跑 CPU 模拟器——任何没有 BSP
-的机器也都如此。
+（[27.5](27-gpu.zh.md)）。
+
+在 Orin Nano 上，这套机器现在已被真正的 **KUDA BSP** 包装
+（[`hardwares/nvidia/orin.nano/system/libs/kuda/src/backend.c`](../../hardwares/nvidia/orin.nano/system/libs/kuda/src/backend.c)）：
+它在 `ga10b` 驱动之上填充与 Adreno BSP 相同的后端虚表，包括 graph
+回调——实例化为每个节点预构建 QMD 模板，graph exec 以一次门铃回放整个
+批次（[32.6](32-kuda-graph.zh.md)）。没有任何 BSP 的机器上，KUDA 应用
+仍跑内置 CPU 模拟器。
 
 ## 28.7 动手试试
 
@@ -352,4 +360,5 @@ C 风格子集的设备编译（无模板/WMMA/double）；**M2** 加入宿主�
 ---
 
 回到 [27 主流平台的 GPU 支持](27-gpu.zh.md) 看同一套栈的图形侧；
+CUDA 兼容 graph 特性有专章 [32 KUDA Graph](32-kuda-graph.zh.md)；
 不认识的缩写请查[术语表](99-glossary.zh.md)。
