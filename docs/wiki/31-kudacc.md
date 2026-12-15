@@ -628,6 +628,36 @@ DSETP **14** against the predicate 13 -- so the existing `s2class` scheme extend
 rather than a new mechanism. (FP64 *throughput* is a separate matter from latency and is not visible
 in the delay field.)
 
+**Latency correction, and the backend step landed (2026-12-16).** The mode above is over *all*
+occurrences. Restricting to the case that actually sets a minimum -- the **immediately following
+instruction consumes the result** -- nvcc uses **6** for DADD/DMUL/DFMA (identical to FP32 ALU) and
+**2** for F2F. So the backend's existing `ct_alu()` delay of 6 is already correct for fp64 and no new
+latency class is needed; the 7 was scheduling slack, not a requirement.
+
+Implemented and verified on the host:
+
+- `nv_dadd` / `nv_dmul` / `nv_dfma` encoders. Slot forms differ per op and were taken from nvcc:
+  DADD leaves src1 unused and carries b in src2 (`has_s1 = 0`, form 1), DMUL carries b in src1,
+  DFMA uses all three. All modifier fields are zero. A round-trip test against nvcc's actual words
+  (masking only control and guard) reports **all three match bit-exactly**.
+- `nv_f2f` **already existed and already encodes fp64 correctly** -- its `size_log2` fields reproduce
+  both measured directions exactly. No new conversion encoder was needed.
+- Backend: `def_const` refuses >32-bit values so they get registers instead of a truncated immediate;
+  `touch` gives a 64-bit def `ncomp = 2, align = 2`; 64-bit `load_const` emits two MOVs; a dispatch
+  ahead of the 32-bit switch handles mov/f2f/fadd/fsub/fmul/ffma at 64 bits and fails cleanly on
+  anything else.
+
+A probe shader with route_topk's exact op set compiles end to end (36 instrs, 32 GPRs) and every
+fp64 destination is even-aligned, with the loop phi alternating between two pairs as expected.
+
+**Scheduler safety is structural, not incidental**: fp64 opcodes are `s2class == -1`, so
+`nv_retime_straight` treats them as full barriers (waits on every pending register and predicate) and
+**never shortens their delay** -- shortening requires the previous instruction to be class 0. The
+emitted 6 therefore survives, which is exactly the measured requirement.
+
+Still inert for the library: codegen continues to narrow, so the product rebuilds **byte-identical**
+to `e5aa11d5`, coverage 33/33, kcaps and profile agreement PASSED.
+
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
 64-bit load/store types); F2F for the double<->float conversions at the kernel boundary; then stop
