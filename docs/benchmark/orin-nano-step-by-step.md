@@ -3682,6 +3682,42 @@ respecting only the producer stalls is not enough.
 Cumulative session decode gain: **19.84 -> 33.49 tok/s (+68.8%)**. Target 100 tok/s not yet met;
 nvcc reference is 72.72.
 
+### 8.32 Demand-driven stalls: the exit-coverage rule (2026-12-15)
+
+With reordering working, every ALU still paid a blanket 6-cycle stall. Replacing that with a
+forward cycle pass -- each instruction issues at `max(prev + floor, max producer ready)` and the
+**producer** carries the resulting gap -- gives a further **+2.7% / +2.6% / +3.5%**.
+
+**The rule that made it correct**: a run is not a closed world. A value written near the run's end
+and consumed *after* it (past a branch or barrier) needs its latency covered too. Without this the
+suite hung at `q4q6k_gemv3r_rope_an` (`sem timeout want=20 got=19`) at every floor tried. The exit
+stall must therefore be `max(6, max over live-out results of ready - T_last)`, capped at 15. A
+predicate written by the last instruction needs 13; two back needs 7; so 15 is never exceeded.
+The blanket `ct_pred = 13` had been covering this implicitly.
+
+Two model details that matter: `IMAD.WIDE`'s **high half is ready at +13, not +6**; loads are
+variable-latency so their ready time comes from the scoreboard protocol, not the cycle model.
+
+**Floor sweep** (minimum issue spacing), full suite each time:
+
+| floor | parity | repeat |
+|---|---|---|
+| 4 | 87 OK / 6 FAIL / 7 SKIP | 34.00 |
+| 2 | 87 OK / 6 FAIL / 7 SKIP | **34.38** |
+| 1 | 87 OK / 6 FAIL / 7 SKIP | 34.34 |
+
+**Saturated below 2** -- the residual stalls are genuine dependency latency, not blanket waste.
+Floor 2 is chosen over 1 at equal speed because the LSU (8-slot) and predicate (4-slot) guards are
+counted in *slots*, so the floor also sets their cycle meaning: 16 cycles vs 8.
+
+| product | repeat | counting | long |
+|---|---|---|---|
+| session baseline | 19.84 | 19.99 | 16.98 |
+| scheduler only (`e0177784`) | 33.49 | 34.13 | 28.83 |
+| **+ demand-driven stalls (`fe29bb0f`)** | **34.38** | **35.03** | **29.83** |
+
+Cumulative **+73% / +75% / +76%**. Host suites 46 PASS + 185 PASS, parity unchanged.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
