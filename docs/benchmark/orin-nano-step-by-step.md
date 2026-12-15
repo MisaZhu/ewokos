@@ -6116,6 +6116,43 @@ Implementation consequence: the scratch+`UMOV` shape from 8.85 is still right, b
 gated on a **use-side whitelist**, and a uniform value feeding a LOP3/SHF must stay in a GPR (or be
 copied back, which would defeat the saving).
 
+### 8.87 UR promotion implemented -- frees registers but faults, and the whitelist caps the gain (2026-12-16)
+
+Built the 8.85/8.86 design: a promotion pass after liveness and before allocation, gated on
+`is_uniform_def`, a live span >= 16, and **every use being `iadd`/`imul`/`mov`** (the UR-readable,
+commutative set). Promoted defs get a UR; their interval is shortened to the definition alone so the
+GPR is reusable; `commute` also moves a UR into the readable second slot; emission appends
+`UMOV URk, Rdef` right after the producer; `get_opnd` returns a UGPR operand.
+
+**It compiles and frees registers, but not enough**:
+
+| kernel | gprs before | after | instr before | after |
+|---|---|---|---|---|
+| q4k_ffn_an | 88 | 80 | 1627 | 1642 |
+| q4k_gemvr | 96 | 88 | 1546 | 1565 |
+| q4k_gemv3r_rope_an | 104 | 96 | 4584 | 4627 |
+| q6k_gemvr | 112 | 104 | 1677 | 1704 |
+| q4k_gemvc8r | 144 | 128 | 5206 | 5279 |
+
+**No kernel crosses 64.** The 8.85 headroom figures (12 / 20 / 25) assumed *every* uniform value could
+move; the consumer whitelist admits only a fraction, because most uniform values feed LOP3/SHF, which
+cannot read a UR. So even a correct implementation of this shape would not have delivered the
+occupancy doubling. That is the important correction to 8.85's estimate.
+
+**And it is not correct**: on board the GPU faults -- `sem timeout want=14 got=13
+last=q4k_gemv3r_rope_an`, `tpc_exc=00000002`, followed by a data abort in opseq itself. Reverted;
+product rebuilt byte-identical to `9cf777af`, coverage 36/36, kcaps PASSED.
+
+The whitelist was audited to be safe by construction (a promoted value can never reach a LOP3 / SHF /
+MUFU operand, nor an intrinsic address operand, because those uses block promotion), so the fault is
+most likely `is_uniform_def` returning true for a value that is not actually warp-uniform on every
+path -- it is a conservative *syntactic* test, and promotion turns a control-flow hint into a
+data-placement decision, which is a much stronger requirement.
+
+**Next attempt must start by validating uniformity per promoted value on board**, not by widening the
+whitelist: promote one class at a time (e.g. only `load_uniform` results, whose uniformity is
+unambiguous) and confirm parity before adding derived arithmetic.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
