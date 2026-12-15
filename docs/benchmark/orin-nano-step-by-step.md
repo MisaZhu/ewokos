@@ -3484,6 +3484,33 @@ Two attempts followed from that, both rejected and reverted:
 have all been neutral or worse. Another step up needs **a different decode kernel structure** or
 backend infrastructure for **live-range splitting/spilling (LDL/STL)**.
 
+### 8.28 Portable re-measured, and two framework gaps (2026-12-15)
+
+**Portable config re-measured after the stall fix**: `5.58 / 5.59 tok/s` (was 4.76), prefill
+3243/2764 ms. Still ~5x below the tensor config's 29.3. Portable `q4k_gemv` has regs=60 and
+rpw=1, so far more warps and higher occupancy than tensor (2048/regs ~ 34 warps/SM vs 18), but
+the scalar dequant instruction count dominates everything. **The low-register/high-warp
+portable structure is not the way out** — the IMMA structure is right and its register pressure
+is the price.
+
+**Gap one: a missing per-configuration ledger.** `KUDACC_DIV_SHFL=1` with `KUDACC_TENSOR` unset
+**could not be built at all**: the fail-closed gate reported `ledger stale: q4q6k_gemv3r emitted
+but registered decline:warp_shuffle`. Generated `ops_all.divshfl.kernels` from stage evidence
+with `gen_ledger.py` (69 kernels: 59 emit / 6 diverge / 4 decline) and made `build_kfatbin.sh`
+select the ledger by environment. Of the four combinations, "TENSOR=1 without DIV_SHFL" still
+has no ledger and now **fails loudly with instructions** instead of silently using a wrong one.
+
+Chicken-and-egg for generating a ledger: a run without `--expect` fails at a legitimate decline
+(attention_decode_gqa3, shared 68608 > 48KB), but the `-keep` evidence is already fully written
+and can be fed straight to gen_ledger.py.
+
+**Gap two: qcom8gen3 cannot compile the tensor (IMMA) configuration.** `--target all` on the
+delivery TU aborts in the ir3 frontend on a q4k GEMV with `shared_size 35072` (1169 MESA error
+lines). **Confirmed pre-existing**: removing the newly added fence.cu still aborts. The portable
+config does build on qc. So the tensor ledger's qc column is an **unvalidated mirror**; the header
+now says so and it must not be read as evidence. mk.sh only builds orin.nano, which is why this
+was never exposed.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

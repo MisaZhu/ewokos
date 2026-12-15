@@ -4184,6 +4184,27 @@ al/ah 重叠决定的，而是 **19 个循环携带 phi + 37 个同时存活的�
 重物化、展开/卷起各方向共约 15 次尝试全部无效或更差。要再上一个台阶需要
 **不同的 decode 核结构**，或后端补上**活跃区间切分/溢出（LDL/STL）**这类基础设施。
 
+### 8.28 portable 档复测与名单/qc 两处框架缺口（2026-12-15）
+
+**portable 档在 stall 修好后复测**：`5.58 / 5.59 tok/s`（此前 4.76），prefill 3243/2764 ms。
+仍比 tensor 档 29.3 低约 5 倍。portable 的 `q4k_gemv` regs=60、rpw=1，warp 数与占用率
+都远高于 tensor（2048/regs ≈ 34 warp/SM 对 18），但标量反量化的指令量压过一切。
+**"低寄存器高 warp 的 portable 结构"不是出路**——IMMA 结构是对的，其寄存器压力是代价。
+
+**缺口一：名单按宏配置缺失。** `KUDACC_DIV_SHFL=1` 且 `KUDACC_TENSOR` 不开的组合
+**此前根本编不出来**：失败关闭门报 `ledger stale: q4q6k_gemv3r emitted but registered
+decline:warp_shuffle`。已用 `gen_ledger.py` 从 stage 证据生成 `ops_all.divshfl.kernels`
+（69 核：59 emit / 6 diverge / 4 decline），并让 `build_kfatbin.sh` 按环境变量选名单。
+四种组合中仍缺 "TENSOR=1 且 DIV_SHFL 不开"，现**显式报错并提示先生成**，不再静默套错名单。
+
+生成名单的鸡生蛋解法：不带 `--expect` 跑会在合法 decline（attention_decode_gqa3
+shared 68608 > 48KB）处失败，但 `-keep` 的证据已完整写出，可直接喂 gen_ledger.py。
+
+**缺口二：qcom8gen3 编不了 tensor(IMMA) 配置。** `--target all` 跑交付 TU 时 ir3 前端在
+`shared_size 35072` 的 q4k GEMV 上 abort（1169 行 MESA error）。**已确认是既有缺陷**：
+移除新加的 fence.cu 后同样 abort。portable 配置在 qc 上能过。故 tensor 名单的 qc 列是
+**未验证镜像**，header 已改写声明这点，不得当作证据；mk.sh 只构建 orin.nano 所以从未暴露。
+
 ## 9. 问题排查
 
 ### 9.1 构建
