@@ -667,6 +667,44 @@ in `base_vkind()` (today it returns `VK_FLOAT`, which is the narrowing), teach `
 fp64. Then kcaps declares it, the two ledger entries move `diverge:fp64` -> `emit`, and the coverage
 assertions about declared narrowing are updated for orin.nano only.
 
+### P2 fp64 activation: wired end to end, but NOT numerically correct yet (2026-12-16)
+
+The activation above is implemented: `VK_DOUBLE`, `edoublelit()` (`%.17g` + the `lf` suffix the lexer
+accepts -- wrapping a float literal in `double()` would round through 24 bits first), `tname()`
+emitting `double`/`dvec`, and a per-target `kudacc_glsl_set_fp64()` the driver calls. A per-kernel scan
+(`expr_ddiv`/`stmt_ddiv`) keeps the declared narrowing for kernels that **divide** in double, since
+there is no fp64 reciprocal refinement yet. With that gate, `route_topk` emits 1 DADD + 2 F2F while
+`idx_scores`/`idx_pool` stay narrowed -- exactly the intended split. All three macro configurations
+build; coverage grew to 36 checks including the opt-in path and the default-narrowing assertion.
+
+**Two real bugs found and fixed on the way:**
+
+1. `emit_phi_moves` and the `mov` lowering iterated `def->num_components`, which is **1** for an fp64
+   scalar. The loop-carried `sum` phi therefore copied only the low half. Added `nreg_of()` (2 for
+   64-bit) and an explicit two-register 64-bit `mov` -- the swizzle loop cannot address the high half.
+2. `arms_regs_disjoint` likewise compared only one register per def.
+
+**Still wrong on board, and the baseline comparison is the key evidence.** `route_topk` was never
+structurally broken: the narrowed build gives `3e1be68d` against nvcc's `3e1be68c` -- **maxULP 3**,
+maxrel 1.9e-07. With fp64 carried it gives `26800000` -- **maxrel 1**, i.e. catastrophically wrong. So
+the fp64 path itself is defective, not the kernel.
+
+Ruled out by direct inspection, so the next round does not redo them: the DADD/DMUL/DFMA words match
+nvcc bit-exactly; both F2F directions match nvcc's `w1`/`w2` exactly; the 0.0 constant really is
+materialised (`MOV R6,0` / `MOV R7,0` at 0x190/0x1a0) and nothing clobbers R6/R7 before the preheader
+copy; after the phi fix both halves are copied (`MOV R10,R6` / `MOV R11,R7`); no wide load overlaps
+the pair registers; and the scoreboards are right (`LDS wr=5`, `F2F wt=0x20`, `DADD wt=0x21`).
+
+**Next diagnostic must be dynamic, not static.** Static inspection is exhausted. The cheapest
+isolation is `tests/opseq/accprobe.cu` + the `accprobe` mode, which **already computes a `double` CPU
+reference**: add a kernel that accumulates in double and compare, which separates fp64 arithmetic
+from everything else in route_topk. The host emulator `nv_emu.c` models neither LDS nor the fp64 ops,
+so it is not a shortcut without extending it.
+
+**Shipping decision**: carrying double is therefore **opt-in via `KUDACC_FP64=1`**, default off, so
+the delivery product stays at the verified `e5aa11d5`. The infrastructure is committed and tested; the
+ledger entries stay `diverge:fp64` because a ledger `emit` requires board acceptance.
+
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
 64-bit load/store types); F2F for the double<->float conversions at the kernel boundary; then stop
