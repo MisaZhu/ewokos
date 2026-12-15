@@ -873,9 +873,13 @@ Board result with the fix, against the harness's `double` CPU reference:
 | `p_dbl_two` (two live doubles) | NaN + NONDET | **exact, deterministic** |
 | `p_dbl_add` (loop/phi) | 0 | **4329327104** vs double ref 4329327133.07 -- correct float rounding |
 
-So the whole fp64 arithmetic path works. Every earlier hypothesis was wrong for the same reason: the
-encodings, allocation, alignment and operand contents were all correct, and the fault was a missing
+So the fp64 **add and conversion** path works. Every earlier hypothesis was wrong for the same reason:
+the encodings, allocation, alignment and operand contents were all correct, and the fault was a missing
 **dependency barrier**, which no amount of static instruction-word comparison could reveal.
+
+**Scope caveat**: `p_dbl_fma` (the DMUL probe) hung *before* the fix and has **not been re-run since**,
+so DMUL is not yet verified. It is not in the parity suite either, because the only kernels that would
+use it (`idx_scores`) still divide in double and stay narrowed. Treat DMUL as untested, not working.
 
 The `delay = 15` change from the previous round was a partial workaround that happened to cover the
 conversion-only case; it is replaced by the scoreboard, which is the actual mechanism.
