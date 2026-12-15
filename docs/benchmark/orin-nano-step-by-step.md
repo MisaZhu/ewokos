@@ -3620,6 +3620,24 @@ Candidates: predicate timing against guarded consumers, MIO variable-latency ops
 run boundaries, and load-destination vs write-scoreboard ordering. All reverted; product back to
 `e6cf4fcf`.
 
+**Further: two hypotheses disproved, still 48/87 (same day)**. Two more attempts, both with
+**no effect** — recorded so they are not retried:
+- "the run-exit successor wt fix only covers plain ALU and misses MIO" -> extended to all
+  classes, no change.
+- "pending is a blanket flag cleared by the run's first ALU, so the real consumer misses its
+  wait" -> changed to **track outstanding results per register and put the B5 wait on the
+  instruction that actually reads them**; no change in either variant (with or without loads).
+
+**Key localisation clue**: excluding loads from the movable set (ALU/predicate only) is *worse*
+(30 OK / 56 SKIP), and the failures concentrate in **rmsnorm / layernorm / softmax** — the
+cross-warp shared reductions, exactly the signature of insufficient BAR stall. Yet a
+line-by-line SASS diff of rmsnorm shows the **BAR/STS/LDS/SHFL region is identical**; only a few
+seemingly harmless ALU swaps differ. So the residual cause is not in the reduction region itself.
+The next step is to **bisect by run start index** to find which specific swap breaks the reduction.
+
+The scheduler code is saved at `/tmp/sched_fn.c` (with the no-load knob) for direct splicing next
+time. All reverted; product `e6cf4fcf` byte-identical.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

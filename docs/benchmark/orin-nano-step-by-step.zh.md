@@ -4293,6 +4293,20 @@ BSSY/BSYNC/BAR/BMOV/BCLEAR、被 branch patch 引用的指令、label 目标；�
 MIO 变延迟 op 与 run 边界的交互、load 目的寄存器与写记分板顺序。全部已回退，
 产物回到 `e6cf4fcf`。
 
+**再续：两个假设被证伪，停在 48/87（同日）**。本轮又试两条，均**无变化**，记下来避免重试：
+- "run 出口后继 wt 修正只覆盖 plain ALU、漏了 MIO 类" → 扩展到所有类，无变化。
+- "pending 是笼统标志、被 run 内第一条 ALU 清掉，真正消费者漏等" → 改为**按寄存器追踪
+  未决结果、把 B5 wait 放到真正读它的指令上**，含 load 与不含 load 两个变体都无变化。
+
+**关键定位线索**：把 load 排除出可移动集合（只排 ALU/谓词）反而更差（30 OK / 56 SKIP），
+失败集中在 **rmsnorm / layernorm / softmax 系列**（跨 warp 共享归约核，正是 BAR stall
+不足的签名）。但逐条 diff rmsnorm 的 SASS：**BAR/STS/LDS/SHFL 区域完全相同**，只有几处
+看起来无害的 ALU 互换。所以残留原因不在归约区本身。下一步应**按 run 起始索引二分禁用**，
+定位到具体哪一次互换破坏了归约。
+
+调度器代码已存 `/tmp/sched_fn.c`（含 no-load 开关），下次直接 splice，不必重写。
+全部已回退，产物 `e6cf4fcf` 逐字节不变。
+
 ## 9. 问题排查
 
 ### 9.1 构建
