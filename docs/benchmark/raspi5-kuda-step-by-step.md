@@ -14,8 +14,9 @@ main flow only says what to do.
 - The Pi 5 is brought up by the **Raspberry Pi GPU firmware** (`start4.elf` / `fixup4.dat` /
   `bootcode.bin` + `config.txt` + a `bcm2712` device tree) on a FAT32 partition, which then loads our
   kernel as `kernel8.img` at `0x80000` (`kernel/config.mk`). Chapter 3 reflects that.
-- The numbers in chapter 5 come from the **2026-12-16 measurement** on the running board
-  (code baseline hardwares `859947b` / projects `9ef0cc98`), accessed over SSH at `192.168.0.15`.
+- The numbers in chapter 5 come from the **2026-12-16 measurements** on the running board
+  (code baseline hardwares `859947b` / projects `9ef0cc98`, plus the same-day q6k pad-repack
+  change of §5.5), accessed over SSH at `192.168.0.15`.
   The SD-card / serial-boot flow in chapters 3–4 follows wiki ch. 14
   ([14-raspi-image.md](../wiki/14-raspi-image.md)) and [tools/makesd.sh](../../tools/makesd.sh);
   the board used for chapter 5 was already flashed and reached over the network, so the flash steps
@@ -102,7 +103,8 @@ The image is a `KVD7` container (magic `0x3744564b`); the raspi5 payload is the 
 To prove a change is **isolated to one kernel** (the A/B discipline used in chapter 5), diff two
 images per kernel — blob bytes, spill bytes and code equality — rather than trusting the source
 diff alone. A helper used this session prints `kernel / blobA / blobB / spillA / spillB / code` and
-a `differing=N` count; the goal is `differing=1` with `spill=0` for the kernel you touched.
+a `differing=N` count; the goal is that **only the kernels you touched/added differ** (`differing=1`
+for a single-kernel edit, `differing=2` for the two added q6k pad twins) with `spill=0`.
 
 ### 2.3 Pack the rootfs image (`make sd`)
 
@@ -253,8 +255,9 @@ After logging in (`root`/`root`), or over SSH. The V3D backend is probed through
 `kuda_vec_add` prints `device: VideoCore VII (V3D 7.1)` and ends with `RASPI5 V3D KUDA vec_add PASS`.
 
 ```sh
-# correctness + perf: 47 checks (vec_add / eltwise / rope / gelu / q4k / q6k / q8_0 / q4_0 /
-# silu_mul / rope_qk) then perf_vec_add, perf_q4k_gemv, perf_copy_latency.
+# correctness + perf: 61 checks (vec_add / eltwise / rope / gelu / q4k / q6k / q6k pad
+# word-load twins q6k_gemvw+q6k_roww / q8_0 / q4_0 / silu_mul / rope_qk) then perf_vec_add,
+# perf_q4k_gemv, perf_copy_latency.
 /bin/kuda_vec_add                       # defaults to /lib/kuda/ops.v3d
 /bin/kuda_vec_add /lib/kuda/ops.v3d     # explicit image path (argv[1])
 
@@ -273,7 +276,10 @@ After logging in (`root`/`root`), or over SSH. The V3D backend is probed through
   `prompt 16 tokens + 127 new > ctx 128`; synth with `CTX=256` so `pp16+tg127` fits. Omitting
   `--ctx` auto-sizes to `pp+tg+64` (=207 here).
 - `--prof` prints a per-category kernel-time breakdown (rmsnorm / attention / gemv q4k / gemv q6k /
-  lm_head / …) with GB/s for the weight-streaming categories — the attribution table in 5.4.
+  lm_head / …) with GB/s for the weight-streaming categories — the attribution tables in 5.4–5.5.
+- **`LLM_Q6PAD=0` disables the q6k pad repack** (§5.5) and falls back to the byte-wise q6k kernels —
+  the A/B kill switch. The device shell drops `VAR=x cmd` prefixes, so set it via an uploaded
+  script (8.7).
 - On-device diagnostics use **`slog`**, not `klog`, and there is **no `/proc/meminfo`** (this is
   EwokOS, not Linux); see 8.5.
 
@@ -286,10 +292,10 @@ After logging in (`root`/`root`), or over SSH. The V3D backend is probed through
 | Check | Expected |
 |---|---|
 | `kuda_vec_add /lib/kuda/ops.v3d` | all checks OK, ends `RASPI5 V3D KUDA vec_add PASS`, no `mismatch` |
-| `llm --selftest /lib/kuda/ops.v3d` | **0 FAIL / 489 PASS** across 14 families (llama / mistral / qwen2 / qwen3 / gemma / gemma2 / phi3 × F32 / quantized); quantized logits `max_diff ≈ 1.6e-5 … 2.5e-5` (tol `2e-3`), F32 `≈ 1e-6` |
-| `ops.v3d` (deployed affine image) | **37 kernels / 155516 B / md5 `2c98bbce…`** |
-| `llm` | 713200 B / md5 `49f7f543…` |
-| `kuda_vec_add` | 313200 B / md5 `e8e08450…` |
+| `llm --selftest /lib/kuda/ops.v3d` | **0 FAIL / 504 PASS** across 14 families (llama / mistral / qwen2 / qwen3 / gemma / gemma2 / phi3 × F32 / quantized); quantized logits `max_diff ≲ 1e-3` (tol `2e-3`), F32 `≈ 1e-6` |
+| `ops.v3d` (deployed q6k-pad image) | **39 kernels / 165436 B / md5 `3884187b…`** |
+| `llm` | 715944 B / md5 `373f98fa…` |
+| `kuda_vec_add` | 319112 B / md5 `99f6cc7a…` |
 
 > The trailing `gemma4` synthetic in `--selftest` can print `device alloc failed … rc=2` on a
 > fragmented GPU-physical region (8.5); that is an allocation failure, **not** a kernel correctness
@@ -322,7 +328,7 @@ blob 8836→8196 B, spill=0.
 
 All correctness checks PASS; timings stable to <0.1% across reversed-order repeats.
 
-### 5.4 Decode A/B + kernel-time attribution (small synthetic model)
+### 5.4 q4k affine decode A/B + attribution (historical, before the q6k pad repack)
 
 Model `E=1024 L=4 KV=4 HD=64 FF=4096 V=4096` (0.04 GiB on device, loads reliably), `--pp 16 --tg 127`,
 greedy temp 0, reversed-order passes:
@@ -335,7 +341,7 @@ greedy temp 0, reversed-order passes:
 **+1.2% decode**, consistent with the `--prof` attribution below (gemv q4k is 28.8% of kernel time
 × 5.3% op gain ≈ 1.5%).
 
-`--prof` breakdown (affine image, ≈12.25 s in kernels):
+`--prof` breakdown (affine image, before the q6k pad repack, ≈12.25 s in kernels):
 
 | Category | Share | GB/s | Note |
 |---|---:|---:|---|
@@ -346,34 +352,84 @@ greedy temp 0, reversed-order passes:
 | rmsnorm | 3.9% | — | |
 | add/mul/silu, rope, emb, logits d2h, argmax | <1% each | — | |
 
-### 5.5 q6k optimization — closed, negative result
+### 5.5 q6k 212-byte pad repack — solved (2.47× op, +38% decode)
 
-q6k (gemv q6k 39.3% + lm_head 8.2% ≈ 47% of decode at ~0.43 GB/s, ~2.3× slower per byte than q4k)
-was attacked two ways; **both correct, neither faster**:
+**History (negative results).** q6k (gemv q6k 39.3% + lm_head 8.2% ≈ 47% of decode at ~0.43 GB/s,
+~2.3× slower per byte than q4k) first resisted two in-place attempts: scale-hoist only
+(`s*sum(q*x)`) was neutral (4833.6 ms, 11.17 tok/s), and word-load + funnel realign **regressed**
+0.43 → 0.32 GB/s (6461.4 ms, 9.67 tok/s). Mechanism: Q6_K's super-block stride is **210 B = 2-byte
+aligned** (Q4_K is 144 B = 4-aligned), so whole-word loads over the native layout need a runtime
+funnel realign `(w[q]>>sh)|(w[q+1]<<(32-sh))` whose extra `w[q+1]` load roughly doubles TMU ops.
+The bottleneck is byte-wise TMU loads, not arithmetic — the fix must remove the realignment, not
+factor the math.
 
-| Variant | gemv q6k | GB/s | decode tg126 |
-|---|---|---|---|
-| baseline affine | 4810.0 ms | 0.43 | 11243.2 ms / 11.21 tok/s |
-| scale-hoist only (`s*sum(q*x)`) | 4833.6 ms | 0.43 | 11276.0 ms / 11.17 tok/s (neutral) |
-| word-load + funnel realign | 6461.4 ms | 0.32 | 13133.6 ms / 9.67 tok/s (**regression**) |
+**The fix: repack to a 4-aligned layout.** The engine now repacks every Q6_K tensor at upload
+(`q6k_repack_pad` in `projects/llm/libs/engine/src/llm.c`): each 210-byte block is copied into a
+**212-byte block** (+2 zero bytes). 212 = 4×53, so on the 256-aligned device allocations every
+block stays 4-byte aligned and `ql`/`qh`/scales/`d` all load as whole `uint32` words — no funnel
+shift. Two new portable kernels consume the padded layout: `q6k_gemvw` (gemv) and `q6k_roww`
+(embedding/lm_head row dot), a runtime-bound rolled loop over 4-weight quads with only three quant
+words live at a time (unrolled word-dot bodies spill to TMU scratch on V3D). Cost: +0.95% weight
+bytes. The repack is gated on both kernels being present in the image, and **`LLM_Q6PAD=0` is the
+kill switch** that falls back to the byte-wise baseline kernels (set it via an uploaded script —
+the device shell drops env prefixes, 8.7).
 
-Mechanism: Q6_K's super-block stride is **210 B = 2-byte aligned** (Q4_K is 144 B = 4-aligned), so
-whole-word loads need a runtime funnel realign `(w[q]>>sh)|(w[q+1]<<(32-sh))`; the compiler cannot
-drop the extra `w[q+1]` load → roughly **doubles TMU ops**. The q4k word-load trick does not
-transfer. Hoisting the scale multiply alone is neutral because the bottleneck is the **byte-wise TMU
-loads**, not arithmetic. Both variants passed host differential (`bad=0`) and the device self-test
-before being rejected on perf; the source was reverted to baseline and the affine image stays
-deployed. Real q6k headroom needs fewer TMU ops per byte (vectorized byte unpack or a 4-aligned
-layout repack), not factoring.
+**A kudacc codegen hazard found on the way.** The first pad build passed the host differential and
+sim but failed on the board (selftest 419 PASS / 85 FAIL; `kuda_vec_add` `q6k_gemvw` got 5447.91 vs
+want 501.99 at N=1, K=256). Root cause: **the kudacc V3D portable path drops the sign extension of
+an `(int8_t)` narrowing cast applied to a `uint32` expression** — the extracted scale byte stays
+unsigned. A host fault model treating the scales as unsigned reproduced the device output exactly.
+Signed loads through `(const int8_t*)` pointers are unaffected (the baseline kernel passes).
+Workaround in the kernel: sign-extend arithmetically, `v - ((v & 0x80) << 1)` (`q6k_sc_w` in
+`q6k_gemv.cu`). See 8.7; any new portable kernel extracting signed sub-word fields from word loads
+must avoid narrowing signed casts and must be checked on the real V3D backend.
+
+**Verification chain (all on the fixed build).** Host differential `bad=0` (worst row rel
+9.2e-5); per-kernel image diff vs the affine baseline: `differing=2` — only the two added kernels,
+all 37 baseline kernels byte-identical; `verify_v3d` all-validated, `q6k_gemvw` blob 4324 B /
+`q6k_roww` 4428 B, **spill = 0 B** both; `kuda_vec_add` gained 15 differential cases for the twins
+(11 `q6k_gemvw` + 4 `q6k_roww`) — all OK, `RASPI5 V3D KUDA vec_add PASS`; `llm --selftest`
+**504 PASS / 0 FAIL** — identical to the pad-off run and to the affine baseline binary+image
+(the trailing gemma4 alloc note appears in all three, pre-existing).
+
+**A/B bench (same binary + image, ABBA order OFF/ON/ON/OFF via `LLM_Q6PAD`):**
+
+| Pass | gemv q6k us/call | GB/s | lm_head us/call | pp16 tok/s | tg126 tok/s |
+|---|---:|---:|---:|---:|---:|
+| OFF1 | 4236.01 | 0.43 | 7913.78 | 15.82 | 11.18 |
+| **ON1** | **1743.60** | **1.06** | **3242.38** | **23.33** | **15.46** |
+| ON2 | 1743.55 | 1.06 | 3246.55 | 23.32 | 15.47 |
+| OFF2 | 4236.30 | 0.43 | 7899.18 | 15.78 | 11.18 |
+
+- **gemv q6k 2.47× faster** (1136 calls, 4812 → 1981 ms), lm_head 2.44× (127 calls, 1005 → 412 ms);
+  **decode +38%** (11.18 → 15.46 tok/s), **prefill +47%** (15.8 → 23.33 tok/s).
+- The q4k control is flat at **0.97 GB/s in all four passes** — the gain is isolated to q6k.
+- `--prof` GB/s counts the padded bytes (+0.95%), so the payload rate is ~1.05 GB/s — q6k now
+  streams at the same per-byte rate as q4k.
+
+`--prof` breakdown (pad ON, ≈8.83 s in kernels):
+
+| Category | Share | GB/s | Note |
+|---|---:|---:|---|
+| gemv q4k | **40.1%** | 0.97 | now the dominant cost |
+| attention | 26.6% | — | next-largest non-streaming target |
+| gemv q6k | 22.4% | 1.06 | was 39.3% @ 0.43 |
+| rmsnorm | 5.4% | — | |
+| lm_head | 4.7% | 1.07 | was 8.2% @ 0.44 |
+| add/mul/silu, rope, emb, logits d2h, argmax | <1% each | — | |
+
+The pad image (39 kernels) is the deployed default; the affine q4k factoring of §5.3–5.4 is
+unchanged inside it.
 
 ### 5.6 Context: raspi5 vs 8gen3
 
 A 1B-shaped synthetic (V=8192) decoded at **~1.0 tok/s on raspi5** vs **~55 tok/s on 8gen3**
 (Llama-3.2-1B Q4_K_M, wiki ch. 28). The gap decomposes into ~6× irreducible hardware bandwidth
-(~9 GB/s V3D vec_add vs ~56 GB/s Adreno) plus ~10× unfinished kernel optimization (q4k effective
-~1.0 GB/s against the ~9 GB/s bus ceiling). A fully optimized raspi5 is projected at **~14 tok/s**
-on that shape — a projection, not a measurement; the full 1B decode A/B is blocked by the
-large-allocation freeze (8.5), so the reproducible benchmark in 5.3–5.4 uses the small model.
+(~9 GB/s V3D vec_add vs ~56 GB/s Adreno) plus ~10× unfinished kernel optimization (q4k and — since
+the pad repack — q6k both effective ~1.0 GB/s against the ~9 GB/s bus ceiling). A fully optimized
+raspi5 is projected at **~14 tok/s** on that shape — a projection, not a measurement; the full 1B
+decode A/B is blocked by the large-allocation freeze (8.5), so the reproducible benchmark in
+5.3–5.5 uses the small model (whose decode already reaches 15.46 tok/s after the q6k pad repack).
 
 ---
 
@@ -399,33 +455,40 @@ numbers, and never compare across clock settings. Mind thermals and stability wh
 
 The reproducible way to attribute a decode change to one kernel:
 
-1. **Feature-scoped correctness gate** — host differential on the edited `q6k_row_dot`/`q4k_quad_dot`
-   body (random blocks, both alignments) → `bad=0`; then on-device `llm --selftest` → 0 FAIL.
+1. **Feature-scoped correctness gate** — host differential on the edited kernel body (random
+   blocks, both alignments) → `bad=0`; then the on-board **kernel differential**
+   (`kuda_vec_add`, CPU references — catches V3D codegen hazards the host/sim cannot, 8.7);
+   then on-device `llm --selftest` → 0 FAIL.
 2. **Codegen-isolation proof** — build the image, per-kernel diff vs the baseline image; require
-   `differing=1` and `spill=0` for the touched kernel (a source edit can perturb unrelated kernels).
+   that only the touched/added kernels differ and `spill=0` (a source edit can perturb unrelated
+   kernels).
 3. **Deploy before run** — `scp` the image to `/lib/kuda/ops.v3d`, confirm md5 on the board.
 4. **Warmup + reversed order** — run optimized→baseline→optimized→baseline; treat <0.1% op-level
    drift as noise.
 5. **If optimized is slower, locate the mechanism and restructure or revert** — do not ship a
-   regression (the q6k word-load variant was reverted exactly this way).
+   regression (the 210 B word-load variant was reverted exactly this way; the 212 B pad repack
+   then removed the mechanism and shipped, 5.5).
 
 ---
 
 ## 7. Artifacts, backups and on-board verification
 
 - Host backups: `.tmp/q6k_gemv.cu.bak` (baseline q6k source, md5 `559773f4…`),
-  `.tmp/ops_affine.v3d` (deployed baseline image, md5 `2c98bbce…`), `.tmp/ops_preaffine.v3d`
-  (md5 `77f5d651…`); host differential harness `.tmp/q6k_host_diff.c`.
+  `.tmp/ops_affine.v3d` (affine baseline image, md5 `2c98bbce…`), `.tmp/ops_preaffine.v3d`
+  (md5 `77f5d651…`), `.tmp/ops_q6pad.v3d` (deployed pad image, md5 `3884187b…`); host
+  differential harnesses `.tmp/q6k_host_diff.c` / `.tmp/q6pad_host_diff.c`, fault-model probe
+  `.tmp/q6pad_fault.c` (reproduces the int8-cast hazard, 8.7).
 - Device helpers: `.tmp/dscp9.sh` (scp), `.tmp/rsh15.py` (25 s) / `.tmp/rsh15_long.py` (280 s),
   `.tmp/v3d_diff.py` (per-kernel image diff).
 
 | Item | Status | Evidence |
 |---|---|---|
 | V3D backend probed | ✅ confirmed on board | `kuda_vec_add` prints `device: VideoCore VII (V3D 7.1)` → `RASPI5 V3D KUDA vec_add PASS` |
-| ops.v3d loads + 14-family self-test | ✅ confirmed on board | `llm --selftest` 0 FAIL / 489 PASS |
+| ops.v3d loads + 14-family self-test | ✅ confirmed on board | `llm --selftest` 0 FAIL / 504 PASS |
 | q4k affine op gain | ✅ confirmed on board | reversed-order `perf_q4k_gemv` +5.3% / +5.1% / +3.7% |
 | q4k affine decode gain | ✅ confirmed on board | small-model tg126 11.07→11.20 tok/s (+1.2%) |
-| q6k speedup | ❌ negative, reverted | word-load regressed 0.43→0.32 GB/s; scale-hoist neutral (5.5) |
+| q6k pad-repack speedup | ✅ confirmed on board, deployed | ABBA via `LLM_Q6PAD`: gemv q6k 0.43→1.06 GB/s (2.47×), decode 11.18→15.46 tok/s (+38%), prefill 15.8→23.33 tok/s; q4k control flat (5.5) |
+| kudacc int8 narrowing-cast hazard | ✅ root-caused + worked around | unsigned-scale fault model matches the device exactly; `q6k_sc_w` arithmetic sign-extend; 15 new `kuda_vec_add` cases (5.5, 8.7) |
 | SD flash + serial boot this session | ⏳ not re-run | board reached over SSH; flow follows wiki ch. 14 + makesd.sh |
 | full 1B-model decode A/B | ⏳ blocked | ≥0.3 GB contiguous load freezes the board (8.5) |
 
@@ -448,6 +511,9 @@ The reproducible way to attribute a decode change to one kernel:
   `aarch64-none-elf-objdump -d <bin> | grep '<new symbol>'`.
 - **`make sd` packed an old system**: `make sd` reads `FINAL_DIR` (`build_aarch64/`), not the
   per-directory `rootfs/`. Re-run `make -C system x` (or `final`) then `make sd`; compare mtimes.
+- **`kuda.h: No such file or directory` building the kuda tests by hand**: `make.inc` sets
+  `ewokos=~/work/ewokos` and the tilde does not expand after `-I`. Pass an absolute path on the
+  make command line: `make ... ewokos=/absolute/path/to/ewokos test`.
 
 ### 8.2 SD card / firmware
 
@@ -503,7 +569,25 @@ The reproducible way to attribute a decode change to one kernel:
 - **Absolute numbers across boots / clock settings**: re-run the bandwidth bench after any
   `config.txt` change; never compare across `gpu_freq` settings.
 - **Single-sample deltas**: a one-off decode slowdown is an observation, not a conclusion — confirm
-  with reversed-order repeats (the q4k +1.2% and q6k neutral results were both repeated).
+  with reversed-order repeats (the q4k +1.2% and the q6k pad +38% results were both repeated).
+
+### 8.7 kudacc V3D codegen hazard + device-shell quirks
+
+- **`(int8_t)` narrowing casts lose sign extension on the V3D path.** A cast like
+  `(int8_t)((word >> (8*i)) & 0xffu)` compiles correctly as host C / sim but the kudacc V3D
+  portable path keeps the byte **unsigned** — silently wrong numerics on the board only
+  (q6k pad kernels: selftest 419/85, `q6k_gemvw` off by ~10×). Signed loads through
+  `(const int8_t*)` pointers are fine. **Workaround**: sign-extend arithmetically,
+  `v - ((v & 0x80) << 1)`. **Detection**: host sim cannot catch this — run the on-board kernel
+  differential (`kuda_vec_add` vs its CPU references) before the `llm --selftest` gate; a host
+  fault model (`.tmp/q6pad_fault.c`) that treats the bytes as unsigned reproducing the device
+  output exactly is the confirmation (5.5).
+- **Env prefixes are dropped**: `LLM_Q6PAD=0 /bin/llm …` runs with the variable *unset* (empty
+  output or baseline behavior). `bash -c '…'` is also unreliable — the device shell mangles the
+  quotes (`unexpected EOF while looking for matching '`). **Write the env export + command into a
+  script file, `scp` it to `/tmp`, and run `bash /tmp/x.sh`.**
+- **One plain command per remote call**: `&&` chains, redirects and quoted grep args get mangled
+  by the device shell; keep each rsh invocation a single plain command.
 
 ---
 

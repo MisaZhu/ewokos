@@ -298,7 +298,8 @@ spill 尺寸），以及纯 compute 的 QPU 程序 blob。镜像由 **kudacc 自
 （`kudacc --target raspi5`，见 [31.2](31-kudacc.zh.md)）：同一份
 `ops/*.cu` 源码，经共享 `pglcompiler` 前端与本机的 `v3dcompiler`
 （NIR → V3D 7.1 QPU）。超出 V3D CL 子集的 kernel（共享内存、warp shuffle、
->4 个指针、>256 线程）在编译期带明确提示被略去——出货镜像含 37 个 kernel。
+>4 个指针、>256 线程）在编译期带明确提示被略去——出货镜像含 39 个 kernel
+（37 核基础集，加上两个 q6k pad 布局整字加载孪生核 `q6k_gemvw`/`q6k_roww`）。
 
 **发射：同步，带 grid 折叠。** 与 Adreno 的延迟 ring 不同，V3D CSD 引擎
 是同步提交/等待引擎——每次 `g2d_cl_dispatch` 都跑到底，且本机的 `bsp_cl`
@@ -323,12 +324,16 @@ graph 回调已填充：回放走同一条 `v3d_launch` dispatch
 （[32](32-kuda-graph.zh.md)）。
 
 **已板级验证。** `/bin/kuda_vec_add` 把子集算子集与独立 CPU 参照对拍
-（结尾 `RASPI5 V3D KUDA vec_add PASS`），`/bin/kuda_graph` 打印
+——含 q6k pad 整字加载孪生核的 15 个差分用例（结尾
+`RASPI5 V3D KUDA vec_add PASS`），`/bin/kuda_graph` 打印
 `RASPI5_V3D_GRAPH_OK`，`projects/llm` 已在同一镜像上跑 GGUF 推理：
-`llm --selftest` 在 14 个模型家族上 **0 FAIL / 489 PASS**，小合成模型
-解码约 11.2 tok/s。流式 `vec_add` 实测约 8.99 GB/s，对照约 9.9 GB/s 的
-TMU 上限。构建/SD/上板流程与完整测量日志（含 q4k 整字加载 + affine
-因子分解的 A/B，以及已关闭的 q6k 阴性结果）见
+`llm --selftest` 在 14 个模型家族上 **0 FAIL / 504 PASS**。引擎在上传时把
+Q6_K 权重重排为 212 字节 4 对齐块布局（`LLM_Q6PAD=0` 可回退），q6k 整字
+加载核因此流式达 **1.06 GB/s，对逐字节的 0.43**——小合成模型解码现约
+**15.5 tok/s**（原约 11.2，+38%），prefill 约 23.3 tok/s。流式 `vec_add`
+实测约 8.99 GB/s，对照约 9.9 GB/s 的 TMU 上限。构建/SD/上板流程与完整
+测量日志（q4k 整字加载 + affine 因子分解的 A/B，以及 q6k 212 字节 pad
+重排）见
 [raspi5 KUDA 分步指南](../benchmark/raspi5-kuda-step-by-step.zh.md)。
 
 ## 28.7 动手试试

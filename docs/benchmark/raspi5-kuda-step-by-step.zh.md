@@ -13,7 +13,8 @@
   `bcm2712` 设备树）在 FAT32 分区上引导，随后把我们的内核以 `kernel8.img` 之名加载到 `0x80000`
   （`kernel/config.mk`）。第 3 章据此编写。
 - 第 5 章数字来自 **2026-12-16 在运行中的板子上的实测**（代码基线 hardwares `859947b` /
-  projects `9ef0cc98`），经 SSH `192.168.0.15` 访问。第 3–4 章的 SD 卡 / 串口启动流程依据 wiki 第 14 章
+  projects `9ef0cc98`，加上同日 §5.5 的 q6k pad 重排改动），经 SSH `192.168.0.15` 访问。
+  第 3–4 章的 SD 卡 / 串口启动流程依据 wiki 第 14 章
   （[14-raspi-image.zh.md](../wiki/14-raspi-image.zh.md)）与 [tools/makesd.sh](../../tools/makesd.sh)；
   第 5 章所用板子已刷好系统、通过网络访问，故本次未重跑的刷机步骤标注 **【待新卡验证】**。
 - GPU 核是 **由自研 `kudacc` 编译的可移植 V3D QPU 镜像（`ops.v3d`）**（wiki 第 31 章），既不是 nvcc
@@ -95,7 +96,8 @@ projects/kudacc/bin/kudacc --target raspi5 -o /tmp/ops.v3d projects/kuda/scripts
 镜像是 `KVD7` 容器（魔数 `0x3744564b`）；raspi5 载荷是 V3D QPU 核表。要证明改动**只隔离到一个核**
 （第 5 章用的 A/B 纪律），应逐核 diff 两个镜像——blob 字节、spill 字节、代码是否相同——而不是只信
 源码 diff。本次用的辅助脚本会打印 `kernel / blobA / blobB / spillA / spillB / code` 与 `differing=N`
-计数；目标是所改核 `differing=1` 且 `spill=0`。
+计数；目标是**只有所改/新增的核不同**（单核改动 `differing=1`，新增两个 q6k pad 孪生核则
+`differing=2`）且 `spill=0`。
 
 ### 2.3 打包 rootfs 镜像（`make sd`）
 
@@ -244,8 +246,9 @@ switchroot: bootfs pid=... /boot
 `device: VideoCore VII (V3D 7.1)`，以 `RASPI5 V3D KUDA vec_add PASS` 结束。
 
 ```sh
-# 正确性 + 性能：47 项检查（vec_add / eltwise / rope / gelu / q4k / q6k / q8_0 / q4_0 /
-# silu_mul / rope_qk），随后 perf_vec_add、perf_q4k_gemv、perf_copy_latency。
+# 正确性 + 性能：61 项检查（vec_add / eltwise / rope / gelu / q4k / q6k / q6k pad 整字加载
+# 孪生核 q6k_gemvw+q6k_roww / q8_0 / q4_0 / silu_mul / rope_qk），随后 perf_vec_add、
+# perf_q4k_gemv、perf_copy_latency。
 /bin/kuda_vec_add                       # 默认 /lib/kuda/ops.v3d
 /bin/kuda_vec_add /lib/kuda/ops.v3d     # 显式镜像路径（argv[1]）
 
@@ -264,7 +267,9 @@ switchroot: bootfs pid=... /boot
   `prompt 16 tokens + 127 new > ctx 128` 中止；用 `CTX=256` 合成让 `pp16+tg127` 放得下。
   省略 `--ctx` 会自动取 `pp+tg+64`（这里 =207）。
 - `--prof` 打印按类别的核时占比（rmsnorm / attention / gemv q4k / gemv q6k / lm_head / …），
-  权重流式类别带 GB/s——即 5.4 的归因表。
+  权重流式类别带 GB/s——即 5.4–5.5 的归因表。
+- **`LLM_Q6PAD=0` 关闭 q6k pad 重排**（§5.5），回退到逐字节 q6k 核——A/B 的开关。设备 shell 会
+  丢弃 `VAR=x cmd` 前缀，须经上传脚本设置（8.7）。
 - 板上诊断用 **`slog`** 而非 `klog`，且**没有 `/proc/meminfo`**（这是 EwokOS，不是 Linux）；见 8.5。
 
 ---
@@ -276,10 +281,10 @@ switchroot: bootfs pid=... /boot
 | 检查 | 预期 |
 |---|---|
 | `kuda_vec_add /lib/kuda/ops.v3d` | 全部检查 OK，以 `RASPI5 V3D KUDA vec_add PASS` 结束，无 `mismatch` |
-| `llm --selftest /lib/kuda/ops.v3d` | **0 FAIL / 489 PASS**，14 族（llama / mistral / qwen2 / qwen3 / gemma / gemma2 / phi3 × F32 / 量化）；量化 logits `max_diff ≈ 1.6e-5 … 2.5e-5`（容差 `2e-3`），F32 `≈ 1e-6` |
-| `ops.v3d`（部署的 affine 镜像） | **37 核 / 155516 B / md5 `2c98bbce…`** |
-| `llm` | 713200 B / md5 `49f7f543…` |
-| `kuda_vec_add` | 313200 B / md5 `e8e08450…` |
+| `llm --selftest /lib/kuda/ops.v3d` | **0 FAIL / 504 PASS**，14 族（llama / mistral / qwen2 / qwen3 / gemma / gemma2 / phi3 × F32 / 量化）；量化 logits `max_diff ≲ 1e-3`（容差 `2e-3`），F32 `≈ 1e-6` |
+| `ops.v3d`（部署的 q6k-pad 镜像） | **39 核 / 165436 B / md5 `3884187b…`** |
+| `llm` | 715944 B / md5 `373f98fa…` |
+| `kuda_vec_add` | 319112 B / md5 `99f6cc7a…` |
 
 > `--selftest` 末尾的 `gemma4` 合成在 GPU 物理区碎片化时可能打印 `device alloc failed … rc=2`（8.5）；
 > 那是分配失败，**不是**核正确性失败——看 14 族的 PASS/FAIL 集合，别看末尾那次加载。
@@ -309,7 +314,7 @@ CSD 建立成本主导；组多 = TMU 流式天花板。这 ~9–10 GB/s 就是�
 
 正确性全 PASS；反序复跑计时稳定到 <0.1%。
 
-### 5.4 Decode A/B + 核时归因（小型合成模型）
+### 5.4 q4k affine decode A/B + 归因（历史，q6k pad 重排之前）
 
 模型 `E=1024 L=4 KV=4 HD=64 FF=4096 V=4096`（设备上 0.04 GiB，可靠加载），`--pp 16 --tg 127`，
 greedy temp 0，反序复跑：
@@ -321,7 +326,7 @@ greedy temp 0，反序复跑：
 
 **+1.2% decode**，与下面 `--prof` 归因一致（gemv q4k 占核时 28.8% × 5.3% 算子增益 ≈ 1.5%）。
 
-`--prof` 分解（affine 镜像，核内 ≈12.25 s）：
+`--prof` 分解（affine 镜像，q6k pad 重排之前，核内 ≈12.25 s）：
 
 | 类别 | 占比 | GB/s | 备注 |
 |---|---:|---:|---|
@@ -332,30 +337,73 @@ greedy temp 0，反序复跑：
 | rmsnorm | 3.9% | — | |
 | add/mul/silu、rope、emb、logits d2h、argmax | 各 <1% | — | |
 
-### 5.5 q6k 优化——关闭，负面结果
+### 5.5 q6k 212 字节 pad 重排——已解决（算子 2.47×，decode +38%）
 
-q6k（gemv q6k 39.3% + lm_head 8.2% ≈ decode 的 47%，~0.43 GB/s，每字节比 q4k 慢 ~2.3×）
-试了两条路；**都正确，都不更快**：
+**历史（负面结果）。** q6k（gemv q6k 39.3% + lm_head 8.2% ≈ decode 的 47%，~0.43 GB/s，每字节比
+q4k 慢 ~2.3×）最初两条原地尝试都失败：仅提 scale（`s*sum(q*x)`）中性（4833.6 ms，11.17 tok/s）；
+整字加载 + funnel 重对齐**回退** 0.43 → 0.32 GB/s（6461.4 ms，9.67 tok/s）。机理：Q6_K 超块步长
+**210 B = 2 字节对齐**（Q4_K 是 144 B = 4 对齐），在原布局上整字加载需运行时 funnel 重对齐
+`(w[q]>>sh)|(w[q+1]<<(32-sh))`，额外的 `w[q+1]` 加载使 TMU 操作约翻倍。瓶颈是逐字节 TMU 加载而非
+算术——解法必须消掉重对齐，而不是因式分解。
 
-| 变体 | gemv q6k | GB/s | decode tg126 |
-|---|---|---|---|
-| 基线 affine | 4810.0 ms | 0.43 | 11243.2 ms / 11.21 tok/s |
-| 仅提 scale（`s*sum(q*x)`） | 4833.6 ms | 0.43 | 11276.0 ms / 11.17 tok/s（中性） |
-| 整字加载 + funnel 重对齐 | 6461.4 ms | 0.32 | 13133.6 ms / 9.67 tok/s（**回退**） |
+**解法：重排到 4 对齐布局。** 引擎现在在上传时重排每个 Q6_K 张量（`projects/llm/libs/engine/src/llm.c`
+的 `q6k_repack_pad`）：每个 210 字节块拷成 **212 字节块**（补 2 个零字节）。212 = 4×53，在 256 对齐的
+设备分配上每个块都保持 4 字节对齐，`ql`/`qh`/scales/`d` 全部按整 `uint32` 字加载——无需 funnel 移位。
+两个新的可移植核消费 pad 布局：`q6k_gemvw`（gemv）与 `q6k_roww`（embedding/lm_head 行点积），
+运行时定界的滚动循环按 4 权重 quad 走，同一时刻只有 3 个量化字存活（展开的整字点积体在 V3D 上会
+spill 到 TMU scratch）。代价：权重字节 +0.95%。重排以两个核都在镜像中为门，且 **`LLM_Q6PAD=0` 是
+开关**，回退到逐字节基线核（须经上传脚本设置——设备 shell 丢弃 env 前缀，8.7）。
 
-机理：Q6_K 超块步长 **210 B = 2 字节对齐**（Q4_K 是 144 B = 4 对齐），整字加载需运行时 funnel
-重对齐 `(w[q]>>sh)|(w[q+1]<<(32-sh))`；编译器丢不掉额外的 `w[q+1]` 加载 → TMU 操作约**翻倍**。
-q4k 的整字加载技巧迁移不过来。仅提 scale 乘法是中性的，因为瓶颈是**逐字节 TMU 加载**而非算术。
-两个变体都先过了主机差分（`bad=0`）与板上自检，再因性能被否；源码回退到基线，affine 镜像保持部署。
-q6k 真正的余量在于减少每字节 TMU 操作（向量化字节解包，或 4 对齐的布局重排），而非因式分解。
+**顺带发现一个 kudacc codegen 隐患。** 第一版 pad 构建过了主机差分与 sim，却在板上失败
+（selftest 419 PASS / 85 FAIL；`kuda_vec_add` `q6k_gemvw` N=1, K=256 得 5447.91 对期望 501.99）。
+根因：**kudacc V3D 可移植路径丢掉作用于 `uint32` 表达式的 `(int8_t)` 窄化 cast 的符号扩展**——
+取出的 scale 字节保持无符号。把 scale 当无符号的主机故障模型精确复现了设备输出。经
+`(const int8_t*)` 指针的有符号加载不受影响（基线核通过）。核内绕过：算术符号扩展
+`v - ((v & 0x80) << 1)`（`q6k_gemv.cu` 的 `q6k_sc_w`）。见 8.7；任何从整字加载提取有符号亚字字段的新
+可移植核都必须避开窄化有符号 cast，并在真实 V3D 后端上验证。
+
+**验证链（全部在修复后的构建上）。** 主机差分 `bad=0`（最差行相对误差 9.2e-5）；对 affine 基线
+逐核镜像 diff：`differing=2`——只有两个新增核，37 个基线核逐字节相同；`verify_v3d` 全部通过，
+`q6k_gemvw` blob 4324 B / `q6k_roww` 4428 B，两者 **spill = 0 B**；`kuda_vec_add` 为孪生核新增 15 个
+差分用例（11 个 `q6k_gemvw` + 4 个 `q6k_roww`）——全 OK，`RASPI5 V3D KUDA vec_add PASS`；
+`llm --selftest` **504 PASS / 0 FAIL**——与关 pad 运行及 affine 基线二进制+镜像完全一致
+（末尾 gemma4 分配提示三者都有，属既有问题）。
+
+**A/B 基准（同一二进制 + 镜像，经 `LLM_Q6PAD` 按 ABBA 顺序 OFF/ON/ON/OFF）：**
+
+| 轮次 | gemv q6k us/call | GB/s | lm_head us/call | pp16 tok/s | tg126 tok/s |
+|---|---:|---:|---:|---:|---:|
+| OFF1 | 4236.01 | 0.43 | 7913.78 | 15.82 | 11.18 |
+| **ON1** | **1743.60** | **1.06** | **3242.38** | **23.33** | **15.46** |
+| ON2 | 1743.55 | 1.06 | 3246.55 | 23.32 | 15.47 |
+| OFF2 | 4236.30 | 0.43 | 7899.18 | 15.78 | 11.18 |
+
+- **gemv q6k 快 2.47×**（1136 次调用，4812 → 1981 ms），lm_head 2.44×（127 次，1005 → 412 ms）；
+  **decode +38%**（11.18 → 15.46 tok/s），**prefill +47%**（15.8 → 23.33 tok/s）。
+- q4k 对照组四轮都平在 **0.97 GB/s**——增益隔离在 q6k。
+- `--prof` 的 GB/s 计入 pad 字节（+0.95%），故有效载荷速率 ~1.05 GB/s——q6k 现在与 q4k 每字节同速。
+
+`--prof` 分解（pad ON，核内 ≈8.83 s）：
+
+| 类别 | 占比 | GB/s | 备注 |
+|---|---:|---:|---|
+| gemv q4k | **40.1%** | 0.97 | 现为最大成本 |
+| attention | 26.6% | — | 次大的非流式目标 |
+| gemv q6k | 22.4% | 1.06 | 原 39.3% @ 0.43 |
+| rmsnorm | 5.4% | — | |
+| lm_head | 4.7% | 1.07 | 原 8.2% @ 0.44 |
+| add/mul/silu、rope、emb、logits d2h、argmax | 各 <1% | — | |
+
+pad 镜像（39 核）为部署默认；§5.3–5.4 的 q4k affine 分解在其中保持不变。
 
 ### 5.6 背景：raspi5 对比 8gen3
 
 1B 形状合成模型（V=8192）在 **raspi5 上 ~1.0 tok/s**，而 **8gen3 上 ~55 tok/s**
 （Llama-3.2-1B Q4_K_M，wiki 第 28 章）。差距分解为 ~6× 不可约硬件带宽（~9 GB/s V3D vec_add vs
-~56 GB/s Adreno）加 ~10× 未完成的核优化（q4k 有效 ~1.0 GB/s 对 ~9 GB/s 总线天花板）。完全优化后的
-raspi5 在该形状上**预计 ~14 tok/s**——是预估，不是实测；完整 1B decode A/B 被大分配冻结（8.5）挡住，
-故 5.3–5.4 的可复现基准用小型模型。
+~56 GB/s Adreno）加 ~10× 未完成的核优化（q4k 与——pad 重排之后——q6k 有效均 ~1.0 GB/s 对
+~9 GB/s 总线天花板）。完全优化后的 raspi5 在该形状上**预计 ~14 tok/s**——是预估，不是实测；
+完整 1B decode A/B 被大分配冻结（8.5）挡住，故 5.3–5.5 的可复现基准用小型模型
+（其 decode 在 q6k pad 重排后已达 15.46 tok/s）。
 
 ---
 
@@ -379,31 +427,36 @@ Pi 5 的 GPU 频率 / 电压在 `config.txt` `[pi5]` 里设置：
 
 把一次 decode 变化归因到单个核的可复现做法：
 
-1. **特性范围正确性门**——对改动的 `q6k_row_dot`/`q4k_quad_dot` 体做主机差分（随机块、两种对齐）
-   → `bad=0`；再板上 `llm --selftest` → 0 FAIL。
-2. **codegen 隔离证明**——构建镜像，逐核 diff 对基线镜像；要求所改核 `differing=1` 且 `spill=0`
+1. **特性范围正确性门**——对改动的核体做主机差分（随机块、两种对齐）→ `bad=0`；再跑板上
+   **核差分**（`kuda_vec_add` 对 CPU 参考——能抓住主机/sim 抓不到的 V3D codegen 隐患，8.7）；
+   再板上 `llm --selftest` → 0 FAIL。
+2. **codegen 隔离证明**——构建镜像，逐核 diff 对基线镜像；要求只有所改/新增的核不同且 `spill=0`
    （一处源码编辑可能扰动无关核）。
 3. **先部署再跑**——`scp` 镜像到 `/lib/kuda/ops.v3d`，板上确认 md5。
 4. **预热 + 反序**——跑 优化→基线→优化→基线；算子级 <0.1% 漂移当噪声。
-5. **若优化更慢，定位机理并重构或回退**——不上线回退（q6k 整字加载变体正是这样回退的）。
+5. **若优化更慢，定位机理并重构或回退**——不上线回退（210 B 整字加载变体正是这样回退的；
+   212 B pad 重排随后消掉了该机理并上线，5.5）。
 
 ---
 
 ## 7. 产物、备份与板上验证
 
 - 主机备份：`.tmp/q6k_gemv.cu.bak`（基线 q6k 源码，md5 `559773f4…`）、
-  `.tmp/ops_affine.v3d`（部署的基线镜像，md5 `2c98bbce…`）、`.tmp/ops_preaffine.v3d`
-  （md5 `77f5d651…`）；主机差分 harness `.tmp/q6k_host_diff.c`。
+  `.tmp/ops_affine.v3d`（affine 基线镜像，md5 `2c98bbce…`）、`.tmp/ops_preaffine.v3d`
+  （md5 `77f5d651…`）、`.tmp/ops_q6pad.v3d`（部署的 pad 镜像，md5 `3884187b…`）；主机差分
+  harness `.tmp/q6k_host_diff.c` / `.tmp/q6pad_host_diff.c`，故障模型探针 `.tmp/q6pad_fault.c`
+  （复现 int8 cast 隐患，8.7）。
 - 设备辅助：`.tmp/dscp9.sh`（scp）、`.tmp/rsh15.py`（25 s）/ `.tmp/rsh15_long.py`（280 s）、
   `.tmp/v3d_diff.py`（逐核镜像 diff）。
 
 | 项 | 状态 | 证据 |
 |---|---|---|
 | V3D 后端探测 | ✅ 板上确认 | `kuda_vec_add` 打印 `device: VideoCore VII (V3D 7.1)` → `RASPI5 V3D KUDA vec_add PASS` |
-| ops.v3d 加载 + 14 族自检 | ✅ 板上确认 | `llm --selftest` 0 FAIL / 489 PASS |
+| ops.v3d 加载 + 14 族自检 | ✅ 板上确认 | `llm --selftest` 0 FAIL / 504 PASS |
 | q4k affine 算子增益 | ✅ 板上确认 | 反序 `perf_q4k_gemv` +5.3% / +5.1% / +3.7% |
 | q4k affine decode 增益 | ✅ 板上确认 | 小模型 tg126 11.07→11.20 tok/s（+1.2%） |
-| q6k 加速 | ❌ 负面，已回退 | 整字加载回退 0.43→0.32 GB/s；仅提 scale 中性（5.5） |
+| q6k pad 重排加速 | ✅ 板上确认，已部署 | 经 `LLM_Q6PAD` ABBA：gemv q6k 0.43→1.06 GB/s（2.47×），decode 11.18→15.46 tok/s（+38%），prefill 15.8→23.33 tok/s；q4k 对照持平（5.5） |
+| kudacc int8 窄化 cast 隐患 | ✅ 已定位根因 + 绕过 | 无符号 scale 故障模型精确匹配设备；`q6k_sc_w` 算术符号扩展；`kuda_vec_add` 新增 15 用例（5.5、8.7） |
 | 本次 SD 刷机 + 串口启动 | ⏳ 未重跑 | 板子经 SSH 访问；流程依 wiki 第 14 章 + makesd.sh |
 | 完整 1B 模型 decode A/B | ⏳ 受阻 | ≥0.3 GB 连续加载冻结板子（8.5） |
 
@@ -424,6 +477,9 @@ Pi 5 的 GPU 频率 / 电压在 `config.txt` `[pi5]` 里设置：
   用 `aarch64-none-elf-objdump -d <bin> | grep '<新符号>'` 确认。
 - **`make sd` 打了旧系统**：`make sd` 读 `FINAL_DIR`（`build_aarch64/`），不是逐目录 `rootfs/`。
   重跑 `make -C system x`（或 `final`）再 `make sd`；比 mtime。
+- **手动编 kuda 测试报 `kuda.h: No such file or directory`**：`make.inc` 里
+  `ewokos=~/work/ewokos`，波浪号在 `-I` 后不展开。在 make 命令行传绝对路径：
+  `make ... ewokos=/绝对路径/ewokos test`。
 
 ### 8.2 SD 卡 / 固件
 
@@ -472,8 +528,22 @@ Pi 5 的 GPU 频率 / 电压在 `config.txt` `[pi5]` 里设置：
 - **所有核一致变慢 = 平台状态**，不是代码：重跑 `kuda_vec_add` 看 `vec_add` GB/s（健康 ~9 GB/s），
   再信 decode 数字。
 - **跨启动 / 跨时钟设置的绝对数字**：任何 `config.txt` 改动后重跑带宽基准；绝不跨 `gpu_freq` 比较。
-- **单样本差值**：一次性 decode 变慢是观察，不是结论——用反序复跑确认（q4k +1.2% 与 q6k 中性
-  都复跑过）。
+- **单样本差值**：一次性 decode 变慢是观察，不是结论——用反序复跑确认（q4k +1.2% 与 q6k pad
+  +38% 都复跑过）。
+
+### 8.7 kudacc V3D codegen 隐患 + 设备 shell 怪癖
+
+- **`(int8_t)` 窄化 cast 在 V3D 路径丢符号扩展。** `(int8_t)((word >> (8*i)) & 0xffu)` 这类 cast
+  在主机 C / sim 里编译正确，但 kudacc V3D 可移植路径让该字节保持**无符号**——只在板上数值悄悄
+  出错（q6k pad 核：selftest 419/85，`q6k_gemvw` 偏差 ~10×）。经 `(const int8_t*)` 指针的有符号
+  加载没问题。**绕过**：算术符号扩展 `v - ((v & 0x80) << 1)`。**检测**：主机 sim 抓不到——先跑
+  板上核差分（`kuda_vec_add` 对 CPU 参考）再过 `llm --selftest` 门；把字节当无符号的主机故障模型
+  （`.tmp/q6pad_fault.c`）精确复现设备输出即为确证（5.5）。
+- **env 前缀被丢弃**：`LLM_Q6PAD=0 /bin/llm …` 运行时变量*未设置*（空输出或基线行为）。
+  `bash -c '…'` 也不可靠——设备 shell 弄乱引号（`unexpected EOF while looking for matching '`）。
+  **把 env export + 命令写进脚本文件，`scp` 到 `/tmp`，跑 `bash /tmp/x.sh`。**
+- **每次远程调用一条纯命令**：`&&` 链、重定向、带引号的 grep 参数都会被设备 shell 弄乱；
+  每次 rsh 调用只发一条纯命令。
 
 ---
 

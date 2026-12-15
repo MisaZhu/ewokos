@@ -17,10 +17,11 @@
 > §31.9），并驱动连贯的 LLM 解码约 19 tok/s；在 Adreno 690（q8b）上编译与
 > 加载器契约已验证，但设备的数值对拍仍受硬件限制。V3D 后端
 > （`kudacc-v3d`，`--target raspi5`）把适配 V3D CSD CL 路径的子集
-> （≤4 个 SSBO 指针、无共享内存、无 shuffle、≤256 线程）编译成 37 kernel
+> （≤4 个 SSBO 指针、无共享内存、无 shuffle、≤256 线程）编译成 39 kernel
 > 的 `ops.v3d` 镜像，并**已在 raspi5 上板级验证**：板上正确性套件通过，
-> `llm --selftest` 在 14 个模型家族上 0 FAIL / 489 PASS，量化 LLM 解码
-> 已跑在编译产物上（§31.7）。RV64+RVV 后端
+> `llm --selftest` 在 14 个模型家族上 0 FAIL / 504 PASS，量化 LLM 解码
+> 已跑在编译产物上，q6k 212 字节 pad 重排后小合成模型约 15.5 tok/s
+> （§31.7）。RV64+RVV 后端
 > （`kudacc-rv`，`--target riscv64|spacemit.k3`）已经 QEMU 端到端验证
 > （内置算子 + 57 个自定义 CUDA kernel，VLEN=1024 与 VLEN=256 双档），
 > 并在 SpacemiT K3 上经 `k3_rvk_check` 板级验证，GGUF LLM 推理已跑在
@@ -193,7 +194,9 @@ kernel 一侧，portable 算子新增了 `// v3d_grid_stride` pragma（在 kmeta
 个常驻 workgroup，因为 CSD 每个 workgroup 收约 0.9 µs 的固定建立开销。
 `KUDACC_PORTABLE` 的 q4k GEMV 还新增了整字加载 dequant 路径（同一时刻
 只有一个 `uint4` 存活，循环保持 rolled 以避开 unroll 上限、防止 TMU
-scratch spill）加 affine 尺度因子分解——实测 A/B 见 §31.7 与
+scratch spill）加 affine 尺度因子分解；q6k GEMV/row 核新增了整字加载
+孪生核，消费引擎在上传时重排出的 212 字节 4 对齐 pad 块布局——实测
+A/B 见 §31.7 与
 [raspi5 基准指南](../benchmark/raspi5-kuda-step-by-step.zh.md)。
 
 ## 31.3 逐阶段：一份源码如何变成两个二进制
@@ -416,12 +419,13 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 - `--target all` 产出一个携带所有已构建条目的 `ops.kfatbin`。
 - **V3D 路径已在 raspi5 上板级验证**（2026-12-16 实测，完整日志见
   [raspi5 基准指南](../benchmark/raspi5-kuda-step-by-step.zh.md)）：
-  37 kernel 的 `ops.v3d` 通过 `/bin/kuda_vec_add`（独立 CPU 参照，
-  `RASPI5 V3D KUDA vec_add PASS`）与 `/bin/kuda_graph`
-  （`RASPI5_V3D_GRAPH_OK`）；`llm --selftest` 在 14 个模型家族上
-  **0 FAIL / 489 PASS**（量化 logits 对 double 参照 max_diff ≈
-  1.6e-5…2.5e-5，容差 2e-3）；流式 `vec_add` 实测约 8.99 GB/s，
-  对照约 9.9 GB/s 的 TMU 上限；小型合成模型解码约 11.2 tok/s。
+  39 kernel 的 `ops.v3d` 通过 `/bin/kuda_vec_add`（独立 CPU 参照，含
+  q6k pad 整字加载孪生核，`RASPI5 V3D KUDA vec_add PASS`）与
+  `/bin/kuda_graph`（`RASPI5_V3D_GRAPH_OK`）；`llm --selftest` 在
+  14 个模型家族上 **0 FAIL / 504 PASS**（量化 logits 对 double 参照
+  max_diff ≲ 1e-3，容差 2e-3）；流式 `vec_add` 实测约 8.99 GB/s，
+  对照约 9.9 GB/s 的 TMU 上限；小型合成模型在下述 q6k pad 重排后
+  解码约 **15.5 tok/s**（prefill 约 23.3 tok/s）。
 - **RV 路径的数值验证不需要硬件**：`make check-rv` 编译真实算子 TU
   加 57 个自定义 CUDA kernel
   （[`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu)），
@@ -495,14 +499,26 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   溢出到 TMU scratch）。仿射因式分解（`ds*sum(q*x) - dm*sum(x)`）省掉
   逐权重的 scale 乘法。算子级 A/B（两份仅 `q4k_gemv` 不同的 37-kernel
   镜像）：三个形状分别 **+5.3% / +5.1% / +3.7%**；小型合成模型解码
-  11.07 → **11.20 tok/s**（+1.2%，与 `--prof` 归因吻合）。仿射版镜像
-  是部署默认；spill = 0 B。
-- **q6k——已关闭，负结果。** Q6_K 的 210 字节步长只有 2 字节对齐，
-  整字加载技巧需要运行时 funnel 重对齐，让 TMU 操作翻倍：实测*回退*
-  0.43 → 0.32 GB/s（解码 11.2 → 9.7 tok/s）。单独 hoist scale 是中性的
-  ——瓶颈在逐字节 TMU 加载，不在算术。两个变体都先通过正确性、再因
-  性能被否决；源码已回退。q6k 真正的余量需要更少的每字节 TMU 操作
-  （向量化字节解包或布局重排）。
+  11.07 → **11.20 tok/s**（+1.2%，与 `--prof` 归因吻合）。仿射分解
+  保留在部署镜像中；spill = 0 B。
+- **q6k——经 212 字节 pad 重排解决。** Q6_K 原生 210 字节步长只有 2 字节
+  对齐；在原生布局上做整字加载 + funnel 重对齐实测*回退* 0.43 → 0.32
+  GB/s（运行时移位让 TMU 操作翻倍），单独 hoist scale 中性——两者均已
+  回退。解法改为动布局：引擎在上传时把每个 210 字节块重排成 **212 字节
+  块**（补 2 个零字节，212 = 4×53），新的 `q6k_gemvw`/`q6k_roww` 整字
+  加载孪生核按整 `uint32` 字读取、无需重对齐（rolled quad 循环、同一
+  时刻 3 个量化字存活、spill = 0 B；权重字节 +0.95%；`LLM_Q6PAD=0`
+  开关）。板上 ABBA A/B：gemv q6k **0.43 → 1.06 GB/s（2.47×）**，解码
+  **11.18 → 15.46 tok/s（+38%）**，prefill 15.8 → 23.33 tok/s（+47%），
+  q4k 对照平在 0.97 GB/s。39 核 pad 镜像为部署默认。
+- **战役暴露的一个 V3D codegen 隐患**：可移植路径会丢掉作用于 `uint32`
+  表达式的 `(int8_t)` 窄化 cast 的符号扩展——取出的字节保持无符号，
+  于是第一版 pad 构建在主机 C/sim 上正确、只在板上数值出错（selftest
+  419/85）。把 scale 字节当无符号的主机故障模型精确复现了设备输出；经
+  `(const int8_t*)` 指针的有符号加载不受影响。核内以算术符号扩展绕过
+  （`v - ((v & 0x80) << 1)`，`q6k_sc_w`），`kuda_vec_add` 新增 15 个板上
+  差分用例，让这类误编译在 selftest 门之前就被抓住。编译器侧修复仍未
+  完成。
 
 ## 31.8 从第一天起就形似 nvcc 的 CLI
 

@@ -336,7 +336,8 @@ blobs. The image is compiled **by kudacc itself** (`kudacc --target raspi5`,
 `pglcompiler` frontend and the machine's `v3dcompiler` (NIR → V3D 7.1 QPU).
 Kernels outside the V3D CL subset (shared memory, warp shuffle, >4 pointers,
 >256 threads) are omitted at compile time with an explicit notice — the
-shipping image carries 37 kernels.
+shipping image carries 39 kernels (the 37-kernel base plus the two q6k
+pad-layout word-load twins `q6k_gemvw`/`q6k_roww`).
 
 **Launch: synchronous, with grid collapse.** Unlike Adreno's deferred ring,
 the V3D CSD engine is a synchronous submit/wait engine — every
@@ -364,13 +365,17 @@ callbacks are filled: replay rides the same `v3d_launch` dispatch
 ([32](32-kuda-graph.md)).
 
 **Board-verified.** `/bin/kuda_vec_add` checks the subset operator set
-against independent CPU references (ends `RASPI5 V3D KUDA vec_add PASS`),
+against independent CPU references — including 15 differential cases for the
+q6k pad word-load twins (ends `RASPI5 V3D KUDA vec_add PASS`),
 `/bin/kuda_graph` prints `RASPI5_V3D_GRAPH_OK`, and `projects/llm` runs GGUF
-inference on the same image: `llm --selftest` is **0 FAIL / 489 PASS** across
-14 model families, and a small synthetic model decodes at ~11.2 tok/s.
-Streaming `vec_add` measures ~8.99 GB/s against a ~9.9 GB/s TMU ceiling.
-Build/SD/boot flow and the full measurement log (including the q4k
-word-load + affine-factoring A/B and the closed q6k negative result): the
+inference on the same image: `llm --selftest` is **0 FAIL / 504 PASS** across
+14 model families. The engine repacks Q6_K weights to a 212-byte 4-aligned
+block layout at upload (`LLM_Q6PAD=0` falls back), so the q6k word-load
+kernels stream at **1.06 GB/s vs the byte-wise 0.43** — a small synthetic
+model now decodes at **~15.5 tok/s** (was ~11.2, +38%) with prefill at
+~23.3 tok/s. Streaming `vec_add` measures ~8.99 GB/s against a ~9.9 GB/s TMU
+ceiling. Build/SD/boot flow and the full measurement log (the q4k
+word-load + affine-factoring A/B and the q6k 212-byte pad repack): the
 [raspi5 KUDA step-by-step guide](../benchmark/raspi5-kuda-step-by-step.md).
 
 ## 28.7 Trying it

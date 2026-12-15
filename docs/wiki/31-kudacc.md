@@ -23,10 +23,11 @@
 > parity remains hardware-gated. The V3D backend (`kudacc-v3d`,
 > `--target raspi5`) compiles the subset that fits the V3D CSD CL route
 > (≤4 SSBO pointers, no shared memory, no shuffle, ≤256 threads) into a
-> 37-kernel `ops.v3d` image that is **board-verified on raspi5**: the
-> on-board correctness suite passes, `llm --selftest` is 0 FAIL / 489 PASS
+> 39-kernel `ops.v3d` image that is **board-verified on raspi5**: the
+> on-board correctness suite passes, `llm --selftest` is 0 FAIL / 504 PASS
 > across 14 model families, and quantized LLM decoding runs on the compiled
-> image (§31.7). The RV64+RVV backend (`kudacc-rv`,
+> image at ~15.5 tok/s on the small synthetic model after the q6k 212-byte
+> pad repack (§31.7). The RV64+RVV backend (`kudacc-rv`,
 > `--target riscv64|spacemit.k3`) is QEMU-verified end to end (built-in ops
 > plus 57 custom CUDA kernels at VLEN=1024 and VLEN=256) and board-verified
 > on the SpacemiT K3 by `k3_rvk_check`, with GGUF LLM inference running on
@@ -212,7 +213,9 @@ kernel's dispatch to 24 persistent workgroups, because the CSD charges a
 fixed ~0.9 µs setup per workgroup. The `KUDACC_PORTABLE` q4k GEMV also gained
 a whole-word-load dequant path (one `uint4` live at a time, rolled loops to
 stay under the unroll cap and avoid TMU scratch spills) with affine scale
-factoring — the measured A/B is in §31.7 and the
+factoring; the q6k GEMV/row kernels gained word-load twins over a 212-byte
+4-aligned padded block layout the engine repacks to at upload. The measured
+A/Bs are in §31.7 and the
 [raspi5 benchmark guide](../benchmark/raspi5-kuda-step-by-step.md).
 
 ## 31.3 Stage by stage: how one source becomes two binaries
@@ -457,16 +460,16 @@ the rootfs** — do not look for it there.
   directions of the V3D subset policy: every record resolves in the sidecar,
   and every in-subset sidecar kernel is present in the image.
 - `--target all` produces one `ops.kfatbin` carrying every built entry.
-- **The V3D path is board-verified on raspi5** (2026-12-16 measurement,
+- **The V3D path is board-verified on raspi5** (2026-12-16 measurements,
   full log in the
   [raspi5 benchmark guide](../benchmark/raspi5-kuda-step-by-step.md)):
-  the 37-kernel `ops.v3d` passes `/bin/kuda_vec_add` (independent CPU
-  references, `RASPI5 V3D KUDA vec_add PASS`) and `/bin/kuda_graph`
-  (`RASPI5_V3D_GRAPH_OK`); `llm --selftest` is **0 FAIL / 489 PASS** across
-  14 model families (quantized logits max_diff ≈ 1.6e-5…2.5e-5 against a
-  double reference, tol 2e-3); streaming `vec_add` measures ~8.99 GB/s
-  against a ~9.9 GB/s TMU ceiling; a small synthetic model decodes at
-  ~11.2 tok/s.
+  the 39-kernel `ops.v3d` passes `/bin/kuda_vec_add` (independent CPU
+  references incl. the q6k pad word-load twins, `RASPI5 V3D KUDA vec_add
+  PASS`) and `/bin/kuda_graph` (`RASPI5_V3D_GRAPH_OK`); `llm --selftest` is
+  **0 FAIL / 504 PASS** across 14 model families (quantized logits max_diff
+  ≲ 1e-3 against a double reference, tol 2e-3); streaming `vec_add` measures
+  ~8.99 GB/s against a ~9.9 GB/s TMU ceiling; a small synthetic model decodes
+  at **~15.5 tok/s** (prefill ~23.3 tok/s) after the q6k pad repack below.
 - **The RV path is numerically verified without hardware**: `make check-rv`
   compiles the real ops TU plus 57 custom CUDA kernels
   ([`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu))
@@ -554,14 +557,30 @@ the portable ops, all A/B-verified on the physical Pi 5 (measurement log:
   Op-level A/B (two 37-kernel images differing only in `q4k_gemv`):
   **+5.3% / +5.1% / +3.7%** on three shapes; decode on the small synthetic
   model 11.07 → **11.20 tok/s** (+1.2%, matching the `--prof` attribution).
-  The affine image is the deployed default; spill = 0 B.
-- **q6k — closed, negative result.** Q6_K's 210-byte stride is only 2-byte
-  aligned, so the word-load trick needs a runtime funnel realign that
-  doubles TMU ops: it *regressed* 0.43 → 0.32 GB/s (decode 11.2 → 9.7
-  tok/s). Scale-hoist alone was neutral — the bottleneck is byte-wise TMU
-  loads, not arithmetic. Both variants passed correctness before being
-  rejected on perf; the source was reverted. Real q6k headroom needs fewer
-  TMU ops per byte (vectorized byte unpack or a layout repack).
+  The affine factoring stays in the deployed image; spill = 0 B.
+- **q6k — solved by a 212-byte pad repack.** Q6_K's native 210-byte stride
+  is only 2-byte aligned; a word-load + funnel-realign attempt over the
+  native layout *regressed* 0.43 → 0.32 GB/s (the runtime shift doubles TMU
+  ops) and scale-hoist alone was neutral — both were reverted. The fix
+  moved the layout instead: the engine repacks each 210-byte block into a
+  **212-byte block** (+2 zero bytes, 212 = 4×53) at upload, so the new
+  `q6k_gemvw`/`q6k_roww` word-load twins read whole `uint32` words with no
+  realignment (rolled quad loop, three quant words live, spill = 0 B;
+  +0.95% weight bytes; `LLM_Q6PAD=0` kill switch). ABBA A/B on the board:
+  gemv q6k **0.43 → 1.06 GB/s (2.47×)**, decode **11.18 → 15.46 tok/s
+  (+38%)**, prefill 15.8 → 23.33 tok/s (+47%), q4k control flat at
+  0.97 GB/s. The 39-kernel pad image is the deployed default.
+- **A V3D codegen hazard the campaign exposed**: the portable path drops
+  the sign extension of an `(int8_t)` narrowing cast applied to a `uint32`
+  expression — the extracted byte stays unsigned, so the first pad build
+  was correct as host C/sim but numerically wrong on the board only
+  (selftest 419/85). A host fault model treating the scale bytes as unsigned
+  reproduced the device output exactly; signed loads through
+  `(const int8_t*)` pointers are unaffected. The kernels work around it
+  with arithmetic sign extension (`v - ((v & 0x80) << 1)`, `q6k_sc_w`), and
+  `kuda_vec_add` gained 15 on-board differential cases so this class of
+  miscompile is caught before the selftest gate. Compiler-side fix is still
+  open.
 
 ## 31.8 The CLI, shaped like nvcc from day one
 
