@@ -6323,6 +6323,31 @@ changes every token, so it cannot be hoisted across launches.
 The activation-quantisation prologue is also where the runtime divisions live (8.88), which is why
 they matter as *fixed per-launch cost* rather than as steady-state loop work.
 
+### 8.93 Reference re-measured on the current board: the gap is 1.87x, and the target is reachable (2026-12-16)
+
+Same board period, clean reset per case, md5 checked at each boot. nvcc reference `0e5c22e7`:
+
+| case | nvcc | kudacc `9cf777af` | ratio |
+|---|---|---|---|
+| repeat (64 tok) | **98.41** (prefill 242 ms, decode 640 ms) | 52.70 | 1.87x |
+| long (1000 tok) | **93.06** (prefill 249 ms, decode 10734 ms) | 48.78 | 1.91x |
+
+So ~100 tok/s on Orin Nano is **demonstrated reachable** -- nvcc is the existence proof -- and the
+older "the target exceeds the memory-bandwidth ceiling" inference is wrong and must not be reused.
+The prefill ratio is also ~2x (242 vs 497 ms), so the gap is systematic, not one phase.
+
+Two corrections from the accumulated record that bear on where the remaining excess is:
+
+- **On q4k_ffn_an, static stall does predict throughput** (3.33x static vs 3.26x runtime), unlike the
+  portable-stage finding. So stall is a usable signal *for this kernel*.
+- **The IADD3/LOP3/SHF excess is not load address arithmetic.** Widening loads left those counts
+  unchanged; the addresses already share a base pair plus immediate offsets. The excess is the
+  **digit-table dequantisation bit arithmetic** -- the nibble mask/shift/or packing in the activation
+  quantisation prologue. That is consistent with 8.92's location of the fixed cost.
+
+Also corrected: IMAD count is not a fusion measure on this architecture -- of nvcc's 317 IMADs, ~202
+are MOV/immediate idioms (`IMAD R,RZ,RZ,R`, `RZ,RZ,IMM`, zeroing), leaving only ~73 real multiply-adds.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
