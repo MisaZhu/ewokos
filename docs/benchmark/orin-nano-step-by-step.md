@@ -3238,6 +3238,59 @@ so **more parallelism is not the direction**; a breakthrough needs the kernel's 
 register structure (regs 112 vs nvcc 60, and the 16 warps/SM ceiling from grid=8 block=512),
 not scheduling.
 
+### 8.22 The real occupancy limit: warps/SM is fixed by IMMA m16 and N (2026-12-15, measured)
+
+§8.21 pointed at register pressure next. This section **disproves** that direction with
+measurements and gives the actual constraint.
+
+**Registers do not change occupancy.** q4k_gemvr runs block=512 with shared=35072 B
+(BT[SEG*4*32] uint2 = 32768 dominates). Per SM: 65536 GPRs / 49152 B shared:
+
+| constraint | kudacc regs=128 | nvcc regs=60 |
+|---|---|---|
+| by GPR | 1 block/SM | 2 blocks/SM |
+| by shared (35072 both) | **1 block/SM** | **1 block/SM** |
+| min | 1 block/SM = 16 warps | 1 block/SM = 16 warps |
+
+nvcc's 60 registers do allow 2 blocks by GPR, but shared still caps it at 1 — **so the
+register difference does not change occupancy**.
+
+**Shrinking shared does not help either.** SEG 32->16 is a pure tiling parameter (the rope
+variant already uses 16); shared drops to 17536 B, which fits 2 blocks/SM by shared, yet
+throughput is unchanged (29.22/29.84 vs 29.30/29.92). The warp total is fixed:
+`warps = N/rpw`, N=2048, rpw=16 => 128 warps => block=512 => **grid=8**, one block per SM
+across 8 SMs, so there is no second block to fill the freed shared. Note SEG=16 on q6k makes
+`q6k_down` MISMATCH; q4k is safe.
+
+**Measured launch geometry** (decode, no --prof):
+
+| kernel | grid | block | shared | calls |
+|---|---|---|---|---|
+| q4k_gemvr | **8** | 512 | 35072 | 25 |
+| q4k_ffn_an | **8** | 512 | 16960 | 16 |
+| q6k_gemvr | **8** | 512 | 41480 | 8 |
+| q4q6k_gemv3r_rope_an | 24 | 256 | 27368 | 7 |
+| attention_decode_gqa2 | 32 | 256 | 22848 | 24 |
+
+All three GEMV classes sit at 1 block/SM while attention and the fused kernels reach 3-4.
+
+**Re-blocking cannot raise warps/SM**: rpw=16 is fixed by the M=16 row shape of IMMA
+`m16n8k64`. Changing block size only redistributes "warps per block x grid"; total warps and
+warps/SM stay the same (block=256 gives grid=16, but shared still fits only 1 block/SM, so it
+actually drops to 8 warps/SM).
+
+**Register peak composition** (temporary diagnostic, since removed): peak 111 live components
+= 19 phi + 16 load + 65 other (incl. 37 iadd), located in a **single** b-iteration's
+`T4_PAIR(0..3)` four IMMA pairs — **not loop unrolling**; marking runtime-bound loops
+`dont_unroll` has zero effect on the peak, and the b-loop is already rolled.
+
+**The only remaining direction is split-K**: partition K across more blocks to raise warps/SM.
+But the opseq criterion is **strict memcmp** (`if (diffbad) bad = 1;`; `diff_stats` only prints
+diagnostics), so any K-split that changes summation association fails the existing q4k_gemvr
+case. It therefore needs a **separate kernel name** (e.g. `q4k_gemvr_sk`) plus a
+tolerance-based host-reference case and a ledger entry, leaving the original kernel bit-exact.
+down-proj (N=2048, largest K) is the first target: smallest grid, most work per warp.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

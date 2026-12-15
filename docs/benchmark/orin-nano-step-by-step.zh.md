@@ -3976,6 +3976,52 @@ warp 占用受 grid 规模限制，也是 MLP 的上限之一。
 已接近该核结构的局部最优，**继续加并行不是方向**；要突破得改核的几何/寄存器结构
 （regs 112 vs nvcc 60、grid=8 block=512 的 16 warp/SM 上限），而不是调度。
 
+### 8.22 占用率真瓶颈：warp/SM 被 IMMA m16 与 N 锁死（2026-12-15 实测）
+
+§8.21 把下一步指向"寄存器压力"，本节用实测**推翻**该方向，并给出真正的约束。
+
+**寄存器不改占用率。** q4k_gemvr block=512、shared=35072 B（BT[SEG*4*32] uint2=32768 为主）。
+每 SM 65536 GPR / 49152 B shared：
+
+| 约束 | kudacc regs=128 | nvcc regs=60 |
+|---|---|---|
+| 按 GPR | 1 block/SM | 2 block/SM |
+| 按 shared（两侧同为 35072） | **1 block/SM** | **1 block/SM** |
+| 取 min | 1 block/SM = 16 warp | 1 block/SM = 16 warp |
+
+nvcc 的 60 寄存器在 GPR 维度确实允许 2 block，但 shared 仍卡到 1，**所以寄存器差异不改占用**。
+
+**降 shared 也无效。** SEG 32→16 是纯 tiling 参数（rope 变体早已用 16），shared 降到 17536 B、
+按 shared 可容 2 block/SM，但吞吐不动（29.22/29.84 vs 29.30/29.92）。原因是 warp 总数固定：
+`warps = N/rpw`，N=2048、rpw=16 ⇒ 128 warp ⇒ block=512 ⇒ **grid=8**，8 个 SM 各 1 block，
+没有第二个 block 去填新腾出的 shared。另注：SEG=16 用于 q6k 会让 `q6k_down` MISMATCH，q4k 安全。
+
+**板端 launch 几何实测**（decode，非 prof）：
+
+| 核 | grid | block | shared | 调用次数 |
+|---|---|---|---|---|
+| q4k_gemvr | **8** | 512 | 35072 | 25 |
+| q4k_ffn_an | **8** | 512 | 16960 | 16 |
+| q6k_gemvr | **8** | 512 | 41480 | 8 |
+| q4q6k_gemv3r_rope_an | 24 | 256 | 27368 | 7 |
+| attention_decode_gqa2 | 32 | 256 | 22848 | 24 |
+
+三类 GEMV 全是 1 block/SM，而 attention 与融合核已到 3~4 block/SM。
+
+**改分块不能提 warp/SM**：rpw=16 由 IMMA `m16n8k64` 的 M=16 行形状锁定；改 block 大小只改变
+"每 block warp 数 × grid"的分配，总 warp 与 warp/SM 不变（block=256 时 grid=16，但 shared 仍只容
+1 block/SM ⇒ 反而掉到 8 warp/SM）。
+
+**寄存器峰值成分**（临时诊断，已移除）：峰值 111 活跃分量 = 19 phi + 16 load + 65 other
+（含 37 iadd），位于累积循环**单次** b 迭代的 `T4_PAIR(0..3)` 四对 IMMA，**不是循环展开**——
+把 runtime-bound 循环标 `dont_unroll` 对峰值零影响，b 循环本就是 rolled。
+
+**唯一剩下的方向是 split-K**：把 K 维切给更多 block 以提高 warp/SM。但 opseq 判据是
+**严格 memcmp**（`if (diffbad) bad = 1;`，`diff_stats` 只是诊断打印），任何改变求和结合顺序的
+K 切分都会让现有 q4k_gemvr 用例失败。因此必须**新增独立核名**（如 `q4k_gemvr_sk`）+ 带容差的
+宿主参考用例 + 名单三态登记，保留原核逐位不变。down-proj（N=2048、K 最大）是首选目标：
+grid 最小而每 warp 工作量最大。
+
 ## 9. 问题排查
 
 ### 9.1 构建
