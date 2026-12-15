@@ -4056,6 +4056,63 @@ suite 87 OK.
 
 **Cumulative session decode: 19.84 -> 37.85 tok/s (+91%)**; long 16.98 -> 32.03 (+89%).
 
+### 8.42 The nvcc reference is 98.57 tok/s, and where the 2.75x lives (2026-12-15)
+
+**Correction that matters for the target**: the nvcc reference quoted throughout this document
+(72.72 / 73.13 tok/s) is **stale** -- it predates the block-512 fix, the console-logging removal and
+the address-pair reservation fix. Re-measured on the *current* engine and driver, the same nvcc cubin
+gives **98.57 tok/s** (repeat) and 92.11 on the 32-token profiling run. **So ~100 tok/s is achievable
+on this board; nvcc is the existence proof.** Earlier reasoning that the target sat above a memory
+bandwidth ceiling was wrong.
+
+Same engine, same 3244 launches, same 36-ish batches, GPU queue timestamps for both:
+
+| kernel | kudacc avg us | nvcc avg us | ratio | GPU-time gap (us) |
+|---|---|---|---|---|
+| **q4k_ffn_an** | 693 | 212 | **3.26x** | **246216 (40%)** |
+| q6k_gemvr | 770 | 392 | 1.96x | 108781 |
+| q4k_gemvr | 139 | 67 | 2.07x | 55352 |
+| q4k_gemv3r_rope_an | 232 | 59 | 3.94x | 44378 |
+| q4q6k_gemv3r_rope_an | 244 | 68 | 3.59x | 39356 |
+| attention_decode_gqa2 / gqa3 | 50 | 17.5 | 2.85x | 21784 |
+| q4k_gemv2r | 263 | 124 | 2.13x | 13428 |
+| **total GPU** | **961741** | **349373** | **2.75x** | 612368 |
+
+Both produce identical text. Note the engine picks *different* attention/row variants per build
+(`gqa2` vs `gqa3`, `q6k_rowr`, `*_gemvc8r`), so only same-named kernels are strictly comparable.
+
+**For q4k_ffn_an the static stall ratio (12694 / 3809 = 3.33x) matches the runtime ratio (3.26x)
+almost exactly** -- unlike the portable-era finding, static stall *is* predictive here. IMMA counts
+are identical (16 = 16), so the tensor path is equivalent; the excess is scalar lowering:
+
+| op | kudacc | nvcc |
+|---|---|---|
+| SEL | **148** | 2 |
+| ISETP.NE | **88** | 15 |
+| IADD3 | 261 | 89 |
+| LOP3 | 336 | 208 |
+| SHF | 225 | 95 |
+| MOV | 130 | 33 |
+| IMAD | 126 | 317 |
+
+**Two hypotheses corrected by looking at operand shapes:**
+- *"nvcc fuses 191 more mul-adds"* -- **false**. Classifying nvcc's IMADs: 111 are `IMAD R,RZ,RZ,R`
+  (a move), 57 `IMAD R,RZ,RZ,IMM` (load immediate), 19 zero, 15 move -- **202 of 317 are MOV/imm
+  idioms**, only ~73 are genuine multiply-adds. IMAD count is not a fusion measure on this arch.
+- *"the IADD3/LOP3/SHF excess is load address arithmetic"* -- **false**. Widening the loads left
+  IADD3/LOP3/SHF counts *identical*; the addresses were already shared base pairs with immediate
+  offsets. The excess is dequantisation bit-work in the digit-table build.
+
+**Load widening: implemented, correct, and reverted.** `merge_word_loads` only merged groups of four
+and required 16-byte alignment. Instrumenting it showed **10505 of 12725 word loads rejected at
+`alignbits=2`**, because the frontend lowers every scalar SSBO access to `iand(byte_off, ~3)` and the
+inner offset was unprovable -- 3332 of those inner offsets are `b32csel` (the `packed ? A : B`
+address ternary), which `off_align_bits` did not handle. Adding a `bcsel` case (min of the two arms)
+plus a 2-word/8-byte merge eliminated all 48 narrow LDGs in q4k_ffn_an (-> 16 LDG.64 + 7 LDG.128) at
+full parity (87 OK). But it saved only **28 of 2013 instructions** and measured **worse**: repeat
+37.11 vs 37.85, long 31.42 vs 32.03. Wide loads need aligned consecutive register runs, which
+constrains the allocator and gives the scheduler fewer independent loads to overlap. Reverted.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
