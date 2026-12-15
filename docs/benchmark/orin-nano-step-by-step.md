@@ -4447,6 +4447,52 @@ same bits, just assembled once.
 arm because `t` is a runtime value, so both arms were genuinely computed. Expressing the two layouts
 as one word removes the work rather than asking the compiler to prove it away.
 
+### 8.49 Constant-mask selects were never folded: +17% (2026-12-15)
+
+Inspecting the residual IADD3 excess (232 vs nvcc 89, and **97 register-register adds against nvcc's
+zero**) exposed an unrelated and much larger waste sitting next to it:
+
+```
+MOV   R0, 0xffffffff
+ISETP.NE P0, R0, RZ        ; delay 13
+SEL   R32, R35, RZ, P0     ; always picks R35
+```
+
+**42 of these triples in `q4k_ffn_an` alone.** The condition is a constant, so the select is a copy --
+but it cost a MOV (6 cycles), a 13-cycle ISETP and the SEL, every time.
+
+**Cause**: after `nir_lower_bool_to_int32` a condition is a 0/~0 **int32 mask**, and
+`nir_opt_constant_folding` does not recognise that as a select condition. The post-lowering loop
+already runs copy-prop / DCE / CSE / constant-folding, so the fix is one peephole in that loop:
+`nv_fold_const_select` rewrites `bcsel`/`b32csel` with a constant single-component condition to the
+chosen arm and removes the select.
+
+`q4k_ffn_an`:
+
+| | instr | stall | SEL | ISETP.NE | MOV |
+|---|---|---|---|---|---|
+| before | 1821 | 10046 | 144 | 59 | 130 |
+| after | **1667** | **8658** | 94 | **9** | 88 |
+| nvcc | 1584 | 3809 | 2 | 15 | 33 |
+
+**Instruction count is now within 5% of nvcc** (1667 vs 1584); stall is still 2.27x. Product 272 KB
+smaller across the library.
+
+| case | before | after | gain |
+|---|---|---|---|
+| repeat | 40.23 | **47.04** | **+16.9%** |
+| counting | 40.66 | **47.72** | **+17.4%** |
+| long | 33.85 | **39.76** | **+17.5%** |
+
+**The largest single gain of the session.** Parity 87 OK / 6 pre-existing FAIL / 7 SKIP, `dialog`
+**`text same`**, host 46 + 185 PASS, kcaps ALL PASSED, coverage 33/33.
+
+**Lesson**: the earlier attempts to remove SELs (8.45-8.47, phi and `b32csel` coalescing) were aimed at
+the *genuine* runtime selects and were correctly blocked. The bulk of the SEL population was never
+runtime at all -- it was constant conditions the folder could not see through the int32 bool
+representation. Classifying the population by *operand shape* before optimising it is what found this;
+counting opcodes alone had hidden it for the whole session.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
