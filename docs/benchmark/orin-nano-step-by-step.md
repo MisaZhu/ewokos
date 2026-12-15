@@ -3638,6 +3638,50 @@ The next step is to **bisect by run start index** to find which specific swap br
 The scheduler code is saved at `/tmp/sched_fn.c` (with the no-load knob) for direct splicing next
 time. All reverted; product `e6cf4fcf` byte-identical.
 
+### 8.31 Scheduler landed: predicate reach, +14% decode (2026-12-15)
+
+**The bisection from §8.30 found the residual cause, and the scheduler now ships.** Narrowing the
+movable-run range (`HI` = 100 -> 200 -> 400 -> 300 -> 250 -> 225) put the first breaking run in
+`[200,225)`. Diffing rmsnorm instructions 196-227 against the base product showed only two changed
+regions, and the decisive one is a **predicate producer moving closer to its guarded consumer**:
+
+| | index 219 | 220 | 221 | 222 | 223 | 224 |
+|---|---|---|---|---|---|---|
+| base | `SEL R15` | **`ISETP.NE P6,R15,RZ`** | `IMAD R16` | `LOP3 R17` | `SHF R0` | `@P6 STS` |
+| scheduled | `IMAD R16` | `SEL R15` | `LOP3 R17` | **`ISETP.NE P6,R15,RZ`** | `SHF R0` | `@P6 STS` |
+
+Elapsed cycles from the ISETP to the guarded store: base `13+6+6+6 = 31`, scheduled `13+6 = 19`.
+**A predicate needs more than its own 13-cycle producer stall to reach a guarded consumer.** The
+uniform `ct_pred = 13` measurement in §8.2x never exercised this, because in source order the
+distance was always >= 4. Reordering compressed it to 2 and the cross-warp reduction stored under
+a stale predicate.
+
+**Fix**: forbid placing an instruction that reads predicate `p` within 4 slots of the in-run
+producer of `p` — the same shape of constraint as the LSU address-take spacing.
+
+| version | parity | repeat | counting | long |
+|---|---|---|---|---|
+| shipped before scheduler (`e6cf4fcf`) | 87 OK / 6 FAIL / 7 SKIP | 29.33 | 29.92 | 25.64 |
+| + LSU spacing only | 48 OK / 43 FAIL / 9 SKIP | — | — | — |
+| **+ predicate spacing (`e0177784`)** | **87 OK / 6 FAIL / 7 SKIP** | **33.49** | **34.13** | **28.83** |
+
+**+14.2% / +14.1% / +12.4% decode**, bit-exact parity restored. The 6 FAIL are exactly the
+pre-existing divergent set (`route_topk`, `idx_scores`, and the four fused `*_rope_an` variants);
+the 7 SKIP are the absent-reference cases. Nothing regressed.
+
+Now **unconditional** in `nv_backend.c` (all `KUDACC_SCHED*` env knobs removed). Regression evidence:
+`opseq` 87 OK, kuda host API 45 PASS / 0 FAIL, kcaps contract ALL PASSED, coverage gate 33/33, and
+both other macro configurations still build with their ledgers agreeing (portable `92abca8f`,
+divshfl `6c8fac25`).
+
+**Three latency floors are now known, all measured, none interchangeable**: plain ALU 6, predicate
+producer stall 13 **plus >= 4 slots of distance to a guarded consumer**, LSU address take >= 8 slots
+before its address registers may be rewritten. A SASS reordering pass must respect all three;
+respecting only the producer stalls is not enough.
+
+Cumulative session decode gain: **19.84 -> 33.49 tok/s (+68.8%)**. Target 100 tok/s not yet met;
+nvcc reference is 72.72.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
