@@ -4145,6 +4145,22 @@ Product shrank 100 KB across the library. Measured:
 Parity 87 OK / 6 pre-existing FAIL / 7 SKIP, `dialog` **`text same`**, host 46 + 185 PASS,
 kcaps ALL PASSED, coverage 33/33.
 
+**Next target located precisely: shared-memory access width.** Same kernel, same algorithm:
+
+| | narrow LDS | LDS.64 | LDS.128 | total loads | narrow STS | STS.64 | STS.128 |
+|---|---|---|---|---|---|---|---|
+| kudacc | **43** | 8 | 0 | **51** | 9 | 8 | 0 |
+| nvcc | 7 | 8 | **9** | **24** | 1 | 8 | **11** |
+
+kudacc issues **2.1x more shared loads and 6x more narrow ones**. The digit-table build reads
+`xl[i]` / `xh[i]` for `i = 0..7` -- sixteen consecutive floats that should be four `LDS.128`. Each
+narrow `LDS` carries its own address computation, which is a large part of the IADD3/SHF excess.
+`shared_vec_mt` already emits `.64`/`.128` when the NIR load is 2- or 4-component, so the gap is that
+these arrive as separate scalar loads: the generic `nir_opt_load_store_vectorize` is deliberately
+disabled (it rewrites alignment and destroys the `align_mul=1/2` markers `fold_byte_load` needs), and
+`merge_word_loads` only handles `load_ssbo`. A shared-memory merge pass is the missing piece. Note the
+global-load widening of 8.42 measured *worse*, so this must be measured, not assumed.
+
 **Still open on this kernel**: 148 SEL (nvcc 2) of which 48 are `SEL R,RZ,0xffffffff,P` mask
 materialisations. One was observed writing a register that the *next* instruction overwrites -- fully
 dead. Skipping mask materialisation is not safe on its own, because a later `pred_from_bool` would
