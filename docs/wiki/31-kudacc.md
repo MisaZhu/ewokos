@@ -447,6 +447,19 @@ genuinely does not exist. The `--report` surface was also checked: 81 emit / 1 d
 that decline is attributed (attention_decode_gqa3, shared 68608 > 48KB), so "no silent
 decline" holds.
 
+Follow-up (2026-12-15): `__threadfence()` landed end to end. kfe recognises the builtin,
+codegen emits `memoryBarrierBuffer()`, and the NV backend emits `MEMBAR` from
+`nir_intrinsic_barrier` when the execution scope is SCOPE_NONE and the memory scope is
+SCOPE_DEVICE. The `nv_membar` encoder already existed but had no caller. The encoding was
+checked bit-for-bit against nvcc sm_87: opcode `0x992`, device scope **2**,
+`__threadfence_block` CTA scope **0**, flags clear; kudacc matches nvcc below the control
+field. A non-device memory scope fails loudly instead of emitting the wrong scope. The
+vocabulary gains a `threadfence` feature: orin.nano declares hw/compiler/runtime, qcom8gen3
+hw/compiler only (ir3 lowers the device-scope barrier itself). **tested stays 0 on both** —
+matching nvcc's encoding is not a board acceptance, and no parity case exercises a fence yet,
+so the contract must not overclaim. Coverage gains a fence case (33 checks pass).
+
+
 
 ### Landed: the kcaps declaration, the expected-kernel list, and fail-closed coverage
 

@@ -3364,6 +3364,35 @@ Harness note: do not use a multi-word prompt needing escaped quotes in a prof ca
 shell echoes the whole string as an unknown command); use a single word. Keep tokens around 3
 so the run reaches the trailing profile summary inside the harness window.
 
+### 8.25 split-K bandwidth measured: warp count is not the limiter (2026-12-15, decisive)
+
+§8.23 only compared end-to-end throughput, which cannot distinguish "the GEMV got faster but
+the reduce ate it" from "the GEMV never got faster". This round rebuilt the split-K product
+(md5 `364701cf`, byte-identical to the earlier one) and compared bandwidth directly via --prof:
+
+| build | gemv q4k calls | ms | GB/s |
+|---|---|---|---|
+| baseline (128 warps, 16/SM) | 336 | 212.5 | **10.59** |
+| split-K nsplit=2 (256 warps, 32/SM) | 408 | 284.7 | **7.91** |
+
+**Doubling resident warps dropped bandwidth from 10.59 to 7.91 GB/s.** So the reduce did not
+eat a gain — the GEMV itself got slower. (408 = 336 + 72 reduce launches, counted in the same
+category.)
+
+The other side: `KUDA_GEMV_WARPS=64` (half the warps) gives **20.23 tok/s**, 31% below the
+29.30 baseline. Both directions are worse, so the current 128 warps is a local optimum and
+**warp count / occupancy is not the limiting factor**.
+
+Why more blocks are slower: split-K has two blocks read different K halves of the same rows,
+turning one long sequential stream per block into two interleaved streams and worsening DRAM
+page locality. That is consistent with lm_head reaching 28.33 GB/s on the same kernel — its
+warps grid-stride over 16 row groups, sustaining sequential streams.
+
+**The next direction is access order / DRAM page locality** (for example having a block's
+warps cooperate on one row group, split by super-block and reduced through shared memory, so
+concurrent addresses differ by 2304 B instead of 73728 B), not more warps. split-K was fully
+reverted again; the product is back to `be139539`.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

@@ -396,6 +396,17 @@ PTX。`wmma` 保持 compiler=0——mma.h 仍是 stub，C++ API 确实没有。�
 81 emit / 1 decline，且该 decline 带归因（attention_decode_gqa3 shared 68608 > 48KB），
 "不得静默 decline"成立。
 
+补记（2026-12-15）：`__threadfence()` 已端到端落地。kfe 识别该 builtin，codegen 发
+`memoryBarrierBuffer()`，NV 后端在 `nir_intrinsic_barrier` 里按"execution scope 为
+SCOPE_NONE、memory scope 为 SCOPE_DEVICE"发 `MEMBAR`。`nv_membar` 编码器本就存在但
+无人调用。编码已对 nvcc sm_87 逐位核对：opcode `0x992`、device scope=**2**、
+`__threadfence_block` 为 CTA scope=**0**、标志位全清；kudacc 控制位以下与 nvcc 完全一致。
+非 device 的 memory scope 显式报错而非发错 scope。能力词表新增 `threadfence` 特征：
+orin.nano 置 hw/compiler/runtime，qcom8gen3 只置 hw/compiler（ir3 自行 lower 设备级
+内存屏障）；**两侧 tested 均保持 0**——编码对齐 nvcc 不等于真机验收，尚无对拍用例跑过
+fence，契约不得越 claim。覆盖门新增 fence 用例（33 项全过）。
+
+
 
 ### 已落地：kcaps 声明、预期核名单与失败即整体失败
 
