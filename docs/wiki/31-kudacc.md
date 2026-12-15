@@ -409,6 +409,46 @@ and `--kfatbin` (the default multi-arch mode). Benign flags (`-lineinfo`,
 "100% nvcc" is a staged target, not M1: the CLI and phase model are
 nvcc-shaped from the start so coverage can grow without rework.
 
+## 31.8a Upstream merge: what the superproject push actually requires (2026-12-16)
+
+The superproject push is rejected (9 upstream commits vs 45 local). Diagnosed in a clean detached
+worktree, then aborted -- nothing in the main tree or either submodule was changed.
+
+**Fetch note**: the submodule remotes have `fetch = https` and `push = ssh`. HTTPS fails to connect
+from this host; fetching explicitly over `git@github.com:...` works. Both upstream submodule commits
+(`hardwares 27a13c01`, `projects e2af8fe7`) are now present locally.
+
+**Superproject**: the docs auto-merge cleanly. Only the two submodule gitlinks conflict, so the
+superproject merge is just "merge inside each submodule, then record the merged pointers".
+
+**hardwares**: not attempted; upstream's changes there are 8gen3 brightness / DCS and K3, disjoint
+from the nvcompiler work.
+
+**projects**: 6 files conflict, 17 hunks. Five are mechanical unions and were resolved cleanly in the
+worktree before aborting:
+
+| file | resolution |
+|---|---|
+| `llm/libs/engine/src/llm.c` | keep our rows-per-warp + warp cap, add upstream's `q6_pad ? f_q6k_gemvw`; block size `q6_pad ? (warps==128?512:256) : 512` preserves both platforms' tuning |
+| `kuda/.../q4k_gemv.cu`, `q6k_gemv.cu` | comment-only; our warp-per-row comment is the one matching the body, keep upstream's `// v3d_grid_stride` marker |
+| `kudacc/src/codegen/glsl.c` | keep our implemented `BI_SYNCWARP`, add upstream's `BI_DP4A` decline |
+| `kudacc/Makefile` | union: upstream's v3d/rv targets plus our kcaps deps, coverage/kcaps test targets, and `verify_v3d` |
+
+**`kudacc/src/driver.c` is structural, not textual.** Our side rewrote it into a **per-target loop**
+(`tr[]`, each target with its own kfe parse, semantic AST, sidecar and backend run -- the P2 ownership
+work) plus kcaps reporting and the fail-closed coverage gate. Upstream extended the **old flat
+structure** with `want_rv` / `want_v3d`, an rvmeta sidecar, `--rv-march`, `--strict-fp32` and a
+`MODE_RVK` output path. All 9 hunks are that same architectural difference.
+
+Merging it means **porting the rv and v3d targets into the per-target loop**, not picking hunks:
+the rv path needs its own `kudacc_rv_sidecar` phase and a different backend argv, so it does not fit
+the uniform `sc_path/rep_path/img_path` triple without extending `struct target_run`.
+
+**Why this was not forced**: the result would change dispatch for raspi5, riscv64 and spacemit.k3,
+and only orin.nano can be verified here. Landing an unverified cross-target dispatch rewrite would
+risk regressing three platforms to publish docs. The merge should be done where those targets can be
+built and checked.
+
 ## 31.9 Capability declaration and the NVIDIA dialect (audit revision; P0-P3 landed, P2 ABI / P4 advanced, P5 integer atomics landed)
 
 **Status: revised after the 2026-12-14 audit; baselines and the expected-kernel list (P0)
