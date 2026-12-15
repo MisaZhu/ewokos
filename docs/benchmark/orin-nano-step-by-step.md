@@ -3882,6 +3882,33 @@ Shipped triple verified on `60e2cde7`: repeat **35.47**, counting **36.07**, lon
 Parity 87 OK / 6 FAIL / 7 SKIP throughout. `maxLDGrun` is still 4 because **IMMA is not in the movable
 set and breaks the run**, which caps how many loads can be batched -- the next lever, not this one.
 
+### 8.37 The address-pair cache reserved twice what it uses (2026-12-15)
+
+`ssbo_addr_pair_at` writes **only `r` and `r+1`** (`IMAD.WIDE` produces the 64-bit pair, then `IADD3`
+folds the SSBO base's high half into `r+1`). But the cache reserved **`r + 4`** per slot and advanced
+`max_reg` by 4. With `bp_cap = 8` that is **16 registers of pure waste on every kernel** -- and these
+are allocated *above* the SSA peak, so they set the declared count directly.
+
+Reserving 2 instead of 4:
+
+| kernel | before | after | nvcc |
+|---|---|---|---|
+| q4k_gemvr | 112 | **96** | 60 |
+| q6k_gemvr | 128 | **112** | 76 |
+| q4k_gemv3r_rope_an | 128 | **112** | 56 |
+| q4q6k_gemv3r_rope_an | 128 | **112** | 80 |
+| attention_decode_gqa2 | 104 | **88** | 58 |
+| rmsnorm | 72 | **56** | 39 |
+| argmax_f32 | 40 | **32** | 22 |
+
+Parity 87 OK / 6 FAIL / 7 SKIP, host 46 + 185 PASS. Throughput unchanged (35.46 / 36.08 / 30.79).
+
+**Why unchanged, and the refinement to the occupancy rule**: with a 512-thread block, warps/SM is
+quantised to **multiples of 16**, so `2048/96 = 21` still yields one block and 16 warps. The
+`<= 64` threshold from 8.35 is the real gate; 96 is closer but has not crossed it. `rmsnorm` did cross
+(72 -> 56) and is a small share of decode. Kept because it is strictly better -- a reservation bug
+fixed, 16 registers of headroom recovered -- and because further reductions now have room to matter.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
