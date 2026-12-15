@@ -1002,6 +1002,17 @@ Cost: `idx_scores` 40 -> 48 GPRs, `idx_pool` 48 -> 56; both stay under the 64 oc
 carried for every kernel on a target that declares it. Coverage 36/36 asserts division is carried
 rather than narrowed; all three macro configurations build.
 
+**Full e2e on `9cf777af`** (five cases, clean reset each, md5 re-checked every boot): opseq
+**88 OK / 5 FAIL / 7 SKIP**, prose **52.72**, counting **53.21**, repeat **52.70**, long **48.78**,
+dialog **`text same`**. No regression against the pre-division product (52.73 / 53.19 / 52.76 / 48.82)
+-- all within the ~0.04-0.1% run-to-run spread. Host coverage 36/36, kcaps and profile agreement
+PASSED.
+
+**P2 fp64 is now complete as a capability**: constants, both conversions, DADD/DMUL/DFMA and division
+are all lowered, run and board-verified. What remains declared rather than supported is exactly one
+bounded residual (`idx_scores`, 6 ULP, in the float `sqrtf` path), which is the pre-existing
+soft-precision category, not fp64.
+
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
 64-bit load/store types); F2F for the double<->float conversions at the kernel boundary; then stop
