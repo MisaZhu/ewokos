@@ -6255,6 +6255,12 @@ issues fewer loads than nvcc. c8r's B64 count now matches but it still has twice
 This is distinct from the "global load widening is decisively harmful" closure: that widened beyond
 provable alignment, this only merges words whose adjacency and alignment are already established.
 
+**Verified**: parity **88 OK / 5 FAIL / 7 SKIP**, unchanged. 24 of 83 kernels change, every one with
+fewer instructions (-9 to -16); ffn_an's -16 is exactly its 16 removed B32 transactions. Two prefill
+variants gain 8 GPRs from the aligned pair requirement (q6k_gemv2r 112->120, q6k_gemvc6r 136->144),
+and neither crosses an occupancy granule. Host coverage 36/36, kcaps and profile agreement PASSED,
+all three macro configurations build.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
