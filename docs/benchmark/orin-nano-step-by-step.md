@@ -3559,6 +3559,46 @@ loop iteration, which may well eat the occupancy gain. Spilling should therefore
 values only. This round lands the encoders only; the operator image is byte-identical
 (`e6cf4fcf`).
 
+### 8.30 The scheduling gap's mechanism: adjacent dependent pairs (2026-12-15)
+
+**Why kudacc must stall 6 where nvcc uses 1-2** is now explained. Counting producer->consumer
+adjacency (distance-1 dependent pairs):
+
+| kernel | kudacc | nvcc |
+|---|---|---|
+| argmax_f32 | 58 | almost none (its distance-1 producers are mostly BCLEAR/BRA/NOP/ISETP/FSETP) |
+| q4k_gemvr whole | 838 | — |
+
+**nvcc interleaves independent work to separate dependent pairs**, so it needs only 1-2 cycles;
+kudacc emits in source order, so every adjacent pair pays the full ALU latency. **It is not a
+different hardware latency, it is a different schedule.**
+
+**A within-block list scheduler was implemented (reverted)**: mechanically successful —
+9946/9946 runs fully placed, adjacency 838->711 (-15%) and argmax 58->46 (-21%). But board
+parity broke (24 OK / 20 FAIL / 56 SKIP, context destroyed).
+
+**Root cause**: each instruction's **control bits encode the original schedule** (`wt_mask`
+which scoreboard to wait, `wr_bar/rd_bar`, delay were all computed for the original order).
+Reordering without recomputing them puts waits in the wrong places. **SASS-level reordering
+requires a follow-up pass that reassigns scoreboards and delays** — that is the prerequisite
+for the next attempt.
+
+**Verified index-safety boundary**: reorder only inside maximal movable runs containing no
+branch, no BSSY/BSYNC/BAR/BMOV/BCLEAR, no instruction referenced by a branch patch and no label
+target; length is preserved so all external indices and labels stay valid.
+
+**Four dependency-check pitfalls** (all fixed; recorded to avoid repeating):
+1. Seeding `avail = ~all writes in run` is wrong — a register/predicate can be **both live-in and
+   redefined inside the run**.
+2. The correct test is against **in-run predecessors in original order** only: RAW and WAR must
+   already be placed; live-in values need no wait.
+3. WAR is not "never write a register any unplaced instruction reads" — that forbids a producer
+   from writing for its own consumer.
+4. **Greedy bestscore must start at LONG_MIN**, not -1: all scores are negative, so -1 places only
+   index 0 each round.
+Also read slots must be form-aware (only form 1 has a src1 register; [32:40] is an immediate or
+cb in forms 2/4/5).
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
