@@ -3770,6 +3770,11 @@ below worth trying.
 | cycle-based spacing, LSU 32 / pred 16 | 79 OK | 35.15 | — | unsafe |
 | cycle-based spacing, LSU 16 / pred 8 | 30 OK | — | — | unsafe |
 | hoist all 4 pairs' loads before the first IMMA | 87 OK | 32.94 | 28.67 | clearly worse |
+| unswitch `packed` out of the inner loop | 87 OK | 34.75 | — | slightly worse |
+
+**Frontend constraint found**: carrying a pointer across loop iterations is a pointer phi, which
+kudacc declines with `pointer used as a value`. Loop-invariant bases plus integer offsets compile;
+incrementing the pointers themselves does not.
 
 **The slot-counted spacing guards beat cycle floors of the same nominal size.** 8 slots at floor 2
 means *at least* 16 cycles but in practice ~44 (mean delay ~5.5); a 16-cycle floor is unsafe while a
