@@ -4014,6 +4014,48 @@ used to time kernels. The driver has a proper facility for that -- `devcmd /dev/
 uses GPU queue timestamps and reports submit/drain splits and per-kernel histograms. Also available:
 `devcmd /dev/gpu pipeline on|off` and `memclk on|off`.
 
+### 8.41 GPU-side profile: where decode time actually goes (2026-12-15)
+
+`devcmd /dev/gpu prof on` + `prof dump` gives **GPU queue timestamps**, not UART print times. Run:
+11 prompt + 32 generated tokens, `--ctx 512`, decode 825 ms (37.55 tok/s).
+
+Batch summary: **36 batches, 3244 launches, 961741 us of GPU time** against 1092 ms wall
+(267 prefill + 825 decode) -- **GPU busy 88% of wall**. So host/launch gap is ~12%, not the bottleneck.
+~90 launches per batch, ~1 batch per token step.
+
+| kernel | calls | total us | avg us | share of GPU |
+|---|---|---|---|---|
+| **q4k_ffn_an** | 512 | **354984** | 693 | **41%** |
+| **q6k_gemvr** | 288 | **221646** | 770 | **25%** |
+| q4k_gemvr | 768 | 106734 | 139 | 12% |
+| q4k_gemv3r_rope_an | 256 | 59458 | 232 | 7% |
+| q4q6k_gemv3r_rope_an | 224 | 54561 | 244 | 6% |
+| attention_decode_gqa2 | 672 | 33538 | 50 | 4% |
+| q4k_gemv2r | 96 | 25293 | 263 | 3% |
+| rope_qk / argmax / norms / silu | — | ~11000 | — | ~1% |
+
+**`q4k_ffn_an` is extremely uniform**: all 512 calls in the 512-1024 us bucket, min 692224 ns,
+max 696320 ns. That is a steady bandwidth/compute-bound kernel, not launch jitter. At
+2 x 8192 rows x 2048 K x 0.5625 B = 18.9 MB per call, 693 us is **~27 GB/s** -- already close to the
+28.33 GB/s the same code reaches on lm_head. `q6k_gemvr` (down proj, Q6_K) is ~20 GB/s.
+
+**Occupancy tested on the dominant kernel and rejected.** `q4k_ffn_an` has shared=16960, which *does*
+permit two blocks/SM, and 88 registers is what forbids it (nvcc uses 60 and would get 32 warps). Two
+attempts to exploit that:
+- block 352 (11 warps, 2 x 352 x 88 = 61952 GPRs and 2 x 16960 B both fit -> 22 resident warps) with
+  the warp cap raised to 256: **30.16 tok/s, far worse**. A non-power-of-two warp count appears to
+  break the kernel's staging/reduction assumptions.
+- warp cap 256 with block 512 kept: **37.44**, neutral-to-worse.
+
+Both reverted. Consistent with 8.38: occupancy is not the binding constraint on this workload.
+
+**Also removed**: the periodic `flush begin/end` trace in `ga10b_dev_remote.c` (same 1-in-64 console
+sampling, but per *batch* -- ~90 launches per batch, so far rarer than the QMD sample). Worth
++0.3% / +0.4%: repeat 37.74 -> **37.85**, long 31.91 -> **32.03**. `dialog` reports `text same`,
+suite 87 OK.
+
+**Cumulative session decode: 19.84 -> 37.85 tok/s (+91%)**; long 16.98 -> 32.03 (+89%).
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
