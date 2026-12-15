@@ -41,6 +41,12 @@ int32_t bsp_nvme_read_phys(uint64_t start_lba, void* buf, uint64_t buf_phys,
     return -1;
 }
 
+int32_t bsp_nvme_write_phys(uint64_t start_lba, const void* buf,
+		uint64_t buf_phys, uint32_t count) {
+    (void)start_lba; (void)buf; (void)buf_phys; (void)count;
+    return -1;
+}
+
 int32_t bsp_nvme_read_sg(const bsp_nvme_sg_t* segs, uint32_t nseg) {
     (void)segs; (void)nseg;
     return -1;

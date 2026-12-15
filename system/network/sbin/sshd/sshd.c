@@ -992,8 +992,12 @@ static void log_child_stage_fail(const char* stage) {
 
 static int exec_program_direct(const char* name) {
     static const char* search_dirs[] = {"/bin/", "/sbin/"};
-    char fpath[64];
-    char exec_cmd[128];
+    char fpath[FS_FULL_NAME_MAX];
+    /* The kernel stores the exec command line in procinfo.cmd, bounded by
+       PROC_INFO_MAX_CMD_LEN; match that ceiling here instead of the old 128
+       which silently chopped argument lists well below what the kernel can
+       carry.  Overflow is rejected loudly below, never truncated. */
+    char exec_cmd[PROC_INFO_MAX_CMD_LEN];
     const char* suffix = NULL;
     int sz = 0;
     fsinfo_t info;
@@ -1019,7 +1023,7 @@ static int exec_program_direct(const char* name) {
         if(fpath[0] != '/') {
             bool found = false;
             for(size_t i = 0; i < sizeof(search_dirs) / sizeof(search_dirs[0]); i++) {
-                char resolved[sizeof(fpath)];
+                char resolved[sizeof(fpath) + 8];
                 snprintf(resolved, sizeof(resolved), "%s%s", search_dirs[i], fpath);
                 if(vfs_get_by_name(resolved, &info) == 0 && info.stat.size > 0) {
                     strncpy(fpath, resolved, sizeof(fpath) - 1);
@@ -1036,6 +1040,13 @@ static int exec_program_direct(const char* name) {
             log_child_stage_fail("exec:find-absolute");
             return -1;
         }
+    }
+    /* Reject an over-long command line loudly rather than letting snprintf
+       truncate it into a different (wrong) command — the silent-truncation
+       bug that dropped trailing arguments from batched ssh exec requests. */
+    if(strlen(fpath) + strlen(suffix) >= sizeof(exec_cmd)) {
+        log_child_stage_fail("exec:cmd-too-long");
+        return -1;
     }
     sz = (int)info.stat.size;
 
@@ -3166,7 +3177,10 @@ static int handle_channel_request(sshd_session_t* s, const ssh_packet_t* packet)
     if(req_len == strlen("exec") && memcmp(req_type, "exec", req_len) == 0) {
         const uint8_t* cmd;
         uint32_t cmd_len;
-        char command[256];
+        /* Sized to the kernel's procinfo.cmd ceiling (PROC_INFO_MAX_CMD_LEN):
+           a longer line cannot be carried by exec anyway, so reject it here
+           with a channel failure rather than truncating it downstream. */
+        char command[PROC_INFO_MAX_CMD_LEN];
 
         if(read_ssh_string(packet->payload, packet->payload_len, &off, &cmd, &cmd_len) < 0)
             return -1;

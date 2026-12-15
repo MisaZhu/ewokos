@@ -13,7 +13,8 @@ loopback_transmit(struct net_device *dev, uint16_t type, const uint8_t *data, si
 {
     debugf("dev=%s, type=%s(0x%04x), len=%zu", dev->name, net_protocol_name(type), type, len);
     debugdump(data, len);
-    net_input_handler(type, data, len, dev);
+    /* queue-only: never re-enter the stack inline on the sending thread */
+    net_input_enqueue(type, data, len, dev);
     return 0;
 }
 

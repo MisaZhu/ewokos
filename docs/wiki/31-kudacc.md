@@ -9,12 +9,17 @@
 > proprietary toolchain**. This chapter walks the unified-compilation
 > architecture stage by stage, with concrete diagrams.
 >
-> **Status: in development and verification.** The M1 device-compilation
-> pipeline is implemented and host-validated (the whole in-tree operator
-> subset compiles on both targets and every artifact passes its loader's
-> structural contract); on-device numerical parity is hardware-gated and not
-> yet signed off, and the host-compilation / launch-lowering milestones are
-> still ahead. Read this as a working design report, not a finished product.
+> **Status: in development, with the GA10B side board-verified.** The M1
+> device-compilation pipeline is implemented and host-validated (the whole
+> in-tree operator subset compiles on both targets and every artifact passes
+> its loader's structural contract). On GA10B (Orin Nano) the kudacc-compiled
+> operator set is now **board-verified bit-exact** against an nvcc reference
+> (the opseq differential suite; the few declared divergences are tracked in
+> §31.9) and drives coherent LLM decoding at ~19 tok/s; on Adreno 690 (q8b)
+> compilation and loader contracts are verified, but on-device numerical
+> parity remains hardware-gated. The host-compilation / launch-lowering
+> milestones are still ahead. Read this as a working design report, not a
+> finished product.
 >
 > Read [28 KUDA](28-kuda.md) first for the driver-API layer and the two
 > backend image formats this compiler feeds; [27 GPU Support](27-gpu.md) for
@@ -131,11 +136,13 @@ OpenCL `clc` frontend and extended for the CUDA subset the
 [`ops/*.cu`](../../projects/kuda/libs/kuda/ops) kernels use: `extern "C"`
 `__global__` kernels, `__device__` helpers, `__shared__`/`__constant__`,
 scalar and 1/2/3/4-vector arithmetic, `threadIdx/blockIdx/blockDim/gridDim`,
-the CUDA math aliases (`*f`), warp shuffles, `__byte_perm`, `__syncthreads`,
-unions used as bitcasts, and fp16 conversion intrinsics. It produces a typed
+the CUDA math aliases (`*f`), warp shuffles, `__byte_perm`,
+`__syncthreads`/`__syncwarp`, unions used as bitcasts, fp16 conversion
+intrinsics, and **constant-int function templates** (`template<int N>…`,
+instantiated at compile time). It produces a typed
 AST (`kfe_program` → `kfe_function` → statements/expressions). Anything
-outside the subset (templates, WMMA, `double`, dynamic parallelism) is
-**declined with a `file:line` diagnostic**, not silently miscompiled.
+outside the subset (general templates, WMMA, `double`, dynamic parallelism)
+is **declined with a `file:line` diagnostic**, not silently miscompiled.
 
 ### Stage 2 — codegen: the machine-neutral waist
 
@@ -232,7 +239,8 @@ quiet invariant that makes "unified" more than a slogan.
 
 ## 31.5 gridDim / blockDim without a format bump
 
-`gridDim` is the one builtin that is genuinely runtime-variable. Codegen
+`gridDim` is the one builtin that is genuinely runtime-variable on **both**
+targets. Codegen
 emits it as `u_gdimx/y/z` uniforms; **both** backends rewrite those
 `load_uniform` ops to NIR `load_num_workgroups`, which each backend already
 reads from the dispatch grid the launcher fills:
@@ -241,10 +249,16 @@ reads from the dispatch grid the launcher fills:
 - **qc**: the ir3 `IR3_DP_CS(num_work_groups_x)` driver param, filled per
   dispatch by the `g2dd` daemon (`adreno_3d.c`: `dp[0]=grid[0] … dp[3]=3`).
 
-`blockDim` (`gl_WorkGroupSize`) is constant-folded from the baked
-`local_size`, so it needs no runtime wiring at all. The payoff: this reuses
-the *existing* grid fields on both targets — **no q8b record-format bump, no
-launch-path change**, and `generate.c` v1 images keep loading unchanged. (One
+`blockDim` is likewise a runtime value: codegen emits `u_bdimx/y/z` uniforms
+instead of `gl_WorkGroupSize` (which would constant-fold to the baked
+`local_size`). The nv backend rewrites them to `load_workgroup_size` with
+`workgroup_size_variable = true` and reads the launch-time CTA shape from
+cb0[0x00]; the qc backend rewrites to the same NIR op but keeps the folded
+constant equal to the baked `local_size` (the Adreno backend rejects
+variable-size blobs, and the launcher reshapes every dispatch to
+`rec->local_size`). The payoff: this reuses the *existing* grid/block fields
+on both targets — **no q8b record-format bump, no launch-path change**, and
+`generate.c` v1 images keep loading unchanged. (One
 reflection subtlety: `pglc_fe_build_uniform_bindings` iterates NIR uniform
 *variables*, so `u_gdim` survive reflection after the load rewrite; the q8b
 backend counts them separately when validating the uniform binding count.)
@@ -311,9 +325,12 @@ the rootfs** — do not look for it there.
 
 **What is verified today (M1):**
 
-- The whole in-tree operator TU compiles on **both** targets: **33 kernels,
-  0 translation-unit failures**, including the `gridDim` kernels and the
+- The whole in-tree operator TU compiles on **both** targets with **0
+  translation-unit failures**, including the `gridDim` kernels and the
   previously hard ones (`attention_decode`, `ssm_conv_silu`, `gdn_step`).
+  The per-configuration kernel ledgers (67 kernels default, 85 in the
+  delivery configuration) and their emitted/declined/divergent accounting
+  are in §31.9.
 - `bin/verify_multi` parses the cubin with the **real** `projects/kuda`
   `cubin_parse` and checks every kernel's text/reg/exit/param-window fit.
 - `bin/verify_q8b` validates the q8b image against the exact structural
@@ -324,21 +341,58 @@ the rootfs** — do not look for it there.
 
 **What is still in development / verification:**
 
-- **On-device numerical parity is hardware-gated.** There is no Adreno model
-  in QEMU and the q8b board has no host ssh route, so bit-exact GPU-vs-CPU
-  results are not yet signed off; the GA10B path runs via `projects/llm` on
-  Orin Nano. `check-ops` proves the *compilation pipeline and loader
+- **The q8b side of on-device numerical parity is hardware-gated.** On
+  GA10B (Orin Nano) the kudacc-compiled operators are board-verified: the
+  opseq differential suite is bit-exact against an nvcc reference (declared
+  divergences tracked in §31.9) and `projects/llm` decodes coherently at
+  ~19 tok/s. There is no Adreno model in QEMU and the q8b board has no host
+  ssh route, so bit-exact GPU-vs-CPU results on Adreno are not yet signed
+  off. `check-ops` itself proves the *compilation pipeline and loader
   contracts*, not numerical equivalence on silicon.
 - **M2 — host compilation + launch lowering** is not implemented: compiling
   the host side, lowering `<<<grid,block,smem,stream>>>` to `kuLaunchKernel`,
   a generated registration ctor embedding the kfatbin, and cudart-style
   stubs over the driver API.
-- **M3 — wider language coverage**: templates/limited overloads, fp16
+- **M3 — wider language coverage**: general templates/limited overloads
+  (constant-int templates already landed), fp16
   arithmetic, `-ptx` emission, WMMA/HMMA, more archs, multi-arch `-gencode`
   entries.
 
-Treat the current state as a working, host-validated M1 device compiler
-inside a larger, still-evolving nvcc-compatibility effort.
+### The operator-parity campaign behind the GA10B sign-off (2026-12-14)
+
+The board-verified bit-exactness above was reached by a sequence of compiler
+and kernel fixes, all landed in `projects/main`:
+
+- **Language coverage for the full llama op set**: constant-int function
+  templates in kfe, hardware `subgroupShuffle*` lowering (no shared-memory
+  scratch), runtime `blockDim`, early-return `__device__` helpers, and a
+  `KUDACC_PORTABLE` scalar q4k/q6k branch so the quantized GEMVs compile
+  without the inline-PTX `mma` fast path.
+- **Quantized-inference parity**: correct tensor inline-PTX lowering and
+  dynamic SSBO selection, fixed Q4_K/Q6_K segmented accumulation, and
+  device router/indexer kernels with launch shapes kept within backend
+  limits.
+- **Bit-exact math**: fused FMA preserved through the frontend, GELU and
+  LayerNorm evaluation order matched to the reference — the opseq suite
+  reached 85 OK / 0 FAIL / 7 SKIP with complete Llama benchmarks against
+  nvcc.
+- **Signed sub-word reads**: int8/int16 SSBO reads now sign-extend (a
+  `uint8_t*` weight buffer cast to `const int8_t*` previously decoded
+  negative weights as +128..+255), with the halfword shift, masking
+  precedence and `elem_kind` mapping fixed and a `subword` regression test
+  added.
+- **Warp-32 reductions on the kudacc path**: `q8_0_gemv` and `q5k_gemv`
+  switched from one-thread-per-row (31 of every 32 launched lanes idle) to
+  warp-per-row `__shfl_down_sync` reductions matching the nvcc branch.
+
+Around the compiler, the KUDA layer also gained a host **M0 46-API
+conformance suite** (`kuda/tests/host/test_m0_conformance.c`), reproducible
+out-of-tree builds of the KUDA images and the host LLM simulator, and
+Apache-2.0 SPDX alignment across the kudacc sources.
+
+Treat the current state as a working M1 device compiler — host-validated on
+both targets, board-verified on GA10B — inside a larger, still-evolving
+nvcc-compatibility effort.
 
 ## 31.8 The CLI, shaped like nvcc from day one
 

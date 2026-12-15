@@ -65,14 +65,15 @@ Plain-name aliases (`#define kuMemAlloc kuMemAlloc_v2`, ...) match NVIDIA's
 header, so existing driver-API sources need only the prefix rename.
 
 **Deliberately not implemented** (documented in the header): PTX JIT
-(compile offline with `nvcc -cubin`), arrays/textures, graphics interop,
+(compile offline with the in-house `kudacc` or `nvcc -cubin`),
+arrays/textures, graphics interop,
 unified/managed memory, IPC handles, CUDA graphs.
 
-The in-house replacement, kudacc, has been started (see 28.8 and
-[31 kudacc](31-kudacc.md)); verification is still in progress — host-side
-compilation and loader-contract checks pass, but on-device numerical parity
-is not yet complete. The board-verified offline compilation path today is
-still `nvcc`.
+The in-house replacement, kudacc, is well past the starting line (see 28.8
+and [31 kudacc](31-kudacc.md)): on GA10B (Orin Nano) its compiled operator
+set is board-verified bit-exact against an nvcc reference and drives coherent
+LLM decoding at ~19 tok/s; the Adreno q8b side passes compilation and loader
+contracts, with on-device numerical parity still hardware-gated.
 
 **Documented deviations from NVIDIA**: the current context is
 *process-wide*, not per-thread; the library is not thread-safe; destroying a
@@ -315,13 +316,15 @@ through the same operator family on the CPython 3.12 port — see
 
 Everything above consumes *prebuilt* operator images: `generate.c` compiles
 hand-written `shaders/*.comp` for the Adreno BSP, and the GA10B path parses
-nvcc-produced cubins. [`projects/kudacc`](../../projects/kudacc/README.md)
+nvcc- or kudacc-produced cubins. [`projects/kudacc`](../../projects/kudacc/README.md)
 removes both external dependencies: it compiles the **same single-source
 `.cu` kernels** the CPU simulator builds as C twins
 (`projects/kuda/libs/kuda/ops/*.cu`) straight to per-platform GPU binaries
 with **no NVIDIA toolchain and no hand-written `kernel_spec[]` tables**.
-**Status: started, verification still in progress** — host-side M1 checks
-pass, on-device numerical parity is not yet signed off; see
+**Status: GA10B board-verified, q8b parity hardware-gated** — the compiled
+operator set is bit-exact against an nvcc reference on Orin Nano (opseq) and
+decodes Llama at ~19 tok/s; the Adreno side passes host-side M1 checks with
+on-device numerical parity still pending; see
 [31 kudacc](31-kudacc.md) for the current verification status.
 
 ```

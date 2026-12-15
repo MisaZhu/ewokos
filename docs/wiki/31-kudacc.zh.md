@@ -7,9 +7,12 @@
 > Adreno 690）的 GPU 二进制；整条 CUDA 编译流水线全自研，**不依赖 NVIDIA
 > 的专有工具链**。本章逐阶段走查这套统一编译架构，并给出具体架构图。
 >
-> **状态：仍在开发与验证中。** M1 设备编译流水线已实现并通过宿主验证
-> （整个在树算子子集在两个目标上都能编译，每个产物都通过其加载器的结构
-> 契约）；设备上的数值对拍受硬件限制、尚未签核，宿主编译/发射 lowering
+> **状态：仍在开发中，GA10B 一侧已板级验证。** M1 设备编译流水线已实现并
+> 通过宿主验证（整个在树算子子集在两个目标上都能编译，每个产物都通过其
+> 加载器的结构契约）。在 GA10B（Orin Nano）上，kudacc 编译的算子集已对照
+> nvcc 参考档**板级验证逐位一致**（opseq 差分套件；少数已声明的失配见
+> §31.9），并驱动连贯的 LLM 解码约 19 tok/s；在 Adreno 690（q8b）上编译与
+> 加载器契约已验证，但设备的数值对拍仍受硬件限制。宿主编译/发射 lowering
 > 等里程碑还在后面。请把本章当作一份正在演进的设计报告，而非已完成产品。
 >
 > 请先读 [28 KUDA](28-kuda.zh.md) 了解本编译器喂入的 driver API 层与两种
@@ -122,9 +125,10 @@ phase 模型，所以 `-I/-D/-U/-std/-E` 的行为与 CUDA 用户的预期一致
 子集做了扩展：`extern "C"` 的 `__global__` kernel、`__device__` 辅助函数、
 `__shared__`/`__constant__`、标量与 1/2/3/4 向量算术、
 `threadIdx/blockIdx/blockDim/gridDim`、CUDA 数学别名（`*f`）、warp shuffle、
-`__byte_perm`、`__syncthreads`、用作 bitcast 的 union，以及 fp16 转换
-intrinsic。它产出一棵带类型的 AST（`kfe_program` → `kfe_function` →
-语句/表达式）。子集之外的东西（模板、WMMA、`double`、动态并行）一律
+`__byte_perm`、`__syncthreads`/`__syncwarp`、用作 bitcast 的 union、fp16 转换
+intrinsic，以及**常量整型函数模板**（`template<int N>…`，编译期实例化）。
+它产出一棵带类型的 AST（`kfe_program` → `kfe_function` →
+语句/表达式）。子集之外的东西（通用模板、WMMA、`double`、动态并行）一律
 **带 `file:line` 诊断拒绝**，而不是悄悄误编译。
 
 ### 阶段 2 — codegen：机器无关的腰
@@ -217,7 +221,7 @@ intrinsic。它产出一棵带类型的 AST（`kfe_program` → `kfe_function` �
 
 ## 31.5 gridDim / blockDim 无需升级格式
 
-`gridDim` 是唯一真正运行时可变的 builtin。codegen 把它发射为
+`gridDim` 是唯一在**两个**目标上都真正运行时可变的 builtin。codegen 把它发射为
 `u_gdimx/y/z` uniform；**两个**后端都把这些 `load_uniform` op 重写成 NIR
 `load_num_workgroups`，而每个后端本就从 launcher 填好的 dispatch grid 读取
 它：
@@ -226,10 +230,14 @@ intrinsic。它产出一棵带类型的 AST（`kfe_program` → `kfe_function` �
 - **qc**：ir3 的 `IR3_DP_CS(num_work_groups_x)` 驱动参数，由 `g2dd` 守护进程
   在每次 dispatch 时填入（`adreno_3d.c`：`dp[0]=grid[0] … dp[3]=3`）。
 
-`blockDim`（`gl_WorkGroupSize`）从烘焙的 `local_size` 常量折叠，所以根本
-不需要运行时接线。收益是：这复用了两个目标上*既有*的 grid 字段——
-**无需升级 q8b 记录格式、无需改发射路径**，`generate.c` 的 v1 镜像也照旧
-加载。（一个反射细节：`pglc_fe_build_uniform_bindings` 遍历的是 NIR uniform
+`blockDim` 同样是运行时值：codegen 发射 `u_bdimx/y/z` uniform，而不用
+`gl_WorkGroupSize`（后者会被常量折叠成烘焙的 `local_size`）。nv 后端把它们
+重写成 `load_workgroup_size` 并置 `workgroup_size_variable = true`，从
+cb0[0x00] 读取发射时的 CTA 形状；qc 后端重写成同一个 NIR op，但保持折叠
+常量等于烘焙的 `local_size`（Adreno 后端拒绝变尺寸 blob，launcher 会把每次
+dispatch 重塑为 `rec->local_size`）。收益是：这复用了两个目标上*既有*的
+grid/block 字段——**无需升级 q8b 记录格式、无需改发射路径**，`generate.c`
+的 v1 镜像也照旧加载。（一个反射细节：`pglc_fe_build_uniform_bindings` 遍历的是 NIR uniform
 *变量*，所以 load 重写后 `u_gdim` 仍留在反射里；q8b 后端在校验 uniform
 binding 数量时把它们单独计数。）
 
@@ -289,9 +297,10 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 
 **今天已验证的（M1）：**
 
-- 整个在树算子 TU 在**两个**目标上都能编译：**33 个 kernel，0 个翻译单元
-  失败**，包括 `gridDim` kernel 以及此前较难的（`attention_decode`、
-  `ssm_conv_silu`、`gdn_step`）。
+- 整个在树算子 TU 在**两个**目标上都能编译，**0 个翻译单元失败**，包括
+  `gridDim` kernel 以及此前较难的（`attention_decode`、`ssm_conv_silu`、
+  `gdn_step`）。按宏配置分档的核名单（默认 67 核、交付配置 85 核）及其
+  发射/拒绝/失配口径见 §31.9。
 - `bin/verify_multi` 用**真实的** `projects/kuda` `cubin_parse` 解析 cubin，
   检查每个 kernel 的 text/reg/exit/参数窗口适配。
 - `bin/verify_q8b` 把 q8b 镜像对照 qcom8gen3 加载器（`image.c
@@ -301,18 +310,46 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 
 **仍在开发/验证中的：**
 
-- **设备上的数值对拍受硬件限制。** QEMU 没有 Adreno 模型，q8b 板没有宿主
-  ssh 通路，所以 GPU-vs-CPU 的逐位结果尚未签核；GA10B 路径经 `projects/llm`
-  在 Orin Nano 上跑。`check-ops` 证明的是*编译流水线与加载器契约*，不是
+- **q8b 一侧的设备数值对拍仍受硬件限制。** 在 GA10B（Orin Nano）上，
+  kudacc 编译的算子已板级验证：opseq 差分套件对照 nvcc 参考档逐位一致
+  （已声明的失配见 §31.9），`projects/llm` 解码连贯、约 19 tok/s。QEMU 没有
+  Adreno 模型，q8b 板没有宿主 ssh 通路，所以 Adreno 上 GPU-vs-CPU 的逐位
+  结果尚未签核。`check-ops` 本身证明的是*编译流水线与加载器契约*，不是
   芯片上的数值等价。
 - **M2 — 宿主编译 + 发射 lowering** 尚未实现：编译宿主侧、把
   `<<<grid,block,smem,stream>>>` lowering 到 `kuLaunchKernel`、生成内嵌
   kfatbin 的注册 ctor，以及在 driver API 之上的 cudart 风格桩。
-- **M3 — 更广的语言覆盖**：模板/有限重载、fp16 算术、`-ptx` 发射、
-  WMMA/HMMA、更多 arch、多 arch `-gencode` 条目。
+- **M3 — 更广的语言覆盖**：通用模板/有限重载（常量整型模板已落地）、
+  fp16 算术、`-ptx` 发射、WMMA/HMMA、更多 arch、多 arch `-gencode` 条目。
 
-请把当前状态当作一个更大、仍在演进的 nvcc 兼容工程里，一个可工作、
-经宿主验证的 M1 设备编译器。
+### GA10B 签核背后的算子对拍战役（2026-12-14）
+
+上面的板级逐位一致，是一连串编译器与 kernel 修复换来的，均已合入
+`projects/main`：
+
+- **补齐整个 llama 算子集的语言覆盖**：kfe 常量整型函数模板、硬件
+  `subgroupShuffle*` lowering（不再用 shared scratch）、运行时 `blockDim`、
+  早退 `__device__` 辅助函数，以及 `KUDACC_PORTABLE` 标量 q4k/q6k 分支，
+  让量化 GEMV 不依赖内联 PTX `mma` 快路径也能编译。
+- **量化推理对拍**：修正 tensor 内联 PTX lowering 与动态 SSBO 选择、修复
+  Q4_K/Q6_K 分段累加，补齐设备 router/indexer kernel，并把 Llama 发射形状
+  控制在后端上限内。
+- **数学算子逐位一致**：融合 FMA 贯穿前端保留、GELU 与 LayerNorm 求值顺序
+  对齐参考档——opseq 套件达到 85 OK / 0 FAIL / 7 SKIP，完整 Llama 基准对照
+  nvcc 通过。
+- **带符号亚字读取**：int8/int16 SSBO 读取现在做符号扩展（`uint8_t*` 权重
+  缓冲转成 `const int8_t*` 此前会把负权重解码成 +128..+255），并修复半字
+  移位、掩码优先级与 `elem_kind` 映射，新增 `subword` 回归测试。
+- **kudacc 路径的 warp-32 归约**：`q8_0_gemv` 与 `q5k_gemv` 从每行一线程
+  （每 32 个发射 lane 有 31 个空转）改为每行一 warp 的 `__shfl_down_sync`
+  归约，与 nvcc 分支一致。
+
+编译器之外，KUDA 层还新增了宿主 **M0 46-API 一致性套件**
+（`kuda/tests/host/test_m0_conformance.c`）、KUDA 镜像与宿主 LLM 模拟器的
+可复现 out-of-tree 构建，以及 kudacc 源码的 Apache-2.0 SPDX 对齐。
+
+请把当前状态当作一个更大、仍在演进的 nvcc 兼容工程里，一个可工作的 M1
+设备编译器——两个目标均经宿主验证，GA10B 已板级验证。
 
 ## 31.8 从第一天起就形似 nvcc 的 CLI
 

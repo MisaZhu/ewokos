@@ -87,6 +87,8 @@ else
 	@:
 	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
 	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
+	mkdir -p $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/data/books
+	cp $(EWOKOS_ROOT_DIR)/docs/papers/* $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/data/books/
 	@$(MAKE) final
 endif
 
@@ -99,6 +101,8 @@ projs_build:
 	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects PROJS_NOSEL=1 $(PROJS_SEL)
 	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
 	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
+	mkdir -p $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/data/books
+	cp $(EWOKOS_ROOT_DIR)/docs/papers/* $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/data/books/
 	@$(MAKE) final
 
 # Projects-only clean, driven from the machine clean recipe.  PROJ_CLEAN_DIRS
