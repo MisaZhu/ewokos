@@ -636,6 +636,56 @@ declaring the fp64 narrowing for orin.nano and move the two ledger entries from 
 opseq from 87 OK / 6 FAIL to 89 OK / 4 FAIL, with `idx_pool` (the third `double` user, currently
 bit-exact) not regressing.
 
+### P2 fp64 step 1 landed: the frontend carries genuine double (2026-12-16)
+
+The gating question was whether `double` can survive the frontend at all, since `tname()` maps
+`KFE_DOUBLE` to GLSL `float` and everything downstream is therefore 32-bit. It can. Two changes:
+
+1. `init_context()` sets `ctx->Extensions.ARB_gpu_shader_fp64 = true`.
+2. The vendored `extensions_table.h` entry for `ARB_gpu_shader_fp64` has its **ES2** column raised
+   from `x` (`~0`, i.e. never) to `31`. The availability predicate is
+   `exts->driver_cap && gl_version >= table.version[api]`, and `_mesa_glsl_process_extension` forces
+   `api = API_OPENGLES2` for an ES shader -- so with `x` the extension is rejected in compute no matter
+   what the context enables. Note the column is a **GL version (31), not a GLSL version (310)**;
+   setting 310 compiles and silently still fails. This is the same kind of target-specific declaration
+   the table already carries for `AMD_gpu_shader_half_float`.
+
+Verified with a standalone probe (`#version 320 es` + `#extension GL_ARB_gpu_shader_fp64 : require`):
+the linked NIR now holds real 64-bit values -- `64 %5 = fmul`, `64 %7 = fadd`, `u2f64`, and
+`load_const (0x3ff8000000000000 = 1.500000)`. ES has no implicit float->double promotion, so the
+codegen must emit explicit `double(...)` constructors and double literals.
+
+**Inert by construction**: codegen still narrows, so no kernel emits the type. Product rebuilt
+**byte-identical** to `e5aa11d5`, coverage 33/33, kcaps and profile agreement PASSED.
+
+Two build traps cost time here and are worth recording: `make bin/kudacc-nv` does **not** depend on
+frontend sources (it reports "up to date" after a frontend edit), so the frontend must be built
+explicitly via `make -C $NVCOMP -f tests/host/Makefile.host compiler OUT=$PWD/bin/nv-host`; and the
+extension table lives in `extensions_table.c`, a *different* object from `glsl_parser_extras.c` that
+reads it -- deleting only the latter leaves the old table linked in.
+
+**Scope for the next step, from the sources**: `route_topk` needs only `load_const` 64, float->double,
+`fadd` 64 and double->float -- no multiply, no divide -- so it is the minimal first kernel to bring to
+bit-exact. `idx_scores` additionally needs `fmul`/`ffma` 64 **and `sum / D`, a genuine fp64 division**,
+which is a separate sub-feature (no DDIV instruction; nvcc uses a reciprocal refinement).
+
+**F2F, the boundary conversion, also recovered** (opcode `0x110`, source in the **src1** slot at
+bits 32-40, not src0):
+
+| direction | n | dst | src1 | bits 73-80 | w2 |
+|---|---|---|---|---|---|
+| F2F.F64.F32 (float -> double) | 29 | even pair | single 32-bit | `0x0c` | `0x201800` |
+| F2F.F32.F64 (double -> float) | 1 + 3 | single | even pair | `0x08` | `0x301000` |
+
+The two differ in bit 75 and in bits 84/85, so one encoder with a direction flag covers both. In
+`route_topk` the 29 forward conversions are the unrolled `sum += probs[i]`, and the single reverse one
+is `(float)sum` -- exactly the op set the scope above predicts.
+
+**Backend constraint to respect when implementing**: a 64-bit value occupies two consecutive
+even-aligned GPRs, so the scheduler's dependency model (`s2sets`, which tracks single registers) must
+account for both halves. Getting that wrong reproduces the register-corruption class already recorded
+in the benchmark notes, not a clean failure.
+
 ### Out-of-scope features: hard diagnosis with capability attribution
 
 The plan requires device malloc/new, dynamic parallelism, printf and RDC/device link to be
