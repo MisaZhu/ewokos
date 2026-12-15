@@ -426,6 +426,17 @@ interchange language; internal NIR is allowed. Evidence and acceptance live in
 [paper §11](../papers/kudacc_paper_en.pdf). The layered dialect and profile switch below
 remain a target design, not current support.
 
+Follow-up (2026-12-15): the landing missed the **capability declaration itself** —
+`backends/nv/main.c` still said "Atomics: no codegen emission at all" and `--caps` reported
+all four atomics dimensions as 0, contradicting the bit-exact hardware acceptance. Corrected
+against evidence: orin.nano now declares atomics compiler/runtime/tested = 1 (backed by the
+coverage gate asserting emission for both targets plus board `atomic_hist OK (bit-exact)`),
+while qcom8gen3 sets compiler=1 only (it emits, but with no board available runtime/tested
+stay 0). `test_kcaps.sh` used to lump atomics into the "hardware bit only, must not claim
+implementation" set; that assertion is now a **positive requirement that the atomics claim
+carry hardware acceptance**, while the no-overclaim check for int64/fp64/fp16/wmma stays.
+Float atomics remain declined with attribution.
+
 ### Landed: the kcaps declaration, the expected-kernel list, and fail-closed coverage
 
 `src/kcaps.h` is the shared vocabulary of three machine-readable surfaces: a backend

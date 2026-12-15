@@ -380,6 +380,14 @@ GLSL 是唯一跨后端交换语言，内部允许使用 NIR。证据与验收�
 [论文 §11](../papers/kudacc_paper_zh.pdf)。下述分层方言与 profile 切换仍为目标设计，
 不代表现有实现能力。
 
+补记（2026-12-15）：落地时漏改了**能力声明本身**——`backends/nv/main.c` 仍写着
+"Atomics: no codegen emission at all"，`--caps` 里 atomics 四维全 0，与已真机逐位验收的
+事实矛盾。现已按证据改正：orin.nano 的 atomics compiler/runtime/tested 全 1（依据是
+覆盖门断言双目标发射 + 板端 `atomic_hist OK (bit-exact)`），qcom8gen3 只置 compiler=1
+（能发射但无板可验，runtime/tested 保持 0）。`test_kcaps.sh` 原来把 atomics 归入
+"只有硬件位、不得声称实现"的集合，该断言已改为**正向要求原子声明必须有真机验收支撑**，
+并保留 int64/fp64/fp16/wmma 的不得越 claim 检查。浮点原子仍带归因 decline。
+
 ### 已落地：kcaps 声明、预期核名单与失败即整体失败
 
 `src/kcaps.h` 是三个机器可读面的共同词汇：后端 `--caps` 导出目标身份、布局/ABI、
