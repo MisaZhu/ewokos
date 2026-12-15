@@ -4022,6 +4022,37 @@ K 切分都会让现有 q4k_gemvr 用例失败。因此必须**新增独立核�
 宿主参考用例 + 名单三态登记，保留原核逐位不变。down-proj（N=2048、K 最大）是首选目标：
 grid 最小而每 warp 工作量最大。
 
+### 8.23 split-K 实测：warp 翻倍反而更慢，occupancy 不是瓶颈（2026-12-15）
+
+§8.22 把 split-K 列为唯一剩余方向。本节把它实现并实测，**结果为负，已完整回退**。
+
+实现：`t4_run` 加 `SPLITK` 模板参数与 `part/rowblocks/nsplit` 形参（kfe **不支持函数默认
+参数**，必须显式传；模板第三参数可用）。`blockIdx.x` 高位编码 K-slice、低位是 row block，
+因此 `nw` 必须按 `rowblocks` 而非 `gridDim.x` 计算，否则行跨步会跳行。新增
+`q4k_gemvr_sk`（SEG=16）与 `q4k_sk_reduce`（定序求和，结果可复现），引擎加 `LLM_SK_SPLITS`
+与可增长 partials 缓冲，两个新核登记进 tensor 名单（覆盖门 fail-closed，未登记直接拒编）。
+
+板端 QMD 确认几何**真的变了**：`q4k_gemvr_sk shared=17536 block=512 grid=16`
+⇒ 2 block/SM、**32 warp/SM，是基线 16 的两倍**。
+
+| 配置 | decode | prefill |
+|---|---|---|
+| 基线（单 slice，16 warp/SM） | **29.30** | **576 ms** |
+| split-K nsplit=2（32 warp/SM） | 28.30 | 606 ms |
+| split-K nsplit=4 | 27.75 | 707 ms |
+
+**warp 翻倍反而更慢**：多出的 reduce launch 与 partials 读写开销超过占用收益。
+所以 occupancy 不是限制因素，§8.22 的方向判断也被推翻。
+
+至此七个方向全部实测排除：寄存器、shared、stall 参数、unroll、访存宽度、load 调度、occupancy。
+
+**剩余差距的归因**：kudacc 与 nvcc 约 2.5 倍的差距对应 nvcc 平均 stall ~1.5-3 而 kudacc
+必须 6（5 数值错、4 毁上下文）。要再降 stall 必须**先缩短依赖链**——峰值处那 37 条同时
+存活的地址 `iadd` 构成的长链——而不是调调度参数或提占用。
+
+**工程陷阱**：板端 EwokOS shell **不支持 `VAR=val cmd` 前缀**（会把整串当未知命令回显），
+必须先单独发 `export VAR=val` 再发命令。
+
 ## 9. 问题排查
 
 ### 9.1 构建

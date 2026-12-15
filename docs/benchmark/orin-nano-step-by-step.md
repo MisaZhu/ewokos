@@ -3291,6 +3291,46 @@ case. It therefore needs a **separate kernel name** (e.g. `q4k_gemvr_sk`) plus a
 tolerance-based host-reference case and a ledger entry, leaving the original kernel bit-exact.
 down-proj (N=2048, largest K) is the first target: smallest grid, most work per warp.
 
+### 8.23 split-K measured: doubling warps is slower, occupancy is not the bottleneck (2026-12-15)
+
+§8.22 named split-K as the only remaining direction. This section implements and measures it.
+**The result is negative and it has been fully reverted.**
+
+Implementation: `t4_run` gained a `SPLITK` template parameter and `part/rowblocks/nsplit`
+formals (kfe **does not support default function arguments**, so they must be passed
+explicitly; a third template parameter works). `blockIdx.x` carries the K-slice in its high
+part and the row block in its low part, so `nw` must be computed from `rowblocks`, not
+`gridDim.x`, or the row stride skips rows. Added `q4k_gemvr_sk` (SEG=16) and `q4k_sk_reduce`
+(fixed-order sum, reproducible), plus `LLM_SK_SPLITS` and a growable partials buffer in the
+engine; both kernels registered in the tensor ledger (the coverage gate is fail-closed and
+rejects unregistered kernels outright).
+
+Board QMD confirms the geometry **really changed**: `q4k_gemvr_sk shared=17536 block=512
+grid=16` => 2 blocks/SM, **32 warps/SM, double the baseline's 16**.
+
+| config | decode | prefill |
+|---|---|---|
+| baseline (single slice, 16 warps/SM) | **29.30** | **576 ms** |
+| split-K nsplit=2 (32 warps/SM) | 28.30 | 606 ms |
+| split-K nsplit=4 | 27.75 | 707 ms |
+
+**Doubling warps made it slower**: the extra reduce launch and partials traffic cost more than
+the occupancy gain. So occupancy is not the limiting factor, and §8.22's direction is
+disproved too.
+
+Seven directions are now measured and excluded: registers, shared, stall parameters, unroll,
+access width, load scheduling, occupancy.
+
+**Attribution of what remains**: the ~2.5x gap to nvcc corresponds to nvcc averaging ~1.5-3
+cycles of stall while kudacc must use 6 (5 gives wrong values, 4 destroys the context).
+Lowering it further requires **shortening the dependency chains first** — the long chain
+formed by the 37 simultaneously-live address `iadd`s at the peak — not tuning scheduler
+parameters or raising occupancy.
+
+**Engineering trap**: the board's EwokOS shell **does not support `VAR=val cmd` prefixes**
+(it echoes the whole string as an unknown command); send `export VAR=val` as its own command
+first.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
