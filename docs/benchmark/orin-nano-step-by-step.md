@@ -4801,6 +4801,40 @@ is identified (byte accesses with shifted immediates), and the remaining work is
 transitive reachability in the gate, or the byte-load peel/emit pairing. Both are concrete; neither is
 a parameter search. Reverted; product `587b7633`, suite 87 OK, repeat 49.14.
 
+### 8.60 The reassociation correctness puzzle is solved -- and the gain is neutral (2026-12-15)
+
+Two independent causes, both found and fixed:
+
+1. **Placement relative to byte folding.** `fold_byte_load` pattern-matches the address expression to
+   extract a byte address. Running the reassociation *inside* the same 8-iteration opt loop reshaped
+   those expressions between iterations, invalidating the extract. **Running it once, before the
+   loop**, took parity from **65 OK to 82 OK** and made `dialog` report `text same`.
+2. **The pure row kernels.** The 5 remaining failures were exactly `q4k_row`, `q4k_row_k512`,
+   `q4k_row_s32/s63/s10` -- the kernels with **no IMMA**, reading bytes through a divergent while loop.
+   Gating the pass on the function containing an IMMA intrinsic took it to **87 OK / 6 pre-existing
+   FAIL / 7 SKIP**, `dialog` `text same`.
+
+So the earlier conclusion ("the gain and the bug are the same population, no gate can separate them")
+was **wrong** -- it was an artefact of testing gates while the placement bug was still present. With
+placement fixed, a simple tensor-path gate separates them cleanly.
+
+**Result with both fixes** (`a4dd8dfa`):
+
+| kernel | IMAD.WIDE | IADD3 | stall |
+|---|---|---|---|
+| q6k_gemvr | 53 -> **45** | 291 -> **250** | 8590 -> **8231 (-4.2%)** |
+| q4k_ffn_an | 29 | 232 -> **219** | 8275 -> 8247 |
+
+Product 24 KB smaller. **But throughput is neutral**: repeat 49.19 / 49.21 vs 49.13 / 49.14, counting
+49.78 vs 49.77, long 41.23 vs 41.17 -- all within noise. Reverted, per the discipline of not shipping
+neutral changes.
+
+**The complete answer**: base-pair sharing across unrolled iterations is achievable and correct, worth
+~4% static stall on the co-top kernel, and **does not convert to decode throughput**. That is consistent
+with the session's repeated finding that static stall is not a reliable throughput predictor. The
+direction is now closed with a full explanation rather than an open bug -- and the two placement/gating
+lessons are recorded for any future address rewrite.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
