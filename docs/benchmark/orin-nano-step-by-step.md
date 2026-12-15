@@ -4678,6 +4678,40 @@ different `b`), and every one misses by construction. Sharing across iterations 
 *structural* -- recognise `same_base + k*stride` -- not a bigger table or a better replacement policy.
 That is the concrete next step for q6k, and it is a keying change, not a tuning change.
 
+### 8.56 Reassociation does collapse the base pairs -- but the implementation is unsafe (2026-12-15)
+
+Following 8.55, instrumented the scale pushdown to find why it never exposes the super-block constant.
+All the address arithmetic is **32-bit** (the `(size_t)` cast does not make it 64-bit in NIR), and the
+peephole *does* see `scale=3360` with a top-level add 158 times. The blocking condition is
+**`src_const(ad, 1, &c2)` is false**: the index arrives as `iadd(lg*nb, iadd(sb0, b))` with `sb0` a
+runtime loop variable, so the constant `b` is **one level down**, not on either operand of the outer add.
+Checking both operands (not just operand 1) changed nothing, confirming the nesting.
+
+**Added a standalone reassociation pass** `(X + (Y + C)) -> ((X + Y) + C)` for single-use inner adds,
+run in the main opt loop so the pushdown and `peel_const_offset` then see a top-level constant.
+Structurally it does exactly what 8.55 predicted:
+
+| kernel | IMAD.WIDE | IADD3 | instr | stall |
+|---|---|---|---|---|
+| q6k_gemvr before | 53 | 291 | 1677 | 8590 |
+| q6k_gemvr after | **39** | **237** | 1600 | **8067** |
+| q4k_ffn_an before | 29 | 232 | 1627 | 8275 |
+| q4k_ffn_an after | 29 | **206** | 1588 | 8161 |
+
+**Base pairs 53 -> 39 and stall -6% on the co-top kernel -- the sharing is real.** But **parity broke:
+65 OK / 28 FAIL and `dialog` `text DIFFER`**, and throughput was 48.78 vs 49.15. Reverted.
+
+**So the direction is confirmed and the remaining work is a correctness bug, not a question of whether
+it helps.** The reassociation is algebraically exact for wrapping 32-bit adds, so the fault is in the
+interaction with base sharing -- most likely that lifting the constant changes which def
+`peel_const_offset` returns, and two logically different bases then collide in the base-pair cache or
+pick up the wrong immediate. The next attempt should verify the peeled base/immediate pair per access
+against the unlifted form, rather than trusting the algebra.
+
+**Also note**: doing this rewrite *inside* `nv_peephole`'s instruction walk crashed the backend
+(status -1) -- inserting an instruction while iterating it. A separate pass with
+`nir_foreach_instr_safe` is required.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
