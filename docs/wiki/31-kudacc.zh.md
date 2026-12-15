@@ -3,8 +3,9 @@
 > 语言: [English](31-kudacc.md) | **中文**
 >
 > 目标：读懂 `projects/kudacc`——一个 nvcc 形态的设备编译器，把**同一份**
-> CUDA 源码编译成**两个不同 GPU 家族**（NVIDIA GA10B / sm_87 与 Qualcomm
-> Adreno 690）的 GPU 二进制；整条 CUDA 编译流水线全自研，**不依赖 NVIDIA
+> CUDA 源码编译成**三个目标家族**（NVIDIA GA10B / sm_87、Qualcomm
+> Adreno 690，以及 K3 A100 核上的 RV64+RVV / SpacemiT IME2）的设备二进制；
+> 整条 CUDA 编译流水线全自研，**不依赖 NVIDIA
 > 的专有工具链**。本章逐阶段走查这套统一编译架构，并给出具体架构图。
 >
 > **状态：仍在开发中，GA10B 一侧已板级验证。** M1 设备编译流水线已实现并
@@ -12,7 +13,11 @@
 > 加载器的结构契约）。在 GA10B（Orin Nano）上，kudacc 编译的算子集已对照
 > nvcc 参考档**板级验证逐位一致**（opseq 差分套件；少数已声明的失配见
 > §31.9），并驱动连贯的 LLM 解码约 19 tok/s；在 Adreno 690（q8b）上编译与
-> 加载器契约已验证，但设备的数值对拍仍受硬件限制。宿主编译/发射 lowering
+> 加载器契约已验证，但设备的数值对拍仍受硬件限制。RV64+RVV 后端
+> （`kudacc-rv`，`--target riscv64|spacemit.k3`）已经 QEMU 端到端验证
+> （内置算子 + 57 个自定义 CUDA kernel，VLEN=1024 与 VLEN=256 双档），
+> 并在 SpacemiT K3 上经 `k3_rvk_check` 板级验证，GGUF LLM 推理已跑在
+> 编译产物上。宿主编译/发射 lowering
 > 等里程碑还在后面。请把本章当作一份正在演进的设计报告，而非已完成产品。
 >
 > 请先读 [28 KUDA](28-kuda.zh.md) 了解本编译器喂入的 driver API 层与两种
@@ -104,9 +109,36 @@ lowering、参数布局、work-group 形状）只发生**一次**，以机器无
 | GLSL codegen + 旁车 | [`src/codegen/glsl.c`](../../projects/kudacc/src/codegen/glsl.c)、[`src/kmeta.h`](../../projects/kudacc/src/kmeta.h) |
 | NVIDIA 后端 | [`backends/nv/main.c`](../../projects/kudacc/backends/nv/main.c) |
 | Adreno 后端 | [`backends/qc/main.c`](../../projects/kudacc/backends/qc/main.c) |
+| RV codegen + 优化 pass | [`src/codegen/rv_analysis.c`](../../projects/kudacc/src/codegen/rv_analysis.c)、`rv_emit_base.c`、`rv_pass_spmd.c`、`rv_pass_sm.c`、`rv_pass_red.c`、`rv_pass_qdot.c`、[`targets/spacemit_ime2.c`](../../projects/kudacc/src/codegen/targets/spacemit_ime2.c) |
+| RISC-V 后端 | [`backends/rv/main.c`](../../projects/kudacc/backends/rv/main.c)（`kudacc-rv`） |
+| RVK 镜像格式 | [`libs/kuda/src/rvk_image.h`](../../projects/kuda/libs/kuda/src/rvk_image.h)（libkuda，ABI v5） |
 | 容器打包器 | [`src/kfatbin_pack.c`](../../projects/kudacc/src/kfatbin_pack.c) |
 | 容器格式 + 选择 | [`libs/kuda/src/kfatbin.h`](../../projects/kuda/libs/kuda/src/kfatbin.h)（libkuda） |
 | freestanding 桩头文件 | [`include/`](../../projects/kudacc/include) |
+
+### RISC-V 分支：跳过 GLSL 的第三个目标
+
+上面的沙漏是 GPU 路径。RV 后端把同一个“腰部”展宽到一个**CPU 向量**
+目标，完全不碰 GLSL 阶段：从同一份 `kfe` AST 出发，`src/codegen/rv_*.c`
+发射 freestanding 的 RV64/RVV C99 翻译单元加 `rvmeta` 旁车，跑 SPMD
+lowering、共享内存 tiling、归约与量化点积优化 pass（带 SpacemiT IME2
+矩阵扩展目标钩子）。`kudacc-rv` 再用 RISC-V 交叉编译器编译该 TU，用
+`ld.lld` 链接成**零重定位 PIC 镜像**（`.text` + `.rodata` 位于 VA 0），
+并在进程内解析 ELF 符号表回填每个 kernel 的入口偏移——即 `.rvk` 镜像
+（`rvk_image` v5）。两个目标共享这条路径：
+
+- `--target spacemit.k3`——K3 A100 档位：VLEN=1024、Zvfh、Zicbop，
+  量化矩阵算子走 IME2 lowering；
+- `--target riscv64`——纯 RV64GCV，零厂商指令，可移植到任何 RVV 1.0
+  CPU 或 QEMU。
+
+ABI v5 携带 `hw_caps`：镜像在加载时探测 IME2 支持，因此新 `.kfatbin`
+配旧 `libkudabsp` 会安全回退到标准 RVV 而不是崩溃。K3 BSP
+（[`k3_kuda_backend.c`](../../hardwares/spacemit/k3/system/libs/kuda/src/k3_kuda_backend.c)）
+把这些镜像加载到 8× A100 核上，配合 FDT 发现的 TCM 与 IME2 权重 tile
+缓存；`projects/llm` 接受 `.rvk`/`.kfatbin` 模块跑 GGUF 推理。端到端
+流程（构建、QEMU 验证、上板部署、`k3_rvk_check`、LLM）见
+[K3 快速上手](../../hardwares/spacemit/k3/docs/QUICKSTART.zh.md)。
 
 ## 31.3 逐阶段：一份源码如何变成两个二进制
 
@@ -266,9 +298,11 @@ binding 数量时把它们单独计数。）
 仅宿主 clang/gcc；kudacc 是宿主工具，**不**属于 EwokOS 目标镜像。
 
 ```sh
-make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc
+make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc + kudacc-rv
 make -C projects/kudacc test       # 宿主套件: kfe / scope / codegen / pack
-make -C projects/kudacc check-ops  # 对两个目标编译 ops_all.cu + 校验产物
+make -C projects/kudacc check-ops  # 对 GPU 目标编译 ops_all.cu + 校验产物
+make -C projects/kudacc check-passes  # RV 优化 pass 命中/健全性 CI 断言
+make -C projects/kudacc check-rv   # RV 端到端 QEMU 验证（VLEN 1024 与 256）
 projects/kuda/scripts/build_kfatbin.sh   # 重新生成 cubin/ops.kfatbin
 ```
 
@@ -307,6 +341,18 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   q8b_module_parse`）的精确结构契约校验；`gridDim` kernel 显示出已预留的
   驱动参数（`dp=0/4`），证明 `load_num_workgroups` 重写生效。
 - `--target all` 产出一个同时含两个条目的 `ops.kfatbin`。
+- **RV 路径的数值验证不需要硬件**：`make check-rv` 编译真实算子 TU
+  加 57 个自定义 CUDA kernel
+  （[`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu)），
+  在 `qemu-riscv64` 上以 VLEN=1024（A100 档位）与 VLEN=256（X100 档位）
+  运行 [`verify_rv`](../../projects/kudacc/tests/verify_rv.c)，含
+  `--strict-fp32` 构建与通用 `riscv64` 构建；
+  [`check_rv_passes.py`](../../projects/kudacc/tests/check_rv_passes.py)
+  断言优化 pass 真实命中。在 K3 板上，
+  [`k3_rvk_check`](../../hardwares/spacemit/k3/system/libs/kuda/test/k3_rvk_check.c)
+  在 8× A100 核上对同一批镜像复验，逐算子误差检查加微基准
+  （`K3_RVK_CHECK_ALL_PASSED`）；`projects/llm` 已在编译模块上跑
+  GGUF 推理。
 
 **仍在开发/验证中的：**
 
@@ -356,8 +402,10 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 驱动器接受 nvcc 的设备编译面，让既有构建行以最小改动迁移：
 `-o/-I/-D/-U/-E`、`-std=c++11/14/17`、`-arch=sm_87`、
 `-gencode arch=compute_87,code=sm_87`、`-cubin`、`-fatbin`，外加 kudacc 扩展
-`--target qcom8gen3|orin.nano|all`（默认 `all`）与 `--kfatbin`（默认的
-多 arch 模式）。良性 flag（`-lineinfo`、`-G`、`-w`……）警告并忽略；改变
+`--target qcom8gen3|orin.nano|riscv64|spacemit.k3|all`（默认 `all`；
+构建了 `kudacc-rv` 时自动追加 RV 条目）、`--kfatbin`（默认的
+多 arch 模式）与 RV 路径 flag `--rvk`、`--rv-march=<isa>`、
+`--strict-fp32`、`--trace-passes`。良性 flag（`-lineinfo`、`-G`、`-w`……）警告并忽略；改变
 语义的 flag（`-use_fast_math`、`--fmad=false`、`-ftz=true`……）与宿主阶段
 flag（`-c`、`-rdc=true`、`-ptx`……）**带诊断拒绝**。完整矩阵见
 [kudacc README](../../projects/kudacc/README.md)。

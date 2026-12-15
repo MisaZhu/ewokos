@@ -287,6 +287,24 @@ templates per node and a graph exec replays the whole batch with one
 doorbell ([32.6](32-kuda-graph.md)). On machines without any BSP, KUDA
 apps still run on the built-in CPU simulator.
 
+### The SpacemiT K3 RVK path: compiled CUDA on the A100 cores
+
+The K3 BSP
+([`k3_kuda_backend.c`](../../hardwares/spacemit/k3/system/libs/kuda/src/k3_kuda_backend.c))
+adds a third hardware family: it loads **kudacc-compiled `.rvk` /
+`.kfatbin` modules** — RV64+RVV PIC (Position-Independent Code) images,
+`rvk_image` ABI v5 — and executes them on the 8× A100 AI cores
+(RVV 1.0 VLEN=1024 + SpacemiT IME2 matrix extension). The kernel
+discovers the A100 TCM (Tightly-Coupled Memory) window from the board FDT
+and allows userspace mapping; the BSP adds an IME2 weight tile cache.
+ABI v5 `hw_caps` lets a newer image probe IME2 at load time and fall back
+to plain RVV on older BSPs. `k3_rvk_check` verifies the operator set on
+board (per-operator error checks + 8× A100 microbenchmarks,
+`K3_RVK_CHECK_ALL_PASSED`), and `projects/llm` runs GGUF inference on the
+same compiled modules. Build/QEMU/board flow: the
+[K3 Quickstart](../../hardwares/spacemit/k3/docs/QUICKSTART.md); the
+compiler side is [31.2](31-kudacc.md)'s RISC-V branch.
+
 ## 28.7 Trying it
 
 Build (8gen3, from the repository root):
@@ -332,10 +350,13 @@ removes both external dependencies: it compiles the **same single-source
 `.cu` kernels** the CPU simulator builds as C twins
 (`projects/kuda/libs/kuda/ops/*.cu`) straight to per-platform GPU binaries
 with **no NVIDIA toolchain and no hand-written `kernel_spec[]` tables**.
-**Status: GA10B board-verified, q8b parity hardware-gated** — the compiled
+**Status: GA10B board-verified, q8b parity hardware-gated, RV64+RVV
+QEMU- and K3-board-verified** — the compiled
 operator set is bit-exact against an nvcc reference on Orin Nano (opseq) and
 decodes Llama at ~19 tok/s; the Adreno side passes host-side M1 checks with
-on-device numerical parity still pending; see
+on-device numerical parity still pending; the RV path (`kudacc-rv`) passes
+QEMU verification at VLEN=1024/256 plus `k3_rvk_check` on the K3 A100
+cores, with GGUF LLM inference on the compiled images; see
 [31 kudacc](31-kudacc.md) for the current verification status.
 
 ```
@@ -344,11 +365,12 @@ on-device numerical parity still pending; see
     ── codegen    GLSL ES 3.10 compute per kernel + kmeta sidecar
     ── kudacc-nv  pglcompiler FE + nvcompiler     → sm_87 SASS → cubin
     ── kudacc-qc  pglcompiler FE + adrenocompiler → ir3/a6xx  → q8b image
-    ── kfatbin pack {sm_87 entry, q8b entry}
+    ── kudacc-rv  RV64/RVV C99 codegen + cross cc + ld.lld → .rvk PIC image
+    ── kfatbin pack {sm_87 entry, q8b entry, rvk entry}
 libkuda: kfatbin probe/select by backend arch → existing module_load_image
 ```
 
-**One frontend, two backends, one container.** The driver
+**One frontend, three backends, one container.** The driver
 ([`src/driver.c`](../../projects/kudacc/src/driver.c)) mirrors nvcc's phase
 design: preprocess with freestanding stub headers, parse CUDA with `kfe`,
 emit GLSL ES 3.10 plus a binary metadata sidecar
@@ -358,9 +380,11 @@ executable per target. The backends are **separate executables** because
 and cannot link into one binary. They never re-parse CUDA: they compile the
 embedded GLSL through the shared `pglcompiler` frontend, reflect scalar
 uniforms (`p<ordinal>`) to dword offsets, remap SSBO bindings, and pack the
-artifact. The default output is a `.kfatbin` holding both entries; `libkuda`
+artifact. The RV backend (`kudacc-rv`) skips the GLSL stage and emits
+freestanding RV64/RVV C99 instead ([31.2](31-kudacc.md)). The default
+output is a `.kfatbin` holding the per-target entries; `libkuda`
 selects the one matching the active backend arch at load time, so a single
-image runs on Orin Nano *and* 8gen3.
+image runs on Orin Nano, 8gen3 *and* the SpacemiT K3.
 
 **gridDim / blockDim without a format bump.** Codegen emits `gridDim` as
 `u_gdimx/y/z` uniforms and `blockDim` as `gl_WorkGroupSize`. Both backends

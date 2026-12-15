@@ -3,10 +3,11 @@
 > Language: **English** | [中文](31-kudacc.zh.md)
 >
 > Goal: understand `projects/kudacc` — an nvcc-shaped device compiler that
-> turns **one** CUDA source into GPU binaries for **two different GPU
-> families** (NVIDIA GA10B / sm_87 and Qualcomm Adreno 690), with the entire
-> CUDA compilation pipeline written in-house and **no dependency on NVIDIA's
-> proprietary toolchain**. This chapter walks the unified-compilation
+> turns **one** CUDA source into device binaries for **three target
+> families** (NVIDIA GA10B / sm_87, Qualcomm Adreno 690, and RV64+RVV /
+> SpacemiT IME2 on the K3 A100 cores), with the entire CUDA compilation
+> pipeline written in-house and **no dependency on NVIDIA's proprietary
+> toolchain**. This chapter walks the unified-compilation
 > architecture stage by stage, with concrete diagrams.
 >
 > **Status: in development, with the GA10B side board-verified.** The M1
@@ -17,7 +18,11 @@
 > (the opseq differential suite; the few declared divergences are tracked in
 > §31.9) and drives coherent LLM decoding at ~19 tok/s; on Adreno 690 (q8b)
 > compilation and loader contracts are verified, but on-device numerical
-> parity remains hardware-gated. The host-compilation / launch-lowering
+> parity remains hardware-gated. The RV64+RVV backend (`kudacc-rv`,
+> `--target riscv64|spacemit.k3`) is QEMU-verified end to end (built-in ops
+> plus 57 custom CUDA kernels at VLEN=1024 and VLEN=256) and board-verified
+> on the SpacemiT K3 by `k3_rvk_check`, with GGUF LLM inference running on
+> the compiled images. The host-compilation / launch-lowering
 > milestones are still ahead. Read this as a working design report, not a
 > finished product.
 >
@@ -114,9 +119,40 @@ Every box maps to a real file:
 | GLSL codegen + sidecar | [`src/codegen/glsl.c`](../../projects/kudacc/src/codegen/glsl.c), [`src/kmeta.h`](../../projects/kudacc/src/kmeta.h) |
 | NVIDIA backend | [`backends/nv/main.c`](../../projects/kudacc/backends/nv/main.c) |
 | Adreno backend | [`backends/qc/main.c`](../../projects/kudacc/backends/qc/main.c) |
+| RV codegen + passes | [`src/codegen/rv_analysis.c`](../../projects/kudacc/src/codegen/rv_analysis.c), `rv_emit_base.c`, `rv_pass_spmd.c`, `rv_pass_sm.c`, `rv_pass_red.c`, `rv_pass_qdot.c`, [`targets/spacemit_ime2.c`](../../projects/kudacc/src/codegen/targets/spacemit_ime2.c) |
+| RISC-V backend | [`backends/rv/main.c`](../../projects/kudacc/backends/rv/main.c) (`kudacc-rv`) |
+| RVK image format | [`libs/kuda/src/rvk_image.h`](../../projects/kuda/libs/kuda/src/rvk_image.h) (libkuda, ABI v5) |
 | Container packer | [`src/kfatbin_pack.c`](../../projects/kudacc/src/kfatbin_pack.c) |
 | Container format + select | [`libs/kuda/src/kfatbin.h`](../../projects/kuda/libs/kuda/src/kfatbin.h) (libkuda) |
 | Freestanding stub headers | [`include/`](../../projects/kudacc/include) |
+
+### The RISC-V branch: a third target that skips GLSL
+
+The hourglass above is the GPU path. The RV backend widens the same waist
+into a **CPU-vector** target without touching the GLSL stage: from the same
+`kfe` AST, `src/codegen/rv_*.c` emits a freestanding RV64/RVV C99 translation
+unit plus an `rvmeta` sidecar, running SPMD lowering, shared-memory tiling,
+reduction and quantized-dot optimization passes (with a SpacemiT IME2
+matrix-extension target hook). `kudacc-rv` then compiles that TU with a
+RISC-V cross-compiler, links it with `ld.lld` into a **zero-relocation PIC
+image** (`.text` + `.rodata` at VA 0), and parses the ELF symbol table
+in-process to fill each kernel's entry offset — the `.rvk` image
+(`rvk_image` v5). Two targets share this path:
+
+- `--target spacemit.k3` — K3 A100 profile: VLEN=1024, Zvfh, Zicbop and
+  IME2 lowering for quantized matrix ops;
+- `--target riscv64` — plain RV64GCV, zero vendor instructions, portable to
+  any RVV 1.0 CPU or QEMU.
+
+ABI v5 carries `hw_caps`: the image probes IME2 support at load time, so a
+newer `.kfatbin` paired with an older `libkudabsp` safely falls back to
+standard RVV instead of crashing. The K3 BSP
+([`k3_kuda_backend.c`](../../hardwares/spacemit/k3/system/libs/kuda/src/k3_kuda_backend.c))
+loads these images onto the 8× A100 cores with FDT-discovered TCM and an
+IME2 weight tile cache; `projects/llm` accepts `.rvk`/`.kfatbin` modules
+for GGUF inference. The end-to-end flow (build, QEMU verification, board
+deployment, `k3_rvk_check`, LLM) is documented in the
+[K3 Quickstart](../../hardwares/spacemit/k3/docs/QUICKSTART.md).
 
 ## 31.3 Stage by stage: how one source becomes two binaries
 
@@ -293,9 +329,11 @@ Host clang/gcc only; kudacc is a host tool, **not** part of the EwokOS target
 image.
 
 ```sh
-make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc
+make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc + kudacc-rv
 make -C projects/kudacc test       # host suites: kfe / scope / codegen / pack
-make -C projects/kudacc check-ops  # compile ops_all.cu for BOTH targets + validate
+make -C projects/kudacc check-ops  # compile ops_all.cu for the GPU targets + validate
+make -C projects/kudacc check-passes  # RV pass-hit / soundness CI assertions
+make -C projects/kudacc check-rv   # RV end-to-end under QEMU (VLEN 1024 & 256)
 projects/kuda/scripts/build_kfatbin.sh   # regenerate cubin/ops.kfatbin
 ```
 
@@ -338,6 +376,18 @@ the rootfs** — do not look for it there.
   `gridDim` kernels show driver params reserved (`dp=0/4`), proving the
   `load_num_workgroups` rewrite took effect.
 - `--target all` produces one `ops.kfatbin` carrying both entries.
+- **The RV path is numerically verified without hardware**: `make check-rv`
+  compiles the real ops TU plus 57 custom CUDA kernels
+  ([`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu))
+  and runs [`verify_rv`](../../projects/kudacc/tests/verify_rv.c) under
+  `qemu-riscv64` at VLEN=1024 (A100 profile) and VLEN=256 (X100 profile),
+  including a `--strict-fp32` build and a generic `riscv64` build;
+  [`check_rv_passes.py`](../../projects/kudacc/tests/check_rv_passes.py)
+  asserts the optimization passes actually fire. On the K3 board,
+  [`k3_rvk_check`](../../hardwares/spacemit/k3/system/libs/kuda/test/k3_rvk_check.c)
+  re-verifies the same images on the 8× A100 cores with per-operator error
+  checks and microbenchmarks (`K3_RVK_CHECK_ALL_PASSED`), and
+  `projects/llm` runs GGUF inference on the compiled modules.
 
 **What is still in development / verification:**
 
@@ -399,8 +449,10 @@ nvcc-compatibility effort.
 The driver accepts the nvcc device-compilation surface so existing build
 lines port with minimal change: `-o/-I/-D/-U/-E`, `-std=c++11/14/17`,
 `-arch=sm_87`, `-gencode arch=compute_87,code=sm_87`, `-cubin`, `-fatbin`,
-plus the kudacc extension `--target qcom8gen3|orin.nano|all` (default `all`)
-and `--kfatbin` (the default multi-arch mode). Benign flags (`-lineinfo`,
+plus the kudacc extension `--target qcom8gen3|orin.nano|riscv64|spacemit.k3|all`
+(default `all`; the RV entry is added when `kudacc-rv` is built),
+`--kfatbin` (the default multi-arch mode) and the RV-path flags `--rvk`,
+`--rv-march=<isa>`, `--strict-fp32`, `--trace-passes`. Benign flags (`-lineinfo`,
 `-G`, `-w`, …) warn-and-ignore; semantics-changing flags (`-use_fast_math`,
 `--fmad=false`, `-ftz=true`, …) and host-phase flags (`-c`, `-rdc=true`,
 `-ptx`, …) are **declined with diagnostics**. The full matrix is in the

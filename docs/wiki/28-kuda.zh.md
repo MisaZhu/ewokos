@@ -253,6 +253,22 @@ Meta Data，队列元数据）v3.0 构建器发射（其头注释点名
 批次（[32.6](32-kuda-graph.zh.md)）。没有任何 BSP 的机器上，KUDA 应用
 仍跑内置 CPU 模拟器。
 
+### SpacemiT K3 RVK 路径：A100 核上的编译型 CUDA
+
+K3 BSP
+（[`k3_kuda_backend.c`](../../hardwares/spacemit/k3/system/libs/kuda/src/k3_kuda_backend.c)）
+增加了第三个硬件家族：它加载 **kudacc 编译的 `.rvk` / `.kfatbin`
+模块**——RV64+RVV PIC（Position-Independent Code，位置无关代码）镜像，
+`rvk_image` ABI v5——并在 8× A100 AI 核（RVV 1.0 VLEN=1024 + SpacemiT
+IME2 矩阵扩展）上执行。内核从板卡 FDT 发现 A100 TCM（Tightly-Coupled
+Memory，紧耦合内存）窗口并允许用户态映射；BSP 另带 IME2 权重 tile
+缓存。ABI v5 的 `hw_caps` 让新镜像在加载时探测 IME2，配旧 BSP 时回退
+到纯 RVV。`k3_rvk_check` 在板上验证算子集（逐算子误差检查 + 8× A100
+微基准，`K3_RVK_CHECK_ALL_PASSED`），`projects/llm` 已在同一批编译
+模块上跑 GGUF 推理。构建/QEMU/上板流程见
+[K3 快速上手](../../hardwares/spacemit/k3/docs/QUICKSTART.zh.md)；
+编译器一侧见 [31.2](31-kudacc.zh.md) 的 RISC-V 分支。
+
 ## 28.7 动手试试
 
 构建（8gen3，仓库根目录下）：
@@ -294,9 +310,12 @@ KUDA_Q8B_SYNC=1 ...                       # 同步发射（调试/A-B）
 去掉：它把 CPU 模拟器当作 C 孪生体编译的**同一份单源 `.cu` kernel**
 （`projects/kuda/libs/kuda/ops/*.cu`）直接编译成各平台 GPU 二进制，
 **既不需要 NVIDIA 工具链，也不需要手写的 `kernel_spec[]` 表**。
-**状态：GA10B 已板级验证，q8b 对拍受硬件限制**——编译出的算子集在
+**状态：GA10B 已板级验证，q8b 对拍受硬件限制，RV64+RVV 已经 QEMU
+与 K3 板级验证**——编译出的算子集在
 Orin Nano 上对照 nvcc 参考档逐位一致（opseq），Llama 解码约 19 tok/s；
-Adreno 一侧宿主 M1 验证已通过，设备数值对拍尚未签核；
+Adreno 一侧宿主 M1 验证已通过，设备数值对拍尚未签核；RV 路径
+（`kudacc-rv`）通过 VLEN=1024/256 的 QEMU 验证加 K3 A100 核上的
+`k3_rvk_check`，GGUF LLM 推理已跑在编译产物上；
 当前验证状态详见 [31 kudacc](31-kudacc.zh.md)。
 
 ```
@@ -305,11 +324,12 @@ Adreno 一侧宿主 M1 验证已通过，设备数值对拍尚未签核；
     ── codegen    逐 kernel 的 GLSL ES 3.10 compute + kmeta 旁车
     ── kudacc-nv  pglcompiler FE + nvcompiler     → sm_87 SASS → cubin
     ── kudacc-qc  pglcompiler FE + adrenocompiler → ir3/a6xx  → q8b 镜像
-    ── kfatbin 打包 {sm_87 条目, q8b 条目}
+    ── kudacc-rv  RV64/RVV C99 codegen + 交叉 cc + ld.lld → .rvk PIC 镜像
+    ── kfatbin 打包 {sm_87 条目, q8b 条目, rvk 条目}
 libkuda：按后端 arch 探测/选择 kfatbin → 既有 module_load_image 路径
 ```
 
-**一个前端、两个后端、一个容器。** 驱动器
+**一个前端、三个后端、一个容器。** 驱动器
 （[`src/driver.c`](../../projects/kudacc/src/driver.c)）照搬 nvcc 的 phase
 设计：用 freestanding 桩头文件预处理、用 `kfe` 解析 CUDA、产出 GLSL
 ES 3.10 加一份二进制元数据旁车（[`src/kmeta.h`](../../projects/kudacc/src/kmeta.h)），
@@ -317,9 +337,11 @@ ES 3.10 加一份二进制元数据旁车（[`src/kmeta.h`](../../projects/kudac
 是因为 `nvcompiler` 与 `adrenocompiler` 都定义了 `pglc_*` 契约符号，
 无法链进同一个二进制。它们从不重新解析 CUDA：而是把内嵌的 GLSL 经
 共享的 `pglcompiler` 前端编译，把标量 uniform（`p<ordinal>`）反射到 dword
-偏移、重映射 SSBO binding，再打包产物。默认输出是同时含两个条目的
+偏移、重映射 SSBO binding，再打包产物。RV 后端（`kudacc-rv`）跳过
+GLSL 阶段，改发射 freestanding 的 RV64/RVV C99（见 [31.2](31-kudacc.zh.md)）。
+默认输出是含各目标条目的
 `.kfatbin`；`libkuda` 在加载时按当前后端 arch 选择匹配的那一个，于是
-一份镜像既能在 Orin Nano 上跑、也能在 8gen3 上跑。
+一份镜像既能在 Orin Nano、8gen3 上跑，也能在 SpacemiT K3 上跑。
 
 **gridDim / blockDim 无需升级格式。** codegen 把 `gridDim` 发射为
 `u_gdimx/y/z` uniform，把 `blockDim` 发射为 `gl_WorkGroupSize`。两个后端
