@@ -6012,6 +6012,34 @@ Two IMMA-window experiments, both negative and reverted:
   94 SKIP**. The A fragments genuinely need the window. Also, none of those savings cross the 64
   threshold, so occupancy would not have changed anyway.
 
+**The division population is now located exactly.** `q4k_gemvc8r` has **96** restoring-division steps
+(verified by the `ISETP;SEL;IADD3;SEL` chain signature, three 32-step chains with fixed operand pairs
+(39,37), (40,38), (40,37)). Its own source divides only by power-of-two constants, which are already
+peeled -- the three come from `t4_runT`:
+
+```
+int ns = nb - sb0 < SEG ? nb - sb0 : SEG;      // runtime, but LOOP-INVARIANT and warp-uniform
+int c = j / (ns * 8),  jj = j - c * ns * 8;
+int c = e / ns,        b  = e - c * ns;
+int c = e / (ns * 16), ee = e - c * ns * 16;
+```
+
+So these are **divisions by a loop-invariant runtime divisor inside a loop**, ~1000 instructions,
+about 20% of the kernel. Constant magic-multiply does not apply (`ns` is runtime), and a value-only
+fast/slow `if` is void here (8.83). Two routes remain, both exact:
+
+1. **Strength reduction**: `j` is an induction variable with a constant stride, so maintain `(c, jj)`
+   incrementally and carry when `jj >= D`. Replaces 32 steps with a compare and a conditional
+   subtract per iteration. Needs induction-variable recognition in the backend.
+2. **Loop unswitching on `ns == SEG`**: `ns` equals the template constant `SEG` except for the final
+   partial super-block, so the constant-divisor path would be taken almost always. Crucially the loop
+   body **stores** to shared arrays, so such an `if` is *not* value-only and would get a real branch --
+   the 8.83 wall does not apply to it.
+
+Note the prior from 8.71 and the feed-priority experiment: small instruction reductions have measured
+neutral. LEA's ~117 sites is ~2% of this kernel and falls in that regime; the division's ~20% is the
+structural one worth the effort.
+
 The actionable, bounded item is **LEA**: an exact single-instruction replacement for a shift-add
 address chain, with a measured 117-site population in one kernel. Unlike the division fast path it
 needs no branch, so the value-select wall (8.83) does not apply.
