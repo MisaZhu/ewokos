@@ -4263,6 +4263,50 @@ and kernel/shape combinations opseq does not reach. Any change to stalls, scoreb
 pass `dialog` (`text same`) as well, and a `text DIFFER` there is a real regression even with a green
 suite. This is the second time a timing change looked clean on opseq and was not.
 
+### 8.46 Straight-line retiming, and the model-drift bug that made it wrong (2026-12-15)
+
+8.45 left the pass reverted with the hazard unlocalised. **Bisected it by region length** using the
+`dialog` transcript as the gate (opseq was green throughout and could not see it):
+
+| regions retimed | dialog |
+|---|---|
+| n <= 15 | `text same` (but no throughput gain) |
+| 16..64 | `text same` (no gain) |
+| 65..128 | `text same` |
+| 129..256 | `text same` |
+| **n >= 257** | **`text DIFFER`** |
+
+So both the gain and the hazard live in the very long regions -- the unrolled loop bodies.
+
+**Root cause: the cycle model drifted ahead of the machine.** The pass computed
+`issue = max(T + 2, need)` and advanced `T = issue`, but only *wrote* a shorter delay when the
+producer was plain ALU and the value fitted in 4 bits. When it skipped (a load, a predicate, an
+opaque opcode), the real delay stayed at its original value while the model had already advanced by
+the larger wished-for gap. **The model then ran ahead of reality, so every later `need - T` was
+computed too small and later producers were shortened too aggressively.** In a long region containing
+IMMA (whose readiness is `T + 82`) and many opaque opcodes, the drift compounds -- which is exactly
+why only regions over ~256 instructions failed.
+
+**Fix**: advance `T` by the delay *actually in effect* -- the shortened value when written, otherwise
+the original. One line of accounting, and the previously-failing population passes.
+
+| | instr | stall | avg delay | delay-6 count |
+|---|---|---|---|---|
+| before | 1909 | 11676 | 6.12 | 1326 |
+| after | 1909 | 10446 | 5.47 | 1014 |
+
+| case | before | after |
+|---|---|---|
+| repeat | 38.74 | **39.62** |
+| counting | 39.14 | **40.04** |
+| long | 32.67 | **33.42** |
+
+**+2.3% on all three.** `dialog` **`text same`**, opseq 87 OK / 6 pre-existing FAIL / 7 SKIP,
+host 46 + 185 PASS, kcaps ALL PASSED, coverage 33/33.
+
+The two earlier fixes from 8.45 are still required: unknown opcodes must be treated as opaque
+(`s2sets` misparses their operands), and predicate producers must not be shortened.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
