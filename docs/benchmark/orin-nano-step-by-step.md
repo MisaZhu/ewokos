@@ -3909,6 +3909,49 @@ quantised to **multiples of 16**, so `2048/96 = 21` still yields one block and 1
 (72 -> 56) and is a small share of decode. Kept because it is strictly better -- a reservation bug
 fixed, 16 registers of headroom recovered -- and because further reductions now have room to matter.
 
+### 8.38 Correction: occupancy is NOT the bottleneck (2026-12-15)
+
+**This supersedes the occupancy diagnosis in 8.34 and the threshold reasoning in 8.35.** `lm_head` in
+the `--prof` table is a *stage category*, not a separate kernel -- it goes through the same `w_gemv`
+path and launches the same `q4k_gemvr`, chunked to N=65536. Computing the resident warps for both
+cases from the launch code (`warps = ceil(N/16)` capped at `gemv_warp_cap = 256`, block
+`warps == 128 ? 512 : 256`) and the measured limits (96 GPRs, 35072 B shared):
+
+| launch | warps | block | grid | blocks/SM | **warps/SM** | measured GB/s |
+|---|---|---|---|---|---|---|
+| N=2048 (q/k/v, FFN) | 128 | 512 | 8 | 1 (GPR) | **16** | **10.59** |
+| N=65536 (lm_head) | 256 (capped) | 256 | 32 | 1 (shared) | **8** | **28.33** |
+
+**Half the occupancy, 2.7x the bandwidth.** Occupancy anti-correlates with achieved bandwidth here,
+so it cannot be the limiting factor. That is why every register- and occupancy-directed experiment
+in 8.34-8.37 measured neutral: they were optimising a variable that is not binding.
+
+**What actually differs is amortisation.** At N=65536 each warp walks many row groups
+(`for (rg = warp; rg < groups; rg += nw)`), so the inner loop runs long and memory requests stay in
+flight continuously. At N=2048 there are exactly 128 row groups for 128 warps -- **each warp executes
+the loop body once**, so the launch's fixed costs (x staging, the two `__syncthreads`, the digit-table
+build, the cross-lane reduction and store, plus launch/doorbell latency) are paid per token without
+being amortised over row iterations.
+
+**Direction this implies**: reduce per-launch fixed cost or amortise it over more rows -- fuse more
+of the per-layer GEMVs into one launch (the engine already fuses q/k/v and gate/up via `w_gemv_n`),
+or shorten the prologue/epilogue -- not chase registers.
+
+**Tested and reverted on the way here**: SEG 32 -> 8 for `q4k_gemvr` (at K=2048, nb=8, so SEG=8 still
+covers the row in one pass and shared drops 35072 -> 8768 for free) combined with block 512 -> 128.
+The geometry did change as intended (`shared=8768 block=128 grid=32`, verified in the QMD log) but
+grid=32 over 8 SMs is only 4 blocks/SM, so resident warps stayed 16 and throughput was neutral-to-worse
+(35.22 / 30.63 vs 35.46 / 30.79). Consistent with occupancy not being the constraint.
+
+**Build note (needed after the KUDA Graphs merge)**: the board `llm` did not link until the build-tree
+header copies were synced and the driver rebuilt. Recipe:
+`cp hardwares/nvidia/orin.nano/system/libs/ga10b/include/ga10b/*.h system/build_aarch64/orin.nano/include/ga10b/`,
+then `make -C hardwares/nvidia/orin.nano/system/libs/{ga10b,kuda} ARCH=aarch64 HW=orin.nano`, then
+`make -C projects/llm/{libs,bin/llm} ARCH=aarch64 HW=orin.nano`. Without the header sync the BSP fails
+on `nd->dyn_smem`; without the driver rebuild the link fails on `ga10b_dev_graph_instantiate` /
+`ga10b_dev_graph_exec`. Note `SYS_ROOT_DIR` resolves to `ewokos/system`, **not**
+`hardwares/nvidia/orin.nano/system` -- the latter's `build_aarch64` is a stale leftover.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

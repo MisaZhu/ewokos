@@ -4547,6 +4547,43 @@ nvcc 参考（三个运行期值的 `a*b+c`）核对：op/form/dst/src0/src1/src
 `rmsnorm` 确实跨过了（72 -> 56），但它在解码里占比小。保留此改动因为它严格更优——修掉一个预留
  bug、回收 16 个寄存器余量——且后续削减现在才有空间起作用。
 
+### 8.38 更正：占用率不是瓶颈（2026-12-15）
+
+**本节推翻 8.34 的占用率归因与 8.35 的门槛推理。** `--prof` 表里的 `lm_head` 是*阶段类别*，
+不是独立核——它走同一条 `w_gemv` 路径、发射同一个 `q4k_gemvr`，只是按 N=65536 分块。
+按发射代码（`warps = ceil(N/16)`，上限 `gemv_warp_cap = 256`；block 取
+`warps == 128 ? 512 : 256`）与实测限制（96 GPR、35072 B 共享）算两种情形的常驻 warp：
+
+| 发射 | warps | block | grid | block/SM | **warp/SM** | 实测 GB/s |
+|---|---|---|---|---|---|---|
+| N=2048（q/k/v、FFN） | 128 | 512 | 8 | 1（GPR 限） | **16** | **10.59** |
+| N=65536（lm_head） | 256（被截） | 256 | 32 | 1（共享限） | **8** | **28.33** |
+
+**占用率减半，带宽反而 2.7 倍。** 此处占用率与达成带宽反相关，故它不可能是限制因素。
+这也解释了为何 8.34-8.37 里每个针对寄存器/占用率的实验都测成中性：它们优化的是一个不起约束作用的量。
+
+**真正的差别是摊销。** N=65536 时每个 warp 走很多行组
+（`for (rg = warp; rg < groups; rg += nw)`），内层循环很长，访存请求持续在飞。
+N=2048 时恰好 128 个行组对 128 个 warp——**每个 warp 只执行循环体一次**，于是每次发射的固定开销
+（x 暂存、两次 `__syncthreads`、digit 表构建、跨 lane 归约与写回，加上发射/门铃延迟）
+每 token 都要付，却没有被行迭代摊销掉。
+
+**由此指向的方向**：降低每次发射的固定开销，或把它摊销到更多行上——把每层更多 GEMV 融进一次发射
+（引擎已用 `w_gemv_n` 融合 q/k/v 与 gate/up），或缩短前奏/尾声——而不是继续追寄存器。
+
+**过程中已测并回退**：`q4k_gemvr` 的 SEG 32 -> 8（K=2048 时 nb=8，SEG=8 仍一趟覆盖整行，
+共享从 35072 免费降到 8768）配合 block 512 -> 128。几何确实按预期变了
+（QMD 日志核实 `shared=8768 block=128 grid=32`），但 grid=32 摊到 8 个 SM 只有 4 block/SM，
+常驻 warp 仍是 16，吞吐中性偏差（35.22 / 30.63 对 35.46 / 30.79）。与"占用率不是约束"一致。
+
+**构建注意（KUDA Graphs 合并后必需）**：板端 `llm` 直到同步构建树头文件副本并重编驱动才链接成功。
+配方：`cp hardwares/nvidia/orin.nano/system/libs/ga10b/include/ga10b/*.h system/build_aarch64/orin.nano/include/ga10b/`，
+再 `make -C hardwares/nvidia/orin.nano/system/libs/{ga10b,kuda} ARCH=aarch64 HW=orin.nano`，
+再 `make -C projects/llm/{libs,bin/llm} ARCH=aarch64 HW=orin.nano`。不同步头文件 BSP 会在
+`nd->dyn_smem` 处失败；不重编驱动则链接缺 `ga10b_dev_graph_instantiate` / `ga10b_dev_graph_exec`。
+注意 `SYS_ROOT_DIR` 解析到 `ewokos/system`，**不是** `hardwares/nvidia/orin.nano/system`——
+后者的 `build_aarch64` 是陈旧残留。
+
 ## 9. 问题排查
 
 ### 9.1 构建
