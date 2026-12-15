@@ -4630,6 +4630,31 @@ sharing what it could, and the extra named bases perturbed the schedule. The add
 **Priority for the next attempt is q6k_gemvr, not q4k_ffn_an** -- equal cost, less improved, and its
 excess is concentrated in one opcode class.
 
+**Global load widening retried on the new priority kernel, and it is decisively harmful.** 8.42
+rejected a 2-word/8-byte merge on q4k evidence (-2%). With q6k_gemvr now co-top and carrying **44 narrow
+LDG against nvcc's 16 LDG.64**, the retry had a real reason: the `uint2` loads in `T6_HALFR` were not
+widening because `merge_word_loads` only merged groups of four.
+
+Re-applied the 2-word merge plus the `bcsel` alignment case (needed so lane-dependent ternary bases are
+provable). It worked mechanically: q6k narrow LDG **44 -> 16 plus 14 LDG.64**, instructions 1677 -> 1663.
+But stall rose 8590 -> 8740, and end-to-end **repeat 42.25 vs 49.12 -- a 14% regression**, with parity
+87 OK and `dialog` `text same`.
+
+**So the effect is not marginal and not kernel-specific: wide global loads cost far more than the load
+count they save.** They need aligned consecutive register runs, which constrains the allocator, and
+they give the scheduler fewer independent loads to overlap -- and with the retiming pass now active
+that interaction is much worse than when this was first tried (-2% then, -14% now). **Closed
+definitively; do not retry.**
+
+Note the contrast with 8.44: **shared**-load merging helped (+1.4%) because each narrow LDS carried its
+own address arithmetic, while global loads already share base pairs with immediate offsets. The
+distinction is whether the narrow access carries address work, not the width itself.
+
+**Also quantified for q6k**: 53 IMAD.WIDE base pairs against nvcc's 16, each costing a 13-cycle
+IMAD.WIDE plus a 6-cycle high-half IADD3. 192 of its 291 IADD3s sit within 6 instructions of a memory
+op, confirming the excess is address arithmetic. Reducing base-pair count needs the peeled bases to be
+the same NIR def across accesses; naming the invariant terms explicitly (8.53) did not achieve it.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
