@@ -6544,6 +6544,23 @@ N=65536 被 `gemv_warp_cap=256` 截、block=256、grid=32、共享 35072 限 1 b
 同样已证伪、不要重试：删指令降寄存器（删 S2R 同时失去它们顺带的写屏障延迟覆盖，-4%）；标量寄存器原地
 复用；源码级把 load 上提到首条 IMMA 前；SEG/block 几何改动；NIR 层 `hoist_loads`；减 IMMA NOP 填充。
 
+### 8.92 融合方向在引擎里已基本实现（2026-12-16）
+
+8.91 把"更多 GEMV 融合、缩短前奏尾声"列为方向。先查引擎已经做了什么，再提方案：
+
+- **llama 的 FFN 是一次发射。** gate/up 为 Q4_K 且对齐守卫通过时，`llm.c` 走 `ffn_an`：
+  *"add + norm, gate/up and silu*mul in one launch"*。Llama-3.2-1B（FF=8192）即 `ffg = 512` 行组配
+  `warps = 128`、block 512——每 warp 四个行组。
+- **回退路径也是批量的**：`w_gemv_n(wg, yg, ng, 2, ...)` 把 gate 与 up 作为一次批量调用，不是两次发射。
+- **合并的 gate_up 张量**由 `ad->fused_gate_up` 处理（phi3），`w_up.row0 = n_ff`。
+- **attention** 已有融合 qkv，`*_rope_an` 变体把 GEMV + rope + add + norm 融合。
+
+所以 gate/up 融合这个最显然的候选**已经做了**。剩下的每发射固定开销是激活量化前奏（x 暂存、两次
+`__syncthreads`、digit/BT 构建、跨 lane 归约写回）加门铃延迟——而前奏确实依赖 x，x 每 token 都变，
+无法跨发射上提。
+
+激活量化前奏也正是运行期除法所在（8.88），这才是它们作为*每发射固定开销*而非稳态循环工作重要的原因。
+
 ## 9. 问题排查
 
 ### 9.1 构建

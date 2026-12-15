@@ -6302,6 +6302,27 @@ write-barrier delay coverage those instructions provided, -4%); in-place scalar 
 -level load hoisting above the first IMMA; SEG/block geometry changes; NIR-level `hoist_loads`; and
 reducing IMMA NOP padding.
 
+### 8.92 The fusion direction is already largely realised in the engine (2026-12-16)
+
+8.91 names "more GEMV fusion, shorter prologue/epilogue" as the direction. Checked what the engine
+already does before proposing anything:
+
+- **The llama FFN is one launch.** `llm.c` dispatches `ffn_an` when the gate/up tensors are Q4_K and
+  the alignment guard passes: *"add + norm, gate/up and silu*mul in one launch"*. For Llama-3.2-1B
+  (FF=8192) that is `ffg = 512` row groups over `warps = 128`, block 512 -- four row groups per warp.
+- **The fallback is also batched**: `w_gemv_n(wg, yg, ng, 2, ...)` issues gate and up as one batched
+  call, not two launches.
+- **Merged gate_up tensors** are handled for phi3 via `ad->fused_gate_up`, with `w_up.row0 = n_ff`.
+- **Attention** already has fused qkv and the `*_rope_an` variants fuse GEMV + rope + add + norm.
+
+So gate/up fusion, the obvious candidate, is **already done**. The per-launch fixed cost that remains
+is the activation quantisation prologue (x staging, the two `__syncthreads`, the digit/BT build, the
+cross-lane reduction writeback) plus doorbell latency -- and the prologue genuinely depends on x, which
+changes every token, so it cannot be hoisted across launches.
+
+The activation-quantisation prologue is also where the runtime divisions live (8.88), which is why
+they matter as *fixed per-launch cost* rather than as steady-state loop work.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
