@@ -4371,6 +4371,33 @@ That is harder in one specific way: the op is emitted *before* the select, so it
 fuse-away shape -- mark the op dead, re-emit it predicated at the select's position -- and therefore
 the live-range extension rule (extend the op's operands to the consumer's position) as well.
 
+**Implemented on the `b32csel` pattern too, and the answer is definitive.** Built the full recipe:
+detect `bcsel(c, op(x,y), x)` before liveness, mark the op skip-emit, extend its operands' live ranges
+to the select's position in `use_cb` (the `fold[]` redirection), give the select the live-in's register
+after allocation with a clash check, then re-emit the op predicated into that register at the select
+via a forced destination and guard. One ordering bug found and fixed on the way: the pass must run
+**after `c->fold` is allocated** (`mark_folds`), not next to `mark_peeled_dead`, or it dereferences
+NULL and the backend dies with status -1.
+
+Instrumented over the library, the candidate population is exactly the accumulation loop:
+
+| pattern | count | op-result uses | live-in uses |
+|---|---|---|---|
+| `bcsel(c, fmax(m, om), m)` | 12 | **2** | first reader is neither the op nor the select |
+| `bcsel(c, fadd(sm, os), sm)` | 12 | **2** | same |
+| `bcsel(c, ixor(..), ..)` | 1 | 2 | same |
+
+**So in-place coalescing is unsafe here, not merely unimplemented**: the op's result has a second
+reader and the live-in has a reader besides the op and the select. Overwriting the live-in's register
+would corrupt those. Product byte-identical; pass reverted.
+
+**This closes the direction.** The extra readers are a property of the SSA graph after NIR's own
+lowering, so no amount of emit-time cleverness removes the SEL. Whatever nvcc does differently
+(its `FADD R4, R4, R37` chain) it achieves with a register assignment that shares one copy across the
+unrolled chain rather than per step -- i.e. a global coalescing/copy-propagation pass, not a local
+peephole. That is a substantially larger piece of work than the two attempts here, and both attempts
+are now measured and documented so it is not re-explored blindly.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
