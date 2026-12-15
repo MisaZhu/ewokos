@@ -3331,6 +3331,39 @@ parameters or raising occupancy.
 (it echoes the whole string as an unknown command); send `export VAR=val` as its own command
 first.
 
+### 8.24 The current profile, and a bottleneck fabricated by sync overhead (2026-12-15)
+
+A complete `--prof` summary was obtained on the selected product (11 prompt + 3 gen,
+`--prompt Count --tokens 3`):
+
+| category | calls | ms | share | us/call | GB/s |
+|---|---|---|---|---|---|
+| gemv q4k | 336 | 212.5 | 33.6% | 632.53 | **10.59** |
+| emb row | 13 | 137.5 | 21.7% | 10573.98 | — |
+| attention | 208 | 102.9 | 16.2% | 494.65 | — |
+| rmsnorm | 189 | 73.8 | 11.6% | 390.29 | — |
+| gemv q6k | 80 | 52.3 | 8.3% | 654.18 | **11.18** |
+| lm_head | 3 | 22.8 | 3.6% | 7606.21 | **28.33** |
+| rope | 56 | 17.4 | 2.8% | 311.01 | — |
+| add/mul/silu | 80 | 13.7 | 2.2% | 171.20 | — |
+
+**`emb row`'s 21.7% is an artifact.** `--prof` inserts a `kuStreamSynchronize` per launch, so
+a small kernel's us/call is inflated by sync overhead. QMD shows it at `grid=1 block=64`, and
+`q6k_rowr` really is serial (one thread decodes a whole 256-element super-block, so K=2048
+uses only 8 threads). A lane-parallel `q6k_rowr_p` was implemented (one warp per super-block,
+`(K/256)*32` threads); its **output is character-identical to the baseline** (correct), yet
+throughput is **29.36 / 29.95 against 29.28 / 29.91 — neutral**, and prefill likewise. Reverted.
+
+Without --prof, launches are pipelined and a small kernel's real cost is hidden; --prof
+inflates it to the 10 ms scale. **Criterion: when using prof to pick a target, check that GB/s
+and "calls x theoretical work" are consistent, or verify with a non-prof end-to-end A/B.**
+Only the large kernels with bandwidth figures (q4k 10.59, q6k 11.18, lm_head 28.33 GB/s) are
+trustworthy targets; a small kernel's us/call share is not.
+
+Harness note: do not use a multi-word prompt needing escaped quotes in a prof case (the board
+shell echoes the whole string as an unknown command); use a single word. Keep tokens around 3
+so the run reaches the trailing profile summary inside the harness window.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
