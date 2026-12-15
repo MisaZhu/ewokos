@@ -3482,6 +3482,500 @@ cubin 是否存在，而 `-keep` 下后端先写 cubin、门控后判定，门�
 被拒绝的中间产物当合格产物拷走；现改为查 driver 退出码。driver 现逐核打印 codegen 拒绝
 及归因（新增 `pointer_model` id）。P4 其余（汇聚语义、内存）与 P5 起仍未实施。
 
+### 8.16 e2e 覆盖边界与 shared_size 口径（2026-12-14 核实）
+
+**e2e 覆盖边界**：宿主侧两目标都做编译 + 结构校验；Orin Nano 侧做数值对拍（opseq）
+与端到端推理（llm 多次吞吐读数）。**qcom8gen3 侧只有结构校验，没有真机数值验收**——
+bb 硬件控制里 `eud` 适配器未在位，环境内没有 8gen3 板。故 QC 目标的"测试已验证"
+维度为 0，不能把结构校验当成数值验收。
+
+**shared_size 口径**：sidecar 的 `shared_size` 只统计源码声明的 `__shared__`，
+不含后端 lowering 追加的 scratch，因此对 3 个核低于产物真实值
+（iq1m_gemv 0 vs 2048、ssm_conv_silu 0 vs 8192、route_topk 1408 vs 2176）。
+**这不是分配 bug**：NV 启动路径用 cubin 里解析出的 `k->shared_size`
+（launch.c/qmd.c/occupancy.c），q8b 记录的 `shared_size` 取自后端 blob 头
+`ak->shared_size`（ir3 真值），两者都不是 sidecar 那个字段。sidecar 的该字段
+目前只是信息性的。另注意 iq1m_gemv/ssm_conv_silu 在 QC 侧真值就是 0——
+ir3 有原生 subgroup 操作，而 NV 把 shuffle 降到 shared scratch，故 shared 需求
+本就是逐目标不同的。`verify_q8b` 已加断言：记录 shared 不得小于 sidecar 声明值。
+
+### 8.17 性能差距的修正实测（2026-12-14，交付配置 vs 同源同宏 nvcc 参考）
+
+**先修测量工具**：`tests/dump_sass.py` 原先没有 IMMA 操作码（0x237 / 9 位 0x037），
+也不解 LDG/STG/LDS/STS 的宽度字段（bits 73..76）。缺这两项时曾误判
+"kudacc IMMA=0 而 nvcc=634"；补上后实测 **IMMA 634 = 634，逐核零差异**——
+张量核路径已完全对齐，不是差距来源。
+
+**真实差距（q4k_gemvr，3130 vs 1256 指令）**：
+
+| 项 | kudacc | nvcc |
+|---|---|---|
+| LDG | 139×32 位 + 84×U8 = 223 | 26×32 + 15×U8 + **10×.128 + 8×.64** = 59 |
+| IADD3 / LOP3 / SHF | 606 / 442 / 225 | 98 / 190 / 78 |
+| MOV / SEL / I2F | 205 / 103 / 79 | 6 / 2 / 3 |
+| PRMT | 0 | 50 |
+| BCLEAR / NOP | 51 / 64 | 0 / 12 |
+| GPR | 112 | 60 |
+
+根因两条：nvcc **向量化加载**（.128/.64）而 kudacc 全标量；kudacc **每元素单独算
+地址寄存器**（R76/R80/R84/R88…各差 4），nvcc 用单基址 + 立即偏移。
+全库静态指令 151217 vs 105048 = **1.44×**（不是旧记录的 2.15×）。
+后端**已有线性扫描分配器**（assign_registers + alloc_run 按活跃区间复用），
+故 GPR 差距来自活跃区间更长，不是缺分配器。
+
+**两条向量化路线本轮实测均失败并已回退**：
+1. `nir_opt_load_store_vectorize` 其实**已 vendored 且已编进 libfrontend.a**
+（Makefile 用 wildcard 收全部 nir/*.c），只是从未被调用。在 lower() 里以
+modes=nir_var_mem_ssbo、只允许 32 位 2/4 分量、hole=0、align_mul>=4*n 的 callback
+启用后，q4k_gemvr 指令 3130→2918、出现 LDG.128×7/.64×7，
+**但真机 opseq 从 85 OK/6 FAIL 掉到 75 OK/16 FAIL**（仅启用 pass、未改发射）。
+2. 再叠加"ncomp==2/4 且目的寄存器对齐时发单条 LDG.64/.128"后，
+**掉到 49 OK/42 FAIL，连 vec_add/vec_mul 都失配**。
+**根因已精确定位（第三次实测）**：`fold_byte_load` 把访问宽度**编码在 align_mul 里**
+（1=字节、2=半字）作为私有标记，而 def 仍是 32 位；向量化 pass 会合法地重写
+alignment，于是字节加载被当成字加载——失败集中在 q6k*/q4k_row 等字节/半字核。
+这是**契约冲突**，不是 pass 的 bug。两条修法均实测不通：
+(a) 宽度改放 `def.bit_size`（8/16）+ u2u32 → 后端报 `unsupported 8-bit value`，
+其值模型只支持 32 位；(b) 把向量化移到 fold_byte_load 之前 → 产物与基线**逐字节相同**
+（零合并），因为此时 align_mul 只有 4（每字对齐），合并 4 字需 16 字节对齐而被 callback 拒绝。
+**真正阻塞是 NIR 缺少 16 字节对齐信息**：要启用须先证明/携带 SSBO 基址与索引的
+16 字节对齐（索引分析，或运行时对齐检查 + 标量回退），否则宽加载错位。
+全部实验已回退，交付产物恢复 `47725c93`。
+另一条历史失败路线：SASS 层"基址对缓存 + 立即偏移 + LDG 分组"曾把 q4k 压到
+725 指令但板端 trap、opseq 掉到 11 OK。
+**已落地的安全优化：常量偏移剥离为 LDG 立即数**。后端原先每次访问都算一对完整
+64 位地址（IMAD.WIDE + IADD3），即使偏移是 `base + 常量`。新增 `peel_const_offset`
+剥离单个常量 iadd，基址对按剥离后的 def 缓存，常量进 LDG 的 24 位立即数。
+q4k_gemvr 指令 3130→3014、IADD3 606→548，产物 3711064→3640792 字节。
+真机 opseq 仍 85 OK/6 已知 divergent/8 SKIP，**但 llm 19.06 vs 19.07 tok/s 无可测收益**
+——再次印证静态指令数不是吞吐预测量。改动安全且减小代码体积，已保留。
+
+另：静态指令数不是吞吐预测量；nvcc 同硬件约 74 tok/s，kudacc 约 19，
+**100 tok/s 目标意味着要超过 nvcc，不是追平即可**。`--prof` 会显著拉低吞吐
+（同产物 11.29 vs 19），绝对值不可跨轮比较；串口缓存是 4MB×4 FIFO，
+长跑的 QMD 计数会被轮转截断，不能用它统计每 token 的 launch 数。
+
+### 8.18 portable 档合并访存改写与档位辨正（2026-12-15）
+
+**先辨档位，否则对照无效**。`driver.c` 是 `if (!getenv("KUDACC_TENSOR"))
+av[n++] = "-DKUDACC_PORTABLE"`：默认档走 portable 标量，交付档需要
+`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`。辨据是 `strings ops_X.cubin |
+grep -c '^q4k_gemvr$'`——为 1 即 tensor 档。此前测得 19 tok/s 的
+`ops_MATH10.cubin` 含 `q4k_gemvr`，**是 tensor 档而非 portable**；
+llm 侧 `q4_packed = f_q4k_gemvr && f_q4k_gemv3r && f_q4k_rowr`，
+portable 档的 `#ifdef KUDACC_PORTABLE` 块只重定义 `q4k_gemv`/`q6k_gemv`
+各一个核，故 `q4_packed=0`、权重按标准布局上传。
+
+**portable 档的算法缺陷与改写**。原 portable 分支是"每线程一行、逐字节
+load"，相邻线程读的行相距 `nb*144`（q4k）/`nb*210`（q6k），权重流完全不合并。
+改成**每 warp 一行**：q4k 的 lane L 拥有 `qs[4L,4L+4)`，一次读满 128 字节量化
+与 256 个激活；q6k 的 lane L 取第 L 个元素，`ql`/`qh` 与四段激活各自连续；
+末尾 `__shfl_down_sync` 归约。q4k 指令 3030→451、q6k 345，用硬件 SHFL
+（无共享内存模拟），**regs 仅 60/62**，满足 512 线程块 ≤128 的约束。
+真机 maxrel **1.17e-05 / 1.64e-05**、nbig=1，属浮点累加顺序残差。
+宿主算法对拍先抓到一个真 bug：t=3 的低 nibble 误用 `q>>24` 未 `&0xF`。
+全套 opseq（A=`ops_nvdef` tensor 档 nvcc）：**39 OK / 6 FAIL / 54 SKIP**，
+6 个 FAIL 是 `route_topk`、`idx_scores`（已知 fp64 divergent）加
+`q4k_gemv`、`q6k_gemv`、`q4k_head`、`q6k_head`——后四个同属上述 ~1e-5
+累加顺序残差，**无结构性错误**，54 SKIP 是 portable 档不发射的 mma 核。
+须如实记一笔代价：改写前 portable `q4k_gemv` 的 maxrel 是 5.95e-06（过
+opseq 的 1e-5 门限），warp 归约改了求和顺序后升到 1.17e-05，**刚好越过门限**；
+q6k 的 1.64e-05 则优于此前的已接受残差 1.78e-05。即这是"合并访存换略大
+累加残差"的取舍，不是正确性退化。
+
+**配套宿主几何修正**。portable 核是每 warp 一行，但 `w_gemv` 按 16 行/warp
+算 warps，n=1024 时只有 64 warps ≈ 8 warps/SM。新增
+`rpw = (!f_q4k_gemv3 && !f_q6k_gemv3 && (f==f_q4k_gemv||f==f_q6k_gemv)) ? 1 : 16`
+（`q4k_gemv3`/`q6k_gemv3` 只存在于 mma 档，是精确判据），tensor 档行为不变。
+
+**吞吐**：旧几何 3.99 → 新几何 **4.76 / 4.78 / 4.59 tok/s**
+（repeat / counting / long），对记录的 portable 基线 3.47~3.49 约 +37%。
+关键对照：**nvcc 编同一份 portable 标量算法只有 4.23 tok/s**，即 kudacc
+在该算法上已略超 nvcc，编译层差距闭合；portable 与 tensor 的约 4× 差是
+**算法层**（标量反量化 FFMA vs IMMA），不是编译器。
+
+**同轮干净 A/B**（同一 llm 二进制、每档复位后独立电源周期、不带 `--prof`）：
+nvcc `ops_nvten`(`c6347ffb`) **72.72 / 73.13 tok/s**；kudacc tensor
+`ops_tn3`(`e54e3f14`) **19.02 / 19.52 tok/s**，差 **3.8×**。
+历史记的 nvcc 97.34 是不同条件读数，跨轮不可直接引用。
+
+**tensor 档五条已试无效路线（勿重试）**：① 地址对缓存 `bp_cap` 8→4→2，
+GPR 完全不变（106/112/118）、指令数反增；② 把 `peel_const_offset` 扩成剥整条
+常量链并在分配前塌链，只省 4 条指令、GPR 不变，且属 §8.17 已删除的
+`peel_byte_offset` 类（会令 `q4k_row` 挂死）；③ `nir_opt_sink` 与 `nir_opt_move`
+均 SIGSEGV（rc=139），先 `nir_metadata_require(block_index|instr_index)` 仍崩；
+④ 本 vendored NIR 的 `load_ssbo`/`store_ssbo` **没有 OFFSET 索引**，
+`nir_intrinsic_offset` 不存在；⑤ 补 `u2u32`/`i2i32` 同宽往返恒等，产物 md5
+逐字节不变（`peephole_alu` 早已有整数与浮点恒等块）。
+
+**瓶颈定位（含一处重要更正）**：在 `assign_registers` 临时打点（产物 md5
+不变，证明打点惰性），`q4k_gemvr` 峰值 104 个活跃值中 **iadd 37、load_ssbo 16、
+ishr 6、iand 6、imul 5、b32csel 4、mov 2**。用后端已有的 `is_uniform_def` 分类后
+**uniform 仅 15、divergent 89，且 37 个 iadd 全部是 divergent（每 lane）**。
+故"把 warp-uniform 值搬进 UR 是剩余差距主导项"的判断**作废**：UR 最多释放 15 个
+寄存器（106→约 91），仍高于 3 blocks/SM 所需的 ≤85。GPR 106 vs nvcc 64
+⇒ block=256 时 2 blocks/SM vs 4 blocks/SM。
+另经诊断性实验（临时把 t4_run 第 356 行的运行期对齐守卫短路，仅宿主测量、未上板）：
+去掉标量回退路径后 q4k_gemvr 2761→1562、q4k_gemv3r 6022→2445、产物 −536 KB，
+但**寄存器与峰值活跃集成分完全不变**——峰值完全来自 IMMA 路径的 digit-table 段
+（`xl[i]`/`xh[i]` 各 8 个标量 float 载入，nvcc 用 4 条 LDG.128），不是回退路径。
+
+**已落地：对齐掩码下推（mask pushdown）**。`peephole_alu` 新增
+`iand(iadd(X,c), 0xfffffffc) → iadd(iand(X,~3), c)`（c 为 4 的倍数且 ≤0xffffff）。
+原因：word-index 往返 `(BA>>2)*4` 经既有 peephole 变成 `BA&~3`，把对齐掩码留在
+常量加数**外面**，`peel_const_offset` 因此看不到常量，连续元素的每次访问都自建
+一对 64 位地址。下推后常量可剥进 LDG 立即数，整段共用一个基址对。
+效果：q4k_gemvr 3014→2761（**IMAD.WIDE 170→82 减半**、IADD3 548→468、
+LOP3 442→357），q4k_gemv3r 6669→6022，产物 3640792→3532120。
+宿主恒等式随机 + 回绕边界 4000102 例 0 失配；**全套 opseq 85 OK/6 FAIL/8 SKIP
+与基线完全一致**（6 个 FAIL 恰为已知 divergent 集合），`q4k_row` 通过、无挂死。
+**但 llm 19.03 vs 基线 19.02 tok/s，无可测吞吐收益**。改动安全且减小代码体积，保留。
+
+**至此的硬结论**：连续七项实验（bp_cap、常量链剥离、sink/move、OFFSET 字段、
+cast 恒等、LICM、掩码下推）都改变静态指令数或指令顺序，**没有一项改变寄存器数，
+也没有一项改变吞吐**。吞吐的唯一已确证杠杆是**寄存器压力 / occupancy**，
+而峰值来自 IMMA digit-table 段的每 lane 地址算术。
+**自写线性 ALU sink 也失败（勿照抄重试）**：为绕开 vendored `nir_opt_move` 的
+块首空指针，曾自写"延迟发射到首个使用点"的线性 sink（含终止符前冲刷、
+仅移动全部使用都在本块内的 ALU 两版），两版都在**不同核**上报
+`backend: use of unallocated def`（rope def 603 / gemm def 393）。
+说明后端对部分构造的**发射顺序并不等于 NIR 链表顺序**，重排 NIR 会破坏
+liveness 与发射的对应关系；要做 sink 必须先理清该对应关系，或改在发射层做。
+可行方向仍是分配器 rematerialization（把廉价地址 iadd 在使用点重算而不占寄存器），
+需把"先分配后发射"改成可延迟发射。UR 通路不再是首选。
+
+**时间归属（--prof，21 prompt + 16 gen tok）**：核内 **2283.6 ms** vs 总墙钟
+prefill 1050 + decode 1240 = **2290 ms**，即 **99.7% 在 GPU 核内**，逐 launch
+flush/提交开销可忽略——优化必须打在核内。逐类：gemv q4k 1344 calls 1137.4 ms
+**49.8%**（846 us/call、**8.64 GB/s**）、gemv q6k 352 calls 315.4 ms **13.8%**
+（8.16 GB/s）、lm_head 16 calls 181.6 ms 8.0%（18.98 GB/s）、rmsnorm 226.0 ms 9.9%、
+attention 199.6 ms 8.7%、emb row 116.5 ms 5.1%、add/mul/silu 64.7 ms、rope 40.2 ms。
+三类 GEMV 合计 **71.6%**。
+
+**机制归因的重要更正：加载宽度/在飞字节不是约束（已证伪）**。曾据 maxLDGrun 1 vs 16
+与 load 宽度普查推断"在飞字节数不足"是机制，并据此做了宽加载。为检验它，给
+`fold_byte_load` 加了"仅当字加载只有一个 use 才折叠"的守卫
+（`exec_list_is_singular(&ld->def.uses)`）——因为 `qk_rd16`/`iq_rd32` 从同一个字取
+多字节时，折叠会把 1 条 128 字节/warp 的字加载换成 2~4 条 32 字节的字节加载。
+加守卫后**全库 LDG.U8 归零**（4517→0）、LDG.32 4821→8918、LDG.128 273→378，
+静态"字节/warp"覆盖 28169→**41720，超过 nvcc 的 37531**，load 总条数 9611→9296
+（nvcc 8761）。全套 opseq 仍 85 OK/6/8。**但 llm 18.97 vs 19.02 中性，
+--prof 实测 gemv q4k 带宽 8.85 GB/s vs 基线 8.64（+2.4%）、每 call 826us vs 846us**。
+⇒ 加载宽度与在飞字节**不是**约束。代价是产物 +12%、指令 +19%，守卫已回退。
+
+**唯一与吞吐相关、且从未被任何实验改变的量是寄存器占用/occupancy**。
+掩码下推、宽加载、批量发射、标量回退短路、iadd 规范化、LICM 全都改变静态指标
+却**全都不改寄存器数、也全都不改吞吐**。q4k_gemvr 106 regs vs nvcc 64 ⇒
+block=256 时 2 blocks/SM(16 warps) vs 4 blocks/SM(32 warps)；要 3 blocks 需
+num_gprs≤80（max_reg≤78，即 −26），4 blocks 需 ≤64（−42）。
+峰值 104 活跃值中 uniform 仅 15、divergent 89，37 个 iadd 全 divergent，
+故 UR 最多释放 15 个、不足以到 3 blocks。16 个 load_ssbo 与 `ev[8]`/`od[8]`
+（16 个数组寄存器）来自 t4_run digit-table 段。
+**尚未试的减寄存器方向**：把 digit-table 拆成 ev/od 两趟（先算 ev[8] 写偶数 n 的 BT，
+再算 od[8] 写奇数 n），数组峰值 16→8，但需重读 xl/xh 且 −8 仍不足；
+或分配器 rematerialization（需把"先分配后发射"改成可延迟发射）。
+
+**已试并回退：SASS 级 load 批量 pass（sched_batch_loads）**。曾插在 `nv_asm_finish`
+（分支偏移已解析）之后、`sched_scoreboards`（重算全部等待掩码）之前：以
+`sched_cf(op)`、STG(0x186)、ATOMG(0x1a8)、带 patch 的指令、分支目标（label_at/4）
+为区域边界，区域内把 LDG 向左冒泡，只跨过无 RAW/WAR/WAW 冲突的指令，区域长度不变
+故分支偏移仍有效。**只冒泡 LDG 的版本（maxLDGrun 1→2）全套 opseq 85 OK/6 已知
+divergent/8 SKIP 与基线一致，但 llm 19.02/19.53/16.65 完全中性**。
+进一步把**地址依赖链**也标记可提升（以 LDG 地址寄存器为种子反向扩散）后
+maxLDGrun 到 3（q6k 到 7），**上板即 `trapped addr=80000000`**——地址链里有
+未建模的隐式依赖（与历史记录"地址高半是隐式操作数、遇到整组拒绝"一致）。
+两个实现坑记下来备查：只冒泡 LDG 时 run 只到 2（每条 load 的地址就在前一条算出，
+RAW 挡住）；冒泡条件若写成"只跨过非 hoist 指令"会把 run 打回 1——hoist 标记只决定
+谁被移动，不决定能跨过谁。**整个 pass 已回退**，交付产物恢复 `5f7fbce4`。
+结论：批量发射单独做既不安全也无收益，必须与宽加载一起做，且需要完整的隐式
+操作数模型（地址高半、谓词、read-modify-write）。
+
+**IMMA 路径形态**：每条 IMMA 前后 5 条 MOV 把 A 片段搬进 4 连续对齐窗口、B 搬进
+2 连续窗口，另有成串 delay=15 的 NOP。后端已有 a_direct/b_direct 就地读取快路径，
+但分配器很少把 4 个 A 片段放成连续对齐 run，故几乎不触发；窗口按
+`((first_alloc+1)&~3)+2` 预留 6 个寄存器并抬高 first_alloc，是 num_gprs 的直接加项。
+历史负结果：单纯减 IMMA NOP（8→4）llm 中性且 opseq 丢 1 OK，减 NOP 不是方向。
+
+**已落地：宽加载 LDG.128（此前三次向量化尝试均破坏数值，本次全套对拍通过）**。
+成功关键是三条同时满足：
+① **不用 vendored `nir_opt_load_store_vectorize`**——它对**所有** entry 重写
+alignment（包括不合并的），把 `fold_byte_load` 用 `align_mul=1/2` 编码的字节/半字
+宽度标记抬成 4，字节加载被当字加载。改为自写 `merge_word_loads`，**只处理
+`align_mul >= 4` 的字加载，绝不触碰字节/半字加载**，契约冲突即消失；放在
+`nv_peephole` 之后（字节折叠已完成）、liveness/分配之前。
+② **对齐用真正的尾零分析 `off_align_bits`**，不是布尔判据：load_const 取 ctz、
+iadd/isub 取 min、imul 取和、ishl 加 k、ushr/ishr 减 k、iand 取 max（掩码不会置低位，
+故已对齐值任意掩码后仍对齐，覆盖 `BA&~3` 字索引形式）。布尔版 9253 个候选仅 110
+通过，尾零版 1538 通过。
+③ **分配器给宽加载连续对齐 run**：`touch` 里对 `load_ssbo` 的 ncomp==4 设
+`iv->align=4`、ncomp==2 设 2（与 IMMA 同处理）；发射端 ncomp==4 && am>=16 发一条
+`NV_MT_B128`，ncomp==2 && am>=8 发 `NV_MT_B64`。
+效果：q4k_gemvr **19 条 LDG.128**、q4k_gemv3r **51 条**、q6k_gemvr 2 条；
+指令 2761→2647、6022→5716；**寄存器不升**（106/112/118 不变）。
+再加"常量元素尺寸缩放对常量加数的分配律"归一化（`(X+c)*4 → X*4+c*4`）
+指令进一步到 2574/5612/2389，但宽加载条数不变。
+**全套 opseq 85 OK/6 已知 divergent/8 SKIP 与基线一致**，宿主 32/32、两目标结构校验通过。
+**但 llm 19.04/19.58/16.66 仍中性**——宽加载只覆盖约 9% 的 load 且 maxLDGrun 仍为 1，
+与"必须宽加载+批量一起做"的推断一致。
+**组合实测为负：宽加载 + 批量发射上板即 trap**。把已单独验证安全的"只冒泡 LDG"
+批量 pass 叠加到宽加载产物（maxLDGrun 3、19 条 LDG.128），opseq 立刻
+**1 OK/2 FAIL/96 SKIP**、llm 两次 `trapped addr=80000000`。说明批量 pass 的冲突模型
+对**宽加载的 4 寄存器目的 run** 仍不完备（虽已按 width 字段算 4/2/1 个目的寄存器）。
+**批量部分已回退，保留宽加载**；要做组合必须先补全隐式操作数模型（地址高半、谓词、
+read-modify-write、宽目的 run 的部分重叠）。分配律归一化虽再降指令但不增宽加载条数、
+且未经全套对拍，一并回退。当前保留产物 `6f554cdb`（3505624 B）。
+
+**寄存器峰值归因（含一次自我更正）**：热循环里每个元素发射五指令组
+`IADD3(idx+c) → IMAD(*4) → IMAD.WIDE(64位地址对) → IADD3(高半) → LDG`，
+每条 load 新建一对 64 位地址寄存器（R76/R77、R80/R81、R84/R85…）；nvcc 一个基址对
+服务整段、循环内只用立即偏移。基址对缓存不命中有两个已核实原因：
+① `peel_const_offset` 只剥**顶层 iadd**，而 float 数组索引的偏移是
+`ishl(iadd(X,k),2)`，常量埋在缩放里剥不出（BP 打点实测 bd=922/925/928/931 四条
+imm 全 0 全 miss，bd=922 imm=16/32 命中；全库 9612 次访问 3461 HIT/6151 miss）；
+② `emit_block` 开头无条件清空 `bp_def[]`（pair 有效性是运行期属性，块可能被从未
+算过该 pair 的后沿进入），跨块不 reuse。
+**更正：地址对不是峰值主因**。加分配律归一化 `(X+c)*4 → X*4+c*4` 后 HIT 升到
+**4033**、IMAD.WIDE 82→60、IADD3 468→391、指令 2647→2574，**但 q4k_gemvr regs 仍 106**
+（q6k_gemvr 118→110、q4k_gemv3r 112→114）⇒ 缓存命中变多、地址对变少而峰值不降，
+说明**峰值来自算法自身数据流的活跃集，不是寻址**。该归一化已回退。
+峰值 104 活跃值出现在 NIR pos 6683（接近末尾的 row-loop/输出段，**不是 digit-table**）。
+**占用率门槛**：GA10B 65536 GPR/SM、num_gprs=round_up(max_reg+2,8)、block=256 时
+2 blocks 需 ≤128、**3 blocks 需 ≤80、4 blocks 需 ≤64**。当前 106/112/118 全在
+2 blocks 档，nvcc 64/64/74 在 4 blocks 档。**任何不跨越 80/64 门槛的寄存器减少
+都不改变 occupancy，因而不改变吞吐**——这解释了本轮全部中性结果。
+下一步须让同一地址流整段共用**一个**基址对（按规范化表达式而非 def 指针做缓存键，
+并在证明后沿也计算过该 pair 时放宽块内限制），而不是仅减少 IMAD.WIDE 条数。
+**循环展开也已试并回退**：`max_unroll_iterations_aggressive` 64→16 使指令
+2647→2275、产物 −229KB，64→8 使指令 2647→2315、产物 −254KB，但**寄存器
+106/112/118 在两个取值下都完全不变**（峰值对展开因子不敏感）；→4 与把
+`max_unroll_iterations` 4→0 都让汇编器溢出（`16384 instrs` 上限，残余循环+守卫
+反而更大）。两项均已恢复 4 / 64。
+**只下沉 load 的 sink_loads 也已试并回退**：只移动带 `ACCESS_CAN_REORDER` 的
+`load_ssbo` 到块内首个使用点，**能正常编译**（不像 ALU sink 那样报
+`use of unallocated def`），但 regs 106/112/118 不变、产物仅 −128B。
+**digit-table 半_pass 源码改写也已试并回退**：把 `q4k_ffn_an_body` 的
+`ev[8]/od[8]` 拆成两趟（b0 只用 v[0..3]、b1 只用 v[4..7]，分别写 `BT[...].x/.y`），
+语义完全等价、**kudacc 支持 shared uint2 的分量写**、SASS 确实改变，
+但 **regs 仍 94/106、STS 条数仍 28**——编译器把两趟的 load 重新一起提前发射，
+活跃集没压缩。故源码层拆趟无效，须在后端调度/分配层做。
+另测得融合核寄存器：q4k_ffn_an 94 vs nvcc 58、q4k_gemv3r_rope 114 vs 64、
+q4q6k_gemv3r_rope 118 vs 78、q6k_gemv3r 128 vs 74；**q4k_ffn_an 距 3 blocks
+门槛（≤78）只差 16**，是最接近的核。
+**剩余工作的明确边界**：后端分配器注释即写明 "Linear scan **without spilling**"，
+且 `nv_sass.h` 只在注释里提到 LDL/STL、**并无 `nv_ldl`/`nv_stl` 编码器**。
+因此占用率受限核的标准解法（寄存器溢出到 local/shared）在本后端**尚不存在**，
+需要新增 LDL/STL 位域编码 + 溢出槽分配 + 分配器与发射层改造，属跨会话工程。
+源码层拆趟已证无效（编译器会重新一起提前发射），故**必须在后端调度/分配层做**。
+
+**P5 整数 SSBO 原子操作已落地并真机逐位验收（2026-12-15）**。此前 ATOMG 发射但板端
+写不落地，被登记为 `decline:atomics`。查 `~/work/nvcc/ref/sass-spec/sm_87_instructions.txt`
+的 ENCODING 段发现 `nv_sass.c nv_atomg` 有**三处位域错值**：① opcode 写 0x9A8，
+规范 `ATOMG = 0b1110101000` 应为 **0x3A8**；② 把 .E 写进 [76:77]，而 **[73:77] 是 sz
+字段**（U32=0），.E 只在 bit72；③ 把 addr64 写进 bit91，而 **bit91 属 opcode 最高位**，
+且 `ISRC_A_SIZE = 32+(e==E)*32` 说明 .E 已隐含 64 位地址、无单独 addr64 位。
+`mem=7` 原本正确（`TABLES_mem_0(STRONG=2,GPU=4,private=0) → 7`），故此前"须改用 nvcc 的
+RED 形式"的猜测不成立——病根就是编码错。修正后移除 codegen 的
+`DECLINE("backend atomic encoding unvalidated (atomics)")`，两份核名单的 atomic_hist
+改 emit（失败关闭门控先正确报 `ledger stale`，同步后通过），test_coverage.sh 对应断言
+改为断言发射。**真机 `atomic_hist OK (bit-exact)`**（A 侧须用同源重编的 nvcc 参考，
+旧 ops_nvdef 不含该核会 SKIP），全套仍 85 OK/6 已知 divergent/8 SKIP，
+宿主 32/32、NV 56 核 / QC 57 核结构校验通过。
+**把同源重编的参考档覆盖到 ops_nvdef.cubin 后重跑全量：86 OK / 6 已知 divergent /
+7 SKIP**（atomic_hist 由 SKIP 转 OK），llm 19.04 / 19.57 tok/s 不变，
+q4k_gemvr/q4k_gemv3r/q6k_gemvr 的 SASS 与改动前逐字节相同。这是本会话交付档的
+最终验收读数（产物 md5 `248e80ef01cf11f66dc6badbd406b0f2`、3507736 B）。
+
+**重大归因更正（2026-12-15 实测）：occupancy 的约束是 shared memory，不是寄存器。**
+verify_multi 读交付档 cubin：q4k_gemvr gprs=112 / **shared=35072 B**、
+q6k_gemvr gprs=128 / **shared=41480 B**、q4q6k_gemv3r_rope gprs=128 / shared=27912 B、
+q4k_ffn_an gprs=104 / shared=16960 B。GA10B 每 SM shared 上限 48 KB（49152 B），
+故 q4k_gemvr 49152/35072=1.4 → **只能 1 block/SM**，q6k_gemvr 与 q4q6k_gemv3r_rope 同样 1，
+q4k_ffn_an 2.9 → 2；而寄存器侧 112×256=28672 本可容 2 blocks——**shared 先于寄存器成为约束**。
+⇒ 把 max_reg 降到 78 甚至 64 都不会增加 blocks/SM。**这解释了本会话全部减寄存器／减指令／
+改加载宽度／改展开因子实验为何吞吐一律中性**：它们都没触碰真正的约束。也解释了 block 改 192
+反而退化 26%（寄存器虽够 3 blocks，shared 仍只容 1，且 192 非 2 的幂使工作划分不均）。
+**正确方向是减 shared**：q4k_gemvr 要容 2 blocks 需 ≤24576（须 −10496 B），大头是
+`XN[KMAX]`、`BT[KMAX/256*4*32]`、`X/M`、`XS`、`red`；可按 super-block 分段复用而非一次驻留整个
+KMAX。**须先量 nvcc 侧 shared 是否更小**：同源同数组，若相同则 shared 不是 kudacc 与 nvcc
+差距的来源，须另找。另注意 `bin/ops-check/` 会被 `make check-ops`（默认档）覆盖，读交付档
+shared/gprs 前须先用 `mk.sh <tag> KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1` 重建。
+
+**最终归因（两次更正后）：occupancy 两侧相同，差距在每 warp 的指令级效率/MLP。**
+用 `cuobjdump -res-usage` 读 nvcc 同源参考：**q4k_gemvr nvcc REG:60 SHARED:35072，
+kudacc gprs=112 shared=35072 —— shared 逐字节相同**；q4k_ffn_an 亦同
+（nvcc REG:60 SHARED:16960 / kudacc 104 / 16960）。48 KB/SM 下 35072 → **两侧都只能
+1 block/SM**（256 线程 = 8 warps/SM）。nvcc 寄存器虽可容 4 blocks，同样被 shared 卡在 1。
+⇒ **占用率相等，不是差距来源**。此前两条判断先后作废：减寄存器跨门槛无效（shared 先卡住）；
+减 shared 也不解释差距（nvcc 完全相同，两侧同等受益）。
+**真正差距在每 warp 效率**：同为 8 warps/SM，nvcc 73 vs kudacc 19 tok/s；静态指令
+1256 vs 2647，**maxLDGrun 16 vs 1**。只有 8 warps/SM 时延迟隐藏极差，warp 内 MLP 至关重要；
+本会话把 maxLDGrun 提到 2~3 仍中性，因距 16 差一个量级。
+**下一步明确**：做真正的列表调度器把 maxLDGrun 提到 ~12-16，而非冒泡。障碍已定位：
+后端部分构造的发射顺序≠NIR 链表顺序；只冒泡 LDG 安全但被地址 RAW 挡住，提升地址链又因
+隐式操作数（地址高半/谓词/read-modify-write）未建模而 trap；每写屏障未决须 ≤~15（SB_BATCH=12）。
+须先补全隐式操作数模型，再在发射层调度。
+
+**提 MLP 的机制链条（本轮逐层定位，全部试过并回退）**：① SASS 里 LDG.U8 交替写
+R45/R46，**load 目的寄存器被复用**，后一条与前一条的消费者构成 WAR/WAW 而串行；
+② 只在分配器里禁止 load 之间复用寄存器**产物 md5 不变**——load 结果被立即消费、
+活跃区间极短不重叠，`active[]` 里不会同时出现两个 load，禁止集为空；
+③ 把 load 区间 end+=24 后寄存器才真分离（106→110）但 maxLDGrun 仍 2；对所有值
+end+=8 后 regs 118、maxLDGrun 3，load 目的确已互不相同；④ **仍不成串的真因**是
+load 目的寄存器同时被**串行 FFMA 累加链**当源读（`FFMA R38,R59,R64,R20` 读 R20，
+R20 又是某条 load 的目的），WAR 把 load 钉在累加链之后。
+**列表调度器 sched_list**（nv_asm_finish 后、sched_scoreboards 前；完整读集含守卫谓词
+[12:15]、ISETP/FSETP 的 low_cmp[68:71] 与 accum[87:90]、SEL 选择子[87:90]，谓词 +256
+独立编号；写集含宽度与谓词 dst[81:84]；多前驱真 indegree；优先级 feed 链 ALU>load>其它，
+未决 load≥12 降级）区域可达 212 指令/40 load，但只移动 34~56 条、maxLDGrun 仅 2~3；
+**叠加延长活跃区间后上板即 trap**（71 OK/6 FAIL/22 SKIP、trapped addr=80000000、
+llm 17.95）。整段已回退，产物恢复 `248e80ef`。
+实现坑：backward 传播 feed 前必须先填 lastw[]；单前驱近似不安全，须真 indegree。
+**历史旁证**：portable 档曾把 maxLDGrun 提到 9，端到端 3.60 vs 基线 3.67 中性偏负，
+故即便做成 16 也未必有收益；投入前应先做一个能单独验证 MLP→吞吐的最小隔离核。
+
+**板端模型与 harness 陷阱**：`/nvme/models` 现只有 `gemma-4-E4B-it-Q4_K_M.gguf`、
+`llama.gguf`(807694368)、`qwen.gguf`；`Llama-3.2-1B-Instruct-Q4_K_M.gguf` 已不在板上，
+`llm_full_benchmark.sh` 原硬编码该路径会让 llm 立刻 `cannot parse GGUF` 退出。
+**`llama.gguf` 就是 Llama-3.2-1B**；11 vs 21/26 prompt tok 的差别来自 prompt 文本，
+不是模型不同。该 harness 的失败标记列表原先缺 `cannot parse GGUF`，程序早已退出
+却空转到超时——等待条件必须同时含成功与终态失败标记，已补齐。
+
+### 8.19 地址算术与访存宽度优化（2026-12-15，逐项板上实测）
+
+同一功耗周期内 A/B，参考基线 `ops_grp4`（md5 `dd764891`，repeat 19.84 / counting 19.99 /
+long 16.98，prefill 865/774 ms）。每一项都跑完整 96 例对拍，全部维持
+**86 OK / 6 已知发散 / 7 SKIP**，宿主 32/32。
+
+| 改动 | 产物 md5 | repeat | counting | long | prefill(repeat/counting) |
+|---|---|---|---|---|---|
+| 基线 grp4 | dd764891 | 19.84 | 19.99 | 16.98 | 865 / 774 |
+| 共享常量地址折叠 + BAR stall 修正 | b0594f8d | 19.84 | 20.46 | 17.09 | 863 / 767 |
+| 谓词缓存 + inot(cmp) 反折 | 285703d5 | 20.16 | 20.57 | 17.28 | 862 / 765 |
+| 常量穿透缩放 (x+C)*K | f8ba2698 | 21.31 | 21.84 | 18.43 | 840 / 741 |
+| 剥离后死地址加法消除 | b3c17bc6 | 22.08 | 22.53 | 19.15 | 826 / 732 |
+| abs/neg 折进 FMNMX/FSETP | 082476ef | 22.09 | 22.58 | — | 826 / 728 |
+| shared 向量化 STS.64/LDS.64 | 1b2b660b | **22.25** | **22.87** | **19.32** | **816 / 720** |
+
+累计 decode **+12.1% / +14.4%**，prefill **−5.8%**。
+
+**真正起作用的是地址依赖链，不是指令条数。** `q4k_gemvr` 执行路径（对齐守卫分支之后）
+从 1419 条降到 1105 条，nvcc 同源同宏为 820 条。逐条统计显示两边**搬运字节数完全相同**
+（296 B/lane），差别只在指令条数与依赖深度：
+
+- 优化前每个元素要 5 条指令才能发一次 LDG：`IADD3 idx+k` → `IMAD *4` →
+  `IMAD.WIDE 基址` → `IADD3 高位` → `LDG`。常量被压在乘法下面，
+  `peel_const_offset` 只剥顶层 iadd，看不见它。
+- 把 `(x+C)*K` 改写成 `x*K + C*K`（32 位回绕，恒等）后常量浮到顶层，
+  一整段连续元素共用一个 64 位基址对 + LDG 立即数，5 条变 1 条。这是单项最大增益（+5.7%）。
+- 剥离后原来的 iadd 在 NIR 里仍活着（剥离发生在发射期，DCE 看不到），
+  需要按"全部消费者都是被剥离的 load_ssbo"判定死定义并跳过发射，再省 3.6%。
+- 相比之下 abs 折叠减了 944 条指令却几乎不动吞吐——FMNMX 链是并行的，不在关键路径上。
+
+**顺带修掉一个既有竞态**：`nv_bar` 原先强制 `delay=1`，nvcc 是 6（其余位逐位相同）。
+屏障后第一条指令几乎立刻发射，此前只是靠后面顺带的 ALU 补了延迟。删指令优化把这层
+偶然掩护去掉后，rmsnorm/layernorm/softmax/rms_add 立刻部分错值（byte 512、8320），
+而 GEMV 类全过——归约核集体挂而其他核全过是该缺陷的签名。已改为 6。
+
+**共享地址编码**：LDS/STS 的 bit78 是"地址寄存器存在且按 4 缩放"。常量地址必须
+`RZ + 字节立即数`（字段 [40:64]）且 bit78=0，与 nvcc 逐位一致；沿用 bit78=1 会读错地址。
+另外 nvcc 相邻常量访问会合并成 .64（mt=5），不要误读成"常量形式必须 mt=5"。
+
+**仍未关闭的差距**：执行路径 1105 vs 820，剩余超额集中在整数算术
+（IADD3 158 vs 50、LOP3 199 vs 119、SHF 116 vs 55）与 MOV/SEL（45/42 vs 2/2）。
+50 条标量 LDG 无法合并成 .128：源地址是 `t3 & ~3`，只有 4 字节对齐，
+不满足 16 字节合并前提，属源语义限制而非编码器缺陷。
+
+### 8.20 stall 按指令类拆分：本轮最大单项增益（2026-12-15 实测）
+
+执行路径指令数降到 1105 vs nvcc 820（1.35 倍）后吞吐仍差 3.3 倍，差额几乎全在
+**每条指令的固定 stall**。根因不是"保守"，而是 `ct_alu` 与 `ct_pred` 都走同一个
+`ct_make`，而 `ct_make` 忽略传入的 delay 一律写死 15——**普通 ALU 一直在付谓词的
+13 拍延迟**。
+
+按类拆开并逐类下探（每档整机复位后跑完整 96 例对拍）：
+
+| ALU stall | 谓词 stall | 对拍结果 |
+|---|---|---|
+| 15 | 15 | 86 OK / 6 已知发散 / 7 SKIP（原基线） |
+| 8 | 15 | 86 / 6 / 7 |
+| 6 | 15 | 86 / 6 / 7 |
+| 6 | 13 | **86 / 6 / 7（定档）** |
+| 5 | 15 | 40 OK / 52 FAIL（数值错） |
+| 4 | 15 | 0 OK / 99 SKIP，`CONTEXT_IS_DESTROYED(709)` |
+| 8 或 12 | 同 ALU | 20 OK / 8 FAIL / 71 SKIP |
+
+**6 是所有 ALU 的硬地板**，不是乘法流水独有：按 opcode 拆分（简单 ALU 4 / 乘法 6，
+或 5 / 6）同样失败。谓词 13 安全。
+
+定档产物 `065497a65146147936a473d471da8cf8`：
+
+| 用例 | grp4 基线 | §8.19 末 | 本档 | 相对基线 |
+|---|---|---|---|---|
+| repeat | 19.84 | 22.25 | **29.11** | +46.7% |
+| counting | 19.99 | 22.87 | **29.70** | +48.6% |
+| long | 16.98 | 19.32 | **25.46** | +49.9% |
+| prefill(repeat) | 865 ms | 816 ms | **586 ms** | −32.3% |
+| prefill(counting) | 774 ms | 720 ms | **536 ms** | −30.7% |
+
+另外两项已测并否定：`ct_mem` 的 delay 6→3 对拍干净但吞吐完全不动（29.12/29.70，
+访存是延迟受限不是发射受限）；只把 IADD3/LOP3 降到 4、其余保持 6 直接毁上下文——
+6 确实是所有 ALU 的通用地板，不存在"某几类可以更低"的空间。
+
+**"汇编后按到消费者距离重算 delay"的后处理 pass 已被逐档证伪**，不要再走这条路：
+仅 RAW 崩上下文；补 WAR（含谓词）后 latency 8/9 得 34 OK、12/13 得 56 OK，随 margin
+单调趋近 15 时的 86 OK；把访存读者保持 15、加 B0 地址握手、加 yld=1、谓词危险单独给 13，
+四种组合在 latency 4/5 下全部崩上下文；改用本节实测的 6/13 仍只有 32 OK。
+说明缺的是危险类，不是余量。
+
+过程中确认的建模要点：NOP 是 IMMA 结果延迟的填充（8×delay=15），retime 它会立刻毁掉
+张量核；IMMA 的 C 累加器在 bits[64:72]，不在常规三个 ALU 源槽 [24:48]；`ct_mem` 用
+`rd_bar=B0` 标记 LSU 已取地址，但没有任何指令等 B0，单独补该等待在 delay=15 下安全
+（86/6/7）却不使短 stall 变正确。nvcc 的距离表（距离 1 给 4、乘法 5、距离≥4 给 1、
+谓词 13）只适用于 nvcc 自己的发射方式，不能直接搬到 kudacc。
+
+### 8.21 递归剥离常量与 IMMA 填充收敛；瓶颈已转向访存并行（2026-12-15）
+
+在 §8.20 定档（ALU 6 / 谓词 13）之上再落两项，均维持 86 OK / 6 已知发散 / 7 SKIP：
+
+- **`peel_const_offset` 改为累积穿透嵌套 iadd**。原先只剥一层，导致同一组 4 个连续
+  元素里第 0 个剥到 `base`、第 1~3 个剥到 `base+0x60`，两个不同的基址对 ⇒ 无法合并。
+  累积后整组共用一个基址对，`merge_word_loads` 得以合成宽载：
+  q4k_gemvr 执行路径 LDG **56→32 条，其中 LDG.128 14 条**（nvcc 为 36 条 / 10 条 .128），
+  搬运字节数仍是 296 B/lane 不变。
+- **IMMA 结果填充 8→5 条 NOP**（每条 delay=15，即 120→75 周期）。5 是此前实测的安全下限
+  （4 会大面积错值）。
+
+定档产物 `02e8d3cda593f1034c29196303e0dbf1`：repeat **29.30**、counting **29.91**、
+long **25.64** tok/s，prefill **576 / 529 / 528 ms**。相对本轮起点 grp4
+（19.84 / 19.99 / 16.98，prefill 865 / 774）为 **+47.7% / +49.6% / +51.0%**，prefill −33%。
+
+**瓶颈已经从 stall 转到访存并行度（MLP）**，证据：
+- 把 stall 再往下压反而更慢：二值独立 relaxation 中性（29.15/29.74），
+  按距离缩放略降（28.83/29.40）。两者对拍都全清，说明不是正确性余量问题。
+- 加宽访存（LDG.128 14 条）与减少 unroll（aggressive 64→16，少 12268 条指令）
+  都只有 ≤0.4% 的变化。
+- **寄存器占用是 nvcc 的近 2 倍**：板端 MAP 日志 q4k_gemvr `regs=112` vs nvcc `60`，
+  q6k_gemvr `128`（正好是 512 线程/块的 65536/512 上限）vs nvcc `76`。
+- 热循环里 kudacc 一次在飞约 6 条 load，nvcc 单条最长连续 LDG 串达 **16**。
+  寄存器吃紧使编译器无法把更多 load 提前发射。
+
+下一步应打**寄存器压力**（分配器合并/重算）与**load 提前发射**，而不是继续压 stall
+或加宽访存。另注：引擎当前 `grid=8 block=512`，8 个 SM 各 1 块 = 16 warp/SM，
+warp 占用受 grid 规模限制，也是 MLP 的上限之一。
+
+**两条提高访存并行的尝试已实测否定（均对拍全清，但吞吐下降）**：
+
+- **NIR 层把 load 上提过独立 ALU**：完全无效，产物结构一字不变。原因是每条 load 的地址
+  运算（`IADD3`/`LOP3`/`IMAD.WIDE`/`IADD3` 高位）就紧贴在它前面，上提第一步就撞上
+  "改写地址操作数"冲突。要真正上提必须连地址链一起搬，那是完整列表调度器。
+- **把 B5 等待从"访存后的第一条 ALU"推迟到真正读结果的指令**（发射器目前让任何后续 ALU
+  都等，哪怕它只是在算下一组地址）：对拍 86/6/7 全清，但 repeat 从 29.30 掉到 **27.90**，
+  counting 29.91→29.84。
+
+连同前面的"stall 再压低反而更慢"，三次提高并行度的尝试都让吞吐略降。说明当前节奏
+已接近该核结构的局部最优，**继续加并行不是方向**；要突破得改核的几何/寄存器结构
+（regs 112 vs nvcc 60、grid=8 block=512 的 16 warp/SM 上限），而不是调度。
+
 ## 9. 问题排查
 
 ### 9.1 构建

@@ -328,12 +328,16 @@ flag（`-c`、`-rdc=true`、`-ptx`……）**带诊断拒绝**。完整矩阵见
 "100% nvcc" 是一个分阶段目标，而非 M1：CLI 与 phase 模型从一开始就是
 nvcc 形态，于是覆盖面可以增长而无需返工。
 
-## 31.9 能力声明与 NVIDIA 方言（审计修订；P0–P3 已落地，P2 ABI/P4 部分推进）
+## 31.9 能力声明与 NVIDIA 方言（审计修订；P0–P3 已落地，P2 ABI/P4 部分推进，P5 整数原子已落地）
 
 **状态：2026-12-14 审计后方案，基线与名单（P0）、所有权诊断与目标契约（P1）已实施，
 P2 目标布局单一来源／缩窄显式化／逐目标独立所有权、P3 逐目标 profile（ES 3.20）均已实施；
 P4 起步（shuffle mask/width 按可证明性分档并声明）。
-P2 的 int64/fp64 真实 lowering、P4 其余与 P5 起各阶段未落地。** 继续自研 kfe，分阶段扩展 CUDA/C++；
+P5 的整数 SSBO 原子已落地并真机逐位验收（2026-12-15）：`nv_atomg` 原有三处位域错值
+（opcode 应 0x3A8 而非 0x9A8、`.E` 在 bit72 而 [73:77] 是 sz、bit91 属 opcode 而非 addr64），
+据 sm_87 指令规范 ENCODING 段修正后 `atomic_hist OK (bit-exact)`，codegen 的
+`decline:atomics` 门控随之移除、两份核名单同步改 emit。
+P2 的 int64/fp64 真实 lowering、P4 其余、P5 其余与 P6/P7 各阶段未落地。** 继续自研 kfe，分阶段扩展 CUDA/C++；
 GLSL 是唯一跨后端交换语言，内部允许使用 NIR。证据与验收见
 [基准文档 §8.15](../benchmark/orin-nano-step-by-step.zh.md)，设计章节见
 [论文 §11](../papers/kudacc_paper_zh.pdf)。下述分层方言与 profile 切换仍为目标设计，

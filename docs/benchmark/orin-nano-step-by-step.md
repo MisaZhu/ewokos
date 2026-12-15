@@ -2715,6 +2715,529 @@ it now checks the driver's exit status. The driver prints every codegen decline 
 attribution (new `pointer_model` id). The rest of P4 (convergence, memory) and P5 onward are
 not implemented.
 
+### 8.5 e2e coverage boundary and shared_size semantics (verified 2026-12-14)
+
+**e2e coverage boundary**: both targets get compilation plus structural validation on the host;
+Orin Nano gets numerical parity (opseq) and end-to-end inference (llm, repeated throughput
+readings). **qcom8gen3 has structural validation only, no on-hardware numerical acceptance** —
+the `eud` adapter is not present in the bb hardware controller, so there is no 8gen3 board in
+this environment. The QC target's "test verified" dimension is therefore 0; structural
+validation must not be counted as numerical acceptance.
+
+**shared_size semantics**: the sidecar's `shared_size` counts only source-declared `__shared__`
+and omits scratch that backend lowering adds, so it is below the artifact's true value for three
+kernels (iq1m_gemv 0 vs 2048, ssm_conv_silu 0 vs 8192, route_topk 1408 vs 2176). **This is not an
+allocation bug**: the NV launch path uses `k->shared_size` parsed from the cubin
+(launch.c/qmd.c/occupancy.c), and the q8b record takes `ak->shared_size` from the backend blob
+header (ir3's true value) — neither uses the sidecar field, which is currently informational.
+Note iq1m_gemv/ssm_conv_silu genuinely need 0 on QC: ir3 has native subgroup operations while NV
+lowers shuffle to shared scratch, so shared demand is inherently per-target. `verify_q8b` now
+asserts the record's shared size is never below the sidecar's declared value.
+
+### 8.6 Portable-config coalesced GEMV and config identification (2026-12-15)
+
+**Identify the config first, or the comparison is invalid.** `driver.c` does
+`if (!getenv("KUDACC_TENSOR")) av[n++] = "-DKUDACC_PORTABLE"`: the default config takes the
+portable scalar path, the delivery config needs `KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`. The test
+is `strings ops_X.cubin | grep -c '^q4k_gemvr$'` — 1 means tensor. The product that measured
+19 tok/s (`ops_MATH10.cubin`) contains `q4k_gemvr`, so it is **tensor, not portable**. On the
+llm side `q4_packed = f_q4k_gemvr && f_q4k_gemv3r && f_q4k_rowr`; the portable
+`#ifdef KUDACC_PORTABLE` block redefines only `q4k_gemv`/`q6k_gemv`, so `q4_packed=0` and
+weights are uploaded in the standard layout.
+
+**The portable algorithmic defect and its fix.** The old portable branch was one thread per
+row with byte-at-a-time loads, so adjacent threads read rows `nb*144` (q4k) / `nb*210` (q6k)
+apart — the weight stream was entirely uncoalesced. It is now **one warp per row**: q4k lane L
+owns `qs[4L,4L+4)`, reading all 128 quant bytes and 256 activations contiguously; q6k lane L
+takes element L, making `ql`/`qh` and the four activation runs contiguous; a trailing
+`__shfl_down_sync` reduces. q4k instructions 3030→451, q6k 345, hardware SHFL (no shared-memory
+emulation), **only 60/62 registers**, satisfying the ≤128 constraint for 512-thread blocks.
+On hardware maxrel is **1.17e-05 / 1.64e-05** with nbig=1 — float summation-order residual.
+A host algorithm test caught a real bug first: the t=3 low nibble used `q>>24` without `&0xF`.
+Full opseq (A=`ops_nvdef`, tensor nvcc): **39 OK / 6 FAIL / 54 SKIP**. The six are `route_topk`
+and `idx_scores` (known fp64-divergent) plus `q4k_gemv`, `q6k_gemv`, `q4k_head`, `q6k_head` —
+the latter four share that ~1e-5 residual, **no structural errors**; the 54 SKIPs are mma
+kernels the portable config does not emit. One cost must be stated plainly: before the rewrite
+portable `q4k_gemv` had maxrel 5.95e-06 (inside opseq's 1e-5 gate); the warp reduction changes
+summation order and raises it to 1.17e-05, **just over the gate**, while q6k's 1.64e-05 is
+better than the previously accepted 1.78e-05. This is a coalescing-for-residual trade, not a
+correctness regression.
+
+**Matching host geometry fix.** The portable kernels are one row per warp, but `w_gemv` sized
+warps for 16 rows per warp, leaving only 64 warps (~8/SM) at n=1024. Added
+`rpw = (!f_q4k_gemv3 && !f_q6k_gemv3 && (f==f_q4k_gemv||f==f_q6k_gemv)) ? 1 : 16`
+(`q4k_gemv3`/`q6k_gemv3` exist only in the mma build, so this is an exact test); tensor
+behaviour is unchanged.
+
+**Throughput**: old geometry 3.99 → new geometry **4.76 / 4.78 / 4.59 tok/s**
+(repeat / counting / long), about +37% over the recorded portable baseline of 3.47-3.49.
+The key control: **nvcc compiling the same portable scalar algorithm gets only 4.23 tok/s**,
+so kudacc now slightly exceeds nvcc on that algorithm and the compiler-level gap there is
+closed; the ~4x between portable and tensor is **algorithmic** (scalar dequant FFMA vs IMMA),
+not compiler.
+
+**Clean same-session A/B** (one llm binary, each config in its own post-reset power cycle,
+no `--prof`): nvcc `ops_nvten` (`c6347ffb`) **72.72 / 73.13 tok/s**; kudacc tensor `ops_tn3`
+(`e54e3f14`) **19.02 / 19.52 tok/s** — a **3.8x** gap. The historically recorded nvcc 97.34
+was under different conditions and must not be quoted across sessions.
+
+**Five dead ends on the tensor config (do not retry)**: (1) address-pair cache `bp_cap`
+8→4→2 leaves GPRs unchanged (106/112/118) and slightly increases instructions; (2) extending
+`peel_const_offset` to a whole constant chain and collapsing it before allocation saves only
+4 instructions with no GPR change, and belongs to the `peel_byte_offset` class already deleted
+in §8.17 (it hangs `q4k_row`); (3) `nir_opt_sink` and `nir_opt_move` both SIGSEGV (rc=139),
+even after `nir_metadata_require(block_index|instr_index)`; (4) this vendored NIR's
+`load_ssbo`/`store_ssbo` have **no OFFSET index**, so `nir_intrinsic_offset` does not exist;
+(5) adding `u2u32`/`i2i32` same-width round-trip identities leaves the product byte-identical
+(`peephole_alu` already has integer and float identity blocks).
+
+**Bottleneck localisation (with one important correction)**: temporary instrumentation in
+`assign_registers` (product md5 unchanged, proving it inert) shows `q4k_gemvr`'s peak 104 live
+values are **iadd 37, load_ssbo 16, ishr 6, iand 6, imul 5, b32csel 4, mov 2**. Classifying with
+the backend's existing `is_uniform_def` gives **uniform only 15, divergent 89, and all 37 iadds
+are divergent (per-lane)**. So the earlier claim that "moving warp-uniform values into UR is
+the dominant remaining term" is **withdrawn**: UR can free at most 15 registers (106→~91),
+still above the ≤85 needed for 3 blocks/SM. GPRs 106 vs nvcc 64 gives 2 blocks/SM vs 4 at
+block=256. A further diagnostic (temporarily short-circuiting t4_run's runtime alignment guard
+at line 356, host measurement only, never deployed) removes the scalar fallback and cuts
+q4k_gemvr 2761→1562, q4k_gemv3r 6022→2445, product −536 KB, yet **registers and the peak
+composition are completely unchanged** — the peak comes entirely from the IMMA path's
+digit-table phase (`xl[i]`/`xh[i]`, eight scalar float loads each, where nvcc uses four
+LDG.128), not from the fallback.
+
+**Landed: align-mask pushdown.** `peephole_alu` now rewrites
+`iand(iadd(X,c), 0xfffffffc) → iadd(iand(X,~3), c)` when c is a multiple of 4 and ≤0xffffff.
+The word-index round trip `(BA>>2)*4` becomes `BA&~3` via the existing peephole, which leaves
+the align mask OUTSIDE the constant addend so `peel_const_offset` cannot see it, and every
+element of a consecutive run built its own 64-bit address pair. Pushing the mask inward exposes
+the addend so the run shares one base pair plus LDG immediates. Result: q4k_gemvr 3014→2761
+(**IMAD.WIDE 170→82, halved**; IADD3 548→468; LOP3 442→357), q4k_gemv3r 6669→6022, product
+3640792→3532120. The identity was checked on the host over 4,000,102 random and wraparound
+cases with zero mismatches, and the **full opseq suite is 85 OK / 6 FAIL / 8 SKIP, identical to
+the baseline** (the six are exactly the known-divergent set); `q4k_row` passes, no hangs.
+**But llm measures 19.03 vs baseline 19.02 tok/s — no measurable throughput gain.** The change
+is safe and shrinks code, so it is kept.
+
+**Hard conclusion so far**: seven consecutive experiments (bp_cap, constant-chain peeling,
+sink/move, the OFFSET field, cast identities, LICM, mask pushdown) all changed static
+instruction counts or ordering; **none changed the register count and none changed throughput**.
+The only confirmed throughput lever is **register pressure / occupancy**, and the peak comes
+from per-lane address arithmetic in the IMMA digit-table phase.
+**A hand-written linear ALU sink also fails (do not retry as-is)**: to work around the vendored
+`nir_opt_move` NULL-prev-at-block-start, a linear "defer emission to first use" sink was written
+in two variants (flush before the terminator; move only ALU whose uses are all in-block). Both
+fail on **different kernels** with `backend: use of unallocated def` (rope def 603, gemm def
+393). So the backend's emission order does **not** equal NIR list order for some constructs,
+and reordering NIR breaks the correspondence between liveness and emission; any sink must first
+establish that correspondence, or be done at the emission layer. The viable direction remains
+allocator rematerialization (recompute cheap address iadds at their use instead of holding a
+register), which requires turning "allocate then emit" into deferrable emission. The UR path is
+no longer the first choice.
+
+**Where the time goes (--prof, 21 prompt + 16 gen tokens)**: **2283.6 ms in kernels**
+against total wall prefill 1050 + decode 1240 = **2290 ms** — **99.7% is inside GPU
+kernels**, so per-launch flush/submit overhead is negligible and optimisation must target
+kernels. Breakdown: gemv q4k 1344 calls 1137.4 ms **49.8%** (846 us/call, **8.64 GB/s**),
+gemv q6k 352 calls 315.4 ms **13.8%** (8.16 GB/s), lm_head 16 calls 181.6 ms 8.0%
+(18.98 GB/s), rmsnorm 226.0 ms 9.9%, attention 199.6 ms 8.7%, emb row 116.5 ms 5.1%,
+add/mul/silu 64.7 ms, rope 40.2 ms. The three GEMV classes are **71.6%**.
+
+**Important correction: load width / bytes in flight is NOT the constraint (disproved).**
+The maxLDGrun 1-vs-16 and load-width census suggested "insufficient bytes in flight", and
+wide loads were built on that basis. To test it, a guard was added to `fold_byte_load` — fold
+only when the word load has a single use (`exec_list_is_singular(&ld->def.uses)`) — because
+`qk_rd16`/`iq_rd32` take several bytes from one word, and folding turns one 128-byte-per-warp
+word load into two/four 32-byte byte loads. With the guard, **library-wide LDG.U8 goes to
+zero** (4517→0), LDG.32 4821→8918, LDG.128 273→378, static bytes-per-warp coverage
+28169→**41720, exceeding nvcc's 37531**, total load count 9611→9296 (nvcc 8761). Full opseq
+still 85 OK / 6 / 8. **But llm is neutral at 18.97 vs 19.02, and --prof measures gemv q4k at
+8.85 GB/s vs baseline 8.64 (+2.4%), 826 us/call vs 846 us.** So load width and bytes in flight
+are **not** the constraint. The cost was +12% product size and +19% instructions, so the
+guard is reverted. (The earlier byte totals were static count x width, not dynamic traffic,
+and never supported a re-read-amplification claim.)
+
+**The only quantity that correlates with throughput and was never changed by any experiment
+is register pressure / occupancy.** Mask pushdown, wide loads, batching, short-circuiting the
+scalar fallback, iadd canonicalisation and LICM all moved static metrics but **none changed
+the register count and none changed throughput**. q4k_gemvr 106 regs vs nvcc 64 gives
+2 blocks/SM (16 warps) vs 4 (32 warps) at block=256; 3 blocks needs num_gprs ≤ 80
+(max_reg ≤ 78, i.e. −26) and 4 blocks needs ≤ 64 (−42). Of the 104 peak live values only 15
+are uniform and 89 divergent, with all 37 iadds divergent, so UR can free at most 15 — not
+enough for 3 blocks. The 16 load_ssbo values and the `ev[8]`/`od[8]` arrays (16 registers)
+come from t4_run's digit-table phase. **Untried register-reduction directions**: split the
+digit table into an ev pass and an od pass (compute ev[8], write the even-n BT entries, then
+od[8] and the odd-n entries), halving the array peak from 16 to 8 at the cost of re-reading
+xl/xh — still short of 3 blocks; or allocator rematerialization, which requires turning
+"allocate then emit" into deferrable emission.
+
+**Tried and reverted: SASS-level load batching (sched_batch_loads)**, placed after
+`nv_asm_finish` (branch offsets resolved) and before `sched_scoreboards` (waits rebuilt).
+Regions bounded by `sched_cf(op)`, STG(0x186), ATOMG(0x1a8), patched instructions and
+branch targets (label_at/4); LDGs bubbled leftward only across instructions with no
+RAW/WAR/WAW conflict; region length unchanged so offsets stay valid. The **LDG-only
+variant (maxLDGrun 1→2) passed the full suite at 85 OK / 6 known-divergent / 8 SKIP,
+identical to baseline, but llm was exactly neutral at 19.02/19.53/16.65**. Extending it to
+mark the **address dependency chain** hoistable (seeding from LDG address registers and
+propagating backwards) reached run length 3 (q6k 7) and **trapped on hardware with
+`addr=80000000`** — the address chain carries implicit dependencies the model did not
+cover, matching the recorded "address high half is an implicit operand; reject the whole
+group" rule. Two implementation traps worth keeping: bubbling only LDGs stalls at run
+length 2 because each load's address is computed immediately before it (RAW); and
+restricting moves to non-hoistable neighbours pushes the run length back to 1 — the hoist
+flag selects *what moves*, not *what it may pass*. **The whole pass is reverted**; the
+delivery product is back to `5f7fbce4`. Batching alone is neither safe nor profitable; it
+must come with wide loads and a complete implicit-operand model (address high half,
+predicates, read-modify-write).
+
+**IMMA path shape**: each IMMA is surrounded by 5 MOVs assembling the A fragments into a
+4-aligned consecutive window and B into a 2-aligned one, plus runs of delay=15 NOPs. The
+backend already has an a_direct/b_direct in-place fast path, but the allocator rarely
+places the four A fragments in a consecutive aligned run, so it almost never fires; the
+window is pre-reserved at `((first_alloc+1)&~3)+2` for 6 registers and raises first_alloc,
+a direct addend to num_gprs. Recorded negative result: merely reducing IMMA NOPs (8→4)
+was neutral on llm and lost one opseq OK, so NOP reduction is not a direction.
+
+**Landed: wide loads (LDG.128)** — three earlier vectorisation attempts broke numerics;
+this one passes the full suite. Three conditions together make it correct:
+(1) **Do not use the vendored `nir_opt_load_store_vectorize`**: it rewrites alignment on
+*every* entry including ones it does not merge, raising the `align_mul=1/2` byte/half width
+markers that `fold_byte_load` relies on to 4, so byte loads are treated as word loads. The
+replacement `merge_word_loads` only touches loads already marked as words (`align_mul >= 4`)
+and never byte/half loads, so the contract conflict disappears; it runs after `nv_peephole`
+(byte folding done) and before liveness/allocation.
+(2) **A real trailing-zero analysis `off_align_bits`**, not a boolean predicate: load_const
+takes ctz, iadd/isub min, imul sum, ishl +k, ushr/ishr -k, iand max (masking cannot set low
+bits, so an aligned value stays aligned under any mask — this covers the `BA&~3` word-index
+form). The boolean version passed 110 of 9253 candidates; the trailing-zero version passes 1538.
+(3) **The allocator must give wide loads a consecutive aligned run**: in `touch`, set
+`iv->align=4` for a 4-component `load_ssbo` and 2 for a 2-component one (as for IMMA); the
+emitter issues one `NV_MT_B128` for ncomp==4 && am>=16 and `NV_MT_B64` for ncomp==2 && am>=8.
+Result: q4k_gemvr **19 LDG.128**, q4k_gemv3r **51**, q6k_gemvr 2; instructions 2761→2647 and
+6022→5716; **registers unchanged** (106/112/118). Adding distributivity of a constant
+element-size scale over a constant addend (`(X+c)*4 → X*4+c*4`) cuts instructions further to
+2574/5612/2389 without changing the wide-load count. **Full opseq 85 OK / 6 known-divergent /
+8 SKIP, identical to baseline**, host 32/32 and both targets structurally validated.
+**But llm is still neutral at 19.04/19.58/16.66** — wide loads cover only ~9% of loads and
+maxLDGrun is still 1, consistent with "wide loads and batching must come together".
+**The combination measured negative: wide loads + batching traps on hardware.** Layering the
+separately-validated LDG-only batching pass onto the wide-load product (maxLDGrun 3, 19
+LDG.128) gave opseq **1 OK / 2 FAIL / 96 SKIP** and two llm `trapped addr=80000000`. So the
+batching conflict model is still incomplete for a **wide load's 4-register destination run**
+(even though it already derives 4/2/1 destination registers from the width field).
+**The batching part is reverted; wide loads are kept.** Combining them first requires a
+complete implicit-operand model (address high half, predicates, read-modify-write, partial
+overlap of wide destination runs). The distributivity normalisation cuts instructions further
+but adds no wide loads and was not suite-validated, so it is reverted too. The kept product is
+`6f554cdb` (3505624 B).
+
+**Register-peak attribution (with a self-correction)**: the hot loop emits five instructions
+per element — `IADD3(idx+c) → IMAD(*4) → IMAD.WIDE(64-bit pair) → IADD3(high half) → LDG` —
+and every load allocates a fresh address register pair (R76/77, R80/81, R84/85…); nvcc serves
+a whole run from one pair with immediates. The cache misses for two verified reasons:
+(1) `peel_const_offset` only peels a **top-level iadd**, while a float-array index's offset is
+`ishl(iadd(X,k),2)` with the constant buried inside the scale (BP instrumentation: bd
+922/925/928/931 all imm=0 all miss, while bd=922 imm=16/32 hits; library-wide 9612 accesses,
+3461 HIT / 6151 miss); (2) `emit_block` unconditionally clears `bp_def[]` on entry (pair
+validity is a runtime property across back-edges), so nothing is reused across blocks.
+**Correction: address pairs are not the peak's main cause.** Adding distributivity
+`(X+c)*4 → X*4+c*4` raised HIT to **4033**, cut IMAD.WIDE 82→60, IADD3 468→391 and
+instructions 2647→2574, **yet q4k_gemvr registers stayed 106** (q6k_gemvr 118→110,
+q4k_gemv3r 112→114). More cache hits and fewer address pairs did not lower the peak, so
+**the peak comes from the algorithm's own data-flow live set, not addressing**. The
+normalisation is reverted. The 104-value peak occurs at NIR pos 6683, near the end in the
+row-loop/output phase — **not** the digit table.
+**Occupancy thresholds**: GA10B has 65536 GPRs/SM, num_gprs = round_up(max_reg+2, 8); at
+block=256, 2 blocks needs ≤128, **3 blocks needs ≤80, 4 blocks needs ≤64**. The current
+106/112/118 all sit in the 2-block band while nvcc's 64/64/74 sit in the 4-block band.
+**Any register reduction that does not cross the 80/64 threshold changes neither occupancy
+nor throughput** — which explains every neutral result this session. The next step must make
+one address stream share a **single** base pair (key the cache on a normalised expression
+rather than a def pointer, and relax the intra-block restriction once the back-edge is proven
+to compute the pair too), not merely reduce the IMAD.WIDE count.
+**Loop unrolling also tried and reverted**: `max_unroll_iterations_aggressive` 64→16 cuts
+instructions 2647→2275 and the product by 229 KB; 64→8 cuts them to 2315 and by 254 KB —
+but **registers stay 106/112/118 at both settings** (the peak is insensitive to the unroll
+factor). →4 and setting `max_unroll_iterations` 4→0 both overflow the assembler
+(`16384 instrs` cap — residual loops plus guards are larger). Both restored to 4 / 64.
+**A load-only `sink_loads` was also tried and reverted**: moving only `load_ssbo` marked
+`ACCESS_CAN_REORDER` down to its first in-block use **compiles cleanly** (unlike the ALU
+sink, which reported `use of unallocated def`), yet registers stay 106/112/118 and the
+product shrinks only 128 B.
+**A source-level half-pass restructure of the digit table was also tried and reverted**:
+splitting `q4k_ffn_an_body`'s `ev[8]/od[8]` into two passes (b0 needs only v[0..3], b1 only
+v[4..7], writing `BT[...].x` / `.y` separately) is semantically identical, **kudacc does
+support component stores to a shared uint2**, and the SASS does change — but **registers
+stay 94/106 and STS count stays 28**: the compiler re-hoists both passes' loads together, so
+the live set is not compressed. Source-level splitting is therefore ineffective; it must be
+done in the backend's scheduler/allocator.
+Fused-kernel registers measured: q4k_ffn_an 94 vs nvcc 58, q4k_gemv3r_rope 114 vs 64,
+q4q6k_gemv3r_rope 118 vs 78, q6k_gemv3r 128 vs 74. **q4k_ffn_an is only 16 registers from the
+3-block threshold (≤78)** — the closest kernel.
+**The remaining work's concrete boundary**: the allocator's own comment says "Linear scan
+**without spilling**", and `nv_sass.h` only mentions LDL/STL in a comment — there are **no
+`nv_ldl`/`nv_stl` encoders**. So the standard fix for occupancy-limited kernels (spilling
+registers to local/shared memory) **does not exist in this backend**; it needs new LDL/STL
+bit-field encoders, spill-slot allocation, and allocator plus emitter changes — a
+cross-session project. Source-level splitting is proven ineffective (the compiler re-hoists
+both passes together), so **it must be done in the backend's scheduler/allocator**.
+
+**P5 integer SSBO atomics landed and hardware-validated bit-exact (2026-12-15).** ATOMG
+used to be emitted but its writes never landed, so it was registered as `decline:atomics`.
+The ENCODING section of `~/work/nvcc/ref/sass-spec/sm_87_instructions.txt` shows
+`nv_sass.c nv_atomg` had **three wrong bit fields**: (1) opcode written as 0x9A8 where the
+spec's `ATOMG = 0b1110101000` requires **0x3A8**; (2) `.E` written into [76:77] while
+**[73:77] is the sz field** (U32=0) and `.E` is bit 72 alone; (3) `addr64` written into
+bit 91, which is actually the **opcode's high bit** — and `ISRC_A_SIZE = 32+(e==E)*32`
+means `.E` already implies a 64-bit address, so there is no separate addr64 bit.
+`mem=7` was already correct (`TABLES_mem_0(STRONG=2, GPU=4, private=0) → 7`), so the earlier
+guess that nvcc's `RED` form was required was wrong — the encoding was simply incorrect.
+After the fix the codegen's `DECLINE("backend atomic encoding unvalidated (atomics)")` is
+removed, both ledgers mark atomic_hist as emit (the fail-closed gate first correctly
+reported `ledger stale`, then passed once synchronised), and the corresponding
+test_coverage.sh assertion now asserts emission. **On hardware `atomic_hist OK (bit-exact)`**
+(the A side needs a same-source rebuilt nvcc reference; the old ops_nvdef lacks the kernel
+and would SKIP). Full suite still 85 OK / 6 known-divergent / 8 SKIP; host 32/32,
+NV 56 kernels / QC 57 structurally validated.
+**After overwriting ops_nvdef.cubin with the same-source rebuilt reference and re-running the
+full suite: 86 OK / 6 known-divergent / 7 SKIP** (atomic_hist moves from SKIP to OK), with llm
+unchanged at 19.04 / 19.57 tok/s and q4k_gemvr/q4k_gemv3r/q6k_gemvr SASS byte-identical to
+before. These are the final acceptance readings for this session's delivery product
+(md5 `248e80ef01cf11f66dc6badbd406b0f2`, 3507736 B).
+
+**Major attribution correction (measured 2026-12-15): the occupancy constraint is shared
+memory, not registers.** verify_multi on the delivery cubin: q4k_gemvr gprs=112 /
+**shared=35072 B**, q6k_gemvr gprs=128 / **shared=41480 B**, q4q6k_gemv3r_rope gprs=128 /
+shared=27912 B, q4k_ffn_an gprs=104 / shared=16960 B. GA10B has 48 KB (49152 B) shared per SM,
+so q4k_gemvr gives 49152/35072 = 1.4 → **only 1 block/SM**; q6k_gemvr and q4q6k_gemv3r_rope
+likewise 1; q4k_ffn_an 2.9 → 2. The register side (112×256=28672) would allow 2 blocks —
+**shared binds first**. ⇒ Lowering max_reg to 78 or even 64 cannot add blocks/SM. **This
+explains why every register-reduction, instruction-reduction, load-width and unroll experiment
+this session was throughput-neutral**: none touched the real constraint. It also explains why
+block=192 regressed 26% (registers would allow 3 blocks but shared still allows 1, and 192 is
+not a power of two so work partitioning is uneven). **The right direction is reducing shared**:
+q4k_gemvr needs ≤24576 for 2 blocks (−10496 B); the bulk is `XN[KMAX]`,
+`BT[KMAX/256*4*32]`, `X/M`, `XS`, `red`, which could be reused per super-block segment instead
+of resident for the whole KMAX. **First measure whether nvcc's shared is smaller** — same
+source, same arrays; if equal, shared is not the source of the kudacc-vs-nvcc gap and the cause
+lies elsewhere. Also note `bin/ops-check/` is overwritten by `make check-ops` (default config),
+so rebuild with `mk.sh <tag> KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1` before reading delivery
+shared/gprs.
+
+**Final attribution (after two corrections): occupancy is equal on both sides; the gap is
+per-warp instruction efficiency / MLP.** `cuobjdump -res-usage` on the same-source nvcc
+reference: **q4k_gemvr nvcc REG:60 SHARED:35072 vs kudacc gprs=112 shared=35072 — shared is
+byte-identical**; q4k_ffn_an likewise (nvcc REG:60 SHARED:16960 / kudacc 104 / 16960). At
+48 KB/SM, 35072 means **both sides fit only 1 block/SM** (256 threads = 8 warps/SM); nvcc's
+registers would allow 4 blocks but shared caps it at 1 too. ⇒ **Occupancy is equal and is not
+the source of the gap.** Two earlier claims are therefore withdrawn in sequence: reducing
+registers to cross the 80/64 threshold cannot help (shared binds first), and reducing shared
+does not explain the gap either (nvcc's is identical, so both sides would benefit equally).
+**The real gap is per-warp efficiency**: at the same 8 warps/SM, nvcc 73 vs kudacc 19 tok/s;
+static instructions 1256 vs 2647 and **maxLDGrun 16 vs 1**. With only 8 warps/SM latency
+hiding is poor, so intra-warp MLP is decisive; raising maxLDGrun to 2–3 this session stayed
+neutral because it is still an order of magnitude from 16.
+**Concrete next step**: a real list scheduler to reach maxLDGrun ~12–16, not bubbling. The
+obstacles are located: the backend's emission order differs from NIR list order for some
+constructs; LDG-only bubbling is safe but blocked by address RAW, and hoisting address chains
+traps because implicit operands (address high half, predicates, read-modify-write) are not
+modelled; outstanding per write barrier must stay ≤~15 (SB_BATCH=12). Complete the implicit
+operand model first, then schedule at the emission layer.
+
+**The MLP mechanism chain (located layer by layer this session; all tried and reverted)**:
+(1) LDG.U8 alternates writing R45/R46 — **load destination registers are reused**, so each
+load forms WAR/WAW with the previous load's consumer and serialises. (2) Forbidding register
+reuse between loads in the allocator leaves the **product md5 unchanged**: load results are
+consumed immediately, their live ranges are too short to overlap, so two loads never appear in
+`active[]` together and the forbidden set is empty. (3) Extending load intervals by 24 does
+separate registers (106→110) but maxLDGrun stays 2; extending all values by 8 gives regs 118
+and maxLDGrun 3 with genuinely distinct load destinations. (4) **The real reason runs still
+don't form**: a load's destination register is also read as a source by the **serial FFMA
+accumulator chain** (`FFMA R38,R59,R64,R20` reads R20, which is another load's destination), so
+WAR pins each load behind that chain.
+**A list scheduler `sched_list`** (after nv_asm_finish, before sched_scoreboards; full read set
+including guard predicate [12:15], ISETP/FSETP low_cmp [68:71] and accum [87:90], SEL selector
+[87:90], predicates numbered +256; write set with widths and predicate dst [81:84]; true
+multi-predecessor indegrees; priority feed-chain ALU > load > other, demoting loads at ≥12
+outstanding) reaches regions of 212 instructions with 40 loads but moves only 34–56 and yields
+maxLDGrun 2–3. **Combined with extended live ranges it traps on hardware** (71 OK / 6 FAIL /
+22 SKIP, trapped addr=80000000, llm 17.95). All reverted; product restored to `248e80ef`.
+Implementation traps: populate `lastw[]` before the backward `feed` propagation; a
+single-predecessor approximation is unsound, use real indegrees.
+**Historical counter-evidence**: on the portable path maxLDGrun was once raised to 9 and
+end-to-end was 3.60 vs baseline 3.67 — neutral-to-negative. So even reaching 16 may not pay;
+build a minimal isolated kernel that validates MLP→throughput before investing.
+
+**Board model and harness traps**: `/nvme/models` now holds only `gemma-4-E4B-it-Q4_K_M.gguf`,
+`llama.gguf` (807694368) and `qwen.gguf`; `Llama-3.2-1B-Instruct-Q4_K_M.gguf` is gone, and
+`llm_full_benchmark.sh` hardcoded that path, making llm exit immediately with
+`cannot parse GGUF`. **`llama.gguf` is the Llama-3.2-1B model**; the 11 vs 21/26 prompt-token
+difference came from the prompt text, not a different model. That harness's failure-pattern
+list also lacked `cannot parse GGUF`, so it spun to timeout after the program had already
+exited — wait conditions must include terminal-failure markers as well as success markers.
+Both are fixed.
+
+### 8.19 Address arithmetic and access-width work (2026-12-15, each measured on the board)
+
+A/B inside one power cycle against baseline `ops_grp4` (md5 `dd764891`, repeat 19.84 /
+counting 19.99 / long 16.98, prefill 865/774 ms). Every step ran the full 96-case parity
+suite and stayed at **86 OK / 6 known-divergent / 7 SKIP**, host 32/32.
+
+| change | product md5 | repeat | counting | long | prefill(repeat/counting) |
+|---|---|---|---|---|---|
+| baseline grp4 | dd764891 | 19.84 | 19.99 | 16.98 | 865 / 774 |
+| shared constant-address fold + BAR stall fix | b0594f8d | 19.84 | 20.46 | 17.09 | 863 / 767 |
+| predicate cache + inot(cmp) inversion | 285703d5 | 20.16 | 20.57 | 17.28 | 862 / 765 |
+| constant pushed through the scale, (x+C)*K | f8ba2698 | 21.31 | 21.84 | 18.43 | 840 / 741 |
+| dead peeled address adds dropped | b3c17bc6 | 22.08 | 22.53 | 19.15 | 826 / 732 |
+| abs/neg folded into FMNMX/FSETP | 082476ef | 22.09 | 22.58 | — | 826 / 728 |
+| shared vectorization STS.64/LDS.64 | 1b2b660b | **22.25** | **22.87** | **19.32** | **816 / 720** |
+
+Cumulative decode **+12.1% / +14.4%**, prefill **−5.8%**.
+
+**What actually moved the needle was the address dependency chain, not instruction count.**
+The executed path of `q4k_gemvr` (after the alignment-guard branch) went from 1419 to 1105
+instructions; nvcc on the same source and macros is 820. Counting shows both move **exactly
+the same bytes** (296 B/lane) — the difference is instruction count and dependency depth:
+
+- Before, each element needed five instructions to issue one LDG: `IADD3 idx+k` →
+  `IMAD *4` → `IMAD.WIDE base` → `IADD3 high` → `LDG`. The constant sat under the
+  multiply, and `peel_const_offset` only peels a top-level iadd, so it never saw it.
+- Rewriting `(x+C)*K` as `x*K + C*K` (exact under 32-bit wrap) lifts the constant to the
+  top level, so a whole run of consecutive elements shares one 64-bit base pair plus LDG
+  immediates: five instructions become one. Largest single gain (+5.7%).
+- After peeling, the original iadd is still live in NIR (the peel happens at emission, so
+  DCE cannot see it). Marking defs whose every consumer is a peeled `load_ssbo` as dead
+  and skipping their emission saved another 3.6%.
+- By contrast, abs folding removed 944 instructions library-wide and barely moved
+  throughput: the FMNMX chain is parallel, not on the critical path.
+
+**A pre-existing race was fixed along the way**: `nv_bar` forced `delay=1` where nvcc uses
+6 (every other bit identical). The first instruction after the barrier issued almost
+immediately and only worked because trailing ALU incidentally covered the latency. Once
+the instruction-removal work took that accidental cover away, rmsnorm/layernorm/softmax/
+rms_add immediately produced partially wrong values (byte 512, 8320) while every GEMV
+kernel passed — reductions failing as a group while everything else passes is the
+signature of that defect. Now 6.
+
+**Shared address encoding**: LDS/STS bit78 means "address register present, scaled by 4".
+A constant address must use `RZ + byte immediate` (field [40:64]) with bit78=0, bit-exact
+with nvcc; keeping bit78=1 reads the wrong address. Also, nvcc merges adjacent constant
+accesses into .64 (mt=5) — do not misread that as "the constant form requires mt=5".
+
+**Gap still open**: executed path 1105 vs 820. The remaining excess is integer arithmetic
+(IADD3 158 vs 50, LOP3 199 vs 119, SHF 116 vs 55) and MOV/SEL (45/42 vs 2/2). The 50 scalar
+LDGs cannot merge into .128: the source address is `t3 & ~3`, only 4-byte aligned, which
+does not meet the 16-byte merge precondition — a source-semantics limit, not an encoder bug.
+
+### 8.20 Splitting the stall by instruction class: the largest single gain this round (2026-12-15)
+
+With the executed path down to 1105 instructions vs nvcc's 820 (1.35x), throughput was still
+3.3x apart, and almost all of it sat in the **fixed stall on every instruction**. The cause
+was not conservatism: `ct_alu` and `ct_pred` both route through the same `ct_make`, which
+ignored its delay argument and hardcoded 15 — **plain ALU was paying the 13-cycle predicate
+latency on every op**.
+
+Split by class and lower one class at a time (full reset plus the complete 96-case suite each
+step):
+
+| ALU stall | predicate stall | parity result |
+|---|---|---|
+| 15 | 15 | 86 OK / 6 known-divergent / 7 SKIP (original baseline) |
+| 8 | 15 | 86 / 6 / 7 |
+| 6 | 15 | 86 / 6 / 7 |
+| 6 | 13 | **86 / 6 / 7 (selected)** |
+| 5 | 15 | 40 OK / 52 FAIL (wrong values) |
+| 4 | 15 | 0 OK / 99 SKIP, `CONTEXT_IS_DESTROYED(709)` |
+| 8 or 12 | same as ALU | 20 OK / 8 FAIL / 71 SKIP |
+
+**6 is a hard floor for all ALU**, not just the multiply pipe: splitting by opcode (simple
+ALU 4 / multiply 6, or 5 / 6) fails the same way. Predicate 13 is safe.
+
+Selected product `065497a65146147936a473d471da8cf8`:
+
+| case | grp4 baseline | end of §8.19 | this build | vs baseline |
+|---|---|---|---|---|
+| repeat | 19.84 | 22.25 | **29.11** | +46.7% |
+| counting | 19.99 | 22.87 | **29.70** | +48.6% |
+| long | 16.98 | 19.32 | **25.46** | +49.9% |
+| prefill(repeat) | 865 ms | 816 ms | **586 ms** | −32.3% |
+| prefill(counting) | 774 ms | 720 ms | **536 ms** | −30.7% |
+
+Two further variants were measured and rejected: lowering `ct_mem` delay 6->3 is clean on
+parity but leaves throughput unchanged (29.12/29.70 — memory is latency-bound, not
+issue-bound); lowering only IADD3/LOP3 to 4 while keeping the rest at 6 destroys the context
+outright. 6 really is a universal ALU floor, with no subset that can go lower.
+
+**A post-assembly pass recomputing delay from the distance to each consumer has been
+disproved step by step** — do not retry it: RAW alone kills the context; adding WAR
+(including predicates) gives 34 OK at latency 8/9 and 56 OK at 12/13, climbing monotonically
+toward the 86 OK seen at 15; keeping memory readers at 15, adding the B0 address handshake,
+adding yld=1, and giving predicate hazards their own 13 all still kill the context at latency
+4/5; using the 6/13 measured in this section still yields only 32 OK. What is missing is a
+hazard class, not headroom.
+
+Modelling points confirmed along the way: NOP is the padding covering IMMA result latency
+(8 x delay=15) and retiming it destroys the tensor kernels; IMMA's C accumulator sits at
+bits [64:72], outside the three ALU source slots [24:48]; `ct_mem` marks the LSU address take
+with `rd_bar=B0` but nothing waits on B0 — adding that wait alone is safe at delay=15
+(86/6/7) yet does not make short stalls correct. nvcc's distance table (4 at distance 1, 5 for
+multiply, 1 from distance 4 on, 13 for predicates) applies to nvcc's own issue behaviour and
+cannot be transplanted into kudacc.
+
+### 8.21 Recursive constant peeling and IMMA padding convergence; the bottleneck has moved to memory parallelism (2026-12-15)
+
+Two more changes on top of the §8.20 selection (ALU 6 / predicate 13), both keeping
+86 OK / 6 known-divergent / 7 SKIP:
+
+- **`peel_const_offset` now accumulates through nested iadds.** Peeling one level left
+  element 0 of a four-element group on `base` and elements 1-3 on `base+0x60` — two
+  different base pairs, so no merge. Accumulating gives the whole group one base pair and
+  lets `merge_word_loads` form wide loads: q4k_gemvr's executed path went from
+  **56 LDGs to 32, of which 14 are LDG.128** (nvcc: 36 / 10), moving the same 296 B/lane.
+- **IMMA result padding 8 -> 5 NOPs** (each delay=15, so 120 -> 75 cycles). 5 is the
+  previously measured safe floor; 4 produces widespread wrong values.
+
+Selected product `02e8d3cda593f1034c29196303e0dbf1`: repeat **29.30**, counting **29.91**,
+long **25.64** tok/s, prefill **576 / 529 / 528 ms**. Against this round's starting point
+grp4 (19.84 / 19.99 / 16.98, prefill 865 / 774) that is **+47.7% / +49.6% / +51.0%**,
+prefill −33%.
+
+**The bottleneck has moved from stalls to memory-level parallelism**, evidenced by:
+- Pushing stalls lower now makes things slower: binary independent relaxation is neutral
+  (29.15/29.74) and distance scaling is slightly worse (28.83/29.40). Both pass parity
+  cleanly, so this is not a correctness-margin issue.
+- Wider loads (14 LDG.128) and less unrolling (aggressive 64->16, 12268 fewer instructions)
+  each move throughput by <=0.4%.
+- **Register usage is nearly twice nvcc's**: board MAP logs show q4k_gemvr `regs=112` vs
+  nvcc `60`, and q6k_gemvr `128` (exactly the 65536/512 cap for a 512-thread block) vs
+  nvcc `76`.
+- In the hot loop kudacc keeps about 6 loads in flight; nvcc's longest consecutive LDG run
+  is **16**. Register pressure is what stops the compiler from issuing more loads early.
+
+The next lever is **register pressure** (allocator coalescing/rematerialisation) and
+**hoisting loads**, not further stall reduction or wider accesses. Note also that the
+engine currently launches `grid=8 block=512`: one block per SM across 8 SMs = 16 warps/SM,
+so warp occupancy is capped by grid size, which is another ceiling on MLP.
+
+**Two attempts to raise memory parallelism were measured and rejected (both pass parity
+cleanly, both lose throughput)**:
+
+- **Hoisting loads above independent ALU at NIR level**: no effect at all, the product is
+  structurally unchanged. Each load's address arithmetic
+  (`IADD3`/`LOP3`/`IMAD.WIDE`/`IADD3` high half) sits immediately before it, so the first
+  hoist step hits a "redefines the address operand" conflict. Real hoisting has to move the
+  whole address chain, which is a full list scheduler.
+- **Sliding the B5 wait from "first ALU after a memory op" to the instruction that actually
+  reads the result** (the emitter currently makes any following ALU wait, even one just
+  computing the next address): parity stays 86/6/7, but repeat drops 29.30 -> **27.90** and
+  counting 29.91 -> 29.84.
+
+Together with "lower stalls are also slower", three separate attempts to add parallelism all
+cost throughput. The current pacing is close to a local optimum for this kernel structure,
+so **more parallelism is not the direction**; a breakthrough needs the kernel's geometry and
+register structure (regs 112 vs nvcc 60, and the 16 warps/SM ceiling from grid=8 block=512),
+not scheduling.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

@@ -355,13 +355,18 @@ and `--kfatbin` (the default multi-arch mode). Benign flags (`-lineinfo`,
 "100% nvcc" is a staged target, not M1: the CLI and phase model are
 nvcc-shaped from the start so coverage can grow without rework.
 
-## 31.9 Capability declaration and the NVIDIA dialect (audit revision; P0-P3 landed, P2 ABI / P4 advanced)
+## 31.9 Capability declaration and the NVIDIA dialect (audit revision; P0-P3 landed, P2 ABI / P4 advanced, P5 integer atomics landed)
 
 **Status: revised after the 2026-12-14 audit; baselines and the expected-kernel list (P0)
 plus ownership diagnostics and the target contract (P1), P2 single-source target layout /
 explicit narrowing / per-target ownership, and P3 per-target profiles (ES 3.20) are
 implemented, and P4 has started (shuffle mask/width tiered by provability and declared).
-P2's real int64/fp64 lowering, the rest of P4 and P5 onward are not.** Keep the in-house kfe and extend CUDA/C++ in stages. GLSL is the sole cross-backend
+P5's integer SSBO atomics landed and were accepted bit-exact on hardware (2026-12-15):
+`nv_atomg` had three wrong bit fields (opcode must be 0x3A8 not 0x9A8; `.E` is bit 72 while
+[73:77] is sz; bit 91 belongs to the opcode, not addr64). Corrected against the sm_87
+instruction spec's ENCODING section, `atomic_hist` is now OK (bit-exact), the codegen's
+`decline:atomics` gate is removed and both ledgers mark it emit.
+P2's real int64/fp64 lowering, the rest of P4, the rest of P5 and P6/P7 are not.** Keep the in-house kfe and extend CUDA/C++ in stages. GLSL is the sole cross-backend
 interchange language; internal NIR is allowed. Evidence and acceptance live in
 [benchmark §8.4](../benchmark/orin-nano-step-by-step.md), with the design in
 [paper §11](../papers/kudacc_paper_en.pdf). The layered dialect and profile switch below
