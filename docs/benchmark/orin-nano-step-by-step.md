@@ -6044,6 +6044,41 @@ The actionable, bounded item is **LEA**: an exact single-instruction replacement
 address chain, with a measured 117-site population in one kernel. Unlike the division fast path it
 needs no branch, so the value-select wall (8.83) does not apply.
 
+### 8.85 Uniform registers: the occupancy lever, quantified per kernel (2026-12-16)
+
+The documented root cause of the GPR gap is that nvcc keeps warp-uniform values in **uniform
+registers** (a separate pool that does not consume the GPR budget) while we put everything in GPRs.
+The backend already has the pieces: `nv_ugpr`, `NV_URZ = 63` (UR0..UR62), `nv_umov`, `ULDC`, and a
+conservative `is_uniform_def()` used today only for control-flow decisions.
+
+Measured with an instrumented allocator: for each kernel, the **peak number of concurrently live
+registers holding warp-uniform values** -- i.e. exactly what moving them to UR would free. Total
+uniform registers is the wrong metric; they are short-lived and reused.
+
+| kernel | max_reg | peak concurrent uniform | max_reg if freed | gprs after | share of gap |
+|---|---|---|---|---|---|
+| **q4k_ffn_an** | 64 | **12** | 52 | **56** | 26% |
+| **q4k_gemvr** | 72 | **20** | 52 | **56** | 9% |
+| **q4k_gemv3r_rope_an** | 82 | **25** | 57 | **64** | 7% |
+| q6k_gemvr | 88 | 25 | 63 | 72 | 25% |
+| q4k_gemvc8r | 120 | 30 | 90 | 96 | 16% |
+
+**Three kernels cross the 64-register occupancy threshold** if their uniform values move to UR --
+ffn_an, q4k_gemvr and q4k_gemv3r_rope_an, together **42% of the measured gap**. Crossing 64 doubles
+resident warps (16 -> 32), which is the mechanism behind ffn_an's 2.00x. The other two do not cross
+and would not gain occupancy.
+
+This is framework item **P7 (UR)** and it is the root-cause lever, not another peephole. Unlike the
+register-allocator restructurings already tried (8.75-8.81), it does not try to squeeze the same
+values into fewer GPRs -- it moves a provably separate class into a pool that was never counted.
+
+Implementation shape that avoids new opcodes: a uniform value is computed into scratch as today,
+then `UMOV URk, Rscratch` once, and every consumer reads `nv_ugpr(k)` (encode_alu already supports
+UGPR sources via forms 6/7). The value's live range then occupies no GPR. The allocator needs a UR
+pool alongside `used[]`, and `is_uniform_def` must be sound for every value it promotes -- it is
+already used to elide BSSY, so an unsound promotion would be a correctness bug, not just a
+performance one.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
