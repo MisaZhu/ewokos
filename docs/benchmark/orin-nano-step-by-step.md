@@ -4979,6 +4979,31 @@ rejected `ledger stale: gqa3 emitted ... but registered decline:shared_cap` for 
 the same for `ops_all.kernels` (whose qc column already said `emit`). The fail-closed gate is what kept
 the declaration honest across configurations.
 
+### 8.65 gqa3 compiles but is 3.9x slower than nvcc's; constant caching needs a prologue (2026-12-16)
+
+Re-profiled after the packing landed (32 tokens, ctx 512). **Our gqa3 is 68.3 us average against
+nvcc's 17.5 us -- 3.9x.** It is also slower than our own gqa2 (45 us) at this short context, which is
+why the 32-token GPU total rose to 828674 us while the 1000-token run improved 11%: gqa3's
+block-per-KV-head reuse pays off with long `plen`, not short.
+
+Shape comparison for gqa3: ours 4629 instr / 22552 stall vs nvcc 4040 / 10875. The excess is
+**MOV 777 vs 150 and SEL 679 vs ~0**, plus LDS.128 119 / STS 102 where nvcc uses LDG 242. That is the
+same promotion issue: the small dynamic arrays live in **shared** for us and in **registers** for
+nvcc, so we pay shared traffic and the moves around it. Packing fixed the *decline*; the *speed* needs
+those arrays out of shared.
+
+**Tried a persistent constant cache** -- `s_reg` materialises every constant into transient scratch,
+so `MOV R, 0x1` appeared 159 times in gqa3. Caching a constant in a register above the SSA peak on its
+second use cut gqa3 MOV 777 -> 599, instr 4629 -> 4451, stall -4.7%, product 45 KB smaller. **But
+parity collapsed to 42 OK / 51 FAIL.** Cause: the persistent MOV is emitted at the *second use site*,
+so a path reaching a later use without passing that site reads an uninitialised register. A correct
+version must emit the constant MOVs in the **entry block**, which needs the constant set up front (a
+pre-pass), not lazily at a use. Reverted.
+
+**Net**: the packing gain stands (long +11.1%), and the next two levers on gqa3 are now precise --
+get the promoted arrays into registers/local (the 3.9x), and hoist repeated constants in a prologue
+(the MOV excess). Both are bounded compiler features with measured targets.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
