@@ -975,8 +975,32 @@ Two things to respect when lowering it:
    must be checked against the double reference across the full input range, not one value.
 
 The refinement is the cubic reciprocal iteration `r <- r*(1 + e + e^2)` with `e = 1 - b*r`, followed
-by a linear step. What remains is the lowering plus the quotient and final residual correction; the
-encodings are no longer the unknown.
+by a linear step.
+
+### P2 fp64 division IMPLEMENTED (2026-12-16)
+
+Lowered as: `RCP64` into the estimate's high half (low half zeroed), two reciprocal passes (cubic then
+linear), `DMUL` for the trial quotient, then one residual correction `q = r*(a - b*q) + q` -- the same
+shape as the existing FP32 path. Temporaries are four register pairs allocated above the RA range on
+first use (scratch is only two pairs); every op carries `ct_mio()`.
+
+**Isolation probe exact**: `p_dbl_div` (`a / (double)K`, runtime divisor) returns **2097.151855**
+against the reference **2097.151855**.
+
+**`idx_scores` improves ~11x but is still not bit-exact**: `178/512 differ, maxULP 65,
+maxrel 7.32e-06` becomes `61/512 differ, maxULP 6, maxrel 3.74e-07`. It therefore **stays
+`diverge:fp64`** -- the ledger is not moved, because a ledger `emit` requires bit-exactness.
+
+**The residual is not in the division.** A second residual pass was tried: instruction count 368->370
+and the error **identical** (maxULP 6, same 61 elements). The residual is already zero after one pass,
+so the remaining difference lives in the float part of `idx_scores`
+(`1.0f / sqrtf((float)(sum/D) + eps)`), i.e. the known soft-precision `sqrtf` modelling, not fp64.
+Reverted as neutral.
+
+Cost: `idx_scores` 40 -> 48 GPRs, `idx_pool` 48 -> 56; both stay under the 64 occupancy threshold, and
+`route_topk` is unchanged. The per-kernel division gate and its AST scan are removed -- fp64 is now
+carried for every kernel on a target that declares it. Coverage 36/36 asserts division is carried
+rather than narrowed; all three macro configurations build.
 
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
