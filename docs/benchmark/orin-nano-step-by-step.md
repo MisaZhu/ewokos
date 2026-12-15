@@ -3795,6 +3795,50 @@ nvcc reference (`a*b+c` with three runtime values): op/form/dst/src0/src1/src2 a
 are mostly the **never-executed scalar fallback** (`LDG.U8` + SHF + I2F + FFMA per element) -- another
 reason static counts do not predict throughput here.
 
+### 8.35 Authoritative register counts, and why 8 registers is not enough (2026-12-15)
+
+**How to read the real number**: a cubin's `.text.<kernel>` section header carries the register count
+in the **high byte of `sh_info`** (`cubin.c` uses this as its fallback). This is what the driver feeds
+to occupancy, so it -- not the highest `Rn` appearing in a disassembly, and not the allocator's
+internal high-water mark -- is the number that matters.
+
+| kernel | kudacc | nvcc | warps/SM kudacc | warps/SM nvcc |
+|---|---|---|---|---|
+| q4k_gemvr | 112 | 60 | 18 | 34 |
+| q6k_gemvr | 128 | 76 | 16 | 26 |
+| q4k_gemv3r_rope_an | 128 | 56 | 16 | 36 |
+| q4q6k_gemv3r_rope_an | 128 | 80 | 16 | 25 |
+| attention_decode_gqa2 | 104 | 58 | 19 | 35 |
+| rmsnorm | 72 | 39 | 28 | 52 |
+| argmax_f32 | 40 | 22 | 51 | 93 |
+
+**The inflation is systematic (~1.8-2.3x on every kernel), not a q4k-specific problem.**
+
+**Why small reductions do nothing.** Occupancy steps, it does not slide. For a 512-thread block the
+GPR limit admits two blocks/SM only at **<= 64 registers**; 112 and 120 both give one block and 16
+warps. For a 256-thread block the same 64-register threshold gives four blocks instead of two. So
+trimming 8 registers off a 128-register kernel changes occupancy by exactly nothing.
+
+**Peak composition of q4k_gemvr** (allocator diagnostic, 111 registers / 100 live values at the peak):
+**37 `iadd`**, 19 phi, 16 `load_ssbo`, 6 `ishr`, 6 `iand`, 5 `imul`, 4 `b32csel`, 4 `imma8`,
+3 `load_workgroup_size`, 3 `load_local_invocation_id`. The 32 address `iadd`s come in pairs (lo/hi of
+a 64-bit address), all computed back-to-back over positions 6410-6528 and each living exactly 197
+positions until its load. Note the *emitted* hot path is already efficient -- one `IMAD.WIDE` base
+pair feeding four `LDG`s with immediate offsets -- so much of that address pressure is peeling
+artifacts that still occupy allocator intervals.
+
+**Two dead ends found here, both reverted:**
+- **Excluding peel-dead defs from allocation** fails to compile: `def 386 has no register`. A
+  `peel_dead` mark means "skip emitting", **not** "no one references it", so it cannot be used as an
+  allocation exclusion.
+- **Shrinking system-value loads to the components actually read.** `threadIdx`/`blockDim` are
+  `nc3` but only `.x` is used, and `nir_opt_shrink_vectors` skips them (it whitelists intrinsics).
+  A custom shrink plus making `emit_s2r3` honour `ncomp` did reduce registers -- q6k 128->120,
+  fused 128->120, rmsnorm 72->64 -- at full parity (87 OK), but **decode regressed 35.13 -> 33.80**
+  (reproduced twice). Two reasons: the reduction crosses no occupancy threshold, and dropping two
+  of the three `S2R` reads removed incidental latency cover. Recorded so the register count alone
+  is not mistaken for a win.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
