@@ -4867,6 +4867,36 @@ declines a kernel nvcc compiles.
 engine silently falls back. The ledger recorded it honestly (`decline:shared_cap`), which is what made
 it findable.
 
+### 8.62 Two more closures: unroll limit is not gqa3's blocker, critical-path priority is worse (2026-12-15)
+
+**gqa3's decline is not an unrolling problem.** The arrays are `float m[G], l[G], s[G]` indexed by
+`for (g = 0; g < G; g++)` with G a template constant <= 4, so the indices should fold away. Raised
+`.max_unroll_iterations` 4 -> 8 and rebuilt: **gqa3 still declined at exactly `shared 68608`**, and the
+kernel is still absent. So the promotion is not caused by an unrolled-loop limit; the arrays that get
+promoted are genuinely dynamically indexed after unrolling (the `s[g]` updates inside the
+runtime-trip-count `p0` loop and the shuffle reduction). Reverted.
+
+**Critical-path priority in the scheduler is worse.** Added the standard list-scheduling heuristic --
+height[k] = longest dependent chain from k to the run end, `score += height[k] * 100` on top of the
+existing load preference and recency terms. Parity 87 OK, `dialog` `text same`, but:
+
+| | instr | stall | avg |
+|---|---|---|---|
+| q4k_ffn_an before | 1627 | 8275 | 5.09 |
+| q4k_ffn_an after | 1627 | 8255 | 5.07 |
+| q6k_gemvr before | 1677 | 8590 | 5.12 |
+| q6k_gemvr after | 1677 | 8577 | 5.11 |
+
+**Stall barely moved (-0.2%) and throughput dropped: repeat 46.93 vs 49.13 (-4.5%), long 39.60 vs 41.17
+(-3.8%).** Prioritising tall chains bunches them together, which is the opposite of what the measured
+stall floors need -- independent work has to be *between* dependent instructions, not behind them.
+Reverted.
+
+**Where this leaves the stall gap**: the scheduler's ordering heuristic is now tested in both directions
+(recency-only and recency+height) and the current one is better. The remaining 2.2x stall ratio is not
+a priority-function problem; it is the run-boundary problem (SHFL/IMMA/BAR), which is closed, plus
+genuine dependency-chain length.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
