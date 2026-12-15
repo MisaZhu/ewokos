@@ -6384,6 +6384,30 @@ short-lived values share registers across iterations.
 fusion measured -5.9%, and `(l & m) | (hh4 & ~m)` is a 3-input select that LOP3 could do in one op but
 falls under that same closure. The productive question is overlap, not count.
 
+### 8.95 Spending registers to break WAR: inert on the kernel that matters (2026-12-16)
+
+8.94 points at overlap, not count. All prior register work tried to *reduce* registers for occupancy
+-- which 8.91 shows is not the decode constraint. The opposite direction is untried: **spend** registers
+to stop short-lived values sharing across iterations, so the eight independent digit-build iterations
+can overlap.
+
+Two forms tested:
+
+- **Hold every value to the end of its block**: fails to build -- `gemm: out of GPRs (247 values live
+  at once)`. Unbounded disjointness is not affordable.
+- **Extend only short-lived values (span < 8) by 8 slots**: builds. 67 of 83 kernels change, almost
+  all by **+8 GPRs** for 0-5 fewer instructions.
+
+**`q4k_ffn_an` is byte-identical** (88 GPRs, 1627 instructions, unchanged). Its values already have
+spans of 8 or more, so the bounded extension never fires there. The experiment therefore cannot
+address the kernel that carries the largest share of the gap, and it raises registers on 67 others
+for a negligible instruction change. Reverted without spending board time -- the static evidence is
+already decisive.
+
+Recorded so the direction is not re-entered blindly: breaking WAR by extending live ranges has now
+been tried in both the load-MLP form (earlier record: separating registers left maxLDGrun at 2-3) and
+this ALU-chain form, and in neither does the dominant kernel respond.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
