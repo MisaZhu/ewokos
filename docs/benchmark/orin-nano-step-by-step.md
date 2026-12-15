@@ -3839,6 +3839,31 @@ artifacts that still occupy allocator intervals.
   of the three `S2R` reads removed incidental latency cover. Recorded so the register count alone
   is not mistaken for a win.
 
+### 8.36 Per-load write scoreboards (2026-12-15)
+
+Diffing nvcc's hot loop against ours showed the structural difference: nvcc issues **seven loads
+back-to-back from one base pair, each with a different write scoreboard** (`wr=2,3,4,5`), and covers
+IMMA latency with independent LOP3 work rather than NOPs. kudacc put **every** load on B5, so any
+wait drained the entire load pipeline -- batching loads was pointless because one consumer stalled
+on all of them.
+
+`s2retime` now assigns loads distinct barriers from a pool of six (preferring an idle one), tracks
+which registers still owe which barrier, and puts the union of only the needed barriers on the
+consumer. The run exit returns the outstanding mask so the successor waits exactly those.
+
+Assigning barriers alone was **neutral** (35.12 / 30.42): the loads still were not adjacent. Adding a
+load priority to the placement score (`+20000` for a load candidate, so memory starts as early as its
+address operands allow) is what realised it:
+
+| product | repeat | long | LDG barriers used |
+|---|---|---|---|
+| single B5 (`4c1c4a54`) | 35.13 | 30.35 | {5} |
+| + per-load barriers | 35.12 | 30.42 | {0..5} |
+| **+ load priority (`60e2cde7`)** | **35.47** | **30.79** | {0..5} |
+
+Parity 87 OK / 6 FAIL / 7 SKIP throughout. `maxLDGrun` is still 4 because **IMMA is not in the movable
+set and breaks the run**, which caps how many loads can be batched -- the next lever, not this one.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
