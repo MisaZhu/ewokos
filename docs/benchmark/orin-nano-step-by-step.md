@@ -4493,6 +4493,44 @@ runtime at all -- it was constant conditions the folder could not see through th
 representation. Classifying the population by *operand shape* before optimising it is what found this;
 counting opcodes alone had hidden it for the whole session.
 
+### 8.50 LDS/STS took a byte address all along: drop the element round trip (2026-12-15)
+
+Following the operand-shape lens into the 97 register-register IADD3s (nvcc: zero) showed shared
+address chains like `(base + 32 + r) * 8 + 0x2020` followed by `SHF R0, RZ, 0x2, -|R44|`. That shift is
+`shared_addr` converting a **byte** offset to an **element** index, because `nv_lds`/`nv_sts` set
+**bit 78, which scales the address register by 4 in hardware**.
+
+**52 of those conversions in `q4k_ffn_an` against nvcc's 4.** The source indexes `BT[...]` in elements,
+the frontend multiplies by the element size to get bytes, and `shared_addr` divided by 4 again -- a
+pure round trip, plus the extra address arithmetic feeding it.
+
+**Clearing bit 78 makes the register a byte address**, which is exactly what NIR already supplies. So
+`shared_addr` returns the operand directly and the shift disappears; the constant-offset path already
+used the RZ + byte-immediate form with bit 78 clear, so the two forms are now consistent.
+
+`q4k_ffn_an`:
+
+| | instr | stall | SHF |
+|---|---|---|---|
+| before | 1667 | 8658 | 150 |
+| after | **1627** | **8275** | **110** |
+| nvcc | 1584 | 3809 | 95 |
+
+| case | before | after | gain |
+|---|---|---|---|
+| repeat | 47.04 | **49.11** | **+4.4%** |
+| counting | 47.72 | **49.77** | **+4.3%** |
+| long | 39.76 | **41.17** | **+3.5%** |
+
+Parity 87 OK / 6 pre-existing FAIL / 7 SKIP, `dialog` **`text same`**, host 46 + 185 PASS,
+kcaps ALL PASSED, coverage 33/33.
+
+**Two lessons.** The old comment said bit 78 "must be clear in the absolute form, else the offset is
+misread" -- true but incomplete: it is a *scaling* control, and clearing it everywhere removes the
+need for the conversion rather than only fixing the RZ case. And the `*8` then `>>2` round trip was
+invisible at the source level; it only showed up by reading the emitted address chain, which is the
+same operand-shape inspection that found 8.49.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
