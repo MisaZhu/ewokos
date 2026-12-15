@@ -6275,6 +6275,33 @@ variants gain 8 GPRs from the aligned pair requirement (q6k_gemv2r 112->120, q6k
 and neither crosses an occupancy granule. Host coverage 36/36, kcaps and profile agreement PASSED,
 all three macro configurations build.
 
+### 8.91 Correction: occupancy is NOT the decode constraint, and the fixed-overhead direction (2026-12-16)
+
+Several sections above (8.84, 8.85, 8.88) attribute ffn_an's 2x to occupancy: 16 resident warps against
+nvcc's 32, from 88 GPRs against 60. **That attribution was already refuted by a earlier direct
+measurement and should not have been reused.**
+
+The measurement: for the same `q4k_gemvr` kernel, N=2048 gives warps=128, block=512, grid=8 -> 16
+warps/SM at **10.59 GB/s**; N=65536 is capped by `gemv_warp_cap=256`, block=256, grid=32, shared 35072
+limits it to 1 block/SM -> **8 warps/SM**. **Occupancy halves while bandwidth rises 2.7x.** Occupancy
+and throughput are anti-correlated here, so occupancy is not the constraint. (Also note `lm_head` in
+`--prof` is a *phase category*, not a separate kernel -- it dispatches the same `q4k_gemvr`.)
+
+**The actual mechanism is amortisation.** At large N each warp walks many row groups, the inner loop
+is long, and memory stays in flight. At small N there are 128 row groups for 128 warps, so each warp
+executes the loop body **once** and pays the whole per-launch fixed cost every token: x staging, two
+`__syncthreads`, the digit table, the cross-lane reduction writeback, and doorbell latency.
+
+**So the direction is to reduce or amortise per-launch fixed overhead -- more GEMV fusion, shorter
+prologue/epilogue -- not to chase registers.** This also reframes the division finding: the scale and
+digit-table setup with its runtime divisions is *part of that fixed cost*, paid per launch, which is
+why it matters even though it is not the steady-state loop.
+
+Also already refuted, do not retry: removing instructions to lower registers (the S2R removal lost the
+write-barrier delay coverage those instructions provided, -4%); in-place scalar register reuse; source
+-level load hoisting above the first IMMA; SEG/block geometry changes; NIR-level `hoist_loads`; and
+reducing IMMA NOP padding.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
