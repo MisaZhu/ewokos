@@ -4932,6 +4932,18 @@ the gap and the partial success visible.
 
 All three files reverted (kernel source, engine `w` derivation, ledger); product `587b7633`.
 
+**The source-level workaround is also unavailable.** Hoisting `m/l/s` out of `gqa3_run<G>` into the
+kernel (one len-4 set shared by all three instantiations) plus `GQA3_SMEM 6144` would total exactly
+49152 B and keep w=16. Implemented it: the frontend **declines with `device pointer arg with unknown
+target`** -- kudacc cannot pass a local array as a pointer argument to a `__device__` function, because
+it cannot prove the target is not device memory. Reverted.
+
+So both cheap routes are closed by measurement: shrinking the buffer costs too many warps (8.63), and
+sharing the arrays across instantiations is not expressible in the source. **The fix has to be
+compiler-side shared-space packing** -- merge the promoted slices of the mutually exclusive
+`gqa3_run<G>` branches. That is now the only remaining route for this ~2.4%, and it is a bounded
+feature: liveness over the promoted shared vars, then offset reuse.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
