@@ -6348,6 +6348,42 @@ Two corrections from the accumulated record that bear on where the remaining exc
 Also corrected: IMAD count is not a fusion measure on this architecture -- of nvcc's 317 IMADs, ~202
 are MOV/immediate idioms (`IMAD R,RZ,RZ,R`, `RZ,RZ,IMM`, zeroing), leaving only ~73 real multiply-adds.
 
+### 8.94 ffn_an stall decomposition: where the 2.17x actually sits (2026-12-16)
+
+Static stall is predictive on this kernel (8.93), so decomposing it by opcode is the most direct
+available signal. Ours **8267** vs nvcc **3809** = 2.17x, against 2.00x runtime.
+
+| opcode | nvcc stall | ours stall | excess | share of ours |
+|---|---|---|---|---|
+| **NOP** | 0 | **1200** | +1200 | 14.5% |
+| **IADD3** | 171 | **1125** | **+954** | 13.6% |
+| LOP3 | 463 | 1040 | +577 | 12.6% |
+| ISETP | 294 | 730 | +436 | 8.8% |
+| IMAD | 577 | 614 | +37 | 7.4% |
+| SHF | 205 | 552 | +347 | 6.7% |
+| MOV | -- | 359 | -- | 4.3% |
+| PRMT | -- | 288 | -- | 3.5% |
+
+Two terms dominate and they have different characters:
+
+- **NOP 1200 is irreducible by padding count.** 16 IMMA x 5 NOPs x delay 15 = 1200 exactly. npad=4 was
+  measured to break correctness (58 OK / 35 FAIL), so the padding cannot simply shrink. nvcc has zero
+  NOPs because its IMMA consumers are naturally distant -- recovering this requires *moving the
+  consumer*, which is the scheduling axis already refuted in both fixed-anchor and movable-unit forms.
+- **IADD3 +954 is the largest addressable term.** We emit 261 IADD3 against nvcc's 89, *and* each
+  stalls longer (4.3 average delay vs 1.9). More instructions **and** deeper dependency stalls, which
+  is the signature of a serial chain rather than mere count. Per 8.93 the excess is digit-table
+  dequantisation arithmetic, not addresses.
+
+The per-element chain in the digit build is `FMUL -> F2I(17) -> IADD3(bias) -> LOP3(xor) -> SHF/LOP3
+(nibble pack) -> STS`. Eight iterations are logically independent, so the longer-than-nvcc stalls
+suggest they are not fully overlapping -- consistent with the recorded WAR/reuse mechanism where
+short-lived values share registers across iterations.
+
+**Note for whoever picks this up**: the two obvious mask fusions are already closed -- generic LOP3
+fusion measured -5.9%, and `(l & m) | (hh4 & ~m)` is a 3-input select that LOP3 could do in one op but
+falls under that same closure. The productive question is overlap, not count.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
