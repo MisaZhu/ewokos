@@ -5953,6 +5953,69 @@ fast-path work must first force a real branch (the arms must not be value-only, 
 path must be declined for them) **and** extend the then-arm live ranges across the else arm. Doing
 either alone is not enough.
 
+### 8.84 The gap is not one thing: c8r is instruction-bound, ffn_an is occupancy-bound (2026-12-16)
+
+Comparing register counts **and** instruction counts against nvcc on the same kernels splits the
+frontier cleanly, and produces a counterexample to the occupancy theory:
+
+| kernel | nvcc (gprs, instr) | ours (gprs, instr) | instr x | time x (8.69) |
+|---|---|---|---|---|
+| q4k_ffn_an | 60, 1584 | 80, 1627 | **1.03** | 2.00 |
+| q6k_gemvr | 76, 1272 | 104, 1677 | 1.32 | 1.91 |
+| q4k_gemvc8r | 109, 2504 | 136, 5206 | **2.08** | 3.72 |
+| q6k_gemvc8r | 144, 2640 | 144, 8642 | **3.27** | 3.57 |
+| q4k_gemvr | 60, 1256 | 88, 1546 | 1.23 | 1.75 |
+| q4k_gemv3r_rope_an | 56, 3272 | 96, 4584 | 1.40 | 2.83 |
+
+**`q6k_gemvc8r` has the *identical* register count to nvcc (144) and is still 3.57x slower** -- so
+occupancy cannot be the whole story, and closing the register frontier alone would not reach the
+target. Its instruction ratio 3.27 matches its time ratio 3.57 almost exactly. `q4k_ffn_an` is the
+opposite: essentially the same instruction count (1.03) but 2x slower, which is the occupancy case.
+
+So there are **two different bottlenecks**, and the earlier "instruction count is not the constraint"
+conclusion (8.71, from a -128 LOP3 peephole) does not generalise to a 2-3x structural excess.
+
+Opcode diff for `q4k_gemvc8r` (+2702 instructions total):
+
+| op | nvcc | ours | delta |
+|---|---|---|---|
+| IADD3 | 128 | 857 | **+729** |
+| LOP3 | 189 | 626 | +437 |
+| SEL | 3 | 414 | **+411** |
+| MOV | 127 | 466 | +339 |
+| NOP | 14 | 320 | **+306** |
+| SHF | 96 | 401 | +305 |
+| ISETP | 93 | 275 | +182 |
+| IMAD.W | 44 | 179 | +135 |
+| **LEA** | **117** | **0** | -117 |
+
+Three distinct causes, in size order:
+
+1. **Restoring division.** SEL +411 with LOP3 +437, SHF +305 and ISETP +182 is the `divmod_seq`
+   signature (107 `ISETP.GE` steps x ~11 instructions ~ 1177). Nearly half the excess.
+2. **Address arithmetic.** nvcc emits **117 LEA** and we emit none: LEA does `(a << k) + b` in one
+   instruction, where we use SHF+IADD3 or IMAD.W+IADD3. That is most of IADD3 +729 / SHF +305 /
+   IMAD.W +135. LEA is opcode `0x011`, form 5 with a constant-bank base, and is **not in our encoder**.
+3. **IMMA latency padding.** Same IMMA count (64), but nvcc's IMMA carry **no write barrier and
+   mostly delay 1**, while ours are all delay 7 followed by five delay-15 NOPs. nvcc's consumers are
+   naturally distant; ours are adjacent, so we pay 320 NOPs to cover the 82-cycle result. This is a
+   *scheduling* difference, not an encoding one -- removing the NOPs without moving the consumer
+   would be incorrect.
+
+Two IMMA-window experiments, both negative and reverted:
+
+- **No up-front reservation** (let IMMA allocate above `max_reg` on demand): fails to build --
+  `q4k_gemvc3r: imma: no fragment window`. Register-heavy kernels are already near the 253 limit, so
+  the on-demand path cannot fit. That is exactly why the reservation exists.
+- **B-only window (`win = 2`, assuming grouped A reads in place)**: builds, and saves a full granule
+  (ffn_an 88 -> 80, q6k_gemvr 112 -> 104, q4k_gemvr 96 -> 88), but **parity collapses to 3 OK / 3 FAIL /
+  94 SKIP**. The A fragments genuinely need the window. Also, none of those savings cross the 64
+  threshold, so occupancy would not have changed anyway.
+
+The actionable, bounded item is **LEA**: an exact single-instruction replacement for a shift-add
+address chain, with a measured 117-site population in one kernel. Unlike the division fast path it
+needs no branch, so the value-select wall (8.83) does not apply.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
