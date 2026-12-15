@@ -437,6 +437,17 @@ implementation" set; that assertion is now a **positive requirement that the ato
 carry hardware acceptance**, while the no-overclaim check for int64/fp64/fp16/wmma stays.
 Float atomics remain declined with attribution.
 
+The same pass found a second instance: `inline_ptx` declared compiler=0 with the comment
+"kfe rejects inline asm", yet `kfe_parse.c` accepts **three** mma.sync templates (m16n8k64
+u4/s4, m16n8k32 u8/s8, m16n8k32 s8/s8), lowers them to IMMA and rejects every other template
+explicitly. That whitelisted subset is exactly the quantized GEMV execution path and is
+board-verified bit-exact, so compiler/runtime/tested are now set with a comment stating it is
+a subset, not general PTX. `wmma` stays compiler=0 — mma.h is still a stub, so the C++ API
+genuinely does not exist. The `--report` surface was also checked: 81 emit / 1 decline, and
+that decline is attributed (attention_decode_gqa3, shared 68608 > 48KB), so "no silent
+decline" holds.
+
+
 ### Landed: the kcaps declaration, the expected-kernel list, and fail-closed coverage
 
 `src/kcaps.h` is the shared vocabulary of three machine-readable surfaces: a backend

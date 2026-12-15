@@ -388,6 +388,15 @@ GLSL 是唯一跨后端交换语言，内部允许使用 NIR。证据与验收�
 "只有硬件位、不得声称实现"的集合，该断言已改为**正向要求原子声明必须有真机验收支撑**，
 并保留 int64/fp64/fp16/wmma 的不得越 claim 检查。浮点原子仍带归因 decline。
 
+同一轮还查出第二处同类过期：`inline_ptx` 声明 compiler=0、注释写"kfe rejects inline asm"，
+但 `kfe_parse.c` 实际接受**三种** mma.sync 模板（m16n8k64 u4/s4、m16n8k32 u8/s8、
+m16n8k32 s8/s8）并 lower 成 IMMA，其余模板显式报错。该白名单子集正是量化 GEMV 的执行
+路径且已真机逐位验收，故置 compiler/runtime/tested 全 1，注释写明是白名单子集而非通用
+PTX。`wmma` 保持 compiler=0——mma.h 仍是 stub，C++ API 确实没有。另核对 `--report`：
+81 emit / 1 decline，且该 decline 带归因（attention_decode_gqa3 shared 68608 > 48KB），
+"不得静默 decline"成立。
+
+
 ### 已落地：kcaps 声明、预期核名单与失败即整体失败
 
 `src/kcaps.h` 是三个机器可读面的共同词汇：后端 `--caps` 导出目标身份、布局/ABI、
