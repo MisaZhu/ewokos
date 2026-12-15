@@ -915,6 +915,18 @@ tensor `6e93ae53`.
 refinement -- nvcc uses `MUFU.RCP64` plus a DFMA chain. That is the last item before `idx_scores`
 can also move from `diverge` to `emit`.
 
+**Full e2e on the activated product `6e93ae53`** (five cases, clean reset each, md5 re-checked at
+every boot): opseq **88 OK / 5 FAIL / 7 SKIP**, prose **52.73**, counting **53.19**, repeat **52.76**,
+long **48.82**, dialog **`text same`**. No regression against the pre-activation product
+(52.72 / 53.20 / 52.72 / 48.82) -- expected, since `route_topk` is an MoE routing kernel and is not
+on the llama-1b dense path. Host coverage 36/36, kcaps and profile agreement PASSED.
+
+**Barrier-pressure constraint to respect as fp64 use grows**: `ct_mio()` puts every fp64 op on
+write barrier 5, shared with loads/MUFU. The measured GA10B limit is ~15 outstanding instructions
+per barrier (nvcc never exceeds 15; a past attempt that pressed 64 LDGs onto one barrier trapped with
+`addr=80000000`). `route_topk` has only a handful of fp64 ops so it is far from the limit, but a
+fp64-heavy kernel would need the outstanding count bounded per barrier, not just the scoreboard set.
+
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
 64-bit load/store types); F2F for the double<->float conversions at the kernel boundary; then stop
