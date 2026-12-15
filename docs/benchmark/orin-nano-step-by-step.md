@@ -3738,6 +3738,58 @@ it is not a parity fix. It is a throughput change, and it needed the parity work
 Parity 87 OK / 6 FAIL / 7 SKIP. Cumulative session decode **19.84 -> 35.13 (+77%)**; long
 **16.98 -> 30.35 (+79%)**. nvcc reference 72.72, so the gap is now **2.07x**.
 
+### 8.34 The occupancy wall, and five negatives (2026-12-15)
+
+**Where the remaining gap lives.** `llama.gguf` is 807,694,368 B (770 MiB), so decode is
+bandwidth-bound. The `--prof` table gives the decisive comparison: **`gemv q4k` achieves 10.59 GB/s
+while `lm_head` achieves 28.33 GB/s on the same memory in the same process.** The hardware is not the
+limit; the q4k GEMV is leaving ~2.7x on the table.
+
+**Why, and why it is a hard wall.** The QMD lines show `q4k_gemvr shared=35072 block=512 grid=8`:
+one block per SM, 16 warps/SM. GA10B has 65536 GPRs/SM, so **warps/SM <= 2048/regs**; at the kernel's
+112-register peak that is 18 warps, and 512 threads x 112 = 57344 already forces 1 block/SM.
+Consequences, all checked:
+
+- Shrinking `SEG` to fit two blocks by shared memory does nothing: registers still cap at one.
+- Shrinking the block to 256 or 128 does nothing: 2048/regs is independent of block size.
+- More blocks (split-K) does nothing for the same reason -- this is the correction from 8.26.
+- 32 warps/SM would need 32 x 32 x 112 = 114688 GPRs. Impossible.
+
+**So the only route to nvcc parity is cutting the peak from 112 to ~64** (nvcc uses 60 and reaches
+34 warps/SM). No launch-geometry change can substitute. Note the corollary: raising registers from
+112 toward **128 is free** (512 x 128 = 65536 exactly), which is what made the load-hoist experiment
+below worth trying.
+
+**Five experiments, all negative or neutral, all reverted** (product stays `4c1c4a54`):
+
+| experiment | parity | repeat | long | verdict |
+|---|---|---|---|---|
+| IMAD fusion (`iadd(imul(a,b),c)` -> one IMAD) | 87 OK | 33.83 | 30.43 | neutral, reverted |
+| movable-run cap 96 -> 384 | 87 OK | 35.13 | — | neutral |
+| cycle-based spacing, LSU 48 / pred 24 | 87 OK | 34.73 | 29.86 | safe but slower |
+| cycle-based spacing, LSU 32 / pred 16 | 79 OK | 35.15 | — | unsafe |
+| cycle-based spacing, LSU 16 / pred 8 | 30 OK | — | — | unsafe |
+| hoist all 4 pairs' loads before the first IMMA | 87 OK | 32.94 | 28.67 | clearly worse |
+
+**The slot-counted spacing guards beat cycle floors of the same nominal size.** 8 slots at floor 2
+means *at least* 16 cycles but in practice ~44 (mean delay ~5.5); a 16-cycle floor is unsafe while a
+48-cycle floor is safe but over-conservative. The realised distance, not the nominal one, is what
+matters.
+
+**Reusable lesson from the fusion attempt (it was correct, just not faster).** Fusing away an
+instruction is not only an emit-time change: the **linear-scan allocator reuses registers**, so the
+dead instruction's *operands* had live ranges ending at it and were clobbered before the fused
+consumer read them (12 OK / 16 FAIL). The fix is the same redirection the existing `fold[]` mechanism
+uses -- in `use_cb`, touch the dead instruction's operands **at the consumer's position**. Any future
+fusion must do this. The IMMA/IMAD 3-register encoding itself was verified against a purpose-built
+nvcc reference (`a*b+c` with three runtime values): op/form/dst/src0/src1/src2 all match, only
+`is_signed` differs, which is benign for the low 32 bits.
+
+**Also measured**: IMMA's NOP padding is only **5.1%** of the kernel's static stall (40 NOPs, 600 of
+11735 cycles), so trimming it is a small lever, not the gap. And the kernel's 2139 static instructions
+are mostly the **never-executed scalar fallback** (`LDG.U8` + SHF + I2F + FFMA per element) -- another
+reason static counts do not predict throughput here.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
