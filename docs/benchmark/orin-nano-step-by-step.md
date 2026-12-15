@@ -3984,6 +3984,36 @@ own geometry and would not catch an engine launch-geometry regression.
 Note this is a *small* gain (+0.6% / +0.5%), consistent with 8.38: occupancy is a second-order effect
 here, not the 2x the earlier diagnosis assumed.
 
+### 8.40 The per-launch UART sample cost 6% of decode (2026-12-15)
+
+`kernel_qmd` printed a QMD line for the first 8 launches **and then every 64th** (`qn % 64 == 0`).
+The driver's own comment already records why this is expensive: `SYS_KPRINT` writes the UART with
+interrupts off and the kernel lock held, so console bytes **stall the whole machine at baud rate** --
+~56 chars is ~4.9 ms at 115200.
+
+At ~72 launches/token that is ~1.1 printed lines per token, i.e. ~5 ms of machine-wide stall per
+token. Dropping the periodic sample (keeping the 8 ident lines) measured:
+
+| case | before | after | gain |
+|---|---|---|---|
+| repeat | 35.62 | **37.74** | **+6.0%** |
+| counting | 36.08 | **38.31** | **+6.2%** |
+| long (1000 tok) | 30.94 | **31.91** | +3.1% |
+
+QMD lines in the run window fell from 110 to exactly 8. Engine correctness verified: `dialog` reports
+**`text same`**.
+
+**Deployment detail that matters**: `ga10b_compute.o` is in `libga10b.a`, linked into **gpud**, not
+into `libga10br.a` which `llm` links. Rebuilding and relinking `llm` therefore changes nothing --
+the first attempt measured an unchanged 35.62 with the prints still present. The benchmark script
+already does `killall gpud` then `/bin/ipcserv /mnt/bin/gpud /dev/gpu`, so staging the rebuilt `gpud`
+at `nfs-llm-test/bin/gpud` is sufficient; no ramfs repack is needed.
+
+**Measurement lesson**: serial-log timestamps are UART print times, not GPU times, so they cannot be
+used to time kernels. The driver has a proper facility for that -- `devcmd /dev/gpu prof on|reset|dump`
+uses GPU queue timestamps and reports submit/drain splits and per-kernel histograms. Also available:
+`devcmd /dev/gpu pipeline on|off` and `memclk on|off`.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
