@@ -952,21 +952,31 @@ pinned against nvcc's own words, and **no new encoder is required**:
   Passing it second yields form 4 instead of form 2 and does not match -- the same form trap already
   recorded for LOP3.
 
-nvcc's chain (idx_scores, at 0x0c20):
+nvcc's chain (idx_scores, at 0x0c20), now extracted in full:
 
 ```
-MUFU.RCP64 R13, R15          ; high half of rcp(R14:R15)
-MOV        R12, R1           ; low half
-DFMA R18, -R14, R12, 1.0hi   ; residual
-DFMA R18,  R18, R18, R18
-DFMA R12,  R12, R18, R12     ; refine reciprocal
-DFMA R18, -R14, R12, 1.0hi
-DFMA R12,  R12, R18, R12
+MUFU.RCP64 R13, R15          ; r.hi from b's HIGH half only (R14:R15 = b)
+MOV        R12, <imm>        ; r.lo
+DFMA R18, -R14, R12, 1.0hi   ; e  = 1 - b*r
+DFMA R18,  R18, R18, R18     ; t  = e*e + e
+DFMA R12,  R12, R18, R12     ; r  = r*t + r      (cubic: r*(1+e+e^2))
+DFMA R18, -R14, R12, 1.0hi   ; e2 = 1 - b*r
+DFMA R12,  R12, R18, R12     ; r  = r*e2 + r
+BRA                          ; leaves this block
 ```
 
-What remains is the lowering itself: reproduce this chain with the correct operand roles under form 2
-(the swap permutes which slot is the multiplier), and confirm bit-exactness against the harness's
-double reference. The primitives are no longer the unknown.
+Two things to respect when lowering it:
+
+1. **`MUFU.RCP64` reads only the divisor's high word** (s1 = R15, not R14), and writes only the
+   estimate's high word (dst R13, odd). The low word comes from a separate MOV.
+2. **This block is a special-case path**, not the whole division: it is guarded by an `ISETP` at
+   0x0c40 and exits via `BRA` at 0x0ca0, and the surrounding code continues with an `F2F` + `DFMA`
+   at 0x0d10-0x0d20. Reproducing only the Newton core would miss nvcc's case split, so the lowering
+   must be checked against the double reference across the full input range, not one value.
+
+The refinement is the cubic reciprocal iteration `r <- r*(1 + e + e^2)` with `e = 1 - b*r`, followed
+by a linear step. What remains is the lowering plus the quotient and final residual correction; the
+encodings are no longer the unknown.
 
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
