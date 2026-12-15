@@ -4903,6 +4903,42 @@ long **33.44**（+2.4%）、counting 40.06，宿主 46 + 185 PASS，kcaps 与覆
 
 8.45 的两处修复仍必需：未知操作码须当作不透明（`s2sets` 会错解其操作数），谓词生产者不可缩短。
 
+### 8.47 下一个杠杆：谓词化累加所需的 phi 合并（2026-12-15）
+
+8.46 之后 `q4k_ffn_an` 剩余 stall 是真实依赖链：LOP3 1212、IADD3 1142、SHF 1066 周期。
+按操作码归因残余 `delay == 6` 群体：IADD3 169、SHF 161、LOP3 126、IMAD 106、MOV 80、SEL 54——
+都是普通 ALU 且其消费者确实需要 6——外加 **NOP 1200 周期（11.5%）**，即 IMMA 填充，
+而它已是最小（5 × 15 + IMMA 的 7 = 82，正好等于实测需求）。
+
+**把 PRMT（`0x016`）归入 ALU** 已试：它是固定延迟三源 ALU
+（`encode_alu(out, 0x016, dst, a, sel, b, 1, 1)`），`s2sets` 能正确解，两道闸门都过——
+但吞吐不变（39.64 / 33.42），因为那 48 条指令的消费者本就需要 6。作为中性改动回退。
+
+**nvcc 在归约上究竟赢在哪，已定位到源码。** `an_build` 里：
+
+```
+int base = lane & ~7;
+for (int i = 1; i < 8; i++) {
+    float os = __shfl_sync(0xffffffffu, sm, base + i);
+    float om = __shfl_sync(0xffffffffu, m,  base + i);
+    if (lane == base) { sm += os; m = fmaxf(m, om); }
+}
+```
+
+我们的 `emit_if` 值选择快路径能处理它（确实支持多 phi）：两臂无条件发射，再每 phi 一条谓词 `SEL`。
+于是每轮付 `FADD` + `FMNMX` + 2 `SEL` 加谓词准备。nvcc 发的是
+**`@P0 FADD` / `@P0 FMNMX`，完全没有 SEL**——其归约是 `SHFL`/`FADD` 成对，
+shuffle 的 `delay=1..2`、加法用 `wt=0x01` 记分板等待，且最终 store 被谓词化（`@!P0 STS`）。
+
+**为何我们不能直接谓词化该 op**：phi 有自己的寄存器。对不走 then 臂的 lane，phi 仍须持有 live-in 值，
+所以往新寄存器里谓词化写入需要先来一条无条件 `MOV phi, x`——`MOV` + 谓词 op 与 op + `SEL` 同为两条。
+**nvcc 靠把 phi 与 live-in 合并规避**：其反汇编就是 `FADD R4, R4, R37`，目的等于源。
+
+**所以杠杆是分配器里的 phi 合并**：当 phi 的 else 源是 live-in `x`、then 源是无其它使用的
+`op(x, y)`、且 `x` 的最后一次使用就是该 phi 时，把 phi 分配到 `x` 的寄存器并就地谓词化发射该 op。
+这在占解码 41% 的核上，每个赋值省一条 `SEL` *并*省掉发散记账。它同时触及寄存器分配与发散发射——
+即有 GA10B 单 lane phi 已知怪癖的区域——所以必须过 `dialog` 闸门，不能只看 opseq。
+
 ## 9. 问题排查
 
 ### 9.1 构建

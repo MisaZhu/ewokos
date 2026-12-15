@@ -4307,6 +4307,49 @@ host 46 + 185 PASS, kcaps ALL PASSED, coverage 33/33.
 The two earlier fixes from 8.45 are still required: unknown opcodes must be treated as opaque
 (`s2sets` misparses their operands), and predicate producers must not be shortened.
 
+### 8.47 The next lever: phi coalescing for predicated accumulation (2026-12-15)
+
+After 8.46 the remaining stall in `q4k_ffn_an` is genuine dependency chains: LOP3 1212, IADD3 1142,
+SHF 1066 cycles. Attributing the residual `delay == 6` population by opcode shows IADD3 169, SHF 161,
+LOP3 126, IMAD 106, MOV 80, SEL 54 -- all plain ALU whose consumers really need 6 -- plus **NOP 1200
+cycles (11.5%)**, the IMMA pad, which is already minimal (5 x 15 + IMMA's 7 = 82, exactly the measured
+requirement).
+
+**Classifying PRMT (`0x016`) as ALU** was tried: it is a fixed-latency 3-source ALU
+(`encode_alu(out, 0x016, dst, a, sel, b, 1, 1)`) so `s2sets` handles it, and both gates passed -- but
+throughput was unchanged (39.64 / 33.42), because those 48 instructions' consumers already needed 6.
+Reverted as a neutral change.
+
+**Where nvcc actually wins the reduction, located in the source.** `an_build` contains:
+
+```
+int base = lane & ~7;
+for (int i = 1; i < 8; i++) {
+    float os = __shfl_sync(0xffffffffu, sm, base + i);
+    float om = __shfl_sync(0xffffffffu, m,  base + i);
+    if (lane == base) { sm += os; m = fmaxf(m, om); }
+}
+```
+
+Our `emit_if` value-select fast path handles this (it does support multiple phis): emit both arms
+unconditionally, then one predicated `SEL` per phi. So per iteration we pay `FADD` + `FMNMX` + 2 `SEL`,
+plus the predicate setup. nvcc emits **`@P0 FADD` / `@P0 FMNMX` and no SEL at all** -- its reduction is
+`SHFL`/`FADD` pairs with `delay=1..2` on the shuffle and a `wt=0x01` scoreboard wait on the add, and it
+predicates the final store (`@!P0 STS`).
+
+**Why we cannot just predicate the op**: the phi has its own register. For lanes that do not take the
+then-arm the phi must still hold the live-in value, so predicating into a fresh register would need an
+unconditional `MOV phi, x` first -- `MOV` + predicated op is the same two instructions as op + `SEL`.
+**nvcc avoids this by coalescing the phi with the live-in**: its disassembly is literally
+`FADD R4, R4, R37`, destination equal to source.
+
+**So the lever is phi coalescing in the allocator**: when a phi's else-source is a live-in `x`, its
+then-source is `op(x, y)` with no other use, and `x`'s last use is this phi, give the phi `x`'s
+register and emit the op predicated in place. That removes one `SEL` per assignment *and* the
+divergence bookkeeping, on the kernel that is 41% of decode. It touches register allocation and
+divergent emission together -- the area with the documented GA10B single-lane phi quirk -- so it needs
+the `dialog` gate, not just opseq.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
