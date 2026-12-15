@@ -4771,6 +4771,36 @@ back to `587b7633`.
 the serial cache). Readings spanning a reboot are not comparable; the run was repeated after a clean
 reset before drawing any conclusion.
 
+### 8.59 The per-access audit: every changed access is a byte load (2026-12-15)
+
+Did the audit 8.57/8.58 called for. Instrumented `load_ssbo` emission to print
+`(load def, offset def, peeled base def, immediate, ncomp, align_mul)` for every access, captured
+7164 accesses in both the baseline and the reassociated build, and diffed the sequences.
+
+**1198 of 7164 accesses differ, and the first differences are all `nc=1 am=1` -- byte loads:**
+
+| access # | baseline (imm, nc, am) | reassociated |
+|---|---|---|
+| 90 | (0, 1, 1) | (**4**, 1, 1) |
+| 91 | (0, 1, 1) | (**4**, 1, 1) |
+| 94 | (0, 1, 1) | (**16**, 1, 1) |
+| 96 | (1, 1, 1) | (**17**, 1, 1) |
+| 97 | (2, 1, 1) | (**18**, 1, 1) |
+
+So the reassociation makes a previously-unpeelable constant peelable **on byte accesses**, shifting
+their LDG immediate by 4 or 16. Algebraically the address is unchanged, so the fault is in how the
+byte path consumes the peeled base/immediate pair -- consistent with `q4k_row` failing at byte 2.
+
+**Tried the direct fix**: skip reassociation when the add feeds a `load_ssbo` with `align_mul < 4`.
+**69 OK / 24 FAIL** -- better than 65 but still broken, so the feed is also *transitive* (the add reaches
+narrow loads through further adds). A correct gate needs transitive narrow-load reachability, or the
+byte path's base/immediate handling needs fixing directly.
+
+**State of the direction**: the gain is real (q6k base pairs 53 -> 39, stall -6%), the failing population
+is identified (byte accesses with shifted immediates), and the remaining work is bounded -- either
+transitive reachability in the gate, or the byte-load peel/emit pairing. Both are concrete; neither is
+a parameter search. Reverted; product `587b7633`, suite 87 OK, repeat 49.14.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
