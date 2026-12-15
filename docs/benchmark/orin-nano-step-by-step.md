@@ -3861,6 +3861,21 @@ address operands allow) is what realised it:
 | + per-load barriers | 35.12 | 30.42 | {0..5} |
 | **+ load priority (`60e2cde7`)** | **35.47** | **30.79** | {0..5} |
 
+**Two follow-ups, both negative and reverted:**
+
+- **Retrying the source-level load hoist on top of the multi-scoreboard build.** The earlier hoist
+  lost on the single-B5 build, where batching could not pay off, so it was worth retesting now that
+  loads overlap. It still lost: **32.47** vs 35.47, parity 87 OK. The register cost of keeping eight
+  `uint2` destinations live dominates the parallelism gain under *both* scoreboard schemes. Considered
+  settled.
+- **In-place register reuse.** The allocator frees a register only when `a->end < iv->start`, so a
+  source dying *at* its consuming instruction cannot be reused for that instruction's destination --
+  which is exactly what nvcc does (`LOP3 R8, R8, ...`). Relaxing to `<=` reduced q6k 128->120 but broke
+  parity (**53 OK / 40 FAIL**). Restricting it to plain single-component non-grouped ALU values, with
+  loads and IMMA excluded via a new `interval.mem` flag, restored 87 OK -- but reduced **no** kernel's
+  register count and regressed decode to 33.83. The peak is set by loads, IMMA fragments and address
+  values, none of which qualify, so the relaxation only perturbed layout.
+
 Parity 87 OK / 6 FAIL / 7 SKIP throughout. `maxLDGrun` is still 4 because **IMMA is not in the movable
 set and breaks the run**, which caps how many loads can be batched -- the next lever, not this one.
 
