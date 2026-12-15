@@ -4897,6 +4897,41 @@ Reverted.
 a priority-function problem; it is the run-boundary problem (SHFL/IMMA/BAR), which is closed, plus
 genuine dependency-chain length.
 
+### 8.63 gqa3 can be made to compile, but not profitably without shared packing (2026-12-15)
+
+8.61 identified gqa3's decline as private-array promotion. **The cheap workaround was tested end to
+end and is net-negative.**
+
+Shrinking `GQA3_SMEM` reduces the declared shared and lets the kernel fit under 48 KB. It also reduces
+the warp count, because the engine derives `w = (GQA3_SMEM - 3) / (G * (hd + 3))`. Measured:
+
+| GQA3_SMEM | w | total shared | emitted | repeat |
+|---|---|---|---|---|
+| 8192 (shipped) | 16 | 68608 | **no** (gqa2 fallback) | **49.11** |
+| 4000 | 14 | 51840 | no | — |
+| 3300 | 12 | 49040 | **yes** | 48.71 |
+| 2048 | 7 | 44032 | **yes** | 48.37 |
+
+**Key measurement: the promoted cost is a constant 35840 B, not proportional to the launch's thread
+count** -- the slice allocation uses the *baked* workgroup size, so shrinking the launch does not
+shrink it. That caps `GQA3_SMEM` at 3328 and hence w at 12.
+
+At w=12 and w=7 gqa3 does compile and pass (87 OK, `dialog` `text same`), but it is **slower than the
+gqa2 fallback**: 48.71 and 48.37 vs 49.11. nvcc's 17.5 us was measured at w=16; the algorithm's
+advantage does not survive the warp reduction.
+
+**So the capability gap is real but the cheap fix is not a fix.** The proper one is shared-space
+packing -- the three `gqa3_run<G>` instantiations sit in disjoint branches, so their promoted slices
+could share one allocation, bringing 35840 down to ~12000 and letting w stay 16. That is a compiler
+feature with a liveness analysis, not a source constant.
+
+**Also worth recording**: the fail-closed coverage gate did its job twice here -- first rejecting the
+build with `ledger stale: 'attention_decode_gqa3' emitted ... but registered decline:shared_cap`, then
+rejecting `requested ... but not emitted` when S=4000 still did not fit. The ledger is what made both
+the gap and the partial success visible.
+
+All three files reverted (kernel source, engine `w` derivation, ledger); product `587b7633`.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
