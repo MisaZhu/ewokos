@@ -402,9 +402,14 @@ SCOPE_NONE、memory scope 为 SCOPE_DEVICE"发 `MEMBAR`。`nv_membar` 编码器�
 无人调用。编码已对 nvcc sm_87 逐位核对：opcode `0x992`、device scope=**2**、
 `__threadfence_block` 为 CTA scope=**0**、标志位全清；kudacc 控制位以下与 nvcc 完全一致。
 非 device 的 memory scope 显式报错而非发错 scope。能力词表新增 `threadfence` 特征：
-orin.nano 置 hw/compiler/runtime，qcom8gen3 只置 hw/compiler（ir3 自行 lower 设备级
-内存屏障）；**两侧 tested 均保持 0**——编码对齐 nvcc 不等于真机验收，尚无对拍用例跑过
-fence，契约不得越 claim。覆盖门新增 fence 用例（33 项全过）。
+orin.nano 置 hw/compiler/runtime/**tested**，qcom8gen3 只置 hw/compiler（ir3 自行 lower
+设备级内存屏障，无板可验故 tested 保持 0）。
+
+**真机验收已补齐（同日）**：新增 `fence_probe` 核——每线程写 `p[t]`、`__threadfence()`、
+`__syncthreads()`，再读同伴槽位 `p[t^1]`，使读依赖写的全局可见性。opseq 新增该用例，
+同时比对宿主参考与 nvcc，**GA10B 上两侧均 bit-exact**，全套从 86 OK 升到
+**87 OK / 6 已知发散 / 7 SKIP**。nvcc 参考镜像用同一 TU 重建以带上该核（否则 A 侧 SKIP）。
+契约测试对两侧都加断言，防止再漂移。覆盖门 33 项全过。
 
 
 

@@ -454,10 +454,16 @@ SCOPE_DEVICE. The `nv_membar` encoder already existed but had no caller. The enc
 checked bit-for-bit against nvcc sm_87: opcode `0x992`, device scope **2**,
 `__threadfence_block` CTA scope **0**, flags clear; kudacc matches nvcc below the control
 field. A non-device memory scope fails loudly instead of emitting the wrong scope. The
-vocabulary gains a `threadfence` feature: orin.nano declares hw/compiler/runtime, qcom8gen3
-hw/compiler only (ir3 lowers the device-scope barrier itself). **tested stays 0 on both** —
-matching nvcc's encoding is not a board acceptance, and no parity case exercises a fence yet,
-so the contract must not overclaim. Coverage gains a fence case (33 checks pass).
+vocabulary gains a `threadfence` feature: orin.nano declares hw/compiler/runtime/**tested**, qcom8gen3
+hw/compiler only (ir3 lowers the device-scope barrier itself; with no board, tested stays 0).
+
+**Board acceptance added the same day**: a new `fence_probe` kernel has every thread store
+`p[t]`, `__threadfence()`, `__syncthreads()`, then read a peer slot `p[t^1]`, so the read depends
+on the store being globally visible. The new opseq case checks it against both a host reference
+and nvcc, and **both are bit-exact on GA10B**, taking the suite from 86 to
+**87 OK / 6 known-divergent / 7 SKIP**. The nvcc reference image was rebuilt from the same TU so
+it carries the kernel (otherwise the A side skips). The contract test asserts both targets so
+neither can drift. Coverage passes 33 checks.
 
 
 
