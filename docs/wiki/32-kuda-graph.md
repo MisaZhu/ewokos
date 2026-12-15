@@ -1,0 +1,323 @@
+# 32 KUDA Graphs: CUDA-Compatible Launch Orchestration
+
+> Language: **English** | [中文](32-kuda-graph.zh.md)
+>
+> Goal: understand the CUDA-graph feature of `projects/kuda` — why it lives
+> in the runtime library and not in the compiler, how the `CUgraph` /
+> `CUgraphExec` / `CUgraphNode` object model and stream capture are built on
+> top of the M0 subset, how instantiation pre-fills the hardware launch
+> descriptors so a whole graph replays with **one doorbell**, and how a
+> backend without a graph path degrades honestly instead of breaking.
+>
+> Read [28 KUDA](28-kuda.md) first for the core/BSP split and the launch
+> path this chapter extends; [27 GPU Support](27-gpu.md) explains the
+> GA10B queue/doorbell machinery the batch path rides. Terminology is
+> collected in the [glossary](99-glossary.md).
+
+A CUDA graph records a set of kernel launches and their dependencies once,
+then replays the whole batch with a single call. KUDA implements the
+driver-API graph surface (`cuGraph*` → `kuGraph*`, same types and error
+codes) with **interface compatibility as the primary goal** — existing
+CUDA driver-API sources that use graphs compile and run with only the
+prefix rename. Performance is a welcome consequence, not the design
+driver: the compiler (`kudacc`, [31](31-kudacc.md)) is **not touched at
+all**, because every kernel is already launchable on its own; a graph is
+pure launch orchestration.
+
+Three decisions shape the implementation:
+
+1. **Runtime, not compiler.** Graphs are objects in `libkuda`
+   ([`graph.c`](../../projects/kuda/libs/kuda/src/graph.c)); no new
+   compiler phase, no new binary format.
+2. **One capture point.** Every launch already funnels through
+   `kuLaunchKernel`, so stream capture is a flag check at that single
+   entry — no driver-side capture machinery.
+3. **Pre-filled descriptors, one doorbell.** Kernel arguments are
+   snapshotted into the kmeta parameter window at node creation, so
+   instantiation can hand the BSP a fully packed launch array; the BSP
+   pre-builds its hardware descriptors (QMDs on GA10B) once, and a graph
+   exec patches only the per-launch slots and rings the doorbell **once
+   for the whole batch**.
+
+Every code reference below points at a real file:
+
+| Piece | File |
+|---|---|
+| Graph API & types (`CUgraph`, `KUDA_KERNEL_NODE_PARAMS`, capture enums) | [`projects/kuda/libs/kuda/include/kuda.h`](../../projects/kuda/libs/kuda/include/kuda.h) |
+| Object model, explicit build, capture, instantiate, launch | [`projects/kuda/libs/kuda/src/graph.c`](../../projects/kuda/libs/kuda/src/graph.c) |
+| Capture interception at the single launch entry | [`projects/kuda/libs/kuda/src/launch.c`](../../projects/kuda/libs/kuda/src/launch.c) |
+| Event record/wait capture hooks, stream-destroy invalidation | [`projects/kuda/libs/kuda/src/stream.c`](../../projects/kuda/libs/kuda/src/stream.c) |
+| memcpy/memset capture guard | [`projects/kuda/libs/kuda/src/mem.c`](../../projects/kuda/libs/kuda/src/mem.c) |
+| Backend vtable (`graph_instantiate` / `graph_exec` / `graph_exec_destroy`) | [`projects/kuda/libs/kuda/src/internal.h`](../../projects/kuda/libs/kuda/src/internal.h) |
+| CPU simulator graph replay | [`projects/kuda/libs/kuda/src/backend_sim.c`](../../projects/kuda/libs/kuda/src/backend_sim.c) |
+| Orin KUDA BSP graph glue | [`hardwares/nvidia/orin.nano/system/libs/kuda/src/backend.c`](../../hardwares/nvidia/orin.nano/system/libs/kuda/src/backend.c) |
+| Driver batch: templates, one-doorbell exec, queue-full retry | [`ga10b_dev.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_dev.c), [`ga10b_compute.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c) |
+| Driver graph API contract | [`ga10b_dev.h`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/include/ga10b/ga10b_dev.h) |
+| Host graph suite (185 assertions) | [`projects/kuda/tests/host/test_graph.c`](../../projects/kuda/tests/host/test_graph.c) |
+| Host runner + sanitizer switch | [`projects/kuda/scripts/run_host_tests.sh`](../../projects/kuda/scripts/run_host_tests.sh) |
+| Orin driver-level stub test (template / one doorbell) | [`test_graph_tpl.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/test/test_graph_tpl.c) |
+| MMIO-side doorbell check (firmware-gated) | [`test_integration.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/test/test_integration.c) |
+| 8gen3 graceful-degradation board test | [`hardwares/qcom/8gen3/system/libs/kuda/test/graph_notsup.c`](../../hardwares/qcom/8gen3/system/libs/kuda/test/graph_notsup.c) |
+
+---
+
+## 32.1 The API surface
+
+`kuda.h` adds the three opaque handle types `CUgraph`, `CUgraphExec`,
+`CUgraphNode` and mirrors NVIDIA's driver-API graph functions:
+
+| Area | Functions |
+|---|---|
+| Graph lifecycle | `kuGraphCreate`, `kuGraphDestroy` |
+| Explicit build | `kuGraphAddKernelNode`, `kuGraphAddEmptyNode`, `kuGraphAddDependencies`, `kuGraphGetNodes`, `kuGraphKernelNodeSetParams` |
+| Instantiate / replay | `kuGraphInstantiate`, `kuGraphExecDestroy`, `kuGraphLaunch` |
+| Stream capture | `kuStreamBeginCapture`, `kuStreamEndCapture`, `kuStreamIsCapturing`, `kuStreamGetCaptureInfo` |
+
+Supporting types follow NVIDIA as well: `KU_GRAPH_NODE_TYPE_KERNEL` /
+`_EMPTY`, the three capture modes (`GLOBAL` / `THREAD_LOCAL` / `RELAXED`)
+and statuses (`NONE` / `ACTIVE` / `INVALIDATED`), and
+`KUDA_KERNEL_NODE_PARAMS` — the layout of `CUDA_KERNEL_NODE_PARAMS`
+(`func`, grid/block dims, `sharedMemBytes`, `kernelParams`, `extra`).
+`kernelParams` follows the `kuLaunchKernel` convention (array of pointers
+to each argument) and is **snapshotted at the call**: the pointers need
+not stay valid afterwards. `extra` must be NULL (the extra-form is
+declined with `KUDA_ERROR_NOT_SUPPORTED`).
+
+**Deliberately not implemented** (documented in `graph.c`): memcpy /
+memset / host / child-graph nodes, graph clone/update, exec update.
+Node types are kernel and empty only — enough for the fork/join shapes
+CUDA graphs are actually used for in the M0 compute subset.
+
+## 32.2 Object model and ownership
+
+Ownership is intrusive-list based, exactly like the rest of the core
+([28.2](28-kuda.md)):
+
+- The **context** owns its graphs and graph execs; destroying the context
+  cascades them.
+- A **graph** owns its nodes and each node's private parameter snapshot.
+- An **exec** owns its topological order array and its BSP state, but only
+  *borrows* the graph's nodes. It re-validates function liveness at every
+  `kuGraphLaunch`, so unloading a module between instantiate and launch is
+  rejected (`KUDA_ERROR_INVALID_HANDLE`), never dereferenced. Destroying
+  the graph makes its execs stale: the next launch returns
+  `INVALID_HANDLE` rather than touching freed nodes.
+
+Handle validation never dereferences the handle: `kuda_graph_live` /
+`kuda_graph_node_live` / `kuda_graph_exec_live` walk the live lists, so a
+stale handle to a destroyed object is rejected without touching freed
+memory — the same discipline as contexts/modules/streams.
+
+## 32.3 Explicit build: nodes, snapshots, edges
+
+`kuGraphAddKernelNode` validates the parameter block through the *same*
+launch checks as `kuLaunchKernel` (`kuda_check_launch`: grid/block limits,
+shared-memory opt-in), then packs the arguments into the kernel's kmeta
+parameter window (`kuda_pack_params`, "offset plus value" per parameter)
+and takes a **private copy** — the snapshot is stable until the node is
+destroyed or re-parameterized. This is what lets instantiation hand the
+BSP a fully packed launch array with no caller memory involved.
+
+`kuGraphAddEmptyNode` creates a join point that carries dependencies only
+and submits no GPU work. Dependencies are explicit edges:
+
+- **Duplicate edges are deduplicated** (NVIDIA behavior).
+- **Cycles are refused** with `KUDA_ERROR_INVALID_VALUE`: `closes_cycle`
+  walks forward from the edge's target looking for its source, with an
+  iterative DFS (no recursion limit). If the check cannot even allocate
+  its scratch, the edge is refused too — "cannot prove acyclic" is not
+  "acyclic".
+- **All-or-nothing**: `kuGraphAddDependencies` resolves every handle in
+  both lists before touching the graph, so a bad handle late in the list
+  cannot leave half the edges applied; a failed node append rolls back.
+
+`kuGraphGetNodes` with a NULL array returns the node count;
+`kuGraphKernelNodeSetParams` re-validates and replaces a kernel node's
+snapshot. **Documented deviation**: NVIDIA requires an explicit exec
+update for new parameters to take effect; here the exec holds no private
+parameter copy — it borrows the node's window, so the new snapshot takes
+effect on the exec's *next launch* automatically.
+
+## 32.4 Instantiation: topological order + backend pre-build
+
+`kuGraphInstantiate` (flags must be 0):
+
+1. Re-checks that every kernel node's function is still live.
+2. Computes a **Kahn topological order** of the nodes (a cycle here would
+   return `INVALID_VALUE`; edges are already cycle-checked on add).
+3. Fills a `struct kuda_launch_cfg` array in that order — the cfgs borrow
+   the nodes' parameter windows — and calls the backend's
+   `graph_instantiate`.
+
+The backend contract in `internal.h` is three callbacks:
+`graph_instantiate` (pre-build whatever the hardware needs),
+`graph_exec` (submit the whole ordered array as **one batch**, return
+when completed) and `graph_exec_destroy`. **NULL callbacks mean the
+backend has no graph path: the core returns
+`KUDA_ERROR_NOT_SUPPORTED`** — graph building and capture still work, so
+applications can construct graphs portably and probe support honestly.
+
+`kuGraphLaunch` re-validates the exec, the stream and every function,
+rebuilds the launch array from the current node snapshots, and calls
+`graph_exec`. Launching into a capturing stream is refused
+(`KUDA_ERROR_STREAM_CAPTURE_UNSUPPORTED`).
+
+## 32.5 Stream capture: one flag at the single launch entry
+
+Because every launch funnels through `kuLaunchKernel`, capture needs no
+driver machinery: after validation and parameter packing, the launch
+entry checks `hStream->capture_graph` and, if set, records the launch
+into the graph (`kuda_capture_launch`) instead of submitting it. The
+packed window snapshot moves into the new node; the caller's pointers
+are free immediately.
+
+The capture state lives on the stream as a `capture_id`:
+**0 = not capturing, 1 = invalidated, ≥ 2 = active capture id** (also
+stored on the graph being built).
+
+- `kuStreamBeginCapture` accepts all three NVIDIA modes (the library is
+  process-wide and single-threaded, so they behave identically) and
+  refuses an already-capturing or invalidated stream.
+- Each captured launch chains behind the stream's `capture_tail`.
+- **Fork/join through events** — the same contract CUDA uses:
+  `kuEventRecord` on a capturing stream remembers the stream's current
+  node instead of touching the backend; `kuStreamWaitEvent` on an event
+  recorded inside the same capture inserts an **empty join node**
+  depending on both the waiting stream's point and the event's point
+  (linking the event straight into the old tail would cycle, since the
+  event's node already descends from that tail). A *non-capturing* stream
+  waiting on a capture-recorded event is pulled into the same capture
+  graph (fork).
+- `kuStreamEndCapture` detaches the stream; the graph is handed out only
+  when the **last** forked stream ends (until then `*phGraph` is NULL,
+  NVIDIA behavior). Ending capture clears `capture_id` to 0, so the
+  captured graph is instantiable like an explicitly built one.
+- **memcpy/memset are refused while any stream of the context is
+  capturing** (`mem_capture_guard`): they have no graph-node counterpart
+  in this subset, and NVIDIA refuses likewise.
+- **Invalidation** follows NVIDIA: destroying a capturing stream
+  invalidates the whole capture graph — every stream sharing it is
+  marked invalidated (`capture_id` 1) and the graph is released;
+  destroying the graph directly detaches and invalidates its capturing
+  streams the same way.
+
+## 32.6 Backend paths
+
+### CPU simulator: ordered synchronous replay
+
+`backend_sim.c` implements all three callbacks trivially: instantiate is
+a no-op (nothing to pre-build on the CPU path), exec replays the
+topologically ordered launches synchronously — the hardware's "one
+doorbell" degenerates to "run them in order". Empty nodes carry no
+function and are skipped. The same graph source therefore runs on any
+machine, with or without a GPU BSP.
+
+### Orin GA10B: pre-built QMD templates, one doorbell per exec
+
+The Orin KUDA BSP
+([`backend.c`](../../hardwares/nvidia/orin.nano/system/libs/kuda/src/backend.c))
+fills the three callbacks over the `ga10b` driver:
+
+- **Instantiate** resolves each node's kernel id once (cached on the
+  function handle), builds a `ga10b_dev_graph_node_t` array and calls
+  `ga10b_dev_graph_instantiate`. The driver pre-builds **one QMD template
+  plus one constant-bank-0 image per node** (`ga10b_graph_tpl_build`):
+  the kmeta-fixed launch state — blockDim, gridDim, the 16-byte-aligned
+  per-thread stack pointer — is baked into the template's cb0 head, and
+  the QMD is complete except two fields.
+- **Exec** (`ga10b_dev_graph_exec`) sets `defer_doorbell = 1` on the
+  channel, then for each node `ga10b_graph_exec_node`:
+  1. copies the template cb0 into a fresh queue slot and overlays **only
+     the parameter window** at `param_base`;
+  2. copies the template QMD and patches exactly two fields — the cb0
+     buffer address (`kuda_qmd_set_cbuf`) and the release semaphore
+     payload (`kuda_qmd_set_release0`);
+  3. queues the QMD **without ringing the doorbell**.
+
+  Empty join nodes queue nothing. After the last node the channel clears
+  `defer_doorbell` and rings **one** `ga10b_compute_submit` for the whole
+  batch, then drains. If the queue fills mid-batch, the driver submits +
+  drains what is queued and retries the same node — the batch still
+  completes. A node whose parameter size no longer matches the kernel's
+  kmeta window is rejected before any slot is touched.
+- If the driver-side pre-build fails (e.g. allocation), the BSP falls
+  back to per-node async launches plus one drain — the driver still
+  batches them into one submission/flush.
+
+This is the kmeta payoff the design promised: because the compiler
+already emits a fixed parameter ABI and launch-state layout, the driver
+can pre-fill everything except the per-launch addresses — no re-parsing,
+no per-node descriptor rebuild, one doorbell per replay.
+
+### 8gen3 Adreno: honest graceful degradation
+
+The q8b backend has **no graph callbacks**, so `kuGraphInstantiate`
+returns `KUDA_ERROR_NOT_SUPPORTED` there. Everything else keeps working:
+graphs can be built and captured, and — verified on the board — a
+captured launch **never touches device memory** (the output buffer stays
+byte-identical after a capture round), and a real GPU `vec_add` afterwards
+still computes correctly. Applications probe support at instantiate and
+fall back to ordinary launches; nothing wedges.
+
+## 32.7 Teardown ordering (a use-after-free lesson)
+
+`kuda_graph_destroy` must clear **every reference to the graph's nodes
+before freeing them**: events recorded inside the capture point at nodes
+(`ev->capture_node`), so the destroy path first detaches capturing
+streams, then walks the context's event list nulling `capture_node`
+entries that belong to this graph, and only then frees the nodes. The
+original order (free nodes, then scan events) read freed memory — a
+use-after-free that **functional tests cannot see**, because freed heap
+memory is usually still readable. The regression discipline that catches
+this class of bug is now part of the runner: `KUDA_SANITIZE=1` rebuilds
+both host suites with ASan + UBSan.
+
+## 32.8 Verification status
+
+| Layer | Test | Result |
+|---|---|---|
+| Core (host, CPU sim) | `test_graph.c`: explicit build, cycle refusal, snapshots, capture fork/join, invalidate/destroy paths, numeric replay checks | **185 PASS / 0 FAIL** |
+| Core (host) | M0 conformance incl. 12 negative image-path checks | **46 PASS / 0 FAIL / 0 UNSUPPORTED** |
+| Core (host, sanitizers) | both suites under `KUDA_SANITIZE=1` (ASan + UBSan) | clean, no reports |
+| Orin driver (host stub) | `test_graph_tpl.c`: real `ga10b_dev.c` + `ga10b_compute.c` + cubin/QMD builders, recording stubs for bring-up/DMA/queue — asserts template cb0 head, exactly-two-field QMD patch, **one doorbell per exec** (`submit == 1`, per-node launch == 0), param-window overlay, bad kernel index, params-size mismatch, queue-full retry | **PASS** (also under ASan + UBSan) |
+| Orin MMIO side | `check_graph_doorbell` in `test_integration.c` (defer-doorbell queueing + single submit at the register level) | present, **firmware-gated** (SKIPs without the signed blobs) |
+| 8gen3 board (real device) | graph suite 185 PASS; M0 46 PASS (JSON receipt: `backend=sim`, `machine=aarch64`); `kuda_vec_add` rc=0 on the real Adreno GPU; `kuda_graph_notsup` rc=0 (degradation + capture isolation + post-capture GPU correctness) | **all green** |
+
+Honest scope note: the Orin graph batch path is verified at driver level
+on the host (what the driver writes and how often it rings); the
+register-level integration check needs the signed firmware set. The
+8gen3 BSP deliberately has no hardware graph submission yet — its
+verified behavior is the graceful `NOT_SUPPORTED` degradation.
+
+## 32.9 Trying it
+
+Host (no cross toolchain needed):
+
+```sh
+cd projects/kuda
+sh scripts/run_host_tests.sh              # M0 (46) + graph suite (185)
+KUDA_SANITIZE=1 sh scripts/run_host_tests.sh   # same, under ASan + UBSan
+```
+
+Orin driver-level stub test (from `hardwares/nvidia/orin.nano/system/libs/ga10b`;
+build command in the file's header comment):
+
+```sh
+/tmp/test_graph_tpl [cubin_path]          # defaults to projects/kuda vectorAdd
+```
+
+On the 8gen3 board (binaries deployed to `/bin`, fixtures in `/home/root`):
+
+```sh
+/bin/kuda_test_graph                      # 185 PASS / 0 FAIL
+/bin/kuda_test_m0 --module vectorAdd.cubin --fatbin vectorAdd.fatbin --kfatbin ops.kfatbin
+/bin/kuda_vec_add                         # real GPU numeric check, rc=0
+/bin/kuda_graph_notsup                    # degradation suite, rc=0
+```
+
+---
+
+Back to [28 KUDA: a CUDA-Compatible Compute Layer](28-kuda.md) for the
+core/BSP architecture this feature plugs into; the compiler side is
+[31 kudacc](31-kudacc.md) (untouched by graphs); unfamiliar abbreviations
+are in the [glossary](99-glossary.md).

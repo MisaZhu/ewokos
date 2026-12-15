@@ -32,6 +32,7 @@ Every code reference below points at a real file:
 | Module loading & function query | [`projects/kuda/libs/kuda/src/module.c`](../../projects/kuda/libs/kuda/src/module.c) |
 | Launch validation & parameter packing | [`projects/kuda/libs/kuda/src/launch.c`](../../projects/kuda/libs/kuda/src/launch.c) |
 | Memory / streams / occupancy wrappers | [`mem.c`](../../projects/kuda/libs/kuda/src/mem.c), [`stream.c`](../../projects/kuda/libs/kuda/src/stream.c), [`occupancy.c`](../../projects/kuda/libs/kuda/src/occupancy.c) |
+| CUDA-compatible graphs (build, capture, instantiate, replay) | [`projects/kuda/libs/kuda/src/graph.c`](../../projects/kuda/libs/kuda/src/graph.c) — dedicated chapter [32](32-kuda-graph.md) |
 | Built-in CPU simulation backend | [`projects/kuda/libs/kuda/src/backend_sim.c`](../../projects/kuda/libs/kuda/src/backend_sim.c) |
 | Sim module descriptor format | [`projects/kuda/libs/kuda/include/kuda_sim.h`](../../projects/kuda/libs/kuda/include/kuda_sim.h) |
 | Weak BSP fallbacks | [`projects/kuda/libs/kuda/src/bsp_default.c`](../../projects/kuda/libs/kuda/src/bsp_default.c) |
@@ -59,6 +60,7 @@ the **M0 subset**:
 | Launch | `kuLaunchKernel` (both `kernelParams` and `extra` forms) |
 | Streams / events | create/destroy/synchronize/query, `kuStreamWaitEvent`, `kuEventRecord/ElapsedTime` |
 | Occupancy | `kuOccupancyMaxActiveBlocksPerMultiprocessor[WithFlags]`, `kuOccupancyMaxPotentialBlockSize[WithFlags]` |
+| Graphs | `kuGraphCreate/Destroy/AddKernelNode/AddEmptyNode/AddDependencies/GetNodes/KernelNodeSetParams/Instantiate/ExecDestroy/Launch`, `kuStreamBeginCapture/EndCapture/IsCapturing/GetCaptureInfo` — see [32 KUDA Graphs](32-kuda-graph.md) |
 | Errors | `kuGetErrorString`, `kuGetErrorName` |
 
 Plain-name aliases (`#define kuMemAlloc kuMemAlloc_v2`, ...) match NVIDIA's
@@ -67,7 +69,11 @@ header, so existing driver-API sources need only the prefix rename.
 **Deliberately not implemented** (documented in the header): PTX JIT
 (compile offline with the in-house `kudacc` or `nvcc -cubin`),
 arrays/textures, graphics interop,
-unified/managed memory, IPC handles, CUDA graphs.
+unified/managed memory, IPC handles.
+CUDA graphs **are implemented** — the full `cuGraph*` driver-API surface
+plus stream capture, with honest `NOT_SUPPORTED` degradation on backends
+without a graph path; see the dedicated chapter
+[32 KUDA Graphs](32-kuda-graph.md).
 
 The in-house replacement, kudacc, is well past the starting line (see 28.8
 and [31 kudacc](31-kudacc.md)): on GA10B (Orin Nano) its compiled operator
@@ -264,17 +270,22 @@ implementation, not hardware peak claims — the quantized GEMV kernels run
 at 42–45 GB/s against the 46.69 GB/s streaming reference, and the remaining
 per-step gap is itemized there.
 
-## 28.6 GA10B: shared cubin/QMD machinery
+## 28.6 GA10B: shared cubin/QMD machinery and the Orin KUDA BSP
 
-On Orin Nano the KUDA story is currently the **M1 compute path** rather
-than a KUDA BSP: `ga10b_compute.c` parses real nvcc sm_87 cubins and builds
-QMD v3.0 launches with the host-tested cubin parser and QMD builder from
+`ga10b_compute.c` parses real nvcc sm_87 cubins and builds QMD v3.0
+launches with the host-tested cubin parser and QMD builder from
 `projects/kuda` (its header comment names `libs/kuda/src/cubin.c`,
 `qmd.c`), sharing the cbank0 parameter-window convention (`param_base`
 0x160) that the KUDA core also uses. `vectorAdd` is board-verified
-([27.5](27-gpu.md)). A GA10B `libkudabsp.a` would plug into the same vtable
-without touching the core; until then, KUDA apps on Orin run on the CPU
-simulator, and on any machine without a BSP at all.
+([27.5](27-gpu.md)).
+
+On Orin Nano this machinery is now wrapped by a real **KUDA BSP**
+([`hardwares/nvidia/orin.nano/system/libs/kuda/src/backend.c`](../../hardwares/nvidia/orin.nano/system/libs/kuda/src/backend.c)):
+it fills the same backend vtable as the Adreno BSP over the `ga10b`
+driver, including the graph callbacks — instantiation pre-builds QMD
+templates per node and a graph exec replays the whole batch with one
+doorbell ([32.6](32-kuda-graph.md)). On machines without any BSP, KUDA
+apps still run on the built-in CPU simulator.
 
 ## 28.7 Trying it
 
@@ -394,5 +405,6 @@ architecture (with diagrams) and its current development/verification status.
 ---
 
 Back to [27 GPU Support Across the Mainstream Platforms](27-gpu.md) for the
-graphics side of the same stack; unfamiliar abbreviations are in the
-[glossary](99-glossary.md).
+graphics side of the same stack; the CUDA-compatible graph feature has its
+own chapter, [32 KUDA Graphs](32-kuda-graph.md); unfamiliar abbreviations
+are in the [glossary](99-glossary.md).

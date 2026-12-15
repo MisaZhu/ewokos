@@ -55,7 +55,7 @@ Part 4  The full system (graphics → building images → flashing real hardware
    │
 Part 5  The ewokos library series (ecosystem overview → libc → common libs → extra libs → dlopen)
    │
-Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer → PyTorch on KUDA → vLLM serving on KUDA)
+Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer → PyTorch on KUDA → vLLM serving on KUDA → the in-house kudacc compiler → KUDA graphs)
 ```
 
 ## Table of Contents
@@ -118,8 +118,10 @@ wonder "which library do I use for X", look here.
 The graphics stack of [13](13-graphics.md) goes deeper here: how one user-space
 stack drives four real GPU families, how a CUDA-compatible compute layer
 runs LLM inference on a phone-class GPU, how a PyTorch-compatible torch
-subset brings framework-level inference to the same layer, and how an
-in-house compiler turns one CUDA source into binaries for two GPU families.
+subset brings framework-level inference to the same layer, how an
+in-house compiler turns one CUDA source into binaries for two GPU families,
+and how CUDA-compatible graphs orchestrate whole launch batches with one
+doorbell.
 
 | Chapter | Contents | Source |
 |------|------|----------|
@@ -128,6 +130,7 @@ in-house compiler turns one CUDA source into binaries for two GPU families.
 | [29 PyTorch on KUDA: An Inference-First torch Subset](29-pytorch.md) | **Milestone**: the `torch`/`torch.nn` inference surface (libtorch.a C core + static `_torch` builtin + pure-Python package) dispatching through KUDA on the CPython 3.12 port; host-master tensors, npz save/load, weights-only Q4_K/Q6_K dtypes, deviations from upstream; build/run and the 83-assertion C selftest + 23-case guest suite | `projects/PyTorch/`, `projects/python/3.12/` |
 | [30 vLLM on KUDA: A vLLM-Compatible Serving Subset](30-vllm.md) | **Milestone**: the vLLM serving surface (`LLM`/`SamplingParams` offline API, continuous-batching engine with paged KV blocks + CoW + prefix caching, GGUF/HF/npz loading, OpenAI-compatible HTTP server with SSE) in pure Python over the torch subset; build/run and the 59-test host/guest suites + 13-check OpenAI protocol test | `projects/vLLM/` |
 | [31 kudacc: A Fully In-House, Cross-Platform CUDA Compiler](31-kudacc.md) | **In development, GA10B board-verified**: one CUDA source → sm_87 cubin + Adreno 690 q8b through an in-house frontend (`kfe`) → GLSL ES 3.10 + `kmeta` sidecar → two backends → `kfatbin`; the unified-compilation architecture, one parameter ABI for both targets, gridDim/blockDim without a format bump, what "fully in-house" honestly means; build/test, the GA10B board-verified bit-exact operator parity (~19 tok/s LLM) vs the still hardware-gated q8b side, and the kcaps capability-declaration / fail-closed coverage design | `projects/kudacc/`, `projects/kuda/libs/kuda/src/kfatbin.h` |
+| [32 KUDA Graphs: CUDA-Compatible Launch Orchestration](32-kuda-graph.md) | The CUDA-graph surface on top of M0: the `CUgraph`/`CUgraphExec`/`CUgraphNode` object model, explicit build with parameter snapshots and cycle refusal, stream capture at the single launch entry with event fork/join, instantiation pre-building GA10B QMD templates for one-doorbell batch replay, honest `NOT_SUPPORTED` degradation on backends without a graph path; host + sanitizer + 8gen3 board verification | `projects/kuda/libs/kuda/src/graph.c`, `hardwares/nvidia/orin.nano/system/libs/{kuda,ga10b}/` |
 
 ### Appendix
 
