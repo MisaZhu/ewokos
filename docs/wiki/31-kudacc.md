@@ -705,6 +705,48 @@ so it is not a shortcut without extending it.
 the delivery product stays at the verified `e5aa11d5`. The infrastructure is committed and tested; the
 ledger entries stay `diverge:fp64` because a ledger `emit` requires board acceptance.
 
+### P2 fp64: dynamic bisection isolates the fault to DADD alone (2026-12-16)
+
+Added five isolation kernels to `tests/opseq/accprobe.cu` and ran them through the existing
+`accprobe` mode, which already computes a `double` CPU reference. This replaces guesswork with a
+ladder where each rung adds exactly one feature:
+
+| probe | what it exercises | result |
+|---|---|---|
+| `p_dbl_cst` | `double a = 3.5; y = (float)a` | 3.5 -- but **fully constant-folded, zero fp64 ops**, so it proves nothing |
+| `p_dbl_rt` | float -> double -> float, **2 real F2F** | **4294967.0, exact** |
+| `p_dbl_one` | `a = 0.0; a += (double)w[0]` -- one DADD, no loop | **0** (want 4294967) |
+| `p_dbl_seed` | `a = 1.0; a += (double)w[0]` -- seeded | **0** (want 4294968) |
+| `p_dbl_add` | the loop/phi form route_topk uses | **0** |
+| `p_dbl_fma` | adds DMUL | **hangs the GPU** (`sem timeout`, `sm1_pc`) |
+
+Always check the emitted opcodes before trusting a probe: `p_dbl_cst` looked like a pass but the
+compiler folded the whole thing to a float store. `p_dbl_rt` is the one that genuinely proves the
+conversions, and it does -- **both F2F directions and the 64-bit register pairs are correct**, so the
+earlier phi/mov fix was real and necessary.
+
+The fault is the **fp64 ALU family**: DADD writes zero regardless of operands (the seeded probe rules
+out "no-op", which would leave 1.0). **Expressing the add as `DFMA(v, 1.0, acc)` also yields zero**, so
+this is not a DADD-specific opcode-identity error -- it is common to the 0x02x fp64 ALU ops, while
+F2F (0x110) works. DMUL separately hangs.
+
+**A wrong hypothesis worth recording so it is not repeated.** Assuming the hardware read the second
+operand from src1, I moved it there; the result stayed 0. Reading a *real* nvcc DADD word verbatim
+settled it: `0e0e7229 00000000 0000000c 001ece00` -- operand b is in **w2 (src2)**, and our encoder
+reproduces w0/w1/w2 **bit-for-bit**, differing only in w3 (scheduling). The earlier "bit-exact" claim
+was against a word I had reconstructed myself, which is why the src1 form also passed it; the
+comparison is now against the artifact directly.
+
+So the encoding is right and the conversions are right, yet the ALU result is zero. The remaining
+suspects are the **operand registers' contents at issue time** (something the static dump is not
+showing) or a functional field outside w0-w2. The next step is to make the probe **store the raw
+halves** of the accumulator so the actual bits are visible, rather than inferring them from a float
+that rounds to zero. Both experiments were reverted; the product rebuilds byte-identical to
+`e5aa11d5`.
+
+The probes are kept in `accprobe.cu` and ordered **before** the float cases, because `p_dbl_fma`'s
+hang otherwise kills every later probe in the run.
+
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
 64-bit load/store types); F2F for the double<->float conversions at the kernel boundary; then stop
