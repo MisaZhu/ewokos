@@ -5004,6 +5004,955 @@ pre-pass), not lazily at a use. Reverted.
 get the promoted arrays into registers/local (the 3.9x), and hoist repeated constants in a prologue
 (the MOV excess). Both are bounded compiler features with measured targets.
 
+### 8.66 Two register "wins" that were unsound: `c->used[]` is stale during emission (2026-12-16)
+
+**nvcc reference re-measured on the identical `repeat` case: 98.44 tok/s** (26 prompt tok, 64 gen tok,
+prefill 242 ms, decode 640 ms, finish=length). Ours 49.27 (prefill 499 / decode 1279). The gap is a
+**uniform 2.0x on both prefill and decode**, so it is systematic, not one kernel. The 100 tok/s target
+is essentially nvcc's level and is reachable.
+
+Register counts read from the cubin `.text.<kernel>` section header (`sh_info` high byte):
+
+| kernel | ours | nvcc | shared B | blocks/SM |
+|---|---|---|---|---|
+| q4k_ffn_an | 88 | 60 | 16960 | regs limit to 1 (shared allows 2) |
+| q4k_gemvr | 96 | 60 | 35072 | **shared** limits to 1 |
+| q6k_gemvr | 112 | 76 | 41480 | **shared** limits to 1 |
+| q4k_gemvc8r | 144 | 109 | 35072 | shared limits to 1 (block 256) |
+| attention_decode_gqa3 | 80 | 72 | 512 | regs limit to 1 |
+
+**Occupancy is a per-kernel question.** The earlier "occupancy is not the bottleneck" finding came from
+lm_head, whose shared pins it to one block regardless of registers. `q4k_ffn_an` is different: shared
+16960 B allows 2 blocks/SM, and 512 x 88 = 45056 fits only one while 512 x 64 = 32768 fits two. So for
+ffn_an (and gqa3) registers *are* the limiter and we run at half nvcc's resident warps. For
+q4k_gemvr / q6k_gemvr / c8r, shared is the limiter and **nvcc is also at one block/SM** -- occupancy is
+genuinely not their difference. Judge shared and registers together, never either alone.
+
+**Two allocation changes looked like wins and were not.** Both moved an emission-time allocation into
+the register scan:
+
+1. base-pair cache: allocate through `alloc_run` instead of always above `c->max_reg` -- measured
+   -16 registers on every kernel (ffn_an 88 -> 72, gemvr 96 -> 80, q6k 112 -> 96, c8r 144 -> 128).
+2. IMMA fragment window: place it lazily at the first IMMA by scanning for a free run, instead of
+   reserving it inside `first_alloc` below every SSA value -- a further -8 (ffn_an 72 -> **64**,
+   gqa3 -> 64).
+
+**Both are unsound and were reverted.** `assign_registers` pre-assigns registers for *all* defs in one
+linear scan over sorted live intervals, freeing `c->used[]` as each interval ends. By the time
+emission runs, `c->used[]` reflects only the tail of that scan -- most registers read as free even
+though they belong to defs that emission will still write. Any emission-time `alloc_run` /
+`used[]` scan therefore lands on top of live SSA values. The board proved it: opseq collapsed to
+**1 OK / 0 FAIL / 101 SKIP** with `sync rc=709` from the fifth case onward. The register numbers were
+real; the products were corrupt. **Never allocate from `c->used[]` during emission** -- either reserve
+before `assign_registers` (as `first_alloc` and the old `max_reg`-relative bp allocation correctly do)
+or extend the interval model so the scan sees the whole live range.
+
+`bp_cap` 8 -> 4 gave identical register counts and a larger product in both variants, so capacity is
+not the register driver.
+
+**Other closures this round** (each with opseq 87 OK / 6 pre-existing FAIL / 7 SKIP and dialog
+`text same` unless noted):
+
+- `s_reg` returns `NV_ONE_REG` for the constant 1 (the prologue already materialises it for the
+  IMAD.WIDE multiplier): gqa3 4451 -> 4096 instr, MOV 777 -> 614. repeat 49.31 / long 45.70 --
+  **throughput-neutral**, kept as a code-size win.
+- Independent-issue floor 2 -> 1 in `nv_retime_straight`: 574 instructions at delay 2 become 476 at
+  delay 1, static stall -447. repeat 49.27 / long 45.70 -- **neutral**. **Kept**; together with the
+  above it shows static stall is not the runtime metric for these kernels.
+- **2-word (LDG.64) global load merge at 8-byte alignment** reproduces nvcc's exact `LDG.64 x 16`
+  pattern in ffn_an and costs **-14%** (49.27 -> 42.34). Reverted. This matches the earlier closure:
+  wide loads need aligned consecutive register runs, which constrains the allocator and reduces the
+  number of independent loads that can overlap.
+- **NIR-level load hoisting** raised static stall in all 20 kernels it touched (c8r 18296 -> 18703).
+  Reverted. Implementation note: `nir_builder_instr_insert` re-runs `add_defs_uses` and duplicates
+  every use-list entry; moving an instruction within a block needs raw `exec_node` relinking.
+- `(x + C) & M -> (x & M) + C` mask commute: no change in ffn_an, +71 KB elsewhere. Reverted.
+- Constant-set division distribution: never fires -- the runtime divisors are kernel-parameter
+  intrinsics, not constant selects. Reverted.
+- Source-level unroll-by-2 of ffn_an's runtime `b` loop: our instr 1627 -> 3351, LDG 39 -> 111, while
+  nvcc's kernel has **41 LDG total**. nvcc is *not* unrolled, it is wider (528 B/thread vs our 240 at
+  the same instruction count). Reverted. The frontend has no `#pragma unroll`; a macro body declaring
+  a local that shadows the loop index breaks kfe scoping (`s107 undeclared`).
+- SEG 32 -> 16 for q6k_gemvr halves shared 41480 -> 20744 but registers (88) still pin it to one
+  block/SM, and nvcc is also one block there. Reverted.
+- Boolean mask round trip: 48 of ffn_an's 94 SELs are `SEL Rd, RZ, 0xffffffff, P0` mask
+  materialisation against ~2 in nvcc. A NIR fold of `ine/ieq(mask, 0)` never fires -- the round trip
+  lives in `b32csel` conditions and needs an emission-level "condition-only" analysis to skip
+  `bool_from_pred`. Not attempted further.
+
+
+**Launch-geometry sweep (verified product `fa2a8aad`, same boot cycle, `repeat`):** baseline 49.29
+tok/s; `KUDA_GEMV_WARPS=128` 49.34 (neutral -- N=2048 already gives 128 warps); **64 -> 34.82 (-29%)**;
+**32 -> 20.90 (-58%)**. The loss tracks SM coverage: with block 512, cap 64 gives grid 4 and cap 32
+gives grid 2, so half / three quarters of the SMs idle. Fewer warps each walking more row groups does
+**not** pay for the lost parallelism -- the amortisation direction is refuted in the cap-only form.
+Resident warps are fixed by `warps = N/rpw` with `rpw=16` locked by the IMMA m16n8k64 M=16 row shape,
+so resources are not what caps occupancy here; the grid is.
+
+**Block size is irrelevant; only total warps matters.** Re-run with the block knob actually applied
+(the first sweep's `set -- $CB` did not word-split under zsh, so all four runs used block 512):
+cap 128 / block 256 -> **49.35**, cap 64 / block 256 -> **34.82**, cap 64 / block 128 -> **34.83**,
+cap 32 / block 128 -> **20.89**. Identical to the block-512 numbers at the same cap. Throughput is a
+function of warp count alone -- 128 warps 49.3, 64 warps 34.8, 32 warps 20.9 -- so the kernel is
+latency-bound per warp and the launch geometry lever is fully closed.
+
+### 8.67 Nested-ternary pointer lowering is necessary but not sufficient: c8r2 hangs (2026-12-16)
+
+`q4k_gemvc8r2` (opt-in int16-activation prefill, `LLM_Q4K_I16`) was declined `pointer_model` because
+`eindex` only handled a *single-level* ternary of local-array pointers, while the kernel uses
+`v = (n & 1) ? ((n >> 2) ? od1 : od0) : ((n >> 2) ? ev1 : ev0)`. Adding recursive handling
+(`larr_sel_ok` + `emit_larr_sel`) makes it emit, and the generated GLSL is correct:
+`((s61 & 1) != 0) ? (((s61 >> 2) != 0) ? s55[0] : s53[0]) : ...`.
+
+**But the emitted kernel hangs**: `ga10b: sem timeout want=629 got=628 last=q4k_gemvc8r2`, and the
+broken context cascades -- opseq fell to 77 OK / 6 FAIL / **19 SKIP**. Emitting is not the same as
+working. Reverted the frontend change, the ledger entry (back to `decline:pointer_model`) and the two
+opseq cases; the product returned to md5 `fa2a8aad73f1fb869f6405af795b3eb0` with 87 OK / 6 FAIL /
+7 SKIP.
+
+**Lesson for the coverage gate**: a ledger `emit` is only justified after the kernel passes opseq, not
+after the frontend stops declining it. The nested-ternary lowering itself is a genuine capability gap
+worth keeping, but it must land together with a diagnosis of the c8r2 hang (likely barrier divergence
+around the promoted private arrays), not ahead of it.
+
+### 8.68 Clean queue-timestamp profile of the verified product (2026-12-16)
+
+`devcmd /dev/gpu prof on|reset|dump`, `--prompt Count --ctx 512 --tokens 32 --ignore-eos`, no `--prof`
+(its per-launch sync inflates small kernels and times out the harness). Product
+`fa2a8aad73f1fb869f6405af795b3eb0`, **3244 launches, 812662 us** (submit 57700, drain wait 747348),
+GPU release span 847268 us, timestamp errors 0.
+
+| kernel | calls | total us | avg us | share |
+|---|---|---|---|---|
+| q4k_ffn_an | 512 | 217801 | 425.4 | 26.8% |
+| q6k_gemvr | 288 | 216108 | 750.4 | 26.6% |
+| q4k_gemvr | 768 | 90323 | 117.6 | 11.1% |
+| q4k_gemvc8r | 96 | 89613 | 933.5 | 11.0% |
+| q6k_rowr | 41 | 56103 | 1368.4 | 6.9% |
+| q4k_gemv3r_rope_an | 256 | 42582 | 166.3 | 5.2% |
+| q4q6k_gemv3r_rope_an | 224 | 42419 | 189.4 | 5.2% |
+| attention_decode_gqa3 | 672 | 27052 | 40.3 | 3.3% |
+| q4k_gemv2r | 96 | 26892 | 280.1 | 3.3% |
+
+`q4k_ffn_an` reads gate+up for one layer: 2 x 8192 rows x 8 q4_K blocks x 144 B = 18.87 MB per call,
+so 425.4 us is **44.4 GB/s** against the ~97 GB/s ceiling this board shows on lm_head (92.45). We are
+at 46% of achievable bandwidth on the largest kernel; nvcc's 212 us on the same shape is ~89 GB/s,
+i.e. at the ceiling. The gap is therefore loads-in-flight, not bytes moved.
+
+Note the outliers: q6k_rowr max 5.32 ms against avg 1.37 ms, q4k_gemvc8r max 7.26 ms against avg
+0.93 ms. Those tails are interference, not kernel cost -- use the average and the histogram, not max.
+
+**Harness note**: a board test's failure markers must be scoped to the test command's output window.
+Applying them to the boot window aborts on benign UEFI lines (`Rail: MEMIO rail config not found`,
+`vrmon node not found`); the first profile attempt died exactly that way.
+
+### 8.69 Definitive per-kernel gap: same 3244 launches, 2.06x total (2026-12-16)
+
+Both products profiled with `devcmd /dev/gpu prof` on the identical case (`--prompt Count --ctx 512
+--tokens 32 --ignore-eos`), same engine, same launch count. **Ours 812662 us, nvcc 394374 us = 2.06x.**
+
+| kernel | calls | ours avg us | nvcc avg us | ratio | gap us | share of gap |
+|---|---|---|---|---|---|---|
+| q4k_ffn_an | 512 | 425.4 | 212.5 | 2.00x | 109004 | 26% |
+| q6k_gemvr | 288 | 750.4 | 392.0 | 1.91x | 103220 | 25% |
+| q4k_gemvc8r | 96 | 933.5 | 251.2 | 3.72x | 65501 | 16% |
+| q4k_gemvr | 768 | 117.6 | 67.0 | 1.75x | 38833 | 9% |
+| q4k_gemv3r_rope_an | 256 | 166.3 | 58.7 | 2.83x | 27554 | 7% |
+| q4q6k_gemv3r_rope_an | 224 | 189.4 | 67.7 | 2.80x | 27265 | 7% |
+| attention_decode_gqa3 | 672 | 40.3 | 17.5 | 2.30x | 15288 | 4% |
+| q4k_gemv2r | 96 | 280.1 | 123.6 | 2.27x | 15026 | 4% |
+| q6k_gemvc8r | 16 | 1033.7 | 289.3 | 3.57x | 11911 | 3% |
+| rope_qk | 32 | 207.1 | 13.1 | **15.8x** | 6208 | 1.5% |
+| q6k_rowr | 41 | 1368.4 | 1633.0 | **0.84x** | -6851 | we are faster |
+
+The top four are **76% of the gap**. The big decode kernels cluster at ~2x; the fused/c8r prefill
+variants are worse (2.8-3.7x). `rope_qk` at 15.8x is a structural outlier worth its own look, but it
+is only 1.5% of the gap. `q6k_rowr` is the one kernel where we beat nvcc.
+
+**Bandwidth check on the largest kernel**: q4k_ffn_an moves 18.87 MB/call, so 425.4 us = 44.4 GB/s
+against nvcc's 212.5 us = 88.8 GB/s and a ~97 GB/s board ceiling. nvcc is at the ceiling; we are at
+46%. The gap is loads-in-flight, and `maxLDGrun` is **2** in ffn_an and q6k_gemvr (4 in q4k_gemvr)
+because IMMA is outside the scheduler's movable set and truncates every run.
+
+**Address-cone hoisting tried and reverted.** Moving each load together with its transitive address
+cone (the refinement the earlier "hoisting is ineffective" note calls for) required three fixes just
+to build: the use-check must run *after* the cone is complete (mutual members otherwise reject each
+other), the insertion anchor must not itself be a cone member (moving it detaches the node later
+inserts are relative to -- this crashed the backend), and shared addresses must be allowed to feed
+several loads. With all three, ffn_an and q6k_gemvr were **byte-identical** (the pass does not fire
+there) and q4k_gemvr got worse (maxLDGrun 4 -> 2, stall 5900 -> 5970). Reverted.
+
+Also reverted as neutral: cross-block base-pair reuse gated on dominance (only -2 IMAD.WIDE in one
+kernel -- the computing block rarely dominates the reuse site), and `((X+C)+Y) -> ((X+Y)+C)` constant
+rotation (q6k IMAD.WIDE 53 -> 49, IADD3 291 -> 280, but c8r IADD3 690 -> 779 and stall up).
+
+### 8.70 The remaining lever, specified: schedule the IMMA+NOP group as one unit (2026-12-16)
+
+Everything cheap is now closed by measurement (8.66-8.69). The gap is loads-in-flight, and the reason
+is structural: `s2class` returns -1 for IMMA (0x037) and for NOP, so **every IMMA and every one of its
+five padding NOPs splits the scheduler's run**. `maxLDGrun` is 2 in ffn_an and q6k_gemvr. nvcc issues
+all eight `uint2` reads of a q4_K block before the first IMMA; we cannot express that order at all.
+
+**Why IMMA is different from SHFL.** Three attempts to let instructions cross SHFL failed (87 -> 43 ->
+25 OK) because SHFL is *cross-lane communication* and warp-collective timing in masked regions is not
+modelled. IMMA is not communication: it reads per-lane A/B fragments and writes per-lane D. Reordering
+around it changes only timing, not which lanes contribute -- **provided the region is convergent**.
+
+**Design** (not yet implemented):
+1. Precompute groups: each IMMA plus its five delay-15 NOPs is one indivisible unit of 6 instructions
+   (the padding exists because IMMA's 82-cycle result latency exceeds the 4-bit delay field; splitting
+   it breaks the latency coverage, so the group must move whole).
+2. Compute BSSY/BSYNC nesting depth over the instruction stream. Only admit a group into the movable
+   set when its whole run is at depth 0 and contains no guard-predicated instruction -- that is the
+   convergent, full-warp condition.
+3. Give the unit class 3 with `s2sets` = union of member reads/writes (NOPs contribute none), result
+   ready at issue + 82. Schedule units, then expand back to instructions before `s2retime`.
+4. Loads keep the +20000 priority, so they batch ahead of the tensor units exactly as nvcc does.
+
+**Risk to respect**: the run cap (96) now counts units, not instructions, so a run spans more code;
+`nv_retime_straight` and the run-exit live-out coverage must run after expansion. The SHFL failures
+show that getting the convergence condition wrong produces large-scale numerical loss, not a hang,
+so opseq must be checked per kernel, not just by total.
+
+**Implemented and measured -- refuted (2026-12-16).** Both forms were built and measured:
+
+- *Fixed-slot anchors* (group keeps its original indices, loads schedule around it, deadline-aware
+  placement so feeders land before their group): `maxLDGrun` unchanged at 2, static stall **up** in
+  every kernel (ffn_an 5931 -> 6575, q6k 6392 -> 7327, q4k_gemvr 5900 -> 6357). Keeping the first IMMA
+  at its original slot leaves no room before it for the later loads -- the group has to *move*.
+- *Movable units* (group is one scheduling unit, expanded back before retiming; `s2retime` extended
+  with a fixed mask so the padding keeps its spacing and IMMA models 82 cycles): same result --
+  windows unchanged, stall up (ffn_an 6631, q6k 7327). Reverted.
+
+**The MLP diagnosis needs qualification.** Counting loads issued before the first tensor op, rather
+than consecutive LDGs: q4k_ffn_an 9 (nvcc 28), but **q6k_gemvr 48 against nvcc's 26** -- q6k already
+has *more* loads in flight than nvcc and is still 1.91x slower. So loads-in-flight is not q6k's
+constraint, and `maxLDGrun` is the wrong metric in the first place (address arithmetic between two
+loads breaks the consecutive run without reducing overlap).
+
+What separates q6k from nvcc is the **number of distinct 64-bit base computations**: 53 IMAD.WIDE
+against 16, each paying 13 cycles plus a 6-cycle high-half IADD3, with 192 of its 291 IADD3 sitting
+within six instructions of a memory op. nvcc reaches one base plus LDG immediates; we rebuild a base
+per access because the peeled base is a different NIR def each time. That is address-chain *depth and
+repetition*, not flight count -- consistent with the earlier finding that decode throughput tracks
+address dependency depth rather than instruction count or bytes moved.
+
+**Base-pair count: the operand-order probe (2026-12-16).** Instrumenting the base-pair cache per kernel
+showed the shape of the problem exactly: **q6k_gemvr 140 accesses / 122 distinct bases, almost all with
+`imm=0`** -- peel extracts nothing, so every access rebuilds a 64-bit base. q4k_ffn_an 39 / 22, where
+the eight `uint2` loads each carry their own base instead of one base plus offsets 0/512/1024/1536.
+
+Both peephole rules that expose a buried constant (`(x+C)*K -> x*K+C*K` and
+`(X+c)&~3 -> (X&~3)+c`) only probed `src[1]` of the inner iadd, and NIR's operand order is not
+canonical. Probing both sides:
+
+- **Distribution rule, both orders: safe but neutral for decode.** opseq 87 OK / 6 FAIL / 7 SKIP,
+  host gates green. It changes 9 kernels by -1..-22 instructions, but **q4k_ffn_an, q6k_gemvr and
+  q4k_gemvr are byte-identical**, so decode cannot move. Relaxed further (drop the single-use guard,
+  letting CSE unify the duplicated adds): +1 instruction and +225 stall in q6k, no base-pair change.
+  Both reverted.
+- **Mask rule, constant on `src[0]`: real reduction but UNSOUND.** q6k IMAD.WIDE 53 -> 43,
+  q4k_gemvr 30 -> 23, product 11 KB smaller -- and opseq collapses to **68 OK / 25 FAIL**, structural
+  address errors across the q4k GEMV family (`maxrel=1`, maxULP ~1e8, differing from byte 0). Adding a
+  single-use guard on the addend produces a **byte-identical product and the same failures**, so the
+  surviving cases already had one use: the rewrite itself is unsafe here, not a shared-addend
+  interaction. The identity is exact in 32-bit arithmetic, so the defect is downstream of the rewrite
+  (alignment provability feeding `merge_word_loads`, or `mark_peeled_dead` skipping an addend that is
+  still needed) and was not localized. Reverted; do not re-apply without finding that mechanism.
+
+**Cross-reference: MLP is a documented large redesign, not a scheduling patch.** The earlier
+investigation ("load register reuse and the FFMA accumulation chain WAR") already traced why loads do
+not serialize into runs: (1) load destination registers are reused, so consecutive loads carry
+WAR/WAW; (2) forbidding reuse among load intervals changes nothing because the results are consumed
+immediately and the intervals never coexist in `active[]`; (3) extending live ranges does separate the
+registers but `maxLDGrun` stays 2-3; (4) the real pin is that load destinations are *also read as
+sources by the serial FFMA accumulator chain*, so WAR holds each load behind that chain. Decoupling
+requires the accumulator and load destinations to share no registers -- essentially no reuse inside
+the window. A list scheduler plus extended intervals was built and **trapped on board** (71 OK /
+6 FAIL / 22 SKIP, `trapped addr=80000000`, llm 17.95 vs 19.04). And a portable build once reached
+`maxLDGrun` 9 with end-to-end 3.60 against a 3.67 baseline -- **neutral-to-negative**, so even
+succeeding may not pay.
+
+The IMMA-group attempt above is a partial approach to the same problem and failed consistently with
+that record. Treat MLP as requiring all three of "near-zero register reuse in the window + a complete
+implicit-operand model + emission-layer scheduling" together, and design a minimal isolation kernel
+that can verify MLP -> throughput on its own before investing further.
+
+**Session close (2026-12-16).** No change this round produced a confirmed throughput gain, so per the
+standing rule the code tree is returned to the pinned baseline: compiler and `llm.c` diffs empty,
+product rebuilt byte-identical to **`01080a08ba0f2d989d874841911b3fdc`** (2752272 B), the
+tensor+divshfl delivery artifact. The experimental record lives here, not in code.
+
+Verified at close on the rebuilt pinned artifact: opseq **87 OK / 6 FAIL / 7 SKIP** (the 6 are the
+known tolerance set), repeat **49.25 tok/s** (prefill 500 ms / decode 1279 ms), long **45.74 tok/s**
+(1000 tokens, decode 21839 ms), dialog `text same`, host gates green (scope / codegen / pack, coverage
+33/0, kcaps contract and profile agreement). nvcc on the identical repeat case: **98.44 tok/s**.
+
+**One more lever checked analytically and dropped before spending board time**: q6k's single `acc`
+FFMA chain is 8 blocks x 2 halves x 32 lanes = 512 serial adds, about 2048 cycles per row group at the
+4-cycle FFMA latency. A call is ~468750 cycles (750 us at ~625 MHz), so the chain is **0.4%** of the
+time -- splitting it into independent accumulators cannot move throughput. Recorded so the obvious
+"break the accumulator chain" idea is not tried on a false premise.
+
+What this round added is measurement, not speed: the definitive per-kernel gap on identical launch
+counts (8.69), the bandwidth accounting that puts ffn_an at 46% of achievable, the per-kernel
+occupancy rule (shared *and* registers together, 8.66), the base-pair instrumentation showing 122
+distinct bases for 140 q6k accesses, and the `c->used[]` emission-time constraint that invalidated two
+plausible register wins. Every lever tried is recorded with its mechanism and its numbers so the next
+round starts from the frontier rather than re-deriving it.
+
+### 8.71 LOP3 fusion works, is correct, and is *slower* -- instruction count is not the constraint (2026-12-16)
+
+The recalled attribution says the IADD3/LOP3/SHF excess is **dequantisation bit math in the digit-table
+build**, not address arithmetic. Confirmed at the encoder: `nv_lop3` takes three sources plus a LUT, but
+every call site passed `nv_zero()` as the third -- the backend emitted one LOP3 per binary boolean op and
+never fused. The digit table is full of `(l & 0x0f0f0f0f) | ((hh<<4) & 0xf0f0f0f0)`, which is a *single*
+LOP3 with the mask as third input.
+
+Added a `lop3` intrinsic to the vendored NIR (same pattern as the existing `imma`/`prmt`/`ffma`) and a
+peephole folding four shapes. **Two encoding traps, both found by parity failure:**
+
+1. An immediate in the **third** source makes `encode_alu` swap src1/src2 (form 2), reordering the LUT
+   inputs. Pass the constant in src1 explicitly. First attempt: 61 OK / 32 FAIL.
+2. The LUT must be permuted for the constant-in-src1 order, i.e. index `a*4 + m*2 + b`, not
+   `a*4 + b*2 + m`. Correct table: `(a&m)|(b&~m)` 0xE2, `(a&m)|b` 0xEA, `(a|b)&m` 0xC8, `(a^b)&m` 0x48.
+   Using the unpermuted values gave 54 OK / 39 FAIL.
+
+With both fixed: **opseq 87 OK / 6 FAIL / 7 SKIP**, dialog `text same`, host gates green, product 76 KB
+smaller. Real reductions: q4k_gemvc8r LOP3 549 -> 421, gqa3 473 -> 361, ffn_an 304 -> 264,
+q4k_gemvr 261 -> 224.
+
+**And it is slower.** Single-pattern version: repeat 46.75 vs 49.25 baseline (**-5%**), long 45.91 vs
+45.74. Generalised: repeat **46.35 (-5.9%)**, long **43.20 (-5.6%)**. Both reverted; product back to
+`01080a08ba0f2d989d874841911b3fdc`.
+
+**Mechanism, and it generalises to every result this session.** These kernels are latency-bound, not
+issue-bound: ffn_an is ~265625 cycles/call against roughly 25600 cycles of issue work per wave -- about
+10x more latency than issue. Each removed ALU instruction also carried ~6 cycles of *incidental*
+spacing that let outstanding loads complete; 32 fusions remove ~384 cycles of that shadow. The
+scheduler's cycle model has **no load-latency term** (loads are tracked by scoreboard for correctness
+only), so it neither preserves nor deliberately creates that shadow. This matches the earlier recorded
+case where deleting two S2R instructions to save registers lost their incidental write-barrier coverage
+and cost throughput.
+
+⇒ **On this backend, reducing instruction count is not an optimisation.** The binding constraint is
+per-warp memory latency, and the frontier is a scheduler that models load latency and places independent
+work in its shadow -- not fewer instructions, fewer registers, or different launch geometry. Any future
+"this removes N instructions" proposal should be assumed neutral-to-negative until measured.
+
+### 8.72 CONFIRMED GAIN: the scheduler's load-consumer penalty window was 6 slots (2026-12-16)
+
+8.71 established that these kernels are latency-bound and that the scheduler's cycle model has no
+load-latency term. The tractable consequence: `nv_schedule_runs` penalises placing a consumer near its
+producer, but the window was **6 slots for every producer class**. An ALU result is ready in 6 cycles,
+so 6 slots is right for ALU -- and nowhere near right for a load, whose latency is ~400 cycles. Within
+6 slots the penalty never spans the load shadow, so the scheduler had no reason to fill that shadow
+with independent work.
+
+**Change**: widen the window to 64 slots for load producers only (`cls[p] == 2`), keeping 6 for ALU and
+predicate producers, with the penalty scaled to the window. Pure placement -- instruction count is
+unchanged (ffn_an 1627, q6k 1677, q4k_gemvr 1546), static stall essentially unchanged (+37 / +18 / +9).
+
+**Measured, all gates green** (product `9338388e6955a663f189320d5a34fb4d`):
+
+| case | pinned baseline | load window 64 | delta |
+|---|---|---|---|
+| repeat (64 tok) | 49.25 | **52.52** | **+6.6%** |
+| long (1000 tok) | 45.74 | **48.55** | **+6.1%** |
+| opseq | 87 OK / 6 FAIL / 7 SKIP | 87 OK / 6 FAIL / 7 SKIP | same set |
+| dialog | text same | text same | same |
+
+Window 32 and 96 produce a **byte-identical** product to 64: the penalty is monotonic in distance and
+all loads share the window, so the candidate argmax is unchanged across that range. What mattered was
+leaving 6, not the particular value.
+
+**Why this one worked when everything else did not.** Every other lever this session changed
+*instruction count* or *register count* or *launch geometry* -- none of which is the binding constraint.
+This one changes *where independent work sits relative to a load*, which is. It is the first change
+that attacks per-warp memory latency directly, and it is a two-line scoring change rather than a
+redesign.
+
+**Run cap 96 -> 192 is neutral** (arrays enlarged in step, opseq 87 OK): repeat 52.51, long 48.56 --
+identical to cap 96. The hot runs are already shorter than 96, so the wider window has all the room it
+needs. Reverted to 96. This agrees with the earlier independent closure of cap 96 -> 384.
+
+**Mechanism cross-check**: the recorded scheduling analysis states that independent work must sit
+*between* dependent instructions, not after them, and that critical-path priority lost 4.5% precisely
+because it clustered long chains together. Widening the load-consumer window does the opposite -- it
+pushes consumers apart and lets unrelated work fill the gap -- which is why it gains where priority
+reordering lost. The same record notes nvcc's advantage on the 79 inherent `SHF -> LOP3` two-step
+extractions is interleaving other work between the pair, blocked for us by run boundaries; the load
+window is the first lever that creates that interleaving inside a run.
+
+**Two refinements measured neutral, reverted.** Splitting the window by load kind (LDG 64, LDS 8, on
+the physical grounds that shared latency is ~30 cycles against global ~400): repeat 52.50, long 48.53 --
+same as the single 64. Raising the load placement priority 20000 -> 60000: **byte-identical product**,
+because with win 64 the penalty terms reach 64000 and already dominate the constant. The window value is
+likewise saturated (32/64/96 identical). The gain is from leaving 6, and it is at a local optimum.
+
+**Structural limit worth recording**: the run-length census is 1-2: 4238, 3-8: 4286, 9-32: 3085,
+33-96: 468, >96: 101. Runs of 1-2 are not scheduled at all, so a 64-slot window only bites in the few
+long runs -- which are evidently the hot ones, since it still gained 6.6%. Extending this further needs
+*longer runs*, i.e. crossing SHFL/IMMA/BAR boundaries, which is the separately closed direction.
+
+**Combination with the issue-floor change (2 -> 1 for independent instructions) is also neutral**:
+repeat 52.49, long 48.54, opseq 87 OK. Reverted; the floor stays 2.
+
+**Shipped state after this round**: `nv_sass.c` only, +10/-2 lines, product
+**`9338388e6955a663f189320d5a34fb4d`** (2752272 B). opseq 87 OK / 6 FAIL / 7 SKIP, dialog `text same`,
+host gates 189 checks green. **repeat 52.52 tok/s, long 48.55 tok/s** against the pinned baseline's
+49.25 / 45.74 and nvcc's 98.44.
+
+### 8.73 Run length is limited by opcodes wrongly treated as boundaries (2026-12-16)
+
+8.72's structural limit was that most runs are 1-8 instructions. Cause found: `s2class` returns -1 for
+many opcodes that are **not** real boundaries. In q4k_ffn_an alone: PRMT 48, I2F 21, FRND 16 -- pure
+per-lane ALU with no cross-lane effect, no memory and no control flow, each one chopping the dequant and
+expf chains into runs too short for the load shadow to be filled.
+
+Adding PRMT + F2I + I2F + FRND + S2R to the movable set as class 0 collapsed opseq to **1 OK / 99 SKIP**.
+Bisected one opcode at a time:
+
+| variant | opseq | throughput |
+|---|---|---|
+| PRMT only | 87 OK / 6 FAIL / 7 SKIP | 52.52 / 48.56 -- **exactly neutral** |
+| S2R only | **1 OK / 99 SKIP** | not run -- must stay a boundary |
+| F2I/I2F/FRND at class 0 (lat 6) | **83 OK / 10 FAIL** | 4 new numerical failures |
+
+**The conversion failures were a latency-model error, not an operand error.** Measuring nvcc's own
+producer->consumer elapsed cycles for F2I in q4k_ffn_an: **mode 17** (6 of 16 sites), then 15, 18 -- not
+the ALU 6. Giving F2I/I2F/FRND a dedicated class with latency 17 in both `s2retime` and
+`nv_retime_straight` restores **87 OK / 6 FAIL / 7 SKIP**.
+
+**Implementation trap worth recording**: adding the new cases by appending them under the existing
+`case 0x019: case 0x007:` label made *every* plain ALU opcode fall through to `return 4`, so MOV / IADD3
+/ LOP3 / SHF / SEL all got latency 17 and lost the `pc == 0` shortening -- opseq 0 OK / 99 SKIP. Case
+groups must be closed with their own `return` before starting a new one.
+
+**MUFU is also unsafe**: added at a conservative 13-cycle latency it gives **35 OK / 58 FAIL**. Its
+latency is variable and it is not a plain ALU op; it stays a boundary. Reverted.
+
+**Consolidated verified state after 8.72-8.73**: `nv_sass.c` only, +15/-3 lines, product
+**`6ab5edd3015c8665570e1885d7af050f`** (2752272 B). Two changes: the load-consumer penalty window
+(6 -> 64 for load producers) and F2I/I2F/FRND admitted to the movable set with a measured 17-cycle
+latency class.
+
+| case | pinned baseline | now | delta |
+|---|---|---|---|
+| repeat (64 tok) | 49.25 | **52.67** | **+6.9%** |
+| long (1000 tok) | 45.74 | **48.69** | **+6.4%** |
+
+opseq 87 OK / 6 FAIL / 7 SKIP, dialog `text same`, host gates 189 checks green. nvcc on the identical
+repeat case is 98.44.
+
+**Movable-set census so far**: PRMT safe but exactly neutral; F2I/I2F/FRND safe at 17 cycles and worth
++0.3%; S2R and MUFU unsafe at any latency tried and must remain boundaries. The remaining class -1
+opcodes are NOP (IMMA padding -- carries latency), STS/STG (memory ordering), SHFL/IMMA/BAR/branches
+(the documented hard boundaries).
+
+### 8.74 Load batching achieved by ranking address chains above loads (2026-12-16)
+
+The recorded blocker was that loads never serialise into runs: the greedy interleaves
+`addr/load/addr/load` because loads outrank the address ALU feeding them, so only one load is ever
+outstanding. The earlier attempt at this used a separate list scheduler plus extended live ranges and
+trapped on board.
+
+**Different mechanism, no new scheduler**: mark every ALU op that *transitively feeds a load address*
+(backward propagation over the run's register sets) and rank it **above** the load (+30000 vs +20000).
+All address chains then compute first and the loads issue back to back -- nvcc's order, without moving
+IMMA at all.
+
+Effect on `maxLDGrun`: **q6k_gemvr 2 -> 16, q4k_ffn_an 2 -> 4**, instruction count unchanged.
+
+**But it interacts with the movable conversions.** Combined with 8.73's F2I/I2F/FRND movability, opseq
+falls to **79 OK / 14 FAIL** (the four rope_an variants get worse, q6k_gemvc8r and q6k_c8r_norm newly
+fail). Two hypotheses tested and refuted:
+- scoreboard-pool overflow (16 loads against 6 write scoreboards): capping outstanding loads to 5, and
+  a hard cap of four consecutive loads, both leave it at 79 OK / 14 FAIL.
+- batching depth as such: same.
+
+**Isolated**: feed priority applied *without* the conversion movability gives **87 OK / 6 FAIL /
+7 SKIP**. So the 17-cycle conversion model is adequate at the placement distances the old priority
+produced, but not at the distances feed priority produces. The two changes are sound separately and
+unsafe together; ship feed priority alone unless the conversion latency is re-calibrated for the new
+distances.
+
+**Measured: the batching buys nothing.** feedbase (feed priority alone, conversions still boundaries):
+opseq **87 OK / 6 FAIL / 7 SKIP**, dialog `text same`, q6k maxLDGrun **16**, q4k_ffn_an 4, q6k static
+stall 7030 -> 6717. Throughput **52.63 / 48.65** against 52.67 / 48.69 without it -- identical within
+noise. Reverted.
+
+**This definitively refutes the loads-in-flight hypothesis.** The batching nvcc has was achieved
+(16 consecutive loads, parity intact) and throughput did not move. It confirms the older observation
+that a portable build reaching maxLDGrun 9 was neutral-to-negative end to end. `maxLDGrun` is therefore
+not a throughput predictor on this backend, and neither is static stall, instruction count, register
+count, or launch geometry -- every one of those has now been moved deliberately and measured.
+
+The 2x per-kernel gap against nvcc remains unexplained by any of these levers. What is established:
+same bytes moved per lane, same occupancy where shared binds, same launch counts, and now the same
+load batching. The remaining difference is inside the warp's execution and is not reached by any
+placement or counting change tried here.
+
+### 8.75 The register/occupancy difference on ffn_an is real but not reachable soundly (2026-12-16)
+
+`q4k_ffn_an` is the one kernel where occupancy genuinely differs: shared 16960 B allows 2 blocks/SM,
+our 88 registers allow 1, nvcc's 60 allows 2. Two sound attempts to close it, both measured and
+reverted:
+
+- **Source-level live-set split.** Halving the digit-table window (ev/od[4] over two halves, saving the
+  first-half words) leaves registers at **88, unchanged**: the frontend hoists all sixteen x loads up
+  front regardless of source structure, so the source cannot express the smaller live set. (The
+  pointer-cast form `((uint32_t*)&BT[...])[half]` is declined outright: `unsupported pointer
+  expression`.)
+- **Reserving base pairs before `assign_registers`.** Sound in the allocation-order sense, but it
+  reserves a contiguous block at the *bottom*, which shifts every SSA value up: registers **88 -> 104,
+  96 -> 112, 112 -> 128, 144 -> 160**. And it is still incorrect -- a reserved pair is written at the
+  first access and read at later ones, so a block reachable without passing that access reads garbage
+  (opseq 0 OK / 100 SKIP). Loop-variant bases cannot be hoisted to the entry block because their
+  operands are not ready there.
+
+The unsound `alloc_run` version gained registers precisely because it placed pairs in *holes* left by
+dead values mid-scan. Doing that soundly requires the pairs to be intervals in the allocator's live-range
+model, not a pre-reserved block -- the redesign noted in 8.66. Not attempted here.
+
+### 8.76 Corrected gap ranking, and the register peak is genuine (2026-12-16)
+
+**The per-kernel averages were distorted by interference.** `rope_qk`'s 5.7 ms max contributes 86% of
+its total, and `q6k_rowr` has 9 calls above 4 ms. Recomputing with `min x calls` -- the cleanest
+interference-free measure -- changes the ranking and one sign:
+
+| kernel | calls | ours min us | nvcc min us | ratio | share of gap |
+|---|---|---|---|---|---|
+| q4k_ffn_an | 512 | 422.9 | 209.9 | 2.01 | **40.5%** |
+| q6k_gemvr | 288 | 294.9 | 157.7 | 1.87 | 14.7% |
+| q4q6k_gemv3r_rope_an | 224 | 187.4 | 65.5 | 2.86 | 10.1% |
+| q4k_gemv3r_rope_an | 256 | 162.8 | 57.3 | 2.84 | 10.0% |
+| q4k_gemvr | 768 | 65.5 | 37.9 | 1.73 | 7.9% |
+| q4k_gemvc8r | 96 | 191.5 | 53.2 | 3.60 | 4.9% |
+| attention_decode_gqa3 | 672 | 28.7 | 9.2 | 3.11 | 4.9% |
+
+Corrections to earlier readings: `rope_qk` is **not** 15.8x slower (its real gap is 0.2% of the total,
+the average was one outlier), and `q6k_rowr` is **2.60x slower**, not faster -- the earlier "we beat
+nvcc here" was the same artifact. **q4k_ffn_an alone is 40.5% of the gap**, which makes its occupancy
+difference the single most valuable target.
+
+**And the register peak is genuine -- there are no holes.** Building a never-used register map from the
+allocator's intervals after the scan and placing base pairs only in registers no interval ever
+occupies leaves every kernel's register count **identical** (ffn_an 88, gemvr 96, q6k 112, c8r 144).
+The linear scan packs densely. This proves the earlier "-16 registers" was entirely corruption: the
+unsound placement put pairs in registers that *were* used, just not at that instant. Reverted.
+
+⇒ Reducing ffn_an's registers requires reducing its live set, and the frontend's hoisting of all
+sixteen digit-table x loads is what keeps that set large (8.75). That is the remaining frontier.
+
+**Peak live-set dump (ffn_an class, n=63)**: every interval in the peak set has its span ending at the
+same late index (2499), i.e. the peak is made of long-lived loop-carried values, not a transient burst
+of loads. Composition 61 single-component + 2 three-component. This matches the recorded attribution
+for q4k_gemvr (early-issued digit-table load results plus their address adds plus loop phis) and confirms
+the target is the frontend's load hoisting / the allocator's interval model, not a placement tweak.
+Diagnostic removed after reading; product unchanged at `6ab5edd3015c8665570e1885d7af050f`.
+
+**Two more closures on the ffn_an register target.** Load priority raised to 70000 (above the window's
+64000 maximum penalty): **byte-identical product** -- the order is set by the eligibility constraints
+(dependencies, LSU 8-slot guard, predicate 4-slot guard), not by score magnitude. The scheduler is at a
+local optimum given its constraints.
+
+Two-pass digit-table split writing struct members directly (`BT[...].x = bx`, which kfe does accept,
+unlike the pointer cast): registers **still 88**, instructions +24, stall +98. Combined with the peak
+dump showing all peak spans ending at function end, this locates ffn_an's peak in the **main GEMV loop**
+(accumulators, scale fragments, address pairs, loop phis), **not** the digit table. The digit-table
+live-set direction is therefore the wrong target for this kernel. Reverted.
+
+Also noted: reaching 2 blocks/SM needs -24 registers (88 -> 64), while halving the digit-table live set
+would give at most ~16 even if it worked -- so that path could not cross the threshold anyway.
+
+**Final confirmation run** (product `6ab5edd3015c8665570e1885d7af050f`, clean reset per case):
+opseq **87 OK / 6 FAIL / 7 SKIP**, repeat **52.65 tok/s** (prefill 497 ms / decode 1196 ms), long
+**48.65 tok/s** (1000 tokens, decode 20535 ms), dialog **`text same`**. Matches the earlier 52.67 / 48.69
+within noise. Host gates green. Code delta for the whole gain: **+15/-3 lines in `nv_sass.c`**.
+
+**Two final closures.** `devcmd /dev/gpu stat` reports `pipeline=1 memclk=idle`; forcing `memclk on`
+leaves it `idle` both before and after a run and throughput is unchanged (52.62), so it is a reporting
+state, not a clock lever. And per-opcode ALU latency taken from nvcc's own producer->consumer modes
+(FFMA/LOP3/IADD3 4, IMAD 5, rest 6) gives **opseq 0 OK / 100 SKIP** -- the ALU floor really is 6 for our
+encoding, confirming the earlier two-round calibration. nvcc's 4 must depend on spacing or encoding
+details this model does not capture. Reverted.
+
+### 8.77 ffn_an's peak is lane-index arithmetic; rematerialization gives -8, not -24 (2026-12-16)
+
+Dumping the peak live set with instruction identities (def index -> `nir_print_instr`) finally says
+what the peak *is*. For q4k_ffn_an: **35 intervals, of which 27 are lane-index and boolean-mask
+arithmetic** -- `ior` 12, `iand` 6, `ishr` 5, `ixor` 2, `b32csel` 2 -- every one with its span running to
+function end because it is loop-invariant. Not the digit table, not the accumulators. (The earlier
+"digit-table loads" attribution was measured on q4k_gemvr, a different kernel.)
+
+These are single cheap ALU derivations, so rematerializing them at their uses should trade a few
+instructions for a much smaller permanently-live set. Implemented as a NIR pass (constant operand on
+either side, sources may be ALU or intrinsic, >=2 uses, duplicates inserted before each user in the
+same block):
+
+| variant | ffn_an regs | ffn_an instr | product |
+|---|---|---|---|
+| baseline | 88 | 1627 | 2752272 |
+| cheap-constant only | **80** | 1909 | 3013392 |
+| + comparisons, either-side constant | **80** | -- | 3068560 |
+
+**-8, not the -24 needed to cross 64.** The remaining long-lived values are not cheap-constant
+derivations, so widening the op set does not help. Occupancy is unchanged at 80 > 64 while the product
+grows 316 KB. Reverted.
+
+**The register direction is now exhausted by sound means**: no never-used holes exist (8.76), the
+source live-set split is undone by frontend load hoisting (8.75), pre-scan reservation shifts every SSA
+value up (8.75), and rematerialization recovers only a third of what the threshold needs. Crossing 64
+on ffn_an requires reducing the loop-invariant lane-index set itself, which is a frontend/allocator
+redesign rather than a pass.
+
+**Dropping the constant-operand restriction makes it worse, not better.** The 12 `ior` values are
+variable-variable mask combinations, so they looked rematerializable too. Removing the restriction
+(and adding isub/imin/imax/umin/umax) gives ffn_an **88 again** (vs 80 with constants only), 2067
+instructions, product 3.49 MB (+740 KB): duplicating a two-variable op at many uses creates many
+simultaneously-live copies, which raises the peak instead of lowering it. q6k does improve 112 -> 104,
+but that kernel is shared-limited so it cannot use the registers. Reverted.
+
+The constant-only variant's **-8 (88 -> 80)** is therefore the best available, and it does not cross
+the 64 threshold. The register direction is closed.
+
+**Cross-block rematerialization also fails to lower the peak.** The loop-invariant values are used
+mostly inside loop bodies, which the same-block pass skipped -- so allowing cross-block uses (with a
+dominance check on both the sources and the user) was the obvious fix. Result: ffn_an **88**, 2108
+instructions, product 3.64 MB. The copies placed inside the loop are live alongside the loop's own
+values, so the body's pressure dominates and the peak does not fall. Reverted.
+
+Three rematerialization variants now measured: constants-only same-block **80**, unrestricted
+same-block **88**, cross-block with dominance **88**. None crosses 64. The register direction is
+closed by measurement, not by assumption.
+
+**Fourth variant: constants-only *with* cross-block uses.** ffn_an **80** (1973 instr), and it also
+helps elsewhere -- q4k_gemvr 96 -> 88, q6k 112 -> 104, c8r 144 -> 136 -- but those are shared-limited, so
+no occupancy changes anywhere. ffn_an at 80 is still above 64 (512 x 80 = 40960, only one block fits).
+Reverted.
+
+Four rematerialization variants measured: 80 / 88 / 88 / 80. **None crosses the threshold.** Combined
+with the four earlier sound attempts (no holes, source split, pre-scan reservation, and the unsound
+alloc_run that only appeared to work), the register direction is closed by measurement.
+
+**Occupancy arithmetic for ffn_an (shared 16960 B, 49152 B/SM, 65536 GPR/SM)** -- why the threshold is
+exactly 64 and why block size cannot substitute:
+
+| regs | block | blocks/SM | warps/SM |
+|---|---|---|---|
+| 88 (ours) | 512 | 1 | 16 |
+| 88 | 256 | 2 | 16 |
+| 80 (best remat) | 512 | 1 | 16 |
+| 80 | 256 | 2 | 16 |
+| **64** | **512** | **2** | **32** |
+| 60 (nvcc) | 512 | 2 | 32 |
+| 60 | 256 | 2 | 16 |
+
+Only regs <= 64 **with block 512** doubles resident warps. Shrinking the block trades warps per block
+for blocks per SM and lands on 16 every time. So the register threshold is the only route, and it is
+24 registers away -- beyond what source splitting, reservation, or any of four rematerialization
+variants recover.
+
+### 8.78 The peak is dual: digit table *and* main loop both need ~88 (2026-12-16)
+
+Full peak-set dump for q4k_ffn_an with expressions and register numbers (peak at NIR index 481, 35
+intervals). The composition is now unambiguous:
+
+- **12 `ior`** = the `ev[i]` / `od[i]` blend results, `(l & 0x0f0f0f0f) | ((hh<<4) & 0xf0f0f0f0)`,
+  spans ~366..584 -- live across the whole permute loop, which needs all eight of each.
+- **2 four-component `load_shared`** (R40, R48) = 8 registers, the merged XN reads feeding them.
+- **~10 lane-index / mask values** (`iand`/`ishr`/`ushr`/`ieq32`/`b32csel`) with spans to 1459, i.e.
+  function end -- the loop-invariant set.
+- the in-flight digit computation (`ixor 0x88888888`, `iand 0xf0f0f0f`, `ishl 4`, `iand 0xf0f0f0f0`).
+
+**This explains why every single-part reduction gave at most -8.** The digit table and the main GEMV
+loop each need roughly the same ~88 registers, so shrinking one just moves the peak to the other.
+Halving the digit-table window (8.75/8.77) removed digit-table pressure and left the main loop's;
+rematerializing the lane indices removed prologue pressure and left the loop body's. Crossing 64
+requires reducing **both** simultaneously -- a kernel rewrite, not a pass.
+
+Recorded as the precise frontier: the target is 24 registers on the kernel carrying 40.5% of the gap,
+and it is blocked by two independent ~88-register regions rather than one.
+
+### 8.79 Corrected peak location, and the allocator floor is 80 (2026-12-16)
+
+**The earlier peak dump tracked interval count, not register usage -- wrong metric.** Re-tracking the
+actual `max_reg` high-water puts ffn_an's peak at **NIR index 1230 (the main GEMV loop), max_reg 64,
+26 live intervals** -- not index 481 (the digit table, 35 intervals but a lower register count). With
+`first_alloc` 12 and 16 base-pair registers above, that gives gprs 88.
+
+26 intervals holding ~39 registers of content but reaching register 64 pointed at **alignment
+fragmentation** rather than live-set size, so three allocator-side experiments followed:
+
+| variant | ffn_an | q4k_gemvr | q6k | c8r |
+|---|---|---|---|---|
+| baseline (first fit) | 88 | 96 | 112 | 144 |
+| **best fit** (smallest-leftover hole) | 88 | 96 | 112 | 144 |
+| **scattered IMMA A fragments** (no contiguous group run, window copies instead) | **80** | 96 | 104 | 144 |
+| scattered A + rematerialization | **80** | 88 | 104 | 128 |
+
+Best fit changes nothing -- the holes are the wrong sizes/alignments for the runs that need them, not
+badly chosen. Dropping the contiguous A-group run does recover 8 (it removes the 4-aligned
+union-of-live-ranges constraint) at the cost of the window MOVs. Rematerialization does not stack on
+top: both relieve the same pressure.
+
+**80 is the floor across every sound approach** -- four rematerialization variants, best fit, scattered
+A fragments, and their combination. 80 > 64, so occupancy never changes. The threshold needs a
+simultaneous reduction of the main loop's live set *and* its alignment constraints, which is a kernel
+and allocator redesign rather than a pass. All reverted; product back to
+`6ab5edd3015c8665570e1885d7af050f`.
+
+### 8.80 Reachability bound: the 64-register threshold is arithmetically out of reach (2026-12-16)
+
+Two-region allocation (pack scalars first, then place the 4-aligned IMMA A-group runs above that peak,
+with the free map reset between phases so each phase's bookkeeping is self-consistent) helps q6k
+112 -> 104 and c8r 144 -> 136 but leaves **ffn_an at 88**. So A-group interleaving is not ffn_an's
+binding constraint. Reverted.
+
+The measured decomposition settles the question:
+
+- scan high-water `max_reg` **64**, with **26 live intervals** (~39 registers of content)
+- `first_alloc` **12** (scratch 4, ONE_REG 1, esc 1, IMMA window 6)
+- base-pair cache adds **16** above the peak during emission -> 80 -> `gprs` **88**
+
+For `gprs <= 64` the final `max_reg` must be <= 62:
+
+| bp regs | scan peak must be | live content must be | have |
+|---|---|---|---|
+| **16 (current)** | <= 46 | <= **34** | ~39 -- **impossible even with perfect packing** |
+| 8 (cap 4) | <= 54 | <= 42 | ~39 -- possible only with near-perfect packing |
+| 4 | <= 58 | <= 46 | ~39 |
+| 0 | <= 62 | <= 50 | ~39 |
+
+**With the current base-pair cache the threshold cannot be reached at all** -- the live content alone
+plus fixed overhead exceeds it before any fragmentation. Only halving the cache *and* achieving
+near-perfect packing together could cross, and `bp_cap` 4 on its own measurably changes nothing
+because fragmentation, not cache size, sets the peak.
+
+This is the precise frontier: ffn_an carries 40.5% of the gap, its occupancy is half nvcc's, and
+closing it requires reducing the main loop's live content below ~34 registers (from ~39) *and*
+shrinking the base-pair cache *and* packing near-perfectly -- a kernel plus allocator redesign, not a
+pass. Every single-axis and two-axis combination tried floors at 80.
+
+**Un-merging wide loads (the last alignment axis) also floors at 80.** Disabling `merge_word_loads`
+and `merge_shared_loads` removes the 2/4-aligned run requirement entirely: ffn_an 88 -> **80**, and
+adding `bp_cap` 4 on top changes **nothing**. So the residual 8 above the ~51 arithmetic minimum is not
+alignment either -- 80 is a hard floor set by live content plus fixed overhead, reached independently by
+rematerialization, scattered A fragments, two-region allocation, and un-merging.
+
+Every axis and every pairwise combination now measured. The threshold is unreachable without reducing
+the main loop's live content itself.
+
+**The shared-reduction route closes too.** ffn_an's shared is XN 8192 + BT 8192 + X 256 + M 256 +
+XS 32 + red 32 = 16960. Shrinking BT to 3/8 gives 11840, which allows 4 blocks/SM by shared -- but at
+block 256 four blocks need `65536/(256*4)` = **64 registers**, and at block 512 two blocks need
+`65536/(512*2)` = **64**. The threshold is 64 for 32 warps/SM *regardless of block size*, so shared
+reduction cannot substitute for it. With 88 registers (floor 80) the register file caps occupancy at
+16 warps/SM in every configuration.
+
+**Final position on the performance target.** The kernel carrying 40.5% of the gap is occupancy-limited
+at half nvcc's resident warps, the threshold is 64 registers in every launch geometry, the reachable
+floor is 80, and the arithmetic minimum (~51: 39 live content + 12 fixed) is itself above the 46 the
+threshold allows with the current 16-register base-pair cache. Closing it requires reducing the main
+loop's live content -- a kernel rewrite -- not any allocator, scheduler, or geometry change. Thirteen
+measured attempts across every axis and their pairwise combinations all floor at 80 or worse.
+
+**Exact decomposition measured (replaces the earlier estimate).** Summing `ncomp` over the live
+intervals at the `max_reg` high-water:
+
+| kernel | max_reg | live content | intervals | first_alloc | fragmentation |
+|---|---|---|---|---|---|
+| q4k_ffn_an | 64 | **42** | 26 | 12 | **10** |
+| q4k_gemvr | 72 | 52 | 35 | 12 | 8 |
+| q6k_gemvr | 88 | 68 | 57 | 12 | 8 |
+| q4k_gemvc8r | 120 | 99 | 80 | 12 | 9 |
+
+For ffn_an: content 42 + first_alloc 12 + fragmentation 10 = scan peak 64; base pairs +16 = 80; gprs 88.
+With bp 8 the scan peak must be <= 54, i.e. content + fragmentation <= 42 -- exactly the content alone,
+so it needs **zero** fragmentation. Un-merging removes 8 of the 10 (scan 56), leaving 2.
+
+**The triple combination -- un-merge + bp_cap 4 + rematerialization -- still gives ffn_an 80.** The
+three axes relieve the same pressure and do not stack. 80 is the floor, confirmed now by single axes,
+all pairs, and the triple. The 64 threshold is unreachable without reducing the main loop's live
+content below ~34, which is a kernel rewrite.
+
+### 8.81 The main-loop peak, itemised -- and why source reordering cannot shrink it (2026-12-16)
+
+The 42 registers of live content at ffn_an's peak (NIR index 1230), itemised by component count:
+
+| group | regs | what |
+|---|---|---|
+| two 4-comp `load_ssbo` | 8 | the h0/h1 uint4 scale loads |
+| two 4-comp `iand` of one source | 8 | **IMMA A fragments `al[4]` and `ah[4]`**, complementary masks `0x0f0f0f0f` / `0xf0f0f0f0` |
+| 4-comp `imma` result | 4 | D |
+| 2-comp `mov` | 2 | B fragment |
+| 5 scalars | 5 | address / mask arithmetic (`imul`, two `ior`, two `iadd`) |
+| 6 phis / `fadd` | 6 | loop-carried accumulators |
+| 9 lane indices / masks | 9 | `iand`/`ishr`/`ushr`/`ieq32`/`b32csel`, live to function end |
+
+The obvious target is the 8-register A-fragment pair: `T4_PAIR` computes **both** `al` and `ah` before
+the first IMMA, so deferring `ah` until after it should halve that to 4 -- exactly half of the 8 needed.
+Applied to the macro (numerics identical: same ops, same accumulation order): **registers unchanged at
+88**. The compiler's scheduling places the pure-ALU `ah` back before the IMMA, so source order does not
+control the final schedule. Reverted.
+
+That is the same frontend-hoisting wall met from the other side: the live set is set by the scheduler's
+placement, not by the source's statement order, and every attempt to shrink it -- source splitting,
+rematerialization, allocator restructuring, fragment deferral -- floors at 80.
+
+**The fragment deferral does work -- and that is the decisive observation.** Verified end to end: the
+GLSL keeps `ah` between the two IMMAs (`s80[0..3]` initialised at offset 18276, first IMMA 16219, second
+18498), and the SASS shows only the four `0xf0f0f0f` LOP3s before the first IMMA where the baseline has
+all eight. So the live fragments at that point really are halved.
+
+**Yet gprs stays 88.** The register high-water simply moves to another point that also needs ~64. That
+is the decisive structural fact: ffn_an has **multiple co-maximal points**, so shaving any one of them
+-- fragments, digit table, lane indices -- leaves the maximum unchanged. It explains why all fourteen
+attempts floor at 80, and it means the threshold requires lowering *every* co-maximal point at once.
+That is a kernel rewrite with a numeric budget, not a pass. Source change reverted.
+
+**Co-maximal points enumerated: there are only two.** Recording every `max_reg` rise (not every
+allocation) gives 28 rises for ffn_an, of which just two are within 6 of the final 64:
+
+| NIR index | max_reg | live content | region |
+|---|---|---|---|
+| 668 | 60 | 39 | digit-table build |
+| 1230 | 64 | 42 | main GEMV loop |
+
+So the structure is two points, not many -- but each needs roughly -10 to -18 to clear the threshold,
+and no single change delivers that. `remat + bp_cap 4` (the pair the arithmetic said was closest) gives
+ffn_an **80**, identical to remat alone: the base-pair cache is not the marginal term here. Every pair
+and the triple now measured; all floor at 80. Reverted.
+
+### 8.82 Full-suite e2e on the shipped product, and the division census (2026-12-16)
+
+The shipped product `6ab5edd3015c8665570e1885d7af050f` was re-verified end to end, all five cases on
+one image, each after a clean reset (md5 re-checked at every boot):
+
+| case | result |
+|---|---|
+| opseq parity vs nvcc | **87 OK / 6 known-tolerance FAIL / 7 SKIP** |
+| prose (96 tok) | 24 prompt, prefill 477 ms, decode 1804 ms, **52.65 tok/s** |
+| counting (16 tok) | 21 prompt, prefill 442 ms, decode 282 ms, **53.10 tok/s** |
+| repeat (64 tok) | 26 prompt, prefill 497 ms, decode 1196 ms, **52.67 tok/s** |
+| long (1000 tok) | 21 prompt, prefill 442 ms, decode 20544 ms, **48.63 tok/s** |
+| dialog (6 turns) | **`text same`**, spec draft 0 / accepted 0 |
+
+Host gates on the same tree: coverage **33/33**, kcaps contract and codegen/profile agreement ALL PASSED.
+
+**Where gqa3's stalls actually are.** 8.65 attributed gqa3's excess to MOV and SEL; the opcode census
+locates it precisely. `lower_int_div` peels only *power-of-two constant* divisors -- every other divisor,
+runtime or constant, expands through `divmod_seq`, a **32-step unrolled restoring division** built in NIR.
+Each step is ~11 SASS instructions containing an `ISETP.GE` at the measured 13-cycle predicate latency.
+
+gqa3 carries **184 such steps** (`ISETP.GE` 184, `SEL` 679, `SHF` 473, `LOP3` 579). At ~11 instructions
+and ~60 stall cycles per step that is roughly **2000 instructions and half of the kernel's 21578 stall
+cycles**. nvcc's SEL count is ~0 because it uses a reciprocal sequence, not bit-serial division. This is
+the concrete content of 8.65's "3.9x", and it is a *lowering* gap, not a scheduling one.
+
+The census also bounds the lever. Across all 83 kernels the division steps are **not** confined to
+attention -- the fused and c8r variants carry them too, while the plain GEMVs do not:
+
+| kernel | ISETP.GE | instr | share of gap (8.69) |
+|---|---|---|---|
+| q4q6k_gemv3r_rope | 281 | 7681 | -- |
+| attention_decode_gqa2 | 249 | 3822 | -- |
+| q4q6k_gemv3r_rope_an | 205 | 6037 | 7% |
+| attention_decode_gqa3 | 184 | 4468 | 4% |
+| q4k_gemv3r_rope_an | 170 | 4584 | 7% |
+| q6k_gemvc8r | 139 | 8642 | 3% |
+| q4k_gemvc8r | 107 | 5206 | 16% |
+| rope_qk | 96 | 1258 | 1.5% |
+| q6k_gemvr / q4k_gemvr / q4k_gemv | 19 / 16 / 18 | -- | 25% / 9% / -- |
+
+`rope_qk` is **84% division by instruction count** (96 steps x ~11 instrs of 1258), which is the whole
+of its 15.8x outlier. The fused rope kernels are 37-41% division. So division touches roughly a third
+of the measured gap -- but **not** ffn_an or the plain GEMVs, which are the other half.
+
+**Divmod sharing: implemented, correct, and a no-op.** `idx / half` and `idx % half` expand two
+independent 32-step chains, and `divmod_seq` already yields both, so caching the (x, y, signedness)
+triple per block and reusing q/r looks like a free halving. Instrumented: the cache **does** hit
+(`div op=263 ... HIT` throughout). The product is nevertheless **byte-identical** -- `nir_opt_cse`,
+which runs 16 iterations after `lower_int_div`, already unifies the two chains. Reverted; the 96 steps
+in rope_qk are three genuinely distinct divisors, not a duplicated divmod.
+
+Two exactness constraints any replacement must respect: the correction must not overflow 32 bits, and
+`y == 0` must keep its current behaviour. A float reciprocal alone is not exact above 2^24, and the
+backend has **no 64-bit integer ALU** (only 64-bit load/store types), so the multiply-high reciprocal
+route depends on the pending int64 lowering rather than being a local rewrite.
+
+### 8.83 CONFIRMED GAIN: constant prologue, and the CFG-metadata trap (2026-12-16)
+
+8.65 tried caching repeated constants in registers and collapsed parity to 42 OK / 51 FAIL, because the
+persistent MOV was emitted at the *second use site* -- a path reaching a later use without passing that
+site read an uninitialised register. The fix is placement, not policy:
+
+- census the NIR for constants with >= 3 uses;
+- reserve registers **above the finished SSA peak**, but only inside the slack the GPR granule already
+  rounds up to, so `num_gprs` -- and therefore occupancy -- is provably unchanged;
+- emit placeholder slots in the **entry prologue**, which dominates every use;
+- assign a register lazily on the first register-only use, and **patch the prologue slots afterwards**
+  with the MOVs, once the used set is known.
+
+IMMA kernels are excluded: their fragment window and address pairs grow above `max_reg` during emission
+and the reservation would push them past the granule. The gate is self-limiting -- gqa3's peak is 60,
+the granule is 64, so exactly **2** registers are free, and they go to `0x2` and `0x1`.
+
+gqa3: instr 4629 -> 4468, **MOV 777 -> 616**, stall 22552 -> 21578 (-4.3%). Ranking the census by use
+frequency gave a **byte-identical** product (those two were already the most frequent), so the ranking
+was stripped rather than kept as dead weight.
+
+| case | pinned shipD | constant prologue | delta |
+|---|---|---|---|
+| prose | 52.65 | **52.72** | +0.13% |
+| counting | 53.10 | **53.20** | +0.19% |
+| repeat | 52.67 | **52.72** | +0.09% |
+| long (1000 tok) | 48.63 | **48.82** | +0.39% |
+
+opseq **87 OK / 6 known FAIL / 7 SKIP** (unchanged), dialog **`text same`**, host coverage 33/33, kcaps
+contract and profile agreement PASSED. Product `e5aa11d56c95d74f0665c6d58c5e0a71`. All four cases move
+the same way and the long case -- where gqa3's share is largest -- moves most, which is the direction
+the shape predicts. Small but consistent; run-to-run spread on this bench is ~0.04%.
+
+**The CFG-metadata trap (cost 25 minutes of spinning compiler).** Adding a runtime power-of-two divisor
+fast path means pushing a `nir_if` inside `lower_int_div`. Two distinct defects had to be fixed:
+
+1. **Never insert control flow under a live `nir_foreach_instr_safe`.** Pushing an if splits the block,
+   so the saved cursor no longer iterates what you think. Gather the target instructions first, then
+   lower them.
+2. **Invalidate metadata when you change control flow.** With `nir_progress(..., nir_metadata_control_flow)`
+   -- the mask every other pass in this file uses -- the block indices are carried over. The dump shows
+   the symptom plainly: a block listed as **its own predecessor**, and `nir_opt_remove_phis` ->
+   `nir_metadata_require` -> `nir_calc_dominance_impl` spins forever at 99% CPU. A pass that *creates*
+   CF must use `nir_metadata_none`.
+
+Located by `sample <pid>` on the spinning `kudacc-nv`, not by guessing: the stack named
+`nir_calc_dominance_impl` directly. A compile watchdog (kill after 120 s) is now part of the build
+script so a malformed CFG costs two minutes instead of ten.
+
+**The power-of-two fast path is structurally void here -- and that is the reusable finding.** With the
+CFG fixed it builds, all three macro configurations pass their ledgers, and the shape looks right
+(rope_qk +101 instrs for the fast path, control flow only +3..+7). On board it is **70 OK / 23 FAIL**,
+and the failure signature is exact: `badrun [1,128)`, `[129,256)`, `[257,384)` ... -- **only index 0 of
+each 128-element block is correct**, i.e. lane 0.
+
+The mechanism is in `emit_if`, not in the arithmetic. When both arms are value-only and feed phis, the
+backend takes its *value-select* path: it **emits both arms unconditionally** and resolves the phi with
+one predicated SEL, deliberately avoiding a BSSY scope. So:
+
+1. A value-only `if (fast) { cheap } else { expensive }` **executes both arms**. Algorithm selection by
+   branching cannot save time in this backend at all -- the saving I was designing for does not exist.
+2. The then-arm's values must stay live across the whole else arm, but the allocator sees them in
+   disjoint CFG branches and reuses those registers inside the 350-instruction restoring sequence.
+   `arms_regs_disjoint` does not cover the intermediates, so the fast path's results are clobbered
+   before the SEL -- which is the lane-0-only signature.
+
+Reverted; product rebuilt **byte-identical** to `e5aa11d56c95d74f0665c6d58c5e0a71`. Any future
+fast-path work must first force a real branch (the arms must not be value-only, or the value-select
+path must be declined for them) **and** extend the then-arm live ranges across the else arm. Doing
+either alone is not enough.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
@@ -5027,6 +5976,15 @@ get the promoted arrays into registers/local (the 3.9x), and hoist repeated cons
   `KUDA_MAX_KERNELS 64` / `KUBIN_MAX_KERNELS 64`, and entry points must sit inside the GPU branch's
   `extern "C" {` or the symbols get C++-mangled. SASS analysis must use the baseline cubin on NFS;
   the committed `projects/kuda/cubin/ops.cubin` is an old artifact.
+- **`KUDACC_TENSOR=0` does not disable tensor**: `driver.c` tests `getenv("KUDACC_TENSOR")` for
+  *presence*, not value, so setting it to `0` still selects the IMMA lowering. To build the portable
+  or divshfl configuration you must **unset** it (`env -u KUDACC_TENSOR`). Passing `=0` produces a
+  tensor kernel set against a non-tensor ledger and the gate reports a misleading
+  `shuffle in divergent flow` / `not registered in ...kernels` -- which looks exactly like a codegen
+  regression but is only a wrong invocation. (`KUDACC_DIV_SHFL` *is* value-tested, `e[0]=='1'`.)
+- **zsh does not word-split an unquoted `$VAR`**: `set -- $cfg` inside a config loop assigns the whole
+  string to `$1`, so every iteration silently tests the same configuration. Pass explicit env strings
+  or use `${spec%%:*}` splitting.
 
 ### 9.2 SD / boot
 
