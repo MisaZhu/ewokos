@@ -4655,6 +4655,29 @@ IMAD.WIDE plus a 6-cycle high-half IADD3. 192 of its 291 IADD3s sit within 6 ins
 op, confirming the excess is address arithmetic. Reducing base-pair count needs the peeled bases to be
 the same NIR def across accesses; naming the invariant terms explicitly (8.53) did not achieve it.
 
+### 8.55 The base-pair cache is not the lever; its key is (2026-12-15)
+
+q6k_gemvr emits **53 IMAD.WIDE base pairs against nvcc's 16**, each costing a 13-cycle IMAD.WIDE plus a
+6-cycle high-half IADD3. Instrumented the cache: **7164 lookups, 3032 hits (42%)**, 4132 misses over
+2007 distinct base defs -- and the *same* def id misses up to 53 times.
+
+Three attempts, all measured:
+
+- **`bp_cap` 8 -> 16**: first attempt hung the board (26 OK, sem timeout). Cause was mine, not the
+  hardware: **`bp_reg[8]` / `bp_block[8]` / `bp_def[8]` are fixed-size arrays**, so raising the cap
+  without enlarging them wrote past the end. With the arrays sized 16 the build is correct -- and
+  **byte-for-byte the same instruction counts and stall** (q6k 53 IMAD.WIDE / 8590; ffn_an 29 / 8275).
+- **LRU eviction instead of round-robin** (age counter per slot, evict oldest): parity 87 OK, `dialog`
+  `text same`, repeat 49.15 vs 49.13 -- **neutral**, identical counts.
+- Both reverted; the shipped cache stays 8 slots with round-robin.
+
+**Conclusion: capacity and eviction policy are both irrelevant, so the misses are not thrashing.** The
+cache keys on `bp_def[t] == bd`, i.e. **SSA def identity**. The super-block loop is unrolled, so each
+iteration builds a *new* def for the same logical base (`G = W + (lg*nb + sb0 + b)*3360` with a
+different `b`), and every one misses by construction. Sharing across iterations needs the key to be
+*structural* -- recognise `same_base + k*stride` -- not a bigger table or a better replacement policy.
+That is the concrete next step for q6k, and it is a keying change, not a tuning change.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
