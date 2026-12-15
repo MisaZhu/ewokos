@@ -4203,6 +4203,28 @@ computation, whereas the global loads already shared base pairs with immediate o
 Product 62 KB smaller. Parity 87 OK / 6 pre-existing FAIL / 7 SKIP, `dialog` **`text same`**,
 host 46 + 185 PASS, coverage 33/33.
 
+**Two follow-ups, both negative:**
+
+- **Store-side merge (`merge_shared_stores`) fires nowhere and was removed.** The 9 narrow `STS` in
+  this kernel each use a *different* computed address register with a zero byte immediate -- they are
+  scattered scalar stores (`X[j]`, `M[j]`, `QS[b]`, `red[..]`), not consecutive words. nvcc's 11
+  `STS.128` come from a different digit-table store structure; ours already match its 8 `STS.64`.
+  The pass was ~100 lines of value-availability and barrier-epoch checking with zero effect, so it
+  was deleted rather than kept.
+- **Making `SHFL` movable breaks parity: 43 OK / 50 FAIL**, both when treated as a load (wr=5, rd=0)
+  and when its original barrier assignment is preserved. The reason is not the barriers: **a
+  branch-free run can still lie inside a divergent region where some lanes are masked**, so
+  reordering warp-collective shuffles changes which lanes meet at which shuffle. `SHFL` must remain a
+  run boundary. This also explains why the scheduler cannot fix the reduction's stall.
+
+**Where the remaining gap actually is, restated precisely.** After 8.43-8.44, `q4k_ffn_an` is
+1909 instructions / 11676 stall against nvcc's 1584 / 3809. The instruction ratio is only **1.21x**
+but the stall ratio is **3.07x**: average delay **6.11 vs 2.41**. So the dominant remaining factor is
+*per-instruction stall*, not instruction count -- the scheduler is not finding independent work to
+overlap, because `SHFL` (and `IMMA`, `BAR`, branches) chop the reduction into runs whose median length
+is 4. Instruction-count reductions like 8.44 help, but the 2.5x stall gap needs independent work
+*within* those short runs, which is a different problem from reordering.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
