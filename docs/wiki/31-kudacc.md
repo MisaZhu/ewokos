@@ -843,6 +843,74 @@ already rules out min/max and multiply interpretations of `0x029`, since both wo
 The probes are kept in `accprobe.cu` and ordered **before** the float cases, because `p_dbl_fma`'s
 hang otherwise kills every later probe in the run.
 
+### P2 fp64 ROOT CAUSE FOUND AND FIXED: FP64 is variable-latency, not ALU-latency (2026-12-16)
+
+**FP64 ops need the MIO write scoreboard, exactly like MUFU/F2I/I2F/FRND.** GA10B runs FP64 at 1/64
+rate, so the result latency is not the ALU's fixed 6 cycles -- and a fixed stall cannot cover it,
+*even the field maximum 15*. The fix is one line: use `ct_mio()` instead of `ct_alu()` for every fp64
+op, which sets `wr_bar = rd_bar = 5` and makes the next instruction wait on it.
+
+The evidence was in nvcc's control fields all along, once decoded properly instead of being lumped
+into "w3 is scheduling":
+
+| op | nvcc `(delay, wr_bar, rd_bar)` -- most common |
+|---|---|
+| DADD | `(7, 3, 7)`, `(7, 4, 7)`, `(7, 1, 7)`, `(7, 0, 7)` ... |
+| DFMA | `(6, 0, 7)` x10, `(7, 1, 2)`, `(7, 2, 1)` ... |
+| DMUL | `(1, 0, 7)` x5 |
+| F2F | `(1, 0, 7)` x8, `(1, 1, 7)`, `(8, 0, 7)` ... |
+
+**`wr_bar` is 0-4, not 7, in the majority of cases** -- these are scoreboard-producing instructions.
+Our encoder emitted `wr = 7` (none), so no consumer ever waited.
+
+Board result with the fix, against the harness's `double` CPU reference:
+
+| probe | before | after |
+|---|---|---|
+| `p_dbl_one` (one DADD) | 0 | **4294967.0 exact** |
+| `p_dbl_seed` (seeded DADD) | 0 | **4294968.0 exact** |
+| `p_dbl_obs` (observe operands) | all 0 | **before 0, addend/after/re-read all 4294967.0** |
+| `p_dbl_two` (two live doubles) | NaN + NONDET | **exact, deterministic** |
+| `p_dbl_add` (loop/phi) | 0 | **4329327104** vs double ref 4329327133.07 -- correct float rounding |
+
+So the whole fp64 arithmetic path works. Every earlier hypothesis was wrong for the same reason: the
+encodings, allocation, alignment and operand contents were all correct, and the fault was a missing
+**dependency barrier**, which no amount of static instruction-word comparison could reveal.
+
+The `delay = 15` change from the previous round was a partial workaround that happened to cover the
+conversion-only case; it is replaced by the scoreboard, which is the actual mechanism.
+
+Method note: the lesson is to decode **control fields** of the reference, not just operand and
+modifier fields. Three rounds were spent comparing w0-w2 while the answer sat in w3.
+
+### P2 fp64 ACTIVATED: a declared divergence becomes a supported capability (2026-12-16)
+
+With the scoreboard fix, the full parity suite on the tensor delivery configuration gives
+**88 OK / 5 FAIL / 7 SKIP**, up from 87/6/7, and **`route_topk OK (bit-exact)`**. That is exactly the
+acceptance criterion set when the encodings were recovered. fp64 is therefore **on by default** for
+orin.nano; `KUDACC_FP64=0` is the documented opt-out and rebuilds the previous product
+**byte-identically** (`e5aa11d5`).
+
+Declarations updated to match what is now verified, not what is hoped:
+
+- `kcaps`: `fp64` gains `compiler/runtime/tested = 1`, with the scope stated -- the arithmetic and
+  conversion path, **not** double division. `int64`/`fp16`/`wmma` keep their hardware-only bits.
+- `test_kcaps.sh`: fp64 moves out of the no-overclaim list and gains a positive assertion backed by
+  the board result; the no-overclaim check still covers int64/fp16/wmma.
+- Ledgers: `route_topk`'s **nv** column moves `diverge:fp64` -> `emit` in all three configurations.
+  The qc column stays `diverge:fp64` (Adreno has no fp64). `idx_scores` and `idx_pool` stay as they
+  were: they divide in double, so codegen keeps their declared narrowing.
+- `test_coverage.sh`: asserts orin.nano carries double **by default**, that `KUDACC_FP64=0` restores
+  the narrowing, that Adreno still narrows, and that a double division keeps narrowing even with
+  fp64 on. 36 checks.
+
+All three macro configurations build with the new default: portable `6b1e2519`, divshfl `b1782afa`,
+tensor `6e93ae53`.
+
+**Remaining fp64 work**: double division (`idx_scores`' `sum / D`), which needs a reciprocal
+refinement -- nvcc uses `MUFU.RCP64` plus a DFMA chain. That is the last item before `idx_scores`
+can also move from `diverge` to `emit`.
+
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
 64-bit load/store types); F2F for the double<->float conversions at the kernel boundary; then stop
