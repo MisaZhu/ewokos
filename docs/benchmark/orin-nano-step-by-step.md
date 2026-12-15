@@ -6220,6 +6220,41 @@ is not yet correct even for the safest class (here). Any future attempt must fir
 promoted parameter** correct in isolation before promoting a class, and must re-check whether the
 kernels that carry the gap are even eligible.
 
+### 8.90 The load-width gap: same bytes, 1.8x the transactions (2026-12-16)
+
+Following up the "64% more LDG for the same data" observation from 8.88 with a **width** census of the
+hot loop, rather than a count:
+
+| kernel | nvcc widths | ours (before) | bytes/lane |
+|---|---|---|---|
+| q4k_ffn_an | 16xB64 + 4xB128 = 20 | 4xB128 + **32xB32** = 36 | 192 both |
+| q6k_gemvr | 4xB128 + 12xB32 + **16xB64** + 4xU8 | 6xB128 + **36xB32** + 4xU8 | 244 both |
+| q4k_gemvc8r | 10xB128 + 32xB32 + **8xB64** | **80xB32** + 2xB128 | 352 both |
+
+**Identical bytes per lane, but we issued no B64 loads at all.** Every pair of adjacent words became
+two separate B32 transactions, each with its own issue slot, latency and scoreboard -- and GA10B has
+only six write scoreboards. That is a concrete mechanism for ffn_an's 44.4 GB/s against nvcc's 88.8
+on identical traffic.
+
+**Cause**: `merge_word_loads` was all-or-nothing on a **quad**. It required a 16-aligned base, a
+16-aligned offset, and all four consecutive words present; if any was missing it merged nothing. It
+never fell back to a pair.
+
+**Fix**: collect candidates at 8-byte alignment, try a quad first, then fall back to a **pair** with
+8-byte alignment. Result:
+
+| kernel | ours (after) | nvcc |
+|---|---|---|
+| **q4k_ffn_an** | **4xB128 + 16xB64** | 4xB128 + 16xB64 -- **identical** |
+| q6k_gemvr | 6xB128 + 16xB64 + 4xB32 + 4xU8 (30 loads) | 4xB128 + 16xB64 + 12xB32 + 4xU8 (36) |
+| q4k_gemvc8r | 2xB128 + 8xB64 + 64xB32 | 10xB128 + 8xB64 + 32xB32 |
+
+ffn_an's load profile now matches nvcc exactly and its loop shrank 966 -> 950 (nvcc 989). q6k_gemvr
+issues fewer loads than nvcc. c8r's B64 count now matches but it still has twice nvcc's B32 count.
+
+This is distinct from the "global load widening is decisively harmful" closure: that widened beyond
+provable alignment, this only merges words whose adjacency and alignment are already established.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
