@@ -4172,6 +4172,37 @@ avoids by predication.
 repeat 36.28 vs 37.83), and unrolling provably-uniform <=8-trip loops in the no-dynamic-array branch
 (no effect -- the digit-table `n` loop was already unrolled, so the SELs are not from it).
 
+### 8.44 Merge shared-memory loads (2026-12-15)
+
+Acting on the target located in 8.43. `merge_word_loads` only covered `load_ssbo`, and the generic
+`nir_opt_load_store_vectorize` is deliberately disabled because it rewrites alignment and destroys the
+`align_mul=1/2` markers `fold_byte_load` needs. Added `merge_shared_loads`, the same shape for
+`load_shared`: collect single-component 32-bit loads whose peeled base is provably >=8-aligned, group
+by base def **and** `nir_intrinsic_base`, and merge consecutive +4 offsets into a 4-component load when
+16-aligned or a 2-component one when 8-aligned. `shared_vec_mt` then emits `.128`/`.64` and the
+allocator honours `iv->align` for the register run.
+
+`q4k_ffn_an`:
+
+| | instr | stall | narrow LDS | LDS.64 | LDS.128 | IADD3 | SHF |
+|---|---|---|---|---|---|---|---|
+| before | 1984 | 12113 | **43** | 8 | 0 | 261 | 225 |
+| after | 1909 | 11676 | **11** | 10 | 7 | 232 | 202 |
+| nvcc | 1584 | 3809 | 7 | 8 | 9 | 89 | 95 |
+
+Total shared loads 51 -> 28 (nvcc 24). **Unlike the global-load widening of 8.42, this also removed
+address arithmetic** -- IADD3 -29, SHF -23 -- because each narrow LDS carried its own address
+computation, whereas the global loads already shared base pairs with immediate offsets.
+
+| case | before | after |
+|---|---|---|
+| repeat | 38.22 | **38.75** |
+| counting | 38.71 | **39.14** |
+| long | 32.38 | **32.67** |
+
+Product 62 KB smaller. Parity 87 OK / 6 pre-existing FAIL / 7 SKIP, `dialog` **`text same`**,
+host 46 + 185 PASS, coverage 33/33.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
