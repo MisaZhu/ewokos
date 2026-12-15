@@ -6153,6 +6153,48 @@ data-placement decision, which is a much stronger requirement.
 whitelist: promote one class at a time (e.g. only `load_uniform` results, whose uniformity is
 unambiguous) and confirm parity before adding derived arithmetic.
 
+### 8.88 Hot-loop measurement: the division really is 27-29% of the executed loop (2026-12-16)
+
+Static whole-kernel instruction counts can mislead, because a prologue executes once while the loop
+runs many times. So the comparison was redone on the **largest back-edge loop body** -- the code that
+actually repeats:
+
+| kernel | nvcc loop | ours loop | ratio | IMMA | LDG nv/ours | NOP nv/ours | time x |
+|---|---|---|---|---|---|---|---|
+| q4k_gemvc8r | 1624 | 3893 | **2.40** | 64 / 64 | 50 / 82 | 0 / 320 | 3.72 |
+| q6k_gemvc8r | 1804 | 4749 | **2.63** | 72 / 72 | 50 / 78 | 0 / 360 | 3.57 |
+| q4k_ffn_an | 989 | 966 | **0.98** | 16 / 16 | 20 / 36 | 0 / 80 | 2.00 |
+
+This settles two things. **ffn_an's loop is the same size as nvcc's** (0.98) yet 2x slower -- its gap
+is occupancy, not code. **The c8r excess is inside the hot loop**, not a once-executed prologue, so
+the instruction-bound reading survives the dynamic objection.
+
+Counting the restoring-division signature inside those loop bodies:
+
+- `q4k_gemvc8r`: **96 steps ~ 1056 instructions = 27% of the 3893-instruction loop**
+- `q6k_gemvc8r`: **128 steps ~ 1408 instructions = 29% of the 4749-instruction loop**
+
+And the divisor `ns` is **loop-invariant**: the divisions sit inside the super-block loop and are
+recomputed every iteration with the same `ns`. (The earlier "the loop runs once" reading was about
+the inner `j` loop only; the enclosing super-block loop iterates.)
+
+**Exact route, no magic numbers needed -- strength reduction.** `j` is an induction variable with
+loop-invariant stride `blockDim.x`, and `D` is loop-invariant. Hoist four divisions into the preheader
+(`c0 = j0/D`, `r0 = j0%D`, `dq = stride/D`, `dr = stride%D`), then per iteration:
+
+```
+c += dq;  r += dr;  if (r >= D) { r -= D; c++; }
+```
+
+Exact because `dr < D` and `r < D` imply `r + dr < 2D`, so one conditional subtract suffices. That
+replaces ~350 instructions per division with ~4 per iteration, and the four hoisted divisions are
+paid once. Needs induction-variable recognition (a loop phi whose back-edge is `phi + invariant`)
+plus loop-invariance of `D` -- both are standard analyses, and neither needs a branch, so the
+value-select wall does not apply.
+
+Also visible in the same measurement: we issue **64% more LDG** in the c8r loop (82 vs 50) for the
+same data, and 320-360 IMMA padding NOPs where nvcc has none. Those are separate, smaller items.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
