@@ -658,6 +658,15 @@ emitted 6 therefore survives, which is exactly the measured requirement.
 Still inert for the library: codegen continues to narrow, so the product rebuilds **byte-identical**
 to `e5aa11d5`, coverage 33/33, kcaps and profile agreement PASSED.
 
+**Activation anchor located.** Codegen already coerces binary operands explicitly, because CUDA's
+implicit int/uint/float conversions do not exist in GLSL ES -- the `VK_BOOL/INT/UINT/FLOAT` value-kind
+system with `base_vkind()` and `eexpr_kind()`. That is exactly the machinery fp64 promotion needs, so
+activation is an extension rather than a new mechanism: add a `VK_DOUBLE` kind, map `KFE_DOUBLE` to it
+in `base_vkind()` (today it returns `VK_FLOAT`, which is the narrowing), teach `eexpr_kind()` the
+`double(...)` / `float(...)` casts, and let `tname()` emit `double`/`dvec` for a target that declares
+fp64. Then kcaps declares it, the two ledger entries move `diverge:fp64` -> `emit`, and the coverage
+assertions about declared narrowing are updated for orin.nano only.
+
 Remaining work for P2 fp64, in order: encoders for the four opcodes; 64-bit defs as aligned register
 pairs in `assign_registers`/`dst_reg` (the backend today has no `bit_size == 64` ALU path at all, only
 64-bit load/store types); F2F for the double<->float conversions at the kernel boundary; then stop
