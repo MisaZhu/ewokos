@@ -4531,6 +4531,40 @@ need for the conversion rather than only fixing the RZ case. And the `*8` then `
 invisible at the source level; it only showed up by reading the emitted address chain, which is the
 same operand-shape inspection that found 8.49.
 
+### 8.51 Two more closures, and the shape of what remains (2026-12-15)
+
+After 8.49/8.50 instruction count is essentially at parity with nvcc (1627 vs 1584) and the whole
+remaining gap is **stall: 8275 vs 3809, average delay 5.09 vs 2.40**. 720 instructions (44%) still sit
+at delay 6 because their consumer immediately follows; attributing cycles >= 6 gives IADD3 940,
+LOP3 657, SHF 498, IMAD 486, plus NOP 1200.
+
+**Closure 1: ALU cannot span SHFL either.** The scheduler reorders only inside runs, and SHFL/IMMA/BAR
+bound them, so dependent pairs in the reduction never get separated. Tried letting ALU/predicates/loads
+float while SHFL becomes an *order-fixed anchor* that may be spanned (accurate SHFL operand model:
+reads src[24:32], writes dst; anchors placed in original relative order; anchors keep their own control
+bits and delay). Result: **25 OK / 33 FAIL / 42 SKIP with a sem timeout**. This is the third attempt at
+crossing SHFL -- as a floatable member, with its barriers preserved, and now as a spannable anchor --
+and all three fail. Consistent with the masked-divergent-region explanation: a branch-free stretch can
+still have lanes masked, and warp-collective timing there is not modelled. **SHFL is a hard region
+boundary; stop trying to cross it.**
+
+**Closure 2: the IMMA pad is still exactly minimal.** Re-tested `npad = 4` (60 NOP cycles + IMMA's 7 =
+67) against the current code, since the original "5 safe, 4 breaks" calibration predates many changes:
+**58 OK / 35 FAIL and `dialog` `text DIFFER`**. The 1200 NOP cycles (14.5% of this kernel's stall) are
+not recoverable by shortening the pad.
+
+**Also rejected without implementing**: the inverse constant peephole `x*K + C -> (x + C/K)*K` when
+`C % K == 0`, which would merge a constant into an earlier add and shorten shared-address chains. It
+directly undoes the existing pushdown `(x+C)*K -> x*K + C*K` (which exists to expose addends to
+`peel_const_offset` for global-load base sharing), so the two would rewrite each other forever. Making
+it safe needs the pushdown scoped to global-load contexts first.
+
+**What remains, stated plainly**: with instruction count at parity, the gap is dependency-chain length
+and the inability to interleave across warp-collective boundaries. Both are structural. The measured,
+non-speculative options left are (a) shortening the chains themselves -- the shared-address expressions
+are still 3-4 dependent steps where nvcc uses fewer -- and (b) a global register coalescing pass. Neither
+is a parameter change.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
