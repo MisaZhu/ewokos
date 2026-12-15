@@ -36,7 +36,7 @@ Misa.Z
 - 动态 DMA / 连续共享内存分配：`sys_dma` 和 `shm_contig` 现在是**通用可分配 RAM 上的范围约束**，不再是静态预留区 —— 连续内存按需申请（`mm_alloc_contig` 配合页面迁移整理），空闲页面可被所有进程复用；旧的多块 DMA 注册 API 和 cacheable 标志变体已移除，`sysinfo` 报告实时占用而非配置的池大小
 - Qualcomm 8gen3（Adreno 690）上的 Vulkan：`projects/vulkan` 栈在板卡上运行真实的 GPU 图形/计算 dispatch，`vkolddisp` 现在是一个接到 `/bin/shell` 的复古 CRT 终端；一次全屏 GPU 卡死被定位到协作式光栅化器"每个带纹理三角形一个 workgroup"的 dispatch 形态，并通过把全屏覆盖细分为网格 mesh 修复（像素级精确，保留 GPU 路径）
 - 四个真实 GPU 后端共享同一个 **OpenGL ES 2.0 / EGL** 前端：Raspberry Pi 5（VideoCore VII / V3D 7.1）、Raspberry Pi 4/CM4（VideoCore VI / V3D 4.2，`raspix` 镜像）、Qualcomm 8gen3（Adreno 690，mesa freedreno/ir3）和 NVIDIA Jetson Orin Nano（GA10B Ampere，手写 NIR → sm_87 SASS 编译器）—— 同样的 GLES 应用无需改源码即可在 CPU 或任一 GPU 上运行
-- **KUDA**（`projects/kuda`）：兼容 CUDA 驱动 API 的计算层（`kuInit`/`kuModuleLoad`/`kuLaunchKernel`、stream、event、occupancy），拥有机器无关核心、CPU 模拟回退和按机器划分的 BSP 后端；CUDA 兼容的 **graph**（`cuGraph*` 面 + 流捕获）在 GA10B 上以一次门铃回放整批发射（见 [wiki 32](docs/wiki/32-kuda-graph.zh.md)）；在 Adreno 690 上，其批量化/链式计算 launch 驱动量化 LLM 推理达到约 50 tok/s（Llama-3.2-1B Q4_K_M）和约 15.6 tok/s（Qwen3-4B Q4_K_M），均为板卡实测
+- **KUDA**（`projects/kuda`）：兼容 CUDA 驱动 API 的计算层（`kuInit`/`kuModuleLoad`/`kuLaunchKernel`、stream、event、occupancy），拥有机器无关核心、CPU 模拟回退和按机器划分的 BSP 后端；CUDA 兼容的 **graph**（`cuGraph*` 面 + 流捕获）在 GA10B 上以一次门铃回放整批发射，在 Adreno 690、SpacemiT K3 与 A210 TORQ 上经各自 BSP 的发射分发生效有序回放（见 [wiki 32](docs/wiki/32-kuda-graph.zh.md)）；在 Adreno 690 上，其批量化/链式计算 launch 驱动量化 LLM 推理达到约 50 tok/s（Llama-3.2-1B Q4_K_M）和约 15.6 tok/s（Qwen3-4B Q4_K_M），均为板卡实测
 - **kudacc**（`projects/kudacc`）：全自研、nvcc 形态的 CUDA 设备编译器 —— 一份 `.cu` 源码同时产出 sm_87 cubin（GA10B）**与** Adreno 690 q8b 镜像，装进同一个 `kfatbin` 容器，回路里没有任何 NVIDIA 工具链或虚拟机；在 Orin Nano 上编译出的算子集已对照 nvcc 参考档板级验证逐位一致，并驱动连贯的 LLM 解码约 19 tok/s（见 [wiki 31](docs/wiki/31-kudacc.zh.md)）
 - **KUDA 上的 PyTorch**（`projects/PyTorch`）：推理优先的 PyTorch 兼容 `torch` 子集 —— `libtorch.a` C 核心 + 静态 `_torch` CPython builtin + 纯 Python `torch`/`torch.nn` 包 —— 算子在 CPython 3.12 移植上经 KUDA dispatch；计算层的第一个框架级消费者，经 83 断言 C 自测、23 用例 guest 套件与 cpu/kuda 双设备 MLP demo 验证（见 [wiki 29](docs/wiki/29-pytorch.zh.md)）
 - **KUDA 上的 vLLM**（`projects/vLLM`）：vLLM 兼容的推理服务子集 —— 离线 `LLM`/`SamplingParams` 引擎，带 continuous batching 与 paged KV 块（copy-on-write fork、前缀缓存），GGUF / HuggingFace safetensors / npz 加载，Q4_K/Q6_K 权重保持量化并经 KUDA `q4k_gemv`/`q6k_gemv` 内核计算，外加 OpenAI 兼容 HTTP 服务器（`/v1/models`、`/v1/completions`、`/v1/chat/completions`，支持 SSE 流式）—— torch 子集之上的纯 Python，经 59 项宿主/guest 引擎测试、13 项 OpenAI 协议检查与 QEMU virt 上宿主→guest 真实服务验证（见 [wiki 30](docs/wiki/30-vllm.zh.md)）
@@ -263,7 +263,7 @@ ewokos/
 
 #### KUDA（`projects/kuda`）—— CUDA 兼容驱动 API
 
-**KUDA** 是兼容 CUDA 驱动 API 的计算层：函数名使用 `ku*` 前缀、枚举使用 `KU_*`，而类型（`CUresult`、`CUcontext`、`CUmodule`、`CUstream`……）、错误码和 `_v2` 别名遵循 NVIDIA 驱动 API，因此 CUDA 驱动 API 源码只需重命名 API 前缀即可编译。已实现范围（M0）覆盖 init/device/context、**后端支持格式的模块加载**、函数属性、设备内存管理、内核 launch、stream/event 和 occupancy API；PTX JIT（请用自研 `kudacc` 或 `nvcc -cubin` 离线编译）、array/texture、图形互操作、统一内存和 IPC 不在范围内。**CUDA graph 已实现**：完整的 `cuGraph*` driver API 面加流捕获，含显式建图、参数快照、拒环与实例化；无 graph 路径的后端诚实返回 `KUDA_ERROR_NOT_SUPPORTED`（见 [wiki 32](docs/wiki/32-kuda-graph.zh.md)）。
+**KUDA** 是兼容 CUDA 驱动 API 的计算层：函数名使用 `ku*` 前缀、枚举使用 `KU_*`，而类型（`CUresult`、`CUcontext`、`CUmodule`、`CUstream`……）、错误码和 `_v2` 别名遵循 NVIDIA 驱动 API，因此 CUDA 驱动 API 源码只需重命名 API 前缀即可编译。已实现范围（M0）覆盖 init/device/context、**后端支持格式的模块加载**、函数属性、设备内存管理、内核 launch、stream/event 和 occupancy API；PTX JIT（请用自研 `kudacc` 或 `nvcc -cubin` 离线编译）、array/texture、图形互操作、统一内存和 IPC 不在范围内。**CUDA graph 已实现**：完整的 `cuGraph*` driver API 面加流捕获，含显式建图、参数快照、拒环与实例化；所有随附 BSP 都填齐 graph 回调（GA10B 一次门铃，其余有序回放），核心对任何无 graph 路径的后端仍诚实返回 `KUDA_ERROR_NOT_SUPPORTED`（见 [wiki 32](docs/wiki/32-kuda-graph.zh.md)）。
 
 库分为机器无关核心和按机器的 BSP 后端：
 
@@ -588,7 +588,7 @@ QEMU_HOSTFWD='hostfwd=tcp:127.0.0.1:2022-:22' make run
 - wiki 章节 [29 KUDA 上的 PyTorch](docs/wiki/29-pytorch.zh.md) —— KUDA 计算层上的 PyTorch 兼容推理子集重大节点
 - wiki 章节 [30 KUDA 上的 vLLM](docs/wiki/30-vllm.zh.md) —— vLLM 兼容推理服务子集重大节点：微内核上的 continuous batching、paged KV cache 与 OpenAI 兼容 HTTP 服务器
 - wiki 章节 [31 kudacc：全自研的跨平台 CUDA 编译器](docs/wiki/31-kudacc.zh.md) —— 一份 CUDA 源码到 sm_87 + Adreno 690 二进制，无需 NVIDIA 工具链；GA10B 板级验证的算子逐位对拍
-- wiki 章节 [32 KUDA Graph：CUDA 兼容的发射编排](docs/wiki/32-kuda-graph.zh.md) —— KUDA 上的 CUDA graph 面：显式建图与流捕获、实例化预构建 GA10B QMD 模板实现一次门铃的批次回放、无 graph 路径后端的诚实降级；宿主 + sanitizer + 8gen3 板载验证
+- wiki 章节 [32 KUDA Graph：CUDA 兼容的发射编排](docs/wiki/32-kuda-graph.zh.md) —— KUDA 上的 CUDA graph 面：显式建图与流捕获、实例化预构建 GA10B QMD 模板实现一次门铃的批次回放、Adreno 690 / SpacemiT K3 / A210 TORQ 经各自发射分发的有序回放，核心对无 graph 路径后端诚实返回 `NOT_SUPPORTED`；宿主 + sanitizer 验证
 - [A210 CPU RVV 与 TORQ-Tile](docs/a210/README.md) 介绍构建、RAM 启动和模型验证。
 - `docs/benchmark/` 下的板卡跑分手把手指南 —— 构建 → 制作 SD 卡 → 上板启动 → 跑端侧 LLM 基准 → 对照预期结果，踩坑与诊断集中在独立章节：
   - [Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)

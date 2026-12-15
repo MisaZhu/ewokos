@@ -51,13 +51,17 @@ Every code reference below points at a real file:
 | Backend vtable (`graph_instantiate` / `graph_exec` / `graph_exec_destroy`) | [`projects/kuda/libs/kuda/src/internal.h`](../../projects/kuda/libs/kuda/src/internal.h) |
 | CPU simulator graph replay | [`projects/kuda/libs/kuda/src/backend_sim.c`](../../projects/kuda/libs/kuda/src/backend_sim.c) |
 | Orin KUDA BSP graph glue | [`hardwares/nvidia/orin.nano/system/libs/kuda/src/backend.c`](../../hardwares/nvidia/orin.nano/system/libs/kuda/src/backend.c) |
+| K3 RVV BSP graph replay (ordered `k3_launch` dispatch) | [`hardwares/spacemit/k3/system/libs/kuda/src/k3_kuda_backend.c`](../../hardwares/spacemit/k3/system/libs/kuda/src/k3_kuda_backend.c) |
 | Driver batch: templates, one-doorbell exec, queue-full retry | [`ga10b_dev.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_dev.c), [`ga10b_compute.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/ga10b_compute.c) |
 | Driver graph API contract | [`ga10b_dev.h`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/include/ga10b/ga10b_dev.h) |
 | Host graph suite (185 assertions) | [`projects/kuda/tests/host/test_graph.c`](../../projects/kuda/tests/host/test_graph.c) |
 | Host runner + sanitizer switch | [`projects/kuda/scripts/run_host_tests.sh`](../../projects/kuda/scripts/run_host_tests.sh) |
 | Orin driver-level stub test (template / one doorbell) | [`test_graph_tpl.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/test/test_graph_tpl.c) |
 | MMIO-side doorbell check (firmware-gated) | [`test_integration.c`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/test/test_integration.c) |
-| 8gen3 graceful-degradation board test | [`hardwares/qcom/8gen3/system/libs/kuda/test/graph_notsup.c`](../../hardwares/qcom/8gen3/system/libs/kuda/test/graph_notsup.c) |
+| 8gen3 graph board test (no degradation) | [`hardwares/qcom/8gen3/system/libs/kuda/test/graph.c`](../../hardwares/qcom/8gen3/system/libs/kuda/test/graph.c) |
+| A210 TORQ graph replay (ordered TORQ launch dispatch) | [`hardwares/zhihe/a210/system/libs/kuda/backend.c`](../../hardwares/zhihe/a210/system/libs/kuda/backend.c) |
+| A210 TORQ graph board test | [`hardwares/zhihe/a210/system/libs/kuda/graph.c`](../../hardwares/zhihe/a210/system/libs/kuda/graph.c) |
+| K3 graph board test (no degradation) | [`hardwares/spacemit/k3/system/libs/kuda/test/graph.c`](../../hardwares/spacemit/k3/system/libs/kuda/test/graph.c) |
 
 ---
 
@@ -249,15 +253,48 @@ already emits a fixed parameter ABI and launch-state layout, the driver
 can pre-fill everything except the per-launch addresses — no re-parsing,
 no per-node descriptor rebuild, one doorbell per replay.
 
-### 8gen3 Adreno: honest graceful degradation
+### SpacemiT K3: ordered replay on the RVV launch path
 
-The q8b backend has **no graph callbacks**, so `kuGraphInstantiate`
-returns `KUDA_ERROR_NOT_SUPPORTED` there. Everything else keeps working:
-graphs can be built and captured, and — verified on the board — a
-captured launch **never touches device memory** (the output buffer stays
-byte-identical after a capture round), and a real GPU `vec_add` afterwards
-still computes correctly. Applications probe support at instantiate and
-fall back to ordinary launches; nothing wedges.
+The K3 KUDA BSP
+([`k3_kuda_backend.c`](../../hardwares/spacemit/k3/system/libs/kuda/src/k3_kuda_backend.c))
+fills all three callbacks with the same contract as the CPU simulator:
+instantiate is a no-op (the RVV dispatch is synchronous, nothing to
+pre-build), exec replays the topologically ordered launches through the
+regular `k3_launch` entry — RVV operator or sim twin, exactly what an
+ordinary `kuLaunchKernel` would run — skipping empty join nodes and
+stopping at the first error. One `kuGraphLaunch` therefore runs the whole
+batch in order and returns when it is complete; **no `NOT_SUPPORTED`
+degradation on this path**. The `a100_blob` backend variant
+([`backend_a100.c`](../../hardwares/spacemit/k3/system/libs/kuda/src/backend_a100.c))
+overrides `graph_exec` the same way so replay goes through its A100
+mailbox launch instead of the inherited sim launch.
+
+### 8gen3 Adreno: ordered replay through the q8b dispatch
+
+The q8b backend
+([`backend.c`](../../hardwares/qcom/8gen3/system/libs/kuda/src/backend.c))
+fills all three callbacks: instantiate is a no-op (the driver already
+batches small launches), exec replays the topologically ordered launches
+through the same `q8b_launch` an ordinary `kuLaunchKernel` uses — so the
+driver-side batching/deferred-dispatch paths apply unchanged and the
+regular sync points (`kuCtxSynchronize`, stream/event sync) drain the
+batch. Empty join nodes are skipped; the first error stops the replay.
+**No `NOT_SUPPORTED` degradation on this path.** (Historical note: before
+the callbacks existed, the board test `graph_notsup` pinned the graceful
+degradation contract — captured launches never touched device memory and
+the runtime kept working; that contract still holds in the core for any
+future backend without a graph path.)
+
+### A210 TORQ: ordered replay on the RVV tile path
+
+The TORQ backend
+([`backend.c`](../../hardwares/zhihe/a210/system/libs/kuda/backend.c))
+builds its vtable from the core's host services and overrides `launch`
+with its own RVV tile dispatch; it overrides `graph_exec` the same way so
+replay goes through the TORQ launch (span validation included) instead of
+the inherited sim launch. Instantiate and exec destroy stay the
+host-services no-ops. One `kuGraphLaunch` runs the whole batch in order
+and returns when it is complete — no degradation here either.
 
 ## 32.7 Teardown ordering (a use-after-free lesson)
 
@@ -281,13 +318,22 @@ both host suites with ASan + UBSan.
 | Core (host, sanitizers) | both suites under `KUDA_SANITIZE=1` (ASan + UBSan) | clean, no reports |
 | Orin driver (host stub) | `test_graph_tpl.c`: real `ga10b_dev.c` + `ga10b_compute.c` + cubin/QMD builders, recording stubs for bring-up/DMA/queue — asserts template cb0 head, exactly-two-field QMD patch, **one doorbell per exec** (`submit == 1`, per-node launch == 0), param-window overlay, bad kernel index, params-size mismatch, queue-full retry | **PASS** (also under ASan + UBSan) |
 | Orin MMIO side | `check_graph_doorbell` in `test_integration.c` (defer-doorbell queueing + single submit at the register level) | present, **firmware-gated** (SKIPs without the signed blobs) |
-| 8gen3 board (real device) | graph suite 185 PASS; M0 46 PASS (JSON receipt: `backend=sim`, `machine=aarch64`); `kuda_vec_add` rc=0 on the real Adreno GPU; `kuda_graph_notsup` rc=0 (degradation + capture isolation + post-capture GPU correctness) | **all green** |
+| K3 RVV backend (host stub) | real `k3_kuda_backend.c` + real core + real ops registry linked against scalar `k3ai_vec_add/mul` and syscall/clock shims; board test `test/graph.c`: explicit chain, cycle refusal, empty join, replay, SetParams, capture — instantiate/launch succeed, numeric checks pass | **`K3_GRAPH_OK`**, exit 0 |
+| 8gen3 q8b backend (host stub) | real `backend.c` + `image.c` + real core linked against recording g2d stubs (probe answers Adreno 690); board test `test/graph.c`: instantiate/launch succeed and **every replay dispatches through `q8b_launch`** (dispatch-count assertions; numeric output is board-only, no GPU on the host) | **`Q8B_GRAPH_OK`**, exit 0 |
+| A210 TORQ backend (host stub) | real `backend.c` + host services + real core linked against scalar `toqr_rvv_vec_add/mul`; board test `graph.c`: explicit chain, cycle refusal, empty join, replay (dispatch-count checked via `toqr_launches`), SetParams, capture — numeric checks pass | **`TORQ_GRAPH_OK`**, exit 0 |
+| 8gen3 board (real device) | graph suite 185 PASS; M0 46 PASS (JSON receipt: `backend=sim`, `machine=aarch64`); `kuda_vec_add` rc=0 on the real Adreno GPU; historical `kuda_graph_notsup` rc=0 receipt predates the graph callbacks (degradation + capture isolation + post-capture GPU correctness) | **all green** (graph board run pending toolchain/board) |
 
 Honest scope note: the Orin graph batch path is verified at driver level
 on the host (what the driver writes and how often it rings); the
-register-level integration check needs the signed firmware set. The
-8gen3 BSP deliberately has no hardware graph submission yet — its
-verified behavior is the graceful `NOT_SUPPORTED` degradation.
+register-level integration check needs the signed firmware set. The K3,
+8gen3 and TORQ graph replays are verified on the host against the real
+backend objects (RVV intrinsics compile out under the `__riscv_vector`
+guard or are stubbed except the ops each test exercises; the q8b run
+asserts dispatch counts because the host has no GPU); the on-board
+`/bin/k3_kuda_graph`, `/bin/kuda_graph` and `/bin/a210-rvv-graph` runs need
+the respective toolchains and boards. Every shipped BSP now fills the
+graph callbacks — the core's `NOT_SUPPORTED` degradation remains the
+contract for any future backend without a graph path.
 
 ## 32.9 Trying it
 
@@ -312,7 +358,20 @@ On the 8gen3 board (binaries deployed to `/bin`, fixtures in `/home/root`):
 /bin/kuda_test_graph                      # 185 PASS / 0 FAIL
 /bin/kuda_test_m0 --module vectorAdd.cubin --fatbin vectorAdd.fatbin --kfatbin ops.kfatbin
 /bin/kuda_vec_add                         # real GPU numeric check, rc=0
-/bin/kuda_graph_notsup                    # degradation suite, rc=0
+/bin/kuda_graph                           # explicit + capture, prints Q8B_GRAPH_OK
+```
+
+On the K3 board (built with `make -C hardwares/spacemit/k3/system/libs/kuda
+ARCH=riscv HW=k3 test`, expects `/lib/kuda/ops.cubin`):
+
+```sh
+/bin/k3_kuda_graph                        # explicit + capture, prints K3_GRAPH_OK
+```
+
+On the A210 board (built by `compile_torq.py`, expects `/etc/toqr/ops.torq`):
+
+```sh
+/bin/a210-rvv-graph                       # explicit + capture, prints TORQ_GRAPH_OK
 ```
 
 ---
