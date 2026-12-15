@@ -3511,6 +3511,21 @@ config does build on qc. So the tensor ledger's qc column is an **unvalidated mi
 now says so and it must not be read as evidence. mk.sh only builds orin.nano, which is why this
 was never exposed.
 
+**Two instruction-sinking variants: safe but no register reduction (2026-12-15)**. A narrow one
+(same block, single use, cross only ALU) and a relaxed one (may cross pure loads:
+load_ssbo/load_shared/load_uniform) both keep parity at **87 OK / 6 / 7**, yet q4k_gemvr's
+**regs stay 112** with slightly more instructions. The peak's 37 address iadds either fail
+"single use with a clear path to the user" or the peak is set by **simultaneous need** rather
+than early computation. Reverted.
+
+**A compile-time trap worth remembering**: moving instructions while traversing a NIR block
+makes `nir_foreach_instr_safe` meet the same instruction again at its new position and move it
+again — quasi-quadratic. Single-kernel compile went from ~30 s to >10 min (99% CPU throughout,
+not a deadlock). Running it once outside the fixpoint is still slow. **Snapshot the candidates
+into an array first, then process each at most once**; the same pass then compiles in seconds.
+The previously recorded "O(n^2) block renumbering after each move" was mainly this repeated
+moving. Also note this vendored NIR has no `nir_instr_block()`; use `instr->block`.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
