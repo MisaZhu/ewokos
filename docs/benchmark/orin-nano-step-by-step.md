@@ -4739,6 +4739,38 @@ cached for a different row.
 
 Reverted (the restricted pass is correct but neutral, so it is not worth its complexity).
 
+### 8.58 Four gates on the reassociation: the safe ones are neutral (2026-12-15)
+
+Continuing 8.57, tried to separate the beneficial reassociations from the breaking ones by gating.
+All measured on the full suite plus `dialog`:
+
+| gate | parity | q6k base pairs | ffn_an IADD3 | repeat |
+|---|---|---|---|---|
+| none (8.56) | **65 OK**, dialog DIFFER | **39** | 206 | 48.78 |
+| lifted constant word-aligned (`c & 3 == 0`) | 65 OK | — | — | — |
+| outer add single-use feeding `imul`/`ishl` >= 16 | 87 OK | 53 | 232 | 49.11 |
+| **function has no `load_ssbo` with `align_mul < 4`** | **87 OK**, dialog same | 53 | **206** | **49.20** |
+| feeding stride >= 1024 (packed 2304/3360 only) | 87 OK | 53 | 232 | neutral |
+
+**The function-level gate is correct and does reduce ffn_an's IADD3 232 -> 206 (stall 8275 -> 8161),
+but end-to-end it is neutral: 49.20 vs 49.14.** It also skips q6k entirely, because q6k's fallback path
+contains byte loads -- so the co-top kernel gets nothing. The stride >= 1024 gate fires nowhere, which
+disproves the assumption that the beneficial reassociations feed a large-stride multiply directly.
+
+**Also tested and found inert**: excluding peeled bases from `mark_peeled_dead` (a def that some load
+keeps as its base must still be emitted). No effect alone, and it does not fix the reassociation
+breakage -- so that latent hazard is not what fires here.
+
+**Conclusion**: every gate that restores correctness also removes the q6k gain, and the one that keeps
+a partial gain is throughput-neutral. The q6k benefit specifically requires reassociating inside
+functions that also contain the strided byte-load path, and that is what breaks. **The direction stays
+blocked on the per-access base/immediate audit, not on finding a cleverer gate.** All reverted; product
+back to `587b7633`.
+
+**Measurement note**: one benchmark run timed out because the board rebooted mid-run (UEFI prints in
+the serial cache). Readings spanning a reboot are not comparable; the run was repeated after a clean
+reset before drawing any conclusion.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
