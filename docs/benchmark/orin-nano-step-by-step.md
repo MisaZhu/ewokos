@@ -6608,6 +6608,41 @@ scheduler never sees a run containing an IMMA, so it cannot move independent wor
 schedulable requires a correct `s2sets` decode for it, which is the "move the consumer" axis
 8.94 records as refuted in its earlier forms.
 
+### 8.100 IMMA: the padding is unconditional, and the consumers really are close (2026-12-16)
+
+Decoding the IMMA neighbourhood in both cubins gives the mechanism precisely.
+
+**nvcc** issues IMMA back-to-back at `delay=1`, `wr=7 rd=7` (no scoreboard), with real LOP3/IMAD
+work interleaved at delay 1-2. Its six IMMAs in the first group each own a distinct accumulator:
+`R12, R16, R20, R24, R28, R32`, and in every case `dst == srcA`.
+
+**kudacc** gives each IMMA `delay=7` followed by **5 NOPs at delay 15**, and reuses one
+accumulator across independent IMMAs: `R44` is the destination of six of the sixteen.
+
+Two candidate causes were separated by measurement:
+
+- **Accumulator reuse is real but is not what emits the padding.** `nv_backend.c` hardcodes
+  `int npad = 5;` after every IMMA, unconditionally. A targeted pass extending only IMMA D
+  live ranges (`KUDACC_IMMA_SPACING=24`, holding each D run 24 positions longer so the
+  allocator picks a different one) raised distinct accumulators 4 -> 5 and moved static stall
+  8267 -> 8251 with **NOP still 80**. Inert; reverted, and the revert rebuilds byte-identical
+  (`487e19ad`). This is a *different* mechanism from 8.95's generic span<8 extension, and it
+  is now also closed.
+- **The consumers genuinely are close.** For all 16 IMMAs in `q4k_ffn_an`, the first reader of
+  the D run is only **8-12 instructions** away, supplying **15-29 cycles** against the 82-cycle
+  IMMA latency the retimer models. So the padding is not removable at the current instruction
+  order -- 5 NOPs x 15 is in fact the minimum instruction count that covers 82 cycles when the
+  delay field caps at 15.
+
+Therefore the only remaining lever on this term is to **move independent work into the IMMA
+shadow**, and that is blocked structurally: **IMMA (0x037) is `s2class == -1`, so it is a run
+breaker in `nv_schedule_runs`.** The scheduler never sees a run containing an IMMA. Making it
+schedulable needs a correct `s2sets` decode for its A(4)/B(2)/C(4)/D(4) register runs, after
+which `npad` can become a function of the realised consumer distance instead of a constant.
+
+This is the concrete next step, and it is narrower than "the scheduling axis" that earlier
+records refuted: those attempts moved consumers with IMMA still invisible to the scheduler.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
