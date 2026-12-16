@@ -6408,6 +6408,42 @@ Recorded so the direction is not re-entered blindly: breaking WAR by extending l
 been tried in both the load-MLP form (earlier record: separating registers left maxLDGrun at 2-3) and
 this ALU-chain form, and in neither does the dominant kernel respond.
 
+### 8.96 Multiply-add fusion: the right shape, but it breaks offset peeling (2026-12-16)
+
+Decomposing the IADD3 excess by **operand shape** is what located this:
+
+| | nvcc | ours |
+|---|---|---|
+| immediate | 68 (avg delay 1.9) | 106 (avg 4.7) |
+| constant-bank | 22 (avg 1.9) | 29 (avg 6.0) |
+| **register-register** | **0** | **97 (avg 4.7)** |
+
+nvcc emits **no register-register IADD3 at all**. Ours are `IMAD` (always with RZ as addend) followed
+by an `IADD3` on its result -- a multiply-add that IMAD does in one instruction. `nir_op_imad`
+(`src0*src1+src2`) exists, so the fusion is expressible.
+
+Implemented as a NIR pass `iadd(imul(a,b), c) -> imad(a,b,c)` with a single-use guard on the multiply,
+plus an emission case. **It fires, and it makes things worse**: ffn_an 1627 -> 1825 instructions,
+q4k_gemvr 1546 -> 1998, product +23% (2733328 -> 3351984 B). Registers drop slightly (88 -> 80).
+
+**Mechanism**: converting `iadd` into `imad` **hides the addend from `peel_const_offset`**, which walks
+iadd chains to pull constants into LDG immediates and share one 64-bit base pair across a run. With
+the chain broken, every access rebuilds its own base -- more IMAD.WIDE and IADD3 than the fusion
+saved. This is the same interaction already recorded for the reverse constant peephole: the push-down
+`(x+C)*K -> x*K+C*K` exists *precisely* to expose addends to the peeler, and this fusion undoes it.
+
+So the fusion is algebraically right and structurally wrong **in address context**. A viable version
+must exclude iadds whose result reaches a load/store offset, which is the restriction the earlier
+record says is required before adding any reverse constant peephole.
+
+**Two reusable traps found here:**
+
+- **`exec_list_is_singular()` returns false for a genuinely single-use NIR def.** With it as the guard,
+  all **69943** candidates were rejected and the pass looked inert. An explicit `nir_foreach_use`
+  count gives 1 where `exec_list_is_singular` gives 0. Count uses explicitly.
+- **Removing two instructions under a live `nir_foreach_instr_safe` spins the compiler** (100% CPU,
+  no output). Gather candidates first, then rewrite -- the same rule as inserting control flow.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
