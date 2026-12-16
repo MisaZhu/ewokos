@@ -7132,10 +7132,17 @@ first change in this whole investigation to move the kernel-level number.
 **Feed-priority and run-cap tiling are inert alone but not on top of the mask removal.** Re-tested
 after it: main loop **61252 -> 56964 (-7.0% more)**, total 73490 -> 68468. Combined against the
 original baseline that is main loop **65904 -> 56964 (-13.6%)**, total 78203 -> 68468 (-12.5%),
-with `check-ops` 72 ok / 0 FAIL. `maxLDGrun` stays 2 throughout, so the gain is not from batching
-the loads into one run -- it is from the scheduler placing the address arithmetic better once the
-bases are shareable. **`maxLDGrun` is therefore not the right target metric either**; the in-kernel
-cycle count is.
+with `check-ops` 72 ok / 0 FAIL. A clean re-run confirms it: 68949 / 68386 / 70068 total,
+main loop 57409 / 56807 / 58097.
+
+**Correction to the earlier reading:** with the combination properly built, `maxLDGrun` is **5**,
+not 2. The earlier "stays 2" reading was taken from a stale cubin while the build was failing on a
+C `bool` in `nv_sass.c` (that file is C without `stdbool`; use `int`). So the combination does
+improve batching, just not to nvcc's 16.
+
+**Base-pair cache capacity is inert here:** `KUDACC_BP_CAP` 8 / 16 / 24 give byte-identical probe
+code (1904 instructions, `maxLDGrun` 5). The bases change every `b` iteration, so a larger cache
+cannot hold them across iterations. Knob removed.
 
 ## 9. Troubleshooting
 
