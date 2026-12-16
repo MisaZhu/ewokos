@@ -2288,10 +2288,11 @@ static int32_t ext3_jbd_map(void* ctx, uint32_t jblock, uint32_t* fs_block) {
     return 0;
 }
 
-/* load the journal, replay it, then record the mount state.  On any
- * failure the journal is torn down again and the caller treats the
- * filesystem as unmountable (EXT3_ERR_JOURNAL). */
-static int32_t ext3_setup_journal(ext3_t* ext3, uint32_t now) {
+/* load the journal and replay committed transactions to their home
+ * locations, then reload the super block and group descriptors (replay
+ * may have restored newer copies).  On any failure the journal is torn
+ * down again and the caller decides whether the fs is still readable. */
+static int32_t ext3_journal_replay(ext3_t* ext3) {
     uint32_t inum = ext3->super.s_journal_inum;
     char buf[EXT3_MAX_BLOCK_SIZE];
 
@@ -2371,6 +2372,21 @@ static int32_t ext3_setup_journal(ext3_t* ext3, uint32_t now) {
     if(limit > 1024)
         limit = 1024;
     ext3->journal_txn_limit = limit;
+    return 0;
+
+failed:
+    jbd_free(ext3->journal);
+    free(ext3->journal);
+    ext3->journal = NULL;
+    return -1;
+}
+
+/* load the journal, replay it, then record the mount state.  On any
+ * failure the caller treats the filesystem as unmountable
+ * (EXT3_ERR_JOURNAL). */
+static int32_t ext3_setup_journal(ext3_t* ext3, uint32_t now) {
+    if(ext3_journal_replay(ext3) != 0)
+        return -1;
 
     /* record the mount: journal replayed, fs mounted (not clean yet).
      * ext3_commit makes it durable, so a crash right after this point
@@ -2380,15 +2396,13 @@ static int32_t ext3_setup_journal(ext3_t* ext3, uint32_t now) {
     ext3->super.s_state &= (uint16_t)~EXT2_VALID_FS;
     ext3->super.s_feature_incompat |= EXT3_FEATURE_INCOMPAT_RECOVER;
     ext3->dirty_super = 1;
-    if(ext3_commit(ext3) != 0)
-        goto failed;
+    if(ext3_commit(ext3) != 0) {
+        jbd_free(ext3->journal);
+        free(ext3->journal);
+        ext3->journal = NULL;
+        return -1;
+    }
     return 0;
-
-failed:
-    jbd_free(ext3->journal);
-    free(ext3->journal);
-    ext3->journal = NULL;
-    return -1;
 }
 
 /* write every cached (committed) block back to its home location and
@@ -2607,6 +2621,16 @@ int32_t ext3_init_ro_ex2(ext3_t* ext3, read_block_func_t read_block, read_blocks
         flush_func_t flush, uint32_t buffer_size) {
     return ext3_init_mode_ex2(ext3, read_block, read_blocks, write_block, write_blocks,
             flush, buffer_size, 1);
+}
+
+int32_t ext3_recover_ro(ext3_t* ext3) {
+    if(ext3 == NULL)
+        return -1;
+    if(ext3->journal != NULL)
+        return 0;
+    if((ext3->super.s_feature_compat & EXT3_FEATURE_COMPAT_HAS_JOURNAL) == 0)
+        return 0;
+    return ext3_journal_replay(ext3);
 }
 
 int32_t ext3_probe(read_block_func_t read_block) {

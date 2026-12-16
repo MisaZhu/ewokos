@@ -36,9 +36,9 @@ static void* read_bootfs(const char* fname, off_t* size) {
     return ret;
 }
 
-/* ext2 path: reads ext3 volumes as ext2 (no journal replay), matching the
- * kernel boot reader's behavior; avoids the full ext3 journal recovery that
- * fails on the SD PIO path. */
+/* ext2 path: reads ext3 volumes as ext2 (no journal replay).  Only reached
+ * when there is no journal or it is unusable, so a damaged log still boots
+ * off the last checkpointed view instead of dead-ending. */
 static void* read_ext2(const char* fname, off_t* size) {
     ext2_t ext2;
     int32_t r = ext2_init_ex(&ext2, sd_read, ext_sd_read_blocks, NULL, SD_BUFFER_SIZE);
@@ -52,13 +52,37 @@ static void* read_ext2(const char* fname, off_t* size) {
     return ret;
 }
 
+/* ext3 path: replay the journal before reading.  ext3_commit checkpoints
+ * immediately, so a power cut between publishing a transaction and writing
+ * its blocks home leaves the on-disk view stale -- a /sbin binary written
+ * just before the cut is then simply absent, and init cannot load core.
+ * Replay records no mount, so the daemon that takes the rootfs later still
+ * sees the unclean filesystem it expects. */
+static void* read_ext3(const char* fname, off_t* size) {
+    ext3_t ext3;
+    if(ext3_init_ro_ex2(&ext3, sd_read, ext_sd_read_blocks,
+            sd_write, sd_write_blocks, sd_flush, SD_BUFFER_SIZE) != 0)
+        return NULL;
+    if(ext3_recover_ro(&ext3) != 0) {
+        ext3_quit(&ext3);
+        return NULL;
+    }
+    void* ret = ext3_readfile(&ext3, fname, size);
+    ext3_quit(&ext3);
+    return ret;
+}
+
 /* same contract as the kernel's read_fs: probe the partition and use the
  * matching reader (ext3 preferred when a usable journal is present) */
 void* read_fs(const char* fname, off_t* size) {
     void* boot = read_bootfs(fname, size);
-    if (boot != NULL)
+    if (boot != NULL) {
         return boot;
+    }
     if (bsp_sd_init() != 0)
         return NULL;
+    void* ret = read_ext3(fname, size);
+    if (ret != NULL)
+        return ret;
     return read_ext2(fname, size);
 }
