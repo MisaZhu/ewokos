@@ -7172,7 +7172,55 @@ computed it* is safe. More hits therefore expose that latent reuse hazard.
 
 **Conclusion: the mask removal is not landable without first fixing base-pair cache validity.**
 Reverted; the delivery product rebuilds byte-identical to `efc9f91a`. The measured -7.1% main-loop
-gain is real but belongs to a change that is currently unsafe.
+gain is real but belongs to a change that is currently unsafe. Mask-only end-to-end confirms the
+regression: **repeat 50.71, long 46.99** against 52.70 / 48.77.
+
+**Concrete lead from the smallest failing kernel** (`q6k_row`, 368 -> 360 instructions). Two
+differences stand out in the SASS diff:
+- The store address changes from the **masked** register to the unmasked one: base has
+  `LOP3 R18, R17, 0xfffffffc` then `IMAD.WIDE R0, R18, ...`; the mask version drops the LOP3 and
+  uses `IMAD.WIDE R0, R17, ...` directly. So for this expression the alignment proof and the
+  hardware disagree, or the mask was carrying a side effect the proof does not model.
+- Load write barriers move from a uniform `wr=5` to rotating `wr=0/1/2`, with consumers waiting on
+  the matching single barrier instead of `0x20`. The rotating assignment is what the scheduler
+  does once more loads become eligible together, so the mask removal changes barrier allocation
+  as a second-order effect.
+
+Either of these is a plausible race source and both are checkable: verify the alignment proof for
+the store-address expression specifically, and check the rotating-barrier assignment against
+`SB_BATCH` and the address-read (`rd_bar`) protocol.
+
+### 8.112 A latent barrier-collision bug in the shipped baseline: 914 loads share write and address-read counters (2026-12-16)
+
+Chasing the mask-removal race found a defect that is **already in the delivery product**.
+`s2retime` assigns a load's write barrier by rotating over all six counters:
+
+```c
+unsigned cand = (nextbar + b) % 6;   /* includes B0 */
+...
+wrb = nextbar; rdb = 0;              /* address read is always B0 */
+```
+
+So whenever the rotation lands on B0, the load's **write barrier and address-read barrier are the
+same counter**. `ct_mem`'s own comment forbids exactly this: "wr_bar (data, slow) and rd_bar
+(address read, fast) must not share a counter" -- a consumer's wait then retires the fast address
+counter and can read the load's data before it lands.
+
+Scanning every `.text` section for loads with `wr == rd != 7`:
+
+| product | colliding loads |
+|---|---|
+| baseline `efc9f91a` | **914** (gemm, layernorm, softmax, rmsnorm, gemv, attention_decode, ...) |
+| mask removal `74c1749d` | 945 |
+| rotation restricted to B1..B5 | **0** |
+
+The baseline passes parity because the surrounding stalls usually hide the race, which is why this
+survived. It also explains why the mask removal broke numerics: removing the masks lets more loads
+into scheduled runs, so more of them get rotating barriers and more collide (914 -> 945), pushing
+the latent race over the edge.
+
+**Fix:** rotate the write barrier over B1..B5 only, leaving B0 for the address read. This is a
+correctness fix independent of the mask work, and it is a prerequisite for landing the mask removal.
 
 ## 9. Troubleshooting
 
