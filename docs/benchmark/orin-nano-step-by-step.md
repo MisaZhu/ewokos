@@ -6436,6 +6436,20 @@ So the fusion is algebraically right and structurally wrong **in address context
 must exclude iadds whose result reaches a load/store offset, which is the restriction the earlier
 record says is required before adding any reverse constant peephole.
 
+**That restricted version was built, and it closes the lever.** A transitive `feeds_memory` guard was
+added, first conservatively (any path to any intrinsic) and then **slot-aware** -- only the *address*
+operand counts, since a stored *value* is safe to fuse (`load_ssbo` src1, `store_ssbo` src2,
+`load_shared` src0, `store_shared` src1). Result: **exactly one kernel changes, `fence_probe`, by one
+instruction.** Every other candidate reaches a memory address.
+
+So the 97 register-register IADD3 are **address arithmetic after all**. The earlier note that the
+excess is "digit-table dequantisation, not addresses" holds for the **LOP3/SHF** bit packing, not for
+the IADD3 index math -- those are two different populations in the same prologue. And address-chain
+reduction is the axis already measured neutral many times (base-pair caching, reassociation, hoisting).
+
+**Closure**: multiply-add fusion is harmful where it fires and inert where it is safe. There is no
+window for it in this codebase.
+
 **Two reusable traps found here:**
 
 - **`exec_list_is_singular()` returns false for a genuinely single-use NIR def.** With it as the guard,
