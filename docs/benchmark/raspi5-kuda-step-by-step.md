@@ -36,7 +36,7 @@ main flow only says what to do.
 | SD card environment | macOS can partition + format the FAT32 bootfs (`tools/makesd.sh`, needs `brew install e2fsprogs` for `mke2fs`); **the ext3 rootfs must be written from Linux** (a VM/QEMU or a real Linux host) — macOS cannot mount ext3 |
 | Serial | 115200 8N1 on the Pi 5 debug UART (GPIO14/15, header pins 8/10); `ls /dev/cu.usbserial*` to find the cable. Login `root`/`root` |
 | Network (optional) | the board used here runs `sshd` at `192.168.0.15`; `scp`/`ssh` are the convenient path for swapping `ops.v3d` and running `llm` without a serial cable |
-| Models | a small synthetic model is generated on-board with `llm --synth` (no download needed); real `*.gguf` models can be copied into the rootfs, but see the **large-allocation freeze** pitfall (8.5) before loading anything ≥0.3 GB |
+| Models | the benchmark model is a **llama-architecture** synthetic GGUF (random weights, Q4_K/Q6_K quantized), generated on-board with `llm --synth` (no download needed); real `*.gguf` models can be copied into the rootfs, but see the **large-allocation freeze** pitfall (8.5) before loading anything ≥0.3 GB |
 
 ---
 
@@ -264,7 +264,7 @@ After logging in (`root`/`root`), or over SSH. The V3D backend is probed through
 # llm correctness gate: GPU logits vs a double reference across 14 model families
 /bin/llm --selftest /lib/kuda/ops.v3d
 
-# generate a small synthetic model (ramfs /tmp; vanishes on reboot) and benchmark decode
+# generate a small synthetic llama model (ramfs /tmp; vanishes on reboot) and benchmark decode
 /bin/llm --synth /tmp/small.gguf E=1024 L=4 KV=4 HD=64 FF=4096 V=4096 CTX=256
 /bin/llm --bench /tmp/small.gguf --pp 16 --tg 127 --cubin /lib/kuda/ops.v3d --prof
 ```
@@ -330,7 +330,8 @@ All correctness checks PASS; timings stable to <0.1% across reversed-order repea
 
 ### 5.4 q4k affine decode A/B + attribution (historical, before the q6k pad repack)
 
-Model `E=1024 L=4 KV=4 HD=64 FF=4096 V=4096` (0.04 GiB on device, loads reliably), `--pp 16 --tg 127`,
+Model: a synthetic **llama** GGUF (random weights, Q4_K/Q6_K quantized),
+`E=1024 L=4 KV=4 HD=64 FF=4096 V=4096` (0.04 GiB on device, loads reliably), `--pp 16 --tg 127`,
 greedy temp 0, reversed-order passes:
 
 | Image | tg126 decode | tok/s |

@@ -32,7 +32,7 @@
 | SD 制作环境 | macOS 可分区 + 格式化 FAT32 bootfs（`tools/makesd.sh`，需 `brew install e2fsprogs` 提供 `mke2fs`）；**ext3 rootfs 必须在 Linux 下写入**（VM/QEMU 或真实 Linux 主机）——macOS 挂不了 ext3 |
 | 串口 | 115200 8N1，接 Pi 5 调试 UART（GPIO14/15，排针 8/10）；`ls /dev/cu.usbserial*` 找线。登录 `root`/`root` |
 | 网络（可选） | 本次板子跑 `sshd` 于 `192.168.0.15`；`scp`/`ssh` 是换 `ops.v3d`、跑 `llm` 的便捷路径，无需串口线 |
-| 模型 | 小型合成模型用 `llm --synth` 在板上生成（无需下载）；真实 `*.gguf` 可拷进 rootfs，但加载任何 ≥0.3 GB 之前先看**大分配冻结**坑（8.5） |
+| 模型 | 基准模型是 **llama 架构**的合成 GGUF（随机权重，Q4_K/Q6_K 量化），用 `llm --synth` 在板上生成（无需下载）；真实 `*.gguf` 可拷进 rootfs，但加载任何 ≥0.3 GB 之前先看**大分配冻结**坑（8.5） |
 
 ---
 
@@ -255,7 +255,7 @@ switchroot: bootfs pid=... /boot
 # llm 正确性门：14 个模型族 GPU logits 对 double 参考
 /bin/llm --selftest /lib/kuda/ops.v3d
 
-# 生成小型合成模型（ramfs /tmp，重启即失）并基准 decode
+# 生成小型合成 llama 模型（ramfs /tmp，重启即失）并基准 decode
 /bin/llm --synth /tmp/small.gguf E=1024 L=4 KV=4 HD=64 FF=4096 V=4096 CTX=256
 /bin/llm --bench /tmp/small.gguf --pp 16 --tg 127 --cubin /lib/kuda/ops.v3d --prof
 ```
@@ -316,7 +316,8 @@ CSD 建立成本主导；组多 = TMU 流式天花板。这 ~9–10 GB/s 就是�
 
 ### 5.4 q4k affine decode A/B + 归因（历史，q6k pad 重排之前）
 
-模型 `E=1024 L=4 KV=4 HD=64 FF=4096 V=4096`（设备上 0.04 GiB，可靠加载），`--pp 16 --tg 127`，
+模型：合成 **llama** GGUF（随机权重，Q4_K/Q6_K 量化），
+`E=1024 L=4 KV=4 HD=64 FF=4096 V=4096`（设备上 0.04 GiB，可靠加载），`--pp 16 --tg 127`，
 greedy temp 0，反序复跑：
 
 | 镜像 | tg126 decode | tok/s |
