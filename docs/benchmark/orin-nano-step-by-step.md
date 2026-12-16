@@ -6763,6 +6763,37 @@ Two structural notes for whoever continues:
   does not bear on the single-token decode gap. `q4k_ffn_an`, which *is* on the decode path,
   already spreads its write scoreboards evenly (15/12/9/9/9/13).
 
+### 8.104 Static stall is NOT an acceptance signal for within-product changes (2026-12-16)
+
+Two more single-variable experiments, both measured on the board and reverted. The tree is back
+to the verified state and the product rebuilds **byte-identical to `efc9f91a`**.
+
+| experiment | static stall | board repeat | board long | verdict |
+|---|---|---|---|---|
+| baseline `efc9f91a` | 875726 | 52.70 | 48.77 | -- |
+| `S2_FLOOR` 2 -> 1 (min issue spacing) | 833542 (**-4.8%**) | **52.54** | **48.64** | neutral/negative, reverted |
+| drop store/LDS from the scoreboard drain | 875726 (**0.0%**) | not spent | not spent | inert, reverted |
+
+**The floor result is the important one.** nvcc issues 689 of 1584 `q4k_ffn_an` instructions at
+delay 1 while our floor was 2, so lowering it looked well-founded: it moved 564 instructions to
+delay 1 and cut total static stall 4.8%, and host gates stayed 72 ok / 0 FAIL with board parity
+**88 OK / 5 FAIL / 7 SKIP** unchanged. It is nonetheless **0.3% slower** on both headline cases.
+
+So 8.93's "static stall predicts throughput" holds for the **cross-product** comparison it was
+measured on (3.33x static vs 3.26x runtime) but **does not transfer to within-product
+perturbations**. A 4.8% static improvement bought nothing. Acceptance for scheduler/stall changes
+must be a board measurement; static stall is a hypothesis generator only.
+
+**The drain experiment** removed `store || op == 0x184` from
+`sched_scoreboards`'s `drain` condition, so a store or LDS would no longer force
+`need |= outstanding` (a wait on *every* pending load barrier). Motivation: `ffn_an` builds digit
+tables with STS/LDS inside the weight-load loop, so a blanket drain there would serialise the
+loads against the table work and could explain the bandwidth deficit. Result: **zero kernels
+change stall**. With the floor at 2 the extra waits are already implied by the per-register
+`reg_bar` tracking and `SB_BATCH`, so the blanket drain is redundant, not harmful. Reverted
+because it adds risk for no measured gain -- the function's own comment records that removing
+conservative waits broke the shared-memory reductions.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
