@@ -3,10 +3,13 @@
 > Language: **English** | [中文](README.zh.md)
 
 [![Ask DeepWiki](docs/images/ask-deepwiki.svg)](https://deepwiki.com/MisaZhu/ewokos)
+[![KUDA Platform Map](https://img.shields.io/badge/KUDA_platform_map-live-0e7c6b)](https://misazhu.github.io/ewokos/kuda-map/)
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/m/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/commits/main/)
 [![GitHub License](https://img.shields.io/github/license/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/blob/main/LICENSE)
 
 EwokOS is a lightweight microkernel operating system **built for edge computing in the AI era**, adapted to a wide range of platforms: QEMU, Raspberry Pi families, x86, RISC-V, Qualcomm 8gen3, NVIDIA Jetson Orin Nano, handhelds, and more. EwokOS is **not a fork or modification of Linux or any other existing OS** — the kernel, user-space services, GUI/window system, and native C library (`libewoksys`) are all written from scratch for this project; only portable third-party libraries (zlib, wolfssl, FreeType, etc.) and the cross-toolchain runtime are bundled on top. The project combines a small kernel with a large user-space stack — core services, storage, graphics, an X-like desktop, networking, and board-specific drivers — so the system stays elastically composable, and drivers or application modules can be replaced and upgraded at runtime. Standard graphics and compute APIs (GLES2/EGL, Vulkan, OpenCL, and the CUDA-compatible KUDA) let applications use software or board-specific back ends, including on-device quantized LLM inference on supported boards (see [Why EwokOS Fits the AI Era](#why-ewokos-fits-the-ai-era)). EwokOS also remains a practical platform for OS learning, system bring-up, and hands-on experimentation.
+
+**→ [One CUDA source, five real boards](https://misazhu.github.io/ewokos/kuda-map/)** — the live, data-driven cover page of the kuda/kudacc compute stack: five BSPs, four compiler backends, the build/load path and the toolset on top ([source](docs/kuda-map/index.html)).
 
 ## Author
 
