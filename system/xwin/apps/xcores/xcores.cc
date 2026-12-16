@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <font/font.h>
 #include <graph/graph_png.h>
+#include <graph/graph_ex.h>
 #include <ewoksys/ewokdef.h>
 #include <ewoksys/sys.h>
 #include <ewoksys/session.h>
@@ -41,6 +42,18 @@ static uint32_t coreColor(uint32_t i) {
 		default: r = v; g = p; b = q; break;
 	}
 	return 0xff000000 | (r << 16) | (g << 8) | b;
+}
+
+/* Soft drop shadow shared by the legend swatch and label, the same tone
+   the window manager uses for window shadows: it separates every core
+   hue from the theme background without a plate behind the legend. */
+static const uint32_t LEGEND_SHADOW = 0x88000000;
+
+/* Legend cell advance: swatch gap (12) + widest label + shadow/gap room
+   (8). drawTitle() and the window sizing in main() must share this so
+   labels never collide regardless of font metrics. */
+static int legendAdvance(uint32_t labelW) {
+	return X::hidpiSize(12) + (int)labelW + X::hidpiSize(8);
 }
 
 class Cores : public Widget {
@@ -151,18 +164,33 @@ public:
 
 protected:
 	void drawTitle(graph_t* g, XTheme* theme, uint32_t i, uint32_t color, const grect_t& r) {
+		uint32_t tw = 0, th = 0;
+		font_text_size("100%", theme->getFont(), theme->basic.fontSize, &tw, &th);
 		uint32_t col = i % CORES_PER_ROW;
 		uint32_t row = i / CORES_PER_ROW;
-		int x = r.x + col*(theme->basic.fontSize*3+X::hidpiSize(4)) + theme->basic.fontSize*5;
+		int x = r.x + col*legendAdvance(tw) + theme->basic.fontSize*5;
 		int y = r.y + row*(theme->basic.fontSize + X::hidpiSize(4));
-		graph_fill_rect(g, x, y+X::hidpiSize(4), X::hidpiSize(10), X::hidpiSize(10), color);
+
+		/* Swatch and label both carry a drop shadow so every core hue stays
+		   separated from the theme background. The swatch uses the blurred
+		   box shadow (its geometry is identical for all cores, so the mask
+		   cache serves every legend from one slot); the label gets an
+		   offset shadow pass under the colored text. */
+		int swatchY = y + ((int)theme->basic.fontSize - X::hidpiSize(10))/2;
+		int sh = X::hidpiSize(3);
+		graph_shadow(g, x, swatchY, X::hidpiSize(10)+sh, X::hidpiSize(10)+sh,
+				(uint8_t)sh, LEGEND_SHADOW);
+		graph_fill_rect(g, x, swatchY, X::hidpiSize(10), X::hidpiSize(10), color);
+
 		char s[16];
 		int32_t perc = 100 - (coreIdle(i)/10000);
 		if(perc < 0)
 			perc = 0;
 		snprintf(s, 15, "%d%%", perc);
-		//snprintf(s, 15, "%d", i);
-		graph_draw_text_font(g, x+X::hidpiSize(12), y, s, theme->getFont(), theme->basic.fontSize, color);
+		int tx = x + X::hidpiSize(12);
+		int off = X::hidpiSize(1);
+		graph_draw_text_font(g, tx+off, y+off, s, theme->getFont(), theme->basic.fontSize, LEGEND_SHADOW);
+		graph_draw_text_font(g, tx, y, s, theme->getFont(), theme->basic.fontSize, color);
 	}
 
 	void drawChat(graph_t* g, uint32_t i, float xstep, float yzoom, uint32_t color, const grect_t& r) {
@@ -355,7 +383,7 @@ int main(int argc, char** argv) {
 	uint32_t cols = (ncores > CORES_PER_ROW) ? CORES_PER_ROW : ncores;
 	uint32_t rows = (ncores + CORES_PER_ROW - 1) / CORES_PER_ROW;
 	uint32_t w = X::hidpiSize(6) + theme.fontSize*5 +
-			(cols-1)*(theme.fontSize*3 + X::hidpiSize(4)) +
+			(cols-1)*(uint32_t)legendAdvance(tw) +
 			X::hidpiSize(12) + tw + X::hidpiSize(6);
 	if(w < (uint32_t)X::hidpiSize(240))
 		w = X::hidpiSize(240);
