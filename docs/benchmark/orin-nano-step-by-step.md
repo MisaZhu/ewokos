@@ -7097,6 +7097,46 @@ is quad-only (`nv_backend.c:3607`, it requires +4/+8/+12 and merges nothing if a
 a pair never merges. Adding pair fallback was measured at -15% end-to-end and reverted; with the
 per-kernel counter that verdict can now be re-checked per kernel rather than blanket.
 
+### 8.111 Dropping no-op alignment masks: -2% product, gates green, batching still 2 (2026-12-16)
+
+Implemented `nv_norm_offsets` in the backend optimization loop. The quantised GEMV wraps every
+SSBO offset in `iand(X, ~3)` even though `X` is already 4-aligned (`16 + 8t + 32p` plus a base that
+is itself `imul(...,144) & ~3`), and `peel_const_offset` stops at `iand`, so all four `p` offsets
+present distinct bases and each load pair gets its own address arithmetic. The pass drops the mask
+when `off_align_bits(X) >= ctz(m)`.
+
+Two implementation bugs found and fixed on the way:
+- `ctz(~m)` is 0 for `m = 0xfffffffc`; the number of low zero bits is **`ctz(m)` = 2**. With the
+  wrong expression the branch never fired.
+- Assigning `alu->src[i].src` directly bypasses NIR's use-list bookkeeping and **SIGSEGVs** in
+  `list_del`. `nir_src_rewrite` must be used.
+
+**A second rewrite was tried and rejected.** Reassociating `iadd(iadd(C,X),Y)` to
+`iadd(C, iadd(X,Y))` would bubble the constant to the top so all four `p` share one base. It builds
+and reduces the probe by 18 instructions, but on the full ops TU it fails with
+`use of unallocated def 182` in `q8_0_row`: it interacts with `peel_dead`, which marks defs whose
+only use is address peeling, and the rewrite turns such a def into a value use. Mask removal alone
+passes **coverage 36/36 and check-ops 72 ok / 0 FAIL**.
+
+**Effect of mask removal alone:** delivery product **2732944 -> 2677360 B (-2.0%)**, all three
+image verifiers validated, probe 1923 -> 1904 instructions. The two `IMAD.WIDE` address computations
+now sit adjacent in SASS. But **`maxLDGrun` is still 2**: each pair's high-half
+`IADD3 R8x, R8x, c[0x0][0x21c]` is still emitted between the pairs, because it too is materialised
+inside `ssbo_addr_pair_at`. Removing the mask is necessary but not sufficient -- the whole address
+pair, both halves, has to be hoisted, not just made shareable.
+
+**Measured on the board (in-kernel cycles, N=2048 K=2048, three reps):** mask removal takes the
+main loop from **65904 -> 61252 (-7.1%)** and the total from 78203 -> 73490 (-6.0%). This is the
+first change in this whole investigation to move the kernel-level number.
+
+**Feed-priority and run-cap tiling are inert alone but not on top of the mask removal.** Re-tested
+after it: main loop **61252 -> 56964 (-7.0% more)**, total 73490 -> 68468. Combined against the
+original baseline that is main loop **65904 -> 56964 (-13.6%)**, total 78203 -> 68468 (-12.5%),
+with `check-ops` 72 ok / 0 FAIL. `maxLDGrun` stays 2 throughout, so the gain is not from batching
+the loads into one run -- it is from the scheduler placing the address arithmetic better once the
+bases are shareable. **`maxLDGrun` is therefore not the right target metric either**; the in-kernel
+cycle count is.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
