@@ -40,7 +40,7 @@ Recent work visible in the current branch includes:
 - **kudacc** (`projects/kudacc`): a fully in-house, nvcc-shaped CUDA device compiler — one `.cu` source becomes an sm_87 cubin (GA10B), an Adreno 690 `ops.q8b` image, a V3D 7.1 `ops.v3d` image (raspi5 VideoCore VII QPUs) **and** an RV64+RVV `.rvk` PIC image (SpacemiT K3 A100 cores, RV64GCV + IME2), packed into one `kfatbin` container, with no NVIDIA toolchain or VM in the loop; on Orin Nano the compiled operator set is board-verified bit-exact against an nvcc reference and drives coherent LLM decoding at ~19 tok/s, on raspi5 the 39-kernel `ops.v3d` is board-verified (`llm --selftest` 0 FAIL / 504 PASS, quantized decode ~15.5 tok/s after the q6k 212-byte pad repack), and the RV path is QEMU-verified (built-in ops + 57 custom CUDA kernels) plus board-verified on K3 with GGUF LLM inference on the compiled modules (see [wiki 31](docs/wiki/31-kudacc.md), [中文](docs/wiki/31-kudacc.zh.md))
 - **PyTorch on KUDA** (`projects/PyTorch`): an inference-first, PyTorch-compatible `torch` subset — `libtorch.a` C core + static `_torch` CPython builtin + pure-Python `torch`/`torch.nn` package — whose operators dispatch through KUDA on the CPython 3.12 port; the compute layer's first framework-level consumer, verified by an 83-assertion C selftest, a 23-case guest suite and an MLP demo passing on cpu and kuda (see [wiki 29](docs/wiki/29-pytorch.md), [中文](docs/wiki/29-pytorch.zh.md))
 - **vLLM on KUDA** (`projects/vLLM`): a vLLM-compatible serving subset — an offline `LLM`/`SamplingParams` engine with continuous batching and paged KV blocks (copy-on-write fork, prefix caching), GGUF / HuggingFace safetensors / npz loading with Q4_K/Q6_K weights kept quantized through the KUDA `q4k_gemv`/`q6k_gemv` kernels, and an OpenAI-compatible HTTP server (`/v1/models`, `/v1/completions`, `/v1/chat/completions` with SSE streaming) — pure Python over the torch subset, verified by 59 host/guest engine tests, a 13-check OpenAI protocol suite and host→guest serving on QEMU virt (see [wiki 30](docs/wiki/30-vllm.md), [中文](docs/wiki/30-vllm.zh.md))
-- **TORQ-Tile on XuanTie A210.** KUDA's TORQ back end provides an RVV 1.0 path for quantized Llama inference on the XuanTie CPU. It uses [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) microkernels for Q4_K/Q6_K and FP32 operations and runs the remaining model operators on RVV. Initialize the pinned TORQ-Tile source and the EwokOS dependencies with `git submodule update --init projects hardwares third_party/torq-tile`. The A210 build picks up the submodule automatically. See the [A210 integration guide (Chinese)](docs/a210/README.md).
+- **TORQ-Tile on XuanTie A210.** KUDA's TORQ back end provides an RVV 1.0 path for quantized Llama inference on the XuanTie CPU. It uses [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) microkernels for Q4_K/Q6_K and FP32 operations and runs the remaining model operators on RVV. Initialize `projects` and `hardwares` with `git submodule update --init projects hardwares`. Build with `make -C hardwares/zhihe/a210/system rootfs TORQ_AUTO_FETCH=1` to fetch TORQ-Tile on demand, or set `TORQ_TILE_DIR` to a local checkout. See the [A210 integration guide (Chinese)](docs/a210/README.md).
 - **OpenCL 1.2** (`projects/opencl`) and **Vulkan 1.0** (`projects/vulkan`) stacks: standard Khronos-style APIs with an always-present CPU device plus a GPU device on machines with a CL compute path (V3D CSD / Adreno); SPIR-V is interpreted on CPU or transpiled to on-device GLSL compute, with pixel-exact CPU fallback outside the GPU subset
 - New machine ports: `hardwares/qcom/8gen3/` (Radxa Dragon SC8280XP, UEFI + PXE boot, NVMe rootfs, Adreno 690 GPU + Hexagon NPU) and `hardwares/nvidia/orin.nano/` (Jetson Orin Nano Tegra234, UEFI boot, GA10B GPU with the full secure-boot chain and board-verified compute/3D)
 - Runtime dynamic loading (`dlopen`/`dlsym`/`dlclose`) on AArch64: a user-space ELF dynamic loader (`libdl`) over a new kernel anonymous-mapping window with real per-page **W^X** permissions, a cache-sync syscall, and a build-time generated host ABI export table — boot-verified by a self-test on `porting.qemu` (see [Dynamic Library Support](#dynamic-library-support-dlopen))
@@ -131,12 +131,10 @@ ewokos/
 │   ├── qemu.riscv/           # QEMU RISC-V virt target
 │   ├── x86/                  # x86 PC-style target
 │   └── zhihe/a210/           # Zhihe A210 RV64 board support
-├── projects/                 # Larger standalone projects: browser, camera, cube,
-│                             # ereader, games, git, imgui, kuda, llm, macemu,
-│                             # minivmac, nesemu, nx11, opencl, opengl, PyTorch,
-│                             # re3, saver, sdl2, video, vLLM, vulkan
-└── third_party/
-    └── torq-tile/             # Pinned XuanTie RVV microkernels
+└── projects/                 # Larger standalone projects: browser, camera, cube,
+                              # ereader, games, git, imgui, kuda, llm, macemu,
+                              # minivmac, nesemu, nx11, opencl, opengl, PyTorch,
+                              # re3, saver, sdl2, video, vLLM, vulkan
 ```
 
 ### Key Source Directories
@@ -607,7 +605,6 @@ This repository may rely on submodules depending on your checkout state. The cur
 
 - `hardwares`
 - `projects`
-- [`third_party/torq-tile`](https://github.com/XUANTIE-RV/torq-tile) supplies the pinned Apache-2.0 microkernel sources for A210 RVV inference.
 
 If a directory mentioned in the documentation is missing locally, initialize submodules before building or exploring the full software set.
 
