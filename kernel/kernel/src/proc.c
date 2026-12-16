@@ -1,3 +1,4 @@
+#include <kernel/mailbox.h>
 #include <kernel/system.h>
 #include <kernel/proc.h>
 #include <kernel/cap.h>
@@ -1674,6 +1675,7 @@ static void proc_terminate(context_t* ctx, proc_t* proc) {
      * server's wait list after proc_funeral() kfrees the proc_t, corrupting
      * the list and stranding every later waiter of that server (vfsd).
      */
+    mailbox_cleanup(proc, proc->info.type == TASK_TYPE_PROC);
     proc_ipc_cancel_wait(proc);
 
     if(proc->info.type == TASK_TYPE_PROC) {
@@ -2886,6 +2888,7 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
     /* ---- point of no return: the old image goes now ---- */
 
     /* before the uuid changes: the irq table is keyed by the old one */
+    mailbox_cleanup(proc, true);
     proc_exec_reset_handlers(proc);
     proc->info.uuid = ++_proc_uuid; //load elf means a totally new proc
     if(cmd != NULL)

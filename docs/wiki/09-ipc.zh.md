@@ -345,4 +345,59 @@ libc 会在被唤醒后自动重发这次调用。这是微内核里最常见的
 - `core` 进程提供名字服务，让服务发现与 pid 解耦；
 - 微内核的世界观：通信即服务——文件系统、窗口、网络全建立在它之上。
 
+## 9.11 标量消息邮箱
+
+在需要显式事件循环的服务中，可以用 `<ewoksys/ipc_msg.h>` 收发标量消息。它通过 `SYS_IPC_MSG` 工作，与原来的 `ipc_call()` 和 `ipc_serv_run()` 并存。消息包含一个 32 位操作码和四个本机字长的值。参数按值复制，传入指针不会映射对应的内存。
+
+下面的服务只接受一个同步请求，回复后关闭。实际应用应按协议检查操作码并处理错误。
+
+```c
+#include <ewoksys/ipc_msg.h>
+
+int serve_once(void) {
+    ipc_endpoint_t ep;
+    int rc = ipc_endpoint_create(8, &ep);
+    if (rc) return rc;
+    rc = ipc_publish(ep, "example.sum");
+    if (!rc) {
+        ipc_envelope_t env;
+        rc = ipc_receive(ep, &env);
+        if (!rc && env.msg.type == IPC_MSG_CALL)
+            rc = ipc_reply_scalar(env.reply, env.msg.args[0] + env.msg.args[1]);
+    }
+    ipc_endpoint_close(ep);
+    return rc;
+}
+```
+
+在另一个进程中调用已发布的服务。
+
+```c
+int sum(ewokos_addr_t* result) {
+    ipc_conn_t conn;
+    int rc = ipc_connect("example.sum", &conn);
+    if (rc) return rc;
+    rc = ipc_call_scalar(conn, 1, 20, 22, 0, 0, result);
+    ipc_disconnect(conn);
+    return rc;
+}
+```
+
+### 队列与回复语义
+
+- `ipc_send_scalar()` 等待入队，成功仅代表内核已接收。队列满时 `ipc_try_send()` 返回 `IPC_MSG_AGAIN`。单向消息的回复令牌为零。
+- `ipc_receive()` 等待消息，`ipc_try_receive()` 在空队列上返回 `IPC_MSG_AGAIN`。FIFO 按成功入队顺序排列，多个等待者之间不保证先来先服务。信封中的发送方任务 PID 和 UUID 由内核填写。
+- `ipc_call_scalar()` 入队后只等待该次回复。每个任务同时最多一个同步调用。同一地址空间的同步自调用返回 `IPC_MSG_SELF`。只有实际接收的任务能使用一次性回复令牌。回复可以是任意机器字，错误通过函数返回值报告。
+- `ipc_disconnect()` 关闭连接，不撤回已接收的消息。`ipc_endpoint_close()` 丢弃未消费的消息，移除发布名，使旧连接失效。服务进程退出或成功 exec 同样关闭端点。接收线程退出会中止它尚未回复的调用。已提交的回复仍可由调用者取走。
+- 发送任务退出会撤销尚未交付的同步调用，已入队的单向通知保留。若同步请求已经交付，退出不会撤销业务副作用。
+- 阻塞调用没有截止时间。对端存活但不响应时会持续等待。不要持锁跨服务同步调用，也不要在注入的中断、信号或旧式单任务 IPC 回调中使用邮箱，这些上下文返回 `IPC_MSG_BUSY`。
+
+### 范围与限制
+
+端点按需分配，容量 1 至 64 条。系统最多 64 个端点，每个地址空间最多 8 个端点和 64 个连接。线程共享本地址空间的句柄，fork 后子进程需要重新连接。名称为 1 至 31 字节，位于独立的全局公开命名空间，先发布者占用。名称不认证服务身份，当前没有按操作码授权、句柄转授和内存借用。句柄和回复令牌在本次启动内不复用。
+
+### 验证
+
+重新编译用户空间和内核，在 QEMU 的 shell 中执行 `/bin/msgtest`。测试通过时输出 `msgtest: PASS`。它使用真实父子进程，覆盖小容量队列反复回绕、非阻塞空满、句柄归属、重复回复、端点关闭、服务退出和已提交回复的保留。
+
 下一章：沿着 `sdfsd` 的路径往下看——SD 卡与文件系统是怎么实现的。

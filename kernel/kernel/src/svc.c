@@ -1,3 +1,4 @@
+#include <kernel/mailbox.h>
 #include <kernel/kernel.h>
 #include <kernel/interrupt.h>
 #include <kernel/svc.h>
@@ -1274,6 +1275,9 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         return;
     case SYS_IPC_SETUP:
         sys_ipc_setup(ctx, arg0, arg1, arg2);
+        return;
+    case SYS_IPC_MSG:
+        mailbox_syscall(ctx, arg0, arg1, arg2);
         return;
     case SYS_IPC_CALL:
         proc_ipc_call(ctx, arg0, arg1, (proto_t*)arg2);

@@ -1,5 +1,6 @@
 KERNEL_DIR = $(EWOKOS_ROOT_DIR)/kernel
 KERNEL_H = \
+	$(KERNEL_DIR)/kernel/include/ipc_msg.h \
 	$(KERNEL_DIR)/kernel/include/proto_t.h \
 	$(KERNEL_DIR)/kernel/include/syscalls.h \
 	$(KERNEL_DIR)/kernel/include/cap.h \

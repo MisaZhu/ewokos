@@ -136,10 +136,7 @@ enum {
 	SYS_SEMAPHORE_ENTER_TIMEOUT,
 	SYS_SEMAPHORE_ALLOC_COUNT,
 	SYS_SEMAPHORE_GET_COUNT,
-	/* Reserved slot (former SYS_DMA_UNMAP, removed: sys_mem_map no longer
-	   tracks dma peer mappings; peers drop them with SYS_MEM_UNMAP). Kept
-	   so later syscall numbers do not shift; reusable by a future call. */
-	SYS_RESERVED1,
+	SYS_IPC_MSG, /* previously SYS_RESERVED1, preserves SYS_CALL_NUM */
 
 	//capability management (see cap.h)
 	SYS_CAP_MINT,
