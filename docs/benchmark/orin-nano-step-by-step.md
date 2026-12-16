@@ -6458,6 +6458,28 @@ window for it in this codebase.
 - **Removing two instructions under a live `nir_foreach_instr_safe` spins the compiler** (100% CPU,
   no output). Gather candidates first, then rewrite -- the same rule as inserting control flow.
 
+### 8.97 The Adreno backend crashes on `--target all`, pre-existing, and it blocks the delivery artifact (2026-12-16)
+
+Trying to refresh the committed delivery image `projects/kuda/cubin/ops.kfatbin` (which predates the
+fp64 work, last built at commit `d91c35e8`) via `build_kfatbin.sh` fails: **`kudacc-qc` dies with
+status -1** after dumping the offending NIR.
+
+**It is pre-existing, not caused by the fp64 work.** A/B tested by checking out the two frontend files
+at `098f3d03~1` (before the fp64 extension enable), rebuilding `kudacc-qc` from a clean frontend object
+tree, and rerunning: **same crash**. Restored afterwards; the orin.nano product rebuilds byte-identical
+to `9cf777af`.
+
+Crash context: immediately after the `q4k_gemvc8r2` pointer_model decline, on the first kernel qc
+actually compiles. The dumped shader is `MESA_SHADER_COMPUTE`, `workgroup_size 128,1,1`, `num_ssbos 3`,
+`shared_size 35072`, `bit_sizes_float 0x20` (32-bit only -- so no fp64 leaked into the Adreno path),
+`uses_wide_subgroup_intrinsics: true`. No diagnostic precedes the dump, so it is a crash rather than a
+declined lowering.
+
+**Consequence for the deliverable**: the committed `ops.kfatbin` cannot be regenerated for all targets
+until this is fixed. The orin.nano half is fully verified (`9cf777af`, parity 88/5/7, five-case e2e
+green); the Adreno half of the container is stale. Recording this as an open defect rather than
+committing a partial container built with `--target orin.nano`, which would silently drop the q8b image.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

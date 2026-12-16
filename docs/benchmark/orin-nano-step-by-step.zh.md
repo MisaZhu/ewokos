@@ -6673,6 +6673,23 @@ LDG 立即数，并让一整段共用一个 64 位基址对。链断了，每次
 - **在活跃的 `nir_foreach_instr_safe` 下删两条指令会让编译器空转**（100% CPU、无输出）。先收集候选再改写
   ——与插入控制流同一条规则。
 
+### 8.97 Adreno 后端在 `--target all` 上崩溃，属既有缺陷，且阻塞交付产物（2026-12-16）
+
+试图用 `build_kfatbin.sh` 刷新已提交的交付镜像 `projects/kuda/cubin/ops.kfatbin`（它早于 fp64 工作，
+最后一次构建在 commit `d91c35e8`）失败：**`kudacc-qc` 以 status -1 死亡**，并先 dump 出问题的 NIR。
+
+**属既有缺陷，非 fp64 工作引入。** 做了 A/B：把两个前端文件 checkout 到 `098f3d03~1`（fp64 扩展启用之前），
+清空前端对象树重编 `kudacc-qc`，再跑：**同样崩溃**。随后恢复；orin.nano 产物逐字节回到 `9cf777af`。
+
+崩溃上下文：紧接 `q4k_gemvc8r2` 的 pointer_model 拒绝之后，在 qc 真正编译的第一个核上。dump 的 shader 为
+`MESA_SHADER_COMPUTE`、`workgroup_size 128,1,1`、`num_ssbos 3`、`shared_size 35072`、
+`bit_sizes_float 0x20`（仅 32 位——所以没有 fp64 漏进 Adreno 路径）、`uses_wide_subgroup_intrinsics: true`。
+dump 之前没有任何诊断，所以是崩溃而非被拒绝的 lowering。
+
+**对交付物的影响**：修复前无法为所有目标重生成已提交的 `ops.kfatbin`。orin.nano 那一半已完整验证
+（`9cf777af`、对拍 88/5/7、五用例 e2e 全绿）；容器里 Adreno 那一半是陈旧的。把这记为待修缺陷，而不是提交
+用 `--target orin.nano` 构建的半个容器——那会静默丢掉 q8b 镜像。
+
 ## 9. 问题排查
 
 ### 9.1 构建
