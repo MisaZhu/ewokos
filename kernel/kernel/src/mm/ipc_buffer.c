@@ -17,6 +17,11 @@ typedef struct ipc_mem_object {
     uint32_t size, pages;
     uint32_t rights, map_refs;
     ewokos_addr_t base;
+    /* One exclusive transaction at most. owner is set from admission
+     * through return; peer is set only after successful receive. */
+    proc_space_t *owner, *peer;
+    struct ipc_mem_object* next_borrow;
+    ewokos_addr_t peer_base;
     void* backing[];
 } object_t;
 
@@ -30,15 +35,22 @@ bool ipc_buffer_overlaps(const proc_space_t* space, ewokos_addr_t start, ewokos_
         if(start < o->base + ALIGN_UP(o->size, DL_WINDOW_SLOT) && end > o->base)
             return true;
     }
+    for(const object_t* o = space->ipc_borrows; o; o = o->next_borrow)
+        if(start < o->peer_base + ALIGN_UP(o->size, DL_WINDOW_SLOT) && end > o->peer_base)
+            return true;
     return false;
 }
 
-static void revoke(proc_space_t* space, object_t* o, uint32_t pages) {
+static void unmap_view(proc_space_t* space, ewokos_addr_t base, uint32_t pages) {
     if(pages) {
-        unmap_pages(space->vm, o->base, pages);
-        /* Publish revocation on all cores before any page is recycled. */
-        flush_tlb_range(o->base, pages);
+        unmap_pages(space->vm, base, pages);
+        /* Finish invalidation on all cores before exposing another view. */
+        flush_tlb_range(base, pages);
     }
+}
+
+static void revoke(proc_space_t* space, object_t* o, uint32_t pages) {
+    unmap_view(space, o->base, pages);
     o->map_refs = 0;
     o->rights = 0;
 }
@@ -59,6 +71,25 @@ void ipc_buffer_release_all(proc_space_t* space) {
     }
 }
 
+static int map_view(proc_space_t* space, object_t* o, ewokos_addr_t base, uint32_t rights) {
+    uint32_t access = rights == IPC_BUFFER_RW ? AP_RW_RW : AP_RW_R;
+    for(uint32_t i = 0; i < o->pages; i++) {
+        ewokos_addr_t va = base + (ewokos_addr_t)i * PAGE_SIZE;
+        /* A device mapping created before the reservation must survive. */
+        if(resolve_phy_address(space->vm, va) != 0) {
+            unmap_view(space, base, i);
+            return IPC_MSG_BUSY;
+        }
+        if(map_page(space->vm, va, V2P(o->backing[i]), access, PTE_ATTR_WRBACK) != 0) {
+            unmap_view(space, base, i);
+            return IPC_MSG_NOMEM;
+        }
+        arch_mark_pte_noexec(space->vm, va);
+    }
+    flush_tlb_range(base, o->pages);
+    return 0;
+}
+
 static int attach(proc_space_t* space, object_t* o, uint32_t rights) {
     if(rights != IPC_BUFFER_READ && rights != IPC_BUFFER_RW)
         return IPC_MSG_INVALID;
@@ -71,21 +102,9 @@ static int attach(proc_space_t* space, object_t* o, uint32_t rights) {
         return 0;
     }
 
-    uint32_t access = rights == IPC_BUFFER_RW ? AP_RW_RW : AP_RW_R;
-    for(uint32_t i = 0; i < o->pages; i++) {
-        ewokos_addr_t va = o->base + (ewokos_addr_t)i * PAGE_SIZE;
-        /* A device mapping created before the reservation must survive. */
-        if(resolve_phy_address(space->vm, va) != 0) {
-            revoke(space, o, i);
-            return IPC_MSG_BUSY;
-        }
-        if(map_page(space->vm, va, V2P(o->backing[i]), access, PTE_ATTR_WRBACK) != 0) {
-            revoke(space, o, i);
-            return IPC_MSG_NOMEM;
-        }
-        arch_mark_pte_noexec(space->vm, va);
-    }
-    flush_tlb_range(o->base, o->pages);
+    int rc = map_view(space, o, o->base, rights);
+    if(rc)
+        return rc;
     o->rights = rights;
     o->map_refs = 1;
     return 0;
@@ -158,6 +177,8 @@ int ipc_buffer_dispatch(proc_t* task, uint32_t op, uint32_t handle, ewokos_addr_
         if(!o)
             return IPC_MSG_CLOSED;
 
+        if(o->owner)
+            return IPC_MSG_BUSY;
         switch(op) {
         case EWOK_MB_BUFFER_MAP: {
             /* The only user-provided field interpreted on map is rights. */
@@ -196,4 +217,89 @@ int ipc_buffer_dispatch(proc_t* task, uint32_t op, uint32_t handle, ewokos_addr_
     info.rights = o->rights;
     memcpy((void*)arg, &info, sizeof(info));
     return 0;
+}
+
+/* The queue and transaction slot have already been reserved. Do not take
+ * access away on a failed send, or revoke the syscall's own copyout page. */
+int ipc_loan_begin(proc_space_t* owner, ipc_message_t* msg, ewokos_addr_t request,
+        struct ipc_mem_object** loan) {
+    if(msg->args[0] != (ipc_mem_t)msg->args[0] ||
+            (msg->args[1] != IPC_BUFFER_READ && msg->args[1] != IPC_BUFFER_RW))
+        return IPC_MSG_INVALID;
+    object_t* o = owner->ipc_buffers;
+    while(o && o->handle != msg->args[0])
+        o = o->next;
+    if(!o)
+        return IPC_MSG_CLOSED;
+    if(o->owner || o->map_refs > 1)
+        return IPC_MSG_BUSY;
+    if(!o->map_refs || (msg->args[1] & o->rights) != msg->args[1])
+        return IPC_MSG_DENIED;
+    if(request < o->base + o->pages * PAGE_SIZE &&
+            request + sizeof(ipc_submit_t) > o->base)
+        return IPC_MSG_INVALID;
+
+    msg->type = msg->args[1] == IPC_BUFFER_READ ? IPC_MSG_BORROW : IPC_MSG_BORROW_MUT;
+    memset(msg->args, 0, sizeof(msg->args));
+    /* Preserve rights and the single mapping reference for restoration.
+     * The address reservation and non-leaf tables survive unmap_pages. */
+    unmap_view(owner, o->base, o->pages);
+    o->owner = owner;
+    *loan = o;
+    return 0;
+}
+
+int ipc_loan_deliver(object_t* o, proc_space_t* peer, ipc_message_t* msg) {
+    uint32_t count = 0, bytes = o->pages * PAGE_SIZE;
+    for(object_t* b = peer->ipc_borrows; b; b = b->next_borrow) {
+        count++;
+        bytes += b->pages * PAGE_SIZE;
+    }
+    if(count >= IPC_BUFFER_MAX_COUNT || bytes > IPC_BUFFER_MAX_BYTES)
+        return IPC_MSG_LIMIT;
+    ewokos_addr_t base = dl_window_find(peer, o->size);
+    if(!base)
+        return IPC_MSG_NOMEM;
+    uint32_t rights = msg->type == IPC_MSG_BORROW ? IPC_BUFFER_READ : IPC_BUFFER_RW;
+    int rc = map_view(peer, o, base, rights);
+    if(rc)
+        return rc;
+    o->peer = peer;
+    o->peer_base = base;
+    o->next_borrow = peer->ipc_borrows;
+    peer->ipc_borrows = o;
+    msg->args[0] = base;
+    msg->args[1] = o->size;
+    msg->args[2] = o->pages * PAGE_SIZE;
+    msg->args[3] = rights;
+    return 0;
+}
+
+/* Runs under kernel_lock before publishing any terminal result. A queued
+ * loan has no peer view. A delivered loan must lose that view first. */
+int ipc_loan_end(object_t** loan) {
+    object_t* o = *loan;
+    if(!o)
+        return 0;
+    *loan = NULL;
+    if(o->peer) {
+        unmap_view(o->peer, o->peer_base, o->pages);
+        object_t** link = &o->peer->ipc_borrows;
+        while(*link != o)
+            link = &(*link)->next_borrow;
+        *link = o->next_borrow;
+        o->peer = NULL;
+        o->next_borrow = NULL;
+        o->peer_base = 0;
+    }
+    /* No allocation is normally needed: the original leaf tables are
+     * retained on all supported targets. Keep the backing remappable even
+     * if a future architecture fails to reinstate the view. */
+    int rc = map_view(o->owner, o, o->base, o->rights);
+    o->owner = NULL;
+    if(rc) {
+        o->rights = 0;
+        o->map_refs = 0;
+    }
+    return rc;
 }

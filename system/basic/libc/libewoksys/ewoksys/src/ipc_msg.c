@@ -7,7 +7,8 @@ static int request(uint32_t op, uint32_t handle, void* data) {
         rc = (int)syscall3(SYS_IPC_MSG, op, handle, (ewokos_addr_t)data);
     } while(rc == IPC_MSG_AGAIN && (op == EWOK_MB_SEND || op == EWOK_MB_CALL ||
                 op == EWOK_MB_RECEIVE || op == EWOK_MB_WAIT ||
-                op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_WAIT_UNTIL));
+                op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_WAIT_UNTIL ||
+                op == EWOK_MB_LEND));
     return rc;
 }
 
@@ -161,4 +162,45 @@ int ipc_reply_receive(ipc_endpoint_t endpoint, ipc_reply_t reply,
     if(!rc)
         *next = env;
     return rc;
+}
+
+int ipc_lend_async(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle,
+        uint32_t rights, uint64_t deadline, ipc_ticket_t* ticket) {
+    ipc_message_t msg = {.opcode = opcode, .args = {handle, rights}};
+    return submit(EWOK_MB_LEND_ASYNC, conn, &msg, deadline, ticket);
+}
+
+static int lend(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle,
+        uint32_t rights, uint64_t deadline, ewokos_addr_t* result) {
+    if(!result)
+        return IPC_MSG_INVALID;
+    ipc_message_t msg = {.opcode = opcode, .args = {handle, rights}};
+    ipc_ticket_t ticket;
+    int rc = submit(EWOK_MB_LEND, conn, &msg, deadline, &ticket);
+    return rc ? rc : ipc_wait(ticket, result, deadline);
+}
+
+int ipc_lend(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle,
+        uint64_t deadline, ewokos_addr_t* result) {
+    return lend(conn, opcode, handle, IPC_BUFFER_READ, deadline, result);
+}
+
+int ipc_lend_mut(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle,
+        uint64_t deadline, ewokos_addr_t* result) {
+    return lend(conn, opcode, handle, IPC_BUFFER_RW, deadline, result);
+}
+
+int ipc_borrow_view(const ipc_envelope_t* env, ipc_borrow_view_t* view) {
+    if(!env || !view || !env->reply ||
+            (env->msg.type != IPC_MSG_BORROW && env->msg.type != IPC_MSG_BORROW_MUT))
+        return IPC_MSG_INVALID;
+    view->addr = (void*)env->msg.args[0];
+    view->size = env->msg.args[1];
+    view->capacity = env->msg.args[2];
+    view->rights = env->msg.args[3];
+    return 0;
+}
+
+int ipc_return_memory(ipc_reply_t reply, ewokos_addr_t result) {
+    return ipc_reply_scalar(reply, result);
 }

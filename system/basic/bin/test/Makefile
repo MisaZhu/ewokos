@@ -16,7 +16,7 @@ DMATEST = $(TARGET_DIR)/bin/dmatest
 SHMCTEST = $(TARGET_DIR)/bin/shmctest
 
 .DEFAULT_GOAL := all
-all: $(TEST) $(DMATEST) $(SHMCTEST) $(TARGET_DIR)/bin/msgtest $(TARGET_DIR)/bin/buftest
+all: $(TEST) $(DMATEST) $(SHMCTEST) $(TARGET_DIR)/bin/msgtest $(TARGET_DIR)/bin/buftest $(TARGET_DIR)/bin/lendtest
 
 $(TEST): $(TEST_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a
@@ -36,5 +36,8 @@ $(TARGET_DIR)/bin/msgtest: $(ARCH)/msgtest.o $(BUILD_DIR)/lib/libewoksys.a
 $(TARGET_DIR)/bin/buftest: $(ARCH)/buftest.o $(BUILD_DIR)/lib/libewoksys.a
 	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) $(EWOK_LIBC)
 
+$(TARGET_DIR)/bin/lendtest: $(ARCH)/lendtest.o $(BUILD_DIR)/lib/libewoksys.a
+	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) $(EWOK_LIBC)
+
 clean:
-	rm -f $(ARCH)/buftest.o $(ARCH)/msgtest.o $(TEST_OBJS) $(DMATEST_OBJS) $(SHMCTEST_OBJS)
+	rm -f $(ARCH)/lendtest.o $(ARCH)/buftest.o $(ARCH)/msgtest.o $(TEST_OBJS) $(DMATEST_OBJS) $(SHMCTEST_OBJS)

@@ -44,7 +44,8 @@ typedef struct call {
     ewokos_addr_t value;
     uint64_t deadline;
     bool waiting;
-    enum { PENDING, REPLIED, EXPIRED } state;
+    struct ipc_mem_object* loan; /* exclusive until the first terminal transition */
+    int status; /* 0 pending, 1 replied, negative IPC_MSG_* failure */
 } call_t;
 
 static endpoint_t* endpoints;
@@ -54,6 +55,7 @@ static call_t* calls;
 static uint32_t last_handle;
 static ipc_reply_t last_token;
 static void remove_queued(call_t* t);
+static void finish(call_t* t, int error, ewokos_addr_t value);
 
 /* Lower bound, not a second ownership list. Early completion may leave a
  * stale minimum, costing at most one extra scan when that time arrives. */
@@ -179,6 +181,8 @@ static void drop_connection(connection_t** link) {
 static void drop_call(call_t** link) {
     call_t* call = *link;
     *link = call->next;
+    /* Cancellation, endpoint teardown, exec and either task exiting. */
+    ipc_loan_end(&call->loan);
     if(call->waiting)
         proc_wakeup(call->caller);
     kfree(call);
@@ -208,7 +212,8 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
     if(!c)
         return IPC_MSG_CLOSED;
     endpoint_t* e = c->ep;
-    bool timed = op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_ASYNC;
+    bool lending = op == EWOK_MB_LEND || op == EWOK_MB_LEND_ASYNC;
+    bool timed = lending || op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_ASYNC;
     bool call = timed || op == EWOK_MB_CALL;
     if(call && e->owner == p->space)
         return IPC_MSG_SELF;
@@ -233,7 +238,7 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
             return IPC_MSG_LIMIT;
     }
     if(e->count == e->capacity) {
-        if(op == EWOK_MB_TRY_SEND || op == EWOK_MB_ASYNC)
+        if(op == EWOK_MB_TRY_SEND || op == EWOK_MB_ASYNC || op == EWOK_MB_LEND_ASYNC)
             return IPC_MSG_AGAIN;
         return park(p, e, id, deadline);
     }
@@ -250,6 +255,13 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
         env.reply = ++last_token;
         *t = (call_t){.next = calls, .caller = p, .ep = e,
             .token = env.reply, .deadline = deadline};
+        if(lending) {
+            int rc = ipc_loan_begin(p->space, &env.msg, arg, &t->loan);
+            if(rc) {
+                kfree(t);
+                return rc;
+            }
+        }
         calls = t;
         track(deadline);
         memcpy((void*)arg, &env, sizeof(env));
@@ -286,6 +298,15 @@ static int receive(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
         call_t* t = *lookup(env->reply);
         if(!t)
             return IPC_MSG_CLOSED;
+        if(t->loan) {
+            int rc = ipc_loan_deliver(t->loan, p->space, &env->msg);
+            if(rc) {
+                /* Remove the undeliverable head and restore the owner.
+                 * The next receive can then make progress. */
+                finish(t, rc, 0);
+                return rc;
+            }
+        }
         t->receiver = p;
     }
     memcpy((void*)arg, env, sizeof(*env));
@@ -295,10 +316,13 @@ static int receive(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
 
 /* Only one terminal transition can win under kernel_lock. Keep the result
  * until collection even if the server immediately closes its endpoint. */
-static void finish(call_t* t, bool expired, ewokos_addr_t value) {
-    if(expired && !t->receiver)
+static void finish(call_t* t, int error, ewokos_addr_t value) {
+    if(error && !t->receiver)
         remove_queued(t);
-    t->state = expired ? EXPIRED : REPLIED;
+    int restore = ipc_loan_end(&t->loan);
+    if(restore)
+        error = restore;
+    t->status = error ? error : 1;
     t->value = value;
     t->ep = NULL;
     t->receiver = NULL;
@@ -316,7 +340,7 @@ void mailbox_tick(uint64_t now) {
     next_deadline = 0;
     for(call_t* t = calls; t; t = t->next) {
         if(t->deadline && t->deadline <= now)
-            finish(t, true, 0);
+            finish(t, IPC_MSG_TIMEOUT, 0);
         else
             track(t->deadline);
     }
@@ -351,7 +375,7 @@ static int reply(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
         memcpy(&r, (void*)arg, sizeof(r));
     }
     call_t* t = *lookup(r.token);
-    if(!t || t->state != PENDING)
+    if(!t || t->status != 0)
         return IPC_MSG_CLOSED;
     if(t->receiver != p)
         return IPC_MSG_DENIED;
@@ -365,7 +389,7 @@ static int reply(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
         if(rc != 0 && rc != IPC_MSG_AGAIN)
             return rc;
     }
-    finish(t, false, r.value);
+    finish(t, 0, r.value);
     return rc;
 }
 
@@ -382,11 +406,12 @@ static int collect(proc_t* p, uint32_t op, ewokos_addr_t arg) {
         return IPC_MSG_CLOSED;
     if(t->caller != p)
         return IPC_MSG_DENIED;
-    if(op == EWOK_MB_CANCEL && t->state == REPLIED)
+    if(op == EWOK_MB_CANCEL && t->status > 0)
         return IPC_MSG_BUSY; /* do not lose a reply that won the race */
-    if(t->state == EXPIRED) {
+    if(t->status < 0) {
+        int error = t->status;
         drop_call(link);
-        return IPC_MSG_TIMEOUT;
+        return error;
     }
     if(op == EWOK_MB_CANCEL) {
         bool delivered = t->receiver != NULL;
@@ -395,12 +420,12 @@ static int collect(proc_t* p, uint32_t op, ewokos_addr_t arg) {
         drop_call(link);
         return delivered ? IPC_MSG_DELIVERED : 0;
     }
-    if(t->state == PENDING) {
+    if(t->status == 0) {
         if(op == EWOK_MB_TRY_WAIT)
             return IPC_MSG_AGAIN;
         if(req.deadline && (!t->deadline || req.deadline < t->deadline)) {
             if(req.deadline <= _kernel_info.uptime_usec) {
-                finish(t, true, 0);
+                finish(t, IPC_MSG_TIMEOUT, 0);
                 drop_call(link);
                 return IPC_MSG_TIMEOUT;
             }
@@ -445,6 +470,8 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
         return IPC_MSG_CLOSED;
     case EWOK_MB_SEND:
     case EWOK_MB_TRY_SEND:
+    case EWOK_MB_LEND:
+    case EWOK_MB_LEND_ASYNC:
     case EWOK_MB_ASYNC:
     case EWOK_MB_CALL_UNTIL:
     case EWOK_MB_CALL:
@@ -480,7 +507,7 @@ void mailbox_syscall(context_t* ctx, uint32_t op, uint32_t handle, ewokos_addr_t
     ctx->gpr[0] = rc;
     /* proc_block may switch ctx to another task. Do not touch it afterwards. */
     if(rc == IPC_MSG_AGAIN && op != EWOK_MB_TRY_SEND && op != EWOK_MB_TRY_RECEIVE &&
-            op != EWOK_MB_ASYNC && op != EWOK_MB_TRY_WAIT)
+            op != EWOK_MB_ASYNC && op != EWOK_MB_LEND_ASYNC && op != EWOK_MB_TRY_WAIT)
         proc_block(ctx, p);
 }
 
@@ -504,7 +531,7 @@ void mailbox_cleanup(proc_t* task, bool whole_space) {
     for(call_t** link = &calls; *link; ) {
         call_t* t = *link;
         if(t->caller == task || (whole_space && t->caller->space == task->space)) {
-            if(t->state == PENDING && !t->receiver)
+            if(t->status == 0 && !t->receiver)
                 remove_queued(t);
             t->waiting = false;
             drop_call(link);

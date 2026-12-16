@@ -13,7 +13,7 @@ typedef uint64_t ipc_reply_t;
 typedef uint64_t ipc_ticket_t;
 
 enum {
-    IPC_MSG_SCALAR = 1, IPC_MSG_CALL
+    IPC_MSG_SCALAR = 1, IPC_MSG_CALL, IPC_MSG_BORROW, IPC_MSG_BORROW_MUT
 };
 enum {
     IPC_MSG_AGAIN = -11, IPC_MSG_INVALID = -2, IPC_MSG_CLOSED = -3,
@@ -42,7 +42,8 @@ enum {
     EWOK_MB_ASYNC, EWOK_MB_CALL_UNTIL, EWOK_MB_WAIT_UNTIL,
     EWOK_MB_TRY_WAIT, EWOK_MB_CANCEL, EWOK_MB_REPLY_RECEIVE,
     EWOK_MB_BUFFER_ALLOC, EWOK_MB_BUFFER_MAP, EWOK_MB_BUFFER_UNMAP,
-    EWOK_MB_BUFFER_FREE, EWOK_MB_BUFFER_INFO
+    EWOK_MB_BUFFER_FREE, EWOK_MB_BUFFER_INFO,
+    EWOK_MB_LEND, EWOK_MB_LEND_ASYNC
 };
 typedef struct {
     ipc_reply_t token;
@@ -78,4 +79,12 @@ typedef struct {
     uint32_t rights;
     uint32_t map_refs;
 } ipc_buffer_t;
+
+/* Borrow uses the existing four words, preserving the scalar envelope ABI.
+ * On submission args[0] is the owner's handle, args[1] the requested rights.
+ * On delivery the kernel replaces all four with addr, size, capacity, rights. */
+typedef struct {
+    void* addr;
+    uint32_t size, capacity, rights;
+} ipc_borrow_view_t;
 #endif

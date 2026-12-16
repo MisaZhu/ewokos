@@ -23,7 +23,7 @@ int ipc_reply_scalar(ipc_reply_t reply, ewokos_addr_t value);
 
 /* Deadlines are absolute kernel_tic microseconds. Zero means unlimited.
  * Async submits never wait for space. A ticket belongs to its calling task.
- * All request APIs set the message type to IPC_MSG_CALL. */
+ * Scalar call APIs set the message type to IPC_MSG_CALL. */
 int ipc_call_async(ipc_conn_t conn, const ipc_message_t* msg, ipc_ticket_t* ticket);
 int ipc_call_async_until(ipc_conn_t conn, const ipc_message_t* msg,
         uint64_t deadline, ipc_ticket_t* ticket);
@@ -38,6 +38,20 @@ int ipc_try_wait(ipc_ticket_t ticket, ewokos_addr_t* result);
 int ipc_cancel(ipc_ticket_t ticket);
 int ipc_reply_receive(ipc_endpoint_t endpoint, ipc_reply_t reply,
         ewokos_addr_t value, ipc_envelope_t* next);
+
+/* Whole-object loans. A successful submission suspends the sole owner
+ * mapping until completion. Keep ticket/result storage outside the buffer.
+ * Deadline: absolute kernel uptime in us, 0 for no deadline. */
+int ipc_lend(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle,
+        uint64_t deadline, ewokos_addr_t* result);
+int ipc_lend_mut(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle,
+        uint64_t deadline, ewokos_addr_t* result);
+int ipc_lend_async(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle,
+        uint32_t rights, uint64_t deadline, ipc_ticket_t* ticket);
+/* View is valid only while the transaction is live. It can be revoked
+ * when the caller cancels, times out, exits or replaces its image. */
+int ipc_borrow_view(const ipc_envelope_t* env, ipc_borrow_view_t* view);
+int ipc_return_memory(ipc_reply_t reply, ewokos_addr_t result);
 #ifdef __cplusplus
 }
 #endif
