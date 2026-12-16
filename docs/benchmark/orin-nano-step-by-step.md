@@ -2593,7 +2593,7 @@ decline must map to a declared capability. Any requested kernel not emitted, or 
 disagreement, fails the whole compile and writes no container. `ops_all.kernels` registers
 67 kernels (NV 53 emitted / 14 declines, QC 54 / 13) and `verify_multi` now requires exact
 set equality. `make check-ops` includes `test-coverage` (1 positive + 6 negative cases) and
-`test-kcaps`, all green; that run's cubin/q8b/kfatbin are byte-identical to the pre-change
+`test-kcaps`, all green; that run's cubin/ops.q8b/kfatbin are byte-identical to the pre-change
 build (`a02d9276` / `8a840a37` / `39fe1ebf`), and the delivery configuration
 (`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`) reproduces the board-validated archive `a4fd7b8b`.
 On-hardware e2e (one power cycle, after reset): the full opseq suite is **85 OK, all
@@ -2660,7 +2660,7 @@ tightening the check did not regress capability. `test-coverage` gained 7 cases.
 the NV backend emitting a subgroup-scope barrier as `WARPSYNC 0xffffffff` (it previously
 supported only workgroup scope); a partial mask is a hard decline, and a new flow-flag bit 4
 declines it in non-warp-uniform and predicated flow. `route_topk`/`idx_scores` become emittable
-(default NV 53->55, QC 54->56; cubin `3773bb7d`, q8b `29b1b1f2`). But after adding opseq A/B
+(default NV 53->55, QC 54->56; cubin `3773bb7d`, ops.q8b `29b1b1f2`). But after adding opseq A/B
 cases, **hardware measurement found both numerically divergent** (the other 85 stay bit-exact):
 the cause is not syncwarp but their deliberate `double` accumulation to match host FP order,
 changed by the declared fp64->float narrowing. The ledger gains a third state
@@ -2728,7 +2728,7 @@ validation must not be counted as numerical acceptance.
 and omits scratch that backend lowering adds, so it is below the artifact's true value for three
 kernels (iq1m_gemv 0 vs 2048, ssm_conv_silu 0 vs 8192, route_topk 1408 vs 2176). **This is not an
 allocation bug**: the NV launch path uses `k->shared_size` parsed from the cubin
-(launch.c/qmd.c/occupancy.c), and the q8b record takes `ak->shared_size` from the backend blob
+(launch.c/qmd.c/occupancy.c), and the Adreno record takes `ak->shared_size` from the backend blob
 header (ir3's true value) — neither uses the sidecar field, which is currently informational.
 Note iq1m_gemv/ssm_conv_silu genuinely need 0 on QC: ir3 has native subgroup operations while NV
 lowers shuffle to shared scratch, so shared demand is inherently per-target. `verify_q8b` now
@@ -6493,6 +6493,120 @@ byte-identical to the board-verified `9cf777af`, so no re-test was needed. Cover
 **Original consequence, now resolved**: the committed `ops.kfatbin` could not be regenerated for all targets. The orin.nano half is fully verified (`9cf777af`, parity 88/5/7, five-case e2e
 green); the Adreno half of the container is stale. Recording this as an open defect rather than
 committing a partial container built with `--target orin.nano`, which would silently drop the q8b image.
+
+### 8.98 Upstream merge: four reduction kernels shrink, and the ledger generator had three latent bugs (2026-12-16)
+
+Merging `origin/main` into `projects` (rv/v3d backends, `q4_0_*`/`q6k_*w` operators) and into
+`hardwares` (raspi5 kuda/v3dcompiler, disjoint from nvidia) required porting the driver to a
+four-entry `struct target_run`. Three things surfaced that are worth recording.
+
+**The rv/v3d backends have no capability report.** They take neither `--report` nor produce a
+report file; only nv and qc do. A uniform per-target argv therefore died with
+`kudacc-v3d: unexpected argument --report`. Added `has_report` to `target_run`.
+
+**`--target all` gained rv+v3d, which broke the delivery build on a host without the RV
+cross-toolchain.** `build_kfatbin.sh` and `test_coverage.sh` both used `--target all`, but the
+ledger has exactly two columns and `enforce_coverage` only validates `tr[0]`/`tr[1]`. The gate's
+result was coupled to an optional toolchain it never checks. Added `--target gpu` (nv+qc, the
+ledger's columns) and used it in both; `check-ops` now builds nv+qc with the ledger and raspi5
+separately, so every verifier still runs.
+
+**`gen_ledger.py` had three latent bugs, all exposed by the merge:**
+
+1. `record_size` summed the fields (840) but the struct's largest member is `uint32`, so the
+   compiler pads the tail. Upstream's ninth `uint16` (`block_dim_present`) made the raw sum 842,
+   which pads to **844**. Every name after the first decoded empty. Now rounds up to 4, and a
+   drift guard rejects any decoded name that is empty or absent from the report -- a stale
+   layout must fail loudly, not report kernels as "unattributed".
+2. The codegen-decline map was keyed by kernel name alone, on the assumption that codegen
+   declines are target-independent. The per-target `prmt` gate falsified that: `q4q6k_gemv3r`
+   declines `warp_shuffle` on nv and `inline_ptx` on qc, and qc (running last) overwrote nv's
+   reason. Now keyed by (target, kernel).
+3. The `diverge` table was target-independent, but `route_topk` is bit-exact on nv (native fp64)
+   and still divergent on qc (declared narrowing). Now per-target with a `*` default.
+
+**Product delta is four kernels, all smaller.** Old cubin `9cf777af` (2733328 B) vs merged
+`efc9f91a` (2732944 B): 83 kernels both, none added or removed, and only
+
+| kernel | old B | new B |
+|---|---|---|
+| add_rmsnorm | 4544 | 4400 |
+| add_rmsnorm_rows | 4800 | 4624 |
+| gdn_step | 18800 | 18752 |
+| softmax | 5776 | 5664 |
+
+Cause: upstream replaced the TU-wide `prog_uses_shfl` scan with a **reachability** scan. ops_all.cu
+links every operator into one TU, so the old scan flagged a kernel whenever *any* device function
+shuffled. `gdn_step` now carries `uses_shuffle=0, shared=0` (was spuriously flagged).
+
+Board parity on the merged product: **88 OK / 5 FAIL / 7 SKIP**, identical to the pre-merge
+baseline; the five failures are exactly the declared-divergent set (`idx_scores` fp64 plus the
+four `fp_residual` rope_an kernels). Gates: `check-ops` 72 ok / 0 FAIL, kcaps ALL PASSED,
+coverage 73 kernels on both targets, cubin/q8b/v3d all validated. The tensor ledger's qc column
+is now **real stage evidence** (54/2/31 from an actual qc run), so its "UNVALIDATED mirror"
+caveat is removed.
+
+Five-case e2e on `efc9f91a`, clean reset and md5 check per case: prose **52.78**, counting
+**53.21**, repeat **52.70**, long **48.77** -- reproducing the `9cf777af` baseline
+(52.72 / 53.21 / 52.70 / 48.78) within noise. The merge is performance-neutral.
+
+### 8.99 The scheduler skips the majority of the hot GEMV loops: a 96-instruction cap (2026-12-16)
+
+Re-measured on the merged product, `q4k_ffn_an` is **1627 instructions vs nvcc's 1584** (1.03x)
+but **8267 static stall cycles vs 3809** (2.17x). The gap is stall, not instruction count, and
+2.17x on the dominant kernel matches the 1.87-1.91x end-to-end gap.
+
+Delay histograms localise it. nvcc: 689 instructions at delay 1, 434 at 2, only 11 at 6.
+kudacc: 582 at 2, **712 at 6**, 81 at 15, 63 at 13. Of the 712 at delay 6, **580 are class-0 ALU
+ops** -- so `nv_retime_straight` had the opportunity to shorten them and did not, because the
+stalls are real adjacent dependencies. nvcc avoids them by *reordering*; the retiming pass
+explicitly does not reorder.
+
+Reordering is `nv_schedule_runs`' job, and it is being skipped. Its run bound is
+`s2class(op) < 0` (any unknown-class opcode) and it then applies:
+
+```c
+if (n < 3 || n > 96) { i = j; continue; }
+```
+
+**Runs longer than 96 instructions are skipped entirely.** Measured on the merged cubin:
+
+| kernel | instrs | instrs in runs > 96 | share |
+|---|---|---|---|
+| q4k_ffn_an | 1627 | 510 (runs 166/172/172) | 31% |
+| q4k_gemvc8r | 5206 | 1844 (513/412/583/336) | 35% |
+| q6k_gemvc8r | 8642 | 5385 (3502/461/448/475/402/97) | 62% |
+
+Only **48%** of `q4k_ffn_an` instructions are in scheduler-eligible runs at all. The retiming
+pass bounds runs by real control flow only, so it sees mean run length 46.6 while the scheduler
+sees fragments -- the two passes disagree about what a run is, and the scheduler loses.
+
+Fix: tile an over-long run into 96-instruction windows instead of skipping it. Windows keep
+their original order, so cross-window dependencies hold; the barriers a window leaves
+outstanding are carried and OR-ed into the *next* window's first instruction **after** its
+reorder, so the wait cannot be deferred past a consumer. Scoreboards are assigned later
+(`sched_scoreboards` runs after `nv_asm_finish`), so reordering here is safe.
+
+**Measured: the coverage statistic overstates the lever.** Tiling changes 31 kernels and cuts
+total static stall 587546 -> 572458 (**-2.6%**): -6 to -8.5% on `q6k_gemvc6r/c7r/c8r`,
+`q4k_gemv3`, `iq1m_gemv`, `q4k_gemv`, but only -0.2 to -1% on most others, and **`q4k_ffn_an`
+is bit-identical**. So the dominant kernel does not benefit, and this is a minor win, not the
+2x the run-coverage share suggested.
+
+**Two corrections to 8.94's decomposition, from decoding both cubins:**
+
+- **nvcc's `q4k_ffn_an` also has 16 IMMA.** Both products take the tensor path; the difference
+  is not tensor-vs-portable. Confirmed independently: building with `KUDACC_TENSOR` unset
+  (`ops_DIV`, `ae1e2b34`) leaves `q4k_ffn_an` **byte-identical** (`46a27cb6`) to the tensor
+  build, so that macro does not gate this kernel at all.
+- **nvcc has 12 NOPs there, not zero.** kudacc has 80 (5 per IMMA) at delay 15. The addressable
+  padding excess is ~1020 cycles, not 1200.
+
+Why tiling misses `ffn_an`: **IMMA (0x037) is `s2class == -1`, so it is a run breaker.** The
+scheduler never sees a run containing an IMMA, so it cannot move independent work into the
+82-cycle IMMA shadow -- the backend substitutes 5 explicit NOPs instead. Making IMMA
+schedulable requires a correct `s2sets` decode for it, which is the "move the consumer" axis
+8.94 records as refuted in its earlier forms.
 
 ## 9. Troubleshooting
 

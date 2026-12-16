@@ -3383,7 +3383,7 @@ NVIDIA 方言与标准或扩展 NIR 成对承载硬件语义，后端负责机�
 后端拒绝必须归因到已声明能力；任一请求核未发射或名单不符即整次失败且不写容器。
 `ops_all.kernels` 登记 67 核（NV 53 发射／14 拒绝，QC 54／13），`verify_multi` 改为精确
 集合相等。`make check-ops` 现含 `test-coverage`（1 正例 + 6 负例）与 `test-kcaps`，
-全绿；该轮 cubin/q8b/kfatbin 与改动前逐字节一致（`a02d9276` / `8a840a37` / `39fe1ebf`），
+全绿；该轮 cubin/ops.q8b/kfatbin 与改动前逐字节一致（`a02d9276` / `8a840a37` / `39fe1ebf`），
 交付配置（`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`）产物复现板端已验证档 `a4fd7b8b`。
 真机 e2e（同一电源周期，复位后）：opseq 全套 **85 OK 全部 bit-exact / 0 FAIL / 7 SKIP**，
 7 个 SKIP 均为 `A=-1 B=-1` 的既有空转用例（sh2test/scaletest/bptest/htest/red_test/mma_test/gqa_sc）；
@@ -3436,7 +3436,7 @@ llm 19.24 tok/s、交付档仍 `a4fd7b8b`。
 **`__syncwarp` 已落地**：省略 mask 即全 mask，lowering 为 `subgroupBarrier()`，NV 后端把
 subgroup scope barrier 发成 `WARPSYNC 0xffffffff`（此前只支持 workgroup scope）；部分 mask
 硬拒绝；新增 flow flag 位 4，非 warp-uniform 分支与谓词化分支均拒绝。`route_topk`/`idx_scores` 由此转为可发射
-（默认 NV 53→55、QC 54→56，cubin `3773bb7d`、q8b `29b1b1f2`）。但补上 opseq A/B 用例后
+（默认 NV 53→55、QC 54→56，cubin `3773bb7d`、ops.q8b `29b1b1f2`）。但补上 opseq A/B 用例后
 **真机实测这两个核数值失配**（其余 85 核仍全 bit-exact）：根因不是 syncwarp，而是它们
 刻意用 `double` 累加对齐 host FP 顺序，被已声明的 fp64→float 缩窄改变精度。故名单新增
 第三态 `diverge:<feature>`（已发射但数值失配，**不计入已支持**），门控要求其确实发射并
@@ -3493,7 +3493,7 @@ bb 硬件控制里 `eud` 适配器未在位，环境内没有 8gen3 板。故 QC
 不含后端 lowering 追加的 scratch，因此对 3 个核低于产物真实值
 （iq1m_gemv 0 vs 2048、ssm_conv_silu 0 vs 8192、route_topk 1408 vs 2176）。
 **这不是分配 bug**：NV 启动路径用 cubin 里解析出的 `k->shared_size`
-（launch.c/qmd.c/occupancy.c），q8b 记录的 `shared_size` 取自后端 blob 头
+（launch.c/qmd.c/occupancy.c），Adreno 记录的 `shared_size` 取自后端 blob 头
 `ak->shared_size`（ir3 真值），两者都不是 sidecar 那个字段。sidecar 的该字段
 目前只是信息性的。另注意 iq1m_gemv/ssm_conv_silu 在 QC 侧真值就是 0——
 ir3 有原生 subgroup 操作，而 NV 把 shuffle 降到 shared scratch，故 shared 需求
@@ -6702,6 +6702,110 @@ coverage 36/36，kcaps PASSED。
 **原影响，现已解决**：此前无法为所有目标重生成已提交的 `ops.kfatbin`。orin.nano 那一半已完整验证
 （`9cf777af`、对拍 88/5/7、五用例 e2e 全绿）；容器里 Adreno 那一半是陈旧的。把这记为待修缺陷，而不是提交
 用 `--target orin.nano` 构建的半个容器——那会静默丢掉 q8b 镜像。
+
+### 8.98 上游合并：四个归约核变小，账本生成器有三个潜伏缺陷（2026-12-16）
+
+把 `origin/main` 合入 `projects`（rv/v3d 后端、`q4_0_*`/`q6k_*w` 算子）与 `hardwares`
+（raspi5 kuda/v3dcompiler，与 nvidia 不相交）需要把驱动改成四 entry 的 `struct target_run`。
+过程中暴露三件值得记录的事。
+
+**rv/v3d 后端没有能力报告。** 它们既不接受 `--report` 也不产出报告文件，只有 nv 和 qc 有。
+统一的 per-target argv 因此死于 `kudacc-v3d: unexpected argument --report`。已给
+`target_run` 加 `has_report`。
+
+**`--target all` 新增了 rv+v3d，在没有 RV 交叉工具链的机器上打断了交付构建。**
+`build_kfatbin.sh` 与 `test_coverage.sh` 都用 `--target all`，但账本只有两列，
+`enforce_coverage` 也只校验 `tr[0]`/`tr[1]`。门禁结果被一个它根本不检查的可选工具链绑住了。
+已加 `--target gpu`（nv+qc，即账本的两列）并在两处使用；`check-ops` 现在用账本构建 nv+qc，
+再单独构建 raspi5，三个校验器都仍然跑到。
+
+**`gen_ledger.py` 有三个潜伏缺陷，全部由这次合并暴露：**
+
+1. `record_size` 只做字段求和（840），但结构体最大成员是 `uint32`，编译器会补齐尾部。
+   上游新增的第九个 `uint16`（`block_dim_present`）让裸和变成 842，补齐后是 **844**。
+   于是第一个之后的所有名字都解成空串。现在按 4 向上取整，并加了漂移守卫：解出的名字若为空
+   或不在报告里就直接失败——布局陈旧必须响亮报错，而不是把核报成"未归因"。
+2. codegen 拒绝表只按核名做键，前提是"codegen 拒绝与目标无关"。per-target 的 `prmt` 门
+   证伪了它：`q4q6k_gemv3r` 在 nv 上是 `warp_shuffle`、在 qc 上是 `inline_ptx`，而 qc 后跑，
+   把 nv 的原因覆盖了。现在按 (目标, 核名) 做键。
+3. `diverge` 表与目标无关，但 `route_topk` 在 nv 上逐位精确（原生 fp64）、在 qc 上仍然发散
+   （已声明的窄化）。现在改为 per-target，带 `*` 默认值。
+
+**产物差异只有四个核，且都变小。** 旧 cubin `9cf777af`（2733328 B）对合并后 `efc9f91a`
+（2732944 B）：两边都是 83 个核，无增无减，只有
+
+| 核 | 旧 B | 新 B |
+|---|---|---|
+| add_rmsnorm | 4544 | 4400 |
+| add_rmsnorm_rows | 4800 | 4624 |
+| gdn_step | 18800 | 18752 |
+| softmax | 5776 | 5664 |
+
+原因：上游把 TU 全域的 `prog_uses_shfl` 扫描换成了**可达性**扫描。ops_all.cu 把所有算子链进
+一个 TU，旧扫描只要*任意* device 函数用了 shuffle 就给该核打标。`gdn_step` 现在是
+`uses_shuffle=0, shared=0`（此前被误标）。
+
+合并产物的板端对拍：**88 OK / 5 FAIL / 7 SKIP**，与合并前基线一致；五个失败正是已声明发散的
+那组（`idx_scores` fp64 加四个 `fp_residual` rope_an 核）。门禁：`check-ops` 72 ok / 0 FAIL、
+kcaps ALL PASSED、两目标各 73 核覆盖、cubin/q8b/v3d 全部校验通过。tensor 账本的 qc 列现在是
+**真实 stage 证据**（来自真实 qc 运行的 54/2/31），因此删掉了"未验证镜像"的告示。
+
+`efc9f91a` 的五用例 e2e（每用例干净复位并校验 md5）：prose **52.78**、counting **53.21**、
+repeat **52.70**、long **48.77**——在噪声范围内复现 `9cf777af` 基线
+（52.72 / 53.21 / 52.70 / 48.78）。这次合并对性能中性。
+
+### 8.99 调度器跳过了热点 GEMV 循环的大部分：96 条指令的上限（2026-12-16）
+
+在合并产物上重测，`q4k_ffn_an` 是 **1627 条指令对 nvcc 的 1584**（1.03 倍），但
+**静态 stall 8267 对 3809**（2.17 倍）。差距在 stall 而不在指令数，而主导核上的 2.17 倍
+正好对上端到端的 1.87–1.91 倍。
+
+delay 直方图把它定位了。nvcc：689 条 delay 1、434 条 delay 2，只有 11 条 delay 6。
+kudacc：582 条 delay 2、**712 条 delay 6**、81 条 15、63 条 13。712 条 delay 6 里有
+**580 条是 class-0 ALU**——也就是说 `nv_retime_straight` 有机会缩短却没缩，因为这些 stall
+是真实的相邻依赖。nvcc 靠*重排*避开它们，而重定时pass 明确不重排。
+
+重排是 `nv_schedule_runs` 的职责，而它被跳过了。它的 run 边界是 `s2class(op) < 0`
+（任何未知 class 的 opcode），然后套用：
+
+```c
+if (n < 3 || n > 96) { i = j; continue; }
+```
+
+**超过 96 条指令的 run 被整段跳过。** 在合并 cubin 上实测：
+
+| 核 | 指令数 | 落在 >96 run 里的指令 | 占比 |
+|---|---|---|---|
+| q4k_ffn_an | 1627 | 510（run 166/172/172） | 31% |
+| q4k_gemvc8r | 5206 | 1844（513/412/583/336） | 35% |
+| q6k_gemvc8r | 8642 | 5385（3502/461/448/475/402/97） | 62% |
+
+`q4k_ffn_an` 只有 **48%** 的指令落在调度器可用的 run 里。重定时 pass 只按真实控制流划边界，
+所以它看到的平均 run 长 46.6，而调度器看到的是碎片——两个 pass 对"什么是一个 run"的理解不一致，
+吃亏的是调度器。
+
+修法：把超长 run 切成 96 条的窗口，而不是跳过。窗口保持原顺序，因此跨窗依赖仍然成立；
+窗口遗留的未决 barrier 被携带下来，在下一个窗口**重排之后**OR 进它的第一条指令，
+这样等待就不会被推到消费者之后。scoreboard 是更晚才分配的
+（`sched_scoreboards` 在 `nv_asm_finish` 之后跑），所以在这里重排是安全的。
+
+**实测：覆盖率这个统计量高估了这个杠杆。** 切窗改动了 31 个核，总静态 stall 从 587546 降到
+572458（**-2.6%**）：`q6k_gemvc6r/c7r/c8r`、`q4k_gemv3`、`iq1m_gemv`、`q4k_gemv` 降 6–8.5%，
+但多数核只降 0.2–1%，而 **`q4k_ffn_an` 逐字节不变**。也就是说主导核并不受益，这是个小收益，
+不是 run 覆盖率占比暗示的 2 倍。
+
+**对 8.94 分解的两处更正（来自对两个 cubin 的解码）：**
+
+- **nvcc 的 `q4k_ffn_an` 同样有 16 条 IMMA。** 两个产物都走 tensor 路径，差别不在
+  tensor 与 portable 之间。独立佐证：把 `KUDACC_TENSOR` 置空构建（`ops_DIV`、`ae1e2b34`），
+  `q4k_ffn_an` 与 tensor 构建**逐字节相同**（`46a27cb6`），说明该宏根本不 gate 这个核。
+- **nvcc 在那里有 12 条 NOP，不是零。** kudacc 有 80 条（每条 IMMA 5 条）、delay 15。
+  可寻址的 padding 超出量约 1020 cycle，而不是 1200。
+
+切窗为何漏掉 `ffn_an`：**IMMA（0x037）的 `s2class == -1`，所以它是 run 的断点。**
+调度器永远看不到含 IMMA 的 run，因此无法把无关工作搬进 IMMA 的 82 cycle 阴影里——
+后端改用 5 条显式 NOP 顶替。要让 IMMA 可调度，需要为它正确实现 `s2sets` 解码，
+这正是 8.94 记录为"在此前形态下已被否证"的"搬动消费者"那条轴。
 
 ## 9. 问题排查
 
