@@ -6999,6 +6999,49 @@ support defaulted template arguments, and declines a truth test on a non-paramet
 the parameter is unconditional (all 9 callers pass NULL) and the read itself is guarded by
 `KUDACC_TIMING`. The delivery product rebuilds **byte-identical to `efc9f91a`**.
 
+### 8.109 The main loop is memory-latency-bound, and load batching is 16 vs 2 (2026-12-16)
+
+Turning the section numbers into per-work units localises the mechanism. At this shape each warp
+runs one `rg` iteration with `ns = 8` inner `b` iterations, and a `b` iteration is roughly 80
+instructions (2 `uint4` header loads + 4 x `T4_PAIR`, each 2 `uint2` loads + 1 shared load + 8 mask
+ops + 2 IMMA + 4 scale/madd, plus the float min/scale tail):
+
+| | cycles / b iteration | approx cycles / instruction |
+|---|---|---|
+| nvcc | 38519 / 8 = 4815 | ~60 |
+| kudacc | 65904 / 8 = 8238 | ~103 |
+
+Both are far above issue cost, so the loop is **memory-latency-bound**, not issue-bound -- which is
+what 8 warps/SM (shared-capped) implies. The difference is how much of that latency is overlapped.
+
+**Measured directly: `maxLDGrun` in `q4k_gemv` is 16 for nvcc and 2 for us.** Run-length histograms:
+nvcc `{1:82, 2:16, 3:5, 4:1, 5:1, 6:1, 10:1, 16:1}` over 170 LDG; ours `{1:99, 2:13}` over 125.
+nvcc issues all sixteen quant-word loads of a `b` iteration back to back and then consumes; we
+never exceed two, so each load's latency is exposed.
+
+**Two source-level attempts to raise it, both falsified:**
+
+1. **Split the accumulators.** All four `T4_PAIR` feed one `acc0`/`acc1` pair, so the eight IMMA
+   chains serialise. They are **integers**, so a four-way split and regrouped sum is bit-exact.
+   Implemented: instruction counts came out **identical** (q4k_gemv 1875, ffn_an 1627) and stall
+   9893 -> 9883. The compiler already reassociates the integer adds. Reverted.
+2. **Hoist all eight quant-word loads ahead of every consumer.** Written first as a
+   `_Pragma("unroll")` loop, then **explicitly unrolled** because the pragma does not survive kfe.
+   Both forms survive into the generated GLSL as a batched load block -- verified in the `.glsl` --
+   yet SASS `maxLDGrun` stays **2** and the instruction count is unchanged. So something between
+   GLSL and SASS re-sinks the loads to their uses. It is **not** `nir_opt_sink`: that function
+   exists in the vendored mesa but has no caller anywhere, and the frontend runs no optimization
+   pipeline. The remaining suspects are the backend's own greedy `nv_schedule_runs` (whose
+   96-instruction run cap, 8.99, skips exactly the long runs a `b` iteration produces) and the
+   emitter's operand handling.
+
+The combined change also blew the assembler's 16384-instruction limit on `q4q6k_gemv3r_rope`, so
+it is not landable as written even if the batching had worked.
+
+**Next concrete step:** find what re-sinks the hoisted loads. Dump NIR for `gemv_timed` and check
+whether the loads are still adjacent there; if they are, the reordering is in `nv_schedule_runs`
+or the emitter, and the 96-instruction cap is the first thing to test against this kernel.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
