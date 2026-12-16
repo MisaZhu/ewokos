@@ -6843,6 +6843,18 @@ across the whole packing loop, and our emitter does not interleave the build wit
 the way nvcc does. So the register gap and the stall gap have the **same root cause**:
 instruction ordering. A pressure-aware list scheduler is the one change that addresses both.
 
+**Decisive probe for the occupancy question (no scheduler needed).** Reserve unused GPRs below
+the allocator so every value shifts up and `num_gprs` rises with *no* codegen change:
+`KUDACC_EXTRA_GPRS=16` added to `first_alloc` just before `c->max_reg = c->first_alloc`. Verified
+in the artifact: q4k_gemv 104 -> 120, q4k_ffn_an 88 -> 104, q6k_gemv 120 -> 136, q4k_gemvr
+96 -> 112, exactly +16 each. At 65536 GPRs/SM that is ~13% fewer resident warps for q4k_gemv. If
+throughput falls by roughly that, occupancy is a real constraint and register reduction is the
+right direction; if it does not move, 8.91 stands.
+
+**Tooling note:** the declared GPR count is the **top byte of the `.text.<kernel>` section
+header's `sh_info`** (bits 24-31), not `sh_info >> 8`. Verified against the board's own
+`regs=` lines: 0x58000000 -> 88, 0x68000000 -> 104, 0x78000000 -> 120.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

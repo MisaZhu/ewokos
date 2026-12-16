@@ -7021,6 +7021,17 @@ A fragment 就位、根本不需要拷贝的站点，也要花 6–10 个寄存�
 而我们的发射器不像 nvcc 那样把构建与 packing 交错。所以寄存器差距与 stall 差距
 **根因相同**：指令顺序。一个带寄存器压力感知的 list scheduler 是能同时解决两者的那一处改动。
 
+**判定 occupancy 问题的决定性探针（不需要调度器）。** 在分配器下方预留未使用的 GPR，
+让每个值整体上移、`num_gprs` 上升，而 *codegen 完全不变*：在
+`c->max_reg = c->first_alloc` 之前给 `first_alloc` 加上 `KUDACC_EXTRA_GPRS=16`。
+已在产物中核实：q4k_gemv 104 → 120、q4k_ffn_an 88 → 104、q6k_gemv 120 → 136、
+q4k_gemvr 96 → 112，各恰好 +16。在 65536 GPR/SM 下，q4k_gemv 的驻留 warp 约少 13%。
+若吞吐大致按此下降，则 occupancy 是真实约束、降寄存器是正确方向；若不动，则 8.91 成立。
+
+**工具说明：** 声明的 GPR 数是 `.text.<kernel>` 节头 `sh_info` 的**最高字节**（bit 24–31），
+不是 `sh_info >> 8`。已用板端自己的 `regs=` 行核对：0x58000000 → 88、0x68000000 → 104、
+0x78000000 → 120。
+
 ## 9. 问题排查
 
 ### 9.1 构建
