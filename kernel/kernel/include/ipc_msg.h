@@ -13,7 +13,8 @@ typedef uint64_t ipc_reply_t;
 typedef uint64_t ipc_ticket_t;
 
 enum {
-    IPC_MSG_SCALAR = 1, IPC_MSG_CALL, IPC_MSG_BORROW, IPC_MSG_BORROW_MUT
+    IPC_MSG_SCALAR = 1, IPC_MSG_CALL, IPC_MSG_BORROW, IPC_MSG_BORROW_MUT,
+    IPC_MSG_MOVE, IPC_MSG_CAP
 };
 enum {
     IPC_MSG_AGAIN = -11, IPC_MSG_INVALID = -2, IPC_MSG_CLOSED = -3,
@@ -43,7 +44,9 @@ enum {
     EWOK_MB_TRY_WAIT, EWOK_MB_CANCEL, EWOK_MB_REPLY_RECEIVE,
     EWOK_MB_BUFFER_ALLOC, EWOK_MB_BUFFER_MAP, EWOK_MB_BUFFER_UNMAP,
     EWOK_MB_BUFFER_FREE, EWOK_MB_BUFFER_INFO,
-    EWOK_MB_LEND, EWOK_MB_LEND_ASYNC
+    EWOK_MB_LEND, EWOK_MB_LEND_ASYNC,
+    EWOK_MB_CREATE_EX, EWOK_MB_MOVE, EWOK_MB_MOVE_ASYNC,
+    EWOK_MB_GRANT, EWOK_MB_GRANT_ASYNC
 };
 typedef struct {
     ipc_reply_t token;
@@ -61,6 +64,11 @@ typedef struct {
     ipc_msg_result_t result;
     uint64_t deadline;
 } ipc_timed_wait_t;
+
+/* Transfers complete on receive (reply == 0). MOVE delivers a new local
+ * buffer handle in args[0]. CAP delivers slot, type, rights in args[0..2]. */
+#define IPC_ACCEPT_MOVE 1u
+#define IPC_ACCEPT_CAP  2u
 
 /* CPU-only memory objects. The descriptor is a snapshot, not authority. */
 typedef uint32_t ipc_mem_t;

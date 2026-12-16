@@ -7,6 +7,9 @@ extern "C" {
 
 /* Return zero on success. Negative IPC_MSG_* codes describe other outcomes. */
 int ipc_endpoint_create(uint32_t capacity, ipc_endpoint_t* endpoint);
+/* Opt in to IPC_ACCEPT_MOVE and/or IPC_ACCEPT_CAP. Ordinary endpoints
+ * refuse transfers. Successful receive commits the transfer without reply. */
+int ipc_endpoint_create_ex(uint32_t capacity, uint32_t accepts, ipc_endpoint_t* endpoint);
 int ipc_publish(ipc_endpoint_t endpoint, const char* name);
 int ipc_endpoint_close(ipc_endpoint_t endpoint);
 int ipc_connect(const char* name, ipc_conn_t* conn);
@@ -38,6 +41,18 @@ int ipc_try_wait(ipc_ticket_t ticket, ewokos_addr_t* result);
 int ipc_cancel(ipc_ticket_t ticket);
 int ipc_reply_receive(ipc_endpoint_t endpoint, ipc_reply_t reply,
         ewokos_addr_t value, ipc_envelope_t* next);
+
+/* A move consumes one exclusive RW mapping on delivery. A grant copies a
+ * non-root CAP_GRANT slot with an explicit, nonempty subset of its rights.
+ * Async ticket storage must remain outside the moved object. Wait returns
+ * zero with result 0 on delivery. Deadlines are absolute uptime in us. */
+int ipc_move(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle, uint64_t deadline);
+int ipc_move_async(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle,
+        uint64_t deadline, ipc_ticket_t* ticket);
+int ipc_grant(ipc_conn_t conn, uint32_t opcode, uint32_t slot, uint32_t rights, uint64_t deadline);
+int ipc_grant_async(ipc_conn_t conn, uint32_t opcode, uint32_t slot, uint32_t rights,
+        uint64_t deadline, ipc_ticket_t* ticket);
+int ipc_moved_buffer(const ipc_envelope_t* env, ipc_buffer_t* out);
 
 /* Whole-object loans. A successful submission suspends the sole owner
  * mapping until completion. Keep ticket/result storage outside the buffer.

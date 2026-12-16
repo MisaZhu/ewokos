@@ -110,10 +110,7 @@ static int attach(proc_space_t* space, object_t* o, uint32_t rights) {
     return 0;
 }
 
-static int allocate(proc_space_t* space, uint32_t size, object_t** out) {
-    if(!size || size > IPC_BUFFER_MAX_SIZE)
-        return IPC_MSG_INVALID;
-    uint32_t bytes = ALIGN_UP(size, PAGE_SIZE);
+static int check_quota(proc_space_t* space, uint32_t bytes) {
     uint32_t count = 0, total = bytes;
     for(object_t* o = space->ipc_buffers; o; o = o->next) {
         total += o->pages * PAGE_SIZE;
@@ -123,6 +120,16 @@ static int allocate(proc_space_t* space, uint32_t size, object_t** out) {
             last_id == ~(ipc_mem_t)0)
         return IPC_MSG_LIMIT;
 
+    return 0;
+}
+
+static int allocate(proc_space_t* space, uint32_t size, object_t** out) {
+    if(!size || size > IPC_BUFFER_MAX_SIZE)
+        return IPC_MSG_INVALID;
+    uint32_t bytes = ALIGN_UP(size, PAGE_SIZE);
+    int quota = check_quota(space, bytes);
+    if(quota)
+        return quota;
     ewokos_addr_t base = dl_window_find(space, bytes);
     if(!base || get_free_mem_size() < bytes)
         return IPC_MSG_NOMEM;
@@ -272,6 +279,35 @@ int ipc_loan_deliver(object_t* o, proc_space_t* peer, ipc_message_t* msg) {
     msg->args[1] = o->size;
     msg->args[2] = o->pages * PAGE_SIZE;
     msg->args[3] = rights;
+    return 0;
+}
+
+/* While queued, a move uses the same exclusive reservation as a loan.
+ * Leave it intact on any failure so finish() restores the old mapping. */
+int ipc_move_deliver(object_t** pending, proc_space_t* peer, ipc_message_t* msg) {
+    object_t* o = *pending;
+    int rc = check_quota(peer, o->pages * PAGE_SIZE);
+    if(rc)
+        return rc;
+    ewokos_addr_t base = dl_window_find(peer, o->size);
+    if(!base)
+        return IPC_MSG_NOMEM;
+    rc = map_view(peer, o, base, IPC_BUFFER_RW);
+    if(rc)
+        return rc;
+
+    /* Commit under kernel_lock. No further allocation or user validation. */
+    object_t** link = &o->owner->ipc_buffers;
+    while(*link != o)
+        link = &(*link)->next;
+    *link = o->next;
+    o->next = peer->ipc_buffers;
+    peer->ipc_buffers = o;
+    o->owner = NULL;
+    o->base = base;
+    o->handle = ++last_id;
+    msg->args[0] = o->handle;
+    *pending = NULL;
     return 0;
 }
 

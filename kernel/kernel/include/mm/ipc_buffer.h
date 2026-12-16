@@ -13,6 +13,7 @@ void ipc_buffer_release_all(proc_space_t* space);
 int ipc_loan_begin(proc_space_t* owner, ipc_message_t* msg, ewokos_addr_t request,
         struct ipc_mem_object** loan);
 int ipc_loan_deliver(struct ipc_mem_object* loan, proc_space_t* peer, ipc_message_t* msg);
+int ipc_move_deliver(struct ipc_mem_object** pending, proc_space_t* peer, ipc_message_t* msg);
 int ipc_loan_end(struct ipc_mem_object** loan);
 
 #endif

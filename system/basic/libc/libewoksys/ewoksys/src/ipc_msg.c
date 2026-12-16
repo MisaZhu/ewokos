@@ -1,4 +1,5 @@
 #include <ewoksys/ipc_msg.h>
+#include <ewoksys/ipc_buffer.h>
 #include <ewoksys/syscall.h>
 
 static int request(uint32_t op, uint32_t handle, void* data) {
@@ -8,14 +9,19 @@ static int request(uint32_t op, uint32_t handle, void* data) {
     } while(rc == IPC_MSG_AGAIN && (op == EWOK_MB_SEND || op == EWOK_MB_CALL ||
                 op == EWOK_MB_RECEIVE || op == EWOK_MB_WAIT ||
                 op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_WAIT_UNTIL ||
-                op == EWOK_MB_LEND));
+                op == EWOK_MB_LEND || op == EWOK_MB_MOVE || op == EWOK_MB_GRANT));
     return rc;
 }
 
 int ipc_endpoint_create(uint32_t capacity, ipc_endpoint_t* endpoint) {
+    return ipc_endpoint_create_ex(capacity, 0, endpoint);
+}
+
+int ipc_endpoint_create_ex(uint32_t capacity, uint32_t accepts, ipc_endpoint_t* endpoint) {
     if(!endpoint)
         return IPC_MSG_INVALID;
-    int rc = request(EWOK_MB_CREATE, capacity, 0);
+    int rc = accepts ? (int)syscall3(SYS_IPC_MSG, EWOK_MB_CREATE_EX, capacity, accepts) :
+        request(EWOK_MB_CREATE, capacity, 0);
     if(rc <= 0)
         return rc;
     *endpoint = rc;
@@ -203,4 +209,39 @@ int ipc_borrow_view(const ipc_envelope_t* env, ipc_borrow_view_t* view) {
 
 int ipc_return_memory(ipc_reply_t reply, ewokos_addr_t result) {
     return ipc_reply_scalar(reply, result);
+}
+
+static int transfer(uint32_t op, ipc_conn_t conn, uint32_t opcode, uint32_t source,
+        uint32_t rights, uint64_t deadline, ipc_ticket_t* async_ticket) {
+    ipc_message_t msg = {.opcode = opcode, .args = {source, rights}};
+    if(op == EWOK_MB_MOVE_ASYNC || op == EWOK_MB_GRANT_ASYNC)
+        return submit(op, conn, &msg, deadline, async_ticket);
+    ipc_ticket_t ticket;
+    ewokos_addr_t result;
+    int rc = submit(op, conn, &msg, deadline, &ticket);
+    return rc ? rc : ipc_wait(ticket, &result, deadline);
+}
+
+int ipc_move(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle, uint64_t deadline) {
+    return transfer(EWOK_MB_MOVE, conn, opcode, handle, 0, deadline, NULL);
+}
+
+int ipc_move_async(ipc_conn_t conn, uint32_t opcode, ipc_mem_t handle,
+        uint64_t deadline, ipc_ticket_t* ticket) {
+    return transfer(EWOK_MB_MOVE_ASYNC, conn, opcode, handle, 0, deadline, ticket);
+}
+
+int ipc_grant(ipc_conn_t conn, uint32_t opcode, uint32_t slot, uint32_t rights, uint64_t deadline) {
+    return transfer(EWOK_MB_GRANT, conn, opcode, slot, rights, deadline, NULL);
+}
+
+int ipc_grant_async(ipc_conn_t conn, uint32_t opcode, uint32_t slot, uint32_t rights,
+        uint64_t deadline, ipc_ticket_t* ticket) {
+    return transfer(EWOK_MB_GRANT_ASYNC, conn, opcode, slot, rights, deadline, ticket);
+}
+
+int ipc_moved_buffer(const ipc_envelope_t* env, ipc_buffer_t* out) {
+    if(!env || env->reply || env->msg.type != IPC_MSG_MOVE)
+        return IPC_MSG_INVALID;
+    return ipc_buffer_info(env->msg.args[0], out);
 }

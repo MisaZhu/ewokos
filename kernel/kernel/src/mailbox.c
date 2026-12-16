@@ -1,4 +1,5 @@
 #include <kernel/mailbox.h>
+#include <kernel/cap.h>
 #include <mm/ipc_buffer.h>
 #include <kernel/kernel.h>
 #include <ipc_msg.h>
@@ -15,7 +16,7 @@
 typedef struct endpoint {
     struct endpoint* next;
     proc_space_t* owner;
-    uint32_t id, capacity, head, count;
+    uint32_t id, capacity, head, count, accepts;
     char name[IPC_NAME_MAX];
     ipc_envelope_t queue[];
 } endpoint_t;
@@ -45,6 +46,8 @@ typedef struct call {
     uint64_t deadline;
     bool waiting;
     struct ipc_mem_object* loan; /* exclusive until the first terminal transition */
+    /* Byte storage avoids imposing cap_t's 16-byte alignment on kmalloc. */
+    unsigned char grant[sizeof(cap_t)];
     int status; /* 0 pending, 1 replied, negative IPC_MSG_* failure */
 } call_t;
 
@@ -73,7 +76,9 @@ static endpoint_t* owned(proc_t* p, uint32_t id) {
     return NULL;
 }
 
-static int create(proc_t* p, uint32_t capacity) {
+static int create(proc_t* p, uint32_t capacity, ewokos_addr_t accepts) {
+    if(accepts & ~(ewokos_addr_t)(IPC_ACCEPT_MOVE | IPC_ACCEPT_CAP))
+        return IPC_MSG_INVALID;
     if(!capacity || capacity > IPC_QUEUE_MAX)
         return IPC_MSG_INVALID;
     unsigned total = 0, local = 0;
@@ -91,6 +96,7 @@ static int create(proc_t* p, uint32_t capacity) {
     e->id = ++last_handle;
     e->owner = p->space;
     e->capacity = capacity;
+    e->accepts = accepts;
     e->next = endpoints;
     endpoints = e;
     return e->id;
@@ -205,6 +211,45 @@ static void close_endpoint(endpoint_t** link) {
     kfree(e);
 }
 
+/* A queued grant is a value snapshot. Reusing or dropping the source
+ * slot cannot substitute a different authority at receive time. */
+static int prepare_grant(proc_t* p, call_t* t, ipc_message_t* msg) {
+    proc_t* owner = proc_get_proc(p);
+    ewokos_addr_t slot = msg->args[0], rights = msg->args[1];
+    if(!owner || slot >= CNODE_SLOTS || !rights ||
+            (rights & ~(ewokos_addr_t)(CAP_R | CAP_W | CAP_X | CAP_GRANT)))
+        return IPC_MSG_INVALID;
+    cap_t cap = owner->cnode.slots[slot];
+    if(cap.type == CAP_INVALID || cap.type == CAP_ROOT ||
+            !(cap.rights & CAP_GRANT) || (rights & cap.rights) != rights)
+        return IPC_MSG_DENIED;
+    cap.rights = rights;
+    memcpy(t->grant, &cap, sizeof(cap));
+    memset(msg->args, 0, sizeof(msg->args));
+    msg->type = IPC_MSG_CAP;
+    return 0;
+}
+
+static int deliver_grant(proc_t* p, call_t* t, ipc_message_t* msg) {
+    proc_t* owner = proc_get_proc(p);
+    if(!owner)
+        return IPC_MSG_CLOSED;
+    cap_t cap;
+    memcpy(&cap, t->grant, sizeof(cap));
+    int slot = cap_cnode_insert(&owner->cnode, &cap);
+    if(slot < 0)
+        return IPC_MSG_LIMIT;
+    msg->args[0] = slot;
+    msg->args[1] = cap.type;
+    msg->args[2] = cap.rights;
+    return 0;
+}
+
+static bool nonblocking_send(uint32_t op) {
+    return op == EWOK_MB_TRY_SEND || op == EWOK_MB_ASYNC || op == EWOK_MB_LEND_ASYNC ||
+        op == EWOK_MB_MOVE_ASYNC || op == EWOK_MB_GRANT_ASYNC;
+}
+
 static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
     connection_t* c = connections;
     while(c && (c->owner != p->space || c->id != id))
@@ -213,7 +258,12 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
         return IPC_MSG_CLOSED;
     endpoint_t* e = c->ep;
     bool lending = op == EWOK_MB_LEND || op == EWOK_MB_LEND_ASYNC;
-    bool timed = lending || op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_ASYNC;
+    bool moving = op == EWOK_MB_MOVE || op == EWOK_MB_MOVE_ASYNC;
+    bool granting = op == EWOK_MB_GRANT || op == EWOK_MB_GRANT_ASYNC;
+    if((moving && !(e->accepts & IPC_ACCEPT_MOVE)) ||
+            (granting && !(e->accepts & IPC_ACCEPT_CAP)))
+        return IPC_MSG_DENIED;
+    bool timed = moving || granting || lending || op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_ASYNC;
     bool call = timed || op == EWOK_MB_CALL;
     if(call && e->owner == p->space)
         return IPC_MSG_SELF;
@@ -238,7 +288,7 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
             return IPC_MSG_LIMIT;
     }
     if(e->count == e->capacity) {
-        if(op == EWOK_MB_TRY_SEND || op == EWOK_MB_ASYNC || op == EWOK_MB_LEND_ASYNC)
+        if(nonblocking_send(op))
             return IPC_MSG_AGAIN;
         return park(p, e, id, deadline);
     }
@@ -255,8 +305,15 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
         env.reply = ++last_token;
         *t = (call_t){.next = calls, .caller = p, .ep = e,
             .token = env.reply, .deadline = deadline};
-        if(lending) {
-            int rc = ipc_loan_begin(p->space, &env.msg, arg, &t->loan);
+        if(lending || moving || granting) {
+            /* Ownership includes write access, so require an exclusive
+             * read/write source mapping even for raw syscalls. */
+            if(moving)
+                env.msg.args[1] = IPC_BUFFER_RW;
+            int rc = granting ? prepare_grant(p, t, &env.msg) :
+                ipc_loan_begin(p->space, &env.msg, arg, &t->loan);
+            if(moving)
+                env.msg.type = IPC_MSG_MOVE;
             if(rc) {
                 kfree(t);
                 return rc;
@@ -298,8 +355,15 @@ static int receive(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
         call_t* t = *lookup(env->reply);
         if(!t)
             return IPC_MSG_CLOSED;
-        if(t->loan) {
-            int rc = ipc_loan_deliver(t->loan, p->space, &env->msg);
+        bool transfer = env->msg.type == IPC_MSG_MOVE || env->msg.type == IPC_MSG_CAP;
+        if(t->loan || transfer) {
+            int rc;
+            if(env->msg.type == IPC_MSG_MOVE)
+                rc = ipc_move_deliver(&t->loan, p->space, &env->msg);
+            else if(env->msg.type == IPC_MSG_CAP)
+                rc = deliver_grant(p, t, &env->msg);
+            else
+                rc = ipc_loan_deliver(t->loan, p->space, &env->msg);
             if(rc) {
                 /* Remove the undeliverable head and restore the owner.
                  * The next receive can then make progress. */
@@ -307,7 +371,12 @@ static int receive(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
                 return rc;
             }
         }
-        t->receiver = p;
+        if(transfer) {
+            env->reply = 0;
+            finish(t, 0, 0);
+        }
+        else
+            t->receiver = p;
     }
     memcpy((void*)arg, env, sizeof(*env));
     pop(e);
@@ -450,7 +519,9 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
     case EWOK_MB_BUFFER_INFO:
         return ipc_buffer_dispatch(p, op, id, arg);
     case EWOK_MB_CREATE:
-        return create(p, id);
+        return create(p, id, 0);
+    case EWOK_MB_CREATE_EX:
+        return create(p, id, arg);
     case EWOK_MB_PUBLISH:
     case EWOK_MB_CONNECT:
         return named(p, op, id, arg);
@@ -470,6 +541,10 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
         return IPC_MSG_CLOSED;
     case EWOK_MB_SEND:
     case EWOK_MB_TRY_SEND:
+    case EWOK_MB_MOVE:
+    case EWOK_MB_MOVE_ASYNC:
+    case EWOK_MB_GRANT:
+    case EWOK_MB_GRANT_ASYNC:
     case EWOK_MB_LEND:
     case EWOK_MB_LEND_ASYNC:
     case EWOK_MB_ASYNC:
@@ -506,8 +581,8 @@ void mailbox_syscall(context_t* ctx, uint32_t op, uint32_t handle, ewokos_addr_t
     int rc = dispatch(p, op, handle, arg);
     ctx->gpr[0] = rc;
     /* proc_block may switch ctx to another task. Do not touch it afterwards. */
-    if(rc == IPC_MSG_AGAIN && op != EWOK_MB_TRY_SEND && op != EWOK_MB_TRY_RECEIVE &&
-            op != EWOK_MB_ASYNC && op != EWOK_MB_LEND_ASYNC && op != EWOK_MB_TRY_WAIT)
+    if(rc == IPC_MSG_AGAIN && !nonblocking_send(op) &&
+            op != EWOK_MB_TRY_RECEIVE && op != EWOK_MB_TRY_WAIT)
         proc_block(ctx, p);
 }
 
