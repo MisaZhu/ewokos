@@ -6925,6 +6925,33 @@ byte-identical to `efc9f91a`** -- adding the intrinsic perturbs no existing code
 
 `opseq <cubin> clock` runs the probe at n = 1, 4, 16, ... 4096 and prints t0/t1/delta/acc, so the
 counter can be sanity-checked against a known workload before it is used for attribution.
+**Hardware-verified**: delta is 815 / 1009 / 1798 / 4977 / 17643 / 68330 / 271081 cycles for
+n = 1 / 4 / 16 / 64 / 256 / 1024 / 4096 -- linear at **66.0 cycles per iteration** with an
+815-cycle intercept -- and every `acc` equals 3n(n-1)/2 + n exactly. The counter is real and the
+arithmetic around it is correct.
+
+**First real measurement** (`tests/gemv_timed.cu` wraps the delivery `t4_run<32,0>` with entry and
+exit reads; `opseq <cubin> gemvtime` drives N=2048 K=2048 grid=16 block=256): kudacc
+**77643 / 75937 / 76348 cycles** over three reps -- stable to **1.1%**, against host-side per-kernel
+timing that could not resolve anything. The two `S2R SR[80]` reads sit at instruction 19 and 1875
+of 1896, bracketing the whole kernel. The same source compiles with
+`nvcc -arch=sm_87 -cubin` for an apples-to-apples reference (note `extern "C"` is required or nvcc
+mangles the name and `kuModuleGetFunction` cannot find it).
+
+**The comparison, and it settles the localisation question.** Identical source, identical shape
+(N=2048 K=2048 grid=16 block=256), three reps each, cycles measured *inside* the kernel:
+
+| product | rep 1 | rep 2 | rep 3 | mean |
+|---|---|---|---|---|
+| nvcc | 43478 | 42870 | 43034 | **43127** |
+| kudacc | 77643 | 75937 | 76348 | **76643** |
+
+**Ratio 1.78x**, against the end-to-end 1.87-1.91x. So the gap really is inside the GEMV kernel --
+not in launch overhead, not in the engine's dispatch, not in occupancy (which 8.105 shows is equal).
+Both sides are stable to about 1%, so this is a usable signal, unlike every host-side attempt.
+
+This is the measurement the previous ten sections lacked. With entry/exit reads at section
+boundaries the 1.78x can now be attributed to a *section* of `t4_run` instead of guessed at.
 
 **Why this matters for the method.** It removes the launch-overhead floor that made 8.106 useless:
 the kernel times *itself*, so the ~60-120 us per-launch IPC cost is outside the measurement. With
