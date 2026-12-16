@@ -42,7 +42,7 @@ Misa.Z
 - **kudacc**（`projects/kudacc`）：全自研、nvcc 形态的 CUDA 设备编译器 —— 一份 `.cu` 源码同时产出 sm_87 cubin（GA10B）、Adreno 690 `ops.q8b` 镜像、V3D 7.1 `ops.v3d` 镜像（raspi5 VideoCore VII QPU）**与** RV64+RVV `.rvk` PIC 镜像（SpacemiT K3 A100 核，RV64GCV + IME2），装进同一个 `kfatbin` 容器，回路里没有任何 NVIDIA 工具链或虚拟机；在 Orin Nano 上编译出的算子集已对照 nvcc 参考档板级验证逐位一致，并驱动连贯的 LLM 解码约 19 tok/s；在 raspi5 上 39 kernel 的 `ops.v3d` 已板级验证（`llm --selftest` 0 FAIL / 504 PASS，q6k 212 字节 pad 重排后量化解码约 15.5 tok/s）；RV 路径已经 QEMU 验证（内置算子 + 57 个自定义 CUDA kernel）并在 K3 上板级验证，GGUF LLM 推理已跑在编译模块上（见 [wiki 31](docs/wiki/31-kudacc.zh.md)）
 - **KUDA 上的 PyTorch**（`projects/PyTorch`）：推理优先的 PyTorch 兼容 `torch` 子集 —— `libtorch.a` C 核心 + 静态 `_torch` CPython builtin + 纯 Python `torch`/`torch.nn` 包 —— 算子在 CPython 3.12 移植上经 KUDA dispatch；计算层的第一个框架级消费者，经 83 断言 C 自测、23 用例 guest 套件与 cpu/kuda 双设备 MLP demo 验证（见 [wiki 29](docs/wiki/29-pytorch.zh.md)）
 - **KUDA 上的 vLLM**（`projects/vLLM`）：vLLM 兼容的推理服务子集 —— 离线 `LLM`/`SamplingParams` 引擎，带 continuous batching 与 paged KV 块（copy-on-write fork、前缀缓存），GGUF / HuggingFace safetensors / npz 加载，Q4_K/Q6_K 权重保持量化并经 KUDA `q4k_gemv`/`q6k_gemv` 内核计算，外加 OpenAI 兼容 HTTP 服务器（`/v1/models`、`/v1/completions`、`/v1/chat/completions`，支持 SSE 流式）—— torch 子集之上的纯 Python，经 59 项宿主/guest 引擎测试、13 项 OpenAI 协议检查与 QEMU virt 上宿主→guest 真实服务验证（见 [wiki 30](docs/wiki/30-vllm.zh.md)）
-- **玄铁 A210 上的 TORQ-Tile 加速**。KUDA 的 TORQ 后端为玄铁 CPU 提供基于 RVV 1.0 的量化 Llama 推理路径。量化 Q4_K/Q6_K 和 FP32 运算复用 [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) 微内核，其余模型算子也使用 RVV。从仓库根目录运行 `git submodule update --init projects hardwares third_party/torq-tile` 拉取固定版本，A210 构建会自动使用子模块。见 [A210 构建与性能验证说明](docs/a210/README.md)。
+- **玄铁 A210 上的 TORQ-Tile 加速**。KUDA 的 TORQ 后端为玄铁 CPU 提供基于 RVV 1.0 的量化 Llama 推理路径。量化 Q4_K/Q6_K 和 FP32 运算复用 [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) 微内核，其余模型算子也使用 RVV。运行 `git submodule update --init projects hardwares` 初始化子模块。执行 `make -C hardwares/zhihe/a210/system rootfs TORQ_AUTO_FETCH=1` 可按需下载 TORQ-Tile，也可以用 `TORQ_TILE_DIR` 指定本地源码。见 [A210 构建与性能验证说明](docs/a210/README.md)。
 - **OpenCL 1.2**（`projects/opencl`）和 **Vulkan 1.0**（`projects/vulkan`）栈：标准 Khronos 风格 API，始终存在一个 CPU 设备，在有 CL 计算路径的机器（V3D CSD / Adreno）上再加一个 GPU 设备；SPIR-V 在 CPU 上解释执行或转译为片上 GLSL 计算着色器，GPU 子集之外像素级精确地回退到 CPU
 - 新机器移植：`hardwares/qcom/8gen3/`（Radxa Dragon SC8280XP，UEFI + PXE 启动，NVMe rootfs，Adreno 690 GPU + Hexagon NPU）和 `hardwares/nvidia/orin.nano/`（Jetson Orin Nano Tegra234，UEFI 启动，GA10B GPU，完整安全启动链，计算/3D 已板卡验证）
 - AArch64 上的运行时动态加载（`dlopen`/`dlsym`/`dlclose`）：用户空间 ELF 动态加载器（`libdl`），基于新的内核匿名映射窗口，具备真正的按页 **W^X** 权限、cache 同步 syscall，以及构建期生成的宿主 ABI 导出表 —— 已在 `porting.qemu` 上通过自测试启动验证（见[动态库支持](#动态库支持dlopen)）
@@ -133,12 +133,10 @@ ewokos/
 │   ├── qemu.riscv/           # QEMU RISC-V virt 目标
 │   ├── x86/                  # x86 PC 风格目标
 │   └── zhihe/a210/           # 知合 A210 RV64 板级支持
-├── projects/                 # 较大的独立项目：browser、camera、cube、
-│                             # ereader、games、git、imgui、kuda、llm、macemu、
-│                             # minivmac、nesemu、nx11、opencl、opengl、PyTorch、
-│                             # re3、saver、sdl2、video、vLLM、vulkan
-└── third_party/
-    └── torq-tile/             # 固定版本的玄铁 RVV 微内核
+└── projects/                 # 较大的独立项目：browser、camera、cube、
+                              # ereader、games、git、imgui、kuda、llm、macemu、
+                              # minivmac、nesemu、nx11、opencl、opengl、PyTorch、
+                              # re3、saver、sdl2、video、vLLM、vulkan
 ```
 
 ### 关键源码目录
@@ -610,7 +608,6 @@ QEMU_HOSTFWD='hostfwd=tcp:127.0.0.1:2022-:22' make run
 
 - `hardwares`
 - `projects`
-- [`third_party/torq-tile`](https://github.com/XUANTIE-RV/torq-tile) 提供 A210 RVV 推理所需的固定版本微内核源码，采用 Apache-2.0 许可证。
 
 如果文档中提到的目录在本地缺失，请先初始化子模块再构建或探索完整软件集。
 

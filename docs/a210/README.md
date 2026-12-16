@@ -30,19 +30,21 @@ flowchart TD
 ```sh
 git clone --branch master https://github.com/MisaZhu/ewokos.git
 cd ewokos
-git submodule update --init projects hardwares third_party/torq-tile
+git submodule update --init projects hardwares
 ```
 
-已克隆 EwokOS 时，在主分支执行 `git pull --ff-only`，然后运行同一条子模块命令。`third_party/torq-tile` 固定到 [TORQ-Tile v1.0.0 对应的提交](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2)。A210 构建会从该目录编译所需微内核，把它们静态链接进 `a210-rvv-check` 和 `a210-rvv-bench`。需要指定其他本地源码目录时，可以用 `TORQ_TILE_DIR` 覆盖。
+已有仓库可在主分支执行 `git pull --ff-only`，再运行上面的子模块更新命令。
 
-从仓库根目录构建镜像。
+从仓库根目录构建镜像。加上 `TORQ_AUTO_FETCH=1` 后，首次构建会通过 CMake 3.18+ 和 Git 下载 [TORQ-Tile v1.0.0](https://github.com/XUANTIE-RV/torq-tile/tree/e3fccdf5464c91ba0e2a59bc29b6b912247a81f2) 的固定提交。后续构建继续传入该参数即可离线复用 `system/build_riscv/a210/torq-tile-fetch/src` 下的源码。执行 A210 系统的 `make clean` 会清除这份缓存。
 
 ```sh
-make -C hardwares/zhihe/a210/system rootfs
+make -C hardwares/zhihe/a210/system rootfs TORQ_AUTO_FETCH=1
 make -C hardwares/zhihe/a210/kernel ROOTFS="$PWD/system/build_riscv/a210/rootfs.ext2"
 ```
 
-生成的 `hardwares/zhihe/a210/kernel/a210-ewokos.img` 内嵌 32 MiB 的 `rootfs.ext2`，包含两个测试程序、模块描述文件和小模型。
+如果已有 TORQ-Tile 源码，可以执行 `export TORQ_TILE_DIR=/absolute/path/to/torq-tile`。构建时优先使用该路径，其次检查仓库内的 `third_party/torq-tile`。使用本地源码时可跳过 CMake 和下载步骤。默认关闭自动下载，缺少本地源码时 `rootfs` 只构建基础系统。
+
+启用 TORQ 后，生成的 `hardwares/zhihe/a210/kernel/a210-ewokos.img` 内嵌 32 MiB 的 `rootfs.ext2`，包含三个测试程序、模块描述文件和小模型。
 
 ## 2. 从 RAM 启动并跑自检
 
@@ -61,13 +63,15 @@ booti ${kernel_addr} - ${dtb_addr}
 ```sh
 uname -a
 /bin/a210-rvv-check
+/bin/a210-rvv-graph
 /bin/a210-rvv-bench --check
 ```
 
-`uname -a` 应显示 `zhihe-a210`。自检依次验证向量加法和缓冲区边界、两种量化 GEMV，以及两层 Llama 的抽样 logits、最高分 token 和分发计数。预期串口标记如下。
+`uname -a` 应显示 `zhihe-a210`。自检依次验证向量加法和缓冲区边界、KUDA 计算图回放和流捕获、两种量化 GEMV，以及两层 Llama 的抽样 logits、最高分 token 和分发计数。预期串口标记如下。
 
 ```text
 TORQ_VEC_ADD_OK vec_add count=259 launches=2
+TORQ_GRAPH_OK
 TORQ_QUANT_GEMV_OK formats=2 cases=4 rows=17
 TORQ_LLAMA_FIXTURE_OK positions=3 vocab=256
 ```
@@ -84,7 +88,7 @@ sha256sum "$TORQ_MODEL"
 核对通过后，从仓库根目录构建。
 
 ```sh
-make -C hardwares/zhihe/a210/system rootfs model-rootfs
+make -C hardwares/zhihe/a210/system rootfs model-rootfs TORQ_AUTO_FETCH=1
 make -C hardwares/zhihe/a210/kernel ROOTFS="$PWD/system/build_riscv/a210/rootfs.ext2"
 ```
 
@@ -133,7 +137,7 @@ EwokOS QEMU 在 VLEN 128 和 256 下也通过了两层模型自检，各执行 1
 ## 常见问题
 
 - **串口未出现登录提示。** 确认 UART4 能与 U-Boot 交互，再检查 DTB 是否匹配、TFTP 传输长度及内存地址。
-- **找不到 `a210-rvv-bench` 或计算设备。** 确认已初始化 `third_party/torq-tile`，再重建镜像和文件系统，并核对用户态 RVV 是否启用。
+- **找不到 `a210-rvv-bench` 或计算设备。** 使用 `TORQ_AUTO_FETCH=1` 或指定 `TORQ_TILE_DIR` 重建镜像和文件系统，并核对用户态 RVV 是否启用。
 - **链接缺少 `fmaxf` 或 `fabs`。** 核对子模块是否处于 EwokOS 主仓库记录的版本。当前构建从 EwokOS openlibm 提供这些符号。
 
 ## 源码位置
@@ -143,6 +147,7 @@ EwokOS QEMU 在 VLEN 128 和 256 下也通过了两层模型自检，各执行 1
 | `backend.c`、`llama-torq-tile.torq` | 模块注册、参数检查和 RVV 分发 |
 | `quant_gemv_rvv.c` | 重排量化权重、量化激活并调用 TORQ-Tile 量化微内核 |
 | `llama_ops_rvv.c`、`tile_attention_rvv.c` | 接入 FP32 微内核并实现配套 RVV 算子 |
+| `fetch-torq-tile/CMakeLists.txt` | 按需获取固定版本的 TORQ-Tile 源码 |
 | `compile_torq.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
 
-[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/13e3a82f4f1e3a960d7e9e08e6d0cc1e50cedac2/zhihe/a210/system/libs/kuda)
+[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/c25fe7ec4625afd7aed9f6e82479e5b54c2d995d/zhihe/a210/system/libs/kuda)
