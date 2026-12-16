@@ -6804,56 +6804,60 @@ case gave rmsnorm 68.89 then 157.53 us/call, attention 105.29 then 64.48, and ke
 then 1209.0 ms. Per-launch synchronisation makes the profile sensitive to IPC/console timing. Use
 `--prof` for coarse attribution only and decide every A/B on the throughput cases.
 
-### 8.105 The GEMV kernels use ~2x nvcc's registers, and 8.91's occupancy dismissal is confounded (2026-12-16)
+### 8.105 Register counts are 2x nvcc, but occupancy is EQUAL -- and every static proxy is now falsified (2026-12-16)
 
-Read straight out of the board's own kernel-load lines, same case, same engine, same launch
-geometry -- only the cubin differs:
+The register measurements are real. From the board's own kernel-load lines, same case, same
+engine, same launch geometry, only the cubin differs:
 
-| kernel | nvcc regs | ours regs | ratio |
-|---|---|---|---|
-| q4k_gemv | **50** | **104** | **2.08x** |
-| q4k_gemvr | 60 | 96 | 1.60x |
-| q4k_ffn_an | 60 | 88 | 1.47x |
-| q6k_gemv | 90 | 120 | 1.33x |
+| kernel | nvcc regs | ours regs |
+|---|---|---|
+| q4k_gemv | 50 | 104 |
+| q4k_gemvr | 60 | 96 |
+| q4k_ffn_an | 60 | 88 |
+| q6k_gemv | 90 | 120 |
 
-GA10B has 65536 GPRs/SM and allocates per warp in granules of 8 (min 32). At 50 -> 56 registers
-a warp costs 1792 GPRs, so ~36 warps/SM fit; at 104 it is 3328, so ~19. **Roughly half the
-resident warps, hence roughly half the bytes in flight, hence roughly half the bandwidth** --
-which is the size of the measured gap (1.9x throughput, 1.6-1.9x GEMV bandwidth).
+**The inference "half the resident warps, therefore half the bandwidth" is WRONG and is retracted
+here.** It ignores shared memory. GA10B has 49152 B shared/SM, and the two products' shared sizes
+are **byte-identical** (q4k_gemvr 35072, q6k_gemvr 41480, q4k_ffn_an 16960, q4k_gemvc8r 35072).
+At 35072 B only **one block fits per SM on both sides**, so occupancy is 8 warps/SM for both
+regardless of registers: our 112x256 = 28672 would allow 2 blocks and nvcc's 60x256 = 15360 would
+allow 4, but shared caps both at 1. Reducing registers below the 80/64 thresholds therefore
+changes nothing, and reducing shared would help both sides equally.
 
-**8.91's refutation of the occupancy direction does not generalise.** Its measurement varied `N`
-for one kernel: N=2048 gave 16 warps/SM at 10.59 GB/s, N=65536 gave 8 warps/SM at 2.7x the
-bandwidth. But `N` changes **two** things at once -- resident warps *and* the inner-loop trip
-count (one row group per warp versus many). The anti-correlation it observed is real, but it is
-attributable to amortisation and cannot separate occupancy from it. The cross-product comparison
-above holds `N`, the engine, the launch geometry and the case fixed, and varies only the codegen.
+`q4k_ffn_an` is the **one** kernel whose occupancy genuinely differs (shared 16960 allows 2 blocks,
+but 512x88 = 45056 allows only 1, so registers are its binding limit). Its register threshold is
+already **proven unreachable without a kernel rewrite**: the live-set peak has exactly two
+co-maximal points (the digit-table build and the main GEMV loop), each needing -10..-18 registers,
+and an exhausted list of attempts -- rematerialisation x4, discrete IMMA A fragments, two-region
+allocation, cancelling wide-load merge, source digit-table halving, source fragment deferral --
+all land at 80 or worse.
 
-That does **not** make occupancy the proven cause -- the two products differ in every codegen
-respect -- but it does mean "occupancy is not the constraint" is too strong to keep using as a
-reason to skip register work. 8.91 also lists a register-reduction attempt that failed for an
-unrelated reason (S2R removal lost write-barrier delay coverage, -4%); that is not a closure of
-the direction either.
+**Decisive falsification of the MLP direction (recorded 2026-12-16, do not re-enter).** A
+feed-priority change inside the existing greedy scheduler genuinely batched loads:
+**q6k_gemvr maxLDGrun 2 -> 16, q4k_ffn_an 2 -> 4**, with opseq 87 OK / 6 known FAIL / 7 SKIP,
+`dialog text same`, and q6k static stall 7030 -> 6717. Throughput **52.63 / 48.65 versus 52.67 /
+48.69 without it -- identical within noise.** Reverted. So maxLDGrun is not a throughput predictor
+for this backend, and the in-flight-load hypothesis is dead.
 
-**Where the registers go.** The IMMA fragment window is pre-reserved kernel-wide at
-`nv_backend.c:4380` (`win = all_zero ? 6 : 10`, carved below `first_alloc`), so it costs 6-10
-registers even at sites where `group_imma_a` made the A fragments direct and no copy is needed.
-That is a real but small over-reservation (~4 registers), not the 54-register gap. The bulk is
-live-range length: the digit-table build holds `uint32_t ev[8], od[8]` -- 16 values -- live
-across the whole packing loop, and our emitter does not interleave the build with the packing
-the way nvcc does. So the register gap and the stall gap have the **same root cause**:
-instruction ordering. A pressure-aware list scheduler is the one change that addresses both.
+**Status of the 2x per-kernel gap: mechanism NOT identified.** Every static proxy has now been
+deliberately perturbed and measured on the board, and none explains it:
 
-**Decisive probe for the occupancy question (no scheduler needed).** Reserve unused GPRs below
-the allocator so every value shifts up and `num_gprs` rises with *no* codegen change:
-`KUDACC_EXTRA_GPRS=16` added to `first_alloc` just before `c->max_reg = c->first_alloc`. Verified
-in the artifact: q4k_gemv 104 -> 120, q4k_ffn_an 88 -> 104, q6k_gemv 120 -> 136, q4k_gemvr
-96 -> 112, exactly +16 each. At 65536 GPRs/SM that is ~13% fewer resident warps for q4k_gemv. If
-throughput falls by roughly that, occupancy is a real constraint and register reduction is the
-right direction; if it does not move, 8.91 stands.
+| proxy | perturbation | throughput |
+|---|---|---|
+| static stall | S2_FLOOR 2->1, -4.8% | -0.3% |
+| scheduler run coverage | tile runs >96, -2.6% stall | neutral |
+| load batching / MLP | maxLDGrun 2->16 | neutral |
+| load width / bytes in flight | byte-fold guard, LDG.128 | neutral |
+| static instruction count | scalar-fallback short-circuit, -43..-60% | neutral |
+| register count | many variants (see above) | neutral |
+| launch geometry | warp cap 128/64/32, block 192/256/512 | follows total warps only |
+| scoreboard drain | drop store/LDS drain | zero kernels change |
 
-**Tooling note:** the declared GPR count is the **top byte of the `.text.<kernel>` section
-header's `sh_info`** (bits 24-31), not `sh_info >> 8`. Verified against the board's own
-`regs=` lines: 0x58000000 -> 88, 0x68000000 -> 104, 0x78000000 -> 120.
+Per-lane bytes are identical, occupancy is identical wherever shared caps it, and launch counts
+are identical. **The next investigation must be dynamic, not static** -- executed instruction
+counts, divergence, or sector-level DRAM traffic -- because the static side is exhausted. The
+board exposes a PMU (`ga10b: PMU` in the serial log); reading actual counters is the direct way to
+find where the cycles go instead of proposing another static proxy.
 
 ## 9. Troubleshooting
 
