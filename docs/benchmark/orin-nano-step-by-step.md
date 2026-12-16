@@ -6674,6 +6674,45 @@ Order of work that would actually be sound: (1) give IMMA a correct class/operan
 `npad` and let the scheduler fill the shadow. Step 1 alone is a small regression (+0.18%), so it
 must not be landed on its own as a "fix".
 
+### 8.102 Per-category profile: where decode time actually goes (2026-12-16)
+
+`--prof` syncs after every launch (`launch1d`), so each category's time is that kernel's own
+time plus launch overhead -- the attribution is real, not a queueing artefact. On the verified
+product `efc9f91a`, `--prompt Count --ctx 256 --tokens 3` (11 prompt tok, prefill 345 ms,
+decode 51 ms), total 394.3 ms in kernels:
+
+| category | calls | ms | share | us/call | GB/s |
+|---|---|---|---|---|---|
+| gemv q4k | 336 | 143.7 | 36.4% | 427.67 | **15.66** |
+| emb row | 13 | 137.6 | 34.9% | **10582.74** | -- |
+| attention | 208 | 40.4 | 10.2% | 194.11 | -- |
+| gemv q6k | 80 | 36.6 | 9.3% | 457.63 | 15.98 |
+| lm_head | 3 | 13.1 | 3.3% | 4357.23 | **49.45** |
+| rmsnorm | 189 | 13.9 | 3.5% | 73.73 | -- |
+| rope | 56 | 6.2 | 1.6% | 110.54 | -- |
+| add/mul/silu | 80 | 2.5 | 0.6% | 31.38 | -- |
+
+Two things stand out and they point in different directions:
+
+- **`emb row` at 10.6 ms/call is not credible as steady-state cost.** Every dispatch path for it
+  is tiny: `launch1d(f_q4k_row, K/256, 64)` is 8 blocks of 64 for K=2048, and the `d_emb_src`
+  path is a 1152-byte DtoD plus 512 threads. The likely explanation is that the **first** launch
+  after module load absorbs a one-time setup cost (~130 ms), which over 13 calls averages to
+  10.6 ms. A longer run must confirm this before treating it as a lever; if it instead stays
+  at ~10 ms/call it is the single largest item in the whole profile.
+- **`gemv q4k` runs at 15.66 GB/s while `lm_head` reaches 49.45 GB/s** -- a 3.2x spread between
+  two Q4_K GEMV shapes on the same device. `lm_head` is the existence proof that the memory
+  system can go much faster than the per-layer GEMVs are going. Both dispatch through the same
+  `w_gemv` path; the differences are N (128256 chunked to 65536 vs 4096/1024), the kernel
+  variant (`f_q4k_r8s1` fires only for `nr >= 4096 && K <= 2560`), and `gemv_warp_cap`, which
+  stays **256** on Orin (it is raised to 1024 only when `warp_size == 64`, i.e. Adreno).
+
+**Tooling bug found and fixed**: the `prof` case in the benchmark script used `\\"` instead of
+`\"` inside its double-quoted command, so the board received `--prompt \Count` and the rest of
+the line was split off. It silently ran a 64-token generation **without `--prof`** and reported
+52.55 tok/s, which looks like a valid measurement but is not the profile case at all. The
+`prof4` case was unaffected (its prompt is a single word). Fixed to `\"`.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
