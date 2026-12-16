@@ -37,7 +37,7 @@ window.KUDA_MAP = {
         name: "KUDA / kudacc Platform Map",
         desc: "One CUDA source, six real boards: the driver-level runtime, the retargetable compiler with four backends, the build/load path and the toolset on top.",
         image: "images/raspi5.png",
-        foot: "6 boards · 5 BSPs · 4 backends"
+        foot: "6 BSPs · 5 backends · measured on board"
       },
       {
         view: "hardware",
@@ -89,22 +89,19 @@ window.KUDA_MAP = {
     eyebrow: ["EWOKOS", "KUDA RUNTIME", "KUDACC COMPILER"],
     title: "One CUDA source, six real boards",
     lines: [
-      "kuda is the driver-level runtime that already covers six shipped boards on five BSPs.",
+      "kuda is the driver-level runtime that already covers six shipped boards.",
       "kudacc is the vendor-independent, retargetable compiler whose four backends land on five of them."
     ],
     legend: { yes: "supported", no: "not applicable / outside this layer" }
   },
 
-  /* supported:false renders the hollow dot + muted style (see A210 kudacc).
-     bsp/backend name the underlying implementation; the header counters count
-     distinct ids, so boards sharing a BSP/backend (Orin NX) don't inflate them. */
+  /* supported:false renders the hollow dot + muted style (see A210 kudacc) */
   boards: [
     {
       name: "NVIDIA Jetson Orin Nano",
       tag: "GPU · CUDA",
       specs: ["Tegra234 · GA10B (Ampere)", "8 GB LPDDR5 · 6-core A78AE"],
       image: "images/orin-nano.png",
-      bsp: "ga10b", backend: "nv",
       kuda:   { supported: true, text: "BSP: GA10B CUDA command channel" },
       kudacc: { supported: true, text: "backend nv -> sm_87 cubin" },
       measured: "~19 tok/s end-to-end Llama decode; bit-identical to the nvcc reference."
@@ -114,7 +111,6 @@ window.KUDA_MAP = {
       tag: "GPU · CUDA",
       specs: ["Tegra234 · GA10B (Ampere)", "16 GB · 8-core A78AE · HDMI"],
       image: "images/orin-nx.png",
-      bsp: "ga10b", backend: "nv",
       kuda:   { supported: true, text: "BSP: GA10B, shared with Orin Nano" },
       kudacc: { supported: true, text: "backend nv -> sm_87 cubin" },
       measured: "On-board bring-up complete; runs orin.nano's GA10B and kuda libraries unchanged."
@@ -124,7 +120,6 @@ window.KUDA_MAP = {
       tag: "GPU · MOBILE",
       specs: ["Snapdragon 8cx Gen 3 (SC8280XP)", "Adreno 690 · Hexagon NPU · UEFI"],
       image: "images/q8b.png",
-      bsp: "adreno690", backend: "qc",
       kuda:   { supported: true, text: "BSP: Adreno 690 batch submit" },
       kudacc: { supported: true, text: "backend qc -> ops.q8b" },
       measured: "Llama-3.2-1B Q4_K_M ~50 tok/s; Qwen3-4B ~15.6 tok/s."
@@ -134,7 +129,6 @@ window.KUDA_MAP = {
       tag: "GPU · EMBEDDED",
       specs: ["BCM2712 · 4-core A76 · V3D 7.1", "VideoCore VII · LPDDR4X"],
       image: "images/raspi5.png",
-      bsp: "v3d71", backend: "v3d",
       kuda:   { supported: true, text: "BSP: V3D 7.1 (KVD7, 39 kernels)" },
       kudacc: { supported: true, text: "backend v3d -> ops.v3d" },
       measured: "selftest 504 PASS / 0 FAIL; prefill 23.33, decode 15.5 tok/s."
@@ -144,7 +138,6 @@ window.KUDA_MAP = {
       tag: "NO GPU · RISC-V",
       specs: ["8-core A100 (RV64GCV) · RVV 1.0", "IME2 matrix engine"],
       image: "images/k3.png",
-      bsp: "rvv-ime2", backend: "rv",
       kuda:   { supported: true, text: "BSP: RVV + IME2" },
       kudacc: { supported: true, text: "backend rv -> .rvk (zero-reloc)" },
       measured: "QEMU-validated built-ins + 57 custom CUDA kernels; runs on-board."
@@ -154,7 +147,6 @@ window.KUDA_MAP = {
       tag: "NO GPU · RISC-V",
       specs: ["XuanTie C920 / C908 · RVV 1.0", "TORQ-Tile tensor engine"],
       image: "images/a210.png",
-      bsp: "torq-tile", backend: null,
       kuda:   { supported: true, text: "BSP: TORQ-Tile bound ops" },
       kudacc: { supported: false, text: "not one of the four backends" },
       measured: "Quantized ops bound directly; no kudacc artifact involved."
@@ -177,7 +169,7 @@ window.KUDA_MAP = {
     title: "The toolset on top of it",
     subtitle: "each layer promises a subset and fails honestly — no silent emulation",
     items: [
-      { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the five BSPs.",        foot: "the floor everything else stands on" },
+      { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the six BSPs.",        foot: "the floor everything else stands on" },
       { path: "projects/kudacc", name: "kudacc",  desc: "Retargetable CUDA compiler: one .cu to four images, packed into kfatbin.",            foot: "nv · qc · v3d · rv" },
       { path: "projects/llm",    name: "llm",     desc: "Hand-written GGUF inference; CLI plus llm_server with an OpenAI-compatible API.",     foot: "llama / mistral / qwen2 / qwen3" },
       { path: "projects/PyTorch",name: "PyTorch", desc: "A torch subset: tensors, matmul, norms, nn; device \"kuda\" (\"cuda\" aliases it).",  foot: "q4_k / q6_k weights via KUDA GEMV" },
@@ -207,7 +199,7 @@ window.KUDA_MAP = {
   },
 
   notes: [
-    "All five kuda BSPs implement the CUDA Graph callbacks (build / capture / instantiate / launch); there is no NOT_SUPPORTED degradation path.",
+    "All six kuda BSPs implement the CUDA Graph callbacks (build / capture / instantiate / launch); there is no NOT_SUPPORTED degradation path.",
     "Not implemented: PTX JIT, arrays / textures, graphics interop, unified memory, IPC; the context is process-wide and not thread-safe."
   ],
 

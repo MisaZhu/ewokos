@@ -443,19 +443,8 @@
 
   /* ----- view: kuda platform map ----- */
   function renderKuda() {
-    /* boards may share a BSP/backend (Orin NX rides Orin Nano's GA10B + nv);
-       count distinct implementations, fall back to per-board when untagged. */
-    function distinct(field, fallback) {
-      var seen = {}, n = 0;
-      D.boards.forEach(function (b, i) {
-        var id = b[field] !== undefined ? b[field] : ("board-" + i);
-        if (id !== null && !seen[id]) { seen[id] = 1; n++; }
-      });
-      return n || fallback;
-    }
-    var bspCount = distinct("bsp", D.boards.length);
-    var backendCount = distinct("backend",
-      D.boards.filter(function (b) { return b.kudacc.supported; }).length);
+    var bspCount = D.boards.length;
+    var backendCount = D.boards.filter(function (b) { return b.kudacc.supported; }).length;
     app.appendChild(headerBlock(D.header, true));
 
     var boards = el('<section class="boards"></section>');
