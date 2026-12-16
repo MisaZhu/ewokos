@@ -7071,6 +7071,35 @@ LOP3 R24, R21, R22, RZ   ; mask1 & mask2
 所以要去掉它们，必须把*掩码算术*换成嵌套谓词（`nv_isetp` 本就接受 `NV_SET_AND` 与一个谓词操作数）
 或硬件 convergence——那是 codegen 重设计，不是 peephole。作为无效改动回退。
 
+### 8.107 核内 cycle 计数器打通端到端：打破僵局所需的测量（2026-12-16）
+
+静态代理量全部被证伪（8.105）、两条宿主侧动态路线都不可用（8.106）之后，
+唯一的出路是在**核内**测 cycle。`NV_SR_CLOCK_LO 0x50` 早已定义在 `nv_sass.h`，
+但全仓从未被引用——编码器能力存在，却没有通往它的路径。按自定义 IMMA intrinsic 的同一条路打通：
+
+| 文件 | 改动 |
+|---|---|
+| `nir/nir_intrinsics.py` / `.h` / `.c` | `intrinsic("clock", src_comp=[], dest_comp=1, bit_sizes=[32])`，**不带** CAN_ELIMINATE/CAN_REORDER——它读的是会变的计数器，不能被 CSE、移动或删除 |
+| `glsl/ir.h` | `ir_intrinsic_clock` |
+| `glsl/builtin_functions.cpp` | `_clock_intrinsic()` + `add_function("__intrinsic_clock", ...)`，零参 uint |
+| `glsl/glsl_to_nir.cpp` | 名字到 intrinsic 的映射，以及普通 `emit(instr, ir)` 分支 |
+| `nv_backend.c` | `nv_s2r(w, dr, NV_SR_CLOCK_LO, ct_mem())`——S2R 是变延迟的，因此采用与 `emit_s2r3` 相同的写屏障纪律 |
+| kfe `kfe_builtins.{h,c}`、`codegen/glsl.c` | `clock()` / `__clock()` → `BI_CLOCK` → `__intrinsic_clock()` |
+
+编译侧已验证：`tests/clock_probe.cu` 能 emit，其 SASS 恰好含**两条 `S2R SR[80]`**
+（0x50 = CLOCK_LO）对应两次读取，TID 读取仍在 0x21/0x22/0x23。enum 与 info 数组保持对齐
+（clock 在两边都是 index 253）。宿主门禁 **72 ok / 0 FAIL**、kcaps 与 profile 一致性 PASSED、
+q8b/v3d 校验通过，且**交付产物重编逐字节等于 `efc9f91a`**——新增 intrinsic 不扰动任何既有 codegen。
+
+`opseq <cubin> clock` 在 n = 1, 4, 16, ... 4096 下跑探针并打印 t0/t1/delta/acc，
+因此在用它做归因之前，可以先用已知工作量核对计数器本身。
+
+**这对方法的意义。** 它去掉了让 8.106 失效的 launch 开销地板：核给*自己*计时，
+所以每次 launch 约 60–120 us 的 IPC 成本落在测量之外。把 clock 读取放在段落边界
+（入口、激活量化 prologue 之后、主 GEMV 循环之后、出口），超出量就能归因到某个*段落*，
+而不是靠猜。两侧必须用同一份被插桩的源码编译——`fullab.sh` 的 A 侧固定用
+`ops_nvdef.cubin`，所以插桩对照需要单独构建自己的 nvcc 参照。
+
 ## 9. 问题排查
 
 ### 9.1 构建

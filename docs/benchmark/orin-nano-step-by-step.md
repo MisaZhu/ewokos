@@ -6901,6 +6901,38 @@ So removing them requires replacing the *mask arithmetic* with nested predicates
 already takes `NV_SET_AND` and a predicate operand) or hardware convergence -- a codegen redesign,
 not a peephole. Reverted as inert.
 
+### 8.107 In-kernel cycle counter wired end to end: the measurement the deadlock needed (2026-12-16)
+
+With every static proxy falsified (8.105) and both host-side dynamic routes unusable (8.106), the
+only way forward is to measure cycles **inside** the kernel. `NV_SR_CLOCK_LO 0x50` was already
+defined in `nv_sass.h` but was never referenced anywhere -- the encoder capability existed with no
+path to it. Wired it through the same route the custom IMMA intrinsic uses:
+
+| file | change |
+|---|---|
+| `nir/nir_intrinsics.py` / `.h` / `.c` | `intrinsic("clock", src_comp=[], dest_comp=1, bit_sizes=[32])`, **no** CAN_ELIMINATE/CAN_REORDER -- it reads a changing counter, so it must not be CSE'd, moved or dropped |
+| `glsl/ir.h` | `ir_intrinsic_clock` |
+| `glsl/builtin_functions.cpp` | `_clock_intrinsic()` + `add_function("__intrinsic_clock", ...)`, zero-arg uint |
+| `glsl/glsl_to_nir.cpp` | name -> intrinsic map, and the plain `emit(instr, ir)` case |
+| `nv_backend.c` | `nv_s2r(w, dr, NV_SR_CLOCK_LO, ct_mem())` -- S2R is variable-latency, so it takes the same write-barrier discipline as `emit_s2r3` |
+| kfe `kfe_builtins.{h,c}`, `codegen/glsl.c` | `clock()` / `__clock()` -> `BI_CLOCK` -> `__intrinsic_clock()` |
+
+Verified on the compile side: `tests/clock_probe.cu` emits, and its SASS contains exactly **two
+`S2R SR[80]`** (0x50 = CLOCK_LO) for the two reads, with the TID reads still at 0x21/0x22/0x23.
+The enum and the info array stay aligned (clock at index 253 in both). Host gates **72 ok / 0 FAIL**,
+kcaps and profile agreement PASSED, q8b/v3d validated, and the **delivery product rebuilds
+byte-identical to `efc9f91a`** -- adding the intrinsic perturbs no existing codegen.
+
+`opseq <cubin> clock` runs the probe at n = 1, 4, 16, ... 4096 and prints t0/t1/delta/acc, so the
+counter can be sanity-checked against a known workload before it is used for attribution.
+
+**Why this matters for the method.** It removes the launch-overhead floor that made 8.106 useless:
+the kernel times *itself*, so the ~60-120 us per-launch IPC cost is outside the measurement. With
+clock reads at section boundaries (entry, after the activation-quantisation prologue, after the
+main GEMV loop, exit) the excess can be attributed to a *section* rather than guessed at. Both
+sides must be compiled from the same instrumented source -- `fullab.sh`'s A side is fixed to
+`ops_nvdef.cubin`, so an instrumented comparison needs its own nvcc reference build.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
