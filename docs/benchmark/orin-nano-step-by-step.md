@@ -6960,6 +6960,45 @@ main GEMV loop, exit) the excess can be attributed to a *section* rather than gu
 sides must be compiled from the same instrumented source -- `fullab.sh`'s A side is fixed to
 `ops_nvdef.cubin`, so an instrumented comparison needs its own nvcc reference build.
 
+### 8.108 Section attribution: the 1.7x is uniform, and 84% of the excess is the main loop (2026-12-16)
+
+With the counter working, a third read at the prologue/main-loop boundary of `t4_run` (the
+`__syncthreads()` after the digit-table build) splits the kernel. Same source, same shape
+(N=2048 K=2048 grid=16 block=256), three reps each:
+
+| section | nvcc (mean of 3) | kudacc (mean of 3) | ratio | excess |
+|---|---|---|---|---|
+| prologue (x staging, QS/XS, digit table) | 7022 | 12300 | 1.75x | +5278 (16%) |
+| main GEMV loop | 38519 | 65904 | 1.71x | **+27385 (84%)** |
+| total | 45541 | 78203 | 1.72x | +32662 |
+
+nvcc reps: 46067 / 44681 / 45875. kudacc reps: 79017 / 77686 / 77906. Both stable to ~1.5%.
+
+**The gap is uniform across sections, not one bad section.** That rules out "the prologue is the
+problem" (it is only 16% of the excess) and points at per-instruction issue efficiency in the loop.
+
+At this shape each warp runs exactly one `rg` iteration (128 warps, 128 row groups) with `ns = 8`
+inner `b` iterations, so the main loop is 8 x (2 `uint4` header loads + 4 `T4_PAIR` + float
+min/scale). Each `T4_PAIR` is 2 `uint2` loads + 1 shared load + 8 mask ops + 2 IMMA + 4
+scale-extract/multiply-add, and **all four feed the same `acc0`/`acc1` pair**:
+
+```
+acc0 += t4_scale(h0, 2*p)   * (c[0] + 16*c[1]);
+acc1 += t4_scale(h1, 2*p)   * (c[2] + 16*c[3]);
+```
+
+So 8 IMMAs per `b` iteration serialise through two accumulators. Giving each `T4_PAIR` its own
+accumulator pair and summing at the end would break that chain -- and since occupancy is
+shared-capped (8.105), the extra registers are free. **Caveat:** splitting accumulators changes
+float summation order, so it is only admissible if the nvcc reference is rebuilt from the same
+source and parity plus the host reference still pass.
+
+**Instrumentation note:** the section read needs a pointer parameter on `t4_run`. kudacc declines
+program-scope globals, mis-packs a file-scope `__shared__` array into a read-only local, does not
+support defaulted template arguments, and declines a truth test on a non-parameter pointer -- so
+the parameter is unconditional (all 9 callers pass NULL) and the read itself is guarded by
+`KUDACC_TIMING`. The delivery product rebuilds **byte-identical to `efc9f91a`**.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
