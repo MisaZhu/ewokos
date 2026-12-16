@@ -7149,8 +7149,15 @@ tests: opseq **53 OK / 40 FAIL / 7 SKIP** against the baseline's 88/5/7, and end
 **repeat 49.42, long 45.90** versus 52.70 / 48.77 -- both *slower*. So the probe's kernel-cycle
 improvement was real but came with a correctness break and an end-to-end regression. This is the
 clearest possible demonstration that **a single-kernel cycle count is not an acceptance signal
-either**: it must be paired with opseq parity and the end-to-end cases. Mask removal alone is being
-re-tested separately to attribute the break.
+either**: it must be paired with opseq parity and the end-to-end cases.
+
+**Mask removal alone is also unsound: 67 OK / 26 FAIL / 7 SKIP.** So the break is not only the
+scheduler combination. Host gates (coverage 36/36, check-ops 72 ok / 0 FAIL) did **not** catch it --
+they check compilation and ledger semantics, not numerics. The `off_align_bits` proof looks sound
+for iadd/imul/ishl/ushr/iand, so the suspicion is that removing the mask *unblocks* a downstream
+transform that was previously inhibited -- `merge_word_loads` requires `off_align16` on the peeled
+base, which the `iand` used to defeat. Isolating by disabling `merge_word_loads` while keeping the
+mask removal.
 
 ## 9. Troubleshooting
 
