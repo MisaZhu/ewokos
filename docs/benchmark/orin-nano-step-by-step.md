@@ -7042,6 +7042,61 @@ it is not landable as written even if the batching had worked.
 whether the loads are still adjacent there; if they are, the reordering is in `nv_schedule_runs`
 or the emitter, and the 96-instruction cap is the first thing to test against this kernel.
 
+### 8.110 Root cause of the load-batching gap: address pairs are emitted lazily inside each load (2026-12-16)
+
+Built `tests/host/dump_glsl.cpp` (a `dump_nir` sibling that reads a `.glsl` file and prints the
+lowered NIR via `nv_be_set_test_hook`, using `pglc_compile_compute_raw` so the shader is not
+wrapped). That settles where the batching is lost:
+
+- **NIR keeps the batch.** With the eight quant-word loads hoisted in the source, the dumped NIR
+  has **18 consecutive `load_ssbo`** immediately before the first `@imma`, with no address
+  arithmetic between them.
+- **SASS does not.** `maxLDGrun` is 2. The actual sequence is:
+
+```
+IMAD.WIDE R80, R54, R4, cb     <- address for pair 0
+IADD3     R81, R81, c[0x0][0x21c], RZ
+LDG R53, [R80+0x0]
+LDG R54, [R80+0x4]
+IMAD.WIDE R82, R52, R4, cb     <- address for pair 1, breaks the run
+IADD3     R83, R83, c[0x0][0x21c], RZ
+LDG R55, [R82+0x0]
+LDG R52, [R82+0x4]
+LOP3 ...                        <- consumers
+```
+
+**The emitter computes each address pair lazily inside `load_ssbo` emission**
+(`nv_backend.c:1297`, via `ssbo_addr_pair_at` and the `bp_def`/`bp_reg` base-pair cache). Every
+distinct base that misses the cache emits its own `IMAD.WIDE` + `IADD3` right there, immediately
+before its load pair. So the interleaving is created *by the emitter*, downstream of NIR.
+
+**This explains why every earlier attempt failed.** Source-level load hoisting, NIR-level load
+hoisting, `_Pragma("unroll")`, explicit unrolling, the scheduler's feed-priority (+30000 for
+address-chain ops over +20000 for loads) and tiling the 96-instruction run cap were all tried
+against this kernel and **all leave `maxLDGrun` at 2** -- because none of them touches the lazy
+address-pair emission. Moving the *loads* cannot help when the *addresses* are materialised at
+the load.
+
+Why the cache misses: `peel_const_offset` (`nv_backend.c:1134`) only peels a top-level `iadd` with
+a constant operand and stops at anything else. The float-array offset is `ishl(iadd(X, k), 2)` --
+the constant is buried inside the scale -- so all four `p` values present different bases with
+`imm = 0` and all miss. nvcc instead shares one base and uses immediate offsets
+(`[R80+0x0]`, `[R80+0x4]`, `[R80+0x20]`, ...).
+
+**The fix therefore has two candidate forms, both in the backend:**
+1. Teach `peel_const_offset` to see through `ishl(iadd(X,k), s)` so the four pairs share one base
+   with immediate offsets. A distributive normalisation of this shape was tried before and
+   reverted because *register count* did not drop -- it was never measured for throughput, which
+   the in-kernel counter now makes possible.
+2. Pre-materialise the address pairs for a block's loads ahead of the loads themselves. This must
+   respect SSA: a pair can only be emitted after its base's defining instruction, so the hoist
+   target is just after that def, not block entry.
+
+Also note the loads are `uint2` in the source but become **two 32-bit `LDG`s**: `merge_word_loads`
+is quad-only (`nv_backend.c:3607`, it requires +4/+8/+12 and merges nothing if any is missing), so
+a pair never merges. Adding pair fallback was measured at -15% end-to-end and reverted; with the
+per-kernel counter that verdict can now be re-checked per kernel rather than blanket.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
