@@ -7144,6 +7144,14 @@ improve batching, just not to nvcc's 16.
 code (1904 instructions, `maxLDGrun` 5). The bases change every `b` iteration, so a larger cache
 cannot hold them across iterations. Knob removed.
 
+**REJECTED on board acceptance.** The combination's in-kernel cycle win does not survive the real
+tests: opseq **53 OK / 40 FAIL / 7 SKIP** against the baseline's 88/5/7, and end-to-end
+**repeat 49.42, long 45.90** versus 52.70 / 48.77 -- both *slower*. So the probe's kernel-cycle
+improvement was real but came with a correctness break and an end-to-end regression. This is the
+clearest possible demonstration that **a single-kernel cycle count is not an acceptance signal
+either**: it must be paired with opseq parity and the end-to-end cases. Mask removal alone is being
+re-tested separately to attribute the break.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
