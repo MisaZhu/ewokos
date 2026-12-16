@@ -2,7 +2,6 @@
 
 > Language: **English** | [中文](README.zh.md)
 
-[![Ask DeepWiki](docs/images/ask-deepwiki.svg)](https://deepwiki.com/MisaZhu/ewokos)
 [![KUDA Platform Map](https://img.shields.io/badge/KUDA_platform_map-live-0e7c6b)](https://misazhu.github.io/ewokos/kuda-map/)
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/m/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/commits/main/)
 [![GitHub License](https://img.shields.io/github/license/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/blob/main/LICENSE)
@@ -592,7 +591,6 @@ If you want to understand the codebase quickly, start here:
 
 ## Documentation
 
-- [DeepWiki](https://deepwiki.com/MisaZhu/ewokos)
 - Wiki chapter [29 PyTorch on KUDA](docs/wiki/29-pytorch.md) ([中文](docs/wiki/29-pytorch.zh.md)) — the PyTorch-compatible inference subset milestone on the KUDA compute layer
 - Wiki chapter [30 vLLM on KUDA](docs/wiki/30-vllm.md) ([中文](docs/wiki/30-vllm.zh.md)) — the vLLM-compatible serving subset milestone: continuous batching, paged KV cache and an OpenAI-compatible HTTP server on the microkernel
 - Wiki chapter [31 kudacc: A Fully In-House, Cross-Platform CUDA Compiler](docs/wiki/31-kudacc.md) ([中文](docs/wiki/31-kudacc.zh.md)) — one CUDA source to sm_87 + Adreno 690 + V3D 7.1 + RV64+RVV/IME2 binaries with no NVIDIA toolchain; GA10B board-verified bit-exact operator parity, raspi5 board-verified `ops.v3d` (0 FAIL / 504 PASS selftest, q6k pad repack +38% decode), RV path QEMU- and K3-board-verified
