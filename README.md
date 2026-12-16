@@ -2,13 +2,13 @@
 
 > Language: **English** | [中文](README.zh.md)
 
-[![KUDA Platform Map](https://img.shields.io/badge/KUDA_platform_map-live-0e7c6b)](https://misazhu.github.io/ewokos/kuda-map/#/kuda)
+[![EwokOS Cover](https://img.shields.io/badge/EwokOS_cover-live-0e7c6b)](https://misazhu.github.io/ewokos/webpages/)
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/m/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/commits/main/)
 [![GitHub License](https://img.shields.io/github/license/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/blob/main/LICENSE)
 
 EwokOS is a lightweight microkernel operating system **built for edge computing in the AI era**, adapted to a wide range of platforms: QEMU, Raspberry Pi families, x86, RISC-V, Qualcomm 8gen3, NVIDIA Jetson Orin Nano, handhelds, and more. EwokOS is **not a fork or modification of Linux or any other existing OS** — the kernel, user-space services, GUI/window system, and native C library (`libewoksys`) are all written from scratch for this project; only portable third-party libraries (zlib, wolfssl, FreeType, etc.) and the cross-toolchain runtime are bundled on top. The project combines a small kernel with a large user-space stack — core services, storage, graphics, an X-like desktop, networking, and board-specific drivers — so the system stays elastically composable, and drivers or application modules can be replaced and upgraded at runtime. Standard graphics and compute APIs (GLES2/EGL, Vulkan, OpenCL, and the CUDA-compatible KUDA) let applications use software or board-specific back ends, including on-device quantized LLM inference on supported boards (see [Why EwokOS Fits the AI Era](#why-ewokos-fits-the-ai-era)). EwokOS also remains a practical platform for OS learning, system bring-up, and hands-on experimentation.
 
-**→ [One CUDA source, five real boards](https://misazhu.github.io/ewokos/kuda-map/#/kuda)** — the live, data-driven cover page of the kuda/kudacc compute stack: five BSPs, four compiler backends, the build/load path and the toolset on top ([source](docs/kuda-map/index.html)).
+**→ [EwokOS live cover](https://misazhu.github.io/ewokos/webpages/)** — a data-driven cover with two entries: screenshots of the running system, and the kuda/kudacc platform map (five BSPs, four compiler backends, the build/load path and the toolset on top) ([source](docs/webpages/index.html)).
 
 ## Author
 
@@ -283,7 +283,7 @@ For the implementation walkthrough (core/BSP split, CPU simulator, `ops.q8b` for
 
 To reproduce the board-measured numbers end to end (build → SD card → boot → run the models → compare against expected results), follow the step-by-step benchmark guides: [Q8B (Qualcomm 8gen3, Adreno 690) KUDA benchmarks](docs/benchmark/q8b-kuda-step-by-step.md) ([中文](docs/benchmark/q8b-kuda-step-by-step.zh.md)), [Orin Nano (GA10B) LLM benchmarks](docs/benchmark/orin-nano-step-by-step.md) ([中文](docs/benchmark/orin-nano-step-by-step.zh.md)) and [raspi5 (VideoCore VII, V3D 7.1) KUDA benchmarks](docs/benchmark/raspi5-kuda-step-by-step.md) ([中文](docs/benchmark/raspi5-kuda-step-by-step.zh.md)).
 
-**Platform map cover page:** [`docs/kuda-map/`](docs/kuda-map/index.html) is a data-driven cover page for the kuda/kudacc story above — the five board cards, the build/load path, the toolset and the in-progress list are all rendered at load time from a single editable [`data.js`](docs/kuda-map/data.js) (not a baked image), with live GitHub repo status when online; updating the map means editing that one data file. To publish it via GitHub Pages, enable **Settings → Pages → Build and deployment → Deploy from a branch**, select `master` with the `/docs` folder, and the page will be served at `https://misazhu.github.io/ewokos/kuda-map/`. For a local preview, run `python3 -m http.server -d docs/kuda-map` and open `http://localhost:8000`.
+**Cover web pages:** [`docs/webpages/`](docs/webpages/index.html) is the data-driven cover site — a dual-entry home leading to the EwokOS screenshots gallery and the kuda/kudacc platform map above (deep-linkable at `#/kuda`): the five board cards, the build/load path, the toolset and the in-progress list are all rendered at load time from a single editable [`data.js`](docs/webpages/data.js) (not a baked image), with live GitHub repo status when online; updating the map means editing that one data file. To publish it via GitHub Pages, enable **Settings → Pages → Build and deployment → Deploy from a branch**, select `master` with the `/docs` folder, and the page will be served at `https://misazhu.github.io/ewokos/webpages/`. For a local preview, run `python3 -m http.server -d docs/webpages` and open `http://localhost:8000`.
 
 #### PyTorch (`projects/PyTorch`) — torch-compatible inference on KUDA
 
