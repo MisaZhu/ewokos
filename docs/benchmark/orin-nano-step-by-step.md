@@ -6694,12 +6694,16 @@ decode 51 ms), total 394.3 ms in kernels:
 
 Two things stand out and they point in different directions:
 
-- **`emb row` at 10.6 ms/call is not credible as steady-state cost.** Every dispatch path for it
-  is tiny: `launch1d(f_q4k_row, K/256, 64)` is 8 blocks of 64 for K=2048, and the `d_emb_src`
-  path is a 1152-byte DtoD plus 512 threads. The likely explanation is that the **first** launch
-  after module load absorbs a one-time setup cost (~130 ms), which over 13 calls averages to
-  10.6 ms. A longer run must confirm this before treating it as a lever; if it instead stays
-  at ~10 ms/call it is the single largest item in the whole profile.
+- **`emb row` at 10.6 ms/call is a measurement artefact, not a cost.** Every dispatch path for it
+  is tiny (`launch1d(f_q4k_row, K/256, 64)` is **one block of 64** for K=2048), and the launch
+  trace confirms `n=8 block=64`. The one-time-setup hypothesis was tested and **rejected**: the
+  trace shows emb-row launches #1..#7 spaced 41/21/17/15/15/14 ms apart, i.e. the cost recurs on
+  every call rather than landing once. The actual cause is in `launch1d`: `t0 = now_ms()` was
+  taken **before** the `printf("llm: launch #...")` that fires for the first 20 launches, and
+  that printf goes to a slow serial console. All 13 emb-row calls fall inside that window, so
+  all 13 were charged the console time; rmsnorm's 189 calls mostly fall outside it, which is why
+  it reads 73.73 us. Fixed by moving `t0` after the printf. **Do not read the first-20-launch
+  categories of an old profile as real.**
 - **`gemv q4k` runs at 15.66 GB/s while `lm_head` reaches 49.45 GB/s** -- a 3.2x spread between
   two Q4_K GEMV shapes on the same device. `lm_head` is the existence proof that the memory
   system can go much faster than the per-layer GEMVs are going. Both dispatch through the same
@@ -6712,6 +6716,52 @@ Two things stand out and they point in different directions:
 the line was split off. It silently ran a 64-token generation **without `--prof`** and reported
 52.55 tok/s, which looks like a valid measurement but is not the profile case at all. The
 `prof4` case was unaffected (its prompt is a single word). Fixed to `\"`.
+
+### 8.103 Same-case nvcc-vs-kudacc profile: GEMV is 87% of the excess, and it is bandwidth (2026-12-16)
+
+Both products run the identical case (`--prompt "Count from 1 to 30 separated by commas."
+--ctx 512 --tokens 24 --ignore-eos --prof`), 21 prompt + 24 gen tokens, so call counts match
+exactly. nvcc `0e5c22e7`: prefill 405 ms, decode 336 ms. kudacc `efc9f91a`: prefill 490 ms,
+decode 601 ms. Kernel totals **732.4 ms vs 1083.3 ms = 1.48x**.
+
+| category | calls | nvcc us/call | ours us/call | ratio | nvcc GB/s | ours GB/s |
+|---|---|---|---|---|---|---|
+| gemv q4k | 1728 | 191.45 | 301.04 | 1.57x | **40.31** | **25.63** |
+| gemv q6k | 480 | 143.83 | 281.51 | 1.96x | 50.83 | 25.97 |
+| lm_head | 24 | 2274.61 | 4360.16 | 1.92x | 94.73 | 49.42 |
+| attention | 704 | 82.67 | 105.29 | 1.27x | -- | -- |
+| rmsnorm | 1083 | 47.73 | 68.89 | 1.44x | -- | -- |
+| rope | 240 | 51.79 | 66.23 | 1.28x | -- | -- |
+| add/mul/silu | 432 | 33.15 | 35.56 | 1.07x | -- | -- |
+| emb row | 44 | 3164.65 | 3197.29 | **1.01x** | -- | -- |
+
+Decomposing the 350.9 ms excess by category:
+
+| category | excess ms | share of excess |
+|---|---|---|
+| gemv q4k | 189.4 | **54%** |
+| gemv q6k | 66.1 | 19% |
+| lm_head | 50.0 | 14% |
+| rmsnorm | 22.9 | 6.5% |
+| attention | 15.9 | 4.5% |
+| rope | 3.5 | 1% |
+
+**The three GEMV categories are 87% of the excess**, and all three are bandwidth-deficient by
+1.6-1.9x on identical logical traffic. This is the target; the IMMA padding term (8.100) is a
+sub-part of it, not a separate axis.
+
+**`emb row` is confirmed an artefact**: 1.01x between products, i.e. identical, exactly as the
+printf-in-timed-region explanation predicts (8.102). It is not a lever.
+
+Two structural notes for whoever continues:
+
+- The deficit is **not a fixed per-launch overhead**: `add/mul/silu` is 1.07x at 33 us/call, so a
+  constant additive cost large enough to explain gemv's +110 us would show up there too.
+- `q4k_gemvc8r` piles **123 of 238 loads onto barrier B5** and 648 instructions carry wait mask
+  0x20, where nvcc spreads loads evenly over B0-B5 (24/12/28/11/19/26). That is a real
+  serialization, but c6r/c7r/c8r are dispatched only for **T == 6/7/8** (prefill batching), so it
+  does not bear on the single-token decode gap. `q4k_ffn_an`, which *is* on the decode path,
+  already spreads its write scoreboards evenly (15/12/9/9/9/13).
 
 ## 9. Troubleshooting
 
