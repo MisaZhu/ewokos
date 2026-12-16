@@ -7,6 +7,57 @@ window.KUDA_MAP = {
   repo: "MisaZhu/ewokos",
   updated: "2026-12",
 
+  /* top navigation: hash routes #/home, #/screenshots, #/kuda */
+  nav: [
+    { id: "home", label: "Cover" },
+    { id: "screenshots", label: "Screenshots" },
+    { id: "kuda", label: "KUDA Platform Map" }
+  ],
+
+  home: {
+    eyebrow: "EWOKOS · MICROKERNEL OS",
+    title: "A microkernel OS, from boot log to GPU compute",
+    lines: [
+      "Written from scratch: kernel, user-space services, native libc and an X-like desktop.",
+      "Pick an entry — the running system, or the CUDA-compatible compute story."
+    ],
+    entries: [
+      {
+        view: "screenshots",
+        kicker: "ENTRY 01 · THE RUNNING SYSTEM",
+        name: "EwokOS Screenshots",
+        desc: "Boot to desktop on QEMU virt: kernel console, themed compositor and dock, app launcher, live system dashboards — every driver a user-space process.",
+        image: "images/shots/desktop.jpg",
+        foot: "6 shots · kernel / GUI / system tools"
+      },
+      {
+        view: "kuda",
+        kicker: "ENTRY 02 · GPU COMPUTE",
+        name: "KUDA / kudacc Platform Map",
+        desc: "One CUDA source, five real boards: the driver-level runtime, the retargetable compiler with four backends, the build/load path and the toolset on top.",
+        image: "images/raspi5.png",
+        foot: "5 BSPs · 4 backends · measured on board"
+      }
+    ]
+  },
+
+  screenshots: {
+    eyebrow: "EWOKOS · SCREENSHOTS",
+    title: "The system, running",
+    lines: [
+      "QEMU virt (aarch64, 4 cores, 8 GB): from the first kernel print to a themed desktop.",
+      "Click any shot to enlarge."
+    ],
+    items: [
+      { image: "images/shots/boot.jpg",    tag: "KERNEL · VIRT",   name: "Boot console",      desc: "Kernel bring-up: memory map, SMP start of cores 0-3, and the login prompt on /dev/tty0." },
+      { image: "images/shots/desktop.jpg", tag: "GUI · XSERVERD",  name: "Desktop & dock",    desc: "The xserverd compositor with a themed wallpaper, status bar and the application dock." },
+      { image: "images/shots/xapps.jpg",   tag: "APPS · XAPPS",    name: "App launcher",      desc: "Native apps and folders: calendar, calculator, SndPlayer, xread, ereader, macemu, nesemu, Vulkan/OpenGL demos and more." },
+      { image: "images/shots/sysinfo.jpg", tag: "SYSTEM · SYSINFO", name: "sysinfo dashboard", desc: "Live memory and per-core CPU usage with the physical memory map, refreshing every second in xconsole." },
+      { image: "images/shots/xprocs.jpg",  tag: "SYSTEM · XPROCS", name: "Process monitor",   desc: "xprocs lists every service: drivers, daemons and apps are ordinary user-space processes with per-process CPU and heap." },
+      { image: "images/shots/widgets.jpg", tag: "GUI · WIDGETS",   name: "Desktop widgets",   desc: "xcores CPU/memory graphs and an analog clock beside a shell running ps -af — 55 tasks, ~3% memory used." }
+    ]
+  },
+
   header: {
     eyebrow: ["EWOKOS", "KUDA RUNTIME", "KUDACC COMPILER"],
     title: "One CUDA source, five real boards",

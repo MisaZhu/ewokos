@@ -2,13 +2,13 @@
 
 > 语言: [English](README.md) | **中文**
 
-[![KUDA Platform Map](https://img.shields.io/badge/KUDA_platform_map-live-0e7c6b)](https://misazhu.github.io/ewokos/kuda-map/)
+[![KUDA Platform Map](https://img.shields.io/badge/KUDA_platform_map-live-0e7c6b)](https://misazhu.github.io/ewokos/kuda-map/#/kuda)
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/m/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/commits/main/)
 [![GitHub License](https://img.shields.io/github/license/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/blob/main/LICENSE)
 
 EwokOS 是一个**为 AI 时代边缘计算准备的**轻量级微内核操作系统，已适配众多平台：QEMU、Raspberry Pi 家族、x86、RISC-V、Qualcomm 8gen3、NVIDIA Jetson Orin Nano、掌机等。EwokOS **不是 Linux 或任何其他现有操作系统的改造或分支** —— 内核、用户空间服务、GUI/窗口系统和原生 C 库（`libewoksys`）全部为本项目从零编写，仅在其上集成可移植的第三方库（zlib、wolfssl、FreeType 等）和交叉工具链运行时。项目由一个小内核和庞大的用户空间栈组成 —— 核心服务、存储、图形、类 X 桌面、网络和板级驱动 —— 系统因此保持弹性可组合，驱动和应用模块可在运行时替换和升级。标准图形和计算 API（GLES2/EGL、Vulkan、OpenCL 和兼容 CUDA 的 KUDA）让应用使用软件后端或板级后端，并在受支持的板卡上进行端侧量化 LLM 推理（见[为什么 EwokOS 适合 AI 时代](#为什么-ewokos-适合-ai-时代)）。EwokOS 同样是操作系统学习、系统 bring-up 和动手实验的实用平台。
 
-**→ [一份 CUDA 源码，五块真实板卡](https://misazhu.github.io/ewokos/kuda-map/)** —— kuda/kudacc 计算栈的在线数据驱动封面页：5 个 BSP、4 个编译器后端、编译/加载管线与上层工具集全景（[源码](docs/kuda-map/index.html)）。
+**→ [一份 CUDA 源码，五块真实板卡](https://misazhu.github.io/ewokos/kuda-map/#/kuda)** —— kuda/kudacc 计算栈的在线数据驱动封面页：5 个 BSP、4 个编译器后端、编译/加载管线与上层工具集全景（[源码](docs/kuda-map/index.html)）。
 
 ## 作者
 

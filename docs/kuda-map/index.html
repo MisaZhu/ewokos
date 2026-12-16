@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>kuda / kudacc platform map — EwokOS</title>
-<meta name="description" content="One CUDA source, five real boards. kuda runtime and kudacc compiler platform map for EwokOS.">
+<title>EwokOS — cover</title>
+<meta name="description" content="EwokOS cover page: system screenshots and the kuda/kudacc CUDA-compatible compute platform map.">
 <style>
   :root {
     --bg: #faf9f5;
@@ -28,7 +28,31 @@
     font-size: 15px;
     line-height: 1.5;
   }
-  .page { max-width: 1840px; margin: 0 auto; padding: 56px 48px 40px; }
+  .page { max-width: 1840px; margin: 0 auto; padding: 40px 48px; }
+
+  /* ---------- top nav ---------- */
+  nav {
+    position: sticky; top: 0; z-index: 20;
+    background: rgba(250, 249, 245, .92); backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--line);
+  }
+  .navin {
+    max-width: 1840px; margin: 0 auto; padding: 12px 48px;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  .brand {
+    font-weight: 800; letter-spacing: .14em; font-size: 14px;
+    color: var(--ink); text-decoration: none; margin-right: 14px;
+  }
+  .brand em { font-style: normal; color: var(--accent); }
+  .tab {
+    font-size: 13.5px; font-weight: 600; color: var(--muted);
+    text-decoration: none; border: 1px solid var(--line);
+    background: var(--card); border-radius: 999px; padding: 6px 16px;
+    transition: color .15s, border-color .15s;
+  }
+  .tab:hover { color: var(--accent); border-color: var(--accent-line); }
+  .tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 
   /* ---------- header ---------- */
   .eyebrow {
@@ -68,19 +92,81 @@
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
   .dot.no { background: transparent; border: 1.5px solid var(--faint); width: 8px; height: 8px; }
 
+  /* ---------- home entries ---------- */
+  .entries { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 34px; }
+  .entry {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 26px 28px 24px; text-decoration: none; color: var(--ink);
+    display: flex; flex-direction: column;
+    opacity: 0; transform: translateY(10px); animation: rise .55s ease forwards;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .entry:hover { border-color: var(--accent-line); box-shadow: 0 6px 24px rgba(28, 25, 23, .07); }
+  .entry:nth-child(2) { animation-delay: 110ms; }
+  .entry .kicker { font-size: 11.5px; font-weight: 700; letter-spacing: .14em; color: var(--faint); }
+  .entry h2 { font-size: 28px; font-weight: 800; letter-spacing: -.01em; margin: 10px 0 10px; }
+  .entry .d { color: var(--muted); font-size: 15px; line-height: 1.6; }
+  .entry .preview {
+    margin: 18px 0 16px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--bg); height: 250px; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .entry .preview img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  .entry .preview.pad img { width: auto; height: 82%; object-fit: contain; }
+  .entry .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: auto; }
+  .entry .foot .f { font-size: 12.5px; color: var(--faint); }
+  .entry .foot .go { font-size: 14px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+
+  /* ---------- screenshots gallery ---------- */
+  .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 30px; }
+  .shot {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 20px 20px; opacity: 0; transform: translateY(10px);
+    animation: rise .55s ease forwards;
+  }
+  .shot .frame {
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    background: var(--bg); cursor: zoom-in; display: block; width: 100%; padding: 0;
+  }
+  .shot .frame img { display: block; width: 100%; height: auto; }
+  .shot .meta { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 14px; }
+  .shot h2 { font-size: 19px; font-weight: 800; }
+  .shot .tag { color: var(--faint); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; white-space: nowrap; }
+  .shot .d { color: var(--muted); font-size: 13.5px; line-height: 1.55; margin-top: 6px; }
+
+  /* ---------- lightbox ---------- */
+  .lightbox {
+    position: fixed; inset: 0; z-index: 50; display: none;
+    background: rgba(28, 25, 23, .82); backdrop-filter: blur(3px);
+    align-items: center; justify-content: center; padding: 32px;
+  }
+  .lightbox.on { display: flex; }
+  .lightbox figure { max-width: min(1500px, 94vw); }
+  .lightbox img {
+    display: block; max-width: 100%; max-height: 82vh;
+    border-radius: 10px; border: 1px solid rgba(255, 255, 255, .25);
+  }
+  .lightbox figcaption { color: #e7e5e0; font-size: 14px; margin-top: 12px; text-align: center; }
+  .lightbox figcaption b { color: #fff; }
+  .lightbox .close {
+    position: absolute; top: 18px; right: 22px; width: 40px; height: 40px;
+    border-radius: 50%; border: 1px solid rgba(255, 255, 255, .35);
+    background: transparent; color: #fff; font-size: 20px; cursor: pointer;
+  }
+  .lightbox .close:hover { background: rgba(255, 255, 255, .12); }
+
   /* ---------- board cards ---------- */
   .boards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 22px; margin-top: 30px; }
   .board {
     background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
     padding: 22px 24px 24px; display: flex; flex-direction: column;
-    opacity: 0; transform: translateY(10px);
-    animation: rise .55s ease forwards;
+    opacity: 0; transform: translateY(10px); animation: rise .55s ease forwards;
   }
   @keyframes rise { to { opacity: 1; transform: none; } }
   .board .top { display: flex; justify-content: space-between; align-items: baseline; }
   .board .idx { color: var(--faint); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .board .tag { color: var(--faint); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; }
-  .board h2 { font-size: 23px; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; margin: 12px 0 12px; min-height: 55px; }
+  .board h2 { font-size: 23px; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; margin: 12px 0; min-height: 55px; }
   .board .specs { color: var(--muted); font-size: 14px; line-height: 1.55; min-height: 44px; }
   .board .photo { height: 210px; display: flex; align-items: center; justify-content: center; margin: 10px 0 6px; }
   .board .photo img { max-width: 100%; max-height: 100%; object-fit: contain; }
@@ -171,26 +257,34 @@
     .step { flex: 1 1 30%; }
   }
   @media (max-width: 1000px) {
-    .page { padding: 36px 22px; }
+    .page { padding: 28px 22px; }
+    .navin { padding: 10px 22px; }
     h1 { font-size: 34px; }
     .boards, .tools { grid-template-columns: repeat(2, 1fr); }
+    .shots, .entries { grid-template-columns: 1fr; }
     .pitems { grid-template-columns: 1fr; }
     .headrow { flex-direction: column; }
     .stats { padding-top: 0; }
     .board h2, .board .specs { min-height: 0; }
+    .entry .preview { height: 210px; }
   }
   @media (max-width: 620px) {
     .boards, .tools { grid-template-columns: 1fr; }
     .step { flex: 1 1 100%; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .board { animation: none; opacity: 1; transform: none; }
+    .board, .shot, .entry { animation: none; opacity: 1; transform: none; }
     .arrow line, .livechip .pulse { animation: none; }
   }
 </style>
 </head>
 <body>
+<nav><div class="navin" id="nav"></div></nav>
 <div class="page" id="app"></div>
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true">
+  <button class="close" id="lb-close" aria-label="Close">×</button>
+  <figure><img id="lb-img" alt=""><figcaption id="lb-cap"></figcaption></figure>
+</div>
 
 <script src="data.js"></script>
 <script>
@@ -212,138 +306,222 @@
   function dot(supported) {
     return '<span class="dot' + (supported ? "" : " no") + '"></span>';
   }
+  function repoLink() {
+    return '<a href="https://github.com/' + esc(D.repo) + '">github.com/' + esc(D.repo) + '</a>';
+  }
 
   var app = document.getElementById("app");
+  var nav = document.getElementById("nav");
 
-  /* ----- header (stats derived from data) ----- */
-  var bspCount = D.boards.length;
-  var backendCount = D.boards.filter(function (b) { return b.kudacc.supported; }).length;
-  var eyebrow = D.header.eyebrow.map(esc).join('<span class="dotsep">·</span>');
-  // insert the multiplication sign between the last two eyebrow items
-  eyebrow = eyebrow.replace(/<span class="dotsep">·<\/span>(?=[^<]*$)/, '<span class="x">×</span>');
+  /* ----- nav (built once, active state per view) ----- */
+  nav.appendChild(el('<a class="brand" href="#/home">EWOK<em>OS</em></a>'));
+  D.nav.forEach(function (n) {
+    nav.appendChild(el('<a class="tab" data-view="' + esc(n.id) + '" href="#/' + esc(n.id) + '">' + esc(n.label) + '</a>'));
+  });
+  function markNav(view) {
+    nav.querySelectorAll(".tab").forEach(function (t) {
+      t.classList.toggle("on", t.getAttribute("data-view") === view);
+    });
+  }
 
-  app.appendChild(el(
-    '<header>' +
-      '<div class="eyebrow">' + eyebrow + '</div>' +
-      '<div class="headrow">' +
-        '<div class="headmain">' +
-          '<h1>' + esc(D.header.title) + '</h1>' +
-          D.header.lines.map(function (l) { return '<p class="sub">' + esc(l) + '</p>'; }).join("") +
-          '<div class="legend">' +
-            '<span>' + dot(true) + esc(D.header.legend.yes) + '</span>' +
-            '<span>' + dot(false) + esc(D.header.legend.no) + '</span>' +
-          '</div>' +
-        '</div>' +
-        '<div class="stats">' +
-          '<div class="stat"><b id="stat-bsp">0</b><i>BSPs</i></div>' +
-          '<div class="stat"><b id="stat-backend">0</b><i>backends</i></div>' +
-        '</div>' +
-      '</div>' +
-      '<div class="livechip" id="livechip"><span class="pulse"></span><span id="livetext"></span></div>' +
-    '</header>'
-  ));
+  /* ----- shared header block ----- */
+  function headerBlock(h, withStats) {
+    var eyebrow = Array.isArray(h.eyebrow)
+      ? h.eyebrow.map(esc).join('<span class="dotsep">·</span>')
+          .replace(/<span class="dotsep">·<\/span>(?=[^<]*$)/, '<span class="x">×</span>')
+      : esc(h.eyebrow);
+    var html =
+      '<header><div class="eyebrow">' + eyebrow + '</div><div class="headrow"><div class="headmain">' +
+      '<h1>' + esc(h.title) + '</h1>' +
+      h.lines.map(function (l) { return '<p class="sub">' + esc(l) + '</p>'; }).join("");
+    if (h.legend) {
+      html += '<div class="legend"><span>' + dot(true) + esc(h.legend.yes) + '</span>' +
+              '<span>' + dot(false) + esc(h.legend.no) + '</span></div>';
+    }
+    html += '</div>';
+    if (withStats) {
+      html += '<div class="stats">' +
+        '<div class="stat"><b id="stat-bsp">0</b><i>BSPs</i></div>' +
+        '<div class="stat"><b id="stat-backend">0</b><i>backends</i></div></div>';
+    }
+    html += '</div><div class="livechip" id="livechip"><span class="pulse"></span><span id="livetext"></span></div></header>';
+    return el(html);
+  }
+  function simpleFooter(caption) {
+    return el('<footer><span>source: ' + repoLink() + '</span>' +
+      '<span>' + esc(caption) + ' · ' + esc(D.updated) + '</span></footer>');
+  }
 
-  /* ----- board cards ----- */
-  var boards = el('<section class="boards"></section>');
-  D.boards.forEach(function (b, i) {
-    var card = el(
-      '<article class="board" style="animation-delay:' + (i * 90) + 'ms">' +
-        '<div class="top"><span class="idx">' + String(i + 1).padStart(2, "0") + '</span>' +
-        '<span class="tag">' + esc(b.tag) + '</span></div>' +
-        '<h2>' + esc(b.name) + '</h2>' +
-        '<div class="specs">' + b.specs.map(esc).join("<br>") + '</div>' +
-        '<div class="photo"><img src="' + esc(b.image) + '" alt="' + esc(b.name) + '" loading="lazy"></div>' +
-        '<div class="layer"><div class="lbl">KUDA</div>' +
-          '<div class="val' + (b.kuda.supported ? "" : " off") + '">' + dot(b.kuda.supported) + esc(b.kuda.text) + '</div></div>' +
-        '<div class="layer"><div class="lbl">KUDACC</div>' +
-          '<div class="val' + (b.kudacc.supported ? "" : " off") + '">' + dot(b.kudacc.supported) + esc(b.kudacc.text) + '</div></div>' +
-        '<div class="layer"><div class="lbl">MEASURED</div>' +
-          '<div class="measured">' + esc(b.measured) + '</div></div>' +
-      '</article>'
+  /* ----- view: home (two entries) ----- */
+  function renderHome() {
+    app.appendChild(headerBlock(D.home, false));
+    var grid = el('<section class="entries"></section>');
+    D.home.entries.forEach(function (e) {
+      var pad = e.view === "kuda" ? " pad" : "";
+      grid.appendChild(el(
+        '<a class="entry" href="#/' + esc(e.view) + '">' +
+          '<div class="kicker">' + esc(e.kicker) + '</div>' +
+          '<h2>' + esc(e.name) + '</h2>' +
+          '<div class="d">' + esc(e.desc) + '</div>' +
+          '<div class="preview' + pad + '"><img src="' + esc(e.image) + '" alt="' + esc(e.name) + '" loading="lazy"></div>' +
+          '<div class="foot"><span class="f">' + esc(e.foot) + '</span>' +
+          '<span class="go">Open →</span></div>' +
+        '</a>'
+      ));
+    });
+    app.appendChild(grid);
+    app.appendChild(simpleFooter("EwokOS cover"));
+  }
+
+  /* ----- view: screenshots gallery ----- */
+  function renderScreenshots() {
+    app.appendChild(headerBlock(D.screenshots, false));
+    var grid = el('<section class="shots"></section>');
+    D.screenshots.items.forEach(function (s, i) {
+      var card = el(
+        '<article class="shot" style="animation-delay:' + (i * 70) + 'ms">' +
+          '<button class="frame" data-i="' + i + '" aria-label="Enlarge: ' + esc(s.name) + '">' +
+            '<img src="' + esc(s.image) + '" alt="' + esc(s.name) + '" loading="lazy"></button>' +
+          '<div class="meta"><h2>' + esc(s.name) + '</h2>' +
+          '<span class="tag">' + esc(s.tag) + '</span></div>' +
+          '<div class="d">' + esc(s.desc) + '</div>' +
+        '</article>'
+      );
+      card.querySelector(".frame").addEventListener("click", function () { openLightbox(i); });
+      grid.appendChild(card);
+    });
+    app.appendChild(grid);
+    app.appendChild(simpleFooter("EwokOS screenshots · QEMU virt"));
+  }
+
+  /* ----- lightbox ----- */
+  var lb = document.getElementById("lightbox");
+  var lbImg = document.getElementById("lb-img");
+  var lbCap = document.getElementById("lb-cap");
+  function openLightbox(i) {
+    var s = D.screenshots.items[i];
+    lbImg.src = s.image;
+    lbImg.alt = s.name;
+    lbCap.innerHTML = "<b>" + esc(s.name) + "</b> — " + esc(s.desc);
+    lb.classList.add("on");
+    document.body.style.overflow = "hidden";
+    document.getElementById("lb-close").focus();
+  }
+  function closeLightbox() {
+    lb.classList.remove("on");
+    document.body.style.overflow = "";
+  }
+  document.getElementById("lb-close").addEventListener("click", closeLightbox);
+  lb.addEventListener("click", function (e) { if (e.target === lb) closeLightbox(); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && lb.classList.contains("on")) closeLightbox();
+  });
+
+  /* ----- view: kuda platform map ----- */
+  function renderKuda() {
+    var bspCount = D.boards.length;
+    var backendCount = D.boards.filter(function (b) { return b.kudacc.supported; }).length;
+    app.appendChild(headerBlock(D.header, true));
+
+    var boards = el('<section class="boards"></section>');
+    D.boards.forEach(function (b, i) {
+      boards.appendChild(el(
+        '<article class="board" style="animation-delay:' + (i * 90) + 'ms">' +
+          '<div class="top"><span class="idx">' + String(i + 1).padStart(2, "0") + '</span>' +
+          '<span class="tag">' + esc(b.tag) + '</span></div>' +
+          '<h2>' + esc(b.name) + '</h2>' +
+          '<div class="specs">' + b.specs.map(esc).join("<br>") + '</div>' +
+          '<div class="photo"><img src="' + esc(b.image) + '" alt="' + esc(b.name) + '" loading="lazy"></div>' +
+          '<div class="layer"><div class="lbl">KUDA</div>' +
+            '<div class="val' + (b.kuda.supported ? "" : " off") + '">' + dot(b.kuda.supported) + esc(b.kuda.text) + '</div></div>' +
+          '<div class="layer"><div class="lbl">KUDACC</div>' +
+            '<div class="val' + (b.kudacc.supported ? "" : " off") + '">' + dot(b.kudacc.supported) + esc(b.kudacc.text) + '</div></div>' +
+          '<div class="layer"><div class="lbl">MEASURED</div>' +
+            '<div class="measured">' + esc(b.measured) + '</div></div>' +
+        '</article>'
+      ));
+    });
+    app.appendChild(boards);
+
+    app.appendChild(el(
+      '<div class="sechead"><h3>' + esc(D.pipeline.title) + '</h3>' +
+      '<span class="hint">' + esc(D.pipeline.subtitle) + '</span></div>'
+    ));
+    var pipe = el('<section class="pipe"></section>');
+    var arrowHtml =
+      '<div class="arrow"><svg width="26" height="12" viewBox="0 0 26 12">' +
+      '<line x1="0" y1="6" x2="18" y2="6"></line><polygon points="18,1 26,6 18,11"></polygon></svg></div>';
+    D.pipeline.steps.forEach(function (s, i) {
+      if (i > 0) pipe.appendChild(el(arrowHtml));
+      pipe.appendChild(el(
+        '<div class="step' + (s.accent ? " accent" : "") + '">' +
+          '<b>' + esc(s.name) + '</b>' +
+          '<div class="d">' + esc(s.desc) + '</div>' +
+          '<div class="f">' + esc(s.foot) + '</div>' +
+        '</div>'
+      ));
+    });
+    app.appendChild(pipe);
+
+    app.appendChild(el(
+      '<div class="sechead"><h3>' + esc(D.toolset.title) + '</h3>' +
+      '<span class="hint">' + esc(D.toolset.subtitle) + '</span></div>'
+    ));
+    var tools = el('<section class="tools"></section>');
+    D.toolset.items.forEach(function (t) {
+      tools.appendChild(el(
+        '<div class="tool">' +
+          '<div class="path">' + esc(t.path) + '</div>' +
+          '<b>' + esc(t.name) + '</b>' +
+          '<div class="d">' + esc(t.desc) + '</div>' +
+          '<div class="f">' + esc(t.foot) + '</div>' +
+        '</div>'
+      ));
+    });
+    app.appendChild(tools);
+
+    var prog = el(
+      '<section class="progress">' +
+        '<div class="phead"><b>' + esc(D.progress.title) + '</b>' +
+        '<span>' + esc(D.progress.subtitle) + '</span></div>' +
+        '<div class="pitems"></div>' +
+        '<div class="pfoot">' + esc(D.progress.footnote) + '</div>' +
+      '</section>'
     );
-    boards.appendChild(card);
-  });
-  app.appendChild(boards);
+    var pitems = prog.querySelector(".pitems");
+    D.progress.items.forEach(function (p) {
+      pitems.appendChild(el(
+        '<div class="pitem">' +
+          '<div class="thumb"><img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" loading="lazy"></div>' +
+          '<div>' +
+            '<h4>' + esc(p.name) + '</h4>' +
+            '<span class="chip ' + esc(p.status) + '">' + esc(p.statusLabel) + '</span>' +
+            '<div class="ps">' + esc(p.specs) + '</div>' +
+            '<div class="pd">' + esc(p.desc) + '</div>' +
+          '</div>' +
+        '</div>'
+      ));
+    });
+    app.appendChild(prog);
 
-  /* ----- build & load pipeline ----- */
-  app.appendChild(el(
-    '<div class="sechead"><h3>' + esc(D.pipeline.title) + '</h3>' +
-    '<span class="hint">' + esc(D.pipeline.subtitle) + '</span></div>'
-  ));
-  var pipe = el('<section class="pipe"></section>');
-  var arrowHtml =
-    '<div class="arrow"><svg width="26" height="12" viewBox="0 0 26 12">' +
-    '<line x1="0" y1="6" x2="18" y2="6"></line><polygon points="18,1 26,6 18,11"></polygon></svg></div>';
-  D.pipeline.steps.forEach(function (s, i) {
-    if (i > 0) pipe.appendChild(el(arrowHtml));
-    pipe.appendChild(el(
-      '<div class="step' + (s.accent ? " accent" : "") + '">' +
-        '<b>' + esc(s.name) + '</b>' +
-        '<div class="d">' + esc(s.desc) + '</div>' +
-        '<div class="f">' + esc(s.foot) + '</div>' +
-      '</div>'
+    app.appendChild(el(
+      '<div class="notes">' + D.notes.map(function (n) { return "<p>" + esc(n) + "</p>"; }).join("") + '</div>'
     ));
-  });
-  app.appendChild(pipe);
-
-  /* ----- toolset ----- */
-  app.appendChild(el(
-    '<div class="sechead"><h3>' + esc(D.toolset.title) + '</h3>' +
-    '<span class="hint">' + esc(D.toolset.subtitle) + '</span></div>'
-  ));
-  var tools = el('<section class="tools"></section>');
-  D.toolset.items.forEach(function (t) {
-    tools.appendChild(el(
-      '<div class="tool">' +
-        '<div class="path">' + esc(t.path) + '</div>' +
-        '<b>' + esc(t.name) + '</b>' +
-        '<div class="d">' + esc(t.desc) + '</div>' +
-        '<div class="f">' + esc(t.foot) + '</div>' +
-      '</div>'
+    app.appendChild(el(
+      '<footer><span>' + esc(D.footer.source).replace("github.com/" + D.repo, repoLink()) + '</span>' +
+      '<span>' + esc(D.footer.caption) + ' · ' + esc(D.updated) + '</span></footer>'
     ));
-  });
-  app.appendChild(tools);
 
-  /* ----- in progress / next ----- */
-  var prog = el(
-    '<section class="progress">' +
-      '<div class="phead"><b>' + esc(D.progress.title) + '</b>' +
-      '<span>' + esc(D.progress.subtitle) + '</span></div>' +
-      '<div class="pitems"></div>' +
-      '<div class="pfoot">' + esc(D.progress.footnote) + '</div>' +
-    '</section>'
-  );
-  var pitems = prog.querySelector(".pitems");
-  D.progress.items.forEach(function (p) {
-    pitems.appendChild(el(
-      '<div class="pitem">' +
-        '<div class="thumb"><img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" loading="lazy"></div>' +
-        '<div>' +
-          '<h4>' + esc(p.name) + '</h4>' +
-          '<span class="chip ' + esc(p.status) + '">' + esc(p.statusLabel) + '</span>' +
-          '<div class="ps">' + esc(p.specs) + '</div>' +
-          '<div class="pd">' + esc(p.desc) + '</div>' +
-        '</div>' +
-      '</div>'
-    ));
-  });
-  app.appendChild(prog);
-
-  /* ----- notes & footer ----- */
-  app.appendChild(el(
-    '<div class="notes">' + D.notes.map(function (n) { return "<p>" + esc(n) + "</p>"; }).join("") + '</div>'
-  ));
-  app.appendChild(el(
-    '<footer>' +
-      '<span>' + esc(D.footer.source).replace("github.com/" + D.repo,
-        '<a href="https://github.com/' + esc(D.repo) + '">github.com/' + esc(D.repo) + '</a>') + '</span>' +
-      '<span>' + esc(D.footer.caption) + ' · ' + esc(D.updated) + '</span>' +
-    '</footer>'
-  ));
+    countUp("stat-bsp", bspCount);
+    countUp("stat-backend", backendCount);
+    applyLiveChip();
+  }
 
   /* ----- animated counters ----- */
   function countUp(id, target) {
-    var node = document.getElementById(id), start = null;
+    var node = document.getElementById(id);
+    if (!node) return;
+    var start = null;
     function tick(ts) {
       if (!start) start = ts;
       var k = Math.min((ts - start) / 700, 1);
@@ -352,10 +530,9 @@
     }
     requestAnimationFrame(tick);
   }
-  countUp("stat-bsp", bspCount);
-  countUp("stat-backend", backendCount);
 
-  /* ----- live GitHub status (optional, degrades silently offline) ----- */
+  /* ----- live GitHub status (fetched once, degrades silently offline) ----- */
+  var liveHtml = null;
   function timeAgo(iso) {
     var days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
     if (days <= 0) return "today";
@@ -364,20 +541,46 @@
     var months = Math.floor(days / 30);
     return months + (months === 1 ? " month ago" : " months ago");
   }
+  function applyLiveChip() {
+    var chip = document.getElementById("livechip");
+    if (chip && liveHtml) {
+      document.getElementById("livetext").innerHTML = liveHtml;
+      chip.classList.add("on");
+    }
+  }
   if (window.fetch && location.protocol !== "file:") {
     fetch("https://api.github.com/repos/" + D.repo, { headers: { "Accept": "application/vnd.github+json" } })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (j) {
         if (!j) return;
-        var chip = document.getElementById("livechip");
-        document.getElementById("livetext").innerHTML =
-          '<a href="' + esc(j.html_url) + '">' + esc(j.full_name) + '</a>' +
+        liveHtml = '<a href="' + esc(j.html_url) + '">' + esc(j.full_name) + '</a>' +
           ' · ★ ' + j.stargazers_count.toLocaleString() +
           ' · pushed ' + esc(timeAgo(j.pushed_at));
-        chip.classList.add("on");
+        applyLiveChip();
       })
       .catch(function () { /* offline or rate-limited: keep the static page */ });
   }
+
+  /* ----- hash router ----- */
+  var titles = {
+    home: "EwokOS — cover",
+    screenshots: "EwokOS — screenshots",
+    kuda: "kuda / kudacc platform map — EwokOS"
+  };
+  function route() {
+    var v = location.hash.replace(/^#\/?/, "");
+    if (v !== "screenshots" && v !== "kuda") v = "home";
+    closeLightbox();
+    app.innerHTML = "";
+    markNav(v);
+    document.title = titles[v];
+    if (v === "screenshots") renderScreenshots();
+    else if (v === "kuda") renderKuda();
+    else renderHome();
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener("hashchange", route);
+  route();
 })();
 </script>
 </body>
