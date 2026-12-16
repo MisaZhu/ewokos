@@ -6751,7 +6751,10 @@ Decomposing the 350.9 ms excess by category:
 sub-part of it, not a separate axis.
 
 **`emb row` is confirmed an artefact**: 1.01x between products, i.e. identical, exactly as the
-printf-in-timed-region explanation predicts (8.102). It is not a lever.
+printf-in-timed-region explanation predicts (8.102). It is not a lever. Re-measured after the
+profiler fix landed and the rebuilt binary was deployed (repeat 52.74, i.e. throughput-neutral):
+emb row is **2549.44 us/call on nvcc vs 2590.31 on ours, 1.02x** -- still large, but a platform
+property shared by both products, so it is not part of the gap either.
 
 Two structural notes for whoever continues:
 
@@ -6793,6 +6796,13 @@ change stall**. With the floor at 2 the extra waits are already implied by the p
 `reg_bar` tracking and `SB_BATCH`, so the blanket drain is redundant, not harmful. Reverted
 because it adds risk for no measured gain -- the function's own comment records that removing
 conservative waits broke the shared-memory reductions.
+
+**Measurement reliability, measured across repeated runs of the same product:** the headline
+throughput cases are stable to about +-0.4% (repeat 52.70 / 52.75 / 52.70 / 52.54 / 52.74; long
+48.77 / 48.82 / 48.77 / 48.64), but the **`--prof` category numbers are not**: the same product and
+case gave rmsnorm 68.89 then 157.53 us/call, attention 105.29 then 64.48, and kernel totals 1083.3
+then 1209.0 ms. Per-launch synchronisation makes the profile sensitive to IPC/console timing. Use
+`--prof` for coarse attribution only and decide every A/B on the throughput cases.
 
 ## 9. Troubleshooting
 
