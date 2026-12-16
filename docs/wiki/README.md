@@ -14,6 +14,8 @@ families, Qualcomm 8gen3, NVIDIA Jetson Orin Nano, handhelds, and more), with a 
 structured codebase — an ideal learning vehicle. Every code walkthrough in this tutorial maps
 directly onto real source files in this repository; there are no toy examples.
 
+**→ [One CUDA source, five real boards](https://misazhu.github.io/ewokos/kuda-map/#/kuda)** — the live, data-driven platform map of the kuda/kudacc compute stack (Part 6): five BSPs, four compiler backends, the build/load path and the toolset on top.
+
 ## Introduction: Operating Systems Are Not That Hard
 
 Many people say OS development is hard. What is actually hard is the *span*: between
