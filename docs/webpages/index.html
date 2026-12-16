@@ -93,7 +93,7 @@
   .dot.no { background: transparent; border: 1.5px solid var(--faint); width: 8px; height: 8px; }
 
   /* ---------- home entries ---------- */
-  .entries { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 34px; }
+  .entries { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px; margin-top: 34px; }
   .entry {
     background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
     padding: 26px 28px 24px; text-decoration: none; color: var(--ink);
@@ -103,6 +103,7 @@
   }
   .entry:hover { border-color: var(--accent-line); box-shadow: 0 6px 24px rgba(28, 25, 23, .07); }
   .entry:nth-child(2) { animation-delay: 110ms; }
+  .entry:nth-child(3) { animation-delay: 220ms; }
   .entry .kicker { font-size: 11.5px; font-weight: 700; letter-spacing: .14em; color: var(--faint); }
   .entry h2 { font-size: 28px; font-weight: 800; letter-spacing: -.01em; margin: 10px 0 10px; }
   .entry .d { color: var(--muted); font-size: 15px; line-height: 1.6; }
@@ -357,7 +358,7 @@
     app.appendChild(headerBlock(D.home, false));
     var grid = el('<section class="entries"></section>');
     D.home.entries.forEach(function (e) {
-      var pad = e.view === "kuda" ? " pad" : "";
+      var pad = (e.view === "kuda" || e.pad) ? " pad" : "";
       grid.appendChild(el(
         '<a class="entry" href="#/' + esc(e.view) + '">' +
           '<div class="kicker">' + esc(e.kicker) + '</div>' +
@@ -387,19 +388,40 @@
           '<div class="d">' + esc(s.desc) + '</div>' +
         '</article>'
       );
-      card.querySelector(".frame").addEventListener("click", function () { openLightbox(i); });
+      card.querySelector(".frame").addEventListener("click", function () { openLightbox(D.screenshots.items, i); });
       grid.appendChild(card);
     });
     app.appendChild(grid);
     app.appendChild(simpleFooter("EwokOS screenshots · QEMU virt"));
   }
 
+  /* ----- view: real hardware gallery ----- */
+  function renderHardware() {
+    app.appendChild(headerBlock(D.hardware, false));
+    var grid = el('<section class="shots"></section>');
+    D.hardware.items.forEach(function (s, i) {
+      var card = el(
+        '<article class="shot" style="animation-delay:' + (i * 70) + 'ms">' +
+          '<button class="frame" data-i="' + i + '" aria-label="Enlarge: ' + esc(s.name) + '">' +
+            '<img src="' + esc(s.image) + '" alt="' + esc(s.name) + '" loading="lazy"></button>' +
+          '<div class="meta"><h2>' + esc(s.name) + '</h2>' +
+          '<span class="tag">' + esc(s.tag) + '</span></div>' +
+          '<div class="d">' + esc(s.desc) + '</div>' +
+        '</article>'
+      );
+      card.querySelector(".frame").addEventListener("click", function () { openLightbox(D.hardware.items, i); });
+      grid.appendChild(card);
+    });
+    app.appendChild(grid);
+    app.appendChild(simpleFooter("EwokOS · real hardware"));
+  }
+
   /* ----- lightbox ----- */
   var lb = document.getElementById("lightbox");
   var lbImg = document.getElementById("lb-img");
   var lbCap = document.getElementById("lb-cap");
-  function openLightbox(i) {
-    var s = D.screenshots.items[i];
+  function openLightbox(items, i) {
+    var s = items[i];
     lbImg.src = s.image;
     lbImg.alt = s.name;
     lbCap.innerHTML = "<b>" + esc(s.name) + "</b> — " + esc(s.desc);
@@ -565,16 +587,18 @@
   var titles = {
     home: "EwokOS — cover",
     screenshots: "EwokOS — screenshots",
+    hardware: "EwokOS — real hardware",
     kuda: "kuda / kudacc platform map — EwokOS"
   };
   function route() {
     var v = location.hash.replace(/^#\/?/, "");
-    if (v !== "screenshots" && v !== "kuda") v = "home";
+    if (v !== "screenshots" && v !== "hardware" && v !== "kuda") v = "home";
     closeLightbox();
     app.innerHTML = "";
     markNav(v);
     document.title = titles[v];
     if (v === "screenshots") renderScreenshots();
+    else if (v === "hardware") renderHardware();
     else if (v === "kuda") renderKuda();
     else renderHome();
     window.scrollTo(0, 0);

@@ -11,6 +11,7 @@ window.KUDA_MAP = {
   nav: [
     { id: "home", label: "Cover" },
     { id: "screenshots", label: "Screenshots" },
+    { id: "hardware", label: "Real Hardware" },
     { id: "kuda", label: "KUDA Platform Map" }
   ],
 
@@ -19,7 +20,7 @@ window.KUDA_MAP = {
     title: "A microkernel OS, from boot log to GPU compute",
     lines: [
       "Written from scratch: kernel, user-space services, native libc and an X-like desktop.",
-      "Pick an entry — the running system, or the CUDA-compatible compute story."
+      "Pick an entry — the running system, the boards it runs on, or the CUDA-compatible compute story."
     ],
     entries: [
       {
@@ -37,6 +38,15 @@ window.KUDA_MAP = {
         desc: "One CUDA source, five real boards: the driver-level runtime, the retargetable compiler with four backends, the build/load path and the toolset on top.",
         image: "images/raspi5.png",
         foot: "5 BSPs · 4 backends · measured on board"
+      },
+      {
+        view: "hardware",
+        kicker: "ENTRY 03 · ON THE BOARDS",
+        name: "Real Hardware Gallery",
+        desc: "Photos from the devices themselves: handhelds, a robot and bar-type DSI panels booting and running the same desktop — no emulator in sight.",
+        image: "images/hardware/handheld-trio-desktop.jpg",
+        pad: true,
+        foot: "6 photos · handhelds / robot / bar panels"
       }
     ]
   },
@@ -55,6 +65,23 @@ window.KUDA_MAP = {
       { image: "images/shots/sysinfo.jpg", tag: "SYSTEM · SYSINFO", name: "sysinfo dashboard", desc: "Live memory and per-core CPU usage with the physical memory map, refreshing every second in xconsole." },
       { image: "images/shots/xprocs.jpg",  tag: "SYSTEM · XPROCS", name: "Process monitor",   desc: "xprocs lists every service: drivers, daemons and apps are ordinary user-space processes with per-process CPU and heap." },
       { image: "images/shots/widgets.jpg", tag: "GUI · WIDGETS",   name: "Desktop widgets",   desc: "xcores CPU/memory graphs and an analog clock beside a shell running ps -af — 55 tasks, ~3% memory used." }
+    ]
+  },
+
+  hardware: {
+    eyebrow: "EWOKOS · REAL HARDWARE",
+    title: "Real hardware, real panels",
+    lines: [
+      "Photos from the boards themselves: handhelds, a robot and bar-type DSI panels, all running the same system.",
+      "Click any photo to enlarge."
+    ],
+    items: [
+      { image: "images/hardware/miyoo-mini-boot.jpg",      tag: "HANDHELD · MIYOO",      name: "Miyoo Mini boot console",   desc: "Board boot log: the 128 MB memory map, allocatable pages, SMP core start and the first user-space processes on the Miyoo Mini." },
+      { image: "images/hardware/uconsole-matrix-clock.jpg", tag: "CLOCKWORK · UCONSOLE", name: "uConsole matrix clock",     desc: "The Clockwork uConsole DSI panel under the raspix overlay: matrix-rain clock on real hardware, with panel, power and PWM audio from the same overlay." },
+      { image: "images/hardware/handheld-trio-desktop.jpg", tag: "GUI · XSERVERD",       name: "Three handhelds, one desktop", desc: "The same themed compositor, app launcher and widget test on three handheld form factors — the desktop image stays panel- and board-agnostic." },
+      { image: "images/hardware/xgo-robot-desktop.jpg",     tag: "ROBOT · XGO.PI",       name: "XGO robot panel",           desc: "The raspix xgo.pi overlay drives the robot's 320×240 front panel: EwokOS menu and dock on wheels, with camera and motion apps in the same rootfs." },
+      { image: "images/hardware/raspi5-bar-macemu.jpg",     tag: "RASPI5 · DSI BAR",     name: "Bar panel on Pi 5",         desc: "A bar-type DSI LCD on Raspberry Pi 5: themed desktop and the xconsole process list beside a classic Mac session running in macemu." },
+      { image: "images/hardware/raspix-bar-mac1984.jpg",    tag: "RASPIX · MAC1984",     name: "Mac1984 on the bar panel",  desc: "raspix on a bar-type panel with the xwm_mac1984 theme: xconsole, finder and the xim_vkey soft keyboard; a mini handheld beside it runs the same desktop." }
     ]
   },
 
