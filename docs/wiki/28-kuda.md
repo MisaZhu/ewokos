@@ -79,6 +79,15 @@ plus stream capture, with honest `NOT_SUPPORTED` degradation on backends
 without a graph path; see the dedicated chapter
 [32 KUDA Graphs](32-kuda-graph.md).
 
+The PTX-JIT exclusion is a **scope decision, not a gap**: KUDA's workload
+is a closed inference operator set, so one offline `kudacc`/`nvcc` compile
+covers every target family in the `kfatbin`, and PTX — NVIDIA's virtual
+ISA — means nothing to the Adreno, V3D and RVV backends. A runtime PTX
+path would only duplicate the offline compiler on-device, adding load-time
+latency and a resident compiler for zero gain. This is not an OS-wide
+stance against JIT: dynamic workloads elsewhere in EwokOS (shaders,
+JavaScript) do compile on-device.
+
 The in-house replacement, kudacc, is well past the starting line (see 28.8
 and [31 kudacc](31-kudacc.md)): on GA10B (Orin Nano) its compiled operator
 set is board-verified bit-exact against an nvcc reference and drives coherent

@@ -75,6 +75,13 @@ CUDA graph **已实现**——完整的 `cuGraph*` driver API 面加流捕获，
 graph 路径的后端诚实返回 `NOT_SUPPORTED` 降级；见专章
 [32 KUDA Graph](32-kuda-graph.zh.md)。
 
+排除 PTX JIT 是**范围决策而非缺项**：KUDA 的工作负载是封闭的推理算子集，
+一次离线 `kudacc`/`nvcc` 编译即以 `kfatbin` 覆盖全部目标家族；而 PTX 作为
+NVIDIA 虚拟 ISA，对 Adreno、V3D 与 RVV 后端毫无意义。运行时 PTX 路径只会
+在设备上重复建设离线编译器，徒增加载延迟与常驻编译器内存而无收益。这也
+不是全 OS 层面对 JIT 的否定：EwokOS 其他层的动态工作负载（着色器、
+JavaScript）仍走 on-device JIT。
+
 自研替代编译器 kudacc 已远超起步阶段（见 28.8 与
 [31 kudacc](31-kudacc.zh.md)）：在 GA10B（Orin Nano）上其编译的算子集已
 对照 nvcc 参考档板级验证逐位一致，并驱动连贯的 LLM 解码约 19 tok/s；
