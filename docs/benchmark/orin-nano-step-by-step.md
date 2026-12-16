@@ -7226,6 +7226,19 @@ correctness fix independent of the mask work, and it is a prerequisite for landi
 **LANDED.** Board-verified: opseq **88 OK / 5 FAIL / 7 SKIP** unchanged, `check-ops` 72 ok / 0 FAIL,
 **repeat 52.70 -> 54.13 (+2.7%)**, **long 48.77 -> 50.00 (+2.5%)**. Delivery container regenerated,
 nv half `df3fc863`. The fix removes false waits, so it is correctness-neutral *and* faster.
+
+**Attribution corrected: barrier collision was NOT the cause.** With the B0 fix in place the
+mask-removal build has **0** `wr == rd` collisions and *still* fails **67 OK / 26 FAIL / 7 SKIP**,
+with throughput 53.57 / 49.44 -- below the B0-fix-only build's 54.13 / 50.00. So the collision fix
+is a real gain on its own but does not rescue the mask removal.
+
+The remaining candidate is the recorded **LSU address-spacing constraint**: an already-scheduled
+load's address register must not be written within 8 slots, because the LSU takes the address later
+than issue and nothing waits on that handshake. Removing the masks rewrites address arithmetic and
+increases address-rewrite proximity (a crude scan counts 299 such sites in the landed build vs 423
+in the mask build). That crude count is **not** a valid criterion -- the landed build has many and
+is correct -- so the constraint must be checked against *reordered* loads specifically, not all
+writes. Mask removal stays reverted; the B0 fix stays landed.
 ## 9. Troubleshooting
 
 ### 9.1 Build
