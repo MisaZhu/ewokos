@@ -6,9 +6,11 @@
 
 #define IPC_NAME_MAX 32
 #define IPC_QUEUE_MAX 64
+#define IPC_TICKET_MAX 16 /* per calling task */
 typedef uint32_t ipc_endpoint_t;
 typedef uint32_t ipc_conn_t;
 typedef uint64_t ipc_reply_t;
+typedef uint64_t ipc_ticket_t;
 
 enum {
     IPC_MSG_SCALAR = 1, IPC_MSG_CALL
@@ -16,7 +18,8 @@ enum {
 enum {
     IPC_MSG_AGAIN = -11, IPC_MSG_INVALID = -2, IPC_MSG_CLOSED = -3,
     IPC_MSG_NOMEM = -4, IPC_MSG_BUSY = -5, IPC_MSG_DENIED = -6,
-    IPC_MSG_LIMIT = -7, IPC_MSG_SELF = -8
+    IPC_MSG_LIMIT = -7, IPC_MSG_SELF = -8,
+    IPC_MSG_TIMEOUT = -9, IPC_MSG_DELIVERED = -10
 };
 
 typedef struct {
@@ -35,10 +38,24 @@ typedef struct {
 enum {
     EWOK_MB_CREATE = 1, EWOK_MB_PUBLISH, EWOK_MB_CONNECT, EWOK_MB_DISCONNECT, EWOK_MB_CLOSE,
     EWOK_MB_SEND, EWOK_MB_TRY_SEND, EWOK_MB_CALL, EWOK_MB_WAIT, EWOK_MB_RECEIVE,
-    EWOK_MB_TRY_RECEIVE, EWOK_MB_REPLY
+    EWOK_MB_TRY_RECEIVE, EWOK_MB_REPLY,
+    EWOK_MB_ASYNC, EWOK_MB_CALL_UNTIL, EWOK_MB_WAIT_UNTIL,
+    EWOK_MB_TRY_WAIT, EWOK_MB_CANCEL, EWOK_MB_REPLY_RECEIVE
 };
 typedef struct {
     ipc_reply_t token;
     ewokos_addr_t value;
 } ipc_msg_result_t;
+
+/* New operations extend the original wire layouts without changing their size.
+ * Deadline is absolute kernel uptime in microseconds, zero means unlimited. */
+typedef struct {
+    ipc_envelope_t env;
+    uint64_t deadline;
+} ipc_submit_t;
+
+typedef struct {
+    ipc_msg_result_t result;
+    uint64_t deadline;
+} ipc_timed_wait_t;
 #endif

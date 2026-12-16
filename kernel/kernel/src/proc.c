@@ -4295,6 +4295,7 @@ int32_t renew_kernel_tic(uint32_t usec, uint64_t fine_cnt, uint32_t fine_hz) {
     renew_priority_counter(usec);
     renew_interrupt_counter(usec);
     renew_ipc_counter(usec);
+    mailbox_tick(_kernel_info.uptime_usec);
     return renew_sleep_counter(usec);	
 }
 

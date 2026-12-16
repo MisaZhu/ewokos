@@ -6,7 +6,8 @@ static int request(uint32_t op, uint32_t handle, void* data) {
     do {
         rc = (int)syscall3(SYS_IPC_MSG, op, handle, (ewokos_addr_t)data);
     } while(rc == IPC_MSG_AGAIN && (op == EWOK_MB_SEND || op == EWOK_MB_CALL ||
-                op == EWOK_MB_RECEIVE || op == EWOK_MB_WAIT));
+                op == EWOK_MB_RECEIVE || op == EWOK_MB_WAIT ||
+                op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_WAIT_UNTIL));
     return rc;
 }
 
@@ -93,4 +94,71 @@ int ipc_try_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env) {
 int ipc_reply_scalar(ipc_reply_t reply, ewokos_addr_t value) {
     ipc_msg_result_t result = {reply, value};
     return request(EWOK_MB_REPLY, 0, &result);
+}
+
+static int submit(uint32_t op, ipc_conn_t conn, const ipc_message_t* msg,
+        uint64_t deadline, ipc_ticket_t* ticket) {
+    if(!msg || !ticket)
+        return IPC_MSG_INVALID;
+    ipc_submit_t req = {.env.msg = *msg, .deadline = deadline};
+    int rc = request(op, conn, &req);
+    if(rc == 0)
+        *ticket = req.env.reply;
+    return rc;
+}
+
+int ipc_call_async_until(ipc_conn_t conn, const ipc_message_t* msg,
+        uint64_t deadline, ipc_ticket_t* ticket) {
+    return submit(EWOK_MB_ASYNC, conn, msg, deadline, ticket);
+}
+
+int ipc_call_async(ipc_conn_t conn, const ipc_message_t* msg, ipc_ticket_t* ticket) {
+    return ipc_call_async_until(conn, msg, 0, ticket);
+}
+
+static int collect(uint32_t op, ipc_ticket_t ticket, ewokos_addr_t* result,
+        uint64_t deadline) {
+    if(!result || !ticket)
+        return IPC_MSG_INVALID;
+    ipc_timed_wait_t req = {.result.token = ticket, .deadline = deadline};
+    int rc = request(op, 0, &req);
+    if(rc == 0)
+        *result = req.result.value;
+    return rc;
+}
+
+int ipc_wait(ipc_ticket_t ticket, ewokos_addr_t* result, uint64_t deadline) {
+    return collect(EWOK_MB_WAIT_UNTIL, ticket, result, deadline);
+}
+
+int ipc_try_wait(ipc_ticket_t ticket, ewokos_addr_t* result) {
+    return collect(EWOK_MB_TRY_WAIT, ticket, result, 0);
+}
+
+int ipc_cancel(ipc_ticket_t ticket) {
+    ipc_msg_result_t req = {ticket, 0};
+    return request(EWOK_MB_CANCEL, 0, &req);
+}
+
+int ipc_call_until(ipc_conn_t conn, const ipc_message_t* msg,
+        uint64_t deadline, ewokos_addr_t* result) {
+    if(!result)
+        return IPC_MSG_INVALID;
+    ipc_ticket_t ticket;
+    int rc = submit(EWOK_MB_CALL_UNTIL, conn, msg, deadline, &ticket);
+    return rc ? rc : ipc_wait(ticket, result, deadline);
+}
+
+int ipc_reply_receive(ipc_endpoint_t endpoint, ipc_reply_t reply,
+        ewokos_addr_t value, ipc_envelope_t* next) {
+    if(!next || !reply)
+        return IPC_MSG_INVALID;
+    ipc_envelope_t env = {.reply = reply, .msg.args = {value}};
+    int rc = request(EWOK_MB_REPLY_RECEIVE, endpoint, &env);
+    /* The reply was committed before parking. Never replay it. */
+    if(rc == IPC_MSG_AGAIN)
+        return ipc_receive(endpoint, next);
+    if(!rc)
+        *next = env;
+    return rc;
 }

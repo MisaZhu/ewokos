@@ -387,10 +387,10 @@ int sum(ewokos_addr_t* result) {
 
 - `ipc_send_scalar()` 等待入队，成功仅代表内核已接收。队列满时 `ipc_try_send()` 返回 `IPC_MSG_AGAIN`。单向消息的回复令牌为零。
 - `ipc_receive()` 等待消息，`ipc_try_receive()` 在空队列上返回 `IPC_MSG_AGAIN`。FIFO 按成功入队顺序排列，多个等待者之间不保证先来先服务。信封中的发送方任务 PID 和 UUID 由内核填写。
-- `ipc_call_scalar()` 入队后只等待该次回复。每个任务同时最多一个同步调用。同一地址空间的同步自调用返回 `IPC_MSG_SELF`。只有实际接收的任务能使用一次性回复令牌。回复可以是任意机器字，错误通过函数返回值报告。
+- `ipc_call_scalar()` 入队后只等待该次回复。它和异步调用共用事务配额。同一地址空间的同步自调用返回 `IPC_MSG_SELF`。只有实际接收的任务能使用一次性回复令牌。回复可以是任意机器字，错误通过函数返回值报告。
 - `ipc_disconnect()` 关闭连接，不撤回已接收的消息。`ipc_endpoint_close()` 丢弃未消费的消息，移除发布名，使旧连接失效。服务进程退出或成功 exec 同样关闭端点。接收线程退出会中止它尚未回复的调用。已提交的回复仍可由调用者取走。
 - 发送任务退出会撤销尚未交付的同步调用，已入队的单向通知保留。若同步请求已经交付，退出不会撤销业务副作用。
-- 阻塞调用没有截止时间。对端存活但不响应时会持续等待。不要持锁跨服务同步调用，也不要在注入的中断、信号或旧式单任务 IPC 回调中使用邮箱，这些上下文返回 `IPC_MSG_BUSY`。
+- 未指定截止时间的阻塞操作可以无限等待。对端存活但不响应时会持续等待。不要持锁跨服务同步调用，也不要在注入的中断、信号或旧式单任务 IPC 回调中使用邮箱，这些上下文返回 `IPC_MSG_BUSY`。
 
 ### 范围与限制
 
@@ -399,5 +399,63 @@ int sum(ewokos_addr_t* result) {
 ### 验证
 
 重新编译用户空间和内核，在 QEMU 的 shell 中执行 `/bin/msgtest`。测试通过时输出 `msgtest: PASS`。它使用真实父子进程，覆盖小容量队列反复回绕、非阻塞空满、句柄归属、重复回复、端点关闭、服务退出和已提交回复的保留。
+
+## 9.12 异步事务、截止时间和合并接收
+
+一个任务可以向同一服务或多个服务发出多笔标量请求。客户端用 `ipc_ticket_t` 收取结果，服务端用信封中的 `ipc_reply_t` 回复。两个值关联同一笔内核事务，但内核分别校验调用任务和实际接收任务。其他线程即使知道票据值也不能代收、取消或回复。
+
+### 同时查询两个服务
+
+```c
+#include <ewoksys/ipc_msg.h>
+#include <ewoksys/kernel_tic.h>
+
+int query_pair(ipc_conn_t a, ipc_conn_t b, ewokos_addr_t values[2]) {
+    uint64_t now;
+    if (kernel_tic(NULL, &now) != 0)
+        return IPC_MSG_INVALID;
+    uint64_t deadline = now + 100000;  /* 两笔请求共用 100 ms */
+    ipc_message_t query = {.opcode = 1};
+    ipc_ticket_t first, second;
+    int rc = ipc_call_async_until(a, &query, deadline, &first);
+    if (rc) return rc;
+    rc = ipc_call_async_until(b, &query, deadline, &second);
+    if (rc) {
+        if (ipc_cancel(first) == IPC_MSG_BUSY)
+            ipc_try_wait(first, &values[0]);
+        return rc;
+    }
+    int rb = ipc_wait(second, &values[1], deadline);
+    int ra = ipc_wait(first, &values[0], deadline);
+    return ra ? ra : rb;
+}
+```
+
+- `ipc_call_async(conn, &msg, &ticket)` 和 `ipc_call_async_until()` 只尝试入队一次。队列满返回 `IPC_MSG_AGAIN`，没有创建票据。成功后按票据收取结果。重新提交会产生新请求，应用层应自行处理业务去重。
+- `ipc_call_until(conn, &msg, deadline, &value)` 在队列满时阻塞，等待入队和等待回复共用一个绝对截止时间。入队后，唤醒重试只查询原事务。超过截止时间的排队请求不会再投递。
+- 所有截止时间都是 `kernel_tic(NULL, &now)` 返回的启动后微秒数，0 表示无限期。内核按时钟 tick 判定到期，实际恢复执行还受调度延迟影响。已提交的回复优先保留，即使客户端在截止时间后才取回。
+- `ipc_wait(ticket, &value, deadline)` 可以缩短事务的剩余期限。超时会终止事务并消费票据。只想检查进度时用 `ipc_try_wait()`，返回 `IPC_MSG_AGAIN` 时票据仍有效。
+- 每个任务最多持有 16 笔事务，全系统最多 512 笔，达到上限返回 `IPC_MSG_LIMIT`。已完成或已超时但尚未收取的结果也占配额。调用任务退出时内核清理剩余事务。
+
+### 取消与迟到回复
+
+| `ipc_cancel(ticket)` 返回值 | 含义 |
+|---|---|
+| 0 | 已从 FIFO 撤回，其他消息顺序不变 |
+| `IPC_MSG_DELIVERED` | 已经交付，服务端可能仍在执行。内核放弃回复，业务副作用仍可能发生 |
+| `IPC_MSG_BUSY` | 回复已提交，仍须取回结果 |
+| `IPC_MSG_TIMEOUT` | 事务已超时，本次调用消费超时结果 |
+| `IPC_MSG_CLOSED` | 票据已失效或对端已经关闭 |
+| `IPC_MSG_DENIED` | 票据属于其他任务 |
+
+服务端对已取消、超时或已回复的令牌再次回复会得到 `IPC_MSG_CLOSED`。超时不说明操作一定没有执行。外部写入等操作应使用业务请求号确认结果。
+
+### 合并回复与接收
+
+`ipc_reply_receive(ep, current.reply, value, &next)` 在同一次系统调用内提交回复并接收下一条消息。若队列为空，内核先登记等待，再提交回复。唤醒后用户库只重试接收，避免重复回复。若登记等待时内存不足，原回复令牌仍有效。若等待期间端点被关闭，接收可能失败，先前提交的回复仍有效。遇到失效的旧令牌，服务端应改用 `ipc_receive()` 继续接收。
+
+### 与现有驱动的关系
+
+`/bin/msgtest` 中的双端点测试模拟同一调度线程同时访问快慢两个服务，验证快服务的回复可独立收取，以及关闭慢服务时未交付和已交付请求都能结束。真实 `vfsd/driver_async.c` 的目录查询还要传递 `fsinfo_t` 和变长目录列表，仍沿用原有 `proto_t` 协议。迁移这条路径需要先约定数据缓冲区和所有权。
 
 下一章：沿着 `sdfsd` 的路径往下看——SD 卡与文件系统是怎么实现的。
