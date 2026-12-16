@@ -157,25 +157,27 @@
   .lightbox .close:hover { background: rgba(255, 255, 255, .12); }
 
   /* ---------- board cards ---------- */
-  .boards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 22px; margin-top: 30px; }
+  .boards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 16px; margin-top: 30px; }
   .board {
     background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
-    padding: 22px 24px 24px; display: flex; flex-direction: column;
+    padding: 20px 20px 22px; display: flex; flex-direction: column;
     opacity: 0; transform: translateY(10px); animation: rise .55s ease forwards;
   }
   @keyframes rise { to { opacity: 1; transform: none; } }
   .board .top { display: flex; justify-content: space-between; align-items: baseline; }
   .board .idx { color: var(--faint); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .board .tag { color: var(--faint); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; }
-  .board h2 { font-size: 23px; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; margin: 12px 0; min-height: 55px; }
-  .board .specs { color: var(--muted); font-size: 14px; line-height: 1.55; min-height: 44px; }
-  .board .photo { height: 210px; display: flex; align-items: center; justify-content: center; margin: 10px 0 6px; }
+  .board h2 { font-size: 21px; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; margin: 12px 0; min-height: 51px; }
+  .board .specs { color: var(--muted); font-size: 13.5px; line-height: 1.55; min-height: 42px; }
+  .board .photo { height: 175px; display: flex; align-items: center; justify-content: center; margin: 10px 0 6px; }
   .board .photo img { max-width: 100%; max-height: 100%; object-fit: contain; }
   .layer { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
   .layer .lbl { font-size: 11.5px; font-weight: 600; letter-spacing: .1em; color: var(--faint); margin-bottom: 7px; }
-  .layer .val { display: flex; align-items: center; gap: 9px; font-size: 14.5px; font-weight: 700; }
+  .layer .val { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 700; }
   .layer .val.off { color: var(--faint); font-weight: 500; }
-  .layer .measured { font-size: 13.5px; color: var(--muted); line-height: 1.55; }
+  .layer .measured { font-size: 13px; color: var(--muted); line-height: 1.55; }
+  .board .layer:last-child { margin-top: auto; padding-top: 12px; }
+  .board .layer:nth-last-child(2) { margin-bottom: 12px; }
 
   /* ---------- section headings ---------- */
   .sechead { display: flex; align-items: baseline; gap: 16px; margin: 44px 0 18px; flex-wrap: wrap; }
@@ -218,7 +220,7 @@
   .progress .phead { display: flex; align-items: baseline; gap: 20px; margin-bottom: 18px; flex-wrap: wrap; }
   .progress .phead b { font-size: 13px; font-weight: 700; letter-spacing: .18em; color: var(--muted); }
   .progress .phead span { font-size: 13.5px; color: var(--faint); }
-  .pitems { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; }
+  .pitems { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px; }
   .pitem { display: flex; gap: 16px; align-items: flex-start; }
   .pitem .thumb {
     width: 118px; height: 88px; flex-shrink: 0; background: var(--card);
@@ -441,8 +443,19 @@
 
   /* ----- view: kuda platform map ----- */
   function renderKuda() {
-    var bspCount = D.boards.length;
-    var backendCount = D.boards.filter(function (b) { return b.kudacc.supported; }).length;
+    /* boards may share a BSP/backend (Orin NX rides Orin Nano's GA10B + nv);
+       count distinct implementations, fall back to per-board when untagged. */
+    function distinct(field, fallback) {
+      var seen = {}, n = 0;
+      D.boards.forEach(function (b, i) {
+        var id = b[field] !== undefined ? b[field] : ("board-" + i);
+        if (id !== null && !seen[id]) { seen[id] = 1; n++; }
+      });
+      return n || fallback;
+    }
+    var bspCount = distinct("bsp", D.boards.length);
+    var backendCount = distinct("backend",
+      D.boards.filter(function (b) { return b.kudacc.supported; }).length);
     app.appendChild(headerBlock(D.header, true));
 
     var boards = el('<section class="boards"></section>');

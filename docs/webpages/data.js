@@ -35,9 +35,9 @@ window.KUDA_MAP = {
         view: "kuda",
         kicker: "ENTRY 02 · GPU COMPUTE",
         name: "KUDA / kudacc Platform Map",
-        desc: "One CUDA source, five real boards: the driver-level runtime, the retargetable compiler with four backends, the build/load path and the toolset on top.",
+        desc: "One CUDA source, six real boards: the driver-level runtime, the retargetable compiler with four backends, the build/load path and the toolset on top.",
         image: "images/raspi5.png",
-        foot: "5 BSPs · 4 backends · measured on board"
+        foot: "6 boards · 5 BSPs · 4 backends"
       },
       {
         view: "hardware",
@@ -87,30 +87,44 @@ window.KUDA_MAP = {
 
   header: {
     eyebrow: ["EWOKOS", "KUDA RUNTIME", "KUDACC COMPILER"],
-    title: "One CUDA source, five real boards",
+    title: "One CUDA source, six real boards",
     lines: [
-      "kuda is the driver-level runtime that already covers five shipped boards.",
-      "kudacc is the vendor-independent, retargetable compiler whose four backends land on four of them."
+      "kuda is the driver-level runtime that already covers six shipped boards on five BSPs.",
+      "kudacc is the vendor-independent, retargetable compiler whose four backends land on five of them."
     ],
     legend: { yes: "supported", no: "not applicable / outside this layer" }
   },
 
-  /* supported:false renders the hollow dot + muted style (see A210 kudacc) */
+  /* supported:false renders the hollow dot + muted style (see A210 kudacc).
+     bsp/backend name the underlying implementation; the header counters count
+     distinct ids, so boards sharing a BSP/backend (Orin NX) don't inflate them. */
   boards: [
     {
       name: "NVIDIA Jetson Orin Nano",
       tag: "GPU · CUDA",
       specs: ["Tegra234 · GA10B (Ampere)", "8 GB LPDDR5 · 6-core A78AE"],
       image: "images/orin-nano.png",
+      bsp: "ga10b", backend: "nv",
       kuda:   { supported: true, text: "BSP: GA10B CUDA command channel" },
       kudacc: { supported: true, text: "backend nv -> sm_87 cubin" },
       measured: "~19 tok/s end-to-end Llama decode; bit-identical to the nvcc reference."
+    },
+    {
+      name: "NVIDIA Jetson Orin NX",
+      tag: "GPU · CUDA",
+      specs: ["Tegra234 · GA10B (Ampere)", "16 GB · 8-core A78AE · HDMI"],
+      image: "images/orin-nx.png",
+      bsp: "ga10b", backend: "nv",
+      kuda:   { supported: true, text: "BSP: GA10B, shared with Orin Nano" },
+      kudacc: { supported: true, text: "backend nv -> sm_87 cubin" },
+      measured: "On-board bring-up complete; runs orin.nano's GA10B and kuda libraries unchanged."
     },
     {
       name: "Radxa Dragon Q8B",
       tag: "GPU · MOBILE",
       specs: ["Snapdragon 8cx Gen 3 (SC8280XP)", "Adreno 690 · Hexagon NPU · UEFI"],
       image: "images/q8b.png",
+      bsp: "adreno690", backend: "qc",
       kuda:   { supported: true, text: "BSP: Adreno 690 batch submit" },
       kudacc: { supported: true, text: "backend qc -> ops.q8b" },
       measured: "Llama-3.2-1B Q4_K_M ~50 tok/s; Qwen3-4B ~15.6 tok/s."
@@ -120,6 +134,7 @@ window.KUDA_MAP = {
       tag: "GPU · EMBEDDED",
       specs: ["BCM2712 · 4-core A76 · V3D 7.1", "VideoCore VII · LPDDR4X"],
       image: "images/raspi5.png",
+      bsp: "v3d71", backend: "v3d",
       kuda:   { supported: true, text: "BSP: V3D 7.1 (KVD7, 39 kernels)" },
       kudacc: { supported: true, text: "backend v3d -> ops.v3d" },
       measured: "selftest 504 PASS / 0 FAIL; prefill 23.33, decode 15.5 tok/s."
@@ -129,6 +144,7 @@ window.KUDA_MAP = {
       tag: "NO GPU · RISC-V",
       specs: ["8-core A100 (RV64GCV) · RVV 1.0", "IME2 matrix engine"],
       image: "images/k3.png",
+      bsp: "rvv-ime2", backend: "rv",
       kuda:   { supported: true, text: "BSP: RVV + IME2" },
       kudacc: { supported: true, text: "backend rv -> .rvk (zero-reloc)" },
       measured: "QEMU-validated built-ins + 57 custom CUDA kernels; runs on-board."
@@ -138,6 +154,7 @@ window.KUDA_MAP = {
       tag: "NO GPU · RISC-V",
       specs: ["XuanTie C920 / C908 · RVV 1.0", "TORQ-Tile tensor engine"],
       image: "images/a210.png",
+      bsp: "torq-tile", backend: null,
       kuda:   { supported: true, text: "BSP: TORQ-Tile bound ops" },
       kudacc: { supported: false, text: "not one of the four backends" },
       measured: "Quantized ops bound directly; no kudacc artifact involved."
@@ -151,7 +168,7 @@ window.KUDA_MAP = {
       { name: ".cu source", desc: "one translation unit",              foot: "platform-neutral" },
       { name: "kudacc",     desc: "front-end · mid-end · four backends", foot: "nv / qc / v3d / rv", accent: true },
       { name: "kfatbin",    desc: "sm_87 | ops.q8b | ops.v3d | .rvk",    foot: "four image types, one file" },
-      { name: "libkuda",    desc: "selects and loads by arch",           foot: "one API across five boards", accent: true },
+      { name: "libkuda",    desc: "selects and loads by arch",           foot: "one API across six boards", accent: true },
       { name: "boards",     desc: "same calls, no recompile",            foot: "source unchanged" }
     ]
   },
@@ -178,12 +195,6 @@ window.KUDA_MAP = {
         image: "images/dgx-spark.png",
         specs: "GB10 Grace Blackwell · 6144 CUDA cores",
         desc: "BSP bring-up about to start; a kuda target, not yet implemented."
-      },
-      {
-        name: "Jetson Orin NX 16GB", status: "in-tree", statusLabel: "in tree",
-        image: "images/orin-nx.png",
-        specs: "8x A78AE · HDMI carrier board",
-        desc: "Reuses orin.nano's GA10B and kuda libraries unchanged."
       },
       {
         name: "AMD Ryzen AI Max+ 395", status: "not-started", statusLabel: "not started",
