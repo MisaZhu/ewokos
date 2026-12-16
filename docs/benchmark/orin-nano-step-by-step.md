@@ -6859,6 +6859,48 @@ counts, divergence, or sector-level DRAM traffic -- because the static side is e
 board exposes a PMU (`ga10b: PMU` in the serial log); reading actual counters is the direct way to
 find where the cycles go instead of proposing another static proxy.
 
+### 8.106 Per-kernel timing is not measurable on this stack; the divergence masks are real values (2026-12-16)
+
+Two attempts to get a trustworthy *dynamic* per-kernel number, both failed for reasons worth
+recording so the next person does not rebuild them.
+
+**opseq timing mode (built, deployed, measured, reverted).** Added a mode that launches each case
+N times back-to-back and syncs once, then alternates A/B over three rounds taking the best per
+side. It does not work here: the reported us/launch clusters at ~60, ~105, ~120, ~200 regardless
+of kernel, and `q4k_row`, `q4k_row_s32`, `q4k_row_s10` -- different shapes -- all read A~105.9 /
+B~73.3 while `q4k_row_k512` and `q4k_row_s63` read A~64 / B~114. Ratios span 0.04x to 25x, and
+`fence_probe` (trivial) reads 1.94x. **The per-launch IPC/doorbell floor on this stack is tens of
+microseconds and swamps the kernel**, so neither increasing reps nor interleaving recovers a
+kernel-level signal. Reverted; the board's opseq binary was restored to the committed one.
+
+**Consequence for method:** the only trustworthy signal on this platform is **end-to-end llm
+throughput** (stable to ~0.4% across repeats). `--prof` is noisy and sync-distorted; opseq timing
+is floor-dominated. Every hypothesis must therefore be paid for with an end-to-end A/B, and no
+per-kernel attribution should be treated as decisive.
+
+**A serial-log trap:** the bb serial cache **rotated mid-run** (19964 B after the run). A script
+that captures a byte offset before launching and then does `tail -c +off+1` afterwards reads past
+EOF and reports nothing, even though the run succeeded. The wait loop's
+`[ off -gt size ] && off=0` guard hides this during the wait but not in the final read. Read the
+log by content, not by a pre-captured offset, when a run may outlive the log.
+
+**The divergence-mask hypothesis is falsified.** `q4k_ffn_an` has 94 SEL against nvcc's 0, each
+`ISETP` (13 cycles) followed by `SEL Rm, RZ, 0xffffffff, P0`. Skipping the SEL when the compare's
+value is only an if/branch condition looked like the recorded "+17% from removing fixed-latency
+triples" lever. Implemented via a use-scan (`nir_src_is_if` / `nir_src_use_instr`, jumping
+`nir_jump_goto_if`): the product came out **byte-identical**, i.e. the condition is never
+branch-only. The masks are genuine values -- they feed `LOP3` to combine nested divergence masks:
+
+```
+ISETP.EQ P0, |R18|, RZ   ; SEL R21, RZ, -1, P0
+ISETP.LT P0, |R19|, 0x8  ; SEL R22, RZ, -1, P0
+LOP3 R24, R21, R22, RZ   ; mask1 & mask2
+```
+
+So removing them requires replacing the *mask arithmetic* with nested predicates (`nv_isetp`
+already takes `NV_SET_AND` and a predicate operand) or hardware convergence -- a codegen redesign,
+not a peephole. Reverted as inert.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
