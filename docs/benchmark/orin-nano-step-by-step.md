@@ -7222,6 +7222,10 @@ the latent race over the edge.
 **Fix:** rotate the write barrier over B1..B5 only, leaving B0 for the address read. This is a
 correctness fix independent of the mask work, and it is a prerequisite for landing the mask removal.
 
+
+**LANDED.** Board-verified: opseq **88 OK / 5 FAIL / 7 SKIP** unchanged, `check-ops` 72 ok / 0 FAIL,
+**repeat 52.70 -> 54.13 (+2.7%)**, **long 48.77 -> 50.00 (+2.5%)**. Delivery container regenerated,
+nv half `df3fc863`. The fix removes false waits, so it is correctness-neutral *and* faster.
 ## 9. Troubleshooting
 
 ### 9.1 Build
