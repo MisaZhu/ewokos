@@ -7239,6 +7239,88 @@ increases address-rewrite proximity (a crude scan counts 299 such sites in the l
 in the mask build). That crude count is **not** a valid criterion -- the landed build has many and
 is correct -- so the constraint must be checked against *reordered* loads specifically, not all
 writes. Mask removal stays reverted; the B0 fix stays landed.
+
+### 8.113 A value-select address proofs as unaligned, so every uint4 load splits into four LDG.32 (2026-12-16)
+
+The mask removal of §8.111 attacked the wrong term. The `& ~3` mask is not what blocks wide loads;
+the blocker is that the alignment proof returns 0 for a **value-select**.
+
+The evidence is a pair of identical loads in `q4k_gemv3r`'s lowered NIR. In the arm whose address is
+a plain expression the load is already vector:
+
+```
+32x4  %1323 = @load_ssbo (%4 (0x2), %1322) (align_mul=16, ...)
+```
+
+In the sibling arm the same uint4 header load is four scalar loads, because its address is a select:
+
+```
+32  %1331 = b32csel %1328, %1330, %0 (0x0)
+32  %1333 = iand %1331, %1332 (0xfffffffc)
+32  %1334 = @load_ssbo (%22 (0x6), %1333) (align_mul=4, ...)   /* +4, +8, +12 follow */
+```
+
+The CUDA ternary on a pointer leaves the address a SEL, and `off_align_bits` had no case for it, so
+`off_align16` failed and `merge_word_loads` skipped the whole group. Three changes follow:
+
+1. `off_align_bits` handles `bcsel`/`b32csel` as the **min of the two value arms**. Sound: a select is
+   exactly as aligned as its weaker arm, and a constant-zero arm proofs as 32.
+2. `merge_word_loads` was quad-only, so the `T4_PAIR` uint2 weight loads were never candidates. It now
+   tries width 4 then width 2, mirroring `merge_shared_loads`, which already did both.
+3. A merged load arrives as a vector plus one `mov` per channel, and each of those movs was emitted as
+   a real MOV -- buying back the saving. `group_mov_alias` reuses the IMMA group's leader/slot mapping:
+   a scalar mov that re-reads a live component is mapped onto the source's register run, the source's
+   live range is extended over the mov's uses so the allocator cannot rehand the register, and the copy
+   is not emitted. Copy chains flatten in one walk by following an already-collapsed rename.
+
+Measured on the `q4k_gemv3r` super-block loop (one iteration, 8 IMMA):
+
+| product | ins | LDG | MOV | BRA | SEL |
+|---|---|---|---|---|---|
+| baseline `df3fc863` | 853 | 78 | 179 | 32 | 54 |
+| this change `3a23af31` | **791** | **40** | **155** | 32 | 54 |
+
+Whole-kernel LDG counts: `q4k_gemv3r` 144 -> 106, `q6k_gemv3r` 242 -> 178, `q4q6k_gemv3r_rope`
+268 -> 218, `q4k_gemv3r_rope` 180 -> 140, `q6k_gemvr` 72 -> 56. `num_gprs` is unchanged on every
+kernel except `q4k_gemv3r_rope` (104 -> 112, still two blocks per SM at block=256).
+
+**LANDED.** Board-verified: opseq **88 OK / 5 FAIL / 7 SKIP** unchanged, `check-ops` green
+(coverage 36/36, kcaps PASSED, nv/qc/v3d all validated), and all five end-to-end cases:
+
+| case | baseline `df3fc863` | this change `3a23af31` | delta |
+|---|---|---|---|
+| prose | 52.78 | **55.45** | +5.1% |
+| counting | 53.21 | **55.97** | +5.2% |
+| repeat | 54.13 | **55.43** | +2.4% |
+| long | 50.00 | **51.08** | +2.2% |
+| dialog | text same | **text same** | -- |
+
+Removing the now-unused `off_align16` helper leaves the product md5 byte-identical, confirming the
+gain comes from the three changes and nothing else. Delivery container regenerated: nv half
+`3a23af31`, qc half `cf777d39`.
+
+**Reverted experiment: constant value-set folding.** The matrix index is a `b32csel` tree over the
+constants 0/1/2, so the `>= 3` fallback arm of every load-site binding switch is provably dead.
+Folding an integer bounds test whose operand's exact value set is known crashes the backend
+(`def_const(NULL)` during emission), with or without `nir_opt_dead_cf` in the second opt loop and
+with equality tests excluded. Reverted; the product md5 returns byte-identically to `3a23af31`.
+The dead arm is real and worth removing, but the fold needs the NULL-def root cause found first.
+
+Two measurement traps cost time here and are worth recording. `dump_sass.py` prints a branch target
+as `idx + 1 + rel/4`, i.e. an **instruction index**, not a byte address; dividing it by 16 again
+produces loop bodies that contain no loads at all. And after stripping the address column the
+mnemonic *starts* the field, so matching `" LDG"` against the remainder silently matches nothing.
+Both yielded plausible-looking but empty loop statistics before being caught.
+
+**Next lever, now quantified.** The three-matrix `W` select is computed in the row-group loop, outside
+the super-block loop, but the codegen re-materialises the binding switch at *every* load site. The
+super-block loop therefore carries four copies of each load block -- 40 static LDG for roughly 10
+executed -- plus 32 BRA and about 96 phi MOVs per iteration. Only one arm executes, so the cost is
+branches, copies and I-cache, not extra memory traffic. Removing it needs loop unswitching (NIR has
+`nir_cf_list_clone_and_reinsert` from the unroll pass) or a runtime SSBO-base select; triplicating the
+loop in the operator source would exceed the 16384-instruction assembler limit on
+`q4q6k_gemv3r_rope`.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
