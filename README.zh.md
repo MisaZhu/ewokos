@@ -281,6 +281,8 @@ ewokos/
 
 要端到端复现板卡实测数字（构建 → 制作 SD 卡 → 上板启动 → 跑模型 → 对照预期结果），请按手把手跑分指南操作：[Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)、[Orin Nano（GA10B）LLM 跑分](docs/benchmark/orin-nano-step-by-step.zh.md) 与 [raspi5（VideoCore VII，V3D 7.1）KUDA 跑分](docs/benchmark/raspi5-kuda-step-by-step.zh.md)。
 
+**平台全景封面页：**[`docs/kuda-map/`](docs/kuda-map/index.html) 是上述 kuda/kudacc 故事的数据驱动封面页 —— 五张板卡卡片、编译/加载管线、工具集与进行中列表全部在加载时从单一可编辑的 [`data.js`](docs/kuda-map/data.js) 动态渲染（不是一张定死的大图），在线时还会实时显示 GitHub 仓库状态；更新全景图只需改这一个数据文件。通过 GitHub Pages 发布的方式：在仓库 **Settings → Pages → Build and deployment → Deploy from a branch** 中选择 `master` 分支的 `/docs` 目录，页面即发布到 `https://misazhu.github.io/ewokos/kuda-map/`。本地预览可运行 `python3 -m http.server -d docs/kuda-map` 后打开 `http://localhost:8000`。
+
 #### PyTorch（`projects/PyTorch`）—— KUDA 上的 torch 兼容推理
 
 **重大节点：** 推理优先的 PyTorch 兼容 `torch` 子集跑在 CPython 3.12 移植上：`libtorch.a` C 核心（tensor 生命周期/视图、CPU 算子、KUDA 胶水、算子→kernel dispatch）、静态 `_torch` CPython builtin，以及带 `nn.Module`、`state_dict` 与 npz `save`/`load` 的纯 Python `torch`/`torch.nn`/`torch.nn.functional` 包。算子经 KUDA dispatch —— 与端侧 LLM decode 背后是同一族算子 —— 覆盖集之外显式回退 CPU；无 autograd，float32/int64 计算外加仅权重的 Q4_K/Q6_K 量化 blob。经 83 断言 C 自测、23 用例 guest unittest 套件（`/data/test/pytorch`）与固定权重 MLP demo 在 `cpu` 与 `kuda` 双设备 PASS 验证。见 wiki 章节 [29 KUDA 上的 PyTorch](docs/wiki/29-pytorch.zh.md) 与 `projects/PyTorch/README.md`。

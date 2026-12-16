@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>kuda / kudacc platform map — EwokOS</title>
+<meta name="description" content="One CUDA source, five real boards. kuda runtime and kudacc compiler platform map for EwokOS.">
+<style>
+  :root {
+    --bg: #faf9f5;
+    --card: #ffffff;
+    --ink: #1c1917;
+    --muted: #78716c;
+    --faint: #a8a29e;
+    --line: #e7e5e0;
+    --accent: #0e7c6b;
+    --accent-soft: #f0f7f4;
+    --accent-line: #bcd9cf;
+    --amber: #b45309;
+    --radius: 14px;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Helvetica Neue", Helvetica, Arial, "PingFang SC", sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  .page { max-width: 1840px; margin: 0 auto; padding: 56px 48px 40px; }
+
+  /* ---------- header ---------- */
+  .eyebrow {
+    font-size: 13px; font-weight: 700; letter-spacing: .12em;
+    color: var(--muted); text-transform: uppercase;
+  }
+  .eyebrow .x { color: var(--faint); font-weight: 400; padding: 0 6px; }
+  .eyebrow .dotsep { color: var(--faint); padding: 0 10px; }
+  .headrow { display: flex; align-items: flex-start; gap: 32px; }
+  .headmain { flex: 1; min-width: 0; }
+  h1 {
+    font-size: 46px; font-weight: 800; letter-spacing: -.02em;
+    line-height: 1.12; margin: 14px 0 12px;
+  }
+  .sub { color: var(--muted); font-size: 17px; }
+  .legend { display: flex; gap: 22px; margin-top: 14px; font-size: 13.5px; color: var(--muted); align-items: center; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .stats { display: flex; gap: 40px; padding-top: 18px; flex-shrink: 0; }
+  .stat { text-align: center; }
+  .stat b { display: block; font-size: 40px; font-weight: 800; color: var(--accent); line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stat i { font-style: normal; font-size: 13.5px; color: var(--muted); }
+  .livechip {
+    margin-top: 14px; display: none; align-items: center; gap: 8px;
+    font-size: 12.5px; color: var(--muted);
+    border: 1px solid var(--line); background: var(--card);
+    border-radius: 999px; padding: 5px 12px; white-space: nowrap;
+  }
+  .livechip.on { display: inline-flex; }
+  .livechip .pulse {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+    animation: pulse 2.4s ease-in-out infinite;
+  }
+  .livechip a { color: var(--accent); text-decoration: none; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+  /* ---------- dots ---------- */
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+  .dot.no { background: transparent; border: 1.5px solid var(--faint); width: 8px; height: 8px; }
+
+  /* ---------- board cards ---------- */
+  .boards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 22px; margin-top: 30px; }
+  .board {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 22px 24px 24px; display: flex; flex-direction: column;
+    opacity: 0; transform: translateY(10px);
+    animation: rise .55s ease forwards;
+  }
+  @keyframes rise { to { opacity: 1; transform: none; } }
+  .board .top { display: flex; justify-content: space-between; align-items: baseline; }
+  .board .idx { color: var(--faint); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .board .tag { color: var(--faint); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; }
+  .board h2 { font-size: 23px; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; margin: 12px 0 12px; min-height: 55px; }
+  .board .specs { color: var(--muted); font-size: 14px; line-height: 1.55; min-height: 44px; }
+  .board .photo { height: 210px; display: flex; align-items: center; justify-content: center; margin: 10px 0 6px; }
+  .board .photo img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .layer { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+  .layer .lbl { font-size: 11.5px; font-weight: 600; letter-spacing: .1em; color: var(--faint); margin-bottom: 7px; }
+  .layer .val { display: flex; align-items: center; gap: 9px; font-size: 14.5px; font-weight: 700; }
+  .layer .val.off { color: var(--faint); font-weight: 500; }
+  .layer .measured { font-size: 13.5px; color: var(--muted); line-height: 1.55; }
+
+  /* ---------- section headings ---------- */
+  .sechead { display: flex; align-items: baseline; gap: 16px; margin: 44px 0 18px; flex-wrap: wrap; }
+  .sechead h3 { font-size: 21px; font-weight: 800; letter-spacing: -.01em; }
+  .sechead .hint { color: var(--faint); font-size: 14px; }
+
+  /* ---------- pipeline ---------- */
+  .pipe { display: flex; align-items: stretch; gap: 0; }
+  .step {
+    flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px 22px; min-width: 0;
+  }
+  .step.accent { background: var(--accent-soft); border-color: var(--accent-line); }
+  .step b { display: block; font-size: 19px; font-weight: 800; }
+  .step.accent b { color: var(--accent); }
+  .step .d { font-size: 13.5px; color: var(--ink); margin-top: 5px; }
+  .step .f { font-size: 12.5px; color: var(--faint); margin-top: 7px; }
+  .arrow { display: flex; align-items: center; padding: 0 10px; flex-shrink: 0; }
+  .arrow svg { display: block; }
+  .arrow line { stroke: var(--faint); stroke-width: 1.6; stroke-dasharray: 4 4; animation: flow 1.2s linear infinite; }
+  .arrow polygon { fill: var(--faint); }
+  @keyframes flow { to { stroke-dashoffset: -8; } }
+
+  /* ---------- toolset ---------- */
+  .tools { display: grid; grid-template-columns: repeat(5, 1fr); gap: 22px; }
+  .tool {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 20px 24px; display: flex; flex-direction: column;
+  }
+  .tool .path { font-size: 12.5px; color: var(--faint); }
+  .tool b { font-size: 21px; font-weight: 800; color: var(--accent); margin: 6px 0 10px; }
+  .tool .d { font-size: 14px; color: var(--muted); line-height: 1.55; flex: 1; }
+  .tool .f { font-size: 12.5px; color: var(--faint); margin-top: 16px; }
+
+  /* ---------- in progress ---------- */
+  .progress {
+    margin-top: 44px; background: #f5f4ef; border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 24px 28px 20px;
+  }
+  .progress .phead { display: flex; align-items: baseline; gap: 20px; margin-bottom: 18px; flex-wrap: wrap; }
+  .progress .phead b { font-size: 13px; font-weight: 700; letter-spacing: .18em; color: var(--muted); }
+  .progress .phead span { font-size: 13.5px; color: var(--faint); }
+  .pitems { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; }
+  .pitem { display: flex; gap: 16px; align-items: flex-start; }
+  .pitem .thumb {
+    width: 118px; height: 88px; flex-shrink: 0; background: var(--card);
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .pitem .thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .pitem h4 { font-size: 16px; font-weight: 800; display: inline; }
+  .chip {
+    display: inline-block; vertical-align: 2px; margin-left: 8px;
+    font-size: 11px; font-weight: 600; letter-spacing: .04em;
+    border-radius: 999px; padding: 2px 9px;
+  }
+  .chip.starting    { color: var(--amber);  background: #fdf3e3; border: 1px solid #f0dcb8; }
+  .chip.in-tree     { color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-line); }
+  .chip.not-started { color: var(--muted);  background: #efede8; border: 1px solid var(--line); }
+  .pitem .ps { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .pitem .pd { font-size: 13px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+  .pfoot { font-size: 12.5px; color: var(--faint); margin-top: 18px; }
+
+  /* ---------- notes & footer ---------- */
+  .notes { margin-top: 34px; }
+  .notes p { font-size: 14px; color: var(--muted); line-height: 1.7; }
+  footer {
+    margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--line);
+    display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap;
+    font-size: 13px; color: var(--faint);
+  }
+  footer a { color: var(--muted); text-decoration: none; }
+  footer a:hover { color: var(--accent); }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 1500px) {
+    .boards, .tools { grid-template-columns: repeat(3, 1fr); }
+    .pipe { flex-wrap: wrap; gap: 12px; }
+    .arrow { display: none; }
+    .step { flex: 1 1 30%; }
+  }
+  @media (max-width: 1000px) {
+    .page { padding: 36px 22px; }
+    h1 { font-size: 34px; }
+    .boards, .tools { grid-template-columns: repeat(2, 1fr); }
+    .pitems { grid-template-columns: 1fr; }
+    .headrow { flex-direction: column; }
+    .stats { padding-top: 0; }
+    .board h2, .board .specs { min-height: 0; }
+  }
+  @media (max-width: 620px) {
+    .boards, .tools { grid-template-columns: 1fr; }
+    .step { flex: 1 1 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .board { animation: none; opacity: 1; transform: none; }
+    .arrow line, .livechip .pulse { animation: none; }
+  }
+</style>
+</head>
+<body>
+<div class="page" id="app"></div>
+
+<script src="data.js"></script>
+<script>
+(function () {
+  "use strict";
+  var D = window.KUDA_MAP;
+  if (!D) { document.getElementById("app").textContent = "data.js missing"; return; }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+  function el(html) {
+    var t = document.createElement("template");
+    t.innerHTML = html.trim();
+    return t.content.firstChild;
+  }
+  function dot(supported) {
+    return '<span class="dot' + (supported ? "" : " no") + '"></span>';
+  }
+
+  var app = document.getElementById("app");
+
+  /* ----- header (stats derived from data) ----- */
+  var bspCount = D.boards.length;
+  var backendCount = D.boards.filter(function (b) { return b.kudacc.supported; }).length;
+  var eyebrow = D.header.eyebrow.map(esc).join('<span class="dotsep">·</span>');
+  // insert the multiplication sign between the last two eyebrow items
+  eyebrow = eyebrow.replace(/<span class="dotsep">·<\/span>(?=[^<]*$)/, '<span class="x">×</span>');
+
+  app.appendChild(el(
+    '<header>' +
+      '<div class="eyebrow">' + eyebrow + '</div>' +
+      '<div class="headrow">' +
+        '<div class="headmain">' +
+          '<h1>' + esc(D.header.title) + '</h1>' +
+          D.header.lines.map(function (l) { return '<p class="sub">' + esc(l) + '</p>'; }).join("") +
+          '<div class="legend">' +
+            '<span>' + dot(true) + esc(D.header.legend.yes) + '</span>' +
+            '<span>' + dot(false) + esc(D.header.legend.no) + '</span>' +
+          '</div>' +
+        '</div>' +
+        '<div class="stats">' +
+          '<div class="stat"><b id="stat-bsp">0</b><i>BSPs</i></div>' +
+          '<div class="stat"><b id="stat-backend">0</b><i>backends</i></div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="livechip" id="livechip"><span class="pulse"></span><span id="livetext"></span></div>' +
+    '</header>'
+  ));
+
+  /* ----- board cards ----- */
+  var boards = el('<section class="boards"></section>');
+  D.boards.forEach(function (b, i) {
+    var card = el(
+      '<article class="board" style="animation-delay:' + (i * 90) + 'ms">' +
+        '<div class="top"><span class="idx">' + String(i + 1).padStart(2, "0") + '</span>' +
+        '<span class="tag">' + esc(b.tag) + '</span></div>' +
+        '<h2>' + esc(b.name) + '</h2>' +
+        '<div class="specs">' + b.specs.map(esc).join("<br>") + '</div>' +
+        '<div class="photo"><img src="' + esc(b.image) + '" alt="' + esc(b.name) + '" loading="lazy"></div>' +
+        '<div class="layer"><div class="lbl">KUDA</div>' +
+          '<div class="val' + (b.kuda.supported ? "" : " off") + '">' + dot(b.kuda.supported) + esc(b.kuda.text) + '</div></div>' +
+        '<div class="layer"><div class="lbl">KUDACC</div>' +
+          '<div class="val' + (b.kudacc.supported ? "" : " off") + '">' + dot(b.kudacc.supported) + esc(b.kudacc.text) + '</div></div>' +
+        '<div class="layer"><div class="lbl">MEASURED</div>' +
+          '<div class="measured">' + esc(b.measured) + '</div></div>' +
+      '</article>'
+    );
+    boards.appendChild(card);
+  });
+  app.appendChild(boards);
+
+  /* ----- build & load pipeline ----- */
+  app.appendChild(el(
+    '<div class="sechead"><h3>' + esc(D.pipeline.title) + '</h3>' +
+    '<span class="hint">' + esc(D.pipeline.subtitle) + '</span></div>'
+  ));
+  var pipe = el('<section class="pipe"></section>');
+  var arrowHtml =
+    '<div class="arrow"><svg width="26" height="12" viewBox="0 0 26 12">' +
+    '<line x1="0" y1="6" x2="18" y2="6"></line><polygon points="18,1 26,6 18,11"></polygon></svg></div>';
+  D.pipeline.steps.forEach(function (s, i) {
+    if (i > 0) pipe.appendChild(el(arrowHtml));
+    pipe.appendChild(el(
+      '<div class="step' + (s.accent ? " accent" : "") + '">' +
+        '<b>' + esc(s.name) + '</b>' +
+        '<div class="d">' + esc(s.desc) + '</div>' +
+        '<div class="f">' + esc(s.foot) + '</div>' +
+      '</div>'
+    ));
+  });
+  app.appendChild(pipe);
+
+  /* ----- toolset ----- */
+  app.appendChild(el(
+    '<div class="sechead"><h3>' + esc(D.toolset.title) + '</h3>' +
+    '<span class="hint">' + esc(D.toolset.subtitle) + '</span></div>'
+  ));
+  var tools = el('<section class="tools"></section>');
+  D.toolset.items.forEach(function (t) {
+    tools.appendChild(el(
+      '<div class="tool">' +
+        '<div class="path">' + esc(t.path) + '</div>' +
+        '<b>' + esc(t.name) + '</b>' +
+        '<div class="d">' + esc(t.desc) + '</div>' +
+        '<div class="f">' + esc(t.foot) + '</div>' +
+      '</div>'
+    ));
+  });
+  app.appendChild(tools);
+
+  /* ----- in progress / next ----- */
+  var prog = el(
+    '<section class="progress">' +
+      '<div class="phead"><b>' + esc(D.progress.title) + '</b>' +
+      '<span>' + esc(D.progress.subtitle) + '</span></div>' +
+      '<div class="pitems"></div>' +
+      '<div class="pfoot">' + esc(D.progress.footnote) + '</div>' +
+    '</section>'
+  );
+  var pitems = prog.querySelector(".pitems");
+  D.progress.items.forEach(function (p) {
+    pitems.appendChild(el(
+      '<div class="pitem">' +
+        '<div class="thumb"><img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" loading="lazy"></div>' +
+        '<div>' +
+          '<h4>' + esc(p.name) + '</h4>' +
+          '<span class="chip ' + esc(p.status) + '">' + esc(p.statusLabel) + '</span>' +
+          '<div class="ps">' + esc(p.specs) + '</div>' +
+          '<div class="pd">' + esc(p.desc) + '</div>' +
+        '</div>' +
+      '</div>'
+    ));
+  });
+  app.appendChild(prog);
+
+  /* ----- notes & footer ----- */
+  app.appendChild(el(
+    '<div class="notes">' + D.notes.map(function (n) { return "<p>" + esc(n) + "</p>"; }).join("") + '</div>'
+  ));
+  app.appendChild(el(
+    '<footer>' +
+      '<span>' + esc(D.footer.source).replace("github.com/" + D.repo,
+        '<a href="https://github.com/' + esc(D.repo) + '">github.com/' + esc(D.repo) + '</a>') + '</span>' +
+      '<span>' + esc(D.footer.caption) + ' · ' + esc(D.updated) + '</span>' +
+    '</footer>'
+  ));
+
+  /* ----- animated counters ----- */
+  function countUp(id, target) {
+    var node = document.getElementById(id), start = null;
+    function tick(ts) {
+      if (!start) start = ts;
+      var k = Math.min((ts - start) / 700, 1);
+      node.textContent = Math.round(target * (1 - Math.pow(1 - k, 3)));
+      if (k < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+  countUp("stat-bsp", bspCount);
+  countUp("stat-backend", backendCount);
+
+  /* ----- live GitHub status (optional, degrades silently offline) ----- */
+  function timeAgo(iso) {
+    var days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+    if (days <= 0) return "today";
+    if (days === 1) return "yesterday";
+    if (days < 30) return days + " days ago";
+    var months = Math.floor(days / 30);
+    return months + (months === 1 ? " month ago" : " months ago");
+  }
+  if (window.fetch && location.protocol !== "file:") {
+    fetch("https://api.github.com/repos/" + D.repo, { headers: { "Accept": "application/vnd.github+json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j) return;
+        var chip = document.getElementById("livechip");
+        document.getElementById("livetext").innerHTML =
+          '<a href="' + esc(j.html_url) + '">' + esc(j.full_name) + '</a>' +
+          ' · ★ ' + j.stargazers_count.toLocaleString() +
+          ' · pushed ' + esc(timeAgo(j.pushed_at));
+        chip.classList.add("on");
+      })
+      .catch(function () { /* offline or rate-limited: keep the static page */ });
+  }
+})();
+</script>
+</body>
+</html>
