@@ -6643,6 +6643,37 @@ which `npad` can become a function of the realised consumer distance instead of 
 This is the concrete next step, and it is narrower than "the scheduling axis" that earlier
 records refuted: those attempts moved consumers with IMMA still invisible to the scheduler.
 
+### 8.101 Four scheduling/padding experiments, all measured and reverted (2026-12-16)
+
+All four were built, measured, and reverted; the tree is back to the verified merged state and
+the delivery product rebuilds **byte-identical to `efc9f91a`**. Recorded so none is re-entered.
+
+| experiment | static stall | board | verdict |
+|---|---|---|---|
+| tile runs > 96 into windows | 587546 -> 572458 (**-2.6%**) | repeat 52.75, long 48.82 (vs 52.70 / 48.77) | **neutral**, reverted |
+| extend IMMA D live ranges (+24) | 8267 -> 8251, NOP still 80 | not spent | **inert**, reverted |
+| NOP as class 0 (empty sets) | 8267 -> 7227 (-12.6%), all NOP delay 15 -> 2 | not spent | **unsafe**, reverted |
+| correct IMMA model only (class 5, 4-reg D, lat 82) | 875726 -> 877318 (**+0.18%**) | not spent | slightly worse, reverted |
+
+**The NOP-as-class-0 result is a trap worth spelling out.** It looks like a 12.6% win: all 80
+NOPs collapse from delay 15 to delay 2. It is not a win, it is a correctness bug. In
+`nv_retime_straight` the IMMA opcode is `s2class == -1`, so it falls into the `cls < 0` arm and
+is recorded as `rdy[dst] = T + 6` -- a **single register at 6 cycles**, not a 4-register run at
+82. The `if (op == 0x037) lat = 82;` line above it is dead for that arm. The retimer therefore
+believes D is ready almost immediately and strips padding that is genuinely required. The
+unconditional `npad = 5` is the only thing currently keeping IMMA correct.
+
+**The structural blocker for this whole direction:** `nv_retime_straight` can only *shorten*
+(`if (pc == 0 && want < orig && want <= 15)`), never lengthen, and the delay field caps at 15.
+So removing the blanket padding requires first adding a mechanism that *inserts* stall when the
+realised gap is short. Until that exists, any change that makes the padding look removable to
+the retimer produces silent corruption rather than speed.
+
+Order of work that would actually be sound: (1) give IMMA a correct class/operand/latency model,
+(2) add on-demand stall insertion so the retimer can lengthen, (3) only then drop the constant
+`npad` and let the scheduler fill the shadow. Step 1 alone is a small regression (+0.18%), so it
+must not be landed on its own as a "fix".
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
