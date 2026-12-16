@@ -41,6 +41,7 @@ typedef struct {
 	bool               ready_ping;
 	
 	int32_t            shms[SHM_MAX];
+    struct ipc_mem_object* ipc_buffers; /* owned by this space, never cloned */
 	proc_block_event_t block_events[BLOCK_EVT_MAX];
 
 #if DL_WINDOW_SLOTS > 0

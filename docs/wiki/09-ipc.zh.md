@@ -458,4 +458,52 @@ int query_pair(ipc_conn_t a, ipc_conn_t b, ewokos_addr_t values[2]) {
 
 `/bin/msgtest` 中的双端点测试模拟同一调度线程同时访问快慢两个服务，验证快服务的回复可独立收取，以及关闭慢服务时未交付和已交付请求都能结束。真实 `vfsd/driver_async.c` 的目录查询还要传递 `fsinfo_t` 和变长目录列表，仍沿用原有 `proto_t` 协议。迁移这条路径需要先约定数据缓冲区和所有权。
 
+## 9.13 IPC 内存对象
+
+`<ewoksys/ipc_buffer.h>` 提供进程私有、由内核管理的缓冲区。缓冲区拥有独立的物理页，用户态看到一段连续、按页对齐的虚拟地址。分配时内核清零每个物理页，包括最后一页中请求范围以外的部分。物理页可以分散，使用普通 CPU 缓存属性。需要设备可访问的连续物理内存时仍应使用 DMA 接口。
+
+### 分配、取消映射和只读重映射
+
+```c
+#include <ewoksys/ipc_buffer.h>
+
+int buffer_example(void) {
+    ipc_buffer_t buf;
+    int rc = ipc_buffer_alloc(65537, &buf);
+    if (rc) return rc;
+    ipc_mem_t handle = buf.handle;
+    ((unsigned char*)buf.addr)[65536] = 42;
+
+    rc = ipc_buffer_unmap(handle);
+    if (!rc) {
+        /* 此时旧的 buf.addr 已经失效。重新映射保留原有内容。 */
+        rc = ipc_buffer_map(handle, IPC_BUFFER_READ, &buf);
+        if (!rc && ((const unsigned char*)buf.addr)[65536] != 42)
+            rc = IPC_MSG_INVALID;
+    }
+    int released = ipc_buffer_free(handle);
+    return rc ? rc : released;
+}
+```
+
+| 操作 | 结果 |
+|---|---|
+| `ipc_buffer_alloc(size, &buf)` | 创建对象并建立读写映射，初始 `map_refs` 为 1 |
+| `ipc_buffer_info(handle, &buf)` | 返回描述符快照，不增加引用。没有映射时 `addr` 为空，`rights` 和 `map_refs` 为 0 |
+| `ipc_buffer_map(handle, rights, &buf)` | 只接受 `IPC_BUFFER_READ` 或 `IPC_BUFFER_RW`。相同权限复用地址并增加引用，已有映射的权限不同时返回 `IPC_MSG_BUSY` |
+| `ipc_buffer_unmap(handle)` | 减少一次映射引用。最后一次解除映射时撤销页表项并刷新 TLB，保留物理页和虚拟地址范围 |
+| `ipc_buffer_free(handle)` | 释放对象及其至多一个剩余映射。存在多个映射引用时返回 `IPC_MSG_BUSY`。旧句柄之后返回 `IPC_MSG_CLOSED` |
+
+`size` 是请求字节数，`capacity` 按当前内核页面大小向上取整。应用应使用 `size` 确定有效范围。复制描述符不会增加引用。使用完视图后丢弃旧指针，不能依赖该地址一直空闲。同一进程的线程共享句柄和页表，调用方需同步访问与释放。只读约束作用于当前映射，所有者解除全部映射后可以重新申请读写映射。
+
+### 所有权和内存回收
+
+每个地址空间最多 64 个对象，每个对象最多 16 MiB，所有对象的物理页合计最多 64 MiB。未映射的页仍计入限额。达到配额返回 `IPC_MSG_LIMIT`，物理页、页表或可用虚拟空间不足时返回 `IPC_MSG_NOMEM`。申请途中失败会撤掉已建立的对象映射，回收已取得的后备页。
+
+- 内核用所属地址空间的对象表解析句柄。线程退出不释放整个进程的对象。`fork` 后子进程不继承对象或映射。成功替换进程映像及进程回收时统一释放。
+- IPC 和普通匿名映射共用虚拟地址窗口。IPC 对象按 64 KiB 槽位保留虚拟空间，只为实际需要的页分配物理内存。匿名映射的复制、改权限和回收逻辑与 IPC 独立。
+- 句柄没有跨进程授权效果。通过标量消息发送句柄数值不会让接收方获得访问权。当前尚未提供页借用、所有权转移和 DMA 固定接口。
+
+在重新编译内核及基础用户空间后执行 `/bin/buftest`。测试覆盖多页读写、只读映射、线程引用、匿名映射共存、fork 隔离、exec 清理、旧句柄和配额。空闲物理内存不足 128 MiB 时跳过大容量配额测试。也可执行 `/bin/msgtest` 回归验证前两阶段的消息接口。
+
 下一章：沿着 `sdfsd` 的路径往下看——SD 卡与文件系统是怎么实现的。

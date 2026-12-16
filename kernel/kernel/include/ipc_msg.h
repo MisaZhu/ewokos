@@ -40,7 +40,9 @@ enum {
     EWOK_MB_SEND, EWOK_MB_TRY_SEND, EWOK_MB_CALL, EWOK_MB_WAIT, EWOK_MB_RECEIVE,
     EWOK_MB_TRY_RECEIVE, EWOK_MB_REPLY,
     EWOK_MB_ASYNC, EWOK_MB_CALL_UNTIL, EWOK_MB_WAIT_UNTIL,
-    EWOK_MB_TRY_WAIT, EWOK_MB_CANCEL, EWOK_MB_REPLY_RECEIVE
+    EWOK_MB_TRY_WAIT, EWOK_MB_CANCEL, EWOK_MB_REPLY_RECEIVE,
+    EWOK_MB_BUFFER_ALLOC, EWOK_MB_BUFFER_MAP, EWOK_MB_BUFFER_UNMAP,
+    EWOK_MB_BUFFER_FREE, EWOK_MB_BUFFER_INFO
 };
 typedef struct {
     ipc_reply_t token;
@@ -58,4 +60,22 @@ typedef struct {
     ipc_msg_result_t result;
     uint64_t deadline;
 } ipc_timed_wait_t;
+
+/* CPU-only memory objects. The descriptor is a snapshot, not authority. */
+typedef uint32_t ipc_mem_t;
+#define IPC_BUFFER_READ  1u
+#define IPC_BUFFER_WRITE 2u
+#define IPC_BUFFER_RW    (IPC_BUFFER_READ | IPC_BUFFER_WRITE)
+#define IPC_BUFFER_MAX_SIZE (16u * 1024u * 1024u)
+#define IPC_BUFFER_MAX_COUNT 64u
+#define IPC_BUFFER_MAX_BYTES (64u * 1024u * 1024u)
+
+typedef struct {
+    void* addr;
+    ipc_mem_t handle;
+    uint32_t size;       /* requested bytes */
+    uint32_t capacity;   /* page-rounded backing */
+    uint32_t rights;
+    uint32_t map_refs;
+} ipc_buffer_t;
 #endif

@@ -20,6 +20,7 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/ewoksys/src/charbuf.o \
 	$(ARCH)/ewoksys/src/vfs.o \
 	$(ARCH)/ewoksys/src/ipc_msg.o \
+	$(ARCH)/ewoksys/src/ipc_buffer.o \
 	$(ARCH)/ewoksys/src/ipc.o \
 	$(ARCH)/ewoksys/src/ipc_serv.o \
 	$(ARCH)/ewoksys/src/signal.o \

@@ -1,4 +1,5 @@
 #include <kernel/mailbox.h>
+#include <mm/ipc_buffer.h>
 #include <kernel/system.h>
 #include <kernel/proc.h>
 #include <kernel/cap.h>
@@ -1952,6 +1953,7 @@ void proc_funeral(proc_t* proc) {
          * would leak its physical pages for the rest of the boot.
          */
 #if DL_WINDOW_SLOTS > 0
+        ipc_buffer_release_all(space);
         dl_window_release(space);
 #endif
 
@@ -2899,6 +2901,7 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
     /* an exec replaces the whole image, so anything dlopen()'d into the
        anonymous window by the previous image goes with it */
 #if DL_WINDOW_SLOTS > 0
+    ipc_buffer_release_all(proc->space);
     dl_window_release(proc->space);
 #endif
 

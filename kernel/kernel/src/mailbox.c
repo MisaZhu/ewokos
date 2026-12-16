@@ -1,4 +1,5 @@
 #include <kernel/mailbox.h>
+#include <mm/ipc_buffer.h>
 #include <kernel/kernel.h>
 #include <ipc_msg.h>
 #include <mm/kmalloc.h>
@@ -417,6 +418,12 @@ static int collect(proc_t* p, uint32_t op, ewokos_addr_t arg) {
 
 static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
     switch(op) {
+    case EWOK_MB_BUFFER_ALLOC:
+    case EWOK_MB_BUFFER_MAP:
+    case EWOK_MB_BUFFER_UNMAP:
+    case EWOK_MB_BUFFER_FREE:
+    case EWOK_MB_BUFFER_INFO:
+        return ipc_buffer_dispatch(p, op, id, arg);
     case EWOK_MB_CREATE:
         return create(p, id);
     case EWOK_MB_PUBLISH:

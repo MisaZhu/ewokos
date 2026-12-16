@@ -129,6 +129,7 @@ KERNEL_OBJS = \
 			  $(KERNEL_DIR)/mm/dma.o \
 			  $(KERNEL_DIR)/mm/shm.o \
 			  $(KERNEL_DIR)/mm/mmu.o \
+			  $(KERNEL_DIR)/mm/ipc_buffer.o \
 			  $(KERNEL_DIR)/smp/core.o \
 			  $(KERNEL_DIR)/irq.o \
 			  $(KERNEL_DIR)/svc.o \

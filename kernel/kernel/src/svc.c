@@ -1,4 +1,5 @@
 #include <kernel/mailbox.h>
+#include <mm/ipc_buffer.h>
 #include <kernel/kernel.h>
 #include <kernel/interrupt.h>
 #include <kernel/svc.h>
@@ -694,6 +695,14 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
         ewokos_addr_t mend = vaddr + ALIGN_UP(size, PAGE_SIZE);
         if(mend < vaddr) /* wrap-around */
             return 0;
+        /* map_pages rounds the physical range outwards, so even a
+         * page-sized transfer can touch two PTEs for an unaligned PA. */
+        ewokos_addr_t first = ALIGN_DOWN(vaddr, PAGE_SIZE);
+        ewokos_addr_t last = first + ALIGN_UP(size, PAGE_SIZE);
+        if(paddr != ALIGN_DOWN(paddr, PAGE_SIZE))
+            last += PAGE_SIZE;
+        if(last <= first || ipc_buffer_overlaps(cproc->space, first, last))
+            return 0;
         if(vaddr < KMALLOC_END && mend > KERNEL_BASE)
             return 0; /* range overlaps the kernel core */
     }
@@ -746,6 +755,8 @@ static int32_t sys_mem_unmap(ewokos_addr_t vaddr, uint32_t size) {
     bytes = (uint64_t)(vaddr - start) + (uint64_t)size;
     end = start + ALIGN_UP(bytes, PAGE_SIZE);
     if(end < start)
+        return -1;
+    if(ipc_buffer_overlaps(cproc->space, start, end))
         return -1;
     if(start < KMALLOC_END && end > KERNEL_BASE)
         return -1;
