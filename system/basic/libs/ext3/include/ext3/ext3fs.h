@@ -37,6 +37,17 @@ int32_t ext3_init_ro_ex2(ext3_t* ext3, read_block_func_t read_block, read_blocks
 		write_block_func_t write_block, write_blocks_func_t write_blocks,
 		flush_func_t flush, uint32_t buffer_size);
 
+/* Replay committed transactions for a read-only reader, without recording a
+ * mount.  A boot loader reads the card before any filesystem daemon owns it:
+ * ext3_commit checkpoints immediately, so a power cut between publishing a
+ * transaction and checkpointing it leaves the home locations stale.  Without
+ * replay the boot sees the pre-transaction filesystem and a freshly written
+ * /sbin binary is simply absent.  Replaying is idempotent and leaves the log
+ * empty, so the daemon that mounts next finds nothing to redo.  Returns 0 when
+ * there is no journal or replay succeeded, -1 when the journal is unusable
+ * (the caller can still fall back to the stale view). */
+int32_t ext3_recover_ro(ext3_t* ext3);
+
 static inline int ext3_is_readonly(const ext3_t* ext3) {
 	return ext3 != NULL && ext3->readonly != 0;
 }
