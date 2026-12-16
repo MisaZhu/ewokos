@@ -6804,6 +6804,45 @@ case gave rmsnorm 68.89 then 157.53 us/call, attention 105.29 then 64.48, and ke
 then 1209.0 ms. Per-launch synchronisation makes the profile sensitive to IPC/console timing. Use
 `--prof` for coarse attribution only and decide every A/B on the throughput cases.
 
+### 8.105 The GEMV kernels use ~2x nvcc's registers, and 8.91's occupancy dismissal is confounded (2026-12-16)
+
+Read straight out of the board's own kernel-load lines, same case, same engine, same launch
+geometry -- only the cubin differs:
+
+| kernel | nvcc regs | ours regs | ratio |
+|---|---|---|---|
+| q4k_gemv | **50** | **104** | **2.08x** |
+| q4k_gemvr | 60 | 96 | 1.60x |
+| q4k_ffn_an | 60 | 88 | 1.47x |
+| q6k_gemv | 90 | 120 | 1.33x |
+
+GA10B has 65536 GPRs/SM and allocates per warp in granules of 8 (min 32). At 50 -> 56 registers
+a warp costs 1792 GPRs, so ~36 warps/SM fit; at 104 it is 3328, so ~19. **Roughly half the
+resident warps, hence roughly half the bytes in flight, hence roughly half the bandwidth** --
+which is the size of the measured gap (1.9x throughput, 1.6-1.9x GEMV bandwidth).
+
+**8.91's refutation of the occupancy direction does not generalise.** Its measurement varied `N`
+for one kernel: N=2048 gave 16 warps/SM at 10.59 GB/s, N=65536 gave 8 warps/SM at 2.7x the
+bandwidth. But `N` changes **two** things at once -- resident warps *and* the inner-loop trip
+count (one row group per warp versus many). The anti-correlation it observed is real, but it is
+attributable to amortisation and cannot separate occupancy from it. The cross-product comparison
+above holds `N`, the engine, the launch geometry and the case fixed, and varies only the codegen.
+
+That does **not** make occupancy the proven cause -- the two products differ in every codegen
+respect -- but it does mean "occupancy is not the constraint" is too strong to keep using as a
+reason to skip register work. 8.91 also lists a register-reduction attempt that failed for an
+unrelated reason (S2R removal lost write-barrier delay coverage, -4%); that is not a closure of
+the direction either.
+
+**Where the registers go.** The IMMA fragment window is pre-reserved kernel-wide at
+`nv_backend.c:4380` (`win = all_zero ? 6 : 10`, carved below `first_alloc`), so it costs 6-10
+registers even at sites where `group_imma_a` made the A fragments direct and no copy is needed.
+That is a real but small over-reservation (~4 registers), not the 54-register gap. The bulk is
+live-range length: the digit-table build holds `uint32_t ev[8], od[8]` -- 16 values -- live
+across the whole packing loop, and our emitter does not interleave the build with the packing
+the way nvcc does. So the register gap and the stall gap have the **same root cause**:
+instruction ordering. A pressure-aware list scheduler is the one change that addresses both.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
