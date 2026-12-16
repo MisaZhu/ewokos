@@ -6475,8 +6475,22 @@ actually compiles. The dumped shader is `MESA_SHADER_COMPUTE`, `workgroup_size 1
 `uses_wide_subgroup_intrinsics: true`. No diagnostic precedes the dump, so it is a crash rather than a
 declined lowering.
 
-**Consequence for the deliverable**: the committed `ops.kfatbin` cannot be regenerated for all targets
-until this is fixed. The orin.nano half is fully verified (`9cf777af`, parity 88/5/7, five-case e2e
+**FIXED (same session).** `lldb` localised it to `ir3_context_error` with the message
+**"Unhandled intrinsic type: prmt"**. `__byte_perm` lowers to the custom `prmt` intrinsic that only
+the NV backend implements; ir3 **traps** on it rather than declining. First failing kernel: `q4k_gemv`,
+after 12 kernels compiled.
+
+Fix: a per-target `prmt` gate in codegen set by the driver, declining with attribution mapped to
+`inline_ptx` (the `prmt.b32` subset). The fail-closed gate then surfaced every stale ledger entry in
+turn. **A blanket ledger update was wrong**: `q4k_gemv` *emits* for qc in the portable config, and
+`q4k_gemv3r_rope_an` declines there for `warp_shuffle`, not `inline_ptx`. Each entry had to be set to
+its **actual reported reason per configuration**.
+
+All three macro configurations now build for **both** targets. Container regenerated: **3035040 B**,
+orin.nano 78 emitted / 5 divergent / 4 declines, qcom8gen3 54 / 2 / 31. The orin.nano cubin is
+byte-identical to the board-verified `9cf777af`, so no re-test was needed. Coverage 36/36, kcaps PASSED.
+
+**Original consequence, now resolved**: the committed `ops.kfatbin` could not be regenerated for all targets. The orin.nano half is fully verified (`9cf777af`, parity 88/5/7, five-case e2e
 green); the Adreno half of the container is stale. Recording this as an open defect rather than
 committing a partial container built with `--target orin.nano`, which would silently drop the q8b image.
 

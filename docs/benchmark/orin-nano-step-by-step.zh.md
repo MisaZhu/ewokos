@@ -6686,7 +6686,20 @@ LDG 立即数，并让一整段共用一个 64 位基址对。链断了，每次
 `bit_sizes_float 0x20`（仅 32 位——所以没有 fp64 漏进 Adreno 路径）、`uses_wide_subgroup_intrinsics: true`。
 dump 之前没有任何诊断，所以是崩溃而非被拒绝的 lowering。
 
-**对交付物的影响**：修复前无法为所有目标重生成已提交的 `ops.kfatbin`。orin.nano 那一半已完整验证
+**已修复（同一会话）。** `lldb` 定位到 `ir3_context_error`，消息为
+**"Unhandled intrinsic type: prmt"**。`__byte_perm` 降到只有 NV 后端实现的自定义 `prmt` intrinsic；
+ir3 对它**直接 trap**而不是拒绝。首个失败核：`q4k_gemv`，在 12 个核编译成功之后。
+
+修法：codegen 里按目标的 `prmt` 门禁，由 driver 设置，拒绝时归因到 `inline_ptx`（`prmt.b32` 子集）。
+随后失败关闭门禁逐条暴露陈旧账本项。**一刀切更新账本是错的**：`q4k_gemv` 在 portable 配置下对 qc 是
+*发射*的，而 `q4k_gemv3r_rope_an` 在那里是因 `warp_shuffle` 拒绝、不是 `inline_ptx`。每一项都必须按
+**该配置下实际上报的原因**设置。
+
+三种宏配置现在都能为**两个**目标构建。容器已重生成：**3035040 B**，orin.nano 78 发射 / 5 divergent /
+4 拒绝，qcom8gen3 54 / 2 / 31。orin.nano 的 cubin 与已上板验证的 `9cf777af` 逐字节相同，无需复测。
+coverage 36/36，kcaps PASSED。
+
+**原影响，现已解决**：此前无法为所有目标重生成已提交的 `ops.kfatbin`。orin.nano 那一半已完整验证
 （`9cf777af`、对拍 88/5/7、五用例 e2e 全绿）；容器里 Adreno 那一半是陈旧的。把这记为待修缺陷，而不是提交
 用 `--target orin.nano` 构建的半个容器——那会静默丢掉 q8b 镜像。
 
