@@ -13,13 +13,46 @@
 
 using namespace Ewok;
 
+/* Max core legends per title row; extra cores wrap to the next row. */
+static const uint32_t CORES_PER_ROW = 8;
+
+/* Per-core color, generated instead of cycled from a small fixed table:
+   golden-angle hue spacing spreads any core count (64 and beyond) evenly
+   around the color wheel without repeats, fixed saturation keeps the set
+   harmonious, and alternating brightness keeps neighboring cores distinct
+   even when their hues land close. Keep in sync with xprocs' getColor(). */
+static uint32_t coreColor(uint32_t i) {
+	uint32_t hue = (i * 137508u) % 360000u; /* golden angle, millidegrees */
+	uint32_t h = hue / 1000;
+	uint32_t s = 200;
+	uint32_t v = (i & 1) ? 158 : 225;
+	uint32_t region = h / 60;
+	uint32_t f = h * 256 / 60 - region * 256;
+	uint32_t p = v * (256 - s) / 256;
+	uint32_t q = v * (256 - s * f / 256) / 256;
+	uint32_t t = v * (256 - s * (256 - f) / 256) / 256;
+	uint32_t r, g, b;
+	switch(region) {
+		case 0: r = v; g = t; b = p; break;
+		case 1: r = q; g = v; b = p; break;
+		case 2: r = p; g = v; b = t; break;
+		case 3: r = p; g = q; b = v; break;
+		case 4: r = t; g = p; b = v; break;
+		default: r = v; g = p; b = q; break;
+	}
+	return 0xff000000 | (r << 16) | (g << 8) | b;
+}
+
 class Cores : public Widget {
 	static const uint32_t HEART_BIT_NUM = 64;
 	uint32_t index;
 	bool loop;
 	sys_info_t sysInfo;
 	sys_state_t sysState;
-	uint32_t cores[MAX_CORE_NUM][HEART_BIT_NUM];
+	/* Per-core history rows (HEART_BIT_NUM samples each), grown on demand:
+	   the UI imposes no cap of its own on the reported core count. */
+	uint32_t* coreData;
+	uint32_t coreCap;
 
 	// Memory monitoring data
 	static const uint32_t DATA_POINTS = 64;
@@ -28,17 +61,6 @@ class Cores : public Widget {
 	int x_off;
 	int y_off_bottom;
 	int y_off;
-
-	static const uint32_t COLOR_NUM = 7;
-	const  uint32_t colors[COLOR_NUM] = {
-		0xff000000, 
-		0xff0000ff,
-		0xff00ff00, 
-		0xffff0000, 
-		0xff8800ff,
-		0xff0088ff,
-		0xffff8800
-	};
 
 	// Memory colors
 	const  uint32_t memColors[3] = {
@@ -53,13 +75,16 @@ public:
 		x_off = X::hidpiSize(6);
 		y_off = X::hidpiSize(18);
 		y_off_bottom = X::hidpiSize(6);
-		memset(cores, 0, sizeof(cores));
+		coreData = NULL;
+		coreCap = 0;
 		memset(memData, 0, sizeof(memData));
 		memset(&sysInfo, 0, sizeof(sys_info_t));
 		memset(&sysState, 0, sizeof(sys_state_t));
 	}
 	
 	inline ~Cores() {
+		if(coreData != NULL)
+			free(coreData);
 	}
 
 	/* Managed RAM: kernel core + heap pages the allocator actually owns.
@@ -83,14 +108,29 @@ public:
 		return (free > total) ? total : free;
 	}
 
+	/* core_idles[] is a fixed-capacity kernel ABI slot array; cores beyond
+	   that capacity have no occupancy data and read as fully idle. */
+	uint32_t coreIdle(uint32_t i) const {
+		return (i < MAX_CORE_NUM) ? sysInfo.core_idles[i] : 1000000;
+	}
+
 	void updateCores() {
 		sys_get_sys_info(&sysInfo);
 		syscall1(SYS_GET_SYS_STATE, (ewokos_addr_t)(uint64_t)&sysState);
-		if(sysInfo.cores > MAX_CORE_NUM)
-			sysInfo.cores = MAX_CORE_NUM;
+
+		if(sysInfo.cores > coreCap) {
+			uint32_t* p = (uint32_t*)realloc(coreData,
+					(uint32_t)(sysInfo.cores * HEART_BIT_NUM * sizeof(uint32_t)));
+			if(p == NULL)
+				return;
+			memset(p + coreCap*HEART_BIT_NUM, 0,
+					(sysInfo.cores - coreCap)*HEART_BIT_NUM*sizeof(uint32_t));
+			coreData = p;
+			coreCap = sysInfo.cores;
+		}
 
 		for(uint32_t i=0; i<sysInfo.cores; i++) {
-			cores[i][index] = sysInfo.core_idles[i];
+			coreData[i*HEART_BIT_NUM + index] = coreIdle(i);
 		}
 
 		// Update memory data
@@ -111,16 +151,18 @@ public:
 
 protected:
 	void drawTitle(graph_t* g, XTheme* theme, uint32_t i, uint32_t color, const grect_t& r) {
-		//int x = r.x + x_off + i*60;
-		int x = r.x + i*(theme->basic.fontSize*3+X::hidpiSize(4)) + theme->basic.fontSize*5;
-		graph_fill_rect(g, x, r.y+X::hidpiSize(4), X::hidpiSize(10), X::hidpiSize(10), color);
+		uint32_t col = i % CORES_PER_ROW;
+		uint32_t row = i / CORES_PER_ROW;
+		int x = r.x + col*(theme->basic.fontSize*3+X::hidpiSize(4)) + theme->basic.fontSize*5;
+		int y = r.y + row*(theme->basic.fontSize + X::hidpiSize(4));
+		graph_fill_rect(g, x, y+X::hidpiSize(4), X::hidpiSize(10), X::hidpiSize(10), color);
 		char s[16];
-		int32_t perc = 100 - (sysInfo.core_idles[i]/10000);
+		int32_t perc = 100 - (coreIdle(i)/10000);
 		if(perc < 0)
 			perc = 0;
 		snprintf(s, 15, "%d%%", perc);
 		//snprintf(s, 15, "%d", i);
-		graph_draw_text_font(g, x+X::hidpiSize(12), r.y, s, theme->getFont(), theme->basic.fontSize, color);
+		graph_draw_text_font(g, x+X::hidpiSize(12), y, s, theme->getFont(), theme->basic.fontSize, color);
 	}
 
 	void drawChat(graph_t* g, uint32_t i, float xstep, float yzoom, uint32_t color, const grect_t& r) {
@@ -134,7 +176,7 @@ protected:
 			if(k >= HEART_BIT_NUM)
 				k -= HEART_BIT_NUM;
 
-			int32_t perc = 100 - (cores[i][k] / 10000);
+			int32_t perc = 100 - (coreData[i*HEART_BIT_NUM + k] / 10000);
 			if(perc < 0)
 				perc = 0;
 
@@ -226,14 +268,23 @@ protected:
 	void onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 		graph_fill_3d(g, r.x, r.y, r.w, r.h, theme->basic.bgColor, true);
 
+		/* One title line per wrapped row of core legends. The extra lines
+		   belong to the CPU part only: the window grows by exactly titleH
+		   (see main), so both charts keep their single-row proportions and
+		   the memory section is never squeezed by the wrapped titles. */
+		uint32_t rows = (sysInfo.cores + CORES_PER_ROW - 1) / CORES_PER_ROW;
+		if(rows == 0)
+			rows = 1;
+		int titleH = (rows-1)*(theme->basic.fontSize + X::hidpiSize(4));
+
 		// Calculate layout: top part for CPU cores, bottom part for memory with 2px gap
-		int cpuHeight = r.h * 3 / 5;
+		int cpuHeight = (r.h - titleH) * 3 / 5 + titleH;
 		int memHeight = r.h - cpuHeight - X::hidpiSize(2); // 2px gap between CPU and memory parts
 
 		// CPU cores part
 		grect_t cpuRect = { r.x, r.y, r.w, cpuHeight };
 		float cpuXStep = (cpuRect.w - x_off*2) / (float)HEART_BIT_NUM;
-		float cpuYZoom = (cpuRect.h - y_off - y_off_bottom) / 100.0f;
+		float cpuYZoom = (cpuRect.h - y_off - titleH - y_off_bottom) / 100.0f;
 		if(cpuYZoom <= 0.0)
 			cpuYZoom = 1.0;
 		if(cpuYZoom > 10.0)
@@ -244,7 +295,7 @@ protected:
 		graph_draw_text_font(g, x_off, r.y, "cores:", theme->getFont(), theme->basic.fontSize, theme->basic.fgColor);
 		if(sysInfo.cores > 0) {
 			for(uint32_t i=0; i<sysInfo.cores; i++) {
-				uint32_t color = colors[i%COLOR_NUM];
+				uint32_t color = coreColor(i);
 				drawTitle(g, theme, i, color, cpuRect);
 				drawChat(g, i, cpuXStep, cpuYZoom, color, cpuRect);
 			}
@@ -283,15 +334,14 @@ int main(int argc, char** argv) {
 	root->add(cores);
 
 	/* Size the window from the core count so every core's title label
-	   stays fully visible: the per-core advance mirrors drawTitle(). */
+	   stays fully visible: the per-core advance mirrors drawTitle().
+	   Legends wrap at CORES_PER_ROW per row; extra rows grow the height. */
 	sys_info_t si;
 	memset(&si, 0, sizeof(si));
 	sys_get_sys_info(&si);
 	uint32_t ncores = si.cores;
 	if(ncores == 0)
 		ncores = 1;
-	if(ncores > MAX_CORE_NUM)
-		ncores = MAX_CORE_NUM;
 
 	x_theme_t theme;
 	memset(&theme, 0, sizeof(theme));
@@ -302,11 +352,14 @@ int main(int argc, char** argv) {
 	uint32_t tw = 0, th = 0;
 	font_text_size("100%", font, theme.fontSize, &tw, &th);
 
+	uint32_t cols = (ncores > CORES_PER_ROW) ? CORES_PER_ROW : ncores;
+	uint32_t rows = (ncores + CORES_PER_ROW - 1) / CORES_PER_ROW;
 	uint32_t w = X::hidpiSize(6) + theme.fontSize*5 +
-			(ncores-1)*(theme.fontSize*3 + X::hidpiSize(4)) +
+			(cols-1)*(theme.fontSize*3 + X::hidpiSize(4)) +
 			X::hidpiSize(12) + tw + X::hidpiSize(6);
 	if(w < (uint32_t)X::hidpiSize(240))
 		w = X::hidpiSize(240);
+	uint32_t h = X::hidpiSize(120) + (rows-1)*(theme.fontSize + X::hidpiSize(4));
 
 	/* Keep the window inside the screen; never wider than the desktop. */
 	xscreen_info_t scr;
@@ -314,7 +367,7 @@ int main(int argc, char** argv) {
 		if(w > (uint32_t)(scr.size.w - X::hidpiSize(8)))
 			w = (uint32_t)(scr.size.w - X::hidpiSize(8));
 
-	win.open(&x, -1, -1, -1, w, X::hidpiSize(120), "xcores", XWIN_STYLE_NORMAL | XWIN_STYLE_NO_BG_EFFECT);
+	win.open(&x, -1, -1, -1, w, h, "xcores", XWIN_STYLE_NORMAL | XWIN_STYLE_NO_BG_EFFECT);
 	win.setTimer(2);
 
 	widgetXRun(&x, &win);	

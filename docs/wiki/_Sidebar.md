@@ -43,6 +43,7 @@ Part 6: GPU & Compute / 第 6 部分：GPU 与计算
 * 30. [vLLM on KUDA](30-vllm) · [KUDA 上的 vLLM](30-vllm.zh)
 * 31. [kudacc: In-House CUDA Compiler](31-kudacc) · [kudacc：全自研 CUDA 编译器](31-kudacc.zh)
 * 32. [KUDA Graphs: Launch Orchestration](32-kuda-graph) · [KUDA Graph：CUDA 兼容的发射编排](32-kuda-graph.zh)
+* [Live cover (screenshots + platform map)](https://misazhu.github.io/ewokos/webpages/) · [在线封面（截图 + 平台全景）](https://misazhu.github.io/ewokos/webpages/)
 
 Appendix / 附录
 * 99. [Glossary](99-glossary) · [术语表·专业名词速查](99-glossary.zh)

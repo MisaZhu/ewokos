@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EwokOS — cover</title>
+<meta name="description" content="EwokOS cover page: system screenshots and the kuda/kudacc CUDA-compatible compute platform map.">
+<style>
+  :root {
+    --bg: #faf9f5;
+    --card: #ffffff;
+    --ink: #1c1917;
+    --muted: #78716c;
+    --faint: #a8a29e;
+    --line: #e7e5e0;
+    --accent: #0e7c6b;
+    --accent-soft: #f0f7f4;
+    --accent-line: #bcd9cf;
+    --amber: #b45309;
+    --radius: 14px;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Helvetica Neue", Helvetica, Arial, "PingFang SC", sans-serif;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  .page { max-width: 1840px; margin: 0 auto; padding: 40px 48px; }
+
+  /* ---------- top nav ---------- */
+  nav {
+    position: sticky; top: 0; z-index: 20;
+    background: rgba(250, 249, 245, .92); backdrop-filter: blur(6px);
+    border-bottom: 1px solid var(--line);
+  }
+  .navin {
+    max-width: 1840px; margin: 0 auto; padding: 12px 48px;
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  .brand {
+    font-weight: 800; letter-spacing: .14em; font-size: 14px;
+    color: var(--ink); text-decoration: none; margin-right: 14px;
+  }
+  .brand em { font-style: normal; color: var(--accent); }
+  .tab {
+    font-size: 13.5px; font-weight: 600; color: var(--muted);
+    text-decoration: none; border: 1px solid var(--line);
+    background: var(--card); border-radius: 999px; padding: 6px 16px;
+    transition: color .15s, border-color .15s;
+  }
+  .tab:hover { color: var(--accent); border-color: var(--accent-line); }
+  .tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+  /* ---------- header ---------- */
+  .eyebrow {
+    font-size: 13px; font-weight: 700; letter-spacing: .12em;
+    color: var(--muted); text-transform: uppercase;
+  }
+  .eyebrow .x { color: var(--faint); font-weight: 400; padding: 0 6px; }
+  .eyebrow .dotsep { color: var(--faint); padding: 0 10px; }
+  .headrow { display: flex; align-items: flex-start; gap: 32px; }
+  .headmain { flex: 1; min-width: 0; }
+  h1 {
+    font-size: 46px; font-weight: 800; letter-spacing: -.02em;
+    line-height: 1.12; margin: 14px 0 12px;
+  }
+  .sub { color: var(--muted); font-size: 17px; }
+  .legend { display: flex; gap: 22px; margin-top: 14px; font-size: 13.5px; color: var(--muted); align-items: center; }
+  .legend span { display: inline-flex; align-items: center; gap: 7px; }
+  .stats { display: flex; gap: 40px; padding-top: 18px; flex-shrink: 0; }
+  .stat { text-align: center; }
+  .stat b { display: block; font-size: 40px; font-weight: 800; color: var(--accent); line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .stat i { font-style: normal; font-size: 13.5px; color: var(--muted); }
+  .livechip {
+    margin-top: 14px; display: none; align-items: center; gap: 8px;
+    font-size: 12.5px; color: var(--muted);
+    border: 1px solid var(--line); background: var(--card);
+    border-radius: 999px; padding: 5px 12px; white-space: nowrap;
+  }
+  .livechip.on { display: inline-flex; }
+  .livechip .pulse {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+    animation: pulse 2.4s ease-in-out infinite;
+  }
+  .livechip a { color: var(--accent); text-decoration: none; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+  /* ---------- dots ---------- */
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+  .dot.no { background: transparent; border: 1.5px solid var(--faint); width: 8px; height: 8px; }
+
+  /* ---------- home entries ---------- */
+  .entries { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px; margin-top: 34px; }
+  .entry {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 26px 28px 24px; text-decoration: none; color: var(--ink);
+    display: flex; flex-direction: column;
+    opacity: 0; transform: translateY(10px); animation: rise .55s ease forwards;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .entry:hover { border-color: var(--accent-line); box-shadow: 0 6px 24px rgba(28, 25, 23, .07); }
+  .entry:nth-child(2) { animation-delay: 110ms; }
+  .entry:nth-child(3) { animation-delay: 220ms; }
+  .entry .kicker { font-size: 11.5px; font-weight: 700; letter-spacing: .14em; color: var(--faint); }
+  .entry h2 { font-size: 28px; font-weight: 800; letter-spacing: -.01em; margin: 10px 0 10px; }
+  .entry .d { color: var(--muted); font-size: 15px; line-height: 1.6; }
+  .entry .preview {
+    margin: 18px 0 16px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--bg); height: 250px; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .entry .preview img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+  .entry .preview.pad img { width: auto; height: 82%; object-fit: contain; }
+  .entry .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: auto; }
+  .entry .foot .f { font-size: 12.5px; color: var(--faint); }
+  .entry .foot .go { font-size: 14px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+
+  /* ---------- screenshots gallery ---------- */
+  .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 30px; }
+  .shot {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 18px 20px 20px; opacity: 0; transform: translateY(10px);
+    animation: rise .55s ease forwards;
+  }
+  .shot .frame {
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    background: var(--bg); cursor: zoom-in; display: block; width: 100%; padding: 0;
+  }
+  .shot .frame img { display: block; width: 100%; height: auto; }
+  .shot .meta { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 14px; }
+  .shot h2 { font-size: 19px; font-weight: 800; }
+  .shot .tag { color: var(--faint); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; white-space: nowrap; }
+  .shot .d { color: var(--muted); font-size: 13.5px; line-height: 1.55; margin-top: 6px; }
+
+  /* ---------- lightbox ---------- */
+  .lightbox {
+    position: fixed; inset: 0; z-index: 50; display: none;
+    background: rgba(28, 25, 23, .82); backdrop-filter: blur(3px);
+    align-items: center; justify-content: center; padding: 32px;
+  }
+  .lightbox.on { display: flex; }
+  .lightbox figure { max-width: min(1500px, 94vw); }
+  .lightbox img {
+    display: block; max-width: 100%; max-height: 82vh;
+    border-radius: 10px; border: 1px solid rgba(255, 255, 255, .25);
+  }
+  .lightbox figcaption { color: #e7e5e0; font-size: 14px; margin-top: 12px; text-align: center; }
+  .lightbox figcaption b { color: #fff; }
+  .lightbox .close {
+    position: absolute; top: 18px; right: 22px; width: 40px; height: 40px;
+    border-radius: 50%; border: 1px solid rgba(255, 255, 255, .35);
+    background: transparent; color: #fff; font-size: 20px; cursor: pointer;
+  }
+  .lightbox .close:hover { background: rgba(255, 255, 255, .12); }
+
+  /* ---------- board cards ---------- */
+  .boards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 16px; margin-top: 30px; }
+  .board {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 20px 20px 22px; display: flex; flex-direction: column;
+    opacity: 0; transform: translateY(10px); animation: rise .55s ease forwards;
+  }
+  @keyframes rise { to { opacity: 1; transform: none; } }
+  .board .top { display: flex; justify-content: space-between; align-items: baseline; }
+  .board .idx { color: var(--faint); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .board .tag { color: var(--faint); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; }
+  .board h2 { font-size: 21px; font-weight: 800; letter-spacing: -.01em; line-height: 1.2; margin: 12px 0; min-height: 51px; }
+  .board .specs { color: var(--muted); font-size: 13.5px; line-height: 1.55; min-height: 42px; }
+  .board .photo { height: 175px; display: flex; align-items: center; justify-content: center; margin: 10px 0 6px; }
+  .board .photo img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .layer { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+  .layer .lbl { font-size: 11.5px; font-weight: 600; letter-spacing: .1em; color: var(--faint); margin-bottom: 7px; }
+  .layer .val { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 700; }
+  .layer .val.off { color: var(--faint); font-weight: 500; }
+  .layer .measured { font-size: 13px; color: var(--muted); line-height: 1.55; }
+  .board .layer:last-child { margin-top: auto; padding-top: 12px; }
+  .board .layer:nth-last-child(2) { margin-bottom: 12px; }
+
+  /* ---------- section headings ---------- */
+  .sechead { display: flex; align-items: baseline; gap: 16px; margin: 44px 0 18px; flex-wrap: wrap; }
+  .sechead h3 { font-size: 21px; font-weight: 800; letter-spacing: -.01em; }
+  .sechead .hint { color: var(--faint); font-size: 14px; }
+
+  /* ---------- pipeline ---------- */
+  .pipe { display: flex; align-items: stretch; gap: 0; }
+  .step {
+    flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 12px;
+    padding: 18px 22px; min-width: 0;
+  }
+  .step.accent { background: var(--accent-soft); border-color: var(--accent-line); }
+  .step b { display: block; font-size: 19px; font-weight: 800; }
+  .step.accent b { color: var(--accent); }
+  .step .d { font-size: 13.5px; color: var(--ink); margin-top: 5px; }
+  .step .f { font-size: 12.5px; color: var(--faint); margin-top: 7px; }
+  .arrow { display: flex; align-items: center; padding: 0 10px; flex-shrink: 0; }
+  .arrow svg { display: block; }
+  .arrow line { stroke: var(--faint); stroke-width: 1.6; stroke-dasharray: 4 4; animation: flow 1.2s linear infinite; }
+  .arrow polygon { fill: var(--faint); }
+  @keyframes flow { to { stroke-dashoffset: -8; } }
+
+  /* ---------- toolset ---------- */
+  .tools { display: grid; grid-template-columns: repeat(5, 1fr); gap: 22px; }
+  .tool {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 20px 24px; display: flex; flex-direction: column;
+  }
+  .tool .path { font-size: 12.5px; color: var(--faint); }
+  .tool b { font-size: 21px; font-weight: 800; color: var(--accent); margin: 6px 0 10px; }
+  .tool .d { font-size: 14px; color: var(--muted); line-height: 1.55; flex: 1; }
+  .tool .f { font-size: 12.5px; color: var(--faint); margin-top: 16px; }
+
+  /* ---------- in progress ---------- */
+  .progress {
+    margin-top: 44px; background: #f5f4ef; border: 1px solid var(--line);
+    border-radius: var(--radius); padding: 24px 28px 20px;
+  }
+  .progress .phead { display: flex; align-items: baseline; gap: 20px; margin-bottom: 18px; flex-wrap: wrap; }
+  .progress .phead b { font-size: 13px; font-weight: 700; letter-spacing: .18em; color: var(--muted); }
+  .progress .phead span { font-size: 13.5px; color: var(--faint); }
+  .pitems { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px; }
+  .pitem { display: flex; gap: 16px; align-items: flex-start; }
+  .pitem .thumb {
+    width: 118px; height: 88px; flex-shrink: 0; background: var(--card);
+    border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .pitem .thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+  .pitem h4 { font-size: 16px; font-weight: 800; display: inline; }
+  .chip {
+    display: inline-block; vertical-align: 2px; margin-left: 8px;
+    font-size: 11px; font-weight: 600; letter-spacing: .04em;
+    border-radius: 999px; padding: 2px 9px;
+  }
+  .chip.starting    { color: var(--amber);  background: #fdf3e3; border: 1px solid #f0dcb8; }
+  .chip.in-tree     { color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-line); }
+  .chip.not-started { color: var(--muted);  background: #efede8; border: 1px solid var(--line); }
+  .pitem .ps { font-size: 13px; color: var(--muted); margin-top: 4px; }
+  .pitem .pd { font-size: 13px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+  .pfoot { font-size: 12.5px; color: var(--faint); margin-top: 18px; }
+
+  /* ---------- notes & footer ---------- */
+  .notes { margin-top: 34px; }
+  .notes p { font-size: 14px; color: var(--muted); line-height: 1.7; }
+  footer {
+    margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--line);
+    display: flex; justify-content: space-between; gap: 24px; flex-wrap: wrap;
+    font-size: 13px; color: var(--faint);
+  }
+  footer a { color: var(--muted); text-decoration: none; }
+  footer a:hover { color: var(--accent); }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 1500px) {
+    .boards, .tools { grid-template-columns: repeat(3, 1fr); }
+    .pipe { flex-wrap: wrap; gap: 12px; }
+    .arrow { display: none; }
+    .step { flex: 1 1 30%; }
+  }
+  @media (max-width: 1000px) {
+    .page { padding: 28px 22px; }
+    .navin { padding: 10px 22px; }
+    h1 { font-size: 34px; }
+    .boards, .tools { grid-template-columns: repeat(2, 1fr); }
+    .shots, .entries { grid-template-columns: 1fr; }
+    .pitems { grid-template-columns: 1fr; }
+    .headrow { flex-direction: column; }
+    .stats { padding-top: 0; }
+    .board h2, .board .specs { min-height: 0; }
+    .entry .preview { height: 210px; }
+  }
+  @media (max-width: 620px) {
+    .boards, .tools { grid-template-columns: 1fr; }
+    .step { flex: 1 1 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .board, .shot, .entry { animation: none; opacity: 1; transform: none; }
+    .arrow line, .livechip .pulse { animation: none; }
+  }
+</style>
+</head>
+<body>
+<nav><div class="navin" id="nav"></div></nav>
+<div class="page" id="app"></div>
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true">
+  <button class="close" id="lb-close" aria-label="Close">×</button>
+  <figure><img id="lb-img" alt=""><figcaption id="lb-cap"></figcaption></figure>
+</div>
+
+<script src="data.js"></script>
+<script>
+(function () {
+  "use strict";
+  var D = window.KUDA_MAP;
+  if (!D) { document.getElementById("app").textContent = "data.js missing"; return; }
+
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+  function el(html) {
+    var t = document.createElement("template");
+    t.innerHTML = html.trim();
+    return t.content.firstChild;
+  }
+  function dot(supported) {
+    return '<span class="dot' + (supported ? "" : " no") + '"></span>';
+  }
+  function repoLink() {
+    return '<a href="https://github.com/' + esc(D.repo) + '">github.com/' + esc(D.repo) + '</a>';
+  }
+
+  var app = document.getElementById("app");
+  var nav = document.getElementById("nav");
+
+  /* ----- nav (built once, active state per view) ----- */
+  nav.appendChild(el('<a class="brand" href="#/home">EWOK<em>OS</em></a>'));
+  D.nav.forEach(function (n) {
+    nav.appendChild(el('<a class="tab" data-view="' + esc(n.id) + '" href="#/' + esc(n.id) + '">' + esc(n.label) + '</a>'));
+  });
+  function markNav(view) {
+    nav.querySelectorAll(".tab").forEach(function (t) {
+      t.classList.toggle("on", t.getAttribute("data-view") === view);
+    });
+  }
+
+  /* ----- shared header block ----- */
+  function headerBlock(h, withStats) {
+    var eyebrow = Array.isArray(h.eyebrow)
+      ? h.eyebrow.map(esc).join('<span class="dotsep">·</span>')
+          .replace(/<span class="dotsep">·<\/span>(?=[^<]*$)/, '<span class="x">×</span>')
+      : esc(h.eyebrow);
+    var html =
+      '<header><div class="eyebrow">' + eyebrow + '</div><div class="headrow"><div class="headmain">' +
+      '<h1>' + esc(h.title) + '</h1>' +
+      h.lines.map(function (l) { return '<p class="sub">' + esc(l) + '</p>'; }).join("");
+    if (h.legend) {
+      html += '<div class="legend"><span>' + dot(true) + esc(h.legend.yes) + '</span>' +
+              '<span>' + dot(false) + esc(h.legend.no) + '</span></div>';
+    }
+    html += '</div>';
+    if (withStats) {
+      html += '<div class="stats">' +
+        '<div class="stat"><b id="stat-bsp">0</b><i>BSPs</i></div>' +
+        '<div class="stat"><b id="stat-backend">0</b><i>backends</i></div></div>';
+    }
+    html += '</div><div class="livechip" id="livechip"><span class="pulse"></span><span id="livetext"></span></div></header>';
+    return el(html);
+  }
+  function simpleFooter(caption) {
+    return el('<footer><span>source: ' + repoLink() + '</span>' +
+      '<span>' + esc(caption) + ' · ' + esc(D.updated) + '</span></footer>');
+  }
+
+  /* ----- view: home (two entries) ----- */
+  function renderHome() {
+    app.appendChild(headerBlock(D.home, false));
+    var grid = el('<section class="entries"></section>');
+    D.home.entries.forEach(function (e) {
+      var pad = (e.view === "kuda" || e.pad) ? " pad" : "";
+      grid.appendChild(el(
+        '<a class="entry" href="#/' + esc(e.view) + '">' +
+          '<div class="kicker">' + esc(e.kicker) + '</div>' +
+          '<h2>' + esc(e.name) + '</h2>' +
+          '<div class="d">' + esc(e.desc) + '</div>' +
+          '<div class="preview' + pad + '"><img src="' + esc(e.image) + '" alt="' + esc(e.name) + '" loading="lazy"></div>' +
+          '<div class="foot"><span class="f">' + esc(e.foot) + '</span>' +
+          '<span class="go">Open →</span></div>' +
+        '</a>'
+      ));
+    });
+    app.appendChild(grid);
+    app.appendChild(simpleFooter("EwokOS cover"));
+  }
+
+  /* ----- view: screenshots gallery ----- */
+  function renderScreenshots() {
+    app.appendChild(headerBlock(D.screenshots, false));
+    var grid = el('<section class="shots"></section>');
+    D.screenshots.items.forEach(function (s, i) {
+      var card = el(
+        '<article class="shot" style="animation-delay:' + (i * 70) + 'ms">' +
+          '<button class="frame" data-i="' + i + '" aria-label="Enlarge: ' + esc(s.name) + '">' +
+            '<img src="' + esc(s.image) + '" alt="' + esc(s.name) + '" loading="lazy"></button>' +
+          '<div class="meta"><h2>' + esc(s.name) + '</h2>' +
+          '<span class="tag">' + esc(s.tag) + '</span></div>' +
+          '<div class="d">' + esc(s.desc) + '</div>' +
+        '</article>'
+      );
+      card.querySelector(".frame").addEventListener("click", function () { openLightbox(D.screenshots.items, i); });
+      grid.appendChild(card);
+    });
+    app.appendChild(grid);
+    app.appendChild(simpleFooter("EwokOS screenshots · QEMU virt"));
+  }
+
+  /* ----- view: real hardware gallery ----- */
+  function renderHardware() {
+    app.appendChild(headerBlock(D.hardware, false));
+    var grid = el('<section class="shots"></section>');
+    D.hardware.items.forEach(function (s, i) {
+      var card = el(
+        '<article class="shot" style="animation-delay:' + (i * 70) + 'ms">' +
+          '<button class="frame" data-i="' + i + '" aria-label="Enlarge: ' + esc(s.name) + '">' +
+            '<img src="' + esc(s.image) + '" alt="' + esc(s.name) + '" loading="lazy"></button>' +
+          '<div class="meta"><h2>' + esc(s.name) + '</h2>' +
+          '<span class="tag">' + esc(s.tag) + '</span></div>' +
+          '<div class="d">' + esc(s.desc) + '</div>' +
+        '</article>'
+      );
+      card.querySelector(".frame").addEventListener("click", function () { openLightbox(D.hardware.items, i); });
+      grid.appendChild(card);
+    });
+    app.appendChild(grid);
+    app.appendChild(simpleFooter("EwokOS · real hardware"));
+  }
+
+  /* ----- lightbox ----- */
+  var lb = document.getElementById("lightbox");
+  var lbImg = document.getElementById("lb-img");
+  var lbCap = document.getElementById("lb-cap");
+  function openLightbox(items, i) {
+    var s = items[i];
+    lbImg.src = s.image;
+    lbImg.alt = s.name;
+    lbCap.innerHTML = "<b>" + esc(s.name) + "</b> — " + esc(s.desc);
+    lb.classList.add("on");
+    document.body.style.overflow = "hidden";
+    document.getElementById("lb-close").focus();
+  }
+  function closeLightbox() {
+    lb.classList.remove("on");
+    document.body.style.overflow = "";
+  }
+  document.getElementById("lb-close").addEventListener("click", closeLightbox);
+  lb.addEventListener("click", function (e) { if (e.target === lb) closeLightbox(); });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && lb.classList.contains("on")) closeLightbox();
+  });
+
+  /* ----- view: kuda platform map ----- */
+  function renderKuda() {
+    var bspCount = D.boards.length;
+    var backendCount = D.boards.filter(function (b) { return b.kudacc.supported; }).length;
+    app.appendChild(headerBlock(D.header, true));
+
+    var boards = el('<section class="boards"></section>');
+    D.boards.forEach(function (b, i) {
+      boards.appendChild(el(
+        '<article class="board" style="animation-delay:' + (i * 90) + 'ms">' +
+          '<div class="top"><span class="idx">' + String(i + 1).padStart(2, "0") + '</span>' +
+          '<span class="tag">' + esc(b.tag) + '</span></div>' +
+          '<h2>' + esc(b.name) + '</h2>' +
+          '<div class="specs">' + b.specs.map(esc).join("<br>") + '</div>' +
+          '<div class="photo"><img src="' + esc(b.image) + '" alt="' + esc(b.name) + '" loading="lazy"></div>' +
+          '<div class="layer"><div class="lbl">KUDA</div>' +
+            '<div class="val' + (b.kuda.supported ? "" : " off") + '">' + dot(b.kuda.supported) + esc(b.kuda.text) + '</div></div>' +
+          '<div class="layer"><div class="lbl">KUDACC</div>' +
+            '<div class="val' + (b.kudacc.supported ? "" : " off") + '">' + dot(b.kudacc.supported) + esc(b.kudacc.text) + '</div></div>' +
+          '<div class="layer"><div class="lbl">MEASURED</div>' +
+            '<div class="measured">' + esc(b.measured) + '</div></div>' +
+        '</article>'
+      ));
+    });
+    app.appendChild(boards);
+
+    app.appendChild(el(
+      '<div class="sechead"><h3>' + esc(D.pipeline.title) + '</h3>' +
+      '<span class="hint">' + esc(D.pipeline.subtitle) + '</span></div>'
+    ));
+    var pipe = el('<section class="pipe"></section>');
+    var arrowHtml =
+      '<div class="arrow"><svg width="26" height="12" viewBox="0 0 26 12">' +
+      '<line x1="0" y1="6" x2="18" y2="6"></line><polygon points="18,1 26,6 18,11"></polygon></svg></div>';
+    D.pipeline.steps.forEach(function (s, i) {
+      if (i > 0) pipe.appendChild(el(arrowHtml));
+      pipe.appendChild(el(
+        '<div class="step' + (s.accent ? " accent" : "") + '">' +
+          '<b>' + esc(s.name) + '</b>' +
+          '<div class="d">' + esc(s.desc) + '</div>' +
+          '<div class="f">' + esc(s.foot) + '</div>' +
+        '</div>'
+      ));
+    });
+    app.appendChild(pipe);
+
+    app.appendChild(el(
+      '<div class="sechead"><h3>' + esc(D.toolset.title) + '</h3>' +
+      '<span class="hint">' + esc(D.toolset.subtitle) + '</span></div>'
+    ));
+    var tools = el('<section class="tools"></section>');
+    D.toolset.items.forEach(function (t) {
+      tools.appendChild(el(
+        '<div class="tool">' +
+          '<div class="path">' + esc(t.path) + '</div>' +
+          '<b>' + esc(t.name) + '</b>' +
+          '<div class="d">' + esc(t.desc) + '</div>' +
+          '<div class="f">' + esc(t.foot) + '</div>' +
+        '</div>'
+      ));
+    });
+    app.appendChild(tools);
+
+    var prog = el(
+      '<section class="progress">' +
+        '<div class="phead"><b>' + esc(D.progress.title) + '</b>' +
+        '<span>' + esc(D.progress.subtitle) + '</span></div>' +
+        '<div class="pitems"></div>' +
+        '<div class="pfoot">' + esc(D.progress.footnote) + '</div>' +
+      '</section>'
+    );
+    var pitems = prog.querySelector(".pitems");
+    D.progress.items.forEach(function (p) {
+      pitems.appendChild(el(
+        '<div class="pitem">' +
+          '<div class="thumb"><img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" loading="lazy"></div>' +
+          '<div>' +
+            '<h4>' + esc(p.name) + '</h4>' +
+            '<span class="chip ' + esc(p.status) + '">' + esc(p.statusLabel) + '</span>' +
+            '<div class="ps">' + esc(p.specs) + '</div>' +
+            '<div class="pd">' + esc(p.desc) + '</div>' +
+          '</div>' +
+        '</div>'
+      ));
+    });
+    app.appendChild(prog);
+
+    app.appendChild(el(
+      '<div class="notes">' + D.notes.map(function (n) { return "<p>" + esc(n) + "</p>"; }).join("") + '</div>'
+    ));
+    app.appendChild(el(
+      '<footer><span>' + esc(D.footer.source).replace("github.com/" + D.repo, repoLink()) + '</span>' +
+      '<span>' + esc(D.footer.caption) + ' · ' + esc(D.updated) + '</span></footer>'
+    ));
+
+    countUp("stat-bsp", bspCount);
+    countUp("stat-backend", backendCount);
+    applyLiveChip();
+  }
+
+  /* ----- animated counters ----- */
+  function countUp(id, target) {
+    var node = document.getElementById(id);
+    if (!node) return;
+    var start = null;
+    function tick(ts) {
+      if (!start) start = ts;
+      var k = Math.min((ts - start) / 700, 1);
+      node.textContent = Math.round(target * (1 - Math.pow(1 - k, 3)));
+      if (k < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  /* ----- live GitHub status (fetched once, degrades silently offline) ----- */
+  var liveHtml = null;
+  function timeAgo(iso) {
+    var days = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+    if (days <= 0) return "today";
+    if (days === 1) return "yesterday";
+    if (days < 30) return days + " days ago";
+    var months = Math.floor(days / 30);
+    return months + (months === 1 ? " month ago" : " months ago");
+  }
+  function applyLiveChip() {
+    var chip = document.getElementById("livechip");
+    if (chip && liveHtml) {
+      document.getElementById("livetext").innerHTML = liveHtml;
+      chip.classList.add("on");
+    }
+  }
+  if (window.fetch && location.protocol !== "file:") {
+    fetch("https://api.github.com/repos/" + D.repo, { headers: { "Accept": "application/vnd.github+json" } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j) return;
+        liveHtml = '<a href="' + esc(j.html_url) + '">' + esc(j.full_name) + '</a>' +
+          ' · ★ ' + j.stargazers_count.toLocaleString() +
+          ' · pushed ' + esc(timeAgo(j.pushed_at));
+        applyLiveChip();
+      })
+      .catch(function () { /* offline or rate-limited: keep the static page */ });
+  }
+
+  /* ----- hash router ----- */
+  var titles = {
+    home: "EwokOS — cover",
+    screenshots: "EwokOS — screenshots",
+    hardware: "EwokOS — real hardware",
+    kuda: "kuda / kudacc platform map — EwokOS"
+  };
+  function route() {
+    var v = location.hash.replace(/^#\/?/, "");
+    if (v !== "screenshots" && v !== "hardware" && v !== "kuda") v = "home";
+    closeLightbox();
+    app.innerHTML = "";
+    markNav(v);
+    document.title = titles[v];
+    if (v === "screenshots") renderScreenshots();
+    else if (v === "hardware") renderHardware();
+    else if (v === "kuda") renderKuda();
+    else renderHome();
+    window.scrollTo(0, 0);
+  }
+  window.addEventListener("hashchange", route);
+  route();
+})();
+</script>
+</body>
+</html>

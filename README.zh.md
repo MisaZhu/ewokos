@@ -2,11 +2,13 @@
 
 > 语言: [English](README.md) | **中文**
 
-[![Ask DeepWiki](docs/images/ask-deepwiki.svg)](https://deepwiki.com/MisaZhu/ewokos)
+[![EwokOS Cover](https://img.shields.io/badge/EwokOS_cover-live-0e7c6b)](https://misazhu.github.io/ewokos/webpages/)
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/m/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/commits/main/)
 [![GitHub License](https://img.shields.io/github/license/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/blob/main/LICENSE)
 
 EwokOS 是一个**为 AI 时代边缘计算准备的**轻量级微内核操作系统，已适配众多平台：QEMU、Raspberry Pi 家族、x86、RISC-V、Qualcomm 8gen3、NVIDIA Jetson Orin Nano、掌机等。EwokOS **不是 Linux 或任何其他现有操作系统的改造或分支** —— 内核、用户空间服务、GUI/窗口系统和原生 C 库（`libewoksys`）全部为本项目从零编写，仅在其上集成可移植的第三方库（zlib、wolfssl、FreeType 等）和交叉工具链运行时。项目由一个小内核和庞大的用户空间栈组成 —— 核心服务、存储、图形、类 X 桌面、网络和板级驱动 —— 系统因此保持弹性可组合，驱动和应用模块可在运行时替换和升级。标准图形和计算 API（GLES2/EGL、Vulkan、OpenCL 和兼容 CUDA 的 KUDA）让应用使用软件后端或板级后端，并在受支持的板卡上进行端侧量化 LLM 推理（见[为什么 EwokOS 适合 AI 时代](#为什么-ewokos-适合-ai-时代)）。EwokOS 同样是操作系统学习、系统 bring-up 和动手实验的实用平台。
+
+**→ [EwokOS 在线封面](https://misazhu.github.io/ewokos/webpages/)** —— 数据驱动的双入口封面页：运行中系统的截图画廊，以及 kuda/kudacc 平台全景（5 个 BSP、4 个编译器后端、编译/加载管线与上层工具集）（[源码](docs/webpages/index.html)）。
 
 ## 作者
 
@@ -278,6 +280,8 @@ ewokos/
 **kudacc**（`projects/kudacc`）是为全部四个计算后端供料的自研 nvcc 兼容设备编译器：一份 CUDA 源码经自建 `kfe` 前端 → GLSL ES 3.10 + `kmeta` 元数据旁车 → 项目自有的 `nvcompiler` / `adrenocompiler` / `v3dcompiler` 着色器后端（RISC-V 则走 RV64/RVV C99 直接 codegen + `kudacc-rv` PIC 链接）→ 一个同时携带 sm_87 cubin、Adreno 镜像、V3D 7.1 `v3d` 镜像与 RV64+RVV `.rvk` 条目的 `kfatbin` 容器，加载时按后端 arch 选择 —— 全程不需要 `nvcc`、`ptxas` 或虚拟机。在 Orin Nano 上，kudacc 编译的算子集已对照 nvcc 参考档**板级验证逐位一致**（opseq 差分套件），Llama 解码连贯、**约 19 tok/s**；在 raspi5 上，39 kernel 的 `ops.v3d` 子集镜像已**板级验证**（板上正确性套件、`llm --selftest` 0 FAIL / 504 PASS，经 grid 塌缩、q4k 整字加载/仿射因式分解与 q6k 212 字节 pad 重排优化战役后量化解码约 15.5 tok/s）；Adreno 一侧已通过加载器契约验证，设备数值对拍仍受硬件限制；RV 路径已经 QEMU 端到端验证（内置算子 + 57 个自定义 CUDA kernel，VLEN=1024/256 双档）并经 `k3_rvk_check` 在 K3 上板级验证，GGUF LLM 推理已跑在编译模块上。见 wiki 章节 [31 kudacc：全自研的跨平台 CUDA 编译器](docs/wiki/31-kudacc.zh.md)。
 
 要端到端复现板卡实测数字（构建 → 制作 SD 卡 → 上板启动 → 跑模型 → 对照预期结果），请按手把手跑分指南操作：[Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)、[Orin Nano（GA10B）LLM 跑分](docs/benchmark/orin-nano-step-by-step.zh.md) 与 [raspi5（VideoCore VII，V3D 7.1）KUDA 跑分](docs/benchmark/raspi5-kuda-step-by-step.zh.md)。
+
+**封面网页：**[`docs/webpages/`](docs/webpages/index.html) 是数据驱动的封面站点 —— 双入口主页分别通往 EwokOS 截图画廊与上述 kuda/kudacc 平台全景（可深链 `#/kuda`）：五张板卡卡片、编译/加载管线、工具集与进行中列表全部在加载时从单一可编辑的 [`data.js`](docs/webpages/data.js) 动态渲染（不是一张定死的大图），在线时还会实时显示 GitHub 仓库状态；更新全景图只需改这一个数据文件。通过 GitHub Pages 发布的方式：在仓库 **Settings → Pages → Build and deployment → Deploy from a branch** 中选择 `master` 分支的 `/docs` 目录，页面即发布到 `https://misazhu.github.io/ewokos/webpages/`。本地预览可运行 `python3 -m http.server -d docs/webpages` 后打开 `http://localhost:8000`。
 
 #### PyTorch（`projects/PyTorch`）—— KUDA 上的 torch 兼容推理
 
@@ -585,7 +589,6 @@ QEMU_HOSTFWD='hostfwd=tcp:127.0.0.1:2022-:22' make run
 
 ## 文档
 
-- [DeepWiki](https://deepwiki.com/MisaZhu/ewokos)
 - wiki 章节 [29 KUDA 上的 PyTorch](docs/wiki/29-pytorch.zh.md) —— KUDA 计算层上的 PyTorch 兼容推理子集重大节点
 - wiki 章节 [30 KUDA 上的 vLLM](docs/wiki/30-vllm.zh.md) —— vLLM 兼容推理服务子集重大节点：微内核上的 continuous batching、paged KV cache 与 OpenAI 兼容 HTTP 服务器
 - wiki 章节 [31 kudacc：全自研的跨平台 CUDA 编译器](docs/wiki/31-kudacc.zh.md) —— 一份 CUDA 源码到 sm_87 + Adreno 690 + V3D 7.1 + RV64+RVV/IME2 二进制，无需 NVIDIA 工具链；GA10B 板级验证的算子逐位对拍，raspi5 板级验证的 `ops.v3d`（selftest 0 FAIL / 504 PASS，q6k pad 重排 decode +38%），RV 路径经 QEMU 与 K3 板级验证

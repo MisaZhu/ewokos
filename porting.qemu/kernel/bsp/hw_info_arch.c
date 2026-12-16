@@ -201,6 +201,24 @@ static unsigned long psci_cpu_on(unsigned long target_cpu, unsigned long entry_p
     );
     return ret; // 0 means success, non-zero indicates an error
 }
+
+/* PSCI AFFINITY_INFO_64: 0 = on, 1 = off for a present MPIDR; QEMU answers
+   a negative error (INVALID_PARAMETERS) for MPIDRs it does not back, so a
+   negative result means "core absent" without booting anything. */
+uint32_t psci_affinity_info(uint32_t core_id) {
+    unsigned long ret;
+    __asm__ volatile(
+        "mov x0, %1\n"          // PSCI_AFFINITY_INFO_64
+        "mov x1, %2\n"          // target affinity (MPIDR)
+        "mov x2, 0\n"           // lowest affinity level
+        "hvc #0\n"
+        "mov %0, x0"
+        : "=r" (ret)
+        : "r" (0xc4000004), "r" ((unsigned long)core_id)
+        : "x0", "x1", "x2", "memory"
+    );
+    return (uint32_t)ret;
+}
 extern char __entry[];
 inline void __attribute__((optimize("O0"))) start_core(uint32_t core_id) {
     flush_dcache();
@@ -223,6 +241,22 @@ static uint32_t psci_cpu_on(uint32_t target_cpu, ewokos_addr_t entry_point)
         : "=r" (ret)
         : "r" (0x84000003u), "r" (target_cpu), "r" (entry_point), "r" (target_cpu)
         : "r0", "r1", "r2", "r3", "memory"
+    );
+    return ret;
+}
+
+/* PSCI AFFINITY_INFO_32, same presence probe as the aarch64 branch. */
+uint32_t psci_affinity_info(uint32_t core_id) {
+    uint32_t ret;
+    __asm__ volatile(
+        "mov r0, %1\n"
+        "mov r1, %2\n"
+        "mov r2, 0\n"
+        "hvc #0\n"
+        "mov %0, r0\n"
+        : "=r" (ret)
+        : "r" (0x84000004u), "r" (core_id)
+        : "r0", "r1", "r2", "memory"
     );
     return ret;
 }

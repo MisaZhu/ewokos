@@ -138,9 +138,14 @@ else
 	ARCH_CFLAGS = -march=armv7ve -DEWOKOS_MACHINE_VIRT_ARM32
 endif
 
+# Cores QEMU backs. The kernel BSP reads the actual count at boot via PSCI
+# AFFINITY_INFO (get_cpu_cores), so QEMU_SMP needs no kernel rebuild: the
+# same kernel8.img boots any -smp. Default 4 keeps the hvf guest light;
+# raise it (e.g. QEMU_SMP=16) to exercise multi-row xcores legends.
+QEMU_SMP ?= 4
 ifeq ($(SMP), yes)
-	QEMU_RUN_FLAGS += -smp 4
-	QEMU_GUI_FLAGS += -smp 4
+	QEMU_RUN_FLAGS += -smp $(QEMU_SMP)
+	QEMU_GUI_FLAGS += -smp $(QEMU_SMP)
 endif
 
 EWOKOS_ROOT_DIR = ../..
