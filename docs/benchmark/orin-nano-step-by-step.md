@@ -7153,11 +7153,26 @@ either**: it must be paired with opseq parity and the end-to-end cases.
 
 **Mask removal alone is also unsound: 67 OK / 26 FAIL / 7 SKIP.** So the break is not only the
 scheduler combination. Host gates (coverage 36/36, check-ops 72 ok / 0 FAIL) did **not** catch it --
-they check compilation and ledger semantics, not numerics. The `off_align_bits` proof looks sound
-for iadd/imul/ishl/ushr/iand, so the suspicion is that removing the mask *unblocks* a downstream
-transform that was previously inhibited -- `merge_word_loads` requires `off_align16` on the peeled
-base, which the `iand` used to defeat. Isolating by disabling `merge_word_loads` while keeping the
-mask removal.
+they check compilation and ledger semantics, not numerics.
+
+**Attribution, by isolation and SASS diff:**
+- Disabling `merge_word_loads` while keeping the mask removal makes it **worse** (57 OK / 36 FAIL),
+  so the word merge is not the culprit -- it is needed elsewhere.
+- The failing kernels' SASS **does** differ from baseline (`q6k_row` 5888 -> 5760 B,
+  `q4k_gemv2r` 52368 -> 51680, `q6k_gemv2r` 62608 -> 61360), so this is not inherited GPU fault
+  state.
+- Every failure reports **`B NONDETERMINISTIC`**, i.e. a race, not a deterministic miscompute.
+
+The `off_align_bits` proof is sound for iadd/imul/ishl/ushr/iand, so the mask removal is
+semantically a no-op. What it changes is **how often the base-pair cache hits**: with the masks
+gone the four `p` offsets peel to a shared base, so `bp_reg` slots get reused far more. The
+emitter's own comment records that pair validity is a runtime property -- a block can be entered by
+a back-edge from a path that never computed the pair -- and that only reuse *within the block that
+computed it* is safe. More hits therefore expose that latent reuse hazard.
+
+**Conclusion: the mask removal is not landable without first fixing base-pair cache validity.**
+Reverted; the delivery product rebuilds byte-identical to `efc9f91a`. The measured -7.1% main-loop
+gain is real but belongs to a change that is currently unsafe.
 
 ## 9. Troubleshooting
 
