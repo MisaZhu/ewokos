@@ -41,6 +41,7 @@ static queue_t _ready_queue[CPU_MAX_CORES];
 /* A remote task owns exactly one ready_item. Task destruction, migration
  * and ordinary wakes unlink it from either queue using the same backlink. */
 static queue_t _mail_inbox[CPU_MAX_CORES];
+static void drain_mailbox_locked(unsigned core);
 static queue_t _interrupt_timeout_queue;
 static queue_t _ipc_timeout_queue;
 static queue_t _priority_update_queue;
@@ -1585,7 +1586,7 @@ bool proc_have_ready_task(uint32_t core) {
 proc_t* proc_get_next_ready(void) {
     proc_lock_enter();
     uint32_t core_id = get_core_id();
-    if(_mail_inbox[core_id].head) proc_mailbox_drain();
+    if(_mail_inbox[core_id].head) drain_mailbox_locked(core_id);
     proc_t* next = queue_pop(&_ready_queue[core_id]);
     while(next != NULL && next->info.state != READY && next->info.state != RUNNING) {
         next = queue_pop(&_ready_queue[core_id]);
@@ -3425,10 +3426,7 @@ void proc_mailbox_notify(proc_t* p) {
 
 /* IRQ entry drains before kernel_lock. Only touch scheduler-owned fields
  * under proc_lock here. A local schedule can also consume the batch. */
-void proc_mailbox_drain(void) {
-#ifdef KERNEL_SMP
-    unsigned core = get_core_id();
-    proc_lock_enter();
+static void drain_mailbox_locked(unsigned core) {
     queue_t* inbox = &_mail_inbox[core];
     proc_t* p;
     while((p = queue_pop(inbox)) != NULL) {
@@ -3440,8 +3438,24 @@ void proc_mailbox_drain(void) {
         else
             queue_link(&_ready_queue[core], &p->ready_item, p);
     }
-    proc_lock_leave();
+}
+
+/* Pause accounting and drain the inbox under a single acquisition. Do
+ * not carry proc_lock into kernel_lock, including on an idle CPU. */
+bool proc_irq_pause_and_drain(void) {
+    proc_lock_enter();
+    proc_t* p = get_current_proc();
+    if(p) proc_account_switch_out(p, proc_account_now_usec());
+#ifdef KERNEL_SMP
+    unsigned core = get_core_id();
+    if(_mail_inbox[core].head) drain_mailbox_locked(core);
+    bool idle = p && p->is_core_idle_proc && p->info.state == RUNNING &&
+        !_ready_queue[core].head && !_cpu_cores[core].need_resched;
+#else
+    bool idle = false;
 #endif
+    proc_lock_leave();
+    return idle;
 }
 
 void proc_wakeup_by(proc_t* proc, ewokos_addr_t token) {

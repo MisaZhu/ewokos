@@ -302,7 +302,7 @@ extern void    proc_wakeup_by(proc_t* proc, ewokos_addr_t token);
 extern uint64_t proc_mailbox_runtime(proc_t* p);
 extern void    proc_mailbox_remote(proc_t* p, unsigned direction);
 extern void    proc_mailbox_notify(proc_t* p);
-extern void    proc_mailbox_drain(void);
+extern bool    proc_irq_pause_and_drain(void);
 extern unsigned proc_mailbox_load(unsigned core);
 extern unsigned proc_mailbox_pending(unsigned core);
 extern void    proc_mailbox_handoff(context_t* ctx, proc_t* caller, proc_t* receiver);

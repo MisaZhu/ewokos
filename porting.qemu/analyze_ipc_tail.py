@@ -2,19 +2,22 @@
 import argparse
 import re
 from pathlib import Path
+from statistics import median
 
 
 def samples(text):
     """Pair each maximum and slow count with the following percentile line."""
-    config = pending = None
+    config = last = pending = None
     rows = {}
     for line in text.splitlines():
         start = re.fullmatch(r"Testing (\d+k) with (\d+) cores", line)
         if start:
             if config:
                 raise ValueError(f"unfinished benchmark for {config}")
-            config = start.groups()
+            config = last = start.groups()
             continue
+        if line == "fastbench: start" and config is None:
+            config = last
         if not config or not line.startswith("fastbench: "):
             continue
         fields = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
@@ -66,6 +69,23 @@ def stages(text):
                bound[1], fields["max_us"])
 
 
+def series(runs):
+    """Summarize per-run tails without treating percentiles as raw samples."""
+    groups = {}
+    for page, cores, placement, queued, auto in runs:
+        for mode, row in (("queued", queued), ("auto", auto)):
+            groups.setdefault((page, cores, placement, mode), []).append(row)
+    for key, rows in groups.items():
+        if len(rows) < 2:
+            continue
+        values = [r["p99_ns"] for r in rows]
+        center = median(values)
+        mad = median(abs(v - center) for v in values)
+        slow = sum(r["over_1ms"] for r in rows)
+        n = sum(r["n"] for r in rows)
+        yield (*key, len(rows), center, mad, max(values), slow, n)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
@@ -91,6 +111,12 @@ def main():
               f"   {old['over_1ms']}/{new['over_1ms']}")
 
 
+    grouped = list(series(runs))
+    if grouped:
+        print("page cores path  mode   runs  P99 median/MAD/worst (ms)    >1ms")
+        for page, cores, path, mode, count, center, mad, worst, slow, n in grouped:
+            print(f"{page:4} {cores:>4} {path:5} {mode:6} {count:4} "
+                  f"{center/1e6:9.3f} {mad/1e6:7.3f} {worst/1e6:9.3f}  {slow}/{n}")
     if details:
         print("page cores cpu stage             n    P99(us)  max(us)")
         for page, cores, cpu, stage, n, bound, peak in details:

@@ -29,37 +29,24 @@
 #define PTE_ATTR_FRAMEBUFFER PTE_ATTR_DEV
 #endif
 
-static uint32_t _svc_counter[SYS_CALL_NUM];
-static uint32_t _svc_total;
+/* SVC enters with IRQs masked. Each CPU is the only writer of its
+ * cache-aligned row. Readers aggregate on demand, off the IPC path. */
+typedef struct {
+    uint32_t count[SYS_CALL_NUM];
+} __attribute__((aligned(64))) svc_cpu_t;
+static svc_cpu_t svc_counts[CPU_MAX_CORES];
 
 __attribute__((weak)) ewokos_addr_t platform_control_arch(ewokos_addr_t op,
         ewokos_addr_t arg, ewokos_addr_t size) {
     (void)op; (void)arg; (void)size;
     return (ewokos_addr_t)-1;
 }
-#ifdef KERNEL_SMP
-static int32_t _svc_stat_spin = 0;
-#endif
-
-static inline void svc_stat_lock(void) {
-#ifdef KERNEL_SMP
-    mcore_lock(&_svc_stat_spin);
-#endif
-}
-
-static inline void svc_stat_unlock(void) {
-#ifdef KERNEL_SMP
-    mcore_unlock(&_svc_stat_spin);
-#endif
-}
-
 static inline void svc_account(int32_t code) {
     if(code < 0 || code >= SYS_CALL_NUM)
         return;
-    svc_stat_lock();
-    _svc_total++;
-    _svc_counter[code]++;
-    svc_stat_unlock();
+    uint32_t* slot = &svc_counts[get_core_id()].count[code];
+    uint32_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    __atomic_store_n(slot, old + 1, __ATOMIC_RELAXED);
 }
 
 /*
@@ -391,10 +378,16 @@ static int32_t	sys_get_sys_state(sys_state_t* info) {
     arch_kernel_core_range(&kc_base, &kc_top);
     info->kernel_ram = (kc_top > kc_base) ? (kc_top - kc_base) : 0;
     info->kernel_usec = _kernel_info.uptime_usec;
-    svc_stat_lock();
-    info->svc_total = _svc_total;
-    memcpy(info->svc_counter, _svc_counter, SYS_CALL_NUM*4);
-    svc_stat_unlock();
+    /* Derive total from the exact samples copied, including wraparound. */
+    uint32_t total = 0;
+    for(unsigned i = 0; i < SYS_CALL_NUM; i++) {
+        uint32_t count = 0;
+        for(unsigned c = 0; c < CPU_MAX_CORES && c < _sys_info.cores; c++)
+            count += __atomic_load_n(&svc_counts[c].count[i], __ATOMIC_RELAXED);
+        info->svc_counter[i] = count;
+        total += count;
+    }
+    info->svc_total = total;
     return 0;
 }
 

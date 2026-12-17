@@ -11,7 +11,7 @@ PORT = Path(__file__).resolve().parent
 SOCKET = PORT.parent / "system/network/libs/socket"
 
 
-def image(work, cores):
+def image(work, cores, bench_runs=0):
     tree = work / "rootfs"
     shutil.copytree(PORT / "system/build_aarch64", tree, symlinks=True)
     shutil.copy2(SOCKET / "aarch64/unixsocktest", tree / "bin/unixsocktest")
@@ -34,6 +34,8 @@ def image(work, cores):
     init = tree / "etc/init.rd"
     session = "/bin/session -r -t /dev/tty0"
     tests = "servicecheck fastbench unixsocktest posixtest ipcstress routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
+    if bench_runs:
+        tests = ["fastbench"] * bench_runs + ["ipcstat"]
     script = init.read_text().replace("@/bin/bgrun /bin/session",
         "@/bin/ipcserv /bin/servicecheck serve\n@/bin/bgrun /bin/session")
     if script.count(session) != 1:
@@ -47,8 +49,8 @@ def image(work, cores):
     return img
 
 
-def run(work, page, cores):
-    img = image(work, cores)
+def run(work, page, cores, bench_runs=0):
+    img = image(work, cores, bench_runs)
     log = work / "console.log"
     # virt's interrupt controller expects four CPUs even with one guest core.
     command = ["qemu-system-aarch64", "-M", "virt,highmem=on,gic-version=3,accel=tcg",
@@ -86,6 +88,10 @@ def run(work, page, cores):
     expected.append("fastbench: adaptive PASS")
     if cores > 1:
         expected.append("fastbench: batch PASS")
+    if bench_runs:
+        expected = ["ipcstat: core=0 stage=match", "login:"]
+        if text.splitlines().count("fastbench: PASS") != bench_runs:
+            raise RuntimeError(f"incomplete fastbench series ({page}, {cores} cores)")
     core_line = "kernel: start cores ... " + " ".join(map(str, range(cores)))
     if (core_line not in text.splitlines() or "FAIL" in text or "abort!!" in text
             or not all(key in text for key in expected)):
@@ -95,6 +101,8 @@ def run(work, page, cores):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--matrix", action="store_true", help="rebuild kernels for 4/16/64 KiB pages")
+    parser.add_argument("--bench-runs", type=int, choices=range(1, 9),
+                        help="run only repeated fastbench and ipcstat in each guest")
     args = parser.parse_args()
     subprocess.run(["make", "-C", SOCKET, "ARCH=aarch64", "HW=virt",
                     "aarch64/unixsocktest", "aarch64/servicecheck"], check=True)
@@ -107,7 +115,7 @@ def main():
                             "PAGE_SIZE=" + page], check=True, stdout=subprocess.DEVNULL)
             previous = page
         with tempfile.TemporaryDirectory(prefix="ewok-ipc-") as name:
-            run(Path(name), page, cores)
+            run(Path(name), page, cores, args.bench_runs)
 
 
 if __name__ == "__main__":

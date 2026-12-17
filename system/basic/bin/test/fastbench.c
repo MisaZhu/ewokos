@@ -303,6 +303,12 @@ int main(void) {
         }
     }
 #endif
+    /* Check aggregation after both cores have issued mailbox syscalls. */
+    static sys_state_t state;
+    CHECK(!syscall1(SYS_GET_SYS_STATE, (ewokos_addr_t)&state));
+    uint32_t total = 0;
+    for(unsigned i=0; i<SYS_CALL_NUM; i++) total += state.svc_counter[i];
+    CHECK(total == state.svc_total && state.svc_counter[SYS_IPC_MSG] >= 4*(N+WARM));
     printf("fastbench: PASS\n");
     return 0;
 }

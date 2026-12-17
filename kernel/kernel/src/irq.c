@@ -139,8 +139,13 @@ static inline void irq_do_timer0(context_t* ctx) {
 
     schedule(ctx);
 }
-static inline void _irq_handler(uint32_t cid, context_t* ctx) {
-    uint32_t irq_raw = arch_irq_raw(ctx);
+/* Only opt in on platforms with a CPU-local IRQ claim, timer reload and
+ * EOI. Other interrupt controllers still run entirely under kernel_lock. */
+__attribute__((weak)) bool irq_local_timer_supported(void) {
+    return false;
+}
+
+static inline void _irq_handler(uint32_t cid, context_t* ctx, uint32_t irq_raw) {
     uint32_t irq = irq_get_unified_arch(irq_raw);
 
     //handle irq
@@ -170,7 +175,9 @@ static inline void _irq_handler(uint32_t cid, context_t* ctx) {
     uint32_t core = get_core_id();
     if(_cpu_cores[core].need_resched != 0) {
         _cpu_cores[core].need_resched = 0;
-        if(!(cid == 0 && irq == IRQ_TIMER0)) {
+        /* Both boot and secondary timer handlers already picked a task.
+         * A second schedule here would rotate it out before user return. */
+        if(irq != IRQ_TIMER0) {
             schedule(ctx);
         }
     }
@@ -181,14 +188,21 @@ static inline void _irq_handler(uint32_t cid, context_t* ctx) {
 inline void irq_handler(context_t* ctx) {
     __irq_disable();
     arch_irq_prologue(ctx);
-    proc_account_pause_current();
-#ifdef KERNEL_SMP
-    proc_mailbox_drain();
-#endif
+    bool idle = proc_irq_pause_and_drain();
     uint32_t cid = get_core_id();
-    kernel_lock();
-    _irq_handler(cid, ctx);
-    kernel_unlock();
+    bool local = cid && idle && irq_local_timer_supported();
+    uint32_t raw = local ? arch_irq_raw(ctx) : 0;
+    if(local && irq_get_unified_arch(raw) == IRQ_TIMER0 &&
+            !_cpu_cores[cid].need_resched) {
+        /* The idle CPU had no runnable work. A subsequent enqueue sets
+         * need_resched and sends an IPI. Never clear that edge here. */
+        arch_irq_timer_ack();
+        irq_eoi_arch(raw);
+    } else {
+        kernel_lock();
+        _irq_handler(cid, ctx, local ? raw : arch_irq_raw(ctx));
+        kernel_unlock();
+    }
     proc_account_resume_current();
 
     proc_t* cproc = get_current_proc();
