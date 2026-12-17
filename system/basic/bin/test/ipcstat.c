@@ -1,3 +1,4 @@
+#include <ewoksys/posix_ipc.h>
 #include <stdio.h>
 #include <ewoksys/ipc_msg.h>
 
@@ -7,5 +8,13 @@ int main(void) {
         return 1;
     printf("ipcstat: packets since boot\nsubmitted %u received %u replies %u loans %u timeouts %u wait sleeps %u\n",
             s.submitted, s.received, s.replies, s.borrowed, s.expired, s.waits);
-    return 0;
+    ipc_transport_stats_t t;
+    if(ipc_transport_stats(&t)) return 1;
+    printf("ipcstat: objects=%u handles=%u queued=%u live=%u uid=%u peak=%u denied=%u audit_errors=%u\n",
+        t.objects, t.handles, t.messages, t.live_bytes, t.uid_bytes, t.peak_bytes,
+        t.violations, t.audit_errors);
+    printf("ipcstat: cached=%u hits=%u misses=%u trimmed=%u grow=%u shrink=%u watches=%u delivered=%u filtered=%u\n",
+        t.pool_bytes, t.hits, t.misses, t.trims, t.grows, t.shrinks,
+        t.subscriptions, t.delivered, t.filtered);
+    return t.audit_errors != 0;
 }

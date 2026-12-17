@@ -17,6 +17,7 @@ int ipc_move_deliver(struct ipc_mem_object** pending, proc_space_t* peer, ipc_me
 int ipc_loan_end(struct ipc_mem_object** loan);
 
 struct ipc_mem_object* ipc_shared_new(unsigned size);
+void ipc_shared_trim(void);
 void ipc_shared_free(struct ipc_mem_object* o);
 ewokos_addr_t ipc_shared_map(struct ipc_mem_object* o, proc_space_t* space, unsigned rights);
 void ipc_shared_unmap(struct ipc_mem_object* o, proc_space_t* space, ewokos_addr_t base);

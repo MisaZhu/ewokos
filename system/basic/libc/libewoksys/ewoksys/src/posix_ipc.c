@@ -48,6 +48,27 @@ int px_sleep(uint32_t epoch, uint64_t deadline) {
     return rc == IPC_MSG_AGAIN || !rc ? 0 : translate(rc);
 }
 
+int ipc_transport_stats(ipc_transport_stats_t* out) {
+    px_req_t q = {.data=(ewokos_addr_t)out};
+    return out ? px_call(PX_STATS, &q, NULL) : px_fail(EINVAL);
+}
+
+int ipc_transport_trim(void) {
+    px_req_t q = {0};
+    return px_call(PX_TRIM, &q, NULL);
+}
+
+int px_watch(uint32_t epoch, uint64_t deadline, const px_key_t* keys, unsigned count) {
+    px_watch_t req = {deadline, (ewokos_addr_t)keys, count};
+    int rc = syscall3(SYS_IPC_MSG, EWOK_MB_WATCH, epoch, (ewokos_addr_t)&req);
+    return rc == IPC_MSG_AGAIN || !rc ? 0 : translate(rc);
+}
+
+void px_signal(unsigned type, ewokos_addr_t id, unsigned events) {
+    px_req_t q = {.mode=type, .data=id, .flags=events};
+    px_call(PX_PULSE, &q, NULL);
+}
+
 void px_event(void) {
     px_req_t q = {0};
     px_call(PX_PULSE, &q, NULL);
@@ -137,7 +158,10 @@ int px_call(unsigned op, px_req_t* q, const struct timespec* absolute) {
                 (long)secs*1000000000L + absolute->tv_nsec - now.tv_nsec;
             deadline = px_now() + (ns + 999)/1000;
         }
-        if(px_sleep(epoch, deadline))
+        px_key_t key = {q->handle, PX_OBJECT,
+            op == PX_SEND || op == PX_MOVE ? PX_WRITE : PX_READ};
+        if(op == PX_CONNECT) key = (px_key_t){q->route, PX_LISTENER, PX_WRITE};
+        if(px_watch(epoch, deadline, &key, 1))
             return -1;
     }
 }
@@ -253,9 +277,7 @@ static int probe(ipc_source_t* s) {
     return events & (s->events | POLLERR | POLLHUP | POLLNVAL);
 }
 
-int ipc_wait_sources(ipc_source_t* sources, size_t count, int timeout) {
-    if((count && !sources) || count > 1024)
-        return px_fail(EINVAL);
+static int wait_keys(ipc_source_t* sources, size_t count, int timeout, px_key_t* keys) {
     uint64_t end = timeout < 0 ? 0 : px_now() + (uint64_t)timeout * 1000;
     for(;;) {
         uint32_t epoch;
@@ -263,7 +285,22 @@ int ipc_wait_sources(ipc_source_t* sources, size_t count, int timeout) {
             return -1;
         int n = 0;
         for(size_t i = 0; i < count; i++) {
-            int events = probe(&sources[i]);
+            ipc_source_t* s = &sources[i];
+            px_key_t key = {.events=s->events};
+            switch(s->type) {
+            case IPC_SOURCE_FD:
+                if(s->source.fd < 0) break;
+                key.id = px_local(s->source.fd);
+                key.type = key.id ? PX_OBJECT : PX_NODE;
+                if(!key.id) key.id = px_node(s->source.fd);
+                break;
+            case IPC_SOURCE_QUEUE: key.type=PX_OBJECT; key.id=s->source.queue; break;
+            case IPC_SOURCE_TICKET: key.type=PX_TICKET; key.id=s->source.ticket; break;
+            case IPC_SOURCE_ENDPOINT: key.type=PX_ENDPOINT; key.id=s->source.endpoint; break;
+            case IPC_SOURCE_AIO: key.type=PX_AIO; key.id=(ewokos_addr_t)s->source.aio; break;
+            }
+            keys[i] = key;
+            int events = probe(s);
             if(events < 0)
                 return -1;
             sources[i].revents = events;
@@ -272,9 +309,19 @@ int ipc_wait_sources(ipc_source_t* sources, size_t count, int timeout) {
         uint64_t now = px_now();
         if(n || !timeout || (end && now >= end))
             return n;
-        if(px_sleep(epoch, end))
+        if(px_watch(epoch, end, keys, count ? count : 1))
             return -1;
     }
+}
+
+int ipc_wait_sources(ipc_source_t* sources, size_t count, int timeout) {
+    if((count && !sources) || count > 1024) return px_fail(EINVAL);
+    px_key_t small[8] = {0};
+    px_key_t* keys = count <= 8 ? small : calloc(count, sizeof(*keys));
+    if(!keys) return px_fail(ENOMEM);
+    int rc = wait_keys(sources, count, timeout, keys);
+    if(keys != small) free(keys);
+    return rc;
 }
 
 int ipc_mq_move(int queue, ipc_mem_t handle, size_t length, unsigned priority) {
@@ -306,7 +353,7 @@ ssize_t ipc_stream_view(int fd, const void** data) {
 }
 
 int ipc_stream_consume(int fd, const void* data, size_t length) {
-    if(length > PX_STREAM_BYTES) return px_fail(EINVAL);
+    if(length > PX_RING_MAX) return px_fail(EINVAL);
     px_req_t q = {.handle=px_local(fd), .data=(ewokos_addr_t)data, .length=length};
     int rc = px_call(PX_CONSUME, &q, NULL);
     if(!rc) ipc_router_record(IPC_ROUTE_RING, length, 0);

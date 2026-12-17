@@ -28,7 +28,7 @@ def image(work, cores):
     scratch.chmod(0o777)
     init = tree / "etc/init.rd"
     session = "/bin/session -r -t /dev/tty0"
-    tests = "unixsocktest posixtest routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
+    tests = "unixsocktest posixtest ipcstress routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
     script = init.read_text()
     if script.count(session) != 1:
         raise RuntimeError("Expected one console session in init.rd")
@@ -68,7 +68,10 @@ def run(work, page, cores):
                 proc.kill()
                 proc.wait()
     print(text, flush=True)
-    expected = ["unixsocktest: ring PASS", "unixsocktest: PASS", "posixtest: adaptive",
+    expected = ["ipcstress: selective PASS", "ipcstress: MPMC PASS", "ipcstress: PASS",
+                "ipcperf: bytes=8192 n=100", "audit_errors=0",
+                "unixsocktest: resize PASS", "unixsocktest: ring PASS",
+                "unixsocktest: PASS", "posixtest: adaptive",
                 "posixtest: native tickets PASS", "posixtest: PASS",
                 "routecheck: writes PASS", "routecheck: PASS", "ipcbench: PASS",
                 "ipcstat: packets since boot", "msgtest: PASS", "lendtest: PASS",

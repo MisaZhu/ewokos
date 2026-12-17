@@ -354,9 +354,33 @@ int ipc_loan_end(object_t** loan) {
     return rc;
 }
 
+/* Only detached transport pages enter this bounded cache. Zero before
+ * publication, even if the next consumer belongs to the same uid. */
+static void* idle_pages[PX_POOL_LIMIT/PAGE_SIZE];
+static unsigned idle_count;
+
+void ipc_shared_trim(void) {
+    while(idle_count) {
+        kfree_page(idle_pages[--idle_count]);
+        px_stats.trims++;
+    }
+    px_stats.pool_bytes = 0;
+}
+
+static void* take_page(void) {
+    if(!idle_count) {
+        px_stats.misses++;
+        return kalloc_page();
+    }
+    px_stats.hits++;
+    px_stats.pool_bytes -= PAGE_SIZE;
+    return idle_pages[--idle_count];
+}
+
 /* Transport-owned pages carry no user handle until explicitly acquired. */
 object_t* ipc_shared_new(unsigned size) {
     unsigned bytes = ALIGN_UP(size, PAGE_SIZE);
+    if(get_free_mem_size() < bytes + 16*PAGE_SIZE) ipc_shared_trim();
     if(!size || size > IPC_BUFFER_MAX_SIZE || get_free_mem_size() < bytes + 8*PAGE_SIZE)
         return NULL;
     object_t* o = kmalloc(sizeof(*o) + bytes/PAGE_SIZE * sizeof(void*));
@@ -364,7 +388,7 @@ object_t* ipc_shared_new(unsigned size) {
     memset(o, 0, sizeof(*o));
     o->size = size;
     while(o->pages < bytes/PAGE_SIZE) {
-        void* page = kalloc_page();
+        void* page = take_page();
         if(!page) {
             destroy(NULL, o);
             return NULL;
@@ -376,6 +400,15 @@ object_t* ipc_shared_new(unsigned size) {
 }
 
 void ipc_shared_free(object_t* o) {
+    if(get_free_mem_size() < 16*PAGE_SIZE) {
+        ipc_shared_trim();
+        destroy(NULL, o);
+        return;
+    }
+    while(o->pages && idle_count < PX_POOL_LIMIT/PAGE_SIZE) {
+        idle_pages[idle_count++] = o->backing[--o->pages];
+        px_stats.pool_bytes += PAGE_SIZE;
+    }
     destroy(NULL, o);
 }
 

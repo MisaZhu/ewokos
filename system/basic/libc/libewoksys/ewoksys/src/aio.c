@@ -48,8 +48,8 @@ static void* callback(void* arg) {
     return NULL;
 }
 
-static void notify(struct sigevent event) {
-    px_event();
+static void notify(struct sigevent event, ewokos_addr_t key) {
+    px_signal(PX_AIO, key, PX_READ);
     if(event.sigev_notify == SIGEV_THREAD) {
         struct sigevent* copy = malloc(sizeof(*copy));
         pthread_t t;
@@ -74,13 +74,14 @@ typedef struct {
 
 static void complete(job_t* j, ssize_t result) {
     int error = result < 0 ? (errno ? errno : EIO) : 0;
+    ewokos_addr_t key = (ewokos_addr_t)j->cb;
     struct sigevent event = j->cb->aio_sigevent;
     pthread_mutex_lock(&lock);
     j->result = result;
     j->error = error;
     j->state = DONE;
     pthread_mutex_unlock(&lock);
-    notify(event);
+    notify(event, key);
 }
 
 static flight_t* launch(job_t* j) {
@@ -138,8 +139,12 @@ static void* worker(void* unused) {
             for(unsigned i=0; i<count; i++)
                 set.tickets[i] = live[i]->pending.packet.env.reply;
             int ready = ipc_wait_any(&set);
-            if(ready == IPC_MSG_TIMEOUT && !px_sleep(epoch, 0))
-                continue;
+            if(ready == IPC_MSG_TIMEOUT && sampled) {
+                px_key_t keys[IPC_TICKET_MAX+1] = {{0, PX_AIO, PX_READ}};
+                for(unsigned i=0; i<count; i++)
+                    keys[i+1] = (px_key_t){set.tickets[i], PX_TICKET, PX_READ};
+                if(!px_watch(epoch, 0, keys, count+1)) continue;
+            }
             if(ready < 0) ready = 0;
             collect(live[ready]);
             live[ready] = live[--count];
@@ -196,7 +201,7 @@ static int submit(struct aiocb* cb, int op) {
         }
     }
     pthread_mutex_unlock(&lock);
-    if(!error) px_event();
+    if(!error) px_signal(PX_AIO, 0, PX_READ);
     return error ? px_fail(error) : 0;
 }
 
@@ -231,6 +236,7 @@ int aio_cancel(int fd, struct aiocb* cb) {
     if(fd < 0)
         return px_fail(EBADF);
     struct sigevent events[JOBS];
+    ewokos_addr_t ids[JOBS];
     int count = 0, running = 0;
     pthread_mutex_lock(&lock);
     for(int i=0; i<JOBS; i++) {
@@ -242,12 +248,13 @@ int aio_cancel(int fd, struct aiocb* cb) {
         if(j->state == QUEUED) {
             j->state = DONE;
             j->error = ECANCELED;
+            ids[count] = (ewokos_addr_t)j->cb;
             events[count++] = j->cb->aio_sigevent;
         }
     }
     pthread_mutex_unlock(&lock);
     for(int i=0; i<count; i++)
-        notify(events[i]);
+        notify(events[i], ids[i]);
     return running ? AIO_NOTCANCELED : count ? AIO_CANCELED : AIO_ALLDONE;
 }
 
@@ -261,17 +268,23 @@ int aio_suspend(const struct aiocb* const list[], int n, const struct timespec* 
         uint32_t epoch;
         if(px_epoch(&epoch))
             return -1;
+        px_key_t keys[JOBS];
         int valid = 0;
         for(int i=0; i<n; i++) {
             if(!list[i]) continue;
             int e = aio_error(list[i]);
             if(e < 0) return -1;
             if(e != EINPROGRESS) return 0;
-            valid++;
+            int k = 0;
+            while(k < valid && keys[k].id != (ewokos_addr_t)list[i]) k++;
+            if(k == valid) {
+                if(valid == JOBS) return px_fail(EINVAL);
+                keys[valid++] = (px_key_t){(ewokos_addr_t)list[i], PX_AIO, PX_READ};
+            }
         }
         if(!valid) return px_fail(EINVAL);
         if(timeout && px_now() >= end) return px_fail(EAGAIN);
-        if(px_sleep(epoch, end)) return -1;
+        if(px_watch(epoch, end, keys, valid)) return -1;
     }
 }
 

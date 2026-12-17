@@ -352,7 +352,7 @@ static int pipe_close(vdevice_t* dev, int fd, int from_pid, ewokos_addr_t node,
     if(stamp_pid > 0)
         proc_wakeup_by(stamp_pid, token);
     wake_snap_fire(&snap, token);
-    px_event();
+    px_signal(PX_NODE, token, PX_HUP);
 
     if(destroy) {
         shmdt(ring);

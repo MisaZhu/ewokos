@@ -8,12 +8,23 @@
 #define PX_MSGSIZE 8192
 #define PX_PRIO 32768
 #define PX_STREAM_BYTES 16384u
+#define PX_RING_MAX 65536u
+#define PX_UID_LIMIT (2u * 1024 * 1024)
+#define PX_POOL_LIMIT (512u * 1024)
+typedef struct {
+    uint32_t objects, handles, messages, live_bytes, uid_bytes, peak_bytes, violations;
+    uint32_t pool_bytes, hits, misses, trims, grows, shrinks, audit_errors;
+    uint32_t subscriptions, delivered, filtered, page_size;
+} ipc_transport_stats_t;
+enum { PX_OBJECT=1, PX_NODE, PX_AIO, PX_TICKET, PX_ENDPOINT, PX_LISTENER };
+typedef struct { uint64_t id; uint32_t type, events; } px_key_t;
+typedef struct { uint64_t deadline; ewokos_addr_t keys; uint32_t count; } px_watch_t;
 enum { PX_COPY, PX_SHARED, PX_RING };
 enum {
     PX_OPEN, PX_UNLINK, PX_CLOSE, PX_ATTR, PX_SETATTR, PX_SEND, PX_RECV,
     PX_POLL, PX_DUP, PX_SOCKET, PX_PAIR, PX_BIND, PX_LISTEN, PX_CONNECT,
     PX_ACCEPT, PX_SHUT, PX_NAME_LOCAL, PX_NAME_PEER, PX_ARM, PX_DISARM,
-    PX_NOTIFIED, PX_PULSE, PX_CHECK, PX_MOVE, PX_TAKE, PX_VIEW, PX_CONSUME
+    PX_NOTIFIED, PX_PULSE, PX_CHECK, PX_MOVE, PX_TAKE, PX_VIEW, PX_CONSUME, PX_STATS, PX_TRIM
 };
 enum {
     PX_BAD = 101, PX_INVAL, PX_LIMIT, PX_MEMORY, PX_EXISTS, PX_MISSING,

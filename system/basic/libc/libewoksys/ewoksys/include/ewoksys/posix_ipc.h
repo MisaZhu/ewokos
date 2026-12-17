@@ -10,6 +10,11 @@ extern "C" {
 int px_call(unsigned op, px_req_t* q, const struct timespec* absolute);
 void px_cost_child(void);
 void px_event(void);
+void px_signal(unsigned type, ewokos_addr_t id, unsigned events);
+int px_watch(uint32_t epoch, uint64_t deadline, const px_key_t* keys, unsigned count);
+ewokos_addr_t px_node(int fd);
+int ipc_transport_stats(ipc_transport_stats_t* out);
+int ipc_transport_trim(void);
 int px_epoch(uint32_t* epoch);
 int px_sleep(uint32_t epoch, uint64_t deadline);
 uint64_t px_now(void);

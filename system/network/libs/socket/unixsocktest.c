@@ -50,8 +50,31 @@ static int ring_test(void) {
     return 0;
 }
 
+static int resize_test(void) {
+    static char data[32768], copy[32768];
+    int f[2];
+    ipc_transport_stats_t before, after;
+    CHECK(!ipc_transport_stats(&before));
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, f));
+    unsigned lengths[] = {16384, 24576, 4096, 4096, 4096, 4096};
+    for(unsigned i=0; i<sizeof(lengths)/sizeof(lengths[0]); i++) {
+        unsigned n = lengths[i];
+        memset(data, i+1, n);
+        CHECK(write(f[0], data, n) == n);
+        CHECK(read(f[1], copy, n) == n && !memcmp(copy, data, n));
+    }
+    close(f[0]);
+    close(f[1]);
+    CHECK(!ipc_transport_stats(&after));
+    CHECK(after.grows > before.grows && after.shrinks > before.shrinks);
+    CHECK(after.live_bytes == before.live_bytes && !after.audit_errors);
+    printf("unixsocktest: resize PASS\n");
+    return 0;
+}
+
 int main(void) {
     CHECK(!ring_test());
+    CHECK(!resize_test());
     int f[2], status;
     char b[16];
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, f));

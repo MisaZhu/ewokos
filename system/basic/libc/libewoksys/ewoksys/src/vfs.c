@@ -613,7 +613,7 @@ static int read_pipe(int fd, void* buf, uint32_t size, bool block) {
              */
             if(was_writable <= 0 && shm_pipe_writable(ring) > 0)
                 pipe_edge_notify(fd, file, ring, VFS_EVT_WR);
-            px_event();
+            px_signal(PX_NODE, token, PX_WRITE);
             /* Consume the writer's block registration (if any) and wake
              * it exactly once. Exchange guarantees the stamp cannot
              * survive to fire a second, stale wake. */
@@ -674,7 +674,7 @@ static int write_pipe(int fd, const void* buf, uint32_t size, bool block) {
              */
             if(was_readable <= 0 && shm_pipe_readable(ring) > 0)
                 pipe_edge_notify(fd, file, ring, VFS_EVT_RD);
-            px_event();
+            px_signal(PX_NODE, token, PX_READ);
             /* Consume the reader's block registration (if any) — see
              * read_pipe() for why this must be exchange, not load. */
             int32_t rpid = __atomic_exchange_n(&ring->reader_pid, 0,
@@ -1738,6 +1738,18 @@ int  vfs_clear_poll_events(ewokos_addr_t node_id, uint32_t events) {
         res = proto_read_int(&out);
     PF->clear(&out);
     return res;
+}
+
+/* Both ends of a shared pipe publish the read end's ring token. */
+ewokos_addr_t px_node(int fd) {
+    fsinfo_t info;
+    if(vfs_get_by_fd(fd, &info)) return 0;
+    if(FS_IS_TYPE(info.type, FS_TYPE_PIPE)) {
+        fsfile_t* file = vfs_get_file(fd);
+        shm_pipe_t* ring = file ? get_pipe_shm(fd, file) : NULL;
+        if(ring) return ring->node_id;
+    }
+    return info.node;
 }
 
 uint32_t  vfs_get_poll_events(int fd) {

@@ -29,7 +29,8 @@ typedef struct object {
     char name[PX_NAME];
     item_t *head, *last;
     struct ipc_mem_object* ring;
-    unsigned cursor, views;
+    unsigned cursor, views, window, quiet, serial, charge;
+    bool saturated;
 } object_t;
 
 typedef struct {
@@ -48,15 +49,75 @@ typedef struct px_ref {
 } ref_t;
 
 static object_t* objects;
-static unsigned total, allocated, next_id, next_arm;
+static unsigned total, allocated, next_id, next_arm, serial;
+ipc_transport_stats_t px_stats;
+
+uint32_t px_object_id(proc_space_t* space, int handle) {
+    for(ref_t* r=space->px_refs; r; r=r->next)
+        if(r->id == handle) return r->desc->obj->serial;
+    return 0;
+}
+
+static void signal_object(object_t* o, unsigned mask) {
+    if(o) mailbox_event(PX_OBJECT, o->serial, mask, NULL);
+}
+
+static void writable(object_t* o) {
+    signal_object(o->type == MQ ? o : o->peer, PX_WRITE);
+}
+
+static unsigned used_by(int uid) {
+    unsigned sum = 0;
+    for(object_t* o=objects; o; o=o->next)
+        if(o->uid == uid) sum += o->charge;
+    return sum;
+}
+
+static bool fits(object_t* o, unsigned bytes) {
+    return allocated + bytes <= DATA_LIMIT &&
+        (allocated + bytes <= PX_UID_LIMIT || used_by(o->uid) + bytes <= PX_UID_LIMIT);
+}
+
+static void charge(object_t* o, int delta) {
+    o->charge += delta;
+    allocated += delta;
+    if(allocated > px_stats.peak_bytes) px_stats.peak_bytes = allocated;
+}
+
+static int snapshot(proc_t* p, px_req_t* q) {
+    if(!user_write_ok(p, q->data, sizeof(px_stats))) return -PX_FAULT;
+    ipc_transport_stats_t st = px_stats;
+    st.page_size = PAGE_SIZE;
+    st.uid_bytes = used_by(p->info.uid);
+    for(object_t* o=objects; o; o=o->next) {
+        st.objects++;
+        unsigned bytes = o->ring ? CHARGE(o->window) : 0;
+        unsigned count = 0, payload = 0;
+        for(item_t* m=o->head; m; m=m->next) {
+            bytes += sizeof(*m) + (m->shared ? CHARGE(m->len) : m->len);
+            payload += m->len-m->offset;
+            count++;
+        }
+        st.messages += count;
+        st.live_bytes += bytes;
+        if(bytes != o->charge || (!o->backlog && count != o->count) ||
+                (!o->ring && payload != o->bytes) || (o->ring && o->bytes > o->window))
+            st.audit_errors++;
+    }
+    if(st.live_bytes != allocated || st.objects != total) st.audit_errors++;
+    memcpy((void*)q->data, &st, sizeof(st));
+    return 0;
+}
 
 static object_t* create(int type, proc_t* p) {
-    if(total >= OBJECT_LIMIT)
+    if(total >= OBJECT_LIMIT || serial == 0xffffffffu)
         return NULL;
     object_t* o = kmalloc(sizeof(*o));
     if(!o)
         return NULL;
     memset(o, 0, sizeof(*o));
+    o->serial = ++serial;
+    o->window = STREAM_BYTES;
     o->uid = p->info.uid;
     o->gid = p->info.gid;
     o->mode = 0600;
@@ -75,19 +136,24 @@ static void discard(object_t* o) {
     if(!o->head) o->last = NULL;
     o->bytes -= m->len - m->offset;
     o->count--;
-    allocated -= sizeof(*m) + (m->shared ? CHARGE(m->len) : m->len);
+    charge(o, -(int)(sizeof(*m) + (m->shared ? CHARGE(m->len) : m->len)));
     if(m->shared) ipc_shared_free(m->shared);
     kfree(m);
 }
 
 static void drop_ring(object_t* o) {
     ipc_shared_free(o->ring);
-    allocated -= CHARGE(STREAM_BYTES);
+    charge(o, -(int)CHARGE(o->window));
+    o->window = STREAM_BYTES;
+    o->saturated = false;
+    o->quiet = 0;
     o->ring = NULL;
     o->cursor = 0;
 }
 
 static void destroy(object_t* o) {
+    signal_object(o, PX_HUP);
+    signal_object(o->peer, PX_HUP);
     if(o->ring) drop_ring(o);
     if(o->peer)
         o->peer->peer = NULL;
@@ -108,7 +174,7 @@ static void destroy(object_t* o) {
 
 bool px_overlaps(const proc_space_t* space, ewokos_addr_t start, ewokos_addr_t end) {
     for(ref_t* r = space->px_refs; r; r = r->next)
-        if(r->view && start < r->view + CHARGE(STREAM_BYTES) && end > r->view)
+        if(r->view && start < r->view + CHARGE(r->desc->obj->window) && end > r->view)
             return true;
     return false;
 }
@@ -124,13 +190,14 @@ static void release(ref_t** link) {
         ipc_shared_unmap(o->ring, r->space, r->view);
         o->views--;
     }
+    signal_object(o, PX_HUP);
+    px_stats.handles--;
     kfree(r);
     if(--d->refs == 0) {
         kfree(d);
         if(--o->refs == 0 && (o->type != MQ || !o->name[0]))
             destroy(o);
     }
-    mailbox_changed();
 }
 
 void px_cleanup(proc_space_t* space) {
@@ -151,6 +218,7 @@ static int install(proc_space_t* space, description_t* d, int id) {
         return -PX_MEMORY;
     *r = (ref_t){.space=space, .desc=d, .id=id ? id : (int)++next_id, .next=space->px_refs};
     space->px_refs = r;
+    px_stats.handles++;
     d->refs++;
     return r->id;
 }
@@ -270,7 +338,33 @@ static int empty(description_t* d, px_req_t* q) {
 }
 
 static bool full(object_t* o) {
-    return o->type == STREAM ? o->bytes >= STREAM_BYTES : o->count >= o->capacity;
+    return o->type == STREAM ? o->bytes >= o->window : o->count >= o->capacity;
+}
+
+/* Change capacity only at a drained boundary. Never relocate a live
+ * mapping or alter the short-write contract of a partially filled ring. */
+static void tune_ring(object_t* o, unsigned n) {
+    if(!o->ring || o->bytes || o->views) return;
+    unsigned target = o->window;
+    if(o->saturated && target < PX_RING_MAX) {
+        target *= 2;
+        o->quiet = 0;
+    } else if(n <= target/4) {
+        if(++o->quiet >= 4 && target > STREAM_BYTES) target /= 2;
+    } else o->quiet = 0;
+    o->saturated = false;
+    if(target == o->window) return;
+    int delta = (int)CHARGE(target) - (int)CHARGE(o->window);
+    if(delta > 0 && !fits(o, delta)) return;
+    struct ipc_mem_object* next = ipc_shared_new(target);
+    if(!next) return;
+    if(target > o->window) px_stats.grows++;
+    else px_stats.shrinks++;
+    ipc_shared_free(o->ring);
+    o->ring = next;
+    o->window = target;
+    o->cursor = o->quiet = 0;
+    charge(o, delta);
 }
 
 static int send_data(proc_t* p, description_t* d, px_req_t* q, ewokos_addr_t move_arg) {
@@ -286,8 +380,8 @@ static int send_data(proc_t* p, description_t* d, px_req_t* q, ewokos_addr_t mov
     if(o->type == STREAM) {
         if(!n)
             return 0;
-        if(n > STREAM_BYTES - o->bytes)
-            n = STREAM_BYTES - o->bytes;
+        if(q->route == PX_RING) tune_ring(o, n);
+        if(n > o->window - o->bytes) n = o->window - o->bytes;
     }
     else if(n > o->maxsize)
         return -PX_SIZE;
@@ -302,29 +396,30 @@ static int send_data(proc_t* p, description_t* d, px_req_t* q, ewokos_addr_t mov
     unsigned want = q->route;
     q->route = PX_COPY;
     if(o->type == STREAM && !o->head) {
-        if(!o->bytes && !o->views && o->ring && want != PX_RING)
+        if(!o->bytes && !o->views && o->ring && n <= STREAM_BYTES && want != PX_RING)
             drop_ring(o);
-        if(!o->ring && want == PX_RING && allocated + CHARGE(STREAM_BYTES) <= DATA_LIMIT) {
+        if(!o->ring && want == PX_RING && fits(o, CHARGE(STREAM_BYTES))) {
             o->ring = ipc_shared_new(STREAM_BYTES);
-            if(o->ring) allocated += CHARGE(STREAM_BYTES);
+            if(o->ring) charge(o, CHARGE(STREAM_BYTES));
         }
         if(o->ring) {
-            ipc_shared_io(o->ring, (o->cursor + o->bytes) % STREAM_BYTES,
+            ipc_shared_io(o->ring, (o->cursor + o->bytes) % o->window,
                           (void*)q->data, n, true);
             o->bytes += n;
+            if(o->bytes == o->window) o->saturated = true;
             q->route = PX_RING;
-            mailbox_changed();
+            signal_object(o, PX_READ);
             return n;
         }
     }
-    if(allocated + sizeof(item_t) + n > DATA_LIMIT)
+    if(!fits(o, sizeof(item_t) + (move_arg ? CHARGE(n) : n))) {
+        px_stats.violations++;
         return -PX_MEMORY;
+    }
     struct ipc_mem_object* shared = NULL;
     if(!move_arg && o->type == MQ && n && want == PX_SHARED &&
-            allocated + sizeof(item_t) + CHARGE(n) <= DATA_LIMIT)
+            fits(o, sizeof(item_t) + CHARGE(n)))
         shared = ipc_shared_new(n);
-    if(move_arg && allocated + sizeof(item_t) + CHARGE(n) > DATA_LIMIT)
-        return -PX_MEMORY;
     item_t* m = kmalloc(sizeof(*m) + (shared || move_arg ? 0 : n));
     if(!m) {
         if(shared) ipc_shared_free(shared);
@@ -338,7 +433,7 @@ static int send_data(proc_t* p, description_t* d, px_req_t* q, ewokos_addr_t mov
         }
     }
     m->shared = shared;
-    allocated += sizeof(*m) + (shared ? CHARGE(n) : n);
+    charge(o, sizeof(*m) + (shared ? CHARGE(n) : n));
     m->len = n;
     m->offset = 0;
     m->priority = o->type == MQ ? q->priority : 0;
@@ -361,7 +456,7 @@ static int send_data(proc_t* p, description_t* d, px_req_t* q, ewokos_addr_t mov
     }
     o->count++;
     o->bytes += n;
-    mailbox_changed();
+    signal_object(o, PX_READ);
     return o->type == MQ ? 0 : (int)n;
 }
 
@@ -383,9 +478,9 @@ static int receive_data(proc_t* p, description_t* d, px_req_t* q) {
         q->route = PX_RING;
         q->size = bytes;
         if(!(q->flags & PX_PEEK)) {
-            o->cursor = (o->cursor + bytes) % STREAM_BYTES;
+            o->cursor = (o->cursor + bytes) % o->window;
             o->bytes -= bytes;
-            mailbox_changed();
+            writable(o);
         }
         return bytes;
     }
@@ -425,7 +520,7 @@ static int receive_data(proc_t* p, description_t* d, px_req_t* q) {
         }
     } while(done < n);
     if(!(q->flags & PX_PEEK) || o->type == MQ)
-        mailbox_changed();
+        writable(o);
     return done;
 }
 
@@ -470,8 +565,10 @@ static int socket_control(proc_t* p, unsigned op, description_t* d, px_req_t* q)
             return -PX_REFUSED;
         if(!access_ok(p, listener, PX_WRITE))
             return -PX_DENIED;
-        if(listener->count >= listener->backlog)
+        if(listener->count >= listener->backlog) {
+            q->route = listener->serial;
             return empty(d, q);
+        }
         object_t* child = create(STREAM, p);
         if(!child)
             return -PX_MEMORY;
@@ -484,6 +581,7 @@ static int socket_control(proc_t* p, unsigned op, description_t* d, px_req_t* q)
             listener->pending = child;
         listener->tail = child;
         listener->count++;
+        signal_object(listener, PX_READ);
         break;
     }
     case PX_ACCEPT: {
@@ -520,7 +618,8 @@ static int socket_control(proc_t* p, unsigned op, description_t* d, px_req_t* q)
     default:
         return -PX_INVAL;
     }
-    mailbox_changed();
+    signal_object(o, PX_READ|PX_WRITE);
+    if(op == PX_SHUT) signal_object(o->peer, PX_READ|PX_WRITE);
     return 0;
 }
 
@@ -548,11 +647,11 @@ static int take_message(proc_t* p, description_t* d, px_req_t* q) {
     q->count = info.capacity;
     q->priority = m->priority;
     if(m->shared) {
-        allocated -= CHARGE(m->len) - m->len;
+        charge(o, -(int)(CHARGE(m->len) - m->len));
         m->shared = NULL;
     }
     discard(o);
-    mailbox_changed();
+    writable(o);
     return 0;
 }
 
@@ -563,10 +662,10 @@ static int stream_view(ref_t* r, unsigned op, px_req_t* q) {
     if(o->head) return -PX_NOTSUP;
     if(op == PX_CONSUME) {
         if(!r->view || q->data != r->view + o->cursor || q->length > o->bytes ||
-                q->length > STREAM_BYTES-o->cursor) return -PX_INVAL;
+                q->length > o->window-o->cursor) return -PX_INVAL;
         o->bytes -= q->length;
-        o->cursor = (o->cursor + q->length) % STREAM_BYTES;
-        mailbox_changed();
+        o->cursor = (o->cursor + q->length) % o->window;
+        writable(o);
         return 0;
     }
     if(!o->bytes)
@@ -577,13 +676,20 @@ static int stream_view(ref_t* r, unsigned op, px_req_t* q) {
         o->views++;
     }
     q->data = r->view + o->cursor;
-    unsigned n = STREAM_BYTES - o->cursor;
+    unsigned n = o->window - o->cursor;
     return n < o->bytes ? n : o->bytes;
 }
 
 static int perform(proc_t* p, unsigned op, px_req_t* q, ewokos_addr_t arg) {
+    if(op == PX_STATS) return snapshot(p, q);
+    if(op == PX_TRIM) {
+        ipc_shared_trim();
+        return 0;
+    }
     if(op == PX_PULSE) {
-        mailbox_changed();
+        if(q->mode == PX_AIO) mailbox_event(PX_AIO, q->data, PX_READ, p->space);
+        else if(q->mode == PX_NODE) mailbox_event(PX_NODE, q->data, q->flags, NULL);
+        else mailbox_event(0, 0, 0, NULL);
         return 0;
     }
     if(op == PX_OPEN || op == PX_UNLINK)
@@ -658,7 +764,7 @@ static int perform(proc_t* p, unsigned op, px_req_t* q, ewokos_addr_t arg) {
     default:
         return socket_control(p, op, d, q);
     }
-    mailbox_changed();
+    signal_object(o, PX_READ);
     return 0;
 }
 
@@ -670,7 +776,7 @@ int px_dispatch(proc_t* p, unsigned op, ewokos_addr_t arg) {
     if(q.name[PX_NAME-1])
         return -PX_INVAL;
     int rc = perform(p, op, &q, arg);
-    if(rc >= 0)
+    if(rc >= 0 || (op == PX_CONNECT && rc == -PX_BLOCK))
         memcpy((void*)arg, &q, sizeof(q));
     return rc;
 }
