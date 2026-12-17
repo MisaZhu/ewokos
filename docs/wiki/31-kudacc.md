@@ -20,9 +20,9 @@
 > (the opseq differential suite; the few declared divergences are tracked in
 > §31.9) and drives coherent LLM decoding at ~19 tok/s; on Adreno 690 (8gen3
 > board) on-device numerical equivalence is **board-signed-off**: greedy
-> decode ids of the 68-kernel q8b image are bit-exact against the generate.c
-> baseline, and synthetic-model pp/tg match and beat the hand-written
-> baseline (§31.7). The V3D backend (`kudacc-v3d`,
+> decode ids of the 72-kernel q8b image are bit-exact against the generate.c
+> baseline, and synthetic-model pp/tg are at parity with the hand-written
+> baseline (pp −0.1%, tg +0.6%; §31.7). The V3D backend (`kudacc-v3d`,
 > `--target raspi5`) compiles the subset that fits the V3D CSD CL route
 > (≤4 SSBO pointers, no shared memory, no shuffle, ≤256 threads) into a
 > 39-kernel `ops.v3d` image that is **board-verified on raspi5**: the
@@ -491,7 +491,14 @@ the rootfs** — do not look for it there.
   and beat the baseline (kd24: pp 1202.65 / tg 637.78 vs baseline
   1189.66 / 633.63 tok/s; re-measured on par after the extensions merge).
   The full 68-kernel image requires the system g2dd/adreno program-slot
-  tables ≥68 (raised 64→128 on 2026-12-17).
+  tables ≥68 (raised 64→128 on 2026-12-17). Re-measured 2026-12-18 with the
+  72-kernel image (four optional fused-AN kernels added): pp parity
+  (1204.92 vs 1206.15) and tg +0.6% (639.62 vs 635.66) — the 12-17 pp edge
+  was a thermal/run-order artifact. Opt-in decode levers: `LLM_SPEC=1`
+  lookup speculation (+18% bench tg, ids bit-exact) and regime-gated
+  `LLM_QC_AN=1` fusion (+33% tg only under `KUDA_Q8B_SYNC=1` /
+  `KUDA_Q8B_BATCH=0`, declined under the batched driver); see
+  [q8b benchmark guide §5.5](../benchmark/q8b-kuda-step-by-step.md).
 - **The RV path is numerically verified without hardware**: `make check-rv`
   compiles the real ops TU plus 57 custom CUDA kernels
   ([`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu))
@@ -665,6 +672,14 @@ bench_c256 model):
   after rebuilding and deploying g2dd the full 68-kernel image loads,
   greedy ids stay bit-exact, and the bench is on par with the 64-kernel
   crop (the four extra kernels are llm opt[] optional — zero overhead).
+- **Decode campaign (2026-12-18)**: `q4k_gemv2` stage-2 reduction fix
+  (all 8 lane-quads), f32 gemv warp-per-row QC gate (`gemv_f32`
+  1.56→40.43 GB/s, 25.9×; end-to-end pp/tg unchanged — quantized hot path
+  is at the bandwidth wall), opt-in `LLM_SPEC=1` lookup speculation in
+  bench/gen-ids (+18% tg, ids bit-exact) and regime-gated `LLM_QC_AN=1`
+  fused decode (+33% tg in sync/defer driver regimes, declined under
+  batching); the image grows to 72 kernels, pp parity / tg +0.6% vs the
+  hand-written baseline (guide §5.5).
 - **Leftovers**: the `KUDACC_DIV_SHFL` / `KUDACC_TENSOR` macro
   configurations have a pre-existing nv-side GLSL frontend failure
   (vector `?:` condition), attributed to the extensions branch before

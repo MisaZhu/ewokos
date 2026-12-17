@@ -370,6 +370,36 @@ kudacc 编译的 q8b 镜像（extensions 合并后 68 核）已在同板完成�
   GLSL 前端失败（向量 `?:` 条件，extensions 分支预存问题）；真模型
   （1B GGUF）速度板上未测。
 
+### 5.5 decode 战役复测（2026-12-18）
+
+同板新一轮 ABBA（A = kudacc 72 核镜像，B = generate.c 基线镜像，同一
+`llm` 二进制，合成 bench 模型，`--bench` pp128/tg64，A/B/B/A 交替）：
+
+| 指标 | generate.c 基线 | kudacc（72 核） | 偏差 |
+|---|---|---|---|
+| pp（tok/s） | 1206.15 | 1204.92 | −0.1%（持平） |
+| tg（tok/s） | 635.66 | **639.62** | **+0.62%** |
+
+- 12-17 的"+1.09% pp 优势"复测不成立（热偏差/跑序伪影），pp 按持平计；
+  tg +0.6% 的优势稳定。
+- 本镜像携带的正确性修复：`q4k_gemv2` 二级归约改为累加全部 8 个
+  lane-quad（此前丢 lane 16–31，logits 错误）；Adreno 上 f32 `gemv`
+  改走 warp-per-row float4+shuffle 形态（不再落 V3D 标量体），
+  `gemv_f32` 1.56→40.43 GB/s（25.9×）；端到端 pp/tg 不变——量化热路径
+  本就贴在 ~40–45 GB/s 带宽墙上。
+- **`LLM_SPEC=1`**（可选的 prompt-lookup 投机解码）现在对 `--bench` 与
+  `--gen-ids` 同样生效：tg 748.1–760.8 vs 640.7 tok/s（**+18%**，
+  31 草稿接受 22）；64/128 token 输出 id 与朴素跑**逐位一致**。
+  `LLM_SPEC_K=2` 更慢（730.0），保持默认 k=1。
+- **`LLM_QC_AN=1`**（可选 QC 融合 decode：`q4k_qk_rope_an` / `q4k_qk_an`
+  + `q6k_gemv_an` + `q4q6k_ffn_an`）把每 token 调用数 44.5→31.5，
+  仅当每次调用都付完整驱动往返时才有 **+33%** 收益
+  （`KUDA_Q8B_SYNC=1` 或 `KUDA_Q8B_BATCH=0`：4.16→5.54 tok/s）。
+  默认批处理驱动下引擎会**拒绝**融合并打印一行日志（workgroup 并行度
+  坍缩在该 regime 要亏 −8%），因此任何可达配置都不慢于非融合路径；
+  各 regime 下 id 均逐位一致。
+- 4 个新 AN 核均为 llm `opt[]` 可选核——不用时零开销；镜像 68→72 核。
+
 ---
 
 ## 6. UEFI 修改默认 DDR 频率

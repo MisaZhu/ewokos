@@ -15,8 +15,9 @@
 > 加载器的结构契约）。在 GA10B（Orin Nano）上，kudacc 编译的算子集已对照
 > nvcc 参考档**板级验证逐位一致**（opseq 差分套件；少数已声明的失配见
 > §31.9），并驱动连贯的 LLM 解码约 19 tok/s；在 Adreno 690（8gen3 板）上
-> 设备数值等价**已板级签核**：68 核 q8b 镜像的贪心解码 id 与 generate.c
-> 基线逐位一致，合成模型 pp/tg 追平并反超手写基线（§31.7）。V3D 后端
+> 设备数值等价**已板级签核**：72 核 q8b 镜像的贪心解码 id 与 generate.c
+> 基线逐位一致，合成模型 pp/tg 与手写基线持平（pp −0.1%、tg +0.6%；
+> §31.7）。V3D 后端
 > （`kudacc-v3d`，`--target raspi5`）把适配 V3D CSD CL 路径的子集
 > （≤4 个 SSBO 指针、无共享内存、无 shuffle、≤256 线程）编译成 39 kernel
 > 的 `ops.v3d` 镜像，并**已在 raspi5 上板级验证**：板上正确性套件通过，
@@ -442,6 +443,13 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   bench_c256）pp/tg 追平并反超基线（kd24：pp 1202.65 / tg 637.78 vs
   基线 1189.66 / 633.63 tok/s；extensions 合并后复测持平）。完整 68 核
   镜像要求系统 g2dd/adreno 程序槽表 ≥68（2026-12-17 起 64→128）。
+  2026-12-18 以 72 核镜像（新增 4 个可选融合 AN 核）复测：pp 持平
+  （1204.92 vs 1206.15）、tg +0.6%（639.62 vs 635.66）——12-17 的 pp
+  优势是热偏差/跑序伪影。可选 decode 杠杆：`LLM_SPEC=1` lookup 投机
+  （bench tg +18%，id 逐位一致）与 regime 门控的 `LLM_QC_AN=1` 融合
+  （仅 `KUDA_Q8B_SYNC=1` / `KUDA_Q8B_BATCH=0` 下 tg +33%，批处理驱动下
+  拒绝启用）；见
+  [q8b 基准指南 §5.5](../benchmark/q8b-kuda-step-by-step.zh.md)。
 - **RV 路径的数值验证不需要硬件**：`make check-rv` 编译真实算子 TU
   加 57 个自定义 CUDA kernel
   （[`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu)），
@@ -583,6 +591,13 @@ Adreno 一侧的板上签核同样伴随一轮 kernel 级优化战役：kudacc �
   （`ADRENO_3D_MAX_PROGS` / `G2DD_PROG_OWNERS`）并重建部署 g2dd 后，
   完整 68 核镜像加载成功、贪心 id 逐位一致、与 64 核裁剪版 bench 持平
   （4 个额外核均为 llm opt[] 可选核，零开销）。
+- **decode 战役（2026-12-18）**：`q4k_gemv2` 二级归约修复（累加全部
+  8 个 lane-quad）；f32 gemv 的 warp-per-row QC 门（`gemv_f32`
+  1.56→40.43 GB/s，25.9×；端到端 pp/tg 不变——量化热路径已贴带宽墙）；
+  bench/gen-ids 支持可选 `LLM_SPEC=1` lookup 投机（tg +18%，id 逐位
+  一致）与 regime 门控的 `LLM_QC_AN=1` 融合 decode（sync/defer 驱动
+  regime 下 tg +33%，批处理下拒绝启用）；镜像增至 72 核，对基线
+  pp 持平 / tg +0.6%（指南 §5.5）。
 - **遗留**：`KUDACC_DIV_SHFL` / `KUDACC_TENSOR` 宏配置的 nv 侧编译存在
   预存 GLSL 前端失败（向量 `?:` 条件），已归因为 extensions 分支预存
   问题，与合并无关；真模型（1B GGUF）速度板上未测。
