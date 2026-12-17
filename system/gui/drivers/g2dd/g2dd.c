@@ -1979,8 +1979,10 @@ done:
    so a recycled pid cannot inherit it) and, before each new upload, handles
    whose owner is gone are released through bsp_g3d_program_free.  Uploads
    are rare and may block in the back end (dma_alloc), hence a mutex rather
-   than one of the spinlocks. */
-#define G2DD_PROG_OWNERS 64
+   than one of the spinlocks.  Sized to cover the back end's program slot
+   space (8gen3 adreno_3d.c ADRENO_3D_MAX_PROGS): a KUDA ops image uploads
+   one program per kernel (68+), handles index these tables directly. */
+#define G2DD_PROG_OWNERS 128
 
 typedef struct {
 	int      used;
