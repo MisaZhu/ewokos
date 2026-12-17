@@ -864,7 +864,17 @@ int task_read(uint32_t node, char* buf, int size) {
     if (ret > 0)
         net_tx_tryflush();
 
+    /* Routed recv uses this same callback. Preserve SO_RCVTIMEO and the
+     * existing timer-driven fd wakeup used by SOCK_RECV. */
     int saved_errno = errno;
+    if (ret == VFS_ERR_RETRY) {
+        if (task_recv_should_timeout(task, sock)) {
+            ret = -1;
+            saved_errno = ETIMEDOUT;
+        }
+    } else {
+        task_recv_done(task);
+    }
     task_end_op(task);
     errno = saved_errno;
     return ret;

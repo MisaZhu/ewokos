@@ -1,3 +1,5 @@
+#include <ewoksys/vfs.h>
+#include <errno.h>
 #include <ewoksys/posix_ipc.h>
 #include <poll.h>
 #include <ewoksys/ipc_router.h>
@@ -77,6 +79,7 @@ static int client(int parent) {
     CHECK(ipc_packet_wait(&a) == 0 && ((char*)data)[0] == 41);
     CHECK(dev_read_block(parent, data, SIZE, 33) == SIZE);
     CHECK(((char*)data)[SIZE-1] == 77);
+    CHECK(dev_write_block(parent, data, SIZE, 34) == SIZE);
     CHECK(io_free(data) == 0);
     data = io_alloc(SIZE);
     CHECK(data && !((char*)data)[SIZE-1]);
@@ -92,7 +95,7 @@ static int client(int parent) {
 
 static int packets(void) {
     ipc_endpoint_t ep, barrier;
-    CHECK(ipc_endpoint_create(4, &ep) == 0 && ipc_advertise(ep, IPC_IO_BLOCK | IPC_IO_BORROW) == 0);
+    CHECK(ipc_endpoint_create(4, &ep) == 0 && ipc_advertise(ep, IPC_IO_BLOCK | IPC_IO_BLOCK_WRITE | IPC_IO_BORROW) == 0);
     CHECK(ipc_endpoint_create(2, &barrier) == 0 && ipc_publish(barrier, gate) == 0);
     int parent = getpid();
     int child = fork();
@@ -125,6 +128,12 @@ static int packets(void) {
     memcpy(&h, a.data, sizeof(h));
     CHECK(a.env.msg.opcode == IPC_IO_BLOCK && h.offset == 33 && v.size == SIZE);
     ((char*)v.addr)[SIZE-1] = 77;
+    a.result = SIZE;
+    CHECK(ipc_packet_reply(&a) == 0);
+    CHECK(ipc_packet_receive(ep, &a) == 0 && ipc_borrow_view(&a.env, &v) == 0);
+    memcpy(&h, a.data, sizeof(h));
+    CHECK(a.env.msg.opcode == IPC_IO_BLOCK_WRITE && h.offset == 34);
+    CHECK(v.size == SIZE && v.rights == IPC_BUFFER_READ && ((char*)v.addr)[SIZE-1] == 77);
     a.result = SIZE;
     CHECK(ipc_packet_reply(&a) == 0);
     CHECK(ipc_packet_receive(ep, &a) == 0 && ipc_borrow_view(&a.env, &v) == 0);
@@ -229,6 +238,50 @@ static int files(void) {
     return 0;
 }
 
+static int modes(void) {
+    int saved = ipc_router_get_mode();
+    CHECK(ipc_router_set_mode(-1) == -1 && errno == EINVAL);
+    char* bytes = malloc(2*SIZE);
+    CHECK(bytes);
+    fsinfo_t info;
+    CHECK(vfs_get_by_name("/bin", &info) == 0);
+    uint32_t counts[2];
+    for(int i = 0; i < 2; i++) {
+        CHECK(ipc_router_set_mode(i ? IPC_MODE_PACKET : IPC_MODE_LEGACY) >= 0);
+        int fd = open("/bin/msgtest", O_RDONLY);
+        CHECK(fd >= 0);
+        ipc_route_stats_t before[IPC_ROUTE_COUNT], after[IPC_ROUTE_COUNT];
+        ipc_router_stats(before);
+        CHECK(read(fd, bytes+i*SIZE, SIZE) == SIZE);
+        ipc_router_stats(after);
+        CHECK(after[IPC_ROUTE_BORROW].calls - before[IPC_ROUTE_BORROW].calls == (unsigned)i);
+        close(fd);
+        ipc_router_stats(before);
+        fsinfo_t* kids = vfs_kids(&info, &counts[i]);
+        CHECK(kids && counts[i]);
+        free(kids);
+        ipc_router_stats(after);
+        CHECK(after[IPC_ROUTE_BORROW].calls - before[IPC_ROUTE_BORROW].calls == (unsigned)i);
+    }
+    CHECK(counts[0] == counts[1] && !memcmp(bytes, bytes+SIZE, SIZE));
+    char path[64];
+    snprintf(path, sizeof(path), "/tmp/router.%d", getpid());
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    CHECK(fd >= 0);
+    ipc_route_stats_t before[IPC_ROUTE_COUNT], after[IPC_ROUTE_COUNT];
+    ipc_router_stats(before);
+    CHECK(write(fd, bytes, SIZE) == SIZE);
+    CHECK(lseek(fd, 0, SEEK_SET) == 0);
+    memset(bytes+SIZE, 0, SIZE);
+    CHECK(read(fd, bytes+SIZE, SIZE) == SIZE && !memcmp(bytes, bytes+SIZE, SIZE));
+    ipc_router_stats(after);
+    CHECK(after[IPC_ROUTE_BORROW].calls == before[IPC_ROUTE_BORROW].calls+2);
+    CHECK(!close(fd) && !unlink(path));
+    free(bytes);
+    ipc_router_set_mode(saved);
+    return 0;
+}
+
 int main(void) {
     setbuf(stdout, NULL);
     snprintf(gate, sizeof(gate), "route.%d", getpid());
@@ -242,6 +295,8 @@ int main(void) {
     printf("routecheck: packets PASS\n");
     CHECK(restart() == 0);
     CHECK(files() == 0);
+    CHECK(modes() == 0);
+    printf("routecheck: modes PASS\n");
     printf("routecheck: PASS\n");
     return 0;
 }

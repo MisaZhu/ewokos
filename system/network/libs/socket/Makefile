@@ -19,6 +19,10 @@ $(SOCKET): $(LIB_SOCKET_OBJS)
 clean:
 	rm -f $(LIB_SOCKET_OBJS)
 	rm -f $(SOCKET) $(ARCH)/unixsocktest.o $(ARCH)/unixsocktest
+	rm -f $(ARCH)/servicecheck.o $(ARCH)/servicecheck
 
 $(ARCH)/unixsocktest: $(ARCH)/unixsocktest.o $(SOCKET) $(TARGET_DIR)/lib/libewoksys.a
+	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) -lsocket $(EWOK_LIBC)
+
+$(ARCH)/servicecheck: $(ARCH)/servicecheck.o $(SOCKET) $(TARGET_DIR)/lib/libewoksys.a
 	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) -lsocket $(EWOK_LIBC)

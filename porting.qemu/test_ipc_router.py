@@ -16,6 +16,8 @@ def image(work, cores):
     shutil.copytree(PORT / "system/build_aarch64", tree, symlinks=True)
     shutil.copy2(SOCKET / "aarch64/unixsocktest", tree / "bin/unixsocktest")
     (tree / "bin/unixsocktest").chmod(0o755)
+    shutil.copy2(SOCKET / "aarch64/servicecheck", tree / "bin/servicecheck")
+    (tree / "bin/servicecheck").chmod(0o755)
     # Only the disposable image grants the capability fixture permission
     # to mint test objects. The emulator is launched without networking.
     policy = tree / "etc/cap.json"
@@ -28,8 +30,9 @@ def image(work, cores):
     scratch.chmod(0o777)
     init = tree / "etc/init.rd"
     session = "/bin/session -r -t /dev/tty0"
-    tests = "unixsocktest posixtest ipcstress routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
-    script = init.read_text()
+    tests = "servicecheck unixsocktest posixtest ipcstress routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
+    script = init.read_text().replace("@/bin/bgrun /bin/session",
+        "@/bin/ipcserv /bin/servicecheck serve\n@/bin/bgrun /bin/session")
     if script.count(session) != 1:
         raise RuntimeError("Expected one console session in init.rd")
     init.write_text(script.replace(session, session + "".join(" /bin/" + t for t in tests)))
@@ -68,12 +71,12 @@ def run(work, page, cores):
                 proc.kill()
                 proc.wait()
     print(text, flush=True)
-    expected = ["ipcstress: selective PASS", "ipcstress: MPMC PASS", "ipcstress: PASS",
+    expected = ["servicecheck: PASS", "ipcstress: frames PASS", "ipcstress: selective PASS", "ipcstress: MPMC PASS", "ipcstress: PASS",
                 "ipcperf: bytes=8192 n=100", "audit_errors=0",
                 "unixsocktest: resize PASS", "unixsocktest: ring PASS",
                 "unixsocktest: PASS", "posixtest: adaptive",
                 "posixtest: native tickets PASS", "posixtest: PASS",
-                "routecheck: writes PASS", "routecheck: PASS", "ipcbench: PASS",
+                "routecheck: modes PASS", "routecheck: writes PASS", "routecheck: PASS", "ipcbench: PASS",
                 "ipcstat: packets since boot", "msgtest: PASS", "lendtest: PASS",
                 "movetest: PASS", "buftest: byte quota PASS", "login:",
                 f"buftest: PASS ({int(page[:-1])*1024}-byte pages)"]
@@ -88,7 +91,7 @@ def main():
     parser.add_argument("--matrix", action="store_true", help="rebuild kernels for 4/16/64 KiB pages")
     args = parser.parse_args()
     subprocess.run(["make", "-C", SOCKET, "ARCH=aarch64", "HW=virt",
-                    "aarch64/unixsocktest"], check=True)
+                    "aarch64/unixsocktest", "aarch64/servicecheck"], check=True)
     configs = [("4k", 4), ("64k", 4), ("16k", 1), ("16k", 4)] if args.matrix else [("16k", 4)]
     previous = None
     for page, cores in configs:

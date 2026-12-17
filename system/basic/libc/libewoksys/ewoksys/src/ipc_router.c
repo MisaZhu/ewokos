@@ -24,6 +24,27 @@ static struct {
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static ipc_route_stats_t counters[IPC_ROUTE_COUNT];
 static uint32_t threshold = 16384;
+static int mode;
+
+int ipc_router_set_mode(int value) {
+    if(value < IPC_MODE_AUTO || value > IPC_MODE_PACKET) {
+        errno = EINVAL;
+        return -1;
+    }
+    return __atomic_exchange_n(&mode, value, __ATOMIC_ACQ_REL);
+}
+
+int ipc_router_get_mode(void) {
+    return __atomic_load_n(&mode, __ATOMIC_ACQUIRE);
+}
+
+static int block_op(unsigned op) {
+    return op == IPC_IO_BLOCK || op == IPC_IO_BLOCK_WRITE;
+}
+
+static int write_op(unsigned op) {
+    return op == IPC_IO_WRITE || op == IPC_IO_BLOCK_WRITE;
+}
 
 /* Learn only from completed, equivalent whole-object transfers. Each
  * measurement is a real request. Never issue an extra write to probe cost.
@@ -34,7 +55,9 @@ typedef struct {
     uint32_t mean[2], samples[2], attempts;
     int prefer;
 } route_cost_t;
-static route_cost_t costs[CACHE_SIZE][2][13];
+/* Keep allocation and copy costs out of the direct-loan measurements. */
+enum { DIRECT_LOAN = 1, STAGED_LOAN };
+static route_cost_t costs[CACHE_SIZE][2][2][13];
 
 static route_cost_t* cost_slot(const ipc_io_request_t* q) {
     unsigned bucket = 0;
@@ -46,12 +69,13 @@ static route_cost_t* cost_slot(const ipc_io_request_t* q) {
         while(bucket < 12 && q->size > (4096u << (bucket - 4)))
             bucket++;
     }
-    return &costs[q->generation % CACHE_SIZE][q->operation == IPC_IO_WRITE][bucket];
+    return &costs[q->generation % CACHE_SIZE][q->operation == IPC_IO_WRITE]
+                 [q->exclusive == STAGED_LOAN][bucket];
 }
 
 static ipc_route_t adaptive(ipc_io_request_t* q, ipc_route_t initial) {
     int small = initial == IPC_ROUTE_INLINE;
-    if(q->operation == IPC_IO_BLOCK || q->fd < 0 || q->fd >= MAX_OPEN_FILE_PER_PROC ||
+    if(block_op(q->operation) || q->fd < 0 || q->fd >= MAX_OPEN_FILE_PER_PROC ||
             !(q->features & q->operation) ||
             (!small && (!q->exclusive || q->size < 4096 || q->size > 1024*1024 ||
                         !(q->features & IPC_IO_BORROW))) || pthread_mutex_trylock(&lock))
@@ -189,6 +213,7 @@ int ipc_memory_query(const void* ptr, size_t size, ipc_buffer_t* info) {
 /* FD-indexed hint, always revalidated by the kernel against the target
  * address space. No locks held during submission, waits or driver calls. */
 int ipc_router_service(int pid, int fd, ipc_service_t* out) {
+    if(ipc_router_get_mode() == IPC_MODE_LEGACY) return IPC_MSG_CLOSED;
     unsigned idx = (unsigned)fd % CACHE_SIZE;
     if(!out || pid < 0)
         return IPC_MSG_INVALID;
@@ -219,7 +244,7 @@ int ipc_router_threshold(uint32_t bytes) {
 }
 
 ipc_route_t ipc_router_select(const ipc_io_request_t* q) {
-    int block = q->operation == IPC_IO_BLOCK;
+    int block = block_op(q->operation);
     if(q->dma && !block && q->size >= 4194304)
         return IPC_ROUTE_DMA;
     if(q->features & q->operation) {
@@ -275,21 +300,44 @@ int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
     ipc_buffer_t b = {0};
     if(!data || !q->size || q->dma || q->size > IPC_BUFFER_MAX_SIZE)
         return 0;
-    if(q->size > IPC_IO_INLINE_MAX) {
-        if(ipc_memory_query(data, q->size, &b))
-            return 0;
-        q->exclusive = 1;
-    }
-    if(ipc_router_service(pid, fd, &service))
+    int policy = ipc_router_get_mode();
+    if(policy == IPC_MODE_LEGACY || ipc_router_service(pid, fd, &service))
         return 0;
     q->features = service.features;
     q->generation = service.conn;
-    ipc_route_t route = adaptive(q, ipc_router_select(q));
-    if(route != IPC_ROUTE_INLINE && route != IPC_ROUTE_BORROW)
+    if(!(q->features & q->operation) || (q->features & q->required) != q->required)
         return 0;
+    int stream = q->features & IPC_IO_STREAM;
+    int writing = write_op(q->operation);
+    int stage = 0;
+    if(q->size > IPC_IO_INLINE_MAX) {
+        if(!(q->features & IPC_IO_BORROW)) return 0;
+        if(ipc_memory_query(data, q->size, &b)) {
+            if(!(q->features & IPC_IO_STAGE) ||
+                    (!stream && !block_op(q->operation) && q->operation != IPC_IO_LIST &&
+                     policy == IPC_MODE_AUTO && q->size < __atomic_load_n(&threshold, __ATOMIC_RELAXED)))
+                return 0;
+            stage = 1;
+        }
+        q->exclusive = stage ? STAGED_LOAN : DIRECT_LOAN;
+    }
+    ipc_route_t route = ipc_router_select(q);
+    if(policy == IPC_MODE_PACKET || stream || q->operation == IPC_IO_LIST) {
+        if(q->exclusive) route = IPC_ROUTE_BORROW;
+    } else route = adaptive(q, route);
+    if(route != IPC_ROUTE_INLINE && route != IPC_ROUTE_BORROW) return 0;
     ipc_packet_t* pkt = &pending->packet;
     memset(pending, 0, sizeof(*pending));
     pending->route = route;
+    if(stage) {
+        pending->staging = io_alloc(q->size);
+        if(!pending->staging || ipc_memory_query(pending->staging, q->size, &b)) {
+            io_free(pending->staging);
+            ADD(counters[route].fallback, 1);
+            return 0;
+        }
+        if(writing) memcpy(pending->staging, data, q->size);
+    }
     ipc_io_header_t h = {.fd = fd, .size = q->size, .offset = offset};
     if(info)
         h.info = *info;
@@ -298,14 +346,15 @@ int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
     memcpy(pkt->data, &h, sizeof(h));
     if(route == IPC_ROUTE_BORROW) {
         pkt->handle = b.handle;
-        pkt->rights = q->operation == IPC_IO_WRITE ? IPC_BUFFER_READ : IPC_BUFFER_RW;
+        pkt->rights = writing ? IPC_BUFFER_READ : IPC_BUFFER_RW;
     }
-    else if(q->operation == IPC_IO_WRITE) {
+    else if(writing) {
         memcpy(pkt->data + sizeof(h), data, q->size);
         pkt->length += q->size;
     }
     kernel_tic_nsec(&pending->start);
     if(ipc_packet_submit(service.conn, pkt)) {
+        io_free(pending->staging);
         q->started = 0;
         ADD(counters[route].fallback, 1);
         return 0;
@@ -326,19 +375,25 @@ int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
         errno = EIO;
     else {
         memcpy(&h, pkt->data, sizeof(h));
-        if(pkt->result > 0 && route == IPC_ROUTE_INLINE && q->operation != IPC_IO_WRITE &&
+        if(pkt->result > 0 && route == IPC_ROUTE_INLINE && !write_op(q->operation) &&
                 pkt->length - sizeof(h) < (unsigned)pkt->result)
             errno = EIO;
         else {
             if(q->operation == IPC_IO_WRITE && info)
                 *info = h.info;
-            if(pkt->result > 0 && route == IPC_ROUTE_INLINE && q->operation != IPC_IO_WRITE)
+            if(pkt->result > 0 && route == IPC_ROUTE_INLINE && !write_op(q->operation))
                 memcpy(data, pkt->data + sizeof(h), pkt->result);
+            if(pkt->result > 0 && pending->staging && !write_op(q->operation))
+                memcpy(data, pending->staging, pkt->result);
             result = pkt->result;
             if(result < 0)
                 errno = result == VFS_ERR_RETRY ? EAGAIN : h.error;
         }
     }
+    int saved = errno;
+    io_free(pending->staging);
+    pending->staging = NULL;
+    errno = saved;
     uint64_t end, start = pending->start;
     unsigned us = start && !kernel_tic_nsec(&end) && end >= start ? (end-start+999)/1000 : 0;
     ipc_router_sample(q, route, result);
@@ -349,8 +404,11 @@ int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
 int ipc_router_io(int pid, int fd, fsinfo_t* info, off_t offset,
         void* data, ipc_io_request_t* q, int* result) {
     ipc_io_pending_t pending;
-    if(!ipc_router_begin(pid, fd, info, offset, data, q, &pending))
+    if(!ipc_router_begin(pid, fd, info, offset, data, q, &pending)) {
+        /* Re-select only the legacy transports in dev_read/dev_write. */
+        q->features = 0;
         return 0;
+    }
     *result = ipc_router_finish(&pending, q, info, data);
     return 1;
 }

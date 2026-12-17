@@ -1,3 +1,4 @@
+#include <ewoksys/ipc_router.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <stdbool.h>
@@ -49,6 +50,17 @@ static int32_t fat_usb_io(bool wr, int32_t sector, void* buf, uint32_t count) {
     proto_t in, out;
     int ret = -1;
 
+    if(sector < 0 || !count || count > USBMSC_MAX_SECTORS ||
+            (uint64_t)sector + _partition_start + count > 0x100000000ULL) return -1;
+    ipc_io_request_t req = {.operation=wr ? IPC_IO_BLOCK_WRITE : IPC_IO_BLOCK,
+        .required=IPC_IO_USB, .size=count*SECTOR_SIZE, .fd=-1};
+    int bytes;
+    if(ipc_router_io(_usb_dev_pid, -1, NULL, (uint32_t)sector + _partition_start,
+            buf, &req, &bytes)) {
+        ret = bytes == (int)req.size ? 0 : -1;
+        goto account;
+    }
+
     PF->init(&in)->
         addi(&in, (ewokos_addr_t)(sector + (int32_t)_partition_start))->
         addi(&in, count);
@@ -73,6 +85,7 @@ static int32_t fat_usb_io(bool wr, int32_t sector, void* buf, uint32_t count) {
     }
     PF->clear(&out);
 
+account:
     if(ret != 0) {
         if(++_usb_io_fail >= USB_IO_FAIL_STOP && _dev != NULL) {
             slog("fat32fsd: usb device not responding, stopping\n");
@@ -535,7 +548,10 @@ int main(int argc, char** argv) {
 
     dev.extra_data = &_fat;
     _dev = &dev;
-    device_run(&dev, mnt_point, FS_TYPE_DIR, 0777, false);
+    device_route_serial();
+    device_enable_router(IPC_IO_READ | IPC_IO_WRITE | IPC_IO_KIDS | IPC_IO_INLINE |
+            IPC_IO_BORROW | IPC_IO_STAGE);
+    device_run(&dev, mnt_point, FS_TYPE_DIR, 0777, true);
     fat32_quit(&_fat);
     if(!_usb_mode)
         sd_quit();

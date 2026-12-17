@@ -118,7 +118,7 @@ typedef struct {
 	  barrier pairs with __sync_synchronize on ARM (dmb ish) so the server
 	  never sees update_requested=1 with a stale ws_g.*/
 	volatile uint32_t update_requested;
-	volatile int32_t  update_pid;
+	volatile int32_t  update_pid; /* -1 idle, tid for wakeup_by, -2-tid for PX_PRESENT */
 
 	/*fps_async double-buffering (x.json "fps_async":1). The server allocates a
 	  second workspace buffer ws_g2 (graph_new_shm) and publishes its shm id here.

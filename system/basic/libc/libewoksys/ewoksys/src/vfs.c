@@ -1040,12 +1040,25 @@ int vfs_get_by_name(const char* fname, fsinfo_t* info) {
 fsinfo_t* vfs_kids(fsinfo_t* info, uint32_t *num) {
     fsinfo_t* ret = NULL;
 
-    /* //read from mounted dev
-    if(info->mount_pid > 0)
-        ret = dev_kids(info->mount_pid, info, num);
-    if(ret != NULL) 
-        return ret;
-        */
+    if(!info || !num) return NULL;
+    *num = 0;
+    if(ipc_router_get_mode() != IPC_MODE_LEGACY) {
+        const unsigned capacity = 65536;
+        void* buf = io_alloc(capacity);
+        ipc_io_request_t req = {.operation=IPC_IO_LIST, .size=capacity, .fd=-1};
+        int bytes;
+        if(buf && ipc_router_io(get_vfsd_pid(), -1, info, 0, buf, &req, &bytes)) {
+            if(bytes > 0 && bytes % sizeof(fsinfo_t) == 0) {
+                ret = malloc(bytes);
+                if(ret) {
+                    memcpy(ret, buf, bytes);
+                    *num = bytes / sizeof(fsinfo_t);
+                }
+            }
+            io_free(buf);
+            if(bytes != IPC_IO_OVERFLOW) return ret;
+        } else io_free(buf);
+    }
 
     proto_t in, out;
     PF->init(&in)->addi(&in, info->node);

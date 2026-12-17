@@ -72,6 +72,11 @@ typedef struct st_vdevice {
 } vdevice_t;
 
 /* Call before device_run only for concurrent drivers. */
+/* Static table of bounded, no-input device queries. */
+extern void device_route_queries(const int* commands, unsigned count);
+extern void device_route_serial(void);
+extern void device_route_lock(void);
+extern void device_route_unlock(void);
 extern void device_enable_router(uint32_t features);
 extern int device_run(vdevice_t* dev, const char* mnt_point, int mnt_type, int mode, bool multi_task);
 extern void device_stop(vdevice_t* dev);

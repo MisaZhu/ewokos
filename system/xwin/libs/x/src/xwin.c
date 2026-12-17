@@ -1,3 +1,5 @@
+#include <ewoksys/posix_ipc.h>
+#include <ewoksys/ipc_router.h>
 #include <x/xwin.h>
 #include <x/x.h>
 #include <ewoksys/ipc.h>
@@ -762,7 +764,16 @@ void xwin_repaint(xwin_t* xwin) {
       kernel documents in proc_block_by: if the server already cleared the flag
       and fired the wake before we trapped in, wake_pending releases us
       immediately and the re-check exits.*/
-    xwin->xinfo->update_pid = thread_get_id();
+    int tid = thread_get_id();
+    fsinfo_t info;
+    ipc_service_t service;
+    bool routed = tid >= 0 && ipc_router_get_mode() != IPC_MODE_LEGACY &&
+        !vfs_get_by_fd(xwin->fd, &info) &&
+        !ipc_router_service(info.mount_pid, xwin->fd, &service) &&
+        (service.features & IPC_IO_FRAME);
+    /* -1 is reserved for no waiter. A negotiated negative id requests
+     * a keyed completion while preserving the existing shared layout. */
+    xwin->xinfo->update_pid = routed ? -tid-2 : tid;
     /*the frame is complete: hand the canvas over. Clearing before the barrier
       means the server can never observe update_requested=1 while painting is
       still 1, and never composite a buffer we are about to write again.*/
@@ -771,7 +782,15 @@ void xwin_repaint(xwin_t* xwin) {
     __sync_synchronize();
     xwin->xinfo->update_requested = 1;
     while(xwin->xinfo != NULL && xwin->xinfo->update_requested) {
-        proc_block_by(xwin->xinfo->win);
+        if(!routed) {
+            proc_block_by(xwin->xinfo->win);
+            continue;
+        }
+        px_key_t key = {tid, PX_PRESENT, PX_READ};
+        uint32_t epoch;
+        if(px_epoch(&epoch)) { usleep(1000); continue; }
+        if(!__atomic_load_n(&xwin->xinfo->update_requested, __ATOMIC_ACQUIRE)) break;
+        if(px_watch(epoch, 0, &key, 1)) usleep(1000);
     }
     /*xwin_close may have torn xinfo down while we were parked: never touch
       it unchecked after the block returns.*/

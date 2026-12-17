@@ -1,3 +1,4 @@
+#include <ewoksys/ipc_router.h>
 #include <stdint.h>
 #include <sys/un.h>
 #include <ewoksys/posix_ipc.h>
@@ -260,6 +261,26 @@ int getpeername (int fd, struct sockaddr* addr,uint32_t * len){
     return -1;
 }
 
+/* Only connected send/recv can use netd's read/write callbacks.
+ * Keep address-bearing datagrams and unsupported flags on the old ABI. */
+static int network_io(int fd, fsinfo_t* info, void* data, uint32_t n, int flags,
+                      int writing, int* result) {
+    if(!n || !data || (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL))) return 0;
+    for(;;) {
+        ipc_io_request_t req = {.operation=writing ? IPC_IO_WRITE : IPC_IO_READ,
+            .required=IPC_IO_SOCKET, .size=n, .fd=fd};
+        if(!ipc_router_io(info->mount_pid, fd, info, 0, data, &req, result))
+            return 0;
+        if(*result != VFS_ERR_RETRY) return 1;
+        *result = -1;
+        if((flags & MSG_DONTWAIT) || (vfs_get_flags(fd) & O_NONBLOCK)) {
+            errno = EAGAIN;
+            return 1;
+        }
+        if(vfs_block_by_fd(fd, writing ? VFS_EVT_WR : VFS_EVT_RD)) return 1;
+    }
+}
+
 int32_t send (int fd, const void *buf, uint32_t n, int flags){
     if(px_local(fd)) return local_io(fd, (void*)buf, n, flags, 1, NULL);
 
@@ -269,6 +290,7 @@ int32_t send (int fd, const void *buf, uint32_t n, int flags){
     if(vfs_get_by_fd(fd, &info) != 0)
         return -1;
 
+    if(network_io(fd, &info, (void*)buf, n, flags, 1, &ret)) return ret;
     PF->init(&in)->add(&in, buf, n);
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_SEND, &in , &out);
@@ -294,6 +316,7 @@ int32_t recv (int fd, void *buf, uint32_t n, int flags){
     if(vfs_get_by_fd(fd, &info) != 0)
         return -1;
 
+    if(network_io(fd, &info, (void*)buf, n, flags, 0, &ret)) return ret;
     PF->init(&in)->addi(&in, n);
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_RECV, &in , &out);

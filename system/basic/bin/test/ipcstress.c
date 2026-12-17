@@ -76,6 +76,33 @@ static int mpmc(void) {
     return 0;
 }
 
+static int frame_events(void) {
+    ipc_transport_stats_t a, b;
+    for(int i=0; i<2; i++) {
+        px_key_t key = {123, i ? PX_VIDEO : PX_PRESENT, PX_READ};
+        CHECK(!ipc_transport_stats(&a));
+        int child = fork();
+        CHECK(child >= 0);
+        if(!child) {
+            uint32_t epoch;
+            exit(px_epoch(&epoch) || px_watch(epoch, px_now()+3000000, &key, 1));
+        }
+        for(int j=0; j<500; j++) {
+            usleep(2000);
+            CHECK(!ipc_transport_stats(&b));
+            if(b.subscriptions != a.subscriptions) break;
+        }
+        CHECK(b.subscriptions != a.subscriptions);
+        px_signal(i ? PX_PRESENT : PX_VIDEO, key.id, PX_READ);
+        CHECK(!ipc_transport_stats(&a) && a.filtered > b.filtered && a.delivered == b.delivered);
+        px_signal(key.type, key.id, PX_READ);
+        CHECK(!ipc_transport_stats(&b) && b.delivered > a.delivered);
+        CHECK(!join(child));
+    }
+    printf("ipcstress: frames PASS\n");
+    return 0;
+}
+
 static int selective(void) {
     int a = queue(1, 1), b = queue(1, 1);
     CHECK(a >= 0 && b >= 0);
@@ -174,7 +201,7 @@ int main(int argc, char** argv) {
     if(argc == 2 && !strcmp(argv[1], "--bench")) return bench();
     ipc_transport_stats_t a, b;
     CHECK(!ipc_transport_stats(&a));
-    CHECK(!selective() && !mpmc() && !pressure() && !bench());
+    CHECK(!frame_events() && !selective() && !mpmc() && !pressure() && !bench());
     CHECK(!ipc_transport_stats(&b));
     CHECK(!b.audit_errors && b.hits > a.hits && b.objects == a.objects &&
           b.live_bytes == a.live_bytes && b.handles == a.handles && b.messages == a.messages);

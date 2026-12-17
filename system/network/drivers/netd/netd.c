@@ -392,7 +392,8 @@ int main(int argc, char** argv) {
      * vdevice framework); blocking socket ops never park a pool worker --
      * they return VFS_ERR_RETRY and are re-armed by stack wakeups.
      */
-    device_enable_router(IPC_IO_READ | IPC_IO_WRITE | IPC_IO_INLINE | IPC_IO_BORROW);
+    device_enable_router(IPC_IO_READ | IPC_IO_WRITE | IPC_IO_INLINE | IPC_IO_BORROW |
+            IPC_IO_STAGE | IPC_IO_STREAM | IPC_IO_SOCKET);
     device_run(&dev, mnt_point, FS_TYPE_ANNOUNIMOUS | FS_TYPE_CHAR, 0666, true);
     pthread_mutex_destroy(&task_list_lock);
     return 0;

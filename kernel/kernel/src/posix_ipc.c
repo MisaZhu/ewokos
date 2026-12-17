@@ -688,7 +688,8 @@ static int perform(proc_t* p, unsigned op, px_req_t* q, ewokos_addr_t arg) {
     }
     if(op == PX_PULSE) {
         if(q->mode == PX_AIO) mailbox_event(PX_AIO, q->data, PX_READ, p->space);
-        else if(q->mode == PX_NODE) mailbox_event(PX_NODE, q->data, q->flags, NULL);
+        else if(q->mode == PX_NODE || q->mode == PX_PRESENT || q->mode == PX_VIDEO)
+            mailbox_event(q->mode, q->data, q->flags, NULL);
         else mailbox_event(0, 0, 0, NULL);
         return 0;
     }

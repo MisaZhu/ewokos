@@ -535,6 +535,15 @@ int dev_shm(int dev_pid, int fd, ewokos_addr_t node, int* size) {
 }
 
 int dev_write_block(int pid, const void* buf, uint32_t size, int32_t index) {
+    ipc_io_request_t q = {.operation=IPC_IO_BLOCK_WRITE, .size=size, .fd=-1};
+    int routed;
+    if(ipc_router_io(pid, -1, NULL, index, (void*)buf, &q, &routed)) {
+        if(routed == VFS_ERR_RETRY || routed == -2) {
+            errno = EAGAIN;
+            return -1;
+        }
+        return routed;
+    }
     proto_t in, out;
     PF->init(&out);
     PF->format(&in, "m,i", buf, size, index);
@@ -550,14 +559,20 @@ int dev_write_block(int pid, const void* buf, uint32_t size, int32_t index) {
     }
     PF->clear(&in);
     PF->clear(&out);
+    ipc_router_record(IPC_ROUTE_PROTO, res, 0);
     return res;
 }
 
 int dev_read_block(int pid, void* buf, uint32_t size, int32_t index) {
     ipc_io_request_t q = {.operation = IPC_IO_BLOCK, .size = size, .fd = -1};
     int routed;
-    if(ipc_router_io(pid, -1, NULL, index, buf, &q, &routed))
+    if(ipc_router_io(pid, -1, NULL, index, buf, &q, &routed)) {
+        if(routed == VFS_ERR_RETRY) {
+            errno = EAGAIN;
+            return -1;
+        }
         return routed;
+    }
     int32_t shm_id = shmget(IPC_PRIVATE, size, 0666|IPC_CREAT);
     if(shm_id == -1) 
         return -1;

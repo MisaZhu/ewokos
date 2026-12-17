@@ -1198,6 +1198,14 @@ static void do_interrupt(vdevice_t* dev, proto_t *in, void* p) {
     }
 }
 
+/* Opt-in serialization for drivers whose former single worker protected
+ * mutable state. A loop step takes the same lock only around state access. */
+static pthread_mutex_t serial_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool serial;
+void device_route_serial(void) { serial = true; }
+void device_route_lock(void) { if(serial) pthread_mutex_lock(&serial_lock); }
+void device_route_unlock(void) { if(serial) pthread_mutex_unlock(&serial_lock); }
+
 static void handle(int from_pid, int cmd, proto_t* in, proto_t* out, void* p) {
     vdevice_t* dev = (vdevice_t*)p;
     if(dev == NULL)
@@ -1205,6 +1213,7 @@ static void handle(int from_pid, int cmd, proto_t* in, proto_t* out, void* p) {
     PF->clear(out);
 
     p = dev->extra_data;
+    device_route_lock();
     switch(cmd) {
     case FS_CMD_OPEN:
         do_open(dev, from_pid, in, out, p);
@@ -1270,6 +1279,7 @@ static void handle(int from_pid, int cmd, proto_t* in, proto_t* out, void* p) {
         do_dev_cntl(dev, from_pid, in, out, p);
         break;
     }
+    device_route_unlock();
 }
 
 static int do_mount(vdevice_t* dev, int type, int mode) {
@@ -1380,7 +1390,31 @@ void device_stop(vdevice_t* dev) {
     dev->terminated = true;
 }
 
+/* The only retry after submission is an explicit refusal before dispatch.
+ * In particular GET_EVT pops a queue and must never run twice. */
+#define QUERY_DECLINED (-4097)
+static int route_query(int pid, int cmd, proto_t* out, int* result) {
+    ipc_service_t service;
+    if(ipc_router_service(pid, pid, &service) || !(service.features & IPC_IO_QUERY))
+        return 0;
+    ipc_packet_t pkt = {.env.msg.opcode=IPC_IO_QUERY, .length=sizeof(cmd)};
+    memcpy(pkt.data, &cmd, sizeof(cmd));
+    if(ipc_packet_submit(service.conn, &pkt)) return 0;
+    *result = -1;
+    if(!ipc_packet_wait(&pkt)) {
+        if(pkt.result == QUERY_DECLINED && !pkt.length) return 0;
+        if(pkt.result <= 0 && pkt.length <= IPC_INLINE_MAX) {
+            *result = pkt.result;
+            if(!pkt.result) PF->copy(out, pkt.data, pkt.length);
+        }
+    }
+    ipc_router_record(IPC_ROUTE_INLINE, *result ? -1 : (int)pkt.length, 0);
+    return 1;
+}
+
 int dev_cntl_by_pid(int pid, int cmd, proto_t* in, proto_t* out) {
+    int routed;
+    if(!in && out && cmd >= 0 && route_query(pid, cmd, out, &routed)) return routed;
     proto_t in_arg;
     PF->init(&in_arg)->addi(&in_arg, cmd);
 
@@ -1470,6 +1504,39 @@ char* dev_cmd(const char* fname, const char* cmd) {
  * Stay on the same file-cache and permission paths as the RPC dispatcher. */
 static uint32_t route_features;
 static ipc_endpoint_t route_ep;
+static const int* queries;
+static unsigned query_count;
+
+void device_route_queries(const int* commands, unsigned count) {
+    queries = commands;
+    query_count = commands ? count : 0;
+}
+
+static int query_packet(vdevice_t* dev, ipc_packet_t* pkt, int pid) {
+    int cmd;
+    if(!dev->dev_cntl || pkt->env.msg.type != IPC_MSG_INLINE || pkt->length != sizeof(cmd))
+        return -1;
+    memcpy(&cmd, pkt->data, sizeof(cmd));
+    pkt->length = 0;
+    pkt->result = QUERY_DECLINED;
+    for(unsigned i=0; i<query_count; i++) {
+        if(queries[i] != cmd || cmd < 0) continue;
+        proto_t in, out;
+        PF->init(&in);
+        PF->init(&out);
+        int rc = dev->dev_cntl(dev, pid, cmd, &in, &out, dev->extra_data);
+        pkt->result = rc < 0 && rc != QUERY_DECLINED ? rc : -1;
+        if(!rc && out.size <= IPC_INLINE_MAX) {
+            if(out.size) memcpy(pkt->data, out.data, out.size);
+            pkt->length = out.size;
+            pkt->result = 0;
+        }
+        PF->clear(&in);
+        PF->clear(&out);
+        return 0;
+    }
+    return 0;
+}
 
 void device_enable_router(uint32_t features) {
     route_features = features;
@@ -1479,12 +1546,15 @@ static int device_packet(vdevice_t* dev, ipc_packet_t* pkt) {
     ipc_io_header_t h;
     unsigned op = pkt->env.msg.opcode;
     int pid = pkt->env.sender_pid;
-    if(pkt->length < sizeof(h) || !(route_features & op))
+    if(!op || (op & (op-1)) || !(route_features & op)) return -1;
+    if(op == IPC_IO_QUERY) return query_packet(dev, pkt, pid);
+    if(pkt->length < sizeof(h))
         return -1;
     memcpy(&h, pkt->data, sizeof(h));
     pkt->result = -1;
     if(op == IPC_IO_KIDS) {
         if(pkt->env.msg.type != IPC_MSG_INLINE || !dev->kids ||
+                file_owner_pid(pid) != get_vfsd_pid() ||
                 vfs_check_access(pid, &h.info, R_OK) != 0)
             return -1;
         uint32_t count = 0;
@@ -1507,7 +1577,7 @@ static int device_packet(vdevice_t* dev, ipc_packet_t* pkt) {
     if(!h.size || h.size > IPC_BUFFER_MAX_SIZE)
         return -1;
     void* data;
-    int writing = op == IPC_IO_WRITE;
+    int writing = op == IPC_IO_WRITE || op == IPC_IO_BLOCK_WRITE;
     int small = pkt->env.msg.type == IPC_MSG_INLINE;
     if(small) {
         if(!(route_features & IPC_IO_INLINE) || h.size > IPC_IO_INLINE_MAX ||
@@ -1523,16 +1593,22 @@ static int device_packet(vdevice_t* dev, ipc_packet_t* pkt) {
         data = v.addr;
     }
     int n;
-    if(op == IPC_IO_BLOCK && dev->read_block)
+    if(op == IPC_IO_BLOCK_WRITE && dev->write_block)
+        n = dev->write_block(dev, pid, data, h.size, h.offset, dev->extra_data);
+    else if(op == IPC_IO_BLOCK && dev->read_block)
         n = dev->read_block(dev, pid, data, h.size, h.offset, dev->extra_data);
     else {
         fsinfo_t info;
-        if(h.fd < 0 || h.fd >= MAX_OPEN_FILE_PER_PROC ||
-                dev_fetch_file_seeded(h.fd, pid, h.info.node, &h.info, &info) != 0)
+        /* h.info.data may be a driver-private pointer (e.g. ramfs).
+         * On a cache miss recover metadata from vfsd, never from the packet. */
+        if((op != IPC_IO_READ && op != IPC_IO_WRITE) ||
+                h.fd < 0 || h.fd >= MAX_OPEN_FILE_PER_PROC ||
+                dev_fetch_file(h.fd, pid, h.info.node, &info) != 0 ||
+                info.mount_pid != getpid())
             return -1;
         if(op == IPC_IO_READ && dev->read)
             n = dev->read(dev, h.fd, pid, &info, data, h.size, h.offset, dev->extra_data);
-        else if(writing && dev->write) {
+        else if(op == IPC_IO_WRITE && dev->write) {
             n = dev->write(dev, h.fd, pid, &info, data, h.size, h.offset, dev->extra_data);
             info.state |= FS_STATE_CHANGED;
             dev_update_file(h.fd, pid, &info);
@@ -1562,7 +1638,10 @@ static void* device_packet_loop(void* arg) {
             usleep(1000);
             continue;
         }
-        if(device_packet(arg, &pkt)) {
+        device_route_lock();
+        int failed = device_packet(arg, &pkt);
+        device_route_unlock();
+        if(failed) {
             pkt.result = -1;
             pkt.length = 0;
         }

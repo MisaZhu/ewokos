@@ -58,6 +58,17 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    static const char* modes[] = {"auto", "legacy", "packet"};
+    int saved = ipc_router_get_mode();
+    for(int mode = IPC_MODE_AUTO; mode <= IPC_MODE_PACKET; mode++) {
+        ipc_router_set_mode(mode);
+        printf("ipcbench: %s\n", modes[mode]);
+        if(run(fd, 32768, 0) || run(fd, 32768, 1)) {
+            printf("ipcbench: FAIL\n");
+            return 1;
+        }
+    }
+    ipc_router_set_mode(saved);
     close(fd);
     printf("ipcbench: PASS\n");
     return 0;

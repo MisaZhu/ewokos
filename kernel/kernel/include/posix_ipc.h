@@ -16,7 +16,7 @@ typedef struct {
     uint32_t pool_bytes, hits, misses, trims, grows, shrinks, audit_errors;
     uint32_t subscriptions, delivered, filtered, page_size;
 } ipc_transport_stats_t;
-enum { PX_OBJECT=1, PX_NODE, PX_AIO, PX_TICKET, PX_ENDPOINT, PX_LISTENER };
+enum { PX_OBJECT=1, PX_NODE, PX_AIO, PX_TICKET, PX_ENDPOINT, PX_LISTENER, PX_PRESENT, PX_VIDEO };
 typedef struct { uint64_t id; uint32_t type, events; } px_key_t;
 typedef struct { uint64_t deadline; ewokos_addr_t keys; uint32_t count; } px_watch_t;
 enum { PX_COPY, PX_SHARED, PX_RING };

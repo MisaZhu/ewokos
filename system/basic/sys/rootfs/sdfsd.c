@@ -159,12 +159,20 @@ static int usb_msc_io(int write, int32_t sector, void* buf, uint32_t count) {
             (uint64_t)(uint32_t)sector + _usb_partition_start + count >
                     0x100000000ULL)
         return -1;
+    uint32_t start = profile_us();
+    ipc_io_request_t req = {.operation=write ? IPC_IO_BLOCK_WRITE : IPC_IO_BLOCK,
+        .required=IPC_IO_USB, .size=count*SECTOR_SIZE, .fd=-1};
+    int bytes;
+    if(ipc_router_io(_usb_dev_pid, -1, NULL, (uint32_t)sector + _usb_partition_start,
+            buf, &req, &bytes)) {
+        ret = bytes == (int)req.size ? 0 : -1;
+        goto account;
+    }
     PF->init(&in)->addi(&in,
             (ewokos_addr_t)((uint32_t)sector + _usb_partition_start))->addi(&in, count);
     if (write)
         PF->add(&in, buf, count * SECTOR_SIZE);
     PF->init(&out);
-    uint32_t start = profile_us();
     if (dev_cntl_by_pid(_usb_dev_pid, write ? USBMSC_CMD_WRITE : USBMSC_CMD_READ,
             &in, &out) == 0) {
         if (write) {
@@ -178,11 +186,12 @@ static int usb_msc_io(int write, int32_t sector, void* buf, uint32_t count) {
             }
         }
     }
+    PF->clear(&in);
+    PF->clear(&out);
+account:
     __atomic_fetch_add(&_io_stats.io_calls, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&_io_stats.io_bytes, count * SECTOR_SIZE, __ATOMIC_RELAXED);
     __atomic_fetch_add(&_io_stats.io_us, profile_us() - start, __ATOMIC_RELAXED);
-    PF->clear(&in);
-    PF->clear(&out);
     return ret;
 }
 
@@ -1623,7 +1632,7 @@ int main(int argc, char** argv) {
      * kernel-spawned thread, the rwlock keeps writes exclusive */
     pthread_rwlock_init(&_fs_lock, NULL);
     _sdfsd_mnt = mount_point;
-    device_enable_router(IPC_IO_READ | IPC_IO_KIDS | IPC_IO_INLINE | IPC_IO_BORROW |
+    device_enable_router(IPC_IO_READ | IPC_IO_STAGE | IPC_IO_KIDS | IPC_IO_INLINE | IPC_IO_BORROW |
             (readonly ? 0 : IPC_IO_WRITE));
     device_run(&dev, mount_point, FS_TYPE_DIR, 0777, true);
     ext3_quit(&ext3);

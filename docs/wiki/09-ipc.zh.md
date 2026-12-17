@@ -802,4 +802,45 @@ python3 tools/ipc_baseline.py --target qemu matrix.log > qemu.json
 
 工具按设备、架构、核心数、页大小和计时器分组，报告各轮百分位数的中位数。真机模式要求正确的板型、高精度时钟和每组至少五次完整记录。QEMU 数据仅用于回归检查。
 
+## 9.20 Phase 10 系统服务接入
+
+### 进程内切换与性能对照
+
+在需要对照的调用前保存当前模式，调用结束后恢复。切换对本进程各线程后续的设备 Router 选择生效，不改变已提交的票据，也不切换其他服务进程、POSIX 队列或本地 socketpair 的传输方式。
+
+```c
+#include <ewoksys/ipc_router.h>
+
+int previous = ipc_router_set_mode(IPC_MODE_LEGACY);
+/* 在这里用相同的文件、偏移和长度进行读写 */
+ipc_router_set_mode(previous);
+```
+
+| 模式 | 选择方式 |
+| --- | --- |
+| `IPC_MODE_AUTO` | 默认。小请求可内联，普通文件缓冲区达到阈值后可尝试暂存借页。阈值初始为 16 KiB，可通过 `ipc_router_threshold` 修改。 |
+| `IPC_MODE_LEGACY` | 跳过设备消息协商，沿用 proto、SHM 或既有 DMA 路径。 |
+| `IPC_MODE_PACKET` | 优先使用对端支持的消息路径，仍允许提交前回退。 |
+
+`ipc_router_get_mode()` 读取模式。设置成功返回旧模式，非法值返回 -1 并设置 EINVAL。文件 I/O 在 9.16 的采样区间内分别记录直接借页与暂存借页的耗时。流设备、块设备和目录有独立规则。服务声明 `IPC_IO_STAGE` 后，普通内存才可使用受管暂存对象。写入前复制有效载荷，服务只读。读取后仅复制实际返回的字节数。暂存有复制成本，直接借页仍要求独占且大小完全匹配的 `io_alloc` 对象。
+
+### 服务路径
+
+| 场景 | 行为与兼容性 |
+| --- | --- |
+| 文件和目录 | sdfsd、ramfsd、usbfat32fsd 接入文件读写。客户端通过 `IPC_IO_LIST` 借给 vfsd 最多 64 KiB 的目录输出区。vfsd 依据发送者和真实节点检查权限，保留驱动隔离。结果过大时允许重新执行只读目录查询。 |
+| 网络 | netd 为 `send/recv` 复用读写回调。遇到 `VFS_ERR_RETRY`，阻塞调用等待 fd 就绪，非阻塞调用返回 EAGAIN。保留接收超时处理。携带地址的报文和不支持的标志沿用原控制接口。 |
+| 音频 | QEMU virtio-snd 用 `IPC_IO_STREAM` 传递 PCM 数据。原控制接口仍负责配置。设备回调与轮询共享互斥锁，睡眠前解锁。 |
+| 窗口 | X 事件出队、事件节点和指针位置使用白名单内联查询。阻塞提交保留共享像素，协商成功后用线程 ID 对应的 `PX_PRESENT` 等待合成完成。异步双缓冲不变。将 x.json 的 `multi_task` 设为 0 可关闭服务端消息通道。 |
+| 摄像头 | Orin Nano 和 NX 的 UVC 生产者沿用 v1 双缓冲布局，利用保留字段公布通知能力和奇偶写入序号。camera 复制前后校验序号、帧号和索引，按共享段 ID 等待 `PX_VIDEO`，约 33 ms 后重新检查界面和设备。旧驱动继续定时轮询。 |
+| 块设备 | 读写分别用 `IPC_IO_BLOCK` 和 `IPC_IO_BLOCK_WRITE`。sdfsd 与 usbfat32fsd 检查 USB 特性后再向 usbhostd 提交。保留分区偏移、扇区数限制、USB 锁和 BSP 控制接口，未把物理地址传给客户端。 |
+
+事件只是唤醒提示。先取得 epoch，再检查共享状态，最后订阅匹配的事件，以覆盖检查和睡眠之间的竞争。收到唤醒后仍以共享状态为准。驱动通过 `device_route_queries` 注册无输入且结果可内联的命令。只有明确表示尚未执行的拒绝才允许改用原控制接口。事件已出队或写请求已提交后，连接断开和异常应答均不得触发重放。
+
+### 回归与验收
+
+在 9.16 的 AArch64 basic 镜像上运行 `python3 porting.qemu/test_ipc_router.py --matrix`。测试镜像额外挂载临时设备 /dev/teststream。servicecheck 用真实 socket 库和 vdevice 回调检查收发、短读、非阻塞、查询白名单与回退次数。routecheck 检查块写只读授权、两种模式下文件和目录结果以及 RAMFS 暂存读写。ipcstress 验证同一 ID 的两类帧事件互相隔离。
+
+`/bin/ipcbench` 末尾按 AUTO、LEGACY、PACKET 各执行 32 次 32 KiB 文件读取，分别报告堆内存和受管对象的中位数、最大耗时与路径计数。应同时检查实际命中次数。模拟器结果不能推断真机吞吐。网卡收发、USB 介质写回、声卡播放录音、窗口合成和摄像头连续采集还需要相应设备的端到端验收。构建摄像头时需同步更新 hardwares 与 projects 子模块。
+
 下一章：沿着 `sdfsd` 的路径往下看——SD 卡与文件系统是怎么实现的。

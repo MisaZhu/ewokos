@@ -10,7 +10,10 @@ extern "C" {
 #define IPC_IO_OVERFLOW (-4096)
 enum {
     IPC_IO_READ = 1, IPC_IO_WRITE = 2, IPC_IO_BLOCK = 4, IPC_IO_KIDS = 8,
-    IPC_IO_INLINE = 16, IPC_IO_BORROW = 32
+    IPC_IO_INLINE = 16, IPC_IO_BORROW = 32,
+    IPC_IO_BLOCK_WRITE = 64, IPC_IO_STAGE = 128, IPC_IO_STREAM = 256,
+    IPC_IO_SOCKET = 512, IPC_IO_QUERY = 1024, IPC_IO_FRAME = 2048,
+    IPC_IO_LIST = 4096, IPC_IO_USB = 8192
 };
 
 typedef enum {
@@ -19,7 +22,7 @@ typedef enum {
 } ipc_route_t;
 
 typedef struct {
-    uint32_t operation, size, features;
+    uint32_t operation, size, features, required;
     int fd;
     int dma, exclusive;
     ipc_conn_t generation;
@@ -53,6 +56,10 @@ void ipc_router_stats(ipc_route_stats_t* out);
 void ipc_router_sample(const ipc_io_request_t* request, ipc_route_t route, int result);
 void ipc_router_measure(ipc_route_t route, int result, int fallback, unsigned us);
 void ipc_router_record(ipc_route_t route, int result, int fallback);
+/* Per process. PACKET prefers packets, never overrides service capabilities. */
+enum { IPC_MODE_AUTO, IPC_MODE_LEGACY, IPC_MODE_PACKET };
+int ipc_router_set_mode(int mode);
+int ipc_router_get_mode(void);
 int ipc_router_threshold(uint32_t bytes);
 /* Begin and finish must run on the same task. Once accepted the caller
  * owns a live ticket and may not replay the request on another transport. */
@@ -60,6 +67,7 @@ typedef struct {
     ipc_packet_t packet;
     ipc_route_t route;
     uint64_t start;
+    void* staging;
 } ipc_io_pending_t;
 int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset, void* data,
         ipc_io_request_t* request, ipc_io_pending_t* pending);
