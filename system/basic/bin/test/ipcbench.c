@@ -1,0 +1,64 @@
+#include <ewoksys/ipc_router.h>
+#include <ewoksys/kernel_tic.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define SAMPLES 32
+static int run(int fd, size_t size, int registered) {
+    unsigned char* p = registered ? io_alloc(size) : malloc(size);
+    if(!p)
+        return 1;
+    ipc_route_stats_t before[IPC_ROUTE_COUNT], after[IPC_ROUTE_COUNT];
+    uint32_t times[SAMPLES];
+    ipc_router_stats(before);
+    int rc = 0;
+    for(unsigned i = 0; i < SAMPLES; i++) {
+        uint64_t a, b;
+        if(lseek(fd, 0, SEEK_SET) < 0 || kernel_tic_nsec(&a) ||
+                read(fd, p, size) != (ssize_t)size || kernel_tic_nsec(&b) || b < a) {
+            rc = 1;
+            break;
+        }
+        unsigned j = i;
+        while(j && times[j-1] > b-a) {
+            times[j] = times[j-1];
+            --j;
+        }
+        times[j] = b-a;
+    }
+    ipc_router_stats(after);
+    if(!rc) {
+        printf("%u %s %u %u", (unsigned)size, registered ? "pool" : "heap",
+                times[SAMPLES/2], times[SAMPLES-1]);
+        for(unsigned i = 0; i < IPC_ROUTE_COUNT; i++)
+            printf(" %u", after[i].calls - before[i].calls);
+        printf("\n");
+    }
+    if(registered)
+        io_free(p);
+    else
+        free(p);
+    return rc;
+}
+
+int main(int argc, char** argv) {
+    int fd = open(argc > 1 ? argv[1] : "/bin/msgtest", O_RDONLY);
+    if(fd < 0)
+        return 1;
+    static const unsigned sizes[] = {64, 256, 1024, 4096, 16384, 65536};
+    printf("ipcbench: repeated file reads, 32 samples per row\n");
+    printf("bytes mem median_ns max_ns proto shm dma inline borrow ring\n");
+    for(unsigned i = 0; i < sizeof(sizes)/sizeof(sizes[0]); i++) {
+        if(run(fd, sizes[i], 0) || run(fd, sizes[i], 1)) {
+            close(fd);
+            printf("ipcbench: FAIL (need readable file >=64 KiB)\n");
+            return 1;
+        }
+    }
+    close(fd);
+    printf("ipcbench: PASS\n");
+    return 0;
+}

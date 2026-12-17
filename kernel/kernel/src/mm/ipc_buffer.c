@@ -67,6 +67,13 @@ void ipc_buffer_release_all(proc_space_t* space) {
     while(space->ipc_buffers) {
         object_t* o = space->ipc_buffers;
         space->ipc_buffers = o->next;
+        /* A delivered packet can outlive its sender. The receiving task
+         * retains the only mapping until reply or teardown. */
+        if(o->peer) {
+            o->owner = NULL;
+            o->next = NULL;
+            continue;
+        }
         destroy(space, o);
     }
 }
@@ -228,7 +235,7 @@ int ipc_buffer_dispatch(proc_t* task, uint32_t op, uint32_t handle, ewokos_addr_
 
 /* The queue and transaction slot have already been reserved. Do not take
  * access away on a failed send, or revoke the syscall's own copyout page. */
-int ipc_loan_begin(proc_space_t* owner, ipc_message_t* msg, ewokos_addr_t request,
+int ipc_loan_begin(proc_space_t* owner, ipc_message_t* msg, ewokos_addr_t request, uint32_t request_size,
         struct ipc_mem_object** loan) {
     if(msg->args[0] != (ipc_mem_t)msg->args[0] ||
             (msg->args[1] != IPC_BUFFER_READ && msg->args[1] != IPC_BUFFER_RW))
@@ -243,7 +250,7 @@ int ipc_loan_begin(proc_space_t* owner, ipc_message_t* msg, ewokos_addr_t reques
     if(!o->map_refs || (msg->args[1] & o->rights) != msg->args[1])
         return IPC_MSG_DENIED;
     if(request < o->base + o->pages * PAGE_SIZE &&
-            request + sizeof(ipc_submit_t) > o->base)
+            request + request_size > o->base)
         return IPC_MSG_INVALID;
 
     msg->type = msg->args[1] == IPC_BUFFER_READ ? IPC_MSG_BORROW : IPC_MSG_BORROW_MUT;
@@ -327,6 +334,11 @@ int ipc_loan_end(object_t** loan) {
         o->peer = NULL;
         o->next_borrow = NULL;
         o->peer_base = 0;
+    }
+    if(!o->owner) {
+        o->map_refs = 0;
+        destroy(NULL, o);
+        return 0;
     }
     /* No allocation is normally needed: the original leaf tables are
      * retained on all supported targets. Keep the backing remappable even

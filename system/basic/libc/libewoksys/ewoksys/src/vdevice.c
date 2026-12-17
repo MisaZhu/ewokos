@@ -1,4 +1,5 @@
 #include <ewoksys/vdevice.h>
+#include <ewoksys/ipc_router.h>
 #include <ewoksys/vfs.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/ipc_serv.h>
@@ -1465,6 +1466,111 @@ char* dev_cmd(const char* fname, const char* cmd) {
     return dev_cmd_by_pid(pid, cmd);
 }
 
+/* Opt in only for drivers whose callbacks are already concurrency-safe.
+ * Stay on the same file-cache and permission paths as the RPC dispatcher. */
+static uint32_t route_features;
+static ipc_endpoint_t route_ep;
+
+void device_enable_router(uint32_t features) {
+    route_features = features;
+}
+
+static int device_packet(vdevice_t* dev, ipc_packet_t* pkt) {
+    ipc_io_header_t h;
+    unsigned op = pkt->env.msg.opcode;
+    int pid = pkt->env.sender_pid;
+    if(pkt->length < sizeof(h) || !(route_features & op))
+        return -1;
+    memcpy(&h, pkt->data, sizeof(h));
+    pkt->result = -1;
+    if(op == IPC_IO_KIDS) {
+        if(pkt->env.msg.type != IPC_MSG_INLINE || !dev->kids ||
+                vfs_check_access(pid, &h.info, R_OK) != 0)
+            return -1;
+        uint32_t count = 0;
+        fsinfo_t* items = dev->kids(dev, &h.info, &count, dev->extra_data);
+        if(!items)
+            return -1;
+        /* Only the read-only directory query may retry on explicit overflow. */
+        if(count > IPC_INLINE_MAX / sizeof(*items)) {
+            pkt->result = IPC_IO_OVERFLOW;
+            pkt->length = 0;
+        }
+        else {
+            pkt->result = count;
+            pkt->length = count * sizeof(*items);
+            memcpy(pkt->data, items, pkt->length);
+        }
+        free(items);
+        return 0;
+    }
+    if(!h.size || h.size > IPC_BUFFER_MAX_SIZE)
+        return -1;
+    void* data;
+    int writing = op == IPC_IO_WRITE;
+    int small = pkt->env.msg.type == IPC_MSG_INLINE;
+    if(small) {
+        if(!(route_features & IPC_IO_INLINE) || h.size > IPC_IO_INLINE_MAX ||
+                (writing && pkt->length < sizeof(h) + h.size))
+            return -1;
+        data = pkt->data + sizeof(h);
+    }
+    else {
+        ipc_borrow_view_t v;
+        if(!(route_features & IPC_IO_BORROW) || ipc_borrow_view(&pkt->env, &v) ||
+                v.size != h.size || v.rights != (writing ? IPC_BUFFER_READ : IPC_BUFFER_RW))
+            return -1;
+        data = v.addr;
+    }
+    int n;
+    if(op == IPC_IO_BLOCK && dev->read_block)
+        n = dev->read_block(dev, pid, data, h.size, h.offset, dev->extra_data);
+    else {
+        fsinfo_t info;
+        if(h.fd < 0 || h.fd >= MAX_OPEN_FILE_PER_PROC ||
+                dev_fetch_file_seeded(h.fd, pid, h.info.node, &h.info, &info) != 0)
+            return -1;
+        if(op == IPC_IO_READ && dev->read)
+            n = dev->read(dev, h.fd, pid, &info, data, h.size, h.offset, dev->extra_data);
+        else if(writing && dev->write) {
+            n = dev->write(dev, h.fd, pid, &info, data, h.size, h.offset, dev->extra_data);
+            info.state |= FS_STATE_CHANGED;
+            dev_update_file(h.fd, pid, &info);
+            h.info = info;
+        }
+        else
+            return -1;
+    }
+    h.error = n < 0 ? errno : 0;
+    memcpy(pkt->data, &h, sizeof(h));
+    pkt->length = sizeof(h);
+    if(n > (int)h.size)
+        return -1;
+    if(small && !writing && n > 0)
+        pkt->length += n;
+    pkt->result = n;
+    return 0;
+}
+
+static void* device_packet_loop(void* arg) {
+    ipc_packet_t pkt;
+    for(;;) {
+        int rc = ipc_packet_receive(route_ep, &pkt);
+        if(rc == IPC_MSG_CLOSED)
+            break;
+        if(rc) {
+            usleep(1000);
+            continue;
+        }
+        if(device_packet(arg, &pkt)) {
+            pkt.result = -1;
+            pkt.length = 0;
+        }
+        ipc_packet_reply(&pkt);
+    }
+    return NULL;
+}
+
 int device_run(vdevice_t* dev, const char* mnt_point, int mnt_type, int mode, bool multi_task) {
     if(dev == NULL)
         return -1;
@@ -1515,11 +1621,20 @@ int device_run(vdevice_t* dev, const char* mnt_point, int mnt_type, int mode, bo
 
     ipc_serv_run(handle, device_handled, dev, ipc_flags);
 
+    pthread_t router_tid;
+    bool routing = false;
     int res = 0;
     if(dev->mounted != NULL)
         res = dev->mounted(dev, dev->mnt_info.node, dev->extra_data);
 
     if(res == 0) {
+        if(route_features && multi_task && ipc_endpoint_create(16, &route_ep) == 0) {
+            if(ipc_advertise(route_ep, route_features) == 0 &&
+                    pthread_create(&router_tid, NULL, device_packet_loop, dev) == 0)
+                routing = true;
+            else
+                ipc_endpoint_close(route_ep);
+        }
         if(dev->loop_step != NULL && dev->loop_step_threaded) {
             if(pthread_create(&loop_tid, NULL, device_loop_thread_entry, dev) == 0) {
                 pthread_detach(loop_tid);
@@ -1540,6 +1655,10 @@ int device_run(vdevice_t* dev, const char* mnt_point, int mnt_type, int mode, bo
         }
     }
 
+    if(routing) {
+        ipc_endpoint_close(route_ep);
+        pthread_join(router_tid, NULL);
+    }
     /*
      * Stop accepting new IPC requests before tearing down the mount/cache.
      * Otherwise late FS_CMD_CLOSE / POLL traffic can race with userspace

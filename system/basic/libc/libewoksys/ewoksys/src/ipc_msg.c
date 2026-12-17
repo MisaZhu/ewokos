@@ -9,7 +9,8 @@ static int request(uint32_t op, uint32_t handle, void* data) {
     } while(rc == IPC_MSG_AGAIN && (op == EWOK_MB_SEND || op == EWOK_MB_CALL ||
                 op == EWOK_MB_RECEIVE || op == EWOK_MB_WAIT ||
                 op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_WAIT_UNTIL ||
-                op == EWOK_MB_LEND || op == EWOK_MB_MOVE || op == EWOK_MB_GRANT));
+                op == EWOK_MB_PACKET_RECV || op == EWOK_MB_PACKET_WAIT ||
+                op == EWOK_MB_WAIT_ANY || op == EWOK_MB_LEND || op == EWOK_MB_MOVE || op == EWOK_MB_GRANT));
     return rc;
 }
 
@@ -244,4 +245,44 @@ int ipc_moved_buffer(const ipc_envelope_t* env, ipc_buffer_t* out) {
     if(!env || env->reply || env->msg.type != IPC_MSG_MOVE)
         return IPC_MSG_INVALID;
     return ipc_buffer_info(env->msg.args[0], out);
+}
+
+int ipc_advertise(ipc_endpoint_t ep, uint32_t features) {
+    ipc_service_t service = {.version = IPC_PACKET_VERSION, .features = features};
+    return request(EWOK_MB_ADVERTISE, ep, &service);
+}
+
+int ipc_resolve(int pid, ipc_service_t* service) {
+    if(!service || pid < 0)
+        return IPC_MSG_INVALID;
+    service->version = IPC_PACKET_VERSION;
+    return request(EWOK_MB_RESOLVE, pid, service);
+}
+
+int ipc_packet_submit(ipc_conn_t conn, ipc_packet_t* packet) {
+    return request(EWOK_MB_PACKET, conn, packet);
+}
+
+int ipc_packet_receive(ipc_endpoint_t ep, ipc_packet_t* packet) {
+    return request(EWOK_MB_PACKET_RECV, ep, packet);
+}
+
+int ipc_packet_reply(ipc_packet_t* packet) {
+    return request(EWOK_MB_PACKET_REPLY, 0, packet);
+}
+
+int ipc_packet_cancel_pending(ipc_reply_t token) {
+    return request(EWOK_MB_CANCEL_PENDING, 0, &token);
+}
+
+int ipc_packet_wait(ipc_packet_t* packet) {
+    return request(EWOK_MB_PACKET_WAIT, 0, packet);
+}
+
+int ipc_wait_any(const ipc_waitset_t* set) {
+    return request(EWOK_MB_WAIT_ANY, 0, (void*)set);
+}
+
+int ipc_packet_stats(ipc_packet_stats_t* out) {
+    return request(EWOK_MB_STATS, 0, out);
 }

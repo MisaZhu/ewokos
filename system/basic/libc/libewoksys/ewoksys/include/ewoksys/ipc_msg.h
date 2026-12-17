@@ -54,6 +54,21 @@ int ipc_grant_async(ipc_conn_t conn, uint32_t opcode, uint32_t slot, uint32_t ri
         uint64_t deadline, ipc_ticket_t* ticket);
 int ipc_moved_buffer(const ipc_envelope_t* env, ipc_buffer_t* out);
 
+/* One versioned packet service per process. Resolve validates the live
+ * endpoint and refreshes the supplied connection. Zero-initialize on first use. */
+int ipc_advertise(ipc_endpoint_t ep, uint32_t features);
+int ipc_resolve(int pid, ipc_service_t* service);
+int ipc_packet_submit(ipc_conn_t conn, ipc_packet_t* packet);
+int ipc_packet_receive(ipc_endpoint_t ep, ipc_packet_t* packet);
+int ipc_packet_reply(ipc_packet_t* packet);
+/* Receiver only. 1 asks a handler to stop at a safe point and reply.
+ * A delivered loan cannot be revoked by ipc_cancel (IPC_MSG_BUSY). */
+int ipc_packet_cancel_pending(ipc_reply_t token);
+int ipc_packet_wait(ipc_packet_t* packet);
+int ipc_packet_stats(ipc_packet_stats_t* out);
+/* Returns a ready index (including closure), or a negative error. */
+int ipc_wait_any(const ipc_waitset_t* set);
+
 /* Whole-object loans. A successful submission suspends the sole owner
  * mapping until completion. Keep ticket/result storage outside the buffer.
  * Deadline: absolute kernel uptime in us, 0 for no deadline. */

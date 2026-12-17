@@ -14,7 +14,7 @@ typedef uint64_t ipc_ticket_t;
 
 enum {
     IPC_MSG_SCALAR = 1, IPC_MSG_CALL, IPC_MSG_BORROW, IPC_MSG_BORROW_MUT,
-    IPC_MSG_MOVE, IPC_MSG_CAP
+    IPC_MSG_MOVE, IPC_MSG_CAP, IPC_MSG_INLINE
 };
 enum {
     IPC_MSG_AGAIN = -11, IPC_MSG_INVALID = -2, IPC_MSG_CLOSED = -3,
@@ -46,7 +46,9 @@ enum {
     EWOK_MB_BUFFER_FREE, EWOK_MB_BUFFER_INFO,
     EWOK_MB_LEND, EWOK_MB_LEND_ASYNC,
     EWOK_MB_CREATE_EX, EWOK_MB_MOVE, EWOK_MB_MOVE_ASYNC,
-    EWOK_MB_GRANT, EWOK_MB_GRANT_ASYNC
+    EWOK_MB_GRANT, EWOK_MB_GRANT_ASYNC,
+    EWOK_MB_ADVERTISE, EWOK_MB_RESOLVE, EWOK_MB_PACKET, EWOK_MB_PACKET_RECV,
+    EWOK_MB_PACKET_REPLY, EWOK_MB_PACKET_WAIT, EWOK_MB_WAIT_ANY, EWOK_MB_STATS, EWOK_MB_CANCEL_PENDING
 };
 typedef struct {
     ipc_reply_t token;
@@ -95,4 +97,36 @@ typedef struct {
     void* addr;
     uint32_t size, capacity, rights;
 } ipc_borrow_view_t;
+
+/* Versioned, process-bound packet services. Connection IDs never recycle. */
+#define IPC_PACKET_VERSION 1u
+#define IPC_INLINE_MAX 512u
+#define IPC_SERVICE_PRIVATE (1u << 31) /* require CAP_EP + CAP_X */
+typedef struct {
+    uint32_t version, features, uuid;
+    ipc_conn_t conn;
+} ipc_service_t;
+
+/* Same prefix as ipc_submit_t. Only length bytes of data are meaningful.
+ * deadline limits queueing for loans. Delivered packet loans stay mapped
+ * until the receiver replies or exits. */
+typedef struct {
+    ipc_envelope_t env;
+    uint64_t deadline;
+    ipc_mem_t handle;
+    uint32_t rights, length;
+    int32_t result;
+    uint8_t data[IPC_INLINE_MAX];
+} ipc_packet_t;
+
+typedef struct {
+    uint32_t submitted, received, replies, borrowed, expired, waits;
+} ipc_packet_stats_t;
+
+typedef struct {
+    uint64_t deadline;
+    uint32_t count;
+    ipc_ticket_t tickets[IPC_TICKET_MAX];
+    ipc_endpoint_t endpoints[IPC_TICKET_MAX]; /* exactly one source per index */
+} ipc_waitset_t;
 #endif

@@ -1,4 +1,5 @@
 #include <ewoksys/devcmd.h>
+#include <ewoksys/ipc_router.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/vfs.h>
 #include <ewoksys/dma.h>
@@ -156,7 +157,7 @@ int dev_open(int dev_pid, int fd, fsinfo_t* info, int oflag) {
     return res;
 }
 
-#define SHM_ON  256
+
 /* Bounce segment cap. 16M (the NVMe throughput commit) pinned a full 16M
    run per fd-direction for the fd's whole life even while idle, and the
    server-side mapping cache pinned them again: an idle board showed ~1G
@@ -241,6 +242,7 @@ void dev_io_on_close(int fd) {
 }
 
 void dev_io_on_fork(void) {
+    ipc_router_reset_child();
     /* The child is single-threaded and never mapped these pages. */
     for(uint32_t i=0; i<MAX_OPEN_FILE_PER_PROC; i++) {
         for(int dir=0; dir<IO_SHM_DIRS; dir++) {
@@ -268,11 +270,17 @@ int dev_read(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint3
      * into a caller DMA buffer never touches shm, so it may be larger. */
     int zc = (size >= 4194304 &&
             dma_range_cached((ewokos_addr_t)buf, size, &bphys));
+    ipc_io_request_t q = {.operation = IPC_IO_READ, .fd = fd, .size = size, .dma = zc};
+    int routed;
+    if(ipc_router_io(dev_pid, fd, info, offset, (void*)buf, &q, &routed))
+        return routed;
+    q.features = 0;
+    ipc_route_t legacy = ipc_router_select(&q);
     if(!zc && size > SHM_MAX)
         size = SHM_MAX;
     /* zc: the device fills this DMA buffer directly, and DMA memory is
      * coherent by contract, so there is nothing to maintain or bounce. */
-    if(!zc && size > SHM_ON && fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC) {
+    if(legacy == IPC_ROUTE_SHM) {
         io = &_io_shm[fd][IO_SHM_READ];
         pthread_mutex_lock(&io->lock);
         shm = get_io_shm(io, fd, IO_SHM_READ);
@@ -298,6 +306,10 @@ int dev_read(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint3
     int res = -1;
     if(ipc_call(dev_pid, FS_CMD_READ, &in, &out) == 0) {
         int rd = proto_read_int(&out);
+        if(rd > (int)size) {
+            errno = EIO;
+            rd = -1;
+        }
         res = rd;
         if(rd > 0) {
             if(bphys != 0) {
@@ -335,6 +347,10 @@ int dev_read(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint3
     PF->clear(&out);
     if(io != NULL)
         pthread_mutex_unlock(&io->lock);
+    if(io || legacy == IPC_ROUTE_PROTO)
+        ipc_router_sample(&q, legacy, res);
+    ipc_router_record(zc ? IPC_ROUTE_DMA : io ? IPC_ROUTE_SHM : IPC_ROUTE_PROTO,
+            res, !io && legacy == IPC_ROUTE_SHM);
     return res;
 }
 
@@ -347,13 +363,19 @@ int dev_write(int dev_pid, int fd, fsinfo_t* info, off_t offset, const void* buf
     ewokos_addr_t bphys = 0;
     int zc = (size >= 4194304 &&
             dma_range_cached((ewokos_addr_t)buf, size, &bphys));
+    ipc_io_request_t q = {.operation = IPC_IO_WRITE, .fd = fd, .size = size, .dma = zc};
+    int routed;
+    if(ipc_router_io(dev_pid, fd, info, offset, (void*)buf, &q, &routed))
+        return routed;
+    q.features = 0;
+    ipc_route_t legacy = ipc_router_select(&q);
     if(zc) {
         shm_id = -2;
     }
     else {
         if(size > SHM_MAX)
             size = SHM_MAX;
-        if(size >= SHM_ON && fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC) {
+        if(legacy == IPC_ROUTE_SHM) {
             io = &_io_shm[fd][IO_SHM_WRITE];
             pthread_mutex_lock(&io->lock);
             shm = get_io_shm(io, fd, IO_SHM_WRITE);
@@ -398,6 +420,10 @@ int dev_write(int dev_pid, int fd, fsinfo_t* info, off_t offset, const void* buf
     PF->clear(&out);
     if(io != NULL)
         pthread_mutex_unlock(&io->lock);
+    if(io || legacy == IPC_ROUTE_PROTO)
+        ipc_router_sample(&q, legacy, res);
+    ipc_router_record(zc ? IPC_ROUTE_DMA : io ? IPC_ROUTE_SHM : IPC_ROUTE_PROTO,
+            res, !io && legacy == IPC_ROUTE_SHM);
     return res;
 }
 
@@ -528,6 +554,10 @@ int dev_write_block(int pid, const void* buf, uint32_t size, int32_t index) {
 }
 
 int dev_read_block(int pid, void* buf, uint32_t size, int32_t index) {
+    ipc_io_request_t q = {.operation = IPC_IO_BLOCK, .size = size, .fd = -1};
+    int routed;
+    if(ipc_router_io(pid, -1, NULL, index, buf, &q, &routed))
+        return routed;
     int32_t shm_id = shmget(IPC_PRIVATE, size, 0666|IPC_CREAT);
     if(shm_id == -1) 
         return -1;
@@ -545,8 +575,8 @@ int dev_read_block(int pid, void* buf, uint32_t size, int32_t index) {
     int res = -1;
     if(ipc_call(pid, FS_CMD_READ_BLOCK, &in, &out) == 0) {
         int rd = proto_read_int(&out);
-        res = rd;
-        if(rd > 0) {
+        res = rd > (int)size ? -1 : rd;
+        if(res > 0) {
             memcpy(buf, shm, rd);
         }
         if(res == VFS_ERR_RETRY) {
@@ -557,6 +587,7 @@ int dev_read_block(int pid, void* buf, uint32_t size, int32_t index) {
     PF->clear(&in);
     PF->clear(&out);
     shmdt(shm);
+    ipc_router_record(IPC_ROUTE_SHM, res, 0);
     return res;
 }
 

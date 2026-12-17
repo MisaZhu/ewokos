@@ -1,3 +1,4 @@
+#include <ewoksys/ipc_router.h>
 /*
  * usbhostd: USB HID host daemon on /dev/usb0.
  *
@@ -2014,5 +2015,6 @@ int main(int argc, char** argv) {
     /* multi-task: synchronous MSC/BT dev_cntl I/O runs on kernel IPC workers
      * under usb_lock, off the ipc_disable main context that previously
      * starved sdfsd rootfs I/O on the shared USB disk and wedged fork. */
+    device_enable_router(IPC_IO_READ | IPC_IO_INLINE);
     return device_run(&dev, mnt_point, FS_TYPE_CHAR, 0444, true);
 }

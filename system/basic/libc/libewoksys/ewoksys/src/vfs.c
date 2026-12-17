@@ -1,3 +1,4 @@
+#include <ewoksys/ipc_router.h>
 #include <ewoksys/vfs.h>
 #include <string.h>
 #include <ewoksys/syscall.h>
@@ -1408,6 +1409,7 @@ int vfs_flush(int fd, bool wait) {
 int vfs_read_pipe(int fd, ewokos_addr_t node, void* buf, uint32_t size, bool block) {
     (void)node; /* piped pipes block/wake on the ring token, not this fd's node */
     int res = read_pipe(fd, buf, size, block);
+    ipc_router_record(IPC_ROUTE_RING, res, 0);
     if(res == 0) { // pipe empty, do retry
         errno = EAGAIN;
         return -1;
@@ -1451,6 +1453,7 @@ int vfs_read(int fd, fsinfo_t *info, void* buf, uint32_t size) {
 int vfs_write_pipe(int fd, ewokos_addr_t node, const void* buf, uint32_t size, bool block) {
     (void)node; /* piped pipes block/wake on the ring token, not this fd's node */
     int res = write_pipe(fd, buf, size, block);
+    ipc_router_record(IPC_ROUTE_RING, res, 0);
     if(res == 0) { // pipe not empty, do retry
         errno = EAGAIN;
         return -1;

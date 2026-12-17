@@ -1,0 +1,234 @@
+#include <ewoksys/ipc_router.h>
+#include <ewoksys/cap.h>
+#include <ewoksys/ipc_buffer.h>
+#include <ewoksys/kernel_tic.h>
+#include <ewoksys/devcmd.h>
+#include <unistd.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+
+#define CHECK(e) do { if(!(e)) { printf("routecheck: FAIL %d %s\n", __LINE__, #e); return 1; } } while(0)
+#define SIZE 32768
+static char gate[IPC_NAME_MAX];
+
+static int client(int parent) {
+    ipc_service_t s = {0};
+    CHECK(ipc_resolve(parent, &s) == 0);
+    ipc_conn_t c = s.conn, control;
+    CHECK(ipc_resolve(parent, &s) == 0 && s.conn == c && s.uuid);
+    CHECK(ipc_connect(gate, &control) == 0);
+    CHECK(ipc_send_scalar(c, 0, 0, 0, 0, 0) == IPC_MSG_DENIED);
+    ipc_packet_t expired = {0};
+    CHECK(kernel_tic(NULL, &expired.deadline) == 0);
+    CHECK(ipc_packet_submit(c, &expired) == IPC_MSG_TIMEOUT);
+    ipc_packet_t a = {.length = IPC_INLINE_MAX + 1}, b = {0};
+    CHECK(ipc_packet_submit(c, &a) == IPC_MSG_INVALID);
+    a.length = 4;
+    memcpy(a.data, "one", 4);
+    CHECK(ipc_packet_submit(c, &a) == 0);
+    a.data[0] = 0;
+    CHECK(ipc_packet_submit(c, &b) == 0);
+    ipc_waitset_t set = {.count = 2, .tickets = {a.env.reply, b.env.reply}};
+    CHECK(ipc_wait_any(&set) == 1);
+    CHECK(ipc_packet_wait(&b) == 0 && b.result == 12 && b.length == 5);
+    CHECK(!memcmp(b.data, "done", 5));
+    set.count = 1;
+    CHECK(kernel_tic(NULL, &set.deadline) == 0);
+    set.deadline += 10000;
+    CHECK(ipc_wait_any(&set) == IPC_MSG_TIMEOUT);
+    CHECK(ipc_send_scalar(control, 1, 0, 0, 0, 0) == 0);
+    CHECK(ipc_packet_wait(&a) == 0 && a.result == 11);
+
+    void* data = io_alloc(SIZE);
+    ipc_buffer_t buf;
+    CHECK(data && ipc_memory_query(data, SIZE, &buf) == 0);
+    CHECK(ipc_memory_query(data, SIZE-1, &buf) == IPC_MSG_INVALID);
+    memset(&a, 0, sizeof(a));
+    a.handle = buf.handle;
+    a.rights = IPC_BUFFER_RW;
+    CHECK(ipc_packet_submit(c, &a) == 0);
+    CHECK(kernel_tic(NULL, &set.deadline) == 0);
+    set.deadline += 20000;
+    set.tickets[0] = a.env.reply;
+    CHECK(ipc_wait_any(&set) == IPC_MSG_TIMEOUT);
+    CHECK(io_free(data) == IPC_MSG_BUSY);
+    CHECK(ipc_send_scalar(control, 2, 0, 0, 0, 0) == 0);
+    /* Parent confirms receipt by completing another inline call. */
+    memset(&b, 0, sizeof(b));
+    CHECK(ipc_packet_submit(c, &b) == 0 && ipc_packet_wait(&b) == 0);
+    CHECK(ipc_cancel(a.env.reply) == IPC_MSG_BUSY);
+    CHECK(ipc_send_scalar(control, 3, 0, 0, 0, 0) == 0);
+    CHECK(ipc_packet_wait(&a) == 0 && ((char*)data)[0] == 41);
+    CHECK(dev_read_block(parent, data, SIZE, 33) == SIZE);
+    CHECK(((char*)data)[SIZE-1] == 77);
+    CHECK(io_free(data) == 0);
+    data = io_alloc(SIZE);
+    CHECK(data && !((char*)data)[SIZE-1]);
+    CHECK(ipc_memory_query(data, SIZE, &buf) == 0);
+    memset(&a, 0, sizeof(a));
+    a.handle = buf.handle;
+    a.rights = IPC_BUFFER_RW;
+    CHECK(ipc_packet_submit(c, &a) == 0);
+    memset(&b, 0, sizeof(b));
+    CHECK(ipc_packet_submit(c, &b) == 0 && ipc_packet_wait(&b) == 0);
+    return 0; /* leave the last loan with the receiver */
+}
+
+static int packets(void) {
+    ipc_endpoint_t ep, barrier;
+    CHECK(ipc_endpoint_create(4, &ep) == 0 && ipc_advertise(ep, IPC_IO_BLOCK | IPC_IO_BORROW) == 0);
+    CHECK(ipc_endpoint_create(2, &barrier) == 0 && ipc_publish(barrier, gate) == 0);
+    int parent = getpid();
+    int child = fork();
+    CHECK(child >= 0);
+    if(!child)
+        exit(client(parent));
+    ipc_waitset_t set = {.count = 1, .endpoints = {ep}};
+    CHECK(ipc_wait_any(&set) == 0);
+    ipc_packet_t a, b;
+    ipc_envelope_t signal;
+    CHECK(ipc_packet_receive(ep, &a) == 0 && a.length == 4 && !memcmp(a.data, "one", 4));
+    CHECK(ipc_packet_receive(ep, &b) == 0);
+    b.result = 12;
+    b.length = 5;
+    memcpy(b.data, "done", 5);
+    CHECK(ipc_packet_reply(&b) == 0);
+    CHECK(ipc_receive(barrier, &signal) == 0);
+    a.result = 11;
+    CHECK(ipc_packet_reply(&a) == 0);
+    ipc_borrow_view_t v;
+    CHECK(ipc_packet_receive(ep, &a) == 0 && ipc_borrow_view(&a.env, &v) == 0);
+    CHECK(ipc_receive(barrier, &signal) == 0);
+    CHECK(ipc_packet_receive(ep, &b) == 0 && ipc_packet_reply(&b) == 0);
+    CHECK(ipc_receive(barrier, &signal) == 0);
+    CHECK(ipc_packet_cancel_pending(a.env.reply) == 1);
+    ((char*)v.addr)[0] = 41;
+    CHECK(ipc_packet_reply(&a) == 0);
+    CHECK(ipc_packet_receive(ep, &a) == 0 && ipc_borrow_view(&a.env, &v) == 0);
+    ipc_io_header_t h;
+    memcpy(&h, a.data, sizeof(h));
+    CHECK(a.env.msg.opcode == IPC_IO_BLOCK && h.offset == 33 && v.size == SIZE);
+    ((char*)v.addr)[SIZE-1] = 77;
+    a.result = SIZE;
+    CHECK(ipc_packet_reply(&a) == 0);
+    CHECK(ipc_packet_receive(ep, &a) == 0 && ipc_borrow_view(&a.env, &v) == 0);
+    CHECK(ipc_packet_receive(ep, &b) == 0 && ipc_packet_reply(&b) == 0);
+    int status = -1;
+    CHECK(waitpid(child, &status, 0) >= 0 && WEXITSTATUS(status) == 0);
+    CHECK(ipc_endpoint_close(ep) == 0);
+    ((volatile char*)v.addr)[0] = 52;
+    CHECK(ipc_packet_reply(&a) == 0);
+    CHECK(ipc_endpoint_close(barrier) == 0);
+    return 0;
+}
+
+static int restart(void) {
+    ipc_endpoint_t ep;
+    int pid = getpid();
+    ipc_service_t first, next;
+    CHECK(ipc_endpoint_create(1, &ep) == 0);
+    CHECK(ipc_advertise(ep, IPC_IO_READ | IPC_IO_INLINE) == 0);
+    CHECK(ipc_router_service(pid, 8, &first) == 0);
+    CHECK(ipc_endpoint_close(ep) == 0);
+    CHECK(ipc_router_service(pid, 8, &next) == IPC_MSG_CLOSED);
+    CHECK(ipc_endpoint_create(1, &ep) == 0);
+    CHECK(ipc_advertise(ep, IPC_IO_WRITE | IPC_IO_INLINE) == 0);
+    CHECK(ipc_router_service(pid, 8, &next) == 0);
+    CHECK(next.conn != first.conn && next.features == (IPC_IO_WRITE | IPC_IO_INLINE));
+    ipc_packet_t stale = {0};
+    CHECK(ipc_packet_submit(first.conn, &stale) == IPC_MSG_CLOSED);
+    /* Close after accepting a write. The router must report the ambiguous
+     * outcome without telling dev_write to submit a second time. */
+    int child = fork();
+    CHECK(child >= 0);
+    if(!child) {
+        char bytes[8] = "abc";
+        ipc_io_request_t req = {.operation = IPC_IO_WRITE, .size = sizeof(bytes), .fd = 4};
+        int result = 0;
+        int handled = ipc_router_io(pid, 4, NULL, 0, bytes, &req, &result);
+        exit(handled == 1 && result == -1 ? 0 : 1);
+    }
+    CHECK(ipc_packet_receive(ep, &stale) == 0);
+    CHECK(stale.env.msg.opcode == IPC_IO_WRITE);
+    CHECK(ipc_endpoint_close(ep) == 0);
+    int status = -1;
+    CHECK(waitpid(child, &status, 0) >= 0 && WEXITSTATUS(status) == 0);
+
+    /* The standard unprivileged test image has no CAP_EP or CAP_ROOT. */
+    cap_info_t info;
+    int privileged = 0;
+    for(int i = 0; i < CNODE_SLOTS; i++) {
+        CHECK(cap_get(i, &info) == 0);
+        if(info.cap.type == CAP_ROOT || info.cap.type == CAP_EP)
+            privileged = 1;
+    }
+    if(!privileged) {
+        CHECK(ipc_endpoint_create(1, &ep) == 0);
+        CHECK(ipc_advertise(ep, IPC_IO_READ | IPC_SERVICE_PRIVATE) == 0);
+        CHECK(ipc_router_service(pid, 8, &next) == IPC_MSG_DENIED);
+        CHECK(ipc_endpoint_close(ep) == 0);
+        printf("routecheck: permissions PASS\n");
+    }
+    return 0;
+}
+
+static int files(void) {
+    int fd = open("/bin/msgtest", O_RDONLY);
+    CHECK(fd >= 0);
+    char magic[4], normal[1024];
+    char* data = io_alloc(SIZE);
+    CHECK(data != NULL);
+    CHECK(read(fd, magic, 4) == 4);
+    CHECK(lseek(fd, 0, SEEK_SET) == 0 && read(fd, normal, sizeof(normal)) == sizeof(normal));
+    CHECK(lseek(fd, 0, SEEK_SET) == 0 && read(fd, data, SIZE) == SIZE);
+    CHECK(!memcmp(data, normal, sizeof(normal)) && !memcmp(data, magic, 4));
+    close(fd);
+    ipc_route_stats_t stats[IPC_ROUTE_COUNT];
+    ipc_router_stats(stats);
+    printf("routecheck: inline=%u shm=%u borrow=%u\n", stats[IPC_ROUTE_INLINE].calls,
+           stats[IPC_ROUTE_SHM].calls, stats[IPC_ROUTE_BORROW].calls);
+    CHECK(stats[IPC_ROUTE_INLINE].calls && stats[IPC_ROUTE_SHM].calls && stats[IPC_ROUTE_BORROW].calls);
+    /* Optional writable scratch directory on the packet-capable volume. */
+    if(access("/route-scratch", W_OK) == 0) {
+        char name[64];
+        snprintf(name, sizeof(name), "/route-scratch/io.%d", getpid());
+        fd = open(name, O_CREAT | O_EXCL | O_RDWR, 0600);
+        CHECK(fd >= 0);
+        memset(data, 0x42, SIZE);
+        CHECK(write(fd, data, SIZE) == SIZE);
+        CHECK(write(fd, "tail", 4) == 4);
+        CHECK(lseek(fd, 0, SEEK_SET) == 0);
+        memset(data, 0, SIZE);
+        CHECK(read(fd, data, SIZE) == SIZE);
+        for(int i = 0; i < SIZE; i++)
+            CHECK(data[i] == 0x42);
+        CHECK(read(fd, magic, 4) == 4 && !memcmp(magic, "tail", 4));
+        CHECK(read(fd, magic, 4) == 0);
+        CHECK(close(fd) == 0 && unlink(name) == 0);
+        ipc_router_stats(stats);
+        CHECK(stats[IPC_ROUTE_BORROW].calls >= 3);
+        printf("routecheck: writes PASS\n");
+    }
+    CHECK(io_free(data) == 0);
+    return 0;
+}
+
+int main(void) {
+    setbuf(stdout, NULL);
+    snprintf(gate, sizeof(gate), "route.%d", getpid());
+    ipc_io_request_t q = {.operation = IPC_IO_READ, .size = 4194304, .dma = 1};
+    CHECK(ipc_router_select(&q) == IPC_ROUTE_DMA);
+    q.dma = 0;
+    CHECK(ipc_router_select(&q) == IPC_ROUTE_SHM);
+    q.size = 32;
+    CHECK(ipc_router_select(&q) == IPC_ROUTE_PROTO);
+    CHECK(packets() == 0);
+    printf("routecheck: packets PASS\n");
+    CHECK(restart() == 0);
+    CHECK(files() == 0);
+    printf("routecheck: PASS\n");
+    return 0;
+}

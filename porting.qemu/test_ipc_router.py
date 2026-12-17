@@ -1,0 +1,95 @@
+"""Run IPC guest tests on an isolated copy of a built AArch64 basic rootfs."""
+import argparse
+import json
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+PORT = Path(__file__).resolve().parent
+
+
+def image(work, cores):
+    tree = work / "rootfs"
+    shutil.copytree(PORT / "system/build_aarch64", tree, symlinks=True)
+    # Only the disposable image grants the capability fixture permission
+    # to mint test objects. The emulator is launched without networking.
+    policy = tree / "etc/cap.json"
+    config = json.loads(policy.read_text())
+    config["rules"].append({"cmd": "/bin/movetest",
+                            "caps": [{"type": "root", "rights": "rwxg"}]})
+    policy.write_text(json.dumps(config))
+    scratch = tree / "route-scratch"
+    scratch.mkdir()
+    scratch.chmod(0o777)
+    init = tree / "etc/init.rd"
+    session = "/bin/session -r -t /dev/tty0"
+    tests = "routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
+    script = init.read_text()
+    if script.count(session) != 1:
+        raise RuntimeError("Expected one console session in init.rd")
+    init.write_text(script.replace(session, session + "".join(" /bin/" + t for t in tests)))
+    cfg = tree / "etc/kernel/kernel.conf"
+    cfg.write_text(cfg.read_text().replace("cores = 0", "cores = " + str(cores)))
+    img = work / "ipc.img"
+    subprocess.run(["mke2fs", "-q", "-F", "-t", "ext3", "-b", "4096", "-I", "128",
+                    "-d", tree, img, "64M"], check=True)
+    return img
+
+
+def run(work, page, cores):
+    img = image(work, cores)
+    log = work / "console.log"
+    # virt's interrupt controller expects four CPUs even with one guest core.
+    command = ["qemu-system-aarch64", "-M", "virt,highmem=on,gic-version=3,accel=tcg",
+               "-cpu", "cortex-a72" if page == "64k" else "max", "-m", "1024",
+               "-smp", "4", "-serial", "stdio", "-display", "none", "-nic", "none",
+               "-kernel", PORT / "kernel/kernel8.img", "-drive",
+               f"file={img},format=raw,id=blk0,if=none", "-device", "virtio-blk-device,drive=blk0"]
+    with log.open("w") as stream:
+        proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream,
+                                stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                text = log.read_text(errors="replace")
+                if any(x in text for x in ("login:", "abort!!", "FAIL")) or proc.poll() is not None:
+                    break
+                time.sleep(0.3)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+    print(text, flush=True)
+    expected = ["routecheck: writes PASS", "routecheck: PASS", "ipcbench: PASS",
+                "ipcstat: packets since boot", "msgtest: PASS", "lendtest: PASS",
+                "movetest: PASS", "buftest: byte quota PASS", "login:",
+                f"buftest: PASS ({int(page[:-1])*1024}-byte pages)"]
+    core_line = "kernel: start cores ... " + " ".join(map(str, range(cores)))
+    if (core_line not in text.splitlines() or "FAIL" in text or "abort!!" in text
+            or not all(key in text for key in expected)):
+        raise RuntimeError(f"IPC regression failed ({page}, {cores} cores)")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--matrix", action="store_true", help="rebuild kernels for 4/16/64 KiB pages")
+    args = parser.parse_args()
+    configs = [("4k", 4), ("64k", 4), ("16k", 1), ("16k", 4)] if args.matrix else [("16k", 4)]
+    previous = None
+    for page, cores in configs:
+        print(f"Testing {page} with {cores} cores", flush=True)
+        if args.matrix and previous != page:
+            subprocess.run(["make", "-B", "-j6", "-C", PORT / "kernel", "QEMU_MEM=1024",
+                            "PAGE_SIZE=" + page], check=True, stdout=subprocess.DEVNULL)
+            previous = page
+        with tempfile.TemporaryDirectory(prefix="ewok-ipc-") as name:
+            run(Path(name), page, cores)
+
+
+if __name__ == "__main__":
+    main()
