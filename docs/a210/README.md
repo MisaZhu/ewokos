@@ -11,8 +11,9 @@ flowchart TD
     KUDA --> TORQ["A210 TORQ 后端"]
     Module["llama-torq-tile.torq"] -.-> TORQ
     TORQ -->|"加载时调用 k3_prepack"| Packed["原地重排 Q4_K / Q6_K 权重"]
-    Packed -->|"每个 token 复用"| Quant["TORQ-Tile 整数微内核"]
-    TORQ -->|"GEMV 时动态量化激活"| Quant
+    Packed -->|"复用权重和量化参数"| Quant["TORQ-Tile 整数微内核"]
+    TORQ -->|"预填充 GEMM，每批最多 8 个 token"| Quant
+    TORQ -->|"单 token 解码 GEMV"| Quant
     TORQ -->|"FP32 GEMV、加法、乘法、SiLU"| Float["TORQ-Tile FP32 微内核"]
     TORQ -->|"RMSNorm、RoPE、注意力、嵌入查表"| Other["适配 libllm 布局的 RVV 算子"]
     Quant --> CPU["A210 玄铁 CPU · RVV 1.0"]
@@ -25,7 +26,13 @@ flowchart TD
 
 加载模型时，`libllm` 通过 `k3_prepack` 通知 TORQ 准备固定权重。TORQ 在原有内存中将 Q4_K 和 Q6_K 的量化编码按微内核的读取顺序排列一次，保留压缩的量化参数。矩阵占用的字节数和磁盘上的 GGUF 文件都保持不变。若词嵌入和输出层共享权重，查词时只还原要读取的那一行。
 
-预填充和解码时，GEMV 直接复用排好的编码，按块展开量化参数。每 256 个激活值仍需动态量化为 INT8，再由 TORQ-Tile 微内核计算并用 FP32 累加。预填充按输入向量调用 GEMV。临时缓冲区最多使用 256 KiB。若一组权重超过上限、内存分配失败或矩阵只占一块分配空间的一部分，TORQ 仍可在 GEMV 中逐块重排。改写已转换的权重会让该矩阵恢复原始布局。
+预填充时，`q4k_gemm` 和 `q6k_gemm` 每批最多处理 8 个 token，最后一批可以少于 8 个。每个 token 都按 256 个激活值独立计算 INT8 量化比例。同一批共用权重编码和权重的缩放系数（scale），Q4_K 还共用最小值。解码时单个 token 仍走 GEMV。两条路径按相同的 K 分块顺序使用 FP32 累加。
+
+内存开销分为三部分。
+
+- **权重重排**最多使用 256 KiB 临时空间。共享分配区中的子矩阵、超出临时空间上限的权重或分配失败时，TORQ 在计算中按块重排。
+- **权重 scale 缓存**在每个进程内最多占用 64 MiB，按矩阵缓存展开后的 FP32 参数，供不同批次和解码复用。若预计剩余可用内存少于 32 MiB，或缓存分配失败，当前矩阵改为每批按块展开。写入、释放权重时会释放其缓存。
+- **批处理缓冲区**由 `libllm` 分配。当前版本识别到两个 GEMM 算子后会按 128 个 token 预留空间，测试仍按 8 个一批运行。与仅注册 GEMV 的版本相比，本文 1B 模型约多占 33 MiB。三组对照均有这部分预留。
 
 ## 1. 准备环境并构建
 
@@ -69,10 +76,10 @@ uname -a
 /bin/a210-rvv-check
 /bin/a210-rvv-graph
 /bin/a210-rvv-bench --check
-/bin/a210-rvv-bench --check --no-prepack
+/bin/a210-rvv-bench --check --no-gemm --no-scale-cache
 ```
 
-`uname -a` 应显示 `zhihe-a210`。自检依次验证向量加法和缓冲区边界、KUDA 计算图回放和流捕获、两种量化 GEMV、嵌入查表和权重读写。最后两条命令分别用预重排和逐块重排运行两层 Llama，核对抽样 logits、最高分 token 和分发计数。预期串口标记如下。
+`uname -a` 应显示 `zhihe-a210`。自检依次验证向量加法和缓冲区边界、KUDA 计算图回放和流捕获、两种量化 GEMV、嵌入查表和权重读写。最后两条命令会对比两层 Llama 的逐 token 调用和三 token 调用，逐位核对全部 768 个 logits，并检查最高分 token 和算子调用次数。第二条自检关闭了小模型的多 token GEMM 和跨批 scale 缓存。预期串口标记如下。
 
 ```text
 TORQ_VEC_ADD_OK vec_add count=259 launches=2
@@ -118,27 +125,34 @@ booti 0x80200000 0xc8000000:${a210_rdsize} 0xc7e00000
 
 ## 4. 验证生成并记录性能
 
-两 token 测试覆盖模型加载、预填充和一次后续解码。通过后，用同一镜像分别运行 96 token 的对照组和优化组。`--no-prepack` 让模型在每次 GEMV 时重排权重，两组都使用相同的 TORQ-Tile RVV 微内核。
+启动时应同时更新内核镜像和模型文件系统。前者包含 RV64 单核程序加载后的本核指令同步，后者包含基准程序。先做两 token 测试，再用同一镜像分别运行三组 96 token 基准。
 
 ```sh
 /bin/a210-rvv-bench /models/model.gguf torq-tile 2
-/bin/a210-rvv-bench /models/model.gguf torq-tile 96 --no-prepack
+/bin/a210-rvv-bench /models/model.gguf torq-tile 96 --no-gemm --no-scale-cache
+/bin/a210-rvv-bench /models/model.gguf torq-tile 96 --no-scale-cache
 /bin/a210-rvv-bench /models/model.gguf torq-tile 96
 ```
 
-基准使用固定提示词 “Explain in one paragraph why the sky appears blue during the day.”、贪心采样和 512 token 上下文，并忽略 EOS。保留串口输出中的 `TORQ_PACK`、`TORQ_IDS` 和 `TORQ_BENCH`。两 token 测试应产生两个 ID，报告 `arm=torq-tile`、`gen=2`、`decode_steps=1`，并且 `tile_launches`、`q4k_rvv_launches`、`q6k_rvv_launches` 都大于零。
-
-先确认两组 96 个 `TORQ_IDS` 逐个一致，再对比性能。使用上面的 GGUF 时，`TORQ_PACK` 可用于核对以下数据。
-
-| 字段 | 含义 | 逐块重排 | 加载时重排成功 |
+| 组别 | 权重预重排 | 预填充 | 跨批 scale 缓存 |
 | --- | --- | --- | --- |
-| `enabled` | 是否启用预重排 | 0 | 1 |
-| `matrices` | 加载时重排的矩阵数 | 0 | 113 |
-| `prepacked_tiles` | 加载时重排的块数 | 0 | 大于 0 |
-| `reused_tiles` | 推理时复用的块数 | 0 | 等于对照组的 `online_tiles` |
-| `online_tiles` | 推理时重排的块数 | 大于 0 | 0 |
+| 第 1 组 | 开 | 逐 token 调用 GEMV | 关 |
+| 第 2 组 | 开 | GEMM，批内共用 scale | 关 |
+| 第 3 组（默认） | 开 | GEMM，批内共用 scale | 开 |
 
-`load_ms` 是模型总加载时间，已包含 `prepack_us` 记录的重排时间，注意两者单位分别为毫秒和微秒。`scratch_bytes` 仅统计预重排时单组权重的最大临时缓冲区。估算首次请求的主要耗时时，可将 `load_ms`、`prefill_ms` 和 `decode_ms` 相加，观察加载开销与推理时间的变化。
+第 1、2 组用于比较批处理，第 2、3 组用于比较缓存。单独加 `--no-prepack` 可关闭预重排和跨批缓存，仍可测试 GEMM。所有模式都使用 TORQ-Tile RVV 微内核。
+
+基准使用固定提示词 “Explain in one paragraph why the sky appears blue during the day.”、贪心采样和 512 token 上下文，并忽略 EOS。保存 `TORQ_PACK`、`TORQ_GEMM`、`TORQ_IDS`、`TORQ_BENCH` 四行。两 token 测试应报告 `prompt=24 gen=2 decode_steps=1`。先核对各组 96 个 ID 逐个一致，再比较性能。
+
+| 串口字段 | 核对方法 |
+| --- | --- |
+| `matrices`、`prepacked_tiles` | 加载时转换的矩阵数和块数。上面的 GGUF 预重排成功时有 113 个矩阵 |
+| `reused_tiles`、`online_tiles` | 直接使用预重排权重和现场重排的块访问次数。三组预重排成功时 `online_tiles=0` |
+| `q4k_gemm`、`q6k_gemm` | 多 token 调用次数。第 1 组两者为 0，第 2、3 组两者均大于 0 |
+| `scale_bytes`、`scale_hits` | 跨批缓存实际占用的字节数及命中的块访问次数 |
+| `scale_expansions`、`batch_reuses` | 推理时按块展开权重 scale 的次数，以及同一批中其余 token 复用该块的次数 |
+
+相同模型、向量长度和输入输出长度下，三组的 `scale_expansions + scale_hits + batch_reuses` 应相等。`load_ms` 是模型总加载时间，已经包含以微秒计的 `prepack_us`。`scratch_bytes` 只统计预重排的临时空间。比较首次请求时，可以把 `load_ms`、`prefill_ms` 和 `decode_ms` 相加。
 
 `prefill_tps` 衡量提示 token 的处理速度，`decode_tps` 衡量后续解码步数。首个生成 token 来自预填充。对比同一模型时，固定 GGUF、提示词、生成长度和采样设置。记录 CPU 频率和工具链版本，预热后跑五次，分别取两项吞吐的中位数。
 
@@ -152,7 +166,7 @@ booti 0x80200000 0xc8000000:${a210_rdsize} 0xc7e00000
 
 ### QEMU 功能验证
 
-EwokOS 在 VLEN 128 和 256 下均通过两层模型自检。VLEN 128 下，三个位置的 912 次在线重排变为加载时重排 304 个块，推理时复用 912 次。VLEN 256 下，完整 1B 模型读入 147 个张量，完成两 token 生成测试。模拟器结果仅用于验证功能，吞吐以同一块 A210 上的对照测试为准。
+EwokOS 在 VLEN 128 和 256 下均通过两层模型自检。小模型的三 token 调用使用 10 次 Q4_K GEMM 和 5 次 Q6_K GEMM，输出与逐个调用一致。完整 1B 模型读入 147 个张量，24 个提示 token 生成了两个 ID `791 13180`。在 VLEN 256 下，三组输出一致，推理时的 scale 现场展开次数分别为 3,033,728、658,048 和 494,208。模拟器结果仅用于验证功能，吞吐以同一块 A210 上的对照测试为准。
 
 ## 常见问题
 
@@ -165,9 +179,9 @@ EwokOS 在 VLEN 128 和 256 下均通过两层模型自检。VLEN 128 下，三�
 | 文件 | 用途 |
 | --- | --- |
 | `backend.c`、`llama-torq-tile.torq` | 模块注册、参数检查和 RVV 分发 |
-| `quant_gemv_rvv.c` | 重排量化权重、量化激活并调用 TORQ-Tile 量化微内核 |
+| `quant_gemv_rvv.c` | 权重预重排、scale 复用、激活量化和 TORQ-Tile GEMM/GEMV |
 | `llama_ops_rvv.c`、`tile_attention_rvv.c` | 接入 FP32 微内核并实现配套 RVV 算子 |
 | `fetch-torq-tile/CMakeLists.txt` | 按需获取固定版本的 TORQ-Tile 源码 |
 | `compile_torq.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
 
-[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/f872f4cc717aea30416e70791a3e8d77a6a0dcdb/zhihe/a210/system/libs/kuda)
+[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/556379cdeb2e4b0b189ed3dc2915f998cfbc7cd4/zhihe/a210/system/libs/kuda)
