@@ -6851,6 +6851,7 @@ deliberately perturbed and measured on the board, and none explains it:
 | static instruction count | scalar-fallback short-circuit, -43..-60% | neutral |
 | register count | many variants (see above) | neutral |
 | launch geometry | warp cap 128/64/32, block 192/256/512 | follows total warps only |
+| warp cap raised | KUDA_GEMV_WARPS 512 / 1024 | 52.65/48.73 and 52.55/48.67 -- neutral |
 | scoreboard drain | drop store/LDS drain | zero kernels change |
 
 Per-lane bytes are identical, occupancy is identical wherever shared caps it, and launch counts
@@ -7320,6 +7321,647 @@ branches, copies and I-cache, not extra memory traffic. Removing it needs loop u
 `nir_cf_list_clone_and_reinsert` from the unroll pass) or a runtime SSBO-base select; triplicating the
 loop in the operator source would exceed the 16384-instruction assembler limit on
 `q4q6k_gemv3r_rope`.
+
+### 8.114 Rechecking the artifact gap and separating optimization layers (2026-12-16, revised)
+
+**Static analysis only; no new board run.** The repeat improvement 55.34 -> 58.10 tok/s recorded
+with `c8c09f97` is historical. nvcc's 98.44 belongs to a different run and does not establish a
+current paired 1.69x gap. Freeze the following pair, excluding the older ops-check output:
+
+| artifact | bytes | MD5 |
+|---|---:|---|
+| `/tmp/kudacc_v3.cubin` | 2489680 | `cdc714aa2ff7f3f167b8623914fd928e` |
+| `.tmp-sass/nvcc_v3.cubin` | 2001056 | `11bd83147af6e9a863dae791ac7dbbce` |
+
+The artifacts contain 83 / 87 kernels. On the **83 common kernels**, static instruction counts
+are 148628 / 108304 = **1.372x**, not the 1.30x obtained by mixing kernel sets. Counts include
+cold branches and are not dynamic execution costs. Register declarations were checked against
+`.text` section `sh_info`, which the driver actually reads; they agree with `EIATTR_REGCOUNT`.
+
+| kernel | kudacc instr | nvcc instr | kudacc declared GPR | nvcc declared GPR |
+|---|---:|---:|---:|---:|
+| `q4k_ffn_an` | 1400 | 1528 | 88 | 60 |
+| `q4k_gemvr` | 1119 | 1216 | 96 | 60 |
+| `q6k_gemvr` | 1480 | 1240 | 112 | 80 |
+| `q4k_gemv3r_rope_an` | 3694 | 3208 | 112 | 52 |
+| `q4k_gemv` | 1446 | 1544 | 104 | 51 |
+| `q4k_gemv3` | 2926 | 2856 | 120 | 57 |
+| `q4k_gemvc8r` | 5465 | 2496 | 144 | 105 |
+
+**The previous liveness and single-root-cause claims are withdrawn.** `.tmp-sass/live.py`
+confused load destinations with address bases, omitted IMMA register groups and first store
+sources, mishandled predicated writes, and mixed instruction-index branch targets with byte
+addresses. Its 37-vs-47 peaks, 1.65x allocation-waste estimate, and explanation of all thirteen
+failed register experiments are invalid. First/last appearances of a physical register across
+multiple definitions are not one value's live interval. The helper has been disabled.
+
+The following code facts survive, but do not establish a speedup:
+
+- Address-cache pairs are allocated above `max_reg` after `assign_registers`; the current FFN's
+  eight slots occupy R64-R79. An IMMA destination R60 implicitly includes R60-R63, so R60 is not
+  the end of the allocator band. Unified pair allocation is worth investigating, but elimination
+  of all sixteen registers has not been demonstrated.
+- At `warps=128`, `llm.c:3114-3118` launches grid=8, block=512. Smaller FF sizes can instead use
+  block=256, so eight is not a universal grid maximum. For the eight-block shape, a per-SM
+  resource limit increasing from one to two blocks does not imply doubled GPU-wide occupancy.
+- In `ga10b_model.c:28,47-48`, 48 KiB is the default per-block limit; the modeled per-SM maximum
+  is 164 KiB and is explicitly marked hardware-unconfirmed. The old 48 KiB/SM calculation cannot
+  exclude occupancy differences in other kernels. `q6k_gemvr` shared sizes are 41480 / 41488 B,
+  not byte-identical either.
+- `an_ok()` at `llm.c:2828` requires `!prof_on`, and profile mode also synchronizes each launch.
+  **`--prof` changes the fused execution path, not just timing overhead.** Its old weights cannot
+  rank the production fused kernels directly.
+
+**Other directions and prerequisites:**
+
+1. **Complete machine operands and dependencies first.** `nv_backend.c:4614-4620` can enumerate
+   ten IMMA source registers, but the caller's array at `4670` holds eight. Nonzero C creates an
+   overflow risk; the current zero-C FFN does not hit that maximum. Reordering at
+   `nv_sass.c:1190-1195` checks RAW/WAR but omits GPR and predicate WAW. Final scoreboard tracking
+   also covers wide destinations only up to two registers. These are correctness prerequisites,
+   not demonstrated causes of the measured performance gap.
+2. **I2FP selection.** Both FFN artifacts contain thirteen integer-to-float conversions, but
+   kudacc uses I2F and nvcc I2FP; `nv_backend.c:969-974` always selects `ct_mio()`. Independently
+   validate signed/unsigned 32-bit RN semantics, boundary values, and GA10B dependency latency
+   before timing the hot loop. A single nvcc delay field is not a latency calibration.
+3. **Fill IMMA wait gaps.** Each emitted IMMA has delay=7 followed by five delay=15 NOPs, providing
+   82 cycles of spacing. IMMA and NOP are also local scheduling boundaries. Preserve the validated
+   dependency spacing while filling gaps with independent work or independent IMMA; only then
+   investigate last-use A/D group coalescing. Do not simply shorten latency. The scheduler's 96
+   is a whole-run eligibility ceiling, not a sliding window.
+4. **Eliminate only predicate-only Boolean masks.** FFN SEL counts are 46 / 2, with twenty-four
+   kudacc instructions materializing 0/~0. `emit_icmp()` always materializes even when a later
+   condition reuses its predicate. Restrict candidates to same-block condition-only consumers
+   with no predicate clobber. Keep masks used by integer arithmetic; do not repeat blanket
+   removal experiments that already failed.
+5. **Specialize full tiles in prefill.** `q4k_gemv.cu:719-746` computes `j/(ns*8)`, `e/ns`, and
+   `e/(ns*16)` on the tensor path. Separate complete SEG tiles from the tail so full-tile divisors
+   become constants, retaining general tail semantics. A pure-value `bcsel` evaluates both sides
+   and cannot isolate fast/slow computation. Of the current c8r's 292 I2F instructions, 272 are
+   in the scalar path skipped by standard block=256; whole-kernel excess overstates hot work.
+6. **Test runtime resource policy independently.** The shared carveout target at `qmd.c:166-175`
+   estimates resident blocks from warp limits without registers or grid. It may reserve more
+   shared capacity than achievable concurrency needs, affecting L1 allocation. Verify actual
+   topology and hardware behavior before testing a register-aware policy; model limits are not
+   measurements.
+
+**Overall sequence:** trustworthy production-path timing and complete machine operand semantics
+-> correctness fixes -> isolated I2FP/predicate/full-tile experiments -> conservative IMMA gap
+filling -> unified allocation of address pairs and IMMA groups -> model/phase-specific launch
+and carveout tuning. Introduce shared machine-instruction metadata incrementally for implicit
+groups, predicates, memory effects, and RAW/WAR/WAW, serving allocation, reordering, and scoreboards.
+Do not rewrite the entire compiler or add more inconsistent binary-level guesses.
+
+Change one variable per experiment, build from matched sources/macros, and freeze artifacts.
+Preserve production fusion and queue behavior; measure decode separately from prefill. Use the
+already calibrated kernel clock for local attribution rather than host-overhead-dominated launch
+loops. Acceptance requires independent numerical references, nondeterminism checks, unchanged
+identities of known opseq failures, dialog/long runs, and contemporaneous alternating A/B
+end-to-end runs without `--prof`. Fewer instructions, registers, or NOPs alone do not justify
+retaining a change. No speedup is promised by this static analysis.
+
+### 8.115 Board A/B of the dependency model and I2FP (2026-12-16)
+
+**Method.** All arms come from identical sources and macros (`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`, tensor
+ledger); the baseline arm rebuilt byte-identical to the existing benchmark artifact (`cdc714aa…`). Every
+measurement resets first (`hw_gpio pulse idx=4 ms=1500`), re-mounts `/nvme` and `/mnt`, **hot-swaps to
+`/mnt/bin/gpud`**, and reads the cubin md5 back from the board before running. The tok/s rounds reverse arm
+order each round to cancel drift, and never use `--prof`.
+
+| arm | content |
+|---|---|
+| `BASE` | committed backend (= existing benchmark artifact) |
+| `P0` | unified operand decoder `nv_insn_sets` shared by reorder / retimer / scoreboard |
+| `P1` | additive only: IMMA source capacity, IMMA and `.128` destination width, WAW in reordering |
+| `NEW1` | P1 + I2FP |
+
+**The unified operand model is falsified.** `P0` dropped opseq from 88 OK / 5 FAIL to **82 OK / 11 FAIL**,
+the six new failures all in the row family (`q4k_row`, `q4k_row_k512`, `q4k_row_s32`, `q4k_row_s63`,
+`q4k_row_s10`, `q6k_row`, each `B(kudacc) FAILS host reference`). A name-filtered bisect over the row
+kernels reverted one narrowing per variant:
+
+| variant | narrowing reverted | row kernels |
+|---|---|---|
+| `VA` | predicate-source reads for every opcode | 2 OK / 6 FAIL |
+| `VB` | ALU empty operand slots read per form again | 2 OK / 6 FAIL |
+| `VC` | memory/control ops read the generic slots again | **8 OK / 0 FAIL** |
+| `VD` | conservative `dst+1` load destination width | report lost to log rotation |
+
+So **hardware does read the generic slots of memory/control instructions**; the assumption that an empty
+slot encoded as zero is not read does not hold. The predicate, ALU-slot and load-width narrowings did not
+affect the row kernels, but they are unverified narrowings and were dropped too.
+
+**P1 is what lands.** It differs from the baseline in only 884 instruction words (3 and 0 in the two row
+kernels), adds 783 wait bits net while removing 94, and leaves every kernel's declared register count
+unchanged. Verified: opseq 88 OK / 5 FAIL / 7 SKIP with the **identities** of failures and skips identical
+to the baseline (5 FAIL: `idx_scores`, `q4k_gemv3r_rope_an` and `_2560`, `q4q6k_gemv3r_rope_an` and
+`_2560`); dialog six turns, both passes, `text same`.
+
+**Throughput (same harness, three rounds, reset per run; the boot image now carries the new gpud,
+so no manual swap).**
+
+| arm | three rounds (tok/s) | mean | range |
+|---|---|---:|---|
+| nvcc reference (`11bd8314…`) | 97.37 / 97.28 / 97.38 | **97.34** | 97.28–97.38 |
+| `BASE` | 59.72 / 59.55 / 59.55 | 59.61 | 59.55–59.72 |
+| `P1` | 59.71 / 59.65 / 59.60 | 59.65 | 59.60–59.71 |
+| `NEW1` | 60.04 / 60.05 / 60.04 | **60.04** | 60.04–60.05 |
+
+- **nvcc / kudacc = 1.63x**; `BASE` at 59.61 matches the historical delivery figure of 59.55.
+- `P1` versus `BASE` is **+0.08%**, i.e. neutral, as expected from an additive-only change.
+- `NEW1` versus `P1` is **+0.65%**, with the three-round ranges **completely disjoint**
+  (`P1` max 59.71 < `NEW1` min 60.04).
+
+**I2FP verdict corrected.** The neutral/negative readings taken earlier under the old gpud are void; under
+the correct configuration I2FP is a reproducible small gain (**+0.65% over three rounds with disjoint
+ranges**; the two-round hot-swap measurement read +0.96%, the three-round figure is authoritative). The
+encoder reproduces eleven register-source I2FP words from nvcc's artifact bit for bit, and the backend
+emits I2FP for register sources (no barrier, integer pipe; immediate and cbuf sources keep I2F).
+It is **now in the working tree** and was re-gated after the driver swap: opseq 88 OK / 5 FAIL / 7 SKIP
+with the baseline's failure and skip identities, dialog `text same`, board md5 readback `5524316e…`.
+
+**Measurement discipline (the most important lesson of this round): the gpud auto-started after a reset is
+the old build.**
+
+| gpud | size | date | md5 | QMD prints | same nvcc artifact |
+|---|---:|---|---|---|---:|
+| rootfs `/drivers/orin.nano/gpud` (auto-started) | 263,192 | 12-14 | `9b04aa9e…` | ungated, 58 lines in one 32-token run | 71.39 |
+| NFS `/mnt/bin/gpud` | 267,624 | 12-15 | `14abc082…` | gated, 8 lines in the same run | **95.30** |
+
+The old gpud has no QMD print gate, and its serial flood slows every launch; after hot-swapping
+(`killall gpud`, then `/bin/ipcserv /mnt/bin/gpud /dev/gpu`) the same artifact and case went from 71.39 back
+to 95.30. Ruled out along the way: artifact md5, model (`Llama-3.2-1B-Instruct`, 147 tensors, 0.74 GiB), case
+parameters (ctx 512 + 32 tokens and ctx 2048 + 64 tokens read the same), `--ignore-eos`, cold vs warm (three
+runs in one power cycle: 71.75 / 72.06 / 69.83), power mode and throttling (GPUSYS and GPC0 both 1.02 GHz all
+day, CPU 45.4 C, GPU 47.6 C, SOC ~45 C, thermtrip 105 C), and the engine binary (the 12-14 `llm_old` gives
+70.96 on the same artifact, matching the current engine's 71.39). **No throughput measured with the old gpud
+may be compared with the historical data.**
+
+**The boot image itself was updated (2026-12-16).** `/drivers/orin.nano/gpud` was replaced with the
+12-15 build via `debugfs` and the image repacked (OLZ4 container: inflate, patch, `mklz4.py`, verified
+byte-identical on a round trip). Both `INITRAMFS.IMG.LZ4` copies were replaced, the PXE root-level one
+and the `orin/` one (HTTP Boot actually serves the root-level file); the previous images are kept as
+`*.bak-pregpud-20261216`. After a full reset the board reports `md5sum /drivers/orin.nano/gpud` =
+`14abc082…`, so every reset now brings up the new gpud and the benchmark scripts no longer hot-swap.
+`build_aarch64/drivers/orin.nano/gpud` was updated as well so a future repack does not regress.
+
+**Methodology notes (all hit and fixed this round):**
+
+- A `not found` failure pattern also matches bootloader prints (`MB1 BCT`, `vrmon`); it must be scoped to
+  the steps that actually run a command.
+- The board's model is `/nvme/models/llama.gguf`; the old script's
+  `Llama-3.2-1B-Instruct-Q4_K_M.gguf` does not exist and yields `cannot parse GGUF`.
+- An opseq report trimmed to its last lines loses the FAIL/SKIP list, so **identities** cannot be compared;
+  the full list must be emitted.
+- The serial cache log rotates, so the report window's byte offset must be clamped exactly like the wait
+  loop's, otherwise the whole report comes back empty.
+
+### 8.116 Per-kernel gap attribution by share (2026-12-16, re-measured with the new gpud)
+
+**Method.** One full reset per side, same case (prompt Count, 32 tokens, ctx 512, ignore-eos, no
+`--prof` so the fused path stays on), timed by gpud's own timestamps (`devcmd /dev/gpu prof reset|on`
+-> run -> `prof dump`). **Cost is min time x calls**, never avg/total: the latter folds queueing and
+serial waits into the kernels. Both sides issue 3244 launches over the same 19 kernels (none appears on
+only one side), timestamp errors 0.
+
+| measure | nvcc | kudacc | ratio |
+|---|---:|---:|---:|
+| sum of min x calls | 233.7 ms | 425.1 ms | **1.82x** |
+| batch span (queued ns) | 393.3 ms | 677.4 ms | 1.72x |
+| end-to-end decode | 97.34 tok/s | 59.61 tok/s | 1.63x |
+
+**Concentration: the top kernel is 41.6% of the gap, the top four 73.3%, the top seven 92.1%; the
+remaining twelve kernels together are 7.9%.**
+
+| kernel | calls | nv min us | kd min us | ratio | gap ms | share |
+|---|---:|---:|---:|---:|---:|---:|
+| `q4k_ffn_an` | 512 | 208.9 | 364.5 | 1.75 | 79.7 | **41.6%** |
+| `q4k_gemv3r_rope_an` | 256 | 57.3 | 139.3 | 2.43 | 21.0 | 11.0% |
+| `q4q6k_gemv3r_rope_an` | 224 | 67.6 | 156.7 | 2.32 | 20.0 | 10.4% |
+| `q6k_gemvr` | 288 | 157.7 | 226.3 | 1.44 | 19.8 | 10.3% |
+| `attention_decode_gqa3` | 672 | 9.2 | 28.7 | 3.11 | 13.1 | 6.8% |
+| `q4k_gemvr` | 768 | 37.9 | 54.3 | 1.43 | 12.6 | 6.6% |
+| `q4k_gemvc8r` | 96 | 53.2 | 161.8 | 3.04 | 10.4 | 5.4% |
+| `q4k_gemv2r` | 96 | 25.6 | 74.8 | 2.92 | 4.7 | 2.5% |
+| `q4q6k_gemv3r_rope` | 32 | 62.5 | 152.6 | 2.44 | 2.9 | 1.5% |
+| `q6k_gemvc8r` | 16 | 74.8 | 238.6 | 3.19 | 2.6 | 1.4% |
+| `q6k_rowr` | 41 | 29.7 | 75.8 | 2.55 | 1.9 | 1.0% |
+| other 8 kernels | — | — | — | — | 2.8 | 1.5% |
+
+**Do not pick targets by ratio.** The worst ratios are `q6k_gemvc8r` 3.19x, `attention_decode_gqa3`
+3.11x and `q4k_gemvc8r` 3.04x, yet together they are only 13.6% of the gap; the largest share belongs to
+`q4k_ffn_an` at just 1.75x, carried by call volume (512 calls x 155.6 us of difference).
+
+**`q4k_ffn_an` (41.6%) is a layout problem, not occupancy.** Both sides launch the identical shape
+(grid 8 / block 512 / shared 16960, same engine code) and the board reports
+`gr topology gpc=1 tpc=4 sm_total=8`: eight CTAs on eight SMs, exactly one block per SM, so nvcc's
+headroom to hold two blocks with 60 registers **cannot be used in this shape**. The difference is
+per-block efficiency: kudacc has fewer instructions (1400 vs 1528) but 1.97x the stalls (7405 vs 3762);
+89% of that stall difference comes from 497 back-to-back ALU producer->consumer pairs with a plain
+delay=6 and no scoreboard (nvcc has 5), i.e. eight independent dequant chains interleaved only two ways,
+and 79% of those instructions already sit inside scheduler-movable runs. Bandwidth view: 18.87 MB per
+call gives kudacc 51.8 GB/s against nvcc's 90.3 GB/s with a board ceiling near 97 GB/s — still about half
+the achievable bandwidth, so the latency shadow is uncovered rather than the bytes being too many.
+
+**The second tier is the three rope/gemvr kernels (31.7%).** `q4k_gemv3r_rope_an` and
+`q4q6k_gemv3r_rope_an` are 2.3-2.4x and have a dependency-chain depth of 329 against nvcc's 164, i.e. a
+real ILP deficit rather than pure layout; `q6k_gemvr` is only 1.44x but is called often.
+
+**Where this round's changes sit.** I2FP touches only 3444 conversion instructions (2.3% of the whole
+library) and measured +0.65%; P1 is a correctness fix and throughput-neutral. Neither touches the item
+that carries 41.6% of the gap.
+
+### 8.116 Integer-division expansion and magic-number division (2026-12-16)
+
+**Scale.** For every 32-bit division/modulo whose divisor is not a power of two, `lower_int_div`
+calls `divmod_seq`, which expands into 32 serial iterations of ~8 SASS each (LOP3 bit extract, SHF,
+ISETP.GE, SEL x2, IADD3), i.e. **about 256 instructions per site**. Counting ISETP.GE (one per step,
+a reliable proxy) the delivery artifact has 3787 steps library-wide, about 30296 instructions or
+**20.4%** of all 148628; nvcc has only 704 by the same measure. The worst offenders are exactly the
+kernels that carry the gap: `q4k_gemv3r_rope_an` 137 steps (30% of that kernel),
+`q4q6k_gemv3r_rope_an` 160, `attention_decode_gqa3` 160, `q4q6k_gemv3r_rope` 224. The divisors are
+runtime parameters (`hd`, `cols/2`, `heads`, `G`), so constant folding does not apply.
+
+**Implementation.** Magic-number division: `m = ceil(2^32 / y)` and `q0 = mulhi(x, m)`. Since
+`m >= 2^32/y`, `m < 2^32/y + 1` and `x < 2^32`, `q0` is either `q` or `q + 1`, so **one conditional
+step makes it exact**:
+
+```
+q0 = mulhi(x, m);  r0 = x - q0*y;
+if (r0 >= y) { q0 -= 1; r0 += y; }      /* q0 was one too large: r0 is a wrapped negative */
+```
+
+The magic is cached per **original divisor def** and inserted right after that def (hoisted), so a
+divisor computed outside the loop pays one 32-step sequence and each use site costs ~8 instructions.
+Signed division takes absolute values and reuses the same path, with the sign fix unchanged.
+`umul_high` is emitted by a new `nir_op_umul_high` case: IMAD.WIDE into a scratch pair, then the high
+half moved into the def register.
+
+**Two boundaries need separate handling** (both found by independent verification):
+
+1. `y == 1` is the only divisor whose magic does not fit in 32 bits (`m` wraps to 0); a `m == 0`
+   select covers it.
+2. When `y > 2^31` the wrapped negative remainder can fall below `y`, so the `r0 >= y` test misses
+   it; there `q` is only ever 0 or 1, so a trivial `q = (x >= y)`, `r = x - q*y` path is used.
+
+The corrected algorithm is exact over **501136 (x, y) pairs in the 32-bit domain** (all small divisors,
+both sides of 2^31, and random large values). The first version had the remainder direction backwards
+(`r0 - y`) and no `y > 2^31` path; independent verification showed the correction branch fires on 24.9%
+of inputs with many wrong remainders — opseq missed it because the tested shapes rarely take that branch.
+
+**Measured against the current delivery artifact (I2FP).**
+
+| metric | I2FP | DIV3 | change |
+|---|---:|---:|---:|
+| library instructions | 148628 | **134433** | **-9.6%** |
+| division steps (ISETP.GE) | 3787 | 2509 | -33.7% |
+| total static stall | 789442 | 721043 | -8.7% |
+| `q4k_gemv3r_rope_an` instrs / critical path | 3694 / 155 | 3077 / 126 | -16.7% / -18.7% |
+| `attention_decode_gqa3` instructions | 4409 | 3602 | -18.3% |
+
+Gates: opseq 88 OK / 5 FAIL / 7 SKIP with the baseline's failure and skip identities, dialog
+`text same`, board md5 readback `249fccd2…`. Throughput over three interleaved rounds, reset per run:
+
+| arm | three rounds (tok/s) | mean |
+|---|---|---:|
+| nvcc reference | 97.46 / 97.77 / 97.43 | 97.55 |
+| `I2FP` | 60.16 / 60.17 / 60.16 | 60.16 |
+| `DIV3` | 60.50 / 60.51 / 60.44 | **60.48** |
+
+**DIV3 is +0.53% over I2FP with completely disjoint ranges** (I2FP max 60.17 < DIV3 min 60.44), and the
+gap to nvcc moves from 1.621x to 1.613x.
+
+**Static metrics are again not throughput predictors**: 9.6% fewer instructions and 8.7% less static
+stall bought only +0.53% end to end — the same property as the "4.9x stall difference -> 1.15x
+end-to-end" recorded in 8.105. The gain is positive and reproducible, so it is kept; but do not use
+this instruction/stall reduction to extrapolate the payoff of other count-cutting changes.
+
+### 8.117 IMMA wait-window filling and a dead-instruction sweep: two refutations (2026-12-16)
+
+**Window filling.** The NOP padding after an IMMA carries the 82-cycle result latency in its delay
+field. Replacing a padding NOP with an independent instruction that keeps that delay, and leaving a
+NOP with the instruction's old delay behind, does not move the timeline at all; the payoff can only
+come from a second retime pass, because the moved result is ready early and the NOP left behind can
+then stall for less. Only instructions with no scoreboard involvement, no dependency on anything
+between the slot and their original position, and no access to the IMMA's four-register D window are
+moved, and the window slots are marked unshortenable: the retimer's `lat = 82` branch for IMMA sits
+inside `cls >= 0` while IMMA's class is -1, so that branch is dead code and the cover was only ever
+preserved because window slots were NOPs (class -1, never shortened).
+
+Measured: 166 slots filled across the five hot kernels (`q4k_ffn_an` window NOPs 80→44,
+`q4q6k_gemv3r_rope_an` 85→29, `q6k_gemvr` 45→7), IMMA cover unchanged (min-cover 84, short 0),
+static delay down 0.5%–1.2% (`q4k_ffn_an` 7405→7341, `q4q6k_gemv3r_rope_an` 24946→24842). Gates
+passed: opseq 88 OK / 5 FAIL / 7 SKIP (same identities as the baseline), dialog `text same`.
+
+Throughput, three interleaved rounds, one reset each:
+
+| arm | three rounds tok/s | mean |
+|---|---|---:|
+| `DIV3` | 60.62 / 60.44 / 60.52 | **60.53** |
+| `GAP2` | 58.58 / 58.50 / 58.64 | 58.57 |
+
+**−3.2% with fully disjoint ranges**, while the static delay was lower. Reverted.
+
+**Dead-instruction sweep.** Lowering leaves instructions whose result nobody reads (an address chain
+whose load took the other path, a mask that only ever became a predicate). Deleting pure ALU dead
+instructions before scheduling, under a conservative backward liveness (every register live at the
+end, at every branch, at every barrier and label; any unmodelled opcode makes everything live), takes
+the whole library from 134433 to 130107 instructions (**−3.22%**), `attention_decode_gqa3` 3602→3232
+(−10.3%), and the hot kernels' static delay down a further 0.5%–1.2%.
+
+The gates failed outright: opseq hit `trapped addr=80000000` / `sem timeout` on the first kernel it
+actually runs, `argmax_f32`, and dialog trapped the same way after `silu_mul`. By the model, all three
+instructions deleted from `argmax_f32` are dead (`MOV R4,1` is overwritten by the following ULDC; two
+writes to R7 are overwritten by a later MOV/SEL), so this is not a simple mis-kill: either the liveness
+model (the `s2sets` the scheduler also uses) misses some read, or the index remapping after deletion is
+wrong — neither was pinned down in this investigation. Reverted.
+
+**Lesson.** Both are "static metrics improve, end to end gets worse or breaks", the same property as
+8.116's "9.6% fewer instructions and 8.7% less static stall bought +0.53%". Static instruction counts
+and stall totals neither predict throughput nor argue correctness; only the identity-level opseq and
+dialog comparison can vouch for the latter.
+
+### 8.118 Capping the shared-memory carveout by register occupancy (2026-12-16)
+
+**Problem.** `kuda_qmd_set_smem` sizes the target carveout from `max_warps_per_sm / warps`, i.e. it
+reserves shared memory for the 48 warps (six 256-thread blocks) an SM can host. Registers cap
+residency long before that: GA10B has 65536 32-bit registers per SM, so 88–112 registers per thread
+is only 65536/(regs×32) = 18–23 warps, i.e. two blocks. `q4k_ffn_an` (88 registers, ~17 KB shared)
+therefore got a 132 KB target when 64 KB was all it could use — the extra 68 KB came out of L1.
+
+**Change.** Cap the warp budget by the register limit in `kernel_qmd`:
+
+```c
+uint32_t warps = GA10B_WARPS_PER_SM;
+uint32_t by_regs = k->reg_count ? GA10B_GPRS_PER_SM / (k->reg_count * 32u) : warps;
+if (by_regs < warps) warps = by_regs;
+```
+
+The minimum carveout (the one that fits a single block) is unchanged; only the target drops.
+
+**Measured** (cubin pinned to `DIV3`, only gpud swapped; three interleaved rounds, one reset each):
+
+| arm | three rounds tok/s | mean |
+|---|---|---:|
+| `BASE` (the gpud in the boot image) | 60.63 / 60.53 / 60.49 | 60.55 |
+| `CARVE` (the new gpud over NFS) | 60.65 / 60.86 / 60.68 | **60.73** |
+
+**+0.30% with disjoint ranges** (BASE max 60.63 < CARVE min 60.65). The change is kept in the source;
+the board's boot image still runs the old gpud, so the win only takes effect in normal operation once
+the image is refreshed.
+
+### 8.119 Prefill full-tile specialization (2026-12-16)
+
+**Problem.** `t4_runT` (the batched prefill q4k GEMV) divides by the runtime `ns` in three places per
+tile loop (`j / (ns*8)`, `e / ns`, `e / (ns*16)`), each going through the magic-division sequence. But
+`ns = min(nb - sb0, SEG)` equals the template constant `SEG` on **every** tile but the last, so handing
+the body the literal lets those divisions fold.
+
+**Implementation.** A macro expands the loop body twice (`T4_TILE(SEG)` and `T4_TILE(ns)`). The first
+attempt extracted the body into a `__forceinline__` helper taking the shared arrays as pointers; the
+backend refused to compile it (`vector store to non-float shared array`) — the shared-ness does not
+survive the parameter.
+
+**Effect.** The full-tile copy of `q4k_gemvc8r` drops from 256 ISETPs to 89; the cost is a duplicated
+body, 5339 → 11520 static instructions.
+
+**Measured** (dialog, pass 1, same prompts, two rounds in opposite arm order):
+
+| turn | DIV3 prefill | TILE prefill |
+|---|---:|---:|
+| 0 (ctx 15) | 62 / 62 | 63 / 63 |
+| 1 (ctx 46) | 392 / 392 | 380 / 380 |
+| 2 (ctx 75) | 355 / 355 | 343 / 343 |
+| 3 (ctx 103) | 303 / 303 | 295 / 295 |
+| 4 (ctx 134) | 401 / 401 | 389 / 389 |
+| 5 (ctx 165) | 392 / 392 | 380 / 380 |
+
+**Both orders give identical per-turn deltas**: the five turns with real prefill each save 12 ms
+(**−3.1%**), turn 0 (only 8 new prompt tokens) is unchanged, and both dialog runs report `text same`.
+Decode goes 60.93→60.92 … 59.26→59.18, about **−0.05%** — consistent in sign but inside the ±0.3% A/B
+noise, and the decode path does not execute the kernels that changed. Kept.
+
+### 8.120 Per-kernel gap attribution of the current build and the ffn_an structure (2026-12-16)
+
+**Attribution** (gpud's own timestamps, `min × calls`, current `DIV3` vs nvcc, 32 tokens):
+
+| kernel | calls | nvcc min us | kudacc min us | ratio | share |
+|---|---:|---:|---:|---:|---:|
+| `q4k_ffn_an` | 512 | 208.9 | 360.4 | 1.73 | **42.0%** |
+| `q4k_gemv3r_rope_an` | 256 | 57.3 | 136.2 | 2.38 | 10.9% |
+| `q4q6k_gemv3r_rope_an` | 224 | 67.6 | 153.6 | 2.27 | 10.4% |
+| `q6k_gemvr` | 288 | 157.7 | 224.3 | 1.42 | 10.4% |
+| `q4k_gemvr` | 768 | 37.9 | 54.3 | 1.43 | 6.8% |
+| `attention_decode_gqa3` | 672 | 9.2 | 26.6 | 2.89 | 6.3% |
+| `q4k_gemvc8r` | 96 | 53.2 | 158.7 | 2.98 | 5.5% |
+
+`min×calls` total: nvcc 233.7 ms vs kudacc 418.3 ms (1.790×; end to end it is 1.606×, the difference being
+per-launch fixed overhead).
+
+**ffn_an is not slow because of instruction count or chain length** (largest back-edge loop body in both):
+
+| metric | kudacc | nvcc |
+|---|---:|---:|
+| loop body instructions | 758 | 933 |
+| critical path (instructions) | 71 | 88 |
+| innermost-loop carried cycle | 12 cycles | 250–571 cycles |
+| IMMA | 16 | 16 |
+| BAR inside the loop | 0 | 2 |
+| **stall total inside the loop** | **4388** | **2153** |
+
+The only metric where kudacc is worse is the stall (2.04×). Its composition: NOP padding 80×15 = 1200
+(27%), IADD3 141×5.4 = 762 (17%), IMAD 97×5.4 = 520 (12%), LOP3 156×3.1 = 478 (11%). **The average
+delay per instruction is 5.4 (IADD3/IMAD) against nvcc's 1.6–2.1** — almost every kudacc instruction is
+followed by its consumer, while nvcc's schedule is full of independent work.
+
+Registers are 88–112 against nvcc's 52–80, but the engine launches ffn_an as `launch1d(f, 4096, 512)` =
+8 blocks × 16 warps, so both compilers run 16 warps/SM and the register difference does not change
+residency here.
+
+**Model inference (not measured)**: at 16 warps and 4 schedulers, kudacc's issue capacity is
+16×758/4 = 3032 cycles, below its 4388 stall → **stall-bound**; nvcc's is 16×933/4 = 3732, above 2153 →
+**issue-bound**. The lever is therefore delay density or resident warps, not instruction count: either
+push ffn_an to ≤64 registers (only then does a second 16-warp block fit, 32 warps/SM, capacity 6064 >
+4388), or give the scheduler independent work to fill with — which is exactly the "86.6% of back-to-back
+pairs have no eligible candidate" / register-renaming line that is blocked.
+
+**Methodology correction**: branch offsets are in dwords (`target_instr = instr + 1 + rel/4`). Scripts
+that added `rel` directly misread ffn_an as "a single 148-instruction loop with a 418-cycle carried
+chain"; under the correct decode its two 331-instruction inner loops carry only 12 cycles.
+
+### 8.121 The actual shape of the gap: adjacent-dependency density (2026-12-16)
+
+Instruction count, critical path, carried cycle and occupancy are not where the gap is; **adjacent
+register-dependency density** is. Whole-kernel measure (instruction i+1 reads a register instruction i
+writes):
+
+| kernel | kudacc adjacent RAW | nvcc adjacent RAW |
+|---|---:|---:|
+| `q4k_ffn_an` | 587 / 1400 (41.9%) | 166 / 1528 (10.9%) |
+| `q6k_gemvr` | 714 / 1480 (48.2%) | 189 / 1240 (15.2%) |
+| `q4k_gemvr` | 479 / 1119 (42.8%) | 164 / 1216 (13.5%) |
+| `q4k_gemv3r_rope_an` | 1308 / 3077 (42.5%) | 538 / 3208 (16.8%) |
+
+**Producer-to-first-consumer distance** is clearer (`q4k_ffn_an`): kudacc has 587 producers at distance
+1, 109 at 2, 113 at 3; nvcc has 166 / 155 / 109 / 125 / 80 / 72 — kudacc piles up at distance 1 (62%),
+nvcc spreads over 1–6 (21%). The library-wide delay field agrees: 55% of kudacc's instructions carry
+delay 6 (an adjacent consumer) against 60% of nvcc's at delay 1–2.
+
+**It is not a difference in work**: inside `q4k_ffn_an`'s loop kudacc has 238 IADD3 + IMAD against
+nvcc's 245; kudacc's loop body is 758 instructions with a 71-instruction critical path against nvcc's
+933 and 88. **The same address arithmetic, serialized by kudacc and interleaved by nvcc.**
+
+A representative chain (`q4k_ffn_an`, one SSBO byte address): `IMAD R19=R15*R13 → IADD3 R20=R19+R18 →
+IMAD R19=R20*4 → IMAD R20=R22*16 → IADD3 R21=R19+R20 → LOP3 R20=R21&0xFC → IMAD.WIDE` — six
+instructions, ~32 cycles of latency, reusing R19–R21 throughout. Address arithmetic accounts for
+228 of the 831 adjacent pairs (IMAD→IADD3 86, SHF→LOP3 62, IADD3→IMAD 53, IADD3→LOP3 27), followed by
+PRMT→PRMT 40 (quantization packing).
+
+**Why the scheduler cannot spread them**: `nv_schedule_runs` uses a 6-instruction penalty window for
+non-load producers, so it should push consumers away; but a candidate must not conflict with *any*
+unplaced instruction of lower index, and the address chains reuse the same R19–R21, so anything
+inserted in between collides on WAR/WAW and the consumer has to follow its producer. The schedulable
+runs themselves are not the limit (kudacc median 5 / p90 37, nvcc median 2 / p90 11 — kudacc's runs are
+the longer ones).
+
+**Tension with an existing conclusion**: "spending registers to break WAR" measured inert on ffn_an and
+was reverted. This round's data says the direction is right, but either that experiment did not reduce
+reuse inside the hot loop, or the occupancy it cost cancelled the gain — before redoing it, quantify how
+much adjacent RAW drops if the address-chain temporaries stop being reused.
+
+### 8.122 Quantifying it: how far non-reused address temporaries would move adjacent RAW (2026-12-16, static only)
+
+**Method.** Take every schedulable run of the shipped cubin (class≥0, no branch and no label, the same
+definition `nv_schedule_runs` uses), re-run the same greedy + penalty scheduler changing only the
+conflict model, then apply a shorten-only retime (same shape as `nv_retime_straight`) and measure
+adjacent RAW and the stall total:
+
+- `full`: RAW + WAR + WAW (today)
+- `addr`: WAR/WAW dropped **only on the registers that feed a memory address** (i.e. assume they are
+  renamed and no longer reused)
+- `none`: WAR/WAW dropped entirely (the unlimited-register upper bound)
+
+**Fidelity.** The `full` re-simulation lands at 545 adjacent pairs on `q4k_ffn_an` (shipped 587, stall
+−3.0%) — this model lacks the real scheduler's three extra constraints (LSU address spacing 8, predicate
+spacing 4 slots, scoreboard replay), so it is slightly optimistic.
+
+| kernel | shipped adjacent RAW | `addr` | `none` | stall `addr` | stall `none` |
+|---|---:|---:|---:|---:|---:|
+| `q4k_ffn_an` | 587 (41.9%) | 479 (−18%) | 453 (−23%) | **−8.0%** | −9.5% |
+| `q6k_gemvr` | 714 (48.2%) | 596 (−17%) | 575 (−19%) | **−8.3%** | −9.7% |
+| `q4k_gemvr` | 479 (42.8%) | 414 (−14%) | 374 (−22%) | −6.7% | −9.4% |
+| `q4k_gemv3r_rope_an` | 1308 (42.5%) | 1224 (−6%) | 1171 (−10%) | −5.1% | −7.4% |
+| `q4q6k_gemv3r_rope_an` | 2059 (45.3%) | 1824 (−11%) | 1763 (−14%) | −6.7% | −8.3% |
+| `attention_decode_gqa3` | 1436 (39.9%) | 1330 (−7%) | 1320 (−8%) | −4.2% | −4.7% |
+| `q4k_gemvc8r` | 2847 (53.3%) | 2694 (−5%) | 2636 (−7%) | −1.9% | −2.5% |
+
+**Conclusion.** The address temporaries account for 55%–80% of what is achievable, but **the ceiling
+itself is only 2%–10% of the stall**: even with unlimited registers the adjacent-RAW floor is 32%–50%
+against nvcc's 11%–17%. Most of the "42% vs 11%" gap in 8.121 **is real RAW chains, and renaming cannot
+close it**.
+
+Scaled by share: `q4k_ffn_an` is 42% of the gap, stall −8.0% → an end-to-end ceiling of about **3%**.
+This line is not worth redoing on the expectation that it removes false dependencies; and "hoisting the
+address chains that feed the loads ahead of the loads" was already measured neutral (maxLDGrun 2→16,
+static stall 7030→6717, throughput 52.63/48.65 vs 52.67/48.69).
+
+**What is left is in lowering**: one SSBO byte address takes six serial instructions
+(IMAD→IADD3→IMAD→IMAD→IADD3→LOP3); nvcc emits a similar amount of the same arithmetic but interleaves
+it. What has to come down is "serial steps per address" and "is there independent work between those
+steps", not register reuse.
+
+### 8.123 Can those six be compressed: the missing LEA encoder (2026-12-16, static only)
+
+**What the six actually are** (immediates are 32 bits wide — `alu_src1_imm` writes bits[32:64], which
+earlier scripts misread as 8 bits):
+
+```
+650 IMAD      R19 = R15 * R13          register x register, LEA cannot fold
+651 IADD3     R20 = R19 + R18
+652 IMAD      R19 = R20 * 2304         2304 = 9x256, not a power of two, LEA cannot fold
+653 IMAD      R20 = R22 * 16           16 = 2^4  <- foldable
+654 IADD3     R21 = R19 + R20                     <- merges with 653
+655 LOP3      R20 = R21 & 0xFFFFFFFC   alignment mask
+656 IMAD.WIDE R70:R71 = R20 * c[bank] + (R4 << 2)  64-bit address
+657 IADD3     R20 = R21 + 128          high-half carry
+```
+
+**GA10B's LEA (opcode 0x011) does `(a << k) + b` in one instruction**: destination bits[16:24], src0
+bits[24:32], src1 bits[32:40], src2 bits[64:72], form bits[9:12], shift amount bits[72:76]. nvcc emits
+**3352 of them library-wide (2.92% of its 114696 instructions)**, forms 5: 2281 (**taking the base
+straight from the constant bank**), 1: 770, 4: 249, 6: 52; **kudacc emits none** — the equivalent chains
+are expanded into two instructions.
+
+**The foldable pairs in kudacc** (producer shift/multiplier is a power of two, the consumer is an IADD3
+that reads it, and nothing else reads that destination before the next write): **2831 pairs library-wide
+(2.11%)**, 2739 of them `IMAD(a×2^k) → IADD3` and 92 `SHF → IADD3`. The powers of two: 4 ×1100, 16 ×844,
+8 ×431, 256 ×119, 32 ×117, 2 ×93, 512 ×29, 128 ×5. **What cannot fold**: 1778 `IMAD → IADD3` pairs whose
+multiplier is a register (form 1), and non-power-of-two strides such as ×2304.
+
+**Static effect** (replace each foldable pair with a real LEA word, optionally re-schedule; adjacent RAW
+and the stall after retiming):
+
+| kernel | instructions | adjacency in place | stall in place | adjacency fold+resched | stall fold+resched |
+|---|---:|---:|---:|---:|---:|
+| `q4k_ffn_an` | 1400→1351 | 587→538 (−8.3%) | 5267→4986 (−5.3%) | 494 (−15.8%) | 4839 (−8.1%) |
+| `q6k_gemvr` | 1480→1449 | 714→683 (−4.3%) | 5912→5726 (−3.1%) | 639 (−10.5%) | 5572 (−5.8%) |
+| `q4k_gemvr` | 1119→1089 | 479→448 (−6.5%) | 4220→4049 (−4.1%) | 422 (−11.9%) | 3886 (−7.9%) |
+| `q4k_gemv3r_rope_an` | 3077→3007 | 1308→1234 (−5.7%) | 11423→10995 (−3.7%) | 1161 (−11.2%) | 10644 (−6.8%) |
+| `attention_decode_gqa3` | 3602→3549 | 1436→1383 (−3.7%) | 13118→12802 (−2.4%) | 1290 (−10.2%) | 12468 (−5.0%) |
+| `q4k_gemvc8r` | 5339→5139 | 2847→2647 (−7.0%) | 22976→21776 (−5.2%) | 2608 (−8.4%) | 21654 (−5.8%) |
+
+**Conclusion.** Those six compress to five (653+654 become one LEA); library-wide it is 2.1% fewer
+instructions, 4%–8% less adjacent RAW (8%–16% with a re-schedule) and 2.4%–5.3% less stall. This is the
+**only lowering change found so far that lowers both the instruction count and the adjacent RAW** — the
+"unlimited registers" ceiling in 8.122 is stall −7.4%…−9.7%, and LEA alone reaches about half of it
+while shortening *real* chains, which makes it complementary to renaming (which removes false ones).
+
+**A second difference from the same source**: 2281 of nvcc's LEAs take the base from the constant bank,
+i.e. the buffer base comes from `c[bank][off]`; kudacc keeps the base in a GPR and feeds it through
+every address chain — which both costs registers and puts the base on the dependency chain.
+
+### 8.124 Adding the LEA encoder and folding IMAD+IADD3: encoder lands, the fold is refuted (2026-12-16)
+
+**Encoding** (confirmed with nvdisasm and bit-exact against 24 nvcc reference words)
+
+- `LEA Rd, Ra, Rb, shift` = `(Ra << shift) + Rb`, 9-bit opcode `0x011`.
+- Destination bits[16:24], src0 bits[24:32], src1 bits[32:40], src2 bits[64:72], form bits[9:12].
+- **The shift is bits[75:80)** (5 bits) — it overlaps src2's negate modifier on other ALU forms, so it
+  must be written after `encode_alu`; src2 is always RZ (nvcc only fills it on the `.HI.X` variant).
+- **Bit 80 selects the `.HI` variant**: a plain `LEA` is always 0, `LEA.HI` always 1. Form 4
+  (immediate src1) is mixed with `.HI` on this opcode and nvcc emits both, so the fold only takes
+  form 1.
+- The predicate fields (source bits[87:90], destination bits[81:84]) vary across nvcc's own LEAs
+  (source 0/1/2/3/7, destination 0/1/3/7), so they are not part of the encoding contract; the test
+  masks them and requires every other bit to match.
+
+Landed: `nv_lea` in `nv_sass.c`, `s2class` classifying `0x011` as an ALU op, decode/disasm/execute in
+the host emulator, and `tests/test_lea.c` (24 reference words, 0 failures).
+
+**Three real bugs the fold attempts exposed**
+
+1. The producer's destination sits in the consumer's **src1** in most cases (3860) rather than src0
+   (793) — the first version left the LEA's src1 pointing at a deleted register.
+2. **Bit 80**: patching the IADD3 word in place carried the `.HI` selector across; the LEA is now
+   built from scratch with `nv_lea`.
+3. **The consumer's slot that reads the intermediate can carry a modifier** (31 cases, a negate in
+   the src1 shape) — the merged instruction has nowhere to put it; guarding it removed the trap.
+
+**The liveness predicate** cannot use `s2sets` either: it reads a BCLEAR's barrier index and an
+ULDC's constant-bank source as register definitions/uses. It was replaced by a per-instruction
+predicate (`lea_touch`, including the IMMA windows and SHFL's delta), and the backward scan has to
+walk past readers to find a write that dominates them.
+
+**Result: the fold fails the gates and has been removed.** The best version folded 3677 pairs and
+scored opseq **77 OK / 16 FAIL / 7 SKIP** — 11 new failures on top of the 5 existing ones (`gqa2`
+in three shapes, `q4v_actual`, `q4k_ffn_an` and six c8r variants); dialog `text same`. Statically the
+fold itself is correct: all 3752 folds were checked operand by operand — operands, modifier bits,
+guard, predicate source, shift, src2 and bit 80 all as expected, 0 discrepancies — and its static
+effect is `q4k_ffn_an` adjacent RAW −7.2%, stall −4.2%. The failure is neither the encoding nor the
+construction, and has not been located.
+
+**Kept**: the `nv_lea` encoder, the `s2class` entry, the emulator support and `test_lea.c`. The fold
+pass and `lea_touch` are deleted; a rebuild reproduces the pre-fold baseline md5.
 
 ## 9. Troubleshooting
 
