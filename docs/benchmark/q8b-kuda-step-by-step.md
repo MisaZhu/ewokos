@@ -369,6 +369,37 @@ Row format for parsing:
 - prefill differs a lot from the 12-03 document (Llama/Qwen faster, Gemma slower) — **an
   observation, not a conclusion**.
 
+### 5.4 kudacc-compiled image matches the baseline (2026-12-17 measurements)
+
+The kudacc-compiled q8b image (68 kernels after the extensions merge) is
+signed off on the same board:
+
+- **Numerical equivalence**: `llm --gen-ids <model> <ids> 32 --cubin <image>`
+  greedy 32-token output is **bit-exact** against the generate.c baseline
+  image.
+- **Performance** (synthetic bench_c256 model, same-board alternating A/B,
+  kd24 image):
+
+| Metric | generate.c baseline | kudacc kd24 |
+|---|---|---|
+| pp (tok/s) | 1189.66 | **1202.65** |
+| tg (tok/s) | 633.63 | **637.78** |
+
+- Re-measured on par after the extensions merge (pp ~1203 / tg ~638); the
+  full 68-kernel image benches exactly on par with the 64-kernel crop (the
+  four extra kernels are llm opt[] optional — zero overhead).
+- **Deployment prerequisite**: the full 68-kernel image requires the system
+  g2dd/adreno program-slot tables ≥68 — `ADRENO_3D_MAX_PROGS` and
+  `G2DD_PROG_OWNERS` were raised 64→128 in lockstep (2026-12-17) and g2dd
+  rebuilt and deployed; loading the 68-kernel image on an old g2dd fails
+  (kuModuleLoad unspecified launch failure).
+- A/B methodology: fixed-order runs introduce thermal bias (the later-run
+  side's pp reads spuriously 2–4% low); always alternate in both directions.
+- Leftovers: the `KUDACC_DIV_SHFL`/`KUDACC_TENSOR` macro configurations have
+  a pre-existing nv-side GLSL frontend failure (vector `?:` condition,
+  pre-existing on the extensions branch); real-model (1B GGUF) speed is not
+  yet measured on board.
+
 ---
 
 ## 6. Changing the default DDR frequency in UEFI

@@ -168,7 +168,7 @@
 | **ir3** | — | mesa freedreno 面向 Adreno 的着色器编译器后端（a6xx 目标）。 | 27/28 章 |
 | **SASS** | Shader ASSembly | NVIDIA 原生 GPU 机器指令集（GA10B 上为 sm_87）。 | 27 章 |
 | **cubin** | CUDA binary | CUDA 二进制：装着编译好的 NVIDIA GPU 代码（SASS）与 kernel 元数据的 ELF 容器。 | 27/28 章 |
-| **PTX** | Parallel Thread Execution | NVIDIA 虚拟指令集；KUDA 刻意不做 JIT——算子集封闭，离线用 `kudacc` 或 `nvcc -cubin` 编译（31 章；GA10B 与 raspi5 已板级验证）。 | 28/31 章 |
+| **PTX** | Parallel Thread Execution | NVIDIA 虚拟指令集；KUDA 刻意不做 JIT——算子集封闭，离线用 `kudacc` 或 `nvcc -cubin` 编译（31 章；GA10B、raspi5 与 Adreno 690 已板级验证）。 | 28/31 章 |
 | **JIT** | Just-In-Time compilation | 即时编译：加载/运行时才编译，而非提前编译。 | 28 章 |
 | **QMD** | Queue Meta Data | 队列元数据：NVIDIA 的发射描述符（GA10B 上为 v3.0），描述 compute 发射的 grid/block/参数。 | 27/28/32 章 |
 | **CUDA Graph** | — | 计算图：录制一组内核发射及其依赖、之后一次调用回放；KUDA 实现 `cuGraph*` driver API 面（`kuGraph*`），节点只有 kernel/empty 两种。 | 32 章 |

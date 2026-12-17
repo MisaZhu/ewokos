@@ -9,13 +9,14 @@
 > 整条 CUDA 编译流水线全自研，**不依赖 NVIDIA
 > 的专有工具链**。本章逐阶段走查这套统一编译架构，并给出具体架构图。
 >
-> **状态：仍在开发中，GA10B 与 raspi5 两侧已板级验证。** M1 设备编译流水线
+> **状态：仍在开发中，GA10B、raspi5 与 Adreno 690 均已板级验证。** M1 设备编译流水线
 > 已实现并
 > 通过宿主验证（整个在树算子子集在两个目标上都能编译，每个产物都通过其
 > 加载器的结构契约）。在 GA10B（Orin Nano）上，kudacc 编译的算子集已对照
 > nvcc 参考档**板级验证逐位一致**（opseq 差分套件；少数已声明的失配见
-> §31.9），并驱动连贯的 LLM 解码约 19 tok/s；在 Adreno 690（Q8B 板）上编译与
-> 加载器契约已验证，但设备的数值对拍仍受硬件限制。V3D 后端
+> §31.9），并驱动连贯的 LLM 解码约 19 tok/s；在 Adreno 690（8gen3 板）上
+> 设备数值等价**已板级签核**：68 核 q8b 镜像的贪心解码 id 与 generate.c
+> 基线逐位一致，合成模型 pp/tg 追平并反超手写基线（§31.7）。V3D 后端
 > （`kudacc-v3d`，`--target raspi5`）把适配 V3D CSD CL 路径的子集
 > （≤4 个 SSBO 指针、无共享内存、无 shuffle、≤256 线程）编译成 39 kernel
 > 的 `ops.v3d` 镜像，并**已在 raspi5 上板级验证**：板上正确性套件通过，
@@ -407,7 +408,7 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   **0 个翻译单元失败**，包括
   `gridDim` kernel 以及此前较难的（`attention_decode`、`ssm_conv_silu`、
   `gdn_step`）。按宏配置分档的核名单（默认 67 核、交付配置 85 核）及其
-  发射/拒绝/失配口径见 §31.9。
+  发射/拒绝/失配口径见 §31.9（extensions 合并后默认名单为 81 核并集）。
 - `bin/verify_kmeta` 对旁车判定 §31.10 语义契约（C01–C15）；`check-ops`
   在逐目标校验器之前先对 58-kernel ops TU 跑它，同一检查器还在生产者与
   三个 GPU 后端两端 fail-closed 把关。
@@ -432,6 +433,13 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   max_diff ≲ 1e-3，容差 2e-3）；流式 `vec_add` 实测约 8.99 GB/s，
   对照约 9.9 GB/s 的 TMU 上限；小型合成模型在下述 q6k pad 重排后
   解码约 **15.5 tok/s**（prefill 约 23.3 tok/s）。
+- **Adreno 路径已在 8gen3 上板级签核**（2026-12-17 实测，见
+  [q8b 基准指南 §5.4](../benchmark/q8b-kuda-step-by-step.zh.md)）：
+  kudacc 编译的 68 核 `ops_all.q8b` 加载成功，`llm --gen-ids` 32 token
+  贪心输出与 generate.c 基线镜像**逐位一致**；合成模型（4 层 llama
+  bench_c256）pp/tg 追平并反超基线（kd24：pp 1202.65 / tg 637.78 vs
+  基线 1189.66 / 633.63 tok/s；extensions 合并后复测持平）。完整 68 核
+  镜像要求系统 g2dd/adreno 程序槽表 ≥68（2026-12-17 起 64→128）。
 - **RV 路径的数值验证不需要硬件**：`make check-rv` 编译真实算子 TU
   加 57 个自定义 CUDA kernel
   （[`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu)），
@@ -447,12 +455,11 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 
 **仍在开发/验证中的：**
 
-- **Adreno 一侧的设备数值对拍仍受硬件限制。** 在 GA10B（Orin Nano）上，
-  kudacc 编译的算子已板级验证：opseq 差分套件对照 nvcc 参考档逐位一致
-  （已声明的失配见 §31.9），`projects/llm` 解码连贯、约 19 tok/s。QEMU 没有
-  Adreno 模型，q8b 板没有宿主 ssh 通路，所以 Adreno 上 GPU-vs-CPU 的逐位
-  结果尚未签核。`check-ops` 本身证明的是*编译流水线与加载器契约*，不是
-  芯片上的数值等价。
+- **Adreno 一侧的真模型速度指标尚未板上实测。** 设备数值等价已板级签核
+  （2026-12-17：68 核镜像贪心 id 与 generate.c 基线逐位一致，合成模型
+  pp/tg 追平并反超基线，见上文与下方追平战役）；板上目前只有 4 层合成
+  模型，1B 级真模型的速度对比仍待测。`check-ops` 本身证明的是*编译流水线
+  与加载器契约*，不是芯片上的数值等价。
 - **M2 — 宿主编译 + 发射 lowering** 尚未实现：编译宿主侧、把
   `<<<grid,block,smem,stream>>>` lowering 到 `kuLaunchKernel`、生成内嵌
   kfatbin 的注册 ctor，以及在 driver API 之上的 cudart 风格桩。
@@ -486,7 +493,7 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
 可复现 out-of-tree 构建，以及 kudacc 源码的 Apache-2.0 SPDX 对齐。
 
 请把当前状态当作一个更大、仍在演进的 nvcc 兼容工程里，一个可工作的 M1
-设备编译器——所有目标均经宿主验证，GA10B 与 raspi5 已板级验证。
+设备编译器——所有目标均经宿主验证，GA10B、raspi5 与 Adreno 690 已板级验证。
 
 ### raspi5 V3D kernel 优化战役（2026-12-16）
 
@@ -525,6 +532,33 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   （`v - ((v & 0x80) << 1)`，`q6k_sc_w`），`kuda_vec_add` 新增 15 个板上
   差分用例，让这类误编译在 selftest 门之前就被抓住。编译器侧修复仍未
   完成。
+
+### Adreno 690 q8b 追平战役（2026-12-17）
+
+Adreno 一侧的板上签核同样伴随一轮 kernel 级优化战役：kudacc 编译的 q8b
+镜像从最初 tg 85 / pp 97 tok/s（标量 portable 形态）追平并反超 generate.c
+手写基线（同板交替 A/B，合成模型 bench_c256）：
+
+- **批量核 QC 协作移植**：q4k_gemvc3（8 行/组分段 3 列）、q6k_gemvc3
+  （32 行/组 3 列）、q4k_gemv3x2（双 warp 4 行 2 列融合 QKV）从标量
+  portable 形态改为 workgroup 协作形态，prefill 调用数与基线对齐
+  （q4k 3564→1884、q6k 1528→856），pp 694→1173 tok/s。
+- **store 整字 hoist**：glsl.c 的 4 字节对齐 store 改整字索引发射——
+  `(X*4)/4` 的移位对在无符号回绕语义下 NIR 折不掉，既冗余又阻断
+  连续 store 向量化；修复后 rmsnorm/emb 单次耗时反超基线。
+- **attention 协作形态**：attention_decode_gqa/gqa_rows 移植 64 线程/组
+  两级归约（scores[2048]+red[64]+red2[8]、8 宽点积、4 宽 V 累加），
+  通用核以 `#ifndef KUDACC_QC` 包裹。kd24 镜像同板 A/B：**pp 1202.65 /
+  tg 637.78 tok/s vs 基线 1189.66 / 633.63**，双指标反超，贪心 id 逐位一致。
+- **extensions 合并与 64-slot 上限解除**：kudacc-compiler-extensions 分支
+  合入 main 后镜像增至 68 核，触发 adreno/g2dd 共享程序槽表 64 上限
+  （kuModuleLoad unspecified launch failure）；两处上限同步 64→128
+  （`ADRENO_3D_MAX_PROGS` / `G2DD_PROG_OWNERS`）并重建部署 g2dd 后，
+  完整 68 核镜像加载成功、贪心 id 逐位一致、与 64 核裁剪版 bench 持平
+  （4 个额外核均为 llm opt[] 可选核，零开销）。
+- **遗留**：`KUDACC_DIV_SHFL` / `KUDACC_TENSOR` 宏配置的 nv 侧编译存在
+  预存 GLSL 前端失败（向量 `?:` 条件），已归因为 extensions 分支预存
+  问题，与合并无关；真模型（1B GGUF）速度板上未测。
 
 ## 31.8 从第一天起就形似 nvcc 的 CLI
 
@@ -603,8 +637,9 @@ orin.nano 置 hw/compiler/runtime/**tested**，qcom8gen3 只置 hw/compiler（ir
 与名单不符、名单含不存在的核或漏登记核，整次编译失败且不写出容器。不带 `--expect`
 时默认严格：TU 内每个核都必须在每个请求目标上发射。
 
-`ops_all.cu` 的名单落在 `projects/kuda/scripts/ops_all.kernels`（67 核：NV 53 发射
-／14 登记拒绝，QC 54／13）。`verify_multi` 由"输出是 sidecar 子集"改为精确集合相等。
+`ops_all.cu` 的名单落在 `projects/kuda/scripts/ops_all.kernels`（本轮审计时 67 核：
+NV 53 发射／14 登记拒绝，QC 54／13；extensions 合并后重生成，默认名单为 81 核并集：
+NV 62 发射+1 失配+18 拒绝，QC 66+2+13，被宏裁出某目标 TU 的核登记 decline:preprocess）。`verify_multi` 由"输出是 sidecar 子集"改为精确集合相等。
 验收：`make check-ops` 含 `test-coverage`（7 个门控用例：1 正例 + 6 负例，负例篡改名单
 必须失败且不出容器；另 3 个缩窄声明用例）与 `test-kcaps`（声明 ABI 与 kmeta 常量一致、
 warp32 与物理 subgroup 分开、硬件位不冒充已实现）。该轮产物与改动前逐字节一致。
@@ -739,7 +774,8 @@ llm 实际 dispatch 到 `q4k_gemv3r_rope_an`，输出连贯、19.07 tok/s。
 ### 名单按宏配置分档，且 mk.sh 必须查退出码
 
 `KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1` 会改变 TU 发射的核集合，所以名单必须分配置：
-`ops_all.kernels`（默认，67 核：53 发射/14 拒绝）与 `ops_all.tensor.kernels`
+`ops_all.kernels`（默认，本轮审计时 67 核：53 发射/14 拒绝；extensions 合并后
+为 81 核并集）与 `ops_all.tensor.kernels`
 （交付，85 核：74 发射/11 拒绝）。`mk.sh` 按传入的宏自动选名单。
 
 **已修的判据错误**：`mk.sh` 原来只看 `ops_all.cubin` 是否存在。带 `-keep` 时后端

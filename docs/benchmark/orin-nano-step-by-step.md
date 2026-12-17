@@ -13,8 +13,9 @@ the main flow only says what to do.
 - Differences from the Q8B guide: the Orin GPU kernels are a **cubin compiled offline with nvcc**
   (there is no on-board shader compiler), the GPU is owned by the resident **`gpud`** daemon, and
   **the current tree does not enable the SD rootfs by default** — see chapter 3.
-  The in-house compiler kudacc (wiki ch. 31) has been started to remove the nvcc dependency;
-  verification is still in progress (on-device numerical parity pending), so this guide still
+  The in-house compiler kudacc (wiki ch. 31) aims to remove the nvcc dependency; its GA10B,
+  raspi5 and Adreno 690 targets are all board-verified (GA10B bit-exact against an nvcc
+  reference), but the compute path still consumes nvcc-produced cubins, so this guide still
   compiles with nvcc.
 - This document is written in the order "enable the SD rootfs first, then flash the card". **Every
   step that has not been verified on the board in the current tree is marked 【待验证】/to be

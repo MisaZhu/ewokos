@@ -93,8 +93,9 @@ and [31 kudacc](31-kudacc.md)): on GA10B (Orin Nano) its compiled operator
 set is board-verified bit-exact against an nvcc reference and drives coherent
 LLM decoding at ~19 tok/s; on raspi5 (VideoCore VII) the compiled V3D operator
 image passes the on-board correctness suite and drives quantized LLM decoding
-(28.6); the Adreno side passes compilation and loader
-contracts, with on-device numerical parity still hardware-gated.
+(28.6); on Adreno 690 on-device numerical equivalence is board-signed-off
+(the 68-kernel q8b image's greedy ids are bit-exact against the generate.c
+baseline, with pp/tg matching and beating it).
 
 **Documented deviations from NVIDIA**: the current context is
 *process-wide*, not per-thread; the library is not thread-safe; destroying a
@@ -445,13 +446,14 @@ removes both external dependencies: it compiles the **same single-source
 `.cu` kernels** the CPU simulator builds as C twins
 (`projects/kuda/libs/kuda/ops/*.cu`) straight to per-platform GPU binaries
 with **no NVIDIA toolchain and no hand-written `kernel_spec[]` tables**.
-**Status: GA10B board-verified, raspi5 board-verified, Adreno parity
-hardware-gated, RV64+RVV QEMU- and K3-board-verified** — the compiled
+**Status: GA10B board-verified, raspi5 board-verified, Adreno 690
+board-signed-off, RV64+RVV QEMU- and K3-board-verified** — the compiled
 operator set is bit-exact against an nvcc reference on Orin Nano (opseq) and
 decodes Llama at ~19 tok/s; on raspi5 the V3D image passes the on-board
-correctness suite and drives quantized LLM decoding (28.6); the Adreno side
-passes host-side M1 checks with on-device numerical parity still pending;
-the RV path (`kudacc-rv`) passes
+correctness suite and drives quantized LLM decoding (28.6); on Adreno 690
+on-device numerical equivalence is board-signed-off (68-kernel image greedy
+ids bit-exact, pp/tg matching and beating the baseline; real-model speed
+pending); the RV path (`kudacc-rv`) passes
 QEMU verification at VLEN=1024/256 plus `k3_rvk_check` on the K3 A100
 cores, with GGUF LLM inference on the compiled images; see
 [31 kudacc](31-kudacc.md) for the current verification status.
@@ -513,9 +515,9 @@ failures) and validates each artifact against its loader contract:
 `cubin_parse`; `verify_q8b` checks the Adreno image against the exact structural
 contract of `image.c q8b_module_parse`; `verify_v3d` mirrors the raspi5
 loader's validation and cross-checks the V3D subset policy against the
-sidecar. Numerical on-device parity on Adreno is
-hardware-gated (no Adreno model in QEMU; the q8b board has no host ssh route);
-the v3d image is board-verified on raspi5 (28.6).
+sidecar. On-device numerical equivalence on Adreno is
+board-signed-off (2026-12-17: the 68-kernel image's greedy ids are bit-exact
+against the baseline, see Ch. 31); the v3d image is board-verified on raspi5 (28.6).
 
 The CLI is nvcc-shaped from day one (`-o/-I/-D/-U/-E/-std/-arch=sm_87/
 -gencode/-cubin/-fatbin`, plus the

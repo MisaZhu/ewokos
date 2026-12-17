@@ -11,16 +11,18 @@
 > toolchain**. This chapter walks the unified-compilation
 > architecture stage by stage, with concrete diagrams.
 >
-> **Status: in development, with the GA10B and raspi5 sides board-verified.**
+> **Status: in development, with GA10B, raspi5 and Adreno 690 board-verified.**
 > The M1
 > device-compilation pipeline is implemented and host-validated (the whole
 > in-tree operator subset compiles on both targets and every artifact passes
 > its loader's structural contract). On GA10B (Orin Nano) the kudacc-compiled
 > operator set is now **board-verified bit-exact** against an nvcc reference
 > (the opseq differential suite; the few declared divergences are tracked in
-> §31.9) and drives coherent LLM decoding at ~19 tok/s; on Adreno 690 (Q8B board)
-> compilation and loader contracts are verified, but on-device numerical
-> parity remains hardware-gated. The V3D backend (`kudacc-v3d`,
+> §31.9) and drives coherent LLM decoding at ~19 tok/s; on Adreno 690 (8gen3
+> board) on-device numerical equivalence is **board-signed-off**: greedy
+> decode ids of the 68-kernel q8b image are bit-exact against the generate.c
+> baseline, and synthetic-model pp/tg match and beat the hand-written
+> baseline (§31.7). The V3D backend (`kudacc-v3d`,
 > `--target raspi5`) compiles the subset that fits the V3D CSD CL route
 > (≤4 SSBO pointers, no shared memory, no shuffle, ≤256 threads) into a
 > 39-kernel `ops.v3d` image that is **board-verified on raspi5**: the
@@ -448,7 +450,8 @@ the rootfs** — do not look for it there.
   previously hard ones (`attention_decode`, `ssm_conv_silu`, `gdn_step`).
   The per-configuration kernel ledgers (67 kernels default, 85 in the
   delivery configuration) and their emitted/declined/divergent accounting
-  are in §31.9.
+  are in §31.9 (the default ledger is an 81-kernel union after the
+  extensions merge).
 - `bin/verify_kmeta` decides the §31.10 semantic contract (C01–C15) on a
   sidecar; `check-ops` runs it on the 58-kernel ops TU before the per-target
   verifiers, and the same checker gates the producer and all three GPU
@@ -477,6 +480,16 @@ the rootfs** — do not look for it there.
   ≲ 1e-3 against a double reference, tol 2e-3); streaming `vec_add` measures
   ~8.99 GB/s against a ~9.9 GB/s TMU ceiling; a small synthetic model decodes
   at **~15.5 tok/s** (prefill ~23.3 tok/s) after the q6k pad repack below.
+- **The Adreno path is board-signed-off on 8gen3** (2026-12-17
+  measurements, see the
+  [q8b benchmark guide §5.4](../benchmark/q8b-kuda-step-by-step.md)):
+  the kudacc-compiled 68-kernel `ops_all.q8b` loads, `llm --gen-ids`
+  32-token greedy output is **bit-exact** against the generate.c baseline
+  image, and the synthetic model (4-layer llama bench_c256) pp/tg match
+  and beat the baseline (kd24: pp 1202.65 / tg 637.78 vs baseline
+  1189.66 / 633.63 tok/s; re-measured on par after the extensions merge).
+  The full 68-kernel image requires the system g2dd/adreno program-slot
+  tables ≥68 (raised 64→128 on 2026-12-17).
 - **The RV path is numerically verified without hardware**: `make check-rv`
   compiles the real ops TU plus 57 custom CUDA kernels
   ([`tests/test_rv_custom.cu`](../../projects/kudacc/tests/test_rv_custom.cu))
@@ -492,13 +505,13 @@ the rootfs** — do not look for it there.
 
 **What is still in development / verification:**
 
-- **The Adreno side of on-device numerical parity is hardware-gated.** On
-  GA10B (Orin Nano) the kudacc-compiled operators are board-verified: the
-  opseq differential suite is bit-exact against an nvcc reference (declared
-  divergences tracked in §31.9) and `projects/llm` decodes coherently at
-  ~19 tok/s. There is no Adreno model in QEMU and the q8b board has no host
-  ssh route, so bit-exact GPU-vs-CPU results on Adreno are not yet signed
-  off. `check-ops` itself proves the *compilation pipeline and loader
+- **Real-model speed on Adreno is not yet measured on board.** On-device
+  numerical equivalence is board-signed-off (2026-12-17: the 68-kernel
+  image's greedy ids are bit-exact against the generate.c baseline and
+  synthetic-model pp/tg match and beat it — see above and the parity
+  campaign below); the board currently only carries the 4-layer synthetic
+  model, so a 1B-class real-model speed comparison is still pending.
+  `check-ops` itself proves the *compilation pipeline and loader
   contracts*, not numerical equivalence on silicon.
 - **M2 — host compilation + launch lowering** is not implemented: compiling
   the host side, lowering `<<<grid,block,smem,stream>>>` to `kuLaunchKernel`,
@@ -542,7 +555,7 @@ out-of-tree builds of the KUDA images and the host LLM simulator, and
 Apache-2.0 SPDX alignment across the kudacc sources.
 
 Treat the current state as a working M1 device compiler — host-validated on
-every target, board-verified on GA10B and raspi5 — inside a larger,
+every target, board-verified on GA10B, raspi5 and Adreno 690 — inside a larger,
 still-evolving nvcc-compatibility effort.
 
 ### The raspi5 V3D kernel campaign (2026-12-16)
@@ -588,6 +601,44 @@ the portable ops, all A/B-verified on the physical Pi 5 (measurement log:
   `kuda_vec_add` gained 15 on-board differential cases so this class of
   miscompile is caught before the selftest gate. Compiler-side fix is still
   open.
+
+### The Adreno 690 q8b parity campaign (2026-12-17)
+
+The Adreno sign-off likewise came with a kernel-level optimization
+campaign: the kudacc-compiled q8b image went from an initial tg 85 /
+pp 97 tok/s (scalar portable form) to matching and beating the
+hand-written generate.c baseline (same-board alternating A/B, synthetic
+bench_c256 model):
+
+- **Batch-kernel QC cooperative ports**: q4k_gemvc3 (8 rows/group,
+  3-column segments), q6k_gemvc3 (32 rows/group, 3 columns) and
+  q4k_gemv3x2 (dual-warp 4-row 2-column fused QKV) moved from scalar
+  portable form to workgroup-cooperative form, aligning prefill launch
+  counts with the baseline (q4k 3564→1884, q6k 1528→856);
+  pp 694→1173 tok/s.
+- **Whole-word store hoist**: 4-byte-aligned stores in glsl.c now emit
+  whole-word indices — the `(X*4)/4` shift pair cannot be folded by NIR
+  under unsigned-wrap semantics, wasting instructions and blocking
+  consecutive-store vectorization; after the fix, rmsnorm/emb per-launch
+  times beat the baseline.
+- **Cooperative attention**: attention_decode_gqa/gqa_rows ported to the
+  64-thread/group two-level reduction (scores[2048]+red[64]+red2[8],
+  8-wide dot products, 4-wide V accumulation), generic kernels wrapped
+  in `#ifndef KUDACC_QC`. kd24 image same-board A/B: **pp 1202.65 /
+  tg 637.78 tok/s vs baseline 1189.66 / 633.63** — both metrics ahead,
+  greedy ids bit-exact.
+- **Extensions merge and the 64-slot lift**: merging the
+  kudacc-compiler-extensions branch into main grew the image to 68
+  kernels, hitting the shared adreno/g2dd program-slot table's 64 limit
+  (kuModuleLoad unspecified launch failure); both limits were raised
+  64→128 in lockstep (`ADRENO_3D_MAX_PROGS` / `G2DD_PROG_OWNERS`), and
+  after rebuilding and deploying g2dd the full 68-kernel image loads,
+  greedy ids stay bit-exact, and the bench is on par with the 64-kernel
+  crop (the four extra kernels are llm opt[] optional — zero overhead).
+- **Leftovers**: the `KUDACC_DIV_SHFL` / `KUDACC_TENSOR` macro
+  configurations have a pre-existing nv-side GLSL frontend failure
+  (vector `?:` condition), attributed to the extensions branch before
+  the merge; real-model (1B GGUF) speed is not yet measured on board.
 
 ## 31.8 The CLI, shaped like nvcc from day one
 
@@ -723,8 +774,11 @@ with the manifest, any ghost or unregistered entry fails the whole compile and p
 no container. Without `--expect` the default is strict: every kernel in the TU must be
 emitted for every requested target.
 
-The manifest for `ops_all.cu` lives at `projects/kuda/scripts/ops_all.kernels` (67 kernels:
-NV 53 emitted / 14 registered declines, QC 54 / 13). `verify_multi` now requires exact set
+The manifest for `ops_all.cu` lives at `projects/kuda/scripts/ops_all.kernels` (67 kernels
+at the time of this audit: NV 53 emitted / 14 registered declines, QC 54 / 13; regenerated
+after the extensions merge, the default ledger is an 81-kernel union: NV 62 emitted +
+1 divergent + 18 declines, QC 66 + 2 + 13, with kernels macro-gated out of a target's own
+TU registered as decline:preprocess). `verify_multi` now requires exact set
 equality instead of "output is a subset of the sidecar". Acceptance: `make check-ops`
 includes `test-coverage` (1 positive + 6 negative cases; each negative tampers with the
 manifest and must fail with no container) and `test-kcaps` (declaration ABI agrees with the
@@ -1354,7 +1408,8 @@ rebuilt too.
 ### Ledgers are per macro configuration, and mk.sh must check the exit code
 
 `KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1` changes which kernels the TU emits, so the ledger must
-be per configuration: `ops_all.kernels` (default, 67 kernels: 53 emitted / 14 declines) and
+be per configuration: `ops_all.kernels` (default, 67 kernels at the time of this audit:
+53 emitted / 14 declines; an 81-kernel union after the extensions merge) and
 `ops_all.tensor.kernels` (delivery, 85: 74 emitted / 11 declines). `mk.sh` picks the ledger
 from the macros it is given.
 

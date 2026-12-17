@@ -345,6 +345,31 @@ export LLM_SPEC_AB=off,lk2,lk3
 - Gemma 复述偏慢是**单样本**，未坐实（同二进制另一次启动的 Gemma 散文只差 −0.5%）。
 - prefill 与 12-03 文档差异较大（Llama/Qwen 变快、Gemma 变慢），**是观察不是结论**。
 
+### 5.4 kudacc 编译镜像追平基线（2026-12-17 实测）
+
+kudacc 编译的 q8b 镜像（extensions 合并后 68 核）已在同板完成签核：
+
+- **数值等价**：`llm --gen-ids <model> <ids> 32 --cubin <镜像>` 的贪心
+  32 token 输出与 generate.c 基线镜像**逐位一致**。
+- **性能**（合成模型 bench_c256，同板交替 A/B，kd24 镜像）：
+
+| 指标 | generate.c 基线 | kudacc kd24 |
+|---|---|---|
+| pp（tok/s） | 1189.66 | **1202.65** |
+| tg（tok/s） | 633.63 | **637.78** |
+
+- extensions 合并后复测持平（pp ~1203 / tg ~638）；完整 68 核镜像与
+  64 核裁剪版 bench 完全持平（4 个额外核均为 llm opt[] 可选核，零开销）。
+- **部署前提**：完整 68 核镜像要求系统 g2dd/adreno 程序槽表 ≥68——
+  `ADRENO_3D_MAX_PROGS` 与 `G2DD_PROG_OWNERS` 已同步 64→128
+  （2026-12-17）并重建部署 g2dd；旧 g2dd 上加载 68 核镜像会失败
+  （kuModuleLoad unspecified launch failure）。
+- A/B 方法：固定顺序跑会引入热偏差（后跑方 pp 假性偏低 2–4%），
+  必须双向交替。
+- 遗留：`KUDACC_DIV_SHFL`/`KUDACC_TENSOR` 宏配置的 nv 侧编译存在预存
+  GLSL 前端失败（向量 `?:` 条件，extensions 分支预存问题）；真模型
+  （1B GGUF）速度板上未测。
+
 ---
 
 ## 6. UEFI 修改默认 DDR 频率
