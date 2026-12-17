@@ -171,9 +171,22 @@ static inline void proc_account_running_until(proc_t* proc, uint64_t now_usec) {
     if(now_usec > proc->run_last_start_usec) {
         uint64_t elapsed = now_usec - proc->run_last_start_usec;
         proc->run_usec_counter += elapsed;
-        proc->mb_cpu_us += elapsed;
+        if(!proc->mb_lock_wait) proc->mb_cpu_us += elapsed;
     }
     proc->run_last_start_usec = now_usec;
+}
+
+/* A service cannot make progress while contending for the global SVC
+ * lock. Keep ordinary utilization accounting live, but freeze its donation
+ * clock, including snapshots taken by the boot CPU during the wait. */
+void proc_budget_lock_wait(bool waiting) {
+    proc_lock_enter();
+    proc_t* p = get_current_proc();
+    if(p) {
+        proc_account_running_until(p, proc_account_now_usec());
+        p->mb_lock_wait = waiting;
+    }
+    proc_lock_leave();
 }
 
 /* Unlike the utilization window this counter never resets at a tick. */
@@ -181,7 +194,7 @@ uint64_t proc_mailbox_runtime(proc_t* p) {
     proc_lock_enter();
     uint64_t now = proc_account_now_usec();
     uint64_t total = p->mb_cpu_us;
-    if(p->run_accounting_active && now > p->run_last_start_usec)
+    if(!p->mb_lock_wait && p->run_accounting_active && now > p->run_last_start_usec)
         total += now - p->run_last_start_usec;
     proc_lock_leave();
     return total;

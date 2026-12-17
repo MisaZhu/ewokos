@@ -50,7 +50,18 @@ typedef struct waiter {
 typedef struct mailbox_call call_t;
 static ipc_fast_stats_t perf;
 static ipc_sched_stats_t scheduling;
+/* Writers are serialized by kernel_lock. SVC entry only needs a hint
+ * before taking that lock. No ticket pointer escapes the critical section. */
 static unsigned funded_count;
+bool mailbox_budget_active(void) {
+    return __atomic_load_n(&funded_count, __ATOMIC_RELAXED) != 0;
+}
+
+static void change_funded(int delta) {
+    unsigned count = __atomic_load_n(&funded_count, __ATOMIC_RELAXED);
+    __atomic_store_n(&funded_count, count + delta, __ATOMIC_RELAXED);
+}
+
 #define CACHE_LIMIT 8
 typedef struct {
     call_t* spare_calls;
@@ -166,7 +177,7 @@ static void release_context(call_t* t) {
     if(t->funded) {
         t->caller->mb_credit = t->remaining_us;
         t->caller->mb_lent = false;
-        funded_count--;
+        change_funded(-1);
     }
     t->synchronous = false;
 }
@@ -782,7 +793,7 @@ static void finish(call_t* t, int error, ewokos_addr_t value) {
 
 /* Boot CPU timer, serialized with delivery, cancellation and teardown. */
 void mailbox_tick(uint64_t now) {
-    if(funded_count) {
+    if(mailbox_budget_active()) {
         for(call_t* t = calls; t; t = t->next) {
             if(!t->synchronous || !t->funded) continue;
             proc_t* p = t->receiver;
@@ -1262,7 +1273,7 @@ static void fund_call(call_t* t, context_t* ctx) {
     t->remaining_us = t->caller->mb_credit;
     t->caller->mb_credit = 0;
     t->caller->mb_lent = true;
-    funded_count++;
+    change_funded(1);
     scheduling.donations++;
 }
 

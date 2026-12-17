@@ -107,7 +107,7 @@ typedef struct st_proc {
     uint32_t mb_credit, mb_priority, mb_quota, mb_period;
     uint64_t mb_refill_at, mb_posted, mb_drained;
     unsigned mb_direction;
-    bool mb_lent, mb_boosted, mb_urgent;
+    bool mb_lent, mb_boosted, mb_urgent, mb_lock_wait;
 	struct waiter*    mb_wait;
 	unsigned          mb_live, mb_frame;
 	/*
@@ -351,6 +351,7 @@ extern void    proc_set_core_pid_safe(int32_t pid);
 extern void    proc_refresh_runtime_stats(void);
 extern void    proc_refresh_idle_runtime_stats(void);
 extern void    proc_get_core_runtime_stats(uint32_t* core_procs, uint32_t* core_idles, uint32_t* core_kernels, uint32_t cores);
+extern void    proc_budget_lock_wait(bool waiting);
 extern void    proc_account_pause_current(void);
 extern void    proc_account_resume_current(void);
 extern void    proc_track_interrupt_timeout(proc_t* proc);

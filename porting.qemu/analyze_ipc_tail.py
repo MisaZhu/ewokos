@@ -86,15 +86,45 @@ def series(runs):
         yield (*key, len(rows), center, mad, max(values), slow, n)
 
 
+def host_series(text):
+    """Join each complete guest batch to its Linux observation window."""
+    for block in re.split(r"(?m)(?=^Testing \d+k with \d+ cores$)", text):
+        if not block.startswith("Testing "):
+            continue
+        windows = {}
+        for line in block.splitlines():
+            m = re.fullmatch(r"host: run=(\d+) (same|cross) (queued|auto) (.+)", line)
+            if not m:
+                continue
+            key = (int(m[1]), m[2], m[3])
+            if key in windows:
+                raise ValueError(f"duplicate host window {key}")
+            windows[key] = dict(re.findall(r"(\w+)=(\d+)", m[4]))
+        run = 0
+        for page, cores, path, queued, auto in samples(block):
+            if path == "same":
+                run += 1
+            for mode, row in (("queued", queued), ("auto", auto)):
+                fields = windows.pop((run, path, mode), None)
+                if fields is None:
+                    raise ValueError(f"missing host window {run} {path} {mode}")
+                yield page, cores, run, path, mode, row["p99_ns"], fields
+        if windows:
+            raise ValueError("host windows without guest samples")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     parser.add_argument("--stages", action="store_true",
                         help="include cumulative per-core IPC stage bounds")
+    parser.add_argument("--host", action="store_true",
+                        help="join guest P99s with --host-stats observations")
     args = parser.parse_args()
     try:
         text = args.log.read_text(errors="replace")
         runs = list(samples(text))
+        windows = list(host_series(text)) if args.host else []
         details = list(stages(text)) if args.stages else []
         if args.stages and not details:
             raise ValueError("no Phase 13 stage counters")
@@ -117,6 +147,13 @@ def main():
         for page, cores, path, mode, count, center, mad, worst, slow, n in grouped:
             print(f"{page:4} {cores:>4} {path:5} {mode:6} {count:4} "
                   f"{center/1e6:9.3f} {mad/1e6:7.3f} {worst/1e6:9.3f}  {slow}/{n}")
+    if windows:
+        print("page cores run path  mode   P99(ms) wall(us) throttle# throttled(us) cpu0_wait(us) cpu1_wait(us)")
+        for page, cores, run, path, mode, p99, fields in windows:
+            values = [fields.get(k, "-") for k in ("wall", "nr_throttled", "throttled_usec",
+                                                   "cpu0_wait", "cpu1_wait")]
+            print(f"{page:4} {cores:>4} {run:3} {path:5} {mode:6} {p99/1e6:7.3f} "
+                  + " ".join(v.rjust(n) for v, n in zip(values, (8, 9, 13, 13, 13))))
     if details:
         print("page cores cpu stage             n    P99(us)  max(us)")
         for page, cores, cpu, stage, n, bound, peak in details:

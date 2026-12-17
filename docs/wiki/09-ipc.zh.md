@@ -988,4 +988,21 @@ python3 porting.qemu/analyze_ipc_tail.py /tmp/ipc-series.log --stages
 
 评估内核改动应比较前后版本相同路径的多轮结果。表中 auto vs queued 衡量同一版本的路径差异。QEMU 的宿主机调度和 CPU 限额会影响尾部样本，需要结合目标硬件上的多轮数据判断。
 
+### 空闲副核、预算与宿主机观测
+
+QEMU virt 上，主核继续按原频率推进系统时间、超时和周期预算。只有确认没有就绪工作、没有待处理调度请求的空闲副核才延长下一次本地定时器间隔，取原间隔的 8 倍与 8 毫秒中的较小值。IPI 仍可立即唤醒目标核。退出空闲定时器路径时，先恢复正常抢占周期，再处理调度。其他平台默认沿用原来的定时器重装方式。若唤醒 IPI 丢失，延长间隔可能增加等待下一次时钟检查的时间。
+
+有预算出借时，服务线程进入需要全局锁的系统调用会暂时冻结捐赠计时，获取锁后恢复。普通 CPU 利用率继续累计。主核在等待期间结算预算也使用冻结的计时值。虚拟机在用户代码中被宿主机抢占仍可能消耗来宾观察到的执行时间。
+
+在 Linux 上可用同一份 AArch64 basic 根文件系统、相同页大小和核数，对比两份 16 KiB 内核。分别运行以下命令，避免多个模拟器同时争用宿主机 CPU。
+
+```sh
+python3 porting.qemu/test_ipc_router.py --bench-runs 7 --host-stats --kernel /tmp/before.img > /tmp/before.log 2>&1
+python3 porting.qemu/test_ipc_router.py --bench-runs 7 --host-stats > /tmp/after.log 2>&1
+python3 porting.qemu/analyze_ipc_tail.py /tmp/before.log --host --stages
+python3 porting.qemu/analyze_ipc_tail.py /tmp/after.log --host --stages
+```
+
+观测脚本按串口输出划分每组窗口，包含预热与输出开销，轮询间隔约 10 毫秒。wall 表示宿主机经过时间。cpuN_run 和 cpuN_wait 来自 QEMU 虚拟 CPU 线程的 Linux schedstat，分别表示实际执行时间和可运行但未得到调度的时间。nr_throttled 和 throttled_usec 来自脚本可见的 cgroup v2 cpu.stat，可能包含同组其他进程。时间单位均为微秒。时间窗重叠或计数器不可读时，分析工具显示短横线。各核等待和限流时间可以重叠，不能从单次请求延迟中直接扣除。比较各组时应同时保留限流和未限流样本。
+
 下一章：沿着 `sdfsd` 的路径往下看——SD 卡与文件系统是怎么实现的。

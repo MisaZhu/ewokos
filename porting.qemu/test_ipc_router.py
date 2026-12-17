@@ -1,6 +1,7 @@
 """Run IPC guest tests on an isolated copy of a built AArch64 basic rootfs."""
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -49,15 +50,65 @@ def image(work, cores, bench_runs=0):
     return img
 
 
-def run(work, page, cores, bench_runs=0):
+def host_snapshot(pid):
+    """Linux cgroup totals and QEMU vCPU runnable delays, in microseconds."""
+    result = {"wall": time.monotonic_ns() // 1000}
+    try:
+        stats = Path("/sys/fs/cgroup/cpu.stat").read_text()
+        for key, val in (line.split() for line in stats.splitlines()):
+            if key in ("nr_throttled", "throttled_usec"):
+                result[key] = int(val)
+    except OSError:
+        pass
+    for task in Path(f"/proc/{pid}/task").glob("*"):
+        try:
+            match = re.fullmatch(r"CPU (\d+)/(?:TCG|KVM)", task.joinpath("comm").read_text().strip())
+            if match:
+                run, wait, _ = map(int, task.joinpath("schedstat").read_text().split())
+                result[f"cpu{match[1]}_run"] = run // 1000
+                result[f"cpu{match[1]}_wait"] = wait // 1000
+        except (OSError, ValueError):
+            continue
+    return result
+
+
+def host_windows(log, pid, state):
+    """Only compare distinct observations. Never invent zero-width samples."""
+    offset = log.rfind("\n") + 1
+    lines = log[state["offset"]:offset].splitlines()
+    state["offset"] = offset
+    marks = [m[1] for line in lines
+             if (m := re.match(r"fastbench: (serving core=[01]|(?:same|cross) (?:queued|auto))", line))]
+    if not marks:
+        return
+    end = host_snapshot(pid)
+    for mark in marks:
+        if mark.startswith("serving"):
+            if mark.endswith("0"):
+                state["run"] += 1
+        else:
+            begin = state.get("start")
+            label = f"host: run={state['run']} {mark}"
+            if len(marks) == 1 and begin and end["wall"] > begin["wall"]:
+                values = " ".join(f"{k}={v-begin[k]}" for k, v in end.items() if k in begin)
+                state["rows"].append(f"{label} {values}")
+            else:
+                state["rows"].append(f"{label} unresolved")
+        state["start"] = end
+
+
+def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None):
+    host = {"run": 0, "offset": 0, "rows": []}
     img = image(work, cores, bench_runs)
     log = work / "console.log"
     # virt's interrupt controller expects four CPUs even with one guest core.
     command = ["qemu-system-aarch64", "-M", "virt,highmem=on,gic-version=3,accel=tcg",
                "-cpu", "cortex-a72" if page == "64k" else "max", "-m", "1024",
                "-smp", "4", "-serial", "stdio", "-display", "none", "-nic", "none",
-               "-kernel", PORT / "kernel/kernel8.img", "-drive",
+               "-kernel", kernel or PORT / "kernel/kernel8.img", "-drive",
                f"file={img},format=raw,id=blk0,if=none", "-device", "virtio-blk-device,drive=blk0"]
+    if host_stats:
+        command.extend(["-name", "ewok,debug-threads=on"])
     with log.open("w") as stream:
         proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream,
                                 stderr=subprocess.STDOUT)
@@ -65,9 +116,11 @@ def run(work, page, cores, bench_runs=0):
             deadline = time.monotonic() + 180
             while time.monotonic() < deadline:
                 text = log.read_text(errors="replace")
+                if host_stats and "fastbench:" in text:
+                    host_windows(text, proc.pid, host)
                 if any(x in text for x in ("login:", "abort!!", "FAIL")) or proc.poll() is not None:
                     break
-                time.sleep(0.3)
+                time.sleep(0.01 if host_stats else 0.3)
         finally:
             proc.terminate()
             try:
@@ -76,6 +129,9 @@ def run(work, page, cores, bench_runs=0):
                 proc.kill()
                 proc.wait()
     print(text, flush=True)
+    if host_stats:
+        print("host: wall, cpuN_run, cpuN_wait and throttled_usec in us")
+        print(*host["rows"], sep="\n", flush=True)
     expected = ["fastbench: scheduling PASS", "fastbench: PASS", "servicecheck: PASS", "ipcstress: frames PASS", "ipcstress: selective PASS", "ipcstress: MPMC PASS", "ipcstress: PASS",
                 "ipcperf: bytes=8192 n=100", "audit_errors=0",
                 "unixsocktest: resize PASS", "unixsocktest: ring PASS",
@@ -88,21 +144,28 @@ def run(work, page, cores, bench_runs=0):
     expected.append("fastbench: adaptive PASS")
     if cores > 1:
         expected.append("fastbench: batch PASS")
+    if "FAIL" in text or "abort!!" in text:
+        raise RuntimeError(f"guest failure ({page}, {cores} cores), see console above")
     if bench_runs:
         expected = ["ipcstat: core=0 stage=match", "login:"]
         if text.splitlines().count("fastbench: PASS") != bench_runs:
             raise RuntimeError(f"incomplete fastbench series ({page}, {cores} cores)")
     core_line = "kernel: start cores ... " + " ".join(map(str, range(cores)))
-    if (core_line not in text.splitlines() or "FAIL" in text or "abort!!" in text
+    if (core_line not in text.splitlines()
             or not all(key in text for key in expected)):
         raise RuntimeError(f"IPC regression failed ({page}, {cores} cores)")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--matrix", action="store_true", help="rebuild kernels for 4/16/64 KiB pages")
+    build = parser.add_mutually_exclusive_group()
+    build.add_argument("--kernel", type=Path,
+                       help="boot a saved 16 KiB AArch64 image for a four-core comparison")
+    build.add_argument("--matrix", action="store_true", help="rebuild kernels for 4/16/64 KiB pages")
     parser.add_argument("--bench-runs", type=int, choices=range(1, 9),
                         help="run only repeated fastbench and ipcstat in each guest")
+    parser.add_argument("--host-stats", action="store_true",
+                        help="sample Linux vCPU run/wait and cgroup throttling at benchmark boundaries")
     args = parser.parse_args()
     subprocess.run(["make", "-C", SOCKET, "ARCH=aarch64", "HW=virt",
                     "aarch64/unixsocktest", "aarch64/servicecheck"], check=True)
@@ -115,7 +178,7 @@ def main():
                             "PAGE_SIZE=" + page], check=True, stdout=subprocess.DEVNULL)
             previous = page
         with tempfile.TemporaryDirectory(prefix="ewok-ipc-") as name:
-            run(Path(name), page, cores, args.bench_runs)
+            run(Path(name), page, cores, args.bench_runs, args.host_stats, args.kernel)
 
 
 if __name__ == "__main__":

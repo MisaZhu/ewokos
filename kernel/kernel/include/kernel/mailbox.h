@@ -14,6 +14,7 @@ static inline uint64_t mailbox_clock(void) {
 }
 ipc_core_stats_t* mailbox_core(unsigned core);
 void mailbox_trace(unsigned core, unsigned stage, uint64_t start, uint64_t end);
+bool mailbox_budget_active(void);
 void mailbox_tick(uint64_t now);
 void mailbox_cleanup(proc_t* task, bool whole_space);
 #endif

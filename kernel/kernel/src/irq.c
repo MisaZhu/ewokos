@@ -145,6 +145,13 @@ __attribute__((weak)) bool irq_local_timer_supported(void) {
     return false;
 }
 
+__attribute__((weak)) void irq_idle_timer_ack(void) {
+    arch_irq_timer_ack();
+}
+
+__attribute__((weak)) void irq_idle_timer_restore(void) {
+}
+
 static inline void _irq_handler(uint32_t cid, context_t* ctx, uint32_t irq_raw) {
     uint32_t irq = irq_get_unified_arch(irq_raw);
 
@@ -196,9 +203,10 @@ inline void irq_handler(context_t* ctx) {
             !_cpu_cores[cid].need_resched) {
         /* The idle CPU had no runnable work. A subsequent enqueue sets
          * need_resched and sends an IPI. Never clear that edge here. */
-        arch_irq_timer_ack();
+        irq_idle_timer_ack();
         irq_eoi_arch(raw);
     } else {
+        if(cid) irq_idle_timer_restore();
         kernel_lock();
         _irq_handler(cid, ctx, local ? raw : arch_irq_raw(ctx));
         kernel_unlock();
