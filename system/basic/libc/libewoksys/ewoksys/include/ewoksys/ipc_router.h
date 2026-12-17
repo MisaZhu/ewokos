@@ -51,8 +51,20 @@ int ipc_router_service(int pid, int fd, ipc_service_t* out);
 ipc_route_t ipc_router_select(const ipc_io_request_t* request);
 void ipc_router_stats(ipc_route_stats_t* out);
 void ipc_router_sample(const ipc_io_request_t* request, ipc_route_t route, int result);
+void ipc_router_measure(ipc_route_t route, int result, int fallback, unsigned us);
 void ipc_router_record(ipc_route_t route, int result, int fallback);
 int ipc_router_threshold(uint32_t bytes);
+/* Begin and finish must run on the same task. Once accepted the caller
+ * owns a live ticket and may not replay the request on another transport. */
+typedef struct {
+    ipc_packet_t packet;
+    ipc_route_t route;
+    uint64_t start;
+} ipc_io_pending_t;
+int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset, void* data,
+        ipc_io_request_t* request, ipc_io_pending_t* pending);
+int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* request,
+        fsinfo_t* info, void* data);
 /* Returns 1 when a packet was submitted (including an indeterminate result),
  * 0 only when the legacy backend can safely execute. */
 int ipc_router_io(int pid, int fd, fsinfo_t* info, off_t offset,

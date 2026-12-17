@@ -112,6 +112,7 @@ void  vfs_init(void) {
 
 void  vfs_on_fork(void) {
     px_aio_child();
+    px_cost_child();
     /* After fork the child inherits _pipe_shm[] pointers via COW but the
      * shared memory pages are not mapped in the child's page table.
      * Clear all entries so get_pipe_shm() will re-map via shmat() lazily. */
@@ -612,6 +613,7 @@ static int read_pipe(int fd, void* buf, uint32_t size, bool block) {
              */
             if(was_writable <= 0 && shm_pipe_writable(ring) > 0)
                 pipe_edge_notify(fd, file, ring, VFS_EVT_WR);
+            px_event();
             /* Consume the writer's block registration (if any) and wake
              * it exactly once. Exchange guarantees the stamp cannot
              * survive to fire a second, stale wake. */
@@ -672,6 +674,7 @@ static int write_pipe(int fd, const void* buf, uint32_t size, bool block) {
              */
             if(was_readable <= 0 && shm_pipe_readable(ring) > 0)
                 pipe_edge_notify(fd, file, ring, VFS_EVT_RD);
+            px_event();
             /* Consume the reader's block registration (if any) — see
              * read_pipe() for why this must be exchange, not load. */
             int32_t rpid = __atomic_exchange_n(&ring->reader_pid, 0,

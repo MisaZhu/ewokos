@@ -249,6 +249,15 @@ void ipc_router_record(ipc_route_t route, int result, int fallback) {
         ADD(s->fallback, 1);
 }
 
+void ipc_router_measure(ipc_route_t route, int result, int fallback, unsigned us) {
+    ipc_router_record(route, result, fallback);
+    if(!us || (unsigned)route >= IPC_ROUTE_COUNT) return;
+    ipc_route_stats_t* s = &counters[route];
+    unsigned prev = __atomic_load_n(&s->average_us, __ATOMIC_RELAXED);
+    __atomic_store_n(&s->average_us, prev ? prev - prev/8 + us/8 : us, __ATOMIC_RELAXED);
+    ADD(s->samples, 1);
+}
+
 void ipc_router_stats(ipc_route_stats_t* out) {
     if(!out)
         return;
@@ -260,8 +269,8 @@ void ipc_router_stats(ipc_route_stats_t* out) {
     }
 }
 
-int ipc_router_io(int pid, int fd, fsinfo_t* info, off_t offset,
-        void* data, ipc_io_request_t* q, int* result) {
+int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
+        void* data, ipc_io_request_t* q, ipc_io_pending_t* pending) {
     ipc_service_t service;
     ipc_buffer_t b = {0};
     if(!data || !q->size || q->dma || q->size > IPC_BUFFER_MAX_SIZE)
@@ -278,56 +287,70 @@ int ipc_router_io(int pid, int fd, fsinfo_t* info, off_t offset,
     ipc_route_t route = adaptive(q, ipc_router_select(q));
     if(route != IPC_ROUTE_INLINE && route != IPC_ROUTE_BORROW)
         return 0;
-    ipc_packet_t pkt = {0};
+    ipc_packet_t* pkt = &pending->packet;
+    memset(pending, 0, sizeof(*pending));
+    pending->route = route;
     ipc_io_header_t h = {.fd = fd, .size = q->size, .offset = offset};
     if(info)
         h.info = *info;
-    pkt.env.msg.opcode = q->operation;
-    pkt.length = sizeof(h);
-    memcpy(pkt.data, &h, sizeof(h));
+    pkt->env.msg.opcode = q->operation;
+    pkt->length = sizeof(h);
+    memcpy(pkt->data, &h, sizeof(h));
     if(route == IPC_ROUTE_BORROW) {
-        pkt.handle = b.handle;
-        pkt.rights = q->operation == IPC_IO_WRITE ? IPC_BUFFER_READ : IPC_BUFFER_RW;
+        pkt->handle = b.handle;
+        pkt->rights = q->operation == IPC_IO_WRITE ? IPC_BUFFER_READ : IPC_BUFFER_RW;
     }
     else if(q->operation == IPC_IO_WRITE) {
-        memcpy(pkt.data + sizeof(h), data, q->size);
-        pkt.length += q->size;
+        memcpy(pkt->data + sizeof(h), data, q->size);
+        pkt->length += q->size;
     }
-    uint64_t start = 0, end;
-    kernel_tic_nsec(&start);
-    if(ipc_packet_submit(service.conn, &pkt)) {
+    kernel_tic_nsec(&pending->start);
+    if(ipc_packet_submit(service.conn, pkt)) {
         q->started = 0;
         ADD(counters[route].fallback, 1);
         return 0;
     }
+    return 1;
+}
+
+int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
+        fsinfo_t* info, void* data) {
+    ipc_packet_t* pkt = &pending->packet;
+    ipc_route_t route = pending->route;
+    ipc_io_header_t h;
+    int result;
     /* No replay beyond this point, even on close or malformed replies. */
-    *result = -1;
-    int rc = ipc_packet_wait(&pkt);
-    if(rc || pkt.length < sizeof(h) || pkt.result > (int)q->size)
+    result = -1;
+    int rc = ipc_packet_wait(pkt);
+    if(rc || pkt->length < sizeof(h) || pkt->result > (int)q->size)
         errno = EIO;
     else {
-        memcpy(&h, pkt.data, sizeof(h));
-        if(pkt.result > 0 && route == IPC_ROUTE_INLINE && q->operation != IPC_IO_WRITE &&
-                pkt.length - sizeof(h) < (unsigned)pkt.result)
+        memcpy(&h, pkt->data, sizeof(h));
+        if(pkt->result > 0 && route == IPC_ROUTE_INLINE && q->operation != IPC_IO_WRITE &&
+                pkt->length - sizeof(h) < (unsigned)pkt->result)
             errno = EIO;
         else {
             if(q->operation == IPC_IO_WRITE && info)
                 *info = h.info;
-            if(pkt.result > 0 && route == IPC_ROUTE_INLINE && q->operation != IPC_IO_WRITE)
-                memcpy(data, pkt.data + sizeof(h), pkt.result);
-            *result = pkt.result;
-            if(*result < 0)
-                errno = *result == VFS_ERR_RETRY ? EAGAIN : h.error;
+            if(pkt->result > 0 && route == IPC_ROUTE_INLINE && q->operation != IPC_IO_WRITE)
+                memcpy(data, pkt->data + sizeof(h), pkt->result);
+            result = pkt->result;
+            if(result < 0)
+                errno = result == VFS_ERR_RETRY ? EAGAIN : h.error;
         }
     }
-    if(start && !kernel_tic_nsec(&end) && end >= start) {
-        ipc_route_stats_t* s = &counters[route];
-        uint32_t prev = __atomic_load_n(&s->average_us, __ATOMIC_RELAXED);
-        uint32_t us = (end - start) / 1000;
-        __atomic_store_n(&s->average_us, prev ? prev - prev/8 + us/8 : us, __ATOMIC_RELAXED);
-        ADD(s->samples, 1);
-    }
-    ipc_router_sample(q, route, *result);
-    ipc_router_record(route, *result, 0);
+    uint64_t end, start = pending->start;
+    unsigned us = start && !kernel_tic_nsec(&end) && end >= start ? (end-start+999)/1000 : 0;
+    ipc_router_sample(q, route, result);
+    ipc_router_measure(route, result, 0, us);
+    return result;
+}
+
+int ipc_router_io(int pid, int fd, fsinfo_t* info, off_t offset,
+        void* data, ipc_io_request_t* q, int* result) {
+    ipc_io_pending_t pending;
+    if(!ipc_router_begin(pid, fd, info, offset, data, q, &pending))
+        return 0;
+    *result = ipc_router_finish(&pending, q, info, data);
     return 1;
 }

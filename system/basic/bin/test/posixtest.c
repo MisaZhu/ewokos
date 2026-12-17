@@ -1,3 +1,5 @@
+#include <ewoksys/ipc_buffer.h>
+#include <ewoksys/ipc_router.h>
 #include <ewoksys/ipc_msg.h>
 #include <aio.h>
 #include <mqueue.h>
@@ -17,7 +19,74 @@ static void on_message(union sigval v) {
     __atomic_store_n(&notified, v.sival_int, __ATOMIC_RELEASE);
 }
 
+static int transport(void) {
+    static char data[8192], copy[8192];
+    struct mq_attr a = {.mq_maxmsg=3, .mq_msgsize=sizeof(data)};
+    mqd_t q = mq_open("/transport", O_CREAT|O_EXCL|O_RDWR, 0600, &a);
+    CHECK(q >= 0 && !mq_unlink("/transport"));
+    ipc_route_stats_t before[IPC_ROUTE_COUNT], after[IPC_ROUTE_COUNT];
+    ipc_router_stats(before);
+    for(int i=0; i<12; i++) {
+        memset(data, i+1, sizeof(data));
+        CHECK(!mq_send(q, data, sizeof(data), 2));
+        data[0] = 0;
+        CHECK(!mq_send(q, "x", 1, 3));
+        CHECK(mq_receive(q, copy, sizeof(copy), NULL) == 1 && copy[0] == 'x');
+        CHECK(mq_receive(q, copy, sizeof(copy), NULL) == sizeof(copy));
+        data[0] = i+1;
+        CHECK(!memcmp(data, copy, sizeof(data)));
+    }
+    ipc_router_stats(after);
+    CHECK(after[IPC_ROUTE_INLINE].calls >= before[IPC_ROUTE_INLINE].calls+24);
+    CHECK(after[IPC_ROUTE_SHM].samples >= before[IPC_ROUTE_SHM].samples+4);
+    CHECK(after[IPC_ROUTE_PROTO].samples >= before[IPC_ROUTE_PROTO].samples+4);
+    printf("posixtest: adaptive copy=%u us shm=%u us\n",
+           after[IPC_ROUTE_PROTO].average_us, after[IPC_ROUTE_SHM].average_us);
+    ipc_buffer_t buf, taken;
+    CHECK(!ipc_buffer_alloc(6001, &buf));
+    memset(buf.addr, 0x5a, buf.size);
+    CHECK(ipc_mq_move(q, buf.handle, buf.size-1, 4) < 0 && errno == EINVAL);
+    CHECK(!ipc_buffer_info(buf.handle, &taken) && taken.addr == buf.addr);
+    CHECK(!ipc_mq_move(q, buf.handle, buf.size, 4));
+    CHECK(ipc_buffer_info(buf.handle, &taken) == IPC_MSG_CLOSED);
+    int f[2], status;
+    CHECK(!pipe(f));
+    /* Hold the parent until the child has taken the message. */
+    int gate[2];
+    CHECK(!pipe(gate));
+    int child = fork();
+    CHECK(child >= 0);
+    if(!child) {
+        unsigned priority;
+        CHECK(!ipc_mq_take(q, &taken, &priority) && priority == 4);
+        CHECK(taken.size == 6001 && taken.handle != buf.handle);
+        unsigned char* p = taken.addr;
+        for(unsigned i=0; i<taken.capacity; i++)
+            CHECK(p[i] == (i < taken.size ? 0x5a : 0));
+        CHECK(!ipc_buffer_free(taken.handle));
+        CHECK(write(gate[1], "g", 1) == 1);
+        usleep(30000);
+        exit(write(f[1], "!", 1) != 1);
+    }
+    CHECK(read(gate[0], copy, 1) == 1);
+    close(gate[0]);
+    close(gate[1]);
+    ipc_source_t set[] = {
+        {.type=IPC_SOURCE_FD, .source.fd=f[0], .events=POLLIN},
+        {.type=IPC_SOURCE_QUEUE, .source.queue=q, .events=POLLIN}
+    };
+    uint64_t start = px_now();
+    CHECK(ipc_wait_sources(set, 2, 5000) == 1 && set[0].revents == POLLIN);
+    CHECK(px_now()-start < 4000000 && read(f[0], copy, 1) == 1 && copy[0] == '!');
+    CHECK(waitpid(child, &status, 0) >= 0 && WEXITSTATUS(status) == 0);
+    close(f[0]);
+    close(f[1]);
+    CHECK(!mq_close(q));
+    return 0;
+}
+
 int main(void) {
+    CHECK(!transport());
     struct mq_attr a = {.mq_maxmsg=3, .mq_msgsize=16}, old;
     char buf[16];
     unsigned priority;
@@ -89,7 +158,10 @@ int main(void) {
     second.aio_offset = 2;
     second.aio_buf = buf+2;
     struct aiocb* list[] = {&cb, &second};
+    unsigned submitted = ipc_aio_ticket_count();
     CHECK(!lio_listio(LIO_WAIT, list, 2, NULL));
+    CHECK(ipc_aio_ticket_count() == submitted+2);
+    printf("posixtest: native tickets PASS\n");
     CHECK(aio_return(&cb) == 2 && aio_return(&second) == 2 && !memcmp(buf, "abcd", 4));
     CHECK(lseek(fd, 0, SEEK_CUR) == 0);
     CHECK(!aio_read(&cb));

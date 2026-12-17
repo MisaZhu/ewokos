@@ -1,3 +1,4 @@
+#include <ewoksys/posix_ipc.h>
 /*
  * waitq.c - wait queues and node event wakeup.
  */
@@ -167,6 +168,7 @@ void do_node_wakeup(vfs_node_t* node, int events) {
         return;
 
     node->events |= events;
+    px_event();
 
     queue_t* qr = NULL, *qw = NULL;
     if((events & VFS_EVT_RD) != 0 ||

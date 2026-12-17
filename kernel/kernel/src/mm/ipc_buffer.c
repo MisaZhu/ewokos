@@ -1,3 +1,4 @@
+#include <kernel/posix_ipc.h>
 #include <mm/ipc_buffer.h>
 #include <mm/kalloc.h>
 #include <mm/kmalloc.h>
@@ -30,6 +31,7 @@ static ipc_mem_t last_id;
 bool ipc_buffer_overlaps(const proc_space_t* space, ewokos_addr_t start, ewokos_addr_t end) {
     if(start >= DL_WINDOW_END || end <= DL_WINDOW_BASE)
         return false;
+    if(px_overlaps(space, start, end)) return true;
     for(const object_t* o = space->ipc_buffers; o; o = o->next) {
         /* Keep the complete VA reservation even between unmap and remap. */
         if(start < o->base + ALIGN_UP(o->size, DL_WINDOW_SLOT) && end > o->base)
@@ -350,4 +352,88 @@ int ipc_loan_end(object_t** loan) {
         o->map_refs = 0;
     }
     return rc;
+}
+
+/* Transport-owned pages carry no user handle until explicitly acquired. */
+object_t* ipc_shared_new(unsigned size) {
+    unsigned bytes = ALIGN_UP(size, PAGE_SIZE);
+    if(!size || size > IPC_BUFFER_MAX_SIZE || get_free_mem_size() < bytes + 8*PAGE_SIZE)
+        return NULL;
+    object_t* o = kmalloc(sizeof(*o) + bytes/PAGE_SIZE * sizeof(void*));
+    if(!o) return NULL;
+    memset(o, 0, sizeof(*o));
+    o->size = size;
+    while(o->pages < bytes/PAGE_SIZE) {
+        void* page = kalloc_page();
+        if(!page) {
+            destroy(NULL, o);
+            return NULL;
+        }
+        memset(page, 0, PAGE_SIZE);
+        o->backing[o->pages++] = page;
+    }
+    return o;
+}
+
+void ipc_shared_free(object_t* o) {
+    destroy(NULL, o);
+}
+
+ewokos_addr_t ipc_shared_map(object_t* o, proc_space_t* space, unsigned rights) {
+    ewokos_addr_t base = dl_window_find(space, o->size);
+    return base && !map_view(space, o, base, rights) ? base : 0;
+}
+
+void ipc_shared_unmap(object_t* o, proc_space_t* space, ewokos_addr_t base) {
+    unmap_view(space, base, o->pages);
+}
+
+/* Reserve the queue entry before revoking the sender. No fallible operation
+ * may follow a successful detach. Never export padding from the old owner. */
+object_t* ipc_shared_detach(proc_space_t* space, ipc_mem_t handle,
+        unsigned size, ewokos_addr_t arg, unsigned arg_size) {
+    object_t** link = &space->ipc_buffers;
+    while(*link && (*link)->handle != handle) link = &(*link)->next;
+    object_t* o = *link;
+    if(!o || o->owner || o->map_refs != 1 || o->rights != IPC_BUFFER_RW ||
+            size != o->size || (arg < o->base + o->pages*PAGE_SIZE && arg+arg_size > o->base))
+        return NULL;
+    revoke(space, o, o->pages);
+    *link = o->next;
+    o->next = NULL;
+    unsigned used = size % PAGE_SIZE;
+    if(used) memset((char*)o->backing[o->pages-1]+used, 0, PAGE_SIZE-used);
+    return o;
+}
+
+int ipc_shared_adopt(object_t* o, proc_space_t* space, ipc_buffer_t* info) {
+    if(check_quota(space, o->pages*PAGE_SIZE)) return IPC_MSG_LIMIT;
+    ewokos_addr_t base = ipc_shared_map(o, space, IPC_BUFFER_RW);
+    if(!base) return IPC_MSG_NOMEM;
+    o->next = space->ipc_buffers;
+    space->ipc_buffers = o;
+    o->base = base;
+    o->handle = ++last_id;
+    o->map_refs = 1;
+    o->rights = IPC_BUFFER_RW;
+    *info = (ipc_buffer_t){.handle=o->handle, .addr=(void*)base,
+        .capacity=o->pages*PAGE_SIZE, .size=o->size, .map_refs=1, .rights=o->rights};
+    return 0;
+}
+
+/* POSIX caller buffers need a copy. Use permanent kernel aliases of the
+ * very same pages, avoiding TLB invalidation on each read or write. */
+void ipc_shared_io(object_t* o, unsigned pos, void* data, unsigned n, bool writing) {
+    while(n) {
+        unsigned part = o->size - pos;
+        if(part > n) part = n;
+        unsigned off = pos % PAGE_SIZE;
+        if(part > PAGE_SIZE-off) part = PAGE_SIZE-off;
+        void* ptr = (char*)o->backing[pos/PAGE_SIZE]+off;
+        if(writing) memcpy(ptr, data, part);
+        else memcpy(data, ptr, part);
+        data = (char*)data + part;
+        pos = (pos + part) % o->size;
+        n -= part;
+    }
 }

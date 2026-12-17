@@ -1,3 +1,5 @@
+#include <ewoksys/posix_ipc.h>
+#include <ewoksys/ipc_router.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/select.h>
@@ -11,7 +13,45 @@
 
 #define CHECK(e) do { if(!(e)) { printf("unixsocktest: FAIL %d errno=%d %s\n", __LINE__, errno, #e); return 1; } } while(0)
 
+static int ring_test(void) {
+    int f[2];
+    static unsigned char data[24576], out[16384];
+    for(unsigned i=0; i<sizeof(data); i++) data[i] = i%251;
+    CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, f));
+    ipc_route_stats_t before[IPC_ROUTE_COUNT], after[IPC_ROUTE_COUNT];
+    ipc_router_stats(before);
+    CHECK(write(f[0], data, 12000) == 12000);
+    CHECK(read(f[1], out, 8000) == 8000 && !memcmp(out, data, 8000));
+    CHECK(write(f[0], data+12000, 12576) == 12384);
+    CHECK(send(f[0], data, 1, MSG_DONTWAIT) < 0 && errno == EAGAIN);
+    CHECK(recv(f[1], out, sizeof(out), MSG_PEEK) == sizeof(out));
+    CHECK(!memcmp(out, data+8000, sizeof(out)));
+    CHECK(read(f[1], out, sizeof(out)) == sizeof(out));
+    CHECK(!memcmp(out, data+8000, sizeof(out)));
+    ipc_router_stats(after);
+    CHECK(after[IPC_ROUTE_RING].calls >= before[IPC_ROUTE_RING].calls+5);
+    CHECK(write(f[0], "s", 1) == 1 && read(f[1], out, 1) == 1 && out[0] == 's');
+    int child = fork(), status;
+    CHECK(child >= 0);
+    if(!child) {
+        close(f[1]);
+        exit(write(f[0], data, 8192) != 8192);
+    }
+    close(f[0]);
+    const void* view;
+    CHECK(ipc_stream_view(f[1], &view) == 8192 && !memcmp(view, data, 8192));
+    CHECK(ipc_stream_consume(f[1], view, 8193) == -1 && errno == EINVAL);
+    CHECK(!ipc_stream_consume(f[1], view, 2000));
+    CHECK(ipc_stream_view(f[1], &view) == 6192 && !memcmp(view, data+2000, 6192));
+    CHECK(!ipc_stream_consume(f[1], view, 6192));
+    CHECK(waitpid(child, &status, 0) >= 0 && WEXITSTATUS(status) == 0);
+    close(f[1]);
+    printf("unixsocktest: ring PASS\n");
+    return 0;
+}
+
 int main(void) {
+    CHECK(!ring_test());
     int f[2], status;
     char b[16];
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, f));

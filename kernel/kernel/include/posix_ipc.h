@@ -7,11 +7,13 @@
 #define PX_MAXMSG 64
 #define PX_MSGSIZE 8192
 #define PX_PRIO 32768
+#define PX_STREAM_BYTES 16384u
+enum { PX_COPY, PX_SHARED, PX_RING };
 enum {
     PX_OPEN, PX_UNLINK, PX_CLOSE, PX_ATTR, PX_SETATTR, PX_SEND, PX_RECV,
     PX_POLL, PX_DUP, PX_SOCKET, PX_PAIR, PX_BIND, PX_LISTEN, PX_CONNECT,
     PX_ACCEPT, PX_SHUT, PX_NAME_LOCAL, PX_NAME_PEER, PX_ARM, PX_DISARM,
-    PX_NOTIFIED, PX_PULSE, PX_CHECK
+    PX_NOTIFIED, PX_PULSE, PX_CHECK, PX_MOVE, PX_TAKE, PX_VIEW, PX_CONSUME
 };
 enum {
     PX_BAD = 101, PX_INVAL, PX_LIMIT, PX_MEMORY, PX_EXISTS, PX_MISSING,
@@ -24,7 +26,9 @@ enum {
     PX_HUP = 4, PX_ERROR = 8
 };
 typedef struct {
-    int32_t handle, other;
+    int32_t handle;
+    /* SEND/RECV reuse the otherwise unused second descriptor word. */
+    __extension__ union { int32_t other; uint32_t route; };
     uint32_t flags, mode, size, count, length, priority;
     ewokos_addr_t data;
     char name[PX_NAME];

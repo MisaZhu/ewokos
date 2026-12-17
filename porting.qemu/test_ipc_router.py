@@ -68,7 +68,9 @@ def run(work, page, cores):
                 proc.kill()
                 proc.wait()
     print(text, flush=True)
-    expected = ["unixsocktest: PASS", "posixtest: PASS", "routecheck: writes PASS", "routecheck: PASS", "ipcbench: PASS",
+    expected = ["unixsocktest: ring PASS", "unixsocktest: PASS", "posixtest: adaptive",
+                "posixtest: native tickets PASS", "posixtest: PASS",
+                "routecheck: writes PASS", "routecheck: PASS", "ipcbench: PASS",
                 "ipcstat: packets since boot", "msgtest: PASS", "lendtest: PASS",
                 "movetest: PASS", "buftest: byte quota PASS", "login:",
                 f"buftest: PASS ({int(page[:-1])*1024}-byte pages)"]

@@ -1,3 +1,5 @@
+#include <ewoksys/ipc_router.h>
+#include <ewoksys/vfs.h>
 #include <aio.h>
 #include <ewoksys/posix_ipc.h>
 #include <errno.h>
@@ -7,7 +9,7 @@
 #include <stdlib.h>
 
 #define JOBS 32
-enum { QUEUED, RUNNING, DONE, FLUSH };
+enum { QUEUED, AIO_RUNNING, DONE, FLUSH };
 typedef struct {
     struct aiocb* cb;
     unsigned state, op;
@@ -19,11 +21,17 @@ static job_t jobs[JOBS];
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t sequence;
 static int active;
+static unsigned accepted;
+
+unsigned ipc_aio_ticket_count(void) {
+    return __atomic_load_n(&accepted, __ATOMIC_RELAXED);
+}
 
 void px_aio_child(void) {
     lock = PTHREAD_MUTEX_INITIALIZER;
     memset(jobs, 0, sizeof(jobs));
     active = 0;
+    accepted = 0;
 }
 
 static job_t* find_job(const struct aiocb* cb) {
@@ -41,8 +49,7 @@ static void* callback(void* arg) {
 }
 
 static void notify(struct sigevent event) {
-    px_req_t q = {0};
-    px_call(PX_PULSE, &q, NULL);
+    px_event();
     if(event.sigev_notify == SIGEV_THREAD) {
         struct sigevent* copy = malloc(sizeof(*copy));
         pthread_t t;
@@ -58,22 +65,96 @@ static void notify(struct sigevent event) {
     }
 }
 
+typedef struct {
+    job_t* job;
+    fsinfo_t info;
+    ipc_io_request_t request;
+    ipc_io_pending_t pending;
+} flight_t;
+
+static void complete(job_t* j, ssize_t result) {
+    int error = result < 0 ? (errno ? errno : EIO) : 0;
+    struct sigevent event = j->cb->aio_sigevent;
+    pthread_mutex_lock(&lock);
+    j->result = result;
+    j->error = error;
+    j->state = DONE;
+    pthread_mutex_unlock(&lock);
+    notify(event);
+}
+
+static flight_t* launch(job_t* j) {
+    struct aiocb* cb = j->cb;
+    int fd = cb->aio_fildes;
+    if(j->op == FLUSH || px_local(fd)) return NULL;
+    flight_t* f = calloc(1, sizeof(*f));
+    if(!f) return NULL;
+    f->job = j;
+    f->request = (ipc_io_request_t){.fd=fd, .size=cb->aio_nbytes,
+        .operation=j->op == LIO_READ ? IPC_IO_READ : IPC_IO_WRITE};
+    int flags = vfs_get_flags(fd);
+    if(flags >= 0 && !(flags & O_APPEND) &&
+            (flags & O_ACCMODE) != (j->op == LIO_READ ? O_WRONLY : O_RDONLY) &&
+            !vfs_get_by_fd(fd, &f->info) && FS_IS_TYPE(f->info.type, FS_TYPE_FILE) &&
+            ipc_router_begin(f->info.mount_pid, fd, &f->info, cb->aio_offset,
+                    (void*)cb->aio_buf, &f->request, &f->pending))
+        return f;
+    free(f);
+    return NULL;
+}
+
+static void collect(flight_t* f) {
+    job_t* j = f->job;
+    int result = ipc_router_finish(&f->pending, &f->request, &f->info, (void*)j->cb->aio_buf);
+    if(result > 0 && j->op == LIO_WRITE && vfs_sync(&f->info, false))
+        result = px_fail(EIO);
+    free(f);
+    complete(j, result);
+}
+
+/* One ticket owner multiplexes reads. Writes and flushes form FIFO
+ * barriers. A rejected submission alone may use the synchronous path. */
 static void* worker(void* unused) {
     (void)unused;
+    flight_t* live[IPC_TICKET_MAX];
+    unsigned count = 0;
     for(;;) {
+        uint32_t epoch;
+        int sampled = !px_epoch(&epoch);
         pthread_mutex_lock(&lock);
         job_t* j = NULL;
         for(int i=0; i<JOBS; i++)
             if(jobs[i].cb && jobs[i].state == QUEUED && (!j || jobs[i].sequence < j->sequence))
                 j = &jobs[i];
-        if(!j) {
+        if(!j && !count) {
             active = 0;
             pthread_mutex_unlock(&lock);
             return NULL;
         }
-        j->state = RUNNING;
+        if(count && (!j || j->op != LIO_READ || count == IPC_TICKET_MAX)) {
+            int admit = !j && count < IPC_TICKET_MAX;
+            pthread_mutex_unlock(&lock);
+            ipc_waitset_t set = {.count=count, .deadline=admit && sampled ? 1 : 0};
+            for(unsigned i=0; i<count; i++)
+                set.tickets[i] = live[i]->pending.packet.env.reply;
+            int ready = ipc_wait_any(&set);
+            if(ready == IPC_MSG_TIMEOUT && !px_sleep(epoch, 0))
+                continue;
+            if(ready < 0) ready = 0;
+            collect(live[ready]);
+            live[ready] = live[--count];
+            continue;
+        }
+        j->state = AIO_RUNNING;
         struct aiocb* cb = j->cb;
         pthread_mutex_unlock(&lock);
+        flight_t* f = launch(j);
+        if(f) {
+            __atomic_fetch_add(&accepted, 1, __ATOMIC_RELAXED);
+            if(j->op == LIO_WRITE) collect(f);
+            else live[count++] = f;
+            continue;
+        }
         ssize_t result;
         if(j->op == FLUSH)
             result = fsync(cb->aio_fildes);
@@ -81,14 +162,7 @@ static void* worker(void* unused) {
             result = pread(cb->aio_fildes, (void*)cb->aio_buf, cb->aio_nbytes, cb->aio_offset);
         else
             result = pwrite(cb->aio_fildes, (const void*)cb->aio_buf, cb->aio_nbytes, cb->aio_offset);
-        int error = result < 0 ? errno : 0;
-        struct sigevent event = cb->aio_sigevent;
-        pthread_mutex_lock(&lock);
-        j->result = result;
-        j->error = error;
-        j->state = DONE;
-        pthread_mutex_unlock(&lock);
-        notify(event);
+        complete(j, result);
     }
 }
 
@@ -122,6 +196,7 @@ static int submit(struct aiocb* cb, int op) {
         }
     }
     pthread_mutex_unlock(&lock);
+    if(!error) px_event();
     return error ? px_fail(error) : 0;
 }
 
@@ -162,7 +237,7 @@ int aio_cancel(int fd, struct aiocb* cb) {
         job_t* j = &jobs[i];
         if(!j->cb || (cb && j->cb != cb) || j->cb->aio_fildes != fd)
             continue;
-        if(j->state == RUNNING)
+        if(j->state == AIO_RUNNING)
             running = 1;
         if(j->state == QUEUED) {
             j->state = DONE;
