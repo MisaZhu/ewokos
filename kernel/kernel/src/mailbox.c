@@ -4,6 +4,7 @@
 #include <mm/ipc_buffer.h>
 #include <kernel/kernel.h>
 #include <kernel/core.h>
+#include <kernel/system.h>
 #include <ipc_msg.h>
 #include <mm/kmalloc.h>
 #include <kstring.h>
@@ -17,7 +18,8 @@
 
 typedef struct endpoint {
     struct endpoint *next, *hash_next;
-    struct waiter* reader;
+    queue_t readers[CPU_MAX_CORES], writers;
+    uint32_t adaptive_uuid, hot_core, streak, cursor;
     proc_space_t* owner;
     uint32_t id, capacity, head, count, accepts;
     uint32_t features, preferred_plus_one;
@@ -41,6 +43,7 @@ typedef struct waiter {
     uint32_t conn; /* zero for receivers */
     unsigned count;
     struct waiter** prev;
+    queue_item_t endpoint_link;
     px_key_t keys[];
 } waiter_t;
 
@@ -48,6 +51,58 @@ typedef struct mailbox_call call_t;
 static ipc_fast_stats_t perf;
 static ipc_sched_stats_t scheduling;
 static unsigned funded_count;
+#define CACHE_LIMIT 8
+typedef struct {
+    call_t* spare_calls;
+    waiter_t* spare_waiters;
+    ipc_packet_t* spare_packets[CACHE_LIMIT];
+    ipc_core_stats_t stats;
+} __attribute__((aligned(64))) mailbox_cpu_t;
+
+static mailbox_cpu_t cpus[CPU_MAX_CORES];
+
+ipc_core_stats_t* mailbox_core(unsigned core) {
+    return &cpus[core].stats;
+}
+
+static uint64_t frequency(void) {
+#ifdef __aarch64__
+    uint64_t hz;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+    return hz;
+#else
+    return 0;
+#endif
+}
+
+void mailbox_trace(unsigned core, unsigned stage, uint64_t start, uint64_t end) {
+    if(!start || end < start) return;
+    ipc_stage_stats_t* s = &cpus[core].stats.stage[stage];
+    uint64_t ticks = end - start, hz = frequency();
+    if(!hz) return;
+    s->samples++;
+    s->total_ticks += ticks;
+    if(ticks > s->max_ticks) s->max_ticks = ticks;
+    unsigned b = 0;
+    if(ticks >= hz) b = IPC_TRACE_BINS - 1;
+    else while(b+1 < IPC_TRACE_BINS && ticks * 1000000 > (hz << b)) b++;
+    s->bins[b]++;
+}
+
+/* Fixed windows, no carry and no backlog of timer events. An outstanding
+ * donation owns the credit until it is returned, even across a boundary. */
+static bool replenish(proc_t* p, uint64_t now, uint32_t* balance) {
+    if(!p->mb_period || now < p->mb_refill_at) return false;
+    uint64_t periods = (now - p->mb_refill_at) / p->mb_period + 1;
+    p->mb_refill_at += periods * p->mb_period;
+    *balance = p->mb_quota;
+    mailbox_core(p->info.core)->refills += periods;
+    return true;
+}
+
+static void refresh_credit(proc_t* p) {
+    if(!p->mb_lent) replenish(p, _kernel_info.uptime_usec, &p->mb_credit);
+}
 
 /* Lower values are more urgent. Base priority stays owned by SYS_PROC_PRIORITY.
  * Per-receiver links permit out-of-order replies without stale restoration. */
@@ -142,10 +197,6 @@ static endpoint_t* ep_index[BUCKETS];
 static connection_t* conn_index[BUCKETS];
 static call_t* ticket_index[BUCKETS];
 static unsigned active_calls;
-#define CACHE_LIMIT 16
-static call_t* spare_calls;
-static unsigned spare_count, packet_count;
-static ipc_packet_t* spare_packets[CACHE_LIMIT];
 
 static endpoint_t* owned(proc_t* p, uint32_t id) {
     for(endpoint_t* e = ep_index[BUCKET(id)]; e; e = e->hash_next)
@@ -179,16 +230,19 @@ static void publish_call(call_t* t) {
 }
 
 static call_t* alloc_call(proc_t* p, bool sync) {
+    mailbox_cpu_t* cpu = &cpus[get_core_id()];
     call_t* t;
     if(sync && !p->mb_call.prev) {
         t = &p->mb_call;
         perf.call_hits++;
-    } else if(spare_calls) {
-        t = spare_calls;
-        spare_calls = t->next;
-        spare_count--;
+    } else if(cpu->spare_calls) {
+        t = cpu->spare_calls;
+        cpu->spare_calls = t->next;
+        cpu->stats.cached_calls--;
+        cpu->stats.cache_hits++;
         perf.call_hits++;
     } else {
+        cpu->stats.cache_misses++;
         t = kmalloc(sizeof(*t));
         if(!t) return NULL;
     }
@@ -199,17 +253,19 @@ static call_t* alloc_call(proc_t* p, bool sync) {
 }
 
 static void recycle_call(call_t* t) {
+    mailbox_cpu_t* cpu = &cpus[get_core_id()];
     t->prev = NULL;
     if(t->embedded) return;
-    if(spare_count < CACHE_LIMIT) {
-        t->next = spare_calls;
-        spare_calls = t;
-        spare_count++;
+    if(cpu->stats.cached_calls < CACHE_LIMIT) {
+        t->next = cpu->spare_calls;
+        cpu->spare_calls = t;
+        cpu->stats.cached_calls++;
     } else kfree(t);
 }
 
 static void recycle_packet(ipc_packet_t* q) {
-    if(packet_count < CACHE_LIMIT) spare_packets[packet_count++] = q;
+    mailbox_cpu_t* cpu = &cpus[get_core_id()];
+    if(cpu->stats.cached_packets < CACHE_LIMIT) cpu->spare_packets[cpu->stats.cached_packets++] = q;
     else kfree(q);
 }
 
@@ -335,8 +391,6 @@ static int named(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
 /* A wake only tells libc to recheck the predicate. Wake all matching
  * waiters so an interrupted or dying task cannot consume the only edge. */
 static uint32_t epoch;
-static waiter_t* spare_waiters;
-static unsigned waiter_count;
 
 /* Each task has only one blocking syscall. Keep a backlink so matching
  * a waiting reader never has to search unrelated Watch/WaitSet entries. */
@@ -346,33 +400,47 @@ static void register_waiter(waiter_t* w) {
     if(waiters) waiters->prev = &w->next;
     waiters = w;
     w->task->mb_wait = w;
-    if(w->ep && !w->conn && !w->ep->reader) w->ep->reader = w;
+    if(w->ep) {
+        queue_t* q = w->conn ? &w->ep->writers : &w->ep->readers[w->task->info.core];
+        queue_link(q, &w->endpoint_link, w);
+    }
     track(w->deadline);
 }
 
 static void release_waiter(waiter_t* w) {
+    mailbox_cpu_t* cpu = &cpus[get_core_id()];
     *w->prev = w->next;
     if(w->next) w->next->prev = w->prev;
     w->task->mb_wait = NULL;
-    if(w->ep && w->ep->reader == w) w->ep->reader = NULL;
-    if(!w->count && waiter_count < CACHE_LIMIT) {
-        w->next = spare_waiters;
-        spare_waiters = w;
-        waiter_count++;
+    queue_unlink(&w->endpoint_link);
+    if(!w->count && cpu->stats.cached_waiters < CACHE_LIMIT) {
+        w->next = cpu->spare_waiters;
+        cpu->spare_waiters = w;
+        cpu->stats.cached_waiters++;
     } else kfree(w);
 }
 
-static void wake(endpoint_t* ep, bool readers, uint32_t conn) {
-    waiter_t** link = &waiters;
-    while(*link) {
-        waiter_t* w = *link;
-        if(w->ep != ep || (w->conn == 0) != readers || (conn && w->conn != conn)) {
-            link = &w->next;
-            continue;
-        }
-        proc_wakeup(w->task);
+/* Publish each shard in one batch. No scan of unrelated waitsets. */
+static void wake_queue(queue_t* q, uint32_t conn) {
+    if(!q->head) return;
+    proc_lock_enter();
+    for(queue_item_t* it = q->head; it;) {
+        waiter_t* w = it->data;
+        it = it->next;
+        if(conn && w->conn != conn) continue;
+        proc_mailbox_notify(w->task);
         release_waiter(w);
     }
+    proc_lock_leave();
+}
+
+static void wake(endpoint_t* ep, bool readers, uint32_t conn) {
+    if(!readers) {
+        wake_queue(&ep->writers, conn);
+        return;
+    }
+    for(unsigned i=0; i<CPU_MAX_CORES && i<_sys_info.cores; i++)
+        wake_queue(&ep->readers[i], 0);
 }
 
 /* Source identities are stable numbers, never references to user memory.
@@ -406,11 +474,16 @@ static void forget_wait(proc_t* task) {
 }
 
 static int park(proc_t* p, endpoint_t* ep, uint32_t conn, uint64_t deadline) {
-    waiter_t* w = spare_waiters;
+    mailbox_cpu_t* cpu = &cpus[get_core_id()];
+    waiter_t* w = cpu->spare_waiters;
     if(w) {
-        spare_waiters = w->next;
-        waiter_count--;
-    } else w = kmalloc(sizeof(*w));
+        cpu->spare_waiters = w->next;
+        cpu->stats.cached_waiters--;
+        cpu->stats.cache_hits++;
+    } else {
+        cpu->stats.cache_misses++;
+        w = kmalloc(sizeof(*w));
+    }
     if(!w) return IPC_MSG_NOMEM;
     *w = (waiter_t){.task=p, .ep=ep, .deadline=deadline, .conn=conn};
     register_waiter(w);
@@ -561,11 +634,16 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
         t->ep = e;
         t->deadline = deadline;
         if(packet) {
+            mailbox_cpu_t* cpu = &cpus[get_core_id()];
             ipc_packet_t* q;
-            if(packet_count) {
+            if(cpu->stats.cached_packets) {
                 perf.packet_hits++;
-                q = spare_packets[--packet_count];
-            } else q = kmalloc(sizeof(*q));
+                cpu->stats.cache_hits++;
+                q = cpu->spare_packets[--cpu->stats.cached_packets];
+            } else {
+                cpu->stats.cache_misses++;
+                q = kmalloc(sizeof(*q));
+            }
             if(!q) {
                 recycle_call(t);
                 return IPC_MSG_NOMEM;
@@ -704,10 +782,17 @@ static void finish(call_t* t, int error, ewokos_addr_t value) {
 
 /* Boot CPU timer, serialized with delivery, cancellation and teardown. */
 void mailbox_tick(uint64_t now) {
-    if(funded_count)
-        for(call_t* t = calls; t; t = t->next)
-            if(t->synchronous && t->funded && t->receiver && t->receiver->mb_donors == t)
-                charge(t->receiver);
+    if(funded_count) {
+        for(call_t* t = calls; t; t = t->next) {
+            if(!t->synchronous || !t->funded) continue;
+            proc_t* p = t->receiver;
+            if(p && p->mb_donors == t) charge(p);
+            if(replenish(t->caller, now, &t->remaining_us) && p) {
+                if(p->mb_donors == t) p->mb_stamp = proc_mailbox_runtime(p);
+                reprioritize(p);
+            }
+        }
+    }
     if(!next_deadline || now < next_deadline)
         return;
     next_deadline = 0;
@@ -779,6 +864,7 @@ static int reply(context_t* ctx, proc_t* p, uint32_t op, ipc_reply_t id, ewokos_
             client->ctx.gpr[0] = 0;
             client->ctx.gpr[1] = r.value;
             perf.service_ticks += now - t->dispatched;
+            mailbox_trace(p->info.core, IPC_TRACE_SERVICE, t->service_start, now);
             perf.reg_replies++;
             proc_t* head = proc_get_core_ready(p->info.core);
             bool remote = client->info.core != p->info.core;
@@ -791,7 +877,7 @@ static int reply(context_t* ctx, proc_t* p, uint32_t op, ipc_reply_t id, ewokos_
                 drop_call(t->prev);
                 if(remote) {
                     scheduling.remote_returns++;
-                    proc_mailbox_remote(client);
+                    proc_mailbox_remote(client, IPC_TRACE_REPLY_WAKE);
                 } else {
                     scheduling.direct_returns++;
                     ctx->gpr[0] = rc;
@@ -1024,14 +1110,49 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
             return IPC_MSG_DENIED;
         return t->cancel_requested || !t->caller || !t->ep;
     }
+    case EWOK_MB_CORE_STATS: {
+        if(id >= CPU_MAX_CORES || id >= _sys_info.cores ||
+                !user_write_ok(p, arg, sizeof(ipc_core_stats_t))) return IPC_MSG_INVALID;
+        ipc_core_stats_t out;
+        proc_lock_enter();
+        out = *mailbox_core(id);
+        out.pending = proc_mailbox_pending(id);
+        proc_lock_leave();
+        out.frequency = frequency();
+        memcpy((void*)arg, &out, sizeof(out));
+        return 0;
+    }
+    case EWOK_MB_ADAPT: {
+#ifdef __aarch64__
+        endpoint_t* e = owned(p, id);
+        if(!e) return IPC_MSG_CLOSED;
+        if(e->features || arg > 1) return IPC_MSG_INVALID;
+        e->adaptive_uuid = arg ? p->info.uuid : 0;
+        e->streak = 0;
+        e->preferred_plus_one = p->info.core + 1;
+        return 0;
+#else
+        return IPC_MSG_DENIED;
+#endif
+    }
+    case EWOK_MB_PERIODIC:
+        if(!id || id > IPC_BUDGET_MAX_US || arg < id || arg < 1000 ||
+                arg > 1000000000u) return IPC_MSG_INVALID;
+        if(p->mb_lent) return IPC_MSG_BUSY;
+        p->mb_period = arg;
+        p->mb_quota = p->mb_credit = id;
+        p->mb_refill_at = _kernel_info.uptime_usec + arg;
+        return 0;
     case EWOK_MB_BUDGET:
         if(id > IPC_BUDGET_MAX_US) return IPC_MSG_INVALID;
         if(p->mb_lent) return IPC_MSG_BUSY;
+        p->mb_period = 0;
         p->mb_credit = id;
         return 0;
     case EWOK_MB_SCHED_STATS: {
         if(!user_write_ok(p, arg, sizeof(scheduling))) return IPC_MSG_INVALID;
         charge(p);
+        refresh_credit(p);
         ipc_sched_stats_t out = scheduling;
         out.base_priority = p->info.priority;
         out.effective_priority = effective(p);
@@ -1164,9 +1285,41 @@ static int enqueue_registers(context_t* ctx, proc_t* p, endpoint_t* e) {
     return IPC_MSG_AGAIN;
 }
 
+/* Local FIFO first. Round-robin the other shards for shared servers. */
+static proc_t* waiting_reader(endpoint_t* e, unsigned core) {
+    if(e->readers[core].head) return ((waiter_t*)e->readers[core].head->data)->task;
+    unsigned count = _sys_info.cores < CPU_MAX_CORES ? _sys_info.cores : CPU_MAX_CORES;
+    for(unsigned n=0; n<count; n++) {
+        unsigned i = (e->cursor+n) % count;
+        if(e->readers[i].head) {
+            e->cursor = (i+1) % count;
+            return ((waiter_t*)e->readers[i].head->data)->task;
+        }
+    }
+    return NULL;
+}
+
+/* Only move an opted-in parked register frame. Require sustained demand
+ * and avoid adding work to a core with a longer runnable queue. */
+static void adapt(endpoint_t* e, proc_t* peer, unsigned core) {
+    if(!e->adaptive_uuid || peer->info.uuid != e->adaptive_uuid) return;
+    if(e->hot_core != core || peer->info.core == core) {
+        e->hot_core = core;
+        e->streak = 0;
+    }
+    if(peer->info.core == core || ++e->streak < 8) return;
+    e->streak = 0;
+    if(proc_mailbox_load(core) > proc_mailbox_load(peer->info.core)+1 ||
+            peer->wake_pending || peer->mb_donors || queue_linked(&peer->ready_item)) return;
+    peer->info.core = core;
+    e->preferred_plus_one = core + 1;
+    mailbox_core(core)->migrations++;
+}
+
 static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
     uint64_t start = ticks();
     perf.attempts++;
+    refresh_credit(p);
     charge(p);
     if(ctx->gpr[1] == EWOK_MB_REG_DONATE && (!p->mb_credit || p->mb_lent))
         return IPC_MSG_LIMIT;
@@ -1177,9 +1330,8 @@ static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
     if(e->owner == p->space) return IPC_MSG_SELF;
     if(p->mb_live >= IPC_TICKET_MAX || active_calls >= MAX_CALLS ||
             last_token == ~(ipc_reply_t)0) return IPC_MSG_LIMIT;
-    if(e->count || !e->reader || p->mb_call.prev)
-        return enqueue_registers(ctx, p, e);
-    proc_t* peer = e->reader->task;
+    proc_t* peer = e->count || p->mb_call.prev ? NULL : waiting_reader(e, p->info.core);
+    if(!peer) return enqueue_registers(ctx, p, e);
     proc_lock_enter();
     bool remote = peer->info.core != p->info.core;
     if(remote) perf.remote++;
@@ -1191,6 +1343,13 @@ static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
         proc_lock_leave();
         return enqueue_registers(ctx, p, e);
     }
+    if(remote && e->adaptive_uuid) {
+        proc_t* local = proc_get_core_ready(p->info.core);
+        if(!local || effective(local) >= effective(p)) adapt(e, peer, p->info.core);
+    } else if(!remote) e->streak = 0;
+    remote = peer->info.core != p->info.core;
+    if(remote) mailbox_core(p->info.core)->remote_matches++;
+    else mailbox_core(p->info.core)->local_matches++;
     call_t* t = alloc_call(p, true);
     t->ep = e;
     fund_call(t, ctx);
@@ -1210,9 +1369,10 @@ static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
     p->mb_frame = EWOK_MB_REG_CALL;
     t->dispatched = ticks();
     perf.match_ticks += t->dispatched - start;
+    mailbox_trace(p->info.core, IPC_TRACE_MATCH, start, t->dispatched);
     if(remote) {
         scheduling.remote_calls++;
-        proc_mailbox_remote(peer);
+        proc_mailbox_remote(peer, IPC_TRACE_REQUEST_WAKE);
         proc_block(ctx, p);
         if(p == get_current_proc()) p->mb_frame = 0;
     } else {
@@ -1246,6 +1406,7 @@ void mailbox_syscall(context_t* ctx, uint32_t op, uint32_t handle, ewokos_addr_t
         if(p->info.core == core) {
             if(c) scheduling.follows++;
             else {
+                e->adaptive_uuid = 0;
                 e->preferred_plus_one = core + 1;
                 scheduling.binds++;
             }
@@ -1317,7 +1478,7 @@ void mailbox_cleanup(proc_t* task, bool whole_space) {
         else
             link = &t->next;
     }
-    task->mb_credit = 0;
+    task->mb_period = task->mb_credit = 0;
     if(!whole_space)
         return;
     px_cleanup(task->space);

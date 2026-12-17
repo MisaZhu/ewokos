@@ -1,4 +1,4 @@
-"""Compare Phase 12 queued and automatic RPCs in test_ipc_router.py logs."""
+"""Compare queued and automatic RPCs in test_ipc_router.py logs."""
 import argparse
 import re
 from pathlib import Path
@@ -45,14 +45,41 @@ def samples(text):
         raise ValueError("unfinished fastbench run")
 
 
+def stages(text):
+    """Keep stage distributions separate from the 100-sample RPC series."""
+    config = None
+    for line in text.splitlines():
+        start = re.fullmatch(r"Testing (\d+k) with (\d+) cores", line)
+        if start:
+            config = start.groups()
+        if not config or not line.startswith("ipcstat: core="):
+            continue
+        fields = dict(re.findall(r"(\w+)=(\w+)", line))
+        if "stage" not in fields:
+            if int(fields["posted"]) != int(fields["kicks"]) + int(fields["merged"]):
+                raise ValueError(f"inconsistent IPI counters: {line}")
+            continue
+        bound = re.search(r"p99_us((?:<=|>)\d+)", line)
+        if not bound or not int(fields["n"]):
+            raise ValueError(f"invalid stage: {line}")
+        yield (*config, fields["core"], fields["stage"], fields["n"],
+               bound[1], fields["max_us"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
+    parser.add_argument("--stages", action="store_true",
+                        help="include cumulative per-core IPC stage bounds")
     args = parser.parse_args()
     try:
-        runs = list(samples(args.log.read_text(errors="replace")))
+        text = args.log.read_text(errors="replace")
+        runs = list(samples(text))
+        details = list(stages(text)) if args.stages else []
+        if args.stages and not details:
+            raise ValueError("no Phase 13 stage counters")
         if not runs:
-            raise ValueError("no Phase 12 fastbench samples")
+            raise ValueError("no fastbench samples")
     except (KeyError, ValueError) as exc:
         parser.error(f"invalid log: {exc}")
     print("page cores path n  auto vs queued (%)                  >1ms (queued/auto)")
@@ -62,6 +89,12 @@ def main():
         print(f"{page:4} {cores:>3} {placement:5} {old['n']:3}",
               " ".join(f"{v:+8.1f}" for v in delta),
               f"   {old['over_1ms']}/{new['over_1ms']}")
+
+
+    if details:
+        print("page cores cpu stage             n    P99(us)  max(us)")
+        for page, cores, cpu, stage, n, bound, peak in details:
+            print(f"{page:4} {cores:>4} {cpu:>3} {stage:14} {n:>6} {bound:>9} {peak:>8}")
 
 
 if __name__ == "__main__":

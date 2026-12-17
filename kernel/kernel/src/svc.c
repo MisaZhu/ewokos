@@ -1411,7 +1411,10 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
         _svc_handler(code, arg0, arg1, arg2, ctx);
         return;
     }
+    uint64_t lock_start = code == SYS_IPC_MSG ? mailbox_clock() : 0;
     kernel_lock();
+    if(lock_start)
+        mailbox_trace(get_core_id(), IPC_TRACE_LOCK, lock_start, mailbox_clock());
     /*
      * The calling task may already have been terminated (ZOMBIE/UNUSED) by
      * another core - e.g. its father proc exited, or it was killed - while it

@@ -53,7 +53,8 @@ enum {
     EWOK_MB_REG_CALL, EWOK_MB_REG_RECV, EWOK_MB_REG_REPLY,
     EWOK_MB_PACKET_REPLY_RECV, EWOK_MB_FAST_STATS, EWOK_MB_REG_REPLY_RECV,
     EWOK_MB_SCHED_STATS, EWOK_MB_SERVER_BIND, EWOK_MB_FOLLOW,
-    EWOK_MB_BUDGET, EWOK_MB_REG_DONATE
+    EWOK_MB_BUDGET, EWOK_MB_REG_DONATE,
+    EWOK_MB_CORE_STATS, EWOK_MB_PERIODIC, EWOK_MB_ADAPT
 };
 typedef struct {
     ipc_reply_t token;
@@ -138,6 +139,25 @@ typedef struct {
     uint64_t donations, exhausted, charged_us, binds, follows;
     uint32_t base_priority, effective_priority, available_us, borrowed_us;
 } ipc_sched_stats_t;
+
+/* Per-core cumulative histograms. Bucket i covers up to 2^i microseconds,
+ * with the last bucket also absorbing overflow. */
+#define IPC_TRACE_BINS 17
+enum {
+    IPC_TRACE_LOCK, IPC_TRACE_MATCH, IPC_TRACE_REQUEST_WAKE, IPC_TRACE_REQUEST_RUN,
+    IPC_TRACE_SERVICE, IPC_TRACE_REPLY_WAKE, IPC_TRACE_REPLY_RUN, IPC_TRACE_STAGES
+};
+typedef struct {
+    uint64_t samples, total_ticks, max_ticks;
+    uint32_t bins[IPC_TRACE_BINS];
+} ipc_stage_stats_t;
+typedef struct {
+    uint64_t frequency, posted, kicks, coalesced, drained, peak;
+    uint64_t local_matches, remote_matches, cache_hits, cache_misses;
+    uint64_t migrations, refills;
+    uint32_t pending, cached_calls, cached_packets, cached_waiters;
+    ipc_stage_stats_t stage[IPC_TRACE_STAGES];
+} ipc_core_stats_t;
 
 typedef struct {
     uint32_t submitted, received, replies, borrowed, expired, waits;

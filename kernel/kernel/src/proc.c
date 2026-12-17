@@ -38,6 +38,9 @@ static proc_vm_t *_proc_vm = NULL;
 static uint8_t  *_proc_vm_mark = NULL;
 
 static queue_t _ready_queue[CPU_MAX_CORES];
+/* A remote task owns exactly one ready_item. Task destruction, migration
+ * and ordinary wakes unlink it from either queue using the same backlink. */
+static queue_t _mail_inbox[CPU_MAX_CORES];
 static queue_t _interrupt_timeout_queue;
 static queue_t _ipc_timeout_queue;
 static queue_t _priority_update_queue;
@@ -351,6 +354,7 @@ int32_t procs_init(void) {
     for (i = 0; i < CPU_MAX_CORES; i++) {
         _current_proc[i] = -1;
         queue_init(&_ready_queue[i]);
+        queue_init(&_mail_inbox[i]);
     }
     queue_init(&_interrupt_timeout_queue);
     queue_init(&_ipc_timeout_queue);
@@ -1436,6 +1440,20 @@ proc_switch_done:
     }
 
     /* Any resume (including signal injection) consumes the saved trap frame. */
+    if(to->mb_posted) {
+        uint64_t now = mailbox_clock();
+        unsigned core = to->info.core;
+        unsigned stage = to->mb_direction;
+        if(!to->mb_drained) {
+            mailbox_trace(core, stage, to->mb_posted, now);
+        } else {
+            mailbox_trace(core, stage + 1, to->mb_drained, now);
+        }
+        to->mb_posted = to->mb_drained = 0;
+    }
+    if(to->mb_frame == EWOK_MB_REG_RECV && to->mb_donors &&
+            to->mb_donors->dispatched && !to->mb_donors->service_start)
+        to->mb_donors->service_start = mailbox_clock();
     to->mb_frame = 0;
     to->info.state = RUNNING;
     proc_track_priority_update(to);
@@ -1556,7 +1574,7 @@ bool proc_have_ready_task(uint32_t core) {
         proc_lock_leave();
         return false;
     }
-    bool ready = !queue_is_empty(&_ready_queue[core]);
+    bool ready = !queue_is_empty(&_ready_queue[core]) || !queue_is_empty(&_mail_inbox[core]);
     proc_lock_leave();
     return ready;
 }
@@ -1567,6 +1585,7 @@ bool proc_have_ready_task(uint32_t core) {
 proc_t* proc_get_next_ready(void) {
     proc_lock_enter();
     uint32_t core_id = get_core_id();
+    if(_mail_inbox[core_id].head) proc_mailbox_drain();
     proc_t* next = queue_pop(&_ready_queue[core_id]);
     while(next != NULL && next->info.state != READY && next->info.state != RUNNING) {
         next = queue_pop(&_ready_queue[core_id]);
@@ -3316,7 +3335,7 @@ void proc_waitpid(context_t* ctx, int32_t pid) {
     proc_account_resume_current();
 }
 
-static void proc_wakeup_all_state(proc_t* proc) {
+static void proc_wakeup_state(proc_t* proc, bool inbox) {
     if(proc->space == NULL)
         return;
 
@@ -3328,7 +3347,12 @@ static void proc_wakeup_all_state(proc_t* proc) {
      * delivered cross-core.
      */
     bool push_head = (proc->space->interrupt.state == INTR_STATE_START);
-    proc_ready_with_order(proc, push_head);
+    if(inbox) {
+        proc->info.state = READY;
+        proc->mb_urgent = push_head || proc->mb_boosted || funded_slice(proc);
+        proc_track_priority_update(proc);
+        queue_link(&_mail_inbox[proc->info.core], &proc->ready_item, proc);
+    } else proc_ready_with_order(proc, push_head);
     /*
      * An ipc dispatch wake (do_switch armed by proc_ipc_do_task right
      * before the server is woken) borrows the main context only for the
@@ -3344,13 +3368,80 @@ static void proc_wakeup_all_state(proc_t* proc) {
     proc->space->interrupt.saved_state.state = READY;
 }
 
-/* Only for a verified unscoped, blocked register frame under proc_lock.
- * proc_ready_with_order already kicks the destination after publication. */
-void proc_mailbox_remote(proc_t* p) {
+static void proc_wakeup_all_state(proc_t* p) {
+    proc_wakeup_state(p, false);
+}
+
+unsigned proc_mailbox_pending(unsigned core) {
+    return _mail_inbox[core].num;
+}
+
+unsigned proc_mailbox_load(unsigned core) {
+    return _ready_queue[core].num + proc_mailbox_pending(core);
+}
+
+/* Producer holds proc_lock. Only the empty-to-nonempty edge needs a kick.
+ * Consumer takes the same lock to drain, so a racing new edge cannot get
+ * lost between clearing the queue and checking for work. */
+void proc_mailbox_remote(proc_t* p, unsigned direction) {
+    unsigned core = p->info.core;
+    ipc_core_stats_t* s = mailbox_core(core);
+    bool kick = !_mail_inbox[core].head;
     proc_ipc_cancel_wait(p);
     p->wake_pending = 0;
     p->wake_by = p->sleep_counter = 0;
-    proc_wakeup_all_state(p);
+    p->mb_posted = mailbox_clock();
+    p->mb_drained = 0;
+    p->mb_direction = direction;
+    proc_wakeup_state(p, true);
+    s->posted++;
+    if(_mail_inbox[core].num > s->peak) s->peak = _mail_inbox[core].num;
+#ifdef KERNEL_SMP
+    if(kick) {
+        s->kicks++;
+        _cpu_cores[core].need_resched = 1;
+        __sync_synchronize();
+        ipi_send(core);
+    } else s->coalesced++;
+#else
+    (void)kick;
+#endif
+}
+
+/* Also batch regular endpoint wakes, preserving scoped and early edges. */
+void proc_mailbox_notify(proc_t* p) {
+#ifdef KERNEL_SMP
+    proc_lock_enter();
+    if(p && p->info.core != get_core_id() && p->info.state == BLOCK &&
+            !p->block_by && p->space) {
+        proc_mailbox_remote(p, IPC_TRACE_REQUEST_WAKE);
+        proc_lock_leave();
+        return;
+    }
+    proc_lock_leave();
+#endif
+    proc_wakeup(p);
+}
+
+/* IRQ entry drains before kernel_lock. Only touch scheduler-owned fields
+ * under proc_lock here. A local schedule can also consume the batch. */
+void proc_mailbox_drain(void) {
+#ifdef KERNEL_SMP
+    unsigned core = get_core_id();
+    proc_lock_enter();
+    queue_t* inbox = &_mail_inbox[core];
+    proc_t* p;
+    while((p = queue_pop(inbox)) != NULL) {
+        p->mb_drained = mailbox_clock();
+        mailbox_trace(core, p->mb_direction, p->mb_posted, p->mb_drained);
+        mailbox_core(core)->drained++;
+        if(p->mb_urgent)
+            queue_link_head(&_ready_queue[core], &p->ready_item, p);
+        else
+            queue_link(&_ready_queue[core], &p->ready_item, p);
+    }
+    proc_lock_leave();
+#endif
 }
 
 void proc_wakeup_by(proc_t* proc, ewokos_addr_t token) {
@@ -4238,7 +4329,10 @@ static int32_t renew_priority_counter(uint32_t usec) {
         }
 
         if(proc->info.state == READY) {
-            proc_ready(proc);
+            /* The destination already has a pending wake. A timer requeue
+             * would steal the inbox node and send another IPI. */
+            if(!queue_linked_on(&proc->ready_item, &_mail_inbox[proc->info.core]))
+                proc_ready(proc);
         }
         else if(proc->info.state == RUNNING &&
                 get_current_core_proc(proc->info.core) == proc) {

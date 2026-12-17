@@ -2,7 +2,34 @@
 #include <stdio.h>
 #include <ewoksys/ipc_msg.h>
 
+static void core_stats(void) {
+    static const char* names[] = {"lock", "match", "request_wake", "request_run",
+        "service", "reply_wake", "reply_run"};
+    static ipc_core_stats_t s;
+    for(unsigned c=0; !ipc_core_stats(c, &s); c++) {
+        printf("ipcstat: core=%u posted=%u kicks=%u merged=%u drained=%u pending=%u peak=%u hits=%u misses=%u migrations=%u refills=%u\n",
+            c, (unsigned)s.posted, (unsigned)s.kicks, (unsigned)s.coalesced,
+            (unsigned)s.drained, s.pending, (unsigned)s.peak, (unsigned)s.cache_hits,
+            (unsigned)s.cache_misses, (unsigned)s.migrations, (unsigned)s.refills);
+        for(unsigned i=0; i<IPC_TRACE_STAGES; i++) {
+            ipc_stage_stats_t* t = &s.stage[i];
+            if(!t->samples || !s.frequency) continue;
+            uint64_t sum = 0;
+            unsigned b = 0;
+            for(; b<IPC_TRACE_BINS; b++) {
+                sum += t->bins[b];
+                if(sum*100 >= t->samples*99) break;
+            }
+            printf("ipcstat: core=%u stage=%s n=%u p99_us%s%u max_us=%u\n",
+                c, names[i], (unsigned)t->samples, b>=IPC_TRACE_BINS-1 ? ">" : "<=",
+                1u << (b>=IPC_TRACE_BINS-1 ? IPC_TRACE_BINS-2 : b),
+                (unsigned)(t->max_ticks*1000000/s.frequency));
+        }
+    }
+}
+
 int main(void) {
+    core_stats();
     ipc_packet_stats_t s;
     if(ipc_packet_stats(&s))
         return 1;

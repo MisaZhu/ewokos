@@ -83,6 +83,9 @@ def run(work, page, cores):
                 "ipcstat: packets since boot", "msgtest: PASS", "lendtest: PASS",
                 "movetest: PASS", "buftest: byte quota PASS", "login:",
                 f"buftest: PASS ({int(page[:-1])*1024}-byte pages)"]
+    expected.append("fastbench: adaptive PASS")
+    if cores > 1:
+        expected.append("fastbench: batch PASS")
     core_line = "kernel: start cores ... " + " ".join(map(str, range(cores)))
     if (core_line not in text.splitlines() or "FAIL" in text or "abort!!" in text
             or not all(key in text for key in expected)):

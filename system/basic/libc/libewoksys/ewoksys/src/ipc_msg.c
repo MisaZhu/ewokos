@@ -96,6 +96,18 @@ int ipc_sched_stats(ipc_sched_stats_t* stats) {
     return request(EWOK_MB_SCHED_STATS, 0, stats);
 }
 
+int ipc_core_stats(unsigned core, ipc_core_stats_t* stats) {
+    return request(EWOK_MB_CORE_STATS, core, stats);
+}
+
+int ipc_set_periodic_budget(uint32_t quota_us, uint32_t period_us) {
+    return syscall3(SYS_IPC_MSG, EWOK_MB_PERIODIC, quota_us, period_us);
+}
+
+int ipc_server_adaptive(ipc_endpoint_t ep, int enabled) {
+    return syscall3(SYS_IPC_MSG, EWOK_MB_ADAPT, ep, enabled);
+}
+
 int ipc_set_budget(uint32_t usec) {
     return syscall3(SYS_IPC_MSG, EWOK_MB_BUDGET, usec, 0);
 }

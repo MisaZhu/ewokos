@@ -107,6 +107,111 @@ static int bench(int core) {
 }
 
 #ifdef __aarch64__
+static ipc_core_stats_t old_core, new_core;
+
+static int periodic_client(const char* name, unsigned core) {
+    CHECK(syscall1(SYS_BIND_CORE, core) == core);
+    ipc_conn_t c;
+    ipc_sched_stats_t s;
+    ewokos_addr_t result;
+    CHECK(!ipc_connect(name, &c));
+    CHECK(ipc_set_periodic_budget(0, 1000) == IPC_MSG_INVALID);
+    CHECK(ipc_set_periodic_budget(2000, 1000) == IPC_MSG_INVALID);
+    CHECK(!ipc_set_periodic_budget(5000, 10000));
+    CHECK(!ipc_call_donate(c, 0, 0,0,0,0, &result) && result == high);
+    usleep(32000);
+    CHECK(!ipc_sched_stats(&s) && s.available_us == 5000);
+    CHECK(!ipc_set_budget(0));
+    usleep(12000);
+    CHECK(!ipc_sched_stats(&s) && !s.available_us);
+    for(unsigned i=1; i<=32; i++) {
+        CHECK(!ipc_fast_call(c, i, 0,0,0,0, &result) && result == i);
+    }
+    CHECK(ipc_follow_service(c) == (int)core);
+    CHECK(!ipc_disconnect(c));
+    return 0;
+}
+
+static int adaptive(unsigned core) {
+    ipc_endpoint_t ep;
+    char name[IPC_NAME_MAX];
+    snprintf(name, sizeof(name), "adapt.%d", getpid());
+    CHECK(!ipc_endpoint_create(2, &ep) && !ipc_publish(ep, name));
+    CHECK(!ipc_server_bind(ep, 0));
+    CHECK(ipc_server_adaptive(ep, 2) == IPC_MSG_INVALID);
+    CHECK(!ipc_server_adaptive(ep, 1));
+    CHECK(!ipc_core_stats(core, &old_core));
+    int pid = fork();
+    CHECK(pid >= 0);
+    if(!pid) exit(periodic_client(name, core));
+    ipc_envelope_t env;
+    CHECK(!ipc_receive(ep, &env) && !env.msg.opcode);
+    usleep(35000);
+    CHECK(!ipc_core_stats(core, &new_core) && new_core.refills > old_core.refills);
+    CHECK(!ipc_reply_receive(ep, env.reply, high, &env));
+    for(unsigned i=1; i<=32; i++) {
+        CHECK(env.msg.opcode == i && env.sender_pid == pid);
+        if(i < 32) CHECK(!ipc_reply_receive(ep, env.reply, i, &env));
+        else CHECK(!ipc_reply_scalar(env.reply, i));
+    }
+    int status;
+    CHECK(waitpid(pid, &status, 0) >= 0 && WEXITSTATUS(status) == 0);
+    CHECK(!ipc_core_stats(core, &new_core));
+    CHECK(!core || new_core.migrations > old_core.migrations);
+    CHECK(new_core.local_matches > old_core.local_matches && new_core.cache_hits);
+    CHECK(!ipc_server_adaptive(ep, 0) && !ipc_endpoint_close(ep));
+    printf("fastbench: adaptive PASS core=%u migrations=%u refills=%u\n", core,
+        (unsigned)(new_core.migrations-old_core.migrations),
+        (unsigned)(new_core.refills-old_core.refills));
+    return 0;
+}
+
+/* A full one-slot FIFO parks writers. A single pop wakes them together. */
+static int burst(void) {
+    CHECK(!syscall1(SYS_BIND_CORE, 0));
+    ipc_endpoint_t ep, barrier;
+    char name[IPC_NAME_MAX], ready[IPC_NAME_MAX];
+    snprintf(name, sizeof(name), "burst.%d", getpid());
+    snprintf(ready, sizeof(ready), "ready.%d", getpid());
+    CHECK(!ipc_endpoint_create(1, &ep) && !ipc_publish(ep, name));
+    CHECK(!ipc_endpoint_create(3, &barrier) && !ipc_publish(barrier, ready));
+    int children[3];
+    for(int i=0; i<3; i++) {
+        children[i] = fork();
+        CHECK(children[i] >= 0);
+        if(!children[i]) {
+            ipc_conn_t c, b;
+            CHECK(syscall1(SYS_BIND_CORE, 1) == 1);
+            CHECK(!ipc_connect(name, &c) && !ipc_connect(ready, &b));
+            CHECK(!ipc_send_scalar(b, i, 0,0,0,0));
+            CHECK(!ipc_send_scalar(c, i, 0,0,0,0));
+            exit(0);
+        }
+    }
+    ipc_envelope_t env;
+    for(int i=0; i<3; i++) CHECK(!ipc_receive(barrier, &env));
+    usleep(50000);
+    CHECK(!ipc_core_stats(1, &old_core));
+    unsigned mask = 0;
+    for(int i=0; i<3; i++) {
+        CHECK(!ipc_receive(ep, &env) && env.msg.opcode < 3);
+        mask |= 1u << env.msg.opcode;
+    }
+    CHECK(mask == 7);
+    for(int i=0; i<3; i++) {
+        int status;
+        CHECK(waitpid(children[i], &status, 0) >= 0 && WEXITSTATUS(status) == 0);
+    }
+    CHECK(!ipc_core_stats(1, &new_core));
+    CHECK(new_core.coalesced > old_core.coalesced && new_core.peak >= 2);
+    CHECK(new_core.posted == new_core.kicks + new_core.coalesced && !new_core.pending);
+    CHECK(!ipc_endpoint_close(ep) && !ipc_endpoint_close(barrier));
+    printf("fastbench: batch PASS posted=%u kicks=%u coalesced=%u\n",
+        (unsigned)(new_core.posted-old_core.posted), (unsigned)(new_core.kicks-old_core.kicks),
+        (unsigned)(new_core.coalesced-old_core.coalesced));
+    return 0;
+}
+
 static int funded_client(const char* name, int core) {
     ipc_conn_t c;
     ipc_sched_stats_t s;
@@ -182,6 +287,21 @@ int main(void) {
     if(info.cores > 1) CHECK(!bench(1));
 #ifdef __aarch64__
     CHECK(!schedcheck(info.cores > 1 ? 1 : 0));
+    CHECK(ipc_core_stats(~0u, &new_core) == IPC_MSG_INVALID);
+    CHECK(!adaptive(info.cores > 1 ? 1 : 0));
+    if(info.cores > 1) CHECK(!burst());
+    for(unsigned c=0; c<info.cores; c++) {
+        CHECK(!ipc_core_stats(c, &new_core) && new_core.frequency);
+        for(unsigned i=0; i<IPC_TRACE_STAGES; i++) {
+            ipc_stage_stats_t* stage = &new_core.stage[i];
+            unsigned sum = 0;
+            for(unsigned b=0; b<IPC_TRACE_BINS; b++) sum += stage->bins[b];
+            CHECK(sum == stage->samples);
+            if(!c && i<=IPC_TRACE_MATCH) CHECK(sum);
+            if(info.cores > 1 && ((!c && (i==IPC_TRACE_REQUEST_WAKE || i==IPC_TRACE_REQUEST_RUN)) ||
+                (c==1 && (i==IPC_TRACE_REPLY_WAKE || i==IPC_TRACE_REPLY_RUN)))) CHECK(sum);
+        }
+    }
 #endif
     printf("fastbench: PASS\n");
     return 0;

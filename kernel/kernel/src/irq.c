@@ -182,6 +182,9 @@ inline void irq_handler(context_t* ctx) {
     __irq_disable();
     arch_irq_prologue(ctx);
     proc_account_pause_current();
+#ifdef KERNEL_SMP
+    proc_mailbox_drain();
+#endif
     uint32_t cid = get_core_id();
     kernel_lock();
     _irq_handler(cid, ctx);

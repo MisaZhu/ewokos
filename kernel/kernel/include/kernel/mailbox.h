@@ -3,6 +3,17 @@
 #include <kernel/proc.h>
 
 void mailbox_syscall(context_t* ctx, uint32_t op, uint32_t handle, ewokos_addr_t arg);
+static inline uint64_t mailbox_clock(void) {
+#ifdef __aarch64__
+    uint64_t t;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t) :: "memory");
+    return t;
+#else
+    return 0;
+#endif
+}
+ipc_core_stats_t* mailbox_core(unsigned core);
+void mailbox_trace(unsigned core, unsigned stage, uint64_t start, uint64_t end);
 void mailbox_tick(uint64_t now);
 void mailbox_cleanup(proc_t* task, bool whole_space);
 #endif
