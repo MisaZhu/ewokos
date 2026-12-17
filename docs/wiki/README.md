@@ -14,6 +14,8 @@ families, Qualcomm 8gen3, NVIDIA Jetson Orin Nano, handhelds, and more), with a 
 structured codebase — an ideal learning vehicle. Every code walkthrough in this tutorial maps
 directly onto real source files in this repository; there are no toy examples.
 
+**→ [EwokOS live cover](https://misazhu.github.io/ewokos/webpages/)** — a data-driven cover with two entries: screenshots of the running system, and the kuda/kudacc platform map (Part 6): five BSPs, four compiler backends, the build/load path and the toolset on top.
+
 ## Introduction: Operating Systems Are Not That Hard
 
 Many people say OS development is hard. What is actually hard is the *span*: between

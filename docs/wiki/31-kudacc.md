@@ -408,8 +408,8 @@ image.
 
 ```sh
 make -C projects/kudacc            # bin/kudacc + kudacc-nv + kudacc-qc + kudacc-v3d + kudacc-rv
-make -C projects/kudacc test       # host suites: kfe / scope / codegen / pack
-make -C projects/kudacc check-ops  # compile ops_all.cu for the GPU targets + validate
+make -C projects/kudacc test       # host suites: kfe / scope / codegen / pack / contract / rv_contract
+make -C projects/kudacc check-ops  # compile ops_all.cu for all four targets + validate
 make -C projects/kudacc check-passes  # RV pass-hit / soundness CI assertions
 make -C projects/kudacc check-rv   # RV end-to-end under QEMU (VLEN 1024 & 256)
 projects/kuda/scripts/build_kfatbin.sh   # regenerate cubin/ops.kfatbin
@@ -449,6 +449,13 @@ the rootfs** — do not look for it there.
   The per-configuration kernel ledgers (67 kernels default, 85 in the
   delivery configuration) and their emitted/declined/divergent accounting
   are in §31.9.
+- `bin/verify_kmeta` decides the §31.10 semantic contract (C01–C15) on a
+  sidecar; `check-ops` runs it on the 58-kernel ops TU before the per-target
+  verifiers, and the same checker gates the producer and all three GPU
+  backends fail-closed.
+- `bin/verify_rvmeta` decides the RV semantic contract (R01–R12) on the
+  rvmeta sidecar; `check-ops` runs it on the ops TU, and the same
+  checker gates `kudacc_rv_sidecar` and `kudacc-rv` fail-closed.
 - `bin/verify_multi` parses the cubin with the **real** `projects/kuda`
   `cubin_parse` and checks every kernel's text/reg/exit/param-window fit.
 - `bin/verify_q8b` validates the Adreno image against the exact structural
@@ -1416,6 +1423,218 @@ kernel sets → ownership/diagnostics and target contract → layout/ABI → per
 Only same-configuration mechanical refactoring requires byte identity; semantic fixes need
 regressions and hardware parity, coverage needs independent expected sets, and performance
 needs correct output plus measured throughput.
+
+## 31.10 The semantic contract: kmeta C01–C15, rvmeta R01–R12, checkers, preservation argument
+
+§31.4 states the *engineering* contract: a struct layout both sides agree on.
+This section upgrades it to a **checkable semantic contract** — a finite rule
+enumeration C01–C15 where each rule preserves one observable of the source
+kernel, a machine checker enforced at **both ends** of the sidecar, and a
+semi-formal argument that lowering preserves source semantics whenever every
+consumer honors the recorded semantics. It is deliberately not a mechanized
+(Coq-style) proof; it is the lightweight middle point: the specification is
+code, the rules are enumerable, and every rule has a counterexample test.
+The RV waist carries the same discipline under the block-function ABI with
+its own enumeration R01–R12, its own checker, gates, mutation suite and
+standalone verifier.
+
+### Implementation map (the contract is code, not prose)
+
+| Piece | Where | Role |
+|---|---|---|
+| Rule table + checker | [`src/kmeta_contract.{h,c}`](../../projects/kudacc/src/kmeta_contract.c) | `kmeta_contract_rules[]` carries each rule's id, normative statement and the observable it preserves; `kmeta_contract_check()` decides conformance of a whole sidecar byte buffer (bounded reads, C99/C++17 clean) |
+| Producer gate | `kudacc_glsl_sidecar()` in [`glsl.c`](../../projects/kudacc/src/codegen/glsl.c) | **fail-closed**: the assembled sidecar must pass the checker before the driver ever writes it |
+| Consumer gates | [`nv`](../../projects/kudacc/backends/nv/main.c) / [`qc`](../../projects/kudacc/backends/qc/main.c) / [`v3d`](../../projects/kudacc/backends/v3d/main.c) backends | the same checker runs on the received bytes before any record is consumed (replaces the old ad-hoc magic/version checks) |
+| Mutation suite | [`tests/test_contract.c`](../../projects/kudacc/tests/test_contract.c) (`make test`) | a 5-kernel fixture (grid-stride, shared+device helper, null tests, shuffle, sub-word buffers): positive check, then **one targeted mutation per rule** — each must be rejected *by that rule* — plus a coverage assertion that no rule lacks a counterexample, plus truncation/byte-flip robustness |
+| Standalone verifier | [`tests/verify_kmeta.c`](../../projects/kudacc/tests/verify_kmeta.c) → `bin/verify_kmeta <file.kmeta>` (`--list` prints the enumeration) | wired into `make check-ops` against the 58-kernel ops TU |
+| RV rule table + checker | [`src/rvmeta_contract.{h,c}`](../../projects/kudacc/src/rvmeta_contract.c) | `rvmeta_contract_rules[]` R01–R12 over the rvmeta records **and the embedded C TU**; `rvmeta_contract_check()` mirrors the GPU checker (bounded reads, safe on hostile input) |
+| RV producer gate | `kudacc_rv_sidecar()` in [`rv_driver.c`](../../projects/kudacc/src/codegen/rv_driver.c) | **fail-closed** at the RV sidecar, exactly as on the GPU side |
+| RV consumer gate | [`backends/rv/main.c`](../../projects/kudacc/backends/rv/main.c) (kudacc-rv) | the same checker runs before any record is consumed |
+| RV mutation suite | [`tests/test_rv_contract.c`](../../projects/kudacc/tests/test_rv_contract.c) (`make test`) | a 4-kernel fixture (grid-stride SPMD, shared+barrier, warp shuffle, split-reduction argmax) built for `spacemit.k3` (non-strict FP32) so R10 has a real declaration to bite on: positive check, one targeted counterexample per rule, the same coverage assertion, 8 truncations + 2000 single-byte mutations |
+| RV standalone verifier | [`tests/verify_rvmeta.c`](../../projects/kudacc/tests/verify_rvmeta.c) → `bin/verify_rvmeta <file.rvmeta>` (`--list`) | wired into `make check-ops` against `bin/ops-check/ops_all.rvmeta` |
+
+Because the sidecar crosses a **process boundary** (driver → backend
+executable, via a temp file), the same bytes are checked twice by the same
+code: a non-conforming artifact can neither be emitted nor consumed, including
+stale or mixed-version artifacts.
+
+### The rule enumeration
+
+| Rule | Normative statement (abridged; full text in `kmeta_contract_rules[]`) | Preserves |
+|---|---|---|
+| C01 | header magic/version/size, record count and every record inside the buffer | artifact identity & framing |
+| C02 | payloads 4-byte-strided, NUL-terminated, `#version 310 es`, offsets sum to `payload_n` | the text the backend compiles is the text the producer checked |
+| C03 | kernel names NUL-terminated, non-empty, unique | name-based module lookup is injective |
+| C04 | params in ordinal order; pointers 8 B / scalars 4 B, offset = align-to-size of the running end; counts match | **argument correspondence** — `kuda_pack_params` and the record compute the same window |
+| C05 | pointer *j* ↔ binding *j* (dense), `pointer_ordinals` the exact inverse, scalars unbound, ≤ `KMETA_MAX_SSBO` | **buffer correspondence** — runtime buffer *j* lands where the body reads |
+| C06 | element kinds in range; pointer stride ∈ {1,2,4,8,12,16}, vec4 ⇒ 16; scalars scalar-kind, stride 0 | std430 layout = source pointee layout |
+| C07 | flags ⊆ {ROWS, READONLY}; READONLY only on pointers; ROWS ⇒ `rows_per_group` ≠ 0; presence fields boolean | memory-view qualifiers, launch geometry well-formed |
+| C08 | `local_size` ≥ 1 per axis, product ≤ 1024 | one CUDA block = one workgroup |
+| C09 | GLSL `layout(local_size_*)` equals the record | runtime dispatch geometry = compiled geometry |
+| C10 | one `layout(std430, binding = j) [readonly] buffer Bufj { elem bj[]; };` per pointer, elem/qualifier exactly as recorded | SSBO declarations match the record the runtime binds against |
+| C11 | one `uniform <t> p<ordinal>;` per scalar of the matching type; uniform closure = scalars + the 7 reserved | **scalar values** reach the body under the right name/type |
+| C12 | `grid_dim_present`/`block_dim_present`/`null_mask_present` ⇔ the corresponding injected-uniform use markers | builtin rewrites and null lowering are *declared*, never silent |
+| C13 | every emitted `u_null_mask & 0x…` mask nonzero and within the pointer-bit domain | **null tests** read exactly the pointer bits the runtime sets |
+| C14 | Σ declared `shared` array bytes == `shared_size` | shared-memory budget; no hidden shared aliasing |
+| C15 | `uses_shuffle` ⇔ `subgroupShuffle` use + `GL_KHR_shader_subgroup_shuffle` require | **lane identity** across the warp↔subgroup map |
+
+### The RV mirror: rvmeta rules R01–R12
+
+The RV sidecar is not a GPU sidecar with different field names: the record set
+is the same idea, but the payload is a freestanding C99 translation unit that
+the cross-compiler compiles, and the entry points are block functions resolved
+from the backend ELF. Its contract is therefore its own enumeration, checked
+by its own total function and gated at both ends.
+
+| Rule | Normative statement (abridged; full text in `rvmeta_contract_rules[]`) | Preserves |
+|---|---|---|
+| R01 | magic/version/`header_bytes`, `1 <= kernel_count <= RVK_MAX_KERNELS`, all records inside the buffer, `c_offset == header_bytes + kernel_count * sizeof(rvk_kernel_record)`, `c_bytes > 0`, `total_bytes == c_offset + c_bytes` | artifact identity and framing |
+| R02 | the embedded C TU contains no NUL byte, opens with the kudacc (`rv_c`) prologue marker and includes `kudacc_rv_rt.h` | the TU the cross-compiler receives is the TU the producer emitted |
+| R03 | each name NUL-terminated within `RVK_NAME_MAX`, non-empty, unique, identifier characters only | name-based entry-symbol lookup is injective |
+| R04 | params in ordinal order; kind ∈ {POINTER, SCALAR}; WRITABLE only on pointers; pointers 8 B, scalars ≥ 1 B; `offset == align-to-min(size,16)` of the running end; `param_total == align4(end)`; `nparams <= RVK_MAX_PARAMS` | **argument correspondence** — libkuda `pack_params` and the record compute the same window |
+| R05 | every record's `entry_offset == 0` in the sidecar stage | the backend ELF symbol table is the sole authority for entry offsets |
+| R06 | low flag bits ⊆ `RVK_FLAG_*` (0x7f); nonzero upper-16 SoA bytes ⇒ COMPACT_SOA; at most one of GRID_STRIDE / LINEAR_1D / SPLIT_RED | launch partition strategy and shared-layout decisions are unambiguous |
+| R07 | a record without USES_SMEM has `shared_size == 0` | no hidden shared-memory use beyond the recorded budget |
+| R08 | the C TU defines exactly one `void __kuda_rv_entry_<name>(` per record, and the total entry-definition count equals `kernel_count` | name-to-code correspondence: every record resolves to exactly one compiled block function |
+| R09 | inside each entry body, every recorded parameter appears as a `_pb + <offset>, <size>` unpack matching the record | the code reads each argument at exactly the recorded window position |
+| R10 | `RVMETA_FLAG_STRICT_FP32` ⇒ the TU does not include the SpacemiT IME2 quantized-activation header | the declared FP32 precision contract matches the emitted lowering |
+| R11 | `RVK_FLAG_SPLIT_RED` ⇒ the entry body tests both phase tags `0x80000001u` and `0x80000002u` on `_dim->grid[2]` | the two-phase split-reduction protocol the launcher drives is present |
+| R12 | `RVK_FLAG_HAS_SHUFFLE` ⇒ the entry body contains a shuffle-lowering marker (`_shfl` state-machine fields, `kfe_rvv_warp` helpers, `__riscv_v` intrinsics or `vfred` reductions) | warp shuffle semantics are lowered, never silently dropped |
+
+The RV obligations mirror the GPU ones rather than copying them: R04/R09 pin
+the window on both sides (record *and* emitted unpack), R05 deliberately hands
+entry-offset authority to the backend ELF symbol table instead of trusting the
+sidecar, R08/R09 pin name→code and window→code agreement, and R10/R11/R12 make
+the precision, split-reduction and shuffle lowerings *declared* facts rather
+than silent ones. A rule the back end cannot honor is again a decline, not an
+approximation.
+
+The preservation claim carries over with the RV instantiations: *L_rv* = kfe +
+`rv_*.c` producing the C TU + rvmeta record, *C_rv* = R01 ∧ … ∧ R12,
+*B_rv* = faithful C99/RVV execution of the compiled block functions
+(cross-compiler + K3/QEMU runtime TCB), and *R_rv* = libkuda's RV packer
+packing the window exactly per R04, the launcher resolving entries from the
+backend ELF per R05/R08 and driving the two-phase protocol per R11. Then
+obs( Exec_rv( L_rv(K), a, G, B ) ) = obs( ⟦K⟧(a, G, B) ) modulo the same
+declared relaxations *E* (FP reassociation/FMA; the IME2 quantized-activation
+path is excluded by the strict-FP32 declaration R10). The C cross-compiler
+additionally decides what the structural contract cannot: full C scope/type
+correctness of the emitted TU — the two gates are complementary, and
+`check-ops` exercises both.
+
+### The preservation argument (semi-formal)
+
+**Setup.** Let ⟦K⟧ be the source semantics of a supported-subset kernel
+(§31.2): a function of (argument tuple *a*, grid *G*, block *B*) whose
+observable *O* is the tuple of (buffer contents at reachable indices, scalar
+results, termination). Let *L* be the lowering (kfe + `glsl.c`), producing
+GLSL text + record *m*. Let *C* = C01 ∧ … ∧ C15, decided by the checker.
+
+The remaining obligations are named, not hidden:
+
+- **B_t (backend obligations).** Faithful GLSL ES 3.10 execution of the body
+  (compiler/driver TCB); the §31.5 `gridDim`/`blockDim` rewrites are
+  *value-preserving*: nv lowers them to `load_num_workgroups` /
+  `load_workgroup_size`; Adreno folds them to constants **and** the launcher
+  reshapes the dispatch so total invocations and per-invocation indices are
+  unchanged (product equality, §31.5); V3D's launcher packs the recorded
+  geometry into the reserved uniforms.
+- **R (runtime obligations, libkuda).** `kuda_pack_params` packs the window
+  exactly per C04 (same ordinal/size/offset arithmetic); pointer *j* is bound
+  to binding *j*; scalars upload to `p<ordinal>`; `u_null_mask` bit *j* ⇔
+  pointer *j* is NULL; the dispatch grid equals the launch grid.
+- **E (declared relaxations, §31.9).** FP reassociation/FMA, `expf`→`exp2`,
+  the 64→32-bit narrowing domain, and the warp↔subgroup lane bijection. These
+  are the *only* permitted deviations, each with a stated domain.
+
+**Claim.** For every supported kernel *K*, arguments *a* and geometry
+(*G*, *B*): if *L(K)* passes *C* (enforced fail-closed at both ends), the
+backend satisfies *B_t* and the runtime satisfies *R*, then
+
+> obs( Exec_t( L(K), a, G, B ) ) = obs( ⟦K⟧(a, G, B) )  modulo *E*.
+
+**Proof sketch — partition of the observable.** The GLSL body is a
+statement-preserving transliteration of the source body *modulo the recorded
+rewrites* (that relation is pinned separately: `test_codegen`'s literal
+assertions, `check-scope`'s `file:line` refusals, and the board differentials
+below). Given that, each coordinate of *O* is preserved by one rule family,
+because each family fixes the interpretation of exactly the free variables
+the transliteration introduced:
+
+1. *Argument correspondence* (C03, C04, C11 + R): the *i*-th source argument
+   is recoverable from the window at the recorded offset, and `p<ordinal>`
+   names are injective — so every parameter read in the body denotes the
+   right argument value.
+2. *Buffer correspondence* (C05, C06, C10 + R): pointer ordinal *j* ↔ dense
+   binding *j* ↔ declared element type with std430 stride = `elem_size`, so
+   buffer index expressions denote the same memory cells as the source
+   pointer arithmetic (within the declared extent).
+3. *Thread-index space* (C07–C09 + B_t): `blockIdx`/`threadIdx` lower to the
+   GLSL invocation IDs, and the `gridDim`/`blockDim` rewrites are
+   value-preserving per target — every built-in evaluates to the same tuple
+   as CUDA for the dispatch (*G*, *B*).
+4. *Null tests* (C12, C13 + R): `p == 0` ⇔ mask bit ⇔ runtime pointer
+   nullity; the mask-domain check forbids reading bits the runtime never
+   sets.
+5. *Shared memory* (C14): declared arrays sum to the recorded budget, so no
+   out-of-budget shared aliasing; `barrier()` carries the `__syncthreads`
+   obligation (execution-model TCB).
+6. *Lane identity* (C15 + E): shuffle lowers to hardware subgroup ops under
+   a lane bijection with width ≤ 32 — the declared warp↔subgroup relaxation.
+7. *Framing* (C01–C03): the bytes the backend parses are exactly the bytes
+   the producer checked — the two gates close the process boundary.
+
+The observable is the tuple of these coordinates; each is preserved, hence
+the tuple is preserved modulo *E*. ∎ (sketch)
+
+**What this is not.** The checker decides the *recorded* contract, not the
+source→GLSL transliteration itself; the GLSL compilers/drivers and the
+execution model stay in the TCB. The RV path is not covered by this checker —
+it has its own enumeration R01–R12, its own checker, gates, mutation suite and
+standalone verifier (above), because the payload it gates is a C translation
+unit under the block-function ABI rather than GLSL text; the two contracts are
+separate by ABI, not weaker on one side. Nothing here is mechanized — the
+argument's force comes from the rules being enumerable, enforced in code, and
+each having a live counterexample.
+
+### Empirical discharges (receipts)
+
+- **Host (GPU contract)**: `test_contract` — all 15 rules reject their targeted
+  mutation, coverage complete, truncation/flip robust; `verify_kmeta` on the
+  58-kernel ops TU: CONFORMING; `check-ops` re-checks every shipped image
+  against the sidecar (`verify_multi` / `verify_q8b` / `verify_v3d`).
+- **Host (RV contract)**: `test_rv_contract` — the real `rv_c` sidecar conforms,
+  all 12 rules reject their targeted counterexample, coverage complete,
+  truncation + 2000 single-byte mutations survived; `verify_rvmeta` on the
+  ops TU: CONFORMING (58 kernels, 12 rules). `make test` runs both suites and
+  `make check-ops` runs both standalone checkers, so the discipline is
+  exercised on production artifacts, not only on fixtures.
+- **Host (full pipeline, 2026-12-17)**: `make check-ops` green on **all four
+  targets** — kmeta CONFORMING (58 kernels, 15 rules), rvmeta CONFORMING
+  (60 kernels, 12 rules), cubin 57 kernels validated, q8b 58 kernels
+  validated, v3d 39 kernels validated, and the RV leg cross-compiled + linked
+  into `ops_all.rvk` (135424 B) with Homebrew LLVM (`KUDACC_RV_CC` /
+  `KUDACC_RV_LD`). This run exposed and fixed a latent driver bug: the GLSL
+  pass hoists device calls by rewriting the shared kfe AST **in place**, so
+  under `--target all` the RV pipeline consumed a mutated tree and emitted C
+  with undeclared result temps (`gelu`, `q*_row`). The driver now re-parses a
+  pristine AST for the RV pipeline when a GPU target ran first; the raspi5
+  shipping image rebuilt afterwards is still bit-identical to the deployed
+  baseline (md5 `3884187b…`), proving the fix GPU-neutral. Merging PR #26
+  afterwards superseded that re-parse with a cleaner structure — RV always
+  preprocesses + parses its own TU with `KUDACC_RV` defined (which also keeps
+  the V3D portable-workaround twins out of the RV sidecar, now 58 kernels) —
+  and `make test` + `check-ops` re-ran green on the merged tree with the
+  raspi5 image still bit-identical.
+- **GA10B (sm_87)**: bit-exact parity against the `nvcc -O0` differential
+  (§31.2).
+- **raspi5 physical board (192.168.0.15, 2026-12-17)**: `ops.v3d` rebuilt
+  through the gated pipeline is **bit-identical** to the deployed baseline
+  (165436 B, md5 `3884187b…`) — the gates admit the real TU without changing
+  a byte; `kuda_vec_add` 61 checks OK (`RASPI5 V3D KUDA vec_add PASS`,
+  vec_add ≈ 9.6 GB/s); `llm --selftest` **504 PASS / 0 FAIL** across the 14
+  families; device log clean (no V3D fault/timeout).
+- **QEMU RVV**: `ops.rvfatbin` self-test 0 FAIL (§31.7 flow).
 
 ---
 

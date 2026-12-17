@@ -369,6 +369,33 @@ public:
 	}
 };
 
+/* Per-core color, generated instead of cycled from a small fixed table:
+   golden-angle hue spacing spreads any core count (64 and beyond) evenly
+   around the color wheel without repeats, fixed saturation keeps the set
+   harmonious, and alternating brightness keeps neighboring cores distinct
+   even when their hues land close. Keep in sync with xcores' coreColor(). */
+static uint32_t coreColor(uint32_t i) {
+	uint32_t hue = (i * 137508u) % 360000u; /* golden angle, millidegrees */
+	uint32_t h = hue / 1000;
+	uint32_t s = 200;
+	uint32_t v = (i & 1) ? 158 : 225;
+	uint32_t region = h / 60;
+	uint32_t f = h * 256 / 60 - region * 256;
+	uint32_t p = v * (256 - s) / 256;
+	uint32_t q = v * (256 - s * f / 256) / 256;
+	uint32_t t = v * (256 - s * (256 - f) / 256) / 256;
+	uint32_t r, g, b;
+	switch(region) {
+		case 0: r = v; g = t; b = p; break;
+		case 1: r = q; g = v; b = p; break;
+		case 2: r = p; g = v; b = t; break;
+		case 3: r = p; g = q; b = v; break;
+		case 4: r = t; g = p; b = v; break;
+		default: r = v; g = p; b = q; break;
+	}
+	return 0xff000000 | (r << 16) | (g << 8) | b;
+}
+
 class Cores : public Widget {
 	static const uint32_t HEART_BIT_NUM = 24;
 	uint32_t index;
@@ -408,17 +435,9 @@ public:
 	}
 
 	static inline uint32_t getColor(int32_t core) {
-		static const uint32_t COLOR_NUM = 7;
-		static uint32_t colors[COLOR_NUM] = {
-			0xff0000ff, 
-			0xff00ff00, 
-			0xffff0000, 
-			0xff8800ff,
-			0xff0088ff,
-			0xffff8800,
-			0xff000000
-		};
-		return colors[core%COLOR_NUM];
+		if(core < 0)
+			core = 0;
+		return coreColor((uint32_t)core);
 	}
 
 protected:

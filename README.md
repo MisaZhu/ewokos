@@ -2,11 +2,13 @@
 
 > Language: **English** | [中文](README.zh.md)
 
-[![Ask DeepWiki](docs/images/ask-deepwiki.svg)](https://deepwiki.com/MisaZhu/ewokos)
+[![EwokOS Cover](https://img.shields.io/badge/EwokOS_cover-live-0e7c6b)](https://misazhu.github.io/ewokos/webpages/)
 [![GitHub commit activity](https://img.shields.io/github/commit-activity/m/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/commits/main/)
 [![GitHub License](https://img.shields.io/github/license/MisaZhu/ewokos)](https://github.com/MisaZhu/ewokos/blob/main/LICENSE)
 
 EwokOS is a lightweight microkernel operating system **built for edge computing in the AI era**, adapted to a wide range of platforms: QEMU, Raspberry Pi families, x86, RISC-V, Qualcomm 8gen3, NVIDIA Jetson Orin Nano, handhelds, and more. EwokOS is **not a fork or modification of Linux or any other existing OS** — the kernel, user-space services, GUI/window system, and native C library (`libewoksys`) are all written from scratch for this project; only portable third-party libraries (zlib, wolfssl, FreeType, etc.) and the cross-toolchain runtime are bundled on top. The project combines a small kernel with a large user-space stack — core services, storage, graphics, an X-like desktop, networking, and board-specific drivers — so the system stays elastically composable, and drivers or application modules can be replaced and upgraded at runtime. Standard graphics and compute APIs (GLES2/EGL, Vulkan, OpenCL, and the CUDA-compatible KUDA) let applications use software or board-specific back ends, including on-device quantized LLM inference on supported boards (see [Why EwokOS Fits the AI Era](#why-ewokos-fits-the-ai-era)). EwokOS also remains a practical platform for OS learning, system bring-up, and hands-on experimentation.
+
+**→ [EwokOS live cover](https://misazhu.github.io/ewokos/webpages/)** — a data-driven cover with two entries: screenshots of the running system, and the kuda/kudacc platform map (five BSPs, four compiler backends, the build/load path and the toolset on top) ([source](docs/webpages/index.html)).
 
 ## Author
 
@@ -40,7 +42,7 @@ Recent work visible in the current branch includes:
 - **kudacc** (`projects/kudacc`): a fully in-house, nvcc-shaped CUDA device compiler — one `.cu` source becomes an sm_87 cubin (GA10B), an Adreno 690 `ops.q8b` image, a V3D 7.1 `ops.v3d` image (raspi5 VideoCore VII QPUs) **and** an RV64+RVV `.rvk` PIC image (SpacemiT K3 A100 cores, RV64GCV + IME2), packed into one `kfatbin` container, with no NVIDIA toolchain or VM in the loop; on Orin Nano the compiled operator set is board-verified bit-exact against an nvcc reference and drives coherent LLM decoding at ~19 tok/s, on raspi5 the 39-kernel `ops.v3d` is board-verified (`llm --selftest` 0 FAIL / 504 PASS, quantized decode ~15.5 tok/s after the q6k 212-byte pad repack), and the RV path is QEMU-verified (built-in ops + 57 custom CUDA kernels) plus board-verified on K3 with GGUF LLM inference on the compiled modules (see [wiki 31](docs/wiki/31-kudacc.md), [中文](docs/wiki/31-kudacc.zh.md))
 - **PyTorch on KUDA** (`projects/PyTorch`): an inference-first, PyTorch-compatible `torch` subset — `libtorch.a` C core + static `_torch` CPython builtin + pure-Python `torch`/`torch.nn` package — whose operators dispatch through KUDA on the CPython 3.12 port; the compute layer's first framework-level consumer, verified by an 83-assertion C selftest, a 23-case guest suite and an MLP demo passing on cpu and kuda (see [wiki 29](docs/wiki/29-pytorch.md), [中文](docs/wiki/29-pytorch.zh.md))
 - **vLLM on KUDA** (`projects/vLLM`): a vLLM-compatible serving subset — an offline `LLM`/`SamplingParams` engine with continuous batching and paged KV blocks (copy-on-write fork, prefix caching), GGUF / HuggingFace safetensors / npz loading with Q4_K/Q6_K weights kept quantized through the KUDA `q4k_gemv`/`q6k_gemv` kernels, and an OpenAI-compatible HTTP server (`/v1/models`, `/v1/completions`, `/v1/chat/completions` with SSE streaming) — pure Python over the torch subset, verified by 59 host/guest engine tests, a 13-check OpenAI protocol suite and host→guest serving on QEMU virt (see [wiki 30](docs/wiki/30-vllm.md), [中文](docs/wiki/30-vllm.zh.md))
-- **TORQ-Tile on XuanTie A210.** KUDA's TORQ back end provides an RVV 1.0 path for quantized Llama inference on the XuanTie CPU. It uses [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) microkernels for Q4_K/Q6_K and FP32 operations and runs the remaining model operators on RVV. Initialize the pinned TORQ-Tile source and the EwokOS dependencies with `git submodule update --init projects hardwares third_party/torq-tile`. The A210 build picks up the submodule automatically. See the [A210 integration guide (Chinese)](docs/a210/README.md).
+- **TORQ-Tile on XuanTie A210.** KUDA's TORQ back end provides an RVV 1.0 path for quantized Llama inference on the XuanTie CPU. It uses [TORQ-Tile](https://github.com/XUANTIE-RV/torq-tile) microkernels for Q4_K/Q6_K and FP32 operations and runs the remaining model operators on RVV. Initialize `projects` and `hardwares` with `git submodule update --init projects hardwares`. Build with `make -C hardwares/zhihe/a210/system rootfs TORQ_AUTO_FETCH=1` to fetch TORQ-Tile on demand, or set `TORQ_TILE_DIR` to a local checkout. See the [A210 integration guide (Chinese)](docs/a210/README.md).
 - **OpenCL 1.2** (`projects/opencl`) and **Vulkan 1.0** (`projects/vulkan`) stacks: standard Khronos-style APIs with an always-present CPU device plus a GPU device on machines with a CL compute path (V3D CSD / Adreno); SPIR-V is interpreted on CPU or transpiled to on-device GLSL compute, with pixel-exact CPU fallback outside the GPU subset
 - New machine ports: `hardwares/qcom/8gen3/` (Radxa Dragon SC8280XP, UEFI + PXE boot, NVMe rootfs, Adreno 690 GPU + Hexagon NPU) and `hardwares/nvidia/orin.nano/` (Jetson Orin Nano Tegra234, UEFI boot, GA10B GPU with the full secure-boot chain and board-verified compute/3D)
 - Runtime dynamic loading (`dlopen`/`dlsym`/`dlclose`) on AArch64: a user-space ELF dynamic loader (`libdl`) over a new kernel anonymous-mapping window with real per-page **W^X** permissions, a cache-sync syscall, and a build-time generated host ABI export table — boot-verified by a self-test on `porting.qemu` (see [Dynamic Library Support](#dynamic-library-support-dlopen))
@@ -131,12 +133,10 @@ ewokos/
 │   ├── qemu.riscv/           # QEMU RISC-V virt target
 │   ├── x86/                  # x86 PC-style target
 │   └── zhihe/a210/           # Zhihe A210 RV64 board support
-├── projects/                 # Larger standalone projects: browser, camera, cube,
-│                             # ereader, games, git, imgui, kuda, llm, macemu,
-│                             # minivmac, nesemu, nx11, opencl, opengl, PyTorch,
-│                             # re3, saver, sdl2, video, vLLM, vulkan
-└── third_party/
-    └── torq-tile/             # Pinned XuanTie RVV microkernels
+└── projects/                 # Larger standalone projects: browser, camera, cube,
+                              # ereader, games, git, imgui, kuda, llm, macemu,
+                              # minivmac, nesemu, nx11, opencl, opengl, PyTorch,
+                              # re3, saver, sdl2, video, vLLM, vulkan
 ```
 
 ### Key Source Directories
@@ -280,6 +280,8 @@ For the implementation walkthrough (core/BSP split, CPU simulator, `ops.q8b` for
 **kudacc** (`projects/kudacc`) is the in-house, nvcc-compatible device compiler that feeds all four compute back ends: one CUDA source goes through the self-built `kfe` frontend → GLSL ES 3.10 + a `kmeta` metadata sidecar → the project's own `nvcompiler` / `adrenocompiler` / `v3dcompiler` shader back ends (or, for RISC-V, direct RV64/RVV C99 codegen + `kudacc-rv` PIC linking) → one `kfatbin` container carrying the sm_87 cubin, the Adreno image, the V3D 7.1 `v3d` image and the RV64+RVV `.rvk` entry, selected at load time by backend arch — no `nvcc`, `ptxas` or VM required. On Orin Nano the kudacc-compiled operator set is **board-verified bit-exact** against an nvcc reference (the opseq differential suite) and decodes Llama coherently at **~19 tok/s**; on raspi5 the 39-kernel `ops.v3d` subset image is **board-verified** (on-board correctness suite, `llm --selftest` 0 FAIL / 504 PASS, quantized decode ~15.5 tok/s after the grid-collapse, q4k whole-word/affine and q6k 212-byte pad-repack kernel campaigns); the Adreno side passes its loader contract, with on-device numerical parity still hardware-gated; the RV path is QEMU-verified end to end (built-in ops + 57 custom CUDA kernels at VLEN=1024/256) and board-verified on K3 by `k3_rvk_check`, with GGUF LLM inference running on the compiled modules. See the wiki chapter [31 kudacc: A Fully In-House, Cross-Platform CUDA Compiler](docs/wiki/31-kudacc.md) ([中文](docs/wiki/31-kudacc.zh.md)).
 
 To reproduce the board-measured numbers end to end (build → SD card → boot → run the models → compare against expected results), follow the step-by-step benchmark guides: [Q8B (Qualcomm 8gen3, Adreno 690) KUDA benchmarks](docs/benchmark/q8b-kuda-step-by-step.md) ([中文](docs/benchmark/q8b-kuda-step-by-step.zh.md)), [Orin Nano (GA10B) LLM benchmarks](docs/benchmark/orin-nano-step-by-step.md) ([中文](docs/benchmark/orin-nano-step-by-step.zh.md)) and [raspi5 (VideoCore VII, V3D 7.1) KUDA benchmarks](docs/benchmark/raspi5-kuda-step-by-step.md) ([中文](docs/benchmark/raspi5-kuda-step-by-step.zh.md)).
+
+**Cover web pages:** [`docs/webpages/`](docs/webpages/index.html) is the data-driven cover site — a dual-entry home leading to the EwokOS screenshots gallery and the kuda/kudacc platform map above (deep-linkable at `#/kuda`): the five board cards, the build/load path, the toolset and the in-progress list are all rendered at load time from a single editable [`data.js`](docs/webpages/data.js) (not a baked image), with live GitHub repo status when online; updating the map means editing that one data file. To publish it via GitHub Pages, enable **Settings → Pages → Build and deployment → Deploy from a branch**, select `master` with the `/docs` folder, and the page will be served at `https://misazhu.github.io/ewokos/webpages/`. For a local preview, run `python3 -m http.server -d docs/webpages` and open `http://localhost:8000`.
 
 #### PyTorch (`projects/PyTorch`) — torch-compatible inference on KUDA
 
@@ -587,7 +589,6 @@ If you want to understand the codebase quickly, start here:
 
 ## Documentation
 
-- [DeepWiki](https://deepwiki.com/MisaZhu/ewokos)
 - Wiki chapter [29 PyTorch on KUDA](docs/wiki/29-pytorch.md) ([中文](docs/wiki/29-pytorch.zh.md)) — the PyTorch-compatible inference subset milestone on the KUDA compute layer
 - Wiki chapter [30 vLLM on KUDA](docs/wiki/30-vllm.md) ([中文](docs/wiki/30-vllm.zh.md)) — the vLLM-compatible serving subset milestone: continuous batching, paged KV cache and an OpenAI-compatible HTTP server on the microkernel
 - Wiki chapter [31 kudacc: A Fully In-House, Cross-Platform CUDA Compiler](docs/wiki/31-kudacc.md) ([中文](docs/wiki/31-kudacc.zh.md)) — one CUDA source to sm_87 + Adreno 690 + V3D 7.1 + RV64+RVV/IME2 binaries with no NVIDIA toolchain; GA10B board-verified bit-exact operator parity, raspi5 board-verified `ops.v3d` (0 FAIL / 504 PASS selftest, q6k pad repack +38% decode), RV path QEMU- and K3-board-verified
@@ -607,7 +608,6 @@ This repository may rely on submodules depending on your checkout state. The cur
 
 - `hardwares`
 - `projects`
-- [`third_party/torq-tile`](https://github.com/XUANTIE-RV/torq-tile) supplies the pinned Apache-2.0 microkernel sources for A210 RVV inference.
 
 If a directory mentioned in the documentation is missing locally, initialize submodules before building or exploring the full software set.
 
