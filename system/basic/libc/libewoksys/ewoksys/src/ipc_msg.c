@@ -76,9 +76,35 @@ int ipc_try_send(SCALAR_ARGS) {
     return request(EWOK_MB_TRY_SEND, conn, &msg);
 }
 
+int ipc_fast_stats(ipc_fast_stats_t* stats) {
+    return stats ? request(EWOK_MB_FAST_STATS, 0, stats) : IPC_MSG_INVALID;
+}
+
 int ipc_call_scalar(SCALAR_ARGS, ewokos_addr_t* result) {
+    return ipc_fast_call(conn, opcode, a, b, c, d, result);
+}
+
+int ipc_fast_call(SCALAR_ARGS, ewokos_addr_t* result) {
     if(!result)
         return IPC_MSG_INVALID;
+#ifdef __aarch64__
+    register uintptr_t x0 __asm__("x0") = SYS_IPC_MSG;
+    register uintptr_t x1 __asm__("x1") = EWOK_MB_REG_CALL;
+    register uintptr_t x2 __asm__("x2") = conn;
+    register uintptr_t x3 __asm__("x3") = opcode;
+    register uintptr_t x4 __asm__("x4") = a;
+    register uintptr_t x5 __asm__("x5") = b;
+    register uintptr_t x6 __asm__("x6") = c;
+    register uintptr_t x7 __asm__("x7") = d;
+    __asm__ volatile("svc #0" : "+r"(x0), "+r"(x1)
+        : "r"(x2), "r"(x3), "r"(x4), "r"(x5), "r"(x6), "r"(x7) : "memory", "cc");
+    if(!x0) {
+        *result = x1;
+        return 0;
+    }
+    if((int)x0 == IPC_MSG_AGAIN) return ipc_wait(x1, result, 0);
+    if((int)x0 != IPC_MSG_BUSY) return (int)x0;
+#endif
     ipc_envelope_t env = {.msg = {IPC_MSG_CALL, opcode, {a, b, c, d}}};
     int rc = request(EWOK_MB_CALL, conn, &env);
     if(rc != 0)
@@ -91,8 +117,35 @@ int ipc_call_scalar(SCALAR_ARGS, ewokos_addr_t* result) {
     return rc;
 }
 
+#ifdef __aarch64__
+static int receive_registers(unsigned op, ipc_endpoint_t endpoint, ipc_envelope_t* env) {
+    for(;;) {
+        register uintptr_t x0 __asm__("x0") = SYS_IPC_MSG;
+        register uintptr_t x1 __asm__("x1") = op;
+        register uintptr_t x2 __asm__("x2") = endpoint;
+        register uintptr_t x3 __asm__("x3") = (uintptr_t)env;
+        register uintptr_t x4 __asm__("x4"), x5 __asm__("x5"), x6 __asm__("x6");
+        register uintptr_t x7 __asm__("x7"), x8 __asm__("x8");
+        __asm__ volatile("svc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3),
+            "=r"(x4), "=r"(x5), "=r"(x6), "=r"(x7), "=r"(x8) :: "memory", "cc");
+        if((int)x0 == IPC_MSG_AGAIN) {
+            op = EWOK_MB_REG_RECV; /* combined reply already committed */
+            continue;
+        }
+        if(x0 != 1) return (int)x0;
+        *env = (ipc_envelope_t){.msg = {IPC_MSG_CALL, x4, {x5, x6, x7, x8}},
+            .reply = x1, .sender_pid = x2, .sender_uuid = x3};
+        return 0;
+    }
+}
+#endif
+
 int ipc_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env) {
+#ifdef __aarch64__
+    return receive_registers(EWOK_MB_REG_RECV, endpoint, env);
+#else
     return request(EWOK_MB_RECEIVE, endpoint, env);
+#endif
 }
 
 int ipc_try_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env) {
@@ -100,8 +153,12 @@ int ipc_try_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env) {
 }
 
 int ipc_reply_scalar(ipc_reply_t reply, ewokos_addr_t value) {
+#ifdef __aarch64__
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_REG_REPLY, reply, value);
+#else
     ipc_msg_result_t result = {reply, value};
     return request(EWOK_MB_REPLY, 0, &result);
+#endif
 }
 
 static int submit(uint32_t op, ipc_conn_t conn, const ipc_message_t* msg,
@@ -162,10 +219,14 @@ int ipc_reply_receive(ipc_endpoint_t endpoint, ipc_reply_t reply,
     if(!next || !reply)
         return IPC_MSG_INVALID;
     ipc_envelope_t env = {.reply = reply, .msg.args = {value}};
+#ifdef __aarch64__
+    int rc = receive_registers(EWOK_MB_REG_REPLY_RECV, endpoint, &env);
+#else
     int rc = request(EWOK_MB_REPLY_RECEIVE, endpoint, &env);
     /* The reply was committed before parking. Never replay it. */
     if(rc == IPC_MSG_AGAIN)
         return ipc_receive(endpoint, next);
+#endif
     if(!rc)
         *next = env;
     return rc;
@@ -265,6 +326,12 @@ int ipc_packet_submit(ipc_conn_t conn, ipc_packet_t* packet) {
 
 int ipc_packet_receive(ipc_endpoint_t ep, ipc_packet_t* packet) {
     return request(EWOK_MB_PACKET_RECV, ep, packet);
+}
+
+int ipc_packet_reply_receive(ipc_endpoint_t ep, ipc_packet_t* packet) {
+    if(!packet || !packet->env.reply) return IPC_MSG_INVALID;
+    int rc = request(EWOK_MB_PACKET_REPLY_RECV, ep, packet);
+    return rc == IPC_MSG_AGAIN ? ipc_packet_receive(ep, packet) : rc;
 }
 
 int ipc_packet_reply(ipc_packet_t* packet) {

@@ -49,7 +49,9 @@ enum {
     EWOK_MB_GRANT, EWOK_MB_GRANT_ASYNC,
     EWOK_MB_ADVERTISE, EWOK_MB_RESOLVE, EWOK_MB_PACKET, EWOK_MB_PACKET_RECV,
     EWOK_MB_PACKET_REPLY, EWOK_MB_PACKET_WAIT, EWOK_MB_WAIT_ANY, EWOK_MB_STATS, EWOK_MB_CANCEL_PENDING,
-    EWOK_MB_POSIX, EWOK_MB_EPOCH, EWOK_MB_SLEEP, EWOK_MB_WATCH
+    EWOK_MB_POSIX, EWOK_MB_EPOCH, EWOK_MB_SLEEP, EWOK_MB_WATCH,
+    EWOK_MB_REG_CALL, EWOK_MB_REG_RECV, EWOK_MB_REG_REPLY,
+    EWOK_MB_PACKET_REPLY_RECV, EWOK_MB_FAST_STATS, EWOK_MB_REG_REPLY_RECV
 };
 typedef struct {
     ipc_reply_t token;
@@ -119,6 +121,13 @@ typedef struct {
     int32_t result;
     uint8_t data[IPC_INLINE_MAX];
 } ipc_packet_t;
+
+/* Cumulative kernel counters. AArch64 ticks are CNTVCT units. */
+typedef struct {
+    uint64_t attempts, direct, remote, reg_replies, combined;
+    uint64_t call_hits, packet_hits, payload_bytes;
+    uint64_t match_ticks, service_ticks, reply_ticks, frequency;
+} ipc_fast_stats_t;
 
 typedef struct {
     uint32_t submitted, received, replies, borrowed, expired, waits;

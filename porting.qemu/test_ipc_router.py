@@ -30,7 +30,7 @@ def image(work, cores):
     scratch.chmod(0o777)
     init = tree / "etc/init.rd"
     session = "/bin/session -r -t /dev/tty0"
-    tests = "servicecheck unixsocktest posixtest ipcstress routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
+    tests = "servicecheck fastbench unixsocktest posixtest ipcstress routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
     script = init.read_text().replace("@/bin/bgrun /bin/session",
         "@/bin/ipcserv /bin/servicecheck serve\n@/bin/bgrun /bin/session")
     if script.count(session) != 1:
@@ -71,7 +71,7 @@ def run(work, page, cores):
                 proc.kill()
                 proc.wait()
     print(text, flush=True)
-    expected = ["servicecheck: PASS", "ipcstress: frames PASS", "ipcstress: selective PASS", "ipcstress: MPMC PASS", "ipcstress: PASS",
+    expected = ["fastbench: PASS", "servicecheck: PASS", "ipcstress: frames PASS", "ipcstress: selective PASS", "ipcstress: MPMC PASS", "ipcstress: PASS",
                 "ipcperf: bytes=8192 n=100", "audit_errors=0",
                 "unixsocktest: resize PASS", "unixsocktest: ring PASS",
                 "unixsocktest: PASS", "posixtest: adaptive",

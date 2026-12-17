@@ -1408,6 +1408,8 @@ proc_switch_done:
         }	
     }
 
+    /* Any resume (including signal injection) consumes the saved trap frame. */
+    to->mb_frame = 0;
     to->info.state = RUNNING;
     proc_track_priority_update(to);
     if(cproc != to)
@@ -1599,6 +1601,16 @@ static inline void proc_unready_locked(proc_t* proc, int32_t state) {
     proc_queue_remove_all(proc);
     proc_untrack_priority_update(proc);
     proc->info.state = state;
+}
+
+/* Both tasks and the register rendezvous have been checked under proc_lock.
+ * The caller is already committed: a later wake can only collect its ticket. */
+void proc_mailbox_handoff(context_t* ctx, proc_t* caller, proc_t* receiver) {
+    caller->block_by = 0;
+    caller->sleep_counter = 0;
+    proc_unready_locked(caller, BLOCK);
+    proc_account_pause_current();
+    proc_switch_multi_core(ctx, receiver, caller->info.core);
 }
 
 /* Park a fork parent/child on the clone token until the core daemon

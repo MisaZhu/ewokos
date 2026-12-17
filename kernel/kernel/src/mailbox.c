@@ -15,7 +15,8 @@
 #define MAX_CONNECTIONS 64 /* per address space */
 
 typedef struct endpoint {
-    struct endpoint* next;
+    struct endpoint *next, *hash_next;
+    struct waiter* reader;
     proc_space_t* owner;
     uint32_t id, capacity, head, count, accepts;
     uint32_t features;
@@ -25,7 +26,7 @@ typedef struct endpoint {
 } endpoint_t;
 
 typedef struct connection {
-    struct connection* next;
+    struct connection *next, *hash_next;
     proc_space_t* owner;
     endpoint_t* ep;
     uint32_t id;
@@ -38,25 +39,12 @@ typedef struct waiter {
     uint64_t deadline;
     uint32_t conn; /* zero for receivers */
     unsigned count;
+    struct waiter** prev;
     px_key_t keys[];
 } waiter_t;
 
-typedef struct call {
-    struct call* next;
-    proc_t* caller;
-    proc_t* receiver;
-    endpoint_t* ep;
-    ipc_reply_t token;
-    ewokos_addr_t value;
-    uint64_t deadline;
-    bool waiting, cancel_requested;
-    struct ipc_mem_object* loan; /* exclusive until the first terminal transition */
-    /* Byte storage avoids imposing cap_t's 16-byte alignment on kmalloc. */
-    unsigned char grant[sizeof(cap_t)];
-    ipc_packet_t* packet;
-    int status; /* 0 pending, 1 replied, negative IPC_MSG_* failure */
-} call_t;
-
+typedef struct mailbox_call call_t;
+static ipc_fast_stats_t perf;
 static ipc_packet_stats_t stats;
 static endpoint_t* endpoints;
 static connection_t* connections;
@@ -76,11 +64,81 @@ static void track(uint64_t deadline) {
         next_deadline = deadline;
 }
 
+/* Keep lifecycle lists for teardown. Hashes are secondary indexes under
+ * kernel_lock. Never trust a bucket match without the full, non-reused ID. */
+#define BUCKETS 128
+#define BUCKET(id) ((id) % BUCKETS)
+static endpoint_t* ep_index[BUCKETS];
+static connection_t* conn_index[BUCKETS];
+static call_t* ticket_index[BUCKETS];
+static unsigned active_calls;
+#define CACHE_LIMIT 16
+static call_t* spare_calls;
+static unsigned spare_count, packet_count;
+static ipc_packet_t* spare_packets[CACHE_LIMIT];
+
 static endpoint_t* owned(proc_t* p, uint32_t id) {
-    for(endpoint_t* e = endpoints; e; e = e->next)
-        if(e->id == id && e->owner == p->space)
-            return e;
+    for(endpoint_t* e = ep_index[BUCKET(id)]; e; e = e->hash_next)
+        if(e->id == id && e->owner == p->space) return e;
     return NULL;
+}
+
+static connection_t* connection(proc_t* p, uint32_t id) {
+    for(connection_t* c = conn_index[BUCKET(id)]; c; c = c->hash_next)
+        if(c->id == id && c->owner == p->space) return c;
+    return NULL;
+}
+
+static call_t** lookup(ipc_ticket_t token) {
+    static call_t* missing;
+    for(call_t* t = ticket_index[BUCKET(token)]; t; t = t->hash_next)
+        if(t->token == token) return t->prev;
+    return &missing;
+}
+
+static void publish_call(call_t* t) {
+    call_t** slot = &ticket_index[BUCKET(t->token)];
+    t->hash_next = *slot;
+    *slot = t;
+    t->prev = &calls;
+    t->next = calls;
+    if(calls) calls->prev = &t->next;
+    calls = t;
+    active_calls++;
+    t->caller->mb_live++;
+}
+
+static call_t* alloc_call(proc_t* p, bool sync) {
+    call_t* t;
+    if(sync && !p->mb_call.prev) {
+        t = &p->mb_call;
+        perf.call_hits++;
+    } else if(spare_calls) {
+        t = spare_calls;
+        spare_calls = t->next;
+        spare_count--;
+        perf.call_hits++;
+    } else {
+        t = kmalloc(sizeof(*t));
+        if(!t) return NULL;
+    }
+    *t = (call_t){.caller=p, .embedded=t == &p->mb_call, .token=++last_token};
+    return t;
+}
+
+static void recycle_call(call_t* t) {
+    t->prev = NULL;
+    if(t->embedded) return;
+    if(spare_count < CACHE_LIMIT) {
+        t->next = spare_calls;
+        spare_calls = t;
+        spare_count++;
+    } else kfree(t);
+}
+
+static void recycle_packet(ipc_packet_t* q) {
+    if(packet_count < CACHE_LIMIT) spare_packets[packet_count++] = q;
+    else kfree(q);
 }
 
 static int create(proc_t* p, uint32_t capacity, ewokos_addr_t accepts) {
@@ -106,6 +164,8 @@ static int create(proc_t* p, uint32_t capacity, ewokos_addr_t accepts) {
     e->accepts = accepts;
     e->next = endpoints;
     endpoints = e;
+    e->hash_next = ep_index[BUCKET(e->id)];
+    ep_index[BUCKET(e->id)] = e;
     return e->id;
 }
 
@@ -124,6 +184,8 @@ static int connect_endpoint(proc_t* p, endpoint_t* e) {
     c->ep = e;
     c->next = connections;
     connections = c;
+    c->hash_next = conn_index[BUCKET(c->id)];
+    conn_index[BUCKET(c->id)] = c;
     return c->id;
 }
 
@@ -161,10 +223,8 @@ static int service(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
             continue;
         if(!authorized(p, e))
             return IPC_MSG_DENIED;
-        connection_t* c = connections;
-        while(c && !(c->owner == p->space && c->ep == e && c->id == req.conn))
-            c = c->next;
-        int rc = c ? (int)c->id : connect_endpoint(p, e);
+        connection_t* c = connection(p, req.conn);
+        int rc = c && c->ep == e ? (int)c->id : connect_endpoint(p, e);
         if(rc < 0)
             return rc;
         req.conn = rc;
@@ -203,6 +263,33 @@ static int named(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
 /* A wake only tells libc to recheck the predicate. Wake all matching
  * waiters so an interrupted or dying task cannot consume the only edge. */
 static uint32_t epoch;
+static waiter_t* spare_waiters;
+static unsigned waiter_count;
+
+/* Each task has only one blocking syscall. Keep a backlink so matching
+ * a waiting reader never has to search unrelated Watch/WaitSet entries. */
+static void register_waiter(waiter_t* w) {
+    w->prev = &waiters;
+    w->next = waiters;
+    if(waiters) waiters->prev = &w->next;
+    waiters = w;
+    w->task->mb_wait = w;
+    if(w->ep && !w->conn && !w->ep->reader) w->ep->reader = w;
+    track(w->deadline);
+}
+
+static void release_waiter(waiter_t* w) {
+    *w->prev = w->next;
+    if(w->next) w->next->prev = w->prev;
+    w->task->mb_wait = NULL;
+    if(w->ep && w->ep->reader == w) w->ep->reader = NULL;
+    if(!w->count && waiter_count < CACHE_LIMIT) {
+        w->next = spare_waiters;
+        spare_waiters = w;
+        waiter_count++;
+    } else kfree(w);
+}
+
 static void wake(endpoint_t* ep, bool readers, uint32_t conn) {
     waiter_t** link = &waiters;
     while(*link) {
@@ -211,9 +298,8 @@ static void wake(endpoint_t* ep, bool readers, uint32_t conn) {
             link = &w->next;
             continue;
         }
-        *link = w->next;
         proc_wakeup(w->task);
-        kfree(w);
+        release_waiter(w);
     }
 }
 
@@ -238,35 +324,32 @@ void mailbox_event(unsigned type, uint64_t id, unsigned events, proc_space_t* sc
             continue;
         }
         if(w->count) px_stats.delivered++;
-        *link = w->next;
         proc_wakeup(w->task);
-        kfree(w);
+        release_waiter(w);
     }
 }
 
 static void forget_wait(proc_t* task) {
-    for(waiter_t** link = &waiters; *link; link = &(*link)->next) {
-        waiter_t* w = *link;
-        if(w->task == task) {
-            *link = w->next;
-            kfree(w);
-            return;
-        }
-    }
+    if(task->mb_wait) release_waiter(task->mb_wait);
 }
 
 static int park(proc_t* p, endpoint_t* ep, uint32_t conn, uint64_t deadline) {
-    waiter_t* w = kmalloc(sizeof(*w));
-    if(!w)
-        return IPC_MSG_NOMEM;
-    *w = (waiter_t){waiters, p, ep, deadline, conn, 0};
-    track(deadline);
-    waiters = w;
+    waiter_t* w = spare_waiters;
+    if(w) {
+        spare_waiters = w->next;
+        waiter_count--;
+    } else w = kmalloc(sizeof(*w));
+    if(!w) return IPC_MSG_NOMEM;
+    *w = (waiter_t){.task=p, .ep=ep, .deadline=deadline, .conn=conn};
+    register_waiter(w);
     return IPC_MSG_AGAIN;
 }
 
 static void drop_connection(connection_t** link) {
     connection_t* c = *link;
+    connection_t** bucket = &conn_index[BUCKET(c->id)];
+    while(*bucket != c) bucket = &(*bucket)->hash_next;
+    *bucket = c->hash_next;
     *link = c->next;
     wake(c->ep, false, c->id);
     kfree(c);
@@ -274,19 +357,28 @@ static void drop_connection(connection_t** link) {
 
 static void drop_call(call_t** link) {
     call_t* call = *link;
+    call_t** bucket = &ticket_index[BUCKET(call->token)];
+    while(*bucket != call) bucket = &(*bucket)->hash_next;
+    *bucket = call->hash_next;
     *link = call->next;
+    if(*link) (*link)->prev = link;
+    active_calls--;
+    if(call->caller) call->caller->mb_live--;
     /* Cancellation, endpoint teardown, exec and either task exiting. */
     ipc_loan_end(&call->loan);
     if(call->waiting)
         proc_wakeup(call->caller);
     if(call->packet)
-        kfree(call->packet);
+        recycle_packet(call->packet);
     mailbox_event(PX_TICKET, call->token, PX_READ, NULL);
-    kfree(call);
+    recycle_call(call);
 }
 
 static void close_endpoint(endpoint_t** link) {
     endpoint_t* e = *link;
+    endpoint_t** bucket = &ep_index[BUCKET(e->id)];
+    while(*bucket != e) bucket = &(*bucket)->hash_next;
+    *bucket = e->hash_next;
     *link = e->next;
     wake(e, true, 0);
     for(connection_t** c = &connections; *c; )
@@ -347,9 +439,7 @@ static bool nonblocking_send(uint32_t op) {
 }
 
 static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
-    connection_t* c = connections;
-    while(c && (c->owner != p->space || c->id != id))
-        c = c->next;
+    connection_t* c = connection(p, id);
     if(!c)
         return IPC_MSG_CLOSED;
     endpoint_t* e = c->ep;
@@ -377,13 +467,7 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
             return IPC_MSG_TIMEOUT;
     }
     if(call) {
-        unsigned local = 0, total = 0;
-        for(call_t* t = calls; t; t = t->next) {
-            total++;
-            if(t->caller == p)
-                local++;
-        }
-        if(local >= IPC_TICKET_MAX || total >= MAX_CALLS || last_token == ~(ipc_reply_t)0)
+        if(p->mb_live >= IPC_TICKET_MAX || active_calls >= MAX_CALLS || last_token == ~(ipc_reply_t)0)
             return IPC_MSG_LIMIT;
     }
     if(e->count == e->capacity) {
@@ -398,19 +482,22 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
     env.sender_pid = p->info.pid;
     env.sender_uuid = p->info.uuid;
     if(call) {
-        call_t* t = kmalloc(sizeof(*t));
-        if(!t)
-            return IPC_MSG_NOMEM;
-        env.reply = ++last_token;
-        *t = (call_t){.next = calls, .caller = p, .ep = e,
-            .token = env.reply, .deadline = deadline};
+        call_t* t = alloc_call(p, op == EWOK_MB_CALL);
+        if(!t) return IPC_MSG_NOMEM;
+        env.reply = t->token;
+        t->ep = e;
+        t->deadline = deadline;
         if(packet) {
-            ipc_packet_t* q = kmalloc(sizeof(*q));
+            ipc_packet_t* q;
+            if(packet_count) {
+                perf.packet_hits++;
+                q = spare_packets[--packet_count];
+            } else q = kmalloc(sizeof(*q));
             if(!q) {
-                kfree(t);
+                recycle_call(t);
                 return IPC_MSG_NOMEM;
             }
-            memcpy(q, (void*)arg, sizeof(*q));
+            memcpy(q, (void*)arg, offsetof(ipc_packet_t, data));
             int rc = 0;
             if(q->length > IPC_INLINE_MAX || (!q->handle && q->rights))
                 rc = IPC_MSG_INVALID;
@@ -422,14 +509,15 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
             else
                 env.msg.type = IPC_MSG_INLINE;
             if(rc) {
-                kfree(q);
-                kfree(t);
+                recycle_packet(q);
+                recycle_call(t);
                 return rc;
             }
             q->handle = 0;
             q->result = 0;
             q->deadline = deadline;
-            memset(q->data + q->length, 0, IPC_INLINE_MAX - q->length);
+            memcpy(q->data, (void*)(arg + offsetof(ipc_packet_t, data)), q->length);
+            perf.payload_bytes += q->length;
             stats.submitted++;
             if(t->loan)
                 stats.borrowed++;
@@ -445,11 +533,11 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
             if(moving)
                 env.msg.type = IPC_MSG_MOVE;
             if(rc) {
-                kfree(t);
+                recycle_call(t);
                 return rc;
             }
         }
-        calls = t;
+        publish_call(t);
         track(deadline);
         memcpy((void*)arg, &env, sizeof(env));
     }
@@ -464,13 +552,6 @@ static void pop(endpoint_t* e) {
     e->head = (e->head + 1) % e->capacity;
     e->count--;
     wake(e, false, 0);
-}
-
-static call_t** lookup(ipc_ticket_t token) {
-    call_t** link = &calls;
-    while(*link && (*link)->token != token)
-        link = &(*link)->next;
-    return link;
 }
 
 static int receive(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
@@ -510,7 +591,7 @@ static int receive(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
             if(t->loan)
                 t->deadline = 0;
             t->packet->env = *env;
-            memcpy((void*)arg, t->packet, sizeof(*t->packet));
+            memcpy((void*)arg, t->packet, offsetof(ipc_packet_t, data) + t->packet->length);
         }
         if(transfer) {
             env->reply = 0;
@@ -561,9 +642,8 @@ void mailbox_tick(uint64_t now) {
     for(waiter_t** link = &waiters; *link; ) {
         waiter_t* w = *link;
         if(w->deadline && w->deadline <= now) {
-            *link = w->next;
             proc_wakeup(w->task); /* retry rechecks the absolute deadline */
-            kfree(w);
+            release_waiter(w);
         }
         else {
             track(w->deadline);
@@ -572,7 +652,11 @@ void mailbox_tick(uint64_t now) {
     }
 }
 
-static int reply(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
+#ifdef __aarch64__
+static inline uint64_t ticks(void);
+#endif
+
+static int reply(proc_t* p, uint32_t op, ipc_reply_t id, ewokos_addr_t arg) {
     ipc_msg_result_t r;
     bool combined = op == EWOK_MB_REPLY_RECEIVE;
     if(combined) {
@@ -582,6 +666,10 @@ static int reply(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
         memcpy(&env, (void*)arg, sizeof(env));
         r.token = env.reply;
         r.value = env.msg.args[0];
+    }
+    else if(op == EWOK_MB_REG_REPLY) {
+        r.token = id;
+        r.value = arg;
     }
     else {
         if(!user_read_ok(p, arg, sizeof(r)))
@@ -603,6 +691,25 @@ static int reply(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
         if(rc != 0 && rc != IPC_MSG_AGAIN)
             return rc;
     }
+#ifdef __aarch64__
+    if(t->dispatched) {
+        uint64_t now = ticks();
+        proc_t* client = t->caller;
+        proc_lock_enter();
+        if(client->info.state == BLOCK && client->mb_frame == EWOK_MB_REG_CALL &&
+                client->ctx.gpr[1] == t->token) {
+            client->ctx.gpr[0] = 0;
+            client->ctx.gpr[1] = r.value;
+            perf.service_ticks += now - t->dispatched;
+            perf.reg_replies++;
+            drop_call(t->prev);
+            perf.reply_ticks += ticks() - now;
+            proc_lock_leave();
+            return rc;
+        }
+        proc_lock_leave();
+    }
+#endif
     finish(t, 0, r.value);
     return rc;
 }
@@ -670,7 +777,7 @@ static int packet_result(proc_t* p, uint32_t op, ewokos_addr_t arg) {
     call_t* t = *link;
     if(!t || !t->packet)
         return IPC_MSG_CLOSED;
-    if(op == EWOK_MB_PACKET_REPLY) {
+    if(op == EWOK_MB_PACKET_REPLY || op == EWOK_MB_PACKET_REPLY_RECV) {
         if(t->receiver != p)
             return IPC_MSG_DENIED;
         uint32_t len;
@@ -678,10 +785,15 @@ static int packet_result(proc_t* p, uint32_t op, ewokos_addr_t arg) {
         if(len > IPC_INLINE_MAX)
             return IPC_MSG_INVALID;
         ipc_packet_t* q = t->packet;
-        memset(q, 0, sizeof(*q));
+        memset(q, 0, offsetof(ipc_packet_t, data));
         q->length = len;
         memcpy(&q->result, (void*)(arg + offsetof(ipc_packet_t, result)), sizeof(q->result));
         memcpy(q->data, (void*)(arg + offsetof(ipc_packet_t, data)), len);
+        perf.payload_bytes += len;
+        /* The reply may revoke the receiver's loan mapping. Clear this
+         * marker before finish, and revalidate the next receive buffer. */
+        if(op == EWOK_MB_PACKET_REPLY_RECV)
+            memset((void*)(arg + offsetof(ipc_packet_t, env.reply)), 0, sizeof(token));
         stats.replies++;
         if(!t->caller)
             drop_call(link);
@@ -699,7 +811,7 @@ static int packet_result(proc_t* p, uint32_t op, ewokos_addr_t arg) {
     }
     int rc = t->status < 0 ? t->status : 0;
     if(!rc)
-        memcpy((void*)arg, t->packet, sizeof(ipc_packet_t));
+        memcpy((void*)arg, t->packet, offsetof(ipc_packet_t, data) + t->packet->length);
     drop_call(link);
     return rc;
 }
@@ -707,7 +819,7 @@ static int packet_result(proc_t* p, uint32_t op, ewokos_addr_t arg) {
 static int subscribe(proc_t* p, uint64_t deadline, const px_key_t* keys, unsigned count) {
     waiter_t* w = kmalloc(sizeof(*w) + count*sizeof(*keys));
     if(!w) return IPC_MSG_NOMEM;
-    *w = (waiter_t){waiters, p, NULL, deadline, 0, count};
+    *w = (waiter_t){.task=p, .deadline=deadline, .count=count};
     memcpy(w->keys, keys, count*sizeof(*keys));
     for(unsigned i=0; i<count; i++) {
         px_key_t* key = &w->keys[i];
@@ -730,8 +842,7 @@ static int subscribe(proc_t* p, uint64_t deadline, const px_key_t* keys, unsigne
             return IPC_MSG_DENIED;
         }
     }
-    track(deadline);
-    waiters = w;
+    register_waiter(w);
     px_stats.subscriptions++;
     return IPC_MSG_AGAIN;
 }
@@ -813,6 +924,23 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
             return IPC_MSG_DENIED;
         return t->cancel_requested || !t->caller || !t->ep;
     }
+    case EWOK_MB_FAST_STATS:
+        if(!user_write_ok(p, arg, sizeof(perf))) return IPC_MSG_INVALID;
+#ifdef __aarch64__
+        __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(perf.frequency));
+#endif
+        memcpy((void*)arg, &perf, sizeof(perf));
+        return 0;
+    case EWOK_MB_PACKET_REPLY_RECV: {
+        endpoint_t* e = owned(p, id);
+        if(!e || !e->features) return IPC_MSG_CLOSED;
+        if(!user_write_ok(p, arg, sizeof(ipc_packet_t))) return IPC_MSG_INVALID;
+        int rc = packet_result(p, op, arg);
+        if(rc) return rc;
+        /* Reply committed. Never retry this operation after a wake. */
+        perf.combined++;
+        return receive(p, EWOK_MB_PACKET_RECV, id, arg);
+    }
     case EWOK_MB_STATS:
         if(!user_write_ok(p, arg, sizeof(stats)))
             return IPC_MSG_INVALID;
@@ -883,6 +1011,80 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
     }
 }
 
+#ifdef __aarch64__
+static inline uint64_t ticks(void) {
+    uint64_t value;
+    __asm__ volatile("isb; mrs %0, cntvct_el0" : "=r"(value));
+    return value;
+}
+
+/* A cross-core or busy receiver still uses the same FIFO. Return the
+ * committed ticket in x1, avoiding a second submit trap on a miss. */
+static int enqueue_registers(context_t* ctx, proc_t* p, endpoint_t* e) {
+    if(e->count == e->capacity) return IPC_MSG_BUSY;
+    call_t* t = alloc_call(p, true);
+    if(!t) return IPC_MSG_NOMEM;
+    t->ep = e;
+    publish_call(t);
+    ipc_envelope_t env = {.msg = {.type=IPC_MSG_CALL, .opcode=ctx->gpr[3]},
+        .reply=t->token, .sender_pid=p->info.pid, .sender_uuid=p->info.uuid};
+    for(unsigned i=0; i<4; i++) env.msg.args[i] = ctx->gpr[i+4];
+    e->queue[(e->head + e->count) % e->capacity] = env;
+    e->count++;
+    wake(e, true, 0);
+    mailbox_event(PX_ENDPOINT, e->id, PX_READ, NULL);
+    ctx->gpr[1] = t->token;
+    return IPC_MSG_AGAIN;
+}
+
+static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
+    uint64_t start = ticks();
+    perf.attempts++;
+    connection_t* c = connection(p, id);
+    if(!c) return IPC_MSG_CLOSED;
+    endpoint_t* e = c->ep;
+    if(e->features) return IPC_MSG_DENIED;
+    if(e->owner == p->space) return IPC_MSG_SELF;
+    if(p->mb_live >= IPC_TICKET_MAX || active_calls >= MAX_CALLS ||
+            last_token == ~(ipc_reply_t)0) return IPC_MSG_LIMIT;
+    if(e->count || !e->reader || p->mb_call.prev)
+        return enqueue_registers(ctx, p, e);
+    proc_t* peer = e->reader->task;
+    proc_lock_enter();
+    if(peer->info.core != p->info.core) perf.remote++;
+    proc_t* head = proc_get_core_ready(p->info.core);
+    if((head && head->info.priority != p->info.priority) ||
+            peer->info.core != p->info.core || peer->info.state != BLOCK ||
+            peer->mb_frame != EWOK_MB_REG_RECV || p->info.state != RUNNING ||
+            peer->info.priority != p->info.priority || p->wake_pending) {
+        proc_lock_leave();
+        return enqueue_registers(ctx, p, e);
+    }
+    call_t* t = alloc_call(p, true);
+    t->ep = e;
+    t->receiver = peer;
+    t->waiting = true;
+    publish_call(t);
+    forget_wait(peer);
+    /* No user addresses are retained. Only the register-aware receiver
+     * accepts this return convention. x0=1 distinguishes it from queued IO. */
+    peer->ctx.gpr[0] = 1;
+    peer->ctx.gpr[1] = t->token;
+    peer->ctx.gpr[2] = p->info.pid;
+    peer->ctx.gpr[3] = p->info.uuid;
+    for(unsigned i=0; i<5; i++) peer->ctx.gpr[i+4] = ctx->gpr[i+3];
+    ctx->gpr[0] = IPC_MSG_AGAIN;
+    ctx->gpr[1] = t->token;
+    p->mb_frame = EWOK_MB_REG_CALL;
+    t->dispatched = ticks();
+    perf.match_ticks += t->dispatched - start;
+    perf.direct++;
+    proc_mailbox_handoff(ctx, p, peer);
+    proc_lock_leave();
+    return 0;
+}
+#endif
+
 void mailbox_syscall(context_t* ctx, uint32_t op, uint32_t handle, ewokos_addr_t arg) {
     proc_t* p = get_current_proc();
     /* Injected handlers share the interrupted task's wait state. Never
@@ -894,12 +1096,31 @@ void mailbox_syscall(context_t* ctx, uint32_t op, uint32_t handle, ewokos_addr_t
         return;
     }
     forget_wait(p);
-    int rc = dispatch(p, op, handle, arg);
+    int rc;
+#ifdef __aarch64__
+    if(op == EWOK_MB_REG_CALL) {
+        rc = reg_call(ctx, p, handle);
+        if(rc) ctx->gpr[0] = rc;
+        return; /* success has switched ctx */
+    }
+    if(op == EWOK_MB_REG_REPLY)
+        rc = reply(p, op, ctx->gpr[2], arg);
+    else if(op == EWOK_MB_REG_REPLY_RECV)
+        rc = reply(p, EWOK_MB_REPLY_RECEIVE, handle, arg);
+    else if(op == EWOK_MB_REG_RECV)
+        rc = receive(p, EWOK_MB_RECEIVE, handle, arg);
+    else
+#endif
+        rc = dispatch(p, op, handle, arg);
     ctx->gpr[0] = rc;
     /* proc_block may switch ctx to another task. Do not touch it afterwards. */
     if(rc == IPC_MSG_AGAIN && !nonblocking_send(op) &&
-            op != EWOK_MB_TRY_RECEIVE && op != EWOK_MB_TRY_WAIT)
+            op != EWOK_MB_TRY_RECEIVE && op != EWOK_MB_TRY_WAIT) {
+        if(op == EWOK_MB_REG_RECV || op == EWOK_MB_REG_REPLY_RECV)
+            p->mb_frame = EWOK_MB_REG_RECV;
         proc_block(ctx, p);
+        if(p == get_current_proc()) p->mb_frame = 0;
+    }
 }
 
 /* Remove a cancelled, expired or orphaned queued call without disturbing FIFO order.
@@ -923,6 +1144,7 @@ void mailbox_cleanup(proc_t* task, bool whole_space) {
         call_t* t = *link;
         if(t->caller && (t->caller == task || (whole_space && t->caller->space == task->space))) {
             if(t->packet && t->receiver && t->loan) {
+                t->caller->mb_live--;
                 t->caller = NULL;
                 t->waiting = false;
                 link = &t->next;

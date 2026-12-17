@@ -34,6 +34,7 @@ static int client(int parent) {
     memcpy(a.data, "one", 4);
     CHECK(ipc_packet_submit(c, &a) == 0);
     a.data[0] = 0;
+    b.data[5] = 0xac;
     CHECK(ipc_packet_submit(c, &b) == 0);
     ipc_waitset_t set = {.count = 2, .tickets = {a.env.reply, b.env.reply}};
     int pipefd[2];
@@ -49,7 +50,7 @@ static int client(int parent) {
     close(pipefd[1]);
     CHECK(ipc_wait_any(&set) == 1);
     CHECK(ipc_packet_wait(&b) == 0 && b.result == 12 && b.length == 5);
-    CHECK(!memcmp(b.data, "done", 5));
+    CHECK(!memcmp(b.data, "done", 5) && b.data[5] == 0xac);
     set.count = 1;
     CHECK(kernel_tic(NULL, &set.deadline) == 0);
     set.deadline += 10000;
@@ -104,9 +105,10 @@ static int packets(void) {
         exit(client(parent));
     ipc_waitset_t set = {.count = 1, .endpoints = {ep}};
     CHECK(ipc_wait_any(&set) == 0);
-    ipc_packet_t a, b;
+    ipc_packet_t a = {.data={[4]=0xbe}}, b;
     ipc_envelope_t signal;
     CHECK(ipc_packet_receive(ep, &a) == 0 && a.length == 4 && !memcmp(a.data, "one", 4));
+    CHECK(a.data[4] == 0xbe);
     CHECK(ipc_packet_receive(ep, &b) == 0);
     b.result = 12;
     b.length = 5;
@@ -114,9 +116,13 @@ static int packets(void) {
     CHECK(ipc_packet_reply(&b) == 0);
     CHECK(ipc_receive(barrier, &signal) == 0);
     a.result = 11;
-    CHECK(ipc_packet_reply(&a) == 0);
+    ipc_reply_t old = a.env.reply;
+    CHECK(ipc_packet_reply_receive(0, &a) == IPC_MSG_CLOSED && a.env.reply == old);
+    CHECK(!ipc_packet_reply_receive(ep, &a) && a.env.reply && a.env.reply != old);
     ipc_borrow_view_t v;
-    CHECK(ipc_packet_receive(ep, &a) == 0 && ipc_borrow_view(&a.env, &v) == 0);
+    CHECK(ipc_borrow_view(&a.env, &v) == 0);
+    ipc_packet_t duplicate = {.env.reply=old};
+    CHECK(ipc_packet_reply(&duplicate) == IPC_MSG_CLOSED);
     CHECK(ipc_receive(barrier, &signal) == 0);
     CHECK(ipc_packet_receive(ep, &b) == 0 && ipc_packet_reply(&b) == 0);
     CHECK(ipc_receive(barrier, &signal) == 0);

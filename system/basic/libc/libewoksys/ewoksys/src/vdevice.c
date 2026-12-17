@@ -1630,12 +1630,13 @@ static int device_packet(vdevice_t* dev, ipc_packet_t* pkt) {
 
 static void* device_packet_loop(void* arg) {
     ipc_packet_t pkt;
+    int rc = ipc_packet_receive(route_ep, &pkt);
     for(;;) {
-        int rc = ipc_packet_receive(route_ep, &pkt);
         if(rc == IPC_MSG_CLOSED)
             break;
         if(rc) {
             usleep(1000);
+            rc = ipc_packet_receive(route_ep, &pkt);
             continue;
         }
         device_route_lock();
@@ -1645,7 +1646,14 @@ static void* device_packet_loop(void* arg) {
             pkt.result = -1;
             pkt.length = 0;
         }
-        ipc_packet_reply(&pkt);
+        rc = ipc_packet_reply_receive(route_ep, &pkt);
+        /* CLOSED may refer to an abandoned ticket. Only a standalone
+         * receive can establish that the service endpoint itself died. */
+        if(rc == IPC_MSG_CLOSED) {
+            /* A closed endpoint may still have a delivered loan to return. */
+            if(pkt.env.reply) ipc_packet_reply(&pkt);
+            rc = ipc_packet_receive(route_ep, &pkt);
+        }
     }
     return NULL;
 }

@@ -8,6 +8,11 @@ int main(void) {
         return 1;
     printf("ipcstat: packets since boot\nsubmitted %u received %u replies %u loans %u timeouts %u wait sleeps %u\n",
             s.submitted, s.received, s.replies, s.borrowed, s.expired, s.waits);
+    ipc_fast_stats_t f;
+    if(ipc_fast_stats(&f)) return 1;
+    printf("ipcstat: attempts=%u direct=%u remote=%u reg_replies=%u combined=%u call_hits=%u packet_hits=%u payload_bytes=%u\n",
+        (unsigned)f.attempts, (unsigned)f.direct, (unsigned)f.remote, (unsigned)f.reg_replies,
+        (unsigned)f.combined, (unsigned)f.call_hits, (unsigned)f.packet_hits, (unsigned)f.payload_bytes);
     ipc_transport_stats_t t;
     if(ipc_transport_stats(&t)) return 1;
     printf("ipcstat: objects=%u handles=%u queued=%u live=%u uid=%u peak=%u denied=%u audit_errors=%u\n",

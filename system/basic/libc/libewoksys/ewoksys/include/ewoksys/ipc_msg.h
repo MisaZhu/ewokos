@@ -20,6 +20,11 @@ int ipc_try_send(ipc_conn_t conn, uint32_t opcode, ewokos_addr_t a,
         ewokos_addr_t b, ewokos_addr_t c, ewokos_addr_t d);
 int ipc_call_scalar(ipc_conn_t conn, uint32_t opcode, ewokos_addr_t a,
         ewokos_addr_t b, ewokos_addr_t c, ewokos_addr_t d, ewokos_addr_t* result);
+/* AArch64 register rendezvous when possible, otherwise queued scalar RPC.
+ * Both entry points preserve the same one-word reply and FIFO semantics. */
+int ipc_fast_call(ipc_conn_t conn, uint32_t opcode, ewokos_addr_t a,
+        ewokos_addr_t b, ewokos_addr_t c, ewokos_addr_t d, ewokos_addr_t* result);
+int ipc_fast_stats(ipc_fast_stats_t* stats);
 int ipc_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env);
 int ipc_try_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env);
 int ipc_reply_scalar(ipc_reply_t reply, ewokos_addr_t value);
@@ -61,6 +66,9 @@ int ipc_resolve(int pid, ipc_service_t* service);
 int ipc_packet_submit(ipc_conn_t conn, ipc_packet_t* packet);
 int ipc_packet_receive(ipc_endpoint_t ep, ipc_packet_t* packet);
 int ipc_packet_reply(ipc_packet_t* packet);
+/* Overwrite the replied packet with the next request. On error a zero
+ * reply token means the previous reply has already been committed. */
+int ipc_packet_reply_receive(ipc_endpoint_t ep, ipc_packet_t* packet);
 /* Receiver only. 1 asks a handler to stop at a safe point and reply.
  * A delivered loan cannot be revoked by ipc_cancel (IPC_MSG_BUSY). */
 int ipc_packet_cancel_pending(ipc_reply_t token);

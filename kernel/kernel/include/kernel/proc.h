@@ -10,6 +10,7 @@
 #include <mm/trunkmem.h>
 #include <procinfo.h>
 #include <cap.h>
+#include <ipc_msg.h>
 #include <stdbool.h>
 #include <queue.h>
 
@@ -67,6 +68,25 @@ typedef struct {
 	ewokos_addr_t     user_stack[STACK_PAGES];
 } proc_space_t;
 
+/* One allocation-free synchronous mailbox transaction per task. */
+struct mailbox_call {
+    struct mailbox_call *next, **prev, *hash_next;
+    uint64_t dispatched;
+    bool embedded;
+    struct st_proc* caller;
+    struct st_proc* receiver;
+    struct endpoint* ep;
+    ipc_reply_t token;
+    ewokos_addr_t value;
+    uint64_t deadline;
+    bool waiting, cancel_requested;
+    struct ipc_mem_object* loan; /* exclusive until the first terminal transition */
+    /* Byte storage avoids imposing cap_t's 16-byte alignment on kmalloc. */
+    unsigned char grant[sizeof(cap_t)];
+    ipc_packet_t* packet;
+    int status; /* 0 pending, 1 replied, negative IPC_MSG_* failure */
+};
+
 typedef struct st_proc {
 	procinfo_t        info;
 	bool              is_core_idle_proc;
@@ -78,6 +98,9 @@ typedef struct st_proc {
 	int32_t           wait_owner_pid;
 
 	uint32_t          priority_count;
+	struct mailbox_call mb_call;
+	struct waiter*    mb_wait;
+	unsigned          mb_live, mb_frame;
 	/*
 	 * Embedded links for the scheduler queues (ready queue of the task's
 	 * core, interrupt/ipc watchdog lists, priority ageing list). Making a
@@ -267,6 +290,7 @@ extern void    proc_wakeup_by(proc_t* proc, ewokos_addr_t token);
 
 /* Force-resume token: releases any scoped park (timeout/IRQ recovery). */
 #define PROC_WAKE_FORCE ((ewokos_addr_t)0xFFFFFFFFu)
+extern void    proc_mailbox_handoff(context_t* ctx, proc_t* caller, proc_t* receiver);
 extern void    proc_park_clone(proc_t* proc, uint32_t token);
 extern void    proc_waitpid(context_t* ctx, int32_t pid);
 extern proc_t* proc_get(int32_t pid);
