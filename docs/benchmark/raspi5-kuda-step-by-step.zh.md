@@ -283,7 +283,7 @@ devcmd /dev/g2d csdsgid 0            # A/B 回退；下一次派发即生效
 
 ---
 
-## 5. 预期结果（2026-12-16 实测；2026-12-17 复测刷新见 §5.7，多核派发见 §5.8）
+## 5. 预期结果（2026-12-16 实测；2026-12-17 复测刷新见 §5.7，多核派发见 §5.8，编译器修复 + attention 在线 softmax 见 §5.9）
 
 ### 5.1 平台状态与正确性
 
@@ -291,7 +291,7 @@ devcmd /dev/g2d csdsgid 0            # A/B 回退；下一次派发即生效
 |---|---|
 | `kuda_vec_add /lib/kuda/ops.v3d` | 全部检查 OK，以 `RASPI5 V3D KUDA vec_add PASS` 结束，无 `mismatch` |
 | `llm --selftest /lib/kuda/ops.v3d` | **0 FAIL / 504 PASS**，14 族（llama / mistral / qwen2 / qwen3 / gemma / gemma2 / phi3 × F32 / 量化）；量化 logits `max_diff ≲ 1e-3`（容差 `2e-3`），F32 `≈ 1e-6` |
-| `ops.v3d`（部署的 q6k-pad 镜像） | **39 核 / 165436 B / md5 `3884187b…`**（12-16）；最新 kudacc 复测镜像 md5 `911f3f42…`（§5.7） |
+| `ops.v3d`（部署镜像） | **39 核 / 153348 B / md5 `182935e0…`**（12-17 编译器修复 + attention 在线 softmax，§5.9）；此前 pad 镜像 165436 B / md5 `3884187b…`（12-16）；最新 kudacc 复测镜像 md5 `911f3f42…`（§5.7） |
 | `llm` | 715944 B / md5 `373f98fa…`（12-16）；12-17 构建 719880 B / md5 `e0bfe491…` |
 | `kuda_vec_add` | 319112 B / md5 `99f6cc7a…`（12-16）；12-17 构建 md5 `b982aeac…`（尺寸同） |
 
@@ -420,7 +420,8 @@ pad 镜像（39 核）为部署默认；§5.3–5.4 的 q4k affine 分解在其�
 ~9 GB/s 总线天花板）。完全优化后的 raspi5 在该形状上**预计 ~14 tok/s**——是预估，不是实测；
 完整 1B decode A/B 被大分配冻结（8.5）挡住，故 5.3–5.5 的可复现基准用小型模型
 （其 decode 在 q6k pad 重排后已达 15.46 tok/s，12-17 复测 18.19 tok/s，§5.7；
-多核发射窗口默认开启后 18.6 tok/s，§5.8）。
+多核发射窗口默认开启后 18.6 tok/s，§5.8；编译器字索引修复 + attention 在线 softmax 后
+23.4 tok/s，§5.9）。
 
 ### 5.7 2026-12-17 复测基线（最新 kudacc + uniform canvas attach-cache 修复）
 
@@ -509,6 +510,48 @@ attention（32%）与 rmsnorm（6.6%）不受益——Amdahl 定律。
 （15.37 tok/s）是 HEAD 重编 `llm` 的同启动周期实测；§5.7 的 18.19 用的是更早的
 `e0bfe491…` 构建——绝对 decode 数字依赖环境，归因依据是单启动周期的运行时开关 A/B。
 
+### 5.9 编译器字索引修复 + attention 在线 softmax（2026-12-17）
+
+两项源码级提升，合并为一个重编的 `ops.v3d` 交付：用**修复后的** HEAD kudacc 编译改名前的
+核源码（`908b2756`，与引擎的 39 核名字契约兼容）。两项都先在真机过门再部署。
+
+**编译器修复（`kudacc/src/codegen/glsl.c`，`emit_wi`）。** `f834108d` 引入的整字索引 lowering
+把每个指针偏移常量除以 4，前提是**字节根**指针。而**浮点根**指针的算术（q4k 字点积的
+`x + b*256 + (q>>1)*64 + …`）本身已是字单位，生成的 GLSL 于是按正确窗口的 ¼ 索引 x
+（`b*64` 而非 `b*256`，`x1` 在 `+8` 而非 `+32`）——q4k_gemv 只在板上静默出错
+（vec_add `got=-23138.5 expected=3435.9`）。修复：`word_form` 快路径仅在根指向类型字节数
+== 1 时启用；float/uint 根走精确的 `emit_ptr(base) / 4u` 路径。这使 q4k 字点积优化（此前只存在
+于旧编译器编出的 12-16 pad 镜像）可以从源码复现：**q4k_gemv 2.12 GB/s**，对比部署版
+1.40–1.48 GB/s（~1.4×）。
+
+**attention 在线 softmax（`attention_decode_gqa.cu`，`gqa_head_scalar`）。** 可移植标量路径
+原来对 K 走三遍（max / exp-sum / 加权 V），每遍都重算完整 hd 点积。max 与 exp-sum 两遍融合
+为一次运行式 `(m, sum)` 更新——**点积从三遍减到两遍**。rescale 只做标量运算：不保留 hd 宽
+的本地累加器（CSD CL 路径无共享内存、无 shuffle，本地数组会溢出到 TMU scratch）。attention
+单次调用 **4095 → 3194 us（−22%）**。
+
+**端到端 ABBA**（同启动周期，csdsgid 1，`--pp 16 --tg 127 --prof`；A = 部署版
+`3884187b…`，B = 编译器修复 `7acb8025…`，C = 修复 + attention `182935e0…`）：
+
+| 指标 | A 部署版 | B 修复 | C 修复+attn | 总增益 |
+|---|---:|---:|---:|---:|
+| tg126 decode | 18.65 tok/s | 21.41 / 21.39 | **23.39 / 23.41** | **+25.5%** |
+| pp16 prefill | 30.85 / 30.82 | 38.43 / 38.44 | **39.12 / 39.08** | **+26.7%** |
+
+`--prof` 归因 A → C（单次调用）：gemv q4k 864→640 us（1.40→**1.89 GB/s**）、gemv q6k
+1414→1175 us（1.30→1.57 GB/s）、lm_head 2620→2170 us（1.33→1.60 GB/s）、attention
+4101→3194 us（−22%）、rmsnorm 持平。核内总时间 7271→5793 ms。可逆：C 之后复跑 B 精确复现
+（21.39 tok/s，attention 4095 us）。
+
+**正确性**：B、C 均 `kuda_vec_add` 全套 PASS、`llm --selftest` **504 PASS / 0 FAIL /
+0 advisory**（gemma4 rc=2 分配失败是已记录的既有 GPU 池上限，与派发无关）。**已部署**：
+canonical `/lib/kuda/ops.v3d` = `182935e0…`；canonical 路径 bench 确认 23.42 tok/s decode /
+39.82 tok/s prefill。
+
+**命名遗留（后续）**：HEAD `ops_all.cu` 把 `q4k_gemv` 改名为 `q4k_gemvr8s1` 并去掉
+`q6k_gemv`（`f834108d`），HEAD 源码镜像与引擎名字不兼容（`kuModuleGetFunction … named item
+not found`）。因此交付镜像用改名前的源码快照构建；核名与引擎契约的对齐是待办。
+
 ---
 
 ## 6. 调优面：config.txt GPU 频率与核镜像 A/B 方法
@@ -563,6 +606,7 @@ Pi 5 的 GPU 频率 / 电压在 `config.txt` `[pi5]` 里设置：
 | kudacc int8 窄化 cast 隐患 | ✅ 已定位根因 + 绕过 | 无符号 scale 故障模型精确匹配设备；`q6k_sc_w` 算术符号扩展；`kuda_vec_add` 新增 15 用例（5.5、8.7） |
 | uniform canvas attach-cache 冻结拒绝 | ✅ 已修复 + 板上验证 | `req.unif` 恒发段容量；61 项全 PASS，decode 15.46→18.19 tok/s（5.7、8.8） |
 | 多核 CSD 发射（`csdsgid`） | ✅ 板上确认，默认开启 | 运行时开关 ABBA：q4k_gemv 1.02→1.48 GB/s（1.46×），小模型 decode 15.37→18.6 tok/s（+21%），prefill 23.10→30.8 tok/s（+33%）；504 PASS / 0 FAIL（5.8） |
+| 编译器字索引修复 + attention 在线 softmax | ✅ 板上确认，已部署 | 镜像 ABBA：q4k_gemv 1.40→1.89 GB/s，attention 4095→3194 us（−22%），decode 18.65→23.4 tok/s（+25.5%），prefill 30.85→39.1 tok/s（+26.7%）；vec_add PASS + 504 PASS / 0 FAIL；canonical `ops.v3d` md5 `182935e0…`（5.9） |
 | 本次 SD 刷机 + 串口启动 | ⏳ 未重跑 | 板子经 SSH 访问；流程依 wiki 第 14 章 + makesd.sh |
 | 完整 1B 模型 decode A/B | ⏳ 受阻 | ≥0.3 GB 连续加载冻结板子（8.5） |
 
@@ -639,6 +683,11 @@ Pi 5 的 GPU 频率 / 电压在 `config.txt` `[pi5]` 里设置：
 
 ### 8.7 kudacc V3D codegen 隐患 + 设备 shell 怪癖
 
+- **整字索引 lowering 假定字节根指针（12-17 已修，§5.9）。** `emit_wi` 的 `word_form` 快路径
+  把偏移常量除以 4；浮点根指针（`x + b*256`）的偏移本身已是字单位，发射出的索引只有正确值
+  的 ¼——q4k 字点积只在板上数值损坏。修复把快路径限制在根指向字节数 == 1。**检测**：任何
+  codegen 改动后先从源码重编镜像、跑板上 `kuda_vec_add` 差分再采信；核数值只在设备上出错时
+  检查 `-keep` 生成的 GLSL。
 - **`(int8_t)` 窄化 cast 在 V3D 路径丢符号扩展。** `(int8_t)((word >> (8*i)) & 0xffu)` 这类 cast
   在主机 C / sim 里编译正确，但 kudacc V3D 可移植路径让该字节保持**无符号**——只在板上数值悄悄
   出错（q6k pad 核：selftest 419/85，`q6k_gemvw` 偏差 ~10×）。经 `(const int8_t*)` 指针的有符号

@@ -294,7 +294,7 @@ devcmd /dev/g2d csdsgid 0            # A/B fallback; the next dispatch picks it 
 
 ---
 
-## 5. Expected results (measured 2026-12-16; 2026-12-17 refresh in §5.7, multi-core dispatch in §5.8)
+## 5. Expected results (measured 2026-12-16; 2026-12-17 refresh in §5.7, multi-core dispatch in §5.8, compiler fix + attention online softmax in §5.9)
 
 ### 5.1 Platform state and correctness
 
@@ -302,7 +302,7 @@ devcmd /dev/g2d csdsgid 0            # A/B fallback; the next dispatch picks it 
 |---|---|
 | `kuda_vec_add /lib/kuda/ops.v3d` | all checks OK, ends `RASPI5 V3D KUDA vec_add PASS`, no `mismatch` |
 | `llm --selftest /lib/kuda/ops.v3d` | **0 FAIL / 504 PASS** across 14 families (llama / mistral / qwen2 / qwen3 / gemma / gemma2 / phi3 × F32 / quantized); quantized logits `max_diff ≲ 1e-3` (tol `2e-3`), F32 `≈ 1e-6` |
-| `ops.v3d` (deployed q6k-pad image) | **39 kernels / 165436 B / md5 `3884187b…`** (12-16); latest-kudacc re-measurement image md5 `911f3f42…` (§5.7) |
+| `ops.v3d` (deployed) | **39 kernels / 153348 B / md5 `182935e0…`** (12-17 compiler fix + attention online softmax, §5.9); previous pad image 165436 B / md5 `3884187b…` (12-16); latest-kudacc re-measurement image md5 `911f3f42…` (§5.7) |
 | `llm` | 715944 B / md5 `373f98fa…` (12-16); 12-17 build 719880 B / md5 `e0bfe491…` |
 | `kuda_vec_add` | 319112 B / md5 `99f6cc7a…` (12-16); 12-17 build md5 `b982aeac…` (same size) |
 
@@ -446,8 +446,9 @@ the pad repack — q6k both effective ~1.0 GB/s against the ~9 GB/s bus ceiling)
 raspi5 is projected at **~14 tok/s** on that shape — a projection, not a measurement; the full 1B
 decode A/B is blocked by the large-allocation freeze (8.5), so the reproducible benchmark in
 5.3–5.5 uses the small model (whose decode already reaches 15.46 tok/s after the q6k pad repack,
-18.19 tok/s in the 12-17 re-measurement, §5.7, and 18.6 tok/s with the multi-core issuance window
-default-on, §5.8).
+18.19 tok/s in the 12-17 re-measurement, §5.7, 18.6 tok/s with the multi-core issuance window
+default-on, §5.8, and 23.4 tok/s after the compiler word-index fix + attention online softmax,
+§5.9).
 
 ### 5.7 2026-12-17 re-measurement baseline (latest kudacc + uniform canvas attach-cache fix)
 
@@ -546,6 +547,53 @@ daemon **504 PASS / 0 FAIL / 0 advisory**.
 earlier `e0bfe491…` build — absolute decode numbers are environment-dependent, and the
 single-boot runtime-knob A/B is what attributes the gain.
 
+### 5.9 Compiler word-index fix + attention online softmax (2026-12-17)
+
+Two source-level wins, shipped as one rebuilt `ops.v3d`: the pre-rename kernel source
+(`908b2756`, name-compatible with the engine's 39-kernel contract) compiled by the **fixed**
+HEAD kudacc. Both gated on the physical board before deployment.
+
+**Compiler fix (`kudacc/src/codegen/glsl.c`, `emit_wi`).** The whole-word index lowering
+introduced in `f834108d` divides every pointer-offset constant by 4, assuming a **byte-rooted**
+pointer. A **float-rooted** pointer's arithmetic (q4k word-dot's `x + b*256 + (q>>1)*64 + …`)
+is already in word units, so the generated GLSL indexed x at ¼ of the correct window
+(`b*64` instead of `b*256`, `x1` at `+8` instead of `+32`) — q4k_gemv silently wrong on the
+board only (vec_add `got=-23138.5 expected=3435.9`). Fix: gate the `word_form` fast path on
+byte-rooted pointers (root pointee size == 1); float/uint roots take the exact
+`emit_ptr(base) / 4u` path. This makes the q4k word-dot optimization (previously only present
+in the 12-16 pad image built by the older compiler) reproducible from source:
+**q4k_gemv 2.12 GB/s** vs 1.40–1.48 GB/s deployed (~1.4×).
+
+**Attention online softmax (`attention_decode_gqa.cu`, `gqa_head_scalar`).** The portable
+scalar path ran three passes over K (max / exp-sum / weighted-V), each recomputing the full
+hd dot. The max and exp-sum passes fuse into one running `(m, sum)` update — **two dot passes
+instead of three**. The rescale is scalar-only: no hd-wide local accumulator, which would
+spill to TMU scratch on the CSD CL route (no shared memory, no shuffle). Attention per-call
+**4095 → 3194 us (−22%)**.
+
+**End-to-end ABBA** (same boot, csdsgid 1, `--pp 16 --tg 127 --prof`; A = deployed
+`3884187b…`, B = compiler fix `7acb8025…`, C = fix + attention `182935e0…`):
+
+| Metric | A deployed | B fix | C fix+attn | Total gain |
+|---|---:|---:|---:|---:|
+| tg126 decode | 18.65 tok/s | 21.41 / 21.39 | **23.39 / 23.41** | **+25.5%** |
+| pp16 prefill | 30.85 / 30.82 | 38.43 / 38.44 | **39.12 / 39.08** | **+26.7%** |
+
+`--prof` attribution A → C (per-call): gemv q4k 864→640 us (1.40→**1.89 GB/s**), gemv q6k
+1414→1175 us (1.30→1.57 GB/s), lm_head 2620→2170 us (1.33→1.60 GB/s), attention
+4101→3194 us (−22%), rmsnorm flat. Total kernel time 7271→5793 ms. Reversible: re-running B
+after C reproduces B exactly (21.39 tok/s, attention 4095 us).
+
+**Correctness**: `kuda_vec_add` full suite PASS and `llm --selftest` **504 PASS / 0 FAIL /
+0 advisory** on both B and C (the gemma4 rc=2 alloc failure is the documented pre-existing
+GPU pool limit, dispatch-disjoint). **Deployed**: canonical `/lib/kuda/ops.v3d` =
+`182935e0…`; canonical-path bench confirms 23.42 tok/s decode / 39.82 tok/s prefill.
+
+**Naming caveat (follow-up)**: HEAD `ops_all.cu` renames `q4k_gemv` → `q4k_gemvr8s1` and drops
+`q6k_gemv` (`f834108d`), so a HEAD-source image is name-incompatible with the engine
+(`kuModuleGetFunction … named item not found`). The shipped image is therefore built from the
+pre-rename source snapshot; reconciling the kernel names with the engine contract is pending.
+
 ---
 
 ## 6. Tuning surface: config.txt GPU clocks and the kernel-image A/B method
@@ -606,6 +654,7 @@ The reproducible way to attribute a decode change to one kernel:
 | kudacc int8 narrowing-cast hazard | ✅ root-caused + worked around | unsigned-scale fault model matches the device exactly; `q6k_sc_w` arithmetic sign-extend; 15 new `kuda_vec_add` cases (5.5, 8.7) |
 | uniform canvas attach-cache frozen-size rejection | ✅ fixed + verified on board | `req.unif` always advertises segment capacity; all 61 checks PASS, decode 15.46→18.19 tok/s (5.7, 8.8) |
 | multi-core CSD issuance (`csdsgid`) | ✅ confirmed on board, default-on | runtime-knob ABBA: q4k_gemv 1.02→1.48 GB/s (1.46×), small-model decode 15.37→18.6 tok/s (+21%), prefill 23.10→30.8 tok/s (+33%); 504 PASS / 0 FAIL (5.8) |
+| compiler word-index fix + attention online softmax | ✅ confirmed on board, deployed | image ABBA: q4k_gemv 1.40→1.89 GB/s, attention 4095→3194 us (−22%), decode 18.65→23.4 tok/s (+25.5%), prefill 30.85→39.1 tok/s (+26.7%); vec_add PASS + 504 PASS / 0 FAIL; canonical `ops.v3d` md5 `182935e0…` (5.9) |
 | SD flash + serial boot this session | ⏳ not re-run | board reached over SSH; flow follows wiki ch. 14 + makesd.sh |
 | full 1B-model decode A/B | ⏳ blocked | ≥0.3 GB contiguous load freezes the board (8.5) |
 
@@ -691,6 +740,13 @@ The reproducible way to attribute a decode change to one kernel:
 
 ### 8.7 kudacc V3D codegen hazard + device-shell quirks
 
+- **Whole-word index lowering assumes byte-rooted pointers (fixed 12-17, §5.9).** The
+  `word_form` fast path in `emit_wi` divides offset constants by 4; on a float-rooted
+  pointer (`x + b*256`) the offsets are already words, so the emitted index was ¼ of the
+  correct one — board-only numeric corruption of the q4k word-dot. The fix gates the fast
+  path on root pointee size == 1. **Detection**: rebuild the image from source and run the
+  on-board `kuda_vec_add` differential before trusting any codegen change; inspect the
+  `-keep` GLSL when a kernel's numerics break only on the device.
 - **`(int8_t)` narrowing casts lose sign extension on the V3D path.** A cast like
   `(int8_t)((word >> (8*i)) & 0xffu)` compiles correctly as host C / sim but the kudacc V3D
   portable path keeps the byte **unsigned** — silently wrong numerics on the board only
