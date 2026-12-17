@@ -10,7 +10,9 @@ flowchart TD
     LLM -->|"提交算子与参数"| KUDA["KUDA · kuLaunchKernel"]
     KUDA --> TORQ["A210 TORQ 后端"]
     Module["llama-torq-tile.torq"] -.-> TORQ
-    TORQ -->|"Q4_K / Q6_K GEMV"| Quant["分块重排权重并量化激活<br/>TORQ-Tile 整数微内核"]
+    TORQ -->|"加载时调用 k3_prepack"| Packed["原地重排 Q4_K / Q6_K 权重"]
+    Packed -->|"每个 token 复用"| Quant["TORQ-Tile 整数微内核"]
+    TORQ -->|"GEMV 时动态量化激活"| Quant
     TORQ -->|"FP32 GEMV、加法、乘法、SiLU"| Float["TORQ-Tile FP32 微内核"]
     TORQ -->|"RMSNorm、RoPE、注意力、嵌入查表"| Other["适配 libllm 布局的 RVV 算子"]
     Quant --> CPU["A210 玄铁 CPU · RVV 1.0"]
@@ -21,7 +23,9 @@ flowchart TD
 
 **TORQ** 是 EwokOS 的 A210 板级后端，负责按模块、算子名和参数签名选择执行函数。**TORQ-Tile** 是 [玄铁开源的 RISC-V 微内核库](https://github.com/XUANTIE-RV/torq-tile)，采用 Apache-2.0 许可证。注意力的 softmax 也复用了库里的 RVV 指数函数。用户态启用 RVV 后才注册 TORQ 计算设备。
 
-在 Q4_K/Q6_K GEMV 中，TORQ 只重排当前计算的权重块，每 256 个激活值动态量化为 INT8，然后调用 TORQ-Tile 微内核，以 FP32 累加并返回结果。GGUF 文件保持原格式。预填充按输入向量调用 GEMV，动态量化可能改变 logits 和生成的 token。
+加载模型时，`libllm` 通过 `k3_prepack` 通知 TORQ 准备固定权重。TORQ 在原有内存中将 Q4_K 和 Q6_K 的量化编码按微内核的读取顺序排列一次，保留压缩的量化参数。矩阵占用的字节数和磁盘上的 GGUF 文件都保持不变。若词嵌入和输出层共享权重，查词时只还原要读取的那一行。
+
+预填充和解码时，GEMV 直接复用排好的编码，按块展开量化参数。每 256 个激活值仍需动态量化为 INT8，再由 TORQ-Tile 微内核计算并用 FP32 累加。预填充按输入向量调用 GEMV。临时缓冲区最多使用 256 KiB。若一组权重超过上限、内存分配失败或矩阵只占一块分配空间的一部分，TORQ 仍可在 GEMV 中逐块重排。改写已转换的权重会让该矩阵恢复原始布局。
 
 ## 1. 准备环境并构建
 
@@ -65,9 +69,10 @@ uname -a
 /bin/a210-rvv-check
 /bin/a210-rvv-graph
 /bin/a210-rvv-bench --check
+/bin/a210-rvv-bench --check --no-prepack
 ```
 
-`uname -a` 应显示 `zhihe-a210`。自检依次验证向量加法和缓冲区边界、KUDA 计算图回放和流捕获、两种量化 GEMV，以及两层 Llama 的抽样 logits、最高分 token 和分发计数。预期串口标记如下。
+`uname -a` 应显示 `zhihe-a210`。自检依次验证向量加法和缓冲区边界、KUDA 计算图回放和流捕获、两种量化 GEMV、嵌入查表和权重读写。最后两条命令分别用预重排和逐块重排运行两层 Llama，核对抽样 logits、最高分 token 和分发计数。预期串口标记如下。
 
 ```text
 TORQ_VEC_ADD_OK vec_add count=259 launches=2
@@ -113,18 +118,31 @@ booti 0x80200000 0xc8000000:${a210_rdsize} 0xc7e00000
 
 ## 4. 验证生成并记录性能
 
-两 token 测试覆盖模型加载、预填充和一次后续解码。通过后再运行默认的 96 token 测试。
+两 token 测试覆盖模型加载、预填充和一次后续解码。通过后，用同一镜像分别运行 96 token 的对照组和优化组。`--no-prepack` 让模型在每次 GEMV 时重排权重，两组都使用相同的 TORQ-Tile RVV 微内核。
 
 ```sh
 /bin/a210-rvv-bench /models/model.gguf torq-tile 2
-/bin/a210-rvv-bench /models/model.gguf torq-tile
+/bin/a210-rvv-bench /models/model.gguf torq-tile 96 --no-prepack
+/bin/a210-rvv-bench /models/model.gguf torq-tile 96
 ```
 
-基准使用固定提示词 “Explain in one paragraph why the sky appears blue during the day.”、贪心采样和 512 token 上下文，并忽略 EOS。保留串口输出中的 `TORQ_IDS` 和 `TORQ_BENCH`。两 token 测试应产生两个 ID，报告 `arm=torq-tile`、`gen=2`、`decode_steps=1`，并且 `tile_launches`、`q4k_rvv_launches`、`q6k_rvv_launches` 都大于零。
+基准使用固定提示词 “Explain in one paragraph why the sky appears blue during the day.”、贪心采样和 512 token 上下文，并忽略 EOS。保留串口输出中的 `TORQ_PACK`、`TORQ_IDS` 和 `TORQ_BENCH`。两 token 测试应产生两个 ID，报告 `arm=torq-tile`、`gen=2`、`decode_steps=1`，并且 `tile_launches`、`q4k_rvv_launches`、`q6k_rvv_launches` 都大于零。
+
+先确认两组 96 个 `TORQ_IDS` 逐个一致，再对比性能。使用上面的 GGUF 时，`TORQ_PACK` 可用于核对以下数据。
+
+| 字段 | 含义 | 逐块重排 | 加载时重排成功 |
+| --- | --- | --- | --- |
+| `enabled` | 是否启用预重排 | 0 | 1 |
+| `matrices` | 加载时重排的矩阵数 | 0 | 113 |
+| `prepacked_tiles` | 加载时重排的块数 | 0 | 大于 0 |
+| `reused_tiles` | 推理时复用的块数 | 0 | 等于对照组的 `online_tiles` |
+| `online_tiles` | 推理时重排的块数 | 大于 0 | 0 |
+
+`load_ms` 是模型总加载时间，已包含 `prepack_us` 记录的重排时间，注意两者单位分别为毫秒和微秒。`scratch_bytes` 仅统计预重排时单组权重的最大临时缓冲区。估算首次请求的主要耗时时，可将 `load_ms`、`prefill_ms` 和 `decode_ms` 相加，观察加载开销与推理时间的变化。
 
 `prefill_tps` 衡量提示 token 的处理速度，`decode_tps` 衡量后续解码步数。首个生成 token 来自预填充。对比同一模型时，固定 GGUF、提示词、生成长度和采样设置。记录 CPU 频率和工具链版本，预热后跑五次，分别取两项吞吐的中位数。
 
-### A210 实板结果
+### A210 实板基线（引入预重排前）
 
 据板测反馈，A210 上的 EwokOS 通过了向量加法、量化 GEMV 和两层 Llama 自检。两层模型检查了三个位置的抽样 logits 和最高分 token，词表大小为 256。
 
@@ -132,7 +150,9 @@ booti 0x80200000 0xc8000000:${a210_rdsize} 0xc7e00000
 | --- | ---: | ---: | ---: | ---: |
 | Llama 3.2 1B | 24 | 96 | 0.935 | 0.667 |
 
-EwokOS QEMU 在 VLEN 128 和 256 下也通过了两层模型自检，各执行 105 次 RVV 算子，其中 Q4_K GEMV 30 次、Q6_K GEMV 15 次。完整 1B 模型的 QEMU 测试读入了 147 个张量，两 token 生成测试达到 480 秒时限。
+### QEMU 功能验证
+
+EwokOS 在 VLEN 128 和 256 下均通过两层模型自检。VLEN 128 下，三个位置的 912 次在线重排变为加载时重排 304 个块，推理时复用 912 次。VLEN 256 下，完整 1B 模型读入 147 个张量，完成两 token 生成测试。模拟器结果仅用于验证功能，吞吐以同一块 A210 上的对照测试为准。
 
 ## 常见问题
 
@@ -150,4 +170,4 @@ EwokOS QEMU 在 VLEN 128 和 256 下也通过了两层模型自检，各执行 1
 | `fetch-torq-tile/CMakeLists.txt` | 按需获取固定版本的 TORQ-Tile 源码 |
 | `compile_torq.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
 
-[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/c25fe7ec4625afd7aed9f6e82479e5b54c2d995d/zhihe/a210/system/libs/kuda)
+[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/f872f4cc717aea30416e70791a3e8d77a6a0dcdb/zhihe/a210/system/libs/kuda)
