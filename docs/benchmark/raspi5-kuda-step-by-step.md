@@ -16,7 +16,9 @@ main flow only says what to do.
   kernel as `kernel8.img` at `0x80000` (`kernel/config.mk`). Chapter 3 reflects that.
 - The numbers in chapter 5 come from the **2026-12-16 measurements** on the running board
   (code baseline hardwares `859947b` / projects `9ef0cc98`, plus the same-day q6k pad-repack
-  change of §5.5), accessed over SSH at `192.168.0.15`.
+  change of §5.5), accessed over SSH at `192.168.0.15`;
+  **refreshed on 2026-12-17 over SSH at `10.91.8.147` with the latest kudacc image + the uniform
+  canvas attach-cache fix — see §5.7** (§5.1–5.6 keep the 12-16 historical figures).
   The SD-card / serial-boot flow in chapters 3–4 follows wiki ch. 14
   ([14-raspi-image.md](../wiki/14-raspi-image.md)) and [tools/makesd.sh](../../tools/makesd.sh);
   the board used for chapter 5 was already flashed and reached over the network, so the flash steps
@@ -35,7 +37,7 @@ main flow only says what to do.
 | Host tools | `python3`, `clang`/`clang++` (or `gcc`/`g++`) — `kudacc` is a **host** tool; the machine `kuda/Makefile` pins `HOST_CC`/`HOST_CXX` so a cross compiler never leaks into it |
 | SD card environment | macOS can partition + format the FAT32 bootfs (`tools/makesd.sh`, needs `brew install e2fsprogs` for `mke2fs`); **the ext3 rootfs must be written from Linux** (a VM/QEMU or a real Linux host) — macOS cannot mount ext3 |
 | Serial | 115200 8N1 on the Pi 5 debug UART (GPIO14/15, header pins 8/10); `ls /dev/cu.usbserial*` to find the cable. Login `root`/`root` |
-| Network (optional) | the board used here runs `sshd` at `192.168.0.15`; `scp`/`ssh` are the convenient path for swapping `ops.v3d` and running `llm` without a serial cable |
+| Network (optional) | the board used here runs `sshd` (`192.168.0.15` on 12-16, `10.91.8.147` for the 12-17 re-measurement); `scp`/`ssh` are the convenient path for swapping `ops.v3d` and running `llm` without a serial cable |
 | Models | the benchmark model is a **llama-architecture** synthetic GGUF (random weights, Q4_K/Q6_K quantized), generated on-board with `llm --synth` (no download needed); real `*.gguf` models can be copied into the rootfs, but see the **large-allocation freeze** pitfall (8.5) before loading anything ≥0.3 GB |
 
 ---
@@ -285,7 +287,7 @@ After logging in (`root`/`root`), or over SSH. The V3D backend is probed through
 
 ---
 
-## 5. Expected results (measured 2026-12-16)
+## 5. Expected results (measured 2026-12-16; 2026-12-17 refresh in §5.7)
 
 ### 5.1 Platform state and correctness
 
@@ -293,9 +295,9 @@ After logging in (`root`/`root`), or over SSH. The V3D backend is probed through
 |---|---|
 | `kuda_vec_add /lib/kuda/ops.v3d` | all checks OK, ends `RASPI5 V3D KUDA vec_add PASS`, no `mismatch` |
 | `llm --selftest /lib/kuda/ops.v3d` | **0 FAIL / 504 PASS** across 14 families (llama / mistral / qwen2 / qwen3 / gemma / gemma2 / phi3 × F32 / quantized); quantized logits `max_diff ≲ 1e-3` (tol `2e-3`), F32 `≈ 1e-6` |
-| `ops.v3d` (deployed q6k-pad image) | **39 kernels / 165436 B / md5 `3884187b…`** |
-| `llm` | 715944 B / md5 `373f98fa…` |
-| `kuda_vec_add` | 319112 B / md5 `99f6cc7a…` |
+| `ops.v3d` (deployed q6k-pad image) | **39 kernels / 165436 B / md5 `3884187b…`** (12-16); latest-kudacc re-measurement image md5 `911f3f42…` (§5.7) |
+| `llm` | 715944 B / md5 `373f98fa…` (12-16); 12-17 build 719880 B / md5 `e0bfe491…` |
+| `kuda_vec_add` | 319112 B / md5 `99f6cc7a…` (12-16); 12-17 build md5 `b982aeac…` (same size) |
 
 > The trailing `gemma4` synthetic in `--selftest` can print `device alloc failed … rc=2` on a
 > fragmented GPU-physical region (8.5); that is an allocation failure, **not** a kernel correctness
@@ -303,15 +305,17 @@ After logging in (`root`/`root`), or over SSH. The V3D backend is probed through
 
 ### 5.2 Streaming bandwidth (`perf_vec_add`)
 
-| Shape | Result |
-|---|---|
-| `vec_add n=1048576` (2 reads + 1 write) | **≈1.40 ms/launch, ≈8.99 GB/s** |
-| workgroup sweep, `wg=3` (6 CSD groups) | **≈9.9 GB/s** — the TMU streaming ceiling |
+| Shape | Result (12-16) | 12-17 re-measurement (§5.7) |
+|---|---|---|
+| `vec_add n=1048576` (2 reads + 1 write) | **≈1.40 ms/launch, ≈8.99 GB/s** | **1.20 ms/launch, 10.51 GB/s** |
+| workgroup sweep, `wg=3` (6 CSD groups) | **≈9.9 GB/s** — the TMU streaming ceiling | **11.50 GB/s** |
 
 The launcher's `// v3d_grid_stride` pragma collapses dispatch to `V3D_GS_MAX_WG=24` CSD groups;
 `local_size=128`, `block=256` ⇒ CSD groups = 2×grid, so `wg=3/6` probe below the cap. Few groups =
-fixed per-workgroup CSD setup dominates; many groups = TMU streaming ceiling. This ~9–10 GB/s is the
-**hardware bus ceiling** the quantized gemv kernels are measured against.
+fixed per-workgroup CSD setup dominates; many groups = TMU streaming ceiling. This ~10–11.5 GB/s is
+the **hardware bus ceiling** the quantized gemv kernels are measured against.
+Also measured on 12-17: launch floor (1 wg×256) **0.020 ms/launch** (attach-cache hits; 0.233 ms
+with the cache off), memcpy 4MB HtoD **3.34 GB/s** / DtoH 0.69 GB/s.
 
 ### 5.3 q4k gemv op-level A/B (`perf_q4k_gemv`, reversed-order passes)
 
@@ -327,6 +331,10 @@ blob 8836→8196 B, spill=0.
 | 4096, 14336 | 37.40 ms | 36.04 ms | **+3.7%** |
 
 All correctness checks PASS; timings stable to <0.1% across reversed-order repeats.
+
+12-17 re-measurement on the latest image (md5 `911f3f42…`): 4096×4096 **7.97 ms / 1.18 GB/s**,
+14336×4096 **27.87 ms / 1.19 GB/s**, 4096×14336 **31.18 ms / 1.06 GB/s** — a further ~+17% over the
+affine baseline (latest kudacc codegen + attach-cache hits, §5.7).
 
 ### 5.4 q4k affine decode A/B + attribution (historical, before the q6k pad repack)
 
@@ -430,7 +438,56 @@ A 1B-shaped synthetic (V=8192) decoded at **~1.0 tok/s on raspi5** vs **~55 tok/
 the pad repack — q6k both effective ~1.0 GB/s against the ~9 GB/s bus ceiling). A fully optimized
 raspi5 is projected at **~14 tok/s** on that shape — a projection, not a measurement; the full 1B
 decode A/B is blocked by the large-allocation freeze (8.5), so the reproducible benchmark in
-5.3–5.5 uses the small model (whose decode already reaches 15.46 tok/s after the q6k pad repack).
+5.3–5.5 uses the small model (whose decode already reaches 15.46 tok/s after the q6k pad repack,
+18.19 tok/s in the 12-17 re-measurement, §5.7).
+
+### 5.7 2026-12-17 re-measurement baseline (latest kudacc + uniform canvas attach-cache fix)
+
+Environment: the same raspi5 (over SSH `10.91.8.147`), `ops.v3d` rebuilt with the latest kudacc
+(**39 kernels / 165436 B / md5 `911f3f42…`**; per-kernel diff vs the 12-16 baseline image shows only
+2 GQA record metadata differences, blobs identical), `kuda_vec_add` md5 `b982aeac…`, `llm`
+719880 B / md5 `e0bfe491…`. **Attach cache ON by default** (the real environment, not the
+`cache 0` degraded path).
+
+**A launch-failure bug was fixed (8.8).** The g2dd attach cache freezes the byte count of the
+FIRST fill per shm id; the kuda backend's uniform canvas used to advertise a per-kernel
+`uniform_dwords*4` size (vec_add 12B fills the cache first → rope_neox 24B is silently rejected),
+so every launch after the first small-uniform kernel failed with
+`unspecified launch failure (719)` / rc=-1. Fix: `v3d_launch`'s `req.unif` always advertises the
+segment capacity `V3D_UNIFORM_BYTES`
+(`hardwares/raspi5/system/libs/kuda/src/backend.c`), w stays the dword count.
+
+**Correctness**: `kuda_vec_add` all checks OK (`RASPI5 V3D KUDA vec_add PASS`); `llm --selftest`
+**504 PASS / 0 FAIL** (the trailing gemma4 alloc note is the same as 12-16, pre-existing
+fragmentation, 8.5).
+
+**Small-model bench** (same synth command, `--pp 16 --tg 127 --prof`, two repeats agree):
+
+| Metric | 12-16 baseline | 12-17 re-measurement | Delta |
+|---|---:|---:|---|
+| tg126 decode | 15.46 tok/s | **18.19 tok/s** (6925 ms) | **+17.7%** |
+| pp16 prefill | 23.33 tok/s | **27.19 tok/s** (588 ms) | +16.5% |
+| vec_add n=1M | 1.40 ms / 8.99 GB/s | **1.20 ms / 10.51 GB/s** | +17% |
+| vec_add wg=3 peak | ≈9.9 GB/s | **11.50 GB/s** | +16% |
+| q4k_gemv large N | 0.97–1.01 GB/s | **1.18–1.19 GB/s** | +18% |
+| launch floor | — (0.233 ms cache-off) | **0.020 ms** | cache-hit dividend |
+| memcpy 4MB HtoD | — (2.56 GB/s cache-off) | **3.34 GB/s** | +30% |
+
+`--prof` breakdown (≈7.51 s in kernels; 12-16 pad ON was ≈8.83 s):
+
+| Category | Share | GB/s | us/call |
+|---|---:|---:|---:|
+| gemv q4k | **40.4%** | 1.13 | 1068 |
+| attention | 26.0% | — | 3440 |
+| gemv q6k | 22.5% | 1.24 | 1486 |
+| rmsnorm | 5.4% | — | 349 |
+| lm_head | 4.6% | 1.27 | 2745 |
+| add/mul/silu, rope, emb, logits d2h, argmax | <1% each | — | |
+
+**Gain attribution**: two stacked effects — the latest kudacc image's kernel efficiency
+(q4k/q6k per-byte rates 0.97/1.06 → 1.13/1.24 GB/s), and the attach cache hitting normally after
+the fix, removing the per-launch shmat/shmdt page-table walk (launch floor 0.233 → 0.020 ms;
+small kernels benefit most). q6k GB/s still counts the padded bytes (+0.95%).
 
 ---
 
@@ -490,6 +547,7 @@ The reproducible way to attribute a decode change to one kernel:
 | q4k affine decode gain | ✅ confirmed on board | small-model tg126 11.07→11.20 tok/s (+1.2%) |
 | q6k pad-repack speedup | ✅ confirmed on board, deployed | ABBA via `LLM_Q6PAD`: gemv q6k 0.43→1.06 GB/s (2.47×), decode 11.18→15.46 tok/s (+38%), prefill 15.8→23.33 tok/s; q4k control flat (5.5) |
 | kudacc int8 narrowing-cast hazard | ✅ root-caused + worked around | unsigned-scale fault model matches the device exactly; `q6k_sc_w` arithmetic sign-extend; 15 new `kuda_vec_add` cases (5.5, 8.7) |
+| uniform canvas attach-cache frozen-size rejection | ✅ fixed + verified on board | `req.unif` always advertises segment capacity; all 61 checks PASS, decode 15.46→18.19 tok/s (5.7, 8.8) |
 | SD flash + serial boot this session | ⏳ not re-run | board reached over SSH; flow follows wiki ch. 14 + makesd.sh |
 | full 1B-model decode A/B | ⏳ blocked | ≥0.3 GB contiguous load freezes the board (8.5) |
 
@@ -566,7 +624,8 @@ The reproducible way to attribute a decode change to one kernel:
 ### 8.6 Performance flakiness
 
 - **Every kernel uniformly slower = platform state**, not the code: re-run `kuda_vec_add` and check
-  the `vec_add` GB/s (~9 GB/s healthy) before trusting a decode number.
+  the `vec_add` GB/s (~10.5 GB/s healthy; ~9 GB/s on the 12-16 figures) before trusting a decode
+  number.
 - **Absolute numbers across boots / clock settings**: re-run the bandwidth bench after any
   `config.txt` change; never compare across `gpu_freq` settings.
 - **Single-sample deltas**: a one-off decode slowdown is an observation, not a conclusion — confirm
@@ -589,6 +648,25 @@ The reproducible way to attribute a decode change to one kernel:
   script file, `scp` it to `/tmp`, and run `bash /tmp/x.sh`.**
 - **One plain command per remote call**: `&&` chains, redirects and quoted grep args get mangled
   by the device shell; keep each rsh invocation a single plain command.
+
+### 8.8 g2dd attach cache frozen byte count: silent uniform-canvas rejection (fixed 12-17)
+
+- **Symptom**: the first few `kuda_vec_add` checks (vec_add / eltwise) are OK, then a kernel
+  (e.g. rope_neox) fails with `unspecified launch failure (719)`; `/dev/log` shows only the client
+  `kuda: launch … rc=-1` line, no g2dd failure line.
+- **Root cause**: the g2dd attach cache freezes the byte count of the FIRST fill per shm id; a
+  cache hit claiming more bytes is silently rejected (-1, no slog). The kuda uniform shm is
+  allocated once per ctx, but the old code advertised a per-kernel uniform span as the size
+  (12B → 24B → …), so everything after the first small kernel was rejected. The failure logs via
+  klog (UART) — invisible remotely.
+- **Forensics**: `devcmd /dev/g2d stat reset` → reproduce → `devcmd /dev/g2d stat`: the excess of
+  `cl_dispatch` over `v3d dispatch` counts is exactly the requests that died in g2dd's validation
+  layer; re-running with `devcmd /dev/g2d cache 0` turning PASS confirms the cache rejection
+  (restore with `cache 1` afterwards).
+- **Fix contract**: any persistently reused staging/uniform canvas must advertise the SEGMENT
+  CAPACITY, not this request's logical span (`req.unif` always sends `V3D_UNIFORM_BYTES`, w stays
+  the dword count — the g2dd geometry gate only checks `w == num_uniforms`). Same precedent as
+  the vkclient fb/z staging `.cap` contract.
 
 ---
 
