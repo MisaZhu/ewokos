@@ -260,6 +260,10 @@ switchroot: bootfs pid=... /boot
 # 生成小型合成 llama 模型（ramfs /tmp，重启即失）并基准 decode
 /bin/llm --synth /tmp/small.gguf E=1024 L=4 KV=4 HD=64 FF=4096 V=4096 CTX=256
 /bin/llm --bench /tmp/small.gguf --pp 16 --tg 127 --cubin /lib/kuda/ops.v3d --prof
+
+# CL 多核 supergroup 发射窗口（默认开；0 = 旧版串行回退）
+devcmd /dev/g2d csdsgid              # 查询 -> "csdsgid 1"
+devcmd /dev/g2d csdsgid 0            # A/B 回退；下一次派发即生效
 ```
 
 - **`llm` 必须显式 `--cubin /lib/kuda/ops.v3d`。** 默认 cubin 串是 `ops.cubin`，`resolve_cubin`
@@ -272,11 +276,14 @@ switchroot: bootfs pid=... /boot
   权重流式类别带 GB/s——即 5.4–5.5 的归因表。
 - **`LLM_Q6PAD=0` 关闭 q6k pad 重排**（§5.5），回退到逐字节 q6k 核——A/B 的开关。设备 shell 会
   丢弃 `VAR=x cmd` 前缀，须经上传脚本设置（8.7）。
+- **`csdsgid` 默认开启**（§5.8）：CL 计算派发写入 CFG3 `MAX_SG_ID`，让一个作业的 supergroup
+  并发发射到 3 个 V3D 核。`devcmd /dev/g2d csdsgid 0` 恢复旧版串行发射用于 A/B——开关按派发读取，
+  无需重启守护进程或重编。
 - 板上诊断用 **`slog`** 而非 `klog`，且**没有 `/proc/meminfo`**（这是 EwokOS，不是 Linux）；见 8.5。
 
 ---
 
-## 5. 预期结果（2026-12-16 实测；2026-12-17 复测刷新见 §5.7）
+## 5. 预期结果（2026-12-16 实测；2026-12-17 复测刷新见 §5.7，多核派发见 §5.8）
 
 ### 5.1 平台状态与正确性
 
@@ -412,7 +419,8 @@ pad 镜像（39 核）为部署默认；§5.3–5.4 的 q4k affine 分解在其�
 ~56 GB/s Adreno）加 ~10× 未完成的核优化（q4k 与——pad 重排之后——q6k 有效均 ~1.0 GB/s 对
 ~9 GB/s 总线天花板）。完全优化后的 raspi5 在该形状上**预计 ~14 tok/s**——是预估，不是实测；
 完整 1B decode A/B 被大分配冻结（8.5）挡住，故 5.3–5.5 的可复现基准用小型模型
-（其 decode 在 q6k pad 重排后已达 15.46 tok/s，12-17 复测 18.19 tok/s，§5.7）。
+（其 decode 在 q6k pad 重排后已达 15.46 tok/s，12-17 复测 18.19 tok/s，§5.7；
+多核发射窗口默认开启后 18.6 tok/s，§5.8）。
 
 ### 5.7 2026-12-17 复测基线（最新 kudacc + uniform canvas attach-cache 修复）
 
@@ -456,6 +464,50 @@ kuda backend 的 uniform canvas 此前按每 kernel 的 `uniform_dwords*4` 声�
 **增益归因**：两部分叠加——最新 kudacc 镜像的核效率（q4k/q6k 每字节速率 0.97/1.06 →
 1.13/1.24 GB/s），以及修复后 attach cache 正常命中省掉的每次 launch shmat/shmdt 页表开销
 （launch floor 0.233 → 0.020 ms，小核受益最大）。q6k 仍计入 pad 字节（+0.95%）。
+
+### 5.8 多核 CSD 发射：`csdsgid` MAX_SG_ID，默认开启（2026-12-17）
+
+**机理。** CL 计算路由按每 supergroup 一个 workgroup 派发（`wgs_per_sg=1`），此前 CFG3
+`MAX_SG_ID=0` 把并发 supergroup 发射数钳在 1——grid-stride 核的 24 个 workgroup 在单核上串行。
+修复对 CL 作业写入 `MAX_SG_ID = num_sgs - 1`（精确计数，护栏 `num_sgs ≤ 64` 以 fit 6-bit 字段；
+更大的派发保持旧版 0），见 `hardwares/raspi5/system/libs/videocore/src/v3d_g2d.c`。
+2D/GLES 核已编码 `MAX_SG_ID=15`，不受影响。运行时开关：`devcmd /dev/g2d csdsgid <0|1>`，
+**默认 1**，每次派发读取一次——写入只改变下一个作业，无需重启。
+
+**被证伪的假设。** 先探了清 CFG5 `SINGLE_SEG`：正确性 PASS 但吞吐零变化。它是线程段生成提示
+（`start_in_final_thread_section` 语义），不是核约束位；探针已回退。
+
+**算子级 ABBA**（同一产品守护进程，运行时开关，顺序 0→1→1→0）：
+
+| 负载 | csdsgid 0 | csdsgid 1 | 增益 |
+|---|---:|---:|---:|
+| q4k_gemv 4096×4096 | 9.290 / 9.288 ms（1.02 GB/s） | 6.376 / 6.366 ms（**1.48 GB/s**） | **1.46×** |
+| q4k_gemv 14336×4096 | — | 21.95 ms | 1.48× |
+| q4k_gemv 4096×14336 | — | 24.90 ms | 1.45× |
+| vec_add 4M | 1.332 ms（9.44 GB/s） | 1.133 / 1.130 ms（**11.1 GB/s**） | 已达 ~11.5 GB/s 总线天花板 |
+
+完全可逆，无热漂移/顺序漂移；全部轮次正确性 PASS，819 次派发，timeout 0，无故障。
+
+**小模型 bench A/B/A**（同一启动周期、同一二进制，`--pp 16 --tg 127 --prof`）：
+
+| 指标 | csdsgid 0 | csdsgid 1 | csdsgid 1 复跑 | 增益 |
+|---|---:|---:|---:|---:|
+| tg126 decode | 15.37 tok/s（8197 ms） | **18.61 tok/s**（6771 ms） | **18.65 tok/s**（6755 ms） | **+21%** |
+| pp16 prefill | 23.10 tok/s（693 ms） | **30.70 tok/s**（521 ms） | **30.82 tok/s**（519 ms） | **+33%** |
+
+`--prof` 归因（OFF → ON 每次调用）：gemv q4k 1263→865 us（0.96→**1.40 GB/s**，1.46×——
+与独立 gemv A/B 一致），gemv q6k 1746→1416 us（1.06→1.30 GB/s，1.23×），lm_head
+3237→2624 us（1.23×）；attention（4130→4101 us）与 rmsnorm 持平——非 CL-gemv 瓶颈。
+核内总时长 8887→7289 ms。decode 增益（+21%）小于 q4k gemv 裸增益（1.46×），因为
+attention（32%）与 rmsnorm（6.6%）不受益——Amdahl 定律。
+
+**正确性**：每轮 ABBA `kuda_vec_add` 全检查 PASS；产品守护进程上 `llm --selftest`
+**504 PASS / 0 FAIL / 0 advisory**。
+
+**环境**：产品 `g2dd` md5 `e5ee6a22…`、`ops.v3d` md5 `3884187b…`（12-16 pad 镜像）、
+`llm` md5 `7567d3ad…`（HEAD 重编）、`kuda_vec_add` md5 `b982aeac…`。此处 OFF 对照
+（15.37 tok/s）是 HEAD 重编 `llm` 的同启动周期实测；§5.7 的 18.19 用的是更早的
+`e0bfe491…` 构建——绝对 decode 数字依赖环境，归因依据是单启动周期的运行时开关 A/B。
 
 ---
 
@@ -510,6 +562,7 @@ Pi 5 的 GPU 频率 / 电压在 `config.txt` `[pi5]` 里设置：
 | q6k pad 重排加速 | ✅ 板上确认，已部署 | 经 `LLM_Q6PAD` ABBA：gemv q6k 0.43→1.06 GB/s（2.47×），decode 11.18→15.46 tok/s（+38%），prefill 15.8→23.33 tok/s；q4k 对照持平（5.5） |
 | kudacc int8 窄化 cast 隐患 | ✅ 已定位根因 + 绕过 | 无符号 scale 故障模型精确匹配设备；`q6k_sc_w` 算术符号扩展；`kuda_vec_add` 新增 15 用例（5.5、8.7） |
 | uniform canvas attach-cache 冻结拒绝 | ✅ 已修复 + 板上验证 | `req.unif` 恒发段容量；61 项全 PASS，decode 15.46→18.19 tok/s（5.7、8.8） |
+| 多核 CSD 发射（`csdsgid`） | ✅ 板上确认，默认开启 | 运行时开关 ABBA：q4k_gemv 1.02→1.48 GB/s（1.46×），小模型 decode 15.37→18.6 tok/s（+21%），prefill 23.10→30.8 tok/s（+33%）；504 PASS / 0 FAIL（5.8） |
 | 本次 SD 刷机 + 串口启动 | ⏳ 未重跑 | 板子经 SSH 访问；流程依 wiki 第 14 章 + makesd.sh |
 | 完整 1B 模型 decode A/B | ⏳ 受阻 | ≥0.3 GB 连续加载冻结板子（8.5） |
 

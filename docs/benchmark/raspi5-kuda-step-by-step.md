@@ -269,6 +269,10 @@ After logging in (`root`/`root`), or over SSH. The V3D backend is probed through
 # generate a small synthetic llama model (ramfs /tmp; vanishes on reboot) and benchmark decode
 /bin/llm --synth /tmp/small.gguf E=1024 L=4 KV=4 HD=64 FF=4096 V=4096 CTX=256
 /bin/llm --bench /tmp/small.gguf --pp 16 --tg 127 --cubin /lib/kuda/ops.v3d --prof
+
+# CL multi-core supergroup issuance window (default on; 0 = legacy serialized fallback)
+devcmd /dev/g2d csdsgid              # query -> "csdsgid 1"
+devcmd /dev/g2d csdsgid 0            # A/B fallback; the next dispatch picks it up
 ```
 
 - **`llm` needs an explicit `--cubin /lib/kuda/ops.v3d`.** The default cubin string is `ops.cubin`,
@@ -282,12 +286,15 @@ After logging in (`root`/`root`), or over SSH. The V3D backend is probed through
 - **`LLM_Q6PAD=0` disables the q6k pad repack** (§5.5) and falls back to the byte-wise q6k kernels —
   the A/B kill switch. The device shell drops `VAR=x cmd` prefixes, so set it via an uploaded
   script (8.7).
+- **`csdsgid` is default-on** (§5.8): CL compute dispatch programs CFG3 `MAX_SG_ID` so a job's
+  supergroups issue concurrently across the 3 V3D cores. `devcmd /dev/g2d csdsgid 0` restores the
+  legacy serialized issuance for A/B — the knob is read per dispatch, no relaunch or rebuild needed.
 - On-device diagnostics use **`slog`**, not `klog`, and there is **no `/proc/meminfo`** (this is
   EwokOS, not Linux); see 8.5.
 
 ---
 
-## 5. Expected results (measured 2026-12-16; 2026-12-17 refresh in §5.7)
+## 5. Expected results (measured 2026-12-16; 2026-12-17 refresh in §5.7, multi-core dispatch in §5.8)
 
 ### 5.1 Platform state and correctness
 
@@ -439,7 +446,8 @@ the pad repack — q6k both effective ~1.0 GB/s against the ~9 GB/s bus ceiling)
 raspi5 is projected at **~14 tok/s** on that shape — a projection, not a measurement; the full 1B
 decode A/B is blocked by the large-allocation freeze (8.5), so the reproducible benchmark in
 5.3–5.5 uses the small model (whose decode already reaches 15.46 tok/s after the q6k pad repack,
-18.19 tok/s in the 12-17 re-measurement, §5.7).
+18.19 tok/s in the 12-17 re-measurement, §5.7, and 18.6 tok/s with the multi-core issuance window
+default-on, §5.8).
 
 ### 5.7 2026-12-17 re-measurement baseline (latest kudacc + uniform canvas attach-cache fix)
 
@@ -488,6 +496,55 @@ fragmentation, 8.5).
 (q4k/q6k per-byte rates 0.97/1.06 → 1.13/1.24 GB/s), and the attach cache hitting normally after
 the fix, removing the per-launch shmat/shmdt page-table walk (launch floor 0.233 → 0.020 ms;
 small kernels benefit most). q6k GB/s still counts the padded bytes (+0.95%).
+
+### 5.8 Multi-core CSD issuance: `csdsgid` MAX_SG_ID, default-on (2026-12-17)
+
+**Mechanism.** The CL compute route dispatches one workgroup per supergroup (`wgs_per_sg=1`) and
+used to encode CFG3 `MAX_SG_ID=0`, which caps concurrent supergroup issuance at one — the
+grid-stride kernels' 24 workgroups ran serialized on a single core. The fix programs
+`MAX_SG_ID = num_sgs - 1` (exact count, guarded to `num_sgs ≤ 64` to fit the 6-bit field; larger
+dispatches keep the legacy 0) for CL jobs only
+(`hardwares/raspi5/system/libs/videocore/src/v3d_g2d.c`). The 2D/GLES kernels already encode
+`MAX_SG_ID=15` and are untouched. Runtime knob: `devcmd /dev/g2d csdsgid <0|1>`, **default 1**,
+read once per dispatch — a write changes the next job, no relaunch needed.
+
+**Falsified hypothesis.** Clearing CFG5 `SINGLE_SEG` was probed first: correctness PASS but zero
+throughput change. It is the thread-section spawn hint (`start_in_final_thread_section`
+semantics), not a core-confinement bit; the probe was reverted.
+
+**Operator-level ABBA** (same product daemon, runtime knob, order 0→1→1→0):
+
+| Workload | csdsgid 0 | csdsgid 1 | Gain |
+|---|---:|---:|---:|
+| q4k_gemv 4096×4096 | 9.290 / 9.288 ms (1.02 GB/s) | 6.376 / 6.366 ms (**1.48 GB/s**) | **1.46×** |
+| q4k_gemv 14336×4096 | — | 21.95 ms | 1.48× |
+| q4k_gemv 4096×14336 | — | 24.90 ms | 1.45× |
+| vec_add 4M | 1.332 ms (9.44 GB/s) | 1.133 / 1.130 ms (**11.1 GB/s**) | at the ~11.5 GB/s bus ceiling |
+
+Perfectly reversible, no thermal/order drift; all runs correctness PASS, 819 dispatches,
+timeout 0, no faults.
+
+**Small-model bench A/B/A** (same boot, same binary, `--pp 16 --tg 127 --prof`):
+
+| Metric | csdsgid 0 | csdsgid 1 | csdsgid 1 repeat | Gain |
+|---|---:|---:|---:|---:|
+| tg126 decode | 15.37 tok/s (8197 ms) | **18.61 tok/s** (6771 ms) | **18.65 tok/s** (6755 ms) | **+21%** |
+| pp16 prefill | 23.10 tok/s (693 ms) | **30.70 tok/s** (521 ms) | **30.82 tok/s** (519 ms) | **+33%** |
+
+`--prof` attribution (OFF → ON per-call): gemv q4k 1263→865 us (0.96→**1.40 GB/s**, 1.46× —
+matches the standalone gemv A/B), gemv q6k 1746→1416 us (1.06→1.30 GB/s, 1.23×), lm_head
+3237→2624 us (1.23×); attention (4130→4101 us) and rmsnorm are flat — not CL-gemv-bound. Total
+kernel time 8887→7289 ms. The decode gain (+21%) is smaller than the raw q4k gemv gain (1.46×)
+because attention (32%) and rmsnorm (6.6%) do not benefit — Amdahl's law.
+
+**Correctness**: `kuda_vec_add` all checks PASS in every ABBA run; `llm --selftest` on the product
+daemon **504 PASS / 0 FAIL / 0 advisory**.
+
+**Environment**: product `g2dd` md5 `e5ee6a22…`, `ops.v3d` md5 `3884187b…` (12-16 pad image),
+`llm` md5 `7567d3ad…` (HEAD rebuild), `kuda_vec_add` md5 `b982aeac…`. The OFF control here
+(15.37 tok/s) is a same-boot measurement with the HEAD-rebuilt `llm`; §5.7's 18.19 used the
+earlier `e0bfe491…` build — absolute decode numbers are environment-dependent, and the
+single-boot runtime-knob A/B is what attributes the gain.
 
 ---
 
@@ -548,6 +605,7 @@ The reproducible way to attribute a decode change to one kernel:
 | q6k pad-repack speedup | ✅ confirmed on board, deployed | ABBA via `LLM_Q6PAD`: gemv q6k 0.43→1.06 GB/s (2.47×), decode 11.18→15.46 tok/s (+38%), prefill 15.8→23.33 tok/s; q4k control flat (5.5) |
 | kudacc int8 narrowing-cast hazard | ✅ root-caused + worked around | unsigned-scale fault model matches the device exactly; `q6k_sc_w` arithmetic sign-extend; 15 new `kuda_vec_add` cases (5.5, 8.7) |
 | uniform canvas attach-cache frozen-size rejection | ✅ fixed + verified on board | `req.unif` always advertises segment capacity; all 61 checks PASS, decode 15.46→18.19 tok/s (5.7, 8.8) |
+| multi-core CSD issuance (`csdsgid`) | ✅ confirmed on board, default-on | runtime-knob ABBA: q4k_gemv 1.02→1.48 GB/s (1.46×), small-model decode 15.37→18.6 tok/s (+21%), prefill 23.10→30.8 tok/s (+33%); 504 PASS / 0 FAIL (5.8) |
 | SD flash + serial boot this session | ⏳ not re-run | board reached over SSH; flow follows wiki ch. 14 + makesd.sh |
 | full 1B-model decode A/B | ⏳ blocked | ≥0.3 GB contiguous load freezes the board (8.5) |
 
