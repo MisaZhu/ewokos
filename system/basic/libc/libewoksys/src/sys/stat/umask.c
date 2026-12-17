@@ -8,7 +8,9 @@
 static mode_t _umask = 0022;
 
 mode_t umask(mode_t mask) {
-	mode_t old = _umask;
-	_umask = mask & 0777;
-	return old;
+	return __atomic_exchange_n(&_umask, mask & 0777, __ATOMIC_RELAXED);
+}
+
+mode_t ewok_umask_get(void) {
+    return __atomic_load_n(&_umask, __ATOMIC_RELAXED);
 }

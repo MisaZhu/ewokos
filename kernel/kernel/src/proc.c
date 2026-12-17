@@ -1,3 +1,4 @@
+#include <kernel/posix_ipc.h>
 #include <kernel/mailbox.h>
 #include <mm/ipc_buffer.h>
 #include <kernel/system.h>
@@ -3542,7 +3543,7 @@ proc_t* kfork_raw(context_t* ctx, int32_t type, proc_t* parent) {
 #endif
 
     if(type == TASK_TYPE_PROC) {
-        if(proc_clone(child, parent) != 0) {
+        if(proc_clone(child, parent) != 0 || px_clone(child->space, parent->space) != 0) {
             printf("panic: kfork clone failed!!(%d)\n", parent->info.pid);
             /*
              * The half-built child never ran and nobody was told its pid:

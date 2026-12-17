@@ -8,11 +8,14 @@ import time
 from pathlib import Path
 
 PORT = Path(__file__).resolve().parent
+SOCKET = PORT.parent / "system/network/libs/socket"
 
 
 def image(work, cores):
     tree = work / "rootfs"
     shutil.copytree(PORT / "system/build_aarch64", tree, symlinks=True)
+    shutil.copy2(SOCKET / "aarch64/unixsocktest", tree / "bin/unixsocktest")
+    (tree / "bin/unixsocktest").chmod(0o755)
     # Only the disposable image grants the capability fixture permission
     # to mint test objects. The emulator is launched without networking.
     policy = tree / "etc/cap.json"
@@ -25,7 +28,7 @@ def image(work, cores):
     scratch.chmod(0o777)
     init = tree / "etc/init.rd"
     session = "/bin/session -r -t /dev/tty0"
-    tests = "routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
+    tests = "unixsocktest posixtest routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
     script = init.read_text()
     if script.count(session) != 1:
         raise RuntimeError("Expected one console session in init.rd")
@@ -65,7 +68,7 @@ def run(work, page, cores):
                 proc.kill()
                 proc.wait()
     print(text, flush=True)
-    expected = ["routecheck: writes PASS", "routecheck: PASS", "ipcbench: PASS",
+    expected = ["unixsocktest: PASS", "posixtest: PASS", "routecheck: writes PASS", "routecheck: PASS", "ipcbench: PASS",
                 "ipcstat: packets since boot", "msgtest: PASS", "lendtest: PASS",
                 "movetest: PASS", "buftest: byte quota PASS", "login:",
                 f"buftest: PASS ({int(page[:-1])*1024}-byte pages)"]
@@ -79,6 +82,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--matrix", action="store_true", help="rebuild kernels for 4/16/64 KiB pages")
     args = parser.parse_args()
+    subprocess.run(["make", "-C", SOCKET, "ARCH=aarch64", "HW=virt",
+                    "aarch64/unixsocktest"], check=True)
     configs = [("4k", 4), ("64k", 4), ("16k", 1), ("16k", 4)] if args.matrix else [("16k", 4)]
     previous = None
     for page, cores in configs:

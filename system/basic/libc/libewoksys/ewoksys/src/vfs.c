@@ -1,3 +1,4 @@
+#include <ewoksys/posix_ipc.h>
 #include <ewoksys/ipc_router.h>
 #include <ewoksys/vfs.h>
 #include <string.h>
@@ -110,6 +111,7 @@ void  vfs_init(void) {
 }
 
 void  vfs_on_fork(void) {
+    px_aio_child();
     /* After fork the child inherits _pipe_shm[] pointers via COW but the
      * shared memory pages are not mapped in the child's page table.
      * Clear all entries so get_pipe_shm() will re-map via shmat() lazily. */
@@ -193,6 +195,7 @@ static fsfile_t* vfs_get_file(int fd) {
 }
 
 int vfs_get_flags(int fd) {
+    if(px_local(fd)) return px_flags(fd, 0, 0);
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
@@ -200,6 +203,7 @@ int vfs_get_flags(int fd) {
 }
 
 int vfs_set_flags(int fd, int flags) {
+    if(px_local(fd)) return px_flags(fd, 1, flags);
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
@@ -701,6 +705,7 @@ int vfs_close_info(int fd) {
 }
 
 int vfs_close(int fd) {
+    px_forget(fd);
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
@@ -748,6 +753,11 @@ int vfs_dup(int fd) {
             proto_read_to(&out, &info, sizeof(fsinfo_t));
             fsfile_t* file_to = vfs_set_file(res, &info);
             file_to->flags = file->flags;
+            if(px_duplicate(fd, res) < 0) {
+                PF->clear(&out);
+                vfs_close(res);
+                return -1;
+            }
             /* Propagate shm pipe mapping on dup */
             if(fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC &&
                res >= 0 && res < MAX_OPEN_FILE_PER_PROC)
@@ -762,6 +772,7 @@ int vfs_dup2(int fd, int to) {
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
+    if(fd == to) return fd;
     vfs_clear_file(to);	
 
     proto_t in, out;
@@ -777,6 +788,11 @@ int vfs_dup2(int fd, int to) {
             proto_read_to(&out, &info, sizeof(fsinfo_t));
             fsfile_t* file_to = vfs_set_file(res, &info);
             file_to->flags = file->flags;
+            if(px_duplicate(fd, res) < 0) {
+                PF->clear(&out);
+                vfs_close(res);
+                return -1;
+            }
             /* Propagate shm pipe mapping on dup */
             if(fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC &&
                res >= 0 && res < MAX_OPEN_FILE_PER_PROC)

@@ -663,4 +663,46 @@ python3 porting.qemu/test_ipc_router.py --matrix
 
 矩阵强制构建 1 GiB 内存的 4 KiB、64 KiB 和 16 KiB 内核，16 KiB 还验证单核。已有对应的 16 KiB 内核与基础用户空间时，可省略 `--matrix` 运行一次四核测试。
 
+## 9.17 POSIX IPC 兼容层
+
+第七阶段提供一组可移植接口。应用根据通信语义选择入口。普通文件的异步读写沿用第六阶段的路由策略。套接字和消息队列由内核维护，按值复制，不会隐式转移调用方的页或能力。
+
+| 场景 | 接口 | 行为 |
+| --- | --- | --- |
+| 多个生产者提交有优先级的任务 | `<mqueue.h>` 的 `mq_*` | 高优先级先取，同优先级先进先出，收发各保留一条消息边界 |
+| 事件循环同时处理多类事件 | `<ewoksys/posix_ipc.h>` 的 `ipc_wait_sources` | 按项返回 `revents`，调用方自行取消息、领取回复或收集结果 |
+| 后台读取文件、写入后刷新 | `<aio.h>` 的 `aio_*` 和 `lio_listio` | 每进程按需启动一个工作线程，顺序执行，最多保留 32 项未领取请求 |
+| 父子进程双向通信、本地服务 | `<sys/un.h>`、`<sys/socket.h>`，链接 `-lsocket` | `socketpair` 支持流和数据报，具名服务支持流，运行时无需 netd |
+
+### 队列与通知
+
+名称形如 `/jobs`，斜杠后不可再含斜杠，全名最多 107 字节。创建时应用 umask，按所有者、组和其他用户检查打开权限。每个队列最多 64 条，每条上限 8192 字节，优先级 0 到 32767。默认容量为 10 条。缓冲区小于 `mq_msgsize` 时接收返回 `EMSGSIZE` 并保留队首。队列满或空时，非阻塞调用返回 `EAGAIN`，限时收发接受 `CLOCK_REALTIME` 绝对时间。
+
+`mq_unlink` 释放名称，旧描述符可继续读写，最后一个描述符关闭后释放已取消命名的对象。仍有名称的队列可跨进程退出保留。fork 继承打开描述及其非阻塞状态，exec 清理队列句柄。`mqd_t` 只交给队列接口和等待源使用。
+
+`mq_notify` 支持单次空转非空通知，可选 `SIGEV_NONE` 或 `SIGEV_THREAD`。当前内核没有携带 sigval 的信号投递，`SIGEV_SIGNAL` 返回 `ENOTSUP`。线程属性未应用。存在阻塞接收者时仍可能触发通知，应用应在回调中使用非阻塞接收并处理 `EAGAIN`。
+
+### 等待和完成
+
+```c
+ipc_source_t sources[] = {
+    {.type=IPC_SOURCE_QUEUE, .source.queue=jobs, .events=POLLIN},
+    {.type=IPC_SOURCE_FD, .source.fd=fd, .events=POLLIN},
+    {.type=IPC_SOURCE_AIO, .source.aio=&request, .events=POLLIN}
+};
+int ready = ipc_wait_sources(sources, 3, 500);
+```
+
+超时单位为毫秒，0 立即检查，负值无限等待。返回就绪项数，超时返回 0，错误返回 -1。还支持 `IPC_SOURCE_TICKET` 和 `IPC_SOURCE_ENDPOINT`，沿用原始票据的任务归属。内核在检查前记录变化序号，睡眠前再次核对，避免在检查与入睡之间丢失唤醒。唤醒会让共享等待通道上的其他任务重新检查条件。普通 VFS 描述符使用独立的事件通道，混合等待时每隔最多 2 ms 计划一次复查。仅对普通描述符调用 poll 时沿用原路径。
+
+异步文件请求将 `aio_reqprio` 置 0。控制块、缓冲区和文件描述符应保留至操作完成。用 `aio_error` 查看进度，`aio_suspend` 接受相对时间，完成后用 `aio_return` 领取一次结果。取消只撤销排队中的操作。列表支持 WAIT 和 NOWAIT，整批通知仅支持 SIGEV_NONE。文件定位沿用 libc 的 pread/pwrite 模拟，同一文件描述符上并发的普通 seek/read/write 仍需调用方协调。
+
+### 本地套接字和资源边界
+
+具名流使用内核名称表，名称按原始字节匹配，不创建文件系统节点，关闭最后一个绑定描述符后可重新绑定。监听积压上限 32。流接收窗口 16 KiB，写入可能返回短计数。数据报向量收发保留边界，截断通过 `MSG_TRUNC` 报告。支持 `MSG_PEEK`、`MSG_DONTWAIT`、半关闭和 dup。暂不支持具名数据报、SCM_RIGHTS、MSG_WAITALL 和跨 exec 保留连接。libc 用 /dev/null 预留 VFS 描述符，数据在内核套接字之间传递，依赖底层文件类型的工具可能看到占位设备。
+
+队列和本地套接字共享 256 个内核对象、每地址空间 192 个句柄，以及 4 MiB 消息存储预算（含消息头）。本地套接字还占用普通描述符配额。大块数据需要显式借用或转移时，仍可使用前几节的原生 IPC。
+
+上节回归脚本会编译 unixsocktest 并复制进临时镜像。posixtest 验证消息队列与 AIO，routecheck 覆盖管道和票据混合等待，unixsocktest 在禁网环境验证本地连接。内核和 libc 需一起重建。
+
 下一章：沿着 `sdfsd` 的路径往下看——SD 卡与文件系统是怎么实现的。

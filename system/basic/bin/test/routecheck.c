@@ -1,3 +1,5 @@
+#include <ewoksys/posix_ipc.h>
+#include <poll.h>
 #include <ewoksys/ipc_router.h>
 #include <ewoksys/cap.h>
 #include <ewoksys/ipc_buffer.h>
@@ -32,6 +34,17 @@ static int client(int parent) {
     a.data[0] = 0;
     CHECK(ipc_packet_submit(c, &b) == 0);
     ipc_waitset_t set = {.count = 2, .tickets = {a.env.reply, b.env.reply}};
+    int pipefd[2];
+    CHECK(pipe(pipefd) == 0);
+    ipc_source_t sources[] = {
+        {.type=IPC_SOURCE_FD, .source.fd=pipefd[0], .events=POLLIN},
+        {.type=IPC_SOURCE_TICKET, .source.ticket=b.env.reply, .events=POLLIN}
+    };
+    CHECK(ipc_wait_sources(sources, 2, 3000) == 1 && sources[1].revents == POLLIN);
+    CHECK(write(pipefd[1], "x", 1) == 1);
+    CHECK(ipc_wait_sources(sources, 2, 0) == 2 && sources[0].revents == POLLIN);
+    close(pipefd[0]);
+    close(pipefd[1]);
     CHECK(ipc_wait_any(&set) == 1);
     CHECK(ipc_packet_wait(&b) == 0 && b.result == 12 && b.length == 5);
     CHECK(!memcmp(b.data, "done", 5));

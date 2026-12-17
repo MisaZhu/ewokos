@@ -1,3 +1,4 @@
+#include <kernel/posix_ipc.h>
 #include <kernel/mailbox.h>
 #include <kernel/cap.h>
 #include <mm/ipc_buffer.h>
@@ -199,7 +200,10 @@ static int named(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
 
 /* A wake only tells libc to recheck the predicate. Wake all matching
  * waiters so an interrupted or dying task cannot consume the only edge. */
+static uint32_t epoch;
 static void wake(endpoint_t* ep, bool readers, uint32_t conn) {
+    if(!ep)
+        epoch++;
     waiter_t** link = &waiters;
     while(*link) {
         waiter_t* w = *link;
@@ -211,6 +215,10 @@ static void wake(endpoint_t* ep, bool readers, uint32_t conn) {
         proc_wakeup(w->task);
         kfree(w);
     }
+}
+
+void mailbox_changed(void) {
+    wake(NULL, true, 0);
 }
 
 static void forget_wait(proc_t* task) {
@@ -708,6 +716,22 @@ static int wait_any(proc_t* p, ewokos_addr_t arg) {
 
 static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
     switch(op) {
+    case EWOK_MB_POSIX:
+        return px_dispatch(p, id, arg);
+    case EWOK_MB_EPOCH:
+        if(!user_write_ok(p, arg, sizeof(epoch)))
+            return IPC_MSG_INVALID;
+        memcpy((void*)arg, &epoch, sizeof(epoch));
+        return 0;
+    case EWOK_MB_SLEEP: {
+        uint64_t until;
+        if(!user_read_ok(p, arg, sizeof(until)))
+            return IPC_MSG_INVALID;
+        memcpy(&until, (void*)arg, sizeof(until));
+        if(id != epoch || (until && until <= _kernel_info.uptime_usec))
+            return 0;
+        return park(p, NULL, 0, until);
+    }
     case EWOK_MB_CANCEL_PENDING: {
         ipc_reply_t token;
         if(!user_read_ok(p, arg, sizeof(token)))
@@ -847,6 +871,7 @@ void mailbox_cleanup(proc_t* task, bool whole_space) {
     }
     if(!whole_space)
         return;
+    px_cleanup(task->space);
     for(connection_t** c = &connections; *c; )
         if((*c)->owner == task->space)
             drop_connection(c);

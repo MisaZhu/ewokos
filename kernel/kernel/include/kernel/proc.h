@@ -41,6 +41,7 @@ typedef struct {
 	bool               ready_ping;
 	
 	int32_t            shms[SHM_MAX];
+    struct px_ref* px_refs;
     struct ipc_mem_object* ipc_buffers; /* owned by this space, never cloned */
     struct ipc_mem_object* ipc_borrows; /* temporary views, no ownership */
 	proc_block_event_t block_events[BLOCK_EVT_MAX];

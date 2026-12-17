@@ -1,0 +1,32 @@
+#ifndef EWOK_POSIX_IPC_H
+#define EWOK_POSIX_IPC_H
+#include <ipc_msg.h>
+
+/* Private ABI, independent of libc errno, poll and fcntl numbering. */
+#define PX_NAME 108
+#define PX_MAXMSG 64
+#define PX_MSGSIZE 8192
+#define PX_PRIO 32768
+enum {
+    PX_OPEN, PX_UNLINK, PX_CLOSE, PX_ATTR, PX_SETATTR, PX_SEND, PX_RECV,
+    PX_POLL, PX_DUP, PX_SOCKET, PX_PAIR, PX_BIND, PX_LISTEN, PX_CONNECT,
+    PX_ACCEPT, PX_SHUT, PX_NAME_LOCAL, PX_NAME_PEER, PX_ARM, PX_DISARM,
+    PX_NOTIFIED, PX_PULSE, PX_CHECK
+};
+enum {
+    PX_BAD = 101, PX_INVAL, PX_LIMIT, PX_MEMORY, PX_EXISTS, PX_MISSING,
+    PX_DENIED, PX_SIZE, PX_AGAIN, PX_BLOCK, PX_PIPE, PX_FAULT, PX_ADDR,
+    PX_REFUSED, PX_CONNECTED, PX_NOTCONN, PX_NOTSUP, PX_BUSY, PX_TYPE
+};
+enum {
+    PX_READ = 1, PX_WRITE = 2, PX_NONBLOCK = 4, PX_CREATE = 8,
+    PX_EXCL = 16, PX_PEEK = 32, PX_DGRAM = 64, PX_QUEUE = 128,
+    PX_HUP = 4, PX_ERROR = 8
+};
+typedef struct {
+    int32_t handle, other;
+    uint32_t flags, mode, size, count, length, priority;
+    ewokos_addr_t data;
+    char name[PX_NAME];
+} px_req_t;
+#endif
