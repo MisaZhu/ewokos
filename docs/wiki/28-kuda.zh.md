@@ -336,11 +336,12 @@ graph 回调已填充：回放走同一条 `v3d_launch` dispatch
 `RASPI5_V3D_GRAPH_OK`，`projects/llm` 已在同一镜像上跑 GGUF 推理：
 `llm --selftest` 在 14 个模型家族上 **0 FAIL / 504 PASS**。引擎在上传时把
 Q6_K 权重重排为 212 字节 4 对齐块布局（`LLM_Q6PAD=0` 可回退），q6k 整字
-加载核因此流式达 **1.06 GB/s，对逐字节的 0.43**——小合成模型解码现约
-**15.5 tok/s**（原约 11.2，+38%），prefill 约 23.3 tok/s。流式 `vec_add`
-实测约 8.99 GB/s，对照约 9.9 GB/s 的 TMU 上限。构建/SD/上板流程与完整
-测量日志（q4k 整字加载 + affine 因子分解的 A/B，以及 q6k 212 字节 pad
-重排）见
+加载核因此流式达 **1.06 GB/s，对逐字节的 0.43**——小合成模型解码在重排后
+约 15.5 tok/s，多核 CSD 发射窗口（`csdsgid`，默认开启）后约 **18.6 tok/s**，
+kudacc 字索引修复 + attention 在线 softmax 后现约 **23.4 tok/s**
+（prefill 约 39.1）。流式 `vec_add` 多核发证实测约 11.1 GB/s。
+构建/SD/上板流程与完整测量日志（q4k 整字加载 + affine 因子分解的 A/B、
+q6k 212 字节 pad 重排、`csdsgid`，以及编译器修复 + 在线 softmax）见
 [raspi5 KUDA 分步指南](../benchmark/raspi5-kuda-step-by-step.zh.md)。
 
 ## 28.7 动手试试

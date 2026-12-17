@@ -28,8 +28,9 @@
 > 39-kernel `ops.v3d` image that is **board-verified on raspi5**: the
 > on-board correctness suite passes, `llm --selftest` is 0 FAIL / 504 PASS
 > across 14 model families, and quantized LLM decoding runs on the compiled
-> image at ~15.5 tok/s on the small synthetic model after the q6k 212-byte
-> pad repack (§31.7). The RV64+RVV backend (`kudacc-rv`,
+> image at ~23.4 tok/s on the small synthetic model after the q6k pad
+> repack, multi-core CSD issuance and the word-index fix + attention
+> online softmax (§31.7). The RV64+RVV backend (`kudacc-rv`,
 > `--target riscv64|spacemit.k3`) is QEMU-verified end to end (built-in ops
 > plus 57 custom CUDA kernels at VLEN=1024 and VLEN=256) and board-verified
 > on the SpacemiT K3 by `k3_rvk_check`, with GGUF LLM inference running on
@@ -478,8 +479,9 @@ the rootfs** — do not look for it there.
   PASS`) and `/bin/kuda_graph` (`RASPI5_V3D_GRAPH_OK`); `llm --selftest` is
   **0 FAIL / 504 PASS** across 14 model families (quantized logits max_diff
   ≲ 1e-3 against a double reference, tol 2e-3); streaming `vec_add` measures
-  ~8.99 GB/s against a ~9.9 GB/s TMU ceiling; a small synthetic model decodes
-  at **~15.5 tok/s** (prefill ~23.3 tok/s) after the q6k pad repack below.
+  ~11.1 GB/s with multi-core CSD issuance (`csdsgid`); a small synthetic model
+  decodes at **~23.4 tok/s** (prefill ~39.1 tok/s) after the q6k pad repack,
+  multi-core issuance and the word-index fix + attention online softmax below.
 - **The Adreno path is board-signed-off on 8gen3** (2026-12-17
   measurements, see the
   [q8b benchmark guide §5.4](../benchmark/q8b-kuda-step-by-step.md)):
@@ -601,6 +603,34 @@ the portable ops, all A/B-verified on the physical Pi 5 (measurement log:
   `kuda_vec_add` gained 15 on-board differential cases so this class of
   miscompile is caught before the selftest gate. Compiler-side fix is still
   open.
+
+### raspi5 V3D: multi-core issuance + compiler fix + online softmax (2026-12-17)
+
+Continuation of the campaign above, all A/B-verified on the physical Pi 5
+(measurement log: [raspi5 benchmark guide §5.8–5.9](../benchmark/raspi5-kuda-step-by-step.md)):
+
+- **Multi-core CSD issuance (`csdsgid`, driver side, default-on)**: the CL
+  route encoded CFG3 `MAX_SG_ID=0`, serializing the grid-stride workgroups
+  on one core; programming the exact supergroup count took q4k_gemv
+  1.02 → **1.48 GB/s** (1.46×), small-model decode 15.37 → **18.6 tok/s**
+  (+21%), prefill 23.10 → 30.8 tok/s (+33%), vec_add 9.44 → 11.1 GB/s.
+  Runtime knob `devcmd /dev/g2d csdsgid <0|1>`, perfectly reversible.
+- **Compiler word-index fix (`emit_wi`)**: the whole-word index lowering
+  divided every offset constant by 4 assuming byte-rooted pointers; on
+  float-rooted arithmetic (the q4k word-dot x window) the emitted index was
+  ¼ of the correct one — board-only numeric corruption. Gating the fast
+  path on root pointee size == 1 makes the q4k word-dot reproducible from
+  source: **2.12 GB/s** standalone, 1.40 → 1.89 GB/s in the decode profile.
+- **Attention online softmax**: `gqa_head_scalar` fused its max and exp-sum
+  passes into one running (m, sum) update — two K dot passes instead of
+  three, scalar-only rescale (no hd-wide accumulator to spill to TMU
+  scratch). Attention 4095 → **3194 us/call (−22%)**.
+- **Shipped**: the combined image (pre-rename kernel source + fixed
+  compiler, md5 `182935e0…`) passes vec_add + selftest 504/0/0; same-boot
+  ABBA decode 18.65 → **23.4 tok/s (+25.5%)**, prefill 30.85 →
+  **39.1 tok/s (+26.7%)**, reversible. HEAD's kernel renames
+  (`q4k_gemvr8s1`, dropped `q6k_gemv`) are still name-incompatible with the
+  engine contract — reconciliation pending.
 
 ### The Adreno 690 q8b parity campaign (2026-12-17)
 

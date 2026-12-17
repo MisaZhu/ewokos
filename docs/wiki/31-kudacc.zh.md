@@ -21,7 +21,8 @@
 > （≤4 个 SSBO 指针、无共享内存、无 shuffle、≤256 线程）编译成 39 kernel
 > 的 `ops.v3d` 镜像，并**已在 raspi5 上板级验证**：板上正确性套件通过，
 > `llm --selftest` 在 14 个模型家族上 0 FAIL / 504 PASS，量化 LLM 解码
-> 已跑在编译产物上，q6k 212 字节 pad 重排后小合成模型约 15.5 tok/s
+> 已跑在编译产物上，q6k pad 重排、多核 CSD 发射与字索引修复 + attention
+> 在线 softmax 后小合成模型约 23.4 tok/s
 > （§31.7）。RV64+RVV 后端
 > （`kudacc-rv`，`--target riscv64|spacemit.k3`）已经 QEMU 端到端验证
 > （内置算子 + 57 个自定义 CUDA kernel，VLEN=1024 与 VLEN=256 双档），
@@ -430,9 +431,10 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   q6k pad 整字加载孪生核，`RASPI5 V3D KUDA vec_add PASS`）与
   `/bin/kuda_graph`（`RASPI5_V3D_GRAPH_OK`）；`llm --selftest` 在
   14 个模型家族上 **0 FAIL / 504 PASS**（量化 logits 对 double 参照
-  max_diff ≲ 1e-3，容差 2e-3）；流式 `vec_add` 实测约 8.99 GB/s，
-  对照约 9.9 GB/s 的 TMU 上限；小型合成模型在下述 q6k pad 重排后
-  解码约 **15.5 tok/s**（prefill 约 23.3 tok/s）。
+  max_diff ≲ 1e-3，容差 2e-3）；流式 `vec_add` 多核 CSD 发射（`csdsgid`）
+  实测约 11.1 GB/s；小型合成模型在下述 q6k pad 重排、多核发射与
+  字索引修复 + attention 在线 softmax 后解码约 **23.4 tok/s**
+  （prefill 约 39.1 tok/s）。
 - **Adreno 路径已在 8gen3 上板级签核**（2026-12-17 实测，见
   [q8b 基准指南 §5.4](../benchmark/q8b-kuda-step-by-step.zh.md)）：
   kudacc 编译的 68 核 `ops_all.q8b` 加载成功，`llm --gen-ids` 32 token
@@ -532,6 +534,31 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   （`v - ((v & 0x80) << 1)`，`q6k_sc_w`），`kuda_vec_add` 新增 15 个板上
   差分用例，让这类误编译在 selftest 门之前就被抓住。编译器侧修复仍未
   完成。
+
+### raspi5 V3D：多核发射 + 编译器修复 + 在线 softmax（2026-12-17）
+
+上述战役的延续，全部在真机 Pi 5 上 A/B 验证（测量日志：
+[raspi5 基准指南 §5.8–5.9](../benchmark/raspi5-kuda-step-by-step.zh.md)）：
+
+- **多核 CSD 发射（`csdsgid`，驱动侧，默认开启）**：CL 路径原编码 CFG3
+  `MAX_SG_ID=0`，grid-stride workgroup 被串行在单核上；按精确 supergroup
+  数编程后 q4k_gemv 1.02 → **1.48 GB/s**（1.46×），小模型 decode
+  15.37 → **18.6 tok/s**（+21%），prefill 23.10 → 30.8 tok/s（+33%），
+  vec_add 9.44 → 11.1 GB/s。运行时开关 `devcmd /dev/g2d csdsgid <0|1>`，
+  完全可逆。
+- **编译器字索引修复（`emit_wi`）**：整字索引 lowering 把每个偏移常量除以 4，
+  前提是字节根指针；浮点根算术（q4k 字点积 x 窗口）的发射索引只有正确值
+  的 ¼——只在板上数值损坏。快路径按根指向字节数 == 1 门控后，q4k 字点积
+  可从源码复现：独立 **2.12 GB/s**，decode profile 中 1.40 → 1.89 GB/s。
+- **attention 在线 softmax**：`gqa_head_scalar` 把 max 与 exp-sum 两遍融合
+  为一次运行式 (m, sum) 更新——K 点积三遍减为两遍，rescale 纯标量
+  （不保留会溢出到 TMU scratch 的 hd 宽累加器）。attention
+  4095 → **3194 us/call（−22%）**。
+- **已交付**：合并镜像（改名前核源码 + 修复后编译器，md5 `182935e0…`）
+  通过 vec_add + selftest 504/0/0；同启动周期 ABBA decode
+  18.65 → **23.4 tok/s（+25.5%）**，prefill 30.85 → **39.1 tok/s（+26.7%）**，
+  可逆。HEAD 的核改名（`q4k_gemvr8s1`、去掉 `q6k_gemv`）仍与引擎名字契约
+  不兼容——对齐是待办。
 
 ### Adreno 690 q8b 追平战役（2026-12-17）
 

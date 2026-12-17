@@ -382,10 +382,13 @@ inference on the same image: `llm --selftest` is **0 FAIL / 504 PASS** across
 14 model families. The engine repacks Q6_K weights to a 212-byte 4-aligned
 block layout at upload (`LLM_Q6PAD=0` falls back), so the q6k word-load
 kernels stream at **1.06 GB/s vs the byte-wise 0.43** — a small synthetic
-model now decodes at **~15.5 tok/s** (was ~11.2, +38%) with prefill at
-~23.3 tok/s. Streaming `vec_add` measures ~8.99 GB/s against a ~9.9 GB/s TMU
-ceiling. Build/SD/boot flow and the full measurement log (the q4k
-word-load + affine-factoring A/B and the q6k 212-byte pad repack): the
+model decoded at ~15.5 tok/s after the repack, then **~18.6 tok/s** with the
+multi-core CSD issuance window (`csdsgid`, default-on), and now
+**~23.4 tok/s** (prefill ~39.1) after the kudacc word-index fix + attention
+online softmax. Streaming `vec_add` measures ~11.1 GB/s with multi-core
+issuance. Build/SD/boot flow and the full measurement log (the q4k
+word-load + affine-factoring A/B, the q6k 212-byte pad repack, `csdsgid`,
+and the compiler fix + online softmax): the
 [raspi5 KUDA step-by-step guide](../benchmark/raspi5-kuda-step-by-step.md).
 
 ## 28.7 Trying it
