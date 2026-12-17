@@ -51,7 +51,9 @@ enum {
     EWOK_MB_PACKET_REPLY, EWOK_MB_PACKET_WAIT, EWOK_MB_WAIT_ANY, EWOK_MB_STATS, EWOK_MB_CANCEL_PENDING,
     EWOK_MB_POSIX, EWOK_MB_EPOCH, EWOK_MB_SLEEP, EWOK_MB_WATCH,
     EWOK_MB_REG_CALL, EWOK_MB_REG_RECV, EWOK_MB_REG_REPLY,
-    EWOK_MB_PACKET_REPLY_RECV, EWOK_MB_FAST_STATS, EWOK_MB_REG_REPLY_RECV
+    EWOK_MB_PACKET_REPLY_RECV, EWOK_MB_FAST_STATS, EWOK_MB_REG_REPLY_RECV,
+    EWOK_MB_SCHED_STATS, EWOK_MB_SERVER_BIND, EWOK_MB_FOLLOW,
+    EWOK_MB_BUDGET, EWOK_MB_REG_DONATE
 };
 typedef struct {
     ipc_reply_t token;
@@ -128,6 +130,14 @@ typedef struct {
     uint64_t call_hits, packet_hits, payload_bytes;
     uint64_t match_ticks, service_ticks, reply_ticks, frequency;
 } ipc_fast_stats_t;
+
+/* Separate query keeps Phase 11's copyout size stable. */
+#define IPC_BUDGET_MAX_US 10000u
+typedef struct {
+    uint64_t direct_returns, remote_calls, remote_returns, boosts;
+    uint64_t donations, exhausted, charged_us, binds, follows;
+    uint32_t base_priority, effective_priority, available_us, borrowed_us;
+} ipc_sched_stats_t;
 
 typedef struct {
     uint32_t submitted, received, replies, borrowed, expired, waits;

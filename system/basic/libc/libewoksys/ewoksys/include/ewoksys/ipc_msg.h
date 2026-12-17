@@ -24,6 +24,13 @@ int ipc_call_scalar(ipc_conn_t conn, uint32_t opcode, ewokos_addr_t a,
  * Both entry points preserve the same one-word reply and FIFO semantics. */
 int ipc_fast_call(ipc_conn_t conn, uint32_t opcode, ewokos_addr_t a,
         ewokos_addr_t b, ewokos_addr_t c, ewokos_addr_t d, ewokos_addr_t* result);
+/* Bind this serving thread, or opt this client into the advertised core. */
+int ipc_server_bind(ipc_endpoint_t ep, unsigned core);
+int ipc_follow_service(ipc_conn_t conn);
+int ipc_sched_stats(ipc_sched_stats_t* stats);
+int ipc_set_budget(uint32_t usec);
+int ipc_call_donate(ipc_conn_t conn, uint32_t opcode, ewokos_addr_t a,
+        ewokos_addr_t b, ewokos_addr_t c, ewokos_addr_t d, ewokos_addr_t* result);
 int ipc_fast_stats(ipc_fast_stats_t* stats);
 int ipc_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env);
 int ipc_try_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env);

@@ -71,6 +71,9 @@ typedef struct {
 /* One allocation-free synchronous mailbox transaction per task. */
 struct mailbox_call {
     struct mailbox_call *next, **prev, *hash_next;
+    struct mailbox_call *donor_next;
+    uint32_t remaining_us, priority;
+    bool synchronous, funded;
     uint64_t dispatched;
     bool embedded;
     struct st_proc* caller;
@@ -99,6 +102,10 @@ typedef struct st_proc {
 
 	uint32_t          priority_count;
 	struct mailbox_call mb_call;
+    struct mailbox_call *mb_donors;
+    uint64_t mb_cpu_us, mb_stamp;
+    uint32_t mb_credit, mb_priority;
+    bool mb_lent, mb_boosted;
 	struct waiter*    mb_wait;
 	unsigned          mb_live, mb_frame;
 	/*
@@ -290,6 +297,8 @@ extern void    proc_wakeup_by(proc_t* proc, ewokos_addr_t token);
 
 /* Force-resume token: releases any scoped park (timeout/IRQ recovery). */
 #define PROC_WAKE_FORCE ((ewokos_addr_t)0xFFFFFFFFu)
+extern uint64_t proc_mailbox_runtime(proc_t* p);
+extern void    proc_mailbox_remote(proc_t* p);
 extern void    proc_mailbox_handoff(context_t* ctx, proc_t* caller, proc_t* receiver);
 extern void    proc_park_clone(proc_t* proc, uint32_t token);
 extern void    proc_waitpid(context_t* ctx, int32_t pid);

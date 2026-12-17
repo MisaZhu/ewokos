@@ -29,6 +29,8 @@ static int client(const char* name, int core) {
     for(int fast=0; fast<2; fast++) {
         unsigned sample[N];
         ipc_fast_stats_t a, b;
+        ipc_sched_stats_t before, after;
+        CHECK(!ipc_sched_stats(&before));
         CHECK(!ipc_fast_stats(&a));
         for(int j=-WARM; j<N; j++) {
             unsigned i = j + WARM;
@@ -47,6 +49,13 @@ static int client(const char* name, int core) {
             sample[pos] = end-start;
         }
         CHECK(!ipc_fast_stats(&b));
+        CHECK(!ipc_sched_stats(&after));
+        unsigned slow = 0;
+        for(int j=0; j<N; j++) if(sample[j] > 1000000) slow++;
+        printf("fastbench: max_ns=%u over_1ms=%u direct_returns=%u remote_calls=%u remote_returns=%u\n",
+            sample[N-1], slow, (unsigned)(after.direct_returns-before.direct_returns),
+            (unsigned)(after.remote_calls-before.remote_calls),
+            (unsigned)(after.remote_returns-before.remote_returns));
         unsigned hits = b.direct - a.direct;
         printf("fastbench: %s %s n=100 p50_ns=%u p95_ns=%u p99_ns=%u direct=%u replies=%u remote=%u\n",
                core ? "cross" : "same", fast ? "auto" : "queued",
@@ -54,12 +63,17 @@ static int client(const char* name, int core) {
                (unsigned)(b.reg_replies-a.reg_replies), (unsigned)(b.remote-a.remote));
 #ifdef __aarch64__
         if(fast && !core) {
+            CHECK(after.direct_returns > before.direct_returns);
             CHECK(hits && b.reg_replies > a.reg_replies && b.frequency);
             printf("fastbench: match_ticks=%u service_ticks=%u reply_ticks=%u hz=%u\n",
                    (unsigned)(b.match_ticks-a.match_ticks), (unsigned)(b.service_ticks-a.service_ticks),
                    (unsigned)(b.reply_ticks-a.reply_ticks), (unsigned)b.frequency);
         }
-        if(fast && core) CHECK(!hits && b.remote > a.remote);
+        if(fast && core) {
+            CHECK(!hits && b.remote > a.remote);
+            CHECK(after.remote_calls > before.remote_calls && after.remote_returns > before.remote_returns);
+            CHECK(after.direct_returns == before.direct_returns);
+        }
 #endif
     }
     CHECK(!ipc_disconnect(c));
@@ -76,13 +90,14 @@ static int bench(int core) {
     if(!pid) exit(client(name, core));
     printf("fastbench: serving core=%d\n", core);
     for(int pass=0; pass<2; pass++) {
+        ipc_envelope_t env;
+        CHECK(!ipc_receive(ep, &env));
         for(unsigned i=0; i<N+WARM; i++) {
-            ipc_envelope_t env;
-            CHECK(!ipc_receive(ep, &env));
             CHECK(env.msg.type == IPC_MSG_CALL && env.sender_pid == pid && env.sender_uuid);
             CHECK(env.msg.opcode == i && env.msg.args[0] == high && env.msg.args[1] == i);
             CHECK(env.msg.args[2] == 33 && env.msg.args[3] == 44);
-            CHECK(!ipc_reply_scalar(env.reply, high ^ i));
+            if(i+1 == N+WARM) CHECK(!ipc_reply_scalar(env.reply, high ^ i));
+            else CHECK(!ipc_reply_receive(ep, env.reply, high ^ i, &env));
         }
     }
     int status;
@@ -90,6 +105,72 @@ static int bench(int core) {
     CHECK(!ipc_endpoint_close(ep));
     return 0;
 }
+
+#ifdef __aarch64__
+static int funded_client(const char* name, int core) {
+    ipc_conn_t c;
+    ipc_sched_stats_t s;
+    ewokos_addr_t result;
+    CHECK(!ipc_connect(name, &c));
+    CHECK(ipc_follow_service(c) == core);
+    CHECK(ipc_set_budget(IPC_BUDGET_MAX_US+1) == IPC_MSG_INVALID);
+    CHECK(!ipc_set_budget(0));
+    CHECK(ipc_call_donate(c, 1, 0,0,0,0, &result) == IPC_MSG_LIMIT);
+    CHECK(!ipc_set_budget(IPC_BUDGET_MAX_US));
+    CHECK(!ipc_call_donate(c, 2, 0,0,0,0, &result) && result == high);
+    CHECK(!ipc_sched_stats(&s) && s.available_us < IPC_BUDGET_MAX_US && s.available_us);
+    CHECK(!ipc_set_budget(1));
+    CHECK(!ipc_call_donate(c, 3, 0,0,0,0, &result) && result == 3);
+    CHECK(!ipc_sched_stats(&s) && !s.available_us);
+    CHECK(!ipc_set_budget(IPC_BUDGET_MAX_US));
+    CHECK(ipc_call_donate(c, 4, 0,0,0,0, &result) == IPC_MSG_CLOSED);
+    CHECK(!ipc_sched_stats(&s) && s.available_us);
+    CHECK(!ipc_set_budget(0));
+    return 0;
+}
+
+static int schedcheck(int core) {
+    char name[IPC_NAME_MAX];
+    snprintf(name, sizeof(name), "fund.%d", getpid());
+    ipc_endpoint_t ep;
+    ipc_sched_stats_t a, b;
+    CHECK(!ipc_endpoint_create(2, &ep) && !ipc_publish(ep, name));
+    CHECK(ipc_server_bind(ep, ~0u) == IPC_MSG_INVALID);
+    CHECK(ipc_server_bind(ep, core) == core);
+    CHECK(!ipc_sched_stats(&a));
+    int pid = fork();
+    CHECK(pid >= 0);
+    if(!pid) {
+        if(core && syscall1(SYS_BIND_CORE, 0)) exit(1);
+        exit(funded_client(name, core));
+    }
+    CHECK(!syscall2(SYS_PROC_PRIORITY, getpid(), 7));
+    ipc_envelope_t env;
+    CHECK(!ipc_receive(ep, &env) && env.msg.opcode == 2);
+    CHECK(!ipc_sched_stats(&b) && b.borrowed_us && b.base_priority == 7 && b.effective_priority == 0);
+    CHECK(!ipc_reply_scalar(env.reply, high));
+    CHECK(!ipc_sched_stats(&b) && !b.borrowed_us && b.effective_priority == 7);
+    CHECK(!ipc_receive(ep, &env) && env.msg.opcode == 3);
+    for(volatile unsigned i=0; i<5000; i++) {}
+    CHECK(!ipc_sched_stats(&b) && !b.borrowed_us && b.effective_priority == 7);
+    CHECK(!ipc_reply_scalar(env.reply, 3));
+    /* Poll instead of parking to force a queued donation. Revoke it
+     * after delivery and check that both sides recover their context. */
+    int rc;
+    while((rc = ipc_try_receive(ep, &env)) == IPC_MSG_AGAIN) usleep(100);
+    CHECK(!rc && env.msg.opcode == 4);
+    CHECK(!ipc_sched_stats(&b) && b.borrowed_us && b.effective_priority == 0);
+    CHECK(!ipc_endpoint_close(ep));
+    CHECK(!ipc_sched_stats(&b) && !b.borrowed_us && b.effective_priority == 7);
+    int status;
+    CHECK(waitpid(pid, &status, 0) >= 0 && WEXITSTATUS(status) == 0);
+    CHECK(!ipc_sched_stats(&b) && b.donations-a.donations == 3 && b.boosts > a.boosts);
+    CHECK(b.exhausted-a.exhausted == 1 && b.charged_us > a.charged_us && b.follows > a.follows);
+    CHECK(!syscall2(SYS_PROC_PRIORITY, getpid(), a.base_priority));
+    printf("fastbench: scheduling PASS core=%d charged_us=%u\n", core, (unsigned)(b.charged_us-a.charged_us));
+    return 0;
+}
+#endif
 
 int main(void) {
     static sys_info_t info;
@@ -99,6 +180,9 @@ int main(void) {
     CHECK(!syscall1(SYS_BIND_CORE, 0));
     CHECK(!bench(0));
     if(info.cores > 1) CHECK(!bench(1));
+#ifdef __aarch64__
+    CHECK(!schedcheck(info.cores > 1 ? 1 : 0));
+#endif
     printf("fastbench: PASS\n");
     return 0;
 }

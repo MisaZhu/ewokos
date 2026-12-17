@@ -13,6 +13,12 @@ int main(void) {
     printf("ipcstat: attempts=%u direct=%u remote=%u reg_replies=%u combined=%u call_hits=%u packet_hits=%u payload_bytes=%u\n",
         (unsigned)f.attempts, (unsigned)f.direct, (unsigned)f.remote, (unsigned)f.reg_replies,
         (unsigned)f.combined, (unsigned)f.call_hits, (unsigned)f.packet_hits, (unsigned)f.payload_bytes);
+    ipc_sched_stats_t r;
+    if(ipc_sched_stats(&r)) return 1;
+    printf("ipcstat: direct_returns=%u remote_calls=%u remote_returns=%u boosts=%u donations=%u exhausted=%u charged_us=%u binds=%u follows=%u\n",
+        (unsigned)r.direct_returns, (unsigned)r.remote_calls, (unsigned)r.remote_returns,
+        (unsigned)r.boosts, (unsigned)r.donations, (unsigned)r.exhausted,
+        (unsigned)r.charged_us, (unsigned)r.binds, (unsigned)r.follows);
     ipc_transport_stats_t t;
     if(ipc_transport_stats(&t)) return 1;
     printf("ipcstat: objects=%u handles=%u queued=%u live=%u uid=%u peak=%u denied=%u audit_errors=%u\n",

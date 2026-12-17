@@ -164,9 +164,23 @@ static inline void proc_account_running_until(proc_t* proc, uint64_t now_usec) {
         return;
     if(get_current_core_proc(proc->info.core) != proc)
         return;
-    if(now_usec > proc->run_last_start_usec)
-        proc->run_usec_counter += now_usec - proc->run_last_start_usec;
+    if(now_usec > proc->run_last_start_usec) {
+        uint64_t elapsed = now_usec - proc->run_last_start_usec;
+        proc->run_usec_counter += elapsed;
+        proc->mb_cpu_us += elapsed;
+    }
     proc->run_last_start_usec = now_usec;
+}
+
+/* Unlike the utilization window this counter never resets at a tick. */
+uint64_t proc_mailbox_runtime(proc_t* p) {
+    proc_lock_enter();
+    uint64_t now = proc_account_now_usec();
+    uint64_t total = p->mb_cpu_us;
+    if(p->run_accounting_active && now > p->run_last_start_usec)
+        total += now - p->run_last_start_usec;
+    proc_lock_leave();
+    return total;
 }
 
 static inline void proc_account_switch_out(proc_t* proc, uint64_t now_usec) {
@@ -486,14 +500,18 @@ void proc_account_pause_current(void) {
     proc_t* cproc = get_current_proc();
     if(cproc == NULL)
         return;
+    proc_lock_enter();
     proc_account_switch_out(cproc, proc_account_now_usec());
+    proc_lock_leave();
 }
 
 void proc_account_resume_current(void) {
     proc_t* cproc = get_current_proc();
     if(cproc == NULL || cproc->info.state != RUNNING || cproc->run_accounting_active)
         return;
+    proc_lock_enter();
     proc_account_switch_in(cproc, proc_account_now_usec());
+    proc_lock_leave();
 }
 
 static inline uint32_t proc_get_user_stack_pages(proc_t* proc) {
@@ -1273,6 +1291,15 @@ void proc_switch_multi_core(context_t* ctx, proc_t* to, uint32_t core) {
     }
 }
 
+/* Funded work may regain the head after preemption, but only for
+ * the CPU time actually transferred. Never bypass the selected task. */
+static bool funded_slice(proc_t* p) {
+    const struct mailbox_call* t = p->mb_donors;
+    if(!t || !t->remaining_us) return false;
+    uint64_t now = proc_mailbox_runtime(p);
+    return now >= p->mb_stamp && now - p->mb_stamp < t->remaining_us;
+}
+
 void proc_switch(context_t* ctx, proc_t* to, bool quick){
     proc_lock_enter();
     proc_t* cproc = get_current_proc();
@@ -1401,7 +1428,7 @@ proc_switch_done:
              * though proc_block_by() kept it running. Requeue it only once. */
             proc_queue_remove_all(cproc);
             cproc->info.state = READY;
-            if(quick)
+            if(quick || funded_slice(cproc))
                 queue_link_head(&_ready_queue[cproc->info.core], &cproc->ready_item, cproc);
             else
                 queue_link(&_ready_queue[cproc->info.core], &cproc->ready_item, cproc);
@@ -1462,10 +1489,13 @@ static inline void proc_ready_with_order(proc_t* proc, bool push_head) {
 
     proc->info.state = READY;
     proc_track_priority_update(proc);
+    /* Boost only at wakeup, never repeatedly on timeslice expiry. */
+    if((proc->mb_boosted || funded_slice(proc)) && !queue_linked_on(&proc->ready_item, &_ready_queue[proc->info.core]))
+        push_head = true;
 
 #ifdef __x86_64__
     if(proc->priority_count == 0)
-        proc->priority_count = proc->info.priority;
+        proc->priority_count = proc->mb_boosted ? proc->mb_priority : proc->info.priority;
 
     proc_queue_remove_all(proc);
     if(push_head)
@@ -1474,7 +1504,7 @@ static inline void proc_ready_with_order(proc_t* proc, bool push_head) {
         queue_link(&_ready_queue[proc->info.core], &proc->ready_item, proc);
 #else
     if(proc->priority_count == 0)
-        proc->priority_count = proc->info.priority;
+        proc->priority_count = proc->mb_boosted ? proc->mb_priority : proc->info.priority;
 
     queue_t* ready_queue = &_ready_queue[proc->info.core];
     if(queue_linked_on(&proc->ready_item, ready_queue) &&
@@ -3314,6 +3344,15 @@ static void proc_wakeup_all_state(proc_t* proc) {
     proc->space->interrupt.saved_state.state = READY;
 }
 
+/* Only for a verified unscoped, blocked register frame under proc_lock.
+ * proc_ready_with_order already kicks the destination after publication. */
+void proc_mailbox_remote(proc_t* p) {
+    proc_ipc_cancel_wait(p);
+    p->wake_pending = 0;
+    p->wake_by = p->sleep_counter = 0;
+    proc_wakeup_all_state(p);
+}
+
 void proc_wakeup_by(proc_t* proc, ewokos_addr_t token) {
     proc_lock_enter();
     if(proc == NULL || proc->info.state == UNUSED ||
@@ -4203,7 +4242,7 @@ static int32_t renew_priority_counter(uint32_t usec) {
         }
         else if(proc->info.state == RUNNING &&
                 get_current_core_proc(proc->info.core) == proc) {
-            proc->priority_count = proc->info.priority;
+            proc->priority_count = proc->mb_boosted ? proc->mb_priority : proc->info.priority;
         }
         it = next;
     }

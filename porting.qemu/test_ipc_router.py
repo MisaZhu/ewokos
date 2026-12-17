@@ -24,6 +24,9 @@ def image(work, cores):
     config = json.loads(policy.read_text())
     config["rules"].append({"cmd": "/bin/movetest",
                             "caps": [{"type": "root", "rights": "rwxg"}]})
+    # Only the temporary benchmark needs SYS_PROC_PRIORITY to model inversion.
+    config["rules"].append({"cmd": "/bin/fastbench",
+                            "caps": [{"type": "root", "rights": "rwxg"}]})
     policy.write_text(json.dumps(config))
     scratch = tree / "route-scratch"
     scratch.mkdir()
@@ -71,7 +74,7 @@ def run(work, page, cores):
                 proc.kill()
                 proc.wait()
     print(text, flush=True)
-    expected = ["fastbench: PASS", "servicecheck: PASS", "ipcstress: frames PASS", "ipcstress: selective PASS", "ipcstress: MPMC PASS", "ipcstress: PASS",
+    expected = ["fastbench: scheduling PASS", "fastbench: PASS", "servicecheck: PASS", "ipcstress: frames PASS", "ipcstress: selective PASS", "ipcstress: MPMC PASS", "ipcstress: PASS",
                 "ipcperf: bytes=8192 n=100", "audit_errors=0",
                 "unixsocktest: resize PASS", "unixsocktest: ring PASS",
                 "unixsocktest: PASS", "posixtest: adaptive",

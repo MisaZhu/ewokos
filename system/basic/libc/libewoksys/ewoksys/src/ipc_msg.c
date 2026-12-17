@@ -84,12 +84,31 @@ int ipc_call_scalar(SCALAR_ARGS, ewokos_addr_t* result) {
     return ipc_fast_call(conn, opcode, a, b, c, d, result);
 }
 
-int ipc_fast_call(SCALAR_ARGS, ewokos_addr_t* result) {
+int ipc_server_bind(ipc_endpoint_t ep, unsigned core) {
+    return syscall3(SYS_IPC_MSG, EWOK_MB_SERVER_BIND, ep, core);
+}
+
+int ipc_follow_service(ipc_conn_t conn) {
+    return syscall3(SYS_IPC_MSG, EWOK_MB_FOLLOW, conn, 0);
+}
+
+int ipc_sched_stats(ipc_sched_stats_t* stats) {
+    return request(EWOK_MB_SCHED_STATS, 0, stats);
+}
+
+int ipc_set_budget(uint32_t usec) {
+    return syscall3(SYS_IPC_MSG, EWOK_MB_BUDGET, usec, 0);
+}
+
+static int scalar_rpc(SCALAR_ARGS, ewokos_addr_t* result, int donate) {
+#ifndef __aarch64__
+    if(donate) return IPC_MSG_DENIED;
+#endif
     if(!result)
         return IPC_MSG_INVALID;
 #ifdef __aarch64__
     register uintptr_t x0 __asm__("x0") = SYS_IPC_MSG;
-    register uintptr_t x1 __asm__("x1") = EWOK_MB_REG_CALL;
+    register uintptr_t x1 __asm__("x1") = donate ? EWOK_MB_REG_DONATE : EWOK_MB_REG_CALL;
     register uintptr_t x2 __asm__("x2") = conn;
     register uintptr_t x3 __asm__("x3") = opcode;
     register uintptr_t x4 __asm__("x4") = a;
@@ -103,7 +122,7 @@ int ipc_fast_call(SCALAR_ARGS, ewokos_addr_t* result) {
         return 0;
     }
     if((int)x0 == IPC_MSG_AGAIN) return ipc_wait(x1, result, 0);
-    if((int)x0 != IPC_MSG_BUSY) return (int)x0;
+    if(donate || (int)x0 != IPC_MSG_BUSY) return (int)x0;
 #endif
     ipc_envelope_t env = {.msg = {IPC_MSG_CALL, opcode, {a, b, c, d}}};
     int rc = request(EWOK_MB_CALL, conn, &env);
@@ -115,6 +134,14 @@ int ipc_fast_call(SCALAR_ARGS, ewokos_addr_t* result) {
     if(rc == 0)
         *result = reply.value;
     return rc;
+}
+
+int ipc_fast_call(SCALAR_ARGS, ewokos_addr_t* result) {
+    return scalar_rpc(conn, opcode, a, b, c, d, result, 0);
+}
+
+int ipc_call_donate(SCALAR_ARGS, ewokos_addr_t* result) {
+    return scalar_rpc(conn, opcode, a, b, c, d, result, 1);
 }
 
 #ifdef __aarch64__
