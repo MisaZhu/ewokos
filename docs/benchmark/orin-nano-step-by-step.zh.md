@@ -12,7 +12,8 @@
   **当前树默认不启用 SD rootfs**，见第 3 章。
 - 主流程仍使用 nvcc 编译的 cubin。自研编译器 kudacc（wiki 第 31 章）旨在去掉这一依赖，已在 GA10B、
   raspi5 和 Adreno 690 上验证。GA10B 上 Llama、Qwen、Gemma 三个用例生成的千 token 正文均与 nvcc
-  逐字节一致，见 [§8.128 三模型对照](#orin-kudacc-nvcc)。这不代表全部算子已通过数值验证（见 §8.125）。
+  逐字节一致，见 [§8.128 三模型对照](#orin-kudacc-nvcc)。在[优化后的 ABBA 复测（§8.129）](#orin-kudacc-decode-abba)中，
+  Gemma 和 Qwen 解码吞吐比固定 nvcc 镜像分别高 4.33% 和 1.34%，预填充仍较慢。正文一致不代表全部算子已通过数值验证（见 §8.125）。
 - 本文按"先把 SD rootfs 启用起来再刷卡"的顺序写。**凡是当前树里没有上板验证过的步骤都标了
   【待验证】**；已验证的部分在第 8 章逐项列出。
 
@@ -8096,6 +8097,73 @@ Gemma 的吞吐差距最大，平均每轮解码比 nvcc 多用 27.108 秒。
 
 分块上传仅用于 Gemma。Qwen 首轮主嵌入表从 `read ok` 到 `dev ok` 相隔 141.847 秒，随后自行恢复；
 该停顿发生在推理前，未计入吞吐，不能据此归因于编译器。Llama 两轮均在启动前预留并释放 215470080 字节连续物理内存。
+
+<a id="orin-kudacc-decode-abba"></a>
+
+### 8.129 Orin Nano：算子优化后的 Gemma 与 Qwen 解码对照（2026-12-19）
+
+**优化内容。** Gemma 的大头维注意力改用对齐向量加载，每次累加 8 行 V；Qwen 在头维 128 时使用四头一组的 GQA 路径。
+两个模型的 2560 列融合 RMSNorm 都缓存并复用输入。重排后的 Q4_K 路径由每个 warp 一次读入激活值，通过 shuffle 完成打包。
+GA10B 后端将独立加载和指数运算分组发射，并直接编码 shuffle 距离，修正了距离 3 的编码错误。
+`q4k_gemvr` 每线程寄存器从 80 降至 64，每块共享内存从 35072 降至 33920 字节。
+
+**测试方法。** 与 §8.128 的字母定义相反，本节 **A 为优化后的 kudacc，B 为固定的 nvcc 对照镜像**。
+每个模型在同一块板上按 A → B → B → A 运行，固定 §8.127 的推理程序（MD5 `c8f098ce0a9195fd0fae2ffc878a1935`）、
+`pipeline=1`、`prof=0` 及 `--prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos`，只切换 cubin。
+比较的是两个实际部署的镜像，不是用两种编译器重新编译同一份优化后源码。本轮未重测 Llama。
+
+| 镜像 | 核数 | 字节数 | MD5 |
+|---|---:|---:|---|
+| A · kudacc（`KUDACC_DIV_SHFL=1 KUDACC_TENSOR=1`） | 83 | 1826912 | `56588020d35d2092bf7f61cbf16386f1` |
+| B · nvcc | 87 | 2098848 | `210480756aea753cc0e0aff9219629ff` |
+
+**复现 A 镜像。** 使用 `projects` 提交 `eb02e1a6` 和 `hardwares` 提交 `dbda0781`，在主仓根目录执行：
+
+```sh
+make -C projects/kudacc ewokos="$PWD" bin/kudacc bin/kudacc-nv
+KUDACC_DIV_SHFL=1 KUDACC_TENSOR=1 projects/kudacc/bin/kudacc -cubin \
+  --expect projects/kuda/scripts/ops_all.tensor.kernels \
+  -o orin-abba.cubin projects/kuda/scripts/ops_all.cu
+```
+
+在板端用 `llm` 的 `--cubin <板端目录>/orin-abba.cubin` 指定新镜像。B 使用上表 MD5 对应的固定对照，
+不是仓库预置的 `ops.cubin`。单独编译的 A 镜像与 Tensor 双 GPU 构建中的 NV 镜像逐字节一致。
+与 §8.128 的 tanh320 相比，83 个核中有 75 个的代码长度和指纹不变；变化的是 4 个 GQA、2 个融合 RMSNorm
+和 2 个重排 Q4_K 核。核名单中仍有 5 个核标有已知数值差异，正文一致不代表所有算子逐位一致。
+
+首个 token 由预填充生成，每轮实际解码 999 个 token。对每份镜像合并两轮用时计算
+`tok/s = 1998000 / (decode_ms_1 + decode_ms_2)`，领先幅度为 `100 × (B 解码总毫秒数 / A 解码总毫秒数 − 1)`，
+不对各轮显示的吞吐取平均。下文推理时间只含预填充与解码，不含启动和模型加载。
+
+**Gemma-4-E4B-It**（`gemma-4-E4B-it-Q4_K_M.gguf`，10 个提示 token）。解码 **17.93 对 17.19 tok/s（+4.33%）**。
+平均预填充仍较慢（485.5 对 410.5 ms），但平均推理时间从 58537 降至 56199.5 ms。
+
+| 轮次 | 镜像 | 预填充 ms | 解码 ms | 显示值 tok/s |
+|---|---|---:|---:|---:|
+| 1 | A · kudacc | 485 | 55687 | 17.94 |
+| 2 | B · nvcc | 410 | 58130 | 17.19 |
+| 3 | B · nvcc | 411 | 58123 | 17.19 |
+| 4 | A · kudacc | 486 | 55741 | 17.92 |
+
+剔除穿插的驱动日志后，四轮正文均为 3938 字节，逐字节一致，
+SHA-256 `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3`。
+
+**Qwen3-4B-Instruct-2507**（`qwen.gguf`，9 个提示 token）。解码 **27.55 对 27.18 tok/s（+1.34%）**。
+平均预填充仍较慢（310.5 对 221 ms），但平均推理时间从 36972.5 降至 36575 ms。
+
+| 轮次 | 镜像 | 预填充 ms | 解码 ms | 显示值 tok/s |
+|---|---|---:|---:|---:|
+| 1 | A · kudacc | 310 | 36262 | 27.55 |
+| 2 | B · nvcc | 221 | 36757 | 27.18 |
+| 3 | B · nvcc | 221 | 36746 | 27.19 |
+| 4 | A · kudacc | 311 | 36267 | 27.55 |
+
+剔除穿插的驱动日志后，四轮正文均为 4260 字节，逐字节一致，
+SHA-256 `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c`。
+第 3 轮从第 20 秒到第 350 秒，加载日志一直停在 `read ok token_embd.weight`，随后自行恢复。
+停顿发生在预填充之前，不计入预填充或解码时间，本轮数据完整保留。
+
+八轮均以 `finish=length` 结束。对两个模型，kudacc 较慢一轮的解码用时也短于 nvcc 较快的一轮。
 
 ## 9. 问题排查
 
