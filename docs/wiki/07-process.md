@@ -47,8 +47,15 @@ These are the **three essentials of a process**, and none can be missing:
 | `space` (memory space) | Where does it live? | No isolation; processes stomp on each other |
 | `ctx` (register scene) | How far did it get? | Can't pause or resume |
 
-Processes live in the kernel in a fixed-size **process table** (its size is
-set by the `max_proc_num` config), initialized at boot by `procs_init()`.
+Processes (and threads — they are tasks too) live in the kernel in a
+**task table** `_task_table`: a `kmalloc`'d array of `proc_t*` pointers,
+one slot per pid, sized at boot by `procs_init()` from the single
+`max_task_num` config knob (clamped to `[MIN_TASK_NUM=256,
+MAX_TASK_NUM=4096]`, both defined in
+[kernel/kernel.h](../../kernel/kernel/include/kernel/kernel.h)). Only the
+pointer array is reserved up front; each `proc_t` itself is allocated on
+demand when a task is born and freed when it is reaped, so an idle system
+with a large ceiling pays only for the slots it actually uses.
 
 ## 7.2 The OS's First Child: How a Process Is Created
 
@@ -165,11 +172,12 @@ void proc_switch(context_t* ctx, proc_t* to, bool quick){
     // ① Save the current process's register scene
     memcpy(&cproc->ctx, ctx, sizeof(context_t));
 
-    // ② Swap page tables (if the two processes don't share a memory space)
-    //    Writing TTBR0: from now on you "see" the new process's memory world
+    // ② Swap page tables (if the two tasks don't share a memory space).
+    //    Threads of one proc share a space, so a thread-to-thread switch
+    //    keeps the current table; only a cross-space switch reloads TTBR0,
+    //    tagged with the target space's ASID (Ch. 05 / Ch. 23).
     if(cproc != to && cproc->space != to->space) {
-        page_dir_entry_t *vm = to->space->vm;
-        set_translation_table_base(V2P(vm));   // the page-table switch from Ch. 05!
+        proc_space_activate(to->space);   // set TTBR0 | (asid<<48)
     }
 
     // ③ If the new process has pending interrupts/signals/IPC requests,
@@ -448,6 +456,9 @@ riscv rv64 (k3) also takes the runtime scheme; its strong override lives in
 
 - A process's three essentials = identity info + memory space + register
   scene (`proc_t`);
+- The task table is a runtime-sized pointer array (single `max_task_num`
+  knob, 256–4096); each task's root page table and ASID are allocated on
+  demand and freed on exit, so capacity costs nothing until it is used;
 - The first process is crafted by the kernel's six-step procedure
   (load_init_proc); all later processes are reproduced by existing ones;
 - The state machine: READY → RUNNING → WAIT/ZOMBIE → freed;

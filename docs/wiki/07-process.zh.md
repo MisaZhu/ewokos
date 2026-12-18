@@ -41,8 +41,13 @@ typedef struct st_proc {
 | `space`（内存空间） | 它住在哪里？ | 无法隔离，互相踩踏 |
 | `ctx`（寄存器现场） | 它干到哪了？ | 无法暂停和恢复 |
 
-进程在内核里存放在一张固定大小的**进程表**里（大小由配置
-`max_proc_num` 决定），启动时由 `procs_init()` 初始化。
+进程（以及线程——它们同样是任务）在内核里存放在一张**任务表**
+`_task_table` 里：一个 `kmalloc` 出来的 `proc_t*` 指针数组，每个 pid 一个
+槽位，启动时由 `procs_init()` 按唯一的配置项 `max_task_num` 定大小
+（钳制在 `[MIN_TASK_NUM=256, MAX_TASK_NUM=4096]`，两者都定义在
+[kernel/kernel.h](../../kernel/kernel/include/kernel/kernel.h)）。预先
+只预留指针数组；每个 `proc_t` 本体在任务出生时按需分配、回收时释放，
+所以即便把上限设得很大，空闲系统也只为自己真正用到的槽位付费。
 
 ## 7.2 操作系统的第一个孩子：进程是如何创建的
 
@@ -148,11 +153,11 @@ void proc_switch(context_t* ctx, proc_t* to, bool quick){
     // ① 保存当前进程的寄存器现场
     memcpy(&cproc->ctx, ctx, sizeof(context_t));
 
-    // ② 换页表（如果两个进程不共享内存空间）
-    //    写 TTBR0 寄存器，从此"看到"的是新进程的内存世界
+    // ② 换页表（如果两个任务不共享内存空间）。
+    //    同一进程的线程共享空间，线程间切换沿用当前页表；
+    //    只有跨空间切换才重载 TTBR0，并带上目标空间的 ASID（第 05/23 章）
     if(cproc != to && cproc->space != to->space) {
-        page_dir_entry_t *vm = to->space->vm;
-        set_translation_table_base(V2P(vm));   // 第 05 章的页表切换！
+        proc_space_activate(to->space);   // 置 TTBR0 | (asid<<48)
     }
 
     // ③ 如果新进程有待处理的中断/信号/IPC 请求，
@@ -378,6 +383,8 @@ k3 有三处板级适配：
 ## 7.10 本章小结
 
 - 进程三要素 = 身份信息 + 内存空间 + 寄存器现场（`proc_t`）；
+- 任务表是运行时定长的指针数组（唯一 `max_task_num` 配置项，256–4096）；
+  每个任务的根页表与 ASID 按需分配、退出时释放，容量不用到就不花钱；
 - 第一个进程由内核六步工序造出（load_init_proc），之后的进程都由已有进程繁殖；
 - 状态机：READY → RUNNING → WAIT/ZOMBIE → 释放；
 - 调度 = 从就绪队列取下一个进程；抢占由定时器中断触发；

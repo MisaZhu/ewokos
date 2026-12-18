@@ -395,13 +395,18 @@ if(asid != 0 && asid < asid_limit()) {
 Every space carries its own **ASID** and its user PTEs are `nG`, so loading
 `TTBR0` with `base | (asid<<48)` is the *whole* TLB side of the switch — the
 previous space's entries simply stop matching and stay warm. No invalidate. Only
-a space whose ASID does not fit the core's width (or `asid==0`) falls back to a
-local full invalidate. `asid_limit()` reads `ID_AA64MMFR0_EL1.ASIDBits` to
-support both 8-bit and 16-bit ASID cores rather than assuming.
+a space whose ASID does not fit the core's width (or `asid==0`, which also covers
+ASID-allocator exhaustion) falls back to a local full invalidate. `asid_limit()`
+reads `ID_AA64MMFR0_EL1.ASIDBits` to support both 8-bit and 16-bit ASID cores
+rather than assuming.
 
-When an ASID is *recycled* (a pde slot reused), `flush_tlb_asid()` drops the old
-owner's tagged entries on all cores so a reused number never resolves through
-leftovers.
+ASIDs come from a 128-slot bitmap (`asid_alloc()`/`asid_free()` in
+[proc.c](../../kernel/kernel/src/proc.c)), not from page-table slots: a space
+claims one when it is created and returns it on exit. When an ASID is *recycled*,
+`flush_tlb_asid()` drops the old owner's tagged entries on all cores so a reused
+number never resolves through leftovers — the fresh owner is also flushed at
+allocation time. If the bitmap runs dry the space gets ASID 0 and every switch
+takes the full-flush path, so live address spaces are never hard-capped.
 
 ### (c) Loading code / `exec` — `proc.c`
 

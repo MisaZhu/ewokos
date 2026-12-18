@@ -403,6 +403,25 @@ process A's page table            process B's page table
 A process switch only swaps `TTBR0` (the lower-half page-table base); the
 kernel part doesn't move a hair.
 
+### Where the Root Table Comes From: vm_root_alloc and the ASID
+
+The root table is not carved out of a fixed static pool. `proc_init_space()`
+in [proc.c](../../kernel/kernel/src/proc.c) claims it on demand with
+`vm_root_alloc()`, a physically-contiguous run from `kalloc_contig`:
+
+- On most arches `PAGE_DIR_SIZE == PAGE_SIZE`, so one page is the whole root.
+- ARM32's L1 table is 16KB and TTBR demands it be **aligned to its own
+  size**; `kalloc_contig` only guarantees page alignment, so the run claims
+  a few alignment-slack pages and aligns the table inside the run.
+
+The same call allocates the space's **ASID** from a 128-slot bitmap
+(`asid_alloc()`); a fresh ASID is flushed (`flush_tlb_asid()`) so nothing
+from its previous owner lingers. When the process exits, the funeral path
+frees the root run (`vm_root_free()`) and returns the ASID (`asid_free()`).
+If the bitmap is exhausted the space gets ASID 0, which routes the switch
+through a full local TLB flush — correct, just slower — so there is no hard
+cap on live address spaces (Ch. 23 covers the TLB side).
+
 ### At Runtime: How Memory Grows on Demand
 
 A user process's memory is not granted all at once — it is **take as you

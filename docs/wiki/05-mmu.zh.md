@@ -348,6 +348,23 @@ void arch_set_proc_vm(page_dir_entry_t* vm) {
 
 进程切换时只需切换 `TTBR0`（低半部页表基址），内核部分纹丝不动。
 
+### 根页表从哪来：vm_root_alloc 与 ASID
+
+根页表不是从一块固定静态池里切出来的。[proc.c](../../kernel/kernel/src/proc.c)
+的 `proc_init_space()` 用 `vm_root_alloc()` 按需申领——一段来自
+`kalloc_contig` 的物理连续内存：
+
+- 多数架构上 `PAGE_DIR_SIZE == PAGE_SIZE`，一页就是整个根表。
+- ARM32 的 L1 表有 16KB，且 TTBR 要求它**按自身大小对齐**；
+  `kalloc_contig` 只保证页对齐，所以这段连续内存多申领几页对齐余量，
+  再在内部把表对齐摆放。
+
+同一调用还从一个 128 槽位图（`asid_alloc()`）里给空间分配 **ASID**；
+新 ASID 会先 `flush_tlb_asid()` 一遍，免得上一任持有者的残留还在。进程
+退出时，收尸路径释放根表连续段（`vm_root_free()`）并归还 ASID
+（`asid_free()`）。位图用尽时空间拿到 ASID 0，切换就走本核全量 TLB
+失效——正确，只是慢些——所以活跃地址空间数没有硬上限（TLB 一侧见第 23 章）。
+
 ### 进程运行期：内存如何按需增长
 
 一个用户进程的内存不是一次给足的，而是**用多少、要多少**。三条增长路径：

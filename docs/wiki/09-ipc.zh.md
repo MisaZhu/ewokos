@@ -166,6 +166,7 @@ typedef struct {
     ipc_task_t    tasks[IPC_CTX_MAX];  // 任务槽数组，IPC_CTX_MAX = 16
     uint8_t       task_head, task_tail, task_num;   // 环形队列头尾
     ipc_pool_worker_t* pool;     // 多任务模式的工作线程池
+    uint32_t      pool_num;      // 已分配的池槽数（IPC_MULTI_TASK：最多 IPC_POOL_MAX）
     bool          do_switch;     // 单任务模式：内核已劫持上下文，待切换
     ewokos_addr_t stack;         // 劫持时用的独立内核栈
     saved_state_t saved_state;   // ★被劫持前的原始上下文快照
@@ -241,10 +242,10 @@ A: 从阻塞处醒来，ipc_get_return 拿到结果
 A: SYS_IPC_CALL(B, cmd, arg)
    ├─ proc_ipc_req：在 B 的任务槽里随便找一个空槽（不要求顺序）
    ├─ ipc_pool_assign：找一个绑在 A 所在核上的空闲工作线程；
-   │   没有就按需孵化一个新线程（上限 = 进程线程数限制）
+   │   没有就按需孵化一个新线程（池上限 = IPC_POOL_MAX = 64）
    └─ proc_switch 直接把 CPU 交给那个工作线程 → 请求立刻开跑
 B 的工作线程: 执行 entry → 处理 → ipc_end → 线程"泊车"待复用
-   └─ 空闲 3 秒还没活，线程自动退出，归还线程槽
+   └─ 空闲 3 秒还没活，线程自动退出，释放自己的 proc 槽与栈
 A: 被唤醒拿到结果
 ```
 
@@ -256,6 +257,12 @@ A: 被唤醒拿到结果
 
 线程池的设计哲学（源码注释里写得很清楚）：**池从空开始，按需孵化，
 用完泊车复用，闲了自动缩回空**。既不浪费内存，也不预热无关线程。
+
+工作线程不再受"每进程线程槽数"限制：每个线程的栈是独立的 `kmalloc_vm`
+块，`IPC_POOL_MAX`（64）只约束池数组本身。池满时调用方在内核里阻塞，
+直到有工作线程重新泊车。阻塞/泊车的客户端**不占**任务槽，所以一个服务的
+连接上限由它自己的资源表决定（如 netd 的 `TCP_PCB_SIZE`/`SOCKS_MAX`），
+而不是 `IPC_CTX_MAX`。
 
 ### 错误码
 

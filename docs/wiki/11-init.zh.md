@@ -133,6 +133,10 @@ static void switch_sys(int32_t u_id, int32_t g_id) {
 > 配置文件体系小结：内核配置是 `/etc/kernel/kernel.conf`（简单键值对），
 > 各服务用 JSON 配置（如 `/etc/console.json`），启动编排用 `.rd` 脚本。
 > 三者都是"谁用谁读"，没有集中的配置管理器。
+>
+> 内核的任务容量由唯一的 `max_task_num` 配置项决定（钳制在 256–4096）；
+> 任务表、vsyscall 的 `proc_info[]` 窗口、用户态 pid/tid 表都按它定大小。
+> 旧的 `max_proc_num` / `max_task_per_proc` 两项已废除（第 07 章）。
 
 ## 11.3 会话与 shell：提示符是怎么出现的
 
