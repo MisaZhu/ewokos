@@ -8,6 +8,10 @@
 #ifdef KERNEL_SMP
 
 #define CPU_MAX_CORES MAX_CORE_NUM
+/* One 16K SVC stack per core; AP stacks are kmalloc'd at boot from the
+ * actual core count, the boot core keeps the static linker slot. */
+#define CORE_SVC_STACK_SIZE 0x4000
+extern ewokos_addr_t _core_svc_stacks[CPU_MAX_CORES];
 extern void     mcore_lock(int32_t* v);
 extern void     mcore_unlock(int32_t* v);
 extern uint32_t get_core_id(void);

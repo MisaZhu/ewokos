@@ -227,14 +227,7 @@ __attribute__((weak)) uint32_t arch_slave_resolve_core(uint32_t boot_core_id, ui
 __attribute__((weak)) void arch_smp_report(void) {
 }
 
-void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id) {
-    /*
-     * Bind this AP to its logical core (arch hook), then switch to the full
-     * kernel VM before cpu_core_ready() touches LAPIC/GIC/MMIO state - the AP
-     * trampoline runs on bootstrap tables that map only early kernel memory.
-     */
-    uint32_t cid = arch_slave_resolve_core(boot_core_id, get_core_id());
-    set_translation_table_base(V2P((ewokos_addr_t)_kernel_info.kernel_vm));
+static void __attribute__((optimize("O0"), noreturn)) slave_kernel_continue(uint32_t cid) {
     cpu_core_ready(cid);
     /*
      * The counter-access enable is a per-core control register (CNTKCTL_EL1 on
@@ -272,6 +265,31 @@ void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id
 
     __irq_enable();
     halt();
+}
+
+void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id) {
+    /*
+     * Bind this AP to its logical core (arch hook), then switch to the full
+     * kernel VM before cpu_core_ready() touches LAPIC/GIC/MMIO state - the AP
+     * trampoline runs on bootstrap tables that map only early kernel memory.
+     */
+    uint32_t cid = arch_slave_resolve_core(boot_core_id, get_core_id());
+    set_translation_table_base(V2P((ewokos_addr_t)_kernel_info.kernel_vm));
+    /*
+     * The bootstrap tables do not map the runtime per-core SVC stacks, so
+     * every AP enters on the shared static _ap_boot_stack (bring-up is
+     * serialized by the actived wait in the boot loop).  Now that the full
+     * kernel VM is active, hand off to this core's kmalloc'd stack BEFORE
+     * actived is published, so the next AP can reuse _ap_boot_stack safely.
+     * arm/riscv keep their static per-core stacks: the weak default just
+     * calls straight through on the current stack.
+     */
+    arch_ap_stack_handoff(cid, slave_kernel_continue);
+}
+
+void __attribute__((weak, noreturn)) arch_ap_stack_handoff(uint32_t cid, void (*cont)(uint32_t)) {
+    cont(cid);
+    __builtin_unreachable();
 }
 #endif
 
@@ -444,6 +462,21 @@ void _kernel_entry_c(void) {
 #ifdef KERNEL_SMP
     _cpu_cores[0].actived = true;
     kernel_lock_init();
+    /*
+     * Per-core SVC stacks sized by the ACTUAL core count, not by the linker
+     * image: APs enter on the shared static _ap_boot_stack and switch to
+     * these after the kernel VM is active (arch_ap_stack_handoff).  Core 0
+     * keeps the static _svc_stack.  kmalloc is 16-byte aligned (trunk), so
+     * the stack tops satisfy the SP alignment rules.
+     */
+    for(uint32_t i=1; i<_sys_info.cores; i++) {
+        char* stk = kmalloc(CORE_SVC_STACK_SIZE);
+        if(stk == NULL) {
+            printf("kernel: no memory for core %d svc stack\n", i);
+            halt();
+        }
+        _core_svc_stacks[i] = (ewokos_addr_t)(stk + CORE_SVC_STACK_SIZE);
+    }
     printf("kernel: start cores ... 0");
     for(uint32_t i=1; i<_sys_info.cores; i++) {
         _cpu_cores[i].actived = false;

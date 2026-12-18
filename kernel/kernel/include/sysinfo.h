@@ -29,7 +29,7 @@ typedef struct {
 
 #define PLATFORM_DATA_SIZE  128
 
-#define MAX_CORE_NUM 16
+#define MAX_CORE_NUM 64
 #define MAX_PROC_NUM 512
 #define MACHINE_MAX  32
 #define ARCH_MAX     16

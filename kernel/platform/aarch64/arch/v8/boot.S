@@ -169,12 +169,14 @@ __el1_entry:
 
 #ifdef KERNEL_SMP
 slave_core:      
-	mov x1, #0x4000
-	mul x0, x0, x1
-    ldr x1, =_svc_stack
-	add x0, x0, x1
-	msr spsel, #0x1	
+	# All APs enter on ONE shared static 16K stack (_ap_boot_stack): the
+	# boot core releases them one at a time (actived wait) and each hands
+	# off to its runtime per-core stack in _slave_kernel_entry_c before
+	# actived is published, so the shared slot never overlaps.
+	ldr x0, =_ap_boot_stack
+	msr spsel, #0x1
 	mov sp, x0
+	mov x0, #0
 
     ldr x1, =_slave_kernel_entry_c 
     br x1

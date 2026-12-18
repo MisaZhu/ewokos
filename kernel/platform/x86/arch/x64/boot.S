@@ -158,8 +158,12 @@ long_mode_entry:
     mov al, 'I'
     out dx, al
 
-    lea rdi, [rip + _bss_start]
-    lea rcx, [rip + _bss_end]
+    /* Absolute 64-bit addressing: this stub runs at the low load address
+     * while the kernel image lives at 0x80000000+, so a PC32 lea only
+     * reaches symbols within ~1MB of the image base.  A large BSS (per-core
+     * arrays sized by MAX_CORE_NUM) pushes _bss_end / _svc_stack past that. */
+    movabs rdi, offset _bss_start
+    movabs rcx, offset _bss_end
     sub rcx, rdi
     xor eax, eax
     shr rcx, 3
@@ -191,7 +195,7 @@ long_mode_entry:
     mov dx, 0x3f8
     mov al, 'L'
     out dx, al
-    lea rsp, [rip + _svc_stack]
+    movabs rsp, offset _svc_stack
 13:
     mov dx, 0x3fd
     in al, dx
@@ -257,8 +261,8 @@ uefi_reload_cs:
     mov rax, offset boot_pml4
     mov cr3, rax
 
-    lea rdi, [rip + _bss_start]
-    lea rcx, [rip + _bss_end]
+    movabs rdi, offset _bss_start
+    movabs rcx, offset _bss_end
     sub rcx, rdi
     xor eax, eax
     shr rcx, 3
@@ -266,7 +270,7 @@ uefi_reload_cs:
 
     call x86_runtime_init
     call _boot_start
-    lea rsp, [rip + _svc_stack]
+    movabs rsp, offset _svc_stack
     call _kernel_entry_c
 
 uefi_halt:

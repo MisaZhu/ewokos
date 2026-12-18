@@ -6,6 +6,11 @@ core_t _cpu_cores[CPU_MAX_CORES];
 
 #ifdef KERNEL_SMP
 
+/* Runtime per-core SVC stack tops, published by the boot core before it
+ * releases each AP (see kernel.c).  Slot 0 is unused: the boot core keeps
+ * the static _svc_stack. */
+ewokos_addr_t _core_svc_stacks[CPU_MAX_CORES];
+
 extern uint32_t __core_id(void);
 extern uint32_t __cpu_cores(void);
 extern uint32_t x86_apic_id_to_core_id(uint32_t apic_id) __attribute__((weak));
