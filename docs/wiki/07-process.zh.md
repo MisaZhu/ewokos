@@ -294,6 +294,66 @@ to->ctx.sp = 新分配的栈;                     // 给处理函数一个干净
 
 内核启动日志里 `kernel: start cores ... 0 1 2 3` 就是主核把 3 个从核唤醒的过程。
 
+### 每个核的内核栈从哪来
+
+进程陷入内核（系统调用/中断）时要切到内核栈执行，每个核都得有自己的一份——
+否则两个核同时陷入就会互相踩栈。这份栈叫 **SVC 栈**。
+
+早期做法是在链接脚本（如 [raspi5 的 mkos.lds.S](../../hardwares/raspi5/kernel/mkos.lds.S)）里
+按 `0x4000 × (核数上限 - 1)` 静态预留。问题是那个"核数"其实是编译期上限
+`MAX_CORE_NUM`，跟启动时探测到的真实核数无关：4 核的板子也按上限预留，
+白白占掉镜像空间。现在改成**按真实核数运行时分配**，分两级：
+
+1. **共享 boot 栈**：链接脚本只留一个 16K 的静态 `_ap_boot_stack`，所有从核
+   （AP）刚醒来时都踩在它上面。敢共享是因为主核的唤醒循环会等上一个 AP
+   报告 `actived` 才唤醒下一个——同一时刻只有一个 AP 在用。
+2. **每核正式栈**：主核在唤醒从核之前，按探测到的真实核数 `_sys_info.cores`
+   逐核 `kmalloc` 一块 16K（`CORE_SVC_STACK_SIZE`），把栈顶发布到
+   [_core_svc_stacks](../../kernel/kernel/include/kernel/core.h) 数组；
+   0 号核继续用静态 `_svc_stack`。
+
+```c
+// kernel.c：主核在 start cores 循环之前
+for(uint32_t i=1; i<_sys_info.cores; i++) {
+    char* stk = kmalloc(CORE_SVC_STACK_SIZE);  // 16K，16 字节对齐
+    ...
+    _core_svc_stacks[i] = (ewokos_addr_t)(stk + CORE_SVC_STACK_SIZE); // 栈顶
+}
+```
+
+AP 醒来后不能立刻用这块 kmalloc 栈：它的早期页表只映射内核镜像区，堆不在
+映射里，一踩就缺页。所以 [_slave_kernel_entry_c](../../kernel/kernel/src/kernel.c)
+先切到完整内核页表，再调 `arch_ap_stack_handoff(cid, cont)` 换栈并尾调后续
+流程。aarch64 的强覆盖只有四条指令（[system.S](../../kernel/platform/aarch64/arch/v8/system.S)）：
+
+```asm
+arch_ap_stack_handoff:
+    ldr x2, =_core_svc_stacks
+    ldr x2, [x2, x0, lsl #3]   // 取本核栈顶
+    mov sp, x2                 // 换栈
+    br x1                      // 尾调 cont(cid)
+```
+
+x86 同理（`mov rsp` + `jmp`，见 [x64 system.S](../../kernel/platform/x86/arch/x64/system.S)）。
+两个关键时序：换栈必须发生在 `actived = true` **之前**（否则主核会唤醒下一个
+AP，踩掉还在用的共享 boot 栈）；换栈必须在完整页表生效**之后**。
+
+arm v7 保留既有的静态每核栈（按核号向下偏移既有栈槽），走
+[kernel.c](../../kernel/kernel/src/kernel.c) 里的 weak 默认实现——不换栈、
+直接调 `cont`，行为不变。riscv rv64（k3）也已接入运行时方案，强覆盖在
+[rv64 system.S](../../kernel/platform/riscv/arch/rv64/system.S)（`ld sp` + `jr`）。
+k3 有三处板级适配：
+
+- 它的 `__core_id()` 靠 SP 落在哪个栈区间反推核号，改为查
+  `_core_svc_stacks` 的栈顶区间（外加静态 IRQ 栈区间）；
+- 从核入口时 SP 还在共享 boot 栈上，SP 反推会把所有 AP 认成 0 号核，
+  所以 `arch_slave_resolve_core` 强覆盖直接返回 SBI 传入的核号；
+- IRQ 栈与 boot 页表在 trap 入口就要用（先于分配器），仍按**物理 hart
+  上限**静态保留；非 RVV 配置下不进调度器的 A100 AI hart（8-15）并发跑
+  mailbox worker，到不了换栈钩子，保留静态栈、由
+  [core_entry.S](../../hardwares/spacemit/k3/kernel/bsp/core_entry.S)
+  按 hart 号分支换栈。
+
 ## 7.9 动手练习
 
 1. 启动系统运行 `ps`，对照 7.3 节的状态机解释每个进程的状态；
@@ -311,6 +371,7 @@ to->ctx.sp = 新分配的栈;                     // 给处理函数一个干净
 - 调度 = 从就绪队列取下一个进程；抢占由定时器中断触发；
 - 上下文切换 = 保存旧 `ctx`、换页表、恢复新 `ctx`、`eret`；
 - fork 用写时复制，exec 换掉整个内存空间，exit 先变僵尸；
-- 微内核用"上下文劫持"把中断/IPC 请求注入目标进程执行。
+- 微内核用"上下文劫持"把中断/IPC 请求注入目标进程执行；
+- 每核 SVC 栈按真实核数运行时 kmalloc：AP 先共用静态 boot 栈，切完整页表后换栈。
 
 下一章：用户程序如何敲开内核的大门——系统调用。

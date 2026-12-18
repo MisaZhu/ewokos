@@ -281,8 +281,8 @@ void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id
      * serialized by the actived wait in the boot loop).  Now that the full
      * kernel VM is active, hand off to this core's kmalloc'd stack BEFORE
      * actived is published, so the next AP can reuse _ap_boot_stack safely.
-     * arm/riscv keep their static per-core stacks: the weak default just
-     * calls straight through on the current stack.
+     * arm v7 keeps its static per-core stacks: the weak default just calls
+     * straight through on the current stack.
      */
     arch_ap_stack_handoff(cid, slave_kernel_continue);
 }
