@@ -93,8 +93,9 @@ and [31 kudacc](31-kudacc.md)): on GA10B (Orin Nano) its compiled operator
 set is board-verified bit-exact against an nvcc reference and drives coherent
 LLM decoding at ~19 tok/s; on raspi5 (VideoCore VII) the compiled V3D operator
 image passes the on-board correctness suite and drives quantized LLM decoding
-(28.6); the Adreno side passes compilation and loader
-contracts, with on-device numerical parity still hardware-gated.
+(28.6); on Adreno 690 on-device numerical equivalence is board-signed-off
+(the 68-kernel q8b image's greedy ids are bit-exact against the generate.c
+baseline, with pp/tg matching and beating it).
 
 **Documented deviations from NVIDIA**: the current context is
 *process-wide*, not per-thread; the library is not thread-safe; destroying a
@@ -381,10 +382,13 @@ inference on the same image: `llm --selftest` is **0 FAIL / 504 PASS** across
 14 model families. The engine repacks Q6_K weights to a 212-byte 4-aligned
 block layout at upload (`LLM_Q6PAD=0` falls back), so the q6k word-load
 kernels stream at **1.06 GB/s vs the byte-wise 0.43** — a small synthetic
-model now decodes at **~15.5 tok/s** (was ~11.2, +38%) with prefill at
-~23.3 tok/s. Streaming `vec_add` measures ~8.99 GB/s against a ~9.9 GB/s TMU
-ceiling. Build/SD/boot flow and the full measurement log (the q4k
-word-load + affine-factoring A/B and the q6k 212-byte pad repack): the
+model decoded at ~15.5 tok/s after the repack, then **~18.6 tok/s** with the
+multi-core CSD issuance window (`csdsgid`, default-on), and now
+**~23.4 tok/s** (prefill ~39.1) after the kudacc word-index fix + attention
+online softmax. Streaming `vec_add` measures ~11.1 GB/s with multi-core
+issuance. Build/SD/boot flow and the full measurement log (the q4k
+word-load + affine-factoring A/B, the q6k 212-byte pad repack, `csdsgid`,
+and the compiler fix + online softmax): the
 [raspi5 KUDA step-by-step guide](../benchmark/raspi5-kuda-step-by-step.md).
 
 ## 28.7 Trying it
@@ -445,13 +449,14 @@ removes both external dependencies: it compiles the **same single-source
 `.cu` kernels** the CPU simulator builds as C twins
 (`projects/kuda/libs/kuda/ops/*.cu`) straight to per-platform GPU binaries
 with **no NVIDIA toolchain and no hand-written `kernel_spec[]` tables**.
-**Status: GA10B board-verified, raspi5 board-verified, Adreno parity
-hardware-gated, RV64+RVV QEMU- and K3-board-verified** — the compiled
+**Status: GA10B board-verified, raspi5 board-verified, Adreno 690
+board-signed-off, RV64+RVV QEMU- and K3-board-verified** — the compiled
 operator set is bit-exact against an nvcc reference on Orin Nano (opseq) and
 decodes Llama at ~19 tok/s; on raspi5 the V3D image passes the on-board
-correctness suite and drives quantized LLM decoding (28.6); the Adreno side
-passes host-side M1 checks with on-device numerical parity still pending;
-the RV path (`kudacc-rv`) passes
+correctness suite and drives quantized LLM decoding (28.6); on Adreno 690
+on-device numerical equivalence is board-signed-off (68-kernel image greedy
+ids bit-exact, pp/tg matching and beating the baseline; real-model speed
+pending); the RV path (`kudacc-rv`) passes
 QEMU verification at VLEN=1024/256 plus `k3_rvk_check` on the K3 A100
 cores, with GGUF LLM inference on the compiled images; see
 [31 kudacc](31-kudacc.md) for the current verification status.
@@ -513,9 +518,9 @@ failures) and validates each artifact against its loader contract:
 `cubin_parse`; `verify_q8b` checks the Adreno image against the exact structural
 contract of `image.c q8b_module_parse`; `verify_v3d` mirrors the raspi5
 loader's validation and cross-checks the V3D subset policy against the
-sidecar. Numerical on-device parity on Adreno is
-hardware-gated (no Adreno model in QEMU; the q8b board has no host ssh route);
-the v3d image is board-verified on raspi5 (28.6).
+sidecar. On-device numerical equivalence on Adreno is
+board-signed-off (2026-12-17: the 68-kernel image's greedy ids are bit-exact
+against the baseline, see Ch. 31); the v3d image is board-verified on raspi5 (28.6).
 
 The CLI is nvcc-shaped from day one (`-o/-I/-D/-U/-E/-std/-arch=sm_87/
 -gencode/-cubin/-fatbin`, plus the

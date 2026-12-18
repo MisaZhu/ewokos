@@ -369,6 +369,72 @@ Row format for parsing:
 - prefill differs a lot from the 12-03 document (Llama/Qwen faster, Gemma slower) — **an
   observation, not a conclusion**.
 
+### 5.4 kudacc-compiled image matches the baseline (2026-12-17 measurements)
+
+The kudacc-compiled q8b image (68 kernels after the extensions merge) is
+signed off on the same board:
+
+- **Numerical equivalence**: `llm --gen-ids <model> <ids> 32 --cubin <image>`
+  greedy 32-token output is **bit-exact** against the generate.c baseline
+  image.
+- **Performance** (synthetic bench_c256 model, same-board alternating A/B,
+  kd24 image):
+
+| Metric | generate.c baseline | kudacc kd24 |
+|---|---|---|
+| pp (tok/s) | 1189.66 | **1202.65** |
+| tg (tok/s) | 633.63 | **637.78** |
+
+- Re-measured on par after the extensions merge (pp ~1203 / tg ~638); the
+  full 68-kernel image benches exactly on par with the 64-kernel crop (the
+  four extra kernels are llm opt[] optional — zero overhead).
+- **Deployment prerequisite**: the full 68-kernel image requires the system
+  g2dd/adreno program-slot tables ≥68 — `ADRENO_3D_MAX_PROGS` and
+  `G2DD_PROG_OWNERS` were raised 64→128 in lockstep (2026-12-17) and g2dd
+  rebuilt and deployed; loading the 68-kernel image on an old g2dd fails
+  (kuModuleLoad unspecified launch failure).
+- A/B methodology: fixed-order runs introduce thermal bias (the later-run
+  side's pp reads spuriously 2–4% low); always alternate in both directions.
+- Leftovers: the `KUDACC_DIV_SHFL`/`KUDACC_TENSOR` macro configurations have
+  a pre-existing nv-side GLSL frontend failure (vector `?:` condition,
+  pre-existing on the extensions branch); real-model (1B GGUF) speed is not
+  yet measured on board.
+
+### 5.5 Decode-campaign re-measurement (2026-12-18)
+
+Fresh same-board ABBA (A = kudacc 72-kernel image, B = generate.c baseline
+image, same `llm` binary, synthetic bench model, `--bench` pp128/tg64,
+alternating A/B/B/A):
+
+| Metric | generate.c baseline | kudacc (72 kernels) | Delta |
+|---|---|---|---|
+| pp (tok/s) | 1206.15 | 1204.92 | −0.1% (parity) |
+| tg (tok/s) | 635.66 | **639.62** | **+0.62%** |
+
+- The 12-17 "+1.09% pp edge" does not survive re-measurement (thermal /
+  run-order artifact); treat pp as parity. The tg +0.6% edge is consistent.
+- Correctness fixes carried by this image: `q4k_gemv2` stage-2 reduction now
+  sums all 8 lane-quads (it previously dropped lanes 16–31, producing wrong
+  logits); f32 `gemv` on Adreno now takes the warp-per-row float4+shuffle
+  body instead of the V3D scalar form (`gemv_f32` 1.56→40.43 GB/s, 25.9×;
+  end-to-end pp/tg unchanged — the quantized hot path already sits at the
+  ~40–45 GB/s bandwidth wall).
+- **`LLM_SPEC=1`** (opt-in prompt-lookup speculative decoding) now also
+  applies to `--bench` and `--gen-ids`: tg 748.1–760.8 vs 640.7 tok/s
+  (**+18%**, 22/31 drafts accepted); output ids stay **bit-exact** against
+  the plain run at 64 and 128 tokens. `LLM_SPEC_K=2` is slower (730.0) —
+  keep the default k=1.
+- **`LLM_QC_AN=1`** (opt-in fused QC decode: `q4k_qk_rope_an` / `q4k_qk_an`
+  + `q6k_gemv_an` + `q4q6k_ffn_an`) cuts launches/token 44.5→31.5 and wins
+  **+33%** only when every launch pays a full driver round trip
+  (`KUDA_Q8B_SYNC=1` or `KUDA_Q8B_BATCH=0`: 4.16→5.54 tok/s). Under the
+  default batched driver the engine **declines** fusion with a log line
+  (the workgroup-parallelism collapse would cost −8% there), so no
+  reachable configuration runs slower than the unfused path; ids are
+  bit-exact in every regime.
+- The four new AN kernels are llm `opt[]` optional — zero overhead when
+  unused; the image grows 68→72 kernels.
+
 ---
 
 ## 6. Changing the default DDR frequency in UEFI

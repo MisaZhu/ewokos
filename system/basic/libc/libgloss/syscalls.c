@@ -1181,6 +1181,99 @@ _Bool __atomic_compare_exchange_4(volatile void* ptr, void* expected,
 #endif /* __ARM_ARCH >= 6 */
 
 /*
+ * 64-bit atomic helpers: g2dd's stat counters use __atomic_* on uint64_t.
+ * armv5 (lego.ev3) has neither ldrexd/strexd nor a 64-bit swp, so GCC
+ * lowers them to out-of-line libatomic symbols the bare-metal toolchain
+ * does not ship. Emulate the whole 8-byte family under a global spinlock
+ * built on __atomic_exchange_4 (swp on armv5, ldrex/strex on v6+); the
+ * locked plain 64-bit accesses are correct on single- and multi-core
+ * parts alike. v6+ targets normally inline these builtins, so the
+ * helpers are only referenced where no inline sequence exists.
+ */
+static volatile uint32_t _atomic8_lock;
+
+static void _atomic8_lock_acquire(void) {
+    while(__atomic_exchange_4(&_atomic8_lock, 1, __ATOMIC_SEQ_CST) != 0)
+        ;
+    __sync_synchronize();
+}
+
+static void _atomic8_lock_release(void) {
+    __sync_synchronize();
+    _atomic8_lock = 0;
+}
+
+uint64_t __atomic_load_8(const volatile void* ptr, int memmodel) {
+    uint64_t val;
+
+    (void)memmodel;
+    _atomic8_lock_acquire();
+    val = *(const volatile uint64_t*)ptr;
+    _atomic8_lock_release();
+    return val;
+}
+
+void __atomic_store_8(volatile void* ptr, uint64_t val, int memmodel) {
+    (void)memmodel;
+    _atomic8_lock_acquire();
+    *(volatile uint64_t*)ptr = val;
+    _atomic8_lock_release();
+}
+
+uint64_t __atomic_exchange_8(volatile void* ptr, uint64_t val, int memmodel) {
+    uint64_t old;
+
+    (void)memmodel;
+    _atomic8_lock_acquire();
+    old = *(volatile uint64_t*)ptr;
+    *(volatile uint64_t*)ptr = val;
+    _atomic8_lock_release();
+    return old;
+}
+
+#define ATOMIC_FETCH_OP_8(name, expr) \
+    uint64_t __atomic_fetch_##name##_8(volatile void* ptr, uint64_t val, \
+            int memmodel) { \
+        volatile uint64_t* p = (volatile uint64_t*)ptr; \
+        uint64_t old; \
+        (void)memmodel; \
+        _atomic8_lock_acquire(); \
+        old = *p; \
+        *p = (expr); \
+        _atomic8_lock_release(); \
+        return old; \
+    }
+
+ATOMIC_FETCH_OP_8(add, old + val)
+ATOMIC_FETCH_OP_8(sub, old - val)
+ATOMIC_FETCH_OP_8(and, old & val)
+ATOMIC_FETCH_OP_8(or, old | val)
+ATOMIC_FETCH_OP_8(xor, old ^ val)
+#undef ATOMIC_FETCH_OP_8
+
+_Bool __atomic_compare_exchange_8(volatile void* ptr, void* expected,
+        uint64_t desired, _Bool weak, int success_memmodel,
+        int failure_memmodel) {
+    volatile uint64_t* p = (volatile uint64_t*)ptr;
+    uint64_t exp = *(volatile uint64_t*)expected;
+    uint64_t old;
+    _Bool ok;
+
+    (void)weak;
+    (void)success_memmodel;
+    (void)failure_memmodel;
+    _atomic8_lock_acquire();
+    old = *p;
+    ok = (old == exp);
+    if(ok)
+        *p = desired;
+    _atomic8_lock_release();
+    if(!ok)
+        *(volatile uint64_t*)expected = old;
+    return ok;
+}
+
+/*
  * Legacy __sync_* builtins used by pthread: GCC lowers them to these
  * out-of-line libgcc helpers when the target arch has no suitable inline
  * sequence (no -march given, the tree default is armv4t). Modern GCC

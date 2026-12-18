@@ -345,6 +345,61 @@ export LLM_SPEC_AB=off,lk2,lk3
 - Gemma 复述偏慢是**单样本**，未坐实（同二进制另一次启动的 Gemma 散文只差 −0.5%）。
 - prefill 与 12-03 文档差异较大（Llama/Qwen 变快、Gemma 变慢），**是观察不是结论**。
 
+### 5.4 kudacc 编译镜像追平基线（2026-12-17 实测）
+
+kudacc 编译的 q8b 镜像（extensions 合并后 68 核）已在同板完成签核：
+
+- **数值等价**：`llm --gen-ids <model> <ids> 32 --cubin <镜像>` 的贪心
+  32 token 输出与 generate.c 基线镜像**逐位一致**。
+- **性能**（合成模型 bench_c256，同板交替 A/B，kd24 镜像）：
+
+| 指标 | generate.c 基线 | kudacc kd24 |
+|---|---|---|
+| pp（tok/s） | 1189.66 | **1202.65** |
+| tg（tok/s） | 633.63 | **637.78** |
+
+- extensions 合并后复测持平（pp ~1203 / tg ~638）；完整 68 核镜像与
+  64 核裁剪版 bench 完全持平（4 个额外核均为 llm opt[] 可选核，零开销）。
+- **部署前提**：完整 68 核镜像要求系统 g2dd/adreno 程序槽表 ≥68——
+  `ADRENO_3D_MAX_PROGS` 与 `G2DD_PROG_OWNERS` 已同步 64→128
+  （2026-12-17）并重建部署 g2dd；旧 g2dd 上加载 68 核镜像会失败
+  （kuModuleLoad unspecified launch failure）。
+- A/B 方法：固定顺序跑会引入热偏差（后跑方 pp 假性偏低 2–4%），
+  必须双向交替。
+- 遗留：`KUDACC_DIV_SHFL`/`KUDACC_TENSOR` 宏配置的 nv 侧编译存在预存
+  GLSL 前端失败（向量 `?:` 条件，extensions 分支预存问题）；真模型
+  （1B GGUF）速度板上未测。
+
+### 5.5 decode 战役复测（2026-12-18）
+
+同板新一轮 ABBA（A = kudacc 72 核镜像，B = generate.c 基线镜像，同一
+`llm` 二进制，合成 bench 模型，`--bench` pp128/tg64，A/B/B/A 交替）：
+
+| 指标 | generate.c 基线 | kudacc（72 核） | 偏差 |
+|---|---|---|---|
+| pp（tok/s） | 1206.15 | 1204.92 | −0.1%（持平） |
+| tg（tok/s） | 635.66 | **639.62** | **+0.62%** |
+
+- 12-17 的"+1.09% pp 优势"复测不成立（热偏差/跑序伪影），pp 按持平计；
+  tg +0.6% 的优势稳定。
+- 本镜像携带的正确性修复：`q4k_gemv2` 二级归约改为累加全部 8 个
+  lane-quad（此前丢 lane 16–31，logits 错误）；Adreno 上 f32 `gemv`
+  改走 warp-per-row float4+shuffle 形态（不再落 V3D 标量体），
+  `gemv_f32` 1.56→40.43 GB/s（25.9×）；端到端 pp/tg 不变——量化热路径
+  本就贴在 ~40–45 GB/s 带宽墙上。
+- **`LLM_SPEC=1`**（可选的 prompt-lookup 投机解码）现在对 `--bench` 与
+  `--gen-ids` 同样生效：tg 748.1–760.8 vs 640.7 tok/s（**+18%**，
+  31 草稿接受 22）；64/128 token 输出 id 与朴素跑**逐位一致**。
+  `LLM_SPEC_K=2` 更慢（730.0），保持默认 k=1。
+- **`LLM_QC_AN=1`**（可选 QC 融合 decode：`q4k_qk_rope_an` / `q4k_qk_an`
+  + `q6k_gemv_an` + `q4q6k_ffn_an`）把每 token 调用数 44.5→31.5，
+  仅当每次调用都付完整驱动往返时才有 **+33%** 收益
+  （`KUDA_Q8B_SYNC=1` 或 `KUDA_Q8B_BATCH=0`：4.16→5.54 tok/s）。
+  默认批处理驱动下引擎会**拒绝**融合并打印一行日志（workgroup 并行度
+  坍缩在该 regime 要亏 −8%），因此任何可达配置都不慢于非融合路径；
+  各 regime 下 id 均逐位一致。
+- 4 个新 AN 核均为 llm `opt[]` 可选核——不用时零开销；镜像 68→72 核。
+
 ---
 
 ## 6. UEFI 修改默认 DDR 频率

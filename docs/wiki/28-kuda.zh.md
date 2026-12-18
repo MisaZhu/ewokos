@@ -86,8 +86,8 @@ JavaScript）仍走 on-device JIT。
 [31 kudacc](31-kudacc.zh.md)）：在 GA10B（Orin Nano）上其编译的算子集已
 对照 nvcc 参考档板级验证逐位一致，并驱动连贯的 LLM 解码约 19 tok/s；
 在 raspi5（VideoCore VII）上编译出的 V3D 算子镜像已通过板上正确性套件
-并驱动量化 LLM 解码（28.6）；Adreno 一侧已通过编译与加载器契约验证，
-设备数值对拍仍受硬件限制。
+并驱动量化 LLM 解码（28.6）；Adreno 690 一侧设备数值等价已板级签核
+（68 核 q8b 镜像贪心 id 与 generate.c 基线逐位一致，pp/tg 追平并反超基线）。
 
 **与 NVIDIA 的已声明偏差**：当前上下文是*进程级*而非线程级；库不是线程
 安全的；销毁上下文会连带释放其模块、流、事件与显存（CUDA 把这些留给调用者）。
@@ -336,11 +336,12 @@ graph 回调已填充：回放走同一条 `v3d_launch` dispatch
 `RASPI5_V3D_GRAPH_OK`，`projects/llm` 已在同一镜像上跑 GGUF 推理：
 `llm --selftest` 在 14 个模型家族上 **0 FAIL / 504 PASS**。引擎在上传时把
 Q6_K 权重重排为 212 字节 4 对齐块布局（`LLM_Q6PAD=0` 可回退），q6k 整字
-加载核因此流式达 **1.06 GB/s，对逐字节的 0.43**——小合成模型解码现约
-**15.5 tok/s**（原约 11.2，+38%），prefill 约 23.3 tok/s。流式 `vec_add`
-实测约 8.99 GB/s，对照约 9.9 GB/s 的 TMU 上限。构建/SD/上板流程与完整
-测量日志（q4k 整字加载 + affine 因子分解的 A/B，以及 q6k 212 字节 pad
-重排）见
+加载核因此流式达 **1.06 GB/s，对逐字节的 0.43**——小合成模型解码在重排后
+约 15.5 tok/s，多核 CSD 发射窗口（`csdsgid`，默认开启）后约 **18.6 tok/s**，
+kudacc 字索引修复 + attention 在线 softmax 后现约 **23.4 tok/s**
+（prefill 约 39.1）。流式 `vec_add` 多核发证实测约 11.1 GB/s。
+构建/SD/上板流程与完整测量日志（q4k 整字加载 + affine 因子分解的 A/B、
+q6k 212 字节 pad 重排、`csdsgid`，以及编译器修复 + 在线 softmax）见
 [raspi5 KUDA 分步指南](../benchmark/raspi5-kuda-step-by-step.zh.md)。
 
 ## 28.7 动手试试
@@ -397,11 +398,12 @@ llm --selftest /lib/kuda/ops.v3d          # 14 家族 GPU vs double 门禁
 去掉：它把 CPU 模拟器当作 C 孪生体编译的**同一份单源 `.cu` kernel**
 （`projects/kuda/libs/kuda/ops/*.cu`）直接编译成各平台 GPU 二进制，
 **既不需要 NVIDIA 工具链，也不需要手写的 `kernel_spec[]` 表**。
-**状态：GA10B 已板级验证，raspi5 已板级验证，Adreno 对拍受硬件限制，
+**状态：GA10B 已板级验证，raspi5 已板级验证，Adreno 690 已板级签核，
 RV64+RVV 已经 QEMU 与 K3 板级验证**——编译出的算子集在
 Orin Nano 上对照 nvcc 参考档逐位一致（opseq），Llama 解码约 19 tok/s；
 raspi5 上 V3D 镜像通过板上正确性套件并驱动量化 LLM 解码（28.6）；
-Adreno 一侧宿主 M1 验证已通过，设备数值对拍尚未签核；RV 路径
+Adreno 690 一侧设备数值等价已板级签核（68 核镜像贪心 id 逐位一致、
+pp/tg 追平并反超基线，真模型速度待测）；RV 路径
 （`kudacc-rv`）通过 VLEN=1024/256 的 QEMU 验证加 K3 A100 核上的
 `k3_rvk_check`，GGUF LLM 推理已跑在编译产物上；
 当前验证状态详见 [31 kudacc](31-kudacc.zh.md)。
@@ -458,7 +460,7 @@ projects/kuda/scripts/build_kfatbin.sh   # → projects/kuda/cubin/ops.kfatbin
 `projects/kuda` `cubin_parse` 解析 cubin；`verify_q8b` 把 Adreno 镜像对照
 `image.c q8b_module_parse` 的精确结构契约校验；`verify_v3d` 镜像 raspi5
 加载器的校验，并把 V3D 子集策略与旁车双向交叉核对。Adreno 上的设备数值
-对拍受硬件限制（QEMU 没有 Adreno 模型；q8b 板没有宿主 ssh 通路）；
+等价已板级签核（2026-12-17，68 核镜像贪心 id 与基线逐位一致，见 31 章）；
 v3d 镜像已在 raspi5 上板级验证（28.6）。
 
 CLI 从第一天起就是 nvcc 形态（`-o/-I/-D/-U/-E/-std/-arch=sm_87/-gencode/

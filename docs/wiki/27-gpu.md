@@ -192,8 +192,10 @@ On top of that foundation:
   (`ga10b_compute.c`); `vectorAdd` (1024 elements, 4 blocks × 256 threads)
   is board-verified. The cubin parser and QMD builder are shared with
   `projects/kuda` ([28 KUDA](28-kuda.md)). The in-house nvcc replacement
-  kudacc has been started; verification is still in progress (host-side
-  checks pass, on-device numerical parity pending — see
+  kudacc's GA10B, raspi5 and Adreno 690 targets are all board-verified
+  (GA10B bit-exact against an nvcc reference, driving coherent LLM decoding;
+  Adreno 690 signed off the 68-kernel q8b image's numerical equivalence on
+  2026-12-17, pp/tg matching and beating the hand-written baseline — see
   [31 kudacc](31-kudacc.md)). The compute path currently consumes
   nvcc-produced cubins.
 - **3D**: `nvcompiler` is a hand-written pure-C **NIR → sm_87 SASS** back end
