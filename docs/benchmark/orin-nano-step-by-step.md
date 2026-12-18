@@ -15,7 +15,9 @@ the main flow only says what to do.
 - The main walkthrough still uses nvcc-built cubins. The in-house compiler kudacc (wiki ch. 31) aims to remove
   that dependency and has been tested on GA10B, raspi5 and Adreno 690. On GA10B, the 1000-token outputs for
   Llama, Qwen and Gemma matched nvcc byte for byte. See [§8.128, three-model comparison](#orin-kudacc-nvcc).
-  This does not establish numerical parity for every operator (see §8.125).
+  In the [optimized ABBA runs (§8.129)](#orin-kudacc-decode-abba), Gemma and Qwen decoded 4.33% and 1.34%
+  faster than the fixed nvcc image, respectively. Prefill remained slower. Matching text does not establish
+  numerical parity for every operator (see §8.125).
 - This document is written in the order "enable the SD rootfs first, then flash the card". **Every
   step that has not been verified on the board in the current tree is marked 【待验证】/to be
   verified**; what is verified is listed item by item in chapter 8.
@@ -8091,6 +8093,75 @@ Only Gemma uses the tiled upload. The first Qwen run paused for 141.847 seconds 
 for the main embedding, then resumed unaided. This was before inference and outside the throughput measurement;
 the log does not establish a compiler cause. Both Llama runs reserved and released 215470080 contiguous bytes of
 physical memory before startup.
+
+<a id="orin-kudacc-decode-abba"></a>
+
+### 8.129 Orin Nano: Gemma and Qwen decode after kernel optimization (2026-12-19)
+
+**What changed.** Gemma's large attention heads use aligned vector loads and accumulate eight value rows at a time.
+Qwen uses a four-head GQA path for head dimension 128. Both models reuse inputs in the 2560-column fused RMSNorm
+kernels. The packed Q4_K path reads activations once per warp and packs them with shuffles. The GA10B backend
+batches independent loads and exponentials and encodes shuffle distances directly, including distance 3.
+`q4k_gemvr` now uses 64 instead of 80 registers per thread and 33920 instead of 35072 bytes of shared memory per block.
+
+**Protocol.** Unlike §8.128, **A = optimized kudacc** and **B = the fixed nvcc reference**. For each model, run
+A → B → B → A on the same board with the §8.127 executable (MD5 `c8f098ce0a9195fd0fae2ffc878a1935`),
+`pipeline=1`, `prof=0` and `--prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos`. Only the cubin changes.
+This compares two deployed images, not two compilers rebuilding the same optimized source. Llama was not rerun.
+
+| Image | Kernels | Bytes | MD5 |
+|---|---:|---:|---|
+| A · kudacc (`KUDACC_DIV_SHFL=1 KUDACC_TENSOR=1`) | 83 | 1826912 | `56588020d35d2092bf7f61cbf16386f1` |
+| B · nvcc | 87 | 2098848 | `210480756aea753cc0e0aff9219629ff` |
+
+**Rebuild A.** With `projects` at `eb02e1a6` and `hardwares` at `dbda0781`, run from the repository root:
+
+```sh
+make -C projects/kudacc ewokos="$PWD" bin/kudacc bin/kudacc-nv
+KUDACC_DIV_SHFL=1 KUDACC_TENSOR=1 projects/kudacc/bin/kudacc -cubin \
+  --expect projects/kuda/scripts/ops_all.tensor.kernels \
+  -o orin-abba.cubin projects/kuda/scripts/ops_all.cu
+```
+
+Pass the rebuilt image to `llm` with `--cubin <board-path>/orin-abba.cubin`. For B, use the fixed reference
+identified by MD5 above, not the repository's prebuilt `ops.cubin`. The standalone A image matched the NV payload
+of the Tensor dual-GPU build byte for byte. Compared with tanh320 (§8.128), 75 of 83 kernels retained the same
+code size and fingerprint. The eight changes were four GQA, two fused RMSNorm and two packed Q4_K kernels.
+The ledger still flags five kernels for numerical differences; matching text does not prove parity for every operator.
+
+Prefill produces the first token. Pool the remaining 999 tokens per run across the two runs for each image:
+`tok/s = 1998000 / (decode_ms_1 + decode_ms_2)`. The gain is `100 × (sum_B_ms / sum_A_ms − 1)` using decode
+only, not rounded per-run rates. Inference time below is prefill plus decode, excluding startup and model loading.
+
+**Gemma-4-E4B-It** (`gemma-4-E4B-it-Q4_K_M.gguf`, 10 prompt tokens). Decode reached **17.93 vs 17.19 tok/s
+(+4.33%)**. Mean prefill was slower (485.5 vs 410.5 ms), but mean inference time fell from 58537 to 56199.5 ms.
+
+| Run | Image | Prefill ms | Decode ms | Displayed tok/s |
+|---|---|---:|---:|---:|
+| 1 | A · kudacc | 485 | 55687 | 17.94 |
+| 2 | B · nvcc | 410 | 58130 | 17.19 |
+| 3 | B · nvcc | 411 | 58123 | 17.19 |
+| 4 | A · kudacc | 486 | 55741 | 17.92 |
+
+All four runs produced identical text after removing interleaved driver messages: 3938 bytes,
+SHA-256 `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3`.
+
+**Qwen3-4B-Instruct-2507** (`qwen.gguf`, 9 prompt tokens). Decode reached **27.55 vs 27.18 tok/s (+1.34%)**.
+Mean prefill was slower (310.5 vs 221 ms), but mean inference time fell from 36972.5 to 36575 ms.
+
+| Run | Image | Prefill ms | Decode ms | Displayed tok/s |
+|---|---|---:|---:|---:|
+| 1 | A · kudacc | 310 | 36262 | 27.55 |
+| 2 | B · nvcc | 221 | 36757 | 27.18 |
+| 3 | B · nvcc | 221 | 36746 | 27.19 |
+| 4 | A · kudacc | 311 | 36267 | 27.55 |
+
+All four runs produced identical text after removing interleaved driver messages: 4260 bytes,
+SHA-256 `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c`.
+In run 3 the last loader message was `read ok token_embd.weight` at both 20 and 350 seconds. Loading resumed
+without intervention before prefill. The pause is outside both timing windows and the run is included.
+
+All eight runs ended with `finish=length`. For each model, even the slower kudacc decode beat the faster nvcc decode.
 
 ## 9. Troubleshooting
 
