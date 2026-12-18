@@ -16,6 +16,7 @@
 #endif
 
 extern void __flush_dcache_all(void);
+extern void __invalidate_icache_all(void);
 extern void __flush_tlb(void);
 extern void __set_translation_table_base(ewokos_addr_t base);
 
@@ -45,7 +46,6 @@ static void thead_cmo_range(const void* start, uint32_t size, uint32_t op) {
     __asm__ volatile("fence iorw, iorw" ::: "memory");
 }
 #ifdef KERNEL_SMP
-extern void __invalidate_icache_all(void);
 /* BSP-provided logical core -> physical hartid (SBI masks are physical). */
 extern uint32_t core_hartid(uint32_t core);
 
@@ -81,8 +81,9 @@ __attribute__((weak)) void invalidate_dcache(void) {
 }
 
 void invalidate_icache_all(void) {
-#ifdef KERNEL_SMP
+    /* exec can replace instructions without switching the current hart's page table. */
     __invalidate_icache_all();
+#ifdef KERNEL_SMP
     unsigned long mask = other_harts_mask();
     if(mask != 0)
         sbi_remote_fence_i((const unsigned long*)V2P((ewokos_addr_t)&mask));
