@@ -10,6 +10,8 @@
 #define KERNEL_PROC_RUN_RECOUNT_SEC   2
 #define SCHEDULE_FREQ_DEF     512 // usecs (timer/schedule)
 
+#define MIN_TASK_NUM  256
+#define MAX_TASK_NUM  4096
 
 typedef struct {
 	uint32_t uptime_sec;
@@ -22,17 +24,13 @@ extern kernel_info_t _kernel_info;
 
 extern void set_vm(page_dir_entry_t* vm);
 
-#define MAX_PROC_NUM_DEF  64
-#define MAX_TASK_PER_PROC_DEF 64
 
 typedef struct {
 	uint32_t timer_freq;	
 	uint32_t cores;
 	uint32_t uart_baud;
 
-	uint32_t max_proc_num;
 	uint32_t max_task_num;
-	uint32_t max_task_per_proc;
 
 	/* kernel.conf "contig_phy_range": span cap of the dma/shm contiguous
 	   physical range, 0 = CONTIG_PHY_RANGE_DEFAULT */

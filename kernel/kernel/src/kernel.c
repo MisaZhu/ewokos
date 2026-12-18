@@ -330,9 +330,7 @@ __attribute__((weak)) void arch_show_config(void) {
           "  kmalloc window       V:0x%08x ~ 0x%08x (%d MB max)\n"
           "  sys_dma_base         Phy:0x%08x ~ 0x%08x (%d MB)\n"
           "  allocable mem info   Phy:0x%08x ~ 0x%08x (%d MB)\n"
-          "  max proc num         %d\n"
           "  max task total       %d\n"
-          "  max task per proc    %d\n"
           "-----------------------------------------------------\n",
             _sys_info.machine,
             _sys_info.arch, PAGE_SIZE/1024,
@@ -350,9 +348,7 @@ __attribute__((weak)) void arch_show_config(void) {
             KMALLOC_BASE, KMALLOC_END, (KMALLOC_END - KMALLOC_BASE) / (1*MB),
             _sys_info.sys_dma.phy_base, _sys_info.sys_dma.phy_base+_sys_info.sys_dma.size, _sys_info.sys_dma.size/(1*MB),
             _sys_info.allocable_phy_mem_base, _sys_info.allocable_phy_mem_top, (uint32_t)(get_free_mem_size() / (1*MB)),
-            _kernel_config.max_proc_num,
-            _kernel_config.max_task_num,
-            _kernel_config.max_task_per_proc);
+            _kernel_config.max_task_num);
 }
 
 int32_t load_init_proc(void);
@@ -398,6 +394,21 @@ void _kernel_entry_c(void) {
     sys_info_config();
     kout_str("[OK]\n");
 
+    /* Back proc_info[] for exactly max_task_num entries: zero the configured
+       slots and unmap the tail of the ceiling-sized VA window, so a pid past
+       the runtime bound faults instead of reading reserved garbage. */
+    {
+        uint32_t used = ALIGN_UP(sizeof(vsyscall_info_t) +
+                _kernel_config.max_task_num*sizeof(proc_base_info_t), PAGE_SIZE);
+        memset(_kernel_info.vsyscall_info->proc_info, 0,
+                _kernel_config.max_task_num*sizeof(proc_base_info_t));
+        if(used < KERNEL_VSYSCALL_INFO_SIZE) {
+            unmap_pages(_kernel_info.kernel_vm, KERNEL_VSYSCALL_INFO_BASE + used,
+                    (KERNEL_VSYSCALL_INFO_SIZE - used)/PAGE_SIZE);
+            flush_tlb();
+        }
+    }
+
     uart_dev_init(_kernel_config.uart_baud);
 
     kout_str("kernel: remapping kernel mem   ... ");
@@ -439,7 +450,6 @@ void _kernel_entry_c(void) {
     //printf("kernel: init processes table   ... ");
     if(procs_init() != 0)
         halt();
-    //printf("[ok] (%d)\n", _kernel_config.max_proc_num);
 
     printf("kernel: loading init ... ");
     if(load_init_proc() != 0)  {

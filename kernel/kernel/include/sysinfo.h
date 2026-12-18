@@ -47,7 +47,6 @@ typedef struct {
  * an older, smaller header - keeps working instead of being rejected. */
 #define SYS_INFO_SIZE       4096
 
-#define MAX_PROC_NUM 512
 #define MACHINE_MAX  32
 #define ARCH_MAX     16
 
@@ -82,9 +81,7 @@ typedef union {
 		uint32_t       core_procs[SYS_INFO_MAX_CORES];
 		uint32_t       core_kernels[SYS_INFO_MAX_CORES];
 
-		uint32_t       max_proc_num;
 		uint32_t       max_task_num;
-		uint32_t       max_task_per_proc;
 		uint32_t       page_size;
 		uint8_t        platform_data[PLATFORM_DATA_SIZE];
 		/* Bitmask of heterogeneous AI compute cores (e.g. SpacemiT K3 A100
@@ -201,17 +198,22 @@ typedef struct {
 
 typedef struct {
 	uint64_t kernel_usec;
-	proc_base_info_t proc_info[MAX_PROC_NUM];
 	/*
-	 * Appended last on purpose. proc_info[] is read by libc's vsyscall
-	 * helpers (proc_getpid/proc_ppid, IPC peer lookup) and those objects
-	 * are built separately from the kernel, so any field inserted before
-	 * the array shifts it and silently desyncs a partially-rebuilt tree.
-	 * Appending keeps the change ABI-compatible: sizeof() grows but the
-	 * whole struct still rounds to the same KERNEL_VSYSCALL_INFO_SIZE page
-	 * allocation, and every pre-existing offset is untouched.
+	 * fine sits BEFORE proc_info[] because proc_info is a flexible array
+	 * member and must be last. This moved fine's offset: kernel and ALL
+	 * userland must be rebuilt together (lock-free readers address these
+	 * fields directly, a partially-rebuilt tree desyncs silently).
 	 */
 	vsyscall_fine_clock_t fine;
+	/*
+	 * Dynamically sized by the runtime max_task_num knob: the kernel backs
+	 * exactly max_task_num entries at boot (clamped to the MAX_TASK_NUM=4096
+	 * ABI ceiling, <kernel/kernel.h>) and unmaps the tail of the reserved VA
+	 * window. Userland bounds every index with sys_info_t.max_task_num from
+	 * sys_get_sys_info (libc caches it as sys_get_max_task_num) - never a
+	 * compile-time macro.
+	 */
+	proc_base_info_t proc_info[];
 } vsyscall_info_t;
 
 #endif

@@ -11,6 +11,16 @@ int sys_get_sys_info(sys_info_t* info);
 extern vsyscall_info_t* _vsyscall_info;
 
 /*
+ * Runtime task ceiling (kernel.conf max_task_num, processes AND threads),
+ * queried via sys_get_sys_info once and cached - these bounds sit on hot
+ * libc paths. The kernel backs vsyscall proc_info[] for exactly this many
+ * entries, so the value IS the table capacity. On query failure it falls
+ * back to the fixed pid ABI ceiling (1024). Never use a compile-time macro
+ * for the live bound: the configured value is a runtime property.
+ */
+uint32_t sys_get_max_task_num(void);
+
+/*
  * Publish freshly written code at [vaddr, vaddr+size) to the instruction
  * fetch path. EL0 cannot run DC CIVAC / IC IVAU itself on EwokOS (the kernel
  * leaves SCTLR_EL1.UCI clear), so a dynamic loader or a JIT must ask the

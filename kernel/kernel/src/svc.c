@@ -381,12 +381,8 @@ static int32_t	sys_get_sys_info(sys_info_t* info, ewokos_addr_t size) {
     memcpy(info, &_sys_info, n);
 
     /* Refreshed after the copy - only the fields the caller actually asked for. */
-    if(n >= offsetof(sys_info_t, max_proc_num) + sizeof(uint32_t))
-        info->max_proc_num = _kernel_config.max_proc_num;
     if(n >= offsetof(sys_info_t, max_task_num) + sizeof(uint32_t))
         info->max_task_num = _kernel_config.max_task_num;
-    if(n >= offsetof(sys_info_t, max_task_per_proc) + sizeof(uint32_t))
-        info->max_task_per_proc = _kernel_config.max_task_per_proc;
     if(n >= offsetof(sys_info_t, core_kernels) + sizeof(uint32_t) * SYS_INFO_MAX_CORES) {
         uint32_t cores = _sys_info.cores;
         if(cores > SYS_INFO_MAX_CORES)

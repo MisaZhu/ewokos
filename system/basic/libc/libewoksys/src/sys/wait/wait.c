@@ -5,6 +5,7 @@
 #include <ewoksys/wait.h>
 #include <procinfo.h>
 #include <sysinfo.h>
+#include <ewoksys/sys.h>
 
 static int wait_reap_child(pid_t pid, int *status) {
     /* A concurrent timed reclaim may already have freed the slot; the child
@@ -35,7 +36,8 @@ static pid_t wait_scan_children(pid_t wanted, int *status, int options, int *has
     procinfo_t info;
 
     *has_child = 0;
-    for (int pid = 0; pid < MAX_PROC_NUM; ++pid) {
+    uint32_t bound = sys_get_max_task_num();
+    for (uint32_t pid = 0; pid < bound; ++pid) {
         if (proc_info(pid, &info) != 0) {
             continue;
         }

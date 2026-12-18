@@ -134,6 +134,7 @@ static int set_stderr(void) {
 
 void _libc_init(void);
 void _libc_exit(void);
+void __errno_init(void);
 
 /*
  * Static constructors.
@@ -217,6 +218,12 @@ void _start(void) {
      * heap lock.
      */
     __ewok_tls_init_tid((int32_t)syscall0(SYS_GET_THREAD_ID));
+    /*
+     * Size the per-tid errno table by the runtime max_task_num. Done here -
+     * heap up, still single-threaded - because __errno() itself must never
+     * malloc (malloc sets errno on failure, which would re-enter __errno).
+     */
+    __errno_init();
     sys_signal_init();
     vfs_init();
     init_cmd();

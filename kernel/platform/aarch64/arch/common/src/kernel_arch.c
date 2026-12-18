@@ -37,9 +37,7 @@ void arch_show_config(void) {
           "  kmalloc window       V:0x%08x%08x ~ 0x%08x%08x (%d MB max)\n"
           "  sys_dma_base         Phy:0x%08x%08x ~ 0x%08x%08x (%d MB)\n"
           "  allocable mem info   Phy:0x%08x%08x ~ 0x%08x%08x (%d MB)\n"
-          "  max proc num         %d\n"
           "  max task total       %d\n"
-          "  max task per proc    %d\n"
           "-----------------------------------------------------\n",
             _sys_info.machine,
             _sys_info.arch, PAGE_SIZE/1024,
@@ -57,9 +55,7 @@ void arch_show_config(void) {
             SPLIT_ADDR(KMALLOC_BASE), SPLIT_ADDR(KMALLOC_END), (KMALLOC_END - KMALLOC_BASE) / (1*MB),
             SPLIT_ADDR(_sys_info.sys_dma.phy_base), SPLIT_ADDR(_sys_info.sys_dma.phy_base+_sys_info.sys_dma.size), _sys_info.sys_dma.size/(1*MB),
             SPLIT_ADDR(_sys_info.allocable_phy_mem_base), SPLIT_ADDR(_sys_info.allocable_phy_mem_top), (uint32_t)(get_free_mem_size() / (1*MB)),
-            _kernel_config.max_proc_num,
-            _kernel_config.max_task_num,
-            _kernel_config.max_task_per_proc);
+            _kernel_config.max_task_num);
 }
 
 /*

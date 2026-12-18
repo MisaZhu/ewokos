@@ -26,6 +26,13 @@ int _vfsd_pid = -1;
 int _cored_pid = -1;
 static int _lock_thread = -1;
 
+/* Runtime pid ceiling: the kernel backs proc_info[] for exactly
+   max_task_num entries (clamped to its ABI ceiling at boot), so the cached
+   sysinfo value IS the table capacity - no compile-time bound here. */
+static inline uint32_t proc_pid_bound(void) {
+    return sys_get_max_task_num();
+}
+
 void proc_init(void) {
     _vfsd_pid = -1;
     _cored_pid = -1;
@@ -133,7 +140,7 @@ inline int proc_getpid(int pid) {
     if(_current_pid == pid)
         return pid;
     
-    if(pid >= MAX_PROC_NUM)
+    if(pid >= (int32_t)proc_pid_bound())
         return -1;
 
     /*
@@ -147,14 +154,14 @@ inline int proc_getpid(int pid) {
      * whole system.
      */
     uint32_t steps = 0;
-    while(steps++ < MAX_PROC_NUM) {
+    while(steps++ < proc_pid_bound()) {
         if(_vsyscall_info->proc_info[pid].uuid == 0)
             return -1;
 
         if(_vsyscall_info->proc_info[pid].type == TASK_TYPE_PROC)
             return pid;
         pid = _vsyscall_info->proc_info[pid].father_pid;
-        if(pid < 0 || pid >= MAX_PROC_NUM)
+        if(pid < 0 || pid >= (int32_t)proc_pid_bound())
             return -1;
     }
     return -1;
@@ -341,7 +348,7 @@ int proc_exec(const char *name) {
 }
 
 inline uint32_t proc_check_uuid(int32_t pid, uint32_t uuid) {
-    if(pid < 0 || pid >= MAX_PROC_NUM)
+    if(pid < 0 || pid >= (int32_t)proc_pid_bound())
         return 0;
 
     if(_vsyscall_info->proc_info[pid].uuid == uuid)
@@ -350,7 +357,7 @@ inline uint32_t proc_check_uuid(int32_t pid, uint32_t uuid) {
 }
 
 inline uint32_t proc_get_uuid(int32_t pid) {
-    if(pid < 0 || pid >= MAX_PROC_NUM)
+    if(pid < 0 || pid >= (int32_t)proc_pid_bound())
         return 0;
     return _vsyscall_info->proc_info[pid].uuid;
 }
