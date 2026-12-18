@@ -281,8 +281,23 @@ struct is_null_pointer
 template <class Base, class Derived>
 struct is_base_of : bool_constant<__is_base_of(Base, Derived)> {};
 
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ < 12)
+/* GCC 11 has no __is_convertible builtin; SFINAE fallback. */
+template <class From, class To>
+struct is_convertible {
+private:
+    template <class T> static void __conv_test(T);
+    template <class F, class T, class = decltype(__conv_test<T>(declval<F>()))>
+    static true_type __test(int);
+    template <class, class> static false_type __test(...);
+public:
+    static const bool value = decltype(__test<From, To>(0))::value;
+};
+template <> struct is_convertible<void, void> : true_type {};
+#else
 template <class From, class To>
 struct is_convertible : bool_constant<__is_convertible(From, To)> {};
+#endif
 
 /* ------------------------------------------------------------------ */
 /* signedness                                                          */

@@ -95,6 +95,15 @@ void load_kernel_config(void) {
     if(_kernel_config.max_task_num < _kernel_config.max_proc_num*4)
         _kernel_config.max_task_num = _kernel_config.max_proc_num*4;
 
+    /* pids are indexes into vsyscall_info_t.proc_info[MAX_PROC_NUM]; tasks
+       past that limit are invisible to libc proc_getpid()/proc_get_uuid(),
+       which makes vfsd treat fresh fork children as already dead and drop
+       their fd tables (sshd then cannot dup() its socket). */
+    if(_kernel_config.max_task_num > MAX_PROC_NUM)
+        _kernel_config.max_task_num = MAX_PROC_NUM;
+    if(_kernel_config.max_proc_num > _kernel_config.max_task_num)
+        _kernel_config.max_proc_num = _kernel_config.max_task_num;
+
     if(_kernel_config.max_task_per_proc < MAX_TASK_PER_PROC_DEF)
         _kernel_config.max_task_per_proc = MAX_TASK_PER_PROC_DEF;
 

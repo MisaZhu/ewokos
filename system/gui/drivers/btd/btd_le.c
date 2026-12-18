@@ -3,6 +3,7 @@
    Carved out of the former monolithic btd.c; shared types,
    constants and cross-module declarations live in btd_int.h. */
 #include "btd_int.h"
+#include "btd_p256.h"
 
 bool _scanning = false;
 
@@ -44,6 +45,8 @@ bool _le_supported = false;
    sequence. Both results arrive asynchronously in an LE Meta sub-event, so
    a "done" flag releases the waiter even when the status byte is non-zero. */
 static uint8_t _local_p256[64];
+static uint8_t _local_p256_priv[32];
+static bool _local_p256_priv_valid = false;
 static bool _local_p256_valid = false;
 static bool _p256_done = false;
 static uint8_t _dhkey[32];
@@ -828,6 +831,8 @@ static void bt_le_handle_local_p256(const uint8_t* p, size_t len) {
         _local_p256_valid = true;
     }
     else {
+        slog("bluetooth le_local_p256_bad len=%u status=%u\n",
+                (unsigned)len, (unsigned)(len > 0 ? p[0] : 0xff));
         _local_p256_valid = false;
     }
     _p256_done = true;
@@ -845,22 +850,54 @@ static void bt_le_handle_dhkey(const uint8_t* p, size_t len) {
     _dhkey_done = true;
 }
 
+static int bt_le_sw_p256_generate(void) {
+    for (int i = 0; i < 16; ++i) {
+        uint8_t priv[32];
+        bt_fill_random(priv, sizeof(priv));
+        if (!btd_p256_scalar_valid(priv))
+            continue;
+        if (btd_p256_public_key(priv, _local_p256) == 0) {
+            memcpy(_local_p256_priv, priv, sizeof(priv));
+            _local_p256_priv_valid = true;
+            _local_p256_valid = true;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int bt_le_sw_dhkey(const uint8_t peer_pub[64]) {
+    if (!_local_p256_priv_valid)
+        return -1;
+    if (btd_p256_shared_secret(_local_p256_priv, peer_pub, _dhkey) != 0)
+        return -1;
+    _dhkey_valid = true;
+    _dhkey_done = true;
+    return 0;
+}
+
 /* Read and cache the controller's local P-256 public key. Success is the
-   proof that this controller implements LE Secure Connections; on failure
-   _local_p256_valid stays false and the SMP layer never offers the SC bit,
-   so every existing legacy-only peripheral keeps working unchanged. */
+   proof that this controller implements LE Secure Connections; when the
+   controller does not deliver the async completion event, generate the key
+   pair on the host and keep SC available. */
 static int bt_le_read_local_p256(void) {
+    int got = 0;
     _p256_done = false;
     _local_p256_valid = false;
-    if (bt_hci_command_sync(HCI_OGF_LE, HCI_OCF_LE_READ_LOCAL_P256, NULL, 0,
-            1000) != 0) {
-        return -1;
+    _local_p256_priv_valid = false;
+    int cs = bt_hci_command_sync(HCI_OGF_LE, HCI_OCF_LE_READ_LOCAL_P256, NULL, 0,
+            1000);
+    if (cs == 0)
+        got = bt_poll_until(p256_done_pred, NULL, 2000);
+    if (cs == 0 && got && _local_p256_valid)
+        return 0;
+    if (bt_le_sw_p256_generate() == 0) {
+        slog("bluetooth le_local_p256_software\n");
+        return 0;
     }
-    if (!bt_poll_until(p256_done_pred, NULL, 2000) || !_local_p256_valid) {
-        slog("bluetooth le_local_p256_failed\n");
-        return -1;
-    }
-    return 0;
+    slog("bluetooth le_local_p256_failed cs=%d got=%d valid=%d\n", cs, got,
+            _local_p256_valid ? 1 : 0);
+    return -1;
 }
 
 /* ECDH: hand the controller the peer's 64-byte public key and wait for the
@@ -869,6 +906,12 @@ static int bt_le_read_local_p256(void) {
 static int bt_le_generate_dhkey(const uint8_t peer_pub[64]) {
     _dhkey_done = false;
     _dhkey_valid = false;
+    if (_local_p256_priv_valid) {
+        if (bt_le_sw_dhkey(peer_pub) == 0)
+            return 0;
+        slog("bluetooth le_dhkey_software_failed\n");
+        return -1;
+    }
     if (bt_hci_command_sync(HCI_OGF_LE, HCI_OCF_LE_GENERATE_DHKEY, peer_pub, 64,
             1000) != 0) {
         return -1;

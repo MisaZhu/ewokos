@@ -10,6 +10,13 @@ static inline page_table_entry_t* entry_to_table(page_table_entry_t* entry) {
 }
 
 static inline int shared_kernel_pdpt(uint32_t pml4_index, uint32_t pdpt_index) {
+    /* Everything above the kernel's own PML4 slot is kernel-owned: PML4[1]
+     * holds the relocated fixed windows and PML4[2] holds mmio.v_base once
+     * MAX_USABLE_MEM_SIZE pushes MMIO_BASE past PML4[0]. They must survive
+     * per-process teardown. */
+    if (pml4_index > PAGE_PML4_INDEX(KERNEL_BASE)) {
+        return 1;
+    }
     if (pml4_index != PAGE_PML4_INDEX(KERNEL_BASE)) {
         return 0;
     }

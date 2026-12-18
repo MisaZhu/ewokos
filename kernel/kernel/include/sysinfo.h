@@ -29,52 +29,80 @@ typedef struct {
 
 #define PLATFORM_DATA_SIZE  128
 
+#ifndef MAX_CORE_NUM
 #define MAX_CORE_NUM 64
+#endif
+
+/* Per-core arrays inside sys_info_t are sized by this ABI constant, NOT by the
+ * board's MAX_CORE_NUM (which only sizes the kernel's own tables). Sizing them
+ * by MAX_CORE_NUM moved every field behind them - platform_data included -
+ * whenever a board raised its core cap, so a kernel and a userland built with
+ * different caps silently disagreed on offsets and SYS_GET_SYS_INFO rejected
+ * the call. */
+#define SYS_INFO_MAX_CORES  256
+
+/* Fixed ABI size of sys_info_t. The kernel may append fields; a caller passes
+ * the size of its own sys_info_t and the kernel writes at most that many
+ * bytes, so a caller that only needs the leading fields - or was built against
+ * an older, smaller header - keeps working instead of being rejected. */
+#define SYS_INFO_SIZE       4096
+
 #define MAX_PROC_NUM 512
 #define MACHINE_MAX  32
 #define ARCH_MAX     16
 
 /*static attr*/
-typedef struct {
-	char           machine[MACHINE_MAX];
-	char           arch[ARCH_MAX];
-	ewokos_addr_t  total_phy_mem_size;
-	/* bytes currently backed in the dynamic kmalloc main window (pages
-	   claimed from general RAM on demand, max 512MB) - NOT a reserved
-	   capacity; the small bootstrap carve-out is part of the kernel core */
-	uint32_t       kmalloc_size;
-	ewokos_addr_t  total_usable_mem_size;
-	ewokos_addr_t  phy_offset;
-	ewokos_addr_t  kernel_base;
-	ewokos_addr_t  vector_base;
+typedef union {
+	struct {
+		char           machine[MACHINE_MAX];
+		char           arch[ARCH_MAX];
+		ewokos_addr_t  total_phy_mem_size;
+		/* bytes currently backed in the dynamic kmalloc main window (pages
+		   claimed from general RAM on demand, max 512MB) - NOT a reserved
+		   capacity; the small bootstrap carve-out is part of the kernel core */
+		uint32_t       kmalloc_size;
+		ewokos_addr_t  total_usable_mem_size;
+		ewokos_addr_t  phy_offset;
+		ewokos_addr_t  kernel_base;
+		ewokos_addr_t  vector_base;
 
-	ewokos_addr_t  allocable_phy_mem_top;
-	ewokos_addr_t  allocable_phy_mem_base;
+		ewokos_addr_t  allocable_phy_mem_top;
+		ewokos_addr_t  allocable_phy_mem_base;
 
-	mmio_info_t    mmio;
-	/* DMA-reachable physical address range [phy_base, phy_base+size),
-	   page-aligned. NOT a reserved carve-out: these pages stay general
-	   allocable RAM and dma_alloc draws contiguous runs from them (with
-	   page_move compaction). v_base is the identity DMA window base used
-	   by dma_v_addr()/dma_phy_addr(); the range only constrains where DMA
-	   buffers may land so limited DMA masters can reach them. */
-	dma_info_t     sys_dma;
-	uint32_t       cores;
-	uint32_t       core_idles[MAX_CORE_NUM];
-	uint32_t       core_procs[MAX_CORE_NUM];
-	uint32_t       core_kernels[MAX_CORE_NUM];
+		mmio_info_t    mmio;
+		/* DMA-reachable physical address range [phy_base, phy_base+size),
+		   page-aligned. NOT a reserved carve-out: these pages stay general
+		   allocable RAM and dma_alloc draws contiguous runs from them (with
+		   page_move compaction). v_base is the identity DMA window base used
+		   by dma_v_addr()/dma_phy_addr(); the range only constrains where DMA
+		   buffers may land so limited DMA masters can reach them. */
+		dma_info_t     sys_dma;
+		uint32_t       cores;
+		uint32_t       core_idles[SYS_INFO_MAX_CORES];
+		uint32_t       core_procs[SYS_INFO_MAX_CORES];
+		uint32_t       core_kernels[SYS_INFO_MAX_CORES];
 
-	uint32_t       max_proc_num;
-	uint32_t       max_task_num;
-	uint32_t       max_task_per_proc;
-	uint32_t       page_size;
-	uint8_t        platform_data[PLATFORM_DATA_SIZE];
-	/* Bitmask of heterogeneous AI compute cores (e.g. SpacemiT K3 A100
-	 * cores 8..15 with VLEN=1024 + IME2). Bit i == 1 means logical core i
-	 * is reserved for explicit AI threads (SYS_BIND_CORE) and excluded
-	 * from default general-purpose scheduling. Zero on homogeneous SoCs. */
-	uint32_t       core_ai_mask;
+		uint32_t       max_proc_num;
+		uint32_t       max_task_num;
+		uint32_t       max_task_per_proc;
+		uint32_t       page_size;
+		uint8_t        platform_data[PLATFORM_DATA_SIZE];
+		/* Bitmask of heterogeneous AI compute cores (e.g. SpacemiT K3 A100
+		 * cores 8..15 with VLEN=1024 + IME2). Bit i == 1 means logical core i
+		 * is reserved for explicit AI threads (SYS_BIND_CORE) and excluded
+		 * from default general-purpose scheduling. Zero on homogeneous SoCs. */
+		uint32_t       core_ai_mask;
+	};
+	uint8_t raw[SYS_INFO_SIZE];
 } sys_info_t;
+
+#ifdef __cplusplus
+static_assert(sizeof(sys_info_t) == SYS_INFO_SIZE,
+              "sys_info_t must fit the fixed ABI size");
+#else
+_Static_assert(sizeof(sys_info_t) == SYS_INFO_SIZE,
+               "sys_info_t must fit the fixed ABI size");
+#endif
 
 /*dynamic attr*/
 typedef struct {

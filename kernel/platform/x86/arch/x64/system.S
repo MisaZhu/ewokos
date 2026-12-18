@@ -198,6 +198,16 @@ __invalidate_dcache_all:
 
 .global __flush_tlb
 __flush_tlb:
+    /* A bare CR3 reload flushes only non-global entries. Kernel direct-map and
+     * image PTEs carry the global bit (set_pte_flags), so a stale global alias
+     * to a freed-and-reused page survives CR3 reload and the cross-core
+     * shootdown, letting another core's store corrupt the new owner. Clearing
+     * CR4.PGE flushes global entries; restore it, then reload CR3. */
+    mov rax, cr4
+    mov rdx, rax
+    and rax, ~0x80
+    mov cr4, rax
+    mov cr4, rdx
     mov rax, cr3
     mov cr3, rax
     ret

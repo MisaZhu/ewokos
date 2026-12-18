@@ -559,7 +559,9 @@ static uint32_t flush_g2d_zoom(const disp_info_t* fbinfo, const graph_t* g) {
 }
 
 static uint32_t flush(const disp_info_t* fbinfo, const disp_shm_t* shm, int rotate) {
-    if(fbinfo->depth != 32 && fbinfo->depth != 16)
+    /* 24bpp scan-out is a real case (UEFI/GRUB GOP hands one over on x86);
+     * the driver flush below decides whether it can serve the depth. */
+    if(fbinfo->depth != 32 && fbinfo->depth != 16 && fbinfo->depth != 24)
         return 0;
 
     int zoomed = is_zoomed();
@@ -697,7 +699,18 @@ static int disp_shm_init(disp_shm_t* shm) {
         shm->shm = NULL;
         return -1;
     }
-    memset(shm->shm, 0, sz);
+    {
+        int cleared = 0;
+        if(has_g2d() == 0) {
+            graph_t cg;
+            graph_init(&cg, (const uint32_t*)shm->shm, _zwidth, _zheight);
+            cg.shm_id = shm->shm_id;
+            if(graph_clean_g2d(&cg, 0, 0, _zwidth, _zheight, 0) == 0)
+                cleared = 1;
+        }
+        if(!cleared)
+            memset(shm->shm, 0, sz);
+    }
 
     /*the ctrl block lives in its own small segment so the pixel shm stays
       exactly one framebuffer; clients get the id via DISPLAY_CNTL_GET_CTRL.*/

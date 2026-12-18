@@ -1155,6 +1155,7 @@ static void proc_interrupt_timeout(proc_t* proc) {
     intr->data = 0;
     intr->interrupt = 0;
 
+    interrupt_abort_pending(proc, interrupt);
     if(interrupt_registered(interrupt)) {
         irq_enable_arch(interrupt);
     }
@@ -1938,6 +1939,20 @@ void proc_funeral(proc_t* proc) {
         }
         if (space->ipc_server.stack != 0) {
             thread_stack_free(proc, space->ipc_server.stack);
+        }
+
+        /*
+         * proc_clone_thread_stack() reserves the calling worker's stack slot
+         * in a forked child PROC, which has no THREAD task to release it.
+         * Live threads were terminated above and freed their own slots, so
+         * anything still reserved here is that inheritance: release it or
+         * its backing pages outlive the address space.
+         */
+        if (space->thread_stacks != NULL) {
+            for (uint32_t i = 0; i < _kernel_config.max_task_per_proc; i++) {
+                if (space->thread_stacks[i].base != 0)
+                    thread_stack_free(proc, space->thread_stacks[i].base);
+            }
         }
 
         /*free proc heap*/
@@ -2730,14 +2745,16 @@ static elf_seg_t* proc_elf_parse(const uint8_t* image, uint32_t size,
     if(segs == NULL)
         return NULL;
 
+    uint32_t nseg = 0;
     for(i = 0; i < phnum; i++) {
         const uint8_t* ph = image + (uint32_t)phoff + i * phsize;
         uint64_t vaddr, memsz, filesz, offset, span;
-        uint32_t flags;
+        uint32_t flags, type;
 
         if(is32) {
             struct elf_program_header p;
             memcpy(&p, ph, sizeof(p));
+            type = p.type;
             vaddr = p.vaddr;
             memsz = p.memsz;
             filesz = p.filesz;
@@ -2747,12 +2764,20 @@ static elf_seg_t* proc_elf_parse(const uint8_t* image, uint32_t size,
         else {
             struct elf64_program_header p;
             memcpy(&p, ph, sizeof(p));
+            type = p.type;
             vaddr = p.vaddr;
             memsz = p.memsz;
             filesz = p.filesz;
             offset = p.off;
             flags = p.flags;
         }
+
+        /* Only PT_LOAD describes memory to map.  Treating the metadata
+         * headers as segments is not harmless: PT_GNU_STACK carries
+         * vaddr 0 with PF_W, which would drag rw_heap_base down to 0 and
+         * make the COW / lazy-backing range cover the read-only text. */
+        if(type != ELF_PT_LOAD)
+            continue;
 
         /* file bytes that are not in the image are not loaded */
         if(offset >= size) {
@@ -2775,14 +2800,19 @@ static elf_seg_t* proc_elf_parse(const uint8_t* image, uint32_t size,
             return NULL;
         }
 
-        segs[i].vaddr = (ewokos_addr_t)vaddr;
-        segs[i].span = (ewokos_addr_t)span;
-        segs[i].filesz = (ewokos_addr_t)filesz;
-        segs[i].offset = (uint32_t)offset;
-        segs[i].flags = flags;
+        segs[nseg].vaddr = (ewokos_addr_t)vaddr;
+        segs[nseg].span = (ewokos_addr_t)span;
+        segs[nseg].filesz = (ewokos_addr_t)filesz;
+        segs[nseg].offset = (uint32_t)offset;
+        segs[nseg].flags = flags;
+        nseg++;
     }
 
-    *seg_num = phnum;
+    if(nseg == 0) {
+        kfree(segs);
+        return NULL;
+    }
+    *seg_num = nseg;
     *entry = (ewokos_addr_t)ph_entry;
     return segs;
 }
@@ -3425,6 +3455,53 @@ static inline void proc_page_clone(proc_t* to, ewokos_addr_t to_addr, proc_t* fr
     memcpy(to_ptr, from_ptr, PAGE_SIZE);
 }
 
+/*
+ * fork() called from an IPC worker thread (a driver's loop_step_threaded
+ * poll spawning a helper, e.g. usbhostd mounting a hotplugged MSC stick):
+ * the child is a new PROC, so proc_init_user_stack() mapped only the main
+ * stack at USER_STACK_TOP - STACK_PAGES*PAGE_SIZE. The context the child
+ * inherits still points into the CALLING THREAD's stack region, which is
+ * mapped in the parent's shared space but nowhere in the child. Reserve
+ * that same slot at the same VA in the child so the clone below lands and
+ * the child can resume long enough to exec.
+ */
+static int32_t proc_clone_thread_stack(proc_t* child, proc_t* parent) {
+    ewokos_addr_t base = parent->thread_stack_base;
+    uint32_t n = _kernel_config.max_task_per_proc;
+    uint32_t slot = 0;
+
+    if(base == 0 || parent->space->thread_stacks == NULL)
+        return -1;
+    while(slot < n && parent->space->thread_stacks[slot].base != base)
+        slot++;
+    if(slot >= n)
+        return -1;
+
+    if(child->space->thread_stacks == NULL) {
+        child->space->thread_stacks = (thread_stack_t*)kmalloc(n*sizeof(thread_stack_t));
+        if(child->space->thread_stacks == NULL)
+            return -1;
+        memset(child->space->thread_stacks, 0, n*sizeof(thread_stack_t));
+    }
+    if(child->space->thread_stacks[slot].base == base)
+        return 0;
+    if(child->space->thread_stacks[slot].base != 0)
+        return -1; /* slot taken by a different region: cannot alias the VA */
+    if(child->space->thread_stacks[slot].stacks == NULL)
+        child->space->thread_stacks[slot].stacks =
+            (ewokos_addr_t*)kmalloc(THREAD_STACK_PAGES*sizeof(ewokos_addr_t));
+    if(child->space->thread_stacks[slot].stacks == NULL)
+        return -1;
+    if(map_stack(child, child->space->thread_stacks[slot].stacks,
+                base, THREAD_STACK_PAGES, THREAD_STACK_PAGES) != 0) {
+        kfree(child->space->thread_stacks[slot].stacks);
+        child->space->thread_stacks[slot].stacks = NULL;
+        return -1;
+    }
+    child->space->thread_stacks[slot].base = base;
+    return 0;
+}
+
 static int32_t proc_clone(proc_t* child, proc_t* parent) {
     uint32_t pages = parent->space->heap_size / PAGE_SIZE;
     if((parent->space->heap_size % PAGE_SIZE) != 0)
@@ -3480,7 +3557,14 @@ static int32_t proc_clone(proc_t* child, proc_t* parent) {
     // translate an unmapped address and can collapse to P2V(0).
     int32_t i;
     ewokos_addr_t user_stack_base = proc_get_user_stack_base(parent);
-    for(i=0; i<STACK_PAGES; i++) {
+    uint32_t stack_pages = proc_get_user_stack_pages(parent);
+    if(parent->info.type == TASK_TYPE_THREAD &&
+            proc_clone_thread_stack(child, parent) != 0) {
+        printf("panic: kfork cannot map thread stack base=0x%llx for child(%d)\n",
+                (unsigned long long)user_stack_base, child->info.pid);
+        return -1;
+    }
+    for(i=0; i<(int32_t)stack_pages; i++) {
         ewokos_addr_t vaddr = user_stack_base + PAGE_SIZE*i;
         proc_page_clone(child, vaddr, parent, vaddr);
     }

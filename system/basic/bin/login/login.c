@@ -35,6 +35,7 @@ static int write_all_retry(int fd, const void* buf, size_t len) {
 }
 
 static telnet_console_t _telnet_console;
+static bool _skip_lf;
 
 static session_info_t* check(const char* user, const char* password, int* res) {
     static session_info_t info;
@@ -65,8 +66,15 @@ static void input(str_t* s, bool show) {
             continue;
         }
 
-        if(!telnet && c == '\r')
+        if(!telnet && c == '\r') {
             c = '\n';
+            _skip_lf = true;
+        }
+        else if(!telnet && _skip_lf) {
+            _skip_lf = false;
+            if(c == '\n')
+                continue;
+        }
 
         if (c == KEY_BACKSPACE || c == CONSOLE_LEFT) {
             if (s->len > 0) {

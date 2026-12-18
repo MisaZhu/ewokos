@@ -30,6 +30,8 @@ static inline page_table_entry_t* entry_to_table_local(page_table_entry_t* entry
 void arch_set_proc_vm(page_dir_entry_t* vm) {
     page_table_entry_t* kernel_pdpt;
     page_table_entry_t* proc_pdpt;
+    page_table_entry_t* kernel_pdpt_hi;
+    page_table_entry_t* proc_pdpt_hi;
 
     memset(vm, 0, PAGE_DIR_SIZE);
     flush_dcache();
@@ -40,15 +42,37 @@ void arch_set_proc_vm(page_dir_entry_t* vm) {
     }
     memset(proc_pdpt, 0, PAGE_TABLE_SIZE);
 
+    proc_pdpt_hi = kalloc_page();
+    if (proc_pdpt_hi == NULL) {
+        return;
+    }
+    memset(proc_pdpt_hi, 0, PAGE_TABLE_SIZE);
+
     vm[0].value = 0;
     vm[0].present = 1;
     vm[0].rw = 1;
     vm[0].us = 1;
     vm[0].Address = (uint64_t)V2P(proc_pdpt) >> 12;
 
+    /* us must be set here too: x86 requires it at every level, and the
+     * VGA text page plus the userspace framebuffer window under PML4[1]
+     * are written from user space. The leaves stay supervisor-only. */
+    vm[1].value = 0;
+    vm[1].present = 1;
+    vm[1].rw = 1;
+    vm[1].us = 1;
+    vm[1].Address = (uint64_t)V2P(proc_pdpt_hi) >> 12;
+
     kernel_pdpt = entry_to_table_local(&_kernel_info.kernel_vm[0]);
-    proc_pdpt[2] = kernel_pdpt[2];
-    proc_pdpt[3] = kernel_pdpt[3];
+    /* the direct map now spans PDPT[2..] at 16GB, so share every kernel
+     * high-half PDPT entry by value, not just [2] and [3]. */
+    for (uint32_t i = PAGE_PDPT_INDEX(KERNEL_BASE); i < 512; i++) {
+        proc_pdpt[i] = kernel_pdpt[i];
+    }
+    kernel_pdpt_hi = entry_to_table_local(&_kernel_info.kernel_vm[1]);
+    for (uint32_t i = 0; i < 512; i++) {
+        proc_pdpt_hi[i] = kernel_pdpt_hi[i];
+    }
 
     /* No whole-range DMA identity pre-map: sys_dma_alloc() maps each buffer on
      * demand into the high DMA_V_BASE window, so the range size costs no

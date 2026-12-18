@@ -88,6 +88,13 @@ int  bsp_usb_bulk_xfer(bsp_usb_dev_t* dev, uint8_t ep_addr, void* data,
    >0 data bytes, 0 no data yet, -1 transient error, -2 stalled */
 int  bsp_usb_bulk_in_poll(bsp_usb_dev_t* dev, uint8_t ep_addr, void* buf,
         int size);
+/* blocking transaction-driven bulk-IN: returns bytes landed (a short
+   packet ends the data phase), -1 error/timeout, -2 stalled. Use this for
+   request/response protocols (MSC bulk-only); the polled variant above
+   keeps a TD permanently armed and is only safe for unsolicited streams
+   (BT HCI events/ACL), where a leftover IN token would be STALLed. */
+int  bsp_usb_bulk_in_xfer(bsp_usb_dev_t* dev, uint8_t ep_addr, void* data,
+        int len, uint32_t timeout_ms);
 
 /* clear the device-side endpoint halt and resync controller state;
    needed after a STALL or the endpoint stays dead until replug */

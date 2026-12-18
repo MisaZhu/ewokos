@@ -1489,20 +1489,10 @@ int vfs_write(int fd, fsinfo_t* info, const void* buf, uint32_t size) {
     if(res > 0) {
         offset += res;
         if(FS_IS_TYPE(info->type, FS_TYPE_FILE)) {
-            /*
-             * Drivers such as ramfs can mutate per-file fsinfo.data/stat.size on write.
-             * Sync the updated fsinfo back to vfsd's node so reopening the same path
-             * (for shell pipe temp files, redirections, etc.) sees the new backing data.
-             *
-             * For plain sequential growth (only stat fields move) the push is
-             * throttled to 256KB boundaries: the server tags the reply fsinfo
-             * with FS_STATE_CHANGED, so vfs_close pushes the final state and
-             * every intermediate update during e.g. a large file copy is just
-             * one wasted IPC round-trip per write.
-             */
+            /* Size changes must be visible before another process reopens the file. */
             bool push = (file == NULL) ||
                     (file->info.data != info->data) ||
-                    (((uint64_t)offset >> 18) != ((uint64_t)file->info.stat.size >> 18));
+                    (file->info.stat.size != info->stat.size);
             vfs_update_file(info);
             if(push)
                 vfs_set_info(info, VFS_UPDATE_DATA);

@@ -463,6 +463,11 @@ void _kernel_entry_c(void) {
 #ifdef KERNEL_SMP
     _cpu_cores[0].actived = true;
     kernel_lock_init();
+    /* Cache the count: _sys_info.cores lives in writable kernel memory and a
+     * stray write must not make the bring-up loop run past the real cores. */
+    uint32_t ncores = _sys_info.cores;
+    if(ncores > CPU_MAX_CORES)
+        ncores = CPU_MAX_CORES;
     /*
      * Per-core SVC stacks sized by the ACTUAL core count, not by the linker
      * image: APs enter on the shared static _ap_boot_stack and switch to
@@ -470,7 +475,7 @@ void _kernel_entry_c(void) {
      * keeps the static _svc_stack.  kmalloc is 16-byte aligned (trunk), so
      * the stack tops satisfy the SP alignment rules.
      */
-    for(uint32_t i=1; i<_sys_info.cores; i++) {
+    for(uint32_t i=1; i<ncores; i++) {
         char* stk = kmalloc(CORE_SVC_STACK_SIZE);
         if(stk == NULL) {
             printf("kernel: no memory for core %d svc stack\n", i);
@@ -479,17 +484,26 @@ void _kernel_entry_c(void) {
         _core_svc_stacks[i] = (ewokos_addr_t)(stk + CORE_SVC_STACK_SIZE);
     }
     printf("kernel: start cores ... 0");
-    for(uint32_t i=1; i<_sys_info.cores; i++) {
+    for(uint32_t i=1; i<ncores; i++) {
         _cpu_cores[i].actived = false;
         kfork_core_halt(i);
         flush_dcache();
         start_core(i);
         /* Bounded wait: a secondary that fails to come up (e.g. PSCI CPU_ON
          * RAS error) must not hang the boot core forever with IRQs off --
-         * give up after ~1s and continue so the system stays reachable. */
+         * give up after ~1s and continue so the system stays reachable.
+         * Use a pure busy delay: _delay_msec() spins on timer_read_sys_usec(),
+         * which freezes here because the boot core runs with IRQs masked and
+         * the PIT-tick time source cannot advance (hangs the bring-up). */
+        /* _delay() is a plain decrement loop (~1-3ms per 1e6), so 100 rounds
+         * gave an AP only ~100-300ms to reach actived. Under a busy host the
+         * AP vCPU is not scheduled that fast, the boot core gave up, and the
+         * AP still came up afterwards as a zombie core running tasks (seen
+         * as a user-mode data abort in usbhostd on the "failed" core). Wait
+         * long enough to tell slow from dead. */
         uint32_t wait = 0;
-        while(!_cpu_cores[i].actived && wait < 100) {
-            _delay_msec(10);
+        while(!_cpu_cores[i].actived && wait < 1000) {
+            _delay(1000000);
             wait++;
         }
         if(_cpu_cores[i].actived)

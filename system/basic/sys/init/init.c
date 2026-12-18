@@ -267,14 +267,53 @@ static int rootfs_policy(void) {
     return policy;
 }
 
+static int profile_starts_usbhostd(void) {
+    char text[8192];
+    for(int i = 0; i <= 8; i++) {
+        char path[32];
+        if(i == 8)
+            snprintf(path, sizeof(path), "/etc/init.rd");
+        else
+            snprintf(path, sizeof(path), "/etc/init%d.rd", i);
+        int fd = open(path, O_RDONLY);
+        if(fd < 0)
+            continue;
+        ssize_t n = read(fd, text, sizeof(text) - 1);
+        close(fd);
+        if(n <= 0)
+            continue;
+        text[n] = 0;
+        for(ssize_t p = 0; p < n; ) {
+            ssize_t end = p;
+            while(end < n && text[end] != '\n')
+                end++;
+            ssize_t q = p;
+            while(q < end && (text[q] == ' ' || text[q] == '\t'))
+                q++;
+            if(q < end && text[q] != '#' && text[q] != 0) {
+                for(ssize_t j = q; j + 8 <= end; j++) {
+                    if(memcmp(text + j, "usbhostd", 8) == 0)
+                        return 1;
+                }
+            }
+            p = end + (end < n ? 1 : 0);
+        }
+    }
+    return 0;
+}
+
 static int start_usb_host(void) {
     char cmd[FS_FULL_NAME_MAX];
-    /* The boot profile (init.ramfs.rd) already starts a usbhostd; switchroot
-     * remounts it into the persistent root, so it keeps owning the controller.
-     * A second instance runs bsp_usb_init() again and resets xHCI underneath
-     * the first one, which wedges the bus and every device on it. */
+    /* A boot profile or persistent profile may already start a usbhostd
+     * (Strix Halo mounts it at /dev/hid0); switchroot keeps the daemon alive
+     * and owning the controller.  A second instance runs bsp_usb_init() again
+     * and resets xHCI underneath the first one, which wedges the bus. */
     if(dev_get_pid("/dev/usb0") > 0) {
         klog("init: usb host already running\n");
+        return 0;
+    }
+    if(profile_starts_usbhostd()) {
+        klog("init: usbhostd is started by root profile\n");
         return 0;
     }
     snprintf(cmd, sizeof(cmd), "/drivers/%s/usbhostd /dev/usb0 --no-msc-mount",
@@ -501,6 +540,8 @@ int main(int argc, char** argv) {
     if(getpid() != 0) //not first proc, must be cpu core idle
         idle();
 
+    cap_policy_install_defaults();
+
     snprintf(_pcied_path, sizeof(_pcied_path), "/drivers/%s/pcied",
             bsp_init_driver_dir());
     _pcied_len = strlen(_pcied_path);
@@ -521,6 +562,13 @@ int main(int argc, char** argv) {
          * rootfs replaces that initial root. */
         if(!_ramfs_ready && start_bootfs() != 0)
             return -1;
+        /* core/vfsd are up and the boot filesystem is mounted at /: every
+         * later command can be executed through the VFS.  Falling back to
+         * read_fs in a forked child would call bsp_sd_init() and re-derive
+         * the storage stack from the disk -- on an NVMe root just mounted by
+         * sdfsd -n that reinitialises (resets) the controller under its live
+         * queues. */
+        _ramfs_ready = 1;
         /* On platforms whose PCIe bring-up power-cycles a module shared with
          * the USB bus (WLAN on PCIe, BT on USB), the cold-cycle churns the bus
          * while the early usbhostd is scanning it, and transient read failures

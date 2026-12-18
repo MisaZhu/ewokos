@@ -29,6 +29,12 @@ typedef struct {
     uint32_t h;
     uint32_t item_h;
     uint32_t font_size;
+
+    uint8_t bg_drawn;
+    grect_t prev_prog;
+    uint8_t has_prog;
+    grect_t prev_msg;
+    uint8_t has_msg;
 } splashd_info_t;
 
 static splashd_info_t _splash_info;
@@ -53,6 +59,38 @@ static void paint_bg(void) {
     int32_t off_y = (g->h- _h)/2;
     graph_box_3d(g, off_x, off_y, _w, _h, 0xFFaaaaaa, 0xFF444444);
     */
+}
+
+static uint32_t splash_grad_color(uint32_t c1, uint32_t c2,
+        int32_t i, int32_t total) {
+    int32_t a1 = (c1 >> 24) & 0xff, a2 = (c2 >> 24) & 0xff;
+    int32_t r1 = (c1 >> 16) & 0xff, r2 = (c2 >> 16) & 0xff;
+    int32_t g1 = (c1 >> 8) & 0xff, g2 = (c2 >> 8) & 0xff;
+    int32_t b1 = c1 & 0xff, b2 = c2 & 0xff;
+    int32_t a = a1 + (((a2 - a1) * i) / total);
+    int32_t r = r1 + (((r2 - r1) * i) / total);
+    int32_t g = g1 + (((g2 - g1) * i) / total);
+    int32_t b = b1 + (((b2 - b1) * i) / total);
+    return (uint32_t)((a << 24) | (r << 16) | (g << 8) | b);
+}
+
+/* restore the static vertical background gradient inside one small rect:
+ * splash updates overwrite only the progress bar and message line instead
+ * of repainting the whole 4K background every call. */
+static void paint_bg_rect(graph_t* g, grect_t r) {
+    if(g == NULL || g->buffer == NULL || r.w <= 0 || r.h <= 0)
+        return;
+    grect_t ir = r;
+    if(!graph_insect(g, &ir))
+        return;
+    uint32_t c1 = _dark_mode ? 0xff444488 : 0xffffffff;
+    uint32_t c2 = _dark_mode ? 0xff000000 : 0xffaaaaff;
+    for(int32_t yy = ir.y; yy < ir.y + ir.h; yy++) {
+        uint32_t c = splash_grad_color(c1, c2, yy + 1, g->h);
+        uint32_t* row = g->buffer + (int64_t)yy * g->w + ir.x;
+        for(int32_t xx = 0; xx < ir.w; xx++)
+            row[xx] = c;
+    }
 }
 
 static void paint_img(const char* img_fname) {
@@ -101,15 +139,37 @@ static void paint_msg(const char* msg, int32_t off_y) {
 }
 
 static int paint(uint32_t persantage, const char* msg, const char* img_fname) {
-    paint_bg();
-    paint_img(img_fname);
     graph_t* g = _splash_info.scr_g;
+    if(g == NULL)
+        return -1;
+    if(!_splash_info.bg_drawn) {
+        paint_bg();
+        _splash_info.bg_drawn = 1;
+    }
+    else {
+        if(_splash_info.has_prog)
+            paint_bg_rect(g, _splash_info.prev_prog);
+        if(_splash_info.has_msg)
+            paint_bg_rect(g, _splash_info.prev_msg);
+    }
+    paint_img(img_fname);
     int32_t off_y = (g->h-_splash_info.h)/2 + 
         _splash_info.h - (_splash_info.item_h*2);
+    int32_t off_x = (g->w-_splash_info.w)/2;
 
     paint_progress(persantage, off_y);
+    _splash_info.prev_prog.x = off_x - 2;
+    _splash_info.prev_prog.y = off_y;
+    _splash_info.prev_prog.w = (int32_t)_splash_info.w + 4;
+    _splash_info.prev_prog.h = (int32_t)_splash_info.item_h;
+    _splash_info.has_prog = 1;
     off_y += _splash_info.item_h;
     paint_msg(msg, off_y);
+    _splash_info.prev_msg.x = off_x;
+    _splash_info.prev_msg.y = off_y;
+    _splash_info.prev_msg.w = (int32_t)_splash_info.w;
+    _splash_info.prev_msg.h = (int32_t)_splash_info.font_size + 4;
+    _splash_info.has_msg = 1;
 
     return display_flush(_splash_info.display, true);
 }
@@ -190,6 +250,9 @@ int main(int argc, char** argv) {
     if(_splash_info.scr_g == NULL)
         return -1;
     _splash_info.img = NULL;
+    _splash_info.bg_drawn = 0;
+    _splash_info.has_prog = 0;
+    _splash_info.has_msg = 0;
     _splash_info.font = font_new(DEFAULT_SYSTEM_FONT, true);
     if(_splash_info.font == NULL)
         return -1;

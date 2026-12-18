@@ -2,11 +2,45 @@
 #include <mm/dma.h>
 #include <mm/kmalloc.h>
 #include <kernel/kernel.h>
+#include <kernel/core.h>
 #include <mm/mmu.h>
 #include <kernel/system.h>
 #include <kernel/hw_info.h>
 #include <kstring.h>
+#include <kprintf.h>
 #include <stddef.h>
+
+/* The page free list is global and is touched from process, syscall and IRQ
+ * context on every core.  Callers do not uniformly hold kernel_lock (dma /
+ * shm / kalloc_contig paths), so the list needs its own IRQ-save spinlock;
+ * without it concurrent kalloc/kfree corrupt the next/prev pointers and a
+ * later walk dereferences garbage (data abort in kalloc_contig). */
+static int32_t _page_lock;
+static inline uint32_t page_lock(void) {
+    uint32_t f = __int_off();
+    mcore_lock(&_page_lock);
+    return f;
+}
+static inline void page_unlock(uint32_t f) {
+    mcore_unlock(&_page_lock);
+    __int_on(f);
+}
+
+/* The 1K chunk free list + split-page metadata are separate from the page
+ * free list and were previously unlocked; concurrent kalloc1k/kfree1k on
+ * multiple cores corrupt _free_list1k/free_mask. Use a distinct lock so the
+ * nested kalloc_page()/kfree_page() (page_lock) calls cannot deadlock; the
+ * consistent order is _1k_lock -> page_lock. */
+static int32_t _1k_lock;
+static inline uint32_t k1k_lock(void) {
+    uint32_t f = __int_off();
+    mcore_lock(&_1k_lock);
+    return f;
+}
+static inline void k1k_unlock(uint32_t f) {
+    mcore_unlock(&_1k_lock);
+    __int_on(f);
+}
 
 pages_ref_t _pages_ref;
 
@@ -64,14 +98,20 @@ static inline uint32_t busy_index(void* page) {
 }
 
 static inline int busy_test(uint32_t i) {
+    if(i >= _page_busy_max)
+        return 1;   /* out of span: treat as busy so contig scans skip it */
     return (_page_busy[i >> 3] >> (i & 7)) & 1;
 }
 
 static inline void busy_set(uint32_t i) {
+    if(i >= _page_busy_max)
+        return;
     _page_busy[i >> 3] |= (uint8_t)(1u << (i & 7));
 }
 
 static inline void busy_clear(uint32_t i) {
+    if(i >= _page_busy_max)
+        return;
     _page_busy[i >> 3] &= (uint8_t)~(1u << (i & 7));
 }
 
@@ -311,6 +351,7 @@ void kalloc_free_list_reset(void) {
 /* kalloc allocates and returns a single available page. and removed from free list*/
 inline void* kalloc_page() {
     void *result = 0;
+    uint32_t f = page_lock();
     if (_free_list_page != 0) {
         result = _free_list_page;
         _free_list_page = _free_list_page->next;
@@ -321,6 +362,7 @@ inline void* kalloc_page() {
         _free_mem_size_page -= PAGE_SIZE;
         busy_mark(result, 1);
     }
+    page_unlock(f);
     return result;
 }
 
@@ -343,11 +385,15 @@ inline void kfree_page(void *page) {
      * there: every free page behind it is lost while the counter still
      * reports it, and the page itself has been given to two owners.
      */
-    if(page_is_free(page))
+    uint32_t f = page_lock();
+    if(page_is_free(page)) {
+        page_unlock(f);
         return;
+    }
     _free_list_page = page_list_prepend(_free_list_page, page);
     _free_mem_size_page += PAGE_SIZE;
     busy_mark(page, 0);
+    page_unlock(f);
 }
 
 /* kalloc1k allocates 1k sized and aligned chuncks of memory. */
@@ -355,13 +401,16 @@ inline void* kalloc1k() {
     void *result = 0;
     split_page_meta_t *meta;
     uint32_t index;
+    uint32_t f = k1k_lock();
 
     /*
      * If there is no 1K chunk available, split one page into PAGE_SIZE / 1K
      * chunks and track that page with lightweight metadata.
      */
-    if (_free_list1k == 0 && kalloc1k_split_page() != 0)
+    if (_free_list1k == 0 && kalloc1k_split_page() != 0) {
+        k1k_unlock(f);
         return NULL;
+    }
 
     if (_free_list1k != 0) {
         result = _free_list1k;
@@ -377,6 +426,7 @@ inline void* kalloc1k() {
             }
         }
     }
+    k1k_unlock(f);
     return result;
 }
 
@@ -385,15 +435,19 @@ inline void kfree1k(void *mem) {
     ewokos_addr_t page_base = kalloc1k_page_base(mem);
     uint32_t index = kalloc1k_chunk_index(mem);
     uint32_t mask = kalloc1k_chunk_mask(index);
+    uint32_t f = k1k_lock();
     split_page_meta_t *meta = split_page_meta_find(page_base);
 
     if (meta == NULL) {
         kfree1k_link_only(mem);
+        k1k_unlock(f);
         return;
     }
 
-    if ((meta->free_mask & mask) != 0)
+    if ((meta->free_mask & mask) != 0) {
+        k1k_unlock(f);
         return;
+    }
 
     meta->free_mask |= mask;
     meta->free_count++;
@@ -405,6 +459,7 @@ inline void kfree1k(void *mem) {
         split_page_meta_free(meta);
         kfree_page((void *)page_base);
     }
+    k1k_unlock(f);
 }
 
 ewokos_addr_t get_free_mem_size(void) {
@@ -453,20 +508,35 @@ ewokos_addr_t get_free_1k_size(void) {
 void* kalloc_contig(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi) {
     if(npages == 0 || _page_busy == NULL || _pages_ref.refs == NULL)
         return NULL;
+    /* The bitmap scan and the free-list unlink pass must be atomic against
+     * kalloc_page()/kfree_page() (which hold page_lock): without this, a
+     * concurrent pop/prepend corrupts the doubly linked list and the unlink
+     * dereferences a garbage node->prev/next (data abort in kalloc_contig). */
+    uint32_t f = page_lock();
     ewokos_addr_t base = _pages_ref.phy_base;
     ewokos_addr_t top = base + (ewokos_addr_t)_page_busy_max * PAGE_SIZE;
+    /* The bitmap can span more than the direct-mapped allocable RAM; a run
+     * above the mapped top would P2V to an unmapped VA and the unlink pass
+     * would dereference garbage.  Clamp to the allocable span. */
+    if(_sys_info.allocable_phy_mem_top != 0 &&
+            _sys_info.allocable_phy_mem_top < top)
+        top = _sys_info.allocable_phy_mem_top;
     if(phy_hi != 0 && phy_hi < top)
         top = phy_hi;
     /* round the lower bound UP so a run can never start below it */
     phy_lo = (phy_lo + PAGE_SIZE - 1) & ~((ewokos_addr_t)PAGE_SIZE - 1);
     if(phy_lo > base)
         base = phy_lo;
-    if(top <= base)
+    if(top <= base) {
+        page_unlock(f);
         return NULL;
+    }
     uint32_t start_idx = (uint32_t)((base - _pages_ref.phy_base) / PAGE_SIZE);
     uint32_t limit_idx = (uint32_t)((top - _pages_ref.phy_base) / PAGE_SIZE);
-    if(limit_idx < start_idx || limit_idx - start_idx < npages)
+    if(limit_idx < start_idx || limit_idx - start_idx < npages) {
+        page_unlock(f);
         return NULL;
+    }
 
     uint32_t run = 0;
     uint32_t start = 0;
@@ -484,8 +554,10 @@ void* kalloc_contig(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi)
             }
         }
     }
-    if(!found)
+    if(!found) {
+        page_unlock(f);
         return NULL;
+    }
 
     /* 'start' is an ABSOLUTE page index from _pages_ref.phy_base (the bitmap
      * origin), not from the raised 'base': reconstruct the run from the ref
@@ -516,6 +588,7 @@ void* kalloc_contig(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi)
     for(uint32_t j = 0; j < npages; j++)
         busy_set(start + j);
     _free_mem_size_page -= (ewokos_addr_t)npages * PAGE_SIZE;
+    page_unlock(f);
     return base_va;
 }
 
@@ -570,10 +643,23 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t
     void* p = kalloc_contig(npages, phy_lo, phy_hi);
     if(p != NULL)
         return p;
+    /* page_move compaction requires every core quiescent (no concurrent
+     * alloc/free). At SMP other cores keep allocating, so evacuating pages
+     * races and corrupts the free list (a freed node overwritten by a kmalloc
+     * block pointer). Skip compaction when more than one core is active; a
+     * contiguous run is available at boot, and callers fall back gracefully. */
+    if(get_cpu_cores() > 1)
+        return NULL;
     if(npages == 0 || _page_busy == NULL || _pages_ref.refs == NULL)
         return NULL;
     ewokos_addr_t base = _pages_ref.phy_base;
     ewokos_addr_t top = base + (ewokos_addr_t)_page_busy_max * PAGE_SIZE;
+    /* The bitmap can span more than the direct-mapped allocable RAM; a run
+     * above the mapped top would P2V to an unmapped VA and the unlink pass
+     * would dereference garbage.  Clamp to the allocable span. */
+    if(_sys_info.allocable_phy_mem_top != 0 &&
+            _sys_info.allocable_phy_mem_top < top)
+        top = _sys_info.allocable_phy_mem_top;
     if(phy_hi != 0 && phy_hi < top)
         top = phy_hi;
     phy_lo = (phy_lo + PAGE_SIZE - 1) & ~((ewokos_addr_t)PAGE_SIZE - 1);

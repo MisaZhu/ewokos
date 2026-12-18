@@ -5,6 +5,11 @@
 
 #define ELF_MAGIC 0x464C457FU
 
+/* Program header types the loader acts on.  Anything else (PT_NOTE,
+ * PT_GNU_STACK, PT_GNU_RELRO, PT_DYNAMIC, ...) describes metadata, not an
+ * image region to map. */
+#define ELF_PT_LOAD 1
+
 enum elf_type {
 	ELFTYPE_NONE        = 0,
 	ELFTYPE_RELOCATABLE = 1,

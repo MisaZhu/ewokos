@@ -36,6 +36,7 @@ bt_wait_debug_t _wait_debug;
    The single-threaded initialization sequence still waits for HCI replies. */
 static int      _init_state    = 0;
 static uint64_t _init_retry_ms = 0;
+static int      _init_retry_count = 0;
 static bool     _known_loaded  = false;
 /* set by "close" so the next "open" passes recovery=true to bsp_bt_init,
    per the bsp contract (open-after-close is a recovery bring-up, not the
@@ -1940,7 +1941,7 @@ bool bt_hid_live(void) {
 static void bt_bringup_step(void) {
     uint64_t start_ms;
 
-    if (_init_state == 1) {
+    if (_init_state == 1 || _init_state == 3) {
         return;
     }
     if (_init_state == 2 && (int64_t)(kernel_tic_ms(0) - _init_retry_ms) < 0) {
@@ -1966,10 +1967,25 @@ static void bt_bringup_step(void) {
         bt_autoconnect_known();
     }
     else {
-        _init_state = 2;
-        _init_retry_ms = kernel_tic_ms(0) + 3000;
-        slog("bluetooth init retry_scheduled elapsed_ms=%u\n",
-            (uint32_t)(kernel_tic_ms(0) - start_ms));
+        /* No controller yet (e.g. QEMU without a BT device): the fast retries
+           are bounded so the log does not drown out other drivers'
+           diagnostics, but the controller may still show up later - the
+           MT7925 BT function is only claimed after usbhostd has pushed the
+           firmware, which is thousands of WMT round-trips. Falling back to a
+           slow probe keeps late bring-up possible; giving up for good left
+           bt_open_adapter() answering "open_busy" forever. */
+        if (++_init_retry_count > 10) {
+            _init_state = 2;
+            _init_retry_ms = kernel_tic_ms(0) + 60000;
+            slog("bluetooth init slow_retry after %d attempts (no controller)\n",
+                    _init_retry_count);
+        }
+        else {
+            _init_state = 2;
+            _init_retry_ms = kernel_tic_ms(0) + 3000;
+            slog("bluetooth init retry_scheduled elapsed_ms=%u\n",
+                (uint32_t)(kernel_tic_ms(0) - start_ms));
+        }
     }
 }
 

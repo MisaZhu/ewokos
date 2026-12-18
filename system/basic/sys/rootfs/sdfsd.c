@@ -881,11 +881,13 @@ static int sdext_mount(vdevice_t* dev, fsinfo_t* info, void* p) {
     if(ret == 0)
         ret = dir_collect_entries(ext3, &root_node, &kids, &num);
     fs_unlock();
+    klog("sdfsd: mount collect ret=%d kids=%u\n", ret, num);
 
     if(ret != 0)
         return -1;
 
     dir_publish_entries(kids, num, info->node);
+    klog("sdfsd: mount published\n");
     free(kids);
     return 0;
 }
@@ -1156,7 +1158,8 @@ static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         return -1;
     }
 
-    off_t rsize = (off_t)info->stat.size - offset;
+    off_t file_size = (off_t)ext3_inode_file_size(&inode);
+    off_t rsize = file_size - offset;
     if(rsize < 0)
         rsize = 0; /* reads at/ past EOF are end-of-file (0), not an error */
     if(rsize < size)
@@ -1170,8 +1173,7 @@ static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         else if(buf_phys != 0 && ext3->read_blocks_phys != NULL)
             size = ext3_read_phys(ext3, &inode, buf, buf_phys, size, offset);
         else
-            size = ra_read(ext3, &inode, ino, buf, size, offset,
-                    (off_t)info->stat.size);
+            size = ra_read(ext3, &inode, ino, buf, size, offset, file_size);
     }
     fs_unlock();
     return size;
@@ -1452,6 +1454,7 @@ static char* sdext_cmd(vdevice_t* dev, int from_pid, int argc,
 int main(int argc, char** argv) {
     const char* mount_point = "/";
     int sd_mode = 1;
+    klog("sdfsd: main argc=%d arg1=%s\n", argc, argc > 1 ? argv[1] : "-");
     if((int16_t)getuid() > 0) {
         klog("this process can only loaded by root!\n");
         return -1;
@@ -1512,8 +1515,11 @@ int main(int argc, char** argv) {
                 nvme_lba_size());
     }
     else if(bsp_sd_init() != 0) {
+        klog("sdfsd: bsp_sd_init failed (sd_mode root)\n");
         return -1;
     }
+    klog("sdfsd: backend ready sd_mode=%d nvme_mode=%d boot=%d\n",
+            sd_mode, _nvme_mode, _boot_mode);
 
     /* classify the filesystem before mounting: ext3 is preferred and
      * checked first, plain ext2 is served in compatible mode */
@@ -1522,6 +1528,7 @@ int main(int argc, char** argv) {
      * complete filesystem image in RAM, so initialize it directly instead
      * of probing the absent SD device. */
     int32_t probed = _boot_mode ? EXT3_PROBE_EXT3 : ext3_probe(rootfs_read_block);
+    klog("sdfsd: ext3_probe ret=%d\n", probed);
     if(probed == EXT3_PROBE_NONE) {
         klog("sdfsd: no ext2/ext3 filesystem found on %s!\n",
                 _boot_mode ? "boot initramfs" :
@@ -1545,6 +1552,7 @@ int main(int argc, char** argv) {
                     _boot_mode ? NULL : rootfs_flush, SD_BUFFER_SIZE) :
             ext3_init_ro_ex2(&ext3, rootfs_read_block, rootfs_read_blocks,
                     rootfs_write_block, rootfs_write_blocks, NULL, SD_BUFFER_SIZE);
+    klog("sdfsd: ext3_init ret=%d\n", ret);
     if(ret != 0) {
         if(ret == EXT3_ERR_JOURNAL) {
             klog("sdfsd: ext3 journal unusable (jbd=%d), run e2fsck!\n",
@@ -1577,6 +1585,7 @@ int main(int argc, char** argv) {
     vdevice_t dev;
     memset(&dev, 0, sizeof(vdevice_t));
     strcpy(dev.desc, _boot_mode ? "bootfs:ext3" :
+            _nvme_mode ? "rootfs:nvme" :
             (ext3_has_journal(&ext3) ? "rootfs:ext3" : "rootfs:ext2"));
     dev.mount = sdext_mount;
     dev.read = sdext_read;
@@ -1622,7 +1631,9 @@ int main(int argc, char** argv) {
      * kernel-spawned thread, the rwlock keeps writes exclusive */
     pthread_rwlock_init(&_fs_lock, NULL);
     _sdfsd_mnt = mount_point;
+    klog("sdfsd: entering device_run mnt=%s\n", mount_point);
     device_run(&dev, mount_point, FS_TYPE_DIR, 0777, true);
+    klog("sdfsd: device_run returned\n");
     ext3_quit(&ext3);
     if(_boot_mode)
         bsp_bootfs_unmap();

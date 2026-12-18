@@ -21,6 +21,7 @@ typedef struct interrupt_st {
 typedef struct {
     interrupt_handler_t handler;
     uint32_t irq;
+    bool pending;
 } interrupt_item_t;
 
 typedef struct {
@@ -29,6 +30,22 @@ typedef struct {
 } interrupt_queue_item_t;
 
 static interrupt_item_t _interrupts[SYS_INT_MAX];
+
+__attribute__((weak)) int32_t interrupt_setup_arch(proc_t* owner, uint32_t irq, ewokos_addr_t entry) {
+    (void)owner;
+    (void)irq;
+    (void)entry;
+    return 0;
+}
+
+__attribute__((weak)) void interrupt_release_arch(proc_t* owner) {
+    (void)owner;
+}
+
+__attribute__((weak)) void interrupt_timeout_arch(proc_t* owner, uint32_t irq) {
+    (void)owner;
+    (void)irq;
+}
 
 void interrupt_init(void) {
     memset(&_interrupts, 0, sizeof(interrupt_item_t)*SYS_INT_MAX);	
@@ -54,6 +71,13 @@ bool interrupt_registered(uint32_t irq) {
     return get_interrupt(irq) != NULL;
 }
 
+bool interrupt_owned_by(proc_t* owner, uint32_t irq) {
+    if(owner == NULL || owner->info.uuid == 0 || !interrupt_registered(irq))
+        return false;
+    interrupt_item_t* item = get_interrupt(irq);
+    return item->handler.uuid == (int32_t)owner->info.uuid;
+}
+
 /* a registration is live only while the proc that made it is */
 static inline bool interrupt_item_owned(interrupt_item_t* item) {
     return item->handler.uuid > 0 &&
@@ -67,11 +91,8 @@ static interrupt_item_t* interrupt_item_alloc(void) {
         return item;
     for(uint32_t i=0; i<SYS_INT_MAX; i++) {
         item = &_interrupts[i];
-        if(!interrupt_item_owned(item)) {
-            irq_disable_arch(item->irq);
-            memset(item, 0, sizeof(interrupt_item_t));
+        if(!interrupt_item_owned(item))
             return item;
-        }
     }
     return NULL;
 }
@@ -97,27 +118,34 @@ int32_t interrupt_setup(proc_t* cproc, uint32_t interrupt, ewokos_addr_t entry, 
             interrupt_item_owned(item))
         return -1;
 
+    if(entry == 0 && item == NULL)
+        return -1;
+    if(interrupt_setup_arch(owner, interrupt, entry) != 0)
+        return -1;
+
     if(entry == 0) {//unregister interrupt
-        if(item == NULL)
-            return -1;
         /* nobody is left to serve it: a line that stays enabled keeps
          * firing with no handler to quiet the device */
         irq_disable_arch(interrupt);
         memset(item, 0, sizeof(interrupt_item_t));
     }
     else { //register interrupt
-        /* the handler stack has to exist before the first irq arrives:
-         * irq context cannot back out of a delivery it has no stack for */
-        if(!proc_inject_stack_ready(owner, &owner->space->interrupt.stack))
-            return -1;
         if(item == NULL)
             item = interrupt_item_alloc();
         if(item == NULL)
             return -1;
+        /* the handler stack has to exist before the first irq arrives:
+         * irq context cannot back out of a delivery it has no stack for */
+        if(!proc_inject_stack_ready(owner, &owner->space->interrupt.stack))
+            return -1;
+        /* Commit only after validation and stack preparation succeeded. */
+        if(item->irq != 0 && item->irq != interrupt)
+            irq_disable_arch(item->irq);
         item->irq = interrupt;
         item->handler.uuid = owner->info.uuid;
         item->handler.entry = entry;
         item->handler.data = data;
+        item->pending = false;
         irq_enable_core_arch(owner->info.core, interrupt); //TODO
     }
     return 0;
@@ -139,6 +167,40 @@ void interrupt_release(proc_t* proc) {
         irq_disable_arch(item->irq);
         memset(item, 0, sizeof(interrupt_item_t));
     }
+    interrupt_release_arch(proc);
+}
+
+/* Quiesce the device before any pending line can be rearmed. */
+void interrupt_abort_pending(proc_t* owner, uint32_t irq) {
+    interrupt_timeout_arch(owner, irq);
+    if(owner == NULL || owner->info.uuid == 0)
+        return;
+    for(uint32_t i=0; i<SYS_INT_MAX; i++) {
+        interrupt_item_t* item = &_interrupts[i];
+        if(item->handler.uuid == (int32_t)owner->info.uuid)
+            item->pending = false;
+    }
+    if(owner->space != NULL)
+        owner->space->interrupt.pending = 0;
+    for(uint32_t i=0; i<SYS_INT_MAX; i++) {
+        interrupt_item_t* item = &_interrupts[i];
+        if(item->irq != 0 && item->irq != irq &&
+                item->handler.uuid == (int32_t)owner->info.uuid)
+            irq_enable_arch(item->irq);
+    }
+}
+
+/* Start after the completed slot, wrapping once, including that slot last. */
+static interrupt_item_t* interrupt_pending_next(proc_t* owner, uint32_t irq) {
+    interrupt_item_t* current = get_interrupt(irq);
+    uint32_t start = current != NULL ? (uint32_t)(current - _interrupts) : SYS_INT_MAX - 1;
+    for(uint32_t i=1; i<=SYS_INT_MAX; i++) {
+        interrupt_item_t* item = &_interrupts[(start + i) % SYS_INT_MAX];
+        if(item->irq != 0 && item->pending && item->handler.entry != 0 &&
+                item->handler.uuid == (int32_t)owner->info.uuid)
+            return item;
+    }
+    return NULL;
 }
 
 /*
@@ -160,6 +222,10 @@ static int32_t interrupt_send_raw(context_t* ctx, uint32_t interrupt,  interrupt
 
     if(proc->space->interrupt.state != INTR_STATE_IDLE) {
         if(interrupt != IRQ_SOFT) {
+            interrupt_item_t* item = get_interrupt(interrupt);
+            if(item == NULL || item->handler.uuid != (int32_t)proc->info.uuid)
+                return -1;
+            item->pending = true;
             irq_disable_arch(interrupt);
             proc->space->interrupt.pending = 1;
             return 0;
@@ -339,9 +405,6 @@ void interrupt_end(context_t* ctx) {
 
     proc_interrupt_t* intr = &cproc->space->interrupt;
     uint32_t interrupt = intr->interrupt;
-    ewokos_addr_t entry = intr->entry;
-    ewokos_addr_t data = intr->data;
-    uint8_t pending = intr->pending;
 
     intr->state = INTR_STATE_IDLE;
     intr->counter = 0;
@@ -354,7 +417,13 @@ void interrupt_end(context_t* ctx) {
         proc_ready(cproc);
     }
 
-    if(pending != 0 && interrupt != IRQ_SOFT) {
+    interrupt_item_t* next = interrupt_pending_next(cproc, interrupt);
+    if(next != NULL) {
+        uint32_t next_irq = next->irq;
+        interrupt_handler_t handler = next->handler;
+        next->pending = false;
+        if(next_irq != interrupt && interrupt_registered(interrupt))
+            irq_enable_arch(interrupt);
         memcpy(&cproc->ctx, ctx, sizeof(context_t));
 #ifdef ARCH_FPU_STATE_SIZE
         /*
@@ -367,12 +436,12 @@ void interrupt_end(context_t* ctx) {
         arch_fpu_save(cproc->ctx.fpu);
 #endif
         proc_save_state(cproc, &intr->saved_state, &intr->saved_ipc_res);
-        intr->interrupt = interrupt;
-        intr->entry = entry;
-        intr->data = data;
+        intr->interrupt = next_irq;
+        intr->entry = handler.entry;
+        intr->data = handler.data;
         intr->state = INTR_STATE_START;
         intr->counter = 0;
-        intr->pending = 0;
+        intr->pending = interrupt_pending_next(cproc, next_irq) != NULL;
         intr->restore_pending = 0;
         proc_track_interrupt_timeout(cproc);
         proc_switch_multi_core(ctx, cproc, cproc->info.core);
