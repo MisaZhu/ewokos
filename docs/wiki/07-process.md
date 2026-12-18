@@ -397,11 +397,24 @@ Two ordering rules: the handoff must happen **before** `actived = true`
 (otherwise the boot core wakes the next AP onto the shared boot stack
 still in use), and **after** the full kernel VM is active.
 
-arm v7 keeps its existing static per-core stacks (offsetting down from
-the shared slot by core id) and takes the weak default in
-[kernel.c](../../kernel/kernel/src/kernel.c) — no stack swap, just a direct
-call to `cont`, behavior unchanged. riscv rv64 (k3) has joined the runtime
-scheme too; its strong override lives in
+arm v7 has joined the same mechanism too; its strong override lives in
+[v7 system.S](../../kernel/platform/arm/arch/v7/system.S)
+(`ldr sp` + `bx`). All four SMP arches (aarch64/x86/riscv/arm v7) now hand
+off at runtime; the weak default in
+[kernel.c](../../kernel/kernel/src/kernel.c) is just the fallback for
+platforms without an override. v7 needed two board-level adaptations:
+
+- The SVC stack is only one of four banked stacks: IRQ/ABT/UND modes each
+  have their own SP, and exception entry (e.g. `irq_entry` in
+  [interrupt.S](../../kernel/platform/arm/arch/v7/interrupt.S)) uses the
+  matching mode's stack directly, never the SVC stack — so those three
+  stay static per-core and the runtime handoff only covers SVC.
+- Secondaries enter `__entry` with the MMU off: they run early bring-up
+  on the low init-section `_svc_start_stack` buffer and switch to the
+  shared in-image `_ap_boot_stack` only after the MMU is on. The core id
+  read from MPIDR is authoritative, so no resolve hook is needed.
+
+riscv rv64 (k3) also takes the runtime scheme; its strong override lives in
 [rv64 system.S](../../kernel/platform/riscv/arch/rv64/system.S)
 (`ld sp` + `jr`). k3 needed three board-level adaptations:
 

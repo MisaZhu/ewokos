@@ -281,8 +281,9 @@ void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id
      * serialized by the actived wait in the boot loop).  Now that the full
      * kernel VM is active, hand off to this core's kmalloc'd stack BEFORE
      * actived is published, so the next AP can reuse _ap_boot_stack safely.
-     * arm v7 keeps its static per-core stacks: the weak default just calls
-     * straight through on the current stack.
+     * All four SMP arches (aarch64/x86/riscv/arm v7) provide a strong asm
+     * override; the weak default below is the fallback for platforms
+     * without one.
      */
     arch_ap_stack_handoff(cid, slave_kernel_continue);
 }

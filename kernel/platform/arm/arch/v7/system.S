@@ -356,3 +356,18 @@ __smp_unlock:
 	DSB
 	SEV
 	bx lr
+
+#ifdef KERNEL_SMP
+/*
+ * arch_ap_stack_handoff(cid, cont): swap this AP off the shared static
+ * _ap_boot_stack onto its kmalloc'd per-core SVC stack (top published in
+ * _core_svc_stacks by the boot core) and tail-call cont(cid).  Runs after
+ * the full kernel VM is active, so both the table and the stack tops are
+ * mapped high-half addresses.  r0 (cid) is preserved for cont.
+ */
+.global arch_ap_stack_handoff
+arch_ap_stack_handoff:
+	ldr r2, =_core_svc_stacks
+	ldr sp, [r2, r0, lsl #2]
+	bx r1
+#endif

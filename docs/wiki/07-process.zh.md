@@ -338,9 +338,21 @@ x86 同理（`mov rsp` + `jmp`，见 [x64 system.S](../../kernel/platform/x86/ar
 两个关键时序：换栈必须发生在 `actived = true` **之前**（否则主核会唤醒下一个
 AP，踩掉还在用的共享 boot 栈）；换栈必须在完整页表生效**之后**。
 
-arm v7 保留既有的静态每核栈（按核号向下偏移既有栈槽），走
-[kernel.c](../../kernel/kernel/src/kernel.c) 里的 weak 默认实现——不换栈、
-直接调 `cont`，行为不变。riscv rv64（k3）也已接入运行时方案，强覆盖在
+arm v7 也已接入同一机制，强覆盖在
+[v7 system.S](../../kernel/platform/arm/arch/v7/system.S)（`ldr sp` + `bx`）。
+至此四个 SMP 架构（aarch64/x86/riscv/arm v7）全部走运行时换栈，
+[kernel.c](../../kernel/kernel/src/kernel.c) 里的 weak 默认只是无覆盖平台的
+兜底。v7 有两处板级适配：
+
+- SVC 栈只是四条 banked 栈之一：IRQ/ABT/UND 模式各有独立 SP，异常入口
+  （如 [interrupt.S](../../kernel/platform/arm/arch/v7/interrupt.S) 的
+  `irq_entry`）直接用对应模式的栈，不经过 SVC 栈——所以这三组栈保持
+  静态每核一份，运行时换栈只覆盖 SVC；
+- 从核进 `__entry` 时 MMU 是关的，先在低地址 init 段的
+  `_svc_start_stack` 缓冲上跑早期启动，开 MMU 后才切到镜像内的共享
+  `_ap_boot_stack`；核号读 MPIDR 即权威，不需要 resolve 钩子。
+
+riscv rv64（k3）同样走运行时方案，强覆盖在
 [rv64 system.S](../../kernel/platform/riscv/arch/rv64/system.S)（`ld sp` + `jr`）。
 k3 有三处板级适配：
 
