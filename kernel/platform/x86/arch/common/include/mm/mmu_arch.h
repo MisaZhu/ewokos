@@ -43,6 +43,10 @@ typedef page_table_entry_t page_dir_entry_t;
 
 void set_pte_flags(page_table_entry_t* pte, uint32_t pte_attr);
 page_table_entry_t* get_page_table_entry(page_dir_entry_t* vm, ewokos_addr_t virtual_addr);
+/* Without this prototype the callers fall back to an implicit int return and
+ * sign-extend the 32-bit truncation, which turns any physical address at or
+ * above 2GB into a negative CR3 and faults the address-space switch. */
+ewokos_addr_t resolve_phy_address(page_dir_entry_t* vm, ewokos_addr_t virtual_addr);
 void __set_translation_table_base(uint64_t base);
 void __flush_tlb(void);
 
@@ -52,11 +56,11 @@ void __flush_tlb(void);
  * 回收), 内核与全部用户进程通写同一映射; 该 VA 避开内核镜像/页目录/
  * kmalloc/sys_dma/allocable 直连/mmio 等所有运行时映射区间。物理地址
  * 恒为 PC 标准的 0xB8000。 */
-#define X86_VGA_TEXT_VADDR  0xBE000000UL
+#define X86_VGA_TEXT_VADDR  0x801C000000UL
 /* GOP 帧缓冲控制台窗口 (PDPT[2] PD 448 起, 2MB 大页, arch_vm 映射)。
  * 布局约束: PD 0-255=内核 P2V 直映射, 256-287=mmio VA, 272-279=sys_dma VA,
  * 384-447=ramdisk 窗口(128MB), 400=用户态 fb (bsp_fb), 496=VGA 文本 */
-#define X86_FB_VA           0xB8000000UL
+#define X86_FB_VA           0x8016000000UL
 #define X86_VGA_TEXT_PHYS   0xB8000UL
 
 #endif

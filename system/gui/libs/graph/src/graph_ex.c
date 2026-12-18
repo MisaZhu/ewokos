@@ -99,35 +99,71 @@ void graph_draw_dot_pattern(graph_t* g,int x, int y, int w, int h, uint32_t c1, 
         }
 }
 
-void graph_gradation(graph_t* graph, int x, int y, int w, int h, uint32_t c1, uint32_t c2, bool vertical) {
-        int32_t a1 = (c1 >> 24) & 0xff;
-        int32_t a2 = (c2 >> 24) & 0xff;
-        int32_t r1 = (c1 >> 16) & 0xff;
-        int32_t r2 = (c2 >> 16) & 0xff;
-        int32_t g1 = (c1 >> 8) & 0xff;
-        int32_t g2 = (c2 >> 8) & 0xff;
-        int32_t b1 = c1 & 0xff;
-        int32_t b2 = c2 & 0xff;
+static inline uint32_t grad_color(uint32_t c1, uint32_t c2,
+        int32_t i, int32_t total) {
+        int32_t a1 = (c1 >> 24) & 0xff, a2 = (c2 >> 24) & 0xff;
+        int32_t r1 = (c1 >> 16) & 0xff, r2 = (c2 >> 16) & 0xff;
+        int32_t g1 = (c1 >> 8) & 0xff, g2 = (c2 >> 8) & 0xff;
+        int32_t b1 = c1 & 0xff, b2 = c2 & 0xff;
+        int32_t a = a1 + (((a2 - a1) * i) / total);
+        int32_t r = r1 + (((r2 - r1) * i) / total);
+        int32_t g = g1 + (((g2 - g1) * i) / total);
+        int32_t b = b1 + (((b2 - b1) * i) / total);
+        return (uint32_t)((a << 24) | (r << 16) | (g << 8) | b);
+}
 
-        if(!vertical) {
-                        for(int32_t i=1; i<=w; i++) {
-                                int32_t a = a1 + (((a2 - a1) * i ) / w);
-                                int32_t r = r1 + (((r2 - r1) * i ) / w);
-                                int32_t g = g1 + (((g2 - g1) * i ) / w);
-                                int32_t b = b1 + (((b2 - b1) * i ) / w);
-                                uint32_t c = (uint32_t)((a << 24) | (r << 16) | (g << 8) | b);
-                                graph_line(graph, x+i-1, y, x+i-1, y+h-1, c);
-                        }
+static void grad_fill_rows_cpu(graph_t* g, int32_t x, int32_t y, int32_t w,
+        int32_t h, uint32_t c1, uint32_t c2, int32_t y0, int32_t h0) {
+        for(int32_t yy = y; yy < y + h; yy++) {
+                uint32_t c = grad_color(c1, c2, (yy - y0) + 1, h0);
+                uint32_t* row = g->buffer + (int64_t)yy * g->w + x;
+                for(int32_t xx = 0; xx < w; xx++)
+                        row[xx] = c;
         }
-        else {
-                        for(int32_t i=1; i<=h; i++) {
-                                int32_t a = a1 + (((a2 - a1) * i ) / h);
-                                int32_t r = r1 + (((r2 - r1) * i ) / h);
-                                int32_t g = g1 + (((g2 - g1) * i ) / h);
-                                int32_t b = b1 + (((b2 - b1) * i ) / h);
-                                uint32_t c = (uint32_t)((a << 24) | (r << 16) | (g << 8) | b);
-                                graph_line(graph, x, y+i-1, x+w-1, y+i-1, c);
+}
+
+void graph_gradation(graph_t* graph, int x, int y, int w, int h, uint32_t c1, uint32_t c2, bool vertical) {
+        if(graph == NULL || graph->buffer == NULL || w <= 0 || h <= 0)
+                return;
+        int32_t x0 = x, y0 = y, w0 = w, h0 = h;
+        grect_t r = {x, y, w, h};
+        if(!graph_insect(graph, &r))
+                return;
+        if(graph->clip.w > 0 && graph->clip.h > 0) {
+                if(!grect_insect(&graph->clip, &r))
+                        return;
+        }
+        x = r.x; y = r.y; w = r.w; h = r.h;
+
+        if(vertical) {
+                /* Large GPU canvases are NOCACHE: a CPU pass over 4K is
+                 * ~1.2s.  Emit the gradient as a few full-width GPU fills
+                 * instead; 64 bands across 2160 rows is sub-1-level color
+                 * steps and a few ms of DMA. */
+                if(graph_g2d_avaliable(graph) == 0 &&
+                        (int64_t)w0 * (int64_t)h0 >= 262144 &&
+                        graph->clip.w == 0 && graph->clip.h == 0) {
+                        const int32_t bands = 64;
+                        for(int32_t b = 0; b < bands; b++) {
+                                int32_t by0 = y0 + (int32_t)(((int64_t)h0 * b) / bands);
+                                int32_t by1 = y0 + (int32_t)(((int64_t)h0 * (b + 1)) / bands);
+                                if(by1 <= by0)
+                                        continue;
+                                int32_t mid = (by0 + by1) / 2;
+                                uint32_t c = grad_color(c1, c2, (mid - y0) + 1, h0);
+                                if(graph_fill_g2d(graph, x0, by0, w0, by1 - by0, c) != 0)
+                                        grad_fill_rows_cpu(graph, x, by0, w, by1 - by0,
+                                                c1, c2, y0, h0);
                         }
+                        return;
+                }
+                grad_fill_rows_cpu(graph, x, y, w, h, c1, c2, y0, h0);
+                return;
+        }
+        for(int32_t xx = x; xx < x + w; xx++) {
+                uint32_t c = grad_color(c1, c2, (xx - x0) + 1, w0);
+                for(int32_t yy = y; yy < y + h; yy++)
+                        graph->buffer[(int64_t)yy * graph->w + xx] = c;
         }
 }
 

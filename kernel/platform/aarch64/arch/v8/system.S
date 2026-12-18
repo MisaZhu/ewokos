@@ -179,6 +179,22 @@ __set_translation_table_base:
 	isb
 	ret
 
+#ifdef KERNEL_SMP
+/*
+ * void arch_ap_stack_handoff(uint32_t cid, void (*cont)(uint32_t)) - noreturn.
+ * Strong override of the weak default in kernel.c: switch this AP from the
+ * shared static _ap_boot_stack to its runtime per-core SVC stack (published
+ * by the boot core in _core_svc_stacks) and tail-call cont(cid).  Called only
+ * with the full kernel VM active, so the kmalloc'd stack is mapped.
+ */
+.global arch_ap_stack_handoff
+arch_ap_stack_handoff:
+	ldr x2, =_core_svc_stacks
+	ldr x2, [x2, x0, lsl #3]
+	mov sp, x2
+	br x1
+#endif
+
 /*
  * void __set_translation_table_base_asid(uint64_t base, uint64_t asid)
  * TCR.A1=0: the ASID lives in TTBR0[63:48]. Switching only the base+ASID

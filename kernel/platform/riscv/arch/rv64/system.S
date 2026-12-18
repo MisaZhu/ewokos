@@ -88,3 +88,21 @@ __smp_lock:
 __smp_unlock:
 	amoswap.w.rl zero, zero, (a0)
 	ret
+
+#ifdef KERNEL_SMP
+/*
+ * void arch_ap_stack_handoff(uint32_t cid, void (*cont)(uint32_t)) - noreturn.
+ * Strong override of the weak default in kernel.c: switch this AP from the
+ * shared static _ap_boot_stack to its runtime per-core SVC stack (published
+ * by the boot core in _core_svc_stacks) and tail-call cont(cid).  Called only
+ * with the full kernel VM active, so the kmalloc'd stack is mapped.  a0/a1
+ * are the RISC-V argument registers; jr keeps a0 = cid for cont.
+ */
+.global arch_ap_stack_handoff
+arch_ap_stack_handoff:
+	lla     t0, _core_svc_stacks
+	slli    t1, a0, 3
+	add     t0, t0, t1
+	ld      sp, 0(t0)
+	jr      a1
+#endif

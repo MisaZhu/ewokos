@@ -25,6 +25,16 @@ else
 OPTM = -O2
 endif
 
+# Single source of truth for the core-count ceiling: MAX_CORE_NUM in
+# sysinfo.h. C code reaches it as CPU_MAX_CORES (kernel/core.h aliases it);
+# the assembler cannot include that C header. .S files are compiled with
+# $(CC) $(CFLAGS) (common_objs.mk KERNEL_OBJ_RULE_S), so feed the same value
+# through CFLAGS -D. system.S sizes the per-core TSS / IRQ stacks from it;
+# the per-core AP SVC stacks are kmalloc'd at runtime (kernel.c
+# _core_svc_stacks), so the linker no longer needs a core-count defsym.
+KERNEL_MAX_CORES := $(shell grep -m1 'define MAX_CORE_NUM' $(SRC_DIR)/kernel/include/sysinfo.h | awk '{print $$3}')
+CFLAGS += -DMAX_CORE_NUM=$(KERNEL_MAX_CORES)
+
 ASFLAGS = $(OPTM) -I. -I $(SRC_DIR)/include -I $(ARCH_DIR)/common/include -I $(ARCH_DIR)/common/include/mm -I $(ARCH_DIR)/$(ARCH_VER) $(ARCH_CFLAGS)
 
 ifeq ($(SMP),yes)

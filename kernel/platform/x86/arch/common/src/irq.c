@@ -58,8 +58,18 @@ void handle_trap(uint64_t vector, uint64_t err, context_t* ctx) {
     ctx->err_code = err;
     ctx->lr = ctx->pc;
 
-    if ((vector >= 0x20 && vector < 0x30) || vector == X86_VECTOR_IPI) {
+    if ((vector >= 0x20 && vector < 0x30) ||
+            (vector >= X86_VECTOR_MSI_BASE && vector < X86_VECTOR_MSI_TOP) ||
+            vector == X86_VECTOR_IPI) {
         irq_handler(ctx);
+        return;
+    }
+
+    if (vector == X86_VECTOR_TLB) {
+        /* Remote TLB invalidation: flush, EOI and ack without touching the
+         * scheduler or any lock, so it can land on a core that is spinning
+         * on a spinlock (x86 __smp_lock does not mask interrupts). */
+        x86_tlb_shootdown_ack();
         return;
     }
 

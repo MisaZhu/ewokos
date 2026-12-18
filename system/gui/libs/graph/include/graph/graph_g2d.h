@@ -35,6 +35,10 @@ void  graph_g2d_blur_stats(uint32_t* gpu, uint32_t* fb_notsup,
    calling process to retain buffers and prevent CPU/GPU races until reboot. */
 int   graph_fill_g2d(graph_t* g, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color);
 
+/* GPU raw clean/clear: overwrite rect pixels with color verbatim (including
+   alpha 0 / translucent), no blending. G2D_OK when the device did it. */
+int   graph_clean_g2d(graph_t* g, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color);
+
 /* filled-triangle offload: G2D_OK when the device rasterized it, any
    non-zero means "not done" and the caller runs its arch/cpu pass. a
    partial g->clip is declined (the device clips only to the canvas), and

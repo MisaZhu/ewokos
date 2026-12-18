@@ -10,13 +10,14 @@ the main flow only says what to do.
 - The machine directory is `hardwares/nvidia/orin.nano`. **The `machines/nvidia/orin.nano` paths in
   the README, `autoboot.py` and `docs/*.md` do not exist in the current tree** (the submodule was
   renamed), so copying them fails.
-- Differences from the Q8B guide: the Orin GPU kernels are a **cubin compiled offline with nvcc**
-  (there is no on-board shader compiler), the GPU is owned by the resident **`gpud`** daemon, and
-  **the current tree does not enable the SD rootfs by default** — see chapter 3.
-  The in-house compiler kudacc (wiki ch. 31) aims to remove the nvcc dependency; its GA10B,
-  raspi5 and Adreno 690 targets are all board-verified (GA10B bit-exact against an nvcc
-  reference), but the compute path still consumes nvcc-produced cubins, so this guide still
-  compiles with nvcc.
+- Unlike the Q8B setup, Orin uses GPU kernels compiled offline into a **cubin**. The resident **`gpud`** daemon
+  owns the GPU, and **the current tree does not enable the SD rootfs by default** — see chapter 3.
+- The main walkthrough still uses nvcc-built cubins. The in-house compiler kudacc (wiki ch. 31) aims to remove
+  that dependency and has been tested on GA10B, raspi5 and Adreno 690. On GA10B, the 1000-token outputs for
+  Llama, Qwen and Gemma matched nvcc byte for byte. See [§8.128, three-model comparison](#orin-kudacc-nvcc).
+  In the [optimized ABBA runs (§8.129)](#orin-kudacc-decode-abba), Gemma and Qwen decoded 4.33% and 1.34%
+  faster than the fixed nvcc image, respectively. Prefill remained slower. Matching text does not establish
+  numerical parity for every operator (see §8.125).
 - This document is written in the order "enable the SD rootfs first, then flash the card". **Every
   step that has not been verified on the board in the current tree is marked 【待验证】/to be
   verified**; what is verified is listed item by item in chapter 8.
@@ -7963,6 +7964,204 @@ construction, and has not been located.
 
 **Kept**: the `nv_lea` encoder, the `s2class` entry, the emulator support and `test_lea.c`. The fold
 pass and `lea_touch` are deleted; a rebuild reproduces the pre-fold baseline md5.
+
+### 8.125 Orin Nano: compact parameters and SASS scheduling in production (2026-12-18)
+
+**Llama performance baseline: compact318** (see §8.126 for the Qwen fix). All runs used the same GA10B boot, inference executable and NVMe `llama.gguf`, with profiling off.
+The arguments were `--gen /nvme/models/llama.gguf --prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos`;
+only `--cubin` changed. A = safe228, B = compact318, N = nvcc. Each cell shows **decode ms / tok/s** in run order.
+
+| Batch | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 |
+|---|---|---|---|---|---|
+| 1 | A 11080 / 90.16 | B 10955 / 91.19 | N 10743 / 92.99 | B 11056 / 90.36 | A 11083 / 90.14 |
+| 2 | B 11066 / 90.28 | A 11074 / 90.21 | N 10744 / 92.98 | A 11079 / 90.17 | B 10952 / 91.22 |
+
+| Build | Runs | Mean prefill ms | Mean decode ms | Mean tok/s | Raw cubin MD5 (unpadded) |
+|---|---:|---:|---:|---:|---|
+| safe228 | 4 | 171 | 11079 | 90.1700 | `a90ad67398207be56537cf1afbca7a36` |
+| compact318 | 4 | 170 | 11007.25 | 90.7625 | `669f56eea0ba9ffee97cd1276a082c1b` |
+| nvcc | 2 | 140.5 | 10743.5 | 92.9850 | `210480756aea753cc0e0aff9219629ff` |
+
+B averaged 90.775 and 90.750 tok/s in the two batches, above A's 90.150 and 90.190 respectively.
+Overall B gained **0.66%** and saved 71.75 ms per 1000 tokens. It reached **97.61%** of nvcc throughput,
+with 263.75 ms still to close. B's four runs clustered near 90.3 and 91.2 tok/s; the peak is not sustained
+throughput. The comparison measures the combined change, not the contribution of each optimization.
+
+- **Addressing and issue:** `IMAD.WIDE.U32` already reads the full 64-bit CB0 addend. Adding the high word again
+  breaks addresses above 4 GiB. Drop that addition and use six cycles only for matching, adjacent `LDG.E`
+  consumers of the same address. Keep 13 for stores and atomics. Moving independent shifts preserves the wait.
+- **Predicates and control flow:** Remove dead masks using control-flow liveness, keep predicates in P0/P2 for
+  `SEL` in 101 regions and relocate branches after compaction. Independent `FSETP`s issue at cycles 0 and 6;
+  the first `SEL` issues no earlier than cycle 19, preserving the 13-cycle predicate dependency.
+- **Launch parameters:** 72 kernels use `param_base=0x40` and 288-byte CB0. Relocate 3404 wide multiply-adds
+  and 22 `MOV`s in linked pointer order, leaving `0x118..0x11f` zero. The 11 kernels needing NULL bindings
+  keep base zero and all slots in a 640-byte bank.
+- **Static vs measured:** With the fixed Tensor input (MD5 `b7576b0fed4feec42a2cb09fea585ee7`), the 83 kernels
+  went from 113865 to 107536 instructions and from 612677 to 570928 summed delay cycles (−6.81%).
+  This static count does not measure throughput.
+
+**Correctness and artifact identity:** Host emulation matched live-out registers and P0 bit for bit across
+206848 inputs in 101 regions, with 48 additional guard cases. Full board opseq: **97 OK / 7 FAIL / 28 SKIP**.
+All 125 diagnostics matched the baseline, including seven existing failures. The three vocabulary kernels
+matched bit for bit and six dialog turns reported `text same`. All ten runs had 11 prompt tokens, 1000 generated
+tokens and `finish=length`, with 4250 identical output bytes (SHA-256
+`ff87d6da59bb7158529f30aabe49af3441b10d70e6c4124bab158286bb78a37e`). All `83×4 + 83×4 + 87×2 = 838`
+loaded kernel `.text` lengths and FNV-1a hashes matched the corresponding host ELF sections.
+
+**Reproduction:** `make -C projects/kudacc check-ops` passed all 39 coverage checks and kcaps. Its default
+build validates 63 NV kernels. To reproduce the table, separately compile the fixed Tensor input above with
+`kudacc-nv`. The 83-kernel rebuild was 1796320 bytes, byte-identical to the board-tested cubin. Host tests
+also covered the `control-flow`, `imma` and `ssbo` targets of `Makefile.host`.
+
+### 8.126 Orin Nano: Qwen3-4B NULL pointer fix (2026-12-18)
+
+compact318 produced 1000 consecutive `!` characters on Qwen3-4B. The frontend uses `u_null_mask` for pointer tests,
+but the NV backend always read zero. Qwen normalizes Q/K before rotation, so the fused QKV kernel must skip rotation
+when `cs=NULL`. Without a frequency table, `rope_qk` must skip division. Neither correction alone matched nvcc in a
+16-token test; applying both did. **qmask319** reconstructs the mask from full 64-bit addresses in linked slot order,
+without changing the engine or disabling fusion. Pointer tests reserve one SSBO slot, allowing 15 pointers instead of 16.
+
+Same boot, profiling off, `--prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos`. Only the cubin changed, in run order:
+
+| Qwen3-4B | prefill ms | decode ms | tok/s |
+|---|---:|---:|---:|
+| nvcc | 221 | 36747 | 27.19 |
+| qmask319 | 315 | 40015 | 24.97 |
+| qmask319 | 316 | 39704 | 25.16 |
+| nvcc | 222 | 36771 | 27.17 |
+
+All four outputs matched byte for byte: 4260 bytes, SHA-256 `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c`.
+Mean throughput was **25.065 vs 27.180 tok/s (92.22%)**. One Llama-3.2-1B run per backend also matched on all 4250 bytes
+with non-NULL `cs` (91.27 vs 92.93 tok/s).
+
+The fixed Tensor input from §8.125 reproduced the board-tested 1797984-byte cubin (MD5 `137070e49b200d26285b070394f6090e`).
+Only the 11 kernels with pointer tests changed `.text`. All eight host cases in `make -C projects/kudacc test-nv-null`
+passed; the previous backend failed with both pointers NULL. A separate graph replay fix preserves the launch state and NULL
+bindings. All 11 passed host graph template tests; the board runs used the original batch driver, not the new graph code.
+
+### 8.127 Orin Nano: Gemma-4-E4B-It output and loading (2026-12-18)
+
+**Incorrect output.** The first sampled mismatch between qmask319 and nvcc was layer 0 GELU, not its gate input.
+For `abs(x) >= 9.010914f`, `tanhf` must select 1 before restoring the sign. The old `SEL` put the immediate in
+`src0`, which cannot encode it, selecting the magnitude in R0 instead. **tanh320** swaps the operands and inverts
+the predicate: `SEL R1, R1, 0x3f800000, !P0`. The host saturation test failed before the fix and now passes.
+All 66 sampled tensor fingerprints from the first prefill batch on the board matched nvcc. With the fixed Tensor
+input from §8.125, only seven instructions across three of 83 kernels changed: `gelu`, `gelu_mul` and
+`attention_decode_gqa_sc`. The cubin is 1797984 bytes, MD5 `4b731e9dfd033eab8cb5f7a5c624956a`.
+
+**Repeated loads.** The per-layer token embedding (PLE) in `gemma-4-E4B-it-Q4_K_M.gguf` occupies 1848 MiB.
+The engine now reads just the requested 7392-byte Q5_K rows, uploads them in one batch and uses the same GPU
+dequantizer. With only this change, one load of the main embedding took 457.885 seconds from `read ok` to
+`dev ok` before inference resumed unaided. The log did not isolate the slow call. The engine now reserves the
+360 MiB Q4_K device buffer first, then reads, repacks and uploads 4096 rows at a time. Host staging for this
+table fell from 720 to 11.25 MiB. All bytes matched a full-table repack. Device residency is 665 tensors, 2.83 GiB.
+
+Same boot, same executable (MD5 `c8f098ce0a9195fd0fae2ffc878a1935`) and flags from §8.126, profiling off. Only the
+cubin changed. Embedding time is the serial interval from `load token_embd.weight` to `dev ok token_embd.weight`,
+not part of decode.
+
+| Gemma-4-E4B-It | Embedding ms | Prefill ms | Decode ms | tok/s |
+|---|---:|---:|---:|---:|
+| nvcc | 661 | 411 | 58136 | 17.18 |
+| tanh320 | 660 | 522 | 85193 | 11.73 |
+| tanh320 | 658 | 522 | 85307 | 11.71 |
+| nvcc | 658 | 410 | 58148 | 17.18 |
+
+All four runs used 10 prompt tokens and generated 1000 tokens. All 3938 bytes matched, SHA-256 `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3`.
+Mean throughput was **11.72 vs 17.18 tok/s (68.22%)**. Both backends repeated end markers after the natural end of
+the reply because `--ignore-eos` forces generation to continue.
+
+<a id="orin-kudacc-nvcc"></a>
+
+### 8.128 Orin Nano: kudacc vs nvcc on three models (2026-12-18)
+
+All runs used the executable from §8.127 with profiling off and `--prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos`.
+Only the cubin changed within each model: A = nvcc (87 kernels), B = kudacc tanh320 (83 kernels). Llama and Qwen
+ran once per backend in AB order. Gemma uses the four ABBA runs from §8.127. Throughput is `999 / decode seconds`,
+excluding loading and prefill. Repeated measurements use the arithmetic mean of the per-run rates.
+
+| Model | Order | kudacc tok/s | nvcc tok/s | Relative to nvcc | Matching output bytes |
+|---|---|---:|---:|---:|---:|
+| Llama-3.2-1B-Instruct | AB | 91.25 | 92.79 | 98.34% | 4250 |
+| Qwen3-4B-Instruct-2507 | AB | 25.02 | 27.18 | 92.05% | 4260 |
+| Gemma-4-E4B-It | ABBA | 11.72 | 17.18 | 68.22% | 3938 |
+
+All eight runs reported `finish=length`. After removing interleaved GPU driver messages, the generated text matched
+nvcc byte for byte for each model. Gemma had the largest throughput gap, averaging 27.108 seconds more decode time per run.
+
+Only Gemma uses the tiled upload. The first Qwen run paused for 141.847 seconds between `read ok` and `dev ok`
+for the main embedding, then resumed unaided. This was before inference and outside the throughput measurement;
+the log does not establish a compiler cause. Both Llama runs reserved and released 215470080 contiguous bytes of
+physical memory before startup.
+
+<a id="orin-kudacc-decode-abba"></a>
+
+### 8.129 Orin Nano: Gemma and Qwen decode after kernel optimization (2026-12-19)
+
+**What changed.** Gemma's large attention heads use aligned vector loads and accumulate eight value rows at a time.
+Qwen uses a four-head GQA path for head dimension 128. Both models reuse inputs in the 2560-column fused RMSNorm
+kernels. The packed Q4_K path reads activations once per warp and packs them with shuffles. The GA10B backend
+batches independent loads and exponentials and encodes shuffle distances directly, including distance 3.
+`q4k_gemvr` now uses 64 instead of 80 registers per thread and 33920 instead of 35072 bytes of shared memory per block.
+
+**Protocol.** Unlike §8.128, **A = optimized kudacc** and **B = the fixed nvcc reference**. For each model, run
+A → B → B → A on the same board with the §8.127 executable (MD5 `c8f098ce0a9195fd0fae2ffc878a1935`),
+`pipeline=1`, `prof=0` and `--prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos`. Only the cubin changes.
+This compares two deployed images, not two compilers rebuilding the same optimized source. Llama was not rerun.
+
+| Image | Kernels | Bytes | MD5 |
+|---|---:|---:|---|
+| A · kudacc (`KUDACC_DIV_SHFL=1 KUDACC_TENSOR=1`) | 83 | 1826912 | `56588020d35d2092bf7f61cbf16386f1` |
+| B · nvcc | 87 | 2098848 | `210480756aea753cc0e0aff9219629ff` |
+
+**Rebuild A.** With `projects` at `eb02e1a6` and `hardwares` at `dbda0781`, run from the repository root:
+
+```sh
+make -C projects/kudacc ewokos="$PWD" bin/kudacc bin/kudacc-nv
+KUDACC_DIV_SHFL=1 KUDACC_TENSOR=1 projects/kudacc/bin/kudacc -cubin \
+  --expect projects/kuda/scripts/ops_all.tensor.kernels \
+  -o orin-abba.cubin projects/kuda/scripts/ops_all.cu
+```
+
+Pass the rebuilt image to `llm` with `--cubin <board-path>/orin-abba.cubin`. For B, use the fixed reference
+identified by MD5 above, not the repository's prebuilt `ops.cubin`. The standalone A image matched the NV payload
+of the Tensor dual-GPU build byte for byte. Compared with tanh320 (§8.128), 75 of 83 kernels retained the same
+code size and fingerprint. The eight changes were four GQA, two fused RMSNorm and two packed Q4_K kernels.
+The ledger still flags five kernels for numerical differences; matching text does not prove parity for every operator.
+
+Prefill produces the first token. Pool the remaining 999 tokens per run across the two runs for each image:
+`tok/s = 1998000 / (decode_ms_1 + decode_ms_2)`. The gain is `100 × (sum_B_ms / sum_A_ms − 1)` using decode
+only, not rounded per-run rates. Inference time below is prefill plus decode, excluding startup and model loading.
+
+**Gemma-4-E4B-It** (`gemma-4-E4B-it-Q4_K_M.gguf`, 10 prompt tokens). Decode reached **17.93 vs 17.19 tok/s
+(+4.33%)**. Mean prefill was slower (485.5 vs 410.5 ms), but mean inference time fell from 58537 to 56199.5 ms.
+
+| Run | Image | Prefill ms | Decode ms | Displayed tok/s |
+|---|---|---:|---:|---:|
+| 1 | A · kudacc | 485 | 55687 | 17.94 |
+| 2 | B · nvcc | 410 | 58130 | 17.19 |
+| 3 | B · nvcc | 411 | 58123 | 17.19 |
+| 4 | A · kudacc | 486 | 55741 | 17.92 |
+
+All four runs produced identical text after removing interleaved driver messages: 3938 bytes,
+SHA-256 `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3`.
+
+**Qwen3-4B-Instruct-2507** (`qwen.gguf`, 9 prompt tokens). Decode reached **27.55 vs 27.18 tok/s (+1.34%)**.
+Mean prefill was slower (310.5 vs 221 ms), but mean inference time fell from 36972.5 to 36575 ms.
+
+| Run | Image | Prefill ms | Decode ms | Displayed tok/s |
+|---|---|---:|---:|---:|
+| 1 | A · kudacc | 310 | 36262 | 27.55 |
+| 2 | B · nvcc | 221 | 36757 | 27.18 |
+| 3 | B · nvcc | 221 | 36746 | 27.19 |
+| 4 | A · kudacc | 311 | 36267 | 27.55 |
+
+All four runs produced identical text after removing interleaved driver messages: 4260 bytes,
+SHA-256 `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c`.
+In run 3 the last loader message was `read ok token_embd.weight` at both 20 and 350 seconds. Loading resumed
+without intervention before prefill. The pause is outside both timing windows and the run is included.
+
+All eight runs ended with `finish=length`. For each model, even the slower kudacc decode beat the faster nvcc decode.
 
 ## 9. Troubleshooting
 

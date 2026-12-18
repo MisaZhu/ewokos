@@ -1,4 +1,5 @@
 #include <kernel/kernel.h>
+#include <kernel/proc.h>
 #include <mm/kmalloc.h>
 #include <mm/mmudef.h>
 #include <kernel/core.h>
@@ -51,18 +52,10 @@ static void load_kernel_config_file() {
     if(v[0] != 0)
         _kernel_config.timer_freq = atoi(v);
 
-    v = sconf_get(sconf, "max_proc_num");
-    if(v[0] != 0)
-        _kernel_config.max_proc_num = atoi(v);
-    
-
+    /* Single capacity knob: max_task_num (the pid/task-table ceiling). */
     v = sconf_get(sconf, "max_task_num");
     if(v[0] != 0)
         _kernel_config.max_task_num = atoi(v);
-
-    v = sconf_get(sconf, "max_task_per_proc");
-    if(v[0] != 0)
-        _kernel_config.max_task_per_proc = atoi(v);
 
     v = sconf_get(sconf, "uart_baud");
     if(v[0] != 0)
@@ -86,17 +79,15 @@ void load_kernel_config(void) {
     if(_kernel_config.timer_freq < 256)
         _kernel_config.timer_freq = 256;
 
-    if(_kernel_config.max_proc_num > MAX_PROC_NUM)
-        _kernel_config.max_proc_num = MAX_PROC_NUM;
-
-    if(_kernel_config.max_proc_num < MAX_PROC_NUM_DEF)
-        _kernel_config.max_proc_num = MAX_PROC_NUM_DEF;
-
-    if(_kernel_config.max_task_num < _kernel_config.max_proc_num*4)
-        _kernel_config.max_task_num = _kernel_config.max_proc_num*4;
-
-    if(_kernel_config.max_task_per_proc < MAX_TASK_PER_PROC_DEF)
-        _kernel_config.max_task_per_proc = MAX_TASK_PER_PROC_DEF;
+    /* pids are indexes into vsyscall_info_t.proc_info[] (backed for exactly
+       max_task_num entries at boot); tasks
+       past that limit are invisible to libc proc_getpid()/proc_get_uuid(),
+       which makes vfsd treat fresh fork children as already dead and drop
+       their fd tables (sshd then cannot dup() its socket). */
+    if(_kernel_config.max_task_num < MIN_TASK_NUM)
+        _kernel_config.max_task_num = MIN_TASK_NUM;
+    if(_kernel_config.max_task_num > MAX_TASK_NUM)
+        _kernel_config.max_task_num = MAX_TASK_NUM;
 
     if(_kernel_config.uart_baud == 0)
         _kernel_config.uart_baud = 115200;

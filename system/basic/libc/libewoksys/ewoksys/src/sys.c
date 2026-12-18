@@ -23,6 +23,24 @@ int sys_get_sys_info(sys_info_t* info) {
     return 0;
 }
 
+uint32_t sys_get_max_task_num(void) {
+    /* Cached after the first query; the race is benign (idempotent store).
+       Query-failure fallback is the fixed ABI ceiling (4096 = the kernel's
+       MAX_TASK_NUM, <kernel/kernel.h>); proc_info[] is a flexible array,
+       so sizeof cannot derive it. The fallback must be the ceiling, not a
+       guess: undershooting it would make live high pids look invalid to
+       vfsd/core and drop their fd tables. */
+    static uint32_t cached = 0;
+    if(cached == 0) {
+        sys_info_t info;
+        if(sys_get_sys_info(&info) == 0 && info.max_task_num != 0)
+            cached = info.max_task_num;
+        else
+            cached = 4096;
+    }
+    return cached;
+}
+
 int sys_cache_sync(void* vaddr, unsigned int size) {
     if(vaddr == NULL || size == 0)
         return -1;

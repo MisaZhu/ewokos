@@ -3,6 +3,7 @@
 #include <kprintf.h>
 #include <kernel/system.h>
 #include <kernel/core.h>
+#include <mm/kalloc.h>
 #include <stddef.h>
 
 int32_t schedule(context_t* ctx) {

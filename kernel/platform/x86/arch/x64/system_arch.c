@@ -34,10 +34,19 @@ void invalidate_icache_all(void) {
 #endif
 }
 
+/* Weak no-ops: a board that has not wired up cross-core invalidation keeps
+ * the historical local-only behaviour instead of failing to link. */
+__attribute__((weak)) void x86_tlb_shootdown(void) {
+}
+
+__attribute__((weak)) void x86_tlb_shootdown_ack(void) {
+}
+
 void flush_tlb(void) {
-    /* Coherent WB memory + CR3 reload (a full non-global TLB invalidation)
-     * needs no WBINVD / whole-cache sweep, SMP or UP alike. */
+    /* Coherent WB memory needs no WBINVD / whole-cache sweep, but a CR3
+     * reload is local to this core: the other cores must invalidate too. */
     __flush_tlb();
+    x86_tlb_shootdown();
 }
 
 void flush_tlb_nosweep(void) {
@@ -62,7 +71,18 @@ int arch_cache_op(const void* start, uint32_t size, uint32_t op) {
 }
 
 void flush_tlb_addr(ewokos_addr_t addr) {
+    /* Local only: this is called per page inside mapping loops (shm segment
+     * setup), where a cross-core IPI per page would be a storm.  Those are
+     * fresh mappings no other core has cached; invalidating an *existing*
+     * range goes through flush_tlb_range()/flush_tlb(), which do shoot down. */
     __asm__ volatile("invlpg (%0)" :: "r"(addr) : "memory");
+}
+
+void flush_tlb_range(ewokos_addr_t start, uint32_t pages) {
+    for (uint32_t i = 0; i < pages; i++, start += PAGE_SIZE) {
+        __asm__ volatile("invlpg (%0)" :: "r"(start) : "memory");
+    }
+    x86_tlb_shootdown();
 }
 
 void set_translation_table_base(ewokos_addr_t tlb_base) {

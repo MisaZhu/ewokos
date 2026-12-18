@@ -40,7 +40,8 @@ enum {
 	G2D_CAP_ROTATE,
 	G2D_CAP_SCALE_TO,
 	G2D_CAP_GAUSSIAN_BLUR,
-	G2D_CAP_FILL_TRIANGLE
+	G2D_CAP_FILL_TRIANGLE,
+	G2D_CAP_CLEAN
 };
 
 static uint32_t _g2d_unsupported = 0;
@@ -141,6 +142,18 @@ static g2d_canvas_t g2d_graph_canvas(const graph_t* g) {
 	return g2d_canvas(g->shm_id,
 			(uint32_t)g->w * (uint32_t)g->h * sizeof(uint32_t),
 			(uint32_t)g->w, (uint32_t)g->h);
+}
+
+int graph_clean_g2d(graph_t* g, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
+	g2d_clean_req_t req;
+
+	if(!g2d_op_supported(G2D_CAP_CLEAN))
+		return G2D_ERR_NOT_SUPPORTED;
+	if(!g2d_check_graph(g, w, h))
+		return g2d_reject(g, NULL, w, h);
+	g2d_clean_req_init(&req, g2d_graph_canvas(g),
+			g2d_rect(x, y, w, h), color);
+	return g2d_op_result(G2D_CAP_CLEAN, g2d_clean_rect(&req));
 }
 
 int graph_fill_g2d(graph_t* g, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {

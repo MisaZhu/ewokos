@@ -514,6 +514,7 @@ void data_abort_handler(context_t* ctx, ewokos_addr_t addr_fault, uint32_t statu
         printf("_kernel, data abort in KERNEL mode!! (core %d) at: 0x%llX status: 0x%X - kernel bug\n",
             core, (unsigned long long)addr_fault, status);
         dump_ctx(ctx);
+        kout_abort_release();
         halt();
     }
     //kprintf("handle data abort: %d, 0x%x, 0x%x\n", cproc->info.pid, status, addr_fault);

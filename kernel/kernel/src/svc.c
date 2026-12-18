@@ -35,6 +35,13 @@ __attribute__((weak)) ewokos_addr_t platform_control_arch(ewokos_addr_t op,
     (void)op; (void)arg; (void)size;
     return (ewokos_addr_t)-1;
 }
+
+__attribute__((weak)) bool platform_user_mem_window_ok(ewokos_addr_t address,
+        ewokos_addr_t bytes) {
+    (void)address; (void)bytes;
+    return true;
+}
+
 #ifdef KERNEL_SMP
 static int32_t _svc_stat_spin = 0;
 #endif
@@ -353,23 +360,35 @@ static int32_t sys_proc_get_cmd(int32_t pid, char* cmd, int32_t sz) {
 static int32_t	sys_get_sys_info(sys_info_t* info, ewokos_addr_t size) {
     /*
      * Legacy ABI: before the size argument existed, callers used
-     * syscall1(SYS_GET_SYS_INFO, &info), which passes 0 in arg1.  Treat 0 as
-     * "the original sys_info_t" so binaries built against the old header (and
-     * machine BSPs still using the raw syscall) keep working.  A non-zero
-     * size must still match exactly, so a mismatched caller can neither leave
-     * fields stale nor make the kernel write past its buffer.
+     * syscall1(SYS_GET_SYS_INFO, &info), which passes 0 in arg1. Treat 0 as
+     * "the kernel's own sys_info_t" so binaries built against the old header
+     * (and machine BSPs still using the raw syscall) keep working.
+     *
+     * A non-zero size is the caller's own buffer size: the kernel writes
+     * min(caller, kernel) and leaves the rest of the caller's buffer alone, so
+     * a caller that only needs the leading fields - or was built against an
+     * older, smaller layout - is served instead of rejected. sys_info_t itself
+     * is a fixed SYS_INFO_SIZE (see sysinfo.h), so the field offsets a caller
+     * reads never move with the board's core cap.
      */
+    if(info == NULL)
+        return -1;
     if(size == 0)
         size = sizeof(sys_info_t);
-    if(info == NULL || size != sizeof(sys_info_t))
+    ewokos_addr_t n = (size < sizeof(sys_info_t)) ? size : sizeof(sys_info_t);
+    if(!user_write_ok(get_current_proc(), (ewokos_addr_t)info, n))
         return -1;
-    if(!user_write_ok(get_current_proc(), (ewokos_addr_t)info, size))
-        return -1;
-    memcpy(info, &_sys_info, size);
-    info->max_proc_num = _kernel_config.max_proc_num;
-    info->max_task_num = _kernel_config.max_task_num;
-    info->max_task_per_proc = _kernel_config.max_task_per_proc;
-    proc_get_core_runtime_stats(info->core_procs, info->core_idles, info->core_kernels, _sys_info.cores);
+    memcpy(info, &_sys_info, n);
+
+    /* Refreshed after the copy - only the fields the caller actually asked for. */
+    if(n >= offsetof(sys_info_t, max_task_num) + sizeof(uint32_t))
+        info->max_task_num = _kernel_config.max_task_num;
+    if(n >= offsetof(sys_info_t, core_kernels) + sizeof(uint32_t) * SYS_INFO_MAX_CORES) {
+        uint32_t cores = _sys_info.cores;
+        if(cores > SYS_INFO_MAX_CORES)
+            cores = SYS_INFO_MAX_CORES;
+        proc_get_core_runtime_stats(info->core_procs, info->core_idles, info->core_kernels, cores);
+    }
     return 0;
 }
 
@@ -671,9 +690,8 @@ static ewokos_addr_t sys_shm_phy(int32_t shm_id, ewokos_addr_t vaddr) {
     return shm_phy_addr(shm_id, vaddr);
 }
 
-static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint32_t size, bool cache) {
+static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint32_t size, uint32_t attr) {
     proc_t* cproc = proc_get_proc(get_current_proc());
-    uint32_t attr;
     if(cproc == NULL || size == 0)
         return 0;
 
@@ -690,11 +708,20 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
      * device windows and any user VA both fall outside that range and pass.
      */
     {
-        ewokos_addr_t mend = vaddr + ALIGN_UP(size, PAGE_SIZE);
-        if(mend < vaddr) /* wrap-around */
+        if(size > UINT32_MAX - (PAGE_SIZE - 1u))
             return 0;
-        if(vaddr < KMALLOC_END && mend > KERNEL_BASE)
+        uint32_t rounded = ALIGN_UP(size, PAGE_SIZE);
+        if(paddr > (ewokos_addr_t)-1 - rounded)
+            return 0;
+        uint64_t span = ALIGN_UP((uint64_t)rounded + (paddr & (PAGE_SIZE - 1u)), PAGE_SIZE);
+        ewokos_addr_t start = ALIGN_DOWN(vaddr, PAGE_SIZE);
+        if(span > (ewokos_addr_t)-1 - start)
+            return 0;
+        ewokos_addr_t mend = start + (ewokos_addr_t)span;
+        if(start < KMALLOC_END && mend > KERNEL_BASE)
             return 0; /* range overlaps the kernel core */
+        if(!platform_user_mem_window_ok(start, (ewokos_addr_t)span))
+            return 0;
     }
 
     /* The only gate is the capability check: a covering CAP_FRAME cap with
@@ -704,16 +731,18 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
     size = ALIGN_UP(size, PAGE_SIZE);
 
     /*
-     * RAM (framebuffer, dma buffers) -> Normal Non-Cacheable: writes bypass
-     * cache so the device sees them in DRAM; unlike Device memory the CPU
-     * may combine consecutive stores into burst transactions.
-     * MMIO / reserved carveouts -> Device (nGnRnE outer-shareable on
-     * aarch64): strict ordering for register or firmware-owned regions.
+     * attr is chosen by the caller:
+     *   PTE_ATTR_DEV        - MMIO / reserved carveouts (nGnRnE outer-shareable
+     *                         on aarch64): strict ordering for register or
+     *                         firmware-owned regions.
+     *   PTE_ATTR_NOCACHE    - RAM (dma buffers): Normal Non-Cacheable, writes
+     *                         bypass cache so the device sees them in DRAM.
+     *   PTE_ATTR_FRAMEBUFFER- linear scan-out: write-combining on x86, so a
+     *                         full-frame repaint is burst writes instead of one
+     *                         uncached store per pixel. Falls back to
+     *                         PTE_ATTR_DEV on architectures that do not define
+     *                         it.
      */
-    if(cache)
-        attr = PTE_ATTR_DEV;
-    else
-        attr = PTE_ATTR_NOCACHE;
     if(map_pages_size(cproc->space->vm, vaddr, paddr, size, AP_RW_RW, attr) != 0) {
         /* page-table OOM part way through: drop the partial mapping rather
            than report success for a range that faults half way in */
@@ -747,6 +776,8 @@ static int32_t sys_mem_unmap(ewokos_addr_t vaddr, uint32_t size) {
     if(end < start)
         return -1;
     if(start < KMALLOC_END && end > KERNEL_BASE)
+        return -1;
+    if(!platform_user_mem_window_ok(start, end - start))
         return -1;
 
     /*
@@ -1231,10 +1262,13 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         ctx->gpr[0] = sys_kprint((const char*)arg0, (uint32_t)arg1);
         return;
     case SYS_MEM_MAP:
-        ctx->gpr[0] = sys_mem_map(arg0, arg1, (uint32_t)arg2, true);
+        ctx->gpr[0] = sys_mem_map(arg0, arg1, (uint32_t)arg2, PTE_ATTR_DEV);
         return;
     case SYS_MEM_MAP_NOCACHE:
-        ctx->gpr[0] = sys_mem_map(arg0, arg1, (uint32_t)arg2, false);
+        ctx->gpr[0] = sys_mem_map(arg0, arg1, (uint32_t)arg2, PTE_ATTR_NOCACHE);
+        return;
+    case SYS_MEM_MAP_WC:
+        ctx->gpr[0] = sys_mem_map(arg0, arg1, (uint32_t)arg2, PTE_ATTR_FRAMEBUFFER);
         return;
     case SYS_MEM_UNMAP:
         ctx->gpr[0] = sys_mem_unmap(arg0, (uint32_t)arg1);

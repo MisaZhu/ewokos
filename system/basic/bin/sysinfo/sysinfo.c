@@ -8,8 +8,10 @@
  * syscall counters). Refreshes once per second.
  *
  * Layout: title bar, MEMORY panel (usage bar + breakdown) beside a
- * CPU CORES panel (per-core busy bars), then a full-width PHYSICAL MAP
- * section. Rendering uses libcurses; input is poll-gated raw reads
+ * CPU CORES panel (per-core busy bars, wrapped into several columns
+ * when there are more cores than panel rows), then a full-width
+ * PHYSICAL MAP section. Rendering uses libcurses; input is poll-gated
+ * raw reads
  * (EwokOS console read() blocks on an empty buffer regardless of VMIN,
  * so nodelay getch() would hang). Both key encodings are accepted:
  * EwokOS GUI consoles deliver single-byte keys, telnet/ssh VT100 ESC
@@ -365,6 +367,18 @@ static void draw_bar(int row, int x, int width, uint32_t pct) {
         addch(']');
 }
 
+/* CPU panel body: rows 2..9 hold the per-core bars (the MEMORY panel
+   beside it is exactly as tall), row 10 the average. The PHYSICAL MAP
+   rule sits right below, so cores beyond these rows wrap into extra
+   columns instead of running down into it. */
+#define CPU_PANEL_ROWS 8
+#define CPU_LABEL_FULL 7        /* " coreNN" */
+#define CPU_LABEL_SHORT 3       /* " NN" */
+#define CPU_BAR_MAX 10
+#define CPU_BAR_MIN 3
+/* cell = label, gap, [bar], gap, "100%", column gap */
+#define CPU_CELL_EXTRA 9
+
 static void uptime_desc(uint64_t usec, char* ret, uint32_t len) {
     uint64_t sec = usec / 1000000ULL;
     uint32_t h = (uint32_t)(sec / 3600);
@@ -460,7 +474,35 @@ static void draw(void) {
     draw_line(9, 0, line);
 
     /* CPU panel: per-core busy bars (run_usec fields are usec-per-second,
-       clamped to 1e6 by the kernel, so /10000 gives percent directly) */
+       clamped to 1e6 by the kernel, so /10000 gives percent directly).
+       Up to CPU_PANEL_ROWS cores keep the single-column look; more wrap
+       column-major into balanced columns sharing the panel width. The
+       cell degrades as columns get narrower: the bare core number
+       replaces the " coreN" label once that label would shrink the
+       bar, then the bar itself goes (label + percent only). */
+    int pw = cols - colw - 2;         /* panel spans colw+1 .. cols-2 */
+    int ncol = ((int)cores + CPU_PANEL_ROWS - 1) / CPU_PANEL_ROWS;
+    int max_col = pw / (CPU_LABEL_SHORT + 6);   /* narrowest cell: no bar */
+    if(ncol > max_col)
+        ncol = max_col;
+    if(ncol < 1)
+        ncol = 1;
+    int shown = (int)cores;
+    if(shown > ncol * CPU_PANEL_ROWS)
+        shown = ncol * CPU_PANEL_ROWS;
+    int per_col = (shown + ncol - 1) / ncol;
+    int cw = pw / ncol;
+    int lw = CPU_LABEL_FULL;
+    int bw = cw - lw - CPU_CELL_EXTRA;
+    if(ncol > 1 && bw < CPU_BAR_MAX) {
+        lw = CPU_LABEL_SHORT;
+        bw = cw - lw - CPU_CELL_EXTRA;
+    }
+    if(bw > CPU_BAR_MAX)
+        bw = CPU_BAR_MAX;
+    if(bw < CPU_BAR_MIN)
+        bw = 0;
+
     uint32_t busy_sum = 0;
     for(uint32_t i = 0; i < cores; i++) {
         uint32_t p = cur.info.core_procs[i] / 10000;
@@ -469,19 +511,33 @@ static void draw(void) {
         if(busy > 100)
             busy = 100;
         busy_sum += busy;
-        int r = 2 + (int)i;
-        snprintf(line, sizeof(line), " core%u", i);
-        move(r, colw + 1);
-        addnstr(line, 7);
-        draw_bar(r, colw + 9, 10, busy);
+        if((int)i >= shown)
+            continue;       /* still counted in the average */
+        int r = 2 + (int)i % per_col;
+        int x = colw + 1 + ((int)i / per_col) * cw;
+        if(lw == CPU_LABEL_FULL)
+            snprintf(line, sizeof(line), " core%u", i);
+        else
+            snprintf(line, sizeof(line), " %2u", i);
+        move(r, x);
+        addnstr(line, lw);
+        x += lw + 1;
+        if(bw > 0) {
+            draw_bar(r, x, bw, busy);
+            x += bw + 3;
+        }
         snprintf(line, sizeof(line), "%3u%%", busy);
-        move(r, colw + 22);
+        move(r, x);
         addnstr(line, 4);
     }
-    if(cores > 0 && 2 + (int)cores <= 10) {
-        snprintf(line, sizeof(line), " avg busy %3u%%", busy_sum / cores);
-        move(2 + (int)cores, colw + 1);
-        addnstr(line, colw);
+    if(cores > 0) {
+        if(shown < (int)cores)
+            snprintf(line, sizeof(line), " avg busy %3u%% (+%d hidden)",
+                    busy_sum / cores, (int)cores - shown);
+        else
+            snprintf(line, sizeof(line), " avg busy %3u%%", busy_sum / cores);
+        move(2 + per_col, colw + 1);
+        addnstr(line, pw);
     }
 
     /* panel divider AFTER the panel text: draw_line() clrtoeol() would

@@ -182,6 +182,14 @@ void cap_policy_load(const char* fname) {
  * the kernel itself grants a rule's caps whenever a matching image execs,
  * so no process-start timing is involved.
  */
+void cap_policy_install_defaults(void) {
+    /* /bin/reboot is executed from non-root interactive sessions (the xwin
+     * session runs as uid 100); SYS_PLATFORM_CTL reset is CAP_ROOT-gated. */
+    if(cap_policy_add("/bin/reboot", CAP_ROOT,
+            CAP_R | CAP_W | CAP_X | CAP_GRANT, 0, 0) != 0)
+        klog("init: builtin reboot policy install failed\n");
+}
+
 void cap_policy_install(void) {
     for(uint32_t r = 0; r < _cap_rule_num; r++) {
         cap_rule_t* rule = &_cap_rules[r];

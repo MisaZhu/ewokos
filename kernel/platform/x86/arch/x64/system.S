@@ -1,5 +1,9 @@
 .intel_syntax noprefix
-.equ X86_MAX_CORES, 8
+/* Per-core ceiling shared with the C side: MAX_CORE_NUM (sysinfo.h) is the
+ * single source of truth, aliased by CPU_MAX_CORES (kernel/core.h) and fed
+ * to this assembler via -DMAX_CORE_NUM (make.rule). The per-core TSS / IRQ
+ * stacks below must cover every core the scheduler can bind (CPU_MAX_CORES),
+ * so size them from the same value rather than a private literal. */
 .equ X86_RUNTIME_TSS_SIZE, 104
 .equ X86_RUNTIME_IRQ_STACK_SIZE, 0x4000
 .extern x86_smp_mapping_init
@@ -20,12 +24,27 @@ runtime_gdt_ptr:
 
 .align 16
 runtime_tss:
-    .zero X86_RUNTIME_TSS_SIZE * X86_MAX_CORES
+    .zero X86_RUNTIME_TSS_SIZE * MAX_CORE_NUM
 
 .section .bss
 .align 16
 runtime_irq_stack:
-    .zero X86_RUNTIME_IRQ_STACK_SIZE * X86_MAX_CORES
+    .zero X86_RUNTIME_IRQ_STACK_SIZE * MAX_CORE_NUM
+
+#ifdef KERNEL_SMP
+.section .text
+/* void arch_ap_stack_handoff(uint32_t cid, void (*cont)(uint32_t)) - noreturn.
+ * rdi = cid, rsi = cont: switch this AP from the shared static _ap_boot_stack
+ * to its runtime per-core SVC stack (published by the boot core) and tail-call
+ * cont(cid).  Called only with the full kernel VM active. */
+.global arch_ap_stack_handoff
+arch_ap_stack_handoff:
+    mov edi, edi                    /* cid is a uint32_t: clear rdi upper half */
+    lea rax, [rip + _core_svc_stacks]
+    mov rax, [rax + rdi*8]
+    mov rsp, rax
+    jmp rsi
+#endif
 
 .section .text
 
@@ -179,6 +198,16 @@ __invalidate_dcache_all:
 
 .global __flush_tlb
 __flush_tlb:
+    /* A bare CR3 reload flushes only non-global entries. Kernel direct-map and
+     * image PTEs carry the global bit (set_pte_flags), so a stale global alias
+     * to a freed-and-reused page survives CR3 reload and the cross-core
+     * shootdown, letting another core's store corrupt the new owner. Clearing
+     * CR4.PGE flushes global entries; restore it, then reload CR3. */
+    mov rax, cr4
+    mov rdx, rax
+    and rax, ~0x80
+    mov cr4, rax
+    mov cr4, rdx
     mov rax, cr3
     mov cr3, rax
     ret

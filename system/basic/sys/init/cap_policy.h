@@ -14,5 +14,7 @@
 
 void cap_policy_load(const char* fname);
 void cap_policy_install(void);
+/* Install built-in rules that must work even without /etc/cap.json. */
+void cap_policy_install_defaults(void);
 
 #endif

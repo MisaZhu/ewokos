@@ -17,6 +17,12 @@ typedef struct km_vm {
     ewokos_addr_t addr; //memory block base address
     uint32_t pages; //memory pages
     uint32_t used; //used or free
+    /* vm the block is mapped into while used. Free blocks carry a stale
+       value and may be reused by any vm (their pages are already unmapped).
+       clone blocks duplicate another vm's VA (fork from a thread); they
+       never split or merge, so the address-ordered free list stays sane. */
+    page_dir_entry_t* vm;
+    uint32_t clone;
     struct km_vm* next;
     struct km_vm* prev;
 } km_vm_t;
@@ -71,10 +77,16 @@ static int32_t km_vm_map_pages(page_dir_entry_t *vm, ewokos_addr_t addr, uint32_
         }
         memset(page, 0, PAGE_SIZE);
 
-        map_page(vm,
+        if(map_page(vm,
                 addr,
                 V2P(page),
-                AP_RW_RW, PTE_ATTR_WRBACK);
+                AP_RW_RW, PTE_ATTR_WRBACK) != 0) {
+            /* page-table memory ran out: hand the page back and unwind,
+               never publish a half-mapped block */
+            kfree_page(page);
+            km_vm_unmap_pages(vm, old_addr, i);
+            return -1;
+        }
         addr += PAGE_SIZE;
     }
     flush_tlb();
@@ -112,7 +124,7 @@ void* kmalloc_vm(page_dir_entry_t *vm, uint32_t size) {
         }
     }
     else { // not found, need to expand pages for new block.
-        if((km_vm_mem_tail + size) >= (KMALLOC_VM_BASE + KMALLOC_VM_SIZE)) {
+        if((km_vm_mem_tail + pages*PAGE_SIZE) >= (KMALLOC_VM_BASE + KMALLOC_VM_SIZE)) {
             return NULL;
         }
 
@@ -139,18 +151,33 @@ void* kmalloc_vm(page_dir_entry_t *vm, uint32_t size) {
     if(i->addr == km_vm_mem_tail)
         km_vm_mem_tail += i->pages * PAGE_SIZE;
 
+    i->vm = vm;
     i->used = 1;
     return (void*)i->addr;
 }
 
-static km_vm_t* km_vm_item_by_addr(void* addr) { //get km_vm item by addr.
+static km_vm_t* km_vm_item_by_addr(page_dir_entry_t *vm, void* addr) { //get km_vm item by addr.
     km_vm_t* i = _km_vm_head;
     while(i != NULL) {
-        if(i->used && i->addr == (ewokos_addr_t)addr) 
+        if(i->used && i->addr == (ewokos_addr_t)addr && i->vm == vm)
             return i;
         i = i->next;
     }
     return NULL;
+}
+
+/* unlink a block without merging (clone blocks share their VA with the
+   original, so coalescing them into address-adjacent neighbors would
+   corrupt the free list) */
+static void km_vm_unlink(km_vm_t* it) {
+    if(it->prev != NULL)
+        it->prev->next = it->next;
+    else
+        _km_vm_head = it->next;
+    if(it->next != NULL)
+        it->next->prev = it->prev;
+    else
+        _km_vm_tail = it->prev;
 }
 
 static void free_item(km_vm_t* it) {
@@ -186,8 +213,67 @@ static void km_vm_unmap_it(page_dir_entry_t *vm, km_vm_t* it) {
 }
 
 void kfree_vm(page_dir_entry_t *vm, void* p) {
-    km_vm_t* it = km_vm_item_by_addr(p);
+    km_vm_t* it = km_vm_item_by_addr(vm, p);
     if(it == NULL)
         return;
+    if(it->clone) {
+        km_vm_unmap_pages(vm, it->addr, it->pages);
+        km_vm_unlink(it);
+        kfree(it);
+        return;
+    }
     km_vm_unmap_it(vm, it);
+}
+
+void* kmalloc_vm_clone(page_dir_entry_t *to_vm, page_dir_entry_t *from_vm, void* addr) {
+    km_vm_t* src = km_vm_item_by_addr(from_vm, addr);
+    if(src == NULL)
+        return NULL;
+    if(km_vm_item_by_addr(to_vm, addr) != NULL)
+        return addr; /* already cloned */
+
+    km_vm_t* i = km_vm_new();
+    if(i == NULL)
+        return NULL;
+    i->addr = src->addr;
+    i->pages = src->pages;
+    i->vm = to_vm;
+    i->clone = 1;
+    if(km_vm_map_pages(to_vm, i->addr, i->pages) != 0) {
+        kfree(i);
+        return NULL;
+    }
+    /* append at the tail: clone blocks never merge, so list position does
+       not affect the address-ordered coalescing of regular blocks */
+    i->prev = _km_vm_tail;
+    if(_km_vm_tail != NULL)
+        _km_vm_tail->next = i;
+    else
+        _km_vm_head = i;
+    _km_vm_tail = i;
+    i->used = 1;
+    return (void*)i->addr;
+}
+
+void kmalloc_vm_release(page_dir_entry_t *vm) {
+    /* free_item() may coalesce and kfree the block, so restart the scan
+       after every release instead of walking with a cached next pointer */
+    bool again = true;
+    while(again) {
+        again = false;
+        for(km_vm_t* i = _km_vm_head; i != NULL; i = i->next) {
+            if(!i->used || i->vm != vm)
+                continue;
+            km_vm_unmap_pages(vm, i->addr, i->pages);
+            if(i->clone) {
+                km_vm_unlink(i);
+                kfree(i);
+            }
+            else {
+                free_item(i);
+            }
+            again = true;
+            break;
+        }
+    }
 }

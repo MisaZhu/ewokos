@@ -1365,7 +1365,6 @@ static void usb_scan_root_ports(void) {
 
         if ((changes & (1u << (p - 1))) != 0 && have_dev && !connected) {
             slog("usbhostd: root port=%d disconnected\n", p);
-            slog("usbhostd: root port=%d disconnected\n", p);
             usb_root_remove(p);
             have_dev = false;
         }

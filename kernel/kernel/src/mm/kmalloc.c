@@ -3,10 +3,26 @@
 #include <mm/trunkmem.h>
 #include <mm/mmu.h>
 #include <kernel/kernel.h>
+#include <kernel/core.h>
 #include <kernel/system.h>
 #include <kstring.h>
 #include <kprintf.h>
 #include <stddef.h>
+
+/* The kmalloc trunks are global and are malloc/freed from process, syscall
+ * and IRQ context on every core without a uniform outer lock; protect the
+ * free-list manipulation with an IRQ-save spinlock (distinct from the page
+ * allocator lock; trunk expand/shrink take the page lock, not this one). */
+static int32_t _km_lock;
+static inline uint32_t km_lock(void) {
+    uint32_t f = __int_off();
+    mcore_lock(&_km_lock);
+    return f;
+}
+static inline void km_unlock(uint32_t f) {
+    mcore_unlock(&_km_lock);
+    __int_on(f);
+}
 
 /*
  * kmalloc runs two trunks:
@@ -169,7 +185,9 @@ ewokos_addr_t kmalloc_backed_end(void) {
 
 void *kmalloc(uint32_t size) {
     malloc_t* m = _km_page_mode ? &_kmalloc : &_kmalloc_boot;
+    uint32_t f = km_lock();
     void *ret = trunk_malloc(m, size);
+    km_unlock(f);
     if(ret == 0) {
         printf("Panic: km_alloc failed! (for %d)\n", size);
     }
@@ -190,10 +208,12 @@ void kfree(void* p) {
     if(p == 0)
         return;
     ewokos_addr_t a = (ewokos_addr_t)p;
+    uint32_t f = km_lock();
     if(a >= KMALLOC_BOOT_BASE && a < KMALLOC_BOOT_END)
         trunk_free(&_kmalloc_boot, (char*)p);
     else
         trunk_free(&_kmalloc, (char*)p);
+    km_unlock(f);
 }
 
 uint32_t  kmalloc_free_size(void) {

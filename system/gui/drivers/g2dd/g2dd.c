@@ -20,8 +20,11 @@
 #include <bsp/bsp_g2d.h>
 #include <bsp/bsp_g3d.h>
 #include <bsp/bsp_cl.h>
-#include <g2d_arch.h>
 #include <g2dclient/g2dclient.h>
+#ifndef BSP_HAS_G2D_CLEAN
+extern int32_t bsp_g2d_clean(uint32_t* argb, ewokos_addr_t argb_phy, int32_t argb_w, int32_t argb_h,
+			int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) __attribute__((weak));
+#endif
 
 /* stateless g2d service: the driver owns no canvas. every request
    carries its canvases (g2d_canvas_t) either as keyed shm segment ids
@@ -54,7 +57,7 @@ static uint64_t _g2dd_req_cnt = 0;
 /* FILL_ALPHA is a synthetic slot (fill_triangle with a<0xff), so it must
    sit past the last real command slot - now CL_PROGRAM_FREE (the OpenCL
    compute commands were appended after GET_VERSION), not GET_VERSION. */
-#define G2DD_STAT_FILL_ALPHA (G2D_DEV_CNTL_CL_BATCH + 1) /* FILL_RECT, a<0xff */
+#define G2DD_STAT_FILL_ALPHA (G2D_DEV_CNTL_CLEAN_RECT + 1) /* FILL_RECT, a<0xff */
 #define G2DD_STAT_CMDS (G2DD_STAT_FILL_ALPHA + 1)
 static uint64_t _g2dd_stat_cnt[G2DD_STAT_CMDS];
 static uint64_t _g2dd_stat_ns[G2DD_STAT_CMDS];
@@ -62,7 +65,7 @@ static const char* const _g2dd_stat_name[G2DD_STAT_CMDS] = {
 	"fill", "blit", "blit_alpha", "rotate", "scale", "clock", "blit_phy", "blur",
 	"rotate_phy", "fill_tri", "pgl_clear", "pgl_draw", "pgl_program", "version",
 	"cl_program", "cl_dispatch", "cl_free", "cl_defer", "cl_finish", "cl_batch",
-	"fill_alpha"
+	"clean", "fill_alpha"
 };
 
 /* g2dd runs multi-task (device_run with multi_task=true): dev_cntl
@@ -99,11 +102,9 @@ static const char* const _g2dd_stat_name[G2DD_STAT_CMDS] = {
      (g2d_tmp_acquire/release): private segments nobody else attaches,
      so only the table and its counters need the lock.
 
-   GPU dispatch serialization now lives inside v3d_g2d_run() /
-   v3d_g2d_run_vc4() (the innermost hardware dispatch entry points in
-   libvideocore), so bsp_g2d_* calls from different workers are free
-   to overlap when they take CPU-only paths (g2d_cpu_blt tail,
-   software back ends' bsp_g2d_fill_alpha, arch_g2d_* NEON).
+   GPU dispatch serialization now lives inside the platform back end
+   (bsp_g2d_* / bsp_g3d_*), since this daemon has no CPU pixel fallback:
+   every pixel op either dispatches on the GPU or returns failure.
 
    Lock order: never hold two at once. Handlers acquire map_lock (shm)
    or dma_lock (dma) for attach/detach, release it, then call bsp_g2d_*
@@ -159,16 +160,6 @@ static inline void g2d_prng_unlock(void) {
 #define G2DD_LOG(fmt, ...)
 #endif
 
-/* byte alignment the 1:1 blit width is split at: the aligned part goes
-   to the back end, the sub-alignment tail stays on the cpu. any
-   multiple of 4 bytes (a whole pixel group) works; */
-#ifndef G2D_PITCH_ALIGN
-#define G2D_PITCH_ALIGN 64
-#endif
-#if (G2D_PITCH_ALIGN % 4) != 0 || G2D_PITCH_ALIGN <= 0
-#error G2D_PITCH_ALIGN must be a positive multiple of 4 (whole pixels)
-#endif
-#define G2D_PITCH_ALIGN_PX (G2D_PITCH_ALIGN / 4)
 #define G2D_DATA_ALIGN 64u
 
 static int g2d_addr_aligned(ewokos_addr_t addr) {
@@ -951,58 +942,25 @@ static void g2d_tmp_release(const g2d_attached_t* surf) {
 	g2d_detach(surf);
 }
 
-/* cpu fallback for widths below G2D_PITCH_ALIGN: dispatches to the
-   platform arch engine's 1:1 blit (arch_g2d_blt / arch_g2d_blt_alpha,
-   shipped in libgraph.a on every target). the software engine works on
-   the virtual pointers and ignores phy (passed 0 here), and its
-   NEON blocks + scalar/padded tail handle any width, same blend math as
-   the simd paths. the back end clips the rect against both canvas
-   bounds. */
-static int32_t g2d_cpu_blt(uint32_t* dst_buf, int32_t dst_w, int32_t dst_h,
-		int32_t dx, int32_t dy, int32_t w, int32_t h,
-		const uint32_t* src_buf, int32_t src_w, int32_t src_h,
-		int32_t sx, int32_t sy, uint8_t use_alpha, uint8_t alpha) {
-	if(use_alpha != 0)
-		return arch_g2d_blt_alpha((uint32_t*)src_buf, 0, src_w, src_h, sx, sy, w, h,
-				dst_buf, 0, dst_w, dst_h, dx, dy, w, h, alpha);
-	return arch_g2d_blt((uint32_t*)src_buf, 0, src_w, src_h, sx, sy, w, h,
-			dst_buf, 0, dst_w, dst_h, dx, dy, w, h);
-}
-
-/* pitch alignment rule for 1:1 copies: the width is split into an
-   aligned part (whole G2D_PITCH_ALIGN byte groups) handed to the back
-   end and a sub-alignment tail done on the cpu; copies narrower than
-   G2D_PITCH_ALIGN never reach the back end at all (aw == 0). */
+/* GPU-backed 1:1 blit dispatch: the back end is compute-only and has no
+   CPU fallback, so return its result verbatim (no split/tail or software
+   retry here). */
 static int32_t g2d_blt_split(const g2d_attached_t* dst,
 		uint32_t* src_buf, ewokos_addr_t src_phy,
 		int32_t src_w, int32_t src_h, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
 		int32_t dx, int32_t dy, uint8_t use_alpha, uint8_t alpha) {
-	int32_t aw;
-	int32_t ret = G2D_ERR_FAILED;
-
 	if(use_alpha != 0 && alpha == 0)
 		return G2D_OK;
-
-	aw = sw - sw % G2D_PITCH_ALIGN_PX;
-	if(aw > 0) {
-		if(use_alpha != 0) {
-			ret = bsp_g2d_blt_alpha(src_buf, src_phy, src_w, src_h, sx, sy, aw, sh, dst->buffer, dst->phy, (int32_t)dst->width, (int32_t)dst->height, dx, dy, aw, sh, alpha);
-		}
-		else {
-			ret = bsp_g2d_blt(src_buf, src_phy, src_w, src_h, sx, sy, aw, sh, dst->buffer, dst->phy, (int32_t)dst->width, (int32_t)dst->height, dx, dy, aw, sh);
-		}
-		if(ret != 0) {
-			/* A wedged/failed GPU must not leave the destination stale. */
-			ret = g2d_cpu_blt(dst->buffer, (int32_t)dst->width, (int32_t)dst->height,
-					dx, dy, aw, sh, src_buf, src_w, src_h, sx, sy, use_alpha, alpha);
-		}
+	if(use_alpha != 0) {
+		return bsp_g2d_blt_alpha(src_buf, src_phy, src_w, src_h,
+				sx, sy, sw, sh,
+				dst->buffer, dst->phy, (int32_t)dst->width, (int32_t)dst->height,
+				dx, dy, sw, sh, alpha);
 	}
-	if(aw < sw) {
-		ret = g2d_cpu_blt(dst->buffer, (int32_t)dst->width, (int32_t)dst->height,
-				dx + aw, dy, sw - aw, sh,
-				src_buf, src_w, src_h, sx + aw, sy, use_alpha, alpha);
-	}
-	return ret;
+	return bsp_g2d_blt(src_buf, src_phy, src_w, src_h,
+			sx, sy, sw, sh,
+			dst->buffer, dst->phy, (int32_t)dst->width, (int32_t)dst->height,
+			dx, dy, sw, sh);
 }
 
 /* slot: stat index for this request - translucent fills are a different
@@ -1037,6 +995,41 @@ static int32_t g2dd_handle_fill_rect(proto_t* in, int* slot) {
 		*slot = G2DD_STAT_FILL_ALPHA;
 		ret = bsp_g2d_fill_alpha(dst.buffer, dst.phy, (int32_t)dst.width, (int32_t)dst.height, req.rect.x, req.rect.y, req.rect.w, req.rect.h, req.color);
 	}
+	g2d_detach(&dst);
+	return ret;
+}
+
+/* GPU raw clean/clear: overwrite a clipped rect with the exact ARGB value
+   (including alpha 0 or translucent); no CPU fallback exists. */
+static int32_t g2dd_handle_clean_rect(proto_t* in) {
+	g2d_clean_req_t req;
+	g2d_attached_t dst;
+	int32_t ret;
+
+	if(in == NULL)
+		return G2D_ERR_FAILED;
+	if(proto_read_to(in, &req, sizeof(req)) != sizeof(req))
+		return G2D_ERR_FAILED;
+	if(g2d_attach(&req.dst, &dst) != 0)
+		return G2D_ERR_FAILED;
+	if(!g2d_clip_rect((int32_t)dst.width, (int32_t)dst.height,
+			&req.rect.x, &req.rect.y, &req.rect.w, &req.rect.h)) {
+		g2d_detach(&dst);
+		return G2D_OK;
+	}
+	if(dst.phy == 0) {
+		g2d_detach(&dst);
+		return G2D_ERR_FAILED;
+	}
+#ifndef BSP_HAS_G2D_CLEAN
+	if(bsp_g2d_clean == NULL) {
+		g2d_detach(&dst);
+		return G2D_ERR_NOT_SUPPORTED;
+	}
+#endif
+	ret = bsp_g2d_clean(dst.buffer, dst.phy,
+			(int32_t)dst.width, (int32_t)dst.height,
+			req.rect.x, req.rect.y, req.rect.w, req.rect.h, req.color);
 	g2d_detach(&dst);
 	return ret;
 }
@@ -1118,9 +1111,8 @@ static int32_t g2d_blit_render(const g2d_attached_t* dst,
 	G2DD_LOG("g2d_blit_render src:%d x %d, dst: %d x %d, alpha: %d, src phy: 0x%08X, dst phy: 0x%08X\n",
             src_w, src_h, dst->width, dst->height, use_alpha, src_phy, dst->phy);
 
-	/* 1:1 copies go through the pitch-aligned split (aligned part to the
-	   NEON back end, sub-alignment tail on the cpu); scaled blits are
-	   scalar inside the back end and need no split */
+	/* 1:1 copies go straight to the GPU back end (no CPU tail); scaled
+	   blits go through the back end's scaled GPU path */
 	if(sw == dw && sh == dh) {
 		return g2d_blt_split(dst, src_buf, src_phy, src_w, src_h,
 				sx, sy, sw, sh, dx, dy, use_alpha, req->alpha);
@@ -1582,57 +1574,6 @@ static char* g2d_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* 
    succeeded. Called ONLY after a direct attempt answered G2D_ERR_FAILED
    (declined, nothing submitted - submitted faults map to G2D_ERR_TIMEOUT
    and must never be replayed). */
-static int32_t g2dd_blur_staged(const g2d_attached_t* dst,
-		int32_t x, int32_t y, int32_t w, int32_t h, int32_t radius) {
-	g2d_attached_t stage;
-	g2d_attached_t mip;
-	int64_t ex, ey, ex2, ey2;
-	int32_t ew, eh, aw;
-	int32_t ret;
-
-	ex = (int64_t)x - radius; if(ex < 0) ex = 0;
-	ey = (int64_t)y - radius; if(ey < 0) ey = 0;
-	ex2 = (int64_t)x + w + radius;
-	if(ex2 > (int64_t)dst->width) ex2 = (int64_t)dst->width;
-	ey2 = (int64_t)y + h + radius;
-	if(ey2 > (int64_t)dst->height) ey2 = (int64_t)dst->height;
-	ew = (int32_t)(ex2 - ex); eh = (int32_t)(ey2 - ey);
-	aw = (ew + 15) & ~15; /* 16-px rows -> 64-byte pitch */
-
-	if(g2d_tmp_acquire(aw, eh, &stage) != 0)
-		return G2D_ERR_FAILED;
-	/* the back end's mip scratch needs (rect_h-1)*pitch + rect_w*4
-	   bytes; eh full rows of the aligned pitch is a safe upper bound */
-	if(g2d_tmp_acquire(aw, eh, &mip) != 0) {
-		g2d_tmp_release(&stage);
-		return G2D_ERR_FAILED;
-	}
-
-	for(int32_t j = 0; j < eh; j++) {
-		const uint32_t* src = dst->buffer +
-				(uint32_t)(ey + j) * dst->width + (uint32_t)ex;
-		uint32_t* row = stage.buffer + (uint32_t)j * (uint32_t)aw;
-		memcpy(row, src, (size_t)ew * 4);
-		for(int32_t i = ew; i < aw; i++)
-			row[i] = src[ew - 1];
-	}
-
-	ret = bsp_g2d_gaussian_blur(stage.buffer, stage.phy,
-			mip.buffer, mip.phy, aw, eh,
-			x - (int32_t)ex, y - (int32_t)ey, w, h, radius);
-	if(ret == G2D_OK) {
-		for(int32_t i = 0; i < h; i++) {
-			memcpy(dst->buffer + (uint32_t)(y + i) * dst->width + (uint32_t)x,
-					stage.buffer + (uint32_t)(y - (int32_t)ey + i) * (uint32_t)aw +
-						(uint32_t)(x - (int32_t)ex),
-					(size_t)w * 4);
-		}
-	}
-	g2d_tmp_release(&mip);
-	g2d_tmp_release(&stage);
-	return ret;
-}
-
 /* GPU-only blur of a clipped canvas rect, in place. Exact backends use
    separable Q16 stages; QCOM8GEN3 uses a throughput-first bilinear mip cascade.
    Scratch guarantees (h-1) canvas-pitch rows plus one rect row. Backend
@@ -1691,14 +1632,6 @@ static int32_t g2dd_handle_gaussian_blur(proto_t* in) {
 			g2d_detach(&tmp);
 		}
 	}
-
-	/* a declined canvas whose packed pitch misses the 64-byte engine
-	   alignment is staged through an aligned scratch here - the geometry
-	   limit is the daemon's to absorb, not the client's to pad around.
-	   FAILED means declined with nothing submitted, so this is not a
-	   fault replay; faults/timeouts skip staging and stay terminal. */
-	if(ret == G2D_ERR_FAILED && (dst.width % 16u) != 0)
-		ret = g2dd_blur_staged(&dst, x, y, w, h, req.radius);
 
 	g2d_detach(&dst);
 	return ret; /* 0 = G2D_OK, -1 = G2D_ERR_FAILED */
@@ -2526,6 +2459,9 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 	switch (cmd) {
 	case G2D_DEV_CNTL_FILL_RECT:
 		res = g2dd_handle_fill_rect(in, &slot);
+		break;
+	case G2D_DEV_CNTL_CLEAN_RECT:
+		res = g2dd_handle_clean_rect(in);
 		break;
 	case G2D_DEV_CNTL_BLIT:
 		res = g2dd_handle_blit(in, 0);

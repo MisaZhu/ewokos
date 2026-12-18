@@ -16,7 +16,14 @@
 #define KERNEL_IMAGE_END              ALIGN_UP((ewokos_addr_t)_kernel_end, PAGE_SIZE)
 
 #define KERNEL_VSYSCALL_INFO_BASE     KERNEL_IMAGE_END
-#define KERNEL_VSYSCALL_INFO_SIZE     (ALIGN_UP(sizeof(vsyscall_info_t), PAGE_SIZE))
+/* VA window reserved at the ABI ceiling (4096 = MAX_TASK_NUM in
+   <kernel/kernel.h>; kernel.h defines it below its own #include of this
+   header, and object-like macros expand at use sites, so the size macro
+   below still sees the define). Only max_task_num entries are backed/mapped
+   at boot - kernel.c unmaps the tail after load_kernel_config(). VA
+   reservation is free; the window keeps its ceiling size so
+   KERNEL_PAGE_DIR_BASE stays stable. */
+#define KERNEL_VSYSCALL_INFO_SIZE     (ALIGN_UP(sizeof(vsyscall_info_t) + MAX_TASK_NUM*sizeof(proc_base_info_t), PAGE_SIZE))
 #define KERNEL_VSYSCALL_INFO_END      (KERNEL_VSYSCALL_INFO_BASE+KERNEL_VSYSCALL_INFO_SIZE)
 
 #define KERNEL_PAGE_DIR_BASE          ALIGN_UP(KERNEL_VSYSCALL_INFO_END, PAGE_DIR_SIZE)

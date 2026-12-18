@@ -157,7 +157,15 @@ static inline void x86_lapic_write(uint32_t reg, uint32_t value) {
 }
 
 static void x86_lapic_wait_icr(void) {
+    /* Bounded: a stuck delivery-busy bit (e.g. an IPI to a LAPIC that never
+     * accepts it) must not hang the boot core forever with IRQs off. The
+     * caller's AP bring-up has its own bounded actived-wait and degrades to
+     * :FAIL, so giving up here keeps the system reachable. */
+    uint32_t tries = 1000000;
     while ((x86_lapic_read(LAPIC_ICR_LOW_REG) & LAPIC_ICR_DELIVERY_BUSY) != 0) {
+        if (--tries == 0)
+            return;
+        __asm__ volatile("pause");
     }
 }
 

@@ -187,6 +187,7 @@ typedef struct {
     ipc_task_t    tasks[IPC_CTX_MAX];  // the task-slot array; IPC_CTX_MAX = 16
     uint8_t       task_head, task_tail, task_num;   // ring queue head/tail
     ipc_pool_worker_t* pool;     // multi-task mode's worker thread pool
+    uint32_t      pool_num;      // allocated pool slots (IPC_MULTI_TASK: up to IPC_POOL_MAX)
     bool          do_switch;     // single-task mode: the kernel has hijacked the context, switch pending
     ewokos_addr_t stack;         // the dedicated kernel stack used during hijacking
     saved_state_t saved_state;   // ★the snapshot of the original context before hijacking
@@ -276,10 +277,10 @@ High-concurrency services cannot wait serially. The kernel maintains a
 A: SYS_IPC_CALL(B, cmd, arg)
    ├─ proc_ipc_req: grab any free slot among B's task slots (order not required)
    ├─ ipc_pool_assign: find an idle worker thread bound to A's core;
-   │   if none, hatch a new thread on demand (capped at the process's thread limit)
+   │   if none, hatch a new thread on demand (pool capped at IPC_POOL_MAX = 64)
    └─ proc_switch hands the CPU straight to that worker thread → the request starts running
 B's worker thread: executes entry → handles → ipc_end → the thread "parks" for reuse
-   └─ if still idle after 3 seconds, the thread exits automatically and returns its slot
+   └─ if still idle after 3 seconds, the thread exits, freeing its proc slot and stack
 A: woken up and picks up the result
 ```
 
@@ -296,6 +297,13 @@ The thread pool's design philosophy (stated clearly in the source
 comments): **the pool starts empty, hatches on demand, parks and reuses
 after use, and shrinks back to empty when idle**. It neither wastes memory
 nor preheats unneeded threads.
+
+Worker threads are no longer limited by a per-process thread-slot count:
+each thread's stack is an independent `kmalloc_vm` block, and `IPC_POOL_MAX`
+(64) caps only the pool array. When the pool is full the calling client
+blocks inside the kernel until a worker parks again. Blocked/parked clients
+hold **no** task slot, so a server's connection ceiling is set by its own
+resource tables (e.g. netd's `TCP_PCB_SIZE`/`SOCKS_MAX`), not by `IPC_CTX_MAX`.
 
 ### Error Codes
 

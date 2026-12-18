@@ -26,12 +26,13 @@ struct st_proc;
  * Worker pool of a multi_task server (ipc_server_t.pool): the pool starts
  * EMPTY - no persistent minimum of worker threads is kept. Workers are
  * spawned on demand as requests arrive, each pinned to the requesting
- * client's core, and parked (BLOCKed) between requests for reuse. The pool
- * has no fixed hard cap: it is sized by the proc's own thread limit
- * (_kernel_config.max_task_per_proc, see pool_num). When the proc runs out
- * of thread slots the requesting client blocks inside the kernel until a
- * worker parks again.
+ * client's core, and parked (BLOCKed) between requests for reuse.
+ * IPC_POOL_MAX caps the pool array of an IPC_MULTI_TASK server (worker
+ * threads themselves are no longer slot-limited: their stacks are
+ * independent kmalloc_vm blocks). When the pool is full the requesting
+ * client blocks inside the kernel until a worker parks again.
  */
+#define IPC_POOL_MAX 64
 
 /*
  * Seconds a pool member may sit idle (parked, no request) before it
@@ -92,9 +93,9 @@ typedef struct {
 	uint8_t       task_tail;
 	uint8_t       task_num;
 	/*
-	 * Persistent worker threads (multi_task). Dynamically sized by the
-	 * proc's own thread limit (_kernel_config.max_task_per_proc); pool_num
-	 * holds the number of allocated slots. NULL/0 for non multi_task procs.
+	 * Persistent worker threads (multi_task). IPC_MULTI_TASK gets
+	 * IPC_POOL_MAX slots, IPC_MULTI_CORE one per core; pool_num holds the
+	 * number of allocated slots. NULL/0 for non multi_task procs.
 	 */
 	ipc_pool_worker_t* pool;
 	uint32_t      pool_num;

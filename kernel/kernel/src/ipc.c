@@ -26,7 +26,7 @@
  * crosses cores:
  *  - multi_task (IPC_MULTI_TASK): requests from DIFFERENT requesters are
  *    served concurrently by a pool of worker threads inside the server
- *    proc, up to max_task_per_proc members. Requests from ONE requester
+ *    proc, up to IPC_POOL_MAX members. Requests from ONE requester
  *    are strictly serialized - at most one in flight at a time, any call
  *    kind (IPC_NON_RETURN included) - so their processing order is
  *    preserved; when no same-core worker can serve a request the client
@@ -330,14 +330,14 @@ int32_t proc_ipc_setup(context_t* ctx, ewokos_addr_t entry, ewokos_addr_t extra_
         /*
          * Worker pool slot array, allocated for both pool modes; the pool
          * starts EMPTY - slots are filled on demand by ipc_pool_assign() as
-         * requests arrive. Sizing differs by mode: IPC_MULTI_TASK gets the
-         * proc's own thread limit (max_task_per_proc) as its worker budget;
-         * IPC_MULTI_CORE keeps at most ONE worker per core, so the array
-         * only needs _sys_info.cores slots.
+         * requests arrive. Sizing differs by mode: IPC_MULTI_TASK gets
+         * IPC_POOL_MAX slots as its worker budget; IPC_MULTI_CORE keeps at
+         * most ONE worker per core, so the array only needs _sys_info.cores
+         * slots.
          */
         if(server->pool == NULL) {
             uint32_t num = ((flags & IPC_MULTI_CORE) != 0) ?
-                    _sys_info.cores : _kernel_config.max_task_per_proc;
+                    _sys_info.cores : IPC_POOL_MAX;
             ipc_pool_worker_t* pool = (ipc_pool_worker_t*)kmalloc(num*sizeof(ipc_pool_worker_t));
             if(pool == NULL)
                 return -1;
@@ -851,7 +851,7 @@ int32_t proc_ipc_wait(context_t* ctx, struct st_proc* serv_proc, proc_t* proc) {
  *
  * The two modes differ only in assignment policy (see ipc_pool_assign);
  * both keep every request on the requesting client's core:
- *  - IPC_MULTI_TASK: the pool grows up to max_task_per_proc members; a
+ *  - IPC_MULTI_TASK: the pool grows up to IPC_POOL_MAX members; a
  *    request that finds no same-core worker and cannot spawn parks the
  *    client on the server wait queue until one is available. A
  *    requester that already owns an in-flight task on this server is
@@ -1065,9 +1065,8 @@ static uint32_t ipc_server_client_proc_count_locked(ipc_server_t* server, int32_
  * pinned to that same core - under IPC_MULTI_CORE only if the core has
  * NO member at all (one member per core; its busy member must not be
  * bypassed), under IPC_MULTI_TASK only while the pool is still below
- * its max_task_per_proc budget. Growth is also bounded by free thread
- * stack slots; when nothing can be assigned the caller parks the client
- * (MULTI_TASK) or answers IPC_ERROR_RETRY (MULTI_CORE).
+ * its IPC_POOL_MAX budget. When nothing can be assigned the caller parks
+ * the client (MULTI_TASK) or answers IPC_ERROR_RETRY (MULTI_CORE).
  *
  * Per-requester ordering: when the requesting client already owns
  * another in-flight task on this server (any call kind, IPC_NON_RETURN
@@ -1096,12 +1095,11 @@ static proc_t* ipc_pool_assign(proc_t* serv_proc, ipc_task_t* ipc, uint32_t core
              * count check is under the lock; the spawn runs outside it (it
              * can bury zombies) and the new worker is registered + bound in
              * the next critical section. Syscalls are serialized by
-             * kernel_lock, so no other grower can slip in between. When the
-             * proc has no free thread slot left (its own thread limit), do
-             * NOT spawn.
+             * kernel_lock, so no other grower can slip in between. A spawn
+             * that fails (task table or stack memory exhausted) falls
+             * through to the pick-idle retry below.
              */
-            bool can_grow = (ipc_pool_count_locked(server) < server->pool_num) &&
-                    proc_thread_stack_available(serv_proc);
+            bool can_grow = (ipc_pool_count_locked(server) < server->pool_num);
             proc_ipc_server_unlock(server);
             if(can_grow) {
                 worker = proc_ipc_pool_spawn(serv_proc, core);
@@ -1470,7 +1468,7 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
          * ONE worker per core and a busy core answers the request with
          * IPC_ERROR_RETRY right away - the requester waits by retrying
          * from userspace, no kernel wait queue involved. IPC_MULTI_TASK
-         * grows up to max_task_per_proc workers and, when no same-core
+         * grows up to IPC_POOL_MAX workers and, when no same-core
          * worker is idle and no growth is possible, parks the client on
          * the server wait queue until a same-core worker parks - and a
          * requester that already owns an in-flight task here parks

@@ -177,6 +177,9 @@ void graph_fill_cpu(graph_t* g, int32_t x, int32_t y, int32_t w, int32_t h, uint
 void graph_set(graph_t* g, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
     if(g == NULL || w <= 0 || h <= 0)
         return;
+    if(graph_g2d_avaliable(g) == 0 &&
+            graph_clean_g2d(g, x, y, w, h, color) == 0)
+        return;
     grect_t r = {x, y, w, h};
     if(!graph_insect(g, &r))
         return;

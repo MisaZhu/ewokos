@@ -113,8 +113,15 @@ slave_core:                     @ 1-0xff cores
 	sub sp, r0
 
 	msr cpsr, #0x13             @ keep ARM secondary cores in old SVC state before C entry
-	ldr sp, = _svc_stack        @ initialise SVC mode stack
-	sub sp, r0
+	/*
+	 * Shared static boot stack: bring-up is serialized by the boot core's
+	 * actived wait, so every AP may enter on the SAME _ap_boot_stack.
+	 * _slave_kernel_entry_c hands off to this core's kmalloc'd SVC stack
+	 * (arch_ap_stack_handoff) once the full kernel VM is active.  The
+	 * banked IRQ/ABT/UND stacks above stay static per-core: exception
+	 * entry uses them directly, before any allocator is up.
+	 */
+	ldr sp, = _ap_boot_stack    @ initialise SVC mode stack
 	
 	bl _enable_neon
 	bl _slave_kernel_entry_c

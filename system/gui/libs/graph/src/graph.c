@@ -7,6 +7,7 @@
 #include <math.h>
 #include <limits.h>
 #include <sys/shm.h>
+#include <ewoksys/klog.h>
 
 #ifdef __cplusplus 
 extern "C" { 
@@ -167,14 +168,18 @@ graph_t* graph_new_shm(int32_t w, int32_t h) {
     uint64_t alloc64;
     int size;
 
-    if(w <= 0 || h <= 0)
+    if(w <= 0 || h <= 0) {
+        slog("graph_new_shm: bad geometry %dx%d\n", (int)w, (int)h);
         return NULL;
+    }
 
     /* the graph_t header itself is heap-allocated (aligned so it can
        safely host simd ops); only the pixels go into shm */
     ret = (graph_t*)aligned_malloc(sizeof(graph_t), GRAPH_MEM_ALIGN);
-    if(ret == NULL)
+    if(ret == NULL) {
+        slog("graph_new_shm: header alloc failed for %dx%d\n", (int)w, (int)h);
         return NULL;
+    }
     memset(ret, 0, sizeof(graph_t));
 
     /* the pixel buffer IS a keyed shm canvas shared with /dev/g2d,
@@ -185,6 +190,8 @@ graph_t* graph_new_shm(int32_t w, int32_t h) {
     /* shmget takes an int byte count on this platform.  Reject overflow
        before the cast so a giant graph cannot wrap into a tiny segment. */
     if(bytes64 == 0 || alloc64 > (uint64_t)INT_MAX) {
+        slog("graph_new_shm: %dx%d needs %llu bytes, too large for shmget\n",
+                (int)w, (int)h, (unsigned long long)alloc64);
         aligned_free(ret);
         return NULL;
     }
@@ -202,6 +209,9 @@ graph_t* graph_new_shm(int32_t w, int32_t h) {
     }
 
     if(shm_id <= 0) {
+        slog("graph_new_shm: shmget failed for %dx%d (%d bytes) - "
+             "a window with no frame canvas is never composited\n",
+                (int)w, (int)h, size);
         aligned_free(ret);
         return NULL;
     }
@@ -210,6 +220,8 @@ graph_t* graph_new_shm(int32_t w, int32_t h) {
        directly readable/writable by the cpu */
     pixels = (uint32_t*)shmat(shm_id, 0, 0);
     if(pixels == (void*)-1) {
+        slog("graph_new_shm: shmat failed for %dx%d (shm_id=%d)\n",
+                (int)w, (int)h, shm_id);
         /* destroy the never-attached segment (IPC_RMID is a no-op when
            somebody else managed to attach it in the meantime) */
         shmctl(shm_id, IPC_RMID, NULL);
@@ -278,6 +290,9 @@ void graph_clear(graph_t* g, uint32_t color) {
     if(g == NULL)
         return;
     if(g->w == 0 || g->h == 0)
+        return;
+    if(graph_g2d_avaliable(g) == 0 &&
+            graph_clean_g2d(g, 0, 0, g->w, g->h, color) == 0)
         return;
     int32_t i = 0;
     int32_t sz = g->w * 4;

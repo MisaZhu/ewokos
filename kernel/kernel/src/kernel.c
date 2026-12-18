@@ -227,14 +227,7 @@ __attribute__((weak)) uint32_t arch_slave_resolve_core(uint32_t boot_core_id, ui
 __attribute__((weak)) void arch_smp_report(void) {
 }
 
-void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id) {
-    /*
-     * Bind this AP to its logical core (arch hook), then switch to the full
-     * kernel VM before cpu_core_ready() touches LAPIC/GIC/MMIO state - the AP
-     * trampoline runs on bootstrap tables that map only early kernel memory.
-     */
-    uint32_t cid = arch_slave_resolve_core(boot_core_id, get_core_id());
-    set_translation_table_base(V2P((ewokos_addr_t)_kernel_info.kernel_vm));
+static void __attribute__((optimize("O0"), noreturn)) slave_kernel_continue(uint32_t cid) {
     cpu_core_ready(cid);
     /*
      * The counter-access enable is a per-core control register (CNTKCTL_EL1 on
@@ -272,6 +265,32 @@ void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id
 
     __irq_enable();
     halt();
+}
+
+void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id) {
+    /*
+     * Bind this AP to its logical core (arch hook), then switch to the full
+     * kernel VM before cpu_core_ready() touches LAPIC/GIC/MMIO state - the AP
+     * trampoline runs on bootstrap tables that map only early kernel memory.
+     */
+    uint32_t cid = arch_slave_resolve_core(boot_core_id, get_core_id());
+    set_translation_table_base(V2P((ewokos_addr_t)_kernel_info.kernel_vm));
+    /*
+     * The bootstrap tables do not map the runtime per-core SVC stacks, so
+     * every AP enters on the shared static _ap_boot_stack (bring-up is
+     * serialized by the actived wait in the boot loop).  Now that the full
+     * kernel VM is active, hand off to this core's kmalloc'd stack BEFORE
+     * actived is published, so the next AP can reuse _ap_boot_stack safely.
+     * All four SMP arches (aarch64/x86/riscv/arm v7) provide a strong asm
+     * override; the weak default below is the fallback for platforms
+     * without one.
+     */
+    arch_ap_stack_handoff(cid, slave_kernel_continue);
+}
+
+void __attribute__((weak, noreturn)) arch_ap_stack_handoff(uint32_t cid, void (*cont)(uint32_t)) {
+    cont(cid);
+    __builtin_unreachable();
 }
 #endif
 
@@ -311,9 +330,7 @@ __attribute__((weak)) void arch_show_config(void) {
           "  kmalloc window       V:0x%08x ~ 0x%08x (%d MB max)\n"
           "  sys_dma_base         Phy:0x%08x ~ 0x%08x (%d MB)\n"
           "  allocable mem info   Phy:0x%08x ~ 0x%08x (%d MB)\n"
-          "  max proc num         %d\n"
           "  max task total       %d\n"
-          "  max task per proc    %d\n"
           "-----------------------------------------------------\n",
             _sys_info.machine,
             _sys_info.arch, PAGE_SIZE/1024,
@@ -331,9 +348,7 @@ __attribute__((weak)) void arch_show_config(void) {
             KMALLOC_BASE, KMALLOC_END, (KMALLOC_END - KMALLOC_BASE) / (1*MB),
             _sys_info.sys_dma.phy_base, _sys_info.sys_dma.phy_base+_sys_info.sys_dma.size, _sys_info.sys_dma.size/(1*MB),
             _sys_info.allocable_phy_mem_base, _sys_info.allocable_phy_mem_top, (uint32_t)(get_free_mem_size() / (1*MB)),
-            _kernel_config.max_proc_num,
-            _kernel_config.max_task_num,
-            _kernel_config.max_task_per_proc);
+            _kernel_config.max_task_num);
 }
 
 int32_t load_init_proc(void);
@@ -379,6 +394,21 @@ void _kernel_entry_c(void) {
     sys_info_config();
     kout_str("[OK]\n");
 
+    /* Back proc_info[] for exactly max_task_num entries: zero the configured
+       slots and unmap the tail of the ceiling-sized VA window, so a pid past
+       the runtime bound faults instead of reading reserved garbage. */
+    {
+        uint32_t used = ALIGN_UP(sizeof(vsyscall_info_t) +
+                _kernel_config.max_task_num*sizeof(proc_base_info_t), PAGE_SIZE);
+        memset(_kernel_info.vsyscall_info->proc_info, 0,
+                _kernel_config.max_task_num*sizeof(proc_base_info_t));
+        if(used < KERNEL_VSYSCALL_INFO_SIZE) {
+            unmap_pages(_kernel_info.kernel_vm, KERNEL_VSYSCALL_INFO_BASE + used,
+                    (KERNEL_VSYSCALL_INFO_SIZE - used)/PAGE_SIZE);
+            flush_tlb();
+        }
+    }
+
     uart_dev_init(_kernel_config.uart_baud);
 
     kout_str("kernel: remapping kernel mem   ... ");
@@ -420,7 +450,6 @@ void _kernel_entry_c(void) {
     //printf("kernel: init processes table   ... ");
     if(procs_init() != 0)
         halt();
-    //printf("[ok] (%d)\n", _kernel_config.max_proc_num);
 
     printf("kernel: loading init ... ");
     if(load_init_proc() != 0)  {
@@ -444,18 +473,47 @@ void _kernel_entry_c(void) {
 #ifdef KERNEL_SMP
     _cpu_cores[0].actived = true;
     kernel_lock_init();
+    /* Cache the count: _sys_info.cores lives in writable kernel memory and a
+     * stray write must not make the bring-up loop run past the real cores. */
+    uint32_t ncores = _sys_info.cores;
+    if(ncores > CPU_MAX_CORES)
+        ncores = CPU_MAX_CORES;
+    /*
+     * Per-core SVC stacks sized by the ACTUAL core count, not by the linker
+     * image: APs enter on the shared static _ap_boot_stack and switch to
+     * these after the kernel VM is active (arch_ap_stack_handoff).  Core 0
+     * keeps the static _svc_stack.  kmalloc is 16-byte aligned (trunk), so
+     * the stack tops satisfy the SP alignment rules.
+     */
+    for(uint32_t i=1; i<ncores; i++) {
+        char* stk = kmalloc(CORE_SVC_STACK_SIZE);
+        if(stk == NULL) {
+            printf("kernel: no memory for core %d svc stack\n", i);
+            halt();
+        }
+        _core_svc_stacks[i] = (ewokos_addr_t)(stk + CORE_SVC_STACK_SIZE);
+    }
     printf("kernel: start cores ... 0");
-    for(uint32_t i=1; i<_sys_info.cores; i++) {
+    for(uint32_t i=1; i<ncores; i++) {
         _cpu_cores[i].actived = false;
         kfork_core_halt(i);
         flush_dcache();
         start_core(i);
         /* Bounded wait: a secondary that fails to come up (e.g. PSCI CPU_ON
          * RAS error) must not hang the boot core forever with IRQs off --
-         * give up after ~1s and continue so the system stays reachable. */
+         * give up after ~1s and continue so the system stays reachable.
+         * Use a pure busy delay: _delay_msec() spins on timer_read_sys_usec(),
+         * which freezes here because the boot core runs with IRQs masked and
+         * the PIT-tick time source cannot advance (hangs the bring-up). */
+        /* _delay() is a plain decrement loop (~1-3ms per 1e6), so 100 rounds
+         * gave an AP only ~100-300ms to reach actived. Under a busy host the
+         * AP vCPU is not scheduled that fast, the boot core gave up, and the
+         * AP still came up afterwards as a zombie core running tasks (seen
+         * as a user-mode data abort in usbhostd on the "failed" core). Wait
+         * long enough to tell slow from dead. */
         uint32_t wait = 0;
-        while(!_cpu_cores[i].actived && wait < 100) {
-            _delay_msec(10);
+        while(!_cpu_cores[i].actived && wait < 1000) {
+            _delay(1000000);
             wait++;
         }
         if(_cpu_cores[i].actived)

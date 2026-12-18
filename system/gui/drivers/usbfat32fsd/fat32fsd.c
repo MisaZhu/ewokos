@@ -358,7 +358,9 @@ static int fat32fs_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     fat32_t* fat = (fat32_t*)p;
     fat32_node_t* node = node_of(info);
 
-    off_t rsize = (off_t)info->stat.size - offset;
+    /* the driver's node is the authoritative size: the VFS-cached stat can
+       lag a write that extended the file */
+    off_t rsize = (off_t)node->size - offset;
     if(rsize < size)
         size = (int)rsize;
     if(size < 0)
