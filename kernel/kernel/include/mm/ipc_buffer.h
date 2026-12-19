@@ -14,10 +14,6 @@ bool ipc_region_matches(const struct ipc_mem_object* loan, ipc_conn_t conn);
 void ipc_region_revoke(proc_space_t* owner, ipc_conn_t conn);
 int ipc_region_begin(proc_space_t* owner, ipc_conn_t conn, ipc_message_t* msg,
         uint32_t rights, struct ipc_mem_object** loan);
-/* An async device must acquire its own hold under kernel_lock before
- * programming hardware and dma_unpin(phys) only after quiescing it. */
-int ipc_dma_hold(proc_t* task, ipc_dma_pin_t pin, ewokos_addr_t* phys);
-
 int ipc_loan_begin(proc_space_t* owner, ipc_message_t* msg, ewokos_addr_t request, uint32_t request_size,
         struct ipc_mem_object** loan);
 int ipc_loan_deliver(struct ipc_mem_object* loan, proc_space_t* peer, ipc_message_t* msg);

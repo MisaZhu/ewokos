@@ -58,7 +58,8 @@ enum {
     EWOK_MB_SHARD_STATS,
     EWOK_MB_REGION_REGISTER, EWOK_MB_REGION_UNREGISTER,
     EWOK_MB_REGION_SUBMIT, EWOK_MB_REGION_STATS,
-    EWOK_MB_BUFFER_ALLOC_DMA, EWOK_MB_BUFFER_PIN, EWOK_MB_BUFFER_UNPIN
+    EWOK_MB_BUFFER_ALLOC_DMA, EWOK_MB_BUFFER_PIN, EWOK_MB_BUFFER_UNPIN,
+    EWOK_MB_DMA_BEGIN, EWOK_MB_DMA_END, EWOK_MB_DMA_STATS
 };
 
 typedef struct {
@@ -126,6 +127,14 @@ typedef struct {
     ewokos_addr_t phys;
     uint32_t size;
 } ipc_dma_pin_t;
+
+/* The global device budget includes pages awaiting confirmed quiescence. */
+#define IPC_DMA_MAX_DEVICES 64u
+#define IPC_DMA_MAX_BYTES (16u * 1024u * 1024u)
+typedef struct {
+    uint32_t holds, bytes;
+    uint32_t quarantined, quarantined_bytes;
+} ipc_dma_stats_t;
 
 /* Borrow uses the existing four words, preserving the scalar envelope ABI.
  * On submission args[0] is the owner's handle, args[1] the requested rights.
