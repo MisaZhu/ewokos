@@ -21,6 +21,14 @@ $(ARCH_virt): $(LIB_ARCH_virt_OBJS)
 	cp -r include/* $(TARGET_DIR)/include
 
 
+$(ARCH)/src/virtio.o: $(SYS_DIR)/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_buffer.h \
+	$(TARGET_DIR)/include/ipc_msg.h
+
+# A direct submake may skip the platform's kernel_heads step.
+$(TARGET_DIR)/include/ipc_msg.h: $(SYS_DIR)/../kernel/kernel/include/ipc_msg.h
+	@mkdir -p $(@D)
+	cp -p $< $@
+
 clean:
 	rm -f $(LIB_ARCH_virt_OBJS)
 	rm -f $(ARCH_virt)
