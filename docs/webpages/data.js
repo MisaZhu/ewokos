@@ -35,9 +35,9 @@ window.KUDA_MAP = {
         view: "kuda",
         kicker: "ENTRY 02 · GPU COMPUTE",
         name: "KUDA / kudacc Platform Map",
-        desc: "One CUDA source, six real boards: the driver-level runtime, the retargetable compiler with four backends, the build/load path and the toolset on top.",
+        desc: "One CUDA source, seven real boards: the driver-level runtime, the retargetable compiler with five backends, the build/load path and the toolset on top.",
         image: "images/raspi5.png",
-        foot: "6 BSPs · 5 backends · measured on board"
+        foot: "7 BSPs · 5 backends · measured on board"
       },
       {
         view: "hardware",
@@ -87,13 +87,16 @@ window.KUDA_MAP = {
 
   header: {
     eyebrow: ["EWOKOS", "KUDA RUNTIME", "KUDACC COMPILER"],
-    title: "One CUDA source, six real boards",
+    title: "One CUDA source, seven real boards",
     lines: [
-      "kuda is the driver-level runtime that already covers six shipped boards.",
-      "kudacc is the vendor-independent, retargetable compiler whose four backends land on five of them."
+      "kuda is the driver-level runtime that already covers seven shipped boards.",
+      "kudacc is the vendor-independent, retargetable compiler whose five backends land on six of them."
     ],
     legend: { yes: "supported", no: "not applicable / outside this layer" }
   },
+
+  /* distinct kudacc backends (the two Orins share nv) - drives the stat chip */
+  backends: ["nv", "qc", "v3d", "rv", "amdgpu"],
 
   /* supported:false renders the hollow dot + muted style (see A210 kudacc) */
   boards: [
@@ -148,19 +151,28 @@ window.KUDA_MAP = {
       specs: ["XuanTie C920 / C908 · RVV 1.0", "TORQ-Tile tensor engine"],
       image: "images/a210.png",
       kuda:   { supported: true, text: "BSP: TORQ-Tile bound ops" },
-      kudacc: { supported: false, text: "not one of the four backends" },
+      kudacc: { supported: false, text: "not one of the five backends" },
       measured: "Quantized ops bound directly; no kudacc artifact involved."
+    },
+    {
+      name: "AMD Strix Halo",
+      tag: "GPU · X86-64",
+      specs: ["Ryzen AI Max+ 395 · Radeon 8060S (gfx1151)", "40 CU · LPDDR5X unified memory · UEFI / BIOS"],
+      image: "images/ryzen-ai.png",
+      kuda:   { supported: true, text: "BSP: gfx1151 compute channel" },
+      kudacc: { supported: true, text: "backend amdgpu -> ops.gfx1151" },
+      measured: "Llama-3.2-1B Q4_K_M decode 81.5 tok/s (fused Q4K, 1 GiB GART); kuda_op_check all PASS."
     }
   ],
 
   pipeline: {
     title: "Build and load path",
-    subtitle: "one .cu goes through four backends, lands in one container, is picked by the runtime",
+    subtitle: "one .cu goes through five backends, lands in one container, is picked by the runtime",
     steps: [
       { name: ".cu source", desc: "one translation unit",              foot: "platform-neutral" },
-      { name: "kudacc",     desc: "front-end · mid-end · four backends", foot: "nv / qc / v3d / rv", accent: true },
-      { name: "kfatbin",    desc: "sm_87 | ops.q8b | ops.v3d | .rvk",    foot: "four image types, one file" },
-      { name: "libkuda",    desc: "selects and loads by arch",           foot: "one API across six boards", accent: true },
+      { name: "kudacc",     desc: "front-end · mid-end · five backends", foot: "nv / qc / v3d / rv / amdgpu", accent: true },
+      { name: "kfatbin",    desc: "sm_87 | ops.q8b | ops.v3d | .rvk | ops.gfx1151", foot: "five image types, one file" },
+      { name: "libkuda",    desc: "selects and loads by arch",           foot: "one API across seven boards", accent: true },
       { name: "boards",     desc: "same calls, no recompile",            foot: "source unchanged" }
     ]
   },
@@ -169,8 +181,8 @@ window.KUDA_MAP = {
     title: "The toolset on top of it",
     subtitle: "each layer promises a subset and fails honestly — no silent emulation",
     items: [
-      { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the six BSPs.",        foot: "the floor everything else stands on" },
-      { path: "projects/kudacc", name: "kudacc",  desc: "Retargetable CUDA compiler: one .cu to four images, packed into kfatbin.",            foot: "nv · qc · v3d · rv" },
+      { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the seven BSPs.",       foot: "the floor everything else stands on" },
+      { path: "projects/kudacc", name: "kudacc",  desc: "Retargetable CUDA compiler: one .cu to five images, packed into kfatbin.",            foot: "nv · qc · v3d · rv · amdgpu" },
       { path: "projects/llm",    name: "llm",     desc: "Hand-written GGUF inference; CLI plus llm_server with an OpenAI-compatible API.",     foot: "llama / mistral / qwen2 / qwen3" },
       { path: "projects/PyTorch",name: "PyTorch", desc: "A torch subset: tensors, matmul, norms, nn; device \"kuda\" (\"cuda\" aliases it).",  foot: "q4_k / q6_k weights via KUDA GEMV" },
       { path: "projects/vLLM",   name: "vLLM",    desc: "A serving subset: continuous batching, paged KV, prefix cache, OpenAI HTTP server.",  foot: "built on the torch subset" }
@@ -187,19 +199,13 @@ window.KUDA_MAP = {
         image: "images/dgx-spark.png",
         specs: "GB10 Grace Blackwell · 6144 CUDA cores",
         desc: "BSP bring-up about to start; a kuda target, not yet implemented."
-      },
-      {
-        name: "AMD Ryzen AI Max+ 395", status: "not-started", statusLabel: "not started",
-        image: "images/ryzen-ai.png",
-        specs: "Radeon 8060S · unified memory",
-        desc: "No code in tree; the kudacc backend boundary is where an AMD target would enter."
       }
     ],
-    footnote: "QEMU RISC-V virt is the pre-silicon check; other BSPs (Orange Pi, Powkiddy, Miyoo, PicoCalc, LEGO EV3, x86) run EwokOS but carry no kuda backend."
+    footnote: "QEMU RISC-V virt is the pre-silicon check; other BSPs (Orange Pi, Powkiddy, Miyoo, PicoCalc, LEGO EV3, generic x86) run EwokOS but carry no kuda backend."
   },
 
   notes: [
-    "All six kuda BSPs implement the CUDA Graph callbacks (build / capture / instantiate / launch); there is no NOT_SUPPORTED degradation path.",
+    "All seven kuda BSPs implement the CUDA Graph callbacks (build / capture / instantiate / launch); there is no NOT_SUPPORTED degradation path.",
     "Not implemented: PTX JIT, arrays / textures, graphics interop, unified memory, IPC; the context is process-wide and not thread-safe."
   ],
 

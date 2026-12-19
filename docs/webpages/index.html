@@ -444,7 +444,7 @@
   /* ----- view: kuda platform map ----- */
   function renderKuda() {
     var bspCount = D.boards.length;
-    var backendCount = D.boards.filter(function (b) { return b.kudacc.supported; }).length;
+    var backendCount = D.backends.length;
     app.appendChild(headerBlock(D.header, true));
 
     var boards = el('<section class="boards"></section>');
