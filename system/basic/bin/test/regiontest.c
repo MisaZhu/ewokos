@@ -125,6 +125,20 @@ static int owner(int pid) {
     CHECK(!ipc_region_submit(a.conn, &q, r, OFFSET, LENGTH));
     CHECK(ipc_region_unregister(r) == IPC_MSG_BUSY);
     CHECK(!ipc_cancel(q.env.reply));
+    /* No receive can retire this call. Disconnection alone must free
+     * the grant, remove the queue entry and complete the ticket. */
+    ipc_service_t transient = {0};
+    ipc_region_t tr;
+    ipc_buffer_t tmp;
+    CHECK(!ipc_resolve(pid, &transient));
+    CHECK(!ipc_buffer_alloc(SIZE, &tmp));
+    CHECK(!ipc_region_register(transient.conn, tmp.handle, q.rights, &tr));
+    CHECK(!ipc_region_submit(transient.conn, &q, tr, 0, 1));
+    CHECK(!ipc_disconnect(transient.conn));
+    CHECK(ipc_region_unregister(tr) == IPC_MSG_CLOSED);
+    CHECK(!ipc_buffer_free(tmp.handle));
+    CHECK(ipc_packet_wait(&q) == IPC_MSG_CLOSED);
+    q = (ipc_packet_t){.rights=IPC_BUFFER_READ};
     ipc_region_stats_t start, s;
     CHECK(!ipc_region_stats(&start) && !start.inflight);
     CHECK(!ipc_send_scalar(control, 1, 0, 0, 0, 0));
