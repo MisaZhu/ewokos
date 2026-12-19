@@ -1,5 +1,7 @@
 # EwokOS
 
+> **→ [打开 EwokOS 在线封面](https://misazhu.github.io/ewokos/webpages/)** —— 运行中的系统、真实板卡与兼容 CUDA 的计算全景，一页尽览。
+
 > 语言: [English](README.md) | **中文**
 
 [![EwokOS Cover](https://img.shields.io/badge/EwokOS_cover-live-0e7c6b)](https://misazhu.github.io/ewokos/webpages/)
@@ -8,7 +10,7 @@
 
 EwokOS 是一个**为 AI 时代边缘计算准备的**轻量级微内核操作系统，已适配众多平台：QEMU、Raspberry Pi 家族、x86、RISC-V、Qualcomm 8gen3、NVIDIA Jetson Orin Nano、掌机等。EwokOS **不是 Linux 或任何其他现有操作系统的改造或分支** —— 内核、用户空间服务、GUI/窗口系统和原生 C 库（`libewoksys`）全部为本项目从零编写，仅在其上集成可移植的第三方库（zlib、wolfssl、FreeType 等）和交叉工具链运行时。项目由一个小内核和庞大的用户空间栈组成 —— 核心服务、存储、图形、类 X 桌面、网络和板级驱动 —— 系统因此保持弹性可组合，驱动和应用模块可在运行时替换和升级。标准图形和计算 API（GLES2/EGL、Vulkan、OpenCL 和兼容 CUDA 的 KUDA）让应用使用软件后端或板级后端，并在受支持的板卡上进行端侧量化 LLM 推理（见[为什么 EwokOS 适合 AI 时代](#为什么-ewokos-适合-ai-时代)）。EwokOS 同样是操作系统学习、系统 bring-up 和动手实验的实用平台。
 
-**→ [EwokOS 在线封面](https://misazhu.github.io/ewokos/webpages/)** —— 数据驱动的双入口封面页：运行中系统的截图画廊，以及 kuda/kudacc 平台全景（5 个 BSP、4 个编译器后端、编译/加载管线与上层工具集）（[源码](docs/webpages/index.html)）。
+**→ [EwokOS 在线封面](https://misazhu.github.io/ewokos/webpages/)** —— 数据驱动的三入口封面页：运行中系统的截图画廊、真实硬件画廊，以及 kuda/kudacc 平台全景（6 个 BSP、5 个编译器后端、编译/加载管线与上层工具集）（[源码](docs/webpages/index.html)）。
 
 ## 作者
 
@@ -281,7 +283,7 @@ ewokos/
 
 要端到端复现板卡实测数字（构建 → 制作 SD 卡 → 上板启动 → 跑模型 → 对照预期结果），请按手把手跑分指南操作：[Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)、[Orin Nano（GA10B）LLM 跑分](docs/benchmark/orin-nano-step-by-step.zh.md)、[raspi5（VideoCore VII，V3D 7.1）KUDA 跑分](docs/benchmark/raspi5-kuda-step-by-step.zh.md) 与 [Strix Halo（Radeon 8060S，gfx1151）LLM 跑分](docs/benchmark/strix-halo-step-by-step.zh.md)。
 
-**封面网页：**[`docs/webpages/`](docs/webpages/index.html) 是数据驱动的封面站点 —— 双入口主页分别通往 EwokOS 截图画廊与上述 kuda/kudacc 平台全景（可深链 `#/kuda`）：五张板卡卡片、编译/加载管线、工具集与进行中列表全部在加载时从单一可编辑的 [`data.js`](docs/webpages/data.js) 动态渲染（不是一张定死的大图），在线时还会实时显示 GitHub 仓库状态；更新全景图只需改这一个数据文件。通过 GitHub Pages 发布的方式：在仓库 **Settings → Pages → Build and deployment → Deploy from a branch** 中选择 `master` 分支的 `/docs` 目录，页面即发布到 `https://misazhu.github.io/ewokos/webpages/`。本地预览可运行 `python3 -m http.server -d docs/webpages` 后打开 `http://localhost:8000`。
+**封面网页：**[`docs/webpages/`](docs/webpages/index.html) 是数据驱动的封面站点 —— 三入口主页分别通往 EwokOS 截图画廊、真实硬件画廊与上述 kuda/kudacc 平台全景（可深链 `#/kuda`）：六张板卡卡片、编译/加载管线、工具集与进行中列表全部在加载时从单一可编辑的 [`data.js`](docs/webpages/data.js) 动态渲染（不是一张定死的大图），在线时还会实时显示 GitHub 仓库状态；更新全景图只需改这一个数据文件。通过 GitHub Pages 发布的方式：在仓库 **Settings → Pages → Build and deployment → Deploy from a branch** 中选择 `master` 分支的 `/docs` 目录，页面即发布到 `https://misazhu.github.io/ewokos/webpages/`。本地预览可运行 `python3 -m http.server -d docs/webpages` 后打开 `http://localhost:8000`。
 
 #### PyTorch（`projects/PyTorch`）—— KUDA 上的 torch 兼容推理
 
