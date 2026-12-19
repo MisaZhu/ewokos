@@ -1,5 +1,6 @@
 #include <kernel/posix_ipc.h>
 #include <kernel/mailbox.h>
+#include <kernel/mailbox_age.h>
 #include <mm/ipc_buffer.h>
 #include <kernel/system.h>
 #include <kernel/proc.h>
@@ -1593,6 +1594,36 @@ bool proc_have_ready_task(uint32_t core) {
     return ready;
 }
 
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+static mailbox_age_t mailbox_age[CPU_MAX_CORES];
+
+/* proc_lock held. Look only when a previous drain suggests a contender.
+ * Never bypass an interrupt, funded/boosted task, or earlier mailbox wake.
+ * Reorder before selection so the normal per-process cap still applies. */
+static void age_mailbox_locked(unsigned core) {
+    queue_t* q = &_ready_queue[core];
+    mailbox_age_t* age = &mailbox_age[core];
+    if(!mailbox_age_check(age, q->num)) return;
+    unsigned best = ~0u, left = MAILBOX_LOOKAHEAD;
+    for(queue_item_t* it = q->head; it && left; it = it->next, left--) {
+        proc_t* p = it->data;
+        if(p->info.state != READY || !p->space || p->mb_boosted ||
+                p->space->interrupt.state == INTR_STATE_START || funded_slice(p))
+            return;
+        if(p->mb_posted) {
+            if(it == q->head || !p->mb_drained || p->mb_urgent) return;
+            uint64_t hz;
+            __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+            if(mailbox_age_promote(age, p->info.priority, best, p->mb_posted,
+                                   mailbox_clock(), hz))
+                queue_link_head(q, &p->ready_item, p);
+            return;
+        }
+        if(p->info.priority < best) best = p->info.priority;
+    }
+}
+#endif
+
 /* Max concurrently RUNNING threads of one process across cores; keeps a
  * multi-threaded compute process from monopolizing every core. */
 #define PROC_RUN_CAP 2
@@ -1600,6 +1631,9 @@ proc_t* proc_get_next_ready(void) {
     proc_lock_enter();
     uint32_t core_id = get_core_id();
     if(_mail_inbox[core_id].head) drain_mailbox_locked(core_id);
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    age_mailbox_locked(core_id);
+#endif
     proc_t* next = queue_pop(&_ready_queue[core_id]);
     while(next != NULL && next->info.state != READY && next->info.state != RUNNING) {
         next = queue_pop(&_ready_queue[core_id]);
@@ -3448,8 +3482,12 @@ static void drain_mailbox_locked(unsigned core) {
         mailbox_core(core)->drained++;
         if(p->mb_urgent)
             queue_link_head(&_ready_queue[core], &p->ready_item, p);
-        else
+        else {
             queue_link(&_ready_queue[core], &p->ready_item, p);
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+            mailbox_age[core].horizon = _ready_queue[core].num;
+#endif
+        }
     }
 }
 
