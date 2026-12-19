@@ -1,6 +1,7 @@
 """Compare queued and automatic RPCs in test_ipc_router.py logs."""
 import argparse
 import re
+import sys
 from pathlib import Path
 from statistics import median
 
@@ -16,8 +17,11 @@ def samples(text):
                 raise ValueError(f"unfinished benchmark for {config}")
             config = last = start.groups()
             continue
-        if line == "fastbench: start" and config is None:
-            config = last
+        if line == "fastbench: start":
+            if rows or pending:
+                raise ValueError("interrupted fastbench run")
+            if config is None:
+                config = last
         if not config or not line.startswith("fastbench: "):
             continue
         fields = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", line)}
@@ -37,7 +41,10 @@ def samples(text):
             rows[key] = row
             pending = None
         elif line == "fastbench: PASS":
-            for placement in (["same", "cross"] if int(config[1]) > 1 else ["same"]):
+            paths = ["same", "cross"] if int(config[1]) > 1 else ["same"]
+            if pending or rows.keys() != {(path, mode) for path in paths for mode in ("queued", "auto")}:
+                raise ValueError(f"unexpected or incomplete benchmark for {config}")
+            for placement in paths:
                 old, new = (rows[placement, mode] for mode in ("queued", "auto"))
                 if old["n"] != new["n"]:
                     raise ValueError("sample counts differ")
@@ -113,6 +120,18 @@ def host_series(text):
             raise ValueError("host windows without guest samples")
 
 
+def rpc_groups(runs):
+    groups = {}
+    for page, cores, path, queued, auto in runs:
+        if not int(cores) or not int(page[:-1]):
+            raise ValueError("invalid core count or page size")
+        for mode, row in (("queued", queued), ("auto", auto)):
+            if row["n"] != 100:
+                raise ValueError("expected 100 samples per fastbench run")
+            groups.setdefault((page, cores, path, mode), []).append(row["p99_ns"])
+    return {key: (len(values), median(values)) for key, values in groups.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
@@ -120,7 +139,13 @@ def main():
                         help="include cumulative per-core IPC stage bounds")
     parser.add_argument("--host", action="store_true",
                         help="join guest P99s with --host-stats observations")
+    parser.add_argument("--baseline", type=Path, help="reference fastbench log")
+    parser.add_argument("--max-p99-regression-pct", type=float,
+                        help="fail if any median P99 increases by more than this percentage")
     args = parser.parse_args()
+    if (args.baseline is None) != (args.max_p99_regression_pct is None):
+        parser.error("--baseline and --max-p99-regression-pct must be used together")
+    passed = True
     try:
         text = args.log.read_text(errors="replace")
         runs = list(samples(text))
@@ -130,7 +155,15 @@ def main():
             raise ValueError("no Phase 13 stage counters")
         if not runs:
             raise ValueError("no fastbench samples")
-    except (KeyError, ValueError) as exc:
+        if args.baseline:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+            from ipc_regression import check_p99
+            before = args.baseline.read_text(errors="replace")
+            if any("FAIL" in log or "abort!!" in log for log in (before, text)):
+                raise ValueError("guest failure in benchmark log")
+            passed = check_p99(rpc_groups(samples(before)), rpc_groups(runs),
+                               args.max_p99_regression_pct)
+    except (OSError, KeyError, ValueError) as exc:
         parser.error(f"invalid log: {exc}")
     print("page cores path n  auto vs queued (%)                  >1ms (queued/auto)")
     print("                   P50       P95       P99       max")
@@ -158,6 +191,9 @@ def main():
         print("page cores cpu stage             n    P99(us)  max(us)")
         for page, cores, cpu, stage, n, bound, peak in details:
             print(f"{page:4} {cores:>4} {cpu:>3} {stage:14} {n:>6} {bound:>9} {peak:>8}")
+
+    if not passed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
