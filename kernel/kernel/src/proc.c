@@ -172,8 +172,11 @@ static inline void proc_account_running_until(proc_t* proc, uint64_t now_usec) {
     if(now_usec > proc->run_last_start_usec) {
         uint64_t elapsed = now_usec - proc->run_last_start_usec;
         proc->run_usec_counter += elapsed;
-        if(!proc->mb_lock_wait) proc->mb_cpu_us += elapsed;
     }
+    uint64_t ticks = mailbox_clock();
+    if(!proc->mb_lock_wait && ticks > proc->mb_start_ticks)
+        proc->mb_cpu_ticks += ticks - proc->mb_start_ticks;
+    proc->mb_start_ticks = ticks;
     proc->run_last_start_usec = now_usec;
 }
 
@@ -193,10 +196,10 @@ void proc_budget_lock_wait(bool waiting) {
 /* Unlike the utilization window this counter never resets at a tick. */
 uint64_t proc_mailbox_runtime(proc_t* p) {
     proc_lock_enter();
-    uint64_t now = proc_account_now_usec();
-    uint64_t total = p->mb_cpu_us;
-    if(!p->mb_lock_wait && p->run_accounting_active && now > p->run_last_start_usec)
-        total += now - p->run_last_start_usec;
+    uint64_t now = mailbox_clock();
+    uint64_t total = p->mb_cpu_ticks;
+    if(!p->mb_lock_wait && p->run_accounting_active && now > p->mb_start_ticks)
+        total += now - p->mb_start_ticks;
     proc_lock_leave();
     return total;
 }
@@ -211,6 +214,7 @@ static inline void proc_account_switch_in(proc_t* proc, uint64_t now_usec) {
     if(proc == NULL)
         return;
     proc->run_last_start_usec = now_usec;
+    proc->mb_start_ticks = mailbox_clock();
     proc->run_accounting_active = true;
 }
 
@@ -1316,7 +1320,9 @@ static bool funded_slice(proc_t* p) {
     const struct mailbox_call* t = p->mb_donors;
     if(!t || !t->remaining_us) return false;
     uint64_t now = proc_mailbox_runtime(p);
-    return now >= p->mb_stamp && now - p->mb_stamp < t->remaining_us;
+    uint64_t hz = mailbox_budget_hz();
+    return now >= p->mb_stamp &&
+        mailbox_spent(t, now - p->mb_stamp, hz) < (uint64_t)t->remaining_us * hz;
 }
 
 void proc_switch(context_t* ctx, proc_t* to, bool quick){

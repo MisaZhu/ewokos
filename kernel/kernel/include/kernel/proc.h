@@ -73,6 +73,7 @@ struct mailbox_call {
     struct mailbox_call *next, **prev, *hash_next;
     struct mailbox_call *donor_next;
     uint32_t remaining_us, priority;
+    uint32_t fraction; /* elapsed sub-us numerator, denominator CNTFRQ */
     bool synchronous, funded;
     uint64_t dispatched, service_start;
     bool embedded;
@@ -103,7 +104,7 @@ typedef struct st_proc {
 	uint32_t          priority_count;
 	struct mailbox_call mb_call;
     struct mailbox_call *mb_donors;
-    uint64_t mb_cpu_us, mb_stamp;
+    uint64_t mb_cpu_ticks, mb_start_ticks, mb_stamp;
     uint32_t mb_credit, mb_priority, mb_quota, mb_period;
     uint64_t mb_refill_at, mb_posted, mb_drained;
     unsigned mb_direction;
