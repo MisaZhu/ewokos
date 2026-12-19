@@ -145,16 +145,10 @@ static void charge(proc_t* p) {
     if(!t || !t->remaining_us) return;
     uint64_t now = proc_mailbox_runtime(p);
     if(now <= p->mb_stamp) return;
-    uint64_t hz = mailbox_budget_hz();
-    uint64_t spent = mailbox_spent(t, now - p->mb_stamp, hz);
-    uint64_t used = spent / hz;
-    t->fraction = spent % hz;
+    scheduling.charged_us += mailbox_debit(&t->remaining_us, &t->fraction,
+                                            now - p->mb_stamp, mailbox_budget_hz());
     p->mb_stamp = now;
-    if(used > t->remaining_us) used = t->remaining_us;
-    t->remaining_us -= used;
-    scheduling.charged_us += used;
     if(!t->remaining_us) {
-        t->fraction = 0;
         scheduling.exhausted++;
         reprioritize(p);
     }
@@ -185,11 +179,9 @@ static void release_context(call_t* t) {
         reprioritize(p);
     }
     if(t->funded) {
-        /* The caller can only reclaim whole microseconds. Round once at
-         * retirement, never on a stats read, interrupt or lock wait. */
-        if(t->fraction && t->remaining_us) {
+        if(mailbox_settle(&t->remaining_us, &t->fraction)) {
             scheduling.charged_us++;
-            if(!--t->remaining_us) scheduling.exhausted++;
+            if(!t->remaining_us) scheduling.exhausted++;
         }
         t->caller->mb_credit = t->remaining_us;
         t->caller->mb_lent = false;

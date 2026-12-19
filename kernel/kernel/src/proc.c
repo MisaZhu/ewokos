@@ -1322,7 +1322,7 @@ static bool funded_slice(proc_t* p) {
     uint64_t now = proc_mailbox_runtime(p);
     uint64_t hz = mailbox_budget_hz();
     return now >= p->mb_stamp &&
-        mailbox_spent(t, now - p->mb_stamp, hz) < (uint64_t)t->remaining_us * hz;
+        mailbox_spent(t->remaining_us, t->fraction, now - p->mb_stamp, hz) < (uint64_t)t->remaining_us * hz;
 }
 
 void proc_switch(context_t* ctx, proc_t* to, bool quick){
