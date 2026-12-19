@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <string.h>
 #include <sys/errno.h>
+#include "ipc_route_cost.h"
 
 /* The registry contains only explicit io_alloc objects. Alignment alone
  * never grants permission to expose an application page. */
@@ -50,11 +51,6 @@ static int write_op(unsigned op) {
  * measurement is a real request. Never issue an extra write to probe cost.
  * Separate generations, directions and size buckets. A 12.5% margin avoids
  * switching back and forth on timer noise. */
-typedef struct {
-    ipc_conn_t generation;
-    uint32_t mean[2], samples[2], attempts;
-    int prefer;
-} route_cost_t;
 /* Keep allocation and copy costs out of the direct-loan measurements. */
 enum { DIRECT_LOAN = 1, STAGED_LOAN };
 static route_cost_t costs[CACHE_SIZE][2][2][13];
@@ -81,15 +77,7 @@ static ipc_route_t adaptive(ipc_io_request_t* q, ipc_route_t initial) {
                         !(q->features & IPC_IO_BORROW))) || pthread_mutex_trylock(&lock))
         return initial;
     route_cost_t* c = cost_slot(q);
-    if(c->generation != q->generation) {
-        memset(c, 0, sizeof(*c));
-        c->generation = q->generation;
-        c->prefer = small || initial == IPC_ROUTE_BORROW;
-    }
-    unsigned choice = c->prefer;
-    c->attempts++;
-    if(c->samples[choice] >= 4 && (c->samples[!choice] < 4 || !(c->attempts % 32)))
-        choice = !choice;
+    unsigned choice = route_choice(c, q->generation, small || initial == IPC_ROUTE_BORROW);
     pthread_mutex_unlock(&lock);
     kernel_tic_nsec(&q->started);
     if(small)
@@ -106,15 +94,8 @@ void ipc_router_sample(const ipc_io_request_t* q, ipc_route_t route, int result)
             pthread_mutex_trylock(&lock))
         return;
     route_cost_t* c = cost_slot(q);
-    if(c->generation == q->generation) {
-        unsigned i = route == IPC_ROUTE_BORROW || route == IPC_ROUTE_INLINE;
-        uint32_t us = (end - q->started + 999) / 1000;
-        c->mean[i] = c->samples[i] ? (7*c->mean[i] + us + 4)/8 : us;
-        c->samples[i]++;
-        if(c->samples[0] >= 4 && c->samples[1] >= 4 &&
-                c->mean[!c->prefer]*8 < c->mean[c->prefer]*7)
-            c->prefer = !c->prefer;
-    }
+    unsigned i = route == IPC_ROUTE_BORROW || route == IPC_ROUTE_INLINE;
+    route_observe(c, q->generation, i, (end - q->started + 999) / 1000);
     pthread_mutex_unlock(&lock);
 }
 
