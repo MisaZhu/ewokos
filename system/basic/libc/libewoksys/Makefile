@@ -223,6 +223,18 @@ OBJ_DIRS = $(sort $(dir $(LIB_EWOKSYS_OBJS)))
 
 all: prep_obj_dirs $(EWOKSYS) install_headers
 
+# Bootstrap old object trees without .d files. Both sides allocate or
+# initialize ipc_io_pending_t and must agree on its size.
+$(ARCH)/ewoksys/src/aio.o $(ARCH)/ewoksys/src/ipc_router.o: ewoksys/include/ewoksys/ipc_router.h
+$(ARCH)/ewoksys/src/ipc_router.o $(ARCH)/ewoksys/src/ipc_buffer.o $(ARCH)/ewoksys/src/ipc_msg.o: ewoksys/include/ewoksys/ipc_buffer.h
+$(ARCH)/ewoksys/src/aio.o $(ARCH)/ewoksys/src/ipc_router.o $(ARCH)/ewoksys/src/ipc_buffer.o $(ARCH)/ewoksys/src/ipc_msg.o: \
+	ewoksys/include/ewoksys/ipc_msg.h $(TARGET_DIR)/include/ipc_msg.h
+
+# A direct submake may skip the platform's kernel_heads step.
+$(TARGET_DIR)/include/ipc_msg.h: $(SYS_DIR)/../kernel/kernel/include/ipc_msg.h
+	@mkdir -p $(@D)
+	cp -p $< $@
+
 prep_obj_dirs:
 	@mkdir -p $(OBJ_DIRS)
 
