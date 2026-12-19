@@ -467,6 +467,31 @@
     });
     app.appendChild(boards);
 
+    /* in-progress / next targets sit right after the supported-board list */
+    var prog = el(
+      '<section class="progress">' +
+        '<div class="phead"><b>' + esc(D.progress.title) + '</b>' +
+        '<span>' + esc(D.progress.subtitle) + '</span></div>' +
+        '<div class="pitems"></div>' +
+        '<div class="pfoot">' + esc(D.progress.footnote) + '</div>' +
+      '</section>'
+    );
+    var pitems = prog.querySelector(".pitems");
+    D.progress.items.forEach(function (p) {
+      pitems.appendChild(el(
+        '<div class="pitem">' +
+          '<div class="thumb"><img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" loading="lazy"></div>' +
+          '<div>' +
+            '<h4>' + esc(p.name) + '</h4>' +
+            '<span class="chip ' + esc(p.status) + '">' + esc(p.statusLabel) + '</span>' +
+            '<div class="ps">' + esc(p.specs) + '</div>' +
+            '<div class="pd">' + esc(p.desc) + '</div>' +
+          '</div>' +
+        '</div>'
+      ));
+    });
+    app.appendChild(prog);
+
     app.appendChild(el(
       '<div class="sechead"><h3>' + esc(D.pipeline.title) + '</h3>' +
       '<span class="hint">' + esc(D.pipeline.subtitle) + '</span></div>'
@@ -503,30 +528,6 @@
       ));
     });
     app.appendChild(tools);
-
-    var prog = el(
-      '<section class="progress">' +
-        '<div class="phead"><b>' + esc(D.progress.title) + '</b>' +
-        '<span>' + esc(D.progress.subtitle) + '</span></div>' +
-        '<div class="pitems"></div>' +
-        '<div class="pfoot">' + esc(D.progress.footnote) + '</div>' +
-      '</section>'
-    );
-    var pitems = prog.querySelector(".pitems");
-    D.progress.items.forEach(function (p) {
-      pitems.appendChild(el(
-        '<div class="pitem">' +
-          '<div class="thumb"><img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" loading="lazy"></div>' +
-          '<div>' +
-            '<h4>' + esc(p.name) + '</h4>' +
-            '<span class="chip ' + esc(p.status) + '">' + esc(p.statusLabel) + '</span>' +
-            '<div class="ps">' + esc(p.specs) + '</div>' +
-            '<div class="pd">' + esc(p.desc) + '</div>' +
-          '</div>' +
-        '</div>'
-      ));
-    });
-    app.appendChild(prog);
 
     app.appendChild(el(
       '<div class="notes">' + D.notes.map(function (n) { return "<p>" + esc(n) + "</p>"; }).join("") + '</div>'

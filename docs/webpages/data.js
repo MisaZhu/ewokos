@@ -199,6 +199,12 @@ window.KUDA_MAP = {
         image: "images/dgx-spark.png",
         specs: "GB10 Grace Blackwell · 6144 CUDA cores",
         desc: "BSP bring-up about to start; a kuda target, not yet implemented."
+      },
+      {
+        name: "Apple Mac mini (M4)", status: "starting", statusLabel: "starting",
+        image: "images/macmini-m4.png",
+        specs: "Apple M4 / M4 Pro · ARMv9 aarch64 · 10-core Apple GPU",
+        desc: "EwokOS port about to start: iBoot/ADT boot chain, Apple AIC, ANS NVMe; nothing implemented yet."
       }
     ],
     footnote: "QEMU RISC-V virt is the pre-silicon check; other BSPs (Orange Pi, Powkiddy, Miyoo, PicoCalc, LEGO EV3, generic x86) run EwokOS but carry no kuda backend."
