@@ -35,9 +35,9 @@ window.KUDA_MAP = {
         view: "kuda",
         kicker: "ENTRY 02 · GPU COMPUTE",
         name: "KUDA / kudacc Platform Map",
-        desc: "One CUDA source, seven real boards: the driver-level runtime, the retargetable compiler with five backends, the build/load path and the toolset on top.",
+        desc: "One CUDA source, six real boards: the driver-level runtime, the retargetable compiler with five backends, the build/load path and the toolset on top.",
         image: "images/raspi5.png",
-        foot: "7 BSPs · 5 backends · measured on board"
+        foot: "6 BSPs · 5 backends · measured on board"
       },
       {
         view: "hardware",
@@ -87,10 +87,10 @@ window.KUDA_MAP = {
 
   header: {
     eyebrow: ["EWOKOS", "KUDA RUNTIME", "KUDACC COMPILER"],
-    title: "One CUDA source, seven real boards",
+    title: "One CUDA source, six real boards",
     lines: [
-      "kuda is the driver-level runtime that already covers seven shipped boards.",
-      "kudacc is the vendor-independent, retargetable compiler whose five backends land on six of them."
+      "kuda is the driver-level runtime that already covers six shipped boards.",
+      "kudacc is the vendor-independent, retargetable compiler whose five backends cover all six of them."
     ],
     legend: { yes: "supported", no: "not applicable / outside this layer" }
   },
@@ -98,7 +98,7 @@ window.KUDA_MAP = {
   /* distinct kudacc backends (the two Orins share nv) - drives the stat chip */
   backends: ["nv", "qc", "v3d", "rv", "amdgpu"],
 
-  /* supported:false renders the hollow dot + muted style (see A210 kudacc) */
+  /* supported:false renders the hollow dot + muted style */
   boards: [
     {
       name: "NVIDIA Jetson Orin Nano",
@@ -146,15 +146,6 @@ window.KUDA_MAP = {
       measured: "QEMU-validated built-ins + 57 custom CUDA kernels; runs on-board."
     },
     {
-      name: "Zhihe A210",
-      tag: "NO GPU · RISC-V",
-      specs: ["XuanTie C920 / C908 · RVV 1.0", "TORQ-Tile tensor engine"],
-      image: "images/a210.png",
-      kuda:   { supported: true, text: "BSP: TORQ-Tile bound ops" },
-      kudacc: { supported: false, text: "not one of the five backends" },
-      measured: "Quantized ops bound directly; no kudacc artifact involved."
-    },
-    {
       name: "AMD Strix Halo",
       tag: "GPU · X86-64",
       specs: ["Ryzen AI Max+ 395 · Radeon 8060S (gfx1151)", "40 CU · LPDDR5X unified memory · UEFI / BIOS"],
@@ -172,7 +163,7 @@ window.KUDA_MAP = {
       { name: ".cu source", desc: "one translation unit",              foot: "platform-neutral" },
       { name: "kudacc",     desc: "front-end · mid-end · five backends", foot: "nv / qc / v3d / rv / amdgpu", accent: true },
       { name: "kfatbin",    desc: "sm_87 | ops.q8b | ops.v3d | .rvk | ops.gfx1151", foot: "five image types, one file" },
-      { name: "libkuda",    desc: "selects and loads by arch",           foot: "one API across seven boards", accent: true },
+      { name: "libkuda",    desc: "selects and loads by arch",           foot: "one API across six boards", accent: true },
       { name: "boards",     desc: "same calls, no recompile",            foot: "source unchanged" }
     ]
   },
@@ -181,7 +172,7 @@ window.KUDA_MAP = {
     title: "The toolset on top of it",
     subtitle: "each layer promises a subset and fails honestly — no silent emulation",
     items: [
-      { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the seven BSPs.",       foot: "the floor everything else stands on" },
+      { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the six BSPs.",       foot: "the floor everything else stands on" },
       { path: "projects/kudacc", name: "kudacc",  desc: "Retargetable CUDA compiler: one .cu to five images, packed into kfatbin.",            foot: "nv · qc · v3d · rv · amdgpu" },
       { path: "projects/llm",    name: "llm",     desc: "Hand-written GGUF inference; CLI plus llm_server with an OpenAI-compatible API.",     foot: "llama / mistral / qwen2 / qwen3" },
       { path: "projects/PyTorch",name: "PyTorch", desc: "A torch subset: tensors, matmul, norms, nn; device \"kuda\" (\"cuda\" aliases it).",  foot: "q4_k / q6_k weights via KUDA GEMV" },
@@ -194,6 +185,12 @@ window.KUDA_MAP = {
     subtitle: "nothing below is claimed as done",
     /* status: starting | in-tree | not-started (drives the chip color) */
     items: [
+      {
+        name: "Zhihe A210", status: "in-tree", statusLabel: "in-tree",
+        image: "images/a210.png",
+        specs: "XuanTie C920 / C908 · RVV 1.0 · TORQ-Tile tensor engine",
+        desc: "kuda BSP in tree (TORQ-Tile bound ops, RVV kernels); board port at boot-probe stage, no kudacc backend yet."
+      },
       {
         name: "NVIDIA DGX Spark", status: "starting", statusLabel: "starting",
         image: "images/dgx-spark.png",
@@ -211,7 +208,7 @@ window.KUDA_MAP = {
   },
 
   notes: [
-    "All seven kuda BSPs implement the CUDA Graph callbacks (build / capture / instantiate / launch); there is no NOT_SUPPORTED degradation path.",
+    "All six kuda BSPs implement the CUDA Graph callbacks (build / capture / instantiate / launch); there is no NOT_SUPPORTED degradation path.",
     "Not implemented: PTX JIT, arrays / textures, graphics interop, unified memory, IPC; the context is process-wide and not thread-safe."
   ],
 
