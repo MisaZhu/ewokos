@@ -182,12 +182,14 @@ profile 模式：
 
 | 配置 | decode |
 |---|---:|
-| `GART_FRAG=4`（默认） | 127.0 tok/s（244 ms / 32 token） |
-| `GART_FRAG=0`（4 KiB） | 77.9 tok/s |
-| `GART_FRAG=9`（2 MiB） | 122.4 tok/s |
+| `GART_FRAG=4`（默认） | 146 tok/s（213 ms / 32 token） |
+| `GART_FRAG=0`（4 KiB） | 82 tok/s |
+| `GART_FRAG=9`（2 MiB） | 150 tok/s |
 
-下面的分类表是较早的 4 KiB `--prof` 参考，用于核级归因，不代表当前默认
-吞吐。
+以上数字取自同一轮内的连续运行；启动后的首次冷运行约为 135 tok/s。
+
+下面的分类表是较早的 4 KiB `--prof` 参考，用于核级归因，早于当前提交路径，
+不代表当前默认吞吐。
 
 | 类别 | 调用 | 耗时 | 单次 | 带宽 |
 |---|---:|---:|---:|---:|
@@ -206,6 +208,10 @@ profile 模式：
 1 GiB GART 孔径让权重常驻，64 KiB fragment 让地址翻译留在 L1 TLB 内。
 融合 Q4K 把 q/k/v 与 gate/up 合成一次 launch，q4k 调用数由 3168 降到
 1888；旧的 512 MiB 孔径基线约 70.5 tok/s。
+
+kernel 逐个提交，前一个 dispatch 退役后才启动下一个，但 CPU 在 GPU 执行
+当前 kernel 时就已写好下一次提交：完整 CPU 往返的 launch 实测 14.1 us，
+而 GPU 侧 dispatch 为 8.8 us，把这段工作重叠起来约值 25% 的 decode。
 
 ## 7. 产物与验证
 

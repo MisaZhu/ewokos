@@ -190,12 +190,16 @@ The current default is a non-prof run with 64 KiB GART fragments:
 
 | Configuration | Decode |
 |---|---:|
-| `GART_FRAG=4` (default) | 127.0 tok/s (244 ms / 32 tokens) |
-| `GART_FRAG=0` (4 KiB) | 77.9 tok/s |
-| `GART_FRAG=9` (2 MiB) | 122.4 tok/s |
+| `GART_FRAG=4` (default) | 146 tok/s (213 ms / 32 tokens) |
+| `GART_FRAG=0` (4 KiB) | 82 tok/s |
+| `GART_FRAG=9` (2 MiB) | 150 tok/s |
+
+The numbers come from back-to-back runs in one session; a cold first run
+after boot measures about 135 tok/s.
 
 The following category table is the earlier 4 KiB `--prof` reference; it is
-kept for per-kernel attribution and is not the current default throughput.
+kept for per-kernel attribution, predates the current submission path and is
+not the current default throughput.
 
 | Category | Calls | Time | Per call | Bandwidth |
 |---|---:|---:|---:|---:|
@@ -216,6 +220,12 @@ The 1 GiB GART aperture keeps the weights resident, while 64 KiB fragments
 keep the translations inside the L1 TLB. The fused Q4K path merges q/k/v and
 gate/up into single launches, cutting q4k calls from 3168 to 1888. The older
 512 MiB aperture baseline is about 70.5 tok/s.
+
+Kernels are submitted one at a time, each only after the previous dispatch
+has retired, but the CPU writes the next submission while the GPU runs the
+current one: a launch measured 14.1 us with a full CPU round trip against
+8.8 us of GPU-side dispatch, and overlapping that work is worth about 25% of
+decode.
 
 ## 7. Artifacts and verification
 
