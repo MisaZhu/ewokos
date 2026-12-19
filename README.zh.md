@@ -279,7 +279,7 @@ ewokos/
 
 **kudacc**（`projects/kudacc`）是为全部四个计算后端供料的自研 nvcc 兼容设备编译器：一份 CUDA 源码经自建 `kfe` 前端 → GLSL ES 3.10 + `kmeta` 元数据旁车 → 项目自有的 `nvcompiler` / `adrenocompiler` / `v3dcompiler` 着色器后端（RISC-V 则走 RV64/RVV C99 直接 codegen + `kudacc-rv` PIC 链接）→ 一个同时携带 sm_87 cubin、Adreno 镜像、V3D 7.1 `v3d` 镜像与 RV64+RVV `.rvk` 条目的 `kfatbin` 容器，加载时按后端 arch 选择 —— 全程不需要 `nvcc`、`ptxas` 或虚拟机。在[此前的 Orin Nano 真机对照（§8.130）](docs/benchmark/orin-nano-step-by-step.zh.md#orin-kudacc-prefill)中，优化 Q4_K、Q6_K 多列核后，Gemma-4-E4B-It 和 Qwen3-4B-Instruct-2507 的 128 token 预填充耗时比上一版 kudacc 分别降低 **13.20% 和 17.15%**，吞吐达到 **43.51 和 60.13 tok/s**，固定 nvcc 镜像则为 57.77 和 88.84 tok/s。用 `Count` 生成 1000 个 token 时，kudacc 解码达到 **17.91 和 27.54 tok/s**，分别领先 nvcc 4.53% 和 1.34%，正文均逐字节一致。在 raspi5 上，39 kernel 的 `ops.v3d` 子集镜像已**板级验证**（板上正确性套件、`llm --selftest` 0 FAIL / 504 PASS，经 grid 塌缩、q4k 整字加载/仿射因式分解与 q6k 212 字节 pad 重排优化战役后量化解码约 15.5 tok/s）；Adreno 一侧已通过加载器契约验证，设备数值对拍仍受硬件限制；RV 路径已经 QEMU 端到端验证（内置算子 + 57 个自定义 CUDA kernel，VLEN=1024/256 双档）并经 `k3_rvk_check` 在 K3 上板级验证，GGUF LLM 推理已跑在编译模块上。见 wiki 章节 [31 kudacc：全自研的跨平台 CUDA 编译器](docs/wiki/31-kudacc.zh.md)。
 
-要端到端复现板卡实测数字（构建 → 制作 SD 卡 → 上板启动 → 跑模型 → 对照预期结果），请按手把手跑分指南操作：[Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)、[Orin Nano（GA10B）LLM 跑分](docs/benchmark/orin-nano-step-by-step.zh.md) 与 [raspi5（VideoCore VII，V3D 7.1）KUDA 跑分](docs/benchmark/raspi5-kuda-step-by-step.zh.md)。
+要端到端复现板卡实测数字（构建 → 制作 SD 卡 → 上板启动 → 跑模型 → 对照预期结果），请按手把手跑分指南操作：[Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)、[Orin Nano（GA10B）LLM 跑分](docs/benchmark/orin-nano-step-by-step.zh.md)、[raspi5（VideoCore VII，V3D 7.1）KUDA 跑分](docs/benchmark/raspi5-kuda-step-by-step.zh.md) 与 [Strix Halo（Radeon 8060S，gfx1151）LLM 跑分](docs/benchmark/strix-halo-step-by-step.zh.md)。
 
 **封面网页：**[`docs/webpages/`](docs/webpages/index.html) 是数据驱动的封面站点 —— 双入口主页分别通往 EwokOS 截图画廊与上述 kuda/kudacc 平台全景（可深链 `#/kuda`）：五张板卡卡片、编译/加载管线、工具集与进行中列表全部在加载时从单一可编辑的 [`data.js`](docs/webpages/data.js) 动态渲染（不是一张定死的大图），在线时还会实时显示 GitHub 仓库状态；更新全景图只需改这一个数据文件。通过 GitHub Pages 发布的方式：在仓库 **Settings → Pages → Build and deployment → Deploy from a branch** 中选择 `master` 分支的 `/docs` 目录，页面即发布到 `https://misazhu.github.io/ewokos/webpages/`。本地预览可运行 `python3 -m http.server -d docs/webpages` 后打开 `http://localhost:8000`。
 
@@ -598,6 +598,7 @@ QEMU_HOSTFWD='hostfwd=tcp:127.0.0.1:2022-:22' make run
   - [Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)
   - [Orin Nano（GA10B）LLM 跑分](docs/benchmark/orin-nano-step-by-step.zh.md)
   - [raspi5（VideoCore VII，V3D 7.1）KUDA 跑分](docs/benchmark/raspi5-kuda-step-by-step.zh.md)
+  - [Strix Halo（Radeon 8060S，gfx1151）LLM 跑分](docs/benchmark/strix-halo-step-by-step.zh.md)
 - `porting.qemu/` 和 `hardwares/*/`：目标特定构建文件
 - `kernel/platform/` 和 `system/platform/`：架构和构建规则
 - `hardwares/README.md` 和按目标的 `docs/` 树：板卡笔记和截图
