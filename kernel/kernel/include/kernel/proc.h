@@ -43,6 +43,7 @@ typedef struct {
 	
 	int32_t            shms[SHM_MAX];
     struct px_ref* px_refs;
+    uint64_t region_maps, region_reuses;
     struct ipc_mem_object* ipc_buffers; /* owned by this space, never cloned */
     struct ipc_mem_object* ipc_borrows; /* temporary views, no ownership */
 	proc_block_event_t block_events[BLOCK_EVT_MAX];

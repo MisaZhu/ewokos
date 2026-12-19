@@ -55,7 +55,10 @@ enum {
     EWOK_MB_SCHED_STATS, EWOK_MB_SERVER_BIND, EWOK_MB_FOLLOW,
     EWOK_MB_BUDGET, EWOK_MB_REG_DONATE,
     EWOK_MB_CORE_STATS, EWOK_MB_PERIODIC, EWOK_MB_ADAPT,
-    EWOK_MB_SHARD_STATS
+    EWOK_MB_SHARD_STATS,
+    EWOK_MB_REGION_REGISTER, EWOK_MB_REGION_UNREGISTER,
+    EWOK_MB_REGION_SUBMIT, EWOK_MB_REGION_STATS,
+    EWOK_MB_BUFFER_ALLOC_DMA, EWOK_MB_BUFFER_PIN, EWOK_MB_BUFFER_UNPIN
 };
 
 typedef struct {
@@ -83,7 +86,7 @@ typedef struct {
 #define IPC_ACCEPT_MOVE 1u
 #define IPC_ACCEPT_CAP  2u
 
-/* CPU-only memory objects. The descriptor is a snapshot, not authority. */
+/* Managed memory objects. The descriptor is a snapshot, not authority. */
 typedef uint32_t ipc_mem_t;
 #define IPC_BUFFER_READ  1u
 #define IPC_BUFFER_WRITE 2u
@@ -101,6 +104,29 @@ typedef struct {
     uint32_t map_refs;
 } ipc_buffer_t;
 
+/* The registration is scoped to one owner address space and one live
+ * connection. Generation changes even when registering the same buffer. */
+#define IPC_REGION_MAX_COUNT 16u
+#define IPC_REGION_MAX_BYTES (16u * 1024u * 1024u)
+typedef struct {
+    uint32_t id, generation;
+} ipc_region_t;
+typedef struct {
+    ipc_mem_t handle;
+    uint32_t rights;
+    uint32_t offset, length; /* zero pair selects the whole allocation */
+    ipc_region_t region;
+} ipc_region_request_t;
+typedef struct {
+    uint32_t active, bytes, inflight, pins;
+    uint64_t maps, reuses;
+} ipc_region_stats_t;
+typedef struct {
+    uint32_t id, generation;
+    ewokos_addr_t phys;
+    uint32_t size;
+} ipc_dma_pin_t;
+
 /* Borrow uses the existing four words, preserving the scalar envelope ABI.
  * On submission args[0] is the owner's handle, args[1] the requested rights.
  * On delivery the kernel replaces all four with addr, size, capacity, rights. */
@@ -112,6 +138,7 @@ typedef struct {
 /* Versioned, process-bound packet services. Connection IDs never recycle. */
 #define IPC_PACKET_VERSION 1u
 #define IPC_INLINE_MAX 512u
+#define IPC_SERVICE_REGION (1u << 30) /* accepts explicitly shared views */
 #define IPC_SERVICE_PRIVATE (1u << 31) /* require CAP_EP + CAP_X */
 typedef struct {
     uint32_t version, features, uuid;

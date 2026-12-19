@@ -549,6 +549,7 @@ static int park(proc_t* p, endpoint_t* ep, uint32_t conn, uint64_t deadline) {
 
 static void drop_connection(connection_t** link) {
     connection_t* c = *link;
+    ipc_region_revoke(c->owner, c->id);
     connection_t** bucket = connection_slot(c->id);
     while(*bucket != c) bucket = &(*bucket)->hash_next;
     *bucket = c->hash_next;
@@ -648,6 +649,9 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
     if(!c)
         return IPC_MSG_CLOSED;
     endpoint_t* e = c->ep;
+    bool region = op == EWOK_MB_REGION_SUBMIT;
+    if(region)
+        op = EWOK_MB_PACKET;
     bool packet = op == EWOK_MB_PACKET;
     if(packet != (e->features != 0) || (packet && !authorized(p, e)))
         return IPC_MSG_DENIED;
@@ -707,8 +711,13 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
             }
             memcpy(q, (void*)arg, offsetof(ipc_packet_t, data));
             int rc = 0;
-            if(q->length > IPC_INLINE_MAX || (!q->handle && q->rights))
+            if(q->length > IPC_INLINE_MAX || (region ? q->handle : !q->handle && q->rights))
                 rc = IPC_MSG_INVALID;
+            else if(region) {
+                env.msg = q->env.msg;
+                env.msg.type = IPC_MSG_CALL;
+                rc = ipc_region_begin(p->space, id, &env.msg, q->rights, &t->loan);
+            }
             else if(q->handle) {
                 env.msg.args[0] = q->handle;
                 env.msg.args[1] = q->rights;
@@ -1268,6 +1277,19 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
     case EWOK_MB_PACKET_WAIT:
     case EWOK_MB_PACKET_REPLY:
         return packet_result(p, op, arg);
+    case EWOK_MB_REGION_REGISTER: {
+        connection_t* c = connection(p, id);
+        if(!c) return IPC_MSG_CLOSED;
+        if(!(c->ep->features & IPC_SERVICE_REGION) || !authorized(p, c->ep))
+            return IPC_MSG_DENIED;
+        if(c->ep->owner == p->space) return IPC_MSG_SELF;
+        return ipc_buffer_dispatch(p, op, id, arg);
+    }
+    case EWOK_MB_REGION_UNREGISTER:
+    case EWOK_MB_REGION_STATS:
+    case EWOK_MB_BUFFER_ALLOC_DMA:
+    case EWOK_MB_BUFFER_PIN:
+    case EWOK_MB_BUFFER_UNPIN:
     case EWOK_MB_BUFFER_ALLOC:
     case EWOK_MB_BUFFER_MAP:
     case EWOK_MB_BUFFER_UNMAP:
@@ -1295,6 +1317,7 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
                 return 0;
             }
         return IPC_MSG_CLOSED;
+    case EWOK_MB_REGION_SUBMIT:
     case EWOK_MB_PACKET:
     case EWOK_MB_SEND:
     case EWOK_MB_TRY_SEND:

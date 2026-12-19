@@ -18,6 +18,33 @@ int ipc_buffer_unmap(ipc_mem_t handle);
 /* Also removes a single remaining view. Returns IPC_MSG_BUSY if shared. */
 int ipc_buffer_free(ipc_mem_t handle);
 
+/* Explicit shared memory: dedicate the ENTIRE page-rounded buffer to this
+ * service until unregister. Owner stays mapped. Offset and length describe
+ * work, not access control. Synchronize concurrent users, do not modify
+ * submitted input or consume output until reply. Never trust peer data
+ * without taking a private snapshot first. Registration requires one view.
+ * A busy unregister leaves the registration intact. Disconnect revokes
+ * new submissions and drains delivered views before freeing the mapping. */
+int ipc_region_register(ipc_conn_t conn, ipc_mem_t handle, uint32_t rights, ipc_region_t* out);
+/* A narrower grant: both offset and length must be page-aligned. Only
+ * these pages are mapped. Submit offsets are relative to the grant. */
+int ipc_region_register_range(ipc_conn_t conn, ipc_mem_t handle, uint32_t rights,
+                              uint32_t offset, uint32_t length, ipc_region_t* out);
+int ipc_region_unregister(ipc_region_t region);
+/* Set packet->rights to the exact registered rights. Uses the existing
+ * packet reply/wait API and delivers a slice through ipc_borrow_view. */
+int ipc_region_submit(ipc_conn_t conn, ipc_packet_t* packet, ipc_region_t region,
+                      uint32_t offset, uint32_t length);
+int ipc_region_stats(ipc_region_stats_t* out);
+
+/* Requires CAP_DMA with CAP_W. Only dedicated, physically contiguous,
+ * noncached DMA buffers can be pinned. phys is a CPU physical address,
+ * never an IOVA. Stop synchronous device access before unpin/exit.
+ * Async hardware needs its own kernel device hold until quiescent. */
+int ipc_buffer_alloc_dma(size_t size, ipc_buffer_t* out);
+int ipc_buffer_pin(ipc_mem_t handle, ipc_dma_pin_t* out);
+int ipc_buffer_unpin(ipc_dma_pin_t pin);
+
 #ifdef __cplusplus
 }
 #endif
