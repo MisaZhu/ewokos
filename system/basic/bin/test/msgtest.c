@@ -236,6 +236,153 @@ static int concurrent_endpoints(const char* name) {
     return 0;
 }
 
+enum { CLIENTS = 4, RPC_ROUNDS = 128 };
+
+/* Separate server processes allow the two endpoints to make progress on
+ * different CPUs. Validate each sender's FIFO order even under contention. */
+static int rpc_server(const char* name, const char* control, unsigned id, unsigned servers) {
+    ipc_endpoint_t ep;
+    ipc_conn_t gate;
+    ipc_envelope_t env;
+    unsigned next[CLIENTS] = {0};
+    int pid[CLIENTS] = {0};
+    CHECK(!ipc_endpoint_create(CLIENTS, &ep) && !ipc_publish(ep, name));
+    CHECK(!ipc_connect(control, &gate));
+    CHECK(!ipc_send_scalar(gate, 1, id, 0, 0, 0));
+    CHECK(!ipc_receive(ep, &env));
+    unsigned total = CLIENTS / servers * RPC_ROUNDS;
+    for(unsigned n = 0; n < total; n++) {
+        unsigned client_id = env.msg.opcode;
+        CHECK(env.reply && env.msg.type == IPC_MSG_CALL);
+        CHECK(client_id < CLIENTS && client_id % servers == id);
+        unsigned seq = next[client_id]++;
+        CHECK(seq < RPC_ROUNDS && env.msg.args[0] == seq);
+        if(!seq) pid[client_id] = env.sender_pid;
+        CHECK(env.sender_pid == pid[client_id] && env.msg.args[1] == (unsigned)env.sender_pid);
+        ewokos_addr_t value = ~(ewokos_addr_t)(client_id * RPC_ROUNDS + seq);
+        if(n + 1 == total) CHECK(!ipc_reply_scalar(env.reply, value));
+        else CHECK(!ipc_reply_receive(ep, env.reply, value, &env));
+    }
+    CHECK(ipc_try_receive(ep, &env) == IPC_MSG_AGAIN);
+    CHECK(!ipc_endpoint_close(ep));
+    return 0;
+}
+
+static int rpc_client(const char* name, const char* control, unsigned id) {
+    ipc_conn_t c, gate;
+    ewokos_addr_t value;
+    unsigned pid = getpid();
+    CHECK(!ipc_connect(name, &c) && !ipc_connect(control, &gate));
+    CHECK(!ipc_call_scalar(gate, 2, id, 0, 0, 0, &value) && value == id);
+    for(unsigned seq = 0; seq < RPC_ROUNDS; seq++) {
+        CHECK(!ipc_fast_call(c, id, seq, pid, 0, 0, &value));
+        CHECK(value == ~(ewokos_addr_t)(id * RPC_ROUNDS + seq));
+    }
+    CHECK(!ipc_send_scalar(gate, 3, id, 0, 0, 0));
+    return 0;
+}
+
+static int rpc_load(const char* control, unsigned servers) {
+    char names[2][IPC_NAME_MAX];
+    int workers[2 + CLIENTS];
+    ipc_reply_t start[CLIENTS] = {0};
+    ipc_endpoint_t gate;
+    ipc_envelope_t env;
+    CHECK(!ipc_endpoint_create(CLIENTS, &gate) && !ipc_publish(gate, control));
+    for(unsigned i = 0; i < servers; i++) {
+        snprintf(names[i], sizeof(names[i]), "rpc.%d.%u", getpid(), i);
+        workers[i] = fork();
+        CHECK(workers[i] >= 0);
+        if(!workers[i]) exit(rpc_server(names[i], control, i, servers));
+        CHECK(!ipc_receive(gate, &env) && env.msg.opcode == 1 && env.msg.args[0] == i);
+    }
+    for(unsigned i = 0; i < CLIENTS; i++) {
+        workers[servers+i] = fork();
+        CHECK(workers[servers+i] >= 0);
+        if(!workers[servers+i]) exit(rpc_client(names[i % servers], control, i));
+    }
+    /* Do not time fork or name resolution. All clients must be waiting. */
+    for(unsigned i = 0; i < CLIENTS; i++) {
+        CHECK(!ipc_receive(gate, &env) && env.msg.opcode == 2 && env.reply);
+        unsigned id = env.msg.args[0];
+        CHECK(id < CLIENTS && !start[id] && env.sender_pid == workers[servers+id]);
+        start[id] = env.reply;
+    }
+    uint64_t begin, end;
+    CHECK(!kernel_tic(NULL, &begin));
+    for(unsigned i = 0; i < CLIENTS; i++)
+        CHECK(!ipc_reply_scalar(start[i], i));
+    for(unsigned i = 0; i < CLIENTS; i++)
+        CHECK(!ipc_receive(gate, &env) && env.msg.opcode == 3);
+    CHECK(!kernel_tic(NULL, &end) && end > begin);
+    for(unsigned i = 0; i < servers + CLIENTS; i++) {
+        int status = -1;
+        CHECK(waitpid(workers[i], &status, 0) >= 0 && WIFEXITED(status) && !WEXITSTATUS(status));
+    }
+    CHECK(!ipc_endpoint_close(gate));
+    unsigned calls = CLIENTS * RPC_ROUNDS;
+    printf("msgtest: rpc endpoints=%u clients=%u calls=%u elapsed_us=%u calls_per_s=%u PASS\n",
+           servers, CLIENTS, calls, (unsigned)(end-begin), (unsigned)(calls*1000000ULL/(end-begin)));
+    return 0;
+}
+
+/* Race cancellation against close with one delivered and the rest queued.
+ * Reuse the same caller and exhaust its ticket quota every round so a leaked
+ * slot fails the next submission. Finally exit with all tickets outstanding. */
+enum { CLOSE_ROUNDS = 8 };
+
+static int closing_client(const char* name, const char* control) {
+    ipc_conn_t gate, c;
+    ipc_message_t msg = {0};
+    ipc_ticket_t tickets[IPC_TICKET_MAX];
+    ewokos_addr_t value;
+    CHECK(!ipc_connect(control, &gate));
+    for(unsigned round = 0; round <= CLOSE_ROUNDS; round++) {
+        CHECK(!ipc_call_scalar(gate, 1, round, 0, 0, 0, &value));
+        CHECK(!ipc_connect(name, &c));
+        for(unsigned i = 0; i < IPC_TICKET_MAX - 1; i++)
+            CHECK(!ipc_call_async(c, &msg, &tickets[i]));
+        CHECK(!ipc_call_scalar(gate, 2, round, 0, 0, 0, &value));
+        if(round == CLOSE_ROUNDS) return 0;
+        for(unsigned i = 0; i < IPC_TICKET_MAX - 1; i++) {
+            int rc = ipc_cancel(tickets[i]);
+            CHECK(rc == IPC_MSG_CLOSED || rc == (i ? 0 : IPC_MSG_DELIVERED));
+            CHECK(ipc_try_wait(tickets[i], &value) == IPC_MSG_CLOSED);
+        }
+    }
+    return 1;
+}
+
+static int close_race(const char* control) {
+    char name[IPC_NAME_MAX];
+    snprintf(name, sizeof(name), "close.%d", getpid());
+    ipc_endpoint_t gate, ep;
+    ipc_envelope_t env, request;
+    CHECK(!ipc_endpoint_create(1, &gate) && !ipc_publish(gate, control));
+    int child = fork();
+    CHECK(child >= 0);
+    if(!child) exit(closing_client(name, control));
+    for(unsigned round = 0; round <= CLOSE_ROUNDS; round++) {
+        CHECK(!ipc_receive(gate, &env) && env.msg.opcode == 1 && env.msg.args[0] == round);
+        CHECK(!ipc_endpoint_create(IPC_TICKET_MAX, &ep) && !ipc_publish(ep, name));
+        CHECK(!ipc_reply_scalar(env.reply, 0));
+        CHECK(!ipc_receive(gate, &env) && env.msg.opcode == 2 && env.msg.args[0] == round);
+        CHECK(!ipc_receive(ep, &request) && request.reply);
+        CHECK(!ipc_reply_scalar(env.reply, 0));
+        if(round == CLOSE_ROUNDS) {
+            int status = -1;
+            CHECK(waitpid(child, &status, 0) >= 0 && WIFEXITED(status) && !WEXITSTATUS(status));
+            CHECK(ipc_try_receive(ep, &env) == IPC_MSG_AGAIN);
+            CHECK(ipc_reply_scalar(request.reply, 0) == IPC_MSG_CLOSED);
+        }
+        CHECK(!ipc_endpoint_close(ep));
+        CHECK(ipc_reply_scalar(request.reply, 0) == IPC_MSG_CLOSED);
+    }
+    CHECK(!ipc_endpoint_close(gate));
+    printf("msgtest: close cancel exit PASS\n");
+    return 0;
+}
+
 int main(void) {
     setbuf(stdout, NULL);
     char name[IPC_NAME_MAX];
@@ -279,6 +426,8 @@ int main(void) {
     CHECK(server_exit(name, 1) == 0);
     CHECK(transactions(name) == 0);
     CHECK(concurrent_endpoints(name) == 0);
+    CHECK(!rpc_load(name, 1) && !rpc_load(name, 2));
+    CHECK(!close_race(name));
     printf("msgtest: PASS\n");
     return 0;
 }
