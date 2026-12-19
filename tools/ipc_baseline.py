@@ -38,10 +38,13 @@ def runs(text):
         raise ValueError("incomplete benchmark")
 
 
-def summarize(paths, target):
+def summarize(paths, target, strict=False):
     groups = {}
     for path in paths:
-        for key, values in runs(path.read_text(errors="replace")):
+        text = path.read_text(errors="replace")
+        if strict and ("ipcperf: " not in text or "FAIL" in text or "abort!!" in text):
+            raise ValueError(f"empty or failed benchmark in {path}")
+        for key, values in runs(text):
             groups.setdefault(key, []).append(values)
     if not groups:
         raise ValueError("no ipcperf records")
@@ -61,12 +64,36 @@ def summarize(paths, target):
                               for i, field in enumerate(FIELDS)} for size in SIZES})
 
 
+def board_groups(records):
+    groups = {}
+    for row in records:
+        config = tuple(row[field] for field in ("machine", "arch", "cores", "page", "timer_hz", "fine"))
+        for size, timings in row["median_of_run_percentiles"].items():
+            groups[(*config, size)] = (row["runs"], timings["p99_ns"])
+    return groups
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=("raspi5", "qemu"), required=True)
     parser.add_argument("logs", type=Path, nargs="+")
+    parser.add_argument("--baseline", type=Path, action="append",
+                        help="reference serial log, repeat for multiple files")
+    parser.add_argument("--max-p99-regression-pct", type=float,
+                        help="fail if any median P99 increases by more than this percentage")
     args = parser.parse_args()
+    if (args.baseline is None) != (args.max_p99_regression_pct is None):
+        parser.error("--baseline and --max-p99-regression-pct must be used together")
     try:
-        print(json.dumps(list(summarize(args.logs, args.target)), indent=2))
+        current = list(summarize(args.logs, args.target, strict=bool(args.baseline)))
+        passed = True
+        if args.baseline:
+            from ipc_regression import check_p99
+            reference = summarize(args.baseline, args.target, strict=True)
+            passed = check_p99(board_groups(reference), board_groups(current),
+                               args.max_p99_regression_pct)
+        print(json.dumps(current, indent=2))
+        if not passed:
+            raise SystemExit(1)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
