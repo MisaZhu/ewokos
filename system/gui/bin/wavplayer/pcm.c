@@ -13,8 +13,6 @@
 #include "pcm.h"
 #include "utils.h"
 
-#define	EPIPE					(32)
-
 #define CTRL_PCM_DEV_HW				(0xF0)
 #define CTRL_PCM_DEV_HW_FREE			(0xF1)
 #define CTRL_PCM_DEV_PRPARE			(0xF2)

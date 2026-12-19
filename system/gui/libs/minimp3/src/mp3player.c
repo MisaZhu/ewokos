@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
+#include <errno.h>
 
 #define MINIMP3_IMPLEMENTATION
 #include "minimp3/minimp3.h"
@@ -43,10 +44,6 @@ typedef int (*pcm_hook_t)(void *data);
 #define MP3_WRITE_CHUNK_FRAMES  4608
 #define MP3_STREAM_BUFFER_SIZE  (32 * 1024)
 #define MP3_STREAM_REFILL_LOW   4096
-
-#ifndef EPIPE
-#define EPIPE 32
-#endif
 
 static int pcm_prepare(struct pcm *pcm);
 
