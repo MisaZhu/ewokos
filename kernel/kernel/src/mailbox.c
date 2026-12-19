@@ -495,7 +495,7 @@ static void wake_queue(queue_t* q, uint32_t conn) {
         waiter_t* w = it->data;
         it = it->next;
         if(conn && w->conn != conn) continue;
-        proc_mailbox_notify(w->task);
+        proc_mailbox_notify(w->task, IPC_TRACE_REQUEST_WAKE);
         release_waiter(w);
     }
     proc_lock_leave();
@@ -653,6 +653,10 @@ static bool nonblocking_send(uint32_t op) {
         op == EWOK_MB_MOVE_ASYNC || op == EWOK_MB_GRANT_ASYNC;
 }
 
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+static bool deliver_remote_head(proc_t* p, endpoint_t* e, call_t* t);
+#endif
+
 static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
     connection_t* c = connection(p, id);
     if(!c)
@@ -694,8 +698,9 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
     env.msg.type = call ? IPC_MSG_CALL : IPC_MSG_SCALAR;
     env.sender_pid = p->info.pid;
     env.sender_uuid = p->info.uuid;
+    call_t* t = NULL;
     if(call) {
-        call_t* t = alloc_call(p, op == EWOK_MB_CALL || op == EWOK_MB_CALL_UNTIL);
+        t = alloc_call(p, op == EWOK_MB_CALL || op == EWOK_MB_CALL_UNTIL);
         if(!t) return IPC_MSG_NOMEM;
         env.reply = t->token;
         t->ep = e;
@@ -761,6 +766,10 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
     }
     e->queue[(e->head + e->count) % e->capacity] = env;
     e->count++;
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    if(op == EWOK_MB_CALL && e->count == 1 && deliver_remote_head(p, e, t))
+        return 0;
+#endif
     wake(e, true, 0);
     mailbox_event(PX_ENDPOINT, e->id, PX_READ, NULL);
     return 0;
@@ -843,7 +852,8 @@ static void finish(call_t* t, int error, ewokos_addr_t value) {
     mailbox_event(PX_TICKET, t->token, PX_READ, NULL);
     if(t->waiting) {
         t->waiting = false;
-        proc_wakeup(t->caller);
+        if(t->synchronous) proc_mailbox_notify(t->caller, IPC_TRACE_REPLY_WAKE);
+        else proc_wakeup(t->caller);
     }
 }
 
@@ -1411,6 +1421,46 @@ static bool ready_for_call(proc_t* p, proc_t* peer) {
         peer->info.state == BLOCK && !peer->block_by &&
         peer->mb_frame == EWOK_MB_REG_RECV && p->info.state == RUNNING && !p->wake_pending;
 }
+
+#ifdef KERNEL_SMP
+/* A queued CALL still allocates a ticket and returns before WAIT. Complete a
+ * single remote, already parked RECEIVE from the FIFO head while holding the
+ * writer lock. This avoids an IPI followed by a second trap to retry RECEIVE.
+ * Keep contested queues, legacy receive frames and non-scalar operations on
+ * the ordinary wake path. No access to another address space is needed. */
+static bool deliver_remote_head(proc_t* p, endpoint_t* e, call_t* t) {
+    if(e->readers[p->info.core].head) return false;
+    waiter_t* w = NULL;
+    for(unsigned i=0; i<CPU_MAX_CORES && i<_sys_info.cores; i++) {
+        queue_item_t* item = e->readers[i].head;
+        if(!item) continue;
+        if(w || item->next) return false;
+        w = item->data;
+    }
+    if(!w) return false;
+    proc_t* peer = w->task;
+    proc_lock_enter();
+    if(peer->space != e->owner || peer->mb_wait != w || peer->wake_pending ||
+            peer->info.core == p->info.core || !ready_for_call(p, peer)) {
+        proc_lock_leave();
+        return false;
+    }
+    ipc_envelope_t* env = &e->queue[e->head];
+    accept_call(t, peer);
+    release_waiter_on(w, &cpus[peer->info.core]);
+    peer->ctx.gpr[0] = 1;
+    peer->ctx.gpr[1] = env->reply;
+    peer->ctx.gpr[2] = env->sender_pid;
+    peer->ctx.gpr[3] = env->sender_uuid;
+    peer->ctx.gpr[4] = env->msg.opcode;
+    for(unsigned i=0; i<4; i++) peer->ctx.gpr[i+5] = env->msg.args[i];
+    pop(e);
+    proc_mailbox_remote(peer, IPC_TRACE_REQUEST_WAKE);
+    proc_lock_leave();
+    mailbox_event(PX_ENDPOINT, e->id, PX_READ, NULL);
+    return true;
+}
+#endif
 
 /* Entry holds proc_lock. Admission guarantees an available embedded call. */
 static void handoff_call(context_t* ctx, proc_t* p, endpoint_t* e, proc_t* peer,
