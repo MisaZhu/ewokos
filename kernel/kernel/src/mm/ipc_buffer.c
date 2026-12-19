@@ -2,6 +2,8 @@
 #include <mm/ipc_buffer.h>
 #include <mm/kalloc.h>
 #include <mm/kmalloc.h>
+#include <mm/dma.h>
+#include <kernel/cap.h>
 #include <kernel/system.h>
 #include <ipc_msg.h>
 #include <kstring.h>
@@ -18,8 +20,14 @@ typedef struct ipc_mem_object {
     uint32_t size, pages;
     uint32_t rights, map_refs;
     ewokos_addr_t base;
-    /* One exclusive transaction at most. owner is set from admission
-     * through return; peer is set only after successful receive. */
+    /* owner blocks detach/remap during a loan, registration or pin.
+     * peer is set only after a successful receive. */
+    ipc_conn_t conn;
+    uint32_t generation, region_rights, inflight;
+    uint32_t region_first, region_size;
+    bool closing;
+    ewokos_addr_t dma_base;
+    uint32_t pin;
     proc_space_t *owner, *peer;
     struct ipc_mem_object* next_borrow;
     ewokos_addr_t peer_base;
@@ -27,6 +35,17 @@ typedef struct ipc_mem_object {
 } object_t;
 
 static ipc_mem_t last_id;
+static uint32_t generation;
+/* No process PID can free a managed run via the separate DMA window. */
+#define IPC_DMA_OWNER (-1)
+
+static uint32_t peer_size(const object_t* o) {
+    return o->generation ? o->region_size : o->size;
+}
+
+static uint32_t peer_pages(const object_t* o) {
+    return ALIGN_UP(peer_size(o), PAGE_SIZE) / PAGE_SIZE;
+}
 
 bool ipc_buffer_overlaps(const proc_space_t* space, ewokos_addr_t start, ewokos_addr_t end) {
     if(start >= DL_WINDOW_END || end <= DL_WINDOW_BASE)
@@ -38,7 +57,7 @@ bool ipc_buffer_overlaps(const proc_space_t* space, ewokos_addr_t start, ewokos_
             return true;
     }
     for(const object_t* o = space->ipc_borrows; o; o = o->next_borrow)
-        if(start < o->peer_base + ALIGN_UP(o->size, DL_WINDOW_SLOT) && end > o->peer_base)
+        if(start < o->peer_base + ALIGN_UP(peer_size(o), DL_WINDOW_SLOT) && end > o->peer_base)
             return true;
     return false;
 }
@@ -60,18 +79,28 @@ static void revoke(proc_space_t* space, object_t* o, uint32_t pages) {
 static void destroy(proc_space_t* space, object_t* o) {
     if(o->map_refs)
         revoke(space, o, o->pages);
-    for(uint32_t i = 0; i < o->pages; i++)
-        kfree_page(o->backing[i]);
+    if(o->dma_base) {
+        if(o->pin) dma_unpin(o->dma_base);
+        dma_free(IPC_DMA_OWNER, o->dma_base);
+    } else {
+        for(uint32_t i = 0; i < o->pages; i++)
+            kfree_page(o->backing[i]);
+    }
     kfree(o);
 }
 
 void ipc_buffer_release_all(proc_space_t* space) {
+    space->region_maps = space->region_reuses = 0;
     while(space->ipc_buffers) {
         object_t* o = space->ipc_buffers;
         space->ipc_buffers = o->next;
         /* A delivered packet can outlive its sender. The receiving task
          * retains the only mapping until reply or teardown. */
         if(o->peer) {
+            if(o->generation) {
+                revoke(space, o, o->pages);
+                o->closing = true;
+            }
             o->owner = NULL;
             o->next = NULL;
             continue;
@@ -80,23 +109,29 @@ void ipc_buffer_release_all(proc_space_t* space) {
     }
 }
 
-static int map_view(proc_space_t* space, object_t* o, ewokos_addr_t base, uint32_t rights) {
+static int map_range(proc_space_t* space, object_t* o, ewokos_addr_t base,
+                     uint32_t rights, uint32_t first, uint32_t pages) {
     uint32_t access = rights == IPC_BUFFER_RW ? AP_RW_RW : AP_RW_R;
-    for(uint32_t i = 0; i < o->pages; i++) {
+    for(uint32_t i = 0; i < pages; i++) {
         ewokos_addr_t va = base + (ewokos_addr_t)i * PAGE_SIZE;
         /* A device mapping created before the reservation must survive. */
         if(resolve_phy_address(space->vm, va) != 0) {
             unmap_view(space, base, i);
             return IPC_MSG_BUSY;
         }
-        if(map_page(space->vm, va, V2P(o->backing[i]), access, PTE_ATTR_WRBACK) != 0) {
+        if(map_page(space->vm, va, V2P(o->backing[first+i]), access,
+                o->dma_base ? PTE_ATTR_SYS_DMA : PTE_ATTR_WRBACK) != 0) {
             unmap_view(space, base, i);
             return IPC_MSG_NOMEM;
         }
         arch_mark_pte_noexec(space->vm, va);
     }
-    flush_tlb_range(base, o->pages);
+    flush_tlb_range(base, pages);
     return 0;
+}
+
+static int map_view(proc_space_t* space, object_t* o, ewokos_addr_t base, uint32_t rights) {
+    return map_range(space, o, base, rights, 0, o->pages);
 }
 
 static int attach(proc_space_t* space, object_t* o, uint32_t rights) {
@@ -132,7 +167,7 @@ static int check_quota(proc_space_t* space, uint32_t bytes) {
     return 0;
 }
 
-static int allocate(proc_space_t* space, uint32_t size, object_t** out) {
+static int allocate(proc_space_t* space, uint32_t size, bool dma, object_t** out) {
     if(!size || size > IPC_BUFFER_MAX_SIZE)
         return IPC_MSG_INVALID;
     uint32_t bytes = ALIGN_UP(size, PAGE_SIZE);
@@ -149,9 +184,16 @@ static int allocate(proc_space_t* space, uint32_t size, object_t** out) {
     memset(o, 0, sizeof(*o));
     o->size = size;
     o->base = base;
+    if(dma) {
+        o->dma_base = dma_alloc(IPC_DMA_OWNER, bytes);
+        if(!o->dma_base) {
+            kfree(o);
+            return IPC_MSG_NOMEM;
+        }
+    }
     /* Count only acquired pages so every failure has the same unwind path. */
     while(o->pages < pages) {
-        void* page = kalloc_page();
+        void* page = dma ? (void*)P2V(o->dma_base + o->pages * PAGE_SIZE) : kalloc_page();
         if(!page) {
             destroy(space, o);
             return IPC_MSG_NOMEM;
@@ -171,17 +213,160 @@ static int allocate(proc_space_t* space, uint32_t size, object_t** out) {
     return 0;
 }
 
+static void detach_peer(object_t* o) {
+    if(o->peer) {
+        unmap_view(o->peer, o->peer_base, peer_pages(o));
+        object_t** link = &o->peer->ipc_borrows;
+        while(*link != o)
+            link = &(*link)->next_borrow;
+        *link = o->next_borrow;
+        o->peer = NULL;
+        o->next_borrow = NULL;
+        o->peer_base = 0;
+    }
+}
+
+static void unregister_region(object_t* o) {
+    detach_peer(o);
+    if(!o->owner) {
+        destroy(NULL, o);
+        return;
+    }
+    o->conn = o->generation = o->region_rights = 0;
+    o->region_first = o->region_size = 0;
+    o->closing = false;
+    o->owner = NULL;
+}
+
+void ipc_region_revoke(proc_space_t* owner, ipc_conn_t conn) {
+    for(object_t* o = owner->ipc_buffers; o; o = o->next) {
+        if(o->conn != conn) continue;
+        /* Queued descriptors are rejected at receive. Live views stay
+         * valid until the receiver finishes, even after owner exit. */
+        o->closing = true;
+        if(!o->inflight)
+            unregister_region(o);
+    }
+}
+
+static ipc_region_stats_t region_stats(proc_space_t* space) {
+    ipc_region_stats_t stats = {.maps=space->region_maps, .reuses=space->region_reuses};
+    for(object_t* o = space->ipc_buffers; o; o = o->next) {
+        if(o->pin) stats.pins++;
+        if(!o->generation) continue;
+        stats.active++;
+        stats.bytes += peer_pages(o) * PAGE_SIZE;
+        stats.inflight += o->inflight;
+    }
+    return stats;
+}
+
+static object_t* find_buffer(proc_space_t* space, ewokos_addr_t handle) {
+    for(object_t* o = space->ipc_buffers; o; o = o->next)
+        if(o->handle == handle) return o;
+    return NULL;
+}
+
+static int register_region(proc_t* task, ipc_conn_t conn, ewokos_addr_t arg) {
+    ipc_region_request_t req;
+    if(!user_read_ok(task, arg, sizeof(req)) || !user_write_ok(task, arg, sizeof(req)))
+        return IPC_MSG_INVALID;
+    memcpy(&req, (void*)arg, sizeof(req));
+    if(req.rights != IPC_BUFFER_READ && req.rights != IPC_BUFFER_RW)
+        return IPC_MSG_INVALID;
+    object_t* o = find_buffer(task->space, req.handle);
+    if(!o) return IPC_MSG_CLOSED;
+    if(o->owner || o->map_refs > 1) return IPC_MSG_BUSY;
+    if(!o->map_refs || (o->rights & req.rights) != req.rights)
+        return IPC_MSG_DENIED;
+    if(req.offset >= o->size || req.length > o->size - req.offset ||
+            (req.offset && !req.length) || req.offset % PAGE_SIZE || req.length % PAGE_SIZE)
+        return IPC_MSG_INVALID;
+    uint32_t grant = req.length ? req.length : o->size;
+    ipc_region_stats_t stats = region_stats(task->space);
+    if(generation == UINT32_MAX || stats.active >= IPC_REGION_MAX_COUNT ||
+            stats.bytes + ALIGN_UP(grant, PAGE_SIZE) > IPC_REGION_MAX_BYTES)
+        return IPC_MSG_LIMIT;
+    /* Clear the tail only when the grant includes a partial page. */
+    unsigned used = grant % PAGE_SIZE;
+    if(used)
+        memset((char*)o->backing[o->pages-1] + used, 0, PAGE_SIZE-used);
+    o->owner = task->space;
+    o->conn = conn;
+    o->generation = ++generation;
+    o->region_rights = req.rights;
+    o->region_first = req.offset / PAGE_SIZE;
+    o->region_size = grant;
+    req.region = (ipc_region_t){o->handle, o->generation};
+    memcpy((void*)arg, &req, sizeof(req));
+    return 0;
+}
+
+int ipc_region_begin(proc_space_t* owner, ipc_conn_t conn, ipc_message_t* msg,
+        uint32_t rights, object_t** loan) {
+    object_t* o = find_buffer(owner, msg->args[0]);
+    if(!o || !o->generation || o->generation != msg->args[1] || o->closing)
+        return IPC_MSG_CLOSED;
+    if(o->conn != conn || rights != o->region_rights) return IPC_MSG_DENIED;
+    ewokos_addr_t offset = msg->args[2], length = msg->args[3];
+    if(!length || offset >= o->region_size || length > o->region_size - offset)
+        return IPC_MSG_INVALID;
+    /* Bounded by total ticket count. No user pointer retained. */
+    o->inflight++;
+    *loan = o;
+    return 0;
+}
+
+static int pin_buffer(proc_t* task, object_t* o, ewokos_addr_t arg) {
+    if(!o->dma_base || o->rights != IPC_BUFFER_RW) return IPC_MSG_DENIED;
+    if(o->map_refs != 1) return IPC_MSG_BUSY;
+    if(!user_write_ok(task, arg, sizeof(ipc_dma_pin_t))) return IPC_MSG_INVALID;
+    if(generation == UINT32_MAX || dma_pin(IPC_DMA_OWNER, o->dma_base, o->size))
+        return IPC_MSG_LIMIT;
+    o->owner = task->space;
+    o->pin = ++generation;
+    ipc_dma_pin_t pin;
+    memset(&pin, 0, sizeof(pin));
+    pin.id = o->handle;
+    pin.generation = o->pin;
+    pin.phys = o->dma_base;
+    pin.size = o->size;
+    memcpy((void*)arg, &pin, sizeof(pin));
+    return 0;
+}
+
+int ipc_dma_hold(proc_t* task, ipc_dma_pin_t pin, ewokos_addr_t* phys) {
+    if(!proc_cap_has(task, CAP_DMA, CAP_W)) return IPC_MSG_DENIED;
+    object_t* o = find_buffer(task->space, pin.id);
+    if(!o || !o->pin || o->pin != pin.generation) return IPC_MSG_CLOSED;
+    if(!phys || pin.size != o->size || pin.phys != o->dma_base) return IPC_MSG_INVALID;
+    if(dma_pin(IPC_DMA_OWNER, o->dma_base, o->size)) return IPC_MSG_LIMIT;
+    *phys = o->dma_base;
+    return 0;
+}
+
 int ipc_buffer_dispatch(proc_t* task, uint32_t op, uint32_t handle, ewokos_addr_t arg) {
     proc_space_t* space = task->space;
     ipc_buffer_t info;
-    if(op == EWOK_MB_BUFFER_ALLOC || op == EWOK_MB_BUFFER_MAP || op == EWOK_MB_BUFFER_INFO) {
+    bool dma = op == EWOK_MB_BUFFER_ALLOC_DMA;
+    if((dma || op == EWOK_MB_BUFFER_PIN) && !proc_cap_has(task, CAP_DMA, CAP_W))
+        return IPC_MSG_DENIED;
+    if(op == EWOK_MB_REGION_REGISTER)
+        return register_region(task, handle, arg);
+    if(op == EWOK_MB_REGION_STATS) {
+        if(!user_write_ok(task, arg, sizeof(ipc_region_stats_t))) return IPC_MSG_INVALID;
+        ipc_region_stats_t stats = region_stats(space);
+        memcpy((void*)arg, &stats, sizeof(stats));
+        return 0;
+    }
+    if(dma || op == EWOK_MB_BUFFER_ALLOC || op == EWOK_MB_BUFFER_MAP || op == EWOK_MB_BUFFER_INFO) {
         if(!user_write_ok(task, arg, sizeof(info)))
             return IPC_MSG_INVALID;
     }
     object_t* o;
-    if(op == EWOK_MB_BUFFER_ALLOC) {
+    if(dma || op == EWOK_MB_BUFFER_ALLOC) {
         /* The second syscall argument carries the requested byte count. */
-        int rc = allocate(space, handle, &o);
+        int rc = allocate(space, handle, dma, &o);
         if(rc)
             return rc;
     }
@@ -193,8 +378,23 @@ int ipc_buffer_dispatch(proc_t* task, uint32_t op, uint32_t handle, ewokos_addr_
         if(!o)
             return IPC_MSG_CLOSED;
 
+        if(op == EWOK_MB_REGION_UNREGISTER) {
+            if(!o->generation || o->generation != arg) return IPC_MSG_CLOSED;
+            if(o->inflight) return IPC_MSG_BUSY;
+            unregister_region(o);
+            return 0;
+        }
+        if(op == EWOK_MB_BUFFER_UNPIN) {
+            if(!o->pin || o->pin != arg) return IPC_MSG_CLOSED;
+            if(dma_unpin(o->dma_base)) return IPC_MSG_INVALID;
+            o->pin = 0;
+            o->owner = NULL;
+            return 0;
+        }
         if(o->owner)
             return IPC_MSG_BUSY;
+        if(op == EWOK_MB_BUFFER_PIN)
+            return pin_buffer(task, o, arg);
         switch(op) {
         case EWOK_MB_BUFFER_MAP: {
             /* The only user-provided field interpreted on map is rights. */
@@ -247,6 +447,7 @@ int ipc_loan_begin(proc_space_t* owner, ipc_message_t* msg, ewokos_addr_t reques
         o = o->next;
     if(!o)
         return IPC_MSG_CLOSED;
+    if(o->dma_base) return IPC_MSG_DENIED;
     if(o->owner || o->map_refs > 1)
         return IPC_MSG_BUSY;
     if(!o->map_refs || (msg->args[1] & o->rights) != msg->args[1])
@@ -265,26 +466,48 @@ int ipc_loan_begin(proc_space_t* owner, ipc_message_t* msg, ewokos_addr_t reques
     return 0;
 }
 
-int ipc_loan_deliver(object_t* o, proc_space_t* peer, ipc_message_t* msg) {
-    uint32_t count = 0, bytes = o->pages * PAGE_SIZE;
+static int map_peer(object_t* o, proc_space_t* peer, uint32_t rights) {
+    uint32_t count = 0, bytes = peer_pages(o) * PAGE_SIZE;
     for(object_t* b = peer->ipc_borrows; b; b = b->next_borrow) {
         count++;
-        bytes += b->pages * PAGE_SIZE;
+        bytes += peer_pages(b) * PAGE_SIZE;
     }
     if(count >= IPC_BUFFER_MAX_COUNT || bytes > IPC_BUFFER_MAX_BYTES)
         return IPC_MSG_LIMIT;
-    ewokos_addr_t base = dl_window_find(peer, o->size);
+    ewokos_addr_t base = dl_window_find(peer, peer_size(o));
     if(!base)
         return IPC_MSG_NOMEM;
-    uint32_t rights = msg->type == IPC_MSG_BORROW ? IPC_BUFFER_READ : IPC_BUFFER_RW;
-    int rc = map_view(peer, o, base, rights);
+    int rc = map_range(peer, o, base, rights, o->region_first, peer_pages(o));
     if(rc)
         return rc;
     o->peer = peer;
     o->peer_base = base;
     o->next_borrow = peer->ipc_borrows;
     peer->ipc_borrows = o;
-    msg->args[0] = base;
+    return 0;
+}
+
+int ipc_loan_deliver(object_t* o, proc_space_t* peer, ipc_message_t* msg) {
+    if(o->generation) {
+        if(o->closing || !o->owner) return IPC_MSG_CLOSED;
+        if(!o->peer) {
+            int rc = map_peer(o, peer, o->region_rights);
+            if(rc) return rc;
+            o->owner->region_maps++;
+        } else {
+            if(o->peer != peer) return IPC_MSG_DENIED;
+            o->owner->region_reuses++;
+        }
+        msg->type = o->region_rights == IPC_BUFFER_READ ? IPC_MSG_BORROW : IPC_MSG_BORROW_MUT;
+        msg->args[0] = o->peer_base + msg->args[2];
+        msg->args[1] = msg->args[2] = msg->args[3];
+        msg->args[3] = o->region_rights;
+        return 0;
+    }
+    uint32_t rights = msg->type == IPC_MSG_BORROW ? IPC_BUFFER_READ : IPC_BUFFER_RW;
+    int rc = map_peer(o, peer, rights);
+    if(rc) return rc;
+    msg->args[0] = o->peer_base;
     msg->args[1] = o->size;
     msg->args[2] = o->pages * PAGE_SIZE;
     msg->args[3] = rights;
@@ -327,16 +550,12 @@ int ipc_loan_end(object_t** loan) {
     if(!o)
         return 0;
     *loan = NULL;
-    if(o->peer) {
-        unmap_view(o->peer, o->peer_base, o->pages);
-        object_t** link = &o->peer->ipc_borrows;
-        while(*link != o)
-            link = &(*link)->next_borrow;
-        *link = o->next_borrow;
-        o->peer = NULL;
-        o->next_borrow = NULL;
-        o->peer_base = 0;
+    if(o->generation) {
+        if(--o->inflight == 0 && o->closing)
+            unregister_region(o);
+        return 0;
     }
+    detach_peer(o);
     if(!o->owner) {
         o->map_refs = 0;
         destroy(NULL, o);
@@ -428,7 +647,7 @@ object_t* ipc_shared_detach(proc_space_t* space, ipc_mem_t handle,
     object_t** link = &space->ipc_buffers;
     while(*link && (*link)->handle != handle) link = &(*link)->next;
     object_t* o = *link;
-    if(!o || o->owner || o->map_refs != 1 || o->rights != IPC_BUFFER_RW ||
+    if(!o || o->dma_base || o->owner || o->map_refs != 1 || o->rights != IPC_BUFFER_RW ||
             size != o->size || (arg < o->base + o->pages*PAGE_SIZE && arg+arg_size > o->base))
         return NULL;
     revoke(space, o, o->pages);

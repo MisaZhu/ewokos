@@ -32,3 +32,55 @@ int ipc_buffer_unmap(ipc_mem_t handle) {
 int ipc_buffer_free(ipc_mem_t handle) {
     return (int)syscall2(SYS_IPC_MSG, EWOK_MB_BUFFER_FREE, handle);
 }
+
+static int register_region(ipc_conn_t conn, ipc_mem_t handle, uint32_t rights,
+                           uint32_t offset, uint32_t length, ipc_region_t* out) {
+    if(!out) return IPC_MSG_INVALID;
+    ipc_region_request_t req = {.handle=handle, .rights=rights, .offset=offset, .length=length};
+    int rc = (int)syscall3(SYS_IPC_MSG, EWOK_MB_REGION_REGISTER, conn, (ewokos_addr_t)&req);
+    if(!rc) *out = req.region;
+    return rc;
+}
+
+int ipc_region_register(ipc_conn_t conn, ipc_mem_t handle, uint32_t rights, ipc_region_t* out) {
+    return register_region(conn, handle, rights, 0, 0, out);
+}
+
+int ipc_region_register_range(ipc_conn_t conn, ipc_mem_t handle, uint32_t rights,
+                              uint32_t offset, uint32_t length, ipc_region_t* out) {
+    if(!length) return IPC_MSG_INVALID;
+    return register_region(conn, handle, rights, offset, length, out);
+}
+
+int ipc_region_unregister(ipc_region_t region) {
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_REGION_UNREGISTER, region.id, region.generation);
+}
+
+int ipc_region_submit(ipc_conn_t conn, ipc_packet_t* packet, ipc_region_t region,
+                      uint32_t offset, uint32_t length) {
+    if(!packet || packet->handle) return IPC_MSG_INVALID;
+    packet->env.msg.args[0] = region.id;
+    packet->env.msg.args[1] = region.generation;
+    packet->env.msg.args[2] = offset;
+    packet->env.msg.args[3] = length;
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_REGION_SUBMIT, conn, (ewokos_addr_t)packet);
+}
+
+int ipc_region_stats(ipc_region_stats_t* out) {
+    if(!out) return IPC_MSG_INVALID;
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_REGION_STATS, 0, (ewokos_addr_t)out);
+}
+
+int ipc_buffer_alloc_dma(size_t size, ipc_buffer_t* out) {
+    if(!size || size > IPC_BUFFER_MAX_SIZE) return IPC_MSG_INVALID;
+    return buffer_request(EWOK_MB_BUFFER_ALLOC_DMA, (uint32_t)size, 0, out);
+}
+
+int ipc_buffer_pin(ipc_mem_t handle, ipc_dma_pin_t* out) {
+    if(!out) return IPC_MSG_INVALID;
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_BUFFER_PIN, handle, (ewokos_addr_t)out);
+}
+
+int ipc_buffer_unpin(ipc_dma_pin_t pin) {
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_BUFFER_UNPIN, pin.id, pin.generation);
+}
