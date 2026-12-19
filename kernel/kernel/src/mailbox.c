@@ -185,9 +185,7 @@ static ipc_packet_stats_t stats;
 static endpoint_t* endpoints;
 static connection_t* connections;
 static waiter_t* waiters;
-static call_t* calls;
 static uint32_t last_handle;
-static ipc_reply_t last_token;
 static void remove_queued(call_t* t);
 static void finish(call_t* t, int error, ewokos_addr_t value);
 
@@ -200,42 +198,81 @@ static void track(uint64_t deadline) {
         next_deadline = deadline;
 }
 
-/* Keep lifecycle lists for teardown. Hashes are secondary indexes under
- * kernel_lock. Never trust a bucket match without the full, non-reused ID. */
-#define BUCKETS 128
-#define BUCKET(id) ((id) % BUCKETS)
-static endpoint_t* ep_index[BUCKETS];
-static connection_t* conn_index[BUCKETS];
-static call_t* ticket_index[BUCKETS];
-static unsigned active_calls;
+/* Handles stay positive, globally unique and immutable. The low bits
+ * select a cache-line-isolated shard, the next bits select its bucket.
+ * Lifecycle writers exclusively own the kernel gate for insert/unlink/free.
+ * A shared admission therefore suffices for a read through the handle to
+ * its endpoint. Never retain that pointer past the admission interval. */
+#define HANDLE_BUCKETS 16
+typedef struct {
+    endpoint_t* endpoints[HANDLE_BUCKETS];
+    connection_t* connections[HANDLE_BUCKETS];
+} __attribute__((aligned(64))) handle_shard_t;
+static handle_shard_t handles[CPU_MAX_CORES];
+
+static endpoint_t** endpoint_slot(uint32_t id) {
+    return &handles[id % CPU_MAX_CORES].endpoints[(id / CPU_MAX_CORES) % HANDLE_BUCKETS];
+}
+
+static connection_t** connection_slot(uint32_t id) {
+    return &handles[id % CPU_MAX_CORES].connections[(id / CPU_MAX_CORES) % HANDLE_BUCKETS];
+}
 
 static endpoint_t* owned(proc_t* p, uint32_t id) {
-    for(endpoint_t* e = ep_index[BUCKET(id)]; e; e = e->hash_next)
+    for(endpoint_t* e = *endpoint_slot(id); e; e = e->hash_next)
         if(e->id == id && e->owner == p->space) return e;
     return NULL;
 }
 
 static connection_t* connection(proc_t* p, uint32_t id) {
-    for(connection_t* c = conn_index[BUCKET(id)]; c; c = c->hash_next)
+    for(connection_t* c = *connection_slot(id); c; c = c->hash_next)
         if(c->id == id && c->owner == p->space) return c;
     return NULL;
 }
 
+/* Ticket operations run under exclusive admission or shared admission +
+ * proc_lock, including validation, quota check, publication and retirement.
+ * A ticket routes to the issuing CPU even after thread migration. Use the
+ * compile-time stride (not online CPUs) and never wrap the local sequence.
+ * Each shard owns its teardown list as well as the lookup buckets. */
+#define TICKET_BUCKETS 64
+typedef struct {
+    ipc_ticket_t sequence;
+    call_t* calls;
+    call_t* buckets[TICKET_BUCKETS];
+} __attribute__((aligned(64))) ticket_shard_t;
+static ticket_shard_t tickets[CPU_MAX_CORES];
+static unsigned active_calls;
+
+static bool call_limit(proc_t* p) {
+    return p->mb_live >= IPC_TICKET_MAX || active_calls >= MAX_CALLS ||
+        tickets[get_core_id()].sequence >= (~(ipc_ticket_t)0 / CPU_MAX_CORES);
+}
+
+static ipc_ticket_t issue_ticket(unsigned core) {
+    return ++tickets[core].sequence * CPU_MAX_CORES + core;
+}
+
+static call_t** ticket_slot(ipc_ticket_t token) {
+    return &tickets[token % CPU_MAX_CORES].buckets[(token / CPU_MAX_CORES) % TICKET_BUCKETS];
+}
+
 static call_t** lookup(ipc_ticket_t token) {
     static call_t* missing;
-    for(call_t* t = ticket_index[BUCKET(token)]; t; t = t->hash_next)
+    for(call_t* t = *ticket_slot(token); t; t = t->hash_next)
         if(t->token == token) return t->prev;
     return &missing;
 }
 
 static void publish_call(call_t* t) {
-    call_t** slot = &ticket_index[BUCKET(t->token)];
+    call_t** slot = ticket_slot(t->token);
     t->hash_next = *slot;
     *slot = t;
-    t->prev = &calls;
-    t->next = calls;
-    if(calls) calls->prev = &t->next;
-    calls = t;
+    ticket_shard_t* shard = &tickets[t->token % CPU_MAX_CORES];
+    t->prev = &shard->calls;
+    t->next = shard->calls;
+    if(t->next) t->next->prev = &t->next;
+    shard->calls = t;
     active_calls++;
     t->caller->mb_live++;
 }
@@ -257,7 +294,7 @@ static call_t* alloc_call(proc_t* p, bool sync) {
         t = kmalloc(sizeof(*t));
         if(!t) return NULL;
     }
-    *t = (call_t){.caller=p, .embedded=t == &p->mb_call, .token=++last_token};
+    *t = (call_t){.caller=p, .embedded=t == &p->mb_call, .token=issue_ticket(get_core_id())};
     t->synchronous = sync;
     t->priority = effective(p);
     return t;
@@ -303,8 +340,8 @@ static int create(proc_t* p, uint32_t capacity, ewokos_addr_t accepts) {
     e->accepts = accepts;
     e->next = endpoints;
     endpoints = e;
-    e->hash_next = ep_index[BUCKET(e->id)];
-    ep_index[BUCKET(e->id)] = e;
+    e->hash_next = *endpoint_slot(e->id);
+    *endpoint_slot(e->id) = e;
     return e->id;
 }
 
@@ -323,8 +360,8 @@ static int connect_endpoint(proc_t* p, endpoint_t* e) {
     c->ep = e;
     c->next = connections;
     connections = c;
-    c->hash_next = conn_index[BUCKET(c->id)];
-    conn_index[BUCKET(c->id)] = c;
+    c->hash_next = *connection_slot(c->id);
+    *connection_slot(c->id) = c;
     return c->id;
 }
 
@@ -503,7 +540,7 @@ static int park(proc_t* p, endpoint_t* ep, uint32_t conn, uint64_t deadline) {
 
 static void drop_connection(connection_t** link) {
     connection_t* c = *link;
-    connection_t** bucket = &conn_index[BUCKET(c->id)];
+    connection_t** bucket = connection_slot(c->id);
     while(*bucket != c) bucket = &(*bucket)->hash_next;
     *bucket = c->hash_next;
     *link = c->next;
@@ -514,7 +551,7 @@ static void drop_connection(connection_t** link) {
 static void drop_call(call_t** link) {
     call_t* call = *link;
     release_context(call);
-    call_t** bucket = &ticket_index[BUCKET(call->token)];
+    call_t** bucket = ticket_slot(call->token);
     while(*bucket != call) bucket = &(*bucket)->hash_next;
     *bucket = call->hash_next;
     *link = call->next;
@@ -533,7 +570,7 @@ static void drop_call(call_t** link) {
 
 static void close_endpoint(endpoint_t** link) {
     endpoint_t* e = *link;
-    endpoint_t** bucket = &ep_index[BUCKET(e->id)];
+    endpoint_t** bucket = endpoint_slot(e->id);
     while(*bucket != e) bucket = &(*bucket)->hash_next;
     *bucket = e->hash_next;
     *link = e->next;
@@ -543,15 +580,17 @@ static void close_endpoint(endpoint_t** link) {
             drop_connection(c);
         else
             c = &(*c)->next;
-    for(call_t** t = &calls; *t; )
-        if((*t)->ep == e && (*t)->packet && (*t)->receiver && (*t)->loan) {
-            (*t)->ep = NULL; /* receiver still owns a live view */
-            t = &(*t)->next;
-        }
-        else if((*t)->ep == e)
-            drop_call(t);
-        else
-            t = &(*t)->next;
+    for(unsigned core=0; core<CPU_MAX_CORES; core++) {
+        for(call_t** t = &tickets[core].calls; *t; )
+            if((*t)->ep == e && (*t)->packet && (*t)->receiver && (*t)->loan) {
+                (*t)->ep = NULL; /* receiver still owns a live view */
+                t = &(*t)->next;
+            }
+            else if((*t)->ep == e)
+                drop_call(t);
+            else
+                t = &(*t)->next;
+    }
     mailbox_event(PX_ENDPOINT, e->id, PX_READ, NULL);
     kfree(e);
 }
@@ -623,10 +662,8 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
         if(deadline && deadline <= _kernel_info.uptime_usec)
             return IPC_MSG_TIMEOUT;
     }
-    if(call) {
-        if(p->mb_live >= IPC_TICKET_MAX || active_calls >= MAX_CALLS || last_token == ~(ipc_reply_t)0)
-            return IPC_MSG_LIMIT;
-    }
+    if(call && call_limit(p))
+        return IPC_MSG_LIMIT;
     if(e->count == e->capacity) {
         if(nonblocking_send(op))
             return IPC_MSG_AGAIN;
@@ -794,24 +831,28 @@ static void finish(call_t* t, int error, ewokos_addr_t value) {
 /* Boot CPU timer, serialized with delivery, cancellation and teardown. */
 void mailbox_tick(uint64_t now) {
     if(mailbox_budget_active()) {
-        for(call_t* t = calls; t; t = t->next) {
-            if(!t->synchronous || !t->funded) continue;
-            proc_t* p = t->receiver;
-            if(p && p->mb_donors == t) charge(p);
-            if(replenish(t->caller, now, &t->remaining_us) && p) {
-                if(p->mb_donors == t) p->mb_stamp = proc_mailbox_runtime(p);
-                reprioritize(p);
+        for(unsigned core=0; core<CPU_MAX_CORES; core++) {
+            for(call_t* t = tickets[core].calls; t; t = t->next) {
+                if(!t->synchronous || !t->funded) continue;
+                proc_t* p = t->receiver;
+                if(p && p->mb_donors == t) charge(p);
+                if(replenish(t->caller, now, &t->remaining_us) && p) {
+                    if(p->mb_donors == t) p->mb_stamp = proc_mailbox_runtime(p);
+                    reprioritize(p);
+                }
             }
         }
     }
     if(!next_deadline || now < next_deadline)
         return;
     next_deadline = 0;
-    for(call_t* t = calls; t; t = t->next) {
-        if(t->deadline && t->deadline <= now)
-            finish(t, IPC_MSG_TIMEOUT, 0);
-        else
-            track(t->deadline);
+    for(unsigned core=0; core<CPU_MAX_CORES; core++) {
+        for(call_t* t = tickets[core].calls; t; t = t->next) {
+            if(t->deadline && t->deadline <= now)
+                finish(t, IPC_MSG_TIMEOUT, 0);
+            else
+                track(t->deadline);
+        }
     }
     for(waiter_t** link = &waiters; *link; ) {
         waiter_t* w = *link;
@@ -1339,8 +1380,7 @@ static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
     endpoint_t* e = c->ep;
     if(e->features) return IPC_MSG_DENIED;
     if(e->owner == p->space) return IPC_MSG_SELF;
-    if(p->mb_live >= IPC_TICKET_MAX || active_calls >= MAX_CALLS ||
-            last_token == ~(ipc_reply_t)0) return IPC_MSG_LIMIT;
+    if(call_limit(p)) return IPC_MSG_LIMIT;
     proc_t* peer = e->count || p->mb_call.prev ? NULL : waiting_reader(e, p->info.core);
     if(!peer) return enqueue_registers(ctx, p, e);
     proc_lock_enter();
@@ -1469,25 +1509,27 @@ static void remove_queued(call_t* t) {
 
 void mailbox_cleanup(proc_t* task, bool whole_space) {
     forget_wait(task);
-    for(call_t** link = &calls; *link; ) {
-        call_t* t = *link;
-        if(t->caller && (t->caller == task || (whole_space && t->caller->space == task->space))) {
-            if(t->packet && t->receiver && t->loan) {
-                t->caller->mb_live--;
-                t->caller = NULL;
+    for(unsigned core=0; core<CPU_MAX_CORES; core++) {
+        for(call_t** link = &tickets[core].calls; *link; ) {
+            call_t* t = *link;
+            if(t->caller && (t->caller == task || (whole_space && t->caller->space == task->space))) {
+                if(t->packet && t->receiver && t->loan) {
+                    t->caller->mb_live--;
+                    t->caller = NULL;
+                    t->waiting = false;
+                    link = &t->next;
+                    continue;
+                }
+                if(t->status == 0 && !t->receiver)
+                    remove_queued(t);
                 t->waiting = false;
-                link = &t->next;
-                continue;
+                drop_call(link);
             }
-            if(t->status == 0 && !t->receiver)
-                remove_queued(t);
-            t->waiting = false;
-            drop_call(link);
+            else if(t->receiver == task || (whole_space && t->receiver && t->receiver->space == task->space))
+                drop_call(link);
+            else
+                link = &t->next;
         }
-        else if(t->receiver == task || (whole_space && t->receiver && t->receiver->space == task->space))
-            drop_call(link);
-        else
-            link = &t->next;
     }
     task->mb_period = task->mb_credit = 0;
     if(!whole_space)
