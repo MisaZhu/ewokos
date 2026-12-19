@@ -28,13 +28,17 @@ def image(work, cores, bench_runs=0):
     # Only the temporary benchmark needs SYS_PROC_PRIORITY to model inversion.
     config["rules"].append({"cmd": "/bin/fastbench",
                             "caps": [{"type": "root", "rights": "rwxg"}]})
+    if not bench_runs:
+        # Exercise DMA pinning, then revoke this slot and check denial.
+        config["rules"].append({"cmd": "/bin/regiontest",
+                                "caps": [{"type": "dma", "block": 0, "rights": "w"}]})
     policy.write_text(json.dumps(config))
     scratch = tree / "route-scratch"
     scratch.mkdir()
     scratch.chmod(0o777)
     init = tree / "etc/init.rd"
     session = "/bin/session -r -t /dev/tty0"
-    tests = "servicecheck fastbench unixsocktest posixtest ipcstress routecheck ipcbench ipcstat msgtest buftest lendtest movetest".split()
+    tests = "servicecheck fastbench unixsocktest posixtest ipcstress routecheck ipcbench ipcstat msgtest buftest lendtest movetest regiontest".split()
     if bench_runs:
         tests = ["fastbench"] * bench_runs + ["ipcstat"]
     script = init.read_text().replace("@/bin/bgrun /bin/session",
@@ -156,6 +160,7 @@ def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None, matrix=F
                 "ipcstat: packets since boot", "msgtest: PASS", "lendtest: PASS",
                 "movetest: PASS", "buftest: byte quota PASS", "login:",
                 f"buftest: PASS ({int(page[:-1])*1024}-byte pages)"]
+    expected.extend(["regiontest: lifecycle PASS", "regiontest: DMA PASS", "regiontest: PASS"])
     expected.extend(["msgtest: rpc endpoints=1 ", "msgtest: rpc endpoints=2 ",
                      "msgtest: close cancel exit PASS", "fastbench: adaptive PASS"])
     if cores > 1:
