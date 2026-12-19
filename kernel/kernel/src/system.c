@@ -52,6 +52,28 @@ static int32_t _spin = 0;
 static int32_t _klock = 0;
 static int32_t _klock_owner = -1;
 
+#ifdef __aarch64__
+/* IRQs disabled, at most one transient reader per CPU. The existing writer
+ * spin word closes admission. The lock's dmb ish after stxr pairs with the
+ * reader's store/load barrier: the writer sees the pin or the reader sees
+ * a closed gate. Never enter kernel_lock (including via a user fault) while
+ * pinned. Readers on different CPUs do not share a counter cache line. */
+static struct { unsigned active; } __attribute__((aligned(64))) pins[CPU_MAX_CORES];
+
+void kernel_unpin(unsigned core) {
+    __atomic_store_n(&pins[core].active, 0, __ATOMIC_RELEASE);
+}
+
+int kernel_try_pin(unsigned core) {
+    if(__atomic_load_n(&_spin, __ATOMIC_RELAXED)) return 0;
+    __atomic_store_n(&pins[core].active, 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if(!__atomic_load_n(&_spin, __ATOMIC_ACQUIRE)) return 1;
+    kernel_unpin(core);
+    return 0;
+}
+#endif
+
 inline void kernel_lock_init(void) {
     _spin = _klock = 0;
     _klock_owner = -1;
@@ -63,6 +85,11 @@ inline int32_t kernel_lock_check(void) {
 
 inline void kernel_lock(void) {
     mcore_lock(&_spin);
+#ifdef __aarch64__
+    for(unsigned i=0; i<CPU_MAX_CORES; i++)
+        while(__atomic_load_n(&pins[i].active, __ATOMIC_ACQUIRE))
+            __asm__ volatile("yield");
+#endif
     _klock_owner = (int32_t)get_core_id();
     _klock = 1;
 }

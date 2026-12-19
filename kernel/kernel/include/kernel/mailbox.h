@@ -2,6 +2,10 @@
 #define EWOK_KERNEL_MAILBOX_H
 #include <kernel/proc.h>
 
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t arg,
+                       uint64_t start, bool metered);
+#endif
 void mailbox_syscall(context_t* ctx, uint32_t op, uint32_t handle, ewokos_addr_t arg);
 static inline uint64_t mailbox_clock(void) {
 #ifdef __aarch64__

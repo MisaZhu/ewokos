@@ -1407,6 +1407,10 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
     bool metered = mailbox_budget_active();
     if(metered) proc_budget_lock_wait(true);
     uint64_t lock_start = code == SYS_IPC_MSG ? mailbox_clock() : 0;
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    if(code == SYS_IPC_MSG && mailbox_try_shard(ctx, arg0, arg1, arg2, lock_start, metered))
+        return;
+#endif
     kernel_lock();
     uint64_t acquired = lock_start ? mailbox_clock() : 0;
     if(metered) proc_budget_lock_wait(false);

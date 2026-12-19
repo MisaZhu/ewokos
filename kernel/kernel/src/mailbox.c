@@ -10,7 +10,8 @@
 #include <kstring.h>
 #include <stddef.h>
 
-/* All mutations, including exit/exec, run under kernel_lock. No user pointer
+/* Lifecycle changes run under kernel_lock. Register rendezvous may instead
+ * pin this lifetime (see mailbox_try_shard). No user pointer
  * survives a syscall. Handles are never recycled during a boot. */
 #define MAX_ENDPOINTS 64
 #define MAX_CALLS 512
@@ -19,6 +20,9 @@
 typedef struct endpoint {
     struct endpoint *next, *hash_next;
     queue_t readers[CPU_MAX_CORES], writers;
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    int32_t rendezvous_lock;
+#endif
     uint32_t adaptive_uuid, hot_core, streak, cursor;
     proc_space_t* owner;
     uint32_t id, capacity, head, count, accepts;
@@ -50,7 +54,7 @@ typedef struct waiter {
 typedef struct mailbox_call call_t;
 static ipc_fast_stats_t perf;
 static ipc_sched_stats_t scheduling;
-/* Writers are serialized by kernel_lock. SVC entry only needs a hint
+/* Writers hold exclusive admission or proc_lock while pinned. SVC needs a hint
  * before taking that lock. No ticket pointer escapes the critical section. */
 static unsigned funded_count;
 bool mailbox_budget_active(void) {
@@ -68,6 +72,7 @@ typedef struct {
     waiter_t* spare_waiters;
     ipc_packet_t* spare_packets[CACHE_LIMIT];
     ipc_core_stats_t stats;
+    ipc_shard_stats_t shard;
 } __attribute__((aligned(64))) mailbox_cpu_t;
 
 static mailbox_cpu_t cpus[CPU_MAX_CORES];
@@ -871,32 +876,8 @@ void mailbox_tick(uint64_t now) {
 static inline uint64_t ticks(void);
 #endif
 
-static int reply(context_t* ctx, proc_t* p, uint32_t op, ipc_reply_t id, ewokos_addr_t arg) {
-    ipc_msg_result_t r;
-    bool combined = op == EWOK_MB_REPLY_RECEIVE;
-    if(combined) {
-        ipc_envelope_t env;
-        if(!user_read_ok(p, arg, sizeof(env)))
-            return IPC_MSG_INVALID;
-        memcpy(&env, (void*)arg, sizeof(env));
-        r.token = env.reply;
-        r.value = env.msg.args[0];
-    }
-    else if(op == EWOK_MB_REG_REPLY) {
-        r.token = id;
-        r.value = arg;
-    }
-    else {
-        if(!user_read_ok(p, arg, sizeof(r)))
-            return IPC_MSG_INVALID;
-        memcpy(&r, (void*)arg, sizeof(r));
-    }
-    call_t* t = *lookup(r.token);
-    if(!t || t->status != 0)
-        return IPC_MSG_CLOSED;
-    if(t->receiver != p || t->packet)
-        return IPC_MSG_DENIED;
-
+static int commit_reply(context_t* ctx, proc_t* p, bool combined, ipc_reply_t id,
+                        ewokos_addr_t arg, ipc_msg_result_t r, call_t* t) {
     /* Reserve the next delivery or waiter before committing the reply.
      * Both are atomic to peers. AGAIN means reply committed, retry only
      * RECEIVE. An allocation failure leaves the original token usable. */
@@ -950,6 +931,35 @@ static int reply(context_t* ctx, proc_t* p, uint32_t op, ipc_reply_t id, ewokos_
 #endif
     finish(t, 0, r.value);
     return rc;
+}
+
+static int reply(context_t* ctx, proc_t* p, uint32_t op, ipc_reply_t id, ewokos_addr_t arg) {
+    ipc_msg_result_t r;
+    bool combined = op == EWOK_MB_REPLY_RECEIVE;
+    if(combined) {
+        ipc_envelope_t env;
+        if(!user_read_ok(p, arg, sizeof(env)))
+            return IPC_MSG_INVALID;
+        memcpy(&env, (void*)arg, sizeof(env));
+        r.token = env.reply;
+        r.value = env.msg.args[0];
+    }
+    else if(op == EWOK_MB_REG_REPLY) {
+        r.token = id;
+        r.value = arg;
+    }
+    else {
+        if(!user_read_ok(p, arg, sizeof(r)))
+            return IPC_MSG_INVALID;
+        memcpy(&r, (void*)arg, sizeof(r));
+    }
+    call_t* t = *lookup(r.token);
+    if(!t || t->status != 0)
+        return IPC_MSG_CLOSED;
+    if(t->receiver != p || t->packet)
+        return IPC_MSG_DENIED;
+
+    return commit_reply(ctx, p, combined, id, arg, r, t);
 }
 
 static int collect(proc_t* p, uint32_t op, ewokos_addr_t arg) {
@@ -1162,6 +1172,17 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
             return IPC_MSG_DENIED;
         return t->cancel_requested || !t->caller || !t->ep;
     }
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    case EWOK_MB_SHARD_STATS: {
+        if(id >= CPU_MAX_CORES || id >= _sys_info.cores ||
+                !user_write_ok(p, arg, sizeof(ipc_shard_stats_t))) return IPC_MSG_INVALID;
+        ipc_shard_stats_t* s = &cpus[id].shard;
+        ipc_shard_stats_t out = {s->calls, s->replies,
+            __atomic_load_n(&s->fallback, __ATOMIC_RELAXED)};
+        memcpy((void*)arg, &out, sizeof(out));
+        return 0;
+    }
+#endif
     case EWOK_MB_CORE_STATS: {
         if(id >= CPU_MAX_CORES || id >= _sys_info.cores ||
                 !user_write_ok(p, arg, sizeof(ipc_core_stats_t))) return IPC_MSG_INVALID;
@@ -1338,13 +1359,13 @@ static int enqueue_registers(context_t* ctx, proc_t* p, endpoint_t* e) {
 }
 
 /* Local FIFO first. Round-robin the other shards for shared servers. */
-static proc_t* waiting_reader(endpoint_t* e, unsigned core) {
+static proc_t* waiting_reader(endpoint_t* e, unsigned core, unsigned* cursor) {
     if(e->readers[core].head) return ((waiter_t*)e->readers[core].head->data)->task;
     unsigned count = _sys_info.cores < CPU_MAX_CORES ? _sys_info.cores : CPU_MAX_CORES;
     for(unsigned n=0; n<count; n++) {
         unsigned i = (e->cursor+n) % count;
         if(e->readers[i].head) {
-            e->cursor = (i+1) % count;
+            *cursor = (i+1) % count;
             return ((waiter_t*)e->readers[i].head->data)->task;
         }
     }
@@ -1368,32 +1389,17 @@ static void adapt(endpoint_t* e, proc_t* peer, unsigned core) {
     mailbox_core(core)->migrations++;
 }
 
-static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
-    uint64_t start = ticks();
-    perf.attempts++;
-    refresh_credit(p);
-    charge(p);
-    if(ctx->gpr[1] == EWOK_MB_REG_DONATE && (!p->mb_credit || p->mb_lent))
-        return IPC_MSG_LIMIT;
-    connection_t* c = connection(p, id);
-    if(!c) return IPC_MSG_CLOSED;
-    endpoint_t* e = c->ep;
-    if(e->features) return IPC_MSG_DENIED;
-    if(e->owner == p->space) return IPC_MSG_SELF;
-    if(call_limit(p)) return IPC_MSG_LIMIT;
-    proc_t* peer = e->count || p->mb_call.prev ? NULL : waiting_reader(e, p->info.core);
-    if(!peer) return enqueue_registers(ctx, p, e);
-    proc_lock_enter();
-    bool remote = peer->info.core != p->info.core;
-    if(remote) perf.remote++;
+static bool ready_for_call(proc_t* p, proc_t* peer) {
     proc_t* head = proc_get_core_ready(peer->info.core);
-    if((!remote && head && effective(head) < effective(p)) ||
-            peer->info.state != BLOCK || peer->block_by ||
-            peer->mb_frame != EWOK_MB_REG_RECV || p->info.state != RUNNING ||
-            p->wake_pending) {
-        proc_lock_leave();
-        return enqueue_registers(ctx, p, e);
-    }
+    return (peer->info.core != p->info.core || !head || effective(head) >= effective(p)) &&
+        peer->info.state == BLOCK && !peer->block_by &&
+        peer->mb_frame == EWOK_MB_REG_RECV && p->info.state == RUNNING && !p->wake_pending;
+}
+
+/* Entry holds proc_lock. Admission guarantees an available embedded call. */
+static void handoff_call(context_t* ctx, proc_t* p, endpoint_t* e, proc_t* peer,
+                         uint64_t start) {
+    bool remote = peer->info.core != p->info.core;
     if(remote && e->adaptive_uuid) {
         proc_t* local = proc_get_core_ready(p->info.core);
         if(!local || effective(local) >= effective(p)) adapt(e, peer, p->info.core);
@@ -1430,8 +1436,138 @@ static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
         perf.direct++;
         proc_mailbox_handoff(ctx, p, peer);
     }
+}
+
+static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
+    uint64_t start = ticks();
+    perf.attempts++;
+    refresh_credit(p);
+    charge(p);
+    if(ctx->gpr[1] == EWOK_MB_REG_DONATE && (!p->mb_credit || p->mb_lent))
+        return IPC_MSG_LIMIT;
+    connection_t* c = connection(p, id);
+    if(!c) return IPC_MSG_CLOSED;
+    endpoint_t* e = c->ep;
+    if(e->features) return IPC_MSG_DENIED;
+    if(e->owner == p->space) return IPC_MSG_SELF;
+    if(call_limit(p)) return IPC_MSG_LIMIT;
+    proc_t* peer = e->count || p->mb_call.prev ? NULL :
+        waiting_reader(e, p->info.core, &e->cursor);
+    if(!peer) return enqueue_registers(ctx, p, e);
+    proc_lock_enter();
+    if(peer->info.core != p->info.core) perf.remote++;
+    if(!ready_for_call(p, peer)) {
+        proc_lock_leave();
+        return enqueue_registers(ctx, p, e);
+    }
+    handoff_call(ctx, p, e, peer, start);
     proc_lock_leave();
     return 0;
+}
+#endif
+
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+/* Fast order: pin -> one endpoint -> proc_lock. The pin freezes handle
+ * ownership, teardown and VM edits. Endpoint locks protect queue selection
+ * across independent readers. Ticket, waiter-list and scheduler mutations
+ * share the same short commit under proc_lock, also taken by IRQ wakeups.
+ * No upgrades: on a miss release everything before retrying the slow path. */
+bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t arg,
+                       uint64_t start, bool metered) {
+    bool call = op == EWOK_MB_REG_CALL;
+    bool combined = op == EWOK_MB_REG_REPLY_RECV;
+    if(!call && !combined && op != EWOK_MB_REG_REPLY) return false;
+    unsigned core = get_core_id();
+    ipc_shard_stats_t* s = &cpus[core].shard;
+    bool done = false;
+    if(!kernel_try_pin(core)) goto miss;
+    proc_t* p = get_current_proc();
+    if(!p || !p->space) goto leave;
+    endpoint_t* e = NULL;
+    proc_t* peer = NULL;
+    unsigned cursor = 0;
+    ipc_msg_result_t r = {ctx->gpr[2], arg};
+    if(call) {
+        connection_t* c = connection(p, id);
+        if(!c || c->ep->owner == p->space || c->ep->features) goto leave;
+        e = c->ep;
+    } else if(combined) {
+        e = owned(p, id);
+        if(!e || e->features) goto leave;
+        /* Never demand-page or break COW under shared admission. Snapshot
+         * exactly once, and only on a present writable single page. */
+        if(!user_ptr_ok(p, arg, sizeof(ipc_envelope_t)) || !p->space->vm ||
+                arg % PAGE_SIZE > PAGE_SIZE - sizeof(ipc_envelope_t) ||
+                arch_user_page_access(p->space->vm, arg - arg % PAGE_SIZE) != 2)
+            goto leave;
+        ipc_envelope_t env;
+        memcpy(&env, (void*)arg, sizeof(env));
+        r.token = env.reply;
+        r.value = env.msg.args[0];
+    }
+    if(e) {
+        mcore_lock(&e->rendezvous_lock);
+        if(e->count) goto unlock;
+        if(call) {
+            cursor = e->cursor;
+            peer = waiting_reader(e, core, &cursor);
+            if(!peer) goto unlock;
+        }
+    }
+    proc_lock_enter();
+    if(p->mb_wait || p->info.state != RUNNING ||
+            (p->info.type == TASK_TYPE_PROC &&
+             (p->space->interrupt.restore_pending || p->space->ipc_server.restore_pending ||
+              p->space->interrupt.state == INTR_STATE_WORKING ||
+              p->space->signal.working || p->space->ipc_server.working))) goto release;
+    call_t* t = NULL;
+    if(call) {
+        if(p->mb_call.prev || call_limit(p) || !ready_for_call(p, peer)) goto release;
+    } else {
+        t = *lookup(r.token);
+        if(!t || !t->dispatched || t->status || t->receiver != p || t->packet ||
+                (combined && (t->ep != e || !cpus[core].spare_waiters))) goto release;
+    }
+    uint64_t acquired = ticks();
+    if(metered) proc_budget_lock_wait(false);
+    mailbox_trace(core, IPC_TRACE_LOCK, start, acquired);
+    done = true;
+    if(call) {
+        s->calls++;
+        perf.attempts++;
+        if(peer->info.core != core) perf.remote++;
+        e->cursor = cursor;
+        refresh_credit(p);
+        charge(p);
+        handoff_call(ctx, p, e, peer, acquired);
+    } else {
+        s->replies++;
+        int rc = commit_reply(ctx, p, combined, id, arg, r, t);
+        if(p == get_current_proc()) {
+            ctx->gpr[0] = rc;
+            if(rc == IPC_MSG_AGAIN) {
+                p->mb_frame = EWOK_MB_REG_RECV;
+                proc_block(ctx, p);
+                if(p == get_current_proc()) p->mb_frame = 0;
+            }
+        }
+    }
+release:
+    proc_lock_leave();
+unlock:
+    if(e) {
+        /* __smp_unlock only orders stores. Finish queue reads on misses too. */
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        mcore_unlock(&e->rendezvous_lock);
+    }
+leave:
+    kernel_unpin(core);
+    if(done) return true;
+miss:
+    /* Only this CPU writes this field, even when admission is closed. */
+    __atomic_store_n(&s->fallback, __atomic_load_n(&s->fallback, __ATOMIC_RELAXED) + 1,
+                     __ATOMIC_RELAXED);
+    return false;
 }
 #endif
 

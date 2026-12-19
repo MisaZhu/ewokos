@@ -52,6 +52,10 @@ extern int arch_cache_op(const void* start, uint32_t size, uint32_t op);
 #ifdef KERNEL_SMP
 #include <kernel/smp/ipi.h>
 
+#ifdef __aarch64__
+extern int kernel_try_pin(unsigned core);
+extern void kernel_unpin(unsigned core);
+#endif
 extern void kernel_lock_init(void);
 extern int32_t kernel_lock_check(void);
 extern void kernel_lock(void);

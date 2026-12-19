@@ -1,5 +1,6 @@
 #include <ewoksys/posix_ipc.h>
 #include <stdio.h>
+#include <ewoksys/syscall.h>
 #include <ewoksys/ipc_msg.h>
 
 static void core_stats(void) {
@@ -11,6 +12,10 @@ static void core_stats(void) {
             c, (unsigned)s.posted, (unsigned)s.kicks, (unsigned)s.coalesced,
             (unsigned)s.drained, s.pending, (unsigned)s.peak, (unsigned)s.cache_hits,
             (unsigned)s.cache_misses, (unsigned)s.migrations, (unsigned)s.refills);
+        ipc_shard_stats_t shard;
+        if(!syscall3(SYS_IPC_MSG, EWOK_MB_SHARD_STATS, c, (ewokos_addr_t)&shard))
+            printf("ipcstat: core=%u shard_calls=%u shard_replies=%u fallback=%u\n",
+                c, (unsigned)shard.calls, (unsigned)shard.replies, (unsigned)shard.fallback);
         for(unsigned i=0; i<IPC_TRACE_STAGES; i++) {
             ipc_stage_stats_t* t = &s.stage[i];
             if(!t->samples || !s.frequency) continue;
