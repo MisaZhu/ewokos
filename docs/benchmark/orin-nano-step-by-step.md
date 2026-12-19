@@ -15,9 +15,10 @@ the main flow only says what to do.
 - The main walkthrough still uses nvcc-built cubins. The in-house compiler kudacc (wiki ch. 31) aims to remove
   that dependency and has been tested on GA10B, raspi5 and Adreno 690. On GA10B, the 1000-token outputs for
   Llama, Qwen and Gemma matched nvcc byte for byte. See [§8.128, three-model comparison](#orin-kudacc-nvcc).
-  In the [optimized ABBA runs (§8.129)](#orin-kudacc-decode-abba), Gemma and Qwen decoded 4.33% and 1.34%
-  faster than the fixed nvcc image, respectively. Prefill remained slower. Matching text does not establish
-  numerical parity for every operator (see §8.125).
+  [§8.132](#orin-kudacc-three-final) separates the nvcc comparisons from the final3 single-run timings and full output hashes.
+  In the [multi-column tests (§8.130)](#orin-kudacc-prefill), 128-token prefill took 13.20% less time on Gemma
+  and 17.15% less on Qwen than the [§8.129 build](#orin-kudacc-decode-abba). The fixed nvcc image still led on
+  prefill. Matching text does not establish numerical parity for every operator (see §8.125).
 - This document is written in the order "enable the SD rootfs first, then flash the card". **Every
   step that has not been verified on the board in the current tree is marked 【待验证】/to be
   verified**; what is verified is listed item by item in chapter 8.
@@ -8162,6 +8163,221 @@ In run 3 the last loader message was `read ok token_embd.weight` at both 20 and 
 without intervention before prefill. The pause is outside both timing windows and the run is included.
 
 All eight runs ended with `finish=length`. For each model, even the slower kudacc decode beat the faster nvcc decode.
+
+<a id="orin-kudacc-prefill"></a>
+
+### 8.130 Orin Nano: multi-column prefill for Gemma and Qwen (2026-12-19)
+
+**Keep the kernel changes and the original backend timing.** Against a fresh run of the §8.129 kudacc image,
+Gemma-4-E4B-It cut 128-token prefill time by **13.20%** and Qwen3-4B-Instruct-2507 by **17.15%**.
+These times were still 32.78% and 47.73% longer than the fixed nvcc image, respectively.
+
+For repacked Q4_K and Q6_K weights, the 2-, 3-, 6-, 7- and 8-column kernels read 256 activations per warp
+once, then reduce and pack them in registers with shuffles. The int32 quantization and floating-point summation
+order are unchanged. Q6_K uses a shared table base with fixed column offsets. For eight-column Q4_K, shared
+memory per block fell from 35072 to 33920 bytes; for Q6_K it fell from 41536 to 37184. Only these 10 kernels changed
+machine code between B and P; the other 73 were unchanged.
+
+| Image | Kernels | Bytes | MD5 |
+|---|---:|---:|---|
+| P · selected kernel changes | 83 | 1533152 | `3ea5401d426446eca5ce4a3e154fcef3` |
+| B · §8.129 kudacc | 83 | 1826912 | `56588020d35d2092bf7f61cbf16386f1` |
+| N · fixed nvcc | 87 | 2098848 | `210480756aea753cc0e0aff9219629ff` |
+| X · P with shorter IMMA waits (rejected) | 83 | 1511648 | `27d5cffc369a660e94e41fa021d1a16e` |
+
+To reproduce P, start from §8.129's `projects` (`eb02e1a6`, including its GQA and Tensor kernel ledger) and
+`hardwares` (`dbda0781`). Apply only the multi-column changes to `q4k_gemv.cu` and `q6k_gemv.cu` and build
+as in §8.129. Both the isolated cubin build and the NV payload in the dual-GPU container matched the board
+image byte for byte. N was not rebuilt with the new kernels.
+
+**Synthetic 128-token prompt: X → P → B → N → N → B → P → X per model.** The same executable ran
+`llm --bench <model> --cubin <image> --ctx 2048 --pp 128 --tg 16` with token IDs 100 through 227.
+Only `pp128` counts here, excluding loading and the subsequent 15 decode steps. Throughput is
+`128000 / mean_prefill_ms`. These runs are separate from the short prompts below.
+
+| Model | Image | Prefill ms | Mean ms | Prefill tok/s |
+|---|---|---:|---:|---:|
+| Gemma | P | 2941.4 / 2942.7 | 2942.05 | 43.51 |
+| Gemma | B | 3390.5 / 3388.1 | 3389.30 | 37.77 |
+| Gemma | N | 2215.9 / 2215.6 | 2215.75 | 57.77 |
+| Gemma | X | 2975.7 / 2976.0 | 2975.85 | 43.01 |
+| Qwen | P | 2129.2 / 2127.9 | 2128.55 | 60.13 |
+| Qwen | B | 2570.0 / 2568.6 | 2569.30 | 49.82 |
+| Qwen | N | 1441.5 / 1440.2 | 1440.85 | 88.84 |
+| Qwen | X | 2159.8 / 2156.8 | 2158.30 | 59.31 |
+
+X and P have identical kernel sources. Only X shortens waits for GA10B multi-column integer matrix
+multiply-accumulate (IMMA) instructions. Despite fewer NOPs, X was slower in both orders on both models,
+raising mean latency by 1.15% and 1.40%, respectively.
+
+**Short prompt (Count): P → B → N → N → B → P per model.** The runs used the same `llm` (MD5 `c8f098ce0a9195fd0fae2ffc878a1935`),
+`pipeline=1`, `prof=0` and `--prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos`.
+Gemma had 10 prompt tokens and Qwen had 9. Pairs are in run order and exclude loading. Prefill produces
+the first generated token, so pooled decode throughput is `1998000 / (decode_ms_1 + decode_ms_2)`.
+
+| Model | Image | Prefill ms | Mean ms | Decode ms | Decode tok/s |
+|---|---|---:|---:|---:|---:|
+| Gemma | P | 459 / 458 | 458.5 | 55704 / 55846 | 17.91 |
+| Gemma | B | 485 / 485 | 485.0 | 55735 / 55750 | 17.92 |
+| Gemma | N | 411 / 413 | 412.0 | 58360 / 58244 | 17.13 |
+| Qwen | P | 282 / 282 | 282.0 | 36275 / 36283 | 27.54 |
+| Qwen | B | 310 / 310 | 310.0 | 36257 / 36257 | 27.55 |
+| Qwen | N | 221 / 221 | 221.0 | 36767 / 36765 | 27.17 |
+
+P cut short-prompt prefill latency by **5.46% and 9.03%** versus B but still took 46.5 and 61 ms longer than N.
+Decode throughput was about 0.06% below B on both models and **4.53% and 1.34%** above N, respectively.
+Throughput comparisons use unrounded rates.
+
+All 12 runs ended with `finish=length`. After removing driver messages, all six outputs for each model
+matched §8.129 byte for byte:
+
+- Gemma: 3938 bytes, SHA-256 `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3`.
+- Qwen: 4260 bytes, SHA-256 `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c`.
+
+**Scope of correctness checks.** On the host, 20203 outputs across 80 launches matched the previous templates
+bit for bit, and 90 scalar fallback cases passed. On the board, P and N matched bit for bit in all 26 targeted
+`opseq` cases (0 failures, 0 skips). P's six-turn Llama dialog reported `text same`. This was not the full
+operator suite and does not resolve the known numerical differences in §8.129.
+
+<a id="orin-kudacc-final-opt"></a>
+
+### 8.131 Orin Nano: trace gating, Gemma attention and decode warp cap (2026-12-19)
+
+**Changes.**
+1. `llm` printed `llm: launch #N ...` for the first 20 launches to the 115200-baud serial
+   console. That stalled prefill by roughly 80 ms (about 900 UART bytes). It is now gated behind
+   `LLM_TRACE=1` and off by default.
+2. Gemma 4's `hd=256` attention now uses the block-per-head vectorized path when `plen <= 64` and
+   keeps the existing large-hd path for longer contexts; the block-per-head output accumulation
+   is unrolled by eight while preserving the sequential FP add order. On the 16-token Gemma
+   profile (`devcmd /dev/gpu prof`) `attention_decode_gqa` dropped from 56371/18432 us
+   (total/min over 1050 calls) to 45576/10240 us. At 256 tokens old/new decode was 19.90/19.86
+   tok/s, so long-context throughput is unchanged.
+3. Decode GEMV launches use `gemv_warp_cap=512` (multi-x prefill keeps 256). Same-executable A/B
+   on Gemma 16 tokens: `KUDA_GEMV_WARPS=256` 19.42 tok/s vs 512 20.25 tok/s (+4.3%); Llama and
+   Qwen were unchanged (93.5/93.7 and 29.26/29.25 tok/s). The experimental F32 `gemv` load
+   unroll gave no gain and was reverted.
+4. `ga10b_client_mem.c` asks `SYS_GET_SYS_INFO` with the legacy 504-byte size first (falling back
+   to the full call). This covers `sys_dma` only; it does not make arbitrary kernel/libc pairs compatible.
+
+**Build from source.** Start at the root of a clean checkout of the parent revision for this section
+(`projects` `c3343100`, `hardwares` `9470118a`). Use Arm GNU Toolchain 15.3.Rel2 without reusing
+objects from another board or SDK. Both builds below use the same cubin. Select it explicitly with
+`--cubin` rather than using the default image on the rootfs.
+
+```sh
+git submodule update --init projects hardwares
+R=$PWD
+make -C projects/kudacc ewokos="$R" bin/kudacc bin/kudacc-nv
+KUDACC_DIV_SHFL=1 KUDACC_TENSOR=1 projects/kudacc/bin/kudacc -cubin \
+  --expect projects/kuda/scripts/ops_all.tensor.kernels \
+  -o ops_final3.cubin projects/kuda/scripts/ops_all.cu
+```
+
+**Current mainline** (cross-compiled, not mixed with the old board OS): upstream `be4c377e3` moved
+fields in `vsyscall_info_t`. Update the kernel, libc and userland together. The executable at
+`system/build_aarch64/orin.nano/rootfs/bin/llm` has a different hash from the old-board measurements.
+
+```sh
+make -j6 -C hardwares/nvidia/orin.nano/system ewokos="$R" basic_sys
+make -C projects/llm ewokos="$R" HW=orin.nano ARCH=aarch64
+```
+
+**Reproduce final3 on the original board OS** (requires full Git history). The measured SDK used the
+system interfaces from `679d335ac`, `vfs_write` from `391415ada` and a 16-core cap. Reconstruct it in
+a temporary directory without changing the checkout. Use only the resulting `llm` and the cubin above
+on the original test OS; do not install this historical SDK over a mainline system.
+
+```sh
+O=$(mktemp -d)
+mkdir "$O/projects" "$O/hardwares"
+git archive 679d335ac kernel system | tar -xf - -C "$O"
+git archive 391415ada system/basic/libc/libewoksys/ewoksys/src/vfs.c | tar -xf - -C "$O"
+git -C projects archive c3343100 make.inc kuda llm | tar -xf - -C "$O/projects"
+git -C hardwares archive 9470118a nvidia/orin.nano | tar -xf - -C "$O/hardwares"
+make -j6 -C "$O/hardwares/nvidia/orin.nano/system" ewokos="$O" \
+  CC='aarch64-none-elf-gcc -DMAX_CORE_NUM=16' basic_sys
+make -C "$O/projects/llm" ewokos="$O" HW=orin.nano ARCH=aarch64
+md5 "$O/system/build_aarch64/orin.nano/rootfs/bin/llm" ops_final3.cubin
+```
+
+**Measured old-board artifacts (rebuilds match byte for byte).** `llm` MD5 `c788efa24448a974d44f00f7bf2f8442` (733472 B);
+kudacc cubin `ops_final3.cubin` MD5 `e437d237598623ea0e32bc01b91d2f6a` (1538912 B, 83 kernels).
+Run: `llm --gen <model.gguf> --cubin ops_final3.cubin --prompt Count --ctx 2048 --temp 0
+--tokens 1000 --ignore-eos`.
+
+| Model | Prompt tok | Prefill ms | Decode ms | Decode tok/s | Output bytes / SHA-256 |
+|---|---:|---:|---:|---:|---|
+| Llama-3.2-1B | 11 | 129 | 10888 | **91.75** | 4250 / `ff87d6da...78a37e` |
+| Qwen3-4B | 9 | 204 | 36252 | **27.56** | 4260 / `69f1052b...5de97c` |
+| Gemma-4-E4B | 10 | 467 | 53708 | **18.60** | 3938 / `a249b4cb...2fb1a3` |
+
+All three output hashes exactly match §8.125/§8.130. Against the §8.129/§8.130 P baseline these
+runs are 91.75 vs 90.76 (Llama), 27.56 vs 27.54 (Qwen) and 18.60 vs 17.91 (Gemma) tok/s; short
+prefill is also lower (Llama 129 vs 170 ms, Qwen 204 vs 282 ms).
+
+**Verification.** This revision passed `test`, `test-nv-null`, `test-coverage` (36/36) and `test-kcaps`.
+The dual-GPU build passed loader checks for 83 NV and 60 Adreno kernels; the Adreno image matched
+§8.130 byte for byte. KUDA host tests under ASan/UBSan passed 46 API and 185 graph checks. RISC-V
+linking was not tested. Board `opseq` with the final cubin: **88 OK, 5 known tolerance FAIL, 7 SKIP**.
+Long-context 256-token Gemma A/B: old 19.90 vs final 19.86 tok/s; 1000-token Gemma output hash
+matches the reference byte for byte.
+
+<a id="orin-kudacc-three-final"></a>
+
+### 8.132 Orin Nano: three-model kudacc / nvcc comparisons and final3 single-run baseline (2026-12-19)
+
+**Existing same-executable comparisons: 1000 tokens from `Count`.** Each row pairs two images from the same
+experiment. The delta is `(kudacc throughput / nvcc throughput − 1) × 100%`. For all three models, the generated
+text matched the corresponding nvcc output byte for byte.
+
+| Model | kudacc build and source | kudacc decode tok/s | nvcc decode tok/s | vs nvcc | kudacc / nvcc prefill tok/s (128 tokens) |
+|---|---|---:|---:|---:|---:|
+| Llama-3.2-1B-Instruct | [tanh320 · §8.128](#orin-kudacc-nvcc) | 91.25 | 92.79 | −1.66% | — |
+| Qwen3-4B-Instruct-2507 | [P · §8.130](#orin-kudacc-prefill) | 27.54 | 27.17 | +1.34% | 60.13 / 88.84 |
+| Gemma-4-E4B-It | [P · §8.130](#orin-kudacc-prefill) | 17.91 | 17.13 | +4.53% | 43.51 / 57.77 |
+
+Llama used one pair. Qwen and Gemma pooled decode time over two runs per image, with deltas calculated before
+rounding throughput. Both decoded faster with kudacc but had slower 128-token prefill. A dash means no paired
+measurement. **These are not final3 deltas**: §8.131 changed the executable, so the older nvcc results cannot
+serve as the denominator for final3.
+
+**Single-run baseline.** These values come from the three §8.131 kudacc logs (05:28–05:31), not averages from
+a new interleaved test. All three `Count` runs ended with `finish=length`. Code sizes and FNV fingerprints
+matched K for all 83 loaded kernels. Prefill produced the first token, leaving 999 decode steps. The total
+is prefill plus decode and excludes model loading.
+
+| Model | Prompt tok | Prefill ms | Decode ms | Total ms | Decode tok/s |
+|---|---:|---:|---:|---:|---:|
+| Llama-3.2-1B-Instruct | 11 | 129 | 10888 | 11017 | 91.75 |
+| Qwen3-4B-Instruct-2507 | 9 | 204 | 36252 | 36456 | 27.56 |
+| Gemma-4-E4B-It | 10 | 467 | 53708 | 54175 | 18.60 |
+
+| 1000-token output | Bytes | SHA-256 |
+|---|---:|---|
+| Llama | 4250 | `ff87d6da59bb7158529f30aabe49af3441b10d70e6c4124bab158286bb78a37e` |
+| Qwen | 4260 | `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c` |
+| Gemma | 3938 | `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3` |
+
+**Interleaved comparison method (measurements pending).** Use the §8.131 executable for both images and switch
+only the cubin. N is the fixed nvcc reference, not a rebuild of K's updated kernels. This compares two images,
+not the compiler back ends in isolation. The older §8.130 executable is not the baseline here.
+
+| Artifact (board path) | Kernels | Bytes | MD5 |
+|---|---:|---:|---|
+| `/mnt/bin/llm_final` | — | 733472 | `c788efa24448a974d44f00f7bf2f8442` |
+| K · kudacc `/mnt/kudacc/ab87dec17/final3.cubin` | 83 | 1538912 | `e437d237598623ea0e32bc01b91d2f6a` |
+| N · nvcc `/mnt/kudacc/ops_AB_NVNOW1217.cubin` | 87 | 2098848 | `210480756aea753cc0e0aff9219629ff` |
+
+Replace `<model>` with `llama.gguf`, `qwen.gguf` or `gemma-4-E4B-it-Q4_K_M.gguf` and `<image>` with the full path
+above. Run generation first, then prefill separately. For each test and model, run **K → N → N → K** with
+`pipeline=1 prof=0` and launch tracing off. Leave `KUDA_GEMV_WARPS` unset: it overrides both decode
+and multi-column prefill, so even a value of 512 differs from the 512/256 defaults.
+
+```sh
+/mnt/bin/llm_final --gen /nvme/models/<model> --cubin <image> --prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos
+/mnt/bin/llm_final --bench /nvme/models/<model> --cubin <image> --ctx 2048 --pp 128 --tg 16
+```
 
 ## 9. Troubleshooting
 

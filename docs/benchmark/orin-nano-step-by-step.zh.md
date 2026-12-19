@@ -12,8 +12,10 @@
   **当前树默认不启用 SD rootfs**，见第 3 章。
 - 主流程仍使用 nvcc 编译的 cubin。自研编译器 kudacc（wiki 第 31 章）旨在去掉这一依赖，已在 GA10B、
   raspi5 和 Adreno 690 上验证。GA10B 上 Llama、Qwen、Gemma 三个用例生成的千 token 正文均与 nvcc
-  逐字节一致，见 [§8.128 三模型对照](#orin-kudacc-nvcc)。在[优化后的 ABBA 复测（§8.129）](#orin-kudacc-decode-abba)中，
-  Gemma 和 Qwen 解码吞吐比固定 nvcc 镜像分别高 4.33% 和 1.34%，预填充仍较慢。正文一致不代表全部算子已通过数值验证（见 §8.125）。
+  逐字节一致，见 [§8.128 三模型对照](#orin-kudacc-nvcc)。[§8.132 的 nvcc 对照与 final3 单轮基准](#orin-kudacc-three-final)
+  列出三模型的预填充、解码耗时和完整正文哈希。[多列核优化（§8.130）](#orin-kudacc-prefill)后，
+  Gemma 和 Qwen 的 128 token 预填充耗时比 [§8.129 版本](#orin-kudacc-decode-abba)分别降低 13.20% 和 17.15%。
+  固定 nvcc 镜像的预填充仍更快。正文一致不代表全部算子已通过数值验证（见 §8.125）。
 - 本文按"先把 SD rootfs 启用起来再刷卡"的顺序写。**凡是当前树里没有上板验证过的步骤都标了
   【待验证】**；已验证的部分在第 8 章逐项列出。
 
@@ -8164,6 +8166,202 @@ SHA-256 `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c`。
 停顿发生在预填充之前，不计入预填充或解码时间，本轮数据完整保留。
 
 八轮均以 `finish=length` 结束。对两个模型，kudacc 较慢一轮的解码用时也短于 nvcc 较快的一轮。
+
+<a id="orin-kudacc-prefill"></a>
+
+### 8.130 Orin Nano：Gemma 与 Qwen 多列预填充（2026-12-19）
+
+**保留算子改动，不改后端时序。** 相比同批重测的 §8.129 kudacc，128 token 预填充耗时在
+Gemma-4-E4B-It 上降低 **13.20%**，在 Qwen3-4B-Instruct-2507 上降低 **17.15%**。
+这两项耗时仍比固定 nvcc 镜像分别高 32.78% 和 47.73%。
+
+重排 Q4_K、Q6_K 的 2、3、6、7、8 列核改为每个 warp 一次读取 256 个激活，在寄存器中用 shuffle
+完成归约和打包，保留 int32 量化及浮点求和顺序。Q6_K 共享表改用基址加固定列偏移。
+八列 Q4_K 核每块共享内存从 35072 降到 33920 字节，八列 Q6_K 核从 41536 降到 37184 字节。
+P 相比 B 只有上述 10 个核的机器码变化，其余 73 个不变。
+
+| 镜像 | 核数 | 字节数 | MD5 |
+|---|---:|---:|---|
+| P · 本次保留的算子优化 | 83 | 1533152 | `3ea5401d426446eca5ce4a3e154fcef3` |
+| B · §8.129 的 kudacc | 83 | 1826912 | `56588020d35d2092bf7f61cbf16386f1` |
+| N · 固定 nvcc | 87 | 2098848 | `210480756aea753cc0e0aff9219629ff` |
+| X · P 加缩短 IMMA 等待的实验后端（未采用） | 83 | 1511648 | `27d5cffc369a660e94e41fa021d1a16e` |
+
+复现 P 时以 §8.129 的 `projects`（`eb02e1a6`，包括该版 GQA 和 Tensor 核名单）与 `hardwares`（`dbda0781`）为基线，
+只加入本节的 `q4k_gemv.cu` 和 `q6k_gemv.cu` 多列改动。沿用 §8.129 的构建命令，隔离重建的 cubin 与
+双 GPU 容器中的 NV 镜像均与上板产物逐字节相同。N 不是用新算子重新编译的镜像。
+
+**128 token 合成提示：每模型 X → P → B → N → N → B → P → X。** 同一程序运行
+`llm --bench <模型> --cubin <镜像> --ctx 2048 --pp 128 --tg 16`，输入为 token ID 100 至 227。
+只取 `pp128`，不计模型加载和后续 15 步解码。吞吐为 `128000 / 平均预填充毫秒数`，不与下面的短提示合并。
+
+| 模型 | 镜像 | 预填充 ms | 均值 ms | 预填充 tok/s |
+|---|---|---:|---:|---:|
+| Gemma | P | 2941.4 / 2942.7 | 2942.05 | 43.51 |
+| Gemma | B | 3390.5 / 3388.1 | 3389.30 | 37.77 |
+| Gemma | N | 2215.9 / 2215.6 | 2215.75 | 57.77 |
+| Gemma | X | 2975.7 / 2976.0 | 2975.85 | 43.01 |
+| Qwen | P | 2129.2 / 2127.9 | 2128.55 | 60.13 |
+| Qwen | B | 2570.0 / 2568.6 | 2569.30 | 49.82 |
+| Qwen | N | 1441.5 / 1440.2 | 1440.85 | 88.84 |
+| Qwen | X | 2159.8 / 2156.8 | 2158.30 | 59.31 |
+
+X 和 P 的算子源码相同，只有 X 缩短 GA10B 多列整数矩阵乘加（IMMA）的等待。
+虽然空操作指令减少，X 在两个模型的正、逆序测试中都慢于 P，平均耗时分别增加 1.15% 和 1.40%。
+
+**Count 短提示：每模型 P → B → N → N → B → P。** 固定 `llm`（MD5 `c8f098ce0a9195fd0fae2ffc878a1935`）、
+`pipeline=1`、`prof=0` 和 `--prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos`。
+Gemma 和 Qwen 分别有 10 和 9 个提示 token。下表斜线两侧按运行先后排列，不含加载时间。
+首个生成 token 来自预填充，合并解码吞吐为 `1998000 / (decode_ms_1 + decode_ms_2)`。
+
+| 模型 | 镜像 | 预填充 ms | 均值 ms | 解码 ms | 解码 tok/s |
+|---|---|---:|---:|---:|---:|
+| Gemma | P | 459 / 458 | 458.5 | 55704 / 55846 | 17.91 |
+| Gemma | B | 485 / 485 | 485.0 | 55735 / 55750 | 17.92 |
+| Gemma | N | 411 / 413 | 412.0 | 58360 / 58244 | 17.13 |
+| Qwen | P | 282 / 282 | 282.0 | 36275 / 36283 | 27.54 |
+| Qwen | B | 310 / 310 | 310.0 | 36257 / 36257 | 27.55 |
+| Qwen | N | 221 / 221 | 221.0 | 36767 / 36765 | 27.17 |
+
+P 比 B 的短提示预填充耗时分别降低 **5.46% 和 9.03%**，但仍比 N 多用 46.5 和 61 ms。
+解码吞吐比 B 均低约 0.06%，比 N 分别高 **4.53% 和 1.34%**。百分比按未取整的吞吐计算。
+
+12 轮均以 `finish=length` 结束。剔除驱动日志后，各模型六轮正文均与 §8.129 逐字节一致：
+
+- Gemma：3938 字节，SHA-256 `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3`。
+- Qwen：4260 字节，SHA-256 `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c`。
+
+**正确性范围。** 宿主对拍覆盖 80 组共 20203 个输出，与原模板逐位一致；另有 90 组标量回退测试通过。
+真机 P 与 N 的 26 项定向 `opseq` 对拍均逐位一致（0 失败、0 跳过），P 的 Llama 六轮对话返回 `text same`。
+这不是全量算子验证，§8.129 的已知数值差异仍需单独处理。
+
+<a id="orin-kudacc-final-opt"></a>
+
+### 8.131 Orin Nano：启动 trace 门控、Gemma 注意力与解码 warp 上限（2026-12-19）
+
+**改动。**
+1. `llm` 原本把前 20 次启动的 `llm: launch #N ...` 打到 115200 波特串口，约 900 字节、拖慢
+   预填充约 80 ms。现在改为 `LLM_TRACE=1` 才打印，默认关闭。
+2. Gemma 4 的 `hd=256` 注意力在 `plen <= 64` 时走按头分块的向量化路径，长上下文仍走既有
+   large-hd 路径；按头分块路径的输出累加按 8 展开，保持顺序浮点加法顺序。16-token Gemma
+   profile（`devcmd /dev/gpu prof`）中 `attention_decode_gqa` 总计/最小值从
+   56371/18432 us（1050 次调用）降到 45576/10240 us。256-token 解码旧/新为 19.90/19.86 tok/s，
+   长上下文吞吐不变。
+3. 解码 GEMV 启动上限改为 `gemv_warp_cap=512`（多列预填充保持 256）。同一可执行文件在 16-token
+   Gemma 上 A/B：`KUDA_GEMV_WARPS=256` 19.42 tok/s，512 为 20.25 tok/s（+4.3%）；Llama、Qwen
+   基本不变（93.5/93.7、29.26/29.25 tok/s）。实验性的 F32 `gemv` 加载展开没有收益，已回退。
+4. `ga10b_client_mem.c` 先用旧版 504 字节大小调用 `SYS_GET_SYS_INFO`（失败再走完整调用），
+   只读取包含 `sys_dma` 的前缀。这只兼容该调用，不保证新旧内核和 libc 可以混用。
+
+**从源码构建。** 使用本节对应的主仓版本及其子模块（`projects` `c3343100`、`hardwares` `9470118a`），
+在干净检出的仓库根目录执行。使用 Arm GNU Toolchain 15.3.Rel2；不要复用其他板型或旧 SDK 的对象文件。
+以下两种构建都使用同一份 cubin。运行时显式指定 `--cubin`，不要使用 rootfs 自带的默认镜像。
+
+```sh
+git submodule update --init projects hardwares
+R=$PWD
+make -C projects/kudacc ewokos="$R" bin/kudacc bin/kudacc-nv
+KUDACC_DIV_SHFL=1 KUDACC_TENSOR=1 projects/kudacc/bin/kudacc -cubin \
+  --expect projects/kuda/scripts/ops_all.tensor.kernels \
+  -o ops_final3.cubin projects/kuda/scripts/ops_all.cu
+```
+
+**新主线系统**（已交叉编译，未在旧板上混用）：上游 `be4c377e3` 更改了 `vsyscall_info_t` 布局，
+内核、libc 和用户态必须配套更新。程序在 `system/build_aarch64/orin.nano/rootfs/bin/llm`；其哈希不同于旧板实测版。
+
+```sh
+make -j6 -C hardwares/nvidia/orin.nano/system ewokos="$R" basic_sys
+make -C projects/llm ewokos="$R" HW=orin.nano ARCH=aarch64
+```
+
+**复现旧板 final3**（需要完整 Git 历史）：实测 SDK 使用 `679d335ac` 的系统接口、`391415ada` 的
+`vfs_write` 和 16 核上限。以下命令只在临时目录组装这一历史环境，不回退当前工作树。只取生成的
+`llm` 配合上述 cubin 在原测试系统上运行，不要用这套历史 SDK 替换新主线系统。
+
+```sh
+O=$(mktemp -d)
+mkdir "$O/projects" "$O/hardwares"
+git archive 679d335ac kernel system | tar -xf - -C "$O"
+git archive 391415ada system/basic/libc/libewoksys/ewoksys/src/vfs.c | tar -xf - -C "$O"
+git -C projects archive c3343100 make.inc kuda llm | tar -xf - -C "$O/projects"
+git -C hardwares archive 9470118a nvidia/orin.nano | tar -xf - -C "$O/hardwares"
+make -j6 -C "$O/hardwares/nvidia/orin.nano/system" ewokos="$O" \
+  CC='aarch64-none-elf-gcc -DMAX_CORE_NUM=16' basic_sys
+make -C "$O/projects/llm" ewokos="$O" HW=orin.nano ARCH=aarch64
+md5 "$O/system/build_aarch64/orin.nano/rootfs/bin/llm" ops_final3.cubin
+```
+
+**旧板实测产物（重编后逐字节一致）。** `llm` MD5 `c788efa24448a974d44f00f7bf2f8442`（733472 B）；kudacc cubin
+`ops_final3.cubin` MD5 `e437d237598623ea0e32bc01b91d2f6a`（1538912 B，83 个核）。命令：
+`llm --gen <model.gguf> --cubin ops_final3.cubin --prompt Count --ctx 2048 --temp 0
+--tokens 1000 --ignore-eos`。
+
+| 模型 | 提示 token | 预填充 ms | 解码 ms | 解码 tok/s | 输出字节 / SHA-256 |
+|---|---:|---:|---:|---:|---|
+| Llama-3.2-1B | 11 | 129 | 10888 | **91.75** | 4250 / `ff87d6da...78a37e` |
+| Qwen3-4B | 9 | 204 | 36252 | **27.56** | 4260 / `69f1052b...5de97c` |
+| Gemma-4-E4B | 10 | 467 | 53708 | **18.60** | 3938 / `a249b4cb...2fb1a3` |
+
+三个输出 SHA-256 与 §8.125/§8.130 完全一致。相对 §8.129/§8.130 的 P 基线，解码为
+91.75 对 90.76（Llama）、27.56 对 27.54（Qwen）、18.60 对 17.91（Gemma）tok/s；短提示预填充
+也更低（Llama 129 对 170 ms，Qwen 204 对 282 ms）。
+
+**验证。** 本次提交的 `test`、`test-nv-null`、`test-coverage`（36/36）和 `test-kcaps` 通过；
+双 GPU 构建通过 83 个 NV 核和 60 个 Adreno 核的装载格式校验，Adreno 镜像与 §8.130 逐字节一致。
+KUDA 宿主 ASan/UBSan 测试通过 46 项 API、185 项图执行检查。未做 RISC-V 链接验证。板端
+`opseq` 使用最终 cubin：**88 OK、5 个已知容差 FAIL、7 SKIP**。Gemma 256-token A/B：旧
+19.90 对最终 19.86 tok/s；Gemma 1000-token 输出哈希逐字节一致。
+
+<a id="orin-kudacc-three-final"></a>
+
+### 8.132 Orin Nano：三模型 kudacc / nvcc 对照与 final3 单轮基准（2026-12-19）
+
+**已有同程序对照：`Count` 生成 1000 个 token。** 每行比较同一轮实验中的两份镜像，差值为
+`(kudacc 吞吐 / nvcc 吞吐 − 1) × 100%`。三模型的生成正文均与各自的 nvcc 对照逐字节一致。
+
+| 模型 | kudacc 版本与数据来源 | kudacc 解码 tok/s | nvcc 解码 tok/s | 相对 nvcc | kudacc / nvcc 预填充 tok/s（128 token） |
+|---|---|---:|---:|---:|---:|
+| Llama-3.2-1B-Instruct | [tanh320 · §8.128](#orin-kudacc-nvcc) | 91.25 | 92.79 | −1.66% | — |
+| Qwen3-4B-Instruct-2507 | [P · §8.130](#orin-kudacc-prefill) | 27.54 | 27.17 | +1.34% | 60.13 / 88.84 |
+| Gemma-4-E4B-It | [P · §8.130](#orin-kudacc-prefill) | 17.91 | 17.13 | +4.53% | 43.51 / 57.77 |
+
+Llama 为单对测量；Qwen 和 Gemma 按每份镜像两轮解码总耗时计算，百分比在吞吐取整前计算。
+后两者的解码更快，但 128 token 预填充仍慢于 nvcc。`—` 表示该组没有对应数据。
+**以上不是 final3 的相对性能**：§8.131 更换了推理程序，不能用旧程序的 nvcc 结果计算 final3 的增益。
+
+**单轮基准。** 以下数据取自 §8.131 的三份 kudacc 原始日志（05:28–05:31），不是新一轮交错测试的均值。
+三次 `Count` 均以 `finish=length` 结束，加载的 83 个核的代码长度和 FNV 指纹与 K 一致。
+首个 token 来自预填充，解码吞吐按 999 步计算。合计为预填充加解码，不含模型加载。
+
+| 模型 | 提示 token | 预填充 ms | 解码 ms | 合计 ms | 解码 tok/s |
+|---|---:|---:|---:|---:|---:|
+| Llama-3.2-1B-Instruct | 11 | 129 | 10888 | 11017 | 91.75 |
+| Qwen3-4B-Instruct-2507 | 9 | 204 | 36252 | 36456 | 27.56 |
+| Gemma-4-E4B-It | 10 | 467 | 53708 | 54175 | 18.60 |
+
+| 1000 token 正文 | 字节数 | SHA-256 |
+|---|---:|---|
+| Llama | 4250 | `ff87d6da59bb7158529f30aabe49af3441b10d70e6c4124bab158286bb78a37e` |
+| Qwen | 4260 | `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c` |
+| Gemma | 3938 | `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3` |
+
+**交错对照方法（待实测）。** 两组共用 §8.131 的推理程序，只切换 cubin。N 是固定的 nvcc 对照，未用 K 的新版算子重编，
+因此比较的是两份镜像，不单独衡量编译器后端。不要拿 §8.130 的旧程序耗时做分母。
+
+| 产物（板端路径） | 核数 | 字节数 | MD5 |
+|---|---:|---:|---|
+| `/mnt/bin/llm_final` | — | 733472 | `c788efa24448a974d44f00f7bf2f8442` |
+| K · kudacc `/mnt/kudacc/ab87dec17/final3.cubin` | 83 | 1538912 | `e437d237598623ea0e32bc01b91d2f6a` |
+| N · nvcc `/mnt/kudacc/ops_AB_NVNOW1217.cubin` | 87 | 2098848 | `210480756aea753cc0e0aff9219629ff` |
+
+`<model>` 分别替换为 `llama.gguf`、`qwen.gguf`、`gemma-4-E4B-it-Q4_K_M.gguf`，`<image>` 使用表中的完整路径。
+先测生成，再独立测预填充；每项、每模型按 **K → N → N → K** 运行，保持 `pipeline=1 prof=0`，关闭启动 trace。
+不要设置 `KUDA_GEMV_WARPS`：手动设置会同时覆盖解码和多列预填充上限，即使设为 512 也不同于默认的 512/256。
+
+```sh
+/mnt/bin/llm_final --gen /nvme/models/<model> --cubin <image> --prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos
+/mnt/bin/llm_final --bench /nvme/models/<model> --cubin <image> --ctx 2048 --pp 128 --tg 16
+```
 
 ## 9. 问题排查
 
