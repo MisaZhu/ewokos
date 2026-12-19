@@ -472,7 +472,8 @@ space 和结构体、清空槽位——然后返回 NULL。顺序规则是*先�
 （[svc.c](../../kernel/kernel/src/svc.c)）把父子**双双** park 在孩子 pid
 的 token 上，发布 `KEV_PROC_CREATED`。守护进程
 （[core.c](../../system/basic/sys/core/core.c)）通知 vfsd 克隆 fd 表
-（`VFS_PROC_CLONE`），把 cwd 和环境变量克隆进自己的每进程表，再用
+（`VFS_PROC_CLONE`——按 pid 索引的槽位表与惰性分配的 fd 数组见
+[第 10 章](10-filesystem.zh.md)），把 cwd 和环境变量克隆进自己的每进程表，再用
 `proc_wakeup_by` 唤醒父子。至此父子才带着一致的用户态元数据从
 `fork()` 返回。线程和启动早期的 fork 直接进就绪队列。
 

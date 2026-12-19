@@ -225,6 +225,50 @@ libc → ipc_call(挂载点服务的pid, FS_CMD_READ, 打包{fd, n})
 都能靠发 IPC 用上它。设备文件同理——`FS_CMD_DEV_CNTL` 还能
 给驱动发"厂商自定义命令"（比如弹出 U 盘）。
 
+### 每进程 fd 表：O(1) 槽位 + 惰性 fd 数组
+
+`vfsd` 还保管着**所有**任务的 fd 元数据：一张按 pid 索引的槽位表
+`_proc_fds_table`（[vfsd.h](../../system/basic/sys/vfsd/vfsd.h)），
+启动时按 `max_task_num`（内核的任务上限，第 07 章）一次性分配。
+查某个任务的 fd 状态是 O(1) 的——`&_proc_fds_table[pid]`，无需查找。
+每个槽位（`proc_fds_t`）记录任务的 uuid、状态、归属 pid
+（线程共享其 PROC 的 fd）、读写等待者，以及一个指向 fd 数组的指针：
+
+```c
+typedef struct {
+    uint32_t uuid;
+    uint32_t state;
+    int32_t owner_pid;
+    wait_entry_t read_waiter;
+    wait_entry_t write_waiter;
+    file_t* fds;   /* 任务装入第一个 fd 之前一直是 NULL */
+} proc_fds_t;
+```
+
+fd 数组（`MAX_OPEN_FILE_PER_PROC` = 128 个 `file_t`）是**惰性分配**的。
+过去它内嵌在每个槽位里——每槽 ~19 KB，4096 任务上限下整张表 ~78 MB，
+哪怕大多数任务从不打开文件。现在每槽只有 ~100 字节
+（上限下整表 ~400 KB），只有真正持有 fd 的任务才付出数组的开销：
+
+- **首次使用时实体化**：写路径调用 `vfs_fds_ensure()`
+  （[fd.c](../../system/basic/sys/vfsd/fd.c)）——`vfsd_open()` 装入 fd
+  之前，以及 fork 继承 fd 时的 `do_vfs_proc_clone()`
+  （[proc_handlers.c](../../system/basic/sys/vfsd/proc_handlers.c)，
+  即第 07 章的 `VFS_PROC_CLONE` 握手）。父进程 `fds == NULL`
+  说明没有可继承的 fd，子进程的数组也就不会分配。
+- **NULL 读起来和全空数组一模一样**：每个读者都做了防护——
+  `vfs_get_file()` 返回 NULL（无此 fd），`get_free_fd()` 直接答 3
+  （第一个非 stdio 的 fd 空闲）。读者分不清"从未用过"和"全空"的槽位。
+- **槽位回收时释放**：`clear_zombie()`
+  （[proc.c](../../system/basic/sys/vfsd/proc.c)）先关闭死者的 fd、
+  摘掉等待者，然后 `free()` 数组并把槽位标回 UNUSED。
+  下一个占用者首次使用时重新实体化；异步驱动 job 在碰槽位前会
+  复查 `fds != NULL`，已回收任务遗留的 job 只会发现无事可做。
+- **OOM 只降级单个操作，绝不拖垮系统**：`calloc` 失败时，
+  这一次 open 返回 -1；fork 时子进程不继承 fd（记日志），
+  而 fork 本身——内核里已经完成——依然成功。
+  与内核的 OOM 策略（第 07 章）一致。
+
 ## 10.5 跟着做：观察文件系统
 
 启动系统后：
@@ -255,6 +299,8 @@ libc → ipc_call(挂载点服务的pid, FS_CMD_READ, 打包{fd, n})
 - SD 卡驱动就是按手册操作控制器寄存器；
 - ext2 用 inode + 目录组织文件；内核只在启动阶段读它（加载配置和 init）；
 - 运行期文件操作全部是应用 → `vfsd` → 具体文件系统进程的 IPC 链；
+- `vfsd` 的每任务 fd 状态放在按 pid 索引的槽位表里（O(1) 查找）；
+  128 项的 fd 数组在首次 open / fork 继承时惰性分配，槽位回收时释放；
 - 设备也是文件，每个 `/dev/*` 背后是一个驱动进程。
 
 下一章：系统是如何把这些服务按正确顺序拉起来的——init 与启动脚本。

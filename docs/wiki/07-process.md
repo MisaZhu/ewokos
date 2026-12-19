@@ -550,7 +550,9 @@ stays CREATED, `sys_fork` ([svc.c](../../kernel/kernel/src/svc.c)) parks
 **both** parent and child on the child's pid token and publishes
 `KEV_PROC_CREATED`. The daemon
 ([core.c](../../system/basic/sys/core/core.c)) tells vfsd to clone the fd
-table (`VFS_PROC_CLONE`), clones cwd and environment into its own per-proc
+table (`VFS_PROC_CLONE` — the pid-indexed slot table and its lazily
+allocated fd arrays are covered in [Ch. 10](10-filesystem.md)), clones
+cwd and environment into its own per-proc
 table, then wakes the pair with `proc_wakeup_by`. Only then do parent and
 child return from `fork()` with their userspace metadata consistent.
 Threads and early-boot forks are readied directly.
