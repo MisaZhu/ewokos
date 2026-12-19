@@ -1473,6 +1473,22 @@ static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
 #endif
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)
+/* One acquire attempt only. Busy or lost reservation falls back without
+ * waiting under a pin. No WFE waiters, so a release store is sufficient.
+ * Use ARMv8.0 instructions directly to avoid libgcc outline-atomics calls. */
+static inline bool rendezvous_try(endpoint_t* e) {
+    unsigned busy;
+    __asm__ volatile(
+        "ldaxr %w0, [%1]\n"
+        "cbnz %w0, 1f\n"
+        "stxr %w0, %w2, [%1]\n"
+        "b 2f\n"
+        "1: clrex\n"
+        "2:"
+        : "=&r"(busy) : "r"(&e->rendezvous_lock), "r"(1u) : "memory");
+    return !busy;
+}
+
 /* Fast order: pin -> one endpoint -> proc_lock. The pin freezes handle
  * ownership and teardown. Endpoint locks protect queue selection
  * across independent readers. Ticket, waiter-list and scheduler mutations
@@ -1502,7 +1518,7 @@ bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t a
         if(!e || e->features) goto leave;
     }
     if(e) {
-        mcore_lock(&e->rendezvous_lock);
+        if(!rendezvous_try(e)) goto leave;
         if(e->count) goto unlock;
         if(call) {
             cursor = e->cursor;
@@ -1566,11 +1582,7 @@ bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t a
 release:
     proc_lock_leave();
 unlock:
-    if(e) {
-        /* __smp_unlock only orders stores. Finish queue reads on misses too. */
-        __atomic_thread_fence(__ATOMIC_RELEASE);
-        mcore_unlock(&e->rendezvous_lock);
-    }
+    if(e) __atomic_store_n(&e->rendezvous_lock, 0, __ATOMIC_RELEASE);
 leave:
     kernel_unpin(core);
     if(done) return true;

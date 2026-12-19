@@ -1,5 +1,6 @@
 #include <kernel/system.h>
 #include <kernel/core.h>
+#include <kernel/hw_info.h>
 #include <dev/timer.h>
 #include <mm/mmudef.h>
 
@@ -65,7 +66,8 @@ void kernel_unpin(unsigned core) {
 }
 
 int kernel_try_pin(unsigned core) {
-    if(__atomic_load_n(&_spin, __ATOMIC_RELAXED)) return 0;
+    if(core >= CPU_MAX_CORES || core >= _sys_info.cores ||
+            __atomic_load_n(&_spin, __ATOMIC_RELAXED)) return 0;
     __atomic_store_n(&pins[core].active, 1, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     if(!__atomic_load_n(&_spin, __ATOMIC_ACQUIRE)) return 1;
@@ -86,11 +88,18 @@ inline int32_t kernel_lock_check(void) {
 inline void kernel_lock(void) {
     mcore_lock(&_spin);
 #ifdef __aarch64__
-    for(unsigned i=0; i<CPU_MAX_CORES; i++)
+    unsigned self = get_core_id();
+    /* Boot fixes the online CPU range before any task can pin it. */
+    unsigned count = _sys_info.cores < CPU_MAX_CORES ? _sys_info.cores : CPU_MAX_CORES;
+    for(unsigned i=0; i<count; i++) {
+        if(i == self) continue;
         while(__atomic_load_n(&pins[i].active, __ATOMIC_ACQUIRE))
             __asm__ volatile("yield");
-#endif
+    }
+    _klock_owner = (int32_t)self;
+#else
     _klock_owner = (int32_t)get_core_id();
+#endif
     _klock = 1;
 }
 
