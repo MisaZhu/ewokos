@@ -543,6 +543,14 @@ int32_t dl_window_clone(proc_space_t* to, proc_space_t* from) {
                 return 0;
             if(((from->dl_slot_used[b] >> k) & 1) == 0)
                 continue;
+            /* Mark the slot BEFORE cloning its pages: a mid-slot failure
+               below rolls back through dl_window_release(to), which only
+               sweeps marked slots. Marking after the loop would strand the
+               pages already mapped in a partially cloned slot - the bitmap
+               would not know them and free_page_tables() frees the tables,
+               not the pages they point to. Unmapped holes inside a marked
+               slot are skipped by the release's resolve check. */
+            to->dl_slot_used[b] |= (uint8_t)(1u << k);
             for(p = 0; p < DL_WINDOW_PAGES_PER_SLOT; p++) {
                 ewokos_addr_t v = DL_WINDOW_BASE +
                         (ewokos_addr_t)slot * DL_WINDOW_SLOT +
@@ -565,7 +573,6 @@ int32_t dl_window_clone(proc_space_t* to, proc_space_t* from) {
                     return -1;
                 }
             }
-            to->dl_slot_used[b] |= (uint8_t)(1u << k);
         }
     }
     flush_tlb_nosweep();
