@@ -2,6 +2,7 @@
 #include <kernel/mailbox.h>
 #include <kernel/cap.h>
 #include <mm/ipc_buffer.h>
+#include <mm/mmu.h>
 #include <kernel/kernel.h>
 #include <kernel/core.h>
 #include <kernel/system.h>
@@ -1512,7 +1513,9 @@ bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t a
               p->space->signal.working || p->space->ipc_server.working))) goto release;
     if(combined) {
         /* Never demand-page or break COW under shared admission. Snapshot
-         * exactly once, and only on a present writable single page. */
+         * only a resident writable stack envelope. In particular a device
+         * mapping must not be read speculatively before a possible miss. */
+        if(arg < USER_STACK_BOTTOM || arg >= USER_STACK_TOP) goto release;
         if(!user_ptr_ok(p, arg, sizeof(ipc_envelope_t)) || !p->space->vm ||
                 arg % PAGE_SIZE > PAGE_SIZE - sizeof(ipc_envelope_t) ||
                 arch_user_page_access(p->space->vm, arg - arg % PAGE_SIZE) != 2)
