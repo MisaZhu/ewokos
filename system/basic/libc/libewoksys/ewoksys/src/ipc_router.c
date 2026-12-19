@@ -27,8 +27,102 @@ static ipc_route_stats_t counters[IPC_ROUTE_COUNT];
 static uint32_t threshold = 16384;
 static int mode;
 
+/* Only private staging objects may outlive a call. Neither io_alloc nor
+ * alignment consents to giving the peer permanent access to user pages. */
+#define REGION_SLOTS 4
+#define REGION_LIMIT (64u * 1024u)
+typedef struct {
+    ipc_buffer_t buffer;
+    ipc_region_t region;
+    ipc_conn_t conn;
+    uint32_t rights;
+    int busy, retired;
+} region_slot_t;
+static region_slot_t regions[REGION_SLOTS];
+static ipc_router_region_stats_t region_stats;
+static unsigned victim;
+
+/* Called under lock. A failed cancellation quarantines the mapping until
+ * the kernel can revoke it. Never recycle it into the io_alloc pool. */
+static int retire(region_slot_t* slot) {
+    if(!slot->buffer.handle) return 0;
+    slot->retired = 1;
+    if(slot->busy) return -1;
+    if(slot->conn) {
+        int rc = ipc_region_unregister(slot->region);
+        if(rc && rc != IPC_MSG_CLOSED) return -1;
+        slot->conn = 0;
+    }
+    int rc = ipc_buffer_free(slot->buffer.handle);
+    if(rc && rc != IPC_MSG_CLOSED) return -1;
+    memset(slot, 0, sizeof(*slot));
+    return 0;
+}
+
+static void invalidate_regions(ipc_conn_t conn) {
+    for(unsigned i = 0; i < REGION_SLOTS; i++)
+        if(!conn || regions[i].conn == conn)
+            retire(&regions[i]);
+}
+
+void ipc_router_trim_regions(void) {
+    pthread_mutex_lock(&lock);
+    invalidate_regions(0);
+    pthread_mutex_unlock(&lock);
+}
+
+void ipc_router_region_stats(ipc_router_region_stats_t* out) {
+    if(!out) return;
+    pthread_mutex_lock(&lock);
+    *out = region_stats;
+    pthread_mutex_unlock(&lock);
+}
+
+static region_slot_t* acquire_region(ipc_conn_t conn, uint32_t size,
+        uint32_t rights, int* hit) {
+    if(pthread_mutex_trylock(&lock)) return NULL;
+    region_slot_t* slot = NULL;
+    for(unsigned i = 0; i < REGION_SLOTS; i++) {
+        region_slot_t* r = &regions[(victim+i) % REGION_SLOTS];
+        if(r->busy) continue;
+        if(!r->retired && r->conn == conn && r->rights == rights &&
+                r->buffer.size == size) {
+            slot = r;
+            *hit = 1;
+            break;
+        }
+        if(!slot || !r->buffer.handle) slot = r;
+    }
+    if(slot && !*hit) {
+        victim = (slot - regions + 1) % REGION_SLOTS;
+        if(retire(slot) || ipc_buffer_alloc(size, &slot->buffer) ||
+                ipc_region_register(conn, slot->buffer.handle, rights, &slot->region)) {
+            retire(slot);
+            region_stats.failures++;
+            slot = NULL;
+        } else {
+            slot->conn = conn;
+            slot->rights = rights;
+            region_stats.registrations++;
+        }
+    }
+    if(slot) slot->busy = 1;
+    pthread_mutex_unlock(&lock);
+    return slot;
+}
+
+static void release_region(ipc_io_pending_t* pending, int failed) {
+    region_slot_t* slot = &regions[pending->region_slot - 1];
+    pthread_mutex_lock(&lock);
+    slot->busy = 0;
+    if(failed || slot->retired) retire(slot);
+    pthread_mutex_unlock(&lock);
+    pending->region_slot = 0;
+    pending->staging = NULL;
+}
+
 int ipc_router_set_mode(int value) {
-    if(value < IPC_MODE_AUTO || value > IPC_MODE_PACKET) {
+    if(value < IPC_MODE_AUTO || value > IPC_MODE_REGION) {
         errno = EINVAL;
         return -1;
     }
@@ -101,6 +195,9 @@ void ipc_router_sample(const ipc_io_request_t* q, ipc_route_t route, int result)
 
 void ipc_router_reset_child(void) {
     lock = PTHREAD_MUTEX_INITIALIZER;
+    memset(regions, 0, sizeof(regions));
+    memset(&region_stats, 0, sizeof(region_stats));
+    victim = 0;
     memset(cache, 0, sizeof(cache));
     memset(costs, 0, sizeof(costs));
     memset(objects, 0, sizeof(objects));
@@ -202,12 +299,16 @@ int ipc_router_service(int pid, int fd, ipc_service_t* out) {
         return IPC_MSG_BUSY;
     ipc_service_t* s = &cache[idx].service;
     if(cache[idx].pid != pid) {
-        if(s->conn)
+        if(s->conn) {
+            invalidate_regions(s->conn);
             ipc_disconnect(s->conn);
+        }
         memset(s, 0, sizeof(*s));
         cache[idx].pid = pid;
     }
+    ipc_conn_t old = s->conn;
     int rc = ipc_resolve(pid, s);
+    if(old && (rc || old != s->conn)) invalidate_regions(old);
     if(!rc)
         *out = *s;
     pthread_mutex_unlock(&lock);
@@ -303,13 +404,47 @@ int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
         q->exclusive = stage ? STAGED_LOAN : DIRECT_LOAN;
     }
     ipc_route_t route = ipc_router_select(q);
-    if(policy == IPC_MODE_PACKET || stream || q->operation == IPC_IO_LIST) {
+    if(policy == IPC_MODE_PACKET || policy == IPC_MODE_REGION || stream || q->operation == IPC_IO_LIST) {
         if(q->exclusive) route = IPC_ROUTE_BORROW;
     } else route = adaptive(q, route);
     if(route != IPC_ROUTE_INLINE && route != IPC_ROUTE_BORROW) return 0;
     ipc_packet_t* pkt = &pending->packet;
     memset(pending, 0, sizeof(*pending));
     pending->route = route;
+    ipc_io_header_t h = {.fd = fd, .size = q->size, .offset = offset};
+    if(info)
+        h.info = *info;
+    pkt->env.msg.opcode = q->operation;
+    pkt->length = sizeof(h);
+    memcpy(pkt->data, &h, sizeof(h));
+    if(stage && policy != IPC_MODE_PACKET && (service.features & IPC_SERVICE_REGION) &&
+            q->size <= REGION_LIMIT) {
+        int hit = 0;
+        pkt->rights = writing ? IPC_BUFFER_READ : IPC_BUFFER_RW;
+        region_slot_t* slot = acquire_region(service.conn, q->size, pkt->rights, &hit);
+        if(slot) {
+            pending->region_slot = slot - regions + 1;
+            pending->staging = slot->buffer.addr;
+            if(writing)
+                memcpy(pending->staging, data, q->size);
+            else
+                memset(pending->staging, 0, slot->buffer.capacity);
+            kernel_tic_nsec(&pending->start);
+            int rc = ipc_region_submit(service.conn, pkt, slot->region, 0, q->size);
+            pthread_mutex_lock(&lock);
+            if(rc) region_stats.failures++;
+            else {
+                region_stats.submissions++;
+                region_stats.hits += hit;
+            }
+            pthread_mutex_unlock(&lock);
+            if(!rc) return 1;
+            release_region(pending, 1);
+            q->started = 0;
+            ADD(counters[route].fallback, 1);
+            return 0;
+        }
+    }
     if(stage) {
         pending->staging = io_alloc(q->size);
         if(!pending->staging || ipc_memory_query(pending->staging, q->size, &b)) {
@@ -319,12 +454,6 @@ int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
         }
         if(writing) memcpy(pending->staging, data, q->size);
     }
-    ipc_io_header_t h = {.fd = fd, .size = q->size, .offset = offset};
-    if(info)
-        h.info = *info;
-    pkt->env.msg.opcode = q->operation;
-    pkt->length = sizeof(h);
-    memcpy(pkt->data, &h, sizeof(h));
     if(route == IPC_ROUTE_BORROW) {
         pkt->handle = b.handle;
         pkt->rights = writing ? IPC_BUFFER_READ : IPC_BUFFER_RW;
@@ -372,7 +501,10 @@ int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
         }
     }
     int saved = errno;
-    io_free(pending->staging);
+    if(pending->region_slot)
+        release_region(pending, rc != 0);
+    else
+        io_free(pending->staging);
     pending->staging = NULL;
     errno = saved;
     uint64_t end, start = pending->start;

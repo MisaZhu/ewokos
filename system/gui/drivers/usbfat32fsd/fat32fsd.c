@@ -549,7 +549,7 @@ int main(int argc, char** argv) {
     dev.extra_data = &_fat;
     _dev = &dev;
     device_route_serial();
-    device_enable_router(IPC_IO_READ | IPC_IO_WRITE | IPC_IO_KIDS | IPC_IO_INLINE |
+    device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_WRITE | IPC_IO_KIDS | IPC_IO_INLINE |
             IPC_IO_BORROW | IPC_IO_STAGE);
     device_run(&dev, mnt_point, FS_TYPE_DIR, 0777, true);
     fat32_quit(&_fat);

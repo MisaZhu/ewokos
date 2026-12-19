@@ -283,6 +283,24 @@ static int modes(void) {
     ipc_router_stats(after);
     CHECK(after[IPC_ROUTE_BORROW].calls == before[IPC_ROUTE_BORROW].calls+2);
     CHECK(!close(fd) && !unlink(path));
+    ipc_router_region_stats_t a, b;
+    ipc_router_trim_regions();
+    ipc_router_region_stats(&a);
+    CHECK(ipc_router_set_mode(IPC_MODE_REGION) == IPC_MODE_PACKET);
+    fd = open("/bin/msgtest", O_RDONLY);
+    CHECK(fd >= 0);
+    for(int i = 0; i < 3; i++) {
+        if(i == 2) ipc_router_trim_regions();
+        memset(bytes+SIZE, 0, SIZE);
+        CHECK(lseek(fd, 0, SEEK_SET) == 0);
+        CHECK(read(fd, bytes+SIZE, SIZE) == SIZE && !memcmp(bytes, bytes+SIZE, SIZE));
+    }
+    ipc_router_region_stats(&b);
+    CHECK(b.registrations == a.registrations+2 && b.hits == a.hits+1);
+    CHECK(b.submissions == a.submissions+3 && b.failures == a.failures);
+    ipc_router_trim_regions();
+    CHECK(!close(fd));
+    printf("routecheck: region reuse and trim PASS\n");
     free(bytes);
     ipc_router_set_mode(saved);
     return 0;

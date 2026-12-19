@@ -57,7 +57,15 @@ void ipc_router_sample(const ipc_io_request_t* request, ipc_route_t route, int r
 void ipc_router_measure(ipc_route_t route, int result, int fallback, unsigned us);
 void ipc_router_record(ipc_route_t route, int result, int fallback);
 /* Per process. PACKET prefers packets, never overrides service capabilities. */
-enum { IPC_MODE_AUTO, IPC_MODE_LEGACY, IPC_MODE_PACKET };
+enum { IPC_MODE_AUTO, IPC_MODE_LEGACY, IPC_MODE_PACKET, IPC_MODE_REGION };
+/* Registered transfers are included in IPC_ROUTE_BORROW. REGION prefers
+ * registered staging for ordinary buffers, PACKET forces temporary loans. */
+typedef struct {
+    uint32_t registrations, submissions, hits, failures;
+} ipc_router_region_stats_t;
+void ipc_router_region_stats(ipc_router_region_stats_t* out);
+/* Release idle mappings, retire active ones after their last reply. */
+void ipc_router_trim_regions(void);
 int ipc_router_set_mode(int mode);
 int ipc_router_get_mode(void);
 int ipc_router_threshold(uint32_t bytes);
@@ -68,6 +76,7 @@ typedef struct {
     ipc_route_t route;
     uint64_t start;
     void* staging;
+    unsigned region_slot;
 } ipc_io_pending_t;
 int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset, void* data,
         ipc_io_request_t* request, ipc_io_pending_t* pending);
