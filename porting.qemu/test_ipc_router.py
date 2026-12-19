@@ -161,7 +161,7 @@ def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None, matrix=F
                 "movetest: PASS", "buftest: byte quota PASS", "login:",
                 f"buftest: PASS ({int(page[:-1])*1024}-byte pages)"]
     expected.append("virtio-blk: DMA pin transfer PASS")
-    expected.extend(["regiontest: lifecycle PASS", "regiontest: DMA PASS", "regiontest: PASS"])
+    expected.extend(["regiontest: range PASS", "regiontest: lifecycle PASS", "regiontest: DMA PASS", "regiontest: PASS"])
     expected.extend(["msgtest: rpc endpoints=1 ", "msgtest: rpc endpoints=2 ",
                      "msgtest: close cancel exit PASS", "fastbench: adaptive PASS"])
     if cores > 1:

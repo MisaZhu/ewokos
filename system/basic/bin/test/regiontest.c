@@ -2,6 +2,7 @@
 #include <ewoksys/ipc_buffer.h>
 #include <ewoksys/ipc_msg.h>
 #include <ewoksys/syscall.h>
+#include <ewoksys/sys.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -37,6 +38,58 @@ static int quota(ipc_conn_t c, unsigned count, unsigned size) {
     return quiescent();
 }
 
+static unsigned page;
+
+/* A checked read of a nonempty, terminated name returns CLOSED if mapped
+ * and INVALID if inaccessible. Use distinct nonzero markers on all pages. */
+static int probe(ewokos_addr_t addr) {
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_CONNECT, 0, addr);
+}
+
+static int range_owner(ipc_conn_t c, ipc_conn_t control) {
+    ipc_buffer_t b;
+    ipc_region_t r;
+    ipc_packet_t q = {.rights=IPC_BUFFER_READ};
+    CHECK(!ipc_buffer_alloc(3*page, &b));
+    unsigned char* data = b.addr;
+    data[0] = 1;
+    data[page] = 2;
+    data[2*page] = 3;
+    data[2*page-1] = 73;
+    CHECK(ipc_region_register_range(c, b.handle, q.rights, 1, page, &r) == IPC_MSG_INVALID);
+    CHECK(ipc_region_register_range(c, b.handle, q.rights, page, page-1, &r) == IPC_MSG_INVALID);
+    CHECK(ipc_region_register_range(c, b.handle, q.rights, page, 0, &r) == IPC_MSG_INVALID);
+    CHECK(ipc_region_register_range(c, b.handle, q.rights, 2*page, 2*page, &r) == IPC_MSG_INVALID);
+    CHECK(!ipc_region_register_range(c, b.handle, q.rights, page, page, &r));
+    CHECK(ipc_region_submit(c, &q, r, page-1, 2) == IPC_MSG_INVALID);
+    CHECK(ipc_region_submit(c, &q, r, page, 1) == IPC_MSG_INVALID);
+    CHECK(ipc_region_submit(c, &q, r, 0, 0) == IPC_MSG_INVALID);
+    CHECK(!ipc_region_submit(c, &q, r, page-1, 1));
+    CHECK(!ipc_packet_wait(&q) && q.result == 73);
+    CHECK(!ipc_region_unregister(r));
+    CHECK(!ipc_send_scalar(control, 4, 0, 0, 0, 0));
+    CHECK(!ipc_buffer_free(b.handle));
+    return quiescent();
+}
+
+static int range_peer(ipc_endpoint_t ep, ipc_endpoint_t barrier) {
+    ipc_packet_t q;
+    ipc_borrow_view_t v;
+    ipc_envelope_t signal;
+    CHECK(!ipc_packet_receive(ep, &q) && !ipc_borrow_view(&q.env, &v));
+    CHECK(v.size == 1 && v.capacity == 1 && v.rights == IPC_BUFFER_READ);
+    ewokos_addr_t base = (ewokos_addr_t)v.addr - (page-1);
+    CHECK(!(base % page) && probe(base) == IPC_MSG_CLOSED);
+    CHECK(*(unsigned char*)base == 2);
+    CHECK(probe(base-page) == IPC_MSG_INVALID && probe(base+page) == IPC_MSG_INVALID);
+    q.result = *(unsigned char*)v.addr;
+    CHECK(!ipc_packet_reply(&q));
+    CHECK(!ipc_receive(barrier, &signal) && signal.msg.opcode == 4);
+    CHECK(probe(base) == IPC_MSG_INVALID);
+    printf("regiontest: range PASS\n");
+    return 0;
+}
+
 static int owner(int pid) {
     ipc_service_t a = {0}, b = {0};
     ipc_conn_t control;
@@ -46,6 +99,7 @@ static int owner(int pid) {
     CHECK(!ipc_resolve(pid, &b) && a.conn != b.conn);
     CHECK(!ipc_endpoint_create(1, &ready) && !ipc_publish(ready, ack));
     CHECK(!ipc_connect(gate, &control));
+    CHECK(!range_owner(a.conn, control));
     CHECK(!quota(a.conn, IPC_REGION_MAX_COUNT, 1));
     CHECK(!quota(a.conn, 2, IPC_REGION_MAX_BYTES/2));
     ipc_buffer_t buf;
@@ -110,6 +164,7 @@ static int service(void) {
     if(!child) exit(owner(pid));
     ipc_conn_t notify;
     ipc_envelope_t signal;
+    CHECK(!range_peer(ep, barrier));
     CHECK(!ipc_receive(barrier, &signal) && signal.msg.opcode == 1);
     CHECK(!ipc_connect(ack, &notify));
     ipc_packet_t q, second;
@@ -209,6 +264,9 @@ int main(void) {
     setbuf(stdout, NULL);
     snprintf(gate, sizeof(gate), "region.gate.%d", getpid());
     snprintf(ack, sizeof(ack), "region.ack.%d", getpid());
+    sys_info_t info;
+    CHECK(!sys_get_sys_info(&info) && info.page_size);
+    page = info.page_size;
     CHECK(!service());
     CHECK(!peer_exit());
     printf("regiontest: lifecycle PASS\n");
