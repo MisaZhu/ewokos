@@ -36,13 +36,13 @@ void arch_set_proc_vm(page_dir_entry_t* vm) {
     memset(vm, 0, PAGE_DIR_SIZE);
     flush_dcache();
 
-    proc_pdpt = kalloc_page();
+    proc_pdpt = kalloc_page_table();
     if (proc_pdpt == NULL) {
         return;
     }
     memset(proc_pdpt, 0, PAGE_TABLE_SIZE);
 
-    proc_pdpt_hi = kalloc_page();
+    proc_pdpt_hi = kalloc_page_table();
     if (proc_pdpt_hi == NULL) {
         return;
     }

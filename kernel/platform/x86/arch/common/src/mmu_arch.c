@@ -34,7 +34,7 @@ static page_table_entry_t* next_table(page_table_entry_t* table, uint32_t index,
         if (!create) {
             return NULL;
         }
-        next = kalloc_page();
+        next = kalloc_page_table();
         if (next == NULL) {
             return NULL;
         }
@@ -150,10 +150,10 @@ void free_page_tables(page_dir_entry_t* vm) {
                     continue;
                 }
                 pt = entry_to_table(&pd[k]);
-                kfree_page(pt);
+                kfree_page_table(pt);
             }
-            kfree_page(pd);
+            kfree_page_table(pd);
         }
-        kfree_page(pdpt);
+        kfree_page_table(pdpt);
     }
 }

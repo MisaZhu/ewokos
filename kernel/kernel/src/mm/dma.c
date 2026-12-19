@@ -135,6 +135,15 @@ void dma_init(void) {
     _dma.phy_base = _sys_info.sys_dma.phy_base;
     _dma.v_base = _sys_info.sys_dma.v_base;
     _dma.size = _sys_info.sys_dma.size;
+    /* Keep the DMA window winnable: general allocation (page tables, refs == 0
+       and unmovable) must not litter it, or compaction can never claim a
+       window here. Register it as the allocator's LAST-resort reserve (after
+       the shm range), so under a near-full-RAM load its bottom stays free for
+       a direct contiguous claim. Free pages stay usable by everyone, just
+       handed out last; dma_alloc itself claims via kalloc_contig (bitmap),
+       which is unaffected by list order. */
+    if(_dma.size != 0)
+        kalloc_reserve_range(_dma.phy_base, _dma.phy_base + _dma.size, 1);
 }
 
 void dma_free(int32_t pid, ewokos_addr_t phy_addr) {

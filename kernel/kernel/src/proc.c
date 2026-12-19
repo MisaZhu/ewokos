@@ -70,7 +70,15 @@ static page_dir_entry_t* vm_root_alloc(ewokos_addr_t* run_out, uint32_t* pages_o
     uint32_t run_pages = root_pages;
     if(PAGE_DIR_SIZE > PAGE_SIZE)
         run_pages += PAGE_DIR_SIZE / PAGE_SIZE - 1;
-    void* run = kalloc_contig(run_pages, 0, 0);
+    /* A single-page root is a page-table page: take it from the dedicated
+     * pool so it never lands inside a contiguity-critical reserve range
+     * (kalloc_contig scans from the bottom of RAM, reserves included).
+     * ARM32's 16KB L1 needs a contiguous aligned run - keep kalloc_contig. */
+    void* run;
+    if(run_pages == 1)
+        run = kalloc_page_table();
+    else
+        run = kalloc_contig(run_pages, 0, 0);
     if(run == NULL)
         return NULL;
     *run_out = (ewokos_addr_t)run;
@@ -79,8 +87,12 @@ static page_dir_entry_t* vm_root_alloc(ewokos_addr_t* run_out, uint32_t* pages_o
 }
 
 static void vm_root_free(ewokos_addr_t run, uint32_t pages) {
-    if(run != 0)
-        kfree_contig((void*)run, pages);
+    if(run != 0) {
+        if(pages == 1)
+            kfree_page_table((void*)run);
+        else
+            kfree_contig((void*)run, pages);
+    }
 }
 
 static queue_t _ready_queue[CPU_MAX_CORES];

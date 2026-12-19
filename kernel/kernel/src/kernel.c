@@ -451,6 +451,14 @@ void _kernel_entry_c(void) {
     shm_init();
     //printf("[ok]\n");
 
+    /* Dedicated page-table pool: carve general-RAM pages (the free-list head,
+     * outside the shm/dma reserves just registered) so unmovable page-table
+     * pages never litter the contiguity-critical ranges under memory pressure.
+     * ARM32 tables are 1K chunks (kalloc1k), not whole pages - no pool there. */
+#ifndef __arm__
+    kalloc_pt_pool_init();
+#endif
+
     //printf("kernel: init processes table   ... ");
     if(procs_init() != 0)
         halt();

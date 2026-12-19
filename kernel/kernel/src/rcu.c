@@ -22,8 +22,19 @@ static int32_t _rcu_lock = 0;
 
 #define RCU_EXPEDITE_TIMEOUT_USEC 100000
 
+/*
+ * ack[] carries the generation stamp of the rendezvous a core acked, not a
+ * bare 0/1 flag. Between two back-to-back quanta the initiator calls
+ * end() then begin() again; a participant still parked in the previous
+ * gate call must not be mistaken for an ack of the new rendezvous, and a
+ * new rendezvous must never strand it in the old park loop. Bumping gen
+ * releases every stale park (the loop below rechecks it) and invalidates
+ * every stale ack (begin waits for ack[c] == gen), so no ack zeroing and
+ * no drain wait in end() are needed.
+ */
 static struct {
 	volatile uint32_t active;
+	volatile uint32_t gen;
 	uint32_t initiator;
 	volatile uint32_t ack[RCU_MAX_CORES];
 } _rcu_expedite;
@@ -35,6 +46,7 @@ void rcu_init(void) {
 #ifdef KERNEL_SMP
 	_rcu_lock = 0;
 	_rcu_expedite.active = 0;
+	_rcu_expedite.gen = 0;
 	_rcu_expedite.initiator = 0;
 	for(uint32_t i = 0; i < RCU_MAX_CORES; i++) {
 		_rcu_expedite.ack[i] = 0;
@@ -150,12 +162,17 @@ void rcu_expedite_gate(uint32_t cid) {
 	if(!_rcu_expedite.active || cid == _rcu_expedite.initiator)
 		return;
 
+	uint32_t gen = __atomic_load_n(&_rcu_expedite.gen, __ATOMIC_ACQUIRE);
 	rcu_qs_report();
 	/* Local-only flush: a broadcast flush_tlb() on riscv waits for a
 	 * remote SBI fence the parked harts could never answer. */
 	flush_tlb_local();
-	__atomic_store_n(&_rcu_expedite.ack[cid], 1, __ATOMIC_RELEASE);
-	while(_rcu_expedite.active)
+	__atomic_store_n(&_rcu_expedite.ack[cid], gen, __ATOMIC_RELEASE);
+	/* Recheck gen as well as active: the next quantum may already have
+	 * opened a new rendezvous; leave this stale park so the next gate
+	 * call can ack the new generation. */
+	while(_rcu_expedite.active &&
+			__atomic_load_n(&_rcu_expedite.gen, __ATOMIC_ACQUIRE) == gen)
 		rcu_cpu_relax();
 	/* The initiator retargeted PTEs while we parked: drop anything a
 	 * speculative walk may have cached before resuming. */
@@ -169,8 +186,10 @@ bool rcu_expedite_begin(void) {
 		return false; /* another rendezvous in flight: degrade gracefully */
 
 	_rcu_expedite.initiator = me;
-	for(uint32_t c = 0; c < RCU_MAX_CORES; c++)
-		_rcu_expedite.ack[c] = 0;
+	/* New generation: stale acks from a previous rendezvous no longer
+	 * match, and cores still parked in its gate loop leave it. */
+	uint32_t gen = _rcu_expedite.gen + 1;
+	_rcu_expedite.gen = gen;
 	__sync_synchronize();
 	_rcu_expedite.active = 1;
 	__sync_synchronize();
@@ -199,7 +218,7 @@ bool rcu_expedite_begin(void) {
 		for(uint32_t c = 0; c < RCU_MAX_CORES; c++) {
 			if(!_cpu_cores[c].actived || c == me)
 				continue;
-			if(!__atomic_load_n(&_rcu_expedite.ack[c], __ATOMIC_ACQUIRE)) {
+			if(__atomic_load_n(&_rcu_expedite.ack[c], __ATOMIC_ACQUIRE) != gen) {
 				all = false;
 				break;
 			}

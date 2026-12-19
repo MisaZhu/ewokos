@@ -58,6 +58,12 @@ inline uint32_t page_ref_index(ewokos_addr_t paddr) {
  * the page is free and we can use it for our purposes.
  */
 static __attribute__((__aligned__(PAGE_DIR_SIZE))) page_list_t *_free_list_page = 0;
+/* Tail of the page free list. The list is partitioned
+ * [general | shm-reserve | dma-reserve]: general pages are prepended (LIFO
+ * head), reserve pages are kept toward the tail and handed out only as a
+ * last resort (dma after shm), so general allocation consumes the head and
+ * reaches the contiguity-critical ranges only when general RAM is exhausted. */
+static page_list_t *_free_list_page_tail = 0;
 static __attribute__((__aligned__(1024))) page_list_t *_free_list1k = 0;
 static ewokos_addr_t _free_mem_size_page = 0;
 /* Total general-RAM bytes ever handed to the page allocator inside the
@@ -130,6 +136,87 @@ static inline void busy_mark(void* page, int occupied) {
 }
 
 static page_list_t *page_list_prepend(page_list_t *page_list, char *page_address);
+
+/* Reserve ranges: physical spans kept for contiguous-run claimers, handed
+ * out by general allocation only as a last resort. The LIFO free list is
+ * consumed head-first and boot appends pages ascending, so the head is the
+ * TOP of RAM - exactly where arch_relocate_dma_high() places the shm range.
+ * Without protection every general allocation (page tables above all,
+ * refs == 0 and unmovable) lands inside such a range and compaction can
+ * never win a window there.
+ *
+ * The list is partitioned [general | shm-reserve | dma-reserve]. shm is
+ * consumed before dma so that, under a near-full-RAM load, the DMA range
+ * (the low sys_dma window) is touched last and its bottom stays free for a
+ * direct contiguous claim - removing only shm from general would otherwise
+ * push the allocation head down through the DMA range and litter it with
+ * unmovable page tables. _dma_res_head marks the start of the dma segment
+ * (a contiguous suffix); shm frees insert just before it, dma frees append
+ * at the tail. */
+static ewokos_addr_t _reserve_lo = 0;
+static ewokos_addr_t _reserve_hi = 0;
+static ewokos_addr_t _reserve2_lo = 0;
+static ewokos_addr_t _reserve2_hi = 0;
+static page_list_t *_dma_res_head = 0;
+
+/* Dedicated page-table pool (see kalloc_pt_pool_init below): free list of
+ * carved pool pages plus a per-page ownership bitmap over the allocable
+ * span, so kfree_page_table can route pool pages back to the pool. */
+static page_list_t *_pt_free_list = 0;
+static uint8_t* _page_pt = 0;
+
+static inline int page_in_shm_reserve(ewokos_addr_t pa) {
+    return _reserve_hi != 0 && pa >= _reserve_lo && pa < _reserve_hi;
+}
+
+static inline int page_in_dma_reserve(ewokos_addr_t pa) {
+    return _reserve2_hi != 0 && pa >= _reserve2_lo && pa < _reserve2_hi;
+}
+
+/* Add a free page under page_lock, routed by the reserve partition:
+ * general pages to the head (LIFO), shm-reserve pages ahead of the dma
+ * segment, dma-reserve pages to the tail (consumed last). */
+static void page_list_add_free(char *page_address) {
+    page_list_t *page = (page_list_t *)page_address;
+    ewokos_addr_t pa = V2P((ewokos_addr_t)page_address);
+    if(page_in_dma_reserve(pa)) {
+        page->next = NULL;
+        page->prev = _free_list_page_tail;
+        if(_free_list_page_tail != NULL)
+            _free_list_page_tail->next = page;
+        else
+            _free_list_page = page;
+        _free_list_page_tail = page;
+        if(_dma_res_head == NULL)
+            _dma_res_head = page;
+    }
+    else if(page_in_shm_reserve(pa)) {
+        if(_dma_res_head != NULL) {
+            /* insert at the end of the shm segment, just before dma */
+            page->next = _dma_res_head;
+            page->prev = _dma_res_head->prev;
+            if(_dma_res_head->prev != NULL)
+                _dma_res_head->prev->next = page;
+            else
+                _free_list_page = page;
+            _dma_res_head->prev = page;
+        }
+        else {
+            page->next = NULL;
+            page->prev = _free_list_page_tail;
+            if(_free_list_page_tail != NULL)
+                _free_list_page_tail->next = page;
+            else
+                _free_list_page = page;
+            _free_list_page_tail = page;
+        }
+    }
+    else {
+        if(_free_list_page == NULL)
+            _free_list_page_tail = page;
+        _free_list_page = page_list_prepend(_free_list_page, page_address);
+    }
+}
 
 #define KALLOC_1K_CHUNK_SIZE KB
 #define KALLOC_1K_CHUNKS_PER_PAGE (PAGE_SIZE / KALLOC_1K_CHUNK_SIZE)
@@ -287,9 +374,17 @@ void kalloc_reset(void) {
     uint32_t i;
 
     _free_list_page = 0;
+    _free_list_page_tail = 0;
     _free_list1k = 0;
     _free_mem_size_page = 0;
     _allocable_ram_size = 0;
+    _reserve_lo = 0;
+    _reserve_hi = 0;
+    _reserve2_lo = 0;
+    _reserve2_hi = 0;
+    _dma_res_head = 0;
+    _pt_free_list = 0;
+    _page_pt = 0;
     _page_busy = 0;
     _page_busy_max = 0;
     _split_page_meta_free = 0;
@@ -309,10 +404,11 @@ uint32_t kalloc_append(ewokos_addr_t start, ewokos_addr_t end) {
     if(start_address >= end_address)
         return 0;
 
-    /* add each of the pages to the LIFO free list head */
+    /* add each page to the free list, routed by the reserve partition
+     * (before kalloc_reserve_range runs everything is general) */
     for (current_page = start_address; current_page < end_address;
             current_page += PAGE_SIZE) {
-        _free_list_page = page_list_prepend(_free_list_page, current_page);
+        page_list_add_free(current_page);
         busy_mark(current_page, 0);
         num++;
     }
@@ -346,6 +442,8 @@ uint32_t kalloc_append(ewokos_addr_t start, ewokos_addr_t end) {
  * tables). kalloc_arch() re-adds only real free DRAM afterwards. */
 void kalloc_free_list_reset(void) {
     _free_list_page = 0;
+    _free_list_page_tail = 0;
+    _dma_res_head = 0;
     _free_list1k = 0;
     _free_mem_size_page = 0;
 }
@@ -359,6 +457,11 @@ inline void* kalloc_page() {
         _free_list_page = _free_list_page->next;
         if(_free_list_page != NULL)
             _free_list_page->prev = NULL;
+        else
+            _free_list_page_tail = NULL;
+        /* popped the dma-segment head: the suffix advances (or empties) */
+        if((page_list_t*)result == _dma_res_head)
+            _dma_res_head = _free_list_page;
     }
     if(result != 0) {
         _free_mem_size_page -= PAGE_SIZE;
@@ -392,10 +495,175 @@ inline void kfree_page(void *page) {
         page_unlock(f);
         return;
     }
-    _free_list_page = page_list_prepend(_free_list_page, page);
+    page_list_add_free(page);
     _free_mem_size_page += PAGE_SIZE;
     busy_mark(page, 0);
     page_unlock(f);
+}
+
+/* Register a reserve range and re-segregate the free list into
+ * [general | shm-reserve | dma-reserve] under page_lock. last_resort == 0
+ * registers the shm range (consumed first among reserves), == 1 the dma
+ * range (consumed last). Called by dma_init / shm_init after the ranges are
+ * fixed (the list is already fully populated by kalloc_arch); each call
+ * rebuilds the whole partition from both registered ranges, so registration
+ * order does not matter. Membership and the busy bitmap are untouched - only
+ * list order changes, so kalloc_contig's adjacency scans see exactly the
+ * same free pages. lo/hi are absolute physical addresses; hi == 0 disables
+ * that range. */
+void kalloc_reserve_range(ewokos_addr_t lo, ewokos_addr_t hi, int last_resort) {
+    uint32_t f = page_lock();
+    if(last_resort) {
+        _reserve2_lo = lo;
+        _reserve2_hi = hi;
+    }
+    else {
+        _reserve_lo = lo;
+        _reserve_hi = hi;
+    }
+    page_list_t* gen_head = NULL; page_list_t* gen_tail = NULL;
+    page_list_t* shm_head = NULL; page_list_t* shm_tail = NULL;
+    page_list_t* dma_head = NULL; page_list_t* dma_tail = NULL;
+    page_list_t* cur = _free_list_page;
+    while(cur != NULL) {
+        page_list_t* next = cur->next;
+        ewokos_addr_t pa = V2P((ewokos_addr_t)cur);
+        page_list_t** head;
+        page_list_t** tail;
+        if(page_in_dma_reserve(pa)) {
+            head = &dma_head; tail = &dma_tail;
+        }
+        else if(page_in_shm_reserve(pa)) {
+            head = &shm_head; tail = &shm_tail;
+        }
+        else {
+            head = &gen_head; tail = &gen_tail;
+        }
+        cur->next = NULL;
+        cur->prev = *tail;
+        if(*tail != NULL)
+            (*tail)->next = cur;
+        else
+            *head = cur;
+        *tail = cur;
+        cur = next;
+    }
+    /* concatenate general + shm + dma */
+    _free_list_page = gen_head;
+    page_list_t* tail = gen_tail;
+    if(shm_head != NULL) {
+        if(tail != NULL) {
+            tail->next = shm_head;
+            shm_head->prev = tail;
+        }
+        else {
+            _free_list_page = shm_head;
+            shm_head->prev = NULL;
+        }
+        tail = shm_tail;
+    }
+    if(dma_head != NULL) {
+        if(tail != NULL) {
+            tail->next = dma_head;
+            dma_head->prev = tail;
+        }
+        else {
+            _free_list_page = dma_head;
+            dma_head->prev = NULL;
+        }
+        tail = dma_tail;
+    }
+    _free_list_page_tail = tail;
+    _dma_res_head = dma_head;
+    page_unlock(f);
+}
+
+/* ------------------------------------------------------------------ */
+/* dedicated page-table pool                                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Page-table pages are unmovable by compaction: they are referenced through
+ * parent TABLE descriptors, not leaf PTEs, so page_move / arch_retarget_ptes
+ * cannot evacuate them (refs == 0). Under a near-full-RAM load the general
+ * allocation head descends into the reserve ranges and interleaves tables
+ * into every compaction window there. The reserve partition alone cannot
+ * win: whichever range general allocation reaches first gets littered.
+ *
+ * The pool carves a fixed set of pages out of the general free-list head at
+ * boot (top of RAM, outside both reserves once dma_init / shm_init have
+ * partitioned the list) and serves every page-table allocation from it.
+ * Pool pages stay permanently busy in the occupancy bitmap, so contiguous
+ * scans and compaction destinations never see them. Ownership is tracked
+ * per page in a bitmap so kfree_page_table can route pool pages back to the
+ * pool and fallback pages to the general allocator.
+ */
+
+void kalloc_pt_pool_init(void) {
+    /* Size for ~8x the leaf tables needed to direct-map all allocable RAM
+     * (PAGE_DIR_NUM entries per table), with a floor for small boards:
+     * sparse per-process user mappings multiply the leaf-table demand. */
+    uint32_t npages = _pages_ref.max / 128;
+    if(npages < 128)
+        npages = 128;
+    _page_pt = (uint8_t*)kmalloc((_pages_ref.max + 7) / 8);
+    if(_page_pt == NULL)
+        return;   /* pool disabled: alloc falls back, free routes to general */
+    memset(_page_pt, 0, (_pages_ref.max + 7) / 8);
+    uint32_t f = page_lock();
+    for(uint32_t i = 0; i < npages; i++) {
+        /* head is general RAM: the reserves sit at the list tail */
+        page_list_t* page = _free_list_page;
+        if(page == NULL)
+            break;
+        _free_list_page = page->next;
+        if(_free_list_page != NULL)
+            _free_list_page->prev = NULL;
+        else
+            _free_list_page_tail = NULL;
+        if(page == _dma_res_head)
+            _dma_res_head = _free_list_page;
+        _free_mem_size_page -= PAGE_SIZE;
+        /* mark busy for the pool's lifetime: pool pages must never look
+         * like a free contiguous run or a compaction destination */
+        uint32_t idx = busy_index(page);
+        busy_set(idx);
+        if(idx < _page_busy_max)
+            _page_pt[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+        page->next = _pt_free_list;
+        page->prev = NULL;
+        _pt_free_list = page;
+    }
+    page_unlock(f);
+}
+
+void* kalloc_page_table(void) {
+    uint32_t f = page_lock();
+    page_list_t* page = _pt_free_list;
+    if(page != NULL)
+        _pt_free_list = page->next;
+    page_unlock(f);
+    if(page != NULL)
+        return page;
+    /* pool exhausted: degrade to the general allocator (general first,
+     * reserves last resort) rather than fail the mapping */
+    return kalloc_page();
+}
+
+void kfree_page_table(void* page) {
+    if(page == NULL)
+        return;
+    if(_page_pt != NULL) {
+        uint32_t idx = busy_index(page);
+        if(idx < _page_busy_max &&
+                ((_page_pt[idx >> 3] >> (idx & 7)) & 1)) {
+            uint32_t f = page_lock();
+            _pt_free_list = page_list_prepend(_pt_free_list, page);
+            page_unlock(f);
+            return;
+        }
+    }
+    kfree_page(page);
 }
 
 /* kalloc1k allocates 1k sized and aligned chuncks of memory. */
@@ -577,12 +845,16 @@ void* kalloc_contig(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi)
     page_list_t* taken = NULL;
     for(uint32_t j = 0; j < npages; j++) {
         page_list_t* node = (page_list_t*)(base_va + (ewokos_addr_t)j * PAGE_SIZE);
+        if(node == _dma_res_head)
+            _dma_res_head = node->next;
         if(node->prev != NULL)
             node->prev->next = node->next;
         else
             _free_list_page = node->next;
         if(node->next != NULL)
             node->next->prev = node->prev;
+        else
+            _free_list_page_tail = node->prev;
         node->next = taken;
         node->prev = NULL;
         taken = node;
@@ -642,6 +914,15 @@ static void* kalloc_page_outside(ewokos_addr_t lo, ewokos_addr_t hi) {
  * so cap the retries and degrade to "no run" exactly like a rendezvous
  * timeout. 512 quanta move up to 32K pages - 8x a full 64MB window. */
 #define COMPACT_MAX_QUANTA 512
+/* Total work budget for the may_yield == 0 single pass. That path cannot
+ * drop the BKL (secondary spinlock held), so the budget IS its hold-time
+ * bound: a hopeless scan of a range littered with unmovable kernel pages
+ * once walked ~61K windows under one 1.1s hold. The scan allowance caps
+ * such a walk at a few quanta's worth; the move allowance still lets one
+ * full-window evacuation (npages moves) complete, so a winnable request
+ * is not degraded. Budget exhaustion returns NULL, exactly like a
+ * rendezvous timeout or an exhausted range. */
+#define COMPACT_SINGLE_SCAN_WORK (16 * COMPACT_SCAN_WORK)
 
 /*
  * Contiguous allocation with compaction fallback inside [phy_lo, phy_hi)
@@ -774,14 +1055,15 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo,
          * call (shm_phys_alloc under _shm_spin). Dropping the BKL between
          * quanta would invert the lock order - another core could take the
          * BKL and spin on that secondary lock while this core needs the BKL
-         * to finish and release it: deadlock. Run one unbounded pass, the
-         * pre-chunking behavior. UP: no other core to park and the BKL is a
-         * no-op, same single pass. The rendezvous is still mandatory on
-         * SMP: page_move only flushes the local TLB, so without parked
-         * cores a retargeted page could be recycled under another core's
-         * stale translation. begin/end drop and retake the BKL around the
-         * ack wait while the secondary lock stays held - participants park
-         * at the gate without ever needing it, so no inversion arises. */
+         * to finish and release it: deadlock. Run one bounded pass instead
+         * (COMPACT_SINGLE_SCAN_WORK scan units + room for npages moves).
+         * UP: no other core to park and the BKL is a no-op, same single
+         * pass. The rendezvous is still mandatory on SMP: page_move only
+         * flushes the local TLB, so without parked cores a retargeted page
+         * could be recycled under another core's stale translation.
+         * begin/end drop and retake the BKL around the ack wait while the
+         * secondary lock stays held - participants park at the gate without
+         * ever needing it, so no inversion arises. */
         bool parked = false;
         if(get_cpu_cores() > 1) {
             if(!rcu_expedite_begin())
@@ -789,7 +1071,7 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo,
             parked = true;
         }
         uint32_t cursor = 0;
-        uint32_t work_left = UINT32_MAX;
+        uint32_t work_left = COMPACT_SINGLE_SCAN_WORK + npages * COMPACT_MOVE_WORK;
         void* out = NULL;
         int r = kalloc_contig_compact_scan(npages, phy_lo, phy_hi,
                 &cursor, &work_left, &out);
@@ -802,8 +1084,9 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo,
     }
     uint32_t cursor = 0;
     for(uint32_t q = 0; q < COMPACT_MAX_QUANTA; q++) {
-        if(!rcu_expedite_begin())
+        if(!rcu_expedite_begin()) {
             return NULL;
+        }
         uint32_t work_left = COMPACT_SCAN_WORK + npages;
         void* out = NULL;
         int r = kalloc_contig_compact_scan(npages, phy_lo, phy_hi,
@@ -813,8 +1096,9 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo,
             printf("kalloc: contig run won by compaction (RCU rendezvous)\n");
             return out;
         }
-        if(r < 0)
+        if(r < 0) {
             return NULL;
+        }
         /* Budget spent mid-scan: let the parked cores resume and the BKL
          * spinners (and this core's pending IRQs, on the next hold) run
          * before opening the next quantum. The allocator free list has its

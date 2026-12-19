@@ -19,7 +19,7 @@ int32_t map_page(page_dir_entry_t *vm, ewokos_addr_t virtual_addr,
     uint32_t l3_index = PAGE_L3_INDEX(virtual_addr);
 
     if (vm[root_index].EntryType == 0) {
-        l3_table = kalloc_page();
+        l3_table = kalloc_page_table();
         if(l3_table == NULL)
             return -1;
         memset(l3_table, 0, PAGE_TABLE_SIZE);
@@ -47,7 +47,7 @@ int32_t map_page(page_dir_entry_t *vm, ewokos_addr_t virtual_addr,
     uint32_t l3_index = PAGE_L3_INDEX(virtual_addr);
     /* if this page_dirEntry is not mapped before, map it to a new page table */
     if (vm[l1_index].EntryType == 0) {
-        l2_table = kalloc_page();
+        l2_table = kalloc_page_table();
         if(l2_table == NULL)
             return -1;
         memset(l2_table, 0, PAGE_TABLE_SIZE);
@@ -62,7 +62,7 @@ int32_t map_page(page_dir_entry_t *vm, ewokos_addr_t virtual_addr,
     }
 
     if(l2_table[l2_index].EntryType == 0){
-        l3_table = kalloc_page();
+        l3_table = kalloc_page_table();
         if(l3_table == NULL)
             return -1;	
         memset(l3_table, 0, PAGE_TABLE_SIZE);
@@ -394,7 +394,7 @@ void free_page_tables(page_dir_entry_t *vm) {
     for(uint32_t i = 0; i < kernel_root_base; i++){
         if(vm[i].EntryType != 0){
             l3_table = (page_table_entry_t*)P2V(pte_get_address(&vm[i]) << PAGE_SHIFT);
-            kfree_page(l3_table);
+            kfree_page_table(l3_table);
         }
     }
 #else
@@ -412,10 +412,10 @@ void free_page_tables(page_dir_entry_t *vm) {
             for(uint32_t j = 0; j < PAGE_DIR_NUM; j++){
                 if(l2_table[j].EntryType != 0){
                     l3_table = (page_table_entry_t*)P2V(pte_get_address(&l2_table[j]) << PAGE_SHIFT);
-                    kfree_page(l3_table);
+                    kfree_page_table(l3_table);
                 }
             }
-            kfree_page(l2_table);
+            kfree_page_table(l2_table);
         }
     }
 #endif

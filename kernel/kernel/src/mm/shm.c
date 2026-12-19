@@ -180,6 +180,15 @@ void shm_init() {
     cap = ALIGN_DOWN(cap, PAGE_SIZE);
     if(shm_phy_size > cap)
         shm_phy_size = cap;
+
+    /* Keep the range winnable: the LIFO page free list is consumed head-first
+       and its head is the top of RAM, so without protection general kernel
+       allocation (page tables, refs == 0 and unmovable) fills exactly this
+       range and compaction can never claim a window here. Register it as a
+       reserve (free pages stay usable by everyone, they are just handed out
+       after general RAM; the dma range is consumed even later). */
+    if(shm_phy_size != 0)
+        kalloc_reserve_range(shm_phy_base, shm_phy_base + shm_phy_size, 0);
 }
 
 static share_mem_t* shm_new(void) {

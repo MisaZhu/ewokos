@@ -41,6 +41,32 @@ ewokos_addr_t get_allocable_ram_size(void);
 /* Allocate the physical-page occupancy bitmap (one bit per allocable page,
  * indexed like _pages_ref). Called once at boot after _pages_ref.max is set. */
 void kalloc_busy_init(uint32_t max_pages);
+/* Register a physical reserve range [lo, hi) kept for contiguous-run
+ * claimers: free pages inside it are segregated away from the LIFO head and
+ * handed out by kalloc_page only as a last resort, so general allocation
+ * (unmovable kernel pages above all) does not litter the range. The free
+ * list is partitioned [general | shm-reserve | dma-reserve]; last_resort == 0
+ * registers the shm range (consumed first among reserves), == 1 the dma range
+ * (consumed last, so its bottom stays free under a near-full-RAM load). Each
+ * call rebuilds the partition from both registered ranges; membership and the
+ * occupancy bitmap are unchanged. Called by dma_init / shm_init. hi == 0
+ * disables that range. */
+void kalloc_reserve_range(ewokos_addr_t lo, ewokos_addr_t hi, int last_resort);
+/* Carve a dedicated page-table pool out of the general free-list head at
+ * boot (after dma_init / shm_init registered the reserves, so the head is
+ * general RAM outside both contiguity-critical ranges). Page-table pages
+ * are refs == 0 and unmovable by compaction (they are referenced by parent
+ * TABLE descriptors, not leaf PTEs), so letting general allocation place
+ * them inside the shm / dma ranges poisons every compaction window there
+ * under a near-full-RAM load. The pool keeps them out permanently. */
+void kalloc_pt_pool_init(void);
+/* Allocate / free one page-table page. Tables come from the dedicated pool
+ * (never from the reserve ranges); when the pool is exhausted allocation
+ * falls back to kalloc_page (general first, reserves last resort) and free
+ * routes by ownership, so worst-case behavior degrades to the pre-pool
+ * allocator instead of failing. */
+void *kalloc_page_table(void);
+void kfree_page_table(void *page);
 /* Claim npages physically-contiguous free pages inside [phy_lo, phy_hi)
  * (absolute physical addresses; phy_hi == 0 means no upper bound); returns
  * the kernel direct-map VA of the base or NULL. */
@@ -53,7 +79,8 @@ void *kalloc_contig(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi)
  * or mapping state is assumed stable across a quantum gap. Pass may_yield
  * == 0 when a secondary spinlock is held across the call (e.g. _shm_spin):
  * dropping the BKL there would invert the lock order and deadlock, so the
- * scan runs as one unbounded pass instead. */
+ * scan runs as one work-bounded pass instead (budget exhaustion degrades
+ * to NULL like an exhausted range). */
 void *kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi,
         int may_yield);
 /* Return a kalloc_contig run to the page allocator. */
