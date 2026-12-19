@@ -10,6 +10,7 @@ bool ipc_buffer_overlaps(const proc_space_t* space, ewokos_addr_t start, ewokos_
 int ipc_buffer_dispatch(proc_t* task, uint32_t op, uint32_t handle, ewokos_addr_t arg);
 void ipc_buffer_release_all(proc_space_t* space);
 
+bool ipc_region_matches(const struct ipc_mem_object* loan, ipc_conn_t conn);
 void ipc_region_revoke(proc_space_t* owner, ipc_conn_t conn);
 int ipc_region_begin(proc_space_t* owner, ipc_conn_t conn, ipc_message_t* msg,
         uint32_t rights, struct ipc_mem_object** loan);

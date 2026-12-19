@@ -238,11 +238,14 @@ static void unregister_region(object_t* o) {
     o->owner = NULL;
 }
 
+bool ipc_region_matches(const object_t* loan, ipc_conn_t conn) {
+    return loan && loan->generation && loan->conn == conn;
+}
+
 void ipc_region_revoke(proc_space_t* owner, ipc_conn_t conn) {
     for(object_t* o = owner->ipc_buffers; o; o = o->next) {
         if(o->conn != conn) continue;
-        /* Queued descriptors are rejected at receive. Live views stay
-         * valid until the receiver finishes, even after owner exit. */
+        /* Delivered views stay valid until reply, even after owner exit. */
         o->closing = true;
         if(!o->inflight)
             unregister_region(o);
