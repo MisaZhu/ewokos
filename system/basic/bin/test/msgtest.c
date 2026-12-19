@@ -309,12 +309,13 @@ static int rpc_load(const char* control, unsigned servers) {
         start[id] = env.reply;
     }
     uint64_t begin, end;
-    CHECK(!kernel_tic(NULL, &begin));
+    /* HVF can complete the batch between two kernel_usec publications. */
+    CHECK(!kernel_tic_nsec(&begin));
     for(unsigned i = 0; i < CLIENTS; i++)
         CHECK(!ipc_reply_scalar(start[i], i));
     for(unsigned i = 0; i < CLIENTS; i++)
         CHECK(!ipc_receive(gate, &env) && env.msg.opcode == 3);
-    CHECK(!kernel_tic(NULL, &end) && end > begin);
+    CHECK(!kernel_tic_nsec(&end) && end > begin);
     for(unsigned i = 0; i < servers + CLIENTS; i++) {
         int status = -1;
         CHECK(waitpid(workers[i], &status, 0) >= 0 && WIFEXITED(status) && !WEXITSTATUS(status));
@@ -322,7 +323,7 @@ static int rpc_load(const char* control, unsigned servers) {
     CHECK(!ipc_endpoint_close(gate));
     unsigned calls = CLIENTS * RPC_ROUNDS;
     printf("msgtest: rpc endpoints=%u clients=%u calls=%u elapsed_us=%u calls_per_s=%u PASS\n",
-           servers, CLIENTS, calls, (unsigned)(end-begin), (unsigned)(calls*1000000ULL/(end-begin)));
+           servers, CLIENTS, calls, (unsigned)((end-begin)/1000), (unsigned)(calls*1000000000ULL/(end-begin)));
     return 0;
 }
 
