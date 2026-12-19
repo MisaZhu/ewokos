@@ -181,20 +181,31 @@ static inline void _irq_handler(uint32_t cid, context_t* ctx) {
 inline void irq_handler(context_t* ctx) {
     __irq_disable();
     arch_irq_prologue(ctx);
-    proc_account_pause_current();
     uint32_t cid = get_core_id();
+    /* RCU expedited rendezvous park point, BEFORE the kernel lock: the
+     * initiator holds that lock while compacting, so taking it first
+     * would deadlock the rendezvous. No-op outside a rendezvous. */
+    rcu_expedite_gate(cid);
+    proc_account_pause_current();
     kernel_lock();
     _irq_handler(cid, ctx);
     kernel_unlock();
     proc_account_resume_current();
 
     proc_t* cproc = get_current_proc();
+    /* Returning to user code: park point for a rendezvous opened while
+     * this core was inside the kernel, and a quiescent-state report. */
+    rcu_expedite_gate(cid);
+    if(cproc != NULL && !cproc->is_core_idle_proc)
+        rcu_qs_report();
     if(cproc != NULL && cproc->is_core_idle_proc) {
 #ifdef KERNEL_SMP
         __sync_synchronize();
         if(_cpu_cores[cid].need_resched != 0)
             return;
 #endif
+        rcu_qs_report();
+        rcu_expedite_gate(cid);
         arch_irq_idle();
     }
 }

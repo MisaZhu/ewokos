@@ -5,6 +5,7 @@
 #include <kernel/signal.h>
 #include <kernel/interrupt.h>
 #include <kernel/kevqueue.h>
+#include <kernel/rcu.h>
 //#include <kernel/core.h>
 #include <mm/mmu.h>
 #include <mm/trunkmem.h>
@@ -72,6 +73,11 @@ typedef struct {
 	 */
 	ewokos_addr_t     fork_stack_base;
 	ewokos_addr_t     user_stack[STACK_PAGES];
+
+	/* Deferred-free link: the space outlives its task-table slot by one
+	 * RCU grace period so a lockless reader holding an old proc pointer
+	 * never dereferences recycled memory (see kernel/rcu.h). */
+	rcu_head_t        rcu;
 } proc_space_t;
 
 typedef struct st_proc {
@@ -159,6 +165,10 @@ typedef struct st_proc {
 	uint64_t          sid;
 
 	context_t         ctx;
+
+	/* Deferred-free link, see proc_space_t.rcu. Embedded so burying a task
+	 * never depends on a heap allocation that could fail. */
+	rcu_head_t        rcu;
 } proc_t;
 
 extern proc_t* get_current_core_proc(uint32_t core);

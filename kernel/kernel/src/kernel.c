@@ -443,6 +443,10 @@ void _kernel_entry_c(void) {
     irq_init();
     //printf("[ok]\n");
 
+    /* grace-period machinery for deferred reclamation; must precede any
+     * proc creation so call_rcu() never runs against an uninitialized core */
+    rcu_init();
+
     //printf("kernel: init share memory      ... ");
     shm_init();
     //printf("[ok]\n");

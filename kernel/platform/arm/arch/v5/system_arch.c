@@ -52,6 +52,12 @@ void flush_tlb(void) {
     __flush_tlb();
 }
 
+/* UP-only arch: identical to flush_tlb (no remote side to skip). */
+void flush_tlb_local(void) {
+    flush_dcache();
+    __flush_tlb();
+}
+
 /* No per-line publish on this platform: fall back to the full flush_tlb(). */
 void flush_tlb_nosweep(void) {
     flush_tlb();
@@ -130,4 +136,28 @@ void wfi(void) {
 void __sync_synchronize(void) {
     uint32_t tmp = 0;
     __asm__ __volatile__("mcr p15, 0, %0, c7, c10, 4" :: "r"(tmp) : "memory");
+}
+
+/*
+ * GCC lowers __atomic_load_n()/__atomic_store_n() on 4-byte objects to
+ * out-of-line __atomic_load_4/__atomic_store_4 calls below ARMv6 (no LDREX,
+ * no DMB), and the freestanding kernel links no libatomic. The RCU
+ * publication helpers (rcu_dereference/rcu_assign_pointer) need them.
+ * This board is single-core and every reader runs with interrupts disabled,
+ * so a compiler barrier orders the access against the rest of the critical
+ * section; the release store additionally drains the write buffer like the
+ * seqlock fence above so any DMA observer sees published data in order.
+ */
+uint32_t __atomic_load_4(const volatile void* ptr, int memmodel) {
+    (void)memmodel;
+    uint32_t v = *(const volatile uint32_t*)ptr;
+    __asm__ __volatile__("" ::: "memory");
+    return v;
+}
+
+void __atomic_store_4(volatile void* ptr, uint32_t val, int memmodel) {
+    if(memmodel != __ATOMIC_RELAXED)
+        __sync_synchronize();
+    *(volatile uint32_t*)ptr = val;
+    __asm__ __volatile__("" ::: "memory");
 }

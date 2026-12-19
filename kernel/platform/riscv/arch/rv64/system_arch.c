@@ -90,6 +90,12 @@ void invalidate_icache_all(void) {
 #endif
 }
 
+void flush_tlb_local(void) {
+    /* Local sfence.vma only: the remote SBI broadcast would wait for harts
+     * parked in the RCU expedited rendezvous with interrupts disabled. */
+    __flush_tlb();
+}
+
 void flush_tlb(void) {
     /* Page-table MODIFICATION path (map/unmap/COW/permission change). Other
        harts may run a thread of the same space or cache the global kernel

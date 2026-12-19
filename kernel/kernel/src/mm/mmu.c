@@ -194,9 +194,10 @@ static int32_t page_move_walk(ewokos_addr_t phy_from, ewokos_addr_t phy_to,
  * -1 on bad arguments / unsupported arch, in which case nothing is changed
  * and both pages stay with the caller.
  *
- * Caller contract: kernel lock held and the page quiescent - until the final
- * flush_tlb() completes, another core may still translate through a stale
- * TLB entry for phy_from, so concurrent stores to the page would be lost.
+ * Caller contract: kernel lock held and the page quiescent. On SMP the
+ * caller runs inside the RCU expedited rendezvous (rcu_expedite_begin):
+ * every other core is parked with its TLBs dropped, so the local flush
+ * below suffices to publish the new PTEs before phy_from is recycled.
  * DMA-owned/pinned pages and live shm runs are refused: their
  * physical runs are tracked by the DMA/shm allocators, which a PTE retarget
  * alone cannot update.
@@ -233,10 +234,13 @@ int32_t page_move(ewokos_addr_t phy_from, ewokos_addr_t phy_to) {
     _pages_ref.refs[ti] += _pages_ref.refs[fi];
     _pages_ref.refs[fi] = 0;
 
-    /* Publish to every core before phy_from can be recycled. User-half
-       entries are ASID-tagged, so an address-space switch alone would not
-       drop the stale translations. */
-    flush_tlb();
+    /* Publish the new PTEs before phy_from can be recycled. Other cores are
+       parked by the expedited rendezvous (see contract above) and dropped
+       their TLBs at the gate, so a local flush is enough - a full flush_tlb()
+       would try to fence the parked cores and deadlock. User-half entries
+       are ASID-tagged, so an address-space switch alone would not drop the
+       stale translations. */
+    flush_tlb_local();
     kfree_page((void*)P2V(phy_from));
     return total;
 }

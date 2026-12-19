@@ -448,7 +448,12 @@ proc_t* proc_get(int32_t pid) {
     if(_task_table == NULL || pid < 0 || pid >= _kernel_config.max_task_num)
         return NULL;
 
-    proc_t* p = _task_table[pid];
+    /* Acquire pairs with the release stores that publish/unpublish a slot
+     * (proc_create / proc_funeral / the reapers): a reader that sees a live
+     * pointer also sees everything initialized before the publication, and
+     * the pointed-to proc_t survives at least one grace period after the
+     * slot goes NULL (call_rcu in proc_free_struct). */
+    proc_t* p = rcu_dereference(_task_table[pid]);
     /* Slots are NULL before creation and after proc_funeral(). */
     if(p == NULL || p->info.state == UNUSED || p->info.state == ZOMBIE)
         return NULL;
@@ -457,7 +462,7 @@ proc_t* proc_get(int32_t pid) {
 
 proc_t* proc_get_by_uuid(uint32_t uuid) {
     for (uint32_t i = 0; i < _kernel_config.max_task_num; i++) {
-        proc_t* proc = _task_table[i];
+        proc_t* proc = rcu_dereference(_task_table[i]);
         if(proc == NULL || proc->info.uuid != uuid)
             continue;
         if(proc->info.state == UNUSED || proc->info.state == ZOMBIE)
@@ -1355,6 +1360,10 @@ void proc_switch(context_t* ctx, proc_t* to, bool quick){
 
 proc_switch_done:
 
+    /* Context switch is a quiescent state: the outgoing context is fully
+     * saved and no RCU read section spans the switch (kernel/rcu.h). */
+    rcu_qs_report();
+
     if(cproc != to && cproc != NULL &&
             cproc->info.state != UNUSED &&
             cproc != _cpu_cores[cproc->info.core].idle_proc) {
@@ -1843,10 +1852,22 @@ static void proc_wake_thread_stack_waiters(proc_space_t* space) {
 /*
  * The task is gone from the task table. Its proc_t stays behind while the
  * core proc has not taken the task's events yet; kev_pop() frees it then.
+ * Either way the final kfree rides an RCU grace period: a lockless reader
+ * that loaded the slot before it went NULL may still be dereferencing it.
  */
+static void proc_rcu_free(rcu_head_t* head) {
+    proc_t* proc = (proc_t*)((char*)head - offsetof(proc_t, rcu));
+    kfree(proc);
+}
+
+static void proc_space_rcu_free(rcu_head_t* head) {
+    proc_space_t* space = (proc_space_t*)((char*)head - offsetof(proc_space_t, rcu));
+    kfree(space);
+}
+
 static inline void proc_free_struct(proc_t* proc) {
     if(!kev_proc_keep(proc))
-        kfree(proc);
+        call_rcu(&proc->rcu, proc_rcu_free);
 }
 
 void proc_funeral(proc_t* proc) {
@@ -1859,7 +1880,7 @@ void proc_funeral(proc_t* proc) {
     space = proc->space;
     if(space == NULL) {
         proc_funeral_dump_target("space-null", cproc, proc);
-        _task_table[proc->info.pid] = NULL;
+        rcu_assign_pointer(_task_table[proc->info.pid], NULL);
         proc_free_struct(proc);
         return;
     }
@@ -1875,7 +1896,7 @@ void proc_funeral(proc_t* proc) {
     if(space->vm == NULL) {
         proc_funeral_dump_target("vm-null", cproc, proc);
         proc_funeral_dump_space("vm-null", space);
-        _task_table[proc->info.pid] = NULL;
+        rcu_assign_pointer(_task_table[proc->info.pid], NULL);
         proc_free_struct(proc);
         return;
     }
@@ -1883,7 +1904,7 @@ void proc_funeral(proc_t* proc) {
     if(proc->info.type == TASK_TYPE_PROC && space->vm == NULL) {
         proc_funeral_dump_target("vm-null", cproc, proc);
         proc_funeral_dump_space("vm-null", space);
-        _task_table[proc->info.pid] = NULL;
+        rcu_assign_pointer(_task_table[proc->info.pid], NULL);
         proc_free_struct(proc);
         return;
     }
@@ -1962,7 +1983,9 @@ void proc_funeral(proc_t* proc) {
         proc_ipc_res_snapshot_release(&space->ipc_server.saved_ipc_res);
         proc_ipc_res_snapshot_release(&space->interrupt.saved_ipc_res);
         proto_release(&space->interrupt.ipc_res.data);
-        kfree(space);
+        /* Same grace period as the proc_t itself: a lockless reader holding
+         * an old proc pointer may still walk proc->space. */
+        call_rcu(&space->rcu, proc_space_rcu_free);
         proc->space = NULL;
     }
     else {
@@ -2000,7 +2023,7 @@ void proc_funeral(proc_t* proc) {
 
     /* drop every capability before the slot leaves the task table */
     cap_cnode_init(&proc->cnode);
-    _task_table[proc->info.pid] = NULL;
+    rcu_assign_pointer(_task_table[proc->info.pid], NULL);
     proc_free_struct(proc);
 }
 
@@ -2033,7 +2056,7 @@ static proc_t* proc_take_zombie_by_pid(int32_t pid) {
     proc_lock_enter();
     proc = _task_table[pid];
     if(proc_can_reap_locked(proc)) {
-        _task_table[pid] = NULL;
+        rcu_assign_pointer(_task_table[pid], NULL);
     }
     else {
         proc = NULL;
@@ -2060,7 +2083,7 @@ static proc_t* proc_take_next_zombie(bool force) {
                 continue;
         }
         proc = candidate;
-        _task_table[i] = NULL;
+        rcu_assign_pointer(_task_table[i], NULL);
         break;
     }
     proc_lock_leave();
@@ -2082,6 +2105,9 @@ void proc_zombie_funeral(bool force) {
     while((proc = proc_take_next_zombie(force)) != NULL) {
         proc_funeral(proc);
     }
+    /* Drive deferred frees (proc_t/space) once every core has passed a
+     * quiescent state; also kicks tickless cores lagging behind. */
+    rcu_advance();
 }
 
 static inline void proc_kick_ready_core(proc_t* proc) {
@@ -2454,9 +2480,6 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
         if(at >= _kernel_config.max_task_num)
             at = at % _kernel_config.max_task_num;
         if (_task_table[at] == NULL && !kev_pid_reserved(at)) {
-            _task_table[at] = (proc_t*)kmalloc(sizeof(proc_t));
-            if(_task_table[at] == NULL) /* kmalloc exhausted */
-                return NULL;
             index = at;
             break;
         }
@@ -2466,7 +2489,16 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
     }
     _last_create_pid = index+1;
 
-    proc_t *proc = _task_table[index];
+    /*
+     * Build off-table and publish the slot with a release store only once
+     * fully initialized: a lockless proc_get() must never see a half-built
+     * proc_t (the old code stored the raw kmalloc pointer into the slot
+     * before the memset). Failure paths therefore free locally and leave
+     * the slot untouched.
+     */
+    proc_t *proc = (proc_t*)kmalloc(sizeof(proc_t));
+    if(proc == NULL) /* kmalloc exhausted */
+        return NULL;
     memset(proc, 0, sizeof(proc_t));
 #ifdef ARCH_FPU_STATE_SIZE
     /*
@@ -2512,7 +2544,6 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
 
     if(type == TASK_TYPE_PROC) {
         if(proc_init_space(proc) != 0) {
-            _task_table[index] = NULL;
             kfree(proc);
             return NULL;
         }
@@ -2520,7 +2551,6 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
     else {
         /* a thread lives in its creator's address space: no creator, no thread */
         if(parent == NULL || parent->space == NULL) {
-            _task_table[index] = NULL;
             kfree(proc);
             return NULL;
         }
@@ -2549,7 +2579,6 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
         }
         proto_release(&proc->ipc_res.data);
         cap_cnode_init(&proc->cnode);
-        _task_table[index] = NULL;
         kfree(proc);
         return NULL;
     }
@@ -2557,6 +2586,8 @@ proc_t *proc_create(int32_t type, proc_t* parent) {
     CONTEXT_INIT(proc->ctx);
 
     proc_update_vsyscall(proc);
+    /* Fully built: publish. Pairs with the acquire load in proc_get(). */
+    rcu_assign_pointer(_task_table[index], proc);
     return proc;
 }
 

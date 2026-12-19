@@ -1423,11 +1423,22 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
     }
 }
 
+/* Every svc exit lands in user code: park point for an RCU expedited
+ * rendezvous opened while this core was inside the kernel (the initiator
+ * drops the kernel lock while waiting, so a core that acquired it must
+ * ack here before eret), and a quiescent-state report. */
+static inline void svc_return_to_user(void) {
+    uint32_t cid = get_core_id();
+    rcu_expedite_gate(cid);
+    rcu_qs_report();
+}
+
 inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ewokos_addr_t arg2, context_t* ctx) {
     __irq_disable();
     svc_account(code);
     if(svc_is_query_fastpath(code)) {
         _svc_handler(code, arg0, arg1, arg2, ctx);
+        svc_return_to_user();
         return;
     }
     kernel_lock();
@@ -1447,6 +1458,7 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
     if(cproc == NULL) {
         schedule(ctx);
         kernel_unlock();
+        svc_return_to_user();
         return;
     }
     /*
@@ -1462,8 +1474,10 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
         ctx->gpr[0] = (ewokos_addr_t)-1;
         schedule(ctx);
         kernel_unlock();
+        svc_return_to_user();
         return;
     }
     _svc_handler(code, arg0, arg1, arg2, ctx);
     kernel_unlock();
+    svc_return_to_user();
 }

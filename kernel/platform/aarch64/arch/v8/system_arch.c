@@ -66,6 +66,12 @@ void flush_tlb(void) {
     __flush_tlb();
 }
 
+/* tlbi vmalle1is is hardware-broadcast: parked cores complete it without
+ * software, so this is safe inside the RCU expedited rendezvous. */
+void flush_tlb_local(void) {
+    __flush_tlb();
+}
+
 /* See the flush_tlb_nosweep() contract in <kernel/system.h>: on aarch64 the
  * walk is PIPT-coherent and the DSB inside __flush_tlb() publishes the PTE
  * store, so the nosweep form is identical to flush_tlb(). */

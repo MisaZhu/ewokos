@@ -5,10 +5,12 @@
 #include <kernel/core.h>
 #include <mm/mmu.h>
 #include <kernel/system.h>
+#include <kernel/rcu.h>
 #include <kernel/hw_info.h>
 #include <kstring.h>
 #include <kprintf.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 /* The page free list is global and is touched from process, syscall and IRQ
  * context on every core.  Callers do not uniformly hold kernel_lock (dma /
@@ -636,20 +638,12 @@ static void* kalloc_page_outside(ewokos_addr_t lo, ewokos_addr_t hi) {
  * DMA allocation / pinned) via page_move(), then claim the freed run.
  * Windows holding unmovable pages (page tables, shm runs, kernel
  * structures, DMA-owned storage) are skipped. Caller must hold the kernel
- * lock with the page quiescent (page_move contract). Returns the run base
- * VA or NULL.
+ * lock. On SMP the window scan and every page_move run inside an RCU
+ * expedited rendezvous: all other cores are parked with their TLBs dropped
+ * and cannot allocate, so the move is quiescent system-wide. Returns the
+ * run base VA or NULL.
  */
-void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi) {
-    void* p = kalloc_contig(npages, phy_lo, phy_hi);
-    if(p != NULL)
-        return p;
-    /* page_move compaction requires every core quiescent (no concurrent
-     * alloc/free). At SMP other cores keep allocating, so evacuating pages
-     * races and corrupts the free list (a freed node overwritten by a kmalloc
-     * block pointer). Skip compaction when more than one core is active; a
-     * contiguous run is available at boot, and callers fall back gracefully. */
-    if(get_cpu_cores() > 1)
-        return NULL;
+static void* kalloc_contig_compact_scan(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi) {
     if(npages == 0 || _page_busy == NULL || _pages_ref.refs == NULL)
         return NULL;
     ewokos_addr_t base = _pages_ref.phy_base;
@@ -710,9 +704,34 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t
         }
         if(fail)
             continue;
-        p = kalloc_contig(npages, phy_lo, phy_hi);
+        void* p = kalloc_contig(npages, phy_lo, phy_hi);
         if(p != NULL)
             return p;
     }
     return NULL;
+}
+
+void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi) {
+    void* p = kalloc_contig(npages, phy_lo, phy_hi);
+    if(p != NULL)
+        return p;
+    /*
+     * page_move needs every core quiescent: no concurrent alloc/free and no
+     * stale TLB walk of a retargeted page. The expedited rendezvous parks
+     * all other cores at safe points with their TLBs dropped; on timeout it
+     * fails and compaction degrades to the old "no free run" answer.
+     */
+    bool parked = false;
+    if(get_cpu_cores() > 1) {
+        if(!rcu_expedite_begin())
+            return NULL;
+        parked = true;
+    }
+    p = kalloc_contig_compact_scan(npages, phy_lo, phy_hi);
+    if(parked) {
+        if(p != NULL)
+            printf("kalloc: contig run won by compaction (RCU rendezvous)\n");
+        rcu_expedite_end();
+    }
+    return p;
 }

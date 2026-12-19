@@ -49,6 +49,12 @@ void flush_tlb(void) {
     x86_tlb_shootdown();
 }
 
+/* Local CR3 reload only: the shootdown IPI cannot be answered by cores
+ * parked in the RCU expedited rendezvous. */
+void flush_tlb_local(void) {
+    __flush_tlb();
+}
+
 void flush_tlb_nosweep(void) {
     flush_tlb();
 }

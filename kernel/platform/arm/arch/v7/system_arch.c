@@ -55,6 +55,13 @@ void flush_tlb(void) {
     __flush_tlb();
 }
 
+/* Data-page maintenance for the RCU rendezvous: publish the D-cache and
+ * drop translations (hardware-broadcast on SMP v7); no I-cache sweep. */
+void flush_tlb_local(void) {
+    flush_dcache();
+    __flush_tlb();
+}
+
 void flush_tlb_nosweep(void) {
     /*
      * The <kernel/system.h> contract for the "nosweep" fast path assumes

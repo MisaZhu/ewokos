@@ -30,6 +30,9 @@ extern void     arch_smp_report(void);
 typedef struct {
 	volatile uint32_t actived;
 	volatile uint32_t need_resched;
+	/* RCU-lite: generation this core last stamped at a quiescent state
+	 * (context switch, kernel->user return, idle entry). See kernel/rcu.h. */
+	volatile uint32_t rcu_gp_seen;
 	proc_t* idle_proc;
 } core_t;
 

@@ -200,6 +200,20 @@ void kev_push_core_dump(const kev_core_dump_t* dump) {
     kev_wake_core();
 }
 
+/*
+ * The orphan's events are drained; release it through an RCU grace period
+ * like every other proc_t free. The pid reservation rides along: it is
+ * cleared only when the memory actually goes back, so a pid can never name
+ * a new task while an old reader may still hold the buried proc_t.
+ */
+static void kev_proc_rcu_free(rcu_head_t* head) {
+    proc_t* proc = (proc_t*)((char*)head - offsetof(proc_t, rcu));
+    int32_t pid = proc->info.pid;
+    if(pid >= 0 && pid < _kernel_config.max_task_num)
+        _kev_pid_reserved[pid] = 0;
+    kfree(proc);
+}
+
 /* ret is a user buffer the caller (sys_get_kevent) has checked as writable */
 int32_t kev_pop(kevent_t* ret) {
     proc_t* cproc = get_current_proc();
@@ -230,7 +244,6 @@ int32_t kev_pop(kevent_t* ret) {
         data[1] = slot->data[1];
         data[2] = slot->data[2];
         if(owner != NULL && owner->kev.orphan && !kev_proc_pending(owner)) {
-            _kev_pid_reserved[owner->info.pid] = 0;
             buried = owner;
         }
     }
@@ -238,7 +251,7 @@ int32_t kev_pop(kevent_t* ret) {
     if(slot == NULL)
         return -1;
     if(buried != NULL)
-        kfree(buried);
+        call_rcu(&buried->rcu, kev_proc_rcu_free);
 
     /* the whole event is user visible: nothing of the kernel may ride along */
     memset(ret, 0, sizeof(kevent_t));
