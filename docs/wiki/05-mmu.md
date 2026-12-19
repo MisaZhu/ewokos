@@ -305,6 +305,30 @@ Normally it's 1; `fork()`'s copy-on-write bumps it to 2 (parent and child
 sharing). This number is the sole evidence for the later "whoever writes
 first triggers the copy" verdict — used in Ch. 07.
 
+### Reserve Ranges and the Dedicated Page-Table Pool
+
+Two kinds of callers need *physically contiguous* runs: shm segments and
+`dma_alloc`. Their ranges (the shm range at the top of RAM, the low
+`sys_dma` window) are registered with `kalloc_reserve_range()`, which
+partitions the whole-page free list into
+**[general | shm-reserve | dma-reserve]**: general allocation drains the
+general segment first and touches the reserves only as a last resort
+(shm before dma). This keeps unmovable kernel pages out of the ranges
+where compaction (Ch. 33) must be able to win a window.
+
+Page-table pages get an extra guard: a **dedicated pool**
+(`kalloc_pt_pool_init()`) carves `max(128, pages/128)` pages out of the
+general free-list head at boot and serves them through
+`kalloc_page_table()` / `kfree_page_table()`. Table pages are referenced
+through parent TABLE descriptors rather than leaf PTEs, so compaction
+cannot move them (`refs == 0`); keeping them in a fixed region means they
+never litter a compaction window. Pool pages stay permanently "busy" in
+the occupancy bitmap, so contiguous scans and compaction destinations
+never see them; a per-page ownership bitmap routes each free back to the
+pool or to the general allocator (a drained pool falls back to
+`kalloc_page()`). ARM32's tables are 1KB `kalloc1k` blocks and skip the
+pool.
+
 ### kmalloc: the Kernel Heap
 
 `kmalloc` manages the whole virtual range from `KMALLOC_BASE` to
@@ -405,14 +429,17 @@ kernel part doesn't move a hair.
 
 ### Where the Root Table Comes From: vm_root_alloc and the ASID
 
-The root table is not carved out of a fixed static pool. `proc_init_space()`
-in [proc.c](../../kernel/kernel/src/proc.c) claims it on demand with
-`vm_root_alloc()`, a physically-contiguous run from `kalloc_contig`:
+The root table is allocated on demand per process. `proc_init_space()`
+in [proc.c](../../kernel/kernel/src/proc.c) claims it with
+`vm_root_alloc()`:
 
-- On most arches `PAGE_DIR_SIZE == PAGE_SIZE`, so one page is the whole root.
+- On most arches `PAGE_DIR_SIZE == PAGE_SIZE`, so one page is the whole
+  root; it comes from the dedicated page-table pool
+  (`kalloc_page_table()`, §5.7) and returns there on exit.
 - ARM32's L1 table is 16KB and TTBR demands it be **aligned to its own
-  size**; `kalloc_contig` only guarantees page alignment, so the run claims
-  a few alignment-slack pages and aligns the table inside the run.
+  size**; that multi-page run still comes from `kalloc_contig`, which
+  only guarantees page alignment, so the run claims a few alignment-slack
+  pages and aligns the table inside the run.
 
 The same call allocates the space's **ASID** from a 128-slot bitmap
 (`asid_alloc()`); a fresh ASID is flushed (`flush_tlb_asid()`) so nothing

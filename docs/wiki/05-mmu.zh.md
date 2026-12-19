@@ -260,6 +260,24 @@ inline uint32_t page_ref_index(ewokos_addr_t paddr) {
 `fork()` 做写时复制时会把它加到 2（父子共享）。这个数字是
 后面"谁先写谁复制"判决的唯一依据——第 07 章会用到。
 
+### reserve 区间与专用页表池
+
+有两类调用方需要*物理连续*段：shm 段和 `dma_alloc`。它们的区间
+（RAM 顶端的 shm 区间、低位 `sys_dma` 窗口）通过
+`kalloc_reserve_range()` 注册，整页空闲链表被分区为
+**[general | shm-reserve | dma-reserve]**：通用分配先消耗 general 段，
+reserve 只作兜底（先 shm 后 dma）。这样不可移动的内核页就进不了
+压缩（第 33 章）必须能赢得窗口的那些区间。
+
+页表页还有一层额外保护：**专用池**（`kalloc_pt_pool_init()`）在启动时
+从 general 空闲链表头部切出 `max(128, pages/128)` 页，通过
+`kalloc_page_table()` / `kfree_page_table()` 供应。页表页被父级 TABLE
+描述符引用而非叶子 PTE，压缩搬不动它们（`refs == 0`）；把它们圈在固定
+区域里，就永远不会撒进压缩窗口。池页在占用位图里永久置「忙」，连续段
+扫描和压缩目的地看不到它们；每页一个归属位，释放时据此路由回池或通用
+分配器（池耗尽则回退 `kalloc_page()`）。ARM32 的页表是 1KB
+`kalloc1k` 小块，不启用池。
+
 ### kmalloc：内核堆
 
 `kmalloc` 管理 `KMALLOC_BASE` 到 `KMALLOC_END` 这一整段虚拟地址
@@ -350,14 +368,14 @@ void arch_set_proc_vm(page_dir_entry_t* vm) {
 
 ### 根页表从哪来：vm_root_alloc 与 ASID
 
-根页表不是从一块固定静态池里切出来的。[proc.c](../../kernel/kernel/src/proc.c)
-的 `proc_init_space()` 用 `vm_root_alloc()` 按需申领——一段来自
-`kalloc_contig` 的物理连续内存：
+根页表按进程按需分配。[proc.c](../../kernel/kernel/src/proc.c)
+的 `proc_init_space()` 用 `vm_root_alloc()` 申领：
 
-- 多数架构上 `PAGE_DIR_SIZE == PAGE_SIZE`，一页就是整个根表。
+- 多数架构上 `PAGE_DIR_SIZE == PAGE_SIZE`，一页就是整个根表；
+  它来自专用页表池（`kalloc_page_table()`，§5.7），退出时归还回池。
 - ARM32 的 L1 表有 16KB，且 TTBR 要求它**按自身大小对齐**；
-  `kalloc_contig` 只保证页对齐，所以这段连续内存多申领几页对齐余量，
-  再在内部把表对齐摆放。
+  这段多页连续内存仍来自 `kalloc_contig`——它只保证页对齐，所以多申领
+  几页对齐余量，再在内部把表对齐摆放。
 
 同一调用还从一个 128 槽位图（`asid_alloc()`）里给空间分配 **ASID**；
 新 ASID 会先 `flush_tlb_asid()` 一遍，免得上一任持有者的残留还在。进程

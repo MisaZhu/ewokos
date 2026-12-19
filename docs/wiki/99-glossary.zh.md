@@ -102,10 +102,12 @@
 | **QS / 静止态** | Quiescent State | 可以证明本核不再持有 RCU 保护引用的点：上下文切换、返回用户态、进入 idle。 | 33 章 |
 | **宽限期** | Grace Period | 从撤发布到所有核都上报 QS 的窗口；延迟释放要等它结束。EwokOS 用代号计数器，由 1Hz 僵尸清扫推进。 | 33 章 |
 | **call_rcu** | — | 把"一个宽限期后释放对象"的回调排队；UP 构建立即执行。 | 33 章 |
-| **加速会合** | Expedited Rendezvous | stop-machine-lite：IPI 把所有核停到停靠点（刷本地 TLB + ack），发起者才能安全改指 PTE——解锁 SMP 页压缩。 | 33 章 |
+| **加速会合** | Expedited Rendezvous | stop-machine-lite：IPI 把所有核停到停靠点（刷本地 TLB + 代号戳 ack），发起者才能安全改指 PTE——解锁 SMP 页压缩。代号戳让背靠背量子间的旧 ack 立即失效（无 ABA 竞争）。 | 33 章 |
 | **TLB shootdown** | — | 改映射后的跨核 TLB 失效。完整 `flush_tlb()` 走 IPI/SBI 远端 fence；会合内只能用 `flush_tlb_local()`，否则停靠的核让它死锁。 | 23/33 章 |
 | **klockstat** | — | 基于 `SYS_KLOCK_STATS` 的 guest 工具：BKL 拿锁/争用计数、等待/持锁总量、最长持锁及其系统调用 site、log2-µs 持锁直方图；`-r` 清零、`-w` 测窗口。 | 33 章 |
 | **压缩量子** | Compaction Quantum | 可重启压缩扫描的一个工作量计费切片（校验检查 + `page_move` 尝试）；量子之间放下 BKL 与会合，大型搬移不再全程卡死其他核。 | 33 章 |
+| **reserve 分区** | Reserve Partition | 页空闲链表分段为 [general \| shm-reserve \| dma-reserve]：通用分配先耗 general RAM，其次 shm-reserve，最后 dma-reserve，不可移动的内核页进不了压缩必须赢得窗口的区间。 | 05/33 章 |
+| **页表池** | Page-Table Pool | 启动时切出的固定物理区域（`kalloc_pt_pool_init`），所有页表页经 `kalloc_page_table`/`kfree_page_table` 供应；页表不可移动（被 TABLE 描述符引用，refs==0），圈在一处才能保住 shm/dma 压缩窗口可赢。池耗尽回退 `kalloc_page`。 | 05/07/33 章 |
 
 ## 五、IPC 与微内核
 

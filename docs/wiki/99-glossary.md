@@ -104,10 +104,12 @@
 | **QS** | Quiescent State | A point where a core provably holds no RCU-protected reference: context switch, return to user, idle entry. | Ch. 33 |
 | **grace period** | — | The window from un-publication until every core has reported a QS; deferred frees wait for it. EwokOS uses a generation counter advanced by the 1Hz zombie sweep. | Ch. 33 |
 | **call_rcu** | — | Queues a callback to free an object after one grace period; on UP builds it runs immediately. | Ch. 33 |
-| **expedited rendezvous** | — | stop-machine-lite: IPI every core to a park point (local TLB flush + ack) so the initiator can retarget PTEs safely — unlocks SMP page compaction. | Ch. 33 |
+| **expedited rendezvous** | — | stop-machine-lite: IPI every core to a park point (local TLB flush + generation-stamped ack) so the initiator can retarget PTEs safely — unlocks SMP page compaction. The generation stamp invalidates stale acks across back-to-back quanta (no ABA race). | Ch. 33 |
 | **TLB shootdown** | — | Cross-core TLB invalidation after a mapping change. The full `flush_tlb()` uses IPI/SBI remote fences; inside the rendezvous only `flush_tlb_local()` is legal, or parked cores deadlock it. | Ch. 23/33 |
 | **klockstat** | — | Guest tool over `SYS_KLOCK_STATS`: BKL acquire/contention counts, wait/hold totals, longest hold with its syscall site, log2-usec hold histogram; `-r` resets, `-w` measures a window. | Ch. 33 |
 | **compaction quantum** | — | One work-budgeted slice of the restartable compaction scan (validation checks + `page_move` attempts); the BKL and rendezvous are dropped between quanta so a large evacuation never stalls other cores for its whole duration. | Ch. 33 |
+| **reserve partition** | — | The page free list split into [general \| shm-reserve \| dma-reserve]: general allocation drains general RAM first, shm-reserve next, dma-reserve last, so unmovable kernel pages stay out of the ranges where compaction must win windows. | Ch. 05/33 |
+| **page-table pool** | — | A fixed physical region carved at boot (`kalloc_pt_pool_init`) serving all page-table pages via `kalloc_page_table`/`kfree_page_table`; tables are unmovable (referenced by TABLE descriptors, refs==0), so keeping them in one region keeps shm/dma compaction windows winnable. Falls back to `kalloc_page` when drained. | Ch. 05/07/33 |
 
 ## 5. IPC and the Microkernel
 

@@ -452,8 +452,9 @@ when any of them says "no"? Everything below lives in
 | Allocator | What it hands out | What a birth uses it for |
 |---|---|---|
 | `kmalloc` ([kmalloc.c](../../kernel/kernel/src/mm/kmalloc.c)) | small kernel objects | `proc_t`, `proc_space_t`, the ELF segment table |
-| `kalloc` ([kalloc.c](../../kernel/kernel/src/mm/kalloc.c)) | physical pages (+1KB blocks) | heap pages, stack pages, page-table pages |
-| `kalloc_contig` (same file) | physically-contiguous page runs | the root page-table run |
+| `kalloc` ([kalloc.c](../../kernel/kernel/src/mm/kalloc.c)) | physical pages (+1KB blocks) | heap pages, stack pages |
+| `kalloc_page_table` (same file) | pages from the dedicated page-table pool (Ch. 05 §5.7) | page-table pages, the single-page root table |
+| `kalloc_contig` (same file) | physically-contiguous page runs | ARM32's multi-page root run |
 | `kmalloc_vm` ([kmalloc_vm.c](../../kernel/kernel/src/mm/kmalloc_vm.c)) | page blocks mapped into **one process's** VA | thread stacks, injected-handler stacks, fork stack copies |
 
 `kmalloc` itself runs **two trunks**: a small bootstrap carve-out
@@ -483,9 +484,10 @@ fork and thread creation all pass through it:
   (parent == NULL) get the root capset; a forked child inherits its owner
   process's cnode verbatim — exec re-bases it on the uid later.
 ④ Address space:
-  - PROC: proc_init_space() → vm_root_alloc() claims the root table with
-    kalloc_contig (1 page on most arches; ARM32's 16KB L1 needs a 28KB run
-    with 4KB pages, aligned inside the run for TTBR — Ch. 05 §5.8);
+  - PROC: proc_init_space() → vm_root_alloc() claims the root table from
+    the page-table pool (kalloc_page_table, 1 page on most arches;
+    ARM32's 16KB L1 needs a 28KB kalloc_contig run with 4KB pages,
+    aligned inside the run for TTBR — Ch. 05 §5.8);
     kmalloc(proc_space_t); set_vm() shares the kernel high half;
     asid_alloc() takes a TLB tag from the 128-id bitmap (exhaustion →
     ASID 0 = full-flush switch fallback, no hard cap); flush_tlb_asid().
@@ -614,7 +616,7 @@ One table to sum up who pays for what (sizes at 4KB pages):
 | task-table pointer array | `kmalloc` at boot | `max_task_num × sizeof(proc_t*)` | never (boot-sized) |
 | `proc_t` | `kmalloc` | one struct | funeral (wait/1Hz sweep) |
 | `proc_space_t` | `kmalloc` | one struct | funeral |
-| root page-table run | `kalloc_contig` | 1 page (ARM32: 28KB) | funeral (`vm_root_free`) |
+| root page-table run | `kalloc_page_table` (ARM32: `kalloc_contig`) | 1 page (ARM32: 28KB) | funeral (`vm_root_free`) |
 | ASID | 128-id bitmap | — | funeral (`asid_free`) |
 | main user stack | `kalloc_page` ×32 | 128KB | funeral |
 | thread stack | `kmalloc_vm` | 64 pages = 256KB | thread exit; exec drops the fork copy |
@@ -660,7 +662,7 @@ on-demand philosophy as the kernel heap and the dma/shm ranges (Ch. 05).
 - fork uses copy-on-write, exec replaces the entire memory space, exit
   turns into a zombie first;
 - A birth is a ledger of on-demand allocations (§7.9): `kmalloc` for the
-  kernel structs, `kalloc_contig` for the root table, `kalloc_page` for
+  kernel structs, the page-table pool for the root table, `kalloc_page` for
   stack/heap pages, `kmalloc_vm` for thread stacks — every step NULL-checked
   and reversible, so OOM fails the fork instead of hanging the system;
 - A microkernel injects interrupt/IPC requests into target processes via

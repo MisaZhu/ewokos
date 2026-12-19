@@ -382,8 +382,9 @@ k3 有三处板级适配：
 | 分配器 | 交出什么 | 诞生时用来做什么 |
 |---|---|---|
 | `kmalloc`（[kmalloc.c](../../kernel/kernel/src/mm/kmalloc.c)） | 内核小对象 | `proc_t`、`proc_space_t`、ELF 段表 |
-| `kalloc`（[kalloc.c](../../kernel/kernel/src/mm/kalloc.c)） | 物理页（+1KB 小块） | 堆页、栈页、页表页 |
-| `kalloc_contig`（同一文件） | 物理连续的页段 | 根页表页段 |
+| `kalloc`（[kalloc.c](../../kernel/kernel/src/mm/kalloc.c)） | 物理页（+1KB 小块） | 堆页、栈页 |
+| `kalloc_page_table`（同一文件） | 专用页表池里的页（第 05 章 §5.7） | 页表页、单页根页表 |
+| `kalloc_contig`（同一文件） | 物理连续的页段 | ARM32 的多页根页段 |
 | `kmalloc_vm`（[kmalloc_vm.c](../../kernel/kernel/src/mm/kmalloc_vm.c)） | 映射进**某个进程**虚拟地址的页块 | 线程栈、注入式处理函数栈、fork 栈副本 |
 
 `kmalloc` 本身跑**两条 trunk**：一小块 bootstrap 保留区
@@ -412,9 +413,10 @@ k3 有三处板级适配：
   拿根能力集；fork 的孩子原样继承属主进程的 cnode——exec 时再按
   uid 重定基准。
 ④ 地址空间：
-  - PROC：proc_init_space() → vm_root_alloc() 用 kalloc_contig 领根
-    页表（多数架构 1 页；ARM32 的 16KB L1 在 4KB 页下要 28KB 连续段，
-    段内对齐到自身尺寸供 TTBR 用——第 05 章 5.8 节）；
+  - PROC：proc_init_space() → vm_root_alloc() 从页表池领根页表
+    （kalloc_page_table，多数架构 1 页；ARM32 的 16KB L1 在 4KB 页下要
+    28KB kalloc_contig 连续段，段内对齐到自身尺寸供 TTBR 用——第 05 章
+    5.8 节）；
     kmalloc(proc_space_t)；set_vm() 共享内核高半部；asid_alloc() 从
     128 个 id 的位图领 TLB 标签（耗尽 → ASID 0 = 全刷 TLB 的切换
     兜底路径，没有硬上限）；flush_tlb_asid()。
@@ -527,7 +529,7 @@ exec 失败返回即可；`PROC_LOAD_ELF_FATAL` 表示旧镜像已经没了，
 | 任务表指针数组 | 启动时 `kmalloc` | `max_task_num × sizeof(proc_t*)` | 不释放（启动定长） |
 | `proc_t` | `kmalloc` | 一个结构体 | 收尸（wait/1Hz 扫描） |
 | `proc_space_t` | `kmalloc` | 一个结构体 | 收尸 |
-| 根页表页段 | `kalloc_contig` | 1 页（ARM32：28KB） | 收尸（`vm_root_free`） |
+| 根页表页段 | `kalloc_page_table`（ARM32：`kalloc_contig`） | 1 页（ARM32：28KB） | 收尸（`vm_root_free`） |
 | ASID | 128-id 位图 | — | 收尸（`asid_free`） |
 | 主用户栈 | `kalloc_page` ×32 | 128KB | 收尸 |
 | 线程栈 | `kmalloc_vm` | 64 页 = 256KB | 线程退出；exec 丢掉 fork 副本 |
@@ -562,7 +564,7 @@ NULL，再把结构体经 `call_rcu()` 排队——内存至少再存活一个�
 - 上下文切换 = 保存旧 `ctx`、换页表、恢复新 `ctx`、`eret`；
 - fork 用写时复制，exec 换掉整个内存空间，exit 先变僵尸；
 - 一次诞生是一本按需分配的账（7.9 节）：内核结构体走 `kmalloc`，根页表走
-  `kalloc_contig`，栈/堆页走 `kalloc_page`，线程栈走 `kmalloc_vm`——每一步
+  页表池，栈/堆页走 `kalloc_page`，线程栈走 `kmalloc_vm`——每一步
   都查 NULL、都可回滚，OOM 只会让 fork 失败，不会挂死系统；
 - 微内核用"上下文劫持"把中断/IPC 请求注入目标进程执行；
 - 每核 SVC 栈按真实核数运行时 kmalloc：AP 先共用静态 boot 栈，切完整页表后换栈。

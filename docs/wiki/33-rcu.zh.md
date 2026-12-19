@@ -179,10 +179,11 @@ EwokOS 里的 RCU 读侧临界段就是任何解引用已发布指针的内核�
 RCU-lite 增加了一个 **stop-machine-lite** 会合
 （`rcu_expedite_begin()/end()`）：
 
-1. 发起者（持有 BKL）置位会合标志、清空 ack 数组，向其他每个活跃核发 IPI。
+1. 发起者（持有 BKL）递增会合**代号（generation）**、置位 active，向其他
+   每个活跃核发 IPI。
 2. 每个参与者到达安全停靠点——内核锁*之前*的 IRQ 入口、内核锁*之后*的
-   内核→用户返回、或 idle 入口——上报 QS、刷*本地* TLB、ack，然后自旋等待
-   会合关闭。
+   内核→用户返回、或 idle 入口——上报 QS、刷*本地* TLB、按自己看到的代号
+   ack，然后自旋等待会合关闭*或新代号开启*。
 3. 发起者**在等 ack 期间放下 BKL**。这是关键一手：正在自旋等 BKL 的核进
    trap 时关了中断，拿不到锁就收不了 IPI。让它进锁、干完活、走到返回点停靠，
    是收到它 ack 的唯一办法。在所有核 ack、重新拿锁之前，谁也不碰页面。
@@ -194,6 +195,12 @@ RCU-lite 增加了一个 **stop-machine-lite** 会合
 - **有界等待**：100ms 超时；失败即关闭会合，压缩退化为旧的「没有连续段」
   答案——绝不损坏数据。
 - **拒绝嵌套**：会合进行中再次 `rcu_expedite_begin()` 立即返回 false。
+- **代号戳 ack**：`ack[cid]` 记录的是该核 ack 的会合代号，不是裸 0/1 标志。
+  背靠背的两个压缩量子之间，一个核可能还停在上一个停靠循环里，新会合就
+  开了：旧 ack 不能被误认为对新会合的 ack，新会合也不能把该核永远困在旧
+  停靠循环里。递增代号让所有旧 ack 立即失效（`begin` 等待
+  `ack[c] == gen`）、让所有旧停靠者退出——无需清零 ack，也没有跨量子 ABA
+  竞争。修复前这个竞争表现为分块压缩下偶发的会合超时。
 - **`flush_tlb_local()` 是新的每 arch 原语**，契约严格：只刷本核，其他核
   停靠时也安全。
   - aarch64：常规 `tlbi`（硬件广播完成即可——停靠的核不需要软件应答）。
@@ -262,9 +269,13 @@ BKL 平均只持 **~2µs**——调度路径不是瓶颈。但 `dmafrag` + churn
   `mm_alloc_contig()`；在那里做量子让出会造成锁序反转——另一个核拿到
   BKL 后自旋等 `_shm_spin`，而锁的主人需要 BKL 才能干完活释放它。
   这曾被实测为活死锁（三个核等 BKL，一个持 BKL 的核自旋等 `_shm_spin`）。
-  这类调用方传 `may_yield == 0`，走单次不设界扫描（分块前的行为）；
-  `dma_alloc()` 与 `sys_alloc_phy_contig()` 只持 BKL，传 1。UP 构建始终
-  走单次扫描。
+  这类调用方传 `may_yield == 0`，走**单次有界扫描**：会合照旧停靠其他核
+  （`page_move` 只刷本地 TLB），但工作量预算封顶为
+  `COMPACT_SINGLE_SCAN_WORK`（16 × `COMPACT_SCAN_WORK`）外加 npages 次
+  搬移的余量。BKL 中途放不下，这个预算*就是*持锁时长的上界：对散落着不可移动
+  内核页的区间做无望扫描，曾一次走过 ~61K 个窗口、持锁 1.1s；上限把这类
+  扫描截断在几个量子的量级，同时仍够完成一次整窗搬空。`dma_alloc()` 与
+  `sys_alloc_phy_contig()` 只持 BKL，传 1。UP 构建始终走单次扫描。
 
 实测效果（同一平台，dmafrag + 300 轮 churn）：压缩持锁从长尾里消失——
 量子落在 4–8ms 桶里，全会话平均等待 55→44µs，churn 300/300 完成于
@@ -272,7 +283,47 @@ BKL 平均只持 **~2µs**——调度路径不是瓶颈。但 `dmafrag` + churn
 剩下的 93ms 最长持锁标记为 IRQ/other（中断路径上的批量回收，本次改动之前
 就存在）；纯 churn 对照窗口最长只有 2.7ms。
 
-## 33.8 刻意没做的事
+## 33.8 让保留区间重新可压缩
+
+分块给压缩尝试的*成本*圈了界，但没有让它在真正要紧的区间里*赢得下来*。
+连续段的申领方有两个：每个 shm 段都是从 shm 区间动态领出的连续段
+（由 `arch_relocate_dma_high()` 放在 RAM 顶端），`dma_alloc` 则从低位
+`sys_dma` 窗口领段。碎片化探针（`shmfrag`）显示 shm 区间里的压缩总是失败，
+原因是结构性的：
+
+- 页空闲链表是 LIFO，启动时按地址升序挂入，所以分配头就是 **RAM 顶端——
+  恰好是 shm 区间**。所有通用分配都先落在那里。
+- 页表页**不可移动**：它们被父级 TABLE 描述符引用，而不是叶子 PTE，
+  `page_move` 搬不走它们（`refs == 0`）。一页页表就能毒死覆盖它的每一个
+  压缩窗口。接近占满 RAM 的负载下，分配头下行穿过 shm 区间，把页表
+  插进每一个窗口——压缩永远赢不了。
+
+两层修复：
+
+1. **reserve 分区**（`kalloc_reserve_range()`）：`dma_init()` 与
+   `shm_init()` 注册各自区间，空闲链表重新分段为
+   **[general | shm-reserve | dma-reserve]**。通用分配先消耗 general 段，
+   其次 shm-reserve，最后 dma-reserve——只要还有 general RAM，不可移动的
+   通用页就进不了这两个区间。顺序很重要：只把 shm 从 general 里摘出去，
+   分配头会一路下压穿过 DMA 区间，改把*它*撒满页表（实测为 dmafrag
+   回归）。释放路径把页路由回各自分段；`_dma_res_head` 标记 dma 后缀的
+   起点。
+2. **专用页表池**（`kalloc_pt_pool_init()`）：光有分区赢不了——general
+   RAM 一旦吃紧，分配头先够到哪个 reserve，哪个就被页表撒满。页表池在
+   启动时从 general 空闲链表头部切出 `max(128, pages/128)` 页（8GB virt
+   平台上约 64MB），所有页表分配走 `kalloc_page_table()` /
+   `kfree_page_table()`：aarch64/riscv/x86 的 `map_page` 各级表、x86
+   `proc_pdpt`、单页根页表（`vm_root_alloc`，第 05 章 §5.8）。池页在占用
+   位图里永久置忙，连续段扫描和压缩目的地永远看不到它们；每页一个归属
+   位，释放时据此路由回池。池耗尽则回退 `kalloc_page()`——这对 riscv
+   是必需的：它的弱符号 `arch_set_proc_vm` 每进程重建内核半区，任何固定
+   大小的池都可能被抽干。ARM32 的页表走 1KB `kalloc1k`，不启用池。
+
+两者就位后，页表页不再进入 shm/dma 区间：那里的窗口不再被散落的不可移动
+页表毒死，空闲页和可移动用户叶子页都能搬空，区间重新可压缩（活着的
+shm/DMA 段本身依旧按设计不可移动——覆盖它们的窗口照旧跳过）。
+
+## 33.9 刻意没做的事
 
 最初的勘察还考虑过给读多写少的内核表（IRQ 处理表、capability 策略）做
 发布-订阅 + 延迟释放。检查后发现两者都是**静态数组**
@@ -281,7 +332,7 @@ BKL 平均只持 **~2µs**——调度路径不是瓶颈。但 `dmafrag` + churn
 发布-订阅应用。只要 BKL 还串行化所有写者，改造更多表没有收益；等某条实测
 热路径离开 BKL 时再重新评估。
 
-## 33.9 验证（QEMU virt，SMP 4）
+## 33.10 验证（QEMU virt，SMP 4）
 
 在 `porting.qemu`（aarch64、16K 页、`-smp 4`、hvf）上：
 
@@ -310,20 +361,33 @@ BKL 平均只持 **~2µs**——调度路径不是瓶颈。但 `dmafrag` + churn
 
   纯 churn 对照窗口（不跑 dmafrag）最长仅 2763µs，确认剩余长尾与压缩
   路径无关。
+- reserve 分区 + 页表池复测（33.8），探针修正为**每 4 块释放 3 块**：
+  libc 的 trunk 分配器只在堆以空闲为主（`free_bytes > used_bytes`）时才
+  把内部页还给内核，旧的隔块释放（恰好 50%）根本到不了物理 RAM——之前
+  那些 PASS 其实是直接空闲段领取，不是压缩。有了真实的 6MB 空洞后：
+  `shmfrag` **PASS**（4 段 64MB shm 段在 `_shm_spin` 下由压缩赢得——
+  `may_yield == 0` 有界单遍），`dmafrag` **PASS**（14–15 段 64MB），
+  两者各 960 个保留块（1920MB）逐字校验完好。背靠背三轮 dmafrag +
+  300 轮 churn：每轮 fails=0（~164s），内核日志 17 条
+  `won by compaction`，会合零超时，无 panic/fault。每轮 `klockstat`
+  最长持锁 185–384ms，标记为 `SYS_PROC_SHM_GET` / `SYS_DMA_ALLOC`——
+  正是执行压缩的连续分配系统调用本身（shm 单遍按设计就是一次有界持锁，
+  探针还要拆掉数 GB 的竞技场）；平均等待保持在 92–468µs。
 
-## 33.10 源码地图
+## 33.11 源码地图
 
 | 文件 | 角色 |
 | --- | --- |
 | [`kernel/kernel/include/kernel/rcu.h`](../../kernel/kernel/include/kernel/rcu.h) | 契约、`rcu_head_t`、acquire/release 助手、UP 空操作 |
-| [`kernel/kernel/src/rcu.c`](../../kernel/kernel/src/rcu.c) | 代号宽限期、回调队列、QS 上报、加速会合 |
+| [`kernel/kernel/src/rcu.c`](../../kernel/kernel/src/rcu.c) | 代号宽限期、回调队列、QS 上报、代号戳加速会合 |
 | [`kernel/kernel/src/proc.c`](../../kernel/kernel/src/proc.c) | 发布/查找、funeral + reaper 延迟释放、切换 QS、1Hz `rcu_advance` |
 | [`kernel/kernel/src/kevqueue.c`](../../kernel/kernel/src/kevqueue.c) | 孤儿释放 + 回调中解除 pid 预留 |
 | [`kernel/kernel/src/svc.c`](../../kernel/kernel/src/svc.c) | 每个出口的 `svc_return_to_user()` 门 + QS |
 | [`kernel/kernel/src/irq.c`](../../kernel/kernel/src/irq.c) | IRQ 入口/出口门、idle QS |
-| [`kernel/kernel/src/mm/kalloc.c`](../../kernel/kernel/src/mm/kalloc.c) | 会合量子中的压缩：可重启工作量计费扫描、BKL 让出、`may_yield` |
+| [`kernel/kernel/src/mm/kalloc.c`](../../kernel/kernel/src/mm/kalloc.c) | 会合量子中的压缩：可重启工作量计费扫描、BKL 让出、`may_yield`；reserve 分区 + 专用页表池 |
 | [`kernel/kernel/src/mm/mmu.c`](../../kernel/kernel/src/mm/mmu.c) | 会合下的 `page_move`、`flush_tlb_local`、`mm_alloc_contig` |
-| [`kernel/kernel/src/mm/shm.c`](../../kernel/kernel/src/mm/shm.c) / [`dma.c`](../../kernel/kernel/src/mm/dma.c) | `may_yield` 调用方：shm 持 `_shm_spin`（0）、DMA 只持 BKL（1） |
+| [`kernel/kernel/src/mm/shm.c`](../../kernel/kernel/src/mm/shm.c) / [`dma.c`](../../kernel/kernel/src/mm/dma.c) | `may_yield` 调用方：shm 持 `_shm_spin`（0）、DMA 只持 BKL（1）；reserve 区间注册 |
+| `kernel/platform/{aarch64,riscv,x86}/arch/common/src/mmu_arch.c` | 页表分配/释放走 `kalloc_page_table()` / `kfree_page_table()` |
 | [`kernel/kernel/src/system.c`](../../kernel/kernel/src/system.c) | 记账 BKL：计数、log2 直方图、持锁 site 标签 |
 | [`kernel/kernel/include/sysinfo.h`](../../kernel/kernel/include/sysinfo.h) | `klock_stats_t` 快照布局 |
 | [`system/basic/bin/test/klockstat.c`](../../system/basic/bin/test/klockstat.c) | guest 报告工具（`-r` 清零、`-w` 窗口） |

@@ -208,12 +208,12 @@ a retargeted page. The old code simply refused on SMP
 RCU-lite adds a **stop-machine-lite** rendezvous
 (`rcu_expedite_begin()/end()`):
 
-1. The initiator (holding the BKL) flags the rendezvous, clears the ack
-   array, and IPIs every other active core.
+1. The initiator (holding the BKL) bumps the rendezvous **generation**,
+   flags it active, and IPIs every other active core.
 2. Each participant reaches a safe park point — IRQ entry *before* the
    kernel lock, kernel→user return *after* it, or idle entry — reports a
-   QS, flushes its **local** TLB, acks, and spins until the rendezvous
-   closes.
+   QS, flushes its **local** TLB, acks with the generation it observed,
+   and spins until the rendezvous closes *or a new generation opens*.
 3. The initiator **drops the BKL while waiting for acks**. This is the
    key trick: a core spinning on the BKL entered its trap with interrupts
    disabled and cannot take the IPI until it acquires the lock. Letting it
@@ -230,6 +230,15 @@ Safety valves:
   compaction degrades to the old "no free run" answer — never corruption.
 - **Nested attempts refused**: a second `rcu_expedite_begin()` while one
   is in flight returns false immediately.
+- **Generation-stamped acks**: `ack[cid]` carries the generation a core
+  acked, not a bare 0/1 flag. Between two back-to-back compaction quanta
+  a core can still be inside the previous park loop when the next
+  rendezvous opens: a stale ack must not be mistaken for an ack of the
+  new one, and the new rendezvous must not strand the core in the old
+  park loop. Bumping the generation invalidates every stale ack (`begin`
+  waits for `ack[c] == gen`) and releases every old parker — no ack
+  zeroing, no cross-quantum ABA race. Before this fix the race showed up
+  as spurious rendezvous timeouts under chunked compaction.
 - **`flush_tlb_local()` is a new per-arch primitive** with a strict
   contract: local-core invalidate only, safe while other cores are parked.
   - aarch64: the usual `tlbi` (hardware-broadcast completion is fine —
@@ -312,8 +321,15 @@ The scan is now **restartable and work-budgeted**
   `_shm_spin` while its owner needs the BKL to finish and release it.
   This was observed as a live deadlock (three cores in BKL wait, one
   holding the BKL spinning on `_shm_spin`). Such callers pass
-  `may_yield == 0` and get one unbounded pass (the pre-chunking
-  behavior); `dma_alloc()` and `sys_alloc_phy_contig()` hold only the BKL
+  `may_yield == 0` and get a **single bounded pass**: the rendezvous
+  still parks the other cores (`page_move` only flushes the local TLB),
+  but the work budget is capped at `COMPACT_SINGLE_SCAN_WORK`
+  (16 × `COMPACT_SCAN_WORK`) plus room for npages moves. Since the BKL
+  cannot be dropped, that budget *is* the hold-time bound: a hopeless
+  scan of a range littered with unmovable kernel pages once walked
+  ~61K windows under one 1.1 s hold; the cap ends such walks at a few
+  quanta's worth while still letting one full-window evacuation complete.
+  `dma_alloc()` and `sys_alloc_phy_contig()` hold only the BKL
   and pass 1. UP builds always run the single pass.
 
 Measured effect (same rig, dmafrag + 300 churn rounds): the compaction
@@ -324,7 +340,57 @@ intact. The remaining 93 ms max hold is tagged IRQ/other (batched
 reclamation on the interrupt path, present before this change); a
 churn-only window maxes at 2.7 ms.
 
-## 33.8 What was deliberately NOT done
+## 33.8 Keeping the reserve ranges compactable
+
+Chunking bounded the *cost* of a compaction attempt; it did not make
+attempts *winnable* in the ranges that matter. Two contiguous-run
+claimers exist: every shm segment is a contiguous run from the shm range
+(placed at the top of RAM by `arch_relocate_dma_high()`), and `dma_alloc`
+claims from the low `sys_dma` window. A fragmentation probe (`shmfrag`)
+showed shm compaction always failing there, and the reason is structural:
+
+- The page free list is LIFO and boot appends pages ascending, so the
+  allocation head is the **top of RAM — exactly the shm range**. Every
+  general allocation lands there first.
+- Page-table pages are **unmovable**: they are referenced through parent
+  TABLE descriptors, not leaf PTEs, so `page_move` cannot evacuate them
+  (`refs == 0`). One table page poisons every compaction window covering
+  it. Under a near-full-RAM load the head descends through the shm range
+  and interleaves tables into every window — compaction can never win.
+
+Two fixes, layered:
+
+1. **Reserve partition** (`kalloc_reserve_range()`): `dma_init()` and
+   `shm_init()` register their ranges and the free list is re-segregated
+   into **[general | shm-reserve | dma-reserve]**. General allocation
+   consumes the general segment first, shm-reserve next, dma-reserve
+   last, so unmovable general pages stay out of both ranges while any
+   general RAM remains. The order matters: removing only shm from
+   general would push the head down through the DMA range and litter
+   *it* instead (observed as a dmafrag regression). Free paths route
+   pages back to their own segment; `_dma_res_head` marks the dma suffix.
+2. **Dedicated page-table pool** (`kalloc_pt_pool_init()`): the partition
+   alone cannot win — once general RAM runs low, whichever reserve the
+   head reaches first gets littered with tables. The pool carves
+   `max(128, pages/128)` pages out of the general free-list head at boot
+   (≈64 MB on the 8 GB virt rig) and serves page-table allocations via
+   `kalloc_page_table()` / `kfree_page_table()`: `map_page`'s table
+   levels on aarch64/riscv/x86, x86 `proc_pdpt`, and single-page root
+   tables (`vm_root_alloc`, Ch. 05 §5.8). Pool pages stay permanently
+   busy in the occupancy bitmap, so contiguous scans and compaction
+   destinations never see them; a per-page ownership bitmap routes
+   frees back to the pool. Exhaustion falls back to `kalloc_page()` —
+   essential on riscv, whose weak `arch_set_proc_vm` rebuilds the kernel
+   half per process and can drain any fixed pool. ARM32 keeps its 1 KB
+   `kalloc1k` tables and skips the pool.
+
+With both in place, table pages never enter the shm/dma ranges: windows
+there are no longer poisoned by scattered unmovable tables, so free
+pages and movable user leaves can be evacuated and the ranges are
+compactable again (live shm/DMA runs themselves stay unmovable by
+design — a window covering one is still skipped).
+
+## 33.9 What was deliberately NOT done
 
 The original survey also considered publish-subscribe + deferred free for
 read-mostly kernel tables (IRQ handler table, capability policy). Inspection
@@ -335,7 +401,7 @@ in 33.4 is the real publish-subscribe application. While the BKL serializes
 all writers, converting more tables buys nothing; revisit only when a
 measured hot path leaves the BKL.
 
-## 33.9 Verification (QEMU virt, SMP 4)
+## 33.10 Verification (QEMU virt, SMP 4)
 
 On `porting.qemu` (aarch64, 16K pages, `-smp 4`, hvf):
 
@@ -369,20 +435,37 @@ On `porting.qemu` (aarch64, 16K pages, `-smp 4`, hvf):
 
   A churn-only control window (no dmafrag) maxes at 2763 µs, confirming
   the remaining tail is unrelated to the compaction path.
+- Reserve-partition + page-table-pool rerun (33.8), with the probes
+  corrected to free **3 of 4** arena chunks: libc's trunk allocator only
+  releases interior pages to the kernel when the heap is predominantly
+  free (`free_bytes > used_bytes`), so the old every-other-chunk pattern
+  (exactly 50%) never reached physical RAM — those earlier passes had
+  been direct free-run claims, not compaction. With real 6 MB holes:
+  `shmfrag` **PASS** (4 × 64 MB shm segments won by compaction under
+  `_shm_spin` — the `may_yield == 0` bounded pass), `dmafrag` **PASS**
+  (14–15 × 64 MB runs), and the 960 kept chunks (1920 MB) verified
+  intact in both. Three back-to-back rounds of dmafrag + 300 churn
+  rounds: fails=0 every round (~164 s), 17 `won by compaction` kernel
+  log lines, zero rendezvous timeouts, no panic/fault. Per-round
+  `klockstat` longest holds of 185–384 ms are tagged `SYS_PROC_SHM_GET`
+  / `SYS_DMA_ALLOC` — the contiguous-allocation syscalls themselves
+  (the shm single pass is one bounded hold by design, and the probe
+  tears down a multi-GB arena); average wait stayed at 92–468 µs.
 
-## 33.10 Source map
+## 33.11 Source map
 
 | file | role |
 | --- | --- |
 | [`kernel/kernel/include/kernel/rcu.h`](../../kernel/kernel/include/kernel/rcu.h) | contract, `rcu_head_t`, acquire/release helpers, UP no-ops |
-| [`kernel/kernel/src/rcu.c`](../../kernel/kernel/src/rcu.c) | generation GP, callback queue, QS report, expedited rendezvous |
+| [`kernel/kernel/src/rcu.c`](../../kernel/kernel/src/rcu.c) | generation GP, callback queue, QS report, generation-stamped expedited rendezvous |
 | [`kernel/kernel/src/proc.c`](../../kernel/kernel/src/proc.c) | publication/lookup, funeral + reaper deferred frees, QS at switch, 1 Hz `rcu_advance` |
 | [`kernel/kernel/src/kevqueue.c`](../../kernel/kernel/src/kevqueue.c) | orphan free + pid reservation release via callback |
 | [`kernel/kernel/src/svc.c`](../../kernel/kernel/src/svc.c) | `svc_return_to_user()` gate + QS at every exit |
 | [`kernel/kernel/src/irq.c`](../../kernel/kernel/src/irq.c) | IRQ-entry/exit gates, idle QS |
-| [`kernel/kernel/src/mm/kalloc.c`](../../kernel/kernel/src/mm/kalloc.c) | compaction in rendezvous quanta: restartable work-budgeted scan, BKL yield, `may_yield` |
+| [`kernel/kernel/src/mm/kalloc.c`](../../kernel/kernel/src/mm/kalloc.c) | compaction in rendezvous quanta: restartable work-budgeted scan, BKL yield, `may_yield`; reserve partition + dedicated page-table pool |
 | [`kernel/kernel/src/mm/mmu.c`](../../kernel/kernel/src/mm/mmu.c) | `page_move` under the rendezvous, `flush_tlb_local`, `mm_alloc_contig` |
-| [`kernel/kernel/src/mm/shm.c`](../../kernel/kernel/src/mm/shm.c) / [`dma.c`](../../kernel/kernel/src/mm/dma.c) | `may_yield` callers: shm under `_shm_spin` (0), DMA BKL-only (1) |
+| [`kernel/kernel/src/mm/shm.c`](../../kernel/kernel/src/mm/shm.c) / [`dma.c`](../../kernel/kernel/src/mm/dma.c) | `may_yield` callers: shm under `_shm_spin` (0), DMA BKL-only (1); reserve-range registration |
+| `kernel/platform/{aarch64,riscv,x86}/arch/common/src/mmu_arch.c` | table alloc/free routed through `kalloc_page_table()` / `kfree_page_table()` |
 | [`kernel/kernel/src/system.c`](../../kernel/kernel/src/system.c) | instrumented BKL: counters, log2 histogram, hold-site tags |
 | [`kernel/kernel/include/sysinfo.h`](../../kernel/kernel/include/sysinfo.h) | `klock_stats_t` snapshot layout |
 | [`system/basic/bin/test/klockstat.c`](../../system/basic/bin/test/klockstat.c) | guest report tool (`-r` reset, `-w` window) |
