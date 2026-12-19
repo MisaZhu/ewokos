@@ -56,6 +56,34 @@ int32_t sd_write(uint32_t block, const void* buf, uint32_t buf_size);
 > into its own memory via `SYS_MEM_MAP_NOCACHE` and implements a userland driver.
 > Two codebases serving two different stages.
 
+### 10.2.1 Sector caching: three layers, all write-through
+
+Card commands are slow, and ext2/ext3 re-read the same metadata (superblock,
+group descriptors, bitmaps, inode tables) constantly, so every stage keeps a
+read cache. All of them are **write-through**: a write goes to the card
+first; on success the cached copy is refreshed, on failure the covered range
+is invalidated so stale bytes are never served. Caches never defer writes.
+
+1. **Kernel boot window** — [bsp/sd.c](../../hardwares/raspix/kernel/bsp/sd.c)
+   keeps one small contiguous window (8 sectors for random reads, growing to
+   32 once reads turn sequential). Read-only; it only serves early boot.
+2. **BSP page cache** — each machine's
+   [bsp_sd.c](../../hardwares/raspix/system/libs/bsp/src/bsp_sd.c) keeps a
+   three-level radix cache of 4KB pages (8 sectors), filled by batched CMD18
+   bursts. Large sequential reads bypass the cache straight into the caller's
+   buffer so bulk data cannot evict hot metadata. Machines with this cache
+   disable the generic one below.
+3. **Generic libsd sector buffer** —
+   [sd.c](../../system/basic/libs/sd/src/sd.c) provides a fallback cache for
+   ports without a BSP cache (x86, k3, rk3128, qemu.riscv, orin SD). It is
+   page-granular too: one 4KB allocation covers 8 sectors with a per-sector
+   valid mask (a fill never reads beyond the caller's request), runs of 32+
+   uncached sectors stream past the cache on both reads and writes (a
+   bypassed write still invalidates any resident copies of its range), and
+   eviction ages individual pages, freeing the cold ones down to half the
+   budget instead of wiping whole 512KB blocks. All IO is serialized by one
+   mutex because sdfsd serves concurrent IPC workers.
+
 ## 10.3 ext2: How Files Are Organized on Top of Sectors
 
 Bare sectors only have numbers (0, 1, 2, ...); the concept of a "file"

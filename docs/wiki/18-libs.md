@@ -24,7 +24,7 @@ Low-level libraries dealing with hardware, filesystems, and data formats
 
 | Library | Link name | Headers | Purpose |
 |----|--------|--------|------|
-| [sd](../../system/basic/libs/sd/) | `-lsd` | `sd/sd.h`, `sd/gpt.h`, `sd/partition.h` | SD card / block device read-write, GPT and MBR partition-table parsing (Ch. 10) |
+| [sd](../../system/basic/libs/sd/) | `-lsd` | `sd/sd.h`, `sd/gpt.h`, `sd/partition.h` | SD card / block device read-write with a write-through page-granular sector cache (streaming bypass, per-page eviction; Ch. 10), GPT and MBR partition-table parsing |
 | [ext2](../../system/basic/libs/ext2/) | `-lext2` | `ext2/ext2fs.h`, `ext2/ext2head.h` | ext2 filesystem read-write (the rootfs is ext2) |
 | [ext3](../../system/basic/libs/ext3/) | `-lext3` | `ext3/...` | the ext3 filesystem (ext2 with journaling) |
 | [fat32](../../system/basic/libs/fat32/) | `-lfat32` | `fat32/fat32fs.h`, `fat32/fat32head.h` | the FAT32 filesystem (USB sticks, SD card FAT partitions) |

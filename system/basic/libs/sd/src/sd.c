@@ -14,19 +14,37 @@ extern "C" {
 #define EXT2_DEFAULT_BLOCK_SIZE EXT2_MIN_BLOCK_SIZE
 #define BUF_BLOCK_SIZE 1024
 
+/* Page-granular sector cache: one 4KB allocation covers 8 sectors, with
+ * a per-sector valid mask so a fill never reads beyond the caller's
+ * request (no speculative readahead). Aging/eviction works per page,
+ * not per 1024-slot block, so one hot sector no longer pins 512KB. */
+#define SD_BUF_PAGE_SECTORS 8U
+#define SD_BUF_PAGE_SIZE (SD_BUF_PAGE_SECTORS * SECTOR_SIZE)
+/* Uncached runs at least this large stream straight to/from the caller
+ * buffer without populating the cache, so bulk data IO cannot evict
+ * hot filesystem metadata (same discipline as the bsp page caches). */
+#define SD_BUF_STREAM_SECTORS 32U
+
 static partition_t _partition;
 static uint32_t _ext2_block_size = EXT2_DEFAULT_BLOCK_SIZE;
 
 typedef struct {
-    ewokos_addr_t* data;
+    uint8_t* data; /* SD_BUF_PAGE_SIZE, NULL until first touch */
+    uint8_t valid; /* bit i: sector i of the page holds device truth */
     uint32_t counter; //for mark free priority
+} sector_buf_page_t;
+
+typedef struct {
+    sector_buf_page_t* pages; /* BUF_BLOCK_SIZE page slots, lazy */
 } sector_buf_block_t;
 
 typedef struct {
     sector_buf_block_t* sector_buf;
     uint32_t max_sector_index;
+    uint32_t max_page_index;
     uint32_t sector_buffered;
-    uint32_t max_buffer_num;
+    uint32_t pages_buffered;
+    uint32_t max_buffer_pages;
     uint32_t last_counter;
     uint32_t last_counter_check;
     int enabled;
@@ -49,11 +67,11 @@ static inline void sd_io_unlock(void) {
     pthread_mutex_unlock(&_sd_io_lock);
 }
 
-static sector_buf_block_t* sector_buf_new(uint32_t num) {
-    if(num == 0)
+static sector_buf_block_t* sector_buf_new(uint32_t page_num) {
+    if(page_num == 0)
         return NULL;
-    uint32_t block_num = num / BUF_BLOCK_SIZE;
-    if((num % BUF_BLOCK_SIZE) != 0)
+    uint32_t block_num = page_num / BUF_BLOCK_SIZE;
+    if((page_num % BUF_BLOCK_SIZE) != 0)
         block_num++;
     sector_buf_block_t* ret = (sector_buf_block_t*)malloc(sizeof(sector_buf_block_t)*block_num);
     if(ret == NULL)
@@ -62,97 +80,138 @@ static sector_buf_block_t* sector_buf_new(uint32_t num) {
     return ret;
 }
 
+static void sector_buf_block_free(sector_buf_block_t* buf_block) {
+    if(buf_block->pages == NULL)
+        return;
+    for(uint32_t i = 0; i < BUF_BLOCK_SIZE; i++) {
+        if(buf_block->pages[i].data != NULL) {
+            free(buf_block->pages[i].data);
+            if(_sd_buffer.sector_buffered >= SD_BUF_PAGE_SECTORS)
+                _sd_buffer.sector_buffered -= SD_BUF_PAGE_SECTORS;
+            else
+                _sd_buffer.sector_buffered = 0;
+            if(_sd_buffer.pages_buffered > 0)
+                _sd_buffer.pages_buffered--;
+        }
+    }
+    free(buf_block->pages);
+    buf_block->pages = NULL;
+}
+
 static void sector_buf_free(sector_buf_block_t* buffer) {
     if(buffer == NULL)
         return;
-    uint32_t block_num = _sd_buffer.max_sector_index / BUF_BLOCK_SIZE;
-    if((_sd_buffer.max_sector_index % BUF_BLOCK_SIZE) != 0)
+    uint32_t block_num = _sd_buffer.max_page_index / BUF_BLOCK_SIZE;
+    if((_sd_buffer.max_page_index % BUF_BLOCK_SIZE) != 0)
         block_num++;
     while(block_num > 0) {
-        if(buffer[block_num-1].data != NULL) {
-            for(uint32_t i=0; i<BUF_BLOCK_SIZE; i++) {
-                if(buffer[block_num-1].data[i] != 0)
-                    free((void*)buffer[block_num-1].data[i]);
-            }
-            free((void*)buffer[block_num-1].data);
-        }
+        sector_buf_block_free(&buffer[block_num-1]);
         block_num--;
     }
     free(buffer);
 }
 
+/* Per-page aging eviction: free pages whose last touch falls in the
+ * older half of the access history, stopping once occupancy drops to
+ * half the budget so one overflow cannot wipe the whole cache. Hot
+ * metadata pages are touched on every fs operation and survive; cold
+ * streaming leftovers go first. */
 static inline void free_buffer_block_by_priority() {
     if((_sd_buffer.last_counter_check + 2) > _sd_buffer.last_counter)
         return;
-    uint32_t counter_check = (_sd_buffer.last_counter - _sd_buffer.last_counter_check) / 2; //free half of buffer	
+    uint32_t counter_check = (_sd_buffer.last_counter - _sd_buffer.last_counter_check) / 2;
+    uint32_t target = _sd_buffer.max_buffer_pages / 2;
 
-    uint32_t block_num = _sd_buffer.max_sector_index / BUF_BLOCK_SIZE;
-    while(block_num > 0) {
+    uint32_t block_num = _sd_buffer.max_page_index / BUF_BLOCK_SIZE;
+    if((_sd_buffer.max_page_index % BUF_BLOCK_SIZE) != 0)
+        block_num++;
+    while(block_num > 0 && _sd_buffer.pages_buffered > target) {
         sector_buf_block_t* buf_block = &_sd_buffer.sector_buf[block_num-1];
-        if(buf_block->data != NULL && 
-                buf_block->counter < counter_check) {
-            for(uint32_t i=0; i<BUF_BLOCK_SIZE; i++) {
-                if(buf_block->data[i] != 0) {
-                    free((void*)buf_block->data[i]);
-                    buf_block->data[i] = 0;
-                    if(_sd_buffer.sector_buffered > 0)
-                        _sd_buffer.sector_buffered--;
+        if(buf_block->pages != NULL) {
+            for(uint32_t i = 0; i < BUF_BLOCK_SIZE; i++) {
+                sector_buf_page_t* page = &buf_block->pages[i];
+                if(page->data != NULL && page->counter < counter_check) {
+                    free(page->data);
+                    page->data = NULL;
+                    page->valid = 0;
+                    if(_sd_buffer.sector_buffered >= SD_BUF_PAGE_SECTORS)
+                        _sd_buffer.sector_buffered -= SD_BUF_PAGE_SECTORS;
+                    else
+                        _sd_buffer.sector_buffered = 0;
+                    if(_sd_buffer.pages_buffered > 0)
+                        _sd_buffer.pages_buffered--;
+                    if(_sd_buffer.pages_buffered <= target)
+                        break;
                 }
             }
-            free((void*)buf_block->data);
-            buf_block->data = 0;
         }
         block_num--;
     }
     _sd_buffer.last_counter_check = counter_check;
 }
 
-static inline void sector_buf_set(uint32_t index, const void* data) {
+static inline sector_buf_page_t* sector_buf_page(uint32_t index, int create) {
     index -= _partition.start_sector;
-    if(_sd_buffer.sector_buf == NULL || _sd_buffer.max_sector_index == 0 || index >= _sd_buffer.max_sector_index)
+    if(_sd_buffer.sector_buf == NULL || _sd_buffer.max_page_index == 0)
+        return NULL;
+    uint32_t page_index = index / SD_BUF_PAGE_SECTORS;
+    if(page_index >= _sd_buffer.max_page_index)
+        return NULL;
+
+    uint32_t block_index = page_index / BUF_BLOCK_SIZE;
+    uint32_t slot = page_index % BUF_BLOCK_SIZE;
+    sector_buf_block_t* buf_block = &_sd_buffer.sector_buf[block_index];
+    if(buf_block->pages == NULL) {
+        if(!create)
+            return NULL;
+        buf_block->pages = (sector_buf_page_t*)malloc(sizeof(sector_buf_page_t)*BUF_BLOCK_SIZE);
+        if(buf_block->pages == NULL)
+            return NULL;
+        memset(buf_block->pages, 0, sizeof(sector_buf_page_t)*BUF_BLOCK_SIZE);
+    }
+    return &buf_block->pages[slot];
+}
+
+static inline void sector_buf_set(uint32_t index, const void* data) {
+    if(_sd_buffer.max_buffer_pages == 0)
         return;
-
-    if(_sd_buffer.sector_buffered >= _sd_buffer.max_buffer_num) { //overflowed, clear all buffer 
+    if(_sd_buffer.pages_buffered >= _sd_buffer.max_buffer_pages) { //overflowed, evict cold pages
         free_buffer_block_by_priority();
-        if(_sd_buffer.sector_buf == NULL)
-            return;
     }
 
-    uint32_t block_index = index / BUF_BLOCK_SIZE;
-    index = index % BUF_BLOCK_SIZE;
-    if(_sd_buffer.sector_buf[block_index].data == NULL) {
-        uint32_t sz = sizeof(ewokos_addr_t) * BUF_BLOCK_SIZE;
-        _sd_buffer.sector_buf[block_index].data = (ewokos_addr_t*)malloc(sz);
-        if(_sd_buffer.sector_buf[block_index].data == NULL)
-            return;
-        memset(_sd_buffer.sector_buf[block_index].data, 0, sz);
-    }
-
-    if(_sd_buffer.sector_buf[block_index].data[index] == 0) {
-        _sd_buffer.sector_buf[block_index].data[index] = (ewokos_addr_t)malloc(SECTOR_SIZE);
-        if(_sd_buffer.sector_buf[block_index].data[index] == 0)
+    sector_buf_page_t* page = sector_buf_page(index, 1);
+    if(page == NULL)
+        return;
+    if(page->data == NULL) {
+        page->data = (uint8_t*)malloc(SD_BUF_PAGE_SIZE);
+        if(page->data == NULL)
             return; //OOM: skip caching instead of memcpy into a NULL slot
-        _sd_buffer.sector_buffered++; //count populated slots, not set calls
+        page->valid = 0;
+        _sd_buffer.pages_buffered++;
     }
 
-    memcpy((void*)_sd_buffer.sector_buf[block_index].data[index], data, SECTOR_SIZE);
+    uint32_t off = (index - _partition.start_sector) % SD_BUF_PAGE_SECTORS;
+    memcpy(page->data + off * SECTOR_SIZE, data, SECTOR_SIZE);
+    if(!(page->valid & (1U << off))) {
+        page->valid |= (uint8_t)(1U << off);
+        _sd_buffer.sector_buffered++; //count populated sectors, not set calls
+    }
     _sd_buffer.last_counter++;
-    _sd_buffer.sector_buf[block_index].counter = _sd_buffer.last_counter;
+    page->counter = _sd_buffer.last_counter;
 }
 
 static inline void* sector_buf_get(uint32_t index) {
-    index -= _partition.start_sector;
-    if(_sd_buffer.sector_buf == NULL || _sd_buffer.sector_buffered == 0 || index >= _sd_buffer.max_sector_index) {
+    if(_sd_buffer.sector_buffered == 0)
         return NULL;
-    }
-
-    uint32_t block_index = index / BUF_BLOCK_SIZE;
-    index = index % BUF_BLOCK_SIZE;
-    if(_sd_buffer.sector_buf[block_index].data == NULL)
+    sector_buf_page_t* page = sector_buf_page(index, 0);
+    if(page == NULL || page->data == NULL)
+        return NULL;
+    uint32_t off = (index - _partition.start_sector) % SD_BUF_PAGE_SECTORS;
+    if(!(page->valid & (1U << off)))
         return NULL;
     _sd_buffer.last_counter++;
-    _sd_buffer.sector_buf[block_index].counter = _sd_buffer.last_counter;
-    return (void*)_sd_buffer.sector_buf[block_index].data[index];
+    page->counter = _sd_buffer.last_counter;
+    return page->data + off * SECTOR_SIZE;
 }
 
 /* Drop any cached sectors covering [sector, sector+count). A failed card
@@ -161,19 +220,18 @@ static inline void* sector_buf_get(uint32_t index) {
  * device on the next read instead of serving stale data (same discipline
  * as the bsp-level write cache's invalidate-on-failure). */
 static inline void sector_buf_invalidate(uint32_t sector, uint32_t count) {
-    if(_sd_buffer.sector_buf == NULL || _sd_buffer.max_sector_index == 0)
+    if(_sd_buffer.sector_buf == NULL || _sd_buffer.max_page_index == 0)
         return;
     for(uint32_t i = 0; i < count; i++) {
         uint32_t index = (sector + i) - _partition.start_sector;
         if(index >= _sd_buffer.max_sector_index)
             continue;
-        uint32_t block_index = index / BUF_BLOCK_SIZE;
-        uint32_t slot = index % BUF_BLOCK_SIZE;
-        if(_sd_buffer.sector_buf[block_index].data == NULL)
+        sector_buf_page_t* page = sector_buf_page(sector + i, 0);
+        if(page == NULL || page->data == NULL)
             continue;
-        if(_sd_buffer.sector_buf[block_index].data[slot] != 0) {
-            free((void*)_sd_buffer.sector_buf[block_index].data[slot]);
-            _sd_buffer.sector_buf[block_index].data[slot] = 0;
+        uint32_t off = index % SD_BUF_PAGE_SECTORS;
+        if(page->valid & (1U << off)) {
+            page->valid &= (uint8_t)~(1U << off);
             if(_sd_buffer.sector_buffered > 0)
                 _sd_buffer.sector_buffered--;
         }
@@ -266,7 +324,9 @@ int32_t sd_read_sectors(int32_t sector, void* buf, uint32_t count) {
             goto out;
         }
 
-        if(_sd_buffer.enabled) {
+        /* Streaming bypass: bulk runs land in the caller buffer only,
+         * keeping hot metadata pages resident (bsp-cache discipline). */
+        if(_sd_buffer.enabled && uncached < SD_BUF_STREAM_SECTORS) {
             for(uint32_t i = 0; i < uncached; i++)
                 sector_buf_set(sector + (int32_t)i, p + (i * SECTOR_SIZE));
         }
@@ -303,6 +363,7 @@ int32_t sd_write_sector(int32_t sector, const void* buf) {
 int32_t sd_write_sectors(int32_t sector, const void* buf, uint32_t count) {
     const char* p = (const char*)buf;
     int32_t ret = 0;
+    uint32_t total = count;
 
     if(count == 0)
         return 0;
@@ -311,8 +372,16 @@ int32_t sd_write_sectors(int32_t sector, const void* buf, uint32_t count) {
     if(sd_write_sectors_arch != NULL) {
         if(sd_write_sectors_arch(sector, buf, count) == 0) {
             if(_sd_buffer.enabled) {
-                for(uint32_t i = 0; i < count; i++)
-                    sector_buf_set(sector + (int32_t)i, p + (i * SECTOR_SIZE));
+                if(count < SD_BUF_STREAM_SECTORS) {
+                    for(uint32_t i = 0; i < count; i++)
+                        sector_buf_set(sector + (int32_t)i, p + (i * SECTOR_SIZE));
+                }
+                else {
+                    /* streaming bypass: do not populate, but the device
+                     * now holds new truth, so any resident cached sectors
+                     * in the range must be dropped, never served stale */
+                    sector_buf_invalidate((uint32_t)sector, count);
+                }
             }
             ret = (int32_t)(count * SECTOR_SIZE);
         }
@@ -332,12 +401,15 @@ int32_t sd_write_sectors(int32_t sector, const void* buf, uint32_t count) {
             sd_io_unlock();
             return 0;
         }
-        if(_sd_buffer.enabled)
+        if(_sd_buffer.enabled && total < SD_BUF_STREAM_SECTORS)
             sector_buf_set(sector, p);
         sector++;
         count--;
         p += SECTOR_SIZE;
     }
+    /* bypassed bulk write: drop any resident cached sectors in the range */
+    if(_sd_buffer.enabled && total >= SD_BUF_STREAM_SECTORS)
+        sector_buf_invalidate((uint32_t)(sector - (int32_t)total), total);
     ret = (int32_t)(p - (const char*)buf);
     sd_io_unlock();
     return ret;
@@ -422,22 +494,27 @@ int32_t sd_set_max_sector_index(uint32_t max_index) {
         _sd_buffer.sector_buf = NULL;
     }
     _sd_buffer.max_sector_index = max_index;
+    _sd_buffer.max_page_index = (max_index + SD_BUF_PAGE_SECTORS - 1) / SD_BUF_PAGE_SECTORS;
     _sd_buffer.sector_buffered = 0;
+    _sd_buffer.pages_buffered = 0;
     _sd_buffer.last_counter = 0;
     _sd_buffer.last_counter_check = 0;
     if(_sd_buffer.enabled)
-        _sd_buffer.sector_buf = sector_buf_new(max_index);
+        _sd_buffer.sector_buf = sector_buf_new(_sd_buffer.max_page_index);
     return 0;
 }
 
 void sd_set_buffer_size(uint32_t size) {
     if(!_sd_buffer.enabled || _sd_buffer.max_sector_index == 0) {
-        _sd_buffer.max_buffer_num = 0;
+        _sd_buffer.max_buffer_pages = 0;
         return;
     }
-    _sd_buffer.max_buffer_num = size / SECTOR_SIZE;
-    if(_sd_buffer.max_buffer_num > _sd_buffer.max_sector_index)
-        _sd_buffer.max_buffer_num = _sd_buffer.max_sector_index;
+    uint32_t max_sectors = size / SECTOR_SIZE;
+    if(max_sectors > _sd_buffer.max_sector_index)
+        max_sectors = _sd_buffer.max_sector_index;
+    _sd_buffer.max_buffer_pages = (max_sectors + SD_BUF_PAGE_SECTORS - 1) / SD_BUF_PAGE_SECTORS;
+    if(_sd_buffer.max_buffer_pages > _sd_buffer.max_page_index)
+        _sd_buffer.max_buffer_pages = _sd_buffer.max_page_index;
 }
 
 void sd_enable_sector_buffer(int enabled) {
@@ -446,8 +523,10 @@ void sd_enable_sector_buffer(int enabled) {
         _sd_buffer.sector_buf = NULL;
     }
     _sd_buffer.max_sector_index = 0;
+    _sd_buffer.max_page_index = 0;
     _sd_buffer.sector_buffered = 0;
-    _sd_buffer.max_buffer_num = 0;
+    _sd_buffer.pages_buffered = 0;
+    _sd_buffer.max_buffer_pages = 0;
     _sd_buffer.last_counter = 0;
     _sd_buffer.last_counter_check = 0;
     _sd_buffer.enabled = enabled != 0;
@@ -457,6 +536,9 @@ int32_t sd_quit(void) {
     sector_buf_free(_sd_buffer.sector_buf);
     _sd_buffer.sector_buf = NULL;
     _sd_buffer.max_sector_index = 0;
+    _sd_buffer.max_page_index = 0;
+    _sd_buffer.sector_buffered = 0;
+    _sd_buffer.pages_buffered = 0;
     return 0;
 }
 

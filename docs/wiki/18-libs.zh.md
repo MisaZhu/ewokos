@@ -19,7 +19,7 @@
 
 | 库 | 链接名 | 头文件 | 用途 |
 |----|--------|--------|------|
-| [sd](../../system/basic/libs/sd/) | `-lsd` | `sd/sd.h`、`sd/gpt.h`、`sd/partition.h` | SD 卡/块设备读写、GPT 与 MBR 分区表解析（第 10 章） |
+| [sd](../../system/basic/libs/sd/) | `-lsd` | `sd/sd.h`、`sd/gpt.h`、`sd/partition.h` | SD 卡/块设备读写，带写穿透的页粒度扇区缓存（流式旁路、逐页淘汰；第 10 章）、GPT 与 MBR 分区表解析 |
 | [ext2](../../system/basic/libs/ext2/) | `-lext2` | `ext2/ext2fs.h`、`ext2/ext2head.h` | ext2 文件系统读写（rootfs 就是 ext2） |
 | [ext3](../../system/basic/libs/ext3/) | `-lext3` | `ext3/...` | ext3 文件系统（ext2 的日志增强版） |
 | [fat32](../../system/basic/libs/fat32/) | `-lfat32` | `fat32/fat32fs.h`、`fat32/fat32head.h` | FAT32 文件系统（U 盘、SD 卡 FAT 分区） |
