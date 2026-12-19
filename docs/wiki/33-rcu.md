@@ -361,8 +361,11 @@ showed shm compaction always failing there, and the reason is structural:
 Two fixes, layered:
 
 1. **Reserve partition** (`kalloc_reserve_range()`): `dma_init()` and
-   `shm_init()` register their ranges and the free list is re-segregated
-   into **[general | shm-reserve | dma-reserve]**. General allocation
+   `shm_init()` register their ranges *before* the boot populate, so the
+   free list is built directly as **[general | shm-reserve | dma-reserve]**
+   (boot appends route each page in place; a post-hoc full-list walk per
+   registration cost seconds of boot delay on large-RAM machines).
+   General allocation
    consumes the general segment first, shm-reserve next, dma-reserve
    last, so unmovable general pages stay out of both ranges while any
    general RAM remains. The order matters: removing only shm from

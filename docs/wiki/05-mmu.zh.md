@@ -263,9 +263,9 @@ inline uint32_t page_ref_index(ewokos_addr_t paddr) {
 ### reserve 区间与专用页表池
 
 有两类调用方需要*物理连续*段：shm 段和 `dma_alloc`。它们的区间
-（RAM 顶端的 shm 区间、低位 `sys_dma` 窗口）通过
-`kalloc_reserve_range()` 注册，整页空闲链表被分区为
-**[general | shm-reserve | dma-reserve]**：通用分配先消耗 general 段，
+（RAM 顶端的 shm 区间、低位 `sys_dma` 窗口）在启动填充*之前*通过
+`kalloc_reserve_range()` 注册，启动追加时逐页就地路由，整页空闲链表
+直接按 **[general | shm-reserve | dma-reserve]** 构建：通用分配先消耗 general 段，
 reserve 只作兜底（先 shm 后 dma）。这样不可移动的内核页就进不了
 压缩（第 33 章）必须能赢得窗口的那些区间。
 

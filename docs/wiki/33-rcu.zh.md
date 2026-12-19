@@ -301,11 +301,13 @@ BKL 平均只持 **~2µs**——调度路径不是瓶颈。但 `dmafrag` + churn
 两层修复：
 
 1. **reserve 分区**（`kalloc_reserve_range()`）：`dma_init()` 与
-   `shm_init()` 注册各自区间，空闲链表重新分段为
-   **[general | shm-reserve | dma-reserve]**。通用分配先消耗 general 段，
-   其次 shm-reserve，最后 dma-reserve——只要还有 general RAM，不可移动的
-   通用页就进不了这两个区间。顺序很重要：只把 shm 从 general 里摘出去，
-   分配头会一路下压穿过 DMA 区间，改把*它*撒满页表（实测为 dmafrag
+   `shm_init()` 在启动填充*之前*注册各自区间，空闲链表直接按
+   **[general | shm-reserve | dma-reserve]** 构建（启动追加时逐页就地
+   路由；事后每次注册都全表重分区，在大内存机器上要耗费数秒启动延迟）。
+   通用分配先消耗 general 段，其次 shm-reserve，最后 dma-reserve——只要
+   还有 general RAM，不可移动的通用页就进不了这两个区间。顺序很重要：
+   只把 shm 从 general 里摘出去，分配头会一路下压穿过 DMA 区间，
+   改把*它*撒满页表（实测为 dmafrag
    回归）。释放路径把页路由回各自分段；`_dma_res_head` 标记 dma 后缀的
    起点。
 2. **专用页表池**（`kalloc_pt_pool_init()`）：光有分区赢不了——general

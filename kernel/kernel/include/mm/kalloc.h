@@ -47,11 +47,15 @@ void kalloc_busy_init(uint32_t max_pages);
  * (unmovable kernel pages above all) does not litter the range. The free
  * list is partitioned [general | shm-reserve | dma-reserve]; last_resort == 0
  * registers the shm range (consumed first among reserves), == 1 the dma range
- * (consumed last, so its bottom stays free under a near-full-RAM load). Each
- * call rebuilds the partition from both registered ranges; membership and the
- * occupancy bitmap are unchanged. Called by dma_init / shm_init. hi == 0
- * disables that range. */
+ * (consumed last, so its bottom stays free under a near-full-RAM load).
+ * Called by dma_init / shm_init BEFORE the boot populate: boot appends then
+ * route pages in place (no full-list walk). A post-boot call rebuilds the
+ * partition from both registered ranges instead; membership and the
+ * occupancy bitmap are unchanged either way. hi == 0 disables that range. */
 void kalloc_reserve_range(ewokos_addr_t lo, ewokos_addr_t hi, int last_resort);
+/* End the boot ascending-append mode after kalloc_arch(): general frees
+ * switch to LIFO prepend at the list head. */
+void kalloc_boot_append_done(void);
 /* Carve a dedicated page-table pool out of the general free-list head at
  * boot (after dma_init / shm_init registered the reserves, so the head is
  * general RAM outside both contiguity-critical ranges). Page-table pages

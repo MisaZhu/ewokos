@@ -207,6 +207,9 @@ static void init_allocable_mem(void) {
      * reserved pools / firmware holes never look like free contiguous runs. */
     kalloc_busy_init(_pages_ref.max);
     kalloc_arch();
+    /* free list populated in place with the reserve partition: general
+       frees switch from ascending boot append to LIFO prepend */
+    kalloc_boot_append_done();
     /* page allocator fully up: kmalloc may now claim general-RAM pages
        for its dynamic main window (no reservation) */
     kmalloc_page_mode_enable();
@@ -394,6 +397,15 @@ void _kernel_entry_c(void) {
     sys_info_config();
     kout_str("[OK]\n");
 
+    /* Register the shm/dma reserve ranges BEFORE init_allocable_mem()
+     * populates the page free list: boot appends then route pages into the
+     * [general | shm | dma] partition in place. Re-partitioning a fully
+     * populated list afterwards means a full-list walk per registration -
+     * seconds of boot delay on large-RAM machines under virtualization.
+     * Both only need sys_info_config()'s final layout and kernel.conf. */
+    dma_init();
+    shm_init();
+
     /* Back proc_info[] for exactly max_task_num entries: zero the configured
        slots and unmap the tail of the ceiling-sized VA window, so a pid past
        the runtime bound faults instead of reading reserved garbage. */
@@ -431,10 +443,6 @@ void _kernel_entry_c(void) {
     }
     kout_str("[OK]\n");
 
-    //printf("kernel: init DMA               ... ");
-    dma_init();
-    //printf("[OK]\n");
-
     //printf("kernel: init semaphore         ... ");
     semaphore_init();
     //printf("[ok]\n");
@@ -446,10 +454,6 @@ void _kernel_entry_c(void) {
     /* grace-period machinery for deferred reclamation; must precede any
      * proc creation so call_rcu() never runs against an uninitialized core */
     rcu_init();
-
-    //printf("kernel: init share memory      ... ");
-    shm_init();
-    //printf("[ok]\n");
 
     /* Dedicated page-table pool: carve general-RAM pages (the free-list head,
      * outside the shm/dma reserves just registered) so unmovable page-table

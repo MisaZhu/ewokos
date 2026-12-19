@@ -309,8 +309,9 @@ first triggers the copy" verdict — used in Ch. 07.
 
 Two kinds of callers need *physically contiguous* runs: shm segments and
 `dma_alloc`. Their ranges (the shm range at the top of RAM, the low
-`sys_dma` window) are registered with `kalloc_reserve_range()`, which
-partitions the whole-page free list into
+`sys_dma` window) are registered with `kalloc_reserve_range()` *before*
+the boot populate, so boot appends route each page in place and the
+whole-page free list is built directly as
 **[general | shm-reserve | dma-reserve]**: general allocation drains the
 general segment first and touches the reserves only as a last resort
 (shm before dma). This keeps unmovable kernel pages out of the ranges

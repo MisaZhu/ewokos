@@ -158,6 +158,10 @@ static ewokos_addr_t _reserve_hi = 0;
 static ewokos_addr_t _reserve2_lo = 0;
 static ewokos_addr_t _reserve2_hi = 0;
 static page_list_t *_dma_res_head = 0;
+/* Boot populate appends general pages ascending (same layout the old
+ * post-hoc partition walk produced); runtime frees prepend LIFO. */
+static int _boot_append = 1;
+static page_list_t *_gen_tail = 0;
 
 /* Dedicated page-table pool (see kalloc_pt_pool_init below): free list of
  * carved pool pages plus a per-page ownership bitmap over the allocable
@@ -211,11 +215,43 @@ static void page_list_add_free(char *page_address) {
             _free_list_page_tail = page;
         }
     }
+    else if(_boot_append) {
+        /* Ascending boot append at the general segment's tail. The segment
+         * stays ahead of shm/dma whatever order the ranges arrive in (the
+         * low dma range is populated FIRST): splice after the last general
+         * page, or at the list head when the general segment is empty. */
+        if(_gen_tail != NULL) {
+            page->next = _gen_tail->next;
+            page->prev = _gen_tail;
+            _gen_tail->next = page;
+            if(page->next != NULL)
+                page->next->prev = page;
+            else
+                _free_list_page_tail = page;
+        }
+        else {
+            page->next = _free_list_page;
+            page->prev = NULL;
+            if(_free_list_page != NULL)
+                _free_list_page->prev = page;
+            else
+                _free_list_page_tail = page;
+            _free_list_page = page;
+        }
+        _gen_tail = page;
+    }
     else {
         if(_free_list_page == NULL)
             _free_list_page_tail = page;
         _free_list_page = page_list_prepend(_free_list_page, page_address);
     }
+}
+
+/* Switch general frees from boot-time ascending append to LIFO prepend.
+ * Called once after kalloc_arch() has populated the free list. */
+void kalloc_boot_append_done(void) {
+    _boot_append = 0;
+    _gen_tail = 0;
 }
 
 #define KALLOC_1K_CHUNK_SIZE KB
@@ -383,6 +419,8 @@ void kalloc_reset(void) {
     _reserve2_lo = 0;
     _reserve2_hi = 0;
     _dma_res_head = 0;
+    _boot_append = 1;
+    _gen_tail = 0;
     _pt_free_list = 0;
     _page_pt = 0;
     _page_busy = 0;
@@ -444,6 +482,7 @@ void kalloc_free_list_reset(void) {
     _free_list_page = 0;
     _free_list_page_tail = 0;
     _dma_res_head = 0;
+    _gen_tail = 0;
     _free_list1k = 0;
     _free_mem_size_page = 0;
 }
@@ -504,13 +543,14 @@ inline void kfree_page(void *page) {
 /* Register a reserve range and re-segregate the free list into
  * [general | shm-reserve | dma-reserve] under page_lock. last_resort == 0
  * registers the shm range (consumed first among reserves), == 1 the dma
- * range (consumed last). Called by dma_init / shm_init after the ranges are
- * fixed (the list is already fully populated by kalloc_arch); each call
- * rebuilds the whole partition from both registered ranges, so registration
- * order does not matter. Membership and the busy bitmap are untouched - only
- * list order changes, so kalloc_contig's adjacency scans see exactly the
- * same free pages. lo/hi are absolute physical addresses; hi == 0 disables
- * that range. */
+ * range (consumed last). Called by dma_init / shm_init BEFORE kalloc_arch
+ * populates the list, so boot appends route pages in place and no full-list
+ * walk is needed (a 500K-page walk costs seconds under virtualization).
+ * A post-boot call rebuilds the partition from both registered ranges, so
+ * late registration stays correct. Membership and the busy bitmap are
+ * untouched - only list order changes, so kalloc_contig's adjacency scans
+ * see exactly the same free pages. lo/hi are absolute physical addresses;
+ * hi == 0 disables that range. */
 void kalloc_reserve_range(ewokos_addr_t lo, ewokos_addr_t hi, int last_resort) {
     uint32_t f = page_lock();
     if(last_resort) {
@@ -520,6 +560,12 @@ void kalloc_reserve_range(ewokos_addr_t lo, ewokos_addr_t hi, int last_resort) {
     else {
         _reserve_lo = lo;
         _reserve_hi = hi;
+    }
+    if(_boot_append) {
+        /* boot populate routes pages by the registered ranges as they are
+         * appended - no partition walk needed (see page_list_add_free) */
+        page_unlock(f);
+        return;
     }
     page_list_t* gen_head = NULL; page_list_t* gen_tail = NULL;
     page_list_t* shm_head = NULL; page_list_t* shm_tail = NULL;
