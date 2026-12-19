@@ -104,6 +104,8 @@
 | **call_rcu** | — | 把"一个宽限期后释放对象"的回调排队；UP 构建立即执行。 | 33 章 |
 | **加速会合** | Expedited Rendezvous | stop-machine-lite：IPI 把所有核停到停靠点（刷本地 TLB + ack），发起者才能安全改指 PTE——解锁 SMP 页压缩。 | 33 章 |
 | **TLB shootdown** | — | 改映射后的跨核 TLB 失效。完整 `flush_tlb()` 走 IPI/SBI 远端 fence；会合内只能用 `flush_tlb_local()`，否则停靠的核让它死锁。 | 23/33 章 |
+| **klockstat** | — | 基于 `SYS_KLOCK_STATS` 的 guest 工具：BKL 拿锁/争用计数、等待/持锁总量、最长持锁及其系统调用 site、log2-µs 持锁直方图；`-r` 清零、`-w` 测窗口。 | 33 章 |
+| **压缩量子** | Compaction Quantum | 可重启压缩扫描的一个工作量计费切片（校验检查 + `page_move` 尝试）；量子之间放下 BKL 与会合，大型搬移不再全程卡死其他核。 | 33 章 |
 
 ## 五、IPC 与微内核
 

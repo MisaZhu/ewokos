@@ -85,7 +85,8 @@ decode 是**带宽受限**，不是 CPU 受限，BKL 根本不在关键路径上
 **性能问题从来不是「锁不够细」，而是「共享面不够小」。**EwokOS 现在之所以
 还行，正是因为结构上共享面本来就小——所以只要守住「锁内不做阻塞操作」这条
 线，BKL 可以长期留着。下面的 RCU-lite 就是这个纲领的第一步：它缩小了锁必须
-保护的范围，而*没有*引入新的锁序规则。
+保护的范围，而*没有*引入新的锁序规则。33.6/33.7 是「先量」这一步的实例：
+内置持锁直方图找到了真正的长路径（压缩，而不是调度器），并把它圈进了界内。
 
 ## 33.2 一段话说清 RCU
 
@@ -202,7 +203,76 @@ RCU-lite 增加了一个 **stop-machine-lite** 会合
     fence*，停靠的 hart 永远无法应答：立即死锁。
   - x86：只做本地失效——完整的 `flush_tlb()` 走 IPI shootdown，同样死锁。
 
-## 33.6 刻意没做的事
+## 33.6 BKL 观测：`SYS_KLOCK_STATS` 与 `klockstat`
+
+上面拆解顺序的第 1 步（「先量」）现在内建了。
+[`system.c`](../../kernel/kernel/src/system.c) 里的
+`kernel_lock()`/`kernel_unlock()` 对每次拿锁记账：
+
+- **acquires / contended**：总拿锁次数，以及实测等待 ≥1µs 的次数
+  （计时器粒度的近似，仅作诊断）。
+- **wait / hold 总量**：累计自旋等待与持锁时长（µs）。
+- **最长持锁 + _site_**：最长单次持锁以及*是谁*拿的——svc 慢路径打上的
+  系统调用号；中断与 abort 入口保持 `SYS_CALL_NUM` 哨兵值，报告为
+  「IRQ/other」。标签会随刻意的 unlock/lock 对（会合等待、压缩量子让出）
+  一起保存恢复，归因不会断。
+- **直方图**：16 个 log2-µs 桶——桶 0 是 <1µs，桶 *b*（1..14）覆盖
+  [2^(b-1), 2^b) µs，桶 15 是 ≥16384µs。
+
+所有计数都在持锁期间更新，因此持锁取下的快照天然一致，无需原子操作。
+`SYS_KLOCK_STATS` 把整个 `klock_stats_t`
+（[`sysinfo.h`](../../kernel/kernel/include/sysinfo.h)）拷到用户态，可选
+清零；libewoksys 封装为 `sys_klock_stats()`。guest 工具
+[`klockstat`](../../system/basic/bin/test/klockstat.c) 打印报告：
+
+```
+klockstat          # 自启动（或上次 -r）以来的快照
+klockstat -r       # 快照并清零
+klockstat -w 10    # 清零、等 10 秒、取窗口快照
+```
+
+首批测量说了什么（QEMU virt SMP 4、16K 页）：空闲与 fork/exit churn 下
+BKL 平均只持 **~2µs**——调度路径不是瓶颈。但 `dmafrag` + churn 窗口暴露出
+**255ms** 的最长持锁，site 标签直接点名：`SYS_DMA_ALLOC`——是压缩扫描，
+不是调度器。就这一个数字，让整个第 2 步改了方向。
+
+## 33.7 分块压缩：给 BKL 持锁圈界
+
+33.5 的会合让 SMP 压缩*可行*了，但整个扫描仍在一次持锁里跑完。在几乎占满
+的竞技场上滑一个 npages 宽的窗口，是 O(range × npages) 的页检查加
+`page_move` 拷贝——实测为 251ms 的 BKL 持锁，其他核全程自旋。
+
+扫描现在是**可重启、按工作量计费**的
+（[`kalloc.c`](../../kernel/kernel/src/mm/kalloc.c)）：
+
+- 游标记住当前窗口；每量子预算按抽象工作量单位计费：窗口校验**每实际
+  检查一页计 1 单位**（多数窗口在第一个不可移动页上就失败——按窗口平摊
+  npages 会把扫描饿死），**每次 `page_move` 尝试计
+  `COMPACT_MOVE_WORK`（512）单位**，失败的目的地抽取也算（它要遍历空闲
+  链表）。只计搬移是不够的：在几乎占满的竞技场里，光是不设界的校验和
+  失败抽取就跑了 251ms。
+- 每量子预算 `COMPACT_SCAN_WORK`（32768）+ npages，保证新量子至少完整
+  校验一个窗口，游标必然前进；实际每量子持锁约 3–8ms。
+- 量子之间发起者关闭会合（`rcu_expedite_end()`）、**放下再重拿 BKL**，
+  然后开下一个量子。页空闲链表有自己的关中断锁，每个窗口都在新会合下
+  重新校验，所以间隙两侧不假设任何状态稳定。`COMPACT_MAX_QUANTA`（512）
+  限制重试上限，防止别的核不断回填被搬空的洞；耗尽即退化为「没有段」。
+- **`may_yield` 契约**：调用中途放下 BKL，只有当调用方*没有跨调用持有
+  次级自旋锁*时才合法。`shm_phys_alloc()` 在 `_shm_spin` 之下调
+  `mm_alloc_contig()`；在那里做量子让出会造成锁序反转——另一个核拿到
+  BKL 后自旋等 `_shm_spin`，而锁的主人需要 BKL 才能干完活释放它。
+  这曾被实测为活死锁（三个核等 BKL，一个持 BKL 的核自旋等 `_shm_spin`）。
+  这类调用方传 `may_yield == 0`，走单次不设界扫描（分块前的行为）；
+  `dma_alloc()` 与 `sys_alloc_phy_contig()` 只持 BKL，传 1。UP 构建始终
+  走单次扫描。
+
+实测效果（同一平台，dmafrag + 300 轮 churn）：压缩持锁从长尾里消失——
+量子落在 4–8ms 桶里，全会话平均等待 55→44µs，churn 300/300 完成于
+153.9s（基线 154.0s），dmafrag 依旧 **PASS**、1920 个保留块全部完好。
+剩下的 93ms 最长持锁标记为 IRQ/other（中断路径上的批量回收，本次改动之前
+就存在）；纯 churn 对照窗口最长只有 2.7ms。
+
+## 33.8 刻意没做的事
 
 最初的勘察还考虑过给读多写少的内核表（IRQ 处理表、capability 策略）做
 发布-订阅 + 延迟释放。检查后发现两者都是**静态数组**
@@ -211,7 +281,7 @@ RCU-lite 增加了一个 **stop-machine-lite** 会合
 发布-订阅应用。只要 BKL 还串行化所有写者，改造更多表没有收益；等某条实测
 热路径离开 BKL 时再重新评估。
 
-## 33.7 验证（QEMU virt，SMP 4）
+## 33.9 验证（QEMU virt，SMP 4）
 
 在 `porting.qemu`（aarch64、16K 页、`-smp 4`、hvf）上：
 
@@ -227,8 +297,21 @@ RCU-lite 增加了一个 **stop-machine-lite** 会合
   **没有丢 store，没有改错 PTE**。
 - 全会话 300 轮 fork/exit；任务数回到基线（无僵尸/孤儿泄漏）；会合零超时；
   无 panic、无 fault、无挂死。
+- 分块压缩复测（33.7），同一平台上 dmafrag + 300 轮 churn：dmafrag
+  **PASS**（4 段 64MB 由压缩赢得，1920 个保留块逐字校验完好），churn
+  300/300 完成于 153.9s。全会话 `klockstat` 前后对比：
 
-## 33.8 源码地图
+  | 指标 | 分块前 | 分块后 |
+  | --- | --- | --- |
+  | 最长持锁 | 255508µs（`SYS_DMA_ALLOC`） | 93488µs（IRQ/other，既有长尾） |
+  | 平均等待 | 55µs | 44µs |
+  | 平均持锁 | 7µs | 5µs |
+  | ≥16ms 持锁 | 以压缩为主 | 14 次（最长者标记 IRQ/other） |
+
+  纯 churn 对照窗口（不跑 dmafrag）最长仅 2763µs，确认剩余长尾与压缩
+  路径无关。
+
+## 33.10 源码地图
 
 | 文件 | 角色 |
 | --- | --- |
@@ -238,8 +321,12 @@ RCU-lite 增加了一个 **stop-machine-lite** 会合
 | [`kernel/kernel/src/kevqueue.c`](../../kernel/kernel/src/kevqueue.c) | 孤儿释放 + 回调中解除 pid 预留 |
 | [`kernel/kernel/src/svc.c`](../../kernel/kernel/src/svc.c) | 每个出口的 `svc_return_to_user()` 门 + QS |
 | [`kernel/kernel/src/irq.c`](../../kernel/kernel/src/irq.c) | IRQ 入口/出口门、idle QS |
-| [`kernel/kernel/src/mm/kalloc.c`](../../kernel/kernel/src/mm/kalloc.c) | 压缩包在 `rcu_expedite_begin/end` 内 |
-| [`kernel/kernel/src/mm/mmu.c`](../../kernel/kernel/src/mm/mmu.c) | 会合下的 `page_move`、`flush_tlb_local` |
+| [`kernel/kernel/src/mm/kalloc.c`](../../kernel/kernel/src/mm/kalloc.c) | 会合量子中的压缩：可重启工作量计费扫描、BKL 让出、`may_yield` |
+| [`kernel/kernel/src/mm/mmu.c`](../../kernel/kernel/src/mm/mmu.c) | 会合下的 `page_move`、`flush_tlb_local`、`mm_alloc_contig` |
+| [`kernel/kernel/src/mm/shm.c`](../../kernel/kernel/src/mm/shm.c) / [`dma.c`](../../kernel/kernel/src/mm/dma.c) | `may_yield` 调用方：shm 持 `_shm_spin`（0）、DMA 只持 BKL（1） |
+| [`kernel/kernel/src/system.c`](../../kernel/kernel/src/system.c) | 记账 BKL：计数、log2 直方图、持锁 site 标签 |
+| [`kernel/kernel/include/sysinfo.h`](../../kernel/kernel/include/sysinfo.h) | `klock_stats_t` 快照布局 |
+| [`system/basic/bin/test/klockstat.c`](../../system/basic/bin/test/klockstat.c) | guest 报告工具（`-r` 清零、`-w` 窗口） |
 | `kernel/platform/*/arch/*/system_arch.c` | 每 arch 的 `flush_tlb_local()` |
 
 ---

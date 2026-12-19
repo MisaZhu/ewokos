@@ -106,6 +106,8 @@
 | **call_rcu** | — | Queues a callback to free an object after one grace period; on UP builds it runs immediately. | Ch. 33 |
 | **expedited rendezvous** | — | stop-machine-lite: IPI every core to a park point (local TLB flush + ack) so the initiator can retarget PTEs safely — unlocks SMP page compaction. | Ch. 33 |
 | **TLB shootdown** | — | Cross-core TLB invalidation after a mapping change. The full `flush_tlb()` uses IPI/SBI remote fences; inside the rendezvous only `flush_tlb_local()` is legal, or parked cores deadlock it. | Ch. 23/33 |
+| **klockstat** | — | Guest tool over `SYS_KLOCK_STATS`: BKL acquire/contention counts, wait/hold totals, longest hold with its syscall site, log2-usec hold histogram; `-r` resets, `-w` measures a window. | Ch. 33 |
+| **compaction quantum** | — | One work-budgeted slice of the restartable compaction scan (validation checks + `page_move` attempts); the BKL and rendezvous are dropped between quanta so a large evacuation never stalls other cores for its whole duration. | Ch. 33 |
 
 ## 5. IPC and the Microkernel
 

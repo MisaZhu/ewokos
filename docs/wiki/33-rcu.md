@@ -99,6 +99,8 @@ because its shared surface is structurally small. Guard the one invariant
 — **no blocking operation inside the lock** — and the BKL can stay for a
 long time. The RCU-lite below is the first step of that program: it shrinks
 what the lock must protect *without* adding new lock ordering rules.
+33.6/33.7 are the worked example of step 1: the built-in hold histogram
+found the real long path (compaction, not the scheduler) and bounded it.
 
 ## 33.2 RCU in one paragraph
 
@@ -240,7 +242,89 @@ Safety valves:
   - x86: local invalidate only — the full `flush_tlb()` does an IPI
     shootdown, same deadlock.
 
-## 33.6 What was deliberately NOT done
+## 33.6 BKL observability: `SYS_KLOCK_STATS` and `klockstat`
+
+Step 1 of the decomposition order above ("measure first") is now built in.
+`kernel_lock()`/`kernel_unlock()` in
+[`system.c`](../../kernel/kernel/src/system.c) account every acquisition:
+
+- **acquires / contended**: total takes, and takes whose measured wait was
+  ≥1 µs (timer-granularity approximation, diagnostic only).
+- **wait / hold totals**: cumulative spin-wait and hold time in µs.
+- **max hold + site**: the longest single hold and *who* took it — the
+  syscall number tagged by the svc slow path, or `SYS_CALL_NUM` as the
+  "IRQ/other" sentinel for interrupt and abort entries. The tag rides
+  along across deliberate unlock/lock pairs (rendezvous wait, compaction
+  quantum yield) so attribution survives them.
+- **histogram**: 16 log2-µs buckets — bucket 0 is <1 µs, bucket *b*
+  (1..14) covers [2^(b-1), 2^b) µs, bucket 15 is ≥16384 µs.
+
+Every counter is updated while the lock is held, so a snapshot taken under
+the lock is consistent without atomics. `SYS_KLOCK_STATS` copies the whole
+`klock_stats_t` ([`sysinfo.h`](../../kernel/kernel/include/sysinfo.h)) to
+user space, optionally resetting; the libewoksys wrapper is
+`sys_klock_stats()`. The guest tool
+[`klockstat`](../../system/basic/bin/test/klockstat.c) prints the report:
+
+```
+klockstat          # snapshot since boot (or last -r)
+klockstat -r       # snapshot and reset
+klockstat -w 10    # reset, wait 10 s, snapshot the window
+```
+
+What the first measurements said (QEMU virt SMP 4, 16K pages): idle and
+fork/exit churn hold the BKL for **~2 µs on average** — the scheduler path
+is not the bottleneck. But a `dmafrag` + churn window exposed a **255 ms**
+max hold, and the site tag named it: `SYS_DMA_ALLOC` — the compaction
+scan, not the scheduler. That single number redirected the whole step 2.
+
+## 33.7 Chunked compaction: bounding the BKL hold
+
+The rendezvous of 33.5 made SMP compaction *possible*; it still ran the
+whole scan under one hold. Sliding a npages-wide window over a nearly-full
+arena is O(range × npages) page checks plus `page_move` copies — measured
+as a 251 ms BKL hold with every other core spinning.
+
+The scan is now **restartable and work-budgeted**
+([`kalloc.c`](../../kernel/kernel/src/mm/kalloc.c)):
+
+- A cursor remembers the current window; a per-quantum budget counts
+  abstract work units: **1 unit per page actually examined** by window
+  validation (most windows fail on their first unmovable page — charging
+  a flat npages per window would starve the scan), and
+  **`COMPACT_MOVE_WORK` (512) units per `page_move` attempt**, failed
+  destination draws included (they walk the free list). A moves-only
+  budget is not enough: under a nearly-full arena the unbounded
+  validation and failed draws alone ran 251 ms.
+- Per-quantum budget `COMPACT_SCAN_WORK` (32768) + npages guarantees a
+  fresh quantum always validates at least one whole window, so the cursor
+  advances; ≈3–8 ms of hold per quantum in practice.
+- Between quanta the initiator closes the rendezvous
+  (`rcu_expedite_end()`), **drops and retakes the BKL**, then opens the
+  next quantum. The page free list has its own IRQ-save lock, and every
+  window is revalidated under a fresh rendezvous, so nothing is assumed
+  stable across the gap. `COMPACT_MAX_QUANTA` (512) caps retries against
+  cores refilling evacuated holes; exhaustion degrades to "no run".
+- **`may_yield` contract**: dropping the BKL mid-call is only legal when
+  the caller holds *no secondary spinlock* across it. `shm_phys_alloc()`
+  calls `mm_alloc_contig()` under `_shm_spin`; a quantum yield there
+  inverts the lock order — another core takes the BKL and spins on
+  `_shm_spin` while its owner needs the BKL to finish and release it.
+  This was observed as a live deadlock (three cores in BKL wait, one
+  holding the BKL spinning on `_shm_spin`). Such callers pass
+  `may_yield == 0` and get one unbounded pass (the pre-chunking
+  behavior); `dma_alloc()` and `sys_alloc_phy_contig()` hold only the BKL
+  and pass 1. UP builds always run the single pass.
+
+Measured effect (same rig, dmafrag + 300 churn rounds): the compaction
+hold disappears from the long-tail — quanta land in the 4–8 ms buckets,
+full-session avg wait drops 55→44 µs, churn finishes 300/300 in 153.9 s
+(baseline 154.0 s), dmafrag still **PASS** with all 1920 kept chunks
+intact. The remaining 93 ms max hold is tagged IRQ/other (batched
+reclamation on the interrupt path, present before this change); a
+churn-only window maxes at 2.7 ms.
+
+## 33.8 What was deliberately NOT done
 
 The original survey also considered publish-subscribe + deferred free for
 read-mostly kernel tables (IRQ handler table, capability policy). Inspection
@@ -251,7 +335,7 @@ in 33.4 is the real publish-subscribe application. While the BKL serializes
 all writers, converting more tables buys nothing; revisit only when a
 measured hot path leaves the BKL.
 
-## 33.7 Verification (QEMU virt, SMP 4)
+## 33.9 Verification (QEMU virt, SMP 4)
 
 On `porting.qemu` (aarch64, 16K pages, `-smp 4`, hvf):
 
@@ -271,8 +355,22 @@ On `porting.qemu` (aarch64, 16K pages, `-smp 4`, hvf):
 - 300 fork/exit rounds across the session; task count returned to
   baseline (no zombie/orphan leak); zero rendezvous timeouts; no panic,
   fault or hang.
+- Chunked-compaction rerun (33.7), dmafrag + 300 churn rounds on the same
+  rig: dmafrag **PASS** (4 runs of 64 MB won by compaction, 1920 kept
+  chunks verified intact), churn 300/300 in 153.9 s. `klockstat`
+  before/after over the full session:
 
-## 33.8 Source map
+  | metric | before chunking | after |
+  | --- | --- | --- |
+  | max hold | 255508 µs (`SYS_DMA_ALLOC`) | 93488 µs (IRQ/other, pre-existing tail) |
+  | avg wait | 55 µs | 44 µs |
+  | avg hold | 7 µs | 5 µs |
+  | holds ≥16 ms | compaction-dominated | 14 (max tagged IRQ/other) |
+
+  A churn-only control window (no dmafrag) maxes at 2763 µs, confirming
+  the remaining tail is unrelated to the compaction path.
+
+## 33.10 Source map
 
 | file | role |
 | --- | --- |
@@ -282,8 +380,12 @@ On `porting.qemu` (aarch64, 16K pages, `-smp 4`, hvf):
 | [`kernel/kernel/src/kevqueue.c`](../../kernel/kernel/src/kevqueue.c) | orphan free + pid reservation release via callback |
 | [`kernel/kernel/src/svc.c`](../../kernel/kernel/src/svc.c) | `svc_return_to_user()` gate + QS at every exit |
 | [`kernel/kernel/src/irq.c`](../../kernel/kernel/src/irq.c) | IRQ-entry/exit gates, idle QS |
-| [`kernel/kernel/src/mm/kalloc.c`](../../kernel/kernel/src/mm/kalloc.c) | compaction wrapped in `rcu_expedite_begin/end` |
-| [`kernel/kernel/src/mm/mmu.c`](../../kernel/kernel/src/mm/mmu.c) | `page_move` under the rendezvous, `flush_tlb_local` |
+| [`kernel/kernel/src/mm/kalloc.c`](../../kernel/kernel/src/mm/kalloc.c) | compaction in rendezvous quanta: restartable work-budgeted scan, BKL yield, `may_yield` |
+| [`kernel/kernel/src/mm/mmu.c`](../../kernel/kernel/src/mm/mmu.c) | `page_move` under the rendezvous, `flush_tlb_local`, `mm_alloc_contig` |
+| [`kernel/kernel/src/mm/shm.c`](../../kernel/kernel/src/mm/shm.c) / [`dma.c`](../../kernel/kernel/src/mm/dma.c) | `may_yield` callers: shm under `_shm_spin` (0), DMA BKL-only (1) |
+| [`kernel/kernel/src/system.c`](../../kernel/kernel/src/system.c) | instrumented BKL: counters, log2 histogram, hold-site tags |
+| [`kernel/kernel/include/sysinfo.h`](../../kernel/kernel/include/sysinfo.h) | `klock_stats_t` snapshot layout |
+| [`system/basic/bin/test/klockstat.c`](../../system/basic/bin/test/klockstat.c) | guest report tool (`-r` reset, `-w` window) |
 | `kernel/platform/*/arch/*/system_arch.c` | per-arch `flush_tlb_local()` |
 
 ---
