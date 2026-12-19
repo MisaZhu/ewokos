@@ -54,8 +54,13 @@ enum {
     EWOK_MB_PACKET_REPLY_RECV, EWOK_MB_FAST_STATS, EWOK_MB_REG_REPLY_RECV,
     EWOK_MB_SCHED_STATS, EWOK_MB_SERVER_BIND, EWOK_MB_FOLLOW,
     EWOK_MB_BUDGET, EWOK_MB_REG_DONATE,
-    EWOK_MB_CORE_STATS, EWOK_MB_PERIODIC, EWOK_MB_ADAPT
+    EWOK_MB_CORE_STATS, EWOK_MB_PERIODIC, EWOK_MB_ADAPT,
+    EWOK_MB_SHARD_STATS
 };
+
+typedef struct {
+    uint64_t calls, replies, fallback;
+} ipc_shard_stats_t;
 typedef struct {
     ipc_reply_t token;
     ewokos_addr_t value;
