@@ -84,3 +84,16 @@ int ipc_buffer_pin(ipc_mem_t handle, ipc_dma_pin_t* out) {
 int ipc_buffer_unpin(ipc_dma_pin_t pin) {
     return (int)syscall3(SYS_IPC_MSG, EWOK_MB_BUFFER_UNPIN, pin.id, pin.generation);
 }
+
+int ipc_dma_begin(ipc_dma_pin_t pin) {
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_DMA_BEGIN, pin.id, (ewokos_addr_t)&pin);
+}
+
+int ipc_dma_end(ipc_dma_pin_t pin) {
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_DMA_END, pin.id, pin.generation);
+}
+
+int ipc_dma_stats(ipc_dma_stats_t* out) {
+    if(!out) return IPC_MSG_INVALID;
+    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_DMA_STATS, 0, (ewokos_addr_t)out);
+}

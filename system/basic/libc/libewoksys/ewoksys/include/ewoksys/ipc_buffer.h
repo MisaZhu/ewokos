@@ -39,11 +39,19 @@ int ipc_region_stats(ipc_region_stats_t* out);
 
 /* Requires CAP_DMA with CAP_W. Only dedicated, physically contiguous,
  * noncached DMA buffers can be pinned. phys is a CPU physical address,
- * never an IOVA. Stop synchronous device access before unpin/exit.
- * Async hardware needs its own kernel device hold until quiescent. */
+ * never an IOVA. Pin alone is a CPU lease. Before publishing addresses
+ * to a device, acquire a device hold, including for synchronous I/O:
+ * the driver may die before observing completion. */
 int ipc_buffer_alloc_dma(size_t size, ipc_buffer_t* out);
 int ipc_buffer_pin(ipc_mem_t handle, ipc_dma_pin_t* out);
 int ipc_buffer_unpin(ipc_dma_pin_t pin);
+/* One device hold per pin, normally for a queue's entire lifetime. End
+ * only after confirmed completion/reset. Driver death without end leaves
+ * the run quarantined until reboot. Both active and quarantined runs
+ * consume the global device budget. */
+int ipc_dma_begin(ipc_dma_pin_t pin);
+int ipc_dma_end(ipc_dma_pin_t pin);
+int ipc_dma_stats(ipc_dma_stats_t* out);
 
 #ifdef __cplusplus
 }

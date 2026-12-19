@@ -1321,6 +1321,9 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
     }
     case EWOK_MB_REGION_UNREGISTER:
     case EWOK_MB_REGION_STATS:
+    case EWOK_MB_DMA_BEGIN:
+    case EWOK_MB_DMA_END:
+    case EWOK_MB_DMA_STATS:
     case EWOK_MB_BUFFER_ALLOC_DMA:
     case EWOK_MB_BUFFER_PIN:
     case EWOK_MB_BUFFER_UNPIN:

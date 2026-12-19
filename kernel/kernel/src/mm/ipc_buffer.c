@@ -28,6 +28,7 @@ typedef struct ipc_mem_object {
     bool closing;
     ewokos_addr_t dma_base;
     uint32_t pin;
+    bool device_active, device_used;
     proc_space_t *owner, *peer;
     struct ipc_mem_object* next_borrow;
     ewokos_addr_t peer_base;
@@ -36,6 +37,7 @@ typedef struct ipc_mem_object {
 
 static ipc_mem_t last_id;
 static uint32_t generation;
+static ipc_dma_stats_t devices;
 /* No process PID can free a managed run via the separate DMA window. */
 #define IPC_DMA_OWNER (-1)
 
@@ -80,6 +82,13 @@ static void destroy(proc_space_t* space, object_t* o) {
     if(o->map_refs)
         revoke(space, o, o->pages);
     if(o->dma_base) {
+        /* Drop only the CPU lease. dma_free detaches the owner while a
+         * separate device pin prevents reuse, including on forced exit.
+         * No hardware stop can be inferred from a missing process. */
+        if(o->device_active) {
+            devices.quarantined++;
+            devices.quarantined_bytes += o->pages * PAGE_SIZE;
+        }
         if(o->pin) dma_unpin(o->dma_base);
         dma_free(IPC_DMA_OWNER, o->dma_base);
     } else {
@@ -328,6 +337,7 @@ static int pin_buffer(proc_t* task, object_t* o, ewokos_addr_t arg) {
         return IPC_MSG_LIMIT;
     o->owner = task->space;
     o->pin = ++generation;
+    o->device_used = false;
     ipc_dma_pin_t pin;
     memset(&pin, 0, sizeof(pin));
     pin.id = o->handle;
@@ -338,13 +348,24 @@ static int pin_buffer(proc_t* task, object_t* o, ewokos_addr_t arg) {
     return 0;
 }
 
-int ipc_dma_hold(proc_t* task, ipc_dma_pin_t pin, ewokos_addr_t* phys) {
-    if(!proc_cap_has(task, CAP_DMA, CAP_W)) return IPC_MSG_DENIED;
-    object_t* o = find_buffer(task->space, pin.id);
-    if(!o || !o->pin || o->pin != pin.generation) return IPC_MSG_CLOSED;
-    if(!phys || pin.size != o->size || pin.phys != o->dma_base) return IPC_MSG_INVALID;
+/* One non-renewable device hold per lease avoids stale completion ABA.
+ * Capable drivers are trusted to attest completion. A missing completion
+ * permanently consumes this bounded budget until a hardware reset. */
+static int begin_device(proc_t* task, object_t* o, ewokos_addr_t arg) {
+    ipc_dma_pin_t pin;
+    if(!user_read_ok(task, arg, sizeof(pin))) return IPC_MSG_INVALID;
+    memcpy(&pin, (void*)arg, sizeof(pin));
+    if(!o->pin || o->pin != pin.generation || pin.id != o->handle)
+        return IPC_MSG_CLOSED;
+    if(pin.size != o->size || pin.phys != o->dma_base) return IPC_MSG_INVALID;
+    if(o->device_used) return IPC_MSG_BUSY;
+    uint32_t bytes = o->pages * PAGE_SIZE;
+    if(devices.holds >= IPC_DMA_MAX_DEVICES || bytes > IPC_DMA_MAX_BYTES - devices.bytes)
+        return IPC_MSG_LIMIT;
     if(dma_pin(IPC_DMA_OWNER, o->dma_base, o->size)) return IPC_MSG_LIMIT;
-    *phys = o->dma_base;
+    devices.holds++;
+    devices.bytes += bytes;
+    o->device_used = o->device_active = true;
     return 0;
 }
 
@@ -352,8 +373,14 @@ int ipc_buffer_dispatch(proc_t* task, uint32_t op, uint32_t handle, ewokos_addr_
     proc_space_t* space = task->space;
     ipc_buffer_t info;
     bool dma = op == EWOK_MB_BUFFER_ALLOC_DMA;
-    if((dma || op == EWOK_MB_BUFFER_PIN) && !proc_cap_has(task, CAP_DMA, CAP_W))
+    if((dma || op == EWOK_MB_BUFFER_PIN || op == EWOK_MB_DMA_BEGIN ||
+            op == EWOK_MB_DMA_STATS) && !proc_cap_has(task, CAP_DMA, CAP_W))
         return IPC_MSG_DENIED;
+    if(op == EWOK_MB_DMA_STATS) {
+        if(!user_write_ok(task, arg, sizeof(devices))) return IPC_MSG_INVALID;
+        memcpy((void*)arg, &devices, sizeof(devices));
+        return 0;
+    }
     if(op == EWOK_MB_REGION_REGISTER)
         return register_region(task, handle, arg);
     if(op == EWOK_MB_REGION_STATS) {
@@ -387,8 +414,19 @@ int ipc_buffer_dispatch(proc_t* task, uint32_t op, uint32_t handle, ewokos_addr_
             unregister_region(o);
             return 0;
         }
+        if(op == EWOK_MB_DMA_BEGIN)
+            return begin_device(task, o, arg);
+        if(op == EWOK_MB_DMA_END) {
+            if(!o->device_active || o->pin != arg) return IPC_MSG_CLOSED;
+            if(dma_unpin(o->dma_base)) return IPC_MSG_INVALID;
+            o->device_active = false;
+            devices.holds--;
+            devices.bytes -= o->pages * PAGE_SIZE;
+            return 0;
+        }
         if(op == EWOK_MB_BUFFER_UNPIN) {
             if(!o->pin || o->pin != arg) return IPC_MSG_CLOSED;
+            if(o->device_active) return IPC_MSG_BUSY;
             if(dma_unpin(o->dma_base)) return IPC_MSG_INVALID;
             o->pin = 0;
             o->owner = NULL;
