@@ -54,6 +54,15 @@
   .tab:hover { color: var(--accent); border-color: var(--accent-line); }
   .tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
 
+  /* ---------- source strip (right below the toolbar) ---------- */
+  .srcbar { border-bottom: 1px solid var(--line); }
+  .srcin {
+    max-width: 1840px; margin: 0 auto; padding: 7px 48px;
+    text-align: right; font-size: 12.5px; color: var(--faint);
+  }
+  .srcin a { color: var(--muted); text-decoration: none; }
+  .srcin a:hover { color: var(--accent); }
+
   /* ---------- header ---------- */
   .eyebrow {
     font-size: 13px; font-weight: 700; letter-spacing: .12em;
@@ -262,6 +271,7 @@
   @media (max-width: 1000px) {
     .page { padding: 28px 22px; }
     .navin { padding: 10px 22px; }
+    .srcin { padding: 7px 22px; }
     h1 { font-size: 34px; }
     .boards, .tools { grid-template-columns: repeat(2, 1fr); }
     .shots, .entries { grid-template-columns: 1fr; }
@@ -283,6 +293,7 @@
 </head>
 <body>
 <nav><div class="navin" id="nav"></div></nav>
+<div class="srcbar"><div class="srcin" id="srcbar"></div></div>
 <div class="page" id="app"></div>
 <div class="lightbox" id="lightbox" role="dialog" aria-modal="true">
   <button class="close" id="lb-close" aria-label="Close">×</button>
@@ -326,6 +337,9 @@
       t.classList.toggle("on", t.getAttribute("data-view") === view);
     });
   }
+
+  /* ----- source strip: repo address right below the toolbar, on every view ----- */
+  document.getElementById("srcbar").innerHTML = "source: " + repoLink();
 
   /* ----- shared header block ----- */
   function headerBlock(h, withStats) {
