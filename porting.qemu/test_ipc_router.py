@@ -164,6 +164,13 @@ def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None, matrix=F
     expected.extend(["regiontest: range PASS", "regiontest: lifecycle PASS", "regiontest: DMA PASS", "regiontest: PASS"])
     expected.extend(["msgtest: rpc endpoints=1 ", "msgtest: rpc endpoints=2 ",
                      "msgtest: close cancel exit PASS", "fastbench: adaptive PASS"])
+    if not bench_runs:
+        required = {"servicecheck: socket, stream, block regions PASS",
+                    "routecheck: region reuse and trim PASS",
+                    "ipcbench: registrations=1 submitted=32 hits=31 failures=0"}
+        missing = required.difference(text.splitlines())
+        if missing:
+            raise RuntimeError(f"missing Region checks ({page}, {cores} cores): {sorted(missing)}")
     if cores > 1:
         expected.append("fastbench: batch PASS")
     if "FAIL" in text or "abort!!" in text:
