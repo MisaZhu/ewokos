@@ -549,7 +549,18 @@ static int park(proc_t* p, endpoint_t* ep, uint32_t conn, uint64_t deadline) {
 
 static void drop_connection(connection_t** link) {
     connection_t* c = *link;
-    ipc_region_revoke(c->owner, c->id);
+    endpoint_t* e = c->ep;
+    if(e->features & IPC_SERVICE_REGION) {
+        ipc_region_revoke(c->owner, c->id);
+        /* A stalled service must not retain queued references. finish()
+         * removes an entry and shifts subsequent entries toward head. */
+        for(unsigned i = e->count; i > 0; i--) {
+            ipc_reply_t token = e->queue[(e->head+i-1) % e->capacity].reply;
+            call_t* t = token ? *lookup(token) : NULL;
+            if(t && ipc_region_matches(t->loan, c->id))
+                finish(t, IPC_MSG_CLOSED, 0);
+        }
+    }
     connection_t** bucket = connection_slot(c->id);
     while(*bucket != c) bucket = &(*bucket)->hash_next;
     *bucket = c->hash_next;
