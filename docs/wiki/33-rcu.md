@@ -1,0 +1,292 @@
+# 33. RCU-lite and the Big Kernel Lock
+
+> Language: **English** | [中文](33-rcu.zh.md)
+
+This chapter explains two related design decisions in the EwokOS kernel:
+
+1. **Why a microkernel can keep one Big Kernel Lock (BKL)** long after Linux
+   spent 15 years dismantling its own — and where that choice still bites.
+2. **What EwokOS borrows from Linux RCU** (Read-Copy-Update): a small
+   "RCU-lite" that defers freeing process structures until every core has
+   passed a quiescent state, and an *expedited rendezvous* that finally
+   unlocks physical-page compaction on SMP.
+
+Everything here maps to real source:
+[`kernel/kernel/src/rcu.c`](../../kernel/kernel/src/rcu.c),
+[`kernel/kernel/include/kernel/rcu.h`](../../kernel/kernel/include/kernel/rcu.h),
+and the integration points listed at the end.
+
+## 33.1 Why EwokOS keeps the BKL
+
+The kernel lock (`kernel_lock()` in
+[`system.c`](../../kernel/kernel/src/system.c)) is a single global
+test-and-test-and-set spinlock (`mcore_lock`, with owner tracking for
+diagnostics). Every syscall slow path and every interrupt handler takes it.
+Linux removed its BKL in 2011; why does EwokOS keep one?
+
+**1. Critical sections are naturally short.**
+Linux's BKL pain came from what it covered: VFS, inodes, the page cache, the
+block layer — one hold could be hundreds of microseconds to milliseconds.
+EwokOS moves filesystems, networking and drivers to user-space services.
+What remains inside the kernel is scheduling, IPC forwarding, page-table and
+shm operations — **microsecond-scale** actions. The same lock covering 5 µs
+and 5 ms is a completely different thing.
+
+**2. The historically contended structures simply do not exist.**
+There is no kernel page cache, no inode hash table, no dentry cache lock
+chain. The reason Linux's BKL was so hard to remove was its entanglement
+with those subsystems; a microkernel structurally has none of those objects.
+
+**3. The kernel-time fraction `f` is low.**
+CPUs spend most of their time in user code — applications *and* services.
+The BKL is only contended on kernel entry, and IPC frequency is far below
+the syscall frequency of a general-purpose Linux workload.
+
+**4. The target loads are not multi-core CPU-bound.**
+Edge inference, single-channel video, audio, GUI: the GPU does the heavy
+lifting, CPUs orchestrate and synchronize. LLM decode is
+**bandwidth-bound**, not CPU-bound — the BKL is not on the critical path.
+
+**5. An uncontended lock is almost free.**
+One uncontended spinlock acquire/release is tens of nanoseconds, cheaper
+than the syscall itself. At low contention, "one lock" versus "ten locks"
+is not measurable.
+
+### Quantifying it: Amdahl's view
+
+Let `f` be the fraction of time serialized by the BKL. The speedup ceiling
+on `n` cores is:
+
+\[S(n) = \frac{1}{f + \frac{1-f}{n}}\]
+
+| kernel fraction `f` | 4 cores | 8 cores | 16 cores | ceiling `1/f` |
+| --- | --- | --- | --- | --- |
+| 5% | 3.48× | 5.93× | 9.15× | 20× |
+| 10% | 3.08× | 4.71× | 6.40× | 10× |
+| 20% | 2.50× | 3.33× | 4.00× | 5× |
+
+A microkernel pushes `f` toward 5%, so on 8 cores the BKL costs roughly 25%
+of scalability; Linux at `f` = 20–40% lost half its scaling at 8 cores.
+**That is the whole reason "the same lock" is usable here and took 15 years
+to remove there.**
+
+### Where it will still bite (measure, don't guess)
+
+1. **More cores, no more throughput**: fix the load, scale 4→8 cores; a
+   saturating curve is the BKL signature.
+2. **p99 latency spikes**: averages look fine while p999 shows tens of
+   milliseconds of lock wait — the classic BKL symptom.
+3. **Syscall/IPC-heavy CPU-bound loads**: GUI composition, packet
+   processing, fork/exit storms, page-fault storms.
+4. **GPU submit paths**: if a kernel-launch/ioctl-style operation sits
+   under the BKL, high-frequency small submissions serialize — the first
+   place worth splitting out.
+
+### The decomposition order (only split what is hot)
+
+Do not go fine-grained everywhere; follow the ROI:
+
+1. **Measure first**: histogram lock-hold times, find the top-3 long paths.
+2. **Move long paths out**: anything that can block (GPU wait, DMA wait,
+   disk wait) must never run inside the lock.
+3. **Split per object**: GPU submit queue, shm map table, process table —
+   one lock each; keep the BKL for the rest.
+4. **Per-CPU first**: scheduler state and statistics partition naturally.
+
+The performance problem is never "locks not fine-grained enough" — it is
+"the shared surface not small enough". EwokOS is fine today precisely
+because its shared surface is structurally small. Guard the one invariant
+— **no blocking operation inside the lock** — and the BKL can stay for a
+long time. The RCU-lite below is the first step of that program: it shrinks
+what the lock must protect *without* adding new lock ordering rules.
+
+## 33.2 RCU in one paragraph
+
+Linux RCU lets readers dereference shared pointers **without any lock**,
+while writers publish a new version and defer freeing the old one until
+every CPU has passed a *quiescent state* (QS) — a point where it provably
+holds no reference to the old version (context switch, return to user,
+idle). That waiting window is the *grace period*. EwokOS borrows exactly
+this contract, in a deliberately small implementation.
+
+## 33.3 The RCU-lite core
+
+### Read-side discipline
+
+An RCU read section in EwokOS is any kernel path that dereferences a
+published pointer. The discipline is the same as the svc query fastpath:
+
+- interrupts are disabled (every syscall/IRQ entry does this),
+- the path never parks (no blocking wait inside),
+- it never writes user memory (a demand fault would leave the section).
+
+No read-side lock exists. A core executing user code, or spinning on the
+kernel lock, holds no kernel reference — its next QS closes any grace
+period opened before.
+
+### Quiescent-state report points
+
+| point | where |
+| --- | --- |
+| context switch | `proc_switch_done:` in [`proc.c`](../../kernel/kernel/src/proc.c) |
+| kernel → user return | `svc_return_to_user()` — all four exits of `svc_handler` |
+| IRQ exit (non-idle task) | end of `irq_handler` in [`irq.c`](../../kernel/kernel/src/irq.c) |
+| before idle (`wfi`) | idle branch of `irq_handler` |
+| expedited park gate | `rcu_expedite_gate()` (see 33.5) |
+
+### Generation-based grace period
+
+`call_rcu(head, func)` stamps the callback with a fresh global generation
+(`_rcu_gp`, bumped under the RCU list lock) and queues it. Each core stamps
+`_cpu_cores[cid].rcu_gp_seen` with the current generation at every QS.
+`rcu_advance()` — driven by the 1 Hz zombie sweep
+(`proc_zombie_funeral`) — frees a queued head once **every active core**
+has reported a QS at its generation or later (wrap-safe signed compare).
+Cores that lag (a tickless secondary running a user task) are kicked with
+an IPI so their next kernel entry reports.
+
+Two implementation choices worth knowing:
+
+- **Generation counter, not per-core snapshot arrays.** `MAX_CORE_NUM` is
+  64; a snapshot array inside every `rcu_head_t` would bloat each deferred
+  object. One global counter plus one `uint32_t` per core keeps
+  `rcu_head_t` at 16 bytes on 32-bit.
+- **No atomic read-modify-write builtins.** The kernel is freestanding and
+  links no libgcc/libatomic helpers. On aarch64 without LSE,
+  `__atomic_add_fetch` lowers to an out-of-line `__aarch64_ldadd4_acq_rel`
+  call that does not exist at link time; the generation bump therefore
+  rides the existing RCU spinlock, and only plain atomic loads/stores
+  (`ldar`/`stlr`-class) are used. On the ARMv5 board (lego.ev3) the arch
+  backend supplies `__atomic_load_4`/`__atomic_store_4` next to the
+  existing `__sync_synchronize` fallback.
+
+**UP builds**: no other core can hold a reference, so `call_rcu()` invokes
+the callback immediately and the rendezvous is a no-op.
+
+## 33.4 Process reclamation under the grace period
+
+Before RCU-lite, the kernel already had hand-crafted deferred reclamation:
+zombies waited for the 1 Hz funeral, kev-orphan `proc_t` blocks waited for
+`kev_pop`, and pid reservation prevented pid reuse while a buried block
+lived. RCU-lite unifies all of it under one contract:
+
+- **Publication**: `proc_create()` builds the whole `proc_t` *off-table*
+  and publishes it with a release store
+  (`rcu_assign_pointer(_task_table[index], proc)`) only when fully
+  initialized. Failure paths never touch the slot.
+- **Lookup**: `proc_get()` / `proc_get_by_uuid()` read the slot with an
+  acquire load (`rcu_dereference`). A reader that sees a live pointer also
+  sees everything initialized before publication.
+- **Un publication + deferred free**: the funeral and both reapers NULL the
+  slot with a release store, then `proc_free_struct()` queues the `proc_t`
+  via `call_rcu()`; the `proc_space_t` rides the same grace period. The
+  pointed-to memory survives at least one full grace period after the slot
+  goes NULL, so a lockless reader holding an old pointer never dereferences
+  freed memory.
+- **kev orphans**: a buried orphan is freed by `kev_pop()` through
+  `call_rcu()`; the callback also clears `_kev_pid_reserved[pid]` — a pid
+  can never name a new task while an old reader may still hold the buried
+  `proc_t`.
+
+**Honest caveat**: the *deep* resources (page tables, vm runs, IPC
+payloads) are still freed inside the funeral, before the grace period.
+Walking them remains legal only under the kernel lock / `proc_lock`, which
+every current walker holds. The grace period protects the shallow
+`proc_t`/`proc_space_t` shells that lockless readers touch.
+
+## 33.5 The expedited rendezvous: SMP compaction unlocked
+
+Physical-page compaction (`kalloc_contig_compact` →
+[`page_move`](../../kernel/kernel/src/mm/mmu.c)) retargets PTEs from one
+physical page to another so a contiguous run can be claimed. It needs the
+whole system quiescent: no concurrent alloc/free, and no stale TLB walk of
+a retargeted page. The old code simply refused on SMP
+(`if(get_cpu_cores() > 1) return NULL;`).
+
+RCU-lite adds a **stop-machine-lite** rendezvous
+(`rcu_expedite_begin()/end()`):
+
+1. The initiator (holding the BKL) flags the rendezvous, clears the ack
+   array, and IPIs every other active core.
+2. Each participant reaches a safe park point — IRQ entry *before* the
+   kernel lock, kernel→user return *after* it, or idle entry — reports a
+   QS, flushes its **local** TLB, acks, and spins until the rendezvous
+   closes.
+3. The initiator **drops the BKL while waiting for acks**. This is the
+   key trick: a core spinning on the BKL entered its trap with interrupts
+   disabled and cannot take the IPI until it acquires the lock. Letting it
+   in, finish, and reach its return-point park is the only way to collect
+   its ack. Nothing touches pages until every core acked and the lock is
+   retaken.
+4. The initiator compacts (each `page_move` ends with a local TLB flush),
+   then closes the rendezvous; participants flush their TLBs once more
+   before resuming, dropping anything a speculative walk cached.
+
+Safety valves:
+
+- **Bounded wait**: 100 ms timeout; on failure the rendezvous closes and
+  compaction degrades to the old "no free run" answer — never corruption.
+- **Nested attempts refused**: a second `rcu_expedite_begin()` while one
+  is in flight returns false immediately.
+- **`flush_tlb_local()` is a new per-arch primitive** with a strict
+  contract: local-core invalidate only, safe while other cores are parked.
+  - aarch64: the usual `tlbi` (hardware-broadcast completion is fine —
+    parked cores need not answer software).
+  - ARM v5/v6/v7: D-cache sweep + local TLB invalidate (page-table
+    publication on these cores needs the sweep; no icache maintenance).
+  - riscv: local `sfence.vma` only — the full `flush_tlb()` issues a
+    *synchronous SBI remote fence* that parked harts could never answer:
+    instant deadlock.
+  - x86: local invalidate only — the full `flush_tlb()` does an IPI
+    shootdown, same deadlock.
+
+## 33.6 What was deliberately NOT done
+
+The original survey also considered publish-subscribe + deferred free for
+read-mostly kernel tables (IRQ handler table, capability policy). Inspection
+showed both are **static arrays** (`_interrupts[SYS_INT_MAX]`,
+`_cap_policy[32]`) with no dynamic allocation — there is nothing to defer
+freeing, and RCU would add cost without benefit. The task-table publication
+in 33.4 is the real publish-subscribe application. While the BKL serializes
+all writers, converting more tables buys nothing; revisit only when a
+measured hot path leaves the BKL.
+
+## 33.7 Verification (QEMU virt, SMP 4)
+
+On `porting.qemu` (aarch64, 16K pages, `-smp 4`, hvf):
+
+- Boot clean on all 4 cores; login, daemons, GUI session normal.
+- `dmatest 64` / `dmatest 128`: contiguous DMA runs allocated inside the
+  sys_dma range, pattern-written and verified word-for-word, freed and
+  re-allocated — **PASS**.
+- A fragmentation probe (`dmafrag`) filled nearly all RAM with a patterned
+  2 MB-chunk arena (7.5 GB), freed every other chunk (2 MB holes only), then
+  requested 64 MB contiguous runs: the kernel log shows
+  `kalloc: contig run won by compaction (RCU rendezvous)` firing 13 times
+  across the runs — the expedited path really ran — while fork/exec/exit
+  churn hammered the other cores (80- and 120-round sessions, zero
+  failures). In the fully captured run, 3 runs of 64 MB were won by
+  compaction and all 1920 kept arena chunks (3.8 GB) verified intact
+  word-for-word after the moves: **no lost stores, no wrong PTE retarget**.
+- 300 fork/exit rounds across the session; task count returned to
+  baseline (no zombie/orphan leak); zero rendezvous timeouts; no panic,
+  fault or hang.
+
+## 33.8 Source map
+
+| file | role |
+| --- | --- |
+| [`kernel/kernel/include/kernel/rcu.h`](../../kernel/kernel/include/kernel/rcu.h) | contract, `rcu_head_t`, acquire/release helpers, UP no-ops |
+| [`kernel/kernel/src/rcu.c`](../../kernel/kernel/src/rcu.c) | generation GP, callback queue, QS report, expedited rendezvous |
+| [`kernel/kernel/src/proc.c`](../../kernel/kernel/src/proc.c) | publication/lookup, funeral + reaper deferred frees, QS at switch, 1 Hz `rcu_advance` |
+| [`kernel/kernel/src/kevqueue.c`](../../kernel/kernel/src/kevqueue.c) | orphan free + pid reservation release via callback |
+| [`kernel/kernel/src/svc.c`](../../kernel/kernel/src/svc.c) | `svc_return_to_user()` gate + QS at every exit |
+| [`kernel/kernel/src/irq.c`](../../kernel/kernel/src/irq.c) | IRQ-entry/exit gates, idle QS |
+| [`kernel/kernel/src/mm/kalloc.c`](../../kernel/kernel/src/mm/kalloc.c) | compaction wrapped in `rcu_expedite_begin/end` |
+| [`kernel/kernel/src/mm/mmu.c`](../../kernel/kernel/src/mm/mmu.c) | `page_move` under the rendezvous, `flush_tlb_local` |
+| `kernel/platform/*/arch/*/system_arch.c` | per-arch `flush_tlb_local()` |
+
+---
+
+Next: the [glossary](99-glossary.md) collects the terms used here
+(QS, grace period, BKL, TLB shootdown).

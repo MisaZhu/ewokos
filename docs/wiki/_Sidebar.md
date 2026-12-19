@@ -16,6 +16,7 @@ Part 2: The Kernel / 第 2 部分：内核
 * 08. [System Calls](08-syscall) · [系统调用](08-syscall.zh)
 * 09. [IPC](09-ipc) · [IPC 进程间通信](09-ipc.zh)
 * 21. [Capability](21-capability) · [Capability 权限机制](21-capability.zh)
+* 33. [RCU-lite & the Big Kernel Lock](33-rcu) · [RCU-lite 与大内核锁](33-rcu.zh)
 
 Part 3: Userland / 第 3 部分：用户态
 * 10. [Filesystem & Storage](10-filesystem) · [文件系统与存储](10-filesystem.zh)

@@ -65,7 +65,9 @@ Package，板级支持包）库把芯片点亮，共享守护进程（`g2dd`）�
    （Memory Management Unit，内存管理单元）翻译；Adreno 的 CB0（Constant
    Bank 0，常量 bank 0）是恒等映射（`pa == iova`）；GA10B 有真正的 GMMU
    （Graphics MMU，图形内存管理单元），但驱动喂给它的仍是 DMA（Direct
-   Memory Access，直接内存访问）池。
+   Memory Access，直接内存访问）池。碎片化导致凑不出连续段时，内核可以
+   搬移可移动页腾出一段——SMP 上也可以，靠 RCU 加速会合
+   （[第 33 章](33-rcu.zh.md)）。
 2. **粘性、诚实的回退。** GPU 路径一旦拒绝（不支持的着色器形态、点亮失败、
    不合格的缓冲区）就上报失败；API 层 latch（锁存）到 CPU 后端。已经*提交*
    的派发绝不重放——它可能已经写过目标缓冲。

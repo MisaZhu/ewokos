@@ -82,6 +82,7 @@ Part 6  GPU & compute (platform GPU support â†’ the KUDA CUDA-compatible layer â
 | [08 System Calls](08-syscall.md) | Why system calls exist, `svc #0`, dispatching, syscalls vs interrupts | `kernel/kernel/src/svc.c` |
 | [09 IPC: Inter-Process Communication](09-ipc.md) | How IPC works, data-exchange efficiency, synchronous RPC, communication as service | `kernel/kernel/src/ipc.c` |
 | [21 The Capability Permission Model](21-capability.md) | Capability tickets, the cnode, kernel checkpoints, mint/grant delegation, the declarative `/etc/cap.json` policy | `kernel/kernel/src/cap.c`, `system/basic/sys/init/cap_policy.c` |
+| [33 RCU-lite and the Big Kernel Lock](33-rcu.md) | Why a microkernel keeps the BKL (Amdahl view, where it bites); the RCU-lite grace period for process reclamation, acquire/release task-table publication, and the expedited rendezvous that unlocks SMP page compaction | `kernel/kernel/src/rcu.c`, `kernel/kernel/src/proc.c`, `kernel/kernel/src/mm/kalloc.c` |
 
 ### Part 3: Userland
 

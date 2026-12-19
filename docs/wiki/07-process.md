@@ -621,6 +621,12 @@ One table to sum up who pays for what (sizes at 4KB pages):
 | image + heap pages | `kalloc_page` per page, `map_page_ref` | on demand | exec teardown / exit / CoW split |
 | ELF transport | shm segment | file size | caller `IPC_RMID` after exec |
 
+The `proc_t` / `proc_space_t` frees are actually *deferred*: the funeral
+NULLs the task-table slot first, then queues the struct through
+`call_rcu()` — the memory survives one full RCU grace period so a lockless
+reader holding a stale pointer never dereferences reused memory
+([Ch. 33](33-rcu.md)).
+
 Nothing is reserved "just in case": an idle system with a 4096-task ceiling
 pays for the pointer array and the tasks actually alive — the same
 on-demand philosophy as the kernel heap and the dma/shm ranges (Ch. 05).

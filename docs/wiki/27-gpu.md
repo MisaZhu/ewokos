@@ -65,7 +65,10 @@ Three properties are shared by all ports:
    *physical* addresses (contiguous `sys_dma` / `shm_contig` memory, see
    [05 Memory & MMU](05-mmu.md)). There is no GPU MMU translation on the
    VideoCore path at all; Adreno's CB0 is identity-mapped (`pa == iova`);
-   GA10B has a real GMMU but the driver still feeds it DMA pools.
+   GA10B has a real GMMU but the driver still feeds it DMA pools. When
+   fragmentation leaves no free contiguous run, the kernel can evacuate
+   movable pages to build one — even on SMP, under the RCU expedited
+   rendezvous ([Ch. 33](33-rcu.md)).
 2. **Sticky, honest fallback.** A GPU path that declines (unsupported shader
    shape, failed bring-up, ineligible buffer) reports failure; the API layer
    latches to the CPU back end. A *submitted* dispatch is never replayed —

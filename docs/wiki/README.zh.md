@@ -76,6 +76,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [08 系统调用](08-syscall.zh.md) | 系统调用的意义、`svc #0`、分发、与中断的异同 | `kernel/kernel/src/svc.c` |
 | [09 IPC 进程间通信](09-ipc.zh.md) | IPC 实现方法、数据交换效率、同步 RPC、通信即服务 | `kernel/kernel/src/ipc.c` |
 | [21 Capability 权限机制](21-capability.zh.md) | 能力票据、cnode、内核检查点、mint/grant 委派、`/etc/cap.json` 声明式策略 | `kernel/kernel/src/cap.c`、`system/basic/sys/init/cap_policy.c` |
+| [33 RCU-lite 与大内核锁](33-rcu.zh.md) | 微内核为什么保留 BKL（Amdahl 视角、哪里会咬人）；进程回收的 RCU-lite 宽限期、任务表 acquire/release 发布、解锁 SMP 页压缩的加速会合 | `kernel/kernel/src/rcu.c`、`kernel/kernel/src/proc.c`、`kernel/kernel/src/mm/kalloc.c` |
 
 ### 第 3 部分：用户态
 

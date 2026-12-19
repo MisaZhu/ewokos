@@ -95,6 +95,18 @@
 | **zombie** | — | A process that has exited but not yet been reaped by its parent; occupies a process-table slot. | Ch. 07 |
 | **context hijacking** | — | In single-task IPC mode, the kernel directly borrows the service process's main context to execute a callback. | Ch. 09 |
 
+## 4b. SMP Locking & RCU
+
+| Term | Full name | Meaning and explanation | Appears in |
+|---|---|---|---|
+| **BKL** | Big Kernel Lock | One global spinlock serializing every kernel entry. EwokOS keeps it: microkernel critical sections are microsecond-scale, so contention is low. | Ch. 33 |
+| **RCU** | Read-Copy-Update | Readers dereference published pointers locklessly; writers defer freeing the old version until every core passes a quiescent state. EwokOS ships a small "RCU-lite". | Ch. 33 |
+| **QS** | Quiescent State | A point where a core provably holds no RCU-protected reference: context switch, return to user, idle entry. | Ch. 33 |
+| **grace period** | — | The window from un-publication until every core has reported a QS; deferred frees wait for it. EwokOS uses a generation counter advanced by the 1Hz zombie sweep. | Ch. 33 |
+| **call_rcu** | — | Queues a callback to free an object after one grace period; on UP builds it runs immediately. | Ch. 33 |
+| **expedited rendezvous** | — | stop-machine-lite: IPI every core to a park point (local TLB flush + ack) so the initiator can retarget PTEs safely — unlocks SMP page compaction. | Ch. 33 |
+| **TLB shootdown** | — | Cross-core TLB invalidation after a mapping change. The full `flush_tlb()` uses IPI/SBI remote fences; inside the rendezvous only `flush_tlb_local()` is legal, or parked cores deadlock it. | Ch. 23/33 |
+
 ## 5. IPC and the Microkernel
 
 | Term | Full name | Meaning and explanation | Appears in |
