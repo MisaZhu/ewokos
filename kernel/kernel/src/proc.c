@@ -623,7 +623,10 @@ static bool user_range_prepare(proc_t* proc, ewokos_addr_t ptr, ewokos_addr_t si
         if(access == 0)
             return false; /* mapped, but not for user mode */
         if(access < 0 || (write && access != 2)) {
-            if(!user_lazy_range(proc, page))
+            /* A writable ELF segment can start part-way through its first
+             * page. After fork validate the first requested byte, exactly
+             * as a user write fault would, before breaking COW on the page. */
+            if(!user_lazy_range(proc, page < ptr ? ptr : page))
                 return false;
             if(proc_fault_in_page(proc, page) != 0)
                 return false;
