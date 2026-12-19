@@ -776,14 +776,29 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo,
          * BKL and spin on that secondary lock while this core needs the BKL
          * to finish and release it: deadlock. Run one unbounded pass, the
          * pre-chunking behavior. UP: no other core to park and the BKL is a
-         * no-op, same single pass. */
+         * no-op, same single pass. The rendezvous is still mandatory on
+         * SMP: page_move only flushes the local TLB, so without parked
+         * cores a retargeted page could be recycled under another core's
+         * stale translation. begin/end drop and retake the BKL around the
+         * ack wait while the secondary lock stays held - participants park
+         * at the gate without ever needing it, so no inversion arises. */
+        bool parked = false;
+        if(get_cpu_cores() > 1) {
+            if(!rcu_expedite_begin())
+                return NULL;
+            parked = true;
+        }
         uint32_t cursor = 0;
         uint32_t work_left = UINT32_MAX;
         void* out = NULL;
-        if(kalloc_contig_compact_scan(npages, phy_lo, phy_hi,
-                    &cursor, &work_left, &out) == 1)
-            return out;
-        return NULL;
+        int r = kalloc_contig_compact_scan(npages, phy_lo, phy_hi,
+                &cursor, &work_left, &out);
+        if(parked) {
+            if(r == 1)
+                printf("kalloc: contig run won by compaction (RCU rendezvous)\n");
+            rcu_expedite_end();
+        }
+        return (r == 1) ? out : NULL;
     }
     uint32_t cursor = 0;
     for(uint32_t q = 0; q < COMPACT_MAX_QUANTA; q++) {
