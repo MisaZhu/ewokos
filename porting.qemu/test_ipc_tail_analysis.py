@@ -47,5 +47,34 @@ host: run=1 same auto wall=200 cpu0_wait=4
             list(analyzer.host_series(block + "host: run=1 same auto unresolved\n"))
 
 
+class ShardCounters(unittest.TestCase):
+    audit = "ipcstat: objects=0 audit_errors=0\n"
+    row = "ipcstat: core=0 shard_calls=717 shard_replies=723 fallback=2529\n"
+
+    def test_stage_records_coexist_with_shards(self):
+        header = "Testing 16k with 1 cores\n"
+        ipi = "ipcstat: core=0 posted=3 kicks=2 merged=1\n"
+        stage = "ipcstat: core=0 stage=match n=784 p99_us<=32 max_us=166\n"
+        for extra in ("", self.row):
+            self.assertEqual(list(analyzer.stages(header + ipi + extra + stage)),
+                             [("16k", "1", "0", "match", "784", "<=32", "166")])
+        with self.assertRaises(ValueError):
+            list(analyzer.stages(header + self.row.replace("fallback", "missing")))
+
+    def test_matrix_requires_hits_and_clean_audit(self):
+        runner.check_counters(self.audit, 1, False)
+        runner.check_counters(self.audit + self.row, 1, True)
+        idle = "ipcstat: core=1 shard_calls=0 shard_replies=0 fallback=0\n"
+        runner.check_counters(self.audit + self.row + idle, 2, True)
+        for invalid in (self.audit, self.row, self.audit + self.row * 2,
+                        self.audit + self.row.replace("717", "0"),
+                        self.audit + self.row.replace("723", "0")):
+            with self.assertRaises(RuntimeError):
+                runner.check_counters(invalid, 1, True)
+        for matrix in (True, False):
+            with self.assertRaises(RuntimeError):
+                runner.check_counters(self.audit + self.row + "audit_errors=1\n", 1, matrix)
+
+
 if __name__ == "__main__":
     unittest.main()

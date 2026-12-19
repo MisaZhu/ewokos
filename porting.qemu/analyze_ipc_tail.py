@@ -65,6 +65,10 @@ def stages(text):
         if not config or not line.startswith("ipcstat: core="):
             continue
         fields = dict(re.findall(r"(\w+)=(\w+)", line))
+        if "shard_calls" in fields:
+            if not all(fields.get(k, "").isdigit() for k in ("shard_calls", "shard_replies", "fallback")):
+                raise ValueError(f"invalid shard counters: {line}")
+            continue
         if "stage" not in fields:
             if int(fields["posted"]) != int(fields["kicks"]) + int(fields["merged"]):
                 raise ValueError(f"inconsistent IPI counters: {line}")

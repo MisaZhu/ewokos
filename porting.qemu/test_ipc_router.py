@@ -97,7 +97,22 @@ def host_windows(log, pid, state):
         state["start"] = end
 
 
-def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None):
+def check_counters(text, cores, matrix):
+    audits = re.findall(r"\baudit_errors=(\S+)", text)
+    if (matrix and not audits) or any(value != "0" for value in audits):
+        raise RuntimeError(f"missing or failed IPC audit: {audits}")
+    if not matrix:
+        return  # Saved comparison kernels can predate the shard counters.
+    rows = re.findall(r"^ipcstat: core=(\d+) shard_calls=(\d+) shard_replies=(\d+) fallback=\d+$",
+                      text, re.MULTILINE)
+    if len(rows) != cores or {int(row[0]) for row in rows} != set(range(cores)):
+        raise RuntimeError("missing or duplicate per-core IPC shard counters")
+    # Idle cores need not participate. Both directions must hit somewhere.
+    if not all(any(int(row[i]) for row in rows) for i in (1, 2)):
+        raise RuntimeError("no IPC shard calls or replies")
+
+
+def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None, matrix=False):
     host = {"run": 0, "offset": 0, "rows": []}
     img = image(work, cores, bench_runs)
     log = work / "console.log"
@@ -147,6 +162,7 @@ def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None):
         expected.append("fastbench: batch PASS")
     if "FAIL" in text or "abort!!" in text:
         raise RuntimeError(f"guest failure ({page}, {cores} cores), see console above")
+    check_counters(text, cores, matrix)
     if bench_runs:
         expected = ["ipcstat: core=0 stage=match", "login:"]
         if text.splitlines().count("fastbench: PASS") != bench_runs:
@@ -179,7 +195,7 @@ def main():
                             "PAGE_SIZE=" + page], check=True, stdout=subprocess.DEVNULL)
             previous = page
         with tempfile.TemporaryDirectory(prefix="ewok-ipc-") as name:
-            run(Path(name), page, cores, args.bench_runs, args.host_stats, args.kernel)
+            run(Path(name), page, cores, args.bench_runs, args.host_stats, args.kernel, matrix=args.matrix)
 
 
 if __name__ == "__main__":
