@@ -186,7 +186,16 @@ Useful switches:
 
 ## 6. Expected results
 
-Reference measurement on the 1B Q4_K_M model, `--prof --tokens 32 --ctx 128`:
+The current default is a non-prof run with 64 KiB GART fragments:
+
+| Configuration | Decode |
+|---|---:|
+| `GART_FRAG=4` (default) | 127.0 tok/s (244 ms / 32 tokens) |
+| `GART_FRAG=0` (4 KiB) | 77.9 tok/s |
+| `GART_FRAG=9` (2 MiB) | 122.4 tok/s |
+
+The following category table is the earlier 4 KiB `--prof` reference; it is
+kept for per-kernel attribution and is not the current default throughput.
 
 | Category | Calls | Time | Per call | Bandwidth |
 |---|---:|---:|---:|---:|
@@ -203,11 +212,10 @@ Pure copy bandwidth on the same board is about 196.4 GB/s. The gap between
 q4k/q6k and the copy ceiling is the remaining kernel-level work, not a host
 or launch artifact.
 
-The measurement above uses a 1 GiB GART aperture. The weights (about
-0.74 GiB) stay resident, so weight PTEs are not rebuilt every token. The
-fused Q4K path merges q/k/v and gate/up into single launches, cutting q4k
-calls from 3168 to 1888. With `KUDA_GEMV3=0` the same build measures about
-75.1 tok/s; the older 512 MiB aperture baseline is about 70.5 tok/s.
+The 1 GiB GART aperture keeps the weights resident, while 64 KiB fragments
+keep the translations inside the L1 TLB. The fused Q4K path merges q/k/v and
+gate/up into single launches, cutting q4k calls from 3168 to 1888. The older
+512 MiB aperture baseline is about 70.5 tok/s.
 
 ## 7. Artifacts and verification
 
@@ -237,8 +245,8 @@ calls from 3168 to 1888. With `KUDA_GEMV3=0` the same build measures about
   once in this boot. Run one LLM/test process per boot and reboot between
   configurations.
 - `set_resources ok=0` is expected on this firmware and is non-fatal.
-- Map failures after many tensors: check GART capacity and that no other GPU
-  client holds mappings.
+- Map failures after many tensors: check GART capacity, `GART_FRAG` and that
+  no other GPU client holds mappings.
 
 ### 8.3 Boot / rootfs
 
@@ -255,8 +263,8 @@ calls from 3168 to 1888. With `KUDA_GEMV3=0` the same build measures about
   path. Put the model immediately after `--raw`.
 - Garbage tokens: verify `ops.gfx1151` matches the checked-in image and rerun
   `kuda_op_check`; a stale image with a new engine is not supported.
-- Unexpectedly low decode: check whether `--prof` is enabled and whether the
-  GART aperture was reduced.
+- Unexpectedly low decode: check whether `--prof` is enabled and whether
+  `GART_FRAG` was changed from the default 4.
 
 ## References
 

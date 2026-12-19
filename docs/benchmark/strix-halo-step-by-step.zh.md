@@ -178,7 +178,16 @@ profile 模式：
 
 ## 6. 预期结果
 
-1B Q4_K_M 模型，`--prof --tokens 32 --ctx 128` 参考值：
+当前默认配置为 64 KiB GART fragment 的非 prof 运行：
+
+| 配置 | decode |
+|---|---:|
+| `GART_FRAG=4`（默认） | 127.0 tok/s（244 ms / 32 token） |
+| `GART_FRAG=0`（4 KiB） | 77.9 tok/s |
+| `GART_FRAG=9`（2 MiB） | 122.4 tok/s |
+
+下面的分类表是较早的 4 KiB `--prof` 参考，用于核级归因，不代表当前默认
+吞吐。
 
 | 类别 | 调用 | 耗时 | 单次 | 带宽 |
 |---|---:|---:|---:|---:|
@@ -194,10 +203,9 @@ profile 模式：
 同板纯拷贝带宽约 196.4 GB/s。q4k/q6k 与拷贝上限的差距属于核内优化空间，
 不是主机或 launch 假象。
 
-上述数据基于 1 GiB GART 孔径：约 0.74 GiB 权重常驻，不再每 token 重建
-权重 PTE。融合 Q4K 把 q/k/v 与 gate/up 合成一次 launch，q4k 调用数由
-3168 降到 1888；`KUDA_GEMV3=0` 时同一构建约 75.1 tok/s，旧的 512 MiB
-孔径基线约 70.5 tok/s。
+1 GiB GART 孔径让权重常驻，64 KiB fragment 让地址翻译留在 L1 TLB 内。
+融合 Q4K 把 q/k/v 与 gate/up 合成一次 launch，q4k 调用数由 3168 降到
+1888；旧的 512 MiB 孔径基线约 70.5 tok/s。
 
 ## 7. 产物与验证
 
@@ -223,7 +231,7 @@ profile 模式：
 - `MES set_hw_rsrc failed` 或 `kiq timeout`：本次启动已经冷初始化过 GPU。
   每个启动只跑一个 LLM/测试进程，切换配置要重启。
 - `set_resources ok=0` 是该固件的已知非致命结果。
-- 映射大量张量后失败：检查 GART 容量与其他 GPU 客户端是否占用映射。
+- 映射大量张量后失败：检查 GART 容量、`GART_FRAG` 与其他 GPU 客户端映射。
 
 ### 8.3 启动 / rootfs
 
@@ -238,7 +246,7 @@ profile 模式：
   必须紧跟 `--raw`。
 - 输出乱码：核对 `ops.gfx1151` 与仓库镜像一致，并重跑 `kuda_op_check`；
   不支持旧镜像配新引擎。
-- decode 异常偏低：确认没有开 `--prof`，并检查 GART 孔径是否被调小。
+- decode 异常偏低：确认没有开 `--prof`，并检查 `GART_FRAG` 是否偏离默认 4。
 
 ## 参考
 
