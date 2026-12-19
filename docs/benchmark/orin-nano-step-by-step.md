@@ -18,7 +18,9 @@ the main flow only says what to do.
   [§8.132](#orin-kudacc-three-final) separates the nvcc comparisons from the final3 single-run timings and full output hashes.
   In the [multi-column tests (§8.130)](#orin-kudacc-prefill), 128-token prefill took 13.20% less time on Gemma
   and 17.15% less on Qwen than the [§8.129 build](#orin-kudacc-decode-abba). The fixed nvcc image still led on
-  prefill. Matching text does not establish numerical parity for every operator (see §8.125).
+  prefill. [§8.136, final 86-kernel comparison](#orin-kudacc-final86-nvcc), records the latest artifacts,
+  forward/reverse three-model results and the validity limits of the old/new nvcc references.
+  Matching text does not establish numerical parity for every operator (see §8.125).
 - This document is written in the order "enable the SD rootfs first, then flash the card". **Every
   step that has not been verified on the board in the current tree is marked 【待验证】/to be
   verified**; what is verified is listed item by item in chapter 8.
@@ -8378,6 +8380,204 @@ and multi-column prefill, so even a value of 512 differs from the 512/256 defaul
 /mnt/bin/llm_final --gen /nvme/models/<model> --cubin <image> --prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos
 /mnt/bin/llm_final --bench /nvme/models/<model> --cubin <image> --ctx 2048 --pp 128 --tg 16
 ```
+
+### 8.133 Orin Nano: Gemma/Qwen decode fusion and SM-balanced launch geometry (2026-12-19)
+
+**Goal.** Push the three-model decode path closer to the 102.4 GB/s HBM roofline without changing
+greedy outputs. All changes are on the resident decode path; prefill kernels are untouched except
+where they share launch helpers.
+
+**Landed changes.**
+
+- **Qwen K=2560 single-pass AN tables.** `q4k_gemv3r_rope_an_2560` and
+  `q4q6k_gemv3r_rope_an_2560` specialize the super-block segment to `SEG=10` (K=2560 is exactly 10
+  super-blocks), removing the second outer table build/barrier pass previously caused by `SEG=8`.
+- **Dedicated Q6 split-K kernel.** `q6k_gemvrs` implements grid.y=2 split-K for packed Q6_K
+  (`groups` 144..256, i.e. the N=2560 down projections of Gemma/Qwen). The shared partial reduction
+  lives only in this kernel; `t6_run_at_an` is a clean helper used by the fused AN and Q4/Q6 mixed
+  kernels. Keeping split code out of the AN kernels restores their register/occupancy class (the
+  inlined version regressed Llama's `q4q6k_gemv3r_rope_an` by ~0.19 ms/token).
+- **512-thread RMS+residual+scale+norms.** `rms_add` and `rms_add_scale_norm` get an unrolled
+  5-element-per-thread, 512-thread path for `cols=2560` (and a scalar fallback for other
+  multiples of 4). The old 64-thread specialized path is removed; the kernel was single-block on
+  one SM during single-token decode and took ~27 us per call.
+- **Fused per-head RMS sim + rope.** New `rms_rope_qk` kernel fuses query/key per-head RMS norm and
+  NeoX rope in one launch for Qwen (`qk_norm`, including optional freq scaling) and Gemma (q and k
+  producer heads; block sized to the pair count: 256 for hd512, 128 for hd256, 64 for hd128).
+- **Fused Gemma GELU FFN and PLE GELU.** `q4k_ffn_an_2560` selects GELU when `eps < 0`, so Gemma's
+  dense gate/up + silu-mul/FFN norm path runs with the fused AN kernel; `gemv_f32_gelu` fuses Gemma's
+  `inp_gate` F32 GEMV with the PLE GELU-multiply epilogue. F32 `gemv` decode launches use 128-thread
+  blocks capped at 384 warps.
+- **Launch geometry.** FFN AN uses 160 warps / block 320 for `ffg` 576..1024 (Qwen 608, Gemma 640)
+  and the previous 192/256 sizing otherwise; Q4-only QKV AN caps at 192 warps; Gemma attention uses
+  512-thread block-per-head for hd256/512 short contexts (large-hd path retained for plen > 64 after
+  long-context A/B showed the block-per-head path was slower at 1000 tokens). `q6k_rowr` now
+  parallelizes over all K outputs (K threads, block 64) instead of one thread per super-block.
+
+**Decode speed (1000 tokens, prompt Count, ctx2048, temp 0, no profile).**
+
+| Model | Old (§8.132/final3) | New (final4) | Delta | Output SHA-256 |
+|---|---:|---:|---:|---|
+| Llama-3.2-1B | 10888 ms / 91.75 tok/s | **10841 ms / 92.15 tok/s** | +0.4% | 4250 / `ff87d6da...78a37e` |
+| Qwen3-4B | 36252 ms / 27.56 tok/s | **35247 ms / 28.34 tok/s** | +2.8% | 4260 / `69f1052b...5de97c` |
+| Gemma-4-E4B | 53708 ms / 18.60 tok/s | **48430 ms / 20.63 tok/s** | **+10.9%** | 3938 / `a249b4cb...2fb1a3` |
+
+Short-context (32 tokens, ctx512) repeats: Llama ~95.6 tok/s, Qwen ~31.5 tok/s, Gemma ~22.4 tok/s.
+All three 1000-token outputs match the reference SHA-256 exactly (decoded text bytes excluding the
+CLI timing line); Gemma and Qwen long hashes were rechecked after the final cubin rebuild.
+
+**Artifacts.** `llm` MD5 `cefecde118f1a16ef31b7b63dda4ef52` (733696 B); cubin
+`ops_final4.cubin` MD5 `90a6b56bfe0b89430663d2b3a643705f` (1607368 B; `q6k_gemvrs`,
+`rms_rope_qk`, `gemv_f32_gelu` added to the kernel ledger). Board `opseq_pool1218` against the nvcc
+reference: **97 OK / 7 FAIL / 28 SKIP** with the same seven known identities (`idx_scores`, four AN
+fp-residual cases, `gqa3_llama`, `gqa3_llama_w8`); host `test`, `test-nv-null`, `test-coverage`
+39/39 and `test-kcaps` all pass.
+
+**Rejected/rolled back experiments.** Per-layer F32/Gemma tuning knobs left no benefit; Gemma
+block-per-head for all long contexts was 17.9 tok/s vs 20.6 (reverted); splitting the hd256
+attention output into two position groups was slower (19.0 tok/s) and was reverted to the
+single-group vectorized loop; reducing Q6 split to Llama's groups=128 shape regressed Llama and was
+narrowed to groups>=144; q4k_gemv block 640 was slower than 512/320.
+
+### 8.134 Orin Nano: GQA3 occupancy and long-context attention output split (2026-12-19)
+
+**Changes.** `attention_decode_gqa3` now allocates 10240 floats of shared memory on NV (40 KB,
+keeping the QC target at 8192 so the Adreno shader still compiles), letting Qwen hd128/G4 launch
+19 warps (608 threads) per KV head instead of 15; Llama hd64 keeps its previous 16-warp cap.
+Gemma hd256 uses 768-thread attention blocks (24 warps), and the large-context hd path splits
+the output accumulation into contiguous position chunks (one per `blockDim/hd` group) with full
+8-way `gqa_v8` unrolls and a shared partial merge. All three 1000-token reference hashes still
+match.
+
+**Long-context decode (1000 tokens, Count, ctx2048, temp 0).**
+
+| Model | final3 | final4 | final5 | vs final3 | SHA-256 |
+|---|---:|---:|---:|---:|---|
+| Llama-3.2-1B | 91.75 tok/s | 92.15 | 91.4–92.2 | ~same | `ff87d6da...` |
+| Qwen3-4B | 27.56 tok/s | 28.34 | **29.40 tok/s** | +6.7% | `69f1052b...` |
+| Gemma-4-E4B | 18.60 tok/s | 20.63 | **21.00 tok/s** | +12.9% | `a249b4cb...` |
+
+Short-context 32-token decode remains Llama ~95.6, Qwen ~31.4, Gemma ~22.4 tok/s.
+
+**Artifacts.** `llm_final5` MD5 `05be7e73ba28cbcf191307146b6a5d5a` (733696 B);
+`ops_final5.cubin` MD5 `674dc0f8492ff35ea2e1c41c11820b75` (1624264 B). Board
+`opseq_pool1218`: **97 OK / 7 FAIL / 28 SKIP** with the same seven identities; host `test`,
+`test-nv-null`, `test-coverage` 39/39 and `test-kcaps` all pass.
+
+### 8.135 Orin Nano: remove redundant Gemma FFN input norm (2026-12-19)
+
+Gemma's fused FFN branch (`g4_an`) computed the FFN input norm via
+`k_rms_add_scale_norm` and then passed it to `q4k_ffn_an_2560`, whose `an_build`
+already rebuilt the norm from the residual (`bx2`) and `ffn_norm`. The branch now
+uses `k_rms_add` for the post-attention residual only; both the post-FFN residual
+and the layer-end norm remain unchanged. Short decode is 1382 ms / 32 tokens
+(22.43 tok/s), long 1000-token Gemma is 47560 ms (21.00 tok/s), and the
+1000-token SHA-256 `a249b4cb...2fb1a3` still matches. `llm_final6` MD5
+`4d91e2b5465fefa4c79873f06ede1962` (733696 B) replaces `llm_final5`; cubin
+`ops_final5.cubin` is unchanged. Board opseq remains 97 OK / 7 FAIL / 28 SKIP;
+host `test`, `test-nv-null`, `test-coverage` 39/39 and `test-kcaps` pass.
+
+<a id="orin-kudacc-final86-nvcc"></a>
+
+### 8.136 Orin Nano: final 86-kernel artifacts and nvcc comparison (2026-12-19)
+
+The final build uses `llm_final6` with the incoming-phi liveness fix, direct raw Q6 weight-address
+binding and first-segment writes, and single-warp Q4 FFN/QKV table construction. These gains do not
+come from reduced quantization precision or reordered accumulation. The production image has
+86 kernels: only `attention_decode_gqa2w` was added to the validated 85-kernel combination;
+existing kernel code, constants and resource declarations are unchanged.
+
+**Artifact identities.**
+
+| Artifact | Size (B) | Kernels | MD5 |
+|---|---:|---:|---|
+| `llm_final6` (measured in this run) | 733648 | — | `4d91e2b5465fefa4c79873f06ede1962` |
+| Final kudacc `v.cubin` | 1643784 | 86 | `443e29ee00e2420f5143636c35c099c6` |
+| Historical fixed nvcc `ops_AB_NVNOW1217.cubin` (T) | 2098848 | 87 | `210480756aea753cc0e0aff9219629ff` |
+| nvcc rebuilt from the final operators, `t.cubin` (t) | 2168992 | 90 | `baaa077bd12cf10a8e645eb386a72c22` |
+
+The new nvcc image uses CUDA 13.5.37 and
+`nvcc -arch=sm_87 -cubin --resource-usage -o ops.cubin scripts/ops_all.cu`.
+Its source is the frozen final-operator snapshot, with all 86 kudacc entry points plus
+`q4k_gemvc8r2`, `tf32rate_gemm`, `tiled_gemm` and `wmma_gemm`.
+The old and new nvcc images are different artifacts: T's timings must not be reused as t's timings.
+Entry-point sets and target preprocessing still differ, so this compares complete production images,
+not a compiler-only gap between identical kernel paths.
+
+**Final three-model paired comparison (v versus the new nvcc t).** Each model completed both
+`vttv` and `tvvt`: four runs per image, 24 runs overall. All runs use Count, ctx2048, temp 0,
+1000 tokens, `--ignore-eos`, the same `llm_final6`, and `pipeline=1 prof=0`, without `llm --prof`.
+The first token comes from prefill, leaving 999 decode steps. Throughput is
+`3996000 / total decode milliseconds across four runs`; gain is
+`100 × (nvcc total milliseconds / kudacc total milliseconds − 1)`, not an average of rounded rates.
+
+| Model | kudacc mean decode (ms) | nvcc mean decode (ms) | kudacc (tok/s) | nvcc (tok/s) | kudacc vs nvcc |
+|---|---:|---:|---:|---:|---:|
+| Llama-3.2-1B | 10704.25 | 10274.25 | **93.327** | **97.233** | **−4.017%** |
+| Qwen3-4B | 33743.75 | 33814.00 | **29.605** | **29.544** | **+0.208%** |
+| Gemma-4-E4B | 47216.00 | 46967.75 | **21.158** | **21.270** | **−0.526%** |
+
+Llama and Gemma do not yet beat this new reference. Qwen is slightly faster in both groups, but
+0.208% is an observed difference in this run, not a statistical-significance claim. The retained
+“Llama leads by 0.238%” result below applies only to historical T, not the rebuilt t.
+
+**Raw interleaved runs (decode ms, in execution order).**
+
+| Model | Order | Four timings | Group gain |
+|---|---|---|---:|
+| Llama | `vttv` | 10703, 10275, 10273, 10704 | −4.013% |
+| Llama | `tvvt` | 10271, 10706, 10704, 10278 | −4.021% |
+| Qwen | `vttv` | 33750, 33806, 33816, 33738 | +0.199% |
+| Qwen | `tvvt` | 33801, 33744, 33743, 33833 | +0.218% |
+| Gemma | `vttv` | 47179, 46976, 46973, 47194 | −0.449% |
+| Gemma | `tvvt` | 46973, 47300, 47191, 46949 | −0.602% |
+
+The same runs' short-prompt prefill means follow. These are not 128-token prefill benchmarks and
+must not be pooled with the pp128 results in §8.130.
+
+| Model | Prompt tokens | kudacc prefill (ms) | nvcc prefill (ms) |
+|---|---:|---:|---:|
+| Llama | 11 | 78.50 | 66.25 |
+| Qwen | 9 | 227.25 | 194.75 |
+| Gemma | 10 | 354.50 | 313.25 |
+
+All 24 runs passed application/image MD5 checks, loaded-kernel text-length/FNV verification,
+pre/post GPU-idle checks and client release checks. Both images' texts match the fixed references
+byte for byte. No historical T data or incomplete failed quartet enters this table.
+
+| Model | Text bytes | SHA-256 |
+|---|---:|---|
+| Llama | 4250 | `ff87d6da59bb7158529f30aabe49af3441b10d70e6c4124bab158286bb78a37e` |
+| Qwen | 4260 | `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c` |
+| Gemma | 3938 | `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3` |
+
+**Historical fixed-nvcc comparison and final-image single-run regressions (excluded above).**
+
+| Model | Final kudacc (tok/s) | Historical fixed nvcc T (tok/s) | vs T | Validation scope |
+|---|---:|---:|---:|---|
+| Llama-3.2-1B | **93.323** | 93.101 | **+0.238%** | Two complete forward/reverse quartets, 4 runs per image |
+| Qwen3-4B | 29.61 | — | — | Single final-image regression: 33743 ms, matching text; no valid T comparison |
+| Gemma-4-E4B | 21.18 | — | — | Single final-image regression: 47164 ms, matching text; no valid T comparison |
+
+Raw Llama decode milliseconds: `vTTv = 10702, 10728, 10735, 10712`;
+`TvvT = 10725, 10703, 10702, 10733`. The groups lead by 0.229% / 0.248%,
+with a pooled saving of 25.526 µs per step. The Qwen/Gemma single-run regressions are not pooled
+with these quartets or paired with the older-application numbers in §8.132.
+
+**The old T Qwen attempt is invalid.** `llm_final6` budgets 10240 floats (40 KB) of scratch and
+selects 19 warps for hd128/G4, whereas T's `attention_decode_gqa3` declares only 8192 floats
+(32 KB). The kernel condition `W * G * (hd + 3) + 3 <= GQA3_SMEM` fails, taking the scalar
+fallback; generated text diverged and the runner hit its 230-second total timeout. The board later
+finished naturally and released the GPU, but its 5039-byte text differs from the 4260-byte reference.
+This run is excluded, and its incomplete quartet is not spliced into other groups. The new nvcc GQA3/GQA2
+allocations are verified as 40960/44352 B, matching the final application contract. The abnormal
+slowdown must not be reported as a kudacc gain.
+
+**Correctness scope.** The 85-kernel optimized combination passed 94 targeted numerical cases.
+The final 86-kernel image passed six-turn dialog text equality and all three 1000-token reference
+texts byte for byte; loaded kernel text lengths/FNV fingerprints match the artifact identities.
+This does not erase known failures in historical whole-operator suites. The new nvcc image passed
+the three-model end-to-end validation above; its full numerical operator suite was not rerun.
 
 ## 9. Troubleshooting
 

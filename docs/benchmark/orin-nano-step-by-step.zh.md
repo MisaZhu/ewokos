@@ -15,7 +15,8 @@
   逐字节一致，见 [§8.128 三模型对照](#orin-kudacc-nvcc)。[§8.132 的 nvcc 对照与 final3 单轮基准](#orin-kudacc-three-final)
   列出三模型的预填充、解码耗时和完整正文哈希。[多列核优化（§8.130）](#orin-kudacc-prefill)后，
   Gemma 和 Qwen 的 128 token 预填充耗时比 [§8.129 版本](#orin-kudacc-decode-abba)分别降低 13.20% 和 17.15%。
-  固定 nvcc 镜像的预填充仍更快。正文一致不代表全部算子已通过数值验证（见 §8.125）。
+  固定 nvcc 镜像的预填充仍更快。[§8.136 最终 86 核对照](#orin-kudacc-final86-nvcc)记录最新制品、
+  三模型正反交错结果及新旧 nvcc 的适用边界。正文一致不代表全部算子已通过数值验证（见 §8.125）。
 - 本文按"先把 SD rootfs 启用起来再刷卡"的顺序写。**凡是当前树里没有上板验证过的步骤都标了
   【待验证】**；已验证的部分在第 8 章逐项列出。
 
@@ -8362,6 +8363,181 @@ Llama 为单对测量；Qwen 和 Gemma 按每份镜像两轮解码总耗时计�
 /mnt/bin/llm_final --gen /nvme/models/<model> --cubin <image> --prompt Count --ctx 2048 --temp 0 --tokens 1000 --ignore-eos
 /mnt/bin/llm_final --bench /nvme/models/<model> --cubin <image> --ctx 2048 --pp 128 --tg 16
 ```
+
+### 8.133 Orin Nano：Gemma/Qwen 解码融合与 SM 均衡启动几何（2026-12-19）
+
+**目标.** 在不改变贪心输出的前提下，让三模型解码继续逼近 102.4 GB/s 内存带宽上限。所有改动
+都在常驻解码路径；预填充路径除共用 launch helper 外未改。
+
+**落地改动.**
+
+- **Qwen K=2560 单轮 AN 表.** `q4k_gemv3r_rope_an_2560` 与 `q4q6k_gemv3r_rope_an_2560`
+  将 super-block 分段特化为 `SEG=10`（K=2560 正好 10 个 super-block），去掉原先 SEG=8 带来的
+  第二轮外层建表/同步。
+- **独立 Q6 split-K 内核.** 新增 `q6k_gemvrs`，对打包 Q6_K 的 `groups` 144..256（Gemma/Qwen 的
+  N=2560 down 投影）做 grid.y=2 split-K；共享部分和只在它内部。AN 与 Q4/Q6 混合内核改用干净的
+  `t6_run_at_an`，把 split 代码从 AN 内核移出后其寄存器/占用率恢复（内联版本曾让 Llama 的
+  `q4q6k_gemv3r_rope_an` 慢约 0.19 ms/token）。
+- **512 线程 RMS+残差+缩放+归约.** `rms_add` / `rms_add_scale_norm` 增加 `cols=2560` 的
+  512 线程、每线程 5 元素展开路径（其余 4 的倍数走标量回退）；旧的 64 线程特化路径删除，单 token
+  解码时它只在一个 SM 上跑单 block，每次约 27 us。
+- **融合 per-head RMS norm + rope.** 新内核 `rms_rope_qk` 一次 launch 完成 query/key 的 per-head
+  RMS norm 与 NeoX rope，Qwen（`qk_norm`，含可选 freq scaling）和 Gemma（q/k 生成层）共用；
+  block 按 pair 数选择（hd512=256，hd256=128，hd128=64）。
+- **Gemma GELU FFN 与 PLE GELU 融合.** `q4k_ffn_an_2560` 用 `eps < 0` 选择 GELU，使 Gemma 稠密
+  gate/up + silu-mul/FFN norm 走融合 AN 内核；`gemv_f32_gelu` 将 Gemma `inp_gate` 的 F32 GEMV
+  与 PLE GELU 乘融合。F32 `gemv` 解码改用 128 线程 block、warp 上限 384。
+- **启动几何.** FFN AN 在 `ffg` 576..1024（Qwen 608、Gemma 640）用 160 warps / block320，其余
+  维持 192/256；纯 Q4 QKV AN warp 上限改为 192；Gemma 注意力在 hd256/512 短上下文用 512 线程
+  block-per-head（plen>64 保留 large-hd 路径，1000 token A/B 证明长上下文该路径更慢）；
+  `q6k_rowr` 改为按 K 个输出并行（K 线程，block64），不再每个 super-block 单线程。
+
+**解码速度（1000 token，prompt Count，ctx2048，temp 0，无 profile）.**
+
+| 模型 | 旧（§8.132/final3） | 新（final4） | 提升 | 输出 SHA-256 |
+|---|---:|---:|---:|---|
+| Llama-3.2-1B | 10888 ms / 91.75 tok/s | **10841 ms / 92.15 tok/s** | +0.4% | 4250 / `ff87d6da...78a37e` |
+| Qwen3-4B | 36252 ms / 27.56 tok/s | **35247 ms / 28.34 tok/s** | +2.8% | 4260 / `69f1052b...5de97c` |
+| Gemma-4-E4B | 53708 ms / 18.60 tok/s | **48430 ms / 20.63 tok/s** | **+10.9%** | 3938 / `a249b4cb...2fb1a3` |
+
+短上下文（32 token，ctx512）重复测量：Llama ~95.6 tok/s，Qwen ~31.5 tok/s，Gemma ~22.4 tok/s。
+三模型 1000 token 输出 SHA-256 均与参照完全一致（去除 CLI 计时行后的解码文本字节）；Gemma 与
+Qwen 的长输出哈希在最终 cubin 重建后已复核。
+
+**制品.** `llm` MD5 `cefecde118f1a16ef31b7b63dda4ef52`（733696 B）；cubin
+`ops_final4.cubin` MD5 `90a6b56bfe0b89430663d2b3a643705f`（1607368 B；内核账本新增
+`q6k_gemvrs`、`rms_rope_qk`、`gemv_f32_gelu`）。板上 `opseq_pool1218` 对 nvcc 参照：
+**97 OK / 7 FAIL / 28 SKIP**，7 个失败身份与既有记录相同（`idx_scores`、四个 AN fp-residual
+用例、`gqa3_llama`、`gqa3_llama_w8`）；宿主 `test`、`test-nv-null`、`test-coverage` 39/39 与
+`test-kcaps` 全通过。
+
+**撤回/否决的实验.** Gemma 全上下文 block-per-head 路径只有 17.9 tok/s（撤回）；hd256 注意力
+输出拆两个 position 组更慢（19.0 tok/s，已回退到单组向量化循环）；Q6 split 放宽到 Llama 的
+groups=128 会回退（收紧到 groups>=144）；q4k_gemv block640 慢于 512/320。
+
+### 8.134 Orin Nano：GQA3 占用率与长上下文注意力输出拆分（2026-12-19）
+
+**改动.** `attention_decode_gqa3` 在 NV 上改用 10240 个 float 共享内存（40 KB；QC 目标保持
+8192 以通过 Adreno shader 编译），使 Qwen hd128/G4 每个 KV head 可启动 19 warps（608 线程）而非
+15；Llama hd64 保持原来的 16-warp 上限。Gemma hd256 注意力使用 768 线程 block（24 warps），
+大上下文 hd 路径把输出累加按连续位置切成 `blockDim/hd` 份，保持完整 8 路 `gqa_v8` 展开并在
+shared 中合并部分和。三模型 1000-token 参照哈希仍全部一致。
+
+**长上下文解码（1000 token，Count，ctx2048，temp 0）.**
+
+| 模型 | final3 | final4 | final5 | 相对 final3 | SHA-256 |
+|---|---:|---:|---:|---:|---|
+| Llama-3.2-1B | 91.75 tok/s | 92.15 | 91.4–92.2 | 基本持平 | `ff87d6da...` |
+| Qwen3-4B | 27.56 tok/s | 28.34 | **29.40 tok/s** | +6.7% | `69f1052b...` |
+| Gemma-4-E4B | 18.60 tok/s | 20.63 | **21.00 tok/s** | +12.9% | `a249b4cb...` |
+
+短上下文 32 token 解码保持 Llama ~95.6、Qwen ~31.4、Gemma ~22.4 tok/s。
+
+**制品.** `llm_final5` MD5 `05be7e73ba28cbcf191307146b6a5d5a`（733696 B）；
+`ops_final5.cubin` MD5 `674dc0f8492ff35ea2e1c41c11820b75`（1624264 B）。板上
+`opseq_pool1218`：**97 OK / 7 FAIL / 28 SKIP**，七个失败身份不变；宿主 `test`、
+`test-nv-null`、`test-coverage` 39/39 与 `test-kcaps` 全部通过。
+
+### 8.135 Orin Nano：去除 Gemma 融合 FFN 的冗余输入 norm（2026-12-19）
+
+Gemma 融合 FFN 分支（`g4_an`）原先用 `k_rms_add_scale_norm` 计算出 FFN 输入归一化，
+但随后 `q4k_ffn_an_2560` 内部的 `an_build` 已从残差 `bx2` 与 `ffn_norm` 重新构造归一化。
+现在该分支只用 `k_rms_add` 计算 post-attention 残差；post-FFN 残差与层尾归一化保持不变。
+短上下文 32 token 解码 1382 ms（22.43 tok/s），Gemma 1000 token 长上下文 47560 ms
+（21.00 tok/s），SHA-256 `a249b4cb...2fb1a3` 仍一致。`llm_final6` MD5
+`4d91e2b5465fefa4c79873f06ede1962`（733696 B）替换 `llm_final5`；cubin
+`ops_final5.cubin` 未变。板上 opseq 仍为 97 OK / 7 FAIL / 28 SKIP；宿主 `test`、
+`test-nv-null`、`test-coverage` 39/39 与 `test-kcaps` 全部通过。
+
+<a id="orin-kudacc-final86-nvcc"></a>
+
+### 8.136 Orin Nano：最终 86 核制品与 nvcc 对照（2026-12-19）
+
+最终版使用 `llm_final6`，并合入 incoming-phi 活跃期修复、Q6 原始布局权重地址绑定与
+首段直写、Q4 FFN/QKV 单 warp 构表。没有通过降低量化精度或改变累加顺序取得收益。
+最终生产镜像包含 86 核；相比已验证的 85 核组合，只新增 `attention_decode_gqa2w`，
+原核代码、常量及资源声明相同。
+
+**制品身份。**
+
+| 制品 | 大小（B） | 核数 | MD5 |
+|---|---:|---:|---|
+| `llm_final6`（本轮实测） | 733648 | — | `4d91e2b5465fefa4c79873f06ede1962` |
+| 最终 kudacc `v.cubin` | 1643784 | 86 | `443e29ee00e2420f5143636c35c099c6` |
+| 历史固定 nvcc `ops_AB_NVNOW1217.cubin`（T） | 2098848 | 87 | `210480756aea753cc0e0aff9219629ff` |
+| 从最终算子源码重建的 nvcc `t.cubin`（t） | 2168992 | 90 | `baaa077bd12cf10a8e645eb386a72c22` |
+
+新 nvcc 使用 CUDA 13.5.37，命令为 `nvcc -arch=sm_87 -cubin --resource-usage -o ops.cubin scripts/ops_all.cu`。
+其源码来自最终算子的冻结快照，包含 kudacc 的全部 86 个入口；额外四核为
+`q4k_gemvc8r2`、`tf32rate_gemm`、`tiled_gemm`、`wmma_gemm`。
+新旧 nvcc 是不同制品，必须分别统计，不能沿用 T 的成绩作为 t 的成绩。
+由于入口集合及目标预处理分支仍有差别，本节比较完整生产镜像，不将结果解释为完全相同核路径的纯编译器差距。
+
+**最终三模型正式对照（v 对新 nvcc t）。** 每模型完成 `vttv`、`tvvt` 两组，
+每个镜像各 4 轮，共 24 轮。全部使用 Count、ctx2048、temp 0、1000 token、`--ignore-eos`，
+同一个 `llm_final6`，`pipeline=1 prof=0`，不启用 `llm --prof`。
+首 token 来自 prefill，decode 实际计 999 步；吞吐为 `3996000 / 四轮 decode 总毫秒`，
+相对收益为 `100 × (nvcc 总毫秒 / kudacc 总毫秒 − 1)`，不平均已取整的 tok/s。
+
+| 模型 | kudacc 平均 decode（ms） | nvcc 平均 decode（ms） | kudacc（tok/s） | nvcc（tok/s） | kudacc 相对 nvcc |
+|---|---:|---:|---:|---:|---:|
+| Llama-3.2-1B | 10704.25 | 10274.25 | **93.327** | **97.233** | **−4.017%** |
+| Qwen3-4B | 33743.75 | 33814.00 | **29.605** | **29.544** | **+0.208%** |
+| Gemma-4-E4B | 47216.00 | 46967.75 | **21.158** | **21.270** | **−0.526%** |
+
+新对照下 Llama、Gemma 尚未反超；Qwen 两组均略快，但 0.208% 是本轮观测差值，
+不是统计显著性结论。下面保留的“Llama 领先 0.238%”仅适用于历史固定 T，不能移用于新 t。
+
+**原始交错轮次（decode ms，按执行顺序）。**
+
+| 模型 | 顺序 | 四轮耗时 | 该组相对收益 |
+|---|---|---|---:|
+| Llama | `vttv` | 10703, 10275, 10273, 10704 | −4.013% |
+| Llama | `tvvt` | 10271, 10706, 10704, 10278 | −4.021% |
+| Qwen | `vttv` | 33750, 33806, 33816, 33738 | +0.199% |
+| Qwen | `tvvt` | 33801, 33744, 33743, 33833 | +0.218% |
+| Gemma | `vttv` | 47179, 46976, 46973, 47194 | −0.449% |
+| Gemma | `tvvt` | 46973, 47300, 47191, 46949 | −0.602% |
+
+同轮短 prompt prefill 的四轮均值如下；这不是 128-token prefill benchmark，不与 §8.130 的 pp128 混算。
+
+| 模型 | prompt token 数 | kudacc prefill（ms） | nvcc prefill（ms） |
+|---|---:|---:|---:|
+| Llama | 11 | 78.50 | 66.25 |
+| Qwen | 9 | 227.25 | 194.75 |
+| Gemma | 10 | 354.50 | 313.25 |
+
+全部 24 轮均验证应用/镜像 MD5、实际加载核 text 长度/FNV、前后 GPU 空闲与客户端释放，
+两侧正文均逐字节匹配固定参考；没有使用旧 T 数据或失败半组。
+
+| 模型 | 正文字节数 | SHA-256 |
+|---|---:|---|
+| Llama | 4250 | `ff87d6da59bb7158529f30aabe49af3441b10d70e6c4124bab158286bb78a37e` |
+| Qwen | 4260 | `69f1052bcce73cd4e133f652b3f1c831d23d823201efcfb28b361bae745de97c` |
+| Gemma | 3938 | `a249b4cbc9855495d4c75f30f5426308c43730ac5fdce5c6553e5f284c2fb1a3` |
+
+**历史固定 nvcc 对照与最终版单轮回归（不计入上表）。**
+
+| 模型 | 最终 kudacc（tok/s） | 历史固定 nvcc T（tok/s） | 相对 T | 验证范围 |
+|---|---:|---:|---:|---|
+| Llama-3.2-1B | **93.323** | 93.101 | **+0.238%** | 两个完整正反交错组，每镜像 4 轮 |
+| Qwen3-4B | 29.61 | — | — | 最终版单轮 33743 ms，正文通过；没有有效 T 对照 |
+| Gemma-4-E4B | 21.18 | — | — | 最终版单轮 47164 ms，正文通过；没有有效 T 对照 |
+
+Llama 原始 decode 毫秒：`vTTv = 10702, 10728, 10735, 10712`，
+`TvvT = 10725, 10703, 10702, 10733`。两组分别领先 0.229% / 0.248%，
+汇总每步减少 25.526 µs。Qwen/Gemma 的单轮回归不参与这两组汇总，也不与 §8.132 的旧应用成绩拼接。
+
+**旧 T 的 Qwen 补测无效。** `llm_final6` 按 10240 个 float（40 KB）scratch 为
+hd128/G4 选择 19 warps，而 T 的 `attention_decode_gqa3` 仅声明 8192 个 float（32 KB）。
+核内 `W * G * (hd + 3) + 3 <= GQA3_SMEM` 不满足，落入标量回退，正文分叉且触发运行器
+230 秒总超时；板端随后自然退出并释放 GPU，但正文为 5039 B，不等于参考的 4260 B。
+该轮不计性能，也不拼接未完成的交错组；新 nvcc 已核对 GQA3 为 40960 B、
+GQA2 为 44352 B，以匹配最终应用契约。不能把这次异常慢速当作 kudacc 收益。
+
+**正确性边界。** 85 核优化组合的 94 项针对性数值测试通过；最终 86 核镜像的六轮 dialog
+正文一致，三模型各 1000-token 正文与固定参考逐字节一致，加载核 text 长度/FNV 与制品身份匹配。
+这不等于历史全算子套件的已知失败已消失；新 nvcc 本轮完成的是上述三模型端到端验证，并非全算子数值套件重测。
 
 ## 9. 问题排查
 
