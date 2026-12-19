@@ -510,6 +510,26 @@ void data_abort_handler(context_t* ctx, ewokos_addr_t addr_fault, uint32_t statu
                 abort_guard_leave(core);
                 return;
             }
+            /*
+             * Backing failed: the page allocator or page-table memory is
+             * exhausted. This is OOM, not a kernel bug - the syscall writing
+             * into the user buffer cannot complete, but halting would take
+             * the whole system down for one task's memory shortage. End the
+             * faulting task exactly like a user-mode OOM fault and schedule
+             * away. The interrupted syscall flow never resumes, so when this
+             * core owns the kernel lock it must be released here (locked=1
+             * makes abort_user_kill do it); otherwise take it first so the
+             * teardown runs serialized like every other exit path.
+             */
+            if(kernel_lock_check() == 0)
+                kernel_lock();
+            printf("pid: %d(%s), core: %d, kernel write to user page 0x%llX failed: out of memory, task ended\n",
+                cproc->info.pid, cproc->info.cmd, core,
+                (unsigned long long)addr_fault);
+            push_proc_core_dump(cproc, ctx, KEV_CORE_DUMP_DATA, status, addr_fault);
+            abort_user_kill(ctx, cproc, 1);
+            abort_guard_leave(core);
+            return;
         }
         printf("_kernel, data abort in KERNEL mode!! (core %d) at: 0x%llX status: 0x%X - kernel bug\n",
             core, (unsigned long long)addr_fault, status);
