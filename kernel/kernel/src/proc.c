@@ -3463,12 +3463,12 @@ void proc_mailbox_remote(proc_t* p, unsigned direction) {
 }
 
 /* Also batch regular endpoint wakes, preserving scoped and early edges. */
-void proc_mailbox_notify(proc_t* p) {
+void proc_mailbox_notify(proc_t* p, unsigned direction) {
 #ifdef KERNEL_SMP
     proc_lock_enter();
     if(p && p->info.core != get_core_id() && p->info.state == BLOCK &&
             !p->block_by && p->space) {
-        proc_mailbox_remote(p, IPC_TRACE_REQUEST_WAKE);
+        proc_mailbox_remote(p, direction);
         proc_lock_leave();
         return;
     }
