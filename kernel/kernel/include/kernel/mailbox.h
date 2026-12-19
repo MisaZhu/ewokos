@@ -1,6 +1,7 @@
 #ifndef EWOK_KERNEL_MAILBOX_H
 #define EWOK_KERNEL_MAILBOX_H
 #include <kernel/proc.h>
+#include <kernel/mailbox_budget.h>
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)
 bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t arg,
@@ -25,12 +26,6 @@ static inline uint64_t mailbox_budget_hz(void) {
     if(hz) return hz;
 #endif
     return 1000000;
-}
-static inline uint64_t mailbox_spent(const struct mailbox_call* t,
-                                      uint64_t delta, uint64_t hz) {
-    /* At most 10 ms of credit. Saturate before multiplying a long stall. */
-    return delta >= hz ? (uint64_t)t->remaining_us * hz :
-                         delta * 1000000 + t->fraction;
 }
 ipc_core_stats_t* mailbox_core(unsigned core);
 void mailbox_trace(unsigned core, unsigned stage, uint64_t start, uint64_t end);
