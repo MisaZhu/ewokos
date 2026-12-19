@@ -1513,9 +1513,7 @@ int device_run(vdevice_t* dev, const char* mnt_point, int mnt_type, int mode, bo
         ipc_flags |= IPC_MULTI_TASK;
     }
 
-    klog("vdevice: ipc_serv_run enter flags=%x\n", ipc_flags);
-    int serv_ret = ipc_serv_run(handle, device_handled, dev, ipc_flags);
-    klog("vdevice: ipc_serv_run ret=%d\n", serv_ret);
+    ipc_serv_run(handle, device_handled, dev, ipc_flags);
 
     int res = 0;
     if(dev->mounted != NULL)
