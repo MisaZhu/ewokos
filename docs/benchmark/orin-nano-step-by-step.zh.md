@@ -15,8 +15,9 @@
   逐字节一致，见 [§8.128 三模型对照](#orin-kudacc-nvcc)。[§8.132 的 nvcc 对照与 final3 单轮基准](#orin-kudacc-three-final)
   列出三模型的预填充、解码耗时和完整正文哈希。[多列核优化（§8.130）](#orin-kudacc-prefill)后，
   Gemma 和 Qwen 的 128 token 预填充耗时比 [§8.129 版本](#orin-kudacc-decode-abba)分别降低 13.20% 和 17.15%。
-  固定 nvcc 镜像的预填充仍更快。[§8.136 最终 86 核对照](#orin-kudacc-final86-nvcc)记录最新制品、
-  三模型正反交错结果及新旧 nvcc 的适用边界。正文一致不代表全部算子已通过数值验证（见 §8.125）。
+  固定 nvcc 镜像的预填充仍更快。[§8.136 最终 86 核对照](#orin-kudacc-final86-nvcc)记录该版制品、
+  三模型正反交错结果及新旧 nvcc 的适用边界。[§8.137 完整重编检查点](#orin-kudacc-full-rebuild)
+  记录清理后 88/92 核的新对照与 MTP 能力边界。正文一致不代表全部算子已通过数值验证（见 §8.125）。
 - 本文按"先把 SD rootfs 启用起来再刷卡"的顺序写。**凡是当前树里没有上板验证过的步骤都标了
   【待验证】**；已验证的部分在第 8 章逐项列出。
 
@@ -66,13 +67,13 @@ $HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
 ```
 
   `ops_all.cu` 是给 nvcc 的聚合 TU（`nvcc -cubin` 只吃单文件）。核数上限
-  `KUDA_MAX_KERNELS 64`（`projects/kuda/libs/kuda/src/internal.h:30`）与
-  `KUBIN_MAX_KERNELS 64`（`cubin.h:21`），超了 `kuModuleLoad` 直接失败。
+  `KUDA_MAX_KERNELS 128`（`projects/kuda/libs/kuda/src/internal.h`）与
+  `KUBIN_MAX_KERNELS 128`（`cubin.h:21`），超了 `kuModuleLoad` 直接失败。
   `efi` 从 `projects/kuda/cubin` 把 cubin 打进 initramfs 的 `/fs/kuda`。
 - **cubin 必须用当前 `ops_all.cu` 重编。** 旧镜像会静默丢掉多 x prefill 核
   （`q4k_gemvc8r` / `q4k_gemvc6r`），引擎 prefill 回落单列——24 token 散文场景实测 186 ms vs
-  76 ms，而 decode 不受影响。用 `cuobjdump -res-usage` 验：64 个函数即 `KUDA_MAX_KERNELS`
-  上限，且不能有 `_Z…` 修饰名。系统构建会把它装成 `/models/ops.cubin`。
+  76 ms，而 decode 不受影响。用 `cuobjdump -res-usage` 验：函数数不得超过 `KUDA_MAX_KERNELS`
+  的 128 核上限，且不能有 `_Z…` 修饰名。系统构建会把它装成 `/models/ops.cubin`。
 - **llm**：`make -C projects/llm HW=orin.nano ARCH=aarch64`（头文件顺序 gguf → tok → engine → bin）。
   因为 `final` 会搬走并删掉 `rootfs`，**打包前先确认 `system/build_aarch64/bin/llm` 是自己那份**
   （按 size/mtime 认），别急着重编。
@@ -8539,6 +8540,125 @@ GQA2 为 44352 B，以匹配最终应用契约。不能把这次异常慢速当�
 正文一致，三模型各 1000-token 正文与固定参考逐字节一致，加载核 text 长度/FNV 与制品身份匹配。
 这不等于历史全算子套件的已知失败已消失；新 nvcc 本轮完成的是上述三模型端到端验证，并非全算子数值套件重测。
 
+<a id="orin-kudacc-full-rebuild"></a>
+
+### 8.137 Orin Nano：完整重编检查点与 decode / MTP K=3 能力边界（2026-12-19）
+
+**本轮身份独立于 §8.136 与未清理检查点。** 编译器、全部算子聚合 TU、LLM 的 gguf/tok/engine/CLI、KUDA core/BSP
+及远程 GPU 客户端均从冻结源码重建，不使用单核拼接镜像。CUDA 参考使用 OrbStack debian 中的
+sbsa CUDA 13.5.37。用户态沿用正在运行的旧板系统所匹配的 SDK；未升级内核、libc 或 gpud。
+GPU 客户端必须使用该 SDK 的完整 `ewoksys` 头文件，不能混入新主线的 `sys_klock_stats` 声明。
+
+| 制品 | 大小（B） | 核数 | MD5 |
+|---|---:|---:|---|
+| 清理版完整重编 `llm` | 742288 | — | `e50227c1750efacaa72634c1a29bd82c` |
+| 清理版 kudacc `kudacc.cubin` | 1621456 | 88 | `99a285a51c9bad6af607f18c65b05f96` |
+| 清理后同源 nvcc `nvcc.cubin` | 2229728 | 92 | `ffc6b9c37789da24a61d3c3c8fed6f7b` |
+
+制品、源码/SDK 快照、构建日志与核 text 长度/FNV/SHA-256 清单保存在主机
+`/Users/tony/work/nfs-llm-test/kudacc/final1219-clean-c2d4u36j/`，板端对应
+`/mnt/kudacc/final1219-clean-c2d4u36j/`。仓库制品同步为 `projects/kuda/cubin/ops.cubin`
+（nvcc）、`ops.fatbin`（nvcc，2774664 B，MD5 `6ab4a7fe285d6f49c522e6c03c4f7659`）与
+`ops.orin.cubin`（kudacc）。默认镜像仍是 nvcc，测试显式选择文件，不通过目录或旧 `ops.kfatbin`
+解析。原始日志采用独立身份，不沿用此前候选的性能数字。
+完整聚合构建发现 FFN 的 `T4_PACK_WARP` 已被前一个包含文件取消定义；现在直接调用
+`T4_PACK_WARP_STRIDE(..., 32)`，与默认包装宏具有相同构表布局，未改变数学路径。
+
+**复现完整重编。** 解压本检查点的源码/SDK 快照到 `R`，使用 Arm GNU Toolchain 15.3.Rel2，
+在新目录执行下列命令；不要从主工作树复制旧 `.o`。第一条复制只在这个临时快照中进行，
+不修改当前主线的系统接口。
+
+```sh
+R=/path/to/frozen-source-sdk
+mkdir -p "$R/images"
+cp "$R/system/build_aarch64/orin.nano/include/ewoksys/sys.h" "$R/system/basic/libc/libewoksys/ewoksys/include/ewoksys/sys.h"
+make -j6 -C "$R/projects/kudacc" ewokos="$R" bin/kudacc bin/kudacc-nv
+KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1 "$R/projects/kudacc/bin/kudacc" -cubin --expect "$R/projects/kuda/scripts/ops_all.tensor.kernels" -o "$R/images/kudacc.cubin" "$R/projects/kuda/scripts/ops_all.cu"
+make -C "$R/hardwares/nvidia/orin.nano/system/libs/ga10b" ewokos="$R" HW=orin.nano ARCH=aarch64 "$R/system/build_aarch64/orin.nano/lib/libga10br.a"
+make -C "$R/projects/llm" ewokos="$R" HW=orin.nano ARCH=aarch64
+```
+
+nvcc 使用同一冻结 TU，`-arch=sm_87 -cubin --resource-usage`；另独立重建 `-fatbin`。
+OrbStack debian 通过 `/mnt/mac` 访问宿主路径，工具为
+`/mnt/mac/Users/tony/work/nvcc/ref/cuda-root-13.5-sbsa/bin/nvcc`。
+
+**实测协议。** Count、ctx2048、temp 0、1000 token、`--ignore-eos`，两侧使用同一完整重编 `llm`。
+每模型执行 `knnk`、`nkkn`，每镜像四轮；开始每个模型前冷复位并重挂 NVMe/NFS，
+先用 nvcc、kudacc 各生成 32 token 暖机（不计入正式数据），前后检查 GPU 客户端为空，`pipeline=1 prof=0`，不传 `--prof`，不设置 `LLM_PHASE`、`LLM_TRACE` 或
+`KUDA_GEMV_WARPS`。吞吐按 `3996000 / 四轮 decode 总毫秒`，不用已取整的 tok/s 求平均。
+板端应用/镜像 MD5、实际装载的每个核的 text/FNV、自然退出与完整正文 SHA-256 均须通过。
+
+**清理版正式 decode 对照。** 每镜像四轮，24 次生成均自然结束，全部核装载指纹与
+三模型 1000-token 正文 SHA-256 通过。本轮比较完整生产镜像，入口集合与目标预处理分支
+仍有差别，不解释为完全相同核路径的纯编译器差距。
+
+| 模型 | kudacc 平均 decode（ms） | nvcc 平均 decode（ms） | kudacc（tok/s） | nvcc（tok/s） | kudacc 相对 nvcc |
+|---|---:|---:|---:|---:|---:|
+| Llama-3.2-1B | 10477.25 | 10070.00 | **95.349** | **99.206** | **−3.887%** |
+| Qwen3-4B | 33886.25 | 33829.00 | **29.481** | **29.531** | **−0.169%** |
+| Gemma-4-E4B | 47887.50 | 46430.00 | **20.861** | **21.516** | **−3.044%** |
+
+| 模型 | `knnk` decode ms | `nkkn` decode ms | kudacc / nvcc 短提示 prefill 均值（ms） |
+|---|---|---|---|
+| Llama | 10603, 10068, 10074, 10398 | 10067, 10503, 10405, 10071 | 74.25 / 64.25 |
+| Qwen | 33880, 33826, 33830, 33891 | 33831, 33876, 33898, 33829 | 198.00 / 194.00 |
+| Gemma | 47878, 46425, 46431, 47895 | 46417, 47886, 47891, 46447 | 323.00 / 284.50 |
+
+Qwen 的 nvcc prefill 四轮为 169, 269, 169, 169 ms，均值保留这次波动，不剔除单轮异常；
+这些是 Count 短提示，不是 pp128。0.169% 是本轮观测差值，不作统计显著性判断。
+三模型此制品均未反超本轮新 nvcc。此前 88 核候选的 Gemma 21.486 对 21.343 tok/s
+属于另一组程序/镜像，不能覆盖本次完整重编结果。
+
+**MTP 不是通用的三 token 验证开关。** CLI 无 `--mtp` 参数，原生 MTP 的请求方式为
+`export LLM_SPEC=mtp`；只有带 MTP 块的 qwen35 模型才会启用草稿器。当前 Llama-3.2-1B、
+Qwen3-4B 与 Gemma-4-E4B 三个模型不带该块，CLI 明确打印
+`llm: LLM_SPEC=mtp: the model has no MTP block`，随后回到普通 decode。
+`LLM_SPEC_K` 只支持草稿数 1/2，设为 3 会回退为 1；三 token 验证对应两个草稿，不能混称 K=3。
+即使设置了环境变量，没有非零 `spec draft`/`accepted` 统计也不能记为 MTP 性能或加速。
+
+**配置上板验证已完成。** 两镜像分别设置 `LLM_SPEC=mtp`、`LLM_SPEC_K=3`、
+`LLM_SPEC_FORCE=0`，每模型按 nvcc → kudacc 各运行一次 1000 token，共六次。六次均打印
+“the model has no MTP block”，草稿数/接受数均为 0，正文 SHA-256 与普通 decode 相同。
+因此本场景的有效 MTP 吞吐与加速比均为 **N/A**；下面只保留回退日志耗时，不当作 MTP 基准，
+也不与正式四轮均值计算“开启 MTP 的收益”。
+
+| 模型 | 请求 MTP 后的实际行为 | kudacc / nvcc 回退 decode（ms） | 草稿 / 接受 |
+|---|---|---|---|
+| Llama | 普通 decode，MTP 未启用 | 10415 / 10080 | 0 / 0 |
+| Qwen | 普通 decode，MTP 未启用 | 33883 / 33814 | 0 / 0 |
+| Gemma | 普通 decode，MTP 未启用 | 47951 / 46409 | 0 / 0 |
+
+**六轮对话验证已完成。** 每模型、每镜像都执行六轮对话的普通/lookup 两个 pass，
+各 12 个 turn 记录，六次均为 `text same`；最大提示长度分别为 Llama 390、Qwen 388、
+Gemma 387 token，覆盖超过 257 token 的上下文。草稿/接受仍为 0，不能据此声称投机路径生效。
+这是各镜像内部两 pass 的文本一致性检查，不是两镜像对话输出互相比对。
+30 次 1000-token 生成（正式 decode 24 次 + MTP 请求六次）正文均匹配固定参考。
+
+**完整重编揭示并清理的残留。** 未清理检查点的 `llm`/kudacc/nvcc MD5 分别为
+`6b36ce231090b3a6a3adfcb1539ff6db` / `a0345c95436d9c279bab522fceb487a9` /
+`980f1f6035fafacfc5af0f10f4bb574b`，其 Llama/Qwen 完整交错组通过，但 Gemma 冷启 prefill
+在 `rms_add` 处失败（`trapped addr=80000000`、`sem timeout`），不计性能。
+根因是残留的 64 线程/40 元素 RMS 特化扩大了整个核的静态寄存器声明：
+`rms_add` 168、`rms_add_scale_norm` 184 GPR；512 线程分别需要 86016/94208 个寄存器，
+超过 SM 的 65536。删除这两个未使用的特化，保持实际 512 线程计算与归约顺序不变；清理后为 56/64 GPR，
+512 线程占用 28672/32768 个寄存器，均可合法启动。
+
+s17 删除冗余掩码后，`pair_byte_rows` 原先只接受带掩码的地址，导致 8 条配对/展开 STG
+退化成 4 条。现在 matcher 也接受已对齐的无掩码地址，仍须通过 `row_increment` 的
+512 字节基址、4×iv、iv<32 证明；原有六模式断言及完整控制流回归通过，未放宽测试。
+对齐删除只处理 trivial ALU source，避免在返回 false 时隐式插入 MOV。
+同时撤回 s11 与 FFN 的指针提升，恢复循环内计算地址，消除末次构造越界指针的风险；
+删除未证实收益的 FFN64 启动自适应。失败检查点保留在独立目录，不拼接其成绩。
+
+**当前验证边界。** 清理版完整 NV 88 核覆盖门禁、无重定位装载格式、kmeta 契约、NULL 指针
+8 次启动、SASS 24 项金标、前端/代码生成/打包与 C/RV 契约宿主测试、原控制流回归均通过。
+NV/QC 正负覆盖门禁 39/39 与 kcaps 声明/ES320 profile 一致性检查通过，
+并用确切 Orin 冻结快照复核，避免并行 gfx1151 入口影响该结果。
+主工作树的 NV 重编同样逐字节复现此镜像；并行 gfx1151 入口改动不进入本次 Orin 提交。
+从归档解压到无旧对象的全新目录再次完整重编，清理版 `llm` 与 kudacc 镜像逐字节复现上述 MD5。
+完整三模型 24 轮正式 decode、六次 MTP 请求配置检查与六次六轮对话检查均完成。
+不沿用此前 Gemma 候选的领先数字，全算子历史数值差异仍不在此宣称消除。
+
 ## 9. 问题排查
 
 ### 9.1 构建
@@ -8554,9 +8674,10 @@ GQA2 为 44352 B，以匹配最终应用契约。不能把这次异常慢速当�
   判据：看 `.d` 里的 `build_aarch64/<HW>/include`，并在打包前 `strings` staged 的 `sbin/init`。
 - **`autoboot.py` 不能用于本流程**：它是 PXE/MCP 驱动的（要求 board-pxe MCP 8899 + 板在 PXE），
   且 `Rig.machine` 指向已不存在的 `machines/...`。
-- **cubin 报 `invalid cubin image` / 核找不到**：核数上限 `KUDA_MAX_KERNELS 64` /
-  `KUBIN_MAX_KERNELS 64`；入口必须写在 GPU 分支的 `extern "C" {` 内部，否则符号被 C++ 修饰。
-  SASS 分析要用 NFS 上那份基线 cubin，仓库 `projects/kuda/cubin/ops.cubin` 是旧件。
+- **cubin 报 `invalid cubin image` / 核找不到**：核数上限 `KUDA_MAX_KERNELS 128` /
+  `KUBIN_MAX_KERNELS 128`；入口必须写在 GPU 分支的 `extern "C" {` 内部，否则符号被 C++ 修饰。
+  SASS 分析必须核对该轮制品 MD5；§8.137 已同步更新仓库 `ops.cubin`/`ops.orin.cubin`，
+  历史目录与旧 `ops.kfatbin` 不能当作当前基线。
 - **`KUDACC_TENSOR=0` 并不能关掉 tensor**：`driver.c` 判的是 `getenv("KUDACC_TENSOR")` 是否**存在**，
   不是取值，所以设成 `0` 仍走 IMMA lowering。要构建 portable 或 divshfl 配置必须**unset**
   （`env -u KUDACC_TENSOR`）。传 `=0` 会得到 tensor 的核集合去对非 tensor 的账本，门禁报出误导性的

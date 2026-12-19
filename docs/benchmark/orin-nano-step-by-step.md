@@ -18,9 +18,10 @@ the main flow only says what to do.
   [§8.132](#orin-kudacc-three-final) separates the nvcc comparisons from the final3 single-run timings and full output hashes.
   In the [multi-column tests (§8.130)](#orin-kudacc-prefill), 128-token prefill took 13.20% less time on Gemma
   and 17.15% less on Qwen than the [§8.129 build](#orin-kudacc-decode-abba). The fixed nvcc image still led on
-  prefill. [§8.136, final 86-kernel comparison](#orin-kudacc-final86-nvcc), records the latest artifacts,
+  prefill. [§8.136, final 86-kernel comparison](#orin-kudacc-final86-nvcc), records that version's artifacts,
   forward/reverse three-model results and the validity limits of the old/new nvcc references.
-  Matching text does not establish numerical parity for every operator (see §8.125).
+  [§8.137, full-rebuild checkpoint](#orin-kudacc-full-rebuild), records the clean 88/92-kernel comparison
+  and MTP capability limits. Matching text does not establish numerical parity for every operator (see §8.125).
 - This document is written in the order "enable the SD rootfs first, then flash the card". **Every
   step that has not been verified on the board in the current tree is marked 【待验证】/to be
   verified**; what is verified is listed item by item in chapter 8.
@@ -73,14 +74,14 @@ $HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
 ```
 
   `ops_all.cu` is the aggregation TU for nvcc (`nvcc -cubin` takes a single input file). Kernel
-  count limits are `KUDA_MAX_KERNELS 64` (`projects/kuda/libs/kuda/src/internal.h:30`) and
-  `KUBIN_MAX_KERNELS 64` (`cubin.h:21`); exceeding them makes `kuModuleLoad` fail outright.
+  count limits are `KUDA_MAX_KERNELS 128` (`projects/kuda/libs/kuda/src/internal.h`) and
+  `KUBIN_MAX_KERNELS 128` (`cubin.h:21`); exceeding them makes `kuModuleLoad` fail outright.
   `efi` packs the cubins from `projects/kuda/cubin` into the initramfs at `/fs/kuda`.
 - **The cubin must be rebuilt from the current `ops_all.cu`.** A stale image silently loses the
   multi-x prefill kernels (`q4k_gemvc8r` / `q4k_gemvc6r`), and the engine then falls back to
   single-column prefill — measured 186 ms vs 76 ms on the 24-token prose prompt, while decode is
-  unaffected. Verify the result with `cuobjdump -res-usage`: 64 functions is the
-  `KUDA_MAX_KERNELS` ceiling, and no entry may be `_Z…` mangled. The system build installs this
+  unaffected. Verify the result with `cuobjdump -res-usage`: the function count must not exceed the
+  128-entry `KUDA_MAX_KERNELS` ceiling, and no entry may be `_Z…` mangled. The system build installs this
   file as `/models/ops.cubin`.
 - **llm**: `make -C projects/llm HW=orin.nano ARCH=aarch64` (header order gguf → tok → engine →
   bin). Because `final` moves and deletes the rootfs, **confirm `system/build_aarch64/bin/llm` is
@@ -8579,6 +8580,140 @@ texts byte for byte; loaded kernel text lengths/FNV fingerprints match the artif
 This does not erase known failures in historical whole-operator suites. The new nvcc image passed
 the three-model end-to-end validation above; its full numerical operator suite was not rerun.
 
+<a id="orin-kudacc-full-rebuild"></a>
+
+### 8.137 Orin Nano: Full-rebuild checkpoint and decode / MTP K=3 limits (2026-12-19)
+
+**These artifacts are independent of §8.136 and the unclean checkpoint.** The compiler, entire operator aggregation TU, LLM
+GGUF/tokenizer/engine/CLI, KUDA core/BSP and remote GPU client were rebuilt from frozen sources;
+no single-kernel patch image is used. The reference is sbsa CUDA 13.5.37 in OrbStack debian.
+Userspace retains the SDK matching the running legacy board; the kernel, libc and gpud were not
+upgraded. The GPU client must use that SDK's complete `ewoksys` headers rather than mixing in the
+new mainline `sys_klock_stats` declaration.
+
+| Artifact | Bytes | Kernels | MD5 |
+|---|---:|---:|---|
+| Clean fully rebuilt `llm` | 742288 | — | `e50227c1750efacaa72634c1a29bd82c` |
+| Clean kudacc `kudacc.cubin` | 1621456 | 88 | `99a285a51c9bad6af607f18c65b05f96` |
+| Clean same-source nvcc `nvcc.cubin` | 2229728 | 92 | `ffc6b9c37789da24a61d3c3c8fed6f7b` |
+
+Artifacts, frozen sources/SDK, build logs and per-kernel text size/FNV/SHA-256 manifests are under
+`/Users/tony/work/nfs-llm-test/kudacc/final1219-clean-c2d4u36j/` on the host and
+`/mnt/kudacc/final1219-clean-c2d4u36j/` on the board. Repository artifacts are synchronized as
+`projects/kuda/cubin/ops.cubin` (nvcc), `ops.fatbin` (nvcc, 2774664 B, MD5
+`6ab4a7fe285d6f49c522e6c03c4f7659`) and `ops.orin.cubin` (kudacc). The default remains nvcc.
+Tests select explicit files, not directory resolution or the old `ops.kfatbin`. Raw runs keep their
+own artifact identities; previous candidate scores are not reused. The full aggregation exposed an FFN call to `T4_PACK_WARP` after
+an earlier include had undefined it. Calling `T4_PACK_WARP_STRIDE(..., 32)` directly preserves the
+wrapper's default table layout and mathematical path.
+
+**Reproduce the full rebuild.** Extract this checkpoint's source/SDK archive to `R` and use Arm GNU
+Toolchain 15.3.Rel2. Run in a new directory without copying old `.o` files from the working tree.
+The header copy below is confined to this temporary snapshot and does not change mainline APIs.
+
+```sh
+R=/path/to/frozen-source-sdk
+mkdir -p "$R/images"
+cp "$R/system/build_aarch64/orin.nano/include/ewoksys/sys.h" "$R/system/basic/libc/libewoksys/ewoksys/include/ewoksys/sys.h"
+make -j6 -C "$R/projects/kudacc" ewokos="$R" bin/kudacc bin/kudacc-nv
+KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1 "$R/projects/kudacc/bin/kudacc" -cubin --expect "$R/projects/kuda/scripts/ops_all.tensor.kernels" -o "$R/images/kudacc.cubin" "$R/projects/kuda/scripts/ops_all.cu"
+make -C "$R/hardwares/nvidia/orin.nano/system/libs/ga10b" ewokos="$R" HW=orin.nano ARCH=aarch64 "$R/system/build_aarch64/orin.nano/lib/libga10br.a"
+make -C "$R/projects/llm" ewokos="$R" HW=orin.nano ARCH=aarch64
+```
+
+nvcc compiles the same frozen TU with `-arch=sm_87 -cubin --resource-usage`; `-fatbin` is rebuilt
+separately. OrbStack debian accesses host paths under `/mnt/mac`; the compiler is
+`/mnt/mac/Users/tony/work/nvcc/ref/cuda-root-13.5-sbsa/bin/nvcc`.
+
+**Protocol.** Count, ctx2048, temperature 0, 1000 tokens, `--ignore-eos`, the same rebuilt `llm` on
+both sides. Each model runs `knnk` and `nkkn`, four runs per image. Cold-reset before each model,
+remount NVMe/NFS, warm up with nvcc then kudacc for 32 tokens each (excluded from formal data),
+check no GPU clients before/after, keep `pipeline=1 prof=0`, omit `--prof` and do
+not set `LLM_PHASE`, `LLM_TRACE` or `KUDA_GEMV_WARPS`. Throughput is
+`3996000 / summed decode milliseconds`, not the average of rounded tok/s. Application/image MD5,
+every loaded kernel's text/FNV, natural completion and the full output SHA-256 must pass.
+
+**Clean formal decode comparison.** Four runs per image; all 24 generations finish naturally.
+Every loaded kernel fingerprint and all three 1000-token output SHA-256 values pass. This compares
+complete production images whose entry sets and target preprocessing still differ, not a pure
+compiler difference with identical kernel paths.
+
+| Model | kudacc mean decode (ms) | nvcc mean decode (ms) | kudacc (tok/s) | nvcc (tok/s) | kudacc vs nvcc |
+|---|---:|---:|---:|---:|---:|
+| Llama-3.2-1B | 10477.25 | 10070.00 | **95.349** | **99.206** | **−3.887%** |
+| Qwen3-4B | 33886.25 | 33829.00 | **29.481** | **29.531** | **−0.169%** |
+| Gemma-4-E4B | 47887.50 | 46430.00 | **20.861** | **21.516** | **−3.044%** |
+
+| Model | `knnk` decode ms | `nkkn` decode ms | kudacc / nvcc short-prompt mean prefill (ms) |
+|---|---|---|---|
+| Llama | 10603, 10068, 10074, 10398 | 10067, 10503, 10405, 10071 | 74.25 / 64.25 |
+| Qwen | 33880, 33826, 33830, 33891 | 33831, 33876, 33898, 33829 | 198.00 / 194.00 |
+| Gemma | 47878, 46425, 46431, 47895 | 46417, 47886, 47891, 46447 | 323.00 / 284.50 |
+
+Qwen's four nvcc prefill times are 169, 269, 169, 169 ms; the mean retains that variation rather
+than excluding a single outlier. These are short Count prompts, not pp128. The 0.169% difference
+is an observation, not a statistical-significance claim. None of these artifacts beats the new
+nvcc in this run. The earlier 88-kernel Gemma candidate's 21.486 vs 21.343 tok/s belongs to different
+app/image artifacts and does not replace this full-rebuild result.
+
+**MTP is not a generic three-token verification switch.** There is no CLI `--mtp` flag. Native MTP
+is requested with `export LLM_SPEC=mtp`; drafting requires a qwen35 model with an MTP block.
+These Llama-3.2-1B, Qwen3-4B and Gemma-4-E4B models have no such block. The CLI explicitly prints
+`llm: LLM_SPEC=mtp: the model has no MTP block` and continues with ordinary decode.
+`LLM_SPEC_K` supports one/two drafts only; 3 falls back to 1. Three-token verification means two
+drafts and must not be called K=3. An environment setting without nonzero `spec draft`/`accepted`
+statistics is not evidence of MTP throughput or acceleration.
+
+**Board configuration checks are complete.** Both images were run with `LLM_SPEC=mtp`,
+`LLM_SPEC_K=3`, `LLM_SPEC_FORCE=0`, once per model for 1000 tokens, nvcc then kudacc: six runs.
+Every run prints “the model has no MTP block”, has zero drafts/accepts and matches the ordinary
+decode output SHA-256. Valid MTP throughput and acceleration are therefore **N/A**. These logged
+fallback times are not MTP benchmarks and are not compared against the formal four-run means to
+claim an MTP speedup.
+
+| Model | Actual behavior after requesting MTP | kudacc / nvcc fallback decode (ms) | Drafts / accepts |
+|---|---|---|---|
+| Llama | Ordinary decode; MTP inactive | 10415 / 10080 | 0 / 0 |
+| Qwen | Ordinary decode; MTP inactive | 33883 / 33814 | 0 / 0 |
+| Gemma | Ordinary decode; MTP inactive | 47951 / 46409 | 0 / 0 |
+
+**Six-turn dialog checks are complete.** Each model/image runs six turns in ordinary/lookup passes,
+12 turn records each. All six checks report `text same`; maximum prompt lengths are 390 for Llama,
+388 for Qwen and 387 for Gemma, covering contexts beyond 257 tokens. Drafts/accepts remain zero;
+this does not establish speculative-path activation. Equality is between two passes within each
+image, not a cross-image dialog-output comparison. All 30 1000-token generations (24 formal decode
+plus six MTP requests) match the fixed reference outputs.
+
+**Remnants exposed by the full rebuild and removed.** The unclean checkpoint's app/kudacc/nvcc MD5s
+were `6b36ce231090b3a6a3adfcb1539ff6db` / `a0345c95436d9c279bab522fceb487a9` /
+`980f1f6035fafacfc5af0f10f4bb574b`. Its complete Llama/Qwen groups passed, but cold-boot Gemma
+prefill failed at `rms_add` (`trapped addr=80000000`, `sem timeout`), so no performance is counted.
+The unused 64-thread/40-element RMS specializations raised static resource declarations to 168 GPR
+for `rms_add` and 184 for `rms_add_scale_norm`: 512 threads require 86016/94208 registers, beyond
+65536 per SM. Removing those specializations preserves the actual 512-thread calculations and
+reduction order; the clean kernels use 56/64 GPR and 28672/32768 registers at 512 threads, both legal.
+
+After s17 removes a redundant mask, the old mask-only `pair_byte_rows` matcher missed the address
+pattern, reducing eight paired/unrolled STGs to four. The matcher now also accepts an already
+aligned unmasked address, still requiring `row_increment`'s 512-byte base, 4×iv and iv<32 proof.
+The original six-mode assertions and full control-flow regression pass without relaxing tests.
+Mask removal is restricted to trivial ALU sources, preventing implicit MOV insertion on a false
+return. The s11 and FFN pointer hoists were reverted to loop-local address calculation to avoid
+constructing out-of-bounds pointers on the final increment. Unverified FFN64 launch adaptation was
+removed. The failed checkpoint remains separate and its scores are not mixed into the clean build.
+
+**Validation limits.** The clean full 88-kernel NV coverage gate, relocation-free loader format,
+kmeta contract, eight NULL-pointer launches, 24 SASS golden checks, frontend/codegen/packing/C/RV
+contract host tests and the original control-flow regression pass. NV/QC positive/negative coverage
+checks pass 39/39 and kcaps declaration/ES320 profile checks pass, also rerun with the exact Orin
+frozen snapshot to exclude concurrent gfx1151 entry changes. A main-working-tree NV rebuild
+reproduces the same image byte for byte; concurrent gfx1151 entry changes are outside this Orin commit.
+A second complete rebuild from
+the extracted archive with no old objects reproduces the clean `llm` and kudacc image byte for byte
+with the MD5s above. All 24 formal three-model decode runs, six MTP configuration requests and six
+six-turn dialog checks are complete. Earlier Gemma candidate wins are not reused and historical
+numerical operator differences are not claimed resolved here.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
@@ -8599,9 +8734,10 @@ the three-model end-to-end validation above; its full numerical operator suite w
 - **`autoboot.py` does not apply here**: it is PXE/MCP driven (needs the board-pxe MCP on 8899 and
   the board on PXE) and its `Rig.machine` points at the non-existent `machines/...`.
 - **cubin reports `invalid cubin image` / kernels not found**: the limits are
-  `KUDA_MAX_KERNELS 64` / `KUBIN_MAX_KERNELS 64`, and entry points must sit inside the GPU branch's
-  `extern "C" {` or the symbols get C++-mangled. SASS analysis must use the baseline cubin on NFS;
-  the committed `projects/kuda/cubin/ops.cubin` is an old artifact.
+  `KUDA_MAX_KERNELS 128` / `KUBIN_MAX_KERNELS 128`, and entry points must sit inside the GPU branch's
+  `extern "C" {` or the symbols get C++-mangled. SASS analysis must verify the run's artifact MD5;
+  §8.137 refreshes repository `ops.cubin`/`ops.orin.cubin`, but historical directories and the old
+  `ops.kfatbin` are not current references.
 - **`KUDACC_TENSOR=0` does not disable tensor**: `driver.c` tests `getenv("KUDACC_TENSOR")` for
   *presence*, not value, so setting it to `0` still selects the IMMA lowering. To build the portable
   or divshfl configuration you must **unset** it (`env -u KUDACC_TENSOR`). Passing `=0` produces a
