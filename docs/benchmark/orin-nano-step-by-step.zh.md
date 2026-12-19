@@ -8659,6 +8659,48 @@ NV/QC 正负覆盖门禁 39/39 与 kcaps 声明/ES320 profile 一致性检查通
 完整三模型 24 轮正式 decode、六次 MTP 请求配置检查与六次六轮对话检查均完成。
 不沿用此前 Gemma 候选的领先数字，全算子历史数值差异仍不在此宣称消除。
 
+<a id="orin-kudacc-regression-fix"></a>
+
+### 8.138 Orin Nano：完整重编性能回退定位与修复（2026-12-20）
+
+**定位。** 固定 §8.137 的同一个 `llm`（MD5 `e50227c1750efacaa72634c1a29bd82c`），
+旧候选 cubin 仍为 21.49、回退 cubin 为 20.86 tok/s，排除程序变更与缺核为主因。
+两侧 GPU 队列剖面均为 499489 次启动，timestamp errors=0；新增累计排队耗时主要为
+`attention_decode_gqa` 864505 us、`q6k_gemvr` 331934 us、`rms_add` 165304 us、
+`rms_add_scale_norm` 69145 us。FFN 累计耗时基本相同。队列时间包含 WFI/间隙，不视作纯指令周期。
+
+**两处修复。** 撤回上下文对齐证明驱动的冗余掩码消除，保留低成本的字对齐寻址形式；
+此前少了 LOP3，却增加 IMAD.WIDE/IADD3，并使 RMS 寄存器数升高。单变量恢复该策略使
+Gemma 20.80→21.03 tok/s。非 tensor 核的 shared-load 合并不得越过已存在的消费者、同步或
+内存副作用；tensor fragment 保持既有合并。只换注意力核、其余 87 核字节不变，Gemma
+21.09→21.44 tok/s，解释剩余损失。恢复旧 IMMA 等待无收益；fragment 预取门控变更的产物
+逐字节不变，两者均未并入修复。未采用全局关闭 shared 合并或未经实测的 phi 合并回退。
+
+**制品。** 修复 cubin 1642096 B、88 核，MD5 `a865df388938a36796734fef5572ade3`；
+源码主工作树完整重编逐字节复现。基线仍是 §8.137 的 `99a285a51c9bad6af607f18c65b05f96`，
+nvcc 参考仍为 `ffc6b9c37789da24a61d3c3c8fed6f7b`。原始记录位于主机
+`/Users/tony/work/nfs-llm-test/kudacc/orin-regression1219-ztgoda3o/`。
+
+| 模型 | 修复前 tok/s | 修复后 tok/s | 同轮提升 | nvcc 单轮参考 tok/s |
+|---|---:|---:|---:|---:|
+| Llama | 95.965 | 96.183 | +0.226% | 99.127 |
+| Qwen | 29.495 | 29.646 | +0.512% | 29.541 |
+| Gemma | 20.833 | 21.476 | **+3.088%** | 21.430 |
+
+同一个程序、Count、ctx2048、temp0、1000 token、ignore-eos、prof0/pipeline1；
+每模型修复前后各四轮，顺序 `fkkf`、`kffk`，再测 nvcc 一轮。27 段完整正文及装载核指纹
+全部通过；吞吐按四轮总 decode 毫秒计算。nvcc 仅单轮，不用它宣称正式反超；
+本轮数据不与 §8.137 的另一电源周期拼接。Gemma 已恢复旧候选约 21.49 tok/s 的水平。
+
+新增编译器测试覆盖可合并连续加载、早消费、volatile 与中间共享写入，原控制流断言保留且通过；
+新增 GPU 用例覆盖 Gemma hd256/512 的 plen1/512/513。修复前生产镜像与修复镜像的
+15 项 GPU 对拍逐位一致（Gemma 六项、GQA2 六项、softcap/RMS/Q6 down 各一项），
+0 FAIL、0 SKIP、无 NONDETERMINISTIC；这不是以 nvcc 为 A 侧的全算子验收。
+三个模型各六轮对话的两 pass 均为 `text same`。旧 softcap 用例漏传 cap，已补齐测试参数。
+仓库 `projects/kuda/cubin/ops.orin.cubin` 已更新为本修复的 `a865df...`；§8.137 的
+`99a285...` 是此前提交检查点和本轮修复前基线，完整制品仍保存在其独立目录。
+不据此宣称历史全算子差异已消失。本次修复按独立范围交付，不包含并行模块改动。
+
 ## 9. 问题排查
 
 ### 9.1 构建

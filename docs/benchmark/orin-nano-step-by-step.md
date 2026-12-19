@@ -8714,6 +8714,54 @@ with the MD5s above. All 24 formal three-model decode runs, six MTP configuratio
 six-turn dialog checks are complete. Earlier Gemma candidate wins are not reused and historical
 numerical operator differences are not claimed resolved here.
 
+<a id="orin-kudacc-regression-fix"></a>
+
+### 8.138 Orin Nano: Full-rebuild performance regression fix (2026-12-20)
+
+**Isolation.** With the same §8.137 `llm` (MD5 `e50227c1750efacaa72634c1a29bd82c`), the old
+candidate cubin still runs at 21.49 versus 20.86 tok/s for the regressed image, excluding application
+changes and missing kernels as the main cause. Both GPU queue profiles contain 499489 launches and
+zero timestamp errors. Added cumulative queue time is mainly `attention_decode_gqa` 864505 us,
+`q6k_gemvr` 331934 us, `rms_add` 165304 us and `rms_add_scale_norm` 69145 us; FFN time is effectively
+unchanged. Queue times include WFI/gaps and are not pure instruction cycles.
+
+**Two fixes.** Revert context-alignment-driven mask elimination and preserve cheap word-aligned
+address forms: fewer LOP3s had produced more IMAD.WIDE/IADD3 instructions and higher RMS GPR counts.
+That isolated change gives Gemma 20.80→21.03 tok/s. Non-tensor shared-load merging must not cross an
+existing consumer, synchronization or memory side effect; tensor-fragment merging remains intact.
+Replacing only attention, with the other 87 kernel texts unchanged, gives 21.09→21.44 tok/s and
+accounts for the remaining loss. Restoring old IMMA waits has no benefit; changing fragment-prefetch
+gating produces identical bytes. Neither was retained, nor were global shared-merge disabling or an
+unverified phi-coalescing rollback.
+
+**Artifact.** The repaired cubin is 1642096 B, 88 kernels, MD5 `a865df388938a36796734fef5572ade3`;
+a complete main-working-tree rebuild reproduces it byte for byte. The baseline remains §8.137's
+`99a285a51c9bad6af607f18c65b05f96`; nvcc remains `ffc6b9c37789da24a61d3c3c8fed6f7b`. Raw evidence
+is under `/Users/tony/work/nfs-llm-test/kudacc/orin-regression1219-ztgoda3o/` on the host.
+
+| Model | Before tok/s | Repaired tok/s | Same-run gain | Single-run nvcc reference tok/s |
+|---|---:|---:|---:|---:|
+| Llama | 95.965 | 96.183 | +0.226% | 99.127 |
+| Qwen | 29.495 | 29.646 | +0.512% | 29.541 |
+| Gemma | 20.833 | 21.476 | **+3.088%** | 21.430 |
+
+Same application, Count, ctx2048, temperature 0, 1000 tokens, ignore-eos, prof0/pipeline1. Each model
+runs four times per baseline/repaired image in `fkkf`, `kffk` order, followed by one nvcc run. All 27
+full outputs and loaded-kernel fingerprints pass. Throughput uses summed decode milliseconds. nvcc
+is only a single-run reference, not proof of a formal win. These runs are not pooled with §8.137's
+other power cycle. Gemma recovers the old candidate's approximately 21.49 tok/s.
+
+New compiler tests cover mergeable adjacent loads, early consumers, volatile and intervening shared
+writes; original control-flow assertions remain and pass. New GPU fixtures cover Gemma hd256/512 at
+plen1/512/513. Baseline-production versus repaired GPU checks pass 15/15 bit-exact (six Gemma,
+six GQA2, one each for softcap/RMS/Q6 down), with no failures, skips or nondeterminism. This is not
+a whole-operator acceptance test with nvcc as side A. All three six-turn dialog checks report
+`text same` across their two passes. The old softcap fixture omitted cap; its arguments are corrected.
+Repository `projects/kuda/cubin/ops.orin.cubin` now contains this repair's `a865df...`; §8.137's
+`99a285...` is the previous committed checkpoint and this test's baseline, retained in its separate
+evidence directory. Historical whole-suite differences are not claimed resolved. This repair is delivered separately
+from unrelated concurrent changes.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
