@@ -371,7 +371,172 @@ k3 有三处板级适配：
   [core_entry.S](../../hardwares/spacemit/k3/kernel/bsp/core_entry.S)
   按 hart 号分支换栈。
 
-## 7.9 动手练习
+## 7.9 动态创建详解：fork/exec 背后的每一笔内存分配
+
+7.6 节讲了语义，这一节打开引擎盖：一个任务诞生时，**哪个分配器交出哪些
+字节**、按什么顺序、任何一步说"不"时会怎样？除特别注明外，代码都在
+[proc.c](../../kernel/kernel/src/proc.c)。
+
+### 一次诞生要碰的四个分配器
+
+| 分配器 | 交出什么 | 诞生时用来做什么 |
+|---|---|---|
+| `kmalloc`（[kmalloc.c](../../kernel/kernel/src/mm/kmalloc.c)） | 内核小对象 | `proc_t`、`proc_space_t`、ELF 段表 |
+| `kalloc`（[kalloc.c](../../kernel/kernel/src/mm/kalloc.c)） | 物理页（+1KB 小块） | 堆页、栈页、页表页 |
+| `kalloc_contig`（同一文件） | 物理连续的页段 | 根页表页段 |
+| `kmalloc_vm`（[kmalloc_vm.c](../../kernel/kernel/src/mm/kmalloc_vm.c)） | 映射进**某个进程**虚拟地址的页块 | 线程栈、注入式处理函数栈、fork 栈副本 |
+
+`kmalloc` 本身跑**两条 trunk**：一小块 bootstrap 保留区
+（`[KMALLOC_BOOT_BASE, KMALLOC_BOOT_END)`，唯一物理预留的 kmalloc 区域，
+启动时恒等映射——连页分配器自己的 refs+bitmap 元数据都由它供养）；
+以及主窗口 `[KMALLOC_BASE, KMALLOC_END)`——**纯虚拟地址上限（最大
+512MB），不是预留**。主窗口按需向通用内存要页（`km_expand` =
+`kalloc_page` + `map_page`），尾部收缩时归还（`km_shrink`）；`kfree` 按
+地址范围分流；每个核都会在进程/系统调用/中断上下文里调用它，所以自由
+链表用关中断自旋锁保护。布局常量见
+[mmu.h](../../kernel/kernel/include/mm/mmu.h)。
+
+### proc_create：槽位、结构体、地址空间
+
+`proc_create(type, parent)` 是唯一入口——init、idle 任务、fork、线程创建
+全部经过它：
+
+```
+① 扫槽：从 _last_create_pid 起轮转扫 _task_table，跳过被内核事件
+  预留的槽（kev_pid_reserved）。pid == 槽下标。结构体本身
+  kmalloc(sizeof(proc_t))——指针数组启动时定长（7.1 节），
+  但每个任务的结构体只在诞生时才付钱。
+② memset 结构体；uuid = ++_proc_uuid；状态 CREATED。（x86 还要播一个
+  干净的 FPU 镜像，免得第一次 fxrstor 因 MXCSR=0 触发异常。）
+③ 能力引导（第 21 章）：新 sid；内核亲手造的任务（parent == NULL）
+  拿根能力集；fork 的孩子原样继承属主进程的 cnode——exec 时再按
+  uid 重定基准。
+④ 地址空间：
+  - PROC：proc_init_space() → vm_root_alloc() 用 kalloc_contig 领根
+    页表（多数架构 1 页；ARM32 的 16KB L1 在 4KB 页下要 28KB 连续段，
+    段内对齐到自身尺寸供 TTBR 用——第 05 章 5.8 节）；
+    kmalloc(proc_space_t)；set_vm() 共享内核高半部；asid_alloc() 从
+    128 个 id 的位图领 TLB 标签（耗尽 → ASID 0 = 全刷 TLB 的切换
+    兜底路径，没有硬上限）；flush_tlb_asid()。
+  - THREAD：完全不建新空间——parent->space->refs++，线程活在
+    创建者的地址空间里。
+⑤ 继承 father_pid / uid / gid / cmd。
+⑥ 用户栈：
+  - PROC：map_stack() 在 USER_STACK_TOP（= KERNEL_BASE - PAGE_SIZE）
+    下方映射 STACK_PAGES = 32 页：逐页 kalloc_page + 清零 +
+    map_page_ref + 不可执行 PTE 标记。事务式：OOM 时把已映射的页
+    全部撤掉，创建失败。
+  - THREAD：thread_stack_alloc() 在 KMALLOC_VM 窗口里拿一块
+    THREAD_STACK_PAGES = 64 页的 kmalloc_vm 块——没有每进程槽表、
+    没有每进程线程数上限；耗尽就失败。
+⑦ CONTEXT_INIT + 发布 vsyscall 页；等 kfork / proc_load_elf 填内容。
+```
+
+**每一步都可逆**。任何分配返回 NULL，代码都会回滚已领的资源——释放
+页表、归还根页段（`vm_root_free`）、退回 ASID（`asid_free`）、`kfree`
+space 和结构体、清空槽位——然后返回 NULL。顺序规则是*先分配 → 再加
+共享引用计数 → 最后发布*：半成品任务绝不占着槽位或引用。这是刻意为之：
+内核里不查返回值的分配会把 OOM 变成对地址 0 的 NULL `memset`，踩坏映射
+在那里的任何东西——在没有串口的板子上看起来和调度 bug 一模一样。
+在这里 OOM 只会表现为**一次失败的 fork/线程创建**，不会更糟。
+
+### kfork：重试、CoW 克隆与 core 守护进程的握手
+
+`kfork_raw()` 在 `proc_create` 外面包了一层诞生策略：
+
+- **表满了？** 已终止的任务通常以僵尸身份等 1Hz 的收尸扫描；
+  突发创建可能先把表耗尽。所以返回 NULL 时先调
+  `proc_zombie_funeral(true)` **立刻**埋掉等待中的僵尸，再重试一次，
+  才报告失败。
+- 孩子的 `ctx` 从父亲的陷阱帧拷来；`gpr[0] = 0` 让 `fork()` 在孩子里
+  返回 0（7.6 节）。
+- **PROC 孩子** → `proc_clone()`：
+  - 每个已映射物理页的堆页用 `map_page_ref` 共享给孩子（只读，
+    `_pages_ref`++），父亲的 PTE 也降为只读——就是 7.6 节的 CoW 布局。
+    已预留但未映射物理页的空洞跳过；父亲真实的 break（`heap_used`）
+    原样保留，用户态分配器才不会失同步；
+  - **用户栈是立即逐页拷贝的**——它很小，孩子马上就会写，CoW 只会
+    白添缺页；
+  - **从 IPC 工作线程 fork**：孩子是新 PROC，只映射了主栈，但继承的
+    `ctx.sp` 还指在调用线程的栈里。`kmalloc_vm_clone` 把那块栈按同一
+    虚拟地址复制到孩子空间（`fork_stack_base`），让它能撑到 exec；
+  - `dl_window_clone` 带上父亲 dlopen 的对象（第 25 章）——刚拷进
+    孩子的插件指针还指着那些地址；
+  - 克隆中途页表内存耗尽则 fork **失败**：孩子被 detached 终止，
+    收尸时把它加过的引用全部退掉。
+- **THREAD 孩子** → `sp` 设为新线程栈顶，`tls_base` 清零（全新的
+  thread_locals，第 17 章）。
+
+然后 `kfork()` 给孩子挂核。**core 守护进程**（`cored`，第 11 章）起来
+之后，进程 fork 是两阶段握手：孩子保持 CREATED，`sys_fork`
+（[svc.c](../../kernel/kernel/src/svc.c)）把父子**双双** park 在孩子 pid
+的 token 上，发布 `KEV_PROC_CREATED`。守护进程
+（[core.c](../../system/basic/sys/core/core.c)）通知 vfsd 克隆 fd 表
+（`VFS_PROC_CLONE`），把 cwd 和环境变量克隆进自己的每进程表，再用
+`proc_wakeup_by` 唤醒父子。至此父子才带着一致的用户态元数据从
+`fork()` 返回。线程和启动早期的 fork 直接进就绪队列。
+
+### exec：ELF 坐 shm 段进来
+
+用户侧（[libewoksys proc.c](../../system/basic/libc/libewoksys/ewoksys/src/proc.c)）
+从不把文件路径递给内核：`proc_exec_with_cmdline` 先把环境存进 cored，
+`shmget` 一个文件大小的段，`shmat` 上来，经 vfsd 把文件**直接读进段里**，
+关掉 `FD_CLOEXEC` 的 fd，然后 `SYS_EXEC_ELF(cmd_line, shm_id, size)`。
+
+`sys_load_elf` 只准地址空间的**属主** exec（线程 exec 会释放兄弟姐妹
+正在跑的堆），并先把 `cmd` 拷进内核缓冲——旧镜像（包括 cmd 字符串）
+马上要消失。随后 `proc_load_elf` 分四段：
+
+```
+① 校验（旧镜像还完好——这里失败无害）：
+  shm_proc_map 映射段（零拷贝）；size 不得超出段；proc_elf_parse 检查
+  ELF32/64 魔数、ET_EXEC、phnum ≤ 64、每个头偏移都在镜像内、
+  entry < DL_WINDOW_BASE。段表 kmalloc 后从 shm 里拷出来——调用者
+  还能写这个段，所以校验过的必须就是加载的。
+② 不归点：重置 irq/信号/IPC 处理函数，换新 uuid，proc_free_heap()
+  把每个堆页走 unmap_page_ref 释放（尊重 CoW 引用——fork 父亲的页
+  活下来），释放 dlopen 窗口，释放继承的 fork 栈副本。
+③ 逐段加载：proc_expand_mem() 把 break 推到 ALIGN_UP(vaddr + span)
+  ——逐页 kalloc_page + 清零 + map_page_ref；再经内核别名拷入文件
+  字节（bss 清零），可执行页 D-cache 清到 PoU，只读段重映射为
+  AP_RW_R 并刷 TLB。
+④ 收尾：malloc_base = heap_size（堆紧跟镜像之上），sp = 主栈顶，
+  pc = lr = entry，tls_base = 0，全核 I-cache 失效，proc_cap_on_exec
+  （uid ≤ 0 → 根能力集，用户镜像 → 空 cnode），proc_ready，
+  解除 shm 映射。
+```
+
+`proc_expand_mem` 也是用户态 `malloc`（`SYS_MALLOC_EXPAND`）背后的同一
+台引擎，它对不可能的请求**当面拒绝**（增量 > 剩余内存、break 越过
+`DL_WINDOW_BASE`、或 DMA 范围在 4GB 以上时撞进去），而不是持着内核锁
+把页分配器抽干。诞生之后内存继续按需生长：没碰过的堆/栈页经
+`proc_fault_in_page` 缺页补入，堆内部完全空闲的页可用
+`SYS_MALLOC_RELEASE` 归还（第 05 章 5.8 节）。
+
+失败契约写得明白：`-1` 表示镜像在**拆旧之前**被拒——调用者原封不动，
+exec 失败返回即可；`PROC_LOAD_ELF_FATAL` 表示旧镜像已经没了，
+`sys_load_elf` 直接结束进程，绝不让它在已释放的页上继续跑。
+
+### 诞生账本
+
+一张表总结谁付什么钱（尺寸按 4KB 页）：
+
+| 对象 | 分配器 | 尺寸 | 何时释放 |
+|---|---|---|---|
+| 任务表指针数组 | 启动时 `kmalloc` | `max_task_num × sizeof(proc_t*)` | 不释放（启动定长） |
+| `proc_t` | `kmalloc` | 一个结构体 | 收尸（wait/1Hz 扫描） |
+| `proc_space_t` | `kmalloc` | 一个结构体 | 收尸 |
+| 根页表页段 | `kalloc_contig` | 1 页（ARM32：28KB） | 收尸（`vm_root_free`） |
+| ASID | 128-id 位图 | — | 收尸（`asid_free`） |
+| 主用户栈 | `kalloc_page` ×32 | 128KB | 收尸 |
+| 线程栈 | `kmalloc_vm` | 64 页 = 256KB | 线程退出；exec 丢掉 fork 副本 |
+| 镜像 + 堆页 | 逐页 `kalloc_page`，`map_page_ref` | 按需 | exec 拆旧 / 退出 / CoW 分裂 |
+| ELF 运输 | shm 段 | 文件大小 | exec 后调用者 `IPC_RMID` |
+
+没有任何"以防万一"的预留：4096 任务上限的空闲系统只为指针数组和
+真正活着的任务付钱——和内核堆、dma/shm 范围同一个按需哲学（第 05 章）。
+
+## 7.10 动手练习
 
 1. 启动系统运行 `ps`，对照 7.3 节的状态机解释每个进程的状态；
 2. 运行两个 `sleep 10` 后台任务 + 一个 `graphbench` 之类的忙任务，
@@ -380,7 +545,7 @@ k3 有三处板级适配：
    然后在 [proc.c](../../kernel/kernel/src/proc.c) 中定位 `proc_switch`，
    找到"保存现场 / 换页表 / 放回队列"三步。
 
-## 7.10 本章小结
+## 7.11 本章小结
 
 - 进程三要素 = 身份信息 + 内存空间 + 寄存器现场（`proc_t`）；
 - 任务表是运行时定长的指针数组（唯一 `max_task_num` 配置项，256–4096）；
@@ -390,6 +555,9 @@ k3 有三处板级适配：
 - 调度 = 从就绪队列取下一个进程；抢占由定时器中断触发；
 - 上下文切换 = 保存旧 `ctx`、换页表、恢复新 `ctx`、`eret`；
 - fork 用写时复制，exec 换掉整个内存空间，exit 先变僵尸；
+- 一次诞生是一本按需分配的账（7.9 节）：内核结构体走 `kmalloc`，根页表走
+  `kalloc_contig`，栈/堆页走 `kalloc_page`，线程栈走 `kmalloc_vm`——每一步
+  都查 NULL、都可回滚，OOM 只会让 fork 失败，不会挂死系统；
 - 微内核用"上下文劫持"把中断/IPC 请求注入目标进程执行；
 - 每核 SVC 栈按真实核数运行时 kmalloc：AP 先共用静态 boot 栈，切完整页表后换栈。
 
