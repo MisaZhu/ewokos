@@ -1468,7 +1468,7 @@ static int reg_call(context_t* ctx, proc_t* p, uint32_t id) {
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)
 /* Fast order: pin -> one endpoint -> proc_lock. The pin freezes handle
- * ownership, teardown and VM edits. Endpoint locks protect queue selection
+ * ownership and teardown. Endpoint locks protect queue selection
  * across independent readers. Ticket, waiter-list and scheduler mutations
  * share the same short commit under proc_lock, also taken by IRQ wakeups.
  * No upgrades: on a miss release everything before retrying the slow path. */
@@ -1494,16 +1494,6 @@ bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t a
     } else if(combined) {
         e = owned(p, id);
         if(!e || e->features) goto leave;
-        /* Never demand-page or break COW under shared admission. Snapshot
-         * exactly once, and only on a present writable single page. */
-        if(!user_ptr_ok(p, arg, sizeof(ipc_envelope_t)) || !p->space->vm ||
-                arg % PAGE_SIZE > PAGE_SIZE - sizeof(ipc_envelope_t) ||
-                arch_user_page_access(p->space->vm, arg - arg % PAGE_SIZE) != 2)
-            goto leave;
-        ipc_envelope_t env;
-        memcpy(&env, (void*)arg, sizeof(env));
-        r.token = env.reply;
-        r.value = env.msg.args[0];
     }
     if(e) {
         mcore_lock(&e->rendezvous_lock);
@@ -1520,6 +1510,18 @@ bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t a
              (p->space->interrupt.restore_pending || p->space->ipc_server.restore_pending ||
               p->space->interrupt.state == INTR_STATE_WORKING ||
               p->space->signal.working || p->space->ipc_server.working))) goto release;
+    if(combined) {
+        /* Never demand-page or break COW under shared admission. Snapshot
+         * exactly once, and only on a present writable single page. */
+        if(!user_ptr_ok(p, arg, sizeof(ipc_envelope_t)) || !p->space->vm ||
+                arg % PAGE_SIZE > PAGE_SIZE - sizeof(ipc_envelope_t) ||
+                arch_user_page_access(p->space->vm, arg - arg % PAGE_SIZE) != 2)
+            goto release;
+        ipc_envelope_t env;
+        memcpy(&env, (void*)arg, sizeof(env));
+        r.token = env.reply;
+        r.value = env.msg.args[0];
+    }
     call_t* t = NULL;
     if(call) {
         if(p->mb_call.prev || call_limit(p) || !ready_for_call(p, peer)) goto release;
