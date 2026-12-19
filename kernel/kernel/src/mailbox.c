@@ -843,6 +843,7 @@ static void finish(call_t* t, int error, ewokos_addr_t value) {
     int restore = ipc_loan_end(&t->loan);
     if(restore)
         error = restore;
+    bool synchronous = t->synchronous; /* release_context clears this flag */
     release_context(t);
     t->status = error ? error : 1;
     t->value = value;
@@ -852,7 +853,7 @@ static void finish(call_t* t, int error, ewokos_addr_t value) {
     mailbox_event(PX_TICKET, t->token, PX_READ, NULL);
     if(t->waiting) {
         t->waiting = false;
-        if(t->synchronous) proc_mailbox_notify(t->caller, IPC_TRACE_REPLY_WAKE);
+        if(synchronous) proc_mailbox_notify(t->caller, IPC_TRACE_REPLY_WAKE);
         else proc_wakeup(t->caller);
     }
 }
