@@ -461,8 +461,7 @@ static void register_waiter(waiter_t* w) {
     track(w->deadline);
 }
 
-static void release_waiter(waiter_t* w) {
-    mailbox_cpu_t* cpu = &cpus[get_core_id()];
+static void release_waiter_on(waiter_t* w, mailbox_cpu_t* cpu) {
     *w->prev = w->next;
     if(w->next) w->next->prev = w->prev;
     w->task->mb_wait = NULL;
@@ -472,6 +471,10 @@ static void release_waiter(waiter_t* w) {
         cpu->spare_waiters = w;
         cpu->stats.cached_waiters++;
     } else kfree(w);
+}
+
+static void release_waiter(waiter_t* w) {
+    release_waiter_on(w, &cpus[get_core_id()]);
 }
 
 /* Publish each shard in one batch. No scan of unrelated waitsets. */
@@ -1414,7 +1417,9 @@ static void handoff_call(context_t* ctx, proc_t* p, endpoint_t* e, proc_t* peer,
     accept_call(t, peer);
     t->waiting = true;
     publish_call(t);
-    forget_wait(peer);
+    /* Return the node where the next reply-receive will consume it,
+     * including after adaptive migration. proc_lock serializes both caches. */
+    release_waiter_on(peer->mb_wait, &cpus[peer->info.core]);
     /* No user addresses are retained. Only the register-aware receiver
      * accepts this return convention. x0=1 distinguishes it from queued IO. */
     peer->ctx.gpr[0] = 1;
@@ -1517,8 +1522,9 @@ bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t a
          * mapping must not be read speculatively before a possible miss. */
         if(arg < USER_STACK_BOTTOM || arg >= USER_STACK_TOP) goto release;
         if(!user_ptr_ok(p, arg, sizeof(ipc_envelope_t)) || !p->space->vm ||
-                arg % PAGE_SIZE > PAGE_SIZE - sizeof(ipc_envelope_t) ||
-                arch_user_page_access(p->space->vm, arg - arg % PAGE_SIZE) != 2)
+                arg % PAGE_SIZE > PAGE_SIZE - sizeof(ipc_envelope_t)) goto release;
+        page_table_entry_t* pte = get_page_table_entry(p->space->vm, arg - arg % PAGE_SIZE);
+        if(!pte || pte->MemAttr != MT_NORMAL || pte->S2AP != AP_RW_RW || !pte->AF)
             goto release;
         ipc_envelope_t env;
         memcpy(&env, (void*)arg, sizeof(env));
