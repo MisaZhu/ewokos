@@ -29,6 +29,7 @@ def image(work, cores, bench_runs=0):
     config["rules"].append({"cmd": "/bin/fastbench",
                             "caps": [{"type": "root", "rights": "rwxg"}]})
     if not bench_runs:
+        (tree / "etc/regiontest-quarantine").touch()
         # Exercise DMA pinning, then revoke this slot and check denial.
         config["rules"].append({"cmd": "/bin/regiontest",
                                 "caps": [{"type": "dma", "block": 0, "rights": "w"}]})
@@ -161,7 +162,7 @@ def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None, matrix=F
                 "movetest: PASS", "buftest: byte quota PASS", "login:",
                 f"buftest: PASS ({int(page[:-1])*1024}-byte pages)"]
     expected.append("virtio-blk: DMA pin transfer PASS")
-    expected.extend(["regiontest: range PASS", "regiontest: lifecycle PASS", "regiontest: DMA PASS", "regiontest: PASS"])
+    expected.extend(["regiontest: range PASS", "regiontest: lifecycle PASS", "regiontest: DMA quarantine PASS", "regiontest: DMA PASS", "regiontest: PASS"])
     expected.extend(["msgtest: rpc endpoints=1 ", "msgtest: rpc endpoints=2 ",
                      "msgtest: close cancel exit PASS", "fastbench: adaptive PASS"])
     if not bench_runs:
