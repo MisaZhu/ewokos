@@ -68,7 +68,23 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    ipc_router_region_stats_t a, b;
+    ipc_router_trim_regions();
+    ipc_router_region_stats(&a);
+    ipc_router_set_mode(IPC_MODE_REGION);
+    printf("ipcbench: region\n");
+    int failed = run(fd, 32768, 0);
+    ipc_router_region_stats(&b);
+    ipc_router_trim_regions();
+    printf("ipcbench: registrations=%u submitted=%u hits=%u failures=%u\n",
+            b.registrations-a.registrations, b.submissions-a.submissions,
+            b.hits-a.hits, b.failures-a.failures);
     ipc_router_set_mode(saved);
+    if(failed || b.hits-a.hits != SAMPLES-1 || b.submissions-a.submissions != SAMPLES) {
+        close(fd);
+        printf("ipcbench: FAIL (need region-capable filesystem)\n");
+        return 1;
+    }
     close(fd);
     printf("ipcbench: PASS\n");
     return 0;

@@ -874,7 +874,7 @@ int main(int argc, char **argv)
     dev.loop_step = snd_loop_step;
 
     device_route_serial();
-    device_enable_router(IPC_IO_READ | IPC_IO_WRITE | IPC_IO_STREAM |
+    device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_WRITE | IPC_IO_STREAM |
             IPC_IO_INLINE | IPC_IO_BORROW | IPC_IO_STAGE);
     device_run(&dev, mnt_point, FS_TYPE_CHAR, 0666, true);
     return 0;

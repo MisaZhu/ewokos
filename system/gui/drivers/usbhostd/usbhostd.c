@@ -2049,7 +2049,7 @@ int main(int argc, char** argv) {
     device_route_queries(queries, sizeof(queries)/sizeof(queries[0]));
     dev.read_block = usb_block_read;
     dev.write_block = usb_block_write;
-    device_enable_router(IPC_IO_READ | IPC_IO_INLINE | IPC_IO_QUERY | IPC_IO_USB |
+    device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_INLINE | IPC_IO_QUERY | IPC_IO_USB |
             IPC_IO_STAGE | IPC_IO_BLOCK | IPC_IO_BLOCK_WRITE | IPC_IO_BORROW);
     return device_run(&dev, mnt_point, FS_TYPE_CHAR, 0444, true);
 }
