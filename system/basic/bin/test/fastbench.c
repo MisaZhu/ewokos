@@ -109,6 +109,20 @@ static int bench(int core) {
 #ifdef __aarch64__
 static ipc_core_stats_t old_core, new_core;
 
+/* The scheduler may wake a sleeper early. Measure the same tick clock
+ * that advances refill deadlines and wait for the full observation window. */
+static int sleep_window(unsigned usec) {
+    uint64_t start, now;
+    CHECK(!kernel_tic(NULL, &start));
+    now = start;
+    for(unsigned i=0; i<64 && now-start < usec; i++) {
+        usleep(usec - (unsigned)(now-start));
+        CHECK(!kernel_tic(NULL, &now) && now >= start);
+    }
+    CHECK(now-start >= usec);
+    return 0;
+}
+
 static int periodic_client(const char* name, unsigned core) {
     CHECK(syscall1(SYS_BIND_CORE, core) == core);
     ipc_conn_t c;
@@ -118,11 +132,12 @@ static int periodic_client(const char* name, unsigned core) {
     CHECK(ipc_set_periodic_budget(0, 1000) == IPC_MSG_INVALID);
     CHECK(ipc_set_periodic_budget(2000, 1000) == IPC_MSG_INVALID);
     CHECK(!ipc_set_periodic_budget(5000, 10000));
+    CHECK(!ipc_sched_stats(&s) && s.available_us == 5000);
     CHECK(!ipc_call_donate(c, 0, 0,0,0,0, &result) && result == high);
-    usleep(32000);
+    CHECK(!sleep_window(32000));
     CHECK(!ipc_sched_stats(&s) && s.available_us == 5000);
     CHECK(!ipc_set_budget(0));
-    usleep(12000);
+    CHECK(!sleep_window(12000));
     CHECK(!ipc_sched_stats(&s) && !s.available_us);
     for(unsigned i=1; i<=32; i++) {
         CHECK(!ipc_fast_call(c, i, 0,0,0,0, &result) && result == i);
@@ -140,14 +155,21 @@ static int adaptive(unsigned core) {
     CHECK(!ipc_server_bind(ep, 0));
     CHECK(ipc_server_adaptive(ep, 2) == IPC_MSG_INVALID);
     CHECK(!ipc_server_adaptive(ep, 1));
+    ipc_sched_stats_t before, after;
+    CHECK(!ipc_sched_stats(&before));
     CHECK(!ipc_core_stats(core, &old_core));
     int pid = fork();
     CHECK(pid >= 0);
     if(!pid) exit(periodic_client(name, core));
     ipc_envelope_t env;
-    CHECK(!ipc_receive(ep, &env) && !env.msg.opcode);
-    usleep(35000);
-    CHECK(!ipc_core_stats(core, &new_core) && new_core.refills > old_core.refills);
+    CHECK(!ipc_receive(ep, &env) && !env.msg.opcode && env.sender_pid == pid);
+    CHECK(!ipc_sched_stats(&after) && after.donations > before.donations);
+    /* Ignore refills before the receiver actually accepted the donation. */
+    CHECK(!ipc_core_stats(core, &new_core));
+    uint64_t at_accept = new_core.refills;
+    CHECK(!sleep_window(35000));
+    CHECK(!ipc_core_stats(core, &new_core));
+    CHECK(new_core.refills > at_accept && new_core.refills > old_core.refills);
     CHECK(!ipc_reply_receive(ep, env.reply, high, &env));
     for(unsigned i=1; i<=32; i++) {
         CHECK(env.msg.opcode == i && env.sender_pid == pid);
