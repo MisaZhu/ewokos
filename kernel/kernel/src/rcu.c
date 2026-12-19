@@ -187,7 +187,10 @@ bool rcu_expedite_begin(void) {
 	 * park is the only way to collect its ack. Nothing touches pages until
 	 * every core has acked and the lock is retaken, and a core that starts
 	 * its own compaction meanwhile is refused by the active check above.
+	 * The hold-site tag rides along so SYS_KLOCK_STATS still attributes
+	 * the post-wait hold to the initiating syscall.
 	 */
+	uint32_t site = kernel_lock_site_get();
 	kernel_unlock();
 	uint64_t start = timer_read_sys_usec();
 	bool ok = true;
@@ -210,6 +213,7 @@ bool rcu_expedite_begin(void) {
 		rcu_cpu_relax();
 	}
 	kernel_lock();
+	kernel_lock_site(site);
 
 	if(!ok) {
 		printf("rcu: expedite rendezvous timeout, compaction declined\n");

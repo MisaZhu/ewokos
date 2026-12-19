@@ -23,6 +23,14 @@ int sys_get_sys_info(sys_info_t* info) {
     return 0;
 }
 
+int sys_klock_stats(klock_stats_t* stats, int reset) {
+    if(stats == NULL)
+        return -1;
+    memset(stats, 0, sizeof(klock_stats_t));
+    return syscall3(SYS_KLOCK_STATS, (ewokos_addr_t)stats,
+            (ewokos_addr_t)sizeof(klock_stats_t), (ewokos_addr_t)reset);
+}
+
 uint32_t sys_get_max_task_num(void) {
     /* Cached after the first query; the race is benign (idempotent store).
        Query-failure fallback is the fixed ABI ceiling (4096 = the kernel's

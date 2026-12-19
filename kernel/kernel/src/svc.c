@@ -419,6 +419,22 @@ static vsyscall_info_t* sys_get_vsyscall_info(void) {
     return _kernel_info.vsyscall_info;
 }
 
+/* BKL observability snapshot. Runs on the kernel_lock slow path (it writes
+ * user memory, so it must never join the query fastpath); the copy happens
+ * under the lock, which is also what makes the plain counters consistent. */
+static int32_t sys_klock_stats(klock_stats_t* stats, ewokos_addr_t size, int reset) {
+    if(stats == NULL || size < sizeof(klock_stats_t))
+        return -1;
+    if(!user_write_ok(get_current_proc(), (ewokos_addr_t)stats, sizeof(klock_stats_t)))
+        return -1;
+#ifdef KERNEL_SMP
+    kernel_lock_stats(stats, reset);
+#else
+    memset(stats, 0, sizeof(klock_stats_t));
+#endif
+    return 0;
+}
+
 static int32_t sys_shm_get(int32_t id, uint32_t size, int32_t flag) {
     int32_t res = (int32_t)shm_get(id, size, flag);
     return res;
@@ -597,7 +613,7 @@ static ewokos_addr_t sys_alloc_phy_contig(uint32_t size, ewokos_addr_t phy_base,
     proc_t* cproc = proc_get_proc(get_current_proc());
     if(cproc == NULL || size == 0 || !proc_cap_has(cproc, CAP_DMA, CAP_W))
         return 0;
-    ewokos_addr_t base = mm_alloc_contig(size, phy_base, phy_size);
+    ewokos_addr_t base = mm_alloc_contig(size, phy_base, phy_size, 1);
     if(base == 0)
         return 0;
     dma_pages_set_attr(base, ALIGN_UP(size, PAGE_SIZE) / PAGE_SIZE,
@@ -1228,6 +1244,9 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
     case SYS_GET_SYS_STATE:
         ctx->gpr[0] = sys_get_sys_state((sys_state_t*)arg0);
         return;
+    case SYS_KLOCK_STATS:
+        ctx->gpr[0] = sys_klock_stats((klock_stats_t*)arg0, arg1, (int32_t)arg2);
+        return;
     case SYS_GET_VSYSCALL_INFO:
         ctx->gpr[0] = (ewokos_addr_t)sys_get_vsyscall_info();
         return;
@@ -1442,6 +1461,9 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
         return;
     }
     kernel_lock();
+    /* Attribute this hold to the syscall for SYS_KLOCK_STATS (IRQ and abort
+     * entries keep the SYS_CALL_NUM "other" tag). */
+    kernel_lock_site((code >= 0 && code < SYS_CALL_NUM) ? (uint32_t)code : SYS_CALL_NUM);
     /*
      * The calling task may already have been terminated (ZOMBIE/UNUSED) by
      * another core - e.g. its father proc exited, or it was killed - while it

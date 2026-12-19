@@ -52,6 +52,24 @@ static int32_t _spin = 0;
 static int32_t _klock = 0;
 static int32_t _klock_owner = -1;
 
+/*
+ * BKL observability (SYS_KLOCK_STATS). Every counter below is written only
+ * while _spin is held by the updating core (kernel_lock after mcore_lock,
+ * kernel_unlock before mcore_unlock), so plain increments are race-free and
+ * no atomic RMW builtin is needed (freestanding link, no libgcc helpers).
+ * _klock_start is per-core: lock/unlock are non-recursive and always paired
+ * on the same core. Cost is two counter reads plus a few adds per pair.
+ */
+static uint64_t _klock_acquires = 0;
+static uint64_t _klock_contended = 0;
+static uint64_t _klock_wait_usec = 0;
+static uint64_t _klock_hold_usec = 0;
+static uint64_t _klock_hold_max_usec = 0;
+static uint64_t _klock_hold_max_site = 0;
+static uint32_t _klock_hist[KLOCK_HIST_BUCKETS];
+static uint64_t _klock_start[MAX_CORE_NUM];
+static uint32_t _klock_site[MAX_CORE_NUM];
+
 inline void kernel_lock_init(void) {
     _spin = _klock = 0;
     _klock_owner = -1;
@@ -62,15 +80,68 @@ inline int32_t kernel_lock_check(void) {
 }
 
 inline void kernel_lock(void) {
+    uint64_t t0 = timer_read_sys_usec();
     mcore_lock(&_spin);
+    uint64_t t1 = timer_read_sys_usec();
+    _klock_acquires++;
+    if(t1 - t0 >= 1) {
+        _klock_contended++;
+        _klock_wait_usec += t1 - t0;
+    }
+    _klock_start[get_core_id()] = t1;
+    _klock_site[get_core_id()] = SYS_CALL_NUM; /* IRQ/other until svc tags it */
     _klock_owner = (int32_t)get_core_id();
     _klock = 1;
 }
 
+/* Tag the current hold with its syscall number (svc slow path only; IRQ and
+ * abort entries keep the SYS_CALL_NUM default). Called under the lock. */
+inline void kernel_lock_site(uint32_t site) {
+    _klock_site[get_core_id()] = site;
+}
+
+/* Current core's hold tag, so a deliberate unlock/lock pair (rendezvous
+ * wait, compaction quantum yield) can restore it across the gap. */
+inline uint32_t kernel_lock_site_get(void) {
+    return _klock_site[get_core_id()];
+}
+
 inline void kernel_unlock(void) {
+    uint64_t hold = timer_read_sys_usec() - _klock_start[get_core_id()];
+    _klock_hold_usec += hold;
+    if(hold > _klock_hold_max_usec) {
+        _klock_hold_max_usec = hold;
+        _klock_hold_max_site = _klock_site[get_core_id()];
+    }
+    /* log2-usec bucket without __builtin_clz (libgcc helper on some targets) */
+    uint32_t b = 0;
+    uint64_t v = hold;
+    while(v >= 1 && b < KLOCK_HIST_BUCKETS - 1) {
+        v >>= 1;
+        b++;
+    }
+    _klock_hist[b]++;
     _klock = 0;
     _klock_owner = -1;
     mcore_unlock(&_spin);
+}
+
+void kernel_lock_stats(klock_stats_t* out, int reset) {
+    out->acquires = _klock_acquires;
+    out->contended = _klock_contended;
+    out->wait_usec = _klock_wait_usec;
+    out->hold_usec = _klock_hold_usec;
+    out->hold_max_usec = _klock_hold_max_usec;
+    out->hold_max_site = _klock_hold_max_site;
+    for(uint32_t i = 0; i < KLOCK_HIST_BUCKETS; i++)
+        out->hist[i] = _klock_hist[i];
+    if(reset) {
+        _klock_acquires = _klock_contended = 0;
+        _klock_wait_usec = _klock_hold_usec = _klock_hold_max_usec = 0;
+        _klock_hold_max_site = 0;
+        for(uint32_t i = 0; i < KLOCK_HIST_BUCKETS; i++)
+            _klock_hist[i] = 0;
+    }
 }
 #endif
 

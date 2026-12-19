@@ -261,6 +261,13 @@ enum {
 	 * stay on SYS_MEM_MAP_NOCACHE - write-combining there reorders and
 	 * coalesces register writes. Tear down with SYS_MEM_UNMAP as usual. */
 	SYS_MEM_MAP_WC,
+
+	/* BKL observability (SMP): arg0 = user klock_stats_t*, arg1 = sizeof
+	 * the struct, arg2 = 1 to zero the counters after the snapshot. Served
+	 * on the kernel_lock slow path (it writes user memory); the snapshot is
+	 * taken under the lock, so it is consistent without atomics. UP kernels
+	 * return an all-zero struct. Returns 0 or -1. */
+	SYS_KLOCK_STATS,
 	SYS_CALL_NUM
 };
 

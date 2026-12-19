@@ -630,6 +630,19 @@ static void* kalloc_page_outside(ewokos_addr_t lo, ewokos_addr_t hi) {
     return ret;
 }
 
+/* One rendezvous quantum's work budget in abstract units: a window
+ * validation costs npages units, a page_move costs COMPACT_MOVE_WORK
+ * (~60us measured on 16K pages vs ~0.1us per validation check). 32768
+ * units bound a quantum to roughly 5-8ms of BKL hold / core park time.
+ * The wrapper adds npages so a huge request still gets move room after
+ * its (proportionally expensive) validation. */
+#define COMPACT_MOVE_WORK 512
+#define COMPACT_SCAN_WORK 32768
+/* Liveness bound: other cores may refill evacuated holes between quanta,
+ * so cap the retries and degrade to "no run" exactly like a rendezvous
+ * timeout. 512 quanta move up to 32K pages - 8x a full 64MB window. */
+#define COMPACT_MAX_QUANTA 512
+
 /*
  * Contiguous allocation with compaction fallback inside [phy_lo, phy_hi)
  * (phy_hi == 0 means no upper bound). First try a direct free run; if none
@@ -638,14 +651,30 @@ static void* kalloc_page_outside(ewokos_addr_t lo, ewokos_addr_t hi) {
  * DMA allocation / pinned) via page_move(), then claim the freed run.
  * Windows holding unmovable pages (page tables, shm runs, kernel
  * structures, DMA-owned storage) are skipped. Caller must hold the kernel
- * lock. On SMP the window scan and every page_move run inside an RCU
- * expedited rendezvous: all other cores are parked with their TLBs dropped
- * and cannot allocate, so the move is quiescent system-wide. Returns the
- * run base VA or NULL.
+ * lock. On SMP every scan quantum runs inside an RCU expedited rendezvous:
+ * all other cores are parked with their TLBs dropped and cannot allocate,
+ * so each page_move is quiescent system-wide.
+ *
+ * The scan is restartable: 'cursor' remembers the window being examined and
+ * 'work_left' bounds ONE quantum's total work in abstract units - every page
+ * actually examined by validation costs 1 unit (most windows fail on their
+ * first unmovable page, so charging a flat npages per window would starve
+ * the scan) and every page_move attempt costs COMPACT_MOVE_WORK units,
+ * failed destination draws included (they walk the free list). Both matter:
+ * under a nearly-full arena a moves-only budget would let one quantum run
+ * the whole O(range x npages) scan (measured: a 251ms BKL hold). A quantum
+ * that spends its budget returns 0 with the cursor on the current window;
+ * the next quantum revalidates it (pages already moved read as free) and
+ * continues. Between quanta the caller drops the rendezvous AND the kernel
+ * lock, so a large evacuation no longer stalls every other core for its
+ * whole duration.
+ * Returns 1 with *out set when a run was claimed, 0 when the budget ran
+ * out (resume at cursor), -1 when the range is exhausted.
  */
-static void* kalloc_contig_compact_scan(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi) {
+static int kalloc_contig_compact_scan(uint32_t npages, ewokos_addr_t phy_lo,
+        ewokos_addr_t phy_hi, uint32_t* cursor, uint32_t* work_left, void** out) {
     if(npages == 0 || _page_busy == NULL || _pages_ref.refs == NULL)
-        return NULL;
+        return -1;
     ewokos_addr_t base = _pages_ref.phy_base;
     ewokos_addr_t top = base + (ewokos_addr_t)_page_busy_max * PAGE_SIZE;
     /* The bitmap can span more than the direct-mapped allocable RAM; a run
@@ -660,15 +689,24 @@ static void* kalloc_contig_compact_scan(uint32_t npages, ewokos_addr_t phy_lo, e
     if(phy_lo > base)
         base = phy_lo;
     if(top <= base)
-        return NULL;
+        return -1;
     uint32_t start_idx = (uint32_t)((base - _pages_ref.phy_base) / PAGE_SIZE);
     uint32_t limit_idx = (uint32_t)((top - _pages_ref.phy_base) / PAGE_SIZE);
     if(limit_idx < start_idx || limit_idx - start_idx < npages)
-        return NULL;
+        return -1;
+    if(*cursor < start_idx)
+        *cursor = start_idx;
 
-    for(uint32_t start = start_idx; start + npages <= limit_idx; start++) {
+    for(uint32_t start = *cursor; start + npages <= limit_idx; start++) {
+        *cursor = start;
         int ok = 1;
         for(uint32_t j = 0; j < npages; j++) {
+            /* Charge every page actually examined. The wrapper's budget
+             * (COMPACT_SCAN_WORK + npages) lets a fresh quantum always
+             * validate at least one whole window, so the cursor advances. */
+            if(*work_left == 0)
+                return 0;
+            (*work_left)--;
             uint32_t i = start + j;
             if(!busy_test(i))
                 continue;
@@ -690,6 +728,13 @@ static void* kalloc_contig_compact_scan(uint32_t npages, ewokos_addr_t phy_lo, e
             uint32_t i = start + j;
             if(!busy_test(i))
                 continue;
+            /* Budget check BEFORE drawing a destination page: a quantum
+             * boundary must never strand an owned-but-unmoved page. Charge
+             * the attempt up front - a failed draw still walked the free
+             * list, and that cost must count against the quantum. */
+            if(*work_left < COMPACT_MOVE_WORK)
+                return 0;
+            *work_left -= COMPACT_MOVE_WORK;
             ewokos_addr_t pa = _pages_ref.phy_base + (ewokos_addr_t)i * PAGE_SIZE;
             void* pb = kalloc_page_outside(win_lo, win_hi);
             if(pb == NULL) {
@@ -705,13 +750,16 @@ static void* kalloc_contig_compact_scan(uint32_t npages, ewokos_addr_t phy_lo, e
         if(fail)
             continue;
         void* p = kalloc_contig(npages, phy_lo, phy_hi);
-        if(p != NULL)
-            return p;
+        if(p != NULL) {
+            *out = p;
+            return 1;
+        }
     }
-    return NULL;
+    return -1;
 }
 
-void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi) {
+void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo,
+        ewokos_addr_t phy_hi, int may_yield) {
     void* p = kalloc_contig(npages, phy_lo, phy_hi);
     if(p != NULL)
         return p;
@@ -721,17 +769,47 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t
      * all other cores at safe points with their TLBs dropped; on timeout it
      * fails and compaction degrades to the old "no free run" answer.
      */
-    bool parked = false;
-    if(get_cpu_cores() > 1) {
+    if(!may_yield || get_cpu_cores() <= 1) {
+        /* may_yield == 0: the caller holds a secondary spinlock across this
+         * call (shm_phys_alloc under _shm_spin). Dropping the BKL between
+         * quanta would invert the lock order - another core could take the
+         * BKL and spin on that secondary lock while this core needs the BKL
+         * to finish and release it: deadlock. Run one unbounded pass, the
+         * pre-chunking behavior. UP: no other core to park and the BKL is a
+         * no-op, same single pass. */
+        uint32_t cursor = 0;
+        uint32_t work_left = UINT32_MAX;
+        void* out = NULL;
+        if(kalloc_contig_compact_scan(npages, phy_lo, phy_hi,
+                    &cursor, &work_left, &out) == 1)
+            return out;
+        return NULL;
+    }
+    uint32_t cursor = 0;
+    for(uint32_t q = 0; q < COMPACT_MAX_QUANTA; q++) {
         if(!rcu_expedite_begin())
             return NULL;
-        parked = true;
-    }
-    p = kalloc_contig_compact_scan(npages, phy_lo, phy_hi);
-    if(parked) {
-        if(p != NULL)
-            printf("kalloc: contig run won by compaction (RCU rendezvous)\n");
+        uint32_t work_left = COMPACT_SCAN_WORK + npages;
+        void* out = NULL;
+        int r = kalloc_contig_compact_scan(npages, phy_lo, phy_hi,
+                &cursor, &work_left, &out);
         rcu_expedite_end();
+        if(r == 1) {
+            printf("kalloc: contig run won by compaction (RCU rendezvous)\n");
+            return out;
+        }
+        if(r < 0)
+            return NULL;
+        /* Budget spent mid-scan: let the parked cores resume and the BKL
+         * spinners (and this core's pending IRQs, on the next hold) run
+         * before opening the next quantum. The allocator free list has its
+         * own IRQ-save lock, and the scan revalidates every window under a
+         * fresh rendezvous, so nothing is assumed stable across the gap.
+         * The hold-site tag rides along for SYS_KLOCK_STATS attribution. */
+        uint32_t site = kernel_lock_site_get();
+        kernel_unlock();
+        kernel_lock();
+        kernel_lock_site(site);
     }
-    return p;
+    return NULL;
 }

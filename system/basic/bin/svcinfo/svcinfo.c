@@ -219,6 +219,8 @@ static const char* svc_name(int32_t code) {
         return "platform_ctl";
     case SYS_MEM_UNMAP:
         return "mem_unmap";
+    case SYS_KLOCK_STATS:
+        return "klock_stats";
     }
     return "unknown";
 }

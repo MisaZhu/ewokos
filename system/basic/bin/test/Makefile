@@ -10,13 +10,15 @@ CFLAGS += -I $(BUILD_DIR)/include
 TEST_OBJS = $(ARCH)/test.o
 DMATEST_OBJS = $(ARCH)/dmatest.o
 SHMCTEST_OBJS = $(ARCH)/shmctest.o
+KLOCKSTAT_OBJS = $(ARCH)/klockstat.o
 
 TEST = $(TARGET_DIR)/bin/test
 DMATEST = $(TARGET_DIR)/bin/dmatest
 SHMCTEST = $(TARGET_DIR)/bin/shmctest
+KLOCKSTAT = $(TARGET_DIR)/bin/klockstat
 
 .DEFAULT_GOAL := all
-all: $(TEST) $(DMATEST) $(SHMCTEST)
+all: $(TEST) $(DMATEST) $(SHMCTEST) $(KLOCKSTAT)
 
 $(TEST): $(TEST_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a
@@ -30,5 +32,9 @@ $(SHMCTEST): $(SHMCTEST_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a
 		$(LD) -Ttext=100 $(SHMCTEST_OBJS) -o $(SHMCTEST) $(LDFLAGS) $(EWOK_LIBC)
 
+$(KLOCKSTAT): $(KLOCKSTAT_OBJS) \
+		$(BUILD_DIR)/lib/libewoksys.a
+		$(LD) -Ttext=100 $(KLOCKSTAT_OBJS) -o $(KLOCKSTAT) $(LDFLAGS) $(EWOK_LIBC)
+
 clean:
-	rm -f $(TEST_OBJS) $(DMATEST_OBJS) $(SHMCTEST_OBJS)
+	rm -f $(TEST_OBJS) $(DMATEST_OBJS) $(SHMCTEST_OBJS) $(KLOCKSTAT_OBJS)

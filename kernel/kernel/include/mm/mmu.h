@@ -269,11 +269,13 @@ int32_t page_move(ewokos_addr_t phy_from, ewokos_addr_t phy_to);
  * size is rounded up to PAGE_SIZE, phy_base up to a page boundary, and the
  * returned physical address is page-aligned. When no free run exists, movable
  * user pages inside the range are compacted via page_move (same contract as
- * dma_alloc: caller holds the kernel lock with pages quiescent). Returns the
+ * dma_alloc: caller holds the kernel lock with pages quiescent). may_yield
+ * forwards to kalloc_contig_compact: pass 0 when a secondary spinlock is held
+ * across the call (the compaction must not drop the BKL then). Returns the
  * physical base of the run, or 0 on failure. Release with kfree_contig().
  */
 ewokos_addr_t mm_alloc_contig(uint32_t size, ewokos_addr_t phy_base,
-	ewokos_addr_t phy_size);
+	ewokos_addr_t phy_size, int may_yield);
 
 /* Rewrite the memory attribute of the kernel direct-map alias P2V(paddr) of
  * one physical page (address/permissions preserved). Arch hook: aarch64

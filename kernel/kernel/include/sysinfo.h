@@ -151,6 +151,26 @@ typedef struct {
 	ewokos_addr_t kernel_ram;
 } sys_state_t;
 
+/*
+ * BKL (kernel_lock) observability, filled by SYS_KLOCK_STATS. Every counter
+ * is updated while the lock is held, so a snapshot taken under the lock is
+ * consistent without atomics. Histogram buckets are log2-usec: bucket 0 is
+ * <1us, bucket b (1..14) covers [2^(b-1), 2^b) us, bucket 15 is >=16384us.
+ * "contended" counts acquisitions whose measured wait was >=1us - a
+ * timer-granularity approximation, diagnostic only.
+ */
+#define KLOCK_HIST_BUCKETS 16
+typedef struct {
+        uint64_t acquires;
+        uint64_t contended;
+        uint64_t wait_usec;
+        uint64_t hold_usec;
+        uint64_t hold_max_usec;
+        /* Syscall number of the longest hold (SYS_CALL_NUM = IRQ/other). */
+        uint64_t hold_max_site;
+        uint32_t hist[KLOCK_HIST_BUCKETS];
+} klock_stats_t;
+
 typedef struct {
 	uint32_t uuid;
 	int32_t  father_pid;

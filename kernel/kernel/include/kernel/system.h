@@ -58,16 +58,25 @@ extern int arch_cache_op(const void* start, uint32_t size, uint32_t op);
 
 #ifdef KERNEL_SMP
 #include <kernel/smp/ipi.h>
+#include <sysinfo.h>
 
 extern void kernel_lock_init(void);
 extern int32_t kernel_lock_check(void);
 extern void kernel_lock(void);
 extern void kernel_unlock(void);
+/* Hold-site tagging for SYS_KLOCK_STATS attribution (see system.c). */
+extern void kernel_lock_site(uint32_t site);
+extern uint32_t kernel_lock_site_get(void);
+/* Snapshot (and optionally reset) the BKL hold/wait counters. The caller
+ * must hold kernel_lock so the copy is consistent. */
+extern void kernel_lock_stats(klock_stats_t* out, int reset);
 #else
 #define kernel_lock_init()
 #define kernel_lock_check() 0
 #define kernel_lock()
 #define kernel_unlock()
+#define kernel_lock_site(site) do { (void)(site); } while(0)
+#define kernel_lock_site_get() 0u
 #endif
 
 extern void halt(void);

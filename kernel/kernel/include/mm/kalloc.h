@@ -46,8 +46,16 @@ void kalloc_busy_init(uint32_t max_pages);
  * the kernel direct-map VA of the base or NULL. */
 void *kalloc_contig(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi);
 /* kalloc_contig with a page_move compaction fallback; same return contract.
- * Caller holds the kernel lock with pages quiescent. */
-void *kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi);
+ * Caller holds the kernel lock on entry and exit. On SMP with may_yield != 0
+ * the compaction scan runs in bounded rendezvous quanta and briefly drops
+ * both the rendezvous and the kernel lock between them, so other cores'
+ * syscalls and IRQs are not stalled for the whole evacuation; no allocator
+ * or mapping state is assumed stable across a quantum gap. Pass may_yield
+ * == 0 when a secondary spinlock is held across the call (e.g. _shm_spin):
+ * dropping the BKL there would invert the lock order and deadlock, so the
+ * scan runs as one unbounded pass instead. */
+void *kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo, ewokos_addr_t phy_hi,
+        int may_yield);
 /* Return a kalloc_contig run to the page allocator. */
 void kfree_contig(void *base, uint32_t npages);
 

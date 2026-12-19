@@ -203,8 +203,9 @@ ewokos_addr_t dma_alloc(int32_t pid, uint32_t size) {
         return 0;
 
     /* Draw a physically-contiguous run from general RAM inside the DMA
-     * range, compacting via page_move when no free run exists. */
-    ewokos_addr_t paddr = mm_alloc_contig(size, _dma.phy_base, _dma.size);
+     * range, compacting via page_move when no free run exists. Only the
+     * kernel lock is held here, so the compaction may yield between quanta. */
+    ewokos_addr_t paddr = mm_alloc_contig(size, _dma.phy_base, _dma.size, 1);
     if(paddr == 0) {
         kfree(n);
         return 0;

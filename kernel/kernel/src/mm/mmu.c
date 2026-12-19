@@ -255,9 +255,11 @@ int32_t page_move(ewokos_addr_t phy_from, ewokos_addr_t phy_to) {
  * dma_alloc uses). phy_size == 0 leaves the upper end open. All page-aligned:
  * size rounds up, phy_base rounds up, the grant is a whole-page run. Returns
  * the physical base, or 0. Caller holds the kernel lock, pages quiescent.
+ * may_yield == 0 forbids the compaction's quantum yields (caller holds a
+ * secondary spinlock across this call; see kalloc_contig_compact).
  */
 ewokos_addr_t mm_alloc_contig(uint32_t size, ewokos_addr_t phy_base,
-        ewokos_addr_t phy_size) {
+        ewokos_addr_t phy_size, int may_yield) {
     size = ALIGN_UP(size, PAGE_SIZE);
     if(size == 0)
         return 0;
@@ -268,7 +270,7 @@ ewokos_addr_t mm_alloc_contig(uint32_t size, ewokos_addr_t phy_base,
         if(phy_hi < phy_base) /* wrap-around */
             return 0;
     }
-    void* base = kalloc_contig_compact(size / PAGE_SIZE, phy_base, phy_hi);
+    void* base = kalloc_contig_compact(size / PAGE_SIZE, phy_base, phy_hi, may_yield);
     if(base == NULL)
         return 0;
     return V2P((ewokos_addr_t)base);

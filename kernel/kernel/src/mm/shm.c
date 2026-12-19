@@ -90,8 +90,11 @@ static ewokos_addr_t shm_phy_size = 0;
 static ewokos_addr_t shm_phys_alloc(uint32_t pages, uint32_t nocache) {
     if(shm_phy_size == 0)
         return 0;
+    /* may_yield == 0: _shm_spin is held across this call, so the compaction
+       must not drop the kernel lock between quanta (BKL <-> _shm_spin order
+       inversion would deadlock against a core spinning here under the BKL). */
     ewokos_addr_t paddr = mm_alloc_contig((ewokos_addr_t)pages * PAGE_SIZE,
-            shm_phy_base, shm_phy_size);
+            shm_phy_base, shm_phy_size, 0);
     if(paddr == 0)
         return 0;
 

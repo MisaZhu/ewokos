@@ -11,6 +11,14 @@ int sys_get_sys_info(sys_info_t* info);
 extern vsyscall_info_t* _vsyscall_info;
 
 /*
+ * BKL (kernel_lock) hold/wait statistics, SMP only (UP returns zeros).
+ * reset=1 zeroes the kernel counters after the snapshot, so a measurement
+ * window is: sys_klock_stats(&s, 1); ...load...; sys_klock_stats(&s, 0).
+ * Returns 0 on success, -1 on rejection (old kernels answer -1 too).
+ */
+int sys_klock_stats(klock_stats_t* stats, int reset);
+
+/*
  * Runtime task ceiling (kernel.conf max_task_num, processes AND threads),
  * queried via sys_get_sys_info once and cached - these bounds sit on hot
  * libc paths. The kernel backs vsyscall proc_info[] for exactly this many
