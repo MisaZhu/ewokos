@@ -453,7 +453,12 @@ void sd_enable_sector_buffer(int enabled) {
     _sd_buffer.enabled = enabled != 0;
 }
 
+/* Platforms with a live device queue must stop it before exec or exit. */
+extern void bsp_sd_quit(void) __attribute__((weak));
+
 int32_t sd_quit(void) {
+    if(bsp_sd_quit)
+        bsp_sd_quit();
     sector_buf_free(_sd_buffer.sector_buf);
     _sd_buffer.sector_buf = NULL;
     _sd_buffer.max_sector_index = 0;
