@@ -16,10 +16,22 @@ int32_t vfs_fd_owner_pid(int32_t pid) {
     return owner;
 }
 
+/* caller must hold _vfs_lock (write). Materialize the slot's fd array on
+ * first use; NULL (unchanged) on OOM so the caller fails the single
+ * operation instead of writing through NULL. */
+file_t* vfs_fds_ensure(proc_fds_t* slot) {
+    if(slot->fds != NULL)
+        return slot->fds;
+    slot->fds = (file_t*)calloc(MAX_OPEN_FILE_PER_PROC, sizeof(file_t));
+    return slot->fds;
+}
+
 /* caller must hold _vfs_lock when dereferencing the returned slot */
 file_t* vfs_get_file(int32_t pid, int32_t fd) {
     if(pid < 0 || (uint32_t)pid >= _max_proc_table_num || fd < 0 || fd >= MAX_OPEN_FILE_PER_PROC)
         return NULL;
+    if(_proc_fds_table[pid].fds == NULL)
+        return NULL; /* no fd array yet: reads like an all-empty slot */
     return &_proc_fds_table[pid].fds[fd];
 }
 
@@ -43,6 +55,8 @@ static int32_t get_free_fd(int32_t pid) {
     if(pid < 0 || pid >= (int32_t)_max_proc_table_num)
         return -1;
     int32_t i;
+    if(_proc_fds_table[pid].fds == NULL)
+        return 3; /* empty slot: first non-stdio fd is free */
     for(i=3; i<MAX_OPEN_FILE_PER_PROC; i++) { //0, 1, 2 reserved for stdio in/out/err
         if(_proc_fds_table[pid].fds[i].node == 0)
             return i;
@@ -64,6 +78,8 @@ int32_t vfsd_open(int32_t pid, vfs_node_t* node, int32_t flags) {
     int32_t fd = get_free_fd(owner);
     if(fd < 0)
         return -1;
+    if(vfs_fds_ensure(&_proc_fds_table[owner]) == NULL)
+        return -1; /* OOM: fail this open, never the system */
 
     _proc_fds_table[owner].fds[fd].node = node;
     _proc_fds_table[owner].fds[fd].flags = flags;

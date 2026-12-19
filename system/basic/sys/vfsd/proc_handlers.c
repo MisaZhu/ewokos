@@ -41,11 +41,23 @@ void do_vfs_proc_clone(int32_t pid, proto_t* in) {
     _proc_fds_table[cpid].uuid = proc_get_uuid(cpid);
     child_dead = (_proc_fds_table[cpid].uuid == 0);
     int32_t i;
-    for(i=0; i<MAX_OPEN_FILE_PER_PROC; i++) {
-        file_t *f = &_proc_fds_table[fpid].fds[i];
+    /* Lazy fd arrays: a parent that never opened anything has NULL fds and
+       nothing to inherit; otherwise materialize the child's array once.
+       On OOM the child inherits no fds (logged) - fork itself already
+       succeeded in the kernel, only this metadata pass degrades. */
+    file_t* pfds = _proc_fds_table[fpid].fds;
+    file_t* cfds = NULL;
+    if(pfds != NULL) {
+        cfds = vfs_fds_ensure(&_proc_fds_table[cpid]);
+        if(cfds == NULL)
+            klog("vfsd: clone %d->%d: fd array alloc failed, child inherits no fds\n",
+                    fpid, cpid);
+    }
+    for(i=0; cfds != NULL && i<MAX_OPEN_FILE_PER_PROC; i++) {
+        file_t *f = &pfds[i];
         vfs_node_t* node = f->node;
         if(node != NULL) {
-            file_t* file = &_proc_fds_table[cpid].fds[i];
+            file_t* file = &cfds[i];
             uint32_t type = FS_BASE_TYPE(f->fsinfo.type);
             bool needs_driver_dup = (type != FS_TYPE_FILE &&
                     type != FS_TYPE_DIR &&

@@ -96,7 +96,16 @@ typedef struct {
     int32_t owner_pid;
     wait_entry_t read_waiter;
     wait_entry_t write_waiter;
-    file_t fds[MAX_OPEN_FILE_PER_PROC];
+    /*
+     * Lazily allocated fd array (MAX_OPEN_FILE_PER_PROC file_t), NULL until
+     * the task installs its first fd. Keeps the pid-indexed slot table small
+     * (~100B/slot instead of ~19KB): at the 4096-task ceiling the table is
+     * ~400KB instead of ~78MB, and only tasks that actually open files pay
+     * the fd-array cost. Allocated by vfs_fds_ensure() on the write paths
+     * (open / fork inheritance), freed in clear_zombie() at slot reap.
+     * NULL reads exactly like an all-empty array: every reader guards it.
+     */
+    file_t* fds;
 } proc_fds_t;
 
 typedef struct {
@@ -290,6 +299,8 @@ extern void vfs_umount_by_pid(int32_t pid);
 
 /* ---- fd.c ---- */
 extern int32_t vfs_fd_owner_pid(int32_t pid);
+/* caller must hold _vfs_lock (write); NULL on OOM */
+extern file_t* vfs_fds_ensure(proc_fds_t* slot);
 extern file_t* vfs_get_file(int32_t pid, int32_t fd);
 extern file_t* vfs_check_fd(int32_t pid, int32_t fd);
 extern int32_t vfsd_open(int32_t pid, vfs_node_t* node, int32_t flags);

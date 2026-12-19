@@ -122,8 +122,9 @@ void clear_zombie(int32_t cpid) {
     int32_t owner_pid = get_tracked_owner_pid(cpid);
 
     int32_t i;
-    for(i=0; i<MAX_OPEN_FILE_PER_PROC; i++) {
-        file_t *f = &_proc_fds_table[cpid].fds[i];
+    file_t* fds = _proc_fds_table[cpid].fds;
+    for(i=0; fds != NULL && i<MAX_OPEN_FILE_PER_PROC; i++) {
+        file_t *f = &fds[i];
         if(f->node != NULL) {
             if(!vfs_valid_node_ptr(f->node)) {
                 vfsd_note_corruption("zombie", cpid, i, f->node);
@@ -172,6 +173,12 @@ void clear_zombie(int32_t cpid) {
      */
     driver_async_forget_pid(cpid);
 
+    /* Return the lazily allocated fd array: the slot goes UNUSED here, and
+       every later occupant re-materializes it on first use. Waiters live in
+       the slot itself (already removed above), so nothing references the
+       array past this point. */
+    free(fds);
+    _proc_fds_table[cpid].fds = NULL;
     _proc_fds_table[cpid].state = UNUSED;
     _proc_fds_table[cpid].uuid = 0;
     _proc_fds_table[cpid].owner_pid = 0;

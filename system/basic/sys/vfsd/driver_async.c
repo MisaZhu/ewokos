@@ -784,6 +784,8 @@ static bool driver_dup_job_still_valid(const driver_dup_job_t* job) {
             break;
         if(_proc_fds_table[job->dup_pid].uuid != job->dup_uuid)
             break;
+        if(_proc_fds_table[job->dup_pid].fds == NULL)
+            break; /* fd array gone (slot reaped): nothing to dup onto */
 
         current = &_proc_fds_table[job->dup_pid].fds[job->dup_fd];
         if(current->node == NULL)
