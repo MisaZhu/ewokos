@@ -34,6 +34,12 @@ void invalidate_icache_all(void) {
 #endif
 }
 
+/* boot.S calls this before runtime init.  Boards with a multiboot2 parser
+ * provide a strong implementation; the generic x86 fallback keeps other
+ * targets linkable when no multiboot2 handover is used. */
+__attribute__((weak)) void x86_multiboot2_setup(void) {
+}
+
 /* Weak no-ops: a board that has not wired up cross-core invalidation keeps
  * the historical local-only behaviour instead of failing to link. */
 __attribute__((weak)) void x86_tlb_shootdown(void) {
