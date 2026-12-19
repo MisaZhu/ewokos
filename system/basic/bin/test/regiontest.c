@@ -248,6 +248,38 @@ static int peer_exit(void) {
     return quiescent();
 }
 
+static int abandon_device(void) {
+    ipc_buffer_t b;
+    ipc_dma_pin_t pin;
+    CHECK(!ipc_buffer_alloc_dma(1, &b));
+    CHECK(!ipc_buffer_pin(b.handle, &pin));
+    CHECK(!ipc_dma_begin(pin));
+    /* Simulate a driver disappearing without acknowledging reset. */
+    return 0;
+}
+
+static int quarantine(ipc_dma_stats_t prior) {
+    /* Only the disposable QEMU image opts into consuming one page until
+     * reboot. Boot-time loaders must already have released their queues. */
+    if(access("/etc/regiontest-quarantine", R_OK) != 0) return 0;
+    CHECK(!prior.quarantined && !prior.quarantined_bytes);
+    int pid = fork();
+    CHECK(pid >= 0);
+    if(!pid) exit(abandon_device());
+    int status = -1;
+    CHECK(waitpid(pid, &status, 0) >= 0 && !WEXITSTATUS(status));
+    ipc_dma_stats_t now;
+    for(int i=0; i<100; i++) {
+        CHECK(!ipc_dma_stats(&now));
+        if(now.quarantined) break;
+        usleep(10000);
+    }
+    CHECK(now.holds == prior.holds + 1 && now.bytes == prior.bytes + page);
+    CHECK(now.quarantined == 1 && now.quarantined_bytes == page);
+    printf("regiontest: DMA quarantine PASS\n");
+    return 0;
+}
+
 static int dma(void) {
     ipc_buffer_t b;
     ipc_dma_pin_t pin;
@@ -259,8 +291,24 @@ static int dma(void) {
     CHECK(ipc_buffer_free(b.handle) == IPC_MSG_BUSY);
     ipc_region_stats_t s;
     CHECK(!ipc_region_stats(&s) && s.pins == 1);
+    ipc_dma_stats_t prior, active, final;
+    CHECK(!ipc_dma_stats(&prior));
+    ipc_dma_pin_t forged = pin;
+    forged.phys++;
+    CHECK(ipc_dma_begin(forged) == IPC_MSG_INVALID);
+    CHECK(!ipc_dma_begin(pin));
+    CHECK(ipc_dma_begin(pin) == IPC_MSG_BUSY);
+    CHECK(ipc_buffer_unpin(pin) == IPC_MSG_BUSY);
+    CHECK(!ipc_dma_stats(&active) && active.holds == prior.holds + 1 &&
+          active.bytes == prior.bytes + b.capacity);
+    CHECK(!ipc_dma_end(pin));
+    CHECK(ipc_dma_end(pin) == IPC_MSG_CLOSED);
+    CHECK(ipc_dma_begin(pin) == IPC_MSG_BUSY);
+    CHECK(!ipc_dma_stats(&final) && final.holds == prior.holds &&
+          final.bytes == prior.bytes && final.quarantined == prior.quarantined);
     CHECK(!ipc_buffer_unpin(pin));
     CHECK(ipc_buffer_unpin(pin) == IPC_MSG_CLOSED);
+    CHECK(!quarantine(prior));
     int slot = -1;
     for(int i=0; i<CNODE_SLOTS; i++) {
         cap_info_t info;
@@ -269,6 +317,7 @@ static int dma(void) {
     }
     CHECK(slot >= 0 && !cap_revoke(slot));
     CHECK(ipc_buffer_pin(b.handle, &pin) == IPC_MSG_DENIED);
+    CHECK(ipc_dma_stats(&final) == IPC_MSG_DENIED);
     CHECK(!ipc_buffer_free(b.handle));
     CHECK(ipc_buffer_alloc_dma(SIZE, &b) == IPC_MSG_DENIED);
     return quiescent();
