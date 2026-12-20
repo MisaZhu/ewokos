@@ -26,13 +26,22 @@ globalThis.nativeStandard=(op,...args)=>{
       nativeLog("NSH_LOOP_PRESS "+label);
       setTimeout(()=>button.props.onPress(),50);
     };
-    if(!stage)press("Run TCP");
-    else if(stage===1 && labels.includes("Hello TCP"))press("Run WebSockets");
-    else if(stage===2 && ["Module: Hello module","Global: Hello global",
-      "Module bytes: 0,127,255","Global bytes: 0,127,255"].every(text=>labels.includes(text))){
+    const cases=[
+      ["Utilities","TmF0aXZlIFNoZWxs","matches original path","Global Buffer: 4e5348","Gzip:"],
+      ["Environment","Process: ewokos / arm64","Data: /tmp/nsh","Module:"],
+      ["Files","Hello from NSH","Renamed: true; removed: true","Expected EINVAL"],
+      ["Processes","run: 0 Native Shell","Hello through stdin","spawn: pid:"],
+      ["Request host exit","Exit request blocked by Gallery policy"],
+      ["TCP","Hello TCP"],
+      ["WebSockets","Module: Hello module","Global: Hello global",
+       "Module bytes: 0,127,255","Global bytes: 0,127,255"]
+    ];
+    if(stage>cases.length)return;
+    if(stage && !cases[stage-1].slice(1).every(text=>labels.includes(text)))return;
+    if(stage===cases.length){
       stage++;
       nativeLog("NSH_LOOPBACK_OK");
-    }
+    }else press("Run "+cases[stage][0]);
   };
 })();
 """
