@@ -7,6 +7,7 @@
 #include <time.h>
 #include <math.h>
 #include <ewoksys/sys.h>
+#include <ewoksys/vdevice.h>
 #include <string.h>
 #include "QuickPanel.h"
 
@@ -156,7 +157,18 @@ class MenuBar: public RootWidget {
     int powerFD, battery, minute;
     bool charging;
     struct Item {int left,right;const char* app;};
-    Item items[12];
+    Item items[12 + X_SPACE_COUNT];
+    int active = 0;
+    int spaceLeft = 0, cell = 0;
+    void selectSpace(int target) {
+        proto_t in, out;
+        PF->format(&in,"i",target);
+        PF->init(&out);
+        if(dev_cntl("/dev/x",X_DCNTL_SPACE,&in,&out)==0)
+            active=proto_read_int(&out);
+        PF->clear(&in);
+        PF->clear(&out);
+    }
     int used;
     void region(int x,int w,const char* app) {
         items[used++]={x,x+w,app};
@@ -217,6 +229,31 @@ protected:
             stroke(g,x-size*.25f,c+size*.46f,x+size*.25f,c+size*.46f,1,white);
             region(x-size,2*size,"/apps/xcores/xcores");
         }
+        if(x>size*8) {
+            x-=size*9/4;
+            int radius=size*2/5;
+            graph_round(g,x-radius-2,c-radius-2,2*radius,2*radius,radius,2,white);
+            stroke(g,x+size*.19f,c+size*.19f,x+size*.49f,c+size*.49f,size*.13f,white);
+            region(x-size,2*size,"/apps/xapps/xapps --search");
+        }
+        cell=0;
+        if(x>size*15) {
+            cell=size*7/4;
+            spaceLeft=(r.w-cell*X_SPACE_COUNT)/2;
+            if(spaceLeft+cell*X_SPACE_COUNT>x-size*2)
+                spaceLeft=x-size*2-cell*X_SPACE_COUNT;
+            x=spaceLeft;
+            graph_fill_round(g,x,c-size*3/4,cell*X_SPACE_COUNT,size*3/2,
+                             size*3/4,0x50b9d5ff);
+            for(int i=0;i<X_SPACE_COUNT;i++) {
+                int mid=x+cell*i+cell/2;
+                if(i==active)
+                    graph_fill_round(g,mid-size*2/3,c-size*2/3,size*4/3,
+                                     size*4/3,size*2/3,white);
+                char number[]={(char)('1'+i),0};
+                label(g,font,number,mid,c,size*9/10,i==active?0xff193160:white);
+            }
+        }
         mark(g,size*7/4,c,size);
         region(0,size*3,"/apps/xapps/xapps");
         int left=size*3;
@@ -234,6 +271,12 @@ protected:
     bool onEvent(xevent_t* ev) {
         if(ev->type!=XEVT_MOUSE || ev->state!=MOUSE_STATE_CLICK)return false;
         int x=ev->value.mouse.x;
+        if(x>=spaceLeft && x<spaceLeft+cell*X_SPACE_COUNT) {
+            if(panel.shown())panel.hide();
+            selectSpace((x-spaceLeft)/cell);
+            update();
+            return true;
+        }
         for(int i=0;i<used;i++) {
             if(x<items[i].left || x>=items[i].right)continue;
             const char* app=items[i].app;
@@ -267,8 +310,28 @@ public:
         sys_info_t sys={};
         sys_get_sys_info(&sys);
         if(!strcmp(sys.machine,"virt"))powerFD=-2;
+        selectSpace(-1);
+    }
+    void desktopEvent(int action,int index) {
+        if(action==X_BAR_SEARCH) {
+            if(panel.shown())panel.hide();
+            x_exec("/apps/xapps/xapps --search");
+        }
+        else if(action==X_BAR_SPACE) {
+            active=index;
+            update();
+            refresh();
+        }
     }
     ~MenuBar(){if(powerFD>=0)::close(powerFD);}
+};
+
+class StatusWin : public WidgetWin {
+    void onEvent(xevent_t* e) override {
+        if(e->type==XEVT_IM)
+            static_cast<MenuBar*>(root)->desktopEvent(e->value.im.value,e->value.im.key_code);
+        else WidgetWin::onEvent(e);
+    }
 };
 
 int main() {
@@ -279,7 +342,8 @@ int main() {
     int barH=X::hidpiSize(20);
     if(barH<24 && height>=480)barH=24;
     const int style=XWIN_STYLE_NO_FOCUS|XWIN_STYLE_SPRITE;
-    WidgetWin bar,tiles[2];
+    StatusWin bar;
+    WidgetWin tiles[2];
     bar.setRoot(new MenuBar());
     bar.open(&x,0,0,0,width,barH,"statusbar",style|XWIN_STYLE_SYSBOTTOM);
     bar.setTimer(1);

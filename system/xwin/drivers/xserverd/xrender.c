@@ -866,7 +866,7 @@ void refresh_shadows_above(x_t* x, xwin_t* below, const grect_t* region) {
     x_display_t* display = &x->displays[below->xinfo->display_index];
     xwin_t* w = below->next;
     while(w != NULL) {
-        if(w->ready && w->xinfo != NULL && w->xinfo->visible &&
+        if(w->ready && w->xinfo != NULL && !w->off_space && w->xinfo->visible &&
                 w->xinfo->display_index == below->xinfo->display_index &&
                 w->frame_g != NULL) {
             bool overlaps = false;

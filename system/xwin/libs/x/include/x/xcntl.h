@@ -61,7 +61,8 @@ enum {
 	  the pointer is elsewhere (the NX11 XQueryPointer poll, classic xeyes)
 	  asks for it here instead.  An old server returns an empty proto, so
 	  the marker lets the client fall back instead of reading (0,0).*/
-	X_DCNTL_GET_POINTER
+	X_DCNTL_GET_POINTER,
+	X_DCNTL_SPACE /* input -1 queries, 0..3 switches, output active index */
 };
 
 enum {
@@ -69,6 +70,10 @@ enum {
 	XWIN_STATE_MAX,
 	XWIN_STATE_MIN
 };
+
+#define X_SPACE_COUNT 4
+#define X_BAR_SEARCH (X_SHORTCUT_BASE + 256)
+#define X_BAR_SPACE (X_SHORTCUT_BASE + 257)
 
 #define X_UPDATE_REBUILD 0x1
 #define X_UPDATE_REFRESH 0x2
