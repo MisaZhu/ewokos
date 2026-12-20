@@ -68,7 +68,7 @@ def interact(proc, log, record):
         text = log.read_text(errors="replace")
         if prefix not in text:
             return None
-        line = text.split(prefix, 1)[1].splitlines()[0]
+        line = text.rsplit(prefix, 1)[1].splitlines()[0]
         return json.loads(line)
 
     action = marker("NSH_ACTION ")
@@ -76,7 +76,19 @@ def interact(proc, log, record):
     if not action or "x" not in action:
         record["error"] = "no visible action target"
         return
+    if record["name"] == "WebView":
+        end = time.monotonic()+6
+        while "NSH_WEB_FRAME " not in log.read_text(errors="replace"):
+            if time.monotonic() >= end:
+                record["error"] = "no browser frame"
+                return
+            time.sleep(.15)
     click(proc, 740+action["x"], 367+action["y"])
+    if action.get("hold"):
+        for down in (True,False):
+            qmp(proc, "input-send-event", events=[
+                {"type":"key", "data":{"down":down,"key":{"type":"qcode","data":action["hold"]}}}])
+            time.sleep(.35)
     if action["keys"]:
         codes = {" ": "spc", "\n": "ret"}
         events = [{"type":"key", "data":{"down":down,"key":{"type":"qcode","data":codes.get(key,key)}}}

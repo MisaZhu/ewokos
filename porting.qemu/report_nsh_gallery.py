@@ -115,6 +115,8 @@ def render(directory):
             card += "<p>缺少截图</p>"
         if action:
             command = action.get("target", "")
+            if action.get("hold"):
+                command += " → 按住 " + action["hold"]
             if action.get("keys"):
                 command += " → " + repr(action["keys"])
             card += f'<p>操作　{escape(command)}<br>预期　{escape(action.get("expected", ""))}<br>观察　{escape(str(observed or "未观察到预期变化"))}</p>'
