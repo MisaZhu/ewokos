@@ -156,7 +156,7 @@ static void input(xwin_t *win, xevent_t *ev) {
     else if (changed){desktop_refresh();xwin_repaint(win);}
 }
 
-static void gallery_loop(void *data) {
+static void app_loop(void *data) {
     xwin_t *win = data;
     nsh_desktop_event(0,0);
     int changed = nsh_tick();
@@ -251,7 +251,7 @@ static int run_window(int argc, char **argv) {
     if (smoke)
         x.on_loop = smoke_loop;
     else
-        x.on_loop = gallery_loop;
+        x.on_loop = app_loop;
     if (xwin_set_visible(win, true) < 0 || x_run(&x, win) < 0)
         fprintf(stderr, "nsh: xserverd unavailable\n");
     else if (!nsh_failed() && (!smoke || passed))
@@ -273,11 +273,11 @@ done:
  * while Sucrase walks their syntax trees. Keep the VM and all callbacks
  * on one AAPCS64-aligned stack for their entire lifetime. Preserve the
  * caller's SP in a callee-saved register and restore it before freeing. */
-extern int gallery_stack_call(int argc, char **argv, void *end,
+extern int nsh_stack_call(int argc, char **argv, void *end,
                               int (*entry)(int, char **));
 __asm__(".text\n"
         ".p2align 2\n"
-        "gallery_stack_call:\n"
+        "nsh_stack_call:\n"
         "stp x19, x30, [sp, #-16]!\n"
         "mov x19, sp\n"
         "mov sp, x2\n"
@@ -290,16 +290,14 @@ int main(int argc, char **argv) {
     gallery_test = argc > 1 && !strcmp(argv[1], "--gallery-test");
     gallery = gallery_test || (argc > 1 &&
         (!strcmp(argv[1], "--gallery") || !strcmp(argv[1], gallery_entry)));
-    if (!gallery)
-        return run_window(argc, argv);
-    const size_t size = 4 * 1024 * 1024;
+    const size_t size = gallery ? NSH_GALLERY_STACK : NSH_APP_STACK;
     unsigned char *stack = malloc(size + 15);
     if (!stack) {
-        fprintf(stderr, "nsh: cannot allocate Gallery stack\n");
+        fprintf(stderr, "nsh: cannot allocate application stack\n");
         return 1;
     }
     void *end = (void *)((uintptr_t)(stack + size + 15) & ~(uintptr_t)15);
-    int status = gallery_stack_call(argc, argv, end, run_window);
+    int status = nsh_stack_call(argc, argv, end, run_window);
     free(stack);
     return status;
 }

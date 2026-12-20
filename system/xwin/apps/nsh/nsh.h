@@ -1,6 +1,10 @@
 #ifndef NSH_EWOKOS_H
 #define NSH_EWOKOS_H
 #include <graph/graph.h>
+
+/* Reserve half of the aligned stack for native callbacks and libraries. */
+#define NSH_GALLERY_STACK (4u * 1024 * 1024)
+#define NSH_APP_STACK (1024u * 1024)
 int nsh_pcm_send(const uint8_t *, int);
 void nsh_sound_pump(void);
 void nsh_sound_close(void);
