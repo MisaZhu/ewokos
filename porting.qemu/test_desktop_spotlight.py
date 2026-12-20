@@ -78,7 +78,7 @@ if __name__ == "__main__":
         (data / "document.md").write_text("line of text\n" * 61000 + "ENDMARKER\n")
         private = data / "unreadable.txt"
         private.write_text("FluxKey not accessible")
-        private.chmod(0)
+        private.chmod(0o400)  # mke2fs needs host read access. Guest misa is not the owner.
         for word in ("first", "other"):
             (data / word).write_text("FluxKey "+word)
         (data / "live").write_text("""cp /data/first /data/watch/alpha.txt
