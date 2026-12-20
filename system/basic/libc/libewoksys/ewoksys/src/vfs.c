@@ -1534,8 +1534,13 @@ int vfs_write(int fd, fsinfo_t* info, const void* buf, uint32_t size) {
              * with FS_STATE_CHANGED, so vfs_close pushes the final state and
              * every intermediate update during e.g. a large file copy is just
              * one wasted IPC round-trip per write.
+             *
+             * Inherited stdout/stderr may be reclaimed by process teardown
+             * without a userspace vfs_close. Publish redirected file metadata
+             * now so readers see even short writes after the child exits.
              */
-            bool push = (file == NULL) ||
+            bool push = fd == STDOUT_FILENO || fd == STDERR_FILENO ||
+                    (file == NULL) ||
                     (file->info.data != info->data) ||
                     (((uint64_t)offset >> 18) != ((uint64_t)file->info.stat.size >> 18));
             vfs_update_file(info);
