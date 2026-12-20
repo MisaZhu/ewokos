@@ -209,6 +209,9 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     colorScheme:scheme,setColorScheme:v=>scheme.set(v==="dark"?"dark":"light"),
     Storage,keymap,Sound:{available:async()=>false},fpsEnabled:fps,setFpsEnabled:fps.set,
     appInfo:()=>({name:"Gallery",version:"1.0.0"}),openUrl};
+  for(const type of ["Video","WebView","Shader","ScreenEffect","ShaderEffect","ShaderTransition"]){
+    nsh[type]=()=>{throw Error(type+" has no EwokOS backend")};
+  }
   const env={NSH_GALLERY_DEMO:globalThis.galleryDemo,NSH_GALLERY_SECTION:globalThis.gallerySection};
   return {nsh,process:{env},"nsh/desktop":{Window,isAvailable:false,titleBar:()=>({height:0}),currentWindow:()=>null,displays:()=>[{size:viewport}],windowState:()=>({focused:true})},"nsh/mobile":{BackHandler,InputAccessoryView:()=>null,isAvailable:false,AppSettings:{available:async()=>false}},
     "nsh/updater":{checkForUpdate:async()=>null,promptForUpdate:async()=>null},"nsh/storage":Storage};

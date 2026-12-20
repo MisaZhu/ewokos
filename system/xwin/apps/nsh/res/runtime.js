@@ -105,14 +105,22 @@
   function signal(initial) {
     const slot = cursor++;
     if (!slots[slot]) {
-      const id = nativeSignal();
-      let value = initial;
+      const id = nativeSignal(), owner=current, created=frame;
+      let value = initial, initialized=false;
       const readers=new Set();
       const read = () => {
         if(listener){listener.deps.add(readers); readers.add(listener);}
         return value;
       };
       read.set = next => {
+        // NSH component bodies normally initialize once. Our renderer replays
+        // them to reconstruct JSX. Preserve a constructor's own initial writes
+        // across that replay (e.g. the first page in a virtualized table).
+        // Effects, child callbacks, timers and user events still update it.
+        if (current && current===owner && !listener) {
+          if (frame===created) initialized=true;
+          else if (initialized) return;
+        }
         if (!Object.is(next, value)) {
           value = next;
           nativeTouch(id);
@@ -177,8 +185,8 @@
       const prior=slots, pos=cursor, owner=current;
       slots=[];cursor=0;current=null;
       try {
-        new Function("require","exports","__nshJSX","Each","Fragment","If",compileTSX(source))(
-          local,exports,h,Each,Fragment,If);
+        new Function("require","exports","__nshJSX","Each","Fragment","If","__nshMeta",compileTSX(source))(
+          local,exports,h,Each,Fragment,If,{url:"file:///apps/nsh/res/"+name});
       } finally { slots=prior;cursor=pos;current=owner; }
       return exports;
     } catch (error) {
