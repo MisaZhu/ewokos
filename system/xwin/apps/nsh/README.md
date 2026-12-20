@@ -186,9 +186,10 @@ creation order must remain stable within each component.
   handlers in the app's QuickJS context. Only use trusted inline content.
   Site navigation uses a text cache of two pages. There is no general
   browser engine, network browsing or script isolation.
-* **Video** decodes a bundled Motion JPEG conversion of the muted MDN
-  flower clip at 320 × 180 and 10 fps. See [media details](res/MEDIA.md)
-  for provenance and limits. The port has no general MP4 or audio decoder.
+* **Video** uses the projects submodule's FFmpeg port to play local H.264
+  and AAC, including the original MDN MP4. Initialize the submodule with
+  `git submodule update --init projects` before building. See
+  [media details](res/MEDIA.md) for scope, provenance and guest tests.
 * **Standard APIs** provides a subset of Buffer, paths, file URLs,
   process events, SHA-256, gzip and file operations under `/tmp/nsh`.
   The guest data directory is volatile. Session UUIDs use the guest's
