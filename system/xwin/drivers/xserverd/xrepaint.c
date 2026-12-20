@@ -5,6 +5,7 @@
 #include "xrepaint.h"
 #include "xrender.h"
 #include "xwin.h"
+#include "xmotion.h"
 
 #define X_REPAINT_DIRTY_MAX 16
 
@@ -322,6 +323,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
         }
     }
     display->wait_ready = 0;
+    x_motion_tick(x, display_index);
     x_prepare_repaint(x, display_index);
 
     /*the frame must reach the panel whole, so hold the ENTIRE step back while
@@ -399,6 +401,12 @@ void x_repaint(x_t* x, uint32_t display_index) {
         }
     }
 
+    grect_t motion_damage;
+    if(x_motion_erase(x, display_index, &motion_damage)) {
+        x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &motion_damage);
+        do_flush = true;
+    }
+
     /*erase the last drag outline by putting the saved scene band back; a
       full repaint rewrites that area anyway, so there the stale band is
       just dropped. Either way the outline is off the screen after this.*/
@@ -433,7 +441,10 @@ void x_repaint(x_t* x, uint32_t display_index) {
 
     xwin_t* win = x->win_head;
     while(win != NULL) {
-        if(win->ready && 
+        if(x_motion_owns(win) && win->xinfo->display_index == display_index) {
+            x_update_commit(x, win);
+        }
+        else if(win->ready &&
                 win->xinfo->visible &&
                 win->xinfo->display_index == display_index) {
             if(display->dirty) {
@@ -490,6 +501,11 @@ void x_repaint(x_t* x, uint32_t display_index) {
             }
         }
         win = win->next;
+    }
+
+    if(x_motion_draw(x, display_index, &motion_damage)) {
+        x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &motion_damage);
+        do_flush = true;
     }
 
     /*draw the drag frame as an overlay: save the scene band under the new

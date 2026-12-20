@@ -1,0 +1,9 @@
+#pragma once
+#include "xserver.h"
+
+void x_motion_update(x_t* x, xwin_t* win, grect_t old, grect_t workspace, uint32_t state);
+void x_motion_cancel(x_t* x);
+bool x_motion_owns(xwin_t* win);
+void x_motion_tick(x_t* x, uint32_t display);
+bool x_motion_erase(x_t* x, uint32_t display, grect_t* damage);
+bool x_motion_draw(x_t* x, uint32_t display, grect_t* damage);
