@@ -63,6 +63,7 @@ Object.assign(globalThis,{
 });
 require(res+"/compiler.js");
 require(res+"/api.js");
+require(res+"/media.js");
 delete globalThis.setInterval;
 require(process.env.BASE_JS||res+"/base.js");
 const plot=process.env.PLOT_JS||res+"/plot.js";

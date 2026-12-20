@@ -438,6 +438,7 @@
     const width=Math.max(1, (sizeOf(s.width)>0 ? +s.width : available)-left-right-
       (s.marginStart??s.marginLeft??mx)-(s.marginEnd??s.marginRight??mx));
     const size=Math.round(Math.max(8,Math.min(128,s.fontSize||16)));
+    if(type==="Video" && !s.height) s.height=Math.round(width/(s.aspectRatio||16/9));
     const input=type==="Input";
     const identity=input && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
     const previous=input && previousInputs.get(nodes.length);
@@ -540,6 +541,8 @@
         if(s.borderBottomWidth) nativeRect(x,y+height-s.borderBottomWidth,width,s.borderBottomWidth,0,color(s.borderBottomColor,border));
         if(s.borderTopWidth) nativeRect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
         if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
+        if(n.type==="Video" && globalThis.nativeVideo && !nativeVideo(n.props.frame,x,y,width,height))
+          n.props.onError?.();
         if(n.type==="Plot") globalThis.paintPlot?.(n,color,measure);
         const input=n.type==="Input";
         const ink=color(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);

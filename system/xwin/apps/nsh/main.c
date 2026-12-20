@@ -45,6 +45,11 @@ void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source) {
     }
 }
 
+void nsh_video_blit(graph_t *image, int x, int y, int w, int h) {
+    if (canvas && w > 0 && h > 0)
+        graph_blt_fit(image,0,0,image->w,image->h,canvas,x,y,w,h);
+}
+
 static bool passed;
 static uint32_t frame_hash;
 
