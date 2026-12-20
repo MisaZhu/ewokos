@@ -14,7 +14,7 @@
  * deploy of this file propagates on the next navigation; bump CACHE to
  * drop stale offline copies after incompatible changes.
  */
-var CACHE = 'ewokos-webpages-v2';
+var CACHE = 'ewokos-webpages-v3';
 var SCOPE_PATH = new URL(self.registration.scope).pathname;
 
 self.addEventListener('install', function () {

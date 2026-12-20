@@ -1068,30 +1068,52 @@ static fsinfo_t* sdext_kids(vdevice_t* dev, fsinfo_t* info_dir, uint32_t* num, v
 
 /* Sequential-read window.  One read() is one IPC, and a small one paid a
  * full device round trip, which held bulk reads near 230 MiB/s against a
- * 1448 MiB/s disk.  Fetch a large span once and serve the following small
- * requests from RAM; the device then runs in the streaming regime it is
- * fast in.  Readers run in parallel under the shared fs lock, so the window
- * has its own mutex; lock order is fs lock -> window.  Any write or close
- * drops it.
+ * 1448 MiB/s disk.  Fetch ahead and serve the following small requests from
+ * RAM; the device then runs in the streaming regime it is fast in.  Readers
+ * run in parallel under the shared fs lock, so the window has its own mutex;
+ * lock order is fs lock -> window.
  *
- * The cap is deliberately modest: a miss prefetches the whole window while
- * holding the fs lock, so on a slow backend (SD in single-block PIO after an
- * ADMA failure) a 128MB window stalled every reader for minutes.  8MB bounds
- * the worst-case prefetch to a few seconds even degraded, and requests of
- * 4MB+ already bypass the window as one streaming device read. */
+ * Prefetch is adaptive: only a read continuing exactly at the window's end
+ * grows the span (doubling from 64KB up to RA_CAP); any other miss fetches
+ * just the requested bytes.  A fixed large prefetch on every miss turned a
+ * random 4KB read into a full-window device fetch (~420ms on a Pi5 SD card
+ * vs ~4ms direct), which stalled random-access guests like macemu.  The cap
+ * stays modest because a miss prefetches while holding the fs lock, and
+ * requests of 4MB+ already bypass the window as one streaming device read.
+ *
+ * A write drops the window only when it overlaps the cached range of the
+ * same file; writes to other files or other ranges leave it intact.  Close
+ * and unlink drop it unconditionally (they may commit or remove data). */
 #define RA_CAP (8u * 1024 * 1024)
+#define RA_GROW_MIN (64u * 1024)
 static struct {
     char* buf;
     int32_t ino;
     off_t off;
     uint32_t len;
+    uint32_t grow;
     pthread_mutex_t lock;
-} _ra = { NULL, -1, 0, 0, PTHREAD_MUTEX_INITIALIZER };
+} _ra = { NULL, -1, 0, 0, 0, PTHREAD_MUTEX_INITIALIZER };
 
 static void ra_invalidate(void) {
     pthread_mutex_lock(&_ra.lock);
     _ra.ino = -1;
     _ra.len = 0;
+    _ra.grow = 0;
+    pthread_mutex_unlock(&_ra.lock);
+}
+
+/* Drop the window only if [offset, offset+size) of this inode overlaps the
+ * cached span; other writes cannot stale it. */
+static void ra_invalidate_range(int32_t ino, off_t offset, int size) {
+    pthread_mutex_lock(&_ra.lock);
+    if(_ra.ino == ino && _ra.len > 0 &&
+            offset < _ra.off + (off_t)_ra.len &&
+            (off_t)size > _ra.off - offset) {
+        _ra.ino = -1;
+        _ra.len = 0;
+        _ra.grow = 0;
+    }
     pthread_mutex_unlock(&_ra.lock);
 }
 
@@ -1118,7 +1140,20 @@ static int ra_read(ext3_t* ext3, EXT3_INODE* inode, int32_t ino,
             return ext3_read(ext3, inode, dst, size, offset);
         }
     }
-    uint32_t want = RA_CAP;
+    /* A miss that continues the window is sequential: double the prefetch
+     * span.  Any other miss (cold start, seek, random access) fetches only
+     * what was asked, so a small random read stays one small device read. */
+    uint32_t want;
+    if(_ra.ino == ino && _ra.len > 0 && offset == _ra.off + (off_t)_ra.len) {
+        _ra.grow = _ra.grow ? _ra.grow * 2 : RA_GROW_MIN;
+        if(_ra.grow > RA_CAP)
+            _ra.grow = RA_CAP;
+        want = _ra.grow;
+    }
+    else {
+        _ra.grow = 0;
+        want = (uint32_t)size;
+    }
     if((uint64_t)offset + want > (uint64_t)fsize)
         want = (uint32_t)((uint64_t)fsize - (uint64_t)offset);
     if(want < (uint32_t)size)
@@ -1127,6 +1162,7 @@ static int ra_read(ext3_t* ext3, EXT3_INODE* inode, int32_t ino,
     if(got <= 0) {
         _ra.ino = -1;
         _ra.len = 0;
+        _ra.grow = 0;
         pthread_mutex_unlock(&_ra.lock);
         return got;
     }
@@ -1233,7 +1269,7 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
             chunk = chunk_cap;
 
         fs_wrlock();
-        ra_invalidate();
+        ra_invalidate_range(ino, offset + done, chunk);
         inode_cache_t* entry = inode_cache_get(ext3, info->node, (uint32_t)ino);
         if(entry == NULL) {
             fs_unlock();
@@ -1281,7 +1317,7 @@ static int sdext_write_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
             chunk = chunk_cap;
 
         fs_wrlock();
-        ra_invalidate();
+        ra_invalidate_range(ino, offset + done, chunk);
         inode_cache_t* entry = inode_cache_get(ext3, info->node, (uint32_t)ino);
         if(entry == NULL) {
             fs_unlock();

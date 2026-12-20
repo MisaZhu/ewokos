@@ -7,12 +7,13 @@ window.KUDA_MAP = {
   repo: "MisaZhu/ewokos",
   updated: "2026-12",
 
-  /* top navigation: hash routes #/home, #/screenshots, #/kuda */
+  /* top navigation: hash routes #/screenshots, #/hardware, #/kuda, #/related;
+     the cover (#/home) is reached by clicking the EWOKOS brand, not a tab */
   nav: [
-    { id: "home", label: "Cover" },
     { id: "screenshots", label: "Screenshots" },
     { id: "hardware", label: "Real Hardware" },
-    { id: "kuda", label: "KUDA Platform Map" }
+    { id: "kuda", label: "KUDA Platform Map" },
+    { id: "related", label: "Related Projects" }
   ],
 
   home: {
@@ -20,7 +21,7 @@ window.KUDA_MAP = {
     title: "A microkernel OS, from boot log to GPU compute",
     lines: [
       "Written from scratch: kernel, user-space services, native libc and an X-like desktop.",
-      "Pick an entry — the running system, the boards it runs on, or the CUDA-compatible compute story."
+      "Pick an entry — the running system, the boards it runs on, the CUDA-compatible compute story, or the projects around it."
     ],
     entries: [
       {
@@ -43,10 +44,18 @@ window.KUDA_MAP = {
         view: "hardware",
         kicker: "ENTRY 03 · ON THE BOARDS",
         name: "Real Hardware Gallery",
-        desc: "Photos from the devices themselves: handhelds, a robot and bar-type DSI panels booting and running the same desktop — no emulator in sight.",
+        desc: "Photos from the devices themselves: handhelds, a robot, bar-type DSI panels and Snapdragon 2-in-1 laptops booting and running the same desktop — no emulator in sight.",
         image: "images/hardware/handheld-trio-desktop.jpg",
         pad: true,
-        foot: "6 photos · handhelds / robot / bar panels"
+        foot: "8 photos · handhelds / robot / bar panels / 8gen3 2-in-1s"
+      },
+      {
+        view: "related",
+        kicker: "ENTRY 04 · AROUND EWOKOS",
+        name: "Third-party & Related Projects",
+        desc: "Open-source projects built on or around EwokOS, each in its own repository: framework ports, ready-to-boot images and more — what they are and where to find them.",
+        image: "images/related/ewokos-desktop-ui.png",
+        foot: "3 projects · Qt port / VM images / desktop"
       }
     ]
   },
@@ -72,7 +81,7 @@ window.KUDA_MAP = {
     eyebrow: "EWOKOS · REAL HARDWARE",
     title: "Real hardware, real panels",
     lines: [
-      "Photos from the boards themselves: handhelds, a robot and bar-type DSI panels, all running the same system.",
+      "Photos from the boards themselves: handhelds, a robot, bar-type DSI panels and Snapdragon 8cx Gen 3 2-in-1s, all running the same system.",
       "Click any photo to enlarge."
     ],
     items: [
@@ -81,8 +90,69 @@ window.KUDA_MAP = {
       { image: "images/hardware/handheld-trio-desktop.jpg", tag: "GUI · XSERVERD",       name: "Three handhelds, one desktop", desc: "The same themed compositor, app launcher and widget test on three handheld form factors — the desktop image stays panel- and board-agnostic." },
       { image: "images/hardware/xgo-robot-desktop.jpg",     tag: "ROBOT · XGO.PI",       name: "XGO robot panel",           desc: "The raspix xgo.pi overlay drives the robot's 320×240 front panel: EwokOS menu and dock on wheels, with camera and motion apps in the same rootfs." },
       { image: "images/hardware/raspi5-bar-macemu.jpg",     tag: "RASPI5 · DSI BAR",     name: "Bar panel on Pi 5",         desc: "A bar-type DSI LCD on Raspberry Pi 5: themed desktop and the xconsole process list beside a classic Mac session running in macemu." },
-      { image: "images/hardware/raspix-bar-mac1984.jpg",    tag: "RASPIX · MAC1984",     name: "Mac1984 on the bar panel",  desc: "raspix on a bar-type panel with the xwm_mac1984 theme: xconsole, finder and the xim_vkey soft keyboard; a mini handheld beside it runs the same desktop." }
+      { image: "images/hardware/raspix-bar-mac1984.jpg",    tag: "RASPIX · MAC1984",     name: "Mac1984 on the bar panel",  desc: "raspix on a bar-type panel with the xwm_mac1984 theme: xconsole, finder and the xim_vkey soft keyboard; a mini handheld beside it runs the same desktop." },
+      { image: "images/hardware/robokala-tw220-desktop.jpg", tag: "2-IN-1 · 8GEN3",      name: "Robo & Kala TW220 desktop", desc: "The Robo & Kala TW220 2-in-1 (Snapdragon 8cx Gen 3 / SC8280XP) running the full desktop on its 2560×1600 DSI panel: app launcher, status bar and dock, with Goodix Berlin touch and the TW220 power daemon in the same rootfs." },
+      { image: "images/hardware/matebook-ego-wallpaper.jpg", tag: "2-IN-1 · 8GEN3",      name: "MateBook E Go first light", desc: "Huawei MateBook E Go (gaokun3, SC8280XP): themed wallpaper and dock on the CSOT 2560×1600 panel — shown here on its native portrait 1600×2560 scan-out, so the landscape desktop lands sideways." }
     ]
+  },
+
+  /* third-party & related projects: add an item here to list a new one.
+     pad:true letterboxes a logo-style image instead of cropping it. */
+  related: {
+    eyebrow: "EWOKOS · RELATED PROJECTS",
+    title: "Third-party & related projects",
+    lines: [
+      "Open-source projects built on or around EwokOS, each living in its own repository.",
+      "Click a card to open the project."
+    ],
+    items: [
+      {
+        name: "ewokos.qt",
+        url: "https://github.com/MisaZhu/ewokos.qt",
+        image: "images/related/ewokos-qt.png",
+        pad: true,
+        tag: "FRAMEWORK PORT · QT 5.15",
+        by: "MisaZhu · EwokOS author",
+        desc: "The Qt framework ported to EwokOS: a vendored qtbase 5.15 cross-built as static libraries, plus a native \"ewokos\" QPA platform plugin so Qt Widgets applications run as EwokOS programs.",
+        points: [
+          "QPA plugin: window, backing store, screen, event dispatcher, font database and key map",
+          "ewokos-g++ mkspec and an SDK install of headers, static libraries and the moc / uic / rcc host tools",
+          "demo/ plus an apps/ tree: qterminal, pcmanfm-qt, notepadqq, nomacs, simulide and more"
+        ],
+        foot: "Apache-2.0 · C++ / Qt Widgets"
+      },
+      {
+        name: "ewokos-vm-images",
+        url: "https://github.com/7487/ewokos-vm-images",
+        image: "images/related/ewokos-vm-images.png",
+        tag: "COMMUNITY · VM IMAGES",
+        by: "7487 · community-maintained",
+        desc: "Ready-to-boot EwokOS virtual machine images for QEMU and cloud labs — try the microkernel, the serial shell and the graphical desktop without building anything. Kernel, drivers and apps come from MisaZhu/ewokos.",
+        points: [
+          "ARM64 desktop: kernel + 1 GiB QCOW2 root disk, boots straight to a 1280×720 desktop",
+          "ARM64 console: kernel + 128 MiB QCOW2 root disk, serial login for kernel study and headless CI",
+          "x86-64 PC: 193 MiB VDI whole-disk image, BIOS or UEFI boot",
+          "Launchers for macOS and Ubuntu, GitHub Codespaces / Actions, and cloud entry points (AWS EC2, Alibaba Cloud ECS, Azure VM, OpenStack Glance)"
+        ],
+        foot: "release ZIPs with SHA-256 checksums"
+      },
+      {
+        name: "ewokos-desktop",
+        url: "https://github.com/purefactory/ewokos-desktop",
+        image: "images/related/ewokos-desktop.png",
+        tag: "COMMUNITY · DESKTOP ENVIRONMENT",
+        by: "purefactory · community-maintained",
+        desc: "A native AArch64 desktop environment built around Desk Protocol v1.0: a damage-tracked C compositor (deskd), a multi-stream audio mixer (audiod), a zero-copy X compatibility bridge (xdeskd) and a resident multi-app TSX runtime (/bin/nsh). Overlays onto an existing EwokOS rootfs — no kernel or SDK source changes.",
+        points: [
+          "deskd: damage-tracked surfaces, double-buffered zero-copy swapchains, Subsurface media / 3D engines and /dev/g2d acceleration",
+          "Seven pure-TSX apps share one resident /bin/nsh binary: desktop shell, Finder, Music, Video, Studio 3D and System Settings",
+          "Live system-wide theme hot-reload: window chrome, MenuBar, Dock and every open application update on theme switch",
+          "xdeskd exposes desk surfaces as X shared memory, so unmodified EwokOS X applications run natively on deskd"
+        ],
+        foot: "C11 / Rust / TSX · builds against a read-only EwokOS SDK"
+      }
+    ],
+    note: "Third-party projects are maintained by their own authors in their own repositories; check each project for its license, status and support."
   },
 
   header: {
