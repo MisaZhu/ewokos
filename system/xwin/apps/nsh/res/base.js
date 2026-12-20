@@ -62,7 +62,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     return action(p,()=>!p.checked && p.onChange?.({checked:true}),p.children ?? ring,horizontal);
   }
   function Input(p) {
-    return h("Input",{...p,style:{minHeight:28, ...p.inputStyle,...p.style},
+    return h("Input",{...p,style:[{minHeight:28},p.inputStyle,p.style],
       onChange:value=>{ if (!p.disabled && !p.readOnly) p.onChange?.({value}); }});
   }
   const change = (p,value) => { if (!p.disabled) p.onChange?.({value}); };
@@ -401,7 +401,119 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   }
   TextView.parse=parseMarkdown;
   TextView.plainText=doc=>doc.blocks.map(blockText).join("\n");
-  return {TextView,Avatar,AvatarGroup:row,Link,SplitView,Tree,Command,Carousel,CarouselItem,CarouselContent:group,
+  // Keep unquantized OKLCH coordinates when editing a theme token. Only
+  // convert to sRGB for the screen and the picker event's canonical value.
+  const colors=[];
+  const colorByte=n=>Math.round(clamp(n,0,255));
+  const hexColor=c=>"#"+[c.red,c.green,c.blue,c.alpha*255/100].map(v=>colorByte(v).toString(16).padStart(2,"0")).join("");
+  function fromRgb(red,green,blue,alpha=100) {
+    const high=Math.max(red,green,blue),low=Math.min(red,green,blue),d=high-low;
+    const h=!d?0:high===red?(green-blue)/d:high===green?(blue-red)/d+2:(red-green)/d+4;
+    return {red,green,blue,alpha,hue:(h*60+360)%360,saturation:high?100*d/high:0,
+      brightness:high/2.55,lightness:(high+low)/5.1};
+  }
+  function fromHsb({hue,saturation,brightness,alpha}){
+    const rgb=n=>{
+      const k=(n+hue/60)%6;
+      return brightness*2.55*(1-saturation/100*clamp(Math.min(k,4-k),0,1));
+    };
+    return fromRgb(rgb(5),rgb(3),rgb(1),alpha);
+  }
+  function fromLch({lightness,chroma,hue,alpha}){
+    const a=chroma*Math.cos(hue*Math.PI/180),b=chroma*Math.sin(hue*Math.PI/180);
+    const l=(lightness/100+0.39633778*a+0.21580376*b)**3;
+    const m=(lightness/100-0.10556135*a-0.06385417*b)**3;
+    const s=(lightness/100-0.08948418*a-1.29148555*b)**3;
+    const encode=x=>255*clamp(x<=0.0031308?12.92*x:1.055*x**(1/2.4)-0.055,0,1);
+    return {...fromRgb(encode(4.07674*l-3.30771*m+0.23097*s),encode(-1.26844*l+2.60976*m-0.34132*s),
+      encode(-0.0042*l-0.70342*m+1.70762*s),alpha),lightness,chroma,hue};
+  }
+  function parseColor(value){
+    const hex=/^#?([a-f\d]{6})([a-f\d]{2})?$/i.exec(value);
+    if(hex)return fromRgb(...hex[1].match(/../g).map(s=>parseInt(s,16)),parseInt(hex[2]||"ff",16)/2.55);
+    const css=/^(rgb|oklch)\(\s*([\d.]+)%?[, ]+([\d.]+)[, ]+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)$/i.exec(value);
+    if(css){
+      const [x,y,z,a]=css.slice(2).map(Number);
+      const alpha=css[5]==null?100:a*100;
+      if([x,y,z,alpha].every(Number.isFinite))return css[1].toLowerCase()==="rgb"?fromRgb(x,y,z,alpha):
+        fromLch({lightness:x,chroma:y,hue:z,alpha});
+    }
+  }
+  function formatColor(c,format){
+    const tail=colorByte(c.alpha*255/100)===255?"":" / "+ +(c.alpha/100).toFixed(2);
+    if(format==="rgb")return "rgb("+[c.red,c.green,c.blue].map(colorByte).join(" ")+tail+")";
+    if(format==="oklch"&&c.chroma!=null)return "oklch("+[+c.lightness.toFixed(1)+"%",+c.chroma.toFixed(3),+c.hue.toFixed(1)].join(" ")+tail+")";
+    if(format==="hsb"||format==="hsl"){
+      const l=c.lightness, sl=l>0&&l<100?100*(c.brightness-l)/Math.min(l,100-l):0;
+      const [sat,last]=format==="hsb"?[c.saturation,c.brightness]:[sl,l];
+      return format+"("+ +c.hue.toFixed(1)+" "+ +sat.toFixed(1)+"% "+ +last.toFixed(1)+"%"+tail+")";
+    }
+    return hexColor(c).slice(0,tail?9:7);
+  }
+  function ColorPicker(p){
+    const color=parseColor(p.value)||fromRgb(0,0,0);
+    function pick(c){
+      if(!c||p.disabled)return;
+      const event={value:hexColor(c),formatted:formatColor(c,p.format)};
+      p.onChange?.(event);
+      p.onChangeEnd?.(event);
+    }
+    return scoped(p,colors,{color,pick},{});
+  }
+  const channelMax={red:255,green:255,blue:255,hue:360,chroma:0.4};
+  function channelOf(p){
+    const {color,pick}=colors.at(-1);
+    const max=channelMax[p.channel]??100;
+    const c={...color};
+    if(p.colorSpace==="hsl")c.saturation=c.lightness>0&&c.lightness<100?
+      (c.brightness-c.lightness)*100/Math.min(c.lightness,100-c.lightness):0;
+    const set=n=>{
+      if(!Number.isFinite(n))return;
+      const next={...c,[p.channel]:clamp(n,0,max)};
+      if(p.channel==="alpha")pick(next);
+      else if(p.colorSpace==="oklch")pick(fromLch({...next,chroma:next.chroma??0}));
+      else if(p.colorSpace==="rgb")pick(fromRgb(next.red,next.green,next.blue,next.alpha));
+      else {
+        if(p.colorSpace==="hsl"){
+          const l=next.lightness;
+          next.brightness=l+Math.min(l,100-l)*next.saturation/100;
+          next.saturation=next.brightness?200*(1-l/next.brightness):0;
+        }
+        pick(fromHsb(next));
+      }
+    };
+    return {max,set,value:c[p.channel]??0};
+  }
+  function ColorField(p){
+    const {color,pick}=colors.at(-1), {value,set}=channelOf(p), draft=signal(null);
+    const shown=p.channel?String(+value.toFixed(p.channel==="chroma"?3:1)):formatColor(color,p.format);
+    return Input({...p,value:draft()?.shown===shown?draft().text:shown,onChange:e=>draft.set({shown,text:e.value}),
+      onSubmit:e=>{draft.set(null);if(p.channel)set(+e.value);else pick(parseColor(e.value.trim()));}});
+  }
+  function ColorSlider(p){
+    const {max,set,value}=channelOf(p);
+    return Slider({...p,max,value,step:max<1?0.001:1,onChange:e=>set(e.value)});
+  }
+  function ColorSwatch(p){
+    const {color,pick}=colors.at(-1)||{};
+    const item=parseColor(p.color)||color;
+    return action({...p,style:{width:24,height:24,...p.style,backgroundColor:item?hexColor(item):line}},
+      p.color&&pick?()=>pick(item):undefined,p.children);
+  }
+  function ColorArea(p){
+    const {color,pick}=colors.at(-1);
+    const rows=Array.from({length:7},(_,y)=>view({flex:1,flexDirection:"row"},
+      Array.from({length:10},(_,x)=>view({flex:1,backgroundColor:hexColor(fromHsb({...color,
+        saturation:x*100/9,brightness:100-y*100/6,alpha:100}))}))));
+    rows.push(view({position:"absolute",width:10,height:10,borderRadius:5,backgroundColor:"#ffffff",
+      left:color.saturation+"%",top:(100-color.brightness)+"%",marginLeft:-5,marginTop:-5}));
+    return action(p,e=>pick(fromHsb({...color,saturation:clamp(e.x/e.width*100,0,100),
+      brightness:clamp(100-e.y/e.height*100,0,100)})),rows,{height:160});
+  }
+  // The xserverd host cannot sample pixels outside this window.
+  const ColorEyeDropper=()=>null;
+  return {ColorPicker,ColorField,ColorSlider,ColorSwatch,ColorArea,ColorEyeDropper,
+    TextView,Avatar,AvatarGroup:row,Link,SplitView,Tree,Command,Carousel,CarouselItem,CarouselContent:group,
     CarouselPrevious:p=>carouselButton(p,-1),CarouselNext:p=>carouselButton(p,1),
     CarouselPagination:row,CarouselPaginationItem:p=>carouselButton(p,0),
     ResizablePanelGroup:row,ResizablePanel:wrapper({flex:1}),DataTable,DatePicker,
