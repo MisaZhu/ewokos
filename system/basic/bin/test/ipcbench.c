@@ -9,6 +9,7 @@
 #define SAMPLES 32
 #define REGION_BYTES 32768
 static unsigned char reference[REGION_BYTES];
+static const char* modes[] = {"auto", "legacy", "packet", "region"};
 
 static int run(int fd, size_t size, int registered) {
     unsigned char* p = registered ? io_alloc(size) : malloc(size);
@@ -17,14 +18,14 @@ static int run(int fd, size_t size, int registered) {
     ipc_route_stats_t before[IPC_ROUTE_COUNT], after[IPC_ROUTE_COUNT];
     uint32_t times[SAMPLES];
     const int mode = ipc_router_get_mode();
-    const int region = !registered && size == REGION_BYTES && mode == IPC_MODE_REGION;
+    const int verify = !registered && size == REGION_BYTES;
     uint32_t first = 0;
     ipc_router_stats(before);
     int rc = 0;
     for(unsigned i = 0; i < SAMPLES; i++) {
         uint64_t a, b;
         /* Force a stale or short copy to differ even on repeated reads. */
-        if(region)
+        if(verify)
             for(size_t k = 0; k < size; k++)
                 p[k] = (unsigned char)~reference[k];
         if(lseek(fd, 0, SEEK_SET) < 0 || kernel_tic_nsec(&a) ||
@@ -32,10 +33,8 @@ static int run(int fd, size_t size, int registered) {
             rc = 1;
             break;
         }
-        if(!i && !registered && size == REGION_BYTES && mode == IPC_MODE_LEGACY)
-            memcpy(reference, p, size);
-        if(region && memcmp(reference, p, size)) {
-            printf("ipcbench: FAIL region data mismatch sample=%u\n", i);
+        if(verify && memcmp(reference, p, size)) {
+            printf("ipcbench: FAIL %s data mismatch sample=%u\n", modes[mode], i);
             rc = 1;
             break;
         }
@@ -54,12 +53,12 @@ static int run(int fd, size_t size, int registered) {
         for(unsigned i = 0; i < IPC_ROUTE_COUNT; i++)
             printf(" %u", after[i].calls - before[i].calls);
         printf("\n");
-        if(region) {
+        if(verify) {
             /* Exclude exactly one first sample from the sorted row. */
             unsigned mid = (SAMPLES-1)/2;
             uint32_t hot = times[mid + (first <= times[mid])];
-            printf("ipcbench-region: first_ns=%u warm_n=%u warm_median_ns=%u verified=%u\n",
-                   first, SAMPLES-1, hot, SAMPLES);
+            printf("ipcbench-%s: first_ns=%u warm_n=%u warm_median_ns=%u verified=%u\n",
+                   modes[mode], first, SAMPLES-1, hot, SAMPLES);
         }
     }
     if(registered)
@@ -83,8 +82,16 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
-    static const char* modes[] = {"auto", "legacy", "packet"};
-    int saved = ipc_router_get_mode();
+    /* Read the immutable reference before collecting any mode's counters. */
+    int saved = ipc_router_set_mode(IPC_MODE_LEGACY);
+    int valid = lseek(fd, 0, SEEK_SET) == 0 &&
+                read(fd, reference, sizeof(reference)) == (ssize_t)sizeof(reference);
+    ipc_router_set_mode(saved);
+    if(!valid) {
+        close(fd);
+        printf("ipcbench: FAIL reference read\n");
+        return 1;
+    }
     for(int mode = IPC_MODE_AUTO; mode <= IPC_MODE_PACKET; mode++) {
         ipc_router_set_mode(mode);
         printf("ipcbench: %s\n", modes[mode]);
