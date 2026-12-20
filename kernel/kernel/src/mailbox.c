@@ -72,8 +72,8 @@ static void change_funded(int delta) {
 #define CACHE_LIMIT 8
 typedef struct {
 #if defined(__aarch64__) && defined(KERNEL_SMP)
-    uint64_t idle_until;
-    unsigned idle_tries;
+    bool expect_turn;
+    unsigned poll;
 #endif
     call_t* spare_calls;
     waiter_t* spare_waiters;
@@ -85,23 +85,51 @@ typedef struct {
 static mailbox_cpu_t cpus[CPU_MAX_CORES];
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)
-/* A remote synchronous turn often leaves the local CPU idle just before
- * the peer posts its reply or next request. Defer WFI briefly to avoid
- * parking and immediately un-parking that CPU. Only this CPU accesses
- * its hint, always with IRQs masked. No locks or user pointers survive. */
+/* Only the owner writes expect_turn, with IRQs masked. Publication and
+ * withdrawal of the poll window serialize with inbox posting via proc_lock.
+ * No proc_lock or kernel_lock is held while waiting. */
+enum { POLL_OFF, POLL_ARMED, POLL_POSTED };
+
 static inline void expect_remote_turn(void) {
-    mailbox_cpu_t* cpu = &cpus[get_core_id()];
-    cpu->idle_until = mailbox_clock() + mailbox_budget_hz() / 100000; /* 10 us */
-    cpu->idle_tries = 64; /* cap the retry count even with a stalled counter */
+    cpus[get_core_id()].expect_turn = true;
 }
 
-bool mailbox_idle_defer(void) {
-    mailbox_cpu_t* cpu = &cpus[get_core_id()];
-    if(!cpu->idle_tries) return false;
-    --cpu->idle_tries;
-    if(mailbox_clock() < cpu->idle_until) return true;
-    cpu->idle_tries = 0;
-    return false;
+bool mailbox_arm_idle(void) {
+    unsigned core = get_core_id();
+    mailbox_cpu_t* cpu = &cpus[core];
+    if(!cpu->expect_turn) return false;
+    cpu->expect_turn = false;
+    proc_t* p = get_current_proc();
+    if(!p || !p->is_core_idle_proc) return false;
+    proc_lock_enter();
+    bool arm = !_cpu_cores[core].need_resched && !proc_mailbox_pending(core);
+    if(arm) __atomic_store_n(&cpu->poll, POLL_ARMED, __ATOMIC_RELAXED);
+    proc_lock_leave();
+    return arm;
+}
+
+/* Remote producer holds proc_lock. A posted turn guarantees that the
+ * idle CPU will run schedule() before leaving this SVC, even on timeout. */
+bool mailbox_post_idle(unsigned core) {
+    unsigned* state = &cpus[core].poll;
+    if(__atomic_load_n(state, __ATOMIC_RELAXED) != POLL_ARMED) return false;
+    __atomic_store_n(state, POLL_POSTED, __ATOMIC_RELAXED);
+    return true;
+}
+
+bool mailbox_poll_idle(void) {
+    unsigned core = get_core_id();
+    unsigned* state = &cpus[core].poll;
+    uint64_t stop = mailbox_clock() + mailbox_budget_hz() / 125000; /* 8 us */
+    for(unsigned i = 0; i < 512 && !_cpu_cores[core].need_resched; i++)
+        if(__atomic_load_n(state, __ATOMIC_RELAXED) == POLL_POSTED ||
+                mailbox_clock() >= stop) break;
+    /* Recheck under the producer lock. Later edges will send an IPI. */
+    proc_lock_enter();
+    bool posted = __atomic_load_n(state, __ATOMIC_RELAXED) == POLL_POSTED;
+    __atomic_store_n(state, POLL_OFF, __ATOMIC_RELAXED);
+    proc_lock_leave();
+    return posted;
 }
 #endif
 
