@@ -7,9 +7,9 @@ window.KUDA_MAP = {
   repo: "MisaZhu/ewokos",
   updated: "2026-12",
 
-  /* top navigation: hash routes #/home, #/screenshots, #/hardware, #/kuda, #/related */
+  /* top navigation: hash routes #/screenshots, #/hardware, #/kuda, #/related;
+     the cover (#/home) is reached by clicking the EWOKOS brand, not a tab */
   nav: [
-    { id: "home", label: "Cover" },
     { id: "screenshots", label: "Screenshots" },
     { id: "hardware", label: "Real Hardware" },
     { id: "kuda", label: "KUDA Platform Map" },
