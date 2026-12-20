@@ -172,6 +172,8 @@
     globalThis.setTimeout=(f,ms)=>schedule(f,ms,false);
     globalThis.clearInterval=globalThis.clearTimeout=id=>timers.delete(id);
     globalThis.performance={now:()=>Date.now()};
+    globalThis.requestAnimationFrame=fn=>schedule(()=>fn(performance.now()),16,false);
+    globalThis.cancelAnimationFrame=globalThis.clearTimeout;
   }
   let modules;
   const mount = component => { root = component; };
@@ -680,6 +682,7 @@
   globalThis.press=(x,y)=>{
     for(const n of nodes.slice().reverse()){
       if(!inside(n.visible,x,y)) continue;
+      if(n.type==="Scroll"&&n.max>0)recentScroll=n.scroll;
       if(n.type==="Input"){focusInput(n);return;}
       if(n.props.onPress) {
         focusInput(null);
@@ -751,10 +754,11 @@
     for (const button of armed)
       if (captured(prefix + button)) armed.delete(button);
     const modifiers = {shift,control:ctrl,alt:false,platform:false};
-    const code = value === leftShift ? "ShiftLeft" : value === rightShift ? "ShiftRight"
-      : key.length === 1 ? "Key"+key.toUpperCase() : key[0].toUpperCase()+key.slice(1);
+    const arrow = ({4:"ArrowRight",5:"ArrowUp",19:"ArrowLeft",24:"ArrowDown"})[value];
+    const code = arrow || (value === leftShift ? "ShiftLeft" : value === rightShift ? "ShiftRight"
+      : key.length === 1 ? "Key"+key.toUpperCase() : key[0].toUpperCase()+key.slice(1));
     for (const n of nodes)
-      if(!n.props.focusable || input===n) n.props[down?"onKeyDown":"onKeyUp"]?.({key,code,defaultPrevented,modifiers,repeat});
+      if(!n.props.focusable || input===n) n.props[down?"onKeyDown":"onKeyUp"]?.({key:arrow||key,code,defaultPrevented,modifiers,repeat});
     if (down && key==="tab") focus = (focus+1) % Math.max(1,buttons().length);
     if (key==="space" || key==="enter") {
       if (down && !repeat && !defaultPrevented) armed.add(key);
