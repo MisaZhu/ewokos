@@ -241,10 +241,10 @@ protected:
 			if(ev->state!=XIM_STATE_PRESS) return false;
 			int key=ev->value.im.value;
 			string& q=search->query;
-			if(key==KEY_BACKSPACE || (key==KEY_ESC && !q.empty()) ||
+			if(key==KEY_BACKSPACE || key==CONSOLE_LEFT || (key==KEY_ESC && !q.empty()) ||
 				(key>=32 && key<127)) {
 				if(key==KEY_ESC) q="";
-				else if(key==KEY_BACKSPACE){if(!q.empty())q=q.substr(0,q.size()-1);}
+				else if(key==KEY_BACKSPACE || key==CONSOLE_LEFT){if(!q.empty())q=q.substr(0,q.size()-1);}
 				else if(q.size()<60)q+=(char)key;
 				itemStart=pixelOffset=itemSelected=0;
 				search->update();
