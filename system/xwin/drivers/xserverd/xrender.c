@@ -172,6 +172,11 @@ static void clear_frame_ring(xwin_t* win) {
     graph_set(g, ws.x + ws.w, ws.y, g->w - ws.x - ws.w, ws.h, 0); //right
 }
 
+static bool frosted_sprite(const xwin_t* win) {
+    const uint32_t flags = XWIN_STYLE_SPRITE | XWIN_STYLE_FROST;
+    return win->xinfo->alpha && (win->xinfo->style & flags) == flags;
+}
+
 static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
         const grect_t* band) {
     x_display_t *display = &x->displays[win->xinfo->display_index];
@@ -179,6 +184,11 @@ static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
         return;
 
     if(win->frame_g == NULL)
+        return;
+
+    /* frame_g belongs to frost_sprite here. A full decoration clear
+       would erase the cached blur without changing the backdrop generation. */
+    if(frosted_sprite(win))
         return;
 
     /*corners_only: nothing the decoration depends on changed (frame_full clear,
@@ -460,8 +470,10 @@ static void frost_sprite(xwin_t* win, graph_t* ws, graph_t* display, grect_t par
         if(sw < 2 || sh < 2)
             return;
         graph_t* low = graph_new(NULL, sw, sh);
-        if(!low)
+        if(!low || !low->buffer) {
+            if(low) graph_free(low);
             return;
+        }
         graph_scale_tof_smooth(source, low, 0.25f);
         graph_gaussian_blur(low, 0, 0, sw, sh, 5);
         graph_scale_fit_tof_cpu(low, glass);
@@ -503,9 +515,7 @@ static void blit_win_part(x_t* x, xwin_t* win, graph_t* disp_g,
     int32_t win_y = win->xinfo->winr.y;
 
     graph_t* ws = win_comp_src(win);
-    if(alpha && ws && win->xinfo->alpha &&
-            (win->xinfo->style & (XWIN_STYLE_SPRITE | XWIN_STYLE_FROST)) ==
-                (XWIN_STYLE_SPRITE | XWIN_STYLE_FROST))
+    if(alpha && ws && frosted_sprite(win))
         frost_sprite(win, ws, disp_g, *d);
     if(win_bg_effect_active(x, win) || frame_cuts_ws(x, win) ||
             ws == NULL || ws_blur_active(x, win)) {
