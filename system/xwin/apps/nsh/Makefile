@@ -42,6 +42,7 @@ $(APP_DIR)/res/%: res/%
 	cp $< $@
 
 all: $(APP_DIR)/res/plot.js $(APP_DIR)/res/terminal.js
+all: $(APP_DIR)/res/standard.js
 
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d)
