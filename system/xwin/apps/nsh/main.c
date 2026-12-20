@@ -116,6 +116,13 @@ static void input(xwin_t *win, xevent_t *ev) {
     } else if (ev->type == XEVT_MOUSE && ev->state == MOUSE_STATE_MOVE) {
         gpos_t p = xwin_get_inside_pos(win, ev->value.mouse.x, ev->value.mouse.y);
         changed = nsh_hover(p.x,p.y);
+    } else if (ev->type == XEVT_MOUSE &&
+               (ev->state == MOUSE_STATE_DRAG ||
+                ((ev->state == MOUSE_STATE_DOWN || ev->state == MOUSE_STATE_UP) &&
+                 ev->value.mouse.button == MOUSE_BUTTON_LEFT))) {
+        gpos_t p = xwin_get_inside_pos(win, ev->value.mouse.x, ev->value.mouse.y);
+        changed = nsh_drag(p.x,p.y,ev->state == MOUSE_STATE_DOWN ? 0 :
+                                    ev->state == MOUSE_STATE_DRAG ? 1 : 2);
     } else if (ev->type == XEVT_IM) {
         int key = ev->value.im.value;
         changed = nsh_key(key == '\n' ? '\r' : key, ev->state == XIM_STATE_PRESS,

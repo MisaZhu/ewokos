@@ -683,6 +683,37 @@
     return 0;
   };
   const buttons=()=>nodes.filter(n=>n.props.onPress);
+  let drag;
+  function cancelDrag(){
+    drag?.over?.props.onDragLeave?.();
+    drag=null;
+  }
+  globalThis.dragAt=(x,y,phase)=>{
+    if(phase===0){
+      cancelDrag();
+      const source=nodes?.findLast(n=>n.props.dragValue!=null&&inside(n.visible,x,y));
+      if(source)drag={x,y,value:source.props.dragValue};
+      return;
+    }
+    if(!drag)return;
+    if(!drag.active&&Math.hypot(x-drag.x,y-drag.y)<5){
+      if(phase===2)cancelDrag();
+      return;
+    }
+    drag.active=true;
+    const value=drag.value;
+    const next=nodes.findLast(n=>n.props.onDrop&&inside(n.visible,x,y)&&
+      (!n.props.canDrop||n.props.canDrop(value)));
+    if(drag.over&&drag.over.id!==next?.id)drag.over.props.onDragLeave?.();
+    drag.over=next;
+    if(next){
+      const [a,b,width,height]=next.box;
+      const event={value,x:x-a,y:y-b,width,height};
+      if(phase===2)next.props.onDrop(event);
+      else next.props.onDragOver?.(event);
+    }
+    if(phase===2)drag=null;
+  };
   let hovered;
   globalThis.hoverAt=(x,y)=>{
     const target=nodes?.findLast(n=>n.props.__hover && inside(n.visible,x,y));
@@ -715,6 +746,7 @@
   globalThis.keyEvent = (value,down,shift,ctrl) => {
     const key = ({4:"right",5:"up",19:"left",24:"down",9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]
       || String.fromCharCode(value).toLowerCase();
+    if(key==="escape"&&drag){cancelDrag();return false;}
     const modifier = key === "shift" || key === "ctrl";
     const physical = modifier ? value : key;
     const repeat = !!down && held.has(physical);
