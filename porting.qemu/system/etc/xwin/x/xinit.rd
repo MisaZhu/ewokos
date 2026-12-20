@@ -3,14 +3,14 @@
 #@export XTHEME=openlook
 #@/bin/ipcserv /sbin/x/xwm_openlook
 
-#@export XTHEME=opencde
-#@/bin/ipcserv /sbin/x/xwm_opencde
+@export XTHEME=opencde
+@/bin/ipcserv /sbin/x/xwm_opencde
 
 #@export XTHEME=ewokwm
 #@/bin/ipcserv /sbin/x/xwm_ewok
 
-@export XTHEME=misawm
-@/bin/ipcserv /sbin/x/xwm_misa
+#@export XTHEME=misawm
+#@/bin/ipcserv /sbin/x/xwm_misa
 
 @/bin/x/statusbar &
 @/bin/x/xlauncher &
