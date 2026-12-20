@@ -142,8 +142,8 @@ static void xwin_launcher(x_t* x, xwin_t* win) {
     }
 }
 
-static int x_set_top(x_t* x, const char* name, proto_t* out) {
-    xwin_t* win = x_get_win_by_name(x, name);
+static int x_set_top(x_t* x, const char* name, proto_t* out, int caller) {
+    xwin_t* win = x_get_win_by_name(x, name, caller);
     PF->clear(out)->addi(out, -1);
     if(win != NULL) {
         // Dock activation restores a hidden main window via the same
@@ -259,7 +259,7 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
     }
     else if(cmd == X_DCNTL_SET_TOP) {
         const char* name = proto_read_str(in);
-        x_set_top(x, name, ret);
+        x_set_top(x, name, ret, from_pid);
     }
     else if(cmd == X_DCNTL_SHOW_CURSOR) {
         x->show_cursor = (bool)proto_read_int(in);

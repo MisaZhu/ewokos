@@ -442,12 +442,19 @@ bool has_win_by_main_pid(x_t* x, int main_pid) {
     return false;
 }
 
-xwin_t* x_get_win_by_name(x_t* x, const char* name) {
+xwin_t* x_get_win_by_name(x_t* x, const char* name, int caller) {
     xwin_t* win = x->win_head;
     while(win != NULL) {
-        if(!win->off_space && win->xinfo != NULL && win->xinfo->is_main &&
-                strcmp(win->xinfo->name, name) == 0) {
-            return win;
+        if(win->xinfo && win->xinfo->is_main && !strcmp(win->xinfo->name, name)) {
+            if(win->xinfo->style & XWIN_STYLE_SPACE_POPUP) {
+                // A hidden session popup rebinds to the current desktop on show.
+                procinfo_t owner, requester;
+                if((!win->off_space || !win->xinfo->visible) &&
+                        proc_info(win->from_main_pid, &owner)==0 &&
+                        proc_info(caller, &requester)==0 && owner.uid==requester.uid)
+                    return win;
+            } else if(!win->off_space)
+                return win;
         }
         win = win->next;
     }

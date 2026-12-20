@@ -112,6 +112,7 @@ public:
             if(i<name.size()) ++i;
         }
     }
+    void clearIndex() { words.clear(); }
     void refresh() {if(pending() && !*choices) lookup();}
     bool enabled = false;
     bool pending() const { return !spelling.empty(); }
