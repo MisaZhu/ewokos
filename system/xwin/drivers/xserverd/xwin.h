@@ -18,6 +18,10 @@ void show_win(x_t* x, xwin_t* win);
 void x_unfocus(x_t* x);
 void try_focus(x_t* x, xwin_t* win);
 
+/*The same outer-frame target is used for the drag preview and release.*/
+grect_t x_work_area(x_t* x, int display);
+bool x_snap_target(x_t* x, grect_t* target, bool* maximize);
+
 /*window list*/
 void push_win(x_t* x, xwin_t* win);
 xwin_t* x_get_win(x_t* x, int fd, int from_pid);
