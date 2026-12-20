@@ -35,11 +35,8 @@ extern "C" {
 #include <Widget/WidgetX.h>
 #include <Widget/Text.h>
 #include <Widget/Label.h>
-#include <WidgetEx/Menubar.h>
 #include <WidgetEx/Menu.h>
 #include <Widget/LabelButton.h>
-#include <WidgetEx/FontDialog.h>
-#include <WidgetEx/ColorDialog.h>
 
 #include <x++/X.h>
 #include <pthread.h>
@@ -231,31 +228,6 @@ public:
 		}
 		gterminal_resize(&terminal, area.w-scrollW, area.h);
 		unlock();
-	}
-
-	void textColorChange(uint32_t color) {
-		lock();
-		terminal.fg_color = color;
-		unlock();
-		update();
-	}
-
-	void bgColorChange(uint32_t color, uint8_t alpha) {
-		lock();
-		terminal.transparent  = alpha;
-		terminal.bg_color = (color & 0x00ffffff) | (terminal.transparent << 24);
-		unlock();
-		update();
-	}
-
-	void setFont(const string& fontName) {
-		lock();
-		if(terminal.font != NULL)
-			font_free(terminal.font);
-		terminal.font = font_new(fontName.c_str(), true);
-		gterminal_resize(&terminal, area.w-scrollW, area.h);
-		unlock();
-		update();
 	}
 
 	void pushStr(const char* s, uint32_t sz) {
@@ -582,7 +554,7 @@ protected:
 				/* Arrow keys are not terminal-view shortcuts any more: they are
 				 * handed to the shell as-is (up/down recall history, left/right
 				 * move the in-line cursor). Scrolling stays on the mouse, font
-				 * settings stay on the menubar. */
+				 * and color settings live in the setup app's Terminal pane. */
 				if(c != KEY_LSHIFT && c != KEY_RSHIFT && c != KEY_CTRL) {
 					input(c);
 					gterminal_scroll(&terminal, 0);
@@ -656,74 +628,62 @@ static void termMenuCallback(MenuItem* it, void* p) {
 
 
 class TermWin: public WidgetWin{
-	FontDialog fontDialog;
-	ColorDialog colorDialog;
-	ColorDialog bgColorDialog;
-
-protected:
-	void onDialoged(XWin* from, int res, void* arg) {
-		if(res == Dialog::RES_OK) {
-			if(from == &fontDialog) {
-				string fontName = fontDialog.getResult();
-				consoleWidget->setFont(fontName);
-			}
-			else if(from == &colorDialog) {
-				uint32_t color = colorDialog.getColor();
-				consoleWidget->textColorChange(color);
-			}
-			else if(from == &bgColorDialog) {
-				uint32_t color = bgColorDialog.getColor();
-				uint8_t alpha = bgColorDialog.getTransparent();
-				consoleWidget->bgColorChange(color, alpha);
-				if(alpha != 0xFF)
-					setAlpha(true);
-				else
-					setAlpha(false);
-			}
-		}
-	}
 public:
 	TermWidget* consoleWidget;
-
-	void font() {
-		fontDialog.popup(this, 300, 300, "fonts", XWIN_STYLE_NORMAL);
-	}
-
-	void color() {
-		colorDialog.popup(this, 256, 200, "color", XWIN_STYLE_NO_RESIZE);
-		colorDialog.setColor(consoleWidget->getTerminal()->fg_color);
-	}
-
-	void bgColor() {
-		bgColorDialog.popup(this, 256, 200, "bgColor", XWIN_STYLE_NO_RESIZE);
-		bgColorDialog.setColor(consoleWidget->getTerminal()->bg_color);
-	}
 };
 
 static TermWidget* _consoleWidget = NULL;
 
-static void onFontFunc(MenuItem* it, void* p) {
-	TermWin* win = (TermWin*)p;
-	win->font();
+/* the session user's home: xsession exports HOME (and USER); fall back to
+   /home/$USER, then root (same resolution as the setup app's store) */
+static const char* userHome(void) {
+	static char home[FS_FULL_NAME_MAX];
+	const char* h = getenv("HOME");
+	if(h != NULL && h[0] != 0) {
+		memset(home, 0, sizeof(home));
+		strncpy(home, h, FS_FULL_NAME_MAX-1);
+	}
+	else {
+		const char* user = getenv("USER");
+		if(user == NULL || user[0] == 0)
+			user = "root";
+		snprintf(home, FS_FULL_NAME_MAX, "/home/%s", user);
+	}
+	return home;
 }
 
-static void onTextColor(MenuItem* it, void* p) {
-	TermWin* win = (TermWin*)p;
-	win->color();
+/* the user's .setup overlay wins per key; the app res config fills the rest */
+static int confInt(json_var_t* user, json_var_t* res, const char* key, int def) {
+	if(user != NULL) {
+		json_var_t* v = json_var_find_var(user, key);
+		if(v != NULL)
+			return json_var_get_int(v);
+	}
+	return json_get_int_def(res, key, def);
 }
 
-static void onBGColor(MenuItem* it, void* p) {
-	TermWin* win = (TermWin*)p;
-	win->bgColor();
+static const char* confStr(json_var_t* user, json_var_t* res,
+		const char* key, const char* def) {
+	if(user != NULL) {
+		json_var_t* v = json_var_find_var(user, key);
+		if(v != NULL) {
+			const char* s = json_var_get_str(v);
+			if(s != NULL && s[0] != 0)
+				return s;
+		}
+	}
+	return json_get_str_def(res, key, def);
 }
 
-static Menubar* _menubar = NULL;
 static bool readConfig(const char* fname) {
-	json_var_t *conf_var = json_parse_file(fname);	
+	json_var_t *conf_var = json_parse_file(fname);
+	char path[FS_FULL_NAME_MAX];
+	snprintf(path, FS_FULL_NAME_MAX, "%s/.setup/xterm/config.json", userHome());
+	json_var_t *user_var = json_parse_file(path);
 
-	uint32_t font_size = json_get_int_def(conf_var, "font_size", 12);
-	int32_t char_space = json_get_int_def(conf_var, "char_space", -1);
-	int32_t line_space = json_get_int_def(conf_var, "line_space", 0);
+	uint32_t font_size = confInt(user_var, conf_var, "font_size", 12);
+	int32_t char_space = confInt(user_var, conf_var, "char_space", -1);
+	int32_t line_space = confInt(user_var, conf_var, "line_space", 0);
 
 	x_theme_t theme;
 	if(x_get_theme(&theme) == 0 && theme.hidpi != 0) {
@@ -732,19 +692,18 @@ static bool readConfig(const char* fname) {
 		line_space = X::hidpiSize(line_space);
 	}
 
-	uint32_t fg_color = json_get_int_def(conf_var, "fg_color", 0xffdddddd);
-	uint32_t bg_color = json_get_int_def(conf_var, "bg_color", 0xff000000);
-	uint32_t transparent = json_get_int_def(conf_var, "transparent", 255);
-	const char* font_name = json_get_str(conf_var, "font");
+	uint32_t fg_color = confInt(user_var, conf_var, "fg_color", 0xffdddddd);
+	uint32_t bg_color = confInt(user_var, conf_var, "bg_color", 0xff000000);
+	uint32_t transparent = confInt(user_var, conf_var, "transparent", 255);
+	const char* font_name = confStr(user_var, conf_var, "font", "system");
 
 	_consoleWidget->config(font_name, font_size, char_space, line_space, fg_color, bg_color, transparent);
-	bool show_menubar = (bool)json_get_int_def(conf_var, "menubar", 1);
-	if(!show_menubar)
-		_menubar->hide();
 
-	uint32_t max_rows = json_get_int_def(conf_var, "max_rows", 1024);
+	uint32_t max_rows = confInt(user_var, conf_var, "max_rows", 1024);
 	_consoleWidget->setMaxRows(max_rows);
-	
+
+	if(user_var != NULL)
+		json_var_unref(user_var);
 	if(conf_var != NULL)
 		json_var_unref(conf_var);
 	return true;
@@ -779,18 +738,6 @@ static void* thread_loop(void* p) {
 	 * rows, sustained output scrolls the canvas instead of re-rendering
 	 * every glyph each frame */
 	root->setPartialRepaint(true);
-
-	Menu* menu = new Menu();
-	menu->add(0, "txtcolor", NULL, NULL, onTextColor, &win);
-	menu->add(1, "bgcolor", NULL, NULL, onBGColor, &win);
-
-	Menubar* menubar = new Menubar();
-	menubar->setItemSize(X::hidpiSize(42));
-	menubar->add(2, "font", NULL, NULL, onFontFunc, &win);
-	menubar->add(7, "color", NULL, menu, NULL, NULL);
-	menubar->fix(0, X::hidpiSize(20));
-	root->add(menubar);
-	_menubar = menubar;
 
 	TermWidget *consoleWidget = new TermWidget();
 	root->add(consoleWidget);

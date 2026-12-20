@@ -97,15 +97,16 @@ void drawGearGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t co
 	}
 }
 
-static const uint32_t badgeHues[4] = {
+static const uint32_t badgeHues[5] = {
 	0xff0a84ff, /* wifi: system blue */
 	0xff5e5ce6, /* bluetooth: indigo */
 	0xffbf5af2, /* appearance: purple */
-	0xff8e8e93  /* window manager: gray */
+	0xff8e8e93, /* window manager: gray */
+	0xff30d158  /* terminal: green */
 };
 
 void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
-	if(kind < 0 || kind > 3)
+	if(kind < 0 || kind > 4)
 		kind = 0;
 	uint32_t hue = badgeHues[kind];
 	graph_fill_round(g, x, y, size, size, size*28/100, hue);
@@ -147,6 +148,23 @@ void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
 		graph_round(g, wx, wy, ww, wh, X::hidpiSize(2), lw, white);
 		graph_wline(g, wx, wy+wh*26/100, wx+ww, wy+wh*26/100, lw, white);
 		graph_fill_circle(g, wx+ww*16/100, wy+wh*13/100, lw, white);
+		break;
+	}
+	case ICON_TERM: {
+		/* tiny terminal: rounded outline + prompt chevron + cursor bar */
+		int32_t lw = X::hidpiSize(1);
+		if(gs/10 > lw)
+			lw = gs/10;
+		int32_t ww = gs*84/100;
+		int32_t wh = gs*66/100;
+		int32_t wx = cx - ww/2;
+		int32_t wy = cy - wh/2;
+		graph_round(g, wx, wy, ww, wh, X::hidpiSize(2), lw, white);
+		int32_t px = wx + ww*20/100;
+		graph_wline(g, px, cy-wh*16/100, px+ww*18/100, cy, lw, white);
+		graph_wline(g, px+ww*18/100, cy, px, cy+wh*16/100, lw, white);
+		graph_wline(g, wx+ww*52/100, cy+wh*16/100,
+				wx+ww*76/100, cy+wh*16/100, lw, white);
 		break;
 	}
 	}

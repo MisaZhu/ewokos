@@ -1,4 +1,5 @@
 #include "WmPane.h"
+#include "SetupStore.h"
 #include <ewoksys/vdevice.h>
 #include <ewoksys/vfs.h>
 #include <ewoksys/fsinfo.h>
@@ -174,7 +175,7 @@ void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 
 	graph_draw_text_font(g, r.x + pad(),
 			apply.y + (apply.h - fs)/2,
-			"Apply pushes the theme to the window manager.",
+			"Apply saves the theme and pushes it to the window manager.",
 			theme->getFont(), fs, subText(theme));
 }
 
@@ -279,6 +280,10 @@ void WmPane::applyTheme() {
 	PF->init(&in)->add(&in, &themeCopy, sizeof(xwm_theme_t));
 	dev_cntl_by_pid(xserv_pid, X_DCNTL_SET_XWM_THEME, &in, NULL);
 	PF->clear(&in);
+
+	/* keep the settings across reboots: xwm picks them up from the user's
+	   .setup dir at the next session start */
+	setupSaveXwmTheme(&themeCopy);
 }
 
 bool WmPane::handleDialog(XWin* from, int res, void* arg) {

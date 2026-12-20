@@ -1,6 +1,7 @@
 /* setup: macOS System Settings style preferences app.
    Left sidebar picks a page; the right side hosts Wi-Fi, Bluetooth,
-   Appearance (xtheme) and Window Manager (xwm theme) panes. */
+   Appearance (xtheme), Window Manager (xwm theme) and Terminal (xterm)
+   panes. */
 #include <Widget/WidgetWin.h>
 #include <Widget/WidgetX.h>
 #include <Widget/List.h>
@@ -17,11 +18,12 @@
 #include "BtPane.h"
 #include "ThemePane.h"
 #include "WmPane.h"
+#include "XtermPane.h"
 
 using namespace Ewok;
 
-static const char* itemLabels[4] = {
-	"Wi-Fi", "Bluetooth", "Appearance", "Window Manager"
+static const char* itemLabels[5] = {
+	"Wi-Fi", "Bluetooth", "Appearance", "Window Manager", "Terminal"
 };
 
 class SetupWin;
@@ -36,7 +38,7 @@ protected:
 	}
 
 	void drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r) {
-		if(index < 0 || index >= 4)
+		if(index < 0 || index >= 5)
 			return;
 		uint32_t fg = theme->basic.fgColor;
 		int32_t inset = X::hidpiSize(3);
@@ -59,7 +61,7 @@ protected:
 public:
 	SidebarList(SetupWin* w): win(w) {
 		setItemSize(X::hidpiSize(36));
-		setItemNum(4);
+		setItemNum(5);
 	}
 };
 
@@ -70,7 +72,7 @@ protected:
 		if(list == NULL)
 			return;
 		list->setArea(0, X::hidpiSize(84), area.w,
-				4*X::hidpiSize(36) + X::hidpiSize(8));
+				5*X::hidpiSize(36) + X::hidpiSize(8));
 	}
 public:
 	Sidebar(SetupWin* win): list(NULL) {
@@ -113,7 +115,7 @@ public:
 class SetupWin: public WidgetWin {
 	Sidebar* sidebar;
 	Container* content;
-	Pane* panes[4];
+	Pane* panes[5];
 	int current;
 	bool ready;
 protected:
@@ -123,29 +125,30 @@ protected:
 	}
 
 	void onDialoged(XWin* from, int res, void* arg) {
-		for(int i=0; i<4; i++) {
+		for(int i=0; i<5; i++) {
 			if(panes[i]->handleDialog(from, res, arg))
 				return;
 		}
 	}
 public:
 	SetupWin(): sidebar(NULL), content(NULL), current(-1), ready(false) {
-		for(int i=0; i<4; i++)
+		for(int i=0; i<5; i++)
 			panes[i] = NULL;
 	}
 
 	void setPanes(Sidebar* sb, Container* ct,
-			Pane* wifi, Pane* bt, Pane* theme, Pane* wm) {
+			Pane* wifi, Pane* bt, Pane* theme, Pane* wm, Pane* term) {
 		sidebar = sb;
 		content = ct;
 		panes[0] = wifi;
 		panes[1] = bt;
 		panes[2] = theme;
 		panes[3] = wm;
+		panes[4] = term;
 	}
 
 	void selectPane(int index) {
-		if(!ready || index < 0 || index >= 4 || index == current)
+		if(!ready || index < 0 || index >= 5 || index == current)
 			return;
 		if(current >= 0) {
 			panes[current]->deactivate();
@@ -163,7 +166,7 @@ public:
 
 	void start(int initial) {
 		ready = true;
-		if(initial < 0 || initial >= 4)
+		if(initial < 0 || initial >= 5)
 			initial = 0;
 		selectPane(initial);
 	}
@@ -203,20 +206,23 @@ int main(int argc, char** argv) {
 	BtPane* bt = new BtPane();
 	ThemePane* theme = new ThemePane(colorDialog, fontDialog);
 	WmPane* wm = new WmPane(colorDialog, fontDialog, fileDialog);
+	XtermPane* term = new XtermPane(colorDialog, fontDialog);
 
 	content->add(wifi);
 	content->add(bt);
 	content->add(theme);
 	content->add(wm);
+	content->add(term);
 	/* all panes start hidden; start() reveals exactly the requested one.
-	   Leaving wifi visible by default would ghost it under pane 1..3 on
+	   Leaving wifi visible by default would ghost it under pane 1..4 on
 	   the first selectPane() (current<0 skips hiding the old pane). */
 	wifi->hide();
 	bt->hide();
 	theme->hide();
 	wm->hide();
+	term->hide();
 
-	win.setPanes(sidebar, content, wifi, bt, theme, wm);
+	win.setPanes(sidebar, content, wifi, bt, theme, wm, term);
 	win.open(&x, -1, -1, -1, X::hidpiSize(780), X::hidpiSize(580),
 			"Setup", XWIN_STYLE_NORMAL | XWIN_STYLE_NO_BG_EFFECT);
 	win.setTimer(4);

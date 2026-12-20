@@ -42,7 +42,8 @@ enum {
 	ICON_WIFI = 0,
 	ICON_BT,
 	ICON_APPEARANCE,
-	ICON_WM
+	ICON_WM,
+	ICON_TERM
 };
 
 /* sidebar icon badge: rounded square in the item hue + white glyph */

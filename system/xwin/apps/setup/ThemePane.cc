@@ -1,4 +1,5 @@
 #include "ThemePane.h"
+#include "SetupStore.h"
 #include <ewoksys/vdevice.h>
 #include <string.h>
 
@@ -168,6 +169,10 @@ void ThemePane::applyTheme() {
 	PF->init(&in)->add(&in, &themeCopy, sizeof(x_theme_t));
 	dev_cntl_by_pid(xserv_pid, X_DCNTL_SET_THEME, &in, NULL);
 	PF->clear(&in);
+
+	/* keep the settings across reboots: xwm picks them up from the user's
+	   .setup dir at the next session start */
+	setupSaveXTheme(&themeCopy);
 }
 
 void ThemePane::previewColor(int idx, uint32_t color) {

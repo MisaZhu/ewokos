@@ -18,6 +18,9 @@ static void run_xinit(session_info_t* info) {
 		setgid(info->gid);
 		setuid(info->uid);
 		setenv("HOME", info->home);
+		/* USER lets session apps (e.g. setup's /home/$USER/.setup store)
+		   resolve the account the same way login/sshd sessions do */
+		setenv("USER", info->user);
 	}
 
 	proc_exec("/bin/shell /etc/x/xinit.rd");
