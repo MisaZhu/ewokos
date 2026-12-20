@@ -168,11 +168,23 @@ def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None, matrix=F
     if not bench_runs:
         required = {"servicecheck: socket, stream, block regions PASS",
                     "routecheck: region reuse and trim PASS",
+                    "routecheck: AUTO cold reuse trim PASS",
                     "ipcbench: registrations=1 submitted=32 hits=31 failures=0"}
         checked = re.findall(r"^ipcbench-(auto|legacy|packet|region): first_ns=\d+ "
                              r"warm_n=31 warm_median_ns=\d+ verified=32$", text, re.MULTILINE)
         if sorted(checked) != ["auto", "legacy", "packet", "region"]:
             raise RuntimeError(f"incomplete 32 KiB data checks ({page}, {cores} cores): {checked}")
+        windows = re.findall(r"^ipcbench-window: mode=(auto|legacy|packet|region) last_n=15 "
+                             r"median_ns=\d+ mean32_ns=\d+$", text, re.MULTILINE)
+        if sorted(windows) != sorted(checked):
+            raise RuntimeError(f"incomplete 32 KiB windows ({page}, {cores} cores): {windows}")
+        auto = re.findall(r"^ipcbench-auto-region: registrations=1 submitted=(\d+) "
+                          r"hits=(\d+) failures=0$", text, re.MULTILINE)
+        if len(auto) != 1:
+            raise RuntimeError(f"invalid AUTO Region counters ({page}, {cores} cores): {auto}")
+        submitted, hits = map(int, auto[0])
+        if not 11 <= submitted <= 31 or hits != submitted-1:
+            raise RuntimeError(f"invalid AUTO reuse ({page}, {cores} cores): {auto}")
         missing = required.difference(text.splitlines())
         if missing:
             raise RuntimeError(f"missing Region checks ({page}, {cores} cores): {sorted(missing)}")
