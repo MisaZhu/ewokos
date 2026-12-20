@@ -182,11 +182,11 @@ profile 模式：
 
 | 配置 | decode |
 |---|---:|
-| `GART_FRAG=4`（默认） | 146 tok/s（213 ms / 32 token） |
+| `GART_FRAG=4`（默认） | 148 tok/s（210 ms / 32 token） |
 | `GART_FRAG=0`（4 KiB） | 82 tok/s |
 | `GART_FRAG=9`（2 MiB） | 140-150 tok/s |
 
-decode 会随板卡时钟状态在 135 到 146 tok/s 之间波动，低于约 10% 的差异应视为
+decode 会随板卡时钟状态在 135 到 148 tok/s 之间波动，低于约 10% 的差异应视为
 噪声。
 
 下面的分类表是较早的 4 KiB `--prof` 参考，用于核级归因，早于当前提交路径，

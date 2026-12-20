@@ -190,11 +190,11 @@ The current default is a non-prof run with 64 KiB GART fragments:
 
 | Configuration | Decode |
 |---|---:|
-| `GART_FRAG=4` (default) | 146 tok/s (213 ms / 32 tokens) |
+| `GART_FRAG=4` (default) | 148 tok/s (210 ms / 32 tokens) |
 | `GART_FRAG=0` (4 KiB) | 82 tok/s |
 | `GART_FRAG=9` (2 MiB) | 140-150 tok/s |
 
-Decode varies between 135 and 146 tok/s from run to run with the board's
+Decode varies between 135 and 148 tok/s from run to run with the board's
 clock state, so treat differences below about 10% as noise.
 
 The following category table is the earlier 4 KiB `--prof` reference; it is
