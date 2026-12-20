@@ -11,12 +11,20 @@ Copyright 2026 Longbridge. The upstream Apache 2.0 license is in
 * `signals.rs` adapts the upstream test host for a single-threaded window.
   Each integer signal has a render effect. A batch of changes invalidates
   the surface, and equal writes leave it alone.
-* `counter.rs` translates `examples/counter/App.tsx` into Rust, adding
-  keyboard input and reset, and laying out five recent values horizontally.
-* `ui.rs`, `runtime.rs` and `ffi.rs` implement the EwokOS layer. The
-  View/Text builder uses relative boxes and redraws the whole window via
-  synchronous C callbacks. One process owns one window. This subset does
-  not include Taffy, the upstream element API, QuickJS or TSX loading.
+* `ffi.rs` and `layout.h` expose layout and signal versioning to the
+  single-threaded QuickJS bridge. Values live in JS. Rust tracks version
+  changes and invalidates the window. Resetting layout preserves signals.
+* Cargo locks [Taffy 0.16.0](https://github.com/DioxusLabs/taffy/tree/497de49c200daee81a18ce627bec98d5340ae57a)
+  to the version in Native Shell's Cargo.lock. The EwokOS build uses
+  `no_std` with `alloc` and the Taffy tree API. The bridge maps flexbox
+  styles and intrinsic label sizes to Taffy. The root fills the viewport.
+  To bound recursive layout on the guest stack, the tree may descend
+  up to 24 levels below the root. See [Taffy's MIT license](LICENSE-TAFFY)
+  and [dependency licenses](DEPENDENCY-LICENSES).
+* `runtime.rs` supplies the allocator and panic handler on EwokOS.
+* `counter.rs` and `ui.rs` are historical Rust examples compiled only
+  with `#[cfg(test)]`. The guest application runs the JS bundle.
 
-For host tests, run `rustc --edition 2024 --test lib.rs -o /tmp/nsh-tests && /tmp/nsh-tests`
-here. The upstream microbenchmark is ignored by default.
+From this directory, run `cargo test --locked` for host tests. The upstream
+microbenchmark is ignored by default. The first build needs access to
+crates.io unless Cargo already has the locked dependencies cached.
