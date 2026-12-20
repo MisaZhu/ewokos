@@ -1,11 +1,16 @@
 import { Button, Canvas, Text, View, mount, signal, windowSize } from "nsh";
-import { Window } from "nsh/desktop";
+import { Window, currentWindow } from "nsh/desktop";
 import { boardPaint, intersection, stone } from "./Board";
 import { chooseMove, winningLine } from "./engine";
 
 const ink = "#193f36", jade = "#16755d", muted = "#64756a", ivory = "#faf8ef";
 const empty = () => Array(225).fill(0);
+let titled = false;
 function App() {
+  if (!titled) {
+    currentWindow?.()?.set({title:"五子棋"});
+    titled = true;
+  }
   const moves = signal<number[]>([]), human = signal(1), level = signal(1);
   const hint = signal(-1), pending = signal(0), timer = signal(0);
   const history = moves(), count = history.length, last = history[count-1];
@@ -134,4 +139,4 @@ function App() {
     </View>
   </View>;
 }
-mount(()=><Window id="main" title="五子棋" renderer="nsh-xwin">{App}</Window>);
+mount(()=><Window id="main" renderer="nsh-xwin">{App}</Window>);
