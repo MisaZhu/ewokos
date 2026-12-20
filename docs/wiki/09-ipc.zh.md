@@ -1065,6 +1065,14 @@ python3 -B tools/ipc_baseline.py --target raspi5 board-after.log \
 
 排队和已交付请求各自持有引用。仍有引用时注销返回 `IPC_MSG_BUSY`，原注册继续有效。排队请求可取消，断连时从队列移除并返回关闭状态。已交付的视图保留到回复或接收方退出，发送方先退出也不会提前回收物理页。最后一次引用释放后完成待处理的撤销。
 
+### 同步 Region 调用
+
+只需一问一答的客户端可以用 `ipc_region_call(conn, packet, region, offset, length)`。参数和权限要求与 `ipc_region_submit` 一致。内核将入队和第一次等待合并，唤醒后由库按原票据收取结果，服务端仍用原有 packet 接口。成功时检查 `packet->result`。调用报错且 `packet->env.reply` 非零表示请求已经入队，不能再次发送，尤其不能切换到旧路径重写。队满时同步和异步提交均立即返回 `IPC_MSG_AGAIN`，不会新建票据或持有额外引用。异步 I/O 仍分开提交和收取结果。
+
+同步文件读取若命中同一连接、权限和长度的空闲注册槽，可以复用已缓存的服务信息。内核在提交时仍校验活连接、端点权限、注册代际和范围。写入在填充服务端已可见的页之前仍先解析服务。运行新客户端前应更新内核，旧内核没有新增的同步操作。
+
+AArch64 多核下，文件系统 sdfsd 在 `device_run` 之前调用 `device_route_adaptive()`，仅允许其 packet 接收线程跟随频繁请求的 CPU。内核要求队列此前为空、只有一个已阻塞的接收者且身份匹配。累计同一核的八次合格请求后，还要通过就绪队列负载和唤醒状态检查。迁移不改变客户端所在核或 FIFO 顺序。其他服务默认不启用，要求固定线程位置的驱动应保留默认设置。
+
 ### Router 与设备
 
 AUTO 选择暂存借页且服务支持 Region 时，可为不超过 64 KiB 的普通缓冲区复用注册。四个缓存槽按连接、精确长度和权限匹配，在途槽独占。写入时复制输入并给服务只读权限，读取时清空暂存区，收到回复后只复制实际返回的字节。应用堆页和 `io_alloc` 页不会因此被长期共享。文件服务、网络服务、音频流和块读写共用这套接口。提交成功后禁止因错误重放写入。
@@ -1083,6 +1091,6 @@ AArch64 多核下，普通 CALL 仍先分配票据并入队。仅当队列中只
 
 ### 验收
 
-按 9.24 构建 basic 后运行 `python3 -B porting.qemu/test_ipc_router.py --matrix`。检查四组配置里的 regiontest、routecheck、servicecheck、实际 virtio-blk 传输、完整 fastbench 和资源审计。流式设备测试使用模拟回调。ipcbench 另有 32 KiB 热文件对照，每轮连续读取 32 次，期望一次注册、31 次命中。重复性能测试用 `--bench-runs 7`，与同一加速器、页大小和核数的日志比较。
+按 9.24 构建 basic 后运行 `python3 -B porting.qemu/test_ipc_router.py --matrix`。检查四组配置里的 regiontest、routecheck、servicecheck、实际 virtio-blk 传输、完整 fastbench 和资源审计。流式设备测试使用模拟回调。ipcbench 的 32 KiB 普通堆对照先用 LEGACY 读取一份参考数据，四条路径各测 32 次，计时外预填并逐次比对内容。请使用测试期间内容不变的文件。`first_ns` 是各模式的第一次调用，文件可能已缓存。`warm_median_ns` 是其余 31 次的中位数，`verified=32` 表示全部比对通过。强制 Region 期望一次注册、31 次命中。独立重复标量 RPC 测试可用 `--bench-runs 7`，与同一加速器、页大小和核数的日志比较。
 
 下一章：沿着 `sdfsd` 的路径往下看——SD 卡与文件系统是怎么实现的。
