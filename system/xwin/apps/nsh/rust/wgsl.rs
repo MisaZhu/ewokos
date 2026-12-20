@@ -24,17 +24,29 @@ fn sample_to(p:vec2f)->vec4f {return textureSampleLevel(nsh_to,nsh_sampler,p,0.0
 
 #[derive(Clone, Copy)]
 struct V {
-    d: [f32; 4],
+    // Inline one column-major matrix, vector, or small fixed array.
+    // A large uniform array instead points into the per-draw argument slab.
+    d: [f32; 16],
+    width: usize,
+    external: usize,
     n: usize,
     k: K,
 }
 const ZERO: V = V {
-    d: [0.; 4],
+    d: [0.; 16],
+    width: 0,
+    external: 0,
     n: 1,
     k: K::Float,
 };
+fn pair(x: f32, y: f32) -> [f32; 16] {
+    let mut d = [0.; 16];
+    d[0] = x;
+    d[1] = y;
+    d
+}
 fn num(x: f32) -> V {
-    V { d: [x; 4], ..ZERO }
+    V { d: [x; 16], ..ZERO }
 }
 fn uint(x: u32) -> V {
     V {
@@ -69,11 +81,76 @@ impl V {
             _ => x,
         }
     }
-    fn lane_value(self, i: usize) -> Option<Self> {
-        (i < self.n).then(|| V {
+    fn lane_value(self, i: usize, slab: &[f32]) -> Option<Self> {
+        let n = self.width.max(1);
+        let start = i.checked_mul(n)?;
+        let end = start.checked_add(n)?;
+        if end > self.n {
+            return None;
+        }
+        let mut v = V {
+            n,
             k: self.k,
-            ..num(self.d[i])
-        })
+            ..ZERO
+        };
+        let data = if self.external == 0 {
+            &self.d[..]
+        } else {
+            slab.get(self.external..)?
+        };
+        v.d[..n].copy_from_slice(data.get(start..end)?);
+        Some(v)
+    }
+    // A vector on the left is one row. On the right it is one column.
+    fn product(self, b: V) -> V {
+        let rows = self.width.max(1);
+        let inner = self.n / rows;
+        let cols = if b.width == 0 { 1 } else { b.n / b.width };
+        let mut v = V {
+            width: if rows == 1 || cols == 1 { 0 } else { rows },
+            n: rows * cols,
+            ..ZERO
+        };
+        for j in 0..cols {
+            for i in 0..rows {
+                for k in 0..inner {
+                    v.d[j * rows + i] += self.d[k * rows + i] * b.d[j * inner + k];
+                }
+            }
+        }
+        v
+    }
+    fn determinant(self) -> f32 {
+        // Partial pivoting keeps singular and near-singular matrices bounded.
+        let n = self.width;
+        let mut a = self.d;
+        let mut det = 1.;
+        for i in 0..n {
+            let mut pivot = i;
+            for j in i + 1..n {
+                if a[i * n + j].abs() > a[i * n + pivot].abs() {
+                    pivot = j;
+                }
+            }
+            if pivot != i {
+                for j in i..n {
+                    a.swap(j * n + i, j * n + pivot);
+                }
+                det = -det;
+            }
+            let d = a[i * n + i];
+            if d == 0. {
+                return 0.;
+            }
+            det *= d;
+            for j in i + 1..n {
+                let q = a[i * n + j] / d;
+                for k in i + 1..n {
+                    a[k * n + j] -= q * a[k * n + i];
+                }
+            }
+        }
+        det
     }
     fn map(self, mut f: impl FnMut(usize) -> f32) -> Self {
         let mut v = self;
@@ -87,7 +164,11 @@ impl V {
     }
     fn binary(self, op: naga::BinaryOperator, b: V) -> Self {
         use naga::BinaryOperator::*;
+        if op == Multiply && self.n > 1 && b.n > 1 && (self.width > 0 || b.width > 0) {
+            return self.product(b);
+        }
         let mut v = V {
+            width: self.width.max(b.width),
             n: self.n.max(b.n),
             ..self
         }
@@ -150,6 +231,48 @@ impl V {
         use naga::MathFunction::*;
         let len = || sqrtf(self.dot(self));
         match op {
+            Transpose => {
+                let rows = self.width;
+                let cols = self.n / rows;
+                return Some(
+                    V {
+                        width: cols,
+                        ..self
+                    }
+                    .map(|i| self.d[(i % cols) * rows + i / cols]),
+                );
+            }
+            Determinant => return Some(num(self.determinant())),
+            FaceForward => {
+                return Some(if c.dot(b) < 0. {
+                    self
+                } else {
+                    self.map(|i| -self.d[i])
+                });
+            }
+            Refract => {
+                let eta = c.first();
+                let d = self.dot(b);
+                let k = 1. - eta * eta * (1. - d * d);
+                return Some(self.map(|i| {
+                    if k < 0. {
+                        0.
+                    } else {
+                        eta * self.d[i] - (eta * d + sqrtf(k)) * b.d[i]
+                    }
+                }));
+            }
+            CountOneBits | CountLeadingZeros | CountTrailingZeros | ReverseBits => {
+                return Some(self.map(|i| {
+                    let u = self.d[i].to_bits();
+                    f32::from_bits(match op {
+                        CountOneBits => u.count_ones(),
+                        CountLeadingZeros => u.leading_zeros(),
+                        CountTrailingZeros => u.trailing_zeros(),
+                        _ => u.reverse_bits(),
+                    })
+                }));
+            }
             Dot => return Some(num(self.dot(b))),
             Length => return Some(num(len())),
             Normalize => {
@@ -202,6 +325,7 @@ impl V {
                 Exp => expf(x),
                 Exp2 => exp2f(x),
                 Log => logf(x),
+                Ldexp => scalbnf(x, y as i32),
                 Log2 => log2f(x),
                 Pow => powf(x, y),
                 Sign => flag(x > 0.) - flag(x < 0.),
@@ -227,6 +351,34 @@ impl V {
 }
 fn zero(m: &Module, ty: H<naga::Type>) -> Option<V> {
     Some(match m.types[ty].inner {
+        TypeInner::Matrix { columns, rows, .. } => V {
+            width: rows as usize,
+            n: rows as usize * columns as usize,
+            ..ZERO
+        },
+        TypeInner::Array {
+            base,
+            size: naga::ArraySize::Constant(size),
+            ..
+        } => {
+            if !matches!(
+                m.types[base].inner,
+                TypeInner::Scalar(_) | TypeInner::Vector { .. }
+            ) {
+                return None;
+            }
+            let el = zero(m, base)?;
+            let n = el.n * size.get() as usize;
+            if n > 16 {
+                return None;
+            }
+            V {
+                width: el.n,
+                n,
+                k: el.k,
+                ..ZERO
+            }
+        }
         TypeInner::Scalar(s) => V { k: s.kind, ..ZERO },
         TypeInner::Vector { size, scalar } => V {
             n: size as usize,
@@ -241,6 +393,8 @@ fn construct(m: &Module, e: &E, r: &[V], constants: &[V]) -> Option<V> {
     Some(match *e {
         E::Literal(l) => match l {
             F32(x) => num(x),
+            AbstractInt(x) => sint(x as i32),
+            AbstractFloat(x) => num(x as f32),
             I32(x) => sint(x),
             U32(x) => uint(x),
             Bool(x) => V {
@@ -264,7 +418,7 @@ fn construct(m: &Module, e: &E, r: &[V], constants: &[V]) -> Option<V> {
         E::Splat { size, value } => {
             let a = r[value.index()];
             V {
-                d: [a.first(); 4],
+                d: [a.first(); 16],
                 n: size as usize,
                 ..a
             }
@@ -331,8 +485,37 @@ fn compile(src: &str) -> Option<Shader> {
             let TypeInner::Struct { ref members, .. } = m.types[g.ty].inner else {
                 return None;
             };
+            let mut cursor = 2;
             for field in members {
-                fields.push(zero(&m, field.ty)?);
+                let value = if let TypeInner::Array {
+                    base,
+                    size: naga::ArraySize::Constant(size),
+                    ..
+                } = m.types[field.ty].inner
+                {
+                    if !matches!(
+                        m.types[base].inner,
+                        TypeInner::Vector {
+                            size: naga::VectorSize::Quad,
+                            ..
+                        }
+                    ) {
+                        return None;
+                    }
+                    V {
+                        width: 4,
+                        n: size.get() as usize * 4,
+                        external: cursor,
+                        ..ZERO
+                    }
+                } else {
+                    zero(&m, field.ty)?
+                };
+                cursor += value.n;
+                if cursor > 1026 {
+                    return None;
+                }
+                fields.push(value);
             }
         }
     }
@@ -349,6 +532,7 @@ struct Env<'a> {
     m: &'a Module,
     constants: &'a [V],
     fields: &'a [V],
+    slab: &'a [f32],
     nsh: [V; 5],
     fuel: u32,
 }
@@ -371,8 +555,8 @@ impl Frame {
             Some(0) => env.nsh.get(i).copied(),
             Some(1) => env.fields.get(i).copied(),
             _ => match f.expressions[base] {
-                E::LocalVariable(h) => self.local[h.index()].lane_value(i),
-                _ => r(base).lane_value(i),
+                E::LocalVariable(h) => self.local[h.index()].lane_value(i, env.slab),
+                _ => r(base).lane_value(i, env.slab),
             },
         };
         Some(match *e {
@@ -529,19 +713,62 @@ fn run(
             }
             S::Store { pointer, value } => {
                 let v = frame.r[value.index()];
-                let (p, i) = match f.expressions[pointer] {
-                    E::AccessIndex { base, index } => (base, Some(index as usize)),
-                    E::Access { base, index } => (base, Some(frame.r[index.index()].index())),
-                    _ => (pointer, None),
-                };
+                let mut p = pointer;
+                let mut indices = [0; 2];
+                let mut count = 0;
+                loop {
+                    let (base, index) = match f.expressions[p] {
+                        E::AccessIndex { base, index } => (base, index as usize),
+                        E::Access { base, index } => (base, frame.r[index.index()].index()),
+                        _ => break,
+                    };
+                    *indices.get_mut(count)? = index;
+                    p = base;
+                    count += 1;
+                }
                 let E::LocalVariable(h) = f.expressions[p] else {
                     return None;
                 };
                 let dst = &mut frame.local[h.index()];
-                if let Some(index) = i {
-                    *dst.d.get_mut(index)? = v.first()
+                if count == 0 {
+                    *dst = v;
                 } else {
-                    *dst = v
+                    let width = dst.width.max(1);
+                    let mut start = indices[count - 1].checked_mul(width)?;
+                    if count == 2 {
+                        if indices[0] >= width {
+                            return None;
+                        }
+                        start = start.checked_add(indices[0])?;
+                    }
+                    let end = start.checked_add(v.n)?;
+                    if end > dst.n {
+                        return None;
+                    }
+                    dst.d.get_mut(start..end)?.copy_from_slice(&v.d[..v.n]);
+                }
+            }
+            S::Switch {
+                selector,
+                ref cases,
+            } => {
+                use naga::SwitchValue::*;
+                let key = frame.r[selector.index()].first().to_bits();
+                let start = cases
+                    .iter()
+                    .position(|case| match case.value {
+                        I32(v) => v as u32 == key,
+                        U32(v) => v == key,
+                        Default => false,
+                    })
+                    .or_else(|| cases.iter().position(|c| matches!(c.value, Default)))?;
+                for case in &cases[start..] {
+                    match run(env, prev, frame, f, &case.body, depth + 1)? {
+                        Break => break,
+                        Next if case.fall_through => (),
+                        Next => break,
+                        other => return Some(other),
+                    }
                 }
             }
             S::Call {
@@ -607,6 +834,7 @@ struct Cache {
     shader: Shader,
     params: [V; 5],
     budget: u32,
+    slab: [f32; 1026],
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn wgsl_prepare(
@@ -631,6 +859,7 @@ unsafe extern "C" fn wgsl_prepare(
             shader,
             params: [ZERO; 5],
             budget: 0,
+            slab: [0.; 1026],
         }));
     }
     let c = unsafe { &mut **ptr };
@@ -638,7 +867,7 @@ unsafe extern "C" fn wgsl_prepare(
     c.params = [
         V {
             n: 2,
-            d: [w, h, 0., 0.],
+            d: pair(w, h),
             ..ZERO
         },
         num(args[0]),
@@ -648,6 +877,11 @@ unsafe extern "C" fn wgsl_prepare(
     ];
     let mut i = 2;
     for v in &mut c.shader.fields {
+        if v.external != 0 {
+            c.slab[i..i + v.n].copy_from_slice(&args[i..i + v.n]);
+            i += v.n;
+            continue;
+        }
         for j in 0..v.n {
             let Some(&x) = args.get(i) else { return false };
             v.d[j] = match v.k {
@@ -669,13 +903,14 @@ unsafe extern "C" fn wgsl_pixel(cache: *mut Cache, x: f32, y: f32, out: *mut f32
         m: &s.module,
         constants: &s.constants,
         fields: &s.fields,
+        slab: &c.slab,
         nsh: c.params,
         fuel: 65536.min(c.budget),
     };
     let initial = env.fuel;
     s.frames[s.entry.index()].args[0] = V {
         n: 2,
-        d: [x, y, 0., 0.],
+        d: pair(x, y),
         ..ZERO
     };
     let Some(v) = call(&mut env, &mut s.frames, s.entry, 0) else {
@@ -723,6 +958,61 @@ mod tests {
         "
             ),
             Some([0.75, 0.25, 0.75, 1.0])
+        );
+    }
+    #[test]
+    fn dynamic_matrix_switch_array() {
+        assert_eq!(
+            run_pixel(
+                "
+            struct Uniforms { colors: array<vec4f,8>, }
+            fn shade(uv:vec2f)->vec4f {
+                var m=mat2x2f(uv,uv.yx);
+                m[1][0]=1.;
+                var a=array<vec2f,2>(uv,uv.yx);
+                a[0]=m*uv;
+                a[1].y=uniforms.colors[0].r;
+                switch(u32(uv.y*4.)){
+                    case 2u,3u: {return vec4f(a[0],a[1]);}
+                    default: {return vec4f(0.);}
+                }
+            }
+        "
+            ),
+            Some([0.8125, 0.375, 0.75, 0.25])
+        );
+    }
+    #[test]
+    fn rectangular_product_and_transpose() {
+        assert_eq!(
+            run_pixel(
+                "
+            fn shade(uv:vec2f)->vec4f {
+                let m=mat3x2f(uv,uv.yx,vec2f(1.,0.));
+                let q=m*transpose(m);
+                return vec4f(uv*q,q[0]);
+            }
+        "
+            ),
+            Some([0.6875, 0.5625, 1.625, 0.375])
+        );
+    }
+    #[test]
+    fn array_bounds_and_integer_builtins() {
+        assert!(
+            run_pixel(
+                "fn shade(p:vec2f)->vec4f{var a=array<f32,3>();return vec4f(a[u32(p.x*100.)]);}"
+            )
+            .is_none()
+        );
+        assert_eq!(
+            run_pixel(
+                "fn shade(p:vec2f)->vec4f{
+            let m=mat2x2f(p,p.yx);
+            return vec4f(determinant(m),f32(countOneBits(u32(p.y*4.))),faceForward(p,p,-p));
+        }"
+            ),
+            Some([-0.5, 2., 0.25, 0.75])
         );
     }
     #[test]
