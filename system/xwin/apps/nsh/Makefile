@@ -8,12 +8,17 @@ CFLAGS += -I $(BUILD_DIR)/include
 include qjs/quickjs.mk
 include taffy.mk
 OBJS = $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
-RES = icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
+RES = api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
 
 RUST_NOTICES = $(addprefix $(APP_DIR)/res/,LICENSE-APACHE LICENSE-TAFFY DEPENDENCY-LICENSES)
 
 .PHONY: all clean
-all: $(RUST_NOTICES) $(APP_DIR)/nsh $(APP_DIR)/res/LICENSES.txt $(APP_DIR)/res/LICENSE-QUICKJS $(addprefix $(APP_DIR)/res/,$(RES))
+.PHONY: gallery
+gallery:
+	@mkdir -p $(APP_DIR)/res
+	cp -R res/gallery res/nsh-gallery-ui $(APP_DIR)/res/
+
+all: gallery $(RUST_NOTICES) $(APP_DIR)/nsh $(APP_DIR)/res/LICENSES.txt $(APP_DIR)/res/LICENSE-QUICKJS $(addprefix $(APP_DIR)/res/,$(RES))
 
 $(APP_DIR)/nsh: $(OBJS) $(RUST_LIB) $(BUILD_DIR)/lib/libx.a \
 		$(BUILD_DIR)/lib/libgraph.a $(BUILD_DIR)/lib/libfont.a $(BUILD_DIR)/lib/libewoksys.a

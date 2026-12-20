@@ -1,18 +1,104 @@
 // EwokOS single-window NSH host. TSX compiles inside QuickJS; the application
 // is evaluated once. A repaint reconciles signal slots in creation order.
 (() => {
-  const slots = [];
+  // Modules retain state independently of render-time component slots.
+  let slots = [], current = null;
+  const tree = {slots:[], children:new Map()};
+  globalThis.withComponent = (type, props, fn) => {
+    const parent=current;
+    if (!parent) return fn();
+    const name=type.name+":"+(props.key ?? parent.position++);
+    if (!parent.children.has(name)) parent.children.set(name,{slots:[],children:new Map()});
+    const saved=slots, index=cursor;
+    current=parent.children.get(name);
+    current.position=0; current.frame=frame;
+    slots=current.slots; cursor=0;
+    try { return fn(); } finally { current=parent; slots=saved; cursor=index; }
+  };
+  let listener=null, frame=0;
+  function untracked(f) {
+    const saved=listener;
+    listener=null;
+    try {return f();} finally {listener=saved;}
+  }
+  function release(owner) {
+    for (const deps of owner.deps || []) deps.delete(owner);
+    owner.deps?.clear();
+    for (const dispose of owner.disposers || []) untracked(dispose);
+    owner.disposers=[];
+  }
+  function sweep(owner, removed=false) {
+    for (const [key,child] of owner.children) {
+      const gone=removed || child.frame!==frame;
+      sweep(child,gone);
+      if (gone) owner.children.delete(key);
+    }
+    if (removed) {
+      release(owner);
+      for (const slot of owner.slots) if (slot?.deps) release(slot);
+    }
+  }
+  function effect(f) {
+    const id=cursor++;
+    if (slots[id]) return;
+    const state=slots[id]={deps:new Set()};
+    state.run=()=>{
+      if (state.busy) return;
+      state.busy=true;
+      const saved=listener;
+      try {
+        release(state);
+        listener=state;
+        f();
+      } finally {listener=saved;state.busy=false;}
+    };
+    state.run();
+  }
+  function cleanup(f) {
+    const owner=listener || current;
+    if (owner) (owner.disposers ||= []).push(f);
+  }
+  function computed(f) {
+    const id=cursor++;
+    if (!slots[id]) {
+      const state=slots[id]={deps:new Set(),dirty:true};
+      const readers=new Set();
+      state.run=()=>{
+        if (state.dirty) return;
+        state.dirty=true;
+        for(const sub of [...readers]) sub.run();
+      };
+      state.get=()=>{
+        if(listener){listener.deps.add(readers); readers.add(listener);}
+        if (state.dirty) {
+          release(state);
+          const saved=listener;
+          listener=state;
+          try {state.value=state.f();state.dirty=false;} finally {listener=saved;}
+        }
+        return state.value;
+      };
+    }
+    slots[id].f=f;
+    if(current) slots[id].dirty=true;
+    return slots[id].get;
+  }
   let cursor, root, nodes, focus = 0;
   function signal(initial) {
     const slot = cursor++;
     if (!slots[slot]) {
       const id = nativeSignal();
       let value = initial;
-      const read = () => value;
+      const readers=new Set();
+      const read = () => {
+        if(listener){listener.deps.add(readers); readers.add(listener);}
+        return value;
+      };
       read.set = next => {
         if (!Object.is(next, value)) {
           value = next;
           nativeTouch(id);
+          for (const sub of [...readers]) sub.run();
         }
       };
       read.update = fn => read.set(fn(value));
@@ -23,6 +109,8 @@
   const View = "View", Text = "Text", Window = "Window";
   const Fragment = props => props.children;
   const Each = ({of, children}) => of.map((item, i) => children(() => item, () => i));
+  const If = ({when,children,else:other}) => when ? (typeof children==="function" ? children(()=>when) : children) : other;
+  let modules;
   const mount = component => { root = component; };
   const cache = new Map();
   function execute(name, source) {
@@ -31,8 +119,12 @@
     cache.set(name, exports);
     try {
       const local = request => require(request,name);
-      new Function("require","exports","h","Each","Fragment",compileTSX(source))(
-        local,exports,h,Each,Fragment);
+      const prior=slots, pos=cursor, owner=current;
+      slots=[];cursor=0;current=null;
+      try {
+        new Function("require","exports","h","Each","Fragment","If",compileTSX(source))(
+          local,exports,h,Each,Fragment,If);
+      } finally { slots=prior;cursor=pos;current=owner; }
       return exports;
     } catch (error) {
       cache.delete(name);
@@ -40,6 +132,7 @@
     }
   }
   function require(name, from) {
+    if (Object.hasOwn(modules,name)) return modules[name];
     if (name === "nsh") return {View, Text, signal, mount, Each};
     if (name === "nsh/desktop") return {Window};
     if (name === "nsh/test") return tests;
@@ -52,6 +145,9 @@
       else if (!parts.pop()) throw Error("Module outside entry directory: " + name);
     }
     const path = parts.join("/");
+    if (/\.(svg|wav|webp|png|gif)$/.test(path)) return "/apps/nsh/res/"+path;
+    if (path.endsWith(".json")) return JSON.parse(nativeModule(path));
+    if (path==="nsh-gallery-ui") return require("./index","nsh-gallery-ui/index.tsx");
     const choices = /\.tsx?$/.test(path) ? [path] : [path+".tsx",path+".ts"];
     for (const file of choices) {
       if (cache.has(file)) return cache.get(file);
@@ -66,9 +162,16 @@
   }
   globalThis.loadApp = (source, name) => {
     cursor = 0;
+    modules=globalThis.makeAPI?.({h,signal,View,Text,Window,Each,If,effect,computed,untracked,cleanup,mount}) ?? {};
+    if (globalThis.makeBase) modules["nsh/base"]=makeBase(modules.nsh);
     execute(name,source);
     if (!root) throw Error("Missing mount()");
-    globalThis.render = makeRenderer(cursor);
+    const paint=makeRenderer(0);
+    globalThis.render=(w,h)=>{
+      frame++;
+      current=tree;current.position=0;slots=tree.slots;
+      try { paint(w,h); } finally {current=null;sweep(tree);}
+    };
   };
   function flatten(value) {
     if (Array.isArray(value)) return value.map(flatten).join("");
