@@ -4,18 +4,20 @@
 #include <Widget/Slider.h>
 #include <x++/X.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <ewoksys/vdevice.h>
+#include <ewoksys/sys.h>
 #include <graph/graph_ex.h>
 #include <tinyjson/tinyjson.h>
 #include <string>
 
 using namespace Ewok;
 
-#define PANEL_W       240
+#define PANEL_W       224
 #define PANEL_ROW_H   32
-#define PANEL_PAD     4
-#define PANEL_H       (PANEL_PAD*2 + PANEL_ROW_H*2)
+#define PANEL_PAD     8
+#define PANEL_H       (PANEL_PAD*2 + PANEL_ROW_H*4)
 
 /*the AMOLED goes fully black at DCS level 0, which would leave no visible
   UI to slide back up; keep a floor so the panel always stays readable*/
@@ -65,23 +67,18 @@ public:
 	}
 
 protected:
-	/*round knob instead of the stock rounded-square handle: the pos rect
-	  is already square (w == slider height), so inscribe a 3D circle*/
-	void drawPos(graph_t* g, XTheme* theme, const grect_t& r) {
-		int32_t rad = (r.w < r.h ? r.w : r.h) / 2;
-		int32_t cx = r.x + r.w/2;
-		int32_t cy = r.y + r.h/2;
-		uint32_t base = theme->basic.bgColor;
-		graph_fill_circle_3d(g, cx, cy, rad, X::hidpiSize(2), base, false);
-		/*deep lit rim: shading a darker base keeps the light-axis gradient
-		  but pushes the shadow side well below the track colour, so the
-		  edge stands out without flattening into a solid outline*/
-		graph_circle_3d(g, cx, cy, rad, X::hidpiSize(2), graph_get_dark_color(base), false);
-		graph_circle_3d(g, cx, cy, rad-X::hidpiSize(4), 1, base, true);
-		/*soft specular towards the light gives the flat interior volume*/
-		graph_fill_circle(g, cx-rad/3, cy-rad/3, rad/4, 0x2effffff);
-		graph_fill_circle(g, cx-rad/3, cy-rad/3, rad/6, 0x44ffffff);
-	}
+    void drawBG(graph_t* g, XTheme*, const grect_t& r) {
+        int round = r.h/6;
+        graph_fill_round(g, r.x, r.y+r.h/2-round, r.w, 2*round, round, 0xff484e68);
+        int extent = getPos()+r.h/2;
+        graph_fill_round(g, r.x, r.y+r.h/2-round, extent, 2*round, round, 0xff78baff);
+    }
+
+    void drawPos(graph_t* g, XTheme*, const grect_t& r) {
+        int radius = r.h/4;
+        graph_fill_circle(g,r.x+r.w/2,r.y+r.h/2+2,radius,0x50000000);
+        graph_fill_circle(g,r.x+r.w/2,r.y+r.h/2,radius,0xffffffff);
+    }
 
 	void onPosChange() {
 		int lv = level();
@@ -265,7 +262,7 @@ void QuickPanel::initBrightness() {
 }
 
 void QuickPanel::applyBrightness() {
-	if(slider->pending < 0)
+	if(!slider || slider->pending < 0)
 		return;
 	char cmd[32];
 	snprintf(cmd, sizeof(cmd), "brightness %d", slider->pending);
@@ -276,12 +273,47 @@ void QuickPanel::applyBrightness() {
 	slider->pending = -1;
 }
 
+namespace Ewok {
+class PanelRoot: public RootWidget {
+    void onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
+        if(strcmp(theme->basic.fontName,"Roboto-Medium"))
+            theme->setFont("Roboto-Medium",X::hidpiSize(10));
+        theme->basic.fgColor=0xfff7f8ff;
+        theme->basic.fgDisableColor=0xffa4aec8;
+        graph_set(g,r.x,r.y,r.w,r.h,0xe3151930);
+    }
+};
+
+class PanelHeading: public Widget {
+    void onRepaint(graph_t* g,XTheme* theme,const grect_t& r) {
+        int inset=X::hidpiSize(10);
+        graph_draw_text_font_align(g,r.x+inset,r.y,r.w-2*inset,r.h,
+            "Control Center",theme->getFont(),X::hidpiSize(14),0xffffffff,
+            FONT_ALIGN_LEFT|FONT_ALIGN_V_CENTER);
+    }
+};
+
+class PanelShortcut: public Widget {
+    const char *text,*file;
+    void onRepaint(graph_t* g,XTheme* theme,const grect_t& r) {
+        int pad=X::hidpiSize(3);
+        graph_fill_round(g,r.x+pad,r.y+pad,r.w-2*pad,r.h-2*pad,r.h/4,0xff414962);
+        graph_draw_text_font_align(g,r.x,r.y,r.w,r.h,text,theme->getFont(),
+            theme->basic.fontSize,theme->basic.fgColor,FONT_ALIGN_CENTER);
+    }
+    bool onMouse(xevent_t* ev) {
+        if(ev->state!=MOUSE_STATE_CLICK)return false;
+        x_exec(file);
+        return true;
+    }
+public:
+    PanelShortcut(const char* title,const char* app):text(title),file(app){}
+};
+}
+
 void QuickPanel::onBuild() {
-	Popup::onBuild();
-	/*xlauncher-style body: keep the WM frame (no NO_FRAME) so MisaWM
-	  frosts the sheet and cuts the theme's rounded corners; the root
-	  is alpha so the client blends over that frost instead of a flat
-	  rectangle*/
+    Popup::onBuild();
+    setRoot(new PanelRoot());
 	root->setAlpha(true);
 	root->setType(Container::VERTICAL);
 
@@ -289,42 +321,73 @@ void QuickPanel::onBuild() {
 	gap->fix(0, X::hidpiSize(PANEL_PAD));
 	root->add(gap);
 
-	Container* row1 = new Container();
-	row1->setType(Container::HORIZONTAL);
-	row1->fix(0, X::hidpiSize(PANEL_ROW_H));
-	root->add(row1);
+	PanelHeading* heading = new PanelHeading();
+    heading->fix(0,X::hidpiSize(PANEL_ROW_H));
+    root->add(heading);
 
-	Blank* lead = new Blank();
-	lead->fix(X::hidpiSize(8), 0);
-	row1->add(lead);
+    // A virtual framebuffer has no brightness control. Present its real
+    // mode instead of a slider backed by a nonfunctional driver.
+    sys_info_t sys={};
+    sys_get_sys_info(&sys);
+    if(!strcmp(sys.machine,"virt")) {
+        xscreen_info_t scr={};
+        X::getScreenInfo(scr,0);
+        char mode[64];
+        snprintf(mode,sizeof(mode),"Display   %d × %d",scr.size.w,scr.size.h);
+        Label* display=new Label(mode);
+        display->fix(0,X::hidpiSize(PANEL_ROW_H));
+        root->add(display);
+    } else {
+        Container* row1 = new Container();
+        row1->setType(Container::HORIZONTAL);
+        row1->fix(0, X::hidpiSize(PANEL_ROW_H));
+        root->add(row1);
 
-	SunIcon* sun = new SunIcon();
-	sun->fix(X::hidpiSize(20), 0);
-	row1->add(sun);
+        Blank* lead = new Blank();
+        lead->fix(X::hidpiSize(8), 0);
+        row1->add(lead);
 
-	Blank* sep = new Blank();
-	sep->fix(X::hidpiSize(6), 0);
-	row1->add(sep);
+        SunIcon* sun = new SunIcon();
+        sun->fix(X::hidpiSize(20), 0);
+        row1->add(sun);
 
-	slider = new BrightnessSlider();
-	row1->add(slider);
+        Blank* sep = new Blank();
+        sep->fix(X::hidpiSize(6), 0);
+        row1->add(sep);
 
-	sep = new Blank();
-	sep->fix(X::hidpiSize(6), 0);
-	row1->add(sep);
+        slider = new BrightnessSlider();
+        row1->add(slider);
 
-	Label* pct = new Label("--");
-	pct->fix(X::hidpiSize(40), 0);
-	row1->add(pct);
-	slider->setPctLabel(pct);
+        sep = new Blank();
+        sep->fix(X::hidpiSize(6), 0);
+        row1->add(sep);
 
-	Blank* tail = new Blank();
-	tail->fix(X::hidpiSize(8), 0);
-	row1->add(tail);
+        Label* pct = new Label("--");
+        pct->fix(X::hidpiSize(40), 0);
+        row1->add(pct);
+        slider->setPctLabel(pct);
+
+        Blank* tail = new Blank();
+        tail->fix(X::hidpiSize(8), 0);
+        row1->add(tail);
+    }
 
 	wifiRow = new WifiRow();
 	wifiRow->fix(0, X::hidpiSize(PANEL_ROW_H));
 	root->add(wifiRow);
+
+    Container* shortcuts=new Container();
+    shortcuts->setType(Container::HORIZONTAL);
+    shortcuts->fix(0,X::hidpiSize(PANEL_ROW_H));
+    root->add(shortcuts);
+    Blank* indent=new Blank();
+    indent->fix(X::hidpiSize(5),0);
+    shortcuts->add(indent);
+    shortcuts->add(new PanelShortcut("Activity","/apps/xcores/xcores"));
+    shortcuts->add(new PanelShortcut("Appearance","/apps/xtheme/xtheme"));
+    indent=new Blank();
+    indent->fix(X::hidpiSize(5),0);
+    shortcuts->add(indent);
 
 	gap = new Blank();
 	gap->fix(0, X::hidpiSize(PANEL_PAD));
@@ -343,7 +406,7 @@ void QuickPanel::onTimer(uint32_t timerFPS, uint32_t timerSteps) {
 
 	/*slider geometry only exists after the first resize; read the
 	  current panel level back once each time the panel opens*/
-	if(needInit && slider->getRootArea().w > slider->getRootArea().h) {
+	if(needInit && slider && slider->getRootArea().w > slider->getRootArea().h) {
 		initBrightness();
 		needInit = false;
 	}
@@ -377,10 +440,12 @@ void QuickPanel::toggle(Widget* anchor) {
 	grect_t r = anchor->getScreenArea();
 	int32_t w = X::hidpiSize(PANEL_W);
 	int32_t h = X::hidpiSize(PANEL_H);
-	int32_t x = r.x + r.w - w;
+	int32_t pad=X::hidpiSize(6);
+    if(w>r.w-2*pad)w=r.w-2*pad;
+    int32_t x = r.x + r.w - w - pad;
 	if(x < 0)
 		x = 0;
-	int32_t y = r.y + r.h;
+	int32_t y = r.y + r.h + pad;
 
 	if(getCWin() == NULL)
 		popup(anchor->getWin(), x, y, w, h, "quickpanel",
