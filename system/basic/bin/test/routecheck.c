@@ -203,6 +203,52 @@ static int restart(void) {
     return 0;
 }
 
+/* The peer consumes a registered write and exits before replying.
+ * The caller must report a terminal error, never request legacy replay. */
+static int region_peer_exit(void) {
+    int child = fork();
+    CHECK(child >= 0);
+    if(!child) {
+        ipc_endpoint_t ep;
+        ipc_packet_t packet;
+        ipc_borrow_view_t view;
+        CHECK(!ipc_endpoint_create(1, &ep));
+        CHECK(!ipc_advertise(ep, IPC_SERVICE_REGION | IPC_IO_WRITE |
+                IPC_IO_STAGE | IPC_IO_BORROW));
+        CHECK(!ipc_packet_receive(ep, &packet));
+        CHECK(packet.env.msg.opcode == IPC_IO_WRITE);
+        CHECK(!ipc_borrow_view(&packet.env, &view));
+        CHECK(view.rights == IPC_BUFFER_READ && view.size == SIZE);
+        CHECK(((unsigned char*)view.addr)[SIZE-1] == 0xa7);
+        exit(0);
+    }
+    ipc_service_t service;
+    int rc = IPC_MSG_CLOSED;
+    for(int i = 0; i < 500 && rc == IPC_MSG_CLOSED; i++) {
+        usleep(10000);
+        rc = ipc_router_service(child, 4, &service);
+    }
+    CHECK(!rc);
+    void* data = malloc(SIZE);
+    CHECK(data);
+    memset(data, 0xa7, SIZE);
+    ipc_io_request_t req = {.operation = IPC_IO_WRITE, .size = SIZE, .fd = 4};
+    int saved = ipc_router_set_mode(IPC_MODE_REGION);
+    int result = 0;
+    ipc_router_region_stats_t before, after;
+    ipc_router_region_stats(&before);
+    CHECK(ipc_router_io(child, 4, NULL, 0, data, &req, &result) == 1);
+    CHECK(result == -1 && errno == EIO);
+    ipc_router_region_stats(&after);
+    CHECK(after.submissions == before.submissions + 1);
+    int status = -1;
+    CHECK(waitpid(child, &status, 0) >= 0 && WIFEXITED(status) && !WEXITSTATUS(status));
+    free(data);
+    ipc_router_set_mode(saved);
+    printf("routecheck: region peer exit without replay PASS\n");
+    return 0;
+}
+
 static int files(void) {
     int fd = open("/bin/msgtest", O_RDONLY);
     CHECK(fd >= 0);
@@ -340,6 +386,7 @@ int main(void) {
     CHECK(restart() == 0);
     CHECK(files() == 0);
     CHECK(modes() == 0);
+    CHECK(!region_peer_exit());
     printf("routecheck: modes PASS\n");
     printf("routecheck: PASS\n");
     return 0;

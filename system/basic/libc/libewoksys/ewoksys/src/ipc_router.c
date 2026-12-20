@@ -393,8 +393,10 @@ void ipc_router_stats(ipc_route_stats_t* out) {
     }
 }
 
-int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
-        void* data, ipc_io_request_t* q, ipc_io_pending_t* pending) {
+/* A non-NULL completion requests a synchronous Region round trip.
+ * AIO always uses separate submission and collection. */
+static int begin_io(int pid, int fd, fsinfo_t* info, off_t offset,
+        void* data, ipc_io_request_t* q, ipc_io_pending_t* pending, int* completion) {
     ipc_service_t service;
     ipc_buffer_t b = {0};
     if(!data || !q->size || q->dma || q->size > IPC_BUFFER_MAX_SIZE)
@@ -449,15 +451,21 @@ int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
             else
                 memset(pending->staging, 0, slot->buffer.capacity);
             kernel_tic_nsec(&pending->start);
-            int rc = ipc_region_submit(service.conn, pkt, slot->region, 0, q->size);
+            int rc = completion ?
+                ipc_region_call(service.conn, pkt, slot->region, 0, q->size) :
+                ipc_region_submit(service.conn, pkt, slot->region, 0, q->size);
+            /* Once the kernel has published a ticket, even an error on
+             * return is final. Never send a second write via legacy I/O. */
+            int accepted = !rc || (completion && pkt->env.reply);
+            if(completion) *completion = rc;
             pthread_mutex_lock(&lock);
-            if(rc) region_stats.failures++;
+            if(!accepted) region_stats.failures++;
             else {
                 region_stats.submissions++;
                 region_stats.hits += hit;
             }
             pthread_mutex_unlock(&lock);
-            if(!rc) return 1;
+            if(accepted) return 1;
             release_region(pending, 1);
             q->started = 0;
             ADD(counters[route].fallback, 1);
@@ -491,15 +499,19 @@ int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
     return 1;
 }
 
-int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
-        fsinfo_t* info, void* data) {
+int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
+        void* data, ipc_io_request_t* q, ipc_io_pending_t* pending) {
+    return begin_io(pid, fd, info, offset, data, q, pending, NULL);
+}
+
+static int finish_io(ipc_io_pending_t* pending, ipc_io_request_t* q,
+        fsinfo_t* info, void* data, int rc) {
     ipc_packet_t* pkt = &pending->packet;
     ipc_route_t route = pending->route;
     ipc_io_header_t h;
     int result;
     /* No replay beyond this point, even on close or malformed replies. */
     result = -1;
-    int rc = ipc_packet_wait(pkt);
     if(rc || pkt->length < sizeof(h) || pkt->result > (int)q->size)
         errno = EIO;
     else {
@@ -533,14 +545,21 @@ int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
     return result;
 }
 
+int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
+        fsinfo_t* info, void* data) {
+    return finish_io(pending, q, info, data, ipc_packet_wait(&pending->packet));
+}
+
 int ipc_router_io(int pid, int fd, fsinfo_t* info, off_t offset,
         void* data, ipc_io_request_t* q, int* result) {
     ipc_io_pending_t pending;
-    if(!ipc_router_begin(pid, fd, info, offset, data, q, &pending)) {
+    int completion = 0;
+    if(!begin_io(pid, fd, info, offset, data, q, &pending, &completion)) {
         /* Re-select only the legacy transports in dev_read/dev_write. */
         q->features = 0;
         return 0;
     }
-    *result = ipc_router_finish(&pending, q, info, data);
+    if(!pending.region_slot) completion = ipc_packet_wait(&pending.packet);
+    *result = finish_io(&pending, q, info, data, completion);
     return 1;
 }
