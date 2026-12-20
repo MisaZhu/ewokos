@@ -41,7 +41,7 @@ $(APP_DIR)/res/%: res/%
 	@mkdir -p $(dir $@)
 	cp $< $@
 
-all: $(APP_DIR)/res/plot.js
+all: $(APP_DIR)/res/plot.js $(APP_DIR)/res/terminal.js
 
 clean:
 	rm -f $(OBJS) $(OBJS:.o=.d)

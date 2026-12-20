@@ -247,6 +247,7 @@ int nsh_open(const char *path) {
         JS_SetPropertyStr(ctx,global,names[i],JS_NewCFunctionMagic(ctx,native_call,names[i],0,JS_CFUNC_generic_magic,i));
     JS_FreeValue(ctx,global);
     return load("/apps/nsh/res/compiler.js",NULL) || load("/apps/nsh/res/api.js",NULL)
+        || load("/apps/nsh/res/terminal.js",NULL)
         || load("/apps/nsh/res/plot.js",NULL) || load("/apps/nsh/res/base.js",NULL) || load("/apps/nsh/res/runtime.js",NULL)
         || load(path,"loadApp");
 }

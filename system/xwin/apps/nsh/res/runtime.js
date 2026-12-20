@@ -229,6 +229,7 @@
     cursor = 0;
     modules=globalThis.makeAPI?.({h,signal,View,Text,Window,Each,If,effect,computed,batch,untracked,cleanup,mount}) ?? {};
     if (globalThis.makeBase) modules["nsh/base"]={...makeBase(modules.nsh),DockArea:makeDock(modules.nsh)};
+    if (globalThis.makeTerminal && modules["nsh/base"]) modules["nsh/base"].Terminal=makeTerminal(modules.nsh);
     if (globalThis.makePlot) modules["nsh/base/plot"]=makePlot(modules.nsh);
     execute(name,source);
     if (!root) throw Error("Missing mount()");
@@ -543,7 +544,8 @@
         const input=n.type==="Input";
         const ink=color(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
         let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2+n.args[8]);
-        if(input&&inputId===n.id) nativeRect(x,y+height-2,width,2,0,0xff366af6);
+        if(n.props.__terminal) n.props.__terminal.paint(n,inputId===n.id);
+        else if(input&&inputId===n.id) nativeRect(x,y+height-2,width,2,0,0xff366af6);
         if(n.lines.length) globalThis.nativeClip?.(...n.visible);
         for(const line of n.lines) {
           const center=s.textAlign==="center"?x+width/2:x+n.left+measure(n.size,line)/2;
@@ -568,7 +570,10 @@
     };
   }
   globalThis.scrollAt=(x,y,delta)=>{
-    for(const n of nodes.slice().reverse()) if(n.max>0 && inside(n.visible,x,y)){
+    for(const n of nodes.slice().reverse()) {
+      if(!inside(n.visible,x,y))continue;
+      if(n.props.__terminal?.scroll(delta))return 1;
+      if(!(n.max>0))continue;
       const next=Math.min(n.max,Math.max(0,n.offset+delta));
       if(next===n.offset) continue;
       recentScroll=n.scroll;
@@ -616,6 +621,7 @@
     const input=nodes[inputId];
     if (input?.type==="Input") {
       if (down && !modifier) {
+        if(input.props.__terminal){input.props.__terminal.key(value,ctrl);return false;}
         const p=input.props, text=input.value;
         const char=String.fromCharCode(value);
         p.onKeyPress?.({key:({27:"Escape",13:"Enter",127:"Backspace",8:"Backspace"})[value]||char});
