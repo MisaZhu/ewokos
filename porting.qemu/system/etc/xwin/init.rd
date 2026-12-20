@@ -6,6 +6,8 @@
 @/bin/ipcserv /sbin/sessiond
 @/bin/bgrun /bin/session -r -t /dev/tty0
 
+@/bin/bgrun /sbin/sudod
+
 
 #@echo "+---------------------------------------+\n"
 #@echo "|  < EwokOS MicroKernel >               |\n" 
