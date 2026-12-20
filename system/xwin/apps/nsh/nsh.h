@@ -1,6 +1,9 @@
 #ifndef NSH_EWOKOS_H
 #define NSH_EWOKOS_H
 #include <graph/graph.h>
+int nsh_pcm_send(const uint8_t *, int);
+void nsh_sound_pump(void);
+void nsh_sound_close(void);
 void nsh_video_close(void);
 void nsh_video_blit(graph_t *,int,int,int,int);
 int nsh_video_info(const char *,int *);

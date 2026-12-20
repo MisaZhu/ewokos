@@ -219,7 +219,7 @@ static int run_window(int argc, char **argv) {
     win->on_repaint = repaint;
     if (smoke)
         x.on_loop = smoke_loop;
-    else if (gallery)
+    else
         x.on_loop = gallery_loop;
     if (xwin_set_visible(win, true) < 0 || x_run(&x, win) < 0)
         fprintf(stderr, "nsh: xserverd unavailable\n");

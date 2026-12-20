@@ -4,6 +4,23 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
   let viewport = {width:1080,height:850};
   globalThis.setViewport = (width,height) => { viewport = {width,height}; };
   const scheme = signal("light"), fps = signal(false);
+  const Sound = {
+    async available(){return !!globalThis.nativeSound?.();},
+    async load(src){
+      if(!await Sound.available())throw Object.assign(new Error("Audio unavailable"),{code:"ERR_FEATURE_UNAVAILABLE_ON_PLATFORM"});
+      const [id,seconds]=nativeSound(src instanceof Uint8Array?src.slice().buffer:src);
+      let live=true;
+      return {
+        get duration(){return live?seconds:0;},
+        play({volume=1,rate=1}={}){
+          if(!(volume>=0&&volume<=1&&rate>=0.5&&rate<=2))throw RangeError("Invalid Sound volume or rate");
+          if(live)nativeSound(id,volume,rate);
+        },
+        stop(){if(live)nativeSound(id,false);},
+        dispose(){if(live)nativeSound(id,true);live=false;}
+      };
+    }
+  };
   let theme;
   function token(key) {
     if (!theme) theme = JSON.parse(nativeModule("nsh-gallery-ui/theme.json") || "{}").cssVars || {};
@@ -207,7 +224,7 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     windowSize:()=>viewport,horizontalSizeClass:()=>viewport.width>=700?"regular":"compact",
     safeArea:zero,safeAreaInsets:()=>zero,keyboardFrame:()=>({...zero(),height:0,width:0}),
     colorScheme:scheme,setColorScheme:v=>scheme.set(v==="dark"?"dark":"light"),
-    Storage,keymap,Sound:{available:async()=>false},fpsEnabled:fps,setFpsEnabled:fps.set,
+    Storage,keymap,Sound,fpsEnabled:fps,setFpsEnabled:fps.set,
     appInfo:()=>({name:"Gallery",version:"1.0.0"}),openUrl};
   if(globalThis.makeShaders)Object.assign(nsh,makeShaders(nsh));
   if (globalThis.makeWebView) nsh.WebView=makeWebView(nsh);

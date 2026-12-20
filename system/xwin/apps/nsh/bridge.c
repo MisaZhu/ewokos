@@ -6,6 +6,7 @@
 #include "nsh.h"
 #include "rust/layout.h"
 
+void register_sound(JSContext *,JSValueConst);
 void register_web(JSContext *,JSValueConst);
 void close_web(void);
 void register_standard(JSContext *,JSValueConst);
@@ -267,6 +268,7 @@ int nsh_open(const char *path) {
     ctx = JS_NewContext(rt);
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
+    register_sound(ctx,global);
     register_web(ctx,global);
     register_standard(ctx,global);
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
@@ -293,6 +295,7 @@ int nsh_open(const char *path) {
 int nsh_failed(void) { return failed; }
 
 void nsh_close(void) {
+    nsh_sound_close();
     close_web();
     nsh_video_close();
     if (ctx) JS_FreeContext(ctx);
@@ -312,6 +315,7 @@ void nsh_render(int w,int h) {
 }
 
 int nsh_tick(void) {
+    nsh_sound_pump();
     budget=100000;
     if (!gallery || failed || call("runTimers",0,NULL,NULL)) return 0;
     return signal_dirty();
