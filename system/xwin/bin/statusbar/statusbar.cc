@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <time.h>
 #include <math.h>
+#include <ewoksys/sys.h>
+#include <string.h>
 #include "QuickPanel.h"
 
 using namespace Ewok;
@@ -202,8 +204,10 @@ protected:
         }
         if(x>size*11) {
             x-=size*9/4;
-            graph_circle(g,x-size/9,c-size/9,size*34/100,2,white);
-            stroke(g,x+size*.16f,c+size*.16f,x+size*.47f,c+size*.47f,size*.075f,white);
+            int half=size/2;
+            for(int i=0;i<4;i++)
+                graph_fill_round(g,x-half+i%2*(half+1),c-half+i/2*(half+1),
+                                 half-2,half-2,half/4,white);
             region(x-size,2*size,"/apps/xapps/xapps");
         }
         if(x>size*14) {
@@ -247,7 +251,7 @@ protected:
     void onTimer(uint32_t,uint32_t ticks) {
         struct tm t=localNow();
         if(t.tm_min!=minute){minute=t.tm_min;update();}
-        if(ticks%5)return;
+        if(ticks%5 || powerFD==-2)return;
         if(powerFD<0)powerFD=::open("/dev/power0",O_RDONLY);
         uint8_t p[3];
         if(powerFD>=0 && read(powerFD,p,sizeof(p))==3 && p[0] && p[2]<=100) {
@@ -257,7 +261,13 @@ protected:
     }
 
 public:
-    MenuBar():powerFD(-1),battery(-1),minute(-1),charging(false),used(0){setAlpha(true);}
+    MenuBar():powerFD(-1),battery(-1),minute(-1),charging(false),used(0){
+        setAlpha(true);
+        // QEMU's power driver emits a test ramp, not a battery reading.
+        sys_info_t sys={};
+        sys_get_sys_info(&sys);
+        if(!strcmp(sys.machine,"virt"))powerFD=-2;
+    }
     ~MenuBar(){if(powerFD>=0)::close(powerFD);}
 };
 
@@ -268,7 +278,7 @@ int main() {
     int width=scr.size.w,height=scr.size.h;
     int barH=X::hidpiSize(20);
     if(barH<24 && height>=480)barH=24;
-    const int style=XWIN_STYLE_NO_FOCUS|XWIN_STYLE_NO_FRAME|XWIN_STYLE_NO_TITLE|XWIN_STYLE_NO_BG_EFFECT;
+    const int style=XWIN_STYLE_NO_FOCUS|XWIN_STYLE_SPRITE;
     WidgetWin bar,tiles[2];
     bar.setRoot(new MenuBar());
     bar.open(&x,0,0,0,width,barH,"statusbar",style|XWIN_STYLE_SYSBOTTOM);
