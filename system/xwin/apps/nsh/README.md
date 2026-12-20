@@ -1,6 +1,6 @@
 # Native Shell on EwokOS
 
-This AArch64 port opens raw TSX files in one native xserverd window.
+This AArch64 port opens raw TSX files in native xserverd windows.
 QuickJS-NG evaluates the bundled Sucrase compiler inside EwokOS. Sucrase
 strips TypeScript and transforms JSX and imports on each launch. The
 EwokOS host implements a subset of [Native Shell](https://nsh.dev/),
@@ -15,12 +15,17 @@ locked dependencies on the first build. The compiler is checked in, so
 only rebuilding [compiler.js](qjs/README.md) requires Node and npm.
 
 ```sh
+git submodule update --init projects
+git -C projects submodule update --init --recursive browser/libs/ewebview
 rustup target add aarch64-unknown-none
 make -C porting.qemu/kernel QEMU_MEM=1024
-make -C porting.qemu/system x NSH=yes
+make -C porting.qemu/system x NSH=yes -j1
 ```
 
-Use a clean build when changing the kernel memory size. The X build puts
+Use a clean build when changing the kernel memory size or upgrading
+from an older xserverd. Recompile every xserverd object after changing
+its internal window structures. The serial build avoids competing
+installs of curses headers during a fresh parallel SDK build. The X build puts
 `apps/nsh/nsh` and its icon under `porting.qemu/system/build_aarch64`.
 NSH is opt-in so regular X builds do not require Rust. In a running EwokOS
 X session, open nsh from xapps or run `/apps/nsh/nsh` in xterm.
@@ -96,9 +101,13 @@ python3 porting.qemu/test_nsh.py --sync
 python3 porting.qemu/test_nsh.py --modules
 python3 porting.qemu/test_nsh_gallery.py --output /tmp/ewok-gallery
 python3 porting.qemu/test_nsh_keys.py --log /tmp/ewok-keys.log
-python3 porting.qemu/test_nsh_gallery_all.py --output /tmp/ewok-pages
+python3 porting.qemu/test_nsh_gallery_all.py --interact --output /tmp/ewok-pages
 python3 porting.qemu/report_nsh_gallery.py /tmp/ewok-pages
 python3 porting.qemu/test_nsh_loopback.py --output /tmp/ewok-loopback
+python3 porting.qemu/test_nsh_video.py --output /tmp/ewok-video
+python3 porting.qemu/test_nsh_wgsl.py --output /tmp/ewok-wgsl
+python3 porting.qemu/test_nsh_sound.py --output /tmp/ewok-sound
+python3 porting.qemu/test_nsh_desktop.py --output /tmp/ewok-desktop
 ```
 
 The guest runs `/apps/nsh/nsh --smoke` and evaluates the original
@@ -123,8 +132,13 @@ to repeat a selection. The all-pages test creates a separate disk per
 entry. It appends a test observer to the temporary JS runtime, checks
 the sidebar selection, module read, lazy component and visible content,
 and records serial output, screenshots and content hashes in the output
-directory. A pass covers startup and rendering. It does not exercise every
-control. The keys test injects all 22 key transitions of `colorshello`
+directory. With `--interact`, the runner sends QMP input and checks
+the response defined in [actions.js](tests/actions.js). The observer
+reads mounted labels, accessibility state and painted text. A label
+can be below the viewport. This checks a representative action for
+each demo. It does not cover every control or every backend side effect.
+Without this flag the runner checks startup and rendering only.
+The keys test injects all 22 key transitions of `colorshello`
 in one QMP call and checks both the XIM events and the search text.
 The virt keyboard queues changes, including empty release snapshots.
 The virt X startup profile enables ordered delivery with `vkeybd -q`.
@@ -134,8 +148,8 @@ startup profile. Replacing only the NSH application leaves input unchanged.
 Open `/tmp/ewok-pages/index.html` with its sibling PNG and log files.
 The loopback test builds a guest-only echo program and adds it to a
 temporary disk. A single-port QEMU hub provides a network device with
-no host or external connection. The test invokes the official TCP and
-WebSockets button handlers, then checks the displayed strings and the
+no host or external connection. The test invokes all seven Standard APIs
+card handlers, then checks the rendered strings and the
 server logs for the TCP, module WebSocket and global WebSocket exchanges.
 It does not inject mouse events. Keep the AArch64 compiler on PATH.
 
@@ -166,7 +180,7 @@ checkout containing the exact commit listed below.
 
 ## Compatibility and sources
 
-The single-window host implements reactive signals, computed values,
+The host implements reactive signals, computed values,
 effects, conditional JSX, module loading, timers and a subset of NSH
 platform APIs. The EwokOS implementation of `nsh/base` includes form
 controls, menus, tabs, accordions, trees, calendar selection and paged
@@ -178,31 +192,49 @@ creation order must remain stable within each component.
 
 ### Gallery backends
 
-* **Shader** uses eight bundled WGSL kernels. Python translates their
-  trusted source expressions into C++ at build time. The guest matches
-  the source and rasterizes on the CPU, with time and uniform updates.
-  It has no general runtime WGSL compiler or GPU backend.
-* **WebView** implements a small inline HTML/CSS subset and message
-  handlers in the app's QuickJS context. Only use trusted inline content.
-  Site navigation uses a text cache of two pages. There is no general
-  browser engine, network browsing or script isolation.
+* **Shader** parses new WGSL fragments in the guest with Naga 30 and
+  interprets the validated IR on the CPU. The eight bundled shaders
+  also have precompiled C++ fast paths. Dynamic fragments can use
+  scalar and vector math, uniforms, functions, branches, loops, switch,
+  matrix products, fixed arrays and texture sampling. The evaluator
+  has instruction limits. Local arrays hold up to 16 scalar components
+  and uniform arrays can hold up to 256 vec4f values. Derivatives and
+  some builtins remain unsupported. Backdrop sampling uses the captured
+  content surface.
+  The WGSL test loads a new TSX shader and checks pixel values after
+  a uniform change and a texture channel swap.
+* **WebView** embeds EWebView with Gumbo, litehtml and a separate
+  Mario JS VM for inline content. The Gallery uses HTML snapshots
+  for two URLs. Live HTTP requests require a networked guest and
+  an explicit `network={true}` prop. Scripts are disabled on URL pages.
 * **Video** uses the projects submodule's FFmpeg port to play local H.264
   and AAC, including the original MDN MP4. Initialize the submodule with
   `git submodule update --init projects` before building. See
   [media details](res/MEDIA.md) for scope, provenance and guest tests.
+* **Sound** loads short 16-bit PCM WAV cues from resources or bytes.
+  The guest mixes up to 16 voices. The sound test presses all ten
+  Gallery cues and checks the frame counts, levels and WAV device output.
+* **Desktop** supports up to 12 xserverd surfaces per process. The tray
+  uses an always-on-top icon window with a popup menu. Fullscreen uses
+  window maximization. Global shortcuts support Ctrl+Alt plus one letter.
+  The desktop test opens a document, clicks Export inside it, opens the
+  tray panel, and checks shortcut delivery after focus changes and again
+  after unregistering.
 * **Standard APIs** provides a subset of Buffer, paths, file URLs,
   process events, SHA-256, gzip and file operations under `/tmp/nsh`.
   The guest data directory is volatile. Session UUIDs use the guest's
   limited entropy source and must not be used as secrets. Subprocesses
   support echo and cat with at most 256 bytes of input. Gallery denies
-  host exit. TCP and WebSocket clients target the demo's loopback echo
-  ports 9876 and 9877. They require a network service and echo servers.
-  WebSocket payloads are limited to single frames of up to 125 bytes.
+  host exit. TCP and WebSocket clients can connect to eight distinct
+  guest loopback ports in the range 1024–65535. The demo needs echo
+  servers on 9876 and 9877. WebSocket payloads are limited to single
+  frames of up to 65535 bytes. The file API includes recursive mkdir
+  and removal, append and copy. Buffer supports UTF-8, hex and base64.
 
 This is a partial implementation. Nested text is flattened, only a
 subset of Flexbox styles and Canvas operations are supported, motion
 uses reduced-motion behavior and storage is process-local. The port
-does not provide the upstream JIT, CLI, multiple windows, OS notification
+does not provide the upstream JIT, CLI, OS notification
 service or a general-purpose shell for Terminal.
 Editor and RichEditor support a subset of the original editing commands.
 The Storage demo can repeat its startup counter update on repaint.

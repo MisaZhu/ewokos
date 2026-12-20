@@ -4,7 +4,8 @@ The TypeScript and TSX files here and in ../nsh-gallery-ui, plus supporting
 JSON and artwork, were copied from the examples directories of
 [longbridge/nsh v0.10.1](https://github.com/longbridge/nsh/tree/b799cb02bf7b01ffec81b2d2df6b42fee56f9b74/examples).
 Copyright 2026 Longbridge. Apache 2.0, see ../../rust/LICENSE-APACHE.
-The port does not include the development scripts, font files or audio pack.
+The ten WAV cues are distributed under the [cuelume MIT license](sounds/LICENSE).
+The port does not include the development scripts or font files.
 
 lucide.ts includes Lucide artwork under the ISC license.
 
