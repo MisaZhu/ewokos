@@ -8,7 +8,8 @@
 
 过去还有第二个扩展子模块 `sw.extra`，现已被**移除**：有用的部分并入了主树
 （curses 进了 `system/gui/libs/`，SDL2/浏览器/git 进了 `projects/`），
-其余（计算器、日历、doom、mario_vm）被舍弃。剩下的 `projects` 是
+其余（旧版计算器/日历移植、doom、mario_vm）被舍弃——计算器与日历后来以
+持续维护的原生应用形式回归到 `projects/apps/`。剩下的 `projects` 是
 **独立的 git 子模块**，不属于核心 `system/` 构建链，按需启用，
 里面 vendored 了一批"重量级"第三方库，供进阶应用（浏览器、视频播放器、3D、模拟器）使用。
 
@@ -75,7 +76,8 @@
 
 > 注意：`projects/Makefile` 的 `DIRS` 列出了默认构建的全部项目
 > （sdl2、minivmac、macemu、nesemu、opengl、opencl、vulkan、imgui、3dapps、games、
-> ereader、video、oled_saver、camera、browser、git、lighttpd、nx11、re3）。只构建或清理其中几个，
+> apps、ereader、video、camera、browser、git、lighttpd、bash、nx11、re3、
+> Python、PyTorch、vLLM）。只构建或清理其中几个，
 > 可在机器的 `system/` 目录用 `make projs <目录> ...` / `make clean projs <目录> ...`（见 19.5）。
 
 ### browser——网页浏览
@@ -115,10 +117,14 @@
 对应应用：[projects/video/apps/VideoPlayer](../../projects/video/apps/)、
 库自带的 [bin/mp4player.c](../../projects/video/libs/ffmpeg/bin/)。
 
-### 模拟器与游戏（无独立 libs）
+### 桌面应用、模拟器与游戏（无独立 libs）
+
+[projects/apps/](../../projects/apps/) 收纳了从 `system/xwin/apps/`
+迁出的桌面应用：`calculator` 计算器、`calendar` 日历、`clock` 时钟，
+以及音频播放器 `SndPlayer`（链接 SDK 里的 minimp3/vorbis/ogg）。
 
 `projects` 里的 **macemu / nesemu / minivmac**（模拟器）与
-**games**（`cards` 纸牌、`mine` 扫雷）**不自带 `libs/` 目录**：它们直接链接核心库
+**games**（`cards` 纸牌、`mine` 扫雷）同样**不自带 `libs/` 目录**：它们直接链接核心库
 （`EWOK_LIBC` / `EWOK_LIB_GRAPH` / `EWOK_LIB_X`），个别需要多媒体能力的
 再额外链 `projects/sdl2` 的 SDL2 家族。
 它们的源码本身就是“移植 + 适配 EwokOS”的范例，适合进阶阅读。

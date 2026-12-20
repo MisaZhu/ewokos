@@ -37,7 +37,7 @@
 好处立竿见影：
 
 1. **换肤 = 换进程**。仓库里现成四个窗口管理器：
-   [opencde](../../system/xwin/xwm/opencde/)（CDE 风格，系统默认）、
+   [opencde](../../system/xwin/xwm/opencde/)（SGI IRIX 4Dwm/Motif 风格，系统默认）、
    [ewokwm](../../system/xwin/xwm/ewokwm/)（圆角+阴影的现代风格）、
    [misawm](../../system/xwin/xwm/misawm/) 与
    [openlook](../../system/xwin/xwm/openlook/)（复古 OpenLook 风格）——
@@ -352,7 +352,11 @@ xwm 的实现被拆成清晰的三层，你只需要写最上面一层：
   阴影自然出现，不需要手工拼接直条和圆弧。
 
 对比之下 [OpenCDEWM](../../system/xwin/xwm/opencde/OpenCDEWM.cc)
-只有 114 行——CDE 风格的方角 3D 边框用默认几何就够了。
+（约 400 行）复刻了 SGI IRIX 4Dwm 的外观：黑描边 + 两像素斜面的凸起
+Motif 线脚边框、棋盘格抖动表面、卡其/灰色平涂标题栏配斜切标题、
+黑描边浮雕按钮刻蚀图案——无圆角、无阴影、失焦不半透明。
+全部靠重载 `draw*` 系列加一个锁定 HiDPI 缩放边框宽度的 `updateTheme`
+实现；默认几何原样保留。
 
 ### 跟着做：写一个最小 WM
 
@@ -416,6 +420,18 @@ int main(int argc, char** argv) {
 **主题参数必须两边一致，所以由服务器做唯一权威源**
 （[xtheme.c](../../system/xwin/drivers/xserverd/xtheme.c) 负责解析）。
 光标图案也按主题目录 `<主题>/xwm/cursors/*.json` 加载。
+
+在系统主题之上，**setup** 设置应用
+（[system/xwin/apps/setup/](../../system/xwin/apps/setup/)）让每个用户
+调整外观与 WM 参数，点 Apply 后保存到
+`/home/$USER/.setup/{x,xwm}/theme.json`（与系统主题文件同一 schema，
+尺寸用逻辑像素）。`loadTheme()` 加载完系统主题后，
+[XWM.cc](../../system/xwin/libs/x++/src/XWM.cc) 立刻把这两个用户文件
+叠加到服务器的 x 主题和 xwm 主题上——只覆盖用户文件里实际声明的字段——
+再把合并结果推回 xserverd（`X_DCNTL_SET_THEME` /
+`X_DCNTL_SET_XWM_THEME`），服务器仍是唯一权威源，设置也能延续到之后的
+每个会话。叠加逻辑放在 xwm 而不是 xserverd，是因为 xwm 以登录用户身份
+运行、能读用户的 home 目录，而 xserverd（sys/root）不能。
 
 ## 20.7 容错：xwm 崩了怎么办
 

@@ -11,7 +11,9 @@
 There used to be a second extension submodule, `sw.extra`; it has been
 **removed**. Its useful parts were absorbed into the main tree (curses
 into `system/gui/libs/`, SDL2/browser/git into `projects/`), and the rest
-(calculator, calendar, doom, mario_vm) was dropped. What remains is
+(the old calculator/calendar ports, doom, mario_vm) was dropped —
+calculator and calendar have since returned as maintained native apps
+under `projects/apps/`. What remains is
 `projects`: an **independent git submodule**, not part of the core
 `system/` build chain, enabled on demand. It vendors a batch of
 "heavyweight" third-party libraries for advanced applications (a
@@ -91,7 +93,8 @@ their own applications.
 
 > Note: `projects/Makefile`'s `DIRS` lists everything built by default
 > (sdl2, minivmac, macemu, nesemu, opengl, opencl, vulkan, imgui, 3dapps, games,
-> ereader, video, oled_saver, camera, browser, git, lighttpd, nx11, re3). To build or
+> apps, ereader, video, camera, browser, git, lighttpd, bash, nx11, re3,
+> Python, PyTorch, vLLM). To build or
 > clean only selected projects, use `make projs <dir> ...` / `make clean projs <dir> ...`
 > from the machine's `system/` directory (see 19.5).
 
@@ -135,11 +138,15 @@ The corresponding app:
 [projects/video/apps/VideoPlayer](../../projects/video/apps/), plus the
 library's own [bin/mp4player.c](../../projects/video/libs/ffmpeg/bin/).
 
-### Emulators and Games (No Dedicated libs)
+### Desktop Apps, Emulators and Games (No Dedicated libs)
+
+[projects/apps/](../../projects/apps/) holds the desktop apps relocated
+from `system/xwin/apps/`: `calculator`, `calendar`, `clock`, and
+`SndPlayer` (an audio player linking the SDK's minimp3/vorbis/ogg).
 
 The **macemu / nesemu / minivmac** (emulators) and **games** (`cards`,
 `mine`) in `projects` **don't carry their own `libs/`
-directories**: they link the core libraries directly (`EWOK_LIBC` /
+directories** either: they link the core libraries directly (`EWOK_LIBC` /
 `EWOK_LIB_GRAPH` / `EWOK_LIB_X`); the few needing multimedia capabilities
 additionally link the SDL2 family from `projects/sdl2`. Their source code
 itself is a fine example of "porting

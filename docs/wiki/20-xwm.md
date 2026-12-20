@@ -48,8 +48,8 @@ The benefits are immediate:
 
 1. **Reskinning = swapping a process**. The repo ships four ready-made
    window managers:
-   [opencde](../../system/xwin/xwm/opencde/) (CDE style, the system
-   default), [ewokwm](../../system/xwin/xwm/ewokwm/) (a modern style with
+   [opencde](../../system/xwin/xwm/opencde/) (SGI IRIX 4Dwm/Motif style,
+   the system default), [ewokwm](../../system/xwin/xwm/ewokwm/) (a modern style with
    rounded corners + shadows), [misawm](../../system/xwin/xwm/misawm/)
    and [openlook](../../system/xwin/xwm/openlook/) (retro OpenLook
    style) — all four live under `system/xwin/xwm/`. Change one line of a
@@ -411,9 +411,14 @@ enough — it overrides only the parts it cares about:
   per pixel with an integer SDF; the crescent-shaped shadow at rounded
   corners appears naturally, no manual splicing of straight strips and arcs.
 
-By contrast, [OpenCDEWM](../../system/xwin/xwm/opencde/OpenCDEWM.cc) is
-only 114 lines — CDE-style square 3D borders are fine with the default
-geometry.
+By contrast, [OpenCDEWM](../../system/xwin/xwm/opencde/OpenCDEWM.cc)
+(~400 lines) replicates the SGI IRIX 4Dwm look: a raised Motif molding
+frame with black outlines and two-pixel bevels, checkerboard-dithered
+surfaces, a flat khaki/gray title bar with an oblique (sheared) title, and
+black-outlined beveled buttons with engraved glyphs — no rounded corners,
+no shadow, no unfocused translucency. It's all `draw*` overrides plus a
+`updateTheme` that pins the HiDPI-scaled frame width; the default
+geometry is kept.
 
 ### Follow Along: Write a Minimal WM
 
@@ -480,6 +485,20 @@ agree on both sides, so the server acts as the single authoritative
 source** ([xtheme.c](../../system/xwin/drivers/xserverd/xtheme.c) does the
 parsing). Cursor glyphs are also loaded from the theme directory
 `<theme>/xwm/cursors/*.json`.
+
+On top of the system themes, the **setup** app
+([system/xwin/apps/setup/](../../system/xwin/apps/setup/)) lets each user
+tune appearance and WM parameters and, on Apply, saves them to
+`/home/$USER/.setup/{x,xwm}/theme.json` (same schema as the system theme
+files, sizes in logical pixels). Right after `loadTheme()` loads the
+system theme, [XWM.cc](../../system/xwin/libs/x++/src/XWM.cc) overlays
+these user files onto **both** the server's x theme and the xwm theme —
+only fields the user file actually declares are overridden — and pushes
+the merged result back to xserverd (`X_DCNTL_SET_THEME` /
+`X_DCNTL_SET_XWM_THEME`), so the server stays the single authoritative
+source and the settings survive into every new session. The overlay
+lives in xwm rather than xserverd because xwm runs as the logged-in user
+and can read the user's home, while xserverd (sys/root) cannot.
 
 ## 20.7 Fault Tolerance: What If xwm Crashes
 

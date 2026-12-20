@@ -217,8 +217,9 @@ ewokos/
 - Framebuffer 渲染、2D 辅助、字体、PNG/JPEG/GIF/SVG/TGA 支持
 - 架构加速的图形路径，包括 ARM、AArch64 和 x86 的缩放与旋转（`graph_rotate_to_arch`）
 - C 和 C++ 两种形式的 X 客户端库
-- 桌面应用，如 `xterm`、`xread`、`ximg`、`xlog`、`xapps`、`xeyes`、`clock`、`cards` 和 `mine`
-- `system/xwin/xwm/` 下的备选窗口管理器（`opencde`、`ewokwm`、`misawm`、`openlook`）
+- 桌面应用位于 `system/xwin/apps/`：`xterm`、`xfinder`（文件管理器）、`xapps`（应用网格），以及 macOS 风格的统一设置应用 `setup`（Wi-Fi / 蓝牙 / 外观 / 窗口管理器 / 终端面板），设置按用户持久化到 `~/.setup/`；旧的 `xwifi`、`xbt`、`xtheme`、`xwm_theme` 已并入其中
+- 工具与演示类应用归入 `system/xwin/apps/utils/`（`xread`、`ximg`、`xlog`、`xeyes`、`xcores`、`xprocs` 等）；`calculator`、`clock`、`calendar`、`SndPlayer` 位于 `projects/apps`，`cards`/`mine` 游戏位于 `projects/games`
+- `system/xwin/xwm/` 下的备选窗口管理器（默认 `opencde`，复刻 SGI IRIX 4Dwm Motif 装饰风格；另有 `ewokwm`、`misawm`、`openlook`）
 - 软件 **OpenGL ES 2.0 / EGL** 栈（`opengl`），带片上 GLSL 编译器，在 Raspberry Pi 5（VideoCore VII）、Raspberry Pi 4/CM4（VideoCore VI，`raspix`）、Qualcomm 8gen3（Adreno 690）和 Jetson Orin Nano（GA10B）上有真实 GPU 卸载 —— 见 [3D 图形与 OpenGL](#3d-图形与-opengl)
 - **Vulkan 1.0**（`vulkan`）和 **OpenCL 1.2**（`opencl`）栈，含 CPU + GPU 设备，以及 **KUDA**（`kuda`），一个 CUDA 驱动 API 兼容的计算层 —— 见 [GPU 计算：Vulkan、OpenCL 与 KUDA](#gpu-计算vulkanopencl-与-kuda)
 

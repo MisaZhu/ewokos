@@ -217,8 +217,9 @@ The tree already includes a large amount of board-specific and peripheral work.
 - Framebuffer rendering, 2D helpers, fonts, PNG/JPEG/GIF/SVG/TGA support
 - Arch-accelerated graphics paths, including scaling and rotation (`graph_rotate_to_arch`) for ARM, AArch64, and x86
 - X client libraries in both C and C++ forms
-- Desktop apps such as `xterm`, `xread`, `ximg`, `xlog`, `xapps`, `xeyes`, `clock`, `cards`, and `mine`
-- Alternate window managers under `system/xwin/xwm/` (`opencde`, `ewokwm`, `misawm`, `openlook`)
+- Desktop apps under `system/xwin/apps/`: `xterm`, `xfinder` (file manager), `xapps` (app grid), and `setup` — a macOS-style unified settings app (Wi-Fi / Bluetooth / Appearance / Window Manager / Terminal panes) with per-user persistence under `~/.setup/`; the old `xwifi`, `xbt`, `xtheme`, and `xwm_theme` apps were folded into it
+- Utility and demo apps grouped under `system/xwin/apps/utils/` (`xread`, `ximg`, `xlog`, `xeyes`, `xcores`, `xprocs`, ...); `calculator`, `clock`, `calendar`, and `SndPlayer` live in `projects/apps`, and the `cards`/`mine` games in `projects/games`
+- Alternate window managers under `system/xwin/xwm/` (`opencde` — the default, replicating SGI IRIX 4Dwm Motif decoration — plus `ewokwm`, `misawm`, `openlook`)
 - A software **OpenGL ES 2.0 / EGL** stack (`opengl`) with on-device GLSL compilers and real GPU offload on Raspberry Pi 5 (VideoCore VII), Raspberry Pi 4/CM4 (VideoCore VI, `raspix`), Qualcomm 8gen3 (Adreno 690) and Jetson Orin Nano (GA10B) — see [3D Graphics and OpenGL](#3d-graphics-and-opengl)
 - **Vulkan 1.0** (`vulkan`) and **OpenCL 1.2** (`opencl`) stacks with CPU + GPU devices, and **KUDA** (`kuda`), a CUDA-driver-API-compatible compute layer — see [GPU Compute: Vulkan, OpenCL and KUDA](#gpu-compute-vulkan-opencl-and-kuda)
 
