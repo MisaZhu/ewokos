@@ -220,7 +220,8 @@
   globalThis.loadApp = (source, name) => {
     cursor = 0;
     modules=globalThis.makeAPI?.({h,signal,View,Text,Window,Each,If,effect,computed,batch,untracked,cleanup,mount}) ?? {};
-    if (globalThis.makeBase) modules["nsh/base"]=makeBase(modules.nsh);
+    if (globalThis.makeBase) modules["nsh/base"]={...makeBase(modules.nsh),DockArea:makeDock(modules.nsh)};
+    if (globalThis.makePlot) modules["nsh/base/plot"]=makePlot(modules.nsh);
     execute(name,source);
     if (!root) throw Error("Missing mount()");
     const paint=makeRenderer(0);

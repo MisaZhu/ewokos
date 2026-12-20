@@ -5,13 +5,25 @@ import {parse} from 'sucrase/dist/parser/index.js';
 // until their branch is selected. Use the parser's paired context IDs
 // instead of scanning nested JS expressions or template literals.
 function lazyBranches(code) {
-  if (!code.includes("__nshJSX(If,")) return code;
+  if (!code.includes("__nshJSX(If,") && !code.includes("ref:")) return code;
   const {tokens}=parse(code,false,false,false);
   const insert=[];
   const text=t=>t && code.slice(t.start,t.end);
   const ends=new Map();
   for(const t of tokens) if(t.contextId!=null) ends.set(t.contextId,t);
+  const locals=new Set(), jsxProps=new Set();
   for(let i=0;i<tokens.length;i++) {
+    // NSH shorthand ref={local} assigns the mounted handle to a local let.
+    if(text(tokens[i])==="let") locals.add(text(tokens[i+1]));
+    if(text(tokens[i])==="__nshJSX"){
+      let end=i+3;
+      while(text(tokens[end])===".")end+=2;
+      if(text(tokens[end])==="," && text(tokens[end+1])==="{")jsxProps.add(tokens[end+1].contextId);
+    }
+    if(jsxProps.has(tokens[i].contextId) && text(tokens[i])==="ref" && text(tokens[i+1])===":" && locals.has(text(tokens[i+2]))
+      && [",","}"].includes(text(tokens[i+3]))){
+      insert.push([tokens[i+2].start,"__refHandle=>"],[tokens[i+2].end,"=__refHandle"]);
+    }
     if(text(tokens[i])!=="__nshJSX" || text(tokens[i+2])!=="If") continue;
     const end=ends.get(tokens[i+1].contextId),props=tokens[i+4];
     if(!end || text(props)!=="{") continue;
