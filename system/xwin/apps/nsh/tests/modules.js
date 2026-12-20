@@ -29,3 +29,25 @@ for (const path of ["../outside", "./parts/../../outside", "/abs.ts", "nsh/fs", 
 }
 assert.equal(reads.length, 3);
 assert.throws(() => loadApp('import "./absent";', "missing.tsx"), /Missing module/);
+
+// A line break immediately after return triggers automatic semicolon
+// insertion. Multi-line JSX branches and virtualized page data must survive.
+const code=compileTSX(`
+  const empty = <If when={false} else={
+    <Text>fallback</Text>
+  } />;
+  const table = <DataTable data={
+    page().rows
+  } dataStart={
+    page().start
+  } />;
+`);
+let page={rows:["one"],start:0};
+const read=new Function("__nshJSX","If","Text","DataTable","page",
+  code+";return [empty,table];");
+const [empty,table]=read((type,props,...children)=>({type,props,children}),
+  "If","Text","DataTable",()=>page);
+assert.equal(empty.props.else.children[0],"fallback");
+page={rows:["two"],start:42};
+assert.deepEqual(table.props.data,["two"]);
+assert.equal(table.props.dataStart,42);
