@@ -45,3 +45,30 @@ assert.equal(globalThis.presses,1);
 assert.equal(scrollAt(10,10,-68),1);
 frame();
 assert.deepEqual(labels,["first line","second"]);
+
+// Gallery Text, Scroll and Canvas compose sentences with conditional
+// components, numeric labels and badges nested under inline views.
+boxes[0]=[0,0,600,45];
+loadApp(`
+  import {View, Text, mount, Each, signal} from "nsh";
+  function Badge({children}) {
+    const count=signal(3);
+    return <View><Text>{children} {count()}</Text></View>;
+  }
+  const Image="Image";
+  function Sentence() {
+    return <Text>
+      {"Status "}<If when={true}><View><Text>LIVE</Text></View></If>
+      {" "}<Badge>♥</Badge>{" "}
+      <Each of={[1,2]}>{v=><Text>{v()}</Text>}</Each>
+      <If when={false} else={<Text>%</Text>}>{missing()}</If>
+      <Image alt=" logo"/><View/>
+    </Text>;
+  }
+  mount(Sentence);
+`, "Inline.tsx");
+for(let i=0;i<2;i++){
+  next=0; labels=[];
+  render(600,45);
+  assert.deepEqual(labels,["Status LIVE ♥ 3 12% logo"]);
+}

@@ -244,8 +244,16 @@
   function flatten(value) {
     if (Array.isArray(value)) return value.map(flatten).join("");
     if (typeof value === "function") return flatten(value());
-    if (value?.type === Text) return flatten(value.props.children);
-    return value == null || typeof value === "boolean" ? "" : String(value);
+    if (value == null || typeof value === "boolean") return "";
+    if (typeof value !== "object") return String(value);
+    // Components inside Text (including If and Each) must run with their
+    // own hook slots. Descend through wrappers without stringifying VNodes.
+    const {type,props}=value;
+    if (!props || !type) return "";
+    if (typeof type==="function")
+      return globalThis.withComponent(type,props,()=>flatten(type(props)));
+    if (type==="Image") return flatten(props.alt ?? props.accessibilityLabel);
+    return flatten(props.children);
   }
   const align = v => Math.max(0, ["", "flex-start", "center", "flex-end",
     "space-between", "space-around", "space-evenly"].indexOf(v));
