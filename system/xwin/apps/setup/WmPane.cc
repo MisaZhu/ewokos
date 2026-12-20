@@ -1,0 +1,316 @@
+#include "WmPane.h"
+#include <ewoksys/vdevice.h>
+#include <ewoksys/vfs.h>
+#include <ewoksys/fsinfo.h>
+#include <string.h>
+#include <stdio.h>
+
+namespace Ewok {
+
+/* card geometry shared by layout and paint */
+static void wmCards(int32_t w, int32_t h,
+		grect_t& desk, grect_t& frame, grect_t& effects, grect_t& apply,
+		int32_t& secY1, int32_t& secY2, int32_t& secY3) {
+	int32_t p = X::hidpiSize(20);
+	secY1 = X::hidpiSize(52);
+	desk.x = p; desk.y = secY1 + X::hidpiSize(18);
+	desk.w = w - 2*p; desk.h = X::hidpiSize(110);
+	secY2 = desk.y + desk.h + X::hidpiSize(8);
+	frame.x = p; frame.y = secY2 + X::hidpiSize(18);
+	frame.w = w - 2*p; frame.h = 3*X::hidpiSize(30) + X::hidpiSize(8);
+	secY3 = frame.y + frame.h + X::hidpiSize(8);
+	effects.x = p; effects.y = secY3 + X::hidpiSize(18);
+	effects.w = w - 2*p; effects.h = 3*X::hidpiSize(28) + X::hidpiSize(8);
+	apply.w = X::hidpiSize(96); apply.h = X::hidpiSize(32);
+	apply.x = w - p - apply.w; apply.y = h - p - apply.h;
+}
+
+WmPane::WmPane(ColorDialog* cd, FontDialog* fd, FileDialog* fild):
+		Pane("Window Manager"), colorDialog(cd), fontDialog(fd),
+		fileDialog(fild), loaded(false) {
+	memset(&themeCopy, 0, sizeof(themeCopy));
+
+	preview = new Image();
+	add(preview);
+
+	wallBtn = new RoundLabelButton("");
+	wallBtn->setEventFunc(wallClick, this);
+	add(wallBtn);
+
+	desktopSw = new ColorSwatch();
+	desktopSw->setEventFunc(swatchClick, this);
+	add(desktopSw);
+	frameBgSw = new ColorSwatch();
+	frameBgSw->setEventFunc(swatchClick, this);
+	add(frameBgSw);
+	frameFgSw = new ColorSwatch();
+	frameFgSw->setEventFunc(swatchClick, this);
+	add(frameFgSw);
+
+	fontBtn = new RoundLabelButton("system");
+	fontBtn->setEventFunc(fontClick, this);
+	add(fontBtn);
+
+	roundSl = new RoundSlider(this);
+	roundSl->setRange(25);      /* corner radius 0..24 */
+	add(roundSl);
+	titleSl = new RoundSlider(this);
+	titleSl->setRange(33);      /* title height 16..48 */
+	add(titleSl);
+	shadowSl = new RoundSlider(this);
+	shadowSl->setRange(33);     /* shadow 0..32 */
+	add(shadowSl);
+
+	applyBtn = new LabelButton("Apply");
+	applyBtn->setEventFunc(applyClick, this);
+	add(applyBtn);
+}
+
+void WmPane::onLayout() {
+	if(area.w <= 0 || area.h <= 0)
+		return;
+	grect_t desk, frame, effects, apply;
+	int32_t secY1, secY2, secY3;
+	wmCards(area.w, area.h, desk, frame, effects, apply, secY1, secY2, secY3);
+
+	int32_t m = X::hidpiSize(8);
+	preview->setArea(desk.x + m, desk.y + m,
+			desk.w - 2*m, X::hidpiSize(56));
+
+	int32_t rowY = desk.y + m + X::hidpiSize(56) + m;
+	int32_t rowH = X::hidpiSize(30);
+	int32_t sw = X::hidpiSize(44);
+	int32_t sh = X::hidpiSize(22);
+	int32_t bw = X::hidpiSize(170);
+	desktopSw->setArea(desk.x + desk.w - X::hidpiSize(12) - sw,
+			rowY + (rowH - sh)/2, sw, sh);
+	wallBtn->setArea(desk.x + desk.w - X::hidpiSize(12) - sw - X::hidpiSize(8) - bw,
+			rowY, bw, rowH);
+
+	int32_t frH = X::hidpiSize(30);
+	for(int i=0; i<2; i++) {
+		int32_t ry = frame.y + X::hidpiSize(4) + i*frH;
+		ColorSwatch* s = (i == 0) ? frameBgSw : frameFgSw;
+		s->setArea(frame.x + frame.w - X::hidpiSize(12) - sw,
+				ry + (frH - sh)/2, sw, sh);
+	}
+	int32_t ry = frame.y + X::hidpiSize(4) + 2*frH;
+	fontBtn->setArea(frame.x + frame.w - X::hidpiSize(12) - bw,
+			ry + (frH - rowH)/2, bw, rowH);
+
+	int32_t erH = X::hidpiSize(28);
+	int32_t slH = X::hidpiSize(16);
+	int32_t slX = effects.x + X::hidpiSize(130);
+	int32_t slW = effects.w - X::hidpiSize(130) - X::hidpiSize(56);
+	RoundSlider* sls[3] = { roundSl, titleSl, shadowSl };
+	for(int i=0; i<3; i++) {
+		int32_t ey = effects.y + X::hidpiSize(4) + i*erH;
+		sls[i]->setArea(slX, ey + (erH - slH)/2, slW, slH);
+	}
+
+	applyBtn->setArea(apply.x, apply.y, apply.w, apply.h);
+}
+
+void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
+	Pane::onRepaint(g, theme, r);
+	grect_t desk, frame, effects, apply;
+	int32_t secY1, secY2, secY3;
+	wmCards(r.w, r.h, desk, frame, effects, apply, secY1, secY2, secY3);
+	desk.x += r.x; desk.y += r.y;
+	frame.x += r.x; frame.y += r.y;
+	effects.x += r.x; effects.y += r.y;
+	apply.x += r.x; apply.y += r.y;
+
+	drawSectionTitle(g, desk.x + X::hidpiSize(4), secY1 + r.y, "DESKTOP", theme);
+	drawCard(g, desk, theme);
+	drawSectionTitle(g, frame.x + X::hidpiSize(4), secY2 + r.y, "FRAME", theme);
+	drawCard(g, frame, theme);
+	drawSectionTitle(g, effects.x + X::hidpiSize(4), secY3 + r.y, "EFFECTS", theme);
+	drawCard(g, effects, theme);
+
+	int32_t fs = (int32_t)theme->basic.fontSize;
+	int32_t m = X::hidpiSize(8);
+	int32_t rowY = desk.y + m + X::hidpiSize(56) + m;
+	int32_t rowH = X::hidpiSize(30);
+	graph_draw_text_font(g, desk.x + X::hidpiSize(12),
+			rowY + (rowH - fs)/2, "Wallpaper", theme->getFont(), fs,
+			theme->basic.fgColor);
+	/* small caption above the desktop color chip */
+	graph_draw_text_font(g, desk.x + desk.w - X::hidpiSize(12) - X::hidpiSize(44) - X::hidpiSize(60),
+			rowY + (rowH - fs)/2, "Color", theme->getFont(), fs, subText(theme));
+
+	int32_t frH = X::hidpiSize(30);
+	const char* frameLabels[3] = { "Frame background", "Frame text", "Title font" };
+	for(int i=0; i<3; i++) {
+		int32_t fy = frame.y + X::hidpiSize(4) + i*frH;
+		graph_draw_text_font(g, frame.x + X::hidpiSize(12),
+				fy + (frH - fs)/2, frameLabels[i], theme->getFont(), fs,
+				theme->basic.fgColor);
+		if(i > 0)
+			drawRowSep(g, frame.x + X::hidpiSize(12), fy,
+					frame.w - X::hidpiSize(24), theme);
+	}
+
+	int32_t erH = X::hidpiSize(28);
+	const char* effLabels[3] = { "Corner radius", "Title height", "Shadow" };
+	uint32_t vals[3] = {
+		roundSl->getValue(),
+		16 + titleSl->getValue(),
+		shadowSl->getValue()
+	};
+	for(int i=0; i<3; i++) {
+		int32_t ey = effects.y + X::hidpiSize(4) + i*erH;
+		graph_draw_text_font(g, effects.x + X::hidpiSize(12),
+				ey + (erH - fs)/2, effLabels[i], theme->getFont(), fs,
+				theme->basic.fgColor);
+		char v[16];
+		snprintf(v, sizeof(v), "%u", vals[i]);
+		graph_draw_text_font(g, effects.x + effects.w - X::hidpiSize(40),
+				ey + (erH - fs)/2, v, theme->getFont(), fs, subText(theme));
+		if(i > 0)
+			drawRowSep(g, effects.x + X::hidpiSize(12), ey,
+					effects.w - X::hidpiSize(24), theme);
+	}
+
+	graph_draw_text_font(g, r.x + pad(),
+			apply.y + (apply.h - fs)/2,
+			"Apply pushes the theme to the window manager.",
+			theme->getFont(), fs, subText(theme));
+}
+
+void WmPane::swatchClick(Widget* wd, xevent_t* evt, void* arg) {
+	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
+		return;
+	ColorSwatch* btn = (ColorSwatch*)wd;
+	WmPane* p = (WmPane*)arg;
+	p->colorDialog->popup(wd->getWin(), 256, 160, "color", XWIN_STYLE_NO_RESIZE, btn);
+	p->colorDialog->setColor(btn->getColor());
+}
+
+void WmPane::fontClick(Widget* wd, xevent_t* evt, void* arg) {
+	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
+		return;
+	WmPane* p = (WmPane*)arg;
+	p->fontDialog->popup(wd->getWin(), 320, 320, "font", XWIN_STYLE_NO_RESIZE, wd);
+}
+
+void WmPane::wallClick(Widget* wd, xevent_t* evt, void* arg) {
+	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
+		return;
+	WmPane* p = (WmPane*)arg;
+	RoundLabelButton* btn = (RoundLabelButton*)wd;
+	std::string fname = btn->getLabel();
+	char dir[FS_FULL_NAME_MAX];
+	vfs_dir_name(fname.c_str(), dir, FS_FULL_NAME_MAX);
+	p->fileDialog->setInitPath(dir);
+	p->fileDialog->popup(wd->getWin(), 320, 320, "image", XWIN_STYLE_NO_RESIZE, wd);
+}
+
+void WmPane::applyClick(Widget* wd, xevent_t* evt, void* arg) {
+	(void)wd;
+	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
+		return;
+	((WmPane*)arg)->applyTheme();
+}
+
+void WmPane::activate() {
+	Pane::activate();
+	loadTheme();
+}
+
+void WmPane::loadTheme() {
+	int xserv_pid = dev_get_pid("/dev/x");
+	if(xserv_pid < 0)
+		return;
+	proto_t out;
+	PF->init(&out);
+	if(dev_cntl_by_pid(xserv_pid, X_DCNTL_GET_XWM_THEME, NULL, &out) != 0) {
+		PF->clear(&out);
+		return;
+	}
+	proto_read_to(&out, &themeCopy, sizeof(xwm_theme_t));
+	PF->clear(&out);
+	loaded = true;
+
+	desktopSw->setColor(themeCopy.desktopBGColor);
+	frameBgSw->setColor(themeCopy.frameBGColor);
+	frameFgSw->setColor(themeCopy.frameFGColor);
+	fontBtn->setLabel(themeCopy.fontName);
+	wallBtn->setLabel(themeCopy.patternName);
+
+	WidgetWin* win = getWin();
+	if(win != NULL) {
+		preview->dupTheme(win->getTheme());
+		preview->getTheme()->basic.bgColor = themeCopy.desktopBGColor;
+		preview->loadImage(themeCopy.patternName);
+	}
+
+	uint32_t v = themeCopy.round;
+	if(v > 24) v = 24;
+	roundSl->setValue(v);
+	v = themeCopy.titleH;
+	if(v < 16) v = 16;
+	if(v > 48) v = 48;
+	titleSl->setValue(v - 16);
+	v = themeCopy.shadow;
+	if(v > 32) v = 32;
+	shadowSl->setValue(v);
+	update();
+}
+
+void WmPane::applyTheme() {
+	if(!loaded)
+		loadTheme();
+	int xserv_pid = dev_get_pid("/dev/x");
+	if(xserv_pid < 0)
+		return;
+	themeCopy.desktopBGColor = desktopSw->getColor();
+	themeCopy.frameBGColor = frameBgSw->getColor();
+	themeCopy.frameFGColor = frameFgSw->getColor();
+	memset(themeCopy.fontName, 0, FONT_NAME_MAX);
+	strncpy(themeCopy.fontName, fontBtn->getLabel().c_str(), FONT_NAME_MAX-1);
+	memset(themeCopy.patternName, 0, THEME_NAME_MAX);
+	strncpy(themeCopy.patternName, wallBtn->getLabel().c_str(), THEME_NAME_MAX-1);
+	themeCopy.round = roundSl->getValue();
+	themeCopy.titleH = 16 + titleSl->getValue();
+	themeCopy.shadow = shadowSl->getValue();
+
+	proto_t in;
+	PF->init(&in)->add(&in, &themeCopy, sizeof(xwm_theme_t));
+	dev_cntl_by_pid(xserv_pid, X_DCNTL_SET_XWM_THEME, &in, NULL);
+	PF->clear(&in);
+}
+
+bool WmPane::handleDialog(XWin* from, int res, void* arg) {
+	if(from == colorDialog &&
+			(arg == desktopSw || arg == frameBgSw || arg == frameFgSw)) {
+		if(res == Dialog::RES_OK) {
+			uint32_t color = colorDialog->getColor();
+			uint8_t alpha = colorDialog->getTransparent();
+			color = (color & 0x00ffffff) | ((uint32_t)alpha << 24);
+			ColorSwatch* btn = (ColorSwatch*)arg;
+			btn->setColor(color);
+			if(arg == desktopSw) {
+				preview->getTheme()->basic.bgColor = color;
+				preview->update();
+			}
+		}
+		return true;
+	}
+	if(from == fontDialog && arg == fontBtn) {
+		if(res == Dialog::RES_OK)
+			fontBtn->setLabel(fontDialog->getResult());
+		return true;
+	}
+	if(from == fileDialog && arg == wallBtn) {
+		if(res == Dialog::RES_OK) {
+			std::string fname = fileDialog->getResult();
+			wallBtn->setLabel(fname);
+			preview->loadImage(fname.c_str());
+		}
+		return true;
+	}
+	return false;
+}
+
+}

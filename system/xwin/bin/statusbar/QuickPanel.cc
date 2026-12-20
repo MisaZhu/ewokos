@@ -208,9 +208,9 @@ protected:
 	bool onMouse(xevent_t* ev) {
 		if(ev->state != MOUSE_STATE_CLICK)
 			return false;
-		/*open the full wifi manager; it takes focus, so the panel
-		  closes itself through Popup::onUnfocus*/
-		x_exec("/apps/xwifi/xwifi");
+		/*open the unified setup app straight on its Wi-Fi pane (arg 0);
+		  it takes focus, so the panel closes itself through Popup::onUnfocus*/
+		x_exec("/apps/setup/setup 0");
 		return true;
 	}
 
