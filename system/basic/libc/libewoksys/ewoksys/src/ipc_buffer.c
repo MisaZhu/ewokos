@@ -1,4 +1,5 @@
 #include <ewoksys/ipc_buffer.h>
+#include <ewoksys/ipc_msg.h>
 #include <ewoksys/syscall.h>
 
 static int buffer_request(uint32_t op, uint32_t arg, uint32_t rights, ipc_buffer_t* out) {
@@ -56,14 +57,27 @@ int ipc_region_unregister(ipc_region_t region) {
     return (int)syscall3(SYS_IPC_MSG, EWOK_MB_REGION_UNREGISTER, region.id, region.generation);
 }
 
-int ipc_region_submit(ipc_conn_t conn, ipc_packet_t* packet, ipc_region_t region,
-                      uint32_t offset, uint32_t length) {
+static int region_request(uint32_t op, ipc_conn_t conn, ipc_packet_t* packet,
+                          ipc_region_t region, uint32_t offset, uint32_t length) {
     if(!packet || packet->handle) return IPC_MSG_INVALID;
     packet->env.msg.args[0] = region.id;
     packet->env.msg.args[1] = region.generation;
     packet->env.msg.args[2] = offset;
     packet->env.msg.args[3] = length;
-    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_REGION_SUBMIT, conn, (ewokos_addr_t)packet);
+    return (int)syscall3(SYS_IPC_MSG, op, conn, (ewokos_addr_t)packet);
+}
+
+int ipc_region_submit(ipc_conn_t conn, ipc_packet_t* packet, ipc_region_t region,
+                      uint32_t offset, uint32_t length) {
+    return region_request(EWOK_MB_REGION_SUBMIT, conn, packet, region, offset, length);
+}
+
+int ipc_region_call(ipc_conn_t conn, ipc_packet_t* packet, ipc_region_t region,
+                    uint32_t offset, uint32_t length) {
+    if(!packet) return IPC_MSG_INVALID;
+    packet->env.reply = 0;
+    int rc = region_request(EWOK_MB_REGION_CALL, conn, packet, region, offset, length);
+    return rc ? rc : ipc_packet_wait(packet);
 }
 
 int ipc_region_stats(ipc_region_stats_t* out) {
