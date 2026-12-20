@@ -7,6 +7,7 @@
 #include <string.h>
 
 #define SAMPLES 32
+#define STEADY_SAMPLES 15
 #define REGION_BYTES 32768
 static unsigned char reference[REGION_BYTES];
 static const char* modes[] = {"auto", "legacy", "packet", "region"};
@@ -19,7 +20,10 @@ static int run(int fd, size_t size, int registered) {
     uint32_t times[SAMPLES];
     const int mode = ipc_router_get_mode();
     const int verify = !registered && size == REGION_BYTES;
-    uint32_t first = 0;
+    uint32_t first = 0, steady[STEADY_SAMPLES];
+    ipc_router_region_stats_t start, finish;
+    if(verify && mode == IPC_MODE_AUTO)
+        ipc_router_region_stats(&start);
     ipc_router_stats(before);
     int rc = 0;
     for(unsigned i = 0; i < SAMPLES; i++) {
@@ -39,6 +43,8 @@ static int run(int fd, size_t size, int registered) {
             break;
         }
         if(!i) first = b-a;
+        if(verify && i >= SAMPLES - STEADY_SAMPLES)
+            steady[i - (SAMPLES - STEADY_SAMPLES)] = b-a;
         unsigned j = i;
         while(j && times[j-1] > b-a) {
             times[j] = times[j-1];
@@ -47,6 +53,8 @@ static int run(int fd, size_t size, int registered) {
         times[j] = b-a;
     }
     ipc_router_stats(after);
+    if(verify && mode == IPC_MODE_AUTO)
+        ipc_router_region_stats(&finish);
     if(!rc) {
         printf("%u %s %u %u", (unsigned)size, registered ? "pool" : "heap",
                 times[SAMPLES/2], times[SAMPLES-1]);
@@ -59,6 +67,25 @@ static int run(int fd, size_t size, int registered) {
             uint32_t hot = times[mid + (first <= times[mid])];
             printf("ipcbench-%s: first_ns=%u warm_n=%u warm_median_ns=%u verified=%u\n",
                    modes[mode], first, SAMPLES-1, hot, SAMPLES);
+            /* Same final window for all modes. No extra reads or warmup. */
+            for(unsigned k = 1; k < STEADY_SAMPLES; k++) {
+                uint32_t value = steady[k];
+                unsigned j = k;
+                while(j && steady[j-1] > value) {
+                    steady[j] = steady[j-1];
+                    --j;
+                }
+                steady[j] = value;
+            }
+            uint64_t sum = 0;
+            for(unsigned k = 0; k < SAMPLES; k++)
+                sum += times[k];
+            printf("ipcbench-window: mode=%s last_n=%u median_ns=%u mean32_ns=%u\n",
+                   modes[mode], STEADY_SAMPLES, steady[STEADY_SAMPLES/2], (unsigned)(sum/SAMPLES));
+            if(mode == IPC_MODE_AUTO)
+                printf("ipcbench-auto-region: registrations=%u submitted=%u hits=%u failures=%u\n",
+                       finish.registrations-start.registrations, finish.submissions-start.submissions,
+                       finish.hits-start.hits, finish.failures-start.failures);
         }
     }
     if(registered)
