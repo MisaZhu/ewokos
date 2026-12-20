@@ -1,4 +1,6 @@
 [
+    {"name": "Roboto-Medium", "file": "/usr/system/fonts/Roboto-Medium.ttf"},
+    {"name": "Roboto-Regular", "file": "/usr/system/fonts/Roboto-Regular.ttf"},
     {"name": "system", "file": "/usr/system/fonts/system.ttf"},
     {"name": "smallpixel", "file": "/usr/system/fonts/smallpixel.ttf"},
     {"name": "Menlo", "file": "/usr/system/fonts/Menlo.ttf"},
