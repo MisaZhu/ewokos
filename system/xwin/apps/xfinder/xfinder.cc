@@ -74,8 +74,11 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	/*window shows right away; directory entries are loaded and drawn
-	  progressively inside the event loop*/
-	fm->loadDir("/");
+	  progressively inside the event loop. An optional path argument selects
+	  the starting directory; loadDir falls back to "/" if it is missing or
+	  invalid.*/
+	const char* startPath = (argc > 1 && argv[1][0] != 0) ? argv[1] : "/";
+	fm->loadDir(startPath);
 	widgetXRun(&x, &win);
 	return 0;
 }
