@@ -357,7 +357,51 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
       chip("Previous",()=>go(start()-10)),label((start()+1)+" / "+count),chip("Next",()=>go(start()+10))),
       view({flexDirection:"row"},header),rows);
   }
-  return {Avatar,AvatarGroup:row,Link,SplitView,Tree,Command,Carousel,CarouselItem,CarouselContent:group,
+  // TextView's block and inline subset. Keep the visible and searchable
+  // strings in the same representation, including line breaks.
+  function parseMarkdown(source) {
+    const blocks=String(source).split(/\r?\n/).map(line=>{
+      const heading=line.match(/^(#{1,6})\s+/);
+      if(heading)line=line.slice(heading[0].length);
+      const spans=[];
+      let start=0;
+      for(const match of line.matchAll(/(!?)\[([^\]]*)\]\((\S+?)(?:\s+"([^"]*)")?\)|\*\*(.+?)\*\*|`([^`]+)`/g)){
+        if(match.index>start)spans.push({text:line.slice(start,match.index)});
+        const [,image,title,url,tooltip,bold,code]=match;
+        spans.push({text:title??bold??code,url,tooltip,image:!!image,bold:!!bold,code:!!code});
+        start=match.index+match[0].length;
+      }
+      if(start<line.length)spans.push({text:line.slice(start)});
+      return {type:heading?"heading":"paragraph",level:heading?.[1].length,spans};
+    });
+    return {blocks};
+  }
+  const blockText=b=>b.spans?.map(s=>s.text).join("") ?? b.text ?? "";
+  function TextView(p) {
+    const html=p.html?.replace(/<a\s+[^>]*href=["']([^"']+)["'][^>]*>(.*?)<\/a>/gi,"[$2]($1)")
+      .replace(/<br\s*\/?\s*>|<\/(?:p|div|h[1-6]|li)>/gi,"\n").replace(/<[^>]+>/g,"")
+      .replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&");
+    const doc=p.document || parseMarkdown(p.markdown ?? html ?? "");
+    let offset=0;
+    return view({gap:3,...p.style},doc.blocks.map(b=>{
+      const size=b.level?Math.max(15,24-b.level*2):14;
+      const line=blockText(b);
+      const hit=p.searchMatches?.findIndex(m=>m.start>=offset && m.start<offset+line.length);
+      offset+=line.length+1;
+      return view({flexDirection:"row",flexWrap:"wrap",minHeight:size,
+        backgroundColor:hit>=0?(hit===p.currentSearchMatch?"#ffd272":"#fff3bb"):undefined},
+        (b.spans || [{text:line}]).map(s=>{
+          const text=h(Text,{style:{fontSize:size,color:s.url?accent:ink,fontWeight:b.level||s.bold?700:400,
+            backgroundColor:s.code?"#e3e9f1":undefined,flexShrink:1}},s.text);
+          if(!s.url)return text;
+          return action({},()=>s.image?p.onImagePress?.({image:{src:s.url,alt:s.text}}):
+            p.onLinkPress?p.onLinkPress({url:s.url}):openUrl?.(s.url),text);
+        }));
+    }));
+  }
+  TextView.parse=parseMarkdown;
+  TextView.plainText=doc=>doc.blocks.map(blockText).join("\n");
+  return {TextView,Avatar,AvatarGroup:row,Link,SplitView,Tree,Command,Carousel,CarouselItem,CarouselContent:group,
     CarouselPrevious:p=>carouselButton(p,-1),CarouselNext:p=>carouselButton(p,1),
     CarouselPagination:row,CarouselPaginationItem:p=>carouselButton(p,0),
     ResizablePanelGroup:row,ResizablePanel:wrapper({flex:1}),DataTable,DatePicker,
