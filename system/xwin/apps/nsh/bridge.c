@@ -6,7 +6,10 @@
 #include "nsh.h"
 #include "rust/layout.h"
 
+void register_widgets(JSContext *,JSValueConst);
+void widgets_window(int id, int event);
 void register_desktop(JSContext *,JSValueConst);
+void register_process(JSContext *,JSValueConst);
 void register_sound(JSContext *,JSValueConst);
 void register_web(JSContext *,JSValueConst);
 void close_web(void);
@@ -269,6 +272,8 @@ int nsh_open(const char *path) {
     ctx = JS_NewContext(rt);
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
+    if (!strcmp(path,NSH_XPROCS_ENTRY)) register_process(ctx,global);
+    register_widgets(ctx,global);
     register_desktop(ctx,global);
     register_sound(ctx,global);
     register_web(ctx,global);
@@ -299,6 +304,7 @@ int nsh_open(const char *path) {
 int nsh_failed(void) { return failed; }
 
 void nsh_close(void) {
+    widgets_window(-1,1);
     nsh_sound_close();
     close_web();
     nsh_video_close();
@@ -309,6 +315,7 @@ void nsh_close(void) {
 }
 
 void nsh_desktop_event(int id,int event){
+    widgets_window(id,event);
     budget=100000;
     JSValue args[]={JS_NewInt32(ctx,id),JS_NewInt32(ctx,event)};
     if(!failed)call("desktopEvent",2,args,NULL);

@@ -65,7 +65,8 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
     return win;
   }
   function DesktopWindow(props){
-    if(!props.id || props.id==="main")return props.children;
+    if(!props.id || props.id==="main")return props.renderer
+      ? h(Window,{renderer:props.renderer},props.children) : props.children;
     const old=get(props.id);
     if(props.open===false)old?.close();
     else if(!old)open(()=>props.children,props);
