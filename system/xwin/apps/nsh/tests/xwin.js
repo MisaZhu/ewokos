@@ -88,3 +88,9 @@ frame();
 assert.equal(widgets[3].text,"A");
 assert.equal(frames,3);
 assert.deepEqual(events,["press","press","scroll","scroll","press","key","key","key"]);
+// Empty scrolling space can be focused for arrow keys without an onPress.
+events.length=0;
+press(70,70);
+keyEvent(24,true,false,false);
+keyEvent(24,false,false,false);
+assert.deepEqual(events,["press","scroll","scroll"]);

@@ -303,7 +303,9 @@
     }
     execute(name,source);
     if (!root) throw Error("Missing mount()");
-    const paint=makeRenderer(0);
+    // The installed Gallery and its test entry have the same module path.
+    // All of their desktop surfaces share this renderer, including popups.
+    const paint=makeRenderer(0,name==="gallery/App.tsx" && typeof globalThis.nativeXwinBegin==="function");
     globalThis.render=(w,h)=>{
       frame++;
       current=tree;current.position=0;slots=tree.slots;
@@ -635,22 +637,35 @@
   // Layout ids match the native widget slots, including clipped descendants.
   // Plain controls carry paint data only. Custom drawing runs synchronously
   // inside the native widget's repaint callback in client coordinates.
+  const surfaces=new Set(["Image","Video","WebSurface","Plot"]);
+  const stateful=new Set(["SwitchButton","Checkbox","Slider","TreeItem"]);
   function submitWidget(n,paint) {
     const p=n.props,input=n.type==="Input";
     const press=p.onPress||p.desktop?.windowControl;
     const scroll=n.max>0||p.onWheel||p.__terminal||n.type==="WebSurface";
     const flags=(press?1:0)|(input?2:0)|(scroll?4:0)|
-      (p.dragValue!=null||p.onDrop?8:0)|(inputId===n.id?16:0);
-    const type=input?"EditLine":n.type===Text?"Label":p.__list||p.__extent?"List":
+      (p.dragValue!=null||(nodes.controls&&p.__control==="Slider"&&press)?8:0)|
+      (p.onDrop?(nodes.controls?64:8):0)|
+      (inputId===n.id?16:0)|(nodes.controls&&(p.__hover||n.tip)?32:0);
+    let type=input?"EditLine":n.type===Text?"Label":p.__list||p.__extent?"List":
       n.type==="Scroll"?"Scroll":n.type==="Button"?"Button":
       n.type===View||n.type==="Overlay"?(press?"Button":"View"):"Canvas";
     if(paint && n.type==="Scroll") {
       paint.offset=n.offset||0;
       paint.max=n.max||0;
     }
-    nativeXwinNode(n.id,n.parent,type,...n.box,...n.visible,flags,input?n.value:n.label,paint);
+    if(nodes.controls) {
+      if(p.__control)type=p.__control;
+      else if(p.__shader)type="Shader";
+      else if(surfaces.has(n.type))type=n.type;
+      else if(n.type===Text && n.lines.length>1)type="Text";
+      else if(p.__cols>1)type="Grid";
+      const meta=p.__meta || (p.__cols>1?{columns:p.__cols}:null);
+      const text=input?n.value:p.__text??n.label;
+      nativeXwinNode(n.id,n.parent,type,...n.box,...n.visible,flags,text,paint,meta);
+    } else nativeXwinNode(n.id,n.parent,type,...n.box,...n.visible,flags,input?n.value:n.label,paint);
   }
-  function makeRenderer(start) {
+  function makeRenderer(start,widgetApp) {
     return (w,h)=>{
       viewHeight=h;
       globalThis.setViewport?.(w,h);
@@ -661,7 +676,7 @@
       globalThis.popups=[];
       globalThis.popupWidth=w;
       globalThis.popupHeight=h;
-      if(modules["nsh/desktop"]?.currentWindow?.()?.options?.renderer==="nsh-xwin") nodes.xwin=true;
+      if(widgetApp || modules["nsh/desktop"]?.currentWindow?.()?.options?.renderer==="nsh-xwin") nodes.xwin=true;
       visit(root,-1,w);
       // Inserting a list row before a focused input changes its layout id.
       // Restore focus only when a single field matches the prior identity.
@@ -700,7 +715,10 @@
         if(p?.type==="Scroll") p.max=Math.max(p.max||0,y+height-p.raw[1]-p.raw[3]);
         n.props.onLayout?.({bounds:bounds([x-(p?.raw[0]||0),y-(p?.raw[1]||0),width,height])});
       }
-      if(nodes.xwin)nativeXwinBegin(w,h);
+      if(nodes.xwin) {
+        nodes.controls=typeof globalThis.nativeXwinValue==="function";
+        nativeXwinBegin(w,h);
+      }
       for(const n of nodes) {
         const p=nodes[n.parent];
         // Transform the whole subtree before clipping and hit testing.
@@ -837,6 +855,10 @@
     const hit=nodes?.xwin?nodes[nativeXwinEvent("drag",x,y,phase)]:null;
     if(phase===0){
       cancelDrag();
+      if(nodes?.controls && hit?.props.__control==="Slider") {
+        drag={x,y,slider:true};
+        return;
+      }
       const source=nodes?.findLast(n=>(!nodes.xwin||hit===n)&&n.props.dragValue!=null&&inside(n.visible,x,y));
       if(source)drag={x,y,value:source.props.dragValue};
       return;
@@ -847,6 +869,14 @@
       return;
     }
     drag.active=true;
+    if(drag.slider) {
+      if(hit?.props.__control==="Slider") {
+        const [a,b,width,height]=hit.box;
+        hit.props.onPress?.({x:x-a,y:y-b,width,height,dragging:phase===1,nativeValue:nativeXwinValue(hit.id)});
+      }
+      if(phase===2)drag=null;
+      return;
+    }
     const value=drag.value;
     const next=nodes.findLast(n=>(!nodes.xwin||hit===n)&&n.props.onDrop&&inside(n.visible,x,y)&&
       (!n.props.canDrop||n.props.canDrop(value)));
@@ -862,7 +892,8 @@
   };
   let hovered;
   globalThis.hoverAt=(x,y)=>{
-    const target=nodes?.findLast(n=>(n.props.__hover || n.tip) && inside(n.visible,x,y));
+    const target=nodes?.controls ? nodes[nativeXwinEvent("hover",x,y,0)]
+      : nodes?.findLast(n=>(n.props.__hover || n.tip) && inside(n.visible,x,y));
     const next=target?.props.__hover||target?.tip?.hover;
     if(hovered===next)return;
     hovered?.(false);
@@ -888,9 +919,21 @@
         focus=buttons().indexOf(n);
         globalThis.nativeLog?.("NSH_PRESS "+(n.props.accessibilityLabel||n.label||n.id)+" "+x+","+y);
         const [a,b,width,height]=n.box;
-        n.props.onPress({x:x-a,y:y-b,width,height});
+        const event={x:x-a,y:y-b,width,height};
+        if(nodes.controls && stateful.has(n.props.__control)) {
+          event.nativeValue=nativeXwinValue(n.id);
+          // Controlled fields must reconcile even if the owner rejects a change.
+          invalidate();
+        }
+        n.props.onPress(event);
         return;
       }
+    }
+    // A click on non-interactive content should direct subsequent keyboard
+    // scrolling to its native scroll ancestor without moving that viewport.
+    if(nodes.xwin && nodes.some(n=>n.max>0 && inside(n.visible,x,y))) {
+      const scroller=nodes[nativeXwinEvent("scroll",x,y,0)];
+      if(scroller?.max>0)recentScroll=scroller.scroll;
     }
     focusInput(null);
   };
