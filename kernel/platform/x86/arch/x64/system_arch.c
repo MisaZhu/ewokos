@@ -34,9 +34,12 @@ void invalidate_icache_all(void) {
 #endif
 }
 
-/* boot.S calls this before runtime init.  Boards with a multiboot2 parser
- * provide a strong implementation; the generic x86 fallback keeps other
- * targets linkable when no multiboot2 handover is used. */
+/* boot.S calls these before runtime init.  Boards with a multiboot parser
+ * provide a strong implementation; the generic x86 fallbacks keep other
+ * targets linkable when no multiboot handover is used. */
+__attribute__((weak)) void x86_multiboot_setup(void) {
+}
+
 __attribute__((weak)) void x86_multiboot2_setup(void) {
 }
 
