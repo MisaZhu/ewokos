@@ -52,8 +52,19 @@ static xwin_t* get_owner_at(x_t* x, int32_t px, int32_t py, int* win_frame_pos) 
                 *win_frame_pos = pos;
             return win;
         }
-        if(check_in_rect(px, py, &win->xinfo->wsr))
-            return win;
+        if(check_in_rect(px, py, &win->xinfo->wsr)) {
+            /* The floating Dock owns only the shelf, not its soft shadow
+             * and transparent corners. Read the published surface bounds. */
+            uint32_t dock = XWIN_STYLE_LAUNCHER | XWIN_STYLE_SYSTOP;
+            if((win->xinfo->style & dock) != dock)
+                return win;
+            graph_t* src = win_comp_src(win);
+            int64_t sx = (int64_t)px-win->xinfo->wsr.x;
+            int64_t sy = (int64_t)py-win->xinfo->wsr.y;
+            if(src && src->buffer && sx>=0 && sx<src->w && sy>=0 && sy<src->h &&
+                    (src->buffer[sy*src->w+sx] >> 24) >= 56)
+                return win;
+        }
         win = win->prev;
     }
     return NULL;
