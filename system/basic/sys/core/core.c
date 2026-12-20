@@ -805,7 +805,10 @@ int main(int argc, char** argv) {
     exit_pending_init();
     _ipc_servs = hashmap_new(16);
 
-    ipc_serv_run(handle_ipc, NULL, NULL, IPC_NON_BLOCK);
+    if(ipc_serv_run(handle_ipc, NULL, NULL, IPC_NON_BLOCK) != 0) {
+        klog("core: ipc setup refused!\n");
+        return -1;
+    }
     syscall0(SYS_CORE_READY);
 
     while(1) {

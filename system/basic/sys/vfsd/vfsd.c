@@ -51,7 +51,10 @@ int main(int argc, char** argv) {
      * worker thread inside this proc; all shared state is guarded by
      * _vfs_lock (see the lock rules in vfsd.h).
      */
-    ipc_serv_run(handle, clear_pending_zombies, NULL, IPC_MULTI_TASK);
+    if(ipc_serv_run(handle, clear_pending_zombies, NULL, IPC_MULTI_TASK) != 0) {
+        klog("vfsd: ipc setup refused!\n");
+        return -1;
+    }
 
     while(true) {
         /*

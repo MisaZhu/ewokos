@@ -8,6 +8,7 @@
 #include <ewoksys/shm.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/vdevice.h>
+#include <ewoksys/klog.h>
 #include <graph/graph.h>
 #include <x/xcntl.h>
 #include <x/xwm.h>
@@ -513,7 +514,12 @@ static void handle(int from_pid, int cmd, proto_t* in, proto_t* out, void* p) {
 
 void xwm_run(xwm_t* xwm) {
     mapping_release(-1);
-    ipc_serv_run(handle, NULL, xwm, IPC_NON_BLOCK);
+    /* setup refused: xserverd could never reach this process, so do not
+       register it as the window manager and idle - return and let it exit */
+    if(ipc_serv_run(handle, NULL, xwm, IPC_NON_BLOCK) != 0) {
+        slog("xwm: ipc setup refused, no window manager\n");
+        return;
+    }
 
     setenv("XWM", "true");
     proto_t in;

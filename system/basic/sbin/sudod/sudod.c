@@ -454,7 +454,10 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    ipc_serv_run(handle_ipc, NULL, NULL, 0);
+    if(ipc_serv_run(handle_ipc, NULL, NULL, 0) != 0) {
+        slog("sudod: IPC setup refused\n");
+        return -1;
+    }
 
     while(1) {
         for(int i = 0; i < SUDOD_JOB_MAX; i++) {

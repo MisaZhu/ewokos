@@ -1513,7 +1513,25 @@ int device_run(vdevice_t* dev, const char* mnt_point, int mnt_type, int mode, bo
         ipc_flags |= IPC_MULTI_TASK;
     }
 
-    ipc_serv_run(handle, device_handled, dev, ipc_flags);
+    /*
+     * A refused SYS_IPC_SETUP (the kernel could not give the handler its
+     * stack) means ipc_ready() was never announced. Falling into the loop
+     * below would leave this process alive but unreachable, and whoever
+     * started the driver - ipcserv in init.rd - sits in ipc_wait_ready() on
+     * a live pid forever: the boot stops on that line with nothing logged.
+     * Say so, undo the mount and return, so the caller exits and the waiter
+     * sees the pid go away. No retry here: the refusal is not transient from
+     * this process's point of view.
+     */
+    if(ipc_serv_run(handle, device_handled, dev, ipc_flags) != 0) {
+        klog("device_run: ipc setup refused, %s is not served\n",
+                mnt_point != NULL ? mnt_point : "(no mount point)");
+        if(mnt_point != NULL && dev->umount != NULL)
+            dev->umount(dev, dev->mnt_info.node, dev->extra_data);
+        vfs_umount(dev->mnt_info.node);
+        _files_hash = NULL;
+        return -1;
+    }
 
     int res = 0;
     if(dev->mounted != NULL)
