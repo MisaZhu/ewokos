@@ -280,7 +280,7 @@ class PanelRoot: public RootWidget {
             theme->setFont("Roboto-Medium",X::hidpiSize(10));
         theme->basic.fgColor=0xfff7f8ff;
         theme->basic.fgDisableColor=0xffa4aec8;
-        graph_set(g,r.x,r.y,r.w,r.h,0xe3151930);
+        graph_set(g,r.x,r.y,r.w,r.h,0x94151930);
     }
 };
 
@@ -313,8 +313,9 @@ public:
 
 void QuickPanel::onBuild() {
     Popup::onBuild();
-    setRoot(new PanelRoot());
-	root->setAlpha(true);
+    PanelRoot* panel = new PanelRoot();
+    panel->setAlpha(true);
+    setRoot(panel);
 	root->setType(Container::VERTICAL);
 
 	Blank* gap = new Blank();
@@ -449,7 +450,7 @@ void QuickPanel::toggle(Widget* anchor) {
 
 	if(getCWin() == NULL)
 		popup(anchor->getWin(), x, y, w, h, "quickpanel",
-				XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_BG_EFFECT);
+				XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_BG_EFFECT | XWIN_STYLE_SPACE_POPUP);
 	else {
 		moveTo(x, y);
 		pop();

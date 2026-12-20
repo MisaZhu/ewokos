@@ -442,6 +442,47 @@ static void blit_win_area_opaque(graph_t* g, graph_t* disp_g, int32_t win_x, int
     }
 }
 
+/* A decoration-less sprite has an unused frame canvas. Cache only blurred
+   RGB there, never the client artwork. This lets the Dock animate over the
+   same glass and lets a changed backdrop invalidate it by generation. */
+static void frost_sprite(xwin_t* win, graph_t* ws, graph_t* display, grect_t part) {
+    graph_t* glass = win->frame_g;
+    graph_t* source = win->backdrop;
+    if(!win->backdrop_valid || !source || !ws->buffer || !glass->buffer ||
+            source->w != glass->w || source->h != glass->h ||
+            ws->w != glass->w || ws->h != glass->h)
+        return;
+    grect_t bounds = {0, 0, ws->w, ws->h};
+    if(!grect_insect(&bounds, &part) || part.w <= 0 || part.h <= 0)
+        return;
+    if(win->backdrop_drawn_generation != win->backdrop_generation) {
+        int sw = (source->w + 3) / 4, sh = (source->h + 3) / 4;
+        if(sw < 2 || sh < 2)
+            return;
+        graph_t* low = graph_new(NULL, sw, sh);
+        if(!low)
+            return;
+        graph_scale_tof_smooth(source, low, 0.25f);
+        graph_gaussian_blur(low, 0, 0, sw, sh, 5);
+        graph_scale_fit_tof_cpu(low, glass);
+        graph_free(low);
+        win->backdrop_drawn_generation = win->backdrop_generation;
+    }
+    /* The shell leaves the outside of each rounded tile transparent.
+       Feather the blur for partial coverage on the anti-aliased edge. */
+    for(int y = part.y; y < part.y + part.h; ++y) {
+        int start = y * ws->w + part.x;
+        for(int i = start; i < start + part.w; ++i) {
+            uint32_t a = ws->buffer[i] >> 24;
+            glass->buffer[i] = (glass->buffer[i] & 0xffffff) |
+                    ((a >= 48 ? 255u : a * 255 / 48) << 24);
+        }
+    }
+    graph_blt_alpha(glass, part.x, part.y, part.w, part.h, display,
+            win->xinfo->winr.x + part.x, win->xinfo->winr.y + part.y,
+            part.w, part.h, 0xff);
+}
+
 /*blit the rect d (frame coordinates) of the window onto the display,
   sourcing the pixels split up: the workspace part comes straight from
   the buffer the client published (frame_g never received it), everything
@@ -462,6 +503,10 @@ static void blit_win_part(x_t* x, xwin_t* win, graph_t* disp_g,
     int32_t win_y = win->xinfo->winr.y;
 
     graph_t* ws = win_comp_src(win);
+    if(alpha && ws && win->xinfo->alpha &&
+            (win->xinfo->style & (XWIN_STYLE_SPRITE | XWIN_STYLE_FROST)) ==
+                (XWIN_STYLE_SPRITE | XWIN_STYLE_FROST))
+        frost_sprite(win, ws, disp_g, *d);
     if(win_bg_effect_active(x, win) || frame_cuts_ws(x, win) ||
             ws == NULL || ws_blur_active(x, win)) {
         if(alpha)

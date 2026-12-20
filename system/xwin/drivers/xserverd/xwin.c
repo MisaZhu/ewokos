@@ -10,6 +10,7 @@
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/klog.h>
 #include "xwin.h"
+#include "xmotion.h"
 
 /*how long a published frame may sit unconsumed before its client is let go
   anyway. Normally one step: x_poll_updates accepts, x_repaint composites
@@ -176,6 +177,7 @@ void x_switch_space(x_t* x, int space, bool move) {
     xwin_t* focus = x->win_focus;
     if(move && (!focus || pinned(focus))) return;
     x_unfocus(x);
+    x_motion_cancel(x);
     x->active_space = space;
     x->current.popup_grab = x->current.mouse_grab = NULL;
     x->im_state.down_win_fd = -1;
@@ -310,6 +312,7 @@ xwin_t* get_next_focus_win(x_t* x, bool skip_launcher) {
 }
 
 void x_del_win(x_t* x, xwin_t* win) {
+    if(x_motion_owns(win)) x_motion_cancel(x);
     if(win == x->win_focus) {
         hide_win(x, x->im_state.win_xim);
         x->im_state.xim_wanted = false; /*the input session died with its window*/
@@ -786,7 +789,8 @@ void x_poll_updates(x_t* x) {
 bool covered_by_opaque_win(x_t* x, xwin_t* from, uint32_t display_index, const grect_t* r) {
     xwin_t* top = (from == NULL) ? x->win_head : from->next;
     while(top != NULL) {
-        if(top->ready && !top->off_space && top->xinfo != NULL && top->xinfo->visible &&
+        if(top->ready && !top->off_space && !x_motion_owns(top) &&
+                top->xinfo != NULL && top->xinfo->visible &&
                 top->xinfo->display_index == display_index) {
             /*win_bg_effect_active, not a hand-rolled "focused || NO_BG_EFFECT":
               the two are the same only while the theme actually has a bg

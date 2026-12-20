@@ -9,6 +9,7 @@
 #include <x/xwm.h>
 #include "xwin_cmd.h"
 #include "xwin.h"
+#include "xmotion.h"
 #include "xinput.h" //get_mouse_owner
 #include "xtheme.h"
 
@@ -323,6 +324,12 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         win->xinfo = NULL;
         return -1;
     }
+    /* A reusable transient owned by the menu bar should open on whichever
+       desktop requested it, rather than stay bound to its first desktop. */
+    if(win->xinfo->style & XWIN_STYLE_SPACE_POPUP) {
+        win->space = x->active_space;
+        win->off_space = false;
+    }
     const uint32_t display = win->xinfo->display_index;
     graph_t* screen = x_display_graph(x, display);
     if(!screen)
@@ -355,6 +362,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
       xwm refusal during a pure position move can be repaired below without
       losing the frame margin we already had.*/
     grect_t wsr_pre = win->xinfo->wsr;
+    uint32_t old_state = win->xinfo->state;
     grect_t winr_pre = win->xinfo->winr;
 
     if(win->xinfo->geom_pending) {
@@ -449,6 +457,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         win->xinfo->winr.h = win->xinfo->wsr.h + (winr_pre.h - wsr_pre.h);
     }
 
+    x_motion_update(x, win, winr_pre, wsr_pre, old_state);
     /* frame_g is sized from winr, not wsr. Theme/style/title changes can
      * change the outer frame size even when the workspace size stays the
      * same, so force a rebuild whenever winr geometry changes. */

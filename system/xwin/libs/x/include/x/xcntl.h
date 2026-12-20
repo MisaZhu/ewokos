@@ -92,6 +92,8 @@ enum {
 #define XWIN_STYLE_NO_BG_EFFECT   0x0400
 #define XWIN_STYLE_MAX            0x0800
 #define XWIN_STYLE_NO_WS_EFFECT   0x1000
+#define XWIN_STYLE_SPACE_POPUP    0x4000 //reusable transient owned by the desktop shell
+#define XWIN_STYLE_FROST          0x2000 //blur behind the alpha silhouette of a sprite
 
 #define XWIN_STYLE_SPRITE         (XWIN_STYLE_NO_FRAME | XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_BG_EFFECT | XWIN_STYLE_NO_WS_EFFECT)
 
