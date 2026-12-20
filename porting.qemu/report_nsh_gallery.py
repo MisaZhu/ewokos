@@ -115,6 +115,10 @@ def render(directory):
             card += "<p>缺少截图</p>"
         if action:
             command = action.get("target", "")
+            if action.get("hover"):
+                command = "悬停 " + command
+            if action.get("drop"):
+                command += " → 拖放到 " + action["drop"]["target"]
             if action.get("hold"):
                 command += " → 按住 " + action["hold"]
             if action.get("keys"):

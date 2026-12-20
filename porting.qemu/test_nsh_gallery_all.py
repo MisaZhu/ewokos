@@ -83,10 +83,20 @@ def interact(proc, log, record):
                 record["error"] = "no browser frame"
                 return
             time.sleep(.15)
-    if action.get("hover"):
+    def move(x,y):
         qmp(proc, "input-send-event", events=[
             {"type":"abs","data":{"axis":axis,"value":round(pos*32767/size)}}
-            for axis,pos,size in (("x",740+action["x"],2560), ("y",367+action["y"],1440))])
+            for axis,pos,size in (("x",740+x,2560), ("y",367+y,1440))])
+        time.sleep(.16)
+    if action.get("drop"):
+        move(action["x"],action["y"])
+        qmp(proc, "input-send-event", events=[{"type":"btn","data":{"button":"left","down":True}}])
+        time.sleep(.3)
+        for step in range(1,6):
+            move(*(action[k]+(action["drop"][k]-action[k])*step/5 for k in ("x","y")))
+        qmp(proc, "input-send-event", events=[{"type":"btn","data":{"button":"left","down":False}}])
+    elif action.get("hover"):
+        move(action["x"],action["y"])
     else:
         click(proc, 740+action["x"], 367+action["y"])
     if action.get("hold"):
