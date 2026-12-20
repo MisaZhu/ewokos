@@ -54,8 +54,8 @@ window.KUDA_MAP = {
         kicker: "ENTRY 04 · AROUND EWOKOS",
         name: "Third-party & Related Projects",
         desc: "Open-source projects built on or around EwokOS, each in its own repository: framework ports, ready-to-boot images and more — what they are and where to find them.",
-        image: "images/related/ewokos-vm-images.png",
-        foot: "2 projects · Qt port / VM images"
+        image: "images/related/ewokos-desktop-ui.png",
+        foot: "3 projects · Qt port / VM images / desktop"
       }
     ]
   },
@@ -133,6 +133,21 @@ window.KUDA_MAP = {
           "Launchers for macOS and Ubuntu, GitHub Codespaces / Actions, and cloud entry points (AWS EC2, Alibaba Cloud ECS, Azure VM, OpenStack Glance)"
         ],
         foot: "release ZIPs with SHA-256 checksums"
+      },
+      {
+        name: "ewokos-desktop",
+        url: "https://github.com/purefactory/ewokos-desktop",
+        image: "images/related/ewokos-desktop.png",
+        tag: "COMMUNITY · DESKTOP ENVIRONMENT",
+        by: "purefactory · community-maintained",
+        desc: "A native AArch64 desktop environment built around Desk Protocol v1.0: a damage-tracked C compositor (deskd), a multi-stream audio mixer (audiod), a zero-copy X compatibility bridge (xdeskd) and a resident multi-app TSX runtime (/bin/nsh). Overlays onto an existing EwokOS rootfs — no kernel or SDK source changes.",
+        points: [
+          "deskd: damage-tracked surfaces, double-buffered zero-copy swapchains, Subsurface media / 3D engines and /dev/g2d acceleration",
+          "Seven pure-TSX apps share one resident /bin/nsh binary: desktop shell, Finder, Music, Video, Studio 3D and System Settings",
+          "Live system-wide theme hot-reload: window chrome, MenuBar, Dock and every open application update on theme switch",
+          "xdeskd exposes desk surfaces as X shared memory, so unmodified EwokOS X applications run natively on deskd"
+        ],
+        foot: "C11 / Rust / TSX · builds against a read-only EwokOS SDK"
       }
     ],
     note: "Third-party projects are maintained by their own authors in their own repositories; check each project for its license, status and support."
