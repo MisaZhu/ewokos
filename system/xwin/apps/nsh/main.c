@@ -16,6 +16,7 @@
 /* Single window, single event thread. libx owns the workspace mapping,
  * which can be replaced on every resize. Borrow it only during repaint. */
 static graph_t *canvas;
+graph_t *nsh_shader_target(void) { return canvas; }
 static font_t *font;
 static const char gallery_entry[] = "/apps/nsh/res/gallery/App.tsx";
 static bool smoke, gallery, gallery_test, ready;

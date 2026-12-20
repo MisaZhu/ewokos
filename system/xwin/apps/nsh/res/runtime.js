@@ -535,6 +535,7 @@
         globalThis.nativeClip?.(...clip);
         const bg=color(s.backgroundColor,0),border=color(s.borderColor,0),r=Math.min(256,s.borderRadius||0);
         const edge=border&&s.borderWidth||0;
+        if(n.props.__shader?.kind==="Shader") n.props.__shader.pass(n.box,r);
         if(edge) nativeRect(x,y,width,height,r,border);
         if(bg||edge) nativeRect(x+edge,y+edge,width-2*edge,height-2*edge,Math.max(0,r-edge),bg||color(p?.s.backgroundColor,0xffffffff));
         if(s.borderBottomWidth) nativeRect(x,y+height-s.borderBottomWidth,width,s.borderBottomWidth,0,color(s.borderBottomColor,border));
@@ -560,6 +561,14 @@
         const [x,y,w,h]=n.box, len=Math.max(14,h*h/(h+n.max));
         globalThis.nativeClip?.(...n.visible);
         nativeRect(x+w-4,y+n.offset*(h-len)/n.max,3,len,1,0xffaeb5c0);
+      }
+      for(const n of nodes.slice().reverse()) {
+        const shader=n.props.__shader;
+        if(!shader || shader.kind==="Shader")continue;
+        const screen=shader.kind==="ScreenEffect";
+        if(!screen && !(n.visible[2]&&n.visible[3]))continue;
+        globalThis.nativeClip?.(...(screen?frame:n.visible));
+        shader.pass(screen?frame:n.box,n.s.borderRadius||0);
       }
       for(const n of nodes) if(n.viewable) n.props.onViewableItemsChange({viewableItems:n.viewable});
       const summary=labels?.join(" ");

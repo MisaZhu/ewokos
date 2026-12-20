@@ -61,6 +61,7 @@ Object.assign(globalThis,{
   nativeMeasure:(size,s)=>size*s.length/2, nativeCompute(){},nativeBox:()=>[0,0,230,40],
   nativeRect(){},nativeText:(x,y,size,color,s)=>labels.push(s)
 });
+require(res+"/shader.js");
 require(res+"/compiler.js");
 require(res+"/api.js");
 delete globalThis.setInterval;

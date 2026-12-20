@@ -240,6 +240,8 @@ int nsh_open(const char *path) {
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
+    extern void install_shader(JSContext *, JSValueConst);
+    install_shader(ctx,global);
     if (demo) JS_SetPropertyStr(ctx,global,"galleryDemo",JS_NewString(ctx,demo));
     const char *section=getenv("NSH_GALLERY_SECTION");
     if (section) JS_SetPropertyStr(ctx,global,"gallerySection",JS_NewString(ctx,section));
@@ -249,7 +251,7 @@ int nsh_open(const char *path) {
     return load("/apps/nsh/res/compiler.js",NULL) || load("/apps/nsh/res/api.js",NULL)
         || load("/apps/nsh/res/terminal.js",NULL)
         || load("/apps/nsh/res/plot.js",NULL) || load("/apps/nsh/res/base.js",NULL) || load("/apps/nsh/res/runtime.js",NULL)
-        || load(path,"loadApp");
+        || load("/apps/nsh/res/shader.js",NULL) || load(path,"loadApp");
 }
 
 int nsh_failed(void) { return failed; }
