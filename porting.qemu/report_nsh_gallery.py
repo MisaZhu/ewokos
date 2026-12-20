@@ -85,6 +85,7 @@ def render(directory):
     records = [json.loads(line) for line in (directory / "pages.jsonl").read_text(encoding="utf8").splitlines()
                if line.strip()]
     interactive = any("action" in r for r in records)
+    native = any("xwin" in r for r in records)
     logs = {f.stem.partition("-")[2]: f for f in directory.glob("[0-9][0-9]-*.log")}
     cards = []
     counts = dict(passed=0, failed=0, missing=0)
@@ -98,9 +99,16 @@ def render(directory):
         error = record.get("error") or ""
         action = record.get("action") or {}
         observed = record.get("observed")
+        widget = record.get("xwin") or {}
+        before = directory / Path(record.get("before") or "").name
+        has_before = before.suffix == ".png" and before.is_file()
+        hits = record.get("hits") or []
+        incomplete = native and (not widget.get("painted") or not widget.get("body")
+                      or interactive and (not hits or not has_before or
+                         (name != "Sound" and not record.get("redraw"))))
         if error or not record.get("loaded"):
             status, label = "failed", "失败"
-        elif not has_image or not has_log or (interactive and (not action or not observed)):
+        elif incomplete or not has_image or not has_log or (interactive and (not action or not observed)):
             status, label = "missing", "证据不全"
         else:
             status, label = "passed", "通过"
@@ -113,6 +121,21 @@ def render(directory):
                      f'<img loading="lazy" src="{link(image)}" alt="{title} 窗口，点击查看原图"></a>')
         else:
             card += "<p>缺少截图</p>"
+        if has_before and has_image:
+            pixels = "内容区像素有变化" if record.get("pixels_changed") else "内容区像素相同"
+            card += (f'<p><a href="{link(before)}">操作前</a> · <a href="{link(image)}">操作后</a>'
+                     f' · {pixels}</p>')
+        if widget:
+            body = "、".join(f"{k} × {v}" for k,v in widget.get("body", {}).items())
+            redraw = record.get("redraw") or {}
+            card += (f'<p><strong>nsh-xwin</strong> · {int(widget["live"])} 个控件 · '
+                     f'首帧绘制 {int(widget["painted"])} 次')
+            if redraw:
+                card += f' · 结果帧绘制 {int(redraw["painted"])} 次'
+            card += f'<br>内容区　{escape(body)}</p>'
+            if hits:
+                events = " → ".join(f'{h["control"]} #{h["id"]} {h["kind"]}' for h in hits if h.get("control"))
+                card += f'<p>Widget++ 命中 {len(hits)} 次<br>{escape(events)}</p>'
         if action:
             command = action.get("target", "")
             if action.get("hover"):
@@ -134,6 +157,10 @@ def render(directory):
         cards.append((prefix or "zz", card))
     description = ("通过表示通过本页列出的 QMP 交互场景，在输入后观察到预期变化。额外操作及平台服务需另行验证。"
                    if interactive else "通过表示该页完成启动和渲染检查，交互、动画及平台服务仍需单独验证。")
+    if native:
+        description += " nsh-xwin 检查原生控件的逐帧绘制计数。"
+        if interactive:
+            description += "交互检查原生命中和预期状态变化。Sound 单独检查非静音立体声 PCM 输出。像素变化仅供对照。"
     page = PAGE.substitute(description=description, total=len(cards), cards="\n".join(c for _, c in sorted(cards)), **counts)
     dest = directory / "index.html"
     dest.write_text(page, encoding="utf8")
