@@ -17,25 +17,61 @@
 #include <fcntl.h>
 #include <zlib.h>
 #include <wolfssl/wolfcrypt/hash.h>
+#include <wolfssl/wolfcrypt/hmac.h>
 
 #define ROOT "/tmp/nsh"
 #define LIMIT (1024*1024)
 
-static JSValue transform(JSContext *ctx,const char *op,JSValueConst arg) {
+static JSValue digest(JSContext *ctx,const char *name,JSValueConst input,JSValueConst key) {
+    size_t len;
+    byte *bytes=JS_GetArrayBuffer(ctx,&len,input);
+    if(!bytes && JS_HasException(ctx))return JS_EXCEPTION;
+    if(len>LIMIT)return JS_ThrowRangeError(ctx,"Input too large");
+    byte output[64];
+    int size,type,status;
+    if(!strcmp(name,"sha256")) {size=32;type=WC_HASH_TYPE_SHA256;}
+    else if(!strcmp(name,"sha384")) {size=48;type=WC_HASH_TYPE_SHA384;}
+    else if(!strcmp(name,"sha512")) {size=64;type=WC_HASH_TYPE_SHA512;}
+    else if(!strcmp(name,"sha1")) {size=20;type=WC_HASH_TYPE_SHA;}
+    else if(!strcmp(name,"md5")) {size=16;type=WC_HASH_TYPE_MD5;}
+    else return JS_ThrowTypeError(ctx,"Unsupported digest");
+    if(!bytes)bytes=(byte*)"";
+    if(!JS_IsUndefined(key)){
+        size_t n;
+        byte *k=JS_GetArrayBuffer(ctx,&n,key);
+        if(!k && JS_HasException(ctx))return JS_EXCEPTION;
+        if(n>LIMIT)return JS_ThrowRangeError(ctx,"Key too large");
+        Hmac mac;
+        status=wc_HmacInit(&mac,NULL,INVALID_DEVID);
+        if(!status){
+            status=wc_HmacSetKey(&mac,type,k?k:(byte*)"",n);
+            if(!status)status=wc_HmacUpdate(&mac,bytes,len);
+            if(!status)status=wc_HmacFinal(&mac,output);
+            wc_HmacFree(&mac);
+        }
+    }else switch(type){
+        case WC_HASH_TYPE_SHA256: status=wc_Sha256Hash(bytes,len,output);break;
+        case WC_HASH_TYPE_SHA384: status=wc_Sha384Hash(bytes,len,output);break;
+        case WC_HASH_TYPE_SHA512: status=wc_Sha512Hash(bytes,len,output);break;
+        case WC_HASH_TYPE_SHA: status=wc_ShaHash(bytes,len,output);break;
+        case WC_HASH_TYPE_MD5: status=wc_Md5Hash(bytes,len,output);break;
+        default:return JS_ThrowTypeError(ctx,"Unsupported digest");
+    }
+    if(status)return JS_ThrowInternalError(ctx,"wolfSSL digest failed (%d)",status);
+    return JS_NewArrayBufferCopy(ctx,output,size);
+}
+
+static JSValue transform(JSContext *ctx,const char *op,JSValueConst arg,int level) {
     size_t len;
     unsigned char *bytes=JS_GetArrayBuffer(ctx,&len,arg);
-    if(!bytes)return JS_EXCEPTION;
+    if(!bytes && JS_HasException(ctx))return JS_EXCEPTION;
     if(len>LIMIT)return JS_ThrowRangeError(ctx,"Input too large");
-    if(!strcmp(op,"sha256")){
-        byte hash[32];
-        if(wc_Sha256Hash(bytes,len,hash)!=0)return JS_ThrowInternalError(ctx,"SHA-256 failed");
-        return JS_NewArrayBufferCopy(ctx,hash,sizeof(hash));
-    }
-    int pack=!strcmp(op,"gzip");
+    int pack=!strcmp(op,"gzip")||!strncmp(op,"deflate",7);
+    int window=strstr(op,"gzip")||!strcmp(op,"gunzip")?31:strstr(op,"Raw")?-15:15;
     z_stream s={0};
-    int status=pack?deflateInit2(&s,Z_DEFAULT_COMPRESSION,Z_DEFLATED,31,8,Z_DEFAULT_STRATEGY)
-                   :inflateInit2(&s,31);
-    if(status!=Z_OK)return JS_ThrowInternalError(ctx,"Cannot start gzip stream");
+    int status=pack?deflateInit2(&s,level,Z_DEFLATED,window,8,Z_DEFAULT_STRATEGY)
+                   :inflateInit2(&s,window);
+    if(status!=Z_OK)return JS_ThrowInternalError(ctx,"Cannot start compressed stream");
     size_t cap=pack?deflateBound(&s,len):LIMIT;
     unsigned char *buf=js_malloc(ctx,cap);
     JSValue result=JS_EXCEPTION;
@@ -44,7 +80,7 @@ static JSValue transform(JSContext *ctx,const char *op,JSValueConst arg) {
         s.next_out=buf;s.avail_out=cap;
         status=pack?deflate(&s,Z_FINISH):inflate(&s,Z_FINISH);
         result=status==Z_STREAM_END && !s.avail_in?JS_NewArrayBufferCopy(ctx,buf,s.total_out)
-                :JS_ThrowInternalError(ctx,"Invalid or oversized gzip stream");
+                :JS_ThrowInternalError(ctx,"Invalid or oversized compressed stream");
         js_free(ctx,buf);
     }
     if(pack)deflateEnd(&s);else inflateEnd(&s);
@@ -381,8 +417,14 @@ static JSValue standard(JSContext *ctx,JSValueConst self,int argc,JSValueConst *
         const char *data=JS_ToCStringLen(ctx,&n,args[2]);
         result=data && !JS_ToInt32(ctx,&pid,args[1])?finish_child(ctx,pid,data,n,JS_ToBool(ctx,args[3])):JS_EXCEPTION;
         if(data)JS_FreeCString(ctx,data);
-    }else if(!strcmp(op,"sha256")||!strcmp(op,"gzip")||!strcmp(op,"gunzip"))
-        result=transform(ctx,op,args[1]);
+    }else if(!strncmp(op,"digest.",7))
+        result=digest(ctx,op+7,args[1],argc>=3?args[2]:JS_UNDEFINED);
+    else if(!strcmp(op,"gzip")||!strcmp(op,"gunzip")||
+            !strcmp(op,"deflate")||!strcmp(op,"inflate")||
+            !strcmp(op,"deflateRaw")||!strcmp(op,"inflateRaw")){
+        int32_t level=Z_DEFAULT_COMPRESSION;
+        result=argc>=3 && JS_ToInt32(ctx,&level,args[2])?JS_EXCEPTION:transform(ctx,op,args[1],level);
+    }
     else{
         size_t n=0;
         const char *name=JS_ToCStringLen(ctx,&n,args[1]);

@@ -1,4 +1,5 @@
 const assert=require("node:assert/strict");
+require("../res/standard-web.js");
 require("../res/standard.js");
 const modules={process:{env:{}}};
 installStandard(modules);

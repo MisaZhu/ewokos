@@ -46,103 +46,135 @@ globalThis.installStandard = modules => {
     run:async(command,args,opts={})=>spawn(command,args,opts).end(opts.input),spawn
   });
   const os={platform:()=>process.platform,arch:()=>process.arch,EOL:"\n",homedir:()=>host("home")};
-  const path={
-    join(...parts){
-      const absolute=parts.find(Boolean)?.startsWith("/");
-      const stack=[];
-      for(const p of parts.join("/").split("/")){
-        if(!p || p===".")continue;
-        if(p!=="..")stack.push(p);
-        else if(stack.length && stack.at(-1)!=="..")stack.pop();
-        else if(!absolute)stack.push(p);
-      }
-      return (absolute?"/":"")+stack.join("/")||".";
+  const {path,buffer:vendor,punycode}=globalThis.standardWeb;
+  const {Buffer}=vendor;
+  const bytes=(value,encoding)=>typeof value==="string"?Buffer.from(value,encoding):
+    ArrayBuffer.isView(value)?Buffer.from(new Uint8Array(value.buffer,value.byteOffset,value.byteLength)):
+    value instanceof ArrayBuffer?Buffer.from(new Uint8Array(value)):Buffer.from(value);
+  const buffer={...vendor,constants:{MAX_LENGTH:vendor.kMaxLength,MAX_STRING_LENGTH:(1<<29)-24},
+    atob(input){
+      const text=String(input).replace(/[\t\n\f\r ]/g,"");
+      const unpadded=text.length%4===0?text.replace(/={1,2}$/,""):text;
+      if(unpadded.length%4===1||/[^a-zA-Z0-9+/]/.test(unpadded))throw TypeError("Invalid base64");
+      return Buffer.from(unpadded,"base64").toString("latin1");
     },
-    basename:name=>name.split("/").filter(Boolean).pop()||""
-  };
+    btoa(input){
+      const text=String(input);
+      if(/[^\x00-\xff]/.test(text))throw TypeError("Expected a binary string");
+      return Buffer.from(text,"latin1").toString("base64");
+    }};
   const url={
-    pathToFileURL(name){
-      if(!name.startsWith("/"))throw TypeError("Expected absolute path");
-      const href="file://"+path.join(name).split("/").map(encodeURIComponent).join("/");
-      return {href,toString:()=>href};
-    },
+    URL,URLSearchParams,
+    domainToASCII:value=>punycode.toASCII(String(value).toLowerCase()),
+    domainToUnicode:value=>punycode.toUnicode(String(value).toLowerCase()),
     fileURLToPath(value){
-      const s=value.href??value;
-      if(!s.startsWith("file:///")||/%2f/i.test(s))throw TypeError("Invalid file URL");
-      return decodeURIComponent(s.slice(7));
+      const parsed=new URL(String(value));
+      if(parsed.protocol!=="file:"||parsed.hostname||/%2f/i.test(parsed.pathname))throw TypeError("Invalid file URL");
+      return decodeURIComponent(parsed.pathname);
+    },
+    pathToFileURL(value){
+      const parsed=new URL("file:///");
+      parsed.pathname=path.resolve(value).replaceAll("%","%25").replaceAll("\\","%5C")
+        .replaceAll("\r","%0D").replaceAll("\n","%0A").replaceAll("\t","%09");
+      return parsed;
+    },
+    format(value,{auth=true,unicode=false,search=true,fragment=true}={}){
+      const parsed=new URL(String(value));
+      if(!auth)parsed.username=parsed.password="";
+      if(!search)parsed.search="";
+      if(!fragment)parsed.hash="";
+      return unicode?parsed.href.replace(parsed.hostname,url.domainToUnicode(parsed.hostname)):parsed.href;
+    },
+    urlToHttpOptions(value){
+      const {protocol,hostname,pathname,href,search,hash,username,password,port}=new URL(String(value));
+      const options={protocol,hostname,pathname,href,path:pathname+search};
+      if(port)options.port=port;
+      if(hash)options.hash=hash.slice(1);
+      if(search)options.search=search;
+      if(username)options.auth=username+":"+password;
+      return options;
     }
   };
-  const alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  class Buffer extends Uint8Array {
-    static alloc(size,fill=0){
-      if(!Number.isSafeInteger(size)||size<0)throw RangeError("Invalid size");
-      return new Buffer(size).fill(fill);
-    }
-    static isBuffer(value){return value instanceof Buffer;}
-    static byteLength(data,encoding){return Buffer.from(data,encoding).length;}
-    static concat(parts,length=parts.reduce((size,p)=>size+p.length,0)){
-      const out=Buffer.alloc(length);
-      let pos=0;
-      for(const p of parts){
-        if(pos>=length)break;
-        out.set(p.subarray(0,length-pos),pos);
-        pos+=p.length;
-      }
-      return out;
-    }
-    static from(value,encoding="utf8"){
-      if(typeof value!=="string")return new Buffer(value);
-      if(encoding==="hex"){
-        const pairs=value.match(/^(?:[0-9a-f]{2})+/i)?.[0]||"";
-        return new Buffer((pairs.match(/../g)||[]).map(pair=>parseInt(pair,16)));
-      }
-      if(encoding==="base64"){
-        let bits=0,acc=0;
-        const bytes=[];
-        for(const c of value){
-          if(c==="=")break;
-          const digit=alphabet.indexOf(c);
-          if(digit<0)continue;
-          acc=(acc<<6)|digit;
-          bits+=6;
-          if(bits>=8){bits-=8;bytes.push((acc>>>bits)&255);}
-        }
-        return new Buffer(bytes);
-      }
-      if(encoding!=="utf8" && encoding!=="utf-8")throw TypeError("Unsupported input encoding");
-      const out=[];
-      for(const c of value){
-        const n=c.codePointAt(0);
-        if(n<128)out.push(n);
-        else if(n<2048)out.push(192|(n>>6),128|(n&63));
-        else if(n<65536)out.push(224|(n>>12),128|((n>>6)&63),128|(n&63));
-        else out.push(240|(n>>18),128|((n>>12)&63),128|((n>>6)&63),128|(n&63));
-      }
-      return new Buffer(out);
-    }
-    toString(format="utf8"){
-      if(format==="hex")return Array.from(this,n=>n.toString(16).padStart(2,"0")).join("");
-      if(format==="utf8"||format==="utf-8")return decodeURIComponent(Array.from(this,n=>"%"+n.toString(16).padStart(2,"0")).join(""));
-      if(format!=="base64")throw TypeError("Unsupported output encoding");
-      let out="";
-      for(let i=0;i<this.length;i+=3){
-        const n=this[i]<<16|this[i+1]<<8|this[i+2];
-        out+=alphabet[n>>18]+alphabet[(n>>12)&63]+(i+1<this.length?alphabet[(n>>6)&63]:"=")+(i+2<this.length?alphabet[n&63]:"=");
-      }
-      return out;
-    }
+  function callback(fn,cb){
+    if(typeof cb!=="function")throw TypeError("Expected callback");
+    Promise.resolve().then(fn).then(value=>cb(null,value),cb);
   }
-  const crypto={
-    randomUUID:()=>host("uuid"),
-    createHash(algorithm){
-      if(algorithm!=="sha256")throw TypeError("Unsupported digest");
-      const data=[];
-      return {update(value){for(const n of Buffer.from(value))data.push(n);return this;},
-        digest(format){const bytes=new Buffer(host("sha256",new Buffer(data).buffer));return format?bytes.toString(format):bytes;}};
-    }
+  const limit=1024*1024;
+  function hash(name,key){
+    const algorithm=String(name).toLowerCase().replace("-","");
+    if(!["sha1","sha256","sha384","sha512","md5","crc32","crc32c"].includes(algorithm))
+      throw TypeError("Unsupported digest");
+    const crc=algorithm.startsWith("crc");
+    if(crc&&key)throw TypeError("HMAC needs a hash");
+    let parts=[],size=0;
+    return {
+      update(value,encoding){
+        if(!parts)throw Error("Digest already called");
+        const part=bytes(value,encoding);
+        if(size+part.length>limit)throw RangeError("Input too large");
+        size+=part.length;
+        parts.push(part);
+        return this;
+      },
+      digest(format){
+        if(!parts)throw Error("Digest already called");
+        const data=Buffer.concat(parts,size);
+        parts=null;
+        let result;
+        if(crc){
+          const poly=algorithm==="crc32"?0xedb88320:0x82f63b78;
+          let value=-1;
+          for(const octet of data){
+            value^=octet;
+            for(let bit=0;bit<8;bit++)value=(value>>>1)^((value&1)?poly:0);
+          }
+          result=Buffer.alloc(4);
+          result.writeUInt32BE(~value>>>0);
+        }else result=Buffer.from(host("digest."+algorithm,data.buffer,key?.buffer));
+        return format?result.toString(format):result;
+      }
+    };
+  }
+  // libgloss getentropy currently uses a non-cryptographic mixer.
+  function noEntropy(){
+    throw error("ERR_FEATURE_UNAVAILABLE_ON_PLATFORM","Secure random source unavailable");
+  }
+  const webcrypto={
+    subtle:{async digest(alg,input){
+      const name=String(alg?.name??alg).toUpperCase();
+      if(!["SHA-1","SHA-256","SHA-384","SHA-512"].includes(name))throw TypeError("Invalid digest");
+      return hash(name).update(input).digest().buffer;
+    }},
+    getRandomValues:noEntropy,randomUUID:noEntropy
   };
-  const zlib={gzipSync:data=>new Buffer(host("gzip",Buffer.from(data).buffer)),
-    gunzipSync:data=>new Buffer(host("gunzip",Buffer.from(data).buffer))};
+  const crypto={
+    ...webcrypto,webcrypto,
+    // Compatibility only. Gallery displays a session identifier.
+    randomUUID:()=>host("uuid"),
+    randomBytes:noEntropy,randomFillSync:noEntropy,randomFill:noEntropy,randomInt:noEntropy,
+    createHash:algorithm=>hash(algorithm),createHmac:(algorithm,key)=>hash(algorithm,bytes(key))
+  };
+  for(const type of ["Md5","Sha1","Sha256","Sha384","Sha512","Crc32","Crc32c"])
+    crypto[type]=class{
+      constructor(){this.state=hash(type);}
+      update(value,encoding){this.state.update(value,encoding);return this;}
+      digest(encoding){return this.state.digest(encoding);}
+    };
+  crypto.crypto=crypto;
+  const zlib={};
+  for(const name of ["gzip","gunzip","deflate","inflate","deflateRaw","inflateRaw"]){
+    const sync=zlib[name+"Sync"]=(value,{level=-1,maxOutputLength=limit}={})=>{
+      if(!Number.isInteger(level)||level< -1||level>9)throw RangeError("Invalid compression level");
+      if(!Number.isSafeInteger(maxOutputLength)||maxOutputLength<0)throw RangeError("Invalid output limit");
+      const output=Buffer.from(host(name,bytes(value).buffer,level));
+      if(output.length>maxOutputLength)throw RangeError("Output too large");
+      return output;
+    };
+    zlib[name]=(value,options,cb)=>{
+      if(typeof options==="function"){cb=options;options=undefined;}
+      return callback(()=>sync(value,options),cb);
+    };
+  }
   const stat=async(name,method="stat")=>{
     const meta=host(method,name);
     // EwokOS stat has no birth time. Report the Unix epoch as unknown.
@@ -290,7 +322,10 @@ globalThis.installStandard = modules => {
     }
   };
   if(!console.info)console.info=console.log;
-  Object.assign(modules,{os,path,url,console,buffer:{Buffer},crypto,zlib,"fs/promises":fs,net,websocket});
+  globalThis.atob??=buffer.atob;
+  globalThis.btoa??=buffer.btoa;
+  for(const module of [path,url,crypto,zlib,buffer])module.default=module;
+  Object.assign(modules,{os,path,url,console,buffer,crypto,zlib,"fs/promises":fs,net,websocket});
   if(!globalThis.Buffer)globalThis.Buffer=Buffer;
   if(!globalThis.crypto)globalThis.crypto=crypto;
 };
