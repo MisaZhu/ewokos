@@ -114,7 +114,7 @@ void  Container::onResize() {
 }
 
 bool  Container::onEvent(xevent_t* ev) {
-	if(disabled)
+	if(!visible || disabled)
 		return false;
 	Widget* wd = childrenEnd;
 	while(wd != NULL) {

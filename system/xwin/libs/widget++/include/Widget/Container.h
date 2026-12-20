@@ -15,7 +15,7 @@ protected:
 	uint8_t type;
 
 	void onResize();
-	void onLayout();
+	virtual void onLayout();
 	bool onEvent(xevent_t* ev);
 	void repaint(graph_t* g, XTheme* theme);
 	void doTimer(uint32_t fps, uint32_t timerSteps);
