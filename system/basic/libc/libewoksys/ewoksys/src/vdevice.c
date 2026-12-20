@@ -1503,6 +1503,11 @@ char* dev_cmd(const char* fname, const char* cmd) {
 /* Opt in only for drivers whose callbacks are already concurrency-safe.
  * Stay on the same file-cache and permission paths as the RPC dispatcher. */
 static uint32_t route_features;
+static bool route_adaptive;
+
+void device_route_adaptive(void) {
+    route_adaptive = true;
+}
 static ipc_endpoint_t route_ep;
 static const int* queries;
 static unsigned query_count;
@@ -1630,6 +1635,11 @@ static int device_packet(vdevice_t* dev, ipc_packet_t* pkt) {
 
 static void* device_packet_loop(void* arg) {
     ipc_packet_t pkt;
+    /* Only this worker opts into locality hints, never the client or
+     * the device's interrupt/legacy service threads. Optional on older
+     * kernels: a rejected hint leaves normal queue delivery intact. */
+    if(route_adaptive)
+        ipc_server_adaptive(route_ep, 1);
     int rc = ipc_packet_receive(route_ep, &pkt);
     for(;;) {
         if(rc == IPC_MSG_CLOSED)
