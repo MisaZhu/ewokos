@@ -73,3 +73,19 @@ ref.scrollToRow(0);
 ref.scrollToRow(499999);
 ref.scrollToRow(499999);
 assert.deepEqual(ranges,[{start:0,end:10},{start:499999,end:500009}]);
+// A paged source can restore a stale initial page on replay. It must not
+// request the same refill forever, or drop the rows returned by a getter.
+let slot=0,pageStart=0;
+const slots=[],requests=[];
+const table=makeBase({h,View:"View",Text:"Text",signal:initial=>slots[slot++]??=signal(initial)}).DataTable;
+function renderTable(){
+  slot=pageStart=0;
+  return table({columns:[{title:"ID"}],rowCount:1000000,ref:capture,
+    get dataStart(){return pageStart;},
+    get data(){return Array.from({length:10},(_,i)=>[pageStart+i+1]);},
+    onVisibleRowsChange:({range})=>{requests.push(range.start);pageStart=range.start;}});
+}
+renderTable();
+ref.scrollToRow(499999);
+for(let i=0;i<4;i++)assert.match(JSON.stringify(renderTable()),/"500000"/);
+assert.deepEqual(requests,[0,499999,499999]);

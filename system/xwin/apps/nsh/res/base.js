@@ -331,12 +331,28 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     const go=n=>{
       const first=clamp(n,0,Math.max(0,count-10)),end=Math.min(first+10,count);
       start.set(first);
-      if(reported.start===first&&reported.end===end)return;
-      reported.start=first;
-      reported.end=end;
+      const sort=p.sort?.key+":"+p.sort?.direction;
+      if(reported.start===first&&reported.end===end&&reported.sort===sort)return;
+      Object.assign(reported,{start:first,end,sort,rows:null,retried:false});
       p.onVisibleRowsChange?.({range:{start:first,end}});
+      return true;
     };
-    go(start());
+    const requested=go(start());
+    // A controlled parent can replace its page during a replay. Re-read the
+    // lazy props after a synchronous refill, and retain only the visible
+    // slice. A missing page may request one retry per range, never per frame.
+    function visibleRows(){
+      const offset=reported.start-(p.dataStart??0),data=p.data;
+      const length=reported.end-reported.start;
+      if(offset>=0&&offset+length<=data.length)return data.slice(offset,offset+length);
+    }
+    let visible=visibleRows();
+    if(!visible&&!requested&&!reported.retried&&p.onVisibleRowsChange){
+      reported.retried=true;
+      p.onVisibleRowsChange({range:{start:reported.start,end:reported.end}});
+      visible=visibleRows();
+    }
+    if(visible)reported.rows=visible;
     const pan=n=>left.set(clamp(n,0,Math.max(0,p.columns.length-5)));
     p.ref?.({scrollToRow:go,scrollToColumn:k=>pan(p.columns.findIndex(c=>c.key===k))});
     const columns=p.columns.slice(left(),left()+5);
@@ -348,7 +364,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     },line));
     const rows=[];
     for(let r=start();r<Math.min(start()+10,count);r++){
-      const data=p.data[r-(p.dataStart || 0)];
+      const data=reported.rows?.[r-start()]??p.data[r-(p.dataStart || 0)];
       if(!data)continue;
       rows.push(view({flexDirection:"row"},columns.map((c,i)=>{
         const column=left()+i;
