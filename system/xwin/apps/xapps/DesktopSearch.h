@@ -7,7 +7,7 @@
 class DesktopSearch : public Widget {
     enum { LIMIT = 8192, MAX_DIRS = 1024 };
     struct Result {
-        string name, command, details, icon;
+        string name, command, details, icon, alias;
         graph_t* image = NULL;
     };
     vector<Result> entries;
@@ -51,6 +51,19 @@ class DesktopSearch : public Widget {
         r.details = details;
         r.command = command;
         r.icon = icon;
+        if(nextDir == 0) {
+            static const char* const titles[][2] = {
+                {"xfinder","文件管理器"},{"xterm","终端"},{"calendar","日历"},
+                {"calculator","计算器"},{"clock","时钟"},{"SndPlayer","音乐"},
+                {"xapps","应用程序"},{"xcores","活动监视器"},{"xwm_theme","外观"},
+                {"xprocs","进程"},{"xread","阅读器"},{"ximg","图片"},{"xwifi","无线网络"},
+                {"xbt","蓝牙"},{"xlog","日志"},{"xfonts","字体"},{"xtheme","主题"}
+            };
+            for(auto& t:titles) if(icon==t[0]) {r.alias=t[1]; break;}
+            if(details=="Settings") r.alias+=" 设置";
+            ime.index(r.alias);
+        }
+        else ime.index(name);
     }
 
     void visit(const dirent* it) {
@@ -102,7 +115,7 @@ class DesktopSearch : public Widget {
             const char* match = strcasestr(n,q);
             if(!*q || (match==n && r.name.size()==query.size())) tier=0;
             else if(match==n) tier=1;
-            else if(match) tier=2;
+            else if(match || (!r.alias.empty() && strcasestr(r.alias.c_str(),q))) tier=2;
             else if(AppGrid::contains(r.details.c_str(),q) ||
                     AppGrid::contains(r.icon.c_str(),q)) tier=3;
             rank[i]=tier;
@@ -134,7 +147,10 @@ class DesktopSearch : public Widget {
             }
         } while(nextDir < dirCount && count < LIMIT && kernel_tic_ms(0)-start < 12);
         if(count == LIMIT) { nextDir = dirCount; truncated = true; }
-        if(old != count || nextDir == dirCount) filter(true);
+        if(old != count || nextDir == dirCount) {
+            ime.refresh();
+            filter(true);
+        }
     }
 
     void launch(int at) {
@@ -210,6 +226,7 @@ class DesktopSearch : public Widget {
             graph_t* img = item.image;
             if(img) graph_blt_alpha(img,0,0,img->w,img->h,g,x+pad,top+(row-img->h)/2,img->w,img->h,255);
             string label = item.name, detail = item.details;
+            if(ime.enabled && !item.alias.empty()) detail=item.alias;
             label=SearchText::fit(label,23,false);
             detail=SearchText::fit(detail,27,true);
             text(x+row,top,r.w/2-row,label.c_str(),row/4,0xffffffff);
