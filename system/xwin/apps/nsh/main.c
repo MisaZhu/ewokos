@@ -244,12 +244,15 @@ static int run_window(int argc, char **argv) {
         fprintf(stderr, "nsh: desktop too small\n");
         goto done;
     }
-    int maxw = gallery ? 1080 : 480, maxh = gallery ? 850 : 640;
+    bool monitor = !strcmp(source, NSH_XPROCS_ENTRY);
+    const char *title = monitor ? "xprocs" : gallery ? "Native Shell Gallery" : "Native Shell";
+    int maxw = monitor ? x_hidpi_size(920) : gallery ? 1080 : 480;
+    int maxh = monitor ? x_hidpi_size(620) : gallery ? 850 : 640;
     if (w > maxw) w = maxw;
     if (h > maxh) h = maxh;
     int left = desk.x + (desk.w - w) / 2;
     int y = desk.y + top + (desk.h - top - h) / 2;
-    xwin_t *win = xwin_open(&x, -1, left, y, w, h, gallery ? "Native Shell Gallery" : "Native Shell", XWIN_STYLE_NORMAL);
+    xwin_t *win = xwin_open(&x, -1, left, y, w, h, title, XWIN_STYLE_NORMAL);
     if (!win) {
         fprintf(stderr, "nsh: cannot open xserverd window\n");
         goto done;

@@ -8,6 +8,7 @@ TARGET_DIR = $(BUILD_DIR)/rootfs
 
 LDFLAGS = -L $(BUILD_DIR)/lib
 
+CFLAGS += -I $(BUILD_DIR)/include
 CXXFLAGS += -I $(BUILD_DIR)/include
 
 XPROCS_OBJS = $(ARCH)/xprocs.o
@@ -40,15 +41,31 @@ LD_LIB_DEPS = \
 XPROCS_DIR = $(TARGET_DIR)/apps/xprocs
 XPROCS = $(XPROCS_DIR)/xprocs
 
-all: $(XPROCS_DIR) $(XPROCS)
+# Keep the two link products separate. Always install the selected entry,
+# including when toggling NSH without clean and both products are current.
+CLASSIC = $(BUILD_DIR)/xprocs-classic
+LAUNCHER = $(BUILD_DIR)/xprocs-launcher
+.PHONY: all clean
+ifeq ($(NSH),yes)
+all: $(CLASSIC) $(LAUNCHER) res/App.tsx res/icon.png
+	mkdir -p $(XPROCS_DIR)/res
+	cp res/App.tsx res/icon.png $(XPROCS_DIR)/res/
+	cp $(CLASSIC) $(XPROCS)-classic
+	cp $(LAUNCHER) $(XPROCS)
+else
+all: $(CLASSIC) res/icon.png
+	mkdir -p $(XPROCS_DIR)/res
+	cp res/icon.png $(XPROCS_DIR)/res/
+	cp $(CLASSIC) $(XPROCS)
+	rm -f $(XPROCS)-classic $(XPROCS_DIR)/res/App.tsx
+endif
 
-$(XPROCS): $(XPROCS_OBJS) $(LD_LIB_DEPS)
-	$(LD) -Ttext=100 $(XPROCS_OBJS) -o $(XPROCS) $(LDFLAGS) $(EWOK_LIB_X) $(EWOK_LIB_GRAPH) $(EWOK_LIBC) -lcxx
+$(CLASSIC): $(XPROCS_OBJS) $(LD_LIB_DEPS)
+	$(LD) -Ttext=100 $(XPROCS_OBJS) -o $@ $(LDFLAGS) $(EWOK_LIB_X) $(EWOK_LIB_GRAPH) $(EWOK_LIBC) -lcxx
 
-$(XPROCS_DIR):
-	mkdir -p $(XPROCS_DIR)
-	cp -r res $(XPROCS_DIR)
+$(LAUNCHER): $(ARCH)/launcher.o $(BUILD_DIR)/lib/libewoksys.a $(BUILD_DIR)/lib/libc.a $(BUILD_DIR)/lib/libgloss.a
+	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) $(EWOK_LIBC)
 
 clean:
-	rm -f $(XPROCS_OBJS)
+	rm -f $(XPROCS_OBJS) $(ARCH)/launcher.o $(CLASSIC) $(LAUNCHER)
 	rm -fr $(XPROCS_DIR)

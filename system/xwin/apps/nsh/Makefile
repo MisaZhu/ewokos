@@ -8,7 +8,8 @@ CFLAGS += -I $(BUILD_DIR)/include
 include qjs/quickjs.mk
 include taffy.mk
 OBJS = $(ARCH)/video.o $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
-OBJS += $(ARCH)/desktop.o $(ARCH)/standard.o $(ARCH)/sound.o
+OBJS += $(ARCH)/process.o $(ARCH)/desktop.o $(ARCH)/standard.o $(ARCH)/sound.o
+$(ARCH)/main.o $(ARCH)/bridge.o: nsh.h
 $(ARCH)/standard.o: CFLAGS += -I$(BUILD_DIR)/include/wolfssl -DWOLFSSL_USER_SETTINGS
 RES = media.js flower.mp4 LICENSE-FFMPEG MEDIA.md api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
 

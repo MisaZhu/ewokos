@@ -7,6 +7,7 @@
 #include "rust/layout.h"
 
 void register_desktop(JSContext *,JSValueConst);
+void register_process(JSContext *,JSValueConst);
 void register_sound(JSContext *,JSValueConst);
 void register_web(JSContext *,JSValueConst);
 void close_web(void);
@@ -269,6 +270,7 @@ int nsh_open(const char *path) {
     ctx = JS_NewContext(rt);
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
+    if (!strcmp(path,NSH_XPROCS_ENTRY)) register_process(ctx,global);
     register_desktop(ctx,global);
     register_sound(ctx,global);
     register_web(ctx,global);
