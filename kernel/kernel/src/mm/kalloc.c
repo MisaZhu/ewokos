@@ -646,10 +646,16 @@ void kalloc_reserve_range(ewokos_addr_t lo, ewokos_addr_t hi, int last_resort) {
  */
 
 void kalloc_pt_pool_init(void) {
-    /* Size for ~8x the leaf tables needed to direct-map all allocable RAM
-     * (PAGE_DIR_NUM entries per table), with a floor for small boards:
-     * sparse per-process user mappings multiply the leaf-table demand. */
-    uint32_t npages = _pages_ref.max / 128;
+    /* Size for ~4x the leaf tables needed to direct-map the managed RAM
+     * (ram_pages / PAGE_DIR_NUM leaves), with a floor for small boards:
+     * sparse per-process user mappings multiply the leaf-table demand.
+     * Size from _allocable_ram_size (real pages handed to the allocator,
+     * already populated by kalloc_arch), NOT _pages_ref.max: that spans
+     * firmware holes on discontiguous-DRAM boards, and a fixed /128
+     * divisor silently assumes 4K pages / 512-entry tables - a 16K-page
+     * board would carve 4x the intended ratio out of permanent RAM. */
+    uint32_t ram_pages = (uint32_t)(_allocable_ram_size / PAGE_SIZE);
+    uint32_t npages = ram_pages / PAGE_DIR_NUM * 4;
     if(npages < 128)
         npages = 128;
     _page_pt = (uint8_t*)kmalloc((_pages_ref.max + 7) / 8);
