@@ -70,6 +70,7 @@ Gallery may briefly show Stocks while its asynchronous selection resolves.
 Allow time for the first compilation under TCG. The guest compiles the
 shared UI and lazy imports on demand. Gallery uses a dedicated 4 MiB
 AArch64 stack with a 2 MiB QuickJS stack budget and a 64 MiB JS heap limit.
+Other TSX applications use a 1 MiB stack with a 512 KiB QuickJS budget.
 The normal desktop session and kernel keep their existing stack sizes.
 
 Turn Notifications off to see Badges and Previews become disabled.
@@ -108,6 +109,9 @@ python3 porting.qemu/test_nsh_video.py --output /tmp/ewok-video
 python3 porting.qemu/test_nsh_wgsl.py --output /tmp/ewok-wgsl
 python3 porting.qemu/test_nsh_sound.py --output /tmp/ewok-sound
 python3 porting.qemu/test_nsh_desktop.py --output /tmp/ewok-desktop
+python3 porting.qemu/test_nsh_storage.py --output /tmp/ewok-storage
+python3 porting.qemu/test_nsh_custom.py --output /tmp/ewok-custom
+python3 porting.qemu/test_nsh_utilities.py --log /tmp/ewok-utilities.log
 ```
 
 The guest runs `/apps/nsh/nsh --smoke` and evaluates the original
@@ -223,6 +227,12 @@ creation order must remain stable within each component.
 * **Notifications** uses a local consent prompt and session-scoped
   popup windows. The QMP test grants permission in the disposable guest,
   shows, removes and replaces a notification and clicks the replacement.
+* **Storage** alternates two generations of entry-specific data under
+  the guest user's `~/.nsh`. If there is no writable private home, a
+  diagnostic indicates that storage is process-local. The storage test
+  uses debugfs on its disposable image to set the guest user's directory
+  ownership. It types a note, boots the same disk a second time and
+  checks the restored text and launch count.
 * **Standard APIs** includes NSH Web Buffer and POSIX path, URL and
   URLSearchParams via core-js, Punycode, wolfSSL digest and HMAC
   (SHA-1, SHA-256, SHA-384, SHA-512, MD5), CRC32/CRC32C, WebCrypto
@@ -243,11 +253,10 @@ creation order must remain stable within each component.
 
 This is a partial implementation. Nested text is flattened, only a
 subset of Flexbox styles and Canvas operations are supported, motion
-uses reduced-motion behavior and storage is process-local. The port
+uses reduced-motion behavior. The port
 does not provide the upstream JIT, CLI, OS notification
 service or a general-purpose shell for Terminal.
 Editor and RichEditor support a subset of the original editing commands.
-The Storage demo can repeat its startup counter update on repaint.
 A visible Gallery entry does not imply a working
 platform backend. The old Rust counter is compiled only in host tests.
 
