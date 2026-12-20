@@ -644,6 +644,10 @@
     const type=input?"EditLine":n.type===Text?"Label":p.__list||p.__extent?"List":
       n.type==="Scroll"?"Scroll":n.type==="Button"?"Button":
       n.type===View||n.type==="Overlay"?(press?"Button":"View"):"Canvas";
+    if(paint && n.type==="Scroll") {
+      paint.offset=n.offset||0;
+      paint.max=n.max||0;
+    }
     nativeXwinNode(n.id,n.parent,type,...n.box,...n.visible,flags,input?n.value:n.label,paint);
   }
   function makeRenderer(start) {
@@ -814,7 +818,8 @@
       if(n.type==="WebSurface" && n.props.wheel(delta)) return 1;
       if(n.props.__terminal?.scroll(delta))return 1;
       if(!(n.max>0))continue;
-      const next=Math.min(n.max,Math.max(0,n.offset+delta));
+      const next=nodes.xwin && globalThis.nativeXwinScroll
+        ? nativeXwinScroll(n.id) : Math.min(n.max,Math.max(0,n.offset+delta));
       if(next===n.offset) continue;
       recentScroll=n.scroll;
       scrollRef(n).scrollTo({y:next});

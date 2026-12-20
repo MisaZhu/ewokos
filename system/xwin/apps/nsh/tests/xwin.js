@@ -38,6 +38,7 @@ Object.assign(globalThis,{
     if(kind==="press")return x>35?-1:y<30?1:3;
     return -1;
   },
+  nativeXwinScroll:id=>{assert.equal(id,4);return 23;},
   nativeXwinEdit:id=>{assert.equal(id,3);return edit;},
   presses:0,wheels:0,query:"",
 });
@@ -48,7 +49,7 @@ loadApp(`
     <View>
       <Button onPress={()=>globalThis.presses++}>Apply</Button>
       <Input value={globalThis.query} onChange={v=>globalThis.query=v} />
-      <ScrollView onWheel={d=>{globalThis.wheels+=d;}}>
+      <ScrollView onWheel={d=>{globalThis.wheels+=d;return false;}}>
         <List viewport="parent" each={["row"]}>{item=><Text>{item()}</Text>}</List>
       </ScrollView>
       <Canvas drawRects={rect=>rect(1,2,4,8,0,0xff336699)}/>
@@ -64,6 +65,8 @@ assert.equal(widgets[2].paint.lines[0][4],"Apply");
 assert.equal(widgets[1].flags,1);
 assert.equal(widgets[3].flags,2);
 assert.equal(widgets[4].flags,4);
+assert.equal(widgets[4].paint.max,60);
+assert.equal(widgets[4].paint.offset,0);
 assert.equal(widgets[9].paint,null);
 assert.deepEqual(widgets[8].paint.rects,[[1,122,4,8,0,0xff336699]]);
 press(12,12);
@@ -75,6 +78,7 @@ assert.equal(wheels,40);
 press(12,40);
 frame();
 assert.equal(widgets[3].flags,18);
+assert.equal(widgets[4].paint.offset,23);
 for(const value of [65,0x6838,127]){
   keyEvent(value,true,false,false);
   keyEvent(value,false,false,false);
