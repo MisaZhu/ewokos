@@ -72,7 +72,8 @@ static void change_funded(int delta) {
 #define CACHE_LIMIT 8
 typedef struct {
 #if defined(__aarch64__) && defined(KERNEL_SMP)
-    bool expect_turn;
+    uint64_t turn_deadline;
+    unsigned slices;
     unsigned poll;
 #endif
     call_t* spare_calls;
@@ -85,25 +86,33 @@ typedef struct {
 static mailbox_cpu_t cpus[CPU_MAX_CORES];
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)
-/* Only the owner writes expect_turn, with IRQs masked. Publication and
+/* Only the owner writes the deadline, with IRQs masked. Publication and
  * withdrawal of the poll window serialize with inbox posting via proc_lock.
  * No proc_lock or kernel_lock is held while waiting. */
 enum { POLL_OFF, POLL_ARMED, POLL_POSTED };
 
 static inline void expect_remote_turn(void) {
-    cpus[get_core_id()].expect_turn = true;
+    mailbox_cpu_t* cpu = &cpus[get_core_id()];
+    /* A cold wake plus a remote dispatch can outrun one IRQ-masked slice.
+     * Permit more slices only until 32 us from this specific request. */
+    cpu->turn_deadline = mailbox_clock() + mailbox_budget_hz() / 31250;
+    cpu->slices = 6;
 }
 
 bool mailbox_arm_idle(void) {
     unsigned core = get_core_id();
     mailbox_cpu_t* cpu = &cpus[core];
-    if(!cpu->expect_turn) return false;
-    cpu->expect_turn = false;
+    if(!cpu->slices) return false;
     proc_t* p = get_current_proc();
-    if(!p || !p->is_core_idle_proc) return false;
+    if(!p || !p->is_core_idle_proc || mailbox_clock() >= cpu->turn_deadline) {
+        cpu->slices = 0;
+        return false;
+    }
+    --cpu->slices;
     proc_lock_enter();
     bool arm = !_cpu_cores[core].need_resched && !proc_mailbox_pending(core);
     if(arm) __atomic_store_n(&cpu->poll, POLL_ARMED, __ATOMIC_RELAXED);
+    else cpu->slices = 0;
     proc_lock_leave();
     return arm;
 }
@@ -121,6 +130,7 @@ bool mailbox_poll_idle(void) {
     unsigned core = get_core_id();
     unsigned* state = &cpus[core].poll;
     uint64_t stop = mailbox_clock() + mailbox_budget_hz() / 125000; /* 8 us */
+    if(stop > cpus[core].turn_deadline) stop = cpus[core].turn_deadline;
     for(unsigned i = 0; i < 512 && !_cpu_cores[core].need_resched; i++)
         if(__atomic_load_n(state, __ATOMIC_RELAXED) == POLL_POSTED ||
                 mailbox_clock() >= stop) break;
@@ -129,6 +139,7 @@ bool mailbox_poll_idle(void) {
     bool posted = __atomic_load_n(state, __ATOMIC_RELAXED) == POLL_POSTED;
     __atomic_store_n(state, POLL_OFF, __ATOMIC_RELAXED);
     proc_lock_leave();
+    if(posted) cpus[core].slices = 0;
     return posted;
 }
 #endif
