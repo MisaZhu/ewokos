@@ -7,7 +7,7 @@
 #include <x/xwin.h>
 #include "nsh.h"
 
-#define MAX_WINDOWS 12
+#define MAX_WINDOWS NSH_MAX_WINDOWS
 typedef struct {
     xwin_t *win;
     int show,focus,close,maximize,resize,move;

@@ -1,5 +1,6 @@
 #ifndef NSH_EWOKOS_H
 #define NSH_EWOKOS_H
+#define NSH_MAX_WINDOWS 12
 #define NSH_XPROCS_ENTRY "/apps/xprocs/res/App.tsx"
 #include <graph/graph.h>
 
