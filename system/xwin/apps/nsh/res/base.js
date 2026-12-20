@@ -739,7 +739,247 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
         }))];
     }));
   }
-  return {Editor,DiffView,ColorPicker,ColorField,ColorSlider,ColorSwatch,ColorArea,ColorEyeDropper,
+  // Markdown-backed editing. Positions refer to the serialized document.
+  // The session lives in a signal slot, while event handlers and view refs
+  // belong to the current render so a replay never duplicates subscriptions.
+  class RichEditorPlugin {
+    constructor(key){this.key=key;this.capturing=false;}
+    captureKeys(keys,fn){this.keys=keys;this.handler=fn;}
+  }
+  const command=(name,args={})=>({name,args});
+  const chain=commands=>command("chain",{commands});
+  const insertContent=content=>command("insertContent",{content});
+  const insertContentAt=(pos,content)=>command("insertContent",{pos,content});
+  const setNode=(type,attrs)=>command("setNode",{type,...attrs});
+  const setTextSelection=pos=>command("setTextSelection",{pos});
+  const prefixes={paragraph:"",blockquote:"> ",bulletList:"- ",orderedList:"1. ",taskList:"- [ ] ",codeBlock:"    ",callout:"> "};
+  const marks={bold:"**",italic:"*",strike:"~~",code:"`",highlight:"=="};
+  const prefixOf=(type,args)=>type==="heading"?"#".repeat(clamp(args.level||1,1,6))+" ":prefixes[type];
+  function serialize(node){
+    if(typeof node==="string")return node;
+    if(Array.isArray(node))return node.map(serialize).join("\n");
+    if(node.type==="text"){
+      let text=node.text;
+      for(const mark of node.marks||[]){
+        const marker=marks[mark.type];
+        if(marker)text=marker+text+marker;
+        if(mark.type==="link")text="["+text+"]("+mark.attrs.href+")";
+      }
+      return text;
+    }
+    return (prefixOf(node.type,node.attrs||{})||"")+(node.attrs?.symbol||
+      (node.content||[]).map(serialize).join(node.type==="doc"?"\n":""));
+  }
+  function blockInfo(line){
+    const prefix=line.match(/^(?:#{1,6} |- \[[ xX]\] |- |[0-9]+\. |> |    )/)?.[0]||"";
+    const type=prefix.startsWith("#")?"heading":prefix.startsWith("- [")?"taskList":
+      /^\d/.test(prefix)?"orderedList":Object.keys(prefixes).find(k=>prefixes[k]===prefix);
+    const attrs=type==="heading"?{level:prefix.length-1}:{};
+    return {type,prefix,attrs,text:line.slice(prefix.length)};
+  }
+  function createRichEditor(options={}){
+    const state=signal({text:null,undo:[],redo:[],from:0,to:0})(), revision=signal(0);
+    if(state.text==null){
+      state.doc=options.doc;
+      state.text=serialize(options.doc??options.content??"");
+    }
+    const boxes=new Map();
+    const snapshot=()=>({text:state.text,doc:state.doc});
+    const handlers=new Map(),decorations=new Map();
+    const plugins=[...(options.plugins||[]),...(options.extensions||[]).flatMap(x=>x.addProseMirrorPlugins?.()||[])];
+    function notify(update){
+      revision.set(revision()+1);
+      for(const name of update?["revision","update","transaction"]:["revision"])
+        handlers.get(name)?.forEach(fn=>fn({editor,revision:revision()}));
+    }
+    function select(from,to=from){
+      state.from=clamp(from,0,state.text.length);
+      state.to=clamp(to,0,state.text.length);
+      notify(false);
+    }
+    function write(text,pos,remember=true,doc){
+      if(text===state.text&&doc===state.doc)return false;
+      if(remember){
+        state.undo.push(snapshot());
+        if(state.undo.length>40)state.undo.shift();
+        state.redo=[];
+      }
+      state.text=text;state.doc=doc;
+      state.from=state.to=clamp(pos,0,text.length);
+      notify(true);
+      return true;
+    }
+    function replace(from,to,text){
+      return write(state.text.slice(0,from)+text+state.text.slice(to),from+text.length);
+    }
+    function block(pos=state.to){
+      const start=state.text.slice(0,pos).lastIndexOf("\n")+1;
+      const next=state.text.indexOf("\n",pos),end=next<0?state.text.length:next;
+      return {...blockInfo(state.text.slice(start,end)),start,end};
+    }
+    function link(){return block().text.match(/\[([^\]]+)\]\(([^)]+)\)/);}
+    function isActive(type,attrs){
+      const b=block();
+      if(type==="link")return !!link();
+      if(marks[type])return b.text.startsWith(marks[type])&&b.text.endsWith(marks[type]);
+      return b.type===type&&(!attrs?.level||attrs.level===b.attrs.level);
+    }
+    function can(cmd){
+      if(cmd.name==="undo")return state.undo.length>0;
+      if(cmd.name==="redo")return state.redo.length>0;
+      if(cmd.name==="chain")return cmd.args.commands.every(can);
+      return /^(toggle(Bold|Italic|Strike|Code|CodeBlock|Heading|Blockquote|BulletList|OrderedList|TaskList|Highlight)|setParagraph|setNode|setTextSelection|setNodeSelection|insertContent|deleteRange|deleteSelection|insertTable|setLink|unsetLink|extendMarkRange|setHorizontalRule|createParagraphNear|liftListItem|sinkListItem)$/.test(cmd.name);
+    }
+    function run(cmd){
+      if(!can(cmd))return false;
+      const {name,args}=cmd,b=block();
+      const lo=Math.min(state.from,state.to),hi=Math.max(state.from,state.to);
+      if(name==="chain")return args.commands.every(run);
+      if(name==="undo"||name==="redo"){
+        state[name==="undo"?"redo":"undo"].push(snapshot());
+        const prev=state[name].pop();
+        return write(prev.text,hi,false,prev.doc);
+      }
+      if(name==="setTextSelection"){
+        const {pos}=args;
+        select(pos.from??pos,pos.to??pos);return true;
+      }
+      if(name==="setNodeSelection"){
+        const at=block(args.pos);
+        select(at.start,at.end);return true;
+      }
+      if(name==="deleteSelection")return replace(lo,hi,"");
+      if(name==="deleteRange")return replace(args.from,args.to,"");
+      if(name==="insertContent"&&state.doc){
+        const items=state.doc.content.slice();
+        const [row=items.length-1,col]=state.path||[];
+        const item=typeof args.content==="string"?{type:"text",text:args.content}:args.content;
+        const extension=editor.extensions.find(e=>e.name===item.type);
+        if(item.type==="text"||extension?.node?.inline){
+          const content=(items[row]?.content||[]).slice();
+          content.splice(col==null?content.length:col+1,0,item);
+          if(items[row]?.content)items[row]={...items[row],content};
+          else items.splice(row+1,0,{type:"paragraph",content});
+        }else items.splice(row+1,0,item);
+        return editor.setContent({...state.doc,content:items});
+      }
+      if(name==="insertContent")return replace(args.pos??lo,args.pos??hi,serialize(args.content));
+      if(name==="insertTable"){
+        const row=body=>"|"+(" "+body+" |").repeat(clamp(args.cols||3,1,16));
+        return replace(lo,hi,"\n"+[row(""),row("---"),...Array(clamp((args.rows||3)-1,0,40)).fill(row(""))].join("\n")+"\n");
+      }
+      if(name==="setHorizontalRule")return replace(b.start,b.end,"---");
+      if(name==="createParagraphNear")return replace(b.end,b.end,"\n");
+      if(name==="liftListItem")return state.text.startsWith("  ",b.start)&&replace(b.start,b.start+2,"");
+      if(name==="sinkListItem")return replace(b.start,b.start,"  ");
+      if(name==="extendMarkRange"){
+        const match=link();
+        if(match){const start=b.start+b.prefix.length+match.index;select(start,start+match[0].length);}
+        return true;
+      }
+      const first=lo===hi?b.start+b.prefix.length:lo,last=lo===hi?b.end:hi;
+      const body=state.text.slice(first,last);
+      if(name==="setLink"||name==="unsetLink"){
+        const title=body.replace(/^\[([^\]]+)\]\([^)]+\)$/,"$1");
+        return replace(first,last,name==="setLink"?"["+title+"]("+args.href+")":title);
+      }
+      const type=name==="setNode"?args.type:name==="setParagraph"?"paragraph":name[6].toLowerCase()+name.slice(7);
+      const mark=marks[type];
+      if(mark)return replace(first,last,body.startsWith(mark)&&body.endsWith(mark)?
+        body.slice(mark.length,-mark.length):mark+body+mark);
+      const prefix=prefixOf(type,args);
+      return prefix!=null&&replace(b.start,b.end,(name.startsWith("toggle")&&prefix===b.prefix?"":prefix)+b.text);
+    }
+    const editor={run,can,isActive,plugins,select,replace,decorations,
+      get revision(){return revision();},get undoDepth(){return state.undo.length;},
+      get selection(){return {type:"text",anchor:state.from,head:state.to,empty:state.from===state.to};},
+      extensions:options.extensions||[],get structured(){return !!state.doc;},
+      get selectedNode(){return state.path?.join(".");},
+      selectNode:path=>{state.path=path;notify(false);},
+      boxes,nodeRect:pos=>boxes.get(block(pos).start)??null,
+      pageCoordsAtPos:pos=>boxes.get(block(pos).start)??null,
+      pageNodeRect:pos=>boxes.get(block(pos).start)??null,
+      posAtPageCoords:point=>{
+        for(const [pos,bounds] of boxes)if(point.y>=bounds.y&&point.y<bounds.y+bounds.height)return pos;
+        return null;
+      },
+      get doc(){return state.doc??{type:"doc",content:state.text.split("\n").map(line=>{
+        const {type,attrs,text}=blockInfo(line);
+        return {type,attrs,content:text?[{type:"text",text}]:[]};
+      })};},
+      getJSON:()=>editor.doc,getMarkdown:()=>state.text,
+      getText:()=>state.text.split("\n").map(line=>blockInfo(line).text.replace(/\[([^\]]+)\]\([^)]+\)/g,"$1")
+        .replace(/\*\*|~~|==|\*|`/g,"")).join("\n"),
+      setContent:content=>write(serialize(content),0,true,content?.type==="doc"?content:undefined),insertContent:content=>run(insertContent(content)),
+      getAttributes:type=>type==="link"?{href:link()?.[2]}:block().attrs,
+      findParentNode:type=>isActive(type)?{...block(),depth:1}:null,
+      resolve:pos=>{const b=block(pos);return {depth:pos===b.start?0:1,start:b.start+1,end:b.end,parent:b.type};},
+      nodeAt:pos=>{const b=block(pos);return pos<state.text.length?{type:b.type,attrs:b.attrs,content:[{type:"text",text:b.text}]}:null;},
+      on:(name,fn)=>{if(!handlers.has(name))handlers.set(name,new Set());handlers.get(name).add(fn);return ()=>handlers.get(name).delete(fn);},
+      focus:()=>editor.input?.focus(),blur:()=>editor.input?.blur(),
+      setDecorations:(key,items)=>decorations.set(key,items),
+      suggestion:key=>{
+        const spec=plugins.find(p=>p.key===key);
+        if(!spec?.char)return null;
+        const before=state.text.slice(0,state.to),from=before.lastIndexOf(spec.char);
+        if(from<0||/\s/.test(before.slice(from)))return null;
+        return {active:true,query:before.slice(from+1),range:{from,to:state.to},keyCount:0};
+      }
+    };
+    return editor;
+  }
+  function nodeDocument(e,p){
+    const root=e.doc;
+    function render(node,path){
+      const extension=e.extensions.find(x=>x.name===node.type);
+      function update(next){
+        function rewrite(n,depth){
+          if(depth===path.length)return next;
+          return {...n,content:n.content.map((v,i)=>i===path[depth]?rewrite(v,depth+1):v).filter(Boolean)};
+        }
+        e.setContent(rewrite(root,0));
+      }
+      if(extension?.addNodeView)return h(extension.addNodeView(),{
+        node,selected:e.selectedNode===path.join("."),deleteNode:()=>update(null),
+        updateAttributes:attrs=>update({...node,attrs:{...node.attrs,...attrs}})});
+      if(node.type==="text")return Input({value:node.text,multiline:true,style:{fontSize:14,minHeight:22},
+        onFocus:()=>e.selectNode(path),onChange:({value})=>update({...node,text:value})});
+      return view({flexDirection:"row",flexWrap:"wrap",gap:4,alignItems:"center"},
+        node.content?.map((item,i)=>render(item,path.concat(i))));
+    }
+    return h("Scroll",{style:{flex:1,...p.style}},root.content.map((item,i)=>render(item,[i])));
+  }
+  function RichEditor(p){
+    const e=p.editor;
+    if(e.structured)return nodeDocument(e,p);
+    const lines=e.getMarkdown().split("\n");
+    const page=signal(0), first=clamp(page(),0,Math.max(0,lines.length-1));
+    const refs=[], rows=[];
+    let pos=0;
+    for(let i=0;i<first;i++)pos+=lines[i].length+1;
+    for(let i=first;i<Math.min(first+32,lines.length);i++){
+      const raw=lines[i],start=pos,end=pos+raw.length,b=blockInfo(raw);
+      pos=end+1;
+      const title=b.type==="heading",active=e.selection.head>=start&&e.selection.head<=end;
+      const size=title?24-b.attrs.level*2:14;
+      rows.push(Input({value:raw,multiline:true,onLayout:({bounds})=>e.boxes.set(start,bounds),placeholder:p.placeholder??p.placeholders?.[b.type],
+        style:{fontSize:size,fontWeight:title?700:400,minHeight:size+8,color:title?accent:ink,
+          backgroundColor:active?"#eef5ff":b.type==="codeBlock"?line:"#ffffff"},
+        ref:r=>{refs[i]=r;if(active)e.input=r;},onFocus:()=>{e.input=refs[i];e.select(end);},
+        onChange:({value})=>e.replace(start,end,value)}));
+    }
+    return view({flex:1,...p.style},lines.length>32&&view(horizontal,
+      chip("Previous",()=>page.set(first-32),false,first===0),label(first+1+" / "+lines.length),
+      chip("Next",()=>page.set(first+32),false,first+32>=lines.length)),
+      h("Scroll",{style:{flex:1}},rows),p.bubbleMenu);
+  }
+  return {RichEditor,RichEditorPlugin,createRichEditor,command,chain,insertContent,insertContentAt,setNode,setTextSelection,
+    StarterKit:{name:"starterKit",marks},TableKit:{name:"tableKit",commands:["insertTable"]},
+    defineExtension:spec=>Object.freeze({...spec}),suggestion:spec=>({...spec}),
+    undo:()=>command("undo"),redo:()=>command("redo"),deleteRange:range=>command("deleteRange",range),
+    extendMarkRange:type=>command("extendMarkRange",{type}),setNodeSelection:pos=>command("setNodeSelection",{pos}),
+    wrapIn:setNode,liftListItem:type=>command("liftListItem",{type}),sinkListItem:type=>command("sinkListItem",{type}),
+    Editor,DiffView,ColorPicker,ColorField,ColorSlider,ColorSwatch,ColorArea,ColorEyeDropper,
     TextView,Avatar,AvatarGroup:row,Link,SplitView,Tree,Command,Carousel,CarouselItem,CarouselContent:group,
     CarouselPrevious:p=>carouselButton(p,-1),CarouselNext:p=>carouselButton(p,1),
     CarouselPagination:row,CarouselPaginationItem:p=>carouselButton(p,0),
