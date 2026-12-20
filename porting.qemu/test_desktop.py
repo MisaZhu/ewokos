@@ -94,7 +94,7 @@ def controls(data):
             return x, y + 7
 
 
-def run_desktop(proc, work, terminal, timeout):
+def start_desktop(proc, work, terminal, timeout):
     if "QMP" not in json.loads(proc.stdout.readline()):
         raise RuntimeError("Missing QMP greeting")
     qmp(proc, "qmp_capabilities")
@@ -128,7 +128,11 @@ def run_desktop(proc, work, terminal, timeout):
         return (sum(min(p) > 205 for p in samples) > 6 and
                 sum(max(p) < 75 for p in samples) > 300)
 
-    desktop = checkpoint("dock", dock_ready)
+    return checkpoint, checkpoint("dock", dock_ready)
+
+
+def run_desktop(proc, work, terminal, timeout):
+    checkpoint, desktop = start_desktop(proc, work, terminal, timeout)
     click(proc, terminal)
     opened = checkpoint("open", controls)
     drag(proc, controls(opened), 4)
@@ -164,7 +168,7 @@ def run_desktop(proc, work, terminal, timeout):
     print("DESKTOP_OK")
 
 
-def run(args, work, exercise=run_desktop):
+def run(args, work, scenario=run_desktop):
     root = args.root.resolve()
     terminal = terminal_position(root)
     disk, log = work / "desktop.img", work / "serial.log"
@@ -182,7 +186,7 @@ def run(args, work, exercise=run_desktop):
     ]
     with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
-            exercise(proc, work, terminal, args.timeout)
+            scenario(proc, work, terminal, args.timeout)
         finally:
             proc.terminate()
             try:
@@ -196,12 +200,16 @@ def run(args, work, exercise=run_desktop):
                         shutil.copy2(file, args.output)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(scenario=run_desktop, description=__doc__):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--kernel", type=Path, default=PORT / "kernel/kernel8.img")
     parser.add_argument("--root", type=Path, default=PORT / "system/build_aarch64")
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--hvf", action="store_true")
     with tempfile.TemporaryDirectory() as tmp:
-        run(parser.parse_args(), Path(tmp))
+        run(parser.parse_args(), Path(tmp), scenario)
+
+
+if __name__ == "__main__":
+    main()
