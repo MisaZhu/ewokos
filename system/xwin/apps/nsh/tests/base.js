@@ -30,3 +30,18 @@ assert.equal(base.TextView.plainText(base.TextView.parse(markdown)),"Title\nRead
 const text=base.TextView({markdown,onLinkPress:onChange});
 text.props.children.flat()[1].props.children.flat().at(-1).props.onPress();
 assert.deepEqual(event,{url:"https://nsh.dev"});
+const picker=base.ColorPicker({value:"#6366f1ff",onChange});
+picker.props.__scope(()=>{
+  base.ColorSwatch({color:"#ef4444"}).props.onPress();
+  assert.deepEqual(event,{value:"#ef4444ff",formatted:"#ef4444"});
+  assert.equal(base.ColorField({channel:"red",colorSpace:"rgb"}).props.value,"99");
+  base.ColorField({format:"hex"}).props.onSubmit({value:"rgb(0 128 255)"});
+  assert.equal(event.formatted,"#0080ff");
+  base.ColorSlider({channel:"alpha"}).props.onPress({x:0,width:100});
+  assert.equal(event.value,"#6366f100");
+});
+const token=base.ColorPicker({value:"oklch(54.6% 0.215 262.9)",format:"oklch",onChange});
+token.props.__scope(()=>{
+  base.ColorField({channel:"lightness",colorSpace:"oklch"}).props.onSubmit({value:"70"});
+  assert.equal(event.formatted,"oklch(70% 0.215 262.9)");
+});
