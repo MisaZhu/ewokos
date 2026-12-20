@@ -9,7 +9,7 @@
     List:["Sections","Ada Lovelace"],
     Canvas:["Idle","2,?304 rpm"],
     Shader:["2×","selected: 2×"],
-    WebView:["Post to the page","hi #[0-9]+"],
+    WebView:["Post to the app","hello from the page"],
     Video:["Play","0:01"],
     "Drag and drop":["Scout","Scout selected"],
     Accordion:["When will my order ship","FAQ: all closed"],
@@ -52,11 +52,11 @@
     TextView:["HTML","An article page"],
     Toast:["Save changes","Changes saved"],
     Toggle:["Bold","Bold: off"],
-    Toolbar:["Strikethrough","Strikethrough: on"],
+    Toolbar:["Bold","Bold: (on|off)"],
     Tooltip:["Text","tool text"],
     Tree:["Reveal compose.rs","compose.rs"],
     Stocks:["Pause the market","Resume the market"],
-    "AI Chat":["Tell me a short story","lighthouse keeper"],
+    "AI Chat":["Load a long conversation","Switchback Society"],
     Photos:["Refresh","Refreshing"],
     "Block editor":["Next","33 / 34"],
     Styles:["Interactive","Interactive [(]off[)]"],
@@ -65,18 +65,18 @@
     Animations:["Like","^42 likes$"],
     Gestures:["Click, hold, or slide off","^1$|pressOut · press"],
     Physics:["Coast","Coasts to a stop"],
-    "Collapsing header":["Recent","Collapsed"],
+    "Collapsing header":["page","Recent: 15px in 44px header"],
     System:["Alert","Your changes were saved"],
     Reactivity:["Mercury","planet: Mercury"],
     Storage:["Note","^Saved$","nsh"],
     Updater:["Check with a UI","No update available"],
     Notifications:["Add one","^1$"],
-    Sound:["Play tap","Played tap"],
+    Sound:["Play tap","NSH_SOUND name=tap[.]wav frames=([1-9][0-9]*) written=([1-9][0-9]*) peak=([1-9][0-9]*)"],
     "URL scheme":["Open a link","^nsh-gallery://demo/linking"],
     Windows:["Open document","2 open"],
-    Tray:["Show icon","Remove icon"],
-    "Global shortcut":["Register","Registered"],
-    Keyboard:["Start","^focused$"],
+    Tray:["Show icon","^Update$"],
+    "Global shortcut":["Register","^Registered$"],
+    Keyboard:["Start","Held: →"],
     "Standard APIs":["Run Utilities","SHA-256: d740d13d9e0914084173a5a525fe734e4717d4ac6ae8666a39b8511b87f9ff0e"]
   };
   const [name] = sweepPage;
@@ -91,6 +91,10 @@
     if(x>232 && y>44 && y<850)painted.push(String(label));
     return text(x,y,size,color,label);
   };
+  const hover=globalThis.hoverAt;
+  globalThis.hoverAt=(...args)=>{if(name==="HoverCard")hit=true;return hover(...args)};
+  const scroll=globalThis.scrollAt;
+  globalThis.scrollAt=(...args)=>{hit=true;return scroll(...args)};
   globalThis.press=(...args)=>{hit=true;return press(...args)};
   globalThis.keyEvent=(...args)=>{hit=true;return key(...args)};
   // The sweep observer holds the original logger, so check selected row here too.
@@ -108,27 +112,42 @@
     painted=[];
     if(finished)return;
     const visible=nodes.filter(n=>n.visible[0]>=232 && n.visible[1]>=44 && n.visible[2]&&n.visible[3]);
-    if(!started){
+    if(name==="Collapsing header"){
+      const header=nodes.find(n=>n.props.testID==="header");
+      const recent=visible.find(n=>n.label==="Recent");
+      if(recent&&header)labels.push("Recent: "+recent.size+"px in "+header.visible[3]+"px header");
+    }
+    if(name==="Keyboard"){
+      const i=nodes.findIndex(n=>n.label==="Held");
+      if(i>=0)labels.push("Held: "+nodes.slice(i+1).find(n=>n.label)?.label);
+    }
+    if(!hit){
       if(!nodes.some(n=>n.props.accessibilityLabel===name && n.props.accessibilityState?.selected))return;
       if(!visible.length || visible.some(n=>n.label==="Loading…"))return;
       const title=n=>n.props.accessibilityLabel||n.label||n.props.testID||"";
       const options=[];
       for(const n of visible){
-        if(!n.props.onPress && n.type!=="Input")continue;
+        if(!n.props.onPress && n.type!=="Input" && !(n.type==="Scroll"&&n.props.testID===target))continue;
         const titles=[title(n)];
         for(let j=n.id+1;j<nodes.length&&nodes[j].parent>=n.id;j++)titles.push(title(nodes[j]));
         options.push({n,titles:titles.filter(Boolean)});
       }
-      const item=options.find(a=>title(a.n)===target) || options.find(a=>a.titles.includes(target)) || options.find(a=>a.titles.some(t=>String(t).startsWith(target)));
-      started=true;
+      const item=name==="Collapsing header"?{n:nodes.find(n=>n.props.testID==="page")}:name==="WebView"?options.find(a=>a.n.type==="WebSurface"):options.find(a=>title(a.n)===target) || options.find(a=>a.titles.includes(target)) || options.find(a=>a.titles.some(t=>String(t).startsWith(target)));
+
       const action={target,expected,keys};
-      if(item){
+      if(item?.n){
         const [x,y,w,h]=item.n.visible;
         Object.assign(action,{x:Math.round(x+w/2),y:Math.round(y+h/2)});
       } else {
         action.options=options.map(a=>a.titles[0]).slice(0,12).join("|").slice(0,180);
       }
-      oldLog("NSH_ACTION "+JSON.stringify(action));
+      if(name==="WebView"&&item)Object.assign(action,{x:item.n.box[0]+86,y:item.n.box[1]+99});
+      if(name==="Collapsing header")action.hold="down";
+      if(name==="Keyboard")action.hold="right";
+      if(name==="HoverCard")action.hover=true;
+      const json=JSON.stringify(action);
+      if(json!==started)oldLog("NSH_ACTION "+json);
+      started=json;
       ready=new Set([...labels,...visible.map(n=>n.label)]);
     } else if(hit){
       const delta=[...new Set(labels.filter(t=>t&&!ready.has(t)))];

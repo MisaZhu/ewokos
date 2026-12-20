@@ -68,7 +68,7 @@ def interact(proc, log, record):
         text = log.read_text(errors="replace")
         if prefix not in text:
             return None
-        line = text.split(prefix, 1)[1].splitlines()[0]
+        line = text.rsplit(prefix, 1)[1].splitlines()[0]
         return json.loads(line)
 
     action = marker("NSH_ACTION ")
@@ -76,7 +76,24 @@ def interact(proc, log, record):
     if not action or "x" not in action:
         record["error"] = "no visible action target"
         return
-    click(proc, 740+action["x"], 367+action["y"])
+    if record["name"] == "WebView":
+        end = time.monotonic()+6
+        while "NSH_WEB_FRAME " not in log.read_text(errors="replace"):
+            if time.monotonic() >= end:
+                record["error"] = "no browser frame"
+                return
+            time.sleep(.15)
+    if action.get("hover"):
+        qmp(proc, "input-send-event", events=[
+            {"type":"abs","data":{"axis":axis,"value":round(pos*32767/size)}}
+            for axis,pos,size in (("x",740+action["x"],2560), ("y",367+action["y"],1440))])
+    else:
+        click(proc, 740+action["x"], 367+action["y"])
+    if action.get("hold"):
+        for down in (True,False):
+            qmp(proc, "input-send-event", events=[
+                {"type":"key", "data":{"down":down,"key":{"type":"qcode","data":action["hold"]}}}])
+            time.sleep(.35)
     if action["keys"]:
         codes = {" ": "spc", "\n": "ret"}
         events = [{"type":"key", "data":{"down":down,"key":{"type":"qcode","data":codes.get(key,key)}}}
@@ -84,7 +101,16 @@ def interact(proc, log, record):
         qmp(proc, "input-send-event", events=events)
     end = time.monotonic()+3.5
     while time.monotonic() < end:
-        result = marker("NSH_RESULT ")
+        if record["name"] == "Sound":
+            match = re.search(action["expected"], log.read_text(errors="replace"))
+            if match:
+                frames, written, peak = map(int, match.groups())
+                if written != frames*4 or not peak:
+                    record["error"] = "silent or incomplete stereo PCM " + match.group()
+                    return
+            result = match and match.group()
+        else:
+            result = marker("NSH_RESULT ")
         if result:
             record["observed"] = result
             time.sleep(.4)

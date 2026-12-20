@@ -210,15 +210,20 @@ static JSValue finish_child(JSContext *ctx,int pid,const char *data,size_t n,int
     return result;
 }
 
-// Only the two guest loopback endpoints requested by the Gallery.
-static int sockets[2]={-1,-1};
+// One descriptor per active unprivileged loopback port.
+static struct { int port, fd; } sockets[8];
 static JSValue local_socket(JSContext *ctx,const char *op,int argc,JSValueConst *args){
     int32_t port;
-    if(JS_ToInt32(ctx,&port,args[1]) || (port!=9876 && port!=9877))
+    if(JS_ToInt32(ctx,&port,args[1]) || port<1024 || port>65535)
         return JS_ThrowTypeError(ctx,"Unsupported gallery endpoint");
-    int *slot=&sockets[port-9876];
+    int i,unused=-1;
+    for(i=0;i<8;i++){
+        if(sockets[i].port==port)break;
+        if(!sockets[i].port)unused=i;
+    }
+    int *slot=i<8?&sockets[i].fd:NULL;
     if(!strcmp(op,"tcp.connect")){
-        if(*slot>=0)return JS_ThrowInternalError(ctx,"Connection busy");
+        if(slot || unused<0)return JS_ThrowInternalError(ctx,"Connection busy");
         struct sockaddr_in addr={0};
         addr.sin_family=AF_INET;
         addr.sin_port=htons(port);
@@ -232,21 +237,22 @@ static JSValue local_socket(JSContext *ctx,const char *op,int argc,JSValueConst 
             close(fd);
             return JS_ThrowInternalError(ctx,"Cannot connect to 127.0.0.1:%d",port);
         }
-        *slot=fd;
+        sockets[unused].port=port;
+        sockets[unused].fd=fd;
         return JS_UNDEFINED;
     }
-    if(*slot<0)return JS_ThrowInternalError(ctx,"Socket closed");
+    if(!slot)return JS_ThrowInternalError(ctx,"Socket closed");
     if(!strcmp(op,"tcp.close")){
-        close(*slot);*slot=-1;
+        close(*slot);sockets[i].port=0;
         return JS_UNDEFINED;
     }
     if(argc>=3 && !strcmp(op,"tcp.write")){
         size_t n;
         uint8_t *data=JS_GetArrayBuffer(ctx,&n,args[2]);
         if(!data)return JS_EXCEPTION;
-        if(n>8192)return JS_ThrowRangeError(ctx,"Message too long");
+        if(n>LIMIT)return JS_ThrowRangeError(ctx,"Message too long");
         while(n){
-            int w=send(*slot,data,n,0);
+            int w=send(*slot,data,n>4096?4096:n,0);
             if(w<=0)return JS_ThrowInternalError(ctx,"TCP write failed");
             data+=w;n-=w;
         }

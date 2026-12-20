@@ -8,12 +8,13 @@ globalThis.installStandard = modules => {
   }
   // Only these guest executables are enabled. No shell expansion.
   function spawn(command,args=[],opts={}){
-    if(!(command==="cat"&&!args.length || command==="echo"&&args.length &&
-      args.every(s=>typeof s==="string"&&/^[a-zA-Z0-9_ .,]+$/.test(s))))
+    if(!(command==="cat"&&!args.length || command==="echo"&&
+      args.every(s=>typeof s==="string"&&/^[^"\x00-\x1f\x7f]*$/.test(s))))
       throw error("ERR_ACCESS_DENIED","Only echo and cat are enabled in Gallery");
     // EwokOS echo writes argv[1] alone. Its command-line parser preserves
     // double-quoted spaces. The allowlist above excludes quote characters.
     const line=command==="echo"?'/bin/echo "' + args.join(" ") + '"':"/bin/cat";
+    if(Buffer.byteLength(line)>200)throw RangeError("Command too long");
     const pid=host("spawn",line);
     const listeners={stdout:[],stderr:[],exit:[]};
     let input="",ended=false;
@@ -25,7 +26,8 @@ globalThis.installStandard = modules => {
       const result=host("finish",pid,input,stop);
       process.nextTick(()=>{
         for(const key of ["stdout","stderr"])if(result[key]){
-          for(const fn of listeners[key])fn(result[key]);
+          const pieces=opts.lines?result[key].match(/[^\n]*\n|[^\n]+$/g):[result[key]];
+          for(const piece of pieces)for(const fn of listeners[key])fn(piece);
         }
         for(const fn of listeners.exit)fn({code:result.code});
       });
@@ -33,15 +35,15 @@ globalThis.installStandard = modules => {
     }
     if(opts.stdin!=="pipe")process.nextTick(()=>finish(false));
     return {pid,on(key,listener){listeners[key].push(listener);},
-      write(data){if(ended)throw Error("Child has exited");input+=data;},
-      end:()=>finish(false),kill:()=>finish(true)};
+      write(data){if(ended)throw Error("Child has exited");input+=typeof data==="string"?data:Buffer.from(data).toString();},
+      end(data){if(data!=null)this.write(data);return finish(false);},kill:()=>finish(true)};
   }
   const process=modules.process;
   Object.assign(process,{
     platform:"ewokos",arch:"arm64",dataDir:"/tmp/nsh",
     nextTick:(fn,...args)=>Promise.resolve().then(()=>fn(...args)),
     exit(){throw error("ERR_ACCESS_DENIED","Gallery cannot exit the host")},
-    run:async(...args)=>spawn(...args).end(),spawn
+    run:async(command,args,opts={})=>spawn(command,args,opts).end(opts.input),spawn
   });
   const os={platform:()=>process.platform,arch:()=>process.arch,EOL:"\n",homedir:()=>host("home")};
   const path={
@@ -72,9 +74,42 @@ globalThis.installStandard = modules => {
   };
   const alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   class Buffer extends Uint8Array {
+    static alloc(size,fill=0){
+      if(!Number.isSafeInteger(size)||size<0)throw RangeError("Invalid size");
+      return new Buffer(size).fill(fill);
+    }
+    static isBuffer(value){return value instanceof Buffer;}
+    static byteLength(data,encoding){return Buffer.from(data,encoding).length;}
+    static concat(parts,length=parts.reduce((size,p)=>size+p.length,0)){
+      const out=Buffer.alloc(length);
+      let pos=0;
+      for(const p of parts){
+        if(pos>=length)break;
+        out.set(p.subarray(0,length-pos),pos);
+        pos+=p.length;
+      }
+      return out;
+    }
     static from(value,encoding="utf8"){
       if(typeof value!=="string")return new Buffer(value);
-      if(encoding!=="utf8")throw TypeError("Unsupported input encoding");
+      if(encoding==="hex"){
+        const pairs=value.match(/^(?:[0-9a-f]{2})+/i)?.[0]||"";
+        return new Buffer((pairs.match(/../g)||[]).map(pair=>parseInt(pair,16)));
+      }
+      if(encoding==="base64"){
+        let bits=0,acc=0;
+        const bytes=[];
+        for(const c of value){
+          if(c==="=")break;
+          const digit=alphabet.indexOf(c);
+          if(digit<0)continue;
+          acc=(acc<<6)|digit;
+          bits+=6;
+          if(bits>=8){bits-=8;bytes.push((acc>>>bits)&255);}
+        }
+        return new Buffer(bytes);
+      }
+      if(encoding!=="utf8" && encoding!=="utf-8")throw TypeError("Unsupported input encoding");
       const out=[];
       for(const c of value){
         const n=c.codePointAt(0);
@@ -87,7 +122,7 @@ globalThis.installStandard = modules => {
     }
     toString(format="utf8"){
       if(format==="hex")return Array.from(this,n=>n.toString(16).padStart(2,"0")).join("");
-      if(format==="utf8")return decodeURIComponent(Array.from(this,n=>"%"+n.toString(16).padStart(2,"0")).join(""));
+      if(format==="utf8"||format==="utf-8")return decodeURIComponent(Array.from(this,n=>"%"+n.toString(16).padStart(2,"0")).join(""));
       if(format!=="base64")throw TypeError("Unsupported output encoding");
       let out="";
       for(let i=0;i<this.length;i+=3){
@@ -120,21 +155,43 @@ globalThis.installStandard = modules => {
     async readlink(name){await stat(name);throw error("EINVAL","No symbolic link");},
     async readFile(name,encoding){
       const data=new Buffer(host("readFile",name));
+      if(typeof encoding==="object")encoding=encoding?.encoding;
       return encoding?data.toString(encoding):data;
     },
-    async writeFile(name,data){host("writeFile",name,Buffer.from(data).buffer);},
+    async writeFile(name,data,options){
+      host("writeFile",name,Buffer.from(data,typeof options==="string"?options:options?.encoding).buffer);
+    },
+    async appendFile(name,data,options){
+      const bytes=Buffer.from(data,typeof options==="string"?options:options?.encoding);
+      const old=host("exists",name)?new Buffer(host("readFile",name)):new Buffer(0);
+      host("writeFile",name,Buffer.concat([old,bytes]).buffer);
+    },
+    async copyFile(source,target){host("writeFile",target,host("readFile",source));},
+    async mkdir(name,options){
+      if(options?.recursive && name.startsWith(process.dataDir+"/")){
+        let dir=process.dataDir;
+        for(const entry of name.slice(dir.length+1).split("/"))host("mkdir",dir+="/"+entry);
+      }else host("mkdir",name);
+    },
+    async rm(name,options){
+      if(options?.force && !host("exists",name))return;
+      if(!(await stat(name)).isDirectory())return host("unlink",name);
+      if(!options?.recursive)throw error("EISDIR","Use recursive for directories");
+      for(const entry of host("readdir",name))await fs.rm(name+"/"+entry,options);
+      host("rmdir",name);
+    },
     async readdir(name,options){
       const names=host("readdir",name);
       if(!options?.withFileTypes)return names;
       return Promise.all(names.map(async entry=>({name:entry,...await stat(path.join(name,entry))})));
     }
   };
-  for(const method of ["mkdir","rmdir","unlink","rename","exists"])
+  for(const method of ["rmdir","unlink","rename","exists"])
     fs[method]=async(...args)=>host(method,...args);
   const net={
     async connect({host:address,port}){
-      if(address!=="127.0.0.1" || ![9876,9877].includes(port))
-        throw error("ERR_ACCESS_DENIED","Gallery only supports its loopback echo services");
+      if(address!=="127.0.0.1" || !Number.isInteger(port) || port<1024 || port>65535)
+        throw error("ERR_ACCESS_DENIED","Expected an unprivileged guest loopback port");
       host("tcp.connect",port);
       let closed=false;
       return {
@@ -143,7 +200,7 @@ globalThis.installStandard = modules => {
           if(closed)throw Error("Socket closed");
           host("tcp.write",port,Buffer.from(msg).buffer);
         },
-        async read(n){
+        async read(n=8192){
           if(closed)throw Error("Socket closed");
           const data=host("tcp.read",port,n);
           return data===null?null:new Buffer(data);
@@ -151,10 +208,12 @@ globalThis.installStandard = modules => {
       };
     }
   };
-  // RFC 6455 subset for the local echo demo: small, unfragmented frames.
+  // RFC 6455 subset for the local echo demo: unfragmented frames up to 65535 bytes.
   async function connect(uri){
-    if(uri!=="ws://127.0.0.1:9877/")throw error("ERR_ACCESS_DENIED","Unknown echo URL");
-    const socket=await net.connect({host:"127.0.0.1",port:9877});
+    const match=/^ws:\/\/127\.0\.0\.1:(\d{1,5})(\/[^\s#\x00-\x1f]*)?$/.exec(uri);
+    if(!match)throw error("ERR_ACCESS_DENIED","Expected loopback URL");
+    const port=Number(match[1]);
+    const socket=await net.connect({host:"127.0.0.1",port});
     const pending=[];
     async function take(n){
       while(pending.length<n){
@@ -168,7 +227,7 @@ globalThis.installStandard = modules => {
       const nonce=new Buffer(host("nonce")).toString("base64");
       const challenge=Buffer.from(nonce+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
       const expected=new Buffer(host("ws.accept",challenge.buffer)).toString("base64");
-      await socket.write("GET / HTTP/1.1\r\nHost: 127.0.0.1:9877\r\nUpgrade: websocket\r\n"+
+      await socket.write("GET "+(match[2]||"/")+" HTTP/1.1\r\nHost: 127.0.0.1:"+port+"\r\nUpgrade: websocket\r\n"+
         "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+nonce+"\r\n\r\n");
       let header="";
       while(!header.endsWith("\r\n\r\n")){
@@ -181,16 +240,22 @@ globalThis.installStandard = modules => {
     }catch(e){socket.close();throw e;}
     async function frame(op,data){
       const body=Buffer.from(data);
-      if(body.length>125)throw RangeError("Only small frames are supported");
+      if(body.length>65535)throw RangeError("WebSocket frame too large");
+      const size=body.length<126?[128|body.length]:[254,body.length>>8,body.length&255];
       const mask=new Buffer(host("nonce")).slice(0,4);
-      await socket.write([128|op,128|body.length,...mask,...body.map((v,i)=>v^mask[i%4])]);
+      await socket.write(Buffer.concat([new Buffer([128|op,...size]),mask,body.map((v,i)=>v^mask[i%4])]));
     }
     return {
       write:msg=>frame(typeof msg==="string"?1:2,msg),
       async read(){
         for(let i=0;i<8;i++){
-          const [first,len]=await take(2);
-          if((first&240)!==128 || len>125)throw Error("Unsupported WebSocket frame");
+          let [first,len]=await take(2);
+          if((first&240)!==128 || len>126 || (first>=136 && len===126))throw Error("Unsupported WebSocket frame");
+          if(len===126){
+            const [hi,lo]=await take(2);
+            len=hi*256+lo;
+            if(len<126)throw Error("Non-canonical length");
+          }
           const payload=await take(len);
           if(first===129)return payload.toString();
           if(first===130)return new Uint8Array(payload);

@@ -10,3 +10,4 @@ mod runtime;
 mod signals;
 #[cfg(test)]
 mod ui;
+mod wgsl;
