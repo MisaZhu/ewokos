@@ -64,6 +64,7 @@ public:
 class AppGrid: public Grid {
 	SearchBar* search;
 	int matches[ITEM_MAX];
+public:
 	static const char* displayName(const char* name) {
 		static const char* const names[][2]={
 			{"xfinder","Files"},{"xterm","Terminal"},{"calendar","Calendar"},
@@ -86,6 +87,7 @@ class AppGrid: public Grid {
 		}
 		return false;
 	}
+private:
 	void refilter() {
 		int n=0;
 		for(int i=0;i<loadCount;i++) {
@@ -406,7 +408,10 @@ static int doargs(int argc, char* argv[]) {
 	return optind;
 }
 
+#include "DesktopSearch.h"
+
 int main(int argc, char** argv) {
+	if(argc==2 && !strcmp(argv[1],"--search")) return desktopSearch();
 	_launcher = false;
 	doargs(argc, argv);
 
