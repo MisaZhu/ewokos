@@ -35,6 +35,13 @@ void nsh_text(int x, int y, int size, unsigned argb, const char *text) {
                 argb, FONT_ALIGN_H_CENTER | FONT_ALIGN_TOP);
 }
 
+int nsh_width(int size, const char *text) {
+    uint32_t w = 0, h = 0;
+    if (font && size > 0 && size <= 128)
+        font_text_size(text,font,size,&w,&h);
+    return w;
+}
+
 static void repaint(xwin_t *win, graph_t *g) {
     canvas = g;
     nsh_render(g->w, g->h);
@@ -55,20 +62,21 @@ static void input(xwin_t *win, xevent_t *ev) {
             ev->value.mouse.button == MOUSE_BUTTON_LEFT) {
         gpos_t p = xwin_get_inside_pos(win, ev->value.mouse.x, ev->value.mouse.y);
         changed = nsh_press(p.x, p.y);
-    } else if (ev->type == XEVT_IM && ev->state == XIM_STATE_PRESS) {
+    } else if (ev->type == XEVT_IM) {
         int key = ev->value.im.value;
-        if (key == 27) {
+        changed = nsh_key(key == '\n' ? '\r' : key, ev->state == XIM_STATE_PRESS,
+                          ev->value.im.shift, ev->value.im.ctrl);
+        if (changed < 0) {
             xwin_close(win);
             return;
         }
-        changed = nsh_key(key == '\n' ? '\r' : key);
+
     }
     if (changed)
         xwin_repaint(win);
 }
 
-/* Exercise the counter through libx dispatch. Verify the actual rendered
- * pixels change on +1 and return to their initial state after reset. */
+/* Run the original TSX test through the mounted window. */
 static void smoke_loop(void *data) {
     xwin_t *win = data;
     fsinfo_t info;
@@ -82,20 +90,22 @@ static void smoke_loop(void *data) {
             win->xinfo->fps_async ? "async" : (routed ? "keyed" : "legacy"));
 
     grect_t r = win->xinfo->wsr;
-    uint32_t initial = frame_hash;
-    xevent_t click = { .type = XEVT_MOUSE, .state = MOUSE_STATE_CLICK,
-        .win = win->xinfo_shm_id };
-    click.value.mouse.button = MOUSE_BUTTON_LEFT;
-    click.value.mouse.x = r.x + r.w * 3 / 4;
-    click.value.mouse.y = r.y + r.h * 2 / 3;
-    xwin_dispatch_event(win->x, &click);
-    uint32_t incremented = frame_hash;
-
-    xevent_t reset = { .type = XEVT_IM, .state = XIM_STATE_PRESS,
-        .win = win->xinfo_shm_id };
-    reset.value.im.value = 'r';
-    xwin_dispatch_event(win->x, &reset);
-    passed = initial != incremented && frame_hash == initial;
+    for (int i = 0; i < 64; ++i) {
+        int target = nsh_test_step(i == 0);
+        if (target < 0) {
+            passed = target == -1 && i > 0;
+            break;
+        }
+        uint32_t before = frame_hash;
+        xevent_t click = { .type = XEVT_MOUSE, .state = MOUSE_STATE_CLICK,
+            .win = win->xinfo_shm_id };
+        click.value.mouse.button = MOUSE_BUTTON_LEFT;
+        click.value.mouse.x = r.x + (target >> 16);
+        click.value.mouse.y = r.y + (target & 65535);
+        xwin_dispatch_event(win->x, &click);
+        printf("NSH TSX press %d pixels=%x\n", i+1,frame_hash);
+        if (before == frame_hash) break;
+    }
     xwin_close(win);
 }
 
@@ -110,6 +120,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "nsh: cannot load system font\n");
         goto done;
     }
+    if (nsh_open(argc > 1 && !smoke ? argv[1] : "/apps/nsh/res/App.tsx"))
+        goto done;
     grect_t desk;
     if (x_get_desktop_space(-1, &desk) != 0 || desk.w <= 0 || desk.h <= 0) {
         fprintf(stderr, "nsh: cannot query desktop space\n");
@@ -128,10 +140,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "nsh: desktop too small\n");
         goto done;
     }
-    if (w > 360)
-        w = 360;
-    if (h > 400)
-        h = 400;
+    if (w > 480)
+        w = 480;
+    if (h > 640)
+        h = 640;
     int left = desk.x + (desk.w - w) / 2;
     int y = desk.y + top + (desk.h - top - h) / 2;
     xwin_t *win = xwin_open(&x, -1, left, y, w, h, "Native Shell", XWIN_STYLE_NORMAL);
@@ -151,6 +163,7 @@ int main(int argc, char **argv) {
         xwin_close(win);
     xwin_destroy(win);
 done:
+    nsh_close();
     if (font)
         font_free(font);
     if (smoke)
