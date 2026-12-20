@@ -1,7 +1,8 @@
 """Exercise /apps/xprocs/xprocs on the 2560x1440 HiDPI Misa desktop.
 
 Build virt with NSH=yes. The guest runs the installed launcher, TSX and
-native sampler. Only the temporary runtime gets a read-only frame observer.
+native sampler. The temporary runtime records actual Widget++ painting,
+hit tests and EditLine values without synthesizing application events.
 Use --output DIR to save the screenshots and serial log.
 """
 import argparse
@@ -20,26 +21,66 @@ from test_nsh_gallery import machine, wait_for
 # cat only *after* a normal close, so it cannot affect samples during the test.
 OBSERVER = r"""
 ;(() => {
-  let sample=0, data, last, history="";
+  let sample=0, data, last=0, history="", paused=false;
   const read=globalThis.nativeProcessSnapshot;
   globalThis.nativeProcessSnapshot=()=>{
     data=read();
     ++sample;
     return data;
   };
+  const {nativeXwinBegin:begin,nativeXwinNode:node,nativeXwinEvent:event,
+         nativeXwinEdit:edit,nativeXwinStats:stats}=globalThis;
+  let kinds={}, painted={}, ids={}, nativeLabels=[], events=[], edits=[];
+  globalThis.nativeXwinBegin=(...args)=>{
+    kinds={}; painted={}; ids={}; nativeLabels=[];
+    return begin(...args);
+  };
+  globalThis.nativeXwinNode=(...args)=>{
+    const [id,,type]=args;
+    const paint=args[13]?.custom;
+    if(typeof paint==="function")args[13].custom=(...a)=>{
+      painted[type]=(painted[type]||0)+1;
+      return paint(...a);
+    };
+    const result=node(...args);
+    ids[id]=type;
+    kinds[type]=(kinds[type]||0)+1;
+    if(type==="Label" && args[3]>550 && args[3]<620 && args[4]>560)nativeLabels.push(args[12]);
+    return result;
+  };
+  globalThis.nativeXwinEvent=(kind,x,y,value)=>{
+    const id=event(kind,x,y,value);
+    if(id>=0)events.push([kind,ids[id],value]);
+    return id;
+  };
+  globalThis.nativeXwinEdit=(id)=>{
+    const value=edit(id);
+    edits.push(value);
+    return value;
+  };
   globalThis.nativeLog=()=>{};
   globalThis.inspectGalleryFrame=nodes=>{
-    if(!data)return;
+    // Guest tty output has a bounded queue. Keep one frame per sample
+    // or input, and include the process table only on entering pause.
+    if(!data || (sample===last && !events.length && !edits.length))return;
+    last=sample;
     const visible=nodes.filter(n=>n.label && n.visible[2]>0 && n.visible[3]>0);
-    const labels=visible.map(n=>n.label);
+    const labels=visible.map(n=>n.label).filter((label,i)=>i===0 ||
+      /已暂停|回看|核心 0|没有匹配的进程|\/drivers\/xserverd/.test(label));
     const pids=visible.filter(n=>n.box[0]>550 && n.box[0]<620 &&
         n.box[1]>560 && /^\d+$/.test(n.label)).map(n=>Number(n.label));
-    const state={sample,pids,labels,cpu:data.cpu,ram:data.memUsed,total:data.memTotal,
-        cores:data.cores.length,rows:data.processes.map(p=>[p.pid,p.name,p.core])};
+    const widget={kinds,painted,events,edits,stats:stats(),
+        bound:pids.every(pid=>nativeLabels.includes(String(pid)))};
+    const state={sample,pids,labels,widget,cpu:data.cpu,ram:data.memUsed,total:data.memTotal,
+        cores:data.cores.length};
+    if(!paused && labels.includes("已暂停")){
+      state.rows=data.processes.map(p=>[p.pid,p.name,p.core,p.memory]);
+      paused=true;
+    }
     const line=JSON.stringify(state).replace(/[^\x20-\x7e]/g,
         c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"));
-    if(last===line || history.length>150000)return;
-    last=line;
+    if(history.length>55000)return;
+    events=[]; edits=[];
     history+="XPROCS_FRAME "+line+"\n";
     const text=history+"XPROCS_DONE\n";
     const b=new Uint8Array(text.length);
@@ -53,11 +94,11 @@ OBSERVER = r"""
 def image(work, layout):
     root = work / "rootfs"
     shutil.copytree(PORT / "system/build_aarch64", root)
-    for file in ["xprocs/res/App.tsx", "nsh/res/runtime.js"]:
+    for file in ["xprocs/res/App.tsx", "nsh/res/runtime.js", "nsh/res/api.js", "nsh/res/desktop.js"]:
         if (root / "apps" / file).read_bytes() != (PORT.parent / "system/xwin/apps" / file).read_bytes():
             raise RuntimeError(f"Rebuild with NSH=yes to update {file}")
     if not layout:
-        with (root / "apps/nsh/res/runtime.js").open("a") as js:
+        with (root / "apps/nsh/res/api.js").open("a") as js:
             js.write(OBSERVER)
     init = root / "etc/init.rd"
     session = "@/bin/bgrun /bin/session -r -t /dev/tty0"
@@ -73,22 +114,58 @@ def image(work, layout):
     return disk
 
 
+def check_widgets(frames):
+    widgets = [f["widget"] for f in frames]
+    for w in widgets:
+        stats = w["stats"]
+        if stats["windows"] != 1 or not stats["live"] or not stats["painted"]:
+            raise RuntimeError(f"No live Widget++ tree: {stats}")
+        if not w["bound"]:
+            raise RuntimeError("Rendered process IDs missing from Widget++ labels")
+    required = {"View", "Label", "Button", "EditLine", "List", "Scroll", "Canvas"}
+    if not required.issubset(widgets[0]["kinds"]):
+        raise RuntimeError(f"Missing Widget++ controls: {widgets[0]['kinds']}")
+    stats = widgets[-1]["stats"]
+    events = [e for w in widgets for e in w["events"]]
+    edits = [v for w in widgets for v in w["edits"]]
+    print("Widget++", stats, widgets[0]["kinds"])
+    if not stats["reused"] or stats["painted"] <= widgets[0]["stats"]["painted"]:
+        raise RuntimeError("Native painting or control reuse was absent")
+    if not any(w["painted"].get("Canvas") for w in widgets):
+        raise RuntimeError("No Canvas callback ran in the native paint pass")
+    if stats["events"] != len(events):
+        raise RuntimeError("Native event count differs from dispatched control hits")
+    hits = [(kind, control) for kind, control, _ in events]
+    for expected, minimum in [(("press", "Button"), 13), (("press", "EditLine"), 1),
+                              (("key", "EditLine"), 10), (("scroll", "Scroll"), 2),
+                              (("press", "Canvas"), 2)]:
+        print(*expected, hits.count(expected))
+        if hits.count(expected) < minimum:
+            raise RuntimeError(f"Missing native events: {expected}")
+    print("EditLine", edits)
+    if edits != ["x", "xs", "xse", "xser", "xserv", "xserve", "xserver",
+                 "xserverz", "xserver", "xserverd"]:
+        raise RuntimeError(f"Unexpected native EditLine values: {edits}")
+
+
 def check_states(log):
     frames = [json.loads(s.split("XPROCS_FRAME ", 1)[1]) for s in log.read_text().splitlines()
               if "XPROCS_FRAME " in s]
     if not frames:
         raise RuntimeError("No process snapshots")
     for f in frames:
-        if not (f["cores"] == 4 and 0 <= f["cpu"] <= 100 and 0 < f["ram"] <= f["total"]
-                and {"xprocs", "xserverd"}.issubset(name for _, name, _ in f["rows"])):
+        if not (f["cores"] == 4 and 0 <= f["cpu"] <= 100 and 0 < f["ram"] <= f["total"]):
             raise RuntimeError("Invalid native system data")
+    check_widgets(frames)
     paused = [f for f in frames if "已暂停" in f["labels"]]
     if not paused or paused[0]["sample"] < 2 or len({f["sample"] for f in paused}) != 1:
         raise RuntimeError("Pause did not freeze a live sample")
     rows = paused[0]["rows"]
-    pids = sorted(pid for pid, _, _ in rows)
-    core = sorted(pid for pid, _, core_id in rows if core_id == 0)
-    server = [pid for pid, name, _ in rows if name == "xserverd"]
+    if not {"xprocs", "xserverd"}.issubset(row[1] for row in rows):
+        raise RuntimeError("Missing system processes")
+    pids = sorted(pid for pid, _, _, _ in rows)
+    core = sorted(pid for pid, _, core_id, _ in rows if core_id == 0)
+    server = [pid for pid, name, _, _ in rows if name == "xserverd"]
     count = len(paused[0]["pids"])
     if len(server) != 1 or count < 3 or len(pids) <= count:
         raise RuntimeError("Missing rows, xserverd or second page")
@@ -105,12 +182,21 @@ def check_states(log):
                 return
         raise RuntimeError(f"{action}: missing expected visible PID list {expected}")
 
+    by_memory = sorted(rows, key=lambda row: (-row[3], row[0]))
+    expect("memory", [row[0] for row in by_memory[:count]])
     expect("descending", pids[::-1][:count])
     expect("ascending", pids[:count])
     expect("next page", pids[count:count*2])
+    scroll = [f for f in paused if any(kind == "scroll" for kind, _, _ in f["widget"]["events"])]
+    if len(scroll) != 2 or scroll[0]["pids"] not in (pids[:count], pids[2*count:3*count]):
+        raise RuntimeError("Mouse wheel did not change the visible process page")
+    if scroll[1]["pids"] != pids[count:count*2]:
+        raise RuntimeError("Reverse scrolling failed to restore the second page")
     expect("previous page", pids[:count])
     expect("core 0", core[:count], lambda f: any("核心 0" in t for t in f["labels"]))
     expect("all cores", pids[:count])
+    expect("no match", [], lambda f: "没有匹配的进程" in f["labels"])
+    expect("backspace", server, lambda f: f["labels"][0] == "xserver")
     expect("search", server, lambda f: f["labels"][0] == "xserverd")
     expect("selection", server, details)
     expect("dismiss", server, lambda f: not details(f))
@@ -211,24 +297,53 @@ def exercise(proc, work, out, args):
     time.sleep(2.3)
     if shot("04-still") != paused:
         raise RuntimeError("Dashboard changed while paused")
-    for name, x, y in [
-        ("05-pid-desc", 340, 274), ("06-pid-asc", 340, 274),
-        ("07-next", 870, 580), ("08-prev", 820, 580),
-        ("09-core", 145, 221), ("10-all", 54, 221),
-    ]:
-        tap(x, y)
-        shot(name)
+    # Compare the actual table while its data is frozen. All reversible
+    # actions must restore the same pixels, including native text and icons.
+    visual_errors = []
+
+    def changed(name, before, expected=None):
+        after = shot(name)
+        if after == before:
+            visual_errors.append(f"{name} left the rendered rows unchanged")
+        if expected is not None and after != expected:
+            visual_errors.append(f"{name} did not restore the original rows")
+        return after
+
+    tap(575, 274)
+    memory = changed("05-memory", paused)
+    tap(340, 274)
+    descending = changed("05-pid-desc", memory)
+    tap(340, 274)
+    ascending = changed("06-pid-asc", descending)
+    tap(870, 580)
+    second = changed("07-next", ascending)
+    before = second
+    for direction in ("wheel-down", "wheel-up"):
+        move(proc, left+300, top+700)
+        qmp(proc, "input-send-event", events=[
+            {"type": "btn", "data": {"button": direction, "down": down}}
+            for down in (True, False)])
+        move(proc, 2370, 1150)
+        before = changed("07-"+direction, before, second if direction == "wheel-up" else None)
+    tap(820, 580)
+    changed("08-prev", second, ascending)
+    tap(145, 221)
+    filtered = changed("09-core", ascending)
+    tap(54, 221)
+    changed("10-all", filtered, ascending)
     tap(640, 33)
-    for c in "xserverd":
-        qmp(proc, "send-key", keys=[{"type":"qcode", "data":c}], **{"hold-time":40})
+    for key in [*"xserverz", "backspace", "d"]:
+        qmp(proc, "send-key", keys=[{"type": "qcode", "data": key}], **{"hold-time": 40})
         time.sleep(.18)
-    shot("11-search")
+        if key == "z":
+            empty = changed("11-empty", ascending)
+    result = changed("11-search", empty)
     tap(110, 312)
-    shot("12-detail")
+    selected = changed("12-detail", result)
     tap(110, 312)
-    shot("13-dismiss")
+    changed("13-dismiss", selected, result)
     tap(778, 33)
-    shot("14-cleared")
+    changed("14-cleared", result, ascending)
     tap(850, 33)
     time.sleep(2.2)
     shot("15-resumed")
@@ -247,6 +362,8 @@ def exercise(proc, work, out, args):
         if proc.poll() is not None or time.monotonic() >= deadline:
             raise RuntimeError("Missing guest render trace")
         time.sleep(.2)
+    if visual_errors:
+        raise RuntimeError(visual_errors)
     check_states(log)
 
 
