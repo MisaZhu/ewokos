@@ -128,7 +128,7 @@ static JSValue web(JSContext *c,JSValueConst self,int argc,JSValueConst *a){
         graph_t *dst=nsh_shader_target();
         if(p->surface&&dst){
             graph_t *src=eweb_port_ewokos_surface_native(p->surface);
-            if(src)graph_blt(src,0,0,src->w,src->h,dst,x,y,w,h);
+            if(src)graph_blt(src,0,EWEB_FRAME_OVERSCAN,w,h,dst,x,y,w,h);
         }
     } else if(!strcmp(op,"click")&&argc==4){
         eweb_event_t e={EWEB_MOUSE_DOWN,EWEB_BUTTON_LEFT,val(c,a[2]),val(c,a[3]),0};
