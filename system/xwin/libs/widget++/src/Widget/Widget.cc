@@ -229,10 +229,10 @@ void Widget::repaint(graph_t* g, XTheme* theme) {
 			return;
 		}
 		graph_set_clip(g, clip.x, clip.y, clip.w, clip.h);
-		/* raw-write the theme background the way the legacy clear+root-fill
-		 * pair lays it, so ink-only widgets (labels) don't ghost. Widgets
-		 * that manage their own canvas (ConsoleWidget) override repaint. */
-		graph_set(g, clip.x, clip.y, clip.w, clip.h, theme->basic.bgColor);
+		/* the container restores its own surface beneath a dirty opaque
+		 * child before calling us (Container::repaint), so ink-only widgets
+		 * don't ghost; widgets that manage their own canvas (ConsoleWidget)
+		 * override repaint. */
 		onRepaint(g, theme, r);
 		dirty = false;
 		return;

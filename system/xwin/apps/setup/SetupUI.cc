@@ -265,7 +265,6 @@ void PaneButton::paintDisabled(graph_t* g, XTheme* theme, const grect_t& r) {
 
 ColorSwatch::ColorSwatch() {
 	color = 0xff000000;
-	setRound(X::hidpiSize(6), 1);
 }
 
 void ColorSwatch::setColor(uint32_t c) {
@@ -276,6 +275,24 @@ void ColorSwatch::setColor(uint32_t c) {
 void ColorSwatch::paintPanel(graph_t* g, XTheme* theme, const grect_t& r) {
 	graph_fill_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(5), color);
 	graph_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(5), 1, hairline(theme));
+}
+
+/* flat chip, no RoundButton bevel: the stock 3D ring shades the window
+   bgColor, a lavender halo around the chip on the document-family card.
+   The card under the corners outside the chip is restored by the
+   container repaint, so nothing here paints the surface. */
+void ColorSwatch::paintUp(graph_t* g, XTheme* theme, const grect_t& r) {
+	paintPanel(g, theme, r);
+}
+
+void ColorSwatch::paintDown(graph_t* g, XTheme* theme, const grect_t& r) {
+	graph_fill_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(5),
+			mixColor(ink(theme), color, 12));
+	graph_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(5), 1, hairline(theme));
+}
+
+void ColorSwatch::paintDisabled(graph_t* g, XTheme* theme, const grect_t& r) {
+	paintPanel(g, theme, r);
 }
 
 /* ---------------- round slider ---------------- */

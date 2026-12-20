@@ -102,11 +102,18 @@ public:
 	void onRepaint(graph_t* g, XTheme* theme, const grect_t& r);
 };
 
-/* color swatch button (rounded chip showing the color, hairline rim) */
+/* color swatch button: flat rounded chip showing the color with a hairline
+   rim. Overrides the RoundButton bevel paints: the stock 3D ring shades the
+   window bgColor, a lavender halo around a chip on the document-family
+   card. The card surface under the chip's corners is restored by the
+   container repaint, not painted here. */
 class ColorSwatch: public RoundButton {
 	uint32_t color;
 protected:
 	void paintPanel(graph_t* g, XTheme* theme, const grect_t& r);
+	void paintUp(graph_t* g, XTheme* theme, const grect_t& r);
+	void paintDown(graph_t* g, XTheme* theme, const grect_t& r);
+	void paintDisabled(graph_t* g, XTheme* theme, const grect_t& r);
 public:
 	ColorSwatch();
 	void setColor(uint32_t c);

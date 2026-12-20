@@ -182,12 +182,24 @@ void  Container::repaint(graph_t* g, XTheme* theme) {
 	while(wd != NULL) {
 		if(dirty)
 			wd->dirty = true;
+		bool doRepaint = true;
 		if(partial) {
 			grect_t wa = wd->getRootArea(false);
-			if(wd->isVisible() && grect_insect(&clip, &wa))
-				wd->repaint(g, theme);
+			doRepaint = (wd->isVisible() && grect_insect(&clip, &wa));
 		}
-		else {
+		if(doRepaint) {
+			/* a child-only update leaves our surface beneath it stale:
+			   opaque widgets that don't cover their whole rect (rounded
+			   corners, ink-only draws) would repaint over old pixels.
+			   Restore our own background clipped to the child first, so
+			   the surface stays owned by whoever paints it, not guessed
+			   by the child. Alpha children dirty us on update (legacy
+			   propagation) or manage their own canvas (ConsoleWidget). */
+			if(!dirty && !wd->isAlpha() && wd->isDirty() && wd->isVisible()) {
+				grect_t wa = wd->getRootArea(false);
+				graph_set_clip(g, wa.x, wa.y, wa.w, wa.h);
+				onRepaint(g, theme, r);
+			}
 			wd->repaint(g, theme);
 		}
 		wd = wd->next;
