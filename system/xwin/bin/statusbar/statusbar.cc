@@ -307,9 +307,17 @@ int main(int argc, char** argv) {
 	datetime->fix(X::hidpiSize(96), 0);
 	root->add(datetime);
 
-	TempInfo* tempInfo = new TempInfo();
-	tempInfo->fix(X::hidpiSize(40), 0);
-	root->add(tempInfo);
+	/*the temperature readout rides /dev/temp0 (the strix.halo tempd
+	  tctl_mc= protocol); on machines without that sensor the widget
+	  would paint a permanent "--C" placeholder, so it only exists
+	  when the device is present at boot (tempd starts before xsession)*/
+	int tempFD = ::open("/dev/temp0", O_RDONLY);
+	if(tempFD >= 0) {
+		::close(tempFD);
+		TempInfo* tempInfo = new TempInfo();
+		tempInfo->fix(X::hidpiSize(40), 0);
+		root->add(tempInfo);
+	}
 
 	QuickPanel* panel = new QuickPanel();
 
