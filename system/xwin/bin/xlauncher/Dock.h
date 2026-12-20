@@ -181,7 +181,7 @@ public:
 		hint.size=max(12,pitch/5);
 		if(!open(&session,-1,desk.x+(desk.w-width)/2,
 			desk.y+desk.h-height-max(0,bottomMargin),width,height,"xlauncher",
-			XWIN_STYLE_SPRITE|XWIN_STYLE_LAUNCHER|XWIN_STYLE_NO_FOCUS)) return false;
+			XWIN_STYLE_SPRITE|XWIN_STYLE_LAUNCHER|XWIN_STYLE_NO_FOCUS|XWIN_STYLE_FROST)) return false;
 		if(!hint.open(&session,-1,0,0,hint.size*10,hint.size*2,"Dock label",
 			XWIN_STYLE_SPRITE|XWIN_STYLE_NO_FOCUS|XWIN_STYLE_LAZY,false)) return false;
 		session.run(idle,this);

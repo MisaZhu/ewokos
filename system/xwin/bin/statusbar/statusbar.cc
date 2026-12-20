@@ -278,7 +278,7 @@ int main() {
     int width=scr.size.w,height=scr.size.h;
     int barH=X::hidpiSize(20);
     if(barH<24 && height>=480)barH=24;
-    const int style=XWIN_STYLE_NO_FOCUS|XWIN_STYLE_SPRITE;
+    const int style=XWIN_STYLE_NO_FOCUS|XWIN_STYLE_SPRITE|XWIN_STYLE_FROST;
     WidgetWin bar,tiles[2];
     bar.setRoot(new MenuBar());
     bar.open(&x,0,0,0,width,barH,"statusbar",style|XWIN_STYLE_SYSBOTTOM);
