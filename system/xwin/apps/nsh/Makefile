@@ -7,8 +7,8 @@ CFLAGS += -I $(BUILD_DIR)/include
 .DEFAULT_GOAL := all
 include qjs/quickjs.mk
 include taffy.mk
-OBJS = $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
-RES = api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
+OBJS = $(ARCH)/video.o $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
+RES = offline.json media.js flower.mjpg MEDIA.md api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
 
 OBJS += $(ARCH)/shader.o $(ARCH)/shader_cpu.o
 RES += shader.js
@@ -50,6 +50,7 @@ $(APP_DIR)/res/%: res/%
 	cp $< $@
 
 all: $(APP_DIR)/res/plot.js $(APP_DIR)/res/terminal.js
+all: $(APP_DIR)/res/standard.js
 
 clean:
 	rm -f $(ARCH)/shaders.inc $(OBJS) $(OBJS:.o=.d)
