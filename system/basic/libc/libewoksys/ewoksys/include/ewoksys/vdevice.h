@@ -75,6 +75,8 @@ typedef struct st_vdevice {
 /* Static table of bounded, no-input device queries. */
 extern void device_route_queries(const int* commands, unsigned count);
 extern void device_route_serial(void);
+/* Opt in before device_run only if the packet worker may migrate. */
+extern void device_route_adaptive(void);
 extern void device_route_lock(void);
 extern void device_route_unlock(void);
 extern void device_enable_router(uint32_t features);

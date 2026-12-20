@@ -1632,6 +1632,7 @@ int main(int argc, char** argv) {
      * kernel-spawned thread, the rwlock keeps writes exclusive */
     pthread_rwlock_init(&_fs_lock, NULL);
     _sdfsd_mnt = mount_point;
+    device_route_adaptive();
     device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_STAGE | IPC_IO_KIDS | IPC_IO_INLINE | IPC_IO_BORROW |
             (readonly ? 0 : IPC_IO_WRITE));
     device_run(&dev, mount_point, FS_TYPE_DIR, 0777, true);
