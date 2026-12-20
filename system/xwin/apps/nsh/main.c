@@ -46,6 +46,7 @@ static void repaint(xwin_t *win, graph_t *g) {
     canvas = g;
     nsh_render(g->w, g->h);
     canvas = NULL;
+    if (nsh_failed()) x_terminate(win->x);
 
     if (smoke) {
         frame_hash = 2166136261u;
@@ -72,7 +73,8 @@ static void input(xwin_t *win, xevent_t *ev) {
         }
 
     }
-    if (changed)
+    if (nsh_failed()) x_terminate(win->x);
+    else if (changed)
         xwin_repaint(win);
 }
 
@@ -157,7 +159,7 @@ int main(int argc, char **argv) {
         x.on_loop = smoke_loop;
     if (xwin_set_visible(win, true) < 0 || x_run(&x, win) < 0)
         fprintf(stderr, "nsh: xserverd unavailable\n");
-    else if (!smoke || passed)
+    else if (!nsh_failed() && (!smoke || passed))
         status = 0;
     if (win->xinfo)
         xwin_close(win);

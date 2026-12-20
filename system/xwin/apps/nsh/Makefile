@@ -10,13 +10,19 @@ include taffy.mk
 OBJS = $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
 RES = icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
 
+RUST_NOTICES = $(addprefix $(APP_DIR)/res/,LICENSE-APACHE LICENSE-TAFFY DEPENDENCY-LICENSES)
+
 .PHONY: all clean
-all: $(APP_DIR)/nsh $(APP_DIR)/res/LICENSES.txt $(APP_DIR)/res/LICENSE-QUICKJS $(addprefix $(APP_DIR)/res/,$(RES))
+all: $(RUST_NOTICES) $(APP_DIR)/nsh $(APP_DIR)/res/LICENSES.txt $(APP_DIR)/res/LICENSE-QUICKJS $(addprefix $(APP_DIR)/res/,$(RES))
 
 $(APP_DIR)/nsh: $(OBJS) $(RUST_LIB) $(BUILD_DIR)/lib/libx.a \
 		$(BUILD_DIR)/lib/libgraph.a $(BUILD_DIR)/lib/libfont.a $(BUILD_DIR)/lib/libewoksys.a
 	$(LD) -Ttext=100 $(OBJS) $(RUST_LIB) -o $@ -L $(BUILD_DIR)/lib \
 		$(EWOK_LIB_X) $(EWOK_LIB_GRAPH) $(EWOK_LIBC)
+
+$(RUST_NOTICES): $(APP_DIR)/res/%: rust/%
+	@mkdir -p $(dir $@)
+	cp $< $@
 
 $(APP_DIR)/res/LICENSES.txt: compiler/LICENSES.txt
 	@mkdir -p $(dir $@)

@@ -1,5 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <ewoksys/fsinfo.h>
 #include <quickjs.h>
 #include "nsh.h"
 #include "rust/layout.h"
@@ -123,22 +125,73 @@ static int call(const char *name, int n, JSValue *args, int *out) {
     return testing ? 0 : drain_jobs();
 }
 
-static int load(const char *path, const char *entry) {
+static char directory[FS_FULL_NAME_MAX];
+
+static JSValue read_source(const char *path, int evaluate) {
     FILE *f = fopen(path,"rb");
-    if (!f) { printf("nsh: cannot open %s\n",path); return -1; }
+    if (!f) return evaluate ? JS_ThrowInternalError(ctx,"cannot load %s",path) : JS_UNDEFINED;
     fseek(f,0,SEEK_END);
     long size = ftell(f);
     fseek(f,0,SEEK_SET);
     char *data = size > 0 && size <= 2097152 ? malloc(size + 1) : NULL;
     int ok = data && fread(data,1,size,f) == (size_t)size;
     fclose(f);
-    if (!ok) { free(data); printf("nsh: invalid source %s\n",path); return -1; }
+    if (!ok) {
+        free(data);
+        return JS_ThrowInternalError(ctx,"invalid source %s",path);
+    }
     data[size] = 0;
-    JSValue src = entry ? JS_NewStringLen(ctx,data,size)
+    JSValue src = !evaluate ? JS_NewStringLen(ctx,data,size)
                         : JS_Eval(ctx,data,size,path,JS_EVAL_TYPE_GLOBAL);
     free(data);
+    return src;
+}
+
+static int source_type(const char *name) {
+    const char *ext = strrchr(name,'.');
+    return ext && (!strcmp(ext,".tsx") || !strcmp(ext,".ts"));
+}
+
+/* Validate again here: application code can invoke the binding directly.
+ * EwokOS VFS has no symbolic links. Only normalized descendants are allowed. */
+static JSValue read_module(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+    if (argc != 1) return JS_ThrowTypeError(c,"expected a module path");
+    size_t n;
+    const char *name = JS_ToCStringLen(c,&n,argv[0]);
+    if (!name) return JS_EXCEPTION;
+    char path[FS_FULL_NAME_MAX];
+    size_t prefix = strlen(directory);
+    int valid = n && n < sizeof(path) - prefix && n == strlen(name)
+             && source_type(name) && !strchr(name,'\\');
+    for (const char *part = name; valid;) {
+        size_t len = strcspn(part,"/");
+        if (!len || len >= FS_NODE_NAME_MAX ||
+            (len == 1 && *part == '.') || (len == 2 && !memcmp(part,"..",2)))
+            valid = 0;
+        if (!part[len]) break;
+        part += len + 1;
+    }
+    if (valid) {
+        memcpy(path,directory,prefix);
+        memcpy(path+prefix,name,n+1);
+    }
+    JS_FreeCString(c,name);
+    if (!valid) return JS_ThrowTypeError(c,"invalid module path");
+    JSValue src = read_source(path,0);
+    if (!JS_IsUndefined(src) && !JS_IsException(src)) printf("nsh: loaded %s\n",path);
+    return src;
+}
+
+static int load(const char *path, const char *entry) {
+    JSValue src = read_source(path,!entry);
+    if (JS_IsUndefined(src) && entry) {
+        printf("nsh: cannot open %s\n",path);
+        return -1;
+    }
     if (JS_IsException(src)) return exception();
-    int status = entry ? call(entry,1,&src,NULL) : 0;
+    JSValue args[] = {src,JS_NewString(ctx,path + (entry ? strlen(directory) : 0))};
+    int status = entry ? call(entry,2,args,NULL) : 0;
+    JS_FreeValue(ctx,args[1]);
     JS_FreeValue(ctx,src);
     if (!status) printf("nsh: loaded %s\n",path);
     return status;
@@ -147,6 +200,12 @@ static int load(const char *path, const char *entry) {
 int nsh_open(const char *path) {
     static const char *names[] = {"nativeAdd","nativeCompute","nativeBox","nativeRect",
                                   "nativeText","nativeMeasure","nativeSignal","nativeTouch"};
+    if (strlen(path) >= sizeof(directory) || !source_type(path)) {
+        printf("nsh: expected a .ts or .tsx entry\n");
+        return -1;
+    }
+    const char *slash = strrchr(path,'/');
+    if (slash) memcpy(directory,path,slash + 1 - path);
     rt = JS_NewRuntime();
     if (!rt) return -1;
     JS_SetMemoryLimit(rt,16*1024*1024);
@@ -156,12 +215,15 @@ int nsh_open(const char *path) {
     ctx = JS_NewContext(rt);
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
+    JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
     for (int i = 0; i < 8; ++i)
         JS_SetPropertyStr(ctx,global,names[i],JS_NewCFunctionMagic(ctx,native_call,names[i],0,JS_CFUNC_generic_magic,i));
     JS_FreeValue(ctx,global);
     return load("/apps/nsh/res/compiler.js",NULL) || load("/apps/nsh/res/runtime.js",NULL)
         || load(path,"loadApp");
 }
+
+int nsh_failed(void) { return failed; }
 
 void nsh_close(void) {
     if (ctx) JS_FreeContext(ctx);
