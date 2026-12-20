@@ -8833,6 +8833,37 @@ against §8.139's image; the other 87 kernel texts are identical. Original `ops.
 are unchanged. The delivery contains the HD64 and Q4 source optimizations, their numerical tests and
 the rebuilt image, with no experimental NV-compiler or diagnostic code.
 
+### 8.141 Orin Nano: Hardware profile and four-run nvcc comparison (2026-12-20)
+
+**Hardware model.** `kudacc --target orin.nano --hardware-profile` reports GA10B/sm_87 resources,
+timing and scheduling policy, separately from GLSL/semantic capabilities in `--caps`. The model drives
+shared-memory limits, GPR declaration/allocation, loop unrolling, IMMA load grouping, load priority and
+global/shared-memory scheduling windows. The 8-slot LSU-address guard, 4-slot predicate guard and
+13-cycle wide-address high-half bound remain intact; unverified capacity does not relax compiler limits.
+Capability, SASS, control-flow, SSBO and IMMA regressions pass. The default full rebuild is byte-identical
+to the §8.140 delivered image.
+
+**Final comparison.** Both images use the same production application, four interleaved runs per side
+for each model, and equal 32-token warmups. Count, ctx2048, temperature 0, 1000 tokens, ignore-eos,
+pipeline1 and no profiling; every slow sample remains. Throughput uses total decode milliseconds,
+while prefill values are four-run means.
+
+| Model | nvcc tok/s | kudacc profile tok/s | kudacc relative change | Prefill nvcc / kudacc, ms |
+|---|---:|---:|---:|---:|
+| Llama | 99.115 | 96.529 | -2.609% | 64.25 / 76.00 |
+| Qwen | 29.532 | 29.688 | +0.527% | 194.50 / 203.00 |
+| Gemma E4B | 21.473 | 21.510 | +0.172% | 313.25 / 352.00 |
+
+All 24 complete generations pass body SHA-256 and loaded text/FNV checks. Llama has not caught nvcc.
+Qwen/Gemma decode is slightly faster in this cycle, not proof of stable superiority; average prefill is
+slower for all three models. The profile leaves default machine code unchanged: these results compare
+the existing delivery against nvcc, not a new profile speedup. No ineffective tuning or diagnostic code
+is retained.
+
+kudacc image: `adc986f1a5cef82e8949ea295f206e31` (88 kernels); original nvcc image:
+`ffc6b9c37789da24a61d3c3c8fed6f7b` (92 kernels); shared application MD5:
+`1aa8bcf24520c28ac173d425d01d189b`.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
