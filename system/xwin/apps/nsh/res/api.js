@@ -31,12 +31,32 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
       else return v.endsWith("px") ? parseFloat(v) : v;
     }
   }
-  const data = new Map();
+  // A truncated write leaves the other generation readable. Neither the
+  // storage key nor the value ever becomes part of a filesystem path.
+  let data = new Map(), generation=0, persistent=!!globalThis.nativeStandard;
+  if(globalThis.nativeStandard) for(const slot of [0,1]){
+    const raw=nativeStandard("storage",slot);
+    if(raw===false){persistent=false;break;}
+    if(!raw)continue;
+    try{
+      const [version,entries]=JSON.parse(raw);
+      if(Number.isSafeInteger(version)&&version>generation&&version%2===slot){
+        data=new Map(entries);
+        generation=version;
+      }
+    }catch{} // A partial generation cannot supersede a completed one.
+  }
+  function commit(next){
+    const version=generation+1;
+    if(persistent)nativeStandard("storage",version%2,JSON.stringify([version,[...next]]));
+    generation=version;
+    data=next;
+  }
   const Storage = {
     async getItem(k){return data.get(k) ?? null},
-    async setItem(k,v){data.set(k,v)},
-    async removeItem(k){data.delete(k)},
-    async clear(){data.clear()},
+    async setItem(k,v){if(data.get(k)!==v)commit(new Map(data).set(k,v))},
+    async removeItem(k){const next=new Map(data);if(next.delete(k))commit(next)},
+    async clear(){if(data.size)commit(new Map())},
     async keys(){return [...data.keys()]},
   };
   const keys = new Map();

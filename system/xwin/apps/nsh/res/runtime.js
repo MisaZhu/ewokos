@@ -11,7 +11,7 @@
     if (!parent.children.has(name)) parent.children.set(name,{slots:[],children:new Map()});
     const saved=slots, index=cursor;
     current=parent.children.get(name);
-    current.position=0; current.cleanIndex=0; current.frame=frame;
+    current.position=0; current.cleanIndex=0; current.initIndex=0; current.frame=frame;
     slots=current.slots; cursor=0;
     try { return fn(); } finally { current=parent; slots=saved; cursor=index; }
   };
@@ -209,6 +209,13 @@
       return model;
     };
   }
+  function once(initialize) {
+    if(!current || listener)return initialize();
+    const tasks=(current.tasks ||= []);
+    const slot=current.initIndex++;
+    if(!(slot in tasks))tasks[slot]=initialize();
+    return tasks[slot];
+  }
   function execute(name, source) {
     const exports = {};
     // Publish unfinished exports before evaluation to support cycles.
@@ -219,7 +226,7 @@
       slots=[];cursor=0;current=null;
       try {
         new Function("require","exports","__nshJSX","Each","Fragment","If","__nshMeta",compileTSX(source))(
-          local,exports,h,Each,Fragment,If,{url:"file:///apps/nsh/res/"+name});
+          local,exports,h,Each,Fragment,If,{once,url:"file:///apps/nsh/res/"+name});
       } finally { slots=prior;cursor=pos;current=owner; }
       if (name.startsWith("gallery/demos/")) {
         for(const [key,fn] of Object.entries(exports))
@@ -576,7 +583,13 @@
       globalThis.popupWidth=w;
       globalThis.popupHeight=h;
       visit(root,-1,w);
-      if(nodes[inputId]?.identity!==previousInputs.get(inputId)?.identity) inputId=-1;
+      // Inserting a list row before a focused input changes its layout id.
+      // Restore focus only when a single field matches the prior identity.
+      const old=previousInputs.get(inputId);
+      if(old && nodes[inputId]?.identity!==old.identity){
+        const matches=nodes.filter(n=>n.type===old.type && n.identity===old.identity);
+        inputId=matches.length===1?matches[0].id:-1;
+      }
       previousInputs=null;
       nativeCompute(w,h);
       const frame=[0,0,w,h],labels=globalThis.nativeLog?[]:null;

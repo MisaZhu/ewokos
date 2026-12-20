@@ -5,7 +5,7 @@ import {parse} from 'sucrase/dist/parser/index.js';
 // until their branch is selected. Use the parser's paired context IDs
 // instead of scanning nested JS expressions or template literals.
 function lazyBranches(code) {
-  if (!code.includes("__nshJSX(If,") && !code.includes("ref:") && !code.includes("DataTable") && !code.includes("import.meta")) return code;
+  if (!code.includes("__nshJSX(If,") && !code.includes("ref:") && !code.includes("DataTable") && !code.includes("import.meta") && !code.includes("async")) return code;
   const {tokens}=parse(code,false,false,false);
   const insert=[];
   const text=t=>t && code.slice(t.start,t.end);
@@ -15,6 +15,20 @@ function lazyBranches(code) {
   for(let i=0;i<tokens.length;i++) {
     if(text(tokens[i])==="import" && text(tokens[i+1])==="." && text(tokens[i+2])==="meta"){
       insert.push([tokens[i].start,"__nshMeta",tokens[i+2].end]);
+    }
+    // A standalone async IIFE in a component body runs when mounted.
+    // Event handlers run outside reconciliation and still invoke it each time.
+    if(text(tokens[i])==="(" && text(tokens[i+1])==="async" && text(tokens[i+2])==="("
+       && text(tokens[i+3])===")" && text(tokens[i+4])==="=>" && [";","{"].includes(text(tokens[i-1]))){
+      let depth=1,j=i+1;
+      while(depth && j<tokens.length){
+        const t=text(tokens[j++]);
+        if(t==="(")depth++;
+        if(t===")")depth--;
+      }
+      if(text(tokens[j])==="(" && text(tokens[j+1])===")" && text(tokens[j+2])===";"){
+        insert.push([tokens[i].start,"__nshMeta.once(()=>"],[tokens[j+1].end,")"]);
+      }
     }
     // NSH shorthand ref={local} assigns the mounted handle to a local let.
     if(text(tokens[i])==="let") locals.add(text(tokens[i+1]));
