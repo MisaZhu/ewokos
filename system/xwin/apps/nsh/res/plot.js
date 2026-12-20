@@ -28,7 +28,8 @@ globalThis.paintPlot = (n,color,measure) => {
     return map;
   }
   const X=scale(p.xScale,data.map(value),x,x+w-1);
-  const Y=scale(p.yScale,data.map((d,i)=>access(d,p.y,i)??i),y+h-1,y);
+  const horizontal=p.yScale?.type==="band";
+  const Y=scale(p.yScale,data.map((d,i)=>access(d,p.y,i)??i),horizontal?y:y+h-1,horizontal?y+h-1:y);
   const Y2=p.y2Scale?scale(p.y2Scale,[],y+h-1,y):Y;
   const barMarks=marks.filter(m=>m.type==="Bar" && !m.props.stack);
   const stacks=new Map(), ordinals=new Map((p.colorScale?.domain||[]).map((key,i)=>[key,i]));
@@ -48,7 +49,7 @@ globalThis.paintPlot = (n,color,measure) => {
   };
   // One vertical span per pixel column, with an optional step at its end.
   function span(a,b,ink,thickness,fill,step) {
-    const dx=b[0]-a[0],count=Math.ceil(Math.abs(dx))||1;
+    const dx=Math.round(b[0])-Math.round(a[0]),count=Math.abs(dx)||1;
     for(let i=0;i<count;i++){
       const t=i/count, u=(i+1)/count;
       const from=step?a[1]:a[1]+(b[1]-a[1])*t;
@@ -83,10 +84,103 @@ globalThis.paintPlot = (n,color,measure) => {
       for(let i=1;i<points.length;i+=2)rect(points[i-1],row,points[i]-points[i-1],1,ink);
     }
   }
+  // Split the longest edge near half total weight. The first pass allocates
+  // space to groups, the second lays out their children below the titles.
+  function treemap(m){
+    const groups=new Map(),hits=[];
+    data.forEach((d,i)=>{
+      const parent=access(d,m.parent,i),id=parent??access(d,m.id,i);
+      if(!groups.has(id))groups.set(id,{items:[],weight:0});
+      const group=groups.get(id);
+      const weight=+access(d,m.value,i);
+      if(parent==null)group.title=access(d,m.groupLabel,i);
+      if(weight>0){group.items.push({i,weight});group.weight+=weight;}
+    });
+    function split(items,left,top,width,height,draw){
+      if(!items.length||width<1||height<1)return;
+      if(items.length===1)return draw(items[0],left,top,width,height);
+      const total=items.reduce((sum,it)=>sum+it.weight,0);
+      let a=0,i=0;
+      while(a<total/2&&i<items.length-1)a+=items[i++].weight;
+      const dx=width>=height?width*a/total:0,dy=width>=height?0:height*a/total;
+      split(items.slice(0,i),left,top,dx||width,dy||height,draw);
+      split(items.slice(i),left+dx,top+dy,width-dx,height-dy,draw);
+    }
+    split([...groups.values()].filter(g=>g.weight),x,y,w,h,(group,a,b,c,d)=>{
+      const pad=group.title?m.paddingTop||16:0;
+      if(pad&&measure(11,group.title)<c)label(a+2,b+pad/2,group.title,m.groupLabelStyle,"left");
+      split(group.items,a,b+pad,c-2,d-pad-2,({i,weight},left,top,width,height)=>{
+        const row=data[i], [low,high]=p.colorScale?.domain||[-1,1];
+        const k=m.colorValue?Math.round(clamp((access(row,m.colorValue,i)-low)/(high-low))*(palette.length-1)):
+          ordinals.get(access(row,m.color,i))??i;
+        const ink=color(palette[k%palette.length],0xff687080);
+        rect(left,top,width-1,height-1,ink,+m.cornerRadii||0);
+        hits.push({i,left,top,width,height});
+        const caption=access(row,m.label,i);
+        if(caption&&height>=16&&measure(12,caption)<width-2){
+          label(left+width/2,top+height/2-(height>30?6:0),caption,{color:"#fff",...m.labelStyle});
+          if(height>30&&m.valueLabel){
+            const v=m.valueLabel(row,weight);
+            if(measure(11,v)<width-2)label(left+width/2,top+height/2+7,v,{color:"#fff",...m.valueLabelStyle});
+          }
+        }
+      });
+    });
+    p.pick=e=>hits.find(t=>x+e.x>=t.left&&x+e.x<t.left+t.width&&y+e.y>=t.top&&y+e.y<t.top+t.height)?.i;
+  }
+  function sankey(m){
+    const nodes=data.map((d,i)=>({d,i,level:0,incoming:0,outgoing:0,left:0,right:0,edges:[],degree:0}));
+    const edges=[];
+    for(const link of m.links||[]){
+      const from=nodes[link.source],to=nodes[link.target],v=+link.value;
+      if(!from||!to||!(v>0))continue;
+      to.incoming+=v;from.outgoing+=v;
+      from.edges.push(to);to.degree++;
+      edges.push({from,to,v});
+    }
+    const queue=nodes.filter(a=>!a.degree),columns=[];
+    for(const a of queue){
+      (columns[a.level]??=[]).push(a);
+      a.amount=Math.max(a.incoming,a.outgoing);
+      for(const b of a.edges){
+        b.level=Math.max(b.level,a.level+1);
+        if(!--b.degree)queue.push(b);
+      }
+    }
+    if(queue.length!==nodes.length||!edges.length)return;
+    const gap=m.nodePadding||8,width=m.nodeWidth||4;
+    const unit=Math.min(...columns.map(col=>(h-gap*(col.length-1))/col.reduce((s,a)=>s+a.amount,0)));
+    if(!(unit>0))return;
+    for(const col of columns){
+      let top=y;
+      for(const a of col){
+        a.x=x+(w-width)*a.level/(columns.length-1);
+        a.y=top;a.height=a.amount*unit;
+        top+=a.height+gap;
+      }
+    }
+    for(const {from,to,v} of edges){
+      const start=from.y+from.right,end=to.y+to.left,height=v*unit;
+      const length=Math.max(1,to.x-from.x-width);
+      for(let i=0;i<length;i++){
+        const t=i/length;
+        rect(from.x+width+i,start+(end-start)*t*t*(3-2*t),1,height,0x554582bf);
+      }
+      from.right+=height;to.left+=height;
+    }
+    for(const a of nodes){
+      rect(a.x,a.y,width,a.height,color(palette[a.i%palette.length],0xff4582bf));
+      if(m.nodeLabel){
+        const pos=!a.level?-1:a.level===columns.length-1?1:0;
+        label(a.x+pos*6,pos?a.y+a.height/2:a.y-8,access(a.d,m.nodeLabel,a.i),
+          m.nodeLabelStyle,pos===-1?"right":pos?"left":"center");
+      }
+    }
+  }
   p.pick=e=>{
     let best,dist=Infinity;
     data.forEach((d,i)=>{
-      const delta=Math.abs(X(value(d,i))-x-e.x);
+      const delta=horizontal?Math.abs(Y(i)-y-e.y):Math.abs(X(value(d,i))-x-e.x);
       if(delta<dist){best=i;dist=delta;}
     });
     return best;
@@ -96,7 +190,25 @@ globalThis.paintPlot = (n,color,measure) => {
     const s=m.style||{}, sy=m.scale==="y2"?Y2:Y;
     const stroke=color(s.stroke,0xff366af6), thick=Math.ceil(s.strokeWidth||1);
     const fill=color(s.fill,stroke);
-    if(type==="Grid") {
+    if(type==="Treemap")treemap(m);
+    else if(type==="Sankey")sankey(m);
+    else if(type==="RadialGrid"||type==="RadialLine"){
+      const cx=x+w/2,cy=y+h/2,r=m.outerRadius||Math.min(w,h)/2;
+      const tau=Math.PI*2;
+      for(const ring of m.rings||[null]){
+        const points=data.map((d,i)=>{
+          const angle=tau*i/data.length;
+          const length=r*(y+h-1-sy(ring??access(d,m.radius,i)))/(h-1||1);
+          return [cx+length*Math.sin(angle),cy-length*Math.cos(angle)];
+        });
+        points.forEach((pt,i)=>{
+          if(m.spokes)span([cx,cy],pt,stroke,1);
+          if(i||m.closed||ring!=null)span(points[(i+points.length-1)%points.length],pt,stroke,thick);
+          if(m.dot)rect(pt[0]-2,pt[1]-2,4,4,stroke,2);
+        });
+      }
+      p.pick=e=>Math.round((Math.atan2(e.x-w/2,h/2-e.y)+tau)*data.length/tau)%data.length;
+    } else if(type==="Grid") {
       for(const v of m.y||[]) rect(x,sy(v),w,thick,color(s.stroke,0xffe3e6ea));
       for(const v of m.x||[]) rect(X(v),y,thick,h,color(s.stroke,0xffe3e6ea));
     } else if(type==="PlotAxis") {
@@ -144,7 +256,14 @@ globalThis.paintPlot = (n,color,measure) => {
           stacks.set(key,base+v);
         }
         const top=sy(v+(m.stack?base:0)), bottom=sy(base);
-        if(type==="Line"||type==="Area"){
+        if(horizontal&&type!=="Cell"){
+          const a=X(base),b=X(v),cy=sy(i);
+          const size=type==="Rule"?thick:h*(1-(p.yScale.paddingInner||0))/data.length;
+          if(type==="Dot"){
+            const r=+access(d,m.r,i)||3;
+            rect(b-r,cy-r,r*2,r*2,ink,r);
+          }else rect(Math.min(a,b),cy-size/2,Math.abs(b-a),size,ink);
+        } else if(type==="Line"||type==="Area"){
           const point=[u,top,bottom],area=type==="Area";
           const wash=s.fill?fill:color(m.backgroundStyle?.backgroundImage,(stroke&0xffffff)|0x24000000);
           if(last)span(last,point,area?wash:stroke,area?0:thick,area,m.curve==="stepAfter");
