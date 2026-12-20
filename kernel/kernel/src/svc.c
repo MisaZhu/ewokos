@@ -1397,10 +1397,33 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
     }
 }
 
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+static inline void idle_turn(context_t* ctx) {
+    if(mailbox_poll_idle()) {
+        /* Idle owns the frame. schedule() drains the inbox and honours
+         * normal priorities. Never touch ctx after replacing the frame. */
+        proc_account_pause_current();
+        kernel_lock();
+        schedule(ctx);
+        kernel_unlock();
+        proc_account_resume_current();
+    }
+}
+#endif
+
 inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ewokos_addr_t arg2, context_t* ctx) {
     __irq_disable();
     svc_account(code);
     if(svc_is_query_fastpath(code)) {
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+        /* Return through EL0 between slices to admit IRQs. Never leave
+         * polling armed across an exception return or an idle WFI. */
+        if(code == SYS_IDLE_WFI && mailbox_arm_idle()) {
+            ctx->gpr[0] = 0;
+            idle_turn(ctx);
+            return;
+        }
+#endif
         _svc_handler(code, arg0, arg1, arg2, ctx);
         return;
     }
@@ -1455,14 +1478,6 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
 #endif
     kernel_unlock();
 #if defined(__aarch64__) && defined(KERNEL_SMP)
-    if(poll && mailbox_poll_idle()) {
-        /* Idle owns the frame. schedule() drains the inbox and honours
-         * normal priorities. Never touch ctx after replacing the frame. */
-        proc_account_pause_current();
-        kernel_lock();
-        schedule(ctx);
-        kernel_unlock();
-        proc_account_resume_current();
-    }
+    if(poll) idle_turn(ctx);
 #endif
 }
