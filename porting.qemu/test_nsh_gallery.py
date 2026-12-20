@@ -29,7 +29,7 @@ def image(work):
         raise RuntimeError("Expected the virt X startup profile")
     init.write_text(profile.replace(session, "") +
                     '\n@/bin/sleep 4\n@/bin/session -t /dev/tty0 '
-                    '"/apps/nsh/nsh --gallery Switch" /bin/ipcstat\n')
+                    '"/apps/nsh/nsh --gallery-test Switch" /bin/ipcstat\n')
     disk = work / "gallery.img"
     subprocess.run(["mke2fs", "-q", "-F", "-t", "ext3", "-b", "4096", "-I", "128",
                     "-d", root, disk, "512M"], check=True)
