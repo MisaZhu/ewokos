@@ -455,7 +455,7 @@
       scrollIndex=0;
       visit(root,-1,w);
       nativeCompute(w,h);
-      const frame=[0,0,w,h],labels=[];
+      const frame=[0,0,w,h],labels=globalThis.nativeLog?[]:null;
       // Reflow measured text against the widths assigned by flexbox.
       // Only layout is replayed. No JS components or effects run twice.
       let changed=false;
@@ -522,7 +522,7 @@
           top+=n.lineHeight;
         }
         const title=n.props.accessibilityLabel||n.label;
-        if(title) labels.push(Math.round(x+width/2)+","+Math.round(y+height/2)+"="+String(title).slice(0,38));
+        if(labels && title) labels.push(Math.round(x+width/2)+","+Math.round(y+height/2)+"="+String(title).slice(0,38));
       }
       for(const n of nodes) if(n.max>0&&n.visible[2]&&n.visible[3]) {
         const [x,y,w,h]=n.box, len=Math.max(14,h*h/(h+n.max));
@@ -530,7 +530,7 @@
         nativeRect(x+w-4,y+n.offset*(h-len)/n.max,3,len,1,0xffaeb5c0);
       }
       for(const n of nodes) if(n.viewable) n.props.onViewableItemsChange({viewableItems:n.viewable});
-      const summary=labels.join(" ");
+      const summary=labels?.join(" ");
       if(globalThis.nativeLog && summary!==shown) {
         shown=summary;
         for(let i=0;i<labels.length;i+=6)nativeLog("NSH_LABELS "+labels.slice(i,i+6).join(" "));

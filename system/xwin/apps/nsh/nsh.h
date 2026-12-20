@@ -10,6 +10,7 @@ int nsh_width(int size, const char *text);
 void nsh_clip(int x, int y, int w, int h);
 void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source);
 int nsh_scroll(int x,int y,int delta);
+int nsh_gallery_test(void);
 int nsh_tick(void);
 int nsh_needs_render(void);
 void nsh_set_demo(const char *name);

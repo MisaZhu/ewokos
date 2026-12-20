@@ -17,7 +17,13 @@
  * which can be replaced on every resize. Borrow it only during repaint. */
 static graph_t *canvas;
 static font_t *font;
-static bool smoke, gallery, ready;
+static const char gallery_entry[] = "/apps/nsh/res/gallery/App.tsx";
+static bool smoke, gallery, gallery_test, ready;
+
+int nsh_gallery_test(void) {
+    return gallery_test;
+}
+
 static int followups;
 
 void nsh_clip(int x, int y, int w, int h) {
@@ -168,10 +174,9 @@ static int run_window(int argc, char **argv) {
         fprintf(stderr, "nsh: cannot load system font\n");
         goto done;
     }
-    gallery = argc > 1 && strcmp(argv[1], "--gallery") == 0;
     const char *source = argc > 1 && !smoke ? argv[1] : "/apps/nsh/res/App.tsx";
     if (gallery) {
-        source = "/apps/nsh/res/gallery/App.tsx";
+        source = gallery_entry;
         nsh_set_demo(argc > 2 ? argv[2] : NULL);
     }
     if (nsh_open(source))
@@ -244,7 +249,10 @@ __asm__(".text\n"
         "ret\n");
 
 int main(int argc, char **argv) {
-    if (argc < 2 || strcmp(argv[1], "--gallery"))
+    gallery_test = argc > 1 && !strcmp(argv[1], "--gallery-test");
+    gallery = gallery_test || (argc > 1 &&
+        (!strcmp(argv[1], "--gallery") || !strcmp(argv[1], gallery_entry)));
+    if (!gallery)
         return run_window(argc, argv);
     const size_t size = 4 * 1024 * 1024;
     unsigned char *stack = malloc(size + 15);
