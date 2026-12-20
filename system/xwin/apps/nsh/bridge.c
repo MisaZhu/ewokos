@@ -59,6 +59,7 @@ static JSValue native_call(JSContext *c, JSValueConst self, int argc, JSValueCon
         break;
     }
     case 1:
+        if (v[0]==0 && v[1]==0) { layout_reset(); return JS_UNDEFINED; }
         if (layout_compute(v[0],v[1]) == 0) return JS_UNDEFINED;
         break;
     case 2: {
@@ -267,6 +268,12 @@ void nsh_render(int w,int h) {
     call("render",2,args,NULL);
     pending=signal_dirty() && passes++ < 3;
     if (!pending) passes=0;
+}
+
+int nsh_tick(void) {
+    budget=100000;
+    if (!gallery || failed || call("runTimers",0,NULL,NULL)) return 0;
+    return signal_dirty();
 }
 
 int nsh_scroll(int x,int y,int delta) {

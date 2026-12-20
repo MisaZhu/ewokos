@@ -11,11 +11,24 @@
     if (!parent.children.has(name)) parent.children.set(name,{slots:[],children:new Map()});
     const saved=slots, index=cursor;
     current=parent.children.get(name);
-    current.position=0; current.frame=frame;
+    current.position=0; current.cleanIndex=0; current.frame=frame;
     slots=current.slots; cursor=0;
     try { return fn(); } finally { current=parent; slots=saved; cursor=index; }
   };
   let listener=null, frame=0;
+  const blocked=new Set();
+  let batching=0;
+  function batch(fn) {
+    batching++;
+    try {return fn();}
+    finally {
+      if (!--batching) {
+        const queue=[...blocked];
+        blocked.clear();
+        for(const sub of queue) sub.run();
+      }
+    }
+  }
   function untracked(f) {
     const saved=listener;
     listener=null;
@@ -35,6 +48,7 @@
     }
     if (removed) {
       release(owner);
+      for(const id of owner.intervals || [])timers.delete(id);
       for (const slot of owner.slots) if (slot?.deps) release(slot);
     }
   }
@@ -56,7 +70,11 @@
   }
   function cleanup(f) {
     const owner=listener || current;
-    if (owner) (owner.disposers ||= []).push(f);
+    if (owner) {
+      const disposers=(owner.disposers ||= []);
+      if (listener) disposers.push(f);
+      else disposers[owner.cleanIndex++]=f;
+    }
   }
   function computed(f) {
     const id=cursor++;
@@ -98,7 +116,7 @@
         if (!Object.is(next, value)) {
           value = next;
           nativeTouch(id);
-          for (const sub of [...readers]) sub.run();
+          for (const sub of [...readers]) {if(batching)blocked.add(sub);else sub.run();}
         }
       };
       read.update = fn => read.set(fn(value));
@@ -109,7 +127,44 @@
   const View = "View", Text = "Text", Window = "Window";
   const Fragment = props => props.children;
   const Each = ({of, children}) => of.map((item, i) => children(() => item, () => i));
-  const If = ({when,children,else:other}) => when ? (typeof children==="function" ? children(()=>when) : children) : other;
+  const If = props => {
+    if (!props.when) return props.else;
+    const items=typeof props.children==="function"?props.children():props.children;
+    return Array.isArray(items) && items.length===1 && typeof items[0]==="function"
+      ? items[0](()=>props.when) : items;
+  };
+  const timers=new Map();
+  let timerId=0;
+  function schedule(fn,ms,repeat) {
+    if (timers.size>=512) throw Error("Timer limit");
+    const delay=Math.max(1,Number(ms)||1);
+    const id=++timerId;
+    timers.set(id,{fn,delay,repeat,when:Date.now()+delay});
+    return id;
+  }
+  globalThis.runTimers=()=>{
+    const now=Date.now();
+    for (const [id,t] of [...timers]) if(now>=t.when && timers.has(id)){
+      if(t.repeat)t.when=now+t.delay;
+      else timers.delete(id);
+      t.fn();
+    }
+  };
+  if (!globalThis.setInterval) {
+    globalThis.setInterval=(f,ms)=>{
+      if (!current) return schedule(f,ms,true);
+      const slot=cursor++;
+      if (!slots[slot]) {
+        const id=schedule(f,ms,true);
+        slots[slot]={id};
+        (current.intervals ||= []).push(id);
+      }
+      return slots[slot].id;
+    };
+    globalThis.setTimeout=(f,ms)=>schedule(f,ms,false);
+    globalThis.clearInterval=globalThis.clearTimeout=id=>timers.delete(id);
+    globalThis.performance={now:()=>Date.now()};
+  }
   let modules;
   const mount = component => { root = component; };
   const cache = new Map();
@@ -122,7 +177,7 @@
       const prior=slots, pos=cursor, owner=current;
       slots=[];cursor=0;current=null;
       try {
-        new Function("require","exports","h","Each","Fragment","If",compileTSX(source))(
+        new Function("require","exports","__nshJSX","Each","Fragment","If",compileTSX(source))(
           local,exports,h,Each,Fragment,If);
       } finally { slots=prior;cursor=pos;current=owner; }
       return exports;
@@ -145,7 +200,7 @@
       else if (!parts.pop()) throw Error("Module outside entry directory: " + name);
     }
     const path = parts.join("/");
-    if (/\.(svg|wav|webp|png|gif)$/.test(path)) return "/apps/nsh/res/"+path;
+    if (/\.(svg|wav|webp|png|gif|ttf)$/.test(path)) return "/apps/nsh/res/"+path;
     if (path.endsWith(".json")) return JSON.parse(nativeModule(path));
     if (path==="nsh-gallery-ui") return require("./index","nsh-gallery-ui/index.tsx");
     const choices = /\.tsx?$/.test(path) ? [path] : [path+".tsx",path+".ts"];
@@ -158,11 +213,13 @@
   }
   function h(type, props, ...children) {
     if (!type) throw Error("Unknown NSH element");
-    return {type, props: {...props, children: children.length === 1 ? children[0] : children}};
+    const attributes=props || {};
+    if (children.length) attributes.children=children.length===1 ? children[0] : children;
+    return {type,props:attributes};
   }
   globalThis.loadApp = (source, name) => {
     cursor = 0;
-    modules=globalThis.makeAPI?.({h,signal,View,Text,Window,Each,If,effect,computed,untracked,cleanup,mount}) ?? {};
+    modules=globalThis.makeAPI?.({h,signal,View,Text,Window,Each,If,effect,computed,batch,untracked,cleanup,mount}) ?? {};
     if (globalThis.makeBase) modules["nsh/base"]=makeBase(modules.nsh);
     execute(name,source);
     if (!root) throw Error("Missing mount()");
