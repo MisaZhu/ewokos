@@ -234,6 +234,19 @@ public:
 		if(!open(&session,-1,desk.x+(desk.w-width)/2,
 			desk.y+desk.h-height-max(0,bottomMargin),width,height,"xlauncher",
 			XWIN_STYLE_SYSTOP|XWIN_STYLE_SPRITE|XWIN_STYLE_LAUNCHER|XWIN_STYLE_NO_FOCUS|XWIN_STYLE_FROST)) return false;
+		// Publish the resolved layout once, after filtering unavailable
+		// applications. The compositor never needs to open dock.json.
+		proto_t layout;
+		PF->init(&layout);
+		for(int i=0;i<count && i<X_DOCK_MAX;i++) {
+			xdock_tile_t tile={};
+			strncpy(tile.command,tiles[i].command.c_str(),X_APP_NAME_MAX-1);
+			int size=pitch*87/100;
+			tile.rect={tiles[i].center-size/2,(height-size)/2+pitch/32,size,size};
+			PF->add(&layout,&tile,sizeof(tile));
+		}
+		dev_cntl("/dev/x",X_DCNTL_DOCK_TILES,&layout,NULL);
+		PF->clear(&layout);
 		if(!hint.open(&session,-1,0,0,hint.size*10,hint.size*2,"Dock label",
 			XWIN_STYLE_SYSTOP|XWIN_STYLE_SPRITE|XWIN_STYLE_NO_FOCUS|XWIN_STYLE_LAZY,false)) return false;
 		session.run(idle,this);

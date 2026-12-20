@@ -1,6 +1,7 @@
 #pragma once
 #include "xserver.h"
 
+void x_motion_tiles(x_t* x, int from_pid, proto_t* in);
 void x_motion_update(x_t* x, xwin_t* win, grect_t old, grect_t workspace, uint32_t state);
 void x_motion_cancel(x_t* x);
 bool x_motion_owns(xwin_t* win);

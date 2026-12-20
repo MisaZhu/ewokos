@@ -62,7 +62,8 @@ enum {
 	  asks for it here instead.  An old server returns an empty proto, so
 	  the marker lets the client fall back instead of reading (0,0).*/
 	X_DCNTL_GET_POINTER,
-	X_DCNTL_SPACE /* input -1 queries, 0..3 switches, output active index */
+	X_DCNTL_SPACE, /* input -1 queries, 0..3 switches, output active index */
+	X_DCNTL_DOCK_TILES /* launcher supplies a sequence of xdock_tile_t */
 };
 
 enum {
@@ -99,6 +100,12 @@ enum {
 
 #define XWIN_TITLE_MAX 32
 #define X_APP_NAME_MAX 128
+#define X_DOCK_MAX 128
+typedef struct {
+	char command[X_APP_NAME_MAX];
+	grect_t rect; /* relative to launcher workspace */
+} xdock_tile_t;
+
 typedef struct {
 	ewokos_addr_t win;
 	int32_t  ws_g_shm_id;
