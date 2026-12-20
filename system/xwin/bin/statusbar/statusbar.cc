@@ -236,6 +236,14 @@ protected:
             stroke(g,x+size*.19f,c+size*.19f,x+size*.49f,c+size*.49f,size*.13f,white);
             region(x-size,2*size,"/apps/xapps/xapps --search");
         }
+        if(x>size*20) {
+            x-=size*9/4;
+            graph_round(g,x-size*2/3,c-size/2,size*4/3,size,3,2,white);
+            graph_set(g,x-size/2,c-size/3,size/2,size*2/3,white);
+            graph_set(g,x+2,c-size/3,size/2,size/4,white);
+            graph_set(g,x+2,c+2,size/2,size/4,white);
+            region(x-size,2*size,"@overview");
+        }
         cell=0;
         if(x>size*15) {
             cell=size*7/4;
@@ -282,6 +290,7 @@ protected:
             const char* app=items[i].app;
             if(!app){panel.toggle(this);return true;}
             if(panel.shown())panel.hide();
+            if(!strcmp(app,"@overview")) {selectSpace(-2);return true;}
             char file[80];
             if(*app!='/'){snprintf(file,sizeof(file),"/apps/%s/%s",app,app);app=file;}
             x_exec(app);

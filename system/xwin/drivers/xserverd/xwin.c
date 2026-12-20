@@ -1,3 +1,4 @@
+#include "xoverview.h"
 #include <ewoksys/posix_ipc.h>
 /*window list management, focus handling, client events and the
   workspace accept/dirty bookkeeping of the x server*/
@@ -662,6 +663,11 @@ static void x_accept_update(x_t* x, xwin_t* win) {
     win->ready = true;
     win->not_ready_ms = 0;
     win->repaint_req_ms = 0;
+    if(overview_active(win->xinfo->display_index)) {
+        if(!win->accept_ms) win->accept_ms=kernel_tic_ms(NULL);
+        x_repaint_req(x,win->xinfo->display_index);
+        return;
+    }
     if(win->off_space) {
         /* Keep the latest front buffer but never block an off-screen painter. */
         x_update_commit(x, win);

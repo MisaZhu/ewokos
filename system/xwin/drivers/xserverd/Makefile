@@ -13,7 +13,7 @@ XSERVERD_OBJS = $(ARCH)/xserverd.o \
 	$(ARCH)/xwin.o \
 	$(ARCH)/xmotion.o $(ARCH)/xrender.o \
 	$(ARCH)/xrepaint.o \
-	$(ARCH)/xinput.o \
+	$(ARCH)/xoverview.o $(ARCH)/xinput.o \
 	$(ARCH)/xwin_cmd.o \
 	$(ARCH)/cursor.o \
 	$(ARCH)/xevtpool.o \

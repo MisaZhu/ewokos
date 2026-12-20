@@ -1,5 +1,6 @@
 /*the vdevice interface of the x server: fcntl/open/close/dev_cntl
   callbacks dispatching into the modules, and the main loop step*/
+#include "xoverview.h"
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -215,7 +216,9 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
         x_motion_tiles(x, from_pid, in);
     }
     else if(cmd == X_DCNTL_SPACE) {
-        x_switch_space(x, proto_read_int(in), false);
+        int space = proto_read_int(in);
+        if(space == -2) overview_toggle(x);
+        else x_switch_space(x, space, false);
         PF->clear(ret)->addi(ret, x->active_space);
     }
     else if(cmd == X_DCNTL_GET_POINTER) {

@@ -1,3 +1,4 @@
+#include "xoverview.h"
 /*compositing: desktop drawing, per-window content preparation and the
   blits that put window pictures onto the display graph*/
 #include <string.h>
@@ -354,6 +355,8 @@ void get_drag_frame_rect(x_t* x, grect_t* r) {
       windows only, never edge-to-edge (maximized) ones. A frameless window's
       winr is its workspace rect as is, with nothing to strip off*/
     bool maximize;
+    if(x->current.drag_state==X_win_DRAG_MOVE && overview_bar_target(x,r)>=0)
+        return;
     if(x_snap_target(x, r, &maximize))
         return;
     xwin_t* drag_win = x->current.win_drag;

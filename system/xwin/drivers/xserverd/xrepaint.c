@@ -1,5 +1,6 @@
 /*the per-display repaint pipeline: dirty rect collection, compositing
   order, cursor overlay and the flush to the fb daemon*/
+#include "xoverview.h"
 #include <string.h>
 #include <ewoksys/kernel_tic.h>
 #include "xrepaint.h"
@@ -401,6 +402,12 @@ void x_repaint(x_t* x, uint32_t display_index) {
         }
     }
 
+    if(overview_draw(x,display_index)) {
+        x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &display->desktop_rect);
+        do_flush=true;
+        goto cursor_pass;
+    }
+
     grect_t motion_damage;
     x_slide_erase(x, display_index);
     if(x_motion_erase(x, display_index, &motion_damage)) {
@@ -557,6 +564,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
         x->current.drag_band_valid = false;
     }
 
+cursor_pass:
     if(x->current_display == display_index) {
         if(x->show_cursor || x->mouse_state.busy) {
             if(!x_is_hide_cursor_on_win(x)) {

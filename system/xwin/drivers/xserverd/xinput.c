@@ -1,5 +1,6 @@
 /*mouse/touch and IME input handling: pointer tracking, window hit
   testing, drag move/resize gestures and event routing to windows*/
+#include "xoverview.h"
 #include <stdlib.h>
 #include <string.h>
 #include <ewoksys/basic_math.h>
@@ -257,6 +258,13 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
                 }
             }
             else if(x->current.drag_state == X_win_DRAG_MOVE) {
+                int desk = overview_bar_target(x,NULL);
+                if(desk>=0 && desk!=x->active_space) {
+                    x->current.win_drag=NULL;
+                    x->current.drag_state=0;
+                    x_place_window(x,win,desk,true);
+                    return;
+                }
                 ev->value.window.event = XEVT_WIN_MOVE;
                 grect_t target;
                 bool maximize;
@@ -396,6 +404,8 @@ static int mouse_handle(x_t* x, xevent_t* ev) {
         ev->value.mouse.from_x = x->mouse_state.down_pos.x;
         ev->value.mouse.from_y = x->mouse_state.down_pos.y;
     }
+
+    if(overview_mouse(x,ev)) return 0;
 
     /*persistent popup grab outranks every other routing rule: while a window
       holds it, each mouse event is pushed to that window raw and the handler
@@ -837,6 +847,7 @@ static int im_handle(x_t* x, int32_t from_pid, xevent_t* ev) {
     bool down = ev->state == XIM_STATE_PRESS;
     if(key == 0x11) x->shortcut_ctrl = down;
     if(key == 0x12) x->shortcut_alt = down;
+    if(overview_key(x,key,down)) return 0;
     if((key == ' ' || (key >= '1' && key < '1'+X_SPACE_COUNT)) &&
             !strcmp(x->config.theme.name, "misawm")) {
         unsigned bit = key == ' ' ? 1u : 1u << (key - '0');
