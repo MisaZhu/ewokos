@@ -44,10 +44,10 @@ window.KUDA_MAP = {
         view: "hardware",
         kicker: "ENTRY 03 · ON THE BOARDS",
         name: "Real Hardware Gallery",
-        desc: "Photos from the devices themselves: handhelds, a robot and bar-type DSI panels booting and running the same desktop — no emulator in sight.",
+        desc: "Photos from the devices themselves: handhelds, a robot, bar-type DSI panels and Snapdragon 2-in-1 laptops booting and running the same desktop — no emulator in sight.",
         image: "images/hardware/handheld-trio-desktop.jpg",
         pad: true,
-        foot: "6 photos · handhelds / robot / bar panels"
+        foot: "8 photos · handhelds / robot / bar panels / 8gen3 2-in-1s"
       },
       {
         view: "related",
@@ -81,7 +81,7 @@ window.KUDA_MAP = {
     eyebrow: "EWOKOS · REAL HARDWARE",
     title: "Real hardware, real panels",
     lines: [
-      "Photos from the boards themselves: handhelds, a robot and bar-type DSI panels, all running the same system.",
+      "Photos from the boards themselves: handhelds, a robot, bar-type DSI panels and Snapdragon 8cx Gen 3 2-in-1s, all running the same system.",
       "Click any photo to enlarge."
     ],
     items: [
@@ -90,7 +90,9 @@ window.KUDA_MAP = {
       { image: "images/hardware/handheld-trio-desktop.jpg", tag: "GUI · XSERVERD",       name: "Three handhelds, one desktop", desc: "The same themed compositor, app launcher and widget test on three handheld form factors — the desktop image stays panel- and board-agnostic." },
       { image: "images/hardware/xgo-robot-desktop.jpg",     tag: "ROBOT · XGO.PI",       name: "XGO robot panel",           desc: "The raspix xgo.pi overlay drives the robot's 320×240 front panel: EwokOS menu and dock on wheels, with camera and motion apps in the same rootfs." },
       { image: "images/hardware/raspi5-bar-macemu.jpg",     tag: "RASPI5 · DSI BAR",     name: "Bar panel on Pi 5",         desc: "A bar-type DSI LCD on Raspberry Pi 5: themed desktop and the xconsole process list beside a classic Mac session running in macemu." },
-      { image: "images/hardware/raspix-bar-mac1984.jpg",    tag: "RASPIX · MAC1984",     name: "Mac1984 on the bar panel",  desc: "raspix on a bar-type panel with the xwm_mac1984 theme: xconsole, finder and the xim_vkey soft keyboard; a mini handheld beside it runs the same desktop." }
+      { image: "images/hardware/raspix-bar-mac1984.jpg",    tag: "RASPIX · MAC1984",     name: "Mac1984 on the bar panel",  desc: "raspix on a bar-type panel with the xwm_mac1984 theme: xconsole, finder and the xim_vkey soft keyboard; a mini handheld beside it runs the same desktop." },
+      { image: "images/hardware/robokala-tw220-desktop.jpg", tag: "2-IN-1 · 8GEN3",      name: "Robo & Kala TW220 desktop", desc: "The Robo & Kala TW220 2-in-1 (Snapdragon 8cx Gen 3 / SC8280XP) running the full desktop on its 2560×1600 DSI panel: app launcher, status bar and dock, with Goodix Berlin touch and the TW220 power daemon in the same rootfs." },
+      { image: "images/hardware/matebook-ego-wallpaper.jpg", tag: "2-IN-1 · 8GEN3",      name: "MateBook E Go first light", desc: "Huawei MateBook E Go (gaokun3, SC8280XP): themed wallpaper and dock on the CSOT 2560×1600 panel — shown here on its native portrait 1600×2560 scan-out, so the landscape desktop lands sideways." }
     ]
   },
 
