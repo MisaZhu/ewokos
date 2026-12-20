@@ -210,6 +210,7 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     Storage,keymap,Sound:{available:async()=>false},fpsEnabled:fps,setFpsEnabled:fps.set,
     appInfo:()=>({name:"Gallery",version:"1.0.0"}),openUrl};
   if(globalThis.makeShaders)Object.assign(nsh,makeShaders(nsh));
+  if (globalThis.makeWebView) nsh.WebView=makeWebView(nsh);
   if (globalThis.makeMedia) Object.assign(nsh,makeMedia(nsh));
   const env={NSH_GALLERY_DEMO:globalThis.galleryDemo,NSH_GALLERY_SECTION:globalThis.gallerySection};
   return {nsh,process:{env},"nsh/desktop":{Window,isAvailable:false,titleBar:()=>({height:0}),currentWindow:()=>null,displays:()=>[{size:viewport}],windowState:()=>({focused:true})},"nsh/mobile":{BackHandler,InputAccessoryView:()=>null,isAvailable:false,AppSettings:{available:async()=>false}},

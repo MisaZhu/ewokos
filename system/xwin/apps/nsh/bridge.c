@@ -6,6 +6,8 @@
 #include "nsh.h"
 #include "rust/layout.h"
 
+void register_web(JSContext *,JSValueConst);
+void close_web(void);
 void register_standard(JSContext *,JSValueConst);
 static JSRuntime *rt;
 static JSContext *ctx;
@@ -250,6 +252,7 @@ int nsh_open(const char *path) {
     ctx = JS_NewContext(rt);
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
+    register_web(ctx,global);
     register_standard(ctx,global);
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
     extern void install_shader(JSContext *, JSValueConst);
@@ -267,12 +270,14 @@ int nsh_open(const char *path) {
         || load("/apps/nsh/res/plot.js",NULL) || load("/apps/nsh/res/base.js",NULL) || load("/apps/nsh/res/runtime.js",NULL)
         || load("/apps/nsh/res/shader.js",NULL)
         || load("/apps/nsh/res/media.js",NULL)
+        || load("/apps/nsh/res/webview.js",NULL)
         || load(path,"loadApp");
 }
 
 int nsh_failed(void) { return failed; }
 
 void nsh_close(void) {
+    close_web();
     nsh_video_close();
     if (ctx) JS_FreeContext(ctx);
     if (rt) JS_FreeRuntime(rt);

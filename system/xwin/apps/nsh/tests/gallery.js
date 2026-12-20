@@ -66,6 +66,9 @@ require(res+"/compiler.js");
 require(res+"/standard.js");
 require(res+"/api.js");
 require(res+"/media.js");
+require(res+"/webview.js");
+// Node supplies a geometry-only host. Browser behavior is tested in QEMU.
+globalThis.nativeWeb = op=>op==="open"?1:null;
 delete globalThis.setInterval;
 require(process.env.BASE_JS||res+"/base.js");
 const plot=process.env.PLOT_JS||res+"/plot.js";

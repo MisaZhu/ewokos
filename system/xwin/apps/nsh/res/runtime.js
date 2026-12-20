@@ -587,6 +587,7 @@
         if(s.borderBottomWidth) nativeRect(x,y+height-s.borderBottomWidth,width,s.borderBottomWidth,0,color(s.borderBottomColor,border));
         if(s.borderTopWidth) nativeRect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
         if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
+        if(n.type==="WebSurface") n.props.paint(x,y,width,height);
         if(n.type==="Video" && globalThis.nativeVideo && !nativeVideo(n.props.frame,x,y,width,height))
           n.props.onError?.();
         if(n.type==="Plot") globalThis.paintPlot?.(n,color,measure);
@@ -630,6 +631,7 @@
   globalThis.scrollAt=(x,y,delta)=>{
     for(const n of nodes.slice().reverse()) {
       if(!inside(n.visible,x,y))continue;
+      if(n.type==="WebSurface" && n.props.wheel(delta)) return 1;
       if(n.props.__terminal?.scroll(delta))return 1;
       if(!(n.max>0))continue;
       const next=Math.min(n.max,Math.max(0,n.offset+delta));
