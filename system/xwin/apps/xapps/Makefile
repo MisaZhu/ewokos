@@ -16,7 +16,7 @@ XAPPS = $(XAPPS_DIR)/xapps
 all: $(XAPPS_DIR) $(XAPPS)
 	cp -r res $(XAPPS_DIR)
 
-$(ARCH)/xapps.o: DesktopSearch.h
+$(ARCH)/xapps.o: DesktopSearch.h SearchInput.h Pinyin.inc
 
 $(XAPPS): $(XAPPS_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a  \
