@@ -131,6 +131,12 @@ void EwokWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 void EwokWM::drawTitle(graph_t* desktop_g, graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	uint32_t fg, bg;
 	getColor(&fg, &bg, top);
+	if(xwm.pressed == XWM_PRESS_TITLE) {
+		uint32_t dark, bright;
+		graph_get_3d_color(bg, &dark, &bright);
+		bg = dark;
+		fg = bright;
+	}
 	gsize_t sz;
 	font_text_size(info->title, font, xwm.theme.fontSize, (uint32_t*)&sz.w, (uint32_t*)&sz.h);
 	
@@ -212,7 +218,8 @@ void EwokWM::drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	uint32_t fg, bg;
 	getColor(&fg, &bg, top);
 
-	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xff66aa22, false);
+	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xff66aa22,
+			xwm.pressed == XWM_PRESS_MAX);
 }
 
 void EwokWM::drawClose(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
@@ -220,7 +227,8 @@ void EwokWM::drawClose(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	uint32_t fg, bg;
 	getColor(&fg, &bg, top);
 
-	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xffdd6666, false);
+	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xffdd6666,
+			xwm.pressed == XWM_PRESS_CLOSE);
 }
 
 EwokWM::~EwokWM(void) {

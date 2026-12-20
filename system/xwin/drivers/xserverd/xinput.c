@@ -31,6 +31,20 @@ static int win_frame_pos_at(x_t* x, xwin_t* win, int32_t px, int32_t py) {
     return res;
 }
 
+/*Press/release feedback on the decoration: while the pointer holds a button
+  or the title down, the WM draws that region pressed. Force a full decoration
+  redraw (frame_full) so the corners_only/content_only hints cannot skip the
+  very ring that has to change; the release clears it the same way.*/
+static void frame_press_set(x_t* x, xwin_t* win, int pos) {
+    int8_t want = (pos < 0) ? 0 : (int8_t)(pos + 1);
+    if(win->frame_pressed == want)
+        return;
+    win->frame_pressed = want;
+    win->frame_dirty = true;
+    win->frame_full = true;
+    x_dirty(x, win->xinfo->display_index);
+}
+
 /*topmost visible window under an arbitrary point; win_frame_pos gets the
   frame area hit (or -1 for the workspace part)*/
 static xwin_t* get_owner_at(x_t* x, int32_t px, int32_t py, int* win_frame_pos) {
@@ -120,7 +134,11 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
         else {
             try_focus(x, win);
         }
-        
+
+        if(pos == FRAME_R_TITLE || pos == FRAME_R_CLOSE ||
+                pos == FRAME_R_MIN || pos == FRAME_R_MAX)
+            frame_press_set(x, win, pos);
+
         if(pos == FRAME_R_TITLE) {//window title 
             x->current.win_drag = win;
             x->current.old_pos.x = x->cursor.cpos.x;
@@ -140,6 +158,9 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
             x->current.drag_state = X_win_DRAG_RESIZE_LEFT;
         }
         else if(pos == FRAME_R_MAX || pos == FRAME_R_CLOSE) {
+            /*hold the pointer until release so a lift outside the button
+              still routes here and clears the pressed look*/
+            x->current.mouse_grab = win;
             return;
         }
         else if(win_decoration_less(win)) {
@@ -165,6 +186,21 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
         }
     }
     else if(ev->state ==  MOUSE_STATE_DRAG) {
+        if(win->frame_pressed != 0) {
+            if(x->current.win_drag == win &&
+                    x->current.drag_state == X_win_DRAG_MOVE) {
+                /*the title stays pressed for the whole move drag: the window
+                  travels under the pointer, so a hit-test would flicker*/
+            }
+            else {
+                /*leaving the pressed region lifts the button early, exactly
+                  like a widget button; re-entering does not re-arm it*/
+                int hp = win_frame_pos_at(x, win,
+                        x->cursor.cpos.x, x->cursor.cpos.y);
+                if(hp != win->frame_pressed - 1)
+                    frame_press_set(x, win, -1);
+            }
+        }
         if(win->xinfo->state != XWIN_STATE_MAX) {
             if(pos == FRAME_R_TITLE) {//window title 
                 x->current.old_pos.x = x->cursor.cpos.x;
@@ -184,6 +220,7 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
         }
     }
     else if(ev->state == MOUSE_STATE_UP) {
+        frame_press_set(x, win, -1);
         if(pos == FRAME_R_RESIZE || pos == FRAME_R_RESIZE_LEFT) {//window resize
             /*still clear the drag state before bailing out: returning early
               here used to skip the win_drag/drag_state reset at the end of this
@@ -388,6 +425,8 @@ static int mouse_handle(x_t* x, xevent_t* ev) {
           the same rule the popup grab above applies.*/
         if(x->current.mouse_grab->xinfo == NULL ||
                 !x->current.mouse_grab->xinfo->visible) {
+            if(x->current.mouse_grab->xinfo != NULL)
+                frame_press_set(x, x->current.mouse_grab, -1);
             x->current.mouse_grab = NULL;
             /*the in-flight press belonged to the hidden window: its lift
               must not promote to a CLICK on whatever is underneath*/
@@ -399,6 +438,13 @@ static int mouse_handle(x_t* x, xevent_t* ev) {
     }
     if(win == NULL)
         win = get_mouse_owner(x, &pos);
+    else if(ev->state == MOUSE_STATE_UP && win->frame_pressed > FRAME_R_TITLE+1)
+        /*a button press grabs the pointer, so its lift routes here with pos
+          still -1; re-hit-test the frame so CLOSE/MAX lifts convert to window
+          events exactly like the old ungrabbed hit-test path did. Title
+          presses (win_drag) keep pos -1: their lift must not feed a frame
+          click to the client.*/
+        pos = win_frame_pos_at(x, win, x->cursor.cpos.x, x->cursor.cpos.y);
 
     if(win != NULL) {
         x_cursor_set_busy(x, win->busy);

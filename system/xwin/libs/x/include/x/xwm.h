@@ -32,7 +32,19 @@ typedef struct {
 	  to it; damage_valid 0 means the whole workspace.*/
 	grect_t damage;
 	uint32_t damage_valid;
+	/*frame region currently held down by the pointer (XWM_PRESS_*), so the
+	  WM can render the pressed half of the button/title feedback cycle*/
+	uint32_t pressed;
 } xwm_frame_meta_t;
+
+/*pressed frame regions reported in xwm_frame_meta_t.pressed*/
+enum {
+	XWM_PRESS_NONE = 0,
+	XWM_PRESS_TITLE,
+	XWM_PRESS_CLOSE,
+	XWM_PRESS_MIN,
+	XWM_PRESS_MAX
+};
 
 typedef struct {
 	xwm_frame_meta_t frame;
@@ -67,6 +79,9 @@ typedef struct {
 	void (*release_window)(ewokos_addr_t win, void* p);
 	bool retained_decorations;
 	xwm_draw_context_t draw;
+	/*XWM_PRESS_* region held down on the window being drawn right now;
+	  refreshed from the DRAW_FRAME meta before the draw hooks run*/
+	uint32_t pressed;
 } xwm_t;
 
 void xwm_run(xwm_t* xwm);

@@ -5,6 +5,7 @@
 #include <x/xwm.h>
 #include "xrender.h"
 #include "xwin.h"
+#include "xinput.h" //FRAME_R_* pressed-region ids
 
 static bool top_proc(x_t* x, xwin_t* win) {
     if(x->win_focus == NULL)
@@ -277,8 +278,15 @@ static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
     PF->addi(&in, corners_only ? 1 : 0);
     xwm_frame_meta_t meta = {
         win->backdrop_generation, src == win->backdrop, content_only,
-        {0, 0, 0, 0}, 0
+        {0, 0, 0, 0}, 0, XWM_PRESS_NONE
     };
+    switch(win->frame_pressed) {
+        case FRAME_R_TITLE+1: meta.pressed = XWM_PRESS_TITLE; break;
+        case FRAME_R_CLOSE+1: meta.pressed = XWM_PRESS_CLOSE; break;
+        case FRAME_R_MIN+1:   meta.pressed = XWM_PRESS_MIN;   break;
+        case FRAME_R_MAX+1:   meta.pressed = XWM_PRESS_MAX;   break;
+        default: break;
+    }
     if(band != NULL && content_only) {
         meta.damage = *band;
         meta.damage_valid = 1;

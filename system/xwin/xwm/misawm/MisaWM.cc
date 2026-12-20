@@ -526,6 +526,9 @@ void MisaWM::drawTitle(graph_t* desktop_g, graph_t* g, xinfo_t* info, grect_t* r
 	  drawFrame, so nothing painted here gets overwritten by the ring.*/
 	ensureFrost(desktop_g, info);
 	frostRegion(desktop_g, g, info, r->x, r->y, r->w, r->h, glassTint(), xwm.theme.frameBlur);
+	/*held title: an extra dark tint pass so the press reads on the glass*/
+	if(xwm.pressed == XWM_PRESS_TITLE)
+		frostRegion(desktop_g, g, info, r->x, r->y, r->w, r->h, 0x60000000, 0);
 
 	gsize_t sz;
 	font_text_size(info->title, font, xwm.theme.fontSize, (uint32_t*)&sz.w, (uint32_t*)&sz.h);
@@ -580,12 +583,14 @@ void MisaWM::drawMin(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 
 void MisaWM::drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	(void)info; (void)top;
-	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xff66aa22, false);
+	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xff66aa22,
+			xwm.pressed == XWM_PRESS_MAX);
 }
 
 void MisaWM::drawClose(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	(void)info; (void)top;
-	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xffdd6666, false);
+	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xffdd6666,
+			xwm.pressed == XWM_PRESS_CLOSE);
 }
 
 void MisaWM::releaseWindow(ewokos_addr_t win) {

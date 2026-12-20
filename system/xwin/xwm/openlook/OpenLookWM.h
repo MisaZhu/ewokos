@@ -1,5 +1,5 @@
-#ifndef MACWM_H
-#define MACWM_H
+#ifndef OPENLOOKWM_H
+#define OPENLOOKWM_H
 
 #include <stdio.h>
 #include <x++/XWM.h>
@@ -15,6 +15,8 @@ class OpenLookWM : public XWM {
 	graph_t* frameCloseIcon;
 	graph_t* frameMaxIcon;
 protected:
+	void updateTheme(bool loadFromX);
+
 	void drawDragFrame(graph_t* g, grect_t* r);
 	void drawResize(graph_t* g, xinfo_t* info, grect_t* r, bool top);
 	void drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top);

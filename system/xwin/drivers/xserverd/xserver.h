@@ -76,6 +76,11 @@ typedef struct st_xwin {
 	re-cut the rounded corners (see prepare_win_content's corners_only). Reset
 	together with frame_dirty at the end of draw_win.*/
 	bool frame_full;
+	/*frame region (FRAME_R_* + 1, 0 = none) the pointer is currently holding
+	  down on this window's decoration: buttons and title render a pressed
+	  look while it is set, and the release clears it. Stored biased by one
+	  because FRAME_R_TITLE is 0 and xwin_t starts zeroed.*/
+	int8_t frame_pressed;
 	/*the title currently baked into the decoration ring of frame_g. A client
 	  rewrites xinfo->title in place and only asks for a plain repaint, so a
 	  title change reaches the server as content-only damage (frame_dirty with

@@ -231,6 +231,7 @@ static void draw_frame(xwm_t* xwm, proto_t* in) {
     info.corners_only = (proto_read_int(in) != 0);
     memset(&xwm->draw.frame, 0, sizeof(xwm->draw.frame));
     proto_read_to(in, &xwm->draw.frame, sizeof(xwm->draw.frame));
+    xwm->pressed = xwm->draw.frame.pressed;
     xwm->draw.backdrop_id = shm_id;
     xwm->draw.serial++;
     if(xwm->draw.serial == 0)

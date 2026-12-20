@@ -151,19 +151,24 @@ static void motifFrame(graph_t* g, int x, int y, int w, int h,
   pixels thick inside it, and a stippled face (solid when focused). The black
   border is what makes the button read as a distinct raised key on the title.*/
 static void motifButton(graph_t* g, grect_t* r, uint32_t bg,
-		uint32_t bright, uint32_t dark, bool top) {
+		uint32_t bright, uint32_t dark, bool top, bool pressed) {
 	int ol = hs(SGI_OUTLINE);
 	int bv = hs(SGI_BEVEL);
 	if(bv > r->w/4) bv = r->w/4;
 	if(bv > r->h/4) bv = r->h/4;
 	if(bv < 1) bv = 1;
+	/*pressed key: darker face and the bevel light/dark swapped, so the
+	  button reads sunken until the pointer lifts*/
+	uint32_t face = pressed ? shade(bg, -14) : bg;
+	uint32_t hi = pressed ? dark : bright;
+	uint32_t lo = pressed ? bright : dark;
 	if(top)
-		graph_fill_rect(g, r->x, r->y, r->w, r->h, bg);
+		graph_fill_rect(g, r->x, r->y, r->w, r->h, face);
 	else
 		ditherFill(g, r->x, r->y, r->w, r->h,
-				shade(bg, SGI_DITHER_FACE), shade(bg, -SGI_DITHER_FACE));
+				shade(face, SGI_DITHER_FACE), shade(face, -SGI_DITHER_FACE));
 	for(int i = ol; i < ol+bv; i++)
-		graph_box_3d(g, r->x+i, r->y+i, r->w-i*2, r->h-i*2, bright, dark);
+		graph_box_3d(g, r->x+i, r->y+i, r->w-i*2, r->h-i*2, hi, lo);
 	for(int i = 0; i < ol; i++)
 		graph_rect(g, r->x+i, r->y+i, r->w-i*2, r->h-i*2, SGI_BLACK);
 }
@@ -260,7 +265,7 @@ void OpenCDEWM::drawClose(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	uint32_t bright, dark;
 	sgiBevel(bg, &bright, &dark);
 
-	motifButton(g, r, bg, bright, dark, top);
+	motifButton(g, r, bg, bright, dark, top, xwm.pressed == XWM_PRESS_CLOSE);
 
 	int dw = r->w - hs(10);
 	if(dw < hs(6))
@@ -281,7 +286,7 @@ void OpenCDEWM::drawMin(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	uint32_t bright, dark;
 	sgiBevel(bg, &bright, &dark);
 
-	motifButton(g, r, bg, bright, dark, top);
+	motifButton(g, r, bg, bright, dark, top, xwm.pressed == XWM_PRESS_MIN);
 
 	int s = hs(5);
 	int cx = r->x + (r->w - s)/2;
@@ -302,7 +307,7 @@ void OpenCDEWM::drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	uint32_t bright, dark;
 	sgiBevel(bg, &bright, &dark);
 
-	motifButton(g, r, bg, bright, dark, top);
+	motifButton(g, r, bg, bright, dark, top, xwm.pressed == XWM_PRESS_MAX);
 
 	int inset = hs(4);
 	int gx = r->x + inset;
@@ -338,11 +343,15 @@ void OpenCDEWM::drawTitle(graph_t* desktop_g, graph_t* frame_g, xinfo_t* info, g
 	(void)desktop_g;
 	uint32_t fg, bg;
 	getColor(&fg, &bg, top);
+	bool pressed = (xwm.pressed == XWM_PRESS_TITLE);
+	if(pressed)
+		bg = shade(bg, -18);
 	uint32_t bright, dark;
 	sgiBevel(bg, &bright, &dark);
 
 	/*title face: solid khaki when focused, softly stippled gray otherwise,
-	  then a raised bevel (no gradient)*/
+	  then a raised bevel (no gradient); pressed sinks the bevel and darkens
+	  the face so a held title reads as pushed in*/
 	if(top)
 		graph_fill_rect(frame_g, r->x, r->y, r->w, r->h, bg);
 	else
@@ -350,7 +359,8 @@ void OpenCDEWM::drawTitle(graph_t* desktop_g, graph_t* frame_g, xinfo_t* info, g
 				shade(bg, SGI_DITHER_FACE), shade(bg, -SGI_DITHER_FACE));
 	int bv = hs(SGI_BEVEL);
 	for(int i = 0; i < bv; i++)
-		graph_box_3d(frame_g, r->x+i, r->y+i, r->w-i*2, r->h-i*2, bright, dark);
+		graph_box_3d(frame_g, r->x+i, r->y+i, r->w-i*2, r->h-i*2,
+				pressed ? dark : bright, pressed ? bright : dark);
 	/*black separator along the title's bottom edge: 4Dwm sinks the title into
 	  the client with a dark bevel followed by a hard black line*/
 	int ol = hs(SGI_OUTLINE);

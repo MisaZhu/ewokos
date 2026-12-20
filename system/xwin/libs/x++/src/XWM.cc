@@ -234,9 +234,22 @@ static void draw_bg_effect(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, 
 	((XWM*)p)->__drawBGEffect(desktop_g, frame_g, ws_g, info, top);
 }
 
+/*Pressed-half of the button/title feedback: while the pointer holds the
+  region down, swap to the sunken face of the theme colour so it reads as
+  pushed in; the release redraws with the normal raised face again.*/
+static void press_feedback(xwm_t* xwm, uint32_t press, uint32_t* fg, uint32_t* bg) {
+	if(xwm->pressed != press)
+		return;
+	uint32_t dark, bright;
+	graph_get_3d_color(*bg, &dark, &bright);
+	*bg = dark;
+	*fg = bright;
+}
+
 void XWM::drawTitle(graph_t* desktop_g, graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	uint32_t fg, bg;
 	getColor(&fg, &bg, top);
+	press_feedback(&xwm, XWM_PRESS_TITLE, &fg, &bg);
 	graph_fill_rect(g, r->x, r->y, r->w, xwm.theme.titleH, bg);//title box
 	graph_rect(g, r->x, r->y, r->w, xwm.theme.titleH, fg);//title box
 }
@@ -249,6 +262,7 @@ void XWM::drawMin(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	(void)info;
 	uint32_t fg, bg;
 	getColor(&fg, &bg, top);
+	press_feedback(&xwm, XWM_PRESS_MIN, &fg, &bg);
 
 	graph_fill_rect(g, r->x, r->y, r->w, r->h, bg);
 	graph_rect(g, r->x+4, r->y+r->h-8, r->w-8, 4, fg);
@@ -262,6 +276,7 @@ void XWM::drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	(void)info;
 	uint32_t fg, bg;
 	getColor(&fg, &bg, top);
+	press_feedback(&xwm, XWM_PRESS_MAX, &fg, &bg);
 
 	graph_fill_rect(g, r->x, r->y, r->w, r->h, bg);
 	graph_rect(g, r->x+4, r->y+4, r->w-12, r->h-12, fg);
@@ -276,6 +291,7 @@ void XWM::drawClose(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	(void)info;
 	uint32_t fg, bg;
 	getColor(&fg, &bg, top);
+	press_feedback(&xwm, XWM_PRESS_CLOSE, &fg, &bg);
 
 	graph_fill_rect(g, r->x, r->y, r->w, r->h, bg);
 	graph_rect(g, r->x+4, r->y+4, r->w-8, r->h-8, fg);
