@@ -139,6 +139,21 @@ static int owner(int pid) {
     CHECK(!ipc_region_submit(a.conn, &q, r, OFFSET, LENGTH));
     CHECK(ipc_region_unregister(r) == IPC_MSG_BUSY);
     CHECK(!ipc_cancel(q.env.reply));
+    /* The server is still parked on the barrier. Fill its four slots.
+     * A rejected synchronous call must not sleep or acquire a fifth loan. */
+    ipc_reply_t full[4];
+    ipc_region_stats_t held;
+    for(unsigned i=0; i<4; i++) {
+        CHECK(!ipc_region_submit(a.conn, &q, r, OFFSET, LENGTH));
+        full[i] = q.env.reply;
+    }
+    CHECK(!ipc_region_stats(&held) && held.inflight == 4);
+    CHECK(ipc_region_call(a.conn, &q, r, OFFSET, LENGTH) == IPC_MSG_AGAIN && !q.env.reply);
+    CHECK(!ipc_region_stats(&held) && held.inflight == 4);
+    for(unsigned i=0; i<4; i++)
+        CHECK(!ipc_cancel(full[i]));
+    CHECK(!ipc_region_stats(&held) && !held.inflight);
+    printf("regiontest: queue full PASS\n");
     /* No receive can retire this call. Disconnection alone must free
      * the grant, remove the queue entry and complete the ticket. */
     ipc_service_t transient = {0};
@@ -232,7 +247,7 @@ static int service(void) {
     return 0;
 }
 
-static int peer_exit(void) {
+static int peer_exit(int synchronous) {
     int child = fork();
     CHECK(child >= 0);
     if(!child) {
@@ -256,7 +271,12 @@ static int peer_exit(void) {
     ipc_packet_t q = {.rights=IPC_BUFFER_RW};
     CHECK(!ipc_buffer_alloc(1, &b));
     CHECK(!ipc_region_register(peer.conn, b.handle, IPC_BUFFER_RW, &r));
-    CHECK(ipc_region_call(peer.conn, &q, r, 0, 1) == IPC_MSG_CLOSED && q.env.reply);
+    if(synchronous) {
+        CHECK(ipc_region_call(peer.conn, &q, r, 0, 1) == IPC_MSG_CLOSED && q.env.reply);
+    } else {
+        CHECK(!ipc_region_submit(peer.conn, &q, r, 0, 1));
+        CHECK(ipc_packet_wait(&q) == IPC_MSG_CLOSED);
+    }
     int status = -1;
     CHECK(waitpid(child, &status, 0) >= 0 && !WEXITSTATUS(status));
     CHECK(*(unsigned char*)b.addr == 71 && !ipc_buffer_free(b.handle));
@@ -346,7 +366,8 @@ int main(void) {
     CHECK(!sys_get_sys_info(&info) && info.page_size);
     page = info.page_size;
     CHECK(!service());
-    CHECK(!peer_exit());
+    CHECK(!peer_exit(0));
+    CHECK(!peer_exit(1));
     printf("regiontest: lifecycle PASS\n");
     CHECK(!dma());
     printf("regiontest: DMA PASS\n");
