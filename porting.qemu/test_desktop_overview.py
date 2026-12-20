@@ -1,6 +1,6 @@
 """Exercise live off-space previews, thumbnail drops, focus and title-bar transfer."""
 import time
-from test_desktop import W, button, click, controls, main, move, pixel, qmp, start_desktop
+from test_desktop import H, W, button, click, controls, main, move, pixel, qmp, start_desktop
 
 
 def exercise(proc, work, terminal, timeout):
@@ -30,7 +30,20 @@ def exercise(proc, work, terminal, timeout):
     checkpoint("blank", lambda d: active(d, 2) and not controls(d))
     # Activity is the first tile after the separator (also without NSH).
     click(proc, (W//2+(W//2-terminal[0])+100, terminal[1]))
-    checkpoint("activity", controls)
+    def activity(d):
+        # xcores can open anywhere, including below row 900. Verify the
+        # grid, plot surface and violet labels below its traffic lights.
+        point = controls(d)
+        if not point or not active(d, 2):
+            return False
+        x, y = point
+        body = b"".join(d[3*(j*W+x):3*(j*W+min(W, x+360))]
+                        for j in range(y+28, min(H, y+224)))
+        return (body.count(b"\x88\x88\x88") > 1500 and
+                body.count(b"\xbb\xbb\xbb") > 500 and
+                body.count(b"\x88\x88\xcc") > 500)
+
+    checkpoint("activity", activity)
     key("ctrl", "1")
     checkpoint("return", lambda d: active(d, 1) and controls(d) == controls(initial))
     key("ctrl", "0")

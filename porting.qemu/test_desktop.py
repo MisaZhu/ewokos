@@ -81,7 +81,7 @@ def controls(data):
     # Infer its position instead of assuming a specific launch location.
     start = W * 40 * 3
     while True:
-        i = data.find(b"\xff\xbd\x39" * 6, start, W * 900 * 3)
+        i = data.find(b"\xff\xbd\x39" * 6, start, W * H * 3)
         if i == -1:
             return None
         start = i + 3
@@ -89,7 +89,7 @@ def controls(data):
             continue
         y, x = divmod(i // 3, W)
         x += 3
-        if (pixel(data, x - 28, y) == b"\xff\x5c\x59" and
+        if (28 <= x < W-28 and pixel(data, x - 28, y) == b"\xff\x5c\x59" and
                 pixel(data, x + 28, y) == b"\x27\xc6\x5b"):
             return x, y + 7
 
