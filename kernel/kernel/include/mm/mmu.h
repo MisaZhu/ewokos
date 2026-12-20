@@ -175,7 +175,7 @@
 #define SHM_MAX_SIZE                  CONTIG_PHY_RANGE_DEFAULT
 #define SHM_BASE                      (USER_STACK_BOTTOM - SHM_MAX_SIZE)
 
-#define KMALLOC_VM_SIZE               (64*MB)
+#define KMALLOC_VM_SIZE               (512*MB)
 #define KMALLOC_VM_BASE               (SHM_BASE - KMALLOC_VM_SIZE)
 
 /* Anonymous user-mapping window: the backing store for SYS_MMAP_ANON and where

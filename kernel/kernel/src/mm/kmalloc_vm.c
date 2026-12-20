@@ -93,10 +93,31 @@ static int32_t km_vm_map_pages(page_dir_entry_t *vm, ewokos_addr_t addr, uint32_
     return 0;
 }
 
+/* The window is shared by every process, so running out of it fails thread
+ * creation and ipc/interrupt/signal stack setup system-wide while unrelated
+ * processes keep working - invisible unless it is said out loud. At most one
+ * line a second; the count covers the refusals in between. */
+static void km_vm_report_full(uint32_t pages) {
+    static uint32_t refused = 0;
+    static uint32_t last_sec = 0;
+
+    refused++;
+    if(refused != 1 && _kernel_info.uptime_sec == last_sec)
+        return;
+    last_sec = _kernel_info.uptime_sec;
+    printf("kmalloc_vm: window full (%d pages wanted, %dMB window, %d refused): thread/ipc stack allocation fails\n",
+            pages, (uint32_t)(KMALLOC_VM_SIZE / MB), refused);
+}
+
 void* kmalloc_vm(page_dir_entry_t *vm, uint32_t size) {
+    if(size == 0)
+        return NULL;
     size = ALIGN_UP(size, PAGE_SIZE);
     ewokos_addr_t addr = km_vm_mem_tail;
-    uint32_t pages = (size / PAGE_SIZE)+1;
+    /* size is page-aligned above: exactly the pages asked for. (This used to
+     * add one: a 65th page per thread stack that nothing uses and that
+     * thread_stack_alloc() never marked no-exec.) */
+    uint32_t pages = size / PAGE_SIZE;
     
     km_vm_t* i = _km_vm_head;
     while(i != NULL) { //search for available memory block
@@ -124,7 +145,10 @@ void* kmalloc_vm(page_dir_entry_t *vm, uint32_t size) {
         }
     }
     else { // not found, need to expand pages for new block.
-        if((km_vm_mem_tail + pages*PAGE_SIZE) >= (KMALLOC_VM_BASE + KMALLOC_VM_SIZE)) {
+        /* the block may end exactly at the window end (exclusive bound) */
+        if((km_vm_mem_tail + (ewokos_addr_t)pages*PAGE_SIZE) >
+                ((ewokos_addr_t)KMALLOC_VM_BASE + (ewokos_addr_t)KMALLOC_VM_SIZE)) {
+            km_vm_report_full(pages);
             return NULL;
         }
 
@@ -142,14 +166,16 @@ void* kmalloc_vm(page_dir_entry_t *vm, uint32_t size) {
             _km_vm_tail = i;
         }
         i->pages = pages;
+        /* The VA is claimed as soon as the block is on the list. Moving the
+         * tail only after a successful map left a failed block listed free
+         * AT the tail: a later request it could not satisfy (or one that
+         * split it) then carved a second block out of the same VA. */
+        km_vm_mem_tail += (ewokos_addr_t)pages * PAGE_SIZE;
     }		
 
     if(km_vm_map_pages(vm, i->addr, i->pages) != 0) {
         return NULL;
     }
-
-    if(i->addr == km_vm_mem_tail)
-        km_vm_mem_tail += i->pages * PAGE_SIZE;
 
     i->vm = vm;
     i->used = 1;
