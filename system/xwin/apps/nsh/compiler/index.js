@@ -39,7 +39,7 @@ function lazyBranches(code) {
     const deferred=conditional?["else"]:["data","dataStart"];
     for(let k=tag+3;tokens[k].start<close.start;k++) {
       if(tokens[k].contextId===props.contextId && deferred.includes(text(tokens[k])) && text(tokens[k+1])===":"){
-        insert.push([tokens[k].start,"get "],[tokens[k].end,"() {return "]);
+        insert.push([tokens[k].start,"get "],[tokens[k].end,"() {return ("]);
         // Omit the colon by replacing it with whitespace.
         insert.push([tokens[k+1].start,"",tokens[k+1].end]);
         let n=k+2;
@@ -51,7 +51,7 @@ function lazyBranches(code) {
           }
           n++;
         }
-        insert.push([tokens[n].start,"}"]);
+        insert.push([tokens[n].start,")}"]);
       }
     }
     if(!conditional)continue;
