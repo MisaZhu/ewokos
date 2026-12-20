@@ -128,8 +128,99 @@ globalThis.installStandard = modules => {
   };
   for(const method of ["mkdir","rmdir","unlink","rename","exists"])
     fs[method]=async(...args)=>host(method,...args);
-  const net={connect:async options=>host("connect",options)};
-  const websocket={connect:async uri=>host("websocket",uri)};
+  const net={
+    async connect({host:address,port}){
+      if(address!=="127.0.0.1" || ![9876,9877].includes(port))
+        throw error("ERR_ACCESS_DENIED","Gallery only supports its loopback echo services");
+      host("tcp.connect",port);
+      let closed=false;
+      return {
+        close(){if(!closed){closed=true;host("tcp.close",port);}},
+        async write(msg){
+          if(closed)throw Error("Socket closed");
+          host("tcp.write",port,Buffer.from(msg).buffer);
+        },
+        async read(n){
+          if(closed)throw Error("Socket closed");
+          const data=host("tcp.read",port,n);
+          return data===null?null:new Buffer(data);
+        }
+      };
+    }
+  };
+  // RFC 6455 subset for the local echo demo: small, unfragmented frames.
+  async function connect(uri){
+    if(uri!=="ws://127.0.0.1:9877/")throw error("ERR_ACCESS_DENIED","Unknown echo URL");
+    const socket=await net.connect({host:"127.0.0.1",port:9877});
+    const pending=[];
+    async function take(n){
+      while(pending.length<n){
+        const buf=await socket.read(2048);
+        if(!buf)throw Error("WebSocket peer closed");
+        pending.push(...buf);
+      }
+      return new Buffer(pending.splice(0,n));
+    }
+    try{
+      const nonce=new Buffer(host("nonce")).toString("base64");
+      const challenge=Buffer.from(nonce+"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+      const expected=new Buffer(host("ws.accept",challenge.buffer)).toString("base64");
+      await socket.write("GET / HTTP/1.1\r\nHost: 127.0.0.1:9877\r\nUpgrade: websocket\r\n"+
+        "Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+nonce+"\r\n\r\n");
+      let header="";
+      while(!header.endsWith("\r\n\r\n")){
+        if(header.length>=4096)throw Error("Oversized response headers");
+        header+=String.fromCharCode((await take(1))[0]);
+      }
+      if(!/^HTTP\/1\.1 101 /.test(header)||!/^Upgrade:\s*websocket\s*$/im.test(header)||
+        !/^Connection:.*\bupgrade\b/im.test(header)||/^Sec-WebSocket-Accept: *([^\r\n]+)/im.exec(header)?.[1]!==expected)
+        throw Error("Rejected WebSocket upgrade");
+    }catch(e){socket.close();throw e;}
+    async function frame(op,data){
+      const body=Buffer.from(data);
+      if(body.length>125)throw RangeError("Only small frames are supported");
+      const mask=new Buffer(host("nonce")).slice(0,4);
+      await socket.write([128|op,128|body.length,...mask,...body.map((v,i)=>v^mask[i%4])]);
+    }
+    return {
+      write:msg=>frame(typeof msg==="string"?1:2,msg),
+      async read(){
+        for(let i=0;i<8;i++){
+          const [first,len]=await take(2);
+          if((first&240)!==128 || len>125)throw Error("Unsupported WebSocket frame");
+          const payload=await take(len);
+          if(first===129)return payload.toString();
+          if(first===130)return new Uint8Array(payload);
+          if(first===137)await frame(10,payload);
+          else if(first!==138)throw Error("WebSocket closed");
+        }
+        throw Error("No data frame");
+      },
+      async close(){try{await frame(8,[3,232]);}finally{socket.close();}}
+    };
+  }
+  const websocket={connect};
+  if(!globalThis.WebSocket)globalThis.WebSocket=class WebSocket{
+    constructor(uri){
+      connect(uri).then(socket=>{
+        this.socket=socket;
+        if(this.closed)this.close();
+        else this.onopen?.();
+      }).catch(e=>this.onerror?.(e));
+    }
+    send(msg){
+      this.socket.write(msg).then(()=>this.socket.read()).then(value=>{
+        const data=this.binaryType==="arraybuffer"&&typeof value!=="string"?value.buffer:value;
+        if(!this.closed)this.onmessage?.({data});
+      }).catch(e=>this.onerror?.(e));
+    }
+    close(){
+      this.closed=true;
+      const socket=this.socket;
+      this.socket=null;
+      socket?.close().catch(e=>this.onerror?.(e)).finally(()=>this.onclose?.());
+    }
+  };
   if(!console.info)console.info=console.log;
   Object.assign(modules,{os,path,url,console,buffer:{Buffer},crypto,zlib,"fs/promises":fs,net,websocket});
   if(!globalThis.Buffer)globalThis.Buffer=Buffer;
