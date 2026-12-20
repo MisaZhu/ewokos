@@ -9,6 +9,16 @@
 void register_standard(JSContext *,JSValueConst);
 static JSRuntime *rt;
 static JSContext *ctx;
+static JSValue draw_video(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+    int v[5];
+    if (argc != 5) return JS_ThrowTypeError(c,"expected video index and rectangle");
+    for (int i=0; i<5; ++i) {
+        if (JS_ToInt32(c,&v[i],argv[i])) return JS_EXCEPTION;
+        if (v[i] < -32768 || v[i] > 32767) return JS_FALSE;
+    }
+    return JS_NewBool(c,nsh_video_frame(v[0],v[1],v[2],v[3],v[4]));
+}
+
 static int failed;
 static int budget;
 static int testing;
@@ -242,6 +252,9 @@ int nsh_open(const char *path) {
     JSValue global = JS_GetGlobalObject(ctx);
     register_standard(ctx,global);
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
+    extern void install_shader(JSContext *, JSValueConst);
+    install_shader(ctx,global);
+    JS_SetPropertyStr(ctx,global,"nativeVideo",JS_NewCFunction(ctx,draw_video,"nativeVideo",5));
     if (demo) JS_SetPropertyStr(ctx,global,"galleryDemo",JS_NewString(ctx,demo));
     const char *section=getenv("NSH_GALLERY_SECTION");
     if (section) JS_SetPropertyStr(ctx,global,"gallerySection",JS_NewString(ctx,section));
@@ -252,12 +265,15 @@ int nsh_open(const char *path) {
         || load("/apps/nsh/res/standard.js",NULL)
         || load("/apps/nsh/res/terminal.js",NULL)
         || load("/apps/nsh/res/plot.js",NULL) || load("/apps/nsh/res/base.js",NULL) || load("/apps/nsh/res/runtime.js",NULL)
+        || load("/apps/nsh/res/shader.js",NULL)
+        || load("/apps/nsh/res/media.js",NULL)
         || load(path,"loadApp");
 }
 
 int nsh_failed(void) { return failed; }
 
 void nsh_close(void) {
+    nsh_video_close();
     if (ctx) JS_FreeContext(ctx);
     if (rt) JS_FreeRuntime(rt);
     layout_reset();

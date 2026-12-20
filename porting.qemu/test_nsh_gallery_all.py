@@ -1,0 +1,117 @@
+"""Boot each Gallery page in QEMU, recording one frame per demo.
+
+Run with --output DIR. Use --start 1 --count 25 or --pages Switch Plot for
+smaller batches. The test driver only exists in a disposable guest copy.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+from test_nsh_gallery import PORT, capture, image, machine, qmp
+
+NSH = PORT.parent / "system/xwin/apps/nsh"
+
+
+def run(args):
+    source = (NSH / "res/gallery/App.tsx").read_text()
+    entries = re.findall(r'{ name: "([^"]+)", detail: .*screen: lazy\(\(\) => import\("\./([^"]+)"', source)
+    if len(entries) != source.count("screen: lazy(") or len(entries) != 75:
+        raise RuntimeError("Unexpected Gallery manifest")
+    if args.pages:
+        pages = [(name, dict(entries)[name]) for name in args.pages]
+    else:
+        pages = entries[args.start-1:args.start-1+args.count]
+    if not pages:
+        raise ValueError("No pages selected")
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    failed, seen = [], set()
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool, (args.output / "pages.jsonl").open("w") as out:
+        futures = {pool.submit(boot, args, entries.index(entry)+1, *entry): entry for entry in pages}
+        for future in as_completed(futures):
+            name, module = futures[future]
+            try:
+                record = future.result()
+                if record["sha256"] in seen:
+                    record["error"] = record["error"] or "duplicate body pixels"
+                seen.add(record["sha256"])
+            except Exception as exc:
+                record = {"name":name, "module":module, "error":str(exc), "loaded":False}
+            if record["error"] or not record["loaded"]:
+                failed.append(name)
+            print(json.dumps(record), file=out, flush=True)
+            print(name, record["error"] or "OK", record.get("seconds"), flush=True)
+    print(len(pages)-len(failed), "of", len(pages), "passed", failed)
+    return int(bool(failed))
+
+
+def boot(args, number, name, module):
+    start = time.monotonic()
+    base = f"{number:02}-{name}"
+    log = args.output / (base + ".log")
+    log.write_text("")
+
+    def prepare(res):
+        for path in (NSH / "res").rglob("*"):
+            if path.is_file() and path.read_bytes() != (res / path.relative_to(NSH / "res")).read_bytes():
+                raise RuntimeError("Stale guest source " + str(path))
+        with (res / "runtime.js").open("a") as out:
+            out.write("\n;globalThis.sweepPage=" + json.dumps([name, module]) + ";\n")
+            out.write((NSH / "tests/sweep.js").read_text())
+
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        command = machine(image(work, prepare), log, args)
+        if args.hvf:
+            command[2] = command[2].replace("accel=tcg", "accel=hvf")
+            command[4] = "host"
+        with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            try:
+                if "QMP" not in json.loads(proc.stdout.readline()):
+                    raise RuntimeError("No QMP greeting")
+                qmp(proc, "qmp_capabilities")
+                marker = "NSH_PAGE "
+                while True:
+                    text = log.read_text(errors="replace")
+                    if marker in text and "\n" in text.split(marker, 1)[1]:
+                        break
+                    if proc.poll() is not None or "abort!!" in text or "login:" in text or time.monotonic()-start > args.timeout:
+                        raise RuntimeError(f"Missing {name}, inspect {log}")
+                    time.sleep(.15)
+                record = json.loads(text.split(marker, 1)[1].splitlines()[0])
+                if record["name"] != name:
+                    raise RuntimeError(record)
+                time.sleep(1)
+                filename = base + ".png"
+                pixels = capture(proc, work, filename)
+                (args.output / filename).write_bytes((work / filename).read_bytes())
+                if len(set(pixels)) < 5:
+                    record["error"] = record["error"] or "blank pixels"
+                record.update(image=filename, sha256=hashlib.sha256(pixels).hexdigest(), module=module,
+                              seconds=round(time.monotonic()-start, 2))
+                return record
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--memory", type=int, default=1024)
+    parser.add_argument("--timeout", type=int, default=240)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--pages", nargs="+")
+    parser.add_argument("--start", type=int, default=1)
+    parser.add_argument("--count", type=int, default=75)
+    parser.add_argument("--hvf", action="store_true")
+    parser.add_argument("--jobs", type=int, default=1)
+    raise SystemExit(run(parser.parse_args()))

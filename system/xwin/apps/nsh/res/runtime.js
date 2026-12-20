@@ -439,6 +439,7 @@
     const width=Math.max(1, (sizeOf(s.width)>0 ? +s.width : available)-left-right-
       (s.marginStart??s.marginLeft??mx)-(s.marginEnd??s.marginRight??mx));
     const size=Math.round(Math.max(8,Math.min(128,s.fontSize||16)));
+    if(type==="Video" && !s.height) s.height=Math.round(width/(s.aspectRatio||16/9));
     const input=type==="Input";
     const identity=input && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
     const previous=input && previousInputs.get(nodes.length);
@@ -536,11 +537,14 @@
         globalThis.nativeClip?.(...clip);
         const bg=color(s.backgroundColor,0),border=color(s.borderColor,0),r=Math.min(256,s.borderRadius||0);
         const edge=border&&s.borderWidth||0;
+        if(n.props.__shader?.kind==="Shader") n.props.__shader.pass(n.box,r);
         if(edge) nativeRect(x,y,width,height,r,border);
         if(bg||edge) nativeRect(x+edge,y+edge,width-2*edge,height-2*edge,Math.max(0,r-edge),bg||color(p?.s.backgroundColor,0xffffffff));
         if(s.borderBottomWidth) nativeRect(x,y+height-s.borderBottomWidth,width,s.borderBottomWidth,0,color(s.borderBottomColor,border));
         if(s.borderTopWidth) nativeRect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
         if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
+        if(n.type==="Video" && globalThis.nativeVideo && !nativeVideo(n.props.frame,x,y,width,height))
+          n.props.onError?.();
         if(n.type==="Plot") globalThis.paintPlot?.(n,color,measure);
         const input=n.type==="Input";
         const ink=color(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
@@ -562,7 +566,16 @@
         globalThis.nativeClip?.(...n.visible);
         nativeRect(x+w-4,y+n.offset*(h-len)/n.max,3,len,1,0xffaeb5c0);
       }
+      for(const n of nodes.slice().reverse()) {
+        const shader=n.props.__shader;
+        if(!shader || shader.kind==="Shader")continue;
+        const screen=shader.kind==="ScreenEffect";
+        if(!screen && !(n.visible[2]&&n.visible[3]))continue;
+        globalThis.nativeClip?.(...(screen?frame:n.visible));
+        shader.pass(screen?frame:n.box,n.s.borderRadius||0);
+      }
       for(const n of nodes) if(n.viewable) n.props.onViewableItemsChange({viewableItems:n.viewable});
+      if (labels) globalThis.inspectGalleryFrame?.(nodes);
       const summary=labels?.join(" ");
       if(globalThis.nativeLog && summary!==shown) {
         shown=summary;

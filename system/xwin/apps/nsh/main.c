@@ -16,6 +16,7 @@
 /* Single window, single event thread. libx owns the workspace mapping,
  * which can be replaced on every resize. Borrow it only during repaint. */
 static graph_t *canvas;
+graph_t *nsh_shader_target(void) { return canvas; }
 static font_t *font;
 static const char gallery_entry[] = "/apps/nsh/res/gallery/App.tsx";
 static bool smoke, gallery, gallery_test, ready;
@@ -43,6 +44,11 @@ void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source) {
         graph_blt_fit_alpha(g,0,0,g->w,g->h,canvas,x,y,w,h,255);
         graph_free(g);
     }
+}
+
+void nsh_video_blit(graph_t *image, int x, int y, int w, int h) {
+    if (canvas && w > 0 && h > 0)
+        graph_blt_fit(image,0,0,image->w,image->h,canvas,x,y,w,h);
 }
 
 static bool passed;

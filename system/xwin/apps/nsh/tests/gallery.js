@@ -61,9 +61,11 @@ Object.assign(globalThis,{
   nativeMeasure:(size,s)=>size*s.length/2, nativeCompute(){},nativeBox:()=>[0,0,230,40],
   nativeRect(){},nativeText:(x,y,size,color,s)=>labels.push(s)
 });
+require(res+"/shader.js");
 require(res+"/compiler.js");
 require(res+"/standard.js");
 require(res+"/api.js");
+require(res+"/media.js");
 delete globalThis.setInterval;
 require(process.env.BASE_JS||res+"/base.js");
 const plot=process.env.PLOT_JS||res+"/plot.js";

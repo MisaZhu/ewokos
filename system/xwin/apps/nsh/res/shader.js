@@ -1,0 +1,39 @@
+// NSH WGSL uniform declarations define the same field order as shaders.py.
+globalThis.makeShaders=({h,View,signal})=>{
+  const start=Date.now();
+  const read=v=>typeof v==="function"?v():v;
+  function uniforms(p){
+    const fields=p.source.match(/struct\s+Uniforms\s*\{([^}]*)\}/);
+    if(!fields)return [];
+    return fields[1].split(",").flatMap(field=>{
+      const [key,ty]=field.trim().split(/:\s*/);
+      const v=read(p.uniforms?.[key]);
+      if(ty==="vec4f" && typeof v==="string" && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v))
+        return (v.length===7?v+"ff":v).slice(1).match(/../g).map(s=>parseInt(s,16)/255);
+      const values=[v].flat().map(read);
+      if(values.length!==({vec4f:4,vec2f:2,f32:1})[ty] || !values.every(Number.isFinite))
+        throw TypeError("Invalid shader uniform "+key);
+      return values;
+    });
+  }
+  function component(kind){
+    return p=>{
+      const transition=signal({value:p.value,time:-Infinity})();
+      const age=Date.now()-start;
+      if(p.value!==transition.value){transition.value=p.value;transition.time=age;}
+      const progress=kind==="ShaderTransition"?Math.min(1,(age-transition.time)/(p.duration||300)):read(p.progress)??0;
+      const tick=signal(0);
+      transition.moving=progress<1 && kind==="ShaderTransition";
+      if(globalThis.nativeShader && (kind==="ShaderTransition" || p.source.includes("nsh.time")))
+        setInterval(()=>{if(transition.moving||kind==="Shader")tick.update(n=>n+1);},80);
+      const values=uniforms(p);
+      const respond=e=>p.onResponderGrant?.({locationX:e.x,locationY:e.y});
+      const pass=(box,radius)=>globalThis.nativeShader?.(p.source,...box,radius,
+        1/(p.renderScale||1),age/1000,progress,...values);
+      return h(View,{...p,onPress:p.onPress||(p.onResponderGrant?respond:undefined),
+        __shader:{kind,pass}});
+    };
+  }
+  return {Shader:component("Shader"),ShaderEffect:component("ShaderEffect"),
+    ShaderTransition:component("ShaderTransition"),ScreenEffect:component("ScreenEffect")};
+};

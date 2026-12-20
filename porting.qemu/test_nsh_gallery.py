@@ -15,13 +15,15 @@ import time
 PORT = Path(__file__).resolve().parent
 
 
-def image(work):
+def image(work, prepare=None):
     root = work / "rootfs"
     shutil.copytree(PORT / "system/build_aarch64", root)
     for name in ("gallery/App.tsx", "gallery/demos/Controls.tsx", "base.js", "runtime.js", "api.js"):
         source = PORT.parent / "system/xwin/apps/nsh/res" / name
         if (root / "apps/nsh/res" / name).read_bytes() != source.read_bytes():
             raise RuntimeError(f"Stale guest {name}, rebuild with NSH=yes")
+    if prepare:
+        prepare(root / "apps/nsh/res")
     init = root / "etc/init.rd"
     session = "@/bin/bgrun /bin/session -r -t /dev/tty0"
     profile = init.read_text()
@@ -85,10 +87,8 @@ def capture(proc, work, name):
     return b"".join(data[(y*2560+1030)*3:(y*2560+1740)*3] for y in range(380, 1090))
 
 
-def run(work, args):
-    disk = image(work)
-    log = work / "serial.log"
-    command = [
+def machine(disk, log, args):
+    return [
         "qemu-system-aarch64", "-M", "virt,highmem=on,gic-version=3,accel=tcg",
         "-cpu", "max", "-m", str(args.memory), "-smp", "4", "-display", "none",
         "-serial", f"file:{log}", "-qmp", "stdio", "-device", "ramfb",
@@ -98,7 +98,12 @@ def run(work, args):
         "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device",
         "-audiodev", "none,id=snd", "-device", "virtio-sound-device,audiodev=snd",
     ]
-    with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+
+
+def run(work, args):
+    disk = image(work)
+    log = work / "serial.log"
+    with subprocess.Popen(machine(disk, log, args), text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             if "QMP" not in json.loads(proc.stdout.readline()):
                 raise RuntimeError("No QMP greeting")

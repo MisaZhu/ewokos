@@ -7,10 +7,18 @@ CFLAGS += -I $(BUILD_DIR)/include
 .DEFAULT_GOAL := all
 include qjs/quickjs.mk
 include taffy.mk
-OBJS = $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
+OBJS = $(ARCH)/video.o $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
 OBJS += $(ARCH)/standard.o
 $(ARCH)/standard.o: CFLAGS += -I$(BUILD_DIR)/include/wolfssl -DWOLFSSL_USER_SETTINGS
-RES = api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
+RES = offline.json media.js flower.mjpg MEDIA.md api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
+
+OBJS += $(ARCH)/shader.o $(ARCH)/shader_cpu.o
+RES += shader.js
+$(ARCH)/shaders.inc: compiler/shaders.py res/gallery/demos/Shaders.tsx
+	@mkdir -p $(dir $@)
+	python3 $< > $@.tmp && mv $@.tmp $@
+$(ARCH)/shader_cpu.o: CXXFLAGS += -I$(ARCH) -I$(BUILD_DIR)/include -fno-math-errno
+$(ARCH)/shader_cpu.o: $(ARCH)/shaders.inc
 
 RUST_NOTICES = $(addprefix $(APP_DIR)/res/,LICENSE-APACHE LICENSE-TAFFY DEPENDENCY-LICENSES)
 
@@ -47,5 +55,5 @@ all: $(APP_DIR)/res/plot.js $(APP_DIR)/res/terminal.js
 all: $(APP_DIR)/res/standard.js
 
 clean:
-	rm -f $(OBJS) $(OBJS:.o=.d)
+	rm -f $(ARCH)/shaders.inc $(OBJS) $(OBJS:.o=.d)
 	rm -rf $(NSH_CARGO_DIR) $(APP_DIR)
