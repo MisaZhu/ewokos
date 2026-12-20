@@ -92,6 +92,9 @@ typedef struct {
 	uint32_t painted_shift_total; /* textgrid shift_total at the last paint */
 } gterminal_t;
 
+/* Override a process-local ANSI foreground entry before feeding output.
+ * Index 0..7 is normal, 8..15 is bright. Zero restores the stock color. */
+void gterminal_set_ansi_fg(uint8_t index, uint32_t color);
 void gterminal_init(gterminal_t* terminal);
 void gterminal_close(gterminal_t* terminal);
 bool gterminal_scroll(gterminal_t* terminal, int direction);

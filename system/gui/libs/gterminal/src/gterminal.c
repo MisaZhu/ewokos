@@ -246,37 +246,11 @@ static void draw_curs(gterminal_t* terminal, graph_t* g, int x, int y, int w, in
     graph_fill_rect(g, x+ pos.x, y + pos.y+4, 4, terminal->char_h-4, terminal->fg_color);
 }
 
-static uint32_t g_color(gterminal_t* terminal, uint32_t esc_color, uint8_t fg) {
-    if(fg != 0)
-        esc_color += 10;
-    if(esc_color < 40 || esc_color > 47)
-        return 0;
+static uint32_t ansi_fg[16];
 
-    uint32_t colors[8] = {
-            0xff000000, //BLACK
-            0xffbb0000, //RED
-            0xff00bb00, //GREEN
-            0xffbbbb00, //YELLOW
-            0xff0000bb, //BLUE
-            0xffbb0066, //PURPLE
-            0xff00bbbb, //CYAN
-            0xffbbbbbb  //WHITE
-        };
-
-    uint32_t colorsHi[8] = {
-            0xff666666, //BLACK
-            0xffff0000, //RED
-            0xff00ff00, //GREEN
-            0xffffff00, //YELLOW
-            0xff0000ff, //BLUE
-            0xffff0088, //PURPLE
-            0xff00ffff, //CYAN
-            0xffffffff  //WHITE
-        };
-
-    if((terminal->term_conf.state & TERM_STATE_HIGH_LIGHT) != 0)
-        return colorsHi[esc_color-40];
-    return colors[esc_color-40];
+void gterminal_set_ansi_fg(uint8_t index, uint32_t color) {
+    if(index < 16)
+        ansi_fg[index] = color;
 }
 
 static uint32_t color256(uint8_t idx) {
@@ -307,6 +281,12 @@ static uint32_t color256(uint8_t idx) {
     }
 }
 
+static uint32_t foreground(uint8_t index) {
+    if(index < 16 && ansi_fg[index] != 0)
+        return ansi_fg[index];
+    return color256(index);
+}
+
 static void sgr_reset(gterminal_t* terminal) {
     terminal->term_conf.state = 0;
     terminal->term_conf.bg_color = 0;
@@ -324,6 +304,7 @@ static void do_esc_color(gterminal_t* terminal, uint16_t* values, uint8_t vnum) 
     }
     for(uint8_t i=0; i<vnum; i++) {
         uint16_t v = values[i];
+        uint8_t bright = (terminal->term_conf.state & TERM_STATE_HIGH_LIGHT) ? 8 : 0;
         if(v == 0) {
             sgr_reset(terminal);
         }
@@ -370,7 +351,7 @@ static void do_esc_color(gterminal_t* terminal, uint16_t* values, uint8_t vnum) 
         else if(v == 38) {
             terminal->term_conf.set = 1;
             if(i + 2 < vnum && values[i+1] == 5) {
-                terminal->term_conf.fg_color = color256(values[i+2]);
+                terminal->term_conf.fg_color = foreground(values[i+2]);
                 i += 2;
             }
             else if(i + 4 < vnum && values[i+1] == 2) {
@@ -390,7 +371,7 @@ static void do_esc_color(gterminal_t* terminal, uint16_t* values, uint8_t vnum) 
         }
         else if(v >= 30 && v <= 37) {
             terminal->term_conf.set = 1;
-            terminal->term_conf.fg_color = g_color(terminal, v + 10, 0);
+            terminal->term_conf.fg_color = foreground(v - 30 + bright);
         }
         else if(v == 48) {
             terminal->term_conf.set = 1;
@@ -415,7 +396,7 @@ static void do_esc_color(gterminal_t* terminal, uint16_t* values, uint8_t vnum) 
         }
         else if(v >= 40 && v <= 47) {
             terminal->term_conf.set = 1;
-            terminal->term_conf.bg_color = g_color(terminal, v, 0);
+            terminal->term_conf.bg_color = color256(v - 40 + bright);
         }
     }
 }

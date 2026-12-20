@@ -773,6 +773,8 @@ static bool readConfig(const char* fname, bool desktop) {
 	if(desktop && bg_color == 0xdd000000 && transparent == 188) {
 		bg_color = 0xff141822;
 		transparent = 226;
+		gterminal_set_ansi_fg(4, 0xff77abef);
+		gterminal_set_ansi_fg(12, 0xff8fc5ff);
 	}
 	const char* font_name = json_get_str(conf_var, "font");
 
