@@ -1,18 +1,122 @@
 // EwokOS single-window NSH host. TSX compiles inside QuickJS; the application
 // is evaluated once. A repaint reconciles signal slots in creation order.
 (() => {
-  const slots = [];
+  // Modules retain state independently of render-time component slots.
+  let slots = [], current = null;
+  const tree = {slots:[], children:new Map()};
+  globalThis.withComponent = (type, props, fn) => {
+    const parent=current;
+    if (!parent) return fn();
+    const name=type.name+":"+(props.key ?? parent.position++);
+    if (!parent.children.has(name)) parent.children.set(name,{slots:[],children:new Map()});
+    const saved=slots, index=cursor;
+    current=parent.children.get(name);
+    current.position=0; current.cleanIndex=0; current.frame=frame;
+    slots=current.slots; cursor=0;
+    try { return fn(); } finally { current=parent; slots=saved; cursor=index; }
+  };
+  let listener=null, frame=0;
+  const blocked=new Set();
+  let batching=0;
+  function batch(fn) {
+    batching++;
+    try {return fn();}
+    finally {
+      if (!--batching) {
+        const queue=[...blocked];
+        blocked.clear();
+        for(const sub of queue) sub.run();
+      }
+    }
+  }
+  function untracked(f) {
+    const saved=listener;
+    listener=null;
+    try {return f();} finally {listener=saved;}
+  }
+  function release(owner) {
+    for (const deps of owner.deps || []) deps.delete(owner);
+    owner.deps?.clear();
+    for (const dispose of owner.disposers || []) untracked(dispose);
+    owner.disposers=[];
+  }
+  function sweep(owner, removed=false) {
+    for (const [key,child] of owner.children) {
+      const gone=removed || child.frame!==frame;
+      sweep(child,gone);
+      if (gone) owner.children.delete(key);
+    }
+    if (removed) {
+      release(owner);
+      for(const id of owner.intervals || [])timers.delete(id);
+      for (const slot of owner.slots) if (slot?.deps) release(slot);
+    }
+  }
+  function effect(f) {
+    const id=cursor++;
+    if (slots[id]) return;
+    const state=slots[id]={deps:new Set()};
+    state.run=()=>{
+      if (state.busy) return;
+      state.busy=true;
+      const saved=listener;
+      try {
+        release(state);
+        listener=state;
+        f();
+      } finally {listener=saved;state.busy=false;}
+    };
+    state.run();
+  }
+  function cleanup(f) {
+    const owner=listener || current;
+    if (owner) {
+      const disposers=(owner.disposers ||= []);
+      if (listener) disposers.push(f);
+      else disposers[owner.cleanIndex++]=f;
+    }
+  }
+  function computed(f) {
+    const id=cursor++;
+    if (!slots[id]) {
+      const state=slots[id]={deps:new Set(),dirty:true};
+      const readers=new Set();
+      state.run=()=>{
+        if (state.dirty) return;
+        state.dirty=true;
+        for(const sub of [...readers]) sub.run();
+      };
+      state.get=()=>{
+        if(listener){listener.deps.add(readers); readers.add(listener);}
+        if (state.dirty) {
+          release(state);
+          const saved=listener;
+          listener=state;
+          try {state.value=state.f();state.dirty=false;} finally {listener=saved;}
+        }
+        return state.value;
+      };
+    }
+    slots[id].f=f;
+    if(current) slots[id].dirty=true;
+    return slots[id].get;
+  }
   let cursor, root, nodes, focus = 0;
   function signal(initial) {
     const slot = cursor++;
     if (!slots[slot]) {
       const id = nativeSignal();
       let value = initial;
-      const read = () => value;
+      const readers=new Set();
+      const read = () => {
+        if(listener){listener.deps.add(readers); readers.add(listener);}
+        return value;
+      };
       read.set = next => {
         if (!Object.is(next, value)) {
           value = next;
           nativeTouch(id);
+          for (const sub of [...readers]) {if(batching)blocked.add(sub);else sub.run();}
         }
       };
       read.update = fn => read.set(fn(value));
@@ -23,6 +127,45 @@
   const View = "View", Text = "Text", Window = "Window";
   const Fragment = props => props.children;
   const Each = ({of, children}) => of.map((item, i) => children(() => item, () => i));
+  const If = props => {
+    if (!props.when) return props.else;
+    const items=typeof props.children==="function"?props.children():props.children;
+    return Array.isArray(items) && items.length===1 && typeof items[0]==="function"
+      ? items[0](()=>props.when) : items;
+  };
+  const timers=new Map();
+  let timerId=0;
+  function schedule(fn,ms,repeat) {
+    if (timers.size>=512) throw Error("Timer limit");
+    const delay=Math.max(1,Number(ms)||1);
+    const id=++timerId;
+    timers.set(id,{fn,delay,repeat,when:Date.now()+delay});
+    return id;
+  }
+  globalThis.runTimers=()=>{
+    const now=Date.now();
+    for (const [id,t] of [...timers]) if(now>=t.when && timers.has(id)){
+      if(t.repeat)t.when=now+t.delay;
+      else timers.delete(id);
+      t.fn();
+    }
+  };
+  if (!globalThis.setInterval) {
+    globalThis.setInterval=(f,ms)=>{
+      if (!current) return schedule(f,ms,true);
+      const slot=cursor++;
+      if (!slots[slot]) {
+        const id=schedule(f,ms,true);
+        slots[slot]={id};
+        (current.intervals ||= []).push(id);
+      }
+      return slots[slot].id;
+    };
+    globalThis.setTimeout=(f,ms)=>schedule(f,ms,false);
+    globalThis.clearInterval=globalThis.clearTimeout=id=>timers.delete(id);
+    globalThis.performance={now:()=>Date.now()};
+  }
+  let modules;
   const mount = component => { root = component; };
   const cache = new Map();
   function execute(name, source) {
@@ -31,8 +174,12 @@
     cache.set(name, exports);
     try {
       const local = request => require(request,name);
-      new Function("require","exports","h","Each","Fragment",compileTSX(source))(
-        local,exports,h,Each,Fragment);
+      const prior=slots, pos=cursor, owner=current;
+      slots=[];cursor=0;current=null;
+      try {
+        new Function("require","exports","__nshJSX","Each","Fragment","If",compileTSX(source))(
+          local,exports,h,Each,Fragment,If);
+      } finally { slots=prior;cursor=pos;current=owner; }
       return exports;
     } catch (error) {
       cache.delete(name);
@@ -40,6 +187,7 @@
     }
   }
   function require(name, from) {
+    if (Object.hasOwn(modules,name)) return modules[name];
     if (name === "nsh") return {View, Text, signal, mount, Each};
     if (name === "nsh/desktop") return {Window};
     if (name === "nsh/test") return tests;
@@ -52,6 +200,9 @@
       else if (!parts.pop()) throw Error("Module outside entry directory: " + name);
     }
     const path = parts.join("/");
+    if (/\.(svg|wav|webp|png|gif|ttf)$/.test(path)) return "/apps/nsh/res/"+path;
+    if (path.endsWith(".json")) return JSON.parse(nativeModule(path));
+    if (path==="nsh-gallery-ui") return require("./index","nsh-gallery-ui/index.tsx");
     const choices = /\.tsx?$/.test(path) ? [path] : [path+".tsx",path+".ts"];
     for (const file of choices) {
       if (cache.has(file)) return cache.get(file);
@@ -62,13 +213,23 @@
   }
   function h(type, props, ...children) {
     if (!type) throw Error("Unknown NSH element");
-    return {type, props: {...props, children: children.length === 1 ? children[0] : children}};
+    const attributes=props || {};
+    if (children.length) attributes.children=children.length===1 ? children[0] : children;
+    return {type,props:attributes};
   }
   globalThis.loadApp = (source, name) => {
     cursor = 0;
+    modules=globalThis.makeAPI?.({h,signal,View,Text,Window,Each,If,effect,computed,batch,untracked,cleanup,mount}) ?? {};
+    if (globalThis.makeBase) modules["nsh/base"]={...makeBase(modules.nsh),DockArea:makeDock(modules.nsh)};
+    if (globalThis.makePlot) modules["nsh/base/plot"]=makePlot(modules.nsh);
     execute(name,source);
     if (!root) throw Error("Missing mount()");
-    globalThis.render = makeRenderer(cursor);
+    const paint=makeRenderer(0);
+    globalThis.render=(w,h)=>{
+      frame++;
+      current=tree;current.position=0;slots=tree.slots;
+      try { paint(w,h); } finally {current=null;sweep(tree);}
+    };
   };
   function flatten(value) {
     if (Array.isArray(value)) return value.map(flatten).join("");

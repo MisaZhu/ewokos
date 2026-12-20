@@ -15,7 +15,7 @@ const code = result.outputFiles[0].text;
 const sandbox = {};
 runInNewContext(code, sandbox);
 const js = sandbox.compileTSX('import {Text} from "nsh"; const n: number = 2; export default <Text>{n}</Text>');
-if (!js.includes("require(") || !js.includes("h(") || js.includes(": number"))
+if (!js.includes("require(") || !js.includes("__nshJSX(") || js.includes(": number"))
   throw new Error("Compilation failed");
 const packages = new Set();
 for (const input of Object.keys(result.metafile.inputs)) {
