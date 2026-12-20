@@ -1,0 +1,191 @@
+// QuickJS Standard APIs for the guest. No host shares. File access is
+// restricted to the Gallery's own volatile directory on EwokOS ramfs.
+#include <quickjs.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/random.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <zlib.h>
+#include <wolfssl/wolfcrypt/hash.h>
+
+#define ROOT "/tmp/nsh"
+#define LIMIT (1024*1024)
+
+static JSValue transform(JSContext *ctx,const char *op,JSValueConst arg) {
+    size_t len;
+    unsigned char *bytes=JS_GetArrayBuffer(ctx,&len,arg);
+    if(!bytes)return JS_EXCEPTION;
+    if(len>LIMIT)return JS_ThrowRangeError(ctx,"Input too large");
+    if(!strcmp(op,"sha256")){
+        byte hash[32];
+        if(wc_Sha256Hash(bytes,len,hash)!=0)return JS_ThrowInternalError(ctx,"SHA-256 failed");
+        return JS_NewArrayBufferCopy(ctx,hash,sizeof(hash));
+    }
+    int pack=!strcmp(op,"gzip");
+    z_stream s={0};
+    int status=pack?deflateInit2(&s,Z_DEFAULT_COMPRESSION,Z_DEFLATED,31,8,Z_DEFAULT_STRATEGY)
+                   :inflateInit2(&s,31);
+    if(status!=Z_OK)return JS_ThrowInternalError(ctx,"Cannot start gzip stream");
+    size_t cap=pack?deflateBound(&s,len):LIMIT;
+    unsigned char *buf=js_malloc(ctx,cap);
+    JSValue result=JS_EXCEPTION;
+    if(buf){
+        s.next_in=bytes;s.avail_in=len;
+        s.next_out=buf;s.avail_out=cap;
+        status=pack?deflate(&s,Z_FINISH):inflate(&s,Z_FINISH);
+        result=status==Z_STREAM_END && !s.avail_in?JS_NewArrayBufferCopy(ctx,buf,s.total_out)
+                :JS_ThrowInternalError(ctx,"Invalid or oversized gzip stream");
+        js_free(ctx,buf);
+    }
+    if(pack)deflateEnd(&s);else inflateEnd(&s);
+    return result;
+}
+
+static int safe_path(const char *p,size_t len){
+    if(!p || len!=strlen(p) || len>=FS_FULL_NAME_MAX || strncmp(p,ROOT "/",sizeof(ROOT)))return 0;
+    const char *name=p+sizeof(ROOT);
+    while(*name){
+        const char *slash=strchr(name,'/');
+        size_t n=slash?(size_t)(slash-name):strlen(name);
+        if(!n || n>=FS_NODE_NAME_MAX || *name=='.' || memchr(name,'\\',n))return 0;
+        if(!slash)break;
+        char prefix[FS_FULL_NAME_MAX];
+        memcpy(prefix,p,slash-p);
+        prefix[slash-p]=0;
+        struct stat st;
+        if(lstat(prefix,&st) || !S_ISDIR(st.st_mode))return 0;
+        name=slash+1;
+    }
+    return *name!=0;
+}
+
+static JSValue file_op(JSContext *ctx,const char *op,const char *p,JSValueConst arg){
+    struct stat st={0};
+    if(lstat(ROOT,&st) && mkdir(ROOT,0700))goto fail;
+    if(lstat(ROOT,&st) || !S_ISDIR(st.st_mode))goto fail;
+    if(!strcmp(op,"mkdir")){
+        if(mkdir(p,0700) && (lstat(p,&st) || !S_ISDIR(st.st_mode)))goto fail;
+        return JS_UNDEFINED;
+    }
+    int exists=!lstat(p,&st);
+    if(!strcmp(op,"exists"))return JS_NewBool(ctx,exists);
+    if(exists && !(S_ISDIR(st.st_mode)||S_ISREG(st.st_mode)))goto fail;
+    if(!strcmp(op,"writeFile")){
+        size_t n;
+        uint8_t *data=JS_GetArrayBuffer(ctx,&n,arg);
+        if(!data)return JS_EXCEPTION;
+        if(n>LIMIT)goto fail;
+        int fd=open(p,O_CREAT|O_WRONLY|O_TRUNC|O_NOFOLLOW,0600);
+        if(fd<0)goto fail;
+        size_t offset=0;
+        while(offset<n){
+            int count=write(fd,data+offset,n-offset);
+            if(count<=0)break;
+            offset+=count;
+        }
+        close(fd);
+        if(offset!=n)goto fail;
+        return JS_UNDEFINED;
+    }
+    if(!exists)goto fail;
+    if(!strcmp(op,"stat") || !strcmp(op,"lstat")){
+        JSValue obj=JS_NewObject(ctx);
+        JS_SetPropertyStr(ctx,obj,"size",JS_NewInt64(ctx,st.st_size));
+        JS_SetPropertyStr(ctx,obj,"mode",JS_NewInt32(ctx,st.st_mode));
+        JS_SetPropertyStr(ctx,obj,"mtimeMs",JS_NewInt64(ctx,(int64_t)st.st_mtime*1000));
+        JS_SetPropertyStr(ctx,obj,"atimeMs",JS_NewInt64(ctx,(int64_t)st.st_atime*1000));
+        return obj;
+    }
+    if(!strcmp(op,"readFile") && S_ISREG(st.st_mode)){
+        if(st.st_size<0 || st.st_size>LIMIT)goto fail;
+        int fd=open(p,O_RDONLY|O_NOFOLLOW);
+        if(fd<0)goto fail;
+        uint8_t *buf=js_malloc(ctx,st.st_size+1);
+        if(!buf){close(fd);return JS_EXCEPTION;}
+        int offset=0;
+        while(offset<st.st_size){
+            int count=read(fd,buf+offset,st.st_size-offset);
+            if(count<=0)break;
+            offset+=count;
+        }
+        close(fd);
+        JSValue result=offset==st.st_size?JS_NewArrayBufferCopy(ctx,buf,offset)
+                    :JS_ThrowInternalError(ctx,"Short read");
+        js_free(ctx,buf);
+        return result;
+    }
+    if(!strcmp(op,"readdir") && S_ISDIR(st.st_mode)){
+        DIR *dir=opendir(p);
+        if(!dir)goto fail;
+        JSValue array=JS_NewArray(ctx);
+        struct dirent *e;
+        int i=0;
+        while((e=readdir(dir))!=NULL){
+            if(strcmp(e->d_name,".") && strcmp(e->d_name,".."))
+                JS_SetPropertyUint32(ctx,array,i++,JS_NewString(ctx,e->d_name));
+        }
+        closedir(dir);
+        return array;
+    }
+    if(!strcmp(op,"rename")){
+        size_t len=0;
+        const char *to=JS_ToCStringLen(ctx,&len,arg);
+        if(!to)return JS_EXCEPTION;
+        int ok=safe_path(to,len) && lstat(to,&st) && !rename(p,to);
+        JS_FreeCString(ctx,to);
+        if(!ok)goto fail;
+        return JS_UNDEFINED;
+    }
+    if(!strcmp(op,"unlink") && S_ISREG(st.st_mode) && !unlink(p))return JS_UNDEFINED;
+    if(!strcmp(op,"rmdir") && S_ISDIR(st.st_mode) && !rmdir(p))return JS_UNDEFINED;
+fail:
+    return JS_ThrowInternalError(ctx,"%s failed: %s",op,p);
+}
+
+static JSValue standard(JSContext *ctx,JSValueConst self,int argc,JSValueConst *args){
+    if(argc<1)return JS_ThrowTypeError(ctx,"Missing operation");
+    const char *op=JS_ToCString(ctx,args[0]);
+    if(!op)return JS_EXCEPTION;
+    JSValue result;
+    if(!strcmp(op,"home")){
+        const char *home=getenv("HOME");
+        result=JS_NewString(ctx,home?home:"");
+    }else if(!strcmp(op,"uuid")){
+        // EwokOS getentropy provides session identifiers, not secret keys.
+        unsigned char bytes[16];
+        if(getentropy(bytes,sizeof(bytes)))result=JS_ThrowInternalError(ctx,"No entropy");
+        else{
+            bytes[6]=(bytes[6]&15)|64;
+            bytes[8]=(bytes[8]&63)|128;
+            char out[37],*dst=out;
+            for(int i=0;i<16;i++){
+                if(i==4||i==6||i==8||i==10)*dst++='-';
+                *dst++="0123456789abcdef"[bytes[i]>>4];
+                *dst++="0123456789abcdef"[bytes[i]&15];
+            }
+            result=JS_NewStringLen(ctx,out,36);
+        }
+    }else if(argc<2)result=JS_ThrowTypeError(ctx,"Missing argument");
+    else if(!strcmp(op,"sha256")||!strcmp(op,"gzip")||!strcmp(op,"gunzip"))
+        result=transform(ctx,op,args[1]);
+    else{
+        size_t n=0;
+        const char *name=JS_ToCStringLen(ctx,&n,args[1]);
+        if(!name)result=JS_EXCEPTION;
+        else{
+            result=safe_path(name,n)?file_op(ctx,op,name,argc>2?args[2]:JS_UNDEFINED)
+                  :JS_ThrowTypeError(ctx,"Invalid %s target",op);
+            JS_FreeCString(ctx,name);
+        }
+    }
+    JS_FreeCString(ctx,op);
+    return result;
+}
+
+void register_standard(JSContext *ctx,JSValueConst global){
+    JS_SetPropertyStr(ctx,global,"nativeStandard",JS_NewCFunction(ctx,standard,"nativeStandard",1));
+}

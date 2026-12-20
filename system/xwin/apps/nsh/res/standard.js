@@ -8,7 +8,7 @@ globalThis.installStandard = modules => {
   }
   const process=modules.process;
   Object.assign(process,{
-    platform:"ewokos",arch:"arm64",dataDir:"/tmp",
+    platform:"ewokos",arch:"arm64",dataDir:"/tmp/nsh",
     nextTick:(fn,...args)=>Promise.resolve().then(()=>fn(...args)),
     exit(){throw error("ERR_ACCESS_DENIED","Gallery cannot exit the host")},
     run:async(...args)=>host("run",...args),spawn:(...args)=>host("spawn",...args)
@@ -78,8 +78,28 @@ globalThis.installStandard = modules => {
   };
   const zlib={gzipSync:data=>new Buffer(host("gzip",Buffer.from(data).buffer)),
     gunzipSync:data=>new Buffer(host("gunzip",Buffer.from(data).buffer))};
-  const fs={};
-  for(const method of ["mkdir","rmdir","readFile","writeFile","unlink","rename","readdir","stat","lstat","readlink","exists"])
+  const stat=async(name,method="stat")=>{
+    const meta=host(method,name);
+    // EwokOS stat has no birth time. Report the Unix epoch as unknown.
+    return {...meta,isFile:()=>(meta.mode&0xf000)===0x8000,
+      isDirectory:()=>(meta.mode&0xf000)===0x4000,isSymbolicLink:()=>false,
+      mtime:new Date(meta.mtimeMs),atime:new Date(meta.atimeMs),birthtime:new Date(0),birthtimeMs:0};
+  };
+  const fs={
+    stat,lstat:name=>stat(name,"lstat"),
+    async readlink(name){await stat(name);throw error("EINVAL","No symbolic link");},
+    async readFile(name,encoding){
+      const data=new Buffer(host("readFile",name));
+      return encoding?data.toString(encoding):data;
+    },
+    async writeFile(name,data){host("writeFile",name,Buffer.from(data).buffer);},
+    async readdir(name,options){
+      const names=host("readdir",name);
+      if(!options?.withFileTypes)return names;
+      return Promise.all(names.map(async entry=>({name:entry,...await stat(path.join(name,entry))})));
+    }
+  };
+  for(const method of ["mkdir","rmdir","unlink","rename","exists"])
     fs[method]=async(...args)=>host(method,...args);
   const net={connect:async options=>host("connect",options)};
   const websocket={connect:async uri=>host("websocket",uri)};

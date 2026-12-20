@@ -6,6 +6,7 @@
 #include "nsh.h"
 #include "rust/layout.h"
 
+void register_standard(JSContext *,JSValueConst);
 static JSRuntime *rt;
 static JSContext *ctx;
 static int failed;
@@ -239,6 +240,7 @@ int nsh_open(const char *path) {
     ctx = JS_NewContext(rt);
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
+    register_standard(ctx,global);
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
     if (demo) JS_SetPropertyStr(ctx,global,"galleryDemo",JS_NewString(ctx,demo));
     const char *section=getenv("NSH_GALLERY_SECTION");
