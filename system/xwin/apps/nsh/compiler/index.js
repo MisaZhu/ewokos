@@ -5,7 +5,7 @@ import {parse} from 'sucrase/dist/parser/index.js';
 // until their branch is selected. Use the parser's paired context IDs
 // instead of scanning nested JS expressions or template literals.
 function lazyBranches(code) {
-  if (!code.includes("__nshJSX(If,") && !code.includes("ref:")) return code;
+  if (!code.includes("__nshJSX(If,") && !code.includes("ref:") && !code.includes("DataTable") && !code.includes("import.meta")) return code;
   const {tokens}=parse(code,false,false,false);
   const insert=[];
   const text=t=>t && code.slice(t.start,t.end);
@@ -13,6 +13,9 @@ function lazyBranches(code) {
   for(const t of tokens) if(t.contextId!=null) ends.set(t.contextId,t);
   const locals=new Set(), jsxProps=new Set();
   for(let i=0;i<tokens.length;i++) {
+    if(text(tokens[i])==="import" && text(tokens[i+1])==="." && text(tokens[i+2])==="meta"){
+      insert.push([tokens[i].start,"__nshMeta",tokens[i+2].end]);
+    }
     // NSH shorthand ref={local} assigns the mounted handle to a local let.
     if(text(tokens[i])==="let") locals.add(text(tokens[i+1]));
     if(text(tokens[i])==="__nshJSX"){
@@ -24,12 +27,18 @@ function lazyBranches(code) {
       && [",","}"].includes(text(tokens[i+3]))){
       insert.push([tokens[i+2].start,"__refHandle=>"],[tokens[i+2].end,"=__refHandle"]);
     }
-    if(text(tokens[i])!=="__nshJSX" || text(tokens[i+2])!=="If") continue;
-    const end=ends.get(tokens[i+1].contextId),props=tokens[i+4];
+    if(text(tokens[i])!=="__nshJSX")continue;
+    let tag=i+2;
+    while(text(tokens[tag+1])===".")tag+=2;
+    const conditional=text(tokens[tag])==="If";
+    if(!conditional && text(tokens[tag])!=="DataTable")continue;
+    const end=ends.get(tokens[i+1].contextId),props=tokens[tag+2];
     if(!end || text(props)!=="{") continue;
     const close=ends.get(props.contextId);
-    for(let k=i+5;tokens[k].start<close.start;k++) {
-      if(tokens[k].contextId===props.contextId && text(tokens[k])==="else" && text(tokens[k+1])===":"){
+    // A visible-range callback may supply new data during layout.
+    const deferred=conditional?["else"]:["data","dataStart"];
+    for(let k=tag+3;tokens[k].start<close.start;k++) {
+      if(tokens[k].contextId===props.contextId && deferred.includes(text(tokens[k])) && text(tokens[k+1])===":"){
         insert.push([tokens[k].start,"get "],[tokens[k].end,"() {return "]);
         // Omit the colon by replacing it with whitespace.
         insert.push([tokens[k+1].start,"",tokens[k+1].end]);
@@ -45,7 +54,8 @@ function lazyBranches(code) {
         insert.push([tokens[n].start,"}"]);
       }
     }
-    let k=i+5;
+    if(!conditional)continue;
+    let k=tag+3;
     while(tokens[k].start<close.end)k++;
     if(text(tokens[k])===",") {
       insert.push([tokens[k].end,"()=>["],[end.start,"]"]);
