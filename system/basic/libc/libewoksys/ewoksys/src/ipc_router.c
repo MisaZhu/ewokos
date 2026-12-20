@@ -288,9 +288,11 @@ int ipc_memory_query(const void* ptr, size_t size, ipc_buffer_t* info) {
     return rc;
 }
 
-/* FD-indexed hint, always revalidated by the kernel against the target
- * address space. No locks held during submission, waits or driver calls. */
-int ipc_router_service(int pid, int fd, ipc_service_t* out) {
+/* A cached connection is only a hint. Packet admission checks its
+ * non-recycled ID, endpoint and current authority before delivery. Only
+ * reads may defer revalidation: a write would copy private input into a
+ * peer-visible mapping before the kernel could reject the submission. */
+static int lookup_service(int pid, int fd, ipc_service_t* out, uint32_t read_size) {
     if(ipc_router_get_mode() == IPC_MODE_LEGACY) return IPC_MSG_CLOSED;
     unsigned idx = (unsigned)fd % CACHE_SIZE;
     if(!out || pid < 0)
@@ -307,12 +309,27 @@ int ipc_router_service(int pid, int fd, ipc_service_t* out) {
         cache[idx].pid = pid;
     }
     ipc_conn_t old = s->conn;
+    if(read_size && old && (s->features & IPC_SERVICE_REGION)) {
+        for(unsigned i = 0; i < REGION_SLOTS; i++) {
+            const region_slot_t* slot = &regions[i];
+            if(!slot->retired && !slot->busy && slot->conn == old &&
+                    slot->rights == IPC_BUFFER_RW && slot->buffer.size == read_size) {
+                *out = *s;
+                pthread_mutex_unlock(&lock);
+                return 0;
+            }
+        }
+    }
     int rc = ipc_resolve(pid, s);
     if(old && (rc || old != s->conn)) invalidate_regions(old);
     if(!rc)
         *out = *s;
     pthread_mutex_unlock(&lock);
     return rc;
+}
+
+int ipc_router_service(int pid, int fd, ipc_service_t* out) {
+    return lookup_service(pid, fd, out, 0);
 }
 
 int ipc_router_threshold(uint32_t bytes) {
@@ -383,7 +400,9 @@ int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
     if(!data || !q->size || q->dma || q->size > IPC_BUFFER_MAX_SIZE)
         return 0;
     int policy = ipc_router_get_mode();
-    if(policy == IPC_MODE_LEGACY || ipc_router_service(pid, fd, &service))
+    uint32_t read_size = policy != IPC_MODE_PACKET && q->operation == IPC_IO_READ &&
+        q->size > IPC_IO_INLINE_MAX && q->size <= REGION_LIMIT ? q->size : 0;
+    if(policy == IPC_MODE_LEGACY || lookup_service(pid, fd, &service, read_size))
         return 0;
     q->features = service.features;
     q->generation = service.conn;

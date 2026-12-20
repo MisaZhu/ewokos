@@ -298,6 +298,26 @@ static int modes(void) {
     ipc_router_region_stats(&b);
     CHECK(b.registrations == a.registrations+2 && b.hits == a.hits+1);
     CHECK(b.submissions == a.submissions+3 && b.failures == a.failures);
+    /* Break a warm connection behind the router. The stale hint cannot
+     * deliver. This read may fall back and the next must register anew. */
+    ipc_service_t first, next;
+    CHECK(!vfs_get_by_fd(fd, &info));
+    CHECK(!ipc_router_service(info.mount_pid, fd, &first));
+    CHECK(!ipc_disconnect(first.conn));
+    for(int i = 0; i < 2; i++) {
+        memset(bytes+SIZE, 0, SIZE);
+        CHECK(lseek(fd, 0, SEEK_SET) == 0);
+        CHECK(read(fd, bytes+SIZE, SIZE) == SIZE && !memcmp(bytes, bytes+SIZE, SIZE));
+    }
+    CHECK(!ipc_router_service(info.mount_pid, fd, &next) && next.conn != first.conn);
+    ipc_router_region_stats(&a);
+    CHECK(a.registrations == b.registrations+1 && a.submissions > b.submissions);
+    /* A short reply must not copy bytes beyond the reported length. */
+    CHECK(info.stat.size > 7 && lseek(fd, info.stat.size-7, SEEK_SET) == info.stat.size-7);
+    memset(bytes+SIZE, 0x5a, SIZE);
+    CHECK(read(fd, bytes+SIZE, SIZE) == 7);
+    for(unsigned i=7; i<SIZE; i++) CHECK(bytes[SIZE+i] == 0x5a);
+    CHECK(read(fd, bytes+SIZE, SIZE) == 0);
     ipc_router_trim_regions();
     CHECK(!close(fd));
     printf("routecheck: region reuse and trim PASS\n");
