@@ -26,6 +26,36 @@ class Dock: public XWin {
 		string name, command;
 		graph_t *icon = NULL, *large = NULL;
 		int center;
+		graph_t* frames[11] = {};
+		int step = 0;
+		float from = 0, target = 0;
+		uint64_t start = 0;
+
+		// Slight overshoot on entry. Reversing starts from the current
+		// presentation size, including when crossing adjacent tiles.
+		void aim(float next, uint64_t now) {
+			if(target==next) return;
+			from=step;
+			target=next;
+			start=now;
+		}
+		bool tick(uint64_t now) {
+			if(!start) return false;
+			float t=(now-start)/240.f;
+			if(t>=1) {t=1; start=0;}
+			float u=1-t;
+			float eased=1-u*u*((target>from ? 2.7f : 1.f)*u-(target>from ? 1.7f : 0.f));
+			int before=step;
+			step=(int)(from+(target-from)*eased+.5f);
+			return step!=before;
+		}
+		graph_t* image() {
+			if(step<=0 || !large) return icon;
+			if(step>=10) return large;
+			if(!frames[step])
+				frames[step]=graph_scalef_smooth(large, .87f+.013f*step);
+			return frames[step]?frames[step]:icon;
+		}
 	};
 	Tile tiles[ITEM_MAX];
 	int count = 0, pitch, selected = -1;
@@ -77,6 +107,10 @@ class Dock: public XWin {
 		if(i==selected && pressed==down) return;
 		pressed=down;
 		selected=i;
+		for(int j=0;j<count;j++) {
+			int distance=abs(i-j);
+			tiles[j].aim(i<0 || down ? 0 : distance==0 ? 10 : distance==1 ? 4 : 0,lastMove);
+		}
 		if(i<0 || down) {
 			hint.setVisible(false);
 		} else {
@@ -104,11 +138,10 @@ class Dock: public XWin {
 		surface(g);
 		for(int i=0;i<count;i++) {
 			Tile& t=tiles[i];
-			bool hover=(i==selected && !pressed);
-			graph_t* image=hover && t.large?t.large:t.icon;
+			graph_t* image=t.image();
 			if(!image) continue;
 			int y=(height-image->h)/2+pitch/32;
-			if(hover) y-=pitch/12;
+			y-=pitch*t.step/110;
 			graph_blt_alpha(image,0,0,image->w,image->h,g,t.center-image->w/2,y,
 				image->w,image->h,(i==selected && pressed)?165:255);
 		}
@@ -119,12 +152,18 @@ class Dock: public XWin {
 		auto* dock=static_cast<Dock*>(data);
 		if(dock->selected>=0 && kernel_tic_ms(0)-dock->lastMove>1800)
 			dock->select(-1,false);
+		uint64_t now=kernel_tic_ms(0);
+		bool changed=false;
+		for(int i=0;i<dock->count;i++)
+			changed |= dock->tiles[i].tick(now);
+		if(changed) dock->repaint();
 		usleep(16000);
 	}
 
 public:
 	~Dock() {
 		for(int i=0;i<count;i++) {
+			for(auto* frame:tiles[i].frames) if(frame) graph_free(frame);
 			if(tiles[i].icon) graph_free(tiles[i].icon);
 			if(tiles[i].large) graph_free(tiles[i].large);
 		}
