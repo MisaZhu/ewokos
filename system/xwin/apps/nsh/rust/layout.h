@@ -3,11 +3,12 @@
 /* All dimensions are pixels. row = 0 means column, 1 means row.
  * align/justify: 0 default, 1 start, 2 center, 3 end.
  * justify also supports 4 space-between, 5 space-around, 6 space-evenly.
- * Edges are padding. Width/height <= 0 mean auto. Provide intrinsic text
+ * Edges are padding. Negative dimensions are percentages, zero means auto. Provide intrinsic text
  * dimensions for a label, zero for containers. */
 typedef struct {
     int row, align, justify;
     float flex, gap, left, right, top, bottom, width, height, text_width, text_height;
+    float ml,mr,mt,mb,minw,minh,maxw,maxh,absolute,x1,x2,y1,y2,scroll,wrap;
 } layout_style_t;
 
 /* Single UI thread. Add parents before children, with -1 for the root.

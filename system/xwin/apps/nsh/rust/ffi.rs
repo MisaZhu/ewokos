@@ -20,6 +20,21 @@ struct LayoutStyle {
     height: f32,
     text_width: f32,
     text_height: f32,
+    ml: f32,
+    mr: f32,
+    mt: f32,
+    mb: f32,
+    minw: f32,
+    minh: f32,
+    maxw: f32,
+    maxh: f32,
+    absolute: f32,
+    x1: f32,
+    x2: f32,
+    y1: f32,
+    y2: f32,
+    scroll: f32,
+    wrap: f32,
 }
 
 impl LayoutStyle {
@@ -27,13 +42,61 @@ impl LayoutStyle {
         let dim = |v: f32| {
             if root {
                 percent(1.0)
+            } else if v < 0.0 {
+                percent(-v / 100.0)
             } else if v > 0.0 {
                 length(v)
             } else {
                 auto()
             }
         };
+        let limit = |v: f32| if v > 0. { length(v) } else { auto() };
+        let edge = |v: f32| if v == -32768. { auto() } else { length(v) };
+        let constrained = self.scroll != 0. || self.flex > 0.;
         Style {
+            position: if self.absolute != 0. {
+                Position::Absolute
+            } else {
+                Position::Relative
+            },
+            inset: if self.absolute != 0. {
+                Rect {
+                    left: edge(self.x1),
+                    right: edge(self.x2),
+                    top: edge(self.y1),
+                    bottom: edge(self.y2),
+                }
+            } else {
+                Rect::auto()
+            },
+            margin: Rect {
+                left: length(self.ml),
+                right: length(self.mr),
+                top: length(self.mt),
+                bottom: length(self.mb),
+            },
+            flex_wrap: if self.wrap != 0. {
+                FlexWrap::Wrap
+            } else {
+                FlexWrap::NoWrap
+            },
+            flex_shrink: if constrained { 1. } else { 0. },
+            min_size: Size {
+                width: if constrained {
+                    length(self.minw)
+                } else {
+                    limit(self.minw)
+                },
+                height: if constrained {
+                    length(self.minh)
+                } else {
+                    limit(self.minh)
+                },
+            },
+            max_size: Size {
+                width: limit(self.maxw),
+                height: limit(self.maxh),
+            },
             flex_direction: if self.row != 0 {
                 FlexDirection::Row
             } else {

@@ -1,4 +1,6 @@
+#include <stdlib.h>
 #include <stdio.h>
+#include <graph/graph_svg.h>
 #include <string.h>
 #include <ewoksys/ipc_router.h>
 #include <ewoksys/thread.h>
@@ -13,7 +15,25 @@
  * which can be replaced on every resize. Borrow it only during repaint. */
 static graph_t *canvas;
 static font_t *font;
-static bool smoke;
+static bool smoke, gallery, ready;
+static int followups;
+
+void nsh_clip(int x, int y, int w, int h) {
+    if (canvas) graph_set_clip(canvas,x,y,w,h);
+}
+
+/* Only accept the small generated path format, not arbitrary file URLs. */
+void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source) {
+    if (!canvas || w <= 0 || h <= 0 || w > 512 || h > 512 ||
+        strncmp(source,"<svg width=\"32\" height=\"32\" ",28) != 0)
+        return;
+    graph_t *g = svg_image_new_from_data((const uint8_t *)source, strlen(source));
+    if (g) {
+        graph_blt_fit_alpha(g,0,0,g->w,g->h,canvas,x,y,w,h,255);
+        graph_free(g);
+    }
+}
+
 static bool passed;
 static uint32_t frame_hash;
 
@@ -45,7 +65,14 @@ int nsh_width(int size, const char *text) {
 static void repaint(xwin_t *win, graph_t *g) {
     canvas = g;
     nsh_render(g->w, g->h);
+    graph_unset_clip(canvas);
     canvas = NULL;
+    if (!nsh_failed() && nsh_needs_render() && followups++ < 3)
+        xwin_repaint_req(win);
+    else if (gallery && !ready && !nsh_failed()) {
+        ready = true;
+        printf("NSH_GALLERY_READY %dx%d\n",g->w,g->h);
+    }
     if (nsh_failed()) x_terminate(win->x);
 
     if (smoke) {
@@ -57,12 +84,18 @@ static void repaint(xwin_t *win, graph_t *g) {
 
 static void input(xwin_t *win, xevent_t *ev) {
     int changed = 0;
+    followups = 0;
     /* xserverd synthesizes CLICK after UP and filters drags and canceled
      * touches. Handling UP too would activate every button twice. */
     if (ev->type == XEVT_MOUSE && ev->state == MOUSE_STATE_CLICK &&
             ev->value.mouse.button == MOUSE_BUTTON_LEFT) {
         gpos_t p = xwin_get_inside_pos(win, ev->value.mouse.x, ev->value.mouse.y);
         changed = nsh_press(p.x, p.y);
+    } else if (ev->type == XEVT_MOUSE && ev->state == MOUSE_STATE_MOVE &&
+               (ev->value.mouse.button == MOUSE_BUTTON_SCROLL_UP ||
+                ev->value.mouse.button == MOUSE_BUTTON_SCROLL_DOWN)) {
+        gpos_t p = xwin_get_inside_pos(win, ev->value.mouse.x, ev->value.mouse.y);
+        changed = nsh_scroll(p.x,p.y,ev->value.mouse.button == MOUSE_BUTTON_SCROLL_UP ? -72 : 72);
     } else if (ev->type == XEVT_IM) {
         int key = ev->value.im.value;
         changed = nsh_key(key == '\n' ? '\r' : key, ev->state == XIM_STATE_PRESS,
@@ -111,7 +144,7 @@ static void smoke_loop(void *data) {
     xwin_close(win);
 }
 
-int main(int argc, char **argv) {
+static int run_window(int argc, char **argv) {
     smoke = argc == 2 && strcmp(argv[1], "--smoke") == 0;
     int status = 1;
     x_t x;
@@ -122,7 +155,13 @@ int main(int argc, char **argv) {
         fprintf(stderr, "nsh: cannot load system font\n");
         goto done;
     }
-    if (nsh_open(argc > 1 && !smoke ? argv[1] : "/apps/nsh/res/App.tsx"))
+    gallery = argc > 1 && strcmp(argv[1], "--gallery") == 0;
+    const char *source = argc > 1 && !smoke ? argv[1] : "/apps/nsh/res/App.tsx";
+    if (gallery) {
+        source = "/apps/nsh/res/gallery/App.tsx";
+        nsh_set_demo(argc > 2 ? argv[2] : NULL);
+    }
+    if (nsh_open(source))
         goto done;
     grect_t desk;
     if (x_get_desktop_space(-1, &desk) != 0 || desk.w <= 0 || desk.h <= 0) {
@@ -142,13 +181,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "nsh: desktop too small\n");
         goto done;
     }
-    if (w > 480)
-        w = 480;
-    if (h > 640)
-        h = 640;
+    int maxw = gallery ? 1080 : 480, maxh = gallery ? 850 : 640;
+    if (w > maxw) w = maxw;
+    if (h > maxh) h = maxh;
     int left = desk.x + (desk.w - w) / 2;
     int y = desk.y + top + (desk.h - top - h) / 2;
-    xwin_t *win = xwin_open(&x, -1, left, y, w, h, "Native Shell", XWIN_STYLE_NORMAL);
+    xwin_t *win = xwin_open(&x, -1, left, y, w, h, gallery ? "Native Shell Gallery" : "Native Shell", XWIN_STYLE_NORMAL);
     if (!win) {
         fprintf(stderr, "nsh: cannot open xserverd window\n");
         goto done;
@@ -170,5 +208,37 @@ done:
         font_free(font);
     if (smoke)
         puts(status == 0 ? "NSH_SMOKE_OK" : "NSH_SMOKE_FAIL");
+    return status;
+}
+
+/* Large TSX modules can exceed EwokOS's default 32-page process stack
+ * while Sucrase walks their syntax trees. Keep the VM and all callbacks
+ * on one AAPCS64-aligned stack for their entire lifetime. Preserve the
+ * caller's SP in a callee-saved register and restore it before freeing. */
+extern int gallery_stack_call(int argc, char **argv, void *end,
+                              int (*entry)(int, char **));
+__asm__(".text\n"
+        ".p2align 2\n"
+        "gallery_stack_call:\n"
+        "stp x19, x30, [sp, #-16]!\n"
+        "mov x19, sp\n"
+        "mov sp, x2\n"
+        "blr x3\n"
+        "mov sp, x19\n"
+        "ldp x19, x30, [sp], #16\n"
+        "ret\n");
+
+int main(int argc, char **argv) {
+    if (argc < 2 || strcmp(argv[1], "--gallery"))
+        return run_window(argc, argv);
+    const size_t size = 4 * 1024 * 1024;
+    unsigned char *stack = malloc(size + 15);
+    if (!stack) {
+        fprintf(stderr, "nsh: cannot allocate Gallery stack\n");
+        return 1;
+    }
+    void *end = (void *)((uintptr_t)(stack + size + 15) & ~(uintptr_t)15);
+    int status = gallery_stack_call(argc, argv, end, run_window);
+    free(stack);
     return status;
 }
