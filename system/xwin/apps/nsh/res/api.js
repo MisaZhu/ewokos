@@ -238,7 +238,7 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
       onStartShouldSetResponder:callbacks.onStartShouldSetPanResponder,
     }})},
     List:"List",split,resource,lifecycle:()=>"active",fontScale:()=>1,verticalSizeClass:()=>viewport.height<600?"compact":"regular",
-    Scroll:"Scroll",Canvas:"Canvas",Image:"Image",Overlay:"Overlay",Path2D,
+    Button:"Button",Input:"Input",ScrollView:"Scroll",Scroll:"Scroll",Canvas:"Canvas",Image:"Image",Overlay:"Overlay",Path2D,
     Animated:{keyframes:(v,{keyframes:a})=>transition(v,{toValue:a[a.length-1]}),timing:transition,spring:transition,sequence:group,parallel:group,stagger:(_,items)=>group(items),loop:item=>group([item]),delay:()=>group([])},motions,createAnimatedValue,Easing,reduceMotion:()=>true,
     LayoutAnimation:{configureNext:()=>{},create:(duration,type)=>({duration,type}),Presets:{spring:{type:"spring"},linear:{type:"linear"},easeInEaseOut:{type:"easeInEaseOut"}}},createMotion,
     windowSize:()=>viewport,horizontalSizeClass:()=>viewport.width>=700?"regular":"compact",

@@ -241,7 +241,7 @@
   }
   function require(name, from) {
     if (Object.hasOwn(modules,name)) return modules[name];
-    if (name === "nsh") return {View, Text, signal, mount, Each};
+    if (name === "nsh") return {View, Text, signal, mount, Each, Button:"Button", Input:"Input", ScrollView:"Scroll", List:"List", Canvas:"Canvas"};
     if (name === "nsh/desktop") return {Window};
     if (name === "nsh/test") return tests;
     if (!name.startsWith("./") && !name.startsWith("../"))
@@ -435,14 +435,14 @@
       for(let col=0;col<columns;col++) {
         const i=r*columns+col;
         const item=i<count ? p.children(()=>items[i],()=>i) : null;
-        cells.push(h(View,{style:columns>1?{flex:1}:undefined,__item:i<count?i:undefined},item));
+        cells.push(h(View,{style:columns>1?{flex:1}:p.itemStyle,__item:i<count?i:undefined},item));
       }
       children.push(columns===1 ? cells[0] : h(View,{style:{flexDirection:"row",gap}},cells));
     }
     if(rows>end) children.push(h(View,{style:{height:(rows-end)*extent}}));
     if(!count) children.push(p.empty);
     if(p.footer) children.push(p.footer);
-    if(embedded)return h(View,{style:p.contentStyle},children);
+    if(embedded)return h(View,{style:p.contentStyle,__list:true},children);
     return h("Scroll",{...p,__extent:extent,__cols:columns},
       h(View,{style:p.contentStyle},children));
   }
@@ -573,7 +573,10 @@
       }
     }
     if(type==="List") return visit(listView(props),parent,available);
-    if (type===Window) return visit(props.children,parent,available);
+    if (type===Window) {
+      if(parent===-1 && props.renderer==="nsh-xwin") nodes.xwin=true;
+      return visit(props.children,parent,available);
+    }
     const s=styleOf(props);
     if (s.display==="none" || (type==="Overlay" && props.visible===false)) return;
     if (type==="Overlay") Object.assign(s,{position:"absolute",top:0,bottom:0,left:0,right:0});
@@ -607,11 +610,11 @@
     if((input || props.focusable) && typeof props.ref==="function") props.ref({
       focus:()=>focusInput(n),blur:()=>{if(inputId===id)focusInput(null)}
     });
-    const children=props.children;
+    const children=type==="Button"?props.children??props.label:props.children;
     const row=s.flexDirection==="row" && Array.isArray(children);
     const columns=row?children.filter(c=>c?.props?.style?.flex===1).length:0;
     const descend=()=>visit(children,id,columns>1?(width-(columns-1)*(s.gap||0))/columns:width);
-    if(type===View || type==="Scroll" || type==="Overlay") props.__scope?props.__scope(descend):descend();
+    if(type===View || type==="Button" || type==="Scroll" || type==="Overlay") props.__scope?props.__scope(descend):descend();
     if(parent===-1)for(const popup of globalThis.popups)visit(popup,id,width);
     if(parent===-1 && globalThis.baseAlert) visit(baseAlert(),id,width);
   }
@@ -620,6 +623,29 @@
   }
   const inside=([a,b,w,h],x,y)=>x>=a&&y>=b&&x<a+w&&y<b+h;
   const bounds=([x,y,w,h])=>({origin:{x,y},size:{width:w,height:h},x,y,width:w,height:h});
+  function paintSurface(n) {
+    const [x,y,width,height]=n.box;
+    if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
+    if(n.type==="WebSurface") n.props.paint(x,y,width,height);
+    if(n.type==="Video" && globalThis.nativeVideo && !nativeVideo(n.props.frame,x,y,width,height,n.props.volume))
+      n.props.onError?.();
+    if(n.type==="Plot") globalThis.paintPlot?.(n,color,measure);
+    if(n.props.__terminal)n.props.__terminal.paint(n,inputId===n.id);
+  }
+  // Layout ids match the native widget slots, including clipped descendants.
+  // Plain controls carry paint data only. Custom drawing runs synchronously
+  // inside the native widget's repaint callback in client coordinates.
+  function submitWidget(n,paint) {
+    const p=n.props,input=n.type==="Input";
+    const press=p.onPress||p.desktop?.windowControl;
+    const scroll=n.max>0||p.onWheel||p.__terminal||n.type==="WebSurface";
+    const flags=(press?1:0)|(input?2:0)|(scroll?4:0)|
+      (p.dragValue!=null||p.onDrop?8:0)|(inputId===n.id?16:0);
+    const type=input?"EditLine":n.type===Text?"Label":p.__list||p.__extent?"List":
+      n.type==="Scroll"?"Scroll":n.type==="Button"?"Button":
+      n.type===View||n.type==="Overlay"?(press?"Button":"View"):"Canvas";
+    nativeXwinNode(n.id,n.parent,type,...n.box,...n.visible,flags,input?n.value:n.label,paint);
+  }
   function makeRenderer(start) {
     return (w,h)=>{
       viewHeight=h;
@@ -631,6 +657,7 @@
       globalThis.popups=[];
       globalThis.popupWidth=w;
       globalThis.popupHeight=h;
+      if(modules["nsh/desktop"]?.currentWindow?.()?.options?.renderer==="nsh-xwin") nodes.xwin=true;
       visit(root,-1,w);
       // Inserting a list row before a focused input changes its layout id.
       // Restore focus only when a single field matches the prior identity.
@@ -669,6 +696,7 @@
         if(p?.type==="Scroll") p.max=Math.max(p.max||0,y+height-p.raw[1]-p.raw[3]);
         n.props.onLayout?.({bounds:bounds([x-(p?.raw[0]||0),y-(p?.raw[1]||0),width,height])});
       }
+      if(nodes.xwin)nativeXwinBegin(w,h);
       for(const n of nodes) {
         const p=nodes[n.parent];
         // Transform the whole subtree before clipping and hit testing.
@@ -701,45 +729,58 @@
           if(typeof n.props.ref==="function") n.props.ref(scrollRef(n));
           if(n.props.onViewableItemsChange) n.viewable=[];
         }
-        if(!n.visible[2]||!n.visible[3]) continue;
+        if(!n.visible[2]||!n.visible[3]) {
+          if(nodes.xwin)submitWidget(n,null);
+          continue;
+        }
         const list=nodes[p?.parent];
         if(n.props.__item!=null && list?.viewable &&
             n.visible[3]>=height*(list.props.viewabilityConfig?.itemVisibleThreshold||0)) {
           list.viewable.push({index:n.props.__item,item:list.props.each[n.props.__item]});
         }
         globalThis.nativeClip?.(...clip);
+        const paint=nodes.xwin?{rects:[],lines:[]}:null;
+        const rect=paint?(...r)=>paint.rects.push(r):nativeRect;
+        const label=paint?(...line)=>paint.lines.push(line):nativeText;
         const bg=color(s.backgroundColor,0),border=color(s.borderColor,0),r=Math.min(256,s.borderRadius||0);
         const edge=border&&s.borderWidth||0;
         if(n.props.__shader?.kind==="Shader") n.props.__shader.pass(n.box,r);
-        if(edge) nativeRect(x,y,width,height,r,border);
-        if(bg||edge) nativeRect(x+edge,y+edge,width-2*edge,height-2*edge,Math.max(0,r-edge),bg||color(p?.s.backgroundColor,0xffffffff));
-        if(s.borderBottomWidth) nativeRect(x,y+height-s.borderBottomWidth,width,s.borderBottomWidth,0,color(s.borderBottomColor,border));
-        if(s.borderTopWidth) nativeRect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
-        if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
-        if(n.type==="WebSurface") n.props.paint(x,y,width,height);
-        if(n.type==="Video" && globalThis.nativeVideo && !nativeVideo(n.props.frame,x,y,width,height,n.props.volume))
-          n.props.onError?.();
-        if(n.type==="Plot") globalThis.paintPlot?.(n,color,measure);
+        if(edge) rect(x,y,width,height,r,border);
+        if(bg||edge) rect(x+edge,y+edge,width-2*edge,height-2*edge,Math.max(0,r-edge),bg||color(p?.s.backgroundColor,0xffffffff));
+        if(s.borderBottomWidth) rect(x,y+height-s.borderBottomWidth,width,s.borderBottomWidth,0,color(s.borderBottomColor,border));
+        if(s.borderTopWidth) rect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
+        if(n.type==="Canvas" && n.props.drawRects) {
+          // Unlike SVG icons, chart primitives use the full backing resolution.
+          n.props.drawRects((a,b,w,h,r,c)=>rect(x+a,y+b,w,h,r,c),width,height);
+        } else if(n.type==="Canvas" || n.type==="Image" || n.type==="WebSurface" ||
+                  n.type==="Video" || n.type==="Plot" || n.props.__terminal) {
+          if(paint)paint.custom=()=>paintSurface(n);
+          else paintSurface(n);
+        }
         const input=n.type==="Input";
         const ink=color(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
         let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2+n.args[8]);
-        if(n.props.__terminal) n.props.__terminal.paint(n,inputId===n.id);
-        else if(input&&inputId===n.id) nativeRect(x,y+height-2,width,2,0,0xff366af6);
+        if(input&&inputId===n.id&&!n.props.__terminal) rect(x,y+height-2,width,2,0,0xff366af6);
         if(n.lines.length) globalThis.nativeClip?.(...n.visible);
         for(const line of n.lines) {
           const center=s.textAlign==="center"?x+width/2:x+n.left+measure(n.size,line)/2;
-          nativeText(center,top,n.size,ink,line);
-          if(s.fontWeight==="bold"||s.fontWeight>=600) nativeText(center+1,top,n.size,ink,line);
+          label(center,top,n.size,ink,line);
+          if(s.fontWeight==="bold"||s.fontWeight>=600) label(center+1,top,n.size,ink,line);
           top+=n.lineHeight;
         }
+        if(paint)submitWidget(n,paint);
         const title=n.props.accessibilityLabel||n.label;
         if(labels && title) labels.push(Math.round(x+width/2)+","+Math.round(y+height/2)+"="+String(title).slice(0,38));
       }
+      let overlay=nodes.length;
       for(const n of nodes) if(n.max>0&&n.visible[2]&&n.visible[3]) {
         const [x,y,w,h]=n.box, len=Math.max(14,h*h/(h+n.max));
         globalThis.nativeClip?.(...n.visible);
-        nativeRect(x+w-4,y+n.offset*(h-len)/n.max,3,len,1,0xffaeb5c0);
+        const bar=[x+w-4,y+n.offset*(h-len)/n.max,3,len,1,0xffaeb5c0];
+        if(nodes.xwin)nativeXwinNode(overlay++,n.id,"View",...n.box,...n.visible,0,"",{rects:[bar],lines:[]});
+        else nativeRect(...bar);
       }
+      if(nodes.xwin)nativeXwinEnd();
       for(const n of nodes.slice().reverse()) {
         const shader=n.props.__shader;
         if(!shader || shader.kind==="Shader")continue;
@@ -761,9 +802,15 @@
       }
     };
   }
+  function targets(kind,x,y,value) {
+    if(!nodes.xwin)return nodes.slice().reverse();
+    const n=nodes[nativeXwinEvent(kind,x,y,value)];
+    return n?[n]:[];
+  }
   globalThis.scrollAt=(x,y,delta)=>{
-    for(const n of nodes.slice().reverse()) {
+    for(const n of targets("scroll",x,y,delta)) {
       if(!inside(n.visible,x,y))continue;
+      if(n.props.onWheel && n.props.onWheel(delta)!==false)return 1;
       if(n.type==="WebSurface" && n.props.wheel(delta)) return 1;
       if(n.props.__terminal?.scroll(delta))return 1;
       if(!(n.max>0))continue;
@@ -782,9 +829,10 @@
     drag=null;
   }
   globalThis.dragAt=(x,y,phase)=>{
+    const hit=nodes?.xwin?nodes[nativeXwinEvent("drag",x,y,phase)]:null;
     if(phase===0){
       cancelDrag();
-      const source=nodes?.findLast(n=>n.props.dragValue!=null&&inside(n.visible,x,y));
+      const source=nodes?.findLast(n=>(!nodes.xwin||hit===n)&&n.props.dragValue!=null&&inside(n.visible,x,y));
       if(source)drag={x,y,value:source.props.dragValue};
       return;
     }
@@ -795,7 +843,7 @@
     }
     drag.active=true;
     const value=drag.value;
-    const next=nodes.findLast(n=>n.props.onDrop&&inside(n.visible,x,y)&&
+    const next=nodes.findLast(n=>(!nodes.xwin||hit===n)&&n.props.onDrop&&inside(n.visible,x,y)&&
       (!n.props.canDrop||n.props.canDrop(value)));
     if(drag.over&&drag.over.id!==next?.id)drag.over.props.onDragLeave?.();
     drag.over=next;
@@ -818,7 +866,7 @@
   };
   globalThis.press=(x,y)=>{
     if(hovered?.tip)hovered(false,null,"press");
-    for(const n of nodes.slice().reverse()){
+    for(const n of targets("press",x,y,0)){
       if(!inside(n.visible,x,y)) continue;
       if(n.type==="Scroll"&&n.max>0)recentScroll=n.scroll;
       if(n.type==="Input"){focusInput(n);return;}
@@ -873,12 +921,17 @@
         else if(value===13 && !p.multiline) p.onSubmit?.({value:text});
         else if(!p.readOnly && !p.readonly && !p.disabled && !ctrl) {
           let next=text;
-          if(value===127||value===8) next=Array.from(text).slice(0,-1).join("");
+          const editable=value===127||value===8||(value>=32&&value<127)||(value>=0x4e00&&value<=0x9fff);
+          if(nodes.xwin && !p.multiline && editable) {
+            if(nativeXwinEvent("key",inputId,0,value===127?8:value)!==inputId)return false;
+            next=nativeXwinEdit(inputId);
+          }
+          else if(value===127||value===8) next=Array.from(text).slice(0,-1).join("");
           else if(value===13) next+="\n";
           else if((value>=32&&value<127)||(value>=0x4e00&&value<=0x9fff)) next+=char;
           if(p.maxLength>0) next=Array.from(next).slice(0,p.maxLength).join("");
           if(next!==text) {
-            if(p.value==null) {input.value=next;invalidate();}
+            if(p.value==null||nodes.xwin) {input.value=next;invalidate();}
             p.onChange?.(next);
           }
         }
