@@ -8762,6 +8762,77 @@ Repository `projects/kuda/cubin/ops.orin.cubin` now contains this repair's `a865
 evidence directory. Historical whole-suite differences are not claimed resolved. This repair is delivered separately
 from unrelated concurrent changes.
 
+<a id="orin-kudacc-hd64-sequential"></a>
+
+### 8.139 Orin Nano: Delivered HD64 sequential reduction (2026-12-20)
+
+Apply the existing five-term sequential reduction to `HD == 64`: load 15 shared scalars per group,
+then accumulate in the original order. This improves load overlap and loop overhead without changing
+floating-point accumulation order. The following are the final results against repaired baseline `a865df...`.
+
+| Model, four runs per side | Baseline tok/s | Sequential reduction tok/s | Change |
+|---|---:|---:|---:|
+| Llama | 96.164 | 96.681 | +0.537% |
+| Qwen | 29.685 | 29.689 | +0.014% |
+| Gemma | 21.520 | 21.518 | -0.012% |
+
+A separate GPU queue-profile cycle, two runs per side and 16160 HD64 calls per run, gives mean
+cumulative time 724.289→690.513 ms (-4.663%) and minimum time 15.360→13.312 µs. GPRs remain 96
+and text is 13248 B. Original nvcc uses 72 GPRs with different residency and launch geometry;
+static instruction counts alone do not measure the efficiency gap.
+
+All 9728 ordered-access mappings, 9/3/9 GPU checks and three-model six-turn dialogs pass, with no
+failures or skips. The sequential-reduction image is `f3566ac31f51d94906d36d6b7849e250`.
+The current delivered image also includes §8.140's Q4 optimization; the gains are independently
+validated and must not be added together.
+
+### 8.140 Orin Nano: Delivered Q4 optimization and final artifact (2026-12-20)
+
+**Delivered implementation.** The SINGLE path of `t4_packed<32,1>` prefetches two shared digits at a
+time and reuses the temporaries for the next pair. Factored BT addresses keep index live ranges
+separate from post-IMMA X/XS offsets. Integer-MMA and floating-point accumulation order are unchanged;
+no memory or synchronization operations are added. Q4 remains at 64 GPRs, 11584 text bytes and 724 slots.
+
+**Final performance data against `f3566ac...`.** Count, ctx2048, temperature 0, 1000 tokens,
+ignore-eos and pipeline1; every participating image receives a 32-token warmup. All slow samples
+remain. Throughput uses total decode milliseconds without profiling; GPU queue profiles are separate.
+
+| Validation set | Runs per side | Baseline tok/s | Delivered tok/s | Change |
+|---|---:|---:|---:|---:|
+| Llama, three-cycle aggregate | 20 | 96.567 | 96.755 | +0.194% |
+| Qwen, two-cycle aggregate | 10 | 29.479 | 29.496 | +0.059% |
+| Gemma, current application | 2 | 21.492 | 21.517 | +0.117% |
+
+Aggregates describe multiple power cycles, not a single-cycle benchmark. The current-production
+application independently gives Llama 96.606→96.760 tok/s (+0.160%). Qwen includes negative samples;
+Qwen/Gemma changes are small and do not establish stable improvements.
+
+| Q4 GPU queue metric, two runs per side | Baseline | Delivered | Original nvcc |
+|---|---:|---:|---:|
+| Calls per run | 24000 | 24000 | 24000 |
+| Mean cumulative time, ms | 1604.933 | 1584.960 | 1510.777 |
+| Minimum time, µs | 37.888 | 36.864 | 34.816 |
+
+Q4 cumulative time falls **1.245%**, saving 19.974 ms. The same-source nvcc IMMA loop uses 185 slots
+and 35 IMAD instructions, versus kudacc's 194 and 45: address arithmetic and dependency scheduling
+remain efficiency gaps, not a simple whole-kernel-size or GPR deficit. The original-nvcc two-run
+Llama reference is 99.068 tok/s; the delivered version has not caught nvcc.
+
+**Validation.** All 135168 BT-address mappings match. The experimental application's 46 and main
+application's 42 real-GPU checks pass with zero failures/skips, covering random quantized data,
+nonzero scale/min, subnormals, segment boundaries, tail rows, zero inputs and multiple block sizes,
+with original and same-source nvcc references. All 15 complete three-model generations match reference
+body SHA-256 hashes and loaded text/FNV fingerprints. Three-model six-turn, two-pass dialogs produce
+72 complete reply frames with matching hashes. Existing numerical-divergence declarations remain;
+this does not claim historical whole-operator parity.
+
+**Final artifact.** `projects/kuda/cubin/ops.orin.cubin` is **1643632 B, 88 kernels**, MD5
+`adc986f1a5cef82e8949ea295f206e31`. A strict current-source rebuild with a generated three-column
+NV/QC ledger reproduces it byte for byte and satisfies 15 semantic rules. Only `q4k_gemvr` changes
+against §8.139's image; the other 87 kernel texts are identical. Original `ops.cubin` / `ops.fatbin`
+are unchanged. The delivery contains the HD64 and Q4 source optimizations, their numerical tests and
+the rebuilt image, with no experimental NV-compiler or diagnostic code.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
