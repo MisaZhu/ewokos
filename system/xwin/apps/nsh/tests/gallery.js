@@ -13,12 +13,14 @@ Object.assign(globalThis,{
 });
 require(res+"/compiler.js");
 require(res+"/api.js");
+delete globalThis.setInterval;
 require(process.env.BASE_JS||res+"/base.js");
 require(process.env.RUNTIME_JS||res+"/runtime.js");
 loadApp(nativeModule("gallery/App.tsx"),"gallery/App.tsx");
 (async()=>{
   for(let i=0;i<4;i++){
     labels=[];
+    runTimers();
     render(1080,850);
     await new Promise(r=>setImmediate(r));
     console.log(i,next,labels.slice(-20));
