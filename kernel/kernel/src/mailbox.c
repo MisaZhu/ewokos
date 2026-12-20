@@ -663,7 +663,7 @@ static bool nonblocking_send(uint32_t op) {
 }
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)
-static bool deliver_remote_head(proc_t* p, endpoint_t* e, call_t* t);
+static bool deliver_queued_head(proc_t* p, endpoint_t* e, call_t* t);
 static void adapt_region_reader(proc_t* p, endpoint_t* e, uint32_t conn);
 #endif
 
@@ -795,7 +795,7 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
         else
             mailbox_region_pair(&e->region_hint, 0, 0, region_call);
     }
-    if(op == EWOK_MB_CALL && e->count == 1 && deliver_remote_head(p, e, t))
+    if(op == EWOK_MB_CALL && e->count == 1 && deliver_queued_head(p, e, t))
         return 0;
 #endif
     wake(e, true, 0);
@@ -1512,18 +1512,18 @@ static void adapt_region_reader(proc_t* p, endpoint_t* e, uint32_t conn) {
 }
 
 /* A queued CALL still allocates a ticket and returns before WAIT. Complete a
- * single remote, already parked RECEIVE from the FIFO head while holding the
- * writer lock. This avoids an IPI followed by a second trap to retry RECEIVE.
+ * single already parked RECEIVE from the FIFO head while holding the writer
+ * lock. This removes the retry trap without handing off the CPU: a local
+ * receiver enters the normal ready queue and the caller still issues WAIT.
  * Keep contested queues, legacy receive frames and non-scalar operations on
  * the ordinary wake path. No access to another address space is needed. */
-static bool deliver_remote_head(proc_t* p, endpoint_t* e, call_t* t) {
-    if(e->readers[p->info.core].head) return false;
+static bool deliver_queued_head(proc_t* p, endpoint_t* e, call_t* t) {
     waiter_t* w = sole_reader(e);
     if(!w) return false;
     proc_t* peer = w->task;
     proc_lock_enter();
     if(peer->space != e->owner || peer->mb_wait != w || peer->wake_pending ||
-            peer->info.core == p->info.core || !ready_for_call(p, peer)) {
+            !ready_for_call(p, peer)) {
         proc_lock_leave();
         return false;
     }
@@ -1537,7 +1537,10 @@ static bool deliver_remote_head(proc_t* p, endpoint_t* e, call_t* t) {
     peer->ctx.gpr[4] = env->msg.opcode;
     for(unsigned i=0; i<4; i++) peer->ctx.gpr[i+5] = env->msg.args[i];
     pop(e);
-    proc_mailbox_remote(peer, IPC_TRACE_REQUEST_WAKE);
+    if(peer->info.core == p->info.core)
+        proc_wakeup(peer);
+    else
+        proc_mailbox_remote(peer, IPC_TRACE_REQUEST_WAKE);
     proc_lock_leave();
     mailbox_event(PX_ENDPOINT, e->id, PX_READ, NULL);
     return true;
