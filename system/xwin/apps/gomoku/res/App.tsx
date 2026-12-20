@@ -8,7 +8,7 @@ const empty = () => Array(225).fill(0);
 let titled = false;
 function App() {
   if (!titled) {
-    currentWindow?.()?.set({title:"五子棋"});
+    currentWindow?.()?.set({title:"Gomoku"});
     titled = true;
   }
   const moves = signal<number[]>([]), human = signal(1), level = signal(1);
