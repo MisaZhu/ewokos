@@ -62,9 +62,9 @@ function App() {
     const n = history.length;
     moves.set(history.slice(0,n-((n-1)%2+1===human()?1:2)));
   }
-  const status = pending() ? "重开本局？" :
-    line.length ? (board[last]===human() ? "你赢了！" : "电脑获胜") :
-    over ? "平局" : thinking ? "电脑思考中" : hint()>=0 ? "绿圈为推荐点" : "轮到你落子";
+  const status = pending() ? "Restart game?" :
+    line.length ? (board[last]===human() ? "You win!" : "AI wins") :
+    over ? "Draw" : thinking ? "AI thinking" : hint()>=0 ? "Hint shown" : "Your turn";
 
   const {width,height} = windowSize();
   const wide = width>height*1.1;
@@ -81,7 +81,7 @@ function App() {
     bg:string,color:string,enabled=true) {
     return <Button class="rounded-lg items-center justify-center" accessibilityLabel={name}
       onPress={enabled?fn:undefined} style={{...box(x,y,w,h),backgroundColor:enabled?bg:"#e7e8df"}}>
-      <Text class="text-center font-bold" style={{fontSize:px(15),color:enabled?color:"#98a299"}}>{name}</Text>
+      <Text class="text-center font-bold" style={{fontSize:px(w<75?13:15),color:enabled?color:"#98a299"}}>{name}</Text>
     </Button>;
   }
   function options(names:string[],value:number,select:(v:number)=>void,x:number,y:number,w:number) {
@@ -98,7 +98,7 @@ function App() {
   return <View class="flex-1 items-center justify-center" style={{backgroundColor:ivory}}>
     <View style={{width:px(wide?830:448),height:px(wide?570:624)}}>
       <View style={{...box(0,wide?4:64,size,size),backgroundColor:"#d2bf9e",borderRadius:px(15)}}/>
-      <Canvas accessibilityLabel="棋盘" style={box(0,wide?0:60,size,size)} onPress={play}
+      <Canvas accessibilityLabel="Board" style={box(0,wide?0:60,size,size)} onPress={play}
         drawRects={boardPaint(board,last,hint(),line)}/>
       <View style={box(wide?580:0,0,panel,wide?570:624)}>
         <Canvas class="rounded-lg" style={{...box(0,wide?12:6,42,42),backgroundColor:ink}}
@@ -106,35 +106,34 @@ function App() {
             stone(rect,w*.61,w*.39,w*.26,2);
             stone(rect,w*.38,w*.63,w*.27,1);
           }}/>
-        {text("五子棋",53,wide?16:10,100,23,ink,true)}
-        {wide && text("GOMOKU",153,23,95,14,muted,true,true)}
+        {text("Gomoku",53,wide?16:10,wide?180:100,wide?24:21,ink,true)}
         <View class="rounded-lg" style={{...box(wide?0:156,wide?80:5,wide?250:292,wide?112:44),
           backgroundColor:over?"#994324":ink}}>
           <Canvas style={box(wide?17:11,wide?19:9,26,26)} drawRects={(rect:any,w:number)=>
             stone(rect,w/2,w/2,w*.45,over?board[last]:1+count%2)}/>
-          {text(status,wide?54:46,wide?18:10,145,wide?19:16,ivory,true)}
+          {text(status,wide?54:46,wide?18:10,wide?187:145,wide?19:16,ivory,true)}
           {wide && <View style={{...box(18,59,214,1),backgroundColor:"#66847b"}}/>}
-          {wide && text(human()===1?"你执黑先行":"你执白后行",18,73,125,14,"#d9e5d9")}
-          {text("第 "+count+" 手",wide?150:193,wide?73:11,90,14,"#ffe2a6",false,true)}
+          {wide && text(human()===1?"You play black":"You play white",18,73,125,14,"#d9e5d9")}
+          {text("Move "+count,wide?150:193,wide?73:11,90,14,"#ffe2a6",false,true)}
         </View>
-        {wide && text("电脑难度",0,216,120,15,muted,true)}
-        {options(["低","中","高"],level(),v=>{level.set(v);hint.set(-1);},0,wide?248:523,wide?250:half)}
-        {wide && text("我的棋色",0,316,120,15,muted,true)}
-        {options(["执黑先手","执白后手"],side-1,v=>{
+        {wide && text("AI difficulty",0,216,120,15,muted,true)}
+        {options(["Easy","Medium","Hard"],level(),v=>{level.set(v);hint.set(-1);},0,wide?248:523,wide?250:half)}
+        {wide && text("Play as",0,316,120,15,muted,true)}
+        {options(["Black","White"],side-1,v=>{
           if (human()===v+1) pending.set(0);
           else request(v+1);
         },wide?0:half+12,wide?348:523,wide?250:half)}
         {pending() ? <>
-          {button("取消",()=>pending.set(0),0,controlsY,half,44,"#dceae1",ink)}
-          {button("确认重开",()=>restart(side),half+12,controlsY,half,44,"#a24b2a",ivory)}
+          {button("Cancel",()=>pending.set(0),0,controlsY,half,44,"#dceae1",ink)}
+          {button("Restart",()=>restart(side),half+12,controlsY,half,44,"#a24b2a",ivory)}
         </> : <>
-          {button("悔棋",undo,0,controlsY,wide?half:116,44,"#dceae1",ink,canUndo)}
-          {button(hint()<0?"提示":"隐藏提示",()=>hint.set(hint()<0?chooseMove(board,human(),2):-1),
+          {button("Undo",undo,0,controlsY,wide?half:116,44,"#dceae1",ink,canUndo)}
+          {button(hint()<0?"Hint":"Hide hint",()=>hint.set(hint()<0?chooseMove(board,human(),2):-1),
             wide?half+12:128,controlsY,wide?half:116,44,"#dceae1",ink,!over&&!thinking)}
-          {button(over?"再来一局":"重新开始",()=>request(human()),wide?0:256,wide?486:controlsY,
+          {button(over?"Play again":"New game",()=>request(human()),wide?0:256,wide?486:controlsY,
             wide?250:192,44,ink,ivory)}
         </>}
-        {wide && text("15 × 15   ·   五子连珠即胜",0,547,panel,13,muted,false,true)}
+        {wide && text("15 x 15    /    Five in a row wins",0,547,panel,13,muted,false,true)}
       </View>
     </View>
   </View>;
