@@ -73,26 +73,64 @@ def exercise(proc, work, out, timeout):
         raise RuntimeError("No rendered Gomoku board")
     left, top, right, bottom = bounds
     x, y = (left+right)//2, (top+bottom)//2
-    pitch = round((right-left)/16)
+    pitch = round((right-left+5)/16)
+    colors = [bytes.fromhex(c) for c in ("2b3332", "f7f5eb", "157864")]
+
+    def coords(col, row):
+        return x+col*pitch, y+row*pitch
+
+    def region(data, cx, cy, radius):
+        return b"".join(data[(r*W+cx-radius)*3:(r*W+cx+radius)*3]
+                        for r in range(cy-radius, cy+radius))
+
+    def check(name, pairs, hints=0):
+        # Detect actual intersections so subsequent clicks never overwrite the AI.
+        while time.monotonic() < deadline:
+            data = frame()
+            stones = [set(), set(), set()]
+            for row in range(-7, 8):
+                for col in range(-7, 8):
+                    tile = region(data, *coords(col, row), pitch//2)
+                    for points, color in zip(stones, colors):
+                        if tile.count(color) > pitch*pitch*.04:
+                            points.add((col, row))
+            if list(map(len, stones)) == [pairs, pairs, hints] and stones[0] == played:
+                save(name + ".png")
+                print(name, "black, white, hints:", pairs, pairs, hints, flush=True)
+                return stones[1]
+            time.sleep(.3)
+        save("missing-" + name + ".png")
+        raise RuntimeError(f"Expected {pairs} pairs and {hints} hints at {name}")
+
+    # Control positions in the default 480x640 layout relative to the board center.
+    def control(dx, dy):
+        return x+round(dx*pitch/28), y+round(dy*pitch/28)
+
     save("before.png")
+    played = {(0, 0)}
     click(proc, (x, y))
-    # Sample only inside the board. Ignore the pointer and other desktop changes.
-    while time.monotonic() < deadline:
-        data = frame()
-        black = white = 0
-        for row in range(top, bottom):
-            line = data[(row*W+left)*3:(row*W+right)*3]
-            if abs(row-y) < pitch//2:
-                center = (x-left)*3
-                black += line[center-pitch*2:center+pitch*2].count(b"\x2b\x33\x32")
-            white += line.count(b"\xf7\xf5\xeb")
-        if min(black, white) > pitch*pitch*.04:
-            save("reply.png")
-            print(f"Gomoku center click ({x}, {y}): black={black}, white={white}")
-            return
-        time.sleep(.4)
-    save("missing-reply.png")
-    raise RuntimeError("Expected a central black stone and white computer reply")
+    white = check("reply", 1)
+    high = control(-44, 260)
+    click(proc, high)
+    if region(frame(), *high, pitch//2).count(bytes.fromhex("16755d")) < pitch*pitch*.2:
+        save("missing-high.png")
+        raise RuntimeError("High difficulty did not become selected")
+    choices = [(1, 0), (1, -1), (-1, 1), (0, 1), (0, -1), (2, -1), (-1, 0)]
+    for name in ("second", "third", "game"):
+        point = next(p for p in choices if p not in played and p not in white)
+        click(proc, coords(*point))
+        played.add(point)
+        white = check(name, len(played))
+
+    click(proc, control(-166, 318))  # Undo the latest pair.
+    played.remove(point)
+    check("undo", 3)
+    click(proc, control(-38, 318))
+    check("hint", 3, 1)
+    click(proc, control(128, 318))  # Restart and confirm.
+    click(proc, control(115, 318))
+    played.clear()
+    check("restart", 0)
 
 
 def run(args, work):
