@@ -331,11 +331,21 @@ void MisaWM::frostRegion(graph_t* desktop_g, graph_t* frame_g, xinfo_t* info,
 }
 
 void MisaWM::drawDragFrame(graph_t* g, grect_t* r) {
-	int wd = xwm.theme.frameW;
-	if(wd <= 0)
-		wd = 2;
-	graph_frame(g, r->x-wd, r->y-wd,
-			r->w+wd*2, r->h+wd*2, wd, 0x88ffffff, false);
+	if(r->w < 4 || r->h < 4)
+		return;
+	int radius = xwm.theme.round;
+	int stroke = (int)xwm.theme.titleH / 8;
+	if(stroke < 2) stroke = 2;
+	graph_fill_round(g, r->x, r->y, r->w, r->h, radius, 0x365997ff);
+	graph_round(g, r->x, r->y, r->w, r->h, radius, stroke, 0xdd589eff);
+	graph_round(g, r->x, r->y, r->w, r->h, radius, 1, 0xead6f1ff);
+}
+
+void MisaWM::drawShadow(graph_t*, graph_t* g, xinfo_t* info, bool top) {
+	if((info->style & XWIN_STYLE_NO_FRAME) || info->state == XWIN_STATE_MAX)
+		return;
+	graph_shadow_round(g, 0, 0, info->winr.w, info->winr.h,
+			xwm.theme.round, xwm.theme.shadow, top ? 0x56101b36 : 0x36101b36);
 }
 
 /*quarter-disk corner mask coverage, 16x16 subpixel samples per pixel (256
@@ -444,7 +454,7 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 				markFrameRound(frame_g, r, round);
 			}
 		}
-		XWM::drawShadow(desktop_g, frame_g, info, top);
+		drawShadow(desktop_g, frame_g, info, top);
 		frame_g->clip = savedClip;
 		return;
 	}
@@ -511,7 +521,7 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 	}
 	if(contentOnly) {
 		if((info->style & XWIN_STYLE_NO_FRAME) == 0 && info->state != XWIN_STATE_MAX)
-			XWM::drawShadow(desktop_g, frame_g, info, top);
+			drawShadow(desktop_g, frame_g, info, top);
 		frame_g->clip = savedClip;
 	}
 }

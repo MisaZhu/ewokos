@@ -116,6 +116,7 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
     /*Escape has cancelled a title drag. Retain capture through release
       so a click cannot leak to a window below the pointer.*/
     if(win == x->current.win_drag && !x->current.drag_state &&
+            strcmp(x->config.theme.name, "misawm") == 0 &&
             !(win->xinfo->style & XWIN_STYLE_NO_TITLE)) {
         if(ev->state == MOUSE_STATE_UP)
             x->current.win_drag = NULL;
@@ -830,6 +831,8 @@ static int im_handle(x_t* x, int32_t from_pid, xevent_t* ev) {
         return 0;
     }
     if((key == 27 || ev->value.im.value == 27) && x->current.win_drag &&
+            strcmp(x->config.theme.name, "misawm") == 0 &&
+            (x->current.drag_state == X_win_DRAG_MOVE || !x->current.drag_state) &&
             !(x->current.win_drag->xinfo->style & XWIN_STYLE_NO_TITLE)) {
         x->current.drag_state = 0;
         x->current.pos_delta = (gpos_t){0, 0};

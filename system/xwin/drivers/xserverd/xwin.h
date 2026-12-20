@@ -18,6 +18,14 @@ void show_win(x_t* x, xwin_t* win);
 void x_unfocus(x_t* x);
 void try_focus(x_t* x, xwin_t* win);
 
+/*Display indices originate in shared client metadata. A configured
+  display may be offline even when its index is in bounds.*/
+static inline graph_t* x_display_graph(x_t* x, uint32_t display) {
+    if(display >= DISP_MAX || display >= x->display_num || !x->displays[display].active)
+        return NULL;
+    return x->displays[display].g;
+}
+
 /*The same outer-frame target is used for the drag preview and release.*/
 grect_t x_work_area(x_t* x, int display);
 bool x_snap_target(x_t* x, grect_t* target, bool* maximize);

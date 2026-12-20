@@ -323,6 +323,10 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         win->xinfo = NULL;
         return -1;
     }
+    const uint32_t display = win->xinfo->display_index;
+    graph_t* screen = x_display_graph(x, display);
+    if(!screen)
+        return -1;
     if(win->xinfo->ws_g_shm_id == 0 && win->ws_g == NULL)
         win->xinfo->ws_g_shm_id = -1;
     if(win->xinfo->ws_g2_shm_id == 0 && win->ws_g2 == NULL)
@@ -377,7 +381,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         // Keep newly opened title controls reachable below the menu bar.
         if(!winr_w && !winr_h && win->xinfo->state == XWIN_STATE_NORMAL &&
                 !strcmp(x->config.theme.name, "misawm")) {
-            grect_t area = x_work_area(x, win->xinfo->display_index);
+            grect_t area = x_work_area(x, display);
             int title = x->config.xwm_theme.titleH;
             int border = x->config.xwm_theme.frameW;
             int y = area.y + title + border + title/4;
@@ -392,23 +396,23 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
             if(ws->y < y)
                 ws->y = y;
         }
-        int32_t maxh = x->displays[win->xinfo->display_index].g->h - x->config.xwm_theme.titleH;
+        int32_t maxh = screen->h - x->config.xwm_theme.titleH;
         if(win->xinfo->wsr.h > maxh)
             win->xinfo->wsr.h = maxh;
     }
 
     if(win->xinfo->state == XWIN_STATE_MAX) {
         win->xinfo->wsr.x = 0;
-        win->xinfo->wsr.w = x->displays[win->xinfo->display_index].g->w;
+        win->xinfo->wsr.w = screen->w;
 
         if((win->xinfo->style & XWIN_STYLE_NO_TITLE) == 0) {
-            grect_t area = x_work_area(x, win->xinfo->display_index);
+            grect_t area = x_work_area(x, display);
             win->xinfo->wsr.y = area.y + x->config.xwm_theme.titleH;
             win->xinfo->wsr.h = area.h - x->config.xwm_theme.titleH;
         }
         else {
             win->xinfo->wsr.y = 0;
-            win->xinfo->wsr.h = x->displays[win->xinfo->display_index].g->h;
+            win->xinfo->wsr.h = screen->h;
         }
     }
 
