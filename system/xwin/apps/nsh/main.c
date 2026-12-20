@@ -1,6 +1,8 @@
 #include <stdlib.h>
+#include <unistd.h>
 #include <stdio.h>
 #include <graph/graph_svg.h>
+#include <graph/graph_image.h>
 #include <string.h>
 #include <ewoksys/ipc_router.h>
 #include <ewoksys/thread.h>
@@ -24,10 +26,13 @@ void nsh_clip(int x, int y, int w, int h) {
 
 /* Only accept the small generated path format, not arbitrary file URLs. */
 void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source) {
-    if (!canvas || w <= 0 || h <= 0 || w > 512 || h > 512 ||
-        strncmp(source,"<svg width=\"32\" height=\"32\" ",28) != 0)
-        return;
-    graph_t *g = svg_image_new_from_data((const uint8_t *)source, strlen(source));
+    if (!canvas || w <= 0 || h <= 0 || w > 512 || h > 512) return;
+    graph_t *g = NULL;
+    if (!strcmp(source, "/apps/nsh/res/gallery/logo-light.svg") ||
+        !strcmp(source, "/apps/nsh/res/gallery/logo-dark.svg"))
+        g = svg_image_new(source);
+    else if (!strncmp(source,"<svg width=\"32\" height=\"32\" ",28))
+        g = svg_image_new_from_data((const uint8_t *)source, strlen(source));
     if (g) {
         graph_blt_fit_alpha(g,0,0,g->w,g->h,canvas,x,y,w,h,255);
         graph_free(g);
@@ -109,6 +114,14 @@ static void input(xwin_t *win, xevent_t *ev) {
     if (nsh_failed()) x_terminate(win->x);
     else if (changed)
         xwin_repaint(win);
+}
+
+static void gallery_loop(void *data) {
+    xwin_t *win = data;
+    int changed = nsh_tick();
+    if (nsh_failed()) x_terminate(win->x);
+    else if (changed) xwin_repaint(win);
+    usleep(16000);
 }
 
 /* Run the original TSX test through the mounted window. */
@@ -195,6 +208,8 @@ static int run_window(int argc, char **argv) {
     win->on_repaint = repaint;
     if (smoke)
         x.on_loop = smoke_loop;
+    else if (gallery)
+        x.on_loop = gallery_loop;
     if (xwin_set_visible(win, true) < 0 || x_run(&x, win) < 0)
         fprintf(stderr, "nsh: xserverd unavailable\n");
     else if (!nsh_failed() && (!smoke || passed))

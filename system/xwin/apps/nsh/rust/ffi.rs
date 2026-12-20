@@ -97,7 +97,9 @@ impl LayoutStyle {
                 width: limit(self.maxw),
                 height: limit(self.maxh),
             },
-            flex_direction: if self.row != 0 {
+            flex_direction: if self.row == 2 {
+                FlexDirection::RowReverse
+            } else if self.row != 0 {
                 FlexDirection::Row
             } else {
                 FlexDirection::Column
