@@ -3,7 +3,8 @@
 #include <graph/graph.h>
 void nsh_video_close(void);
 void nsh_video_blit(graph_t *,int,int,int,int);
-int nsh_video_frame(int,int,int,int,int);
+int nsh_video_info(const char *,int *);
+int nsh_video_frame(int,int,int,int,int,int);
 
 /* Called synchronously by QuickJS during nsh_render. Coordinates are workspace
  * pixels. Text is NUL-terminated UTF-8, anchored at its top center. */
