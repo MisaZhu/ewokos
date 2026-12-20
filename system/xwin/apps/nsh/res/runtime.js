@@ -2,7 +2,7 @@
 // is evaluated once. A repaint reconciles signal slots in creation order.
 (() => {
   const slots = [];
-  let cursor, root, nodes, focus = 0, armed = false;
+  let cursor, root, nodes, focus = 0;
   function signal(initial) {
     const slot = cursor++;
     if (!slots[slot]) {
@@ -150,19 +150,37 @@
       }
     }
   };
+  // xim_none sets modifier fields only on the modifier's own press.
+  // Keep both shifts distinct (ewoksys/keydef.h), even across auto-repeat.
+  const held = new Set(), armed = new Set();
+  const leftShift = 0xa2, rightShift = 0xa3, control = 0x11;
   globalThis.keyEvent = (value,down,shift,ctrl) => {
-    const key = ({9:"tab",13:"enter",27:"escape",32:"space",162:"shift",163:"shift"})[value]
+    const key = ({9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]
       || String.fromCharCode(value).toLowerCase();
-    const spec = (ctrl?"ctrl+":"") + (shift?"shift+":"") + key;
-    const defaultPrevented = nodes.some(n => n.props.captureKeys?.includes(spec));
-    const modifiers = {shift:!!shift,control:!!ctrl,alt:false,platform:false};
-    const code = key.length === 1 ? "Key"+key.toUpperCase() : key[0].toUpperCase()+key.slice(1);
+    const modifier = key === "shift" || key === "ctrl";
+    const physical = modifier ? value : key;
+    const repeat = !!down && held.has(physical);
+    if (modifier && (repeat || (!down && !held.has(physical)))) return false;
+    if (down) held.add(physical);
+    else held.delete(physical);
+    shift = held.has(leftShift) || held.has(rightShift) || (!modifier && !!shift);
+    ctrl = held.has(control) || (!modifier && !!ctrl);
+    const captured = spec => nodes.some(n => n.props.captureKeys?.includes(spec));
+    const prefix = (ctrl?"ctrl+":"") + (shift?"shift+":"");
+    const defaultPrevented = captured(prefix + key);
+    // A captured chord cancels activation permanently for this press,
+    // even if Shift is released before Space or Space repeats afterwards.
+    for (const button of armed)
+      if (captured(prefix + button)) armed.delete(button);
+    const modifiers = {shift,control:ctrl,alt:false,platform:false};
+    const code = value === leftShift ? "ShiftLeft" : value === rightShift ? "ShiftRight"
+      : key.length === 1 ? "Key"+key.toUpperCase() : key[0].toUpperCase()+key.slice(1);
     for (const n of nodes)
-      n.props[down?"onKeyDown":"onKeyUp"]?.({key,code,defaultPrevented,modifiers,repeat:!!(down && armed && key==="space")});
+      n.props[down?"onKeyDown":"onKeyUp"]?.({key,code,defaultPrevented,modifiers,repeat});
     if (down && key==="tab") focus = (focus+1) % Math.max(1,buttons().length);
     if (key==="space" || key==="enter") {
-      if (!down && armed && !defaultPrevented) buttons()[focus]?.props.onPress();
-      armed = down && !defaultPrevented;
+      if (down && !repeat && !defaultPrevented) armed.add(key);
+      if (!down && armed.delete(key) && !defaultPrevented) buttons()[focus]?.props.onPress();
     }
     return key==="escape" && !defaultPrevented && down;
   };
