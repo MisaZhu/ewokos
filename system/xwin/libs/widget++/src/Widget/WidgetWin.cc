@@ -9,6 +9,7 @@ WidgetWin::WidgetWin() {
 	timerFPS = 16;
 	timerSteps = 0;
 	lastTimerTick = 0;
+	lastCanvasId = -1;
 	widgetRegWin(this);
 
 	RootWidget* r = new RootWidget();
@@ -25,6 +26,14 @@ WidgetWin::~WidgetWin() {
 void WidgetWin::onRepaint(graph_t* g) {
 	if(root == NULL || g == NULL)
 		return;
+	if(g->shm_id != lastCanvasId) {
+		/*a server rebuild handed us a freshly cleared canvas: every dirty
+		  flag was consumed by the frame drawn into the previous buffer, and
+		  a maximize/restore that leaves the workspace size unchanged marks
+		  nothing dirty (resizeTo early-returns). Force a full redraw.*/
+		root->markFull();
+		lastCanvasId = g->shm_id;
+	}
 	if(xwin->xinfo != NULL && xwin->xinfo->update_theme)
 		root->markFull();
 	if(theme.getFont() == NULL)

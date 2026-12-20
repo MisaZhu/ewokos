@@ -12,6 +12,7 @@ protected:
 	uint32_t timerFPS;
 	uint32_t timerSteps;
 	uint32_t lastTimerTick;
+	int32_t lastCanvasId;
 	RootWidget* root;
 	void onRepaint(graph_t* g);
 	void onResize(void);
