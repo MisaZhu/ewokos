@@ -280,6 +280,16 @@
   }
   const measured = new Map(), offsets = new Map();
   let inputId = -1, scrollIndex, shown = "";
+  let previousInputs;
+  function focusInput(n) {
+    if(n?.props.disabled || (n?.id??-1)===inputId) return;
+    const previous=nodes[inputId];
+    inputId=n?.id??-1;
+    previous?.props.onBlur?.();
+    n?.props.onFocus?.();
+    armed.clear();
+    invalidate();
+  }
   function measure(size,s) {
     const key=size+":"+s;
     if (measured.size>4096) measured.clear();
@@ -322,10 +332,10 @@
   // estimated heights as spacers so very long lists stay scrollable.
   function listView(p) {
     const items=p.each || [], count=items.length;
-    const columns=Math.max(1,Math.min(32,p.numColumns||1));
+    const columns=Math.max(1,Math.min(32,Math.floor(p.numColumns||1)));
     const rows=Math.ceil(count/columns), gap=+p.contentStyle?.gap||0;
-    const extent=Math.max(1,+p.estimatedItemSize||52)+gap;
-    const start=Math.max(0,Math.floor((offsets.get(scrollIndex)||0)/extent)-6);
+    const extent=Math.max(1,(+p.estimatedItemSize||52)+gap);
+    const start=Math.max(0,Math.min(rows,Math.floor((offsets.get(scrollIndex)||0)/extent))-6);
     const end=Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/extent)+12));
     const children=[];
     if(p.header) children.push(p.header);
@@ -419,8 +429,12 @@
       (s.marginStart??s.marginLeft??mx)-(s.marginEnd??s.marginRight??mx));
     const size=Math.round(Math.max(8,Math.min(128,s.fontSize||16)));
     const input=type==="Input";
-    const label=input?String(props.value||props.placeholder||""):type===Text?flatten(props.children):"";
-    const lines=label ? input?[label]:wrap(label,size,width,s.numberOfLines):[];
+    const identity=input && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
+    const previous=input && previousInputs.get(nodes.length);
+    const value=input && String(props.value??(previous?.identity===identity?previous.value:props.defaultValue)??"");
+    const label=input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
+      : type===Text?flatten(props.children):"";
+    const lines=label ? input&&!props.multiline?[label]:wrap(label,size,width,s.numberOfLines):[];
     const tw=Math.max(0,...lines.map(line=>measure(size,line)));
     const lineHeight=s.lineHeight||size+4;
     const args=[parent,({row:1,"row-reverse":2})[s.flexDirection]||0,align(s.alignItems),align(s.justifyContent),
@@ -430,10 +444,12 @@
       +s.minWidth||0,+s.minHeight||0,+s.maxWidth||0,+s.maxHeight||0,+(s.position==="absolute"),
       s.start??s.left??-32768,s.end??s.right??-32768,s.top??-32768,s.bottom??-32768,+(type==="Scroll"),+(s.flexWrap==="wrap")];
     const id=nativeAdd(...args);
-    const n={id,type,parent,props,s,label,lines,size,lineHeight,left,right,args};
+    const n={id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity};
     nodes.push(n);
     if(type==="Scroll") n.scroll=scrollIndex++;
-    if(input && typeof props.ref==="function") props.ref({focus:()=>{inputId=id},blur:()=>{inputId=-1}});
+    if(input && typeof props.ref==="function") props.ref({
+      focus:()=>focusInput(n),blur:()=>{if(inputId===id)focusInput(null)}
+    });
     const children=props.children;
     const row=s.flexDirection==="row" && Array.isArray(children);
     const columns=row?children.filter(c=>c?.props?.style?.flex===1).length:0;
@@ -451,9 +467,12 @@
       viewHeight=h;
       globalThis.setViewport?.(w,h);
       cursor=start;
+      previousInputs=new Map((nodes||[]).filter(n=>n.type==="Input").map(n=>[n.id,n]));
       nodes=[];
       scrollIndex=0;
       visit(root,-1,w);
+      if(nodes[inputId]?.identity!==previousInputs.get(inputId)?.identity) inputId=-1;
+      previousInputs=null;
       nativeCompute(w,h);
       const frame=[0,0,w,h],labels=globalThis.nativeLog?[]:null;
       // Reflow measured text against the widths assigned by flexbox.
@@ -461,7 +480,7 @@
       let changed=false;
       for(const n of nodes) {
         n.raw=nativeBox(n.id);
-        if(n.type!==Text || !n.label) continue;
+        if((n.type!==Text && !(n.type==="Input" && n.props.multiline)) || !n.label) continue;
         const room=n.raw[2]-n.left-n.right;
         if(room<=0 || (n.lines.length===1 && measure(n.size,n.label)<=room && n.lines[0]===n.label))continue;
         const lines=wrap(n.label,n.size,room,n.s.numberOfLines);
@@ -493,6 +512,7 @@
         n.childClip=(s.overflow==="hidden"||n.type==="Scroll")?n.visible:clip;
         if(n.type==="Scroll") {
           n.offset=Math.min(offsets.get(n.scroll)||0,n.max||0);
+          offsets.set(n.scroll,n.offset);
           if(typeof n.props.ref==="function") n.props.ref(scrollRef(n));
           if(n.props.onViewableItemsChange) n.viewable=[];
         }
@@ -511,8 +531,8 @@
         if(s.borderTopWidth) nativeRect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
         if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
         const input=n.type==="Input";
-        const ink=color(input&&!n.props.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
-        let top=y+(input?Math.floor((height-n.size)/2):2+n.args[8]);
+        const ink=color(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
+        let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2+n.args[8]);
         if(input&&inputId===n.id) nativeRect(x,y+height-2,width,2,0,0xff366af6);
         if(n.lines.length) globalThis.nativeClip?.(...n.visible);
         for(const line of n.lines) {
@@ -549,11 +569,11 @@
   };
   const buttons=()=>nodes.filter(n=>n.props.onPress);
   globalThis.press=(x,y)=>{
-    inputId=-1;
     for(const n of nodes.slice().reverse()){
       if(!inside(n.visible,x,y)) continue;
-      if(n.type==="Input"){inputId=n.id;n.props.onFocus?.();invalidate();return;}
+      if(n.type==="Input"){focusInput(n);return;}
       if(n.props.onPress) {
+        focusInput(null);
         focus=buttons().indexOf(n);
         globalThis.nativeLog?.("NSH_PRESS "+(n.props.accessibilityLabel||n.label||n.id)+" "+x+","+y);
         const [a,b,width,height]=n.box;
@@ -561,6 +581,7 @@
         return;
       }
     }
+    focusInput(null);
   };
   // xim_none sets modifier fields only on the modifier's own press.
   // Keep both shifts distinct (ewoksys/keydef.h), even across auto-repeat.
@@ -569,19 +590,38 @@
   globalThis.keyEvent = (value,down,shift,ctrl) => {
     const key = ({9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]
       || String.fromCharCode(value).toLowerCase();
-    if(down && (ctrl||held.has(control)) && (value===11||key==="k"||key==="b")) {
+    const modifier = key === "shift" || key === "ctrl";
+    const physical = modifier ? value : key;
+    const repeat = !!down && held.has(physical);
+    if (modifier && (repeat || (!down && !held.has(physical)))) return false;
+    if (down) held.add(physical);
+    else held.delete(physical);
+    shift = held.has(leftShift) || held.has(rightShift) || (!modifier && !!shift);
+    ctrl = held.has(control) || (!modifier && !!ctrl);
+    if(down && ctrl && (value===11||key==="k"||key==="b")) {
       globalThis.dispatchKey?.("mod+"+(value===11?"k":key));
       invalidate();
       return false;
     }
     const input=nodes[inputId];
     if (input?.type==="Input") {
-      if (down) {
-        const text=String(input.props.value??"");
-        if (value===27) { input.props.onKeyPress?.({key:"Escape"}); inputId=-1; }
-        else if(value===13) input.props.onSubmit?.({value:text});
-        else if(value===127||value===8) input.props.onChange?.(text.slice(0,-1));
-        else if(value>=32&&value<127) input.props.onChange?.(text+String.fromCharCode(value));
+      if (down && !modifier) {
+        const p=input.props, text=input.value;
+        const char=String.fromCharCode(value);
+        p.onKeyPress?.({key:({27:"Escape",13:"Enter",127:"Backspace",8:"Backspace"})[value]||char});
+        if(value===27) focusInput(null);
+        else if(value===13 && !p.multiline) p.onSubmit?.({value:text});
+        else if(!p.readOnly && !p.readonly && !p.disabled && !ctrl) {
+          let next=text;
+          if(value===127||value===8) next=Array.from(text).slice(0,-1).join("");
+          else if(value===13) next+="\n";
+          else if(value>=32&&value<127) next+=char;
+          if(p.maxLength>0) next=Array.from(next).slice(0,p.maxLength).join("");
+          if(next!==text) {
+            if(p.value==null) {input.value=next;invalidate();}
+            p.onChange?.(next);
+          }
+        }
       }
       return false;
     }
@@ -593,14 +633,6 @@
         return false;
       }
     }
-    const modifier = key === "shift" || key === "ctrl";
-    const physical = modifier ? value : key;
-    const repeat = !!down && held.has(physical);
-    if (modifier && (repeat || (!down && !held.has(physical)))) return false;
-    if (down) held.add(physical);
-    else held.delete(physical);
-    shift = held.has(leftShift) || held.has(rightShift) || (!modifier && !!shift);
-    ctrl = held.has(control) || (!modifier && !!ctrl);
     const captured = spec => nodes.some(n => n.props.captureKeys?.includes(spec));
     const prefix = (ctrl?"ctrl+":"") + (shift?"shift+":"");
     const defaultPrevented = captured(prefix + key);
