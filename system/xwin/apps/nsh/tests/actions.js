@@ -53,7 +53,7 @@
     Toast:["Save changes","Changes saved"],
     Toggle:["Bold","Bold: off"],
     Toolbar:["Bold","Bold: (on|off)"],
-    Tooltip:["Text","tool text"],
+    Tooltip:["Default","^After half a second$"],
     Tree:["Reveal compose.rs","compose.rs"],
     Stocks:["Pause the market","Resume the market"],
     "AI Chat":["Load a long conversation","Switchback Society"],
@@ -70,7 +70,7 @@
     Reactivity:["Mercury","planet: Mercury"],
     Storage:["Note","^Saved$","nsh"],
     Updater:["Check with a UI","No update available"],
-    Notifications:["Add one","^1$"],
+    Notifications:["Allow notifications","^Pressed chat:ada$"],
     Sound:["Play tap","NSH_SOUND name=tap[.]wav frames=([1-9][0-9]*) written=([1-9][0-9]*) peak=([1-9][0-9]*)"],
     "URL scheme":["Open a link","^nsh-gallery://demo/linking"],
     Windows:["Open document","2 open"],
@@ -91,10 +91,26 @@
     if(x>232 && y>44 && y<850)painted.push(String(label));
     return text(x,y,size,color,label);
   };
+  const observed=new WeakSet();
+  if(name==="Notifications")globalThis.inspectSecondaryFrame=(win,nodes)=>{
+    if(!observed.has(win)){
+      observed.add(win);
+      win.on("close",()=>oldLog("NSH_NOTICE_CLOSED "+win.id));
+    }
+    const info=win.state();
+    if(!info?.visible)return;
+    const {x,y}=info.bounds.origin;
+    const label=win.id==="@permission"?"Allow":"Open notification";
+    const item=nodes.find(n=>n.props.onPress&&n.props.accessibilityLabel===label);
+    if(!item)return;
+    const [dx,dy,w,h]=item.visible;
+    const body=nodes.filter(n=>n.label).map(n=>n.label).join(" ");
+    oldLog("NSH_NOTICE "+JSON.stringify({id:win.id,index:win.index,x:x+Math.round(dx+w/2),y:y+Math.round(dy+h/2),body}));
+  };
   const drag=globalThis.dragAt;
   globalThis.dragAt=(...args)=>{if(name==="Drag and drop"&&args[2]===2)hit=true;return drag(...args)};
   const hover=globalThis.hoverAt;
-  globalThis.hoverAt=(...args)=>{if(name==="HoverCard")hit=true;return hover(...args)};
+  globalThis.hoverAt=(...args)=>{if(name==="HoverCard"||name==="Tooltip")hit=true;return hover(...args)};
   const scroll=globalThis.scrollAt;
   globalThis.scrollAt=(...args)=>{hit=true;return scroll(...args)};
   globalThis.press=(...args)=>{hit=true;return press(...args)};
@@ -143,10 +159,16 @@
       } else {
         action.options=options.map(a=>a.titles[0]).slice(0,12).join("|").slice(0,180);
       }
+      if(name==="Notifications"){
+        for(const label of ["Show","Replace","Remove"]){
+          const [x,y,w,h]=options.find(a=>title(a.n)===label)?.n.visible||[];
+          if(w&&h)action[label]=[740+Math.round(x+w/2),367+Math.round(y+h/2)];
+        }
+      }
       if(name==="WebView"&&item)Object.assign(action,{x:item.n.box[0]+86,y:item.n.box[1]+99});
       if(name==="Collapsing header")action.hold="down";
       if(name==="Keyboard")action.hold="right";
-      if(name==="HoverCard")action.hover=true;
+      if(name==="HoverCard"||name==="Tooltip")action.hover=true;
       if(name==="Drag and drop"){
         const dest=visible.find(n=>n.props.testID==="category-Research");
         if(dest){

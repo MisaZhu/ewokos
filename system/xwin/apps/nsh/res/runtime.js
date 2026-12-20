@@ -501,6 +501,54 @@
       return chars.slice(0,l).join("")+"…";
     });
   }
+  // A tooltip belongs to its trigger's component lifetime. Render its content
+  // in the root overlay so it escapes clipped scroll and toolbar containers.
+  function attachTip(trigger,element){
+    if(!element)return;
+    if(typeof element.type==="function"){
+      const {type,props}=element;
+      return withComponent(type,props,()=>attachTip(trigger,type(props)));
+    }
+    if(element.type!=="Tooltip")return;
+    const p=element.props, requested=signal(!!p.defaultOpen), state=signal({})();
+    state.props=p;
+    const change=(open,reason)=>{
+      requested.set(open);
+      state.props.onOpenChange?.({open,reason});
+    };
+    if(!state.hover){
+      state.hover=(inside,box,reason="hover")=>{
+        clearTimeout(state.timer);
+        if(!inside){if(requested())change(false,reason);return;}
+        if(state.props.disabled)return;
+        state.timer=setTimeout(()=>change(true,"hover"),state.props.delay??500);
+      };
+      state.hover.tip=true;
+    }
+    cleanup(()=>clearTimeout(state.timer));
+    trigger.tip=state;
+    const open=!p.disabled && (p.open??requested());
+    if(open!==state.open){
+      if(open)p.onOpen?.();
+      else if(state.open)p.onClose?.();
+      state.open=open;
+    }
+    if(open)popups.push(h(View,{__tip:state,style:{position:"absolute",left:0,top:0,
+      maxWidth:Math.max(1,Math.min(340,popupWidth-16)),borderRadius:8,backgroundColor:"#ffffff",padding:6}},p.children));
+  }
+  function positionTip(state,w,h){
+    const [x,y,width,height]=state.anchor||[0,0,0,0];
+    const gap=state.props.offset??6, side=state.props.placement||"top";
+    let left=x+(width-w)/2,top=y+(height-h)/2;
+    if(side==="left" || side==="right"){
+      const right=side==="left"?x<gap+w:x+width+w+gap<=popupWidth;
+      left=right?x+width+gap:x-w-gap;
+    }else{
+      const below=side==="top"?y<gap+h:y+height+h+gap<=popupHeight;
+      top=below?y+height+gap:y-h-gap;
+    }
+    return [Math.max(4,Math.min(left,popupWidth-w-4)),Math.max(4,Math.min(top,popupHeight-h-4))];
+  }
   function visit(node,parent,available) {
     if (node==null || typeof node==="boolean") return;
     if (Array.isArray(node)) return node.forEach(n=>visit(n,parent,available));
@@ -547,6 +595,7 @@
     const id=nativeAdd(...args);
     const n={id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity};
     nodes.push(n);
+    if(props.tooltip)run(attachTip,{key:id},()=>attachTip(n,props.tooltip));
     if(type==="Scroll") n.scroll=scrollIndex++;
     if((input || props.focusable) && typeof props.ref==="function") props.ref({
       focus:()=>focusInput(n),blur:()=>{if(inputId===id)focusInput(null)}
@@ -611,11 +660,12 @@
         const p=nodes[n.parent];
         // Transform the whole subtree before clipping and hit testing.
         const z=n.scale=(p?.scale||1)*(p?.zoom?.scale||1);
-        const dx=p?p.box[0]+(n.raw[0]-p.raw[0])*z-(p.zoom?.left||0):n.raw[0];
+        let dx=p?p.box[0]+(n.raw[0]-p.raw[0])*z-(p.zoom?.left||0):n.raw[0];
         let dy=p?p.box[1]+(n.raw[1]-p.raw[1])*z-(p.offset||0):n.raw[1];
         const sticky=n.s.position==="sticky"&&p?.type==="Scroll";
         if(sticky)dy=Math.max(dy,p.box[1]+(Number(n.s.top)||0));
         if(n.s.translate)dy+=Number(n.s.translate[1])||0;
+        if(n.props.__tip)[dx,dy]=positionTip(n.props.__tip,n.raw[2],n.raw[3]);
         const [x,y,width,height]=n.box=[dx,dy,n.raw[2]*z,n.raw[3]*z].map(Math.round);
         const clip=n.clip=p?.childClip||frame;
         if(sticky)p.childClip=intersect(clip,[x,y+height,width,clip[3]]);
@@ -624,6 +674,7 @@
         n.lineHeight*=fontScale;
         n.left*=z;
         n.visible=intersect(clip,n.box);
+        if(n.tip)n.tip.anchor=n.box;
         const s=n.s;
         n.childClip=(s.overflow==="hidden"||n.type==="Scroll")?n.visible:clip;
         if(n.type==="Scroll") {
@@ -685,7 +736,11 @@
         shader.pass(screen?frame:n.box,n.s.borderRadius||0);
       }
       for(const n of nodes) if(n.viewable) n.props.onViewableItemsChange({viewableItems:n.viewable});
-      if (labels && modules["nsh/desktop"]?.currentWindow?.()?.main!==false) globalThis.inspectGalleryFrame?.(nodes);
+      if(labels){
+        const window=modules["nsh/desktop"]?.currentWindow?.();
+        if(window?.main===false)globalThis.inspectSecondaryFrame?.(window,nodes);
+        else globalThis.inspectGalleryFrame?.(nodes);
+      }
       const summary=labels?.join(" ");
       if(globalThis.nativeLog && summary!==shown) {
         shown=summary;
@@ -741,14 +796,15 @@
   };
   let hovered;
   globalThis.hoverAt=(x,y)=>{
-    const target=nodes?.findLast(n=>n.props.__hover && inside(n.visible,x,y));
-    const next=target?.props.__hover;
+    const target=nodes?.findLast(n=>(n.props.__hover || n.tip) && inside(n.visible,x,y));
+    const next=target?.props.__hover||target?.tip?.hover;
     if(hovered===next)return;
     hovered?.(false);
     hovered=next;
     hovered?.(true,target.box);
   };
   globalThis.press=(x,y)=>{
+    if(hovered?.tip)hovered(false,null,"press");
     for(const n of nodes.slice().reverse()){
       if(!inside(n.visible,x,y)) continue;
       if(n.type==="Scroll"&&n.max>0)recentScroll=n.scroll;

@@ -1006,7 +1006,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     Toggle, ToggleGroup:row, Tabs:row, Tab, Progress, Slider, NumberInput, OtpInput, Collapsible,
     Accordion, AccordionItem, AccordionHeader:group, AccordionTrigger, AccordionPanel,
     Pagination, Menu, MenuItem, MenuSeparator:separator, Submenu:Menu, MenuButton:Button, MenuBar:row,
-    Popover:Menu, ContextMenu:Menu, HoverCard, Tooltip:p=>p.trigger||p.children,
+    Popover:Menu, ContextMenu:Menu, HoverCard, Tooltip:p=>h("Tooltip",p,p.children),
     Select, Combobox:p=>Select({...p,searchable:true}), AlertDialog, Dialog, Sheet:Dialog,
     Scrollbar, TitleBar:row, ToastManager, ToastStack:group, Toast:group, Toolbar:row,
     ToolbarGroup:row, ToolbarSeparator:separator};
