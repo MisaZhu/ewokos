@@ -8,6 +8,9 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <ewoksys/proc.h>
 #include <fcntl.h>
 #include <zlib.h>
 #include <wolfssl/wolfcrypt/hash.h>
@@ -146,6 +149,65 @@ fail:
     return JS_ThrowInternalError(ctx,"%s failed: %s",op,p);
 }
 
+// Limit subprocesses to the two stream utilities needed by the profile.
+// A bounded input keeps both sides below the pipe capacity during a call.
+static int child_pid=-1, child_in=-1, child_out=-1, child_err=-1;
+static void release_child(void){
+    if(child_in>=0)close(child_in);
+    if(child_out>=0)close(child_out);
+    if(child_err>=0)close(child_err);
+    child_pid=child_in=child_out=child_err=-1;
+}
+
+static JSValue launch(JSContext *ctx,const char *cmd,size_t length){
+    if(child_pid>0)return JS_ThrowInternalError(ctx,"A process is already running");
+    if(length!=strlen(cmd) || length>200 ||
+       (strcmp(cmd,"/bin/cat") && strncmp(cmd,"/bin/echo ",10)))
+        return JS_ThrowTypeError(ctx,"Only echo and cat are enabled");
+    int pair[3][2];
+    for(int i=0;i<3;i++){
+        if(pipe(pair[i])){
+            for(int j=0;j<i;j++){close(pair[j][0]);close(pair[j][1]);}
+            return JS_ThrowInternalError(ctx,"pipe failed");
+        }
+    }
+    child_pid=fork();
+    if(!child_pid){
+        for(int i=0;i<3;i++){
+            dup2(pair[i][i!=0],i);
+            close(pair[i][0]);
+            close(pair[i][1]);
+        }
+        proc_exec(cmd);
+        _exit(127);
+    }
+    close(pair[0][0]);close(pair[1][1]);close(pair[2][1]);
+    child_in=pair[0][1];child_out=pair[1][0];child_err=pair[2][0];
+    if(child_pid<0){release_child();return JS_ThrowInternalError(ctx,"fork failed");}
+    return JS_NewInt32(ctx,child_pid);
+}
+static JSValue finish_child(JSContext *ctx,int pid,const char *data,size_t n,int stop){
+    if(pid<=0 || pid!=child_pid)return JS_ThrowTypeError(ctx,"No such child");
+    int sent=0,status=0;
+    if(stop || n>256)kill(pid,SIGKILL);
+    else if(n)sent=write(child_in,data,n);
+    close(child_in);child_in=-1;
+    int waited=waitpid(pid,&status,0);
+    JSValue result=JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx,result,"code",JS_NewInt32(ctx,WEXITSTATUS(status)));
+    for(int i=0;i<2;i++){
+        char buf[512];
+        int nread=read(i?child_err:child_out,buf,sizeof(buf));
+        JS_SetPropertyStr(ctx,result,i?"stderr":"stdout",JS_NewStringLen(ctx,buf,nread>0?nread:0));
+    }
+    release_child();
+    if(waited<0 || (!stop && sent!=(int)n)){
+        JS_FreeValue(ctx,result);
+        return JS_ThrowInternalError(ctx,"Child I/O failed");
+    }
+    return result;
+}
+
 static JSValue standard(JSContext *ctx,JSValueConst self,int argc,JSValueConst *args){
     if(argc<1)return JS_ThrowTypeError(ctx,"Missing operation");
     const char *op=JS_ToCString(ctx,args[0]);
@@ -170,7 +232,18 @@ static JSValue standard(JSContext *ctx,JSValueConst self,int argc,JSValueConst *
             result=JS_NewStringLen(ctx,out,36);
         }
     }else if(argc<2)result=JS_ThrowTypeError(ctx,"Missing argument");
-    else if(!strcmp(op,"sha256")||!strcmp(op,"gzip")||!strcmp(op,"gunzip"))
+    else if(!strcmp(op,"spawn")){
+        size_t n;
+        const char *cmd=JS_ToCStringLen(ctx,&n,args[1]);
+        result=cmd?launch(ctx,cmd,n):JS_EXCEPTION;
+        if(cmd)JS_FreeCString(ctx,cmd);
+    }else if(!strcmp(op,"finish") && argc>=4){
+        int32_t pid;
+        size_t n;
+        const char *data=JS_ToCStringLen(ctx,&n,args[2]);
+        result=data && !JS_ToInt32(ctx,&pid,args[1])?finish_child(ctx,pid,data,n,JS_ToBool(ctx,args[3])):JS_EXCEPTION;
+        if(data)JS_FreeCString(ctx,data);
+    }else if(!strcmp(op,"sha256")||!strcmp(op,"gzip")||!strcmp(op,"gunzip"))
         result=transform(ctx,op,args[1]);
     else{
         size_t n=0;

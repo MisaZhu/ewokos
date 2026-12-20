@@ -6,12 +6,39 @@ globalThis.installStandard = modules => {
     if(!globalThis.nativeStandard)throw error("ENOSYS",op+" unavailable on this host");
     return nativeStandard(op,...args);
   }
+  // Only these guest executables are enabled. No shell expansion.
+  function spawn(command,args=[],opts={}){
+    if(!(command==="cat"&&!args.length || command==="echo"&&args.length &&
+      args.every(s=>typeof s==="string"&&/^[a-zA-Z0-9_ .,]+$/.test(s))))
+      throw error("ERR_ACCESS_DENIED","Only echo and cat are enabled in Gallery");
+    const pid=host("spawn",["/bin/"+command,...args].join(" "));
+    const listeners={stdout:[],stderr:[],exit:[]};
+    let input="",ended=false;
+    const timer=opts.timeoutMs?setTimeout(()=>finish(true),opts.timeoutMs):null;
+    function finish(stop){
+      if(ended)return;
+      ended=true;
+      if(timer)clearTimeout(timer);
+      const result=host("finish",pid,input,stop);
+      process.nextTick(()=>{
+        for(const key of ["stdout","stderr"])if(result[key]){
+          for(const fn of listeners[key])fn(result[key]);
+        }
+        for(const fn of listeners.exit)fn({code:result.code});
+      });
+      return result;
+    }
+    if(opts.stdin!=="pipe")process.nextTick(()=>finish(false));
+    return {pid,on(key,listener){listeners[key].push(listener);},
+      write(data){if(ended)throw Error("Child has exited");input+=data;},
+      end:()=>finish(false),kill:()=>finish(true)};
+  }
   const process=modules.process;
   Object.assign(process,{
     platform:"ewokos",arch:"arm64",dataDir:"/tmp/nsh",
     nextTick:(fn,...args)=>Promise.resolve().then(()=>fn(...args)),
     exit(){throw error("ERR_ACCESS_DENIED","Gallery cannot exit the host")},
-    run:async(...args)=>host("run",...args),spawn:(...args)=>host("spawn",...args)
+    run:async(...args)=>spawn(...args).end(),spawn
   });
   const os={platform:()=>process.platform,arch:()=>process.arch,EOL:"\n",homedir:()=>host("home")};
   const path={

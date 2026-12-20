@@ -17,3 +17,5 @@ let done=false;
 guest.nextTick(()=>{done=true;});
 assert.equal(done,false);
 queueMicrotask(()=>assert.equal(done,true));
+assert.throws(()=>guest.spawn("sh",["-c","uname"]),{code:"ERR_ACCESS_DENIED"});
+assert.throws(()=>guest.spawn("echo",["bad\ncommand"]),{code:"ERR_ACCESS_DENIED"});
