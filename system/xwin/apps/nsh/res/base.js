@@ -30,10 +30,25 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   const Toggle = p => action(p,()=>p.onChange?.({pressed:!p.pressed}),p.children,
     {...horizontal,padding:6,borderRadius:5,...(p.pressed && {backgroundColor:"#dae9ff"})});
   function Switch(p) {
-    const track = view({width:38,height:22,borderRadius:11,padding:3,flexDirection:"row",
-      justifyContent:p.checked ? "flex-end" : "flex-start",backgroundColor:p.disabled ? "#bcc4d1" : p.checked ? accent : "#9aa8ba"},
-      view({width:16,height:16,borderRadius:8,backgroundColor:"#ffffff"}));
-    return action(p,()=>p.onChange?.({checked:!p.checked}),[track,p.children],horizontal);
+    const style=p.style || {}, t=p.trackStyle || {};
+    const width=t.width || 36, height=t.height || 20, inset=t.padding || 2;
+    const knob=p.thumbStyle?.width || height-2*inset;
+    const track=view({...t,width,height,borderRadius:height/2,padding:0,
+        backgroundColor:p.disabled?"#bcc4d1":p.checked?accent:"#9aa8ba"},
+      view({position:"absolute",left:p.checked?width-inset-knob:inset,top:(height-knob)/2,
+        width:knob,height:knob,borderRadius:knob/2,backgroundColor:"#ffffff"}));
+    const content=[track,...[p.children].flat()];
+    // The view host exposes row and column. Apply reverse here before mounting
+    // both the label and the knob, and keep overlaid tracks out of the flow.
+    const reversed=style.flexDirection==="row-reverse";
+    const layout=t.position==="absolute"
+      ? {flexDirection:"column",alignItems:"flex-start",marginBottom:8,...style,
+         ...(p.checked && {backgroundColor:"#e9f6d5"})}
+      : {...horizontal,...style,flexDirection:reversed?"row":style.flexDirection||"row"};
+    return action({...p,style:layout},()=>{
+      p.onChange?.({checked:!p.checked});
+      if (globalThis.galleryDemo) globalThis.nativeLog?.("NSH_SWITCH checked="+Number(!p.checked));
+    },reversed?content.reverse():content);
   }
   function Checkbox(p) {
     const mark = view({width:18,height:18,alignItems:"center",justifyContent:"center",borderRadius:4,
@@ -151,7 +166,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   }
   function MenuItem(p) {
     const close=menus.at(-1);
-    return action(p,()=>{p.onSelect?.({value:p.value});close?.();},p.children ?? label(p.title),horizontal);
+    return action(p,()=>{p.onSelect?.({value:p.value});if(p.closeOnSelect!==false)close?.();},p.children ?? label(p.title),horizontal);
   }
   function Select(p) {
     const [open,set]=disclosure(p), search=signal("");
@@ -208,7 +223,145 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   const Scrollbar = p=>view(p.style);
   Scrollbar.setTheme=value=>{Scrollbar.theme=value;};
   const separator=()=>view({height:1,backgroundColor:line});
-  return {createNavStack, NavStack, NavPage, Input, Button, Switch, Radio, Checkbox, RadioGroup:group,
+  function Avatar(p) {
+    const initials=(p.name||"?").trim().split(/\s+/).slice(0,2).map(w=>w[0]).join("").toUpperCase();
+    return view({width:36,height:36,borderRadius:18,backgroundColor:line,alignItems:"center",
+      justifyContent:"center",...p.style,...p.fallbackStyle},p.fallback || label(initials));
+  }
+  function Link(p) {
+    return action(p,()=>{p.onPress?.(); p.onOpen?.({href:p.href});if(p.openWith==="system") openUrl?.(p.href);},
+      p.children || label(p.title || p.href,accent));
+  }
+  function SplitView(p) {
+    const mode=p.columnVisibility;
+    return view({flex:1,flexDirection:"row",...p.style},
+      !["doubleColumn","detailOnly"].includes(mode) && p.sidebar && view({width:190},p.sidebar),
+      mode!=="detailOnly" && p.content && view({width:245},p.content),
+      view({flex:1},p.detail || p.children));
+  }
+  function Command(p) {
+    const query=signal(""), text=p.query ?? query(), term=text.toLowerCase();
+    const filtered=p.items.filter(i=>[i.label,i.id,...(i.keywords||[])].join(" ").toLowerCase().includes(term));
+    const pick=i=>{if(i && !i.disabled)p.onSelect?.({id:i.id,item:i});};
+    return view({...panel,...p.style},Input({value:text,placeholder:p.placeholder,
+      onChange:({value})=>{query.set(value);p.onQueryChange?.({query:value});},
+      onSubmit:()=>pick(filtered[0])}),
+      h("Scroll",{style:{maxHeight:310}},filtered.slice(0,100).map(i=>chip(i.label,()=>pick(i),false,i.disabled))),
+      !filtered.length && (p.empty || label("No results",muted)));
+  }
+  function Tree(p) {
+    const open=signal(p.defaultExpanded || []), choice=signal(null), rows=[];
+    const expanded=p.expanded ?? open();
+    const expand=next=>{open.set(next);p.onExpandedChange?.({expanded:next});};
+    const select=id=>{choice.set(id);p.onSelectedChange?.({selected:id});};
+    const walk=(nodes,depth)=>{
+      for(const node of nodes) {
+        const {id,children}=node, active=expanded.includes(id);
+        const click=()=>{
+          if(children) expand(toggle(expanded,id));
+          select(id);
+        };
+        rows.push(action({disabled:node.disabled},click,
+          label((children ? active ? "−  " : "+  " : "    ")+node.label),
+          {paddingLeft:8+depth*16,paddingVertical:5,borderRadius:5,
+            backgroundColor:(p.selected??choice())===id?"#dceaff":"#ffffff"}));
+        if (children && active) walk(children,depth+1);
+      }
+    };
+    walk(p.items,0);
+    const ancestors=(nodes,id)=>{
+      for(const item of nodes) {
+        if(item.id===id)return [];
+        const path=item.children && ancestors(item.children,id);
+        if(path)return [item.id,...path];
+      }
+    };
+    p.ref?.({revealItem:id=>{
+      const path=ancestors(p.items,id);
+      if(path){expand([...new Set([...expanded,...path])]); select(id);}
+    }});
+    return h("Scroll",{style:p.style},rows);
+  }
+  const carousels=[];
+  function Carousel(p) {return scoped(p,carousels,{...p,seen:0});}
+  function CarouselItem(p) {
+    const current=carousels.at(-1);
+    return current.seen++===(current.index ?? 0) ? group(p) : null;
+  }
+  function carouselButton(p,delta) {
+    const current=carousels.at(-1);
+    const index=p.index ?? (current.index??0)+delta;
+    return action(p,()=>{
+      if(current.seen)current.onChange?.({index:(index+current.seen)%current.seen});
+    },p.children || label(delta>0?"›":delta<0?"‹":"•",index===current.index?accent:muted));
+  }
+  function DatePicker(p) {
+    const [open,set]=disclosure(p);
+    const initial=(Array.isArray(p.value)?p.value[0]:p.value)||new Date().toISOString();
+    const month=signal(new Date(initial.slice(0,7)+"-01T00:00:00Z"));
+    const start=signal(null);
+    const body=()=>{
+      const d=month(),y=d.getUTCFullYear(),m=d.getUTCMonth();
+      const move=n=>month.set(new Date(Date.UTC(y,m+n,1)));
+      const weeks=[],dayCount=new Date(Date.UTC(y,m+1,0)).getUTCDate();
+      for(let i=1-d.getUTCDay();i<=dayCount;i+=7) {
+        weeks.push(view({...horizontal,gap:3},Array.from({length:7},(_,j)=>{
+          const day=i+j;
+          if(day<1||day>dayCount)return view({width:34});
+          const value=new Date(Date.UTC(y,m,day)).toISOString().slice(0,10);
+          const active=start()===value || p.value?.includes(value);
+          const disabled=Array.isArray(p.disabledMatcher)&&p.disabledMatcher.includes(j);
+          return action({disabled},()=>{
+            if(p.range && !start()){start.set(value);return;}
+            change(p,p.range?[start(),value].sort():value);
+            start.set(null);set(false,"select");
+          },label(day,disabled?muted:active?"#ffffff":ink),
+            {width:34,paddingVertical:6,alignItems:"center",borderRadius:5,backgroundColor:active?accent:line});
+        })));
+      }
+      return view(panel,view(horizontal,chip("‹",()=>move(-1)),label(d.toISOString().slice(0,7)),
+        chip("›",()=>move(1))),weeks);
+    };
+    return view(p.style,action(p,()=>set(!open),p.trigger||label(initial)),open&&body());
+  }
+  function DataTable(p) {
+    const start=signal(0), left=signal(0), selection=signal(null);
+    const count=p.rowCount ?? p.data.length;
+    const go=n=>{
+      const first=clamp(n,0,Math.max(0,count-10));
+      start.set(first);
+      p.onVisibleRowsChange?.({range:{start:first,end:Math.min(first+10,count)}});
+    };
+    const pan=n=>left.set(clamp(n,0,Math.max(0,p.columns.length-5)));
+    p.ref?.({scrollToRow:go,scrollToColumn:k=>pan(p.columns.findIndex(c=>c.key===k))});
+    const columns=p.columns.slice(left(),left()+5);
+    const cell=(column,text,press,backgroundColor)=>action({},press,label(text,ink,p.fontSize || 13),
+      {width:column.width || 100,height:p.rowHeight || 28,padding:4,backgroundColor});
+    const header=columns.map((c,i)=>cell(c,c.title,()=>{
+      if(c.sortable) p.onSortChange?.({sort:{key:c.key,direction:p.sort?.direction==="descending"?"ascending":"descending"}});
+      p.onColumnPress?.({column:left()+i});
+    },line));
+    const rows=[];
+    for(let r=start();r<Math.min(start()+10,count);r++){
+      const data=p.data[r-(p.dataStart || 0)];
+      if(!data)continue;
+      rows.push(view({flexDirection:"row"},columns.map((c,i)=>{
+        const column=left()+i;
+        return cell(c,data[column] ?? data[c.key],()=>{
+          const event={row:r,column};
+          selection.set(r);p.onSelectionChange?.({selection:event});p.onRowPress?.(event);
+        },selection()===r?"#dceaff":r%2?"#f6f8fa":"#ffffff");
+      })));
+    }
+    return view(p.style,view(horizontal,chip("‹",()=>pan(left()-5)),chip("›",()=>pan(left()+5)),
+      chip("Previous",()=>go(start()-10)),label((start()+1)+" / "+count),chip("Next",()=>go(start()+10))),
+      view({flexDirection:"row"},header),rows);
+  }
+  return {Avatar,AvatarGroup:row,Link,SplitView,Tree,Command,Carousel,CarouselItem,CarouselContent:group,
+    CarouselPrevious:p=>carouselButton(p,-1),CarouselNext:p=>carouselButton(p,1),
+    CarouselPagination:row,CarouselPaginationItem:p=>carouselButton(p,0),
+    ResizablePanelGroup:row,ResizablePanel:wrapper({flex:1}),DataTable,DatePicker,
+    createNavStack, NavStack, NavPage, Input, Button, Switch, Radio, Checkbox, RadioGroup:group,
     Toggle, ToggleGroup:row, Tabs:row, Tab, Progress, Slider, NumberInput, OtpInput, Collapsible,
     Accordion, AccordionItem, AccordionHeader:group, AccordionTrigger, AccordionPanel,
     Pagination, Menu, MenuItem, MenuSeparator:separator, Submenu:Menu, MenuButton:Button, MenuBar:row,
