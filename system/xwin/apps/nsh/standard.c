@@ -8,6 +8,8 @@
 #include <sys/stat.h>
 #include <dirent.h>
 #include <unistd.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <ewoksys/proc.h>
@@ -208,6 +210,60 @@ static JSValue finish_child(JSContext *ctx,int pid,const char *data,size_t n,int
     return result;
 }
 
+// Only the two guest loopback endpoints requested by the Gallery.
+static int sockets[2]={-1,-1};
+static JSValue local_socket(JSContext *ctx,const char *op,int argc,JSValueConst *args){
+    int32_t port;
+    if(JS_ToInt32(ctx,&port,args[1]) || (port!=9876 && port!=9877))
+        return JS_ThrowTypeError(ctx,"Unsupported gallery endpoint");
+    int *slot=&sockets[port-9876];
+    if(!strcmp(op,"tcp.connect")){
+        if(*slot>=0)return JS_ThrowInternalError(ctx,"Connection busy");
+        struct sockaddr_in addr={0};
+        addr.sin_family=AF_INET;
+        addr.sin_port=htons(port);
+        addr.sin_addr.s_un.s_addr=htonl(INADDR_LOOPBACK);
+        struct timeval limit={2,0};
+        int fd=socket(AF_INET,SOCK_STREAM,0);
+        if(fd<0)return JS_ThrowInternalError(ctx,"Network service unavailable");
+        if(setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&limit,sizeof(limit)) ||
+           setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&limit,sizeof(limit)) ||
+           connect(fd,(struct sockaddr *)&addr,sizeof(addr))){
+            close(fd);
+            return JS_ThrowInternalError(ctx,"Cannot connect to 127.0.0.1:%d",port);
+        }
+        *slot=fd;
+        return JS_UNDEFINED;
+    }
+    if(*slot<0)return JS_ThrowInternalError(ctx,"Socket closed");
+    if(!strcmp(op,"tcp.close")){
+        close(*slot);*slot=-1;
+        return JS_UNDEFINED;
+    }
+    if(argc>=3 && !strcmp(op,"tcp.write")){
+        size_t n;
+        uint8_t *data=JS_GetArrayBuffer(ctx,&n,args[2]);
+        if(!data)return JS_EXCEPTION;
+        if(n>8192)return JS_ThrowRangeError(ctx,"Message too long");
+        while(n){
+            int w=send(*slot,data,n,0);
+            if(w<=0)return JS_ThrowInternalError(ctx,"TCP write failed");
+            data+=w;n-=w;
+        }
+        return JS_UNDEFINED;
+    }
+    if(argc>=3 && !strcmp(op,"tcp.read")){
+        uint8_t data[8192];
+        int32_t n;
+        if(JS_ToInt32(ctx,&n,args[2]) || n<=0 || n>8192)
+            return JS_ThrowRangeError(ctx,"Bad TCP read size");
+        int got=recv(*slot,data,n,0);
+        if(got<0)return JS_ThrowInternalError(ctx,"TCP read failed");
+        return got?JS_NewArrayBufferCopy(ctx,data,got):JS_NULL;
+    }
+    return JS_ThrowTypeError(ctx,"Unsupported socket operation");
+}
+
 static JSValue standard(JSContext *ctx,JSValueConst self,int argc,JSValueConst *args){
     if(argc<1)return JS_ThrowTypeError(ctx,"Missing operation");
     const char *op=JS_ToCString(ctx,args[0]);
@@ -231,8 +287,18 @@ static JSValue standard(JSContext *ctx,JSValueConst self,int argc,JSValueConst *
             }
             result=JS_NewStringLen(ctx,out,36);
         }
+    }else if(!strcmp(op,"nonce")){
+        uint8_t bytes[16];
+        result=getentropy(bytes,sizeof(bytes))?JS_ThrowInternalError(ctx,"No entropy")
+                    :JS_NewArrayBufferCopy(ctx,bytes,sizeof(bytes));
     }else if(argc<2)result=JS_ThrowTypeError(ctx,"Missing argument");
-    else if(!strcmp(op,"spawn")){
+    else if(!strncmp(op,"tcp.",4))result=local_socket(ctx,op,argc,args);
+    else if(!strcmp(op,"ws.accept")){
+        size_t n;
+        uint8_t hash[20],*bytes=JS_GetArrayBuffer(ctx,&n,args[1]);
+        result=bytes && n==60 && !wc_ShaHash(bytes,n,hash)?JS_NewArrayBufferCopy(ctx,hash,20)
+            :JS_ThrowTypeError(ctx,"Invalid challenge");
+    }else if(!strcmp(op,"spawn")){
         size_t n;
         const char *cmd=JS_ToCStringLen(ctx,&n,args[1]);
         result=cmd?launch(ctx,cmd,n):JS_EXCEPTION;
