@@ -1636,6 +1636,17 @@ static void age_mailbox_locked(unsigned core) {
 /* Max concurrently RUNNING threads of one process across cores; keeps a
  * multi-threaded compute process from monopolizing every core. */
 #define PROC_RUN_CAP 2
+static inline bool below_run_cap(proc_t* next) {
+    uint32_t run = 0;
+    for(uint32_t c = 0; c < _sys_info.cores; c++) {
+        proc_t* t = get_current_core_proc(c);
+        if(t != NULL && t != next && t->info.state == RUNNING &&
+                t->info.pid == next->info.pid && !t->is_core_idle_proc)
+            run++;
+    }
+    return run < PROC_RUN_CAP;
+}
+
 proc_t* proc_get_next_ready(void) {
     proc_lock_enter();
     uint32_t core_id = get_core_id();
@@ -1660,14 +1671,7 @@ proc_t* proc_get_next_ready(void) {
                 next = queue_pop(&_ready_queue[core_id]);
                 continue;
             }
-            uint32_t run = 0;
-            for(uint32_t c = 0; c < _sys_info.cores; c++) {
-                proc_t* t = get_current_core_proc(c);
-                if(t != NULL && t != next && t->info.state == RUNNING &&
-                        t->info.pid == next->info.pid && !t->is_core_idle_proc)
-                    run++;
-            }
-            if(run < PROC_RUN_CAP)
+            if(below_run_cap(next))
                 break;
             queue_link(&_ready_queue[core_id], &next->ready_item, next);
             next = queue_pop(&_ready_queue[core_id]);
@@ -3239,6 +3243,28 @@ void proc_block_by(context_t* ctx, proc_t* proc, ewokos_addr_t token) {
      */
     proc->sleep_counter = 0;
     proc_unready_locked(proc, BLOCK);
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    /* A queued CALL has already woken its receiver, or finish() has
+     * published the ticket and woken its waiter. With no competing task
+     * we can consume that ready link in proc_switch itself, without a
+     * second scheduler lock round trip. WAIT still collects the ticket. */
+    if(!token && (proc->mb_frame == EWOK_MB_WAIT || proc->mb_frame == EWOK_MB_REG_RECV)) {
+        unsigned core = get_core_id();
+        queue_t* q = &_ready_queue[core];
+        if(q->num == 1 && !_mail_inbox[core].head && proc == get_current_proc()) {
+            proc_t* peer = q->head->data;
+            unsigned frame = proc->mb_frame == EWOK_MB_WAIT ? EWOK_MB_REG_RECV : EWOK_MB_WAIT;
+            if(peer->mb_frame == frame && peer->info.state == READY &&
+                    peer->info.core == core && below_run_cap(peer)) {
+                mailbox_age_check(&mailbox_age[core], 1);
+                proc_account_pause_current();
+                proc_switch(ctx, peer, false);
+                proc_lock_leave();
+                return;
+            }
+        }
+    }
+#endif
     proc_lock_leave();
     if(proc == get_current_proc())
         proc_account_pause_current();

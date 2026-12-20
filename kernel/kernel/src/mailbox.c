@@ -1123,8 +1123,12 @@ static int collect(proc_t* p, uint32_t op, ewokos_addr_t arg) {
             track(t->deadline);
         }
 #if defined(__aarch64__) && defined(KERNEL_SMP)
-        if(t->synchronous && t->receiver && t->receiver->info.core != p->info.core)
-            expect_remote_turn();
+        if(t->synchronous && t->receiver) {
+            if(t->receiver->info.core != p->info.core)
+                expect_remote_turn();
+            else
+                p->mb_frame = EWOK_MB_WAIT;
+        }
 #endif
         t->waiting = true;
         return IPC_MSG_AGAIN;
