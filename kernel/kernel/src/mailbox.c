@@ -1,5 +1,6 @@
 #include <kernel/posix_ipc.h>
 #include <kernel/mailbox.h>
+#include <kernel/mailbox_region.h>
 #include <kernel/cap.h>
 #include <mm/ipc_buffer.h>
 #include <mm/mmu.h>
@@ -24,6 +25,7 @@ typedef struct endpoint {
 #if defined(__aarch64__) && defined(KERNEL_SMP)
     int32_t rendezvous_lock;
 #endif
+    mailbox_region_hint_t region_hint;
     uint32_t adaptive_uuid, hot_core, streak, cursor;
     proc_space_t* owner;
     uint32_t id, capacity, head, count, accepts;
@@ -662,7 +664,7 @@ static bool nonblocking_send(uint32_t op) {
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)
 static bool deliver_remote_head(proc_t* p, endpoint_t* e, call_t* t);
-static void adapt_region_reader(proc_t* p, endpoint_t* e);
+static void adapt_region_reader(proc_t* p, endpoint_t* e, uint32_t conn);
 #endif
 
 static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
@@ -787,8 +789,12 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
     e->queue[(e->head + e->count) % e->capacity] = env;
     e->count++;
 #if defined(__aarch64__) && defined(KERNEL_SMP)
-    if(region_call && e->adaptive_uuid && e->count == 1)
-        adapt_region_reader(p, e);
+    if(packet && e->adaptive_uuid) {
+        if(region_call && e->count == 1)
+            adapt_region_reader(p, e, id);
+        else
+            mailbox_region_pair(&e->region_hint, 0, 0, region_call);
+    }
     if(op == EWOK_MB_CALL && e->count == 1 && deliver_remote_head(p, e, t))
         return 0;
 #endif
@@ -1251,6 +1257,7 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
         if((e->features && !(e->features & IPC_SERVICE_REGION)) || arg > 1)
             return IPC_MSG_INVALID;
         e->adaptive_uuid = arg ? p->info.uuid : 0;
+        e->region_hint = (mailbox_region_hint_t){0};
         e->streak = 0;
         e->preferred_plus_one = p->info.core + 1;
         return 0;
@@ -1440,6 +1447,15 @@ static proc_t* waiting_reader(endpoint_t* e, unsigned core, unsigned* cursor) {
     return NULL;
 }
 
+static bool move_reader(endpoint_t* e, proc_t* peer, unsigned core) {
+    if(proc_mailbox_load(core) > proc_mailbox_load(peer->info.core)+1 ||
+            peer->wake_pending || peer->mb_donors || queue_linked(&peer->ready_item)) return false;
+    peer->info.core = core;
+    e->preferred_plus_one = core + 1;
+    mailbox_core(core)->migrations++;
+    return true;
+}
+
 /* Only move an opted-in parked receiver. Require sustained demand
  * and avoid adding work to a core with a longer runnable queue. */
 static void adapt(endpoint_t* e, proc_t* peer, unsigned core) {
@@ -1450,11 +1466,7 @@ static void adapt(endpoint_t* e, proc_t* peer, unsigned core) {
     }
     if(peer->info.core == core || ++e->streak < 8) return;
     e->streak = 0;
-    if(proc_mailbox_load(core) > proc_mailbox_load(peer->info.core)+1 ||
-            peer->wake_pending || peer->mb_donors || queue_linked(&peer->ready_item)) return;
-    peer->info.core = core;
-    e->preferred_plus_one = core + 1;
-    mailbox_core(core)->migrations++;
+    move_reader(e, peer, core);
 }
 
 static bool ready_for_call(proc_t* p, proc_t* peer) {
@@ -1479,21 +1491,23 @@ static waiter_t* sole_reader(endpoint_t* e) {
 /* The packet stays in the FIFO. Adapt only a sole opted-in receiver
  * parked on this endpoint. wake() unlinks the old shard's waiter before
  * the thread runs, so a change of core never moves a live queue item. */
-static void adapt_region_reader(proc_t* p, endpoint_t* e) {
-    if(e->readers[p->info.core].head) {
-        e->streak = 0;
+static void adapt_region_reader(proc_t* p, endpoint_t* e, uint32_t conn) {
+    waiter_t* w = e->readers[p->info.core].head ? NULL : sole_reader(e);
+    if(!w) {
+        mailbox_region_pair(&e->region_hint, 0, 0, true);
         return;
     }
-    waiter_t* w = sole_reader(e);
-    if(!w) return;
     proc_t* peer = w->task;
     proc_lock_enter();
     proc_t* local = proc_get_core_ready(p->info.core);
-    if(peer->space == e->owner && peer->mb_wait == w &&
-            peer->mb_frame == EWOK_MB_PACKET_RECV && peer->info.state == BLOCK &&
-            !peer->block_by && !p->wake_pending && p->info.state == RUNNING &&
-            (!local || effective(local) >= effective(p)))
-        adapt(e, peer, p->info.core);
+    bool eligible = peer->info.uuid == e->adaptive_uuid &&
+        peer->space == e->owner && peer->mb_wait == w &&
+        peer->mb_frame == EWOK_MB_PACKET_RECV && peer->info.state == BLOCK &&
+        !peer->block_by && !p->wake_pending && p->info.state == RUNNING &&
+        peer->info.core != p->info.core && (!local || effective(local) >= effective(p));
+    if(mailbox_region_pair(&e->region_hint, eligible ? conn : 0, p->info.core, true) &&
+            move_reader(e, peer, p->info.core))
+        mailbox_region_moved(&e->region_hint);
     proc_lock_leave();
 }
 
