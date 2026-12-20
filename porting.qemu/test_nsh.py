@@ -6,6 +6,7 @@ make -C porting.qemu/system x NSH=yes. Requires mke2fs and qemu-system-aarch64.
 import argparse
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -14,11 +15,33 @@ import time
 PORT = Path(__file__).resolve().parent
 
 
-def image(work, sync):
+def prepare_sources(root, edit):
+    resources = root / "apps/nsh/res"
+    sources = PORT.parent / "system/xwin/apps/nsh/res"
+    for name in ("App.tsx", "App.test.tsx", "Keyboard.tsx"):
+        if (resources / name).read_bytes() != (sources / name).read_bytes():
+            raise RuntimeError(f"Stale guest {name}, rebuild the X image with NSH=yes")
+    if edit:
+        # Only the disposable copy changes. Keep the original click sequence
+        # and assert its new value both on the counter and in the history.
+        for name, before, after in (
+            ("App.tsx", "signal(0)", "signal(40)"),
+            ("App.test.tsx", 'waitFor("• 1")', 'waitFor("• 41")'),
+            ("App.test.tsx", 'toContain("1")', 'toContain("41")'),
+        ):
+            path = resources / name
+            source = path.read_text(encoding="utf-8")
+            if source.count(before) != 1:
+                raise RuntimeError(f"Unexpected counter fixture in {name}: {before}")
+            path.write_text(source.replace(before, after), encoding="utf-8")
+
+
+def image(work, sync, edit):
     root = work / "rootfs"
     shutil.copytree(PORT / "system/build_aarch64", root)
     if not (root / "apps/nsh/nsh").is_file():
         raise RuntimeError("Rebuild the X image with NSH=yes")
+    prepare_sources(root, edit)
     if sync:
         settings = root / "etc/x/x.json"
         config = json.loads(settings.read_text())
@@ -40,8 +63,8 @@ def image(work, sync):
     return disk
 
 
-def run(work, memory, timeout, sync):
-    disk = image(work, sync)
+def run(work, memory, timeout, sync, edit=False):
+    disk = image(work, sync, edit)
     log = work / "serial.log"
     command = [
         "qemu-system-aarch64", "-M", "virt,highmem=on,gic-version=3,accel=tcg",
@@ -64,11 +87,24 @@ def run(work, memory, timeout, sync):
             proc.terminate()
     output = log.read_text(errors="replace") if log.exists() else ""
     print(output)
+    return verify(output, sync)
+
+
+def verify(output, sync):
     expected = "present=keyed" if sync else "present=async"
     markers = ("IPC_IO_FRAME=1", expected, "NSH_SMOKE_OK", "audit_errors=0", "login:")
+    markers += tuple(f"nsh: loaded /apps/nsh/res/{name}"
+                     for name in ("compiler.js", "runtime.js", "App.tsx", "App.test.tsx"))
     if (not all(s in output for s in markers)
             or any(s in output for s in ("NSH_SMOKE_FAIL", "abort!!"))):
         raise SystemExit("Native Shell guest test failed or timed out")
+    presses = re.findall(r"NSH TSX press (\d+) pixels=([0-9a-fA-F]+)\b", output)
+    if [number for number, _ in presses] != ["1", "2", "3"]:
+        raise SystemExit(f"Expected three TSX button presses, got {presses}")
+    frames = [int(value, 16) for _, value in presses]
+    if any(a == b for a, b in zip(frames, frames[1:])):
+        raise SystemExit("Successive TSX button presses rendered identical pixels")
+    return frames
 
 
 if __name__ == "__main__":
@@ -77,6 +113,14 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--sync", action="store_true",
                         help="disable fps_async in the temporary image and check keyed presentation")
+    parser.add_argument("--edit-tsx", action="store_true",
+                        help="also boot with initial count 40 in the temporary TSX and compare frames")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        run(Path(tmp), args.memory, args.timeout, args.sync)
+        original = run(Path(tmp), args.memory, args.timeout, args.sync)
+    if args.edit_tsx:
+        with tempfile.TemporaryDirectory() as tmp:
+            edited = run(Path(tmp), args.memory, args.timeout, args.sync, edit=True)
+        if any(a == b for a, b in zip(original, edited)):
+            raise SystemExit("Editing TSX did not change every corresponding counter frame")
+        print("NSH_TSX_EDIT_OK")
