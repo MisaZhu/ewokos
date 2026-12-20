@@ -304,6 +304,9 @@ static void mark_all_frame_dirty(x_t* x, int32_t disp_index) {
     x_dirty(x, disp_index);
 }
 
+static int xwin_apply_geometry(x_t* x, xwin_t* win, uint8_t type,
+        const grect_t* wsr_pre, const grect_t* winr_pre);
+
 int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
     if(fd < 0)
         return -1;
@@ -361,6 +364,46 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         __sync_synchronize();
     }
 
+    if(xwin_apply_geometry(x, win, type, &wsr_pre, &winr_pre) != 0)
+        return -1;
+
+    /*a hidden window's shadow gets painted over by whatever moves in below
+      it, so it has to be blended fresh when the window shows again*/
+    if(!win->xinfo->visible) {
+        win->shadow_valid = false;
+
+        /*hiding is not deleting: an invisible window keeps its list slot, so
+          nothing re-homes the server focus the way x_del_win does. A popup that
+          hid while it held the focus (Qt hides its menus exactly this way) would
+          leave x->win_focus dangling on a window nobody can see, and keyboard
+          and IME events would keep routing to it until the next click happened
+          to re-focus - the "app went dead after a submenu closed" symptom. Drop
+          a grab it still owned and hand focus to the topmost visible focusable
+          window: the parent menu while a cascade is still open, the application
+          window once the last popup is gone.*/
+        if(x->current.popup_grab == win)
+            x->current.popup_grab = NULL;
+        if(x->current.mt_grab == win)
+            x->current.mt_grab = NULL;
+        if(x->win_focus == win) {
+            xwin_t* nf = get_top_focus_win(x, false);
+            if(nf != NULL && nf != win)
+                try_focus(x, nf);
+            else
+                x_unfocus(x);
+        }
+    }
+    return 0;
+}
+
+/*Geometry and canvas refresh shared by the client UPDATE_INFO path and the
+  server-side xwm theme apply: clamp the workspace, recompute the MAX
+  workspace against the current theme, ask xwm for the outer rect and
+  rebuild the canvases whenever either size moved. wsr_pre/winr_pre are the
+  rects from before the operation so a transient xwm refusal on a pure move
+  can be repaired without churning the window into a REBUILD.*/
+static int xwin_apply_geometry(x_t* x, xwin_t* win, uint8_t type,
+        const grect_t* wsr_pre, const grect_t* winr_pre) {
     int wsr_w = win->xinfo->wsr.w;
     int wsr_h = win->xinfo->wsr.h;
     int winr_w = win->xinfo->winr.w;
@@ -418,12 +461,12 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
     if(wsr_w == win->xinfo->wsr.w && wsr_h == win->xinfo->wsr.h &&
             win->xinfo->winr.w == win->xinfo->wsr.w &&
             win->xinfo->winr.h == win->xinfo->wsr.h &&
-            winr_pre.w > 0 && winr_pre.h > 0 &&
-            winr_pre.w >= wsr_pre.w && winr_pre.h >= wsr_pre.h) {
-        win->xinfo->winr.x = win->xinfo->wsr.x - (wsr_pre.x - winr_pre.x);
-        win->xinfo->winr.y = win->xinfo->wsr.y - (wsr_pre.y - winr_pre.y);
-        win->xinfo->winr.w = win->xinfo->wsr.w + (winr_pre.w - wsr_pre.w);
-        win->xinfo->winr.h = win->xinfo->wsr.h + (winr_pre.h - wsr_pre.h);
+            winr_pre->w > 0 && winr_pre->h > 0 &&
+            winr_pre->w >= wsr_pre->w && winr_pre->h >= wsr_pre->h) {
+        win->xinfo->winr.x = win->xinfo->wsr.x - (wsr_pre->x - winr_pre->x);
+        win->xinfo->winr.y = win->xinfo->wsr.y - (wsr_pre->y - winr_pre->y);
+        win->xinfo->winr.w = win->xinfo->wsr.w + (winr_pre->w - wsr_pre->w);
+        win->xinfo->winr.h = win->xinfo->wsr.h + (winr_pre->h - wsr_pre->h);
     }
 
     /* frame_g is sized from winr, not wsr. Theme/style/title changes can
@@ -574,32 +617,6 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
     if((type & X_UPDATE_REFRESH) != 0 || win->xinfo->alpha) {
         mark_all_frame_dirty(x, win->xinfo->display_index);
     }
-    /*a hidden window's shadow gets painted over by whatever moves in below
-      it, so it has to be blended fresh when the window shows again*/
-    if(!win->xinfo->visible) {
-        win->shadow_valid = false;
-
-        /*hiding is not deleting: an invisible window keeps its list slot, so
-          nothing re-homes the server focus the way x_del_win does. A popup that
-          hid while it held the focus (Qt hides its menus exactly this way) would
-          leave x->win_focus dangling on a window nobody can see, and keyboard
-          and IME events would keep routing to it until the next click happened
-          to re-focus - the "app went dead after a submenu closed" symptom. Drop
-          a grab it still owned and hand focus to the topmost visible focusable
-          window: the parent menu while a cascade is still open, the application
-          window once the last popup is gone.*/
-        if(x->current.popup_grab == win)
-            x->current.popup_grab = NULL;
-        if(x->current.mt_grab == win)
-            x->current.mt_grab = NULL;
-        if(x->win_focus == win) {
-            xwin_t* nf = get_top_focus_win(x, false);
-            if(nf != NULL && nf != win)
-                try_focus(x, nf);
-            else
-                x_unfocus(x);
-        }
-    }
     return 0;
 }
 
@@ -670,8 +687,30 @@ static int xwm_theme_update(x_t* x) {
     if(res == 0) {
         xwin_t* win = x->win_head;
         while(win != NULL) {
-            xwin_revalidate_geometry(x, win);
-            win = win->next;
+            xwin_t* next = win->next;
+            if(win->xinfo != NULL && !win_decoration_less(win)) {
+                grect_t wsr_pre = win->xinfo->wsr;
+                grect_t winr_pre = win->xinfo->winr;
+                /*the same refresh a client REFRESH update runs: the new
+                  titleH/frameW/shadow move the outer rect (and the MAX
+                  workspace), so the canvases are rebuilt where sizes moved.
+                  Without it the ring keeps its old picture until the next
+                  focus change happens to run this path for the window.*/
+                if(xwin_apply_geometry(x, win, X_UPDATE_REFRESH,
+                            &wsr_pre, &winr_pre) == 0) {
+                    /*rebuilt canvases carry new shm ids: tell the client to
+                      remap and redraw, exactly like the desktop theme path*/
+                    win->xinfo->update_theme = true;
+                    xevent_t ev;
+                    ev.type = XEVT_WIN;
+                    ev.value.window.event = XEVT_WIN_REPAINT;
+                    x_push_event(x, win, &ev);
+                }
+            }
+            else {
+                xwin_revalidate_geometry(x, win);
+            }
+            win = next;
         }
     }
 
