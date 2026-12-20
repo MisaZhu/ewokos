@@ -267,6 +267,8 @@
     };
     if(n.type==="Canvas") {
       try {n.props.draw?.(c,{width,height});}catch(e){return;}
+    } else if(String(n.props.src).startsWith("/apps/nsh/res/gallery/")) {
+      nativeIcon(x,y,width,height,0,n.props.src);
     } else if(String(n.props.src).startsWith("data:image/svg+xml,")) {
       const svg=decodeURIComponent(n.props.src.slice(19));
       c.strokeStyle=n.s.tintColor;
@@ -316,6 +318,79 @@
     return s;
   }
   const sizeOf=v=>typeof v==="string" && v.endsWith("%") ? -parseFloat(v) : Number(v)||0;
+  // Keep a bounded band of rows around the viewport. Unmounted rows retain
+  // estimated heights as spacers so very long lists stay scrollable.
+  function listView(p) {
+    const items=p.each || [], count=items.length;
+    const columns=Math.max(1,Math.min(32,p.numColumns||1));
+    const rows=Math.ceil(count/columns), gap=+p.contentStyle?.gap||0;
+    const extent=Math.max(1,+p.estimatedItemSize||52)+gap;
+    const start=Math.max(0,Math.floor((offsets.get(scrollIndex)||0)/extent)-6);
+    const end=Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/extent)+12));
+    const children=[];
+    if(p.header) children.push(p.header);
+    if(start) children.push(h(View,{style:{height:start*extent}}));
+    for(let r=start;r<end;r++) {
+      const cells=[];
+      for(let col=0;col<columns;col++) {
+        const i=r*columns+col;
+        const item=i<count ? p.children(()=>items[i],()=>i) : null;
+        cells.push(h(View,{style:columns>1?{flex:1}:undefined,__item:i<count?i:undefined},item));
+      }
+      children.push(columns===1 ? cells[0] : h(View,{style:{flexDirection:"row",gap}},cells));
+    }
+    if(rows>end) children.push(h(View,{style:{height:(rows-end)*extent}}));
+    if(!count) children.push(p.empty);
+    if(p.footer) children.push(p.footer);
+    return h("Scroll",{...p,__extent:extent,__cols:columns},
+      h(View,{style:p.contentStyle},children));
+  }
+  let viewHeight=0, dirtyID, recentScroll;
+  function invalidate() {
+    if(dirtyID===undefined) dirtyID=nativeSignal();
+    nativeTouch(dirtyID);
+  }
+  function scrollRef(n) {
+    const go=y=>{
+      const next=Math.max(0,Math.min(n.max||0,y));
+      if(next===n.offset)return;
+      offsets.set(n.scroll,next);
+      n.props.onScroll?.({offset:{x:0,y:next},bounds:bounds(n.box),contentSize:{width:n.box[2],height:n.max+n.box[3]}});
+      invalidate();
+    };
+    return {
+      scrollTo:({y})=>go(y),
+      scrollToEnd:()=>go(n.max||0),
+      scrollToIndex:({index,viewPosition=0})=>go(Math.floor(index/n.props.__cols)*n.props.__extent-viewPosition*n.box[3])
+    };
+  }
+  function wrap(label,size,width,limit) {
+    const lines=[];
+    for(const paragraph of label.split("\n")) {
+      let line="";
+      for(const word of paragraph.split(" ")) {
+        const joined=line?line+" "+word:word;
+        if(line && measure(size,joined)>width) {lines.push(line);line=word;}
+        else line=joined;
+      }
+      lines.push(line);
+    }
+    if(limit>0 && limit<lines.length) {
+      lines.length=limit;
+      lines[limit-1]+="…";
+    }
+    return lines.map(line=>{
+      if(measure(size,line)<=width) return line;
+      const chars=Array.from(line);
+      let l=0,r=chars.length;
+      while(l<r) {
+        const m=Math.ceil((l+r)/2);
+        if(measure(size,chars.slice(0,m).join("")+"…")>width) r=m-1;
+        else l=m;
+      }
+      return chars.slice(0,l).join("")+"…";
+    });
+  }
   function visit(node,parent,available) {
     if (node==null || typeof node==="boolean") return;
     if (Array.isArray(node)) return node.forEach(n=>visit(n,parent,available));
@@ -323,7 +398,16 @@
     if (typeof node==="function") return run(node,{},()=>visit(node(),parent,available));
     if (typeof node!=="object") return visit(h(Text,null,String(node)),parent,available);
     const {type,props}=node;
-    if (typeof type==="function") return run(type,props,()=>visit(type(props),parent,available));
+    if (typeof type==="function") {
+      try { return run(type,props,()=>visit(type(props),parent,available)); }
+      catch(error) {
+        if(type.name!=="Lazy") throw error;
+        globalThis.nativeLog?.("NSH_UNAVAILABLE "+String(error));
+        return visit(h(Text,{style:{color:"#b73030",fontSize:16,padding:16}},
+          "Unavailable: "+String(error)),parent,available);
+      }
+    }
+    if(type==="List") return visit(listView(props),parent,available);
     if (type===Window) return visit(props.children,parent,available);
     const s=styleOf(props);
     if (s.display==="none" || (type==="Overlay" && props.visible===false)) return;
@@ -331,36 +415,29 @@
     const p=s.padding||0, px=s.paddingHorizontal??p, py=s.paddingVertical??p;
     const left=s.paddingStart??s.paddingLeft??px, right=s.paddingEnd??s.paddingRight??px;
     const mx=s.marginHorizontal??s.margin??0,my=s.marginVertical??s.margin??0;
-    const width=Math.max(1, (sizeOf(s.width)>0 ? +s.width : available)-left-right);
+    const width=Math.max(1, (sizeOf(s.width)>0 ? +s.width : available)-left-right-
+      (s.marginStart??s.marginLeft??mx)-(s.marginEnd??s.marginRight??mx));
     const size=Math.round(Math.max(8,Math.min(128,s.fontSize||16)));
     const input=type==="Input";
     const label=input?String(props.value||props.placeholder||""):type===Text?flatten(props.children):"";
-    const lines=[];
-    if(label) {
-      for(const paragraph of label.split("\n")) {
-        if(input || s.numberOfLines===1 || measure(size,paragraph)<=width) { lines.push(paragraph); continue; }
-        let line="";
-        for (const word of paragraph.split(" ")) {
-          const joined=line?line+" "+word:word;
-          if (line && measure(size,joined)>width) { lines.push(line); line=word; }
-          else line=joined;
-        }
-        lines.push(line);
-      }
-    }
+    const lines=label ? input?[label]:wrap(label,size,width,s.numberOfLines):[];
     const tw=Math.max(0,...lines.map(line=>measure(size,line)));
     const lineHeight=s.lineHeight||size+4;
-    const id=nativeAdd(parent,+(s.flexDirection==="row"),align(s.alignItems),align(s.justifyContent),
+    const args=[parent,({row:1,"row-reverse":2})[s.flexDirection]||0,align(s.alignItems),align(s.justifyContent),
       s.flex||s.flexGrow||0,s.gap||0,left,right,s.paddingTop??py,s.paddingBottom??py,
       sizeOf(s.width),sizeOf(s.height),tw,lineHeight*lines.length,
       s.marginStart??s.marginLeft??mx,s.marginEnd??s.marginRight??mx,s.marginTop??my,s.marginBottom??my,
       +s.minWidth||0,+s.minHeight||0,+s.maxWidth||0,+s.maxHeight||0,+(s.position==="absolute"),
-      s.start??s.left??-32768,s.end??s.right??-32768,s.top??-32768,s.bottom??-32768,+(type==="Scroll"),+(s.flexWrap==="wrap"));
-    const n={id,type,parent,props,s,label,lines,size,lineHeight,left};
+      s.start??s.left??-32768,s.end??s.right??-32768,s.top??-32768,s.bottom??-32768,+(type==="Scroll"),+(s.flexWrap==="wrap")];
+    const id=nativeAdd(...args);
+    const n={id,type,parent,props,s,label,lines,size,lineHeight,left,right,args};
     nodes.push(n);
     if(type==="Scroll") n.scroll=scrollIndex++;
     if(input && typeof props.ref==="function") props.ref({focus:()=>{inputId=id},blur:()=>{inputId=-1}});
-    const descend=()=>visit(props.children,id,width);
+    const children=props.children;
+    const row=s.flexDirection==="row" && Array.isArray(children);
+    const columns=row?children.filter(c=>c?.props?.style?.flex===1).length:0;
+    const descend=()=>visit(children,id,columns>1?(width-(columns-1)*(s.gap||0))/columns:width);
     if(type===View || type==="Scroll" || type==="Overlay") props.__scope?props.__scope(descend):descend();
     if(parent===-1 && globalThis.baseAlert) visit(baseAlert(),id,width);
   }
@@ -371,6 +448,7 @@
   const bounds=([x,y,w,h])=>({origin:{x,y},size:{width:w,height:h},x,y,width:w,height:h});
   function makeRenderer(start) {
     return (w,h)=>{
+      viewHeight=h;
       globalThis.setViewport?.(w,h);
       cursor=start;
       nodes=[];
@@ -378,7 +456,27 @@
       visit(root,-1,w);
       nativeCompute(w,h);
       const frame=[0,0,w,h],labels=[];
-      for(const n of nodes) n.raw=nativeBox(n.id);
+      // Reflow measured text against the widths assigned by flexbox.
+      // Only layout is replayed. No JS components or effects run twice.
+      let changed=false;
+      for(const n of nodes) {
+        n.raw=nativeBox(n.id);
+        if(n.type!==Text || !n.label) continue;
+        const room=n.raw[2]-n.left-n.right;
+        if(room<=0 || (n.lines.length===1 && measure(n.size,n.label)<=room && n.lines[0]===n.label))continue;
+        const lines=wrap(n.label,n.size,room,n.s.numberOfLines);
+        if(lines.length!==n.lines.length) {
+          n.args[13]=lines.length*n.lineHeight;
+          changed=true;
+        }
+        n.lines=lines;
+      }
+      if(changed) {
+        nativeCompute(0,0);
+        for(const n of nodes) nativeAdd(...n.args);
+        nativeCompute(w,h);
+        for(const n of nodes) n.raw=nativeBox(n.id);
+      }
       for(const n of nodes) {
         const [x,y,width,height]=n.raw;
         const p=nodes[n.parent];
@@ -395,9 +493,15 @@
         n.childClip=(s.overflow==="hidden"||n.type==="Scroll")?n.visible:clip;
         if(n.type==="Scroll") {
           n.offset=Math.min(offsets.get(n.scroll)||0,n.max||0);
-          n.props.ref?.({scrollTo:({y})=>offsets.set(n.scroll,Math.max(0,y))});
+          if(typeof n.props.ref==="function") n.props.ref(scrollRef(n));
+          if(n.props.onViewableItemsChange) n.viewable=[];
         }
         if(!n.visible[2]||!n.visible[3]) continue;
+        const list=nodes[p?.parent];
+        if(n.props.__item!=null && list?.viewable &&
+            n.visible[3]>=height*(list.props.viewabilityConfig?.itemVisibleThreshold||0)) {
+          list.viewable.push({index:n.props.__item,item:list.props.each[n.props.__item]});
+        }
         globalThis.nativeClip?.(...clip);
         const bg=color(s.backgroundColor,0),border=color(s.borderColor,0),r=Math.min(256,s.borderRadius||0);
         const edge=border&&s.borderWidth||0;
@@ -408,7 +512,7 @@
         if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
         const input=n.type==="Input";
         const ink=color(input&&!n.props.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
-        let top=y+(input?Math.floor((height-n.size)/2):2);
+        let top=y+(input?Math.floor((height-n.size)/2):2+n.args[8]);
         if(input&&inputId===n.id) nativeRect(x,y+height-2,width,2,0,0xff366af6);
         if(n.lines.length) globalThis.nativeClip?.(...n.visible);
         for(const line of n.lines) {
@@ -425,6 +529,7 @@
         globalThis.nativeClip?.(...n.visible);
         nativeRect(x+w-4,y+n.offset*(h-len)/n.max,3,len,1,0xffaeb5c0);
       }
+      for(const n of nodes) if(n.viewable) n.props.onViewableItemsChange({viewableItems:n.viewable});
       const summary=labels.join(" ");
       if(globalThis.nativeLog && summary!==shown) {
         shown=summary;
@@ -436,8 +541,8 @@
     for(const n of nodes.slice().reverse()) if(n.max>0 && inside(n.visible,x,y)){
       const next=Math.min(n.max,Math.max(0,n.offset+delta));
       if(next===n.offset) continue;
-      offsets.set(n.scroll,next);
-      n.props.onScroll?.({offset:{x:0,y:next},bounds:bounds(n.box),contentSize:{width:n.box[2],height:n.max+n.box[3]}});
+      recentScroll=n.scroll;
+      scrollRef(n).scrollTo({y:next});
       return 1;
     }
     return 0;
@@ -447,7 +552,7 @@
     inputId=-1;
     for(const n of nodes.slice().reverse()){
       if(!inside(n.visible,x,y)) continue;
-      if(n.type==="Input"){inputId=n.id;n.props.onFocus?.();return;}
+      if(n.type==="Input"){inputId=n.id;n.props.onFocus?.();invalidate();return;}
       if(n.props.onPress) {
         focus=buttons().indexOf(n);
         globalThis.nativeLog?.("NSH_PRESS "+(n.props.accessibilityLabel||n.label||n.id)+" "+x+","+y);
@@ -464,6 +569,11 @@
   globalThis.keyEvent = (value,down,shift,ctrl) => {
     const key = ({9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]
       || String.fromCharCode(value).toLowerCase();
+    if(down && (ctrl||held.has(control)) && (value===11||key==="k"||key==="b")) {
+      globalThis.dispatchKey?.("mod+"+(value===11?"k":key));
+      invalidate();
+      return false;
+    }
     const input=nodes[inputId];
     if (input?.type==="Input") {
       if (down) {
@@ -474,6 +584,14 @@
         else if(value>=32&&value<127) input.props.onChange?.(text+String.fromCharCode(value));
       }
       return false;
+    }
+    if(down && (value===5||value===24)) {
+      const list=nodes.find(n=>n.scroll===recentScroll&&n.max>0)||nodes.find(n=>n.max>0);
+      if(list) {
+        const [x,y,w,h]=list.visible;
+        scrollAt(x+w/2,y+h/2,value===5?-72:72);
+        return false;
+      }
     }
     const modifier = key === "shift" || key === "ctrl";
     const physical = modifier ? value : key;
