@@ -6,7 +6,7 @@ import re
 import subprocess
 import tempfile
 import time
-import wave
+import struct
 
 from test_nsh_gallery import image, machine, qmp, click, wait_for
 
@@ -79,10 +79,20 @@ globalThis.makeMedia=env=>{
             if proc.poll() is None:
                 qmp(proc,"quit")
     if audible:
-        with wave.open(str(wav)) as f:
-            samples=f.readframes(f.getnframes())
-            assert len(samples)>48000 and any(samples)
-            print("NSH_AUDIO_OK",f.getnframes(),flush=True)
+        # Some QEMU WAV builds leave streaming RIFF length fields zero.
+        raw=wav.read_bytes()
+        assert raw[:4]==b"RIFF" and raw[8:12]==b"WAVE" and raw[36:40]==b"data"
+        assert struct.unpack_from("<HHI",raw,20)==(1,2,48000)
+        samples=[v[0] for v in struct.iter_unpack("<hh",raw[44:])]
+        peaks=max(abs(x) for x in samples)
+        assert peaks>100 and sum(abs(x)>100 for x in samples)>12000
+        # Positive zero crossings inside uninterrupted audio blocks.
+        tones=0
+        for start in range(0,len(samples)-4800,4800):
+            window=samples[start:start+4800]
+            tones+=40<=sum(a<=0<b for a,b in zip(window,window[1:]))<=48
+        assert tones>2,tones
+        print("NSH_AUDIO_OK",len(samples),peaks,tones,flush=True)
 
 
 if __name__=="__main__":

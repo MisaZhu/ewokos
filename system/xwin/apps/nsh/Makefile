@@ -10,7 +10,7 @@ include taffy.mk
 OBJS = $(ARCH)/video.o $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
 OBJS += $(ARCH)/standard.o
 $(ARCH)/standard.o: CFLAGS += -I$(BUILD_DIR)/include/wolfssl -DWOLFSSL_USER_SETTINGS
-RES = offline.json media.js flower.mp4 MEDIA.md api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
+RES = offline.json media.js flower.mp4 LICENSE-FFMPEG MEDIA.md api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
 
 OBJS += $(ARCH)/shader.o $(ARCH)/shader_cpu.o
 RES += shader.js
