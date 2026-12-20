@@ -1115,10 +1115,6 @@ static int32_t sys_idle_wfi(void) {
     if(_cpu_cores[get_core_id()].need_resched != 0)
         return 0;
 #endif
-#if defined(__aarch64__) && defined(KERNEL_SMP)
-    /* Return to the IRQ-enabled idle loop; never spin with IRQs masked. */
-    if(mailbox_idle_defer()) return 0;
-#endif
     wfi();
     return 0;
 }
@@ -1454,5 +1450,19 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
         return;
     }
     _svc_handler(code, arg0, arg1, arg2, ctx);
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    bool poll = code == SYS_IPC_MSG && mailbox_arm_idle();
+#endif
     kernel_unlock();
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    if(poll && mailbox_poll_idle()) {
+        /* Idle owns the frame. schedule() drains the inbox and honours
+         * normal priorities. Never touch ctx after replacing the frame. */
+        proc_account_pause_current();
+        kernel_lock();
+        schedule(ctx);
+        kernel_unlock();
+        proc_account_resume_current();
+    }
+#endif
 }

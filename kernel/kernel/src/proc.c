@@ -3454,6 +3454,9 @@ void proc_mailbox_remote(proc_t* p, unsigned direction) {
     s->posted++;
     if(_mail_inbox[core].num > s->peak) s->peak = _mail_inbox[core].num;
 #ifdef KERNEL_SMP
+#ifdef __aarch64__
+    if(kick && mailbox_post_idle(core)) kick = false;
+#endif
     if(kick) {
         s->kicks++;
         _cpu_cores[core].need_resched = 1;
