@@ -333,7 +333,7 @@
     if(xml && xml.length<3800 && sx>0 && sy>0)
       nativeIcon(x,y,width,height,0,'<svg width="32" height="32" viewBox="0 0 '+width/sx+' '+height/sy+'">'+xml+'</svg>');
   }
-  const measured = new Map(), offsets = new Map();
+  const measured = new Map(), offsets = new Map(), zooms = new Map();
   let inputId = -1, scrollIndex, shown = "";
   let previousInputs;
   function focusInput(n) {
@@ -390,7 +390,8 @@
     const columns=Math.max(1,Math.min(32,Math.floor(p.numColumns||1)));
     const rows=Math.ceil(count/columns), gap=+p.contentStyle?.gap||0;
     const extent=Math.max(1,(+p.estimatedItemSize||52)+gap);
-    const start=Math.max(0,Math.min(rows,Math.floor((offsets.get(scrollIndex)||0)/extent))-6);
+    const embedded=p.viewport==="parent";
+    const start=Math.max(0,Math.min(rows,Math.floor((offsets.get(embedded?scrollIndex-1:scrollIndex)||0)/extent))-6);
     const end=Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/extent)+12));
     const children=[];
     if(p.header) children.push(p.header);
@@ -407,6 +408,7 @@
     if(rows>end) children.push(h(View,{style:{height:(rows-end)*extent}}));
     if(!count) children.push(p.empty);
     if(p.footer) children.push(p.footer);
+    if(embedded)return h(View,{style:p.contentStyle},children);
     return h("Scroll",{...p,__extent:extent,__cols:columns},
       h(View,{style:p.contentStyle},children));
   }
@@ -420,10 +422,26 @@
       const next=Math.max(0,Math.min(n.max||0,y));
       if(next===n.offset)return;
       offsets.set(n.scroll,next);
-      n.props.onScroll?.({offset:{x:0,y:next},bounds:bounds(n.box),contentSize:{width:n.box[2],height:n.max+n.box[3]}});
+      n.props.scrollValue?.set(next);
+      n.props.onScroll?.({zoomScale:n.zoom?.scale??1,offset:{x:n.zoom?.left||0,y:next},bounds:bounds(n.box),contentSize:{width:n.box[2],height:n.max+n.box[3]}});
       invalidate();
     };
     return {
+      zoomTo:({scale,x,y})=>{
+        const {minimumZoomScale=1,maximumZoomScale=1,centerContent}=n.props;
+        scale=Math.max(minimumZoomScale,Math.min(maximumZoomScale,Number(scale)));
+        if(!(scale>0))return;
+        const [, ,w,h]=n.box;
+        const fit=(size,total,mid)=>total<size && centerContent ? (total-size)/2 :
+          Math.max(0,Math.min(total-size,mid*scale-size/2));
+        const left=fit(w,w*scale,x??w/2),height=n.contentHeight*scale;
+        const top=fit(h,height,y??h/2);
+        zooms.set(n.scroll,{scale,left});
+        offsets.set(n.scroll,top);
+        n.props.scrollValue?.set(top);
+        n.props.onScroll?.({zoomScale:scale,offset:{x:left,y:top},bounds:bounds(n.box),contentSize:{width:w*scale,height}});
+        invalidate();
+      },
       scrollTo:({y})=>go(y),
       scrollToEnd:()=>go(n.max||0),
       scrollToIndex:({index,viewPosition=0})=>go(Math.floor(index/n.props.__cols)*n.props.__extent-viewPosition*n.box[3])
@@ -503,7 +521,7 @@
     const n={id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity};
     nodes.push(n);
     if(type==="Scroll") n.scroll=scrollIndex++;
-    if(input && typeof props.ref==="function") props.ref({
+    if((input || props.focusable) && typeof props.ref==="function") props.ref({
       focus:()=>focusInput(n),blur:()=>{if(inputId===id)focusInput(null)}
     });
     const children=props.children;
@@ -560,13 +578,29 @@
       }
       for(const n of nodes) {
         const p=nodes[n.parent];
-        n.dy=(p?.dy||0)+(p?.offset||0);
-        const [x,y,width,height]=n.box=[n.raw[0],n.raw[1]-n.dy,n.raw[2],n.raw[3]];
+        // Transform the whole subtree before clipping and hit testing.
+        const z=n.scale=(p?.scale||1)*(p?.zoom?.scale||1);
+        const dx=p?p.box[0]+(n.raw[0]-p.raw[0])*z-(p.zoom?.left||0):n.raw[0];
+        let dy=p?p.box[1]+(n.raw[1]-p.raw[1])*z-(p.offset||0):n.raw[1];
+        const sticky=n.s.position==="sticky"&&p?.type==="Scroll";
+        if(sticky)dy=Math.max(dy,p.box[1]+(Number(n.s.top)||0));
+        if(n.s.translate)dy+=Number(n.s.translate[1])||0;
+        const [x,y,width,height]=n.box=[dx,dy,n.raw[2]*z,n.raw[3]*z].map(Math.round);
         const clip=n.clip=p?.childClip||frame;
+        if(sticky)p.childClip=intersect(clip,[x,y+height,width,clip[3]]);
+        const fontScale=z*(Number(n.s.scale)||1);
+        n.size=Math.max(1,Math.round(n.size*fontScale));
+        n.lineHeight*=fontScale;
+        n.left*=z;
         n.visible=intersect(clip,n.box);
         const s=n.s;
         n.childClip=(s.overflow==="hidden"||n.type==="Scroll")?n.visible:clip;
         if(n.type==="Scroll") {
+          n.contentHeight=(n.max||0)+height;
+          if(n.props.maximumZoomScale!=null || n.props.minimumZoomScale!=null){
+            n.zoom=zooms.get(n.scroll);
+            n.max=Math.max(0,n.contentHeight*(n.zoom?.scale??1)-height);
+          }else zooms.delete(n.scroll);
           n.offset=Math.min(offsets.get(n.scroll)||0,n.max||0);
           offsets.set(n.scroll,n.offset);
           if(typeof n.props.ref==="function") n.props.ref(scrollRef(n));
@@ -661,7 +695,7 @@
   const held = new Set(), armed = new Set();
   const leftShift = 0xa2, rightShift = 0xa3, control = 0x11;
   globalThis.keyEvent = (value,down,shift,ctrl) => {
-    const key = ({9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]
+    const key = ({4:"right",5:"up",19:"left",24:"down",9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]
       || String.fromCharCode(value).toLowerCase();
     const modifier = key === "shift" || key === "ctrl";
     const physical = modifier ? value : key;
@@ -699,7 +733,7 @@
       }
       return false;
     }
-    if(down && (value===5||value===24)) {
+    if(down && !input?.props.captureKeys?.includes(key) && (value===5||value===24)) {
       const list=nodes.find(n=>n.scroll===recentScroll&&n.max>0)||nodes.find(n=>n.max>0);
       if(list) {
         const [x,y,w,h]=list.visible;
@@ -718,7 +752,7 @@
     const code = value === leftShift ? "ShiftLeft" : value === rightShift ? "ShiftRight"
       : key.length === 1 ? "Key"+key.toUpperCase() : key[0].toUpperCase()+key.slice(1);
     for (const n of nodes)
-      n.props[down?"onKeyDown":"onKeyUp"]?.({key,code,defaultPrevented,modifiers,repeat});
+      if(!n.props.focusable || input===n) n.props[down?"onKeyDown":"onKeyUp"]?.({key,code,defaultPrevented,modifiers,repeat});
     if (down && key==="tab") focus = (focus+1) % Math.max(1,buttons().length);
     if (key==="space" || key==="enter") {
       if (down && !repeat && !defaultPrevented) armed.add(key);
