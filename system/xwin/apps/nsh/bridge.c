@@ -10,7 +10,7 @@ void register_desktop(JSContext *,JSValueConst);
 void register_sound(JSContext *,JSValueConst);
 void register_web(JSContext *,JSValueConst);
 void close_web(void);
-void register_standard(JSContext *,JSValueConst);
+void register_standard(JSContext *,JSValueConst,const char *);
 static JSRuntime *rt;
 static JSContext *ctx;
 static JSValue video_info(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
@@ -272,7 +272,7 @@ int nsh_open(const char *path) {
     register_desktop(ctx,global);
     register_sound(ctx,global);
     register_web(ctx,global);
-    register_standard(ctx,global);
+    register_standard(ctx,global,path);
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
     extern void install_shader(JSContext *, JSValueConst);
     install_shader(ctx,global);

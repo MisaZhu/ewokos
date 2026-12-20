@@ -13,6 +13,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <ewoksys/proc.h>
+#include <ewoksys/session.h>
 #include <fcntl.h>
 #include <zlib.h>
 #include <wolfssl/wolfcrypt/hash.h>
@@ -306,6 +307,70 @@ static JSValue local_socket(JSContext *ctx,const char *op,int argc,JSValueConst 
     return JS_ThrowTypeError(ctx,"Unsupported socket operation");
 }
 
+// Storage is independent of the fs API's volatile /tmp directory. Only
+// the native launcher chooses an entry point, never a JavaScript argument.
+static uint64_t app_id;
+static JSValue storage(JSContext *ctx,int argc,JSValueConst *args){
+    int32_t slot;
+    if(JS_ToInt32(ctx,&slot,args[1]))return JS_EXCEPTION;
+    if(slot!=0 && slot!=1)return JS_ThrowRangeError(ctx,"Invalid storage slot");
+    struct stat st;
+    char root[SESSION_HOME_MAX+32];
+    session_info_t user;
+    if(session_get_by_uid(getuid(),&user)!=0)goto fail;
+    const char *home=user.home;
+
+    if(!home || strncmp(home,"/home/",6) || !home[6] || home[6]=='.' ||
+       strchr(home+6,'/') || strlen(home)+32>=sizeof(root))goto fail;
+    if(lstat(home,&st)&&mkdir(home,0700))goto fail;
+    if(lstat(home,&st) || !S_ISDIR(st.st_mode))goto fail;
+    snprintf(root,sizeof(root),"%s/.nsh",home);
+    if(lstat(root,&st) && mkdir(root,0700))goto fail;
+    if(lstat(root,&st) || !S_ISDIR(st.st_mode))goto fail;
+    char path[FS_FULL_NAME_MAX];
+    snprintf(path,sizeof(path),"%s/%08x%08x-%d",root,(uint32_t)(app_id>>32),(uint32_t)app_id,slot);
+    int exists=!lstat(path,&st);
+    if(exists && !S_ISREG(st.st_mode))goto fail;
+    if(argc==2){
+        if(!exists)return JS_NULL;
+        if(st.st_size<0 || st.st_size>LIMIT)goto fail;
+        int fd=open(path,O_RDONLY|O_NOFOLLOW);
+        if(fd<0)goto fail;
+        size_t n=st.st_size,off=0;
+        char *buf=js_malloc(ctx,n+1);
+        if(!buf){close(fd);return JS_EXCEPTION;}
+        while(off<n){
+            int got=read(fd,buf+off,n-off);
+            if(got<=0)break;
+            off+=got;
+        }
+        close(fd);
+        JSValue result=off==n?JS_NewStringLen(ctx,buf,n):JS_NULL;
+        js_free(ctx,buf);
+        return result;
+    }
+    size_t n,off=0;
+    const char *data=JS_ToCStringLen(ctx,&n,args[2]);
+    if(!data)return JS_EXCEPTION;
+    int fd=n<=LIMIT?open(path,O_CREAT|O_WRONLY|O_TRUNC|O_NOFOLLOW,0600):-1;
+    if(fd>=0){
+        while(off<n){
+            int count=write(fd,data+off,n-off);
+            if(count<=0)break;
+            off+=count;
+        }
+        close(fd);
+    }
+    JS_FreeCString(ctx,data);
+    if(fd>=0 && off==n)return JS_UNDEFINED;
+fail:
+    if(argc==2){
+        printf("NSH_STORAGE volatile: private home unavailable, using process memory\n");
+        return JS_FALSE;
+    }
+    return JS_ThrowInternalError(ctx,"Storage I/O failed or quota exceeded");
+}
+
 static JSValue standard(JSContext *ctx,JSValueConst self,int argc,JSValueConst *args){
     if(argc<1)return JS_ThrowTypeError(ctx,"Missing operation");
     const char *op=JS_ToCString(ctx,args[0]);
@@ -334,6 +399,7 @@ static JSValue standard(JSContext *ctx,JSValueConst self,int argc,JSValueConst *
         result=getentropy(bytes,sizeof(bytes))?JS_ThrowInternalError(ctx,"No entropy")
                     :JS_NewArrayBufferCopy(ctx,bytes,sizeof(bytes));
     }else if(argc<2)result=JS_ThrowTypeError(ctx,"Missing argument");
+    else if(!strcmp(op,"storage"))result=storage(ctx,argc,args);
     else if(!strncmp(op,"tcp.",4))result=local_socket(ctx,op,argc,args);
     else if(!strcmp(op,"ws.accept")){
         size_t n;
@@ -373,6 +439,9 @@ static JSValue standard(JSContext *ctx,JSValueConst self,int argc,JSValueConst *
     return result;
 }
 
-void register_standard(JSContext *ctx,JSValueConst global){
+void register_standard(JSContext *ctx,JSValueConst global,const char *entry){
+    app_id=14695981039346656037ULL;
+    for(const unsigned char *p=(const unsigned char*)entry;*p;p++)
+        app_id=(app_id^*p)*1099511628211ULL;
     JS_SetPropertyStr(ctx,global,"nativeStandard",JS_NewCFunction(ctx,standard,"nativeStandard",1));
 }
