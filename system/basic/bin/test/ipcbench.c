@@ -7,21 +7,39 @@
 #include <string.h>
 
 #define SAMPLES 32
+#define REGION_BYTES 32768
+static unsigned char reference[REGION_BYTES];
+
 static int run(int fd, size_t size, int registered) {
     unsigned char* p = registered ? io_alloc(size) : malloc(size);
     if(!p)
         return 1;
     ipc_route_stats_t before[IPC_ROUTE_COUNT], after[IPC_ROUTE_COUNT];
     uint32_t times[SAMPLES];
+    const int mode = ipc_router_get_mode();
+    const int region = !registered && size == REGION_BYTES && mode == IPC_MODE_REGION;
+    uint32_t first = 0;
     ipc_router_stats(before);
     int rc = 0;
     for(unsigned i = 0; i < SAMPLES; i++) {
         uint64_t a, b;
+        /* Force a stale or short copy to differ even on repeated reads. */
+        if(region)
+            for(size_t k = 0; k < size; k++)
+                p[k] = (unsigned char)~reference[k];
         if(lseek(fd, 0, SEEK_SET) < 0 || kernel_tic_nsec(&a) ||
                 read(fd, p, size) != (ssize_t)size || kernel_tic_nsec(&b) || b < a) {
             rc = 1;
             break;
         }
+        if(!i && !registered && size == REGION_BYTES && mode == IPC_MODE_LEGACY)
+            memcpy(reference, p, size);
+        if(region && memcmp(reference, p, size)) {
+            printf("ipcbench: FAIL region data mismatch sample=%u\n", i);
+            rc = 1;
+            break;
+        }
+        if(!i) first = b-a;
         unsigned j = i;
         while(j && times[j-1] > b-a) {
             times[j] = times[j-1];
@@ -36,6 +54,13 @@ static int run(int fd, size_t size, int registered) {
         for(unsigned i = 0; i < IPC_ROUTE_COUNT; i++)
             printf(" %u", after[i].calls - before[i].calls);
         printf("\n");
+        if(region) {
+            /* Exclude exactly one first sample from the sorted row. */
+            unsigned mid = (SAMPLES-1)/2;
+            uint32_t hot = times[mid + (first <= times[mid])];
+            printf("ipcbench-region: first_ns=%u warm_n=%u warm_median_ns=%u verified=%u\n",
+                   first, SAMPLES-1, hot, SAMPLES);
+        }
     }
     if(registered)
         io_free(p);
