@@ -9,7 +9,7 @@ using the upstream Rust reactive graph and Taffy 0.16.0 for layout.
 ## Build and run
 
 From the repository root, put the EwokOS AArch64 cross tools
-(`aarch64-none-elf-*`), Cargo and Rust on PATH. The tested environment
+(`aarch64-none-elf-*`), Python 3, Cargo and Rust on PATH. The tested environment
 uses GCC 14.2.1, Rust 1.96.0 and 16 KiB guest pages. Cargo fetches the
 locked dependencies on the first build. The compiler is checked in, so
 only rebuilding [compiler.js](qjs/README.md) requires Node and npm.
@@ -53,6 +53,10 @@ Run any one of these commands in the guest X session.
 /apps/nsh/nsh --gallery
 /apps/nsh/nsh --gallery Accordion
 /apps/nsh/nsh --gallery Tabs
+/apps/nsh/nsh --gallery Shader
+/apps/nsh/nsh --gallery WebView
+/apps/nsh/nsh --gallery Video
+/apps/nsh/nsh --gallery "Standard APIs"
 ```
 
 Both entry forms load the unmodified official Gallery TSX. The optional
@@ -91,6 +95,10 @@ python3 porting.qemu/test_nsh.py --edit-tsx
 python3 porting.qemu/test_nsh.py --sync
 python3 porting.qemu/test_nsh.py --modules
 python3 porting.qemu/test_nsh_gallery.py --output /tmp/ewok-gallery
+python3 porting.qemu/test_nsh_keys.py --log /tmp/ewok-keys.log
+python3 porting.qemu/test_nsh_gallery_all.py --output /tmp/ewok-pages
+python3 porting.qemu/report_nsh_gallery.py /tmp/ewok-pages
+python3 porting.qemu/test_nsh_loopback.py --output /tmp/ewok-loopback
 ```
 
 The guest runs `/apps/nsh/nsh --smoke` and evaluates the original
@@ -109,6 +117,28 @@ Notifications transitions and checks for changed pixels in the content
 pane. Its `--gallery-test` guest option logs visible labels and presses.
 Use that option only with test inputs. Normal launches omit those logs.
 
+On an Apple Silicon Mac, add `--hvf` to the keys and all-pages commands.
+Use `--jobs 4` for parallel guests or `--pages Shader Video "Standard APIs"`
+to repeat a selection. The all-pages test creates a separate disk per
+entry. It appends a test observer to the temporary JS runtime, checks
+the sidebar selection, module read, lazy component and visible content,
+and records serial output, screenshots and content hashes in the output
+directory. A pass covers startup and rendering. It does not exercise every
+control. The keys test injects all 22 key transitions of `colorshello`
+in one QMP call and checks both the XIM events and the search text.
+The virt keyboard queues changes, including empty release snapshots.
+The virt X startup profile enables ordered delivery with `vkeybd -q`.
+Rebuild the virt X system to install both keyboard drivers and the new
+startup profile. Replacing only the NSH application leaves input unchanged.
+
+Open `/tmp/ewok-pages/index.html` with its sibling PNG and log files.
+The loopback test builds a guest-only echo program and adds it to a
+temporary disk. A single-port QEMU hub provides a network device with
+no host or external connection. The test invokes the official TCP and
+WebSockets button handlers, then checks the displayed strings and the
+server logs for the TCP, module WebSocket and global WebSocket exchanges.
+It does not inject mouse events. Keep the AArch64 compiler on PATH.
+
 From this directory, run the host checks with Node.
 
 ```sh
@@ -118,6 +148,8 @@ node tests/render.js
 node tests/input.js
 node tests/plot.js
 node tests/terminal.js
+node tests/media.js
+node tests/standard.js
 node tests/gallery.js Switch
 node tests/gallery.js DataTable
 node tests/gallery.js --all
@@ -144,13 +176,33 @@ Scroll and List use clipped viewports. Text wraps after Taffy
 assigns widths. The renderer rebuilds the tree on redraw, so signal
 creation order must remain stable within each component.
 
+### Gallery backends
+
+* **Shader** uses eight bundled WGSL kernels. Python translates their
+  trusted source expressions into C++ at build time. The guest matches
+  the source and rasterizes on the CPU, with time and uniform updates.
+  It has no general runtime WGSL compiler or GPU backend.
+* **WebView** implements a small inline HTML/CSS subset and message
+  handlers in the app's QuickJS context. Only use trusted inline content.
+  Site navigation uses a text cache of two pages. There is no general
+  browser engine, network browsing or script isolation.
+* **Video** decodes a bundled Motion JPEG conversion of the muted MDN
+  flower clip at 320 × 180 and 10 fps. See [media details](res/MEDIA.md)
+  for provenance and limits. The port has no general MP4 or audio decoder.
+* **Standard APIs** provides a subset of Buffer, paths, file URLs,
+  process events, SHA-256, gzip and file operations under `/tmp/nsh`.
+  The guest data directory is volatile. Session UUIDs use the guest's
+  limited entropy source and must not be used as secrets. Subprocesses
+  support echo and cat with at most 256 bytes of input. Gallery denies
+  host exit. TCP and WebSocket clients target the demo's loopback echo
+  ports 9876 and 9877. They require a network service and echo servers.
+  WebSocket payloads are limited to single frames of up to 125 bytes.
+
 This is a partial implementation. Nested text is flattened, only a
 subset of Flexbox styles and Canvas operations are supported, motion
 uses reduced-motion behavior and storage is process-local. The port
 does not provide the upstream JIT, CLI, multiple windows, OS notification
-service, GPU shaders, WebView or video playback. Standard APIs requires
-Node modules such as `buffer` that are missing here. These four demos
-are expected to fail the full scan. Terminal does not spawn OS processes.
+service or a general-purpose shell for Terminal.
 Editor and RichEditor support a subset of the original editing commands.
 The Storage demo can repeat its startup counter update on repaint.
 A visible Gallery entry does not imply a working

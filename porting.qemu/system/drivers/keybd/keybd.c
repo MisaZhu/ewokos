@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <string.h>
 #include <ewoksys/vfs.h>
+#include <ewoksys/ipc.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/interrupt.h>
 #include <ewoksys/klog.h>
@@ -24,6 +25,13 @@ typedef struct
 } key_data_t;
 
 static key_data_t key_data;
+
+// Preserve each transition, including an empty snapshot after key-up.
+// A full FIFO leaves new events in the virtqueue until the reader catches up.
+#define SNAPSHOTS 256
+static key_data_t pending[SNAPSHOTS];
+static unsigned first, count;
+
 
 void key_press(uint8_t key_code)
 {
@@ -56,27 +64,6 @@ void key_release(uint8_t key_code)
     }
 }
 
-int get_key_code(char *buf)
-{
-    int num = 0;
-    
-    // Process all currently pressed keys.
-    for (int i = 0; i < key_data.key_count; i++)
-    {
-        uint8_t key = key_data.key_code[i];
-        // If the key is not mapped in keymap, fall back to the raw key code.
-        if (key < sizeof(keymap) && keymap[key] != 0)
-        {
-            buf[num++] = keymap[key];
-        }
-        else
-        {
-            buf[num++] = key;
-        }
-    }
-    return num;
-}
-
 static int keybd_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t *info,
                       void *buf, int size, off_t offset, void *p)
 {
@@ -87,8 +74,22 @@ static int keybd_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t *info,
     (void)p;
     (void)info;
 
-    int num = get_key_code(buf);
-    return num ? num : VFS_ERR_RETRY;
+    if (size <= 0)
+        return 0;
+    if (!count && !key_data.key_count)
+        return VFS_ERR_RETRY;
+    const key_data_t *state = &key_data;
+    if (count) {
+        state = &pending[first];
+        first = (first + 1) % SNAPSHOTS;
+        count--;
+    }
+    int n = state->key_count < size ? state->key_count : size;
+    for (int i = 0; i < n; i++) {
+        uint8_t key = state->key_code[i];
+        ((uint8_t*)buf)[i] = key < sizeof(keymap) && keymap[key] ? keymap[key] : key;
+    }
+    return n;
 }
 
 static uint32_t keybd_check_poll_events(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, void* p)
@@ -99,7 +100,7 @@ static uint32_t keybd_check_poll_events(vdevice_t* dev, int fd, int from_pid, fs
     (void)info;
     (void)p;
 
-    return key_data.key_count > 0 ? VFS_EVT_RD : 0;
+    return count || key_data.key_count ? VFS_EVT_RD : 0;
 }
 
 struct virtio_input_event
@@ -119,6 +120,7 @@ void keybd_interrupt_handle(virtio_dev_t virt_dev, struct virtio_input_event *ev
 
     if (event->type == EV_KEY)
     {
+        uint8_t before = key_data.key_count;
         if (event->value)
         {
             key_press(event->code);
@@ -126,6 +128,11 @@ void keybd_interrupt_handle(virtio_dev_t virt_dev, struct virtio_input_event *ev
         else
         {
             key_release(event->code);
+        }
+        if (before != key_data.key_count) {
+            pending[(first + count) % SNAPSHOTS] = key_data;
+            count++;
+            _keybd_pending_wakeup = 1;
         }
     }
     else if (event->type == EV_SYN)
@@ -138,7 +145,12 @@ static int keybd_loop_step(vdevice_t* dev, void* p)
 {
     virtio_dev_t vio = (virtio_dev_t)p;
     if (vio != NULL) {
-        virtio_input_drain(vio, 0);
+        // The hardware IRQ only acknowledges. Changes are published by
+        // drain here, serialized against vdevice read IPC.
+        ipc_disable();
+        if (SNAPSHOTS - count >= 32)  // full virtio queue (VIRTIO_QUEUE_SIZE)
+            virtio_input_drain(vio, SNAPSHOTS - count);
+        ipc_enable();
     }
     if (_keybd_pending_wakeup != 0) {
         _keybd_pending_wakeup = 0;
