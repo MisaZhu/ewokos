@@ -11,6 +11,11 @@ static JSContext *ctx;
 static int failed;
 static int budget;
 static int testing;
+static const char *demo;
+static int pending, passes, gallery;
+void nsh_set_demo(const char *name) { gallery=1; demo=name ? name : getenv("NSH_GALLERY_DEMO"); if (!demo) demo="Switch"; }
+int nsh_needs_render(void) { return pending; }
+
 
 /* QuickJS polls the callback every few thousand instructions. Bound
  * user scripts and promise chains independently of the guest clock. */
@@ -20,15 +25,16 @@ static int interrupt(JSRuntime *runtime, void *opaque) {
 
 
 static JSValue native_call(JSContext *c, JSValueConst self, int argc, JSValueConst *argv, int op) {
-    static const int arity[] = {14,2,1,6,5,2,0,1};
+    static const int arity[] = {29,2,1,6,5,2,0,1,4,6,1};
     if (argc != arity[op]) return JS_ThrowTypeError(c,"wrong native argument count");
-    int v[14] = {0};
+    int v[29] = {0};
     int count = argc;
-    if (op == 4 || op == 5) --count;
+    if (op == 4 || op == 5 || op == 9 || op == 10) --count;
+    if (op == 0) count=4;
     for (int i = 0; i < count; ++i)
         if (JS_ToInt32(c, &v[i], argv[i])) return JS_EXCEPTION;
-    if (op == 3 || op == 4) {
-        int fields = op == 3 ? 5 : 3;
+    if (op == 3 || op == 4 || op == 8 || op == 9) {
+        int fields = op == 3 ? 5 : op == 4 ? 3 : 4;
         for (int i = 0; i < fields; ++i)
             if (v[i] < -32768 || v[i] > 32767)
                 return JS_ThrowRangeError(c,"drawing coordinate out of range");
@@ -38,8 +44,16 @@ static JSValue native_call(JSContext *c, JSValueConst self, int argc, JSValueCon
         return JS_ThrowRangeError(c,"invalid font size");
     switch (op) {
     case 0: {
-        layout_style_t style = {v[1],v[2],v[3],v[4],v[5],v[6],v[7],v[8],v[9],
-                                v[10],v[11],v[12],v[13]};
+        float sizes[25];
+        for (int i=0; i<25; ++i) {
+            double d;
+            if (JS_ToFloat64(c,&d,argv[i+4])) return JS_EXCEPTION;
+            sizes[i]=(d>=-32768 && d<=32767) ? (float)d : 0;
+        }
+        layout_style_t style = {v[1],v[2],v[3],
+            sizes[0],sizes[1],sizes[2],sizes[3],sizes[4],sizes[5],sizes[6],sizes[7],
+            sizes[8],sizes[9],sizes[10],sizes[11],sizes[12],sizes[13],sizes[14],sizes[15],
+            sizes[16],sizes[17],sizes[18],sizes[19],sizes[20],sizes[21],sizes[22],sizes[23],sizes[24]};
         int id = layout_add(v[0], &style);
         if (id >= 0) return JS_NewInt32(c,id);
         break;
@@ -59,20 +73,27 @@ static JSValue native_call(JSContext *c, JSValueConst self, int argc, JSValueCon
         nsh_rect(v[0],v[1],v[2],v[3],v[4],v[5]);
         return JS_UNDEFINED;
     case 4:
+    case 9:
+    case 10:
     case 5: {
         size_t len;
         const char *s = JS_ToCStringLen(c,&len,argv[count]);
         if (!s) return JS_EXCEPTION;
-        if (len > 4096) {
+        if (len > (op == 9 ? 65536 : 4096)) {
             JS_FreeCString(c,s);
             return JS_ThrowRangeError(c,"text run too long");
         }
         int width = 0;
         if (op == 4) nsh_text(v[0],v[1],v[2],v[3],s);
+        else if (op == 9) nsh_icon(v[0],v[1],v[2],v[3],v[4],s);
+        else if (op == 10) {if (demo) printf("nsh: %s\n",s);}
         else width = nsh_width(v[0],s);
         JS_FreeCString(c,s);
         return JS_NewInt32(c,width);
     }
+    case 8:
+        nsh_clip(v[0],v[1],v[2],v[3]);
+        return JS_UNDEFINED;
     case 6: {
         int id = signal_new();
         if (id >= 0) return JS_NewInt32(c,id);
@@ -162,7 +183,7 @@ static JSValue read_module(JSContext *c, JSValueConst self, int argc, JSValueCon
     char path[FS_FULL_NAME_MAX];
     size_t prefix = strlen(directory);
     int valid = n && n < sizeof(path) - prefix && n == strlen(name)
-             && source_type(name) && !strchr(name,'\\');
+             && (source_type(name) || (n>5 && !strcmp(name+n-5,".json"))) && !strchr(name,'\\');
     for (const char *part = name; valid;) {
         size_t len = strcspn(part,"/");
         if (!len || len >= FS_NODE_NAME_MAX ||
@@ -199,27 +220,33 @@ static int load(const char *path, const char *entry) {
 
 int nsh_open(const char *path) {
     static const char *names[] = {"nativeAdd","nativeCompute","nativeBox","nativeRect",
-                                  "nativeText","nativeMeasure","nativeSignal","nativeTouch"};
+                                  "nativeText","nativeMeasure","nativeSignal","nativeTouch","nativeClip","nativeIcon","nativeLog"};
     if (strlen(path) >= sizeof(directory) || !source_type(path)) {
         printf("nsh: expected a .ts or .tsx entry\n");
         return -1;
     }
     const char *slash = strrchr(path,'/');
     if (slash) memcpy(directory,path,slash + 1 - path);
+    if (!strcmp(path,"/apps/nsh/res/gallery/App.tsx"))
+        strcpy(directory,"/apps/nsh/res/");
     rt = JS_NewRuntime();
     if (!rt) return -1;
-    JS_SetMemoryLimit(rt,16*1024*1024);
-    JS_SetMaxStackSize(rt,256*1024);
-    budget = 10000;
+    JS_SetMemoryLimit(rt,64*1024*1024);
+    JS_SetMaxStackSize(rt,gallery ? 2*1024*1024 : 256*1024);
+    budget = 150000;
     JS_SetInterruptHandler(rt,interrupt,NULL);
     ctx = JS_NewContext(rt);
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
-    for (int i = 0; i < 8; ++i)
+    if (demo) JS_SetPropertyStr(ctx,global,"galleryDemo",JS_NewString(ctx,demo));
+    const char *section=getenv("NSH_GALLERY_SECTION");
+    if (section) JS_SetPropertyStr(ctx,global,"gallerySection",JS_NewString(ctx,section));
+    for (int i = 0; i < 11; ++i)
         JS_SetPropertyStr(ctx,global,names[i],JS_NewCFunctionMagic(ctx,native_call,names[i],0,JS_CFUNC_generic_magic,i));
     JS_FreeValue(ctx,global);
-    return load("/apps/nsh/res/compiler.js",NULL) || load("/apps/nsh/res/runtime.js",NULL)
+    return load("/apps/nsh/res/compiler.js",NULL) || load("/apps/nsh/res/api.js",NULL)
+        || load("/apps/nsh/res/base.js",NULL) || load("/apps/nsh/res/runtime.js",NULL)
         || load(path,"loadApp");
 }
 
@@ -233,17 +260,25 @@ void nsh_close(void) {
 }
 
 void nsh_render(int w,int h) {
-    budget = 2000;
+    budget = 100000;
     if (failed) return;
     JSValue args[] = {JS_NewInt32(ctx,w),JS_NewInt32(ctx,h)};
     layout_reset();
     call("render",2,args,NULL);
-    signal_dirty();
+    pending=signal_dirty() && passes++ < 3;
+    if (!pending) passes=0;
+}
+
+int nsh_scroll(int x,int y,int delta) {
+    JSValue args[] = {JS_NewInt32(ctx,x),JS_NewInt32(ctx,y),JS_NewInt32(ctx,delta)};
+    int changed=0;
+    budget=100000;
+    return !failed && !call("scrollAt",3,args,&changed) && changed;
 }
 
 int nsh_press(int x,int y) {
     JSValue args[] = {JS_NewInt32(ctx,x),JS_NewInt32(ctx,y)};
-    budget = 2000;
+    budget = 100000;
     if (failed || call("press",2,args,NULL)) return 0;
     return signal_dirty();
 }
@@ -251,7 +286,7 @@ int nsh_press(int x,int y) {
 int nsh_key(int key,int down,int shift,int ctrl) {
     JSValue args[] = {JS_NewInt32(ctx,key),JS_NewInt32(ctx,down),
                       JS_NewInt32(ctx,shift),JS_NewInt32(ctx,ctrl)};
-    budget = 2000;
+    budget = 100000;
     int close = 0;
     if (failed || call("keyEvent",4,args,&close) || close) return -1;
     return signal_dirty();
