@@ -7,6 +7,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -16,6 +17,17 @@ import time
 from test_nsh_gallery import PORT, capture, image, machine, qmp
 
 NSH = PORT.parent / "system/xwin/apps/nsh"
+
+
+def serial_failure(text):
+    # A lazy page can succeed initially and throw on a later timer repaint.
+    # Search the entire boot, including diagnostics emitted during capture.
+    for line in text.splitlines():
+        if re.search(r"NSH_UNAVAILABLE|abort!!|login:|kernel panic|segmentation fault|"
+                     r"nsh: (?:[A-Za-z]*Error:|QuickJS exception|too many pending jobs|"
+                     r"uncaught exception|cannot open )", line, re.IGNORECASE):
+            return line.strip()[:240]
+    return ""
 
 
 def run(args):
@@ -87,10 +99,13 @@ def boot(args, number, name, module):
                 record = json.loads(text.split(marker, 1)[1].splitlines()[0])
                 if record["name"] != name:
                     raise RuntimeError(record)
-                time.sleep(1)
+                time.sleep(args.settle)
                 filename = base + ".png"
                 pixels = capture(proc, work, filename)
                 (args.output / filename).write_bytes((work / filename).read_bytes())
+                failure = serial_failure(log.read_text(errors="replace"))
+                if failure:
+                    record["error"] = record["error"] or failure
                 if len(set(pixels)) < 5:
                     record["error"] = record["error"] or "blank pixels"
                 record.update(image=filename, sha256=hashlib.sha256(pixels).hexdigest(), module=module,
@@ -114,4 +129,9 @@ if __name__ == "__main__":
     parser.add_argument("--count", type=int, default=75)
     parser.add_argument("--hvf", action="store_true")
     parser.add_argument("--jobs", type=int, default=1)
-    raise SystemExit(run(parser.parse_args()))
+    parser.add_argument("--settle", type=float, default=1.0,
+                        help="Seconds to observe after the first page marker before capture (default 1)")
+    args = parser.parse_args()
+    if not math.isfinite(args.settle) or args.settle < 0:
+        parser.error("--settle must be finite and nonnegative")
+    raise SystemExit(run(args))
