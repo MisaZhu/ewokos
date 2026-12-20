@@ -1,15 +1,18 @@
 # Native Shell on EwokOS
 
-This AArch64 port runs the [Native Shell](https://nsh.dev/) reactive graph
-and a Rust adaptation of the counter example in one native xserverd window.
-The application uses a small local View/Text API and percentage layout.
-It cannot run arbitrary upstream Rust applications, TSX or QuickJS packages.
+This AArch64 port opens raw TSX files in one native xserverd window.
+QuickJS-NG evaluates the bundled Sucrase compiler inside EwokOS. Sucrase
+strips TypeScript and transforms JSX and imports on each launch. The
+EwokOS host implements a subset of [Native Shell](https://nsh.dev/),
+using the upstream Rust reactive graph and Taffy 0.16.0 for layout.
 
 ## Build and run
 
 From the repository root, put the EwokOS AArch64 cross tools
-(`aarch64-none-elf-*`) and Rust with edition 2024 support on PATH.
-The tested versions are GCC 14.2.1 and Rust 1.96.0.
+(`aarch64-none-elf-*`), Cargo and Rust on PATH. The tested environment
+uses GCC 14.2.1, Rust 1.96.0 and 16 KiB guest pages. Cargo fetches the
+locked dependencies on the first build. The compiler is checked in, so
+only rebuilding [compiler.js](qjs/README.md) requires Node and npm.
 
 ```sh
 rustup target add aarch64-unknown-none
@@ -22,16 +25,32 @@ Use a clean build when changing the kernel memory size. The X build puts
 NSH is opt-in so regular X builds do not require Rust. In a running EwokOS
 X session, open nsh from xapps or run `/apps/nsh/nsh` in xterm.
 
-Click +1 or -1 to update the count and the five most recent values.
-Space, Enter and + increment. The minus key decrements. Reset or R clears
-the count and history. Escape closes the window.
+Run these commands separately inside EwokOS. The default app is Counter.
+Press its red and green buttons to change the count and view recent values.
+Keyboard Capture logs key transitions. Try Tab and Space. Use the title
+bar to close it because this example captures Escape.
+
+```sh
+/apps/nsh/nsh
+/apps/nsh/nsh /apps/nsh/res/Keyboard.tsx
+/apps/nsh/nsh /home/misa/App.tsx
+```
+
+The last command expects your own TSX file at the given guest path.
+Changes to TSX take effect on the next launch without relinking the app.
+Relative imports resolve below the entry directory. Use an explicit
+`.tsx` or `.ts` extension, or omit it to try those suffixes in that order.
+Each resolved module is cached for the lifetime of this process.
+Only run trusted source. The interpreter has resource limits but does
+not implement the upstream signed package and capability system.
 
 ## Rendering and IPC
 
-The libx event loop dispatches clicks and keyboard events to Rust.
-Signal effects invalidate the window once per batch. On repaint the Rust
-view tree issues drawing calls into the current libx canvas and refreshes
-its hit regions. The canvas is borrowed only for that frame.
+The libx event loop dispatches clicks and keyboard events to QuickJS.
+Signal values live in JavaScript. The Rust graph tracks their versions
+and invalidates the window. On repaint, the host measures labels with
+EwokOS fonts, builds a Taffy tree and uses the computed rectangles for
+both painting and hit testing. The canvas is borrowed only for that frame.
 
 libx handles shared window buffers and presentation through /dev/x. The
 default desktop uses asynchronous delivery. With fps_async disabled,
@@ -44,15 +63,39 @@ With qemu-system-aarch64 and mke2fs on PATH, run both modes after building.
 The tests use disposable copies of the root filesystem and no networking.
 
 ```sh
-python3 porting.qemu/test_nsh.py
+make -C system/xwin/apps/nsh ARCH=aarch64 HW=virt test-rust
+python3 porting.qemu/test_nsh.py --edit-tsx
 python3 porting.qemu/test_nsh.py --sync
+python3 porting.qemu/test_nsh.py --modules
 ```
 
-The guest runs `/apps/nsh/nsh --smoke` and dispatches a click and reset
-through libx. It compares canvas hashes before and after each action.
-The runner checks the reported presentation mode, frame capability,
-smoke result and IPC resource audit. This check covers the client canvas.
-Inspect the desktop separately for composition and input-device behavior.
+The guest runs `/apps/nsh/nsh --smoke` and evaluates the original
+`App.test.tsx` against the mounted app. The test presses +1, +1 and −1
+through libx, then checks the count and history. The runner checks the
+pixel hashes, frame capability, presentation mode and IPC audit.
+`--edit-tsx` boots a second copy with the initial count changed to 40
+and the expected result to 41. Both boots use the same executable.
+`--modules` splits the example into three files in a temporary image
+to test relative paths, duplicate imports and a cycle. For an additional
+host check, run `node tests/modules.js` from this application directory.
+
+## Compatibility and sources
+
+The host implements View, Text, Window, Each, mount, signal, button
+presses, basic key events and the test methods used by Counter. It
+rebuilds the tree on each redraw. Signal creation order must remain
+stable across renders. Nested text is flattened. Only a subset of style
+properties is mapped to Flexbox. Advanced controls, multiple windows,
+the full nsh/base library, upstream JIT and the NSH CLI are outside
+this port. The old Rust counter is compiled only in host tests.
+
+The following files are unchanged from [longbridge/nsh v0.10.1](https://github.com/longbridge/nsh/tree/b799cb02bf7b01ffec81b2d2df6b42fee56f9b74/examples).
+
+| Guest resource | Upstream source |
+| --- | --- |
+| res/App.tsx | examples/counter/App.tsx |
+| res/App.test.tsx | examples/counter/App.test.tsx |
+| res/Keyboard.tsx | examples/keyboard-capture/App.tsx |
 
 See [upstream sources and Rust tests](rust/UPSTREAM.md). The launcher icon
 comes from [website/public/apple-touch-icon.png](https://github.com/longbridge/nsh/blob/b799cb02bf7b01ffec81b2d2df6b42fee56f9b74/website/public/apple-touch-icon.png)
