@@ -1,0 +1,14 @@
+{
+  "apps": [
+    {"app": "xfinder", "label": "Files"},
+    {"app": "xapps", "label": "Applications"},
+    {"app": "xterm", "label": "Terminal"},
+    {"app": "calendar", "label": "Calendar"},
+    {"app": "clock", "label": "Clock"},
+    {"app": "calculator", "label": "Calculator"},
+    {"app": "SndPlayer", "label": "Music"},
+    {"app": "nsh", "label": "Native Shell", "args": "--gallery"},
+    {"app": "xcores", "label": "Activity", "separator": 1},
+    {"app": "xwm_theme", "label": "Appearance"}
+  ]
+}

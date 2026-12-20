@@ -31,6 +31,7 @@ typedef struct {
 } item_t;
 
 #define ITEM_MAX 128
+#include "Dock.h"
 
 class AppList: public List {
 	item_t items[ITEM_MAX];	
@@ -225,6 +226,11 @@ int main(int argc, char** argv) {
 	}
 
 	X x;
+	x_theme_t theme;
+	if(!_scr_pos && x_get_theme(&theme)==0 && !strcmp(theme.name,"misawm")) {
+		Dock dock;
+		if(dock.launch(x,_scr_margin)) return 0;
+	}
 	WidgetWin win;
 	RootWidget* root = new RootWidget();
 	root->setAlpha(true);
