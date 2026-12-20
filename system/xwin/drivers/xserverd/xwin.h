@@ -36,7 +36,7 @@ bool x_snap_target(x_t* x, grect_t* target, bool* maximize);
 /*window list*/
 void push_win(x_t* x, xwin_t* win);
 xwin_t* x_get_win(x_t* x, int fd, int from_pid);
-xwin_t* x_get_win_by_name(x_t* x, const char* name);
+xwin_t* x_get_win_by_name(x_t* x, const char* name, int caller);
 bool has_win_by_main_pid(x_t* x, int main_pid);
 xwin_t* get_top_focus_win(x_t* x, bool skip_launcher);
 xwin_t* get_next_focus_win(x_t* x, bool skip_launcher);
