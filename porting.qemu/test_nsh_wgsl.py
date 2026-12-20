@@ -15,7 +15,7 @@ import { Window } from "nsh/desktop";
 function App(){
   const flipped = signal(false);
   const surface = `
-    struct Uniforms { tint: vec3<f32>, }
+    struct Uniforms { tint: vec3<f32>, colors: array<vec4f, 8>, }
     fn gain(x: f32) -> f32 {
       var t = 0.0;
       for (var i = 0; i < 5; i++) {
@@ -26,7 +26,14 @@ function App(){
     }
     fn shade(uv: vec2f) -> vec4f {
       let col = uniforms.tint.bgr * gain(0.25);
-      return vec4f(select(col, col.gbr, uv.x > 0.5), 1.);
+      let basis = mat2x2f(vec2f(0.,1.), vec2f(1.,0.));
+      var palette = array<vec3f, 2>(col, col.gbr);
+      palette[1] *= uniforms.colors[1].rgb;
+      let p = transpose(basis)*uv;
+      switch u32(step(0.5,p.y)) {
+        case 0u: { return vec4f(palette[0],1.); }
+        default: { return vec4f(palette[1],1.); }
+      }
     }`;
   const filter = `
     fn shade(uv: vec2f) -> vec4f {
@@ -38,7 +45,7 @@ function App(){
       <Text>{flipped()?"Flipped":"FlipShader"}</Text>
     </View>
     <Shader style={{width:160,height:100}} source={surface}
-      uniforms={{tint:flipped()?[0,1,0]:[0,0,1]}}/>
+      uniforms={{tint:flipped()?[0,1,0]:[0,0,1],colors:["#000000","#ffffff"]}}/>
     <ShaderEffect style={{width:130,height:100}} source={filter}>
       <View style={{flex:1,backgroundColor:"#912345"}}/>
     </ShaderEffect>
