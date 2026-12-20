@@ -59,7 +59,12 @@ globalThis.makeMedia=env=>{
             time.sleep(1)
             snap("initial")
             press("Play")
-            wait_for(proc,log,"=Pause ",deadline)
+            while time.monotonic()<deadline and proc.poll() is None:
+                if re.search(r"=Pause\b",text()):
+                    break
+                time.sleep(.2)
+            else:
+                raise RuntimeError("Missing guest Pause button")
             wait_for(proc,log,"=0:01",deadline)
             snap("playing")
             press("Pause")
