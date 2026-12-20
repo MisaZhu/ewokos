@@ -588,7 +588,7 @@
         if(s.borderTopWidth) nativeRect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
         if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
         if(n.type==="WebSurface") n.props.paint(x,y,width,height);
-        if(n.type==="Video" && globalThis.nativeVideo && !nativeVideo(n.props.frame,x,y,width,height))
+        if(n.type==="Video" && globalThis.nativeVideo && !nativeVideo(n.props.frame,x,y,width,height,n.props.volume))
           n.props.onError?.();
         if(n.type==="Plot") globalThis.paintPlot?.(n,color,measure);
         const input=n.type==="Input";

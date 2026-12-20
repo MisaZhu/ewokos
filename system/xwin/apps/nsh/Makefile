@@ -10,7 +10,7 @@ include taffy.mk
 OBJS = $(ARCH)/video.o $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
 OBJS += $(ARCH)/standard.o
 $(ARCH)/standard.o: CFLAGS += -I$(BUILD_DIR)/include/wolfssl -DWOLFSSL_USER_SETTINGS
-RES = media.js flower.mjpg MEDIA.md api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
+RES = media.js flower.mp4 MEDIA.md api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
 
 OBJS += $(ARCH)/shader.o $(ARCH)/shader_cpu.o
 RES += shader.js
@@ -31,10 +31,15 @@ gallery:
 
 all: gallery $(RUST_NOTICES) $(APP_DIR)/nsh $(APP_DIR)/res/LICENSES.txt $(APP_DIR)/res/LICENSE-QUICKJS $(addprefix $(APP_DIR)/res/,$(RES))
 
+# Use the EwokOS projects submodule's cross-configured FFmpeg SDK.
+FFMPEG_STAMP = $(BUILD_DIR)/lib/.ffmpeg-libs-$(HW)-$(ARCH)
+$(FFMPEG_STAMP):
+	$(MAKE) -C $(SYS_DIR)/../projects/video/libs/ffmpeg/lib -f ewok.mk ARCH=$(ARCH) HW=$(HW) ewokos=$(abspath $(SYS_DIR)/..)
+$(ARCH)/video.o: $(FFMPEG_STAMP)
 $(APP_DIR)/nsh: $(OBJS) $(RUST_LIB) $(BUILD_DIR)/lib/libx.a \
 		$(BUILD_DIR)/lib/libgraph.a $(BUILD_DIR)/lib/libfont.a $(BUILD_DIR)/lib/libewoksys.a
 	$(LD) -Ttext=100 $(OBJS) $(RUST_LIB) -o $@ -L $(BUILD_DIR)/lib \
-		$(EWOK_LIB_X) $(WEB_LIBS) $(EWOK_LIB_GRAPH) -lz -lwolfssl -lsocket -lopenlibm $(EWOK_LIBC) -lcxx
+		-lavformat -lavcodec -lswscale -lswresample --whole-archive -lavutil --no-whole-archive $(EWOK_LIB_X) $(WEB_LIBS) $(EWOK_LIB_GRAPH) -lz -lwolfssl -lsocket -lopenlibm $(EWOK_LIBC) -lcxx $(shell $(CC) -print-libgcc-file-name)
 
 $(RUST_NOTICES): $(APP_DIR)/res/%: rust/%
 	@mkdir -p $(dir $@)

@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import time
 
-from test_nsh_gallery import PORT, capture, image, machine, qmp
+from test_nsh_gallery import PORT, click, capture, image, machine, qmp
 
 NSH = PORT.parent / "system/xwin/apps/nsh"
 
@@ -63,6 +63,36 @@ def run(args):
     return int(bool(failed))
 
 
+def interact(proc, log, record):
+    def marker(prefix):
+        text = log.read_text(errors="replace")
+        if prefix not in text:
+            return None
+        line = text.split(prefix, 1)[1].splitlines()[0]
+        return json.loads(line)
+
+    action = marker("NSH_ACTION ")
+    record["action"] = action
+    if not action or "x" not in action:
+        record["error"] = "no visible action target"
+        return
+    click(proc, 740+action["x"], 367+action["y"])
+    if action["keys"]:
+        codes = {" ": "spc", "\n": "ret"}
+        events = [{"type":"key", "data":{"down":down,"key":{"type":"qcode","data":codes.get(key,key)}}}
+                  for key in action["keys"] for down in (True,False)]
+        qmp(proc, "input-send-event", events=events)
+    end = time.monotonic()+3.5
+    while time.monotonic() < end:
+        result = marker("NSH_RESULT ")
+        if result:
+            record["observed"] = result
+            time.sleep(.4)
+            return
+        time.sleep(.15)
+    record["error"] = "missing expected response"
+
+
 def boot(args, number, name, module):
     start = time.monotonic()
     base = f"{number:02}-{name}"
@@ -76,6 +106,8 @@ def boot(args, number, name, module):
         with (res / "runtime.js").open("a") as out:
             out.write("\n;globalThis.sweepPage=" + json.dumps([name, module]) + ";\n")
             out.write((NSH / "tests/sweep.js").read_text())
+            if args.interact:
+                out.write((NSH / "tests/actions.js").read_text())
 
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -100,6 +132,8 @@ def boot(args, number, name, module):
                 if record["name"] != name:
                     raise RuntimeError(record)
                 time.sleep(args.settle)
+                if args.interact and not record["error"]:
+                    interact(proc,log,record)
                 filename = base + ".png"
                 pixels = capture(proc, work, filename)
                 (args.output / filename).write_bytes((work / filename).read_bytes())
@@ -127,6 +161,7 @@ if __name__ == "__main__":
     parser.add_argument("--pages", nargs="+")
     parser.add_argument("--start", type=int, default=1)
     parser.add_argument("--count", type=int, default=75)
+    parser.add_argument("--interact", action="store_true")
     parser.add_argument("--hvf", action="store_true")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--settle", type=float, default=1.0,

@@ -11,14 +11,29 @@ void close_web(void);
 void register_standard(JSContext *,JSValueConst);
 static JSRuntime *rt;
 static JSContext *ctx;
+static JSValue video_info(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
+    if(argc!=1)return JS_NULL;
+    const char *src=JS_ToCString(c,argv[0]);
+    if(!src)return JS_EXCEPTION;
+    int dimensions[2];
+    int ms=nsh_video_info(src,dimensions);
+    JS_FreeCString(c,src);
+    if(!ms)return JS_NULL;
+    JSValue meta=JS_NewObject(c);
+    JS_SetPropertyStr(c,meta,"duration",JS_NewFloat64(c,ms/1000.0));
+    JS_SetPropertyStr(c,meta,"width",JS_NewInt32(c,dimensions[0]));
+    JS_SetPropertyStr(c,meta,"height",JS_NewInt32(c,dimensions[1]));
+    return meta;
+}
+
 static JSValue draw_video(JSContext *c, JSValueConst self, int argc, JSValueConst *argv) {
-    int v[5];
-    if (argc != 5) return JS_ThrowTypeError(c,"expected video index and rectangle");
-    for (int i=0; i<5; ++i) {
+    int v[6];
+    if (argc != 6) return JS_ThrowTypeError(c,"expected video index and rectangle");
+    for (int i=0; i<6; ++i) {
         if (JS_ToInt32(c,&v[i],argv[i])) return JS_EXCEPTION;
-        if (v[i] < -32768 || v[i] > 32767) return JS_FALSE;
+        if (i && (v[i] < -32768 || v[i] > 32767)) return JS_FALSE;
     }
-    return JS_NewBool(c,nsh_video_frame(v[0],v[1],v[2],v[3],v[4]));
+    return JS_NewBool(c,nsh_video_frame(v[0],v[1],v[2],v[3],v[4],v[5]));
 }
 
 static int failed;
@@ -257,7 +272,8 @@ int nsh_open(const char *path) {
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
     extern void install_shader(JSContext *, JSValueConst);
     install_shader(ctx,global);
-    JS_SetPropertyStr(ctx,global,"nativeVideo",JS_NewCFunction(ctx,draw_video,"nativeVideo",5));
+    JS_SetPropertyStr(ctx,global,"nativeVideo",JS_NewCFunction(ctx,draw_video,"nativeVideo",6));
+    JS_SetPropertyStr(ctx,global,"videoInfo",JS_NewCFunction(ctx,video_info,"videoInfo",1));
     if (demo) JS_SetPropertyStr(ctx,global,"galleryDemo",JS_NewString(ctx,demo));
     const char *section=getenv("NSH_GALLERY_SECTION");
     if (section) JS_SetPropertyStr(ctx,global,"gallerySection",JS_NewString(ctx,section));
