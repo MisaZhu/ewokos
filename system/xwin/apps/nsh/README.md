@@ -220,8 +220,18 @@ creation order must remain stable within each component.
   The desktop test opens a document, clicks Export inside it, opens the
   tray panel, and checks shortcut delivery after focus changes and again
   after unregistering.
-* **Standard APIs** provides a subset of Buffer, paths, file URLs,
-  process events, SHA-256, gzip and file operations under `/tmp/nsh`.
+* **Notifications** uses a local consent prompt and session-scoped
+  popup windows. The QMP test grants permission in the disposable guest,
+  shows, removes and replaces a notification and clicks the replacement.
+* **Standard APIs** includes NSH Web Buffer and POSIX path, URL and
+  URLSearchParams via core-js, Punycode, wolfSSL digest and HMAC
+  (SHA-1, SHA-256, SHA-384, SHA-512, MD5), CRC32/CRC32C, WebCrypto
+  digest, gzip, deflate and raw deflate with callback forms, process
+  events and file operations under `/tmp/nsh`. Hash and compression inputs
+  and decompressed output are capped at 1 MiB. Brotli and Zstandard
+  are unavailable. Secure random methods report
+  `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`. Only `crypto.randomUUID`
+  retains a legacy session identifier for Gallery compatibility.
   The guest data directory is volatile. Session UUIDs use the guest's
   limited entropy source and must not be used as secrets. Subprocesses
   support echo and cat with at most 256 bytes of input. Gallery denies
@@ -257,3 +267,15 @@ and [Lucide licenses](res/gallery/LICENSE-LUCIDE) for icon attribution.
 See [upstream sources and Rust tests](rust/UPSTREAM.md). The launcher icon
 comes from [website/public/apple-touch-icon.png](https://github.com/longbridge/nsh/blob/b799cb02bf7b01ffec81b2d2df6b42fee56f9b74/website/public/apple-touch-icon.png)
 in the same release, copyright 2026 Longbridge, [Apache 2.0](rust/LICENSE-APACHE).
+
+### Standard module bundle and checks
+
+The build uses the committed `res/standard-web.js`. See `res/LICENSE-STANDARD`
+for third-party notices. To regenerate, install esbuild 0.25.11, unpack
+the core-js 3.46.0 and punycode 2.3.1 npm tarballs and run
+`python3 compiler/standard-web.py /path/to/nsh /path/to/core-js /path/to/punycode`
+with the NSH revision pinned in `res/gallery/UPSTREAM.md`.
+From the EwokOS root, run `python3 porting.qemu/test_nsh_utilities.py`
+after building the X image with NSH enabled. On Apple Silicon use `--hvf`.
+The guest checks known byte sequences, Unicode handling, digest and HMAC
+vectors, WebCrypto view bounds, compression callbacks and entropy errors.

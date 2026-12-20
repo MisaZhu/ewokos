@@ -58,7 +58,7 @@ $(APP_DIR)/res/%: res/%
 	cp $< $@
 
 all: $(APP_DIR)/res/plot.js $(APP_DIR)/res/terminal.js
-all: $(APP_DIR)/res/standard.js
+all: $(APP_DIR)/res/standard.js $(APP_DIR)/res/standard-web.js $(APP_DIR)/res/LICENSE-STANDARD
 
 clean:
 	rm -f $(ARCH)/shaders.inc $(OBJS) $(OBJS:.o=.d)

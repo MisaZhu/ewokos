@@ -63,6 +63,7 @@ Object.assign(globalThis,{
 });
 require(res+"/shader.js");
 require(res+"/compiler.js");
+require(res+"/standard-web.js");
 require(res+"/standard.js");
 require(res+"/api.js");
 require(res+"/media.js");
