@@ -210,9 +210,82 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     Storage,keymap,Sound:{available:async()=>false},fpsEnabled:fps,setFpsEnabled:fps.set,
     appInfo:()=>({name:"Gallery",version:"1.0.0"}),openUrl};
   const env={NSH_GALLERY_DEMO:globalThis.galleryDemo,NSH_GALLERY_SECTION:globalThis.gallerySection};
-  return {nsh,process:{env},"nsh/desktop":{Window,isAvailable:false,titleBar:()=>({height:0}),currentWindow:()=>null,displays:()=>[{size:viewport}],windowState:()=>({focused:true})},"nsh/mobile":{isAvailable:false,AppSettings:{available:async()=>false}},
+  return {nsh,process:{env},"nsh/desktop":{Window,isAvailable:false,titleBar:()=>({height:0}),currentWindow:()=>null,displays:()=>[{size:viewport}],windowState:()=>({focused:true})},"nsh/mobile":{BackHandler,InputAccessoryView:()=>null,isAvailable:false,AppSettings:{available:async()=>false}},
     "nsh/updater":{checkForUpdate:async()=>null,promptForUpdate:async()=>null},"nsh/storage":Storage};
 };
 if (!globalThis.console) globalThis.console = {
   log:(...v)=>globalThis.nativeLog?.(v.join(" ")),warn:(...v)=>globalThis.nativeLog?.(v.join(" ")),error:(...v)=>globalThis.nativeLog?.(v.join(" "))
+};
+
+// Dock groups are controlled by layout/onLayoutChange or keep their own defaultLayout.
+globalThis.makeDock=({h,View,Text,signal})=>function DockArea(p){
+  const internal=signal(p.defaultLayout), zoom=signal(null);
+  const layout=p.layout??internal();
+  function change(next){
+    if(!p.layout)internal.set(next);
+    p.onLayoutChange?.({layout:next});
+  }
+  function update(node,fn){
+    function replace(n){
+      if(n===node)return fn(n);
+      if(n.type==="split")return {...n,children:n.children.map(replace)};
+      return n;
+    }
+    const next={...layout,center:replace(layout.center)};
+    for(const key of ["left","right","bottom"]){
+      if(layout[key])next[key]={...layout[key],layout:replace(layout[key].layout)};
+    }
+    change(next);
+  }
+  const groups=new Map();
+  function render(node,key){
+    if(node.type==="split")return h(View,{style:{flex:1,flexDirection:node.axis==="horizontal"?"row":"column"}},
+      node.children.map((child,i)=>render(child,key+"/"+i)));
+    groups.set(key,node);
+    const index=Math.min(node.activeIndex??0,node.panels.length-1);
+    const id=node.panels[index];
+    if(!id)return p.renderEmpty?.();
+    return h(View,{class:p.groupClass,style:{flex:1}},
+      h(View,{class:p.tabBarClass,style:{flexDirection:"row",height:32}},
+        node.panels.map((panel,i)=>{
+          const active=i===index;
+          const closable=!p.locked && p.panels?.find(x=>x.id===panel)?.closable!==false;
+          return h(View,{onPress:()=>{
+            update(node,n=>({...n,activeIndex:i}));
+            p.onPanelActiveChange?.({panel,active:true});
+          }},p.renderTab?.({panel,group:key,active,closable})??h(Text,{},panel));
+        })),
+      h(View,{style:{flex:1},class:p.contentClass},p.renderPanel({id,group:key,active:true})));
+  }
+  function dock(placement){
+    const d=layout[placement];
+    if(!d || d.open===false)return null;
+    return h(View,{class:p.dockClass,style:{[placement==="bottom"?"height":"width"]:d.size??160}},
+      p.renderDock?.({placement}),render(d.layout,placement));
+  }
+  if(typeof p.ref==="function")p.ref({
+    toggleDock(placement){
+      const d=layout[placement];
+      if(!d)return;
+      const open=d.open===false;
+      change({...layout,[placement]:{...d,open}});
+      p.onDockOpenChange?.({placement,open});
+    },
+    closePanel(panel){
+      if(p.locked)return;
+      for(const n of groups.values())if(n.panels.includes(panel)){
+        update(n,item=>({...item,panels:item.panels.filter(x=>x!==panel)}));
+        p.onPanelRemove?.({panel});
+        return;
+      }
+    },
+    toggleZoom(group){
+      const node=groups.get(group);
+      zoom.set(node?group:null);
+      p.onZoomChange?.({panel:node?.panels[node.activeIndex??0]??null});
+    }
+  });
+  const body=h(View,{style:{flex:1,flexDirection:"row"}},dock("left"),
+    h(View,{style:{flex:1}},render(layout.center,"center"),dock("bottom")),dock("right"));
+  return groups.has(zoom())?render(groups.get(zoom()),zoom()):body;
 };
