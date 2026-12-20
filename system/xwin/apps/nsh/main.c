@@ -110,7 +110,31 @@ int main(int argc, char **argv) {
         fprintf(stderr, "nsh: cannot load system font\n");
         goto done;
     }
-    xwin_t *win = xwin_open(&x, -1, 32, 48, 360, 400, "Native Shell", XWIN_STYLE_NORMAL);
+    grect_t desk;
+    if (x_get_desktop_space(-1, &desk) != 0 || desk.w <= 0 || desk.h <= 0) {
+        fprintf(stderr, "nsh: cannot query desktop space\n");
+        goto done;
+    }
+    /* xwin_open positions the client area. Some desktops include the menu
+     * in the reported space, so leave room for both it and the title bar. */
+    int top = x_hidpi_size(32) - desk.y;
+    if (top < 0)
+        top = 0;
+    top += x_hidpi_size(40);
+    int margin = x_hidpi_size(8);
+    int w = desk.w - 2 * margin;
+    int h = desk.h - top - 2 * margin;
+    if (w <= 0 || h <= 0) {
+        fprintf(stderr, "nsh: desktop too small\n");
+        goto done;
+    }
+    if (w > 360)
+        w = 360;
+    if (h > 400)
+        h = 400;
+    int left = desk.x + (desk.w - w) / 2;
+    int y = desk.y + top + (desk.h - top - h) / 2;
+    xwin_t *win = xwin_open(&x, -1, left, y, w, h, "Native Shell", XWIN_STYLE_NORMAL);
     if (!win) {
         fprintf(stderr, "nsh: cannot open xserverd window\n");
         goto done;
