@@ -327,11 +327,16 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   function DataTable(p) {
     const start=signal(0), left=signal(0), selection=signal(null);
     const count=p.rowCount ?? p.data.length;
+    const reported=signal({})();
     const go=n=>{
-      const first=clamp(n,0,Math.max(0,count-10));
+      const first=clamp(n,0,Math.max(0,count-10)),end=Math.min(first+10,count);
       start.set(first);
-      p.onVisibleRowsChange?.({range:{start:first,end:Math.min(first+10,count)}});
+      if(reported.start===first&&reported.end===end)return;
+      reported.start=first;
+      reported.end=end;
+      p.onVisibleRowsChange?.({range:{start:first,end}});
     };
+    go(start());
     const pan=n=>left.set(clamp(n,0,Math.max(0,p.columns.length-5)));
     p.ref?.({scrollToRow:go,scrollToColumn:k=>pan(p.columns.findIndex(c=>c.key===k))});
     const columns=p.columns.slice(left(),left()+5);
@@ -349,8 +354,12 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
         const column=left()+i;
         return cell(c,data[column] ?? data[c.key],()=>{
           const event={row:r,column};
-          selection.set(r);p.onSelectionChange?.({selection:event});p.onRowPress?.(event);
-        },selection()===r?"#dceaff":r%2?"#f6f8fa":"#ffffff");
+          if(p.cellSelectable||p.rowSelectable!==false){
+            selection.set(r);
+            p.onSelectionChange?.({selection:p.cellSelectable?event:{row:r}});
+          }
+          p.onRowPress?.(event);
+        },selection()===r?"#dceaff":p.stripe!==false&&r%2?"#f6f8fa":"#ffffff");
       })));
     }
     return view(p.style,view(horizontal,chip("‹",()=>pan(left()-5)),chip("›",()=>pan(left()+5)),
@@ -512,7 +521,209 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   }
   // The xserverd host cannot sample pixels outside this window.
   const ColorEyeDropper=()=>null;
-  return {ColorPicker,ColorField,ColorSlider,ColorSwatch,ColorArea,ColorEyeDropper,
+  // Line-based LCS for short documents. Cap memory for large documents by
+  // treating unmatched middle lines as a replacement after common context.
+  function textDiff(before,after) {
+    const a=before?before.split("\n"):[], b=after?after.split("\n"):[];
+    const rows=[];
+    let i=0,j=0,m=a.length,n=b.length;
+    const same=()=>rows.push({old:i++,next:j++,text:a[i-1]});
+    while(i<m&&j<n&&a[i]===b[j])same();
+    while(m>i&&n>j&&a[m-1]===b[n-1]){m--;n--;}
+    const w=n-j+1, slots=(m-i+1)*w;
+    let lcs;
+    const at=(x,y)=>(x-first)*w+y-second,first=i,second=j;
+    if(slots<=131072){
+      lcs=new Uint32Array(slots);
+      for(let x=m-1;x>=i;x--)for(let y=n-1;y>=j;y--){
+        lcs[at(x,y)]=a[x]===b[y]?1+lcs[at(x+1,y+1)]:Math.max(lcs[at(x+1,y)],lcs[at(x,y+1)]);
+      }
+    }
+    while(i<m||j<n){
+      if(i<m&&j<n&&a[i]===b[j])same();
+      else if(j===n||(i<m&&(!lcs||lcs[at(i+1,j)]>=lcs[at(i,j+1)])))rows.push({old:i,text:a[i++]});
+      else rows.push({next:j,text:b[j++]});
+    }
+    while(i<a.length)same();
+    return rows;
+  }
+  function patchDiff(patch){
+    const rows=[];
+    let i,j;
+    for(const line of patch.split("\n")){
+      const h=line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)/);
+      if(h){i=+h[1]-1;j=+h[2]-1;rows.push({header:h[3]});continue;}
+      if(i==null||!/^[-+ ]/.test(line))continue;
+      rows.push({old:line[0]==="+"?undefined:i++,next:line[0]==="-"?undefined:j++,text:line.slice(1)});
+    }
+    return rows;
+  }
+  function DiffView(p){
+    const rows=p.patch!=null?patchDiff(p.patch):textDiff(p.oldValue,p.newValue);
+    const hunks=[], stats={added:0,deleted:0,hunks:0};
+    let current;
+    for(const r of rows){
+      if(r.header!=null||(r.old!=null&&r.next!=null)){current=null;continue;}
+      if(!current){
+        current={index:hunks.length,oldLines:0,newLines:0,removed:[],added:[]};
+        hunks.push(current);stats.hunks++;
+      }
+      r.hunk=current;
+      if(r.old==null){stats.added++;current.newLines++;current.added.push(r);}
+      else {stats.deleted++;current.oldLines++;current.removed.push(r);}
+    }
+    const prev=signal({})(), expanded=signal(!!p.expandAll), active=signal(-1);
+    if(prev.added!==stats.added||prev.deleted!==stats.deleted||prev.hunks!==stats.hunks){
+      Object.assign(prev,stats);
+      p.onStatsChange?.({stats});
+    }
+    function apply(index,accept){
+      if(!hunks[index]||p.patch!=null)return;
+      const result=rows.filter(r=>r.hunk===hunks[index]?accept?r.next!=null:r.old!=null:accept?r.old!=null:r.next!=null)
+        .map(r=>r.text).join("\n");
+      p.onChange?.({change:{oldValue:accept?result:p.oldValue,newValue:accept?p.newValue:result}});
+    }
+    p.ref?.({acceptHunk:i=>apply(i,true),revertHunk:i=>apply(i,false),goToHunk:i=>active.set(i),
+      expandAll:()=>expanded.set(true),collapseAll:()=>expanded.set(false)});
+    const split=p.layout==="split", rendered=[];
+    function cell(r,side){
+      if(!r)return view({flex:1});
+      const old=side==="old", line=old?r.old:r.next;
+      const type=r.old==null?"+":r.next==null?"-":" ";
+      return action({},()=>p.onLineNumberPress?.({line:{line,side}}),
+        label(String(line+1).padStart(3)+" "+type+" "+r.text,ink,12),
+        {flex:1,height:20,overflow:"hidden",backgroundColor:type==="+"?"#d8f8e5":type==="-"?"#fee2e2":"#ffffff"});
+    }
+    let skip=0;
+    for(let i=0;i<rows.length;i++){
+      const r=rows[i],h=r.hunk;
+      if(r.header!=null){rendered.push(p.renderSeparator?.(r)??label(r.header));continue;}
+      if(!h){
+        if(hunks.length&&!expanded()&&p.patch==null&&!rows.slice(Math.max(0,i-3),i+4).some(row=>row.hunk)){
+          skip++;continue;
+        }
+        if(skip){rendered.push(chip("Show "+skip+" lines",()=>expanded.set(true)));skip=0;}
+        rendered.push(view({flexDirection:"row",height:20},split&&cell(r,"old"),cell(r,"new")));
+        continue;
+      }
+      if(rows[i-1]?.hunk===h)continue;
+      if(active()===h.index)rendered.push(view({height:3,backgroundColor:accent}));
+      if(p.renderHunkActions)rendered.push(view({...horizontal,justifyContent:"flex-end"},p.renderHunkActions(h)));
+      if(split){
+        for(let k=0;k<Math.max(h.oldLines,h.newLines);k++)rendered.push(view({flexDirection:"row",height:20},
+          cell(h.removed[k],"old"),cell(h.added[k],"new")));
+      }else for(const item of [...h.removed,...h.added])rendered.push(view({height:20},cell(item,item.old==null?"new":"old")));
+    }
+    if(skip)rendered.push(chip("Show "+skip+" lines",()=>expanded.set(true)));
+    return h("Scroll",{style:{flex:1,...p.style}},rendered);
+  }
+  // The native input host edits one line. Mount a row per source line and
+  // keep document operations, diagnostics and search in document offsets.
+  function Editor(p){
+    const documents=signal(new Map())(), key=p.language||"";
+    if(!documents.has(key))documents.set(key,{text:p.defaultValue??"",line:0,undo:[],redo:[],current:0});
+    const doc=documents.get(key);
+    const value=p.value??doc.text,lines=value.split("\n"),refs=[];
+    const revision=signal(0);
+    const refresh=()=>revision.set(revision()+1);
+    function change(next,remember=true){
+      if(p.readOnly||next===value)return;
+      if(remember){
+        doc.undo.push(value);
+        if(doc.undo.length>40)doc.undo.shift();
+        doc.redo=[];
+      }
+      doc.text=next;
+      p.onChange?.({value:next});
+      refresh();
+    }
+    const offset=pos=>lines.slice(0,pos.line).reduce((n,s)=>n+s.length+1,0)+pos.column;
+    const position=n=>{
+      const before=value.slice(0,n).split("\n");
+      return {line:before.length-1,column:before.at(-1).length};
+    };
+    function setSelections(selections){
+      if(!selections.length)return;
+      doc.line=clamp(selections.at(-1).head.line,0,lines.length-1);
+      doc.selection=selections.at(-1);
+      p.onSelectionChange?.({selections});
+    }
+    const cursor=at=>setSelections([{head:at,anchor:at}]);
+    const search=p.search||{},matches=[];
+    let error;
+    if(search.query){
+      const literal=search.query.replace(/[.*+?^$()|[\]{}\\]/g,"\\$&");
+      const source=search.regex?search.query:literal;
+      try{
+        const pattern=new RegExp(search.wholeWord?"\\b(?:"+source+")\\b":source,search.caseSensitive?"g":"gi");
+        for(const match of value.matchAll(pattern))matches.push({start:match.index,end:match.index+match[0].length});
+      }catch(e){error=e.message;}
+    }
+    doc.current=clamp(doc.current,0,Math.max(0,matches.length-1));
+    const result={count:matches.length,current:matches.length?doc.current:undefined,error};
+    const signature=JSON.stringify(result);
+    if(doc.result!==signature){
+      doc.result=signature;
+      p.onSearchChange?.({result});
+    }
+    function edit(edits){
+      let next=value;
+      for(const item of edits.slice().sort((a,b)=>offset(b.range.start)-offset(a.range.start))){
+        next=next.slice(0,offset(item.range.start))+(item.text??item.newText??"")+next.slice(offset(item.range.end));
+      }
+      change(next);
+    }
+    function replace(text,all){
+      const hits=all?matches:matches.slice(doc.current,doc.current+1);
+      let next=value;
+      for(const m of hits.slice().reverse())next=next.slice(0,m.start)+text+next.slice(m.end);
+      change(next);
+      return {count:hits.length};
+    }
+    const focus=()=>refs[doc.line]?.focus();
+    function run(command){
+      if(command==="undo"&&doc.undo.length){doc.redo.push(value);change(doc.undo.pop(),false);}
+      if(command==="redo"&&doc.redo.length){doc.undo.push(value);change(doc.redo.pop(),false);}
+      if(command==="toggleComment"){
+        const line=lines[doc.line]||"";
+        lines[doc.line]=/^\s*\/\//.test(line)?line.replace(/^(\s*)\/\/ ?/,"$1"):"// "+line;
+        change(lines.join("\n"));
+      }
+      if(command==="selectAll")setSelections([{anchor:position(0),head:position(value.length)}]);
+      if(command==="findWithSelection"&&doc.selection){
+        const a=offset(doc.selection.anchor),b=offset(doc.selection.head);
+        p.onFindWithSelection?.({query:value.slice(Math.min(a,b),Math.max(a,b))});
+      }
+      if((command==="findNext"||command==="findPrevious")&&matches.length){
+        doc.current=(doc.current+(command==="findNext"?1:-1)+matches.length)%matches.length;
+        const match=matches[doc.current];
+        setSelections([{anchor:position(match.start),head:position(match.end)}]);
+        refresh();
+      }
+    }
+    p.ref?.({focus,edit,setSelections,run,replace:text=>replace(text,false),replaceAll:text=>replace(text,true),
+      revealPosition:pos=>{doc.line=pos.line;focus();},
+      showCompletions:()=>p.onCompletionRequest?.({id:revision(),position:doc.selection?.head??position(0)}),
+      presentCompletions:(id,items)=>{if(id===revision()){doc.items=items.slice(0,6);refresh();}}});
+    const hit=matches[doc.current];
+    const highlighted=hit&&position(hit.start).line;
+    return h("Scroll",{style:{flex:1,...p.style}},lines.map((text,i)=>{
+      const diagnostic=p.diagnostics?.find(d=>d.range.start.line===i);
+      const field=Input({value:text,readOnly:p.readOnly,style:{flex:1,minHeight:21,height:21,fontSize:13,
+        backgroundColor:i===highlighted?"#fff1ae":diagnostic?"#fff1ed":"#ffffff"},
+        ref:r=>{refs[i]=r;if(doc.focus===i){delete doc.focus;r.focus();}},
+        onFocus:()=>cursor({line:i,column:text.length}),
+        onChange:e=>{lines[i]=e.value;change(lines.join("\n"));cursor({line:i,column:e.value.length});},
+        onSubmit:()=>{if(p.readOnly)return;lines.splice(i+1,0,"");doc.focus=i+1;change(lines.join("\n"));}});
+      return [view({flexDirection:"row",height:21},p.lineNumbers!==false&&
+        action({},()=>{p.onLineNumberPress?.({line:i});refs[i]?.focus();},label(i+1,diagnostic?"#b34626":muted,12),{width:38}),
+        field),p.blocks?.filter(b=>b.line===i).map(b=>p.renderBlock?.(b)),
+        doc.line===i&&doc.items?.map(item=>chip(item.label,()=>{
+          doc.items=null;lines[i]+=item.insertText??item.label;change(lines.join("\n"));p.onCompletionAccept?.({item});
+        }))];
+    }));
+  }
+  return {Editor,DiffView,ColorPicker,ColorField,ColorSlider,ColorSwatch,ColorArea,ColorEyeDropper,
     TextView,Avatar,AvatarGroup:row,Link,SplitView,Tree,Command,Carousel,CarouselItem,CarouselContent:group,
     CarouselPrevious:p=>carouselButton(p,-1),CarouselNext:p=>carouselButton(p,1),
     CarouselPagination:row,CarouselPaginationItem:p=>carouselButton(p,0),
