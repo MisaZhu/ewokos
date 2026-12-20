@@ -107,7 +107,7 @@ class DesktopSearch : public Widget {
             update();
             return true;
         }
-        if(key==KEY_BACKSPACE) {
+        if(key==KEY_BACKSPACE || key==CONSOLE_LEFT) {
             if(!query.empty()) query = query.substr(0,query.size()-1);
         } else if(key>=32 && key<127 && query.size()<32) query += (char)key;
         else return false;
