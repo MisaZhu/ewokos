@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>EwokOS — cover</title>
-<meta name="description" content="EwokOS cover page: system screenshots and the kuda/kudacc CUDA-compatible compute platform map.">
+<meta name="description" content="EwokOS cover page: system screenshots, the kuda/kudacc CUDA-compatible compute platform map and related open-source projects.">
 <style>
   :root {
     --bg: #faf9f5;
@@ -113,6 +113,7 @@
   .entry:hover { border-color: var(--accent-line); box-shadow: 0 6px 24px rgba(28, 25, 23, .07); }
   .entry:nth-child(2) { animation-delay: 110ms; }
   .entry:nth-child(3) { animation-delay: 220ms; }
+  .entry:nth-child(4) { animation-delay: 330ms; }
   .entry .kicker { font-size: 11.5px; font-weight: 700; letter-spacing: .14em; color: var(--faint); }
   .entry h2 { font-size: 28px; font-weight: 800; letter-spacing: -.01em; margin: 10px 0 10px; }
   .entry .d { color: var(--muted); font-size: 15px; line-height: 1.6; }
@@ -125,7 +126,41 @@
   .entry .preview.pad img { width: auto; height: 82%; object-fit: contain; }
   .entry .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: auto; }
   .entry .foot .f { font-size: 12.5px; color: var(--faint); }
-  .entry .foot .go { font-size: 14px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+  .entry .go { font-size: 14px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+  /* image-less entry: full-width row with a list instead of a preview */
+  .entry.wide { grid-column: 1 / -1; flex-direction: row; align-items: center; gap: 36px; }
+  .entry.wide .wmain { flex: 1.2; min-width: 0; }
+  .entry.wide .wlist { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .entry.wide .wrow {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 4px 14px; flex-wrap: wrap;
+    border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 10px 14px;
+  }
+  .entry.wide .wrow b { font-size: 14.5px; font-weight: 700; }
+  .entry.wide .wrow span { font-size: 11.5px; font-weight: 600; letter-spacing: .08em; color: var(--faint); }
+  .entry.wide .wmore { font-size: 12.5px; color: var(--faint); padding-left: 14px; }
+
+  /* ---------- related projects ---------- */
+  .projs { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 30px; }
+  .proj {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 24px 28px 22px; text-decoration: none; color: var(--ink);
+    display: flex; flex-direction: column;
+    opacity: 0; transform: translateY(10px); animation: rise .55s ease forwards;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .proj:hover { border-color: var(--accent-line); box-shadow: 0 6px 24px rgba(28, 25, 23, .07); }
+  .proj .top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  .proj .tag { color: var(--faint); font-size: 11.5px; font-weight: 600; letter-spacing: .08em; }
+  .proj .by { color: var(--faint); font-size: 12.5px; }
+  .proj h2 { font-size: 24px; font-weight: 800; letter-spacing: -.01em; margin: 10px 0 2px; }
+  .proj .repo { font-size: 13px; color: var(--accent); word-break: break-all; }
+  .proj .d { color: var(--muted); font-size: 14.5px; line-height: 1.6; margin-top: 12px; }
+  .proj ul { list-style: none; border-top: 1px solid var(--line); margin: 14px 0 18px; padding-top: 12px; }
+  .proj li { display: flex; align-items: baseline; gap: 9px; font-size: 13.5px; line-height: 1.55; padding: 2px 0; }
+  .proj li .dot { width: 6px; height: 6px; position: relative; top: -2px; }
+  .proj .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: auto; }
+  .proj .foot .f { font-size: 12.5px; color: var(--faint); }
+  .proj .foot .go { font-size: 14px; font-weight: 700; color: var(--accent); white-space: nowrap; }
 
   /* ---------- screenshots gallery ---------- */
   .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 30px; }
@@ -274,7 +309,8 @@
     .srcin { padding: 7px 22px; }
     h1 { font-size: 34px; }
     .boards, .tools { grid-template-columns: repeat(2, 1fr); }
-    .shots, .entries { grid-template-columns: 1fr; }
+    .shots, .entries, .projs { grid-template-columns: 1fr; }
+    .entry.wide { flex-direction: column; align-items: stretch; gap: 18px; }
     .pitems { grid-template-columns: 1fr; }
     .headrow { flex-direction: column; }
     .stats { padding-top: 0; }
@@ -286,7 +322,7 @@
     .step { flex: 1 1 100%; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .board, .shot, .entry { animation: none; opacity: 1; transform: none; }
+    .board, .shot, .entry, .proj { animation: none; opacity: 1; transform: none; }
     .arrow line, .livechip .pulse { animation: none; }
   }
 </style>
@@ -369,11 +405,29 @@
       '<span>' + esc(caption) + ' · ' + esc(D.updated) + '</span></footer>');
   }
 
-  /* ----- view: home (two entries) ----- */
+  /* ----- view: home (entry cards) ----- */
+  /* an entry without an image lists the items of its target view instead */
+  function wideEntry(e) {
+    var items = (D[e.view] && D[e.view].items) || [];
+    var rows = items.slice(0, 4).map(function (p) {
+      return '<div class="wrow"><b>' + esc(p.name) + '</b><span>' + esc(p.tag) + '</span></div>';
+    }).join("");
+    if (items.length > 4) rows += '<div class="wmore">+ ' + (items.length - 4) + ' more</div>';
+    return el(
+      '<a class="entry wide" href="#/' + esc(e.view) + '">' +
+        '<div class="wmain"><div class="kicker">' + esc(e.kicker) + '</div>' +
+        '<h2>' + esc(e.name) + '</h2>' +
+        '<div class="d">' + esc(e.desc) + '</div></div>' +
+        '<div class="wlist">' + rows + '</div>' +
+        '<span class="go">Open →</span>' +
+      '</a>'
+    );
+  }
   function renderHome() {
     app.appendChild(headerBlock(D.home, false));
     var grid = el('<section class="entries"></section>');
     D.home.entries.forEach(function (e) {
+      if (!e.image) { grid.appendChild(wideEntry(e)); return; }
       var pad = (e.view === "kuda" || e.pad) ? " pad" : "";
       grid.appendChild(el(
         '<a class="entry" href="#/' + esc(e.view) + '">' +
@@ -430,6 +484,29 @@
     });
     app.appendChild(grid);
     app.appendChild(simpleFooter("EwokOS · real hardware"));
+  }
+
+  /* ----- view: third-party & related projects ----- */
+  function renderRelated() {
+    app.appendChild(headerBlock(D.related, false));
+    var grid = el('<section class="projs"></section>');
+    D.related.items.forEach(function (p, i) {
+      grid.appendChild(el(
+        '<a class="proj" style="animation-delay:' + (i * 70) + 'ms" href="' + esc(p.url) + '" target="_blank" rel="noopener">' +
+          '<div class="top"><span class="tag">' + esc(p.tag) + '</span>' +
+          '<span class="by">' + esc(p.by) + '</span></div>' +
+          '<h2>' + esc(p.name) + '</h2>' +
+          '<div class="repo">' + esc(p.url.replace(/^https?:\/\//, "")) + '</div>' +
+          '<div class="d">' + esc(p.desc) + '</div>' +
+          '<ul>' + p.points.map(function (t) { return '<li>' + dot(true) + '<span>' + esc(t) + '</span></li>'; }).join("") + '</ul>' +
+          '<div class="foot"><span class="f">' + esc(p.foot) + '</span>' +
+          '<span class="go">Open project →</span></div>' +
+        '</a>'
+      ));
+    });
+    app.appendChild(grid);
+    app.appendChild(el('<div class="notes"><p>' + esc(D.related.note) + '</p></div>'));
+    app.appendChild(simpleFooter("EwokOS · related projects"));
   }
 
   /* ----- lightbox ----- */
@@ -605,11 +682,12 @@
     home: "EwokOS — cover",
     screenshots: "EwokOS — screenshots",
     hardware: "EwokOS — real hardware",
-    kuda: "kuda / kudacc platform map — EwokOS"
+    kuda: "kuda / kudacc platform map — EwokOS",
+    related: "EwokOS — related projects"
   };
   function route() {
     var v = location.hash.replace(/^#\/?/, "");
-    if (v !== "screenshots" && v !== "hardware" && v !== "kuda") v = "home";
+    if (v !== "screenshots" && v !== "hardware" && v !== "kuda" && v !== "related") v = "home";
     closeLightbox();
     app.innerHTML = "";
     markNav(v);
@@ -617,6 +695,7 @@
     if (v === "screenshots") renderScreenshots();
     else if (v === "hardware") renderHardware();
     else if (v === "kuda") renderKuda();
+    else if (v === "related") renderRelated();
     else renderHome();
     window.scrollTo(0, 0);
   }

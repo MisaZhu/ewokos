@@ -7,12 +7,13 @@ window.KUDA_MAP = {
   repo: "MisaZhu/ewokos",
   updated: "2026-12",
 
-  /* top navigation: hash routes #/home, #/screenshots, #/kuda */
+  /* top navigation: hash routes #/home, #/screenshots, #/hardware, #/kuda, #/related */
   nav: [
     { id: "home", label: "Cover" },
     { id: "screenshots", label: "Screenshots" },
     { id: "hardware", label: "Real Hardware" },
-    { id: "kuda", label: "KUDA Platform Map" }
+    { id: "kuda", label: "KUDA Platform Map" },
+    { id: "related", label: "Related Projects" }
   ],
 
   home: {
@@ -20,7 +21,7 @@ window.KUDA_MAP = {
     title: "A microkernel OS, from boot log to GPU compute",
     lines: [
       "Written from scratch: kernel, user-space services, native libc and an X-like desktop.",
-      "Pick an entry — the running system, the boards it runs on, or the CUDA-compatible compute story."
+      "Pick an entry — the running system, the boards it runs on, the CUDA-compatible compute story, or the projects around it."
     ],
     entries: [
       {
@@ -47,6 +48,13 @@ window.KUDA_MAP = {
         image: "images/hardware/handheld-trio-desktop.jpg",
         pad: true,
         foot: "6 photos · handhelds / robot / bar panels"
+      },
+      /* no image: rendered as a full-width card listing related.items */
+      {
+        view: "related",
+        kicker: "ENTRY 04 · AROUND EWOKOS",
+        name: "Third-party & Related Projects",
+        desc: "Open-source projects built on or around EwokOS, each in its own repository: framework ports, ready-to-boot images and more — what they are and where to find them."
       }
     ]
   },
@@ -83,6 +91,46 @@ window.KUDA_MAP = {
       { image: "images/hardware/raspi5-bar-macemu.jpg",     tag: "RASPI5 · DSI BAR",     name: "Bar panel on Pi 5",         desc: "A bar-type DSI LCD on Raspberry Pi 5: themed desktop and the xconsole process list beside a classic Mac session running in macemu." },
       { image: "images/hardware/raspix-bar-mac1984.jpg",    tag: "RASPIX · MAC1984",     name: "Mac1984 on the bar panel",  desc: "raspix on a bar-type panel with the xwm_mac1984 theme: xconsole, finder and the xim_vkey soft keyboard; a mini handheld beside it runs the same desktop." }
     ]
+  },
+
+  /* third-party & related projects: add an item here to list a new one */
+  related: {
+    eyebrow: "EWOKOS · RELATED PROJECTS",
+    title: "Third-party & related projects",
+    lines: [
+      "Open-source projects built on or around EwokOS, each living in its own repository.",
+      "Click a card to open the project."
+    ],
+    items: [
+      {
+        name: "ewokos.qt",
+        url: "https://github.com/MisaZhu/ewokos.qt",
+        tag: "FRAMEWORK PORT · QT 5.15",
+        by: "MisaZhu · EwokOS author",
+        desc: "The Qt framework ported to EwokOS: a vendored qtbase 5.15 cross-built as static libraries, plus a native \"ewokos\" QPA platform plugin so Qt Widgets applications run as EwokOS programs.",
+        points: [
+          "QPA plugin: window, backing store, screen, event dispatcher, font database and key map",
+          "ewokos-g++ mkspec and an SDK install of headers, static libraries and the moc / uic / rcc host tools",
+          "demo/ plus an apps/ tree: qterminal, pcmanfm-qt, notepadqq, nomacs, simulide and more"
+        ],
+        foot: "Apache-2.0 · C++ / Qt Widgets"
+      },
+      {
+        name: "ewokos-vm-images",
+        url: "https://github.com/7487/ewokos-vm-images",
+        tag: "COMMUNITY · VM IMAGES",
+        by: "7487 · community-maintained",
+        desc: "Ready-to-boot EwokOS virtual machine images for QEMU and cloud labs — try the microkernel, the serial shell and the graphical desktop without building anything. Kernel, drivers and apps come from MisaZhu/ewokos.",
+        points: [
+          "ARM64 desktop: kernel + 1 GiB QCOW2 root disk, boots straight to a 1280×720 desktop",
+          "ARM64 console: kernel + 128 MiB QCOW2 root disk, serial login for kernel study and headless CI",
+          "x86-64 PC: 193 MiB VDI whole-disk image, BIOS or UEFI boot",
+          "Launchers for macOS and Ubuntu, GitHub Codespaces / Actions, and cloud entry points (AWS EC2, Alibaba Cloud ECS, Azure VM, OpenStack Glance)"
+        ],
+        foot: "release ZIPs with SHA-256 checksums"
+      }
+    ],
+    note: "Third-party projects are maintained by their own authors in their own repositories; check each project for its license, status and support."
   },
 
   header: {
