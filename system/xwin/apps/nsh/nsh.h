@@ -29,6 +29,7 @@ int nsh_test_step(int start);
 
 /* QuickJS entry points. Input returns nonzero when another frame is needed. */
 void nsh_render(int w, int h);
+int nsh_drag(int x, int y, int phase);
 int nsh_hover(int x, int y);
 int nsh_press(int x, int y);
 int nsh_key(int key, int down, int shift, int ctrl);

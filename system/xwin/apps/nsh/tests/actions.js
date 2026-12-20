@@ -11,7 +11,7 @@
     Shader:["2×","selected: 2×"],
     WebView:["Post to the app","hello from the page"],
     Video:["Play","0:01"],
-    "Drag and drop":["Scout","Scout selected"],
+    "Drag and drop":["Scout","Scout moved to Research"],
     Accordion:["When will my order ship","FAQ: all closed"],
     Avatar:["JL","Jason Lee: away|1 online"],
     Button:["Save","pressed Save"],
@@ -91,6 +91,8 @@
     if(x>232 && y>44 && y<850)painted.push(String(label));
     return text(x,y,size,color,label);
   };
+  const drag=globalThis.dragAt;
+  globalThis.dragAt=(...args)=>{if(name==="Drag and drop"&&args[2]===2)hit=true;return drag(...args)};
   const hover=globalThis.hoverAt;
   globalThis.hoverAt=(...args)=>{if(name==="HoverCard")hit=true;return hover(...args)};
   const scroll=globalThis.scrollAt;
@@ -145,6 +147,13 @@
       if(name==="Collapsing header")action.hold="down";
       if(name==="Keyboard")action.hold="right";
       if(name==="HoverCard")action.hover=true;
+      if(name==="Drag and drop"){
+        const dest=visible.find(n=>n.props.testID==="category-Research");
+        if(dest){
+          const [x,y,w,h]=dest.visible;
+          action.drop={target:"Research",x:Math.round(x+w/2),y:Math.round(y+h/2)};
+        }else delete action.x;
+      }
       const json=JSON.stringify(action);
       if(json!==started)oldLog("NSH_ACTION "+json);
       started=json;
