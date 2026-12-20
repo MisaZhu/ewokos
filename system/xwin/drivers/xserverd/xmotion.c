@@ -33,7 +33,7 @@ void x_motion_update(x_t* x, xwin_t* win, grect_t old, grect_t workspace, uint32
     bool change = hidden != win->motion_hidden;
     win->motion_hidden = hidden;
     if(!change && (state == info->state || hidden)) return;
-    if(!info->is_main || (info->style & (XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_RESIZE)) ||
+    if(win->off_space || !info->is_main || (info->style & (XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_RESIZE)) ||
             strcmp(x->config.theme.name, "misawm") || !win->frame_g ||
             !win->frame_g->buffer || !win->ready || info->display_index != x->current_display)
         return;

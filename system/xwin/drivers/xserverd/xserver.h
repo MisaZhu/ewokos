@@ -138,6 +138,8 @@ typedef struct st_xwin {
 	struct st_xwin *next;
 	struct st_xwin *prev;
 	uint32_t shortcuts;
+	uint8_t space;
+	bool off_space; /* server-owned, independent of client minimization */
 } xwin_t;
 
 typedef struct {
@@ -309,6 +311,7 @@ typedef struct {
 	xwin_t* win_head;
 	bool shortcut_ctrl, shortcut_alt;
 	uint32_t shortcut_down;
+	uint8_t active_space, space_keys;
 	xwin_t* win_tail;
 	xwin_t* win_focus;
 	xwin_t* win_launcher;

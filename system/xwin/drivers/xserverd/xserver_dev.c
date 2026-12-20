@@ -99,6 +99,15 @@ int xserver_win_open(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, int o
     win->from_main_pid = proc_getpid(from_pid);
     win->from_main_pid_uuid = proc_get_uuid(win->from_main_pid);
     x_server_lock_enter();
+    win->space = x->active_space;
+    /* Dialogs and menus follow their owner even if created in background. */
+    for(xwin_t* owner=x->win_tail; owner; owner=owner->prev) {
+        if(owner->from_main_pid == win->from_main_pid) {
+            win->space = owner->space;
+            win->off_space = owner->off_space;
+            break;
+        }
+    }
     push_win(x, win);
     x_server_lock_leave();
     return 0;
@@ -200,6 +209,10 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
     }
     else if(cmd == X_DCNTL_GET_EVT_NODE) {
         x_get_event_node(from_pid, ret);
+    }
+    else if(cmd == X_DCNTL_SPACE) {
+        x_switch_space(x, proto_read_int(in), false);
+        PF->clear(ret)->addi(ret, x->active_space);
     }
     else if(cmd == X_DCNTL_GET_POINTER) {
         /*global pointer position, independent of event routing: a client

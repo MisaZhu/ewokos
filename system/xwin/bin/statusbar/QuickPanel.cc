@@ -450,7 +450,7 @@ void QuickPanel::toggle(Widget* anchor) {
 
 	if(getCWin() == NULL)
 		popup(anchor->getWin(), x, y, w, h, "quickpanel",
-				XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_BG_EFFECT);
+				XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_BG_EFFECT | XWIN_STYLE_SPACE_POPUP);
 	else {
 		moveTo(x, y);
 		pop();

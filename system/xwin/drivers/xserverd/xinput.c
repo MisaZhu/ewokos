@@ -39,7 +39,7 @@ static xwin_t* get_owner_at(x_t* x, int32_t px, int32_t py, int* win_frame_pos) 
         *win_frame_pos = -1;
 
     while(win != NULL) {
-        if(win->xinfo == NULL ||
+        if(win->off_space || win->xinfo == NULL ||
                 !win->xinfo->visible ||
                 (win->xinfo->style & XWIN_STYLE_LAZY) != 0 ||
                 win->xinfo->display_index != x->current_display) {
@@ -837,6 +837,20 @@ static int im_handle(x_t* x, int32_t from_pid, xevent_t* ev) {
     bool down = ev->state == XIM_STATE_PRESS;
     if(key == 0x11) x->shortcut_ctrl = down;
     if(key == 0x12) x->shortcut_alt = down;
+    if((key == ' ' || (key >= '1' && key < '1'+X_SPACE_COUNT)) &&
+            !strcmp(x->config.theme.name, "misawm")) {
+        unsigned bit = key == ' ' ? 1u : 1u << (key - '0');
+        if(x->space_keys & bit) {
+            if(!down) x->space_keys &= ~bit;
+            return 0;
+        }
+        if(down && x->shortcut_ctrl) {
+            if(key == ' ') x_notify_bar(x, X_BAR_SEARCH);
+            else x_switch_space(x, key - '1', x->shortcut_alt);
+            x->space_keys |= bit;
+            return 0;
+        }
+    }
     if(key >= 'a' && key <= 'z' && (x->shortcut_down & (1u << (key - 'a')))) {
         if(!down) x->shortcut_down &= ~(1u << (key - 'a'));
         return 0;

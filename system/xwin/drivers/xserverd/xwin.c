@@ -124,7 +124,7 @@ void x_unfocus(x_t* x) {
 }
 
 void try_focus(x_t* x, xwin_t* win) {
-    if(x->win_focus == win || win->xinfo == NULL) 
+    if(x->win_focus == win || win->off_space || win->xinfo == NULL)
         return;
     if((win->xinfo->style & XWIN_STYLE_NO_FOCUS) == 0 && 
             (win->xinfo->style & XWIN_STYLE_LAZY) == 0) {
@@ -143,6 +143,64 @@ void try_focus(x_t* x, xwin_t* win) {
 
         proc_priority(x->win_focus->from_pid, 0);
     }
+}
+
+bool x_notify_bar(x_t* x, int action) {
+    for(xwin_t* w=x->win_head; w; w=w->next) {
+        if(!w->xinfo || !(w->xinfo->style & XWIN_STYLE_SYSBOTTOM) ||
+                strcmp(w->xinfo->title, "statusbar") != 0)
+            continue;
+        xevent_t e = {0};
+        e.type = XEVT_IM;
+        e.state = XIM_STATE_PRESS;
+        e.value.im.value = action;
+        e.value.im.key_code = x->active_space;
+        x_push_event(x, w, &e);
+        return true;
+    }
+    return false;
+}
+
+static bool pinned(xwin_t* win) {
+    if(!win || !win->xinfo) return false;
+    unsigned style = win->xinfo->style;
+    return (style & (XWIN_STYLE_SYSBOTTOM | XWIN_STYLE_LAUNCHER | XWIN_STYLE_XIM)) ||
+           ((style & (XWIN_STYLE_LAZY | XWIN_STYLE_NO_FOCUS)) ==
+                     (XWIN_STYLE_LAZY | XWIN_STYLE_NO_FOCUS));
+}
+
+void x_switch_space(x_t* x, int space, bool move) {
+    if(space < 0 || space >= X_SPACE_COUNT || space == x->active_space ||
+            strcmp(x->config.theme.name, "misawm") || x->current.win_drag ||
+            x->current.mt_grab)
+        return;
+    xwin_t* focus = x->win_focus;
+    if(move && (!focus || pinned(focus))) return;
+    x_unfocus(x);
+    x_motion_cancel(x);
+    x->active_space = space;
+    x->current.popup_grab = x->current.mouse_grab = NULL;
+    x->im_state.down_win_fd = -1;
+    for(xwin_t* w=x->win_head; w; w=w->next) {
+        if(move && w->from_main_pid == focus->from_main_pid)
+            w->space = space;
+        w->off_space = !pinned(w) && w->space != space;
+        w->shadow_valid = w->backdrop_valid = false;
+        if(w->off_space && w->accept_ms)
+            x_update_commit(x, w);
+        if(!w->off_space && w->xinfo && w->xinfo->visible)
+            w->frame_full = w->frame_dirty = true;
+    }
+    /* A shared stacking list preserves each desktop's own order. */
+    if(move)
+        xwin_top(x, focus);
+    else {
+        xwin_t* next = get_top_focus_win(x, false);
+        if(next) try_focus(x, next);
+    }
+    x->win_last = get_top_focus_win(x, true);
+    x_dirty(x, -1);
+    x_notify_bar(x, X_BAR_SPACE);
 }
 
 void push_win(x_t* x, xwin_t* win) {
@@ -232,7 +290,7 @@ void push_win(x_t* x, xwin_t* win) {
 xwin_t* get_top_focus_win(x_t* x, bool skip_launcher) {
     xwin_t* ret = x->win_tail; 
     while(ret != NULL) {
-        if(ret->xinfo != NULL && ret->xinfo->visible &&
+        if(!ret->off_space && ret->xinfo != NULL && ret->xinfo->visible &&
                 (ret->xinfo->style & XWIN_STYLE_NO_FOCUS) == 0 &&
                 (!skip_launcher || ret != x->win_launcher))
             return ret;
@@ -244,7 +302,7 @@ xwin_t* get_top_focus_win(x_t* x, bool skip_launcher) {
 xwin_t* get_next_focus_win(x_t* x, bool skip_launcher) {
     xwin_t* ret = x->win_head;
     while(ret != NULL) {
-        if(ret->xinfo != NULL && ret->xinfo->visible &&
+        if(!ret->off_space && ret->xinfo != NULL && ret->xinfo->visible &&
                 (ret->xinfo->style & XWIN_STYLE_NO_FOCUS) == 0 &&
                 (!skip_launcher || ret != x->win_launcher))
             return ret;
@@ -360,7 +418,7 @@ bool has_win_by_main_pid(x_t* x, int main_pid) {
 xwin_t* x_get_win_by_name(x_t* x, const char* name) {
     xwin_t* win = x->win_head;
     while(win != NULL) {
-        if(win->xinfo != NULL && win->xinfo->is_main &&
+        if(!win->off_space && win->xinfo != NULL && win->xinfo->is_main &&
                 strcmp(win->xinfo->name, name) == 0) {
             return win;
         }
@@ -411,7 +469,7 @@ static void mark_dirty(x_t* x, xwin_t* win) {
     xwin_t* top = win->next;
     while(top != NULL) {
         grect_t r;
-        if(top->xinfo != NULL && top->xinfo->visible &&
+        if(!top->off_space && top->xinfo != NULL && top->xinfo->visible &&
                 top->xinfo->display_index == win->xinfo->display_index) {
             memcpy(&r, &top->xinfo->winr, sizeof(grect_t));
 
@@ -450,7 +508,7 @@ static void mark_dirty(x_t* x, xwin_t* win) {
 void x_prepare_repaint(x_t* x, uint32_t display_index) {
     x_display_t* d = &x->displays[display_index];
     for(xwin_t* w = x->win_head; w != NULL; w = w->next) {
-        if(w->xinfo == NULL || !w->xinfo->visible ||
+        if(w->off_space || w->xinfo == NULL || !w->xinfo->visible ||
                 w->xinfo->display_index != display_index)
             continue;
         if(w->frame_dirty)
@@ -491,7 +549,7 @@ void check_wins(x_t* x) {
 }
 
 void xwin_top(x_t* x, xwin_t* win) {
-    if(win == x->win_focus)
+    if(win->off_space || win == x->win_focus)
         return;
     remove_win(x, win);
     push_win(x, win);
@@ -578,6 +636,11 @@ static void x_accept_update(x_t* x, xwin_t* win) {
     win->ready = true;
     win->not_ready_ms = 0;
     win->repaint_req_ms = 0;
+    if(win->off_space) {
+        /* Keep the latest front buffer but never block an off-screen painter. */
+        x_update_commit(x, win);
+        return;
+    }
     if(win->accept_ms == 0) {
         uint64_t now = kernel_tic_ms(0);
         win->accept_ms = (now == 0) ? 1 : now;
@@ -726,7 +789,8 @@ void x_poll_updates(x_t* x) {
 bool covered_by_opaque_win(x_t* x, xwin_t* from, uint32_t display_index, const grect_t* r) {
     xwin_t* top = (from == NULL) ? x->win_head : from->next;
     while(top != NULL) {
-        if(top->ready && !x_motion_owns(top) && top->xinfo != NULL && top->xinfo->visible &&
+        if(top->ready && !top->off_space && !x_motion_owns(top) &&
+                top->xinfo != NULL && top->xinfo->visible &&
                 top->xinfo->display_index == display_index) {
             /*win_bg_effect_active, not a hand-rolled "focused || NO_BG_EFFECT":
               the two are the same only while the theme actually has a bg

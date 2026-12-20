@@ -148,7 +148,7 @@ static bool all_win_ready(x_t* x) {
     uint64_t now = kernel_tic_ms(0);
     xwin_t* win = x->win_head;
     while(win != NULL) {
-        if(win->xinfo != NULL && win->xinfo->visible && !win->ready) {
+        if(win->xinfo != NULL && !win->off_space && win->xinfo->visible && !win->ready) {
             if(win->not_ready_ms == 0) {
                 win->not_ready_ms = (now == 0) ? 1 : now;
                 return false;
@@ -342,7 +342,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
         bool painting = false;
         xwin_t* w = x->win_head;
         while(w != NULL) {
-            if(w->ready && w->xinfo != NULL && w->xinfo->visible &&
+            if(w->ready && w->xinfo != NULL && !w->off_space && w->xinfo->visible &&
                     w->xinfo->display_index == display_index &&
                     (display->dirty || w->dirty || w->frame_dirty) &&
                     !win_src_stable(x, w)) {
@@ -445,7 +445,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
             x_update_commit(x, win);
         }
         else if(win->ready &&
-                win->xinfo->visible &&
+                !win->off_space && win->xinfo->visible &&
                 win->xinfo->display_index == display_index) {
             if(display->dirty) {
                 win->dirty = true;

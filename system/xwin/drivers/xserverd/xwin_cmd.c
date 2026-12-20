@@ -215,7 +215,7 @@ int do_xwin_top(int fd, int from_pid, x_t* x) {
     xwin_t* win = x_get_win(x, fd, from_pid);
     if(win == NULL || win->xinfo == NULL)
         return -1;
-    if(!win->xinfo->visible)
+    if(win->off_space || !win->xinfo->visible)
         return 0;
     xwin_top(x, win);
     return 0;
@@ -228,7 +228,7 @@ int do_xwin_try_focus(int fd, int from_pid, x_t* x) {
     xwin_t* win = x_get_win(x, fd, from_pid);
     if(win == NULL || win->xinfo == NULL)
         return -1;
-    if(!win->xinfo->visible)
+    if(win->off_space || !win->xinfo->visible)
         return 0;
 
     xwin_top(x, win);
@@ -269,7 +269,7 @@ int do_xwin_grab_mouse(int fd, int from_pid, proto_t* in, x_t* x) {
         /*an invisible window cannot own the grab: Qt makes the popup visible
           (show_sys) before it grabs (openPopup), so a refused grab here means
           the window really is not up and the caller should know*/
-        if(!win->xinfo->visible)
+        if(win->off_space || !win->xinfo->visible)
             return -1;
         /*the owner takes over mouse routing entirely from here. Drop any
           transient drag/press grab the click that opened the popup armed on
@@ -323,6 +323,12 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
     if(win->xinfo == (void*)-1) {
         win->xinfo = NULL;
         return -1;
+    }
+    /* A reusable transient owned by the menu bar should open on whichever
+       desktop requested it, rather than stay bound to its first desktop. */
+    if(win->xinfo->style & XWIN_STYLE_SPACE_POPUP) {
+        win->space = x->active_space;
+        win->off_space = false;
     }
     const uint32_t display = win->xinfo->display_index;
     graph_t* screen = x_display_graph(x, display);

@@ -15,6 +15,8 @@ void x_push_event(x_t* x, xwin_t* win, xevent_t* e);
 /*visibility and focus*/
 void hide_win(x_t* x, xwin_t* win);
 void show_win(x_t* x, xwin_t* win);
+void x_switch_space(x_t* x, int space, bool move);
+bool x_notify_bar(x_t* x, int action);
 void x_unfocus(x_t* x);
 void try_focus(x_t* x, xwin_t* win);
 
