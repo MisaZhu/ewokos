@@ -1,0 +1,136 @@
+#include <string.h>
+#include <ewoksys/kernel_tic.h>
+#include "xmotion.h"
+#include "xwin.h"
+
+/* Presentation-only overlay, serialized by the xserver lock. Clients can
+ * immediately resize, focus and present while their old pixels are moving. */
+static struct {
+    xwin_t* owner;
+    uint32_t display;
+    graph_t* snapshot;
+    graph_t* under;
+    grect_t from, to, last;
+    uint64_t start;
+    unsigned frames;
+} motion;
+
+bool x_motion_owns(xwin_t* win) {
+    return motion.owner && win == motion.owner;
+}
+
+void x_motion_cancel(x_t* x) {
+    if(!motion.owner) return;
+    x_dirty(x, motion.display);
+    graph_free(motion.snapshot);
+    graph_free(motion.under);
+    memset(&motion, 0, sizeof motion);
+}
+
+void x_motion_update(x_t* x, xwin_t* win, grect_t old, grect_t workspace, uint32_t state) {
+    xinfo_t* info = win->xinfo;
+    bool hidden = !info->visible;
+    bool change = hidden != win->motion_hidden;
+    win->motion_hidden = hidden;
+    if(!change && (state == info->state || hidden)) return;
+    if(!info->is_main || (info->style & (XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_RESIZE)) ||
+            strcmp(x->config.theme.name, "misawm") || !win->frame_g ||
+            !win->frame_g->buffer || !win->ready || info->display_index != x->current_display)
+        return;
+    graph_t* g = x_display_graph(x, info->display_index);
+    grect_t target = info->winr;
+    if(!g || old.w != win->frame_g->w || old.h != win->frame_g->h ||
+            old.w > g->w+128 || old.h > g->h+128 ||
+            target.w < 1 || target.h < 1 || target.w > g->w+128 || target.h > g->h+128 ||
+            old.x < -g->w || old.y < -g->h || old.x > g->w || old.y > g->h ||
+            target.x < -g->w || target.y < -g->h || target.x > g->w || target.y > g->h)
+        return;
+
+    x_motion_cancel(x);
+    graph_t* snap = graph_dup(win->frame_g);
+    if(!snap) return;
+    /* Some themes and edge-to-edge windows only store a decoration ring.
+     * Never sample a live blocking canvas in the middle of a paint. */
+    if(state == XWIN_STATE_MAX || !x->config.xwm_theme.frameAlpha) {
+        graph_t* src = win_comp_src(win);
+        int64_t dx = (int64_t)workspace.x-old.x, dy = (int64_t)workspace.y-old.y;
+        if(!src || !src->buffer || dx < 0 || dy < 0 || dx >= old.w || dy >= old.h ||
+                (!info->fps_async && info->painting && !info->update_requested)) {
+            graph_free(snap);
+            return;
+        }
+        graph_blt(src,0,0,src->w,src->h,snap,dx,dy,src->w,src->h);
+    }
+    if(change) {
+        grect_t area = x_work_area(x, info->display_index);
+        int size = g->w / 32 + 1;
+        grect_t foot = {(g->w-size)/2, area.y+area.h, size, size};
+        if(hidden) target = foot;
+        else old = foot;
+    }
+    int w = old.w > target.w ? old.w : target.w;
+    int h = old.h > target.h ? old.h : target.h;
+    graph_t* under = graph_new(NULL, w, h);
+    if(!under || !under->buffer) {
+        graph_free(snap);
+        graph_free(under);
+        return;
+    }
+    motion.owner = win;
+    motion.snapshot = snap;
+    motion.under = under;
+    motion.display = info->display_index;
+    motion.from = old;
+    motion.to = target;
+    x_dirty(x, motion.display);
+}
+
+void x_motion_tick(x_t* x, uint32_t display) {
+    if(!motion.owner || motion.display != display) return;
+    uint64_t age = kernel_tic_ms(NULL) - motion.start;
+    if(x->current.win_drag || (motion.frames && (age > 750 ||
+            (motion.frames >= 6 && age >= 320))))
+        x_motion_cancel(x);
+}
+
+bool x_motion_erase(x_t* x, uint32_t display, grect_t* damage) {
+    if(!motion.owner || motion.display != display || !motion.frames) return false;
+    grect_t r = motion.last;
+    graph_blt(motion.under,0,0,r.w,r.h,x->displays[display].g,r.x,r.y,r.w,r.h);
+    *damage = r;
+    return true;
+}
+
+bool x_motion_draw(x_t* x, uint32_t display, grect_t* damage) {
+    if(!motion.owner || motion.display != display) return false;
+    graph_t* dst = x->displays[display].g;
+    graph_t* src = motion.snapshot;
+    uint64_t now = kernel_tic_ms(NULL);
+    if(!motion.frames) motion.start = now;
+    float t = (now-motion.start)/320.f;
+    float limit = motion.frames < 6 ? (motion.frames+1)/7.f : 1;
+    if(t > limit) t = limit;
+    t = t*t*(3-2*t);
+    grect_t a = motion.from, b = motion.to;
+    grect_t r = {a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t,
+                 a.w+(b.w-a.w)*t, a.h+(b.h-a.h)*t};
+    graph_blt(dst,r.x,r.y,r.w,r.h,motion.under,0,0,r.w,r.h);
+    /* A clipped nearest-neighbour stretch. No per-frame allocations or
+     * canvas IPC, and the next pass only erases the previous footprint. */
+    int left = r.x < 0 ? -r.x : 0;
+    int right = r.x+r.w > dst->w ? dst->w-r.x : r.w;
+    uint64_t step = ((uint64_t)src->w<<16)/r.w;
+    for(int y = r.y < 0 ? -r.y : 0; y < r.h && r.y+y < dst->h; y++) {
+        uint32_t* row = src->buffer + (y*src->h/r.h)*src->w;
+        uint32_t* out = dst->buffer + (r.y+y)*dst->w;
+        uint64_t u = left*step;
+        for(int i=left; i<right; i++,u+=step) {
+            uint32_t c = row[u>>16];
+            if(c>>24) out[r.x+i] = c;
+        }
+    }
+    *damage = motion.last = r;
+    motion.frames++;
+    x_repaint_req(x, display);
+    return true;
+}
