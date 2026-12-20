@@ -1,13 +1,14 @@
 # Offline Gallery media
 
-The WebView host implements a small text, button and CSS subset. Inline
-scripts use the application's own JS realm and must be trusted, just like
-the application TSX. Never supply arbitrary remote markup as inline HTML.
-The site tab uses static heading and paragraph text extracted from
-[Native Shell](https://nsh.dev) and [Gallery](https://nsh.dev/gallery)
-by Longbridge (Apache-2.0, see LICENSE-APACHE). Regenerate offline.json
-with python3 cache-site.py home.html gallery.html in the app directory.
-The cache does not execute site scripts or perform live requests.
+WebView embeds the EwokOS EWebView engine from projects/browser/libs/ewebview.
+Use recursive submodule checkout including mario_js. HTML is parsed by Gumbo,
+laid out with litehtml and painted into an xserverd-backed surface. Inline pages
+run in a separate Mario VM with an in-memory file and no network requests.
+The site tab reads HTML snapshots of [Native Shell](https://nsh.dev) and
+[Gallery](https://nsh.dev/gallery) by Longbridge (Apache-2.0, see LICENSE-APACHE).
+External stylesheets and images are unavailable offline. Pass network={true}
+on a URL WebView for live requests on a networked guest. URL scripts are disabled.
+The user-agent stylesheet is from EwokOS xBrowser.
 
 The Video host uses the FFmpeg port in the projects submodule to decode
 local files. The original Gallery URL maps to the unchanged MDN CC0
