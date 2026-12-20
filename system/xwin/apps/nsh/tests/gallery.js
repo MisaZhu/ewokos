@@ -86,7 +86,13 @@ globalThis.withComponent=(type,props,fn)=>run(type,props,()=>{
 });
 loadApp(nativeModule("gallery/App.tsx"),"gallery/App.tsx");
 (async()=>{
-  for(let i=0;i<4;i++){
+  // Advance past a minute boundary so the simulated market has a mixture
+  // of updated and stale candles when the component is repainted.
+  const stocks=galleryDemo==="Stocks";
+  let now=Date.now();
+  if(stocks) Date.now=()=>now;
+  for(let i=0;i<(stocks?67:4);i++){
+    now+=100;
     labels=[];loaded=false;
     runTimers();
     render(1080,850);
@@ -94,6 +100,8 @@ loadApp(nativeModule("gallery/App.tsx"),"gallery/App.tsx");
     if (!labels.length) throw Error("Empty frame");
     console.log(i,next,labels.slice(-20));
   }
+  if(stocks && !labels.some(label=>/^10:13:/.test(label)))
+    throw Error("Missing live market clock after one simulated minute");
   if(galleryDemo==="DataTable"){
     if(!jump || !table)throw Error("Missing table controls");
     for(const key of ["data","dataStart"])

@@ -176,6 +176,37 @@
   let modules;
   const mount = component => { root = component; };
   const cache = new Map();
+  // Gallery model constructors allocate signals and derive history from a
+  // common initial snapshot. Re-running them once the timer has advanced just
+  // some rows combines different history lengths. Keep the original model
+  // and reserve its entire slot range, including the initial start timer.
+  function modelFactory(create) {
+    return function(...args) {
+      if (!current || listener || args.length) return create(...args);
+      const owner=current, slot=cursor++;
+      const saved=slots[slot];
+      if (saved?.create===create) {
+        cursor=saved.end;
+        return saved.model;
+      }
+      const model=create();
+      const state=slots[slot]={create,model,end:cursor};
+      if (typeof model?.start==="function") {
+        const start=model.start;
+        model.start=function(...args) {
+          // A constructor's start() is replayed by the component, but a
+          // user's stop/resume handlers run outside that component.
+          if (current!==owner || args.length) return start.apply(this,args);
+          if (!state.started) {
+            start.apply(this,args);
+            state.started=true;
+            state.end=cursor;
+          }
+        };
+      }
+      return model;
+    };
+  }
   function execute(name, source) {
     const exports = {};
     // Publish unfinished exports before evaluation to support cycles.
@@ -188,6 +219,11 @@
         new Function("require","exports","__nshJSX","Each","Fragment","If","__nshMeta",compileTSX(source))(
           local,exports,h,Each,Fragment,If,{url:"file:///apps/nsh/res/"+name});
       } finally { slots=prior;cursor=pos;current=owner; }
+      if (name.startsWith("gallery/demos/")) {
+        for(const [key,fn] of Object.entries(exports))
+          if(/^create[A-Z]/.test(key) && typeof fn==="function" && fn.length===0)
+            exports[key]=modelFactory(fn);
+      }
       return exports;
     } catch (error) {
       cache.delete(name);
