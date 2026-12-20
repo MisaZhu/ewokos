@@ -9,6 +9,7 @@ void nsh_text(int x, int y, int size, unsigned argb, const char *text);
 int nsh_width(int size, const char *text);
 int nsh_open(const char *path);
 void nsh_close(void);
+int nsh_failed(void);
 int nsh_test_step(int start);
 
 /* QuickJS entry points. Input returns nonzero when another frame is needed. */

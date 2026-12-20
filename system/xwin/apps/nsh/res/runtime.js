@@ -24,20 +24,49 @@
   const Fragment = props => props.children;
   const Each = ({of, children}) => of.map((item, i) => children(() => item, () => i));
   const mount = component => { root = component; };
-  function require(name) {
+  const cache = new Map();
+  function execute(name, source) {
+    const exports = {};
+    // Publish unfinished exports before evaluation to support cycles.
+    cache.set(name, exports);
+    try {
+      const local = request => require(request,name);
+      new Function("require","exports","h","Each","Fragment",compileTSX(source))(
+        local,exports,h,Each,Fragment);
+      return exports;
+    } catch (error) {
+      cache.delete(name);
+      throw error;
+    }
+  }
+  function require(name, from) {
     if (name === "nsh") return {View, Text, signal, mount, Each};
     if (name === "nsh/desktop") return {Window};
     if (name === "nsh/test") return tests;
-    throw Error("Unsupported NSH module " + name);
+    if (!name.startsWith("./") && !name.startsWith("../"))
+      throw Error("Unsupported NSH module " + name);
+    const parts = from.split("/").slice(0,-1);
+    for (const part of name.split("/")) {
+      if (!part || part === ".") continue;
+      if (part !== "..") parts.push(part);
+      else if (!parts.pop()) throw Error("Module outside entry directory: " + name);
+    }
+    const path = parts.join("/");
+    const choices = /\.tsx?$/.test(path) ? [path] : [path+".tsx",path+".ts"];
+    for (const file of choices) {
+      if (cache.has(file)) return cache.get(file);
+      const source = nativeModule(file);
+      if (source !== undefined) return execute(file,source);
+    }
+    throw Error("Missing module " + name + " from " + from);
   }
   function h(type, props, ...children) {
     if (!type) throw Error("Unknown NSH element");
     return {type, props: {...props, children: children.length === 1 ? children[0] : children}};
   }
-  globalThis.loadApp = source => {
+  globalThis.loadApp = (source, name) => {
     cursor = 0;
-    new Function("require", "exports", "h", "Each", "Fragment", compileTSX(source))(
-      require, {}, h, Each, Fragment);
+    execute(name,source);
     if (!root) throw Error("Missing mount()");
     globalThis.render = makeRenderer(cursor);
   };
@@ -174,5 +203,5 @@
     resolve();
     return (x<<16)|y;
   };
-  globalThis.runTest = source => new Function("require","exports",compileTSX(source))(require,{});
+  globalThis.runTest = (source,name) => execute(name,source);
 })();
