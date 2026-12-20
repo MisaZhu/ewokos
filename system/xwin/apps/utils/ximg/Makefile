@@ -1,4 +1,4 @@
-SYS_DIR=../../..
+SYS_DIR=../../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
@@ -10,7 +10,7 @@ CXXFLAGS += -I $(BUILD_DIR)/include
 
 XIMG_OBJS = $(ARCH)/ximg.o
 
-XIMG_DIR = $(TARGET_DIR)/apps/ximg
+XIMG_DIR = $(TARGET_DIR)/apps/utils/ximg
 XIMG = $(XIMG_DIR)/ximg
 
 all: $(XIMG_DIR) $(XIMG)

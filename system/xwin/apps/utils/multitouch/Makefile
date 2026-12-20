@@ -1,4 +1,4 @@
-SYS_DIR=../../..
+SYS_DIR=../../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 
 .DEFAULT_GOAL := all
@@ -12,7 +12,7 @@ CFLAGS += -I $(BUILD_DIR)/include
 
 MULTITOUCH_OBJS = $(ARCH)/multitouch.o
 
-MULTITOUCH_DIR = $(TARGET_DIR)/apps/multitouch
+MULTITOUCH_DIR = $(TARGET_DIR)/apps/utils/multitouch
 MULTITOUCH = $(MULTITOUCH_DIR)/multitouch
 
 all: $(MULTITOUCH_DIR) $(MULTITOUCH)

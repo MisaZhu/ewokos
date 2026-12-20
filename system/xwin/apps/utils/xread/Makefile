@@ -1,4 +1,4 @@
-SYS_DIR=../../..
+SYS_DIR=../../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
@@ -10,7 +10,7 @@ CXXFLAGS += -I $(BUILD_DIR)/include
 
 XREAD_OBJS = $(ARCH)/xread.o
 
-XREAD_DIR = $(TARGET_DIR)/apps/xread
+XREAD_DIR = $(TARGET_DIR)/apps/utils/xread
 XREAD = $(XREAD_DIR)/xread
 
 all: $(XREAD_DIR) $(XREAD)

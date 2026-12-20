@@ -1,4 +1,4 @@
-SYS_DIR=../../..
+SYS_DIR=../../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 
 .DEFAULT_GOAL := all
@@ -10,7 +10,7 @@ LDFLAGS = -L $(BUILD_DIR)/lib
 
 CXXFLAGS += -I $(BUILD_DIR)/include
 
-XPROCS_OBJS = $(ARCH)/xprocs.o
+GCORES_OBJS = $(ARCH)/xcores.o
 LD_LIB_DEPS = \
 	$(BUILD_DIR)/lib/libwidget++.a \
 	$(BUILD_DIR)/lib/libx++.a \
@@ -37,18 +37,18 @@ LD_LIB_DEPS = \
 	$(BUILD_DIR)/lib/libgloss.a \
 	$(BUILD_DIR)/lib/libcxx.a
 
-XPROCS_DIR = $(TARGET_DIR)/apps/xprocs
-XPROCS = $(XPROCS_DIR)/xprocs
+GCORES_DIR = $(TARGET_DIR)/apps/utils/xcores
+GCORES = $(GCORES_DIR)/xcores
 
-all: $(XPROCS_DIR) $(XPROCS)
+all: $(GCORES_DIR) $(GCORES)
 
-$(XPROCS): $(XPROCS_OBJS) $(LD_LIB_DEPS)
-	$(LD) -Ttext=100 $(XPROCS_OBJS) -o $(XPROCS) $(LDFLAGS) $(EWOK_LIB_X) $(EWOK_LIB_GRAPH) $(EWOK_LIBC) -lcxx
+$(GCORES): $(GCORES_OBJS) $(LD_LIB_DEPS)
+	$(LD) -Ttext=100 $(GCORES_OBJS) -o $(GCORES) $(LDFLAGS) $(EWOK_LIB_X) $(EWOK_LIB_GRAPH) $(EWOK_LIBC) -lcxx
 
-$(XPROCS_DIR):
-	mkdir -p $(XPROCS_DIR)
-	cp -r res $(XPROCS_DIR)
+$(GCORES_DIR):
+	mkdir -p $(GCORES_DIR)
+	cp -r res $(GCORES_DIR)
 
 clean:
-	rm -f $(XPROCS_OBJS)
-	rm -fr $(XPROCS_DIR)
+	rm -f $(GCORES_OBJS)
+	rm -fr $(GCORES_DIR)

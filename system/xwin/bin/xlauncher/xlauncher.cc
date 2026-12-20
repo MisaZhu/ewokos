@@ -38,7 +38,7 @@ class AppList: public List {
 	static const uint32_t titleMargin = 4;
 	uint32_t dockItemNum;
 
-	string getIconFname(const char* appName) {
+	string getIconFname(const char* appName, const char* file) {
 		//try theme icon first
 		char fname[FS_FULL_NAME_MAX+1] = {0};
 		x_get_theme_fname(X_THEME_ROOT, appName, "icon.png", fname, FS_FULL_NAME_MAX);
@@ -46,8 +46,15 @@ class AppList: public List {
 		if(access(ret.c_str(), R_OK) == 0)
 			return ret;
 
-		ret = "/apps/";
-		ret = ret + appName + "/res/icon.png";
+		/*icon lives in the executable's own app dir, so grouped entries
+		  like /apps/utils/xcores/xcores resolve utils/xcores/res/icon.png*/
+		ret = file;
+		size_t pos = ret.find_last_of('/');
+		if(pos == string::npos)
+			ret = string("/apps/") + appName;
+		else
+			ret = ret.substr(0, pos);
+		ret += "/res/icon.png";
 		return ret;
 	}
 
@@ -114,8 +121,7 @@ class AppList: public List {
 
 			items[i].app = name;
 			items[i].fname = file;
-			items[i].icon = file;
-			items[i].icon = getIconFname(name);
+			items[i].icon = getIconFname(name, file);
 		}
 		setItemNum(sz);
 		

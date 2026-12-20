@@ -1,4 +1,4 @@
-DIRS = xlog xterm xread xcores xfonts xapps xfinder ximg xprocs xDemo wDemo setup clock SndPlayer multitouch calculator calendar xeyes
+DIRS = xterm xapps xfinder setup utils
 all: $(DIRS)
 
 $(DIRS):

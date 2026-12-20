@@ -1,4 +1,4 @@
-SYS_DIR=../../..
+SYS_DIR=../../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
@@ -10,7 +10,7 @@ CXXFLAGS += -I $(BUILD_DIR)/include
 
 XLOG_OBJS = $(ARCH)/xlog.o
 
-XLOG_DIR = $(TARGET_DIR)/apps/xlog
+XLOG_DIR = $(TARGET_DIR)/apps/utils/xlog
 XLOG = $(XLOG_DIR)/xlog
 
 all: $(XLOG_DIR) $(XLOG)

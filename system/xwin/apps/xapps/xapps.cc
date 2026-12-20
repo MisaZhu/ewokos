@@ -238,6 +238,10 @@ public:
 			if(it->d_name[0] == '.')
 				continue;
 
+			/*never list xapps itself in the top-level app grid*/
+			if(cwd == "/apps" && strcmp(it->d_name, "xapps") == 0)
+				continue;
+
 			string path = cwd + "/" + it->d_name;
 			/*an app directory holds an executable named after itself;
 			  other directories are multi-level app groups shown as folders*/

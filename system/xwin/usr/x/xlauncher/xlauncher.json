@@ -6,7 +6,7 @@
         {"name":"xfinder", "file": "/apps/xfinder/xfinder"},
         {"name":"xapps", "file": "/apps/xapps/xapps"},
         {"name":"xterm", "file": "/apps/xterm/xterm"},
-        {"name":"xcores", "file": "/apps/xcores/xcores"},
+        {"name":"xcores", "file": "/apps/utils/xcores/xcores"},
         {"name":"setup", "file": "/apps/setup/setup"}
     ]
 }

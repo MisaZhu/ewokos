@@ -1,4 +1,4 @@
-SYS_DIR=../../..
+SYS_DIR=../../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
@@ -10,7 +10,7 @@ CXXFLAGS += -I $(BUILD_DIR)/include
 
 XFONTS_OBJS = $(ARCH)/xfonts.o
 
-XFONTS_DIR = $(TARGET_DIR)/apps/xfonts
+XFONTS_DIR = $(TARGET_DIR)/apps/utils/xfonts
 XFONTS = $(XFONTS_DIR)/xfonts
 
 all: $(XFONTS_DIR) $(XFONTS)

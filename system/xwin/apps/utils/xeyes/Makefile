@@ -1,7 +1,7 @@
 TASK = xeyes
 TASK_OBJS = $(ARCH)/xeyes.o
 
-SYS_DIR=../../..
+SYS_DIR=../../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
@@ -10,7 +10,7 @@ TARGET_ROOT_DIR = $(BUILD_DIR)/rootfs
 LDFLAGS = -L $(BUILD_DIR)/lib
 CXXFLAGS += -I $(BUILD_DIR)/include
 
-APP_DIR = $(TARGET_ROOT_DIR)/apps/$(TASK)
+APP_DIR = $(TARGET_ROOT_DIR)/apps/utils/$(TASK)
 
 all: $(TASK)
 

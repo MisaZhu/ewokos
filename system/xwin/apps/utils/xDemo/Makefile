@@ -1,4 +1,4 @@
-SYS_DIR=../../..
+SYS_DIR=../../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
@@ -10,7 +10,7 @@ CFLAGS += -I $(BUILD_DIR)/include
 
 TASK_OBJS = $(ARCH)/xDemo.o
 
-TASK_DIR = $(TARGET_DIR)/apps/xDemo
+TASK_DIR = $(TARGET_DIR)/apps/utils/xDemo
 TASK = $(TASK_DIR)/xDemo
 
 all: $(TASK_DIR) $(TASK)
