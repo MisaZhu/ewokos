@@ -49,12 +49,13 @@ window.KUDA_MAP = {
         pad: true,
         foot: "6 photos · handhelds / robot / bar panels"
       },
-      /* no image: rendered as a full-width card listing related.items */
       {
         view: "related",
         kicker: "ENTRY 04 · AROUND EWOKOS",
         name: "Third-party & Related Projects",
-        desc: "Open-source projects built on or around EwokOS, each in its own repository: framework ports, ready-to-boot images and more — what they are and where to find them."
+        desc: "Open-source projects built on or around EwokOS, each in its own repository: framework ports, ready-to-boot images and more — what they are and where to find them.",
+        image: "images/related/ewokos-vm-images.png",
+        foot: "2 projects · Qt port / VM images"
       }
     ]
   },
@@ -93,7 +94,8 @@ window.KUDA_MAP = {
     ]
   },
 
-  /* third-party & related projects: add an item here to list a new one */
+  /* third-party & related projects: add an item here to list a new one.
+     pad:true letterboxes a logo-style image instead of cropping it. */
   related: {
     eyebrow: "EWOKOS · RELATED PROJECTS",
     title: "Third-party & related projects",
@@ -105,6 +107,8 @@ window.KUDA_MAP = {
       {
         name: "ewokos.qt",
         url: "https://github.com/MisaZhu/ewokos.qt",
+        image: "images/related/ewokos-qt.png",
+        pad: true,
         tag: "FRAMEWORK PORT · QT 5.15",
         by: "MisaZhu · EwokOS author",
         desc: "The Qt framework ported to EwokOS: a vendored qtbase 5.15 cross-built as static libraries, plus a native \"ewokos\" QPA platform plugin so Qt Widgets applications run as EwokOS programs.",
@@ -118,6 +122,7 @@ window.KUDA_MAP = {
       {
         name: "ewokos-vm-images",
         url: "https://github.com/7487/ewokos-vm-images",
+        image: "images/related/ewokos-vm-images.png",
         tag: "COMMUNITY · VM IMAGES",
         by: "7487 · community-maintained",
         desc: "Ready-to-boot EwokOS virtual machine images for QEMU and cloud labs — try the microkernel, the serial shell and the graphical desktop without building anything. Kernel, drivers and apps come from MisaZhu/ewokos.",
