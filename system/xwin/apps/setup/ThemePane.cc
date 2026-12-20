@@ -34,10 +34,10 @@ ThemePane::ThemePane(ColorDialog* cd, FontDialog* fd):
 		swatches[i]->setEventFunc(swatchClick, this);
 		add(swatches[i]);
 	}
-	fontBtn = new RoundLabelButton("system");
+	fontBtn = new PaneButton("system");
 	fontBtn->setEventFunc(fontClick, this);
 	add(fontBtn);
-	applyBtn = new LabelButton("Apply");
+	applyBtn = new PaneButton("Apply");
 	applyBtn->setEventFunc(applyClick, this);
 	add(applyBtn);
 }
@@ -84,7 +84,7 @@ void ThemePane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 		graph_draw_text_font(g, colors.x + X::hidpiSize(12),
 				ry + (rowH - (int32_t)theme->basic.fontSize)/2,
 				rowLabels[i], theme->getFont(), theme->basic.fontSize,
-				theme->basic.fgColor);
+				ink(theme));
 		if(i > 0)
 			drawRowSep(g, colors.x + X::hidpiSize(12), ry,
 					colors.w - X::hidpiSize(24), theme);
@@ -92,7 +92,7 @@ void ThemePane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	graph_draw_text_font(g, font.x + X::hidpiSize(12),
 			font.y + (font.h - (int32_t)theme->basic.fontSize)/2,
 			"System font", theme->getFont(), theme->basic.fontSize,
-			theme->basic.fgColor);
+			ink(theme));
 
 	graph_draw_text_font(g, r.x + pad(),
 			apply.y + (apply.h - (int32_t)theme->basic.fontSize)/2,

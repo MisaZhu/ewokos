@@ -33,7 +33,7 @@ WmPane::WmPane(ColorDialog* cd, FontDialog* fd, FileDialog* fild):
 	preview = new Image();
 	add(preview);
 
-	wallBtn = new RoundLabelButton("");
+	wallBtn = new PaneButton("");
 	wallBtn->setEventFunc(wallClick, this);
 	add(wallBtn);
 
@@ -47,7 +47,7 @@ WmPane::WmPane(ColorDialog* cd, FontDialog* fd, FileDialog* fild):
 	frameFgSw->setEventFunc(swatchClick, this);
 	add(frameFgSw);
 
-	fontBtn = new RoundLabelButton("system");
+	fontBtn = new PaneButton("system");
 	fontBtn->setEventFunc(fontClick, this);
 	add(fontBtn);
 
@@ -61,7 +61,7 @@ WmPane::WmPane(ColorDialog* cd, FontDialog* fd, FileDialog* fild):
 	shadowSl->setRange(33);     /* shadow 0..32 */
 	add(shadowSl);
 
-	applyBtn = new LabelButton("Apply");
+	applyBtn = new PaneButton("Apply");
 	applyBtn->setEventFunc(applyClick, this);
 	add(applyBtn);
 }
@@ -134,7 +134,7 @@ void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	int32_t rowH = X::hidpiSize(30);
 	graph_draw_text_font(g, desk.x + X::hidpiSize(12),
 			rowY + (rowH - fs)/2, "Wallpaper", theme->getFont(), fs,
-			theme->basic.fgColor);
+			ink(theme));
 	/* small caption above the desktop color chip */
 	graph_draw_text_font(g, desk.x + desk.w - X::hidpiSize(12) - X::hidpiSize(44) - X::hidpiSize(60),
 			rowY + (rowH - fs)/2, "Color", theme->getFont(), fs, subText(theme));
@@ -145,7 +145,7 @@ void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 		int32_t fy = frame.y + X::hidpiSize(4) + i*frH;
 		graph_draw_text_font(g, frame.x + X::hidpiSize(12),
 				fy + (frH - fs)/2, frameLabels[i], theme->getFont(), fs,
-				theme->basic.fgColor);
+				ink(theme));
 		if(i > 0)
 			drawRowSep(g, frame.x + X::hidpiSize(12), fy,
 					frame.w - X::hidpiSize(24), theme);
@@ -162,7 +162,7 @@ void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 		int32_t ey = effects.y + X::hidpiSize(4) + i*erH;
 		graph_draw_text_font(g, effects.x + X::hidpiSize(12),
 				ey + (erH - fs)/2, effLabels[i], theme->getFont(), fs,
-				theme->basic.fgColor);
+				ink(theme));
 		char v[16];
 		snprintf(v, sizeof(v), "%u", vals[i]);
 		graph_draw_text_font(g, effects.x + effects.w - X::hidpiSize(40),
@@ -198,7 +198,7 @@ void WmPane::wallClick(Widget* wd, xevent_t* evt, void* arg) {
 	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
 		return;
 	WmPane* p = (WmPane*)arg;
-	RoundLabelButton* btn = (RoundLabelButton*)wd;
+	LabelButton* btn = (LabelButton*)wd;
 	std::string fname = btn->getLabel();
 	char dir[FS_FULL_NAME_MAX];
 	vfs_dir_name(fname.c_str(), dir, FS_FULL_NAME_MAX);

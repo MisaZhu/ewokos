@@ -149,7 +149,7 @@ void BtList::drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r
 	if(index < 0 || (uint32_t)index >= count)
 		return;
 	const BtItem& item = items[index];
-	uint32_t fg = theme->basic.fgColor;
+	uint32_t fg = ink(theme);
 	int32_t inset = X::hidpiSize(2);
 	if(index == itemSelected) {
 		graph_fill_round(g, r.x, r.y+inset, r.w, r.h-2*inset,
@@ -182,7 +182,7 @@ void BtList::drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r
 	graph_unset_clip(g);
 
 	uint32_t dim = (index == itemSelected) ?
-			mixColor(fg, theme->basic.selectBGColor, 45) : theme->basic.fgDisableColor;
+			mixColor(fg, theme->basic.selectBGColor, 45) : dimText(theme);
 	if(item.paired)
 		drawKeyGlyph(g, r.x + r.w - X::hidpiSize(34), r.y + r.h/2,
 				X::hidpiSize(13), fg);
@@ -253,19 +253,19 @@ BtPane::BtPane(): Pane("Bluetooth") {
 
 	pinEdit = new EditLine();
 	add(pinEdit);
-	connectBtn = new LabelButton("Connect");
+	connectBtn = new PaneButton("Connect");
 	connectBtn->setEventFunc(connectClick, this);
 	add(connectBtn);
-	pairBtn = new LabelButton("Pair");
+	pairBtn = new PaneButton("Pair");
 	pairBtn->setEventFunc(pairClick, this);
 	add(pairBtn);
-	unpairBtn = new LabelButton("Unpair");
+	unpairBtn = new PaneButton("Unpair");
 	unpairBtn->setEventFunc(unpairClick, this);
 	add(unpairBtn);
-	discBtn = new LabelButton("Disconnect");
+	discBtn = new PaneButton("Disconnect");
 	discBtn->setEventFunc(discClick, this);
 	add(discBtn);
-	scanBtn = new LabelButton("Scan");
+	scanBtn = new PaneButton("Scan");
 	scanBtn->setEventFunc(scanClick, this);
 	add(scanBtn);
 }
@@ -325,7 +325,7 @@ void BtPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	int32_t tx = status.x + X::hidpiSize(12) + bs + X::hidpiSize(10);
 	graph_draw_text_font(g, tx, status.y + X::hidpiSize(9), "Bluetooth",
 			theme->getFont(), theme->basic.fontSize + X::hidpiSize(2),
-			theme->basic.fgColor);
+			ink(theme));
 
 	char sub[96];
 	if(!adapterPresent)

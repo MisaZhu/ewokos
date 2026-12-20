@@ -17,15 +17,15 @@ namespace Ewok {
    preview, Apply. Logic ported from xwm_theme (X_DCNTL_*_XWM_THEME). */
 class WmPane: public Pane {
 	Image* preview;
-	RoundLabelButton* wallBtn;
+	PaneButton* wallBtn;
 	ColorSwatch* desktopSw;
 	ColorSwatch* frameBgSw;
 	ColorSwatch* frameFgSw;
-	RoundLabelButton* fontBtn;
+	PaneButton* fontBtn;
 	RoundSlider* roundSl;
 	RoundSlider* titleSl;
 	RoundSlider* shadowSl;
-	LabelButton* applyBtn;
+	PaneButton* applyBtn;
 
 	ColorDialog* colorDialog;
 	FontDialog* fontDialog;

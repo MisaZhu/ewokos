@@ -15,6 +15,15 @@ uint32_t mixColor(uint32_t a, uint32_t b, int pct) {
 	return argb(0xff, r, g, bl);
 }
 
+uint32_t cardBG(XTheme* t) {
+	uint32_t bg = t->basic.docBGColor;
+	int lum = (color_r(bg)*299 + color_g(bg)*587 + color_b(bg)*114) / 1000;
+	/* cards read as elevated paper: near-white on light content, a lifted
+	   gray on dark content; both stay a clear step above the field */
+	int pct = (lum < 128) ? 9 : 62;
+	return mixColor(0xffffffff, bg, pct);
+}
+
 /* ---------------- glyphs ---------------- */
 
 void drawWifiGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color) {
@@ -195,7 +204,43 @@ void Pane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	graph_fill_rect(g, r.x, r.y, r.w, r.h, contentBG(theme));
 	graph_draw_text_font(g, r.x + pad(), r.y + X::hidpiSize(12),
 			title.c_str(), theme->getFont(),
-			theme->basic.fontSize + X::hidpiSize(8), theme->basic.fgColor);
+			theme->basic.fontSize + X::hidpiSize(8), ink(theme));
+}
+
+/* ---------------- content-surface push button ---------------- */
+
+void PaneButton::paintPanel(graph_t* g, XTheme* theme, const grect_t& r) {
+	graph_fill_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(6), cardBG(theme));
+	graph_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(6), 1, hairline(theme));
+}
+
+void PaneButton::paintUp(graph_t* g, XTheme* theme, const grect_t& r) {
+	paintPanel(g, theme, r);
+	font_t* font = theme->getFont();
+	if(font == NULL)
+		return;
+	graph_draw_text_font_align(g, r.x, r.y, r.w, r.h,
+			label.c_str(), font, theme->basic.fontSize, ink(theme), FONT_ALIGN_CENTER);
+}
+
+void PaneButton::paintDown(graph_t* g, XTheme* theme, const grect_t& r) {
+	graph_fill_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(6),
+			mixColor(ink(theme), cardBG(theme), 10));
+	graph_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(6), 1, hairline(theme));
+	font_t* font = theme->getFont();
+	if(font == NULL)
+		return;
+	graph_draw_text_font_align(g, r.x, r.y, r.w, r.h,
+			label.c_str(), font, theme->basic.fontSize, ink(theme), FONT_ALIGN_CENTER);
+}
+
+void PaneButton::paintDisabled(graph_t* g, XTheme* theme, const grect_t& r) {
+	paintPanel(g, theme, r);
+	font_t* font = theme->getFont();
+	if(font == NULL)
+		return;
+	graph_draw_text_font_align(g, r.x, r.y, r.w, r.h,
+			label.c_str(), font, theme->basic.fontSize, dimText(theme), FONT_ALIGN_CENTER);
 }
 
 /* ---------------- color swatch ---------------- */

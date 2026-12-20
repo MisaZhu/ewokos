@@ -14,8 +14,8 @@ namespace Ewok {
    Logic ported from xtheme (X_DCNTL_GET/SET_THEME on xserverd). */
 class ThemePane: public Pane {
 	ColorSwatch* swatches[4]; /* bg, fg, docBG, docFG */
-	RoundLabelButton* fontBtn;
-	LabelButton* applyBtn;
+	PaneButton* fontBtn;
+	PaneButton* applyBtn;
 	ColorDialog* colorDialog;
 	FontDialog* fontDialog;
 	x_theme_t themeCopy;

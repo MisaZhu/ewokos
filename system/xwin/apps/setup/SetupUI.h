@@ -4,6 +4,7 @@
 #include <Widget/WidgetWin.h>
 #include <Widget/Container.h>
 #include <Widget/RoundButton.h>
+#include <Widget/LabelButton.h>
 #include <Widget/Slider.h>
 #include <x++/X.h>
 #include <string>
@@ -11,17 +12,31 @@
 namespace Ewok {
 
 /* ---------------- macOS-style design language ----------------
-   Everything derives from the live system theme so the app follows
-   light/dark themes; only the sidebar icon badges carry fixed hues
-   (the way macOS System Settings keeps its colorful icons). */
+   Two color families, because the window chrome and the document area
+   are themed independently (bgColor/fgColor vs docBGColor/docFGColor).
+   The sidebar lives on the window family; every pane lives on the
+   document family. Mixing them (e.g. fgColor text on docBGColor) is what
+   made content unreadable on light-sidebar/dark-content themes.
+   Only the sidebar icon badges carry fixed hues, the way macOS System
+   Settings keeps its colorful icons. */
 
 uint32_t mixColor(uint32_t a, uint32_t b, int pct); /* pct% of a over b */
 
-inline uint32_t sideBG(XTheme* t)    { return t->basic.bgColor; }
+/* window / sidebar family */
+inline uint32_t sideBG(XTheme* t)   { return t->basic.bgColor; }
+inline uint32_t sideInk(XTheme* t)  { return t->basic.fgColor; }
+inline uint32_t sideSub(XTheme* t)  { return mixColor(t->basic.fgColor, t->basic.bgColor, 62); }
+inline uint32_t sideHair(XTheme* t) { return mixColor(t->basic.fgColor, t->basic.bgColor, 16); }
+
+/* document / content family */
 inline uint32_t contentBG(XTheme* t) { return t->basic.docBGColor; }
-inline uint32_t cardBG(XTheme* t)    { return mixColor(t->basic.bgColor, t->basic.docBGColor, 22); }
-inline uint32_t hairline(XTheme* t)  { return mixColor(t->basic.fgColor, t->basic.docBGColor, 14); }
-inline uint32_t subText(XTheme* t)   { return mixColor(t->basic.fgColor, t->basic.docBGColor, 58); }
+inline uint32_t ink(XTheme* t)       { return t->basic.docFGColor; }
+inline uint32_t subText(XTheme* t)   { return mixColor(t->basic.docFGColor, t->basic.docBGColor, 72); }
+inline uint32_t dimText(XTheme* t)   { return mixColor(t->basic.docFGColor, t->basic.docBGColor, 40); }
+inline uint32_t hairline(XTheme* t)  { return mixColor(t->basic.docFGColor, t->basic.docBGColor, 20); }
+/* elevated card surface: always a step lighter than the content field,
+   near-white on light themes and a lifted gray on dark themes */
+uint32_t cardBG(XTheme* t);
 
 enum {
 	ICON_WIFI = 0,
@@ -46,6 +61,20 @@ int32_t rssiBars(int32_t rssi);
 void drawCard(graph_t* g, const grect_t& r, XTheme* theme);
 void drawSectionTitle(graph_t* g, int32_t x, int32_t y, const char* text, XTheme* theme);
 void drawRowSep(graph_t* g, int32_t x, int32_t y, int32_t w, XTheme* theme);
+
+/* flat macOS-style push button that sits on the content surface:
+   card-colored panel, hairline rim, document-family label. Keeps text
+   readable on both light and dark content (the stock LabelButton pairs
+   bgColor panel with fgColor text, which jars against docBGColor). */
+class PaneButton: public LabelButton {
+protected:
+	void paintPanel(graph_t* g, XTheme* theme, const grect_t& r);
+	void paintUp(graph_t* g, XTheme* theme, const grect_t& r);
+	void paintDown(graph_t* g, XTheme* theme, const grect_t& r);
+	void paintDisabled(graph_t* g, XTheme* theme, const grect_t& r);
+public:
+	PaneButton(const std::string& label = ""): LabelButton(label) { }
+};
 
 /* ---------------- pane base ----------------
    A pane is a FIXED container: it paints the content background, the

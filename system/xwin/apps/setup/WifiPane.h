@@ -48,8 +48,8 @@ class WifiPane: public Pane {
 	WifiList* list;
 	Scroller* scroller;
 	EditLine* password;
-	LabelButton* connectBtn;
-	LabelButton* refreshBtn;
+	PaneButton* connectBtn;
+	PaneButton* refreshBtn;
 
 	std::string wlanState;
 	std::string wlanSsid;

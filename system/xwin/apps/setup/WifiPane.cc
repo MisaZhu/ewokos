@@ -64,7 +64,7 @@ void WifiList::drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t&
 	if(index < 0 || (uint32_t)index >= count)
 		return;
 	const WifiItem& item = items[index];
-	uint32_t fg = theme->basic.fgColor;
+	uint32_t fg = ink(theme);
 	int32_t inset = X::hidpiSize(2);
 	if(index == itemSelected) {
 		graph_fill_round(g, r.x, r.y+inset, r.w, r.h-2*inset,
@@ -88,7 +88,7 @@ void WifiList::drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t&
 	graph_unset_clip(g);
 
 	uint32_t dim = (index == itemSelected) ?
-			mixColor(fg, theme->basic.selectBGColor, 45) : theme->basic.fgDisableColor;
+			mixColor(fg, theme->basic.selectBGColor, 45) : dimText(theme);
 	if(secured(item))
 		drawLockGlyph(g, r.x + r.w - X::hidpiSize(34), r.y + r.h/2,
 				X::hidpiSize(13), fg);
@@ -151,10 +151,10 @@ WifiPane::WifiPane(): Pane("Wi-Fi") {
 
 	password = new EditLine();
 	add(password);
-	connectBtn = new LabelButton("Connect");
+	connectBtn = new PaneButton("Connect");
 	connectBtn->setEventFunc(connectClick, this);
 	add(connectBtn);
-	refreshBtn = new LabelButton("Refresh");
+	refreshBtn = new PaneButton("Refresh");
 	refreshBtn->setEventFunc(refreshClick, this);
 	add(refreshBtn);
 }
@@ -210,7 +210,7 @@ void WifiPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	int32_t tx = status.x + X::hidpiSize(12) + bs + X::hidpiSize(10);
 	graph_draw_text_font(g, tx, status.y + X::hidpiSize(9), "Wi-Fi",
 			theme->getFont(), theme->basic.fontSize + X::hidpiSize(2),
-			theme->basic.fgColor);
+			ink(theme));
 
 	const char* chip = "Scanning";
 	uint32_t chipColor = subText(theme);

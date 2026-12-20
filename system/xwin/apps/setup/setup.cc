@@ -83,7 +83,7 @@ public:
 	void onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 		graph_fill_rect(g, r.x, r.y, r.w, r.h, sideBG(theme));
 		graph_line(g, r.x + r.w - 1, r.y, r.x + r.w - 1, r.y + r.h,
-				hairline(theme));
+				sideHair(theme));
 
 		/* profile-style header: gear avatar + machine name */
 		int32_t ar = X::hidpiSize(20);
@@ -96,15 +96,15 @@ public:
 		int32_t tx = cx + ar + X::hidpiSize(10);
 		graph_draw_text_font(g, tx, r.y + X::hidpiSize(18), "EwokOS",
 				theme->getFont(), theme->basic.fontSize + X::hidpiSize(2),
-				theme->basic.fgColor);
+				sideInk(theme));
 		graph_draw_text_font(g, tx, r.y + X::hidpiSize(18) +
 				theme->basic.fontSize + X::hidpiSize(4), "System Setup",
-				theme->getFont(), theme->basic.fontSize, subText(theme));
+				theme->getFont(), theme->basic.fontSize, sideSub(theme));
 
 		graph_draw_text_font(g, r.x + X::hidpiSize(16),
 				r.y + r.h - X::hidpiSize(24), "setup  ·  EwokOS",
 				theme->getFont(), theme->basic.fontSize - X::hidpiSize(2),
-				mixColor(theme->basic.fgColor, sideBG(theme), 45));
+				mixColor(sideInk(theme), sideBG(theme), 55));
 	}
 };
 
@@ -208,6 +208,10 @@ int main(int argc, char** argv) {
 	content->add(bt);
 	content->add(theme);
 	content->add(wm);
+	/* all panes start hidden; start() reveals exactly the requested one.
+	   Leaving wifi visible by default would ghost it under pane 1..3 on
+	   the first selectPane() (current<0 skips hiding the old pane). */
+	wifi->hide();
 	bt->hide();
 	theme->hide();
 	wm->hide();

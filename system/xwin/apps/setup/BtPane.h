@@ -49,11 +49,11 @@ class BtPane: public Pane {
 	Scroller* scroller;
 	SwitchButton* powerSwitch;
 	EditLine* pinEdit;
-	LabelButton* connectBtn;
-	LabelButton* pairBtn;
-	LabelButton* unpairBtn;
-	LabelButton* discBtn;
-	LabelButton* scanBtn;
+	PaneButton* connectBtn;
+	PaneButton* pairBtn;
+	PaneButton* unpairBtn;
+	PaneButton* discBtn;
+	PaneButton* scanBtn;
 
 	bool adapterPresent;
 	bool powered;
