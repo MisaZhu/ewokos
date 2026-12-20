@@ -169,6 +169,10 @@ def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None, matrix=F
         required = {"servicecheck: socket, stream, block regions PASS",
                     "routecheck: region reuse and trim PASS",
                     "ipcbench: registrations=1 submitted=32 hits=31 failures=0"}
+        checked = re.findall(r"^ipcbench-(auto|legacy|packet|region): first_ns=\d+ "
+                             r"warm_n=31 warm_median_ns=\d+ verified=32$", text, re.MULTILINE)
+        if sorted(checked) != ["auto", "legacy", "packet", "region"]:
+            raise RuntimeError(f"incomplete 32 KiB data checks ({page}, {cores} cores): {checked}")
         missing = required.difference(text.splitlines())
         if missing:
             raise RuntimeError(f"missing Region checks ({page}, {cores} cores): {sorted(missing)}")
