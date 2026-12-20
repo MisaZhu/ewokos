@@ -43,7 +43,7 @@ article p{padding:0 16px;overflow-wrap:anywhere}
 <h1>Native Shell Gallery</h1>
 <strong>共 $total 项记录　通过 $passed　失败 $failed　证据不全 $missing</strong>
 <p>逐页启动官方 Gallery，检查选中的示例、模块加载、可见内容及画面像素。
-通过表示该页完成启动和渲染检查，交互、动画及平台服务仍需单独验证。
+$description
 点击窗口预览可查看原始截图。</p>
 </header>
 <nav>
@@ -84,6 +84,7 @@ def link(path):
 def render(directory):
     records = [json.loads(line) for line in (directory / "pages.jsonl").read_text(encoding="utf8").splitlines()
                if line.strip()]
+    interactive = any("action" in r for r in records)
     logs = {f.stem.partition("-")[2]: f for f in directory.glob("[0-9][0-9]-*.log")}
     cards = []
     counts = dict(passed=0, failed=0, missing=0)
@@ -95,9 +96,11 @@ def render(directory):
         has_image = filename and image.suffix == ".png" and image.is_file()
         has_log = log and log.is_file() and log.stat().st_size
         error = record.get("error") or ""
+        action = record.get("action") or {}
+        observed = record.get("observed")
         if error or not record.get("loaded"):
             status, label = "failed", "失败"
-        elif not has_image or not has_log:
+        elif not has_image or not has_log or (interactive and (not action or not observed)):
             status, label = "missing", "证据不全"
         else:
             status, label = "passed", "通过"
@@ -110,6 +113,11 @@ def render(directory):
                      f'<img loading="lazy" src="{link(image)}" alt="{title} 窗口，点击查看原图"></a>')
         else:
             card += "<p>缺少截图</p>"
+        if action:
+            command = action.get("target", "")
+            if action.get("keys"):
+                command += " → " + repr(action["keys"])
+            card += f'<p>操作　{escape(command)}<br>预期　{escape(action.get("expected", ""))}<br>观察　{escape(str(observed or "未观察到预期变化"))}</p>'
         if error:
             card += f"<p>{escape(error)}</p>"
         detail = escape(record.get("module", ""))
@@ -118,7 +126,9 @@ def render(directory):
         log_link = f'<a href="{link(log)}">串口日志</a>' if has_log else "缺少日志"
         card += f"<footer><span>{detail}</span>{log_link}</footer></article>"
         cards.append((prefix or "zz", card))
-    page = PAGE.substitute(total=len(cards), cards="\n".join(c for _, c in sorted(cards)), **counts)
+    description = ("通过表示通过本页列出的 QMP 交互场景，在输入后观察到预期变化。额外操作及平台服务需另行验证。"
+                   if interactive else "通过表示该页完成启动和渲染检查，交互、动画及平台服务仍需单独验证。")
+    page = PAGE.substitute(description=description, total=len(cards), cards="\n".join(c for _, c in sorted(cards)), **counts)
     dest = directory / "index.html"
     dest.write_text(page, encoding="utf8")
     print(dest, counts)
