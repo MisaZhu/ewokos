@@ -7,9 +7,9 @@ extern int shade_surface(graph_t *g,const char *source,int *box,float *args);
 
 static JSValue paint(JSContext *c,JSValueConst self,int argc,JSValueConst *argv) {
     (void)self;
-    if(argc<9 || argc>25)return JS_ThrowTypeError(c,"invalid shader arguments");
+    if(argc<9 || argc>1033)return JS_ThrowTypeError(c,"invalid shader arguments");
     int box[6];
-    float args[18]={0};
+    float args[1026]={0};
     for(int i=0;i<6;i++)if(JS_ToInt32(c,&box[i],argv[i+1]))return JS_EXCEPTION;
     for(int i=7;i<argc;i++){
         double v;
@@ -21,7 +21,7 @@ static JSValue paint(JSContext *c,JSValueConst self,int argc,JSValueConst *argv)
     if(!src)return JS_EXCEPTION;
     int ret=shade_surface(nsh_shader_target(),src,box,args);
     JS_FreeCString(c,src);
-    if(ret<0)return JS_ThrowInternalError(c,ret==-1?"Uncompiled WGSL source":"Shader snapshot failed");
+    if(ret<0)return JS_ThrowInternalError(c,ret==-1?"Invalid or unsupported WGSL source or execution limit reached":"Shader snapshot failed");
     return JS_UNDEFINED;
 }
 void install_shader(JSContext *c, JSValueConst global){

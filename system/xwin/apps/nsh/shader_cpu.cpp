@@ -1,5 +1,5 @@
 // NSH software shader backend. No guest source is executed as native code.
-// Compile only the bundled programs and compare complete WGSL at dispatch.
+// Accelerate exact bundled programs, interpret all other sources via Naga.
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -81,11 +81,30 @@ vec4f sample_content(vec2f uv){return content.sample(uv);}
 vec4f sample_to(vec2f uv){return content.sample(uv);}
 vec4f sample_from(vec2f uv){return history.sample(uv);}
 
+extern "C" bool wgsl_prepare(void **cache,const char *src,const float *args,float w,float h);
+extern "C" bool wgsl_pixel(void *cache,float x,float y,float *out);
+extern "C" void wgsl_sample(unsigned index,float x,float y,float *out){
+    const Image &img=index==5?history:content;
+    vec4f c;
+    if(img.pixels && x>=0 && x<=1 && y>=0 && y<=1)c=img.sample({x,y});
+    out[0]=c.x;out[1]=c.y;out[2]=c.z;out[3]=c.a;
+}
+struct Interpreter { void *cache; };
+bool evaluate(Interpreter &vm,vec2f uv,vec4f &color){
+    float rgba[4];
+    if(!wgsl_pixel(vm.cache,uv.x,uv.y,rgba))return false;
+    color={rgba[0],rgba[1],rgba[2],rgba[3]};
+    return true;
+}
+template<class K> bool evaluate(K &shader,vec2f uv,vec4f &color){
+    color=shader.shade(uv);
+    return true;
+}
 struct Surface {
     Parameters params;
     graph_t *target;
     int x,y,w,h,r,block;
-    template<class K> void draw(K &shader){
+    template<class K> bool draw(K &shader){
         const grect_t &c=target->clip;
         int l=max(max(c.x,0)-x,0),t=max(max(c.y,0)-y,0);
         int right=min(min(c.x+c.w,target->w)-x,w);
@@ -93,7 +112,9 @@ struct Surface {
         for(int j=t/block*block;j<bottom;j+=block){
             for(int i=l/block*block;i<right;i+=block){
                 vec2f uv((i+block*.5f)/w,(j+block*.5f)/h);
-                unsigned pixel=pack(shader.shade(uv));
+                vec4f color;
+                if(!evaluate(shader,uv,color))return false;
+                unsigned pixel=pack(color);
                 for(int b=max(j,t);b<min(j+block,bottom);++b){
                     auto line=target->buffer+(y+b)*target->w;
                     for(int a=max(i,l);a<min(i+block,right);++a){
@@ -103,6 +124,7 @@ struct Surface {
                 }
             }
         }
+        return true;
     }
 };
 struct Program {const char *source;void (*draw)(Surface&,const float*);};
@@ -129,17 +151,19 @@ extern "C" int shade_surface(graph_t *g,const char *source,int *box,float *args)
     if(w<1||h<1||w>4096||h>4096||x<-w||y<-h||x>=g->w||y>=g->h)return 0;
     Surface s={{{float(w),float(h)},1,args[0],args[1]},g,x,y,w,h,
                int(clamp(box[4],0,min(w,h)/2)),int(clamp(box[5],1,8))};
+    if(strstr(source,"sample_")||strstr(source,"textureSample")){
+        if(!capture(content,s))return -2;
+        if(strstr(source,"sample_from") &&
+           (s.params.progress>=1||history.w!=w||history.h!=h)) {
+            return capture(history,s)?1:-2;
+        }
+    }
     for(auto &p:programs){
         if(strcmp(source,p.source))continue;
-        if(strstr(source,"sample_")){
-            if(!capture(content,s))return -2;
-            if(strstr(source,"sample_from") &&
-               (s.params.progress>=1||history.w!=w||history.h!=h)) {
-                return capture(history,s)?1:-2;
-            }
-        }
         p.draw(s,args+2);
         return 1;
     }
-    return -1;
+    static Interpreter vm={};
+    if(!wgsl_prepare(&vm.cache,source,args,w,h))return -1;
+    return s.draw(vm)?1:-1;
 }
