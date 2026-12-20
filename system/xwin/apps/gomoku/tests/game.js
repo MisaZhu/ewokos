@@ -22,6 +22,9 @@ function load(file) {
     setTimeout(fn) { timers.set(++timerId, fn); return timerId },
     clearTimeout: id => timers.delete(id),
     __nshJSX(type, props, child) {
+      for (const text of [props?.title, props?.accessibilityLabel, child]) {
+        if (typeof text === 'string') assert.doesNotMatch(text, /\p{Script=Han}/u)
+      }
       if (type === 'Window') return child
       if (props?.accessibilityLabel) controls.set(props.accessibilityLabel, props.onPress)
       if (typeof child === 'string') labels.add(child)
@@ -56,43 +59,45 @@ function tick() {
   fn()
   render()
 }
-const play = x => press('棋盘', {width: 480, height: 480, x, y: 240})
-const count = n => assert.ok(labels.has('第 ' + n + ' 手'), [...labels].join(' '))
+const play = x => press('Board', {width: 480, height: 480, x, y: 240})
+const count = n => assert.ok(labels.has('Move ' + n), [...labels].join(' '))
 
 render()
-press('提示')
-assert.ok(labels.has('绿圈为推荐点'))
+press('Hint')
+assert.ok(labels.has('Hint shown'))
 play(0) // Outside the grid.
 count(0)
 play(240)
 play(270) // No second move while the computer is thinking.
 count(1)
-assert.ok(labels.has('电脑思考中'))
-press('悔棋')
+assert.ok(labels.has('AI thinking'))
+press('Undo')
 count(0)
 assert.equal(timers.size, 0)
-for (const [level, name] of ['低', '中', '高'].entries()) {
+for (const [level, name] of ['Easy', 'Medium', 'Hard'].entries()) {
   press(name)
   play(240)
   tick()
   assert.equal(levels.at(-1), level)
   play(240) // Occupied.
   count(2)
-  press('悔棋')
+  press('Undo')
   count(0)
 }
 play(240)
-press('重新开始')
-press('取消')
+press('New game')
+press('Cancel')
 count(1)
-press('执白后手')
-press('确认重开')
+press('White')
+press('Restart')
 count(0)
 tick()
 count(1)
-assert.equal(controls.get('悔棋'), undefined)
+assert.equal(controls.get('Undo'), undefined)
 play(270)
 tick()
-press('悔棋')
+press('Undo')
 count(1)
+press('Black')
+count(0)
 console.log('Gomoku TSX interactions passed')
