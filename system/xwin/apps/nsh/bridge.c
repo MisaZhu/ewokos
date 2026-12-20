@@ -87,7 +87,7 @@ static JSValue native_call(JSContext *c, JSValueConst self, int argc, JSValueCon
         int width = 0;
         if (op == 4) nsh_text(v[0],v[1],v[2],v[3],s);
         else if (op == 9) nsh_icon(v[0],v[1],v[2],v[3],v[4],s);
-        else if (op == 10) {if (demo) printf("nsh: %s\n",s);}
+        else if (op == 10) {if (nsh_gallery_test()) printf("nsh: %s\n",s);}
         else width = nsh_width(v[0],s);
         JS_FreeCString(c,s);
         return JS_NewInt32(c,width);
@@ -243,7 +243,7 @@ int nsh_open(const char *path) {
     if (demo) JS_SetPropertyStr(ctx,global,"galleryDemo",JS_NewString(ctx,demo));
     const char *section=getenv("NSH_GALLERY_SECTION");
     if (section) JS_SetPropertyStr(ctx,global,"gallerySection",JS_NewString(ctx,section));
-    for (int i = 0; i < 11; ++i)
+    for (int i = 0; i < (nsh_gallery_test()?11:10); ++i)
         JS_SetPropertyStr(ctx,global,names[i],JS_NewCFunctionMagic(ctx,native_call,names[i],0,JS_CFUNC_generic_magic,i));
     JS_FreeValue(ctx,global);
     return load("/apps/nsh/res/compiler.js",NULL) || load("/apps/nsh/res/api.js",NULL)
