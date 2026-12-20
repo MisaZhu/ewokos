@@ -7,6 +7,7 @@
 #include "rust/layout.h"
 
 void register_desktop(JSContext *,JSValueConst);
+void register_sound(JSContext *,JSValueConst);
 void register_web(JSContext *,JSValueConst);
 void close_web(void);
 void register_standard(JSContext *,JSValueConst);
@@ -269,6 +270,7 @@ int nsh_open(const char *path) {
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
     register_desktop(ctx,global);
+    register_sound(ctx,global);
     register_web(ctx,global);
     register_standard(ctx,global);
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
@@ -296,6 +298,7 @@ int nsh_open(const char *path) {
 int nsh_failed(void) { return failed; }
 
 void nsh_close(void) {
+    nsh_sound_close();
     close_web();
     nsh_video_close();
     if (ctx) JS_FreeContext(ctx);
@@ -320,6 +323,7 @@ void nsh_render(int w,int h) {
 }
 
 int nsh_tick(void) {
+    nsh_sound_pump();
     budget=100000;
     if (!gallery || failed || call("runTimers",0,NULL,NULL)) return 0;
     return signal_dirty();
@@ -330,6 +334,14 @@ int nsh_scroll(int x,int y,int delta) {
     int changed=0;
     budget=100000;
     return !failed && !call("scrollAt",3,args,&changed) && changed;
+}
+
+int nsh_hover(int x,int y) {
+    if (!gallery || failed) return 0;
+    JSValue args[] = {JS_NewInt32(ctx,x),JS_NewInt32(ctx,y)};
+    budget = 100000;
+    if (call("hoverAt",2,args,NULL)) return 0;
+    return signal_dirty();
 }
 
 int nsh_press(int x,int y) {

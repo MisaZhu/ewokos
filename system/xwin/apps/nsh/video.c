@@ -116,6 +116,27 @@ static int timestamp(int stream) {
     return av_rescale_q(t,s->time_base,(AVRational){1,1000});
 }
 
+/* The virtio sound driver resets its stream on every open. UI cues and
+ * video must therefore share one 48 kHz stereo S16 descriptor. */
+int nsh_pcm_send(const uint8_t *buffer,int bytes) {
+    int sent=0;
+    if(pcm==-1) {
+        int config[]={16,48000,2,1024,3,1024,0};
+        pcm=open("/dev/sound0",O_RDWR);
+        if(pcm<0 || control(0xf0,config,sizeof(config)) || control(0xf2,NULL,0)) {
+            silence();
+            return 0;
+        }
+    }
+    while(pcm>=0 && sent<bytes) {
+        int left=bytes-sent;
+        int n=write(pcm,buffer+sent,left>4096?4096:left);
+        if(n<=0) break;
+        sent+=n;
+    }
+    return sent;
+}
+
 static void sound(int target,int volume) {
     static int16_t samples[8192*2];
     uint8_t *buffer=(uint8_t *)samples;
@@ -123,25 +144,12 @@ static void sound(int target,int volume) {
     if(frames<=0) return;
     int t=timestamp(ai), sent=0, peak=0;
     if(volume>0 && (t<0 || t>=target-150)) {
-        if(pcm==-1) {
-            int config[]={16,48000,2,1024,3,1024,0};
-            pcm=open("/dev/sound0",O_RDWR);
-            if(pcm<0 || control(0xf0,config,sizeof(config)) || control(0xf2,NULL,0)) {
-                silence();
-                pcm=-2;
-            }
-        }
         for(int i=0;i<frames*2;i++) {
             samples[i]=samples[i]*volume/100;
             int level=samples[i]<0?-samples[i]:samples[i];
             if(level>peak) peak=level;
         }
-        while(pcm>=0 && sent<frames*4) {
-            int left=frames*4-sent;
-            int n=write(pcm,buffer+sent,left>4096?4096:left);
-            if(n<=0) break;
-            sent+=n;
-        }
+        sent=nsh_pcm_send(buffer,frames*4);
     }
     if(nsh_gallery_test()) printf("NSH_PCM pts=%d samples=%d sent=%d peak=%d\n",t,frames,sent,peak);
 }

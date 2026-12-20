@@ -47,7 +47,7 @@ if(process.argv[2]==="--all"){
   console.log(names.length-failed.length,"of",names.length,"demos loaded. Failed:",failed.join(", "));
   process.exit(failed.length?1:0);
 }
-let labels=[], next=0, loaded=false, loadError="",jump, touches=0,table;
+let labels=[], next=0, layoutId=0, loaded=false, loadError="",jump, touches=0,table;
 const read=new Set();
 Object.assign(globalThis,{
   galleryDemo:process.argv[2]||"Switch",
@@ -57,7 +57,7 @@ Object.assign(globalThis,{
     read.add(f);
     return fs.readFileSync(path.join(res,f),"utf8");
   },
-  nativeSignal:()=>next++, nativeTouch(){touches++}, nativeAdd:()=>next++,
+  nativeSignal:()=>next++, nativeTouch(){touches++}, nativeAdd:parent=>parent===-1?(layoutId=0):++layoutId,
   nativeMeasure:(size,s)=>size*s.length/2, nativeCompute(){},nativeBox:()=>[0,0,230,40],
   nativeRect(){},nativeText:(x,y,size,color,s)=>labels.push(s)
 });

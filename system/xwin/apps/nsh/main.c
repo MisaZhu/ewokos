@@ -130,6 +130,9 @@ static void input(xwin_t *win, xevent_t *ev) {
                 ev->value.mouse.button == MOUSE_BUTTON_SCROLL_DOWN)) {
         gpos_t p = xwin_get_inside_pos(win, ev->value.mouse.x, ev->value.mouse.y);
         changed = nsh_scroll(p.x,p.y,ev->value.mouse.button == MOUSE_BUTTON_SCROLL_UP ? -72 : 72);
+    } else if (ev->type == XEVT_MOUSE && ev->state == MOUSE_STATE_MOVE) {
+        gpos_t p = xwin_get_inside_pos(win, ev->value.mouse.x, ev->value.mouse.y);
+        changed = nsh_hover(p.x,p.y);
     } else if (ev->type == XEVT_IM) {
         int key = ev->value.im.value;
         changed = nsh_key(key == '\n' ? '\r' : key, ev->state == XIM_STATE_PRESS,
@@ -238,7 +241,7 @@ static int run_window(int argc, char **argv) {
     win->on_repaint = repaint;
     if (smoke)
         x.on_loop = smoke_loop;
-    else if (gallery)
+    else
         x.on_loop = gallery_loop;
     if (xwin_set_visible(win, true) < 0 || x_run(&x, win) < 0)
         fprintf(stderr, "nsh: xserverd unavailable\n");

@@ -1,6 +1,9 @@
 #ifndef NSH_EWOKOS_H
 #define NSH_EWOKOS_H
 #include <graph/graph.h>
+int nsh_pcm_send(const uint8_t *, int);
+void nsh_sound_pump(void);
+void nsh_sound_close(void);
 void nsh_video_close(void);
 void nsh_video_blit(graph_t *,int,int,int,int);
 int nsh_video_info(const char *,int *);
@@ -27,6 +30,7 @@ int nsh_test_step(int start);
 /* QuickJS entry points. Input returns nonzero when another frame is needed. */
 void nsh_desktop_event(int id,int event);
 void nsh_render(int w, int h);
+int nsh_hover(int x, int y);
 int nsh_press(int x, int y);
 int nsh_key(int key, int down, int shift, int ctrl);
 
