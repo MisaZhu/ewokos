@@ -16,7 +16,7 @@
   };
   globalThis.galleryDemo = name;
   globalThis.withComponent = (type, props, fn) => run(type, props, () => {
-    if (type.name === "Loading") {
+    if (type.name === "Loading" && Object.hasOwn(props, "failed")) {
       pending = true;
       if (props.failed) error = String(props.failed);
     }
