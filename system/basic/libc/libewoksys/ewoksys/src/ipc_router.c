@@ -6,6 +6,7 @@
 #include <ewoksys/vfs.h>
 #include <pthread.h>
 #include <string.h>
+#include <stdio.h>
 #include <sys/errno.h>
 #include "ipc_route_cost.h"
 
@@ -65,7 +66,36 @@ static void invalidate_regions(ipc_conn_t conn) {
             retire(&regions[i]);
 }
 
+/* Diagnostic build only. One single-threaded ipcbench process, with
+ * printing deferred until after all 32 timed reads. */
+static uint64_t stamps[10];
+static uint32_t spans[32][9];
+static unsigned captured;
+static void mark(unsigned k) {
+    if(kernel_tic_nsec(&stamps[k])) stamps[k] = 0;
+}
+static void capture(void) {
+    if(captured == 32) return;
+    for(unsigned k=0; k<9; k++) {
+        if(!stamps[k] || stamps[k+1]<stamps[k] || stamps[k+1]-stamps[k]>UINT32_MAX)
+            return;
+        spans[captured][k] = stamps[k+1]-stamps[k];
+    }
+    captured++;
+}
+static void report(void) {
+    if(!captured) return;
+    unsigned n = captured;
+    captured = 0;
+    for(unsigned i=0; i<n; i++) {
+        uint32_t* a = spans[i];
+        printf("region-ns: n=%u resolve=%u route=%u acquire=%u clear=%u submit=%u stats=%u wait=%u copy=%u release=%u\n",
+            i, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]);
+    }
+}
+
 void ipc_router_trim_regions(void) {
+    report();
     pthread_mutex_lock(&lock);
     invalidate_regions(0);
     pthread_mutex_unlock(&lock);
@@ -383,8 +413,11 @@ int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
     if(!data || !q->size || q->dma || q->size > IPC_BUFFER_MAX_SIZE)
         return 0;
     int policy = ipc_router_get_mode();
+    int probe = policy == IPC_MODE_REGION && q->size == 32768 && q->operation == IPC_IO_READ;
+    if(probe) mark(0);
     if(policy == IPC_MODE_LEGACY || ipc_router_service(pid, fd, &service))
         return 0;
+    if(probe) mark(1);
     q->features = service.features;
     q->generation = service.conn;
     if(!(q->features & q->operation) || (q->features & q->required) != q->required)
@@ -421,16 +454,20 @@ int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
             q->size <= REGION_LIMIT) {
         int hit = 0;
         pkt->rights = writing ? IPC_BUFFER_READ : IPC_BUFFER_RW;
+        if(probe) mark(2);
         region_slot_t* slot = acquire_region(service.conn, q->size, pkt->rights, &hit);
         if(slot) {
             pending->region_slot = slot - regions + 1;
             pending->staging = slot->buffer.addr;
+            if(probe) mark(3);
             if(writing)
                 memcpy(pending->staging, data, q->size);
             else
                 memset(pending->staging, 0, slot->buffer.capacity);
             kernel_tic_nsec(&pending->start);
+            if(probe) mark(4);
             int rc = ipc_region_submit(service.conn, pkt, slot->region, 0, q->size);
+            if(probe) mark(5);
             pthread_mutex_lock(&lock);
             if(rc) region_stats.failures++;
             else {
@@ -480,7 +517,10 @@ int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
     int result;
     /* No replay beyond this point, even on close or malformed replies. */
     result = -1;
+    int probe = pending->region_slot && ipc_router_get_mode() == IPC_MODE_REGION && q->size == 32768 && q->operation == IPC_IO_READ;
+    if(probe) mark(6);
     int rc = ipc_packet_wait(pkt);
+    if(probe) mark(7);
     if(rc || pkt->length < sizeof(h) || pkt->result > (int)q->size)
         errno = EIO;
     else {
@@ -500,6 +540,7 @@ int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
                 errno = result == VFS_ERR_RETRY ? EAGAIN : h.error;
         }
     }
+    if(probe) mark(8);
     int saved = errno;
     if(pending->region_slot)
         release_region(pending, rc != 0);
@@ -511,6 +552,7 @@ int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
     unsigned us = start && !kernel_tic_nsec(&end) && end >= start ? (end-start+999)/1000 : 0;
     ipc_router_sample(q, route, result);
     ipc_router_measure(route, result, 0, us);
+    if(probe) { mark(9); capture(); }
     return result;
 }
 
