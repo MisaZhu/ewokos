@@ -6,6 +6,7 @@
 class DockHint: public XWin {
 public:
 	string text;
+	DockHint() {theme.setFont("Roboto-Medium",16);}
 	int size = 16;
 
 	void onRepaint(graph_t* g) override {
