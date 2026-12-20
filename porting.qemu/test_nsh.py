@@ -36,12 +36,37 @@ def prepare_sources(root, edit):
             path.write_text(source.replace(before, after), encoding="utf-8")
 
 
-def image(work, sync, edit):
+def split_modules(resources):
+    """Exercise relative imports, aliases and a cycle in the guest copy only."""
+    path = resources / "App.tsx"
+    source = path.read_text(encoding="utf-8")
+    start = source.index("function Button(")
+    end = source.index("function App()", start)
+    if source.count("signal(0)") != 1:
+        raise RuntimeError("Unexpected initial value in counter fixture")
+    (resources / "Button.tsx").write_text(
+        'import { Text, View } from "nsh";\nimport "./App.tsx";\nexport ' + source[start:end],
+        encoding="utf-8")
+    (resources / "value.ts").write_text(
+        'export const state: { initial: number } = { initial: 0 };\n', encoding="utf-8")
+    imports = (
+        'import { Button } from "./Button.tsx";\n'
+        'import { state } from "./value";\n'
+        'import { state as second } from "./sub/../value.ts";\n'
+        'if (state !== second) throw Error("Module cache identity mismatch");\n'
+    )
+    path.write_text(source[:start] + imports + source[end:].replace(
+        "signal(0)", "signal(state.initial)"), encoding="utf-8")
+
+
+def image(work, sync, edit, modules=False):
     root = work / "rootfs"
     shutil.copytree(PORT / "system/build_aarch64", root)
     if not (root / "apps/nsh/nsh").is_file():
         raise RuntimeError("Rebuild the X image with NSH=yes")
     prepare_sources(root, edit)
+    if modules:
+        split_modules(root / "apps/nsh/res")
     if sync:
         settings = root / "etc/x/x.json"
         config = json.loads(settings.read_text())
@@ -63,8 +88,8 @@ def image(work, sync, edit):
     return disk
 
 
-def run(work, memory, timeout, sync, edit=False):
-    disk = image(work, sync, edit)
+def run(work, memory, timeout, sync, edit=False, modules=False):
+    disk = image(work, sync, edit, modules)
     log = work / "serial.log"
     command = [
         "qemu-system-aarch64", "-M", "virt,highmem=on,gic-version=3,accel=tcg",
@@ -87,6 +112,10 @@ def run(work, memory, timeout, sync, edit=False):
             proc.terminate()
     output = log.read_text(errors="replace") if log.exists() else ""
     print(output)
+    if modules:
+        for name in ("App.tsx", "Button.tsx", "value.ts"):
+            if output.splitlines().count(f"nsh: loaded /apps/nsh/res/{name}") != 1:
+                raise SystemExit(f"Expected exactly one module load for {name}")
     return verify(output, sync)
 
 
@@ -113,11 +142,16 @@ if __name__ == "__main__":
     parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--sync", action="store_true",
                         help="disable fps_async in the temporary image and check keyed presentation")
-    parser.add_argument("--edit-tsx", action="store_true",
-                        help="also boot with initial count 40 in the temporary TSX and compare frames")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--modules", action="store_true",
+                      help="boot once with relative TSX and TS imports in the temporary copy")
+    mode.add_argument("--edit-tsx", action="store_true",
+                      help="also boot with initial count 40 in the temporary TSX and compare frames")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        original = run(Path(tmp), args.memory, args.timeout, args.sync)
+        original = run(Path(tmp), args.memory, args.timeout, args.sync, modules=args.modules)
+    if args.modules:
+        print("NSH_MODULES_OK")
     if args.edit_tsx:
         with tempfile.TemporaryDirectory() as tmp:
             edited = run(Path(tmp), args.memory, args.timeout, args.sync, edit=True)
