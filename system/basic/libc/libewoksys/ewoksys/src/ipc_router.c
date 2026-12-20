@@ -41,6 +41,24 @@ typedef struct {
 static region_slot_t regions[REGION_SLOTS];
 static ipc_router_region_stats_t region_stats;
 static unsigned victim;
+enum { DIRECT_LOAN = 1, STAGED_LOAN, REGION_READ };
+
+/* Unlike temporary loans, a registered mapping can be reused only for
+ * the exact same length. Keep several independent sizes per connection
+ * and never allocate an entry for a late completion. Protected by lock. */
+static struct {
+    region_cost_t entries[REGION_SLOTS];
+    unsigned next;
+} read_costs[CACHE_SIZE];
+
+static region_cost_t* read_cost(const ipc_io_request_t* q, int create) {
+    unsigned index = q->generation % CACHE_SIZE;
+    region_cost_t* row = read_costs[index].entries;
+    for(unsigned i = 0; i < REGION_SLOTS; i++)
+        if(row[i].generation == q->generation && row[i].size == q->size)
+            return &row[i];
+    return create ? &row[read_costs[index].next++ % REGION_SLOTS] : NULL;
+}
 
 /* Called under lock. A failed cancellation quarantines the mapping until
  * the kernel can revoke it. Never recycle it into the io_alloc pool. */
@@ -68,6 +86,7 @@ static void invalidate_regions(ipc_conn_t conn) {
 void ipc_router_trim_regions(void) {
     pthread_mutex_lock(&lock);
     invalidate_regions(0);
+    memset(read_costs, 0, sizeof(read_costs));
     pthread_mutex_unlock(&lock);
 }
 
@@ -78,8 +97,9 @@ void ipc_router_region_stats(ipc_router_region_stats_t* out) {
     pthread_mutex_unlock(&lock);
 }
 
-static region_slot_t* acquire_region(ipc_conn_t conn, uint32_t size,
-        uint32_t rights, int* hit) {
+static region_slot_t* acquire_region(const ipc_io_request_t* q, uint32_t rights, int* hit) {
+    ipc_conn_t conn = q->generation;
+    uint32_t size = q->size;
     if(pthread_mutex_trylock(&lock)) return NULL;
     region_slot_t* slot = NULL;
     for(unsigned i = 0; i < REGION_SLOTS; i++) {
@@ -99,6 +119,10 @@ static region_slot_t* acquire_region(ipc_conn_t conn, uint32_t size,
                 ipc_region_register(conn, slot->buffer.handle, rights, &slot->region)) {
             retire(slot);
             region_stats.failures++;
+            if(q->exclusive == REGION_READ) {
+                region_cost_t* c = read_cost(q, 0);
+                if(c) region_reset(c, q->generation, q->size);
+            }
             slot = NULL;
         } else {
             slot->conn = conn;
@@ -146,7 +170,6 @@ static int write_op(unsigned op) {
  * Separate generations, directions and size buckets. A 12.5% margin avoids
  * switching back and forth on timer noise. */
 /* Keep allocation and copy costs out of the direct-loan measurements. */
-enum { DIRECT_LOAN = 1, STAGED_LOAN };
 static route_cost_t costs[CACHE_SIZE][2][2][13];
 
 static route_cost_t* cost_slot(const ipc_io_request_t* q) {
@@ -161,6 +184,16 @@ static route_cost_t* cost_slot(const ipc_io_request_t* q) {
     }
     return &costs[q->generation % CACHE_SIZE][q->operation == IPC_IO_WRITE]
                  [q->exclusive == STAGED_LOAN][bucket];
+}
+
+static ipc_route_t adaptive_read(ipc_io_request_t* q) {
+    if(pthread_mutex_trylock(&lock))
+        return IPC_ROUTE_SHM;
+    unsigned choice = region_choice(read_cost(q, 1), q->generation, q->size);
+    pthread_mutex_unlock(&lock);
+    q->exclusive = REGION_READ;
+    kernel_tic_nsec(&q->started);
+    return choice ? IPC_ROUTE_BORROW : IPC_ROUTE_SHM;
 }
 
 static ipc_route_t adaptive(ipc_io_request_t* q, ipc_route_t initial) {
@@ -187,9 +220,14 @@ void ipc_router_sample(const ipc_io_request_t* q, ipc_route_t route, int result)
             kernel_tic_nsec(&end) || end <= q->started || end - q->started > 1000000000 ||
             pthread_mutex_trylock(&lock))
         return;
-    route_cost_t* c = cost_slot(q);
-    unsigned i = route == IPC_ROUTE_BORROW || route == IPC_ROUTE_INLINE;
-    route_observe(c, q->generation, i, (end - q->started + 999) / 1000);
+    if(q->exclusive == REGION_READ) {
+        region_cost_t* c = read_cost(q, 0);
+        if(c && (route == IPC_ROUTE_SHM || route == IPC_ROUTE_BORROW))
+            region_observe(c, q->generation, q->size, route == IPC_ROUTE_BORROW, end - q->started);
+    } else {
+        unsigned i = route == IPC_ROUTE_BORROW || route == IPC_ROUTE_INLINE;
+        route_observe(cost_slot(q), q->generation, i, (end - q->started + 999) / 1000);
+    }
     pthread_mutex_unlock(&lock);
 }
 
@@ -200,6 +238,7 @@ void ipc_router_reset_child(void) {
     victim = 0;
     memset(cache, 0, sizeof(cache));
     memset(costs, 0, sizeof(costs));
+    memset(read_costs, 0, sizeof(read_costs));
     memset(objects, 0, sizeof(objects));
     memset(counters, 0, sizeof(counters));
 }
@@ -337,6 +376,7 @@ int ipc_router_threshold(uint32_t bytes) {
         return IPC_MSG_INVALID;
     pthread_mutex_lock(&lock);
     memset(costs, 0, sizeof(costs));
+    memset(read_costs, 0, sizeof(read_costs));
     __atomic_store_n(&threshold, bytes, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&lock);
     return 0;
@@ -412,10 +452,11 @@ static int begin_io(int pid, int fd, fsinfo_t* info, off_t offset,
         return 0;
     int stream = q->features & IPC_IO_STREAM;
     int writing = write_op(q->operation);
-    int stage = 0;
+    int stage = 0, query = 0;
     if(q->size > IPC_IO_INLINE_MAX) {
         if(!(q->features & IPC_IO_BORROW)) return 0;
-        if(ipc_memory_query(data, q->size, &b)) {
+        query = ipc_memory_query(data, q->size, &b);
+        if(query) {
             if(!(q->features & IPC_IO_STAGE) ||
                     (!stream && !block_op(q->operation) && q->operation != IPC_IO_LIST &&
                      policy == IPC_MODE_AUTO && q->size < __atomic_load_n(&threshold, __ATOMIC_RELAXED)))
@@ -427,6 +468,11 @@ static int begin_io(int pid, int fd, fsinfo_t* info, off_t offset,
     ipc_route_t route = ipc_router_select(q);
     if(policy == IPC_MODE_PACKET || policy == IPC_MODE_REGION || stream || q->operation == IPC_IO_LIST) {
         if(q->exclusive) route = IPC_ROUTE_BORROW;
+    } else if(completion && stage && read_size && info && FS_IS_TYPE(info->type, FS_TYPE_FILE) &&
+            (service.features & IPC_SERVICE_REGION) && q->fd >= 0 && q->fd < MAX_OPEN_FILE_PER_PROC) {
+        /* A busy managed buffer is not an ordinary heap sample. */
+        if(query != IPC_MSG_INVALID) return 0;
+        route = adaptive_read(q);
     } else route = adaptive(q, route);
     if(route != IPC_ROUTE_INLINE && route != IPC_ROUTE_BORROW) return 0;
     ipc_packet_t* pkt = &pending->packet;
@@ -442,7 +488,7 @@ static int begin_io(int pid, int fd, fsinfo_t* info, off_t offset,
             q->size <= REGION_LIMIT) {
         int hit = 0;
         pkt->rights = writing ? IPC_BUFFER_READ : IPC_BUFFER_RW;
-        region_slot_t* slot = acquire_region(service.conn, q->size, pkt->rights, &hit);
+        region_slot_t* slot = acquire_region(q, pkt->rights, &hit);
         if(slot) {
             pending->region_slot = slot - regions + 1;
             pending->staging = slot->buffer.addr;
@@ -459,6 +505,11 @@ static int begin_io(int pid, int fd, fsinfo_t* info, off_t offset,
             int accepted = !rc || (completion && pkt->env.reply);
             if(completion) *completion = rc;
             pthread_mutex_lock(&lock);
+            if(q->exclusive == REGION_READ && (!accepted || !hit)) {
+                region_cost_t* c = read_cost(q, 0);
+                if(c && !accepted) region_reset(c, q->generation, q->size);
+                else if(c) region_cold(c, q->generation, q->size);
+            }
             if(!accepted) region_stats.failures++;
             else {
                 region_stats.submissions++;
@@ -467,6 +518,9 @@ static int begin_io(int pid, int fd, fsinfo_t* info, off_t offset,
             pthread_mutex_unlock(&lock);
             if(accepted) return 1;
             release_region(pending, 1);
+        }
+        /* Never count a temporary loan as a Region sample. */
+        if(slot || q->exclusive == REGION_READ) {
             q->started = 0;
             ADD(counters[route].fallback, 1);
             return 0;

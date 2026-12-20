@@ -225,6 +225,7 @@ all: prep_obj_dirs $(EWOKSYS) install_headers
 
 # Bootstrap old object trees without .d files. Both sides allocate or
 # initialize ipc_io_pending_t and must agree on its size.
+$(ARCH)/ewoksys/src/ipc_router.o: ewoksys/src/ipc_route_cost.h
 $(ARCH)/ewoksys/src/aio.o $(ARCH)/ewoksys/src/ipc_router.o: ewoksys/include/ewoksys/ipc_router.h
 $(ARCH)/ewoksys/src/ipc_router.o $(ARCH)/ewoksys/src/ipc_buffer.o $(ARCH)/ewoksys/src/ipc_msg.o: ewoksys/include/ewoksys/ipc_buffer.h
 $(ARCH)/ewoksys/src/aio.o $(ARCH)/ewoksys/src/ipc_router.o $(ARCH)/ewoksys/src/ipc_buffer.o $(ARCH)/ewoksys/src/ipc_msg.o: \
