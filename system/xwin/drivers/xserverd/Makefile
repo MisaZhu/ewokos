@@ -13,7 +13,7 @@ XSERVERD_OBJS = $(ARCH)/xserverd.o \
 	$(ARCH)/xwin.o \
 	$(ARCH)/xmotion.o $(ARCH)/xrender.o \
 	$(ARCH)/xrepaint.o \
-	$(ARCH)/xoverview.o $(ARCH)/xinput.o \
+	$(ARCH)/xpinyin.o $(ARCH)/xoverview.o $(ARCH)/xinput.o \
 	$(ARCH)/xwin_cmd.o \
 	$(ARCH)/cursor.o \
 	$(ARCH)/xevtpool.o \
@@ -31,6 +31,8 @@ $(XSERVERD): $(XSERVERD_OBJS) \
 		$(BUILD_DIR)/lib/libfont.a  \
 		$(BUILD_DIR)/lib/libdisplayman.a
 	$(LD) -Ttext=100 $(XSERVERD_OBJS) -o $(XSERVERD) $(LDFLAGS) -lx -ltinyjson $(EWOK_LIB_GRAPH) $(EWOK_LIBC)
+
+$(ARCH)/xpinyin.o: ../../apps/xapps/Pinyin.inc
 
 clean:
 	rm -f $(XSERVERD_OBJS)

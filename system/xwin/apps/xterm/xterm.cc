@@ -576,7 +576,17 @@ protected:
 	bool onIM(xevent_t* ev) {
 		if(ev->state == XIM_STATE_PRESS) {
 			int c = ev->value.im.value;
-			if(c > 0 && c < 128) {
+			char han[4];
+            if(x_ime_utf8(c,han)) {
+                lock();
+                tty_input(&_tty,han,3,xterm_emit_read,NULL,xterm_emit_echo,NULL);
+                vfs_wakeup(_dev->mnt_info.node,VFS_EVT_RD);
+                gterminal_scroll(&terminal,0);
+                unlock();
+                flushOutput();
+                update();
+            }
+            else if(c > 0 && c < 128) {
 				bool needUpdate = true;
 				lock();
 				/* Arrow keys are not terminal-view shortcuts any more: they are
@@ -777,6 +787,7 @@ static bool readConfig(const char* fname, bool desktop) {
 		gterminal_set_ansi_fg(12, 0xff8fc5ff);
 	}
 	const char* font_name = json_get_str(conf_var, "font");
+    if(desktop && font_name && !strcmp(font_name,"system")) font_name="system-cn";
 
 	_consoleWidget->config(font_name, font_size, char_space, line_space, fg_color, bg_color, transparent);
 	bool show_menubar = (bool)json_get_int_def(conf_var, "menubar", 1);

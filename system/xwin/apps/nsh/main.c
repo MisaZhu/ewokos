@@ -22,7 +22,16 @@ void desktop_refresh(void);
  * which can be replaced on every resize. Borrow it only during repaint. */
 static graph_t *canvas;
 graph_t *nsh_shader_target(void) { return canvas; }
-static font_t *font;
+static font_t *font, *han_font;
+static font_t* text_face(const char* text) {
+    for(const unsigned char* p=(const unsigned char*)text; p && *p; ++p) {
+        if(*p < 0xe4 || *p > 0xe9) continue;
+        if(!han_font) han_font=font_new("system-cn",true);
+        if(han_font) return han_font;
+        break;
+    }
+    return font;
+}
 static const char gallery_entry[] = "/apps/nsh/res/gallery/App.tsx";
 static bool smoke, gallery, gallery_test, ready;
 
@@ -74,14 +83,14 @@ void nsh_rect(int x, int y, int w, int h, int radius, unsigned argb) {
 
 void nsh_text(int x, int y, int size, unsigned argb, const char *text) {
     if (canvas && text && size > 0)
-        graph_draw_text_font_align(canvas, x, y, 0, size, text, font, size,
+        graph_draw_text_font_align(canvas, x, y, 0, size, text, text_face(text), size,
                 argb, FONT_ALIGN_H_CENTER | FONT_ALIGN_TOP);
 }
 
 int nsh_width(int size, const char *text) {
     uint32_t w = 0, h = 0;
     if (font && size > 0 && size <= 128)
-        font_text_size(text,font,size,&w,&h);
+        font_text_size(text,text_face(text),size,&w,&h);
     return w;
 }
 
@@ -262,6 +271,7 @@ static int run_window(int argc, char **argv) {
     xwin_destroy(win);
 done:
     nsh_close();
+    if(han_font) font_free(han_font);
     if (font)
         font_free(font);
     if (smoke)

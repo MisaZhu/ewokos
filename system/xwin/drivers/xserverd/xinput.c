@@ -1,6 +1,7 @@
 /*mouse/touch and IME input handling: pointer tracking, window hit
   testing, drag move/resize gestures and event routing to windows*/
 #include "xoverview.h"
+#include "xpinyin.h"
 #include <stdlib.h>
 #include <string.h>
 #include <ewoksys/basic_math.h>
@@ -847,7 +848,11 @@ static int im_handle(x_t* x, int32_t from_pid, xevent_t* ev) {
     bool down = ev->state == XIM_STATE_PRESS;
     if(key == 0x11) x->shortcut_ctrl = down;
     if(key == 0x12) x->shortcut_alt = down;
-    if(overview_key(x,key,down)) return 0;
+    if(overview_key(x,key,down)) {
+        pinyin_cancel(x);
+        return 0;
+    }
+    if(pinyin_key(x,ev)) return 0;
     if((key == ' ' || (key >= '1' && key < '1'+X_SPACE_COUNT)) &&
             !strcmp(x->config.theme.name, "misawm")) {
         unsigned bit = key == ' ' ? 1u : 1u << (key - '0');
