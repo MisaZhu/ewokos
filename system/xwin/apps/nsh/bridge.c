@@ -324,6 +324,14 @@ int nsh_scroll(int x,int y,int delta) {
     return !failed && !call("scrollAt",3,args,&changed) && changed;
 }
 
+int nsh_hover(int x,int y) {
+    if (!gallery || failed) return 0;
+    JSValue args[] = {JS_NewInt32(ctx,x),JS_NewInt32(ctx,y)};
+    budget = 100000;
+    if (call("hoverAt",2,args,NULL)) return 0;
+    return signal_dirty();
+}
+
 int nsh_press(int x,int y) {
     JSValue args[] = {JS_NewInt32(ctx,x),JS_NewInt32(ctx,y)};
     budget = 100000;
