@@ -71,11 +71,11 @@
     Storage:["Note","^Saved$","nsh"],
     Updater:["Check with a UI","No update available"],
     Notifications:["Add one","^1$"],
-    Sound:["Play tap","Played tap"],
+    Sound:["Play tap","NSH_SOUND name=tap[.]wav frames=([1-9][0-9]*) written=([1-9][0-9]*) peak=([1-9][0-9]*)"],
     "URL scheme":["Open a link","^nsh-gallery://demo/linking"],
     Windows:["Open document","2 open"],
-    Tray:["Show icon","Remove icon"],
-    "Global shortcut":["Register","Registered"],
+    Tray:["Show icon","^Update$"],
+    "Global shortcut":["Register","^Registered$"],
     Keyboard:["Start","Held: →"],
     "Standard APIs":["Run Utilities","SHA-256: d740d13d9e0914084173a5a525fe734e4717d4ac6ae8666a39b8511b87f9ff0e"]
   };
@@ -91,6 +91,8 @@
     if(x>232 && y>44 && y<850)painted.push(String(label));
     return text(x,y,size,color,label);
   };
+  const hover=globalThis.hoverAt;
+  globalThis.hoverAt=(...args)=>{if(name==="HoverCard")hit=true;return hover(...args)};
   const scroll=globalThis.scrollAt;
   globalThis.scrollAt=(...args)=>{hit=true;return scroll(...args)};
   globalThis.press=(...args)=>{hit=true;return press(...args)};
@@ -142,6 +144,7 @@
       if(name==="WebView"&&item)Object.assign(action,{x:item.n.box[0]+86,y:item.n.box[1]+99});
       if(name==="Collapsing header")action.hold="down";
       if(name==="Keyboard")action.hold="right";
+      if(name==="HoverCard")action.hover=true;
       const json=JSON.stringify(action);
       if(json!==started)oldLog("NSH_ACTION "+json);
       started=json;

@@ -164,6 +164,24 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     return view(p.style,action(p,()=>set(!open),p.trigger),
       open && scoped({children:p.children},menus,()=>set(false,"select"),{...panel,...p.popupStyle}));
   }
+  function HoverCard(p) {
+    const [open,set]=disclosure(p);
+    const state=signal({})();
+    state.set=set;
+    state.hover??=(inside,box)=>{
+      if(inside&&!open&&box)state.anchor=box;
+      clearTimeout(state.timer);
+      const delay=inside?p.openDelay??200:p.closeDelay??120;
+      state.timer=setTimeout(()=>state.set(inside,"hover"),delay);
+    };
+    if(open){
+      const [x,y,w,hgt]=state.anchor||[16,16,0,0];
+      const left=Math.max(8,Math.min(x,globalThis.popupWidth-316));
+      const top=y>globalThis.popupHeight-310?Math.max(8,y-300):y+hgt+(p.offset??6);
+      globalThis.popups.push(h(View,{__hover:state.hover,style:{...panel,...p.popupStyle,position:"absolute",top,left}},p.children));
+    }
+    return h(View,{style:p.style,__hover:state.hover},p.trigger);
+  }
   function MenuItem(p) {
     const close=menus.at(-1);
     return action(p,()=>{p.onSelect?.({value:p.value});if(p.closeOnSelect!==false)close?.();},p.children ?? label(p.title),horizontal);
@@ -988,7 +1006,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     Toggle, ToggleGroup:row, Tabs:row, Tab, Progress, Slider, NumberInput, OtpInput, Collapsible,
     Accordion, AccordionItem, AccordionHeader:group, AccordionTrigger, AccordionPanel,
     Pagination, Menu, MenuItem, MenuSeparator:separator, Submenu:Menu, MenuButton:Button, MenuBar:row,
-    Popover:Menu, ContextMenu:Menu, HoverCard:Menu, Tooltip:p=>p.trigger||p.children,
+    Popover:Menu, ContextMenu:Menu, HoverCard, Tooltip:p=>p.trigger||p.children,
     Select, Combobox:p=>Select({...p,searchable:true}), AlertDialog, Dialog, Sheet:Dialog,
     Scrollbar, TitleBar:row, ToastManager, ToastStack:group, Toast:group, Toolbar:row,
     ToolbarGroup:row, ToolbarSeparator:separator};

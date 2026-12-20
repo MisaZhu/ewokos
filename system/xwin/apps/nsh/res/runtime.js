@@ -531,6 +531,7 @@
     const columns=row?children.filter(c=>c?.props?.style?.flex===1).length:0;
     const descend=()=>visit(children,id,columns>1?(width-(columns-1)*(s.gap||0))/columns:width);
     if(type===View || type==="Scroll" || type==="Overlay") props.__scope?props.__scope(descend):descend();
+    if(parent===-1)for(const popup of globalThis.popups)visit(popup,id,width);
     if(parent===-1 && globalThis.baseAlert) visit(baseAlert(),id,width);
   }
   function intersect([a,b,c,d],[x,y,w,h]) {
@@ -546,6 +547,9 @@
       previousInputs=new Map((nodes||[]).filter(n=>n.type==="Input"||n.props.focusable).map(n=>[n.id,n]));
       nodes=[];
       scrollIndex=0;
+      globalThis.popups=[];
+      globalThis.popupWidth=w;
+      globalThis.popupHeight=h;
       visit(root,-1,w);
       if(nodes[inputId]?.identity!==previousInputs.get(inputId)?.identity) inputId=-1;
       previousInputs=null;
@@ -679,6 +683,15 @@
     return 0;
   };
   const buttons=()=>nodes.filter(n=>n.props.onPress);
+  let hovered;
+  globalThis.hoverAt=(x,y)=>{
+    const target=nodes?.findLast(n=>n.props.__hover && inside(n.visible,x,y));
+    const next=target?.props.__hover;
+    if(hovered===next)return;
+    hovered?.(false);
+    hovered=next;
+    hovered?.(true,target.box);
+  };
   globalThis.press=(x,y)=>{
     for(const n of nodes.slice().reverse()){
       if(!inside(n.visible,x,y)) continue;

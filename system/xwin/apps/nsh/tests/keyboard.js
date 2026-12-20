@@ -3,11 +3,11 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 require("../res/compiler.js");
 require("../res/runtime.js");
-let labels, id = 0;
+let labels, id = 0, layoutId = 0;
 Object.assign(globalThis, {
   nativeSignal: () => id++, nativeTouch: () => {},
   nativeMeasure: (size,text) => text.length * size / 2,
-  nativeAdd: () => id++, nativeCompute: () => {}, nativeBox: () => [0,0,480,50],
+  nativeAdd: parent => parent === -1 ? (layoutId = 0) : ++layoutId, nativeCompute: () => {}, nativeBox: () => [0,0,480,50],
   nativeRect: () => {}, nativeText: (x,y,size,color,text) => labels.add(text)
 });
 loadApp(fs.readFileSync(__dirname+"/../res/Keyboard.tsx","utf8"),"Keyboard.tsx");
