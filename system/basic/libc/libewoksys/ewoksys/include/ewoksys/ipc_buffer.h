@@ -35,6 +35,10 @@ int ipc_region_unregister(ipc_region_t region);
  * packet reply/wait API and delivers a slice through ipc_borrow_view. */
 int ipc_region_submit(ipc_conn_t conn, ipc_packet_t* packet, ipc_region_t region,
                       uint32_t offset, uint32_t length);
+/* Synchronous submit and collect. On error, a nonzero env.reply means
+ * the request was admitted and must never be resubmitted. */
+int ipc_region_call(ipc_conn_t conn, ipc_packet_t* packet, ipc_region_t region,
+                    uint32_t offset, uint32_t length);
 int ipc_region_stats(ipc_region_stats_t* out);
 
 /* Requires CAP_DMA with CAP_W. Only dedicated, physically contiguous,

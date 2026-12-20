@@ -653,12 +653,13 @@ static int deliver_grant(proc_t* p, call_t* t, ipc_message_t* msg) {
 }
 
 static bool nonblocking_send(uint32_t op) {
-    return op == EWOK_MB_PACKET || op == EWOK_MB_TRY_SEND || op == EWOK_MB_ASYNC || op == EWOK_MB_LEND_ASYNC ||
-        op == EWOK_MB_MOVE_ASYNC || op == EWOK_MB_GRANT_ASYNC;
+    return op == EWOK_MB_PACKET || op == EWOK_MB_REGION_CALL || op == EWOK_MB_TRY_SEND ||
+        op == EWOK_MB_ASYNC || op == EWOK_MB_LEND_ASYNC || op == EWOK_MB_MOVE_ASYNC || op == EWOK_MB_GRANT_ASYNC;
 }
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)
 static bool deliver_remote_head(proc_t* p, endpoint_t* e, call_t* t);
+static void adapt_region_reader(proc_t* p, endpoint_t* e);
 #endif
 
 static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
@@ -666,7 +667,8 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
     if(!c)
         return IPC_MSG_CLOSED;
     endpoint_t* e = c->ep;
-    bool region = op == EWOK_MB_REGION_SUBMIT;
+    bool region_call = op == EWOK_MB_REGION_CALL;
+    bool region = region_call || op == EWOK_MB_REGION_SUBMIT;
     if(region)
         op = EWOK_MB_PACKET;
     bool packet = op == EWOK_MB_PACKET;
@@ -683,7 +685,7 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
     if(call && e->owner == p->space)
         return IPC_MSG_SELF;
     if(!user_read_ok(p, arg, packet ? sizeof(ipc_packet_t) : timed ? sizeof(ipc_submit_t) : sizeof(ipc_message_t)) ||
-            (call && !user_write_ok(p, arg, sizeof(ipc_envelope_t))))
+            (call && !user_write_ok(p, arg, region_call ? sizeof(ipc_packet_t) : sizeof(ipc_envelope_t))))
         return IPC_MSG_INVALID;
 
     uint64_t deadline = 0;
@@ -757,6 +759,9 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
             if(t->loan)
                 stats.borrowed++;
             t->packet = q;
+            /* Commit the initial wait with publication. Like PACKET_WAIT
+             * this does not donate priority or retain a user address. */
+            t->waiting = region_call;
         }
         if(lending || moving || granting) {
             /* Ownership includes write access, so require an exclusive
@@ -779,6 +784,8 @@ static int send_message(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) 
     e->queue[(e->head + e->count) % e->capacity] = env;
     e->count++;
 #if defined(__aarch64__) && defined(KERNEL_SMP)
+    if(region_call && e->adaptive_uuid && e->count == 1)
+        adapt_region_reader(p, e);
     if(op == EWOK_MB_CALL && e->count == 1 && deliver_remote_head(p, e, t))
         return 0;
 #endif
@@ -1238,7 +1245,8 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
 #ifdef __aarch64__
         endpoint_t* e = owned(p, id);
         if(!e) return IPC_MSG_CLOSED;
-        if(e->features || arg > 1) return IPC_MSG_INVALID;
+        if((e->features && !(e->features & IPC_SERVICE_REGION)) || arg > 1)
+            return IPC_MSG_INVALID;
         e->adaptive_uuid = arg ? p->info.uuid : 0;
         e->streak = 0;
         e->preferred_plus_one = p->info.core + 1;
@@ -1346,6 +1354,7 @@ static int dispatch(proc_t* p, uint32_t op, uint32_t id, ewokos_addr_t arg) {
                 return 0;
             }
         return IPC_MSG_CLOSED;
+    case EWOK_MB_REGION_CALL:
     case EWOK_MB_REGION_SUBMIT:
     case EWOK_MB_PACKET:
     case EWOK_MB_SEND:
@@ -1428,7 +1437,7 @@ static proc_t* waiting_reader(endpoint_t* e, unsigned core, unsigned* cursor) {
     return NULL;
 }
 
-/* Only move an opted-in parked register frame. Require sustained demand
+/* Only move an opted-in parked receiver. Require sustained demand
  * and avoid adding work to a core with a longer runnable queue. */
 static void adapt(endpoint_t* e, proc_t* peer, unsigned core) {
     if(!e->adaptive_uuid || peer->info.uuid != e->adaptive_uuid) return;
@@ -1453,6 +1462,38 @@ static bool ready_for_call(proc_t* p, proc_t* peer) {
 }
 
 #ifdef KERNEL_SMP
+static waiter_t* sole_reader(endpoint_t* e) {
+    waiter_t* w = NULL;
+    for(unsigned i=0; i<CPU_MAX_CORES && i<_sys_info.cores; i++) {
+        queue_item_t* item = e->readers[i].head;
+        if(!item) continue;
+        if(w || item->next) return NULL;
+        w = item->data;
+    }
+    return w;
+}
+
+/* The packet stays in the FIFO. Adapt only a sole opted-in receiver
+ * parked on this endpoint. wake() unlinks the old shard's waiter before
+ * the thread runs, so a change of core never moves a live queue item. */
+static void adapt_region_reader(proc_t* p, endpoint_t* e) {
+    if(e->readers[p->info.core].head) {
+        e->streak = 0;
+        return;
+    }
+    waiter_t* w = sole_reader(e);
+    if(!w) return;
+    proc_t* peer = w->task;
+    proc_lock_enter();
+    proc_t* local = proc_get_core_ready(p->info.core);
+    if(peer->space == e->owner && peer->mb_wait == w &&
+            peer->mb_frame == EWOK_MB_PACKET_RECV && peer->info.state == BLOCK &&
+            !peer->block_by && !p->wake_pending && p->info.state == RUNNING &&
+            (!local || effective(local) >= effective(p)))
+        adapt(e, peer, p->info.core);
+    proc_lock_leave();
+}
+
 /* A queued CALL still allocates a ticket and returns before WAIT. Complete a
  * single remote, already parked RECEIVE from the FIFO head while holding the
  * writer lock. This avoids an IPI followed by a second trap to retry RECEIVE.
@@ -1460,13 +1501,7 @@ static bool ready_for_call(proc_t* p, proc_t* peer) {
  * the ordinary wake path. No access to another address space is needed. */
 static bool deliver_remote_head(proc_t* p, endpoint_t* e, call_t* t) {
     if(e->readers[p->info.core].head) return false;
-    waiter_t* w = NULL;
-    for(unsigned i=0; i<CPU_MAX_CORES && i<_sys_info.cores; i++) {
-        queue_item_t* item = e->readers[i].head;
-        if(!item) continue;
-        if(w || item->next) return false;
-        w = item->data;
-    }
+    waiter_t* w = sole_reader(e);
     if(!w) return false;
     proc_t* peer = w->task;
     proc_lock_enter();
@@ -1733,11 +1768,15 @@ void mailbox_syscall(context_t* ctx, uint32_t op, uint32_t handle, ewokos_addr_t
         rc = dispatch(p, op, handle, arg);
     if(p != get_current_proc()) return; /* Direct reply replaced ctx. */
     ctx->gpr[0] = rc;
-    /* proc_block may switch ctx to another task. Do not touch it afterwards. */
-    if(rc == IPC_MSG_AGAIN && !nonblocking_send(op) &&
-            op != EWOK_MB_TRY_RECEIVE && op != EWOK_MB_TRY_WAIT) {
+    /* A full queue returns AGAIN immediately. After successful publication
+     * the caller wakes with success and collects only its original ticket. */
+    if((!rc && op == EWOK_MB_REGION_CALL) ||
+            (rc == IPC_MSG_AGAIN && !nonblocking_send(op) &&
+             op != EWOK_MB_TRY_RECEIVE && op != EWOK_MB_TRY_WAIT)) {
         if(op == EWOK_MB_REG_RECV || op == EWOK_MB_REG_REPLY_RECV)
             p->mb_frame = EWOK_MB_REG_RECV;
+        else if(op == EWOK_MB_PACKET_RECV || op == EWOK_MB_PACKET_REPLY_RECV)
+            p->mb_frame = EWOK_MB_PACKET_RECV;
         proc_block(ctx, p);
         if(p == get_current_proc()) p->mb_frame = 0;
     }

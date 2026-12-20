@@ -66,6 +66,14 @@ static int range_owner(ipc_conn_t c, ipc_conn_t control) {
     CHECK(ipc_region_submit(c, &q, r, 0, 0) == IPC_MSG_INVALID);
     CHECK(!ipc_region_submit(c, &q, r, page-1, 1));
     CHECK(!ipc_packet_wait(&q) && q.result == 73);
+    q.rights = IPC_BUFFER_READ;
+    q.env.reply = 123;
+    CHECK(ipc_region_call(c, &q, r, page, 1) == IPC_MSG_INVALID && !q.env.reply);
+    for(unsigned i=0; i<16; i++) {
+        q.rights = IPC_BUFFER_READ;
+        q.env.msg.opcode = i;
+        CHECK(!ipc_region_call(c, &q, r, page-1, 1) && q.result == (int)(73+i));
+    }
     CHECK(!ipc_region_unregister(r));
     CHECK(!ipc_send_scalar(control, 4, 0, 0, 0, 0));
     CHECK(!ipc_buffer_free(b.handle));
@@ -84,6 +92,12 @@ static int range_peer(ipc_endpoint_t ep, ipc_endpoint_t barrier) {
     CHECK(probe(base-page) == IPC_MSG_INVALID && probe(base+page) == IPC_MSG_INVALID);
     q.result = *(unsigned char*)v.addr;
     CHECK(!ipc_packet_reply(&q));
+    for(unsigned i=0; i<16; i++) {
+        CHECK(!ipc_packet_receive(ep, &q) && q.env.msg.opcode == i);
+        CHECK(!ipc_borrow_view(&q.env, &v) && (ewokos_addr_t)v.addr == base+page-1);
+        q.result = *(unsigned char*)v.addr + i;
+        CHECK(!ipc_packet_reply(&q));
+    }
     CHECK(!ipc_receive(barrier, &signal) && signal.msg.opcode == 4);
     CHECK(probe(base) == IPC_MSG_INVALID);
     printf("regiontest: range PASS\n");
@@ -178,7 +192,9 @@ static int service(void) {
     if(!child) exit(owner(pid));
     ipc_conn_t notify;
     ipc_envelope_t signal;
+    CHECK(!ipc_server_adaptive(ep, 1));
     CHECK(!range_peer(ep, barrier));
+    CHECK(!ipc_server_adaptive(ep, 0));
     CHECK(!ipc_receive(barrier, &signal) && signal.msg.opcode == 1);
     CHECK(!ipc_connect(ack, &notify));
     ipc_packet_t q, second;
@@ -240,8 +256,7 @@ static int peer_exit(void) {
     ipc_packet_t q = {.rights=IPC_BUFFER_RW};
     CHECK(!ipc_buffer_alloc(1, &b));
     CHECK(!ipc_region_register(peer.conn, b.handle, IPC_BUFFER_RW, &r));
-    CHECK(!ipc_region_submit(peer.conn, &q, r, 0, 1));
-    CHECK(ipc_packet_wait(&q) == IPC_MSG_CLOSED);
+    CHECK(ipc_region_call(peer.conn, &q, r, 0, 1) == IPC_MSG_CLOSED && q.env.reply);
     int status = -1;
     CHECK(waitpid(child, &status, 0) >= 0 && !WEXITSTATUS(status));
     CHECK(*(unsigned char*)b.addr == 71 && !ipc_buffer_free(b.handle));
