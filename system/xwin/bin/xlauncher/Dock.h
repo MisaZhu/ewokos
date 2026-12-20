@@ -1,5 +1,7 @@
 #pragma once
 #include <math.h>
+#include <ewoksys/vdevice.h>
+#include <ewoksys/proto.h>
 
 // Small independent surface so the transparent area above the shelf never
 // intercepts clicks intended for a document behind it.
@@ -147,12 +149,23 @@ class Dock: public XWin {
 		}
 	}
 
-	// libx has no mouse-leave event. Expire a hover even on a fast cursor jump.
+	// libx has no leave event. Query only while hovering and the pointer is idle.
 	static void idle(void* data) {
 		auto* dock=static_cast<Dock*>(data);
-		if(dock->selected>=0 && kernel_tic_ms(0)-dock->lastMove>1800)
-			dock->select(-1,false);
 		uint64_t now=kernel_tic_ms(0);
+		if(dock->selected>=0 && now-dock->lastMove>=65) {
+			dock->lastMove=now;
+			proto_t out;
+			PF->init(&out);
+			if(dev_cntl("/dev/x",X_DCNTL_GET_POINTER,NULL,&out)==0 && proto_read_int(&out)==1) {
+				int x=proto_read_int(&out);
+				int y=proto_read_int(&out);
+				if(dock->hit(dock->getInsidePos(x,y))<0)
+					dock->select(-1,false);
+			}
+			PF->clear(&out);
+			now=kernel_tic_ms(0);
+		}
 		bool changed=false;
 		for(int i=0;i<dock->count;i++)
 			changed |= dock->tiles[i].tick(now);
@@ -220,9 +233,9 @@ public:
 		hint.size=max(12,pitch/5);
 		if(!open(&session,-1,desk.x+(desk.w-width)/2,
 			desk.y+desk.h-height-max(0,bottomMargin),width,height,"xlauncher",
-			XWIN_STYLE_SPRITE|XWIN_STYLE_LAUNCHER|XWIN_STYLE_NO_FOCUS|XWIN_STYLE_FROST)) return false;
+			XWIN_STYLE_SYSTOP|XWIN_STYLE_SPRITE|XWIN_STYLE_LAUNCHER|XWIN_STYLE_NO_FOCUS|XWIN_STYLE_FROST)) return false;
 		if(!hint.open(&session,-1,0,0,hint.size*10,hint.size*2,"Dock label",
-			XWIN_STYLE_SPRITE|XWIN_STYLE_NO_FOCUS|XWIN_STYLE_LAZY,false)) return false;
+			XWIN_STYLE_SYSTOP|XWIN_STYLE_SPRITE|XWIN_STYLE_NO_FOCUS|XWIN_STYLE_LAZY,false)) return false;
 		session.run(idle,this);
 		return true;
 	}

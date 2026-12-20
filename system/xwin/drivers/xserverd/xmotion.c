@@ -126,7 +126,14 @@ bool x_motion_draw(x_t* x, uint32_t display, grect_t* damage) {
         uint64_t u = left*step;
         for(int i=left; i<right; i++,u+=step) {
             uint32_t c = row[u>>16];
-            if(c>>24) out[r.x+i] = c;
+            unsigned alpha = c>>24;
+            if(alpha == 255) out[r.x+i] = c;
+            else if(alpha) {
+                uint32_t bg = out[r.x+i];
+                uint32_t rb = ((c&0xff00ff)*alpha+(bg&0xff00ff)*(256-alpha))>>8;
+                uint32_t green = ((c&0xff00)*alpha+(bg&0xff00)*(256-alpha))>>8;
+                out[r.x+i] = 0xff000000 | (rb&0xff00ff) | (green&0xff00);
+            }
         }
     }
     *damage = motion.last = r;
