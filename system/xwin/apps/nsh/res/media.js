@@ -8,7 +8,7 @@ globalThis.makeMedia=({signal,h,View,Text})=>{
     h(Text,{style:{color:"#ffffff",fontSize:15}},caption));
 
   function Video(p){
-    const state=signal({})(), frame=signal(0), stopped=signal(false);
+    const state=signal({})(), frame=signal(0), controlsChanged=signal(0);
     const duration=5;
     const fail=()=>{
       if(state.failed)return;
@@ -32,17 +32,25 @@ globalThis.makeMedia=({signal,h,View,Text})=>{
         p.onBuffer?.({isBuffering:false});
       }
     }
-    if(state.paused!==p.paused){
-      state.paused=p.paused; stopped.set(!!p.paused); state.last=Date.now();
+    // Render-time signal writes are treated as one-time initialization by
+    // the host. Keep controlled playback on the object shared by the timer
+    // and every replay, and invalidate only on imperative control changes.
+    if(state.paused!==p.paused || state.stopped==null){
+      state.paused=p.paused; state.stopped=!!p.paused; state.last=Date.now();
     }
+    const stop=value=>{
+      if(state.stopped===value)return;
+      state.stopped=value;
+      controlsChanged.update(n=>n+1);
+    };
     const play=()=>{
       if(state.time===duration)seek(0);
-      state.last=Date.now(); stopped.set(false);
+      state.last=Date.now(); stop(false);
     };
-    const pause=()=>stopped.set(true);
+    const pause=()=>stop(true);
     p.ref?.({seek,play,pause});
     setInterval(()=>{
-      if(stopped()||state.failed)return;
+      if(state.stopped||state.failed)return;
       const t=state.time+Math.max(0,Date.now()-state.last)/1000;
       if(t>=duration){
         state.props.onEnd?.();
@@ -53,7 +61,7 @@ globalThis.makeMedia=({signal,h,View,Text})=>{
     if(state.failed)return h(Text,{},"Video source unavailable");
     return h(View,{},h("Video",{frame:frame(),style:p.style,onError:fail}),
       p.controls && h(View,{style:{flexDirection:"row",gap:10}},
-        button(stopped()?"Play":"Pause",stopped()?play:pause),
+        button(state.stopped?"Play":"Pause",state.stopped?play:pause),
         button("Restart",()=>seek(0)),button("+1s",()=>seek(state.time+1))));
   }
 
