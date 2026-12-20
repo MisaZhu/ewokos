@@ -505,7 +505,7 @@
     const size=Math.round(Math.max(8,Math.min(128,s.fontSize||16)));
     if(type==="Video" && !s.height) s.height=Math.round(width/(s.aspectRatio||16/9));
     const input=type==="Input";
-    const identity=input && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
+    const identity=(input||props.focusable) && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
     const previous=input && previousInputs.get(nodes.length);
     const value=input && String(props.value??(previous?.identity===identity?previous.value:props.defaultValue)??"");
     const label=input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
@@ -543,7 +543,7 @@
       viewHeight=h;
       globalThis.setViewport?.(w,h);
       cursor=start;
-      previousInputs=new Map((nodes||[]).filter(n=>n.type==="Input").map(n=>[n.id,n]));
+      previousInputs=new Map((nodes||[]).filter(n=>n.type==="Input"||n.props.focusable).map(n=>[n.id,n]));
       nodes=[];
       scrollIndex=0;
       visit(root,-1,w);
