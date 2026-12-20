@@ -181,74 +181,221 @@
   }
   const align = v => Math.max(0, ["", "flex-start", "center", "flex-end",
     "space-between", "space-around", "space-evenly"].indexOf(v));
-  function color(hex, fallback) {
-    return /^#[0-9a-f]{6}$/i.test(hex) ? parseInt(hex.slice(1),16) | 0xff000000 : fallback;
+  function paintIcon(n) {
+    if(!globalThis.nativeIcon) return;
+    const [x,y,width,height]=n.box;
+    let xml="",path="",sx=1,sy=1;
+    const safe=d=>String(d).replace(/[^MmLlZzQqHhVvAaSsCcTtEe0-9., +\-]/g,"");
+    const emit=(fill,d=path)=>{
+      const ink=color(fill?c.fillStyle:c.strokeStyle,0xff626978);
+      if(!ink||!d)return;
+      const rgb="#"+(ink&0xffffff).toString(16).padStart(6,"0");
+      xml+='<path d="'+safe(d)+'" fill="'+(fill?rgb:"none")+'" stroke="'+(fill?"none":rgb)+'" stroke-width="'+(+c.lineWidth||1)+'"/>';
+    };
+    const c={
+      scale(a,b){sx*=a;sy*=b}, beginPath(){path=""},closePath(){path+=" Z"},
+      moveTo(a,b){path+=" M"+a+" "+b},lineTo(a,b){path+=" L"+a+" "+b},
+      bezierCurveTo(...v){path+=" C"+v.join(" ")},quadraticCurveTo(...v){path+=" Q"+v.join(" ")},
+      arc(a,b,r,start,end){this.ellipse(a,b,r,r,0,start,end)},
+      ellipse(a,b,rx,ry,rot,start,end){
+        for(let i=0;i<=16;i++){
+          const t=start+(end-start)*i/16;
+          this[i?"lineTo":"moveTo"](a+rx*Math.cos(t),b+ry*Math.sin(t));
+        }
+      },
+      roundRect(a,b,w,h){path+=" M"+a+" "+b+"h"+w+"v"+h+"h"+(-w)+"z"},
+      stroke(p){emit(false,p?.d)},fill(p){emit(true,p?.d)},
+      fillRect(a,b,w,h){emit(true,"M"+a+" "+b+"h"+w+"v"+h+"h"+(-w)+"z")},
+      save(){},restore(){},translate(){},rotate(){},setLineDash(){}
+    };
+    if(n.type==="Canvas") {
+      try {n.props.draw?.(c,{width,height});}catch(e){return;}
+    } else if(String(n.props.src).startsWith("data:image/svg+xml,")) {
+      const svg=decodeURIComponent(n.props.src.slice(19));
+      c.strokeStyle=n.s.tintColor;
+      sx=width/20;sy=height/20;
+      for(const m of svg.matchAll(/ d="([^"]+)"/g))emit(false,m[1]);
+    }
+    if(xml && xml.length<3800 && sx>0 && sy>0)
+      nativeIcon(x,y,width,height,0,'<svg width="32" height="32" viewBox="0 0 '+width/sx+' '+height/sy+'">'+xml+'</svg>');
   }
-  function visit(node, parent, available) {
-    if (node == null || typeof node === "boolean") return;
-    if (Array.isArray(node)) return node.forEach(n => visit(n,parent,available));
-    if (typeof node === "function") return visit(node(),parent,available);
-    const {type, props} = node;
-    if (typeof type === "function") return visit(type(props),parent,available);
-    if (type === Window) return visit(props.children,parent,available);
-    if (type !== Text && type !== View) throw Error("Unsupported element " + type);
-    const s = props.style || {}, p = s.padding || 0;
-    const px = s.paddingHorizontal ?? p, py = s.paddingVertical ?? p;
-    const left = s.paddingLeft ?? px, right = s.paddingRight ?? px;
-    const width = Math.max(1, (s.width || available) - left - right);
-    const size = Math.max(8, Math.min(128,s.fontSize || 16));
-    const label = type === Text ? flatten(props.children) : "";
-    const lines = [];
-    let tw = 0;
-    if (label) {
-      for (const paragraph of label.split("\n")) {
-        let line = "";
+  const measured = new Map(), offsets = new Map();
+  let inputId = -1, scrollIndex, shown = "";
+  function measure(size,s) {
+    const key=size+":"+s;
+    if (measured.size>4096) measured.clear();
+    if (!measured.has(key)) measured.set(key,nativeMeasure(size,s));
+    return measured.get(key);
+  }
+  function color(hex, fallback) {
+    if (typeof hex==="number") return hex;
+    if (!hex || typeof hex!=="string") return fallback;
+    if (hex==="transparent") return 0;
+    if (hex==="white") return 0xffffffff;
+    if (hex==="black") return 0xff000000;
+    if (/^#[0-9a-f]{3}$/i.test(hex)) hex=hex.replace(/[^#]/g,x=>x+x);
+    if (/^#[0-9a-f]{6}$/i.test(hex)) return parseInt(hex.slice(1),16)|0xff000000;
+    if (/^#[0-9a-f]{8}$/i.test(hex)) return parseInt(hex.slice(1,7),16)|(parseInt(hex.slice(7),16)<<24);
+    const mix=hex.match(/color-mix\(in srgb,\s*(#[0-9a-f]+) ([\d.]+)%/i);
+    if (mix) return (color(mix[1],0)&0xffffff)|(Math.round(+mix[2]*2.55)<<24);
+    const rgb=hex.match(/^rgba?\((.+)\)/);
+    if (!rgb) return fallback;
+    const [r,g,b,a=1]=rgb[1].split(",").map(Number);
+    return Math.round(a*255)<<24|r<<16|g<<8|b;
+  }
+  function styleOf(p) {
+    const s={};
+    const tokens={"flex-1":{flex:1},"flex-row":{flexDirection:"row"},"items-center":{alignItems:"center"},
+      "justify-center":{justifyContent:"center"},"justify-between":{justifyContent:"space-between"},
+      "flex-wrap":{flexWrap:"wrap"},"rounded-lg":{borderRadius:8},"font-bold":{fontWeight:"bold"},
+      "text-white":{color:"#fff"},"text-center":{textAlign:"center"},"bg-blue-600":{backgroundColor:"#2563eb"}};
+    for (const t of String(p.class||"").split(/\s+/)) {
+      if (tokens[t]) Object.assign(s,tokens[t]);
+      const m=t.match(/^(p|m|gap)([xytrbl]?)-(\d+)$/);
+      if(m) s[({p:"padding",m:"margin",gap:"gap"})[m[1]]+({x:"Horizontal",y:"Vertical",t:"Top",b:"Bottom",l:"Left",r:"Right"}[m[2]]||"")]=4*m[3];
+    }
+    const merge=v=>Array.isArray(v)?v.forEach(merge):Object.assign(s,v);
+    merge(p.style);
+    return s;
+  }
+  const sizeOf=v=>typeof v==="string" && v.endsWith("%") ? -parseFloat(v) : Number(v)||0;
+  function visit(node,parent,available) {
+    if (node==null || typeof node==="boolean") return;
+    if (Array.isArray(node)) return node.forEach(n=>visit(n,parent,available));
+    const run=globalThis.withComponent || ((t,p,f)=>f());
+    if (typeof node==="function") return run(node,{},()=>visit(node(),parent,available));
+    if (typeof node!=="object") return visit(h(Text,null,String(node)),parent,available);
+    const {type,props}=node;
+    if (typeof type==="function") return run(type,props,()=>visit(type(props),parent,available));
+    if (type===Window) return visit(props.children,parent,available);
+    const s=styleOf(props);
+    if (s.display==="none" || (type==="Overlay" && props.visible===false)) return;
+    if (type==="Overlay") Object.assign(s,{position:"absolute",top:0,bottom:0,left:0,right:0});
+    const p=s.padding||0, px=s.paddingHorizontal??p, py=s.paddingVertical??p;
+    const left=s.paddingStart??s.paddingLeft??px, right=s.paddingEnd??s.paddingRight??px;
+    const mx=s.marginHorizontal??s.margin??0,my=s.marginVertical??s.margin??0;
+    const width=Math.max(1, (sizeOf(s.width)>0 ? +s.width : available)-left-right);
+    const size=Math.round(Math.max(8,Math.min(128,s.fontSize||16)));
+    const input=type==="Input";
+    const label=input?String(props.value||props.placeholder||""):type===Text?flatten(props.children):"";
+    const lines=[];
+    if(label) {
+      for(const paragraph of label.split("\n")) {
+        if(input || s.numberOfLines===1 || measure(size,paragraph)<=width) { lines.push(paragraph); continue; }
+        let line="";
         for (const word of paragraph.split(" ")) {
-          const joined = line ? line + " " + word : word;
-          if (line && nativeMeasure(size,joined) > width) {
-            lines.push(line);
-            line = word;
-          } else line = joined;
+          const joined=line?line+" "+word:word;
+          if (line && measure(size,joined)>width) { lines.push(line); line=word; }
+          else line=joined;
         }
         lines.push(line);
       }
-      for (const line of lines) tw = Math.max(tw,nativeMeasure(size,line));
     }
-    const id = nativeAdd(parent, +(s.flexDirection === "row"), align(s.alignItems),
-      align(s.justifyContent), s.flex || 0, s.gap || 0, left, right,
-      s.paddingTop ?? py, s.paddingBottom ?? py, s.width || 0, s.height || 0,
-      tw, (size + 4) * lines.length);
-    nodes.push({id,props,s,label,lines,size,tw});
-    if (type === View) visit(props.children,id,width);
+    const tw=Math.max(0,...lines.map(line=>measure(size,line)));
+    const lineHeight=s.lineHeight||size+4;
+    const id=nativeAdd(parent,+(s.flexDirection==="row"),align(s.alignItems),align(s.justifyContent),
+      s.flex||s.flexGrow||0,s.gap||0,left,right,s.paddingTop??py,s.paddingBottom??py,
+      sizeOf(s.width),sizeOf(s.height),tw,lineHeight*lines.length,
+      s.marginStart??s.marginLeft??mx,s.marginEnd??s.marginRight??mx,s.marginTop??my,s.marginBottom??my,
+      +s.minWidth||0,+s.minHeight||0,+s.maxWidth||0,+s.maxHeight||0,+(s.position==="absolute"),
+      s.start??s.left??-32768,s.end??s.right??-32768,s.top??-32768,s.bottom??-32768,+(type==="Scroll"),+(s.flexWrap==="wrap"));
+    const n={id,type,parent,props,s,label,lines,size,lineHeight,left};
+    nodes.push(n);
+    if(type==="Scroll") n.scroll=scrollIndex++;
+    if(input && typeof props.ref==="function") props.ref({focus:()=>{inputId=id},blur:()=>{inputId=-1}});
+    const descend=()=>visit(props.children,id,width);
+    if(type===View || type==="Scroll" || type==="Overlay") props.__scope?props.__scope(descend):descend();
+    if(parent===-1 && globalThis.baseAlert) visit(baseAlert(),id,width);
   }
+  function intersect([a,b,c,d],[x,y,w,h]) {
+    return [Math.max(a,x),Math.max(b,y),Math.max(0,Math.min(a+c,x+w)-Math.max(a,x)),Math.max(0,Math.min(b+d,y+h)-Math.max(b,y))];
+  }
+  const inside=([a,b,w,h],x,y)=>x>=a&&y>=b&&x<a+w&&y<b+h;
+  const bounds=([x,y,w,h])=>({origin:{x,y},size:{width:w,height:h},x,y,width:w,height:h});
   function makeRenderer(start) {
-    return (w,h) => {
-      cursor = start;
-      nodes = [];
+    return (w,h)=>{
+      globalThis.setViewport?.(w,h);
+      cursor=start;
+      nodes=[];
+      scrollIndex=0;
       visit(root,-1,w);
       nativeCompute(w,h);
-      for (const n of nodes) {
-        const [x,y,width,height] = n.box = nativeBox(n.id);
-        const bg = color(n.s.backgroundColor,0);
-        if (bg) nativeRect(x,y,width,height,n.s.borderRadius || 0,bg);
-        let top = y + 2;
-        for (const line of n.lines) {
-          const center = x + nativeMeasure(n.size,line)/2;
-          const ink = color(n.s.color,0xff000000);
-          nativeText(center,top,n.size,ink,line);
-          if (n.s.fontWeight === "bold") nativeText(center+1,top,n.size,ink,line);
-          top += n.size + 4;
+      const frame=[0,0,w,h],labels=[];
+      for(const n of nodes) n.raw=nativeBox(n.id);
+      for(const n of nodes) {
+        const [x,y,width,height]=n.raw;
+        const p=nodes[n.parent];
+        if(p?.type==="Scroll") p.max=Math.max(p.max||0,y+height-p.raw[1]-p.raw[3]);
+        n.props.onLayout?.({bounds:bounds([x-(p?.raw[0]||0),y-(p?.raw[1]||0),width,height])});
+      }
+      for(const n of nodes) {
+        const p=nodes[n.parent];
+        n.dy=(p?.dy||0)+(p?.offset||0);
+        const [x,y,width,height]=n.box=[n.raw[0],n.raw[1]-n.dy,n.raw[2],n.raw[3]];
+        const clip=n.clip=p?.childClip||frame;
+        n.visible=intersect(clip,n.box);
+        const s=n.s;
+        n.childClip=(s.overflow==="hidden"||n.type==="Scroll")?n.visible:clip;
+        if(n.type==="Scroll") {
+          n.offset=Math.min(offsets.get(n.scroll)||0,n.max||0);
+          n.props.ref?.({scrollTo:({y})=>offsets.set(n.scroll,Math.max(0,y))});
         }
+        if(!n.visible[2]||!n.visible[3]) continue;
+        globalThis.nativeClip?.(...clip);
+        const bg=color(s.backgroundColor,0),border=color(s.borderColor,0),r=Math.min(256,s.borderRadius||0);
+        const edge=border&&s.borderWidth||0;
+        if(edge) nativeRect(x,y,width,height,r,border);
+        if(bg||edge) nativeRect(x+edge,y+edge,width-2*edge,height-2*edge,Math.max(0,r-edge),bg||color(p?.s.backgroundColor,0xffffffff));
+        if(s.borderBottomWidth) nativeRect(x,y+height-s.borderBottomWidth,width,s.borderBottomWidth,0,color(s.borderBottomColor,border));
+        if(s.borderTopWidth) nativeRect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
+        if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
+        const input=n.type==="Input";
+        const ink=color(input&&!n.props.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
+        let top=y+(input?Math.floor((height-n.size)/2):2);
+        if(input&&inputId===n.id) nativeRect(x,y+height-2,width,2,0,0xff366af6);
+        if(n.lines.length) globalThis.nativeClip?.(...n.visible);
+        for(const line of n.lines) {
+          const center=s.textAlign==="center"?x+width/2:x+n.left+measure(n.size,line)/2;
+          nativeText(center,top,n.size,ink,line);
+          if(s.fontWeight==="bold"||s.fontWeight>=600) nativeText(center+1,top,n.size,ink,line);
+          top+=n.lineHeight;
+        }
+        const title=n.props.accessibilityLabel||n.label;
+        if(title) labels.push(Math.round(x+width/2)+","+Math.round(y+height/2)+"="+String(title).slice(0,38));
+      }
+      for(const n of nodes) if(n.max>0&&n.visible[2]&&n.visible[3]) {
+        const [x,y,w,h]=n.box, len=Math.max(14,h*h/(h+n.max));
+        globalThis.nativeClip?.(...n.visible);
+        nativeRect(x+w-4,y+n.offset*(h-len)/n.max,3,len,1,0xffaeb5c0);
+      }
+      const summary=labels.join(" ");
+      if(globalThis.nativeLog && summary!==shown) {
+        shown=summary;
+        for(let i=0;i<labels.length;i+=6)nativeLog("NSH_LABELS "+labels.slice(i,i+6).join(" "));
       }
     };
   }
-  const buttons = () => nodes.filter(n => n.props.onPress);
-  globalThis.press = (x,y) => {
-    for (const n of buttons().reverse()) {
-      const [a,b,w,h] = n.box;
-      if (x>=a && y>=b && x<a+w && y<b+h) {
-        focus = buttons().indexOf(n);
-        n.props.onPress();
+  globalThis.scrollAt=(x,y,delta)=>{
+    for(const n of nodes.slice().reverse()) if(n.max>0 && inside(n.visible,x,y)){
+      const next=Math.min(n.max,Math.max(0,n.offset+delta));
+      if(next===n.offset) continue;
+      offsets.set(n.scroll,next);
+      n.props.onScroll?.({offset:{x:0,y:next},bounds:bounds(n.box),contentSize:{width:n.box[2],height:n.max+n.box[3]}});
+      return 1;
+    }
+    return 0;
+  };
+  const buttons=()=>nodes.filter(n=>n.props.onPress);
+  globalThis.press=(x,y)=>{
+    inputId=-1;
+    for(const n of nodes.slice().reverse()){
+      if(!inside(n.visible,x,y)) continue;
+      if(n.type==="Input"){inputId=n.id;n.props.onFocus?.();return;}
+      if(n.props.onPress) {
+        focus=buttons().indexOf(n);
+        globalThis.nativeLog?.("NSH_PRESS "+(n.props.accessibilityLabel||n.label||n.id)+" "+x+","+y);
+        const [a,b,width,height]=n.box;
+        n.props.onPress({x:x-a,y:y-b,width,height});
         return;
       }
     }
@@ -260,6 +407,17 @@
   globalThis.keyEvent = (value,down,shift,ctrl) => {
     const key = ({9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]
       || String.fromCharCode(value).toLowerCase();
+    const input=nodes[inputId];
+    if (input?.type==="Input") {
+      if (down) {
+        const text=String(input.props.value??"");
+        if (value===27) { input.props.onKeyPress?.({key:"Escape"}); inputId=-1; }
+        else if(value===13) input.props.onSubmit?.({value:text});
+        else if(value===127||value===8) input.props.onChange?.(text.slice(0,-1));
+        else if(value>=32&&value<127) input.props.onChange?.(text+String.fromCharCode(value));
+      }
+      return false;
+    }
     const modifier = key === "shift" || key === "ctrl";
     const physical = modifier ? value : key;
     const repeat = !!down && held.has(physical);
