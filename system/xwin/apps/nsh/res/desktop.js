@@ -82,7 +82,7 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
       const area=displays()[0].visibleBounds;
       if(!old)open(()=>h("View",{style:{flex:1,backgroundColor:"#344265",alignItems:"center",justifyContent:"center"},
         onPress:()=>tray?.onClick?.({bounds:get("@tray").state().bounds})},
-        h("Text",{style:{color:"#ffcb64",fontSize:24}},"★")),
+        h("Image",{src:tray?.icon,style:{width:26,height:26}})),
         {id:"@tray",title:tray.tooltip,kind:"tray",defaultSize:{width:36,height:36},
           defaultPosition:{x:area.origin.x+area.size.width-56,y:area.origin.y+40}});
       notify();
@@ -98,6 +98,83 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
     open(()=>h("View",{style:{flex:1,backgroundColor:"#f7f9ff"}},rows),{id:"@menu",kind:"popup",
       defaultPosition:{x:icon.origin.x-142,y:icon.origin.y+38},defaultSize:{width:178,height:rows.length*38}});
   }
+  // Guest-local, session-scoped notifications. No outbound service or
+  // persistence. An explicit response in a separate window grants permission.
+  const notifications=modules.nsh.Notifications;
+  let permission="default",asking;
+  const messages=new Map();
+  const line=(text,size=14)=>h("Text",{style:{fontSize:size,color:"#142541",numberOfLines:2}},text);
+  const button=(label,action)=>h("View",{accessibilityLabel:label,onPress:action,
+    style:{backgroundColor:"#dce9ff",paddingHorizontal:15,paddingVertical:8,borderRadius:7}},line(label));
+  const card={flex:1,backgroundColor:"#f5f8ff",padding:14,borderRadius:10,gap:8};
+  Object.assign(notifications,{
+    permission:async()=>permission,
+    requestPermission(){
+      if(permission!=="default")return Promise.resolve(permission);
+      if(asking)return asking;
+      asking=new Promise(resolve=>{
+        const choose=answer=>{
+          permission=answer;
+          resolve(answer);
+          win.close();
+          notify();
+        };
+        const win=open(()=>h("View",{style:card},
+          line("Allow local notifications?",18),line("Only for this Gallery session."),
+          h("View",{style:{flexDirection:"row",gap:12}},
+            button("Deny",()=>choose("denied")),button("Allow",()=>choose("granted")))),
+          {id:"@permission",title:"Native Shell",defaultSize:{width:340,height:138}});
+        win.on("close",()=>{resolve(permission);asking=null;});
+        win.focus();
+      });
+      return asking;
+    },
+    async show({id,title,body}){
+      if(permission!=="granted")return false;
+      const key="@notification:"+id;
+      let message=messages.get(key);
+      if(!message){
+        const {origin,size}=displays()[0].visibleBounds;
+        const occupied=new Set([...messages.values()].map(m=>m.slot));
+        let slot=0;
+        while(occupied.has(slot))slot++;
+        if((slot+1)*110+80>size.height)return false;
+        message={slot};
+        const press=()=>{
+          notifications.emit("press",{id});
+          notifications.close(id);
+        };
+        const win=open(()=>h("View",{style:card,onPress:press,accessibilityLabel:"Open notification"},
+          h("View",{style:{flexDirection:"row",alignItems:"center",justifyContent:"space-between"}},
+            line(message.title,18),button("Dismiss",()=>notifications.close(id))),line(message.body)),
+          {id:key,kind:"tray",defaultSize:{width:350,height:104},
+            defaultPosition:{x:origin.x+size.width-366,y:origin.y+80+slot*110}});
+        win.on("close",()=>messages.delete(key));
+        messages.set(key,message);
+      }
+      message.title=String(title??"");
+      message.body=String(body??"");
+      notify();
+      return true;
+    },
+    close(id){
+      const win=get("@notification:"+id);
+      win?.close();
+      return !!win;
+    },
+    setBadge(count){
+      const old=get("@badge");
+      if(!(count>0)){old?.close();return true;}
+      const {origin,size}=displays()[0].visibleBounds;
+      const content=()=>h("View",{style:{flex:1,backgroundColor:"#ac2541",justifyContent:"center",alignItems:"center"}},
+        h("Text",{style:{color:"#ffffff",fontSize:16}},String(count)));
+      if(old)old.component=content;
+      else open(content,{id:"@badge",kind:"tray",defaultSize:{width:42,height:32},
+        defaultPosition:{x:origin.x+size.width-108,y:origin.y+42}});
+      notify();
+      return true;
+    }
+  });
   const GlobalShortcut={
     async register(chord,fn){
       const key=/^ctrl\+alt\+([a-z])$/i.exec(chord)?.[1]?.toLowerCase().charCodeAt(0);
@@ -128,7 +205,7 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
   modules["nsh/desktop"]={
     Window:DesktopWindow,Tray,GlobalShortcut,isAvailable:true,titleBar:()=>({height:0}),
     currentWindow:()=>current,windowState:()=>current.state(),displays,
-    windows:()=>{revision();return [...surfaces.values()].filter(w=>w.id!=="@tray"&&w.id!=="@menu");},
+    windows:()=>{revision();return [...surfaces.values()].filter(w=>!w.id.startsWith("@"));},
     Application:{on:(name,f)=>surfaces.get(0).on(name,f),
       quit(){const main=surfaces.get(0);main.emit("quit");main.close();},
       cancelQuitRequest:()=>surfaces.get(0).focus()},

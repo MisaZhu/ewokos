@@ -40,7 +40,8 @@ void nsh_clip(int x, int y, int w, int h) {
 void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source) {
     if (!canvas || w <= 0 || h <= 0 || w > 512 || h > 512) return;
     graph_t *g = NULL;
-    if (!strcmp(source, "/apps/nsh/res/gallery/logo-light.svg") ||
+    if (!strcmp(source, "/apps/nsh/res/gallery/star.svg") ||
+        !strcmp(source, "/apps/nsh/res/gallery/logo-light.svg") ||
         !strcmp(source, "/apps/nsh/res/gallery/logo-dark.svg"))
         g = svg_image_new(source);
     else if (!strncmp(source,"<svg width=\"32\" height=\"32\" ",28))
@@ -108,6 +109,7 @@ static void repaint(xwin_t *win, graph_t *g) {
 static void input(xwin_t *win, xevent_t *ev) {
     nsh_desktop_event(desktop_id(win),0);
     if(ev->type==XEVT_IM && ev->value.im.value>=X_SHORTCUT_BASE){
+        if(nsh_gallery_test())printf("NSH_SHORTCUT %d focused=%d\n",ev->value.im.key_code,win->xinfo->focused);
         nsh_desktop_event(0,ev->value.im.value-X_SHORTCUT_BASE);
         desktop_refresh();
         return;

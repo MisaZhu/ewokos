@@ -99,6 +99,32 @@ def interact(proc, log, record):
         move(action["x"],action["y"])
     else:
         click(proc, 740+action["x"], 367+action["y"])
+    if record["name"] == "Notifications":
+        def notice(body):
+            deadline = time.monotonic()+8
+            while time.monotonic()<deadline:
+                value = marker("NSH_NOTICE ")
+                if value and body in value["body"]:
+                    return value
+                time.sleep(.12)
+            raise RuntimeError("Missing xserverd notification: "+body)
+        prompt = notice("Allow local notifications?")
+        click(proc, prompt["x"], prompt["y"])
+        click(proc, *action["Show"])
+        first = notice("Are you coming tonight?")
+        click(proc, *action["Remove"])
+        deadline = time.monotonic()+8
+        while "NSH_NOTICE_CLOSED "+first["id"] not in log.read_text(errors="replace"):
+            if time.monotonic() > deadline:
+                raise RuntimeError("Notification window was not closed")
+            time.sleep(.12)
+        click(proc, *action["Show"])
+        first = notice("Are you coming tonight?")
+        click(proc, *action["Replace"])
+        updated = notice("I saved you a seat.")
+        if first["id"]!=updated["id"] or (first["x"],first["y"])!=(updated["x"],updated["y"]):
+            raise RuntimeError("Notification was not replaced in place")
+        click(proc, updated["x"], updated["y"])
     if action.get("hold"):
         for down in (True,False):
             qmp(proc, "input-send-event", events=[
