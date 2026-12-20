@@ -370,6 +370,7 @@
         if(s.borderBottomWidth) nativeRect(x,y+height-s.borderBottomWidth,width,s.borderBottomWidth,0,color(s.borderBottomColor,border));
         if(s.borderTopWidth) nativeRect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
         if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
+        if(n.type==="Plot") globalThis.paintPlot?.(n,color,measure);
         const input=n.type==="Input";
         const ink=color(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
         let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2+n.args[8]);
