@@ -7,6 +7,6 @@
         {"name":"xapps", "file": "/apps/xapps/xapps"},
         {"name":"xterm", "file": "/apps/xterm/xterm"},
         {"name":"xcores", "file": "/apps/xcores/xcores"},
-        {"name":"xwm_theme", "file": "/apps/xwm_theme/xwm_theme"}
+        {"name":"setup", "file": "/apps/setup/setup"}
     ]
 }
