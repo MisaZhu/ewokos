@@ -8,6 +8,17 @@
 extern "C" {
 #endif
 
+/* XIM commits a BMP Han scalar in value with key_code zero. Encode it
+ * for clients whose editing buffers use UTF-8. */
+static inline int x_ime_utf8(int32_t v, char out[4]) {
+    if(v < 0x4e00 || v > 0x9fff) return 0;
+    out[0] = (char)(0xe0 | (v >> 12));
+    out[1] = (char)(0x80 | ((v >> 6) & 63));
+    out[2] = (char)(0x80 | (v & 63));
+    out[3] = 0;
+    return 3;
+}
+
 #define X_EVT_BLOCK_EVT			128
 
 enum {

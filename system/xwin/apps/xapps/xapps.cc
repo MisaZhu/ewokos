@@ -37,6 +37,8 @@ static bool _launcher = false;
 class SearchBar: public Widget {
 public:
 	string query;
+    font_t* chinese=NULL;
+    ~SearchBar() { if(chinese) font_free(chinese); }
 	Widget* grid;
 	bool onMouse(xevent_t* ev) override {
 		if(ev->state==MOUSE_STATE_DOWN) getRoot()->focus(grid);
@@ -53,10 +55,19 @@ public:
 		graph_wline(g,cx+size/4,cy+size/4,cx+size/2,cy+size/2,2,0xff75849e);
 		const char* label=query.empty()?"Search applications":query.c_str();
 		uint32_t tw,th;
-		font_text_size(label,theme->getFont(),size,&tw,&th);
-		while(*label && (int)tw>w-2*h)
-			font_text_size(++label,theme->getFont(),size,&tw,&th);
-		graph_draw_text_font(g,x+h,y+(h-(int)th)/2,label,theme->getFont(),size,
+		font_t* face=theme->getFont();
+        for(const unsigned char* p=(const unsigned char*)label; *p; ++p) {
+            if(*p<128) continue;
+            if(!chinese) chinese=font_new("system-cn",false);
+            if(chinese) face=chinese;
+            break;
+        }
+        font_text_size(label,face,size,&tw,&th);
+        while(*label && (int)tw>w-2*h) {
+            do { ++label; } while((*label&0xc0)==0x80);
+            font_text_size(label,face,size,&tw,&th);
+        }
+        graph_draw_text_font(g,x+h,y+(h-(int)th)/2,label,face,size,
 			query.empty()?0xff65748e:0xff1f3455);
 	}
 };
@@ -78,7 +89,18 @@ public:
 		for(auto& pair:names) if(!strcmp(pair[0],name)) return pair[1];
 		return name;
 	}
-	static bool contains(const char* text,const char* query) {
+	static const char* chineseName(const char* name) {
+        static const char* const names[][2]={
+            {"xfinder","文件管理器"},{"xterm","终端"},{"calendar","日历"},
+            {"calculator","计算器"},{"clock","时钟"},{"SndPlayer","音乐"},
+            {"xcores","活动监视器"},{"xwm_theme","外观"},{"xread","阅读器"},
+            {"ximg","图片"},{"xwifi","无线网络"},{"xbt","蓝牙"},{"xfonts","字体"},
+            {"xtheme","主题"},{"xprocs","进程"},{"xlog","日志"}
+        };
+        for(auto& pair:names) if(!strcmp(pair[0],name)) return pair[1];
+        return "";
+    }
+    static bool contains(const char* text,const char* query) {
 		if(!*query)return true;
 		for(;*text;text++) {
 			int i=0;
@@ -93,7 +115,8 @@ private:
 		for(int i=0;i<loadCount;i++) {
 			const char* label=items[i].app.c_str();
 			if(!search || contains(label,search->query.c_str()) ||
-				contains(displayName(label),search->query.c_str())) matches[n++]=i;
+				contains(displayName(label),search->query.c_str()) ||
+                contains(chineseName(label),search->query.c_str())) matches[n++]=i;
 		}
 		setItemNum(n);
 		update();
@@ -241,10 +264,19 @@ protected:
 			if(ev->state!=XIM_STATE_PRESS) return false;
 			int key=ev->value.im.value;
 			string& q=search->query;
+            char han[4];
+            bool commit=x_ime_utf8(key,han)!=0;
 			if(key==KEY_BACKSPACE || key==CONSOLE_LEFT || (key==KEY_ESC && !q.empty()) ||
-				(key>=32 && key<127)) {
+				(key>=32 && key<127) || commit) {
 				if(key==KEY_ESC) q="";
-				else if(key==KEY_BACKSPACE || key==CONSOLE_LEFT){if(!q.empty())q=q.substr(0,q.size()-1);}
+				else if(key==KEY_BACKSPACE || key==CONSOLE_LEFT){
+                    if(!q.empty()) {
+                        size_t end=q.size()-1;
+                        while(end && (q[end]&0xc0)==0x80) --end;
+                        q=q.substr(0,end);
+                    }
+                }
+                else if(commit) { if(q.size()<=57) q+=han; }
 				else if(q.size()<60)q+=(char)key;
 				itemStart=pixelOffset=itemSelected=0;
 				search->update();

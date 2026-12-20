@@ -875,7 +875,7 @@
           let next=text;
           if(value===127||value===8) next=Array.from(text).slice(0,-1).join("");
           else if(value===13) next+="\n";
-          else if(value>=32&&value<127) next+=char;
+          else if((value>=32&&value<127)||(value>=0x4e00&&value<=0x9fff)) next+=char;
           if(p.maxLength>0) next=Array.from(next).slice(0,p.maxLength).join("");
           if(next!==text) {
             if(p.value==null) {input.value=next;invalidate();}

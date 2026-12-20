@@ -1,6 +1,7 @@
 /*the per-display repaint pipeline: dirty rect collection, compositing
   order, cursor overlay and the flush to the fb daemon*/
 #include "xoverview.h"
+#include "xpinyin.h"
 #include <string.h>
 #include <ewoksys/kernel_tic.h>
 #include "xrepaint.h"
@@ -564,6 +565,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
         x->current.drag_band_valid = false;
     }
 
+    if(display_index==x->current_display) pinyin_draw(x,display->g);
 cursor_pass:
     if(x->current_display == display_index) {
         if(x->show_cursor || x->mouse_state.busy) {

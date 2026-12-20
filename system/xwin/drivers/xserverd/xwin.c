@@ -1,4 +1,5 @@
 #include "xoverview.h"
+#include "xpinyin.h"
 #include <ewoksys/posix_ipc.h>
 /*window list management, focus handling, client events and the
   workspace accept/dirty bookkeeping of the x server*/
@@ -98,6 +99,7 @@ void show_win(x_t* x, xwin_t* win) {
 }
 
 void x_unfocus(x_t* x) {
+    pinyin_cancel(x);
     if(x->win_focus == NULL)
         return;
 
@@ -403,8 +405,10 @@ void x_del_win(x_t* x, xwin_t* win) {
     }
     
     shmdt(win->xinfo);
-    if(win == x->win_focus)
+    if(win == x->win_focus) {
+        pinyin_cancel(x);
         x->win_focus = NULL;
+    }
     free(win);
     win = get_top_focus_win(x, false);
     x->win_last = get_top_focus_win(x, true);

@@ -10,7 +10,13 @@ void EditLine::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	if(font == NULL)
 		return;
 	
-	uint32_t bgColor = theme->basic.bgColor;
+	for(unsigned char c:content) {
+        if(c<128) continue;
+        static font_t* cn=font_new("system-cn",false);
+        if(cn) font=cn;
+        break;
+    }
+    uint32_t bgColor = theme->basic.bgColor;
 	uint32_t fgColor = theme->basic.fgColor;
 	if(!focused()) {
 		bgColor = theme->basic.bgDisableColor;
@@ -40,10 +46,17 @@ bool EditLine::onIM(xevent_t* ev) {
 
 	uint32_t v = ev->value.im.value;
 	if(v == KEY_BACKSPACE || v == CONSOLE_LEFT) {
-		if(content.length() > 0)
-			content = content.substr(0, content.length()-1);
+		if(!content.empty()) {
+            size_t end=content.size()-1;
+            while(end && (content[end]&0xc0)==0x80) --end;
+            content=content.substr(0,end);
+        }
 	}
-	else if(v > 27 && v != KEY_LSHIFT && v != KEY_RSHIFT && v != KEY_CTRL) {
+	else if(v>=0x4e00 && v<=0x9fff) {
+        char han[4];
+        if(x_ime_utf8(v,han)) content+=han;
+    }
+    else if(v > 27 && v < 128 && v != KEY_LSHIFT && v != KEY_RSHIFT && v != KEY_CTRL) {
 		content += (char)v;
 	}
 

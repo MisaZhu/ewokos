@@ -62,6 +62,14 @@ static int write_all_retry(int fd, const void* buf, size_t len) {
     return 0;
 }
 
+/* gterminal stores one grid cell per decoded scalar. Keep byte offsets
+ * for the command and only count display cells when moving the cursor. */
+static uint32_t cells(const char* s, uint32_t n) {
+    uint32_t count=0;
+    for(uint32_t i=0;i<n;i++) if((s[i]&0xc0)!=0x80) ++count;
+    return count;
+}
+
 /* Step the cursor back n columns without touching the glyphs. */
 static void write_lefts(uint32_t n) {
     char lefts[64];
@@ -84,7 +92,7 @@ static void redraw_tail(str_t* buf, uint32_t pos, int clear_one) {
         (void)write_all_retry(1, buf->cstr + pos, tail);
     if(clear_one)
         (void)write_all_retry(1, " ", 1);
-    write_lefts(tail + (clear_one ? 1 : 0));
+    write_lefts(cells(buf->cstr+pos,tail) + (clear_one ? 1 : 0));
 }
 
 /* Blank n screen columns that end at the cursor, leaving the cursor n back. */
@@ -110,7 +118,7 @@ static void clear_buf(str_t* buf, uint32_t pos, bool show) {
     if(show) {
         if(pos < buf->len)
             (void)write_all_retry(1, buf->cstr + pos, buf->len - pos);
-        erase_cols(buf->len);
+        erase_cols(cells(buf->cstr,buf->len));
     }
     buf->len = 0;
     buf->cstr[0] = 0;
@@ -482,7 +490,8 @@ int32_t cmd_gets(int fd, str_t* buf) {
             if (pos > 0) {
                 //delete the char in front of the cursor
                 const char left = CONSOLE_LEFT;
-                erase_char(buf, &pos);
+                while(pos && (buf->cstr[pos-1]&0xc0)==0x80) erase_char(buf,&pos);
+                erase_char(buf,&pos);
                 if(show) {
                     (void)write_all_retry(1, &left, 1);
                     redraw_tail(buf, pos, 1);
@@ -491,16 +500,16 @@ int32_t cmd_gets(int fd, str_t* buf) {
         }
         else if (c == KEY_LEFT) { //move cursor left
             if (pos > 0) {
-                pos--;
+                do { --pos; } while(pos && (buf->cstr[pos]&0xc0)==0x80);
                 if(show)
                     write_lefts(1);
             }
         }
         else if (c == KEY_RIGHT) { //move cursor right
             if (pos < buf->len) {
-                if(show)
-                    (void)write_all_retry(1, buf->cstr + pos, 1);
-                pos++;
+                uint32_t start=pos;
+                do { ++pos; } while(pos<buf->len && (buf->cstr[pos]&0xc0)==0x80);
+                if(show) (void)write_all_retry(1, buf->cstr+start, pos-start);
             }
         }
         else if (c == KEY_UP) { //prev command
@@ -565,10 +574,18 @@ int32_t cmd_gets(int fd, str_t* buf) {
                 break;
             }
 
-            if(show)
-                putch(c);
-            if(c > 27) {
+            if((unsigned char)c > 27) {
                 insert_char(buf, &pos, c);
+                if(show && pos) {
+                    uint32_t start=pos-1;
+                    while(start && pos-start<4 && (buf->cstr[start]&0xc0)==0x80) --start;
+                    unsigned char lead=buf->cstr[start];
+                    unsigned expected=lead>=240?4:lead>=224?3:lead>=192?2:1;
+                    if(pos-start<expected) continue;
+                    if(pos-start==expected && expected>1)
+                        (void)write_all_retry(1,buf->cstr+start,expected);
+                    else putch(c);
+                }
                 if(show && pos < buf->len)
                     redraw_tail(buf, pos, 0);
             }
