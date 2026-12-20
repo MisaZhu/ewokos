@@ -82,7 +82,7 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
       const area=displays()[0].visibleBounds;
       if(!old)open(()=>h("View",{style:{flex:1,backgroundColor:"#344265",alignItems:"center",justifyContent:"center"},
         onPress:()=>tray?.onClick?.({bounds:get("@tray").state().bounds})},
-        h("Text",{style:{color:"#ffcb64",fontSize:24}},"★")),
+        h("Image",{src:tray?.icon,style:{width:26,height:26}})),
         {id:"@tray",title:tray.tooltip,kind:"tray",defaultSize:{width:36,height:36},
           defaultPosition:{x:area.origin.x+area.size.width-56,y:area.origin.y+40}});
       notify();

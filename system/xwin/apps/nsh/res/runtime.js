@@ -279,10 +279,10 @@
             if(index)root=component;
             return;
           }
-          states.set(active,{tree,root,nodes,focus,inputId,offsets,zooms,recentScroll,held,armed,viewHeight});
+          states.set(active,{tree,root,nodes,focus,inputId,offsets,zooms,drag,hovered,recentScroll,held,armed,viewHeight});
           const state=states.get(index)||{tree:{slots:[],children:new Map()},focus:0,inputId:-1,
             offsets:new Map(),zooms:new Map(),held:new Set(),armed:new Set()};
-          ({tree,root,nodes,focus,inputId,offsets,zooms,recentScroll,held,armed,viewHeight}=state);
+          ({tree,root,nodes,focus,inputId,offsets,zooms,drag,hovered,recentScroll,held,armed,viewHeight}=state);
           if(index)root=component;
           active=index;
           if(nodes)globalThis.setViewport?.(nodes[0]?.box[2],nodes[0]?.box[3]);
