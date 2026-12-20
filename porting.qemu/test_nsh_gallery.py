@@ -15,7 +15,7 @@ import time
 PORT = Path(__file__).resolve().parent
 
 
-def image(work, prepare=None):
+def image(work, prepare=None, entry="--gallery-test Switch"):
     root = work / "rootfs"
     shutil.copytree(PORT / "system/build_aarch64", root)
     for name in ("gallery/App.tsx", "gallery/demos/Controls.tsx", "base.js", "runtime.js", "api.js"):
@@ -31,7 +31,7 @@ def image(work, prepare=None):
         raise RuntimeError("Expected the virt X startup profile")
     init.write_text(profile.replace(session, "") +
                     '\n@/bin/sleep 4\n@/bin/session -t /dev/tty0 '
-                    '"/apps/nsh/nsh --gallery-test Switch" /bin/ipcstat\n')
+                    f'"/apps/nsh/nsh {entry}" /bin/ipcstat\n')
     disk = work / "gallery.img"
     subprocess.run(["mke2fs", "-q", "-F", "-t", "ext3", "-b", "4096", "-I", "128",
                     "-d", root, disk, "512M"], check=True)

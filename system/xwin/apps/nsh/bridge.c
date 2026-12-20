@@ -263,7 +263,7 @@ int nsh_open(const char *path) {
     rt = JS_NewRuntime();
     if (!rt) return -1;
     JS_SetMemoryLimit(rt,64*1024*1024);
-    JS_SetMaxStackSize(rt,gallery ? 2*1024*1024 : 256*1024);
+    JS_SetMaxStackSize(rt,gallery ? NSH_GALLERY_STACK/2 : NSH_APP_STACK/2);
     budget = 150000;
     JS_SetInterruptHandler(rt,interrupt,NULL);
     ctx = JS_NewContext(rt);
@@ -326,7 +326,7 @@ void nsh_render(int w,int h) {
 int nsh_tick(void) {
     nsh_sound_pump();
     budget=100000;
-    if (!gallery || failed || call("runTimers",0,NULL,NULL)) return 0;
+    if (failed || call("runTimers",0,NULL,NULL)) return 0;
     return signal_dirty();
 }
 
@@ -338,7 +338,7 @@ int nsh_scroll(int x,int y,int delta) {
 }
 
 int nsh_drag(int x,int y,int phase) {
-    if (!gallery || failed) return 0;
+    if (failed) return 0;
     JSValue args[] = {JS_NewInt32(ctx,x),JS_NewInt32(ctx,y),JS_NewInt32(ctx,phase)};
     budget = 100000;
     if (call("dragAt",3,args,NULL)) return 0;
@@ -346,7 +346,7 @@ int nsh_drag(int x,int y,int phase) {
 }
 
 int nsh_hover(int x,int y) {
-    if (!gallery || failed) return 0;
+    if (failed) return 0;
     JSValue args[] = {JS_NewInt32(ctx,x),JS_NewInt32(ctx,y)};
     budget = 100000;
     if (call("hoverAt",2,args,NULL)) return 0;
