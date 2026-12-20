@@ -751,7 +751,9 @@ bool covered_by_opaque_win(x_t* x, xwin_t* from, uint32_t display_index, const g
 /*Use the live bar and launcher bounds. Small floating widgets, prompts
   and status icons do not reserve a strip of the desktop.*/
 grect_t x_work_area(x_t* x, int display) {
-    graph_t* screen = x->displays[display].g;
+    graph_t* screen = x_display_graph(x, display);
+    if(!screen)
+        return (grect_t){0};
     grect_t full = {0, 0, screen->w, screen->h};
     if(strcmp(x->config.theme.name, "misawm") != 0)
         return full;
@@ -783,7 +785,9 @@ bool x_snap_target(x_t* x, grect_t* target, bool* maximize) {
     int display = win->xinfo->display_index;
     if((uint32_t)display != x->current_display)
         return false;
-    graph_t* g = x->displays[display].g;
+    graph_t* g = x_display_graph(x, display);
+    if(!g)
+        return false;
     int title = x->config.xwm_theme.titleH;
     int edge = title/2 + 4;
     int px = x->cursor.cpos.x, py = x->cursor.cpos.y;
