@@ -562,6 +562,7 @@
         nativeRect(x+w-4,y+n.offset*(h-len)/n.max,3,len,1,0xffaeb5c0);
       }
       for(const n of nodes) if(n.viewable) n.props.onViewableItemsChange({viewableItems:n.viewable});
+      if (labels) globalThis.inspectGalleryFrame?.(nodes);
       const summary=labels?.join(" ");
       if(globalThis.nativeLog && summary!==shown) {
         shown=summary;
