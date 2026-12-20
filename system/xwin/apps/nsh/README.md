@@ -44,6 +44,29 @@ Each resolved module is cached for the lifetime of this process.
 Only run trusted source. The interpreter has resource limits but does
 not implement the upstream signed package and capability system.
 
+## Gallery
+
+Run any one of these commands in the guest X session.
+
+```sh
+/apps/nsh/nsh /apps/nsh/res/gallery/App.tsx
+/apps/nsh/nsh --gallery
+/apps/nsh/nsh --gallery Accordion
+/apps/nsh/nsh --gallery Tabs
+```
+
+Both entry forms load the unmodified official Gallery TSX. The optional
+demo name overrides `NSH_GALLERY_DEMO`, which defaults here to `Switch`.
+Gallery may briefly show Stocks while its asynchronous selection resolves.
+Allow time for the first compilation under TCG. The guest compiles the
+shared UI and lazy imports on demand. Gallery uses a dedicated 4 MiB
+AArch64 stack with a 2 MiB QuickJS stack budget and a 64 MiB JS heap limit.
+The normal desktop session and kernel keep their existing stack sizes.
+
+Turn Notifications off to see Badges and Previews become disabled.
+Enter `accordion` in Search demos, choose Accordion and click the second
+FAQ question. The first answer collapses and the event reads `FAQ: returns`.
+
 ## Rendering and IPC
 
 The libx event loop dispatches clicks and keyboard events to QuickJS.
@@ -67,6 +90,7 @@ make -C system/xwin/apps/nsh ARCH=aarch64 HW=virt test-rust
 python3 porting.qemu/test_nsh.py --edit-tsx
 python3 porting.qemu/test_nsh.py --sync
 python3 porting.qemu/test_nsh.py --modules
+python3 porting.qemu/test_nsh_gallery.py --output /tmp/ewok-gallery
 ```
 
 The guest runs `/apps/nsh/nsh --smoke` and evaluates the original
@@ -79,15 +103,58 @@ and the expected result to 41. Both boots use the same executable.
 to test relative paths, duplicate imports and a cycle. For an additional
 host check, run `node tests/modules.js` from this application directory.
 
+The Gallery runner uses the virt desktop at 2560 × 1440 with a virtio
+tablet. It saves PNG screendumps and the serial log, verifies both
+Notifications transitions and checks for changed pixels in the content
+pane. Its `--gallery-test` guest option logs visible labels and presses.
+Use that option only with test inputs. Normal launches omit those logs.
+
+From this directory, run the host checks with Node.
+
+```sh
+node tests/keyboard.js
+node tests/base.js
+node tests/render.js
+node tests/input.js
+node tests/plot.js
+node tests/terminal.js
+node tests/gallery.js Switch
+node tests/gallery.js DataTable
+node tests/gallery.js --all
+node tests/gallery.js --verify /path/to/longbridge/nsh
+```
+
+The Node Gallery harness uses simulated geometry for module and component
+checks. Use the QEMU test to exercise QuickJS, Taffy and xserverd together.
+The DataTable test requests row 500,000 and checks that the visible
+page survives subsequent paints without a new invalidation. The full
+scan checks lazy loading and text output for each entry and exits
+nonzero for any unavailable demo. The source check requires an upstream
+checkout containing the exact commit listed below.
+
 ## Compatibility and sources
 
-The host implements View, Text, Window, Each, mount, signal, button
-presses, basic key events and the test methods used by Counter. It
-rebuilds the tree on each redraw. Signal creation order must remain
-stable across renders. Nested text is flattened. Only a subset of style
-properties is mapped to Flexbox. Advanced controls, multiple windows,
-the full nsh/base library, upstream JIT and the NSH CLI are outside
-this port. The old Rust counter is compiled only in host tests.
+The single-window host implements reactive signals, computed values,
+effects, conditional JSX, module loading, timers and a subset of NSH
+platform APIs. The EwokOS implementation of `nsh/base` includes form
+controls, menus, tabs, accordions, trees, calendar selection and paged
+tables. Plot supports lines, areas, bars, rings and basic axes. Terminal
+displays ANSI output and sends keys to the example's TSX program.
+Scroll and List use clipped viewports. Text wraps after Taffy
+assigns widths. The renderer rebuilds the tree on redraw, so signal
+creation order must remain stable within each component.
+
+This is a partial implementation. Nested text is flattened, only a
+subset of Flexbox styles and Canvas operations are supported, motion
+uses reduced-motion behavior and storage is process-local. The port
+does not provide the upstream JIT, CLI, multiple windows, OS notification
+service, GPU shaders, WebView or video playback. Standard APIs requires
+Node modules such as `buffer` that are missing here. These four demos
+are expected to fail the full scan. Terminal does not spawn OS processes.
+Editor and RichEditor support a subset of the original editing commands.
+The Storage demo can repeat its startup counter update on repaint.
+A visible Gallery entry does not imply a working
+platform backend. The old Rust counter is compiled only in host tests.
 
 The following files are unchanged from [longbridge/nsh v0.10.1](https://github.com/longbridge/nsh/tree/b799cb02bf7b01ffec81b2d2df6b42fee56f9b74/examples).
 
@@ -96,6 +163,11 @@ The following files are unchanged from [longbridge/nsh v0.10.1](https://github.c
 | res/App.tsx | examples/counter/App.tsx |
 | res/App.test.tsx | examples/counter/App.test.tsx |
 | res/Keyboard.tsx | examples/keyboard-capture/App.tsx |
+| res/gallery/App.tsx and demos | examples/gallery |
+| res/nsh-gallery-ui | examples/nsh-gallery-ui |
+
+See [Gallery provenance](res/gallery/UPSTREAM.md) for omitted resources
+and [Lucide licenses](res/gallery/LICENSE-LUCIDE) for icon attribution.
 
 See [upstream sources and Rust tests](rust/UPSTREAM.md). The launcher icon
 comes from [website/public/apple-touch-icon.png](https://github.com/longbridge/nsh/blob/b799cb02bf7b01ffec81b2d2df6b42fee56f9b74/website/public/apple-touch-icon.png)
