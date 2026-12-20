@@ -8,12 +8,12 @@ CFLAGS += -I $(BUILD_DIR)/include
 include qjs/quickjs.mk
 include taffy.mk
 OBJS = $(ARCH)/video.o $(ARCH)/main.o $(ARCH)/bridge.o $(QJS_OBJS)
-OBJS += $(ARCH)/standard.o
+OBJS += $(ARCH)/desktop.o $(ARCH)/standard.o
 $(ARCH)/standard.o: CFLAGS += -I$(BUILD_DIR)/include/wolfssl -DWOLFSSL_USER_SETTINGS
 RES = media.js flower.mp4 LICENSE-FFMPEG MEDIA.md api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
 
 OBJS += $(ARCH)/shader.o $(ARCH)/shader_cpu.o
-RES += shader.js
+RES += shader.js desktop.js
 include webview.mk
 $(ARCH)/shaders.inc: compiler/shaders.py res/gallery/demos/Shaders.tsx
 	@mkdir -p $(dir $@)

@@ -3,7 +3,7 @@
 (() => {
   // Modules retain state independently of render-time component slots.
   let slots = [], current = null;
-  const tree = {slots:[], children:new Map()};
+  let tree = {slots:[], children:new Map()};
   globalThis.withComponent = (type, props, fn) => {
     const parent=current;
     if (!parent) return fn();
@@ -268,6 +268,30 @@
     if (globalThis.makeTerminal && modules["nsh/base"]) modules["nsh/base"].Terminal=makeTerminal(modules.nsh);
     if (globalThis.makePlot) modules["nsh/base/plot"]=makePlot(modules.nsh);
     globalThis.installStandard?.(modules);
+    if(globalThis.nativeDesktop && globalThis.installDesktop){
+      const states=new Map();
+      let active=0;
+      installDesktop(modules,{h,Window,signal,
+        activate(index,component){
+          if(index===active){
+            if(index)root=component;
+            return;
+          }
+          states.set(active,{tree,root,nodes,focus,inputId,offsets,recentScroll,held,armed,viewHeight});
+          const state=states.get(index)||{tree:{slots:[],children:new Map()},focus:0,inputId:-1,
+            offsets:new Map(),held:new Set(),armed:new Set()};
+          ({tree,root,nodes,focus,inputId,offsets,recentScroll,held,armed,viewHeight}=state);
+          if(index)root=component;
+          active=index;
+          if(nodes)globalThis.setViewport?.(nodes[0]?.box[2],nodes[0]?.box[3]);
+        },
+        release(index){
+          const state=states.get(index);
+          if(state)sweep(state.tree,true);
+          states.delete(index);
+        }
+      });
+    }
     execute(name,source);
     if (!root) throw Error("Missing mount()");
     const paint=makeRenderer(0);
@@ -333,7 +357,8 @@
     if(xml && xml.length<3800 && sx>0 && sy>0)
       nativeIcon(x,y,width,height,0,'<svg width="32" height="32" viewBox="0 0 '+width/sx+' '+height/sy+'">'+xml+'</svg>');
   }
-  const measured = new Map(), offsets = new Map();
+  const measured = new Map();
+  let offsets = new Map();
   let inputId = -1, scrollIndex, shown = "";
   let previousInputs;
   function focusInput(n) {
@@ -620,7 +645,7 @@
         shader.pass(screen?frame:n.box,n.s.borderRadius||0);
       }
       for(const n of nodes) if(n.viewable) n.props.onViewableItemsChange({viewableItems:n.viewable});
-      if (labels) globalThis.inspectGalleryFrame?.(nodes);
+      if (labels && modules["nsh/desktop"]?.currentWindow?.()?.main!==false) globalThis.inspectGalleryFrame?.(nodes);
       const summary=labels?.join(" ");
       if(globalThis.nativeLog && summary!==shown) {
         shown=summary;
@@ -647,6 +672,14 @@
     for(const n of nodes.slice().reverse()){
       if(!inside(n.visible,x,y)) continue;
       if(n.type==="Input"){focusInput(n);return;}
+      const control=n.props.desktop?.windowControl;
+      if(control){
+        const win=modules["nsh/desktop"].currentWindow();
+        if(control==="maximize")win.setMode(win.state()?.mode==="normal"?"maximized":"normal");
+        else if(control==="close")win.close();
+        else if(control==="minimize")win.minimize();
+        return 1;
+      }
       if(n.props.onPress) {
         focusInput(null);
         focus=buttons().indexOf(n);
@@ -660,7 +693,7 @@
   };
   // xim_none sets modifier fields only on the modifier's own press.
   // Keep both shifts distinct (ewoksys/keydef.h), even across auto-repeat.
-  const held = new Set(), armed = new Set();
+  let held = new Set(), armed = new Set();
   const leftShift = 0xa2, rightShift = 0xa3, control = 0x11;
   globalThis.keyEvent = (value,down,shift,ctrl) => {
     const key = ({9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]

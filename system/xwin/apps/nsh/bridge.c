@@ -6,6 +6,7 @@
 #include "nsh.h"
 #include "rust/layout.h"
 
+void register_desktop(JSContext *,JSValueConst);
 void register_web(JSContext *,JSValueConst);
 void close_web(void);
 void register_standard(JSContext *,JSValueConst);
@@ -267,6 +268,7 @@ int nsh_open(const char *path) {
     ctx = JS_NewContext(rt);
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
+    register_desktop(ctx,global);
     register_web(ctx,global);
     register_standard(ctx,global);
     JS_SetPropertyStr(ctx,global,"nativeModule",JS_NewCFunction(ctx,read_module,"nativeModule",1));
@@ -286,6 +288,7 @@ int nsh_open(const char *path) {
         || load("/apps/nsh/res/plot.js",NULL) || load("/apps/nsh/res/base.js",NULL) || load("/apps/nsh/res/runtime.js",NULL)
         || load("/apps/nsh/res/shader.js",NULL)
         || load("/apps/nsh/res/media.js",NULL)
+        || load("/apps/nsh/res/desktop.js",NULL)
         || load("/apps/nsh/res/webview.js",NULL)
         || load(path,"loadApp");
 }
@@ -301,6 +304,11 @@ void nsh_close(void) {
     signal_reset();
 }
 
+void nsh_desktop_event(int id,int event){
+    budget=100000;
+    JSValue args[]={JS_NewInt32(ctx,id),JS_NewInt32(ctx,event)};
+    if(!failed)call("desktopEvent",2,args,NULL);
+}
 void nsh_render(int w,int h) {
     budget = 100000;
     if (failed) return;

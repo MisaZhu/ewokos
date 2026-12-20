@@ -56,6 +56,24 @@ int xserver_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     else if(cmd == XWIN_CNTL_SET_BUSY) {
         res = do_xwin_set_busy(fd, from_pid, in, x);
     }
+    else if(cmd == XWIN_CNTL_SHORTCUT) {
+        xwin_t *owner = x_get_win(x, fd, from_pid);
+        int key = in ? proto_read_int(in) : 0;
+        res = -1;
+        if(owner && owner->xinfo && key >= -'z' && key <= -'a') {
+            owner->shortcuts &= ~(1u << (-key - 'a'));
+            res = 0;
+        } else if(owner && owner->xinfo && key >= 'a' && key <= 'z') {
+            uint32_t bit = 1u << (key - 'a');
+            xwin_t *w = x->win_head;
+            for(; w; w = w->next)
+                if(w != owner && (w->shortcuts & bit)) break;
+            if(!w) {
+                owner->shortcuts |= bit;
+                res = 0;
+            }
+        }
+    }
     else if(cmd == XWIN_CNTL_GRAB_MOUSE) {
         res = do_xwin_grab_mouse(fd, from_pid, in, x);
     }

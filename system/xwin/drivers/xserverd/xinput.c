@@ -786,6 +786,26 @@ static void touch_mt_handle(x_t* x, xevent_t* ev) {
 }
 
 static int im_handle(x_t* x, int32_t from_pid, xevent_t* ev) {
+    /* Physical key codes survive the IM's control-character conversion.
+       Deliver only the registered chord, never unrelated user input. */
+    int key = ev->value.im.key_code;
+    bool down = ev->state == XIM_STATE_PRESS;
+    if(key == 0x11) x->shortcut_ctrl = down;
+    if(key == 0x12) x->shortcut_alt = down;
+    if(key >= 'a' && key <= 'z' && (x->shortcut_down & (1u << (key - 'a')))) {
+        if(!down) x->shortcut_down &= ~(1u << (key - 'a'));
+        return 0;
+    }
+    if(down && x->shortcut_ctrl && x->shortcut_alt && key >= 'a' && key <= 'z') {
+        uint32_t bit = 1u << (key - 'a');
+        for(xwin_t *w = x->win_head; w; w = w->next) {
+            if(!(w->shortcuts & bit)) continue;
+            x->shortcut_down |= bit;
+            ev->value.im.value = X_SHORTCUT_BASE + key;
+            x_push_event(x, w, ev);
+            return 0;
+        }
+    }
     if(ev->state == XIM_STATE_PRESS && x->win_focus)
         x->im_state.down_win_fd = x->win_focus->fd;
 

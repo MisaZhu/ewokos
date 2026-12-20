@@ -136,6 +136,7 @@ typedef struct st_xwin {
 
 	struct st_xwin *next;
 	struct st_xwin *prev;
+	uint32_t shortcuts;
 } xwin_t;
 
 typedef struct {
@@ -305,6 +306,8 @@ typedef struct {
 	bool sleep_blank;
 
 	xwin_t* win_head;
+	bool shortcut_ctrl, shortcut_alt;
+	uint32_t shortcut_down;
 	xwin_t* win_tail;
 	xwin_t* win_focus;
 	xwin_t* win_launcher;

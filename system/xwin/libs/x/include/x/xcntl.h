@@ -24,8 +24,14 @@ enum {
 	  the same window releases it. This is the popup-menu grab Qt needs (see
 	  QPlatformWindow::setMouseGrabEnabled); it outlives a single button press,
 	  unlike the implicit mouse_grab the server arms on a client-area press.*/
-	XWIN_CNTL_GRAB_MOUSE
+	XWIN_CNTL_GRAB_MOUSE,
+	/* Signed ASCII letter. Positive registers Ctrl+Alt+letter, negative
+	   unregisters it. The owner is the window, not the process. */
+	XWIN_CNTL_SHORTCUT
 };
+
+/* Reserved IM value range above Unicode. key_code retains the physical key. */
+#define X_SHORTCUT_BASE 0x110000
 
 enum {
 	X_DCNTL_GET_INFO = 0,

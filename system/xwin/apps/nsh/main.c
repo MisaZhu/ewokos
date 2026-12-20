@@ -13,7 +13,12 @@
 #include <x/xwin.h>
 #include "nsh.h"
 
-/* Single window, single event thread. libx owns the workspace mapping,
+int desktop_id(xwin_t *);
+void desktop_start(xwin_t *);
+void desktop_pump(bool);
+void desktop_refresh(void);
+
+/* Multiple windows, single event thread. libx owns the workspace mapping,
  * which can be replaced on every resize. Borrow it only during repaint. */
 static graph_t *canvas;
 graph_t *nsh_shader_target(void) { return canvas; }
@@ -80,6 +85,7 @@ int nsh_width(int size, const char *text) {
 }
 
 static void repaint(xwin_t *win, graph_t *g) {
+    nsh_desktop_event(desktop_id(win),0);
     canvas = g;
     nsh_render(g->w, g->h);
     graph_unset_clip(canvas);
@@ -100,6 +106,17 @@ static void repaint(xwin_t *win, graph_t *g) {
 }
 
 static void input(xwin_t *win, xevent_t *ev) {
+    nsh_desktop_event(desktop_id(win),0);
+    if(ev->type==XEVT_IM && ev->value.im.value>=X_SHORTCUT_BASE){
+        nsh_desktop_event(0,ev->value.im.value-X_SHORTCUT_BASE);
+        desktop_refresh();
+        return;
+    }
+    if(ev->type==XEVT_MOUSE && ev->state==MOUSE_STATE_CLICK && ev->value.mouse.button==MOUSE_BUTTON_RIGHT){
+        nsh_desktop_event(desktop_id(win),3);
+        desktop_refresh();
+        return;
+    }
     int changed = 0;
     followups = 0;
     /* xserverd synthesizes CLICK after UP and filters drags and canceled
@@ -124,15 +141,16 @@ static void input(xwin_t *win, xevent_t *ev) {
 
     }
     if (nsh_failed()) x_terminate(win->x);
-    else if (changed)
-        xwin_repaint(win);
+    else if (changed){desktop_refresh();xwin_repaint(win);}
 }
 
 static void gallery_loop(void *data) {
     xwin_t *win = data;
+    nsh_desktop_event(0,0);
     int changed = nsh_tick();
     if (nsh_failed()) x_terminate(win->x);
-    else if (changed) xwin_repaint(win);
+    else if (changed) desktop_refresh();
+    desktop_pump(false);
     usleep(16000);
 }
 
@@ -215,6 +233,7 @@ static int run_window(int argc, char **argv) {
         fprintf(stderr, "nsh: cannot open xserverd window\n");
         goto done;
     }
+    desktop_start(win);
     win->on_event = input;
     win->on_repaint = repaint;
     if (smoke)
@@ -225,6 +244,7 @@ static int run_window(int argc, char **argv) {
         fprintf(stderr, "nsh: xserverd unavailable\n");
     else if (!nsh_failed() && (!smoke || passed))
         status = 0;
+    desktop_pump(true);
     if (win->xinfo)
         xwin_close(win);
     xwin_destroy(win);
