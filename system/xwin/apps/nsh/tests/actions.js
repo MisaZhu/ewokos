@@ -82,7 +82,7 @@
   const [name] = sweepPage;
   const [target,expected,keys=""]=scenarios[name];
   const pattern=new RegExp(expected);
-  let ready=false, started=false, hit=false, finished=false;
+  let ready=new Set(), started=false, hit=false, finished=false;
   const oldFrame=inspectGalleryFrame, oldLog=nativeLog;
   const press=globalThis.press, key=globalThis.keyEvent;
   const text=globalThis.nativeText;
@@ -90,6 +90,14 @@
   globalThis.nativeText=(x,y,size,color,label)=>{
     if(x>232 && y>44 && y<850)painted.push(String(label));
     return text(x,y,size,color,label);
+  };
+  // Widget++ consumes text runs without calling the legacy nativeText ABI.
+  const widget=globalThis.nativeXwinNode;
+  if(widget)globalThis.nativeXwinNode=(...args)=>{
+    const result=widget(...args);
+    for(const [x,y,,,label] of args[13]?.lines||[])
+      if(x>232 && y>44 && y<850)painted.push(String(label));
+    return result;
   };
   const observed=new WeakSet();
   if(name==="Notifications")globalThis.inspectSecondaryFrame=(win,nodes)=>{
@@ -110,11 +118,15 @@
   const drag=globalThis.dragAt;
   globalThis.dragAt=(...args)=>{if(name==="Drag and drop"&&args[2]===2)hit=true;return drag(...args)};
   const hover=globalThis.hoverAt;
-  globalThis.hoverAt=(...args)=>{if(name==="HoverCard"||name==="Tooltip")hit=true;return hover(...args)};
+  globalThis.hoverAt=(...args)=>{if(started&&(name==="HoverCard"||name==="Tooltip"))hit=true;return hover(...args)};
   const scroll=globalThis.scrollAt;
   globalThis.scrollAt=(...args)=>{hit=true;return scroll(...args)};
   globalThis.press=(...args)=>{hit=true;return press(...args)};
-  globalThis.keyEvent=(...args)=>{hit=true;return key(...args)};
+  globalThis.keyEvent=(...args)=>{
+    hit=true;
+    if(args[1] && globalThis.sweepXwin)oldLog("NSH_KEY "+args[0]);
+    return key(...args);
+  };
   // The sweep observer holds the original logger, so check selected row here too.
   globalThis.inspectGalleryFrame=nodes=>{
     oldFrame(nodes);
@@ -176,6 +188,7 @@
           action.drop={target:"Research",x:Math.round(x+w/2),y:Math.round(y+h/2)};
         }else delete action.x;
       }
+      action.before=labels.filter(t=>t && pattern.test(t)).slice(0,3).map(t=>String(t).slice(0,80));
       const json=JSON.stringify(action);
       if(json!==started)oldLog("NSH_ACTION "+json);
       started=json;
@@ -188,6 +201,7 @@
       }
       const result=[...visible.map(n=>n.label),...labels].find(t=>t && !ready.has(t) && pattern.test(t));
       if(result){
+        if(globalThis.sweepStats)oldLog("NSH_REDRAW "+JSON.stringify(sweepStats(nodes)));
         oldLog("NSH_RESULT "+JSON.stringify(String(result).slice(0,140)));
         finished=true;
       }

@@ -63,13 +63,57 @@ def run(args):
     return int(bool(failed))
 
 
+def verify_widgets(record, text):
+    """Require widget dispatch for this scenario, not just a sidebar repaint."""
+    def messages(prefix):
+        return [json.loads(line.split(prefix, 1)[1]) for line in text.splitlines() if prefix in line]
+
+    name = record["name"]
+    hits = record["hits"] = messages("NSH_HIT ")
+    redraws = messages("NSH_REDRAW ")
+    if redraws:
+        record["redraw"] = redraws[-1]
+    if name != "Sound" and not redraws:
+        return "no native result frame"
+    if any(hit["events"] != 1 or not hit.get("control") for hit in hits):
+        return "unconfirmed Widget++ event"
+    kinds = [hit["kind"] for hit in hits]
+    if name == "Drag and drop":
+        phases = [h["value"] for h in hits if h["kind"] == "drag"]
+        if not phases or phases[0] != 0 or phases[-1] != 2:
+            return "missing Widget++ drag source or drop"
+    elif name in ("HoverCard", "Tooltip"):
+        if "hover" not in kinds:
+            return "missing Widget++ hover"
+    elif name == "Collapsing header":
+        if "scroll" not in kinds:
+            return "missing keyboard-triggered Widget++ scroll"
+    elif "press" not in kinds:
+        return "missing Widget++ press"
+    action = record["action"]
+    if action.get("keys") or action.get("hold"):
+        codes = record["key_down"] = messages("NSH_KEY ")
+        if action.get("hold"):
+            if {"right": 4, "down": 24}[action["hold"]] not in codes:
+                return "missing held key"
+        elif "".join(map(chr, codes)).replace("\r", "\n") != action["keys"]:
+            return "unexpected keys " + repr(codes)
+    if name in ("Input", "Command", "Editor"):
+        typed = "".join(chr(h["value"]) for h in hits if h["kind"] == "key")
+        if typed != record["action"]["keys"]:
+            return "unexpected native text input " + repr(typed)
+    return ""
+
+
 def interact(proc, log, record):
+    offset = 0
     def marker(prefix):
-        text = log.read_text(errors="replace")
+        text = log.read_text(errors="replace")[offset:]
         if prefix not in text:
             return None
-        line = text.rsplit(prefix, 1)[1].splitlines()[0]
-        return json.loads(line)
+        tail = text.rsplit(prefix, 1)[1]
+        if "\n" in tail:
+            return json.loads(tail.splitlines()[0])
 
     action = marker("NSH_ACTION ")
     record["action"] = action
@@ -83,6 +127,8 @@ def interact(proc, log, record):
                 record["error"] = "no browser frame"
                 return
             time.sleep(.15)
+    # Ignore earlier outputs (including media or timer events).
+    offset = len(log.read_text(errors="replace"))
     def move(x,y):
         qmp(proc, "input-send-event", events=[
             {"type":"abs","data":{"axis":axis,"value":round(pos*32767/size)}}
@@ -138,7 +184,7 @@ def interact(proc, log, record):
     end = time.monotonic()+3.5
     while time.monotonic() < end:
         if record["name"] == "Sound":
-            match = re.search(action["expected"], log.read_text(errors="replace"))
+            match = re.search(action["expected"], log.read_text(errors="replace")[offset:])
             if match:
                 frames, written, peak = map(int, match.groups())
                 if written != frames*4 or not peak:
@@ -150,6 +196,8 @@ def interact(proc, log, record):
         if result:
             record["observed"] = result
             time.sleep(.4)
+            if "xwin" in record:
+                record["error"] = verify_widgets(record, log.read_text(errors="replace")[offset:])
             return
         time.sleep(.15)
     record["error"] = "missing expected response"
@@ -167,6 +215,8 @@ def boot(args, number, name, module):
                 raise RuntimeError("Stale guest source " + str(path))
         with (res / "runtime.js").open("a") as out:
             out.write("\n;globalThis.sweepPage=" + json.dumps([name, module]) + ";\n")
+            if args.xwin:
+                out.write("globalThis.sweepXwin=true;\n")
             out.write((NSH / "tests/sweep.js").read_text())
             if args.interact:
                 out.write((NSH / "tests/actions.js").read_text())
@@ -195,7 +245,13 @@ def boot(args, number, name, module):
                     raise RuntimeError(record)
                 time.sleep(args.settle)
                 if args.interact and not record["error"]:
+                    before = base + ".before.png"
+                    initial = capture(proc, work, before)
+                    (args.output / before).write_bytes((work / before).read_bytes())
+                    record.update(before=before, before_sha256=hashlib.sha256(initial).hexdigest())
                     interact(proc,log,record)
+                if args.xwin and not record.get("xwin"):
+                    record["error"] = record["error"] or "missing native Widget++ frame"
                 filename = base + ".png"
                 pixels = capture(proc, work, filename)
                 (args.output / filename).write_bytes((work / filename).read_bytes())
@@ -206,6 +262,8 @@ def boot(args, number, name, module):
                     record["error"] = record["error"] or "blank pixels"
                 record.update(image=filename, sha256=hashlib.sha256(pixels).hexdigest(), module=module,
                               seconds=round(time.monotonic()-start, 2))
+                if "before" in record:
+                    record["pixels_changed"] = record["before_sha256"] != record["sha256"]
                 return record
             finally:
                 proc.terminate()
@@ -224,6 +282,8 @@ if __name__ == "__main__":
     parser.add_argument("--start", type=int, default=1)
     parser.add_argument("--count", type=int, default=75)
     parser.add_argument("--interact", action="store_true")
+    parser.add_argument("--xwin", action="store_true",
+                        help="Require native Widget++ paint and, with --interact, input dispatch")
     parser.add_argument("--hvf", action="store_true")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--settle", type=float, default=1.0,
