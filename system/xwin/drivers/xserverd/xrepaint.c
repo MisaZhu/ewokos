@@ -402,6 +402,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
     }
 
     grect_t motion_damage;
+    x_slide_erase(x, display_index);
     if(x_motion_erase(x, display_index, &motion_damage)) {
         x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &motion_damage);
         do_flush = true;
@@ -503,7 +504,8 @@ void x_repaint(x_t* x, uint32_t display_index) {
         win = win->next;
     }
 
-    if(x_motion_draw(x, display_index, &motion_damage)) {
+    if(x_motion_draw(x, display_index, &motion_damage) ||
+            x_slide_draw(x, display_index, &motion_damage)) {
         x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &motion_damage);
         do_flush = true;
     }

@@ -8,3 +8,8 @@ bool x_motion_owns(xwin_t* win);
 void x_motion_tick(x_t* x, uint32_t display);
 bool x_motion_erase(x_t* x, uint32_t display, grect_t* damage);
 bool x_motion_draw(x_t* x, uint32_t display, grect_t* damage);
+
+void x_slide_cancel(x_t* x);
+void x_slide_begin(x_t* x, bool forward);
+void x_slide_erase(x_t* x, uint32_t display);
+bool x_slide_draw(x_t* x, uint32_t display, grect_t* damage);

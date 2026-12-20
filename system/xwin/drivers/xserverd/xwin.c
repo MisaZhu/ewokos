@@ -169,38 +169,64 @@ static bool pinned(xwin_t* win) {
                      (XWIN_STYLE_LAZY | XWIN_STYLE_NO_FOCUS));
 }
 
-void x_switch_space(x_t* x, int space, bool move) {
-    if(space < 0 || space >= X_SPACE_COUNT || space == x->active_space ||
+/* A single transaction updates group membership, the input target and
+   compositor visibility, even for moves between two inactive spaces. */
+static void place(x_t* x, xwin_t* group, int space, bool activate) {
+    if(space < 0 || space >= X_SPACE_COUNT ||
             strcmp(x->config.theme.name, "misawm") || x->current.win_drag ||
             x->current.mt_grab)
         return;
+    bool switching = activate && space != x->active_space;
     xwin_t* focus = x->win_focus;
-    if(move && (!focus || pinned(focus))) return;
-    x_unfocus(x);
+    bool lose_focus = switching || (group && focus && group->from_main_pid == focus->from_main_pid &&
+            space != x->active_space);
+    if(lose_focus) x_unfocus(x);
     x_motion_cancel(x);
-    x->active_space = space;
+    if(switching) {
+        x_slide_begin(x, space > x->active_space);
+        x->active_space = space;
+    }
     x->current.popup_grab = x->current.mouse_grab = NULL;
     x->im_state.down_win_fd = -1;
     for(xwin_t* w=x->win_head; w; w=w->next) {
-        if(move && w->from_main_pid == focus->from_main_pid)
+        if(group && w->from_main_pid == group->from_main_pid &&
+                w->from_main_pid_uuid == group->from_main_pid_uuid)
             w->space = space;
-        w->off_space = !pinned(w) && w->space != space;
+        w->off_space = !pinned(w) && w->space != x->active_space;
         w->shadow_valid = w->backdrop_valid = false;
         if(w->off_space && w->accept_ms)
             x_update_commit(x, w);
         if(!w->off_space && w->xinfo && w->xinfo->visible)
             w->frame_full = w->frame_dirty = true;
     }
-    /* A shared stacking list preserves each desktop's own order. */
-    if(move)
-        xwin_top(x, focus);
-    else {
+    if(activate && group) {
+        if(group->xinfo->visible) xwin_top(x, group);
+        else {
+            xevent_t e = {0};
+            e.type = XEVT_WIN;
+            e.value.window.event = XEVT_WIN_VISIBLE;
+            e.value.window.v0 = 1;
+            x_push_event(x, group, &e);
+        }
+    }
+    if(!x->win_focus) {
         xwin_t* next = get_top_focus_win(x, false);
         if(next) try_focus(x, next);
     }
     x->win_last = get_top_focus_win(x, true);
     x_dirty(x, -1);
-    x_notify_bar(x, X_BAR_SPACE);
+    if(switching) x_notify_bar(x, X_BAR_SPACE);
+}
+
+void x_place_window(x_t* x, xwin_t* win, int space, bool activate) {
+    if(win && win->xinfo && !pinned(win))
+        place(x, win, space, activate);
+}
+
+void x_switch_space(x_t* x, int space, bool move) {
+    if(space == x->active_space) return;
+    if(move) x_place_window(x, x->win_focus, space, true);
+    else place(x, NULL, space, true);
 }
 
 void push_win(x_t* x, xwin_t* win) {

@@ -176,3 +176,96 @@ bool x_motion_draw(x_t* x, uint32_t display, grect_t* damage) {
     x_repaint_req(x, display);
     return true;
 }
+
+/* Only the work area slides. Keep the menu, Dock and pointer stationary.
+ * Restore the unshifted incoming scene before each compositor pass so
+ * neither a backdrop capture nor a partial client update samples a slide. */
+static struct {
+    graph_t *outgoing, *incoming;
+    grect_t area;
+    uint64_t start;
+    unsigned frames;
+    uint32_t display;
+    bool forward;
+} slide;
+
+void x_slide_cancel(x_t* x) {
+    if(slide.outgoing) graph_free(slide.outgoing);
+    if(slide.incoming) graph_free(slide.incoming);
+    if(slide.frames) x_dirty(x, slide.display);
+    memset(&slide, 0, sizeof slide);
+}
+
+void x_slide_begin(x_t* x, bool forward) {
+    x_slide_cancel(x);
+    uint32_t display = x->current_display;
+    graph_t* g = x_display_graph(x, display);
+    if(!g) return;
+    grect_t r = x_work_area(x, display);
+    if(r.w < 2 || r.h < 2 || r.y < 0 || (int64_t)r.y+r.h > g->h ||
+            (int64_t)r.w*r.h > 4096*2160) return;
+    slide.outgoing = graph_new(NULL, r.w, r.h);
+    slide.incoming = graph_new(NULL, r.w, r.h);
+    if(!slide.outgoing || !slide.outgoing->buffer ||
+            !slide.incoming || !slide.incoming->buffer) {
+        x_slide_cancel(x);
+        return;
+    }
+    slide.area = r;
+    slide.forward = forward;
+    slide.display = display;
+    graph_blt(g, 0, r.y, r.w, r.h, slide.outgoing, 0, 0, r.w, r.h);
+    graph_t* saved = x->cursor.saved;
+    if(saved)
+        graph_blt(saved, 0, 0, saved->w, saved->h, slide.outgoing,
+                x->cursor.old_pos.x-x->cursor.offset.x,
+                x->cursor.old_pos.y-x->cursor.offset.y-r.y, saved->w, saved->h);
+}
+
+void x_slide_erase(x_t* x, uint32_t display) {
+    if(!slide.incoming || display != slide.display) return;
+    graph_t* g = x_display_graph(x, display);
+    grect_t r = slide.area;
+    if(!g || display != x->current_display || g->w != r.w || r.y+r.h > g->h ||
+            x->current.win_drag || motion.owner) {
+        x_slide_cancel(x);
+        return;
+    }
+    if(slide.frames)
+        graph_blt(slide.incoming, 0, 0, r.w, r.h, g, 0, r.y, r.w, r.h);
+}
+
+bool x_slide_draw(x_t* x, uint32_t display, grect_t* damage) {
+    if(!slide.outgoing || display != slide.display) return false;
+    graph_t* g = x_display_graph(x, display);
+    if(!g) {
+        x_slide_cancel(x);
+        return false;
+    }
+    grect_t r = slide.area;
+    *damage = r;
+    uint64_t now = kernel_tic_ms(NULL);
+    if(!slide.frames) slide.start = now;
+    uint64_t age = now-slide.start;
+    if((age >= 300 && slide.frames >= 6) || age > 700) {
+        /* The incoming desktop has already been restored. */
+        slide.frames = 0;
+        x_slide_cancel(x);
+        return true;
+    }
+    float t = age/300.f;
+    float limit = slide.frames < 6 ? (slide.frames+1)/7.f : 1;
+    if(t > limit) t = limit;
+    int enter = (int)(r.w*t*t*(3-2*t));
+    int leave = r.w-enter;
+    graph_blt(g, 0, r.y, r.w, r.h, slide.incoming, 0, 0, r.w, r.h);
+    if(leave > 0)
+        graph_blt(slide.outgoing, slide.forward ? enter : 0, 0, leave, r.h,
+                g, slide.forward ? 0 : enter, r.y, leave, r.h);
+    if(enter > 0)
+        graph_blt(slide.incoming, slide.forward ? 0 : leave, 0, enter, r.h,
+                g, slide.forward ? leave : 0, r.y, enter, r.h);
+    slide.frames++;
+    x_repaint_req(x, display);
+    return true;
+}
