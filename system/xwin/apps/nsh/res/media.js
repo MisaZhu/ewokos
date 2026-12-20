@@ -9,26 +9,28 @@ globalThis.makeMedia=({signal,h,View,Text})=>{
 
   function Video(p){
     const state=signal({})(), frame=signal(0), controlsChanged=signal(0);
-    const duration=5;
+    const path=p.src===url?"/apps/nsh/res/flower.mp4":p.src;
+    const meta=globalThis.videoInfo?videoInfo(path):{duration:5,width:960,height:540};
+    const duration=meta?.duration||0;
     const fail=()=>{
       if(state.failed)return;
       state.failed=true;
-      state.props.onError?.({message:"Unavailable or invalid MJPEG source"});
+      state.props.onError?.({message:"Unavailable or invalid video source"});
     };
     const seek=t=>{
       if(!Number.isFinite(t))return;
       state.time=Math.min(duration,Math.max(0,t));
       state.last=Date.now();
-      frame.set(Math.min(49,Math.floor(state.time*10)));
+      frame.set(Math.floor(state.time*1000));
       state.props.onProgress?.({duration,currentTime:state.time});
     };
     state.props=p;
     if(state.src!==p.src || state.time==null){
       Object.assign(state,{src:p.src,time:0,failed:false,last:Date.now()});
       frame.set(0);
-      if(p.src!==url)fail();
+      if(!meta)fail();
       else {
-        p.onLoad?.({duration,width:320,height:180});
+        p.onLoad?.(meta);
         p.onBuffer?.({isBuffering:false});
       }
     }
@@ -57,9 +59,9 @@ globalThis.makeMedia=({signal,h,View,Text})=>{
         if(!state.props.repeat)pause();
       }
       seek(state.props.repeat?t%duration:t);
-    },100);
+    },33);
     if(state.failed)return h(Text,{},"Video source unavailable");
-    return h(View,{},h("Video",{frame:frame(),style:p.style,onError:fail}),
+    return h(View,{},h("Video",{frame:frame(),volume:p.muted||state.stopped?0:Math.round(100*Math.max(0,Math.min(1,p.volume??1))),style:p.style,onError:fail}),
       p.controls && h(View,{style:{flexDirection:"row",gap:10}},
         button(state.stopped?"Play":"Pause",state.stopped?play:pause),
         button("Restart",()=>seek(0)),button("+1s",()=>seek(state.time+1))));

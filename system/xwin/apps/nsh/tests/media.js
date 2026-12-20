@@ -25,7 +25,7 @@ function frame(delta,index){
   now+=delta;
   runTimers();
   render(320,180);
-  assert.equal(painted,index);
+  assert.equal(painted,index*100);
 }
 frame(0,0);
 frame(500,0);
