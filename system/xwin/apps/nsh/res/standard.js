@@ -11,7 +11,10 @@ globalThis.installStandard = modules => {
     if(!(command==="cat"&&!args.length || command==="echo"&&args.length &&
       args.every(s=>typeof s==="string"&&/^[a-zA-Z0-9_ .,]+$/.test(s))))
       throw error("ERR_ACCESS_DENIED","Only echo and cat are enabled in Gallery");
-    const pid=host("spawn",["/bin/"+command,...args].join(" "));
+    // EwokOS echo writes argv[1] alone. Its command-line parser preserves
+    // double-quoted spaces. The allowlist above excludes quote characters.
+    const line=command==="echo"?'/bin/echo "' + args.join(" ") + '"':"/bin/cat";
+    const pid=host("spawn",line);
     const listeners={stdout:[],stderr:[],exit:[]};
     let input="",ended=false;
     const timer=opts.timeoutMs?setTimeout(()=>finish(true),opts.timeoutMs):null;

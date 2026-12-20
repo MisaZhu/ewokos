@@ -19,6 +19,17 @@ assert.equal(done,false);
 queueMicrotask(()=>assert.equal(done,true));
 assert.throws(()=>guest.spawn("sh",["-c","uname"]),{code:"ERR_ACCESS_DENIED"});
 assert.throws(()=>guest.spawn("echo",["bad\ncommand"]),{code:"ERR_ACCESS_DENIED"});
+globalThis.nativeStandard=(op,value)=>{
+  if(op==="spawn"){
+    assert.equal(value,'/bin/echo "Native Shell"');
+    return 23;
+  }
+  assert.equal(op,"finish");
+  assert.equal(value,23);
+  return {code:0,stdout:"Native Shell",stderr:""};
+};
+guest.spawn("echo",["Native Shell"],{stdin:"pipe"}).end();
+
 // Exercise the actual handshake parser and frame encoder with an in-memory
 // transport. This is not a guest network test.
 (async()=>{
