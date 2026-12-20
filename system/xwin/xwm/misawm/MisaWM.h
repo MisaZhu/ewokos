@@ -80,6 +80,8 @@ class MisaWM : public XWM {
 protected:
 	void releaseWindow(ewokos_addr_t win);
 	void updateTheme(bool loadFromX);
+	void drawDesktop(graph_t* g);
+	void getMin(xinfo_t* info, grect_t* rect);
 	void getMax(xinfo_t* info, grect_t* rect);
 	void getClose(xinfo_t* info, grect_t* rect);
 

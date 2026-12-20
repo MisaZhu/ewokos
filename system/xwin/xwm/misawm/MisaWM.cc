@@ -516,38 +516,67 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 	}
 }
 
-void MisaWM::drawTitle(graph_t* desktop_g, graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	uint32_t fg, bg;
-	getColor(&fg, &bg, top);
-	(void)bg;
+// FIT on this desktop means a centered, aspect-preserving cover. Scale
+// once per theme load, leaving XWM to clip the excess at the display edges.
+void MisaWM::drawDesktop(graph_t* g) {
+	graph_t* src = desktopPattern;
+	if(src && src->w > 0 && src->h > 0 && !patternFit &&
+			xwm.theme.desktopPatternMode == DESKTOP_PATTERN_FIT) {
+		int w = g->w, h = g->h;
+		if((int64_t)w * src->h > (int64_t)h * src->w)
+			h = ((int64_t)w * src->h + src->w - 1) / src->w;
+		else
+			w = ((int64_t)h * src->w + src->h - 1) / src->h;
+		if(w != src->w || h != src->h) {
+			graph_t* scaled = graph_new_shm(w, h);
+			if(scaled) {
+				graph_scale_fit_tof(src, scaled);
+				desktopPattern = scaled;
+				graph_free(src);
+			}
+		}
+		patternFit = true;
+	}
+	XWM::drawDesktop(g);
+}
 
-	/*the title bar is part of the glass sheet: frost it first, then centre
-	  the title text on top. This runs before the buttons and before
-	  drawFrame, so nothing painted here gets overwritten by the ring.*/
+void MisaWM::drawTitle(graph_t* desktop_g, graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	ensureFrost(desktop_g, info);
 	frostRegion(desktop_g, g, info, r->x, r->y, r->w, r->h, glassTint(), xwm.theme.frameBlur);
-
+	graph_fill_rect(g, r->x, r->y, r->w, r->h, top ? 0xbaf6f8ff : 0xa6dfe4f3);
+	graph_line(g, r->x, r->y, r->x+r->w-1, r->y, 0x88ffffff);
+	graph_line(g, r->x, r->y+r->h-1, r->x+r->w-1, r->y+r->h-1, 0x22112440);
 	gsize_t sz;
 	font_text_size(info->title, font, xwm.theme.fontSize, (uint32_t*)&sz.w, (uint32_t*)&sz.h);
+	int left = (info->style & XWIN_STYLE_NO_RESIZE) ? r->h : 5*r->h/2;
 	int pw = (r->w-sz.w)/2;
-	int ph = (r->h-sz.h)/2;
-	graph_draw_text_font(g, r->x+pw, r->y+ph, info->title, font, xwm.theme.fontSize, fg);
+	if(pw < left) pw = left;
+	grect_t prev = g->clip;
+	grect_t title = {r->x+left, r->y, r->w-left-r->h/4, r->h};
+	if(title.w > 0 && grect_insect(&prev, &title)) {
+		g->clip = title;
+		graph_draw_text_font(g, r->x+pw, r->y+(r->h-sz.h)/2, info->title, font,
+			xwm.theme.fontSize, top ? 0xff16233a : 0xff526077);
+		g->clip = prev;
+	}
 }
 
 void MisaWM::getClose(xinfo_t* info, grect_t* rect) {
-	int frameW = (info->style & XWIN_STYLE_NO_FRAME) ? 0 : (int)xwm.theme.frameW;
-	rect->x = frameW;
-	rect->y = frameW;
-	rect->w = xwm.theme.titleH;
-	rect->h = xwm.theme.titleH;
+	XWM::getTitle(info, rect);
+	rect->x += rect->h/5;
+	rect->w = rect->h*7/10;
+}
+
+void MisaWM::getMin(xinfo_t* info, grect_t* rect) {
+	getClose(info, rect);
+	rect->x += rect->w;
+	if(!info->is_main || (info->style & XWIN_STYLE_NO_RESIZE))
+		rect->w = 0;
 }
 
 void MisaWM::getMax(xinfo_t* info, grect_t* rect) {
-	int frameW = (info->style & XWIN_STYLE_NO_FRAME) ? 0 : (int)xwm.theme.frameW;
-	rect->x = frameW + xwm.theme.titleH;
-	rect->y = frameW;
-	rect->w = xwm.theme.titleH;
-	rect->h = xwm.theme.titleH;
+	getClose(info, rect);
+	rect->x += rect->w * (info->is_main ? 2 : 1);
 }
 
 void MisaWM::drawResize(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
@@ -574,18 +603,22 @@ void MisaWM::drawResize(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 			r->x + 1, r->y + r->h, bright);
 }
 
-void MisaWM::drawMin(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	(void)g; (void)info; (void)r; (void)top;
+static void drawControl(graph_t* g, grect_t* r, bool top, uint32_t color) {
+	int x = r->x+r->w/2, y = r->y+r->h/2, radius = r->h*22/100;
+	graph_fill_circle(g, x, y, radius+1, 0x240b1224);
+	graph_fill_circle(g, x, y, radius, top ? color : 0xffafb5c3);
 }
 
-void MisaWM::drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	(void)info; (void)top;
-	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xff66aa22, false);
+void MisaWM::drawMin(graph_t* g, xinfo_t*, grect_t* r, bool top) {
+	drawControl(g, r, top, 0xffffbd39);
 }
 
-void MisaWM::drawClose(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	(void)info; (void)top;
-	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xffdd6666, false);
+void MisaWM::drawMax(graph_t* g, xinfo_t*, grect_t* r, bool top) {
+	drawControl(g, r, top, 0xff27c65b);
+}
+
+void MisaWM::drawClose(graph_t* g, xinfo_t*, grect_t* r, bool top) {
+	drawControl(g, r, top, 0xffff5c59);
 }
 
 void MisaWM::releaseWindow(ewokos_addr_t win) {

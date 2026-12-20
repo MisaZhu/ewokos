@@ -139,7 +139,7 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
             x->current.old_pos.y = x->cursor.cpos.y;
             x->current.drag_state = X_win_DRAG_RESIZE_LEFT;
         }
-        else if(pos == FRAME_R_MAX || pos == FRAME_R_CLOSE) {
+        else if(pos == FRAME_R_MAX || pos == FRAME_R_CLOSE || pos == FRAME_R_MIN) {
             return;
         }
         else if(win_decoration_less(win)) {
@@ -253,6 +253,12 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
             if(pos == FRAME_R_CLOSE) { //window close
                 ev->type = XEVT_WIN;
                 ev->value.window.event = XEVT_WIN_CLOSE;
+            }
+            else if(pos == FRAME_R_MIN && win->xinfo->is_main &&
+                    !(win->xinfo->style & XWIN_STYLE_NO_RESIZE)) {
+                ev->type = XEVT_WIN;
+                ev->value.window.event = XEVT_WIN_VISIBLE;
+                ev->value.window.v0 = 0;
             }
             else if(pos == FRAME_R_MAX) {
                 ev->type = XEVT_WIN;

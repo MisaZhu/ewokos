@@ -135,7 +135,16 @@ static int x_set_top(x_t* x, const char* name, proto_t* out) {
     xwin_t* win = x_get_win_by_name(x, name);
     PF->clear(out)->addi(out, -1);
     if(win != NULL) {
-        xwin_top(x, win);
+        // Dock activation restores a hidden main window via the same
+        // visibility event used for minimize. The client then takes focus.
+        if(!win->xinfo->visible) {
+            xevent_t e = {0};
+            e.type = XEVT_WIN;
+            e.value.window.event = XEVT_WIN_VISIBLE;
+            e.value.window.v0 = 1;
+            x_push_event(x, win, &e);
+        }
+        else xwin_top(x, win);
         PF->clear(out)->addi(out, 0);
     }
     return 0;
