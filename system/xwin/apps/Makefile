@@ -4,7 +4,7 @@ ifeq ($(NSH),yes)
 ifneq ($(ARCH),aarch64)
 $(error NSH=yes requires ARCH=aarch64)
 endif
-DIRS += nsh
+DIRS += nsh gomoku
 endif
 
 all: $(DIRS)
