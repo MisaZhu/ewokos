@@ -16,6 +16,7 @@
 #include <dirent.h>
 
 #include <getopt.h>
+#include <ctype.h>
 
 #include <string>
 using namespace std;
@@ -33,7 +34,69 @@ typedef struct {
 #define LOAD_BUDGET_MS 50 /*time budget per timer tick for progressive loading*/
 static bool _launcher = false;
 
+class SearchBar: public Widget {
+public:
+	string query;
+	Widget* grid;
+	bool onMouse(xevent_t* ev) override {
+		if(ev->state==MOUSE_STATE_DOWN) getRoot()->focus(grid);
+		return true;
+	}
+	void onRepaint(graph_t* g, XTheme* theme,const grect_t& r) override {
+		int h=r.h*5/9, y=r.y+(r.h-h)/2, x=r.x+r.w/5, w=r.w*3/5;
+		graph_fill_rect(g,r.x,r.y,r.w,r.h,theme->basic.bgColor);
+		graph_fill_round(g,x,y,w,h,h/2,0xffe0e6f2);
+		graph_fill_round(g,x+2,y+2,w-4,h-4,h/2-2,0xfffbfdff);
+		int size=theme->basic.fontSize;
+		int cx=x+h/2, cy=y+h/2-1;
+		graph_circle(g,cx,cy,size/3,2,0xff75849e);
+		graph_wline(g,cx+size/4,cy+size/4,cx+size/2,cy+size/2,2,0xff75849e);
+		const char* label=query.empty()?"Search applications":query.c_str();
+		uint32_t tw,th;
+		font_text_size(label,theme->getFont(),size,&tw,&th);
+		while(*label && (int)tw>w-2*h)
+			font_text_size(++label,theme->getFont(),size,&tw,&th);
+		graph_draw_text_font(g,x+h,y+(h-(int)th)/2,label,theme->getFont(),size,
+			query.empty()?0xff65748e:0xff1f3455);
+	}
+};
+
 class AppGrid: public Grid {
+	SearchBar* search;
+	int matches[ITEM_MAX];
+	static const char* displayName(const char* name) {
+		static const char* const names[][2]={
+			{"xfinder","Files"},{"xterm","Terminal"},{"calendar","Calendar"},
+			{"calculator","Calculator"},{"clock","Clock"},{"SndPlayer","Music"},
+			{"xapps","Applications"},{"xcores","Activity"},{"xwm_theme","Appearance"},
+			{"nsh","Native Shell"},{"xprocs","Processes"},{"xread","Reader"},
+			{"ximg","Images"},{"xwifi","Wi-Fi"},{"xbt","Bluetooth"},
+			{"xlog","Logs"},{"xfonts","Fonts"},{"xtheme","Themes"},
+			{"xeyes","Eyes"},{"multitouch","Touch"}
+		};
+		for(auto& pair:names) if(!strcmp(pair[0],name)) return pair[1];
+		return name;
+	}
+	static bool contains(const char* text,const char* query) {
+		if(!*query)return true;
+		for(;*text;text++) {
+			int i=0;
+			while(query[i] && text[i] && tolower((unsigned char)query[i])==tolower((unsigned char)text[i])) i++;
+			if(!query[i])return true;
+		}
+		return false;
+	}
+	void refilter() {
+		int n=0;
+		for(int i=0;i<loadCount;i++) {
+			const char* label=items[i].app.c_str();
+			if(!search || contains(label,search->query.c_str()) ||
+				contains(displayName(label),search->query.c_str())) matches[n++]=i;
+		}
+		setItemNum(n);
+		update();
+	}
+
 	item_t items[ITEM_MAX];	
 	static const uint32_t titleMargin = 8;
 	uint32_t iconSize;
@@ -109,11 +172,15 @@ class AppGrid: public Grid {
 
 	void drawTitle(graph_t* g, int at, XTheme* theme, int x, int y, int w, int h) {
 		const char* title = items[at].app.c_str();
+		if(search && !items[at].isDir)title=displayName(title);
 		uint32_t tw, th;
-		font_text_size(title, theme->getFont(), theme->basic.fontSize, &tw, &th);
+		uint32_t size=theme->basic.fontSize;
+		font_text_size(title, theme->getFont(),size, &tw, &th);
+		while(search && (int)tw>w-4 && size>10)
+			font_text_size(title, theme->getFont(),--size, &tw, &th);
 		x += (w - (int32_t)tw)/2;
 		y += h - (int32_t)(th + titleMargin); /*title pinned to bottom, margin below it*/
-		graph_draw_text_font(g, x, y, title, theme->getFont(), theme->basic.fontSize, theme->basic.fgColor);
+		graph_draw_text_font(g, x, y, title, theme->getFont(),size, theme->basic.fgColor);
 	}
 
 protected:
@@ -125,17 +192,24 @@ protected:
 
 	void drawBG(graph_t* g, XTheme* theme, const grect_t& r) {
 		graph_fill_rect(g, r.x, r.y, r.w, r.h, theme->basic.bgColor);
+		if(search && !itemNum && !dirp) {
+			uint32_t tw,th;
+			const char* message="No matching applications";
+			font_text_size(message,theme->getFont(),theme->basic.fontSize,&tw,&th);
+			graph_draw_text_font(g,r.x+(r.w-(int)tw)/2,r.y+r.h/3,message,
+				theme->getFont(),theme->basic.fontSize,0xff65748e);
+		}
 	}
 
 	void drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r) {
-		if(index >= itemNum)
+		if(index<0 || (uint32_t)index >= itemNum)
 			return;
 
 		if(index == itemSelected)
-			graph_fill_round(g, r.x, r.y, r.w, r.h, 6, theme->basic.selectBGColor);
+			graph_fill_round(g, r.x, r.y, r.w, r.h, search ? 18 : 6, theme->basic.selectBGColor);
 
-		drawIcon(g, index, theme, r.x , r.y, r.w, r.h);
-		drawTitle(g, index, theme, r.x , r.y, r.w, r.h);
+		drawIcon(g, matches[index], theme, r.x , r.y, r.w, r.h);
+		drawTitle(g, matches[index], theme, r.x , r.y, r.w, r.h);
 	}
 
 	void onUnselect(int index) {
@@ -143,8 +217,9 @@ protected:
 	}
 
 	void onEnter(int index) {
-		if(index < 0 || index >= loadCount)
+		if(index < 0 || (uint32_t)index >= itemNum)
 			return;
+		index=matches[index];
 
 		if(items[index].isDir) {
 			/*enter an app group directory, or go back via ".."*/
@@ -152,12 +227,30 @@ protected:
 			return;
 		}
 
-		x_exec(items[index].fname.c_str());
+		if(search && items[index].fname=="/apps/nsh/nsh")
+			x_exec("/apps/nsh/nsh --gallery");
+		else x_exec(items[index].fname.c_str());
 		if(!_launcher)
 			getWin()->close();
 	}
 
 	bool onIM(xevent_t* ev) {
+		if(search) {
+			if(ev->state!=XIM_STATE_PRESS) return false;
+			int key=ev->value.im.value;
+			string& q=search->query;
+			if(key==KEY_BACKSPACE || (key==KEY_ESC && !q.empty()) ||
+				(key>=32 && key<127)) {
+				if(key==KEY_ESC) q="";
+				else if(key==KEY_BACKSPACE){if(!q.empty())q=q.substr(0,q.size()-1);}
+				else if(q.size()<60)q+=(char)key;
+				itemStart=pixelOffset=itemSelected=0;
+				search->update();
+				refilter();
+				return true;
+			}
+			if(!itemNum && key!=KEY_ESC) return true;
+		}
 		if(ev->value.im.value == KEY_ESC) {
 			if(!_launcher)
 				getWin()->close();
@@ -166,14 +259,14 @@ protected:
 		return Grid::onIM(ev);
 	}
 public:
-	AppGrid() {
+	AppGrid(SearchBar* bar):search(bar) {
 		iconSize = 32;
 		scrollerV = NULL;
 		dirp = NULL;
 		loadCount = 0;
 		cwd = "/apps";
 		for(int i=0; i<ITEM_MAX; i++)
-			memset(&items[i], 0, sizeof(item_t));
+			items[i].iconImg=NULL;
 	}
 
 	~AppGrid() {
@@ -190,6 +283,7 @@ public:
 		clearItem();
 		loadCount = 0;
 		cwd = dir;
+		if(search) {search->query="";search->update();}
 		itemStart = 0;
 		pixelOffset = 0;
 		itemSelected = 0;
@@ -210,7 +304,7 @@ public:
 			items[0].iconImg = get_icon(items[0].icon.c_str(), iconSize);
 			loadCount = 1;
 		}
-		setItemNum(loadCount);
+		refilter();
 		updateScroller();
 		update();
 
@@ -235,7 +329,7 @@ public:
 				break;
 			}
 
-			if(it->d_name[0] == '.')
+			if(it->d_name[0] == '.' || (search && cwd=="/apps" && !strcmp(it->d_name,"xapps")))
 				continue;
 
 			string path = cwd + "/" + it->d_name;
@@ -259,8 +353,7 @@ public:
 			}
 			items[i].iconImg = get_icon(items[i].icon.c_str(), iconSize);
 			loadCount++;
-			setItemNum(loadCount);
-			update();
+			refilter();
 
 			if((kernel_tic_ms(0) - t0) >= LOAD_BUDGET_MS)
 				break;
@@ -333,20 +426,48 @@ int main(int argc, char** argv) {
 
 	/* scale item/icon sizes on high-DPI screens, same as xlauncher */
 	uint32_t itemSize = X::hidpiSize(_itemSize);
-	AppGrid* apps = new AppGrid();
+	grect_t desk;
+	bool panel=!_launcher && !strcmp(theme->basic.name,"misawm") &&
+		X::getDesktopSpace(desk,0) && desk.w>=480 && desk.h>=360;
+	Container* body=root;
+	SearchBar* search=NULL;
+	if(panel) {
+		if(_itemSize==96)itemSize=desk.w>=2200?156:desk.w>=1500?130:desk.w>=900?108:90;
+		theme->basic.bgColor=0xfff0f4fb;
+		theme->basic.fgColor=0xff192940;
+		theme->basic.selectBGColor=0xffd3e3ff;
+		theme->setFont("Roboto-Medium",_fontSize?_fontSize:itemSize/8);
+		root->setAlpha(false);
+		root->setType(Container::VERTICAL);
+		search=new SearchBar();
+		search->fix(0,itemSize*2/3);
+		root->add(search);
+		body=new Container();
+		body->setType(Container::HORIZONTAL);
+		root->add(body);
+	}
+	AppGrid* apps = new AppGrid(search);
+	if(search) {search->grid=apps;apps->setItemMargin(itemSize/20);}
 	apps->setAlpha(true);
 	apps->setItemSize(itemSize, itemSize);
-	apps->setIconSize(itemSize*2/3);
-	root->add(apps);
+	apps->setIconSize(panel?itemSize*3/5:itemSize*2/3);
+	body->add(apps);
 	root->focus(apps);
 
 	Scroller* scrollerV = new Scroller();
 	scrollerV->setAlpha(true);
 	scrollerV->fix(X::hidpiSize(8), 0);
-	root->add(scrollerV);
+	body->add(scrollerV);
 	apps->setScrollerV(scrollerV);
 
-	if(_launcher) {
+	if(panel) {
+		int w=itemSize*6+X::hidpiSize(8), h=itemSize*4+itemSize*2/3;
+		if(w>desk.w-32)w=desk.w-32;
+		if(h>desk.h-100)h=desk.h-100;
+		if(!win.open(&x,-1,desk.x+(desk.w-w)/2,desk.y+(desk.h-h)/2,w,h,
+			"Applications",XWIN_STYLE_NORMAL,false))return 1;
+	}
+	else if(_launcher) {
 		if(!win.open(&x, -1, 0, 0, 0, 0, "xapps", 
 			XWIN_STYLE_NO_FRAME | XWIN_STYLE_LAUNCHER | XWIN_STYLE_NO_BG_EFFECT, false)) {
 			fprintf(stderr, "xapps: cannot open window\n");
@@ -367,7 +488,7 @@ int main(int argc, char** argv) {
 
 	if(_launcher)
 		win.fullscreen();
-	else
+	else if(!panel)
 		win.max();
 
 	win.setVisible(true);
