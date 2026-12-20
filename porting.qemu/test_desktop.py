@@ -164,7 +164,7 @@ def run_desktop(proc, work, terminal, timeout):
     print("DESKTOP_OK")
 
 
-def run(args, work):
+def run(args, work, exercise=run_desktop):
     root = args.root.resolve()
     terminal = terminal_position(root)
     disk, log = work / "desktop.img", work / "serial.log"
@@ -182,7 +182,7 @@ def run(args, work):
     ]
     with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
-            run_desktop(proc, work, terminal, args.timeout)
+            exercise(proc, work, terminal, args.timeout)
         finally:
             proc.terminate()
             try:
