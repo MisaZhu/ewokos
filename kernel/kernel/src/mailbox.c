@@ -653,8 +653,11 @@ static int deliver_grant(proc_t* p, call_t* t, ipc_message_t* msg) {
 }
 
 static bool nonblocking_send(uint32_t op) {
-    return op == EWOK_MB_PACKET || op == EWOK_MB_REGION_CALL || op == EWOK_MB_TRY_SEND ||
-        op == EWOK_MB_ASYNC || op == EWOK_MB_LEND_ASYNC || op == EWOK_MB_MOVE_ASYNC || op == EWOK_MB_GRANT_ASYNC;
+    /* send_message aliases both Region operations to PACKET, but the
+     * syscall epilogue sees their original values. No waiter on full. */
+    return op == EWOK_MB_PACKET || op == EWOK_MB_REGION_SUBMIT || op == EWOK_MB_REGION_CALL ||
+        op == EWOK_MB_TRY_SEND || op == EWOK_MB_ASYNC || op == EWOK_MB_LEND_ASYNC ||
+        op == EWOK_MB_MOVE_ASYNC || op == EWOK_MB_GRANT_ASYNC;
 }
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)

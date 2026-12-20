@@ -149,6 +149,7 @@ static int owner(int pid) {
     }
     CHECK(!ipc_region_stats(&held) && held.inflight == 4);
     CHECK(ipc_region_call(a.conn, &q, r, OFFSET, LENGTH) == IPC_MSG_AGAIN && !q.env.reply);
+    CHECK(ipc_region_submit(a.conn, &q, r, OFFSET, LENGTH) == IPC_MSG_AGAIN && !q.env.reply);
     CHECK(!ipc_region_stats(&held) && held.inflight == 4);
     for(unsigned i=0; i<4; i++)
         CHECK(!ipc_cancel(full[i]));
