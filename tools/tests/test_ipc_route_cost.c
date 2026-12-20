@@ -17,16 +17,28 @@ static void region_test(void) {
     observe(&c, 1, 6400, 2);
     observe(&c, 1, 990000, 1);
     assert(c.prefer == 1);
-    /* 64 steady calls then three SHM refreshes. The difference is
+    /* 128 steady calls then three SHM refreshes. The difference is
      * within hysteresis, so a noisy comparison retains Region. */
-    observe(&c, 1, 6400, 64);
+    observe(&c, 1, 6400, 128);
     observe(&c, 0, 6200, 3);
     assert(c.prefer == 1);
+    /* Two moderate spikes must not trigger a route change. Three
+     * sustained ones refresh SHM, which has also slowed down. */
+    observe(&c, 1, 9000, 2);
+    observe(&c, 1, 6200, 1);
+    observe(&c, 1, 9000, 3);
+    observe(&c, 0, 9500, 3);
+    assert(c.prefer == 1 && c.left == 128);
     observe(&c, 1, 30000, 2);
+    observe(&c, 0, 6800, 3);
+    assert(!c.prefer && c.left == 64);
     observe(&c, 0, 6800, 64);
-    observe(&c, 1, 22000, 11);
+    /* An existing mapping only spends two calls on placement. */
+    assert(c.warm == 2);
+    observe(&c, 1, 22000, 5);
     observe(&c, 0, 6800, 64);
-    observe(&c, 1, 5000, 11);
+    observe(&c, 1, 22000, 2);
+    observe(&c, 1, 5000, 3);
     assert(c.prefer == 1);
     region_cold(&c, 1, 32768);
     observe(&c, 1, 30000, 8);

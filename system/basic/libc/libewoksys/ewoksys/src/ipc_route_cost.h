@@ -96,29 +96,35 @@ static inline void region_observe(region_cost_t* c, uint32_t generation, uint32_
     v[0] = v[1];
     v[1] = v[2];
     v[2] = ns;
-    if(--c->left) {
-        /* Do not pay for a full 64-request hold if Region slows down.
-         * During SHM backoff keep collecting the baseline for a retry. */
-        if(path && c->prefer &&
-                region_median(v) > region_median(c->ns[0]) * 9ull / 8)
-            region_reset(c, generation, size);
+    --c->left;
+    if(path && c->prefer) {
+        /* A stale baseline can make a change in CPU load look like a
+         * Region regression. Refresh SHM before abandoning the mapping.
+         * Require a full slow window for modest drift, but act on two
+         * severe delays immediately. */
+        uint32_t shm = region_median(c->ns[0]);
+        uint32_t limit = shm * 9ull / 8;
+        if(c->left && region_median(v) <= 2u * shm &&
+                (v[0] <= limit || v[1] <= limit || v[2] <= limit))
+            return;
+        c->path = 0;
+        c->left = 3;
         return;
     }
+    if(c->left) return;
     if(!path && !c->prefer) {
         c->path = 1;
-        region_cold(c, generation, size);
-        return;
-    }
-    if(path && c->prefer) {
-        /* Refresh SHM after a long Region hold. */
-        c->path = 0;
+        /* A live registration only needs the placement pair before
+         * sampling. A miss in acquire_region restarts the full warmup. */
+        c->warm = c->ns[1][2] ? 2 : 8;
         c->left = 3;
         return;
     }
     uint32_t shm = region_median(c->ns[0]);
     uint32_t reg = region_median(c->ns[1]);
     c->prefer = c->path = c->prefer ? reg <= shm * 9ull / 8 : reg < shm;
-    c->left = 64;
+    /* Reduce the rate of cross-transport probes on long streams. */
+    c->left = c->prefer ? 128 : 64;
 }
 
 #endif
