@@ -675,6 +675,8 @@ protected:
 				uint32_t color = bgColorDialog.getColor();
 				uint8_t alpha = bgColorDialog.getTransparent();
 				consoleWidget->bgColorChange(color, alpha);
+				if(!strcmp(getTheme()->basic.name, "misawm"))
+					getRoot()->update();
 				if(alpha != 0xFF)
 					setAlpha(true);
 				else
@@ -718,7 +720,39 @@ static void onBGColor(MenuItem* it, void* p) {
 }
 
 static Menubar* _menubar = NULL;
-static bool readConfig(const char* fname) {
+class TerminalBar : public Menubar {
+	void drawBG(graph_t* g, XTheme* theme, const grect_t& r) override {
+		graph_set(g, r.x, r.y, r.w, r.h, theme->basic.bgColor);
+		graph_set(g, r.x, r.y+r.h-1, r.w, 1, 0xff434853);
+	}
+};
+
+// Inset the actual console so mouse selection, damage bands and tty size
+// use the same geometry as the text grid.
+class TerminalRoot : public RootWidget {
+	void onResize() override {
+		int bar = _menubar->isVisible() ? X::hidpiSize(23) : 0;
+		int pad = X::hidpiSize(8);
+		if(area.w <= 2*pad || area.h <= bar+2*pad)
+			pad = 0;
+		_menubar->setArea(0, 0, area.w, bar);
+		_consoleWidget->setArea(pad, bar+pad, area.w-2*pad,
+				area.h > bar ? area.h-bar-2*pad : 1);
+	}
+
+	void onRepaint(graph_t* g, XTheme*, const grect_t& r) override {
+		graph_set(g, r.x, r.y, r.w, r.h, _consoleWidget->getTerminal()->bg_color);
+	}
+};
+
+static void styleMenu(XTheme* theme) {
+	theme->setFont("Roboto-Medium", X::hidpiSize(10));
+	theme->basic.bgColor = 0xff252936;
+	theme->basic.fgColor = 0xffe9ecf5;
+	theme->basic.selectBGColor = 0xff414a5d;
+}
+
+static bool readConfig(const char* fname, bool desktop) {
 	json_var_t *conf_var = json_parse_file(fname);	
 
 	uint32_t font_size = json_get_int_def(conf_var, "font_size", 12);
@@ -735,6 +769,11 @@ static bool readConfig(const char* fname) {
 	uint32_t fg_color = json_get_int_def(conf_var, "fg_color", 0xffdddddd);
 	uint32_t bg_color = json_get_int_def(conf_var, "bg_color", 0xff000000);
 	uint32_t transparent = json_get_int_def(conf_var, "transparent", 255);
+	// Only restyle the stock background pair from res/config.json.
+	if(desktop && bg_color == 0xdd000000 && transparent == 188) {
+		bg_color = 0xff141822;
+		transparent = 226;
+	}
 	const char* font_name = json_get_str(conf_var, "font");
 
 	_consoleWidget->config(font_name, font_size, char_space, line_space, fg_color, bg_color, transparent);
@@ -772,22 +811,27 @@ static void* thread_loop(void* p) {
 	X x;
 	grect_t desk;
 	TermWin win;
-	RootWidget* root = new RootWidget();
+	bool desktop = !strcmp(win.getTheme()->basic.name, "misawm");
+	RootWidget* root = desktop ? new TerminalRoot() : new RootWidget();
 	win.setRoot(root);
-	root->setType(Container::VERTICAL);
+	root->setType(desktop ? Container::FIXED : Container::VERTICAL);
 	/* damage-rect repaint: idle blinks and typing only redraw the affected
 	 * rows, sustained output scrolls the canvas instead of re-rendering
 	 * every glyph each frame */
 	root->setPartialRepaint(true);
 
 	Menu* menu = new Menu();
-	menu->add(0, "txtcolor", NULL, NULL, onTextColor, &win);
-	menu->add(1, "bgcolor", NULL, NULL, onBGColor, &win);
+	if(desktop) {
+		styleMenu(win.getTheme());
+		styleMenu(menu->getTheme());
+	}
+	menu->add(0, desktop ? "Text" : "txtcolor", NULL, NULL, onTextColor, &win);
+	menu->add(1, desktop ? "Background" : "bgcolor", NULL, NULL, onBGColor, &win);
 
-	Menubar* menubar = new Menubar();
-	menubar->setItemSize(X::hidpiSize(42));
-	menubar->add(2, "font", NULL, NULL, onFontFunc, &win);
-	menubar->add(7, "color", NULL, menu, NULL, NULL);
+	Menubar* menubar = desktop ? new TerminalBar() : new Menubar();
+	menubar->setItemSize(X::hidpiSize(desktop ? 50 : 42));
+	menubar->add(2, desktop ? "Font" : "font", NULL, NULL, onFontFunc, &win);
+	menubar->add(7, desktop ? "Colors" : "color", NULL, menu, NULL, NULL);
 	menubar->fix(0, X::hidpiSize(20));
 	root->add(menubar);
 	_menubar = menubar;
@@ -797,10 +841,18 @@ static void* thread_loop(void* p) {
 	win.consoleWidget = consoleWidget;
 	root->focus(consoleWidget);
 	_consoleWidget = consoleWidget;
-	readConfig(X::getResFullName("config.json").c_str());
+	readConfig(X::getResFullName("config.json").c_str(), desktop);
 
-	x.getDesktopSpace(desk, 0);
-	if(!win.open(&x, -1, -1, -1, 0, 0, "xconsole", 0)) {
+	int left = -1, top = -1, width = 0, height = 0;
+	if(desktop && x.getDesktopSpace(desk, 0) && desk.w > 0 && desk.h > 0) {
+		width = desk.w * 9 / 10;
+		height = desk.h * 4 / 5;
+		if(width > 1152) width = 1152;
+		if(height > 740) height = 740;
+		left = desk.x + (desk.w-width)/2;
+		top = desk.y + (desk.h-height)/2;
+	}
+	if(!win.open(&x, -1, left, top, width, height, desktop ? "Terminal" : "xconsole", 0)) {
 		_win_failed = true;
 		_win_opened = true;
 		return NULL;
