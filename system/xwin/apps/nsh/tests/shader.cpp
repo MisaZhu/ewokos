@@ -3,11 +3,16 @@
 #include <assert.h>
 #include <stdio.h>
 
+// This standalone test exercises only the C++ acceleration path.
+// Cargo and test_nsh_wgsl.py exercise the interpreter.
+extern "C" bool wgsl_prepare(void **,const char *,const float *,float,float){return false;}
+extern "C" bool wgsl_pixel(void *,float,float,float *){return false;}
+
 int main(){
     uint32_t pixels[80*60]={};
     graph_t g={pixels,80,60,{2,4,68,50},false,0};
     int box[]={0,0,80,60,0,1};
-    float v[18]={0,0,1,0,0,1,0,1,0,1,0,0,1,1,0.5f,0.5f};
+    float v[1026]={0,0,1,0,0,1,0,1,0,1,0,0,1,1,0.5f,0.5f};
     assert(shade_surface(&g,"uncompiled",box,v)==-1);
     assert(shade_surface(&g,GLOW::source,box,v)==1);
     assert(pixels[5]==0 && pixels[59*80+40]==0 && pixels[10*80+70]==0);

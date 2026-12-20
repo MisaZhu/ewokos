@@ -3,15 +3,16 @@ globalThis.makeShaders=({h,View,signal})=>{
   const start=Date.now();
   const read=v=>typeof v==="function"?v():v;
   function uniforms(p){
-    const fields=p.source.match(/struct\s+Uniforms\s*\{([^}]*)\}/);
+    const fields=p.source.replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g,"").match(/struct\s+Uniforms\s*\{([^}]*)\}/);
     if(!fields)return [];
-    return fields[1].split(",").flatMap(field=>{
-      const [key,ty]=field.trim().split(/:\s*/);
+    return fields[1].split(",").filter(field=>field.trim()).flatMap(field=>{
+      const [key,raw]=field.trim().split(/\s*:\s*/);
+      const ty=raw?.replace(/\s/g,"").replace(/<([fiu])32>/,"$1");
       const v=read(p.uniforms?.[key]);
       if(ty==="vec4f" && typeof v==="string" && /^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(v))
         return (v.length===7?v+"ff":v).slice(1).match(/../g).map(s=>parseInt(s,16)/255);
       const values=[v].flat().map(read);
-      if(values.length!==({vec4f:4,vec2f:2,f32:1})[ty] || !values.every(Number.isFinite))
+      if(values.length!==(/^[fiu]32$/.test(ty)?1:Number(/^vec([234])[fiu]$/.exec(ty)?.[1])) || !values.every(Number.isFinite))
         throw TypeError("Invalid shader uniform "+key);
       return values;
     });
