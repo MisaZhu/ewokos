@@ -2,7 +2,53 @@
 #include <assert.h>
 #include "../../system/basic/libc/libewoksys/ewoksys/src/ipc_route_cost.h"
 
+static void observe(region_cost_t* c, unsigned path, uint32_t ns, unsigned times) {
+    for(unsigned i=0; i<times; ++i) {
+        assert(region_choice(c, 1, 32768) == path);
+        region_observe(c, 1, 32768, path, ns);
+    }
+}
+
+static void region_test(void) {
+    region_cost_t c = {0};
+    observe(&c, 0, 900000, 1);
+    observe(&c, 0, 6900, 3);
+    observe(&c, 1, 45000, 8);
+    observe(&c, 1, 6400, 2);
+    observe(&c, 1, 990000, 1);
+    assert(c.prefer == 1);
+    /* 64 steady calls then three SHM refreshes. The difference is
+     * within hysteresis, so a noisy comparison retains Region. */
+    observe(&c, 1, 6400, 64);
+    observe(&c, 0, 6200, 3);
+    assert(c.prefer == 1);
+    observe(&c, 1, 30000, 2);
+    observe(&c, 0, 6800, 64);
+    observe(&c, 1, 22000, 11);
+    observe(&c, 0, 6800, 64);
+    observe(&c, 1, 5000, 11);
+    assert(c.prefer == 1);
+    region_cold(&c, 1, 32768);
+    observe(&c, 1, 30000, 8);
+    observe(&c, 1, 5600, 3);
+    assert(c.prefer == 1);
+    region_reset(&c, 1, 32768);
+    observe(&c, 0, 1000000000u, 64);
+    observe(&c, 1, 990000000u, 11);
+    assert(c.prefer == 1);
+    assert(!region_choice(&c, 1, 20000));
+    region_observe(&c, 1, 32768, 0, 2000);
+    assert(!region_choice(&c, 2, 20000));
+    region_reset(&c, 1, 20000);
+    region_observe(&c, 1, 20000, 0, 2000);
+    region_observe(&c, 2, 20000, 1, 2000);
+    region_observe(&c, 2, 20000, 0, 0);
+    region_observe(&c, 2, 20000, 0, 1000000001u);
+    assert(c.warm == 1 && c.left == 3 && !c.prefer);
+}
+
 int main(void) {
+    region_test();
     route_cost_t c = {0};
     for(unsigned n = 1; n <= 512; n++) {
         unsigned path = route_choice(&c, 1, 1);

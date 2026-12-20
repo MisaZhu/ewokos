@@ -45,4 +45,80 @@ static inline void route_observe(route_cost_t* c, uint32_t generation, unsigned 
     }
 }
 
+/* Synchronous staged file reads only. Keep the last three steady-state
+ * latencies per route. One registration or migration spike must not
+ * determine the choice for an entire connection. */
+typedef struct {
+    uint32_t generation, size, ns[2][3];
+    uint8_t path, prefer, warm, left;
+} region_cost_t;
+
+static inline unsigned region_choice(region_cost_t* c, uint32_t generation, uint32_t size) {
+    if(c->generation != generation || c->size != size)
+        *c = (region_cost_t){.generation = generation, .size = size, .warm = 1, .left = 3};
+    return c->path;
+}
+
+/* Back off on failed registration/submission. Stale completions cannot
+ * reset another connection or transfer size. */
+static inline void region_reset(region_cost_t* c, uint32_t generation, uint32_t size) {
+    if(c->generation == generation && c->size == size)
+        *c = (region_cost_t){.generation = generation, .size = size, .left = 64};
+}
+
+/* The first eight requests include registration and let the opted-in
+ * reader reach the kernel's placement threshold. A new mapping needs
+ * a fresh window even when the previous one was already preferred. */
+static inline void region_cold(region_cost_t* c, uint32_t generation, uint32_t size) {
+    if(c->generation == generation && c->size == size && c->path) {
+        c->prefer = 0;
+        c->warm = 8;
+        c->left = 3;
+    }
+}
+
+static inline uint32_t region_median(const uint32_t ns[3]) {
+    uint32_t lo = ns[0] < ns[1] ? ns[0] : ns[1];
+    uint32_t hi = ns[0] > ns[1] ? ns[0] : ns[1];
+    return ns[2] < lo ? lo : ns[2] > hi ? hi : ns[2];
+}
+
+static inline void region_observe(region_cost_t* c, uint32_t generation, uint32_t size,
+                                  unsigned path, uint32_t ns) {
+    if(c->generation != generation || c->size != size || path != c->path ||
+            !c->left || !ns || ns > 1000000000u)
+        return;
+    if(c->warm) {
+        --c->warm;
+        return;
+    }
+    uint32_t* v = c->ns[path];
+    v[0] = v[1];
+    v[1] = v[2];
+    v[2] = ns;
+    if(--c->left) {
+        /* Do not pay for a full 64-request hold if Region slows down.
+         * During SHM backoff keep collecting the baseline for a retry. */
+        if(path && c->prefer &&
+                region_median(v) > region_median(c->ns[0]) * 9ull / 8)
+            region_reset(c, generation, size);
+        return;
+    }
+    if(!path && !c->prefer) {
+        c->path = 1;
+        region_cold(c, generation, size);
+        return;
+    }
+    if(path && c->prefer) {
+        /* Refresh SHM after a long Region hold. */
+        c->path = 0;
+        c->left = 3;
+        return;
+    }
+    uint32_t shm = region_median(c->ns[0]);
+    uint32_t reg = region_median(c->ns[1]);
+    c->prefer = c->path = c->prefer ? reg <= shm * 9ull / 8 : reg < shm;
+    c->left = 64;
+}
+
 #endif
