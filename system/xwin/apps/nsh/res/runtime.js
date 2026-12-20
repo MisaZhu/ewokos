@@ -231,6 +231,7 @@
     if (globalThis.makeBase) modules["nsh/base"]={...makeBase(modules.nsh),DockArea:makeDock(modules.nsh)};
     if (globalThis.makeTerminal && modules["nsh/base"]) modules["nsh/base"].Terminal=makeTerminal(modules.nsh);
     if (globalThis.makePlot) modules["nsh/base/plot"]=makePlot(modules.nsh);
+    globalThis.installStandard?.(modules);
     execute(name,source);
     if (!root) throw Error("Missing mount()");
     const paint=makeRenderer(0);

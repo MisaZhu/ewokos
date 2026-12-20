@@ -62,6 +62,7 @@ Object.assign(globalThis,{
   nativeRect(){},nativeText:(x,y,size,color,s)=>labels.push(s)
 });
 require(res+"/compiler.js");
+require(res+"/standard.js");
 require(res+"/api.js");
 delete globalThis.setInterval;
 require(process.env.BASE_JS||res+"/base.js");
