@@ -1,4 +1,12 @@
 DIRS = xlog xterm xread xcores xfonts xapps xfinder ximg xprocs xDemo wDemo xwm_theme xtheme xwifi xbt clock SndPlayer multitouch calculator calendar xeyes
+# Opt in explicitly: the other X applications require no Rust toolchain.
+ifeq ($(NSH),yes)
+ifneq ($(ARCH),aarch64)
+$(error NSH=yes requires ARCH=aarch64)
+endif
+DIRS += nsh
+endif
+
 all: $(DIRS)
 
 $(DIRS):
