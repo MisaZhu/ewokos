@@ -343,6 +343,9 @@ void get_drag_frame_rect(x_t* x, grect_t* r) {
     /*the shadow band only sits in winr where getWinSpace reserved it: framed
       windows only, never edge-to-edge (maximized) ones. A frameless window's
       winr is its workspace rect as is, with nothing to strip off*/
+    bool maximize;
+    if(x_snap_target(x, r, &maximize))
+        return;
     xwin_t* drag_win = x->current.win_drag;
     int shadow = ((drag_win->xinfo->style & XWIN_STYLE_NO_FRAME) == 0 &&
             drag_win->xinfo->state != XWIN_STATE_MAX) ?

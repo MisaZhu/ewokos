@@ -374,6 +374,24 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         if(win->xinfo->wsr.h < minh)
             win->xinfo->wsr.h = minh;
 
+        // Keep newly opened title controls reachable below the menu bar.
+        if(!winr_w && !winr_h && win->xinfo->state == XWIN_STATE_NORMAL &&
+                !strcmp(x->config.theme.name, "misawm")) {
+            grect_t area = x_work_area(x, win->xinfo->display_index);
+            int title = x->config.xwm_theme.titleH;
+            int border = x->config.xwm_theme.frameW;
+            int y = area.y + title + border + title/4;
+            int max_height = area.y+area.h - y - border - title/4;
+            grect_t* ws = &win->xinfo->wsr;
+            if(!(win->xinfo->style & XWIN_STYLE_NO_RESIZE) &&
+                    max_height >= minh && ws->h > max_height)
+                ws->h = max_height;
+            int bottom_aligned = area.y + area.h - ws->h - border - title/4;
+            if(ws->y > bottom_aligned)
+                ws->y = bottom_aligned;
+            if(ws->y < y)
+                ws->y = y;
+        }
         int32_t maxh = x->displays[win->xinfo->display_index].g->h - x->config.xwm_theme.titleH;
         if(win->xinfo->wsr.h > maxh)
             win->xinfo->wsr.h = maxh;
@@ -384,8 +402,9 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         win->xinfo->wsr.w = x->displays[win->xinfo->display_index].g->w;
 
         if((win->xinfo->style & XWIN_STYLE_NO_TITLE) == 0) {
-            win->xinfo->wsr.y = x->config.xwm_theme.titleH;
-            win->xinfo->wsr.h = x->displays[win->xinfo->display_index].g->h - x->config.xwm_theme.titleH;
+            grect_t area = x_work_area(x, win->xinfo->display_index);
+            win->xinfo->wsr.y = area.y + x->config.xwm_theme.titleH;
+            win->xinfo->wsr.h = area.h - x->config.xwm_theme.titleH;
         }
         else {
             win->xinfo->wsr.y = 0;

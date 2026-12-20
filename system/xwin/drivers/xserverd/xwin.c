@@ -747,3 +747,68 @@ bool covered_by_opaque_win(x_t* x, xwin_t* from, uint32_t display_index, const g
     }
     return false;
 }
+
+/*Use the live bar and launcher bounds. Small floating widgets, prompts
+  and status icons do not reserve a strip of the desktop.*/
+grect_t x_work_area(x_t* x, int display) {
+    graph_t* screen = x->displays[display].g;
+    grect_t full = {0, 0, screen->w, screen->h};
+    if(strcmp(x->config.theme.name, "misawm") != 0)
+        return full;
+    int top = 0, bottom = full.h;
+    for(xwin_t* w = x->win_head; w; w = w->next) {
+        xinfo_t* info = w->xinfo;
+        if(!info || !info->visible || info->display_index != (uint32_t)display)
+            continue;
+        grect_t r = info->wsr;
+        if((info->style & (XWIN_STYLE_SYSBOTTOM | XWIN_STYLE_SYSTOP)) &&
+                r.y == 0 && r.w == full.w && r.h < full.h/5 && r.h > top)
+            top = r.h;
+        if((info->style & XWIN_STYLE_LAUNCHER) &&
+                r.y > full.h*2/3 && r.y < bottom)
+            bottom = r.y;
+    }
+    return (grect_t){0, top, full.w, bottom-top};
+}
+
+bool x_snap_target(x_t* x, grect_t* target, bool* maximize) {
+    xwin_t* win = x->current.win_drag;
+    if(!win || !win->xinfo || x->current.drag_state != X_win_DRAG_MOVE ||
+            strcmp(x->config.theme.name, "misawm") != 0 ||
+            win->xinfo->state != XWIN_STATE_NORMAL ||
+            (win->xinfo->style & (XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_RESIZE |
+                XWIN_STYLE_NO_FRAME | XWIN_STYLE_PROMPT)) ||
+            (!x->current.pos_delta.x && !x->current.pos_delta.y))
+        return false;
+    int display = win->xinfo->display_index;
+    if((uint32_t)display != x->current_display)
+        return false;
+    graph_t* g = x->displays[display].g;
+    int title = x->config.xwm_theme.titleH;
+    int edge = title/2 + 4;
+    int px = x->cursor.cpos.x, py = x->cursor.cpos.y;
+    bool left = px <= edge, right = px >= g->w-edge;
+    bool top = py <= edge, bottom = py >= g->h-edge;
+    if(!left && !right && !top)
+        return false;
+    grect_t r = x_work_area(x, display);
+    *maximize = !left && !right;
+    if(!*maximize) {
+        int gap = title/4;
+        if(right) r.x += r.w/2;
+        r.w /= 2;
+        if(top || bottom) {
+            if(bottom) r.y += r.h/2;
+            r.h /= 2;
+        }
+        r.x += gap;
+        r.y += gap;
+        r.w -= 2*gap;
+        r.h -= 2*gap;
+        if(r.w < 5*title + 2*(int)x->config.xwm_theme.frameW ||
+                r.h < 3*title + 2*(int)x->config.xwm_theme.frameW)
+            return false;
+    }
+    *target = r;
+    return true;
+}

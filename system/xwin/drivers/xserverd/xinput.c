@@ -113,6 +113,14 @@ static void mouse_cxy(x_t* x, uint32_t display_index, int32_t rx, int32_t ry) {
 }
 
 static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
+    /*Escape has cancelled a title drag. Retain capture through release
+      so a click cannot leak to a window below the pointer.*/
+    if(win == x->current.win_drag && !x->current.drag_state &&
+            !(win->xinfo->style & XWIN_STYLE_NO_TITLE)) {
+        if(ev->state == MOUSE_STATE_UP)
+            x->current.win_drag = NULL;
+        return;
+    }
     if(ev->state ==  MOUSE_STATE_DOWN) {
         if(win != x->win_tail) {
             xwin_top(x, win);
@@ -238,6 +246,25 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
             }
             else if(x->current.drag_state == X_win_DRAG_MOVE) {
                 ev->value.window.event = XEVT_WIN_MOVE;
+                grect_t target;
+                bool maximize;
+                if(x_snap_target(x, &target, &maximize)) {
+                    if(maximize) {
+                        ev->value.window.event = XEVT_WIN_MAX;
+                    }
+                    else {
+                        /*Preserve the existing libx event ABI. The client
+                          consumes MOVE before applying the size delta.*/
+                        grect_t old = win->xinfo->winr;
+                        int shadow = x->config.xwm_theme.shadow;
+                        ev->value.window.v0 = target.x-old.x;
+                        ev->value.window.v1 = target.y-old.y;
+                        x_push_event(x, win, ev);
+                        ev->value.window.event = XEVT_WIN_RESIZE;
+                        ev->value.window.v0 = target.w-old.w+shadow;
+                        ev->value.window.v1 = target.h-old.h+shadow;
+                    }
+                }
             }
             x->current.pos_delta.x = 0;
             x->current.pos_delta.y = 0;
@@ -800,6 +827,13 @@ static int im_handle(x_t* x, int32_t from_pid, xevent_t* ev) {
     if(key == 0x12) x->shortcut_alt = down;
     if(key >= 'a' && key <= 'z' && (x->shortcut_down & (1u << (key - 'a')))) {
         if(!down) x->shortcut_down &= ~(1u << (key - 'a'));
+        return 0;
+    }
+    if((key == 27 || ev->value.im.value == 27) && x->current.win_drag &&
+            !(x->current.win_drag->xinfo->style & XWIN_STYLE_NO_TITLE)) {
+        x->current.drag_state = 0;
+        x->current.pos_delta = (gpos_t){0, 0};
+        x_repaint_req(x, x->current_display);
         return 0;
     }
     if(down && x->shortcut_ctrl && x->shortcut_alt && key >= 'a' && key <= 'z') {

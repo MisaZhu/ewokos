@@ -553,7 +553,7 @@ void MisaWM::drawTitle(graph_t* desktop_g, graph_t* g, xinfo_t* info, grect_t* r
 	if(pw < left) pw = left;
 	grect_t prev = g->clip;
 	grect_t title = {r->x+left, r->y, r->w-left-r->h/4, r->h};
-	if(title.w > 0 && grect_insect(&prev, &title)) {
+	if(title.w > 0 && (prev.w <= 0 || prev.h <= 0 || grect_insect(&prev, &title))) {
 		g->clip = title;
 		graph_draw_text_font(g, r->x+pw, r->y+(r->h-sz.h)/2, info->title, font,
 			xwm.theme.fontSize, top ? 0xff16233a : 0xff526077);
