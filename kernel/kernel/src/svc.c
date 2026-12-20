@@ -1115,6 +1115,10 @@ static int32_t sys_idle_wfi(void) {
     if(_cpu_cores[get_core_id()].need_resched != 0)
         return 0;
 #endif
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    /* Return to the IRQ-enabled idle loop; never spin with IRQs masked. */
+    if(mailbox_idle_defer()) return 0;
+#endif
     wfi();
     return 0;
 }

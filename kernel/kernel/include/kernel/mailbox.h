@@ -4,6 +4,7 @@
 #include <kernel/mailbox_budget.h>
 
 #if defined(__aarch64__) && defined(KERNEL_SMP)
+bool mailbox_idle_defer(void);
 bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t arg,
                        uint64_t start, bool metered);
 #endif

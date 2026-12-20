@@ -71,6 +71,10 @@ static void change_funded(int delta) {
 
 #define CACHE_LIMIT 8
 typedef struct {
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    uint64_t idle_until;
+    unsigned idle_tries;
+#endif
     call_t* spare_calls;
     waiter_t* spare_waiters;
     ipc_packet_t* spare_packets[CACHE_LIMIT];
@@ -79,6 +83,27 @@ typedef struct {
 } __attribute__((aligned(64))) mailbox_cpu_t;
 
 static mailbox_cpu_t cpus[CPU_MAX_CORES];
+
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+/* A remote synchronous turn often leaves the local CPU idle just before
+ * the peer posts its reply or next request. Defer WFI briefly to avoid
+ * parking and immediately un-parking that CPU. Only this CPU accesses
+ * its hint, always with IRQs masked. No locks or user pointers survive. */
+static inline void expect_remote_turn(void) {
+    mailbox_cpu_t* cpu = &cpus[get_core_id()];
+    cpu->idle_until = mailbox_clock() + mailbox_budget_hz() / 100000; /* 10 us */
+    cpu->idle_tries = 64; /* cap the retry count even with a stalled counter */
+}
+
+bool mailbox_idle_defer(void) {
+    mailbox_cpu_t* cpu = &cpus[get_core_id()];
+    if(!cpu->idle_tries) return false;
+    --cpu->idle_tries;
+    if(mailbox_clock() < cpu->idle_until) return true;
+    cpu->idle_tries = 0;
+    return false;
+}
+#endif
 
 ipc_core_stats_t* mailbox_core(unsigned core) {
     return &cpus[core].stats;
@@ -984,6 +1009,11 @@ static int commit_reply(context_t* ctx, proc_t* p, bool combined, ipc_reply_t id
         proc_lock_leave();
     }
 #endif
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    if(combined && rc == IPC_MSG_AGAIN && t->synchronous &&
+            t->caller->info.core != p->info.core)
+        expect_remote_turn();
+#endif
     finish(t, 0, r.value);
     return rc;
 }
@@ -1062,6 +1092,10 @@ static int collect(proc_t* p, uint32_t op, ewokos_addr_t arg) {
             t->deadline = req.deadline;
             track(t->deadline);
         }
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+        if(t->synchronous && t->receiver && t->receiver->info.core != p->info.core)
+            expect_remote_turn();
+#endif
         t->waiting = true;
         return IPC_MSG_AGAIN;
     }
