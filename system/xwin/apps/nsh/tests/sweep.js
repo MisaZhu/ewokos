@@ -12,29 +12,65 @@
       nativeXwinStats: stats} = globalThis;
     if (![begin,node,event,stats].every(f=>typeof f==="function"))
       throw Error("Missing Widget++ ABI");
-    let before, body, submitted;
-    globalThis.nativeXwinBegin = (...args) => {
+    const batch=globalThis.nativeXwinBatch;
+    let before, body, visible, transaction;
+    function start() {
       before=stats();
       body={};
-      submitted={};
+      visible={};
+      transaction=null;
+    }
+    function observe(args) {
+      const kind=args[2], [x,y,w,h]=args.slice(7,11), paint=args[13];
+      if(w>0 && h>0 && paint) {
+        visible[kind]=(visible[kind]||0)+1;
+        if(x>=232 && y>44) body[kind]=(body[kind]||0)+1;
+      }
+    }
+    globalThis.nativeXwinBegin = (...args) => {
+      start();
       return begin(...args);
     };
     globalThis.nativeXwinNode = (...args) => {
       const result=node(...args);
-      const kind=args[2], [x,y,w,h]=args.slice(7,11), paint=args[13];
-      if(w>0 && h>0 && paint) {
-        submitted[kind]=(submitted[kind]||0)+1;
-        if(x>=232 && y>44) body[kind]=(body[kind]||0)+1;
-      }
+      observe(args);
       return result;
     };
+    if(batch)globalThis.nativeXwinBatch=(w,h,items,damage)=>{
+      start();
+      const accepted=batch(w,h,items,damage);
+      if(accepted)transaction={items,full:damage===null};
+      return accepted;
+    };
     globalThis.sweepStats = nodes => {
-      const now=stats(), painted=now.painted-(before?.painted||0);
+      const now=stats(), delta=k=>now[k]-(before?.[k]||0), painted=delta("painted");
       const result={live:now.live,painted,events:now.events,windows:now.windows,body};
-      const matched=Object.entries(submitted||{}).every(([kind,count])=>
-        now.types?.[kind]?.painted-(before.types?.[kind]?.painted||0)===count);
-      if(!nodes.xwin || !nodes.controls || !now.live || !painted || !matched ||
-        painted!==Object.values(submitted||{}).reduce((a,b)=>a+b,0) || !Object.keys(body||{}).length)
+      let matched=true, exact=true;
+      if(transaction) {
+        // The native host paints retained siblings overlapping the damage,
+        // sometimes multiple times. Count visible controls separately from
+        // paint calls and verify actual submissions against the native totals.
+        const {items,full}=transaction;
+        const retained=items.filter(row=>row===null).length;
+        const mode=delta("fullFrames")?"full":delta("partialFrames")?"partial":"skipped";
+        const submitted=items.length-retained;
+        const pixels=delta("dirtyPixels");
+        Object.assign(result,{mode,submitted,retained,pixels});
+        matched=nodes.items?.length===items.length && now.live===items.length &&
+          delta("batchFrames")===1 && (!full||(!retained && mode==="full")) &&
+          delta("submitted")===submitted && delta("retained")===retained &&
+          delta("fullFrames")+delta("partialFrames")+delta("skippedFrames")===1 &&
+          (mode==="skipped"?painted===0 && pixels===0:pixels>0);
+        exact=mode==="full";
+        for(const row of nodes.items||[])observe(row);
+      }
+      const sum=Object.values(now.types||{}).reduce((n,t)=>n+t.painted,0);
+      matched=matched && sum===now.painted && Object.entries(visible).every(([kind,count])=>
+        now.types?.[kind]?.live>=count && (!exact ||
+          now.types[kind].painted-(before.types?.[kind]?.painted||0)===count));
+      if(!nodes.xwin || !nodes.controls || !now.live || !matched ||
+        (exact && (!painted || painted!==Object.values(visible).reduce((a,b)=>a+b,0))) ||
+        !Object.keys(body).length)
         log("NSH_UNAVAILABLE Widget++ paint "+JSON.stringify(result));
       return result;
     };

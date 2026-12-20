@@ -28,25 +28,36 @@ OBSERVER = r"""
     ++sample;
     return data;
   };
-  const {nativeXwinBegin:begin,nativeXwinNode:node,nativeXwinEvent:event,
-         nativeXwinEdit:edit,nativeXwinStats:stats}=globalThis;
-  let kinds={}, painted={}, ids={}, nativeLabels=[], events=[], edits=[];
-  globalThis.nativeXwinBegin=(...args)=>{
-    kinds={}; painted={}; ids={}; nativeLabels=[];
-    return begin(...args);
-  };
-  globalThis.nativeXwinNode=(...args)=>{
-    const [id,,type]=args;
-    const paint=args[13]?.custom;
-    if(typeof paint==="function")args[13].custom=(...a)=>{
-      painted[type]=(painted[type]||0)+1;
-      return paint(...a);
-    };
-    const result=node(...args);
-    ids[id]=type;
-    kinds[type]=(kinds[type]||0)+1;
-    if(type==="Label" && args[3]>550 && args[3]<620 && args[4]>560)nativeLabels.push(args[12]);
-    return result;
+  const {nativeXwinBatch:batch,nativeXwinEvent:event,nativeXwinEdit:edit,nativeXwinStats:stats}=globalThis;
+  if(!batch)throw Error("Missing native widget batch API");
+  let kinds={}, ids=[], nativeLabels=[], events=[], edits=[], slots=[];
+  globalThis.nativeXwinBatch=(w,h,items,damage)=>{
+    const before=stats();
+    const ok=batch(w,h,items,damage);
+    if(!ok)return ok;
+    const now=stats();
+    // Reconstruct only from successful ABI traffic, not from TSX nodes.
+    // A retained row is meaningful only at the same slot on the same surface.
+    let retained=0;
+    slots=items.map((row,i)=>{
+      if(row===null) {
+        if(damage===null || !slots[i])throw Error("Missing retained widget");
+        retained++;
+        return slots[i];
+      }
+      return {type:row[2],x:row[3],y:row[4],text:row[12]};
+    });
+    if(now.batchFrames-before.batchFrames!==1 || now.live!==slots.length ||
+       now.retained-before.retained!==retained ||
+       now.submitted-before.submitted!==slots.length-retained)
+      throw Error("Native widget submission mismatch");
+    kinds={};nativeLabels=[];ids=[];
+    for(const {type,x,y,text} of slots) {
+      ids.push(type);
+      kinds[type]=(kinds[type]||0)+1;
+      if(type==="Label" && x>550 && x<620 && y>560)nativeLabels.push(text);
+    }
+    return ok;
   };
   globalThis.nativeXwinEvent=(kind,x,y,value)=>{
     const id=event(kind,x,y,value);
@@ -69,7 +80,8 @@ OBSERVER = r"""
       /已暂停|回看|核心 0|没有匹配的进程|\/drivers\/xserverd/.test(label));
     const pids=visible.filter(n=>n.box[0]>550 && n.box[0]<620 &&
         n.box[1]>560 && /^\d+$/.test(n.label)).map(n=>Number(n.label));
-    const widget={kinds,painted,events,edits,stats:stats(),
+    const {types,...totals}=stats();
+    const widget={kinds,events,edits,stats:totals,canvas:types.Canvas.painted,
         bound:pids.every(pid=>nativeLabels.includes(String(pid)))};
     const state={sample,pids,labels,widget,cpu:data.cpu,ram:data.memUsed,total:data.memTotal,
         cores:data.cores.length};
@@ -131,8 +143,12 @@ def check_widgets(frames):
     print("Widget++", stats, widgets[0]["kinds"])
     if not stats["reused"] or stats["painted"] <= widgets[0]["stats"]["painted"]:
         raise RuntimeError("Native painting or control reuse was absent")
-    if not any(w["painted"].get("Canvas") for w in widgets):
-        raise RuntimeError("No Canvas callback ran in the native paint pass")
+    if widgets[-1]["canvas"] <= widgets[0]["canvas"]:
+        raise RuntimeError("No native Canvas repaint after initial display")
+    if not all(stats[k] for k in ("batchFrames","fullFrames","partialFrames","retained","dirtyPixels")):
+        raise RuntimeError("Missing full or incremental native widget painting")
+    if stats["batchFrames"] != stats["fullFrames"] + stats["partialFrames"] + stats["skippedFrames"]:
+        raise RuntimeError("Inconsistent native batch counters")
     if stats["events"] != len(events):
         raise RuntimeError("Native event count differs from dispatched control hits")
     hits = [(kind, control) for kind, control, _ in events]
