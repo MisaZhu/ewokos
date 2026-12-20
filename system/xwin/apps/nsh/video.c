@@ -165,11 +165,17 @@ int nsh_video_frame(int target,int x,int y,int w,int h,int volume) {
     if(!volume && pcm>=0) silence();
     if(target<last_request || target-last_request>1000) {
         if(av_seek_frame(file,-1,(int64_t)target*1000,AVSEEK_FLAG_BACKWARD)<0) return 0;
-        avcodec_flush_buffers(video);
+        /* The EwokOS FFmpeg port can have no BSF context. Its flush
+         * path dereferences a null BSF, so reopen on discontinuities. */
+        avcodec_free_context(&video);
+        video=decoder(vi);
+        if(!video) goto seek_error;
         if(audio) {
-            avcodec_flush_buffers(audio);
+            avcodec_free_context(&audio);
+            audio=decoder(ai);
+            if(!audio) goto seek_error;
             swr_close(resample);
-            if(swr_init(resample)<0) return 0;
+            if(swr_init(resample)<0) goto seek_error;
         }
         silence();
         pts=-1; eof=0;
@@ -208,4 +214,7 @@ int nsh_video_frame(int target,int x,int y,int w,int h,int volume) {
     if(nsh_gallery_test()) printf("NSH_VIDEO ms=%d pts=%d volume=%d\n",target,pts,volume);
     nsh_video_blit(image,x,y,w,h);
     return 1;
+seek_error:
+    nsh_video_close();
+    return 0;
 }
