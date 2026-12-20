@@ -290,6 +290,58 @@ static int files(void) {
     return 0;
 }
 
+static int auto_reads(void) {
+    CHECK(ipc_router_get_mode() == IPC_MODE_AUTO);
+    ipc_router_trim_regions();
+    int fd = open("/bin/msgtest", O_RDONLY);
+    unsigned char* reference = malloc(SIZE);
+    unsigned char* data = malloc(SIZE);
+    CHECK(fd >= 0 && reference && data);
+    for(unsigned i = 0; i < SIZE; i += 4096)
+        CHECK(read(fd, reference+i, 4096) == 4096);
+
+    ipc_region_stats_t base, used;
+    ipc_router_region_stats_t a, b;
+    ipc_route_stats_t before[IPC_ROUTE_COUNT], after[IPC_ROUTE_COUNT];
+    CHECK(!ipc_region_stats(&base));
+    ipc_router_region_stats(&a);
+    /* Interleave one nearby size during the Region probe. The smaller
+     * request starts cold and must leave the exact-size mapping warm. */
+    for(unsigned i = 0; i < 33; i++) {
+        int n = i == 5 ? SIZE-1 : SIZE;
+        CHECK(lseek(fd, 0, SEEK_SET) == 0);
+        for(unsigned j = 0; j < SIZE; j++) data[j] = ~reference[j];
+        unsigned char guard = data[SIZE-1];
+        ipc_router_stats(before);
+        CHECK(read(fd, data, n) == n && !memcmp(data, reference, n));
+        ipc_router_stats(after);
+        if(i == 5) CHECK(data[SIZE-1] == guard);
+        if(i == 0 || i == 5)
+            CHECK(after[IPC_ROUTE_SHM].calls == before[IPC_ROUTE_SHM].calls+1);
+        if(i == 6) {
+            ipc_router_region_stats(&b);
+            CHECK(b.registrations == a.registrations+1 && b.hits == a.hits+1);
+        }
+    }
+    ipc_router_region_stats(&b);
+    CHECK(b.registrations == a.registrations+1 && b.failures == a.failures);
+    CHECK(b.submissions >= a.submissions+11 && b.submissions-a.submissions == b.hits-a.hits+1);
+    CHECK(!ipc_region_stats(&used) && used.active == base.active+1 && !used.inflight);
+    CHECK(used.maps == base.maps+1 && used.reuses-base.reuses == b.hits-a.hits);
+    ipc_router_trim_regions();
+    CHECK(!ipc_region_stats(&used) && used.active == base.active && used.bytes == base.bytes);
+    CHECK(lseek(fd, 0, SEEK_SET) == 0);
+    ipc_router_stats(before);
+    CHECK(read(fd, data, SIZE) == SIZE && !memcmp(data, reference, SIZE));
+    ipc_router_stats(after);
+    CHECK(after[IPC_ROUTE_SHM].calls == before[IPC_ROUTE_SHM].calls+1);
+    CHECK(!close(fd));
+    free(data);
+    free(reference);
+    printf("routecheck: AUTO cold reuse trim PASS\n");
+    return 0;
+}
+
 static int modes(void) {
     int saved = ipc_router_get_mode();
     CHECK(ipc_router_set_mode(-1) == -1 && errno == EINVAL);
@@ -385,6 +437,7 @@ int main(void) {
     printf("routecheck: packets PASS\n");
     CHECK(restart() == 0);
     CHECK(files() == 0);
+    CHECK(auto_reads() == 0);
     CHECK(modes() == 0);
     CHECK(!region_peer_exit());
     printf("routecheck: modes PASS\n");
