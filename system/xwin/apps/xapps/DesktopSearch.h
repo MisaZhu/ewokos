@@ -1,13 +1,20 @@
 #pragma once
+#include <vector>
+#include "SearchInput.h"
 
 // Short-lived index owned by the search window. Never interpret the query
 // as a path or a command. Only launch installed programs and typed viewers.
 class DesktopSearch : public Widget {
-    enum { LIMIT = 384, MAX_DIRS = 96 };
+    enum { LIMIT = 8192, MAX_DIRS = 1024 };
     struct Result {
         string name, command, details, icon;
         graph_t* image = NULL;
-    } entries[LIMIT];
+    };
+    vector<Result> entries;
+    SearchText::Pinyin ime;
+    font_t* chinese = NULL;
+    bool truncated = false;
+    int rank[LIMIT];
     int count = 0, matches[LIMIT], total = 0, selected = 0;
     string query, dirs[MAX_DIRS];
     int nextDir = 0, dirCount = 0;
@@ -22,8 +29,23 @@ class DesktopSearch : public Widget {
         return true;
     }
 
+    // proc_exec accepts a command line, not argv. Quote a single argument
+    // using cmain's grammar, escaping quotes and backslashes inside it.
+    static string argument(const string& path) {
+        string arg = "\"";
+        for(size_t i=0; i<path.size(); ++i) {
+            if(path[i]=='"' || path[i]=='\\') arg += '\\';
+            arg += path[i];
+        }
+        return arg+"\"";
+    }
+
     void add(const string& name, const string& command, const string& details, const string& icon) {
-        if(count >= LIMIT || command.size() >= X_APP_NAME_MAX) return;
+        if(count >= LIMIT || command.size() >= PROC_INFO_MAX_CMD_LEN) {
+            truncated = true;
+            return;
+        }
+        entries.push_back(Result());
         Result& r = entries[count++];
         r.name = name;
         r.details = details;
@@ -32,7 +54,10 @@ class DesktopSearch : public Widget {
     }
 
     void visit(const dirent* it) {
-        if(!safeName(it->d_name)) return;
+        if(!it->d_name[0] || it->d_name[0]=='.') return;
+        if(nextDir == 0 && !safeName(it->d_name)) return;
+        for(const unsigned char* c=(const unsigned char*)it->d_name; *c; ++c)
+            if(*c=='/' || *c<32 || *c==127) return;
         string name = it->d_name;
         string path = dirs[nextDir] + "/" + name;
         if(path.size() >= FS_FULL_NAME_MAX) return;
@@ -47,28 +72,49 @@ class DesktopSearch : public Widget {
                         pref ? "Settings" : "Application", name);
             }
             else if(dirCount < MAX_DIRS) dirs[dirCount++] = path;
+            else truncated = true;
             return;
         }
         if(nextDir == 0 || it->d_type != DT_REG) return;
         size_t pos = name.find_last_of('.');
         if(pos == string::npos) return;
         string ext = name.substr(pos);
+        for(size_t i=0; i<ext.size(); ++i)
+            ext[i]=(char)tolower((unsigned char)ext[i]);
         const char* app = NULL;
         if(ext==".png" || ext==".jpg" || ext==".jpeg" || ext==".gif") app="ximg";
-        if(ext==".txt" || ext==".md" || ext==".json") app="xread";
+        if(ext==".txt" || ext==".md" || ext==".json" || ext==".log" || ext==".csv" || ext==".ini" || ext==".xml") app="xread";
         if(ext==".wav" || ext==".mp3" || ext==".ogg") app="SndPlayer";
         if(!app) return;
-        add(name, string("/apps/")+app+"/"+app+" "+path, path, app);
+        add(name, string("/apps/")+app+"/"+app+" "+argument(path), path, app);
     }
 
-    void filter() {
-        total = 0;
+    // Stable counting sort preserves the launcher's natural order within
+    // each tier. As new directory batches arrive keep the highlighted file.
+    void filter(bool keep=false) {
+        int old = keep && selected < total ? matches[selected] : -1;
+        int offsets[5]={};
+        const char* q=query.c_str();
         for(int i=0; i<count; ++i) {
             const Result& r = entries[i];
-            if(AppGrid::contains(r.name.c_str(),query.c_str()) ||
-               AppGrid::contains(r.details.c_str(),query.c_str()) ||
-               AppGrid::contains(r.icon.c_str(),query.c_str()))
-                matches[total++] = i;
+            const char* n=r.name.c_str();
+            int tier = 4;
+            const char* match = strcasestr(n,q);
+            if(!*q || (match==n && r.name.size()==query.size())) tier=0;
+            else if(match==n) tier=1;
+            else if(match) tier=2;
+            else if(AppGrid::contains(r.details.c_str(),q) ||
+                    AppGrid::contains(r.icon.c_str(),q)) tier=3;
+            rank[i]=tier;
+            offsets[tier]++;
+        }
+        total = count-offsets[4];
+        selected = 0;
+        for(int i=1; i<4; ++i) offsets[i]+=offsets[i-1];
+        for(int i=count-1; i>=0; --i) if(rank[i]<4) {
+            int at=--offsets[rank[i]];
+            matches[at]=i;
+            if(i==old) selected=at;
         }
         update();
     }
@@ -87,8 +133,8 @@ class DesktopSearch : public Widget {
                 ++nextDir;
             }
         } while(nextDir < dirCount && count < LIMIT && kernel_tic_ms(0)-start < 12);
-        if(count == LIMIT) nextDir = dirCount;
-        if(old != count || nextDir == dirCount) filter();
+        if(count == LIMIT) { nextDir = dirCount; truncated = true; }
+        if(old != count || nextDir == dirCount) filter(true);
     }
 
     void launch(int at) {
@@ -100,6 +146,7 @@ class DesktopSearch : public Widget {
     bool onIM(xevent_t* ev) override {
         if(ev->state!=XIM_STATE_PRESS) return false;
         int key = ev->value.im.value;
+        if(ime.handle(key,query)) { filter(); return true; }
         if(key==KEY_ESC) { getWin()->close(); return true; }
         if(key==KEY_ENTER || key==10) { launch(selected); return true; }
         if(key==KEY_UP || key==KEY_DOWN) {
@@ -108,8 +155,8 @@ class DesktopSearch : public Widget {
             return true;
         }
         if(key==KEY_BACKSPACE || key==CONSOLE_LEFT) {
-            if(!query.empty()) query = query.substr(0,query.size()-1);
-        } else if(key>=32 && key<127 && query.size()<32) query += (char)key;
+            if(!query.empty()) query = query.substr(0,SearchText::previous(query,query.size()));
+        } else if(key>=32 && key<127 && query.size()<128) query += (char)key;
         else return false;
         selected = 0;
         filter();
@@ -128,15 +175,24 @@ class DesktopSearch : public Widget {
         int x = r.x, y = r.y, size = row/3, pad = row/4;
         graph_set(g,x,y,r.w,r.h,0x95121c38);
         auto text = [&](int left, int top, int width, const char* str, int font, uint32_t color) {
-            graph_draw_text_font_align(g,left,top,width,row,str,theme->getFont(),font,
+            font_t* face=theme->getFont();
+            for(const unsigned char* c=(const unsigned char*)str; *c; ++c)
+                if(*c>=128) {
+                    if(!chinese) chinese=font_new("system-cn",true);
+                    if(chinese) face=chinese;
+                    break;
+                }
+            graph_draw_text_font_align(g,left,top,width,row,str,face,font,
                     color,FONT_ALIGN_LEFT|FONT_ALIGN_V_CENTER);
         };
         graph_fill_round(g,x+pad,y+row/3,size,size,size/2,0xffbfd6ff);
         graph_fill_round(g,x+pad+2,y+row/3+2,size-4,size-4,size/2-2,0xff35466a);
         for(int i=0;i<size/3;++i)
             graph_set(g,x+pad+size-3+i,y+row/3+size-3+i,3,3,0xffbfd6ff);
-        text(x+row,y,r.w-row,query.empty() ? "Search apps, settings and files" : query.c_str(),
+        string shown=SearchText::fit(query,39,true);
+        text(x+row,y,r.w-row*3,query.empty() ? "Search apps, settings and files" : shown.c_str(),
                 size,query.empty()?0xffd0dcf3:0xffffffff);
+        text(x+r.w-row*2,y,row*2,ime.enabled?"Tab   中":"Tab   EN",row/5,0xffc8daf8);
         graph_set(g,x,y+row-1,r.w,1,0x58ffffff);
         if(!total) text(x+pad,y+row,r.w-pad,nextDir<dirCount?"Searching...":"No results",size,0xffc9d7ea);
         for(int j=0; j<rows; ++j) {
@@ -154,25 +210,31 @@ class DesktopSearch : public Widget {
             graph_t* img = item.image;
             if(img) graph_blt_alpha(img,0,0,img->w,img->h,g,x+pad,top+(row-img->h)/2,img->w,img->h,255);
             string label = item.name, detail = item.details;
-            if(label.size()>21) label = label.substr(0,18)+"...";
-            if(detail.size()>24) detail = "..."+detail.substr(detail.size()-21);
+            label=SearchText::fit(label,23,false);
+            detail=SearchText::fit(detail,27,true);
             text(x+row,top,r.w/2-row,label.c_str(),row/4,0xffffffff);
             text(x+r.w*3/5,top,r.w*2/5-pad,detail.c_str(),row/5,0xffdbe6ff);
         }
-        text(x+pad,y+(rows+1)*row,r.w-pad,"Up / Down     Select       Enter     Open       Esc     Close",
-                row/5,0xffc8daf8);
+        string footer = ime.pending() ? ime.prompt() :
+            ime.enabled ? "Pinyin     Space / 1-5   Commit     Tab   English" :
+            "Tab   Pinyin      Up / Down   Select      Enter   Open      Esc   Close";
+        if(!ime.pending() && truncated) footer = "Index limit reached     " + footer;
+        text(x+pad,y+(rows+1)*row,r.w-pad,footer.c_str(),row/5,0xffc8daf8);
     }
 
 public:
     DesktopSearch(int h,int n):row(h),rows(n) {
         setAlpha(true);
         dirs[dirCount++]="/apps";
-        dirs[dirCount++]="/data";
+
         const char* home = getenv("HOME");
         if(home && !strncmp(home,"/home/",6) && safeName(home+6))
             dirs[dirCount++]=home;
+        dirs[dirCount++]="/data";
+        dirs[dirCount++]="/usr/share/doc";
     }
     ~DesktopSearch() {
+        if(chinese) font_free(chinese);
         if(dir) closedir(dir);
         for(int i=0;i<count;++i) if(entries[i].image) graph_free(entries[i].image);
     }
