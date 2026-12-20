@@ -1,4 +1,5 @@
 #include <string.h>
+#include <ewoksys/proc.h>
 #include <ewoksys/kernel_tic.h>
 #include "xmotion.h"
 #include "xwin.h"
@@ -14,6 +15,42 @@ static struct {
     uint64_t start;
     unsigned frames;
 } motion;
+
+static xdock_tile_t tiles[X_DOCK_MAX];
+static unsigned tile_count;
+static uint32_t launcher_uuid;
+
+void x_motion_tiles(x_t* x, int from_pid, proto_t* in) {
+    xwin_t* dock = x->win_launcher;
+    if(!dock || !in || dock->from_main_pid != proc_getpid(from_pid)) return;
+    launcher_uuid = dock->from_main_pid_uuid;
+    tile_count = 0;
+    while(tile_count < X_DOCK_MAX &&
+            proto_read_to(in, &tiles[tile_count], sizeof(xdock_tile_t)) == sizeof(xdock_tile_t))
+        tile_count++;
+}
+
+static grect_t dock_target(x_t* x, xinfo_t* info, graph_t* g) {
+    xwin_t* dock = x->win_launcher;
+    if(dock && dock->from_main_pid_uuid == launcher_uuid && dock->xinfo &&
+            dock->xinfo->visible && dock->xinfo->display_index == info->display_index) {
+        grect_t d = dock->xinfo->wsr;
+        for(unsigned i=0; i<tile_count; i++) {
+            if(strncmp(tiles[i].command, info->name, X_APP_NAME_MAX)) continue;
+            grect_t r = tiles[i].rect;
+            if(r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 ||
+                    (int64_t)r.x+r.w > d.w || (int64_t)r.y+r.h > d.h ||
+                    d.x < 0 || d.y < 0 || (int64_t)d.x+d.w > g->w || (int64_t)d.y+d.h > g->h)
+                break;
+            r.x += d.x;
+            r.y += d.y;
+            return r;
+        }
+    }
+    grect_t area = x_work_area(x, info->display_index);
+    int size = g->w / 32 + 1;
+    return (grect_t){(g->w-size)/2, area.y+area.h, size, size};
+}
 
 bool x_motion_owns(xwin_t* win) {
     return motion.owner && win == motion.owner;
@@ -62,9 +99,7 @@ void x_motion_update(x_t* x, xwin_t* win, grect_t old, grect_t workspace, uint32
         graph_blt(src,0,0,src->w,src->h,snap,dx,dy,src->w,src->h);
     }
     if(change) {
-        grect_t area = x_work_area(x, info->display_index);
-        int size = g->w / 32 + 1;
-        grect_t foot = {(g->w-size)/2, area.y+area.h, size, size};
+        grect_t foot = dock_target(x, info, g);
         if(hidden) target = foot;
         else old = foot;
     }

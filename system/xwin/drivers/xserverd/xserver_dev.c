@@ -9,6 +9,7 @@
 #include <ewoksys/klog.h>
 #include "xserver.h"
 #include "xwin.h"
+#include "xmotion.h"
 #include "xrepaint.h"
 #include "xinput.h"
 #include "xwin_cmd.h"
@@ -209,6 +210,9 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
     }
     else if(cmd == X_DCNTL_GET_EVT_NODE) {
         x_get_event_node(from_pid, ret);
+    }
+    else if(cmd == X_DCNTL_DOCK_TILES) {
+        x_motion_tiles(x, from_pid, in);
     }
     else if(cmd == X_DCNTL_SPACE) {
         x_switch_space(x, proto_read_int(in), false);
