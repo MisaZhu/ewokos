@@ -205,7 +205,22 @@ int main(int argc,char **argv) {
  * Distinct region hashes exclude unchanged submissions from the motion rate. */
 
 enum { WHEEL_X=B_FIELDS,WHEEL_Y,M_FIELDS };
+#include <ewoksys/vdevice.h>
+// Device-wide display submissions. Other clients can contribute to this
+// number. It is not a per-window scanout fence.
+static bool display_pushes(unsigned *value) {
+    char *s=dev_cmd("/dev/disp0","fps");
+    if(!s)return false;
+    const char *p=strstr(s,"frames=");
+    bool found=p!=NULL;
+    if(found)*value=strtoul(p+7,NULL,10);
+    free(s);
+    return found;
+}
+
 static int motion_probe(xwin_t *w) {
+    static unsigned before;
+    static bool display_ok;
     static int s[M_FIELDS], clicks, wheels, phase, count, over;
     static unsigned seen, hash, lat[8], intervals[2000], renders;
     static uint64_t start,last,sampled;
@@ -256,7 +271,8 @@ static int motion_probe(xwin_t *w) {
     }
     if(phase==2){
         if(now-start<1200000)return 0;
-        start=last=now;
+        display_ok=display_pushes(&before);
+        start=last=now=bench_time();
         seen=renders=bench_frames;
         if(!region_hash(w,s,&hash))return 8;
         phase=3;
@@ -278,6 +294,10 @@ static int motion_probe(xwin_t *w) {
     }
     unsigned elapsed=now-start;
     if(elapsed<8000000 && count<2000)return 0;
+    unsigned after;
+    if(display_ok && display_pushes(&after))
+        printf("MOTION_DISPLAY demo=%s pushes=%u fps_x100=%u\n",demo,after-before,
+               (unsigned)(100000000ULL*(after-before)/elapsed));
     if(!cpu_samples)return 10;
     if(count){
         repeats=count;
