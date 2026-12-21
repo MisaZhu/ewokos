@@ -12,7 +12,8 @@ namespace {
 // Stable opcode order shared with the host compiler.
 enum Field {
     W,H,MinW,MinH,MaxW,MaxH,PL,PR,PT,PB,ML,MR,MT,MB,Gap,Flex,Row,Wrap,Align,Justify,
-    Size,Bold,Text,Leading,Radius,Border,Opacity,Shadow,Duration,Absolute,Overflow,Top,Bottom,Left,Right,Bg,Fg,Stroke,Gradient,From,Via,To,Transition,Columns,Fields
+    Size,Bold,Text,Leading,Radius,Border,Opacity,Shadow,Duration,Absolute,Overflow,Top,Bottom,Left,Right,Bg,Fg,Stroke,Gradient,From,Via,To,Transition,Columns,Stop,Animation,Rotate,Scale,TX,TY,SkewX,SkewY,
+    ShadowColor,ShadowX,ShadowY,Spread,Inset,Group,Peer,Fields
 };
 int Style::* const members[] = {
     &Style::width,&Style::height,&Style::minWidth,&Style::minHeight,&Style::maxWidth,&Style::maxHeight,
@@ -36,16 +37,35 @@ struct Builder {
     Builder(unsigned s,unsigned b,StyleTheme t):result{},state(s),screen(b),theme(t),ranks{} {
         for(auto m:members) result.*m=-1;
         result.columns=result.gradient=-1;
+        result.scale=100;
+        result.shadowColor=0x50000000;
         result.top=result.bottom=result.left=result.right=-32768;
     }
     void operator()(StyleOp op) {
         if(op.field>=Fields || op.breakpoint>screen || (state&op.states)!=op.states) return;
         // More conditions win, then state priority, larger screen, then source order.
         unsigned rank=op.breakpoint+8*op.states;
-        for(unsigned bits=op.states;bits;bits&=bits-1) rank+=256;
+        for(unsigned bits=op.states;bits;bits&=bits-1) rank+=8388608;
         if(rank<ranks[op.field]) return;
         ranks[op.field]=rank;
         if(op.field<Bg) { result.*members[op.field]=(int)op.value; return; }
+        switch(op.field) {
+        case Animation: result.animation=op.value; return;
+        case Rotate: result.rotate=(int)op.value; return;
+        case Scale: result.scale=op.value; return;
+        case TX: result.translateX=(int)op.value; return;
+        case TY: result.translateY=(int)op.value; return;
+        case SkewX: result.skewX=(int)op.value; return;
+        case SkewY: result.skewY=(int)op.value; return;
+        case ShadowX: result.shadowX=(int)op.value; return;
+        case ShadowY: result.shadowY=(int)op.value; return;
+        case Spread: result.shadowSpread=(int)op.value; return;
+        case Inset: result.insetShadow=op.value; return;
+        case Stop: result.stop=op.value; return;
+        case Group: result.group=true; return;
+        case Peer: result.peer=true; return;
+        default: break;
+        }
         if(op.field==Columns) {result.columns=(int)op.value; return;}
         if(op.field==Gradient) {result.gradient=(int)op.value; return;}
         if(op.field==Transition) {
@@ -60,6 +80,7 @@ struct Builder {
             v=colors[op.semantic];
             v=(v&0xffffff)|((((v>>24)*(op.value>>24)+127)/255)<<24);
         }
+        if(op.field==ShadowColor) {result.shadowColor=v; result.hasShadowColor=true;}
         if(op.field==From) {result.from=v; result.hasFrom=true;}
         if(op.field==Via) {result.via=v; result.hasVia=true;}
         if(op.field==To) {result.to=v; result.hasTo=true;}
@@ -111,6 +132,13 @@ bool hex(const char* s,uint32_t& v) {
 
 struct Palette { const char* name; uint32_t colors[11]; };
 const Palette palettes[] = {
+    {"yellow",{0xfefce8,0xfef9c3,0xfef08a,0xfde047,0xfacc15,0xeab308,0xca8a04,0xa16207,0x854d0e,0x713f12,0x422006}},
+    {"orange",{0xfff7ed,0xffedd5,0xfed7aa,0xfdba74,0xfb923c,0xf97316,0xea580c,0xc2410c,0x9a3412,0x7c2d12,0x431407}},
+    {"rose",{0xfff1f2,0xffe4e6,0xfecdd3,0xfda4af,0xfb7185,0xf43f5e,0xe11d48,0xbe123c,0x9f1239,0x881337,0x4c0519}},
+    {"pink",{0xfdf2f8,0xfce7f3,0xfbcfe8,0xf9a8d4,0xf472b6,0xec4899,0xdb2777,0xbe185d,0x9d174d,0x831843,0x500724}},
+    {"cyan",{0xecfeff,0xcffafe,0xa5f3fc,0x67e8f9,0x22d3ee,0x06b6d4,0x0891b2,0x0e7490,0x155e75,0x164e63,0x083344}},
+    {"teal",{0xf0fdfa,0xccfbf1,0x99f6e4,0x5eead4,0x2dd4bf,0x14b8a6,0x0d9488,0x0f766e,0x115e59,0x134e4a,0x042f2e}},
+    {"lime",{0xf7fee7,0xecfccb,0xd9f99d,0xbef264,0xa3e635,0x84cc16,0x65a30d,0x4d7c0f,0x3f6212,0x365314,0x1a2e05}},
     {"blue",{0xeff6ff,0xdbeafe,0xbfdbfe,0x93c5fd,0x60a5fa,0x3b82f6,0x2563eb,0x1d4ed8,0x1e40af,0x1e3a8a,0x172554}},
     {"gray",{0xf9fafb,0xf3f4f6,0xe5e7eb,0xd1d5db,0x9ca3af,0x6b7280,0x4b5563,0x374151,0x1f2937,0x111827,0x030712}},
     {"zinc",{0xfafafa,0xf4f4f5,0xe4e4e7,0xd4d4d8,0xa1a1aa,0x71717a,0x52525b,0x3f3f46,0x27272a,0x18181b,0x09090b}},
@@ -125,6 +153,30 @@ const Palette palettes[] = {
     {"indigo",{0xeef2ff,0xe0e7ff,0xc7d2fe,0xa5b4fc,0x818cf8,0x6366f1,0x4f46e5,0x4338ca,0x3730a3,0x312e81,0x1e1b4b}}
 };
 
+bool rgba(const char* s,uint32_t& v) {
+    if(!prefix(s,"rgba(")) return false;
+    s+=5;
+    v=0;
+    for(int i=0;i<3;i++) {
+        int c=digits(s);
+        if(c<0 || c>255 || *s!=',') return false;
+        ++s;
+        v=(v<<8)|c;
+    }
+    int a=digits(s);
+    if(a<0 || a>1) return false;
+    int base=1;
+    if(*s=='.') {
+        ++s;
+        while(*s>='0' && *s<='9' && base<100000) {
+            base*=10;
+            a=10*a+(*s++-'0');
+        }
+    }
+    if(a>base || !eq(s,")]")) return false;
+    v|=((255u*a+base/2)/base)<<24;
+    return true;
+}
 bool color(char* s,StyleOp& op) {
     int alpha=100;
     if(char* slash=strchr(s,'/')) {
@@ -136,7 +188,9 @@ bool color(char* s,StyleOp& op) {
     uint32_t v=0xff000000;
     if(eq(s,"white")) v=0xffffffff;
     else if(eq(s,"transparent")) v=0;
-    else if(prefix(s,"[#")) {
+    else if(prefix(s,"[rgba(")) {
+        if(!rgba(s+1,v)) return false;
+    } else if(prefix(s,"[#")) {
         if(!hex(s+2,v)) return false;
     } else if(!eq(s,"black")) {
         static const char* const roles[]={"surface","primary","secondary","accent","on-accent","line",
@@ -166,6 +220,11 @@ bool color(char* s,StyleOp& op) {
 
 struct Token { const char* name; Field field; int value; };
 const Token tokens[]={
+    {"animate-spin",Animation,Style::Spin},{"animate-bounce",Animation,Style::Bounce},
+    {"animate-pulse",Animation,Style::Pulse},{"animate-ping",Animation,Style::Ping},
+    {"animate-none",Animation,Style::None},{"bg-radial",Gradient,Style::Radial},{"bg-conic",Gradient,Style::Conic},
+    {"transition-transform",Transition,150},{"transition-all",Transition,150},{"transition-opacity",Transition,150},
+    {"group",Group,1},{"peer",Peer,1},
     {"grid",Columns,1},{"flex-1",Flex,1},{"flex-none",Flex,0},{"flex-row",Row,1},{"flex-col",Row,0},
     {"flex-wrap",Wrap,1},{"flex-nowrap",Wrap,0},
     {"items-start",Align,Style::Start},{"items-end",Align,Style::End},{"items-center",Align,Style::Center},
@@ -197,6 +256,20 @@ template<class Sink> bool parseToken(char* s,Sink& sink) {
         else if(eq(s,"active")) op.states|=Style::Active;
         else if(eq(s,"focus")) op.states|=Style::Focus;
         else if(eq(s,"disabled")) op.states|=Style::Disabled;
+        else if(eq(s,"first")) op.states|=Style::First;
+        else if(eq(s,"last")) op.states|=Style::Last;
+        else if(eq(s,"odd")) op.states|=Style::Odd;
+        else if(eq(s,"even")) op.states|=Style::Even;
+        else if(eq(s,"group-hover")) op.states|=Style::GroupHover;
+        else if(eq(s,"group-active")) op.states|=Style::GroupActive;
+        else if(eq(s,"group-focus")) op.states|=Style::GroupFocus;
+        else if(eq(s,"peer-hover")) op.states|=Style::PeerHover;
+        else if(eq(s,"peer-active")) op.states|=Style::PeerActive;
+        else if(eq(s,"peer-focus")) op.states|=Style::PeerFocus;
+        else if(eq(s,"peer-disabled")) op.states|=Style::PeerDisabled;
+        else if(eq(s,"only")) op.states|=Style::Only;
+        else if(eq(s,"checked")) op.states|=Style::Checked;
+        else if(eq(s,"peer-checked")) op.states|=Style::PeerChecked;
         else {
             int bp=eq(s,"sm")?1:eq(s,"md")?2:eq(s,"lg")?3:eq(s,"xl")?4:eq(s,"2xl")?5:0;
             if(!bp) return false;
@@ -221,6 +294,58 @@ template<class Sink> bool parseToken(char* s,Sink& sink) {
             return true;
         }
     }
+    if(prefix(s,"to-") && s[strlen(s)-1]=='%') {
+        const char* p=s+3;
+        int v=digits(p);
+        if(!eq(p,"%") || v<=0 || v>100) return false;
+        emit(Stop,v);
+        return true;
+    }
+    if(prefix(s,"shadow-") || prefix(s,"inset-shadow-")) {
+        bool inset=*s=='i';
+        char* spec=s+(inset?13:7);
+        if(*spec!='[') {
+            op.field=ShadowColor;
+            if(!color(spec,op)) return false;
+            sink(op);
+            return true;
+        }
+        const char* p=spec+1;
+        int metrics[4]={};
+        int n=0;
+        for(;n<4;n++) {
+            bool neg=*p=='-';
+            if(neg) p++;
+            int v=digits(p);
+            if(v<0 || v>512 || (neg && n==2)) return false;
+            metrics[n]=neg?-v:v;
+            if(prefix(p,"px")) p+=2;
+            if(*p!='_') return false;
+            ++p;
+            if(*p=='#' || prefix(p,"rgba(")) break;
+        }
+        uint32_t c;
+        if(n<2 || n>3 || !(*p=='#'?hex(p+1,c):rgba(p,c))) return false;
+        emit(ShadowX,metrics[0]); emit(ShadowY,metrics[1]);
+        emit(Spread,metrics[3]); emit(Inset,inset); emit(ShadowColor,c);
+        emit(Shadow,metrics[2]?metrics[2]:1);
+        return true;
+    }
+    if(prefix(s,"scale-[")) {
+        const char* p=s+7;
+        int integer=digits(p);
+        if(integer<0 || integer>10) return false;
+        int k=integer*100;
+        if(*p=='.') {
+            ++p;
+            if(*p<'0'||*p>'9') return false;
+            k+=10*(*p++-'0');
+            if(*p>='0'&&*p<='9') k+=*p++-'0';
+        }
+        if(!eq(p,"]")) return false;
+        emit(Scale,k);
+        return true;
+    }
     if(prefix(s,"grid-cols-")) {
         const char* p=s+10;
         int n=digits(p);
@@ -235,6 +360,8 @@ template<class Sink> bool parseToken(char* s,Sink& sink) {
         return true;
     }
     static const Token numeric[]={
+        {"rotate-",Rotate,1},{"scale-",Scale,1},{"translate-x-",TX,4},{"translate-y-",TY,4},
+        {"skew-x-",SkewX,1},{"skew-y-",SkewY,1},
         {"w-",W,4},{"h-",H,4},{"min-w-",MinW,4},{"min-h-",MinH,4},
         {"max-w-",MaxW,4},{"max-h-",MaxH,4},{"gap-",Gap,4},{"leading-",Leading,4},
         {"border-",Border,1},{"text-",Size,1},{"rounded-",Radius,1},
@@ -244,10 +371,10 @@ template<class Sink> bool parseToken(char* s,Sink& sink) {
     bool negative=*s=='-';
     if(negative) s++;
     for(auto& n:numeric) if(prefix(s,n.name)) {
-        if(negative && n.field<Top) return false;
+        if(negative && (n.field<Top || n.field==Scale)) return false;
         int v=number(s+strlen(n.name),n.value);
         if(v<0) break;
-        if((n.field==Opacity&&v>100)||(n.field==Size&&(v<1||v>128))) return false;
+        if((n.field==Scale&&v>1000)||(n.field==Opacity&&v>100)||(n.field==Size&&(v<1||v>128))) return false;
         emit(n.field,negative?-v:v);
         return true;
     }
@@ -297,6 +424,44 @@ Slot slots[64];
 unsigned char busy;
 }
 
+Style::Frame Style::sample(unsigned ms,int,int height) const {
+    Frame f{rotate,scale,translateX,translateY,opacity<0?100:opacity,skewX,skewY};
+    unsigned period=duration>0?(unsigned)duration:animation==Pulse?2000:1000;
+    int t=(int)((ms%period)*1000ULL/period);
+    switch(animation) {
+    case Spin: f.rotate+=360*t/1000; break;
+    case Pulse: {
+        int q=t<=500?2*t:2*(1000-t);
+        int eased=q*q/1000*(3000-2*q)/1000;
+        f.opacity=f.opacity*(2000-eased)/2000;
+        break;
+    }
+    case Ping: {
+        int fade=t>=750?0:1000-t*1000/750;
+        int k=fade*fade/1000;
+        f.scale=f.scale*(2000-k)/1000;
+        f.opacity=f.opacity*k/1000;
+        break;
+    }
+    case Bounce: {
+        int q=t<=500?2*t:2*(1000-t);
+        f.translateY-=(int)((int64_t)height*(1000000-q*q)/4000000);
+        break;
+    }
+    }
+    return f;
+}
+uint32_t Style::mix(uint32_t a,uint32_t b,unsigned elapsed,unsigned duration) {
+    if(!duration || elapsed>=duration) return b;
+    uint32_t result=0;
+    unsigned t=(uint64_t)elapsed*65536/duration;
+    for(int shift=0;shift<=24;shift+=8) {
+        unsigned v=((a>>shift)&255)*(65536-t)+((b>>shift)&255)*t;
+        result|=((v+32768)>>16)<<shift;
+    }
+    return result;
+}
+
 // Interpolate in premultiplied alpha so transparent stops do not darken the hue.
 uint32_t Style::gradientColor(int x,int y,int w,int h) const {
     if(!hasGradient() || w<1 || h<1) return hasBackground?background:0;
@@ -306,7 +471,33 @@ uint32_t Style::gradientColor(int x,int y,int w,int h) const {
         return (uint64_t)pos*256/(size-1);
     };
     unsigned t;
-    if(gradient==Right || gradient==Left) {
+    if(gradient==Radial || gradient==Conic) {
+        // Center the field on the box. Conic starts at twelve o'clock, clockwise.
+        double dx=2.0*x-(w-1), dy=2.0*y-(h-1);
+        if(gradient==Radial) {
+            auto root=[](double v) {
+#if defined(__aarch64__)
+                double r;
+                __asm__("fsqrt %d0, %d1" : "=w"(r) : "w"(v));
+                return r;
+#else
+                return __builtin_sqrt(v);
+#endif
+            };
+            double d=(w-1.0)*(w-1.0)+(h-1.0)*(h-1.0);
+            double r=dx*dx+dy*dy;
+            t=d==0?0:r>=d?256:(unsigned)(root(r/d)*256+0.5);
+        } else {
+            // atan approximation with <0.3 degree error, no libm dependency.
+            double u=dx<0?-dx:dx, v=dy<0?-dy:dy;
+            double ratio=u>v?v/u:v?u/v:0;
+            double theta=ratio*(32.0+11.12*(1-ratio));
+            if(u>v) theta=64-theta;
+            if(dy>0) theta=128-theta;
+            if(dx<0) theta=256-theta;
+            t=(unsigned)(theta+0.5);
+        }
+    } else if(gradient==Right || gradient==Left) {
         t=fraction(x,w);
         if(gradient==Left) t=256-t;
     } else if(gradient==Down || gradient==Up) {
@@ -317,6 +508,10 @@ uint32_t Style::gradientColor(int x,int y,int w,int h) const {
         if(gradient==DownLeft || gradient==UpLeft) u=256-u;
         if(gradient==UpLeft || gradient==UpRight) v=256-v;
         t=w==1?v:h==1?u:(u+v)/2;
+    }
+    if(stop>0 && stop<100) {
+        t=t*100/stop;
+        if(t>256) t=256;
     }
     uint32_t a=from, b=to;
     if(hasVia) {
