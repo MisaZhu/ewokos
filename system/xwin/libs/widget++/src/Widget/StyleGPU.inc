@@ -86,7 +86,14 @@ static bool styleGpu(graph_t* g, const grect_t& r, const Style& s, const Style::
 		req.unif=g2d_canvas(gpu.uniformId,48,12,1);
 		// Preserve painter ordering with CPU text and primitives on this surface.
 		rc=g2d_cl_dispatch(&req);
-		g2d_quiesce_on_fault(rc);
+		if(rc==G2D_ERR_TIMEOUT || rc==G2D_ERR_MMU_FAULT) {
+			// A submitted job may still be writing directly into the xwin
+			// surface. Older g2dclient versions log and return here. Do not
+			// release, replay or reuse its buffers without a reset fence.
+			__atomic_store_n(gpuCounts+6,(unsigned)-rc,__ATOMIC_RELAXED);
+			slog("Widget++ GPU fault %d, retaining surface until reboot\n",rc);
+			for(;;) sleep(60);
+		}
 	}
 	if(!rc) {
 		bool transform=f.rotate||f.scale!=100||f.skewX||f.skewY||f.translateX||f.translateY;

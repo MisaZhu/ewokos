@@ -4,6 +4,7 @@
 #include <x++/X.h>
 #ifdef WIDGET_A690
 #include <g2dclient/g2dclient.h>
+#include <unistd.h>
 #include <stdlib.h>
 #endif
 
