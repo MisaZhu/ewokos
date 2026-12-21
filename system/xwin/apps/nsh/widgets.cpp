@@ -931,14 +931,14 @@ JSValue controlValue(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
 struct SelectorPool {
     JSContext* c;
     const char **strings;
+    int capacity;
     int used=0;
-    static constexpr int Max=16384;
     ~SelectorPool(){
         while(used)JS_FreeCString(c,strings[--used]);
         delete[] strings;
     }
     const char* string(JSValueConst row,int i) {
-        if(used==Max)return nullptr;
+        if(used==capacity)return nullptr;
         Value v(c,JS_GetPropertyUint32(c,row,i));
         if(!JS_IsString(v.v))return nullptr;
         const char *s=JS_ToCString(c,v.v);
@@ -961,18 +961,20 @@ JSValue selectClasses(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
     int64_t nr=0,n=0;
     auto bad=[&](){return JS_ThrowRangeError(c,"invalid or oversized selector context");};
     if(argc!=2 || JS_GetLength(c,args[0],&nr)<0 || JS_GetLength(c,args[1],&n)<0 ||
-       nr<0||nr>256||n<1||n>MaxNodes)return bad();
+       nr<0||nr>128||n<1||n>MaxNodes)return bad();
     Owned<StyleRule> rules(nr+1);
     Owned<StyleElement> elements(n);
-    Owned<Attribute> attrs(n*8+64);
-    Owned<char> out(16385);
-    SelectorPool pool{c,new(std::nothrow) const char*[SelectorPool::Max]};
-    if(!rules.data||!elements.data||!attrs.data||!out.data||!pool.strings)return JS_ThrowOutOfMemory(c);
+    const int attrLimit=n*8+64, capacity=nr*2+n*3+attrLimit*2;
+    Owned<Attribute> attrs(attrLimit);
+    SelectorPool pool{c,new(std::nothrow) const char*[capacity],capacity};
+    if(!rules.data||!elements.data||!attrs.data||!pool.strings)return JS_ThrowOutOfMemory(c);
+    size_t bytes=1;
     for(int i=0;i<nr;++i){
         Value row(c,JS_GetPropertyUint32(c,args[0],i));
         auto &r=rules.data[i];
         if(JS_IsException(row.v)||!(r.selector=pool.string(row.v,0))||
            !(r.classes=pool.string(row.v,1)))return bad();
+        bytes+=strlen(r.classes)+1;
     }
     int used=0;
     for(int i=0;i<n;++i){
@@ -1004,7 +1006,11 @@ JSValue selectClasses(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
         ++used;
     }
     StyleSheet sheet{rules.data,(unsigned)nr};
-    if(!sheet.collect(elements.data[n-1],out.data,16385))return bad();
+    bytes+=strlen(elements.data[n-1].classes);
+    if(bytes>16385)bytes=16385;
+    Owned<char> out(bytes);
+    if(!out.data)return JS_ThrowOutOfMemory(c);
+    if(!sheet.collect(elements.data[n-1],out.data,bytes))return bad();
     return JS_NewString(c,out.data);
 }
 

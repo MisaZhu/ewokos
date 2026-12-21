@@ -414,6 +414,7 @@
   }
   // Rules are scoped to the owning View. Only the native selector matcher
   // understands selector grammar. Compact descriptions contain no callbacks.
+  const matchedRules=new Map();
   function matchingClasses(element) {
     const rows=[], ids=new Map();
     function add(e) {
@@ -432,16 +433,26 @@
       return prev;
     }
     add(element);
-    return nativeXwinSelect(element.sheet,rows);
+    const key=JSON.stringify([element.sheet,rows]);
+    if(matchedRules.has(key))return matchedRules.get(key);
+    const classes=nativeXwinSelect(element.sheet,rows);
+    if(key.length<4096 && classes.length<2048) {
+      if(matchedRules.size>=256)matchedRules.delete(matchedRules.keys().next().value);
+      matchedRules.set(key,classes);
+    }
+    return classes;
   }
   function describe(type,p,parent) {
     const owner=nodes[parent], prev=owner?.lastChild;
     const classes=classOf(p);
-    const index=prev?prev.index+1:1;
+    const index=(owner?.childIndex||0)+1;
     let sheet=owner?.element?.sheet;
     if(p.styleSheet && typeof globalThis.nativeXwinSelect==="function")
       sheet=[...(sheet||[]),...Object.entries(p.styleSheet)];
-    const count=owner?.childCount??1;
+    // Resolve last/only after all components return, including fragments,
+    // Each, and empty conditional children. Do not re-execute component code.
+    const count=parent<0?1:0;
+    if(sheet||/(last|only):/.test(classes))nodes.structural=true;
     const isGroup=/(^|\s)group(\s|$)/.test(classes);
     const isPeer=/(^|\s)peer(\s|$)/.test(classes);
     const watch=sheet||isGroup||isPeer;
@@ -470,7 +481,7 @@
     let hit=x==null?null:nodes.findLast(n=>inside(n.visible,x,y));
     const path=new Set();
     while(hit) {
-      if(hit.element[variant==="hover:"?"hover":"active"])path.add(hit.id);
+      if(hit.element?.[variant==="hover:"?"hover":"active"])path.add(hit.id);
       hit=nodes[hit.parent];
     }
     if((old?.size||0)===path.size && [...path].every(i=>old.has(i)))return;
@@ -478,7 +489,7 @@
     invalidate();
   }
   function styleOf(p,e) {
-    const tokens=e.sheet?matchingClasses(e):e.classes;
+    const tokens=e?.sheet && (e.count>0 || !nodes.batchedLayout)?matchingClasses(e):e?.classes||"";
     if(!tokens || !globalThis.nativeXwinStyle)return fallbackStyle(p,tokens);
     const state=/(?:first|last|odd|even|only|checked|group-\w+|peer-\w+):/.test(tokens)?e.state:e.state&31;
     const key=nodes.width+":"+state+":"+tokens;
@@ -718,11 +729,46 @@
       if(parent===-1 && props.renderer==="nsh-xwin") nodes.xwin=true;
       return visit(props.children,parent,available);
     }
-    const element=describe(type,props,parent);
+    const owner=nodes[parent];
+    const element=(props.class||props.className||props.styleSheet||owner?.element?.sheet||
+      owner?.element?.group||owner?.lastChild?.peers)?describe(type,props,parent):null;
     const s=styleOf(props,element);
     if(parent>=0 && nodes[parent].classInk!=null && s.color==null)s.color=nodes[parent].classInk;
     if (s.display==="none" || (type==="Overlay" && props.visible===false)) return;
     if (type==="Overlay") Object.assign(s,{position:"absolute",top:0,bottom:0,left:0,right:0});
+    const n=measureStyle(type,props,parent,s,available,nodes.length);
+    const {args,grid,width}=n;
+    const input=type==="Input";
+    if(parent===-1) {
+      if(globalThis.__nshTestRenderer==="legacy")nodes.xwin=false;
+      nodes.batchedLayout=nodes.xwin && globalThis.__nshTestRenderer!=="full" &&
+        typeof globalThis.nativeLayout==="function";
+    }
+    const id=nodes.batchedLayout?nodes.length:nativeAdd(...args);
+    n.id=id;
+    n.element=element;
+    if(owner) {
+      owner.childIndex=(owner.childIndex||0)+1;
+      owner.lastChild=element;
+    }
+    if(element?.classes||element?.sheet||nodes[parent]?.classInk!=null)n.classInk=s.color;
+    if(s.opacity!=null && (props.class||props.className) || nodes[parent]?.classOpacity!=null)
+      n.classOpacity=(nodes[parent]?.classOpacity??1)*Math.min(1,Math.max(0,s.opacity??1));
+    nodes.push(n);
+    if(props.tooltip)run(attachTip,{key:id},()=>attachTip(n,props.tooltip));
+    if(type==="Scroll") n.scroll=scrollIndex++;
+    if((input || props.focusable) && typeof props.ref==="function") props.ref({
+      focus:()=>focusInput(n),blur:()=>{if(inputId===id)focusInput(null)}
+    });
+    const children=type==="Button"?props.children??props.label:props.children;
+    const row=s.flexDirection==="row" && Array.isArray(children);
+    const columns=grid||(row?children.filter(c=>c?.props?.style?.flex===1).length:0);
+    const descend=()=>visit(children,id,columns>1?(width-(columns-1)*(s.gap||0))/columns:width);
+    if(type===View || type==="Button" || type==="Scroll" || type==="Overlay") props.__scope?props.__scope(descend):descend();
+    if(parent===-1)for(const popup of globalThis.popups)visit(popup,id,width);
+    if(parent===-1 && globalThis.baseAlert) visit(baseAlert(),id,width);
+  }
+  function measureStyle(type,props,parent,s,available,id) {
     const p=s.padding||0, px=s.paddingHorizontal??p, py=s.paddingVertical??p;
     const left=s.paddingStart??s.paddingLeft??px, right=s.paddingEnd??s.paddingRight??px;
     const mx=s.marginHorizontal??s.margin??0,my=s.marginVertical??s.margin??0;
@@ -732,7 +778,7 @@
     if(type==="Video" && !s.height) s.height=Math.round(width/(s.aspectRatio||16/9));
     const input=type==="Input";
     const identity=(input||props.focusable) && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
-    const previous=input && previousInputs.get(nodes.length);
+    const previous=input && previousInputs.get(id);
     const value=input && String(props.value??(previous?.identity===identity?previous.value:props.defaultValue)??"");
     const label=input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
       : type===Text?flatten(props.children):"";
@@ -749,32 +795,28 @@
       s.marginStart??s.marginLeft??mx,s.marginEnd??s.marginRight??mx,s.marginTop??my,s.marginBottom??my,
       +s.minWidth||0,+s.minHeight||0,+s.maxWidth||0,+s.maxHeight||0,+(s.position==="absolute"),
       s.start??s.left??-32768,s.end??s.right??-32768,s.top??-32768,s.bottom??-32768,+(type==="Scroll"),+(s.flexWrap==="wrap")];
-    if(parent===-1) {
-      if(globalThis.__nshTestRenderer==="legacy")nodes.xwin=false;
-      nodes.batchedLayout=nodes.xwin && globalThis.__nshTestRenderer!=="full" &&
-        typeof globalThis.nativeLayout==="function";
+    return {id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity,width,grid,available};
+  }
+  function finishSelectors() {
+    if(!nodes.structural||!nodes.batchedLayout)return;
+    for(const n of nodes) {
+      const e=n.element;
+      if(!e||n.parent<0)continue;
+      e.count=nodes[n.parent].childIndex;
+      if(e.index===e.count)e.state|=64;
+      if(e.count===1)e.state|=65536;
     }
-    const id=nodes.batchedLayout?nodes.length:nativeAdd(...args);
-    const n={id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity};
-    n.element=element;
-    if(parent>=0)nodes[parent].lastChild=element;
-    if(element.classes||element.sheet||nodes[parent]?.classInk!=null)n.classInk=s.color;
-    if(s.opacity!=null && (props.class||props.className) || nodes[parent]?.classOpacity!=null)
-      n.classOpacity=(nodes[parent]?.classOpacity??1)*Math.min(1,Math.max(0,s.opacity??1));
-    nodes.push(n);
-    if(props.tooltip)run(attachTip,{key:id},()=>attachTip(n,props.tooltip));
-    if(type==="Scroll") n.scroll=scrollIndex++;
-    if((input || props.focusable) && typeof props.ref==="function") props.ref({
-      focus:()=>focusInput(n),blur:()=>{if(inputId===id)focusInput(null)}
-    });
-    const children=type==="Button"?props.children??props.label:props.children;
-    n.childCount=Array.isArray(children)?children.flat(Infinity).filter(c=>c!=null&&typeof c!=="boolean").length:1;
-    const row=s.flexDirection==="row" && Array.isArray(children);
-    const columns=grid||(row?children.filter(c=>c?.props?.style?.flex===1).length:0);
-    const descend=()=>visit(children,id,columns>1?(width-(columns-1)*(s.gap||0))/columns:width);
-    if(type===View || type==="Button" || type==="Scroll" || type==="Overlay") props.__scope?props.__scope(descend):descend();
-    if(parent===-1)for(const popup of globalThis.popups)visit(popup,id,width);
-    if(parent===-1 && globalThis.baseAlert) visit(baseAlert(),id,width);
+    for(const n of nodes) {
+      const e=n.element, p=nodes[n.parent];
+      if(!(e?.sheet||e && /(last|only):/.test(e.classes)||p?.restyled))continue;
+      const s=styleOf(n.props,e);
+      if(p?.classInk!=null && s.color==null)s.color=p.classInk;
+      if(n.type==="Overlay")Object.assign(s,{position:"absolute",top:0,bottom:0,left:0,right:0});
+      Object.assign(n,measureStyle(n.type,n.props,n.parent,s,n.available,n.id));
+      n.restyled=true;
+      n.classInk=s.color;
+      n.classOpacity=(p?.classOpacity??1)*Math.min(1,Math.max(0,s.opacity??1));
+    }
   }
   function intersect([a,b,c,d],[x,y,w,h]) {
     return [Math.max(a,x),Math.max(b,y),Math.max(0,Math.min(a+c,x+w)-Math.max(a,x)),Math.max(0,Math.min(b+d,y+h)-Math.max(b,y))];
@@ -912,6 +954,7 @@
       globalThis.popupHeight=h;
       if(widgetApp || modules["nsh/desktop"]?.currentWindow?.()?.options?.renderer==="nsh-xwin") nodes.xwin=true;
       visit(root,-1,w);
+      finishSelectors();
       // Inserting a list row before a focused input changes its layout id.
       // Restore focus only when a single field matches the prior identity.
       const old=previousInputs.get(inputId);
@@ -994,7 +1037,7 @@
         if(!nodes.items)globalThis.nativeClip?.(...clip);
         const prior=previous?.[n.id];
         if(nodes.xwin && s.duration>0)transition(n,prior);
-        if(p?.animatedInk!=null && !n.element.classes && n.props.style?.color==null)s.color=p.animatedInk;
+        if(p?.animatedInk!=null && !n.element?.classes && n.props.style?.color==null)s.color=p.animatedInk;
         if(n.motion||p?.animatedInk!=null)n.animatedInk=s.color;
         if(n.motion||p?.motionOpacity!=null)
           n.classOpacity=n.motionOpacity=(p?.classOpacity??1)*(s.opacity??1);
@@ -1008,7 +1051,7 @@
         const bg=tint(s.backgroundColor,0),border=tint(s.borderColor,0),r=Math.min(256,s.borderRadius||0);
         const edge=border&&s.borderWidth||0;
         if(n.props.__shader?.kind==="Shader") n.props.__shader.pass(n.box,r);
-        if(paint && (s.animation>0 || s.shadow>0 || s.stop || s.gradient>=8 ||
+        if(paint && (s.animation>0 || s.shadow>0 || s.shadowX || s.shadowY || s.shadowSpread || s.stop || s.gradient>=8 ||
            s.rotate || s.skewX || s.skewY || s.boxScale!=null || s.translateX || s.translateY)) {
           let time=0;
           if(s.animation>0) {
