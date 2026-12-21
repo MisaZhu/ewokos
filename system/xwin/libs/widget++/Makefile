@@ -75,3 +75,7 @@ test-style: stylec
 	$(ARCH)/stylec SaveButton 'bg-accent hover:bg-blue-600 md:dark:hover:bg-red-500 px-3 py-1.5' > $(ARCH)/SaveButton.h
 	$(HOSTCXX) -std=c++14 -Iinclude -I$(ARCH) tests/style.cc src/Widget/Style.cc -o $(ARCH)/test-style
 	$(ARCH)/test-style
+	! $(ARCH)/stylec BadVariant 'p-2 unknown:bg-black'
+	! $(ARCH)/stylec 1Invalid 'p-2'
+	! $(ARCH)/stylec 'not-ok' 'p-2'
+	! $(ARCH)/stylec class 'p-2'
