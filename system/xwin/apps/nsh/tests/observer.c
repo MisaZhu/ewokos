@@ -18,12 +18,37 @@ static uint64_t now(void) {
     kernel_tic_nsec(&n);
     return n/1000;
 }
+// xserverd emits rows from win_head (back) to win_tail (front).
+// Reject ambiguous rows above the target rather than credit their pixels.
+static int gallery_pid(char *list) {
+    int pid=0;
+    while(list && *list) {
+        char *row=list;
+        list=strchr(row,'\n');
+        if(list)*list++=0;
+        char *pos=strstr(row,"(x:");
+        if(!pos){pid=0;continue;}
+        if(strstr(pos,") vis:0 "))continue;
+        if(strstr(row,"Native Shell Gallery (x:740, y:457, w:1080, h:850) vis:1 rdy:1")){
+            char *next;
+            strtol(row,&next,10);
+            pid=atoi(next);
+            continue;
+        }
+        if(!pid)continue;
+        char *yp=strstr(pos,", y:"), *wp=strstr(pos,", w:"), *hp=strstr(pos,", h:");
+        if(!yp || !wp || !hp || !strstr(pos,") vis:1 ")){pid=0;continue;}
+        int64_t x=atoi(pos+3),y=atoi(yp+4),w=atoi(wp+4),h=atoi(hp+4);
+        if(w>0 && h>0 && x<1820 && x+w>972 &&
+           ((y<884 && y+h>594) || (y<1275 && y+h>1155)))pid=0;
+    }
+    return pid;
+}
 static int visible(void) {
     char *s=dev_cmd("/dev/x","list");
-    if(!s)return 0;
-    int match=strstr(s,"Native Shell Gallery (x:740, y:457, w:1080, h:850) vis:1 rdy:1")!=NULL;
+    int pid=gallery_pid(s);
     free(s);
-    return match;
+    return pid;
 }
 static int pushes(void) {
     char *s=dev_cmd("/dev/disp0","fps");
@@ -62,9 +87,9 @@ static void observe(region *s,unsigned hash,uint64_t t) {
     s->candidate=hash;
 }
 static void report(const char *name,region *s,unsigned elapsed) {
-    printf(" %s_n=%u fps100=%u p95=%u max=%u",name,s->n,
-        (unsigned)(100000000ULL*s->n/elapsed),
-        s->n>1?s->dt[((s->n-1)*95+99)/100]:0,s->n?s->dt[s->n-1]:0);
+    printf(" %s_n=%u %s_fps100=%u %s_p95=%u %s_max=%u",name,s->n,name,
+        (unsigned)(100000000ULL*s->n/elapsed),name,
+        s->n>1?s->dt[((s->n-1)*95+99)/100]:0,name,s->n?s->dt[s->n-1]:0);
     s->n=0;
 }
 int main(int argc,char **argv) {
@@ -80,24 +105,28 @@ int main(int argc,char **argv) {
     surface=shmat(id,NULL,0);
     close(fd);
     if(!surface || surface==(void*)-1)return 5;
-    int active=0;
-    uint64_t check=0;
     for(int block=0;block<blocks;block++){
+        int pid=visible();
+        if(!pid){
+            // No reads while covered.
+            printf("OBS t_ms=%u skip=covered_or_absent\n",(unsigned)kernel_tic_ms(0));
+            fflush(stdout);
+            usleep(2000000);
+            continue;
+        }
         int before=pushes();
-        uint64_t start=now(),t=start;
+        tw.stable=tw.candidate=sample(698,120);
+        an.stable=an.candidate=sample(137,290);
+        uint64_t start=now(),t=start,check=t+100000;
         unsigned n=0,worst=0;
+        int valid=1;
         while(t-start<2000000){
             if(t>=check){
-                int show=visible();
-                if(show && !active){
-                    tw.stable=tw.candidate=sample(698,120);
-                    an.stable=an.candidate=sample(137,290);
-                }
-                active=show;
-                check=t+200000;
+                if(visible()!=pid){valid=0;break;}
+                check=t+100000;
             }
-            if(!active){usleep(100000);t=now();continue;}
-            usleep(2000);
+            uint64_t spent=now()-t;
+            if(spent<1500)usleep(1500-spent);
             unsigned a=sample(698,120),b=sample(137,290);
             uint64_t end=now();
             if(end-t>worst)worst=end-t;
@@ -107,11 +136,17 @@ int main(int argc,char **argv) {
             ++n;
         }
         int after=pushes();
-        printf("OBS t_ms=%u us=%u frames=%d..%d samples=%u worst=%u",
-               (unsigned)(start/1000),(unsigned)(t-start),before,after,n,worst);
-        report("TW",&tw,t-start);
-        report("AN",&an,t-start);
-        puts("");
+        if(valid && visible()==pid){
+            printf("OBS t_ms=%u us=%u pid=%d frames=%d..%d samples=%u worst=%u",
+                   (unsigned)(start/1000),(unsigned)(t-start),pid,before,after,n,worst);
+            report("TW",&tw,t-start);
+            report("AN",&an,t-start);
+            puts("");
+        } else {
+            tw.n=an.n=0;
+            printf("OBS t_ms=%u skip=partial\n",(unsigned)(start/1000));
+            if(t-start<2000000)usleep(2000000-(t-start));
+        }
         fflush(stdout);
     }
     shmdt((void*)surface);
