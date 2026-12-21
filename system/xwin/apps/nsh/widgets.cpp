@@ -2,6 +2,7 @@
 // only the placement of each FIXED container is relative to its parent.
 #include <Widget/RootWidget.h>
 #include <Widget/Style.h>
+#include <Widget/Selector.h>
 #include <Widget/Label.h>
 #include <Widget/Button.h>
 #include <Widget/EditLine.h>
@@ -70,6 +71,30 @@ struct Paint {
             if(!lines) {
                 int64_t fields;
                 if(JS_GetLength(ctx,run.v,&fields)<0)return false;
+                if(fields==29) {
+                    int32_t fx[29];
+                    for(int j=6;j<29;++j) {
+                        Value v(ctx,JS_GetPropertyUint32(ctx,run.v,j));
+                        if(JS_IsException(v.v)||JS_ToInt32(ctx,&fx[j],v.v))return false;
+                        if(j!=7&&j!=9&&j!=10&&j!=11&&j!=18&&j!=21 &&
+                           (fx[j]<-32768||fx[j]>32767)) {
+                            JS_ThrowRangeError(ctx,"invalid effect dimensions");
+                            return false;
+                        }
+                    }
+                    Style s{};
+                    s.radius=a[4];s.background=a[5];s.hasBackground=true;
+                    s.borderWidth=fx[6];s.borderColor=fx[7];s.hasBorderColor=true;
+                    s.gradient=fx[8];s.from=fx[9];s.to=fx[10];s.via=fx[11];
+                    s.hasFrom=s.hasTo=s.gradient>=0;s.hasVia=fx[12]!=0;s.stop=fx[13];
+                    s.shadow=fx[14];s.shadowX=fx[15];s.shadowY=fx[16];s.shadowSpread=fx[17];
+                    s.shadowColor=fx[18];s.hasShadowColor=true;s.insetShadow=fx[19]!=0;
+                    s.animation=fx[20];s.rotate=fx[22];s.scale=fx[23];s.opacity=100;
+                    s.translateX=fx[24];s.translateY=fx[25];s.skewX=fx[26];s.skewY=fx[27];s.duration=fx[28];
+                    if(a[2]>0&&a[3]>0)
+                        styleBox(nsh_shader_target(),{a[0],a[1],a[2],a[3]},s,s.sample((unsigned)fx[21],a[2],a[3]));
+                    continue;
+                }
                 if(fields==8 || fields==9) {
                     // Gradient commands extend the numeric rect tuple. This
                     // keeps clipping, batching and dirty comparison identical.
@@ -275,7 +300,8 @@ struct Branch: Container {
         if(owner->mask==Drop && getRoot()->getDraged())
             return kind==Range && getRoot()->getDraged()==control;
         int x=ev->value.mouse.x,y=ev->value.mouse.y;
-        return (flags & owner->mask) && x>=clip.x && y>=clip.y &&
+        return x>=bounds.x && y>=bounds.y && x<bounds.x+bounds.w && y<bounds.y+bounds.h &&
+               (flags & owner->mask) && x>=clip.x && y>=clip.y &&
                x<clip.x+clip.w && y<clip.y+clip.h;
     }
 };
@@ -900,6 +926,94 @@ JSValue controlValue(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
     return JS_NULL;
 }
 
+// Scope all borrowed JS strings to one selector query. No JS pointers survive
+// matching and the native parser sees only a bounded, acyclic ancestry chain.
+struct SelectorPool {
+    JSContext* c;
+    const char **strings;
+    int capacity;
+    int used=0;
+    ~SelectorPool(){
+        while(used)JS_FreeCString(c,strings[--used]);
+        delete[] strings;
+    }
+    const char* string(JSValueConst row,int i) {
+        if(used==capacity)return nullptr;
+        Value v(c,JS_GetPropertyUint32(c,row,i));
+        if(!JS_IsString(v.v))return nullptr;
+        const char *s=JS_ToCString(c,v.v);
+        if(s)strings[used++]=s;
+        return s;
+    }
+};
+struct Attribute {const char *key,*value;};
+const char* attribute(const StyleElement *e,const char *key) {
+    auto a=static_cast<const Attribute*>(e->data);
+    for(;a && a->key;++a)if(!strcmp(key,a->key))return a->value;
+    return nullptr;
+}
+template<class T> struct Owned {
+    T* data;
+    Owned(int n):data(new(std::nothrow) T[n]{}){}
+    ~Owned(){delete[] data;}
+};
+JSValue selectClasses(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
+    int64_t nr=0,n=0;
+    auto bad=[&](){return JS_ThrowRangeError(c,"invalid or oversized selector context");};
+    if(argc!=2 || JS_GetLength(c,args[0],&nr)<0 || JS_GetLength(c,args[1],&n)<0 ||
+       nr<0||nr>128||n<1||n>MaxNodes)return bad();
+    Owned<StyleRule> rules(nr+1);
+    Owned<StyleElement> elements(n);
+    const int attrLimit=n*8+64, capacity=nr*2+n*3+attrLimit*2;
+    Owned<Attribute> attrs(attrLimit);
+    SelectorPool pool{c,new(std::nothrow) const char*[capacity],capacity};
+    if(!rules.data||!elements.data||!attrs.data||!pool.strings)return JS_ThrowOutOfMemory(c);
+    size_t bytes=1;
+    for(int i=0;i<nr;++i){
+        Value row(c,JS_GetPropertyUint32(c,args[0],i));
+        auto &r=rules.data[i];
+        if(JS_IsException(row.v)||!(r.selector=pool.string(row.v,0))||
+           !(r.classes=pool.string(row.v,1)))return bad();
+        bytes+=strlen(r.classes)+1;
+    }
+    int used=0;
+    for(int i=0;i<n;++i){
+        Value row(c,JS_GetPropertyUint32(c,args[1],i));
+        auto &e=elements.data[i];
+        if(JS_IsException(row.v)||!(e.type=pool.string(row.v,0))||
+           !(e.id=pool.string(row.v,1))||!(e.classes=pool.string(row.v,2)))return bad();
+        int32_t a[5];
+        for(int j=0;j<5;j++) {
+            Value v(c,JS_GetPropertyUint32(c,row.v,j+3));
+            if(JS_IsException(v.v)||JS_ToInt32(c,a+j,v.v))return JS_EXCEPTION;
+        }
+        if(a[3]>=i||a[4]>=i)return bad();
+        e.state=a[0];e.index=a[1];e.count=a[2];
+        if(a[3]>=0)e.parent=elements.data+a[3];
+        if(a[4]>=0)e.previous=elements.data+a[4];
+        Value list(c,JS_GetPropertyUint32(c,row.v,8));
+        if(JS_IsNull(list.v))continue;
+        int64_t count=0;
+        if(JS_IsException(list.v)||JS_GetLength(c,list.v,&count)<0||count<0||count>=n*8+64-used)return bad();
+        e.attribute=attribute;
+        e.data=attrs.data+used;
+        for(int j=0;j<count;j++){
+            Value pair(c,JS_GetPropertyUint32(c,list.v,j));
+            auto &at=attrs.data[used++];
+            if(JS_IsException(pair.v)||!(at.key=pool.string(pair.v,0))||
+               !(at.value=pool.string(pair.v,1)))return bad();
+        }
+        ++used;
+    }
+    StyleSheet sheet{rules.data,(unsigned)nr};
+    bytes+=strlen(elements.data[n-1].classes);
+    if(bytes>16385)bytes=16385;
+    Owned<char> out(bytes);
+    if(!out.data)return JS_ThrowOutOfMemory(c);
+    if(!sheet.collect(elements.data[n-1],out.data,bytes))return bad();
+    return JS_NewString(c,out.data);
+}
+
 // Resolve class tokens once in Widget++. The runtime caches the resulting
 // sparse properties and merges explicit TSX styles before measuring text.
 JSValue widgetStyle(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
@@ -934,8 +1048,28 @@ JSValue widgetStyle(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
     auto color=[&](const char *name,uint32_t value){
         if(ok)ok=JS_SetPropertyStr(c,obj,name,JS_NewUint32(c,value))>=0;
     };
+    auto offset=[&](const char *name,int value){
+        if(ok && value!=-32768)ok=JS_SetPropertyStr(c,obj,name,JS_NewInt32(c,value))>=0;
+    };
+    number("duration",s.duration);
+    if(s.animation>0)number("animation",s.animation);
+    if(s.rotate)offset("rotate",s.rotate);
+    if(s.scale!=100)number("boxScale",s.scale);
+    if(s.skewX)offset("skewX",s.skewX);
+    if(s.skewY)offset("skewY",s.skewY);
+    if(s.translateX)offset("translateX",s.translateX);
+    if(s.translateY)offset("translateY",s.translateY);
+    if(s.shadow>=0) {
+        number("shadow",s.shadow);
+        offset("shadowX",s.shadowX);
+        offset("shadowY",s.shadowY);
+        offset("shadowSpread",s.shadowSpread);
+        color("shadowColor",s.shadowColor);
+        number("insetShadow",s.insetShadow?1:0);
+    }
     if(s.hasBackground)color("backgroundColor",s.background);
     if(s.hasGradient()) {
+        if(s.stop>0)number("stop",s.stop);
         number("gradient",s.gradient);
         color("from",s.from);
         color("to",s.to);
@@ -959,9 +1093,6 @@ JSValue widgetStyle(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
     number("marginBottom",s.marginBottom);
     if(s.absolute>=0)str("position",s.absolute?"absolute":"relative");
     if(s.overflowHidden>=0)str("overflow",s.overflowHidden?"hidden":"visible");
-    auto offset=[&](const char *name,int value){
-        if(ok && value!=-32768)ok=JS_SetPropertyStr(c,obj,name,JS_NewInt32(c,value))>=0;
-    };
     offset("left",s.left);
     offset("right",s.right);
     offset("top",s.top);
@@ -1036,6 +1167,7 @@ extern "C" void widgets_window(int id,int action) {
 
 extern "C" void register_widgets(JSContext *c,JSValueConst global) {
     const struct { const char *name; JSCFunction *fn; int arity; } api[]={
+        {"nativeXwinSelect",selectClasses,2},
         {"nativeXwinStyle",widgetStyle,3},{"nativeXwinBatch",batch,4},{"nativeXwinBegin",begin,2},{"nativeXwinNode",node,15},{"nativeXwinValue",controlValue,1},{"nativeXwinEnd",end,0},
         {"nativeXwinScroll",scrollPosition,1},{"nativeXwinEvent",event,4},{"nativeXwinEdit",edit,1},{"nativeXwinStats",stats,0}
     };

@@ -140,6 +140,46 @@ static JSValue native_call(JSContext *c, JSValueConst self, int argc, JSValueCon
     return JS_ThrowInternalError(c,"layout or signal operation %d failed",op);
 }
 
+/* Batch the existing Taffy ABI without creating a second style parser. */
+static JSValue native_layout(JSContext *c, JSValueConst self, int argc, JSValueConst *args) {
+    int64_t count;
+    if(argc!=3 || !JS_IsArray(args[2]) || JS_GetLength(c,args[2],&count)<0 || count>4096)
+        return JS_ThrowRangeError(c,"invalid layout batch");
+    layout_reset();
+    for(int i=0;i<count;i++) {
+        JSValue row=JS_GetPropertyUint32(c,args[2],i);
+        int64_t n;
+        if(JS_IsException(row)) return JS_EXCEPTION;
+        if(!JS_IsArray(row) || JS_GetLength(c,row,&n)<0 || n!=29) {
+            JS_FreeValue(c,row);
+            return JS_ThrowTypeError(c,"invalid layout style");
+        }
+        JSValue a[29];
+        int j=0;
+        for(;j<29;j++) {
+            a[j]=JS_GetPropertyUint32(c,row,j);
+            if(JS_IsException(a[j])) break;
+        }
+        JS_FreeValue(c,row);
+        JSValue id=j==29?native_call(c,self,29,a,0):JS_EXCEPTION;
+        while(j>0) JS_FreeValue(c,a[--j]);
+        if(JS_IsException(id)) return JS_EXCEPTION;
+        JS_FreeValue(c,id);
+    }
+    if(JS_IsException(native_call(c,self,2,args,1))) return JS_EXCEPTION;
+    JSValue boxes=JS_NewArray(c);
+    if(JS_IsException(boxes)) return JS_EXCEPTION;
+    for(int i=0;i<count;i++) {
+        JSValue id=JS_NewInt32(c,i);
+        JSValue box=native_call(c,self,1,&id,2);
+        if(JS_IsException(box) || JS_SetPropertyUint32(c,boxes,i,box)<0) {
+            JS_FreeValue(c,boxes);
+            return JS_EXCEPTION;
+        }
+    }
+    return boxes;
+}
+
 static int exception(void) {
     JSValue error = JS_GetException(ctx);
     const char *msg = JS_ToCString(ctx,error);
@@ -274,6 +314,7 @@ int nsh_open(const char *path) {
     JSValue global = JS_GetGlobalObject(ctx);
     if (!strcmp(path,NSH_XPROCS_ENTRY)) register_process(ctx,global);
     register_widgets(ctx,global);
+    JS_SetPropertyStr(ctx,global,"nativeLayout",JS_NewCFunction(ctx,native_layout,"nativeLayout",3));
     register_desktop(ctx,global);
     register_sound(ctx,global);
     register_web(ctx,global);

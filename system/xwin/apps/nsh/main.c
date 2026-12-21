@@ -21,6 +21,19 @@ void desktop_refresh(void);
 /* Multiple windows, single event thread. libx owns the workspace mapping,
  * which can be replaced on every resize. Borrow it only during repaint. */
 static graph_t *canvas;
+static xwin_t *painting_window;
+static bool damage_staged;
+
+int nsh_workspace_id(void) {
+    return painting_window && painting_window->xinfo ? painting_window->xinfo->ws_g_shm_id : -1;
+}
+
+void nsh_damage(const grect_t *area) {
+    if (!painting_window) return;
+    xwin_set_damage(painting_window,area);
+    damage_staged=true;
+}
+
 graph_t *nsh_shader_target(void) { return canvas; }
 static font_t *font, *han_font;
 static font_t* text_face(const char* text) {
@@ -97,7 +110,12 @@ int nsh_width(int size, const char *text) {
 static void repaint(xwin_t *win, graph_t *g) {
     nsh_desktop_event(desktop_id(win),0);
     canvas = g;
+    painting_window = win;
+    damage_staged = false;
     nsh_render(g->w, g->h);
+    /* A full legacy frame may supersede a still-pending partial handoff. */
+    if(!damage_staged || nsh_failed()) xwin_set_damage(win,NULL);
+    painting_window = NULL;
     graph_unset_clip(canvas);
     canvas = NULL;
     if (!nsh_failed() && nsh_needs_render() && followups++ < 3)

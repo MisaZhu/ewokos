@@ -93,10 +93,10 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
     if(!items?.length)return;
     const icon=get("@tray").state().bounds;
     const render=items=>items.flatMap(item=>item.submenu?render(item.submenu):item.label?
-      [h("View",{style:{padding:9},onPress:()=>{get("@menu")?.close();item.onSelect?.();}},
+      [h("View",{__control:"MenuItem",__text:item.label,style:{padding:9},onPress:()=>{get("@menu")?.close();item.onSelect?.();}},
         h("Text",{style:{fontSize:14,color:"#193455"}},(item.checked?"✓ ":"")+item.label))]:[]);
     const rows=render(items);
-    open(()=>h("View",{style:{flex:1,backgroundColor:"#f7f9ff"}},rows),{id:"@menu",kind:"popup",
+    open(()=>h("View",{__control:"Menu",style:{flex:1,backgroundColor:"#f7f9ff"}},rows),{id:"@menu",kind:"popup",
       defaultPosition:{x:icon.origin.x-142,y:icon.origin.y+38},defaultSize:{width:178,height:rows.length*38}});
   }
   // Guest-local, session-scoped notifications. No outbound service or
