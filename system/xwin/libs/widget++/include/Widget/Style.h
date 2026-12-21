@@ -31,6 +31,7 @@ struct Style {
     int radius, borderWidth, opacity, shadow, duration;
     int absolute, overflowHidden;
     int top, bottom, left, right; // -32768 when unset
+    int columns;
     // opacity is a percentage; shadow is a suggested extent in pixels.
     static Style resolve(const char* classes, unsigned state=0, int viewport=0,
                          const StyleTheme* theme=0);

@@ -57,6 +57,8 @@ int main() {
     s=Style::resolve("bg-linear-to-br from-accent dark:from-black to-white duration-200 transition",Style::Dark);
     assert(s.gradient==Style::DownRight && s.gradientColor(5,5,11,11)==0xff808080);
     assert(s.duration==200);
+    assert(Style::resolve("grid grid-cols-2 lg:grid-cols-4",0,1024).columns==4);
+    assert(Style::resolve("grid-cols-0 grid-cols-33").columns==-1);
     Style::clearCache();
     assert(!Style::resolve(nullptr).hasColor);
 }

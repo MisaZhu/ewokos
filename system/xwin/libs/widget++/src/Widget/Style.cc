@@ -12,7 +12,7 @@ namespace {
 // Stable opcode order shared with the host compiler.
 enum Field {
     W,H,MinW,MinH,MaxW,MaxH,PL,PR,PT,PB,ML,MR,MT,MB,Gap,Flex,Row,Wrap,Align,Justify,
-    Size,Bold,Text,Leading,Radius,Border,Opacity,Shadow,Duration,Absolute,Overflow,Top,Bottom,Left,Right,Bg,Fg,Stroke,Gradient,From,Via,To,Transition,Fields
+    Size,Bold,Text,Leading,Radius,Border,Opacity,Shadow,Duration,Absolute,Overflow,Top,Bottom,Left,Right,Bg,Fg,Stroke,Gradient,From,Via,To,Transition,Columns,Fields
 };
 int Style::* const members[] = {
     &Style::width,&Style::height,&Style::minWidth,&Style::minHeight,&Style::maxWidth,&Style::maxHeight,
@@ -35,7 +35,7 @@ struct Builder {
     unsigned ranks[Fields];
     Builder(unsigned s,unsigned b,StyleTheme t):result{},state(s),screen(b),theme(t),ranks{} {
         for(auto m:members) result.*m=-1;
-        result.gradient=-1;
+        result.columns=result.gradient=-1;
         result.top=result.bottom=result.left=result.right=-32768;
     }
     void operator()(StyleOp op) {
@@ -46,6 +46,7 @@ struct Builder {
         if(rank<ranks[op.field]) return;
         ranks[op.field]=rank;
         if(op.field<Bg) { result.*members[op.field]=(int)op.value; return; }
+        if(op.field==Columns) {result.columns=(int)op.value; return;}
         if(op.field==Gradient) {result.gradient=(int)op.value; return;}
         if(op.field==Transition) {
             if(result.duration<0) result.duration=(int)op.value;
@@ -165,7 +166,7 @@ bool color(char* s,StyleOp& op) {
 
 struct Token { const char* name; Field field; int value; };
 const Token tokens[]={
-    {"flex-1",Flex,1},{"flex-none",Flex,0},{"flex-row",Row,1},{"flex-col",Row,0},
+    {"grid",Columns,1},{"flex-1",Flex,1},{"flex-none",Flex,0},{"flex-row",Row,1},{"flex-col",Row,0},
     {"flex-wrap",Wrap,1},{"flex-nowrap",Wrap,0},
     {"items-start",Align,Style::Start},{"items-end",Align,Style::End},{"items-center",Align,Style::Center},
     {"items-stretch",Align,Style::Stretch},{"justify-start",Justify,Style::Start},
@@ -219,6 +220,13 @@ template<class Sink> bool parseToken(char* s,Sink& sink) {
             if(!side||side=='y'||side=='b') emit(base+3,v);
             return true;
         }
+    }
+    if(prefix(s,"grid-cols-")) {
+        const char* p=s+10;
+        int n=digits(p);
+        if(*p||n<1||n>32) return false;
+        emit(Columns,n);
+        return true;
     }
     if(prefix(s,"size-")) {
         int n=number(s+5,4);
