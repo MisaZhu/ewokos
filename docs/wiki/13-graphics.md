@@ -191,7 +191,7 @@ pool gives mouse events their own worker thread, handled instantly —
 
 The window manager (xwm) handles title bars, borders, and dragging, and
 supports multiple themes (`ewokwm`, `misawm`, `openlook`, etc., chosen by
-the `XTHEME` environment variable). xwm itself is an independent userland
+the `"theme"` key in `/etc/x/x.json`). xwm itself is an independent userland
 process; the IPC protocol between it and xserverd, the shared-memory
 drawing mechanism, and "how to write your own window manager" are covered
 in a dedicated chapter — [Ch. 20](20-xwm.md). xserverd's own side — how a

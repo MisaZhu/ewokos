@@ -678,7 +678,12 @@ static int xwm_theme_update(x_t* x) {
         return 0;
 
     proto_t in;
-    PF->init(&in)->add(&in, &x->config.xwm_theme, sizeof(xwm_theme_t));
+    /*append the system theme name: the xwm handler resolves theme files
+      (icons/pattern) from it instead of calling GET_THEME back here - this
+      handler goes on to wait for the xwm's GET_WIN_SPACE reply, so such a
+      callback would deadlock both single-task processes*/
+    PF->init(&in)->add(&in, &x->config.xwm_theme, sizeof(xwm_theme_t))->
+        adds(&in, x->config.theme.name);
     int res = ipc_call(x->xwm_pid, XWM_CNTL_SET_THEME, &in, NULL);
     PF->clear(&in);
 

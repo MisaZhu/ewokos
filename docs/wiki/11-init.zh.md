@@ -122,7 +122,7 @@ static void switch_sys(int32_t u_id, int32_t g_id) {
 | `@/bin/ipcserv <程序> [挂载点]` | 以后台服务方式启动程序（可注册到 core） |
 | `@/bin/bgrun <命令>` | 后台运行 |
 | `@set_stdio <设备>` | 切换标准输入输出设备 |
-| `@export VAR=值` | 设置环境变量（如 `TZ` 时区、`XTHEME` 主题） |
+| `@export VAR=值` | 设置环境变量（如 `TZ` 时区） |
 | `@echo ...` | 打印 |
 
 完整版系统（带图形）的脚本在

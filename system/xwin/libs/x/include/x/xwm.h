@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define X_DEFAULT_XWM       "/sbin/x/xwm_opencde"
+#define X_DEFAULT_XWM       "/sbin/x/xwm/xwm_opencde"
 
 enum {
 	XWM_CNTL_DRAW_FRAME = 0,
@@ -55,6 +55,11 @@ typedef struct {
 typedef struct {
 	void* data;
 	xwm_theme_t theme;
+	/*current system theme name, seeded by XWM::loadTheme and refreshed
+	  with every SET_THEME, so theme-file paths (icons/pattern) can be
+	  resolved inside the IPC handler without a blocking GET_THEME call
+	  back into xserverd (which waits on this handler - deadlock)*/
+	char theme_name[THEME_NAME_MAX];
 
 	void (*get_win_space)(int style, int state, grect_t* xr, grect_t* wsr, void* p);
 	void (*get_close)(xinfo_t* info, grect_t* r, void* p);

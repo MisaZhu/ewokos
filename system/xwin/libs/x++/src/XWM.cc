@@ -516,7 +516,18 @@ void XWM::updateTheme(bool loadFromX) {
 	}
 	if(xwm.theme.patternName[0] != 0 && strcmp(xwm.theme.patternName, "none") != 0) {
 		char fname[FS_FULL_NAME_MAX+1] = {0};
-		x_get_theme_fname(X_THEME_ROOT, "xwm", xwm.theme.patternName, fname, FS_FULL_NAME_MAX);
+		/*resolve from the cached theme name: x_get_theme_fname would call
+		  GET_THEME back into xserverd, deadlocking when this runs inside
+		  the SET_THEME handler (the server waits on that handler).
+		  An absolute patternName (setup's file dialog) is used as-is,
+		  exactly like x_get_theme_fname does.*/
+		if(xwm.theme.patternName[0] == '/')
+			strncpy(fname, xwm.theme.patternName, FS_FULL_NAME_MAX);
+		else if(xwm.theme_name[0] != 0)
+			snprintf(fname, FS_FULL_NAME_MAX, "%s/%s/xwm/%s",
+					X_THEME_ROOT, xwm.theme_name, xwm.theme.patternName);
+		else
+			x_get_theme_fname(X_THEME_ROOT, "xwm", xwm.theme.patternName, fname, FS_FULL_NAME_MAX);
 		graph_t* img = graph_image_new_bg(fname, xwm.theme.desktopBGColor);
 		if(img == NULL || img->buffer == NULL) {
 			if(img != NULL) graph_free(img);
@@ -646,34 +657,39 @@ static void load_user_xwm_theme(int xserv_pid) {
 	PF->clear(&in);
 }
 
-void XWM::loadTheme(const char* name) {
+void XWM::loadTheme(void) {
 	int xserv_pid = dev_get_pid("/dev/x");
-	if(xserv_pid < 0 || name == NULL || name[0] == 0) {
+	if(xserv_pid < 0) {
 		return;
 	}
+
+	/*the x server loads the theme named by /etc/x/x.json "theme" at startup;
+	  fetch it back (x_get_theme also refreshes the local hidpi cache) and
+	  load the matching WM theme with the same name.*/
+	x_theme_t cur;
+	if(x_get_theme(&cur) != 0) {
+		return;
+	}
+
+	/*seed the theme name for handler-context file lookups (icons/pattern):
+	  a GET_THEME callback from inside the SET_THEME handler would deadlock
+	  against xserverd, which waits on that handler's reply. SET_THEME
+	  keeps it fresh afterwards.*/
+	memset(xwm.theme_name, 0, THEME_NAME_MAX);
+	strncpy(xwm.theme_name, cur.name, THEME_NAME_MAX-1);
 
 	proto_t in;
-	PF->init(&in)->adds(&in, name);
-	
-	if(dev_cntl_by_pid(xserv_pid, X_DCNTL_LOAD_THEME, &in, NULL) != 0) {
-		PF->clear(&in);
-		return;
-	}
-
+	PF->init(&in)->adds(&in, cur.name);
 	if(dev_cntl_by_pid(xserv_pid, X_DCNTL_LOAD_XWM_THEME, &in, NULL) != 0) {
 		PF->clear(&in);
 		return;
-	}	
+	}
 	PF->clear(&in);
 
 	/*user config wins over the system theme for the x server theme and the
-	  WM theme alike. x_get_theme also refreshes the local hidpi cache, so
-	  the overlay scales sizes exactly the way the server does.*/
-	x_theme_t cur;
-	if(x_get_theme(&cur) == 0) {
-		load_user_x_theme(xserv_pid, &cur);
-		load_user_xwm_theme(xserv_pid);
-	}
+	  WM theme alike, overlay scales sizes exactly the way the server does.*/
+	load_user_x_theme(xserv_pid, &cur);
+	load_user_xwm_theme(xserv_pid);
 
 	onLoadTheme();
 }

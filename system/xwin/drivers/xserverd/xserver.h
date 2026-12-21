@@ -214,6 +214,8 @@ typedef struct {
 	uint32_t bg_proc_priority;
 
 	graph_t* logo;
+	char theme_name[THEME_NAME_MAX]; //x.json "theme": theme pack loaded at startup
+	char xwm_fname[FS_FULL_NAME_MAX]; //x.json "xwm": window manager spawned at startup, empty for none
 	x_theme_t theme;
 	xwm_theme_t xwm_theme;
 

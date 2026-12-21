@@ -39,9 +39,17 @@ static graph_t* hidpiIcon(graph_t* icon) {
 	return ret;
 }
 
-static graph_t* loadThemeIcon(const char* name) {
+static graph_t* loadThemeIcon(const char* themeName, const char* name) {
 	char fname[FS_FULL_NAME_MAX+1] = {0};
-	x_get_theme_fname(X_THEME_ROOT, "xwm", name, fname, FS_FULL_NAME_MAX);
+	/*resolve from the theme name carried by xwm: x_get_theme_fname would
+	  call GET_THEME back into xserverd, and onLoadTheme also runs inside
+	  the SET_THEME handler while the server waits on this process - that
+	  callback deadlocks both (setup Apply froze here)*/
+	if(themeName != NULL && themeName[0] != 0)
+		snprintf(fname, FS_FULL_NAME_MAX, "%s/%s/xwm/%s",
+				X_THEME_ROOT, themeName, name);
+	else
+		x_get_theme_fname(X_THEME_ROOT, "xwm", name, fname, FS_FULL_NAME_MAX);
 	return hidpiIcon(graph_image_new(fname));
 }
 
@@ -181,12 +189,12 @@ void OpenLookWM::onLoadTheme(void) {
 		}
 	}
 
-	frameBLIcon = loadThemeIcon("icons/bottom_left.png");
-	frameTLIcon = loadThemeIcon("icons/top_left.png");
-	frameBRIcon = loadThemeIcon("icons/bottom_right.png");
-	frameTRIcon = loadThemeIcon("icons/top_right.png");
-	frameCloseIcon = loadThemeIcon("icons/button_down.png");
-	frameMaxIcon = loadThemeIcon("icons/button_max.png");
+	frameBLIcon = loadThemeIcon(xwm.theme_name, "icons/bottom_left.png");
+	frameTLIcon = loadThemeIcon(xwm.theme_name, "icons/top_left.png");
+	frameBRIcon = loadThemeIcon(xwm.theme_name, "icons/bottom_right.png");
+	frameTRIcon = loadThemeIcon(xwm.theme_name, "icons/top_right.png");
+	frameCloseIcon = loadThemeIcon(xwm.theme_name, "icons/button_down.png");
+	frameMaxIcon = loadThemeIcon(xwm.theme_name, "icons/button_max.png");
 }
 
 OpenLookWM::~OpenLookWM(void) {

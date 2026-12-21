@@ -75,7 +75,7 @@ public:
 	XWM(void);
 	virtual ~XWM(void);
 
-	void loadTheme(const char* name);
+	void loadTheme(void);
 	void run(void);
 };
 

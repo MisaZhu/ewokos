@@ -166,7 +166,7 @@
 | **wsr / winr** | Workspace / Window Rect | The workspace rect (where the app draws) / the window outer-frame rect (including title bar, borders, shadow; computed by xwm). | Ch. 20 |
 | **frame_g** | Frame Graph | Each window's decoration-layer shared-memory canvas, on which xwm draws the title bar/buttons/borders. | Ch. 20 |
 | **frame areas (hot zones)** | — | The hit-test rectangles for the title bar, close/maximize/minimize buttons, and resize corner — computed by xwm, cached by xserverd. | Ch. 20 |
-| **theme** | — | A window-appearance style pack (ewokwm, misawm, openlook, etc.), chosen by `XTHEME`. | Ch. 13 |
+| **theme** | — | A window-appearance style pack (ewokwm, misawm, openlook, etc.), chosen by the `"theme"` key in `/etc/x/x.json`. | Ch. 13 |
 | **ARGB** | Alpha-Red-Green-Blue | 32 bits per pixel: 8 bits of alpha + three color channels. | Ch. 13 |
 | **font rendering** | — | Turning character outlines into pixel rasters, provided by the fontd service. | Ch. 13 |
 

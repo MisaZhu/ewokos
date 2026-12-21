@@ -157,7 +157,7 @@ canvas.phy = shm_contig_phy_addr(g->shm_id, (ewokos_addr_t)g->buffer);
 **这就是第 09 章"线程池"最典型的应用场景**。
 
 窗口管理器（xwm）负责标题栏、边框、拖动，支持多主题
-（`ewokwm`、`misawm`、`openlook` 等，由环境变量 `XTHEME` 选择）。
+（`ewokwm`、`misawm`、`openlook` 等，由 `/etc/x/x.json` 的 `"theme"` 键选择）。
 xwm 本身是一个独立的用户态进程，它与 xserverd 之间的 IPC 协议、
 共享内存绘制机制以及“如何写一个自己的窗口管理器”，
 在 [第 20 章](20-xwm.zh.md) 专章详解。xserverd 自己这一侧——客户端怎样把

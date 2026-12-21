@@ -54,22 +54,33 @@ EwokOS 用不到 400 行的 [xwm.c](../../system/xwin/libs/x/src/xwm.c)
 
 ## 20.2 注册与发现：xwm 如何"上岗"
 
-xwm 是一个普通用户态进程，由启动脚本
-[xinit.rd](../../system/xwin/etc/x/xinit.rd) 拉起：
+xwm 是一个普通用户态进程，由 `/etc/x/x.json` 里的 `"xwm"` 键选择，
+并由 xserverd 自己拉起：
 
-```sh
-@export XTHEME=opencde
-@/bin/ipcserv /sbin/x/xwm_opencde     # 用 ipcserv 启动，等它注册完毕再继续
-
-@/bin/x/xlauncher &                   # 然后才启动桌面启动器等应用
+```json
+{
+    "theme": "opencde",
+    "xwm": "xwm_opencde",
+    ...
+}
 ```
+
+只写名字（不含 `/`）时默认到 `/sbin/x/xwm/` 目录下找；
+带目录的值则按完整路径使用。空字符串表示不启动窗口管理器
+（桌面保持无装饰模式）。`/dev/x` 挂载并开始服务后，xserverd 的
+`mounted` 钩子立刻用 `fork()` + `proc_detach()` + `proc_exec()`
+把它拉起——发完就走：在 xwm 通过 `X_DCNTL_SET_XWM` 注册之前，
+服务器一直按无装饰模式合成。它使用的主题包同样由同一文件里的
+`"theme"` 键选择，xserverd 启动时读取并加载。会话脚本
+[xinit.rd](../../system/xwin/etc/x/xinit.rd) 只负责启动桌面应用
+（statusbar、launcher 等），不再启动 xwm。
 
 它的 `main` 函数出奇地短（[ewokwm/xwm.cc](../../system/xwin/xwm/ewokwm/xwm.cc)）：
 
 ```c
 int main(int argc, char** argv) {
     EwokWM xwm;                       // 构造窗口管理器对象（填好函数表）
-    xwm.loadTheme(getenv("XTHEME"));  // 按 XTHEME 环境变量加载主题
+    xwm.loadTheme();                  // 加载 /etc/x/x.json "theme" 指定的主题
     xwm.run();                        // 进入服务循环，从此等着 xserverd 调用
     return 0;
 }
@@ -377,18 +388,26 @@ public:
 
 int main(int argc, char** argv) {
     MyWM xwm;
-    xwm.loadTheme(getenv("XTHEME"));
+    xwm.loadTheme();
     xwm.run();
     return 0;
 }
 ```
 
-3. 改 `hardwares/<你的机器>/system/etc/x/xinit.rd`：
+3. 在该机器的 `etc/x/x.json`（部署为 `/etc/x/x.json`）里设置
+`"xwm": "xwm_my"` 和 `"theme": "mywm"`：
 
-```sh
-@export XTHEME=mywm
-@/bin/ipcserv /sbin/x/xwm_my
+```json
+{
+    "theme": "mywm",
+    "xwm": "xwm_my",
+    ...
+}
 ```
+
+只写名字会解析为 `/sbin/x/xwm/xwm_my`（上面的 Makefile 正是装到
+那里）；带目录的值则按完整路径使用。`/dev/x` 一开始服务，
+xserverd 就会把它拉起。
 
 4. `make && make sd && make run`，你的第一个窗口管理器上线了。
    之后想改标题栏，重载 `drawTitle`；想挪按钮，重载 `getClose`——
@@ -412,8 +431,10 @@ int main(int argc, char** argv) {
 }
 ```
 
-加载路径值得注意：xwm 的 `loadTheme()` 并不自己读文件，而是请
-**xserverd** 读（`X_DCNTL_LOAD_XWM_THEME`），再通过
+加载路径值得注意：xwm 的 `loadTheme()` 并不自己读文件——主题名来自
+`/etc/x/x.json` 的 `"theme"` 键，由 xserverd 启动时加载；`loadTheme()`
+从服务器取回这个名字，再请 **xserverd** 读主题文件
+（`X_DCNTL_LOAD_XWM_THEME`），再通过
 `XWM_CNTL_SET_THEME` 推回给 xwm。绕这一圈是因为主题里的
 `shadow`、`round`、`frame_alpha` 服务器合成时也要用
 （哪些像素是半透明的、拖动轮廓要缩掉多大的阴影带），
@@ -464,7 +485,7 @@ xwm 是普通进程，会崩、会被 kill、会升级重启。窗口系统的�
 3. 把 `getClose` 和 `getMax` 的坐标改到标题栏右侧，验证点击热区
    跟着移动（想想这中间发生了几次 IPC、缓存是在哪一步刷新的）；
 4. 跑起系统后 `kill` 掉 xwm 进程，观察窗口变成无装饰但仍可用；
-   再手动 `ipcserv /sbin/x/xwm_ewok`，观察窗口"自动穿回衣服"；
+   再手动 `ipcserv /sbin/x/xwm/xwm_ewok`，观察窗口"自动穿回衣服"；
 5. 思考题：为什么 `DRAW_FRAME` 用 `ipc_call_wait`（同步等待）而不是
    发完就走？提示：想想合成器下一步要拿 frame_g 做什么。
 

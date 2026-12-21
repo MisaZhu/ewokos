@@ -70,15 +70,27 @@ sample.
 
 ## 20.2 Registration and Discovery: How xwm "Takes Office"
 
-xwm is an ordinary userland process, brought up by the boot script
-[xinit.rd](../../system/xwin/etc/x/xinit.rd):
+xwm is an ordinary userland process, selected by the `"xwm"` key in
+`/etc/x/x.json` and spawned by xserverd itself:
 
-```sh
-@export XTHEME=opencde
-@/bin/ipcserv /sbin/x/xwm_opencde     # started via ipcserv; wait for its registration before continuing
-
-@/bin/x/xlauncher &                   # only then start the desktop launcher and other apps
+```json
+{
+    "theme": "opencde",
+    "xwm": "xwm_opencde",
+    ...
+}
 ```
+
+A bare name (no `/`) is looked up under `/sbin/x/xwm/`; a value containing
+a directory is used as the full path. An empty string means no window
+manager (the desktop stays decoration-less). Right after `/dev/x` is
+mounted and served, xserverd's `mounted` hook does
+`fork()` + `proc_detach()` + `proc_exec()` to launch it — fire-and-forget:
+the server composites decoration-less until the xwm registers itself via
+`X_DCNTL_SET_XWM`. The theme pack it uses is likewise selected by the
+`"theme"` key in the same file, read and loaded by xserverd at startup.
+The session script [xinit.rd](../../system/xwin/etc/x/xinit.rd) only
+starts desktop apps (statusbar, launcher, ...), no longer the xwm.
 
 Its `main` function is surprisingly short
 ([ewokwm/xwm.cc](../../system/xwin/xwm/ewokwm/xwm.cc)):
@@ -86,7 +98,7 @@ Its `main` function is surprisingly short
 ```c
 int main(int argc, char** argv) {
     EwokWM xwm;                       // construct the window-manager object (fills the function table)
-    xwm.loadTheme(getenv("XTHEME"));  // load the theme per the XTHEME environment variable
+    xwm.loadTheme();                  // load the theme named by "theme" in /etc/x/x.json
     xwm.run();                        // enter the service loop; from here on, wait for xserverd's calls
     return 0;
 }
@@ -439,18 +451,26 @@ public:
 
 int main(int argc, char** argv) {
     MyWM xwm;
-    xwm.loadTheme(getenv("XTHEME"));
+    xwm.loadTheme();
     xwm.run();
     return 0;
 }
 ```
 
-3. Edit `hardwares/<your machine>/system/etc/x/xinit.rd`:
+3. Set `"xwm": "xwm_my"` and `"theme": "mywm"` in that machine's
+`etc/x/x.json` (the file deployed as `/etc/x/x.json`):
 
-```sh
-@export XTHEME=mywm
-@/bin/ipcserv /sbin/x/xwm_my
+```json
+{
+    "theme": "mywm",
+    "xwm": "xwm_my",
+    ...
+}
 ```
+
+The bare name resolves to `/sbin/x/xwm/xwm_my` (where the Makefile above
+installs it); a value with a directory would be used as a full path.
+xserverd spawns it as soon as `/dev/x` is served.
 
 4. `make && make sd && make run` — your first window manager is online.
    Afterwards, to change the title bar, override `drawTitle`; to move the
@@ -476,7 +496,10 @@ file**, by convention at `/usr/x/themes/<theme name>/xwm/theme.json` (e.g.
 ```
 
 The loading path is worth noting: xwm's `loadTheme()` doesn't read the file
-itself — it asks **xserverd** to read it (`X_DCNTL_LOAD_XWM_THEME`), and
+itself — the theme name comes from the `"theme"` key in `/etc/x/x.json`
+that xserverd loads at startup; `loadTheme()` fetches that name back from
+the server and asks **xserverd** to read the theme file
+(`X_DCNTL_LOAD_XWM_THEME`), and
 the result is pushed back to xwm via `XWM_CNTL_SET_THEME`. This detour
 exists because the server also needs the theme's `shadow`, `round`, and
 `frame_alpha` during compositing (which pixels are translucent, how large a
@@ -541,7 +564,7 @@ designs.
    IPCs happened in between, and at which step was the cache refreshed);
 4. With the system running, `kill` the xwm process and observe windows
    becoming undecorated but still usable; then manually `ipcserv
-   /sbin/x/xwm_ewok` and watch the windows "automatically dress back up";
+   /sbin/x/xwm/xwm_ewok` and watch the windows "automatically dress back up";
 5. Food for thought: why does `DRAW_FRAME` use `ipc_call_wait` (synchronous
    waiting) instead of fire-and-forget? Hint: think about what the
    compositor does with frame_g next.

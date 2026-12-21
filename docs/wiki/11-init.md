@@ -134,7 +134,7 @@ Lines starting with `@` are special shell directives:
 | `@/bin/ipcserv <program> [mount point]` | start a program as a background service (can register with core) |
 | `@/bin/bgrun <command>` | run in the background |
 | `@set_stdio <device>` | switch the standard input/output device |
-| `@export VAR=value` | set an environment variable (e.g. `TZ` timezone, `XTHEME` theme) |
+| `@export VAR=value` | set an environment variable (e.g. `TZ` timezone) |
 | `@echo ...` | print |
 
 The full (graphical) system's script is at

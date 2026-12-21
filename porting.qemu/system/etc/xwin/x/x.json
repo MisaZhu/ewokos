@@ -1,6 +1,8 @@
 {
     "displays": [0],
     "fps": 60,
+    "theme": "openlook",
+    "xwm": "xwm_openlook",
     "cursor": "mouse",
     "#cursor": "none",
     "##cursor": "touch",

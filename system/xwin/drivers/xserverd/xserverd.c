@@ -16,6 +16,9 @@
   - xcmd.c        debug command handler
 */
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/klog.h>
@@ -178,7 +181,21 @@ static int32_t read_config(x_t* x, const char* fname) {
     x->config.bg_proc_priority = json_get_int_def(conf_var, "bg_proc_priority", 2);
 
     x->show_cursor = true;
-    const char* v = json_get_str_def(conf_var, "cursor", "");
+    const char* v = json_get_str_def(conf_var, "theme", "default");
+    strncpy(x->config.theme_name, v, THEME_NAME_MAX-1);
+
+    /*xwm to spawn once /dev/x is served: a bare name is looked up in
+      /sbin/x/xwm, a value with a directory is used as the full path.
+      Empty means no window manager (decoration-less desktop).*/
+    v = json_get_str_def(conf_var, "xwm", X_DEFAULT_XWM);
+    if(v[0] != 0) {
+        if(strchr(v, '/') != NULL)
+            strncpy(x->config.xwm_fname, v, FS_FULL_NAME_MAX-1);
+        else
+            snprintf(x->config.xwm_fname, FS_FULL_NAME_MAX-1, "/sbin/x/xwm/%s", v);
+    }
+
+    v = json_get_str_def(conf_var, "cursor", "");
     if(strcmp(v, "touch") == 0)
         x->cursor.type = CURSOR_TOUCH;
     else if(strcmp(v, "mouse") == 0)
@@ -240,6 +257,32 @@ static void x_close(x_t* x) {
 
 char* xserver_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* p);
 
+/*spawn the configured xwm ("xwm" in x.json) once /dev/x is mounted and
+  served. Runs in the clean main context right after ipc_serv_run, never
+  inside a hijacked IPC handler (same rule as sudod's spawn loop).
+  Fire-and-forget: the server composites decoration-less until the xwm
+  registers itself via X_DCNTL_SET_XWM, so no ready-wait is needed here.*/
+static int xserver_mounted(vdevice_t* dev, ewokos_addr_t node, void* p) {
+    (void)dev;
+    (void)node;
+    x_t* x = (x_t*)p;
+    if(x->config.xwm_fname[0] == 0)
+        return 0;
+
+    int pid = fork();
+    if(pid < 0) {
+        slog("xserverd: cannot fork xwm %s\n", x->config.xwm_fname);
+        return 0;
+    }
+    if(pid == 0) {
+        proc_detach();
+        if(proc_exec(x->config.xwm_fname) != 0)
+            slog("xserverd: exec %s failed\n", x->config.xwm_fname);
+        exit(-1);
+    }
+    return 0;
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -253,7 +296,7 @@ int main(int argc, char** argv) {
     }
 
     cursor_init("default", &x.cursor);
-    x_load_theme(&x, "default", &x.config.theme);
+    x_load_theme(&x, x.config.theme_name, &x.config.theme);
     x_dirty(&x, -1);
 
     vdevice_t dev;
@@ -265,6 +308,7 @@ int main(int argc, char** argv) {
     dev.dev_cntl = xserver_dev_cntl;
     dev.cmd = xserver_dev_cmd;
     dev.loop_step = xserver_step;
+    dev.mounted = xserver_mounted;
     dev.extra_data = &x;
     x.dev = &dev;
 

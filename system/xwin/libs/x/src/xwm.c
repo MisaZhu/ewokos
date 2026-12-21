@@ -459,6 +459,15 @@ static void get_min_size(xwm_t* xwm, proto_t* in, proto_t* out) {
 
 static void set_theme(xwm_t* xwm, proto_t* in, proto_t* out) {
     proto_read_to(in, &xwm->theme, sizeof(xwm_theme_t));
+    /*the server appends the system theme name: keep it so update_theme can
+      resolve theme files (icons/pattern) without a GET_THEME call back into
+      xserverd - the server is blocked waiting on this handler's reply, so
+      that callback would deadlock both processes*/
+    const char* name = proto_read_str(in);
+    if(name != NULL && name[0] != 0) {
+        memset(xwm->theme_name, 0, THEME_NAME_MAX);
+        strncpy(xwm->theme_name, name, THEME_NAME_MAX-1);
+    }
     if(xwm->update_theme != NULL)
         xwm->update_theme(false, xwm->data);
 }

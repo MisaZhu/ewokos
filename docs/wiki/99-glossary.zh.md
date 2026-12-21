@@ -164,7 +164,7 @@
 | **wsr / winr** | Workspace / Window Rect | 工作区矩形（应用绘制区）/ 窗口外框矩形（含标题栏、边框、阴影，由 xwm 计算）。 | 20 章 |
 | **frame_g** | Frame Graph | 每窗口的装饰层共享内存画布，xwm 在其上绘制标题栏/按钮/边框。 | 20 章 |
 | **热区 / frame areas** | — | 标题栏、关闭/最大化/最小化按钮、缩放角的命中测试矩形，xwm 计算、xserverd 缓存。 | 20 章 |
-| **主题 / theme** | — | 窗口外观风格包（ewokwm、misawm、openlook 等），由 `XTHEME` 选择。 | 13 章 |
+| **主题 / theme** | — | 窗口外观风格包（ewokwm、misawm、openlook 等），由 `/etc/x/x.json` 的 `"theme"` 键选择。 | 13 章 |
 | **ARGB** | Alpha-Red-Green-Blue | 每像素 32 位：8 位透明度+三通道颜色。 | 13 章 |
 | **字体渲染 / font** | — | 把字符轮廓转成像素点阵，由 fontd 服务提供。 | 13 章 |
 

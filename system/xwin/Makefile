@@ -17,7 +17,7 @@ $(DIRS): mkdirs
 mkdirs:
 	@mkdir -p ${TARGET_DIR}/drivers
 	@mkdir -p ${TARGET_DIR}/apps
-	@mkdir -p ${TARGET_DIR}/sbin/x
+	@mkdir -p ${TARGET_DIR}/sbin/x/xwm
 	@mkdir -p ${TARGET_DIR}/bin/x
 	@mkdir -p ${TARGET_DIR}/data ${TARGET_DIR}/usr ${TARGET_DIR}/etc
 	@cp -Rp data/. ${TARGET_DIR}/data/
