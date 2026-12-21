@@ -119,6 +119,7 @@ static int write_all(int fd, const char* data, off_t size) {
 
 static int make_init_without_pcied(const char* source, const char* target) {
     char text[8192];
+    char filtered[8192];
     int source_fd = open(source, O_RDONLY);
     if(source_fd < 0) {
         klog("init: filter open failed %s\n", source);
@@ -132,14 +133,9 @@ static int make_init_without_pcied(const char* source, const char* target) {
     }
     off_t size = read_size;
 
-    int fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if(fd < 0) {
-        klog("init: filter target open failed %s\n", target);
-        return -1;
-    }
-
+    /* Build the filtered copy in memory first. */
+    off_t out = 0;
     off_t line = 0;
-    int rc = 0;
     for(off_t i = 0; i <= size; i++) {
         if(i != size && text[i] != '\n')
             continue;
@@ -152,12 +148,32 @@ static int make_init_without_pcied(const char* source, const char* target) {
                 break;
             }
         }
-        if(!skip && write_all(fd, text + line, end - line) != 0) {
-            rc = -1;
-            break;
+        if(!skip) {
+            memcpy(filtered + out, text + line, end - line);
+            out += end - line;
         }
         line = end;
     }
+
+    /* Steady-state boots re-filter the same profiles every time; the SD
+     * write channel costs hundreds of ms per small file (and can stall for
+     * seconds), so skip the rewrite when the existing copy already matches.
+     * This also keeps the truncate-then-write window off the hot path. */
+    int fd = open(target, O_RDONLY);
+    if(fd >= 0) {
+        char old[8192];
+        ssize_t old_size = read(fd, old, sizeof(old));
+        close(fd);
+        if(old_size == out && memcmp(old, filtered, out) == 0)
+            return 0;
+    }
+
+    fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if(fd < 0) {
+        klog("init: filter target open failed %s\n", target);
+        return -1;
+    }
+    int rc = write_all(fd, filtered, out);
     close(fd);
     return rc;
 }
