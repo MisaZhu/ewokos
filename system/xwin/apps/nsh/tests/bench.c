@@ -14,6 +14,8 @@ static int repeats;
 static uint64_t started_us;
 static unsigned heap_peak, cpu_samples;
 static uint64_t cpu_sum;
+static unsigned cpu_misses, ack_polls, ack_calls;
+static unsigned motion_seconds=8;
 static bool success;
 
 static uint64_t bench_time(void) {
@@ -29,16 +31,18 @@ static void sample_usage(void) {
         /* EwokOS exports a rolling window, not cumulative CPU ticks. */
         cpu_sum+=p.run_usec;
         ++cpu_samples;
-    }
+    } else ++cpu_misses;
 }
 
 /* Wait for libx's queued handoff and xserverd's UPDATE consumption. This
  * measures the compositor acknowledgement, not a physical panel refresh. */
 static bool consumed(xwin_t *w) {
+    ++ack_calls;
     uint64_t until=bench_time()+3000000;
     while(w->xinfo && (w->present_pending || w->xinfo->update_requested)) {
         if(bench_time()>until)return false;
         if(w->present_pending)xwin_retry_pending_presents();
+        ++ack_polls;
         usleep(200);
     }
     return w->xinfo && w->xinfo->visible && (!w->xinfo->fps_async || w->xinfo->front_index==1);
@@ -166,6 +170,17 @@ static int run_mode(char *app,const char *mode) {
 static const char *demo;
 int main(int argc,char **argv) {
     started_us=bench_time();
+    if(argc>=2 && (!strcmp(argv[1],"Tailwind") || !strcmp(argv[1],"Animations") ||
+                   !strcmp(argv[1],"Effects"))){
+        int n=!strcmp(argv[1],"Effects")?3:2;
+        if(argc==n+1){
+            char *end=NULL;
+            unsigned long t=strtoul(argv[n],&end,10);
+            if(*end || !t || t>30)goto usage;
+            motion_seconds=t;
+            argv[--argc]=NULL;
+        }
+    }
     if(argc==3 && !strcmp(argv[1],"Effects")){
         bench_mode=demo=argv[1];
         return app_main(2,argv+1) || !success;
@@ -196,6 +211,9 @@ int main(int argc,char **argv) {
         }
         for(int i=0;i<3;i++)if(!strcmp(argv[2],modes[i]))return run_mode(argv[1],modes[i]);
     }
+usage:
+    puts("nshbench Tailwind|Animations [seconds 1..30, default 8]");
+    puts("nshbench Effects file.tsx [seconds 1..30, default 8]");
     puts("nshbench xprocs|switch legacy|full|batch|all|reverse iterations(2..200)");
     return 2;
 }
@@ -221,9 +239,10 @@ static bool display_pushes(unsigned *value) {
 /* Inclusive timings. loop_pump includes tick and synchronous paint, but
  * excludes acknowledgement polling, probe hashing and deadline sleep. */
 static bool timing_active;
-static unsigned stage_us[4][2000], stage_count[4];
+enum { MAX_SAMPLES=4096 };
+static unsigned stage_us[4][MAX_SAMPLES], stage_count[4];
 static void bench_stage(int stage,uint64_t start) {
-    if(timing_active && stage_count[stage]<2000)
+    if(timing_active && stage_count[stage]<MAX_SAMPLES)
         stage_us[stage][stage_count[stage]++]=bench_time()-start;
 }
 
@@ -244,7 +263,12 @@ static int motion_probe(xwin_t *w) {
     static unsigned before;
     static bool display_ok;
     static int s[M_FIELDS], clicks, wheels, phase, count, over;
-    static unsigned seen, hash, lat[8], intervals[2000], renders;
+    static unsigned seen, hash, lat[8], dispatch[8], ack[8], intervals[MAX_SAMPLES], renders;
+    static unsigned click_polls, steady_polls, steady_calls;
+    static int server;
+    static unsigned server_samples;
+    static uint64_t server_sum;
+    static uint64_t start_ms;
     static uint64_t start,last,sampled;
     if(!bench_frames)return bench_time()-started_us>15000000?1:0;
     static unsigned not_ready,observed;
@@ -272,10 +296,16 @@ static int motion_probe(xwin_t *w) {
         }
         if(!phase){
             int want=!strcmp(demo,"Tailwind")?s[B_STATE]+1:1-s[B_STATE];
+            unsigned polls=ack_polls;
             uint64_t t=bench_time();
             click_self(w,s);
+            uint64_t handled=bench_time();
             if(!consumed(w))return 6;
-            lat[clicks++]=bench_time()-t;
+            uint64_t done=bench_time();
+            dispatch[clicks]=handled-t;
+            ack[clicks]=done-handled;
+            lat[clicks++]=done-t;
+            click_polls+=ack_polls-polls;
             if(bench_read("motionState",s,M_FIELDS)!=1 || s[B_STATE]!=want){
                 printf("MOTION_CLICK expected=%d got=%d x=%d y=%d\n",want,s[B_STATE],s[B_BX],s[B_BY]);
                 return 7;
@@ -283,6 +313,9 @@ static int motion_probe(xwin_t *w) {
             if(clicks==8){
                 repeats=clicks;
                 distribution("click_ack",lat);
+                distribution("click_handler",dispatch);
+                distribution("click_wait",ack);
+                printf("MOTION_CLICK demo=%s clicks=%d polls=%u\n",demo,clicks,click_polls);
                 phase=1;
             }
             return 0;
@@ -293,16 +326,28 @@ static int motion_probe(xwin_t *w) {
         return 0;
     }
     if(phase==2){
-        if(now-start<1200000)return 0;
+        // Discard a full two-second kernel run_usec accounting window.
+        if(now-start<2100000)return 0;
+        server=dev_get_pid("/dev/x");
         display_ok=display_pushes(&before);
-        start=last=now=bench_time();
         seen=renders=bench_frames;
         if(!region_hash(w,s,&hash))return 8;
+        steady_polls=ack_polls;
+        steady_calls=ack_calls;
+        cpu_sum=cpu_samples=cpu_misses=0;
+        start_ms=kernel_tic_ms(0);
+        start=last=now=bench_time();
         phase=3;
         timing_active=true;
     }
+    uint64_t now_ms=kernel_tic_ms(0);
     if(now-sampled>=100000){
         sample_usage();
+        procinfo_t info;
+        if(server>0 && !proc_info(server,&info)){
+            server_sum+=info.run_usec;
+            ++server_samples;
+        }
         sampled=now;
     }
     if(!w->xinfo->visible)return 2;
@@ -319,21 +364,28 @@ static int motion_probe(xwin_t *w) {
         ++observed;
         if(curr!=hash){
             hash=curr;
-            intervals[count++]=now-last;
+            if(count<MAX_SAMPLES)intervals[count]=now-last;
+            ++count;
             if(now-last>20000)over++;
             last=now;
         }
     }
     unsigned elapsed=now-start;
-    if(elapsed<8000000 && count<2000)return 0;
+    if(elapsed<motion_seconds*1000000u)return 0;
     timing_active=false;
     unsigned after;
     if(display_ok && display_pushes(&after))
         printf("MOTION_DISPLAY demo=%s pushes=%u fps_x100=%u\n",demo,after-before,
                (unsigned)(100000000ULL*(after-before)/elapsed));
+    printf("MOTION_WINDOW demo=%s start_ms=%llu end_ms=%llu seconds=%u poll_calls=%u polls=%u cpu_misses=%u\n",
+           demo,(unsigned long long)start_ms,(unsigned long long)now_ms,motion_seconds,
+           ack_calls-steady_calls,ack_polls-steady_polls,cpu_misses);
+    printf("MOTION_SERVER demo=%s pid=%d cpu_x100=%d samples=%u\n",demo,server,
+           server_samples?(int)(server_sum/server_samples/100):-1,server_samples);
+    if(ack_calls!=steady_calls || ack_polls!=steady_polls)return 12;
     if(!cpu_samples)return 10;
     if(count){
-        repeats=count;
+        repeats=count<MAX_SAMPLES?count:MAX_SAMPLES;
         distribution("changed_interval",intervals);
     }
     printf("MOTION_OBS demo=%s async=%d not_ready=%u observed=%u unobserved=%u unchanged=%u\n",
@@ -342,6 +394,10 @@ static int motion_probe(xwin_t *w) {
     printf("MOTION_RESULT demo=%s elapsed_us=%u renders=%u changed=%d fps_x100=%u over20ms=%d tail_us=%u cpu_x100=%u samples=%u\n",
            demo,elapsed,bench_frames-renders,count,(unsigned)(100000000ULL*count/elapsed),over,
            (unsigned)(now-last),(unsigned)(cpu_sum/cpu_samples/100),cpu_samples);
+    if(!observed && not_ready && w->xinfo->fps_async && bench_frames>renders){
+        printf("MOTION_INCONCLUSIVE demo=%s reason=async_pending\n",demo);
+        return -2;
+    }
     return count>1?-1:11;
 }
 
