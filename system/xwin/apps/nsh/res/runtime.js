@@ -13,7 +13,11 @@
     current=parent.children.get(name);
     current.position=0; current.cleanIndex=0; current.initIndex=0; current.frame=frame;
     slots=current.slots; cursor=0;
-    try { return fn(); } finally { current=parent; slots=saved; cursor=index; }
+    const begin=nodes?.length;
+    try { return fn(); } finally {
+      if(current.intervals)current.span=[begin,nodes?.length];
+      current=parent; slots=saved; cursor=index;
+    }
   };
   let listener=null, frame=0;
   const blocked=new Set();
@@ -101,14 +105,33 @@
     if(current) slots[id].dirty=true;
     return slots[id].get;
   }
-  let cursor, root, nodes, focus = 0;
+  let cursor, root, nodes, focus = 0, timerOwner;
+  // Only postpone painting private interval state. A scroll, resize or any
+  // other reconciliation sees the latest value. Never suppress callbacks,
+  // computed dependencies, or mutations shared with other components.
+  function belowViewport(owner) {
+    if(!nodes?.items || !nodes.clocks || owner.frame!==frame || !owner.span)return false;
+    const [begin,end]=owner.span;
+    if(!(end>begin))return false;
+    let scroll=nodes[begin];
+    while(scroll && scroll.type!=="Scroll")scroll=nodes[scroll.parent];
+    if(!scroll?.max || scroll.props.onViewableItemsChange || scroll.zoom)return false;
+    const bottom=scroll.box[1]+scroll.box[3];
+    for(let i=begin;i<end;i++) {
+      const n=nodes[i];
+      if(n.visible[3]>0 || n.box[1]<bottom || n.props.onLayout || n.type==="Input" ||
+         n.s.position==="sticky" || n.props.__tip || n.type==="Overlay")return false;
+    }
+    return true;
+  }
   function signal(initial) {
     const slot = cursor++;
     if (!slots[slot]) {
       const id = nativeSignal(), owner=current, created=frame;
-      let value = initial, initialized=false;
+      let value = initial, initialized=false, shared=false;
       const readers=new Set();
       const read = () => {
+        if(current && current!==owner)shared=true;
         if(listener){listener.deps.add(readers); readers.add(listener);}
         return value;
       };
@@ -123,6 +146,7 @@
         }
         if (!Object.is(next, value)) {
           value = next;
+          if(owner && timerOwner===owner && !shared && !readers.size && belowViewport(owner))return;
           revision++;
           nativeTouch(id);
           for (const sub of [...readers]) {if(batching)blocked.add(sub);else sub.run();}
@@ -163,7 +187,8 @@
     for (const [id,t] of [...timers]) if(now>=t.when && timers.has(id)){
       if(t.repeat)t.when=now+t.delay;
       else timers.delete(id);
-      t.fn();
+      timerOwner=t.owner;
+      try {t.fn();} finally {timerOwner=null;}
     }
   };
   if (!globalThis.setInterval) {
@@ -172,6 +197,7 @@
       const slot=cursor++;
       if (!slots[slot]) {
         const id=schedule(f,ms,true);
+        timers.get(id).owner=current;
         slots[slot]={id};
         (current.intervals ||= []).push(id);
       }
@@ -324,7 +350,7 @@
         nodes.now=Date.now();
         const diff=nodes.delta??=new Array(nodes.items.length).fill(null);
         for(const update of nodes.clocks)update(diff);
-        if(!nativeXwinBatch(w,h,diff,[]) && !nativeXwinBatch(w,h,nodes.items,null))
+        if(!nativeXwinBatch(w,h,diff,[],true) && !nativeXwinBatch(w,h,nodes.items,null))
           throw Error("Unable to submit animation frame");
         anotherFrame();
         return;
@@ -632,6 +658,7 @@
     };
   }
   function wrap(label,size,width,limit) {
+    if(label.length<=256 && !label.includes("\n") && !label.startsWith(" ") && measure(size,label)<=width)return [label];
     const lines=[];
     for(const paragraph of label.split("\n")) {
       let line="";
@@ -805,7 +832,7 @@
     const label=input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
       : type===Text?flatten(props.children):"";
     const lines=label ? input&&!props.multiline?[label]:wrap(label,size,width,s.numberOfLines):[];
-    const tw=Math.max(0,...lines.map(line=>measure(size,line)));
+    const tw=!lines.length?0:lines.length===1?measure(size,lines[0]):Math.max(0,...lines.map(line=>measure(size,line)));
     const lineHeight=s.lineHeight||size+4;
     // Preserve the original parent and node ids. Taffy creates the tracks,
     // including row gaps and partial final rows, without synthetic wrappers.
