@@ -503,7 +503,8 @@ static void mark_dirty_confirm(x_t* x, xwin_t* win) {
    A lower redraw marks frame_full before either can narrow the damage. */
 bool x_opaque_damage(x_t* x, xwin_t* win, grect_t* screen) {
     xinfo_t* info = win->xinfo;
-    if(!info || !win->accept_ms || !info->update_requested ||
+    if(!info || info->display_index >= x->display_num || info->display_index >= DISP_MAX ||
+            !win->accept_ms || !info->update_requested ||
             !info->ws_damage_valid || info->alpha || win->frame_full ||
             win->move_pending || !win->shadow_valid || !win->frame_g ||
             !x->xwm_retained_decorations || !frame_cuts_ws(x, win) ||
@@ -514,7 +515,12 @@ bool x_opaque_damage(x_t* x, xwin_t* win, grect_t* screen) {
         return false;
     graph_t* src = win_comp_src(win);
     grect_t ws = info->wsr, d = info->ws_damage;
-    if(!src || src->w != ws.w || src->h != ws.h ||
+    grect_t bounds = info->winr;
+    if(ws.x < bounds.x || ws.y < bounds.y ||
+            (int64_t)ws.x + ws.w > (int64_t)bounds.x + bounds.w ||
+            (int64_t)ws.y + ws.h > (int64_t)bounds.y + bounds.h ||
+            (int64_t)ws.x + ws.w > INT32_MAX || (int64_t)ws.y + ws.h > INT32_MAX ||
+            !src || src->w != ws.w || src->h != ws.h ||
             win->frame_g->w != info->winr.w || win->frame_g->h != info->winr.h ||
             d.x < 0 || d.y < 0 || d.w <= 0 || d.h <= 0 ||
             d.w > ws.w || d.h > ws.h || d.x > ws.w-d.w || d.y > ws.h-d.h)

@@ -29,6 +29,14 @@ static void record(x_path_t path, int result) {
     else if(result == 0) routes[path].local++;
 }
 
+static unsigned opaque_hits;
+static uint64_t opaque_pixels;
+
+void x_gpu_opaque_hit(int w, int h) {
+    ++opaque_hits;
+    opaque_pixels += (uint64_t)w*h;
+}
+
 char* x_route_stats(void) {
     static const char* const name[X_PATHS] = {
         "compose", "alpha", "backdrop", "glass", "glass-blur", "overview-blur",
@@ -45,6 +53,14 @@ char* x_route_stats(void) {
         snprintf(line,sizeof line,"%s device=%u local=%u\n",name[i],routes[i].device,routes[i].local);
         str_add(out,line);
     }
+    /* The two composition blits count once per workspace update. */
+    unsigned millions = opaque_pixels/1000000;
+    unsigned tail = opaque_pixels%1000000;
+    if(millions)
+        snprintf(mode,sizeof mode,"opaque_damage hits=%u pixels=%u%06u\n",opaque_hits,millions,tail);
+    else
+        snprintf(mode,sizeof mode,"opaque_damage hits=%u pixels=%u\n",opaque_hits,tail);
+    str_add(out,mode);
     return str_detach(out);
 }
 

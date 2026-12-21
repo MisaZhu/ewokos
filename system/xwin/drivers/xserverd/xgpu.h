@@ -16,4 +16,5 @@ void x_stretch(x_path_t path, graph_t* src, graph_t* dst, grect_t r);
 bool x_frost(x_path_t path, graph_t* src, graph_t* dst, int w, int h, int radius);
 void x_gpu_init(void);
 void x_gpu_small(bool enabled);
+void x_gpu_opaque_hit(int w, int h);
 char* x_route_stats(void);

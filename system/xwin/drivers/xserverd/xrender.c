@@ -601,6 +601,7 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
                 part.x - win->xinfo->winr.x, part.y - win->xinfo->winr.y, part.w, part.h);
         x_blit(X_COMPOSE, ws, sx, sy, part.w, part.h, disp_g,
                 part.x, part.y, part.w, part.h);
+        x_gpu_opaque_hit(part.w, part.h);
         *out_dmg = part;
         win->dirty = win->frame_dirty = false;
         win->xinfo->ws_damage_valid = 0;
