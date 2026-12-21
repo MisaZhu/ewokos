@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <pthread.h>
 
 static const volatile uint32_t *surface;
 static int width;
@@ -92,6 +93,39 @@ static void report(const char *name,region *s,unsigned elapsed) {
         s->n>1?s->dt[((s->n-1)*95+99)/100]:0,name,s->n?s->dt[s->n-1]:0);
     s->n=0;
 }
+// Keep all device IPC on the main thread. The sampling thread only reads
+// the shared surface and an expiring visibility lease. A zero deadline
+// invalidates the whole segment. A stalled list call cannot renew a lease
+// retroactively.
+static uint64_t deadline,start,elapsed;
+static unsigned n,worst;
+static int done;
+static void *poll_regions(void *unused) {
+    (void)unused;
+    uint64_t t=start=now();
+    n=worst=0;
+    while(t-start<2000000){
+        if(now()>=__atomic_load_n(&deadline,__ATOMIC_ACQUIRE))break;
+        unsigned a=sample(698,120),b=sample(137,290);
+        uint64_t end=now();
+        if(end-t>worst)worst=end-t;
+        t=end;
+        if(!n){
+            tw.stable=tw.candidate=a;
+            an.stable=an.candidate=b;
+        } else {
+            observe(&tw,a,t);
+            observe(&an,b,t);
+        }
+        ++n;
+        if(t-start>=2000000)break;
+        uint64_t spent=now()-t;
+        if(spent<1500)usleep(1500-spent);
+    }
+    elapsed=t-start;
+    __atomic_store_n(&done,1,__ATOMIC_RELEASE);
+    return NULL;
+}
 int main(int argc,char **argv) {
     int blocks=argc>1?atoi(argv[1]):20;
     if(blocks<1 || blocks>60)return 1;
@@ -106,6 +140,8 @@ int main(int argc,char **argv) {
     close(fd);
     if(!surface || surface==(void*)-1)return 5;
     for(int block=0;block<blocks;block++){
+        int before=pushes();
+        uint64_t checked=now();
         int pid=visible();
         if(!pid){
             // No reads while covered.
@@ -114,38 +150,38 @@ int main(int argc,char **argv) {
             usleep(2000000);
             continue;
         }
-        int before=pushes();
-        tw.stable=tw.candidate=sample(698,120);
-        an.stable=an.candidate=sample(137,290);
-        uint64_t start=now(),t=start,check=t+100000;
-        unsigned n=0,worst=0;
+        pthread_t thread;
+        __atomic_store_n(&done,0,__ATOMIC_RELEASE);
+        __atomic_store_n(&deadline,checked+220000,__ATOMIC_RELEASE);
+        if(pthread_create(&thread,NULL,poll_regions,NULL))return 6;
         int valid=1;
-        while(t-start<2000000){
-            if(t>=check){
-                if(visible()!=pid){valid=0;break;}
-                check=t+100000;
+        uint64_t check=now()+100000;
+        while(!__atomic_load_n(&done,__ATOMIC_ACQUIRE)){
+            uint64_t t=now();
+            if(t<check){
+                usleep(2000);
+                continue;
             }
-            uint64_t spent=now()-t;
-            if(spent<1500)usleep(1500-spent);
-            unsigned a=sample(698,120),b=sample(137,290);
-            uint64_t end=now();
-            if(end-t>worst)worst=end-t;
-            t=end;
-            observe(&tw,a,t);
-            observe(&an,b,t);
-            ++n;
+            check=t+100000;
+            if(visible()!=pid || now()>=__atomic_load_n(&deadline,__ATOMIC_ACQUIRE)){
+                valid=0;
+                __atomic_store_n(&deadline,0,__ATOMIC_RELEASE);
+                break;
+            }
+            __atomic_store_n(&deadline,t+220000,__ATOMIC_RELEASE);
         }
+        pthread_join(thread,NULL);
         int after=pushes();
-        if(valid && visible()==pid){
+        if(valid && elapsed>=2000000 && visible()==pid){
             printf("OBS t_ms=%u us=%u pid=%d frames=%d..%d samples=%u worst=%u",
-                   (unsigned)(start/1000),(unsigned)(t-start),pid,before,after,n,worst);
-            report("TW",&tw,t-start);
-            report("AN",&an,t-start);
+                   (unsigned)(start/1000),(unsigned)elapsed,pid,before,after,n,worst);
+            report("TW",&tw,elapsed);
+            report("AN",&an,elapsed);
             puts("");
         } else {
             tw.n=an.n=0;
             printf("OBS t_ms=%u skip=partial\n",(unsigned)(start/1000));
-            if(t-start<2000000)usleep(2000000-(t-start));
+            if(elapsed<2000000)usleep(2000000-elapsed);
         }
         fflush(stdout);
     }
