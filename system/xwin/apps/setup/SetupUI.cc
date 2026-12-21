@@ -348,6 +348,13 @@ bool Pane::onEvent(xevent_t* ev) {
 				scrollTo((ip.y - sbGrabOff - viewTop()) * maxScroll() / travel);
 			return true;
 		}
+		/*clear the drag latch before child dispatch: a child that consumes
+		  the UP (button click, dialog popup) must not swallow the release
+		  that ends a drag-scroll, or plain moves keep scrolling forever*/
+		if(ev->state == MOUSE_STATE_UP) {
+			dragging = false;
+			sbDragging = false;
+		}
 		if(Container::onEvent(ev))
 			return true;
 		/*press on empty content + move = 1:1 drag scroll*/
@@ -361,10 +368,6 @@ bool Pane::onEvent(xevent_t* ev) {
 			scrollBy(dragLast.y - ip.y);
 			dragLast = ip;
 			return true;
-		}
-		if(ev->state == MOUSE_STATE_UP) {
-			dragging = false;
-			sbDragging = false;
 		}
 		return false;
 	}
@@ -583,23 +586,18 @@ void ColorSwatch::paintDisabled(graph_t* g, XTheme* theme, const grect_t& r) {
 
 /* ---------------- round slider ---------------- */
 
-RoundSlider::RoundSlider(Widget* owner): Slider(true), owner(owner), lastMax(0) {
+RoundSlider::RoundSlider(Widget* owner): Slider(true), owner(owner) {
 }
 
 void RoundSlider::onResize() {
 	Slider::onResize(); /*apply a value loaded before the first layout*/
 	uint32_t max = area.w > area.h ? (uint32_t)(area.w - area.h) : 0;
-	if(lastMax > 0 && max > 0 && max != lastMax) {
-		/*the window resized: recover the value against the old pixel
-		  travel and re-derive pos for the new width, so the knob scales
-		  with the track while the value stays put. Same rounding as
-		  getValue()/setValue() keeps the round trip exact.*/
-		uint32_t v = (pos * range + lastMax/2) / lastMax;
-		if(v >= range)
-			v = range - 1;
-		setValue(v);
+	if(max > 0) {
+		/*the travel changed (window resize or scroll-fold clipping):
+		  re-map the knob from the authoritative logical value so the
+		  knob scales with the track while the value stays put*/
+		setValue(getValue());
 	}
-	lastMax = max;
 }
 
 /* ---------------- wallpaper preview ---------------- */

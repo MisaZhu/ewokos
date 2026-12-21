@@ -18,6 +18,7 @@ protected:
     int lastMouseOffset; // records the last mouse position
     uint32_t pendingValue; // value set before the first layout
     bool hasPending;
+    uint32_t lastValue; // last logical value, readable while hidden/unlaid
 
     void onRepaint(graph_t* g, XTheme* theme, const grect_t& r);
     virtual void drawBG(graph_t* g, XTheme* theme, const grect_t& r);

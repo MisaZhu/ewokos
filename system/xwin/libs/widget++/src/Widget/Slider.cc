@@ -60,6 +60,7 @@ Slider::Slider(bool h) {
     lastMousePos = 0;
     pendingValue = 0;
     hasPending = false;
+    lastValue = 0;
 }
 
 void Slider::onResize() {
@@ -92,26 +93,37 @@ void Slider::setRange(uint32_t range) {
 }
 
 uint32_t Slider::getValue() {
-    uint32_t max = horizontal? area.w - area.h: area.h - area.w;
-    if(max == 0)
-        return 0;
-    /* round to nearest so the value survives the pos->value round trip:
-       with max > range several pixels map to one value, and truncation
-       would report one step too low for a rounded setPos/setValue */
-    uint32_t v = (pos * range + max / 2) / max;
-    if(v >= range)
-        v = range - 1;
-    return v;
+    /*the logical value is authoritative: the knob travel depends on the
+      laid-out area, which is zero for hidden scroll-fold children and
+      shrunk for partially clipped ones, so deriving the value from pos
+      here would report 0 (or a drifted step) exactly when setup reads
+      the sliders for Apply without scrolling them into view*/
+    return lastValue;
 }
 
 void Slider::setPos(uint32_t pos) {
     this->pos = pos;
+    uint32_t max = horizontal ? (area.w > area.h ? area.w - area.h : 0)
+            : (area.h > area.w ? area.h - area.w : 0);
+    if(max > 0) {
+        /* round to nearest so the value survives the pos->value round trip:
+           with max > range several pixels map to one value, and truncation
+           would report one step too low for a rounded setPos/setValue */
+        uint32_t v = (pos * range + max / 2) / max;
+        if(v >= range)
+            v = range - 1;
+        lastValue = v;
+    }
     onPosChange();
     update();
 }
 
 void Slider::setValue(uint32_t value) {
-    uint32_t max = horizontal? area.w - area.h: area.h - area.w;
+    if(value >= range)
+        value = range - 1;
+    lastValue = value;
+    uint32_t max = horizontal ? (area.w > area.h ? area.w - area.h : 0)
+            : (area.h > area.w ? area.h - area.w : 0);
     if(max == 0) {
         /*no layout yet (hidden scroll-fold child): keep the value for
           onResize instead of dropping it, or the knob stays at 0 forever*/
@@ -119,7 +131,7 @@ void Slider::setValue(uint32_t value) {
         hasPending = true;
         return;
     }
-    /* round like getValue() so setValue(v) -> getValue() == v */
+    /* round like setPos so setValue(v) -> getValue() == v */
     uint32_t newPos = (value * max + range / 2) / range;
     if(newPos >= max)
         newPos = max - 1; 

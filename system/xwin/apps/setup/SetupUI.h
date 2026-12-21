@@ -201,9 +201,6 @@ public:
    value = getValue() in [0, range); owner pane repaints on change. */
 class RoundSlider: public Slider {
 	Widget* owner;
-	/*pixel travel (area.w - area.h) of the previous layout: pos is a raw
-	  pixel offset, so a resize must re-derive it from the kept value*/
-	uint32_t lastMax;
 protected:
 	void drawBG(graph_t* g, XTheme* theme, const grect_t& r);
 	void drawPos(graph_t* g, XTheme* theme, const grect_t& r);

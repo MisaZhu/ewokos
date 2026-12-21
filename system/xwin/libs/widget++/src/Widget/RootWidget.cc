@@ -155,8 +155,16 @@ bool RootWidget::sendEvent(xevent_t* ev) {
 		touchMask = 0;
 		touchedWidget = NULL;
 	}
-	if(ev->type != XEVT_TOUCH_MT)
-		return onEvent(ev);
+	if(ev->type != XEVT_TOUCH_MT) {
+		bool ret = onEvent(ev);
+		/*the implicit capture ends at release: keeping dragedWidget latched
+		  after UP lets the stale widget consume a later release that lands
+		  on it, so a container's drag-scroll never sees its own UP and stays
+		  latched in drag mode (move-without-button keeps scrolling)*/
+		if(ev->type == XEVT_MOUSE && ev->state == MOUSE_STATE_UP)
+			dragedWidget = NULL;
+		return ret;
+	}
 
 	int32_t num = ev->state;
 	if(num > X_TOUCH_MAX)
