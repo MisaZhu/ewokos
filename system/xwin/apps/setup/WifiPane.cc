@@ -80,12 +80,22 @@ void WifiList::drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t&
 		tx += X::hidpiSize(18);
 	}
 
-	/* clip the ssid so it can never overdraw the lock/bars column */
+	/* clip the ssid so it can never overdraw the lock/bars column.
+	   Intersect with the list's view clip and restore it afterwards:
+	   graph_unset_clip would drop the view clip too, so an item partially
+	   scrolled off the edge would paint its text/lock/bars outside the
+	   list and leave ghost trails on the card while smooth-scrolling. */
 	int32_t rightLimit = r.x + r.w - X::hidpiSize(46);
-	graph_set_clip(g, tx, r.y, rightLimit - tx, r.h);
-	graph_draw_text_font(g, tx, ty, item.ssid.c_str(),
-			theme->getFont(), theme->basic.fontSize, fg);
-	graph_unset_clip(g);
+	grect_t viewClip = g->clip;
+	grect_t textClip = {tx, r.y, rightLimit - tx, r.h};
+	if(viewClip.w > 0 && viewClip.h > 0)
+		grect_insect(&viewClip, &textClip);
+	if(textClip.w > 0 && textClip.h > 0) {
+		graph_set_clip(g, textClip.x, textClip.y, textClip.w, textClip.h);
+		graph_draw_text_font(g, tx, ty, item.ssid.c_str(),
+				theme->getFont(), theme->basic.fontSize, fg);
+	}
+	g->clip = viewClip;
 
 	uint32_t dim = (index == itemSelected) ?
 			mixColor(fg, theme->basic.selectBGColor, 45) : dimText(theme);

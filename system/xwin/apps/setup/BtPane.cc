@@ -170,16 +170,26 @@ void BtList::drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r
 	if(small < 8)
 		small = 8;
 
+	/* same view-clip contract as WifiList: intersect the text column with
+	   the list's view clip and restore it, never graph_unset_clip, so a
+	   partially scrolled item cannot paint outside the list (ghost trails
+	   on the card while smooth-scrolling). */
 	int32_t rightLimit = r.x + r.w - X::hidpiSize(46);
-	graph_set_clip(g, tx, r.y, rightLimit - tx, r.h);
-	const char* shown = item.name.empty() ? item.addr.c_str() : item.name.c_str();
-	graph_draw_text_font(g, tx, r.y + X::hidpiSize(3), shown,
-			theme->getFont(), theme->basic.fontSize, fg);
-	char sub[128];
-	snprintf(sub, sizeof(sub), "%s  ·  %s", item.addr.c_str(), codTypeName(item.cod));
-	graph_draw_text_font(g, tx, r.y + X::hidpiSize(3) + theme->basic.fontSize + X::hidpiSize(1),
-			sub, theme->getFont(), small, subFg);
-	graph_unset_clip(g);
+	grect_t viewClip = g->clip;
+	grect_t textClip = {tx, r.y, rightLimit - tx, r.h};
+	if(viewClip.w > 0 && viewClip.h > 0)
+		grect_insect(&viewClip, &textClip);
+	if(textClip.w > 0 && textClip.h > 0) {
+		graph_set_clip(g, textClip.x, textClip.y, textClip.w, textClip.h);
+		const char* shown = item.name.empty() ? item.addr.c_str() : item.name.c_str();
+		graph_draw_text_font(g, tx, r.y + X::hidpiSize(3), shown,
+				theme->getFont(), theme->basic.fontSize, fg);
+		char sub[128];
+		snprintf(sub, sizeof(sub), "%s  ·  %s", item.addr.c_str(), codTypeName(item.cod));
+		graph_draw_text_font(g, tx, r.y + X::hidpiSize(3) + theme->basic.fontSize + X::hidpiSize(1),
+				sub, theme->getFont(), small, subFg);
+	}
+	g->clip = viewClip;
 
 	uint32_t dim = (index == itemSelected) ?
 			mixColor(fg, theme->basic.selectBGColor, 45) : dimText(theme);
