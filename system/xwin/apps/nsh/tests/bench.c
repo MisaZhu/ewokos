@@ -218,6 +218,28 @@ static bool display_pushes(unsigned *value) {
     return found;
 }
 
+/* Inclusive timings. loop_pump includes tick and synchronous paint, but
+ * excludes acknowledgement polling, probe hashing and deadline sleep. */
+static bool timing_active;
+static unsigned stage_us[4][2000], stage_count[4];
+static void bench_stage(int stage,uint64_t start) {
+    if(timing_active && stage_count[stage]<2000)
+        stage_us[stage][stage_count[stage]++]=bench_time()-start;
+}
+
+static void stage_results(void) {
+    const char* names[]={"render","loop_pump","ack_wait","tick"};
+    for(int i=0;i<4;i++){
+        repeats=stage_count[i];
+        if(!repeats)continue;
+        uint64_t sum=0;
+        for(int j=0;j<repeats;j++)sum+=stage_us[i][j];
+        printf("MOTION_STAGE demo=%s stage=%s n=%d avg_us=%u\n",
+               demo,names[i],repeats,(unsigned)(sum/repeats));
+        distribution(names[i],stage_us[i]);
+    }
+}
+
 static int motion_probe(xwin_t *w) {
     static unsigned before;
     static bool display_ok;
@@ -225,7 +247,9 @@ static int motion_probe(xwin_t *w) {
     static unsigned seen, hash, lat[8], intervals[2000], renders;
     static uint64_t start,last,sampled;
     if(!bench_frames)return bench_time()-started_us>15000000?1:0;
+    uint64_t ack_start=bench_time();
     if(!w->xinfo || nsh_failed() || !consumed(w))return 2;
+    bench_stage(2,ack_start);
     uint64_t now=bench_time();
     if(!phase && !strcmp(demo,"Effects")){
         s[B_BX]=240; s[B_BY]=510;
@@ -276,6 +300,7 @@ static int motion_probe(xwin_t *w) {
         seen=renders=bench_frames;
         if(!region_hash(w,s,&hash))return 8;
         phase=3;
+        timing_active=true;
     }
     if(now-sampled>=100000){
         sample_usage();
@@ -294,6 +319,7 @@ static int motion_probe(xwin_t *w) {
     }
     unsigned elapsed=now-start;
     if(elapsed<8000000 && count<2000)return 0;
+    timing_active=false;
     unsigned after;
     if(display_ok && display_pushes(&after))
         printf("MOTION_DISPLAY demo=%s pushes=%u fps_x100=%u\n",demo,after-before,
@@ -303,6 +329,7 @@ static int motion_probe(xwin_t *w) {
         repeats=count;
         distribution("changed_interval",intervals);
     }
+    stage_results();
     printf("MOTION_RESULT demo=%s elapsed_us=%u renders=%u changed=%d fps_x100=%u over20ms=%d tail_us=%u cpu_x100=%u samples=%u\n",
            demo,elapsed,bench_frames-renders,count,(unsigned)(100000000ULL*count/elapsed),over,
            (unsigned)(now-last),(unsigned)(cpu_sum/cpu_samples/100),cpu_samples);
