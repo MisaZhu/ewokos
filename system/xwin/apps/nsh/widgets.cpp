@@ -1,6 +1,7 @@
 // Widget++ owns the native controls. Taffy supplies absolute client rectangles;
 // only the placement of each FIXED container is relative to its parent.
 #include <Widget/RootWidget.h>
+#include <Widget/Style.h>
 #include <Widget/Label.h>
 #include <Widget/Button.h>
 #include <Widget/EditLine.h>
@@ -873,6 +874,84 @@ JSValue controlValue(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
     return JS_NULL;
 }
 
+// Resolve class tokens once in Widget++. The runtime caches the resulting
+// sparse properties and merges explicit TSX styles before measuring text.
+JSValue widgetStyle(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
+    int state,width;
+    if(argc!=3 || !JS_IsString(args[0]))return JS_ThrowTypeError(c,"invalid class");
+    if(JS_ToInt32(c,&state,args[1]) || JS_ToInt32(c,&width,args[2]))return JS_EXCEPTION;
+    size_t len;
+    const char *tokens=JS_ToCStringLen(c,&len,args[0]);
+    if(!tokens)return JS_EXCEPTION;
+    if(len>16384 || strlen(tokens)!=len) {
+        JS_FreeCString(c,tokens);
+        return JS_ThrowRangeError(c,"invalid class length");
+    }
+    const Style s=Style::resolve(tokens,state,width);
+    JS_FreeCString(c,tokens);
+    JSValue obj=JS_NewObjectProto(c,JS_NULL);
+    if(JS_IsException(obj))return obj;
+    bool ok=true;
+    auto number=[&](const char *name,int value){
+        if(ok && value>=0)ok=JS_SetPropertyStr(c,obj,name,JS_NewInt32(c,value))>=0;
+    };
+    auto str=[&](const char *name,const char *value){
+        if(ok)ok=JS_SetPropertyStr(c,obj,name,JS_NewString(c,value))>=0;
+    };
+    auto dimension=[&](const char *name,int value){
+        if(value==-2)str(name,"100%");else number(name,value);
+    };
+    auto align=[&](const char *name,int value){
+        const char *values[]={"flex-start","center","flex-end","space-between","stretch","space-around","space-evenly"};
+        if(value>=0 && value<=Style::Evenly)str(name,values[value]);
+    };
+    auto color=[&](const char *name,uint32_t value){
+        if(ok)ok=JS_SetPropertyStr(c,obj,name,JS_NewUint32(c,value))>=0;
+    };
+    if(s.hasBackground)color("backgroundColor",s.background);
+    if(s.hasColor)color("color",s.color);
+    if(s.hasBorderColor)color("borderColor",s.borderColor);
+    dimension("width",s.width);
+    dimension("height",s.height);
+    number("minWidth",s.minWidth);
+    number("minHeight",s.minHeight);
+    number("maxWidth",s.maxWidth);
+    number("maxHeight",s.maxHeight);
+    number("paddingLeft",s.paddingLeft);
+    number("paddingRight",s.paddingRight);
+    number("paddingTop",s.paddingTop);
+    number("paddingBottom",s.paddingBottom);
+    number("marginLeft",s.marginLeft);
+    number("marginRight",s.marginRight);
+    number("marginTop",s.marginTop);
+    number("marginBottom",s.marginBottom);
+    if(s.absolute>=0)str("position",s.absolute?"absolute":"relative");
+    if(s.overflowHidden>=0)str("overflow",s.overflowHidden?"hidden":"visible");
+    auto offset=[&](const char *name,int value){
+        if(ok && value!=-32768)ok=JS_SetPropertyStr(c,obj,name,JS_NewInt32(c,value))>=0;
+    };
+    offset("left",s.left);
+    offset("right",s.right);
+    offset("top",s.top);
+    offset("bottom",s.bottom);
+    number("gap",s.gap);
+    number("flex",s.flex);
+    if(s.row>=0)str("flexDirection",s.row?"row":"column");
+    if(s.wrap>=0)str("flexWrap",s.wrap?"wrap":"nowrap");
+    align("alignItems",s.align);
+    align("justifyContent",s.justify);
+    number("fontSize",s.fontSize);
+    if(s.bold>=0)str("fontWeight",s.bold?"bold":"normal");
+    if(s.textAlign>=0)str("textAlign",s.textAlign==Style::Center?"center":s.textAlign==Style::End?"right":"left");
+    number("lineHeight",s.lineHeight);
+    number("borderRadius",s.radius);
+    number("borderWidth",s.borderWidth);
+    if(s.opacity>=0 && ok)ok=JS_SetPropertyStr(c,obj,"opacity",JS_NewFloat64(c,s.opacity/100.0))>=0;
+    if(ok)return obj;
+    JS_FreeValue(c,obj);
+    return JS_EXCEPTION;
+}
+
 JSValue stats(JSContext *c,JSValueConst,int,JSValueConst*) {
     WidgetTree *t=tree();
     unsigned total=0;
@@ -924,7 +1003,7 @@ extern "C" void widgets_window(int id,int action) {
 
 extern "C" void register_widgets(JSContext *c,JSValueConst global) {
     const struct { const char *name; JSCFunction *fn; int arity; } api[]={
-        {"nativeXwinBatch",batch,4},{"nativeXwinBegin",begin,2},{"nativeXwinNode",node,15},{"nativeXwinValue",controlValue,1},{"nativeXwinEnd",end,0},
+        {"nativeXwinStyle",widgetStyle,3},{"nativeXwinBatch",batch,4},{"nativeXwinBegin",begin,2},{"nativeXwinNode",node,15},{"nativeXwinValue",controlValue,1},{"nativeXwinEnd",end,0},
         {"nativeXwinScroll",scrollPosition,1},{"nativeXwinEvent",event,4},{"nativeXwinEdit",edit,1},{"nativeXwinStats",stats,0}
     };
     for(const auto &e:api)

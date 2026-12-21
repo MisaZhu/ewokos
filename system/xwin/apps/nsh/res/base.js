@@ -9,6 +9,8 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   const wrapper = (defaults = {}) => p => h(View, {...p, style:{...defaults,...p.style}}, p.children);
   const row = wrapper(horizontal), group = wrapper();
   function action(p, press, content, defaults = {}) {
+    if((p.class||p.className) && globalThis.nativeXwinStyle)
+      return h(View,{...p,__styleDefaults:defaults,onPress:p.disabled?undefined:press},content);
     return h(View, {...p, style:{...defaults, ...p.style, ...(p.disabled && {opacity:0.5})},
       onPress:p.disabled ? undefined : press}, content);
   }

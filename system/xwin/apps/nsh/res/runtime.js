@@ -403,16 +403,76 @@
     const [r,g,b,a=1]=rgb[1].split(",").map(Number);
     return Math.round(a*255)<<24|r<<16|g<<8|b;
   }
+  // Shared native definitions are immutable in the cache. A node receives a
+  // copy because layout and explicit TSX properties can mutate its style.
+  const classStyles=new Map();
+  const classOf=p=>String(p.class??p.className??"");
+  function classPointer(key,variant,x,y) {
+    const old=tree[key];
+    if(!old && !nodes?.[variant])return;
+    const hit=x==null?undefined:nodes.findLast(n=>!n.props.disabled &&
+      inside(n.visible,x,y) && classOf(n.props).includes(variant));
+    if(old?.id===hit?.id)return;
+    tree[key]=hit && {id:hit.id,classes:classOf(hit.props)};
+    invalidate();
+  }
   function styleOf(p) {
+    const tokens=classOf(p);
+    if(!tokens || !globalThis.nativeXwinStyle)return fallbackStyle(p,tokens);
+    if(tokens.includes("hover:"))nodes["hover:"]=true;
+    if(tokens.includes("active:"))nodes["active:"]=true;
+    const matches=hit=>hit?.id===nodes.length && hit.classes===tokens;
+    const state=(modules.nsh?.colorScheme?.()==="dark"?16:0) |
+      (p.disabled?8:(matches(tree.styleHover)?1:0)|(matches(tree.styleActive)?2:0)|
+      (inputId===nodes.length?4:0));
+    const key=nodes.width+":"+state+":"+tokens;
+    let saved=classStyles.get(key);
+    if(!saved) {
+      // Gallery-specific theme names are defined by the bundled theme.json.
+      // Only expand known literal colors. Leave the utility grammar to C++.
+      const classes=modules.nsh?.token && globalThis.nativeModule && nodes.gallery ?
+        tokens.replace(/(^|[\s:])(bg|border|text)-(brand-fill|brand|on-brand|card|inset|raised|line|border|muted-foreground|foreground)(?=\s|\/|$)/g,
+          (full,prefix,kind,name)=>{
+            const v=modules.nsh.token(name);
+            return /^#[0-9a-f]{6}$/i.test(v)?prefix+kind+"-["+v+"]":full;
+          }):tokens;
+      saved=nativeXwinStyle(classes,state,nodes.width);
+      if(tokens.length<=2048) {
+        if(classStyles.size>=256)classStyles.delete(classStyles.keys().next().value);
+        classStyles.set(key,saved);
+      }
+    }
+    const s={...p.__styleDefaults,...saved};
+    if(p.style) {
+      const explicit={};
+      const merge=v=>Array.isArray(v)?v.forEach(merge):Object.assign(explicit,v);
+      merge(p.style);
+      // Native spacing is normalized into four sides. A TSX shorthand
+      // overrides all corresponding class sides, including explicit zero.
+      for(const prop of ["margin","padding"]) {
+        if(explicit[prop]!=null||explicit[prop+"Horizontal"]!=null) {
+          delete s[prop+"Left"];delete s[prop+"Right"];
+        }
+        if(explicit[prop]!=null||explicit[prop+"Vertical"]!=null) {
+          delete s[prop+"Top"];delete s[prop+"Bottom"];
+        }
+      }
+      Object.assign(s,explicit);
+    }
+    return s;
+  }
+  function fallbackStyle(p,classes) {
     const s={};
-    const tokens={"flex-1":{flex:1},"flex-row":{flexDirection:"row"},"items-center":{alignItems:"center"},
-      "justify-center":{justifyContent:"center"},"justify-between":{justifyContent:"space-between"},
-      "flex-wrap":{flexWrap:"wrap"},"rounded-lg":{borderRadius:8},"font-bold":{fontWeight:"bold"},
-      "text-white":{color:"#fff"},"text-center":{textAlign:"center"},"bg-blue-600":{backgroundColor:"#2563eb"}};
-    for (const t of String(p.class||"").split(/\s+/)) {
-      if (tokens[t]) Object.assign(s,tokens[t]);
-      const m=t.match(/^(p|m|gap)([xytrbl]?)-(\d+)$/);
-      if(m) s[({p:"padding",m:"margin",gap:"gap"})[m[1]]+({x:"Horizontal",y:"Vertical",t:"Top",b:"Bottom",l:"Left",r:"Right"}[m[2]]||"")]=4*m[3];
+    if(classes){
+      const tokens={"flex-1":{flex:1},"flex-row":{flexDirection:"row"},"items-center":{alignItems:"center"},
+        "justify-center":{justifyContent:"center"},"justify-between":{justifyContent:"space-between"},
+        "flex-wrap":{flexWrap:"wrap"},"rounded-lg":{borderRadius:8},"font-bold":{fontWeight:"bold"},
+        "text-white":{color:"#fff"},"text-center":{textAlign:"center"},"bg-blue-600":{backgroundColor:"#2563eb"}};
+      for (const t of classes.split(/\s+/)) {
+        if (tokens[t]) Object.assign(s,tokens[t]);
+        const m=t.match(/^(p|m|gap)([xytrbl]?)-(\d+)$/);
+        if(m) s[({p:"padding",m:"margin",gap:"gap"})[m[1]]+({x:"Horizontal",y:"Vertical",t:"Top",b:"Bottom",l:"Left",r:"Right"}[m[2]]||"")]=4*m[3];
+      }
     }
     const merge=v=>Array.isArray(v)?v.forEach(merge):Object.assign(s,v);
     merge(p.style);
@@ -580,6 +640,7 @@
       return visit(props.children,parent,available);
     }
     const s=styleOf(props);
+    if(parent>=0 && nodes[parent].classInk!=null && s.color==null)s.color=nodes[parent].classInk;
     if (s.display==="none" || (type==="Overlay" && props.visible===false)) return;
     if (type==="Overlay") Object.assign(s,{position:"absolute",top:0,bottom:0,left:0,right:0});
     const p=s.padding||0, px=s.paddingHorizontal??p, py=s.paddingVertical??p;
@@ -611,6 +672,9 @@
     }
     const id=nodes.batchedLayout?nodes.length:nativeAdd(...args);
     const n={id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity};
+    if(props.class||props.className||nodes[parent]?.classInk!=null)n.classInk=s.color;
+    if(s.opacity!=null && (props.class||props.className) || nodes[parent]?.classOpacity!=null)
+      n.classOpacity=(nodes[parent]?.classOpacity??1)*Math.min(1,Math.max(0,s.opacity??1));
     nodes.push(n);
     if(props.tooltip)run(attachTip,{key:id},()=>attachTip(n,props.tooltip));
     if(type==="Scroll") n.scroll=scrollIndex++;
@@ -751,6 +815,7 @@
       previousInputs=new Map((nodes||[]).filter(n=>n.type==="Input"||n.props.focusable).map(n=>[n.id,n]));
       const previous=nodes?.width===w && nodes.height===h?nodes:null;
       nodes=[];
+      nodes.gallery=widgetApp;
       nodes.width=w;
       nodes.height=h;
       scrollIndex=0;
@@ -842,7 +907,11 @@
         const paint=nodes.xwin?{rects:[],lines:[]}:null;
         const rect=paint?(...r)=>paint.rects.push(r):nativeRect;
         const label=paint?(...line)=>paint.lines.push(line):nativeText;
-        const bg=color(s.backgroundColor,0),border=color(s.borderColor,0),r=Math.min(256,s.borderRadius||0);
+        const tint=n.classOpacity==null?color:(value,fallback)=>{
+          const argb=color(value,fallback);
+          return (argb&0xffffff)|(Math.round((argb>>>24)*n.classOpacity)<<24);
+        };
+        const bg=tint(s.backgroundColor,0),border=tint(s.borderColor,0),r=Math.min(256,s.borderRadius||0);
         const edge=border&&s.borderWidth||0;
         if(n.props.__shader?.kind==="Shader") n.props.__shader.pass(n.box,r);
         if(edge) rect(x,y,width,height,r,border);
@@ -859,12 +928,13 @@
           else paintSurface(n);
         }
         const input=n.type==="Input";
-        const ink=color(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
+        const ink=tint(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
         let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2+n.args[8]);
         if(input&&inputId===n.id&&!n.props.__terminal) rect(x,y+height-2,width,2,0,0xff366af6);
         if(!nodes.items && n.lines.length) globalThis.nativeClip?.(...n.visible);
         for(const line of n.lines) {
-          const center=s.textAlign==="center"?x+width/2:x+n.left+measure(n.size,line)/2;
+          const center=s.textAlign==="center"?x+width/2:
+            s.textAlign==="right"?x+width-n.args[7]-measure(n.size,line)/2:x+n.left+measure(n.size,line)/2;
           label(center,top,n.size,ink,line);
           if(s.fontWeight==="bold"||s.fontWeight>=600) label(center+1,top,n.size,ink,line);
           top+=n.lineHeight;
@@ -932,6 +1002,7 @@
     drag=null;
   }
   globalThis.dragAt=(x,y,phase)=>{
+    if(phase===0||phase===2)classPointer("styleActive","active:",phase===0?x:null,y);
     const hit=nodes?.xwin?nodes[widgetEvent("drag",x,y,phase)]:null;
     if(phase===0){
       cancelDrag();
@@ -972,6 +1043,7 @@
   };
   let hovered;
   globalThis.hoverAt=(x,y)=>{
+    classPointer("styleHover","hover:",x,y);
     const target=nodes?.controls ? nodes[widgetEvent("hover",x,y,0)]
       : nodes?.findLast(n=>(n.props.__hover || n.tip) && inside(n.visible,x,y));
     const next=target?.props.__hover||target?.tip?.hover;
