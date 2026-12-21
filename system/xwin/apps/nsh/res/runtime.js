@@ -11,15 +11,18 @@
     if (!parent.children.has(name)) parent.children.set(name,{slots:[],children:new Map()});
     const saved=slots, index=cursor;
     current=parent.children.get(name);
+    current.parent=parent;
     current.position=0; current.cleanIndex=0; current.initIndex=0; current.frame=frame;
     slots=current.slots; cursor=0;
     const begin=nodes?.length;
     try { return fn(); } finally {
       if(current.intervals)current.span=[begin,nodes?.length];
+      current.parent=null;
       current=parent; slots=saved; cursor=index;
     }
   };
   let listener=null, frame=0;
+  function restartFrame(){frame++;}
   const blocked=new Set();
   let batching=0;
   function batch(fn) {
@@ -128,10 +131,15 @@
     const slot = cursor++;
     if (!slots[slot]) {
       const id = nativeSignal(), owner=current, created=frame;
-      let value = initial, initialized=false, shared=false;
+      let value = initial, initialized=false, shared=false, external=false;
       const readers=new Set();
       const read = () => {
-        if(current && current!==owner)shared=true;
+        if(current && current!==owner) {
+          shared=true;
+          let scope=current;
+          while(scope && scope!==owner)scope=scope.parent;
+          if(!scope)external=true;
+        }
         if(listener){listener.deps.add(readers); readers.add(listener);}
         return value;
       };
@@ -147,6 +155,11 @@
         if (!Object.is(next, value)) {
           value = next;
           if(owner && timerOwner===owner && !shared && !readers.size && belowViewport(owner))return;
+          if(pressScope) {
+            if(external || readers.size || !owner?.region || owner.frame!==frame ||
+                pressScope.owner && pressScope.owner!==owner)pressScope.blocked=true;
+            else pressScope.owner=owner;
+          }
           revision++;
           nativeTouch(id);
           for (const sub of [...readers]) {if(batching)blocked.add(sub);else sub.run();}
@@ -355,9 +368,15 @@
         anotherFrame();
         return;
       }
-      frame++;
+      const owner=nodes?.pendingOwner;
+      const local=owner && nodes.width===w && nodes.height===h && nodes.pendingRevision===revision &&
+        owner.region && owner.frame===frame && (!nodes.regionOwner || nodes.regionOwner===owner) &&
+        nodes.batchedLayout && !nodes.transitioning && !globalThis.popups.length && !globalThis.baseAlert?.() &&
+        !nodes.touched?.size && inputId<0 && !tree.styleActive && !tree.styleHover;
+      if(!local)frame++;
       current=tree;current.position=0;slots=tree.slots;
-      try { paint(w,h); } finally {current=null;sweep(tree);}
+      try { paint(w,h,local?owner:null); }
+      finally {current=null;sweep(local && nodes.regionOwner?owner:tree);}
     };
   };
   function flatten(value) {
@@ -770,7 +789,18 @@
     if (typeof node!=="object") return visit(h(Text,null,String(node)),parent,available);
     const {type,props}=node;
     if (typeof type==="function") {
-      try { return run(type,props,()=>visit(type(props),parent,available)); }
+      try { return run(type,props,()=>{
+        const owner=current, begin=nodes.length;
+        const host=nodes[parent], index=host?.childIndex||0, last=host?.lastChild;
+        const scroll=scrollIndex, portals=popups.length;
+        const result=visit(type(props),parent,available);
+        if(owner && owner!==tree && owner.slots.length) {
+          owner.region=host && begin<nodes.length && portals===popups.length && !Object.keys(props).length &&
+            !owner.intervals && host.childIndex===index+1 && !host.lastChild?.peers && !host.element?.sheet && !host.element?.group && !last?.peers ?
+            {type,props,parent,available,begin,end:nodes.length,index,last,scroll,scrollEnd:scrollIndex}:null;
+        }
+        return result;
+      }); }
       catch(error) {
         if(type.name!=="Lazy") throw error;
         globalThis.nativeLog?.("NSH_UNAVAILABLE "+String(error));
@@ -1006,8 +1036,68 @@
     return n.props.__shader||n.props.__terminal||n.type==="WebSurface"||
       n.type==="Video"||n.type==="Plot";
   }
+  let pressScope;
+  // Keep mounted siblings for a press changing a single component-local
+  // signal. A shared mutation or later invalidation takes the full path.
+  function replayOwner(owner,old) {
+    const r=owner.region;
+    const host=old[r.parent], count=host.childIndex, last=host.lastChild;
+    nodes.xwin=nodes.batchedLayout=true;
+    nodes.regionOwner=owner;
+    nodes["hover:"]=old["hover:"];
+    nodes["active:"]=old["active:"];
+    for(let i=0;i<r.begin;i++) nodes.push(old[i]);
+    host.childIndex=r.index;host.lastChild=r.last;
+    scrollIndex=r.scroll;
+    current=owner;slots=owner.slots;cursor=0;
+    owner.position=owner.cleanIndex=owner.initIndex=0;
+    const expire=o=>{for(const c of o.children.values()){c.frame=0;expire(c);}};
+    expire(owner);
+    visit(r.type(r.props),r.parent,r.available);
+    current=tree;slots=tree.slots;
+    if(host.childIndex!==r.index+1 || scrollIndex!==r.scrollEnd || popups.length || nodes.structural ||
+        host.lastChild?.peers || host.lastChild?.group || host.lastChild?.sheet)return false;
+    host.childIndex=count;host.lastChild=last;
+    const delta=nodes.length-r.end;
+    // Input and focus refs can capture absolute row IDs.
+    if(delta)for(let i=r.end;i<old.length;i++)
+      if(old[i].type==="Input" || old[i].props.focusable)return false;
+    for(let i=r.end;i<old.length;i++) {
+      const n=old[i];
+      if(delta) {
+        n.id+=delta;
+        if(n.parent>=r.end)n.parent+=delta;
+      }
+      nodes.push(n);
+    }
+    if(delta){
+      // Spans within the newly visited owner are already current. Other
+      // components must remount before their own next private replay.
+      const shift=o=>{
+        if(o===owner)return;
+        if(o.span && o.span[0]>=r.end)o.span=o.span.map(n=>n+delta);
+        else if(o.span && o.span[1]>=r.end)o.span[1]+=delta;
+        if(o!==owner && o.region)o.region=null;
+        for(const c of o.children.values())shift(c);
+      };
+      shift(tree);
+    }
+    r.end+=delta;
+    for(let i=0;i<nodes.length;i++) {
+      if(i>=r.begin && i<r.end)continue;
+      const n=nodes[i];
+      if(n.type==="Scroll")n.max=0;
+      n.paintClip=null;
+      if(n.lines0){n.lines=n.lines0;n.args=n.args0;n.lines0=n.args0=null;}
+      n.size=n.fontSize0;
+      n.lineHeight=n.lineHeight0;
+      n.left=n.args[6];
+      if(n.args[0]!==n.parent){ n.args=n.args.slice(); n.args[0]=n.parent; }
+    }
+    return true;
+  }
   function makeRenderer(start,widgetApp) {
-    return (w,h)=>{
+    return (w,h,owner)=>{
       viewHeight=h;
       globalThis.setViewport?.(w,h);
       cursor=start;
@@ -1024,7 +1114,16 @@
       globalThis.popupWidth=w;
       globalThis.popupHeight=h;
       if(widgetApp || modules["nsh/desktop"]?.currentWindow?.()?.options?.renderer==="nsh-xwin") nodes.xwin=true;
-      visit(root,-1,w);
+      if(!owner)visit(root,-1,w);
+      else if(!replayOwner(owner,previous)) {
+        owner=null;
+        restartFrame();
+        nodes.length=0;nodes.regionOwner=null;
+        nodes.structural=false;
+        current=tree;tree.position=0;
+        scrollIndex=0;globalThis.popups=[];cursor=start;
+        visit(root,-1,w);
+      }
       finishSelectors();
       // Inserting a list row before a focused input changes its layout id.
       // Restore focus only when a single field matches the prior identity.
@@ -1044,6 +1143,8 @@
         const room=n.raw[2]-n.left-n.right;
         if(room<=0 || (n.lines.length===1 && measure(n.size,n.label)<=room && n.lines[0]===n.label))continue;
         const lines=wrap(n.label,n.size,room,n.s.numberOfLines);
+        n.lines0=n.lines;
+        n.args0=n.args;
         if(lines.length!==n.lines.length) {
           if(nodes.batchedLayout)n.args=n.args.slice();
           n.args[13]=lines.length*n.lineHeight;
@@ -1080,6 +1181,7 @@
         const clip=n.clip=p?.childClip||frame;
         if(sticky)p.childClip=intersect(clip,[x,y+height,width,clip[3]]);
         const fontScale=z*(Number(n.s.scale)||1);
+        n.fontSize0=n.size;n.lineHeight0=n.lineHeight;
         n.size=Math.max(1,Math.round(n.size*fontScale));
         n.lineHeight*=fontScale;
         n.left*=z;
@@ -1363,7 +1465,16 @@
           // Controlled fields must reconcile even if the owner rejects a change.
           invalidate();
         }
-        n.props.onPress(event);
+        if(!nodes.items || inputId>=0 || revision!==nodes.revision || pressScope) {
+          n.props.onPress(event);
+          return;
+        }
+        const action=pressScope={};
+        try {n.props.onPress(event);} finally {pressScope=null;}
+        if(action.owner && !action.blocked && revision===nodes.revision+1) {
+          nodes.pendingOwner=action.owner;
+          nodes.pendingRevision=revision;
+        }
         return;
       }
     }
