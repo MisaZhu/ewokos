@@ -10,6 +10,8 @@ class WidgetWin;
 class RootWidget: public Container {
 	WidgetWin* xwin;
 	bool doRefresh;
+	bool dark;
+	StyleTheme palette;
 	Widget* focusedWidget;
 	Widget* dragedWidget;
 	Widget* touchedWidget;              /* owner of the multi-touch gesture in progress */
@@ -34,6 +36,9 @@ public:
 	inline void setWin(WidgetWin* xwin) { this->xwin = xwin; }
 	inline void refresh() { doRefresh = true; }
 
+	void setStyleTheme(bool dark, const StyleTheme* palette=NULL);
+	bool isStyleDark() const { return dark; }
+	const StyleTheme* styleTheme() const { return &palette; }
 	void setPartialRepaint(bool enable);
 	inline bool isPartialRepaint() { return partialRepaint; }
 	void addDamage(const grect_t& r);

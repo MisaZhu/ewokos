@@ -10,6 +10,7 @@ namespace Ewok {
 class LabelButton: public Button {
 protected:
 	string label;
+	void onRepaint(graph_t* g, XTheme* theme, const grect_t& r) override;
 	virtual void paintDown(graph_t* g, XTheme* theme, const grect_t& r);
 	virtual void paintUp(graph_t* g, XTheme* theme, const grect_t& r);
 	virtual void paintDisabled(graph_t* g, XTheme* theme, const grect_t& r);

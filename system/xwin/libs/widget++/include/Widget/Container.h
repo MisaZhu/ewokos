@@ -5,7 +5,13 @@
 namespace Ewok {
 
 class Container: public Blank {
+	bool arranging;
+	void layoutStyled();
 	void layoutV();
+	friend class Widget;
+	friend class RootWidget;
+	void pointerStyles(xevent_t* ev);
+	void relayoutStyles();
 	void layoutH();
 	void layoutO();
 protected:

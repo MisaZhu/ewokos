@@ -2,6 +2,7 @@
 #define WIDGET_HH
 
 #include <x++/XWin.h>
+#include <Widget/Style.h>
 #include <string.h>
 #include <tinyjson/tinyjson.h>
 #include <ewoksys/klog.h>
@@ -22,7 +23,14 @@ class Widget :public UniObject {
 
 	bool beContainer;
 	bool beRoot;
+	struct Binding;
+	Binding* binding;
+	void invalidateStyle();
+	void pointerStyle(xevent_t* ev);
 protected:
+	bool styledTree;
+	void paintStyle(graph_t* g, XTheme* theme, grect_t r, bool button=false);
+	void paintCaption(graph_t* g, XTheme* theme, grect_t r, const char* caption);
 	XTheme* themePrivate;
 	uint32_t id;
 	string   name;
@@ -74,6 +82,11 @@ public:
 	virtual ~Widget(void);
 
 	void setAlpha(bool alpha);
+	// Empty classes restore legacy painting. Program ops must outlive this widget.
+	void setClass(const char* classes);
+	void setStyle(const StyleProgram& program);
+	const Style* computedStyle();
+	bool hasStyle() const;
 
 	inline bool isContainer() { return beContainer; }
 	inline bool isRoot() { return beRoot; }

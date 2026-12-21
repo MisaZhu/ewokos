@@ -100,7 +100,17 @@ void  Container::layout() {
 		onLayout();
 		return;
 	}
-	if(type == VERTICAL)
+	bool useStyles=hasStyle();
+	if(styledTree && !useStyles)
+		for(Widget* child=children; child; child=child->next)
+			if(child->hasStyle()) { useStyles=true; break; }
+	if(useStyles && (type == VERTICAL || type == HORIZONTAL)) {
+		if(arranging) return;
+		arranging = true;
+		layoutStyled();
+		arranging = false;
+	}
+	else if(type == VERTICAL)
 		layoutV();
 	else if(type == HORIZONTAL)
 		layoutH();
@@ -109,8 +119,9 @@ void  Container::layout() {
 	onLayout();
 }
 
-void  Container::onResize() { 
-	layout();
+void  Container::onResize() {
+	if(beRoot && styledTree) relayoutStyles();
+	else layout();
 }
 
 bool  Container::onEvent(xevent_t* ev) {
@@ -128,6 +139,8 @@ bool  Container::onEvent(xevent_t* ev) {
 
 void  Container::add(Widget* child) {
 	child->father = this;
+	if(child->styledTree)
+		for(Widget* p=this; p; p=p->father) p->styledTree=true;
 	if(childrenEnd != NULL) {
 		childrenEnd->next = child;
 		child->prev = childrenEnd;
@@ -229,6 +242,7 @@ Widget* Container::getChild(const string& name) {
 
 Container::Container() {
 	beContainer = true;
+	arranging = false;
 	children = NULL;
 	childrenEnd = NULL;
 	type = HORIZONTAL;
@@ -273,5 +287,102 @@ void  Container::clear() {
 
 Container::~Container() {
 	clear();
+}
+}
+
+namespace Ewok {
+
+void Container::pointerStyles(xevent_t* ev) {
+	if(!visible || disabled || !styledTree) return;
+	pointerStyle(ev);
+	for(Widget* w=children;w;w=w->next) {
+		if(w->beContainer) static_cast<Container*>(w)->pointerStyles(ev);
+		else if(w->hasStyle()) w->pointerStyle(ev);
+	}
+}
+
+void Container::relayoutStyles() {
+	if(!styledTree) return;
+	layout();
+	for(Widget* w=children;w;w=w->next)
+		if(w->beContainer) static_cast<Container*>(w)->relayoutStyles();
+}
+
+static int positive(int n) { return n<0 ? 0 : n; }
+static int boundSize(int n,int min,int max) {
+	if(max>=0 && n>max) n=max;
+	return positive(n<min ? min : n);
+}
+
+// Two passes over visible children. Fixed dimensions and outer margins
+// consume space before the remaining length is divided among flexible items.
+void Container::layoutStyled() {
+	const Style* p = computedStyle();
+	bool row = p && p->row>=0 ? p->row!=0 : type==HORIZONTAL;
+	int edge = p ? positive(p->borderWidth) : 0;
+	int left = edge+(p ? positive(p->paddingLeft) : 0);
+	int top = edge+(p ? positive(p->paddingTop) : 0);
+	int w = positive(area.w-left-edge-(p ? positive(p->paddingRight) : 0));
+	int h = positive(area.h-top-edge-(p ? positive(p->paddingBottom) : 0));
+	int gap = p ? positive(p->gap) : 0;
+	int align = p ? p->align : -1, justify = p ? p->justify : -1;
+	int length = row ? w : h, breadth = row ? h : w;
+	int count=0, flex=0, available=length;
+	for(int pass=0;pass<=1;pass++) {
+		int pos = row ? left : top;
+		if(pass && !flex && available>0) {
+			if(justify==Style::Center) pos+=available/2;
+			else if(justify==Style::End) pos+=available;
+			else if(justify==Style::Between && count>1) gap+=available/(count-1);
+			else if(justify==Style::Evenly && count) {
+				pos+=available/(count+1);
+				gap+=available/(count+1);
+			}
+			else if(justify==Style::Around && count) {
+				pos+=available/count/2;
+				gap+=available/count;
+			}
+		}
+		for(Widget* child=children; child; child=child->next) {
+			if(!child->visible) continue;
+			const Style* s=child->computedStyle();
+			int before=0,after=0,start=0,end=0,main=-1,cross=-1;
+			if(s) {
+				before=positive(row?s->marginLeft:s->marginTop);
+				after=positive(row?s->marginRight:s->marginBottom);
+				start=positive(row?s->marginTop:s->marginLeft);
+				end=positive(row?s->marginBottom:s->marginRight);
+				main=row?s->width:s->height;
+				cross=row?s->height:s->width;
+			}
+			if(main==-2) main=positive(length-before-after);
+			if(main<0 && child->fixed) main=row?child->area.w:child->area.h;
+			if(main>=0 && s) main=boundSize(main,row?s->minWidth:s->minHeight,row?s->maxWidth:s->maxHeight);
+			int weight=s && s->flex>0 ? s->flex : 1;
+			if(!pass) {
+				if(count++) available-=gap;
+				available-=before+after;
+				if(main<0) flex+=weight;
+				else available-=main;
+				continue;
+			}
+			if(main<0) {
+				main=flex ? (int)((int64_t)positive(available)*weight/flex) : 0;
+				if(s) main=boundSize(main,row?s->minWidth:s->minHeight,row?s->maxWidth:s->maxHeight);
+				flex-=weight;
+				available-=main;
+			}
+			int room=positive(breadth-start-end);
+			if(cross<0) cross=room;
+			if(s) cross=boundSize(cross,row?s->minHeight:s->minWidth,row?s->maxHeight:s->maxWidth);
+			int offset=(row?top:left)+start;
+			if(align==Style::Center) offset+=(room-cross)/2;
+			if(align==Style::End) offset+=room-cross;
+			pos+=before;
+			if(row) child->setArea(pos,offset,main,cross);
+			else child->setArea(offset,pos,cross,main);
+			pos+=main+after+gap;
+		}
+	}
 }
 }
