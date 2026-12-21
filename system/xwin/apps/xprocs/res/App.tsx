@@ -20,9 +20,8 @@ function bytes(n:number) {
   while(n>=1024 && i<4) {n/=1024; i++;}
   return n.toFixed(i===0||n>=100?0:i===3?2:1)+" "+["B","KB","MB","GB","TB"][i];
 }
-const states:Record<string,string>={Running:"运行中",Ready:"就绪",Blocked:"阻塞",Sleeping:"休眠",
-  Waiting:"等待",Created:"已创建",Zombie:"僵尸",Unused:"未使用",Unknown:"未知"};
-const titles={name:"进程名称",pid:"PID",cpu:"CPU",memory:"内存",core:"核心",threads:"线程",user:"用户"};
+const titles={name:"Process",pid:"PID",cpu:"CPU",memory:"Memory",core:"Core",threads:"Threads",user:"User"};
+const countLabel=(n:number,unit:string,plural=unit+"s")=>n+" "+(n===1?unit:plural);
 const palette=[["#e0f4ed","#077b63"],["#e9e6ff","#6953c9"],["#e0efff","#2c70bc"],
   ["#ffe9d9","#ae5519"],["#fce4ee","#aa4273"],["#dff2f6","#177488"]];
 function read() {
@@ -167,58 +166,62 @@ function App() {
         ctx.beginPath(); ctx.arc(8.5,8.5,6.5,0,2*Math.PI);
         ctx.moveTo(13,13); ctx.lineTo(18.5,18.5); ctx.stroke();
       }}/>
-      <Input key="find" value={query()} placeholder={tiny?"搜索":"搜索名称、PID 或用户"}
+      <Input key="find" value={query()} placeholder={tiny?"Search":small?"Name, PID, user":"Name, PID or user"}
         onChange={(v:string)=>{query.set(v);reset();}}
         style={{...at(31,0,searchWidth-57,34),fontSize:px(13),color:ink,placeholderColor:"#829490"}}/>
       {query() && <Button onPress={()=>{query.set("");reset();}} style={at(searchWidth-27,2,26,30)}>
         {text("×",0,8,26,18,dim,true,true)}</Button>}
     </View>
-    {text(tiny?"进程":"活动监视器",margin,head/2-13,Math.min(searchX-margin-4,149),tiny?18:23,ink,true)}
-    {searchX>margin+220 && <View style={at(margin+139,head/2-8,94,23)}>
+    {text(tiny?"xprocs":small?"Processes":"Activity Monitor",margin,head/2-13,Math.min(searchX-margin-4,small?128:209),tiny?17:small?20:21,ink,true)}
+    {searchX>margin+(small?228:309) && <View style={at(margin+(small?133:214),head/2-8,94,23)}>
       <View style={block(0,6,8,8,dot,4)}/>
-      {text(past?"回看":error()?"采样失败":paused()?"已暂停":"实时",15,0,76,13,error()?"#b66122":dim)}</View>}
+      {text(past?"History":error()?"Error":paused()?"Paused":"Live",15,0,76,13,error()?"#b66122":dim)}</View>}
     <Button onPress={()=>{paused.set(!paused()); if(!paused()){cursor.set(-1);refresh();}}}
       style={block(pauseX,head/2-17,pauseW,34,paused()?green:"#dcece6",11)}>
       {!tiny && (paused()?icon([5,3,16,10,5,17,5,3],12,8,17,white):
         <View style={at(15,10,12,14)}><View style={block(0,0,4,14,green,1)}/><View style={block(7,0,4,14,green,1)}/></View>)}
-      {text(past?"实时":paused()?"继续":"暂停",tiny?0:28,8,pauseW-(tiny?0:31),14,paused()?white:green,true,true)}
+      {text(past?"Live":paused()?"Resume":"Pause",tiny?0:28,8,pauseW-(tiny?0:31),14,paused()?white:green,true,true)}
     </Button>
     {cardsH>0 && <View style={block(margin,head,cpuW,cardsH,"#124c43",16)}>
-      {text("CPU 使用率",cardPad,short?7:13,cpuW-cardPad,13,"#b8e6d9",true)}
+      {text("CPU usage",cardPad,short?7:13,cpuW-cardPad,13,"#b8e6d9",true)}
       {text(snap?percent(snap.cpu):"—",cardPad,short?30:36,plotX-10,large,white,true)}
-      {!short && !tiny && text(cores.length+" 核心",cardPad,83,112,13,"#b8e6d9")}
+      {!short && !tiny && text(countLabel(cores.length,"core"),cardPad,83,112,13,"#b8e6d9")}
       {cpuW>plotX+56 && <Canvas style={at(plotX,15,cpuW-plotX-cardPad,cardsH-(short?26:46))}
         onPress={review} drawRects={wave(values,s,limit,cursor())}/>}
-      {!short && cpuW>plotX+110 && text(past?"回看  "+clock:"最近 "+samples.length+" 次采样",plotX,cardsH-26,cpuW-plotX-18,11,"#aad9cb")}
-      {!short && cpuW>plotX+280 && text(past?"点击其他位置切换":"点击曲线回看",plotX+90,cardsH-26,cpuW-plotX-180,11,"#bcf8e4",false,true)}
-      {!short && cpuW>plotX+180 && text("上限 "+limit+"%",cpuW-87,cardsH-26,82,11,"#aad9cb",false,true)}
+      {!short && cpuW>plotX+135 && text(past?"History  "+clock:countLabel(samples.length,"sample"),plotX,cardsH-26,cpuW-plotX-18,11,"#aad9cb")}
+      {!short && cpuW>plotX+345 && text(past?"Pick another time":"Click for history",plotX+123,cardsH-26,cpuW-plotX-210,11,"#bcf8e4",false,true)}
+      {!short && cpuW>plotX+215 && text("Max "+limit+"%",cpuW-87,cardsH-26,82,11,"#aad9cb",false,true)}
     </View>}
     {cardsH>0 && <View style={block(margin+cpuW+gap,head,ramW,cardsH,"#ebe9fd",16)}>
-      {text("物理内存",cardPad,short?7:13,ramW-2*cardPad,13,"#57489f",true)}
+      {text("Memory",cardPad,short?7:13,ramW-2*cardPad,13,"#57489f",true)}
       {!tiny && text(snap?percent(mem):"—",ramW-81,short?7:12,71,14,purple,true,true)}
       {text(snap?bytes(snap.memUsed):"—",cardPad,short?27:35,ramW-2*cardPad,large-3,"#433688",true)}
-      {!short && !tiny && text(snap?"共 "+bytes(snap.memTotal):"",cardPad,72,ramW-2*cardPad,12,"#6b60a6")}
+      {!short && !tiny && text(snap?"Total "+bytes(snap.memTotal):"",cardPad,72,ramW-2*cardPad,12,"#6b60a6")}
       <View style={block(cardPad,cardsH-17,ramW-2*cardPad,6,"#d6d1f6",3)}>
         {mem>0 && <View style={block(0,0,(ramW-2*cardPad)*mem/100,6,"#7768df",3)}/>}
       </View>
     </View>}
     <Button onPress={()=>choose(-1)} style={block(margin,coreTop,groupW-6,coreH,core()<0?green:white,10)}>
-      {text("全部",0,coreH/2-9,groupW-6,13,core()<0?white:dim,true,true)}
+      {text("All",0,coreH/2-9,groupW-6,13,core()<0?white:dim,true,true)}
     </Button>
     {cores.map((v,i)=><Button key={i} onPress={()=>choose(i)}
       style={block(margin+groupW+i*cellW,coreTop,cellW-4,coreH,core()===i?mint:white,9)}>
-      {text(cellW<56?i:"核 "+i,0,short?4:9,cellW<78?cellW-4:cellW*.5,12,core()===i?green:dim,true,true)}
+      {text(cellW<56||(cellW>=78 && cellW<105)?i:"Core "+i,0,short?4:9,cellW<78?cellW-4:cellW*.5,12,core()===i?green:dim,true,true)}
       {cellW>=78 && text(Math.round(pct(v))+"%",cellW*.45,short?4:9,cellW*.5,12,ink,true,true)}
       <View style={block(6,coreH-11,cellW-16,4,"#e4eeeb",2)}/>
       {v>0 && <View style={block(6,coreH-11,(cellW-16)*pct(v)/100,4,green,2)}/>}
       {core()===i && <View style={block(5,0,cellW-14,3,green,1)}/>}
     </Button>)}
     <View style={block(margin,tableY,width,tableBottom-tableY,white,12)}>
-      {columns.map((col,i)=><Button key={col} style={at(cx(i),0,cx(i+1)-cx(i),header)}
+      {columns.map((col,i)=>{
+        const w=cx(i+1)-cx(i), active=key===col;
+        const label=col==="threads" && w<76?"Thr":col==="memory" && w<67?"Mem":titles[col];
+        return <Button key={col} style={at(cx(i),0,w,header)}
         onPress={()=>{desc.set(key===col?!desc():col!=="name"&&col!=="user");sort.set(col);reset();}}>
-        {text(titles[col],i?0:13,header/2-8,cx(i+1)-cx(i)-(i?0:24),12,key===col?green:dim,true,i>0)}
-        {key===col && icon(desc()?[3,6,10,13,17,6]:[3,13,10,6,17,13],i?(cx(i+1)-cx(i))/2+16:70,header/2-6,12,green)}
-      </Button>)}
+        {text(label,i?0:13,header/2-8,w-(i?0:13)-(active?14:0),12,active?green:dim,true,i>0)}
+        {active && icon(desc()?[3,6,10,13,17,6]:[3,13,10,6,17,13],i?w/2+label.length*3.7-5:71,header/2-6,12,green)}
+      </Button>;
+      })}
       <ScrollView style={at(0,header,width,tableBottom-tableY-header)}
         onWheel={(delta:number)=>{if(delta)turn(delta>0?1:-1);}}>
         <List each={shown} viewport="parent" estimatedItemSize={px(rh)}
@@ -248,16 +251,16 @@ function App() {
           }}
         </List>
       </ScrollView>
-      {!rows.length && text(error()?"无法读取进程信息":"没有匹配的进程",0,header+20,width,15,dim,false,true)}
+      {!rows.length && text(error()?"Could not read processes":"No matching processes",0,header+20,width,15,dim,false,true)}
     </View>
     {picked && <Button onPress={()=>selected.set("")} style={block(margin,detailTop,width,detailH,"#143e39",12)}>
-      {text((picked.name||"进程")+"   ·   PID "+picked.pid,14,8,width-58,15,white,true)}
+      {text((picked.name||"Process")+"   ·   PID "+picked.pid,14,8,width-58,15,white,true)}
       {text("×",width-42,11,38,19,"#b9ece1",true,true)}
-      {text((states[picked.state]||picked.state)+"    PPID "+picked.ppid+"    UID "+picked.uid+
-        "    "+picked.user+"    "+picked.threads+" 线程    堆内存 "+bytes(picked.memory),14,32,width-28,13,"#b5e8d9")}
+      {text((picked.state||"Unknown")+"    PPID "+picked.ppid+"    UID "+picked.uid+
+        "    "+picked.user+"    "+countLabel(picked.threads,"thread")+"    Heap "+bytes(picked.memory),14,32,width-28,13,"#b5e8d9")}
       {text(picked.cmd||picked.name,14,54,width-28,12,"#e1f4ef")}
     </Button>}
-    {text(past&&(short||cpuW<=plotX+110)?"回看 "+clock:rows.length+" 个进程"+(core()>=0?"   ·   核心 "+core():""),margin+3,H-footer/2-10,width-190,13,dim)}
+    {text(past&&(short||cpuW<=plotX+135)?"History  "+clock:countLabel(rows.length,"process","processes")+(core()>=0?"   ·   Core "+core():""),margin+3,H-footer/2-10,width-190,13,dim)}
     {text((current+1)+" / "+total,W-margin-188,H-footer/2-10,83,13,ink,true,true)}
     {[-1,1].map((d,i)=>{
       const enabled=current+d>=0 && current+d<total;
