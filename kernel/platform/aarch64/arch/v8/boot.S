@@ -23,13 +23,25 @@ __entry:
     bl orin_resolve_core_id
     mov x20, x0
 #endif
+
+#ifdef MTT_E300_BOARD
+    /* U-Boot `booti` hands over x0 = physical DTB address.  Save it while
+     * executing at the physical .init alias (MMU off) and resolve the
+     * logical core id before any C call: M1000 clusters need Aff2, which the
+     * generic Aff0|Aff1 merge below drops.  x20 survives the C calls. */
+    adrp x9, mtt_e300_boot_x0
+    add x9, x9, :lo12:mtt_e300_boot_x0
+    str x0, [x9]
+    bl mtt_e300_resolve_core_id
+    mov x20, x0
+#endif
 	
 	# Check if we are running in EL2 and switch to EL1
     mrs x0, CurrentEL
     cmp x0, #4
     beq __el1_entry
 
-#if defined(ORIN_BOARD) || defined(VIRT_GICV3)
+#if defined(ORIN_BOARD) || defined(VIRT_GICV3) || defined(MTT_E300_BOARD)
     # Enable GICv3 system-register access at EL2 before dropping to EL1.
     # ICC_SRE_EL1.SRE is RAZ/WI while ICC_SRE_EL2.SRE=0, so the kernel's EL1
     # SRE write would be silently ignored and every ICC_* access would trap.
@@ -40,11 +52,10 @@ __entry:
     isb
 #endif
 
-#ifdef ORIN_BOARD
+#if defined(ORIN_BOARD) || defined(MTT_E300_BOARD)
     # Zero the virtual-counter offset so CNTVCT == CNTPCT (the physical system
-    # counter).  The SBSA watchdog compares WCV against the physical counter,
-    # while the arm/pet code reads CNTVCT; they must agree or the dog fires
-    # immediately / never.
+    # counter).  On Orin the SBSA watchdog compares WCV against the physical
+    # counter; M1000 U-Boot may also leave CNTVOFF_EL2 non-zero.
     mov x0, #0
     msr CNTVOFF_EL2, x0
     isb
@@ -129,11 +140,11 @@ __el1_entry:
     orr x0, x0, x1
     msr SCTLR_EL1, x0
 
-#if defined(QCOM8GEN3_BOARD) || defined(ORIN_BOARD)
+#if defined(QCOM8GEN3_BOARD) || defined(ORIN_BOARD) || defined(MTT_E300_BOARD)
     cbnz x20, 8f
 #endif
 	bl _boot_start
-#if defined(QCOM8GEN3_BOARD) || defined(ORIN_BOARD)
+#if defined(QCOM8GEN3_BOARD) || defined(ORIN_BOARD) || defined(MTT_E300_BOARD)
     b 9f
 8:
     /* The boot core has already published and flushed these tables before
@@ -143,9 +154,9 @@ __el1_entry:
 #endif
 
 #ifdef KERNEL_SMP
-#ifdef ORIN_BOARD
+#if defined(ORIN_BOARD) || defined(MTT_E300_BOARD)
 	# logical id resolved at entry (the Aff0|Aff1 merge collides on the
-	# Orin Nano 4+2 cluster layout)
+	# Orin Nano 4+2 / M1000 cluster layouts)
 	mov x0, x20
 #else
 	# core id: Aff0 on A53/A72 (virt/pi4), Aff1 on DynamIQ A76 (pi5);

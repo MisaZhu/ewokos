@@ -1,6 +1,10 @@
 .global __core_id
 __core_id:
-#ifdef ORIN_BOARD
+#ifdef MTT_E300_BOARD
+    /* M1000 affinity is Aff2=cluster/Aff1=core/Aff0=0; the generic merge
+       below drops Aff2 and collides across clusters. */
+    b mtt_e300_core_id
+#elif defined(ORIN_BOARD)
     /* Tegra234 affinity is Aff2=cluster/Aff1=core/Aff0=0; the generic merge
        below drops Aff2 and collides across Orin Nano's two clusters.  Use
        the BSP MPIDR-table resolver (normal .text, valid after boot). */

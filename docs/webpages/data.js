@@ -274,10 +274,10 @@ window.KUDA_MAP = {
         desc: "EwokOS port about to start: iBoot/ADT boot chain, Apple AIC, ANS NVMe; nothing implemented yet."
       },
       {
-        name: "MThreads MTT E300", status: "starting", statusLabel: "starting",
+        name: "MThreads MTT E300", status: "in-tree", statusLabel: "in-tree",
         image: "images/mtt-e300.png",
-        specs: "M1000 Changjiang SoC · 8-core Arm @2.65GHz · MUSA GPU + dual NPU",
-        desc: "EwokOS port about to start: MXM edge-AI module, 50 TOPS INT8, up to 64GB unified memory; closed-source MUSA GPU driver, NPU is the long-term AI target."
+        specs: "M1000 Changjiang SoC · 12× Cortex-A78 · MUSA GPU + dual NPU",
+        desc: "EwokOS board port in tree: 64GB RAM, 12-core PSCI SMP, serial login; eMMC/NVMe reads, GEM Ethernet (~645 Mbps RX / ~315 Mbps TX), I2C/PCA9555, QSPI, GPIO, PCIe xHCI and fan verified on board. GPU/DPU blocked on closed vendor firmware; NPU not started."
       }
     ],
     footnote: "QEMU RISC-V virt is the pre-silicon check; other BSPs (Orange Pi, Powkiddy, Miyoo, PicoCalc, LEGO EV3, generic x86) run EwokOS but carry no kuda backend."
