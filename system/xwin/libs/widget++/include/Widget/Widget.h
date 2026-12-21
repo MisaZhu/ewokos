@@ -2,7 +2,7 @@
 #define WIDGET_HH
 
 #include <x++/XWin.h>
-#include <Widget/Style.h>
+#include <Widget/Selector.h>
 #include <string.h>
 #include <tinyjson/tinyjson.h>
 #include <ewoksys/klog.h>
@@ -10,6 +10,7 @@
 
 namespace Ewok {
 
+void styleBox(graph_t* g, const grect_t& r, const Style& style, const Style::Frame& frame);
 void styleGradient(graph_t* g, const grect_t& r, int radius, const Style& style);
 void styleGradient(graph_t* g, const grect_t& r, int radius,
 		uint32_t from, uint32_t to, int direction);
@@ -29,6 +30,7 @@ class Widget :public UniObject {
 	bool beRoot;
 	struct Binding;
 	Binding* binding;
+	void linkStyle(RootWidget*,unsigned,unsigned,unsigned);
 	void invalidateStyle();
 	void pointerStyle(xevent_t* ev);
 protected:
@@ -91,6 +93,8 @@ public:
 	void setStyle(const StyleProgram& program);
 	const Style* computedStyle();
 	bool hasStyle() const;
+	virtual const char* styleType() const {return "Widget";}
+	virtual bool styleChecked() const {return false;}
 
 	inline bool isContainer() { return beContainer; }
 	inline bool isRoot() { return beRoot; }
@@ -103,7 +107,7 @@ public:
 	inline uint32_t getID() { return id; }
 	inline void setID(uint32_t id) { this->id = id; }
 	inline const string& getName() { return name; }
-	inline void setName(const string& name) { this->name = name; }
+	void setName(const string& name);
 	inline XTheme* getTheme() { return themePrivate; }
 
 	void dupTheme(XTheme* theme);

@@ -150,6 +150,7 @@ void  Container::add(Widget* child) {
 	childrenEnd = child;
 	num++;
 	child->onAdd();
+	if(styledTree) if(auto root=getRoot()) root->syncStyles();
 
 	layout();
 }
@@ -297,7 +298,7 @@ void Container::pointerStyles(xevent_t* ev) {
 	pointerStyle(ev);
 	for(Widget* w=children;w;w=w->next) {
 		if(w->beContainer) static_cast<Container*>(w)->pointerStyles(ev);
-		else if(w->hasStyle()) w->pointerStyle(ev);
+		else if(w->binding) w->pointerStyle(ev);
 	}
 }
 

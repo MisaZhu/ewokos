@@ -17,6 +17,7 @@ protected:
 	void setAttr(const string& attr, json_var_t*value);
 
 public:
+	const char* styleType() const override { return "LabelButton"; }
 	LabelButton(const string& label = "") { this->label = label; }
 
 	inline const string& getLabel(void) {

@@ -12,6 +12,8 @@ class RootWidget: public Container {
 	bool doRefresh;
 	bool dark;
 	StyleTheme palette;
+	StyleSheet sheet{};
+	bool syncing=false;
 	Widget* focusedWidget;
 	Widget* dragedWidget;
 	Widget* touchedWidget;              /* owner of the multi-touch gesture in progress */
@@ -28,6 +30,7 @@ class RootWidget: public Container {
 
 	void onRepaint(graph_t* g, XTheme* theme, const grect_t& r);
 public:
+	const char* styleType() const override { return "RootWidget"; }
 	friend WidgetWin;
 	RootWidget();
 
@@ -36,6 +39,10 @@ public:
 	inline void setWin(WidgetWin* xwin) { this->xwin = xwin; }
 	inline void refresh() { doRefresh = true; }
 
+	// Rules and strings remain owned by the caller.
+	void setStyleSheet(const StyleSheet& rules);
+	const StyleSheet& styleSheet() const {return sheet;}
+	void syncStyles();
 	void setStyleTheme(bool dark, const StyleTheme* palette=NULL);
 	bool isStyleDark() const { return dark; }
 	const StyleTheme* styleTheme() const { return &palette; }

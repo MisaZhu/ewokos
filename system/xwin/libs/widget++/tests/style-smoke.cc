@@ -87,6 +87,40 @@ int main() {
 	CHECK(pixels[0]==0xffff0000 && pixels[2]==0xff00ff00);
 	root.resizeTo(812,96);
 	CHECK(label->getRootArea().w==200 && label->getRootArea().x==204);
+	root.resizeTo(180,96);
+	button->setName("save");
+	button->setClass("item peer");
+	label->setClass("last:bg-black peer-disabled:bg-blue-500");
+	const StyleRule rules[]={
+		{"RootWidget > LabelButton.item#save:first-child","bg-red-500"},
+		{"#save + Label:last-child","text-blue-500"}
+	};
+	root.setStyleSheet({rules,2});
+	CHECK(button->computedStyle()->background==Style::resolve("bg-red-500").background);
+	CHECK(label->computedStyle()->color==Style::resolve("text-blue-500").color);
+	button->disable();
+	CHECK(label->computedStyle()->background==Style::resolve("bg-blue-500").background);
+	root.setStyleSheet({});
+	button->enable();
+	root.setClass("flex-row bg-white");
+	button->setClass("w-12 h-12 animate-spin bg-black");
+	root.draw(&graph,&theme);
+	CHECK(pixels[2*180+2]==0xff000000);
+	root.tick();
+	root.tick();
+	root.draw(&graph,&theme);
+	CHECK(pixels[2*180+2]==0xffffffff);
+	label->setClass(NULL);
+	button->setClass("w-12 h-12 bg-red-500 shadow-lg");
+	root.draw(&graph,&theme);
+	CHECK(pixels[24*180+49]!=0xffffffff);
+	Style radial=Style::resolve("bg-radial from-white to-black");
+	Style conic=Style::resolve("bg-conic from-red-500 via-green-500 to-red-500");
+	graph_unset_clip(&graph);
+	styleBox(&graph,{0,0,31,31},radial,radial.sample(0,31,31));
+	CHECK(pixels[15*180+15]!=pixels[0]);
+	styleBox(&graph,{0,0,31,31},conic,conic.sample(0,31,31));
+	CHECK(pixels[15]!=pixels[30*180+15]);
 	puts("WIDGET_STYLE_OK");
 	return 0;
 }
