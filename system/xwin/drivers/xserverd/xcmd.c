@@ -1,3 +1,4 @@
+#include "xgpu.h"
 #include "xserver.h"
 #include "xevtpool.h"
 #include "xinput.h"
@@ -26,11 +27,32 @@ char* xserver_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void*
             "commands:\n"
             "  stat    show server statistics (uptime, windows, event pools)\n"
             "  list    list all windows\n"
+            "  fps [kind|phases]  successful content submits and timing by animation\n"
+            "  gpu [small|normal]  show routing or set 690 SHM blit threshold\n"
             "  bufs    show every compositor canvas, whether it rides /dev/g2d,\n"
             "          and the per-window publish/paint handshake state\n"
             "  sleep   blank the panel and pause compositing/input (power key)\n"
             "  wake    restore the display from sleep\n"
             "  help    show this help\n"));
+    }
+
+    if(strcmp(argv[0], "fps")==0 && argc==2 && !strcmp(argv[1],"phases")) {
+        x_server_lock_enter();
+        char* report=x_phase_report();
+        x_server_lock_leave();
+        return report;
+    }
+    if(strcmp(argv[0], "fps") == 0)
+        return x_fps_report(argc>1 ? argv[1] : NULL);
+
+    if(strcmp(argv[0], "gpu") == 0) {
+        if(argc > 2 || (argc == 2 && strcmp(argv[1], "small") && strcmp(argv[1], "normal")))
+            return str_detach(str_new("usage: gpu [small|normal]\n"));
+        x_server_lock_enter();
+        if(argc == 2) x_gpu_small(strcmp(argv[1], "small") == 0);
+        char* stats = x_route_stats();
+        x_server_lock_leave();
+        return stats;
     }
 
     /*Display sleep, driven by powerd's power-key short press. The blank
@@ -77,6 +99,7 @@ char* xserver_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void*
         snprintf(item, sizeof(item),
                 "g2d rejects: %u (small %u), cpu-moved: %uK px\n",
                 rj_num, rj_small, (uint32_t)(rj_px / 1024));
+        str_add(str, item);
         {
             uint32_t b_gpu = 0, b_notsup = 0, b_canvas = 0, b_rect = 0;
             uint32_t b_tmp = 0, b_drv = 0;
