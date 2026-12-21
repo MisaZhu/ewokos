@@ -10,7 +10,7 @@ CXXFLAGS += -I. -I $(BUILD_DIR)/include
 
 XWM_OBJS = $(ARCH)/xwm.o $(ARCH)/MisaWM.o
 
-XWM = $(TARGET_DIR)/sbin/x/xwm/xwm_misa
+XWM = $(TARGET_DIR)/sbin/x/xwm/misa
 
 $(XWM): $(XWM_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a  \

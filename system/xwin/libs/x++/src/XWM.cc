@@ -678,13 +678,10 @@ void XWM::loadTheme(void) {
 	memset(xwm.theme_name, 0, THEME_NAME_MAX);
 	strncpy(xwm.theme_name, cur.name, THEME_NAME_MAX-1);
 
-	proto_t in;
-	PF->init(&in)->adds(&in, cur.name);
-	if(dev_cntl_by_pid(xserv_pid, X_DCNTL_LOAD_XWM_THEME, &in, NULL) != 0) {
-		PF->clear(&in);
-		return;
-	}
-	PF->clear(&in);
+	/*the server loads the WM theme at boot and keeps it as live state;
+	  run()'s updateTheme(true) adopts it. Triggering LOAD_XWM_THEME here
+	  would re-read theme.json and wipe live tweaks (setup's wallpaper
+	  pick, sliders) on every WM switch/restart.*/
 
 	/*user config wins over the system theme for the x server theme and the
 	  WM theme alike, overlay scales sizes exactly the way the server does.*/

@@ -36,12 +36,11 @@
 
 好处立竿见影：
 
-1. **换肤 = 换进程**。仓库里现成四个窗口管理器：
+1. **换肤 = 换进程**。仓库里现成三个窗口管理器：
    [opencde](../../system/xwin/xwm/opencde/)（SGI IRIX 4Dwm/Motif 风格，系统默认）、
-   [ewokwm](../../system/xwin/xwm/ewokwm/)（圆角+阴影的现代风格）、
-   [misawm](../../system/xwin/xwm/misawm/) 与
-   [openlook](../../system/xwin/xwm/openlook/)（复古 OpenLook 风格）——
-   四个都在 `system/xwin/xwm/` 下。改一行启动脚本就能整体换脸；
+   [ewok](../../system/xwin/xwm/ewok/)（圆角+阴影的现代风格）与
+   [misa](../../system/xwin/xwm/misa/)——
+   三个都在 `system/xwin/xwm/` 下。改一行启动脚本就能整体换脸；
 2. **xwm 崩了，桌面还在**。xserverd 检测到 xwm 死亡后自动退化成
    "无装饰模式"继续跑（20.7 节细讲），新 xwm 一启动立刻恢复——
    这就是微内核哲学在图形系统里的延续；
@@ -60,7 +59,7 @@ xwm 是一个普通用户态进程，由 `/etc/x/x.json` 里的 `"xwm"` 键选�
 ```json
 {
     "theme": "opencde",
-    "xwm": "xwm_opencde",
+    "xwm": "opencde",
     ...
 }
 ```
@@ -75,7 +74,7 @@ xwm 是一个普通用户态进程，由 `/etc/x/x.json` 里的 `"xwm"` 键选�
 [xinit.rd](../../system/xwin/etc/x/xinit.rd) 只负责启动桌面应用
 （statusbar、launcher 等），不再启动 xwm。
 
-它的 `main` 函数出奇地短（[ewokwm/xwm.cc](../../system/xwin/xwm/ewokwm/xwm.cc)）：
+它的 `main` 函数出奇地短（[ewok/xwm.cc](../../system/xwin/xwm/ewok/xwm.cc)）：
 
 ```c
 int main(int argc, char** argv) {
@@ -347,7 +346,7 @@ xwm 的实现被拆成清晰的三层，你只需要写最上面一层：
 **所以最小的 WM 一行绘制代码都不用写**——全用默认值就是一个方方正正的
 灰色主题。
 
-**第三层**看 [EwokWM](../../system/xwin/xwm/ewokwm/EwokWM.cc) 就够了，
+**第三层**看 [EwokWM](../../system/xwin/xwm/ewok/EwokWM.cc) 就够了，
 它只重载了自己关心的部分：
 
 - `drawTitle`：标题文字居中、按焦点取亮/灰色
@@ -371,9 +370,9 @@ Motif 线脚边框、棋盘格抖动表面、卡其/灰色平涂标题栏配斜�
 
 ### 跟着做：写一个最小 WM
 
-1. 建目录 `system/xwin/xwm/mywm/`，抄一份 ewokwm 的
-   [Makefile](../../system/xwin/xwm/ewokwm/Makefile)，
-   把目标名改成 `xwm_my`；
+1. 建目录 `system/xwin/xwm/mywm/`，抄一份 ewok 的
+   [Makefile](../../system/xwin/xwm/ewok/Makefile)，
+   把目标名改成 `my`；
 2. 写 `MyWM.h/cc`，先什么都不重载：
 
 ```cpp
@@ -395,17 +394,17 @@ int main(int argc, char** argv) {
 ```
 
 3. 在该机器的 `etc/x/x.json`（部署为 `/etc/x/x.json`）里设置
-`"xwm": "xwm_my"` 和 `"theme": "mywm"`：
+`"xwm": "my"` 和 `"theme": "mywm"`：
 
 ```json
 {
     "theme": "mywm",
-    "xwm": "xwm_my",
+    "xwm": "my",
     ...
 }
 ```
 
-只写名字会解析为 `/sbin/x/xwm/xwm_my`（上面的 Makefile 正是装到
+只写名字会解析为 `/sbin/x/xwm/my`（上面的 Makefile 正是装到
 那里）；带目录的值则按完整路径使用。`/dev/x` 一开始服务，
 xserverd 就会把它拉起。
 
@@ -485,7 +484,7 @@ xwm 是普通进程，会崩、会被 kill、会升级重启。窗口系统的�
 3. 把 `getClose` 和 `getMax` 的坐标改到标题栏右侧，验证点击热区
    跟着移动（想想这中间发生了几次 IPC、缓存是在哪一步刷新的）；
 4. 跑起系统后 `kill` 掉 xwm 进程，观察窗口变成无装饰但仍可用；
-   再手动 `ipcserv /sbin/x/xwm/xwm_ewok`，观察窗口"自动穿回衣服"；
+   再手动 `ipcserv /sbin/x/xwm/ewok`，观察窗口"自动穿回衣服"；
 5. 思考题：为什么 `DRAW_FRAME` 用 `ipc_call_wait`（同步等待）而不是
    发完就走？提示：想想合成器下一步要拿 frame_g 做什么。
 

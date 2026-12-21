@@ -10,7 +10,7 @@ CXXFLAGS += -I. -I $(BUILD_DIR)/include
 
 XWM_OBJS = $(ARCH)/xwm.o $(ARCH)/OpenCDEWM.o
 
-XWM = $(TARGET_DIR)/sbin/x/xwm/xwm_opencde
+XWM = $(TARGET_DIR)/sbin/x/xwm/opencde
 
 $(XWM): $(XWM_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a  \

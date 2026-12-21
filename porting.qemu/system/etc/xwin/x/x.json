@@ -2,7 +2,7 @@
     "displays": [0],
     "fps": 60,
     "theme": "ewokwm",
-    "xwm": "xwm_ewok",
+    "xwm": "ewok",
     "cursor": "mouse",
     "#cursor": "none",
     "##cursor": "touch",

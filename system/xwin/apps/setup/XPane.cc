@@ -29,7 +29,7 @@ static void xCards(int32_t w, int32_t h,
 }
 
 /* enumerate the theme packs (dirs under /usr/x/themes) or the installed
-   window managers (xwm_* under /sbin/x/xwm); the WM list gains a leading
+   window managers (binaries under /sbin/x/xwm); the WM list gains a leading
    "none" so the desktop can run decoration-less */
 static void listChoices(const char* path, bool wantDirs, const char* prefix,
 		std::vector<std::string>& out) {
@@ -40,6 +40,10 @@ static void listChoices(const char* path, bool wantDirs, const char* prefix,
 	struct dirent* it;
 	while((it = readdir(d)) != NULL) {
 		if(it->d_name[0] == '.')
+			continue;
+		/*deploy backups (<name>.old) are not selectable WMs*/
+		size_t n = strlen(it->d_name);
+		if(n > 4 && strcmp(it->d_name + n - 4, ".old") == 0)
 			continue;
 		if(prefix != NULL && strncmp(it->d_name, prefix, strlen(prefix)) != 0)
 			continue;
@@ -178,7 +182,7 @@ void XPane::popupMenu(Widget* anchor, bool themes) {
 	}
 	std::vector<std::string>& names = themes ? themeNames : xwmNames;
 	listChoices(themes ? X_THEME_ROOT : "/sbin/x/xwm",
-			themes, themes ? NULL : "xwm_", names);
+			themes, NULL, names);
 	if(!themes)
 		names.insert(names.begin(), "none");
 	if(names.empty())

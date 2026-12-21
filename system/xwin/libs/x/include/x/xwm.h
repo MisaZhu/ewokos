@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define X_DEFAULT_XWM       "/sbin/x/xwm/xwm_opencde"
+#define X_DEFAULT_XWM       "/sbin/x/xwm/opencde"
 
 enum {
 	XWM_CNTL_DRAW_FRAME = 0,

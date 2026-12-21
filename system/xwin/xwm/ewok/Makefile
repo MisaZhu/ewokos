@@ -10,7 +10,7 @@ CXXFLAGS += -I. -I $(BUILD_DIR)/include
 
 XWM_OBJS = $(ARCH)/xwm.o $(ARCH)/EwokWM.o
 
-XWM = $(TARGET_DIR)/sbin/x/xwm/xwm_ewok
+XWM = $(TARGET_DIR)/sbin/x/xwm/ewok
 
 $(XWM): $(XWM_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a  \

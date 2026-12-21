@@ -46,13 +46,12 @@ This is the classic **separation of mechanism and policy**:
 
 The benefits are immediate:
 
-1. **Reskinning = swapping a process**. The repo ships four ready-made
+1. **Reskinning = swapping a process**. The repo ships three ready-made
    window managers:
    [opencde](../../system/xwin/xwm/opencde/) (SGI IRIX 4Dwm/Motif style,
-   the system default), [ewokwm](../../system/xwin/xwm/ewokwm/) (a modern style with
-   rounded corners + shadows), [misawm](../../system/xwin/xwm/misawm/)
-   and [openlook](../../system/xwin/xwm/openlook/) (retro OpenLook
-   style) — all four live under `system/xwin/xwm/`. Change one line of a
+   the system default), [ewok](../../system/xwin/xwm/ewok/) (a modern style with
+   rounded corners + shadows) and [misa](../../system/xwin/xwm/misa/)
+   — all three live under `system/xwin/xwm/`. Change one line of a
    boot script and the whole face changes;
 2. **If xwm crashes, the desktop survives**. After detecting xwm's death,
    xserverd automatically degrades into "undecorated mode" and keeps
@@ -76,7 +75,7 @@ xwm is an ordinary userland process, selected by the `"xwm"` key in
 ```json
 {
     "theme": "opencde",
-    "xwm": "xwm_opencde",
+    "xwm": "opencde",
     ...
 }
 ```
@@ -93,7 +92,7 @@ The session script [xinit.rd](../../system/xwin/etc/x/xinit.rd) only
 starts desktop apps (statusbar, launcher, ...), no longer the xwm.
 
 Its `main` function is surprisingly short
-([ewokwm/xwm.cc](../../system/xwin/xwm/ewokwm/xwm.cc)):
+([ewok/xwm.cc](../../system/xwin/xwm/ewok/xwm.cc)):
 
 ```c
 int main(int argc, char** argv) {
@@ -404,7 +403,7 @@ desktop pattern's tile/center/fit modes. **So a minimal WM doesn't need a
 single line of drawing code** — with all defaults you get a plain square
 gray theme.
 
-**Layer 3**: reading [EwokWM](../../system/xwin/xwm/ewokwm/EwokWM.cc) is
+**Layer 3**: reading [EwokWM](../../system/xwin/xwm/ewok/EwokWM.cc) is
 enough — it overrides only the parts it cares about:
 
 - `drawTitle`: title text centered, bright/gray by focus (the base class's
@@ -434,9 +433,9 @@ geometry is kept.
 
 ### Follow Along: Write a Minimal WM
 
-1. Create the directory `system/xwin/xwm/mywm/`, copy ewokwm's
-   [Makefile](../../system/xwin/xwm/ewokwm/Makefile), and change the target
-   name to `xwm_my`;
+1. Create the directory `system/xwin/xwm/mywm/`, copy ewok's
+   [Makefile](../../system/xwin/xwm/ewok/Makefile), and change the target
+   name to `my`;
 2. Write `MyWM.h/cc`, overriding nothing at first:
 
 ```cpp
@@ -457,18 +456,18 @@ int main(int argc, char** argv) {
 }
 ```
 
-3. Set `"xwm": "xwm_my"` and `"theme": "mywm"` in that machine's
+3. Set `"xwm": "my"` and `"theme": "mywm"` in that machine's
 `etc/x/x.json` (the file deployed as `/etc/x/x.json`):
 
 ```json
 {
     "theme": "mywm",
-    "xwm": "xwm_my",
+    "xwm": "my",
     ...
 }
 ```
 
-The bare name resolves to `/sbin/x/xwm/xwm_my` (where the Makefile above
+The bare name resolves to `/sbin/x/xwm/my` (where the Makefile above
 installs it); a value with a directory would be used as a full path.
 xserverd spawns it as soon as `/dev/x` is served.
 
@@ -564,7 +563,7 @@ designs.
    IPCs happened in between, and at which step was the cache refreshed);
 4. With the system running, `kill` the xwm process and observe windows
    becoming undecorated but still usable; then manually `ipcserv
-   /sbin/x/xwm/xwm_ewok` and watch the windows "automatically dress back up";
+   /sbin/x/xwm/ewok` and watch the windows "automatically dress back up";
 5. Food for thought: why does `DRAW_FRAME` use `ipc_call_wait` (synchronous
    waiting) instead of fire-and-forget? Hint: think about what the
    compositor does with frame_g next.
