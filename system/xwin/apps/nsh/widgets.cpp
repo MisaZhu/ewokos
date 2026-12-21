@@ -5,7 +5,14 @@
 #include <Widget/Button.h>
 #include <Widget/EditLine.h>
 #include <Widget/List.h>
+#include <Widget/SwitchButton.h>
+#include <Widget/Slider.h>
+#include <Widget/Grid.h>
+#include <Widget/Tree.h>
+#include <Widget/Text.h>
+#include <WidgetEx/Menu.h>
 #include <quickjs.h>
+#include <new>
 extern "C" {
 #include "nsh.h"
 graph_t *nsh_shader_target(void);
@@ -13,9 +20,14 @@ graph_t *nsh_shader_target(void);
 
 using namespace Ewok;
 namespace {
-enum Kind { View, Caption, Push, Edit, Scroll, Rows, Canvas };
-const char *const names[] = {"View","Label","Button","EditLine","Scroll","List","Canvas"};
-enum Flags { Press=1, Input=2, Wheel=4, Drag=8, Focus=16 };
+enum Kind { View, Caption, Push, Edit, Scroll, Rows, Canvas,
+            Toggle, Check, Range, Tiles, Outline, Entry, PopupPanel, Command, Paragraph,
+            Web, Movie, Picture, Plot, Shader, KindCount };
+const char *const names[] = {"View","Label","Button","EditLine","Scroll","List","Canvas",
+    "SwitchButton","Checkbox","Slider","Grid","Tree","TreeItem","Menu","MenuItem","Text",
+    "WebSurface","Video","Image","Plot","Shader"};
+static_assert(sizeof names/sizeof names[0]==KindCount,"control names must match their kinds");
+enum Flags { Press=1, Input=2, Wheel=4, Drag=8, Focus=16, Hover=32, Drop=64 };
 constexpr int MaxNodes=4096;
 
 struct Value {
@@ -30,7 +42,7 @@ struct Paint {
     JSContext *ctx;
     JSValueConst spec;
     grect_t clip;
-    bool ok=false;
+    bool replay=false,ok=false;
 
     bool runs(const char *key,bool lines) {
         Value list(ctx,JS_GetPropertyStr(ctx,spec,key));
@@ -74,12 +86,41 @@ struct Paint {
         return true;
     }
 
+    bool icon() {
+        Value data(ctx,JS_GetPropertyStr(ctx,spec,"icon"));
+        if(JS_IsException(data.v)) return false;
+        if(JS_IsUndefined(data.v) || JS_IsNull(data.v)) return true;
+        int32_t a[5];
+        for(int i=0;i<5;i++) {
+            Value v(ctx,JS_GetPropertyUint32(ctx,data.v,i));
+            if(JS_IsException(v.v) || JS_ToInt32(ctx,a+i,v.v)) return false;
+            if(i<4 && (a[i]<-32768 || a[i]>32767)) {
+                JS_ThrowRangeError(ctx,"invalid widget icon");
+                return false;
+            }
+        }
+        Value path(ctx,JS_GetPropertyUint32(ctx,data.v,5));
+        if(JS_IsException(path.v)) return false;
+        size_t n;
+        const char *src=JS_ToCStringLen(ctx,&n,path.v);
+        if(!src) return false;
+        if(n<=65536) nsh_icon(a[0],a[1],a[2],a[3],a[4],src);
+        JS_FreeCString(ctx,src);
+        if(n<=65536) return true;
+        JS_ThrowRangeError(ctx,"icon too large");
+        return false;
+    }
+
     void draw() {
         nsh_clip(clip.x,clip.y,clip.w,clip.h);
-        if(!runs("rects",false)) return;
+        if(!runs("rects",false) || !icon()) return;
         Value fn(ctx,JS_GetPropertyStr(ctx,spec,"custom"));
         if(JS_IsException(fn.v)) return;
         if(JS_IsFunction(ctx,fn.v)) {
+            if(replay) {
+                JS_ThrowTypeError(ctx,"custom surfaces require immediate painting");
+                return;
+            }
             Value ret(ctx,JS_Call(ctx,fn.v,JS_UNDEFINED,0,nullptr));
             if(JS_IsException(ret.v)) return;
             nsh_clip(clip.x,clip.y,clip.w,clip.h);
@@ -96,26 +137,85 @@ public:
     void render(graph_t *g,XTheme *theme) { repaint(g,theme); }
 };
 
+struct Region {
+    grect_t frame, rects[8];
+    int count=0;
+
+    static grect_t unite(grect_t a,grect_t b) {
+        int r=a.x+a.w>b.x+b.w?a.x+a.w:b.x+b.w;
+        int d=a.y+a.h>b.y+b.h?a.y+a.h:b.y+b.h;
+        int x=a.x<b.x?a.x:b.x, y=a.y<b.y?a.y:b.y;
+        return {x,y,r-x,d-y};
+    }
+
+    // Disjoint clips avoid blending translucent pixels twice. When full,
+    // coalesce with the nearest rectangle instead of repainting the window.
+    void add(grect_t r) {
+        if(r.w<=0 || r.h<=0 || !grect_insect(&frame,&r)) return;
+        for(;;) {
+            int near=-1, cost=INT32_MAX;
+            for(int j=0;j<count;j++) {
+                grect_t both=unite(rects[j],r), intersect=r;
+                if(grect_insect(&rects[j],&intersect)) { near=j; cost=-1; break; }
+                int extra=both.w*both.h-rects[j].w*rects[j].h-r.w*r.h;
+                if(extra<cost) { near=j; cost=extra; }
+            }
+            if(count<8 && cost>0) { rects[count++]=r; return; }
+            r=unite(r,rects[near]);
+            rects[near]=rects[--count];
+        }
+    }
+};
+
+// Each record holds a single immutable argument array. The interpreter stays
+// alive until after all windows have released their records. Never retain a
+// caller's graph pointer: its mapping is borrowed only during on_repaint.
+struct Cache {
+    struct Record {
+        JSValue row=JS_UNDEFINED;
+        int parent=-1;
+        grect_t clip={};
+    };
+    JSContext *ctx;
+    Record records[MaxNodes];
+    int count=0,workspace=-1,w=0,h=0;
+    bool valid=false;
+    explicit Cache(JSContext *c):ctx(c) {}
+    void truncate(int n) {
+        while(count>n) {
+            Record &r=records[--count];
+            JS_FreeValue(ctx,r.row);
+            r=Record{};
+        }
+    }
+    ~Cache() { truncate(0); }
+};
+
 struct Branch;
-struct Tree {
+struct WidgetTree {
+    Cache *cache=nullptr;
+    uint64_t batchFrames=0,fullFrames=0,partialFrames=0,skippedFrames=0;
+    uint64_t submitted=0,retained=0,dirtyPixels=0,damageCalls=0;
     RootWidget root;
     Branch *top=nullptr;
     XTheme theme;
     Branch *nodes[MaxNodes]={};
     int count=0, mask=0, hit=-1, delta=0;
     unsigned created=0,reused=0,painted=0,events=0;
-    bool building=false;
-    Tree() { root.setType(Container::FIXED); }
-    ~Tree() { root.clear(); }
+    struct Totals { unsigned live=0,painted=0,events=0; };
+    Totals types[KindCount];
+    bool building=false, complete=true;
+    WidgetTree() { root.setType(Container::FIXED); }
+    ~WidgetTree() { delete cache; root.clear(); }
 };
-Tree *windows[NSH_MAX_WINDOWS];
+WidgetTree *windows[NSH_MAX_WINDOWS];
 int current=0;
-Tree *tree() { return windows[current]; }
+WidgetTree *tree() { return windows[current]; }
 
 // Container owns its children and has no detach operation. A branch's first
 // child is its control. Following child branches are reused in sibling order.
 struct Branch: Container {
-    Tree *owner;
+    WidgetTree *owner;
     Surface *surface=nullptr;
     Widget *control=nullptr;
     Branch *cursor=nullptr;
@@ -124,7 +224,7 @@ struct Branch: Container {
     Kind kind=View;
     int flags=0,depth=0;
     Widget *first() { return children; }
-    explicit Branch(Tree *t):owner(t) { setType(FIXED); }
+    explicit Branch(WidgetTree *t):owner(t) { setType(FIXED); }
     Branch *child() {
         Branch *b=cursor;
         if(!b) { b=new Branch(owner); add(b); }
@@ -143,6 +243,10 @@ struct Branch: Container {
     }
     bool accepts(xevent_t *ev) {
         if(ev->type==XEVT_IM) return kind==Edit && getRoot()->getFocused()==control;
+        // Sliders retain capture across the track edge. Ordinary drags
+        // deliberately target the drop zone instead of the source on release.
+        if(owner->mask==Drop && getRoot()->getDraged())
+            return kind==Range && getRoot()->getDraged()==control;
         int x=ev->value.mouse.x,y=ev->value.mouse.y;
         return (flags & owner->mask) && x>=clip.x && y>=clip.y &&
                x<clip.x+clip.w && y<clip.y+clip.h;
@@ -177,26 +281,145 @@ public:
     int offset() const { return itemStart; }
 };
 
+class GridControl: public Grid {
+    void drawItem(graph_t*,XTheme*,int32_t,const grect_t&) override {}
+    bool onScroll(int step,bool) override { return onScrollPixels(0,step); }
+public:
+    void range(int offset,int limit,unsigned columns) {
+        // Same pixel unit as List. Taffy owns the variable cell geometries.
+        cols=columns;
+        itemH=1;
+        itemNum=(area.h+limit)*cols;
+        itemStart=offset*cols;
+        pixelOffset=0;
+    }
+    int offset() const { return itemStart/(int)cols; }
+};
+
+class RangeControl: public Slider {
+public:
+    // The NSH thumb is centered on the endpoints (the Widget++ default
+    // reserves a square at the end). Use the full track as the position range.
+    void sync(double value) {
+        setRange(area.w>0 ? area.w+1 : 1);
+        setPos((uint32_t)(value*area.w+0.5));
+    }
+    double fraction() const { return area.w>0 ? (double)pos/area.w : 0; }
+    bool onMouse(xevent_t *ev) override {
+        if(ev->state==MOUSE_STATE_DOWN) {
+            getRoot()->drag(this);
+            return true;
+        }
+        int x=getInsidePos(ev->value.mouse.x,ev->value.mouse.y).x;
+        setPos(x<0 ? 0 : x>area.w ? area.w : x);
+        if(ev->state==MOUSE_STATE_UP) getRoot()->drag(nullptr);
+        return true;
+    }
+};
+
+class OutlineNode: public TreeNode {
+public:
+    bool branch=false;
+    Paint *paint=nullptr;
+    void draw(graph_t*, XTheme*,const grect_t&,bool) override {
+        if(paint) paint->draw();
+    }
+};
+
+class OutlineControl: public Ewok::Tree {
+    OutlineNode *last=nullptr;
+    int limit=0;
+    bool onScroll(int step,bool) override {
+        int next=pixelOffset+step;
+        if(next<0) next=0;
+        if(next>limit) next=limit;
+        if(next==pixelOffset) return false;
+        pixelOffset=next;
+        return true;
+    }
+public:
+    void start(int y,int max) {
+        clear();
+        last=nullptr;
+        pixelOffset=y;
+        limit=max;
+    }
+    int offset() const { return pixelOffset; }
+    OutlineNode *append(int depth,bool branch,bool expanded,bool selected) {
+        TreeNode *parent=last;
+        while(parent && parent!=rootNode && (int)parent->depth>=depth)
+            parent=parent->parent;
+        if(depth && (!parent || parent==rootNode || (int)parent->depth+1!=depth)) return nullptr;
+        last=new OutlineNode;
+        last->expanded=expanded;
+        last->branch=branch;
+        addNode(parent,last);
+        if(selected) select(last);
+        return last;
+    }
+};
+
+class EntryControl: public Button {
+public:
+    OutlineControl *outline=nullptr;
+    OutlineNode *item=nullptr;
+    bool onMouse(xevent_t *ev) override {
+        if(!item || !Button::onMouse(ev)) return false;
+        if(item->branch) outline->toggle(item);
+        outline->select(item);
+        return true;
+    }
+};
+
+// Inline menus live in the current NSH window. WidgetEx::Menu is a separate
+// popup window; use its MenuItem model and a List for selection here.
+class MenuPanel: public ListControl {
+public:
+    void beginItems() { itemNum=0; itemSelected=-1; }
+    int append() { return itemNum++; }
+};
+class MenuButton: public Button {
+public:
+    MenuItem item;
+    MenuPanel *panel=nullptr;
+    int index=-1;
+    bool onMouse(xevent_t *ev) override {
+        if(!Button::onMouse(ev)) return false;
+        if(panel) panel->select(index);
+        return true;
+    }
+};
+
 template<class T> class Styled: public T {
     Branch *node;
 public:
     explicit Styled(Branch *b):node(b) {}
-    void onRepaint(graph_t*,XTheme*,const grect_t&) override {
-        if(node->paint) node->paint->draw();
+    void onRepaint(graph_t *g,XTheme *theme,const grect_t& r) override {
+        if(!node->paint) return;
+        if(node->kind==Entry) {
+            auto *row=static_cast<EntryControl*>(node->control);
+            row->item->paint=node->paint;
+            row->item->draw(g,theme,r,row->outline->getSelected()==row->item);
+            row->item->paint=nullptr;
+        } else node->paint->draw();
     }
     bool onEvent(xevent_t *ev) override {
         if(!node->accepts(ev)) return false;
-        Tree *t=node->owner;
+        WidgetTree *t=node->owner;
         if(ev->type==XEVT_IM) {
             if(!T::onEvent(ev)) return false;
         } else if(t->mask==Wheel) {
-            if(node->kind==Scroll || node->kind==Rows)
+            if(node->kind==Scroll || node->kind==Rows || node->kind==Tiles || node->kind==Outline)
                 static_cast<Scrollable*>(node->control)->scroll(t->delta,false);
+        } else if(node->kind==Range && t->mask!=Hover) {
+            if(!T::onMouse(ev)) return false;
         } else if(ev->state==MOUSE_STATE_CLICK) {
             // The existing libx window owns XIM, not a second WidgetWin.
-            if(node->kind==Push && !T::onMouse(ev)) return false;
+            if((node->kind==Push || node->kind==Check || node->kind==Toggle ||
+                node->kind==Command || node->kind==Entry) && !T::onMouse(ev)) return false;
             t->root.focus(this);
         }
+        t->types[node->kind].events++;
         t->hit=this->getID();
         return true;
     }
@@ -209,12 +432,23 @@ Widget *create(Branch *b,Kind k) {
     case Edit: return new Styled<EditLine>(b);
     case Scroll: return new Styled<ScrollControl>(b);
     case Rows: return new Styled<ListControl>(b);
-    case Canvas: return new Styled<Blank>(b);
+    case Toggle:
+    case Check: return new Styled<SwitchButton>(b);
+    case Range: return new Styled<RangeControl>(b);
+    case Tiles: return new Styled<GridControl>(b);
+    case Outline: return new Styled<OutlineControl>(b);
+    case Entry: return new Styled<EntryControl>(b);
+    case PopupPanel: return new Styled<MenuPanel>(b);
+    case Command: return new Styled<MenuButton>(b);
+    case Paragraph: return new Styled<Ewok::Text>(b);
+    // Special surfaces retain their own media, web and shader engines.
+    case Canvas: case Web: case Movie: case Picture: case Plot: case Shader:
+        return new Styled<Blank>(b);
     default: return new Styled<Blank>(b);
     }
 }
 
-// No JS values survive a call. Reject recursive mutations from custom
+// Reject recursive mutations from custom
 // painters or property getters while the current native control is borrowed.
 bool busy;
 struct Guard {
@@ -222,32 +456,51 @@ struct Guard {
     ~Guard() { busy=false; }
 };
 
-JSValue begin(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
-    if(busy || argc!=2 || !nsh_shader_target()) return JS_ThrowTypeError(c,"invalid widget frame");
-    Guard guard;
+JSValue startFrame(JSContext *c,JSValueConst *a) {
     int32_t w,h;
     if(JS_ToInt32(c,&w,a[0]) || JS_ToInt32(c,&h,a[1])) return JS_EXCEPTION;
     if(w<=0 || h<=0 || w>32767 || h>32767) return JS_ThrowRangeError(c,"invalid widget size");
     if(!tree()) {
-        windows[current]=new Tree;
+        windows[current]=new WidgetTree;
         tree()->top=new Branch(tree());
         tree()->root.add(tree()->top);
     }
-    Tree *t=tree();
+    WidgetTree *t=tree();
     t->root.setArea(0,0,w,h);
     t->top->setArea(0,0,w,h);
     t->top->bounds={0,0,w,h};
     t->top->cursor=static_cast<Branch*>(t->top->first());
+    for(auto &totals:t->types) totals.live=0;
     t->count=0;
     t->building=true;
+    t->complete=true;
     t->root.focus(nullptr);
     return JS_UNDEFINED;
 }
 
-JSValue node(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
-    Tree *t=tree();
-    if(busy || !t || !t->building || argc!=14) return JS_ThrowTypeError(c,"invalid widget node");
+JSValue begin(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
+    if(busy || argc!=2 || !nsh_shader_target()) return JS_ThrowTypeError(c,"invalid widget frame");
     Guard guard;
+    if(tree()) { delete tree()->cache; tree()->cache=nullptr; }
+    return startFrame(c,a);
+}
+
+bool render(JSContext *c,Branch *b,JSValueConst spec,grect_t clip) {
+    if(!JS_IsObject(spec) || b->bounds.w<=0 || b->bounds.h<=0 ||
+       clip.w<=0 || clip.h<=0) return true;
+    Paint paint={c,spec,clip,b->owner->cache!=nullptr};
+    b->paint=&paint;
+    b->control->update();
+    b->surface->render(nsh_shader_target(),&b->owner->theme);
+    b->paint=nullptr;
+    if(!paint.ok) return false;
+    b->owner->painted++;
+    b->owner->types[b->kind].painted++;
+    return true;
+}
+
+JSValue bindNode(JSContext *c,int argc,JSValueConst *a,bool immediate) {
+    WidgetTree *t=tree();
     int32_t v[12]={};
     for(int i=0;i<12;++i) if(i!=2) {
         if(JS_ToInt32(c,&v[i],a[i])) return JS_EXCEPTION;
@@ -265,14 +518,17 @@ JSValue node(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
         if(!strcmp(names[i],type)) k=static_cast<Kind>(i);
     JS_FreeCString(c,type);
     int32_t offset=0,limit=0;
-    if((k==Scroll || k==Rows) && JS_IsObject(a[13])) {
+    if((k==Scroll || k==Rows || k==Tiles || k==Outline) && JS_IsObject(a[13])) {
         Value pos(c,JS_GetPropertyStr(c,a[13],"offset"));
         Value max(c,JS_GetPropertyStr(c,a[13],"max"));
         if(JS_IsException(pos.v) || JS_IsException(max.v) ||
            JS_ToInt32(c,&offset,pos.v) || JS_ToInt32(c,&limit,max.v)) return JS_EXCEPTION;
-        if(limit<0 || limit>100000000 || offset<0 || offset>limit)
+        if(limit<0 || limit>(k==Tiles?60000000:100000000) || offset<0 || offset>limit)
             return JS_ThrowRangeError(c,"invalid scroll range");
     }
+    // A getter or painter may throw after a tree ancestor cleared its
+    // previous item model. Never dispatch into a partially rebound frame.
+    t->complete=false;
     Branch *b=p->child();
     t->nodes[id]=b;
     t->count++;
@@ -289,7 +545,9 @@ JSValue node(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
         t->created++;
     } else t->reused++;
     b->cursor=static_cast<Branch*>(b->surface->getNext());
+    ++t->types[k].live;
     b->flags=v[11];
+    if(argc==14 && (b->flags&Drag)) b->flags|=Drop;
     b->bounds={v[3],v[4],v[5],v[6]};
     b->clip={v[7],v[8],v[9],v[10]};
     b->setArea(v[3]-p->bounds.x,v[4]-p->bounds.y,v[5],v[6]);
@@ -302,47 +560,247 @@ JSValue node(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
         sc->offset=offset;
         sc->limit=limit;
     } else if(k==Rows) static_cast<ListControl*>(w)->range(offset,limit);
-    if(k==Edit || k==Caption || k==Push) {
+    JSValueConst meta=argc==15?a[14]:JS_UNDEFINED;
+    auto field=[&](const char *key,double &out) {
+        if(!JS_IsObject(meta)) return true;
+        Value property(c,JS_GetPropertyStr(c,meta,key));
+        return !JS_IsException(property.v) && (JS_IsUndefined(property.v) ||
+            JS_ToFloat64(c,&out,property.v)==0);
+    };
+    if(k==Toggle || k==Check) {
+        double checked=0;
+        if(!field("checked",checked)) return JS_EXCEPTION;
+        static_cast<SwitchButton*>(w)->setOn(checked!=0);
+    } else if(k==Range) {
+        double value=0;
+        if(!field("value",value)) return JS_EXCEPTION;
+        static_cast<RangeControl*>(w)->sync(value>=0 && value<=1 ? value : 0);
+    } else if(k==Tiles) {
+        double columns=1;
+        if(!field("columns",columns)) return JS_EXCEPTION;
+        static_cast<GridControl*>(w)->range(offset,limit,columns>=1 && columns<=32 ? columns : 1);
+    } else if(k==Outline) {
+        static_cast<OutlineControl*>(w)->start(offset,limit);
+    } else if(k==Entry) {
+        double depth=0,branch=0,expanded=0,selected=0;
+        if(!field("depth",depth) || !field("branch",branch) || !field("expanded",expanded) ||
+           !field("selected",selected)) return JS_EXCEPTION;
+        if(p->kind!=Outline || !(depth>=0 && depth<128))
+            return JS_ThrowRangeError(c,"invalid tree item");
+        auto *row=static_cast<EntryControl*>(w);
+        row->outline=static_cast<OutlineControl*>(p->control);
+        row->item=row->outline->append(depth,branch,expanded,selected);
+        if(!row->item) return JS_ThrowRangeError(c,"invalid tree depth");
+    } else if(k==PopupPanel) static_cast<MenuPanel*>(w)->beginItems();
+    else if(k==Command) {
+        auto *button=static_cast<MenuButton*>(w);
+        button->item.id=id;
+        button->panel=p->kind==PopupPanel ? static_cast<MenuPanel*>(p->control) : nullptr;
+        if(button->panel) button->index=button->panel->append();
+    }
+    if(k==Edit || k==Caption || k==Push || k==Command || k==Paragraph || k==Entry) {
         const char *s=JS_IsString(a[12])?JS_ToCString(c,a[12]):"";
         if(!s) return JS_EXCEPTION;
+        if(strlen(s)>65536) {
+            JS_FreeCString(c,s);
+            return JS_ThrowRangeError(c,"widget content too large");
+        }
         if(k==Edit) static_cast<EditLine*>(w)->setContent(s);
         else if(k==Caption) static_cast<Label*>(w)->setLabel(s);
+        else if(k==Paragraph) static_cast<Ewok::Text*>(w)->setContent(s,strlen(s));
+        else if(k==Command) static_cast<MenuButton*>(w)->item.title=s;
         else w->setName(s);
         if(JS_IsString(a[12])) JS_FreeCString(c,s);
     }
     if(b->flags & Focus) t->root.focus(w);
-    if(v[9]>0 && v[10]>0 && v[5]>0 && v[6]>0 && JS_IsObject(a[13])) {
-        Paint paint={c,a[13],b->clip};
-        b->paint=&paint;
-        w->update();
-        b->surface->render(nsh_shader_target(),&t->theme);
-        b->paint=nullptr;
-        if(!paint.ok) return JS_EXCEPTION;
-        t->painted++;
-    }
+    if(immediate && !render(c,b,a[13],b->clip)) return JS_EXCEPTION;
+    t->complete=true;
     return JS_UNDEFINED;
 }
 
-JSValue end(JSContext *c,JSValueConst,int,JSValueConst*) {
-    Tree *t=tree();
-    if(busy || !t || !t->building) return JS_ThrowTypeError(c,"no widget frame");
+JSValue node(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
+    WidgetTree *t=tree();
+    if(busy || !t || !t->building || !t->complete || (argc!=14 && argc!=15)) return JS_ThrowTypeError(c,"invalid widget node");
+    Guard guard;
+    return bindNode(c,argc,a,true);
+}
+
+void finishFrame(WidgetTree *t) {
     for(int i=t->count-1;i>=0;--i) t->nodes[i]->trim();
     t->top->trim();
     t->building=false;
+}
+
+JSValue end(JSContext *c,JSValueConst,int,JSValueConst*) {
+    WidgetTree *t=tree();
+    if(busy || !t || !t->building || !t->complete) return JS_ThrowTypeError(c,"no complete widget frame");
+    finishFrame(t);
     return JS_UNDEFINED;
 }
 
+bool reuseNode(WidgetTree *t,Cache::Record &r,int id) {
+    if(r.parent>=id || r.parent < -1) return false;
+    Branch *p=r.parent<0?t->top:t->nodes[r.parent];
+    Branch *b=p->cursor;
+    if(!b || !b->control || b->control->getID()!=(unsigned)id) return false;
+    // A menu/tree rebinds its ordered model each frame. A controlled input
+    // may have rejected the last native edit, so resync stateful controls.
+    if(b->kind!=View && b->kind!=Caption && b->kind!=Push && b->kind!=Canvas &&
+       b->kind!=Picture && b->kind!=Paragraph) return false;
+    if(p->depth>=128) return false;
+    p->child();
+    b->cursor=static_cast<Branch*>(b->surface->getNext());
+    b->depth=p->depth+1;
+    b->setArea(b->bounds.x-p->bounds.x,b->bounds.y-p->bounds.y,b->bounds.w,b->bounds.h);
+    t->nodes[t->count++]=b;
+    if(b->flags & Focus) t->root.focus(b->control);
+    ++t->types[b->kind].live;
+    ++t->reused;
+    return true;
+}
+
+bool bindRecord(JSContext *c,Cache::Record &record,int id) {
+    int64_t n;
+    if(!JS_IsArray(record.row) || JS_GetLength(c,record.row,&n)<0 || (n!=14 && n!=15)) {
+        JS_ThrowTypeError(c,"invalid widget record");
+        return false;
+    }
+    JSValue args[15];
+    int i=0;
+    for(;i<n;i++) {
+        args[i]=JS_GetPropertyUint32(c,record.row,i);
+        if(JS_IsException(args[i])) break;
+    }
+    bool ok=i==n && !JS_IsException(bindNode(c,n,args,false));
+    if(ok) {
+        Branch *b=tree()->nodes[id];
+        record.parent=b->getFather()==tree()->top ? -1 :
+            (int)static_cast<Branch*>(b->getFather())->control->getID();
+        record.clip=b->clip;
+    }
+    while(i>0) JS_FreeValue(c,args[--i]);
+    return ok;
+}
+
+// Batch mode requires replayable drawing data. Custom painters, web/video
+// surfaces and shader passes use the synchronous begin/node/end path.
+JSValue batch(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
+    graph_t *g=nsh_shader_target();
+    if(busy || !g || argc!=4 || !JS_IsArray(args[2]))
+        return JS_ThrowTypeError(c,"invalid widget batch");
+    Guard guard;
+    int64_t count;
+    if(JS_GetLength(c,args[2],&count)<0 || count>MaxNodes)
+        return JS_ThrowRangeError(c,"too many widgets");
+    bool full=JS_IsNull(args[3]);
+    if(!full && (!tree() || !tree()->cache || !tree()->cache->valid)) return JS_FALSE;
+    if(JS_IsException(startFrame(c,args))) return JS_EXCEPTION;
+    WidgetTree *t=tree();
+    if(!t->cache) t->cache=new (std::nothrow) Cache(c);
+    if(!t->cache) return JS_ThrowOutOfMemory(c);
+    Cache &cache=*t->cache;
+    cache.valid=false;
+    int ws=nsh_workspace_id();
+    Region damage={{0,0,g->w,g->h},{}};
+    if(t->top->bounds.w!=g->w || t->top->bounds.h!=g->h)
+        return JS_ThrowRangeError(c,"widget size mismatch");
+    bool reset=full || ws<0 || cache.workspace!=ws || cache.w!=g->w || cache.h!=g->h;
+    if(reset) damage.add(damage.frame);
+    else {
+        int64_t extra;
+        if(!JS_IsArray(args[3]) || JS_GetLength(c,args[3],&extra)<0 || extra>256)
+            return JS_ThrowTypeError(c,"invalid widget damage");
+        for(int i=0;i<extra;i++) {
+            Value rect(c,JS_GetPropertyUint32(c,args[3],i));
+            if(JS_IsException(rect.v)) return JS_EXCEPTION;
+            int32_t a[4];
+            for(int j=0;j<4;j++) {
+                Value value(c,JS_GetPropertyUint32(c,rect.v,j));
+                if(JS_IsException(value.v) || JS_ToInt32(c,&a[j],value.v)) return JS_EXCEPTION;
+                if(a[j]<-1048576 || a[j]>1048576)
+                    return JS_ThrowRangeError(c,"invalid damage bounds");
+            }
+            damage.add({a[0],a[1],a[2],a[3]});
+        }
+    }
+    int changed=0;
+    for(int i=0;i<count;i++) {
+        Value input(c,JS_GetPropertyUint32(c,args[2],i));
+        if(JS_IsException(input.v)) return JS_EXCEPTION;
+        Cache::Record &record=cache.records[i];
+        if(JS_IsNull(input.v)) {
+            if(full || i>=cache.count) return JS_FALSE;
+            if(!reuseNode(t,record,i) && !bindRecord(c,record,i)) return JS_EXCEPTION;
+        } else {
+            if(i<cache.count) {
+                if(!reset) damage.add(record.clip);
+                JS_FreeValue(c,record.row);
+            } else cache.count++;
+            record.row=JS_DupValue(c,input.v);
+            if(!bindRecord(c,record,i)) return JS_EXCEPTION;
+            if(!reset) damage.add(record.clip);
+            changed++;
+        }
+    }
+    if(!reset) for(int i=count;i<cache.count;i++) damage.add(cache.records[i].clip);
+    cache.truncate(count);
+    // Invalidate old pixels first, then composite every intersecting layer
+    // back to front (including unchanged siblings and transparent overlays).
+    uint64_t pixels=0;
+    for(int d=0;d<damage.count;d++) {
+        grect_t r=damage.rects[d];
+        pixels+=(uint64_t)r.w*r.h;
+        graph_unset_clip(g);
+        graph_set(g,r.x,r.y,r.w,r.h,0);
+        for(int i=0;i<count;i++) {
+            grect_t clip=cache.records[i].clip;
+            if(clip.w<=0 || clip.h<=0 || !grect_insect(&r,&clip)) continue;
+            Value spec(c,JS_GetPropertyUint32(c,cache.records[i].row,13));
+            if(JS_IsException(spec.v) || !render(c,t->nodes[i],spec.v,clip)) return JS_EXCEPTION;
+        }
+    }
+    finishFrame(t);
+    cache.workspace=ws;
+    cache.w=g->w;
+    cache.h=g->h;
+    cache.valid=true;
+    ++t->batchFrames;
+    t->submitted+=changed;
+    t->retained+=count-changed;
+    t->dirtyPixels+=pixels;
+    if(pixels==(uint64_t)g->w*g->h) {
+        ++t->fullFrames;
+        nsh_damage(nullptr);
+    } else if(!pixels) {
+        ++t->skippedFrames;
+        // libx still presents when on_repaint returns. An empty rectangle
+        // means full damage, so stage its minimum conservative update.
+        grect_t minimal={0,0,1,1};
+        nsh_damage(&minimal);
+    } else {
+        ++t->partialFrames;
+        grect_t bounds=damage.rects[0];
+        for(int i=1;i<damage.count;i++) bounds=Region::unite(bounds,damage.rects[i]);
+        nsh_damage(&bounds);
+    }
+    ++t->damageCalls;
+    return JS_TRUE;
+}
+
 JSValue event(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
-    Tree *t=tree();
+    WidgetTree *t=tree();
     if(busy || !t || t->building || argc!=4) return JS_NewInt32(c,-1);
     Guard guard;
     int32_t x,y,value;
     if(JS_ToInt32(c,&x,a[1]) || JS_ToInt32(c,&y,a[2]) || JS_ToInt32(c,&value,a[3]))
         return JS_EXCEPTION;
+    if(x < -1048576 || x > 1048576 || y < -1048576 || y > 1048576)
+        return JS_NewInt32(c,-1);
     const char *op=JS_ToCString(c,a[0]);
     if(!op) return JS_EXCEPTION;
     bool key=!strcmp(op,"key");
-    t->mask=!strcmp(op,"press")?Press|Input:!strcmp(op,"scroll")?Wheel:!strcmp(op,"drag")?Drag:0;
+    t->mask=!strcmp(op,"press")?Press|Input:!strcmp(op,"scroll")?Wheel:!strcmp(op,"drag")?(value==0?Drag:Drop):
+        !strcmp(op,"hover")?Hover:0;
     JS_FreeCString(c,op);
     xevent_t ev={};
     if(key) {
@@ -357,7 +815,9 @@ JSValue event(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
         ev.value.mouse.x=x;
         ev.value.mouse.y=y;
         ev.value.mouse.button=MOUSE_BUTTON_LEFT;
-        if(t->mask==Drag)
+        if(t->mask==Hover) ev.state=MOUSE_STATE_MOVE;
+        if(t->mask==Drag) t->root.drag(nullptr);
+        if(t->mask==Drag || t->mask==Drop)
             ev.state=value==0?MOUSE_STATE_DOWN:value==1?MOUSE_STATE_DRAG:MOUSE_STATE_UP;
         if(t->mask==Wheel) {
             ev.state=MOUSE_STATE_MOVE;
@@ -369,11 +829,12 @@ JSValue event(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
     t->hit=-1;
     if(t->root.sendEvent(&ev)) ++t->events;
     else if(ev.type==XEVT_MOUSE && ev.state==MOUSE_STATE_CLICK) t->root.focus(nullptr);
+    if(t->mask==Drop && value==2) t->root.drag(nullptr);
     return JS_NewInt32(c,t->hit);
 }
 
 JSValue edit(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
-    Tree *t=tree();
+    WidgetTree *t=tree();
     if(busy || !t || t->building || argc!=1) return JS_NULL;
     Guard guard;
     int32_t i;
@@ -383,7 +844,7 @@ JSValue edit(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
 }
 
 JSValue scrollPosition(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
-    Tree *t=tree();
+    WidgetTree *t=tree();
     if(busy || !t || t->building || argc!=1) return JS_NULL;
     Guard guard;
     int32_t i;
@@ -391,12 +852,29 @@ JSValue scrollPosition(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
     if(i<0 || i>=t->count) return JS_NULL;
     Branch *b=t->nodes[i];
     if(b->kind==Scroll) return JS_NewInt32(c,static_cast<ScrollControl*>(b->control)->offset);
+    if(b->kind==Tiles) return JS_NewInt32(c,static_cast<GridControl*>(b->control)->offset());
+    if(b->kind==Outline) return JS_NewInt32(c,static_cast<OutlineControl*>(b->control)->offset());
     if(b->kind==Rows) return JS_NewInt32(c,static_cast<ListControl*>(b->control)->offset());
     return JS_NULL;
 }
 
+JSValue controlValue(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
+    WidgetTree *t=tree();
+    if(busy || !t || t->building || argc!=1) return JS_NULL;
+    Guard guard;
+    int32_t i;
+    if(JS_ToInt32(c,&i,a[0])) return JS_EXCEPTION;
+    if(i<0 || i>=t->count) return JS_NULL;
+    Branch *b=t->nodes[i];
+    if(b->kind==Toggle || b->kind==Check)
+        return JS_NewBool(c,static_cast<SwitchButton*>(b->control)->isOn());
+    if(b->kind==Range) return JS_NewFloat64(c,static_cast<RangeControl*>(b->control)->fraction());
+    if(b->kind==Entry) return JS_NewBool(c,static_cast<EntryControl*>(b->control)->item->expanded);
+    return JS_NULL;
+}
+
 JSValue stats(JSContext *c,JSValueConst,int,JSValueConst*) {
-    Tree *t=tree();
+    WidgetTree *t=tree();
     unsigned total=0;
     for(auto *w:windows) if(w) ++total;
     JSValue obj=JS_NewObject(c);
@@ -407,6 +885,28 @@ JSValue stats(JSContext *c,JSValueConst,int,JSValueConst*) {
     JS_SetPropertyStr(c,obj,"reused",JS_NewUint32(c,t?t->reused:0));
     JS_SetPropertyStr(c,obj,"painted",JS_NewUint32(c,t?t->painted:0));
     JS_SetPropertyStr(c,obj,"events",JS_NewUint32(c,t?t->events:0));
+    JS_SetPropertyStr(c,obj,"batchFrames",JS_NewFloat64(c,t?t->batchFrames:0));
+    JS_SetPropertyStr(c,obj,"fullFrames",JS_NewFloat64(c,t?t->fullFrames:0));
+    JS_SetPropertyStr(c,obj,"partialFrames",JS_NewFloat64(c,t?t->partialFrames:0));
+    JS_SetPropertyStr(c,obj,"skippedFrames",JS_NewFloat64(c,t?t->skippedFrames:0));
+    JS_SetPropertyStr(c,obj,"submitted",JS_NewFloat64(c,t?t->submitted:0));
+    JS_SetPropertyStr(c,obj,"retained",JS_NewFloat64(c,t?t->retained:0));
+    JS_SetPropertyStr(c,obj,"dirtyPixels",JS_NewFloat64(c,t?t->dirtyPixels:0));
+    JS_SetPropertyStr(c,obj,"damageCalls",JS_NewFloat64(c,t?t->damageCalls:0));
+    JSValue types=JS_NewObjectProto(c,JS_NULL);
+    if(JS_IsException(types)) { JS_FreeValue(c,obj); return JS_EXCEPTION; }
+    for(int i=0;t && i<KindCount;++i) {
+        const auto &a=t->types[i];
+        JSValue totals=JS_NewObjectProto(c,JS_NULL);
+        if(JS_IsException(totals)) {
+            JS_FreeValue(c,obj); JS_FreeValue(c,types); return JS_EXCEPTION;
+        }
+        JS_SetPropertyStr(c,totals,"live",JS_NewUint32(c,a.live));
+        JS_SetPropertyStr(c,totals,"painted",JS_NewUint32(c,a.painted));
+        JS_SetPropertyStr(c,totals,"events",JS_NewUint32(c,a.events));
+        JS_SetPropertyStr(c,types,names[i],totals);
+    }
+    JS_SetPropertyStr(c,obj,"types",types);
     return obj;
 }
 }
@@ -424,7 +924,7 @@ extern "C" void widgets_window(int id,int action) {
 
 extern "C" void register_widgets(JSContext *c,JSValueConst global) {
     const struct { const char *name; JSCFunction *fn; int arity; } api[]={
-        {"nativeXwinBegin",begin,2},{"nativeXwinNode",node,14},{"nativeXwinEnd",end,0},
+        {"nativeXwinBatch",batch,4},{"nativeXwinBegin",begin,2},{"nativeXwinNode",node,15},{"nativeXwinValue",controlValue,1},{"nativeXwinEnd",end,0},
         {"nativeXwinScroll",scrollPosition,1},{"nativeXwinEvent",event,4},{"nativeXwinEdit",edit,1},{"nativeXwinStats",stats,0}
     };
     for(const auto &e:api)

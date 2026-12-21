@@ -303,7 +303,9 @@
     }
     execute(name,source);
     if (!root) throw Error("Missing mount()");
-    const paint=makeRenderer(0);
+    // The installed Gallery and its test entry have the same module path.
+    // All of their desktop surfaces share this renderer, including popups.
+    const paint=makeRenderer(0,name==="gallery/App.tsx" && typeof globalThis.nativeXwinBegin==="function");
     globalThis.render=(w,h)=>{
       frame++;
       current=tree;current.position=0;slots=tree.slots;
@@ -326,7 +328,7 @@
   }
   const align = v => Math.max(0, ["", "flex-start", "center", "flex-end",
     "space-between", "space-around", "space-evenly"].indexOf(v));
-  function paintIcon(n) {
+  function paintIcon(n,emitIcon=globalThis.nativeIcon) {
     if(!globalThis.nativeIcon) return;
     const [x,y,width,height]=n.box;
     let xml="",path="",sx=1,sy=1;
@@ -356,7 +358,7 @@
     if(n.type==="Canvas") {
       try {n.props.draw?.(c,{width,height});}catch(e){return;}
     } else if(String(n.props.src).startsWith("/apps/nsh/res/gallery/")) {
-      nativeIcon(x,y,width,height,0,n.props.src);
+      emitIcon(x,y,width,height,0,n.props.src);
     } else if(String(n.props.src).startsWith("data:image/svg+xml,")) {
       const svg=decodeURIComponent(n.props.src.slice(19));
       c.strokeStyle=n.s.tintColor;
@@ -364,7 +366,7 @@
       for(const m of svg.matchAll(/ d="([^"]+)"/g))emit(false,m[1]);
     }
     if(xml && xml.length<3800 && sx>0 && sy>0)
-      nativeIcon(x,y,width,height,0,'<svg width="32" height="32" viewBox="0 0 '+width/sx+' '+height/sy+'">'+xml+'</svg>');
+      emitIcon(x,y,width,height,0,'<svg width="32" height="32" viewBox="0 0 '+width/sx+' '+height/sy+'">'+xml+'</svg>');
   }
   const measured = new Map();
   let offsets = new Map(), zooms = new Map();
@@ -602,7 +604,12 @@
       s.marginStart??s.marginLeft??mx,s.marginEnd??s.marginRight??mx,s.marginTop??my,s.marginBottom??my,
       +s.minWidth||0,+s.minHeight||0,+s.maxWidth||0,+s.maxHeight||0,+(s.position==="absolute"),
       s.start??s.left??-32768,s.end??s.right??-32768,s.top??-32768,s.bottom??-32768,+(type==="Scroll"),+(s.flexWrap==="wrap")];
-    const id=nativeAdd(...args);
+    if(parent===-1) {
+      if(globalThis.__nshTestRenderer==="legacy")nodes.xwin=false;
+      nodes.batchedLayout=nodes.xwin && globalThis.__nshTestRenderer!=="full" &&
+        typeof globalThis.nativeLayout==="function";
+    }
+    const id=nodes.batchedLayout?nodes.length:nativeAdd(...args);
     const n={id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity};
     nodes.push(n);
     if(props.tooltip)run(attachTip,{key:id},()=>attachTip(n,props.tooltip));
@@ -635,33 +642,122 @@
   // Layout ids match the native widget slots, including clipped descendants.
   // Plain controls carry paint data only. Custom drawing runs synchronously
   // inside the native widget's repaint callback in client coordinates.
+  const surfaces=new Set(["Image","Video","WebSurface","Plot"]);
+  const stateful=new Set(["SwitchButton","Checkbox","Slider","TreeItem"]);
   function submitWidget(n,paint) {
     const p=n.props,input=n.type==="Input";
     const press=p.onPress||p.desktop?.windowControl;
     const scroll=n.max>0||p.onWheel||p.__terminal||n.type==="WebSurface";
     const flags=(press?1:0)|(input?2:0)|(scroll?4:0)|
-      (p.dragValue!=null||p.onDrop?8:0)|(inputId===n.id?16:0);
-    const type=input?"EditLine":n.type===Text?"Label":p.__list||p.__extent?"List":
+      (p.dragValue!=null||(nodes.controls&&p.__control==="Slider"&&press)?8:0)|
+      (p.onDrop?(nodes.controls?64:8):0)|
+      (inputId===n.id?16:0)|(nodes.controls&&(p.__hover||n.tip)?32:0);
+    let type=input?"EditLine":n.type===Text?"Label":p.__list||p.__extent?"List":
       n.type==="Scroll"?"Scroll":n.type==="Button"?"Button":
       n.type===View||n.type==="Overlay"?(press?"Button":"View"):"Canvas";
     if(paint && n.type==="Scroll") {
       paint.offset=n.offset||0;
       paint.max=n.max||0;
     }
-    nativeXwinNode(n.id,n.parent,type,...n.box,...n.visible,flags,input?n.value:n.label,paint);
+    if(nodes.controls) {
+      if(p.__control)type=p.__control;
+      else if(p.__shader)type="Shader";
+      else if(surfaces.has(n.type))type=n.type;
+      else if(n.type===Text && n.lines.length>1)type="Text";
+      else if(p.__cols>1)type="Grid";
+      const meta=p.__meta || (p.__cols>1?{columns:p.__cols}:null);
+      const text=input?n.value:p.__text??n.label;
+      sendWidget([n.id,n.parent,type,...n.box,...n.visible,flags,text,paint,meta]);
+    } else nativeXwinNode(n.id,n.parent,type,...n.box,...n.visible,flags,input?n.value:n.label,paint);
   }
-  function makeRenderer(start) {
+  function sameRow(a,b) {
+    if(a===b)return true;
+    if(!a||!b||a.length!==b.length)return false;
+    for(let k=0;k<a.length;k++)if(a[k]!==b[k])return false;
+    return true;
+  }
+  function sameRows(a,b) {
+    if(a.length!==b.length)return false;
+    for(let i=0;i<a.length;i++)if(!sameRow(a[i],b[i]))return false;
+    return true;
+  }
+  // Each desktop surface owns its previous layout and paint descriptions.
+  // Preserve the initial measurement separately from the wrapped text pass.
+  function layout(w,h,previous,pass) {
+    if(!nodes.batchedLayout) {
+      if(pass) {
+        nativeCompute(0,0);
+        for(const n of nodes)nativeAdd(...n.args);
+      }
+      nativeCompute(w,h);
+      for(const n of nodes)n.raw=nativeBox(n.id);
+      return;
+    }
+    const rows=nodes.map(n=>n.args);
+    const old=previous?.layout?.[pass];
+    const boxes=old && sameRows(rows,old.rows)?old.boxes:nativeLayout(w,h,rows);
+    (nodes.layout??=[])[pass]={rows,boxes};
+    for(const n of nodes)n.raw=boxes[n.id];
+  }
+  function sameWidget(a,b) {
+    if(!b)return false;
+    // id, parent, type, box, clip, flags, text
+    for(let k=0;k<13;k++)if(a[k]!==b[k])return false;
+    const p=a[13],q=b[13];
+    if(p!==q && (!p||!q||p.offset!==q.offset||p.max!==q.max||
+       !sameRow(p.icon,q.icon)||!sameRows(p.lines,q.lines)||!sameRows(p.rects,q.rects)))return false;
+    const m=a[14],old=b[14];
+    if(m===old)return true;
+    if(!m||!old)return false;
+    for(const key in m)if(m[key]!==old[key])return false;
+    for(const key in old)if(!(key in m))return false;
+    return true;
+  }
+  function sendWidget(row) {
+    if(nodes.items)nodes.items.push(row);
+    else nativeXwinNode(...row);
+  }
+  function flushWidgets(w,h,previous) {
+    const items=nodes.items;
+    if(previous?.items) {
+      // The native host accounts for old and new clips, including deleted
+      // trailing slots. Events may have mutated native controlled values.
+      const diff=items.map((row,id)=>{
+        const old=previous.items[id];
+        if(previous.touched?.has(id)||!sameWidget(row,old))return row;
+        items[id]=old;
+        return null;
+      });
+      if(nativeXwinBatch(w,h,diff,[]))return;
+    }
+    // First frame, resize, returning from a custom surface or cache loss.
+    if(!nativeXwinBatch(w,h,items,null))throw Error("Unable to submit widget frame");
+  }
+  function widgetEvent(kind,x,y,value) {
+    const id=nativeXwinEvent(kind,x,y,value);
+    if(id>=0 && nodes.items && (kind==="key" || kind==="scroll" ||
+        stateful.has(nodes[id]?.props.__control))) (nodes.touched??=new Set()).add(id);
+    return id;
+  }
+  function requiresImmediate(n) {
+    return n.props.__shader||n.props.__terminal||n.type==="WebSurface"||
+      n.type==="Video"||n.type==="Plot";
+  }
+  function makeRenderer(start,widgetApp) {
     return (w,h)=>{
       viewHeight=h;
       globalThis.setViewport?.(w,h);
       cursor=start;
       previousInputs=new Map((nodes||[]).filter(n=>n.type==="Input"||n.props.focusable).map(n=>[n.id,n]));
+      const previous=nodes?.width===w && nodes.height===h?nodes:null;
       nodes=[];
+      nodes.width=w;
+      nodes.height=h;
       scrollIndex=0;
       globalThis.popups=[];
       globalThis.popupWidth=w;
       globalThis.popupHeight=h;
-      if(modules["nsh/desktop"]?.currentWindow?.()?.options?.renderer==="nsh-xwin") nodes.xwin=true;
+      if(widgetApp || modules["nsh/desktop"]?.currentWindow?.()?.options?.renderer==="nsh-xwin") nodes.xwin=true;
       visit(root,-1,w);
       // Inserting a list row before a focused input changes its layout id.
       // Restore focus only when a single field matches the prior identity.
@@ -671,36 +767,36 @@
         inputId=matches.length===1?matches[0].id:-1;
       }
       previousInputs=null;
-      nativeCompute(w,h);
+      layout(w,h,previous,0);
       const frame=[0,0,w,h],labels=globalThis.nativeLog?[]:null;
       // Reflow measured text against the widths assigned by flexbox.
       // Only layout is replayed. No JS components or effects run twice.
       let changed=false;
       for(const n of nodes) {
-        n.raw=nativeBox(n.id);
         if((n.type!==Text && !(n.type==="Input" && n.props.multiline)) || !n.label) continue;
         const room=n.raw[2]-n.left-n.right;
         if(room<=0 || (n.lines.length===1 && measure(n.size,n.label)<=room && n.lines[0]===n.label))continue;
         const lines=wrap(n.label,n.size,room,n.s.numberOfLines);
         if(lines.length!==n.lines.length) {
+          if(nodes.batchedLayout)n.args=n.args.slice();
           n.args[13]=lines.length*n.lineHeight;
           changed=true;
         }
         n.lines=lines;
       }
-      if(changed) {
-        nativeCompute(0,0);
-        for(const n of nodes) nativeAdd(...n.args);
-        nativeCompute(w,h);
-        for(const n of nodes) n.raw=nativeBox(n.id);
-      }
+      if(changed)layout(w,h,previous,1);
       for(const n of nodes) {
         const [x,y,width,height]=n.raw;
         const p=nodes[n.parent];
         if(p?.type==="Scroll") p.max=Math.max(p.max||0,y+height-p.raw[1]-p.raw[3]);
         n.props.onLayout?.({bounds:bounds([x-(p?.raw[0]||0),y-(p?.raw[1]||0),width,height])});
       }
-      if(nodes.xwin)nativeXwinBegin(w,h);
+      if(nodes.xwin) {
+        nodes.controls=typeof globalThis.nativeXwinValue==="function";
+        if(nodes.controls && typeof globalThis.nativeXwinBatch==="function" &&
+           globalThis.__nshTestRenderer!=="full" && !nodes.some(requiresImmediate))nodes.items=[];
+        else nativeXwinBegin(w,h);
+      }
       for(const n of nodes) {
         const p=nodes[n.parent];
         // Transform the whole subtree before clipping and hit testing.
@@ -742,7 +838,7 @@
             n.visible[3]>=height*(list.props.viewabilityConfig?.itemVisibleThreshold||0)) {
           list.viewable.push({index:n.props.__item,item:list.props.each[n.props.__item]});
         }
-        globalThis.nativeClip?.(...clip);
+        if(!nodes.items)globalThis.nativeClip?.(...clip);
         const paint=nodes.xwin?{rects:[],lines:[]}:null;
         const rect=paint?(...r)=>paint.rects.push(r):nativeRect;
         const label=paint?(...line)=>paint.lines.push(line):nativeText;
@@ -758,14 +854,15 @@
           n.props.drawRects((a,b,w,h,r,c)=>rect(x+a,y+b,w,h,r,c),width,height);
         } else if(n.type==="Canvas" || n.type==="Image" || n.type==="WebSurface" ||
                   n.type==="Video" || n.type==="Plot" || n.props.__terminal) {
-          if(paint)paint.custom=()=>paintSurface(n);
+          if(nodes.items)paintIcon(n,(...args)=>{paint.icon=args;});
+          else if(paint)paint.custom=()=>paintSurface(n);
           else paintSurface(n);
         }
         const input=n.type==="Input";
         const ink=color(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
         let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2+n.args[8]);
         if(input&&inputId===n.id&&!n.props.__terminal) rect(x,y+height-2,width,2,0,0xff366af6);
-        if(n.lines.length) globalThis.nativeClip?.(...n.visible);
+        if(!nodes.items && n.lines.length) globalThis.nativeClip?.(...n.visible);
         for(const line of n.lines) {
           const center=s.textAlign==="center"?x+width/2:x+n.left+measure(n.size,line)/2;
           label(center,top,n.size,ink,line);
@@ -779,12 +876,13 @@
       let overlay=nodes.length;
       for(const n of nodes) if(n.max>0&&n.visible[2]&&n.visible[3]) {
         const [x,y,w,h]=n.box, len=Math.max(14,h*h/(h+n.max));
-        globalThis.nativeClip?.(...n.visible);
+        if(!nodes.items)globalThis.nativeClip?.(...n.visible);
         const bar=[x+w-4,y+n.offset*(h-len)/n.max,3,len,1,0xffaeb5c0];
-        if(nodes.xwin)nativeXwinNode(overlay++,n.id,"View",...n.box,...n.visible,0,"",{rects:[bar],lines:[]});
+        if(nodes.xwin)sendWidget([overlay++,n.id,"View",...n.box,...n.visible,0,"",{rects:[bar],lines:[]}]);
         else nativeRect(...bar);
       }
-      if(nodes.xwin)nativeXwinEnd();
+      if(nodes.items)flushWidgets(w,h,previous);
+      else if(nodes.xwin)nativeXwinEnd();
       for(const n of nodes.slice().reverse()) {
         const shader=n.props.__shader;
         if(!shader || shader.kind==="Shader")continue;
@@ -808,7 +906,7 @@
   }
   function targets(kind,x,y,value) {
     if(!nodes.xwin)return nodes.slice().reverse();
-    const n=nodes[nativeXwinEvent(kind,x,y,value)];
+    const n=nodes[widgetEvent(kind,x,y,value)];
     return n?[n]:[];
   }
   globalThis.scrollAt=(x,y,delta)=>{
@@ -834,9 +932,13 @@
     drag=null;
   }
   globalThis.dragAt=(x,y,phase)=>{
-    const hit=nodes?.xwin?nodes[nativeXwinEvent("drag",x,y,phase)]:null;
+    const hit=nodes?.xwin?nodes[widgetEvent("drag",x,y,phase)]:null;
     if(phase===0){
       cancelDrag();
+      if(nodes?.controls && hit?.props.__control==="Slider") {
+        drag={x,y,slider:true};
+        return;
+      }
       const source=nodes?.findLast(n=>(!nodes.xwin||hit===n)&&n.props.dragValue!=null&&inside(n.visible,x,y));
       if(source)drag={x,y,value:source.props.dragValue};
       return;
@@ -847,6 +949,14 @@
       return;
     }
     drag.active=true;
+    if(drag.slider) {
+      if(hit?.props.__control==="Slider") {
+        const [a,b,width,height]=hit.box;
+        hit.props.onPress?.({x:x-a,y:y-b,width,height,dragging:phase===1,nativeValue:nativeXwinValue(hit.id)});
+      }
+      if(phase===2)drag=null;
+      return;
+    }
     const value=drag.value;
     const next=nodes.findLast(n=>(!nodes.xwin||hit===n)&&n.props.onDrop&&inside(n.visible,x,y)&&
       (!n.props.canDrop||n.props.canDrop(value)));
@@ -862,7 +972,8 @@
   };
   let hovered;
   globalThis.hoverAt=(x,y)=>{
-    const target=nodes?.findLast(n=>(n.props.__hover || n.tip) && inside(n.visible,x,y));
+    const target=nodes?.controls ? nodes[widgetEvent("hover",x,y,0)]
+      : nodes?.findLast(n=>(n.props.__hover || n.tip) && inside(n.visible,x,y));
     const next=target?.props.__hover||target?.tip?.hover;
     if(hovered===next)return;
     hovered?.(false);
@@ -888,9 +999,21 @@
         focus=buttons().indexOf(n);
         globalThis.nativeLog?.("NSH_PRESS "+(n.props.accessibilityLabel||n.label||n.id)+" "+x+","+y);
         const [a,b,width,height]=n.box;
-        n.props.onPress({x:x-a,y:y-b,width,height});
+        const event={x:x-a,y:y-b,width,height};
+        if(nodes.controls && stateful.has(n.props.__control)) {
+          event.nativeValue=nativeXwinValue(n.id);
+          // Controlled fields must reconcile even if the owner rejects a change.
+          invalidate();
+        }
+        n.props.onPress(event);
         return;
       }
+    }
+    // A click on non-interactive content should direct subsequent keyboard
+    // scrolling to its native scroll ancestor without moving that viewport.
+    if(nodes.xwin && nodes.some(n=>n.max>0 && inside(n.visible,x,y))) {
+      const scroller=nodes[widgetEvent("scroll",x,y,0)];
+      if(scroller?.max>0)recentScroll=scroller.scroll;
     }
     focusInput(null);
   };
@@ -928,7 +1051,7 @@
           let next=text;
           const editable=value===127||value===8||(value>=32&&value<127)||(value>=0x4e00&&value<=0x9fff);
           if(nodes.xwin && !p.multiline && editable) {
-            if(nativeXwinEvent("key",inputId,0,value===127?8:value)!==inputId)return false;
+            if(widgetEvent("key",inputId,0,value===127?8:value)!==inputId)return false;
             next=nativeXwinEdit(inputId);
           }
           else if(value===127||value===8) next=Array.from(text).slice(0,-1).join("");
