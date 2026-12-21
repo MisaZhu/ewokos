@@ -527,6 +527,16 @@ void Widget::invalidateStyle() {
 			a.marginTop==b.marginTop && a.marginBottom==b.marginBottom &&
 			a.gap==b.gap && a.flex==b.flex && a.row==b.row && a.justify==b.justify &&
 			a.align==b.align && a.borderWidth==b.borderWidth) {
+			// Ancestors also receive pointer tracking. A noninteractive root
+			// must not upgrade the child's damage to a full repaint.
+			if(a.hasBackground==b.hasBackground && a.background==b.background &&
+				a.hasColor==b.hasColor && a.color==b.color &&
+				a.hasBorderColor==b.hasBorderColor && a.borderColor==b.borderColor &&
+				a.fontSize==b.fontSize && a.bold==b.bold && a.textAlign==b.textAlign &&
+				a.radius==b.radius && a.opacity==b.opacity && a.shadow==b.shadow &&
+				a.gradient==b.gradient && a.hasFrom==b.hasFrom && a.from==b.from &&
+				a.hasVia==b.hasVia && a.via==b.via && a.hasTo==b.hasTo && a.to==b.to &&
+				a.duration==b.duration) return;
 			update();
 			return;
 		}
@@ -575,6 +585,36 @@ static uint32_t interpolate(uint32_t from, uint32_t to, unsigned t, unsigned dur
 	return result;
 }
 
+void styleGradient(graph_t* g, const grect_t& r, int radius, const Style& s) {
+	if(!g || !g->buffer || !s.hasGradient() || r.w<=0 || r.h<=0) return;
+	grect_t clip=r;
+	if(!graph_insect(g,&clip) || !grect_insect(&g->clip,&clip)) return;
+	if(radius>r.w/2) radius=r.w/2;
+	if(radius>r.h/2) radius=r.h/2;
+	if(radius<0) radius=0;
+	for(int y=clip.y;y<clip.y+clip.h;y++) {
+		int v=y-r.y;
+		int dy=v<radius ? radius-v-1 : (v>=r.h-radius ? v-r.h+radius : 0);
+		for(int x=clip.x;x<clip.x+clip.w;x++) {
+			int u=x-r.x;
+			int dx=u<radius ? radius-u-1 : (u>=r.w-radius ? u-r.w+radius : 0);
+			if((int64_t)dx*dx+(int64_t)dy*dy>(int64_t)radius*radius) continue;
+			graph_pixel(g,x,y,withOpacity(s.gradientColor(u,v,r.w,r.h),s.opacity));
+		}
+	}
+}
+
+void styleGradient(graph_t* g, const grect_t& r, int radius,
+		uint32_t from, uint32_t to, int direction) {
+	Style s{};
+	s.from=from;
+	s.to=to;
+	s.hasFrom=s.hasTo=true;
+	s.gradient=direction;
+	s.opacity=100;
+	styleGradient(g,r,radius,s);
+}
+
 void Widget::paintStyle(graph_t* g, XTheme* theme, grect_t r, bool button) {
 	const Style& s = *computedStyle();
 	if(r.w <= 0 || r.h <= 0) return;
@@ -591,7 +631,12 @@ void Widget::paintStyle(graph_t* g, XTheme* theme, grect_t r, bool button) {
 		extent = (r.w < r.h ? r.w : r.h)/2;
 	}
 	if(radius > extent) radius = extent;
-	if(s.hasBackground || button) {
+	if(s.hasGradient()) {
+		binding->remaining=0;
+		binding->painted=false;
+		styleGradient(g,r,radius,s);
+	}
+	else if(s.hasBackground || button) {
 		uint32_t bg = s.hasBackground ? s.background :
 			(disabled ? theme->basic.bgDisableColor : theme->basic.bgColor);
 		uint32_t target = withOpacity(bg,s.opacity);

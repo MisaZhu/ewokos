@@ -10,6 +10,10 @@
 
 namespace Ewok {
 
+void styleGradient(graph_t* g, const grect_t& r, int radius, const Style& style);
+void styleGradient(graph_t* g, const grect_t& r, int radius,
+		uint32_t from, uint32_t to, int direction);
+
 class Container;
 class RootWidget;
 class Stage;

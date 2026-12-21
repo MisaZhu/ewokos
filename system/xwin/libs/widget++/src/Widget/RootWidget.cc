@@ -41,6 +41,14 @@ void RootWidget::setStyleTheme(bool value, const StyleTheme* colors) {
 }
 
 void RootWidget::focus(Widget* wd) {
+	if(!wd) {
+		focusedWidget = NULL;
+		if(styledTree) {
+			relayoutStyles();
+			markFull();
+		}
+		return;
+	}
 
 	Widget* oldFocusedWidget = focusedWidget;
 	focusedWidget = wd;
@@ -51,7 +59,6 @@ void RootWidget::focus(Widget* wd) {
 		if(oldFocusedWidget->hasStyle()) oldFocusedWidget->invalidateStyle();
 	}
 
-	if(!wd) return;
 	if(wd->hasStyle()) wd->invalidateStyle();
 	wd->onFocus();
 	wd->update();
