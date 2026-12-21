@@ -326,6 +326,36 @@ void Container::layoutStyled() {
 	int h = positive(area.h-top-edge-(p ? positive(p->paddingBottom) : 0));
 	int gap = p ? positive(p->gap) : 0;
 	int align = p ? p->align : -1, justify = p ? p->justify : -1;
+	if(p && p->columns>0 && num>0) {
+		int count=0;
+		for(Widget* child=children;child;child=child->next)
+			if(child->visible) ++count;
+		if(!count) return;
+		int cols=p->columns, rows=(count-1)/cols+1;
+		int cw=positive(w-(cols-1)*gap);
+		int ch=positive(h-(rows-1)*gap);
+		int i=0;
+		for(Widget* child=children; child; child=child->next) {
+			if(!child->visible) continue;
+			int col=i%cols, line=i/cols;
+			int x=cw*col/cols, y=ch*line/rows;
+			int width=cw*(col+1)/cols-x, height=ch*(line+1)/rows-y;
+			x+=left+col*gap;
+			y+=top+line*gap;
+			const Style* s=child->computedStyle();
+			if(s) {
+				x+=positive(s->marginLeft);
+				y+=positive(s->marginTop);
+				width-=positive(s->marginLeft)+positive(s->marginRight);
+				height-=positive(s->marginTop)+positive(s->marginBottom);
+				width=boundSize(s->width>=0?s->width:width,s->minWidth,s->maxWidth);
+				height=boundSize(s->height>=0?s->height:height,s->minHeight,s->maxHeight);
+			}
+			child->setArea(x,y,width,height);
+			++i;
+		}
+		return;
+	}
 	int length = row ? w : h, breadth = row ? h : w;
 	int count=0, flex=0, available=length;
 	for(int pass=0;pass<=1;pass++) {

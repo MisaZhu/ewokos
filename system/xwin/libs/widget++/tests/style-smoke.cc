@@ -75,6 +75,18 @@ int main() {
 	button->setClass(NULL);
 	label->setClass(NULL);
 	CHECK(button->getRootArea().w==90 && !label->computedStyle());
+	root.setClass("grid grid-cols-2 gap-1 sm:grid-cols-4");
+	label->setClass("bg-gradient-to-r from-black to-white");
+	root.draw(&graph,&theme);
+	b=label->getRootArea();
+	CHECK(b.x==92 && b.w==88 && b.h==96);
+	CHECK(pixels[30*180+92]==0xff000000 && pixels[30*180+179]==0xffffffff);
+	CHECK(pixels[30*180+136]!=0xff000000 && pixels[30*180+136]!=0xffffffff);
+	graph_unset_clip(&graph);
+	styleGradient(&graph,{0,0,3,1},0,0xffff0000,0xff00ff00,Style::Right);
+	CHECK(pixels[0]==0xffff0000 && pixels[2]==0xff00ff00);
+	root.resizeTo(812,96);
+	CHECK(label->getRootArea().w==200 && label->getRootArea().x==204);
 	puts("WIDGET_STYLE_OK");
 	return 0;
 }

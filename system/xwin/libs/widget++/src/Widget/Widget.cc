@@ -525,7 +525,7 @@ void Widget::invalidateStyle() {
 			a.paddingTop==b.paddingTop && a.paddingBottom==b.paddingBottom &&
 			a.marginLeft==b.marginLeft && a.marginRight==b.marginRight &&
 			a.marginTop==b.marginTop && a.marginBottom==b.marginBottom &&
-			a.gap==b.gap && a.flex==b.flex && a.row==b.row && a.justify==b.justify &&
+			a.columns==b.columns && a.gap==b.gap && a.flex==b.flex && a.row==b.row && a.justify==b.justify &&
 			a.align==b.align && a.borderWidth==b.borderWidth) {
 			// Ancestors also receive pointer tracking. A noninteractive root
 			// must not upgrade the child's damage to a full repaint.
@@ -588,7 +588,8 @@ static uint32_t interpolate(uint32_t from, uint32_t to, unsigned t, unsigned dur
 void styleGradient(graph_t* g, const grect_t& r, int radius, const Style& s) {
 	if(!g || !g->buffer || !s.hasGradient() || r.w<=0 || r.h<=0) return;
 	grect_t clip=r;
-	if(!graph_insect(g,&clip) || !grect_insect(&g->clip,&clip)) return;
+	if(!graph_insect(g,&clip)) return;
+	if(g->clip.w && g->clip.h && !grect_insect(&g->clip,&clip)) return;
 	if(radius>r.w/2) radius=r.w/2;
 	if(radius>r.h/2) radius=r.h/2;
 	if(radius<0) radius=0;
