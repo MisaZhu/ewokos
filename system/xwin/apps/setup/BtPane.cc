@@ -120,7 +120,7 @@ static void btCards(int32_t w, int32_t h,
 	status.x = p; status.y = top;
 	status.w = w - 2*p; status.h = X::hidpiSize(56);
 	sectionY = status.y + status.h + X::hidpiSize(14);
-	ctrl.h = X::hidpiSize(94);
+	ctrl.h = X::hidpiSize(96);
 	ctrl.x = p; ctrl.y = h - p - ctrl.h; ctrl.w = w - 2*p;
 	listCard.x = p; listCard.y = sectionY + X::hidpiSize(24);
 	listCard.w = w - 2*p;
@@ -299,19 +299,34 @@ void BtPane::onLayout() {
 	powerSwitch->setArea(status.x + status.w - X::hidpiSize(14) - sww,
 			status.y + (status.h - swh)/2, sww, swh);
 
-	int32_t m = X::hidpiSize(10);
-	int32_t bh = X::hidpiSize(30);
-	int32_t bw = X::hidpiSize(88);
+	/* PIN field + hint share the upper row; all five actions sit in one
+	   equal-width row along the bottom edge of the card */
+	int32_t m = X::hidpiSize(12);
+	int32_t bh = X::hidpiSize(32);
 	int32_t gap = X::hidpiSize(8);
-	int32_t y1 = ctrl.y + X::hidpiSize(10);
-	int32_t y2 = y1 + bh + X::hidpiSize(8);
-	int32_t pinw = X::hidpiSize(110);
+	int32_t y1 = ctrl.y + m;
+	int32_t y2 = y1 + bh + gap;
+	int32_t hintw = X::hidpiSize(150);
+	WidgetWin* win = getWin();
+	if(win != NULL && win->getTheme() != NULL &&
+			win->getTheme()->getFont() != NULL) {
+		uint32_t hw = 0, hh = 0;
+		font_text_size("PIN left blank uses 0000", win->getTheme()->getFont(),
+				win->getTheme()->basic.fontSize, &hw, &hh);
+		hintw = (int32_t)hw;
+	}
+	int32_t pinw = ctrl.w - 2*m - hintw - gap;
+	if(pinw < X::hidpiSize(40))
+		pinw = X::hidpiSize(40);
 	pinEdit->setArea(ctrl.x + m, y1, pinw, bh);
-	connectBtn->setArea(ctrl.x + m + pinw + gap, y1, bw, bh);
-	pairBtn->setArea(ctrl.x + m + pinw + gap + bw + gap, y1, bw, bh);
-	unpairBtn->setArea(ctrl.x + m + pinw + gap + 2*(bw + gap), y1, bw, bh);
-	discBtn->setArea(ctrl.x + m, y2, bw + X::hidpiSize(14), bh);
-	scanBtn->setArea(ctrl.x + m + bw + X::hidpiSize(14) + gap, y2, bw, bh);
+	int32_t bw = (ctrl.w - 2*m - 4*gap) / 5;
+	if(bw < X::hidpiSize(64))
+		bw = X::hidpiSize(64);
+	connectBtn->setArea(ctrl.x + m, y2, bw, bh);
+	pairBtn->setArea(ctrl.x + m + bw + gap, y2, bw, bh);
+	unpairBtn->setArea(ctrl.x + m + 2*(bw + gap), y2, bw, bh);
+	discBtn->setArea(ctrl.x + m + 3*(bw + gap), y2, bw, bh);
+	scanBtn->setArea(ctrl.x + m + 4*(bw + gap), y2, bw, bh);
 }
 
 void BtPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
@@ -363,16 +378,24 @@ void BtPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 			pw, theme->getFont(), theme->basic.fontSize,
 			powered ? 0xff30d158 : subText(theme));
 
-	/* hint next to the second button row */
-	int32_t m = X::hidpiSize(10);
-	int32_t bh = X::hidpiSize(30);
-	int32_t bw = X::hidpiSize(88);
+	/* PIN hint right-aligned on the input row; dropped when the card is
+	   too narrow to keep it clear of the PIN field */
+	int32_t m = X::hidpiSize(12);
+	int32_t bh = X::hidpiSize(32);
 	int32_t gap = X::hidpiSize(8);
-	int32_t y2 = ctrl.y + X::hidpiSize(10) + bh + X::hidpiSize(8);
-	int32_t hx = ctrl.x + m + 2*(bw + gap) + X::hidpiSize(14) + X::hidpiSize(6);
-	graph_draw_text_font(g, hx, y2 + (bh - (int32_t)theme->basic.fontSize)/2,
-			"PIN left blank uses 0000", theme->getFont(),
-			theme->basic.fontSize, subText(theme));
+	int32_t y1 = ctrl.y + m;
+	const char* hint = "PIN left blank uses 0000";
+	uint32_t hw = 0, hh = 0;
+	font_text_size(hint, theme->getFont(), theme->basic.fontSize, &hw, &hh);
+	int32_t pinw = ctrl.w - 2*m - (int32_t)hw - gap;
+	if(pinw < X::hidpiSize(40))
+		pinw = X::hidpiSize(40);
+	int32_t hx = ctrl.x + ctrl.w - m - (int32_t)hw;
+	/* the unclamped layout leaves exactly one gap between the PIN field
+	   and the hint, so the boundary case must draw (>=, not >) */
+	if(hx >= ctrl.x + m + pinw + gap)
+		graph_draw_text_font(g, hx, y1 + (bh - (int32_t)theme->basic.fontSize)/2,
+				hint, theme->getFont(), theme->basic.fontSize, subText(theme));
 }
 
 void BtPane::switched(SwitchButton* wd, bool on, void* arg) {
