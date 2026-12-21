@@ -590,6 +590,23 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
     win_mark_frame_dirty(x, win);
     win->bands_kept = false;
 
+    /* Keep frame_g coherent for motion snapshots, then copy the exact
+       same opaque pixels to the display. Neither the glass backdrop nor
+       the WM needs to be touched for this kind of client update. */
+    grect_t part;
+    if(x_opaque_damage(x, win, &part)) {
+        graph_t* ws = win_comp_src(win);
+        int sx = part.x - win->xinfo->wsr.x, sy = part.y - win->xinfo->wsr.y;
+        x_blit(X_COMPOSE, ws, sx, sy, part.w, part.h, win->frame_g,
+                part.x - win->xinfo->winr.x, part.y - win->xinfo->winr.y, part.w, part.h);
+        x_blit(X_COMPOSE, ws, sx, sy, part.w, part.h, disp_g,
+                part.x, part.y, part.w, part.h);
+        *out_dmg = part;
+        win->dirty = win->frame_dirty = false;
+        win->xinfo->ws_damage_valid = 0;
+        return 0;
+    }
+
     /*during a bottom-to-top rebuild the display under the window holds only
       what is below it right now, and a changed placement exposes a place the
       window never covered: both are clean backdrop worth snapshotting*/

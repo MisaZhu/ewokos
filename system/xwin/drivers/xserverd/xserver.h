@@ -415,6 +415,8 @@ static inline bool win_bg_effect_active(x_t* x, xwin_t* win) {
 			(win->xinfo->style & XWIN_STYLE_NO_BG_EFFECT) == 0;
 }
 
+bool x_opaque_damage(x_t* x, xwin_t* win, grect_t* screen);
+
 /*small rectangle helpers shared between the compositor modules*/
 static inline bool rect_is_valid(const grect_t* r) {
 	return r->w > 0 && r->h > 0;

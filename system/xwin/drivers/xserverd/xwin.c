@@ -497,6 +497,40 @@ static void mark_dirty_confirm(x_t* x, xwin_t* win) {
     }
 }
 
+/* An accepted, workspace-only update to a placed opaque client cannot
+   affect the retained WM ring if it misses the curved corners. Use the
+   same predicate for upward propagation and for the actual GPU copy.
+   A lower redraw marks frame_full before either can narrow the damage. */
+bool x_opaque_damage(x_t* x, xwin_t* win, grect_t* screen) {
+    xinfo_t* info = win->xinfo;
+    if(!info || !win->accept_ms || !info->update_requested ||
+            !info->ws_damage_valid || info->alpha || win->frame_full ||
+            win->move_pending || !win->shadow_valid || !win->frame_g ||
+            !x->xwm_retained_decorations || !frame_cuts_ws(x, win) ||
+            win_bg_effect_active(x, win) || x->displays[info->display_index].dirty ||
+            memcmp(&win->shadow_rect, &info->winr, sizeof(grect_t)) ||
+            strncmp(win->last_title, info->title, XWIN_TITLE_MAX) ||
+            win->backdrop_drawn_generation != win->backdrop_generation)
+        return false;
+    graph_t* src = win_comp_src(win);
+    grect_t ws = info->wsr, d = info->ws_damage;
+    if(!src || src->w != ws.w || src->h != ws.h ||
+            win->frame_g->w != info->winr.w || win->frame_g->h != info->winr.h ||
+            d.x < 0 || d.y < 0 || d.w <= 0 || d.h <= 0 ||
+            d.w > ws.w || d.h > ws.h || d.x > ws.w-d.w || d.y > ws.h-d.h)
+        return false;
+    /* A strip can run from edge to edge provided the other axis
+       excludes both corner squares. Keep the full path for edge cases. */
+    int edge = x->config.xwm_theme.round;
+    if(edge < 1 || ((d.x < edge || ws.w-d.x-d.w < edge) &&
+                    (d.y < edge || ws.h-d.y-d.h < edge)))
+        return false;
+    d.x += ws.x;
+    d.y += ws.y;
+    *screen = d;
+    return true;
+}
+
 static void mark_dirty(x_t* x, xwin_t* win) {
     if(win == NULL || x_motion_owns(win) ||
             !win->dirty ||
@@ -504,6 +538,8 @@ static void mark_dirty(x_t* x, xwin_t* win) {
             !win->xinfo->visible) 
         return;
 
+    grect_t interior;
+    bool narrow = x_opaque_damage(x, win, &interior);
     xwin_t* win_next = win->next;
     xwin_t* top = win->next;
     while(top != NULL) {
@@ -518,6 +554,7 @@ static void mark_dirty(x_t* x, xwin_t* win) {
             else
                 check_r = &win->xinfo->wsr;
 
+            if(narrow) check_r = &interior;
             grect_insect(check_r, &r);
             if(r.w > 0 && r.h > 0)
                 top->dirty_mark = true; //mark top win dirty temporary
