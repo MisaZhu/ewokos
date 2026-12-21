@@ -42,7 +42,10 @@ static int compare(graph_t* device, graph_t* cpu, int mode) {
 			if(v>delta) delta=v;
 		}
 		if(delta>maxError) maxError=delta;
-		if(delta>2) ++bad;
+		if(delta>2) {
+			if(!bad) printf("first case=%d x=%d y=%d cpu=%08x gpu=%08x\n",mode,i%W,i/W,a,b);
+			++bad;
+		}
 	}
 	printf("case=%d maxDelta=%d beyond2=%d clippedWrites=%d\n",mode,maxError,bad,clipped);
 	return bad || clipped;

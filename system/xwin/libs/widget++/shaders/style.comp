@@ -34,11 +34,15 @@ uint gradient(vec2 pos,vec2 size) {
     } else if(kind==8) {
         t=256.0*length(diff)/max(1.0,length(span));
     } else {
-        vec2 v=floor(clamp(pos/max(span,vec2(1.0)),0.0,1.0)*256.0);
-        if(kind==2||kind==5||kind==7) v.x=256.0-v.x;
-        if(kind==3||kind>=6) v.y=256.0-v.y;
-        t=kind<4?((kind&1)==0?v.x:v.y):
-            (span.x==0.0?v.y:(span.y==0.0?v.x:floor((v.x+v.y)*0.5)));
+        // Match Style::gradientColor's truncation per axis before averaging.
+        // Floating-point reciprocal multiplication can round an exact stop down.
+        uvec2 extent=uPitchShape.zw-1u;
+        uvec2 v=(uvec2(clamp(pos,vec2(0),span))*256u)/max(extent,uvec2(1u));
+        if(kind==2||kind==5||kind==7) v.x=256u-v.x;
+        if(kind==3||kind>=6) v.y=256u-v.y;
+        uint linear=kind<4?((kind&1)==0?v.x:v.y):
+            (extent.x==0u?v.y:(extent.y==0u?v.x:((v.x+v.y)>>1)));
+        t=float(linear);
     }
     uint f=min(uint(t+0.5),256u);
     if(p[14]>0u && p[14]<100u) f=min(256u,f*100u/p[14]);
