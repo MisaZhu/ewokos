@@ -987,13 +987,24 @@ int main(int argc, char** argv) {
         if(fl >= 0)
             (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
         while(true) {
-            touchpad_evt_t evt;
             ensure_x_server();
-            if(read(fd, &evt, sizeof(evt)) == (int)sizeof(evt)) {
+            /* Drain the whole backlog every pass, not one frame per tick.
+               A fast swipe reports faster than the poll cadence, so the old
+               single-frame read let frames pile up in /dev/touchpad0 and the
+               cursor lagged further behind the finger (felt slow AND laggy).
+               hid_touchpadd hands out every queued frame, so consume them all
+               here in one drain loop (reads are O_NONBLOCK, stop at EAGAIN). */
+            bool got = false;
+            touchpad_evt_t evt;
+            while(read(fd, &evt, sizeof(evt)) == (int)sizeof(evt)) {
                 tp_process_frame(&evt);
+                got = true;
             }
             tp_tick();
-            usleep(10000);
+            /* active: a 1ms tick keeps cursor latency ~1ms and keeps up with
+               the pad's report rate; idle: fall back to 10ms so the still-hold
+               and stuck-release timers still run without busy-polling. */
+            usleep(got ? 1000 : 10000);
         }
     }
 
