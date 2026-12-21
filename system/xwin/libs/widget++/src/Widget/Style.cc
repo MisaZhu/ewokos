@@ -12,7 +12,7 @@ namespace {
 // Stable opcode order shared with the host compiler.
 enum Field {
     W,H,MinW,MinH,MaxW,MaxH,PL,PR,PT,PB,ML,MR,MT,MB,Gap,Flex,Row,Wrap,Align,Justify,
-    Size,Bold,Text,Leading,Radius,Border,Opacity,Shadow,Duration,Absolute,Overflow,Top,Bottom,Left,Right,Bg,Fg,Stroke,Fields
+    Size,Bold,Text,Leading,Radius,Border,Opacity,Shadow,Duration,Absolute,Overflow,Top,Bottom,Left,Right,Bg,Fg,Stroke,Gradient,From,Via,To,Transition,Fields
 };
 int Style::* const members[] = {
     &Style::width,&Style::height,&Style::minWidth,&Style::minHeight,&Style::maxWidth,&Style::maxHeight,
@@ -35,6 +35,7 @@ struct Builder {
     unsigned ranks[Fields];
     Builder(unsigned s,unsigned b,StyleTheme t):result{},state(s),screen(b),theme(t),ranks{} {
         for(auto m:members) result.*m=-1;
+        result.gradient=-1;
         result.top=result.bottom=result.left=result.right=-32768;
     }
     void operator()(StyleOp op) {
@@ -45,6 +46,11 @@ struct Builder {
         if(rank<ranks[op.field]) return;
         ranks[op.field]=rank;
         if(op.field<Bg) { result.*members[op.field]=(int)op.value; return; }
+        if(op.field==Gradient) {result.gradient=(int)op.value; return;}
+        if(op.field==Transition) {
+            if(result.duration<0) result.duration=(int)op.value;
+            return;
+        }
         uint32_t v=op.value;
         if(op.semantic) {
             const uint32_t colors[]={0,theme.surface,theme.primary,theme.secondary,
@@ -53,6 +59,9 @@ struct Builder {
             v=colors[op.semantic];
             v=(v&0xffffff)|((((v>>24)*(op.value>>24)+127)/255)<<24);
         }
+        if(op.field==From) {result.from=v; result.hasFrom=true;}
+        if(op.field==Via) {result.via=v; result.hasVia=true;}
+        if(op.field==To) {result.to=v; result.hasTo=true;}
         if(op.field==Bg) {result.background=v; result.hasBackground=true;}
         if(op.field==Fg) {result.color=v; result.hasColor=true;}
         if(op.field==Stroke) {result.borderColor=v; result.hasBorderColor=true;}
@@ -174,6 +183,7 @@ const Token tokens[]={
     {"rounded-2xl",Radius,16},{"rounded-3xl",Radius,24},{"rounded-full",Radius,32767},
     {"border",Border,1},{"shadow-none",Shadow,0},{"shadow-sm",Shadow,2},{"shadow",Shadow,4},
     {"shadow-md",Shadow,6},{"shadow-lg",Shadow,10},{"shadow-xl",Shadow,16},{"shadow-2xl",Shadow,24},
+    {"transition",Transition,150},{"transition-colors",Transition,150},{"transition-none",Duration,0},
     {"w-full",W,-2},{"h-full",H,-2}
 };
 
@@ -234,7 +244,16 @@ template<class Sink> bool parseToken(char* s,Sink& sink) {
         return true;
     }
     if(negative) return false;
-    if(prefix(s,"bg-")) {op.field=Bg;s+=3;}
+    if(prefix(s,"bg-linear-to-")||prefix(s,"bg-gradient-to-")) {
+        const char* d=s+(prefix(s,"bg-linear-to-")?13:15);
+        static const char* const directions[]={"r","b","l","t","br","bl","tr","tl"};
+        for(int i=0;i<8;i++) if(eq(d,directions[i])) {emit(Gradient,i); return true;}
+        return false;
+    }
+    if(prefix(s,"from-")) {op.field=From;s+=5;}
+    else if(prefix(s,"via-")) {op.field=Via;s+=4;}
+    else if(prefix(s,"to-")) {op.field=To;s+=3;}
+    else if(prefix(s,"bg-")) {op.field=Bg;s+=3;}
     else if(prefix(s,"text-")) {op.field=Fg;s+=5;}
     else if(prefix(s,"border-")) {op.field=Stroke;s+=7;}
     else return false;
@@ -268,6 +287,45 @@ struct Slot {
 };
 Slot slots[64];
 unsigned char busy;
+}
+
+// Interpolate in premultiplied alpha so transparent stops do not darken the hue.
+uint32_t Style::gradientColor(int x,int y,int w,int h) const {
+    if(!hasGradient() || w<1 || h<1) return hasBackground?background:0;
+    auto fraction=[](int pos,int size) -> unsigned {
+        if(pos<=0 || size==1) return 0;
+        if(pos>=size-1) return 256;
+        return (uint64_t)pos*256/(size-1);
+    };
+    unsigned t;
+    if(gradient==Right || gradient==Left) {
+        t=fraction(x,w);
+        if(gradient==Left) t=256-t;
+    } else if(gradient==Down || gradient==Up) {
+        t=fraction(y,h);
+        if(gradient==Up) t=256-t;
+    } else {
+        unsigned u=fraction(x,w), v=fraction(y,h);
+        if(gradient==DownLeft || gradient==UpLeft) u=256-u;
+        if(gradient==UpLeft || gradient==UpRight) v=256-v;
+        t=w==1?v:h==1?u:(u+v)/2;
+    }
+    uint32_t a=from, b=to;
+    if(hasVia) {
+        if(t<128) { b=via; t*=2; }
+        else { a=via; t=(t-128)*2; }
+    }
+    if(t==0) return a;
+    if(t==256) return b;
+    unsigned wa=(a>>24)*(256-t), wb=(b>>24)*t, sum=wa+wb;
+    if(!sum) return 0;
+    if((a>>24)==(b>>24)) {wa=256-t; wb=t; sum=256;}
+    uint32_t value=((((a>>24)*(256-t)+(b>>24)*t)+128)>>8)<<24;
+    for(int shift=0;shift<=16;shift+=8) {
+        unsigned mix=((a>>shift)&255)*wa+((b>>shift)&255)*wb;
+        value|=((mix+sum/2)/sum)<<shift;
+    }
+    return value;
 }
 
 void Style::clearCache() {

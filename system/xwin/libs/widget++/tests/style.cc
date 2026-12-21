@@ -48,6 +48,15 @@ int main() {
     memset(large,'x',sizeof large);
     strcpy(large+1000," p-4");
     assert(Style::resolve(large).paddingLeft==16);
+    s=Style::resolve("bg-gradient-to-r from-red-500 via-white to-transparent transition-colors");
+    assert(s.hasGradient() && s.gradient==Style::Right && s.duration==150);
+    assert(s.gradientColor(0,0,5,1)==0xffef4444);
+    assert(s.gradientColor(2,0,5,1)==0xffffffff);
+    assert(s.gradientColor(3,0,5,1)==0x80ffffff);
+    assert(s.gradientColor(4,0,5,1)==0);
+    s=Style::resolve("bg-linear-to-br from-accent dark:from-black to-white duration-200 transition",Style::Dark);
+    assert(s.gradient==Style::DownRight && s.gradientColor(5,5,11,11)==0xff808080);
+    assert(s.duration==200);
     Style::clearCache();
     assert(!Style::resolve(nullptr).hasColor);
 }
