@@ -5,6 +5,7 @@
 #include <graph/graph_image.h>
 #include <string.h>
 #include <ewoksys/ipc_router.h>
+#include <ewoksys/kernel_tic.h>
 #include <ewoksys/thread.h>
 #include <ewoksys/vfs.h>
 #include <font/font.h>
@@ -17,6 +18,7 @@ int desktop_id(xwin_t *);
 void desktop_start(xwin_t *);
 void desktop_pump(bool);
 void desktop_refresh(void);
+void desktop_refresh_others(xwin_t *);
 
 /* Multiple windows, single event thread. libx owns the workspace mapping,
  * which can be replaced on every resize. Borrow it only during repaint. */
@@ -180,17 +182,25 @@ static void input(xwin_t *win, xevent_t *ev) {
 
     }
     if (nsh_failed()) x_terminate(win->x);
-    else if (changed){desktop_refresh();xwin_repaint(win);}
+    else if (changed) {
+        xwin_repaint(win);
+        desktop_refresh_others(win);
+    }
 }
 
 static void app_loop(void *data) {
     xwin_t *win = data;
     nsh_desktop_event(0,0);
+    uint64_t start=0, end=0;
+    kernel_tic_nsec(&start);
     int changed = nsh_tick();
     if (nsh_failed()) x_terminate(win->x);
     else if (changed) desktop_refresh();
     desktop_pump(false);
-    usleep(16000);
+    // Frame work is part of the interval. Wake early for incoming input.
+    kernel_tic_nsec(&end);
+    uint64_t elapsed=(end-start)/1000;
+    if(elapsed<16667) x_wait_event_timeout(win->x,16667-elapsed);
 }
 
 /* Run the original TSX test through the mounted window. */

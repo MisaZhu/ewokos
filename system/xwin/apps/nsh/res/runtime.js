@@ -123,6 +123,7 @@
         }
         if (!Object.is(next, value)) {
           value = next;
+          revision++;
           nativeTouch(id);
           for (const sub of [...readers]) {if(batching)blocked.add(sub);else sub.run();}
         }
@@ -152,7 +153,11 @@
   }
   globalThis.runTimers=()=>{
     const now=Date.now();
-    if(now>=motionDeadline) {motionDeadline=Infinity;invalidate();}
+    if(now>=motionDeadline) {
+      motionDeadline=Infinity;
+      if(nodes)nodes.tick=true;
+      invalidate(true);
+    }
     for (const [id,t] of [...timers]) if(now>=t.when && timers.has(id)){
       if(t.repeat)t.when=now+t.delay;
       else timers.delete(id);
@@ -308,6 +313,20 @@
     // All of their desktop surfaces share this renderer, including popups.
     const paint=makeRenderer(0,name==="gallery/App.tsx" && typeof globalThis.nativeXwinBegin==="function");
     globalThis.render=(w,h)=>{
+      // A timer tick only mutates paint tuples. Never sweep the mounted
+      // component tree when bypassing reconciliation and layout.
+      if(nodes?.tick && nodes.width===w && nodes.height===h && nodes.items &&
+          !nodes.touched?.size && nodes.revision===revision && nodes.clocks?.length &&
+          !nodes.transitioning) {
+        nodes.tick=false;
+        nodes.now=Date.now();
+        const diff=nodes.delta??=new Array(nodes.items.length).fill(null);
+        for(const update of nodes.clocks)update(diff);
+        if(!nativeXwinBatch(w,h,diff,[]) && !nativeXwinBatch(w,h,nodes.items,null))
+          throw Error("Unable to submit animation frame");
+        anotherFrame();
+        return;
+      }
       frame++;
       current=tree;current.position=0;slots=tree.slots;
       try { paint(w,h); } finally {current=null;sweep(tree);}
@@ -576,7 +595,9 @@
       h(View,{style:p.contentStyle},children));
   }
   let viewHeight=0, dirtyID, recentScroll;
-  function invalidate() {
+  let revision=0;
+  function invalidate(clock=false) {
+    if(!clock)revision++;
     if(dirtyID===undefined) dirtyID=nativeSignal();
     nativeTouch(dirtyID);
   }
@@ -697,6 +718,7 @@
       {start:nodes.now,target,from:old?.value||target,value:old?.value||target};
     const t=Math.min(1,Math.max(0,(nodes.now-motion.start)/s.duration));
     if(t>=1 || motion.from===motion.target){motion.value=target;return;}
+    nodes.transitioning=true;
     anotherFrame();
     const mix=(a,b)=>a+(b-a)*t;
     const blend=(a,b)=>[0,8,16,24].reduce((v,k)=>v|Math.round(mix(a>>>k&255,b>>>k&255))<<k,0);
@@ -918,7 +940,7 @@
       const diff=items.map((row,id)=>{
         const old=previous.items[id];
         if(previous.touched?.has(id)||!sameWidget(row,old))return row;
-        items[id]=old;
+        if(!nodes[id]?.clock)items[id]=old;
         return null;
       });
       if(nativeXwinBatch(w,h,diff,[]))return;
@@ -946,6 +968,7 @@
       nodes=[];
       nodes.gallery=widgetApp;
       nodes.now=Date.now();
+      nodes.revision=revision;
       nodes.width=w;
       nodes.height=h;
       scrollIndex=0;
@@ -1044,21 +1067,23 @@
         const paint=nodes.xwin?{rects:[],lines:[]}:null;
         const rect=paint?(...r)=>paint.rects.push(r):nativeRect;
         const label=paint?(...line)=>paint.lines.push(line):nativeText;
-        const tint=n.classOpacity==null?color:(value,fallback)=>{
+        const tint=n.classOpacity==null && !s.opacity?.source?.loop?color:(value,fallback)=>{
           const argb=color(value,fallback);
           return (argb&0xffffff)|(Math.round((argb>>>24)*n.classOpacity)<<24);
         };
         const bg=tint(s.backgroundColor,0),border=tint(s.borderColor,0),r=Math.min(256,s.borderRadius||0);
-        const edge=border&&s.borderWidth||0;
+        const edge=(border||s.opacity?.source?.loop&&s.borderColor!=null)&&s.borderWidth||0;
         if(n.props.__shader?.kind==="Shader") n.props.__shader.pass(n.box,r);
-        if(paint && (s.animation>0 || s.shadow>0 || s.shadowX || s.shadowY || s.shadowSpread || s.stop || s.gradient>=8 ||
+        const orbit=p?.s.rotate?.source?.loop;
+        const live=paint && (orbit || s.scale?.source?.loop || s.rotate?.source?.loop ||
+          s.opacity?.source?.loop || s.backgroundColor?.source?.loop);
+        if(paint && (live || s.animation>0 || s.shadow>0 || s.shadowX || s.shadowY || s.shadowSpread || s.stop || s.gradient>=8 ||
            s.rotate || s.skewX || s.skewY || s.boxScale!=null || s.translateX || s.translateY)) {
           let time=0;
           if(s.animation>0) {
             n.epoch=prior?.s.animation===s.animation && prior.props.key===n.props.key?
               prior.epoch??nodes.now:nodes.now;
             time=Math.max(0,nodes.now-n.epoch);
-            anotherFrame();
           }
           // Damage includes the original bounds and the transformed shadow.
           // Input is still restricted to the untransformed widget bounds.
@@ -1067,12 +1092,57 @@
           const pad=ext+Math.abs(s.translateX||0)+Math.abs(s.translateY||0)+
             ((s.animation||s.rotate||s.skewX||s.skewY||s.boxScale>100)?
               Math.ceil((width+height)*Math.max(1,(s.boxScale||100)/50)):0);
-          n.paintClip=intersect(clip,[x-pad,y-pad,width+pad*2,height+pad*2]);
+          // Bound the swept area for standard spin, ping, pulse and bounce.
+          // Arbitrary scale/rotation is clipped per sample below.
+          const simple=!ext && !s.skewX && !s.skewY && !s.translateX && !s.translateY &&
+            !s.rotate && !s.boxScale;
+          const room=simple && s.animation ? Math.ceil(
+            [0,(Math.hypot(width,height)-Math.min(width,height))/2,
+              Math.max(width,height)/2,0,height/2][s.animation]??pad)+2 : pad;
+          n.paintClip=intersect(clip,[x-room,y-room,width+room*2,height+room*2]);
           paint.rects.push([x,y,width,height,r,bg,edge,border,s.gradient??-1,tint(s.from,0),
             tint(s.to,0),tint(s.via,0),+(s.via!=null),s.stop||0,s.shadow||0,s.shadowX||0,
             s.shadowY||0,s.shadowSpread||0,tint(s.shadowColor,0x50000000),+!!s.insetShadow,
             s.animation||0,time,s.rotate||0,s.boxScale??100,s.translateX||0,s.translateY||0,
             s.skewX||0,s.skewY||0,s.duration||0]);
+          if(live || s.animation>0) {
+            const update=diff=>{
+              const run=paint.rects[0];
+              if(s.animation>0)run[21]=Math.max(0,nodes.now-n.epoch);
+              if(live) {
+                if(s.opacity?.source?.loop)n.classOpacity=(p?.classOpacity??1)*Math.max(0,Math.min(1,Number(s.opacity)));
+                run[5]=tint(s.backgroundColor?.source?s.backgroundColor():s.backgroundColor,0);
+                run[7]=tint(s.borderColor,0);
+                run[22]=Math.round(Number(s.rotate)||0);
+                if(s.scale?.source)run[23]=Math.round(100*Number(s.scale));
+                if(!run[20])run[28]=Math.min(32767,live.duration||0);
+                if(orbit) {
+                  const rad=Number(p.s.rotate)*Math.PI/180;
+                  const dx=x+width/2-p.box[0]-p.box[2]/2;
+                  const dy=y+height/2-p.box[1]-p.box[3]/2;
+                  run[24]=Math.round(dx*(Math.cos(rad)-1)-dy*Math.sin(rad));
+                  run[25]=Math.round(dy*(Math.cos(rad)-1)+dx*Math.sin(rad));
+                }
+                if(!s.skewX && !s.skewY && !s.animation) {
+                  const radius=width===height && r>=width/2 ? width/2 : Math.hypot(width,height)/2;
+                  const extent=Math.ceil((radius+2*ext)*run[23]/100)+2;
+                  const cx=x+width/2+run[24],cy=y+height/2+run[25];
+                  const left=Math.floor(Math.min(x,cx-extent)),top=Math.floor(Math.min(y,cy-extent));
+                  n.paintClip=intersect(clip,[left,top,Math.ceil(Math.max(x+width,cx+extent))-left,
+                    Math.ceil(Math.max(y+height,cy+extent))-top]);
+                  if(diff)for(let k=0;k<4;k++)nodes.items[n.id][7+k]=n.paintClip[k];
+                }
+              }
+              if(diff)diff[n.id]=nodes.items[n.id];
+            };
+            // Capture the paint object only while it belongs to this tree.
+            // Retained native records hold the same JS object and a separate
+            // copy of the previous damage bounds.
+            update(null);
+            n.clock=true;
+            (nodes.clocks??=[]).push(update);
+            anotherFrame();
+          }
         } else {
         if(edge) rect(x,y,width,height,r,border);
         if(paint && s.gradient!=null && s.from!=null && s.to!=null) {

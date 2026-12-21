@@ -95,6 +95,17 @@ void register_desktop(JSContext *c,JSValueConst global){
     JS_SetPropertyStr(c,global,"nativeDesktop",JS_NewCFunction(c,desktop,"nativeDesktop",2));
 }
 void desktop_refresh(void){refresh=1;}
+void desktop_refresh_others(xwin_t *source){
+    // Input already presented this window synchronously. A shared reactive
+    // tree still requires a refresh when another surface is visible.
+    for(int i=0;i<MAX_WINDOWS;i++){
+        xwin_t *win=surfaces[i].win;
+        if(win && win!=source && win->xinfo && win->xinfo->visible){
+            desktop_refresh();
+            break;
+        }
+    }
+}
 void desktop_pump(bool shutdown){
     int dirty=refresh;
     refresh=0;
