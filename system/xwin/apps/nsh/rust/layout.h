@@ -1,6 +1,7 @@
 #ifndef NSH_LAYOUT_H
 #define NSH_LAYOUT_H
-/* All dimensions are pixels. row = 0 means column, 1 means row.
+/* All dimensions are pixels. row = 0 means column, 1 means row,
+ * 2 means reverse row and -N means N equal grid columns (1..32).
  * align/justify: 0 default, 1 start, 2 center, 3 end.
  * justify also supports 4 space-between, 5 space-around, 6 space-evenly.
  * Edges are padding. Negative dimensions are percentages, zero means auto. Provide intrinsic text

@@ -431,7 +431,7 @@
       // Gallery-specific theme names are defined by the bundled theme.json.
       // Only expand known literal colors. Leave the utility grammar to C++.
       const classes=modules.nsh?.token && globalThis.nativeModule && nodes.gallery ?
-        tokens.replace(/(^|[\s:])(bg|border|text)-(brand-fill|brand|on-brand|card|inset|raised|line|border|muted-foreground|foreground)(?=\s|\/|$)/g,
+        tokens.replace(/(^|[\s:])(bg|border|text|from|to|via)-(brand-fill|brand|on-brand|card|inset|raised|line|border|muted-foreground|foreground)(?=\s|\/|$)/g,
           (full,prefix,kind,name)=>{
             const v=modules.nsh.token(name);
             return /^#[0-9a-f]{6}$/i.test(v)?prefix+kind+"-["+v+"]":full;
@@ -659,7 +659,11 @@
     const lines=label ? input&&!props.multiline?[label]:wrap(label,size,width,s.numberOfLines):[];
     const tw=Math.max(0,...lines.map(line=>measure(size,line)));
     const lineHeight=s.lineHeight||size+4;
-    const args=[parent,({row:1,"row-reverse":2})[s.flexDirection]||0,align(s.alignItems),align(s.justifyContent),
+    // Preserve the original parent and node ids. Taffy creates the tracks,
+    // including row gaps and partial final rows, without synthetic wrappers.
+    const grid=Number.isInteger(s.gridColumns)&&s.gridColumns>=1&&s.gridColumns<=32?s.gridColumns:0;
+    const axis=grid?-grid:({row:1,"row-reverse":2})[s.flexDirection]||0;
+    const args=[parent,axis,align(s.alignItems),align(s.justifyContent),
       s.flex||s.flexGrow||0,s.gap||0,left,right,s.paddingTop??py,s.paddingBottom??py,
       sizeOf(s.width),sizeOf(s.height),tw,lineHeight*lines.length,
       s.marginStart??s.marginLeft??mx,s.marginEnd??s.marginRight??mx,s.marginTop??my,s.marginBottom??my,
@@ -683,7 +687,7 @@
     });
     const children=type==="Button"?props.children??props.label:props.children;
     const row=s.flexDirection==="row" && Array.isArray(children);
-    const columns=row?children.filter(c=>c?.props?.style?.flex===1).length:0;
+    const columns=grid||(row?children.filter(c=>c?.props?.style?.flex===1).length:0);
     const descend=()=>visit(children,id,columns>1?(width-(columns-1)*(s.gap||0))/columns:width);
     if(type===View || type==="Button" || type==="Scroll" || type==="Overlay") props.__scope?props.__scope(descend):descend();
     if(parent===-1)for(const popup of globalThis.popups)visit(popup,id,width);
@@ -915,7 +919,12 @@
         const edge=border&&s.borderWidth||0;
         if(n.props.__shader?.kind==="Shader") n.props.__shader.pass(n.box,r);
         if(edge) rect(x,y,width,height,r,border);
-        if(bg||edge) rect(x+edge,y+edge,width-2*edge,height-2*edge,Math.max(0,r-edge),bg||color(p?.s.backgroundColor,0xffffffff));
+        if(paint && s.gradient!=null && s.from!=null && s.to!=null) {
+          const run=[x+edge,y+edge,width-2*edge,height-2*edge,Math.max(0,r-edge),
+            tint(s.from,0),tint(s.to,0),s.gradient];
+          if(s.via!=null)run.push(tint(s.via,0));
+          paint.rects.push(run);
+        } else if(bg||edge) rect(x+edge,y+edge,width-2*edge,height-2*edge,Math.max(0,r-edge),bg||color(p?.s.backgroundColor,0xffffffff));
         if(s.borderBottomWidth) rect(x,y+height-s.borderBottomWidth,width,s.borderBottomWidth,0,color(s.borderBottomColor,border));
         if(s.borderTopWidth) rect(x,y,width,s.borderTopWidth,0,color(s.borderTopColor,border));
         if(n.type==="Canvas" && n.props.drawRects) {

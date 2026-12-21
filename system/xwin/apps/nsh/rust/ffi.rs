@@ -53,7 +53,14 @@ impl LayoutStyle {
         let limit = |v: f32| if v > 0. { length(v) } else { auto() };
         let edge = |v: f32| if v == -32768. { auto() } else { length(v) };
         let constrained = self.scroll != 0. || self.flex > 0.;
+        let grid = (-32..=-1).contains(&self.row);
         Style {
+            display: if grid { Display::Grid } else { Display::Flex },
+            grid_template_columns: if grid {
+                evenly_sized_tracks((-self.row) as u16)
+            } else {
+                Vec::new()
+            },
             position: if self.absolute != 0. {
                 Position::Absolute
             } else {
@@ -400,6 +407,30 @@ mod tests {
         assert_eq!(tree.nodes[4].bounds, [186, 64, 70, 44]);
         tree.compute(460, 500).unwrap();
         assert_eq!(tree.nodes[5].bounds, [260, 76, 22, 20]);
+    }
+
+    #[test]
+    fn equal_grid_tracks_keep_child_ids_and_reflow() {
+        let mut tree = Scene::new();
+        let root = tree
+            .add(
+                -1,
+                LayoutStyle {
+                    row: -2,
+                    gap: 8.,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        for _ in 0..3 {
+            tree.add(root, LayoutStyle::default()).unwrap();
+        }
+        tree.compute(208, 108).unwrap();
+        assert_eq!(tree.nodes[1].bounds, [0, 0, 100, 50]);
+        assert_eq!(tree.nodes[2].bounds, [108, 0, 100, 50]);
+        assert_eq!(tree.nodes[3].bounds, [0, 58, 100, 50]);
+        tree.compute(408, 108).unwrap();
+        assert_eq!(tree.nodes[2].bounds, [208, 0, 200, 50]);
     }
 
     #[test]

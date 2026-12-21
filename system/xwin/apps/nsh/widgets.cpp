@@ -68,6 +68,32 @@ struct Paint {
                 }
             }
             if(!lines) {
+                int64_t fields;
+                if(JS_GetLength(ctx,run.v,&fields)<0)return false;
+                if(fields==8 || fields==9) {
+                    // Gradient commands extend the numeric rect tuple. This
+                    // keeps clipping, batching and dirty comparison identical.
+                    Style style{};
+                    style.opacity=100;
+                    style.hasFrom=style.hasTo=true;
+                    style.hasVia=fields==9;
+                    style.from=(uint32_t)a[5];
+                    Value to(ctx,JS_GetPropertyUint32(ctx,run.v,6));
+                    if(JS_IsException(to.v) || JS_ToUint32(ctx,&style.to,to.v))return false;
+                    Value direction(ctx,JS_GetPropertyUint32(ctx,run.v,7));
+                    if(JS_IsException(direction.v) || JS_ToInt32(ctx,&style.gradient,direction.v))return false;
+                    if(style.hasVia) {
+                        Value via(ctx,JS_GetPropertyUint32(ctx,run.v,8));
+                        if(JS_IsException(via.v) || JS_ToUint32(ctx,&style.via,via.v))return false;
+                    }
+                    if(style.gradient<0 || style.gradient>7) {
+                        JS_ThrowRangeError(ctx,"invalid gradient direction");
+                        return false;
+                    }
+                    if(a[2]>0 && a[3]>0)
+                        styleGradient(nsh_shader_target(),{a[0],a[1],a[2],a[3]},a[4],style);
+                    continue;
+                }
                 nsh_rect(a[0],a[1],a[2],a[3],a[4],a[5]);
                 continue;
             }
@@ -909,6 +935,12 @@ JSValue widgetStyle(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
         if(ok)ok=JS_SetPropertyStr(c,obj,name,JS_NewUint32(c,value))>=0;
     };
     if(s.hasBackground)color("backgroundColor",s.background);
+    if(s.hasGradient()) {
+        number("gradient",s.gradient);
+        color("from",s.from);
+        color("to",s.to);
+        if(s.hasVia)color("via",s.via);
+    }
     if(s.hasColor)color("color",s.color);
     if(s.hasBorderColor)color("borderColor",s.borderColor);
     dimension("width",s.width);
@@ -934,6 +966,7 @@ JSValue widgetStyle(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
     offset("right",s.right);
     offset("top",s.top);
     offset("bottom",s.bottom);
+    number("gridColumns",s.columns);
     number("gap",s.gap);
     number("flex",s.flex);
     if(s.row>=0)str("flexDirection",s.row?"row":"column");
