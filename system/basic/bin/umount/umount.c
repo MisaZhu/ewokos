@@ -19,16 +19,19 @@ int main(int argc, char* argv[]) {
     }
     const char* path = argv[1];
 
-    for(int32_t i = 0; i < FS_MOUNT_MAX; i++) {
+    for(int32_t i = 0; ; i++) {
         mount_t mnt;
-        if(vfs_get_mount_by_id(i, &mnt) != 0)
+        int32_t res = vfs_get_mount_by_id(i, &mnt);
+        if(res == FS_MOUNT_ITER_END)
+            break;
+        if(res != 0)
             continue;
         if(strcmp(mnt.org_name, path) != 0)
             continue;
 
         proto_t out;
         PF->init(&out);
-        int res = dev_cntl_by_pid(mnt.pid, DEV_CMD_UMOUNT, NULL, &out);
+        res = dev_cntl_by_pid(mnt.pid, DEV_CMD_UMOUNT, NULL, &out);
         PF->clear(&out);
 
         if(res == 0) {

@@ -952,9 +952,12 @@ int vfs_get_mount_by_id(int id, mount_t* mount) {
 
 int vfs_get_mount_by_fname(const char* fname, mount_t* mount, char* dev_fname, int dev_fname_sz) {
     int max_len = 0;
-    for(int i=0; i<FS_MOUNT_MAX; i++) {
+    for(int i=0; ; i++) {
         mount_t mnt;
-        if(vfs_get_mount_by_id(i, &mnt) != 0)
+        int res = vfs_get_mount_by_id(i, &mnt);
+        if(res == FS_MOUNT_ITER_END)
+            break;
+        if(res != 0)
             continue;
         const char* p = strstr(fname, mnt.org_name);
         if(p != NULL) {

@@ -219,7 +219,7 @@ static inline void vfsd_fsinfo_terminate(fsinfo_t* info) {
 }
 
 extern vfs_node_t* _vfs_root;
-extern mount_t _vfs_mounts[FS_MOUNT_MAX];
+extern mount_t* _vfs_mounts;
 extern map_t  _nodes_hash;
 extern proc_fds_t* _proc_fds_table;
 extern uint32_t    _max_proc_table_num;
@@ -291,6 +291,7 @@ extern int vfsd_is_sys(int pid);
 /* ---- mount.c ---- */
 extern int32_t get_mount_pid(vfs_node_t* node);
 extern int32_t vfsd_get_mount_by_id(int32_t id, mount_t* mount);
+extern void vfsd_mounts_init(void);
 extern int32_t vfsd_check_mount_access(int32_t pid, vfs_node_t* org);
 extern int32_t vfsd_mount(int32_t pid, vfs_node_t* org, vfs_node_t* node, const char* desc);
 extern void vfs_try_finish_umount(vfs_node_t* node);

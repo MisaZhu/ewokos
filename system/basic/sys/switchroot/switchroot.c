@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -44,13 +45,28 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    mount_t mounts[FS_MOUNT_MAX];
-    int count = 0;
-    for(int i = 0; i < FS_MOUNT_MAX; i++) {
-        if(count >= FS_MOUNT_MAX)
+    /* the mount table has no fixed slot count; collect it on demand */
+    mount_t* mounts = NULL;
+    int count = 0, cap = 0;
+    for(int i = 0; ; i++) {
+        mount_t mnt;
+        int res = vfs_get_mount_by_id(i, &mnt);
+        if(res == FS_MOUNT_ITER_END)
             break;
-        if(vfs_get_mount_by_id(i, &mounts[count]) == 0)
-            count++;
+        if(res != 0)
+            continue;
+        if(count >= cap) {
+            int ncap = cap == 0 ? 16 : cap * 2;
+            mount_t* nm = (mount_t*)realloc(mounts, ncap * sizeof(mount_t));
+            if(nm == NULL) {
+                klog("switchroot: out of memory\n");
+                free(mounts);
+                return -1;
+            }
+            mounts = nm;
+            cap = ncap;
+        }
+        mounts[count++] = mnt;
     }
 
     int bootfs_pid = -1;
@@ -62,6 +78,7 @@ int main(int argc, char** argv) {
     }
     if(bootfs_pid < 0) {
         klog("switchroot: bootfs mount not found\n");
+        free(mounts);
         return -1;
     }
 
@@ -82,5 +99,6 @@ int main(int argc, char** argv) {
         klog("switchroot: bootfs remount failed\n");
         failed = 1;
     }
+    free(mounts);
     return failed ? -1 : 0;
 }

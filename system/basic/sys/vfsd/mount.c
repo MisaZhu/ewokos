@@ -3,15 +3,45 @@
  */
 #include "vfsd.h"
 
-mount_t _vfs_mounts[FS_MOUNT_MAX];
-
+/*
+ * Mount table, grown on demand (no fixed slot cap). Slots are referenced by
+ * index everywhere and no mount_t* is cached across calls, so reallocating
+ * the storage is safe. Both arrays are guarded by _vfs_lock exactly like
+ * the rest of the namespace state.
+ */
+mount_t* _vfs_mounts = NULL;
 /*
  * vfsd-internal reverse map: mounted fs-root node id per mount slot.
  * mount_t only records org_node (the covered mount-point id), so exit-time
  * teardown needs this to find the subtree root that carries mount_id.
- * 0 means the slot is free. Guarded by _vfs_lock exactly like _vfs_mounts.
+ * 0 means the slot is free.
  */
-static uint32_t _vfs_mount_node[FS_MOUNT_MAX];
+static uint32_t* _vfs_mount_node = NULL;
+static int32_t _vfs_mount_cap = 0;
+
+/* caller must hold _vfs_lock (write), or run single-threaded at init */
+static int32_t vfs_mounts_grow(void) {
+    int32_t ncap = _vfs_mount_cap == 0 ? 32 : _vfs_mount_cap * 2;
+    mount_t* nm = (mount_t*)realloc(_vfs_mounts, ncap * sizeof(mount_t));
+    if(nm == NULL)
+        return -1;
+    _vfs_mounts = nm;
+    uint32_t* nn = (uint32_t*)realloc(_vfs_mount_node, ncap * sizeof(uint32_t));
+    if(nn == NULL)
+        return -1; /* mounts block already grew; the tail past _vfs_mount_cap
+                    * stays unread until a later grow zeroes it */
+    _vfs_mount_node = nn;
+    memset(&_vfs_mounts[_vfs_mount_cap], 0,
+            (ncap - _vfs_mount_cap) * sizeof(mount_t));
+    memset(&_vfs_mount_node[_vfs_mount_cap], 0,
+            (ncap - _vfs_mount_cap) * sizeof(uint32_t));
+    _vfs_mount_cap = ncap;
+    return 0;
+}
+
+void vfsd_mounts_init(void) {
+    vfs_mounts_grow(); /* boot OOM leaves cap 0; the first mount retries */
+}
 
 /* caller must hold _vfs_lock (read or write) */
 static int32_t vfs_get_mount_id(vfs_node_t* node) {
@@ -29,7 +59,7 @@ static int32_t vfs_get_mount(vfs_node_t* node, mount_t* mount) {
         return -1;
 
     int32_t mount_id = vfs_get_mount_id(node);
-    if(mount_id < 0 || mount_id >= FS_MOUNT_MAX)
+    if(mount_id < 0 || mount_id >= _vfs_mount_cap)
         return -1;
     memcpy(mount, &_vfs_mounts[mount_id], sizeof(mount_t));
     return 0;
@@ -64,14 +94,17 @@ static inline int32_t check_mount(int32_t pid, vfs_node_t* node) {
     return -1;
 }
 
-/* caller must hold _vfs_lock (read or write) */
+/* caller must hold _vfs_lock (write) */
 static int32_t vfs_get_free_mount_id(void) {
     int32_t i;
-    for(i = 0; i<FS_MOUNT_MAX; i++) {
+    for(i = 0; i < _vfs_mount_cap; i++) {
         if(_vfs_mounts[i].org_node == 0)
             return i;
     }
-    return -1;
+    int32_t first_new = _vfs_mount_cap;
+    if(vfs_mounts_grow() != 0)
+        return -1;
+    return first_new;
 }
 
 /* caller must hold _vfs_lock (read or write) */
@@ -79,8 +112,11 @@ int32_t vfsd_get_mount_by_id(int32_t id, mount_t* mount) {
     if(mount == NULL)
         return -1;
 
-    if(id < 0 || id >= FS_MOUNT_MAX ||
-            _vfs_mounts[id].org_node == 0)
+    if(id < 0)
+        return -1;
+    if(id >= _vfs_mount_cap)
+        return FS_MOUNT_ITER_END;
+    if(_vfs_mounts[id].org_node == 0)
         return -1;
     memcpy(mount, &_vfs_mounts[id], sizeof(mount_t));
     return 0;
@@ -166,7 +202,7 @@ int32_t vfsd_mount(int32_t pid, vfs_node_t* org, vfs_node_t* node, const char* d
 
 /* caller must hold _vfs_lock (write) */
 static void vfs_umount_now(vfs_node_t* node) {
-    if(node == NULL || node->mount_id < 0 || node->mount_id >= FS_MOUNT_MAX)
+    if(node == NULL || node->mount_id < 0 || node->mount_id >= _vfs_mount_cap)
         return;
 
     int32_t id = node->mount_id;
@@ -243,7 +279,7 @@ void vfsd_umount(int32_t pid, vfs_node_t* node) {
  * leave its mount-table slot owned by a dead pid and keep the mounted subtree
  * wired into the namespace: every later path lookup under the mount point
  * routes IPC to the dead mount_pid and stalls/fails, and the slot is never
- * reclaimed (FS_MOUNT_MAX is only 32). Called from clear_zombie() under the
+ * reclaimed. Called from clear_zombie() under the
  * write lock, this mirrors vfsd_umount()'s per-mount semantics: detach now
  * when the mounted root is idle, otherwise mark pending_umount so teardown
  * completes once the last open descriptor drops its ref. Either way the
@@ -256,7 +292,7 @@ void vfs_umount_by_pid(int32_t pid) {
         return;
 
     int32_t i;
-    for(i=0; i<FS_MOUNT_MAX; i++) {
+    for(i=0; i < _vfs_mount_cap; i++) {
         if(_vfs_mounts[i].org_node == 0 || _vfs_mounts[i].pid != pid)
             continue;
 

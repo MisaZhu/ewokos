@@ -673,7 +673,9 @@ static void do_vfs_get_mount_by_id(proto_t* in, proto_t* out) {
     int32_t res = vfsd_get_mount_by_id(proto_read_int(in), &mount);
     pthread_rwlock_unlock(&_vfs_lock);
     if(res != 0) {
-        PF->addi(out, -1);
+        /* pass FS_MOUNT_ITER_END through: scanners stop on it, while -1
+         * (free slot inside the table) only skips one id */
+        PF->addi(out, res);
         return;
     }
     PF->addi(out, 0)->add(out, &mount, sizeof(mount_t));

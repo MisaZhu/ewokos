@@ -7,10 +7,7 @@
 pthread_rwlock_t _vfs_lock;
 
 static void vfsd_init(void) {
-    uint32_t i;
-    for(i = 0; i<FS_MOUNT_MAX; i++) {
-        memset(&_vfs_mounts[i], 0, sizeof(mount_t));
-    }
+    vfsd_mounts_init();
 
     sys_info_t sysinfo;
     sys_get_sys_info(&sysinfo);
@@ -20,7 +17,7 @@ static void vfsd_init(void) {
         _max_proc_table_num = 0;   /* boot OOM: every handler's pid bounds
                                     * check then rejects; never index NULL */
 
-    for(i = 0; i<_max_proc_table_num; i++) {
+    for(uint32_t i = 0; i<_max_proc_table_num; i++) {
         memset(&_proc_fds_table[i], 0, sizeof(proc_fds_t));
     }
 

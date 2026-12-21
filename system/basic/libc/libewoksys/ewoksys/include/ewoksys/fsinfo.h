@@ -8,7 +8,12 @@
 extern "C" { 
 #endif
 
-#define FS_MOUNT_MAX 32
+/*
+ * vfs_get_mount_by_id() scan sentinel: the id is past the live mount table
+ * (which vfsd grows on demand, so there is no fixed slot count to loop to).
+ * A free slot INSIDE the table returns -1; only this code ends a scan.
+ */
+#define FS_MOUNT_ITER_END (-2)
 #define FS_NODE_NAME_MAX 64
 #define FS_FULL_NAME_MAX 512
 

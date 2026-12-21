@@ -63,6 +63,11 @@ int       vfs_seek(int fd, off_t offset);
 
 int       vfs_update(fsinfo_t* info, bool do_dev);
 int       vfs_sync(fsinfo_t* info, bool do_dev);
+/*
+ * Scan the mount table by slot id: 0 = entry copied out, -1 = free slot
+ * (skip), FS_MOUNT_ITER_END = past the table (stop). The table grows on
+ * demand inside vfsd, so there is no fixed count to loop to.
+ */
 int       vfs_get_mount_by_id(int id, mount_t* mount);
 int       vfs_get_mount_by_fname(const char* fname, mount_t* mount, char* dev_fname, int dev_fname_sz);
 

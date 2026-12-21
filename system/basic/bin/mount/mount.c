@@ -22,9 +22,12 @@ int main(int argc, char* argv[]) {
     (void)argv;
 
     int32_t i;
-    for(i=0; i<FS_MOUNT_MAX; i++) {
+    for(i=0; ; i++) {
         mount_t mnt;
-        if(vfs_get_mount_by_id(i, &mnt) != 0)
+        int32_t res = vfs_get_mount_by_id(i, &mnt);
+        if(res == FS_MOUNT_ITER_END)
+            break;
+        if(res != 0)
             continue;
 
         char cmd[128];

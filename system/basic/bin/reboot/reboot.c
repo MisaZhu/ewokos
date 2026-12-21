@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <ewoksys/syscall.h>
@@ -12,15 +13,15 @@
  * (same value on every machine); no machine header is consulted here. */
 #define MACHINE_PLATFORM_RESET 1u
 
-#define REBOOT_MOUNT_MAX FS_MOUNT_MAX
-
 struct reboot_mount {
     int pid;
     uint32_t uuid;
     char path[FS_FULL_NAME_MAX];
 };
 
-static struct reboot_mount _mounts[REBOOT_MOUNT_MAX];
+/* collected on demand: the mount table has no fixed slot count */
+static struct reboot_mount* _mounts = NULL;
+static int _mounts_cap = 0;
 
 static int should_unmount(const char* path) {
     if(path == NULL)
@@ -34,19 +35,22 @@ static int should_unmount(const char* path) {
     return 0;
 }
 
-static void collect_mounts(struct reboot_mount* mounts, int* count) {
+static void collect_mounts(int* count) {
     *count = 0;
-    for(int i = 0; i < FS_MOUNT_MAX && *count < REBOOT_MOUNT_MAX; i++) {
+    for(int i = 0; ; i++) {
         mount_t mnt;
-        if(vfs_get_mount_by_id(i, &mnt) != 0)
+        int res = vfs_get_mount_by_id(i, &mnt);
+        if(res == FS_MOUNT_ITER_END)
+            break;
+        if(res != 0)
             continue;
         if(mnt.pid <= 0 || !should_unmount(mnt.org_name))
             continue;
 
         int dup = 0;
         for(int j = 0; j < *count; j++) {
-            if(mounts[j].pid == mnt.pid &&
-                    strcmp(mounts[j].path, mnt.org_name) == 0) {
+            if(_mounts[j].pid == mnt.pid &&
+                    strcmp(_mounts[j].path, mnt.org_name) == 0) {
                 dup = 1;
                 break;
             }
@@ -54,7 +58,16 @@ static void collect_mounts(struct reboot_mount* mounts, int* count) {
         if(dup)
             continue;
 
-        struct reboot_mount* m = &mounts[*count];
+        if(*count >= _mounts_cap) {
+            int ncap = _mounts_cap == 0 ? 8 : _mounts_cap * 2;
+            struct reboot_mount* nm = (struct reboot_mount*)realloc(_mounts,
+                    ncap * sizeof(struct reboot_mount));
+            if(nm == NULL)
+                return; /* OOM: unmount whatever was collected so far */
+            _mounts = nm;
+            _mounts_cap = ncap;
+        }
+        struct reboot_mount* m = &_mounts[*count];
         memset(m, 0, sizeof(*m));
         m->pid = mnt.pid;
         snprintf(m->path, sizeof(m->path), "%s", mnt.org_name);
@@ -84,7 +97,7 @@ int main(int argc, char* argv[]) {
     chdir("/");
 
     int count = 0;
-    collect_mounts(_mounts, &count);
+    collect_mounts(&count);
 
     for(int i = 0; i < count; i++) {
         proto_t out;
@@ -98,6 +111,7 @@ int main(int argc, char* argv[]) {
         wait_daemon_gone(&_mounts[i]);
 
     printf("reboot: reset\n");
+    free(_mounts);
     ewokos_addr_t ret = syscall3(SYS_PLATFORM_CTL, MACHINE_PLATFORM_RESET, 0, 0);
     if(ret == (ewokos_addr_t)-1)
         printf("reboot: reset denied (missing CAP_ROOT; run via sudo)\n");
