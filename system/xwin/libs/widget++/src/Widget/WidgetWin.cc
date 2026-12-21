@@ -56,14 +56,14 @@ void WidgetWin::onRepaint(graph_t* g) {
 	}
 	root->repaint(g, &theme);
 	/*hand the damage just rendered to libx so the compositor can shrink its
-	 * recomposite to the band; anything but a clean partial rect claims the
-	 * whole frame (full redraws, non-partial apps) */
-	if(root->isPartialRepaint() && root->hasDamage() && !root->isDmgFull())
+	 * recomposite to the band; full mode records the union of updated widget
+	 * rects as well, anything but a clean partial rect (full redraws, canvas
+	 * swaps, alpha wipes) claims the whole frame */
+	if(root->hasDamage() && !root->isDmgFull())
 		xwin_set_damage(xwin, &root->getDamage());
 	else
 		xwin_set_damage(xwin, NULL);
-	if(root->isPartialRepaint())
-		root->clearDamage();
+	root->clearDamage();
 }
 
 void WidgetWin::onShow(void) {

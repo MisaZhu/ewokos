@@ -257,8 +257,14 @@ void Widget::update() {
 			father->update();
 	}
 
-	if(root != NULL)
+	if(root != NULL) {
+		/*full mode paints only dirty widgets too, so the union of updated
+		  rects is exactly what changes on the canvas: record it so the
+		  compositor can shrink its recomposite to the band instead of
+		  redrawing the whole frame on every press/hover*/
+		root->addDamage(getRootArea(false));
 		root->refresh();
+	}
 }
 
 void Widget::update(const grect_t& sub) {
@@ -305,12 +311,15 @@ void Widget::fix(const gsize_t& size) {
 }
 
 void Widget::resizeTo(int w, int h) {
-	if(area.w == w && area.h == h)
-		return;
+	/*clamp before the no-op check: a negative request that clamps to the
+	  current size must early-return too, otherwise onResize + father
+	  layout re-run forever on degenerate (too small) layouts*/
 	if(w < 0)
 		w = 0;
 	if(h < 0)
 		h = 0;
+	if(area.w == w && area.h == h)
+		return;
 
 	area.w = w;
 	area.h = h;

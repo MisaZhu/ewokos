@@ -125,6 +125,7 @@ XtermPane::XtermPane(ColorDialog* cd, FontDialog* fd):
 	memset(&conf, 0, sizeof(conf));
 	conf.transparent = 0xff;
 	conf.maxRows = 1024;
+	hint = "Apply saves the settings for new terminal windows.";
 
 	preview = new TermPreview();
 	add(preview);
@@ -154,28 +155,30 @@ void XtermPane::onLayout() {
 	grect_t font, colors, prev, apply;
 	int32_t secY1, secY2, secY3;
 	termCards(area.w, area.h, font, colors, prev, apply, secY1, secY2, secY3);
+	contentH = prev.y + prev.h + pad() - viewTop();
+	clampScroll();
 
 	int32_t rowH = X::hidpiSize(36);
 	int32_t bw = X::hidpiSize(170);
 	int32_t bh = X::hidpiSize(30);
 	int32_t sw = X::hidpiSize(44);
 	int32_t sh = X::hidpiSize(22);
-	fontBtn->setArea(font.x + font.w - X::hidpiSize(12) - bw,
+	placeChild(fontBtn, font.x + font.w - X::hidpiSize(12) - bw,
 			font.y + X::hidpiSize(4) + (rowH - bh)/2, bw, bh);
 	int32_t slH = X::hidpiSize(16);
 	int32_t slX = font.x + X::hidpiSize(130);
 	int32_t slW = font.w - X::hidpiSize(130) - X::hidpiSize(56);
-	sizeSl->setArea(slX, font.y + X::hidpiSize(4) + rowH + (rowH - slH)/2, slW, slH);
+	placeChild(sizeSl, slX, font.y + X::hidpiSize(4) + rowH + (rowH - slH)/2, slW, slH);
 
 	for(int i=0; i<2; i++) {
 		int32_t ry = colors.y + X::hidpiSize(4) + i*rowH;
 		ColorSwatch* s = (i == 0) ? fgSw : bgSw;
-		s->setArea(colors.x + colors.w - X::hidpiSize(12) - sw,
+		placeChild(s, colors.x + colors.w - X::hidpiSize(12) - sw,
 				ry + (rowH - sh)/2, sw, sh);
 	}
 
 	int32_t m = X::hidpiSize(8);
-	preview->setArea(prev.x + m, prev.y + m, prev.w - 2*m, prev.h - 2*m);
+	placeChild(preview, prev.x + m, prev.y + m, prev.w - 2*m, prev.h - 2*m);
 	applyBtn->setArea(apply.x, apply.y, apply.w, apply.h);
 }
 
@@ -184,11 +187,14 @@ void XtermPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	grect_t font, colors, prev, apply;
 	int32_t secY1, secY2, secY3;
 	termCards(r.w, r.h, font, colors, prev, apply, secY1, secY2, secY3);
-	font.x += r.x; font.y += r.y;
-	colors.x += r.x; colors.y += r.y;
-	prev.x += r.x; prev.y += r.y;
+	font.x += r.x; font.y += r.y - scrollY;
+	colors.x += r.x; colors.y += r.y - scrollY;
+	prev.x += r.x; prev.y += r.y - scrollY;
 	apply.x += r.x; apply.y += r.y;
+	secY1 -= scrollY; secY2 -= scrollY; secY3 -= scrollY;
 
+	grect_t entry = g->clip;
+	clipView(g, r);
 	drawSectionTitle(g, font.x + X::hidpiSize(4), secY1 + r.y, "FONT", theme);
 	drawCard(g, font, theme);
 	drawSectionTitle(g, colors.x + X::hidpiSize(4), secY2 + r.y, "COLORS", theme);
@@ -220,9 +226,10 @@ void XtermPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 			drawRowSep(g, colors.x + X::hidpiSize(12), ry,
 					colors.w - X::hidpiSize(24), theme);
 	}
+	graph_set_clip(g, entry.x, entry.y, entry.w, entry.h);
 
-	drawApplyHint(g, theme, r, apply,
-			"Apply saves the settings for new terminal windows.");
+	drawApplyHint(g, theme, r, apply, hint.c_str());
+	drawScrollBar(g, theme, r);
 
 	/* children repaint after this: hand the preview the pending values so
 	   slider drags and dialog results show up in the same frame */

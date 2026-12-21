@@ -4,20 +4,24 @@
 #include "SetupUI.h"
 #include <Widget/LabelButton.h>
 #include <Widget/RoundLabelButton.h>
-#include <Widget/Image.h>
 #include <WidgetEx/ColorDialog.h>
 #include <WidgetEx/FontDialog.h>
 #include <WidgetEx/FileDialog.h>
+#include <WidgetEx/Menu.h>
 #include <x/xtheme.h>
+#include <vector>
+#include <string>
 
 namespace Ewok {
 
-/* Window Manager page: desktop wallpaper/color, frame colors/font and
-   shape sliders (corner radius, title height, frame width, shadow), live
-   wallpaper preview, Apply. Logic ported from xwm_theme
-   (X_DCNTL_*_XWM_THEME). */
+/* Window Manager page: the running WM selector at the top, then desktop
+   wallpaper/color, frame colors/font and shape sliders (corner radius,
+   title height, frame width, shadow), live wallpaper preview, Apply.
+   WM selection goes through xserverd SET_CONF (xwm key); the theme
+   tweaks use X_DCNTL_*_XWM_THEME. */
 class WmPane: public Pane {
-	Image* preview;
+	PaneButton* wmBtn;
+	WallPreview* preview;
 	PaneButton* wallBtn;
 	ColorSwatch* desktopSw;
 	ColorSwatch* frameBgSw;
@@ -32,12 +36,18 @@ class WmPane: public Pane {
 	ColorDialog* colorDialog;
 	FontDialog* fontDialog;
 	FileDialog* fileDialog;
+	Menu* menu;
+	std::vector<std::string> wmNames;
 	xwm_theme_t themeCopy;
 	bool loaded;
 
 	void loadTheme();
 	void applyTheme();
+	void popupWmMenu(Widget* anchor);
+	void selectWm(const char* name);
 
+	static void wmClick(Widget* wd, xevent_t* evt, void* arg);
+	static void wmMenuPick(MenuItem* item, void* arg);
 	static void swatchClick(Widget* wd, xevent_t* evt, void* arg);
 	static void fontClick(Widget* wd, xevent_t* evt, void* arg);
 	static void wallClick(Widget* wd, xevent_t* evt, void* arg);

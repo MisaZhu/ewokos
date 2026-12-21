@@ -125,6 +125,51 @@ protected:
 			panes[current]->poll(timerFPS, timerSteps);
 	}
 
+	void onResize(void) {
+		/*clamp before any painting: libx repaints right after on_resize,
+		  so an undersized geometry must never reach a paint pass*/
+		if(clampMinSize())
+			return;
+		WidgetWin::onResize();
+	}
+
+	/*the pane layout needs room to unfold: never let the window shrink
+	  below 600x400 logical pixels. Returns true when it resized (and
+	  already repainted) at the minimum. The minimum is capped by the
+	  desktop space so the target is always reachable: an unreachable
+	  target would re-fire from the paint-context on_resize (painting
+	  lock held) where a resize round-trip self-deadlocks. Maximized
+	  windows are exempt, the screen itself may be smaller on tiny
+	  devices.*/
+	bool clampMinSize() {
+		xwin_t* cw = getCWin();
+		if(cw->xinfo->state == XWIN_STATE_MAX)
+			return false;
+		grect_t desk;
+		if(x_get_desktop_space(getDisplayIndex(), &desk) != 0)
+			return false;
+		int32_t minW = X::hidpiSize(600);
+		int32_t minH = X::hidpiSize(400);
+		if(minW > desk.w)
+			minW = desk.w;
+		if(minH > desk.h)
+			minH = desk.h;
+		int32_t w = cw->xinfo->wsr.w;
+		int32_t h = cw->xinfo->wsr.h;
+		if(w >= minW && h >= minH)
+			return false;
+		if(w < minW)
+			w = minW;
+		if(h < minH)
+			h = minH;
+		/*lay out at the target first so the resize repaint shows the
+		  final layout instead of a stale one clipped into the new canvas*/
+		if(getRoot() != NULL)
+			getRoot()->resizeTo(w, h);
+		resizeTo(w, h);
+		return true;
+	}
+
 	void onDialoged(XWin* from, int res, void* arg) {
 		for(int i=0; i<6; i++) {
 			if(panes[i]->handleDialog(from, res, arg))

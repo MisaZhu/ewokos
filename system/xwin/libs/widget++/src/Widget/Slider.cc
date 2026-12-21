@@ -58,6 +58,22 @@ Slider::Slider(bool h) {
     widget = NULL;
     isDragging = false;
     lastMousePos = 0;
+    pendingValue = 0;
+    hasPending = false;
+}
+
+void Slider::onResize() {
+    /*a value set before the widget had a layout (scroll-fold children start
+      hidden with a zero area) could not be mapped to a knob position; apply
+      it now that the travel exists, instead of losing it silently*/
+    if(!hasPending)
+        return;
+    uint32_t max = horizontal ? (area.w > area.h ? area.w - area.h : 0)
+            : (area.h > area.w ? area.h - area.w : 0);
+    if(max == 0)
+        return;
+    hasPending = false;
+    setValue(pendingValue);
 }
 
 void Slider::setScrollable(Scrollable* widget) {
@@ -96,8 +112,13 @@ void Slider::setPos(uint32_t pos) {
 
 void Slider::setValue(uint32_t value) {
     uint32_t max = horizontal? area.w - area.h: area.h - area.w;
-    if(max == 0)
-        return;   
+    if(max == 0) {
+        /*no layout yet (hidden scroll-fold child): keep the value for
+          onResize instead of dropping it, or the knob stays at 0 forever*/
+        pendingValue = value;
+        hasPending = true;
+        return;
+    }
     /* round like getValue() so setValue(v) -> getValue() == v */
     uint32_t newPos = (value * max + range / 2) / range;
     if(newPos >= max)

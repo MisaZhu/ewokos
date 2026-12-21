@@ -1,8 +1,15 @@
 #include "SetupUI.h"
 #include <Widget/Label.h>
 #include <graph/graph_ex.h>
+#include <graph/graph_image.h>
+#include <x++/X.h>
 #include <font/font.h>
 #include <math.h>
+#include <dirent.h>
+#include <string.h>
+#include <algorithm>
+#include <mouse/mouse.h>
+#include <ewoksys/vdevice.h>
 
 namespace Ewok {
 
@@ -225,8 +232,169 @@ void drawRowSep(graph_t* g, int32_t x, int32_t y, int32_t w, XTheme* theme) {
 
 /* ---------------- pane base ---------------- */
 
-Pane::Pane(const std::string& t): title(t), active(false) {
+Pane::Pane(const std::string& t): title(t), active(false),
+		scrollY(0), contentH(0), dragging(false),
+		sbDragging(false), sbGrabOff(0) {
 	setType(Container::FIXED);
+}
+
+void Pane::clampScroll() {
+	int32_t m = maxScroll();
+	if(scrollY > m)
+		scrollY = m;
+	if(scrollY < 0)
+		scrollY = 0;
+}
+
+void Pane::scrollTo(int32_t y) {
+	int32_t old = scrollY;
+	scrollY = y;
+	clampScroll();
+	if(scrollY != old) {
+		layout();
+		update();
+	}
+}
+
+void Pane::scrollBy(int32_t dy) {
+	if(maxScroll() <= 0 || dy == 0)
+		return;
+	scrollTo(scrollY + dy);
+}
+
+grect_t Pane::viewRect(const grect_t& r) {
+	grect_t v = {r.x, r.y + viewTop(), r.w, viewH()};
+	return v;
+}
+
+void Pane::clipView(graph_t* g, const grect_t& r) {
+	grect_t v = viewRect(r);
+	if(g->clip.w > 0 && g->clip.h > 0) {
+		if(!grect_insect(&g->clip, &v)) {
+			/*view and incoming clip don't overlap (restoring the surface
+			  under a child outside the scroll view): libgraph reads a
+			  zero-size clip as "no clip", which would let the view draws
+			  wipe the whole pane. Park a positive-size clip outside the
+			  canvas so every primitive culls to nothing.*/
+			g->clip.x = g->w + 1;
+			g->clip.y = g->h + 1;
+			g->clip.w = 1;
+			g->clip.h = 1;
+			return;
+		}
+	}
+	graph_set_clip(g, v.x, v.y, v.w, v.h);
+}
+
+void Pane::placeChild(Widget* wd, int32_t x, int32_t y, int32_t w, int32_t h) {
+	int32_t ry = y - scrollY;
+	int32_t top = viewTop();
+	int32_t bot = top + viewH();
+	int32_t vy = ry > top ? ry : top;
+	int32_t vb = (ry + h) < bot ? (ry + h) : bot;
+	if(vb <= vy) {
+		wd->hide();
+		return;
+	}
+	wd->show();
+	/*widget painting is clipped to its own rect, so shrinking the area
+	  to the visible slice is what keeps scrolled children inside the view*/
+	wd->setArea(x, vy, w, vb - vy);
+}
+
+bool Pane::onEvent(xevent_t* ev) {
+	if(!visible || disabled)
+		return false;
+	if(ev->type == XEVT_MOUSE && maxScroll() > 0) {
+		gpos_t ip = getInsidePos(ev->value.mouse.x, ev->value.mouse.y);
+		bool inView = ip.x >= 0 && ip.x < area.w &&
+				ip.y >= viewTop() && ip.y < viewTop() + viewH();
+		/*wheel notches arrive as MOVE events with a scroll button.
+		  Natural scrolling: the content follows the wheel like touch,
+		  so an UP notch moves the view down the document*/
+		if(ev->state == MOUSE_STATE_MOVE &&
+				(ev->value.mouse.button == MOUSE_BUTTON_SCROLL_UP ||
+				 ev->value.mouse.button == MOUSE_BUTTON_SCROLL_DOWN)) {
+			if(inView) {
+				int32_t step = X::hidpiSize(40);
+				scrollBy(ev->value.mouse.button == MOUSE_BUTTON_SCROLL_UP ?
+						step : -step);
+				return true;
+			}
+			return false;
+		}
+		/*scrollbar: grab the thumb (or jump to a track press) and drag*/
+		grect_t thumb = scrollThumbRect();
+		int32_t tol = X::hidpiSize(4);
+		bool inSb = ip.x >= sbX() - tol && ip.x < sbX() + sbW() + tol &&
+				ip.y >= viewTop() && ip.y < viewTop() + viewH();
+		if(ev->state == MOUSE_STATE_DOWN && inSb) {
+			if(ip.y >= thumb.y && ip.y < thumb.y + thumb.h)
+				sbGrabOff = ip.y - thumb.y;
+			else {
+				sbGrabOff = thumb.h/2;
+				int32_t travel = viewH() - thumb.h;
+				if(travel > 0)
+					scrollTo((ip.y - sbGrabOff - viewTop()) * maxScroll() /
+							travel);
+			}
+			sbDragging = true;
+			return true;
+		}
+		if(sbDragging && (ev->state == MOUSE_STATE_DRAG ||
+				ev->state == MOUSE_STATE_MOVE)) {
+			int32_t travel = viewH() - thumb.h;
+			if(travel > 0)
+				scrollTo((ip.y - sbGrabOff - viewTop()) * maxScroll() / travel);
+			return true;
+		}
+		if(Container::onEvent(ev))
+			return true;
+		/*press on empty content + move = 1:1 drag scroll*/
+		if(ev->state == MOUSE_STATE_DOWN && inView) {
+			dragging = true;
+			dragLast = ip;
+			return true;
+		}
+		if(dragging && (ev->state == MOUSE_STATE_DRAG ||
+				ev->state == MOUSE_STATE_MOVE)) {
+			scrollBy(dragLast.y - ip.y);
+			dragLast = ip;
+			return true;
+		}
+		if(ev->state == MOUSE_STATE_UP) {
+			dragging = false;
+			sbDragging = false;
+		}
+		return false;
+	}
+	return Container::onEvent(ev);
+}
+
+grect_t Pane::scrollThumbRect() {
+	int32_t vh = viewH();
+	int32_t ch = contentH > vh ? contentH : vh;
+	int32_t th = (int32_t)((int64_t)vh * vh / ch);
+	if(th < X::hidpiSize(24))
+		th = X::hidpiSize(24);
+	if(th > vh)
+		th = vh;
+	int32_t travel = vh - th;
+	int32_t ty = viewTop();
+	if(maxScroll() > 0 && travel > 0)
+		ty += travel * scrollY / maxScroll();
+	grect_t t = {sbX(), ty, sbW(), th};
+	return t;
+}
+
+void Pane::drawScrollBar(graph_t* g, XTheme* theme, const grect_t& r) {
+	if(maxScroll() <= 0)
+		return;
+	graph_fill_round(g, r.x + sbX(), r.y + viewTop(), sbW(), viewH(),
+			sbW()/2, hairline(theme));
+	grect_t t = scrollThumbRect();
+	graph_fill_round(g, r.x + t.x, r.y + t.y, t.w, t.h, t.w/2,
+			mixColor(ink(theme), contentBG(theme), 45));
 }
 
 void Pane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
@@ -236,11 +404,92 @@ void Pane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 			theme->basic.fontSize + X::hidpiSize(8), ink(theme));
 }
 
+int32_t Pane::hintLineH(XTheme* theme) const {
+	uint32_t tw, th;
+	font_text_size("Ag", theme->getFont(), theme->basic.fontSize, &tw, &th);
+	return (int32_t)th;
+}
+
+/*greedy word wrap; a single word wider than avail is split by chars so
+  long paths never overflow the line*/
+void Pane::wrapText(XTheme* theme, int32_t avail, const char* text,
+		std::vector<std::string>& lines) const {
+	lines.clear();
+	if(text == NULL || text[0] == 0 || avail <= 0)
+		return;
+	font_t* font = theme->getFont();
+	uint32_t fs = theme->basic.fontSize;
+	std::string src = text;
+	std::string line;
+	size_t i = 0;
+	while(i < src.size()) {
+		size_t sp = src.find(' ', i);
+		std::string word = src.substr(i, sp == std::string::npos ?
+				std::string::npos : sp - i);
+		i = (sp == std::string::npos) ? src.size() : sp + 1;
+		std::string cand = line.empty() ? word : line + " " + word;
+		uint32_t tw, th;
+		font_text_size(cand.c_str(), font, fs, &tw, &th);
+		if((int32_t)tw <= avail) {
+			line = cand;
+			continue;
+		}
+		if(!line.empty()) {
+			lines.push_back(line);
+			line.clear();
+		}
+		/*word alone still too wide: hard-split it*/
+		font_text_size(word.c_str(), font, fs, &tw, &th);
+		if((int32_t)tw > avail) {
+			std::string piece;
+			for(size_t c = 0; c < word.size(); c++) {
+				std::string cand2 = piece + word[c];
+				font_text_size(cand2.c_str(), font, fs, &tw, &th);
+				if((int32_t)tw > avail && !piece.empty()) {
+					lines.push_back(piece);
+					piece.clear();
+				}
+				piece += word[c];
+			}
+			line = piece;
+		}
+		else
+			line = word;
+	}
+	if(!line.empty())
+		lines.push_back(line);
+}
+
+int32_t Pane::applyBandH(XTheme* theme, int32_t w) const {
+	/*Apply button + bottom pad*/
+	int32_t band = X::hidpiSize(52);
+	if(theme != NULL && !hint.empty()) {
+		std::vector<std::string> lines;
+		wrapText(theme, w - 2*pad(), hint.c_str(), lines);
+		if(!lines.empty())
+			band += X::hidpiSize(8) + (int32_t)lines.size()*hintLineH(theme);
+	}
+	return band;
+}
+
+int32_t Pane::applyBandH() {
+	WidgetWin* win = getWin();
+	XTheme* theme = win != NULL ? win->getTheme() : NULL;
+	if(theme == NULL)
+		return X::hidpiSize(78);
+	return applyBandH(theme, area.w);
+}
+
 void Pane::drawApplyHint(graph_t* g, XTheme* theme, const grect_t& r,
 		const grect_t& apply, const char* text) {
-	int32_t fs = (int32_t)theme->basic.fontSize;
-	graph_draw_text_font(g, r.x + pad(), apply.y - fs - X::hidpiSize(8),
-			text, theme->getFont(), fs, subText(theme));
+	std::vector<std::string> lines;
+	wrapText(theme, r.w - 2*pad(), text, lines);
+	int32_t lh = hintLineH(theme);
+	int32_t y = apply.y - X::hidpiSize(8) - (int32_t)lines.size()*lh;
+	for(uint32_t i = 0; i < lines.size(); i++)
+		graph_draw_text_font(g, r.x + pad(), y + (int32_t)i*lh,
+				lines[i].c_str(), theme->getFont(),
+				theme->basic.fontSize, subText(theme));
 }
 
 /* ---------------- content-surface push button ---------------- */
@@ -250,33 +499,52 @@ void PaneButton::paintPanel(graph_t* g, XTheme* theme, const grect_t& r) {
 	graph_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(6), 1, hairline(theme));
 }
 
-void PaneButton::paintUp(graph_t* g, XTheme* theme, const grect_t& r) {
-	paintPanel(g, theme, r);
+void PaneButton::drawLabel(graph_t* g, XTheme* theme, const grect_t& r,
+		uint32_t color) {
 	font_t* font = theme->getFont();
 	if(font == NULL)
 		return;
+	const char* text = label.c_str();
+	int32_t pad = X::hidpiSize(8);
+	int32_t avail = r.w - 2*pad;
+	if(tailToFit && avail > 0) {
+		uint32_t tw, th;
+		font_text_size(text, font, theme->basic.fontSize, &tw, &th);
+		if((int32_t)tw > avail) {
+			/*long path: drop leading characters until the tail fits,
+			  then right-align it so the text end sits at the right edge*/
+			const char* tail = text;
+			while(*tail != 0) {
+				font_text_size(tail, font, theme->basic.fontSize, &tw, &th);
+				if((int32_t)tw <= avail)
+					break;
+				tail++;
+			}
+			graph_draw_text_font_align(g, r.x + pad, r.y, avail, r.h,
+					tail, font, theme->basic.fontSize, color,
+					FONT_ALIGN_RIGHT | FONT_ALIGN_V_CENTER);
+			return;
+		}
+	}
 	graph_draw_text_font_align(g, r.x, r.y, r.w, r.h,
-			label.c_str(), font, theme->basic.fontSize, ink(theme), FONT_ALIGN_CENTER);
+			text, font, theme->basic.fontSize, color, FONT_ALIGN_CENTER);
+}
+
+void PaneButton::paintUp(graph_t* g, XTheme* theme, const grect_t& r) {
+	paintPanel(g, theme, r);
+	drawLabel(g, theme, r, ink(theme));
 }
 
 void PaneButton::paintDown(graph_t* g, XTheme* theme, const grect_t& r) {
 	graph_fill_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(6),
 			mixColor(ink(theme), cardBG(theme), 10));
 	graph_round(g, r.x, r.y, r.w, r.h, X::hidpiSize(6), 1, hairline(theme));
-	font_t* font = theme->getFont();
-	if(font == NULL)
-		return;
-	graph_draw_text_font_align(g, r.x, r.y, r.w, r.h,
-			label.c_str(), font, theme->basic.fontSize, ink(theme), FONT_ALIGN_CENTER);
+	drawLabel(g, theme, r, ink(theme));
 }
 
 void PaneButton::paintDisabled(graph_t* g, XTheme* theme, const grect_t& r) {
 	paintPanel(g, theme, r);
-	font_t* font = theme->getFont();
-	if(font == NULL)
-		return;
-	graph_draw_text_font_align(g, r.x, r.y, r.w, r.h,
-			label.c_str(), font, theme->basic.fontSize, dimText(theme), FONT_ALIGN_CENTER);
+	drawLabel(g, theme, r, dimText(theme));
 }
 
 /* ---------------- color swatch ---------------- */
@@ -315,7 +583,75 @@ void ColorSwatch::paintDisabled(graph_t* g, XTheme* theme, const grect_t& r) {
 
 /* ---------------- round slider ---------------- */
 
-RoundSlider::RoundSlider(Widget* owner): Slider(true), owner(owner) {
+RoundSlider::RoundSlider(Widget* owner): Slider(true), owner(owner), lastMax(0) {
+}
+
+void RoundSlider::onResize() {
+	Slider::onResize(); /*apply a value loaded before the first layout*/
+	uint32_t max = area.w > area.h ? (uint32_t)(area.w - area.h) : 0;
+	if(lastMax > 0 && max > 0 && max != lastMax) {
+		/*the window resized: recover the value against the old pixel
+		  travel and re-derive pos for the new width, so the knob scales
+		  with the track while the value stays put. Same rounding as
+		  getValue()/setValue() keeps the round trip exact.*/
+		uint32_t v = (pos * range + lastMax/2) / lastMax;
+		if(v >= range)
+			v = range - 1;
+		setValue(v);
+	}
+	lastMax = max;
+}
+
+/* ---------------- wallpaper preview ---------------- */
+
+WallPreview::WallPreview(): image(NULL) { }
+
+WallPreview::~WallPreview() {
+	if(image != NULL)
+		graph_free(image);
+}
+
+bool WallPreview::loadImage(const char* fname) {
+	if(image != NULL)
+		graph_free(image);
+	image = graph_image_new(X::getResFullName(fname).c_str());
+	if(image == NULL)
+		return false;
+	update();
+	return true;
+}
+
+void WallPreview::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
+	graph_fill_rect(g, r.x, r.y, r.w, r.h, theme->basic.bgColor);
+	if(image == NULL || image->w <= 0 || image->h <= 0)
+		return;
+
+	/*per axis: bigger than the view -> center-crop (Image behavior);
+	  smaller -> repeat, anchored so one copy sits exactly centered*/
+	int32_t ix = 0, iw = image->w;
+	if(iw > r.w) {
+		ix = (iw - r.w)/2;
+		iw = r.w;
+	}
+	int32_t iy = 0, ih = image->h;
+	if(ih > r.h) {
+		iy = (ih - r.h)/2;
+		ih = r.h;
+	}
+
+	int32_t x0 = r.x + (r.w - iw)/2;
+	while(x0 > r.x)
+		x0 -= iw;
+	int32_t y0 = r.y + (r.h - ih)/2;
+	while(y0 > r.y)
+		y0 -= ih;
+	/*the widget clip is r, so edge tiles are cut by the blit clip*/
+	for(int32_t y = y0; y < r.y + r.h; y += ih) {
+		for(int32_t x = x0; x < r.x + r.w; x += iw) {
+			graph_blt_alpha(image, ix, iy, iw, ih,
+					g, x, y, iw, ih, 0xff);
+		}
+	}
 }
 
 void RoundSlider::drawBG(graph_t* g, XTheme* theme, const grect_t& r) {
@@ -339,6 +675,64 @@ void RoundSlider::drawPos(graph_t* g, XTheme* theme, const grect_t& r) {
 void RoundSlider::onPosChange() {
 	if(owner != NULL)
 		owner->update();
+}
+
+void setupListChoices(const char* path, bool wantDirs,
+		std::vector<std::string>& out) {
+	out.clear();
+	DIR* d = opendir(path);
+	if(d == NULL)
+		return;
+	struct dirent* it;
+	while((it = readdir(d)) != NULL) {
+		if(it->d_name[0] == '.')
+			continue;
+		/*deploy backups (<name>.old) are not selectable choices*/
+		size_t n = strlen(it->d_name);
+		if(n > 4 && strcmp(it->d_name + n - 4, ".old") == 0)
+			continue;
+		if(wantDirs && it->d_type != DT_DIR)
+			continue;
+		if(!wantDirs && it->d_type == DT_DIR)
+			continue;
+		out.push_back(it->d_name);
+	}
+	closedir(d);
+	std::sort(out.begin(), out.end());
+}
+
+bool setupLoadConf(x_conf_info_t* conf) {
+	int xserv_pid = dev_get_pid("/dev/x");
+	if(xserv_pid < 0)
+		return false;
+	proto_t out;
+	PF->init(&out);
+	if(dev_cntl_by_pid(xserv_pid, X_DCNTL_GET_CONF, NULL, &out) != 0) {
+		PF->clear(&out);
+		return false;
+	}
+	/*validity marker: an old server's empty reply reads 0 here*/
+	if(proto_read_int(&out) != 1) {
+		PF->clear(&out);
+		return false;
+	}
+	proto_read_to(&out, conf, sizeof(x_conf_info_t));
+	PF->clear(&out);
+	return true;
+}
+
+int setupSaveConf(const x_conf_info_t* conf) {
+	int xserv_pid = dev_get_pid("/dev/x");
+	if(xserv_pid < 0)
+		return -1;
+	proto_t in, out;
+	PF->init(&in)->add(&in, conf, sizeof(x_conf_info_t));
+	PF->init(&out);
+	int res = dev_cntl_by_pid(xserv_pid, X_DCNTL_SET_CONF, &in, &out);
+	int rc = res == 0 ? proto_read_int(&out) : -1;
+	PF->clear(&in);
+	PF->clear(&out);
+	return rc;
 }
 
 }

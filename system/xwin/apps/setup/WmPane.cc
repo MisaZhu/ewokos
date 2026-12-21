@@ -1,6 +1,7 @@
 #include "WmPane.h"
 #include "SetupStore.h"
 #include <x/x.h>
+#include <x/xwm.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/vfs.h>
 #include <ewoksys/fsinfo.h>
@@ -21,17 +22,21 @@ static uint32_t logicalPx(uint32_t v) {
 
 /* card geometry shared by layout and paint */
 static void wmCards(int32_t w, int32_t h,
-		grect_t& desk, grect_t& frame, grect_t& effects, grect_t& apply,
-		int32_t& secY1, int32_t& secY2, int32_t& secY3) {
+		grect_t& pick, grect_t& desk, grect_t& frame, grect_t& effects,
+		grect_t& apply,
+		int32_t& secY1, int32_t& secY2, int32_t& secY3, int32_t& secY4) {
 	int32_t p = X::hidpiSize(20);
 	secY1 = X::hidpiSize(52);
-	desk.x = p; desk.y = secY1 + X::hidpiSize(18);
-	desk.w = w - 2*p; desk.h = X::hidpiSize(110);
-	secY2 = desk.y + desk.h + X::hidpiSize(8);
-	frame.x = p; frame.y = secY2 + X::hidpiSize(18);
+	pick.x = p; pick.y = secY1 + X::hidpiSize(18);
+	pick.w = w - 2*p; pick.h = X::hidpiSize(36) + X::hidpiSize(8);
+	secY2 = pick.y + pick.h + X::hidpiSize(8);
+	desk.x = p; desk.y = secY2 + X::hidpiSize(18);
+	desk.w = w - 2*p; desk.h = X::hidpiSize(166); /*8 + 112 preview + 8 + 30 row + 8*/
+	secY3 = desk.y + desk.h + X::hidpiSize(8);
+	frame.x = p; frame.y = secY3 + X::hidpiSize(18);
 	frame.w = w - 2*p; frame.h = 3*X::hidpiSize(30) + X::hidpiSize(8);
-	secY3 = frame.y + frame.h + X::hidpiSize(8);
-	effects.x = p; effects.y = secY3 + X::hidpiSize(18);
+	secY4 = frame.y + frame.h + X::hidpiSize(8);
+	effects.x = p; effects.y = secY4 + X::hidpiSize(18);
 	effects.w = w - 2*p; effects.h = 4*X::hidpiSize(28) + X::hidpiSize(8);
 	apply.w = X::hidpiSize(96); apply.h = X::hidpiSize(32);
 	apply.x = w - p - apply.w; apply.y = h - p - apply.h;
@@ -39,13 +44,19 @@ static void wmCards(int32_t w, int32_t h,
 
 WmPane::WmPane(ColorDialog* cd, FontDialog* fd, FileDialog* fild):
 		Pane("Window Manager"), colorDialog(cd), fontDialog(fd),
-		fileDialog(fild), loaded(false) {
+		fileDialog(fild), menu(NULL), loaded(false) {
 	memset(&themeCopy, 0, sizeof(themeCopy));
+	hint = "Apply saves the theme and pushes it to the window manager.";
 
-	preview = new Image();
+	wmBtn = new PaneButton("");
+	wmBtn->setEventFunc(wmClick, this);
+	add(wmBtn);
+
+	preview = new WallPreview();
 	add(preview);
 
 	wallBtn = new PaneButton("");
+	wallBtn->setTailToFit(true);
 	wallBtn->setEventFunc(wallClick, this);
 	add(wallBtn);
 
@@ -84,33 +95,65 @@ WmPane::WmPane(ColorDialog* cd, FontDialog* fd, FileDialog* fild):
 void WmPane::onLayout() {
 	if(area.w <= 0 || area.h <= 0)
 		return;
-	grect_t desk, frame, effects, apply;
-	int32_t secY1, secY2, secY3;
-	wmCards(area.w, area.h, desk, frame, effects, apply, secY1, secY2, secY3);
+	grect_t pick, desk, frame, effects, apply;
+	int32_t secY1, secY2, secY3, secY4;
+	wmCards(area.w, area.h, pick, desk, frame, effects, apply,
+			secY1, secY2, secY3, secY4);
+	contentH = effects.y + effects.h + pad() - viewTop();
+	clampScroll();
+
+	int32_t bw = X::hidpiSize(170);
+	int32_t bh = X::hidpiSize(30);
+	int32_t pickRowH = X::hidpiSize(36);
+	/*narrow card: shrink the selector so it never covers the row label*/
+	WidgetWin* win0 = getWin();
+	if(win0 != NULL) {
+		XTheme* th0 = win0->getTheme();
+		uint32_t tw, th;
+		font_text_size("Window manager", th0->getFont(), th0->basic.fontSize, &tw, &th);
+		int32_t maxBw = pick.w - X::hidpiSize(36) - (int32_t)tw;
+		if(maxBw < X::hidpiSize(80))
+			maxBw = X::hidpiSize(80);
+		if(bw > maxBw)
+			bw = maxBw;
+	}
+	placeChild(wmBtn, pick.x + pick.w - X::hidpiSize(12) - bw,
+			pick.y + X::hidpiSize(4) + (pickRowH - bh)/2, bw, bh);
 
 	int32_t m = X::hidpiSize(8);
-	preview->setArea(desk.x + m, desk.y + m,
-			desk.w - 2*m, X::hidpiSize(56));
+	placeChild(preview, desk.x + m, desk.y + m,
+			desk.w - 2*m, X::hidpiSize(112));
 
-	int32_t rowY = desk.y + m + X::hidpiSize(56) + m;
+	int32_t rowY = desk.y + m + X::hidpiSize(112) + m;
 	int32_t rowH = X::hidpiSize(30);
 	int32_t sw = X::hidpiSize(44);
 	int32_t sh = X::hidpiSize(22);
-	int32_t bw = X::hidpiSize(170);
-	desktopSw->setArea(desk.x + desk.w - X::hidpiSize(12) - sw,
+	/*the wallpaper path can be long: stretch the button from just after
+	  the row label all the way to the color chip*/
+	int32_t wallX = desk.x + X::hidpiSize(110);
+	WidgetWin* win = getWin();
+	if(win != NULL) {
+		XTheme* theme = win->getTheme();
+		uint32_t tw, th;
+		font_text_size("Wallpaper", theme->getFont(), theme->basic.fontSize, &tw, &th);
+		wallX = desk.x + X::hidpiSize(12) + (int32_t)tw + X::hidpiSize(12);
+	}
+	int32_t wallRight = desk.x + desk.w - X::hidpiSize(12) - sw - X::hidpiSize(8);
+	if(wallRight - wallX < X::hidpiSize(80))
+		wallX = wallRight - X::hidpiSize(80);
+	placeChild(desktopSw, desk.x + desk.w - X::hidpiSize(12) - sw,
 			rowY + (rowH - sh)/2, sw, sh);
-	wallBtn->setArea(desk.x + desk.w - X::hidpiSize(12) - sw - X::hidpiSize(8) - bw,
-			rowY, bw, rowH);
+	placeChild(wallBtn, wallX, rowY, wallRight - wallX, rowH);
 
 	int32_t frH = X::hidpiSize(30);
 	for(int i=0; i<2; i++) {
 		int32_t ry = frame.y + X::hidpiSize(4) + i*frH;
 		ColorSwatch* s = (i == 0) ? frameBgSw : frameFgSw;
-		s->setArea(frame.x + frame.w - X::hidpiSize(12) - sw,
+		placeChild(s, frame.x + frame.w - X::hidpiSize(12) - sw,
 				ry + (frH - sh)/2, sw, sh);
 	}
 	int32_t ry = frame.y + X::hidpiSize(4) + 2*frH;
-	fontBtn->setArea(frame.x + frame.w - X::hidpiSize(12) - bw,
+	placeChild(fontBtn, frame.x + frame.w - X::hidpiSize(12) - bw,
 			ry + (frH - rowH)/2, bw, rowH);
 
 	int32_t erH = X::hidpiSize(28);
@@ -120,7 +163,7 @@ void WmPane::onLayout() {
 	RoundSlider* sls[4] = { roundSl, titleSl, frameSl, shadowSl };
 	for(int i=0; i<4; i++) {
 		int32_t ey = effects.y + X::hidpiSize(4) + i*erH;
-		sls[i]->setArea(slX, ey + (erH - slH)/2, slW, slH);
+		placeChild(sls[i], slX, ey + (erH - slH)/2, slW, slH);
 	}
 
 	applyBtn->setArea(apply.x, apply.y, apply.w, apply.h);
@@ -128,31 +171,40 @@ void WmPane::onLayout() {
 
 void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	Pane::onRepaint(g, theme, r);
-	grect_t desk, frame, effects, apply;
-	int32_t secY1, secY2, secY3;
-	wmCards(r.w, r.h, desk, frame, effects, apply, secY1, secY2, secY3);
-	desk.x += r.x; desk.y += r.y;
-	frame.x += r.x; frame.y += r.y;
-	effects.x += r.x; effects.y += r.y;
+	grect_t pick, desk, frame, effects, apply;
+	int32_t secY1, secY2, secY3, secY4;
+	wmCards(r.w, r.h, pick, desk, frame, effects, apply,
+			secY1, secY2, secY3, secY4);
+	pick.x += r.x; pick.y += r.y - scrollY;
+	desk.x += r.x; desk.y += r.y - scrollY;
+	frame.x += r.x; frame.y += r.y - scrollY;
+	effects.x += r.x; effects.y += r.y - scrollY;
 	apply.x += r.x; apply.y += r.y;
-
-	drawSectionTitle(g, desk.x + X::hidpiSize(4), secY1 + r.y, "DESKTOP", theme);
-	drawCard(g, desk, theme);
-	drawSectionTitle(g, frame.x + X::hidpiSize(4), secY2 + r.y, "FRAME", theme);
-	drawCard(g, frame, theme);
-	drawSectionTitle(g, effects.x + X::hidpiSize(4), secY3 + r.y, "EFFECTS", theme);
-	drawCard(g, effects, theme);
+	secY1 -= scrollY; secY2 -= scrollY; secY3 -= scrollY; secY4 -= scrollY;
 
 	int32_t fs = (int32_t)theme->basic.fontSize;
+	grect_t entry = g->clip;
+	clipView(g, r);
+	drawSectionTitle(g, pick.x + X::hidpiSize(4), secY1 + r.y, "WINDOW MANAGER", theme);
+	drawCard(g, pick, theme);
+	int32_t pickRowH = X::hidpiSize(36);
+	graph_draw_text_font(g, pick.x + X::hidpiSize(12),
+			pick.y + X::hidpiSize(4) + (pickRowH - fs)/2,
+			"Window manager", theme->getFont(), fs, ink(theme));
+
+	drawSectionTitle(g, desk.x + X::hidpiSize(4), secY2 + r.y, "DESKTOP", theme);
+	drawCard(g, desk, theme);
+	drawSectionTitle(g, frame.x + X::hidpiSize(4), secY3 + r.y, "FRAME", theme);
+	drawCard(g, frame, theme);
+	drawSectionTitle(g, effects.x + X::hidpiSize(4), secY4 + r.y, "EFFECTS", theme);
+	drawCard(g, effects, theme);
+
 	int32_t m = X::hidpiSize(8);
-	int32_t rowY = desk.y + m + X::hidpiSize(56) + m;
+	int32_t rowY = desk.y + m + X::hidpiSize(112) + m;
 	int32_t rowH = X::hidpiSize(30);
 	graph_draw_text_font(g, desk.x + X::hidpiSize(12),
 			rowY + (rowH - fs)/2, "Wallpaper", theme->getFont(), fs,
 			ink(theme));
-	/* small caption above the desktop color chip */
-	graph_draw_text_font(g, desk.x + desk.w - X::hidpiSize(12) - X::hidpiSize(44) - X::hidpiSize(60),
-			rowY + (rowH - fs)/2, "Color", theme->getFont(), fs, subText(theme));
 
 	int32_t frH = X::hidpiSize(30);
 	const char* frameLabels[3] = { "Frame background", "Frame text", "Title font" };
@@ -187,9 +239,66 @@ void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 			drawRowSep(g, effects.x + X::hidpiSize(12), ey,
 					effects.w - X::hidpiSize(24), theme);
 	}
+	graph_set_clip(g, entry.x, entry.y, entry.w, entry.h);
 
-	drawApplyHint(g, theme, r, apply,
-			"Apply saves the theme and pushes it to the window manager.");
+	drawApplyHint(g, theme, r, apply, hint.c_str());
+	drawScrollBar(g, theme, r);
+}
+
+void WmPane::wmClick(Widget* wd, xevent_t* evt, void* arg) {
+	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
+		return;
+	((WmPane*)arg)->popupWmMenu(wd);
+}
+
+void WmPane::wmMenuPick(MenuItem* item, void* arg) {
+	((WmPane*)arg)->selectWm(item->title.c_str());
+}
+
+void WmPane::popupWmMenu(Widget* anchor) {
+	if(menu != NULL) {
+		delete menu;
+		menu = NULL;
+	}
+	/*installed WMs are the binaries under /sbin/x/xwm; a desktop always
+	  runs one of them - no "none" choice. The theme packs under
+	  /usr/x/xwm follow the WM names and are not listed separately.*/
+	setupListChoices("/sbin/x/xwm", false, wmNames);
+	if(wmNames.empty())
+		return;
+
+	menu = new Menu();
+	menu->setItemSize(X::hidpiSize(24));
+	for(uint32_t i=0; i<wmNames.size(); i++)
+		menu->add(i, wmNames[i], NULL, NULL, wmMenuPick, this);
+	grect_t sa = anchor->getScreenArea(false);
+	menu->popup(getWin(), sa.x, sa.y + sa.h, X::hidpiSize(200),
+			wmNames.size()*menu->getItemSize(), "menu", XWIN_STYLE_NO_TITLE);
+	menu->pop();
+}
+
+void WmPane::selectWm(const char* name) {
+	if(name == NULL || name[0] == 0)
+		return;
+	/*persist + apply through the server conf: only the xwm key moves.
+	  The server loads the new WM's own theme pack and respawns it; the
+	  x theme selection stays untouched*/
+	x_conf_info_t c;
+	if(!setupLoadConf(&c))
+		return;
+	if(strcmp(c.xwm, name) == 0) {
+		wmBtn->setLabel(name);
+		update();
+		return;
+	}
+	memset(c.xwm, 0, sizeof(c.xwm));
+	strncpy(c.xwm, name, sizeof(c.xwm)-1);
+	if(setupSaveConf(&c) != 0)
+		return;
+	wmBtn->setLabel(name);
+	/*the server already loaded the new WM's pack: refresh the page so
+	  the colors/sliders show what is actually applied*/
+	loadTheme();
 }
 
 void WmPane::swatchClick(Widget* wd, xevent_t* evt, void* arg) {
@@ -236,6 +345,13 @@ void WmPane::loadTheme() {
 	int xserv_pid = dev_get_pid("/dev/x");
 	if(xserv_pid < 0)
 		return;
+	x_conf_info_t c;
+	if(setupLoadConf(&c)) {
+		/*an unset xwm falls back to the default WM, never to a "none" choice*/
+		const char* defwm = strrchr(X_DEFAULT_XWM, '/');
+		wmBtn->setLabel(c.xwm[0] != 0 ? c.xwm :
+				(defwm != NULL ? defwm+1 : X_DEFAULT_XWM));
+	}
 	proto_t out;
 	PF->init(&out);
 	if(dev_cntl_by_pid(xserv_pid, X_DCNTL_GET_XWM_THEME, NULL, &out) != 0) {

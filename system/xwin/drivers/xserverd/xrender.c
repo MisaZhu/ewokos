@@ -571,6 +571,27 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
         }
     }
 
+    /*opaque framed windows have no frost/backdrop dependency: while the
+      decoration ring is untouched (frame_dirty clear), no background effect
+      or ws blur mixes what is below into the picture, and the placement
+      matches the last composite (shadow_rect), the display outside the band
+      still holds the correct previous pixels, so the same shrink applies.
+      Without this every press/hover recomposited and flushed whole frame.*/
+    if(!band_ok && !win->xinfo->alpha && win->frame_g != NULL &&
+            !win->frame_dirty && !win->frame_full &&
+            !win_bg_effect_active(x, win) && !ws_blur_active(x, win) &&
+            win->xinfo->ws_damage_valid &&
+            win->shadow_valid &&
+            memcmp(&win->shadow_rect, &win->xinfo->winr, sizeof(grect_t)) == 0) {
+        grect_t ws_bounds = {0, 0, (int32_t)win->xinfo->wsr.w, (int32_t)win->xinfo->wsr.h};
+        band = win->xinfo->ws_damage;
+        if(grect_insect(&ws_bounds, &band)) {
+            band.x += win->xinfo->wsr.x - win->xinfo->winr.x;
+            band.y += win->xinfo->wsr.y - win->xinfo->winr.y;
+            band_ok = true;
+        }
+    }
+
     if(restored) {
         grect_t rr = win->backdrop_visible;
         if(band_ok) {

@@ -1,74 +1,29 @@
 #include "XPane.h"
-#include <x/x.h>
-#include <x/xtheme.h>
-#include <x/xwm.h>
-#include <ewoksys/vdevice.h>
 #include <ewoksys/vfs.h>
-#include <dirent.h>
 #include <string.h>
 #include <stdio.h>
-#include <algorithm>
 
 namespace Ewok {
 
 /* card geometry shared by layout and paint */
 static void xCards(int32_t w, int32_t h,
-		grect_t& theme, grect_t& display, grect_t& render, grect_t& apply,
-		int32_t& secY1, int32_t& secY2, int32_t& secY3) {
+		grect_t& display, grect_t& render, grect_t& apply,
+		int32_t& secY1, int32_t& secY2) {
 	int32_t p = X::hidpiSize(20);
 	secY1 = X::hidpiSize(52);
-	theme.x = p; theme.y = secY1 + X::hidpiSize(18);
-	theme.w = w - 2*p; theme.h = 2*X::hidpiSize(30) + X::hidpiSize(8);
-	secY2 = theme.y + theme.h + X::hidpiSize(8);
-	display.x = p; display.y = secY2 + X::hidpiSize(18);
+	display.x = p; display.y = secY1 + X::hidpiSize(18);
 	display.w = w - 2*p; display.h = 3*X::hidpiSize(30) + X::hidpiSize(8);
-	secY3 = display.y + display.h + X::hidpiSize(8);
-	render.x = p; render.y = secY3 + X::hidpiSize(18);
+	secY2 = display.y + display.h + X::hidpiSize(8);
+	render.x = p; render.y = secY2 + X::hidpiSize(18);
 	render.w = w - 2*p; render.h = X::hidpiSize(30) + X::hidpiSize(8);
 	apply.w = X::hidpiSize(96); apply.h = X::hidpiSize(32);
 	apply.x = w - p - apply.w; apply.y = h - p - apply.h;
 }
 
-/* enumerate the x server theme packs (dirs under /usr/x/themes) or the
-   installed window managers (binaries under /sbin/x/xwm); a desktop always
-   runs one of the installed WMs - no "none" choice. The xwm theme packs
-   under /usr/x/xwm follow the WM names and are not listed separately. */
-static void listChoices(const char* path, bool wantDirs, const char* prefix,
-		std::vector<std::string>& out) {
-	out.clear();
-	DIR* d = opendir(path);
-	if(d == NULL)
-		return;
-	struct dirent* it;
-	while((it = readdir(d)) != NULL) {
-		if(it->d_name[0] == '.')
-			continue;
-		/*deploy backups (<name>.old) are not selectable WMs*/
-		size_t n = strlen(it->d_name);
-		if(n > 4 && strcmp(it->d_name + n - 4, ".old") == 0)
-			continue;
-		if(prefix != NULL && strncmp(it->d_name, prefix, strlen(prefix)) != 0)
-			continue;
-		if(wantDirs && it->d_type != DT_DIR)
-			continue;
-		if(!wantDirs && it->d_type == DT_DIR)
-			continue;
-		out.push_back(it->d_name);
-	}
-	closedir(d);
-	std::sort(out.begin(), out.end());
-}
-
 XPane::XPane(FileDialog* fild):
-		Pane("X Server"), fileDialog(fild), menu(NULL), loaded(false) {
+		Pane("X Server"), fileDialog(fild), loaded(false) {
 	memset(&conf, 0, sizeof(conf));
-
-	themeBtn = new PaneButton("");
-	themeBtn->setEventFunc(themeClick, this);
-	add(themeBtn);
-	xwmBtn = new PaneButton("");
-	xwmBtn->setEventFunc(xwmClick, this);
-	add(xwmBtn);
+	hint = "Display and render changes apply after X restarts.";
 
 	hidpiSw = new SwitchButton();
 	add(hidpiSw);
@@ -76,6 +31,7 @@ XPane::XPane(FileDialog* fild):
 	scaleSl->setRange(21);      /* scale 1.0..3.0 step 0.1 */
 	add(scaleSl);
 	logoBtn = new PaneButton("");
+	logoBtn->setTailToFit(true);
 	logoBtn->setEventFunc(logoClick, this);
 	add(logoBtn);
 
@@ -90,31 +46,40 @@ XPane::XPane(FileDialog* fild):
 void XPane::onLayout() {
 	if(area.w <= 0 || area.h <= 0)
 		return;
-	grect_t theme, display, render, apply;
-	int32_t secY1, secY2, secY3;
-	xCards(area.w, area.h, theme, display, render, apply, secY1, secY2, secY3);
+	grect_t display, render, apply;
+	int32_t secY1, secY2;
+	xCards(area.w, area.h, display, render, apply, secY1, secY2);
+	contentH = render.y + render.h + pad() - viewTop();
+	clampScroll();
 
 	int32_t rowH = X::hidpiSize(30);
-	int32_t bw = X::hidpiSize(170);
 	int32_t sw = X::hidpiSize(44);
 	int32_t sh = X::hidpiSize(22);
 	int32_t rm = X::hidpiSize(12);
 
-	themeBtn->setArea(theme.x + theme.w - rm - bw,
-			theme.y + X::hidpiSize(4), bw, rowH);
-	xwmBtn->setArea(theme.x + theme.w - rm - bw,
-			theme.y + X::hidpiSize(4) + rowH, bw, rowH);
-
-	hidpiSw->setArea(display.x + display.w - rm - sw,
+	placeChild(hidpiSw, display.x + display.w - rm - sw,
 			display.y + X::hidpiSize(4) + (rowH - sh)/2, sw, sh);
 	int32_t slH = X::hidpiSize(16);
 	int32_t slX = display.x + X::hidpiSize(130);
 	int32_t slW = display.w - X::hidpiSize(130) - X::hidpiSize(56);
-	scaleSl->setArea(slX, display.y + X::hidpiSize(4) + rowH + (rowH - slH)/2, slW, slH);
-	logoBtn->setArea(display.x + display.w - rm - bw,
-			display.y + X::hidpiSize(4) + 2*rowH, bw, rowH);
+	placeChild(scaleSl, slX, display.y + X::hidpiSize(4) + rowH + (rowH - slH)/2, slW, slH);
+	/*the logo path can be long: stretch the button from just after the
+	  row label to the card's right edge*/
+	int32_t logoX = display.x + X::hidpiSize(110);
+	WidgetWin* win = getWin();
+	if(win != NULL) {
+		XTheme* theme = win->getTheme();
+		uint32_t tw, th;
+		font_text_size("Logo", theme->getFont(), theme->basic.fontSize, &tw, &th);
+		logoX = display.x + X::hidpiSize(12) + (int32_t)tw + X::hidpiSize(12);
+	}
+	int32_t logoRight = display.x + display.w - rm;
+	if(logoRight - logoX < X::hidpiSize(80))
+		logoX = logoRight - X::hidpiSize(80);
+	placeChild(logoBtn, logoX, display.y + X::hidpiSize(4) + 2*rowH,
+			logoRight - logoX, rowH);
 
-	fpsSw->setArea(render.x + render.w - rm - sw,
+	placeChild(fpsSw, render.x + render.w - rm - sw,
 			render.y + X::hidpiSize(4) + (rowH - sh)/2, sw, sh);
 
 	applyBtn->setArea(apply.x, apply.y, apply.w, apply.h);
@@ -122,34 +87,24 @@ void XPane::onLayout() {
 
 void XPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	Pane::onRepaint(g, theme, r);
-	grect_t themeC, display, render, apply;
-	int32_t secY1, secY2, secY3;
-	xCards(r.w, r.h, themeC, display, render, apply, secY1, secY2, secY3);
-	themeC.x += r.x; themeC.y += r.y;
-	display.x += r.x; display.y += r.y;
-	render.x += r.x; render.y += r.y;
+	grect_t display, render, apply;
+	int32_t secY1, secY2;
+	xCards(r.w, r.h, display, render, apply, secY1, secY2);
+	display.x += r.x; display.y += r.y - scrollY;
+	render.x += r.x; render.y += r.y - scrollY;
 	apply.x += r.x; apply.y += r.y;
+	secY1 -= scrollY; secY2 -= scrollY;
 
-	drawSectionTitle(g, themeC.x + X::hidpiSize(4), secY1 + r.y, "THEME", theme);
-	drawCard(g, themeC, theme);
-	drawSectionTitle(g, display.x + X::hidpiSize(4), secY2 + r.y, "DISPLAY", theme);
+	grect_t entry = g->clip;
+	clipView(g, r);
+	drawSectionTitle(g, display.x + X::hidpiSize(4), secY1 + r.y, "DISPLAY", theme);
 	drawCard(g, display, theme);
-	drawSectionTitle(g, render.x + X::hidpiSize(4), secY3 + r.y, "RENDER", theme);
+	drawSectionTitle(g, render.x + X::hidpiSize(4), secY2 + r.y, "RENDER", theme);
 	drawCard(g, render, theme);
 
 	int32_t fs = (int32_t)theme->basic.fontSize;
 	int32_t rowH = X::hidpiSize(30);
-	int32_t lx = themeC.x + X::hidpiSize(12);
-	const char* themeLabels[2] = { "Theme", "Window manager" };
-	for(int i=0; i<2; i++) {
-		int32_t ry = themeC.y + X::hidpiSize(4) + i*rowH;
-		graph_draw_text_font(g, lx, ry + (rowH - fs)/2,
-				themeLabels[i], theme->getFont(), fs, ink(theme));
-		if(i > 0)
-			drawRowSep(g, lx, ry, themeC.w - X::hidpiSize(24), theme);
-	}
-
-	lx = display.x + X::hidpiSize(12);
+	int32_t lx = display.x + X::hidpiSize(12);
 	const char* dispLabels[3] = { "HiDPI", "HiDPI scale", "Logo" };
 	for(int i=0; i<3; i++) {
 		int32_t ry = display.y + X::hidpiSize(4) + i*rowH;
@@ -167,60 +122,17 @@ void XPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	graph_draw_text_font(g, render.x + X::hidpiSize(12),
 			render.y + X::hidpiSize(4) + (rowH - fs)/2,
 			"Async present", theme->getFont(), fs, ink(theme));
+	graph_set_clip(g, entry.x, entry.y, entry.w, entry.h);
 
-	drawApplyHint(g, theme, r, apply,
-			"Theme and WM apply now; display and render changes apply after X restarts.");
-	/*status sits one line above the hint so neither touches the Apply row*/
-	if(!status.empty())
-		graph_draw_text_font(g, r.x + pad(),
-				apply.y - 2*fs - X::hidpiSize(16), status.c_str(),
-				theme->getFont(), fs, subText(theme));
-}
-
-void XPane::popupMenu(Widget* anchor, bool themes) {
-	if(menu != NULL) {
-		delete menu;
-		menu = NULL;
+	/*the save status replaces the hint on the same pinned band, so it
+	  never lands inside the scrolling view; a longer status wraps and
+	  grows the band, hence relayout*/
+	if(!status.empty() && hint != status) {
+		hint = status;
+		layout();
 	}
-	std::vector<std::string>& names = themes ? themeNames : xwmNames;
-	listChoices(themes ? X_THEME_ROOT : "/sbin/x/xwm",
-			themes, NULL, names);
-	if(names.empty())
-		return;
-
-	menu = new Menu();
-	menu->setItemSize(X::hidpiSize(24));
-	for(uint32_t i=0; i<names.size(); i++)
-		menu->add(i, names[i], NULL, NULL,
-				themes ? themeMenuPick : xwmMenuPick, this);
-	grect_t sa = anchor->getScreenArea(false);
-	menu->popup(getWin(), sa.x, sa.y + sa.h, X::hidpiSize(200),
-			names.size()*menu->getItemSize(), "menu", XWIN_STYLE_NO_TITLE);
-	menu->pop();
-}
-
-void XPane::themeMenuPick(MenuItem* item, void* arg) {
-	XPane* p = (XPane*)arg;
-	p->themeBtn->setLabel(item->title);
-	p->update();
-}
-
-void XPane::xwmMenuPick(MenuItem* item, void* arg) {
-	XPane* p = (XPane*)arg;
-	p->xwmBtn->setLabel(item->title);
-	p->update();
-}
-
-void XPane::themeClick(Widget* wd, xevent_t* evt, void* arg) {
-	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
-		return;
-	((XPane*)arg)->popupMenu(wd, true);
-}
-
-void XPane::xwmClick(Widget* wd, xevent_t* evt, void* arg) {
-	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
-		return;
-	((XPane*)arg)->popupMenu(wd, false);
+	drawApplyHint(g, theme, r, apply, hint.c_str());
+	drawScrollBar(g, theme, r);
 }
 
 void XPane::logoClick(Widget* wd, xevent_t* evt, void* arg) {
@@ -246,29 +158,10 @@ void XPane::activate() {
 }
 
 void XPane::loadConf() {
-	int xserv_pid = dev_get_pid("/dev/x");
-	if(xserv_pid < 0)
+	if(!setupLoadConf(&conf))
 		return;
-	proto_t out;
-	PF->init(&out);
-	if(dev_cntl_by_pid(xserv_pid, X_DCNTL_GET_CONF, NULL, &out) != 0) {
-		PF->clear(&out);
-		return;
-	}
-	/*validity marker: an old server's empty reply reads 0 here*/
-	if(proto_read_int(&out) != 1) {
-		PF->clear(&out);
-		return;
-	}
-	proto_read_to(&out, &conf, sizeof(conf));
-	PF->clear(&out);
 	loaded = true;
 
-	themeBtn->setLabel(conf.theme);
-	/*an unset xwm falls back to the default WM, never to a "none" choice*/
-	const char* defwm = strrchr(X_DEFAULT_XWM, '/');
-	xwmBtn->setLabel(conf.xwm[0] != 0 ? conf.xwm :
-			(defwm != NULL ? defwm+1 : X_DEFAULT_XWM));
 	hidpiSw->setOn(conf.hidpi);
 	fpsSw->setOn(conf.fps_async);
 	float s = conf.hidpi_scale;
@@ -280,30 +173,17 @@ void XPane::loadConf() {
 }
 
 void XPane::applyConf() {
-	int xserv_pid = dev_get_pid("/dev/x");
-	if(xserv_pid < 0)
-		return;
-
+	/*start from the live conf so the theme/xwm keys owned by the
+	  Appearance and Window Manager pages are preserved untouched*/
 	x_conf_info_t c;
-	memset(&c, 0, sizeof(c));
-	strncpy(c.theme, themeBtn->getLabel().c_str(), sizeof(c.theme)-1);
-	strncpy(c.xwm, xwmBtn->getLabel().c_str(), sizeof(c.xwm)-1);
+	if(!setupLoadConf(&c))
+		return;
 	strncpy(c.logo, logoBtn->getLabel().c_str(), sizeof(c.logo)-1);
 	c.hidpi = hidpiSw->isOn();
 	c.fps_async = fpsSw->isOn();
 	c.hidpi_scale = 1.0f + scaleSl->getValue()*0.1f;
 
-	proto_t in, out;
-	PF->init(&in)->add(&in, &c, sizeof(c));
-	PF->init(&out);
-	int res = dev_cntl_by_pid(xserv_pid, X_DCNTL_SET_CONF, &in, &out);
-	int rc = -1;
-	if(res == 0)
-		rc = proto_read_int(&out);
-	PF->clear(&in);
-	PF->clear(&out);
-
-	if(rc == 0) {
+	if(setupSaveConf(&c) == 0) {
 		memcpy(&conf, &c, sizeof(c));
 		loaded = true;
 		status = "Saved.";
