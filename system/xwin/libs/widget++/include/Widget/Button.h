@@ -16,6 +16,7 @@ protected:
 	virtual bool onMouse(xevent_t* ev);
 
 public:
+	const char* styleType() const override { return "Button"; }
 	enum {
 		STATE_UP = 0,
 		STATE_DOWN

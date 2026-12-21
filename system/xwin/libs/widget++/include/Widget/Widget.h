@@ -2,12 +2,18 @@
 #define WIDGET_HH
 
 #include <x++/XWin.h>
+#include <Widget/Selector.h>
 #include <string.h>
 #include <tinyjson/tinyjson.h>
 #include <ewoksys/klog.h>
 #include <UniObject/UniObject.h>
 
 namespace Ewok {
+
+void styleBox(graph_t* g, const grect_t& r, const Style& style, const Style::Frame& frame);
+void styleGradient(graph_t* g, const grect_t& r, int radius, const Style& style);
+void styleGradient(graph_t* g, const grect_t& r, int radius,
+		uint32_t from, uint32_t to, int direction);
 
 class Container;
 class RootWidget;
@@ -22,7 +28,15 @@ class Widget :public UniObject {
 
 	bool beContainer;
 	bool beRoot;
+	struct Binding;
+	Binding* binding;
+	void linkStyle(RootWidget*,unsigned,unsigned,unsigned);
+	void invalidateStyle();
+	void pointerStyle(xevent_t* ev);
 protected:
+	bool styledTree;
+	void paintStyle(graph_t* g, XTheme* theme, grect_t r, bool button=false);
+	void paintCaption(graph_t* g, XTheme* theme, grect_t r, const char* caption);
 	XTheme* themePrivate;
 	uint32_t id;
 	string   name;
@@ -74,6 +88,13 @@ public:
 	virtual ~Widget(void);
 
 	void setAlpha(bool alpha);
+	// Empty classes restore legacy painting. Program ops must outlive this widget.
+	void setClass(const char* classes);
+	void setStyle(const StyleProgram& program);
+	const Style* computedStyle();
+	bool hasStyle() const;
+	virtual const char* styleType() const {return "Widget";}
+	virtual bool styleChecked() const {return false;}
 
 	inline bool isContainer() { return beContainer; }
 	inline bool isRoot() { return beRoot; }
@@ -86,7 +107,7 @@ public:
 	inline uint32_t getID() { return id; }
 	inline void setID(uint32_t id) { this->id = id; }
 	inline const string& getName() { return name; }
-	inline void setName(const string& name) { this->name = name; }
+	void setName(const string& name);
 	inline XTheme* getTheme() { return themePrivate; }
 
 	void dupTheme(XTheme* theme);
