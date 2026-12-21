@@ -272,6 +272,12 @@ window.KUDA_MAP = {
         image: "images/macmini-m4.png",
         specs: "Apple M4 / M4 Pro · ARMv9 aarch64 · 10-core Apple GPU",
         desc: "EwokOS port about to start: iBoot/ADT boot chain, Apple AIC, ANS NVMe; nothing implemented yet."
+      },
+      {
+        name: "MThreads MTT E300", status: "starting", statusLabel: "starting",
+        image: "images/mtt-e300.png",
+        specs: "M1000 Changjiang SoC · 8-core Arm @2.65GHz · MUSA GPU + dual NPU",
+        desc: "EwokOS port about to start: MXM edge-AI module, 50 TOPS INT8, up to 64GB unified memory; closed-source MUSA GPU driver, NPU is the long-term AI target."
       }
     ],
     footnote: "QEMU RISC-V virt is the pre-silicon check; other BSPs (Orange Pi, Powkiddy, Miyoo, PicoCalc, LEGO EV3, generic x86) run EwokOS but carry no kuda backend."
