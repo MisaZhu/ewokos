@@ -297,12 +297,35 @@ struct KeyRect {
     const char* labelCaps;
 };
 
+/* Decoration margins the WM reserves around a framed, non-maximized
+   NO_TITLE workspace (XWM::getWinSpace): frameW on left/top, frameW+shadow
+   on right/bottom. The shadow fades to transparent at the band's outer edge,
+   so the right/bottom reservation drops the fade's dead half (shadow/2):
+   the panel overshoots the screen there by that amount, visible shadow
+   reaches the edge and the frame ring stays fully on screen. The values
+   arrive HiDPI-scaled from the theme loader. */
+static void ximDecoMargins(int& l, int& t, int& r, int& b) {
+    l = t = r = b = 0;
+    xwm_theme_t wt;
+    if(x_get_xwm_theme(&wt) == 0) {
+        int fade = (int)wt.shadow / 2;
+        l = t = (int)wt.frameW;
+        r = b = (int)wt.frameW + (int)wt.shadow - fade;
+    }
+}
+
 class XIMIOS : public XWin {
     int xPid;
     font_t* font;
 
     gsize_t scrSize;
     gsize_t panelSize;
+
+    /* Decoration margins the WM wraps around the workspace (XWM::getWinSpace:
+       frameW on every side plus shadow on right/bottom for a framed window).
+       Every placement/clamp works in workspace coordinates, so these must be
+       reserved or the frame ring and shadow get clipped by the screen edge. */
+    int decoL, decoT, decoR, decoB;
 
     /* Layout state */
     KBLayout currentLayout;
@@ -1042,17 +1065,19 @@ protected:
 
     /* --- Two-finger drag --- */
     void clampToScreen(int& x, int& y, int w, int h) {
-        if(x < 0) x = 0;
-        if(y < 0) y = 0;
-        if(x > scrSize.w - w) x = scrSize.w - w;
-        if(y > scrSize.h - h) y = scrSize.h - h;
+        if(x < decoL) x = decoL;
+        if(y < decoT) y = decoT;
+        if(x > scrSize.w - w - decoR) x = scrSize.w - w - decoR;
+        if(y > scrSize.h - h - decoB) y = scrSize.h - h - decoB;
     }
 
     /* The only placements the panel may occupy: the four screen corners
-       plus the four edge midpoints. Pick the dock nearest to (x, y). */
+       plus the four edge midpoints. Pick the dock nearest to (x, y).
+       The docks sit inside the decoration margins so the frame and shadow
+       stay fully on screen at every dock. */
     void nearestDock(int x, int y, int w, int h, int& outX, int& outY) {
-        int xs[3] = {0, (scrSize.w - w) / 2, scrSize.w - w};
-        int ys[3] = {0, (scrSize.h - h) / 2, scrSize.h - h};
+        int xs[3] = {decoL, (scrSize.w - w + decoL - decoR) / 2, scrSize.w - w - decoR};
+        int ys[3] = {decoT, (scrSize.h - h + decoT - decoB) / 2, scrSize.h - h - decoB};
         int64_t bestD = -1;
         outX = x;
         outY = y;
@@ -1244,9 +1269,14 @@ protected:
 
     /* --- Panel geometry --- */
     void showPanel() {
+        /*follow the live theme: setup's Frame width / Shadow sliders move
+          the margins, and every dock/clamp below must reserve them*/
+        ximDecoMargins(decoL, decoT, decoR, decoB);
         int w = scrSize.w;
         if(panelSize.w > 0)
             w = panelSize.w;
+        if(w > scrSize.w - decoL - decoR)
+            w = scrSize.w - decoL - decoR;
 
         /* Height follows the key geometry (iOS proportion) instead of
            blindly taking half the screen. */
@@ -1255,11 +1285,13 @@ protected:
             h = panelSize.h;
         else if(h > scrSize.h / 2)
             h = scrSize.h / 2;
+        if(h > scrSize.h - decoT - decoB)
+            h = scrSize.h - decoT - decoB;
 
         resizeTo(w, h);
         /*default dock: bottom edge, centered - one of the eight placements*/
-        int x = (scrSize.w - w) / 2;
-        int y = scrSize.h - h;
+        int x = (scrSize.w - w + decoL - decoR) / 2;
+        int y = scrSize.h - h - decoB;
         if(hasPlace) { /*restore the dragged/snapped placement, on a dock*/
             nearestDock(placeX, placeY, w, h, x, y);
         }
@@ -1321,6 +1353,7 @@ public:
         scrSize.h = fh;
         panelSize.w = pw;
         panelSize.h = ph;
+        decoL = decoT = decoR = decoB = 0;
         font = font_new(DEFAULT_SYSTEM_FONT, true);
         xPid = dev_get_pid("/dev/x");
         currentLayout = KBL_QWERTY;
@@ -1416,12 +1449,19 @@ int main(int argc, char* argv[]) {
 
     /* Open straight onto the default dock (bottom edge, centered) with the
        final key-geometry height, so the startup placement is the dock even
-       before the first show event. */
+       before the first show event. Reserve the WM's frame+shadow margins so
+       the decoration is not clipped by the screen edge. */
+    int decoL, decoT, decoR, decoB;
+    ximDecoMargins(decoL, decoT, decoR, decoB);
+    if(_panelW > scr.size.w - decoL - decoR)
+        _panelW = scr.size.w - decoL - decoR;
     XIMIOS xwin(scr.size.w, scr.size.h, _panelW, _panelH);
     int openH = (_panelH > 0) ? _panelH : xwin.idealPanelHeight(_panelW);
     if(openH > scr.size.h / 2)
         openH = scr.size.h / 2;
-    xwin.open(&x, -1, (scr.size.w - _panelW) / 2, scr.size.h - openH, _panelW, openH, "xim_ios",
+    if(openH > scr.size.h - decoT - decoB)
+        openH = scr.size.h - decoT - decoB;
+    xwin.open(&x, -1, (scr.size.w - _panelW + decoL - decoR) / 2, scr.size.h - openH - decoB, _panelW, openH, "xim_ios",
             XWIN_STYLE_NO_FOCUS | XWIN_STYLE_SYSTOP | XWIN_STYLE_XIM | XWIN_STYLE_NO_BG_EFFECT | XWIN_STYLE_NO_TITLE, false);
     x.run(imLoop, &xwin);
     return 0;

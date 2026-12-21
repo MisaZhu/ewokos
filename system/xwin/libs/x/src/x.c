@@ -315,6 +315,28 @@ int x_get_theme(x_theme_t* theme) {
     return 0;
 }
 
+/*the xwm decoration theme (titleH/frameW/shadow, already HiDPI-scaled by
+  the server's theme loader). Clients placing themselves against a screen
+  edge need it to reserve the frame ring and shadow band getWinSpace wraps
+  around the workspace, so the decoration is not clipped off-screen.*/
+int x_get_xwm_theme(xwm_theme_t* theme) {
+    if(theme == NULL)
+        return -1;
+    int xserv_pid = dev_get_pid("/dev/x");
+    if(xserv_pid < 0)
+        return -1;
+
+    proto_t out;
+    PF->init(&out);
+    if(dev_cntl_by_pid(xserv_pid, X_DCNTL_GET_XWM_THEME, NULL, &out) != 0) {
+        PF->clear(&out);
+        return -1;
+    }
+    proto_read_to(&out, theme, sizeof(xwm_theme_t));
+    PF->clear(&out);
+    return 0;
+}
+
 void  x_init(x_t* x, void* data) {
     memset(&_x_theme, 0, sizeof(x_theme_t));
     x_set_hidpi(false, 1.0);

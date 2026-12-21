@@ -90,6 +90,9 @@ int      x_poll_event(x_t* x, xevent_t* ev);
 void     xwin_dispatch_event(x_t* x, xevent_t* ev);
 const char*  x_get_own_dir(char* ret, uint32_t len);
 int      x_get_theme(x_theme_t* theme);
+/*xwm decoration theme (HiDPI-scaled titleH/frameW/shadow): lets a client
+  reserve the frame+shadow band its workspace gets wrapped in*/
+int      x_get_xwm_theme(xwm_theme_t* theme);
 const char* x_get_theme_fname(const char* prefix,
 			const char* app_name,
 			const char* fname,

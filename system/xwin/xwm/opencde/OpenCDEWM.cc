@@ -125,11 +125,12 @@ static void motifFrame(graph_t* g, int x, int y, int w, int h,
 
 	/*corner resize-zone divider ticks: a thin light dash on the inner half of
 	  the molding (flat band + inner bevel, beside the client outline), set in
-	  from every corner by the title height so the notch lands exactly on the
-	  corner resize hit area's edge (getResize sizes it titleH x titleH).
+	  from the bottom corners by the title height so the notch lands exactly
+	  on the corner resize hit area's edge (getResize sizes it titleH x titleH).
 	  Kept off the dark outer bevel and only one logical pixel thick so it
 	  reads as a subtle 4Dwm notch, not a stark white bar.
-	  Only drawn on resizable windows - the ticks mark resize grab zones.*/
+	  Only the bottom-left/bottom-right corners are marked - the top corners
+	  carry no notch - and only on resizable windows.*/
 	if(!resizable)
 		return;
 	int len = frameW - 2*ol - bv;
@@ -142,15 +143,14 @@ static void motifFrame(graph_t* g, int x, int y, int w, int h,
 	if(zone > w/2) zone = w/2;
 	if(zone > h/2) zone = h/2;
 	uint32_t tick = shade(bg, 70);
-	/*top & bottom edges: vertical ticks; left & right edges: horizontal*/
+	/*bottom edge: vertical ticks; left & right edges: horizontal ticks,
+	  all at the bottom-corner zone inset*/
 	int xt[2] = {x+zone, x+w-zone-th};
-	int yt[2] = {y+zone, y+h-zone-th};
-	for(int k = 0; k < 2; k++) {
-		graph_fill_rect(g, xt[k], y+start, th, len, tick);          /*top*/
+	int yb = y+h-zone-th;
+	for(int k = 0; k < 2; k++)
 		graph_fill_rect(g, xt[k], y+h-frameW+ol, th, len, tick);    /*bottom*/
-		graph_fill_rect(g, x+start, yt[k], len, th, tick);          /*left*/
-		graph_fill_rect(g, x+w-frameW+ol, yt[k], len, th, tick);    /*right*/
-	}
+	graph_fill_rect(g, x+start, yb, len, th, tick);          /*left*/
+	graph_fill_rect(g, x+w-frameW+ol, yb, len, th, tick);    /*right*/
 }
 
 /*A Motif push button: a thin black outer outline, a raised bevel a couple of
