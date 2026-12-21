@@ -77,7 +77,7 @@ OBSERVER = r"""
     last=sample;
     const visible=nodes.filter(n=>n.label && n.visible[2]>0 && n.visible[3]>0);
     const labels=visible.map(n=>n.label).filter((label,i)=>i===0 ||
-      /已暂停|回看|核心 0|没有匹配的进程|\/drivers\/xserverd/.test(label));
+      /^(?:Paused|Live)$|^History|Core 0|No matching processes|\/drivers\/xserverd/.test(label));
     const pids=visible.filter(n=>n.box[0]>550 && n.box[0]<620 &&
         n.box[1]>560 && /^\d+$/.test(n.label)).map(n=>Number(n.label));
     const {types,...totals}=stats();
@@ -85,7 +85,7 @@ OBSERVER = r"""
         bound:pids.every(pid=>nativeLabels.includes(String(pid)))};
     const state={sample,pids,labels,widget,cpu:data.cpu,ram:data.memUsed,total:data.memTotal,
         cores:data.cores.length};
-    if(!paused && labels.includes("已暂停")){
+    if(!paused && labels.includes("Paused")){
       state.rows=data.processes.map(p=>[p.pid,p.name,p.core,p.memory]);
       paused=true;
     }
@@ -173,7 +173,9 @@ def check_states(log):
         if not (f["cores"] == 4 and 0 <= f["cpu"] <= 100 and 0 < f["ram"] <= f["total"]):
             raise RuntimeError("Invalid native system data")
     check_widgets(frames)
-    paused = [f for f in frames if "已暂停" in f["labels"]]
+    if "Live" not in frames[0]["labels"] or "Live" not in frames[-1]["labels"]:
+        raise RuntimeError("Expected Live on startup and after leaving history")
+    paused = [f for f in frames if "Paused" in f["labels"]]
     if not paused or paused[0]["sample"] < 2 or len({f["sample"] for f in paused}) != 1:
         raise RuntimeError("Pause did not freeze a live sample")
     rows = paused[0]["rows"]
@@ -209,17 +211,17 @@ def check_states(log):
     if scroll[1]["pids"] != pids[count:count*2]:
         raise RuntimeError("Reverse scrolling failed to restore the second page")
     expect("previous page", pids[:count])
-    expect("core 0", core[:count], lambda f: any("核心 0" in t for t in f["labels"]))
+    expect("core 0", core[:count], lambda f: any("Core 0" in t for t in f["labels"]))
     expect("all cores", pids[:count])
-    expect("no match", [], lambda f: "没有匹配的进程" in f["labels"])
+    expect("no match", [], lambda f: "No matching processes" in f["labels"])
     expect("backspace", server, lambda f: f["labels"][0] == "xserver")
     expect("search", server, lambda f: f["labels"][0] == "xserverd")
     expect("selection", server, details)
     expect("dismiss", server, lambda f: not details(f))
     expect("clear", pids[:count])
 
-    history = [f for f in frames if "回看" in f["labels"]]
-    stamps = {s for f in history for s in f["labels"] if s.startswith("回看 ") and ":" in s}
+    history = [f for f in frames if "History" in f["labels"]]
+    stamps = {s for f in history for s in f["labels"] if s.startswith("History ") and ":" in s}
     if (len(stamps) < 2 or history[0]["sample"] <= paused[-1]["sample"]
             or frames[-1]["sample"] <= history[-1]["sample"]):
         raise RuntimeError("History navigation or return to live sampling failed")
