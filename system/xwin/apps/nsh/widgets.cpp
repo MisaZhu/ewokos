@@ -15,6 +15,8 @@
 #include <WidgetEx/Menu.h>
 #include <quickjs.h>
 #include <new>
+#include <stdlib.h>
+#include <string.h>
 extern "C" {
 #include "nsh.h"
 graph_t *nsh_shader_target(void);
@@ -222,8 +224,52 @@ struct Region {
 // Each record holds a single immutable argument array. The interpreter stays
 // alive until after all windows have released their records. Never retain a
 // caller's graph pointer: its mapping is borrowed only during on_repaint.
+// Cache only layers *below* the first moving item in each dirty rectangle.
+// Save pixels, never the borrowed xwin surface. Higher layers (even static
+// text and transparent siblings) must still composite over the new frame.
+struct Underlay {
+    grect_t rect={};
+    int cut=-1;
+    uint32_t *pixels=nullptr;
+    void clear() {
+        free(pixels);
+        pixels=nullptr;
+        cut=-1;
+    }
+    ~Underlay() { clear(); }
+    void copy(graph_t *g,bool restore) {
+        for(int y=0;y<rect.h;y++) {
+            uint32_t *screen=g->buffer+(rect.y+y)*g->w+rect.x;
+            uint32_t *row=pixels+y*rect.w;
+            if(restore) memcpy(screen,row,rect.w*sizeof(*row));
+            else memcpy(row,screen,rect.w*sizeof(*row));
+        }
+    }
+    bool restore(graph_t *g,grect_t r,int first) {
+        if(!pixels) return false;
+        if(first!=cut || r.x!=rect.x || r.y!=rect.y || r.w!=rect.w || r.h!=rect.h) {
+            clear();
+            return false;
+        }
+        copy(g,true);
+        return true;
+    }
+    void save(graph_t *g,grect_t r,int first) {
+        // At most eight 256 KiB tiles per window. Larger regions still
+        // use the ordinary replay path, as does allocation failure.
+        if(first<=0 || (uint64_t)r.w*r.h>65536) return;
+        pixels=(uint32_t*)malloc(r.w*r.h*sizeof(*pixels));
+        if(!pixels)return;
+        rect=r;
+        cut=first;
+        copy(g,false);
+    }
+};
 struct Cache {
+    Underlay layers[8];
+    void invalidateLayers() { for(auto &layer:layers)layer.clear(); }
     struct Record {
+        bool moving=false;
         JSValue row=JS_UNDEFINED;
         int parent=-1;
         grect_t clip={};
@@ -739,7 +785,7 @@ bool bindRecord(JSContext *c,Cache::Record &record,int id) {
 // surfaces and shader passes use the synchronous begin/node/end path.
 JSValue batch(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
     graph_t *g=nsh_shader_target();
-    if(busy || !g || argc!=4 || !JS_IsArray(args[2]))
+    if(busy || !g || (argc!=4 && argc!=5) || !JS_IsArray(args[2]))
         return JS_ThrowTypeError(c,"invalid widget batch");
     Guard guard;
     int64_t count;
@@ -776,11 +822,17 @@ JSValue batch(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
             damage.add({a[0],a[1],a[2],a[3]});
         }
     }
+    bool motion=argc==5 && JS_IsBool(args[4]) && JS_ToBool(c,args[4]) &&
+                !reset && count==cache.count;
+    bool invalidate=!motion;
     int changed=0;
     for(int i=0;i<count;i++) {
         Value input(c,JS_GetPropertyUint32(c,args[2],i));
         if(JS_IsException(input.v)) return JS_EXCEPTION;
         Cache::Record &record=cache.records[i];
+        bool moving=motion && !JS_IsNull(input.v);
+        if(moving!=record.moving)invalidate=true;
+        record.moving=moving;
         if(JS_IsNull(input.v)) {
             if(full || i>=cache.count) return JS_FALSE;
             if(!reuseNode(t,record,i) && !bindRecord(c,record,i)) return JS_EXCEPTION;
@@ -797,6 +849,7 @@ JSValue batch(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
     }
     if(!reset) for(int i=count;i<cache.count;i++) damage.add(cache.records[i].clip);
     cache.truncate(count);
+    if(invalidate)cache.invalidateLayers();
     // Invalidate old pixels first, then composite every intersecting layer
     // back to front (including unchanged siblings and transparent overlays).
     uint64_t pixels=0;
@@ -804,8 +857,19 @@ JSValue batch(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
         grect_t r=damage.rects[d];
         pixels+=(uint64_t)r.w*r.h;
         graph_unset_clip(g);
-        graph_set(g,r.x,r.y,r.w,r.h,0);
-        for(int i=0;i<count;i++) {
+        Underlay &layer=cache.layers[d];
+        int cut=-1;
+        if(motion) {
+            for(int i=0;i<count;i++) {
+                if(!cache.records[i].moving)continue;
+                grect_t clip=cache.records[i].clip;
+                if(clip.w>0 && clip.h>0 && grect_insect(&r,&clip)) { cut=i; break; }
+            }
+        }
+        bool restored=motion && layer.restore(g,r,cut);
+        if(!restored)graph_set(g,r.x,r.y,r.w,r.h,0);
+        for(int i=restored?cut:0;i<count;i++) {
+            if(i==cut && !restored)layer.save(g,r,cut);
             grect_t clip=cache.records[i].clip;
             if(clip.w<=0 || clip.h<=0 || !grect_insect(&r,&clip)) continue;
             Value spec(c,JS_GetPropertyUint32(c,cache.records[i].row,13));
