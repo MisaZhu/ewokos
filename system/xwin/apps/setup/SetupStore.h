@@ -8,7 +8,8 @@ namespace Ewok {
 /* Persist the appearance settings under /home/$USER/.setup so they survive
    a reboot: x/theme.json holds the system (x) theme, xwm/theme.json the
    window-manager theme, both in the same schema as the system theme files
-   under /usr/x/themes. At session start xwm reads them first and overlays
+   (x theme under /usr/x/themes/<name>/x/, WM theme under /usr/x/xwm/<name>/).
+   At session start xwm reads them first and overlays
    them onto the system theme (see XWM::loadTheme), for the x server theme
    and the WM theme alike. Sizes are stored in logical (pre-hidpi) pixels,
    exactly like the system theme files.

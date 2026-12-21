@@ -414,9 +414,9 @@ xserverd 就会把它拉起。
 
 ### 主题：数据与代码分离
 
-同一个 WM 程序还能通过**主题文件**换参数，路径约定为
-`/usr/x/themes/<主题名>/xwm/theme.json`
-（如 [ewokwm 的 theme.json](../../system/xwin/usr/x/themes/ewokwm/xwm/theme.json)）：
+同一个 WM 程序还能通过**主题文件**换参数。每个 WM 项目自带 `theme/`
+目录，Makefile 会把它安装到 `/usr/x/xwm/<WM 名>/`
+（如 [ewok 的 theme.json](../../system/xwin/xwm/ewok/theme/theme.json)）：
 
 ```json
 {
@@ -430,16 +430,17 @@ xserverd 就会把它拉起。
 }
 ```
 
-加载路径值得注意：xwm 的 `loadTheme()` 并不自己读文件——主题名来自
-`/etc/x/x.json` 的 `"theme"` 键，由 xserverd 启动时加载；`loadTheme()`
-从服务器取回这个名字，再请 **xserverd** 读主题文件
-（`X_DCNTL_LOAD_XWM_THEME`），再通过
-`XWM_CNTL_SET_THEME` 推回给 xwm。绕这一圈是因为主题里的
-`shadow`、`round`、`frame_alpha` 服务器合成时也要用
-（哪些像素是半透明的、拖动轮廓要缩掉多大的阴影带），
-**主题参数必须两边一致，所以由服务器做唯一权威源**
-（[xtheme.c](../../system/xwin/drivers/xserverd/xtheme.c) 负责解析）。
-光标图案也按主题目录 `<主题>/xwm/cursors/*.json` 加载。
+加载路径值得注意：WM 主题跟随 **WM 自己的名字**（可执行文件的
+basename），与 `/etc/x/x.json` 的 `"theme"` 键无关——后者只选 x 服务器
+主题（字体/颜色）。xserverd 启动时按配置的 `"xwm"` 加载
+`/usr/x/xwm/<名字>/theme.json`，切换或注册不同 WM 时再加载对应包
+（`X_DCNTL_SET_XWM` 会带上 WM 自己的名字）。WM 自己不读文件：
+`run()` 通过 `GET_XWM_THEME` 领用服务器的 live 主题，因此 WM 重生
+不会把 live 调定值重置回磁盘默认。服务器仍是唯一权威源，因为合成时
+也要用 `shadow`、`round`、`frame_alpha`（哪些像素半透明、拖动轮廓
+要缩掉多大的阴影带），由
+[xtheme.c](../../system/xwin/drivers/xserverd/xtheme.c) 负责解析。
+光标图案也从同一个包加载：`/usr/x/xwm/<名字>/cursors/*.json`。
 
 在系统主题之上，**setup** 设置应用
 （[system/xwin/apps/setup/](../../system/xwin/apps/setup/)）让每个用户

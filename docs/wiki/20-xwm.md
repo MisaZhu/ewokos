@@ -479,8 +479,9 @@ xserverd spawns it as soon as `/dev/x` is served.
 ### Themes: Separating Data from Code
 
 The same WM program can also have its parameters swapped via a **theme
-file**, by convention at `/usr/x/themes/<theme name>/xwm/theme.json` (e.g.
-[ewokwm's theme.json](../../system/xwin/usr/x/themes/ewokwm/xwm/theme.json)):
+file**. Each WM project ships a `theme/` directory that its Makefile
+installs to `/usr/x/xwm/<wm name>/` (e.g.
+[ewok's theme.json](../../system/xwin/xwm/ewok/theme/theme.json)):
 
 ```json
 {
@@ -494,19 +495,19 @@ file**, by convention at `/usr/x/themes/<theme name>/xwm/theme.json` (e.g.
 }
 ```
 
-The loading path is worth noting: xwm's `loadTheme()` doesn't read the file
-itself — the theme name comes from the `"theme"` key in `/etc/x/x.json`
-that xserverd loads at startup; `loadTheme()` fetches that name back from
-the server and asks **xserverd** to read the theme file
-(`X_DCNTL_LOAD_XWM_THEME`), and
-the result is pushed back to xwm via `XWM_CNTL_SET_THEME`. This detour
-exists because the server also needs the theme's `shadow`, `round`, and
-`frame_alpha` during compositing (which pixels are translucent, how large a
-shadow band the drag outline must shrink by) — **theme parameters must
-agree on both sides, so the server acts as the single authoritative
-source** ([xtheme.c](../../system/xwin/drivers/xserverd/xtheme.c) does the
-parsing). Cursor glyphs are also loaded from the theme directory
-`<theme>/xwm/cursors/*.json`.
+The loading path is worth noting: the WM theme follows the **WM's own
+name** (its executable basename), independent of the `"theme"` key in
+`/etc/x/x.json`, which only selects the x server theme (fonts/colors).
+xserverd loads `/usr/x/xwm/<name>/theme.json` at boot for the configured
+`"xwm"`, and again whenever a different WM is switched in or registers
+(`X_DCNTL_SET_XWM` carries the WM's name). The WM itself never reads the
+file: `run()` adopts the server's live theme via `GET_XWM_THEME`, so a WM
+respawn keeps live tweaks instead of resetting them to disk. The server
+stays the single authoritative source because compositing also needs
+`shadow`, `round` and `frame_alpha` (which pixels are translucent, how
+large a shadow band the drag outline must shrink by) —
+[xtheme.c](../../system/xwin/drivers/xserverd/xtheme.c) does the parsing.
+Cursor glyphs load from the same pack, `/usr/x/xwm/<name>/cursors/*.json`.
 
 On top of the system themes, the **setup** app
 ([system/xwin/apps/setup/](../../system/xwin/apps/setup/)) lets each user

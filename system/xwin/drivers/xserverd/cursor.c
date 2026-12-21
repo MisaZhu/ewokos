@@ -26,8 +26,8 @@ static inline void clamp_cursor_offset(gpos_t* offset, int w, int h) {
         offset->y = h - 1;
 }
 
-/*cursor pngs are addressed relative to <theme>/xwm/ unless the json value
-  starts with '/', in which case it is an absolute path*/
+/*cursor pngs are addressed relative to /usr/x/xwm/<theme>/ unless the json
+  value starts with '/', in which case it is an absolute path*/
 static graph_t* load_cursor_img(const char* theme, json_var_t* conf_var, const char* key) {
     const char* v = json_get_str_def(conf_var, key, "");
     if(v[0] == 0)
@@ -35,7 +35,7 @@ static graph_t* load_cursor_img(const char* theme, json_var_t* conf_var, const c
 
     char fname[256];
     if(v[0] != '/')
-        snprintf(fname, 255, "%s/%s/xwm/%s", X_THEME_ROOT, theme, v);
+        snprintf(fname, 255, "%s/%s/%s", X_XWM_THEME_ROOT, theme, v);
     else
         strncpy(fname, v, 255);
     return png_image_new(fname);
@@ -94,7 +94,7 @@ void cursor_init(const char* theme, cursor_t* cursor) {
     cursor->offset.y = cursor->size.h/2;
 
     char fname[256] = {0};
-    snprintf(fname, 255, "%s/%s/xwm/cursors/%s.json", X_THEME_ROOT, theme,
+    snprintf(fname, 255, "%s/%s/cursors/%s.json", X_XWM_THEME_ROOT, theme,
             cursor->type == CURSOR_MOUSE ? "mouse":"touch");
     json_var_t *conf_var = json_parse_file(fname);	
     cursor->offset_normal.x = cursor->offset.x = x_hidpi_size(json_get_int_def(conf_var, "x_offset", 0));
@@ -110,7 +110,7 @@ void cursor_init(const char* theme, cursor_t* cursor) {
         clamp_cursor_offset(&cursor->offset_normal, cursor->size.w, cursor->size.h);
     }
 
-    snprintf(fname, 255, "%s/%s/xwm/cursors/busy.json", X_THEME_ROOT, theme);
+    snprintf(fname, 255, "%s/%s/cursors/busy.json", X_XWM_THEME_ROOT, theme);
     conf_var = json_parse_file(fname);	
     cursor->offset_busy.x = x_hidpi_size(json_get_int_def(conf_var, "x_offset", 0));
     cursor->offset_busy.y = x_hidpi_size(json_get_int_def(conf_var, "y_offset", 0));

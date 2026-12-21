@@ -4,11 +4,9 @@
 using namespace Ewok;
 
 int main(int argc, char** argv) {
-	(void)argc;
-	(void)argv;
-
 	OpenCDEWM xwm;
-	xwm.loadTheme();
+	/*the WM theme follows this executable's own name, not the x theme*/
+	xwm.loadTheme(argc > 0 ? argv[0] : NULL);
 	xwm.run();
 	return 0;
 }

@@ -10,7 +10,17 @@ CXXFLAGS += -I. -I $(BUILD_DIR)/include
 
 XWM_OBJS = $(ARCH)/xwm.o $(ARCH)/OpenCDEWM.o
 
-XWM = $(TARGET_DIR)/sbin/x/xwm/opencde
+XWM_NAME = opencde
+XWM = $(TARGET_DIR)/sbin/x/xwm/$(XWM_NAME)
+XWM_THEME_DIR = $(TARGET_DIR)/usr/x/xwm/$(XWM_NAME)
+
+all: $(XWM) theme_install
+
+#the WM's theme pack (theme.json + cursors) ships with the project and is
+#installed under /usr/x/xwm/<name>, where xserverd and setup read it
+theme_install:
+	@mkdir -p $(XWM_THEME_DIR)
+	@cp -Rp theme/. $(XWM_THEME_DIR)/
 
 $(XWM): $(XWM_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a  \

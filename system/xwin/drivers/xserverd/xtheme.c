@@ -7,6 +7,22 @@
 #include <string.h>
 #include <stdio.h>
 #include "xtheme.h"
+#include "cursor.h"
+
+/*the xwm theme follows the WM's own name, not the x server "theme" key:
+  each WM project installs its pack under /usr/x/xwm/<its name>. Loading it
+  here (boot / WM switch / registration) keeps the live state authoritative
+  for the WM, which adopts it with GET_XWM_THEME instead of a disk reload.*/
+void xserver_load_xwm_theme(x_t* x, const char* name) {
+    if(name == NULL || name[0] == 0)
+        return;
+    if(x_load_xwm_theme(x, name, &x->config.xwm_theme) != 0)
+        return;
+    cursor_init(name, &x->cursor);
+    memset(x->config.xwm_theme_name, 0, THEME_NAME_MAX);
+    strncpy(x->config.xwm_theme_name, name, THEME_NAME_MAX-1);
+    x_dirty(x, -1);
+}
 
 int x_load_theme(x_t* x, const char* name, x_theme_t* theme) {
     if(x == NULL || theme == NULL || name == NULL || name[0] == 0) 
@@ -52,7 +68,7 @@ int x_load_xwm_theme(x_t* x, const char* name, xwm_theme_t* theme) {
         return -1;
 
     char fname[FS_FULL_NAME_MAX];
-    snprintf(fname, FS_FULL_NAME_MAX-1, "%s/%s/xwm/theme.json", X_THEME_ROOT, name);
+    snprintf(fname, FS_FULL_NAME_MAX-1, "%s/%s/theme.json", X_XWM_THEME_ROOT, name);
     json_var_t* conf_var = json_parse_file(fname);
 
     theme->frameFGColor = json_get_int_def(conf_var, "frame_fg_color", 0xff222222);

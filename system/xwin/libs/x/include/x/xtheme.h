@@ -9,6 +9,10 @@ extern "C" {
 #endif
 
 #define X_THEME_ROOT        "/usr/x/themes"
+/*xwm theme packs (theme.json + cursors) install with their WM project,
+  flat under /usr/x/xwm/<name>; /usr/x/themes keeps the x server theme
+  (x/theme.json) and per-app icon packs (xfinder, <app>/icon.png)*/
+#define X_XWM_THEME_ROOT    "/usr/x/xwm"
 #define THEME_NAME_MAX 64 
 #define X_DEFAULT_XTHEME    "opencde"
 

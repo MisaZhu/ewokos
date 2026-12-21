@@ -4,7 +4,7 @@ ROOT_DIR = ..
 
 
 DIRS = libs drivers bin sbin xwm/opencde xwm/ewok xwm/misa apps
-all: mkdirs $(DIRS)
+all: mkdirs $(DIRS) theme_default
 	@echo "all done."
 
 # everything else links against the x libs
@@ -12,7 +12,14 @@ drivers bin sbin xwm/opencde xwm/ewok xwm/misa apps: libs
 $(DIRS): mkdirs
 	@$(MAKE) -C $@
 
-.PHONY: all mkdirs clean $(DIRS)
+# "default" x server theme fallback: a copy of opencde, for configs with no
+# "theme" key. The xwm side has no "default": every WM installs its own pack
+# under usr/x/xwm/<name> via its theme_install rule.
+theme_default: $(DIRS)
+	@mkdir -p ${TARGET_DIR}/usr/x/themes/default
+	@cp -Rp usr/x/themes/opencde/. ${TARGET_DIR}/usr/x/themes/default/
+
+.PHONY: all mkdirs clean theme_default $(DIRS)
 
 mkdirs:
 	@mkdir -p ${TARGET_DIR}/drivers
@@ -23,8 +30,7 @@ mkdirs:
 	@cp -Rp data/. ${TARGET_DIR}/data/
 	@cp -Rp usr/. ${TARGET_DIR}/usr/
 	@cp -Rp etc/. ${TARGET_DIR}/etc/
-	@mkdir -p ${TARGET_DIR}/usr/x/themes/default
-	@cp -Rp usr/x/themes/opencde/. ${TARGET_DIR}/usr/x/themes/default/
+	@mkdir -p ${TARGET_DIR}/usr/x/xwm
 
 clean:
 	@for dir in $(DIRS); do \

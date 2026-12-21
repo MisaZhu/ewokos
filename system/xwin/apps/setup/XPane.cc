@@ -1,6 +1,7 @@
 #include "XPane.h"
 #include <x/x.h>
 #include <x/xtheme.h>
+#include <x/xwm.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/vfs.h>
 #include <dirent.h>
@@ -28,9 +29,10 @@ static void xCards(int32_t w, int32_t h,
 	apply.x = w - p - apply.w; apply.y = h - p - apply.h;
 }
 
-/* enumerate the theme packs (dirs under /usr/x/themes) or the installed
-   window managers (binaries under /sbin/x/xwm); the WM list gains a leading
-   "none" so the desktop can run decoration-less */
+/* enumerate the x server theme packs (dirs under /usr/x/themes) or the
+   installed window managers (binaries under /sbin/x/xwm); a desktop always
+   runs one of the installed WMs - no "none" choice. The xwm theme packs
+   under /usr/x/xwm follow the WM names and are not listed separately. */
 static void listChoices(const char* path, bool wantDirs, const char* prefix,
 		std::vector<std::string>& out) {
 	out.clear();
@@ -183,8 +185,6 @@ void XPane::popupMenu(Widget* anchor, bool themes) {
 	std::vector<std::string>& names = themes ? themeNames : xwmNames;
 	listChoices(themes ? X_THEME_ROOT : "/sbin/x/xwm",
 			themes, NULL, names);
-	if(!themes)
-		names.insert(names.begin(), "none");
 	if(names.empty())
 		return;
 
@@ -265,7 +265,10 @@ void XPane::loadConf() {
 	loaded = true;
 
 	themeBtn->setLabel(conf.theme);
-	xwmBtn->setLabel(conf.xwm[0] != 0 ? conf.xwm : "none");
+	/*an unset xwm falls back to the default WM, never to a "none" choice*/
+	const char* defwm = strrchr(X_DEFAULT_XWM, '/');
+	xwmBtn->setLabel(conf.xwm[0] != 0 ? conf.xwm :
+			(defwm != NULL ? defwm+1 : X_DEFAULT_XWM));
 	hidpiSw->setOn(conf.hidpi);
 	fpsSw->setOn(conf.fps_async);
 	float s = conf.hidpi_scale;
@@ -284,9 +287,7 @@ void XPane::applyConf() {
 	x_conf_info_t c;
 	memset(&c, 0, sizeof(c));
 	strncpy(c.theme, themeBtn->getLabel().c_str(), sizeof(c.theme)-1);
-	std::string wm = xwmBtn->getLabel();
-	if(wm != "none")
-		strncpy(c.xwm, wm.c_str(), sizeof(c.xwm)-1);
+	strncpy(c.xwm, xwmBtn->getLabel().c_str(), sizeof(c.xwm)-1);
 	strncpy(c.logo, logoBtn->getLabel().c_str(), sizeof(c.logo)-1);
 	c.hidpi = hidpiSw->isOn();
 	c.fps_async = fpsSw->isOn();

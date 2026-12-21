@@ -524,10 +524,11 @@ void XWM::updateTheme(bool loadFromX) {
 		if(xwm.theme.patternName[0] == '/')
 			strncpy(fname, xwm.theme.patternName, FS_FULL_NAME_MAX);
 		else if(xwm.theme_name[0] != 0)
-			snprintf(fname, FS_FULL_NAME_MAX, "%s/%s/xwm/%s",
-					X_THEME_ROOT, xwm.theme_name, xwm.theme.patternName);
+			snprintf(fname, FS_FULL_NAME_MAX, "%s/%s/%s",
+					X_XWM_THEME_ROOT, xwm.theme_name, xwm.theme.patternName);
 		else
-			x_get_theme_fname(X_THEME_ROOT, "xwm", xwm.theme.patternName, fname, FS_FULL_NAME_MAX);
+			snprintf(fname, FS_FULL_NAME_MAX, "%s/%s",
+					X_XWM_THEME_ROOT, xwm.theme.patternName);
 		graph_t* img = graph_image_new_bg(fname, xwm.theme.desktopBGColor);
 		if(img == NULL || img->buffer == NULL) {
 			if(img != NULL) graph_free(img);
@@ -657,26 +658,31 @@ static void load_user_xwm_theme(int xserv_pid) {
 	PF->clear(&in);
 }
 
-void XWM::loadTheme(void) {
+void XWM::loadTheme(const char* own_name) {
 	int xserv_pid = dev_get_pid("/dev/x");
 	if(xserv_pid < 0) {
 		return;
 	}
 
-	/*the x server loads the theme named by /etc/x/x.json "theme" at startup;
-	  fetch it back (x_get_theme also refreshes the local hidpi cache) and
-	  load the matching WM theme with the same name.*/
+	/*x_get_theme refreshes the local hidpi cache; the x server theme itself
+	  is independent of the WM theme, which follows the WM's own name.*/
 	x_theme_t cur;
 	if(x_get_theme(&cur) != 0) {
 		return;
 	}
 
-	/*seed the theme name for handler-context file lookups (icons/pattern):
-	  a GET_THEME callback from inside the SET_THEME handler would deadlock
-	  against xserverd, which waits on that handler's reply. SET_THEME
-	  keeps it fresh afterwards.*/
+	/*the WM theme is keyed by the WM's own name (executable basename), not
+	  the x "theme" key: it seeds theme_name for handler-context file lookups
+	  (pattern) and the SET_XWM registration. A GET_THEME callback from inside
+	  the SET_THEME handler would deadlock against xserverd, which waits on
+	  that handler's reply; SET_THEME keeps the name fresh afterwards.*/
 	memset(xwm.theme_name, 0, THEME_NAME_MAX);
-	strncpy(xwm.theme_name, cur.name, THEME_NAME_MAX-1);
+	if(own_name != NULL && own_name[0] != 0) {
+		const char* base = strrchr(own_name, '/');
+		strncpy(xwm.theme_name, base != NULL ? base+1 : own_name, THEME_NAME_MAX-1);
+	}
+	else
+		strncpy(xwm.theme_name, cur.name, THEME_NAME_MAX-1);
 
 	/*the server loads the WM theme at boot and keeps it as live state;
 	  run()'s updateTheme(true) adopts it. Triggering LOAD_XWM_THEME here

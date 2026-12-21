@@ -298,10 +298,12 @@ int main(int argc, char** argv) {
 
     cursor_init("default", &x.cursor);
     x_load_theme(&x, x.config.theme_name, &x.config.theme);
-    /*the WM theme is live state too: load it here so a (re)starting xwm can
-      adopt it with GET_XWM_THEME. A disk reload on every WM start would reset
-      live tweaks (setup's wallpaper pick, sliders) back to theme.json.*/
-    x_load_xwm_theme(&x, x.config.theme_name, &x.config.xwm_theme);
+    /*the WM theme follows the WM's own name (basename of "xwm"), not the x
+      "theme" key: load it here so a (re)starting xwm adopts the live state
+      with GET_XWM_THEME instead of re-reading theme.json and wiping live
+      tweaks (setup's wallpaper pick, sliders).*/
+    const char* xwm_base = strrchr(x.config.xwm_fname, '/');
+    xserver_load_xwm_theme(&x, xwm_base != NULL ? xwm_base+1 : x.config.xwm_fname);
     x_dirty(&x, -1);
 
     vdevice_t dev;

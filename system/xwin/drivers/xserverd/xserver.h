@@ -217,6 +217,7 @@ typedef struct {
 	char logo_fname[FS_FULL_NAME_MAX]; //x.json "logo": path kept for the setup X pane / restart
 	char theme_name[THEME_NAME_MAX]; //x.json "theme": theme pack loaded at startup
 	char xwm_fname[FS_FULL_NAME_MAX]; //x.json "xwm": window manager spawned at startup, empty for none
+	char xwm_theme_name[THEME_NAME_MAX]; //name of the WM whose theme pack is loaded (its own name, not the x theme)
 	x_theme_t theme;
 	xwm_theme_t xwm_theme;
 

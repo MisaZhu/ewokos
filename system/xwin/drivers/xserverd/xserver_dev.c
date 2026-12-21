@@ -13,6 +13,7 @@
 #include "xrepaint.h"
 #include "xinput.h"
 #include "xwin_cmd.h"
+#include "xtheme.h"
 
 /*serializes every access to the server state (x_t, window list, event
   pools, cursor): IPC_MULTI_TASK serves the requests on concurrent kernel
@@ -152,6 +153,14 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
     else if(cmd == X_DCNTL_SET_XWM) {
         x_release_canvases(x, 0, NULL, -1);
         x->xwm_retained_decorations = proto_read_int(in) != 0;
+        /*the WM registers with its own name: its theme pack is keyed by that
+          name, not the x "theme". Same name (respawn) keeps the live state;
+          a different name loads that WM's pack. NULL from an old peer keeps
+          whatever boot/SET_CONF loaded.*/
+        const char* name = proto_read_str(in);
+        if(name != NULL && name[0] != 0 &&
+                strcmp(name, x->config.xwm_theme_name) != 0)
+            xserver_load_xwm_theme(x, name);
         x->xwm_pid = from_pid;
         x->xwm_uuid = proc_get_uuid(from_pid);
         x->xwm_changed = true;
@@ -388,6 +397,27 @@ int xserver_step(vdevice_t* dev, void* p) {
         if(x->xwm_changed) {
             if(check_xwm(x)) {
                 x->xwm_changed = false;
+                /*a different WM brings different titleH/frameW/shadow: run
+                  the same REFRESH the theme-apply path runs, so every outer
+                  rect and canvas matches the new WM's metrics instead of
+                  keeping the old WM's layout (ring drawn at stale rects).*/
+                xwin_t* w = x->win_head;
+                while(w != NULL) {
+                    xwin_t* next = w->next;
+                    if(w->xinfo != NULL && !win_decoration_less(w)) {
+                        grect_t wsr_pre = w->xinfo->wsr;
+                        grect_t winr_pre = w->xinfo->winr;
+                        if(xwin_apply_geometry(x, w, X_UPDATE_REFRESH,
+                                    &wsr_pre, &winr_pre) == 0) {
+                            w->xinfo->update_theme = true;
+                            xevent_t ev;
+                            ev.type = XEVT_WIN;
+                            ev.value.window.event = XEVT_WIN_REPAINT;
+                            x_push_event(x, w, &ev);
+                        }
+                    }
+                    w = next;
+                }
                 /*a replaced WM must redraw every decoration ring. An opaque
                   frame (need_repaint_frame false) is never re-marked dirty by
                   the desktop repaint below, so without this the ring keeps
@@ -396,7 +426,7 @@ int xserver_step(vdevice_t* dev, void* p) {
                   opaque blit_win_part composites as a solid black border.
                   Force a full ring redraw per decorated window; the new WM is
                   live here in the step context, so DRAW_FRAME answers.*/
-                xwin_t* w = x->win_head;
+                w = x->win_head;
                 while(w != NULL) {
                     if(w->xinfo != NULL && !win_decoration_less(w)) {
                         w->frame_dirty = true;

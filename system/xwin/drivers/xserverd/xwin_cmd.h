@@ -49,4 +49,11 @@ int x_set_desktop_space(x_t* x, proto_t* in, proto_t* out);
   winr went stale (xwm restart/theme change fallback)*/
 void xwin_revalidate_geometry(x_t* x, xwin_t* win);
 
+/*the UPDATE_INFO geometry/canvas refresh core: recomputes wsr/winr against
+  the current xwm theme, rebuilds canvases when sizes moved, refetches frame
+  areas and marks the ring dirty. Returns 0 when the window was refreshed.
+  Callers push XEVT_WIN_REPAINT + update_theme afterwards so clients remap.*/
+int xwin_apply_geometry(x_t* x, xwin_t* win, uint8_t type,
+        const grect_t* wsr_pre, const grect_t* winr_pre);
+
 #endif

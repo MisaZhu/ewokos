@@ -307,9 +307,6 @@ static void mark_all_frame_dirty(x_t* x, int32_t disp_index) {
     x_dirty(x, disp_index);
 }
 
-static int xwin_apply_geometry(x_t* x, xwin_t* win, uint8_t type,
-        const grect_t* wsr_pre, const grect_t* winr_pre);
-
 int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
     if(fd < 0)
         return -1;
@@ -405,7 +402,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
   rebuild the canvases whenever either size moved. wsr_pre/winr_pre are the
   rects from before the operation so a transient xwm refusal on a pure move
   can be repaired without churning the window into a REBUILD.*/
-static int xwin_apply_geometry(x_t* x, xwin_t* win, uint8_t type,
+int xwin_apply_geometry(x_t* x, xwin_t* win, uint8_t type,
         const grect_t* wsr_pre, const grect_t* winr_pre) {
     int wsr_w = win->xinfo->wsr.w;
     int wsr_h = win->xinfo->wsr.h;
@@ -681,12 +678,10 @@ static int xwm_theme_update(x_t* x) {
         return 0;
 
     proto_t in;
-    /*append the system theme name: the xwm handler resolves theme files
-      (icons/pattern) from it instead of calling GET_THEME back here - this
-      handler goes on to wait for the xwm's GET_WIN_SPACE reply, so such a
-      callback would deadlock both single-task processes*/
-    PF->init(&in)->add(&in, &x->config.xwm_theme, sizeof(xwm_theme_t))->
-        adds(&in, x->config.theme.name);
+    /*only the live xwm struct: the WM keeps its own theme_name (its own
+      name) for handler-context file lookups - a GET_THEME callback here
+      would deadlock, since this handler goes on to wait for GET_WIN_SPACE*/
+    PF->init(&in)->add(&in, &x->config.xwm_theme, sizeof(xwm_theme_t));
     int res = ipc_call(x->xwm_pid, XWM_CNTL_SET_THEME, &in, NULL);
     PF->clear(&in);
 
@@ -815,14 +810,12 @@ int x_dev_set_conf(x_t* x, proto_t* in, proto_t* out) {
         return -1;
     }
 
-    /*theme applies live: reload both packs and push the WM update, the
-      same sequence as LOAD_THEME + LOAD_XWM_THEME*/
+    /*theme applies live: only the server's own x pack (fonts/colors). The
+      xwm theme is keyed by the WM's own name and must not follow the x
+      theme selection - frame metrics, wallpaper and cursors stay put.*/
     if(c->theme[0] != 0 && strcmp(c->theme, x->config.theme_name) != 0) {
         strncpy(x->config.theme_name, c->theme, THEME_NAME_MAX-1);
         x_load_theme(x, c->theme, &x->config.theme);
-        cursor_init(c->theme, &x->cursor);
-        x_load_xwm_theme(x, c->theme, &x->config.xwm_theme);
-        xwm_theme_update(x);
         x_repaint_all_win(x);
     }
 
@@ -838,6 +831,11 @@ int x_dev_set_conf(x_t* x, proto_t* in, proto_t* out) {
     }
     if(strcmp(fname, x->config.xwm_fname) != 0) {
         strncpy(x->config.xwm_fname, fname, FS_FULL_NAME_MAX-1);
+        /*a different WM brings its own theme pack (by its name): load it
+          before the spawn so the new process adopts it; live tweaks of the
+          old WM do not carry across WMs*/
+        const char* base = strrchr(fname, '/');
+        xserver_load_xwm_theme(x, base != NULL ? base+1 : fname);
         x->xwm_spawn_pending = true;
     }
 
