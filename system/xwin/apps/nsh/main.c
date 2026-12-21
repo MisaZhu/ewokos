@@ -13,6 +13,7 @@
 #include <x/x.h>
 #include <x/xwin.h>
 #include "nsh.h"
+#include "frame_clock.h"
 
 int desktop_id(xwin_t *);
 void desktop_start(xwin_t *);
@@ -190,17 +191,20 @@ static void input(xwin_t *win, xevent_t *ev) {
 
 static void app_loop(void *data) {
     xwin_t *win = data;
-    nsh_desktop_event(0,0);
-    uint64_t start=0, end=0;
-    kernel_tic_nsec(&start);
-    int changed = nsh_tick();
-    if (nsh_failed()) x_terminate(win->x);
-    else if (changed) desktop_refresh();
+    static uint64_t deadline;
+    uint64_t now=0;
+    kernel_tic_nsec(&now);
+    if (nsh_frame_due(&deadline,now)) {
+        nsh_desktop_event(0,0);
+        int changed = nsh_tick();
+        if (nsh_failed()) x_terminate(win->x);
+        else if (changed) desktop_refresh();
+    }
+    // Deliver pending surface actions even if input woke us before the tick.
     desktop_pump(false);
-    // Frame work is part of the interval. Wake early for incoming input.
-    kernel_tic_nsec(&end);
-    uint64_t elapsed=(end-start)/1000;
-    if(elapsed<16667) x_wait_event_timeout(win->x,16667-elapsed);
+    kernel_tic_nsec(&now);
+    uint32_t wait=nsh_frame_wait(deadline,now);
+    if(wait) x_wait_event_timeout(win->x,wait);
 }
 
 /* Run the original TSX test through the mounted window. */

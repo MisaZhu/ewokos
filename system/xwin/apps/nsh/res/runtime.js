@@ -153,8 +153,10 @@
   }
   globalThis.runTimers=()=>{
     const now=Date.now();
-    if(now>=motionDeadline) {
-      motionDeadline=Infinity;
+    // nsh_tick is paced by the monotonic host clock. A second 16 ms
+    // Date.now gate would discard ticks after even a modest late wake.
+    if(motionPending) {
+      motionPending=false;
       if(nodes)nodes.tick=true;
       invalidate(true);
     }
@@ -427,10 +429,8 @@
   // copy because layout and explicit TSX properties can mutate its style.
   const classStyles=new Map();
   const classOf=p=>String(p.class??p.className??"");
-  let motionDeadline=Infinity;
-  function anotherFrame() {
-    motionDeadline=Math.min(motionDeadline,nodes.now+16);
-  }
+  let motionPending=false;
+  function anotherFrame() {motionPending=true;}
   // Rules are scoped to the owning View. Only the native selector matcher
   // understands selector grammar. Compact descriptions contain no callbacks.
   const matchedRules=new Map();
