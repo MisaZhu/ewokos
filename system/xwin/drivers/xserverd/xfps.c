@@ -116,7 +116,7 @@ void x_phase(unsigned phase, uint64_t start) {
 
 char* x_phase_report(void) {
     static const char* const names[PH_COUNT]={"poll","full","desktop","xwm","backdrop",
-        "frost","mask","client","blend","animation","info","repaint","snapshot","rebuild","release"};
+        "frost","mask","client","blend","animation","info","repaint","snapshot","rebuild","release","prepoll"};
     str_t* out=str_new("inclusive phase totals (nested; do not add)\n");
     for(unsigned i=0;i<PH_COUNT;i++) {
         char line[112];

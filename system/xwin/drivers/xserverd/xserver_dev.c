@@ -13,6 +13,7 @@
 #include "xmotion.h"
 #include "xrepaint.h"
 #include "xinput.h"
+#include "xpace.h"
 #include "xwin_cmd.h"
 
 /*serializes every access to the server state (x_t, window list, event
@@ -319,10 +320,14 @@ int xserver_step(vdevice_t* dev, void* p) {
     (void)dev;
     x_t* x = (x_t*)p;
 
-    static uint64_t deadline;
+    static xpace_t pace;
+    static bool follow_async;
+    bool collision=false, submitted=false;
+    unsigned fps=x->config.fps ? x->config.fps : 60;
+    unsigned period=(1000000u+fps/2)/fps;
     static unsigned step;
     uint64_t start=x_now_us();
-    step++;
+    if(!pace.retries) step++;
 
     /*physical-keyboard probe: while a real USB/BT keyboard is attached the
       on-screen XIM must not be shown, and when it goes away the XIM comes
@@ -376,6 +381,8 @@ int xserver_step(vdevice_t* dev, void* p) {
     else
         ipc_disable();
 
+    x_phase(PH_ACQUIRE,start);
+    if(x->current.win_drag && x->current.drag_state) period=X_DRAG_STEP_MS*1000;
     if(x->sleeping) {
         /*sleep entry: blank the scan-out once. The flush itself runs
           below with the lock released, like every normal frame flush;
@@ -423,6 +430,17 @@ int xserver_step(vdevice_t* dev, void* p) {
           entirely - the server now runs strictly at its own fps regardless
           of how fast clients repaint (see x_poll_updates). While asleep this
           is skipped too, so blocked painters stay parked until wake.*/
+        /* When a focused double-buffered client was producing frames and
+           we arrive just before its next publish, poll again after yielding
+           the lock instead of missing an entire frame. A pending update is
+           still accepted only through the ordinary acquire/commit path. */
+        xwin_t* focus=x->win_focus;
+        if(focus && focus->xinfo && focus->ready && !focus->off_space &&
+                focus->xinfo->visible && focus->xinfo->fps_async) {
+            bool publishing=focus->xinfo->update_requested!=0;
+            collision=follow_async && !publishing;
+            follow_async=publishing || collision;
+        } else follow_async=false;
         x_poll_updates(x);
         x_phase(PH_POLL,poll_start);
         for(uint32_t i=0; i<DISP_MAX; i++) {
@@ -432,7 +450,10 @@ int xserver_step(vdevice_t* dev, void* p) {
             display->frame_kind = FPS_NONE;
             display->frame_run = 0;
             uint64_t draw_start=x_now_us();
+            uint32_t before=display->paint_wait;
             x_repaint(x, i);
+            if(display->paint_wait>before) collision=true;
+            if(display->pending_flush) submitted=true;
             if(display->pending_flush && display->frame_kind) x_phase(PH_REPAINT,draw_start);
         }
     }
@@ -474,26 +495,14 @@ int xserver_step(vdevice_t* dev, void* p) {
       still answers the wake command promptly. The power key is polled by
       powerd independently of this loop, so wake never depends on it.*/
     if(x->sleeping) {
-        deadline=0;
+        pace=(xpace_t){0};
+        follow_async=false;
         usleep(X_SLEEP_STEP_MS*1000);
         return 0;
     }
 
-    /*a window drag tracks the pointer: pace tighter than the frame fps
-      while one is active, so the drag frame doesn't lag a whole frame
-      period behind*/
-    /* Follow a monotonic deadline, compensating for wake-up jitter. Do not
-       fire catch-up bursts after a slow frame or a long scheduler pause. */
-    unsigned fps=x->config.fps ? x->config.fps : 60;
-    unsigned period=(1000000u+fps/2)/fps;
-    if(x->current.win_drag && x->current.drag_state) period=X_DRAG_STEP_MS*1000;
-    if(deadline==0 || start>deadline+period/2 || deadline>start+period)
-        deadline=start;
-    deadline+=period;
-    uint64_t now=x_now_us();
-    if(now<deadline)
-        usleep((unsigned)(deadline-now));
-    else
-        deadline=now;
+    uint32_t delay=xpace_next(&pace,start,x_now_us(),period,collision && !submitted);
+    if(collision && !pace.retries) follow_async=false;
+    if(delay) usleep(delay);
     return 0;
 }
