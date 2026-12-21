@@ -1,0 +1,95 @@
+#version 310 es
+precision highp int;
+precision highp float;
+layout(local_size_x=16, local_size_y=8, local_size_z=1) in;
+layout(std430,binding=0) readonly buffer Params { uint p[]; };
+layout(std430,binding=1) buffer Destination { uint dst[]; };
+// Share the raster generator's validated two-SSBO, 12-word contract.
+uniform uvec4 uPitchShape;  // pitch, height, box w,h
+uniform uvec4 uDestination; // clipped bounds x,y,w,h
+uniform ivec4 uOperation;   // gradient, flags, opacity, border width
+uvec3 rgb(uint c) { return uvec3(c,c>>8,c>>16)&255u; }
+uint packColor(uvec3 c,uint a) { return c.x|(c.y<<8)|(c.z<<16)|(a<<24); }
+uint over(uint old,uint color,uint opacity) {
+    uint a=((color>>24)*opacity+50u)/100u;
+    if(a==0u) return old;
+    uint da=old>>24;
+    if(a==255u || da==0u) return (color&0xffffffu)|(a<<24);
+    uvec3 v=rgb(color)*a+rgb(old)*(255u-a);
+    uint ad=(255u-da)*a;
+    return packColor((v+1u+(v>>8))>>8,da+((ad+1u+(ad>>8))>>8));
+}
+uint gradient(vec2 pos,vec2 size) {
+    int kind=uOperation.x;
+    vec2 span=size-1.0;
+    vec2 diff=pos*2.0-span;
+    float t;
+    if(kind==9) {
+        vec2 d=abs(diff);
+        float r=min(d.x,d.y)/max(1.0,max(d.x,d.y));
+        t=r*(32.0+11.12*(1.0-r));
+        if(d.x>d.y) t=64.0-t;
+        if(diff.y>0.0) t=128.0-t;
+        if(diff.x<0.0) t=256.0-t;
+    } else if(kind==8) {
+        t=256.0*length(diff)/max(1.0,length(span));
+    } else {
+        vec2 v=floor(clamp(pos/max(span,vec2(1.0)),0.0,1.0)*256.0);
+        if(kind==2||kind==5||kind==7) v.x=256.0-v.x;
+        if(kind==3||kind>=6) v.y=256.0-v.y;
+        t=kind<4?((kind&1)==0?v.x:v.y):
+            (span.x==0.0?v.y:(span.y==0.0?v.x:floor((v.x+v.y)*0.5)));
+    }
+    uint f=min(uint(t+0.5),256u);
+    if(p[14]>0u && p[14]<100u) f=min(256u,f*100u/p[14]);
+    uint a=p[11], b=p[12];
+    if((uOperation.y&1)!=0) {
+        if(f<128u) { b=p[13]; f*=2u; }
+        else { a=p[13]; f=(f-128u)*2u; }
+    }
+    uint wa=(a>>24)*(256u-f), wb=(b>>24)*f, sum=wa+wb;
+    return packColor((rgb(a)*wa+rgb(b)*wb+sum/2u)/max(sum,1u),(sum+128u)>>8);
+}
+float distanceBox(vec2 pos,vec2 halfSize,float radius) {
+    vec2 d=abs(pos)-halfSize+radius;
+    if(min(d.x,d.y)<=0.0) return max(d.x,d.y)-radius;
+    float a=max(d.x,d.y), b=min(d.x,d.y)/a;
+    float n=1.0+b*b, v=(1.0+n)*0.5;
+    return a*(v+n/v)*0.5-radius;
+}
+float fp(int i) { return uintBitsToFloat(p[i]); }
+void main() {
+    uvec2 local=gl_GlobalInvocationID.xy;
+    if(any(greaterThanEqual(local,uDestination.zw))) return;
+    uvec2 xy=local+uDestination.xy;
+    if(any(greaterThanEqual(xy,uPitchShape.xy))) return;
+    uint index=xy.y*uPitchShape.x+xy.x;
+    vec2 size=vec2(uPitchShape.zw), halfSize=size*0.5;
+    vec2 d=vec2(xy)+0.5-vec2(fp(0),fp(1));
+    float u=d.x*fp(2)+d.y*fp(3), v=d.y*fp(2)-d.x*fp(3);
+    vec2 pos=vec2(u-v*fp(4),v-u*fp(5))*fp(6);
+    float radius=fp(7);
+    float dist=distanceBox(pos,halfSize,radius);
+    int flags=uOperation.y;
+    if((flags&8)!=0) {
+        vec2 q=max(abs(pos)-halfSize+radius-0.5,vec2(0.0));
+        if(dot(q,q)>radius*radius) return;
+        dist=0.0;
+    }
+    uint opacity=uint(uOperation.z);
+    uint color=dst[index];
+    if(dist<=0.0) {
+        uint fill=uOperation.x<0?p[10]:gradient(floor(pos+halfSize),size);
+        color=over(color,fill,opacity);
+    }
+    bool inset=(flags&4)!=0;
+    if((flags&2)!=0 && ((dist<=0.0)==inset)) {
+        float sd=distanceBox(pos-vec2(fp(15),fp(16)),halfSize,radius);
+        sd=(inset?-sd:sd)-fp(9);
+        float blur=fp(8);
+        float t=blur>0.0?clamp(0.5-sd/(2.0*blur),0.0,1.0):(sd<=0.0?1.0:0.0);
+        color=over(color,p[17],uint(float(opacity)*t*t*(3.0-2.0*t)+0.5));
+    }
+    if(dist<=0.0 && dist> -float(uOperation.w)) color=over(color,p[18],opacity);
+    dst[index]=color;
+}

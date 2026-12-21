@@ -8,6 +8,10 @@ LDFLAGS = -L $(TARGET_DIR)/lib
 
 CXXFLAGS += -Iinclude -I $(TARGET_DIR)/include -I $(TARGET_DIR)/include/litehtml
 
+ifeq ($(HW),8gen3)
+CXXFLAGS += -DWIDGET_A690
+endif
+
 LIB_WIDGET_OBJS =  $(ARCH)/src/Widget/Widget.o \
         $(ARCH)/src/Widget/Selector.o \
         $(ARCH)/src/Widget/Style.o \

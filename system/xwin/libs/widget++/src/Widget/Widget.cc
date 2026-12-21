@@ -2,6 +2,10 @@
 #include <Widget/RootWidget.h>
 #include <Widget/WidgetWin.h>
 #include <x++/X.h>
+#ifdef WIDGET_A690
+#include <g2dclient/g2dclient.h>
+#include <stdlib.h>
+#endif
 
 namespace Ewok {
 
@@ -724,6 +728,8 @@ static float boxDistance(float x,float y,float w,float h,float radius) {
 	return a*(v+n/v)*.5f-radius;
 }
 
+#include "StyleGPU.inc"
+
 // Sample the original rounded box in local coordinates. Shadow and border
 // therefore follow the same transformed edge as the gradient and solid fill.
 void styleBox(graph_t* g,const grect_t& r,const Style& s,const Style::Frame& f) {
@@ -747,6 +753,10 @@ void styleBox(graph_t* g,const grect_t& r,const Style& s,const Style::Frame& f) 
 	int left=(int)limit(cx-ex,clip.x,clip.x+clip.w), top=(int)limit(cy-ey,clip.y,clip.y+clip.h);
 	int right=(int)limit(cx+ex,clip.x,clip.x+clip.w), bottom=(int)limit(cy+ey,clip.y,clip.y+clip.h);
 	float k=1/(scale*det);
+#ifdef WIDGET_A690
+	if(styleGpu(g,r,s,f,{left,top,right-left,bottom-top},cx,cy,cs,sn,tx,ty,k,
+			radius,blur,spread,shadow,false)) return;
+#endif
 	for(int y=top;y<bottom;y++) for(int x=left;x<right;x++) {
 		float u=(x+.5f-cx)*cs+(y+.5f-cy)*sn, v=(y+.5f-cy)*cs-(x+.5f-cx)*sn;
 		float a=(u-v*tx)*k, b=(v-u*ty)*k;
@@ -776,6 +786,10 @@ void styleGradient(graph_t* g, const grect_t& r, int radius, const Style& s) {
 	if(radius>r.w/2) radius=r.w/2;
 	if(radius>r.h/2) radius=r.h/2;
 	if(radius<0) radius=0;
+#ifdef WIDGET_A690
+	if(styleGpu(g,r,s,{0,100,0,0,s.opacity,0,0},clip,r.x+r.w*.5f,r.y+r.h*.5f,
+			1,0,0,0,1,radius,0,0,false,true)) return;
+#endif
 	for(int y=clip.y;y<clip.y+clip.h;y++) {
 		int v=y-r.y;
 		int dy=v<radius ? radius-v-1 : (v>=r.h-radius ? v-r.h+radius : 0);

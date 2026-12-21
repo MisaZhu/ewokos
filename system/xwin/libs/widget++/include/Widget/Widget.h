@@ -8,6 +8,10 @@
 #include <ewoksys/klog.h>
 #include <UniObject/UniObject.h>
 
+// Seven process counters: completed dispatches, gradient, shadow, transform,
+// animation, CPU fallback, last error (positive magnitude). Categories overlap.
+extern "C" void widget_gpu_stats(unsigned* values);
+
 namespace Ewok {
 
 void styleBox(graph_t* g, const grect_t& r, const Style& style, const Style::Frame& frame);
