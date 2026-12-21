@@ -9,6 +9,7 @@ LDFLAGS = -L $(TARGET_DIR)/lib
 CXXFLAGS += -Iinclude -I $(TARGET_DIR)/include -I $(TARGET_DIR)/include/litehtml
 
 LIB_WIDGET_OBJS =  $(ARCH)/src/Widget/Widget.o \
+        $(ARCH)/src/Widget/Style.o \
 		$(ARCH)/src/Widget/Blank.o \
 		$(ARCH)/src/Widget/Splitter.o \
 		$(ARCH)/src/Widget/Split.o \
@@ -57,5 +58,20 @@ $(WIDGET): $(LIB_WIDGET_OBJS)
 	cp -r include/* $(TARGET_DIR)/include
 
 clean:
+	rm -f $(ARCH)/stylec $(ARCH)/SaveButton.h $(ARCH)/test-style
 	rm -f $(LIB_WIDGET_OBJS)
 	rm -f $(WIDGET)
+
+# Optional host tool, sharing the runtime parser and opcode definitions.
+HOSTCXX ?= c++
+.PHONY: stylec test-style
+stylec: $(ARCH)/stylec
+
+$(ARCH)/stylec: tools/stylec.cc src/Widget/Style.cc include/Widget/Style.h
+	mkdir -p $(@D)
+	$(HOSTCXX) -std=c++14 -Iinclude -DEWOK_STYLE_COMPILER tools/stylec.cc src/Widget/Style.cc -o $@
+
+test-style: stylec
+	$(ARCH)/stylec SaveButton 'bg-accent hover:bg-blue-600 md:dark:hover:bg-red-500 px-3 py-1.5' > $(ARCH)/SaveButton.h
+	$(HOSTCXX) -std=c++14 -Iinclude -I$(ARCH) tests/style.cc src/Widget/Style.cc -o $(ARCH)/test-style
+	$(ARCH)/test-style
