@@ -200,9 +200,9 @@ int main(int argc,char **argv) {
     return 2;
 }
 
-/* Motion probe runs once per real app_loop, leaving production idle pacing
- * intact. Each sampled frame waits for the xserverd UPDATE acknowledgement.
- * Distinct region hashes exclude unchanged submissions from the motion rate. */
+/* Only setup and scripted clicks poll for acknowledgement. During playback
+ * sample the preceding frame at loop entry, before repaint. Coalesced or
+ * still-pending updates never contribute guessed frames to the observed rate. */
 
 enum { WHEEL_X=B_FIELDS,WHEEL_Y,M_FIELDS };
 #include <ewoksys/vdevice.h>
@@ -228,7 +228,7 @@ static void bench_stage(int stage,uint64_t start) {
 }
 
 static void stage_results(void) {
-    const char* names[]={"render","loop_pump","ack_wait","tick"};
+    const char* names[]={"render","loop_pump","hash_sample","tick"};
     for(int i=0;i<4;i++){
         repeats=stage_count[i];
         if(!repeats)continue;
@@ -247,9 +247,8 @@ static int motion_probe(xwin_t *w) {
     static unsigned seen, hash, lat[8], intervals[2000], renders;
     static uint64_t start,last,sampled;
     if(!bench_frames)return bench_time()-started_us>15000000?1:0;
-    uint64_t ack_start=bench_time();
-    if(!w->xinfo || nsh_failed() || !consumed(w))return 2;
-    bench_stage(2,ack_start);
+    static unsigned not_ready,observed;
+    if(!w->xinfo || nsh_failed() || (phase<3 && !consumed(w)))return 2;
     uint64_t now=bench_time();
     if(!phase && !strcmp(demo,"Effects")){
         s[B_BX]=240; s[B_BY]=510;
@@ -306,10 +305,18 @@ static int motion_probe(xwin_t *w) {
         sample_usage();
         sampled=now;
     }
-    if(seen!=bench_frames){
+    if(!w->xinfo->visible)return 2;
+    if(seen!=bench_frames && (w->present_pending ||
+           __atomic_load_n(&w->xinfo->update_requested,__ATOMIC_ACQUIRE) ||
+           (w->xinfo->fps_async && w->xinfo->front_index!=1))){
+        ++not_ready;
+    } else if(seen!=bench_frames){
         unsigned curr;
-        seen=bench_frames;
+        uint64_t hash_start=bench_time();
         if(!region_hash(w,s,&curr))return 9;
+        bench_stage(2,hash_start);
+        seen=bench_frames;
+        ++observed;
         if(curr!=hash){
             hash=curr;
             intervals[count++]=now-last;
@@ -329,6 +336,8 @@ static int motion_probe(xwin_t *w) {
         repeats=count;
         distribution("changed_interval",intervals);
     }
+    printf("MOTION_OBS demo=%s async=%d not_ready=%u observed=%u unobserved=%u unchanged=%u\n",
+           demo,w->xinfo->fps_async,not_ready,observed,bench_frames-renders-observed,observed-count);
     stage_results();
     printf("MOTION_RESULT demo=%s elapsed_us=%u renders=%u changed=%d fps_x100=%u over20ms=%d tail_us=%u cpu_x100=%u samples=%u\n",
            demo,elapsed,bench_frames-renders,count,(unsigned)(100000000ULL*count/elapsed),over,
@@ -337,7 +346,10 @@ static int motion_probe(xwin_t *w) {
 }
 
 extern void widget_gpu_stats(unsigned *) __attribute__((weak));
-int bench_probe(xwin_t *w){
+int bench_probe(xwin_t *w,int entering){
+    // The setup probe runs after pumping. The timed probe exclusively runs
+    // before pumping so pending frames are retried only by production libx.
+    if(entering!=(int)timing_active)return 0;
     if(!demo){bench_loop(w);return 1;}
     int rc=motion_probe(w);
     if(!rc)return 0;
