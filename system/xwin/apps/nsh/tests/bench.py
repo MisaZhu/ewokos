@@ -17,8 +17,9 @@ main = replace(Path("main.c").read_text(), "int main(int argc,", "static int app
 main = replace(main, "    nsh_render(g->w, g->h);", """    extern unsigned bench_frames;
     ++bench_frames;
     nsh_render(g->w, g->h);""")
-main = replace(main, "    usleep(16000);", """    extern void bench_loop(xwin_t *);
-    bench_loop(win);""")
+main = replace(main, "    desktop_pump(false);", """    desktop_pump(false);
+    extern int bench_probe(xwin_t *);
+    if (bench_probe(win)) return;""")
 (out / "main.c").write_text(main + '\n#include "tests/bench.c"\n')
 
 bridge = Path("bridge.c").read_text()
