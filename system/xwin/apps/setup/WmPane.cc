@@ -294,6 +294,10 @@ void WmPane::applyTheme() {
 	themeCopy.titleH = x_hidpi_size(16 + titleSl->getValue());
 	themeCopy.frameW = x_hidpi_size(frameSl->getValue());
 	themeCopy.shadow = x_hidpi_size(shadowSl->getValue());
+	/*the title font tracks the band height (2/3 of it), the same rule the
+	  theme loader and XWM::updateTheme apply; without it the server's theme
+	  copy keeps the old fontSize after a Title height change*/
+	themeCopy.fontSize = themeCopy.titleH * 2 / 3;
 
 	proto_t in;
 	PF->init(&in)->add(&in, &themeCopy, sizeof(xwm_theme_t));
