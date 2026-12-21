@@ -52,6 +52,11 @@ assert.deepEqual(frame().items.filter(Boolean).map(r=>r[2]),["SwitchButton"]);
 offset=8;
 assert.equal(frame().items.filter(Boolean)[0][3],8);
 assert.equal(layouts,2);
+offset=4;
+assert.equal(frame().items.filter(Boolean)[0][3],4);
+offset=8;
+assert.equal(frame().items.filter(Boolean)[0][3],8);
+assert.equal(layouts,2); // two exact layouts, no extra Taffy bridge calls
 extra=false;
 assert.equal(frame().items.length,first.items.length-1);
 assert(slots.every(r=>r[12]!=="last"));

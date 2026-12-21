@@ -586,8 +586,10 @@
         if(m) s[({p:"padding",m:"margin",gap:"gap"})[m[1]]+({x:"Horizontal",y:"Vertical",t:"Top",b:"Bottom",l:"Left",r:"Right"}[m[2]]||"")]=4*m[3];
       }
     }
-    const merge=v=>Array.isArray(v)?v.forEach(merge):Object.assign(s,v);
-    merge(p.style);
+    if(Array.isArray(p.style)) {
+      const merge=v=>Array.isArray(v)?v.forEach(merge):Object.assign(s,v);
+      merge(p.style);
+    } else if(p.style) Object.assign(s,p.style);
     return s;
   }
   const sizeOf=v=>typeof v==="string" && v.endsWith("%") ? -parseFloat(v) : Number(v)||0;
@@ -759,7 +761,10 @@
   }
   function visit(node,parent,available) {
     if (node==null || typeof node==="boolean") return;
-    if (Array.isArray(node)) return node.forEach(n=>visit(n,parent,available));
+    if (Array.isArray(node)) {
+      for(let i=0,len=node.length;i<len;i++)visit(node[i],parent,available);
+      return;
+    }
     const run=globalThis.withComponent || ((t,p,f)=>f());
     if (typeof node==="function") return run(node,{},()=>visit(node(),parent,available));
     if (typeof node!=="object") return visit(h(Text,null,String(node)),parent,available);
@@ -809,11 +814,15 @@
     if((input || props.focusable) && typeof props.ref==="function") props.ref({
       focus:()=>focusInput(n),blur:()=>{if(inputId===id)focusInput(null)}
     });
-    const children=type==="Button"?props.children??props.label:props.children;
-    const row=s.flexDirection==="row" && Array.isArray(children);
-    const columns=grid||(row?children.filter(c=>c?.props?.style?.flex===1).length:0);
-    const descend=()=>visit(children,id,columns>1?(width-(columns-1)*(s.gap||0))/columns:width);
-    if(type===View || type==="Button" || type==="Scroll" || type==="Overlay") props.__scope?props.__scope(descend):descend();
+    if(type===View || type==="Button" || type==="Scroll" || type==="Overlay") {
+      const children=type==="Button"?props.children??props.label:props.children;
+      let columns=grid;
+      if(!columns && s.flexDirection==="row" && Array.isArray(children))
+        for(let i=0;i<children.length;i++)if(children[i]?.props?.style?.flex===1)columns++;
+      const room=columns>1?(width-(columns-1)*(s.gap||0))/columns:width;
+      if(props.__scope)props.__scope(()=>visit(children,id,room));
+      else visit(children,id,room);
+    }
     if(parent===-1)for(const popup of globalThis.popups)visit(popup,id,width);
     if(parent===-1 && globalThis.baseAlert) visit(baseAlert(),id,width);
   }
@@ -918,6 +927,10 @@
     for(let k=0;k<a.length;k++)if(a[k]!==b[k])return false;
     return true;
   }
+  function numericRow(row) {
+    for(let i=0;i<row.length;i++)if(typeof row[i]!=="number")return false;
+    return true;
+  }
   function sameRows(a,b) {
     if(a.length!==b.length)return false;
     for(let i=0;i<a.length;i++)if(!sameRow(a[i],b[i]))return false;
@@ -937,8 +950,16 @@
     }
     const rows=nodes.map(n=>n.args);
     const old=previous?.layout?.[pass];
-    const boxes=old && sameRows(rows,old.rows)?old.boxes:nativeLayout(w,h,rows);
-    (nodes.layout??=[])[pass]={rows,boxes};
+    // Segmented controls often alternate between two layouts. Reuse a
+    // second immutable geometry snapshot only after exact comparison of
+    // every Taffy input. Do not retain JSX, event handlers or parent frames.
+    const hit=old && sameRows(rows,old.rows);
+    const alt=old?.alternate;
+    const boxes=hit?old.boxes:alt && sameRows(rows,alt.rows)?alt.boxes:nativeLayout(w,h,rows);
+    const alternate=hit?alt:old && old.rows.length<=1024 && old.numeric?
+      {rows:old.rows,boxes:old.boxes}:null;
+    const numeric=hit?old.numeric:alt && boxes===alt.boxes || rows.length<=1024 && rows.every(numericRow);
+    (nodes.layout??=[])[pass]={rows,boxes,alternate,numeric};
     for(const n of nodes)n.raw=boxes[n.id];
   }
   function sameWidget(a,b) {
@@ -1053,7 +1074,9 @@
         if(sticky)dy=Math.max(dy,p.box[1]+(Number(n.s.top)||0));
         if(n.s.translate)dy+=Number(n.s.translate[1])||0;
         if(n.props.__tip)[dx,dy]=positionTip(n.props.__tip,n.raw[2],n.raw[3]);
-        const [x,y,width,height]=n.box=[dx,dy,n.raw[2]*z,n.raw[3]*z].map(Math.round);
+        const x=Math.round(dx),y=Math.round(dy);
+        const width=Math.round(n.raw[2]*z),height=Math.round(n.raw[3]*z);
+        n.box=[x,y,width,height];
         const clip=n.clip=p?.childClip||frame;
         if(sticky)p.childClip=intersect(clip,[x,y+height,width,clip[3]]);
         const fontScale=z*(Number(n.s.scale)||1);
@@ -1216,8 +1239,8 @@
       }
       if(nodes.items)flushWidgets(w,h,previous);
       else if(nodes.xwin)nativeXwinEnd();
-      for(const n of nodes.slice().reverse()) {
-        const shader=n.props.__shader;
+      for(let i=nodes.length-1;i>=0;i--) {
+        const n=nodes[i], shader=n.props.__shader;
         if(!shader || shader.kind==="Shader")continue;
         const screen=shader.kind==="ScreenEffect";
         if(!screen && !(n.visible[2]&&n.visible[3]))continue;
