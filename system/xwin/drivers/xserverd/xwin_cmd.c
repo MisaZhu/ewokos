@@ -10,6 +10,7 @@
 #include "xwin_cmd.h"
 #include "xwin.h"
 #include "xmotion.h"
+#include "xoverview.h"
 #include "xinput.h" //get_mouse_owner
 #include "xtheme.h"
 
@@ -305,6 +306,23 @@ static void mark_all_frame_dirty(x_t* x, int32_t disp_index) {
     x_dirty(x, disp_index);
 }
 
+static graph_t* x_window_canvas(x_t* x, int w, int h) {
+    graph_t* g=graph_new_shm(w,h);
+    if(!g) {
+        x_motion_trim();
+        g=graph_new_shm(w,h);
+    }
+    /* A live transition can still pin two large canvases. Give the
+       workspace priority, including the old frame retained for zoom. */
+    if(!g && x_transition_active()) {
+        x_motion_cancel(x);
+        x_slide_cancel(x);
+        x_motion_trim();
+        g=graph_new_shm(w,h);
+    }
+    return g;
+}
+
 int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
     if(fd < 0)
         return -1;
@@ -365,7 +383,8 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
     uint32_t old_state = win->xinfo->state;
     grect_t winr_pre = win->xinfo->winr;
 
-    if(win->xinfo->geom_pending) {
+    bool staged = win->xinfo->geom_pending;
+    if(staged) {
         __sync_synchronize();
         win->xinfo->wsr = win->xinfo->wsr_pending;
         win->xinfo->state = win->xinfo->state_pending;
@@ -373,6 +392,41 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         __sync_synchronize();
     }
 
+    /* Only Misa's normal, decorated windows have translation-invariant
+       margins and hit areas. The first move primes the backdrop; later
+       moves can be coalesced until the next compositor step. */
+    xinfo_t* info=win->xinfo;
+    bool move=staged && type==X_UPDATE_REFRESH && info->state==XWIN_STATE_NORMAL &&
+        old_state==info->state && info->visible && info->is_main && !info->alpha &&
+        win->ready && !win->off_space && win->frame_g && win->frame_areas_valid &&
+        !win_decoration_less(win) && !strcmp(x->config.theme.name,"misawm") &&
+        !x_transition_active() && !overview_active(display) && !x->current.win_drag &&
+        !x->current.drag_band_valid && wsr_pre.w==info->wsr.w && wsr_pre.h==info->wsr.h &&
+        (wsr_pre.x!=info->wsr.x || wsr_pre.y!=info->wsr.y);
+    if(move && win->track_move && win->move_style==info->style &&
+            win->backdrop_valid && !x->displays[display].dirty &&
+            !x->xwm_changed && check_xwm(x)) {
+        int64_t dx=(int64_t)info->wsr.x-wsr_pre.x, dy=(int64_t)info->wsr.y-wsr_pre.y;
+        if((int64_t)winr_pre.x+dx>=0 && (int64_t)winr_pre.y+dy>=0 &&
+                winr_pre.x+dx+winr_pre.w<=screen->w && winr_pre.y+dy+winr_pre.h<=screen->h &&
+                winr_pre.x>=0 && winr_pre.y>=0 &&
+                (int64_t)winr_pre.x+winr_pre.w<=screen->w &&
+                (int64_t)winr_pre.y+winr_pre.h<=screen->h) {
+            grect_t* areas[]={&info->winr,&win->r_title,&win->r_close,&win->r_min,
+                    &win->r_max,&win->r_resize,&win->r_resize_left};
+            for(unsigned i=0;i<sizeof areas/sizeof areas[0];i++) {
+                areas[i]->x+=dx;
+                areas[i]->y+=dy;
+            }
+            win->move_pending=true;
+            win->dirty=win->frame_dirty=win->frame_full=true;
+            x_repaint_req(x,display);
+            return 0;
+        }
+    }
+    win->move_pending=false;
+    win->track_move=move;
+    win->move_style=info->style;
     int wsr_w = win->xinfo->wsr.w;
     int wsr_h = win->xinfo->wsr.h;
     int winr_w = win->xinfo->winr.w;
@@ -457,6 +511,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         win->xinfo->winr.h = win->xinfo->wsr.h + (winr_pre.h - wsr_pre.h);
     }
 
+    int32_t prior_frame=win->frame_g ? win->frame_g->shm_id : -1;
     x_motion_update(x, win, winr_pre, wsr_pre, old_state);
     /* frame_g is sized from winr, not wsr. Theme/style/title changes can
      * change the outer frame size even when the workspace size stays the
@@ -479,17 +534,26 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
           forever, and so it re-fetches the new shm id on its next paint.
           This runs inside the UPDATE_INFO IPC (caller holds x_server_lock);
           the wakeup itself is a plain syscall and needs no extra locking.*/
+        uint64_t rebuild_start=x_now_us();
         x_update_release(x, win);
         win->backdrop_valid = false;
+        /* Release all WM mappings in one synchronous call, including an
+           old frame now owned exclusively by the in-flight animation. */
+        int32_t ids[3];
+        int count=0;
+        if(win->ws_g) ids[count++]=win->ws_g->shm_id;
+        if(win->ws_g2) ids[count++]=win->ws_g2->shm_id;
+        if(prior_frame>=0) ids[count++]=prior_frame;
+        if(count) x_release_canvases(x,0,ids,count);
 
         if(win->ws_g != NULL) {
-            x_free_canvas(x, win->ws_g);
+            graph_free(win->ws_g);
             win->ws_g = NULL;
         }
         win->xinfo->ws_g_shm_id = -1;
 
         if(win->ws_g2 != NULL) {
-            x_free_canvas(x, win->ws_g2);
+            graph_free(win->ws_g2);
             win->ws_g2 = NULL;
         }
         win->xinfo->ws_g2_shm_id = -1;
@@ -497,7 +561,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         win->xinfo->ws_g_buffer_shm_id = -1;
 
         if(win->frame_g != NULL) {
-            x_free_canvas(x, win->frame_g);
+            graph_free(win->frame_g);
             win->frame_g = NULL;
         }
         win->xinfo->frame_g_shm_id = -1;
@@ -512,7 +576,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
 
         /*graph_new_shm allocates its own keyed shm canvas: the buffer and
           the shm id both travel inside the graph, no window-level mirrors*/
-        win->ws_g = graph_new_shm(win->xinfo->wsr.w, win->xinfo->wsr.h);
+        win->ws_g = x_window_canvas(x,win->xinfo->wsr.w, win->xinfo->wsr.h);
         if(win->ws_g == NULL) {
             /*the scattered shm window is exhausted: on a 4K panel one frame
               canvas is ~31MB, so a full-screen window plus the display's
@@ -525,9 +589,10 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
             return -1;
         }
         win->xinfo->ws_g_shm_id = win->ws_g->shm_id;
-        /*publish the backing type with the id: clients mark their workspace
-          graph with it, and g2d only engages on shm-backed canvases*/
-        graph_clear(win->ws_g, 0x0);
+        /* graph_new_shm uses IPC_EXCL. shm_phys_alloc already zeroed the
+           pages while they were cacheable, before mapping them for DMA. */
+        win->frost_coverage.valid=false;
+        win->frost_mask_valid=false;
 
         /*fps_async double-buffering: allocate the handoff buffer ws_g2 and
           publish it. The client always renders into ws_g and, at present, copies
@@ -537,7 +602,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
           single-buffer handshake.*/
         win->xinfo->fps_async = x->config.fps_async && !win->xinfo->fps_async_force_sync;
         if(win->xinfo->fps_async) {
-            win->ws_g2 = graph_new_shm(win->xinfo->wsr.w, win->xinfo->wsr.h);
+            win->ws_g2 = x_window_canvas(x,win->xinfo->wsr.w, win->xinfo->wsr.h);
             if(win->ws_g2 == NULL) {
                 /*no shm left for the handoff buffer: fall back to the blocking
                   single-buffer handshake for THIS window instead of destroying
@@ -553,7 +618,6 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
             }
             else {
                 win->xinfo->ws_g2_shm_id = win->ws_g2->shm_id;
-                graph_clear(win->ws_g2, 0x0);
             }
         }
         /*reset the handshake state on every rebuild: front_index 0 means "no
@@ -582,7 +646,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
 			win->frame_g = NULL;
 			win->xinfo->frame_g_shm_id = -1;
 		} else {
-		win->frame_g = graph_new_shm(win->xinfo->winr.w, win->xinfo->winr.h);
+		win->frame_g = x_window_canvas(x,win->xinfo->winr.w, win->xinfo->winr.h);
 		if(win->frame_g == NULL) {
             slog("xserverd: window '%s' frame shm %dx%d failed: "
                     "shm window exhausted\n", win->xinfo->title,
@@ -601,6 +665,7 @@ int xwin_update_info(int fd, int from_pid, proto_t* in, proto_t* out, x_t* x) {
         }
         win->xinfo->frame_g_shm_id = win->frame_g->shm_id;
 		}
+        x_phase(PH_REBUILD,rebuild_start);
     }
     x_update_frame_areas(x, win);
     if((type & X_UPDATE_REFRESH) != 0 || win->xinfo->alpha) {

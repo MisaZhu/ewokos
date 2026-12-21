@@ -41,7 +41,9 @@ int xserver_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     int res = -1;
     x_server_lock_enter();
     if(cmd == XWIN_CNTL_UPDATE_INFO) {
+        uint64_t info_start=x_now_us();
         res = xwin_update_info(fd, from_pid, in, out, x);
+        x_phase(PH_INFO,info_start);
     }
     else if(cmd == XWIN_CNTL_WORK_SPACE) {
         res = x_win_space(x, in, out);
@@ -317,8 +319,10 @@ int xserver_step(vdevice_t* dev, void* p) {
     (void)dev;
     x_t* x = (x_t*)p;
 
-    uint64_t tik = kernel_tic_ms(0);
-    uint32_t tm = 1000/x->config.fps;
+    static uint64_t deadline;
+    static unsigned step;
+    uint64_t start=x_now_us();
+    step++;
 
     /*physical-keyboard probe: while a real USB/BT keyboard is attached the
       on-screen XIM must not be shown, and when it goes away the XIM comes
@@ -411,6 +415,7 @@ int xserver_step(vdevice_t* dev, void* p) {
             }
         }
 
+        uint64_t poll_start=x_now_us();
         check_wins(x);
         /*poll the shm UPDATE handshake flags: clients that painted since the
           last step are parked in proc_block_by(xinfo->win), so their ws_g is
@@ -419,11 +424,16 @@ int xserver_step(vdevice_t* dev, void* p) {
           of how fast clients repaint (see x_poll_updates). While asleep this
           is skipped too, so blocked painters stay parked until wake.*/
         x_poll_updates(x);
+        x_phase(PH_POLL,poll_start);
         for(uint32_t i=0; i<DISP_MAX; i++) {
             x_display_t* display = &x->displays[i];
             if(!display->active)
                 continue;
+            display->frame_kind = FPS_NONE;
+            display->frame_run = 0;
+            uint64_t draw_start=x_now_us();
             x_repaint(x, i);
+            if(display->pending_flush && display->frame_kind) x_phase(PH_REPAINT,draw_start);
         }
     }
 
@@ -448,7 +458,12 @@ int xserver_step(vdevice_t* dev, void* p) {
               cursor redraw out of the scan-out buffer and the ctrl dirty
               list for that window*/
             display->flush_inflight = true;
-            display_flush(&display->display, true);
+            uint64_t submit=x_now_us();
+            int status=display_flush(&display->display, true);
+            if(i==0 && display->frame_kind)
+                x_fps_commit(display->frame_kind,step,display->frame_run,start,
+                        submit,x_now_us(),status);
+            display->frame_kind=FPS_NONE;
             display->flush_inflight = false;
             display->pending_flush = false;
         }
@@ -459,6 +474,7 @@ int xserver_step(vdevice_t* dev, void* p) {
       still answers the wake command promptly. The power key is polled by
       powerd independently of this loop, so wake never depends on it.*/
     if(x->sleeping) {
+        deadline=0;
         usleep(X_SLEEP_STEP_MS*1000);
         return 0;
     }
@@ -466,14 +482,18 @@ int xserver_step(vdevice_t* dev, void* p) {
     /*a window drag tracks the pointer: pace tighter than the frame fps
       while one is active, so the drag frame doesn't lag a whole frame
       period behind*/
-    uint32_t quantum = tm;
-    if(x->current.win_drag != NULL && x->current.drag_state != 0)
-        quantum = X_DRAG_STEP_MS;
-
-    uint32_t gap = (uint32_t)(kernel_tic_ms(0) - tik);
-    if(gap < quantum) {
-        gap = quantum - gap;
-        usleep(gap*1000);
-    }
+    /* Follow a monotonic deadline, compensating for wake-up jitter. Do not
+       fire catch-up bursts after a slow frame or a long scheduler pause. */
+    unsigned fps=x->config.fps ? x->config.fps : 60;
+    unsigned period=(1000000u+fps/2)/fps;
+    if(x->current.win_drag && x->current.drag_state) period=X_DRAG_STEP_MS*1000;
+    if(deadline==0 || start>deadline+period/2 || deadline>start+period)
+        deadline=start;
+    deadline+=period;
+    uint64_t now=x_now_us();
+    if(now<deadline)
+        usleep((unsigned)(deadline-now));
+    else
+        deadline=now;
     return 0;
 }

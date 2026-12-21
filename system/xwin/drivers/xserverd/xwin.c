@@ -409,6 +409,7 @@ void x_del_win(x_t* x, xwin_t* win) {
         pinyin_cancel(x);
         x->win_focus = NULL;
     }
+    free(win->frost_coverage.bytes);
     free(win);
     win = get_top_focus_win(x, false);
     x->win_last = get_top_focus_win(x, true);
@@ -497,7 +498,7 @@ static void mark_dirty_confirm(x_t* x, xwin_t* win) {
 }
 
 static void mark_dirty(x_t* x, xwin_t* win) {
-    if(win == NULL ||
+    if(win == NULL || x_motion_owns(win) ||
             !win->dirty ||
             win->xinfo == NULL ||
             !win->xinfo->visible) 
@@ -507,7 +508,7 @@ static void mark_dirty(x_t* x, xwin_t* win) {
     xwin_t* top = win->next;
     while(top != NULL) {
         grect_t r;
-        if(!top->off_space && top->xinfo != NULL && top->xinfo->visible &&
+        if(!x_motion_owns(top) && !top->off_space && top->xinfo != NULL && top->xinfo->visible &&
                 top->xinfo->display_index == win->xinfo->display_index) {
             memcpy(&r, &top->xinfo->winr, sizeof(grect_t));
 
@@ -546,12 +547,12 @@ static void mark_dirty(x_t* x, xwin_t* win) {
 void x_prepare_repaint(x_t* x, uint32_t display_index) {
     x_display_t* d = &x->displays[display_index];
     for(xwin_t* w = x->win_head; w != NULL; w = w->next) {
-        if(w->off_space || w->xinfo == NULL || !w->xinfo->visible ||
+        if(x_motion_owns(w) || w->off_space || w->xinfo == NULL || !w->xinfo->visible ||
                 w->xinfo->display_index != display_index)
             continue;
         if(w->frame_dirty)
             w->dirty = true;
-        if(w->backdrop_valid) {
+        if(w->backdrop_valid && !w->move_pending) {
             grect_t visible = w->xinfo->winr;
             if(!rect_clip_to_graph(d->g, &visible) ||
                     memcmp(&w->backdrop_rect, &w->xinfo->winr, sizeof(grect_t)) != 0 ||
@@ -671,12 +672,21 @@ static void x_accept_update(x_t* x, xwin_t* win) {
         win->xinfo->ws_g_buffer_shm_id = src->shm_id;
     }
 
+    win->frost_mask_valid = false;
+    win->frost_coverage.valid = false;
     win->ready = true;
     win->not_ready_ms = 0;
     win->repaint_req_ms = 0;
     if(overview_active(win->xinfo->display_index)) {
         if(!win->accept_ms) win->accept_ms=kernel_tic_ms(NULL);
         x_repaint_req(x,win->xinfo->display_index);
+        return;
+    }
+    if(x_motion_owns(win)) {
+        /* The overlay owns a snapshot, not the client surface. Publish
+           the new front buffer on completion; no damage underneath. */
+        win->frame_full = win->frame_dirty = win->dirty = true;
+        x_update_commit(x, win);
         return;
     }
     if(win->off_space) {
@@ -793,7 +803,10 @@ void x_poll_updates(x_t* x) {
 
             /*an accepted frame that never reached the compositor still holds
               its client off the buffer; bound that (see x_accept_abandon)*/
-            if(win->accept_ms != 0 && (now - win->accept_ms) >= X_ACCEPT_TIMEOUT_MS)
+            /* Acceptance reads the clock again and can be newer than
+               this pass's timestamp. Never underflow a fresh frame. */
+            if(win->accept_ms != 0 && now >= win->accept_ms &&
+                    (now - win->accept_ms) >= X_ACCEPT_TIMEOUT_MS)
                 x_accept_abandon(x, win);
 
             /*a visible window that never became ready is simply not on screen:

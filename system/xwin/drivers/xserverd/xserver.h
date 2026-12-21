@@ -1,6 +1,8 @@
 #ifndef XSERVER_H
 #define XSERVER_H
 
+#include "xfps.h"
+#include "xmask.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -51,6 +53,10 @@ typedef struct st_xwin {
 	graph_t* ws_g; //workspace graph, owns its shm canvas (graph_new_shm)
 	graph_t* ws_g2; //second workspace graph for fps_async double-buffering (graph_new_shm), NULL when fps_async=0
 	bool motion_hidden;
+	bool frost_mask_valid;
+	x_mask_t frost_coverage;
+	bool track_move, move_pending;
+	uint32_t move_style;
 	graph_t* frame_g; //frame graph, owns its shm canvas (graph_new_shm)
 	/*clean snapshot of everything below this window, in window-local coords,
 	  maintained by the compositor whenever something below repaints. Handed
@@ -233,6 +239,7 @@ typedef struct {
 	bool dirty;
 	bool cursor_task;
 	bool need_repaint;
+	unsigned frame_kind, frame_run;
 	bool pending_flush; //flush is issued outside the server lock section
 	/*full rebuilds spent waiting for a window's painter to finish: a rebuild
 	  paints the desktop over everything, so a mid-frame window cannot simply

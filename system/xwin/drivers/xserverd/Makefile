@@ -11,7 +11,7 @@ CFLAGS += -I $(BUILD_DIR)/include -I./
 XSERVERD_OBJS = $(ARCH)/xserverd.o \
 	$(ARCH)/xserver_dev.o \
 	$(ARCH)/xwin.o \
-	$(ARCH)/xmotion.o $(ARCH)/xrender.o \
+	$(ARCH)/xfps.o $(ARCH)/xgpu.o $(ARCH)/xmotion.o $(ARCH)/xrender.o \
 	$(ARCH)/xrepaint.o \
 	$(ARCH)/xpinyin.o $(ARCH)/xoverview.o $(ARCH)/xinput.o \
 	$(ARCH)/xwin_cmd.o \
