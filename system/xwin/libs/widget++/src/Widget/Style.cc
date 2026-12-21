@@ -132,6 +132,7 @@ bool hex(const char* s,uint32_t& v) {
 
 struct Palette { const char* name; uint32_t colors[11]; };
 const Palette palettes[] = {
+    {"fuchsia",{0xfdf4ff,0xfae8ff,0xf5d0fe,0xf0abfc,0xe879f9,0xd946ef,0xc026d3,0xa21caf,0x86198f,0x701a75,0x4a044e}},
     {"yellow",{0xfefce8,0xfef9c3,0xfef08a,0xfde047,0xfacc15,0xeab308,0xca8a04,0xa16207,0x854d0e,0x713f12,0x422006}},
     {"orange",{0xfff7ed,0xffedd5,0xfed7aa,0xfdba74,0xfb923c,0xf97316,0xea580c,0xc2410c,0x9a3412,0x7c2d12,0x431407}},
     {"rose",{0xfff1f2,0xffe4e6,0xfecdd3,0xfda4af,0xfb7185,0xf43f5e,0xe11d48,0xbe123c,0x9f1239,0x881337,0x4c0519}},
@@ -220,6 +221,7 @@ bool color(char* s,StyleOp& op) {
 
 struct Token { const char* name; Field field; int value; };
 const Token tokens[]={
+    {"bg-linear-45",Gradient,Style::UpRight},
     {"animate-spin",Animation,Style::Spin},{"animate-bounce",Animation,Style::Bounce},
     {"animate-pulse",Animation,Style::Pulse},{"animate-ping",Animation,Style::Ping},
     {"animate-none",Animation,Style::None},{"bg-radial",Gradient,Style::Radial},{"bg-conic",Gradient,Style::Conic},
@@ -304,6 +306,13 @@ template<class Sink> bool parseToken(char* s,Sink& sink) {
     if(prefix(s,"shadow-") || prefix(s,"inset-shadow-")) {
         bool inset=*s=='i';
         char* spec=s+(inset?13:7);
+        if(inset) {
+            for(auto& t:tokens) if(t.field==Shadow && eq(t.name,s+6)) {
+                emit(Shadow,t.value);
+                emit(Inset,1);
+                return true;
+            }
+        }
         if(*spec!='[') {
             op.field=ShadowColor;
             if(!color(spec,op)) return false;

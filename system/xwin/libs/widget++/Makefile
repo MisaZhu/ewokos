@@ -9,6 +9,7 @@ LDFLAGS = -L $(TARGET_DIR)/lib
 CXXFLAGS += -Iinclude -I $(TARGET_DIR)/include -I $(TARGET_DIR)/include/litehtml
 
 LIB_WIDGET_OBJS =  $(ARCH)/src/Widget/Widget.o \
+        $(ARCH)/src/Widget/Selector.o \
         $(ARCH)/src/Widget/Style.o \
 		$(ARCH)/src/Widget/Blank.o \
 		$(ARCH)/src/Widget/Splitter.o \
@@ -73,7 +74,7 @@ $(ARCH)/stylec: tools/stylec.cc src/Widget/Style.cc include/Widget/Style.h
 
 test-style: stylec
 	$(ARCH)/stylec SaveButton 'bg-accent hover:bg-blue-600 md:dark:hover:bg-red-500 px-3 py-1.5' > $(ARCH)/SaveButton.h
-	$(HOSTCXX) -std=c++14 -Iinclude -I$(ARCH) tests/style.cc src/Widget/Style.cc -o $(ARCH)/test-style
+	$(HOSTCXX) -std=c++14 -Iinclude -I$(ARCH) tests/style.cc src/Widget/Style.cc src/Widget/Selector.cc -o $(ARCH)/test-style
 	$(ARCH)/test-style
 	! $(ARCH)/stylec BadVariant 'p-2 unknown:bg-black'
 	! $(ARCH)/stylec 1Invalid 'p-2'

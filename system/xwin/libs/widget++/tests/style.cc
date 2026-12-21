@@ -1,4 +1,4 @@
-#include <Widget/Style.h>
+#include <Widget/Selector.h>
 #include <assert.h>
 #include <string.h>
 #include "SaveButton.h"
@@ -61,4 +61,51 @@ int main() {
     assert(Style::resolve("grid-cols-0 grid-cols-33").columns==-1);
     Style::clearCache();
     assert(!Style::resolve(nullptr).hasColor);
+    s=Style::resolve("animate-bounce animate-none");
+    assert(s.animation==Style::None);
+    assert(Style::resolve("animate-spin").sample(250,16,16).rotate==90);
+    assert(Style::resolve("animate-ping").sample(750,16,16).opacity==0);
+    assert(Style::resolve("animate-pulse").sample(1000,16,16).opacity==50);
+    assert(Style::resolve("animate-bounce").sample(0,16,16).translateY==-4);
+    s=Style::resolve("group-active:scale-[0.97] dark:odd:peer-checked:bg-white",
+        Style::GroupActive|Style::Dark|Style::Odd|Style::PeerChecked);
+    assert(s.scale==97 && s.background==0xffffffff);
+    assert(Style::mix(0xff000000,0xffffffff,50,100)==0xff808080);
+    s=Style::resolve("bg-linear-45 from-rose-400 via-fuchsia-500 to-indigo-500");
+    assert(s.hasGradient() && s.via==0xffd946ef);
+    s=Style::resolve("bg-radial from-yellow-200 to-orange-500 to-70%");
+    assert(s.hasGradient() && s.gradientColor(4,4,9,9)==s.from && s.gradientColor(4,0,9,9)==s.to);
+    s=Style::resolve("bg-conic from-red-500 via-green-500 to-red-500");
+    assert(s.hasGradient() && s.gradientColor(4,0,9,9)==s.from && s.gradientColor(4,8,9,9)==s.via);
+    assert(s.gradientColor(8,4,9,9)==s.gradientColor(0,4,9,9));
+    s=Style::resolve("shadow-[0_1px_1px_rgba(0,0,0,0.5)]");
+    assert(s.shadowY==1 && s.shadow==1 && s.shadowColor==0x80000000);
+    s=Style::resolve("inset-shadow-sm inset-shadow-black/10");
+    assert(s.insetShadow && s.shadow==2 && s.shadowColor==0x1a000000);
+    StyleElement root{"Root","app","",0,1,1,nullptr,nullptr,nullptr,nullptr};
+    StyleElement row{"View","","row",0,1,1,&root,nullptr,nullptr,nullptr};
+    StyleElement first{"Icon","ico","item",0,1,2,&row,nullptr,nullptr,nullptr};
+    StyleElement second{"Text","name","item title",Style::Hover,2,2,&row,&first,nullptr,nullptr};
+    assert(StyleSheet::matches("#app > .row Text.item:hover",second));
+    assert(StyleSheet::matches("View > Icon + Text:nth-child(2n):not(:disabled)",second));
+    assert(StyleSheet::matches(".item ~ [class~=title]:nth-last-child(1)",second));
+    assert(StyleSheet::matches("Label, :is(Text, Button):where(.item):last-child",second));
+    assert(!StyleSheet::matches("View > Text:first-child",second));
+    assert(!StyleSheet::matches("#app > Text",second));
+    assert(!StyleSheet::matches("Text:not(.title)",second));
+    StyleRule rules[]={{"#name","bg-white"},{".item","bg-black"},{"#app .row","p-4"}};
+    StyleSheet sheet{rules,3};
+    assert(sheet.resolve(second).background==0xffffffff);
+    assert(!StyleSheet::matches("Text:not(:unknown)",second));
+    assert(!StyleSheet::matches("Text:not(:nth-child(bad))",second));
+    assert(!StyleSheet::matches("Text > > Button",second));
+    StyleRule high[]={{":not(#other)","bg-black"},{".item.title","bg-white"}};
+    StyleSheet cascade{high,2};
+    assert(cascade.resolve(second).background==0xff000000);
+    high[0].selector=":is(.item,#other)";
+    assert(cascade.resolve(second).background==0xff000000);
+    high[0].selector=":where(#name)";
+    assert(cascade.resolve(second).background==0xffffffff);
+    char small[8];
+    assert(!sheet.collect(second,small,sizeof small));
 }
