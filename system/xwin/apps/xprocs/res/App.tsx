@@ -166,21 +166,21 @@ function App() {
         ctx.beginPath(); ctx.arc(8.5,8.5,6.5,0,2*Math.PI);
         ctx.moveTo(13,13); ctx.lineTo(18.5,18.5); ctx.stroke();
       }}/>
-      <Input key="find" value={query()} placeholder={tiny?"Search":small?"Name, PID, user":"Name, PID or user"}
+      <Input key="find" value={query()} placeholder={small?"Search":"Name, PID or user"}
         onChange={(v:string)=>{query.set(v);reset();}}
         style={{...at(31,0,searchWidth-57,34),fontSize:px(13),color:ink,placeholderColor:"#829490"}}/>
       {query() && <Button onPress={()=>{query.set("");reset();}} style={at(searchWidth-27,2,26,30)}>
         {text("×",0,8,26,18,dim,true,true)}</Button>}
     </View>
-    {text(tiny?"xprocs":small?"Processes":"Activity Monitor",margin,head/2-13,Math.min(searchX-margin-4,small?128:209),tiny?17:small?20:21,ink,true)}
-    {searchX>margin+(small?228:309) && <View style={at(margin+(small?133:214),head/2-8,94,23)}>
+    {text(tiny?"xprocs":small?"Processes":"Activity Monitor",margin,head/2-13,Math.min(searchX-margin-4,small?128:240),tiny?16:small?18:19,ink,true)}
+    {searchX>margin+(small?235:345) && <View style={at(margin+(small?136:246),head/2-8,94,23)}>
       <View style={block(0,6,8,8,dot,4)}/>
       {text(past?"History":error()?"Error":paused()?"Paused":"Live",15,0,76,13,error()?"#b66122":dim)}</View>}
     <Button onPress={()=>{paused.set(!paused()); if(!paused()){cursor.set(-1);refresh();}}}
       style={block(pauseX,head/2-17,pauseW,34,paused()?green:"#dcece6",11)}>
       {!tiny && (paused()?icon([5,3,16,10,5,17,5,3],12,8,17,white):
         <View style={at(15,10,12,14)}><View style={block(0,0,4,14,green,1)}/><View style={block(7,0,4,14,green,1)}/></View>)}
-      {text(past?"Live":paused()?"Resume":"Pause",tiny?0:28,8,pauseW-(tiny?0:31),14,paused()?white:green,true,true)}
+      {text(past?"Live":paused()?"Resume":"Pause",tiny?0:28,8,pauseW-(tiny?0:31),13,paused()?white:green,true,true)}
     </Button>
     {cardsH>0 && <View style={block(margin,head,cpuW,cardsH,"#124c43",16)}>
       {text("CPU usage",cardPad,short?7:13,cpuW-cardPad,13,"#b8e6d9",true)}
@@ -188,9 +188,9 @@ function App() {
       {!short && !tiny && text(countLabel(cores.length,"core"),cardPad,83,112,13,"#b8e6d9")}
       {cpuW>plotX+56 && <Canvas style={at(plotX,15,cpuW-plotX-cardPad,cardsH-(short?26:46))}
         onPress={review} drawRects={wave(values,s,limit,cursor())}/>}
-      {!short && cpuW>plotX+135 && text(past?"History  "+clock:countLabel(samples.length,"sample"),plotX,cardsH-26,cpuW-plotX-18,11,"#aad9cb")}
-      {!short && cpuW>plotX+345 && text(past?"Pick another time":"Click for history",plotX+123,cardsH-26,cpuW-plotX-210,11,"#bcf8e4",false,true)}
-      {!short && cpuW>plotX+215 && text("Max "+limit+"%",cpuW-87,cardsH-26,82,11,"#aad9cb",false,true)}
+      {!short && cpuW>plotX+155 && text(past?"History  "+clock:countLabel(samples.length,"sample"),plotX,cardsH-26,cpuW-plotX-18,11,"#aad9cb")}
+      {!short && cpuW>plotX+370 && text(past?"Pick another time":"Click for history",plotX+140,cardsH-26,cpuW-plotX-227,11,"#bcf8e4",false,true)}
+      {!short && cpuW>plotX+235 && text("Max "+limit+"%",cpuW-87,cardsH-26,82,11,"#aad9cb",false,true)}
     </View>}
     {cardsH>0 && <View style={block(margin+cpuW+gap,head,ramW,cardsH,"#ebe9fd",16)}>
       {text("Memory",cardPad,short?7:13,ramW-2*cardPad,13,"#57489f",true)}
@@ -260,7 +260,7 @@ function App() {
         "    "+picked.user+"    "+countLabel(picked.threads,"thread")+"    Heap "+bytes(picked.memory),14,32,width-28,13,"#b5e8d9")}
       {text(picked.cmd||picked.name,14,54,width-28,12,"#e1f4ef")}
     </Button>}
-    {text(past&&(short||cpuW<=plotX+135)?"History  "+clock:countLabel(rows.length,"process","processes")+(core()>=0?"   ·   Core "+core():""),margin+3,H-footer/2-10,width-190,13,dim)}
+    {text(past&&(short||cpuW<=plotX+155)?"History  "+clock:countLabel(rows.length,"process","processes")+(core()>=0?"   ·   Core "+core():""),margin+3,H-footer/2-10,width-190,13,dim)}
     {text((current+1)+" / "+total,W-margin-188,H-footer/2-10,83,13,ink,true,true)}
     {[-1,1].map((d,i)=>{
       const enabled=current+d>=0 && current+d<total;
