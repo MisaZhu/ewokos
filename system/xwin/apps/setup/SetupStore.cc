@@ -104,15 +104,14 @@ bool setupSaveXwmTheme(const xwm_theme_t* theme) {
 		return false;
 	json_var_t* conf = json_var_new_obj(NULL, NULL);
 	json_var_add(conf, "font", json_var_new_str(theme->fontName));
-	json_var_add(conf, "font_size", json_var_new_int(logicalSize(theme->fontSize)));
 	json_var_add(conf, "pattern", json_var_new_str(theme->patternName));
 	json_var_add(conf, "pattern_mode", json_var_new_int(theme->desktopPatternMode));
 	json_var_add(conf, "frame_fg_color", colorVar(theme->frameFGColor));
 	json_var_add(conf, "frame_bg_color", colorVar(theme->frameBGColor));
 	json_var_add(conf, "desktop_fg_color", colorVar(theme->desktopFGColor));
 	json_var_add(conf, "desktop_bg_color", colorVar(theme->desktopBGColor));
-	json_var_add(conf, "frame_width", json_var_new_int(theme->frameW));
-	json_var_add(conf, "shadow", json_var_new_int(theme->shadow));
+	json_var_add(conf, "frame_width", json_var_new_int(logicalSize(theme->frameW)));
+	json_var_add(conf, "shadow", json_var_new_int(logicalSize(theme->shadow)));
 	json_var_add(conf, "round", json_var_new_int(logicalSize(theme->round)));
 	json_var_add(conf, "title_h", json_var_new_int(logicalSize(theme->titleH)));
 	json_var_add(conf, "bg_effect", json_var_new_int(theme->bgEffect));

@@ -1,5 +1,6 @@
 #include "WmPane.h"
 #include "SetupStore.h"
+#include <x/x.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/vfs.h>
 #include <ewoksys/fsinfo.h>
@@ -7,6 +8,16 @@
 #include <stdio.h>
 
 namespace Ewok {
+
+/*runtime xwm theme metrics are device pixels (the theme loader hidpi-scales
+  every one of them); the sliders work in logical pixels like the theme
+  files, so convert on the way in and scale back on Apply*/
+static uint32_t logicalPx(uint32_t v) {
+	float ratio = x_hidpi_ratio();
+	if(ratio > 1.0f)
+		return (uint32_t)(v / ratio + 0.5f);
+	return v;
+}
 
 /* card geometry shared by layout and paint */
 static void wmCards(int32_t w, int32_t h,
@@ -21,7 +32,7 @@ static void wmCards(int32_t w, int32_t h,
 	frame.w = w - 2*p; frame.h = 3*X::hidpiSize(30) + X::hidpiSize(8);
 	secY3 = frame.y + frame.h + X::hidpiSize(8);
 	effects.x = p; effects.y = secY3 + X::hidpiSize(18);
-	effects.w = w - 2*p; effects.h = 3*X::hidpiSize(28) + X::hidpiSize(8);
+	effects.w = w - 2*p; effects.h = 4*X::hidpiSize(28) + X::hidpiSize(8);
 	apply.w = X::hidpiSize(96); apply.h = X::hidpiSize(32);
 	apply.x = w - p - apply.w; apply.y = h - p - apply.h;
 }
@@ -58,6 +69,9 @@ WmPane::WmPane(ColorDialog* cd, FontDialog* fd, FileDialog* fild):
 	titleSl = new RoundSlider(this);
 	titleSl->setRange(33);      /* title height 16..48 */
 	add(titleSl);
+	frameSl = new RoundSlider(this);
+	frameSl->setRange(17);      /* frame width 0..16 logical px */
+	add(frameSl);
 	shadowSl = new RoundSlider(this);
 	shadowSl->setRange(33);     /* shadow 0..32 */
 	add(shadowSl);
@@ -103,8 +117,8 @@ void WmPane::onLayout() {
 	int32_t slH = X::hidpiSize(16);
 	int32_t slX = effects.x + X::hidpiSize(130);
 	int32_t slW = effects.w - X::hidpiSize(130) - X::hidpiSize(56);
-	RoundSlider* sls[3] = { roundSl, titleSl, shadowSl };
-	for(int i=0; i<3; i++) {
+	RoundSlider* sls[4] = { roundSl, titleSl, frameSl, shadowSl };
+	for(int i=0; i<4; i++) {
 		int32_t ey = effects.y + X::hidpiSize(4) + i*erH;
 		sls[i]->setArea(slX, ey + (erH - slH)/2, slW, slH);
 	}
@@ -153,13 +167,14 @@ void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	}
 
 	int32_t erH = X::hidpiSize(28);
-	const char* effLabels[3] = { "Corner radius", "Title height", "Shadow" };
-	uint32_t vals[3] = {
+	const char* effLabels[4] = { "Corner radius", "Title height", "Frame width", "Shadow" };
+	uint32_t vals[4] = {
 		roundSl->getValue(),
 		16 + titleSl->getValue(),
+		frameSl->getValue(),
 		shadowSl->getValue()
 	};
-	for(int i=0; i<3; i++) {
+	for(int i=0; i<4; i++) {
 		int32_t ey = effects.y + X::hidpiSize(4) + i*erH;
 		graph_draw_text_font(g, effects.x + X::hidpiSize(12),
 				ey + (erH - fs)/2, effLabels[i], theme->getFont(), fs,
@@ -246,14 +261,17 @@ void WmPane::loadTheme() {
 		preview->loadImage(themeCopy.patternName);
 	}
 
-	uint32_t v = themeCopy.round;
+	uint32_t v = logicalPx(themeCopy.round);
 	if(v > 24) v = 24;
 	roundSl->setValue(v);
-	v = themeCopy.titleH;
+	v = logicalPx(themeCopy.titleH);
 	if(v < 16) v = 16;
 	if(v > 48) v = 48;
 	titleSl->setValue(v - 16);
-	v = themeCopy.shadow;
+	v = logicalPx(themeCopy.frameW);
+	if(v > 16) v = 16;
+	frameSl->setValue(v);
+	v = logicalPx(themeCopy.shadow);
 	if(v > 32) v = 32;
 	shadowSl->setValue(v);
 	update();
@@ -272,9 +290,10 @@ void WmPane::applyTheme() {
 	strncpy(themeCopy.fontName, fontBtn->getLabel().c_str(), FONT_NAME_MAX-1);
 	memset(themeCopy.patternName, 0, THEME_NAME_MAX);
 	strncpy(themeCopy.patternName, wallBtn->getLabel().c_str(), THEME_NAME_MAX-1);
-	themeCopy.round = roundSl->getValue();
-	themeCopy.titleH = 16 + titleSl->getValue();
-	themeCopy.shadow = shadowSl->getValue();
+	themeCopy.round = x_hidpi_size(roundSl->getValue());
+	themeCopy.titleH = x_hidpi_size(16 + titleSl->getValue());
+	themeCopy.frameW = x_hidpi_size(frameSl->getValue());
+	themeCopy.shadow = x_hidpi_size(shadowSl->getValue());
 
 	proto_t in;
 	PF->init(&in)->add(&in, &themeCopy, sizeof(xwm_theme_t));

@@ -63,11 +63,18 @@ int x_load_xwm_theme(x_t* x, const char* name, xwm_theme_t* theme) {
     theme->shadow = json_get_int_def(conf_var, "shadow", 0);
     theme->round = json_get_int_def(conf_var, "round", 0);
     theme->titleH = json_get_int_def(conf_var, "title_h", 24);
-    theme->fontSize = json_get_int_def(conf_var, "font_size", 14);
 
-    theme->fontSize = x_hidpi_size(theme->fontSize);
     theme->titleH = x_hidpi_size(theme->titleH);
     theme->round = x_hidpi_size(theme->round);
+    /*every metric in the xwm theme is hidpi-scaled here, so the server's
+      compositing math and all WMs consume device pixels alike; theme files
+      and setup store logical pixels*/
+    theme->frameW = x_hidpi_size(theme->frameW);
+    theme->shadow = x_hidpi_size(theme->shadow);
+    /*the title text size is derived from the band height (2/3 of it), not
+      a font_size config: it tracks the Title height setting and the HiDPI
+      scale alike. XWM::updateTheme applies the same rule on the WM side.*/
+    theme->fontSize = theme->titleH * 2 / 3;
 
     const char* v = json_get_str_def(conf_var, "font", DEFAULT_SYSTEM_FONT);
     memset(theme->fontName, 0, FONT_NAME_MAX);

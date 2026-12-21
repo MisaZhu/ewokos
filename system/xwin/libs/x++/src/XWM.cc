@@ -496,6 +496,13 @@ void XWM::updateTheme(bool loadFromX) {
 		PF->clear(&out);
 	}
 
+	/*the title text size follows the title band instead of a fixed
+	  font_size config: every WM draws and measures its title with
+	  theme.fontSize, so 2/3 of the band height keeps the same proportion
+	  at any Title height setting. titleH is already HiDPI-scaled by the
+	  theme loader, so the text scales with the density too.*/
+	xwm.theme.fontSize = xwm.theme.titleH * 2 / 3;
+
 	if(font != NULL) {
 		font_free(font);
 		font = NULL;
@@ -614,15 +621,14 @@ static void load_user_xwm_theme(int xserv_pid) {
 	PF->clear(&out);
 
 	conf_overlay_str(conf, "font", theme.fontName, FONT_NAME_MAX);
-	conf_overlay_int(conf, "font_size", &theme.fontSize, true);
 	conf_overlay_str(conf, "pattern", theme.patternName, THEME_NAME_MAX);
 	conf_overlay_int(conf, "pattern_mode", &theme.desktopPatternMode, false);
 	conf_overlay_int(conf, "frame_fg_color", &theme.frameFGColor, false);
 	conf_overlay_int(conf, "frame_bg_color", &theme.frameBGColor, false);
 	conf_overlay_int(conf, "desktop_fg_color", &theme.desktopFGColor, false);
 	conf_overlay_int(conf, "desktop_bg_color", &theme.desktopBGColor, false);
-	conf_overlay_int(conf, "frame_width", &theme.frameW, false);
-	conf_overlay_int(conf, "shadow", &theme.shadow, false);
+	conf_overlay_int(conf, "frame_width", &theme.frameW, true);
+	conf_overlay_int(conf, "shadow", &theme.shadow, true);
 	conf_overlay_int(conf, "round", &theme.round, true);
 	conf_overlay_int(conf, "title_h", &theme.titleH, true);
 	conf_overlay_int(conf, "bg_effect", &theme.bgEffect, false);

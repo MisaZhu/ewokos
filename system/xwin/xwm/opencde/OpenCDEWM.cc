@@ -22,9 +22,6 @@ using namespace Ewok;
 #define SGI_FRAME_W 8
 #define SGI_BEVEL   2
 #define SGI_OUTLINE 1
-/*distance from a corner along each edge where 4Dwm draws the short bright
-  tick that separates the corner resize zone from the edge resize zone*/
-#define SGI_CORNER_ZONE 16
 /*checkerboard dither amplitudes: IRIX ran in 8-bit colour and stippled its
   surfaces. The molding stipples hard, unfocused gray faces stipple softly,
   the focused khaki title face stays solid (a dedicated palette entry).*/
@@ -93,10 +90,17 @@ static void sgiBevel(uint32_t bg, uint32_t* bright, uint32_t* dark) {
   painted, so the title band and client content already in frame_g survive.*/
 static void motifFrame(graph_t* g, int x, int y, int w, int h,
 		int frameW, uint32_t bg, uint32_t bright, uint32_t dark,
-		bool resizable) {
+		bool resizable, int cornerZone) {
 	int ol = hs(SGI_OUTLINE);
 	int bv = hs(SGI_BEVEL);
-	if(frameW < 2*ol+2*bv+1 || w <= frameW*2 || h <= frameW*2)
+	/*a thin frame_width setting shrinks the bevel first, then the outline,
+	  so any width down to a single pixel still draws a ring instead of the
+	  old all-or-nothing cutoff that left narrow borders invisible*/
+	while(bv > 0 && frameW < 2*ol+2*bv+1)
+		bv--;
+	while(ol > 0 && frameW < 2*ol+2*bv+1)
+		ol--;
+	if(frameW < 1 || w <= frameW*2 || h <= frameW*2)
 		return;
 
 	/*stippled flat ring (four bands, corners belong to top/bottom)*/
@@ -121,8 +125,10 @@ static void motifFrame(graph_t* g, int x, int y, int w, int h,
 
 	/*corner resize-zone divider ticks: a thin light dash on the inner half of
 	  the molding (flat band + inner bevel, beside the client outline), set in
-	  from every corner. Kept off the dark outer bevel and only one logical
-	  pixel thick so it reads as a subtle 4Dwm notch, not a stark white bar.
+	  from every corner by the title height so the notch lands exactly on the
+	  corner resize hit area's edge (getResize sizes it titleH x titleH).
+	  Kept off the dark outer bevel and only one logical pixel thick so it
+	  reads as a subtle 4Dwm notch, not a stark white bar.
 	  Only drawn on resizable windows - the ticks mark resize grab zones.*/
 	if(!resizable)
 		return;
@@ -130,7 +136,7 @@ static void motifFrame(graph_t* g, int x, int y, int w, int h,
 	if(len <= 0)
 		return;
 	int start = ol+bv;
-	int zone = hs(SGI_CORNER_ZONE);
+	int zone = cornerZone;
 	int th = hs(1);
 	if(th < 1) th = 1;
 	if(zone > w/2) zone = w/2;
@@ -209,12 +215,13 @@ void OpenCDEWM::getColor(uint32_t *fg, uint32_t* bg, bool top) {
 	*bg = top ? xwm.theme.frameBGColor : SGI_INACTIVE_BG;
 }
 
-/*The theme loader HiDPI-scales titleH/fontSize but not frameW; scale the
-  border here so getWinSpace reserves exactly the ring drawFrame paints.*/
+/*All xwm theme metrics (titleH/frameW/shadow/round) arrive already
+  HiDPI-scaled from the theme loader, so getWinSpace reserves exactly the
+  ring drawFrame paints and the shadow bands match, with no scaling here.
+  The values stay settable: setup's Frame width / Shadow sliders drive
+  them like any other theme. Motif keeps square corners: round forced 0.*/
 void OpenCDEWM::updateTheme(bool loadFromX) {
 	XWM::updateTheme(loadFromX);
-	xwm.theme.frameW = hs(SGI_FRAME_W);
-	xwm.theme.shadow = 0;
 	xwm.theme.round = 0;
 }
 
@@ -237,6 +244,22 @@ void OpenCDEWM::getMin(xinfo_t* info, grect_t* rect) {
 	rect->h = minSize;
 }
 
+/*The corner resize hit area is a title-height square (plus the frame ring),
+  matching the title band and the other frame buttons instead of the base
+  class's fixed 20-logical-pixel grip. theme.titleH is already HiDPI-scaled
+  by the theme loader, same as getMin/getMax above.*/
+void OpenCDEWM::getResize(xinfo_t* info, grect_t* rect) {
+	int frameW = ((info->style & XWIN_STYLE_NO_FRAME) != 0 ||
+			info->state == XWIN_STATE_MAX) ? 0 : (int)xwm.theme.frameW;
+	int shadow = ((info->style & XWIN_STYLE_NO_FRAME) != 0 ||
+			info->state == XWIN_STATE_MAX) ? 0 : (int)xwm.theme.shadow;
+	int rszW = (int)xwm.theme.titleH;
+	rect->x = info->winr.w - rszW - frameW - shadow;
+	rect->y = info->winr.h - rszW - frameW - shadow;
+	rect->w = rszW + frameW;
+	rect->h = rszW + frameW;
+}
+
 /*4Dwm drags with a thin rubber-band outline, not the full molding. Keep it
   narrower than the theme frame_width xserverd restores around the drag rect,
   otherwise the outer ring of the outline would trail on the desktop.*/
@@ -250,11 +273,6 @@ void OpenCDEWM::drawDragFrame(graph_t* g, grect_t* r) {
   corner grip drawn on top of the molding.*/
 void OpenCDEWM::drawResize(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	(void)g; (void)info; (void)r; (void)top;
-}
-
-/*SGI windows cast no drop shadow.*/
-void OpenCDEWM::drawShadow(graph_t* desktop_g, graph_t* g, xinfo_t* info, bool top) {
-	(void)desktop_g; (void)g; (void)info; (void)top;
 }
 
 /*Window-menu button: a raised face carrying an engraved horizontal dash.*/
@@ -336,7 +354,7 @@ void OpenCDEWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, x
 	uint32_t bright, dark;
 	sgiBevel(bg, &bright, &dark);
 	motifFrame(frame_g, r->x, r->y, r->w, r->h, (int)xwm.theme.frameW, bg, bright, dark,
-			(info->style & XWIN_STYLE_NO_RESIZE) == 0);
+			(info->style & XWIN_STYLE_NO_RESIZE) == 0, (int)xwm.theme.titleH);
 }
 
 void OpenCDEWM::drawTitle(graph_t* desktop_g, graph_t* frame_g, xinfo_t* info, grect_t* r, bool top) {
@@ -398,7 +416,8 @@ OpenCDEWM::~OpenCDEWM(void) {
 
 OpenCDEWM::OpenCDEWM(void) {
 	/*SGI 4Dwm defaults: khaki active frame, blue desktop, thick molding,
-	  no shadow / rounding / unfocused translucency.*/
+	  shadow/rounding off (the classic look; setup can raise the shadow),
+	  no unfocused translucency.*/
 	xwm.theme.desktopBGColor = 0xff4b729d;
 	xwm.theme.desktopFGColor = 0xff6f92bd;
 	xwm.theme.frameBGColor = 0xffa8a488;

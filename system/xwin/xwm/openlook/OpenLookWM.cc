@@ -45,14 +45,12 @@ static graph_t* loadThemeIcon(const char* name) {
 	return hidpiIcon(graph_image_new(fname));
 }
 
-/*The theme loader HiDPI-scales titleH/fontSize but leaves frame_width and
-  shadow raw; scale them here so getWinSpace reserves exactly the border and
-  shadow band drawFrame/drawShadow paint. Reload the icons too, so a runtime
-  theme or hidpi switch rescales them with the metrics.*/
+/*All xwm theme metrics (titleH/frameW/shadow/round) arrive already
+  HiDPI-scaled from the theme loader, so getWinSpace reserves exactly the
+  border and shadow band drawFrame/drawShadow paint. Reload the icons too,
+  so a runtime theme or hidpi switch rescales them with the metrics.*/
 void OpenLookWM::updateTheme(bool loadFromX) {
 	XWM::updateTheme(loadFromX);
-	xwm.theme.frameW = hs((int)xwm.theme.frameW);
-	xwm.theme.shadow = hs((int)xwm.theme.shadow);
 	onLoadTheme();
 }
 

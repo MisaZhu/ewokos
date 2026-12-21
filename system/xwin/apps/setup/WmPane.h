@@ -13,8 +13,9 @@
 namespace Ewok {
 
 /* Window Manager page: desktop wallpaper/color, frame colors/font and
-   shape sliders (corner radius, title height, shadow), live wallpaper
-   preview, Apply. Logic ported from xwm_theme (X_DCNTL_*_XWM_THEME). */
+   shape sliders (corner radius, title height, frame width, shadow), live
+   wallpaper preview, Apply. Logic ported from xwm_theme
+   (X_DCNTL_*_XWM_THEME). */
 class WmPane: public Pane {
 	Image* preview;
 	PaneButton* wallBtn;
@@ -24,6 +25,7 @@ class WmPane: public Pane {
 	PaneButton* fontBtn;
 	RoundSlider* roundSl;
 	RoundSlider* titleSl;
+	RoundSlider* frameSl;
 	RoundSlider* shadowSl;
 	PaneButton* applyBtn;
 
