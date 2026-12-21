@@ -95,10 +95,8 @@ void ThemePane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 			"System font", theme->getFont(), theme->basic.fontSize,
 			ink(theme));
 
-	graph_draw_text_font(g, r.x + pad(),
-			apply.y + (apply.h - (int32_t)theme->basic.fontSize)/2,
-			"Changes preview instantly. Apply to keep them.",
-			theme->getFont(), theme->basic.fontSize, subText(theme));
+	drawApplyHint(g, theme, r, apply,
+			"Changes preview instantly. Apply to keep them.");
 }
 
 void ThemePane::swatchClick(Widget* wd, xevent_t* evt, void* arg) {

@@ -97,16 +97,17 @@ void drawGearGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t co
 	}
 }
 
-static const uint32_t badgeHues[5] = {
+static const uint32_t badgeHues[6] = {
 	0xff0a84ff, /* wifi: system blue */
 	0xff5e5ce6, /* bluetooth: indigo */
 	0xffbf5af2, /* appearance: purple */
 	0xff8e8e93, /* window manager: gray */
-	0xff30d158  /* terminal: green */
+	0xff30d158, /* terminal: green */
+	0xff64d2ff  /* x server: cyan */
 };
 
 void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
-	if(kind < 0 || kind > 4)
+	if(kind < 0 || kind > 5)
 		kind = 0;
 	uint32_t hue = badgeHues[kind];
 	graph_fill_round(g, x, y, size, size, size*28/100, hue);
@@ -167,6 +168,16 @@ void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
 				wx+ww*76/100, cy+wh*16/100, lw, white);
 		break;
 	}
+	case ICON_X: {
+		/* the X letter: two crossing diagonals */
+		int32_t lw = X::hidpiSize(1);
+		if(gs/8 > lw)
+			lw = gs/8;
+		int32_t hs = gs*36/100;
+		graph_wline(g, cx-hs, cy-hs, cx+hs, cy+hs, lw, white);
+		graph_wline(g, cx+hs, cy-hs, cx-hs, cy+hs, lw, white);
+		break;
+	}
 	}
 }
 
@@ -223,6 +234,13 @@ void Pane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	graph_draw_text_font(g, r.x + pad(), r.y + X::hidpiSize(12),
 			title.c_str(), theme->getFont(),
 			theme->basic.fontSize + X::hidpiSize(8), ink(theme));
+}
+
+void Pane::drawApplyHint(graph_t* g, XTheme* theme, const grect_t& r,
+		const grect_t& apply, const char* text) {
+	int32_t fs = (int32_t)theme->basic.fontSize;
+	graph_draw_text_font(g, r.x + pad(), apply.y - fs - X::hidpiSize(8),
+			text, theme->getFont(), fs, subText(theme));
 }
 
 /* ---------------- content-surface push button ---------------- */

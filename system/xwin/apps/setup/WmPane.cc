@@ -188,10 +188,8 @@ void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 					effects.w - X::hidpiSize(24), theme);
 	}
 
-	graph_draw_text_font(g, r.x + pad(),
-			apply.y + (apply.h - fs)/2,
-			"Apply saves the theme and pushes it to the window manager.",
-			theme->getFont(), fs, subText(theme));
+	drawApplyHint(g, theme, r, apply,
+			"Apply saves the theme and pushes it to the window manager.");
 }
 
 void WmPane::swatchClick(Widget* wd, xevent_t* evt, void* arg) {

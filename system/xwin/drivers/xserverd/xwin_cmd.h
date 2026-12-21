@@ -35,6 +35,12 @@ int x_dev_load_xwm_theme(x_t* x, proto_t* in, proto_t* out);
 int x_dev_get_xwm_theme(x_t* x, proto_t* in, proto_t* out);
 int x_dev_set_xwm_theme(x_t* x, proto_t* in, proto_t* out);
 
+/*setup X pane: read / persist the x.json server config (the session user
+  cannot write /etc/x/x.json, so the server does it). Theme and xwm apply
+  live; hidpi / hidpi_scale / logo / fps_async on the next restart.*/
+int x_dev_get_conf(x_t* x, proto_t* out);
+int x_dev_set_conf(x_t* x, proto_t* in, proto_t* out);
+
 /*desktop space queries*/
 int x_get_desktop_space(x_t* x, proto_t* in, proto_t* out);
 int x_set_desktop_space(x_t* x, proto_t* in, proto_t* out);

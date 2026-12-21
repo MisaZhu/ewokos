@@ -42,6 +42,11 @@ final:
 	@find $(FINAL_DIR) -type f -exec chmod a+r {} +
 	@find $(FINAL_DIR) -type d -exec chmod a+rx {} +
 	@find $(FINAL_DIR) -type f -perm -u+x -exec chmod a+x {} +
+# xserverd (uid 'sys') persists the setup X pane's changes to /etc/x/x.json;
+# the dir/file must be daemon-writable regardless of the provisioning uid
+# (same pattern as /etc/wlan). Runs here, after every board overlay copy.
+	@if [ -d $(FINAL_DIR)/etc/x ]; then chmod 0777 $(FINAL_DIR)/etc/x; fi
+	@if [ -f $(FINAL_DIR)/etc/x/x.json ]; then chmod 0666 $(FINAL_DIR)/etc/x/x.json; fi
 	@echo "all done."
 
 # `make projs` with no project goals opens an interactive checkbox menu

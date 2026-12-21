@@ -43,7 +43,8 @@ enum {
 	ICON_BT,
 	ICON_APPEARANCE,
 	ICON_WM,
-	ICON_TERM
+	ICON_TERM,
+	ICON_X
 };
 
 /* sidebar icon badge: rounded square in the item hue + white glyph */
@@ -88,6 +89,13 @@ protected:
 
 	int32_t pad() const     { return X::hidpiSize(20); }
 	int32_t headerH() const { return X::hidpiSize(52); }
+	/* footnote hint on its own line above the bottom Apply row. The Apply
+	   button owns that row's right edge, so a hint drawn on the same row
+	   (the old layout) ran under the button once it grew past the button's
+	   left edge. Above the row the hint has the full content width. apply
+	   must already be in root coordinates. */
+	void drawApplyHint(graph_t* g, XTheme* theme, const grect_t& r,
+			const grect_t& apply, const char* text);
 public:
 	Pane(const std::string& t);
 

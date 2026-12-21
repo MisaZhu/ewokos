@@ -1,11 +1,14 @@
 /*handlers for the X protocol requests: window geometry updates, frame
   areas, themes, desktop space and the IPC interplay with xwm*/
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <sys/shm.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/vfs.h>
 #include <ewoksys/klog.h>
+#include <tinyjson/tinyjson.h>
 #include <x/xwm.h>
 #include "xwin_cmd.h"
 #include "xwin.h"
@@ -748,6 +751,104 @@ int x_dev_set_xwm_theme(x_t* x, proto_t* in, proto_t* out) {
         return -1;
     memcpy(&x->config.xwm_theme, theme, sz);
     return xwm_theme_update(x);
+}
+
+int x_dev_get_conf(x_t* x, proto_t* out) {
+    x_conf_info_t c;
+    memset(&c, 0, sizeof(c));
+    strncpy(c.theme, x->config.theme_name, sizeof(c.theme)-1);
+    /*report the bare WM name: the pane lists /sbin/x/xwm by basename and
+      sends the choice back as a bare name for the same resolution rule*/
+    const char* base = strrchr(x->config.xwm_fname, '/');
+    strncpy(c.xwm, base != NULL ? base+1 : x->config.xwm_fname, sizeof(c.xwm)-1);
+    strncpy(c.logo, x->config.logo_fname, sizeof(c.logo)-1);
+    c.hidpi = x->config.hidpi;
+    c.hidpi_scale = x->config.hidpi_scale;
+    c.fps_async = x->config.fps_async;
+    PF->clear(out);
+    PF->addi(out, 1); //validity marker, see X_DCNTL_GET_POINTER
+    PF->add(out, &c, sizeof(c));
+    return 0;
+}
+
+/*upsert the pane's keys into /etc/x/x.json, keeping every other key (and
+  the "#..." comment keys) intact. Runs as uid sys: the file is staged
+  0666 by `make final` precisely so this write works regardless of the
+  provisioning uid, while the session user's setup app cannot write it.*/
+static bool x_conf_save(const x_conf_info_t* c) {
+    json_var_t* conf = json_parse_file("/etc/x/x.json");
+    if(conf == NULL)
+        conf = json_var_new_obj(NULL, NULL);
+    json_var_add(conf, "theme", json_var_new_str(c->theme));
+    json_var_add(conf, "xwm", json_var_new_str(c->xwm));
+    json_var_add(conf, "logo", json_var_new_str(c->logo));
+    json_var_add(conf, "hidpi", json_var_new_int(c->hidpi ? 1 : 0));
+    json_var_add(conf, "hidpi_scale", json_var_new_float(c->hidpi_scale));
+    json_var_add(conf, "fps_async", json_var_new_int(c->fps_async ? 1 : 0));
+
+    char* s = json_var_to_cstr(conf);
+    bool ok = false;
+    if(s != NULL) {
+        int fd = open("/etc/x/x.json", O_WRONLY|O_CREAT|O_TRUNC, 0644);
+        if(fd >= 0) {
+            int len = (int)strlen(s);
+            ok = write(fd, s, len) == len;
+            close(fd);
+        }
+        free(s);
+    }
+    json_var_unref(conf);
+    return ok;
+}
+
+int x_dev_set_conf(x_t* x, proto_t* in, proto_t* out) {
+    int32_t sz;
+    x_conf_info_t* c = (x_conf_info_t*)proto_read(in, &sz);
+    PF->clear(out);
+    if(c == NULL || sz != sizeof(x_conf_info_t)) {
+        PF->addi(out, -1);
+        return -1;
+    }
+
+    if(!x_conf_save(c)) {
+        PF->addi(out, -1);
+        return -1;
+    }
+
+    /*theme applies live: reload both packs and push the WM update, the
+      same sequence as LOAD_THEME + LOAD_XWM_THEME*/
+    if(c->theme[0] != 0 && strcmp(c->theme, x->config.theme_name) != 0) {
+        strncpy(x->config.theme_name, c->theme, THEME_NAME_MAX-1);
+        x_load_theme(x, c->theme, &x->config.theme);
+        cursor_init(c->theme, &x->cursor);
+        x_load_xwm_theme(x, c->theme, &x->config.xwm_theme);
+        xwm_theme_update(x);
+        x_repaint_all_win(x);
+    }
+
+    /*xwm switch: resolve like read_config, then defer the kill/spawn to
+      xserver_step - never fork inside a (possibly hijacked) IPC handler*/
+    char fname[FS_FULL_NAME_MAX];
+    memset(fname, 0, sizeof(fname));
+    if(c->xwm[0] != 0) {
+        if(strchr(c->xwm, '/') != NULL)
+            strncpy(fname, c->xwm, FS_FULL_NAME_MAX-1);
+        else
+            snprintf(fname, FS_FULL_NAME_MAX-1, "/sbin/x/xwm/%s", c->xwm);
+    }
+    if(strcmp(fname, x->config.xwm_fname) != 0) {
+        strncpy(x->config.xwm_fname, fname, FS_FULL_NAME_MAX-1);
+        x->xwm_spawn_pending = true;
+    }
+
+    /*logo path is kept for the pane and the next restart; the live logo
+      graph stays. hidpi / hidpi_scale / fps_async are persist-only: they
+      reshape every window buffer and theme metric, so a restart applies
+      them cleanly instead of a half-rescaled live desktop.*/
+    strncpy(x->config.logo_fname, c->logo, FS_FULL_NAME_MAX-1);
+
+    PF->addi(out, 0);
+    return 0;
 }
 
 int x_get_desktop_space(x_t* x, proto_t* in, proto_t* out) {

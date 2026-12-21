@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <signal.h>
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/proc.h>
@@ -210,6 +211,12 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
     else if(cmd == X_DCNTL_LOAD_XWM_THEME) {
         x_dev_load_xwm_theme(x, in, ret);
     }
+    else if(cmd == X_DCNTL_GET_CONF) {
+        x_dev_get_conf(x, ret);
+    }
+    else if(cmd == X_DCNTL_SET_CONF) {
+        x_dev_set_conf(x, in, ret);
+    }
     else if(cmd == X_DCNTL_SET_TOP) {
         const char* name = proto_read_str(in);
         x_set_top(x, name, ret);
@@ -272,6 +279,43 @@ int xserver_step(vdevice_t* dev, void* p) {
 
     uint64_t tik = kernel_tic_ms(0);
     uint32_t tm = 1000/x->config.fps;
+
+    /*pending xwm switch staged by X_DCNTL_SET_CONF (setup X pane): kill the
+      old WM and spawn the new one here in the clean main context, the same
+      rule as the mounted hook - never fork inside a hijacked IPC handler.
+      Snapshot under the lock, then kill/fork outside it so the syscalls
+      never stall input delivery. The new WM registers via X_DCNTL_SET_XWM,
+      which revalidates every window's geometry on its own.*/
+    if(x->xwm_spawn_pending) {
+        char fname[FS_FULL_NAME_MAX];
+        int old_pid = -1;
+        x_server_lock_enter();
+        x->xwm_spawn_pending = false;
+        memset(fname, 0, sizeof(fname));
+        strncpy(fname, x->config.xwm_fname, FS_FULL_NAME_MAX-1);
+        if(check_xwm(x))
+            old_pid = x->xwm_pid;
+        x->xwm_pid = -1;
+        x->xwm_uuid = 0;
+        x->xwm_changed = false;
+        x_dirty(x, -1);
+        x_server_lock_leave();
+
+        if(old_pid > 0)
+            kill(old_pid, SIGKILL);
+        if(fname[0] != 0) {
+            int pid = fork();
+            if(pid < 0) {
+                slog("xserverd: cannot fork xwm %s\n", fname);
+            }
+            else if(pid == 0) {
+                proc_detach();
+                if(proc_exec(fname) != 0)
+                    slog("xserverd: exec %s failed\n", fname);
+                exit(-1);
+            }
+        }
+    }
 
     /*physical-keyboard probe: while a real USB/BT keyboard is attached the
       on-screen XIM must not be shown, and when it goes away the XIM comes
@@ -344,6 +388,22 @@ int xserver_step(vdevice_t* dev, void* p) {
         if(x->xwm_changed) {
             if(check_xwm(x)) {
                 x->xwm_changed = false;
+                /*a replaced WM must redraw every decoration ring. An opaque
+                  frame (need_repaint_frame false) is never re-marked dirty by
+                  the desktop repaint below, so without this the ring keeps
+                  whatever the old WM left - including the zeroed ring from a
+                  DRAW_FRAME skipped while the old WM was down, which the
+                  opaque blit_win_part composites as a solid black border.
+                  Force a full ring redraw per decorated window; the new WM is
+                  live here in the step context, so DRAW_FRAME answers.*/
+                xwin_t* w = x->win_head;
+                while(w != NULL) {
+                    if(w->xinfo != NULL && !win_decoration_less(w)) {
+                        w->frame_dirty = true;
+                        w->frame_full = true;
+                    }
+                    w = w->next;
+                }
                 x_dirty(x, -1);
             }
         }

@@ -221,10 +221,8 @@ void XtermPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 					colors.w - X::hidpiSize(24), theme);
 	}
 
-	graph_draw_text_font(g, r.x + pad(),
-			apply.y + (apply.h - fs)/2,
-			"Apply saves the settings for new terminal windows.",
-			theme->getFont(), fs, subText(theme));
+	drawApplyHint(g, theme, r, apply,
+			"Apply saves the settings for new terminal windows.");
 
 	/* children repaint after this: hand the preview the pending values so
 	   slider drags and dialog results show up in the same frame */

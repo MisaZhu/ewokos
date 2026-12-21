@@ -214,6 +214,7 @@ typedef struct {
 	uint32_t bg_proc_priority;
 
 	graph_t* logo;
+	char logo_fname[FS_FULL_NAME_MAX]; //x.json "logo": path kept for the setup X pane / restart
 	char theme_name[THEME_NAME_MAX]; //x.json "theme": theme pack loaded at startup
 	char xwm_fname[FS_FULL_NAME_MAX]; //x.json "xwm": window manager spawned at startup, empty for none
 	x_theme_t theme;
@@ -298,6 +299,10 @@ typedef struct {
 	uint32_t xwm_uuid;
 	bool xwm_changed; //a new xwm registered: window geometry must be revalidated
 	bool xwm_retained_decorations;
+	/*setup asked for a different xwm (X_DCNTL_SET_CONF): the handler only
+	  stages config.xwm_fname and raises this flag; xserver_step does the
+	  kill + fork in the clean main context, never inside an IPC handler*/
+	bool xwm_spawn_pending;
 
 	bool show_cursor;
 	cursor_t cursor;

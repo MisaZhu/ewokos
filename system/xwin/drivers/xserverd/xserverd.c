@@ -206,6 +206,7 @@ static int32_t read_config(x_t* x, const char* fname) {
     }
 
     v = json_get_str_def(conf_var, "logo", "/usr/system/icons/xlogo.png");
+    strncpy(x->config.logo_fname, v, FS_FULL_NAME_MAX-1);
     x->config.logo = png_image_new(v);
 
     if(conf_var != NULL)
