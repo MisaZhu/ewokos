@@ -163,8 +163,18 @@ static int run_mode(char *app,const char *mode) {
     return app_main(!strcmp(app,"switch")?3:2,args) || !success;
 }
 
+static const char *demo;
 int main(int argc,char **argv) {
     started_us=bench_time();
+    if(argc==3 && !strcmp(argv[1],"Effects")){
+        bench_mode=demo=argv[1];
+        return app_main(2,argv+1) || !success;
+    }
+    if(argc==2 && (!strcmp(argv[1],"Tailwind") || !strcmp(argv[1],"Animations"))){
+        bench_mode=demo=argv[1];
+        char *args[]={"nshbench","--gallery",argv[1],NULL};
+        return app_main(3,args) || !success;
+    }
     const char *modes[]={"legacy","full","batch"};
     if(argc==4 && (!strcmp(argv[1],"switch") || !strcmp(argv[1],"xprocs")) &&
        (repeats=atoi(argv[3]))>=2 && repeats<=200) {
@@ -188,4 +198,169 @@ int main(int argc,char **argv) {
     }
     puts("nshbench xprocs|switch legacy|full|batch|all|reverse iterations(2..200)");
     return 2;
+}
+
+/* Only setup and scripted clicks poll for acknowledgement. During playback
+ * sample the preceding frame at loop entry, before repaint. Coalesced or
+ * still-pending updates never contribute guessed frames to the observed rate. */
+
+enum { WHEEL_X=B_FIELDS,WHEEL_Y,M_FIELDS };
+#include <ewoksys/vdevice.h>
+// Device-wide display submissions. Other clients can contribute to this
+// number. It is not a per-window scanout fence.
+static bool display_pushes(unsigned *value) {
+    char *s=dev_cmd("/dev/disp0","fps");
+    if(!s)return false;
+    const char *p=strstr(s,"frames=");
+    bool found=p!=NULL;
+    if(found)*value=strtoul(p+7,NULL,10);
+    free(s);
+    return found;
+}
+
+/* Inclusive timings. loop_pump includes tick and synchronous paint, but
+ * excludes acknowledgement polling, probe hashing and deadline sleep. */
+static bool timing_active;
+static unsigned stage_us[4][2000], stage_count[4];
+static void bench_stage(int stage,uint64_t start) {
+    if(timing_active && stage_count[stage]<2000)
+        stage_us[stage][stage_count[stage]++]=bench_time()-start;
+}
+
+static void stage_results(void) {
+    const char* names[]={"render","loop_pump","hash_sample","tick"};
+    for(int i=0;i<4;i++){
+        repeats=stage_count[i];
+        if(!repeats)continue;
+        uint64_t sum=0;
+        for(int j=0;j<repeats;j++)sum+=stage_us[i][j];
+        printf("MOTION_STAGE demo=%s stage=%s n=%d avg_us=%u\n",
+               demo,names[i],repeats,(unsigned)(sum/repeats));
+        distribution(names[i],stage_us[i]);
+    }
+}
+
+static int motion_probe(xwin_t *w) {
+    static unsigned before;
+    static bool display_ok;
+    static int s[M_FIELDS], clicks, wheels, phase, count, over;
+    static unsigned seen, hash, lat[8], intervals[2000], renders;
+    static uint64_t start,last,sampled;
+    if(!bench_frames)return bench_time()-started_us>15000000?1:0;
+    static unsigned not_ready,observed;
+    if(!w->xinfo || nsh_failed() || (phase<3 && !consumed(w)))return 2;
+    uint64_t now=bench_time();
+    if(!phase && !strcmp(demo,"Effects")){
+        s[B_BX]=240; s[B_BY]=510;
+        click_self(w,s);
+        s[B_X0]=24; s[B_Y0]=300; s[B_WIDTH]=432; s[B_HEIGHT]=130;
+        phase=2; start=now;
+        return 0;
+    }
+    if(phase<2){
+        if(now-started_us>60000000)return 3;
+        if(bench_read("motionState",s,M_FIELDS)!=1)return 4;
+        int dir=s[phase?B_LAST:B_FIRST];
+        if(dir){
+            if(++wheels>120)return 5;
+            xevent_t ev={.type=XEVT_MOUSE,.state=MOUSE_STATE_MOVE,.win=w->xinfo_shm_id};
+            ev.value.mouse.x=w->xinfo->wsr.x+s[WHEEL_X];
+            ev.value.mouse.y=w->xinfo->wsr.y+s[WHEEL_Y];
+            ev.value.mouse.button=dir>0?MOUSE_BUTTON_SCROLL_DOWN:MOUSE_BUTTON_SCROLL_UP;
+            xwin_dispatch_event(w->x,&ev);
+            return 0;
+        }
+        if(!phase){
+            int want=!strcmp(demo,"Tailwind")?s[B_STATE]+1:1-s[B_STATE];
+            uint64_t t=bench_time();
+            click_self(w,s);
+            if(!consumed(w))return 6;
+            lat[clicks++]=bench_time()-t;
+            if(bench_read("motionState",s,M_FIELDS)!=1 || s[B_STATE]!=want){
+                printf("MOTION_CLICK expected=%d got=%d x=%d y=%d\n",want,s[B_STATE],s[B_BX],s[B_BY]);
+                return 7;
+            }
+            if(clicks==8){
+                repeats=clicks;
+                distribution("click_ack",lat);
+                phase=1;
+            }
+            return 0;
+        }
+        printf("MOTION_REGION demo=%s wheels=%d box=%d,%d,%d,%d\n",demo,wheels,s[B_X0],s[B_Y0],s[B_WIDTH],s[B_HEIGHT]);
+        phase=2;
+        start=now;
+        return 0;
+    }
+    if(phase==2){
+        if(now-start<1200000)return 0;
+        display_ok=display_pushes(&before);
+        start=last=now=bench_time();
+        seen=renders=bench_frames;
+        if(!region_hash(w,s,&hash))return 8;
+        phase=3;
+        timing_active=true;
+    }
+    if(now-sampled>=100000){
+        sample_usage();
+        sampled=now;
+    }
+    if(!w->xinfo->visible)return 2;
+    if(seen!=bench_frames && (w->present_pending ||
+           __atomic_load_n(&w->xinfo->update_requested,__ATOMIC_ACQUIRE) ||
+           (w->xinfo->fps_async && w->xinfo->front_index!=1))){
+        ++not_ready;
+    } else if(seen!=bench_frames){
+        unsigned curr;
+        uint64_t hash_start=bench_time();
+        if(!region_hash(w,s,&curr))return 9;
+        bench_stage(2,hash_start);
+        seen=bench_frames;
+        ++observed;
+        if(curr!=hash){
+            hash=curr;
+            intervals[count++]=now-last;
+            if(now-last>20000)over++;
+            last=now;
+        }
+    }
+    unsigned elapsed=now-start;
+    if(elapsed<8000000 && count<2000)return 0;
+    timing_active=false;
+    unsigned after;
+    if(display_ok && display_pushes(&after))
+        printf("MOTION_DISPLAY demo=%s pushes=%u fps_x100=%u\n",demo,after-before,
+               (unsigned)(100000000ULL*(after-before)/elapsed));
+    if(!cpu_samples)return 10;
+    if(count){
+        repeats=count;
+        distribution("changed_interval",intervals);
+    }
+    printf("MOTION_OBS demo=%s async=%d not_ready=%u observed=%u unobserved=%u unchanged=%u\n",
+           demo,w->xinfo->fps_async,not_ready,observed,bench_frames-renders-observed,observed-count);
+    stage_results();
+    printf("MOTION_RESULT demo=%s elapsed_us=%u renders=%u changed=%d fps_x100=%u over20ms=%d tail_us=%u cpu_x100=%u samples=%u\n",
+           demo,elapsed,bench_frames-renders,count,(unsigned)(100000000ULL*count/elapsed),over,
+           (unsigned)(now-last),(unsigned)(cpu_sum/cpu_samples/100),cpu_samples);
+    return count>1?-1:11;
+}
+
+extern void widget_gpu_stats(unsigned *) __attribute__((weak));
+int bench_probe(xwin_t *w,int entering){
+    // The setup probe runs after pumping. The timed probe exclusively runs
+    // before pumping so pending frames are retried only by production libx.
+    if(entering!=(int)timing_active)return 0;
+    if(!demo){bench_loop(w);return 1;}
+    int rc=motion_probe(w);
+    if(!rc)return 0;
+    if(widget_gpu_stats){
+        unsigned v[7]={0};
+        widget_gpu_stats(v);
+        printf("MOTION_GPU demo=%s success=%u gradient=%u shadow=%u transform=%u animation=%u fallback=%u error=%u\n",
+               demo,v[0],v[1],v[2],v[3],v[4],v[5],v[6]);
+    }
+    success=rc<0;
+    if(!success)printf("MOTION_FAIL demo=%s stage=%d\n",demo,rc);
+    xwin_close(w);
+    return 1;
 }

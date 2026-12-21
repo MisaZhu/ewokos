@@ -16,9 +16,22 @@ if out.resolve() == Path.cwd():
 main = replace(Path("main.c").read_text(), "int main(int argc,", "static int app_main(int argc,")
 main = replace(main, "    nsh_render(g->w, g->h);", """    extern unsigned bench_frames;
     ++bench_frames;
-    nsh_render(g->w, g->h);""")
-main = replace(main, "    usleep(16000);", """    extern void bench_loop(xwin_t *);
-    bench_loop(win);""")
+    uint64_t render_start=bench_time();
+    nsh_render(g->w, g->h);
+    bench_stage(0,render_start);""")
+main = replace(main, "static void app_loop(void *data) {", """static void app_loop(void *data) {
+    extern int bench_probe(xwin_t *, int);
+    if (bench_probe(data,1)) return;
+    uint64_t loop_start=bench_time();""")
+tick = "int changed = nsh_tick();"
+indent = main[:main.index(tick)].rsplit("\n", 1)[-1]
+main = replace(main, tick, ("\n" + indent).join((
+    "uint64_t tick_start=bench_time();", tick, "bench_stage(3,tick_start);"
+)))
+main = "#include <stdint.h>\nstatic uint64_t bench_time(void);\nstatic void bench_stage(int,uint64_t);\n"+main
+main = replace(main, "    desktop_pump(false);", """    desktop_pump(false);
+    bench_stage(1,loop_start);
+    if (bench_probe(win,0)) return;""")
 (out / "main.c").write_text(main + '\n#include "tests/bench.c"\n')
 
 bridge = Path("bridge.c").read_text()
