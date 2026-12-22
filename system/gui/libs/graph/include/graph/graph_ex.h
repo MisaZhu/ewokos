@@ -26,6 +26,10 @@ void graph_gaussian_blur(graph_t* g,int x, int y, int w, int h, int r);
 void graph_shadow(graph_t* g, int x, int y, int w, int h, uint8_t shadow, uint32_t color);
 /*same, for a box with rounded corners of radius round*/
 void graph_shadow_round(graph_t* g, int x, int y, int w, int h, int round, uint8_t shadow, uint32_t color);
+/*liquid-glass slab at (x,y,w,h) on g with corner radius round, sampling the
+  backdrop behind the same rect from bg (typically the desktop graph);
+  NULL bg = plain translucent glass*/
+void graph_liquid_glass(graph_t* g, int x, int y, int w, int h, int round, graph_t* bg);
 
 // Ring (annulus) drawing functions
 void graph_ring_arc(graph_t* g, int cx, int cy, int radius, int thickness, int rw,

@@ -6,6 +6,7 @@
 #include <x++/X.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 using namespace Ewok;
 
@@ -338,26 +339,36 @@ void MisaWM::drawDragFrame(graph_t* g, grect_t* r) {
 			r->w+wd*2, r->h+wd*2, wd, 0x88ffffff, false);
 }
 
-/*quarter-disk corner mask coverage, 16x16 subpixel samples per pixel (256
-  alpha levels, quantisation below one 8-bit step). The masks are cached per
-  radius so the dense grid costs nothing per frame; graph_fill_arc's 4x4 grid
-  quantised the edge alpha to 16 steps (visible stair-stepping on the 12px
-  arc) and paid an atan2f per sample for what is a pure distance test here -
-  every mask pixel sits on one side of the center, so the quadrant needs no
-  angle range at all.*/
-static void fillCornerMask(graph_t* mask, int cx, int cy, int r) {
-	float r2 = (float)(r * r);
+/*the rounded-rect SDF membership used by xlauncher's drawLiquidGlass (inRound):
+  a point is inside unless it lies in a corner square beyond the corner circle
+  centred R in from each edge. Mirrored in float so the corner mask can sample
+  it at subpixel offsets for anti-aliasing.*/
+static inline bool roundSDFInside(float x, float y, float w, float h, float R) {
+	float cx = w*0.5f, cy = h*0.5f;
+	float dx = fabsf(x-cx) - (cx-R);
+	float dy = fabsf(y-cy) - (cy-R);
+	if(dx > 0 && dy > 0)
+		return dx*dx + dy*dy <= R*R;
+	return true;
+}
+
+/*corner mask coverage = roundSDFInside sampled 16x16 per pixel (256 alpha
+  levels, quantisation below one 8-bit step), the same algorithm/density as the
+  xlauncher liquid-glass slab. Each corner is evaluated as the corner of a
+  2r x 2r square so the mask depends only on r and stays cached per radius;
+  the dense grid then costs nothing per frame.*/
+static void fillCornerMask(graph_t* mask, int corner, int r) {
+	float side = (float)(2*r);
 	for(int py = 0; py < r; py++) {
-		float y0 = (float)(py - cy);
 		for(int px = 0; px < r; px++) {
-			float x0 = (float)(px - cx);
 			int covered = 0;
 			for(int sy = 0; sy < 16; sy++) {
-				float y = y0 + ((float)sy + 0.5f) * 0.0625f;
-				float y2 = y * y;
+				float oy = ((float)sy + 0.5f) * 0.0625f;
+				float Y = (corner & 1) ? (r + py + oy) : (py + oy);
 				for(int sx = 0; sx < 16; sx++) {
-					float x = x0 + ((float)sx + 0.5f) * 0.0625f;
-					if(x * x + y2 <= r2)
+					float ox = ((float)sx + 0.5f) * 0.0625f;
+					float X = (corner & 2) ? (r + px + ox) : (px + ox);
+					if(roundSDFInside(X, Y, side, side, (float)r))
 						covered++;
 				}
 			}
@@ -384,8 +395,7 @@ void MisaWM::markFrameRound(graph_t* frame_g, grect_t* fr, int r) {
 		roundMask[i] = graph_new(NULL, r, r);
 		if(roundMask[i] == NULL || roundMask[i]->buffer == NULL)
 			return;
-		const int cx[4] = {r, r, 0, 0}, cy[4] = {r, 0, r, 0};
-		fillCornerMask(roundMask[i], cx[i], cy[i], r);
+		fillCornerMask(roundMask[i], i, r);
 	}
 
 	graph_t* mask = roundMask[0];
@@ -439,8 +449,15 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 		if((info->style & XWIN_STYLE_NO_FRAME) == 0) {
 			int round = (int)xwm.theme.round;
 			if(round > 0) {
-				/*arc first over the opaque base, mask cut last (see drawFrame below)*/
-				graph_round_3d(frame_g, r->x, r->y, r->w, r->h, round, 1, xwm.theme.frameBGColor, false);
+				/*the corner border must follow the ROUND silhouette (the square
+				  frost bands get cut away by the mask), drawn after the content
+				  blit; match the straight bands' width wd and frameBGColor tone
+				  (glassTint derives its RGB from that same background color),
+				  then cut with the mask last*/
+				int wd = (int)xwm.theme.frameW;
+				if(wd <= 0)
+					wd = 2;
+				graph_round_3d(frame_g, r->x, r->y, r->w, r->h, round, wd, xwm.theme.frameBGColor, false);
 				markFrameRound(frame_g, r, round);
 			}
 		}
@@ -494,18 +511,19 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 	}
 
     if((info->style & XWIN_STYLE_NO_FRAME) == 0) {
-		/*round the corners: draw the 3D border arc FIRST over the opaque
-		frost/content, then cut with the arc mask. The mask only lowers alpha
-		(RGB kept), so it must be the last step: blending the arc over already-
-		cut pixels would re-raise their alpha (cov + cov*(1-cov)) and bulge the
-		silhouette past the mask circle, and the non-premultiplied blend over a
-		partial-alpha dst would muddy the fringe color. With the mask last the
-		edge alpha is exactly the mask coverage and the fringe RGB is the pure
-		border color the arc drew over the opaque base. Same geometry ewokwm
-		uses, so the compositor's frame_alpha path applies.*/
+		/*round the corners: draw the border arc along the ROUND silhouette FIRST
+		over the frost/content (the square frost bands are cut away at the corner,
+		so the arc is what carries the border there), then cut with the arc mask.
+		The arc uses the straight bands' width wd and frameBGColor - the same
+		background color glassTint derives the bands' RGB from - so the corner
+		joins them in tone. The mask only lowers alpha (RGB kept), so it
+		must be the last step: blending over already-cut pixels would re-raise
+		their alpha (cov + cov*(1-cov)) and bulge the silhouette past the mask
+		circle. With the mask last the edge alpha is exactly the mask coverage.
+		Same geometry ewokwm uses, so the compositor's frame_alpha path applies.*/
 		int round = (int)xwm.theme.round;
 		if(round > 0) {
-			graph_round_3d(frame_g, r->x, r->y, r->w, r->h, round, 1, xwm.theme.frameBGColor, false);
+			graph_round_3d(frame_g, r->x, r->y, r->w, r->h, round, wd, xwm.theme.frameBGColor, false);
 			markFrameRound(frame_g, r, round);
 		}
 	}
@@ -554,27 +572,9 @@ void MisaWM::getMax(xinfo_t* info, grect_t* rect) {
 }
 
 void MisaWM::drawResize(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	(void)info;
-	if(!top)
-		return;
-	uint32_t fg, bg;
-	getColor(&fg, &bg, top);
-
-	uint32_t dark, bright;
-	graph_get_3d_color(bg, &dark, &bright);
-
-	graph_line(g,
-			r->x + r->w - xwm.theme.frameW + 1, r->y,
-			r->x + r->w, r->y, dark);
-	graph_line(g,
-			r->x + r->w - xwm.theme.frameW + 1, r->y + 1,
-			r->x + r->w, r->y + 1, bright);
-	graph_line(g,
-			r->x, r->y + r->h - xwm.theme.frameW + 1,
-			r->x, r->y + r->h, dark);
-	graph_line(g,
-			r->x + 1, r->y + r->h - xwm.theme.frameW + 1,
-			r->x + 1, r->y + r->h, bright);
+	/*no visible grip: the corner stays clean glass. getResize still
+	  supplies the hit area, so dragging the corner resizes as before*/
+	(void)g; (void)info; (void)r; (void)top;
 }
 
 void MisaWM::drawMin(graph_t* g, xinfo_t* info, grect_t* r, bool top) {

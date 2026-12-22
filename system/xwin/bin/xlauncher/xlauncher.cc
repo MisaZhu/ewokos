@@ -37,6 +37,9 @@ class AppList: public List {
 	uint32_t iconSize;
 	static const uint32_t titleMargin = 4;
 	uint32_t dockItemNum;
+	/*selection highlight radius: the WM theme's frame corner radius, so the
+	  select rounded rect matches the dock window's own rounded corners*/
+	uint32_t selRound;
 
 	string getIconFname(const char* appName, const char* file) {
 		//try theme icon first
@@ -141,7 +144,7 @@ protected:
 		if(index >= itemNum)
 			return;
 		if(index == itemSelected)
-			graph_fill_round(g, r.x, r.y, r.w, r.h, 12, theme->basic.selectBGColor);
+			graph_fill_round(g, r.x, r.y, r.w, r.h, (int)selRound, theme->basic.selectBGColor);
 
 		drawIcon(g, index, theme, r.x , r.y, r.w, r.h);
 		drawTitle(g, index, theme, r.x , r.y, r.w, r.h);
@@ -155,6 +158,7 @@ public:
 	AppList() {
 		dockItemNum = 0;
 		iconSize = 32;
+		selRound = 12;
 		for(int i=0; i<ITEM_MAX; i++)
 			memset(&items[i], 0, sizeof(item_t));
 	}
@@ -164,6 +168,12 @@ public:
 	}
 
 	bool loadConfig(const X& x) {
+		/*the WM cuts the dock frame corners with the theme's round radius;
+		  mirror it on the selection highlight (IPC once, not per repaint)*/
+		xwm_theme_t wt;
+		if(x_get_xwm_theme(&wt) == 0)
+			selRound = wt.round;
+
 		int sz = 0;
 		json_var_t* var = NULL;
 		char* str = (char*)vfs_readfile("/usr/x/xlauncher/xlauncher.json", &sz);

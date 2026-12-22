@@ -22,32 +22,84 @@ static inline void draw_aa_pixel_int(graph_t* g, int32_t x, int32_t y, uint32_t 
     }
 }
 
-// Estimate disk coverage using 4x4 subpixel sampling over the pixel square.
-// The local pixel region is [px, px+1] x [py, py+1], where px/py are distances
-// measured from the rounded corner's circle center toward the outer edges.
+// Dense corner coverage: 16x16 subpixel samples of the radial distance from the
+// corner circle center (256 alpha levels, quantisation below one 8-bit step)
+// instead of the old 4x4 grid (16 steps, visible stair-stepping on small radii).
+// On the corner square this radial test is exactly the rounded-rect SDF the xwm
+// corner mask / xlauncher inRound use, and the symmetric 16x16 offset grid
+// coincides with the mask's subpixel grid so ring and corner-cut AA fringes
+// align. Same algorithm/density as graph_round_3d so all rounded edges match.
 static inline float round_disk_coverage(float px, float py, float radius) {
-    static const float sample_offsets[4] = {0.125f, 0.375f, 0.625f, 0.875f};
     float radius_sq = radius * radius;
     int covered = 0;
 
-    for (int sy = 0; sy < 4; sy++) {
-        float y = py + sample_offsets[sy];
-        for (int sx = 0; sx < 4; sx++) {
-            float x = px + sample_offsets[sx];
-            if ((x * x + y * y) <= radius_sq)
+    for (int sy = 0; sy < 16; sy++) {
+        float y = py + ((float)sy + 0.5f) * 0.0625f;
+        float y2 = y * y;
+        for (int sx = 0; sx < 16; sx++) {
+            float x = px + ((float)sx + 0.5f) * 0.0625f;
+            if ((x * x + y2) <= radius_sq)
                 covered++;
         }
     }
 
-    return (float)covered / 16.0f;
+    return (float)covered / 256.0f;
 }
 
-// Helper function: draw rounded corner using quarter-circle coverage.
+// Per-radius corner raster cache (same idea as graph_round_3d's): the 16x16 SDF
+// coverage is paid once per (r, rw, color), then every frame / every mirrored
+// corner just blits the cached alpha bytes. rw < 0 selects the solid fill corner
+// (radius r); rw >= 0 selects the border ring (outer r + 0.5, inner r - rw). The
+// half-pixel outer bulge keeps the ring fully covering the xwm alpha-mask cut at
+// r (mask is applied after the ring), so the border survives the corner cut
+// instead of being attenuated twice; same anchors as graph_round_3d.
+typedef struct {
+    int r, rw;
+    uint32_t color;
+    uint8_t* alpha;
+} round_corner_cache_t;
+static round_corner_cache_t round_cache[8];
+static unsigned round_cache_evict;
+
+static const uint8_t* round_corner_raster(int r, int rw, uint32_t color) {
+    for (unsigned i = 0; i < 8; i++) {
+        round_corner_cache_t* c = &round_cache[i];
+        if (c->alpha != NULL && c->r == r && c->rw == rw && c->color == color)
+            return c->alpha;
+    }
+    if (r <= 0 || r > 256)
+        return NULL;
+    round_corner_cache_t* slot = &round_cache[round_cache_evict++ % 8];
+    free(slot->alpha);
+    slot->alpha = calloc((size_t)r * r, 1);
+    slot->r = r; slot->rw = rw; slot->color = color;
+    if (slot->alpha == NULL)
+        return NULL;
+    uint8_t fg_alpha = (color >> 24) & 0xFF;
+    float inner = (rw >= 0) ? (float)(r - rw) : 0.0f;
+    if (inner < 0.0f)
+        inner = 0.0f;
+    for (int dy = 0; dy < r; dy++) {
+        for (int dx = 0; dx < r; dx++) {
+            float cov = (rw >= 0)
+                ? round_disk_coverage((float)dx, (float)dy, (float)r + 0.5f)
+                : round_disk_coverage((float)dx, (float)dy, (float)r);
+            if (rw >= 0 && inner > 0.0f) {
+                cov -= round_disk_coverage((float)dx, (float)dy, inner);
+                if (cov < 0.0f)
+                    cov = 0.0f;
+            }
+            slot->alpha[dy * r + dx] = (uint8_t)(fg_alpha * cov);
+        }
+    }
+    return slot->alpha;
+}
+
+// Helper function: draw rounded corner using the cached SDF fill coverage.
 static inline void draw_round_corner_fill(graph_t* g, int32_t corner_x, int32_t corner_y,
                                           int32_t cx, int32_t cy, int32_t r,
                                           uint32_t color, int mirror_x, int mirror_y) {
-    uint8_t fg_alpha = (color >> 24) & 0xFF;
-
+    const uint8_t* raster = round_corner_raster(r, -1, color);
     for (int32_t dy = 0; dy < r; dy++) {
         for (int32_t dx = 0; dx < r; dx++) {
             int px = corner_x + cx + (mirror_x ? -dx : dx);
@@ -56,31 +108,19 @@ static inline void draw_round_corner_fill(graph_t* g, int32_t corner_x, int32_t 
             if (px < 0 || px >= g->w || py < 0 || py >= g->h)
                 continue;
 
-            float cov = round_disk_coverage((float)dx, (float)dy, (float)r);
-            uint8_t alpha = (uint8_t)(fg_alpha * cov);
-
+            uint8_t alpha = raster ? raster[dy * r + dx]
+                : (uint8_t)(((color >> 24) & 0xFF) * round_disk_coverage((float)dx, (float)dy, (float)r));
             if (alpha > 0)
                 draw_aa_pixel_int(g, px, py, color, alpha);
         }
     }
 }
 
-// Helper function: draw rounded corner border using quarter-circle ring coverage.
+// Helper function: draw rounded corner border using the cached SDF ring coverage.
 static inline void draw_round_corner_round(graph_t* g, int32_t corner_x, int32_t corner_y,
                                            int32_t cx, int32_t cy, int32_t r, int32_t rw,
                                            uint32_t color, int mirror_x, int mirror_y) {
-    uint8_t fg_alpha = (color >> 24) & 0xFF;
-
-    /*keep the radial width anchored on the inner side (inner = r - rw) so
-      the ring matches the rw-pixel straight edges at the junctions, but
-      push the outer edge half a pixel outwards: the arc apex bulges
-      slightly so it meets the straight edges smoothly instead of looking
-      recessed at the corners*/
-    float outer_radius = (float)r + 0.5f;
-    float inner_radius = (float)(r - rw);
-    if (inner_radius < 0.0f)
-        inner_radius = 0.0f;
-
+    const uint8_t* raster = round_corner_raster(r, rw, color);
     for (int32_t dy = 0; dy < r; dy++) {
         for (int32_t dx = 0; dx < r; dx++) {
             int px = corner_x + cx + (mirror_x ? -dx : dx);
@@ -89,16 +129,21 @@ static inline void draw_round_corner_round(graph_t* g, int32_t corner_x, int32_t
             if (px < 0 || px >= g->w || py < 0 || py >= g->h)
                 continue;
 
-            float outer_cov = round_disk_coverage((float)dx, (float)dy, outer_radius);
-            float inner_cov = 0.0f;
-            if (inner_radius > 0.0f)
-                inner_cov = round_disk_coverage((float)dx, (float)dy, inner_radius);
-
-            float cov = outer_cov - inner_cov;
-            if (cov < 0.0f)
-                cov = 0.0f;
-
-            uint8_t alpha = (uint8_t)(fg_alpha * cov);
+            uint8_t alpha;
+            if (raster) {
+                alpha = raster[dy * r + dx];
+            } else {
+                float inner = (float)(r - rw);
+                if (inner < 0.0f)
+                    inner = 0.0f;
+                float cov = round_disk_coverage((float)dx, (float)dy, (float)r + 0.5f);
+                if (inner > 0.0f) {
+                    cov -= round_disk_coverage((float)dx, (float)dy, inner);
+                    if (cov < 0.0f)
+                        cov = 0.0f;
+                }
+                alpha = (uint8_t)(((color >> 24) & 0xFF) * cov);
+            }
             if (alpha > 0)
                 draw_aa_pixel_int(g, px, py, color, alpha);
         }

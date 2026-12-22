@@ -486,6 +486,93 @@ void graph_shadow(graph_t* g, int x, int y, int w, int h, uint8_t shadow, uint32
     graph_shadow_round(g, x, y, w, h, 0, shadow, color);
 }
 
+/*rounded-rect membership for the liquid-glass slab: the same integer SDF
+  the xlauncher dock glass uses (corner circle centred R in from each edge)*/
+static inline bool liquid_glass_inside(int x, int y, int w, int h, int R) {
+    if(x < 0 || y < 0 || x >= w || y >= h)
+        return false;
+    int cx = w/2, cy = h/2;
+    int dx = abs(x-cx) - (cx-R);
+    int dy = abs(y-cy) - (cy-R);
+    if(dx > 0 && dy > 0)
+        return dx*dx + dy*dy <= R*R;
+    return true;
+}
+
+/*liquid-glass slab, the xlauncher dock glass minus the animated glint: the
+  backdrop behind (x,y,w,h) is sampled from bg, frosted and lens-refracted
+  (centre magnified, edges compressed) into a translucent rounded slab with
+  a specular rim. bg is typically the screen/desktop graph sampled at the
+  same coordinates; NULL bg falls back to plain translucent glass.*/
+void graph_liquid_glass(graph_t* g, int x, int y, int w, int h, int round, graph_t* bg) {
+    if(g == NULL || g->buffer == NULL || w <= 0 || h <= 0)
+        return;
+
+    grect_t r = {x, y, w, h};
+    if(!graph_insect(g, &r))
+        return;
+    if(g->clip.w > 0 && g->clip.h > 0) {
+        if(!grect_insect(&g->clip, &r))
+            return;
+    }
+    int R = round;
+    if(R < 0) R = 0;
+    if(R > r.w/2) R = r.w/2;
+    if(R > r.h/2) R = r.h/2;
+
+    bool glass = false;
+    if(bg != NULL && bg->buffer != NULL) {
+        /*shm canvases so the frost blur and the blts can ride the
+          g2d/arch acceleration paths instead of generic C*/
+        graph_t* back = graph_new_shm(r.w, r.h);
+        graph_t* lens = graph_new_shm(r.w, r.h);
+        if(back != NULL && lens != NULL) {
+            graph_blt(bg, r.x, r.y, r.w, r.h, back, 0, 0, r.w, r.h);
+            graph_gaussian_blur(back, 0, 0, r.w, r.h, 6);
+            float cx = r.w*0.5f, cy = r.h*0.5f;
+            const float k = 0.15f;
+            for(int yy = 0; yy < r.h; yy++) {
+                float ny = (yy-cy)/cy;
+                for(int xx = 0; xx < r.w; xx++) {
+                    float nx = (xx-cx)/cx;
+                    float rd = sqrtf(nx*nx+ny*ny);
+                    if(rd > 1.0f) rd = 1.0f;
+                    float f = 1.0f - k*(1.0f-rd*rd);
+                    int sx = (int)(cx + nx*f*cx);
+                    int sy = (int)(cy + ny*f*cy);
+                    if(sx < 0) sx = 0;
+                    if(sx >= r.w) sx = r.w-1;
+                    if(sy < 0) sy = 0;
+                    if(sy >= r.h) sy = r.h-1;
+                    uint32_t c = back->buffer[sy*back->w+sx];
+                    uint32_t a = liquid_glass_inside(xx, yy, r.w, r.h, R) ? 0x70 : 0;
+                    lens->buffer[yy*lens->w+xx] = (a<<24)|(c&0x00ffffff);
+                }
+            }
+            graph_blt_alpha_mask(lens, 0, 0, r.w, r.h, g, r.x, r.y, r.w, r.h);
+            glass = true;
+        }
+        if(back != NULL)
+            graph_free(back);
+        if(lens != NULL)
+            graph_free(lens);
+    }
+    if(!glass) {
+        /*no backdrop available: plain translucent glass*/
+        graph_fill_round(g, r.x, r.y, r.w, r.h, R, 0x70cfe4ff);
+    }
+
+    /*subtle neutral tint + top specular sheen (inset by R)*/
+    graph_fill_round(g, r.x, r.y, r.w, r.h, R, 0x14ffffff);
+    int sheen = r.h/3 > 2 ? r.h/3 : 2;
+    if(r.w > 2*R)
+        graph_fill_rect(g, r.x+R, r.y+1, r.w-2*R, sheen, 0x1affffff);
+    /*bright rim + inner refraction band*/
+    graph_round(g, r.x, r.y, r.w, r.h, R, 1, 0x80ffffff);
+    if(r.w > 2 && r.h > 2)
+        graph_round(g, r.x+1, r.y+1, r.w-2, r.h-2, R>1?R-1:0, 1, 0x28ffffff);
+}
+
 // Helper function: draw anti-aliased pixel (using integer alpha)
 static inline void draw_aa_pixel_int_ex(graph_t* g, int32_t x, int32_t y, uint32_t color, uint8_t alpha) {
     if (alpha <= 0) return;
@@ -522,25 +609,30 @@ static inline uint32_t blend_45deg_color(uint32_t c1, uint32_t c2, float t) {
     return 0xFF000000 | (r << 16) | (g << 8) | b;
 }
 
-// Estimate disk coverage using 4x4 subpixel sampling over the pixel square,
-// same coverage model as round.c so 3d rings align with graph_fill_round.
-// The local pixel region is [px, px+1] x [py, py+1], measured from the
-// rounded corner's circle center toward the outer edges.
+// Dense corner coverage: 16x16 subpixel samples of the radial distance from the
+// corner circle center (256 alpha levels, quantisation below one 8-bit step).
+// On the corner square this radial test is exactly the rounded-rect SDF the xwm
+// corner mask / xlauncher inRound use (their origin-relative corner test reduces
+// to distance-from-center), and the symmetric 16x16 offset grid coincides with
+// the mask's subpixel grid, so ring and corner-cut AA fringes align. The old 4x4
+// grid quantised edge alpha to 16 steps (visible stair-stepping).
+// draw_round_corner_3d caches the raster per radius, so the dense grid costs
+// nothing per frame.
 static inline float round_disk_coverage_3d(float px, float py, float radius) {
-    static const float sample_offsets[4] = {0.125f, 0.375f, 0.625f, 0.875f};
     float radius_sq = radius * radius;
     int covered = 0;
 
-    for (int sy = 0; sy < 4; sy++) {
-        float y = py + sample_offsets[sy];
-        for (int sx = 0; sx < 4; sx++) {
-            float x = px + sample_offsets[sx];
-            if ((x * x + y * y) <= radius_sq)
+    for (int sy = 0; sy < 16; sy++) {
+        float y = py + ((float)sy + 0.5f) * 0.0625f;
+        float y2 = y * y;
+        for (int sx = 0; sx < 16; sx++) {
+            float x = px + ((float)sx + 0.5f) * 0.0625f;
+            if ((x * x + y2) <= radius_sq)
                 covered++;
         }
     }
 
-    return (float)covered / 16.0f;
+    return (float)covered / 256.0f;
 }
 
 // Helper function: draw 3D rounded corner (quarter-circle ring coverage with 45-degree split)
@@ -589,16 +681,14 @@ static inline void draw_round_corner_3d(graph_t* g, int32_t corner_x, int32_t co
     uint8_t upper_alpha = (upper_color >> 24) & 0xFF;
     uint8_t lower_alpha = (lower_color >> 24) & 0xFF;
 
-    /*push the outer edge half a pixel outwards, same rationale as round.c's
-      draw_round_corner_round: the arc apex meets the straight edges smoothly,
-      and when an alpha mask cuts the corner at radius r afterwards (xwm frame
-      corners), the outer fringe pixel is fully covered by the ring so its RGB
-      is the pure border color instead of a ring/base mix; the mask clips the
-      bulge so the silhouette stays the exact mask circle*/
+    /*push the outer edge half a pixel past the mask-cut radius r: the xwm cuts
+      the corner with an alpha mask at r AFTER drawing the ring, so if the ring
+      outer boundary also sat at r the arc would be attenuated twice (ring cov
+      x mask cov) and the border would vanish at the corners. With the bulge the
+      ring fully covers the mask silhouette and the mask shapes its outer edge;
+      inner boundary = concentric rounded rect at r-rw (border width rw)*/
     float outer_radius = (float)r + 0.5f;
     float inner_radius = (float)(r - rw);
-    if (rw == 1)
-        inner_radius -= 0.5f;
     if (inner_radius < 0.0f)
         inner_radius = 0.0f;
 
@@ -621,6 +711,8 @@ static inline void draw_round_corner_3d(graph_t* g, int32_t corner_x, int32_t co
             bool clipped = px < clip_min_x || px > clip_max_x || py < clip_min_y || py > clip_max_y;
             if(clipped && (slot == NULL || slot->pixels == NULL)) continue;
 
+            /*dense radial coverage on the mask-aligned subpixel grid; the +0.5
+              outer bulge keeps the ring covering the mask-cut silhouette*/
             float outer_cov = round_disk_coverage_3d((float)dx, (float)dy, outer_radius);
             if (outer_cov <= 0.0f) continue;
 
