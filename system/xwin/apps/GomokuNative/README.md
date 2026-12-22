@@ -25,7 +25,7 @@ python3 porting.qemu/test_gomoku.py --native --output /tmp/gomoku-native
 
 The test removes NSH and the original game from the disposable guest copy
 before startup. It checks four turns, difficulty selection, undo, hint and
-restart. Use `--rootfs PATH` to test a prepared root filesystem.
+restart. Native mode also verifies playing White in a maximized window. Use `--rootfs PATH` to test a prepared root filesystem.
 
 For the host rules and AI tests, run these commands in this directory.
 

@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from test_desktop import H, PORT, W, click, move, qmp
+from test_desktop import H, PORT, W, click, controls, move, qmp
 from test_nsh_gallery import machine, wait_for
 
 
@@ -98,7 +98,8 @@ def exercise(proc, work, out, timeout, native):
         return b"".join(data[(r*W+cx-radius)*3:(r*W+cx+radius)*3]
                         for r in range(cy-radius, cy+radius))
 
-    def check(name, pairs, hints=0):
+    def check(name, pairs, hints=0, as_white=False):
+        counts = [pairs + int(as_white), pairs, hints]
         # Detect actual intersections so subsequent clicks never overwrite the AI.
         while time.monotonic() < deadline:
             data = frame()
@@ -109,13 +110,14 @@ def exercise(proc, work, out, timeout, native):
                     for points, color in zip(stones, colors):
                         if tile.count(color) > pitch*pitch*.04:
                             points.add((col, row))
-            if list(map(len, stones)) == [pairs, pairs, hints] and stones[0] == played:
+            if (list(map(len, stones)) == counts and stones[int(as_white)] == played
+                    and (not as_white or (0, 0) in stones[0])):
                 save(name + ".png")
-                print(name, "black, white, hints:", pairs, pairs, hints, flush=True)
+                print(name, "black, white, hints:", *counts, flush=True)
                 return stones[1]
             time.sleep(.3)
         save("missing-" + name + ".png")
-        raise RuntimeError(f"Expected {pairs} pairs and {hints} hints at {name}")
+        raise RuntimeError(f"Expected black, white and hint counts {counts} at {name}")
 
     # Control positions in the default 480x640 layout relative to the board center.
     def control(dx, dy):
@@ -146,6 +148,30 @@ def exercise(proc, work, out, timeout, native):
     click(proc, control(115, 318))
     played.clear()
     check("restart", 0)
+
+    if native:
+        click(proc, control(166, 260))  # White starts with an AI move on center.
+        check("white", 0, as_white=True)
+        title = controls(frame())
+        if not title:
+            raise RuntimeError("Missing window controls")
+        click(proc, (title[0]+28, title[1]))
+        while time.monotonic() < deadline:
+            data = frame()
+            title, bounds = controls(data), board_bounds(data)
+            if title and title[0] < 80 and bounds and bounds[2]-bounds[0] > 900:
+                break
+            time.sleep(.3)
+        else:
+            save("missing-wide.png")
+            raise RuntimeError("No maximized board")
+        left, top, right, bottom = bounds
+        x, y = (left+right)//2, (top+bottom)//2
+        pitch = round((right-left+5)/16)
+        check("maximized", 0, as_white=True)
+        played.add((1, 0))
+        click(proc, coords(1, 0))
+        check("wide", 1, as_white=True)
 
 
 def run(args, work):
