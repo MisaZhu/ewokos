@@ -77,6 +77,10 @@ static void mac9Socket(int frameW, int titleH, int* y, int* s) {
 	int t = hs(1);
 	if(t < 1) t = 1;
 	int sy = frameW - 3*t;
+	/*maximized / frameless windows carry no ring (frameW 0): the band starts
+	  at the window edge itself, never above it, or the socket's top rows
+	  would be clipped off-window*/
+	if(sy < 0) sy = 0;
 	int mb = sy - 3*t;
 	if(mb < 0) mb = 0;
 	int sh_ = titleH - mb - 2*t;
@@ -366,6 +370,7 @@ void Mac9WM::getClose(xinfo_t* info, grect_t* rect) {
 	int sy, s;
 	mac9Socket(frameW, (int)xwm.theme.titleH, &sy, &s);
 	rect->x = frameW - 3*hs(1);
+	if(rect->x < 0) rect->x = 0; /*no ring: flush at the window edge*/
 	rect->y = sy;
 	rect->w = s;
 	rect->h = s;
@@ -512,9 +517,13 @@ void Mac9WM::drawTitle(graph_t* desktop_g, graph_t* frame_g, xinfo_t* info, grec
 
 	/*the title band starts right below the top flat band (4 rows from the
 	  window top), not at the full frame width: the reference stripes sit
-	  flush under the flat #ccc rows*/
+	  flush under the flat #ccc rows. Maximized / frameless windows carry no
+	  ring (r->y is 0), so the band starts at the window edge itself instead
+	  of 3 rows above it - a negative origin would clip the stripes, the
+	  sockets and the title ink off-window*/
 	int sy = r->y - 3*t;
-	graph_fill_rect(frame_g, r->x, sy, r->w, r->h+3*t, face);
+	if(sy < 0) sy = 0;
+	graph_fill_rect(frame_g, r->x, sy, r->w, r->y + r->h - sy, face);
 
 	/*the eye reads the whole grey bar between the outer black outline and the
 	  client separator as the title bar: above the stripes sit the frame bevel
@@ -544,9 +553,14 @@ void Mac9WM::drawTitle(graph_t* desktop_g, graph_t* frame_g, xinfo_t* info, grec
 	}
 
 	/*shadow row (focused only) + hard black separator into the client; the
-	  white junction row below them is painted by mac9Frame*/
-	if(top)
+	  white junction row below them is painted by mac9Frame - except on
+	  maximized / frameless windows, where the frame never runs (xwm.c skips
+	  draw_frame at XWIN_STATE_MAX), so the title owns that row itself*/
+	if(top) {
 		graph_fill_rect(frame_g, r->x, r->y+r->h-3*t, r->w, t, MAC9_SHADOW);
+		if(r->y <= 0)
+			graph_fill_rect(frame_g, r->x, r->y+r->h-t, r->w, t, MAC9_BEVEL_HI);
+	}
 	graph_fill_rect(frame_g, r->x, r->y+r->h-(top ? 2*t : t), r->w, t, MAC9_BLACK);
 
 	/*centered title on a solid plate interrupting the stripes, clipped to the
