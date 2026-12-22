@@ -37,7 +37,7 @@
 好处立竿见影：
 
 1. **换肤 = 换进程**。仓库里现成三个窗口管理器：
-   [opencde](../../system/xwin/xwm/opencde/)（SGI IRIX 4Dwm/Motif 风格，系统默认）、
+   [opencde](../../projects/xwm/opencde/)（SGI IRIX 4Dwm/Motif 风格，系统默认）、
    [ewok](../../system/xwin/xwm/ewok/)（圆角+阴影的现代风格）与
    [misa](../../system/xwin/xwm/misa/)——
    三个都在 `system/xwin/xwm/` 下。改一行启动脚本就能整体换脸；
@@ -361,7 +361,7 @@ xwm 的实现被拆成清晰的三层，你只需要写最上面一层：
   再减去窗口自身"，用整数 SDF 逐像素算 alpha，圆角处的月牙形
   阴影自然出现，不需要手工拼接直条和圆弧。
 
-对比之下 [OpenCDEWM](../../system/xwin/xwm/opencde/OpenCDEWM.cc)
+对比之下 [OpenCDEWM](../../projects/xwm/opencde/OpenCDEWM.cc)
 （约 400 行）复刻了 SGI IRIX 4Dwm 的外观：黑描边 + 两像素斜面的凸起
 Motif 线脚边框、棋盘格抖动表面、卡其/灰色平涂标题栏配斜切标题、
 黑描边浮雕按钮刻蚀图案——无圆角、无阴影、失焦不半透明。
