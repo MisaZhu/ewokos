@@ -1,17 +1,16 @@
-# MTT E300 手把手：构建、TFTP 启动、驱动测试与预期结果
+# MTT E300 手把手：构建、启动介质、驱动测试与预期结果
 
 > 语言: [English](e300-step-by-step.md) | **中文**
 
 板：MThreads MTT E300（M1000 “长江” SoC），插在 M1000 AIMODULE 参考载板上。
-流程：**构建 → 打包内核与 initramfs → 通过 U-Boot TFTP 装载 → 串口登录 →
+流程：**构建 → 打包内核与 initramfs → 安装到启动介质 → 启动并登录 →
 验证驱动与吞吐**。踩过的坑与诊断方法集中在第 8 章，主流程只写该做什么。
 
 - 机器目录是 `hardwares/mthreads/mtt.e300`。
 - 第 5、6 节的数字来自 **2026-12-21/22 真机验证**：M1000 AIMODULE 参考板、
-  64 GiB 模组、U-Boot 2025.04、SMP 内核（`make -C kernel SMP=yes`）、
-  U-Boot TFTP 启动。
-- 当前移植是纯串口控制台，并且从 TFTP initrd 启动（`rootfs = self`）；
-  eMMC/NVMe 上还没有持久 rootfs。板级细节见
+  64 GiB 模组、U-Boot 2025.04、SMP 内核（`make -C kernel SMP=yes`）。
+- 当前移植是纯串口控制台，并以 `initramfs.img` 作为 rootfs 启动
+  （`rootfs = self`）；eMMC/NVMe 上还没有持久 rootfs。板级细节见
   `hardwares/mthreads/mtt.e300/README.md`。
 
 ---
@@ -21,16 +20,12 @@
 | 项 | 要求 |
 |---|---|
 | 交叉工具链 | 提供 `aarch64-none-elf-gcc` 的 Arm GNU Toolchain（同 8gen3）；用 `which aarch64-none-elf-gcc` 确认 |
-| 主机打包工具 | `mke2fs`（ext3）与 `e2cp`（e2fsprogs）；如果通过调试服务操作板子还需要 `python3` |
-| 目标板 | MTT E300 模组接 M1000 AIMODULE 参考载板，已上电并接好串口与千兆网口 |
-| 串口 / 调试主机 | 树莓派调试主机（`raspi-mcp`，`192.168.8.1`）：CP2102N 串口 `/dev/ttyUSB0`，115200 8N1；`board-pxe-mcp` 服务在 TCP 8899；TFTP 根目录 `/home/tony/board-pxe-mcp/pxe/tftp/` |
-| TFTP 文件 | 构建出的 `kernel.bin`、`initramfs.img`，以及 M1000 BSP 的板级 DTB `m1000-aimodule.dtb` |
-| 复位 / 安全约束 | 通过调试主机复位目标（`hw_reset {"via":"gpio"}`，Pi GPIO BCM19）；不要用 U-Boot 的 `reset` 命令，不要执行 `saveenv`。stock NVMe/eMMC 内容只作只读测试，禁止写入。 |
-
-调试主机服务是逐行 JSON-RPC。最小调用脚本 `/tmp/mcpq.py` 见
-`hardwares/mthreads/mtt.e300/README.md` 的 “MCP debug workflow” 一节；
-下文以 `python3 /tmp/mcpq.py <tool> <json-args>` 调用。本地使用时先建隧道：
-`ssh -N -L 127.0.0.1:18899:127.0.0.1:8899 raspi-mcp`。
+| 主机打包工具 | `mke2fs`（ext3）与 `e2cp`（e2fsprogs） |
+| 目标板 | MTT E300 模组接 M1000 AIMODULE 参考载板，已上电并接好串口控制台 |
+| 串口控制台 | 调试串口（UART7）115200 8N1，用于 U-Boot 提示符与 EwokOS 登录 shell |
+| 启动介质 | U-Boot 可读取的启动源，根目录放置 `kernel.bin`、`initramfs.img` 与板级 DTB `m1000-aimodule.dtb`（已验证路径为 TFTP 启动服务器；见第 3 章） |
+| 网络（可选） | `gem0` 千兆网口用于网络启动与 `nettest`；板卡 DHCP/静态地址，主机与板卡同网段 |
+| 复位 / 安全约束 | 通过板载复位/电源控制复位目标；不要用 U-Boot 的 `reset` 命令，不要执行 `saveenv`。stock NVMe/eMMC 内容只作只读测试，禁止写入。 |
 
 ---
 
@@ -55,7 +50,7 @@ make -C boot              # -> boot/kernel.bin + boot/initramfs.img（16 MiB ext
   （`libsocket` + `netd`），最后编入 `hwprobe` 和 `nettest`。
 - `make -C boot` 只校验并打包已构建产物，不会重编内核或用户态。
 
-### 2.1 TFTP 前检查产物
+### 2.1 安装前检查产物
 
 ```bash
 ls -l kernel/kernel.bin boot/kernel.bin boot/initramfs.img
@@ -73,36 +68,26 @@ debugfs -R 'ls -l /drivers' boot/initramfs.img
 
 ---
 
-## 3. U-Boot TFTP 部署
+## 3. 安装到启动介质
 
-把启动包拷到树莓派 TFTP 根目录，DTB 也要放在同一目录。
+把启动包和板级 DTB 安装到启动介质根目录。已验证的 U-Boot 网络启动路径中，
+启动介质就是提供给 U-Boot 的 TFTP 根目录。
 
 ```bash
-scp boot/kernel.bin boot/initramfs.img raspi-mcp:/home/tony/board-pxe-mcp/pxe/tftp/
-# m1000-aimodule.dtb 也必须存在于该目录
+cp boot/kernel.bin boot/initramfs.img m1000-aimodule.dtb <BOOT_MEDIA>/
 ```
 
-调试 Pi 的 `eth0` 在 `192.168.8.1` 提供 TFTP；该 U-Boot 有
-`tftpboot`/`bootp`/`ping`，但没有 `pxe`、`sysboot`、`wget` 或 `dhcp`。
-把载板的 `gem0` 网口（`ethernet@734000`）接到 Pi。U-Boot 已配置好静态
-`ipaddr=192.168.8.10`、`serverip=192.168.8.1` 以及
-`tftpblocksize=1468` / `tftpwindowsize=1`（默认 512 字节块慢到不可用）。
+U-Boot 环境已提供装载地址与网络参数（`${dtbaddr}`、`${kerneladdr}`、
+`${initrdaddr}`、`serverip`、`ipaddr`），按实际网络配置即可。载板的
+`gem0` 网口（`ethernet@734000`）接入网络。该 U-Boot 有
+`tftpboot`/`bootp`/`ping`，但没有 `pxe`、`sysboot`、`wget` 或 `dhcp`；
+保持 `tftpblocksize=1468` 与 `tftpwindowsize=1`（默认 512 字节块慢到不可用）。
 
 ### 3.1 进入 U-Boot 提示符
 
-```bash
-python3 /tmp/mcpq.py hw_status '{}'
-python3 /tmp/mcpq.py hw_reset '{"via":"gpio"}'
-# 轮询串口缓存，一旦出现
-# "Press <SPACE> key to stop autoboot in  2s" 立即发送空格：
-python3 /tmp/mcpq.py serial_control '{"action":"write","text":" ","eol":"none"}'
-python3 /tmp/mcpq.py serial_log '{"action":"read","lines":50}'
-```
-
-串口日志约每 40 ms 轮询一次；autoboot 停止窗口只有 2 秒。终止条件要同时
-识别成功标记 `U-Boot>` 和终态失败标记（`Starting kernel`、`Kernel panic`、
-`Bad Linux ARM64 Image magic!`、`TFTP error` 等）。不要用 U-Boot 的
-`reset` 命令：它会让这块板挂住，只能再走 GPIO 复位。
+上电或复位板卡，在出现 `Press <SPACE> key to stop autoboot in 2s` 时立即
+发送空格打断 autoboot。该窗口只有 2 秒；等待 `U-Boot>` 提示符。错过窗口时
+板卡会继续执行已配置的启动命令。
 
 ### 3.2 装载并启动
 
@@ -122,7 +107,7 @@ U-Boot 地址与行为预期：
 | `${dtbaddr}` | `0x810100000` | `booti` 前 U-Boot 可能把 DTB 迁移到高地址（实测 `0x17bebbe000`）；内核从 `x0` 拿到迁移后的地址并在早期启动时拷贝 |
 | `${kerneladdr}` | `0x810200000` | 内核 Image 头为 `text_offset = 0` 且 flags BIT(3)，U-Boot 将其留在该地址（不搬移到 DRAM 基址） |
 | `${initrdaddr}` | `0x818200000` | 始终用 `${initrdaddr}`，不要写死模板默认的 `0x812200000` |
-| `${filesize}` | initramfs 大小 | 最后一次 `tftpboot` 后，U-Boot 把 initramfs 字节数传给 `booti` |
+| `${filesize}` | initramfs 大小 | 最后一次启动装载后，U-Boot 把 initramfs 字节数传给 `booti` |
 
 initramfs 通过 DTB `/chosen/linux,initrd-start/end` 传给内核，作为启动
 ext3 rootfs 挂载。
@@ -158,7 +143,7 @@ sdfsd: ext3_init ret=0
 sdfsd: entering device_run mnt=/
 sdfsd: mount collect ret=0 kids=5
 sdfsd: mount published
-e300 eth: ready mac=ac:86:d1:10:0e:36 phy=4f51:e91b link=1
+e300 eth: ready mac=<board-mac> phy=<phy-id> link=1
 ethernet device initialized, dev=net1
 e300 fand: ready speed=30% period=10000 raw=0xb3 enabled=1
 usbhostd: init begin node=/dev/usb0 rootfs_probe=0
@@ -171,8 +156,8 @@ init: starting rescue shell
 ...
 [/dev/tty0] login:
 netd: link generation 0 -> 1 on /dev/eth0, address re-announced
-DHCP IP: 192.168.8.10
-DHCP GATEWAY: 192.168.8.1
+DHCP IP: <board-ip>
+DHCP GATEWAY: <gateway>
 ```
 
 `I/TC: Secondary CPU ...` 是 PSCI `CPU_ON` 唤醒从核时 OP-TEE 的正常打印。
@@ -194,10 +179,10 @@ Ewok micro-kernel OS, M1000 AIMODULE Board, V 0.01
 # sessiond / session / shell 分布在不同 CPU 核 0-11 上
 ```
 
-在调试 Pi 上验证连通性：
+在同网段主机上验证连通性：
 
 ```bash
-ping -c 2 192.168.8.10
+ping -c 2 <board-ip>
 ```
 
 ---
@@ -209,10 +194,10 @@ ping -c 2 192.168.8.10
 
 | 命令 | 检查项 | 预期关键输出（2026-12-21/22 板端实测） |
 |---|---|---|
-| `hwprobe` | GEM 寄存器、Cadence eMMC 初始化与扇区 0 读取、PCIe1/PCIe3 ECAM 扫描、NVMe identify 与 LBA 读取 | `EMMC init=0 sectors=122159104 stage=12 int=c0ff8080 err=0000`、`EMMC read0 rc=512`；`NVME init=0`、`Lexar SSD NQ7A1 1TB`、`nsze=2000409264`、`bs=512`、LBA1 `EFI PART`、LBA802 ext magic `53ef` |
+| `hwprobe` | GEM 寄存器、Cadence eMMC 初始化与扇区 0 读取、PCIe1/PCIe3 ECAM 扫描、NVMe identify 与 LBA 读取 | `EMMC init=0 sectors=122159104 stage=12 int=c0ff8080 err=0000`、`EMMC read0 rc=512`；`NVME init=0`、NVMe 型号串、`nsze=2000409264`、`bs=512`、LBA1 `EFI PART`、LBA802 ext magic `53ef` |
 | `hwprobe bench` | eMMC PIO/ADMA 读带宽、NVMe 64 KiB / 512 KiB 读带宽 | `BENCH emmc init=0 bus=8 hs=1 adma=1`；1 MiB 单扇区 `ms=93`（约 11 MB/s）；2 MiB 连续多块 `ms=45..46`（约 45 MB/s）；NVMe 64 KiB `ms≈40`（约 1.6 GB/s）、512 KiB `ms≈27..29`（约 2.3–2.4 GB/s） |
 | `hwprobe i2cprobe` | M1000 I2C host、i2c7 的 PCA9555、i2c5 的 RT5672、不存在总线/器件 | i2c7 `probe=0`，PCA9555 寄存器 `ff ff ff ff 00 00 fb ff`，写回相同配置再读回一致，1000 次读约 135 µs/次；i2c5 RT5672 `probe=0`；i2c6/i2c11 与不存在的 0x50 probe 非 0 |
-| `hwprobe ethprobe` | GEM0/GEM1 寄存器与 MDIO PHY 探测 | gem0 报 MAC `ac:86:d1:10:0e:36` 且有 PHY；gem1 报 MAC `ac:86:d1:10:0e:37` 但该载板上 PHY 无响应 |
+| `hwprobe ethprobe` | GEM0/GEM1 寄存器与 MDIO PHY 探测 | gem0 报出 MAC 且有响应 PHY；gem1 报出 MAC 但该载板上 PHY 无响应 |
 | `hwprobe qspitest` | `mt-qspi` NOR flash JEDEC ID 与读路径 | `QSPI bsp init=0 idrc=0 id=85 20 19`；`0x6a0000` 起字节与 U-Boot 参照一致（`aa 55 bb 2a 14 00 f6 00 ...`），包括 13 字节非对齐尾段 |
 | `hwprobe gpioprobe` | pin 6 / pin 93 上电平匹配的输出→输入→恢复安全测试 | `GPIO pin6 in=1 out-same=1 restored=1`；pin93 相同 |
 | `hwprobe usbprobe` | PCIe3 Renesas xHCI 能力与端口状态 | `XHCI id=1912:0014`、`ver=0100`、`ports=8 slots=32`、`ac64=1 csz=1`，未接设备时所有端口 `ccs=0` |
@@ -221,27 +206,27 @@ ping -c 2 192.168.8.10
 
 ### 5.1 网络基准
 
-板子自动通过 DHCP 获得 `192.168.8.10/24`；Pi 调试主机是 `192.168.8.1`。
-所有负载测试使用字节 `0x5a` 并校验零损坏。先在 Pi 上起好对应端口的
-`0x5a` UDP/TCP sink 或 source，再从板端发起。
+板子自动通过 DHCP 获得 `<board-ip>/24`。对测主机与板卡同网段
+（`<host-ip>`）；所有负载测试使用字节 `0x5a` 并校验零损坏。先从主机侧
+起好对应端口的 `0x5a` UDP/TCP sink 或 source，再从板端发起。
 
 板端命令：
 
 ```text
-nettest udp-tx 192.168.8.1 5001 3 1400
+nettest udp-tx <host-ip> 5001 3 1400
 nettest udp-rx 6001 3
-nettest tcp-tx 192.168.8.1 5002 3 1400
+nettest tcp-tx <host-ip> 5002 3 1400
 nettest tcp-rx 6002 3
 ```
 
 主机侧准备：
 
-- `udp-tx`：Pi 在 5001 端口起 UDP sink 至少 4 秒，和板端 `pkts` 对账。
-- `udp-rx`：Pi 向 `192.168.8.10:6001` 以线速发送 `0x5a` 负载 3 秒（高速
+- `udp-tx`：主机在 5001 端口起 UDP sink 至少 4 秒，和板端 `pkts` 对账。
+- `udp-rx`：主机向 `<board-ip>:6001` 以线速发送 `0x5a` 负载 3 秒（高速
   突发数字用 C 发送器测得）。
-- `tcp-tx`：Pi 在 5002 端口起 TCP server 读到 EOF；核对字节数完全一致且
+- `tcp-tx`：主机在 5002 端口起 TCP server 读到 EOF；核对字节数完全一致且
   负载正确。
-- `tcp-rx`：Pi TCP client 连接 `192.168.8.10:6002` 发送 `0x5a`；板端打印
+- `tcp-rx`：主机 TCP client 连接 `<board-ip>:6002` 发送 `0x5a`；板端打印
   接收字节数且 `bad=0`。
 
 板端预期输出（实测）：
@@ -253,7 +238,7 @@ NETTEST tcp-tx bytes=... errs=0 ms=3000 kbps=143000
 NETTEST tcp-rx bytes=115143000 bad=0 ms=... kbps=304000
 ```
 
-UDP TX 时 Pi sink 收到的包数与板端完全一致（315 Mbps 那轮
+UDP TX 时主机 sink 收到的包数与板端完全一致（315 Mbps 那轮
 84,380/84,380 包，零丢包）。UDP RX 时驱动统计 `dropped=0 rxe=0`；主机
 超速突发下的剩余丢包发生在 netd socket 队列，而不是 GEM 驱动。具体 kbps
 随主机负载波动。
@@ -268,7 +253,7 @@ UDP TX 时 Pi sink 收到的包数与板端完全一致（315 Mbps 那轮
 | eMMC 2 MiB 连续多块读 | PIO 231 ms（约 8.9 MB/s）→ **ADMA2 45–46 ms（约 44.5–45.5 MB/s）** | 8-bit HS 50 MHz 下约 45 MB/s（线速 50 MB/s 的约 91%） |
 | NVMe 64 MiB 读 | 64 KiB 请求约 40 ms（约 1.6 GB/s）；512 KiB 请求 27–29 ms（**约 2.3–2.4 GB/s**） | cached 512 KiB bounce，按 MDTS 截断 |
 | PCA9555 写+读延迟 | 231 µs/次（100 µs 状态轮询 sleep）→ **约 135 µs/次**（短自旋 + 10 µs） | 1000 次读基准 |
-| Ethernet UDP TX | 约 237 Mbps | **约 315 Mbps**，Pi sink 收齐包数 |
+| Ethernet UDP TX | 约 237 Mbps | **约 315 Mbps**，主机 sink 收齐包数 |
 | Ethernet UDP RX | 约 190 Mbps 且突发丢包；10 ms 轮询 + 16 项 ring | **约 645 Mbps**，3 秒 172,761 包，`bad=0`，驱动 `dropped=0 rxe=0` |
 | Ethernet TCP RX | 约 194–249 Mbps，偶发 IP 长度错误 | **约 304 Mbps**，115,143,000 字节逐字节一致，`bad=0` |
 | Ethernet TCP TX | 约 141 Mbps | **约 143 Mbps** |
@@ -315,28 +300,26 @@ UDP TX 时 Pi sink 收到的包数与板端完全一致（315 Mbps 那轮
   `make -C boot KERNEL_VARIANT=_up`。
 - **`make -C boot` 报缺少 system 产物**：先跑 `make -C system`；`boot` 只
   打包已有产物。
-- **缺少 `mke2fs` / `e2cp`**：安装 e2fsprogs（macOS：
-  `brew install e2fsprogs`），打包用其 `mke2fs` 和 `e2cp` 创建 16 MiB ext3
-  initramfs。
+- **缺少 `mke2fs` / `e2cp`**：安装 e2fsprogs（提供 `mke2fs` 和 `e2cp`，
+  打包用它们创建 16 MiB ext3 initramfs）。
 - **开 MMU 后 `.init` 代码挂住**：`-fPIC` 下 `.init` 里默认可见性的全局
   变量可能经高半区 GOT 访问，而物理早期窗口未映射这些高地址。早期启动
   数据必须 hidden 或放固定物理暂存（见 `kernel/bsp/start.c` 与
   `e300_image_header.S`）。
 
-### 8.2 U-Boot、TFTP 与复位
+### 8.2 U-Boot、启动介质与复位
 
 - **`resetting ...` 后板子挂住**：U-Boot `reset` 命令在这块板上会挂起；
-  始终用 MCP `hw_reset {"via":"gpio"}`（Pi GPIO BCM19）复位。
+  改用板载复位/电源控制复位。
 - **错过 autoboot 停止窗口**：`Press <SPACE> key to stop autoboot in 2s`
-  很短；约每 40 ms 轮询串口，一出现就发不带 EOL 的空格。不停下时 U-Boot
-  会走已配置的 TFTP/NVMe 启动。
+  很短；一出现就发送空格。不停下时 U-Boot 会继续执行已配置的启动命令。
 - **TFTP 极慢**：需要 U-Boot 的 `tftpblocksize=1468`、
   `tftpwindowsize=1`；默认 512 字节块实测约 18.6 KiB/s。
-- **`Bad Linux ARM64 Image magic!`**：TFTP 失败或装载了错误文件；检查 Pi
-  TFTP 根目录、网线是否接 `gem0`、`kernel.bin` 是否为打包后的 ARM64
-  Image。不要 `saveenv`，直接使用现有环境变量。
+- **`Bad Linux ARM64 Image magic!`**：启动介质装载失败或装了错误文件；
+  检查 TFTP 根目录内容、网线是否接 `gem0`、`kernel.bin` 是否为打包后的
+  ARM64 Image。不要 `saveenv`。
 - **initrd 地址错或 rootfs 损坏**：使用 `${initrdaddr}`（已保存为
-  `0x818200000`），不要用模板默认 `0x812200000`，并把最后一次 TFTP 的
+  `0x818200000`），不要用模板默认 `0x812200000`，并把最后一次装载的
   `${filesize}` 传给 `booti`。
 
 ### 8.3 设备树与启动内存
@@ -383,7 +366,7 @@ UDP TX 时 Pi sink 收到的包数与板端完全一致（315 Mbps 那轮
 
 ## 参考
 
-- 板级细节、bring-up 记录、MCP 流程与完整驱动日志：
+- 板级细节、bring-up 记录与完整驱动日志：
   `hardwares/mthreads/mtt.e300/README.md`
 - 同级移植流程与文档风格：
   `docs/benchmark/q8b-kuda-step-by-step.zh.md`

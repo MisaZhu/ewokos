@@ -141,7 +141,7 @@ doorbell.
 |------|------|
 | [99 Glossary: A Quick Terminology Reference](99-glossary.md) | Every abbreviation and term: full English name, meaning, first-appearance chapter |
 | [Q8B Step by Step: Build, SD Card, Boot Test and Expected Results](../../docs/benchmark/q8b-kuda-step-by-step.md) | Manual build inside the platform directory, the MBR SD layout (EFI partition plus ext3 system partition), the boot test with expected serial output, measured three-model numbers, the UEFI DRAM frequency settings, and a troubleshooting chapter | `hardwares/qcom/8gen3/` |
-| [MTT E300 Step by Step: Build, TFTP Boot, Driver Tests and Expected Results](../../docs/benchmark/e300-step-by-step.md) | Building the SMP kernel, userspace and 16 MiB ext3 initramfs bundle; U-Boot TFTP deployment with the saved load addresses; serial login and 12-core PSCI expectations; eMMC/NVMe/GEM/I2C/QSPI/GPIO/xHCI/fan test commands and measured throughput; current hardware boundaries and troubleshooting | `hardwares/mthreads/mtt.e300/` |
+| [MTT E300 Step by Step: Build, Boot Media, Driver Tests and Expected Results](../../docs/benchmark/e300-step-by-step.md) | Building the SMP kernel, userspace and 16 MiB ext3 initramfs bundle; boot media installation for the U-Boot TFTP boot bundle and saved load addresses; serial login and 12-core PSCI expectations; eMMC/NVMe/GEM/I2C/QSPI/GPIO/xHCI/fan test commands and measured throughput; current hardware boundaries and troubleshooting | `hardwares/mthreads/mtt.e300/` |
 
 ## Hardware Requirements
 

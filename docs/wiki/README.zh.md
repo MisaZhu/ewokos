@@ -132,7 +132,7 @@ CUDA 兼容的 graph 如何以一次门铃编排整批发射。
 |------|------|
 | [99 术语表·专业名词速查](99-glossary.zh.md) | 全部缩写与专业名词：英文全称、含义、首次出现章节 |
 | [Q8B 手把手：构建、SD 卡、启动测试与预期结果](../../docs/benchmark/q8b-kuda-step-by-step.zh.md) | 在平台目录内手工构建、MBR SD 布局（EFI 分区 + ext3 system 分区）、带预期串口输出的启动测试、三模型实测数字、UEFI DDR 频率设置，排查集中在最后一章 | `hardwares/qcom/8gen3/` |
-| [MTT E300 手把手：构建、TFTP 启动、驱动测试与预期结果](../../docs/benchmark/e300-step-by-step.zh.md) | SMP 内核、用户态与 16 MiB ext3 initramfs 打包；U-Boot TFTP 部署及已保存装载地址；串口登录与 12 核 PSCI 预期；eMMC/NVMe/GEM/I2C/QSPI/GPIO/xHCI/风扇测试命令与实测吞吐；当前硬件边界与问题排查 | `hardwares/mthreads/mtt.e300/` |
+| [MTT E300 手把手：构建、启动介质、驱动测试与预期结果](../../docs/benchmark/e300-step-by-step.zh.md) | SMP 内核、用户态与 16 MiB ext3 initramfs 打包；启动介质（U-Boot TFTP 启动包）安装及已保存装载地址；串口登录与 12 核 PSCI 预期；eMMC/NVMe/GEM/I2C/QSPI/GPIO/xHCI/风扇测试命令与实测吞吐；当前硬件边界与问题排查 | `hardwares/mthreads/mtt.e300/` |
 
 ## 硬件要求
 
