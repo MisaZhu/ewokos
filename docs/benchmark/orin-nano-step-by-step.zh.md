@@ -38,19 +38,43 @@
 
 ---
 
-## 2. 构建（都在机器目录内执行）
+## 2. 构建
+
+机器目录内先构建内核、带 GPU 加速的 xwin 用户态和引导包：
 
 ```bash
 export PATH="$PATH:<aarch64-none-elf-toolchain>/bin"
-cd hardwares/nvidia/orin.nano
+cd hardwares/nvidia/orin.nano              # Orin NX 用 hardwares/nvidia/orin.nx
 
-make -C kernel HW=orin.nano ARCH=aarch64     # -> kernel/kernel.bin（SMP，6 核）
-make -C system x HW=orin.nano ARCH=aarch64   # 用户态；final 落到 system/build_aarch64/
-make -C efi                                  # -> efi/{BOOTAA64.EFI,kernel.bin,initramfs.img(+.lz4)}
+make -C kernel HW=orin.nano ARCH=aarch64     # -> kernel/kernel.bin（SMP，6/8 核）
+make -C system x HW=orin.nano ARCH=aarch64   # xwin 用户态 + GPU 加速守护；final 落到 system/build_aarch64/
+make -C efi SELF_ROOT=0                      # -> efi/{BOOTAA64.EFI,kernel.bin,initramfs.img(+.lz4)}
 ```
 
-- `system` 目标：`all = basic + usb`，`x` 含桌面；`final` 把 `system/build_aarch64/orin.nano/rootfs`
-  拷进 `system/build_aarch64`（`FINAL_DIR`）后**删除源目录**，`efi` 打包读的就是 `FINAL_DIR`。
+- `system` 目标：`all = basic + usb`，`x` 含 GPU 加速桌面（2D 走 VIC、3D 走 GA10B）；
+  `final` 把 `system/build_aarch64/orin.nano/rootfs` 拷进 `FINAL_DIR` 后**删除源目录**，
+  `sd`/`efi` 打包读 `FINAL_DIR`。`make gui` 的 profile 默认不启动 `g2dd`，GPU 加速与
+  3D 应用必须用 `x`。
+- `system` 构建会生成 `drivers/orin.nano/{gpud,g2dd,ga10bd}`；`GPU_FW_DIR` 必须指向 L4T
+  `ga10b` 固件目录，固件会装入 rootfs 的 `/fs/nvidia/ga10b`（缺失时 GPU/3D 路径退回 CPU）。
+
+构建 **3D 应用**需要额外编 `projects/opengl`、`projects/imgui` 和目标应用，再执行一次
+`final` 合并到 `FINAL_DIR`，最后才能生成包含应用的 rootfs 镜像。以下在**仓库根目录**执行
+（Orin NX 把 `orin.nano` 换成 `orin.nx`）：
+
+```bash
+make -C hardwares/nvidia/orin.nano/system x HW=orin.nano ARCH=aarch64
+make -C projects/opengl HW=orin.nano ARCH=aarch64
+make -C projects/imgui HW=orin.nano ARCH=aarch64
+make -C projects/3dapps/opengl/ocean HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system final HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system sd HW=orin.nano ARCH=aarch64
+```
+
+`ocean` 只是示例；要一次构建全部 3D 示例（3dapps 及其 opengl/vulkan/imgui 依赖），可用
+`make -C hardwares/nvidia/orin.nano/system projs 3dapps HW=orin.nano ARCH=aarch64`，它会
+自动执行 `final`，之后再跑 `system sd`。只跑 `make -C system x` 不会编入 `/apps/opengl`
+下的 3D 应用。
 - **UP/SMP 都只产出 `kernel.bin`**：`config.mk` 两个分支的 `KERNEL_VARIANT` 都是空，
   `make.rule` 的 objcopy 写死 `kernel.bin`；`kernel_up.bin` 只是磁盘上的陈旧手工件
   （`autoboot.py:127-129` 也记了这点）。要测 UP 就 `make -C kernel SMP=no` 之后**立刻**把
@@ -75,8 +99,9 @@ nvcc -arch=sm_87 -cubin \
   76 ms，而 decode 不受影响。用 `cuobjdump -res-usage` 验：函数数不得超过 `KUDA_MAX_KERNELS`
   的 128 核上限，且不能有 `_Z…` 修饰名。系统构建会把它装成 `/models/ops.cubin`。
 - **llm**：`make -C projects/llm HW=orin.nano ARCH=aarch64`（头文件顺序 gguf → tok → engine → bin）。
-  因为 `final` 会搬走并删掉 `rootfs`，**打包前先确认 `system/build_aarch64/bin/llm` 是自己那份**
-  （按 size/mtime 认），别急着重编。
+  构建产物进入 `system/build_aarch64/orin.nano/rootfs/bin/llm`；编完还需执行
+  `make -C hardwares/nvidia/orin.nano/system final` 和 `system sd` 才会进入 rootfs 镜像。
+  打包前确认 `hardwares/nvidia/orin.nano/system/build_aarch64/bin/llm` 是自己那份（按 size/mtime 认）。
 - **共享 `system/basic/**/aarch64/*.o` 不是 per-HW**：别的机器构建会覆盖（曾导致 init.o 被污染、
   启动卡在 `init: /sbin/sdfsd [ok]` 之后）。判据是看 `.d` 文件里的 `build_aarch64/<HW>/include`
   路径，并在打包前 `strings` 一下 staged 的 `sbin/init`。
@@ -105,9 +130,9 @@ nvcc -arch=sm_87 -cubin \
 
 USB / SD 持久 rootfs（同一张卡）：
 
-- `make -C hardwares/nvidia/orin.nx/system x` + `make -C .../system sd` 生成
-  `root_aarch64.img`（512MB ext3），`make -C .../efi SELF_ROOT=0` 生成 `rootfs=auto`
-  的 initramfs。
+- `make -C hardwares/nvidia/orin.nx/system x`（需要 3D 应用时按第 2 章构建并 `final`）+
+  `make -C .../system sd` 生成 `root_aarch64.img`（512MB ext3），
+  `make -C .../efi SELF_ROOT=0` 生成 `rootfs=auto` 的 initramfs。
 - rootfs 写入最后一个 MBR 分区，ESP 放置 loader、内核与 initramfs，UEFI 选择本地可移动
   设备启动；串口判据见第 5 章。
 - 使用能在 USB2 根口路径上稳定枚举的 USB rootfs 介质。
@@ -197,9 +222,12 @@ sudo find /mnt/efi -type f | sort
 sudo mount -o loop,ro /mnt/efi/orin/INITRAMFS.IMG /mnt/img
 sudo grep -n '^rootfs' /mnt/img/etc/kernel/kernel.conf    # sd/usb 等外部策略，不是 self
 e2ls -l /mnt/img:/sbin | grep -E 'sdfsd|switchroot'      # SD 后端要在
-e2ls -l /mnt/img:/drivers/orin.nano | grep -E 'gpud|sdprobe'
+e2ls -l /mnt/img:/drivers/orin.nano | grep -E 'gpud|ga10bd|sdprobe'
 sudo umount /mnt/img
 sudo head -3 /mnt/system/etc/init.rd                      # 持久化 profile 要在
+ls /mnt/system/drivers/orin.nano/{gpud,g2dd,ga10bd}      # GPU 加速守护要在
+ls /mnt/system/fs/nvidia/ga10b | head                    # GA10B 固件要在
+ls /mnt/system/apps/opengl/ocean                         # 3D 应用（按第 2 章构建）要在
 sudo sha256sum /mnt/efi/EFI/BOOT/BOOTAA64.EFI /mnt/efi/orin/{KERNEL.BIN,INITRAMFS.IMG}
 sudo umount /mnt/efi /mnt/system
 ```
@@ -245,6 +273,7 @@ USB 持久 rootfs 会先出现 `[uefi] boot source=usb`、`usbhostd: msc claimed
 | `init: rootfs selected=sd bootnet=0`（或 USB rootfs 的 `selected=usb`） | 外部 rootfs 挂载成功；只有所有后端失败时才会落到 rescue console |
 | `[/dev/tty0] login:` **只出现一次并等待输入** | 启动完成，串口输入可用 |
 | `gpud: resident GA10B service at /dev/gpu (bring-up on first open)` | GPU 服务常驻就绪 |
+| `orin g2d: VIC 2D path available` / `orin g3d: GA10B bring-up OK` | xwin profile 已启用 VIC 2D 与 GA10B 3D；缺 GPU 固件或未用 `x` profile 时回退 CPU |
 
 当前树**默认** `rootfs = sd` / `SELF_ROOT = 0`：boot RAMFS profile 跑完后 init 选择外部 rootfs
 并 switchroot；没有可用持久 rootfs（或显式 `SELF_ROOT=1`）时才回退到 boot RAMFS 的串口 rescue
@@ -252,7 +281,7 @@ console，`root`/`root` 登录调试串口。
 
 ---
 
-## 6. 跑 LLM
+## 6. 跑 3D 与 LLM 测试
 
 ### 6.1 GPU 服务
 
@@ -262,7 +291,32 @@ console，`root`/`root` 登录调试串口。
 日志：`gpud: client pid N opened (idx …)` / `released (idx …)` / `died, reclaiming session`。
 `devcmd /dev/gpu` 支持 `stat`、`pipeline on|off`、`memclk on|off`、`prof on|off|reset|dump`。
 
-### 6.2 模型来源
+### 6.2 3D 测试
+
+按第 2 章构建 3D 应用并执行 `final`/`sd` 后，rootfs 包含 `/apps/opengl/ocean/ocean` 等应用。
+启动到 xwin 桌面后，在 xterm（或板端 shell）中运行：
+
+```sh
+cd /apps/opengl/ocean
+./ocean fpslog
+```
+
+- 可选参数：`scale2`（1/2 分辨率渲染）、`nohud`（关闭 HUD）、`check`（冻结时间并打印固定
+  frame hash）、`fpsfile:<path>`（FPS 写入文件）。
+- 其他 3D 示例（按第 2 章构建全部 `3dapps` 后可用）：
+  `/apps/opengl/colorglass/colorglass fpslog`、
+  `/apps/opengl/teapot/teapot /tmp/teapot_fps 800 600`。
+- 判定：窗口 HUD 显示 `Renderer: GPU`，画面持续渲染；`fpslog` 每秒打印 `ocean: fps=N`；
+  串口/启动日志包含 `orin g2d: VIC 2D path available`、`gpud: client pid ... opened`、
+  `ga10b: pgl tile rasterizer ready`、`orin g3d: GA10B bring-up OK`。
+- 若 HUD 显示 `Renderer: CPU` 或日志为 `GA10B bring-up DECLINED`：检查 rootfs 是否含
+  `/fs/nvidia/ga10b` 固件、`/etc/init.rd` 是否为 xwin profile（`VIC2D_ENABLE=1`、
+  `GA10B_ENABLE=1`）、`/dev/g2d` 与 `/dev/gpu` 是否存在。
+- 加速边界：2D 由 VIC 承担大块 1:1 blit、90/180/270 旋转与 scan-out 推送，其余操作走 NEON；
+  3D 由 GA10B portablegl 编译路径承担可映射到预编译内核的三角形/RGBA8 程序，不支持的
+  shader/模式回落 CPU。
+
+### 6.3 模型来源
 
 - **NFS**（`nfsfsd` 二进制已打进 initramfs，但**没有任何 profile 起它**，要手工起）：
 
@@ -273,24 +327,46 @@ console，`root`/`root` 登录调试串口。
 
 - **卡上离线**：`/models/*.gguf`（第 4.2 步拷进去的）以及 `/models/ops.cubin`（系统构建安装）。
 
-### 6.3 命令
+### 6.4 LLM 测试
+
+1. 构建并写入 rootfs（在仓库根目录执行；Orin NX 将 `orin.nano` 换成 `orin.nx`）：
+
+```sh
+make -C projects/llm HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system final HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system sd HW=orin.nano ARCH=aarch64
+```
+
+2. 板端检查文件与 GPU 后端：
+
+```sh
+ls -l /bin/llm /models/ops.cubin /models/llama.gguf
+/bin/llm --selftest /models/ops.cubin
+```
+
+`--selftest` 应输出 `selftest: N passed, 0 failed`；`--gen` 启动时应看到
+`llm: device 0: Orin Nano (GA10B)`（缺 GPU 固件或 cubin 不匹配时会退回 KUDA CPU/sim）。
+
+3. 运行单轮生成（模型放在 `/models`，或按 6.3 挂 NFS）：
 
 ```sh
 export LLM_PB=8            # prefill 批大小，默认 8
 export LLM_Q4F=2           # 只对 Gemma
-/bin/llm --gen /mnt/nfs/llama.gguf --cubin /models/ops.cubin \
+/bin/llm --gen /models/llama.gguf --cubin /models/ops.cubin \
   --ctx 512 --ignore-eos --tokens 96 \
   --prompt "Explain in one paragraph why the sky appears blue during the day."
 ```
 
+- 正常输出：生成文本 + `[N prompt tok, M gen tok, prefill ... ms, decode ... ms (... tok/s), finish=...]`；
+  串口日志出现 `gpud: client pid ... opened`。
+- 性能/自检：`/bin/llm --bench /models/model.gguf --cubin /models/ops.cubin --ctx 2048 --pp 128 --tg 16`
+  输出 prefill/decode tok/s；交互模式 `/bin/llm /models/llama.gguf --cubin /models/ops.cubin --ctx 2048`
+  用 `exit`/`quit` 退出。
 - cubin 由系统构建装进 rootfs 的 `/models/ops.cubin`（取自 `projects/kuda/cubin`）；
   引导镜像自己那份仍在 `/fs/kuda`。
 - **板端 shell 没有 `unset`**，而且 `export X=`（空串）会让引擎 `atoi("")==0` → 静默把配置改错；
-  每轮必须**显式**设成目标值。
-- 其它旋钮：`LLM_MX`（0=强制回落单列）、`LLM_MXCHECK=1`（板上核自检）、
-  `KUDA_GEMV_WARPS`（上限已放宽到 2048，实测 2048 无益，默认 1024）。
-- 交互模式：`/bin/llm /mnt/nfs/llama.gguf --cubin /models/ops.cubin --ctx 2048`
-  （`ctx` 必须 ≥ prompt + `--tokens`，交互默认 `--tokens 512`）。
+  每轮必须**显式**设成目标值。其他旋钮：`LLM_MX`（0=强制回落单列）、
+  `LLM_MXCHECK=1`（板上核自检）、`KUDA_GEMV_WARPS`（默认 1024）。
 - 发送长命令前先确认串口链路能完整回显；截断时板端只会报 `not found`。
 
 ---

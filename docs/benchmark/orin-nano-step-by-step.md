@@ -44,20 +44,44 @@ collected in chapter 9; the main flow only says what to do.
 
 ---
 
-## 2. Build (run everything inside the machine directory)
+## 2. Build
+
+Inside the machine directory, build the kernel, the GPU-accelerated xwin userspace and the boot bundle:
 
 ```bash
 export PATH="$PATH:<aarch64-none-elf-toolchain>/bin"
-cd hardwares/nvidia/orin.nano
+cd hardwares/nvidia/orin.nano              # hardwares/nvidia/orin.nx for Orin NX
 
-make -C kernel HW=orin.nano ARCH=aarch64     # -> kernel/kernel.bin (SMP, 6 cores)
-make -C system x HW=orin.nano ARCH=aarch64   # userspace; final lands in system/build_aarch64/
-make -C efi                                  # -> efi/{BOOTAA64.EFI,kernel.bin,initramfs.img(+.lz4)}
+make -C kernel HW=orin.nano ARCH=aarch64     # -> kernel/kernel.bin (SMP, 6/8 cores)
+make -C system x HW=orin.nano ARCH=aarch64   # xwin userspace + GPU-acceleration daemons; final into system/build_aarch64/
+make -C efi SELF_ROOT=0                      # -> efi/{BOOTAA64.EFI,kernel.bin,initramfs.img(+.lz4)}
 ```
 
-- `system` targets: `all = basic + usb`, `x` adds the desktop; `final` copies
-  `system/build_aarch64/orin.nano/rootfs` into `system/build_aarch64` (`FINAL_DIR`) and **deletes
-  the source**, and `efi` packaging reads `FINAL_DIR`.
+- `system` targets: `all = basic + usb`, `x` adds the GPU-accelerated desktop (VIC 2D and GA10B
+  3D); `final` copies `system/build_aarch64/orin.nano/rootfs` into `FINAL_DIR` and **deletes the
+  source**, and `sd`/`efi` packaging reads `FINAL_DIR`. The `make gui` profile does not start
+  `g2dd` by default; use `x` for GPU acceleration and 3D apps.
+- The system build produces `drivers/orin.nano/{gpud,g2dd,ga10bd}`; `GPU_FW_DIR` must point at
+  the L4T `ga10b` firmware directory, which is installed under `/fs/nvidia/ga10b` in the rootfs
+  (without it the GPU/3D path falls back to CPU).
+
+**3D apps** additionally require building `projects/opengl`, `projects/imgui` and the target app,
+then running `final` once more to merge them into `FINAL_DIR`, before creating the rootfs image.
+Run the following from the **repository root** (replace `orin.nano` with `orin.nx` for Orin NX):
+
+```bash
+make -C hardwares/nvidia/orin.nano/system x HW=orin.nano ARCH=aarch64
+make -C projects/opengl HW=orin.nano ARCH=aarch64
+make -C projects/imgui HW=orin.nano ARCH=aarch64
+make -C projects/3dapps/opengl/ocean HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system final HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system sd HW=orin.nano ARCH=aarch64
+```
+
+`ocean` is just an example; to build all 3D demos (3dapps with its opengl/vulkan/imgui
+dependencies), use `make -C hardwares/nvidia/orin.nano/system projs 3dapps HW=orin.nano
+ARCH=aarch64`, which runs `final` automatically; run `system sd` afterwards. `make -C system x`
+alone does not include applications under `/apps/opengl`.
 - **Both UP and SMP only produce `kernel.bin`**: `KERNEL_VARIANT` is empty in both branches of
   `config.mk` and the objcopy in `make.rule` hardcodes `kernel.bin`; `kernel_up.bin` is just a stale
   manual artifact (`autoboot.py:127-129` notes the same). To test UP, run `make -C kernel SMP=no`
@@ -85,8 +109,10 @@ nvcc -arch=sm_87 -cubin \
   128-entry `KUDA_MAX_KERNELS` ceiling, and no entry may be `_Z…` mangled. The system build installs this
   file as `/models/ops.cubin`.
 - **llm**: `make -C projects/llm HW=orin.nano ARCH=aarch64` (header order gguf → tok → engine →
-  bin). Because `final` moves and deletes the rootfs, **confirm `system/build_aarch64/bin/llm` is
-  your own build (by size/mtime) before packaging** instead of rebuilding blindly.
+  bin). The binary is staged under `system/build_aarch64/orin.nano/rootfs/bin/llm`; run
+  `make -C hardwares/nvidia/orin.nano/system final` and `system sd` afterwards to include it in
+  the rootfs image. Confirm `hardwares/nvidia/orin.nano/system/build_aarch64/bin/llm` is your own
+  build (by size/mtime) before packaging.
 - **The shared `system/basic/**/aarch64/*.o` are not per-HW**: another machine's build can overwrite
   them (this once polluted `init.o` and hung the boot right after `init: /sbin/sdfsd [ok]`). The
   check is the `build_aarch64/<HW>/include` path inside the `.d` file, plus `strings` on the staged
@@ -117,8 +143,9 @@ workarounds are no longer needed:
 
 USB / SD persistent rootfs (same card):
 
-- `make -C hardwares/nvidia/orin.nx/system x` + `make -C .../system sd` build
-  `root_aarch64.img` (512MB ext3); `make -C .../efi SELF_ROOT=0` packs the `rootfs=auto` initramfs.
+- `make -C hardwares/nvidia/orin.nx/system x` (build and `final` 3D apps too, as in
+  chapter 2, if needed) + `make -C .../system sd` build `root_aarch64.img` (512MB ext3);
+  `make -C .../efi SELF_ROOT=0` packs the `rootfs=auto` initramfs.
 - Write the rootfs to the last MBR partition, put the loader, kernel and initramfs on the ESP,
   and select the local removable device in UEFI; see chapter 5 for the serial markers.
 - Use USB rootfs media that enumerate reliably on the USB2 root-port path.
@@ -215,9 +242,12 @@ sudo find /mnt/efi -type f | sort
 sudo mount -o loop,ro /mnt/efi/orin/INITRAMFS.IMG /mnt/img
 sudo grep -n '^rootfs' /mnt/img/etc/kernel/kernel.conf    # sd/usb external policy, not self
 e2ls -l /mnt/img:/sbin | grep -E 'sdfsd|switchroot'      # the SD backend must be there
-e2ls -l /mnt/img:/drivers/orin.nano | grep -E 'gpud|sdprobe'
+e2ls -l /mnt/img:/drivers/orin.nano | grep -E 'gpud|ga10bd|sdprobe'
 sudo umount /mnt/img
 sudo head -3 /mnt/system/etc/init.rd                      # the persistent profile must be there
+ls /mnt/system/drivers/orin.nano/{gpud,g2dd,ga10bd}      # GPU-acceleration daemons must be there
+ls /mnt/system/fs/nvidia/ga10b | head                    # GA10B firmware must be there
+ls /mnt/system/apps/opengl/ocean                         # 3D app (built per chapter 2) must be there
 sudo sha256sum /mnt/efi/EFI/BOOT/BOOTAA64.EFI /mnt/efi/orin/{KERNEL.BIN,INITRAMFS.IMG}
 sudo umount /mnt/efi /mnt/system
 ```
@@ -263,6 +293,7 @@ prints `selected=sd`.
 | `init: rootfs selected=sd bootnet=0` (or `selected=usb` for USB rootfs) | external rootfs mounted; only a complete backend failure falls back to the rescue console |
 | `[/dev/tty0] login:` **appearing once and waiting for input** | boot finished and serial input works |
 | `gpud: resident GA10B service at /dev/gpu (bring-up on first open)` | the GPU service is resident and ready |
+| `orin g2d: VIC 2D path available` / `orin g3d: GA10B bring-up OK` | xwin profile enabled VIC 2D and GA10B 3D; missing firmware or a non-`x` profile falls back to CPU |
 
 With the current tree's **defaults** (`rootfs = sd`, `SELF_ROOT = 0`), init selects the external
 rootfs after the boot RAMFS profile and switchroots; only when no persistent rootfs is usable (or
@@ -271,7 +302,7 @@ where you log in as `root`/`root` on the debug UART.
 
 ---
 
-## 6. Running the LLM
+## 6. Running 3D and LLM tests
 
 ### 6.1 The GPU service
 
@@ -282,7 +313,33 @@ gives each client a 4GB GPU VA window. Log lines: `gpud: client pid N opened (id
 `released (idx …)` / `died, reclaiming session`. `devcmd /dev/gpu` supports `stat`,
 `pipeline on|off`, `memclk on|off`, `prof on|off|reset|dump`.
 
-### 6.2 Where the models come from
+### 6.2 3D tests
+
+After building 3D apps and running `final`/`sd` per chapter 2, the rootfs contains
+`/apps/opengl/ocean/ocean` and other examples. From an xterm (or board shell) in the xwin desktop:
+
+```sh
+cd /apps/opengl/ocean
+./ocean fpslog
+```
+
+- Options: `scale2` (1/2-resolution render), `nohud` (disable HUD), `check` (freeze time and print
+  a fixed frame hash), `fpsfile:<path>` (write FPS to a file).
+- Other examples (available after building all `3dapps` per chapter 2):
+  `/apps/opengl/colorglass/colorglass fpslog`,
+  `/apps/opengl/teapot/teapot /tmp/teapot_fps 800 600`.
+- Expected: the on-screen HUD shows `Renderer: GPU` and the scene animates; `fpslog` prints
+  `ocean: fps=N` once per second; serial/boot logs contain `orin g2d: VIC 2D path available`,
+  `gpud: client pid ... opened`, `ga10b: pgl tile rasterizer ready`, and
+  `orin g3d: GA10B bring-up OK`.
+- If the HUD shows `Renderer: CPU` or the log says `GA10B bring-up DECLINED`, check the rootfs
+  `/fs/nvidia/ga10b` firmware, that `/etc/init.rd` is the xwin profile (`VIC2D_ENABLE=1`,
+  `GA10B_ENABLE=1`), and that `/dev/g2d` and `/dev/gpu` exist.
+- Acceleration scope: VIC handles large 1:1 blits, 90/180/270 rotates and scan-out pushes; other
+  2D operations stay on NEON. GA10B handles portablegl triangle/RGBA8 programs that map to
+  precompiled kernels; unsupported shaders/modes fall back to CPU.
+
+### 6.3 Where the models come from
 
 - **NFS** (the `nfsfsd` binary is packed into the initramfs but **no profile starts it**, so start it
   by hand):
@@ -295,25 +352,51 @@ gives each client a 4GB GPU VA window. Log lines: `gpud: client pid N opened (id
 - **Offline on the card**: `/models/*.gguf` (copied in step 4.2) plus `/models/ops.cubin`
   (installed by the system build).
 
-### 6.3 Commands
+### 6.4 LLM tests
+
+1. Build and stage into the rootfs (from the repository root; replace `orin.nano` with `orin.nx`
+   for Orin NX):
+
+```sh
+make -C projects/llm HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system final HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system sd HW=orin.nano ARCH=aarch64
+```
+
+2. Check files and the GPU backend on the board:
+
+```sh
+ls -l /bin/llm /models/ops.cubin /models/llama.gguf
+/bin/llm --selftest /models/ops.cubin
+```
+
+`--selftest` should print `selftest: N passed, 0 failed`; `--gen` should report
+`llm: device 0: Orin Nano (GA10B)` at startup (without GPU firmware or with a mismatched cubin it
+falls back to KUDA CPU/sim).
+
+3. Run single-turn generation (model under `/models`, or mount NFS per 6.3):
 
 ```sh
 export LLM_PB=8            # prefill batch size, default 8
 export LLM_Q4F=2           # Gemma only
-/bin/llm --gen /mnt/nfs/llama.gguf --cubin /models/ops.cubin \
+/bin/llm --gen /models/llama.gguf --cubin /models/ops.cubin \
   --ctx 512 --ignore-eos --tokens 96 \
   --prompt "Explain in one paragraph why the sky appears blue during the day."
 ```
 
-- The cubin is installed into the rootfs at `/models/ops.cubin` (the system build copies it
-  from `projects/kuda/cubin`); the boot RAMFS keeps its own copy at `/fs/kuda`.
+- Expected output: generated text plus
+  `[N prompt tok, M gen tok, prefill ... ms, decode ... ms (... tok/s), finish=...]`; serial logs
+  show `gpud: client pid ... opened`.
+- Throughput / self-check:
+  `/bin/llm --bench /models/model.gguf --cubin /models/ops.cubin --ctx 2048 --pp 128 --tg 16`
+  prints prefill/decode tok/s; interactive mode is
+  `/bin/llm /models/llama.gguf --cubin /models/ops.cubin --ctx 2048` (`exit`/`quit` to leave).
+- The system build installs the cubin at `/models/ops.cubin` (copied from `projects/kuda/cubin`);
+  the boot RAMFS keeps its own copy at `/fs/kuda`.
 - **The board shell has no `unset`**, and `export X=` (empty) makes the engine's `atoi("")==0`
   silently change the configuration; always set the target value **explicitly** each round.
-- Other knobs: `LLM_MX` (0 = force single-column fallback), `LLM_MXCHECK=1` (on-board kernel self
-  check), `KUDA_GEMV_WARPS` (the limit has been relaxed to 2048; 2048 measured no better, default
-  1024).
-- Interactive mode: `/bin/llm /mnt/nfs/llama.gguf --cubin /models/ops.cubin --ctx 2048`
-  (`ctx` must be ≥ prompt + `--tokens`; interactive defaults `--tokens` to 512).
+  Other knobs: `LLM_MX` (0 = force single-column fallback), `LLM_MXCHECK=1` (on-board kernel self
+  check), `KUDA_GEMV_WARPS` (default 1024).
 - Before sending long commands, confirm the serial link echoes the full line; truncation is silent
   and the board only reports `not found`.
 
