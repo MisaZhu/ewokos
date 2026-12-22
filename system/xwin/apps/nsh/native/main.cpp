@@ -68,7 +68,10 @@ public:
 	bool install(const char* data, size_t size) {
 		UiModel* next = active == &models[0] ? &models[1] : &models[0];
 		if (!next->parse(data, size, active)) return false;
-		RootWidget* tree = new RootWidget();
+		// WidgetX keeps a root pointer across doTimer() and repaintWin().
+		// Replace only the children so the pointer remains valid.
+		RootWidget* tree = getRoot();
+		tree->clear();
 		tree->setType(Container::VERTICAL);
 		for (int i = 0; i < next->count; ++i) {
 			const auto& node = next->nodes[i];
@@ -82,7 +85,6 @@ public:
 			parent->add(widgets[i]);
 		}
 		active = next;
-		setRoot(tree);
 		refreshLabels();
 		if (xwin && xwin->xinfo) {
 			auto* info = xwin->xinfo;
