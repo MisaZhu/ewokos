@@ -12,7 +12,8 @@ collected in chapter 9; the main flow only says what to do.
   renamed), so copying them fails.
 - Unlike the Q8B setup, Orin uses GPU kernels compiled offline into a **cubin**. The resident **`gpud`** daemon
   owns the GPU; **the current tree defaults to `rootfs = sd` (external persistent rootfs)**, so the
-  SD rootfs is enabled by default. Orin NX's `rootfs = usb` persistent rootfs is covered in chapter 3.
+  SD rootfs is enabled by default. Orin NX's `rootfs = auto` persistent rootfs is covered in chapter 3;
+  the same card boots from either the onboard SD slot or a USB reader.
 - The main walkthrough still uses nvcc-built cubins. The in-house compiler kudacc (wiki ch. 31) aims to remove
   that dependency and has been tested on GA10B, raspi5 and Adreno 690. On GA10B, the 1000-token outputs for
   Llama, Qwen and Gemma matched nvcc byte for byte. See [§8.128, three-model comparison](#orin-kudacc-nvcc).
@@ -99,7 +100,8 @@ The current tree enables the persistent external rootfs by default; the old "tri
 workarounds are no longer needed:
 
 - Machine source `system/etc/basic/kernel/kernel.conf`: `rootfs = sd` (boot from external media by
-  default; the Orin NX system build overrides it to `rootfs = usb` with `ROOTFS_POLICY ?= usb`).
+  default; the Orin NX system build overrides it to `rootfs = auto` with
+  `ROOTFS_POLICY ?= auto`, trying the boot medium's SD/USB backend first).
 - `efi/Makefile`: `SELF_ROOT ?= 0`, so the staged kernel.conf policy is packed unchanged; only
   `SELF_ROOT=1` rewrites it to `rootfs = self` (RAMFS-only test image, no switchroot).
 - Persistent profiles are in the tree: `system/etc/{basic,gui,xwin}/init.rd`, staged into
@@ -113,10 +115,10 @@ workarounds are no longer needed:
   `init.c` sends `USBMSC_CMD_AUTOMOUNT=1` after switchroot for any non-USB root (SD/NVMe/self), so
   the SD boot path is unchanged.
 
-USB persistent rootfs:
+USB / SD persistent rootfs (same card):
 
 - `make -C hardwares/nvidia/orin.nx/system x` + `make -C .../system sd` build
-  `root_aarch64.img` (512MB ext3); `make -C .../efi SELF_ROOT=0` packs the `rootfs=usb` initramfs.
+  `root_aarch64.img` (512MB ext3); `make -C .../efi SELF_ROOT=0` packs the `rootfs=auto` initramfs.
 - Write the rootfs to the last MBR partition, put the loader, kernel and initramfs on the ESP,
   and select the local removable device in UEFI; see chapter 5 for the serial markers.
 - Use USB rootfs media that enumerate reliably on the USB2 root-port path.
@@ -459,7 +461,7 @@ Known constraint pairs:
 | Build chain (kernel / system / efi / cubin / llm) | ✅ delivered | build as described in chapters 1–2 |
 | Loader local path candidates | ✅ delivered | `efi/main.c` `sfs_lz4_name()` / `path_name()` |
 | SD backend | ✅ delivered | `sbin/sdfsd` is packed into the initramfs; backend is `bsp_sd.c` + `bsp_sdmmc.c` |
-| External rootfs enabled + switchroot | ✅ delivered | defaults to `rootfs = sd` / `SELF_ROOT = 0`; Orin NX builds default to `rootfs = usb` |
+| External rootfs enabled + switchroot | ✅ delivered | defaults to `rootfs = sd` / `SELF_ROOT = 0`; Orin NX builds default to `rootfs = auto` (SD slot / USB reader) |
 | Persistent profile (`/etc/init.rd`) | ✅ delivered | `system/etc/{basic,gui,xwin}/init.rd` staged by `make basic|gui|x` |
 | GPU service and cubin | ✅ delivered | resident `gpud`; cubin loaded from `/models/ops.cubin` |
 | Three-model baseline | ✅ recorded | see chapter 7 |
@@ -8897,8 +8899,8 @@ kudacc image: `adc986f1a5cef82e8949ea295f206e31` (88 kernels); original nvcc ima
   `\KERNEL.BIN` / `\EFI\BOOT\KERNEL.BIN` (same shape for the ramfs, `.LZ4` first); FAT is
   case-insensitive but keep the names uppercase.
 - **It boots but never switchroots**: check that staged
-  `system/build_aarch64/etc/kernel/kernel.conf` has an external policy (`rootfs = sd` or `usb`,
-  not `self`), that `SELF_ROOT=1` was not used, and that the rootfs has `/etc/init.rd` plus the
+  `system/build_aarch64/etc/kernel/kernel.conf` has an external policy (`rootfs = sd`, `usb` or
+  `auto`, not `self`), that `SELF_ROOT=1` was not used, and that the rootfs has `/etc/init.rd` plus the
   empty mount-point directories `/boot /dev /tmp ...`; for USB rootfs also confirm `usbhostd`
   enumerated the MSC and `sdfsd -u` succeeded (see §9.5).
 - **`sdprobe` prints but the rootfs will not mount**: look at the `init:` lines; sdfsd's SD branch

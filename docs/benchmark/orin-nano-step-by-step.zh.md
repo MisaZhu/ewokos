@@ -10,7 +10,7 @@
   `machines/nvidia/orin.nano` 在当前树里不存在**（子模块已改名），照抄会报路径错误。
 - 与 Q8B 那份的关键差别：Orin 的 GPU 核离线编译为 **cubin**，GPU 由常驻 **`gpud`** 独占；
   **当前树默认 `rootfs = sd`（外部持久 rootfs）**，SD rootfs 默认已启用；Orin NX 的
-  `rootfs = usb` 持久 rootfs 见第 3 章。
+  `rootfs = auto` 持久 rootfs 见第 3 章，同一张卡可从板载 SD 槽或 USB 读卡器启动。
 - 主流程仍使用 nvcc 编译的 cubin。自研编译器 kudacc（wiki 第 31 章）旨在去掉这一依赖，已在 GA10B、
   raspi5 和 Adreno 690 上验证。GA10B 上 Llama、Qwen、Gemma 三个用例生成的千 token 正文均与 nvcc
   逐字节一致，见 [§8.128 三模型对照](#orin-kudacc-nvcc)。[§8.132 的 nvcc 对照与 final3 单轮基准](#orin-kudacc-three-final)
@@ -88,7 +88,8 @@ nvcc -arch=sm_87 -cubin \
 当前树默认已经启用外部持久 rootfs，不需要再手动解除旧文档里的“三重锁定”：
 
 - 机器源 `system/etc/basic/kernel/kernel.conf`：`rootfs = sd`（默认从外部持久介质启动；
-  Orin NX 的 system 构建用 `ROOTFS_POLICY ?= usb` 覆写为 `rootfs = usb`）。
+  Orin NX 的 system 构建用 `ROOTFS_POLICY ?= auto` 覆写为 `rootfs = auto`，按启动介质
+  优先尝试 SD/USB 后端）。
 - `efi/Makefile`：`SELF_ROOT ?= 0`，默认把 staged 的 kernel.conf 原样打进 initramfs；
   只有 `SELF_ROOT=1` 才改写为 `rootfs = self`（RAMFS 自启动测试、不 switchroot）。
 - 持久化 profile 已在树里：`system/etc/{basic,gui,xwin}/init.rd`，由对应的
@@ -102,10 +103,10 @@ nvcc -arch=sm_87 -cubin \
   FAT32 automount，避免与 `sdfsd` 争共享 MSC 传输；`init.c` 在 **非 USB root**（SD/NVMe/self）
   switchroot 后发送 `USBMSC_CMD_AUTOMOUNT=1` 重新启用 U 盘自动挂载。因此 SD rootfs 路径不受影响。
 
-USB 持久 rootfs：
+USB / SD 持久 rootfs（同一张卡）：
 
 - `make -C hardwares/nvidia/orin.nx/system x` + `make -C .../system sd` 生成
-  `root_aarch64.img`（512MB ext3），`make -C .../efi SELF_ROOT=0` 生成 `rootfs=usb`
+  `root_aarch64.img`（512MB ext3），`make -C .../efi SELF_ROOT=0` 生成 `rootfs=auto`
   的 initramfs。
 - rootfs 写入最后一个 MBR 分区，ESP 放置 loader、内核与 initramfs，UEFI 选择本地可移动
   设备启动；串口判据见第 5 章。
@@ -421,7 +422,7 @@ gemv q6k 64、add/mul/silu 64、attention 64、rope 56、emb row 24、lm_head 1�
 | 构建链（kernel / system / efi / cubin / llm） | ✅ 已交付 | 按第 1–2 章构建 |
 | loader 本地路径候选 | ✅ 已交付 | `efi/main.c` 的 `sfs_lz4_name()` / `path_name()` |
 | SD 后端 | ✅ 已交付 | `sbin/sdfsd` 已打进 initramfs，后端为 `bsp_sd.c` + `bsp_sdmmc.c` |
-| 外部 rootfs 启用 + switchroot | ✅ 已交付 | 默认 `rootfs = sd` / `SELF_ROOT = 0`；Orin NX 构建默认 `rootfs = usb` |
+| 外部 rootfs 启用 + switchroot | ✅ 已交付 | 默认 `rootfs = sd` / `SELF_ROOT = 0`；Orin NX 构建默认 `rootfs = auto`（SD 槽 / USB 读卡器均可启动） |
 | 持久化 profile（`/etc/init.rd`） | ✅ 已交付 | `system/etc/{basic,gui,xwin}/init.rd` 由 `make basic|gui|x` 拷入 rootfs |
 | GPU 服务与 cubin | ✅ 已交付 | `gpud` 常驻，cubin 从 `/models/ops.cubin` 加载 |
 | 三模型基准 | ✅ 已记录 | 见第 7 章 |
@@ -8817,7 +8818,7 @@ kudacc 镜像：`adc986f1a5cef82e8949ea295f206e31`（88 核）；原始 nvcc 镜
 - **`[uefi] FATAL: KERNEL.BIN not found`**：本地候选只有 `\orin\KERNEL.BIN` / `\KERNEL.BIN` /
   `\EFI\BOOT\KERNEL.BIN`（ramfs 同构，先试 `.LZ4`）；FAT 大小写不敏感，但建议统一大写。
 - **起来了但不会 switchroot**：检查 staged `system/build_aarch64/etc/kernel/kernel.conf` 是否
-  外部策略（`rootfs = sd` 或 `usb`，不是 `self`）、是否误用 `SELF_ROOT=1`、rootfs 是否有
+  外部策略（`rootfs = sd`、`usb` 或 `auto`，不是 `self`）、是否误用 `SELF_ROOT=1`、rootfs 是否有
   `/etc/init.rd` 和 `/boot /dev /tmp` 等空挂载目录；USB rootfs 还要确认 `usbhostd` 枚举到
   MSC 且 `sdfsd -u` 成功（见 9.5）。
 - **`sdprobe` 有输出但 rootfs 挂不上**：看 `init:` 行；`sdfsd` 的 SD 分支失败时**不打诊断**直接
