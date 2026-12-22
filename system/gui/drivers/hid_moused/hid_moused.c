@@ -31,6 +31,7 @@
  * bypass this path and are pushed immediately.
  */
 #define MOUSE_FLUSH_MS 10u
+#define HID_WAIT_FALLBACK_US 20000u
 
 /*
  * BT mode (argv[3] == "bt"): the upstream is btd's /dev/bt0 instead of
@@ -294,9 +295,35 @@ static bool hid_connect(void) {
  * costs one empty read; a missed one cannot happen because the
  * registration never goes away.
  */
+static uint64_t _node_sync_ms = 0;
+
+/* After switchroot the boot-RAMFS mount of /dev/usb0 is remounted at a new
+   vfs node id.  Our open fd keeps working, but a block on the old node token
+   is no longer woken by usbhostd's node-scoped edge; sync the waiter token to
+   the new /dev/usb0 node so input keeps low-latency wakeups. */
+static void hid_node_sync(void) {
+    if (_bt_mode)
+        return;
+    uint64_t now = kernel_tic_ms(0);
+    if (now - _node_sync_ms < 100u)
+        return;
+    _node_sync_ms = now;
+    fsinfo_t cur;
+    memset(&cur, 0, sizeof(cur));
+    if (vfs_get_by_name(_dev_point, &cur) != 0 || cur.node == 0 ||
+            cur.node == _hid_info.node)
+        return;
+    _hid_info = cur;
+    proto_t in;
+    PF->init(&in)->addi(&in, _hid_info.node)->addi(&in, VFS_EVT_RD);
+    ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
+    PF->clear(&in);
+}
+
 static void hid_wait_report(void) {
     if (!_bt_mode) {
-        proc_block_by(_hid_info.node);
+        /* bounded wait as well: a token staleness must never wedge input */
+        proc_block_timeout(_hid_info.node, HID_WAIT_FALLBACK_US);
         return;
     }
     /* BT mode, bounded wait: an idle BT mouse produces no wakeup traffic,
@@ -373,6 +400,7 @@ static int _loop(vdevice_t* dev, void* p) {
      * bits, so a failed IPC can neither busy-spin nor wedge us forever.
      */
     hid_wait_report();
+    hid_node_sync();
 
     /*
      * Drain every queued report in one pass: reads are O_NONBLOCK, so the

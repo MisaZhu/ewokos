@@ -3,13 +3,14 @@
 > 语言: [English](orin-nano-step-by-step.md) | **中文**
 
 板：Jetson Orin Nano（6×Cortex-A78AE，GA10B / sm_87 / 8 SM），EwokOS。
-流程：**构建 → 启用 SD rootfs → 制作 SD 卡 → 上板启动 → 跑 LLM → 对照预期结果**。
+流程：**构建 → 确认外部 rootfs 策略 → 制作 SD 卡 → 上板启动 → 跑 LLM → 对照预期结果**。
 坑与诊断集中在第 9 章，主流程只写该做什么。
 
 - 机器目录是 `hardwares/nvidia/orin.nano`。**README、`autoboot.py` 与 `docs/*.md` 里写的
   `machines/nvidia/orin.nano` 在当前树里不存在**（子模块已改名），照抄会报路径错误。
 - 与 Q8B 那份的关键差别：Orin 的 GPU 核离线编译为 **cubin**，GPU 由常驻 **`gpud`** 独占；
-  **当前树默认不启用 SD rootfs**，见第 3 章。
+  **当前树默认 `rootfs = sd`（外部持久 rootfs）**，SD rootfs 默认已启用；Orin NX / USB
+  持久 rootfs（读卡器 SD）见第 3 章与 9.5。
 - 主流程仍使用 nvcc 编译的 cubin。自研编译器 kudacc（wiki 第 31 章）旨在去掉这一依赖，已在 GA10B、
   raspi5 和 Adreno 690 上验证。GA10B 上 Llama、Qwen、Gemma 三个用例生成的千 token 正文均与 nvcc
   逐字节一致，见 [§8.128 三模型对照](#orin-kudacc-nvcc)。[§8.132 的 nvcc 对照与 final3 单轮基准](#orin-kudacc-three-final)
@@ -18,7 +19,7 @@
   固定 nvcc 镜像的预填充仍更快。[§8.136 最终 86 核对照](#orin-kudacc-final86-nvcc)记录该版制品、
   三模型正反交错结果及新旧 nvcc 的适用边界。[§8.137 完整重编检查点](#orin-kudacc-full-rebuild)
   记录清理后 88/92 核的新对照与 MTP 能力边界。正文一致不代表全部算子已通过数值验证（见 §8.125）。
-- 本文按"先把 SD rootfs 启用起来再刷卡"的顺序写。**凡是当前树里没有上板验证过的步骤都标了
+- 本文按"先确认外部 rootfs 策略再刷卡"的顺序写。**凡是当前树里没有上板验证过的步骤都标了
   【待验证】**；已验证的部分在第 8 章逐项列出。
 
 ---
@@ -28,7 +29,7 @@
 | 项 | 要求 |
 |---|---|
 | 交叉工具链 | `brew install --cask gcc-aarch64-embedded`（提供 `aarch64-none-elf-*`）；`system/platform/aarch64/make.rule` 把 `AR/AS/CC/CXX/LD_BIN` 写死成这个前缀 |
-| 主机工具 | `python3`（`mkpefi.py` / `mklz4.py`）、`clang`/`clang++`（机器 `make.inc` 里 `PGL_G3D=yes` + `PGL_G3D_FRONTEND=yes`） |
+| 主机工具 | `python3`（`mkpefi.py` / `mklz4.py`）、`clang`/`clang++`（机器 `make.inc` 里 `PGL_G3D=yes` + `PGL_G3D_FRONTEND=yes`）、`e2fsprogs`（`mke2fs`）与 `e2tools`（`make sd` 用 `e2cp/e2mkdir`，校验用 `e2ls`） |
 | cubin 构建环境 | **x86_64 Linux 主机上的 CUDA nvcc**（核是离线编的，不在板上编）：`$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` + `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`；仓库脚本 `projects/kuda/scripts/build_cubins.sh`。自研替代 kudacc 已启动、验证仍在进行中（wiki 31 章） |
 | GPU 固件 | `efi/Makefile` 的 `GPU_FW_DIR ?= /Users/tony/work/gpu-fw/ga10b` → 打进 initramfs 的 `/fs/nvidia/ga10b`。**这批 blob 不在 git 里**，缺了 initramfs 就没有 GPU 固件 |
 | SD 卡 | microSD（板上是 **SDMMC1**）；容量要放得下 rootfs（+ 可选模型，三个模型合计 ~8.3GB） |
@@ -83,44 +84,35 @@ $HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
 
 ---
 
-## 3. 启用 SD rootfs（Orin 特有；当前树默认不做）
+## 3. 外部 rootfs 策略与 SD / USB 启动路径
 
-当前树有**三重锁定**，照默认构建出来的镜像不会 switchroot：
+当前树默认已经启用外部持久 rootfs，不需要再手动解除旧文档里的“三重锁定”：
 
-1. 机器源 `system/etc/basic/kernel/kernel.conf` 写着 `rootfs = self`，注释明说
-   "no persistent-disk driver is packed yet, so switchroot never runs"；
-2. `efi/Makefile:26` 的 `SELF_ROOT ?= 1` 会在打包时把 staged 的 kernel.conf **再改写回**
-   `rootfs = self`（`:215-218` 的 sed + grep 校验）；
-3. 镜像里**没有 `/etc/init.rd`**——`system/etc/` 只有 `basic/ gui/ xwin/ init.ramfs.rd`，
-   而 boot RAMFS profile 的注释写着 "the image ships no /etc/init.rd"；switchroot 之后
-   init 只跑 `/etc/init.rd`，没有它就没有持久化 profile。
+- 机器源 `system/etc/basic/kernel/kernel.conf`：`rootfs = sd`（默认从外部持久介质启动；
+  Orin NX 的 system 构建用 `ROOTFS_POLICY ?= usb` 覆写为 `rootfs = usb`）。
+- `efi/Makefile`：`SELF_ROOT ?= 0`，默认把 staged 的 kernel.conf 原样打进 initramfs；
+  只有 `SELF_ROOT=1` 才改写为 `rootfs = self`（RAMFS 自启动测试、不 switchroot）。
+- 持久化 profile 已在树里：`system/etc/{basic,gui,xwin}/init.rd`，由对应的
+  `make basic|gui|x` 拷进 `system/build_aarch64/etc/init.rd`（`make x` 是完整 xwin 桌面）。
+- `sbin/sdfsd` 已在 `efi/Makefile` 的 boot-essential 清单里；SD 后端实现是
+  `system/libs/bsp/src/bsp_sd.c`（`bsp_sd_init()` / `bsp_sd_init_physical()`）+
+  `bsp_sdmmc.c`（Tegra234 **SDMMC1**，标准 SDHCI + Tegra vendor 寄存器，polled PIO，
+  25MHz、不做 UHS/1.8V tuning，自述 hardware-unverified）。boot RAMFS profile 已启动一次性
+  `sdprobe`。
+- boot RAMFS profile 中的 `usbhostd` 以 `--no-msc-mount` 启动：USB rootfs 探测期间不启动
+  FAT32 automount，避免与 `sdfsd` 争共享 MSC 传输；`init.c` 在 **非 USB root**（SD/NVMe/self）
+  switchroot 后发送 `USBMSC_CMD_AUTOMOUNT=1` 重新启用 U 盘自动挂载。因此 SD rootfs 路径不受影响。
 
-要启用，按顺序做这四件事：
+Orin NX / USB 持久 rootfs（已上板验证，2026-12-22）：
 
-1. **改策略**：机器源 `system/etc/basic/kernel/kernel.conf` → `rootfs = auto`（或 `sd`）。
-2. **别让打包改回去**：`make -C efi SELF_ROOT=0`（跳过 `:215-218` 那段 sed）。
-3. **给 rootfs 一个持久化 profile**：在 `system/build_aarch64/etc/init.rd` 放一份，最小可用是
-   串口控制台 + GPU 服务：
-
-   ```
-   @/bin/ipcserv /drivers/orin.nano/uartd   /dev/tty0
-   @/bin/ipcserv /drivers/timerd
-   @/bin/ipcserv /drivers/piped             /dev/pipe0
-   @/bin/ipcserv /drivers/ramfsd            /tmp
-   @/bin/ipcserv /drivers/nulld             /dev/null
-   @/bin/ipcserv /sbin/sessiond
-   @/bin/bgrun /bin/session -r -t /dev/tty0
-   @/bin/ipcserv /drivers/orin.nano/gpud    /dev/gpu
-   ```
-
-   【待验证】RAMFS 阶段已经起过的 `net`/`netd`/`fand`/`usbhostd`/`hid_*` 在 switchroot 之后是否
-   还可用、还是必须在持久化 profile 里重起一遍，没有上板验证过。
-4. **确认 SD 后端在镜像里**：`sbin/sdfsd` 已经在 `efi/Makefile` 的清单里（`:46` 预检、`:225-227`
-   拷贝），SD 后端实现是 `system/libs/bsp/src/bsp_sd.c`（`bsp_sd_init()` / `bsp_sd_init_physical()`）
-   + `bsp_sdmmc.c`（Tegra234 **SDMMC1**，标准 SDHCI + Tegra vendor 寄存器，polled PIO，
-   25MHz、不做 UHS/1.8V tuning，注释写"足够跑 rootfs"，但**自述 hardware-unverified**）。
-   上板前可以先用 boot RAMFS profile 里已经有的 `@/drivers/orin.nano/sdprobe`（一次性：跑 SD init
-   序列并 dump sector 0，结果走 klog 打串口）确认控制器与卡能被认出来。
+- `make -C hardwares/nvidia/orin.nx/system x` + `make -C .../system sd` 生成
+  `root_aarch64.img`（512MB ext3），`make -C .../efi SELF_ROOT=0` 生成 `rootfs=usb`
+  的 initramfs。
+- 在 Orin Nano devkit（6 核 / 7861MB，动态板型匹配）上，用 8GB SD 卡 + USB2 HS 读卡器
+  （`14cd:1212`）成功 boot/switchroot 并启动 xwin 桌面；串口判据见第 5 章。
+- UEFI 启动顺序必须把本地 USB/可移动设备排在 PXE 前面，否则会 `boot source=net` 走 PXE。
+- 已知兼容性：aigo U330（USB3 U 盘）在这条 USB2-only 主机路径上 hub 端口复位后会掉线
+  （`0100 change=0001`，描述符读取失败）；读卡器/SD 或其他 USB2 介质可稳定工作，详见 9.5。
 
 ---
 
@@ -158,7 +150,10 @@ sudo cp efi/initramfs.img  /mnt/efi/orin/INITRAMFS.IMG
 sync; sudo umount /dev/sda1
 ```
 
-loader 的**本地**候选（`efi/main.c:786-810`）按顺序是：
+若使用压缩版 `efi/initramfs.img.lz4`，复制为 `/mnt/efi/orin/INITRAMFS.IMG.LZ4`
+（loader 先试 `.LZ4`，再试 `INITRAMFS.IMG`；两者不要同时放）。
+
+loader 的**本地**候选（`efi/main.c` 的 `sfs_lz4_name()` / `path_name()`）按顺序是：
 
 - 内核：`\orin\KERNEL.BIN` → `\KERNEL.BIN` → `\EFI\BOOT\KERNEL.BIN`
 - ramfs：`\orin\INITRAMFS.IMG` → `\INITRAMFS.IMG` → `\EFI\BOOT\INITRAMFS.IMG`
@@ -172,6 +167,11 @@ README 的部署段（`README.md:121-131`）也是这个布局，并注明"loade
 ```bash
 sudo mkfs.ext3 -b 4096 -I 128 /dev/sda2
 sudo mount /dev/sda2 /mnt/system
+# 持久 rootfs 必须带这些空挂载目录（staged 树只有文件；make sd 会自动建）
+for d in boot dev tmp mnt proc sys home home/root home/misa; do
+  sudo mkdir -p /mnt/system/$d
+done
+sudo chmod 0777 /mnt/system/tmp /mnt/system/mnt
 sudo cp -rf system/build_aarch64/* /mnt/system/
 
 # 可选：离线模型
@@ -179,6 +179,9 @@ sudo mkdir -p /mnt/system/models
 sudo cp $HOME/work/nfs-orin/{llama,model,g4}.gguf /mnt/system/models/
 sync; sudo umount /dev/sda2
 ```
+
+也可直接生成完整镜像：`make -C system x && make -C system sd`（`ROOTFS_MB` 默认 512，
+含上述空目录），然后把 `root_aarch64.img` `dd` 到 `/dev/sda2`。
 
 - ext3 必须 `-b 4096 -I 128`（256 字节 inode 会让 ext3 库出错）；`mke2fs` 那条 2038 警告属预期。
 - **rootfs 必须是最后一个起始 LBA 非零的 MBR 分区**：选择规则在共享库
@@ -194,7 +197,7 @@ sudo fdisk -l /dev/sda | tail -6
 sudo mount -o ro /dev/sda1 /mnt/efi; sudo mount -o ro /dev/sda2 /mnt/system
 sudo find /mnt/efi -type f | sort
 sudo mount -o loop,ro /mnt/efi/orin/INITRAMFS.IMG /mnt/img
-sudo grep -n '^rootfs' /mnt/img/etc/kernel/kernel.conf    # 必须是 auto（或 sd），不是 self
+sudo grep -n '^rootfs' /mnt/img/etc/kernel/kernel.conf    # sd/usb 等外部策略，不是 self
 e2ls -l /mnt/img:/sbin | grep -E 'sdfsd|switchroot'      # SD 后端要在
 e2ls -l /mnt/img:/drivers/orin.nano | grep -E 'gpud|sdprobe'
 sudo umount /mnt/img
@@ -226,10 +229,14 @@ kernel: init kernel event      ... [OK]
 kernel: loading init ... [ok]
 kernel: start cores ... 0 1 2 3 4 5
 
-init: rootfs selected=sd bootnet=0
+init: rootfs selected=sd bootnet=0      # USB 持久 rootfs（读卡器 SD）：selected=usb
 switchroot: bootfs pid=12 /boot
 [/dev/tty0] login:
 ```
+
+USB 持久 rootfs 还会先出现 `[uefi] boot source=usb`、`usbhostd: msc claimed dev=...`、
+`sdfsd: usb rootfs partition lba=...` 与 `init: rootfs selected=usb bootnet=0`；SD 卡经
+USB 读卡器启动时属于这一类（板载 SDMMC1 槽才是 `selected=sd`）。
 
 ### 5.2 判定
 
@@ -237,12 +244,13 @@ switchroot: bootfs pid=12 /boot
 |---|---|
 | `orin: gic boot-core=0 gicr=6/6` | GIC 亲和性完整；不满会打 `WARNING gicr affinity match incomplete`（MPIDR 表不匹配） |
 | 每个从核都有 `orin: PSCI CPU_ON core N … ok` | SMP 正常；缺哪个就是那个核起不来 |
-| `init: rootfs selected=sd bootnet=0` | SD rootfs 挂载成功（第 3 章没做对时这里会是 self / 没有这行） |
+| `init: rootfs selected=sd bootnet=0`（或 USB rootfs 的 `selected=usb`） | 外部 rootfs 挂载成功；只有所有后端失败时才会落到 rescue console |
 | `[/dev/tty0] login:` **只出现一次并等待输入** | 启动完成，串口输入可用 |
 | `gpud: resident GA10B service at /dev/gpu (bring-up on first open)` | GPU 服务常驻就绪 |
 
-当前树**默认**（不做第 3 章）的行为是：boot RAMFS profile 跑完 → init 走 self-root 路径落到
-串口 rescue console，`uartd`/`sessiond`/`session` 只起一次，`root`/`root` 登录 J14 UART。
+当前树**默认** `rootfs = sd` / `SELF_ROOT = 0`：boot RAMFS profile 跑完后 init 选择外部 rootfs
+并 switchroot；没有可用持久 rootfs（或显式 `SELF_ROOT=1`）时才回退到 boot RAMFS 的串口 rescue
+console，`root`/`root` 登录 J14 UART。
 
 ---
 
@@ -415,11 +423,11 @@ gemv q6k 64、add/mul/silu 64、attention 64、rope 56、emb row 24、lm_head 1�
 | 项 | 状态 | 依据 |
 |---|---|---|
 | 构建链（kernel / system / efi / cubin / llm） | ✅ 已验证 | README 构建段 + `build_cubins.sh`；README 自述"Verified (build-only, no Orin hardware attached)"（`README.md:144-176`） |
-| loader 本地路径候选 | ✅ 源码确认 | `efi/main.c:786-810`；README 部署段一致 |
+| loader 本地路径候选 | ✅ 源码确认 | `efi/main.c` 的 `sfs_lz4_name()` / `path_name()`；README 部署段一致 |
 | SD 后端存在且打进 initramfs | ✅ 源码确认 | `efi/Makefile:46,225`（`sbin/sdfsd`）、`bsp_sd.c` + `bsp_sdmmc.c` |
 | SD 控制器能被认出 | ⏳ 待验证 | `sdprobe` 一行已在 boot RAMFS profile；`bsp_sdmmc.c` 自述 hardware-unverified |
-| **SD rootfs 启用 + switchroot** | ⏳ **待验证** | 需按第 3 章改 4 处；当前树默认 `rootfs = self` 且无 `/etc/init.rd` |
-| 持久化 profile（`/etc/init.rd`） | ⏳ 待验证 | 树里没有，需自备（第 3 章给了最小版） |
+| **外部 rootfs 启用 + switchroot** | ✅ **USB rootfs 上板验证（2026-12-22）；板载 SDMMC1 待验证** | 当前树默认 `rootfs = sd` / `SELF_ROOT = 0`；8GB SD 卡经 USB2 HS 读卡器（`14cd:1212`）实测：`boot source=usb`、`msc claimed`、`sdfsd: usb rootfs partition lba=1064960`、`init: rootfs selected=usb bootnet=0`、`fbdisplayd DCE bring-up r=0` |
+| 持久化 profile（`/etc/init.rd`） | ✅ 源码 + USB rootfs 验证 | 树内 `system/etc/{basic,gui,xwin}/init.rd` 由 `make basic|gui|x` 拷入 rootfs；xwin 桌面在 USB rootfs 上拉起 |
 | GPU 服务与 cubin 跑通 | ✅ 历史上板验证 | `gpud` 日志与第 7 章的实测数据（PXE 时代） |
 | SD 上的三模型速度 | ⏳ 未测 | 第 7 章数字来自 PXE/NFS 路径；SD 上未复测 |
 
@@ -8822,8 +8830,10 @@ kudacc 镜像：`adc986f1a5cef82e8949ea295f206e31`（88 核）；原始 nvcc 镜
 
 - **`[uefi] FATAL: KERNEL.BIN not found`**：本地候选只有 `\orin\KERNEL.BIN` / `\KERNEL.BIN` /
   `\EFI\BOOT\KERNEL.BIN`（ramfs 同构，先试 `.LZ4`）；FAT 大小写不敏感，但建议统一大写。
-- **起来了但不会 switchroot**：几乎一定是第 3 章那三重锁定之一——机器源 `rootfs = self`、
-  `SELF_ROOT ?= 1` 打包时改写回 self、或 rootfs 里没有 `/etc/init.rd`。
+- **起来了但不会 switchroot**：检查 staged `system/build_aarch64/etc/kernel/kernel.conf` 是否
+  外部策略（`rootfs = sd` 或 `usb`，不是 `self`）、是否误用 `SELF_ROOT=1`、rootfs 是否有
+  `/etc/init.rd` 和 `/boot /dev /tmp` 等空挂载目录；USB rootfs 还要确认 `usbhostd` 枚举到
+  MSC 且 `sdfsd -u` 成功（见 9.5）。
 - **`sdprobe` 有输出但 rootfs 挂不上**：看 `init:` 行；`sdfsd` 的 SD 分支失败时**不打诊断**直接
   `return -1`（与 Q8B 同源）。`bsp_sdmmc.c` 注释自述 hardware-unverified，25MHz / 无 UHS。
 - **BPMP 相关**：`pcied` / `i2cd` / `gpiod` 在 boot RAMFS profile 里是**注释掉的**——BPMP HSP
@@ -8911,22 +8921,29 @@ kudacc 镜像：`adc986f1a5cef82e8949ea295f206e31`（88 核）；原始 nvcc 镜
   本板 USB 坏掉的原因。现在 `start_usb_host()` 在 `/dev/usb0` 已有属主时直接返回，并打印
   `init: usb host already running`。只有 Orin 会在 boot profile 里起 host，其他平台行为不变。
 - **`root port=6 reset` / `xhci attach failed` 刷屏，且每 ~10 秒一条 `xhci up root ports=8`**：
-  root port 6 是没走线的 USB3 端口，没接东西也会锁存 CCS=1。扫描会一直 reset + attach 它，每次
-  失败又升级到 `bsp_usb_reinit()`，把本来能用的设备一起清掉。现在端口被隔离期间
-  `bsp_usb_root_port_connected()` 返回 `false`（扫描看的是它，不是变化位掩码），已证明没走线的
-  端口一次探测失败就重新隔离，退避从 30 秒翻倍到 10 分钟。
-- **实测端口 dump**（首次扫描时一次性打印）：
+  未走线/未上电的端口（例如 bring-up 早期 port 6 只报 CCS=1、PED=0 的假连接）会让扫描不断
+  reset + attach，每次失败又升级到 `bsp_usb_reinit()`，把本来能用的设备一起清掉。现在端口被隔离
+  期间 `bsp_usb_root_port_connected()` 返回 `false`（扫描看的是它，不是变化位掩码），已证明没走线
+  的端口一次探测失败就重新隔离，退避从 30 秒翻倍到 10 分钟。注意：**正常上电后 port 6 就是板上
+  hub（0bda:5489）所在的 USB2-1 根口**，启动时应看到 `bsp_usb: attached port=6 slot=1 speed=2`
+  与 hub 枚举，不应把它当成永远无设备。
+- **实测端口 dump**（首次扫描时一次性打印，hub 尚未 reset/enable）：
 
   | 端口 | portsc | ccs | ped |
   |---|---|---|---|
   | 1–5、7、8 | `000002a0` | 0 | 0 |
   | 6 | `000202e1` | 1 | 0 |
 
-  只有 port 6 声称有连接，且它的 PORTSC 带 USB3 warm-reset 位，而 `bsp_xusb.c` 只给 USB2-1 pad
-  上电——那条端口后面什么都没有。
+  port 6 的 `ccs=1 ped=0` 是 onboard hub 已连接、等 reset 的正常状态。
 - **启动后该看到什么**：`ps` 里只有一个 `usbhostd`；switchroot 之后日志有
   `init: usb host already running`；插入设备能正常枚举，之后不再出现 `xhci up root ports=` 重新
   初始化。
+- **读卡器/SD 正常，USB3 U 盘（aigo U330）枚举失败**：USB2-only 主机路径上，U 盘在 hub 端口
+  reset 后几十毫秒内掉线（`status=0100 change=0001`），`Address Device` 报 `code=4`（`CC_TX_ERR`）；
+  同口 USB2 HS 读卡器（`14cd:1212`）稳定枚举并进入 MSC，已用 SD 卡启动 xwin 桌面验证。
+- **SD rootfs 启动后 U 盘自动挂载**：boot profile 里 `usbhostd` 带 `--no-msc-mount`；
+  `init.c` 在非 USB root switchroot 后发 `USBMSC_CMD_AUTOMOUNT=1`，`bsp_usb_set_msc_auto_mount()`
+  会置 `_msc_mount_pending` 并在 `bsp_usb_poll()` 里拉 `usbfat32fsd`，SD 启动仍可自动挂载 U 盘。
 
 ### 9.6 卡容量、ESP 与 bootfs 挂载
 

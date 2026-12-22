@@ -844,14 +844,27 @@ bool mouse_parser_sane(const mouse_parser_t* p, uint16_t max_packet, bool strict
         }
     }
     if (strict) {
-        if ((p->x_bit % 8) != 0 || (p->y_bit % 8) != 0) {
-            return false;
-        }
-        if (p->x_size != 8 && p->x_size != 16) {
-            return false;
-        }
-        if (p->y_size != 8 && p->y_size != 16) {
-            return false;
+        /*
+         * Packed relative axes (e.g. Logitech's 12-bit X/Y report ID 2)
+         * are legitimate high-resolution mice even on a boot-subclass
+         * interface.  The byte-aligned 8/16-bit check is only a guard
+         * against a garbled descriptor for relative devices; absolute
+         * axes and suspiciously wide fields still require the boot
+         * fallback layout.
+         */
+        bool packed_relative = p->axis_relative &&
+                p->x_size >= 2 && p->x_size <= 16 &&
+                p->y_size >= 2 && p->y_size <= 16;
+        if (!packed_relative) {
+            if ((p->x_bit % 8) != 0 || (p->y_bit % 8) != 0) {
+                return false;
+            }
+            if (p->x_size != 8 && p->x_size != 16) {
+                return false;
+            }
+            if (p->y_size != 8 && p->y_size != 16) {
+                return false;
+            }
         }
         /*
          * A boot interface must expose at least the left button. If the

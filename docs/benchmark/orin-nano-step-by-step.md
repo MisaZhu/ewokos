@@ -3,15 +3,17 @@
 > Language: **English** | [中文](orin-nano-step-by-step.zh.md)
 
 Board: Jetson Orin Nano (6×Cortex-A78AE, GA10B / sm_87 / 8 SM), EwokOS.
-The flow is: **build → enable the SD rootfs → create the SD card → boot on the board → run the
-LLM → compare against the expected results**. Pitfalls and diagnostics are collected in chapter 9;
-the main flow only says what to do.
+The flow is: **build → confirm the external rootfs policy → create the SD card → boot on the
+board → run the LLM → compare against the expected results**. Pitfalls and diagnostics are
+collected in chapter 9; the main flow only says what to do.
 
 - The machine directory is `hardwares/nvidia/orin.nano`. **The `machines/nvidia/orin.nano` paths in
   the README, `autoboot.py` and `docs/*.md` do not exist in the current tree** (the submodule was
   renamed), so copying them fails.
 - Unlike the Q8B setup, Orin uses GPU kernels compiled offline into a **cubin**. The resident **`gpud`** daemon
-  owns the GPU, and **the current tree does not enable the SD rootfs by default** — see chapter 3.
+  owns the GPU; **the current tree defaults to `rootfs = sd` (external persistent rootfs)**, so the
+  SD rootfs is enabled by default. Orin NX / USB persistent rootfs (SD card in a reader) is covered
+  in chapter 3 and §9.5.
 - The main walkthrough still uses nvcc-built cubins. The in-house compiler kudacc (wiki ch. 31) aims to remove
   that dependency and has been tested on GA10B, raspi5 and Adreno 690. On GA10B, the 1000-token outputs for
   Llama, Qwen and Gemma matched nvcc byte for byte. See [§8.128, three-model comparison](#orin-kudacc-nvcc).
@@ -22,9 +24,9 @@ the main flow only says what to do.
   forward/reverse three-model results and the validity limits of the old/new nvcc references.
   [§8.137, full-rebuild checkpoint](#orin-kudacc-full-rebuild), records the clean 88/92-kernel comparison
   and MTP capability limits. Matching text does not establish numerical parity for every operator (see §8.125).
-- This document is written in the order "enable the SD rootfs first, then flash the card". **Every
-  step that has not been verified on the board in the current tree is marked 【待验证】/to be
-  verified**; what is verified is listed item by item in chapter 8.
+- This document is written in the order "confirm the external rootfs policy first, then flash the
+  card". **Every step that has not been verified on the board in the current tree is marked
+  【待验证】/to be verified**; what is verified is listed item by item in chapter 8.
 
 ---
 
@@ -33,7 +35,7 @@ the main flow only says what to do.
 | Item | Requirement |
 |---|---|
 | Cross toolchain | `brew install --cask gcc-aarch64-embedded` (provides `aarch64-none-elf-*`); `system/platform/aarch64/make.rule` hardcodes `AR/AS/CC/CXX/LD_BIN` to that prefix |
-| Host tools | `python3` (`mkpefi.py` / `mklz4.py`), `clang`/`clang++` (the machine `make.inc` sets `PGL_G3D=yes` and `PGL_G3D_FRONTEND=yes`) |
+| Host tools | `python3` (`mkpefi.py` / `mklz4.py`), `clang`/`clang++` (the machine `make.inc` sets `PGL_G3D=yes` and `PGL_G3D_FRONTEND=yes`), `e2fsprogs` (`mke2fs`) and `e2tools` (`make sd` uses `e2cp/e2mkdir`; verification uses `e2ls`) |
 | cubin build environment | **CUDA nvcc on an x86_64 Linux host** (the kernels are compiled offline, not on the board): `$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` with `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`; repo script `projects/kuda/scripts/build_cubins.sh`. The in-house replacement kudacc has been started; verification is still in progress (wiki ch. 31) |
 | GPU firmware | `efi/Makefile` has `GPU_FW_DIR ?= /Users/tony/work/gpu-fw/ga10b`, packed into the initramfs at `/fs/nvidia/ga10b`. **Those blobs are not in git**; without them the initramfs has no GPU firmware |
 | SD card | microSD (the board's slot is **SDMMC1**); large enough for the rootfs (plus optional models, ~8.3GB for all three) |
@@ -93,47 +95,38 @@ $HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
 
 ---
 
-## 3. Enabling the SD rootfs (Orin-specific; off by default in the current tree)
+## 3. External rootfs policy and SD / USB boot paths
 
-The current tree has a **triple lock**, so an image built with the defaults never switchroots:
+The current tree enables the persistent external rootfs by default; the old "triple lock"
+workarounds are no longer needed:
 
-1. the machine source `system/etc/basic/kernel/kernel.conf` says `rootfs = self`, with the comment
-   "no persistent-disk driver is packed yet, so switchroot never runs";
-2. `SELF_ROOT ?= 1` in `efi/Makefile:26` **rewrites** the staged kernel.conf back to `rootfs = self`
-   at packaging time (the sed + grep check at `:215-218`);
-3. the image has **no `/etc/init.rd`** — `system/etc/` only contains `basic/ gui/ xwin/
-   init.ramfs.rd`, and the boot RAMFS profile comment says "the image ships no /etc/init.rd"; after
-   switchroot init only runs `/etc/init.rd`, so without it there is no persistent profile.
+- Machine source `system/etc/basic/kernel/kernel.conf`: `rootfs = sd` (boot from external media by
+  default; the Orin NX system build overrides it to `rootfs = usb` with `ROOTFS_POLICY ?= usb`).
+- `efi/Makefile`: `SELF_ROOT ?= 0`, so the staged kernel.conf policy is packed unchanged; only
+  `SELF_ROOT=1` rewrites it to `rootfs = self` (RAMFS-only test image, no switchroot).
+- Persistent profiles are in the tree: `system/etc/{basic,gui,xwin}/init.rd`, staged into
+  `system/build_aarch64/etc/init.rd` by `make basic|gui|x` (`make x` is the full xwin desktop).
+- `sbin/sdfsd` is in `efi/Makefile`'s boot-essential list; the backend is `system/libs/bsp/src/bsp_sd.c`
+  (`bsp_sd_init()` / `bsp_sd_init_physical()`) + `bsp_sdmmc.c` (Tegra234 **SDMMC1**, standard SDHCI +
+  Tegra vendor registers, polled PIO, 25MHz, no UHS/1.8V tuning; marked hardware-unverified in its
+  comment). The boot RAMFS profile starts a one-shot `sdprobe`.
+- `usbhostd` in the boot RAMFS profile starts with `--no-msc-mount`: during the USB-rootfs probe,
+  FAT32 automount is disabled so it cannot contend with `sdfsd` for the shared MSC transport.
+  `init.c` sends `USBMSC_CMD_AUTOMOUNT=1` after switchroot for any non-USB root (SD/NVMe/self), so
+  the SD boot path is unchanged.
 
-To enable it, do these four things in order:
+Orin NX / USB persistent rootfs (verified on the board, 2026-12-22):
 
-1. **Change the policy**: machine source `system/etc/basic/kernel/kernel.conf` → `rootfs = auto`
-   (or `sd`).
-2. **Stop packaging from reverting it**: `make -C efi SELF_ROOT=0` (skips the sed at `:215-218`).
-3. **Give the rootfs a persistent profile**: put one at `system/build_aarch64/etc/init.rd`; the
-   minimum usable version is a serial console plus the GPU service:
-
-   ```
-   @/bin/ipcserv /drivers/orin.nano/uartd   /dev/tty0
-   @/bin/ipcserv /drivers/timerd
-   @/bin/ipcserv /drivers/piped             /dev/pipe0
-   @/bin/ipcserv /drivers/ramfsd            /tmp
-   @/bin/ipcserv /drivers/nulld             /dev/null
-   @/bin/ipcserv /sbin/sessiond
-   @/bin/bgrun /bin/session -r -t /dev/tty0
-   @/bin/ipcserv /drivers/orin.nano/gpud    /dev/gpu
-   ```
-
-   To be verified: whether `net` / `netd` / `fand` / `usbhostd` / `hid_*` already started in the
-   RAMFS phase still work after switchroot, or must be started again by the persistent profile —
-   this has not been verified on the board.
-4. **Confirm the SD backend is in the image**: `sbin/sdfsd` is already in the `efi/Makefile` list
-   (precheck `:46`, copy `:225-227`), and the backend is `system/libs/bsp/src/bsp_sd.c`
-   (`bsp_sd_init()` / `bsp_sd_init_physical()`) plus `bsp_sdmmc.c` (Tegra234 **SDMMC1**, standard
-   SDHCI + Tegra vendor registers, polled PIO, 25MHz, no UHS/1.8V tuning — the comment says that is
-   enough for a rootfs but marks it **hardware-unverified**). Before relying on it you can use
-   `@/drivers/orin.nano/sdprobe`, which the boot RAMFS profile already starts (one-shot: runs the SD
-   init sequence and dumps sector 0, results via klog on the serial console).
+- `make -C hardwares/nvidia/orin.nx/system x` + `make -C .../system sd` build
+  `root_aarch64.img` (512MB ext3); `make -C .../efi SELF_ROOT=0` packs the `rootfs=usb` initramfs.
+- On the Orin Nano devkit (6 cores / 7861MB, dynamic board match), an 8GB SD card through a
+  USB2 HS card reader (`14cd:1212`) booted and switchrooted into the xwin desktop; see chapter 5
+  for the serial markers.
+- UEFI boot priority must put the local USB/removable device ahead of PXE; otherwise the loader
+  reports `boot source=net` and uses the PXE image.
+- Known compatibility: the aigo U330 USB3 stick drops off this USB2-only host after its hub-port
+  reset (`0100 change=0001`, descriptor fetch fails); the card reader/SD and other USB2 media work.
+  See §9.5.
 
 ---
 
@@ -172,7 +165,11 @@ sudo cp efi/initramfs.img  /mnt/efi/orin/INITRAMFS.IMG
 sync; sudo umount /dev/sda1
 ```
 
-The loader's **local** candidates (`efi/main.c:786-810`) are, in order:
+If you use the compressed `efi/initramfs.img.lz4`, copy it to
+`/mnt/efi/orin/INITRAMFS.IMG.LZ4` instead (the loader tries `.LZ4` first, then the plain
+`INITRAMFS.IMG`; do not place both).
+
+The loader's **local** candidates (`efi/main.c`, `sfs_lz4_name()` / `path_name()`) are, in order:
 
 - kernel: `\orin\KERNEL.BIN` → `\KERNEL.BIN` → `\EFI\BOOT\KERNEL.BIN`
 - ramfs: `\orin\INITRAMFS.IMG` → `\INITRAMFS.IMG` → `\EFI\BOOT\INITRAMFS.IMG`
@@ -187,6 +184,12 @@ also accepts `\KERNEL.BIN` / `\EFI\BOOT\KERNEL.BIN`". If nothing matches you get
 ```bash
 sudo mkfs.ext3 -b 4096 -I 128 /dev/sda2
 sudo mount /dev/sda2 /mnt/system
+# the persistent rootfs needs these empty mount-point dirs (the staged tree
+# carries files only; `make sd` creates them automatically)
+for d in boot dev tmp mnt proc sys home home/root home/misa; do
+  sudo mkdir -p /mnt/system/$d
+done
+sudo chmod 0777 /mnt/system/tmp /mnt/system/mnt
 sudo cp -rf system/build_aarch64/* /mnt/system/
 
 # optional: offline models
@@ -194,6 +197,10 @@ sudo mkdir -p /mnt/system/models
 sudo cp $HOME/work/nfs-orin/{llama,model,g4}.gguf /mnt/system/models/
 sync; sudo umount /dev/sda2
 ```
+
+You can also produce the complete image directly with
+`make -C system x && make -C system sd` (`ROOTFS_MB` defaults to 512 and includes those empty
+directories), then `dd` `root_aarch64.img` onto `/dev/sda2`.
 
 - ext3 must be `-b 4096 -I 128` (256-byte inodes break the ext3 library); the `mke2fs` 2038 warning
   is expected.
@@ -211,7 +218,7 @@ sudo fdisk -l /dev/sda | tail -6
 sudo mount -o ro /dev/sda1 /mnt/efi; sudo mount -o ro /dev/sda2 /mnt/system
 sudo find /mnt/efi -type f | sort
 sudo mount -o loop,ro /mnt/efi/orin/INITRAMFS.IMG /mnt/img
-sudo grep -n '^rootfs' /mnt/img/etc/kernel/kernel.conf    # must be auto (or sd), not self
+sudo grep -n '^rootfs' /mnt/img/etc/kernel/kernel.conf    # sd/usb external policy, not self
 e2ls -l /mnt/img:/sbin | grep -E 'sdfsd|switchroot'      # the SD backend must be there
 e2ls -l /mnt/img:/drivers/orin.nano | grep -E 'gpud|sdprobe'
 sudo umount /mnt/img
@@ -243,10 +250,14 @@ kernel: init kernel event      ... [OK]
 kernel: loading init ... [ok]
 kernel: start cores ... 0 1 2 3 4 5
 
-init: rootfs selected=sd bootnet=0
+init: rootfs selected=sd bootnet=0      # USB persistent rootfs (SD card in reader): selected=usb
 switchroot: bootfs pid=12 /boot
 [/dev/tty0] login:
 ```
+
+A USB persistent rootfs also prints `[uefi] boot source=usb`, `usbhostd: msc claimed dev=...`,
+`sdfsd: usb rootfs partition lba=...` and `init: rootfs selected=usb bootnet=0` first; an SD card
+in a USB reader belongs to this path (only the onboard SDMMC1 slot prints `selected=sd`).
 
 ### 5.2 Verdict
 
@@ -254,13 +265,14 @@ switchroot: bootfs pid=12 /boot
 |---|---|
 | `orin: gic boot-core=0 gicr=6/6` | GIC affinity is complete; a short count prints `WARNING gicr affinity match incomplete` (MPIDR table mismatch) |
 | `orin: PSCI CPU_ON core N … ok` for every secondary | SMP is fine; a missing one means that core did not come up |
-| `init: rootfs selected=sd bootnet=0` | the SD rootfs mounted (without chapter 3 this is `self` / absent) |
+| `init: rootfs selected=sd bootnet=0` (or `selected=usb` for USB rootfs) | external rootfs mounted; only a complete backend failure falls back to the rescue console |
 | `[/dev/tty0] login:` **appearing once and waiting for input** | boot finished and serial input works |
 | `gpud: resident GA10B service at /dev/gpu (bring-up on first open)` | the GPU service is resident and ready |
 
-With the current tree's **defaults** (chapter 3 not done) the behaviour is: the boot RAMFS profile
-returns, init takes the self-root path into the serial rescue console, `uartd`/`sessiond`/`session`
-start exactly once, and you log in as `root`/`root` on the J14 UART.
+With the current tree's **defaults** (`rootfs = sd`, `SELF_ROOT = 0`), init selects the external
+rootfs after the boot RAMFS profile and switchroots; only when no persistent rootfs is usable (or
+when `SELF_ROOT=1` is requested explicitly) does it fall back to the RAMFS serial rescue console,
+where you log in as `root`/`root` on the J14 UART.
 
 ---
 
@@ -453,11 +465,11 @@ Known constraint pairs:
 | Item | Status | Basis |
 |---|---|---|
 | Build chain (kernel / system / efi / cubin / llm) | ✅ verified | README build section + `build_cubins.sh`; the README itself says "Verified (build-only, no Orin hardware attached)" (`README.md:144-176`) |
-| Loader local path candidates | ✅ source-verified | `efi/main.c:786-810`; matches the README deploy section |
+| Loader local path candidates | ✅ source-verified | `efi/main.c` `sfs_lz4_name()` / `path_name()`; matches the README deploy section |
 | SD backend present and packed | ✅ source-verified | `efi/Makefile:46,225` (`sbin/sdfsd`), `bsp_sd.c` + `bsp_sdmmc.c` |
 | SD controller is detected | ⏳ to be verified | the `sdprobe` line is already in the boot RAMFS profile; `bsp_sdmmc.c` marks itself hardware-unverified |
-| **SD rootfs enabled + switchroot** | ⏳ **to be verified** | needs the four changes in chapter 3; the tree defaults to `rootfs = self` and has no `/etc/init.rd` |
-| Persistent profile (`/etc/init.rd`) | ⏳ to be verified | not in the tree; you must supply one (chapter 3 gives a minimal version) |
+| **External rootfs enabled + switchroot** | ✅ **USB rootfs verified on board (2026-12-22); onboard SDMMC1 pending** | tree defaults to `rootfs = sd` / `SELF_ROOT = 0`; 8GB SD card via USB2 HS card reader (`14cd:1212`) measured `boot source=usb`, `msc claimed`, `sdfsd: usb rootfs partition lba=1064960`, `init: rootfs selected=usb bootnet=0`, `fbdisplayd DCE bring-up r=0` |
+| Persistent profile (`/etc/init.rd`) | ✅ source + USB rootfs verified | `system/etc/{basic,gui,xwin}/init.rd` are staged by `make basic|gui|x`; the xwin desktop came up from the USB rootfs |
 | GPU service and cubin run | ✅ verified on board historically | `gpud` logs and the measured data in chapter 7 (PXE era) |
 | Three-model speed on SD | ⏳ not measured | chapter 7 numbers come from the PXE/NFS path; not re-measured on SD |
 
@@ -8903,9 +8915,11 @@ kudacc image: `adc986f1a5cef82e8949ea295f206e31` (88 kernels); original nvcc ima
 - **`[uefi] FATAL: KERNEL.BIN not found`**: the only local candidates are `\orin\KERNEL.BIN` /
   `\KERNEL.BIN` / `\EFI\BOOT\KERNEL.BIN` (same shape for the ramfs, `.LZ4` first); FAT is
   case-insensitive but keep the names uppercase.
-- **It boots but never switchroots**: almost certainly one of the three locks in chapter 3 — the
-  machine source `rootfs = self`, `SELF_ROOT ?= 1` rewriting it back at packaging time, or the
-  rootfs having no `/etc/init.rd`.
+- **It boots but never switchroots**: check that staged
+  `system/build_aarch64/etc/kernel/kernel.conf` has an external policy (`rootfs = sd` or `usb`,
+  not `self`), that `SELF_ROOT=1` was not used, and that the rootfs has `/etc/init.rd` plus the
+  empty mount-point directories `/boot /dev /tmp ...`; for USB rootfs also confirm `usbhostd`
+  enumerated the MSC and `sdfsd -u` succeeded (see §9.5).
 - **`sdprobe` prints but the rootfs will not mount**: look at the `init:` lines; sdfsd's SD branch
   fails **without printing anything** and just `return -1` (same as Q8B). `bsp_sdmmc.c` marks itself
   hardware-unverified, 25MHz / no UHS.
@@ -8991,24 +9005,33 @@ kudacc image: `adc986f1a5cef82e8949ea295f206e31` (88 kernels); original nvcc ima
   logs `init: usb host already running`. Only Orin starts a host from its boot profile, so no other
   machine changes behaviour.
 - **Endless `root port=6 reset` / `xhci attach failed`, plus `xhci up root ports=8` every ~10 s**:
-  root port 6 is an unrouted USB3 port that latches CCS=1 with nothing attached. The scan keeps
-  resetting and re-attaching it, and every failure escalates to `bsp_usb_reinit()`, which tears
-  down the devices that do work. `bsp_usb_root_port_connected()` now reports `false` while a port
-  is quarantined (the scan keys on that, not on the change mask), a port that already proved
-  itself unrouted is re-quarantined after a single failed probe, and the backoff doubles from
-  30 s up to 10 min.
-- **Measured root-port dump** (one-shot, printed at the first scan):
+  unrouted/unpowered ports (e.g. bring-up artifacts where port 6 shows CCS=1, PED=0 with nothing
+  really attached) make the scan repeatedly reset and re-attach, and every failure escalates to
+  `bsp_usb_reinit()`, tearing down the devices that do work. `bsp_usb_root_port_connected()` now
+  reports `false` while a port is quarantined (the scan keys on that, not on the change mask), a
+  port that already proved itself unrouted is re-quarantined after a single failed probe, and the
+  backoff doubles from 30 s up to 10 min. Note: **once powered normally, port 6 is the onboard hub
+  (`0bda:5489`) on USB2-1**, and a normal boot logs `bsp_usb: attached port=6 slot=1 speed=2`
+  followed by hub enumeration; do not treat it as permanently empty.
+- **Measured root-port dump** (one-shot, printed at the first scan before the hub is reset/enabled):
 
   | port | portsc | ccs | ped |
   |---|---|---|---|
   | 1–5, 7, 8 | `000002a0` | 0 | 0 |
   | 6 | `000202e1` | 1 | 0 |
 
-  Only port 6 claims a connection, and its PORTSC carries the USB3 warm-reset bit while
-  `bsp_xusb.c` powers the USB2-1 pad only — nothing is routed to it.
+  Port 6's `ccs=1 ped=0` is the normal "onboard hub connected, waiting for reset" state.
 - **What to check after a boot**: `ps` shows exactly one `usbhostd`, the log contains
   `init: usb host already running` after switchroot, and a plugged-in device enumerates without
   any `xhci up root ports=` re-init line following it.
+- **Card reader/SD works, USB3 stick (aigo U330) fails**: on this USB2-only host path the stick
+  drops off the bus within tens of milliseconds after the hub-port reset (`status=0100 change=0001`)
+  and `Address Device` returns `code=4` (`CC_TX_ERR`); a USB2 HS card reader (`14cd:1212`) on the
+  same port enumerates reliably as MSC and booted the xwin desktop from an SD card.
+- **USB automount after an SD-rootfs boot**: the boot profile runs `usbhostd` with
+  `--no-msc-mount`; after switchroot for a non-USB root, `init.c` sends `USBMSC_CMD_AUTOMOUNT=1`,
+  `bsp_usb_set_msc_auto_mount()` sets `_msc_mount_pending`, and `bsp_usb_poll()` spawns
+  `usbfat32fsd`, so SD boot still auto-mounts USB sticks.
 
 ### 9.6 Card capacity, the ESP and the bootfs mount
 

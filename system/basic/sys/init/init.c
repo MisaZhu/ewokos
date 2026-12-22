@@ -354,20 +354,33 @@ static int start_bootfs(void) {
     return run_before_vfs("/sbin/sdfsd -b /");
 }
 
-static int try_usb_rootfs(void) {
-    /* The boot USB is an ext3 rootfs.  Reuse the ext3 VFS server used by SD;
-     * usbfat32fsd remains available for ordinary FAT32 removable media. */
-    return run_before_vfs("/sbin/sdfsd -u /dev/usb0 /");
-}
-
-static void enable_usb_automount(void) {
+static void set_usb_automount(int on) {
     fsinfo_t info;
     proto_t in;
     if(vfs_get_by_name("/dev/usb0", &info) != 0)
         return;
-    PF->init(&in)->addi(&in, 1);
+    PF->init(&in)->addi(&in, on);
     (void)dev_cntl_by_pid(info.mount_pid, USBMSC_CMD_AUTOMOUNT, &in, NULL);
     PF->clear(&in);
+}
+
+static void enable_usb_automount(void) {
+    set_usb_automount(1);
+}
+
+static int try_usb_rootfs(void) {
+    /* The boot USB is an ext3 rootfs.  Reuse the ext3 VFS server used by SD;
+     * usbfat32fsd remains available for ordinary FAT32 removable media.
+     * usbhostd may already be running with automount on (a boot profile can
+     * start it before the rootfs policy is known): a FAT32 mount daemon
+     * racing the probe would contend for the shared MSC transport, so keep
+     * automount off while sdfsd takes the disk.  The caller re-enables it
+     * after switchroot when the USB disk is not the root. */
+    set_usb_automount(0);
+    int ret = run_before_vfs("/sbin/sdfsd -u /dev/usb0 /");
+    if(ret != 0)
+        set_usb_automount(1);
+    return ret;
 }
 
 /* NVMe rootfs: sdfsd -n mounts the first ext3 partition of the NVMe disk
@@ -602,6 +615,11 @@ int main(int argc, char** argv) {
         int usb_host = 0;
         int usb_root = 0;
         if(policy == ROOTFS_SELF) {
+            /* The boot profile starts usbhostd with --no-msc-mount so a USB
+             * rootfs probe never has an automount client on the MSC
+             * transport.  Self-root never probes one, so turn removable-media
+             * automount back on for the desktop/rescue console. */
+            enable_usb_automount();
             /* Two self-root shapes:
              * - a full UI image packs the complete graphical system into the
              *   boot RAMFS: run its xwin profile straight from the RAMFS --

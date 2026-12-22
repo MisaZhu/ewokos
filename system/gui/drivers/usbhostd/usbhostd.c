@@ -1108,6 +1108,7 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
     uint16_t status = 0, change = 0;
     int speed;
     bool enabled = false;
+    int ret;
 
     for (int attempt = 1; attempt <= 3; ++attempt) {
         if (usb_hub_port_feature(dev->hdev, port, USB_HUB_FEAT_PORT_RESET, true) < 0) {
@@ -1119,15 +1120,17 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
             if (usb_hub_port_status(dev->hdev, port, &status, &change) != 0) {
                 return -1;
             }
-            if ((status & USB_HUB_PS_RESET) == 0 && (status & USB_HUB_PS_ENABLE) != 0) {
+            if ((status & USB_HUB_PS_RESET) == 0 &&
+                    (status & USB_HUB_PS_ENABLE) != 0 &&
+                    (status & USB_HUB_PS_CONNECTION) != 0) {
                 enabled = true;
                 break;
             }
         }
-        usb_hub_port_feature(dev->hdev, port, USB_HUB_FEAT_C_PORT_RESET, false);
         if (enabled) {
             break;
         }
+        usb_hub_port_feature(dev->hdev, port, USB_HUB_FEAT_C_PORT_RESET, false);
         usleep(50000);
     }
     if (!enabled) {
@@ -1135,19 +1138,16 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
                 dev_idx, port, status);
         return -1;
     }
-    usleep(50000);
 
-    if (status & USB_HUB_PS_LOW_SPEED) {
+    if (status & USB_HUB_PS_LOW_SPEED)
         speed = BSP_USB_SPEED_LOW;
-    }
-    else if (status & USB_HUB_PS_HIGH_SPEED) {
+    else if (status & USB_HUB_PS_HIGH_SPEED)
         speed = BSP_USB_SPEED_HIGH;
-    }
-    else {
+    else
         speed = BSP_USB_SPEED_FULL;
-    }
-    slog("usbhostd: hub dev=%d port=%u connected speed=%d\n", dev_idx, port, speed);
-    return usb_enumerate_device(dev->root_port, speed, dev_idx, port);
+    ret = usb_enumerate_device(dev->root_port, speed, dev_idx, port);
+    usb_hub_port_feature(dev->hdev, port, USB_HUB_FEAT_C_PORT_RESET, false);
+    return ret;
 }
 
 static int usb_enumerate_hub(int dev_idx) {
