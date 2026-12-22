@@ -1,7 +1,7 @@
 {
     "item_num": 0,
     "item_size": 64,
-    "icon_size": 32,
+    "icon_size": 42,
     "apps": [
         {"name":"xfinder", "file": "/apps/xfinder/xfinder"},
         {"name":"xapps", "file": "/apps/xapps/xapps"},
