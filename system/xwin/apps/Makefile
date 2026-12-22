@@ -1,10 +1,11 @@
-DIRS = xlog xterm xread xcores xfonts xapps xfinder ximg xprocs xDemo wDemo xwm_theme xtheme xwifi xbt clock SndPlayer multitouch calculator calendar xeyes
+DIRS = xlog xterm xread xcores xfonts xapps xfinder ximg xprocs xDemo wDemo xwm_theme xtheme xwifi xbt clock SndPlayer multitouch calculator calendar xeyes settings
+DIRS += GomokuNative
 # Opt in explicitly: the other X applications require no Rust toolchain.
 ifeq ($(NSH),yes)
 ifneq ($(ARCH),aarch64)
 $(error NSH=yes requires ARCH=aarch64)
 endif
-DIRS += nsh
+DIRS += nsh gomoku activity
 endif
 
 all: $(DIRS)
