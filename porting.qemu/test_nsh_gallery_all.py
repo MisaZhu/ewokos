@@ -4,9 +4,11 @@ Run with --output DIR. Use --start 1 --count 25 or --pages Switch Plot for
 smaller batches. The test driver only exists in a disposable guest copy.
 """
 import argparse
+import nsh_ramfb
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
+import runpy
 import math
 from pathlib import Path
 import re
@@ -35,6 +37,10 @@ def run(args):
     entries = re.findall(r'{ name: "([^"]+)", detail: .*screen: lazy\(\(\) => import\("\./([^"]+)"', source)
     if len(entries) != source.count("screen: lazy(") or len(entries) != 75:
         raise RuntimeError("Unexpected Gallery manifest")
+    if args.ramfb and not args.interact:
+        raise ValueError("--ramfb needs --interact")
+    if args.work_counts and not (args.interact and args.xwin):
+        raise ValueError("--work-counts requires --xwin --interact")
     if args.pages:
         pages = [(name, dict(entries)[name]) for name in args.pages]
     else:
@@ -63,13 +69,60 @@ def run(args):
     return int(bool(failed))
 
 
+def verify_widgets(record, text):
+    """Require widget dispatch for this scenario, not just a sidebar repaint."""
+    def messages(prefix):
+        return [json.loads(line.split(prefix, 1)[1]) for line in text.splitlines() if prefix in line]
+
+    name = record["name"]
+    work = messages("NSH_WORK ")
+    if work:
+        record["work"] = work[-1]
+    hits = record["hits"] = messages("NSH_HIT ")
+    redraws = messages("NSH_REDRAW ")
+    if redraws:
+        record["redraw"] = redraws[-1]
+    if name != "Sound" and not redraws:
+        return "no native result frame"
+    if any(hit["events"] != 1 or not hit.get("control") for hit in hits):
+        return "unconfirmed Widget++ event"
+    kinds = [hit["kind"] for hit in hits]
+    if name == "Drag and drop":
+        phases = [h["value"] for h in hits if h["kind"] == "drag"]
+        if not phases or phases[0] != 0 or phases[-1] != 2:
+            return "missing Widget++ drag source or drop"
+    elif name in ("HoverCard", "Tooltip"):
+        if "hover" not in kinds:
+            return "missing Widget++ hover"
+    elif name == "Collapsing header":
+        if "scroll" not in kinds:
+            return "missing keyboard-triggered Widget++ scroll"
+    elif "press" not in kinds:
+        return "missing Widget++ press"
+    action = record["action"]
+    if action.get("keys") or action.get("hold"):
+        codes = record["key_down"] = messages("NSH_KEY ")
+        if action.get("hold"):
+            if {"right": 4, "down": 24}[action["hold"]] not in codes:
+                return "missing held key"
+        elif "".join(map(chr, codes)).replace("\r", "\n") != action["keys"]:
+            return "unexpected keys " + repr(codes)
+    if name in ("Input", "Command", "Editor"):
+        typed = "".join(chr(h["value"]) for h in hits if h["kind"] == "key")
+        if typed != record["action"]["keys"]:
+            return "unexpected native text input " + repr(typed)
+    return ""
+
+
 def interact(proc, log, record):
+    offset = 0
     def marker(prefix):
-        text = log.read_text(errors="replace")
+        text = log.read_text(errors="replace")[offset:]
         if prefix not in text:
             return None
-        line = text.rsplit(prefix, 1)[1].splitlines()[0]
-        return json.loads(line)
+        tail = text.rsplit(prefix, 1)[1]
+        if "\n" in tail:
+            return json.loads(tail.splitlines()[0])
 
     action = marker("NSH_ACTION ")
     record["action"] = action
@@ -83,6 +136,8 @@ def interact(proc, log, record):
                 record["error"] = "no browser frame"
                 return
             time.sleep(.15)
+    # Ignore earlier outputs (including media or timer events).
+    offset = len(log.read_text(errors="replace"))
     def move(x,y):
         qmp(proc, "input-send-event", events=[
             {"type":"abs","data":{"axis":axis,"value":round(pos*32767/size)}}
@@ -138,7 +193,7 @@ def interact(proc, log, record):
     end = time.monotonic()+3.5
     while time.monotonic() < end:
         if record["name"] == "Sound":
-            match = re.search(action["expected"], log.read_text(errors="replace"))
+            match = re.search(action["expected"], log.read_text(errors="replace")[offset:])
             if match:
                 frames, written, peak = map(int, match.groups())
                 if written != frames*4 or not peak:
@@ -150,6 +205,8 @@ def interact(proc, log, record):
         if result:
             record["observed"] = result
             time.sleep(.4)
+            if "xwin" in record:
+                record["error"] = verify_widgets(record, log.read_text(errors="replace")[offset:])
             return
         time.sleep(.15)
     record["error"] = "missing expected response"
@@ -165,8 +222,18 @@ def boot(args, number, name, module):
         for path in (NSH / "res").rglob("*"):
             if path.is_file() and path.read_bytes() != (res / path.relative_to(NSH / "res")).read_bytes():
                 raise RuntimeError("Stale guest source " + str(path))
-        with (res / "runtime.js").open("a") as out:
+        runtime = res / "runtime.js"
+        if args.work_counts:
+            def replace(source, before, after):
+                if source.count(before) != 1:
+                    raise ValueError("Unexpected NSH source around " + before)
+                return source.replace(before, after)
+            trace = runpy.run_path(str(NSH / "tests/bench_trace.py"))
+            runtime.write_text(trace["instrument"](runtime.read_text(), replace))
+        with runtime.open("a") as out:
             out.write("\n;globalThis.sweepPage=" + json.dumps([name, module]) + ";\n")
+            if args.xwin:
+                out.write("globalThis.sweepXwin=true;\n")
             out.write((NSH / "tests/sweep.js").read_text())
             if args.interact:
                 out.write((NSH / "tests/actions.js").read_text())
@@ -177,6 +244,7 @@ def boot(args, number, name, module):
         if args.hvf:
             command[2] = command[2].replace("accel=tcg", "accel=hvf")
             command[4] = "host"
+        nsh_ramfb.configure(command, work, log, args)
         with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
             try:
                 if "QMP" not in json.loads(proc.stdout.readline()):
@@ -193,9 +261,29 @@ def boot(args, number, name, module):
                 record = json.loads(text.split(marker, 1)[1].splitlines()[0])
                 if record["name"] != name:
                     raise RuntimeError(record)
+                if args.ramfb:
+                    sampler = nsh_ramfb.Sampler(proc,work,log,(1010,367,810,850))
                 time.sleep(args.settle)
                 if args.interact and not record["error"]:
+                    before = base + ".before.png"
+                    initial = capture(proc, work, before)
+                    (args.output / before).write_bytes((work / before).read_bytes())
+                    record.update(before=before, before_sha256=hashlib.sha256(initial).hexdigest())
+                    if args.ramfb and name == "Windows":
+                        # Its new frameless child steals focus and greys out
+                        # the parent decorations. Remember the original title
+                        # from the same QMP PPM used by the functional check.
+                        from test_desktop import controls
+                        parent = controls((work / "frame.ppm").read_bytes().split(b"\n",3)[3])
                     interact(proc,log,record)
+                    if args.ramfb:
+                        time.sleep(1.5)
+                        record["display"] = sampler.finish()
+                    if args.work_counts and not record["error"] and name != "Sound":
+                        if "nodes" not in record.get("work", {}):
+                            record["error"] = "missing JS work for result frame"
+                if args.xwin and not record.get("xwin"):
+                    record["error"] = record["error"] or "missing native Widget++ frame"
                 filename = base + ".png"
                 pixels = capture(proc, work, filename)
                 (args.output / filename).write_bytes((work / filename).read_bytes())
@@ -206,8 +294,18 @@ def boot(args, number, name, module):
                     record["error"] = record["error"] or "blank pixels"
                 record.update(image=filename, sha256=hashlib.sha256(pixels).hexdigest(), module=module,
                               seconds=round(time.monotonic()-start, 2))
+                if "before" in record:
+                    record["pixels_changed"] = record["before_sha256"] != record["sha256"]
+                if args.ramfb and not record["error"]:
+                    if name == "Windows" and parent:
+                        # Restore focus only after saving both the functional
+                        # evidence and the entire original input trace.
+                        click(proc, parent[0]+180, parent[1])
+                    record["drag"] = nsh_ramfb.motion(proc,work,log)
                 return record
             finally:
+                if hasattr(proc,"ramfb"):
+                    proc.ramfb.close()
                 proc.terminate()
                 try:
                     proc.wait(timeout=5)
@@ -224,6 +322,11 @@ if __name__ == "__main__":
     parser.add_argument("--start", type=int, default=1)
     parser.add_argument("--count", type=int, default=75)
     parser.add_argument("--interact", action="store_true")
+    parser.add_argument("--xwin", action="store_true",
+                        help="Require native Widget++ paint and, with --interact, input dispatch")
+    parser.add_argument("--work-counts", action="store_true",
+                        help="Count JS work in the result frame only. Requires --interact --xwin.")
+    parser.add_argument("--ramfb", action="store_true", help="Sample diagnostic virt ramfb pages via shared guest RAM")
     parser.add_argument("--hvf", action="store_true")
     parser.add_argument("--jobs", type=int, default=1)
     parser.add_argument("--settle", type=float, default=1.0,

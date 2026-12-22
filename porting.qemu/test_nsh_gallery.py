@@ -39,6 +39,8 @@ def image(work, prepare=None, entry="--gallery-test Switch"):
 
 
 def qmp(proc, name, **arguments):
+    if hasattr(proc, "ramfb"):
+        proc.ramfb.input(name, arguments)
     message = {"execute": name, "arguments": arguments}
     proc.stdin.write(json.dumps(message) + "\n")
     proc.stdin.flush()
