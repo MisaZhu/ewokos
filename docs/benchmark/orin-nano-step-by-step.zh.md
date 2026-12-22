@@ -59,11 +59,12 @@ make -C efi SELF_ROOT=0                      # -> efi/{BOOTAA64.EFI,kernel.bin,i
   `ga10b` 固件目录，固件会装入 rootfs 的 `/fs/nvidia/ga10b`（缺失时 GPU/3D 路径退回 CPU）。
 
 构建 **3D 应用**需要额外编 `projects/opengl`、`projects/imgui` 和目标应用，再执行一次
-`final` 合并到 `FINAL_DIR`，最后才能生成包含应用的 rootfs 镜像。以下在**仓库根目录**执行
-（Orin NX 把 `orin.nano` 换成 `orin.nx`）：
+`final` 合并到 `FINAL_DIR`，最后才能生成包含应用的 rootfs 镜像。`projects/make.inc` 会按
+`HW` 自动加载机器的 `system/make.inc`，因此直接执行 `make -C projects/... HW=orin.nano` 即
+默认启用 `PGL_G3D`，无需手动 export。以下在**仓库根目录**执行（Orin NX 把 `orin.nano` 换成
+`orin.nx`）：
 
 ```bash
-make -C hardwares/nvidia/orin.nano/system x HW=orin.nano ARCH=aarch64
 make -C projects/opengl HW=orin.nano ARCH=aarch64
 make -C projects/imgui HW=orin.nano ARCH=aarch64
 make -C projects/3dapps/opengl/ocean HW=orin.nano ARCH=aarch64
@@ -71,10 +72,15 @@ make -C hardwares/nvidia/orin.nano/system final HW=orin.nano ARCH=aarch64
 make -C hardwares/nvidia/orin.nano/system sd HW=orin.nano ARCH=aarch64
 ```
 
-`ocean` 只是示例；要一次构建全部 3D 示例（3dapps 及其 opengl/vulkan/imgui 依赖），可用
-`make -C hardwares/nvidia/orin.nano/system projs 3dapps HW=orin.nano ARCH=aarch64`，它会
-自动执行 `final`，之后再跑 `system sd`。只跑 `make -C system x` 不会编入 `/apps/opengl`
-下的 3D 应用。
+`ocean` 只是示例；推荐通过机器环境构建全部 3D 示例（3dapps 及其 opengl/vulkan/imgui
+依赖）并自动 `final`：
+
+```bash
+make -C hardwares/nvidia/orin.nano/system projs 3dapps HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system sd HW=orin.nano ARCH=aarch64
+```
+
+只跑 `make -C system x` 不会编入 `/apps/opengl` 下的 3D 应用。
 - **UP/SMP 都只产出 `kernel.bin`**：`config.mk` 两个分支的 `KERNEL_VARIANT` 都是空，
   `make.rule` 的 objcopy 写死 `kernel.bin`；`kernel_up.bin` 只是磁盘上的陈旧手工件
   （`autoboot.py:127-129` 也记了这点）。要测 UP 就 `make -C kernel SMP=no` 之后**立刻**把

@@ -67,10 +67,12 @@ make -C efi SELF_ROOT=0                      # -> efi/{BOOTAA64.EFI,kernel.bin,i
 
 **3D apps** additionally require building `projects/opengl`, `projects/imgui` and the target app,
 then running `final` once more to merge them into `FINAL_DIR`, before creating the rootfs image.
-Run the following from the **repository root** (replace `orin.nano` with `orin.nx` for Orin NX):
+`projects/make.inc` loads the matching machine `system/make.inc` for `HW`, so direct
+`make -C projects/... HW=orin.nano` builds automatically enable `PGL_G3D`; no manual export is
+needed. Run the following from the **repository root** (replace `orin.nano` with `orin.nx` for
+Orin NX):
 
 ```bash
-make -C hardwares/nvidia/orin.nano/system x HW=orin.nano ARCH=aarch64
 make -C projects/opengl HW=orin.nano ARCH=aarch64
 make -C projects/imgui HW=orin.nano ARCH=aarch64
 make -C projects/3dapps/opengl/ocean HW=orin.nano ARCH=aarch64
@@ -78,10 +80,15 @@ make -C hardwares/nvidia/orin.nano/system final HW=orin.nano ARCH=aarch64
 make -C hardwares/nvidia/orin.nano/system sd HW=orin.nano ARCH=aarch64
 ```
 
-`ocean` is just an example; to build all 3D demos (3dapps with its opengl/vulkan/imgui
-dependencies), use `make -C hardwares/nvidia/orin.nano/system projs 3dapps HW=orin.nano
-ARCH=aarch64`, which runs `final` automatically; run `system sd` afterwards. `make -C system x`
-alone does not include applications under `/apps/opengl`.
+`ocean` is just an example; the recommended path builds all 3D demos with the machine
+environment and runs `final` automatically:
+
+```bash
+make -C hardwares/nvidia/orin.nano/system projs 3dapps HW=orin.nano ARCH=aarch64
+make -C hardwares/nvidia/orin.nano/system sd HW=orin.nano ARCH=aarch64
+```
+
+`make -C system x` alone does not include applications under `/apps/opengl`.
 - **Both UP and SMP only produce `kernel.bin`**: `KERNEL_VARIANT` is empty in both branches of
   `config.mk` and the objcopy in `make.rule` hardcodes `kernel.bin`; `kernel_up.bin` is just a stale
   manual artifact (`autoboot.py:127-129` notes the same). To test UP, run `make -C kernel SMP=no`
