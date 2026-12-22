@@ -24,6 +24,9 @@ collected in chapter 9; the main flow only says what to do.
   forward/reverse three-model results and the validity limits of the old/new nvcc references.
   [§8.137, full-rebuild checkpoint](#orin-kudacc-full-rebuild), records the clean 88/92-kernel comparison
   and MTP capability limits. Matching text does not establish numerical parity for every operator (see §8.125).
+- kllm (`projects/kllm`) is part of the default `make projs` build; the fused Orin decode
+  delivery, final artifact hashes and three-model data are recorded in
+  [§8.142](#orin-kllm-delivery).
 - This document is written in the order "confirm the external rootfs policy first, then flash the
   card". **Every step that has not been verified on the board in the current tree is marked
   【待验证】/to be verified**; what is verified is listed item by item in chapter 8.
@@ -120,6 +123,13 @@ nvcc -arch=sm_87 -cubin \
   `make -C hardwares/nvidia/orin.nano/system final` and `system sd` afterwards to include it in
   the rootfs image. Confirm `hardwares/nvidia/orin.nano/system/build_aarch64/bin/llm` is your own
   build (by size/mtime) before packaging.
+- **kllm**: included in the default `projects/Makefile` `DIRS`, so
+  `make -C hardwares/nvidia/orin.nano/system projs` builds and stages
+  `rootfs/bin/kllm` and `rootfs/models/kllm_ops.cubin` without selecting a project.
+  `make -C hardwares/nvidia/orin.nano/system projs kllm` builds only kllm; direct rebuild is
+  `make -C projects/kllm HW=orin.nano ARCH=aarch64`, and the cubin is regenerated with
+  `sh projects/kllm/scripts/build_cubins.sh` (nvcc sm_87). The Makefile skips unsupported
+  non-KUDA HW targets so the all-projects build stays green.
 - **The shared `system/basic/**/aarch64/*.o` are not per-HW**: another machine's build can overwrite
   them (this once polluted `init.o` and hung the boot right after `init: /sbin/sdfsd [ok]`). The
   check is the `build_aarch64/<HW>/include` path inside the `.d` file, plus `strings` on the staged
@@ -8993,6 +9003,50 @@ is retained.
 kudacc image: `adc986f1a5cef82e8949ea295f206e31` (88 kernels); original nvcc image:
 `ffc6b9c37789da24a61d3c3c8fed6f7b` (92 kernels); shared application MD5:
 `1aa8bcf24520c28ac173d425d01d189b`.
+
+<a id="orin-kllm-delivery"></a>
+### 8.142 Orin Nano: kllm default build and fused decode delivery (2026-12-23)
+
+**Default build and artifacts.** `kllm` is registered in `projects/Makefile` `DIRS`, so
+`make -C hardwares/nvidia/orin.nano/system projs` (all default projects, including kllm)
+stages `rootfs/bin/kllm` and `rootfs/models/kllm_ops.cubin`; `... projs kllm` builds only it,
+and `make -C projects/kllm HW=orin.nano ARCH=aarch64` is the direct equivalent. The cubin is
+built offline for sm_87 with `sh projects/kllm/scripts/build_cubins.sh`. Unsupported
+non-KUDA HW targets skip kllm instead of failing the default all-projects build.
+
+| Artifact | Bytes | Entry points | MD5 |
+|---|---:|---:|---|
+| `rootfs/bin/kllm` (staged `/bin/kllm`) | 1023840 | — | `276338bbc1f7e70858e1ef7c8a04f6cc` |
+| `rootfs/models/kllm_ops.cubin` | 2153696 | 93 | `50f83970b938723321e5a6ed2b36301c` |
+
+**Benchmark protocol.** Orin Nano (GA10B, 8 SM), NVMe models
+`/nvme/models/{llama,qwen,gemma-4-E4B-it-Q4_K_M}.gguf`, command:
+`kllm <model> --raw -p Count -n 64 --temp 0 --ignore-eos --quiet --cubin /models/kllm_ops.cubin`.
+Decode rate is `64 / decode_ms`; effective weight BW divides the active device-uploaded
+weight bytes by decode time.
+
+| Model | Device weights / tensors | Load | Prefill | Decode | Effective BW |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **Llama-3.2-1B Q4_K_M** | 0.745 GiB / 146 | 4.6 s | 2 tok in 35.8 ms (55.8 tok/s) | 64 tok in 646 ms (**99.0 tok/s**, 10.10 ms/tok) | 79.2 GB/s |
+| **Qwen3-4B Q4_K_M** | 2.320 GiB / 398 | 9.3 s | 1 tok in 53.8 ms (18.6 tok/s) | 64 tok in 1908 ms (**33.6 tok/s**, 29.80 ms/tok) | 83.6 GB/s |
+| **Gemma-4-E4B Q4_K_M** | 2.784 GiB / 622 | 11.2 s | 2 tok in 104.7 ms (19.1 tok/s) | 64 tok in 2364 ms (**27.1 tok/s**, 36.94 ms/tok) | 80.9 GB/s |
+
+The GA10B theoretical HBM roofline is 102.4 GB/s (single large GEMV measured ceiling ~97 GB/s);
+the three models reach 77-82% of the theoretical roofline, with the remaining gap in small-matrix
+QKV setup, non-weight attention/norm work and per-launch cost. Greedy raw `Count` output for all
+three models matches the previous kllm baseline token for token (Llama
+`ing the number of times a word appears...`, Qwen ` the number of ways to select 3 distinct numbers...`,
+Gemma `CountCount...`).
+
+**Delivered decode path.** The Orin dense path fuses residual add + RMSNorm + packed QKV (+ RoPE)
+into one launch, gate/up + activation + residual norm into one launch, and per-head Q/K/V
+norm + RoPE into one launch (`rms_rope_qk`/`rms_rope_qkv`). It selects `attention_decode_gqa3` /
+`gqa3_hd64` for head_dim <= 128 and block-per-head `attention_decode_gqa` for Gemma head_dim 256/512,
+uses device `argmax_f32`, SM-balanced block sizing for packed `q4k_gemvr`/`q6k_gemvr`, and the packed
+`qkv_an`/`ffn_an` (including negative-eps GELU for Gemma) kernels. Gemma additionally uses native BF16
+GEMV for `per_layer_model_proj`, a device-parallel Q5_K PLE row dequant (`kllm_q5k_row_fast`) with a
+host row cache, and fused `gemv_f32_gelu` for PLE gating. Detailed layout and measured data are kept in
+`projects/kllm/README.md`.
 
 ## 9. Troubleshooting
 

@@ -134,7 +134,7 @@ ewokos/
 │   ├── x86/                  # x86 PC 风格目标
 │   └── zhihe/a210/           # 知合 A210 RV64 板级支持
 └── projects/                 # 较大的独立项目：browser、camera、cube、
-                              # ereader、games、git、imgui、kuda、llm、macemu、
+                              # ereader、games、git、imgui、kllm、kuda、llm、macemu、
                               # minivmac、nesemu、nx11、opencl、opengl、PyTorch、
                               # re3、saver、sdl2、video、vLLM、vulkan
 ```
@@ -294,7 +294,7 @@ ewokos/
 
 ### 额外软件
 
-- `projects/` 容纳较大的独立项目：web 浏览器、`ereader` TXT/PDF 阅读器、`macemu` 和 `minivmac` Macintosh 模拟器、`nesemu`、`re3`、`opengl` / `vulkan` / `opencl` / `kuda` GPU 栈、`sdl2`、`imgui`、`nx11`、`games`、`git`、`lighttpd`、`camera` 、`cube`、`llm`、`PyTorch`、`vLLM`、`video` 和 `saver`
+- `projects/` 容纳较大的独立项目：web 浏览器、`ereader` TXT/PDF 阅读器、`macemu` 和 `minivmac` Macintosh 模拟器、`nesemu`、`re3`、`opengl` / `vulkan` / `opencl` / `kuda` GPU 栈、`sdl2`、`imgui`、`nx11`、`games`、`git`、`lighttpd`、`camera`、`cube`、`kllm`、`llm`、`PyTorch`、`vLLM`、`video` 和 `saver`
 - `hardwares/qcom/8gen3/system/bin/nputest/` 提供 QCOM8GEN3 原生 HTP 测试窗口和 `npudemo` CLI，附带模型资源
 - 部分安装依赖本地 checkout 的子模块
 

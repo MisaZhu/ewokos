@@ -134,7 +134,7 @@ ewokos/
 │   ├── x86/                  # x86 PC-style target
 │   └── zhihe/a210/           # Zhihe A210 RV64 board support
 └── projects/                 # Larger standalone projects: browser, camera, cube,
-                              # ereader, games, git, imgui, kuda, llm, macemu,
+                              # ereader, games, git, imgui, kllm, kuda, llm, macemu,
                               # minivmac, nesemu, nx11, opencl, opengl, PyTorch,
                               # re3, saver, sdl2, video, vLLM, vulkan
 ```
@@ -294,7 +294,7 @@ To reproduce the board-measured numbers end to end (build → SD card → boot �
 
 ### Extra Software
 
-- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `lighttpd`, `camera`, `cube`, `llm`, `PyTorch`, `vLLM`, `video`, and `saver`
+- `projects/` holds the larger standalone projects: a web browser, the `ereader` TXT/PDF reader, `macemu` and `minivmac` Macintosh emulators, `nesemu`, `re3`, the `opengl` / `vulkan` / `opencl` / `kuda` GPU stacks, `sdl2`, `imgui`, `nx11`, `games`, `git`, `lighttpd`, `camera`, `cube`, `kllm`, `llm`, `PyTorch`, `vLLM`, `video`, and `saver`
 - `hardwares/qcom/8gen3/system/bin/nputest/` provides the QCOM8GEN3 native HTP test window and `npudemo` CLI, with bundled model resources
 - Some installations depend on submodules being checked out locally
 

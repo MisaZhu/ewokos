@@ -19,6 +19,8 @@
   固定 nvcc 镜像的预填充仍更快。[§8.136 最终 86 核对照](#orin-kudacc-final86-nvcc)记录该版制品、
   三模型正反交错结果及新旧 nvcc 的适用边界。[§8.137 完整重编检查点](#orin-kudacc-full-rebuild)
   记录清理后 88/92 核的新对照与 MTP 能力边界。正文一致不代表全部算子已通过数值验证（见 §8.125）。
+- kllm（`projects/kllm`）已加入默认 `make projs` 构建；Orin 融合解码交付、最终产物哈希与三模型数据见
+  [§8.142](#orin-kllm-delivery)。
 - 本文按"先确认外部 rootfs 策略再刷卡"的顺序写。**凡是当前树里没有上板验证过的步骤都标了
   【待验证】**；已验证的部分在第 8 章逐项列出。
 
@@ -108,6 +110,12 @@ nvcc -arch=sm_87 -cubin \
   构建产物进入 `system/build_aarch64/orin.nano/rootfs/bin/llm`；编完还需执行
   `make -C hardwares/nvidia/orin.nano/system final` 和 `system sd` 才会进入 rootfs 镜像。
   打包前确认 `hardwares/nvidia/orin.nano/system/build_aarch64/bin/llm` 是自己那份（按 size/mtime 认）。
+- **kllm**：已加入默认 `projects/Makefile` 的 `DIRS`，`make -C hardwares/nvidia/orin.nano/system projs`
+  会默认构建并安装 `rootfs/bin/kllm` 与 `rootfs/models/kllm_ops.cubin`，无需单独选项目；
+  `make -C hardwares/nvidia/orin.nano/system projs kllm` 只构建 kllm，直接构建为
+  `make -C projects/kllm HW=orin.nano ARCH=aarch64`，cubin 用
+  `sh projects/kllm/scripts/build_cubins.sh`（nvcc sm_87）生成。Makefile 对不支持的非 KUDA
+  HW 目标自动跳过，不影响默认全项目构建。
 - **共享 `system/basic/**/aarch64/*.o` 不是 per-HW**：别的机器构建会覆盖（曾导致 init.o 被污染、
   启动卡在 `init: /sbin/sdfsd [ok]` 之后）。判据是看 `.d` 文件里的 `build_aarch64/<HW>/include`
   路径，并在打包前 `strings` 一下 staged 的 `sbin/init`。
@@ -8911,6 +8919,46 @@ profile 默认产物不变，因此本轮差异是现有交付版本与 nvcc 的
 kudacc 镜像：`adc986f1a5cef82e8949ea295f206e31`（88 核）；原始 nvcc 镜像：
 `ffc6b9c37789da24a61d3c3c8fed6f7b`（92 核）；同一应用 MD5：
 `1aa8bcf24520c28ac173d425d01d189b`。
+
+<a id="orin-kllm-delivery"></a>
+### 8.142 Orin Nano：kllm 默认构建与融合解码交付（2026-12-23）
+
+**默认构建与产物。** `kllm` 已登记进 `projects/Makefile` 的 `DIRS`，
+`make -C hardwares/nvidia/orin.nano/system projs`（默认全项目，含 kllm）会构建并安装
+`rootfs/bin/kllm` 与 `rootfs/models/kllm_ops.cubin`；`... projs kllm` 只编 kllm；
+直接构建等价命令为 `make -C projects/kllm HW=orin.nano ARCH=aarch64`。cubin 由
+`sh projects/kllm/scripts/build_cubins.sh` 离线生成（nvcc sm_87）。不支持的非 KUDA HW
+目标在其 Makefile 中跳过，不阻断默认全项目构建。
+
+| 产物 | 字节数 | 入口数 | MD5 |
+|---|---:|---:|---|
+| `rootfs/bin/kllm`（安装到 `/bin/kllm`） | 1023840 | — | `276338bbc1f7e70858e1ef7c8a04f6cc` |
+| `rootfs/models/kllm_ops.cubin` | 2153696 | 93 | `50f83970b938723321e5a6ed2b36301c` |
+
+**测量口径。** Orin Nano（GA10B，8 SM），NVMe 模型
+`/nvme/models/{llama,qwen,gemma-4-E4B-it-Q4_K_M}.gguf`，命令：
+`kllm <model> --raw -p Count -n 64 --temp 0 --ignore-eos --quiet --cubin /models/kllm_ops.cubin`。
+解码速率按 `64 / decode_ms` 计算，有效权重带宽按设备实际驻留权重字节数除以解码耗时计算。
+
+| 模型 | 设备权重 / 张量 | 加载 | 预填充 | 解码 | 有效带宽 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| **Llama-3.2-1B Q4_K_M** | 0.745 GiB / 146 | 4.6 s | 2 tok 35.8 ms（55.8 tok/s） | 64 tok 646 ms（**99.0 tok/s**，10.10 ms/tok） | 79.2 GB/s |
+| **Qwen3-4B Q4_K_M** | 2.320 GiB / 398 | 9.3 s | 1 tok 53.8 ms（18.6 tok/s） | 64 tok 1908 ms（**33.6 tok/s**，29.80 ms/tok） | 83.6 GB/s |
+| **Gemma-4-E4B Q4_K_M** | 2.784 GiB / 622 | 11.2 s | 2 tok 104.7 ms（19.1 tok/s） | 64 tok 2364 ms（**27.1 tok/s**，36.94 ms/tok） | 80.9 GB/s |
+
+GA10B 理论 HBM roofline 为 102.4 GB/s（单大 GEMV 实测上限约 97 GB/s）；三个模型达到理论值的
+77–82%，剩余差距在小矩阵 QKV 建表、非权重 attention/norm 与逐次 launch 开销。三模型 raw `Count`
+贪心输出均与旧 kllm 基线逐 token 一致（Llama `ing the number of times a word appears...`，
+Qwen ` the number of ways to select 3 distinct numbers...`，Gemma `CountCount...`）。
+
+**交付的解码路径。** Orin 稠密路径已融合：residual add + RMSNorm + packed QKV（含 RoPE）为一次
+launch，gate/up + 激活 + residual norm 为一次 launch，per-head Q/K/V norm + RoPE 为一次 launch
+（`rms_rope_qk`/`rms_rope_qkv`）；head_dim ≤128 选择 `attention_decode_gqa3` / `gqa3_hd64`，
+Gemma head_dim 256/512 使用 block-per-head `attention_decode_gqa`；设备端 `argmax_f32`；packed
+`q4k_gemvr`/`q6k_gemvr` 使用 SM 均衡 block 几何；packed `qkv_an`/`ffn_an`（Gemma 用负 eps 选择
+GELU）。Gemma 另用原生 BF16 GEMV 计算 `per_layer_model_proj`、设备并行 Q5_K PLE 行反量化
+（`kllm_q5k_row_fast`）加主机行缓存，以及 `gemv_f32_gelu` 融合 PLE 门控。详细布局与实测数据维护在
+`projects/kllm/README.md`。
 
 ## 9. 问题排查
 
