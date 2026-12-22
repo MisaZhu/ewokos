@@ -88,15 +88,8 @@ public:
 		graph_line(g, r.x + r.w - 1, r.y, r.x + r.w - 1, r.y + r.h,
 				sideHair(theme));
 
-		/* profile-style header: gear avatar + machine name */
-		int32_t ar = X::hidpiSize(20);
-		int32_t cx = r.x + X::hidpiSize(16) + ar;
-		int32_t cy = r.y + X::hidpiSize(16) + ar;
-		graph_fill_circle(g, cx, cy, ar, 0xff8e8e93);
-		graph_semi_fill_round(g, cx - ar, cy - ar, 2*ar, ar,
-				argb(0x22, 0xff, 0xff, 0xff), true);
-		drawGearGlyph(g, cx, cy, ar*2, 0xffffffff);
-		int32_t tx = cx + ar + X::hidpiSize(10);
+		/* header: machine name, left-aligned with the footer margin */
+		int32_t tx = r.x + X::hidpiSize(16);
 		graph_draw_text_font(g, tx, r.y + X::hidpiSize(18), "EwokOS",
 				theme->getFont(), theme->basic.fontSize + X::hidpiSize(2),
 				sideInk(theme));

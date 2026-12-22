@@ -40,6 +40,10 @@ class AppList: public List {
 	/*selection highlight radius: the WM theme's frame corner radius, so the
 	  select rounded rect matches the dock window's own rounded corners*/
 	uint32_t selRound;
+	/*theme the icon paths were resolved against; a theme switch moves
+	  /usr/x/themes/<name>/<app>/icon.png, so paths and cached images
+	  must be rebuilt when it changes*/
+	string themeName;
 
 	string getIconFname(const char* appName, const char* file) {
 		//try theme icon first
@@ -138,6 +142,17 @@ class AppList: public List {
 protected:
 	void drawBG(graph_t* g, XTheme* theme, const grect_t& r) {
 		//graph_fill_rect(g, r.x, r.y, r.w, r.h, theme->basic.bgColor);
+		/*live theme switch: the server flags update_theme and the window
+		  theme is reloaded before this repaint, so a name change here means
+		  the icon pack moved. Re-resolve every path (get_icon's /tmp cache
+		  is keyed by path+size) and drop the cached images; drawIcon then
+		  lazily loads the new theme's icons.*/
+		if(themeName != theme->basic.name) {
+			themeName = theme->basic.name;
+			clearItem();
+			for(int i=0; i<itemNum; i++)
+				items[i].icon = getIconFname(items[i].app.c_str(), items[i].fname.c_str());
+		}
 	}
 
 	void drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r) {
@@ -173,6 +188,12 @@ public:
 		xwm_theme_t wt;
 		if(x_get_xwm_theme(&wt) == 0)
 			selRound = wt.round;
+
+		/*seed the theme the icons below are resolved against, so the first
+		  repaint does not re-resolve them (drawBG watches for changes)*/
+		x_theme_t t;
+		if(x_get_theme(&t) == 0)
+			themeName = t.name;
 
 		int sz = 0;
 		json_var_t* var = NULL;
