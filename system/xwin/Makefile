@@ -3,12 +3,12 @@ TARGET_DIR = $(BUILD_DIR)/rootfs
 ROOT_DIR = ..
 
 
-DIRS = libs drivers bin sbin xwm/opencde xwm/misa xwm/mac9 apps
+DIRS = libs drivers bin sbin xwm/opencde xwm/misa xwm/mac9 xwm/macosx apps
 all: mkdirs $(DIRS) theme_default
 	@echo "all done."
 
 # everything else links against the x libs
-drivers bin sbin xwm/opencde xwm/misa xwm/mac9 apps: libs
+drivers bin sbin xwm/opencde xwm/misa xwm/mac9 xwm/macosx apps: libs
 $(DIRS): mkdirs
 	@$(MAKE) -C $@
 
