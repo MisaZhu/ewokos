@@ -986,17 +986,11 @@ void mailbox_tick(uint64_t now) {
 static inline uint64_t ticks(void);
 #endif
 
-static int commit_reply(context_t* ctx, proc_t* p, bool combined, ipc_reply_t id,
-                        ewokos_addr_t arg, ipc_msg_result_t r, call_t* t) {
-    /* Reserve the next delivery or waiter before committing the reply.
-     * Both are atomic to peers. AGAIN means reply committed, retry only
-     * RECEIVE. An allocation failure leaves the original token usable. */
-    int rc = 0;
-    if(combined) {
-        rc = receive(p, EWOK_MB_RECEIVE, id, arg);
-        if(rc != 0 && rc != IPC_MSG_AGAIN)
-            return rc;
-    }
+/* The caller reserves the next delivery or waiter before committing
+ * a combined reply. AGAIN means reply committed, retry only RECEIVE.
+ * Any reservation failure must leave the original token usable. */
+static int commit_reply(context_t* ctx, proc_t* p, bool combined, int rc,
+                        ipc_msg_result_t r, call_t* t) {
 #ifdef __aarch64__
     if(t->dispatched) {
         uint64_t now = ticks();
@@ -1074,7 +1068,13 @@ static int reply(context_t* ctx, proc_t* p, uint32_t op, ipc_reply_t id, ewokos_
     if(t->receiver != p || t->packet)
         return IPC_MSG_DENIED;
 
-    return commit_reply(ctx, p, combined, id, arg, r, t);
+    int rc = 0;
+    if(combined) {
+        rc = receive(p, EWOK_MB_RECEIVE, id, arg);
+        if(rc != 0 && rc != IPC_MSG_AGAIN)
+            return rc;
+    }
+    return commit_reply(ctx, p, combined, rc, r, t);
 }
 
 static int collect(proc_t* p, uint32_t op, ewokos_addr_t arg) {
@@ -1704,6 +1704,24 @@ static inline bool rendezvous_try(endpoint_t* e) {
     return !busy;
 }
 
+/* A short writer can finish before we would acquire the global lock.
+ * Only register calls retry admission. Replies (also used by queued
+ * clients) keep their single attempt. Before touching a task or endpoint,
+ * each failed attempt leaves no pin and a closed gate costs a relaxed load.
+ * Use the original SVC wait interval (including the first attempt) and
+ * cap iterations too, since IRQs remain masked even if the clock stalls. */
+__attribute__((cold, noinline))
+static bool retry_shard_pin(unsigned core, uint64_t start) {
+    uint64_t limit = mailbox_budget_hz() / 2000000; /* 0.5 us */
+    for(unsigned i = 0; i < 64; i++) {
+        if(_cpu_cores[core].need_resched ||
+                (!(i & 3) && mailbox_clock() - start >= limit))
+            break;
+        if(kernel_try_pin(core)) return true;
+    }
+    return false;
+}
+
 /* Fast order: pin -> one endpoint -> proc_lock. The pin freezes handle
  * ownership and teardown. Endpoint locks protect queue selection
  * across independent readers. Ticket, waiter-list and scheduler mutations
@@ -1717,7 +1735,7 @@ bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t a
     unsigned core = get_core_id();
     ipc_shard_stats_t* s = &cpus[core].shard;
     bool done = false;
-    if(!kernel_try_pin(core)) goto miss;
+    if(!kernel_try_pin(core) && (!call || !retry_shard_pin(core, start))) goto miss;
     proc_t* p = get_current_proc();
     if(!p || !p->space) goto leave;
     endpoint_t* e = NULL;
@@ -1757,10 +1775,12 @@ bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t a
         page_table_entry_t* pte = get_page_table_entry(p->space->vm, arg - arg % PAGE_SIZE);
         if(!pte || pte->MemAttr != MT_NORMAL || pte->S2AP != AP_RW_RW || !pte->AF)
             goto release;
-        ipc_envelope_t env;
-        memcpy(&env, (void*)arg, sizeof(env));
-        r.token = env.reply;
-        r.value = env.msg.args[0];
+        /* Only these two fields are input to reply-receive. Keep byte
+         * addressing for unaligned envelopes and validate the full
+         * receive buffer above, even though we need only two words. */
+        const uint8_t* src = (const uint8_t*)arg;
+        __builtin_memcpy(&r.token, src + offsetof(ipc_envelope_t, reply), sizeof(r.token));
+        __builtin_memcpy(&r.value, src + offsetof(ipc_envelope_t, msg.args[0]), sizeof(r.value));
     }
     call_t* t = NULL;
     if(call) {
@@ -1784,7 +1804,13 @@ bool mailbox_try_shard(context_t* ctx, uint32_t op, uint32_t id, ewokos_addr_t a
         handoff_call(ctx, p, e, peer, acquired);
     } else {
         s->replies++;
-        int rc = commit_reply(ctx, p, combined, id, arg, r, t);
+        /* Under the pin and both locks, e is still owned, scalar and
+         * empty. The envelope is already checked writable on a single
+         * resident page. Reserve directly without repeating the handle
+         * lookup and page walk in receive(). */
+        int rc = combined ? park(p, e, 0, 0) : 0;
+        if(!combined || rc == IPC_MSG_AGAIN)
+            rc = commit_reply(ctx, p, combined, rc, r, t);
         if(p == get_current_proc()) {
             ctx->gpr[0] = rc;
             if(rc == IPC_MSG_AGAIN) {

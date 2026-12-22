@@ -10,6 +10,7 @@ from pathlib import Path
 
 PORT = Path(__file__).resolve().parent
 SOCKET = PORT.parent / "system/network/libs/socket"
+CONTRACTS = {"corecontract": "c", "msgcontract": "m", "memcontract": "b"}
 
 
 def image(work, cores, bench_runs=0):
@@ -39,14 +40,24 @@ def image(work, cores, bench_runs=0):
     scratch.chmod(0o777)
     init = tree / "etc/init.rd"
     session = "/bin/session -r -t /dev/tty0"
-    tests = "servicecheck fastbench unixsocktest posixtest ipcstress routecheck ipcbench ipcstat msgtest buftest lendtest movetest regiontest".split()
+    tests = "servicecheck fastbench unixsocktest posixtest ipcstress routecheck ipcbench msgtest buftest lendtest movetest regiontest".split()
     if bench_runs:
         tests = ["fastbench"] * bench_runs + ["ipcstat"]
+    paths = ["/bin/" + t for t in tests]
+    if not bench_runs:
+        # Only in this disposable tree. Leave cap-sensitive command paths intact.
+        for test, alias in CONTRACTS.items():
+            shutil.copy2(tree / "bin" / test, tree / alias)
+            paths.append("/" + alias)
+        paths.append("/bin/ipcstat")
+    args = "".join(" " + path for path in paths)
+    if len(("@/bin/bgrun " + session + args).encode()) >= 256:  # PROC_INFO_MAX_CMD_LEN
+        raise RuntimeError("IPC guest command would be truncated")
     script = init.read_text().replace("@/bin/bgrun /bin/session",
         "@/bin/ipcserv /bin/servicecheck serve\n@/bin/bgrun /bin/session")
     if script.count(session) != 1:
         raise RuntimeError("Expected one console session in init.rd")
-    init.write_text(script.replace(session, session + "".join(" /bin/" + t for t in tests)))
+    init.write_text(script.replace(session, session + args))
     cfg = tree / "etc/kernel/kernel.conf"
     cfg.write_text(cfg.read_text().replace("cores = 0", "cores = " + str(cores)))
     img = work / "ipc.img"
@@ -166,6 +177,19 @@ def run(work, page, cores, bench_runs=0, host_stats=False, kernel=None, matrix=F
     expected.extend(["msgtest: rpc endpoints=1 ", "msgtest: rpc endpoints=2 ",
                      "msgtest: close cancel exit PASS", "fastbench: adaptive PASS"])
     if not bench_runs:
+        lines = text.splitlines()
+        markers = [name + ": PASS" for name in CONTRACTS]
+        markers.extend(["msgcontract: caller verified", "msgcontract: queue generations verified",
+                        "memcontract: owner verified", "corecontract: process quota and wake PASS"])
+        for marker in markers:
+            if lines.count(marker) != 1:
+                raise RuntimeError(f"expected exactly one {marker} ({page}, {cores} cores)")
+        if matrix:
+            audit = [line for line in lines if line.startswith("ipcstat: objects=")]
+            if len(audit) != 1 or not re.fullmatch(
+                    r"ipcstat: objects=0 handles=0 queued=0 live=0 uid=0 peak=\d+ denied=\d+ audit_errors=0",
+                    audit[0]):
+                raise RuntimeError(f"unclean final IPC audit ({page}, {cores} cores): {audit}")
         required = {"servicecheck: socket, stream, block regions PASS",
                     "routecheck: region reuse and trim PASS",
                     "routecheck: AUTO cold reuse trim PASS",

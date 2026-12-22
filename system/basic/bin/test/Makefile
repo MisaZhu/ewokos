@@ -15,7 +15,7 @@ TEST = $(TARGET_DIR)/bin/test
 DMATEST = $(TARGET_DIR)/bin/dmatest
 SHMCTEST = $(TARGET_DIR)/bin/shmctest
 
-ROUTER_TESTS = regiontest fastbench ipcstress posixtest routecheck ipcstat ipcbench
+ROUTER_TESTS = regiontest fastbench ipcstress posixtest routecheck ipcstat ipcbench corecontract msgcontract memcontract
 ROUTER_BINS = $(addprefix $(TARGET_DIR)/bin/,$(ROUTER_TESTS))
 
 .DEFAULT_GOAL := all

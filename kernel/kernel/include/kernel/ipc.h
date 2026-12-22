@@ -58,6 +58,7 @@ typedef	struct {
 	proto_t   arg_ret;
 	int32_t   client_pid;
 	uint32_t  client_uuid;
+	uint64_t  client_process_id; //shared process lifetime, never a reply address
 	uint8_t   client_intr; //client issued this call from an interrupt handler
 	int32_t   call_id;
 	int32_t   handler_pid;  //multi_task mode: worker thread serving this task

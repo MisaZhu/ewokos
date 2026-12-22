@@ -1019,6 +1019,7 @@ static int32_t proc_init_space(proc_t* proc) {
     set_vm(vm);
     memset(proc->space, 0, sizeof(proc_space_t));
 
+    proc->space->process_id = proc->sid;
     proc->space->pde_index = pde_index;
     proc->space->vm = vm;
     /* fresh owner of this ASID: nothing from the previous holder may linger */
@@ -1328,12 +1329,26 @@ static bool funded_slice(proc_t* p) {
         mailbox_spent(t->remaining_us, t->fraction, now - p->mb_stamp, hz) < (uint64_t)t->remaining_us * hz;
 }
 
+static inline bool below_run_cap(proc_t* next, uint32_t core);
+
 void proc_switch(context_t* ctx, proc_t* to, bool quick){
     proc_lock_enter();
     proc_t* cproc = get_current_proc();
     if(to == NULL) {
         proc_lock_leave();
         return;
+    }
+
+    /* Direct handoffs bypass the picker. A scheduled task can also lose
+     * its slot between selection and switch. Recheck at commit under the
+     * recursive proc lock, requeue even a premarked RUNNING target and
+     * select once without recursively switching or losing a blocked caller. */
+    if(!below_run_cap(to, to->info.core)) {
+        proc_ready(to);
+        to = proc_get_next_ready();
+        if(!to)
+            to = _cpu_cores[get_core_id()].idle_proc;
+        quick = false;
     }
 
     /* schedule() pops its target, but IPC dispatch and pool completion can
@@ -1636,15 +1651,22 @@ static void age_mailbox_locked(unsigned core) {
 /* Max concurrently RUNNING threads of one process across cores; keeps a
  * multi-threaded compute process from monopolizing every core. */
 #define PROC_RUN_CAP 2
-static inline bool below_run_cap(proc_t* next) {
+static inline bool below_run_cap(proc_t* next, uint32_t core) {
+    /* refs counts additional threads, not the owner. A switch replaces
+     * the task on this core, so only other CPUs consume slots here. */
+    if(!next->space || next->space->refs < PROC_RUN_CAP ||
+            _sys_info.cores <= PROC_RUN_CAP || next->is_core_idle_proc)
+        return true;
+    uint64_t owner = proc_process_id(next);
     uint32_t run = 0;
     for(uint32_t c = 0; c < _sys_info.cores; c++) {
+        if(c == core) continue;
         proc_t* t = get_current_core_proc(c);
-        if(t != NULL && t != next && t->info.state == RUNNING &&
-                t->info.pid == next->info.pid && !t->is_core_idle_proc)
-            run++;
+        if(t && t->info.state == RUNNING && !t->is_core_idle_proc &&
+                proc_process_id(t) == owner && ++run >= PROC_RUN_CAP)
+            return false;
     }
-    return run < PROC_RUN_CAP;
+    return true;
 }
 
 proc_t* proc_get_next_ready(void) {
@@ -1654,53 +1676,26 @@ proc_t* proc_get_next_ready(void) {
 #if defined(__aarch64__) && defined(KERNEL_SMP)
     age_mailbox_locked(core_id);
 #endif
-    proc_t* next = queue_pop(&_ready_queue[core_id]);
-    while(next != NULL && next->info.state != READY && next->info.state != RUNNING) {
-        next = queue_pop(&_ready_queue[core_id]);
-    }
-    /*
-     * Per-process CPU bandwidth cap: a multi-threaded compute process (browser
-     * engine/JS/TLS) must not occupy every core and starve unrelated system
-     * services (sshd/X/vfsd). Skip ready tasks whose process already has
-     * PROC_RUN_CAP threads RUNNING elsewhere; they wait for a free slot while
-     * other processes (and idle) use the core. Bounded scan, requeue to tail.
-     */
-    if(next != NULL) {
-        for(int guard = 0; guard < 64 && next != NULL; guard++) {
-            if(next->info.state != READY && next->info.state != RUNNING) {
-                next = queue_pop(&_ready_queue[core_id]);
-                continue;
-            }
-            if(below_run_cap(next))
-                break;
-            queue_link(&_ready_queue[core_id], &next->ready_item, next);
-            next = queue_pop(&_ready_queue[core_id]);
+    queue_t* q = &_ready_queue[core_id];
+    proc_t* next = NULL;
+    /* Inspect each initial entry at most once. Leave unexamined entries
+     * queued when the scan budget expires, including the 65th candidate. */
+    for(uint32_t left = q->num < 64 ? q->num : 64; left; --left) {
+        proc_t* candidate = queue_pop(q);
+        if(candidate->info.state != READY && candidate->info.state != RUNNING)
+            continue;
+        if(below_run_cap(candidate, core_id)) {
+            next = candidate;
+            break;
         }
-        if(next != NULL && next->info.state != READY && next->info.state != RUNNING)
-            next = NULL;
+        queue_link(q, &candidate->ready_item, candidate);
     }
-    if(next == NULL) {
-        proc_t*	cproc = get_current_proc();
-        if(cproc != NULL && cproc->info.state == RUNNING &&
-                cproc != _cpu_cores[cproc->info.core].idle_proc) {
-                //halt proc can't be sheduled.
-            /*
-             * Do not keep an over-bandwidth compute thread running just
-             * because it is current: count its process's RUNNING threads
-             * (including itself) and yield to idle when over cap, so a
-             * multi-threaded process is forced down to PROC_RUN_CAP cores
-             * and the freed cores serve unrelated system services.
-             */
-            uint32_t run = 0;
-            for(uint32_t c = 0; c < _sys_info.cores; c++) {
-                proc_t* t = get_current_core_proc(c);
-                if(t != NULL && t->info.state == RUNNING &&
-                        t->info.pid == cproc->info.pid && !t->is_core_idle_proc)
-                    run++;
-            }
-            if(run <= PROC_RUN_CAP)
-                next = cproc;
-        }
+    if(!next) {
+        proc_t* current = get_current_proc();
+        if(current && current->info.state == RUNNING &&
+                current != _cpu_cores[core_id].idle_proc &&
+                below_run_cap(current, core_id))
+            next = current;
     }
     proc_lock_leave();
     return next;
@@ -3255,7 +3250,7 @@ void proc_block_by(context_t* ctx, proc_t* proc, ewokos_addr_t token) {
             proc_t* peer = q->head->data;
             unsigned frame = proc->mb_frame == EWOK_MB_WAIT ? EWOK_MB_REG_RECV : EWOK_MB_WAIT;
             if(peer->mb_frame == frame && peer->info.state == READY &&
-                    peer->info.core == core && below_run_cap(peer)) {
+                    peer->info.core == core && below_run_cap(peer, core)) {
                 mailbox_age_check(&mailbox_age[core], 1);
                 proc_account_pause_current();
                 proc_switch(ctx, peer, false);
@@ -3920,9 +3915,13 @@ void proc_ipc_pool_park(context_t* ctx, proc_t* worker, proc_t* serv_proc, proc_
             break;
         }
     }
+    /* The worker is already parked. A later enqueue must recheck worker
+     * availability under this same lock, so an empty queue needs no wake. */
+    bool has_waiters = server->wait_head != NULL;
     proc_ipc_server_unlock(server);
 
-    proc_ipc_wakeup(serv_proc); //let blocked callers reach the idle worker
+    if(has_waiters)
+        proc_ipc_wakeup(serv_proc); //let blocked callers reach the idle worker
     if(wake_client != NULL)
         proc_wakeup(wake_client);
 

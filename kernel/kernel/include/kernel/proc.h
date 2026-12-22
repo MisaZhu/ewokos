@@ -67,6 +67,9 @@ typedef struct {
 
 	thread_stack_t     *thread_stacks;
 	ewokos_addr_t     user_stack[STACK_PAGES];
+    /* Owner SID captured at creation. Threads and exec retain the space;
+     * fork creates a new one even when a task slot or ASID is recycled. */
+    uint64_t process_id;
 } proc_space_t;
 
 /* One allocation-free synchronous mailbox transaction per task. */
@@ -187,6 +190,10 @@ typedef struct st_proc {
 
 	context_t         ctx;
 } proc_t;
+
+static inline uint64_t proc_process_id(const proc_t* proc) {
+    return proc && proc->space ? proc->space->process_id : 0;
+}
 
 extern proc_t* get_current_core_proc(uint32_t core);
 extern proc_t* get_current_proc(void);
