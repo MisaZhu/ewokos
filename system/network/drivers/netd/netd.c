@@ -27,6 +27,16 @@
 #include "stack/loopback.h"
 #include "stack/ether_tap.h"
 
+activity_stats_t socket_stats;
+
+static int network_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
+        proto_t* in, proto_t* out, void* p) {
+    (void)dev; (void)from_pid; (void)in; (void)p;
+    if(cmd != ACTIVITY_CMD_IO)
+        return -1;
+    return activity_snapshot(&socket_stats, out);
+}
+
 static int network_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     int cmd, proto_t* in, proto_t* out, void* p) {
     (void)dev;
@@ -60,20 +70,24 @@ static int network_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         void* buf, int size, off_t offset, void* p) {
     (void)dev;
     (void)fd;
-    (void)from_pid;
+    activity_io_t owner = activity_owner(from_pid);
     (void)offset;
     (void)p;
-    return task_read(info->node, buf, size);
+    int count = task_read(info->node, buf, size);
+    activity_record(&socket_stats, owner, count, 0);
+    return count;
 }
 
 static int network_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         const void* buf, int size, off_t offset, void* p) {
     (void)dev;
     (void)fd;
-    (void)from_pid;
+    activity_io_t owner = activity_owner(from_pid);
     (void)offset;
     (void)p;
-    return task_write(info->node, (const char*)buf, size);
+    int count = task_write(info->node, (const char*)buf, size);
+    activity_record(&socket_stats, owner, 0, count);
+    return count;
 }
 
 static uint32_t network_check_poll_events(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, void* p) {
@@ -373,6 +387,7 @@ int main(int argc, char** argv) {
     pthread_mutex_init(&task_list_lock, NULL);
         
     dev.mounted = network_mounted;
+    dev.dev_cntl = network_dev_cntl;
     dev.fcntl = network_fcntl;
     dev.open = network_open;
     dev.dup = network_dup;

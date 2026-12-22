@@ -478,7 +478,7 @@ static void task_recv_done(net_task_t *task) {
  * libs/socket/src/socket.c and must not change.
  */
 int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
-    (void)from_pid;
+    activity_io_t owner = activity_owner(from_pid);
     int sock = -1;
     net_task_t *task = task_begin_op(node, &sock);
     if (task == NULL)
@@ -612,6 +612,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             ret = 0;
             sock_errno = 0;
         }
+        activity_record(&socket_stats, owner, 0, ret);
         PF->addi(out, ret);
         PF->addi(out, ret < 0 ? sock_errno : 0);
         break;
@@ -634,6 +635,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             if (ret < 0 && sock_errno == 0)
                 sock_errno = (ret == -17) ? EBADF : EIO;
         }
+        activity_record(&socket_stats, owner, 0, ret);
         PF->addi(out, ret);
         PF->addi(out, ret < 0 ? sock_errno : 0);
         break;
@@ -689,6 +691,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
          * own IPC return. */
         if (ret > 0)
             net_tx_tryflush();
+        activity_record(&socket_stats, owner, ret, 0);
         PF->addi(out, ret);
         if (ret > 0) {
             if (cmd == SOCK_RECVFROM) {
@@ -770,6 +773,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             res = VFS_ERR_RETRY;
             break;
         }
+        activity_record(&socket_stats, owner, used, 0);
         task_recv_done(task);
         net_tx_tryflush();
         /* negative length terminates the record list, then errno */

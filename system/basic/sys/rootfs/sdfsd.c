@@ -21,6 +21,9 @@
 #include <bsp/bsp_nvme.h>
 #include <ewoksys/usbmsc.h>
 #include <ewoksys/dma.h>
+#include <ewoksys/activity_stats.h>
+
+static activity_stats_t file_stats;
 
 /* The NVMe backend rides the shared <bsp/bsp_nvme.h> block API: the
  * machine-specific bsp_nvme_init() owns controller bring-up (and fails
@@ -1151,6 +1154,7 @@ static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         void* buf, uint64_t buf_phys, int size, off_t offset, void* p) {
     (void)dev;
 
+    activity_io_t owner = activity_owner(from_pid);
     ext3_t* ext3 = (ext3_t*)p;
     int32_t ino = (int32_t)info->data;
     if(ino == 0)
@@ -1184,6 +1188,7 @@ static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
                     (off_t)info->stat.size);
     }
     fs_unlock();
+    activity_record(&file_stats, owner, size, 0);
     return size;
 }
 
@@ -1227,6 +1232,7 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         const void* buf, int size, off_t offset, void* p) {
     (void)dev;
 
+    activity_io_t owner = activity_owner(from_pid);
     ext3_t* ext3 = (ext3_t*)p;
     int32_t ino = (int32_t)info->data;
     if(ino == 0)
@@ -1267,6 +1273,7 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         if(wr < chunk)
             break;
     }
+    activity_record(&file_stats, owner, 0, done);
     return done;
 }
 
@@ -1276,6 +1283,7 @@ static int sdext_write_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         const void* buf, uint64_t buf_phys, int size, off_t offset, void* p) {
     (void)dev; (void)buf;
 
+    activity_io_t owner = activity_owner(from_pid);
     ext3_t* ext3 = (ext3_t*)p;
     int32_t ino = (int32_t)info->data;
     if(ino == 0)
@@ -1306,6 +1314,7 @@ static int sdext_write_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         if(wr < chunk)
             break;
     }
+    activity_record(&file_stats, owner, 0, done);
     return done;
 }
 
@@ -1422,6 +1431,8 @@ static int usb_wait_ready(void) {
 static int sdext_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
         proto_t* in, proto_t* out, void* p) {
     (void)dev; (void)from_pid; (void)in; (void)p;
+    if (cmd == ACTIVITY_CMD_IO)
+        return activity_snapshot(&file_stats, out);
     if (cmd >= SDFSD_CMD_BLK_INFO && cmd <= SDFSD_CMD_BLK_WRITE)
         return _nvme_mode ? nvme_blk_cntl(from_pid, cmd, in, out) : -1;
     if (cmd != USBFS_CMD_STATS)
