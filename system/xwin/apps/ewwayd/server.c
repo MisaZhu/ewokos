@@ -1,4 +1,6 @@
 #include "state.h"
+#include "native.h"
+#include "shell.h"
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/vdevice.h>
 #include <fcntl.h>
@@ -6,6 +8,7 @@
 
 connection_t clients[CLIENTS];
 static int listener;
+int native_mode;
 
 #define CHECK(e) do { if(!(e)) { klog("EWWAYD_REJECT line=%d errno=%d\n",__LINE__,errno); return -1; } } while(0)
 #define EVENT(id,op,...) CHECK(!queue(p,id,op,(word[]){__VA_ARGS__},sizeof((word[]){__VA_ARGS__})/4))
@@ -20,6 +23,7 @@ word next_serial(void) {
 static unsigned lookup(peer_t *p,word id,unsigned *slot) {
     if(!id) return 0;
     connection_t *c=p->conn;
+    for(unsigned i=0;i<8;i++) if(c->offers[i]==id) return DATA_OFFER;
     for(unsigned i=1;i<KINDS;i++) if(p->id[i]==id) return i;
     for(unsigned i=0;i<POOLS;i++) if(c->pools[i].id==id) { *slot=i; return POOL; }
     for(unsigned i=0;i<BUFFERS;i++) if(c->buffers[i].id==id) { *slot=i; return BUFFER; }
@@ -46,6 +50,8 @@ int queue(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
         p->failed=1;
         return -1;
     }
+    if((id==p->id[KEYBOARD] || id==p->id[POINTER]) && op==3 && n==4 && a[3])
+        c->selection_serial=a[0];
     unsigned char *dst=(unsigned char*)c->output+c->queued;
     word prefix[]={id,header(op,n+2)};
     memcpy(dst,prefix,sizeof(prefix));
@@ -67,7 +73,7 @@ int queue_fd(peer_t *p,word id,unsigned op,const word *a,unsigned n,int fd) {
     return 0;
 }
 
-static int remove_id(peer_t *p,word *id) {
+int remove_id(peer_t *p,word *id) {
     EVENT(1,1,*id);
     *id=0;
     return 0;
@@ -115,32 +121,66 @@ static int make_buffer(peer_t *p,pool_t *pool,const word *a) {
     return -1;
 }
 
-static int output_mode(peer_t *p) {
-    EVENT(p->id[OUTPUT],1,3,desktop_w,desktop_h,60000);
+static unsigned global_limit(void) {
+    if(!native_mode) return GLOBALS;
+    int count=native_count();
+    return EXTRA_OUTPUT+(count>8 ? 7:count>1 ? count-1:0);
+}
+
+static void output_rect(unsigned kind,int *x,int *y,int *w,int *h) {
+    *x=*y=0;
+    *w=desktop_w; *h=desktop_h;
+    if(native_mode) native_output(kind==OUTPUT ? 0:1+kind-EXTRA_OUTPUT,x,y,w,h);
+}
+
+static int output_mode(peer_t *p,unsigned kind) {
+    int x,y,w,h;
+    output_rect(kind,&x,&y,&w,&h);
+    EVENT(p->id[kind],1,3,w,h,60000);
     return 0;
 }
 
-static int enter_output(peer_t *p) {
-    if(p->conn->pixels && p->id[OUTPUT] && !p->conn->entered) {
-        EVENT(p->id[SURFACE],0,p->id[OUTPUT]);
-        p->conn->entered=1;
+/* Track independent enter/leave sets across output seams. */
+int update_outputs(peer_t *p,word surface,int *entered,int u,int v,int width,int height) {
+    for(unsigned kind=OUTPUT;kind<global_limit();kind++) {
+        if(kind!=OUTPUT && kind<EXTRA_OUTPUT) continue;
+        if(!p->id[kind]) continue;
+        int x,y,w,h;
+        output_rect(kind,&x,&y,&w,&h);
+        int visible=width && height && u<x+w && v<y+h && u+width>x && v+height>y;
+        int mask=1<<kind;
+        if(visible!=!!(*entered&mask)) {
+            EVENT(surface,visible ? 0:1,p->id[kind]);
+            *entered^=mask;
+        }
     }
     return 0;
 }
 
+static int enter_output(peer_t *p) {
+    connection_t *c=p->conn;
+    CHECK(!update_outputs(p,p->id[SURFACE],&c->entered,p->x,p->y,p->w,p->h));
+    popup_t *m=&c->popup;
+    if(m->pixels) return update_outputs(p,p->id[POP_SURFACE],&m->entered,p->x+m->x,p->y+m->y,m->w,m->h);
+    return 0;
+}
+
 static int bind_global(peer_t *p,unsigned kind,word id) {
-    CHECK(!create(p,kind,id));
+    CHECK(kind<global_limit() && !create(p,kind,id));
     if(kind==SHM) {
         EVENT(id,0,0);
         EVENT(id,0,1);
     } else if(kind==WM) {
         p->conn->ping=next_serial();
         EVENT(id,0,p->conn->ping);
-    } else if(kind==OUTPUT) {
+    } else if(kind==OUTPUT || kind>=EXTRA_OUTPUT) {
         word geometry[12]={0,0,169,116,0,7,0,0,5,0,0,0};
         memcpy(geometry+6,"EwokOS",7);
-        memcpy(geometry+9,"XWin",5);
-        CHECK(!queue(p,id,0,geometry,12) && !output_mode(p));
+        int x,y,w,h;
+        output_rect(kind,&x,&y,&w,&h);
+        geometry[0]=x; geometry[1]=y;
+        memcpy(geometry+9,native_mode ? "EwFB":"XWin",5);
+        CHECK(!queue(p,id,0,geometry,12) && !output_mode(p,kind));
         return enter_output(p);
     } else if(kind==SEAT) return input_bind(p);
     return 0;
@@ -174,7 +214,8 @@ static int ack(peer_t *p,word serial) {
 
 static int unmap_surface(peer_t *p) {
     connection_t *c=p->conn;
-    if(c->entered) EVENT(p->id[SURFACE],1,p->id[OUTPUT]);
+    CHECK(!update_outputs(p,p->id[SURFACE],&c->entered,0,0,0,0));
+    popup_clear(p);
     scene_unmap(p);
     c->entered=c->configured=c->acknowledged=c->outstanding=0;
     c->min_w=c->min_h=c->max_w=c->max_h=0;
@@ -218,9 +259,9 @@ static int commit(peer_t *p) {
     c->pixels=copy;
     p->w=b->w; p->h=b->h;
     CHECK(!queue(p,b->id,0,NULL,0));
-    CHECK(!enter_output(p));
     if(first) scene_map(p);
     else scene_constrain(p);
+    CHECK(!enter_output(p));
     redraw=1;
     return 0;
 }
@@ -328,7 +369,7 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
             return done(p,&p->id[SYNC],next_serial());
         }
         CHECK(op==1 && !create(p,REGISTRY,a[0]));
-        for(unsigned i=1;i<GLOBALS;i++) {
+        for(unsigned i=1;i<global_limit();i++) {
             word desc[16]={0};
             unsigned len=describe(desc,i);
             CHECK(!queue(p,a[0],0,desc,len));
@@ -339,7 +380,7 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
         return bind_global(p,a[0],a[n-1]);
     case COMPOSITOR:
         CHECK(n==1);
-        if(!op) return create(p,SURFACE,a[0]);
+        if(!op) return create(p,p->id[SURFACE] ? POP_SURFACE:SURFACE,a[0]);
         CHECK(op==1 && available(p,a[0]));
         for(unsigned i=0;i<REGIONS;i++) if(!c->regions[i].id) {
             c->regions[i]=(region_t){.id=a[0]};
@@ -357,7 +398,16 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
         r->ops[i].add=op==1;
         return 0;
     }
+    case POSITIONER: case POP_SURFACE: case POP_XDG: case POP_ROLE:
+        return popup_request(p,k,op,a,n);
     case WM:
+        if(op==1 && n==1) {
+            CHECK(!create(p,POSITIONER,a[0]));
+            c->positioner=(positioner_t){0};
+            return 0;
+        }
+        if(op==2 && n==2 && a[1] && a[1]==p->id[POP_SURFACE])
+            return create(p,POP_XDG,a[0]);
         if(!op && !n && !p->id[XDG]) return remove_id(p,&p->id[WM]);
         if(op==3 && n==1) {
             CHECK(c->ping && c->ping==a[0]);
@@ -392,11 +442,13 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
     }
     case BUFFER: {
         buffer_t *b=&c->buffers[slot];
-        CHECK(!op && !n && c->pending!=b && !remove_id(p,&b->id));
+        CHECK(!op && !n && c->pending!=b && c->popup.pending!=b && !remove_id(p,&b->id));
         b->pool->refs--;
         drop_pool(b->pool);
         return 0;
     }
+    case EW_TEXT: case DATA_MANAGER: case DATA_DEVICE: case DATA_SOURCE: case DATA_OFFER:
+        return selection_request(p,k==DATA_OFFER ? id:k,op,a,n);
     case SURFACE: return surface_request(p,op,a,n);
     case SEAT: case POINTER: case KEYBOARD: return input_request(p,k,op,a,n);
     }
@@ -462,6 +514,8 @@ static int flush(connection_t *c) {
 
 static void disconnect_peer(connection_t *c) {
     if(c->fd<0) return;
+    popup_clear(&c->peer);
+    selection_drop(&c->peer);
     scene_unmap(&c->peer);
     if(c->received>=0) close(c->received);
     if(c->outgoing>=0) close(c->outgoing);
@@ -496,10 +550,20 @@ static void iterate(xwin_t *w) {
     static uint64_t next_frame;
     uint64_t now=kernel_tic_ms(0);
     if(now>=next_frame) {
-        if(redraw) { xwin_repaint(w); redraw=0; }
+        int presented=1;
+        if(redraw) {
+            if(w) xwin_repaint(w);
+            else presented=native_present()==0;
+            if(presented) redraw=0;
+        }
         for(unsigned i=0;i<CLIENTS;i++) {
             connection_t *c=&clients[i];
-            if(!c->pixels) continue;
+            if(!c->pixels || !presented) continue;
+            enter_output(&c->peer);
+            if(c->popup.frame && c->popup.pixels) {
+                done(&c->peer,&c->peer.id[POP_FRAME],(word)now);
+                c->popup.frame=0;
+            }
             /* Compact uncommitted frame requests to preserve FIFO order
              * when one batch spans the end of a compositor frame. */
             unsigned pending=0;
@@ -526,18 +590,12 @@ static void resized(xwin_t *w) {
     for(unsigned i=0;i<CLIENTS;i++) {
         peer_t *p=&clients[i].peer;
         if(clients[i].pixels) scene_constrain(p);
-        if(p->id[OUTPUT]) output_mode(p);
+        if(p->id[OUTPUT]) output_mode(p,OUTPUT);
     }
     redraw=1;
 }
 
-int main(int argc,char **argv) {
-    if(argc==2 && !strcmp(argv[1],"negative")) return negative_client();
-    if(argc>=2 && !strcmp(argv[1],"client")) return demo_client(argc,argv);
-    listener=socket(AF_UNIX,SOCK_STREAM,0);
-    CHECK(listener>=0 && !bind(listener,(const struct sockaddr*)&endpoint,sizeof(endpoint)));
-    CHECK(!listen(listener,CLIENTS) && !fcntl(listener,F_SETFL,O_NONBLOCK));
-    for(unsigned i=0;i<CLIENTS;i++) clients[i].fd=-1;
+static int nested_session(void) {
     x_t x;
     x_init(&x,NULL);
     xwin_t *w=xwin_open(&x,-1,80,80,desktop_w,desktop_h,"Wayland",XWIN_STYLE_NORMAL);
@@ -565,10 +623,50 @@ int main(int argc,char **argv) {
         if(n<16) x_wait_event_timeout(&x,xwin_present_pending() ? 2000:8000);
     }
     dev_cntl("/dev/x",X_DCNTL_QUIT,NULL,NULL);
-    for(unsigned i=0;i<CLIENTS;i++) disconnect_peer(&clients[i]);
-    close(listener);
-    scene_finish();
     xwin_close(w);
     xwin_destroy(w);
     return 0;
+}
+
+static int direct_session(void) {
+    CHECK(!native_init());
+    scene_init();
+    input_init(NULL);
+    shell_init();
+    redraw=1;
+    klog("EWWAYD_READY\n");
+    for(;;) {
+        native_poll();
+        iterate(NULL);
+        usleep(4000);
+    }
+}
+
+int main(int argc,char **argv) {
+    if(argc==3 && !strcmp(argv[1],"app")) return shell_app(argv[2]);
+    native_mode=argc==2 && !strcmp(argv[1],"native");
+    if(argc==2 && !strcmp(argv[1],"negative")) return negative_client();
+    if(argc>=2 && !strcmp(argv[1],"client")) return demo_client(argc,argv);
+    if(native_mode) CHECK(!native_session());
+    listener=socket(AF_UNIX,SOCK_STREAM,0);
+    CHECK(listener>=0 && !bind(listener,(const struct sockaddr*)&endpoint,sizeof(endpoint)));
+    CHECK(!listen(listener,CLIENTS) && !fcntl(listener,F_SETFL,O_NONBLOCK));
+    for(unsigned i=0;i<CLIENTS;i++) clients[i].fd=-1;
+    int rc=native_mode ? direct_session():nested_session();
+    for(unsigned i=0;i<CLIENTS;i++) disconnect_peer(&clients[i]);
+    close(listener);
+    scene_finish();
+    if(native_mode) native_finish();
+    return rc;
+}
+
+void server_child_close(void) {
+    close(listener);
+    for(unsigned i=0;i<CLIENTS;i++) {
+        connection_t *c=&clients[i];
+        if(c->fd<0) continue;
+        close(c->fd);
+        if(c->received>=0) close(c->received);
+        if(c->outgoing>=0) close(c->outgoing);
+    }
 }

@@ -1,4 +1,6 @@
-#include "server.h"
+#include "state.h"
+#include "shell.h"
+#include "native.h"
 #include <ewoksys/kernel_tic.h>
 
 /* One US seat. The keymap is self-contained: clients need no include
@@ -44,7 +46,7 @@ static const unsigned char supported[256]={ US_KEYS(KNOWN) };
 
 static peer_t *pointer, *grab, *keyboard, *restore;
 static int x,y, last_x,last_y, located, active=1, decorating;
-static word button, locked;
+static word button, locked, pointer_id;
 static unsigned char held[256];
 
 static int send_keymap(peer_t *p) {
@@ -72,7 +74,7 @@ static void modifiers(void) {
 }
 
 void input_focus(peer_t *old,peer_t *now) {
-    (void)old;
+    if(native_mode && old!=now) shell_focus(now);
     if(!active || !now || !now->id[KEYBOARD]) now=NULL;
     if(keyboard==now) return;
     if(keyboard) EMIT(keyboard,KEYBOARD,2,next_serial(),keyboard->id[SURFACE]);
@@ -94,6 +96,9 @@ static void key(xevent_t *ev) {
     if(ev->state!=XIM_STATE_PRESS && ev->state!=XIM_STATE_RELEASE) return;
     int down=ev->state==XIM_STATE_PRESS;
     if(held[code]==down) return;
+    /* Consume shortcuts before adding them to the enter key array. Their
+     * corresponding release will be filtered by the held-state check. */
+    if(native_mode && shell_key(code,down,depressed())) return;
     word before=depressed(), locks=locked;
     held[code]=down;
     if(down && code==58) locked^=2;
@@ -106,10 +111,21 @@ static void key(xevent_t *ev) {
 static void point(peer_t *p) {
     if(p && !p->id[POINTER]) p=NULL;
     int u=p ? x-p->x:0, v=p ? y-p->y:0;
-    if(pointer!=p) {
-        if(pointer) EMIT(pointer,POINTER,1,next_serial(),pointer->id[SURFACE]);
+    word surface=0;
+    if(p && p==grab) {
+        /* Pointer capture is surface-specific, even for a parent and
+         * popup owned by the same client. Keep coordinates local. */
+        surface=pointer_id;
+        if(surface==p->id[POP_SURFACE]) {
+            u-=p->conn->popup.x;
+            v-=p->conn->popup.y;
+        }
+    } else if(p) surface=pointer_surface(p,&u,&v);
+    if(pointer!=p || pointer_id!=surface) {
+        if(pointer) EMIT(pointer,POINTER,1,next_serial(),pointer_id);
         pointer=p;
-        if(p) EMIT(p,POINTER,0,next_serial(),p->id[SURFACE],u*256,v*256);
+        pointer_id=surface;
+        if(p) EMIT(p,POINTER,0,next_serial(),surface,u*256,v*256);
     } else if(p && (u!=last_x || v!=last_y)) {
         EMIT(p,POINTER,2,kernel_tic_ms(0),u*256,v*256);
     }
@@ -129,6 +145,13 @@ static void release(void) {
     button=0;
 }
 
+void input_popup_leave(peer_t *p) {
+    if(pointer==p && pointer_id==p->id[POP_SURFACE]) {
+        if(grab==p) release();
+        point(NULL);
+    }
+}
+
 void input_leave(peer_t *p) {
     if(restore==p) restore=NULL;
     if(grab==p) release();
@@ -143,7 +166,8 @@ static void handle(xwin_t *w,xevent_t *ev) {
     if(ev->type==XEVT_IM) { key(ev); return; }
     if(ev->type!=XEVT_MOUSE || ev->state==MOUSE_STATE_CLICK ||
             ev->state==MOUSE_STATE_DOUBLE_CLICK) return;
-    gpos_t pos=xwin_get_inside_pos(w,ev->value.mouse.x,ev->value.mouse.y);
+    gpos_t pos={ev->value.mouse.x,ev->value.mouse.y};
+    if(w) pos=xwin_get_inside_pos(w,pos.x,pos.y);
     x=pos.x; y=pos.y; located=1;
     int b=ev->value.mouse.button;
     int down=ev->state==MOUSE_STATE_DOWN && !button && !decorating;
@@ -193,7 +217,12 @@ static void activate(xwin_t *w) {
     input_focus(NULL,focus);
 }
 
+void input_native(xevent_t *ev) {
+    handle(NULL,ev);
+}
+
 void input_init(xwin_t *w) {
+    if(!w) return;
     w->on_event=handle;
     w->on_focus=activate;
     w->on_unfocus=blur;

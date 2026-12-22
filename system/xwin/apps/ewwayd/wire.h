@@ -11,8 +11,8 @@
 
 typedef uint32_t word;
 static const struct sockaddr_un endpoint = {.sun_family=AF_UNIX,.sun_path="/tmp/wayland-0"};
-enum { COMPOSITOR=1, SHM, WM, OUTPUT, SEAT, GLOBALS };
-static const char *const names[GLOBALS] = {NULL,"wl_compositor","wl_shm","xdg_wm_base","wl_output","wl_seat"};
+enum { COMPOSITOR=1, SHM, WM, OUTPUT, SEAT, GLOBALS, EW_TEXT=GLOBALS, DATA_MANAGER, EXTRA_OUTPUT, GLOBAL_LIMIT=EXTRA_OUTPUT+7 };
+static const char *const names[EXTRA_OUTPUT] = {NULL,"wl_compositor","wl_shm","xdg_wm_base","wl_output","wl_seat","ew_text_v1","wl_data_device_manager"};
 
 typedef union {
     struct cmsghdr align;
@@ -30,16 +30,17 @@ static inline unsigned padded_words(unsigned bytes) {
 
 /* Both registry.global and registry.bind begin with name, interface, version. */
 static inline unsigned describe(word *args, unsigned name) {
-    unsigned len = strlen(names[name])+1;
+    unsigned kind=name>=EXTRA_OUTPUT ? OUTPUT:name;
+    unsigned len = strlen(names[kind])+1;
     args[0] = name;
     args[1] = len;
-    memcpy(args+2, names[name], len);
+    memcpy(args+2, names[kind], len);
     args[2+padded_words(len)] = 1;
     return 3+padded_words(len);
 }
 
 static inline int description_valid(const word *args, unsigned count) {
-    if(count < 3 || !args[0] || args[0]>=GLOBALS) return 0;
+    if(count < 3 || !args[0] || args[0]>=GLOBAL_LIMIT) return 0;
     word expected[16] = {0};
     return describe(expected,args[0]) == count &&
         args[1] == expected[1] && args[count-1] == 1 &&

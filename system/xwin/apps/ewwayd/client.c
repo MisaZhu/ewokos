@@ -1,13 +1,17 @@
 #include "wire.h"
+#include "apps.h"
+
+static const char *app,*caption;
+static unsigned initial_w,initial_h;
 
 /* Fixed client object ids. Interface names and formats are checked before use. */
-enum { D=1,R,S,C,H,W,SURF,XDG,TOP,POOL,BUF,FRAME,OUT,ST,PTR,KBD,INPUT };
-enum { ALL_GLOBALS=(1u<<GLOBALS)-2, EVENT_WORDS=2+3+256 };
+enum { D=1,R,S,C,H,W,SURF,XDG,TOP,POOL,BUF,FRAME,OUT,ST,PTR,KBD,INPUT,TEXT,HEAD };
+enum { ALL_GLOBALS=(1u<<GLOBALS)-2, EVENT_WORDS=2+1+512 };
 #define REQUIRE(e) do { if(!(e)) { klog("EWWAYD_CLIENT_FAIL line=%d errno=%d\n",__LINE__,errno); return -1; } } while(0)
 
 static int request(int fd, word id, unsigned op, const word *a, unsigned n, int right) {
-    word m[32]={id,header(op,n+2)};
-    REQUIRE(n<=30);
+    word m[EVENT_WORDS]={id,header(op,n+2)};
+    REQUIRE(n<=EVENT_WORDS-2);
     if(n) memcpy(m+2,a,n*4);
     unsigned bytes=(n+2)*4, pos=0;
     if(right>=0) {
@@ -74,10 +78,15 @@ static int draw(int fd, unsigned which, unsigned width, unsigned height) {
         {0xffe34289,0xff49c66e,0xff4d76fa,0xfff29d38},
         {0xff9942ee,0xff11bb88,0xffa07955,0xff77aadd},
     };
-    const word *color=colors[which-1];
-    for(unsigned y=0;y<height;y++)
-        for(unsigned x=0;x<width;x++)
-            pixels[y*width+x]=color[2*(y>=height/2)+(x>=width/2)];
+    if(app) {
+        graph_t g={.buffer=pixels,.w=width,.h=height,.clip={0,0,width,height}};
+        app_draw(&g);
+    } else {
+        const word *color=colors[which-1];
+        for(unsigned y=0;y<height;y++)
+            for(unsigned x=0;x<width;x++)
+                pixels[y*width+x]=color[2*(y>=height/2)+(x>=width/2)];
+    }
     REQUIRE(!munmap(pixels,size));
     REQUIRE(!request(fd,H,0,(word[]){POOL,size},2,mem));
     close(mem);
@@ -94,9 +103,10 @@ enum probe { NORMAL, EARLY_ATTACH, STALE_ACK, BAD_PONG };
 static int set_title(int fd, unsigned which) {
     char title[]="Wayland client 1";
     title[sizeof(title)-2]='0'+which;
-    word args[1+(sizeof(title)+3)/4]={sizeof(title)};
-    memcpy(args+1,title,sizeof(title));
-    return request(fd,TOP,2,args,sizeof(args)/4,-1);
+    const char *label=app ? caption:title;
+    word args[16]={strlen(label)+1};
+    memcpy(args+1,label,args[0]);
+    return request(fd,TOP,2,args,1+padded_words(args[0]),-1);
 }
 
 static int session(unsigned which, enum probe probe) {
@@ -113,13 +123,27 @@ static int session(unsigned which, enum probe probe) {
         REQUIRE(m[0]==R && description_valid(m+2,n));
         globals|=1u<<m[2];
     }
-    REQUIRE(globals==ALL_GLOBALS);
+    REQUIRE((globals&ALL_GLOBALS)==ALL_GLOBALS);
     if(!probe) klog("EWWAYD_SYNC_OK\n");
     const word ids[]={0,C,H,W,OUT,ST};
     for(unsigned i=1;i<(probe ? OUTPUT:GLOBALS);i++) {
         word args[16]={0};
         unsigned len=describe(args,i);
         args[len]=ids[i];
+        REQUIRE(!request(fd,R,0,args,len+1,-1));
+    }
+    if(app) {
+        REQUIRE(globals & (1u<<EW_TEXT));
+        word args[16]={0};
+        unsigned len=describe(args,EW_TEXT);
+        args[len]=TEXT;
+        REQUIRE(!request(fd,R,0,args,len+1,-1));
+    }
+    if(app) for(unsigned i=EXTRA_OUTPUT;i<GLOBAL_LIMIT;i++) {
+        if(!(globals & (1u<<i))) continue;
+        word args[16]={0};
+        unsigned len=describe(args,i);
+        args[len]=HEAD+i-EXTRA_OUTPUT;
         REQUIRE(!request(fd,R,0,args,len+1,-1));
     }
     SEND(C,0,SURF);
@@ -135,8 +159,11 @@ static int session(unsigned which, enum probe probe) {
         SEND(SURF,5,INPUT);
         SEND(INPUT,0);
     }
+    if(app) SEND(TOP,8,260,240);
     SEND(SURF,6);
-    unsigned width=320, height=200, drawn_w=0, drawn_h=0;
+    unsigned width=app ? initial_w:320, height=app ? initial_h:200, drawn_w=0, drawn_h=0;
+    int px=0,py=0,dirty=0,ready=0;
+    unsigned mods=0;
     int format=0, configured=0, pending=0, released=0, callback=0;
     int frame_free=1, pool_free=1, buffer_free=1, remap=0, pong=0;
     int keyboard=0, pointer=0, output=0, keymap=0, bound=0;
@@ -144,6 +171,7 @@ static int session(unsigned which, enum probe probe) {
         int n=event(fd,m);
         REQUIRE(n>=0);
         unsigned op=m[1]&65535;
+        int action=APP_IDLE;
         if(m[0]==D && op==1 && n==1) {
             if(m[2]==FRAME) frame_free=1;
             if(m[2]==POOL) pool_free=1;
@@ -152,8 +180,14 @@ static int session(unsigned which, enum probe probe) {
             if(probe!=BAD_PONG) SEND(W,3,m[2]);
             pong=m[2];
         } else if(m[0]==H && !op && n==1) format|=m[2]==1;
-        else if(m[0]==OUT && !op && n>=8) output|=1;
-        else if(m[0]==OUT && op==1 && n==4 && m[3] && m[4]) output|=2;
+        else if(m[0]==OUT || (app && m[0]>=HEAD && m[0]<HEAD+GLOBAL_LIMIT-EXTRA_OUTPUT)) {
+            unsigned index=m[0]==OUT ? 0:m[0]-HEAD+1;
+            if(!op && n>=8) { if(!index) output|=1; }
+            else if(op==1 && n==4 && m[3] && m[4]) {
+                if(!index) output|=2;
+                if(app) klog("APP_OUTPUT %u %u %u\n",index,m[3],m[4]);
+            } else REQUIRE(0);
+        }
         else if(m[0]==ST && !op && n==1 && (m[2]&3)==3) {
             if(!bound) {
                 SEND(ST,0,PTR);
@@ -176,15 +210,17 @@ static int session(unsigned which, enum probe probe) {
             keyboard=0;
             klog("WL_BLUR %u\n",which);
         } else if(m[0]==KBD && op==4 && n==5) {
-            klog("WL_MOD %u %u\n",which,m[3]);
+            mods=m[3];
+            if(!app) klog("WL_MOD %u %u\n",which,m[3]);
         } else if(m[0]==KBD && op==3 && n==4) {
             REQUIRE(keyboard && keymap);
-            klog("WL_KEY %u %u %u\n",which,m[4],m[5]);
-            if(m[5] && m[4]==1 && which==2) {
+            if(!app) klog("WL_KEY %u %u %u\n",which,m[4],m[5]);
+            if(app && m[5]) action=app_key(m[4],mods);
+            if(!app && m[5] && m[4]==1 && which==2) {
                 klog("WL_DISCONNECT 2\n");
                 return 0; /* process exit, deliberately omit object destruction */
             }
-            if(m[5] && m[4]==50 && which==1 && !remap) {
+            if(!app && m[5] && m[4]==50 && which==1 && !remap) {
                 SEND(SURF,1,0,0,0);
                 SEND(SURF,6);
                 REQUIRE(!set_title(fd,which));
@@ -192,14 +228,32 @@ static int session(unsigned which, enum probe probe) {
                 remap=1;
                 drawn_w=drawn_h=0;
             }
-        } else if(m[0]==PTR && !op && n==4 && m[3]==SURF) pointer=1;
+        } else if(app && m[0]==TEXT && op<=2 && n>=2) {
+            REQUIRE(m[2] && m[2]<=2048 && padded_words(m[2])==(word)(n-1));
+            char *str=(char*)(m+3);
+            REQUIRE(!str[m[2]-1]);
+            if(op!=2) {
+                app_paste(str);
+                action=APP_DIRTY;
+                if(!op) klog("APP_PASTE %s\n",app);
+            }
+        } else if(m[0]==PTR && !op && n==4 && m[3]==SURF) {
+            pointer=1;
+            px=(int)m[4]/256;
+            py=(int)m[5]/256;
+        }
         else if(m[0]==PTR && op==1 && n==2 && m[3]==SURF) pointer=0;
-        else if(m[0]==PTR && op==2 && n==3) REQUIRE(pointer);
+        else if(m[0]==PTR && op==2 && n==3) {
+            REQUIRE(pointer);
+            px=(int)m[3]/256;
+            py=(int)m[4]/256;
+        }
         else if(m[0]==PTR && op==3 && n==4) {
             REQUIRE(pointer);
-            klog("WL_BUTTON %u %u %u\n",which,m[4],m[5]);
+            if(app && m[4]==272 && m[5]) action=app_click(px,py);
+            if(!app) klog("WL_BUTTON %u %u %u\n",which,m[4],m[5]);
         } else if(m[0]==PTR && op==4 && n==3) {
-            klog("WL_AXIS %u\n",which);
+            if(!app) klog("WL_AXIS %u\n",which);
         } else if(m[0]==TOP && op==1 && !n) {
             klog("WL_CLOSE %u\n",which);
             close(fd);
@@ -238,10 +292,25 @@ static int session(unsigned which, enum probe probe) {
             released=1;
             SEND(BUF,0);
         } else if(m[0]==FRAME && !op && n==1 && !frame_free) callback=1;
-        else if(m[0]==SURF && op<=1 && n==1 && m[2]==OUT) continue;
+        else if(m[0]==SURF && op<=1 && n==1) {
+            REQUIRE(m[2]==OUT || (app && m[2]>=HEAD && m[2]<HEAD+GLOBAL_LIMIT-EXTRA_OUTPUT));
+            unsigned index=m[2]==OUT ? 0:m[2]-HEAD+1;
+            if(app) klog(op ? "APP_LEAVE %u\n":"APP_ENTER %u\n",index);
+            continue;
+        }
         else REQUIRE(0);
+        if(action==APP_COPY) {
+            const char *s=app_copy();
+            word args[513]={strlen(s)+1};
+            REQUIRE(args[0]<=2048);
+            memcpy(args+1,s,args[0]);
+            REQUIRE(!request(fd,TEXT,0,args,1+padded_words(args[0]),-1));
+            klog("APP_COPY %s\n",app);
+        } else if(action==APP_PASTE) SEND(TEXT,1);
+        else if(action==APP_DIRTY) dirty=pending=1;
         if(released && callback) {
-            klog("EWWAYD_FRAME_OK %u %ux%u\n",which,drawn_w,drawn_h);
+            if(app && !ready) { ready=1; klog("APP_READY %s\n",app); }
+            if(!app) klog("EWWAYD_FRAME_OK %u %ux%u\n",which,drawn_w,drawn_h);
             if(remap==1) {
                 remap=2;
                 klog("WL_REMAP_OK\n");
@@ -250,7 +319,8 @@ static int session(unsigned which, enum probe probe) {
         }
         if(pending && pool_free && frame_free && buffer_free) {
             pending=0;
-            if(width!=drawn_w || height!=drawn_h) {
+            if(dirty || width!=drawn_w || height!=drawn_h) {
+                dirty=0;
                 REQUIRE(!draw(fd,which,width,height));
                 drawn_w=width;
                 drawn_h=height;
@@ -258,6 +328,13 @@ static int session(unsigned which, enum probe probe) {
             } else SEND(SURF,6);
         }
     }
+}
+
+int shell_app(const char *name) {
+    app=name;
+    caption=app_init(app,&initial_w,&initial_h);
+    REQUIRE(caption);
+    return session(1,NORMAL);
 }
 
 int demo_client(int argc, char **argv) {
@@ -293,7 +370,7 @@ static int reject_overflow(void) {
         else if(m[0]==H && n==1 && m[2]<2) formats|=1u<<m[2];
         else REQUIRE(0);
     }
-    REQUIRE(globals==ALL_GLOBALS && formats==3);
+    REQUIRE((globals&ALL_GLOBALS)==ALL_GLOBALS && formats==3);
     REQUIRE(event(fd,m)==1 && m[0]==D && (m[1]&65535)==1 && m[2]==S);
     SEND(POOL,0,BUF,4,32,32,128,1);
     REQUIRE(recv(fd,m,sizeof(m),0)==0);

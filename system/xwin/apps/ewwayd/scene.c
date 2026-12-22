@@ -1,4 +1,5 @@
 #include "state.h"
+#include "shell.h"
 #include <font/font.h>
 #include <stdlib.h>
 
@@ -11,10 +12,11 @@ static font_t *font;
 
 void scene_init(void) {
     x_theme_t theme={0};
-    x_get_theme(&theme);
-    font=font_new(theme.fontName,true);
+    if(!native_mode) x_get_theme(&theme);
+    font=font_new(native_mode ? "system":theme.fontName,true);
 }
 void scene_finish(void) {
+    if(native_mode) shell_finish();
     if(font) font_free(font);
 }
 
@@ -31,6 +33,7 @@ void set_focus(peer_t *p) {
         }
         configure(p,0,0,0);
     }
+    selection_focus(old,p);
     input_focus(old,p);
     redraw=1;
 }
@@ -45,7 +48,9 @@ void scene_constrain(peer_t *p) {
     int right=desktop_w-(int)p->w;
     int bottom=desktop_h-(int)p->h;
     p->x=clamp(p->x,0,right>0 ? right:0);
-    p->y=clamp(p->y,TITLE,bottom>TITLE ? bottom:TITLE);
+    int top=native_mode ? TITLE+44:TITLE;
+    if(native_mode && bottom-96>=top) bottom-=96;
+    p->y=clamp(p->y,top,bottom>top ? bottom:top);
 }
 
 static int visible_width(peer_t *p) {
@@ -57,7 +62,10 @@ static int visible_height(peer_t *p) {
 }
 
 void scene_map(peer_t *p) {
-    if(!count) { p->x=40; p->y=56; }
+    if(native_mode) {
+        p->x=(desktop_w-(int)p->w)/2+(count ? 118:-118);
+        p->y=(desktop_h-(int)p->h)/2+count*32-12;
+    } else if(!count) { p->x=40; p->y=56; }
     else if(count==1) { p->x=240; p->y=160; }
     else { p->x=20+24*count; p->y=40+24*count; }
     scene_constrain(p);
@@ -106,6 +114,7 @@ static peer_t *locate(int x,int y,int *part) {
     *part=CONTENT;
     for(int i=count-1;i>=0;i--) {
         peer_t *p=stack[i];
+        if(popup_hit(p,x,y)) return p;
         int u=x-p->x,v=y-p->y;
         int width=visible_width(p),height=visible_height(p);
         if(u<0 || u>=width || v < -TITLE || v>=height) continue;
@@ -135,6 +144,8 @@ void scene_interactive(peer_t *p,int resize) {
 
 int desktop_mouse(int x,int y,int down) {
     mouse_x=x; mouse_y=y;
+    if(down>0) popup_click(x,y);
+    if(native_mode && !decoration && shell_mouse(x,y,down)) return 1;
     if(down>0 && !decoration) {
         int part;
         peer_t *p=locate(x,y,&part);
@@ -177,13 +188,19 @@ static word over(word src,word dst) {
 }
 
 void scene_paint(xwin_t *w,graph_t *g) {
-    graph_clear(g,0xff162435);
+    if(native_mode) shell_background(g);
+    else graph_clear(g,0xff162435);
     for(int i=0;i<count;i++) {
         peer_t *p=stack[i];
         int width=visible_width(p),height=visible_height(p);
         int x=p->x,y=p->y,right=x+width,bottom=y+height;
         if(x>=g->w || y-TITLE>=g->h) continue;
-        graph_fill_rect(g,x,y-TITLE,width,TITLE,p==focus ? 0xff186a94:0xff364c61);
+        if(native_mode) {
+            for(int j=12;j>0;j-=3)
+                graph_fill_round(g,x-j,y-TITLE-j+4,width+j*2,height+TITLE+j*2,10,0x1608101f);
+            graph_fill_rect(g,x,y-TITLE,width,TITLE,p==focus ? 0xff243552:0xff48556b);
+            if(width>=TITLE) graph_fill_circle(g,right-12,y-12,8,0xffd45757);
+        } else graph_fill_rect(g,x,y-TITLE,width,TITLE,p==focus ? 0xff186a94:0xff364c61);
         if(font && width>=80) {
             char text[64];
             unsigned n=(width-36)/14;
@@ -205,5 +222,13 @@ void scene_paint(xwin_t *w,graph_t *g) {
         if(width>=32 && height>=32)
             for(int j=4;j<14;j+=4)
                 graph_line(g,right-j,bottom-2,right-2,bottom-j,0xffffffff);
+        popup_paint(p,g);
     }
+    if(native_mode) shell_paint(g);
+}
+
+void shell_cycle(void) {
+    if(!count) return;
+    set_focus(stack[0]);
+    klog("SHELL_SWITCH\n");
 }

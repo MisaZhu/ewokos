@@ -1,0 +1,9 @@
+#pragma once
+#include <graph/graph.h>
+enum { APP_IDLE, APP_DIRTY, APP_COPY, APP_PASTE };
+const char *app_init(const char *name, unsigned *width, unsigned *height);
+int app_key(unsigned key,unsigned mods);
+int app_click(int x,int y);
+void app_draw(graph_t *g);
+const char *app_copy(void);
+void app_paste(const char *s);

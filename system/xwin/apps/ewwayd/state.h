@@ -21,10 +21,24 @@ typedef struct {
 } region_t;
 typedef struct { word id; int committed; } callback_t;
 
-/* A connection has a single role-bearing surface. Resource ids for recyclable
+typedef struct {
+    int w,h,ax,ay,aw,ah,anchor,gravity,adjust,ox,oy;
+} positioner_t;
+typedef struct {
+    int x,y,w,h,ack,attached,frame,dismissed,grab,entered;
+    word *pixels,serial;
+    buffer_t *pending;
+} popup_t;
+
+/* A connection supports a toplevel and a transient popup. Resource ids for recyclable
  * objects are independent of storage slots (destroyed pools can stay mapped). */
 typedef struct connection {
     peer_t peer;
+    positioner_t positioner;
+    popup_t popup;
+    char mime[128];
+    int source_used;
+    word selection_serial, offered, offers[8];
     int fd, received, outgoing;
     word input[1024], output[2048];
     unsigned used, queued, fd_offset;
@@ -42,6 +56,11 @@ typedef struct connection {
     int next_min_w,next_min_h,next_max_w,next_max_h;
 } connection_t;
 
+int update_outputs(peer_t *p,word surface,int *entered,int u,int v,int width,int height);
+int popup_request(peer_t *p,unsigned k,unsigned op,const word *a,unsigned n);
+void popup_clear(peer_t *p);
+void selection_drop(peer_t *p);
+int selection_request(peer_t *p,unsigned k,unsigned op,const word *a,unsigned n);
 extern connection_t clients[CLIENTS];
 extern int redraw, desktop_w, desktop_h;
 void configure(peer_t *p,int w,int h,int resizing);

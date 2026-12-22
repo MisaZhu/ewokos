@@ -3,8 +3,9 @@
 #include "wire.h"
 #include <x/xwin.h>
 
-enum { DISPLAY=GLOBALS, REGISTRY, SURFACE, XDG, TOP, POINTER, KEYBOARD,
-       SYNC, REGION, POOL, BUFFER, FRAME, KINDS };
+enum { DISPLAY=GLOBAL_LIMIT, REGISTRY, SURFACE, XDG, TOP, POINTER, KEYBOARD,
+       SYNC, REGION, POOL, BUFFER, FRAME, POSITIONER, POP_SURFACE, POP_XDG, POP_ROLE, POP_FRAME,
+       DATA_SOURCE, DATA_DEVICE, DATA_OFFER, KINDS };
 
 typedef struct peer {
     word id[KINDS];
@@ -15,6 +16,16 @@ typedef struct peer {
     struct connection *conn;
 } peer_t;
 extern peer_t *focus;
+extern int native_mode;
+void server_child_close(void);
+word pointer_surface(peer_t *p,int *u,int *v);
+void popup_paint(peer_t *p,graph_t *g);
+int popup_hit(peer_t *p,int x,int y);
+void popup_click(int x,int y);
+void selection_focus(peer_t *old,peer_t *now);
+int text_commit(peer_t *p,const char *utf8);
+int text_preedit(peer_t *p,const char *utf8);
+int remove_id(peer_t *p,word *id);
 word next_serial(void);
 int create(peer_t *p,unsigned kind,word id);
 int queue(peer_t *p,word id,unsigned op,const word *args,unsigned n);
@@ -30,5 +41,6 @@ int input_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned n);
 void input_init(xwin_t *w);
 void input_focus(peer_t *old,peer_t *now);
 void input_leave(peer_t *p);
+void input_popup_leave(peer_t *p);
 void input_refresh(void);
 #endif

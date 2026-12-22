@@ -2,6 +2,7 @@
 #include <wayland-client.h>
 #include "xdg-shell-client-protocol.h"
 #include <ewoksys/klog.h>
+#include <ewoksys/proc.h>
 #include <sys/mman.h>
 #include <errno.h>
 #include <string.h>
@@ -21,9 +22,173 @@ static void ping(void *data,struct xdg_wm_base *wm,uint32_t serial) {
 }
 static const struct xdg_wm_base_listener wm_listener={.ping=ping};
 
+struct head {
+    struct wl_output *output;
+    int x,y,w,h,geometry,mode,entered;
+};
+static struct head heads[8];
+static unsigned count;
+
+static void geometry(void *data,struct wl_output *output,int x,int y,int mm_w,int mm_h,
+                     int subpixel,const char *make,const char *model,int transform) {
+    struct head *head=data;
+    head->x=x; head->y=y; head->geometry=1;
+}
+static void mode(void *data,struct wl_output *output,uint32_t flags,int w,int h,int hz) {
+    struct head *head=data;
+    if(flags&WL_OUTPUT_MODE_CURRENT) {
+        head->w=w; head->h=h; head->mode=w>0 && h>0;
+    }
+}
+static const struct wl_output_listener output_listener={.geometry=geometry,.mode=mode};
+static void enter(void *data,struct wl_surface *surface,struct wl_output *output) {
+    for(unsigned i=0;i<count;i++) if(heads[i].output==output) heads[i].entered=1;
+}
+static void leave(void *data,struct wl_surface *surface,struct wl_output *output) {
+    for(unsigned i=0;i<count;i++) if(heads[i].output==output) heads[i].entered=0;
+}
+static const struct wl_surface_listener outputs_listener={.enter=enter,.leave=leave};
+
+/* A real evdev press authorizes selection ownership. This client is both
+ * source and recipient. Its descriptors make the full trip through the
+ * compositor before the source callback writes anything. */
+static int test_selection, has_keyboard, keymap_ok, sent, cancelled, offered;
+static struct wl_seat *seat;
+static struct wl_keyboard *keyboard;
+static struct wl_surface *key_surface;
+static uint32_t key_serial;
+static struct wl_data_device_manager *manager;
+static struct wl_data_device *device;
+static struct wl_data_offer *offer, *selection;
+static const char mime[]="text/plain;charset=utf-8";
+static const char payload[]="Wayland \xE5\x89\xAA\xE8\xB4\xB4\xE6\x9D\xBF";
+enum { PAGE_BYTES=4096 };
+
+static void capabilities(void *data,struct wl_seat *s,uint32_t caps) {
+    has_keyboard=!!(caps&WL_SEAT_CAPABILITY_KEYBOARD);
+}
+static const struct wl_seat_listener seat_listener={.capabilities=capabilities};
+
+static void keymap(void *data,struct wl_keyboard *kbd,uint32_t format,int fd,uint32_t size) {
+    keymap_ok=format==WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size>0 && fd>=0;
+    if(fd>=0) close(fd);
+}
+static void key_enter(void *data,struct wl_keyboard *kbd,uint32_t serial,
+                      struct wl_surface *surface,struct wl_array *keys) {
+    key_surface=surface;
+}
+static void key_leave(void *data,struct wl_keyboard *kbd,uint32_t serial,
+                      struct wl_surface *surface) {
+    key_surface=NULL;
+    key_serial=0;
+}
+static void key_event(void *data,struct wl_keyboard *kbd,uint32_t serial,
+                      uint32_t time,uint32_t key,uint32_t state) {
+    if(key_surface && key==30 && state==WL_KEYBOARD_KEY_STATE_PRESSED) key_serial=serial;
+}
+static void modifiers(void *data,struct wl_keyboard *kbd,uint32_t serial,
+                      uint32_t depressed,uint32_t latched,uint32_t locked,uint32_t group) {}
+static const struct wl_keyboard_listener keyboard_listener={
+    .keymap=keymap,.enter=key_enter,.leave=key_leave,.key=key_event,.modifiers=modifiers
+};
+
+static void source_send(void *data,struct wl_data_source *source,const char *type,int fd) {
+    if(fd<0) return;
+    if(!strcmp(type,mime)) {
+        void *map=mmap(NULL,PAGE_BYTES,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+        if(map!=MAP_FAILED) {
+            memcpy(map,payload,sizeof(payload));
+            if(!munmap(map,PAGE_BYTES)) sent++;
+        }
+    }
+    close(fd);
+}
+static void source_cancelled(void *data,struct wl_data_source *source) { cancelled++; }
+static const struct wl_data_source_listener source_listener={
+    .send=source_send,.cancelled=source_cancelled
+};
+
+static void offer_mime(void *data,struct wl_data_offer *obj,const char *type) {
+    if(obj==offer && !strcmp(type,mime)) offered++;
+}
+static const struct wl_data_offer_listener offer_listener={.offer=offer_mime};
+static void data_offer(void *data,struct wl_data_device *device,struct wl_data_offer *obj) {
+    offer=obj;
+    wl_data_offer_add_listener(obj,&offer_listener,NULL);
+}
+static void selected(void *data,struct wl_data_device *device,struct wl_data_offer *obj) {
+    selection=obj;
+}
+static const struct wl_data_device_listener device_listener={
+    .data_offer=data_offer,.selection=selected
+};
+
+static int probe_selection(struct wl_display *display,struct wl_surface *surface) {
+    CHECK(manager && seat && has_keyboard);
+    device=wl_data_device_manager_get_data_device(manager,seat);
+    CHECK(device && !wl_data_device_add_listener(device,&device_listener,NULL));
+    keyboard=wl_seat_get_keyboard(seat);
+    CHECK(keyboard && !wl_keyboard_add_listener(keyboard,&keyboard_listener,NULL));
+    CHECK(wl_display_roundtrip(display)>=0 && keymap_ok && key_surface==surface);
+    klog("UPSTREAM_KEY_READY\n");
+    while(!key_serial) CHECK(!closed && wl_display_dispatch(display)>=0);
+    CHECK(key_surface==surface);
+    for(int i=0;i<2;i++) {
+        struct wl_data_source *source=wl_data_device_manager_create_data_source(manager);
+        CHECK(source && !wl_data_source_add_listener(source,&source_listener,NULL));
+        wl_data_source_offer(source,mime);
+        wl_data_device_set_selection(device,source,key_serial+1);
+        CHECK(wl_display_roundtrip(display)>=0 && !selection && !offer);
+        wl_data_device_set_selection(device,source,key_serial);
+        CHECK(wl_display_roundtrip(display)>=0 && offer && selection==offer && offered==i+1);
+
+        int fd=memfd_create("upstream-selection",0);
+        CHECK(fd>=0 && !ftruncate(fd,PAGE_BYTES));
+        wl_data_offer_receive(offer,mime,fd);
+        CHECK(wl_display_roundtrip(display)>=0 && sent==i+1);
+        const char *map=mmap(NULL,PAGE_BYTES,PROT_READ,MAP_SHARED,fd,0);
+        CHECK(map!=MAP_FAILED && !memcmp(map,payload,sizeof(payload)));
+        CHECK(!munmap((void*)map,PAGE_BYTES));
+        close(fd);
+
+        wl_data_device_set_selection(device,NULL,key_serial);
+        CHECK(wl_display_roundtrip(display)>=0 && !selection && cancelled==i+1);
+        wl_data_offer_destroy(offer);
+        offer=NULL;
+        wl_data_source_destroy(source);
+        CHECK(wl_display_roundtrip(display)>=0);
+    }
+    /* Destruction of the active source also clears the offer, even when
+     * the same client owns the keyboard focus and the selection. */
+    struct wl_data_source *active=wl_data_device_manager_create_data_source(manager);
+    CHECK(active && !wl_data_source_add_listener(active,&source_listener,NULL));
+    wl_data_source_offer(active,mime);
+    wl_data_device_set_selection(device,active,key_serial);
+    CHECK(wl_display_roundtrip(display)>=0 && offer && selection==offer && offered==3);
+    wl_data_source_destroy(active);
+    CHECK(wl_display_roundtrip(display)>=0 && !selection);
+    wl_data_offer_destroy(offer);
+    offer=NULL;
+    CHECK(wl_display_roundtrip(display)>=0);
+    klog("UPSTREAM_SOURCE_DROP_OK\n");
+    klog("UPSTREAM_SELECTION_OK transfers=%d cancelled=%d\n",sent,cancelled);
+    return 0;
+}
+
 static void global(void *data,struct wl_registry *r,uint32_t name,
                    const char *interface,uint32_t version) {
     if(!version) return;
+    if(test_selection && !strcmp(interface,wl_seat_interface.name)) {
+        seat=wl_registry_bind(r,name,&wl_seat_interface,1);
+        if(seat) wl_seat_add_listener(seat,&seat_listener,NULL);
+    }
+    if(test_selection && !strcmp(interface,wl_data_device_manager_interface.name))
+        manager=wl_registry_bind(r,name,&wl_data_device_manager_interface,1);
+    if(!strcmp(interface,wl_output_interface.name) && count<8) {
+        struct head *head=&heads[count++];
+        head->output=wl_registry_bind(r,name,&wl_output_interface,1);
+        if(head->output) wl_output_add_listener(head->output,&output_listener,head);
+    }
     if(!strcmp(interface,wl_compositor_interface.name))
         compositor=wl_registry_bind(r,name,&wl_compositor_interface,1);
     if(!strcmp(interface,wl_shm_interface.name))
@@ -53,7 +218,78 @@ static const struct xdg_toplevel_listener top_listener={.configure=size_hint,.cl
 static const struct wl_buffer_listener buffer_listener={.release=release};
 static const struct wl_callback_listener frame_listener={.done=done};
 
-int main(void) {
+static int popup_size;
+static void popup_configure(void *data,struct xdg_popup *popup,int32_t x,int32_t y,
+                            int32_t width,int32_t height) {
+    popup_size=(x==32 && y==32 && width==96 && height==48);
+}
+static void popup_done(void *data,struct xdg_popup *popup) { closed=1; }
+static const struct xdg_popup_listener popup_listener={
+    .configure=popup_configure,.popup_done=popup_done
+};
+
+static int probe_popup(struct wl_display *display,struct xdg_surface *parent) {
+    enum { W=96,H=48,BYTES=W*H*4 };
+    struct xdg_positioner *position=xdg_wm_base_create_positioner(shell);
+    CHECK(position);
+    xdg_positioner_set_size(position,W,H);
+    xdg_positioner_set_anchor_rect(position,16,16,16,16);
+    xdg_positioner_set_anchor(position,XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT);
+    xdg_positioner_set_gravity(position,XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+    struct wl_surface *surface=wl_compositor_create_surface(compositor);
+    CHECK(surface);
+    struct xdg_surface *xdg=xdg_wm_base_get_xdg_surface(shell,surface);
+    CHECK(xdg && !xdg_surface_add_listener(xdg,&surface_listener,NULL));
+    struct xdg_popup *popup=xdg_surface_get_popup(xdg,parent,position);
+    CHECK(popup && !xdg_popup_add_listener(popup,&popup_listener,NULL));
+    xdg_positioner_destroy(position);
+    configured=released=framed=0;
+    wl_surface_commit(surface);
+    CHECK(wl_display_roundtrip(display)>=0 && configured && popup_size);
+
+    int fd=memfd_create("waytest-popup",0);
+    CHECK(fd>=0 && !ftruncate(fd,BYTES));
+    uint32_t *pixels=mmap(NULL,BYTES,PROT_WRITE|PROT_READ,MAP_SHARED,fd,0);
+    CHECK(pixels!=MAP_FAILED);
+    for(int i=0;i<W*H;i++) pixels[i]=0xffd72386;
+    CHECK(!munmap(pixels,BYTES));
+    struct wl_shm_pool *pool=wl_shm_create_pool(shm,fd,BYTES);
+    close(fd);
+    CHECK(pool);
+    struct wl_buffer *buf=wl_shm_pool_create_buffer(pool,0,W,H,W*4,WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    CHECK(buf && !wl_buffer_add_listener(buf,&buffer_listener,NULL));
+    struct wl_callback *frame=wl_surface_frame(surface);
+    CHECK(frame && !wl_callback_add_listener(frame,&frame_listener,NULL));
+    wl_surface_attach(surface,buf,0,0);
+    wl_surface_damage(surface,0,0,W,H);
+    wl_surface_commit(surface);
+    while(!released || !framed) CHECK(!closed && wl_display_dispatch(display)>=0);
+    klog("UPSTREAM_POPUP_OK\n");
+    sleep(4); /* Give the external QMP probe time to sample the overlay. */
+    wl_buffer_destroy(buf);
+    xdg_popup_destroy(popup);
+    xdg_surface_destroy(xdg);
+    wl_surface_destroy(surface);
+    CHECK(wl_display_roundtrip(display)>=0);
+    klog("UPSTREAM_POPUP_DESTROY_OK\n");
+    return 0;
+}
+
+int main(int argc,char **argv) {
+    /* In the private native test image wlsession starts this probe after
+     * dropping privileges. Run the unchanged compositor and its client as
+     * that same user; the regular boot services cannot access its socket. */
+    if(argc==2 && !strcmp(argv[1],"native")) {
+        CHECK(getuid()>1);
+        int child=fork();
+        CHECK(child>=0);
+        if(child) return proc_exec("/apps/ewwayd/ewwayd-real native");
+        proc_detach();
+        sleep(3);
+        return proc_exec("/bin/waytest popup selection");
+    }
+    test_selection=argc==3 && !strcmp(argv[2],"selection");
     struct wl_display *display=wl_display_connect("/tmp/wayland-0");
     CHECK(display);
     struct wl_registry *registry=wl_display_get_registry(display);
@@ -62,7 +298,7 @@ int main(void) {
     klog("UPSTREAM_REGISTRY_OK\n");
 
     struct wl_surface *surface=wl_compositor_create_surface(compositor);
-    CHECK(surface);
+    CHECK(surface && !wl_surface_add_listener(surface,&outputs_listener,NULL));
     struct xdg_surface *xdg=xdg_wm_base_get_xdg_surface(shell,surface);
     CHECK(xdg && !xdg_surface_add_listener(xdg,&surface_listener,NULL));
     struct xdg_toplevel *top=xdg_surface_get_toplevel(xdg);
@@ -96,7 +332,18 @@ int main(void) {
     while(!released || !framed) CHECK(!closed && wl_display_dispatch(display)>=0);
     wl_buffer_destroy(buffer);
     CHECK(wl_display_roundtrip(display)>=0);
+    CHECK(count);
+    unsigned entered=0;
+    for(unsigned i=0;i<count;i++) {
+        struct head *h=&heads[i];
+        CHECK(h->geometry && h->mode);
+        if(h->entered) entered++;
+        klog("UPSTREAM_OUTPUT %u x=%d y=%d w=%d h=%d entered=%d\n",i,h->x,h->y,h->w,h->h,h->entered);
+    }
+    CHECK(entered);
     klog("UPSTREAM_FRAME_OK\n");
+    if(test_selection) CHECK(!probe_selection(display,surface));
+    if(argc>1 && !strcmp(argv[1],"popup")) CHECK(!probe_popup(display,xdg));
     while(!closed) CHECK(wl_display_dispatch(display)>=0);
     xdg_toplevel_destroy(top);
     xdg_surface_destroy(xdg);
@@ -104,6 +351,11 @@ int main(void) {
     xdg_wm_base_destroy(shell);
     wl_shm_destroy(shm);
     wl_compositor_destroy(compositor);
+    for(unsigned i=0;i<count;i++) wl_output_destroy(heads[i].output);
+    if(device) wl_data_device_destroy(device);
+    if(manager) wl_data_device_manager_destroy(manager);
+    if(keyboard) wl_keyboard_destroy(keyboard);
+    if(seat) wl_seat_destroy(seat);
     wl_registry_destroy(registry);
     wl_display_disconnect(display);
     return 0;

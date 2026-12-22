@@ -2,6 +2,40 @@
 
 调研基线为 `a2f2d132e`，首个目标平台为 AArch64 QEMU。这里的“兼容”指在 EwokOS 上重新编译的客户端能通过标准 Wayland 协议互通。运行 Linux ELF、完整 GNOME/KDE 或现有 GTK/Qt 应用还需要独立的运行时和工具包移植。
 
+## P3 独立 Wayland 桌面
+
+在仓库根目录使用 AArch64 裸机 GCC、e2fsprogs 和 QEMU 构建。独立镜像固定以 misa 自动登录，仅供本地实验。默认构建仍启动 Misa。两种构建共享 SDK 和暂存目录，需依次执行。生成的根目录和磁盘镜像分别存放。
+
+```sh
+make -B -C porting.qemu/kernel ARCH=aarch64 PAGE_SIZE=16k QEMU_MEM=1024 -j8
+make -C porting.qemu/system wayland-sd ARCH=aarch64 -j8
+qemu-system-aarch64 -M virt,highmem=on,gic-version=3,accel=tcg -cpu max \
+  -m 1024 -smp 4 -device ramfb -kernel porting.qemu/kernel/kernel8.img \
+  -drive file=porting.qemu/system/root_aarch64_wayland.img,format=raw,id=blk0,if=none,snapshot=on \
+  -device virtio-blk-device,drive=blk0 -nic none -device virtio-tablet-device \
+  -device virtio-keyboard-device -serial stdio -monitor none
+```
+
+Apple Silicon 可改用 `accel=hvf -cpu host`。只生成目录时使用 `wayland` 目标。启动后检查串口中的 WL_SESSION、WL_NATIVE、WL_OUTPUT 和 SHELL_READY。独立配置由 wlsession 切到普通用户后执行 ewwayd，不启动 xserverd、xsession、虚拟键盘或网络服务。需要旧 XWin 应用时，按下节使用 Misa 镜像，Wayland 应用可在其中嵌套运行。
+
+| 操作 | 用法 |
+|---|---|
+| 启动或切换 | 左上角 Applications 菜单、底部图标、F2 便笺、F3 计算器。Alt+Tab 切换窗口。 |
+| 编辑 | 便笺仅在内存中保存。Ctrl+A 全选，Ctrl+C 复制全文或算式结果，Ctrl+V 粘贴。计算器支持两个操作数的四则运算，回车求值，Esc 清空。 |
+| 拼音 | 在便笺按 Ctrl+空格切换，输入 nihao 后按空格得到“你好”。数字 1–6 选字，减号和等号翻页，回车提交拼音，Esc 取消。使用现有单字表和少量常用短语。 |
+
+原生后端通过 displayman 枚举显示器并横向排列。displayd 处理物理行距和旋转，合成器使用紧密排列的逻辑画布、软件光标和 CPU 全屏重绘。单屏时按 `/etc/display.json` 的 rotate 反向映射绝对指针。设置 `"wayland_split": 2` 可在单块 ramfb 模拟两个 wl_output，测试跨屏 enter/leave。未验证物理多屏、热插拔或非默认硬件行距。
+
+独立模式支持每个顶层窗口一个 xdg_popup 和对应的定位、抓取及关闭流程。内置应用使用 ew_text_v1 传递预编辑、提交和最长 2047 字节的 UTF-8 剪贴板文本。标准 wl_data_device_manager v1 的选择传输独立于该文本缓存，限单 MIME 和 memfd，未支持普通管道、拖放或通用工具包输入法协议。
+
+以下测试使用临时镜像。原生脚本检查会话身份、鼠标、键盘、旋转及窗口跨屏，桌面脚本比较候选字形、计算结果和跨应用粘贴的像素。另见[上游客户端与弹窗测试](../system/xwin/apps/ewwayd/tests/README.md)。
+
+```sh
+python3 -B porting.qemu/test_wayland_native.py --output /tmp/ew-native
+python3 -B porting.qemu/test_wayland_native.py --rotate 1 --split --output /tmp/ew-rotated
+python3 -B porting.qemu/test_wayland_shell.py --output /tmp/ew-shell
+```
+
 ## P2 嵌套多窗口桌面
 
 在 Misa 中启动一个 640×440 的 [ewwayd](../system/xwin/apps/ewwayd) 宿主。每个客户端是独立进程。点击窗口可置顶并切换键盘焦点，按住标题栏拖动，拖动右下角调整大小，点右上角关闭。客户区按下后，指针保持抓取到松开。宿主失焦时取消拖动和按键状态。原有桌面的启动配置保持不变。
@@ -103,6 +137,12 @@ Wayland 规定客户端和合成器如何交换对象、缓冲区和输入事件
 4. 在 QEMU 临时镜像中参考 `porting.qemu/test_desktop.py` 注入输入，保存串口日志与截图。让两个单独进程绘制不同图案，验证遮挡、拖动、缩放窗口、焦点、异常退出和重新连接。用重新编译、未修改协议逻辑的 libwayland 客户端复验，避免自研两端共享错误。比较相同分辨率和负载下的空闲 CPU、峰值内存、输入到画面变化的 P50/P99 及丢帧，区分提交与屏幕采样时间。
 
 **4. 再决定是否独立启动。** 分离协议、场景、输入和输出后端。单独启动配置中由合成器独占显示和输入，先验证分辨率、stride、旋转和光标，保留 Misa 启动项。补齐应用启动器、任务切换、剪贴板、弹窗、输入法及多输出。现有 XWin 客户端需要保留 xserverd 并开发嵌套输出后端，或逐个移植。Xwayland 服务于 X11 客户端，不能直接承接 EwokOS 的 /dev/x 协议。
+
+## P3 验收记录
+
+AArch64 virt 在 2560×1440 ramfb 上启动独立镜像，串口确认 uid/gid 均为 100 且没有 /dev/x。TCG 覆盖四种旋转，HVF 复验默认方向及 90° 下两块 720×2560 逻辑输出。跨屏便笺拖回左屏后，客户端收到右屏 leave。桌面回归输入“你好”，将 12+3 的结果与直接输入的 15 比较，再复制到便笺，与手工输入逐像素比较。
+
+上游客户端在 HVF 和 TCG 下验证双输出、弹窗显示与底图恢复，以及同一客户端的两轮标准数据设备传输。直接销毁活动数据源的用例在修复前未收到空 selection，修复后通过。跨应用复制粘贴由内置应用的文本扩展单独验证。Misa 的 P1 共享内存、P2 双窗口和原桌面回归通过。
 
 ## P2 验收记录
 
