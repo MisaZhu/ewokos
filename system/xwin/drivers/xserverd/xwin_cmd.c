@@ -469,6 +469,18 @@ int xwin_apply_geometry(x_t* x, xwin_t* win, uint8_t type,
         win->xinfo->winr.h = win->xinfo->wsr.h + (winr_pre->h - wsr_pre->h);
     }
 
+    /*Keep the title bar on screen: a client may open its workspace at y=0,
+      which puts the decorated outer rect above the screen top and clips the
+      title band (the eye then reads an off-center title in what is left).
+      Shift the whole window down so the outer rect starts at the screen top,
+      like the classic Mac constrains a window to keep its title bar visible.
+      Position-only shift: sizes stay, so no rebuild is needed.*/
+    if(win->xinfo->winr.y < 0) {
+        int dy = -win->xinfo->winr.y;
+        win->xinfo->winr.y += dy;
+        win->xinfo->wsr.y += dy;
+    }
+
     /* frame_g is sized from winr, not wsr. Theme/style/title changes can
      * change the outer frame size even when the workspace size stays the
      * same, so force a rebuild whenever winr geometry changes. */

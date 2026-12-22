@@ -1,13 +1,13 @@
 {
-    "desktop_fg_color": "0xff7d7db0",
-    "desktop_bg_color": "0xff636398",
+    "desktop_fg_color": "0xff585b91",
+    "desktop_bg_color": "0xff57598f",
 
     "#frame_bg_color": "Platinum flat band / title plate gray sampled from System 9.2",
     "frame_bg_color": "0xffcccccc",
     "frame_fg_color": "0xff000000",
 
     "title_h": 20,
-    "frame_width": 5,
+    "frame_width": 7,
     "shadow": 0,
 
     "#round": "Platinum keeps square corners; the WM forces this to 0",

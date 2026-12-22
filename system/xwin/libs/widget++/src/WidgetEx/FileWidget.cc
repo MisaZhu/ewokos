@@ -722,7 +722,10 @@ protected:
 	}
 
 	void drawBG(graph_t* g, XTheme* theme, const grect_t& r) {
-		graph_fill_rect(g, r.x, r.y, r.w, r.h, theme->basic.bgColor);
+		/* the file area is document content, like Text/Columns: use the doc
+		   background so window chrome keeps the theme bg while Finder shows
+		   the white (Platinum) or light (other themes) document surface */
+		graph_fill_rect(g, r.x, r.y, r.w, r.h, theme->basic.docBGColor);
 	}
 
 	void drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r) {
