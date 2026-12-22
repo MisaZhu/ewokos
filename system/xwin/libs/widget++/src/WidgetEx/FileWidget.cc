@@ -80,6 +80,7 @@ class FileGrid: public Grid {
 	graph_t* dirIcon;
 	graph_t* fileIcon;
 	graph_t* devIcon;
+	graph_t* appIcon; /*folder-with-app-badge icon for app directories*/
 	map_t iconCache;
 	DIR* dirp; /*directory handle for progressive loading*/
 	uint32_t fileNum; /*number of entries loaded so far*/
@@ -96,6 +97,8 @@ class FileGrid: public Grid {
 	/* multi-select state */
 	bool* multiSel;     /* per-item selection bitmap */
 	uint32_t multiSelCap;
+	bool* appFlags;     /* per-item flag: directory is an app bundle */
+	uint32_t appFlagsCap;
 	int32_t selAnchor;  /* anchor for Shift+click range select */
 	Menu* ctxMenu;      /* right-click / long-press context menu */
 	int32_t ctxIndex;   /* item index under the context menu */
@@ -130,6 +133,15 @@ class FileGrid: public Grid {
 			newSel[i] = false;
 		multiSel = newSel;
 		multiSelCap = newCap;
+
+		/* grow appFlags in lockstep */
+		bool* newApp = (bool*)realloc(appFlags, sizeof(bool) * newCap);
+		if(newApp == NULL)
+			return false;
+		for(uint32_t i = appFlagsCap; i < newCap; i++)
+			newApp[i] = false;
+		appFlags = newApp;
+		appFlagsCap = newCap;
 
 		fileCap = newCap;
 		return true;
@@ -416,7 +428,7 @@ class FileGrid: public Grid {
 	void drawIcon(graph_t* g, int at, XTheme* theme, int x, int y, int w, int h) {
 		graph_t* img = NULL;
 		if(files[at].d_type == DT_DIR)
-			img = dirIcon;
+			img = (appFlags[at] && appIcon != NULL) ? appIcon : dirIcon;
 		else if(files[at].d_type == DT_CHR || files[at].d_type == DT_BLK)
 			img = devIcon;
 		else {
@@ -535,6 +547,7 @@ class FileGrid: public Grid {
 
 		strcpy(files[0].d_name, "..");
 		files[0].d_type = DT_DIR;
+		appFlags[0] = false;
 		fileNum = 1;
 		itemStart = 0;
 		pixelOffset = 0;
@@ -567,6 +580,17 @@ class FileGrid: public Grid {
 				break;
 			}
 			memcpy(&files[fileNum], it, sizeof(struct dirent));
+
+			/* an app directory holds an executable named after itself
+			   (same criterion the xapps launcher uses); mark it so the
+			   grid draws the folder-with-app-badge icon */
+			bool isApp = false;
+			if(it->d_type == DT_DIR) {
+				char exe[FS_FULL_NAME_MAX+1];
+				snprintf(exe, FS_FULL_NAME_MAX, "%s/%s", getFullname(it->d_name), it->d_name);
+				isApp = access(exe, F_OK) == 0;
+			}
+			appFlags[fileNum] = isApp;
 
 			if(it->d_type != DT_DIR && check(it->d_name, ".png")) {
 				const char* fname = getFullname(it->d_name);
@@ -623,6 +647,13 @@ class FileGrid: public Grid {
 			devIcon = getImgIconAndCache(fname);
 			if(devIcon == NULL)
 				devIcon = getImgIconAndCache(X::getResFullName("icons/device.png").c_str());
+		}
+
+		if(appIcon == NULL) {
+			x_get_theme_fname(X_THEME_ROOT, "xfinder", "icons/app.png", fname, FS_FULL_NAME_MAX);
+			appIcon = getImgIconAndCache(fname);
+			if(appIcon == NULL)
+				appIcon = getImgIconAndCache(X::getResFullName("icons/app.png").c_str());
 		}
 	}
 
@@ -1053,9 +1084,12 @@ public:
 		fileIcon = NULL;
 		dirIcon = NULL;
 		devIcon = NULL;
+		appIcon = NULL;
 		fileTypes = loadFileTypes("/usr/system/filetypes.json");
 		multiSel = NULL;
 		multiSelCap = 0;
+		appFlags = NULL;
+		appFlagsCap = 0;
 		selAnchor = -1;
 		ctxMenu = NULL;
 		ctxIndex = -1;
@@ -1075,6 +1109,8 @@ public:
 			free(files);
 		if(multiSel != NULL)
 			free(multiSel);
+		if(appFlags != NULL)
+			free(appFlags);
 		if(ctxMenu != NULL)
 			delete ctxMenu;
 		if(iconCache != NULL) {
