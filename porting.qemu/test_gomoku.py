@@ -1,6 +1,6 @@
 """Launch installed Gomoku on the virt Misa desktop, play at center and verify the reply.
 
-Build the virt kernel and X system with NSH=yes first. Pass --rootfs to
+Pass --native for the Widget++ build. The original game requires NSH=yes. Pass --rootfs to
 test a prepared tree, and --output DIR to keep serial.log and screenshots.
 """
 import argparse
@@ -14,19 +14,31 @@ from test_desktop import H, PORT, W, click, move, qmp
 from test_nsh_gallery import machine, wait_for
 
 
-def image(work, rootfs):
+def image(work, rootfs, native):
     root = work / "rootfs"
-    for file in ("nsh/nsh", "gomoku/gomoku", "gomoku/res/App.tsx", "gomoku/res/engine.ts"):
+    if native:
+        app = "GomokuNative/GomokuNative"
+        files = (app, "GomokuNative/res/icon.png")
+    else:
+        app = "gomoku/gomoku"
+        files = (app, "nsh/nsh", "gomoku/res/App.tsx", "gomoku/res/engine.ts")
+    for file in files:
         if not (rootfs / "apps" / file).is_file():
-            raise RuntimeError(f"Missing /apps/{file}, build X with NSH=yes")
+            raise RuntimeError(f"Missing /apps/{file}, rebuild the X desktop")
     shutil.copytree(rootfs, root)
+    if native:
+        # Exercise the native app independently even on images containing both games.
+        for name in ("gomoku", "nsh"):
+            other = root / "apps" / name
+            if other.is_dir():
+                shutil.rmtree(other)
     init = root / "etc/init.rd"
     profile = init.read_text()
     session = "@/bin/bgrun /bin/session -r -t /dev/tty0"
     if profile.count(session) != 1 or "/bin/x/xsession misa" not in profile:
         raise RuntimeError("Expected the virt Misa startup profile")
     init.write_text(profile.replace(session, "") + "\n@/bin/sleep 4\n"
-                    "@/bin/session -t /dev/tty0 /apps/gomoku/gomoku\n")
+                    f"@/bin/session -t /dev/tty0 /apps/{app}\n")
     disk = work / "gomoku.img"
     subprocess.run(["mke2fs", "-q", "-F", "-t", "ext3", "-b", "4096", "-I", "128",
                     "-d", root, disk, "512M"], check=True)
@@ -46,10 +58,13 @@ def board_bounds(frame):
     return min(r[1] for r in rows), rows[0][0], max(r[2] for r in rows), rows[-1][0]
 
 
-def exercise(proc, work, out, timeout):
+def exercise(proc, work, out, timeout, native):
     qmp(proc, "qmp_capabilities")
     deadline = time.monotonic() + timeout
-    wait_for(proc, out / "serial.log", "nsh: loaded /apps/gomoku/res/App.tsx", deadline)
+    if native:
+        wait_for(proc, out / "serial.log", "GOMOKU_NATIVE_READY", deadline)
+    else:
+        wait_for(proc, out / "serial.log", "nsh: loaded /apps/gomoku/res/App.tsx", deadline)
 
     def frame():
         path = work / "frame.ppm"
@@ -138,13 +153,13 @@ def run(args, work):
     out.mkdir(parents=True, exist_ok=True)
     log = out / "serial.log"
     log.write_text("")
-    cmd = machine(image(work, args.rootfs), log, args)
+    cmd = machine(image(work, args.rootfs, args.native), log, args)
     if args.hvf:
         cmd[2] = cmd[2].replace("tcg", "hvf")
         cmd[4] = "host"
     with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
-            exercise(proc, work, out, args.timeout)
+            exercise(proc, work, out, args.timeout, args.native)
         finally:
             proc.terminate()
             try:
@@ -155,6 +170,7 @@ def run(args, work):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native", action="store_true", help="Run the standalone Widget++ game")
     parser.add_argument("--rootfs", type=Path, default=PORT / "system/build_aarch64")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--timeout", type=int, default=100)
