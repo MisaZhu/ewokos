@@ -73,6 +73,10 @@ class DesktopSearch : public Widget {
                 {"xbt","蓝牙"},{"xlog","日志"},{"xfonts","字体"},{"xtheme","主题"}
             };
             for(auto& t:titles) if(icon==t[0]) {r.alias=t[1]; break;}
+            if(command == monitorExe && hasMonitor()) {
+                r.name = "xprocs";
+                r.alias = monitorAliases;
+            }
             if(details=="Settings") r.alias+=" 设置";
         }
     }
@@ -323,6 +327,8 @@ class DesktopSearch : public Widget {
             int top = y + (j+1)*row;
             if(selected==at)
                 graph_fill_round(g,x+pad/2,top+2,r.w-pad,row-4,pad/2,0xff356ddb);
+            if(!item.image && item.command == monitorExe && item.name == "xprocs")
+                item.image = get_icon(monitorIcon,row/2);
             if(!item.image) {
                 char icon[FS_FULL_NAME_MAX+1] = {};
                 x_get_theme_fname(X_THEME_ROOT,item.icon.c_str(),"icon.png",icon,FS_FULL_NAME_MAX);

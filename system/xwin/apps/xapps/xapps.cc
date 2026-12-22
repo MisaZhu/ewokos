@@ -34,6 +34,15 @@ typedef struct {
 #define LOAD_BUDGET_MS 50 /*time budget per timer tick for progressive loading*/
 static bool _launcher = false;
 
+static const char monitorExe[] = "/apps/xprocs/xprocs";
+static const char monitorIcon[] = "/apps/xprocs/res/icon.png";
+static const char monitorAliases[] = "进程 活动监视器 Processes";
+
+static bool hasMonitor() {
+	return access("/apps/xprocs/res/App.tsx", R_OK) == 0 &&
+		access(monitorExe, F_OK) == 0;
+}
+
 class SearchBar: public Widget {
 public:
 	string query;
@@ -74,6 +83,8 @@ public:
 
 class AppGrid: public Grid {
 	SearchBar* search;
+	bool pinnedMonitor = false;
+	bool legacyMonitorAliases = false;
 	int matches[ITEM_MAX];
 public:
 	static const char* displayName(const char* name) {
@@ -84,7 +95,8 @@ public:
 			{"nsh","Native Shell"},{"xprocs","Processes"},{"xread","Reader"},
 			{"ximg","Images"},{"xwifi","Wi-Fi"},{"xbt","Bluetooth"},
 			{"xlog","Logs"},{"xfonts","Fonts"},{"xtheme","Themes"},
-			{"xeyes","Eyes"},{"multitouch","Touch"}
+			{"activity","Activity Monitor"},
+			{"settings","System Settings"},{"xeyes","Eyes"},{"multitouch","Touch"}
 		};
 		for(auto& pair:names) if(!strcmp(pair[0],name)) return pair[1];
 		return name;
@@ -115,6 +127,8 @@ private:
 		for(int i=0;i<loadCount;i++) {
 			const char* label=items[i].app.c_str();
 			if(!search || contains(label,search->query.c_str()) ||
+				(pinnedMonitor && i==0 && contains(monitorAliases,search->query.c_str())) ||
+				(legacyMonitorAliases && i==0 && contains(displayName("activity"),search->query.c_str())) ||
 				contains(displayName(label),search->query.c_str()) ||
                 contains(chineseName(label),search->query.c_str())) matches[n++]=i;
 		}
@@ -197,7 +211,7 @@ private:
 
 	void drawTitle(graph_t* g, int at, XTheme* theme, int x, int y, int w, int h) {
 		const char* title = items[at].app.c_str();
-		if(search && !items[at].isDir)title=displayName(title);
+		if(search && !items[at].isDir && !(pinnedMonitor && at==0)) title=displayName(title);
 		uint32_t tw, th;
 		uint32_t size=theme->basic.fontSize;
 		font_text_size(title, theme->getFont(),size, &tw, &th);
@@ -322,8 +336,21 @@ public:
 		pixelOffset = 0;
 		itemSelected = 0;
 
-		/*inside a sub directory, the first item goes back to the parent*/
-		if(cwd != "/apps") {
+		/* Expose the installed monitor on the first paint, before the
+		   timer walks /apps. Keep the old order for launchers and groups. */
+		pinnedMonitor = search && cwd == "/apps" && hasMonitor();
+		// Keep xprocs searchable as Processes, but reserve Activity Monitor
+		// for the standalone app whenever its executable and UI are installed.
+		legacyMonitorAliases = pinnedMonitor &&
+			(access("/apps/activity/activity", F_OK) != 0 || access("/apps/activity/res/App.tsx", R_OK) != 0);
+		if(pinnedMonitor) {
+			items[0].app = "xprocs";
+			items[0].fname = monitorExe;
+			items[0].isDir = false;
+			items[0].icon = access(monitorIcon, R_OK) == 0 ? string(monitorIcon) : getIconFname("xprocs");
+			loadCount = 1;
+		}
+		else if(cwd != "/apps") {
 			string parent = cwd;
 			size_t pos = parent.find_last_of('/');
 			if(pos == string::npos || pos == 0)
@@ -363,7 +390,8 @@ public:
 				break;
 			}
 
-			if(it->d_name[0] == '.' || (search && cwd=="/apps" && !strcmp(it->d_name,"xapps")))
+			if(it->d_name[0] == '.' || (search && cwd=="/apps" && !strcmp(it->d_name,"xapps")) ||
+					(pinnedMonitor && !strcmp(it->d_name,"xprocs")))
 				continue;
 
 			string path = cwd + "/" + it->d_name;
