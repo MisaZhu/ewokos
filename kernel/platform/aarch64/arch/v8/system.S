@@ -1,23 +1,22 @@
 .global __core_id
 __core_id:
-#ifdef MTT_E300_BOARD
-    /* M1000 affinity is Aff2=cluster/Aff1=core/Aff0=0; the generic merge
-       below drops Aff2 and collides across clusters. */
-    b mtt_e300_core_id
-#elif defined(ORIN_BOARD)
-    /* Tegra234 affinity is Aff2=cluster/Aff1=core/Aff0=0; the generic merge
-       below drops Aff2 and collides across Orin Nano's two clusters.  Use
-       the BSP MPIDR-table resolver (normal .text, valid after boot). */
-    b orin_core_id
-#else
-    /* core id: Aff0 on A53/A72 (virt/pi4), Aff1 on DynamIQ A76 (pi5);
-       the unused level reads as 0, so merging both yields the core number */
+    b arch_core_id
+
+/*
+ * Weak default logical core id for the common aarch64 arch: Aff0 on
+ * A53/A72 (virt/pi4), Aff1 on DynamIQ A76 (pi5); the unused level reads as
+ * 0, so merging both yields the core number.  BSPs whose MPIDR layout needs
+ * cluster affinity override arch_core_id in normal .text.
+ */
+.weak arch_core_id
+.type arch_core_id, %function
+arch_core_id:
     mrs x0, mpidr_el1
     ubfx x1, x0, #8, #8
     and x0, x0, #0xFF
     orr x0, x0, x1
-	ret
-#endif
+    ret
+.size arch_core_id, . - arch_core_id
 
 .global __set_vector_table
 __set_vector_table:

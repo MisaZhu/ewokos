@@ -4,62 +4,25 @@
 .align 4
 .global __entry
 __entry:
-#ifdef QCOM8GEN3_BOARD
-    /* PSCI starts every QCOM8GEN3 core at this entry point.  Remember the core id
-     * before any C call so secondaries can avoid touching boot-global state. */
-    mrs x20, mpidr_el1
-    ubfx x21, x20, #8, #8
-    and x20, x20, #0xff
-    orr x20, x20, x21
-#endif
     # Mask exceptions and interrupts
     msr DAIFSet, #0xf
 
-#ifdef ORIN_BOARD
-    /* Resolve the logical core id while still executing in the physical
-     * .init alias (MMU off).  The resolver encodes the Orin MPIDRs as
-     * immediates, so it needs no mapped data.  x20 survives the C calls
-     * below (callee-saved). */
-    bl orin_resolve_core_id
+    /* Platform early-entry hook: runs in the physical .init alias with MMU
+     * off.  It may preserve bootloader arguments and returns the logical
+     * core id in x0; the weak default below decodes Aff0|Aff1, and BSPs
+     * that need cluster-affinity decoding override it in .init.  x20 is
+     * callee-saved and survives the calls below. */
+    bl arch_boot_entry
     mov x20, x0
-#endif
 
-#ifdef MTT_E300_BOARD
-    /* U-Boot `booti` hands over x0 = physical DTB address.  Save it while
-     * executing at the physical .init alias (MMU off) and resolve the
-     * logical core id before any C call: M1000 clusters need Aff2, which the
-     * generic Aff0|Aff1 merge below drops.  x20 survives the C calls. */
-    adrp x9, mtt_e300_boot_x0
-    add x9, x9, :lo12:mtt_e300_boot_x0
-    str x0, [x9]
-    bl mtt_e300_resolve_core_id
-    mov x20, x0
-#endif
-	
 	# Check if we are running in EL2 and switch to EL1
     mrs x0, CurrentEL
     cmp x0, #4
     beq __el1_entry
 
-#if defined(ORIN_BOARD) || defined(VIRT_GICV3) || defined(MTT_E300_BOARD)
-    # Enable GICv3 system-register access at EL2 before dropping to EL1.
-    # ICC_SRE_EL1.SRE is RAZ/WI while ICC_SRE_EL2.SRE=0, so the kernel's EL1
-    # SRE write would be silently ignored and every ICC_* access would trap.
-    # Jetson UEFI (and PSCI secondaries) enter at EL2; SRE|DIB|DFB = 0xD.
-    # QEMU virt (TCG) also enters at EL2 with ICC_SRE_EL2 reset to 0.
-    mov x0, #0xD
-    msr S3_4_C12_C9_5, x0   /* ICC_SRE_EL2 */
-    isb
-#endif
-
-#if defined(ORIN_BOARD) || defined(MTT_E300_BOARD)
-    # Zero the virtual-counter offset so CNTVCT == CNTPCT (the physical system
-    # counter).  On Orin the SBSA watchdog compares WCV against the physical
-    # counter; M1000 U-Boot may also leave CNTVOFF_EL2 non-zero.
-    mov x0, #0
-    msr CNTVOFF_EL2, x0
-    isb
-#endif
+    /* Platform EL2-before-EL1 hook (weak default: no-op).  BSPs use this to
+     * enable ICC_SRE_EL2 when entering at EL2 and to zero CNTVOFF_EL2. */
+    bl arch_el2_boot_init
 
     # Enable AARCH64 mode in EL1; Disable general exceptions trap
     mov x0, #1
@@ -108,16 +71,11 @@ __el1_entry:
 	adr x0, #_svc_start_stack
     mov sp, x0
 
-#ifdef QCOM8GEN3_BOARD
-    cbnz x20, 8f
-
-    /* UEFI's serial driver is stopped at EBS: re-enable QUP2/SE1,
-     * re-init the GENI UART before any C code leaves the physical .init
-     * mapping. */
-    bl qcom8gen3_early_watchdog_disable
-    bl qcom8gen3_early_uart_init
-8:
-#endif
+    cbnz x20, 7f
+    /* Primary-core hook for early MMIO/UART setup before any C code leaves
+     * the physical .init mapping (weak default: no-op). */
+    bl arch_boot_primary_pre_mmu
+7:
 
 	# Create a the first frame record, this should be 0
     mov fp, xzr
@@ -140,32 +98,20 @@ __el1_entry:
     orr x0, x0, x1
     msr SCTLR_EL1, x0
 
-#if defined(QCOM8GEN3_BOARD) || defined(ORIN_BOARD) || defined(MTT_E300_BOARD)
     cbnz x20, 8f
-#endif
 	bl _boot_start
-#if defined(QCOM8GEN3_BOARD) || defined(ORIN_BOARD) || defined(MTT_E300_BOARD)
     b 9f
 8:
     /* The boot core has already published and flushed these tables before
-     * issuing PSCI CPU_ON.  APs only install them and the exception vectors. */
+     * issuing PSCI CPU_ON.  APs only install them and the exception vectors.
+     * BSPs without a dedicated secondary bootstrap use the weak fallback
+     * below, which routes to _boot_start. */
     bl _boot_start_secondary
 9:
-#endif
 
 #ifdef KERNEL_SMP
-#if defined(ORIN_BOARD) || defined(MTT_E300_BOARD)
-	# logical id resolved at entry (the Aff0|Aff1 merge collides on the
-	# Orin Nano 4+2 / M1000 cluster layouts)
+	# logical id resolved at entry
 	mov x0, x20
-#else
-	# core id: Aff0 on A53/A72 (virt/pi4), Aff1 on DynamIQ A76 (pi5);
-	# the unused level reads as 0, so merging both yields the core number
-	mrs x0, mpidr_el1
-	ubfx x1, x0, #8, #8
-    and x0, x0, #0xFF
-	orr x0, x0, x1
-#endif
     cmp x0, #0
     bne slave_core
 #endif
@@ -266,3 +212,35 @@ load_boot_pgt:
 _halt:
 	wfi
 	b	_halt
+
+/*
+ * Weak platform boot hooks (override in a BSP object to change platform
+ * behaviour without adding board macros to the common boot path).
+ */
+.weak arch_boot_entry
+.type arch_boot_entry, %function
+arch_boot_entry:
+    mrs x0, mpidr_el1
+    ubfx x1, x0, #8, #8
+    and x0, x0, #0xff
+    orr x0, x0, x1
+    ret
+.size arch_boot_entry, . - arch_boot_entry
+
+.weak arch_el2_boot_init
+.type arch_el2_boot_init, %function
+arch_el2_boot_init:
+    ret
+.size arch_el2_boot_init, . - arch_el2_boot_init
+
+.weak arch_boot_primary_pre_mmu
+.type arch_boot_primary_pre_mmu, %function
+arch_boot_primary_pre_mmu:
+    ret
+.size arch_boot_primary_pre_mmu, . - arch_boot_primary_pre_mmu
+
+.weak _boot_start_secondary
+.type _boot_start_secondary, %function
+_boot_start_secondary:
+    b _boot_start
+.size _boot_start_secondary, . - _boot_start_secondary
