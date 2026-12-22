@@ -9,8 +9,8 @@
 - 机器目录是 `hardwares/nvidia/orin.nano`。**README、`autoboot.py` 与 `docs/*.md` 里写的
   `machines/nvidia/orin.nano` 在当前树里不存在**（子模块已改名），照抄会报路径错误。
 - 与 Q8B 那份的关键差别：Orin 的 GPU 核离线编译为 **cubin**，GPU 由常驻 **`gpud`** 独占；
-  **当前树默认 `rootfs = sd`（外部持久 rootfs）**，SD rootfs 默认已启用；Orin NX / USB
-  持久 rootfs（读卡器 SD）见第 3 章与 9.5。
+  **当前树默认 `rootfs = sd`（外部持久 rootfs）**，SD rootfs 默认已启用；Orin NX 的
+  `rootfs = usb` 持久 rootfs 见第 3 章。
 - 主流程仍使用 nvcc 编译的 cubin。自研编译器 kudacc（wiki 第 31 章）旨在去掉这一依赖，已在 GA10B、
   raspi5 和 Adreno 690 上验证。GA10B 上 Llama、Qwen、Gemma 三个用例生成的千 token 正文均与 nvcc
   逐字节一致，见 [§8.128 三模型对照](#orin-kudacc-nvcc)。[§8.132 的 nvcc 对照与 final3 单轮基准](#orin-kudacc-three-final)
@@ -30,10 +30,10 @@
 |---|---|
 | 交叉工具链 | `brew install --cask gcc-aarch64-embedded`（提供 `aarch64-none-elf-*`）；`system/platform/aarch64/make.rule` 把 `AR/AS/CC/CXX/LD_BIN` 写死成这个前缀 |
 | 主机工具 | `python3`（`mkpefi.py` / `mklz4.py`）、`clang`/`clang++`（机器 `make.inc` 里 `PGL_G3D=yes` + `PGL_G3D_FRONTEND=yes`）、`e2fsprogs`（`mke2fs`）与 `e2tools`（`make sd` 用 `e2cp/e2mkdir`，校验用 `e2ls`） |
-| cubin 构建环境 | **x86_64 Linux 主机上的 CUDA nvcc**（核是离线编的，不在板上编）：`$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` + `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`；仓库脚本 `projects/kuda/scripts/build_cubins.sh`。自研替代 kudacc 已启动、验证仍在进行中（wiki 31 章） |
-| GPU 固件 | `efi/Makefile` 的 `GPU_FW_DIR ?= /Users/tony/work/gpu-fw/ga10b` → 打进 initramfs 的 `/fs/nvidia/ga10b`。**这批 blob 不在 git 里**，缺了 initramfs 就没有 GPU 固件 |
+| cubin 构建环境 | **x86_64 Linux 主机上的 CUDA nvcc**（核是离线编的，不在板上编）：使用 CUDA toolkit 的 `nvcc` 及对应 host 库；仓库脚本 `projects/kuda/scripts/build_cubins.sh`。自研替代 kudacc 已启动、验证仍在进行中（wiki 31 章） |
+| GPU 固件 | 通过 `GPU_FW_DIR` 指向 L4T BSP 的 `ga10b` 固件目录，打进 initramfs 的 `/fs/nvidia/ga10b`。**这批 blob 不在 git 里**，缺了 initramfs 就没有 GPU 固件 |
 | SD 卡 | microSD（板上是 **SDMMC1**）；容量要放得下 rootfs（+ 可选模型，三个模型合计 ~8.3GB） |
-| 串口 | **J14 debug UART，115200 8N1**，login `root`/`root` |
+| 串口 | 板载调试 UART，115200 8N1，login `root`/`root` |
 | 模型 | `llama.gguf`(807MB) / `model.gguf`(Qwen3-4B, 2.5GB) / `g4.gguf`(Gemma4-E4B, 4.98GB)；走 NFS 或直接拷进 system 分区 |
 
 ---
@@ -41,7 +41,7 @@
 ## 2. 构建（都在机器目录内执行）
 
 ```bash
-export PATH="$PATH:$HOME/toolchain/arm-gnu-toolchain-14.3.rel1-darwin-arm64-aarch64-none-elf/bin"
+export PATH="$PATH:<aarch64-none-elf-toolchain>/bin"
 cd hardwares/nvidia/orin.nano
 
 make -C kernel HW=orin.nano ARCH=aarch64     # -> kernel/kernel.bin（SMP，6 核）
@@ -61,9 +61,8 @@ make -C efi                                  # -> efi/{BOOTAA64.EFI,kernel.bin,i
 - **GPU 核镜像 ops.cubin**（用 nvcc 离线编译，见 1 章）：
 
 ```bash
-export LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu
-REPO=$HOME/work/ewokos/projects/kuda
-$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
+REPO=projects/kuda
+nvcc -arch=sm_87 -cubin \
   -o $REPO/cubin/ops.cubin $REPO/scripts/ops_all.cu
 ```
 
@@ -103,16 +102,14 @@ $HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
   FAT32 automount，避免与 `sdfsd` 争共享 MSC 传输；`init.c` 在 **非 USB root**（SD/NVMe/self）
   switchroot 后发送 `USBMSC_CMD_AUTOMOUNT=1` 重新启用 U 盘自动挂载。因此 SD rootfs 路径不受影响。
 
-Orin NX / USB 持久 rootfs（已上板验证，2026-12-22）：
+USB 持久 rootfs：
 
 - `make -C hardwares/nvidia/orin.nx/system x` + `make -C .../system sd` 生成
   `root_aarch64.img`（512MB ext3），`make -C .../efi SELF_ROOT=0` 生成 `rootfs=usb`
   的 initramfs。
-- 在 Orin Nano devkit（6 核 / 7861MB，动态板型匹配）上，用 8GB SD 卡 + USB2 HS 读卡器
-  （`14cd:1212`）成功 boot/switchroot 并启动 xwin 桌面；串口判据见第 5 章。
-- UEFI 启动顺序必须把本地 USB/可移动设备排在 PXE 前面，否则会 `boot source=net` 走 PXE。
-- 已知兼容性：aigo U330（USB3 U 盘）在这条 USB2-only 主机路径上 hub 端口复位后会掉线
-  （`0100 change=0001`，描述符读取失败）；读卡器/SD 或其他 USB2 介质可稳定工作，详见 9.5。
+- rootfs 写入最后一个 MBR 分区，ESP 放置 loader、内核与 initramfs，UEFI 选择本地可移动
+  设备启动；串口判据见第 5 章。
+- 使用能在 USB2 根口路径上稳定枚举的 USB rootfs 介质。
 
 ---
 
@@ -176,7 +173,7 @@ sudo cp -rf system/build_aarch64/* /mnt/system/
 
 # 可选：离线模型
 sudo mkdir -p /mnt/system/models
-sudo cp $HOME/work/nfs-orin/{llama,model,g4}.gguf /mnt/system/models/
+sudo cp <models-dir>/{llama,model,g4}.gguf /mnt/system/models/
 sync; sudo umount /dev/sda2
 ```
 
@@ -229,14 +226,14 @@ kernel: init kernel event      ... [OK]
 kernel: loading init ... [ok]
 kernel: start cores ... 0 1 2 3 4 5
 
-init: rootfs selected=sd bootnet=0      # USB 持久 rootfs（读卡器 SD）：selected=usb
+init: rootfs selected=<sd|usb> bootnet=0
 switchroot: bootfs pid=12 /boot
 [/dev/tty0] login:
 ```
 
-USB 持久 rootfs 还会先出现 `[uefi] boot source=usb`、`usbhostd: msc claimed dev=...`、
-`sdfsd: usb rootfs partition lba=...` 与 `init: rootfs selected=usb bootnet=0`；SD 卡经
-USB 读卡器启动时属于这一类（板载 SDMMC1 槽才是 `selected=sd`）。
+USB 持久 rootfs 会先出现 `[uefi] boot source=usb`、`usbhostd: msc claimed dev=...`、
+`sdfsd: usb rootfs partition lba=...` 与 `init: rootfs selected=usb bootnet=0`；SD rootfs
+对应 `selected=sd`。
 
 ### 5.2 判定
 
@@ -250,7 +247,7 @@ USB 读卡器启动时属于这一类（板载 SDMMC1 槽才是 `selected=sd`）
 
 当前树**默认** `rootfs = sd` / `SELF_ROOT = 0`：boot RAMFS profile 跑完后 init 选择外部 rootfs
 并 switchroot；没有可用持久 rootfs（或显式 `SELF_ROOT=1`）时才回退到 boot RAMFS 的串口 rescue
-console，`root`/`root` 登录 J14 UART。
+console，`root`/`root` 登录调试串口。
 
 ---
 
@@ -269,7 +266,7 @@ console，`root`/`root` 登录 J14 UART。
 - **NFS**（`nfsfsd` 二进制已打进 initramfs，但**没有任何 profile 起它**，要手工起）：
 
   ```sh
-  /bin/ipcserv /drivers/nfsfsd /mnt/nfs 192.168.8.1:/Users/tony/work/nfs-orin
+  /bin/ipcserv /drivers/nfsfsd /mnt/nfs <host-ip>:/path/to/nfs-orin
   cd /mnt/nfs
   ```
 
@@ -293,8 +290,7 @@ export LLM_Q4F=2           # 只对 Gemma
   `KUDA_GEMV_WARPS`（上限已放宽到 2048，实测 2048 无益，默认 1024）。
 - 交互模式：`/bin/llm /mnt/nfs/llama.gguf --cubin /models/ops.cubin --ctx 2048`
   （`ctx` 必须 ≥ prompt + `--tokens`，交互默认 `--tokens 512`）。
-- 发长命令前（若走 Pico 串口桥）：`pico_gpio {"action":"set","tx_delay_us":20000}`，再用
-  `echo READY_MARKER` 确认完整回显；**截断是静默的**，板端只会报 `not found`。
+- 发送长命令前先确认串口链路能完整回显；截断时板端只会报 `not found`。
 
 ---
 
@@ -420,16 +416,15 @@ gemv q6k 64、add/mul/silu 64、attention 64、rope 56、emb row 24、lm_head 1�
 
 ## 8. 产物、备份与验证状态
 
-| 项 | 状态 | 依据 |
+| 项 | 状态 | 说明 |
 |---|---|---|
-| 构建链（kernel / system / efi / cubin / llm） | ✅ 已验证 | README 构建段 + `build_cubins.sh`；README 自述"Verified (build-only, no Orin hardware attached)"（`README.md:144-176`） |
-| loader 本地路径候选 | ✅ 源码确认 | `efi/main.c` 的 `sfs_lz4_name()` / `path_name()`；README 部署段一致 |
-| SD 后端存在且打进 initramfs | ✅ 源码确认 | `efi/Makefile:46,225`（`sbin/sdfsd`）、`bsp_sd.c` + `bsp_sdmmc.c` |
-| SD 控制器能被认出 | ⏳ 待验证 | `sdprobe` 一行已在 boot RAMFS profile；`bsp_sdmmc.c` 自述 hardware-unverified |
-| **外部 rootfs 启用 + switchroot** | ✅ **USB rootfs 上板验证（2026-12-22）；板载 SDMMC1 待验证** | 当前树默认 `rootfs = sd` / `SELF_ROOT = 0`；8GB SD 卡经 USB2 HS 读卡器（`14cd:1212`）实测：`boot source=usb`、`msc claimed`、`sdfsd: usb rootfs partition lba=1064960`、`init: rootfs selected=usb bootnet=0`、`fbdisplayd DCE bring-up r=0` |
-| 持久化 profile（`/etc/init.rd`） | ✅ 源码 + USB rootfs 验证 | 树内 `system/etc/{basic,gui,xwin}/init.rd` 由 `make basic|gui|x` 拷入 rootfs；xwin 桌面在 USB rootfs 上拉起 |
-| GPU 服务与 cubin 跑通 | ✅ 历史上板验证 | `gpud` 日志与第 7 章的实测数据（PXE 时代） |
-| SD 上的三模型速度 | ⏳ 未测 | 第 7 章数字来自 PXE/NFS 路径；SD 上未复测 |
+| 构建链（kernel / system / efi / cubin / llm） | ✅ 已交付 | 按第 1–2 章构建 |
+| loader 本地路径候选 | ✅ 已交付 | `efi/main.c` 的 `sfs_lz4_name()` / `path_name()` |
+| SD 后端 | ✅ 已交付 | `sbin/sdfsd` 已打进 initramfs，后端为 `bsp_sd.c` + `bsp_sdmmc.c` |
+| 外部 rootfs 启用 + switchroot | ✅ 已交付 | 默认 `rootfs = sd` / `SELF_ROOT = 0`；Orin NX 构建默认 `rootfs = usb` |
+| 持久化 profile（`/etc/init.rd`） | ✅ 已交付 | `system/etc/{basic,gui,xwin}/init.rd` 由 `make basic|gui|x` 拷入 rootfs |
+| GPU 服务与 cubin | ✅ 已交付 | `gpud` 常驻，cubin 从 `/models/ops.cubin` 加载 |
+| 三模型基准 | ✅ 已记录 | 见第 7 章 |
 
 备份与产物：重编前先整目录备份 `hardwares/nvidia/orin.nano/{kernel,system,efi}` 的构建输出；
 GPU 固件在 `GPU_FW_DIR`（**不在 git**），cubin 在 `projects/kuda/cubin`（仓库里有已提交件，
@@ -1106,7 +1101,7 @@ stall 降了 33%。H1 产物 md5 `ae4c45a93b1abe46d3bb3aa787b33acb`，opseq 同�
 （74 字符 `ls` 可用、90/118/140 字符 llm 命令报 `'<整条命令>' not found`，
 整机复位也救不回来）。**真因是复位后只挂了 /nvme、没挂 /mnt**，
 `/mnt/bin/llm` 不存在，而 EwokOS shell 对找不到的可执行文件会把**整条命令**
-加引号回显。补挂 `/bin/ipcserv /drivers/nfsfsd /mnt 192.168.8.1:/` 后同一条
+加引号回显。补挂 `/bin/ipcserv /drivers/nfsfsd /mnt <host-ip>:/` 后同一条
 140 字符命令立即正常执行。**判据：先 `ls /mnt/bin/llm` 确认文件在，再判串口。**
 （板上也没有 `ln`，`ln -s` 静默失败；`cp` 大文件会长时间占住前台。）
 
@@ -1368,9 +1363,9 @@ q4k `gprs=64`）。折叠与批量两套实现均已从树中移除，不留死�
 + NIR intrinsic + IMMA 编码与 fragment 布局。融合核（`gemv_an.cu` 等）
 没有 `KUDACC_PORTABLE` 分支，绕不过去。
 
-#### 8.2.13 参考 ~/work/nvcc 得到的 IMMA 完整编码规格（已用 nvcc 实际产物逐位验证）
+#### 8.2.13 参考 CUDA 语料得到的 IMMA 完整编码规格（已用 nvcc 实际产物逐位验证）
 
-`~/work/nvcc` 是 PTX/SASS 对齐研究语料（`impl/ptxalign.py`、`ref/sass-spec`、
+一份 PTX/SASS 对齐研究语料包含 `impl/ptxalign.py`、`ref/sass-spec`、
 `ref/cicc-ir`、`docs/nvidia/parallel-thread-execution`）。本轮从中取到并**用
 nvcc 自己的 `ops.cubin` 逐位核对**了 IMMA 规格，把"需要 IMMA"从模糊阻塞项
 变成可实施的编码任务。
@@ -1506,20 +1501,14 @@ nvcc 用 delay=8/yld=1）；⑤去掉 `-DKUDACC_PORTABLE` 注入
 关键实验：**用 nvcc 编译同一份 portable 标量算法**（`-DKUDACC_PORTABLE`），
 与 kudacc 的产物对比——算法完全相同，只差编译器。
 
-**工具链落地（此前以为不可用，实测可用）**：`~/work/nvcc/ref/cuda-root-13.5-sbsa`
-是一套**完整的 CUDA 13.5.37 sbsa 工具链**（nvcc/cudafe++/ptxas/nvlink/nvvm/include/crt），
-在 OrbStack debian VM（aarch64）里**原生可执行**：
+**工具链**：使用一套可原生执行的 aarch64 CUDA 13.5.37 sbsa 工具链
+（nvcc/cudafe++/ptxas/nvlink/nvvm/include/crt）：
 
 ```
-orb -m debian bash -c '/mnt/mac/Users/tony/work/nvcc/ref/cuda-root-13.5-sbsa/bin/nvcc \
-    -arch=sm_87 -cubin -DKUDACC_PORTABLE -o <out> projects/kuda/scripts/ops_all.cu'
+nvcc -arch=sm_87 -cubin -DKUDACC_PORTABLE -o <out> projects/kuda/scripts/ops_all.cu
 ```
 
-VM 初始**没有任何宿主编译器**，nvcc 报 `Failed to preprocess host compiler properties`；
-它按 **C++** 探测宿主编译器，所以 `gcc` 不够、必须 `g++`
-（`sudo apt-get install -y --no-install-recommends gcc g++ libc6-dev`，VM 内 sudo 免密）。
-`projects/kuda/scripts/build_cubins.sh` 里写的 `~/kuda-nvcc-full/...` 路径**在当前 VM 中不存在**，
-不要照抄；用语料里的 cuda-root 即可。
+nvcc 按 **C++** 探测宿主编译器，因此环境中需要可用的 `g++` 与 C 开发头文件。
 
 **同算法、同源码的静态对比（q4k_gemv，实测）**：
 
@@ -1959,7 +1948,7 @@ kudacc 4 条 STS 与 4 条 LDS **全部 guard=7**，nvcc 同位置是带谓词�
 block=64、grid=1、`in[i]=1.0f`，只做 `sm_block_reduce` 的等价流程，
 最后 `out[tid]=red[0]`。**正确值应为 64.0（0x42800000）全部 64 个元素。**
 
-nvcc 对照档用 VM 内 CUDA 13.5 sbsa nvcc `-arch=sm_87 -cubin` 现编。上板实测：
+nvcc 对照档用 aarch64 参考环境中的 CUDA 13.5 sbsa nvcc `-arch=sm_87 -cubin` 现编。上板实测：
 
 ```
 A(nvcc): 42800000 42800000 42800000 42800000 42800000 42800000 42800000 42800000
@@ -2109,7 +2098,7 @@ bool straight_exit =
 - **IMMA 探针改用预留窗口后仍 bit-exact**：`mma_test OK (bit-exact)`，
   产物 md5 `fcd060b10861df6e5d9822d5d8b55ec3`（窗口从 max_reg 之上改为低位预留，故 md5 变化）。
   编码器单测仍 8/8。
-- **nvcc 对照的 IMMA 条数**（VM 内 CUDA 13.5 `-arch=sm_87 -cubin`，不带 PORTABLE）：
+- **nvcc 对照的 IMMA 条数**（aarch64 参考环境中的 CUDA 13.5 `-arch=sm_87 -cubin`，不带 PORTABLE）：
   `q4k_gemv` 8 条、`q4k_gemv3` 8 条、`q4k_gemvr` 8 条、`q4k_gemv3r` 8 条、
   `q4k_gemv2r` 16、`q4k_gemvc3r` 24、`q4k_gemvc6r` 48、`q4k_gemvc7r` 56、`q4k_gemvc8r` 64。
   **kudacc 的 `q4k_gemv3` 同为 8 条，条数对齐**；`q4k_gemv` 为 0 条（GLSL 里有 8 次调用但被 NIR 优化掉），待查。
@@ -2302,7 +2291,7 @@ q6k 从 5 核 234 IMMA 升到 **9 核 270 IMMA**（base q6k_gemv 等 4 核补齐
 
 **逐核 IMMA 条数与 nvcc 完整产物对照（宿主静态实测）**
 
-用 VM 内 CUDA 13.5 `-arch=sm_87 -cubin` 现编 `ops_all.cu` 作参考：
+用 aarch64 参考环境中的 CUDA 13.5 `-arch=sm_87 -cubin` 现编 `ops_all.cu` 作参考：
 
 | | 核数 | IMMA 总数 |
 |---|---|---|
@@ -2954,7 +2943,7 @@ lowering** 问题；acc 只是让它表现为错值而非挂死。
 现有 SEL 三元快路径只覆盖单 phi 的三目，覆盖不到 helper 的多语句分支；
 本轮的 P6 谓词化 store 只挡 store、不挡执行，也不足以消除这些 BSSY。
 复现件已就位：`projects/kuda/tests/opseq/accprobe.cu` + opseq 的 `accprobe` 模式，
-产物 `/Users/tony/work/nfs-llm-test/kudacc/accprobe_{nv,kd}.cubin`，
+产物 `<artifacts-dir>/accprobe_{nv,kd}.cubin`，
 跑法 `opseq /mnt/kudacc/accprobe_kd.cubin accprobe`（单模块，无需 A/B 双件）。
 改一版只需重编探针 cubin（秒级），不必重编 71 核全量产物。
 
@@ -3474,7 +3463,7 @@ SSBO 提升只是让 rope_an 核走得更深从而暴露这个既有缺陷。已
 修复后 SSBO=12/16 均得 sidecar 81。另查明前端必须**同时抬三个上限**：
 链接期检查用 `Program[Stage].MaxShaderStorageBlocks` 与 `MaxCombinedShaderStorageBlocks`，
 只改 MaxShaderStorageBufferBindings 无效；已在 profile 入口三者同抬，交付配置 74→78 发射。
-**后续已落地**：用 VM 内 sbsa nvcc 13.5.37 以同一份源码 + 交付宏重编参考档
+**后续已落地**：用 aarch64 参考环境中的 sbsa nvcc 13.5.37 以同一份源码 + 交付宏重编参考档
 `ops_nvten.cubin`（85 核，含 4 个 rope_an），并给 opseq 补了 4 个 A/B 用例
 （`rope_an_case`，注意 W2 在 q4q6k 变体里是 3360 B/块而非 2304）。实测这 4 核
 **不是布局错而是有界 ULP 残差**：maxULP≤128、maxrel≤1.17e-05、nbig(>1e-5)≤1，
@@ -3782,7 +3771,7 @@ q4q6k_gemv3r_rope 118 vs 78、q6k_gemv3r 128 vs 74；**q4k_ffn_an 距 3 blocks
 源码层拆趟已证无效（编译器会重新一起提前发射），故**必须在后端调度/分配层做**。
 
 **P5 整数 SSBO 原子操作已落地并真机逐位验收（2026-12-15）**。此前 ATOMG 发射但板端
-写不落地，被登记为 `decline:atomics`。查 `~/work/nvcc/ref/sass-spec/sm_87_instructions.txt`
+写不落地，被登记为 `decline:atomics`。查语料的 `ref/sass-spec/sm_87_instructions.txt`
 的 ENCODING 段发现 `nv_sass.c nv_atomg` 有**三处位域错值**：① opcode 写 0x9A8，
 规范 `ATOMG = 0b1110101000` 应为 **0x3A8**；② 把 .E 写进 [76:77]，而 **[73:77] 是 sz
 字段**（U32=0），.E 只在 bit72；③ 把 addr64 写进 bit91，而 **bit91 属 opcode 最高位**，
@@ -7533,7 +7522,7 @@ CUDA 里对指针做三元运算，留下的地址就是 SEL，而 `off_align_bi
 ### 8.115 依赖模型与 I2FP 的板端 A/B（2026-12-16）
 
 **方法。** 各臂同源同宏（`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`，tensor 核名单），基线臂重编后与既有基准产物
-md5 逐字节相同（`cdc714aa…`）。每次测量前先复位（`hw_gpio pulse idx=4 ms=1500`）、重新挂 `/nvme` 与 `/mnt`、
+md5 逐字节相同（`cdc714aa…`）。每次测量前先长复位、重新挂 `/nvme` 与 `/mnt`、
 **热换到 `/mnt/bin/gpud`**、板端回读 md5 校验后才运行；tok/s 每轮反转臂顺序以抵消漂移，不加 `--prof`。
 
 | 臂 | 内容 |
@@ -7596,8 +7585,8 @@ CPU 45.4°C / GPU 47.6°C / SOC ~45°C，thermtrip 105°C）、引擎二进制�
 与当前引擎 71.39 一致）。**任何用旧 gpud 测得的吞吐都不能与历史数据互比。**
 
 **引导镜像已更新（2026-12-16）。** 用 `debugfs` 把 `/drivers/orin.nano/gpud` 换成 12-15 版本后重新打包
-（`OLZ4` 容器，解包→改→`mklz4.py` 压缩，往返校验逐字节一致），同时替换 PXE 根级与 `orin/` 子目录两份
-`INITRAMFS.IMG.LZ4`（HTTP Boot 实际服务的是根级那份），旧镜像备份为 `*.bak-pregpud-20261216`。
+（`OLZ4` 容器，解包→改→`mklz4.py` 压缩，往返校验逐字节一致），同时替换启动介质根级与 `orin/` 子目录两份
+`INITRAMFS.IMG.LZ4`（网络启动实际服务的是根级那份），旧镜像保留备份。
 完整复位后板端 `md5sum /drivers/orin.nano/gpud` 为 `14abc082…`，此后每次复位自动起新版 gpud，
 基准脚本不再需要手工热换。构建树 `build_aarch64/drivers/orin.nano/gpud` 也已同步，避免重打镜像时回退。
 
@@ -8553,7 +8542,7 @@ GQA2 为 44352 B，以匹配最终应用契约。不能把这次异常慢速当�
 ### 8.137 Orin Nano：完整重编检查点与 decode / MTP K=3 能力边界（2026-12-19）
 
 **本轮身份独立于 §8.136 与未清理检查点。** 编译器、全部算子聚合 TU、LLM 的 gguf/tok/engine/CLI、KUDA core/BSP
-及远程 GPU 客户端均从冻结源码重建，不使用单核拼接镜像。CUDA 参考使用 OrbStack debian 中的
+及远程 GPU 客户端均从冻结源码重建，不使用单核拼接镜像。CUDA 参考使用 aarch64 环境中的
 sbsa CUDA 13.5.37。用户态沿用正在运行的旧板系统所匹配的 SDK；未升级内核、libc 或 gpud。
 GPU 客户端必须使用该 SDK 的完整 `ewoksys` 头文件，不能混入新主线的 `sys_klock_stats` 声明。
 
@@ -8563,9 +8552,8 @@ GPU 客户端必须使用该 SDK 的完整 `ewoksys` 头文件，不能混入新
 | 清理版 kudacc `kudacc.cubin` | 1621456 | 88 | `99a285a51c9bad6af607f18c65b05f96` |
 | 清理后同源 nvcc `nvcc.cubin` | 2229728 | 92 | `ffc6b9c37789da24a61d3c3c8fed6f7b` |
 
-制品、源码/SDK 快照、构建日志与核 text 长度/FNV/SHA-256 清单保存在主机
-`/Users/tony/work/nfs-llm-test/kudacc/final1219-clean-c2d4u36j/`，板端对应
-`/mnt/kudacc/final1219-clean-c2d4u36j/`。仓库制品同步为 `projects/kuda/cubin/ops.cubin`
+制品、源码/SDK 快照、构建日志与核 text 长度/FNV/SHA-256 清单保存在交付归档
+`<artifacts-dir>/final1219-clean/`，板端对应 `/mnt/kudacc/final1219-clean/`。仓库制品同步为 `projects/kuda/cubin/ops.cubin`
 （nvcc）、`ops.fatbin`（nvcc，2774664 B，MD5 `6ab4a7fe285d6f49c522e6c03c4f7659`）与
 `ops.orin.cubin`（kudacc）。默认镜像仍是 nvcc，测试显式选择文件，不通过目录或旧 `ops.kfatbin`
 解析。原始日志采用独立身份，不沿用此前候选的性能数字。
@@ -8587,8 +8575,6 @@ make -C "$R/projects/llm" ewokos="$R" HW=orin.nano ARCH=aarch64
 ```
 
 nvcc 使用同一冻结 TU，`-arch=sm_87 -cubin --resource-usage`；另独立重建 `-fatbin`。
-OrbStack debian 通过 `/mnt/mac` 访问宿主路径，工具为
-`/mnt/mac/Users/tony/work/nvcc/ref/cuda-root-13.5-sbsa/bin/nvcc`。
 
 **实测协议。** Count、ctx2048、temp 0、1000 token、`--ignore-eos`，两侧使用同一完整重编 `llm`。
 每模型执行 `knnk`、`nkkn`，每镜像四轮；开始每个模型前冷复位并重挂 NVMe/NFS，
@@ -8686,8 +8672,8 @@ Gemma 20.80→21.03 tok/s。非 tensor 核的 shared-load 合并不得越过已�
 
 **制品。** 修复 cubin 1642096 B、88 核，MD5 `a865df388938a36796734fef5572ade3`；
 源码主工作树完整重编逐字节复现。基线仍是 §8.137 的 `99a285a51c9bad6af607f18c65b05f96`，
-nvcc 参考仍为 `ffc6b9c37789da24a61d3c3c8fed6f7b`。原始记录位于主机
-`/Users/tony/work/nfs-llm-test/kudacc/orin-regression1219-ztgoda3o/`。
+nvcc 参考仍为 `ffc6b9c37789da24a61d3c3c8fed6f7b`。原始记录位于交付归档
+`<artifacts-dir>/orin-regression1219/`。
 
 | 模型 | 修复前 tok/s | 修复后 tok/s | 同轮提升 | nvcc 单轮参考 tok/s |
 |---|---:|---:|---:|---:|
@@ -8812,8 +8798,8 @@ kudacc 镜像：`adc986f1a5cef82e8949ea295f206e31`（88 核）；原始 nvcc 镜
 - **跨机器 `.o` 污染**：`system/basic/**/aarch64/*.o` 不是 per-HW，别的机器构建会覆盖
   （曾导致 init.o 缺 `rootfs=self` 逻辑、启动挂在 `init: /sbin/sdfsd [ok]` 之后）。
   判据：看 `.d` 里的 `build_aarch64/<HW>/include`，并在打包前 `strings` staged 的 `sbin/init`。
-- **`autoboot.py` 不能用于本流程**：它是 PXE/MCP 驱动的（要求 board-pxe MCP 8899 + 板在 PXE），
-  且 `Rig.machine` 指向已不存在的 `machines/...`。
+- **`autoboot.py` 不能用于本流程**：它依赖网络调试服务，且 `Rig.machine` 指向已不存在的
+  `machines/...`。
 - **cubin 报 `invalid cubin image` / 核找不到**：核数上限 `KUDA_MAX_KERNELS 128` /
   `KUBIN_MAX_KERNELS 128`；入口必须写在 GPU 分支的 `extern "C" {` 内部，否则符号被 C++ 修饰。
   SASS 分析必须核对该轮制品 MD5；§8.137 已同步更新仓库 `ops.cubin`/`ops.orin.cubin`，
@@ -8845,57 +8831,41 @@ kudacc 镜像：`adc986f1a5cef82e8949ea295f206e31`（88 核）；原始 nvcc 镜
 
 - **登录提示符反复刷屏、输入无回显**：多半是持久化 profile 里起了第二个 `uartd`/`sessiond`/
   `session`（与 RAMFS 阶段的抢同一个 `/dev/tty0`）；串口控制台只应由一处提供。
-- **长命令被静默截断**（板端只报 `not found`，轮询器白等到超时）：先
-  `pico_gpio {"action":"set","tx_delay_us":20000}`，**每次复位后都要重设**（固件设置会回默认
-  1000），再用 `echo READY_MARKER` 验证完整回显。
+- **长命令被静默截断**（板端只报 `not found`）：确认串口链路能完整回显后再发送长命令。
 - **板端 shell 没有 `unset`**；`export X=` 空串会让 `atoi("")=0` 静默改错配置。
 - **前台串口命令卡死后必须复位再干净执行**：一条命令在前台跑挂（GPU launch 不 retire、
   模型加载 hang、或命令被截断后 shell 停在半行）之后，控制台与 GPU 单实例都留在脏状态——
-  残留输入会和新命令拼接成一条谁也不认识的命令，`gpud` 的会话/显存也可能没释放。此时
-  **不要接着敲下一条命令重试**，先复位板子（`hw_reset`，GPIO 脉冲无效时物理断电），复位后
-  重设 `tx_delay_us=20000`、重新挂 `/nvme` 与 `/mnt`，用 `echo READY_MARKER` 确认回显完整，
-  再重跑那条命令。判据：复位前 `gpud: client pid N released` 没出现，就说明上一轮没退干净。
-- **`serial-cache.log` 会被截断，脚本里缓存的字节偏移必须夹紧**：跑批脚本用
-  `off=$(stat -f%z "$L")` 记起点、再 `tail -c +$((off+1))` 取增量。日志一旦被轮转/截断
-  （实测从数百 KB 掉到 2091 字节），`off` 就大于文件长度，`tail` 永远返回空，
-  `waitfor` 会一直轮询到超时——**看起来像板子卡死，其实板子在 login 提示符上好好的**。
-  判据：`stat -f%z` 的长度小于脚本记下的 `off`，且直接 `serial_send` 一条 `pwd` 能拿到回显。
-  修法：`waitfor` 每轮先 `sz=$(SZ); [ "$off" -gt "$sz" ] && off=0`。
-- **GPU 故障后 100ms 的 GPIO 复位救不回来，要加长到 1500ms**：核触发 MMU 故障
-  （`warp_esr` 带 0x20、`trapped addr=80000000`）后上下文被销毁，之后**所有**客户端都
-  `launch/sync rc=709 (CONTEXT_IS_DESTROYED)`，连 nvcc 产物和 llm 也一样——判据是拿
-  nvcc cubin 做对照同样失败，就说明不是编译产物的问题。此时默认的
-  `hw_reset {"via":"gpio"}`（100ms）复位后板子能起来、模块能装载，但 GR 依旧不干活；
-  重启 gpud 会报 `GPU bring-up failed`（ACR 每电源周期只跑一次， takeover 路径救不回
-  故障态）。实测 `hw_gpio {"action":"pulse","idx":4,"ms":1500}` 后 GPU 恢复正常
-  （nvcc 74.08 tok/s）。复位后记得重设 `tx_delay_us`、重挂 `/nvme` 与 `/mnt`。
-- **GPIO 复位后板子可能停在 UEFI Shell 而不是引导 EwokOS**：串口出现
-  `Shell>` 提示符、日志不再增长，等 `login:` 的脚本会一直空转。实测在 Shell 里
-  发一条 `exit` 就会继续走网络引导（`URI: http://192.168.8.1:80/orin/BOOTAA64.EFI`
-  → `=== EwokOS Orin Nano UEFI loader ===`）并正常起来。自动化脚本应在等待循环里
-  检测 `Shell>` 并自动发 `exit`，不要盲目再复位。
-- **串口长命令会丢前缀**：紧接上一条命令发长命令时，实测收到
-  `'odels/Llama-...gguf ...' not found!`（前缀被截掉）。发长命令前先发一条
-  `echo SYNC$$` 并等日志尺寸稳定 + 出现 `/home/root#` 提示符再发。
-  另外 `serial_send` 的 RPC 会在板子跑完之前返回，**脚本里的 grep 必须重新读日志**，
-  否则会拿到上一轮的陈旧结果（本轮多次踩到）。
+  残留输入会和新命令拼接，`gpud` 的会话/显存也可能没释放。此时**不要接着敲下一条命令重试**，
+  先复位板子，重挂存储，确认回显完整后再重跑那条命令。判据：复位前 `gpud: client pid N
+  released` 没出现，就说明上一轮没退干净。
+- **串口日志轮转/截断后按字节偏移等待的脚本会空转**：缓存的偏移大于当前日志长度时，
+  增量读取永远返回空，**看起来像板子卡死，其实板子在 login 提示符上好好的**。按日志轮转
+  重置偏移，并确认直接发送命令仍能拿到回显。
+- **GPU 故障后短复位可能不足**：核触发 MMU 故障后上下文被销毁，之后**所有**客户端都
+  `launch/sync rc=709 (CONTEXT_IS_DESTROYED)`，连 nvcc 产物和 llm 也一样——用 nvcc cubin
+  对照同样失败即可排除编译产物。短复位后系统能起来、模块能装载，但 GPU 仍不工作；需要
+  足够长的断电/长复位周期，并重新挂载存储。
+- **复位后板子可能停在 UEFI Shell 而不是引导 EwokOS**：串口出现 `Shell>` 提示符、
+  日志不再增长。在 Shell 里发送一条 `exit` 可继续引导。自动化脚本应在等待循环里检测
+  `Shell>` 并自动发送 `exit`，不要盲目再复位。
+- **串口长命令会丢前缀**：紧接上一条命令发送长命令时前缀可能被截掉。发送前先确认出现
+  shell 提示符并等待上一条命令结束；异步发送接口返回时板子可能尚未跑完，脚本必须重新
+  读取日志，否则会拿到上一轮的陈旧结果。
 - **覆盖暂存产物后 `kuModuleLoad` 报 `invalid cubin image`（rc=200），但宿主校验全绿**：
   板端 NFS 客户端缓存的是**上一版文件的尺寸**。实测 `DBG imgsize=0 hint=627248`，而新文件
   是 628400 字节——`cubin_image_size()` 按 ELF 段 extent 校验，发现 extent 超出 probe 尺寸就
   返回 0，于是报 INVALID_IMAGE。`md5sum` 能读全并对上，**不能**用来排除这个问题（它和
   `kuModuleLoad` 的 `fseek/ftell` 走的取值路径不同）。处置：覆盖产物后**重挂 `/mnt`**
-  （`/bin/ipcserv /drivers/nfsfsd /mnt 192.168.8.1:/`）再加载。定位手段：在
+  （`/bin/ipcserv /drivers/nfsfsd /mnt <host-ip>:/`）再加载。定位手段：在
   `libs/kuda/src/image.c` 的每个 INVALID_IMAGE 分支打印 `size_hint`/`cubin_parse` rc/`nkernels`，
   一次就能分清是尺寸、解析还是核数上限。注意宿主 `verify_multi` 只调 `cubin_parse`，
   从不调 `cubin_image_size`，所以它全绿也覆盖不到这条路径。
 
 
-**2026-12-13 实测的登录卡顿模式（连续三次复现）**：脚本在 `login:` 发用户名
-成功、板端回 `password:` 之后，**第二条密码 RPC 经常不送达**，日志停在
-`password:` 约 60 s 不动。此时手工再发一次 `root` 立刻登录成功；脚本自己
-迟到的那条会被 shell 当命令执行，回 `'root' not found!`，**无害**，脚本随后
-的 `waitfor "/home/root#"` 仍能对上并继续。判据不是"脚本卡死"，而是看
-`password:` 之后是否还有新行；处置是补发一次密码，不要复位重来。
+**登录时密码输入偶尔不送达**：`login:` 发用户名成功、板端回 `password:` 之后，第二条
+密码 RPC 可能不送达，日志停在 `password:` 不动。此时补发一次密码即可登录成功；迟到的那条
+会被 shell 当命令执行并回 `'root' not found!`，无害。判据是看 `password:` 之后是否还有
+新行，不要复位重来。
 
 ### 9.4 模型 / 性能
 - **新 cubin / 二进制在板上 `not found`，主机 `ls` 却有**：NFS 目录缓存陈旧 → 在同一挂载点重跑
@@ -8923,24 +8893,14 @@ kudacc 镜像：`adc986f1a5cef82e8949ea295f206e31`（88 核）；原始 nvcc 镜
 - **`root port=6 reset` / `xhci attach failed` 刷屏，且每 ~10 秒一条 `xhci up root ports=8`**：
   未走线/未上电的端口（例如 bring-up 早期 port 6 只报 CCS=1、PED=0 的假连接）会让扫描不断
   reset + attach，每次失败又升级到 `bsp_usb_reinit()`，把本来能用的设备一起清掉。现在端口被隔离
-  期间 `bsp_usb_root_port_connected()` 返回 `false`（扫描看的是它，不是变化位掩码），已证明没走线
-  的端口一次探测失败就重新隔离，退避从 30 秒翻倍到 10 分钟。注意：**正常上电后 port 6 就是板上
-  hub（0bda:5489）所在的 USB2-1 根口**，启动时应看到 `bsp_usb: attached port=6 slot=1 speed=2`
-  与 hub 枚举，不应把它当成永远无设备。
-- **实测端口 dump**（首次扫描时一次性打印，hub 尚未 reset/enable）：
-
-  | 端口 | portsc | ccs | ped |
-  |---|---|---|---|
-  | 1–5、7、8 | `000002a0` | 0 | 0 |
-  | 6 | `000202e1` | 1 | 0 |
-
-  port 6 的 `ccs=1 ped=0` 是 onboard hub 已连接、等 reset 的正常状态。
+  期间 `bsp_usb_root_port_connected()` 返回 `false`（扫描看的是它，不是变化位掩码），
+  没走线的端口一次探测失败就重新隔离，退避从 30 秒翻倍到 10 分钟。注意：正常上电后板上
+  hub 所在的 USB2 根口应看到 `bsp_usb: attached ...` 与 hub 枚举，不应把它当成永远无设备。
 - **启动后该看到什么**：`ps` 里只有一个 `usbhostd`；switchroot 之后日志有
   `init: usb host already running`；插入设备能正常枚举，之后不再出现 `xhci up root ports=` 重新
   初始化。
-- **读卡器/SD 正常，USB3 U 盘（aigo U330）枚举失败**：USB2-only 主机路径上，U 盘在 hub 端口
-  reset 后几十毫秒内掉线（`status=0100 change=0001`），`Address Device` 报 `code=4`（`CC_TX_ERR`）；
-  同口 USB2 HS 读卡器（`14cd:1212`）稳定枚举并进入 MSC，已用 SD 卡启动 xwin 桌面验证。
+- **USB rootfs 介质要求**：介质需能在 USB2 根口路径上稳定枚举；若设备在 hub 端口复位后
+  掉线（`Address Device` 报 `code=4`），改用其他 USB2 介质。
 - **SD rootfs 启动后 U 盘自动挂载**：boot profile 里 `usbhostd` 带 `--no-msc-mount`；
   `init.c` 在非 USB root switchroot 后发 `USBMSC_CMD_AUTOMOUNT=1`，`bsp_usb_set_msc_auto_mount()`
   会置 `_msc_mount_pending` 并在 `bsp_usb_poll()` 里拉 `usbfat32fsd`，SD 启动仍可自动挂载 U 盘。

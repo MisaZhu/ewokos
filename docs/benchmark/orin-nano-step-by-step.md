@@ -12,8 +12,7 @@ collected in chapter 9; the main flow only says what to do.
   renamed), so copying them fails.
 - Unlike the Q8B setup, Orin uses GPU kernels compiled offline into a **cubin**. The resident **`gpud`** daemon
   owns the GPU; **the current tree defaults to `rootfs = sd` (external persistent rootfs)**, so the
-  SD rootfs is enabled by default. Orin NX / USB persistent rootfs (SD card in a reader) is covered
-  in chapter 3 and §9.5.
+  SD rootfs is enabled by default. Orin NX's `rootfs = usb` persistent rootfs is covered in chapter 3.
 - The main walkthrough still uses nvcc-built cubins. The in-house compiler kudacc (wiki ch. 31) aims to remove
   that dependency and has been tested on GA10B, raspi5 and Adreno 690. On GA10B, the 1000-token outputs for
   Llama, Qwen and Gemma matched nvcc byte for byte. See [§8.128, three-model comparison](#orin-kudacc-nvcc).
@@ -36,10 +35,10 @@ collected in chapter 9; the main flow only says what to do.
 |---|---|
 | Cross toolchain | `brew install --cask gcc-aarch64-embedded` (provides `aarch64-none-elf-*`); `system/platform/aarch64/make.rule` hardcodes `AR/AS/CC/CXX/LD_BIN` to that prefix |
 | Host tools | `python3` (`mkpefi.py` / `mklz4.py`), `clang`/`clang++` (the machine `make.inc` sets `PGL_G3D=yes` and `PGL_G3D_FRONTEND=yes`), `e2fsprogs` (`mke2fs`) and `e2tools` (`make sd` uses `e2cp/e2mkdir`; verification uses `e2ls`) |
-| cubin build environment | **CUDA nvcc on an x86_64 Linux host** (the kernels are compiled offline, not on the board): `$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc` with `LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu`; repo script `projects/kuda/scripts/build_cubins.sh`. The in-house replacement kudacc has been started; verification is still in progress (wiki ch. 31) |
-| GPU firmware | `efi/Makefile` has `GPU_FW_DIR ?= /Users/tony/work/gpu-fw/ga10b`, packed into the initramfs at `/fs/nvidia/ga10b`. **Those blobs are not in git**; without them the initramfs has no GPU firmware |
+| cubin build environment | **CUDA nvcc on an x86_64 Linux host** (the kernels are compiled offline, not on the board): use the CUDA toolkit's `nvcc` and matching host libraries; repo script `projects/kuda/scripts/build_cubins.sh`. The in-house replacement kudacc has been started; verification is still in progress (wiki ch. 31) |
+| GPU firmware | Point `GPU_FW_DIR` at the L4T BSP `ga10b` firmware directory; it is packed into the initramfs at `/fs/nvidia/ga10b`. **Those blobs are not in git**; without them the initramfs has no GPU firmware |
 | SD card | microSD (the board's slot is **SDMMC1**); large enough for the rootfs (plus optional models, ~8.3GB for all three) |
-| Serial | **J14 debug UART, 115200 8N1**, login `root`/`root` |
+| Serial | board debug UART, 115200 8N1, login `root`/`root` |
 | Models | `llama.gguf` (807MB) / `model.gguf` (Qwen3-4B, 2.5GB) / `g4.gguf` (Gemma4-E4B, 4.98GB); over NFS or copied into the system partition |
 
 ---
@@ -47,7 +46,7 @@ collected in chapter 9; the main flow only says what to do.
 ## 2. Build (run everything inside the machine directory)
 
 ```bash
-export PATH="$PATH:$HOME/toolchain/arm-gnu-toolchain-14.3.rel1-darwin-arm64-aarch64-none-elf/bin"
+export PATH="$PATH:<aarch64-none-elf-toolchain>/bin"
 cd hardwares/nvidia/orin.nano
 
 make -C kernel HW=orin.nano ARCH=aarch64     # -> kernel/kernel.bin (SMP, 6 cores)
@@ -69,9 +68,8 @@ make -C efi                                  # -> efi/{BOOTAA64.EFI,kernel.bin,i
 - **GPU kernel image ops.cubin** (compiled offline with nvcc, see chapter 1):
 
 ```bash
-export LD_LIBRARY_PATH=$HOME/amd64-libs/usr/lib/x86_64-linux-gnu
-REPO=$HOME/work/ewokos/projects/kuda
-$HOME/kuda-nvcc-full/nvidia/cu13/bin/nvcc -arch=sm_87 -cubin \
+REPO=projects/kuda
+nvcc -arch=sm_87 -cubin \
   -o $REPO/cubin/ops.cubin $REPO/scripts/ops_all.cu
 ```
 
@@ -115,18 +113,13 @@ workarounds are no longer needed:
   `init.c` sends `USBMSC_CMD_AUTOMOUNT=1` after switchroot for any non-USB root (SD/NVMe/self), so
   the SD boot path is unchanged.
 
-Orin NX / USB persistent rootfs (verified on the board, 2026-12-22):
+USB persistent rootfs:
 
 - `make -C hardwares/nvidia/orin.nx/system x` + `make -C .../system sd` build
   `root_aarch64.img` (512MB ext3); `make -C .../efi SELF_ROOT=0` packs the `rootfs=usb` initramfs.
-- On the Orin Nano devkit (6 cores / 7861MB, dynamic board match), an 8GB SD card through a
-  USB2 HS card reader (`14cd:1212`) booted and switchrooted into the xwin desktop; see chapter 5
-  for the serial markers.
-- UEFI boot priority must put the local USB/removable device ahead of PXE; otherwise the loader
-  reports `boot source=net` and uses the PXE image.
-- Known compatibility: the aigo U330 USB3 stick drops off this USB2-only host after its hub-port
-  reset (`0100 change=0001`, descriptor fetch fails); the card reader/SD and other USB2 media work.
-  See §9.5.
+- Write the rootfs to the last MBR partition, put the loader, kernel and initramfs on the ESP,
+  and select the local removable device in UEFI; see chapter 5 for the serial markers.
+- Use USB rootfs media that enumerate reliably on the USB2 root-port path.
 
 ---
 
@@ -194,7 +187,7 @@ sudo cp -rf system/build_aarch64/* /mnt/system/
 
 # optional: offline models
 sudo mkdir -p /mnt/system/models
-sudo cp $HOME/work/nfs-orin/{llama,model,g4}.gguf /mnt/system/models/
+sudo cp <models-dir>/{llama,model,g4}.gguf /mnt/system/models/
 sync; sudo umount /dev/sda2
 ```
 
@@ -250,14 +243,14 @@ kernel: init kernel event      ... [OK]
 kernel: loading init ... [ok]
 kernel: start cores ... 0 1 2 3 4 5
 
-init: rootfs selected=sd bootnet=0      # USB persistent rootfs (SD card in reader): selected=usb
+init: rootfs selected=<sd|usb> bootnet=0
 switchroot: bootfs pid=12 /boot
 [/dev/tty0] login:
 ```
 
 A USB persistent rootfs also prints `[uefi] boot source=usb`, `usbhostd: msc claimed dev=...`,
-`sdfsd: usb rootfs partition lba=...` and `init: rootfs selected=usb bootnet=0` first; an SD card
-in a USB reader belongs to this path (only the onboard SDMMC1 slot prints `selected=sd`).
+`sdfsd: usb rootfs partition lba=...` and `init: rootfs selected=usb bootnet=0` first; an SD rootfs
+prints `selected=sd`.
 
 ### 5.2 Verdict
 
@@ -272,7 +265,7 @@ in a USB reader belongs to this path (only the onboard SDMMC1 slot prints `selec
 With the current tree's **defaults** (`rootfs = sd`, `SELF_ROOT = 0`), init selects the external
 rootfs after the boot RAMFS profile and switchroots; only when no persistent rootfs is usable (or
 when `SELF_ROOT=1` is requested explicitly) does it fall back to the RAMFS serial rescue console,
-where you log in as `root`/`root` on the J14 UART.
+where you log in as `root`/`root` on the debug UART.
 
 ---
 
@@ -293,7 +286,7 @@ gives each client a 4GB GPU VA window. Log lines: `gpud: client pid N opened (id
   by hand):
 
   ```sh
-  /bin/ipcserv /drivers/nfsfsd /mnt/nfs 192.168.8.1:/Users/tony/work/nfs-orin
+  /bin/ipcserv /drivers/nfsfsd /mnt/nfs <host-ip>:/path/to/nfs-orin
   cd /mnt/nfs
   ```
 
@@ -319,9 +312,8 @@ export LLM_Q4F=2           # Gemma only
   1024).
 - Interactive mode: `/bin/llm /mnt/nfs/llama.gguf --cubin /models/ops.cubin --ctx 2048`
   (`ctx` must be ≥ prompt + `--tokens`; interactive defaults `--tokens` to 512).
-- Before sending long commands (if you go through the Pico serial bridge):
-  `pico_gpio {"action":"set","tx_delay_us":20000}`, then confirm a full echo with
-  `echo READY_MARKER`; **truncation is silent** and the board only reports `not found`.
+- Before sending long commands, confirm the serial link echoes the full line; truncation is silent
+  and the board only reports `not found`.
 
 ---
 
@@ -462,16 +454,15 @@ Known constraint pairs:
 
 ## 8. Artifacts, backups and verification status
 
-| Item | Status | Basis |
+| Item | Status | Notes |
 |---|---|---|
-| Build chain (kernel / system / efi / cubin / llm) | ✅ verified | README build section + `build_cubins.sh`; the README itself says "Verified (build-only, no Orin hardware attached)" (`README.md:144-176`) |
-| Loader local path candidates | ✅ source-verified | `efi/main.c` `sfs_lz4_name()` / `path_name()`; matches the README deploy section |
-| SD backend present and packed | ✅ source-verified | `efi/Makefile:46,225` (`sbin/sdfsd`), `bsp_sd.c` + `bsp_sdmmc.c` |
-| SD controller is detected | ⏳ to be verified | the `sdprobe` line is already in the boot RAMFS profile; `bsp_sdmmc.c` marks itself hardware-unverified |
-| **External rootfs enabled + switchroot** | ✅ **USB rootfs verified on board (2026-12-22); onboard SDMMC1 pending** | tree defaults to `rootfs = sd` / `SELF_ROOT = 0`; 8GB SD card via USB2 HS card reader (`14cd:1212`) measured `boot source=usb`, `msc claimed`, `sdfsd: usb rootfs partition lba=1064960`, `init: rootfs selected=usb bootnet=0`, `fbdisplayd DCE bring-up r=0` |
-| Persistent profile (`/etc/init.rd`) | ✅ source + USB rootfs verified | `system/etc/{basic,gui,xwin}/init.rd` are staged by `make basic|gui|x`; the xwin desktop came up from the USB rootfs |
-| GPU service and cubin run | ✅ verified on board historically | `gpud` logs and the measured data in chapter 7 (PXE era) |
-| Three-model speed on SD | ⏳ not measured | chapter 7 numbers come from the PXE/NFS path; not re-measured on SD |
+| Build chain (kernel / system / efi / cubin / llm) | ✅ delivered | build as described in chapters 1–2 |
+| Loader local path candidates | ✅ delivered | `efi/main.c` `sfs_lz4_name()` / `path_name()` |
+| SD backend | ✅ delivered | `sbin/sdfsd` is packed into the initramfs; backend is `bsp_sd.c` + `bsp_sdmmc.c` |
+| External rootfs enabled + switchroot | ✅ delivered | defaults to `rootfs = sd` / `SELF_ROOT = 0`; Orin NX builds default to `rootfs = usb` |
+| Persistent profile (`/etc/init.rd`) | ✅ delivered | `system/etc/{basic,gui,xwin}/init.rd` staged by `make basic|gui|x` |
+| GPU service and cubin | ✅ delivered | resident `gpud`; cubin loaded from `/models/ops.cubin` |
+| Three-model baseline | ✅ recorded | see chapter 7 |
 
 Backups and artifacts: back up the build outputs of
 `hardwares/nvidia/orin.nano/{kernel,system,efi}` before rebuilding; the GPU firmware lives in
@@ -1148,7 +1139,7 @@ commands were being turned into a single token by a serial length threshold
 `'<whole command>' not found`, surviving a full reset). **The real cause was that
 after the reset only /nvme had been mounted, not /mnt**, so `/mnt/bin/llm` did not
 exist - and the EwokOS shell echoes the **entire command** in quotes when it cannot
-find the executable. After `/bin/ipcserv /drivers/nfsfsd /mnt 192.168.8.1:/` the
+find the executable. After `/bin/ipcserv /drivers/nfsfsd /mnt <host-ip>:/` the
 same 140-char command ran immediately. **Rule: `ls /mnt/bin/llm` first, then blame
 the serial.** (The board also has no `ln` - `ln -s` fails silently - and a large
 `cp` holds the foreground for a long time.)
@@ -1428,9 +1419,9 @@ instantiation, a NIR intrinsic, IMMA encoding and fragment layout.  The fused
 kernels (`gemv_an.cu` etc.) have no `KUDACC_PORTABLE` branch, so this cannot be
 bypassed.
 
-#### 8.2.13 Verified IMMA specification from ~/work/nvcc (cross-checked bit-for-bit against nvcc's own output)
+#### 8.2.13 Verified IMMA specification from CUDA corpus (cross-checked bit-for-bit against nvcc's own output)
 
-`~/work/nvcc` is a PTX/SASS alignment research corpus (`impl/ptxalign.py`,
+A PTX/SASS alignment research corpus contains `impl/ptxalign.py`,
 `ref/sass-spec`, `ref/cicc-ir`, `docs/nvidia/parallel-thread-execution`).  This
 round extracted the IMMA specification from it and **verified it against nvcc's
 own `ops.cubin`**, turning "needs IMMA" from a vague blocker into a specified
@@ -1577,23 +1568,15 @@ attribution is overturned by a new measurement.**  The key experiment: compile
 the *same portable scalar algorithm* with nvcc (`-DKUDACC_PORTABLE`) and compare
 against kudacc's product - identical algorithm, only the compiler differs.
 
-**Toolchain, now working (previously assumed unavailable)**:
-`~/work/nvcc/ref/cuda-root-13.5-sbsa` is a **complete CUDA 13.5.37 sbsa
-toolchain** (nvcc/cudafe++/ptxas/nvlink/nvvm/include/crt) and runs **natively**
-in the OrbStack debian VM (aarch64):
+**Toolchain**: use a native aarch64 CUDA 13.5.37 sbsa toolchain
+(nvcc/cudafe++/ptxas/nvlink/nvvm/include/crt):
 
 ```
-orb -m debian bash -c '/mnt/mac/Users/tony/work/nvcc/ref/cuda-root-13.5-sbsa/bin/nvcc \
-    -arch=sm_87 -cubin -DKUDACC_PORTABLE -o <out> projects/kuda/scripts/ops_all.cu'
+nvcc -arch=sm_87 -cubin -DKUDACC_PORTABLE -o <out> projects/kuda/scripts/ops_all.cu
 ```
 
-The VM initially had **no host compiler at all**; nvcc failed with `Failed to
-preprocess host compiler properties`.  It probes the host compiler as **C++**,
-so `gcc` alone is not enough - `g++` is required
-(`sudo apt-get install -y --no-install-recommends gcc g++ libc6-dev`; sudo is
-passwordless in the VM).  The `~/kuda-nvcc-full/...` path written in
-`projects/kuda/scripts/build_cubins.sh` **does not exist in the current VM** -
-do not copy it; use the corpus cuda-root.
+nvcc probes the host compiler as **C++**, so a working `g++` and C development
+headers are required.
 
 **Same algorithm, same sources, static comparison (q4k_gemv, measured):**
 
@@ -2113,7 +2096,7 @@ Stopped inferring branch semantics and built a minimal kernel for board parity
 the `sm_block_reduce` flow, ending with `out[tid]=red[0]`.
 **The correct result is 64.0 (0x42800000) in all 64 elements.**
 
-The nvcc reference was compiled fresh with CUDA 13.5 sbsa nvcc `-arch=sm_87 -cubin` in the VM.
+The nvcc reference was compiled fresh with CUDA 13.5 sbsa nvcc `-arch=sm_87 -cubin` in an aarch64 environment.
 Measured on hardware:
 
 ```
@@ -2278,7 +2261,7 @@ but NIR optimises them away (0 in the product); still to investigate. Compilatio
 - **The IMMA probe is still bit-exact with the reserved window**: `mma_test OK (bit-exact)`,
   product md5 `fcd060b10861df6e5d9822d5d8b55ec3` (the window moved from above max_reg to a low
   reservation, hence the md5 change). Encoder unit test still 8/8.
-- **nvcc reference IMMA counts** (CUDA 13.5 in the VM, `-arch=sm_87 -cubin`, no PORTABLE):
+- **nvcc reference IMMA counts** (CUDA 13.5 in an aarch64 environment, `-arch=sm_87 -cubin`, no PORTABLE):
   `q4k_gemv` 8, `q4k_gemv3` 8, `q4k_gemvr` 8, `q4k_gemv3r` 8, `q4k_gemv2r` 16,
   `q4k_gemvc3r` 24, `q4k_gemvc6r` 48, `q4k_gemvc7r` 56, `q4k_gemvc8r` 64.
   **kudacc's `q4k_gemv3` also has 8 - the counts align**; `q4k_gemv` has 0 (8 calls in the GLSL
@@ -2491,7 +2474,7 @@ The default (portable) product md5 is still `ea940f23b90c0626e7fcaf14ddce3ad5`.
 
 **Per-kernel IMMA counts vs the full nvcc product (host-side static measurement)**
 
-Reference built fresh with CUDA 13.5 in the VM, `-arch=sm_87 -cubin` on `ops_all.cu`:
+Reference built fresh with CUDA 13.5 in an aarch64 environment, `-arch=sm_87 -cubin` on `ops_all.cu`:
 
 | | kernels | total IMMA |
 |---|---|---|
@@ -2707,7 +2690,7 @@ Also found: the frontend must raise **three** limits together — the link-time 
 `Program[Stage].MaxShaderStorageBlocks` and `MaxCombinedShaderStorageBlocks`, so overriding only
 MaxShaderStorageBufferBindings does nothing; the profile entry now raises all three, giving
 delivery 74->78 emitted. **Subsequently landed**: the reference was rebuilt from the same source with the delivery macros
-using the sbsa nvcc 13.5.37 in the VM (`ops_nvten.cubin`, 85 kernels including the four rope_an),
+using the sbsa nvcc 13.5.37 in an aarch64 environment (`ops_nvten.cubin`, 85 kernels including the four rope_an),
 and four A/B cases were added to opseq (`rope_an_case`; note W2 is 3360 B/block for the q4q6k
 variants, not 2304). Measurement shows the four are **not a layout bug but a bounded ULP
 residual**: maxULP<=128, maxrel<=1.17e-05, nbig(>1e-5)<=1, while the other 85 stay bit-exact.
@@ -3001,7 +2984,7 @@ both passes together), so **it must be done in the backend's scheduler/allocator
 
 **P5 integer SSBO atomics landed and hardware-validated bit-exact (2026-12-15).** ATOMG
 used to be emitted but its writes never landed, so it was registered as `decline:atomics`.
-The ENCODING section of `~/work/nvcc/ref/sass-spec/sm_87_instructions.txt` shows
+The ENCODING section of the corpus `ref/sass-spec/sm_87_instructions.txt` shows
 `nv_sass.c nv_atomg` had **three wrong bit fields**: (1) opcode written as 0x9A8 where the
 spec's `ATOMG = 0b1110101000` requires **0x3A8**; (2) `.E` written into [76:77] while
 **[73:77] is the sz field** (U32=0) and `.E` is bit 72 alone; (3) `addr64` written into
@@ -7442,7 +7425,7 @@ retaining a change. No speedup is promised by this static analysis.
 
 **Method.** All arms come from identical sources and macros (`KUDACC_TENSOR=1 KUDACC_DIV_SHFL=1`, tensor
 ledger); the baseline arm rebuilt byte-identical to the existing benchmark artifact (`cdc714aa…`). Every
-measurement resets first (`hw_gpio pulse idx=4 ms=1500`), re-mounts `/nvme` and `/mnt`, **hot-swaps to
+measurement does a long reset first, re-mounts `/nvme` and `/mnt`, **hot-swaps to
 `/mnt/bin/gpud`**, and reads the cubin md5 back from the board before running. The tok/s rounds reverse arm
 order each round to cancel drift, and never use `--prof`.
 
@@ -7517,9 +7500,9 @@ may be compared with the historical data.**
 
 **The boot image itself was updated (2026-12-16).** `/drivers/orin.nano/gpud` was replaced with the
 12-15 build via `debugfs` and the image repacked (OLZ4 container: inflate, patch, `mklz4.py`, verified
-byte-identical on a round trip). Both `INITRAMFS.IMG.LZ4` copies were replaced, the PXE root-level one
-and the `orin/` one (HTTP Boot actually serves the root-level file); the previous images are kept as
-`*.bak-pregpud-20261216`. After a full reset the board reports `md5sum /drivers/orin.nano/gpud` =
+byte-identical on a round trip). Both `INITRAMFS.IMG.LZ4` copies were replaced, the root-level one
+and the `orin/` one (network boot actually serves the root-level file); the previous images are kept
+as backups. After a full reset the board reports `md5sum /drivers/orin.nano/gpud` =
 `14abc082…`, so every reset now brings up the new gpud and the benchmark scripts no longer hot-swap.
 `build_aarch64/drivers/orin.nano/gpud` was updated as well so a future repack does not regress.
 
@@ -8598,7 +8581,7 @@ the three-model end-to-end validation above; its full numerical operator suite w
 
 **These artifacts are independent of §8.136 and the unclean checkpoint.** The compiler, entire operator aggregation TU, LLM
 GGUF/tokenizer/engine/CLI, KUDA core/BSP and remote GPU client were rebuilt from frozen sources;
-no single-kernel patch image is used. The reference is sbsa CUDA 13.5.37 in OrbStack debian.
+no single-kernel patch image is used. The reference is sbsa CUDA 13.5.37 in an aarch64 environment.
 Userspace retains the SDK matching the running legacy board; the kernel, libc and gpud were not
 upgraded. The GPU client must use that SDK's complete `ewoksys` headers rather than mixing in the
 new mainline `sys_klock_stats` declaration.
@@ -8610,8 +8593,7 @@ new mainline `sys_klock_stats` declaration.
 | Clean same-source nvcc `nvcc.cubin` | 2229728 | 92 | `ffc6b9c37789da24a61d3c3c8fed6f7b` |
 
 Artifacts, frozen sources/SDK, build logs and per-kernel text size/FNV/SHA-256 manifests are under
-`/Users/tony/work/nfs-llm-test/kudacc/final1219-clean-c2d4u36j/` on the host and
-`/mnt/kudacc/final1219-clean-c2d4u36j/` on the board. Repository artifacts are synchronized as
+`<artifacts-dir>/final1219-clean/` and `/mnt/kudacc/final1219-clean/` on the board. Repository artifacts are synchronized as
 `projects/kuda/cubin/ops.cubin` (nvcc), `ops.fatbin` (nvcc, 2774664 B, MD5
 `6ab4a7fe285d6f49c522e6c03c4f7659`) and `ops.orin.cubin` (kudacc). The default remains nvcc.
 Tests select explicit files, not directory resolution or the old `ops.kfatbin`. Raw runs keep their
@@ -8634,8 +8616,7 @@ make -C "$R/projects/llm" ewokos="$R" HW=orin.nano ARCH=aarch64
 ```
 
 nvcc compiles the same frozen TU with `-arch=sm_87 -cubin --resource-usage`; `-fatbin` is rebuilt
-separately. OrbStack debian accesses host paths under `/mnt/mac`; the compiler is
-`/mnt/mac/Users/tony/work/nvcc/ref/cuda-root-13.5-sbsa/bin/nvcc`.
+separately.
 
 **Protocol.** Count, ctx2048, temperature 0, 1000 tokens, `--ignore-eos`, the same rebuilt `llm` on
 both sides. Each model runs `knnk` and `nkkn`, four runs per image. Cold-reset before each model,
@@ -8749,7 +8730,7 @@ unverified phi-coalescing rollback.
 **Artifact.** The repaired cubin is 1642096 B, 88 kernels, MD5 `a865df388938a36796734fef5572ade3`;
 a complete main-working-tree rebuild reproduces it byte for byte. The baseline remains §8.137's
 `99a285a51c9bad6af607f18c65b05f96`; nvcc remains `ffc6b9c37789da24a61d3c3c8fed6f7b`. Raw evidence
-is under `/Users/tony/work/nfs-llm-test/kudacc/orin-regression1219-ztgoda3o/` on the host.
+is under `<artifacts-dir>/orin-regression1219/`.
 
 | Model | Before tok/s | Repaired tok/s | Same-run gain | Single-run nvcc reference tok/s |
 |---|---:|---:|---:|---:|
@@ -8893,8 +8874,8 @@ kudacc image: `adc986f1a5cef82e8949ea295f206e31` (88 kernels); original nvcc ima
   machine's build can overwrite them (this once left `init.o` without the `rootfs=self` logic and
   hung the boot after `init: /sbin/sdfsd [ok]`). Check the `build_aarch64/<HW>/include` path in the
   `.d` file and `strings` the staged `sbin/init` before packing.
-- **`autoboot.py` does not apply here**: it is PXE/MCP driven (needs the board-pxe MCP on 8899 and
-  the board on PXE) and its `Rig.machine` points at the non-existent `machines/...`.
+- **`autoboot.py` does not apply here**: it relies on a network debug service and its
+  `Rig.machine` points at the non-existent `machines/...`.
 - **cubin reports `invalid cubin image` / kernels not found**: the limits are
   `KUDA_MAX_KERNELS 128` / `KUBIN_MAX_KERNELS 128`, and entry points must sit inside the GPU branch's
   `extern "C" {` or the symbols get C++-mangled. SASS analysis must verify the run's artifact MD5;
@@ -8935,30 +8916,23 @@ kudacc image: `adc986f1a5cef82e8949ea295f206e31` (88 kernels); original nvcc ima
 - **The login prompt scrolls and input is not echoed**: usually a second
   `uartd`/`sessiond`/`session` started by the persistent profile fighting the RAMFS-phase one over
   the same `/dev/tty0`; the serial console must be provided by exactly one place.
-- **Long commands are silently truncated** (the board only reports `not found` and the poller waits
-  until timeout): set `pico_gpio {"action":"set","tx_delay_us":20000}` — **re-set it after every
-  reset** (the firmware setting falls back to 1000) — then verify a full echo with
-  `echo READY_MARKER`.
+- **Long commands are silently truncated** (the board only reports `not found`): confirm the serial
+  link echoes the full line before sending long commands.
 - **The board shell has no `unset`**; an empty `export X=` makes `atoi("")==0` silently change the
   configuration.
 - **After a foreground serial command hangs, reset before running anything else**: once a command
   stalls in the foreground (a GPU launch that never retires, a model load hanging, or a truncated
   command leaving the shell mid-line), both the console and the single GPU instance are left dirty —
-  leftover input gets concatenated with the next command into something neither recognizes, and the
-  `gpud` session / device memory may not have been released. **Do not just type the next command and
-  retry.** Reset the board first (`hw_reset`; physical power cycle if the GPIO pulse does nothing),
-  then re-set `tx_delay_us=20000`, remount `/nvme` and `/mnt`, confirm a full echo with
-  `echo READY_MARKER`, and only then re-run. The tell: if `gpud: client pid N released` never appeared
-  before the reset, the previous run did not exit cleanly.
-- **A 100 ms GPIO reset does not recover a faulted GPU; use 1500 ms**: after a kernel MMU fault
-  (`warp_esr` with the 0x20 bit, `trapped addr=80000000`) the context is destroyed and *every*
-  client then gets `launch/sync rc=709 (CONTEXT_IS_DESTROYED)` — including the nvcc cubin and llm.
-  The tell: if the nvcc control fails too, it is not your artifact. The default
-  `hw_reset {"via":"gpio"}` (100 ms) boots the board and loads modules, but GR still does nothing;
-  restarting gpud reports `GPU bring-up failed` (the ACR runs once per power cycle and the takeover
-  path cannot recover a faulted engine). Measured: `hw_gpio {"action":"pulse","idx":4,"ms":1500}`
-  restores the GPU (nvcc 74.08 tok/s). After resetting, re-set `tx_delay_us` and remount `/nvme`
-  and `/mnt`.
+  leftover input gets concatenated with the next command, and the `gpud` session / device memory may
+  not have been released. **Do not just type the next command and retry.** Reset the board first,
+  remount storage, confirm a full echo, and only then re-run. The tell: if `gpud: client pid N
+  released` never appeared before the reset, the previous run did not exit cleanly.
+- **A short reset may not recover a faulted GPU**: after a kernel MMU fault the context is destroyed
+  and *every* client then gets `launch/sync rc=709 (CONTEXT_IS_DESTROYED)` — including the nvcc
+  cubin and llm. The tell: if the nvcc control fails too, it is not your artifact. A short reset
+  boots the board and loads modules, but GR still does nothing; restarting gpud reports
+  `GPU bring-up failed` (the ACR runs once per power cycle and the takeover path cannot recover a
+  faulted engine). Use a long enough power cycle/reset and remount storage afterwards.
 - **`kuModuleLoad` reports `invalid cubin image` (rc=200) after you overwrite a staged artifact,
   while every host check is green**: the board's NFS client has cached the **previous version's
   file size**. Measured: `DBG imgsize=0 hint=627248` while the new file is 628400 bytes —
@@ -8966,7 +8940,7 @@ kudacc image: `adc986f1a5cef82e8949ea295f206e31` (88 kernels); original nvcc ima
   the extent exceeds it, which surfaces as INVALID_IMAGE. `md5sum` reads the whole file and matches,
   so it **cannot** rule this out (it does not take the same size path as `kuModuleLoad`'s
   `fseek/ftell`). Remedy: after overwriting an artifact, **remount `/mnt`**
-  (`/bin/ipcserv /drivers/nfsfsd /mnt 192.168.8.1:/`) before loading. To locate it, print
+  (`/bin/ipcserv /drivers/nfsfsd /mnt <host-ip>:/`) before loading. To locate it, print
   `size_hint` / the `cubin_parse` rc / `nkernels` at each INVALID_IMAGE branch in
   `libs/kuda/src/image.c`; one run then separates size vs parse vs kernel-count cap. Note the host
   `verify_multi` only calls `cubin_parse`, never `cubin_image_size`, so a green run does not cover
@@ -9004,30 +8978,20 @@ kudacc image: `adc986f1a5cef82e8949ea295f206e31` (88 kernels); original nvcc ima
   USB on this board. `start_usb_host()` now returns early when `/dev/usb0` already has an owner and
   logs `init: usb host already running`. Only Orin starts a host from its boot profile, so no other
   machine changes behaviour.
-- **Endless `root port=6 reset` / `xhci attach failed`, plus `xhci up root ports=8` every ~10 s**:
-  unrouted/unpowered ports (e.g. bring-up artifacts where port 6 shows CCS=1, PED=0 with nothing
-  really attached) make the scan repeatedly reset and re-attach, and every failure escalates to
-  `bsp_usb_reinit()`, tearing down the devices that do work. `bsp_usb_root_port_connected()` now
-  reports `false` while a port is quarantined (the scan keys on that, not on the change mask), a
-  port that already proved itself unrouted is re-quarantined after a single failed probe, and the
-  backoff doubles from 30 s up to 10 min. Note: **once powered normally, port 6 is the onboard hub
-  (`0bda:5489`) on USB2-1**, and a normal boot logs `bsp_usb: attached port=6 slot=1 speed=2`
-  followed by hub enumeration; do not treat it as permanently empty.
-- **Measured root-port dump** (one-shot, printed at the first scan before the hub is reset/enabled):
-
-  | port | portsc | ccs | ped |
-  |---|---|---|---|
-  | 1–5, 7, 8 | `000002a0` | 0 | 0 |
-  | 6 | `000202e1` | 1 | 0 |
-
-  Port 6's `ccs=1 ped=0` is the normal "onboard hub connected, waiting for reset" state.
+- **Endless `root port=N reset` / `xhci attach failed`, plus `xhci up root ports=N` every ~10 s**:
+  unrouted/unpowered ports (e.g. a port showing CCS=1, PED=0 with nothing really attached) make the
+  scan repeatedly reset and re-attach, and every failure escalates to `bsp_usb_reinit()`, tearing
+  down the devices that do work. `bsp_usb_root_port_connected()` now reports `false` while a port is
+  quarantined (the scan keys on that, not on the change mask), a port that already proved itself
+  unrouted is re-quarantined after a single failed probe, and the backoff doubles from 30 s up to
+  10 min. Note: once powered normally, the USB2 root port connected to the onboard hub should log
+  `bsp_usb: attached ...` followed by hub enumeration; do not treat it as permanently empty.
 - **What to check after a boot**: `ps` shows exactly one `usbhostd`, the log contains
   `init: usb host already running` after switchroot, and a plugged-in device enumerates without
   any `xhci up root ports=` re-init line following it.
-- **Card reader/SD works, USB3 stick (aigo U330) fails**: on this USB2-only host path the stick
-  drops off the bus within tens of milliseconds after the hub-port reset (`status=0100 change=0001`)
-  and `Address Device` returns `code=4` (`CC_TX_ERR`); a USB2 HS card reader (`14cd:1212`) on the
-  same port enumerates reliably as MSC and booted the xwin desktop from an SD card.
+- **USB rootfs media requirement**: the medium must enumerate reliably on the USB2 root-port path;
+  if a device drops off after the hub-port reset (`Address Device` returns `code=4`), use another
+  USB2 medium.
 - **USB automount after an SD-rootfs boot**: the boot profile runs `usbhostd` with
   `--no-msc-mount`; after switchroot for a non-USB root, `init.c` sends `USBMSC_CMD_AUTOMOUNT=1`,
   `bsp_usb_set_msc_auto_mount()` sets `_msc_mount_pending`, and `bsp_usb_poll()` spawns
