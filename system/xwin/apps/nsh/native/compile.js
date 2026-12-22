@@ -74,6 +74,11 @@ function compile(file, source) {
     return unwrap(n.body);
   }
 
+  const builtins = new Set([...imports.values()].flat());
+  const bindings = new Set();
+  function requireBinding(name, n) {
+    check(bindings.has(name), n, 'missing named import for ' + name);
+  }
   let app, win;
   for (const stmt of ast.statements) {
     if (ts.isImportDeclaration(stmt)) {
@@ -83,9 +88,14 @@ function compile(file, source) {
         c.namedBindings && ts.isNamedImports(c.namedBindings) &&
         c.namedBindings.elements.every(i => !i.propertyName && !i.isTypeOnly && names.includes(i.name.text)),
         stmt, 'expected named nsh imports');
+      for (const item of c.namedBindings.elements) {
+        check(!bindings.has(item.name.text), item, 'duplicate import');
+        bindings.add(item.name.text);
+      }
     } else if (ts.isFunctionDeclaration(stmt)) {
       check(!app && stmt.body && stmt.name && !stmt.modifiers && !stmt.asteriskToken &&
         !stmt.parameters.length, stmt, 'expected one top-level function component without parameters');
+      check(!builtins.has(stmt.name.text), stmt, 'component shadows a builtin');
       app = stmt;
     } else {
       check(!win && ts.isExpressionStatement(stmt) && call(stmt.expression, 'mount', 1),
@@ -96,6 +106,8 @@ function compile(file, source) {
 
   check(win && ts.isJsxElement(win) && win.openingElement.tagName.getText() === 'Window',
     win || ast, 'expected mounted Window');
+  requireBinding('mount', win);
+  requireBinding('Window', win);
   const {title, id, renderer} = props(win.openingElement, ['title', 'id', 'renderer']);
   if (id) literal(id);
   if (renderer) check(literal(renderer) === 'nsh-xwin', renderer, 'expected nsh-xwin');
@@ -118,7 +130,9 @@ function compile(file, source) {
       check(ts.isVariableStatement(s) && (s.declarationList.flags & ts.NodeFlags.Const),
         s, 'only const signal declarations are supported before return');
       for (const d of s.declarationList.declarations) {
+        requireBinding('signal', d);
         const key = d.name.getText();
+        check(!builtins.has(d.name.text) && key !== name, d, 'signal shadows another binding');
         check(/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key) && !signals.has(key) && signals.size < 16 &&
           call(d.initializer, 'signal', 1), d, 'expected unique const name = signal(integer), max 16');
         signals.add(key);
@@ -156,6 +170,7 @@ function compile(file, source) {
     check(ts.isJsxElement(n), n, 'expected paired View, Text or Button');
     const tag = n.openingElement;
     const kind = tag.tagName.getText();
+    requireBinding(kind, tag);
     if (kind === 'View') {
       check(depth < 16, n, 'maximum 16 nested Views');
       const {style} = props(tag, ['style']);
