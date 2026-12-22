@@ -93,6 +93,8 @@ typedef struct {
 			int32_t key_code;
 			uint32_t shift;
 			uint32_t ctrl;
+			/* Fits in the union. Zero on IM commits and repeats. */
+			uint32_t evdev;
 		} im;
 
 		struct {

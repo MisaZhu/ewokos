@@ -1,103 +1,331 @@
-#include "wire.h"
+#include "state.h"
 #include <ewoksys/kernel_tic.h>
-#include <x/xwin.h>
+#include <ewoksys/vdevice.h>
 #include <fcntl.h>
 #include <stdlib.h>
 
-/* P0/P1: a single connection, one surface, one pool and one buffer.
- * Reject unsupported messages rather than guessing their argument layout. */
-enum { DISPLAY=GLOBALS, REGISTRY, SURFACE, XDG, TOP, POOL, BUFFER, FRAME, SYNC, KINDS };
-enum { MAX_SIDE=1024, MAX_POOL=4*1024*1024, SERIAL=1 };
-typedef struct {
-    int fd, received;
-    word id[KINDS];
-    word input[1024], output[1024];
-    unsigned used, queued;
-    unsigned char *pool;
-    unsigned size, offset, width, height, stride;
-    int configured, acknowledged, attached, dirty, callback;
-    word *pixels;
-    unsigned w,h;
-} peer_t;
-static peer_t peer;
+connection_t clients[CLIENTS];
 static int listener;
 
 #define CHECK(e) do { if(!(e)) { klog("EWWAYD_REJECT line=%d errno=%d\n",__LINE__,errno); return -1; } } while(0)
-static int create(peer_t *p, unsigned kind, word id) {
-    CHECK(id && id<0xff000000 && !p->id[kind]);
-    for(unsigned i=1;i<KINDS;i++) CHECK(p->id[i]!=id);
+#define EVENT(id,op,...) CHECK(!queue(p,id,op,(word[]){__VA_ARGS__},sizeof((word[]){__VA_ARGS__})/4))
+
+word next_serial(void) {
+    static word serial;
+    if(++serial==0) ++serial;
+    return serial;
+}
+
+/* Fixed-size tables bound the work done for untrusted object ids. */
+static unsigned lookup(peer_t *p,word id,unsigned *slot) {
+    if(!id) return 0;
+    connection_t *c=p->conn;
+    for(unsigned i=1;i<KINDS;i++) if(p->id[i]==id) return i;
+    for(unsigned i=0;i<POOLS;i++) if(c->pools[i].id==id) { *slot=i; return POOL; }
+    for(unsigned i=0;i<BUFFERS;i++) if(c->buffers[i].id==id) { *slot=i; return BUFFER; }
+    for(unsigned i=0;i<REGIONS;i++) if(c->regions[i].id==id) { *slot=i; return REGION; }
+    for(unsigned i=0;i<CALLBACKS;i++) if(c->frames[i].id==id) { *slot=i; return FRAME; }
+    return 0;
+}
+
+static int available(peer_t *p,word id) {
+    unsigned unused;
+    return id && id<0xff000000 && !lookup(p,id,&unused);
+}
+
+int create(peer_t *p,unsigned kind,word id) {
+    CHECK(available(p,id) && !p->id[kind]);
     p->id[kind]=id;
     return 0;
 }
 
-static int queue(peer_t *p, word id, unsigned op, const word *a, unsigned n) {
+int queue(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
+    connection_t *c=p->conn;
     unsigned bytes=(n+2)*4;
-    CHECK(p->queued+bytes<=sizeof(p->output));
-    /* A previous send may have consumed an unaligned number of bytes. */
-    unsigned char *dst=(unsigned char*)p->output+p->queued;
+    if(!id || p->failed || n>1024 || c->queued+bytes>sizeof(c->output)) {
+        p->failed=1;
+        return -1;
+    }
+    unsigned char *dst=(unsigned char*)c->output+c->queued;
     word prefix[]={id,header(op,n+2)};
     memcpy(dst,prefix,sizeof(prefix));
     if(n) memcpy(dst+sizeof(prefix),a,n*4);
-    p->queued+=bytes;
+    c->queued+=bytes;
     return 0;
 }
 
-#define EVENT(id,op,...) CHECK(!queue(p,id,op,(word[]){__VA_ARGS__},sizeof((word[]){__VA_ARGS__})/4))
-
-static int remove_id(peer_t *p, unsigned kind) {
-    EVENT(1,1,p->id[kind]);
-    p->id[kind]=0;
-    return 0;
-}
-static int done(peer_t *p, unsigned kind, word data) {
-    EVENT(p->id[kind],0,data);
-    return remove_id(p,kind);
-}
-static void drop_pool(peer_t *p) {
-    if(p->pool && !p->id[BUFFER] && !p->id[POOL]) {
-        munmap(p->pool,p->size);
-        p->pool=NULL;
+int queue_fd(peer_t *p,word id,unsigned op,const word *a,unsigned n,int fd) {
+    connection_t *c=p->conn;
+    unsigned pos=c->queued;
+    if(fd<0 || c->outgoing>=0 || queue(p,id,op,a,n)) {
+        if(fd>=0) close(fd);
+        p->failed=1;
+        return -1;
     }
+    c->outgoing=fd;
+    c->fd_offset=pos;
+    return 0;
+}
+
+static int remove_id(peer_t *p,word *id) {
+    EVENT(1,1,*id);
+    *id=0;
+    return 0;
+}
+
+static int done(peer_t *p,word *id,word data) {
+    EVENT(*id,0,data);
+    return remove_id(p,id);
+}
+
+static void drop_pool(pool_t *pool) {
+    if(!pool->id && !pool->refs) {
+        munmap(pool->data,pool->size);
+        *pool=(pool_t){0};
+    }
+}
+
+static int make_pool(peer_t *p,word id,unsigned size) {
+    connection_t *c=p->conn;
+    CHECK(c->received>=0 && available(p,id) && size && size<=MAX_POOL);
+    pool_t *pool=NULL;
+    unsigned total=size;
+    for(unsigned i=0;i<POOLS;i++) {
+        if(!c->pools[i].data) pool=&c->pools[i];
+        total+=c->pools[i].size;
+    }
+    CHECK(pool && total<=MAX_POOL);
+    void *data=mmap(NULL,size,PROT_READ,MAP_SHARED,c->received,0);
+    close(c->received);
+    c->received=-1;
+    CHECK(data!=MAP_FAILED);
+    *pool=(pool_t){id,data,size,0};
+    return 0;
+}
+
+static int make_buffer(peer_t *p,pool_t *pool,const word *a) {
+    CHECK(available(p,a[0]) && a[2] && a[2]<=MAX_SIDE && a[3] && a[3]<=MAX_SIDE);
+    CHECK(a[4]>=4*a[2] && a[4]<=MAX_POOL && a[5]<=1);
+    CHECK((uint64_t)a[1]+(uint64_t)(a[3]-1)*a[4]+a[2]*4<=pool->size);
+    for(unsigned i=0;i<BUFFERS;i++) if(!p->conn->buffers[i].id) {
+        p->conn->buffers[i]=(buffer_t){a[0],pool,a[1],a[2],a[3],a[4],a[5]};
+        pool->refs++;
+        return 0;
+    }
+    return -1;
+}
+
+static int output_mode(peer_t *p) {
+    EVENT(p->id[OUTPUT],1,3,desktop_w,desktop_h,60000);
+    return 0;
+}
+
+static int enter_output(peer_t *p) {
+    if(p->conn->pixels && p->id[OUTPUT] && !p->conn->entered) {
+        EVENT(p->id[SURFACE],0,p->id[OUTPUT]);
+        p->conn->entered=1;
+    }
+    return 0;
+}
+
+static int bind_global(peer_t *p,unsigned kind,word id) {
+    CHECK(!create(p,kind,id));
+    if(kind==SHM) {
+        EVENT(id,0,0);
+        EVENT(id,0,1);
+    } else if(kind==WM) {
+        p->conn->ping=next_serial();
+        EVENT(id,0,p->conn->ping);
+    } else if(kind==OUTPUT) {
+        word geometry[12]={0,0,169,116,0,7,0,0,5,0,0,0};
+        memcpy(geometry+6,"EwokOS",7);
+        memcpy(geometry+9,"XWin",5);
+        CHECK(!queue(p,id,0,geometry,12) && !output_mode(p));
+        return enter_output(p);
+    } else if(kind==SEAT) return input_bind(p);
+    return 0;
+}
+
+void configure(peer_t *p,int w,int h,int resizing) {
+    connection_t *c=p->conn;
+    if(c->outstanding>=CONFIGS) { p->failed=1; return; }
+    word args[5]={w,h,0};
+    unsigned n=3;
+    if(resizing) args[n++]=3;
+    if(p==focus) args[n++]=4;
+    args[2]=(n-3)*4;
+    word serial=next_serial();
+    c->configs[c->outstanding++]=serial;
+    queue(p,p->id[TOP],0,args,n);
+    queue(p,p->id[XDG],0,&serial,1);
+    c->configured=1;
+}
+
+static int ack(peer_t *p,word serial) {
+    connection_t *c=p->conn;
+    for(unsigned i=0;i<c->outstanding;i++) if(c->configs[i]==serial) {
+        c->outstanding-=i+1;
+        memmove(c->configs,c->configs+i+1,c->outstanding*sizeof(word));
+        c->acknowledged=1;
+        return 0;
+    }
+    return -1;
+}
+
+static int unmap_surface(peer_t *p) {
+    connection_t *c=p->conn;
+    if(c->entered) EVENT(p->id[SURFACE],1,p->id[OUTPUT]);
+    scene_unmap(p);
+    c->entered=c->configured=c->acknowledged=c->outstanding=0;
+    c->min_w=c->min_h=c->max_w=c->max_h=0;
+    c->next_min_w=c->next_min_h=c->next_max_w=c->next_max_h=0;
+    c->title[0]=0;
+    return 0;
 }
 
 static int commit(peer_t *p) {
+    connection_t *c=p->conn;
     CHECK(p->id[TOP]);
-    if(!p->configured) {
-        CHECK(!p->attached);
-        EVENT(p->id[TOP],0,0,0,0); /* client chooses size, empty states array */
-        EVENT(p->id[XDG],0,SERIAL);
-        p->configured=1;
+    /* Clients can replace both constraints in either order within a commit.
+     * Zero is the protocol's unconstrained value on each individual axis. */
+    CHECK(!c->next_max_w || c->next_min_w<=c->next_max_w);
+    CHECK(!c->next_max_h || c->next_min_h<=c->next_max_h);
+    c->min_w=c->next_min_w; c->min_h=c->next_min_h;
+    c->max_w=c->next_max_w; c->max_h=c->next_max_h;
+    if(c->input_changed) {
+        c->input_region=c->pending_input;
+        c->input_changed=0;
     }
-    if(p->attached) {
-        CHECK(p->acknowledged && p->id[BUFFER]);
-        word *copy=malloc(p->width*p->height*4);
-        CHECK(copy);
-        for(unsigned y=0;y<p->height;y++)
-            memcpy(copy+y*p->width,p->pool+p->offset+y*p->stride,p->width*4);
-        free(p->pixels);
-        p->pixels=copy;
-        p->w=p->width;
-        p->h=p->height;
-        /* Flatten premultiplied ARGB onto black. Both formats now opaque. */
-        for(unsigned i=0;i<p->w*p->h;i++) copy[i]|=0xff000000u;
-        p->attached=0;
-        CHECK(!queue(p,p->id[BUFFER],0,NULL,0));
-        p->dirty=1;
+    for(unsigned i=0;i<CALLBACKS;i++)
+        if(c->frames[i].id) c->frames[i].committed=1;
+    buffer_t *b=c->pending;
+    if(!c->configured) {
+        CHECK(!b);
+        configure(p,0,0,0);
     }
-    if(p->id[FRAME] && p->pixels) p->callback=1;
+    if(!c->attached) return 0;
+    c->attached=0;
+    c->pending=NULL;
+    if(!b) return c->pixels ? unmap_surface(p):0;
+    CHECK(c->acknowledged);
+    word *copy=malloc(b->w*b->h*4);
+    CHECK(copy);
+    for(unsigned y=0;y<b->h;y++)
+        memcpy(copy+y*b->w,b->pool->data+b->offset+y*b->stride,b->w*4);
+    if(b->format==1) for(unsigned i=0;i<b->w*b->h;i++) copy[i]|=0xff000000u;
+    int first=!c->pixels;
+    free(c->pixels);
+    c->pixels=copy;
+    p->w=b->w; p->h=b->h;
+    CHECK(!queue(p,b->id,0,NULL,0));
+    CHECK(!enter_output(p));
+    if(first) scene_map(p);
+    else scene_constrain(p);
+    redraw=1;
     return 0;
 }
 
-static int dispatch(peer_t *p, word id, unsigned op, const word *a, unsigned n) {
-    unsigned k;
-    CHECK(id);
-    for(k=1;k<KINDS && p->id[k]!=id;k++) {}
+static int surface_request(peer_t *p,unsigned op,const word *a,unsigned n) {
+    connection_t *c=p->conn;
+    unsigned slot=0;
+    switch(op) {
+    case 0:
+        CHECK(!n && !p->id[XDG]);
+        for(unsigned i=0;i<CALLBACKS;i++)
+            if(c->frames[i].id) CHECK(!remove_id(p,&c->frames[i].id));
+        c->input_region=(region_t){0};
+        c->assigned=c->attached=c->input_changed=0;
+        c->pending=NULL;
+        return remove_id(p,&p->id[SURFACE]);
+    case 1:
+        CHECK(n==3 && !a[1] && !a[2]);
+        CHECK(!a[0] || lookup(p,a[0],&slot)==BUFFER);
+        c->pending=a[0] ? &c->buffers[slot]:NULL;
+        c->attached=1;
+        return 0;
+    case 2: /* Damage is conservatively expanded to the full scene. */
+        CHECK(n==4);
+        return 0;
+    case 3:
+        CHECK(n==1 && available(p,a[0]));
+        for(unsigned i=0;i<CALLBACKS;i++) if(!c->frames[i].id) {
+            c->frames[i]=(callback_t){a[0],0};
+            return 0;
+        }
+        return -1;
+    case 4: /* Opaque region is an optional optimization hint. */
+    case 5:
+        CHECK(n==1 && (!a[0] || lookup(p,a[0],&slot)==REGION));
+        if(op==5) {
+            c->pending_input=a[0] ? c->regions[slot]:(region_t){0};
+            c->input_changed=1;
+        }
+        return 0;
+    case 6:
+        CHECK(!n);
+        return commit(p);
+    }
+    return -1;
+}
+
+static int top_request(peer_t *p,unsigned op,const word *a,unsigned n) {
+    connection_t *c=p->conn;
+    switch(op) {
+    case 0:
+        CHECK(!n && !unmap_surface(p));
+        return remove_id(p,&p->id[TOP]);
+    case 1:
+        CHECK(n==1 && !a[0]);
+        return 0;
+    case 2:
+    case 3: {
+        CHECK(n>1 && a[0] && a[0]<=4*(n-1) && padded_words(a[0])==n-1);
+        const char *s=(const char*)(a+1);
+        CHECK(!s[a[0]-1]);
+        if(op==2) {
+            /* Limit the caption to printable ASCII until the font renderer
+             * handles malformed and truncated UTF-8 reliably. */
+            unsigned i=0;
+            for(;i<sizeof(c->title)-1 && s[i];i++)
+                c->title[i]=(s[i]>=32 && s[i]<=126) ? s[i]:'?';
+            c->title[i]=0;
+            redraw=1;
+        }
+        return 0;
+    }
+    case 5:
+    case 6:
+        CHECK(n==(op==5 ? 2u:3u) && a[0] && a[0]==p->id[SEAT]);
+        if(p==focus && a[1] && p->press_serial==a[1] && (op==5 || a[2]==10))
+            scene_interactive(p,op==6);
+        return 0;
+    case 7:
+    case 8:
+        CHECK(n==2 && a[0]<=MAX_SIDE && a[1]<=MAX_SIDE);
+        if(op==7) { c->next_max_w=a[0]; c->next_max_h=a[1]; }
+        else { c->next_min_w=a[0]; c->next_min_h=a[1]; }
+        return 0;
+    case 9: case 10: case 11: case 12:
+        CHECK(n==(op==11 ? 1u:0u));
+        /* Policy declines maximization/fullscreen and echoes current state. */
+        if(c->configured) configure(p,0,0,0);
+        return 0;
+    case 13:
+        CHECK(!n);
+        return 0;
+    }
+    return -1;
+}
+
+static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
+    connection_t *c=p->conn;
+    unsigned slot=0,k=lookup(p,id,&slot);
     switch(k) {
     case DISPLAY:
         CHECK(n==1);
-        if(op==0) {
+        if(!op) {
             CHECK(!create(p,SYNC,a[0]));
-            return done(p,SYNC,0);
+            return done(p,&p->id[SYNC],next_serial());
         }
         CHECK(op==1 && !create(p,REGISTRY,a[0]));
         for(unsigned i=1;i<GLOBALS;i++) {
@@ -107,163 +335,240 @@ static int dispatch(peer_t *p, word id, unsigned op, const word *a, unsigned n) 
         }
         return 0;
     case REGISTRY:
-        CHECK(op==0 && n && description_valid(a,n-1));
-        CHECK(!create(p,a[0],a[n-1]));
-        if(a[0]==SHM) {
-            EVENT(p->id[SHM],0,0);
-            EVENT(p->id[SHM],0,1);
-        }
-        return 0;
+        CHECK(!op && n && description_valid(a,n-1));
+        return bind_global(p,a[0],a[n-1]);
     case COMPOSITOR:
-        CHECK(op==0 && n==1);
-        return create(p,SURFACE,a[0]);
+        CHECK(n==1);
+        if(!op) return create(p,SURFACE,a[0]);
+        CHECK(op==1 && available(p,a[0]));
+        for(unsigned i=0;i<REGIONS;i++) if(!c->regions[i].id) {
+            c->regions[i]=(region_t){.id=a[0]};
+            return 0;
+        }
+        return -1;
+    case REGION: {
+        region_t *r=&c->regions[slot];
+        if(!op && !n) return remove_id(p,&r->id);
+        CHECK((op==1 || op==2) && n==4 && r->count<RECTS);
+        CHECK((int)a[2]>0 && (int)a[3]>0);
+        unsigned i=r->count++;
+        r->ops[i].x=a[0]; r->ops[i].y=a[1];
+        r->ops[i].w=a[2]; r->ops[i].h=a[3];
+        r->ops[i].add=op==1;
+        return 0;
+    }
     case WM:
-        CHECK(op==2 && n==2 && a[1] && a[1]==p->id[SURFACE]);
+        if(!op && !n && !p->id[XDG]) return remove_id(p,&p->id[WM]);
+        if(op==3 && n==1) {
+            CHECK(c->ping && c->ping==a[0]);
+            c->ping=0;
+            return 0;
+        }
+        CHECK(op==2 && n==2 && a[1] && a[1]==p->id[SURFACE] && !c->assigned);
         return create(p,XDG,a[0]);
     case XDG:
-        if(op==1 && n==1) return create(p,TOP,a[0]);
-        CHECK(op==4 && n==1 && a[0]==SERIAL && p->configured && !p->acknowledged);
-        p->acknowledged=1;
-        return 0;
+        if(!op && !n && !p->id[TOP]) return remove_id(p,&p->id[XDG]);
+        if(op==1 && n==1) {
+            CHECK(!c->assigned && !create(p,TOP,a[0]));
+            c->assigned=1;
+            return 0;
+        }
+        if(op==3 && n==4 && (int)a[2]>0 && (int)a[3]>0) return 0;
+        CHECK(op==4 && n==1);
+        return ack(p,a[0]);
+    case TOP: return top_request(p,op,a,n);
     case SHM:
-        CHECK(op==0 && n==2 && p->received>=0 && !p->pool && a[1] && a[1]<=MAX_POOL);
-        CHECK(!create(p,POOL,a[0]));
-        p->size=a[1];
-        p->pool=mmap(NULL,p->size,PROT_READ,MAP_SHARED,p->received,0);
-        close(p->received);
-        p->received=-1;
-        if(p->pool==MAP_FAILED) {
-            p->pool=NULL;
-            return -1;
-        }
-        return 0;
-    case POOL:
+        CHECK(!op && n==2);
+        return make_pool(p,a[0],a[1]);
+    case POOL: {
+        pool_t *pool=&c->pools[slot];
         if(op==1 && !n) {
-            CHECK(!remove_id(p,POOL));
-            drop_pool(p);
+            CHECK(!remove_id(p,&pool->id));
+            drop_pool(pool);
             return 0;
         }
-        CHECK(op==0 && n==6 && a[2] && a[2]<=MAX_SIDE && a[3] && a[3]<=MAX_SIDE);
-        CHECK(a[4]>=4*a[2] && a[4]<=MAX_POOL && a[5]<=1);
-        CHECK((uint64_t)a[1]+(uint64_t)(a[3]-1)*a[4]+a[2]*4<=p->size);
-        CHECK(!create(p,BUFFER,a[0]));
-        p->offset=a[1]; p->width=a[2]; p->height=a[3]; p->stride=a[4];
+        CHECK(!op && n==6);
+        return make_buffer(p,pool,a);
+    }
+    case BUFFER: {
+        buffer_t *b=&c->buffers[slot];
+        CHECK(!op && !n && c->pending!=b && !remove_id(p,&b->id));
+        b->pool->refs--;
+        drop_pool(b->pool);
         return 0;
-    case BUFFER:
-        CHECK(!op && !n && !p->attached && !remove_id(p,BUFFER));
-        drop_pool(p);
-        return 0;
-    case SURFACE:
-        if(op==1 && n==3) {
-            CHECK(p->acknowledged && a[0] && a[0]==p->id[BUFFER] && !a[1] && !a[2]);
-            p->attached=1;
-            return 0;
-        }
-        if(op==2 && n==4) return 0; /* damage: always repaint the entire surface */
-        if(op==3 && n==1) return create(p,FRAME,a[0]);
-        if(op==6 && !n) return commit(p);
+    }
+    case SURFACE: return surface_request(p,op,a,n);
+    case SEAT: case POINTER: case KEYBOARD: return input_request(p,k,op,a,n);
     }
     return -1;
 }
 
-static int receive(peer_t *p) {
+static int receive(connection_t *c) {
     control_t control={0};
-    struct iovec vec={(char*)p->input+p->used,sizeof(p->input)-p->used};
+    struct iovec vec={(char*)c->input+c->used,sizeof(c->input)-c->used};
     struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=control.bytes,
                        .msg_controllen=sizeof(control.bytes)};
-    int got=recvmsg(p->fd,&msg,MSG_DONTWAIT);
+    int got=recvmsg(c->fd,&msg,MSG_DONTWAIT);
     if(got<0 && errno==EAGAIN) return 0;
     if(got<=0) return -1;
-    struct cmsghdr *c=CMSG_FIRSTHDR(&msg);
-    if(c) {
-        CHECK(c->cmsg_level==SOL_SOCKET && c->cmsg_type==SCM_RIGHTS && c->cmsg_len==CMSG_LEN(sizeof(int)));
+    struct cmsghdr *h=CMSG_FIRSTHDR(&msg);
+    if(h) {
+        CHECK(h->cmsg_level==SOL_SOCKET && h->cmsg_type==SCM_RIGHTS && h->cmsg_len==CMSG_LEN(sizeof(int)));
         int fd;
-        memcpy(&fd,CMSG_DATA(c),sizeof(fd));
-        if(p->received>=0) { close(fd); return -1; }
-        p->received=fd;
+        memcpy(&fd,CMSG_DATA(h),sizeof(fd));
+        if(c->received>=0) { close(fd); return -1; }
+        c->received=fd;
     }
     CHECK(!(msg.msg_flags&MSG_CTRUNC));
-    p->used+=got;
-    while(p->used>=8) {
-        unsigned bytes=p->input[1]>>16;
-        CHECK(bytes>=8 && bytes<=sizeof(p->input) && !(bytes%4));
-        if(p->used<bytes) break;
-        CHECK(!dispatch(p,p->input[0],p->input[1]&65535,p->input+2,bytes/4-2));
-        p->used-=bytes;
-        memmove(p->input,(char*)p->input+bytes,p->used);
+    c->used+=got;
+    while(c->used>=8) {
+        unsigned bytes=c->input[1]>>16;
+        CHECK(bytes>=8 && bytes<=sizeof(c->input) && !(bytes%4));
+        if(c->used<bytes) break;
+        CHECK(!dispatch(&c->peer,c->input[0],c->input[1]&65535,c->input+2,bytes/4-2));
+        c->used-=bytes;
+        memmove(c->input,(char*)c->input+bytes,c->used);
     }
     return 0;
 }
 
-static int flush(peer_t *p) {
-    if(!p->queued) return 0;
-    int n=send(p->fd,p->output,p->queued,MSG_DONTWAIT);
-    if(n<0 && errno==EAGAIN) return 0;
-    if(n<=0) return -1;
-    p->queued-=n;
-    memmove(p->output,(char*)p->output+n,p->queued);
+/* Send the prefix before a keymap separately. A short positive sendmsg
+ * transfers the descriptor exactly once; EAGAIN leaves ownership here. */
+static int flush(connection_t *c) {
+    if(!c->queued) return 0;
+    int sent;
+    if(c->outgoing>=0 && !c->fd_offset) {
+        control_t control={0};
+        struct iovec vec={c->output,c->queued};
+        struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=control.bytes,
+                           .msg_controllen=sizeof(control.bytes)};
+        struct cmsghdr *h=CMSG_FIRSTHDR(&msg);
+        h->cmsg_level=SOL_SOCKET;
+        h->cmsg_type=SCM_RIGHTS;
+        h->cmsg_len=CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(h),&c->outgoing,sizeof(int));
+        sent=sendmsg(c->fd,&msg,MSG_DONTWAIT);
+        if(sent>0) { close(c->outgoing); c->outgoing=-1; }
+    } else {
+        sent=send(c->fd,c->output,c->outgoing>=0 ? c->fd_offset:c->queued,MSG_DONTWAIT);
+        if(sent>0 && c->outgoing>=0) c->fd_offset-=sent;
+    }
+    if(sent<0 && errno==EAGAIN) return 0;
+    if(sent<=0) return -1;
+    c->queued-=sent;
+    memmove(c->output,(char*)c->output+sent,c->queued);
     return 0;
 }
 
-static void paint(xwin_t *w, graph_t *g) {
-    graph_clear(g,0xff162435);
-    if(!peer.pixels || g->w<=0 || g->h<=0) return;
-    unsigned width=peer.w<(unsigned)g->w ? peer.w:(unsigned)g->w;
-    unsigned height=peer.h<(unsigned)g->h ? peer.h:(unsigned)g->h;
-    unsigned left=(g->w-width)/2, top=(g->h-height)/2;
-    for(unsigned y=0;y<height;y++)
-        memcpy(g->buffer+(top+y)*g->w+left,peer.pixels+y*peer.w,width*4);
-}
-
-static void disconnect_peer(void) {
-    if(peer.received>=0) close(peer.received);
-    if(peer.fd>=0) close(peer.fd);
-    if(peer.pool) munmap(peer.pool,peer.size);
-    free(peer.pixels);
-    peer=(peer_t){.fd=-1,.received=-1};
-}
-
-static void iterate(void *data) {
-    xwin_t *w=data;
-    if(peer.fd<0) {
-        peer.fd=accept(listener,NULL,NULL);
-        peer.id[DISPLAY]=1;
+static void disconnect_peer(connection_t *c) {
+    if(c->fd<0) return;
+    scene_unmap(&c->peer);
+    if(c->received>=0) close(c->received);
+    if(c->outgoing>=0) close(c->outgoing);
+    close(c->fd);
+    for(unsigned i=0;i<POOLS;i++) {
+        pool_t *pool=&c->pools[i];
+        if(pool->data) munmap(pool->data,pool->size);
     }
-    if(peer.fd>=0) {
-        int failed=receive(&peer);
-        if(!failed && (peer.dirty || peer.callback)) {
-            xwin_repaint(w);
-            peer.dirty=0;
-            if(peer.callback) failed=done(&peer,FRAME,kernel_tic_ms(0));
-            peer.callback=0;
-        }
-        if(failed || flush(&peer)) {
-            disconnect_peer();
-            xwin_repaint(w);
-        }
-    }
-    x_wait_event_timeout(w->x,8000);
+    memset(c,0,sizeof(*c));
+    c->fd=-1;
 }
 
-int main(int argc, char **argv) {
+static void accept_one(void) {
+    for(unsigned i=0;i<CLIENTS;i++) if(clients[i].fd<0) {
+        connection_t *c=&clients[i];
+        c->fd=accept(listener,NULL,NULL);
+        if(c->fd<0) return;
+        c->received=c->outgoing=-1;
+        c->peer.id[DISPLAY]=1;
+        c->peer.conn=c;
+        return;
+    }
+}
+
+static void iterate(xwin_t *w) {
+    accept_one();
+    for(unsigned i=0;i<CLIENTS;i++) {
+        connection_t *c=&clients[i];
+        if(c->fd>=0 && (c->peer.failed || receive(c))) disconnect_peer(c);
+    }
+    input_refresh();
+    static uint64_t next_frame;
+    uint64_t now=kernel_tic_ms(0);
+    if(now>=next_frame) {
+        if(redraw) { xwin_repaint(w); redraw=0; }
+        for(unsigned i=0;i<CLIENTS;i++) {
+            connection_t *c=&clients[i];
+            if(!c->pixels) continue;
+            /* Compact uncommitted frame requests to preserve FIFO order
+             * when one batch spans the end of a compositor frame. */
+            unsigned pending=0;
+            for(unsigned j=0;j<CALLBACKS;j++) {
+                callback_t *cb=&c->frames[j];
+                if(cb->committed) done(&c->peer,&cb->id,(word)now);
+                else if(cb->id) c->frames[pending++]=*cb;
+            }
+            memset(c->frames+pending,0,(CALLBACKS-pending)*sizeof(callback_t));
+        }
+        next_frame=now+16;
+    }
+    for(unsigned i=0;i<CLIENTS;i++) {
+        connection_t *c=&clients[i];
+        if(c->fd>=0 && (c->peer.failed || flush(c))) disconnect_peer(c);
+    }
+
+}
+
+static void resized(xwin_t *w) {
+    if(w->xinfo->wsr.w<=0 || w->xinfo->wsr.h<=0) return;
+    desktop_w=w->xinfo->wsr.w;
+    desktop_h=w->xinfo->wsr.h;
+    for(unsigned i=0;i<CLIENTS;i++) {
+        peer_t *p=&clients[i].peer;
+        if(clients[i].pixels) scene_constrain(p);
+        if(p->id[OUTPUT]) output_mode(p);
+    }
+    redraw=1;
+}
+
+int main(int argc,char **argv) {
     if(argc==2 && !strcmp(argv[1],"negative")) return negative_client();
-    if(argc==2 && !strcmp(argv[1],"client")) return demo_client();
+    if(argc>=2 && !strcmp(argv[1],"client")) return demo_client(argc,argv);
     listener=socket(AF_UNIX,SOCK_STREAM,0);
     CHECK(listener>=0 && !bind(listener,(const struct sockaddr*)&endpoint,sizeof(endpoint)));
-    CHECK(!listen(listener,1) && !fcntl(listener,F_SETFL,O_NONBLOCK));
-    peer.fd=peer.received=-1;
+    CHECK(!listen(listener,CLIENTS) && !fcntl(listener,F_SETFL,O_NONBLOCK));
+    for(unsigned i=0;i<CLIENTS;i++) clients[i].fd=-1;
     x_t x;
     x_init(&x,NULL);
-    xwin_t *w=xwin_open(&x,-1,80,80,384,264,"Wayland",XWIN_STYLE_NORMAL);
+    xwin_t *w=xwin_open(&x,-1,80,80,desktop_w,desktop_h,"Wayland",XWIN_STYLE_NORMAL);
     CHECK(w && w->xinfo && w->fd>0);
-    w->on_repaint=paint;
-    x.on_loop=iterate;
+    scene_init();
+    input_init(w);
+    w->on_repaint=scene_paint;
+    w->on_resize=resized;
     CHECK(xwin_set_visible(w,true)>=0);
+    resized(w);
+    x_set_app_name(&x,getenv("X_APP_NAME"));
     klog("EWWAYD_READY\n");
-    int result=x_run(&x,w);
-    disconnect_peer();
+    /* x_run invokes on_loop only when its event queue is empty. Cap each
+     * host batch to keep client traffic moving during continuous drags. */
+    while(!x.terminated) {
+        xwin_retry_pending_presents();
+        xevent_t event;
+        unsigned n=0;
+        while(n<16 && !x.terminated && !x_poll_event(&x,&event)) {
+            xwin_dispatch_event(&x,&event);
+            n++;
+        }
+        if(x.terminated) break;
+        iterate(w);
+        if(n<16) x_wait_event_timeout(&x,xwin_present_pending() ? 2000:8000);
+    }
+    dev_cntl("/dev/x",X_DCNTL_QUIT,NULL,NULL);
+    for(unsigned i=0;i<CLIENTS;i++) disconnect_peer(&clients[i]);
     close(listener);
-    xwin_close(w); /* idempotent if XEVT_WIN_CLOSE already ran */
+    scene_finish();
+    xwin_close(w);
     xwin_destroy(w);
-    return result;
+    return 0;
 }

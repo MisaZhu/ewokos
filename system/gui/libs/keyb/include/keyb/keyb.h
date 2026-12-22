@@ -20,6 +20,8 @@ typedef struct {
 #define KEYB_EVT_MAX  6
 
 int keyb_read(int keyb_fd, keyb_evt_t* evts, uint8_t num);
+/* Requires successful KEYB_FCNTL_EVDEV negotiation. */
+int keyb_read_evdev(int fd, keyb_evt_t* evts, uint8_t num, uint8_t* codes);
 int keyb_shift_value(int key);
 int keyb_ctrl_value(int key);
 

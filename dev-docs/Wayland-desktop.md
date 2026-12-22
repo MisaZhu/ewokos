@@ -2,9 +2,30 @@
 
 调研基线为 `a2f2d132e`，首个目标平台为 AArch64 QEMU。这里的“兼容”指在 EwokOS 上重新编译的客户端能通过标准 Wayland 协议互通。运行 Linux ELF、完整 GNOME/KDE 或现有 GTK/Qt 应用还需要独立的运行时和工具包移植。
 
-## P0 / P1 实现与复现
+## P2 嵌套多窗口桌面
 
-本分支新增 [ewwayd](../system/xwin/apps/ewwayd) 和 [QEMU 验收脚本](../porting.qemu/test_wayland.py)。独立服务端与演示客户端分别运行在两个进程内，手写 Wayland 二进制协议子集。双方共享消息头及接口描述辅助函数，尚未通过第三方 libwayland 客户端互通验证。下文的源码缺口描述保留为实施前基线。
+在 Misa 中启动一个 640×440 的 [ewwayd](../system/xwin/apps/ewwayd) 宿主。每个客户端是独立进程。点击窗口可置顶并切换键盘焦点，按住标题栏拖动，拖动右下角调整大小，点右上角关闭。客户区按下后，指针保持抓取到松开。宿主失焦时取消拖动和按键状态。原有桌面的启动配置保持不变。
+
+在下方构建完成后，可以在 EwokOS 终端中运行以下命令。等待服务窗口出现后再启动客户端。
+
+```sh
+/bin/bgrun /apps/ewwayd/ewwayd
+/bin/bgrun /apps/ewwayd/ewwayd client
+/bin/bgrun /apps/ewwayd/ewwayd client 2
+```
+
+按 M 让第一个演示窗口取消映射并重新配置。按 Esc 让第二个客户端直接退出，用于检查资源清理。再运行 `/bin/bgrun /apps/ewwayd/ewwayd client 3` 验证新连接。
+
+| 模块 | 实现与界限 |
+|---|---|
+| server.c | 最多 8 个并发连接，每连接一个顶层表面，4 个定长池合计最多 16 MiB，16 个缓冲区，每边最多 2048 像素。协议对象按连接隔离。拒绝越界、首次配置前提交图像、重复确认序号和错误 pong。 |
+| scene.c | 层序和命中测试共用窗口栈，按提交生效的输入区域处理穿透。CPU 合成支持预乘透明度。保守地重绘整个宿主以恢复被遮挡区域。 |
+| input.c | 提供 wl_seat、wl_pointer 和 wl_keyboard，发送 US XKB 键盘映射 FD。QEMU virtio、vkeybd、libkeyb 和 xim_none 协商传送物理键码。v1 由客户端决定重复节奏，服务端过滤宿主合成的重复按下。其他设备须先接入物理键码通路。 |
+| 测试范围 | 只实现所用的 v1 请求子集，不含弹窗、子表面、自定义光标、完整输入法和同一连接多顶层。套接字仍用于单用户实验。尚未上板。 |
+
+## 构建与复现
+
+服务端与演示客户端手写 Wayland 二进制协议子集。为避免两端共享相同编码错误，另用 [独立客户端](../system/xwin/apps/ewwayd/tests/upstream-client.c) 通过上游 libwayland-client 和 scanner 生成的 xdg-shell 绑定复验。适配代码处理平台相关的套接字与 FD 接口。独立探针覆盖 registry、ping/pong、配置、共享缓冲区、释放和帧回调，键鼠测试由双客户端脚本负责。
 
 使用 AArch64 裸机 GCC 工具链、QEMU、Python 3 和 e2fsprogs，在仓库根目录执行以下命令。测试虚拟机使用 1024 MiB 内存，内核需要按同样大小强制重编。
 
@@ -12,8 +33,14 @@
 make -B -C porting.qemu/kernel ARCH=aarch64 PAGE_SIZE=16k QEMU_MEM=1024 -j8
 make -C porting.qemu/system x ARCH=aarch64 WAYLAND=yes -j8
 python3 -B porting.qemu/test_wayland.py --output /tmp/ew-wayland-proof
+python3 -B porting.qemu/test_wayland_p2.py --samples 50 --timeout 240 --output /tmp/ew-wayland-p2
 python3 -B porting.qemu/test_desktop.py
+python3 -B porting.qemu/test_desktop_ime.py
 ```
+
+[上游互通复现说明](../system/xwin/apps/ewwayd/tests/README.md) 列出三个源码包和独立构建命令。测试采用 Wayland 1.23.1、wayland-protocols 1.44 和 libffi 3.4.4。原始键码回归可按 [test_evdev.c](../system/gui/libs/keyb/tests/test_evdev.c) 文件头的宿主命令执行，验证 P 与 F1 具有相同转换字节时仍能独立释放。
+
+[双客户端测试](../porting.qemu/test_wayland_p2.py) 默认在 TCG 运行，Apple Silicon 可加 `--hvf`。每个样本从注入鼠标按下计时到首次读回预期层序。每次等待画面匹配后才发起下一次切换。latency.json 中的旧画面采样数不能推算实际丢帧率。空闲 CPU 按宿主 QEMU 进程计，100% 表示一个逻辑核，无法读取进程计时时记为 null。峰值 RSS 取构建、制盘和模拟器子进程中的最大值。两者均不能直接归因于 guest 中的合成器。
 
 测试复制 rootfs，只在副本中修改启动脚本。检查 serial.log 中的 wlshmtest: PASS、EWWAYD_READY、EWWAYD_NEGATIVE_OK、EWWAYD_SYNC_OK 和 EWWAYD_FRAME_OK，并从 QMP 截屏独立校验 320×200 测试图的四块颜色。wayland.png 保存整个桌面。负例会产生预期的 EWWAYD_REJECT 日志。日常启动配置保持原样，手工演示时先运行 `/bin/bgrun /apps/ewwayd/ewwayd`，再运行 `/apps/ewwayd/ewwayd client`。
 
@@ -21,10 +48,10 @@ python3 -B porting.qemu/test_desktop.py
 |---|---|
 | P0 | 固定 AF_UNIX 路径 `/tmp/wayland-0`，registry、bind、sync、delete_id，支持消息分片和客户端重连。 |
 | P1 传输 | 每次 sendmsg 只带一个已定长的 memfd，附带至少一个字节。每方向最多排队 32 个 FD。单文件最大 16 MiB，全局 64 MiB。仅支持零偏移整段 MAP_SHARED，允许只读或读写。关闭 FD 后映射仍有效，fork 继承映射。 |
-| P1 显示 | 版本 1 的部分请求，单连接、单表面、单池、单缓冲区。池最大 4 MiB，每边最多 1024 像素。支持 XRGB8888 和预乘 ARGB8888 叠在黑底。完成首次空提交、configure、ack、提交快照、release 和 frame 回调。 |
-| 使用限制 | 仅限测试环境。固定地址未提供多用户会话隔离。池不能增长，带 FD 的控制边界不支持 MSG_PEEK。未支持完整接口、通用文件映射、多窗口和输入。回调不保证物理显示完成。 |
+| P1 显示 | XRGB8888 和预乘 ARGB8888。完成首次空提交、configure、ack、提交快照、release 和 frame 回调。回调不保证物理显示完成。 |
+| 使用限制 | 固定地址未提供多用户会话隔离。池不能增长，带 FD 的控制边界不支持 MSG_PEEK。未支持通用文件映射。 |
 
-## 建议
+## 初始调研与方案比较（实施前基线）
 
 先在 Misa 中开一个普通 XWin 窗口，运行一个用户态嵌套合成器（暂称 `ewwayd`）。让两个独立客户端在其中显示、重叠、移动、切换焦点和退出。首版用 CPU 合成和 wl_shm。原生 XWin 应用和 NSH 继续在外层运行。这样能先验证应用协议和桌面交互，并沿用现有显示、输入和窗口提交路径。
 
@@ -76,6 +103,12 @@ Wayland 规定客户端和合成器如何交换对象、缓冲区和输入事件
 4. 在 QEMU 临时镜像中参考 `porting.qemu/test_desktop.py` 注入输入，保存串口日志与截图。让两个单独进程绘制不同图案，验证遮挡、拖动、缩放窗口、焦点、异常退出和重新连接。用重新编译、未修改协议逻辑的 libwayland 客户端复验，避免自研两端共享错误。比较相同分辨率和负载下的空闲 CPU、峰值内存、输入到画面变化的 P50/P99 及丢帧，区分提交与屏幕采样时间。
 
 **4. 再决定是否独立启动。** 分离协议、场景、输入和输出后端。单独启动配置中由合成器独占显示和输入，先验证分辨率、stride、旋转和光标，保留 Misa 启动项。补齐应用启动器、任务切换、剪贴板、弹窗、输入法及多输出。现有 XWin 客户端需要保留 xserverd 并开发嵌套输出后端，或逐个移植。Xwayland 服务于 X11 客户端，不能直接承接 EwokOS 的 /dev/x 协议。
+
+## P2 验收记录
+
+在 AArch64 virt、4 核、16 KiB 页、1 GiB 内存和 2560×1440 桌面上，双客户端通过 Shift+A 长按、鼠标抓取、区域穿透、窗口切换、移动、缩放、断连重接、关闭与重新映射。原桌面和中文输入法在 HVF 和 TCG 下均有通过记录。TCG 首次贴边取消等待超时，原脚本独立复跑通过。拼音测试曾在仅出现 zho 时保存第一页，现等待完整输入和首个候选出现后才翻页。
+
+HVF 的一轮 100 次切换均从截图观察到，P50 为 40.9 ms，P99 为 70.5 ms，约 3 秒空闲采样中 QEMU 平均占用一个逻辑核的 17.3%，宿主子进程峰值 RSS 为 1088.5 MiB。此次测量期间另有 TCG 测试运行。随后并入失焦和隐藏窗口清理改动的构建通过了 TCG 双客户端、P1 及上游客户端测试。性能数据只作开发参照。
 
 ## 已做的基线检查
 

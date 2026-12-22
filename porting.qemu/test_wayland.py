@@ -20,7 +20,7 @@ MARKERS = ("wlshmtest: PASS", "EWWAYD_READY", "EWWAYD_NEGATIVE_OK",
            "EWWAYD_SYNC_OK", "EWWAYD_FRAME_OK")
 
 
-def prepare(root):
+def prepare(root, multi=False):
     if not (root / "apps/ewwayd/ewwayd").is_file():
         raise RuntimeError("Rebuild the X image with WAYLAND=yes")
     init = root / "etc/init.rd"
@@ -33,11 +33,16 @@ def prepare(root):
     target = root / "bin/wlshmtest"
     shutil.copy2(SOCKET / "aarch64/wlshmtest", target)
     target.chmod(0o755)
+    clients = ('"/bin/bgrun /apps/ewwayd/ewwayd client" "/bin/sleep 2" '
+               '"/apps/ewwayd/ewwayd client 2" "/apps/ewwayd/ewwayd client 3"'
+               if multi else '"/apps/ewwayd/ewwayd client"')
+    command = ('@/bin/session -t /dev/tty0 /bin/wlshmtest '
+               '"/apps/ewwayd/ewwayd negative" ' + clients)
+    if len(command) >= 256:
+        raise ValueError("session command too long")
     init.write_text(profile.replace(session, "") +
-                    '\n@/bin/sleep 4\n@/bin/session -t /dev/tty0 /bin/wlshmtest '
-                    '"/bin/bgrun /apps/ewwayd/ewwayd" "/bin/sleep 2" '
-                    '"/apps/ewwayd/ewwayd negative" '
-                    '"/apps/ewwayd/ewwayd client"\n')
+                    '\n@/bin/sleep 4\n@/bin/bgrun /apps/ewwayd/ewwayd\n'
+                    '@/bin/sleep 2\n' + command + '\n')
 
 
 def pattern(ppm):

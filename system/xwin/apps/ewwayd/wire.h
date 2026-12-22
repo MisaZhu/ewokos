@@ -10,9 +10,9 @@
 #include <ewoksys/klog.h>
 
 typedef uint32_t word;
-static const struct sockaddr_un endpoint = {AF_UNIX, "/tmp/wayland-0"};
-enum { COMPOSITOR=1, SHM, WM, GLOBALS };
-static const char *const names[GLOBALS] = {NULL,"wl_compositor","wl_shm","xdg_wm_base"};
+static const struct sockaddr_un endpoint = {.sun_family=AF_UNIX,.sun_path="/tmp/wayland-0"};
+enum { COMPOSITOR=1, SHM, WM, OUTPUT, SEAT, GLOBALS };
+static const char *const names[GLOBALS] = {NULL,"wl_compositor","wl_shm","xdg_wm_base","wl_output","wl_seat"};
 
 typedef union {
     struct cmsghdr align;
@@ -46,5 +46,5 @@ static inline int description_valid(const word *args, unsigned count) {
         !memcmp(args+2,expected+2,args[1]);
 }
 int negative_client(void);
-int demo_client(void);
+int demo_client(int argc, char **argv);
 #endif

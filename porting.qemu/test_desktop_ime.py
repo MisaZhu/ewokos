@@ -30,7 +30,14 @@ def exercise(proc, work, terminal, timeout):
     key("spc")
     key("alt", "spc")
     typein("zhong")
-    first = checkpoint("pinyin", composing)
+    # On TCG the underline can appear when only "zho" has reached xim.
+    # Require the final n/g and the first candidate before saving page one.
+    def zhong(d):
+        return (composing(d) and len(ink(d, 1057, 53, 11, 43)) > 12 and
+                len(ink(d, 1071, 53, 12, 43)) > 12 and
+                len(ink(d, 1119, 53, 20, 43)) > 50)
+
+    first = checkpoint("pinyin", zhong)
     key('equal')
     checkpoint('paged', lambda d: composing(d) and strip(d) != strip(first))
     key('minus')

@@ -5,6 +5,7 @@
 #include <string.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/vfs.h>
+#include <ewoksys/ipc.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/core.h>
 #include <ewoksys/proto.h>
@@ -22,6 +23,26 @@ static bool _release = false;
 // Ordered sources retain transitions upstream. Do not overwrite an unread
 // transition (including the last key-up) before xim consumes it.
 static bool _ordered, _unread;
+
+static bool physical;
+static uint8_t codes[KEY_NUM];
+static int paired_pid = -1, paired_fd = -1;
+static int end_pairs(vdevice_t* dev, int fd, int pid, ewokos_addr_t node,
+                     fsinfo_t* info, void* data) {
+    (void)dev; (void)node; (void)info; (void)data;
+    if(paired_fd == fd && paired_pid == pid) paired_pid = paired_fd = -1;
+    return 0;
+}
+
+static int enable_pairs(vdevice_t* dev, int fd, int pid, fsinfo_t* info, int cmd,
+                        proto_t* in, proto_t* out, void* data) {
+    (void)dev; (void)info; (void)in; (void)out; (void)data;
+    if(cmd != KEYB_FCNTL_EVDEV || !physical) return -1;
+    if(paired_pid >= 0 && (paired_pid != pid || paired_fd != fd)) return -1;
+    paired_pid = pid;
+    paired_fd = fd;
+    return 0;
+}
 
 static int vkeyb_read(vdevice_t* dev, int fd,
         int from_pid,
@@ -47,6 +68,14 @@ static int vkeyb_read(vdevice_t* dev, int fd,
        derive HOLD/REPEAT without synthesizing spurious releases when the
        reader polls between two vkeybd refreshes. */
     if(_rd > 0) {
+        if(fd == paired_fd && from_pid == paired_pid) {
+            int n = _rd < size/2 ? _rd : size/2;
+            for(int i=0; i<n; i++) {
+                ((uint8_t*)buf)[2*i] = _keys[i];
+                ((uint8_t*)buf)[2*i+1] = codes[i];
+            }
+            return 2*n;
+        }
         int ret = _rd;
         if(ret > size)
             ret = size;
@@ -226,6 +255,7 @@ static uint8_t _keyb_type = 'k';
 
 static uint32_t ct = 0;
 static int vkeyb_loop(vdevice_t* dev, void* p){
+    (void)p;
     uint64_t tik = kernel_tic_ms(0);
     uint32_t tm = 1000/_fps;
     uint8_t keys[KEY_NUM] = {0};
@@ -251,7 +281,16 @@ static int vkeyb_loop(vdevice_t* dev, void* p){
     }
     if (_ordered)
         _release = false;
-    int32_t rd = read(_keyb_fd, keys, KEY_NUM);
+    int32_t rd;
+    if(physical) {
+        uint8_t pairs[2*KEY_NUM];
+        rd = read(_keyb_fd, pairs, sizeof(pairs));
+        if(rd > 0) rd /= 2;
+        for(int i=0; i<rd; i++) {
+            keys[i] = pairs[2*i];
+            codes[i] = pairs[2*i+1];
+        }
+    } else rd = read(_keyb_fd, keys, KEY_NUM);
     for(int i=0; i<KEY_NUM; i++) {
         uint32_t c = _keys[i];
         if(c == 0)
@@ -368,9 +407,14 @@ int main(int argc, char** argv) {
         return -1;
     }
 
+    if(_ordered && _keyb_type == 'k')
+        physical = vfs_fcntl_wait(_keyb_fd, KEYB_FCNTL_EVDEV, NULL) == 0;
+
     vdevice_t dev;
     memset(&dev, 0, sizeof(vdevice_t));
     strcpy(dev.desc, "vkeybtick");
+    dev.close = end_pairs;
+    dev.fcntl = enable_pairs;
     dev.read = vkeyb_read;
     dev.loop_step = vkeyb_loop;
     dev.check_poll_events = vkeyb_check_poll_events;

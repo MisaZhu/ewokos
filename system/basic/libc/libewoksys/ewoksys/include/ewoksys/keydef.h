@@ -5,6 +5,11 @@
 extern "C" {
 #endif
 
+/* Opt-in snapshot read for a single keyboard filter. Each held key is
+ * reported as two bytes: the existing Ewok key and its Linux EV_KEY code.
+ * No text-to-key reversal (for example F1 and 'p' share the same byte). */
+#define KEYB_FCNTL_EVDEV 0x4b4556
+
 #define CONSOLE_LEFT        8
 #define KEY_TAB             9
 #define KEY_ENTER           13

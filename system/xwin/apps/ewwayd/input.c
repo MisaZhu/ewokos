@@ -1,0 +1,216 @@
+#include "server.h"
+#include <ewoksys/kernel_tic.h>
+
+/* One US seat. The keymap is self-contained: clients need no include
+ * directory. XKB uses evdev + 8, wl_keyboard.key uses evdev directly. */
+#define US_KEYS(X) \
+ X(9,Escape) X(10,1,exclam) X(11,2,at) X(12,3,numbersign) X(13,4,dollar) \
+ X(14,5,percent) X(15,6,asciicircum) X(16,7,ampersand) X(17,8,asterisk) \
+ X(18,9,parenleft) X(19,0,parenright) X(20,minus,underscore) X(21,equal,plus) \
+ X(22,BackSpace) X(23,Tab,ISO_Left_Tab) X(24,q,Q) X(25,w,W) X(26,e,E) \
+ X(27,r,R) X(28,t,T) X(29,y,Y) X(30,u,U) X(31,i,I) X(32,o,O) X(33,p,P) \
+ X(34,bracketleft,braceleft) X(35,bracketright,braceright) X(36,Return) \
+ X(37,Control_L) X(38,a,A) X(39,s,S) X(40,d,D) X(41,f,F) X(42,g,G) \
+ X(43,h,H) X(44,j,J) X(45,k,K) X(46,l,L) X(47,semicolon,colon) \
+ X(48,apostrophe,quotedbl) X(49,grave,asciitilde) X(50,Shift_L) \
+ X(51,backslash,bar) X(52,z,Z) X(53,x,X) X(54,c,C) X(55,v,V) X(56,b,B) \
+ X(57,n,N) X(58,m,M) X(59,comma,less) X(60,period,greater) X(61,slash,question) \
+ X(62,Shift_R) X(63,KP_Multiply) X(64,Alt_L) X(65,space) X(66,Caps_Lock) \
+ X(67,F1) X(68,F2) X(69,F3) X(70,F4) X(71,F5) X(72,F6) X(73,F7) X(74,F8) \
+ X(75,F9) X(76,F10) X(77,Num_Lock) X(78,Scroll_Lock) X(79,KP_7) X(80,KP_8) \
+ X(81,KP_9) X(82,KP_Subtract) X(83,KP_4) X(84,KP_5) X(85,KP_6) X(86,KP_Add) \
+ X(87,KP_1) X(88,KP_2) X(89,KP_3) X(90,KP_0) X(91,KP_Decimal) X(94,less,greater) \
+ X(95,F11) X(96,F12) X(104,KP_Enter) X(105,Control_R) X(106,KP_Divide) \
+ X(107,Print) X(108,Alt_R) X(110,Home) X(111,Up) X(112,Prior) X(113,Left) \
+ X(114,Right) X(115,End) X(116,Down) X(117,Next) X(118,Insert) X(119,Delete) \
+ X(127,Pause) X(133,Super_L) X(134,Super_R) X(135,Menu)
+#define CODE(k,...) "<K" #k ">=" #k ";"
+#define SYM(k,...) "key <K" #k "> { [ " #__VA_ARGS__ " ] };\n"
+static const char keymap[] =
+    "xkb_keymap {\nxkb_keycodes \"evdev\" { minimum=8; maximum=255;\n"
+    US_KEYS(CODE)
+    "};\nxkb_types \"basic\" {"
+    "type \"ONE_LEVEL\" { modifiers=None; map[None]=Level1; };"
+    "type \"TWO_LEVEL\" { modifiers=Shift; map[Shift]=Level2; };"
+    "type \"ALPHABETIC\" { modifiers=Shift+Lock; map[Shift]=Level2; "
+    "map[Lock]=Level2; map[Shift+Lock]=Level1; }; };\n"
+    "xkb_compatibility \"basic\" {};\nxkb_symbols \"us\" {\n"
+    US_KEYS(SYM)
+    "modifier_map Shift { Shift_L, Shift_R }; modifier_map Control { Control_L, Control_R };"
+    "modifier_map Mod1 { Alt_L, Alt_R }; modifier_map Mod4 { Super_L, Super_R };"
+    "modifier_map Lock { Caps_Lock }; modifier_map Mod2 { Num_Lock }; };\n};\n";
+#define KNOWN(k,...) [k-8]=1,
+static const unsigned char supported[256]={ US_KEYS(KNOWN) };
+
+static peer_t *pointer, *grab, *keyboard, *restore;
+static int x,y, last_x,last_y, located, active=1, decorating;
+static word button, locked;
+static unsigned char held[256];
+
+static int send_keymap(peer_t *p) {
+    int fd=memfd_create("ewwayd-us",0);
+    if(fd<0) return -1;
+    if(ftruncate(fd,sizeof(keymap))) { close(fd); return -1; }
+    void *data=mmap(NULL,sizeof(keymap),PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    if(data==MAP_FAILED) { close(fd); return -1; }
+    memcpy(data,keymap,sizeof(keymap));
+    if(munmap(data,sizeof(keymap))) { close(fd); return -1; }
+    return queue_fd(p,p->id[KEYBOARD],0,(word[]){1,sizeof(keymap)},2,fd);
+}
+
+/* Evaluate arguments once: serials and timestamps are stateful. */
+#define EMIT(p,kind,op,...) do { word msg[]={__VA_ARGS__}; \
+    if(queue((p),(p)->id[kind],op,msg,sizeof(msg)/sizeof(word))) (p)->failed=1; \
+} while(0)
+
+static word depressed(void) {
+    return (held[42] || held[54] ? 1:0) | (held[29] || held[97] ? 4:0) |
+           (held[56] || held[100] ? 8:0) | (held[125] || held[126] ? 64:0);
+}
+static void modifiers(void) {
+    EMIT(keyboard,KEYBOARD,4,next_serial(),depressed(),0,locked,0);
+}
+
+void input_focus(peer_t *old,peer_t *now) {
+    (void)old;
+    if(!active || !now || !now->id[KEYBOARD]) now=NULL;
+    if(keyboard==now) return;
+    if(keyboard) EMIT(keyboard,KEYBOARD,2,next_serial(),keyboard->id[SURFACE]);
+    keyboard=now;
+    if(!now) return;
+    word args[259]={next_serial(),now->id[SURFACE],0};
+    unsigned n=3;
+    for(unsigned i=1;i<256;i++) if(held[i]) args[n++]=i;
+    args[2]=(n-3)*4;
+    if(queue(now,now->id[KEYBOARD],1,args,n)) now->failed=1;
+    modifiers();
+}
+
+static void key(xevent_t *ev) {
+    /* v1 has no repeat_info. Leave repeat to the client. Never reconstruct
+     * physical transitions from XIM text or from translated key_code. */
+    word code=ev->value.im.evdev;
+    if(!active || code>=256 || !supported[code]) return;
+    if(ev->state!=XIM_STATE_PRESS && ev->state!=XIM_STATE_RELEASE) return;
+    int down=ev->state==XIM_STATE_PRESS;
+    if(held[code]==down) return;
+    word before=depressed(), locks=locked;
+    held[code]=down;
+    if(down && code==58) locked^=2;
+    if(down && code==69) locked^=16;
+    if(!keyboard) return;
+    EMIT(keyboard,KEYBOARD,3,next_serial(),kernel_tic_ms(0),code,down);
+    if(before!=depressed() || locks!=locked) modifiers();
+}
+
+static void point(peer_t *p) {
+    if(p && !p->id[POINTER]) p=NULL;
+    int u=p ? x-p->x:0, v=p ? y-p->y:0;
+    if(pointer!=p) {
+        if(pointer) EMIT(pointer,POINTER,1,next_serial(),pointer->id[SURFACE]);
+        pointer=p;
+        if(p) EMIT(p,POINTER,0,next_serial(),p->id[SURFACE],u*256,v*256);
+    } else if(p && (u!=last_x || v!=last_y)) {
+        EMIT(p,POINTER,2,kernel_tic_ms(0),u*256,v*256);
+    }
+    last_x=u; last_y=v;
+}
+
+void input_refresh(void) {
+    point(!active || !located || decorating ? NULL:grab ? grab:hit_test(x,y));
+}
+
+static void release(void) {
+    if(grab) {
+        EMIT(grab,POINTER,3,next_serial(),kernel_tic_ms(0),button,0);
+        grab->press_serial=0;
+    }
+    grab=NULL;
+    button=0;
+}
+
+void input_leave(peer_t *p) {
+    if(restore==p) restore=NULL;
+    if(grab==p) release();
+    if(pointer==p) point(NULL);
+    if(keyboard==p) input_focus(p,NULL);
+}
+
+static void handle(xwin_t *w,xevent_t *ev) {
+    /* XWin can still route an old capture to an unfocused host until
+     * physical button-up. Never let it restart a nested grab. */
+    if(!active) return;
+    if(ev->type==XEVT_IM) { key(ev); return; }
+    if(ev->type!=XEVT_MOUSE || ev->state==MOUSE_STATE_CLICK ||
+            ev->state==MOUSE_STATE_DOUBLE_CLICK) return;
+    gpos_t pos=xwin_get_inside_pos(w,ev->value.mouse.x,ev->value.mouse.y);
+    x=pos.x; y=pos.y; located=1;
+    int b=ev->value.mouse.button;
+    int down=ev->state==MOUSE_STATE_DOWN && !button && !decorating;
+    int up=ev->state==MOUSE_STATE_UP;
+    if(desktop_mouse(x,y,down ? 1:up ? -1:0)) {
+        if(grab) release();
+        decorating=!up;
+        input_refresh();
+        return;
+    }
+    decorating=0;
+    input_refresh();
+    if(up) { release(); input_refresh(); return; }
+    if(!pointer) return;
+    if(b>=MOUSE_BUTTON_SCROLL_UP && b<=MOUSE_BUTTON_SCROLL_RIGHT) {
+        int horizontal=b>=MOUSE_BUTTON_SCROLL_LEFT;
+        int sign=(b==MOUSE_BUTTON_SCROLL_UP || b==MOUSE_BUTTON_SCROLL_LEFT) ? -1:1;
+        EMIT(pointer,POINTER,4,kernel_tic_ms(0),horizontal,sign*10*256);
+    } else if(down) {
+        button=b==MOUSE_BUTTON_RIGHT ? 273:b==MOUSE_BUTTON_MID ? 274:272;
+        grab=pointer;
+        grab->press_serial=next_serial();
+        EMIT(grab,POINTER,3,grab->press_serial,kernel_tic_ms(0),button,1);
+    }
+}
+
+static void blur(xwin_t *w) {
+    (void)w;
+    /* A hide can be followed by an unfocus notification. Keep the
+     * original restoration target until it unmaps or focus returns. */
+    if(!active) return;
+    active=located=decorating=0;
+    release();
+    point(NULL);
+    desktop_cancel();
+    memset(held,0,sizeof(held));
+    locked=0;
+    restore=focus;
+    set_focus(NULL);
+}
+
+static void activate(xwin_t *w) {
+    (void)w;
+    active=1;
+    if(!focus && restore) set_focus(restore);
+    restore=NULL;
+    input_focus(NULL,focus);
+}
+
+void input_init(xwin_t *w) {
+    w->on_event=handle;
+    w->on_focus=activate;
+    w->on_unfocus=blur;
+    w->on_hide=blur;
+}
+
+int input_bind(peer_t *p) {
+    return queue(p,p->id[SEAT],0,(word[]){3},1);
+}
+
+int input_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned n) {
+    if(kind==POINTER && op==0 && n==4 && !a[1]) return 0;
+    if(kind!=SEAT || n!=1 || op>1) return -1;
+    if(create(p,op ? KEYBOARD:POINTER,a[0])) return -1;
+    if(op) {
+        if(send_keymap(p)) return -1;
+        if(focus==p) input_focus(NULL,p);
+    } else input_refresh();
+    return p->failed ? -1:0;
+}
