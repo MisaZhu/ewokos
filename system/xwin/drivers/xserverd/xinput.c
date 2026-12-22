@@ -125,6 +125,21 @@ static void mouse_cxy(x_t* x, uint32_t display_index, int32_t rx, int32_t ry) {
         x->cursor.cpos.y = display->g->h;
 }
 
+/* Apply click slop once per gesture. Keeping it active after a drag
+   starts freezes the preview near the press point and commits a stale
+   displacement if the pointer is released there. */
+static void drag_delta(x_current_t* current, gpos_t pos, bool down) {
+    int dx = pos.x - current->old_pos.x;
+    int dy = pos.y - current->old_pos.y;
+    if(down) {
+        current->drag_started = false;
+        current->pos_delta = (gpos_t){0, 0};
+    } else if(current->drag_started || abs(dx) > 3 || abs(dy) > 3) {
+        current->drag_started = true;
+        current->pos_delta = (gpos_t){dx, dy};
+    }
+}
+
 static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
     /*Escape has cancelled a title drag. Retain capture through release
       so a click cannot leak to a window below the pointer.*/
@@ -219,6 +234,10 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
         if(x->current.win_drag == win &&
                 x->current.drag_state != 0 &&
                 win->xinfo->state != XWIN_STATE_MAX) {
+            /* UP may contain the last motion sample. Only commit it
+               after crossing the drag threshold, never on a click. */
+            if(x->current.drag_started)
+                drag_delta(&x->current, x->cursor.cpos, false);
             ev->type = XEVT_WIN;
             ev->value.window.v0 =  x->current.pos_delta.x;
             ev->value.window.v1 =  x->current.pos_delta.y;
@@ -319,12 +338,7 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
     }
 
     if(x->current.win_drag == win && x->current.drag_state != 0) {
-        int mrx = x->cursor.cpos.x - x->current.old_pos.x;
-        int mry = x->cursor.cpos.y - x->current.old_pos.y;
-        if(abs(mrx) > 3 || abs(mry) > 3) {
-            x->current.pos_delta.x = mrx;
-            x->current.pos_delta.y = mry;
-        }
+        drag_delta(&x->current, x->cursor.cpos, ev->state == MOUSE_STATE_DOWN);
         /*the drag frame is an overlay now: only its old and new outline
           rects are repainted, the scene underneath stays untouched*/
         x_repaint_req(x, x->current_display);

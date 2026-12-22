@@ -21,6 +21,14 @@ $(ARCH_virt): $(LIB_ARCH_virt_OBJS)
 	cp -r include/* $(TARGET_DIR)/include
 
 
+# Force just this small unit to rebuild. The system make rules do not
+# track changes to compiler flags, including trace -> production.
+.PHONY: force-ramfb-mode
+$(ARCH)/src/framebuffer.o $(ARCH_virt): force-ramfb-mode
+ifeq ($(VIRT_RAMFB_TRACE),1)
+$(ARCH)/src/framebuffer.o: CFLAGS += -DVIRT_RAMFB_TRACE
+endif
+
 $(ARCH)/src/virtio.o: $(SYS_DIR)/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_buffer.h \
 	$(TARGET_DIR)/include/ipc_msg.h
 

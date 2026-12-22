@@ -13,6 +13,7 @@
 #include <ewoksys/klog.h>
 #include "xwin.h"
 #include "xmotion.h"
+#include "xdamage.h"
 
 /*how long a published frame may sit unconsumed before its client is let go
   anyway. Normally one step: x_poll_updates accepts, x_repaint composites
@@ -409,6 +410,7 @@ void x_del_win(x_t* x, xwin_t* win) {
         pinyin_cancel(x);
         x->win_focus = NULL;
     }
+    free(win->frost_coverage.bytes);
     free(win);
     win = get_top_focus_win(x, false);
     x->win_last = get_top_focus_win(x, true);
@@ -483,7 +485,7 @@ static void mark_dirty_confirm(x_t* x, xwin_t* win) {
                     if(!win_alpha_inplace_ok(v))
                         x_dirty(x, v->xinfo->display_index);
                 }
-                if(frame_cuts_ws(x, v) || v->xinfo->alpha) {
+                if(frame_cuts_ws(x, v) || v->xinfo->alpha || v->accept_ms) {
                     /*a window below v repainted, so what sits under v changed:
                       v's frosted backdrop is stale and its frame has to be built
                       again from scratch, not just re-cornered*/
@@ -496,18 +498,68 @@ static void mark_dirty_confirm(x_t* x, xwin_t* win) {
     }
 }
 
+/* An accepted, workspace-only update to a placed opaque client cannot
+   affect the retained WM ring if it misses the curved corners. Use the
+   same predicate for upward propagation and for the actual GPU copy.
+   A lower redraw marks frame_full before either can narrow the damage. */
+bool x_opaque_damage(x_t* x, xwin_t* win, grect_t* screen) {
+    xinfo_t* info = win->xinfo;
+    if(!info || info->display_index >= x->display_num || info->display_index >= DISP_MAX ||
+            !win->accept_ms || !info->update_requested ||
+            !info->ws_damage_valid || info->alpha || win->frame_full ||
+            win->move_pending || !win->shadow_valid || !win->frame_g ||
+            !x->xwm_retained_decorations ||
+            win_bg_effect_active(x, win) || x->displays[info->display_index].dirty ||
+            memcmp(&win->shadow_rect, &info->winr, sizeof(grect_t)) ||
+            strncmp(win->last_title, info->title, XWIN_TITLE_MAX) ||
+            win->backdrop_drawn_generation != win->backdrop_generation)
+        return false;
+    graph_t* src = win_comp_src(win);
+    grect_t ws = info->wsr, d = info->ws_damage;
+    grect_t bounds = info->winr;
+    if(ws.x < bounds.x || ws.y < bounds.y ||
+            (int64_t)ws.x + ws.w > (int64_t)bounds.x + bounds.w ||
+            (int64_t)ws.y + ws.h > (int64_t)bounds.y + bounds.h ||
+            (int64_t)ws.x + ws.w > INT32_MAX || (int64_t)ws.y + ws.h > INT32_MAX ||
+            !src || src->w != ws.w || src->h != ws.h ||
+            win->frame_g->w != info->winr.w || win->frame_g->h != info->winr.h ||
+            d.x < 0 || d.y < 0 || d.w <= 0 || d.h <= 0 ||
+            d.w > ws.w || d.h > ws.h || d.x > ws.w-d.w || d.y > ws.h-d.h)
+        return false;
+    /* A strip can run from edge to edge provided the other axis
+       excludes both corner squares. Keep the full path for edge cases. */
+    int edge = x->config.xwm_theme.round;
+    /* The top arc starts at winr.y, not wsr.y. A title bar can
+       completely contain it. A rectangular ring draws no arcs. */
+    if(frame_cuts_ws(x, win)) {
+        if(edge<1)return false;
+        for(uint32_t i=0;i<(win->damage.count?win->damage.count:1u);i++){
+            grect_t r=win->damage.count?win->damage.rects[i]:d;
+            if((r.x<edge || ws.w-r.x-r.w<edge) &&
+                    ((int64_t)ws.y-bounds.y+r.y<edge || ws.h-r.y-r.h<edge))
+                return false;
+        }
+    }
+    d.x += ws.x;
+    d.y += ws.y;
+    *screen = d;
+    return true;
+}
+
 static void mark_dirty(x_t* x, xwin_t* win) {
-    if(win == NULL ||
+    if(win == NULL || x_motion_owns(win) ||
             !win->dirty ||
             win->xinfo == NULL ||
             !win->xinfo->visible) 
         return;
 
+    grect_t interior;
+    bool narrow = x_opaque_damage(x, win, &interior);
     xwin_t* win_next = win->next;
     xwin_t* top = win->next;
     while(top != NULL) {
         grect_t r;
-        if(!top->off_space && top->xinfo != NULL && top->xinfo->visible &&
+        if(!x_motion_owns(top) && !top->off_space && top->xinfo != NULL && top->xinfo->visible &&
                 top->xinfo->display_index == win->xinfo->display_index) {
             memcpy(&r, &top->xinfo->winr, sizeof(grect_t));
 
@@ -517,6 +569,19 @@ static void mark_dirty(x_t* x, xwin_t* win) {
             else
                 check_r = &win->xinfo->wsr;
 
+            if(narrow) {
+                if(win->damage.count){
+                    bool touches=false;
+                    for(uint32_t i=0;i<win->damage.count;i++){
+                        grect_t piece=win->damage.rects[i];
+                        piece.x+=win->xinfo->wsr.x;
+                        piece.y+=win->xinfo->wsr.y;
+                        if(grect_insect(&r,&piece)){touches=true;break;}
+                    }
+                    if(!touches){top=top->next;continue;}
+                }
+                check_r=&interior;
+            }
             grect_insect(check_r, &r);
             if(r.w > 0 && r.h > 0)
                 top->dirty_mark = true; //mark top win dirty temporary
@@ -546,12 +611,12 @@ static void mark_dirty(x_t* x, xwin_t* win) {
 void x_prepare_repaint(x_t* x, uint32_t display_index) {
     x_display_t* d = &x->displays[display_index];
     for(xwin_t* w = x->win_head; w != NULL; w = w->next) {
-        if(w->off_space || w->xinfo == NULL || !w->xinfo->visible ||
+        if(x_motion_owns(w) || w->off_space || w->xinfo == NULL || !w->xinfo->visible ||
                 w->xinfo->display_index != display_index)
             continue;
         if(w->frame_dirty)
             w->dirty = true;
-        if(w->backdrop_valid) {
+        if(w->backdrop_valid && !w->move_pending) {
             grect_t visible = w->xinfo->winr;
             if(!rect_clip_to_graph(d->g, &visible) ||
                     memcmp(&w->backdrop_rect, &w->xinfo->winr, sizeof(grect_t)) != 0 ||
@@ -662,7 +727,19 @@ static void win_dirty(x_t* x, xwin_t* win) {
   What is left to do here is the bookkeeping - the window became ready, its
   content changed, and xwm has to be pointed at the canvas the compositor
   will actually read.*/
+static void accept_damage(xwin_t* w) {
+    xinfo_t *info=w->xinfo;
+    uint32_t previous=w->damage.version;
+    w->damage.count=w->damage.version=0;
+    if(info->ws_damage_valid==X_DAMAGE_LIST &&
+            !x_damage_read(info,&w->damage,previous,4096u-((uintptr_t)info&4095u))) {
+        info->ws_damage_valid=0;
+        w->frame_full=true;
+    }
+}
+
 static void x_accept_update(x_t* x, xwin_t* win) {
+    if(!win->accept_ms)accept_damage(win);
     graph_t* src = win_comp_src(win);
     if(src != NULL) {
         /*xwm blends decorations over the same pixels the compositor reads, so
@@ -671,12 +748,21 @@ static void x_accept_update(x_t* x, xwin_t* win) {
         win->xinfo->ws_g_buffer_shm_id = src->shm_id;
     }
 
+    win->frost_mask_valid = false;
+    win->frost_coverage.valid = false;
     win->ready = true;
     win->not_ready_ms = 0;
     win->repaint_req_ms = 0;
     if(overview_active(win->xinfo->display_index)) {
         if(!win->accept_ms) win->accept_ms=kernel_tic_ms(NULL);
         x_repaint_req(x,win->xinfo->display_index);
+        return;
+    }
+    if(x_motion_owns(win)) {
+        /* The overlay owns a snapshot, not the client surface. Publish
+           the new front buffer on completion; no damage underneath. */
+        win->frame_full = win->frame_dirty = win->dirty = true;
+        x_update_commit(x, win);
         return;
     }
     if(win->off_space) {
@@ -709,12 +795,19 @@ void x_update_commit(x_t* x, xwin_t* win) {
         return;
 
     win->accept_ms = 0;
+    /* A dropped frame (timeout, overview or occlusion) was not used as
+     * the history for a future partial update. Repair before narrowing. */
+    win->damage.count=0;
     if(!win->xinfo->update_requested)
         return;
+    if(!win->damage_applied){
+        win->xinfo->ws_damage_valid=0;
+        win->frame_full=true;
+    }
+    win->damage_applied=false;
 
     if(win->xinfo->fps_async) {
-        __sync_synchronize();
-        win->xinfo->update_requested = 0;
+        __atomic_store_n(&win->xinfo->update_requested, 0, __ATOMIC_RELEASE);
         return;
     }
 
@@ -793,7 +886,10 @@ void x_poll_updates(x_t* x) {
 
             /*an accepted frame that never reached the compositor still holds
               its client off the buffer; bound that (see x_accept_abandon)*/
-            if(win->accept_ms != 0 && (now - win->accept_ms) >= X_ACCEPT_TIMEOUT_MS)
+            /* Acceptance reads the clock again and can be newer than
+               this pass's timestamp. Never underflow a fresh frame. */
+            if(win->accept_ms != 0 && now >= win->accept_ms &&
+                    (now - win->accept_ms) >= X_ACCEPT_TIMEOUT_MS)
                 x_accept_abandon(x, win);
 
             /*a visible window that never became ready is simply not on screen:

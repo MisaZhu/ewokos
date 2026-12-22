@@ -18,6 +18,9 @@ enum {
 class XWM : public UniObject {
 	uint32_t getPatternMode(graph_t* g, float* scale);
 protected:
+	static int frostPitch(int width);
+	static graph_t* frostCanvas(int pitch, int height);
+	static void blurFrost(graph_t* g, int width, int radius);
 	xwm_t xwm;
 	font_t* font;
 

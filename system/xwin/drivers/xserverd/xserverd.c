@@ -1,3 +1,4 @@
+#include "xgpu.h"
 #include <ewoksys/ipc_router.h>
 #include <x/xcntl.h>
 /*xserverd: the X server daemon of EwokOS.
@@ -254,6 +255,7 @@ int main(int argc, char** argv) {
         return -1;
     }
 
+    x_gpu_init();
     cursor_init("default", &x.cursor);
     x_load_theme(&x, "default", &x.config.theme);
     x_dirty(&x, -1);

@@ -59,6 +59,9 @@ class MisaWM : public XWM {
 		graph_t* backdropSharp; //unblurred backdrop behind the window
 		graph_t* frostCache;    //blurred copy the glass is painted from
 		int frostX, frostY, frostW, frostH;
+		graph_t *shadowRight, *shadowBottom;
+		uint32_t shadowColor;
+		int shadowDepth;
 		bool frostValid;
 		uint32_t lastUse;       //LRU stamp
 		uint64_t lastDraw;

@@ -115,7 +115,7 @@ static int g2d_reject(const graph_t* a, const graph_t* b, int32_t w, int32_t h) 
    other engine restriction belong to g2dd, which stages or CPU-tails a
    declined request itself. the client only proves the canvas is shm-backed
    and the rect is worth the round trip. */
-static int g2d_check_graph(const graph_t* g, int32_t w, int32_t h) {
+static int check_pixels(const graph_t* g, int32_t w, int32_t h, uint32_t minimum) {
 	if(g == NULL || g->buffer == NULL)
 		return 0;
 	if(g->shm_id <= 0)
@@ -127,9 +127,19 @@ static int g2d_check_graph(const graph_t* g, int32_t w, int32_t h) {
 	if(w <= 0 || h <= 0)
 		return 0;
 
-	if((w * h) < G2D_MIN_SIZE)
+	if((uint64_t)w * h < minimum)
 		return 0;
 	return 1;
+}
+
+static int g2d_check_graph(const graph_t* g, int32_t w, int32_t h) {
+    return check_pixels(g, w, h, G2D_MIN_SIZE);
+}
+
+static uint32_t blit_minimum = G2D_MIN_SIZE;
+
+void graph_g2d_small_blits(int enable) {
+    __atomic_store_n(&blit_minimum, enable ? 1u : G2D_MIN_SIZE, __ATOMIC_RELAXED);
 }
 
 /* phy is left 0 on purpose: the driver resolves it itself with
@@ -235,7 +245,8 @@ int graph_blt_g2d(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
 		graph_t* dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh) {
 	if(!g2d_op_supported(G2D_CAP_BLT))
 		return G2D_ERR_NOT_SUPPORTED;
-	if(!g2d_check_graph(src, sw, sh) || !g2d_check_graph(dst, dw, dh))
+	uint32_t min_px = __atomic_load_n(&blit_minimum, __ATOMIC_RELAXED);
+	if(!check_pixels(src, sw, sh, min_px) || !check_pixels(dst, dw, dh, min_px))
 		return g2d_reject(src, dst, dw, dh);
 	return g2d_do_blt(src, sx, sy, sw, sh, dst, dx, dy, dw, dh, 0xff, 0);
 }
@@ -247,7 +258,8 @@ int graph_blt_alpha_g2d(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_
 
 	if(!g2d_op_supported(G2D_CAP_BLIT_ALPHA))
 		return G2D_ERR_NOT_SUPPORTED;
-	if(!g2d_check_graph(src, sw, sh) || !g2d_check_graph(dst, dw, dh))
+	uint32_t min_px = __atomic_load_n(&blit_minimum, __ATOMIC_RELAXED);
+	if(!check_pixels(src, sw, sh, min_px) || !check_pixels(dst, dw, dh, min_px))
 		return g2d_reject(src, dst, dw, dh);
 	return g2d_do_blt(src, sx, sy, sw, sh, dst, dx, dy, dw, dh, alpha, 1);
 }

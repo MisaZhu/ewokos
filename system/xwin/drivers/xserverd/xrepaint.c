@@ -8,6 +8,7 @@
 #include "xrender.h"
 #include "xwin.h"
 #include "xmotion.h"
+#include "xgpu.h"
 
 #define X_REPAINT_DIRTY_MAX 16
 
@@ -150,7 +151,7 @@ static bool all_win_ready(x_t* x) {
     uint64_t now = kernel_tic_ms(0);
     xwin_t* win = x->win_head;
     while(win != NULL) {
-        if(win->xinfo != NULL && !win->off_space && win->xinfo->visible && !win->ready) {
+        if(!x_motion_owns(win) && win->xinfo != NULL && !win->off_space && win->xinfo->visible && !win->ready) {
             if(win->not_ready_ms == 0) {
                 win->not_ready_ms = (now == 0) ? 1 : now;
                 return false;
@@ -159,7 +160,8 @@ static bool all_win_ready(x_t* x) {
                 return false;
             /* stuck too long: stop holding every other window hostage */
         }
-        else if(win->not_ready_ms != 0) {
+        /* x_poll_updates owns the retry clock while the snapshot moves. */
+        else if(!x_motion_owns(win) && win->not_ready_ms != 0) {
             win->not_ready_ms = 0;
         }
         win = win->next;
@@ -232,15 +234,28 @@ static bool x_is_hide_cursor_on_win(x_t* x) {
   and its image would stay on the panel (ghost cursor).*/
 bool x_cursor_redraw_now(x_t* x, uint32_t display_index) {
     x_display_t* display = &x->displays[display_index];
-    if(!display->active || display->g == NULL ||
-            display->flush_inflight ||
-            display_busy(&display->display))
-        return false;
-    if(x->current_display != display_index)
+    if(!display->active || display->g == NULL || x->current_display != display_index)
         return false;
 
     bool visible = (x->show_cursor || x->mouse_state.busy) &&
             !x_is_hide_cursor_on_win(x);
+    /* A PNG mouse cursor ignores the button state. Busy/theme changes
+       invalidate saved. Touch and raw cursors change on press/release.
+       A missed push must be repaired even when the position matches. */
+    if(visible && x->cursor.type == CURSOR_MOUSE && x->cursor.saved &&
+            (x->mouse_state.busy ? x->cursor.img_busy : x->cursor.img) &&
+            !display->cursor_pending_num &&
+            x->cursor.old_pos.x == x->cursor.cpos.x &&
+            x->cursor.old_pos.y == x->cursor.cpos.y)
+        return true;
+
+    /* Title/resize feedback already paints the pointer with the overlay.
+       A separate cursor push competes for the same display slot. Leave
+       cursor_task armed for x_repaint. Limit queued rects to capacity. */
+    if((x->current.win_drag && x->current.drag_state) ||
+            display->cursor_pending_num > 4 || display->flush_inflight ||
+            display_busy(&display->display))
+        return false;
     /*saved == NULL means no cursor image is on screen: with the pointer
       turned off there is nothing to erase (and hide_cursor must not run -
       it would capture a background band for a cursor that was never drawn)*/
@@ -316,6 +331,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
       cursor pushes), dropping the content frame rate to a fraction of the
       step rate.*/
 
+    x_motion_tick(x, display_index);
     if(!all_win_ready(x)) {
         /*wait a few frames only: a client stuck before its first update
           must not freeze the whole display*/
@@ -325,8 +341,32 @@ void x_repaint(x_t* x, uint32_t display_index) {
         }
     }
     display->wait_ready = 0;
-    x_motion_tick(x, display_index);
+    /* A cached move may only erase the old footprint if it still owns
+       that footprint. Any new overlap or concurrent structural change
+       takes the regular bottom-to-top rebuild instead. */
+    xwin_t* moving=NULL;
+    for(xwin_t* w=x->win_head; w; w=w->next) {
+        if(!w->move_pending || !w->xinfo || w->xinfo->display_index!=display_index) continue;
+        bool safe=!display->dirty && !x_transition_active() && !overview_active(display_index) &&
+            !x->current.win_drag && !x->current.drag_band_valid && !w->off_space &&
+            w->xinfo->visible && w->ready && w->backdrop && w->backdrop_valid &&
+            w->backdrop_rect.w==w->xinfo->winr.w && w->backdrop_rect.h==w->xinfo->winr.h &&
+            rect_contains(&w->backdrop_visible,&w->backdrop_rect);
+        for(xwin_t* a=w->next;safe && a;a=a->next)
+            if(a->xinfo && !a->off_space && a->xinfo->visible &&
+                    a->xinfo->display_index==display_index &&
+                    (rect_overlap_or_touch(&w->backdrop_rect,&a->xinfo->winr) ||
+                     rect_overlap_or_touch(&w->xinfo->winr,&a->xinfo->winr))) safe=false;
+        if(!safe || moving) {
+            x_dirty(x,display_index);
+            w->move_pending=false;
+        } else moving=w;
+    }
     x_prepare_repaint(x, display_index);
+    if(moving && display->dirty) {
+        moving->move_pending=false;
+        moving=NULL;
+    }
 
     /*the frame must reach the panel whole, so hold the ENTIRE step back while
       any window that owes a repaint is still mid-frame, then composite and
@@ -340,16 +380,20 @@ void x_repaint(x_t* x, uint32_t display_index) {
       proceeds with whatever is stable. Deferring here, before anything is
       composited, loses no work: a window's dirty flags are only cleared inside
       draw_win, so the held windows are still owed next step.*/
+    uint64_t full_start=display->dirty ? x_now_us() : 0;
+    bool changed=display->dirty || x->current.drag_band_valid;
     {
         bool painting = false;
         xwin_t* w = x->win_head;
         while(w != NULL) {
-            if(w->ready && w->xinfo != NULL && !w->off_space && w->xinfo->visible &&
+            if(!x_motion_owns(w) && w->ready && w->xinfo != NULL && !w->off_space && w->xinfo->visible &&
                     w->xinfo->display_index == display_index &&
-                    (display->dirty || w->dirty || w->frame_dirty) &&
-                    !win_src_stable(x, w)) {
-                painting = true;
-                break;
+                    (display->dirty || w->dirty || w->frame_dirty)) {
+                changed=true;
+                if(!win_src_stable(x,w)) {
+                    painting=true;
+                    break;
+                }
             }
             w = w->next;
         }
@@ -404,13 +448,23 @@ void x_repaint(x_t* x, uint32_t display_index) {
     }
 
     if(overview_draw(x,display_index)) {
+        display->frame_kind=FPS_OVERVIEW;
         x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &display->desktop_rect);
         do_flush=true;
         goto cursor_pass;
     }
 
+    if(moving) {
+        grect_t r=moving->backdrop_rect;
+        x_blit(X_BACKDROP,moving->backdrop,0,0,r.w,r.h,display->g,r.x,r.y,r.w,r.h);
+        x_repaint_add_dirty(display->g,dirty_rects,&dirty_num,&r);
+        moving->backdrop_valid=false;
+        moving->shadow_valid=false;
+        display->frame_kind=FPS_MOVE;
+        do_flush=true;
+    }
     grect_t motion_damage;
-    x_slide_erase(x, display_index);
+    x_slide_erase(x, display_index, changed);
     if(x_motion_erase(x, display_index, &motion_damage)) {
         x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &motion_damage);
         do_flush = true;
@@ -450,10 +504,12 @@ void x_repaint(x_t* x, uint32_t display_index) {
 
     xwin_t* win = x->win_head;
     while(win != NULL) {
-        if(x_motion_owns(win) && win->xinfo->display_index == display_index) {
-            x_update_commit(x, win);
-        }
-        else if(win->ready &&
+        /* Only acknowledge a publication accepted by x_poll_updates.
+           A resize can publish its first frame while the desktop below
+           is being drawn. Acknowledging that late frame here would lose
+           it without setting ready or updating the WM handoff id.
+           The motion path already commits inside x_accept_update. */
+        if(!x_motion_owns(win) && win->ready &&
                 !win->off_space && win->xinfo->visible &&
                 win->xinfo->display_index == display_index) {
             if(display->dirty) {
@@ -478,7 +534,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
                       locked out of its handoff buffer) until the accept
                       timeout. When the window is uncovered the rebuild reads
                       whatever is in the buffer then.*/
-                    x_update_commit(x, win);
+                    if(win->accept_ms) x_update_commit(x, win);
                 }
                 else if(!display->dirty && !win_src_stable(x, win)) {
                     /*mid-frame, and nothing below it changed: the scan-out still
@@ -489,7 +545,9 @@ void x_repaint(x_t* x, uint32_t display_index) {
                 }
                 else {
                     grect_t win_dirty;
+                    uint64_t client_start=x_now_us();
                     if(draw_win(display->g, x, win, &win_dirty) == 0) {
+                        if(win->xinfo->style & XWIN_STYLE_FROST) display->frame_kind=FPS_GLASS;
                         /*the refresh repairs whatever this fresh repaint
                           wiped of the translucent parts of the windows
                           above: shadow bands, and for rounded frames the
@@ -497,23 +555,36 @@ void x_repaint(x_t* x, uint32_t display_index) {
                           shadow off whenever the theme cuts corners. The
                           function itself early-returns when the theme has
                           neither.*/
-                        if(!display->dirty)
-                            refresh_shadows_above(x, win, &win_dirty);
-                        x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &win_dirty);
+                        uint32_t parts=win->damage_used?win->damage.count:1;
+                        for(uint32_t i=0;i<parts;i++){
+                            grect_t d=win_dirty;
+                            if(win->damage_used){
+                                d=win->damage.rects[i];
+                                d.x+=win->xinfo->wsr.x;
+                                d.y+=win->xinfo->wsr.y;
+                            }
+                            if(!display->dirty && win!=moving)
+                                refresh_shadows_above(x, win, &d);
+                            x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &d);
+                        }
                         do_flush = true;
                     }
+                    x_phase(PH_CLIENT,client_start);
                     /*draw_win is the last reader of the published buffer - it
                       also handed it to xwm for the decorations - so the painter
                       may have it back now, and not a moment earlier*/
-                    x_update_commit(x, win);
+                    if(win->accept_ms) x_update_commit(x, win);
                 }
             }
         }
         win = win->next;
     }
 
-    if(x_motion_draw(x, display_index, &motion_damage) ||
+    if(full_start) x_phase(PH_FULL,full_start);
+    uint64_t anim_start=x_now_us();
+    if(x_motion_draw(x, display_index, &motion_damage, changed) ||
             x_slide_draw(x, display_index, &motion_damage)) {
+        x_phase(PH_ANIM,anim_start);
         x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &motion_damage);
         do_flush = true;
     }
@@ -565,6 +636,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
         x->current.drag_band_valid = false;
     }
 
+    if(dirty_num && !display->frame_kind) display->frame_kind=FPS_COMPOSE;
     if(display_index==x->current_display) pinyin_draw(x,display->g);
 cursor_pass:
     if(x->current_display == display_index) {

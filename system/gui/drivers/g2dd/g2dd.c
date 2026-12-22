@@ -65,6 +65,46 @@ static const char* const _g2dd_stat_name[G2DD_STAT_CMDS] = {
 	"fill_alpha"
 };
 
+/* Count actual BSP calls, independently of the legacy request timers.
+   A refused direct blur and a successful aligned retry count separately.
+   Do not count a clipped request, transparent no-op or CPU fallback as
+   a completed backend operation. FAILED/NOT_SUPPORTED allow replay. */
+enum g2dd_op {
+	OP_FILL, OP_FILL_ALPHA, OP_BLIT, OP_ALPHA, OP_SCALE, OP_SCALE_ALPHA,
+	OP_BLUR, OP_ROTATE, OP_BLIT_PHY, OP_ROTATE_PHY, OP_TRIANGLE, OP_COUNT
+};
+static const char* const op_names[OP_COUNT] = {
+	"fill", "fill_alpha", "blit", "blit_alpha", "scale", "scale_alpha",
+	"blur", "rotate", "blit_phy", "rotate_phy", "fill_tri"
+};
+enum { OP_OK, OP_REJECT, OP_ERROR, OP_CPU, OP_FIELDS };
+static uint64_t op_counts[OP_COUNT][OP_FIELDS];
+
+static int32_t record_op(enum g2dd_op op, int32_t rc) {
+	int field = rc == G2D_OK ? OP_OK :
+		(rc == G2D_ERR_FAILED || rc == G2D_ERR_NOT_SUPPORTED) ? OP_REJECT : OP_ERROR;
+	__atomic_fetch_add(&op_counts[op][field], 1, __ATOMIC_RELAXED);
+	return rc;
+}
+
+static void format_ops(char* buf, size_t size, int reset) {
+	size_t off = 0;
+	for(int i = 0; i < OP_COUNT; ++i) {
+		unsigned long long v[OP_FIELDS];
+		for(int k = 0; k < OP_FIELDS; ++k) {
+			uint64_t* counter = &op_counts[i][k];
+			v[k] = reset ? __atomic_exchange_n(counter, 0, __ATOMIC_RELAXED) :
+					__atomic_load_n(counter, __ATOMIC_RELAXED);
+		}
+		int n = snprintf(buf + off, size - off,
+				"%s ok=%llu reject=%llu error=%llu cpu=%llu\n",
+				op_names[i], v[OP_OK], v[OP_REJECT], v[OP_ERROR], v[OP_CPU]);
+		if(n < 0 || (size_t)n >= size - off)
+			return;
+		off += (size_t)n;
+	}
+}
+
 /* g2dd runs multi-task (device_run with multi_task=true): dev_cntl
    handlers execute on concurrent ipc worker threads. The kernel pins
    requests to the requesting client's core and serializes requests
@@ -991,13 +1031,22 @@ static int32_t g2d_blt_split(const g2d_attached_t* dst,
 		else {
 			ret = bsp_g2d_blt(src_buf, src_phy, src_w, src_h, sx, sy, aw, sh, dst->buffer, dst->phy, (int32_t)dst->width, (int32_t)dst->height, dx, dy, aw, sh);
 		}
+		record_op(use_alpha ? OP_ALPHA : OP_BLIT, ret);
 		if(ret != 0) {
-			/* A wedged/failed GPU must not leave the destination stale. */
+			/* Never replay a submitted fault: GPU ownership is unresolved. */
+			if(ret != G2D_ERR_FAILED && ret != G2D_ERR_NOT_SUPPORTED)
+				return ret;
+			__atomic_fetch_add(&op_counts[use_alpha ? OP_ALPHA : OP_BLIT][OP_CPU], 1,
+					__ATOMIC_RELAXED);
 			ret = g2d_cpu_blt(dst->buffer, (int32_t)dst->width, (int32_t)dst->height,
 					dx, dy, aw, sh, src_buf, src_w, src_h, sx, sy, use_alpha, alpha);
 		}
 	}
 	if(aw < sw) {
+		if(aw > 0 && ret != G2D_OK)
+			return ret;
+		__atomic_fetch_add(&op_counts[use_alpha ? OP_ALPHA : OP_BLIT][OP_CPU], 1,
+				__ATOMIC_RELAXED);
 		ret = g2d_cpu_blt(dst->buffer, (int32_t)dst->width, (int32_t)dst->height,
 				dx + aw, dy, sw - aw, sh,
 				src_buf, src_w, src_h, sx + aw, sy, use_alpha, alpha);
@@ -1032,10 +1081,13 @@ static int32_t g2dd_handle_fill_rect(proto_t* in, int* slot) {
 
 	if(((req.color >> 24) & 0xff) == 0xff) {
 		ret = bsp_g2d_fill(dst.buffer, dst.phy, (int32_t)dst.width, (int32_t)dst.height, req.rect.x, req.rect.y, req.rect.w, req.rect.h, req.color);
+		record_op(OP_FILL, ret);
 	}
 	else {
 		*slot = G2DD_STAT_FILL_ALPHA;
 		ret = bsp_g2d_fill_alpha(dst.buffer, dst.phy, (int32_t)dst.width, (int32_t)dst.height, req.rect.x, req.rect.y, req.rect.w, req.rect.h, req.color);
+		if(req.color >> 24)
+			record_op(OP_FILL_ALPHA, ret);
 	}
 	g2d_detach(&dst);
 	return ret;
@@ -1084,6 +1136,8 @@ static int32_t g2dd_handle_fill_triangle(proto_t* in, int* slot) {
 		*slot = G2DD_STAT_FILL_ALPHA;
 
 	ret = bsp_g2d_fill_triangle(dst.buffer, dst.phy, (int32_t)dst.width, (int32_t)dst.height, req.x1, req.y1, req.x2, req.y2, req.x3, req.y3, req.color);
+	if(req.color >> 24)
+		record_op(OP_TRIANGLE, ret);
 	g2d_detach(&dst);
 	return ret;
 }
@@ -1101,6 +1155,8 @@ static int32_t g2d_blit_render(const g2d_attached_t* dst,
 
 	if(dst == NULL || dst->buffer == NULL || src_buf == NULL || req == NULL)
 		return G2D_ERR_FAILED;
+	if(use_alpha && req->alpha == 0)
+		return G2D_OK;
 	if(sw <= 0 || sh <= 0 || req->dw <= 0 || req->dh <= 0)
 		return G2D_ERR_FAILED;
 
@@ -1127,10 +1183,12 @@ static int32_t g2d_blit_render(const g2d_attached_t* dst,
 	}
 
 	if(use_alpha != 0) {
-		return bsp_g2d_blt_alpha(src_buf, src_phy, src_w, src_h, sx, sy, sw, sh, dst->buffer, dst->phy, (int32_t)dst->width, (int32_t)dst->height, dx, dy, dw, dh, req->alpha);
+		return record_op(OP_SCALE_ALPHA,
+				bsp_g2d_blt_alpha(src_buf, src_phy, src_w, src_h, sx, sy, sw, sh, dst->buffer, dst->phy, (int32_t)dst->width, (int32_t)dst->height, dx, dy, dw, dh, req->alpha));
 	}
 
-	return bsp_g2d_blt(src_buf, src_phy, src_w, src_h, sx, sy, sw, sh, dst->buffer, dst->phy, (int32_t)dst->width, (int32_t)dst->height, dx, dy, dw, dh);
+	return record_op(OP_SCALE,
+			bsp_g2d_blt(src_buf, src_phy, src_w, src_h, sx, sy, sw, sh, dst->buffer, dst->phy, (int32_t)dst->width, (int32_t)dst->height, dx, dy, dw, dh));
 }
 
 /* blit src crop into the dst canvas; with rotation the crop goes into
@@ -1223,6 +1281,7 @@ static int32_t g2dd_handle_blit(proto_t* in, uint8_t use_alpha) {
 		goto done;
 	}
 	ret = bsp_g2d_rotate(cropped.buffer, cropped.phy, req.sw, req.sh, rotated.buffer, rotated.phy, rw, rh, degree);
+	record_op(OP_ROTATE, ret);
 	g2d_tmp_release(&cropped);
 	if(ret != 0) {
 		g2d_tmp_release(&rotated);
@@ -1271,6 +1330,7 @@ static int32_t g2dd_handle_rotate(proto_t* in) {
 			degree, &rw, &rh);
 	if(rw == (int32_t)dst.width && rh == (int32_t)dst.height) {
 		ret = bsp_g2d_rotate(src.buffer, src.phy, (int32_t)src.width, (int32_t)src.height, dst.buffer, dst.phy, rw, rh, degree);
+		record_op(OP_ROTATE, ret);
 	}
 
 	g2d_detach(&src);
@@ -1307,6 +1367,7 @@ static int32_t g2dd_handle_scale_to(proto_t* in) {
 	}
 	else {
 		ret = bsp_g2d_scale_to(src.buffer, src.phy, (int32_t)src.width, (int32_t)src.height, dst.buffer, dst.phy, (int32_t)dst.width, (int32_t)dst.height);
+		record_op(OP_SCALE, ret);
 	}
 
 	g2d_detach(&src);
@@ -1362,6 +1423,7 @@ static int32_t g2dd_handle_blit_to_phy(proto_t* in) {
 
 	G2DD_LOG("g2dd_handle_blit_to_phy %d x %d, src phy: 0x%08X, dst: 0x%08X sz:%d\n", src.width, src.height, src.phy, req.dst_phy, req.dst_size);
 	ret = bsp_g2d_blt_phy(src.buffer, src.phy, (int32_t)src.width, (int32_t)src.height, sx, sy, sw, sh, req.dst_phy, req.dst_size, req.dst_w, req.dst_h, req.pitch, dx, dy, dw, dh);
+	record_op(OP_BLIT_PHY, ret);
 done:
 	g2d_detach(&src);
 	return ret;
@@ -1413,6 +1475,7 @@ static int32_t g2dd_handle_rotate_to_phy(proto_t* in) {
 	G2DD_LOG("g2dd_handle_rotate_to_phy %d x %d crop %d,%d %dx%d rot %d -> 0x%08X +%d,%d\n",
 			src.width, src.height, req.sx, req.sy, req.sw, req.sh, degree, req.dst_phy, req.dx, req.dy);
 	ret = bsp_g2d_rotate_phy(src.buffer, src.phy, (int32_t)src.width, (int32_t)src.height, req.sx, req.sy, req.sw, req.sh, req.dst_phy, req.dst_size, req.dst_w, req.dst_h, req.pitch, req.dx, req.dy, degree);
+	record_op(OP_ROTATE_PHY, ret);
 done:
 	g2d_detach(&src);
 	return ret;
@@ -1523,6 +1586,15 @@ static char* g2d_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* 
 		return g2d_strdup(buf);
 	}
 
+	if(strcmp(argv[0], "ops") == 0) {
+		char buf[1536] = {0};
+		int reset = argc == 2 && argv[1] && strcmp(argv[1], "reset") == 0;
+		if(argc != 1 && !reset)
+			return g2d_strdup("usage: ops [reset]\n");
+		format_ops(buf, sizeof(buf), reset);
+		return g2d_strdup(buf);
+	}
+
 	/* `devcmd /dev/g2d stat` reports per-command request counts and
 	   average handler time, then whatever the back end has to add
 	   (bsp_g2d_cmd, e.g. the GPU's per-dispatch phase split);
@@ -1620,6 +1692,7 @@ static int32_t g2dd_blur_staged(const g2d_attached_t* dst,
 	ret = bsp_g2d_gaussian_blur(stage.buffer, stage.phy,
 			mip.buffer, mip.phy, aw, eh,
 			x - (int32_t)ex, y - (int32_t)ey, w, h, radius);
+	record_op(OP_BLUR, ret);
 	if(ret == G2D_OK) {
 		for(int32_t i = 0; i < h; i++) {
 			memcpy(dst->buffer + (uint32_t)(y + i) * dst->width + (uint32_t)x,
@@ -1688,6 +1761,7 @@ static int32_t g2dd_handle_gaussian_blur(proto_t* in) {
 	if(gpu_eligible) {
 		if(g2d_attach(&req.tmp, &tmp) == 0) {
 			ret = bsp_g2d_gaussian_blur(dst.buffer, dst.phy, tmp.buffer, tmp.phy, (int32_t)dst.width, (int32_t)dst.height, x, y, w, h, req.radius);
+			record_op(OP_BLUR, ret);
 			g2d_detach(&tmp);
 		}
 	}

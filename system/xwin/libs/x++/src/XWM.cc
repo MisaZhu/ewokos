@@ -4,6 +4,9 @@
 #include <font/font.h>
 #include <tinyjson/tinyjson.h>
 #include <graph/graph_image.h>
+#include <graph/graph_g2d.h>
+#include <g2dclient/g2dclient.h>
+#include <limits.h>
 #include <x++/X.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -403,6 +406,50 @@ static void draw_desktop(graph_t* g, void* p) {
 	((XWM*)p)->__drawDesktop(g);
 }
 
+/* Adreno's native pitch is a multiple of 64 bytes. Keep the aligned
+   storage separate from the requested rectangle to avoid exposing the
+   padding or including it in the blur. Other engines retain their layout. */
+int XWM::frostPitch(int width) {
+	static int align = -1;
+	if(align < 0) {
+		uint32_t version = 0;
+		align = g2d_get_version(&version) == 0 && version == 690;
+	}
+	return align && width > 0 && width <= INT_MAX-15 ? (width+15)&~15 : width;
+}
+
+graph_t* XWM::frostCanvas(int pitch, int height) {
+	if(pitch <= 0 || height <= 0 || pitch > INT_MAX/4/height)
+		return NULL;
+	graph_t* g = graph_new_shm(pitch, height);
+	if(g == NULL)
+		g = graph_new(NULL, pitch, height);
+	if(g && !g->buffer) {
+		graph_free(g);
+		return NULL;
+	}
+	return g;
+}
+
+void XWM::blurFrost(graph_t* g, int width, int radius) {
+	if(radius <= 0 || width <= 0 || width > g->w)
+		return;
+	/* libgraph's counters are process-local. Sample only this call, not
+	   shadow masks or any blur dispatched by xserverd. The WM's draw
+	   callbacks are serialized. Log first use, then powers of two. */
+	static uint32_t device, local;
+	uint32_t before, after, unsupported, canvas, rect, tmp, driver;
+	graph_g2d_blur_stats(&before, NULL, NULL, NULL, NULL, NULL);
+	graph_gaussian_blur(g, 0, 0, width, g->h, radius);
+	graph_g2d_blur_stats(&after, &unsupported, &canvas, &rect, &tmp, &driver);
+	uint32_t count = after != before ? ++device : ++local;
+	if((count & (count-1)) == 0)
+		slog("xwm frost device=%u local=%u size=%dx%d pitch=%d shm=%d "
+		     "wm-all-blur declines unsupported=%u canvas=%u rect=%u tmp=%u driver=%u\n",
+		     device, local, width, g->h, g->w, g->shm_id > 0,
+		     unsupported, canvas, rect, tmp, driver);
+}
+
 void XWM::drawBGEffect(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinfo_t* info, bool top) {
 	if(top || xwm.theme.bgEffect == BG_EFFECT_NONE)
 		return;
@@ -426,7 +473,7 @@ void XWM::drawBGEffect(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 	/*work on a private copy of the backdrop, never on desktop_g itself: the
 	  frame_blur snapshot is reused across frames, so blurring it in place
 	  would feed the previous blur back and smear a bit more every frame.*/
-	graph_t* bg = graph_new_shm(w, h);
+	graph_t* bg = frostCanvas(xwm.theme.bgEffect == BG_EFFECT_GAUSSIAN ? frostPitch(w) : w, h);
 	if(bg == NULL)
 		return;
 	graph_blt(desktop_g, sx, sy, w, h, bg, 0, 0, w, h);
@@ -440,7 +487,7 @@ void XWM::drawBGEffect(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 			graph_draw_dot_pattern(bg, 0, 0, w, h, 0x33ffffff, 0x33000000, 2, 1);
 			break;
 		case BG_EFFECT_GAUSSIAN:
-			graph_gaussian_blur(bg, 0, 0, w, h, 3);
+			blurFrost(bg, w, 3);
 			break;
 		case BG_EFFECT_TRANSPARENT:
 		default:

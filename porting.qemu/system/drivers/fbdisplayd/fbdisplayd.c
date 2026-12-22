@@ -14,6 +14,17 @@ static uint32_t flush(const disp_info_t* fbinfo, const graph_t* g) {
     return virt_fb_publish(g->buffer, fbinfo->size);
 }
 
+static uint32_t flush_batch(const disp_info_t* info, const graph_t* g,
+        const grect_t* rects, uint32_t count) {
+    if((uint32_t)g->w != info->width || (uint32_t)g->h != info->height ||
+            count > VIRT_FB_DAMAGE_MAX)
+        return 0;
+    virt_fb_rect_t damage[VIRT_FB_DAMAGE_MAX];
+    for(uint32_t i = 0; i < count; i++)
+        damage[i] = (virt_fb_rect_t){rects[i].x, rects[i].y, rects[i].w, rects[i].h};
+    return virt_fb_publish_damage(g->buffer, info->size, damage, count);
+}
+
 static disp_info_t* get_info(void) {
     return bsp_get_fbinfo();
 }
@@ -57,7 +68,7 @@ int main(int argc, char** argv) {
     fbdisplayd.flush = flush;
     fbdisplayd.init = init;
     fbdisplayd.get_info = get_info;
-    /* Submit all dirty rectangles together via the full-frame hook. */
+    fbdisplayd_set_flush_batch(flush_batch);
 
     int res = fbdisplayd_run(&fbdisplayd, mnt_point, 640, 480, _conf_file, _display_index);
     return res;

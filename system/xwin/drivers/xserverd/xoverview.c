@@ -1,3 +1,5 @@
+#include "xgpu.h"
+#include <graph/graph_g2d.h>
 #include <string.h>
 #include <font/font.h>
 #include "xoverview.h"
@@ -172,37 +174,24 @@ static void preview(graph_t* g,xwin_t* w,grect_t r) {
     if(height>r.h) {height=r.h; width=(int64_t)src->w*height/src->h;}
     if(width<=0 || height<=0) return;
     int x0=r.x+(r.w-width)/2, y0=r.y+(r.h-height)/2;
-    uint64_t step=((uint64_t)src->w<<16)/width;
-    for(int y=0;y<height;y++) {
-        if(y+y0<0 || y+y0>=g->h) continue;
-        uint32_t* row=src->buffer+((int64_t)y*src->h/height)*src->w;
-        uint32_t* out=g->buffer+(y+y0)*g->w;
-        for(int i=0;i<width;i++) {
-            if(x0+i<0 || x0+i>=g->w) continue;
-            uint32_t c=row[(i*step)>>16];
-            if(c>>24) out[x0+i]=c|0xff000000;
-        }
-    }
+    x_stretch(X_PREVIEW,src,g,(grect_t){x0,y0,width,height});
 }
 
 static void backdrop(x_t* x,graph_t* g) {
     if(!view.backdrop) {
         if(draw_desktop(x,view.display)<0) graph_set(g,0,0,g->w,g->h,0xff203258);
         if(view.wallpaper) graph_free(view.wallpaper);
-        view.wallpaper=graph_scale_fitf(g,g->w/5,g->h/5);
-        graph_t* low=graph_scale_fitf(g,g->w/8,g->h/8);
-        if(low && low->buffer) {
-            graph_gaussian_blur(low,0,0,low->w,low->h,4);
-            graph_scale_fit_tof_cpu(low,g);
-        }
-        if(low) graph_free(low);
+        view.wallpaper=x_scratch(g->w/5,g->h/5);
+        /* Avoid a full-screen NC readback just for the tiny desktop strip. */
+        if(view.wallpaper && (graph_g2d_avaliable(g)!=0 ||
+                graph_g2d_avaliable(view.wallpaper)!=0 ||
+                graph_blt_g2d(g,0,0,g->w,g->h,view.wallpaper,0,0,
+                        view.wallpaper->w,view.wallpaper->h)!=0))
+            graph_scale_fit_tof_cpu(g,view.wallpaper);
+        x_frost(X_OVERVIEW_BLUR,g,g,g->w/8,g->h/8,4);
         graph_fill_rect(g,0,0,g->w,g->h,0x92101c38);
-        view.backdrop=graph_dup(g);
-        if(view.backdrop && !view.backdrop->buffer) {
-            graph_free(view.backdrop);
-            view.backdrop=NULL;
-        }
-    } else graph_blt(view.backdrop,0,0,g->w,g->h,g,0,0,g->w,g->h);
+        view.backdrop=x_snapshot(X_OVERVIEW,g);
+    } else x_blit(X_OVERVIEW, view.backdrop,0,0,g->w,g->h,g,0,0,g->w,g->h);
 }
 
 bool overview_draw(x_t* x, uint32_t display) {
@@ -226,7 +215,7 @@ bool overview_draw(x_t* x, uint32_t display) {
         graph_fill_round(g,l-6,t-6,sw+12,sh+12,8,
             hot?0xff75dbff:i==x->active_space?0xfff0f6ff:0x503b5078);
         if(view.wallpaper && view.wallpaper->buffer)
-            graph_blt(view.wallpaper,0,0,sw,sh,g,l,t,sw,sh);
+            x_blit(X_OVERVIEW, view.wallpaper,0,0,sw,sh,g,l,t,sw,sh);
         char title[24];
         snprintf(title,sizeof(title),"Desktop %d",i+1);
         label(g,l+sw/2,t+sh+u,title,u,0xffffffff);

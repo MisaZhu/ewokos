@@ -246,6 +246,16 @@ everything below are all unchanged. The decoration ring already sitting in
 	volatile uint32_t ws_damage_valid;
 } xinfo_t;
 
+/* Optional trailer of the client-allocated xinfo shared segment only.
+ * Never part of the WM's xinfo_t IPC copy. Old servers consume the
+ * nonzero valid flag and ws_damage bounding box as before. */
+#define X_DAMAGE_MAX 16
+#define X_DAMAGE_LIST 0x58444D31u
+typedef struct {
+    uint32_t version, count;
+    grect_t rects[X_DAMAGE_MAX];
+} xdamage_t;
+
 typedef struct {
 	int32_t id;
 	uint32_t fps;

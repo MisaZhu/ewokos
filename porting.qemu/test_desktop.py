@@ -32,6 +32,8 @@ def terminal_position(root):
 
 
 def qmp(proc, name, **arguments):
+    if hasattr(proc, "ramfb"):
+        proc.ramfb.input(name, arguments)
     proc.stdin.write(json.dumps({"execute": name, "arguments": arguments}) + "\n")
     proc.stdin.flush()
     for line in proc.stdout:

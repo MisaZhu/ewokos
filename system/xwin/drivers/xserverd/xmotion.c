@@ -1,3 +1,4 @@
+#include "xgpu.h"
 #include <string.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/kernel_tic.h>
@@ -9,12 +10,16 @@
 static struct {
     xwin_t* owner;
     uint32_t display;
+    x_path_t path;
     graph_t* snapshot;
     graph_t* under;
-    grect_t from, to, last;
+    grect_t from, to, last, bounds;
     uint64_t start;
     unsigned frames;
+    bool transferred;
 } motion;
+
+static unsigned run_id;
 
 static xdock_tile_t tiles[X_DOCK_MAX];
 static unsigned tile_count;
@@ -56,12 +61,45 @@ bool x_motion_owns(xwin_t* win) {
     return motion.owner && win == motion.owner;
 }
 
+/* Slide and motion share one 32 MiB budget. Only private scratch can be
+ * recycled, never a canvas whose id has been published to another process.
+ * A snapshot must match exactly. A backing store may be larger because all
+ * reads and writes use explicit rects relative to motion.bounds. */
+static graph_t* spare[2];
+
+static void recycle(unsigned slot, graph_t* g) {
+    if(!g) return;
+    if(!spare[slot] && g->shm_id>0 && (int64_t)g->w*g->h<=4096*1024)
+        spare[slot]=g;
+    else graph_free(g);
+}
+
+void x_motion_trim(void) {
+    for(unsigned i=0;i<2;i++) {
+        if(spare[i]) graph_free(spare[i]);
+        spare[i]=NULL;
+    }
+}
+
+static graph_t* scratch(unsigned slot, int w, int h, bool exact) {
+    graph_t* g=spare[slot];
+    spare[slot]=NULL;
+    if(g) {
+        if((g->w==w && g->h==h) || (!exact && g->w>=w && g->h>=h)) return g;
+        graph_free(g);
+    }
+    return x_scratch(w,h);
+}
+
 void x_motion_cancel(x_t* x) {
     if(!motion.owner) return;
     x_dirty(x, motion.display);
-    graph_free(motion.snapshot);
-    graph_free(motion.under);
+    uint64_t start=x_now_us();
+    if(motion.transferred) graph_free(motion.snapshot);
+    else recycle(1,motion.snapshot);
+    recycle(0,motion.under);
     memset(&motion, 0, sizeof motion);
+    x_phase(PH_RELEASE,start);
 }
 
 void x_motion_update(x_t* x, xwin_t* win, grect_t old, grect_t workspace, uint32_t state) {
@@ -83,41 +121,58 @@ void x_motion_update(x_t* x, xwin_t* win, grect_t old, grect_t workspace, uint32
             target.x < -g->w || target.y < -g->h || target.x > g->w || target.y > g->h)
         return;
 
+    uint64_t start=x_now_us();
     x_motion_cancel(x);
-    graph_t* snap = graph_dup(win->frame_g);
-    if(!snap) return;
+    /* The caller rebuilds on every frame size change. Keep the retiring
+       decoration as the old picture instead of allocating and copying it.
+       All work occurs under the compositor lock. The caller drops the WM
+       mapping in the same batch as the old workspace before unlocking. */
+    bool transfer=old.w!=target.w || old.h!=target.h;
+    graph_t* src=NULL;
+    int64_t dx=(int64_t)workspace.x-old.x, dy=(int64_t)workspace.y-old.y;
     /* Some themes and edge-to-edge windows only store a decoration ring.
      * Never sample a live blocking canvas in the middle of a paint. */
     if(state == XWIN_STATE_MAX || !x->config.xwm_theme.frameAlpha) {
-        graph_t* src = win_comp_src(win);
-        int64_t dx = (int64_t)workspace.x-old.x, dy = (int64_t)workspace.y-old.y;
+        src=win_comp_src(win);
         if(!src || !src->buffer || dx < 0 || dy < 0 || dx >= old.w || dy >= old.h ||
-                (!info->fps_async && info->painting && !info->update_requested)) {
-            graph_free(snap);
+                (!info->fps_async && info->painting && !info->update_requested))
             return;
-        }
-        graph_blt(src,0,0,src->w,src->h,snap,dx,dy,src->w,src->h);
     }
     if(change) {
         grect_t foot = dock_target(x, info, g);
         if(hidden) target = foot;
         else old = foot;
     }
-    int w = old.w > target.w ? old.w : target.w;
-    int h = old.h > target.h ? old.h : target.h;
-    graph_t* under = graph_new(NULL, w, h);
-    if(!under || !under->buffer) {
-        graph_free(snap);
-        graph_free(under);
-        return;
+    /* Every interpolated footprint lies inside this union. Keep one clean
+       backing image across the run, refreshing only on actual scene damage. */
+    grect_t bounds=old;
+    rect_union_to(&bounds,&target);
+    if(!rect_clip_to_graph(g,&bounds)) return;
+    graph_t* under=scratch(0,bounds.w,bounds.h,false);
+    if(!under) return;
+    graph_t* snap=win->frame_g;
+    if(!transfer) {
+        snap=scratch(1,win->frame_g->w,win->frame_g->h,true);
+        if(!snap) {
+            graph_free(under);
+            return;
+        }
+        x_blit(X_SAVE,win->frame_g,0,0,snap->w,snap->h,snap,0,0,snap->w,snap->h);
     }
+    if(src) x_blit(X_SAVE,src,0,0,src->w,src->h,snap,dx,dy,src->w,src->h);
+    if(transfer) win->frame_g=NULL;
+    motion.transferred=transfer;
+    run_id++;
+    motion.bounds=bounds;
     motion.owner = win;
+    motion.path = change ? X_MINIMIZE : X_ZOOM;
     motion.snapshot = snap;
     motion.under = under;
     motion.display = info->display_index;
     motion.from = old;
     motion.to = target;
     x_dirty(x, motion.display);
+    x_phase(PH_SNAPSHOT,start);
 }
 
 void x_motion_tick(x_t* x, uint32_t display) {
@@ -131,12 +186,14 @@ void x_motion_tick(x_t* x, uint32_t display) {
 bool x_motion_erase(x_t* x, uint32_t display, grect_t* damage) {
     if(!motion.owner || motion.display != display || !motion.frames) return false;
     grect_t r = motion.last;
-    graph_blt(motion.under,0,0,r.w,r.h,x->displays[display].g,r.x,r.y,r.w,r.h);
+    if(!grect_insect(&motion.bounds,&r)) return false;
+    x_blit(X_SAVE, motion.under,r.x-motion.bounds.x,r.y-motion.bounds.y,
+            r.w,r.h,x->displays[display].g,r.x,r.y,r.w,r.h);
     *damage = r;
     return true;
 }
 
-bool x_motion_draw(x_t* x, uint32_t display, grect_t* damage) {
+bool x_motion_draw(x_t* x, uint32_t display, grect_t* damage, bool changed) {
     if(!motion.owner || motion.display != display) return false;
     graph_t* dst = x->displays[display].g;
     graph_t* src = motion.snapshot;
@@ -149,28 +206,13 @@ bool x_motion_draw(x_t* x, uint32_t display, grect_t* damage) {
     grect_t a = motion.from, b = motion.to;
     grect_t r = {a.x+(b.x-a.x)*t, a.y+(b.y-a.y)*t,
                  a.w+(b.w-a.w)*t, a.h+(b.h-a.h)*t};
-    graph_blt(dst,r.x,r.y,r.w,r.h,motion.under,0,0,r.w,r.h);
-    /* A clipped nearest-neighbour stretch. No per-frame allocations or
-     * canvas IPC, and the next pass only erases the previous footprint. */
-    int left = r.x < 0 ? -r.x : 0;
-    int right = r.x+r.w > dst->w ? dst->w-r.x : r.w;
-    uint64_t step = ((uint64_t)src->w<<16)/r.w;
-    for(int y = r.y < 0 ? -r.y : 0; y < r.h && r.y+y < dst->h; y++) {
-        uint32_t* row = src->buffer + (y*src->h/r.h)*src->w;
-        uint32_t* out = dst->buffer + (r.y+y)*dst->w;
-        uint64_t u = left*step;
-        for(int i=left; i<right; i++,u+=step) {
-            uint32_t c = row[u>>16];
-            unsigned alpha = c>>24;
-            if(alpha == 255) out[r.x+i] = c;
-            else if(alpha) {
-                uint32_t bg = out[r.x+i];
-                uint32_t rb = ((c&0xff00ff)*alpha+(bg&0xff00ff)*(256-alpha))>>8;
-                uint32_t green = ((c&0xff00)*alpha+(bg&0xff00)*(256-alpha))>>8;
-                out[r.x+i] = 0xff000000 | (rb&0xff00ff) | (green&0xff00);
-            }
-        }
+    if(!motion.frames || changed) {
+        grect_t b=motion.bounds;
+        x_blit(X_SAVE,dst,b.x,b.y,b.w,b.h,motion.under,0,0,b.w,b.h);
     }
+    x->displays[display].frame_kind=motion.path==X_ZOOM ? FPS_ZOOM : FPS_MINIMIZE;
+    x->displays[display].frame_run=run_id;
+    x_stretch(motion.path, src, dst, r);
     *damage = motion.last = r;
     motion.frames++;
     x_repaint_req(x, display);
@@ -186,12 +228,16 @@ static struct {
     uint64_t start;
     unsigned frames;
     uint32_t display;
-    bool forward;
+    bool forward, reuse;
 } slide;
 
+bool x_transition_active(void) {
+    return motion.owner || slide.outgoing;
+}
+
 void x_slide_cancel(x_t* x) {
-    if(slide.outgoing) graph_free(slide.outgoing);
-    if(slide.incoming) graph_free(slide.incoming);
+    recycle(0,slide.outgoing);
+    recycle(1,slide.incoming);
     if(slide.frames) x_dirty(x, slide.display);
     memset(&slide, 0, sizeof slide);
 }
@@ -204,25 +250,33 @@ void x_slide_begin(x_t* x, bool forward) {
     grect_t r = x_work_area(x, display);
     if(r.w < 2 || r.h < 2 || r.y < 0 || (int64_t)r.y+r.h > g->h ||
             (int64_t)r.w*r.h > 4096*2160) return;
-    slide.outgoing = graph_new(NULL, r.w, r.h);
-    slide.incoming = graph_new(NULL, r.w, r.h);
+    for(int i=0;i<2;i++) {
+        if(spare[i] && (spare[i]->w!=r.w || spare[i]->h!=r.h)) {
+            graph_free(spare[i]);
+            spare[i]=NULL;
+        }
+    }
+    slide.outgoing = spare[0] ? spare[0] : x_scratch(r.w, r.h);
+    slide.incoming = spare[1] ? spare[1] : x_scratch(r.w, r.h);
+    spare[0]=spare[1]=NULL;
     if(!slide.outgoing || !slide.outgoing->buffer ||
             !slide.incoming || !slide.incoming->buffer) {
         x_slide_cancel(x);
         return;
     }
+    run_id++;
     slide.area = r;
     slide.forward = forward;
     slide.display = display;
-    graph_blt(g, 0, r.y, r.w, r.h, slide.outgoing, 0, 0, r.w, r.h);
+    x_blit(X_SLIDE, g, 0, r.y, r.w, r.h, slide.outgoing, 0, 0, r.w, r.h);
     graph_t* saved = x->cursor.saved;
     if(saved)
-        graph_blt(saved, 0, 0, saved->w, saved->h, slide.outgoing,
+        x_blit(X_SLIDE, saved, 0, 0, saved->w, saved->h, slide.outgoing,
                 x->cursor.old_pos.x-x->cursor.offset.x,
                 x->cursor.old_pos.y-x->cursor.offset.y-r.y, saved->w, saved->h);
 }
 
-void x_slide_erase(x_t* x, uint32_t display) {
+void x_slide_erase(x_t* x, uint32_t display, bool changed) {
     if(!slide.incoming || display != slide.display) return;
     graph_t* g = x_display_graph(x, display);
     grect_t r = slide.area;
@@ -231,8 +285,9 @@ void x_slide_erase(x_t* x, uint32_t display) {
         x_slide_cancel(x);
         return;
     }
-    if(slide.frames)
-        graph_blt(slide.incoming, 0, 0, r.w, r.h, g, 0, r.y, r.w, r.h);
+    slide.reuse=slide.frames && !changed;
+    if(slide.frames && changed && !x->displays[display].dirty)
+        x_blit(X_SLIDE, slide.incoming, 0, 0, r.w, r.h, g, 0, r.y, r.w, r.h);
 }
 
 bool x_slide_draw(x_t* x, uint32_t display, grect_t* damage) {
@@ -244,11 +299,14 @@ bool x_slide_draw(x_t* x, uint32_t display, grect_t* damage) {
     }
     grect_t r = slide.area;
     *damage = r;
+    x->displays[display].frame_kind=FPS_SLIDE;
+    x->displays[display].frame_run=run_id;
     uint64_t now = kernel_tic_ms(NULL);
     if(!slide.frames) slide.start = now;
     uint64_t age = now-slide.start;
     if((age >= 300 && slide.frames >= 6) || age > 700) {
-        /* The incoming desktop has already been restored. */
+        if(slide.reuse)
+            x_blit(X_SLIDE,slide.incoming,0,0,r.w,r.h,g,0,r.y,r.w,r.h);
         slide.frames = 0;
         x_slide_cancel(x);
         return true;
@@ -258,12 +316,13 @@ bool x_slide_draw(x_t* x, uint32_t display, grect_t* damage) {
     if(t > limit) t = limit;
     int enter = (int)(r.w*t*t*(3-2*t));
     int leave = r.w-enter;
-    graph_blt(g, 0, r.y, r.w, r.h, slide.incoming, 0, 0, r.w, r.h);
+    if(!slide.reuse)
+        x_blit(X_SLIDE, g, 0, r.y, r.w, r.h, slide.incoming, 0, 0, r.w, r.h);
     if(leave > 0)
-        graph_blt(slide.outgoing, slide.forward ? enter : 0, 0, leave, r.h,
+        x_blit(X_SLIDE, slide.outgoing, slide.forward ? enter : 0, 0, leave, r.h,
                 g, slide.forward ? 0 : enter, r.y, leave, r.h);
     if(enter > 0)
-        graph_blt(slide.incoming, slide.forward ? 0 : leave, 0, enter, r.h,
+        x_blit(X_SLIDE, slide.incoming, slide.forward ? 0 : leave, 0, enter, r.h,
                 g, slide.forward ? leave : 0, r.y, enter, r.h);
     slide.frames++;
     x_repaint_req(x, display);

@@ -139,6 +139,9 @@ static int xwin_update_info(xwin_t* xwin, uint8_t type) {
           skipped for the old canvas has nothing left to publish: drop it.
           Every rebuild is followed by a repaint which renders a fresh frame.*/
         xwin_present_pending_set(xwin, false);
+        xwin->handoff_version = 0;
+        xwin->damage_list.count = 0;
+        xwin->damage_full = true;
         xwin->present_ws_g_id = -1;
         xwin->present_direct = false;
         xwin->direct_frame_valid = false;
@@ -222,12 +225,12 @@ xwin_t* xwin_open(x_t* xp, int32_t disp_index, int x, int y, int w, int h, const
 
     key_t key = 0;
     uint32_t uuid = proc_get_uuid(getpid());
-    int32_t xinfo_shm_id = xwin_alloc_shm(uuid, sizeof(xinfo_t), 0666 |IPC_CREAT|IPC_EXCL, &key);
+    int32_t xinfo_shm_id = xwin_alloc_shm(uuid, sizeof(xinfo_t)+sizeof(xdamage_t), 0666 |IPC_CREAT|IPC_EXCL, &key);
     if(xinfo_shm_id == -1) {
         /* #region debug-point B:shmget-xinfo */
         slog("[DEBUG][B] xwin_open shmget failed pid=%d uuid=%u key=%x title=%s ptr=%llx size=%d\n",
                         getpid(), uuid, (uint32_t)key,
-                        title == NULL ? "<null>" : title, (unsigned long long)(ewokos_addr_t)ret, (int)sizeof(xinfo_t));
+                        title == NULL ? "<null>" : title, (unsigned long long)(ewokos_addr_t)ret, (int)(sizeof(xinfo_t)+sizeof(xdamage_t)));
         /* #endregion */
         close(fd);
         free(ret);
@@ -258,7 +261,7 @@ xwin_t* xwin_open(x_t* xp, int32_t disp_index, int x, int y, int w, int h, const
     // Must be ready before the first xwin_update_info() below: its
     // REBUILD path takes painting_lock to serialize against repaints
     pthread_mutex_init(&ret->painting_lock, NULL);
-    memset(ret->xinfo, 0, sizeof(xinfo_t));
+    memset(ret->xinfo, 0, sizeof(xinfo_t)+sizeof(xdamage_t));
     ret->xinfo->ws_g_shm_id = -1;
     ret->xinfo->win = xwin_handle(ret);
     ret->xinfo->style = style;
@@ -360,6 +363,7 @@ static graph_t* x_get_graph(xwin_t* xwin, graph_t* g) {
             shmdt(*cache);
         *cache = p;
         *cache_id = shm_id;
+        xwin->damage_full = true;
         /*on_resize tracks the workspace geometry, which only changes on a
           server rebuild (a fresh ws_g shm id).*/
         if(xwin->on_resize != NULL) {
@@ -400,6 +404,7 @@ static graph_t* x_get_flip_graph(xwin_t* xwin, graph_t* g) {
             shmdt(xwin->ws_g2_shm);
         xwin->ws_g2_shm = p;
         xwin->ws_g2_shm_id = shm_id;
+        xwin->damage_full = true;
     }
 
     g->buffer = xwin->ws_g2_shm;
@@ -410,7 +415,8 @@ static graph_t* x_get_flip_graph(xwin_t* xwin, graph_t* g) {
     return g;
 }
 
-static void xwin_publish_damage_locked(xwin_t* xwin);
+#include "damage_list.h"
+static void xwin_publish_damage_locked(xwin_t* xwin, bool flip);
 
 int xwin_present_direct(xwin_t* xwin, graph_t* src) {
     graph_t front;
@@ -421,7 +427,7 @@ int xwin_present_direct(xwin_t* xwin, graph_t* src) {
     /* The server owns ws_g2 until it clears update_requested.  Leave the
        caller's ws_g untouched when that buffer is busy so the normal
        xwin_flip_locked fallback can preserve the finished frame for retry. */
-    if(xwin->xinfo->update_requested != 0)
+    if(__atomic_load_n(&xwin->xinfo->update_requested, __ATOMIC_ACQUIRE) != 0)
         return 0;
     memset(&front, 0, sizeof(graph_t));
     if(x_get_flip_graph(xwin, &front) == NULL || front.buffer == NULL)
@@ -434,7 +440,7 @@ int xwin_present_direct(xwin_t* xwin, graph_t* src) {
     /*a direct present hands over a foreign source, not the ws_g the staged
       damage describes: claim the whole frame*/
     xwin->damage_full = true;
-    xwin_publish_damage_locked(xwin);
+    xwin_publish_damage_locked(xwin,false);
     xwin->xinfo->front_index = 1;
     xwin->xinfo->painting = 0;
     __sync_synchronize();
@@ -459,7 +465,7 @@ static bool xwin_flip_locked(xwin_t* xwin) {
         return false;
     /*the invariant that keeps ws_g2 stable while the server composites it:
       publish only once the previous submission was consumed*/
-    if(xwin->xinfo->update_requested != 0)
+    if(__atomic_load_n(&xwin->xinfo->update_requested, __ATOMIC_ACQUIRE) != 0)
         return false;
 
     graph_t g;
@@ -473,11 +479,21 @@ static bool xwin_flip_locked(xwin_t* xwin) {
 
     xwin->xinfo->painting = 1;
     __sync_synchronize();
-    graph_blt(&g, 0, 0, g.w, g.h, &front, 0, 0, front.w, front.h);
+    if(damage_can_copy(xwin, g.w, g.h) && g.w == front.w && g.h == front.h) {
+        /* Preserve untouched pixels. Retry presents reuse the entire damage
+           union, including all intervening paints while the server was busy. */
+        for(uint32_t i=0;i<xwin->damage_list.count;i++) {
+            grect_t d = xwin->damage_list.rects[i];
+            graph_blt(&g, d.x, d.y, d.w, d.h, &front, d.x, d.y, d.w, d.h);
+        }
+    } else {
+        xwin->damage_full = true;
+        graph_blt(&g, 0, 0, g.w, g.h, &front, 0, 0, front.w, front.h);
+    }
     /* ws_g now contains the frame that was just published, so a later
        event-thread retry is allowed to use it again. */
     xwin->direct_frame_valid = false;
-    xwin_publish_damage_locked(xwin);
+    xwin_publish_damage_locked(xwin,true);
     xwin->xinfo->front_index = 1;
     xwin->xinfo->painting = 0;
     __sync_synchronize();
@@ -495,27 +511,8 @@ static bool xwin_flip_locked(xwin_t* xwin) {
 void xwin_set_damage(xwin_t* xwin, const grect_t* r) {
     if(xwin == NULL || xwin->xinfo == NULL)
         return;
-    xwin->damage_staged = true;
-    xwin->damage_ws_g_id = xwin->xinfo->ws_g_shm_id;
-    if(r == NULL || r->w <= 0 || r->h <= 0) {
-        xwin->damage_full = true;
-        return;
-    }
-    if(xwin->damage_full)
-        return;
-    if(xwin->damage_rect.w <= 0 || xwin->damage_rect.h <= 0) {
-        xwin->damage_rect = *r;
-        return;
-    }
-    grect_t* d = &xwin->damage_rect;
-    int32_t x1 = r->x < d->x ? r->x : d->x;
-    int32_t y1 = r->y < d->y ? r->y : d->y;
-    int32_t x2 = (r->x + r->w) > (d->x + d->w) ? (r->x + r->w) : (d->x + d->w);
-    int32_t y2 = (r->y + r->h) > (d->y + d->h) ? (r->y + r->h) : (d->y + d->h);
-    d->x = x1;
-    d->y = y1;
-    d->w = x2 - x1;
-    d->h = y2 - y1;
+    damage_add(xwin,r,xwin->xinfo->wsr.w,xwin->xinfo->wsr.h);
+
 }
 
 /*Latch the staged damage into the shared xinfo right before the frame is
@@ -524,18 +521,8 @@ void xwin_set_damage(xwin_t* xwin, const grect_t* r) {
   staging) means the whole frame: apps that never call xwin_set_damage keep
   the full-frame path. Caller holds painting_lock and writes this before
   the release barrier that publishes update_requested.*/
-static void xwin_publish_damage_locked(xwin_t* xwin) {
-    if(xwin->damage_staged && !xwin->damage_full &&
-            xwin->damage_ws_g_id == xwin->xinfo->ws_g_shm_id) {
-        xwin->xinfo->ws_damage = xwin->damage_rect;
-        xwin->xinfo->ws_damage_valid = 1;
-    }
-    else {
-        xwin->xinfo->ws_damage_valid = 0;
-    }
-    xwin->damage_staged = false;
-    xwin->damage_full = false;
-    memset(&xwin->damage_rect, 0, sizeof(grect_t));
+static void xwin_publish_damage_locked(xwin_t* xwin, bool flip) {
+    damage_publish(xwin,(xdamage_t*)(xwin->xinfo+1),flip);
 }
 
 /*how many skipped presents one event-loop tick retries at most; the rest are
@@ -677,16 +664,20 @@ void xwin_repaint(xwin_t* xwin) {
     /* Each repaint starts with a clean handoff mode.  In particular, a
        failed workspace remap must never inherit a previous direct publish. */
     xwin->present_direct = false;
-    graph_t g;
+    graph_t g = {0};
     if(xwin_fetch_graph(xwin, &g) != NULL) {
         if(xwin->on_repaint != NULL) {
             /*An app may flip its alpha from inside here - widget++'s
               ConsoleWidget::drawBG does. xwin_set_alpha then latches the server
               notify instead of issuing it mid-frame; run it now that the
               callback is done with the canvas.*/
+            /* Keep the pending rectangle, but require the new repaint to
+               independently declare damage or conservatively escalate. */
+            xwin->damage_staged = false;
             xwin->in_repaint = true;
             xwin->on_repaint(xwin, &g);
             xwin->in_repaint = false;
+            if(!xwin->damage_staged) xwin->damage_full = true;
             if(xwin->alpha_refresh_pending) {
                 xwin->alpha_refresh_pending = false;
                 /*the callback may have torn the window down*/
@@ -777,7 +768,7 @@ void xwin_repaint(xwin_t* xwin) {
     /*the frame is complete: hand the canvas over. Clearing before the barrier
       means the server can never observe update_requested=1 while painting is
       still 1, and never composite a buffer we are about to write again.*/
-    xwin_publish_damage_locked(xwin);
+    xwin_publish_damage_locked(xwin,false);
     xwin->xinfo->painting = 0;
     __sync_synchronize();
     xwin->xinfo->update_requested = 1;

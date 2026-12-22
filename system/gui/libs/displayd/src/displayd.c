@@ -326,6 +326,13 @@ uint32_t fbdisplayd_rotate_to(const disp_info_t* fbinfo, const graph_t* g, int r
     return (uint32_t)dw * (uint32_t)dh * 4;
 }
 
+static uint32_t (*_flush_batch)(const disp_info_t*, const graph_t*, const grect_t*, uint32_t);
+
+void fbdisplayd_set_flush_batch(uint32_t (*fn)(const disp_info_t*,
+        const graph_t*, const grect_t*, uint32_t)) {
+    _flush_batch = fn;
+}
+
 static uint32_t (*_flush_rect)(const disp_info_t*, const graph_t*, const grect_t*) = NULL;
 static char* (*_dev_cmd)(int from_pid, int argc, char** argv) = NULL;
 
@@ -862,6 +869,10 @@ static int32_t flush_dirty(disp_shm_t* shm, const grect_t* rects, uint32_t num) 
             return -1;
     }
 
+    if(_rotate == G_ROTATE_0 && _flush_batch) {
+        uint32_t n = _flush_batch(&_fbinfo, &g, merged, mnum);
+        return n ? (int32_t)n : -1;
+    }
     int32_t res = 0;
     for(uint32_t i = 0; i < mnum; i++) {
         grect_t r = merged[i];
@@ -886,6 +897,8 @@ static int32_t flush_dirty(disp_shm_t* shm, const grect_t* rects, uint32_t num) 
     return res;
 }
 
+#include "gop_damage.h"
+
 static int32_t do_flush(disp_shm_t* shm) {
     uint8_t* buf = (uint8_t*)shm->shm;
     if(buf == NULL || shm->ctrl == NULL)
@@ -900,7 +913,8 @@ static int32_t do_flush(disp_shm_t* shm) {
         memcpy(rects, ctrl->dirty, num * sizeof(grect_t));
     ctrl->dirty_num = 0; //consumed, next flush is full unless declared again
 
-    ctrl->busy = 1;
+    __atomic_store_n(&ctrl->busy, 1, __ATOMIC_SEQ_CST);
+    uint64_t begin = gop_enabled ? display_us() : 0;
     int32_t res = -1;
     /*dirty-rect flushing: rotate 0 needs the driver's rect hook or the
       g2d physical-blit path (small rects on a hook-less gpu board must
@@ -910,16 +924,24 @@ static int32_t do_flush(disp_shm_t* shm) {
     int dirty_ok = (num > 0) && !is_zoomed();
     if(dirty_ok) {
         if(_rotate == G_ROTATE_0)
-            dirty_ok = (_flush_rect != NULL || g2d_rect_capable());
+            dirty_ok = (_flush_batch != NULL || _flush_rect != NULL || g2d_rect_capable());
         else
             dirty_ok = (_fbdisplayd->flush_rotate == fbdisplayd_rotate_to) &&
                     (_fbinfo.depth == 32);
     }
-    if(dirty_ok)
+    int rotated = gop_enabled && gop_dirty && num > 0 &&
+            _rotate == G_ROTATE_90 && !is_zoomed() && _fbinfo.depth == 32;
+    if(rotated)
+        res = gop_rotated_damage(shm, rects, num);
+    else if(dirty_ok && (!gop_enabled || gop_dirty))
         res = flush_dirty(shm, rects, num);
-    if(res < 0)
+    int partial = res > 0;
+    int fallback = (rotated || dirty_ok) && gop_dirty && res == -1;
+    if(res == -1)
         res = flush(&_fbinfo, shm, _rotate);
-    ctrl->busy = 0;
+    if(gop_enabled)
+        frame_done(begin, res, partial, fallback);
+    __atomic_store_n(&ctrl->busy, 0, __ATOMIC_RELEASE);
     return res;
 }
 
@@ -949,9 +971,9 @@ int fbdisplayd_refresh(void) {
 
     display_ctrl_t* ctrl = _cur_shm->ctrl;
     ctrl->dirty_num = 0;
-    ctrl->busy = 1;
+    __atomic_store_n(&ctrl->busy, 1, __ATOMIC_SEQ_CST);
     uint32_t res = flush(&_fbinfo, _cur_shm, _rotate);
-    ctrl->busy = 0;
+    __atomic_store_n(&ctrl->busy, 0, __ATOMIC_RELEASE);
     return res > 0 ? 0 : -1;
 }
 
@@ -1016,6 +1038,8 @@ static char* disp_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, v
     (void)dev;
     (void)p;
 
+    if(gop_enabled && argc > 0 && !strcmp(argv[0], "fps"))
+        return display_fps_cmd(argc, argv);
     if(_dev_cmd == NULL)
         return NULL;
     return _dev_cmd(from_pid, argc, argv);
