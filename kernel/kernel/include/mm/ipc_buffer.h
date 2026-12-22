@@ -24,6 +24,8 @@ struct ipc_mem_object* ipc_shared_new(unsigned size);
 void ipc_shared_trim(void);
 void ipc_shared_free(struct ipc_mem_object* o);
 ewokos_addr_t ipc_shared_map(struct ipc_mem_object* o, proc_space_t* space, unsigned rights);
+int ipc_shared_inherit(struct ipc_mem_object* o, proc_space_t* child,
+                       ewokos_addr_t base, unsigned rights);
 void ipc_shared_unmap(struct ipc_mem_object* o, proc_space_t* space, ewokos_addr_t base);
 struct ipc_mem_object* ipc_shared_detach(proc_space_t* space, ipc_mem_t handle,
         unsigned size, ewokos_addr_t arg, unsigned arg_size);

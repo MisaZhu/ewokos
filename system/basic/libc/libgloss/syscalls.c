@@ -586,6 +586,16 @@ int __attribute__((weak))
 _fstat (int fd, struct stat * st)
 {
   memset (st, 0, sizeof (* st));
+  int handle = px_local(fd);
+  if(handle) {
+      px_req_t q = {.handle=handle};
+      if(!px_call(PX_MEMSTAT, &q, NULL)) {
+          st->st_mode = S_IFREG | 0600;
+          st->st_size = q.size;
+          st->st_ino = q.mode;
+          return 0;
+      }
+  }
   fsinfo_t info;
   if(vfs_get_by_fd(fd, &info) != 0)
     return -1;

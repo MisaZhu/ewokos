@@ -677,6 +677,12 @@ ewokos_addr_t ipc_shared_map(object_t* o, proc_space_t* space, unsigned rights) 
     return base && !map_view(space, o, base, rights) ? base : 0;
 }
 
+/* Only for fork: the address and permissions come from the parent view.
+ * dl_window_clone copies anonymous slots, leaving IPC slots unoccupied. */
+int ipc_shared_inherit(object_t* o, proc_space_t* child, ewokos_addr_t base, unsigned rights) {
+    return map_view(child, o, base, rights);
+}
+
 void ipc_shared_unmap(object_t* o, proc_space_t* space, ewokos_addr_t base) {
     unmap_view(space, base, o->pages);
 }

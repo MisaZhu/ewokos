@@ -1,3 +1,4 @@
+#include <ewoksys/posix_ipc.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +104,12 @@ int ftruncate(int fd, off_t length) {
         return -1;
     }
 
+    int handle = px_local(fd);
+    if(handle) {
+        if(length > (off_t)IPC_BUFFER_MAX_SIZE) return px_fail(EINVAL);
+        px_req_t q = {.handle=handle, .length=(unsigned)length};
+        return px_call(PX_RESIZE, &q, NULL);
+    }
     cur = lseek(fd, 0, SEEK_END);
     if (cur < 0) {
         errno = EBADF;

@@ -101,6 +101,30 @@ struct msghdr {
 };
 
 
+/* One memfd per stream sendmsg, with at least one payload byte. */
+#define SCM_RIGHTS 1
+#define MSG_CTRUNC 0x08
+struct cmsghdr {
+    size_t cmsg_len;
+    int cmsg_level;
+    int cmsg_type;
+};
+#define CMSG_ALIGN(n) (((n) + sizeof(size_t)-1) & ~(sizeof(size_t)-1))
+#define CMSG_LEN(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + (n))
+#define CMSG_SPACE(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(n))
+#define CMSG_DATA(c) ((unsigned char*)(c) + CMSG_LEN(0))
+#define CMSG_FIRSTHDR(m) ((m)->msg_controllen >= CMSG_LEN(0) ? (struct cmsghdr*)(m)->msg_control : (struct cmsghdr*)0)
+static inline struct cmsghdr* CMSG_NXTHDR(const struct msghdr* m, const struct cmsghdr* c) {
+    uintptr_t offset = (uintptr_t)c - (uintptr_t)m->msg_control;
+    if(offset > m->msg_controllen || m->msg_controllen-offset < sizeof(*c) ||
+            c->cmsg_len < sizeof(*c) || c->cmsg_len > m->msg_controllen-offset)
+        return (struct cmsghdr*)0;
+    size_t step = CMSG_ALIGN(c->cmsg_len);
+    if(step < c->cmsg_len || step > m->msg_controllen-offset-sizeof(*c))
+        return (struct cmsghdr*)0;
+    return (struct cmsghdr*)((unsigned char*)m->msg_control + offset + step);
+}
+
 #define SHUT_RD   0
 #define SHUT_WR   1
 #define SHUT_RDWR 2

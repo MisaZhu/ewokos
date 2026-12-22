@@ -11,7 +11,17 @@
 #define STREAM_BYTES PX_STREAM_BYTES
 #define CHARGE(n) (((n) + PAGE_SIZE-1) / PAGE_SIZE * PAGE_SIZE)
 #define DATA_LIMIT (4 * 1024 * 1024)
-enum { MQ, STREAM, DGRAM };
+enum { MQ, STREAM, DGRAM, MEMFD };
+/* Separate budget from socket buffers. Sized once, so live views cannot
+ * be invalidated by a peer shrinking the file. */
+#define MEMFD_LIMIT (64u * 1024 * 1024)
+static unsigned memfd_bytes;
+
+typedef struct right {
+    struct right* next;
+    struct description* desc;
+    unsigned offset; /* position of the associated byte in the unread FIFO */
+} right_t;
 
 typedef struct item {
     struct item* next;
@@ -31,9 +41,11 @@ typedef struct object {
     struct ipc_mem_object* ring;
     unsigned cursor, views, window, quiet, serial, charge;
     bool saturated;
+    right_t* rights;
+    struct ipc_mem_object* file;
 } object_t;
 
-typedef struct {
+typedef struct description {
     object_t* obj;
     unsigned flags, refs;
 } description_t;
@@ -44,7 +56,7 @@ typedef struct px_ref {
     int id;
     proc_space_t* space;
     ewokos_addr_t view;
-    uint32_t arm;
+    uint32_t arm, view_rights;
     bool fired;
 } ref_t;
 
@@ -151,7 +163,21 @@ static void drop_ring(object_t* o) {
     o->cursor = 0;
 }
 
+static void put_description(description_t* d);
+
+static void pop_right(object_t* o) {
+    right_t* first = o->rights;
+    o->rights = first->next;
+    put_description(first->desc);
+    kfree(first);
+}
+
 static void destroy(object_t* o) {
+    while(o->rights) pop_right(o);
+    if(o->file) {
+        memfd_bytes -= CHARGE(o->window);
+        ipc_shared_free(o->file);
+    }
     signal_object(o, PX_HUP);
     signal_object(o->peer, PX_HUP);
     if(o->ring) drop_ring(o);
@@ -187,12 +213,17 @@ static void release(ref_t** link) {
     if(o->notify == r)
         o->notify = NULL;
     if(r->view) {
-        ipc_shared_unmap(o->ring, r->space, r->view);
+        ipc_shared_unmap(o->file ? o->file : o->ring, r->space, r->view);
         o->views--;
     }
     signal_object(o, PX_HUP);
     px_stats.handles--;
     kfree(r);
+    put_description(d);
+}
+
+static void put_description(description_t* d) {
+    object_t* o = d->obj;
     if(--d->refs == 0) {
         kfree(d);
         if(--o->refs == 0 && (o->type != MQ || !o->name[0]))
@@ -228,6 +259,18 @@ int px_clone(proc_space_t* dst, proc_space_t* src) {
         if(install(dst, r->desc, r->id) < 0) {
             px_cleanup(dst);
             return -1;
+        }
+        if(!r->id) {
+            object_t* file = r->desc->obj;
+            ref_t* child = dst->px_refs;
+            if(ipc_shared_inherit(file->file, dst, r->view, r->view_rights)) {
+                px_cleanup(dst);
+                return -1;
+            }
+            child->id = 0;
+            child->view = r->view;
+            child->view_rights = r->view_rights;
+            file->views++;
         }
     }
     return 0;
@@ -604,8 +647,10 @@ static int socket_control(proc_t* p, unsigned op, description_t* d, px_req_t* q)
     case PX_SHUT:
         if(!o->connected)
             return -PX_NOTCONN;
-        if(q->flags & PX_READ)
+        if(q->flags & PX_READ) {
             o->rd_closed = true;
+            while(o->rights) pop_right(o);
+        }
         if(q->flags & PX_WRITE)
             o->wr_closed = true;
         break;
@@ -659,7 +704,7 @@ static int stream_view(ref_t* r, unsigned op, px_req_t* q) {
     object_t* o = r->desc->obj;
     if(o->type != STREAM || !o->connected) return -PX_TYPE;
     if(o->rd_closed) return op == PX_VIEW ? 0 : -PX_INVAL;
-    if(o->head) return -PX_NOTSUP;
+    if(o->head || o->rights) return -PX_NOTSUP;
     if(op == PX_CONSUME) {
         if(!r->view || q->data != r->view + o->cursor || q->length > o->bytes ||
                 q->length > o->window-o->cursor) return -PX_INVAL;
@@ -680,6 +725,101 @@ static int stream_view(ref_t* r, unsigned op, px_req_t* q) {
     return n < o->bytes ? n : o->bytes;
 }
 
+/* Only fixed-size memfds may enter the queue. In particular, socket
+ * references cannot form cycles. A short successful send queues once. */
+static int send_right(proc_t* p, description_t* d, px_req_t* q) {
+    if(d->obj->type != STREAM) return -PX_NOTSUP;
+    if(!q->length || !q->mode) return -PX_INVAL;
+    object_t* dst = d->obj->peer;
+    if(!dst) return -PX_PIPE;
+    ref_t* r = p->space->px_refs;
+    while(r && r->id != (int)q->mode) r = r->next;
+    if(!r) return -PX_BAD;
+    if(!r->desc->obj->file) return -PX_NOTSUP;
+    right_t** tail = &dst->rights;
+    unsigned count = 0;
+    while(*tail) {
+        if(++count >= 32) return -PX_LIMIT;
+        tail = &(*tail)->next;
+    }
+    right_t* entry = kmalloc(sizeof(*entry));
+    if(!entry) return -PX_MEMORY;
+    *entry = (right_t){.offset=dst->bytes, .desc=r->desc};
+    int rc = send_data(p, d, q, 0);
+    if(rc > 0) {
+        entry->desc->refs++;
+        *tail = entry;
+    } else kfree(entry);
+    return rc;
+}
+
+static int receive_stream(proc_t* p, description_t* d, px_req_t* q) {
+    object_t* o = d->obj;
+    right_t* first = o->rights;
+    q->mode = 0;
+    if(!first || !q->length) return receive_data(p, d, q);
+    /* Never cross the next control boundary, even on ordinary read(). */
+    if(first->offset) {
+        if(q->length > first->offset) q->length = first->offset;
+    } else {
+        if(q->flags & PX_PEEK) return -PX_NOTSUP;
+        if(first->next && q->length > first->next->offset)
+            q->length = first->next->offset;
+        if(q->flags & PX_RIGHT) {
+            int handle = install(p->space, first->desc, 0);
+            if(handle < 0) return handle;
+            q->mode = handle;
+        } else q->mode = (unsigned)-1; /* MSG_CTRUNC */
+    }
+    int rc = receive_data(p, d, q);
+    if(rc <= 0) {
+        if(q->flags & PX_RIGHT && q->mode) release(&p->space->px_refs);
+        return rc;
+    }
+    if(!(q->flags & PX_PEEK)) {
+        if(!first->offset) pop_right(o);
+        for(right_t* it=o->rights; it; it=it->next) it->offset -= rc;
+    }
+    return rc;
+}
+
+static int memfd_op(proc_t* p, description_t* d, unsigned op, px_req_t* q) {
+    object_t* o = d->obj;
+    if(op == PX_MEMSTAT) {
+        q->size = o->window;
+        q->mode = o->serial;
+        return 0;
+    }
+    if(op == PX_RESIZE) {
+        if(q->length > IPC_BUFFER_MAX_SIZE) return -PX_SIZE;
+        if(q->length == o->window) return 0;
+        if(o->file) return -PX_BUSY;
+        if(CHARGE(q->length) > MEMFD_LIMIT - memfd_bytes) return -PX_LIMIT;
+        o->file = ipc_shared_new(q->length);
+        if(!o->file) return -PX_MEMORY;
+        o->window = q->length;
+        memfd_bytes += CHARGE(o->window);
+        return 0;
+    }
+    if(op != PX_MAP) return -PX_NOTSUP;
+    if(!o->file || q->length != o->window ||
+            (q->mode != IPC_BUFFER_READ && q->mode != IPC_BUFFER_RW))
+        return -PX_INVAL;
+    int id = install(p->space, d, 0);
+    if(id < 0) return id;
+    ref_t* mapping = p->space->px_refs;
+    mapping->id = 0; /* hidden, survives close, released by munmap/exit */
+    mapping->view_rights = q->mode;
+    mapping->view = ipc_shared_map(o->file, p->space, q->mode);
+    if(!mapping->view) {
+        release(&p->space->px_refs);
+        return -PX_MEMORY;
+    }
+    o->views++;
+    q->data = mapping->view;
+    return 0;
+}
+
 static int perform(proc_t* p, unsigned op, px_req_t* q, ewokos_addr_t arg) {
     if(op == PX_STATS) return snapshot(p, q);
     if(op == PX_TRIM) {
@@ -697,7 +837,23 @@ static int perform(proc_t* p, unsigned op, px_req_t* q, ewokos_addr_t arg) {
         return named(p, op, q);
     if(op == PX_SOCKET || op == PX_PAIR)
         return socket_open(p, op, q);
+    if(op == PX_MEMFD) {
+        object_t* file = create(MEMFD, p);
+        if(!file) return -PX_MEMORY;
+        file->window = 0;
+        int id = attach(p, file, PX_READ | PX_WRITE);
+        if(id < 0) destroy(file);
+        return id;
+    }
     ref_t** link = &p->space->px_refs;
+    if(op == PX_UNMAP) {
+        while(*link && ((*link)->id || (*link)->view != q->data))
+            link = &(*link)->next;
+        if(!*link || (*link)->desc->obj->window != q->length) return -PX_INVAL;
+        release(link);
+        return 0;
+    }
+    if(q->handle <= 0) return -PX_BAD;
     while(*link && (*link)->id != q->handle)
         link = &(*link)->next;
     ref_t* r = *link;
@@ -707,6 +863,9 @@ static int perform(proc_t* p, unsigned op, px_req_t* q, ewokos_addr_t arg) {
     object_t* o = d->obj;
     if((o->type == MQ) != !!(q->flags & PX_QUEUE))
         return -PX_BAD;
+    if(o->type == MEMFD && op != PX_CLOSE && op != PX_DUP &&
+            op != PX_ATTR && op != PX_SETATTR && op != PX_POLL)
+        return memfd_op(p, d, op, q);
     switch(op) {
     case PX_CLOSE:
         release(link);
@@ -716,6 +875,7 @@ static int perform(proc_t* p, unsigned op, px_req_t* q, ewokos_addr_t arg) {
     case PX_POLL:
         return readiness(o);
     case PX_SEND:
+        if(q->flags & PX_RIGHT) return send_right(p, d, q);
         return send_data(p, d, q, 0);
     case PX_MOVE:
         if(o->type != MQ || !arg) return -PX_TYPE;
@@ -726,6 +886,7 @@ static int perform(proc_t* p, unsigned op, px_req_t* q, ewokos_addr_t arg) {
     case PX_CONSUME:
         return stream_view(r, op, q);
     case PX_RECV:
+        if(o->type == STREAM) return receive_stream(p, d, q);
         return receive_data(p, d, q);
     case PX_CHECK:
         return o->type;
@@ -777,7 +938,9 @@ int px_dispatch(proc_t* p, unsigned op, ewokos_addr_t arg) {
     if(q.name[PX_NAME-1])
         return -PX_INVAL;
     int rc = perform(p, op, &q, arg);
-    if(rc >= 0 || (op == PX_CONNECT && rc == -PX_BLOCK))
+    /* Releasing a mapping can invalidate the request itself. Neither
+     * PX_UNMAP nor PX_CLOSE has any output fields. */
+    if((rc >= 0 && op != PX_UNMAP && op != PX_CLOSE) || (op == PX_CONNECT && rc == -PX_BLOCK))
         memcpy((void*)arg, &q, sizeof(q));
     return rc;
 }

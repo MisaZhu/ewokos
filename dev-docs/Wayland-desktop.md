@@ -1,6 +1,28 @@
 # EwokOS 上的 Wayland 桌面可行性研究
 
-基线为 `a2f2d132e`，首个目标平台为 AArch64 QEMU。本文是设计提案，未实现合成器。这里的“兼容”指在 EwokOS 上重新编译的客户端能通过标准 Wayland 协议互通。运行 Linux ELF、完整 GNOME/KDE 或现有 GTK/Qt 应用还需要独立的运行时和工具包移植。
+调研基线为 `a2f2d132e`，首个目标平台为 AArch64 QEMU。这里的“兼容”指在 EwokOS 上重新编译的客户端能通过标准 Wayland 协议互通。运行 Linux ELF、完整 GNOME/KDE 或现有 GTK/Qt 应用还需要独立的运行时和工具包移植。
+
+## P0 / P1 实现与复现
+
+本分支新增 [ewwayd](../system/xwin/apps/ewwayd) 和 [QEMU 验收脚本](../porting.qemu/test_wayland.py)。独立服务端与演示客户端分别运行在两个进程内，手写 Wayland 二进制协议子集。双方共享消息头及接口描述辅助函数，尚未通过第三方 libwayland 客户端互通验证。下文的源码缺口描述保留为实施前基线。
+
+使用 AArch64 裸机 GCC 工具链、QEMU、Python 3 和 e2fsprogs，在仓库根目录执行以下命令。测试虚拟机使用 1024 MiB 内存，内核需要按同样大小强制重编。
+
+```sh
+make -B -C porting.qemu/kernel ARCH=aarch64 PAGE_SIZE=16k QEMU_MEM=1024 -j8
+make -C porting.qemu/system x ARCH=aarch64 WAYLAND=yes -j8
+python3 -B porting.qemu/test_wayland.py --output /tmp/ew-wayland-proof
+python3 -B porting.qemu/test_desktop.py
+```
+
+测试复制 rootfs，只在副本中修改启动脚本。检查 serial.log 中的 wlshmtest: PASS、EWWAYD_READY、EWWAYD_NEGATIVE_OK、EWWAYD_SYNC_OK 和 EWWAYD_FRAME_OK，并从 QMP 截屏独立校验 320×200 测试图的四块颜色。wayland.png 保存整个桌面。负例会产生预期的 EWWAYD_REJECT 日志。日常启动配置保持原样，手工演示时先运行 `/bin/bgrun /apps/ewwayd/ewwayd`，再运行 `/apps/ewwayd/ewwayd client`。
+
+| 范围 | 本版行为 |
+|---|---|
+| P0 | 固定 AF_UNIX 路径 `/tmp/wayland-0`，registry、bind、sync、delete_id，支持消息分片和客户端重连。 |
+| P1 传输 | 每次 sendmsg 只带一个已定长的 memfd，附带至少一个字节。每方向最多排队 32 个 FD。单文件最大 16 MiB，全局 64 MiB。仅支持零偏移整段 MAP_SHARED，允许只读或读写。关闭 FD 后映射仍有效，fork 继承映射。 |
+| P1 显示 | 版本 1 的部分请求，单连接、单表面、单池、单缓冲区。池最大 4 MiB，每边最多 1024 像素。支持 XRGB8888 和预乘 ARGB8888 叠在黑底。完成首次空提交、configure、ack、提交快照、release 和 frame 回调。 |
+| 使用限制 | 仅限测试环境。固定地址未提供多用户会话隔离。池不能增长，带 FD 的控制边界不支持 MSG_PEEK。未支持完整接口、通用文件映射、多窗口和输入。回调不保证物理显示完成。 |
 
 ## 建议
 
@@ -57,7 +79,7 @@ Wayland 规定客户端和合成器如何交换对象、缓冲区和输入事件
 
 ## 已做的基线检查
 
-在研究工作树根目录执行，三个现有宿主测试分别返回 EVENT_WAKE_OK、PRESENT_OK、SERVER_DAMAGE_OK。它们仅覆盖 XWin 相关行为。尚未构建 Wayland、运行 QEMU 互通测试或上板。
+三个宿主测试分别返回 EVENT_WAKE_OK、PRESENT_OK、SERVER_DAMAGE_OK。AArch64 QEMU TCG 四核、16 KiB 页、1 GiB 内存下，P0/P1 串口与像素断言通过，原桌面测试返回 DESKTOP_OK。另用独立 basic rootfs 运行 test_ipc_router.py 默认四核配置通过，结束时 objects、handles、queued、audit_errors 均为零。未上板。
 
 ```sh
 sh system/xwin/libs/x/tests/test-event-wake.sh

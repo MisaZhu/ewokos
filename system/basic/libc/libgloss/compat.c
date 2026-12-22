@@ -1,3 +1,4 @@
+#include <ewoksys/posix_ipc.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -1207,6 +1208,13 @@ static int ewok_win_contains(void *addr, size_t len) {
     return found;
 }
 
+int memfd_create(const char *name, unsigned int flags) {
+    if(!name || flags) return px_fail(EINVAL);
+    px_req_t q = {0};
+    int handle = px_call(PX_MEMFD, &q, NULL);
+    return handle < 0 ? -1 : px_adopt(handle);
+}
+
 /*
  * Anonymous private mappings come from the kernel's window when it has one, so
  * they get real per-page permissions and a caller can mprotect() a range
@@ -1218,10 +1226,20 @@ static int ewok_win_contains(void *addr, size_t len) {
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
     void *ptr;
 
-    (void)offset;
     if (len == 0 || len > UINT32_MAX - EWOK_MMAP_ANON_ALIGN) {
         errno = EINVAL;
         return MAP_FAILED;
+    }
+    int handle = px_local(fd);
+    if(handle) {
+        if(addr || offset || flags != MAP_SHARED ||
+                (prot != PROT_READ && prot != (PROT_READ | PROT_WRITE))) {
+            errno = EINVAL;
+            return MAP_FAILED;
+        }
+        px_req_t q = {.handle=handle, .length=(unsigned)len,
+            .mode=(prot & PROT_WRITE) ? IPC_BUFFER_RW : IPC_BUFFER_READ};
+        return px_call(PX_MAP, &q, NULL) < 0 ? MAP_FAILED : (void*)q.data;
     }
     if (fd >= 0 || (flags & MAP_FIXED) != 0 || addr != NULL) {
         /* file-backed and fixed-address mappings are not supported */
@@ -1264,8 +1282,11 @@ int munmap(void *addr, size_t len) {
         }
         return 0;
     }
-    (void)len;
     if (!ewok_reg_try_free(addr)) {
+        if(len && len <= IPC_BUFFER_MAX_SIZE) {
+            px_req_t q = {.length=(unsigned)len, .data=(ewokos_addr_t)addr};
+            return px_call(PX_UNMAP, &q, NULL);
+        }
         errno = EINVAL;
         return -1;
     }

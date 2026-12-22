@@ -462,7 +462,27 @@ static int vector_io(int fd, const struct msghdr* msg, int flags, struct msghdr*
     if(!px_local(fd)) return px_fail(ENOTSUP);
     if(!msg || msg->msg_iovlen < 0 || msg->msg_iovlen > 1024 ||
             (msg->msg_iovlen && !msg->msg_iov)) return px_fail(EINVAL);
-    if(!out && (msg->msg_controllen || msg->msg_name)) return px_fail(ENOTSUP);
+    if(!out && msg->msg_name) return px_fail(ENOTSUP);
+    if(flags & ~(MSG_DONTWAIT | (out ? MSG_PEEK : MSG_NOSIGNAL)))
+        return px_fail(ENOTSUP);
+    px_req_t q = {.handle=px_local(fd),
+        .flags=(flags & MSG_DONTWAIT ? PX_NONBLOCK : 0) | (flags & MSG_PEEK ? PX_PEEK : 0)};
+    if(out) {
+        if(out->msg_control && out->msg_controllen >= CMSG_LEN(sizeof(int)))
+            q.flags |= PX_RIGHT;
+    } else if(msg->msg_controllen) {
+        struct cmsghdr c;
+        if(!msg->msg_control || msg->msg_controllen < CMSG_LEN(sizeof(int)) ||
+                msg->msg_controllen > CMSG_SPACE(sizeof(int))) return px_fail(EINVAL);
+        memcpy(&c, msg->msg_control, sizeof(c));
+        if(c.cmsg_level != SOL_SOCKET || c.cmsg_type != SCM_RIGHTS ||
+                c.cmsg_len != CMSG_LEN(sizeof(int))) return px_fail(ENOTSUP);
+        int fd_to_send;
+        memcpy(&fd_to_send, CMSG_DATA(msg->msg_control), sizeof(int));
+        q.mode = px_local(fd_to_send);
+        if(!q.mode) return px_fail(EBADF);
+        q.flags |= PX_RIGHT;
+    }
     size_t n = 0;
     for(int i=0; i<msg->msg_iovlen; i++) {
         struct iovec v = msg->msg_iov[i];
@@ -473,8 +493,9 @@ static int vector_io(int fd, const struct msghdr* msg, int flags, struct msghdr*
     if(n > 16384) n = 16384;
     char* data = malloc(n ? n : 1);
     if(!data) return px_fail(ENOMEM);
-    unsigned actual = 0;
-    int rc = out ? local_io(fd, data, n, flags, 0, &actual) : (int)n;
+    q.data = (ewokos_addr_t)data;
+    q.length = n;
+    int rc = out ? px_call(PX_RECV, &q, NULL) : (int)n;
     if(rc >= 0) {
         size_t pos = 0;
         for(int i=0; i<msg->msg_iovlen && pos < (size_t)rc; i++) {
@@ -486,11 +507,25 @@ static int vector_io(int fd, const struct msghdr* msg, int flags, struct msghdr*
             pos += part;
         }
         if(out) {
-            out->msg_flags = actual > (unsigned)rc ? MSG_TRUNC : 0;
+            out->msg_flags = q.size > (unsigned)rc ? MSG_TRUNC : 0;
+            unsigned capacity = out->msg_controllen;
             out->msg_controllen = 0;
+            if(q.mode) {
+                int received = q.mode == (unsigned)-1 ? -1 : px_adopt(q.mode);
+                if(received < 0) out->msg_flags |= MSG_CTRUNC;
+                else {
+                    struct cmsghdr c = {CMSG_LEN(sizeof(int)), SOL_SOCKET, SCM_RIGHTS};
+                    unsigned used = CMSG_SPACE(sizeof(int));
+                    if(used > capacity) used = capacity;
+                    memset(out->msg_control, 0, used);
+                    memcpy(out->msg_control, &c, sizeof(c));
+                    memcpy(CMSG_DATA(out->msg_control), &received, sizeof(received));
+                    out->msg_controllen = used;
+                }
+            }
             if(out->msg_name && getpeername(fd, out->msg_name, &out->msg_namelen))
                 out->msg_namelen = 0;
-        } else rc = local_io(fd, data, n, flags, 1, NULL);
+        } else rc = px_call(PX_SEND, &q, NULL);
     }
     free(data);
     return rc;

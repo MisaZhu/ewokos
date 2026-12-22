@@ -31,6 +31,8 @@ extern "C" {
 #define POSIX_MADV_WILLNEED   3
 #define POSIX_MADV_DONTNEED   4
 
+/* EwokOS P1: flags=0, size once with ftruncate, map entire file. */
+int memfd_create(const char *name, unsigned int flags);
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset);
 int munmap(void *addr, size_t len);
 int mprotect(void *addr, size_t len, int prot);
