@@ -346,6 +346,29 @@ cd /apps/opengl/ocean
   2D operations stay on NEON. GA10B handles portablegl triangle/RGBA8 programs that map to
   precompiled kernels; unsupported shaders/modes fall back to CPU.
 
+Measured results for the full 3D set (3840x2160 unless noted):
+
+| App | Result | Acceleration |
+|---|---|---|
+| `opengl/ocean` | 20-22 FPS | GPU compute; matches the 18-23 FPS baseline |
+| `opengl/cube` | 317-341 FPS @640x480 | GPU; within the 234-401 FPS baseline |
+| `opengl/teapot` | 112 FPS @640x480, 64 FPS @800x600 | GPU |
+| `opengl/colorglass` | 23-24 FPS | GPU |
+| `opengl/macgl` | 26-28 FPS | GPU (`Renderer: GPU`) |
+| `opengl/grass` | 2 FPS | GPU shader; heavy fullscreen effect |
+| `opengl/pixar` | 1 FPS | GPU shader; heavy fullscreen effect |
+| `opengl/tuner` | 3-4.6 FPS | GPU (`Renderer: GPU`); heavy ray-march |
+| `opengl/imgui_demo` | 117 FPS @640x480 | runs normally |
+| `opengl/3ddemo` | 39 FPS @640x480 | partial CPU fallback; below the historical ~117 FPS |
+| `opengl/matrix` | 7 FPS @4K | mostly CPU (`gpu_draws=1`) |
+| `opengl/Fireworks` | 8.6 FPS @4K | mostly CPU (`gpu_draws=1`) |
+| `opengl/bricks` | no frame | indirect uniform array unsupported by nvcompiler; CPU fallback does not produce a usable frame |
+| `opengl/rainwin` | no frame in cold run | cold shader compile/startup exceeds 50 s; `ga10b: MAP` not reached |
+| `vulkan/vkinfo` | OK | reports EwokOS GPU (V3D), Vulkan 1.3.0 |
+| `vulkan/vktest` | 90/90 API checks | GPU compute upload returns `-2` on Orin; CPU backend passes |
+| `vulkan/vkfonts`, `vkmatrix`, `vkolddisp` | run with `EWOK_VULKAN_CPU=1` | CPU backend; `vkmatrix` uses CPU rain |
+| `vulkan/vkteapot`, `vktuner` | CPU backend runs | Vulkan GPU path currently faults on Orin (`sem timeout` on the first `pgl_cs` launch) |
+
 ### 6.3 Where the models come from
 
 - **NFS** (the `nfsfsd` binary is packed into the initramfs but **no profile starts it**, so start it
@@ -411,7 +434,27 @@ export LLM_Q4F=2           # Gemma only
 
 ## 7. Expected results
 
-Measured on this board after the batched multi-x prefill GEMM work, normalised per token.
+### 7.0 Final three-model benchmark and bandwidth ceiling
+
+Measured on this board with the final `llm` and the nvcc `ops.cubin` using
+`--bench <model> --cubin <cubin> --ctx 2048 --pp 128 --tg 16`:
+
+| Model | pp128 tok/s | tg15 tok/s | Active weights/token | Effective decode bandwidth | % of 102.4 GB/s roofline |
+|---|---:|---:|---:|---:|---:|
+| Llama-3.2-1B | 282.27 | 101.93 | 0.745 GiB | 81.5 GB/s | 79.6% |
+| Qwen3-4B | 90.68 | 30.65 | 2.320 GiB | 76.4 GB/s | 74.6% |
+| Gemma-4-E4B | 64.91 | 23.06 | 2.816 GiB | 69.7 GB/s | 68.1% |
+
+- `tg15` is a short-context decode measurement; long-context 1000-token runs at the same final
+  artifacts are about 99.2 / 29.5 / 21.5 tok/s and show no regression.
+- Active bytes count all transformer weights plus the tied output projection. Gemma's 1.8 GiB
+  per-layer embedding table is read as the per-token row (7392 B), not in full.
+- Decode is bandwidth-bound but not at the roofline: achieved bandwidth is 68-80% of the
+  102.4 GB/s HBM roofline (72-84% of the ~97 GB/s measured single-kernel ceiling). Llama is
+  closest; Qwen and Gemma retain larger gaps from attention, norm/PLE, and launch overhead.
+
+The per-scenario table below is the earlier multi-x prefill baseline retained for scenario
+definitions; use §7.0 for the current final benchmark.
 
 | Model | Scenario | prompt tok | prefill tok/s | decode tok/s |
 |---|---|---|---|---|

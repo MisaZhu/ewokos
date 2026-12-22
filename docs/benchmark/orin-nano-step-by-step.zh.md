@@ -322,6 +322,29 @@ cd /apps/opengl/ocean
   3D 由 GA10B portablegl 编译路径承担可映射到预编译内核的三角形/RGBA8 程序，不支持的
   shader/模式回落 CPU。
 
+完整 3D 应用实测结果（除注明外均为 3840x2160）：
+
+| 应用 | 实测结果 | 加速路径 |
+|---|---|---|
+| `opengl/ocean` | 20-22 FPS | GPU compute，符合 18-23 FPS 基线 |
+| `opengl/cube` | 317-341 FPS @640x480 | GPU，处于 234-401 FPS 基线范围 |
+| `opengl/teapot` | 112 FPS @640x480，64 FPS @800x600 | GPU |
+| `opengl/colorglass` | 23-24 FPS | GPU |
+| `opengl/macgl` | 26-28 FPS | GPU（`Renderer: GPU`） |
+| `opengl/grass` | 2 FPS | GPU shader；全屏重计算 |
+| `opengl/pixar` | 1 FPS | GPU shader；全屏重计算 |
+| `opengl/tuner` | 3-4.6 FPS | GPU（`Renderer: GPU`）；ray-march 重计算 |
+| `opengl/imgui_demo` | 117 FPS @640x480 | 正常运行 |
+| `opengl/3ddemo` | 39 FPS @640x480 | 部分 CPU 回落；低于历史约 117 FPS |
+| `opengl/matrix` | 7 FPS @4K | 主要走 CPU（`gpu_draws=1`） |
+| `opengl/Fireworks` | 8.6 FPS @4K | 主要走 CPU（`gpu_draws=1`） |
+| `opengl/bricks` | 无帧输出 | 着色器使用间接 uniform 数组，nvcompiler 不支持；CPU 回落无法产出可用帧 |
+| `opengl/rainwin` | 冷启动无帧输出 | 冷启动 shader 编译/初始化超过 50 s，尚未出现 `ga10b: MAP` |
+| `vulkan/vkinfo` | 通过 | 识别到 EwokOS GPU (V3D)、Vulkan 1.3.0 |
+| `vulkan/vktest` | 90/90 API 检查通过 | Orin 上 GPU compute 上传返回 `-2`；CPU 后端通过 |
+| `vulkan/vkfonts`、`vkmatrix`、`vkolddisp` | 使用 `EWOK_VULKAN_CPU=1` 运行 | CPU 后端；`vkmatrix` 走 CPU rain |
+| `vulkan/vkteapot`、`vktuner` | CPU 后端可运行 | Orin 上 Vulkan GPU 路径当前会在首个 `pgl_cs` launch 触发 `sem timeout` |
+
 ### 6.3 模型来源
 
 - **NFS**（`nfsfsd` 二进制已打进 initramfs，但**没有任何 profile 起它**，要手工起）：
@@ -379,7 +402,26 @@ export LLM_Q4F=2           # 只对 Gemma
 
 ## 7. 预期结果
 
-本板在批量多 x prefill GEMM 之后的实测，按每 token 归一。
+### 7.0 最终三模型基准与带宽上限
+
+使用最终 `llm` 与 nvcc `ops.cubin`，在本板运行
+`--bench <model> --cubin <cubin> --ctx 2048 --pp 128 --tg 16` 的实测结果：
+
+| 模型 | pp128 tok/s | tg15 tok/s | 每 token 有效权重 | 有效 decode 带宽 | 占 102.4 GB/s roofline |
+|---|---:|---:|---:|---:|---:|
+| Llama-3.2-1B | 282.27 | 101.93 | 0.745 GiB | 81.5 GB/s | 79.6% |
+| Qwen3-4B | 90.68 | 30.65 | 2.320 GiB | 76.4 GB/s | 74.6% |
+| Gemma-4-E4B | 64.91 | 23.06 | 2.816 GiB | 69.7 GB/s | 68.1% |
+
+- `tg15` 为短上下文 decode 结果；同一最终产物在 1000-token 长上下文下的结果约为
+  99.2 / 29.5 / 21.5 tok/s，无性能回退。
+- 有效权重包含全部 transformer 权重与绑定的输出投影；Gemma 的 1.8 GiB 逐层 embedding 表
+  只按每 token 读取一行（7392 B）计入，不按整表计算。
+- decode 明显受带宽限制但未达到 roofline：实测有效带宽为 102.4 GB/s HBM roofline 的
+  68-80%（约 97 GB/s 单核实测上限的 72-84%）。Llama 最接近，Qwen 与 Gemma 仍有较大差距，
+  主要来自 attention、norm/PLE 与 kernel launch 开销。
+
+下面按场景统计的表为早期多 x prefill 基线，保留用于场景定义；当前最终基准以 §7.0 为准。
 
 | 模型 | 场景 | prompt tok | prefill tok/s | decode tok/s |
 |---|---|---|---|---|
