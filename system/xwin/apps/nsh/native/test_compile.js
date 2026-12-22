@@ -26,7 +26,26 @@ try {
     assert.match(result.stderr, diagnostic);
     assert(!fs.existsSync(output) && !fs.existsSync(output + '.ui'));
   }
-  console.log('PASS compiler diagnostics');
+  fs.writeFileSync(input, source);
+  const mirror = join(dir, 'mirror.ui');
+  const run = file => spawnSync(process.execPath,
+    [join(__dirname, 'compile.js'), input, output, '--shared', file], {encoding: 'utf8'});
+  assert.equal(run(output + '.ui').status, 2);
+  fs.symlinkSync(input, mirror);
+  assert.equal(run(mirror).status, 1);
+  fs.unlinkSync(mirror);
+  fs.linkSync(input, mirror);
+  assert.equal(run(mirror).status, 1);
+  assert.equal(fs.readFileSync(input, 'utf8'), source);
+  fs.unlinkSync(mirror);
+  assert.equal(run(mirror).status, 0);
+  const ino = fs.statSync(mirror).ino;
+  fs.writeFileSync(input, source.replace('Count ', 'N '));
+  assert.equal(run(mirror).status, 0);
+  assert.equal(fs.statSync(mirror).ino, ino);
+  assert.deepEqual(fs.readFileSync(mirror), fs.readFileSync(output + '.ui'));
+  assert.match(fs.readFileSync(mirror, 'utf8'), /N \{count\}/);
+  console.log('PASS compiler diagnostics and shared mirror');
 } finally {
   fs.rmSync(dir, {recursive:true, force:true});
 }

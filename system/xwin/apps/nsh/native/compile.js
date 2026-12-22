@@ -228,11 +228,39 @@ function publish(out, ui) {
   }
 }
 
-const [input, output, option] = process.argv.slice(2);
-if (!input || !output || (option && option !== '--watch') || process.argv.length > 5 ||
-    [output, output + '.ui'].some(o => path.resolve(o) === path.resolve(input))) {
-  console.error('Usage: node compile.js INPUT.tsx OUTPUT.h [--watch]');
+const [input, output, ...options] = process.argv.slice(2);
+const watch = options.includes('--watch');
+const extra = options.filter(o => o !== '--watch');
+const shared = extra[1];
+if (!input || !output || options.length !== extra.length + Number(watch) ||
+    (extra.length && (extra.length !== 2 || extra[0] !== '--shared' || !shared.endsWith('.ui'))) ||
+    [output, output + '.ui'].some(o => path.resolve(o) === path.resolve(input)) ||
+    (shared && [input, output, output + '.ui'].some(o => path.resolve(o) === path.resolve(shared)))) {
+  console.error('Usage: node compile.js INPUT.tsx OUTPUT.h [--watch] [--shared PATH.ui]');
   process.exit(2);
+}
+
+// QEMU 9p can retain the old inode after rename. Keep the regular build
+// outputs atomic, and truncate only this explicit development mirror.
+function publishShared(ui) {
+  const entry = fs.lstatSync(shared, {throwIfNoEntry: false});
+  if (entry && !entry.isFile()) throw new Error('Expected regular file: ' + shared);
+  const {O_WRONLY, O_CREAT, O_NOFOLLOW, O_NONBLOCK} = fs.constants;
+  const fd = fs.openSync(shared, O_WRONLY | O_CREAT | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    const target = fs.fstatSync(fd, {bigint: true});
+    const aliases = [input, output, output + '.ui'].some(name => {
+      const stat = fs.statSync(name, {bigint: true, throwIfNoEntry: false});
+      return stat && stat.dev === target.dev && stat.ino === target.ino;
+    });
+    if (!target.isFile() || target.nlink !== 1n || aliases)
+      throw new Error('Expected a separate regular file: ' + shared);
+    publish(output, ui);
+    fs.ftruncateSync(fd, 0);
+    fs.writeFileSync(fd, ui);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 // Poll contents so editor rename-on-save and temporary removal both work.
@@ -243,13 +271,15 @@ function build() {
     source = fs.readFileSync(input, 'utf8');
     if (source === previous) return;
     previous = source;
-    publish(output, compile(input, source));
+    const ui = compile(input, source);
+    if (shared) publishShared(ui);
+    else publish(output, ui);
     console.log('Compiled', input, '->', output, output + '.ui');
   } catch (err) {
     if (source !== undefined || previous !== null) console.error(err.message);
     if (source === undefined) previous = null;
-    if (!option) process.exitCode = 1;
+    if (!watch) process.exitCode = 1;
   }
 }
 build();
-if (option) setInterval(build, 200);
+if (watch) setInterval(build, 200);
