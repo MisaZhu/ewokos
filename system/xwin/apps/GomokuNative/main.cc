@@ -110,7 +110,7 @@ class Match : public RootWidget {
     Blank *shadow=new Blank, *banner=new Blank, *rule=new Blank, *levels=new Blank, *sides=new Blank;
     Label *title=new Label("Gomoku"), *status=new Label, *moves=new Label, *player=new Label,
           *difficulty=new Label("AI difficulty"), *color=new Label("Play as"),
-          *help=new Label("15 x 15    /    Five in a row wins");
+          *help=new Label("Five in a row wins");
     enum Action { Easy, Medium, Hard, Black, White, Undo, Hint, NewGame, Cancel, Restart, Actions };
     LabelButton* buttons[Actions];
     double scale=1;
@@ -179,7 +179,7 @@ class Match : public RootWidget {
         int bx=wide?0:156, by=wide?80:5;
         box(banner,bx,by,wide?250:292,wide?112:44);
         box(turn,bx+(wide?17:11),by+(wide?19:9),26,26);
-        status->setLabel(game.pending?"Restart game?":game.winner?(game.winner==game.human?"You win!":"AI wins"):
+        status->setLabel(game.pending?"Restart?":game.winner?(game.winner==game.human?"You win!":"AI wins"):
                          game.over()?"Draw":game.thinking()?"AI thinking":game.hint>=0?"Hint shown":"Your turn");
         label(status,bx+(wide?54:46),by+(wide?18:10),wide?187:145,wide?19:16,"text-left text-[#faf8ef] font-bold");
         char count[24];
@@ -191,7 +191,7 @@ class Match : public RootWidget {
         if (wide) {
             box(rule,18,139,214,1);
             player->setLabel(game.human==1?"You play black":"You play white");
-            label(player,18,153,131,14,"text-left text-[#d9e5d9]");
+            label(player,18,153,131,13,"text-left text-[#d9e5d9]");
             label(difficulty,0,216,190,15,"text-left text-[#64756a] font-bold");
             label(color,0,316,190,15,"text-left text-[#64756a] font-bold");
             label(help,0,547,panel,13,"text-center text-[#64756a]");
