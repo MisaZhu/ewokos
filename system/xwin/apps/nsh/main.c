@@ -5,6 +5,7 @@
 #include <graph/graph_image.h>
 #include <string.h>
 #include <ewoksys/ipc_router.h>
+#include <ewoksys/kernel_tic.h>
 #include <ewoksys/thread.h>
 #include <ewoksys/vfs.h>
 #include <font/font.h>
@@ -12,15 +13,34 @@
 #include <x/x.h>
 #include <x/xwin.h>
 #include "nsh.h"
+#include "frame_clock.h"
 
 int desktop_id(xwin_t *);
 void desktop_start(xwin_t *);
 void desktop_pump(bool);
-void desktop_refresh(void);
+void desktop_dispatch_begin(void);
+void desktop_dispatch_end(int,bool);
+void desktop_paint_begin(int);
+bool desktop_paint_end(int,bool);
+void desktop_begin_frame(void);
+void desktop_submit(void);
 
 /* Multiple windows, single event thread. libx owns the workspace mapping,
  * which can be replaced on every resize. Borrow it only during repaint. */
 static graph_t *canvas;
+static xwin_t *painting_window;
+static bool damage_staged;
+
+int nsh_workspace_id(void) {
+    return painting_window && painting_window->xinfo ? painting_window->xinfo->ws_g_shm_id : -1;
+}
+
+void nsh_damage(const grect_t *area) {
+    if (!painting_window) return;
+    xwin_set_damage(painting_window,area);
+    damage_staged=true;
+}
+
 graph_t *nsh_shader_target(void) { return canvas; }
 static font_t *font, *han_font;
 static font_t* text_face(const char* text) {
@@ -33,13 +53,13 @@ static font_t* text_face(const char* text) {
     return font;
 }
 static const char gallery_entry[] = "/apps/nsh/res/gallery/App.tsx";
-static bool smoke, gallery, gallery_test, ready;
+static bool smoke, gallery, gallery_test, ready, system_font;
 
 int nsh_gallery_test(void) {
     return gallery_test;
 }
 
-static int followups;
+static uint64_t deadline;
 
 void nsh_clip(int x, int y, int w, int h) {
     if (canvas) graph_set_clip(canvas,x,y,w,h);
@@ -84,7 +104,7 @@ void nsh_rect(int x, int y, int w, int h, int radius, unsigned argb) {
 void nsh_text(int x, int y, int size, unsigned argb, const char *text) {
     if (canvas && text && size > 0)
         graph_draw_text_font_align(canvas, x, y, 0, size, text, text_face(text), size,
-                argb, FONT_ALIGN_H_CENTER | FONT_ALIGN_TOP);
+                argb, system_font ? FONT_ALIGN_CENTER : (FONT_ALIGN_H_CENTER | FONT_ALIGN_TOP));
 }
 
 int nsh_width(int size, const char *text) {
@@ -95,14 +115,20 @@ int nsh_width(int size, const char *text) {
 }
 
 static void repaint(xwin_t *win, graph_t *g) {
-    nsh_desktop_event(desktop_id(win),0);
+    int id=desktop_id(win);
+    desktop_paint_begin(id);
+    nsh_desktop_event(id,0);
     canvas = g;
+    painting_window = win;
+    damage_staged = false;
     nsh_render(g->w, g->h);
+    /* A full legacy frame may supersede a still-pending partial handoff. */
+    if(!damage_staged || nsh_failed()) xwin_set_damage(win,NULL);
+    painting_window = NULL;
     graph_unset_clip(canvas);
     canvas = NULL;
-    if (!nsh_failed() && nsh_needs_render() && followups++ < 3)
-        xwin_repaint_req(win);
-    else if (gallery && !ready && !nsh_failed()) {
+    bool more=desktop_paint_end(id,nsh_needs_render());
+    if (!more && !id && gallery && !ready && !nsh_failed()) {
         ready = true;
         printf("NSH_GALLERY_READY %dx%d\n",g->w,g->h);
     }
@@ -115,21 +141,21 @@ static void repaint(xwin_t *win, graph_t *g) {
     }
 }
 
+static void run_tick(xwin_t *,uint64_t);
 static void input(xwin_t *win, xevent_t *ev) {
-    nsh_desktop_event(desktop_id(win),0);
+    int id=desktop_id(win);
+    desktop_dispatch_begin();
+    nsh_desktop_event(id,0);
     if(ev->type==XEVT_IM && ev->value.im.value>=X_SHORTCUT_BASE){
         if(nsh_gallery_test())printf("NSH_SHORTCUT %d focused=%d\n",ev->value.im.key_code,win->xinfo->focused);
         nsh_desktop_event(0,ev->value.im.value-X_SHORTCUT_BASE);
-        desktop_refresh();
         return;
     }
     if(ev->type==XEVT_MOUSE && ev->state==MOUSE_STATE_CLICK && ev->value.mouse.button==MOUSE_BUTTON_RIGHT){
         nsh_desktop_event(desktop_id(win),3);
-        desktop_refresh();
         return;
     }
     int changed = 0;
-    followups = 0;
     /* xserverd synthesizes CLICK after UP and filters drags and canceled
      * touches. Handling UP too would activate every button twice. */
     if (ev->type == XEVT_MOUSE && ev->state == MOUSE_STATE_CLICK &&
@@ -162,22 +188,48 @@ static void input(xwin_t *win, xevent_t *ev) {
 
     }
     if (nsh_failed()) x_terminate(win->x);
-    else if (changed){desktop_refresh();xwin_repaint(win);}
+    else {
+        desktop_dispatch_end(id,changed!=0);
+        /* x_run invokes on_loop only when the event queue drains. Bound
+         * latency under continuous input, without closing event targets
+         * from inside their own dispatch callback. */
+        uint64_t now=0;
+        kernel_tic_nsec(&now);
+        if(deadline && now>=deadline){
+            run_tick(win,now);
+            desktop_submit();
+        }
+    }
 }
 
+static void run_tick(xwin_t *win,uint64_t now) {
+    if (nsh_frame_due(&deadline,now)) {
+        desktop_begin_frame();
+        desktop_dispatch_begin();
+        nsh_desktop_event(0,0);
+        int changed = nsh_tick();
+        if (nsh_failed()) x_terminate(win->x);
+        else desktop_dispatch_end(0,changed!=0);
+    }
+}
 static void app_loop(void *data) {
     xwin_t *win = data;
-    nsh_desktop_event(0,0);
-    int changed = nsh_tick();
-    if (nsh_failed()) x_terminate(win->x);
-    else if (changed) desktop_refresh();
+    uint64_t now=0;
+    kernel_tic_nsec(&now);
+    run_tick(win,now);
+    // Deliver pending surface actions even if input woke us before the tick.
     desktop_pump(false);
-    usleep(16000);
+    kernel_tic_nsec(&now);
+    uint32_t wait=nsh_frame_wait(deadline,now);
+    if(wait>1000 && xwin_present_pending())wait=1000;
+    if(wait) x_wait_event_timeout(win->x,wait);
 }
 
 /* Run the original TSX test through the mounted window. */
 static void smoke_loop(void *data) {
     xwin_t *win = data;
+    desktop_begin_frame();
+    desktop_submit();
     fsinfo_t info;
     ipc_service_t service;
     int mode = ipc_router_get_mode();
@@ -202,6 +254,8 @@ static void smoke_loop(void *data) {
         click.value.mouse.x = r.x + (target >> 16);
         click.value.mouse.y = r.y + (target & 65535);
         xwin_dispatch_event(win->x, &click);
+        desktop_begin_frame();
+        desktop_submit();
         printf("NSH TSX press %d pixels=%x\n", i+1,frame_hash);
         if (before == frame_hash) break;
     }
@@ -214,12 +268,15 @@ static int run_window(int argc, char **argv) {
     x_t x;
     x_theme_t theme;
     x_init(&x, NULL);
-    font = font_new(x_get_theme(&theme) == 0 ? theme.fontName : DEFAULT_SYSTEM_FONT, true);
+    const char *source = argc > 1 && !smoke ? argv[1] : "/apps/nsh/res/App.tsx";
+    bool settings = !strcmp(source, NSH_SETTINGS_ENTRY);
+    bool activity = !strcmp(source, NSH_ACTIVITY_ENTRY);
+    system_font = settings || activity;
+    font = font_new(!system_font && x_get_theme(&theme) == 0 ? theme.fontName : DEFAULT_SYSTEM_FONT, true);
     if (!font) {
         fprintf(stderr, "nsh: cannot load system font\n");
         goto done;
     }
-    const char *source = argc > 1 && !smoke ? argv[1] : "/apps/nsh/res/App.tsx";
     if (gallery) {
         source = gallery_entry;
         nsh_set_demo(argc > 2 ? argv[2] : NULL);
@@ -244,12 +301,15 @@ static int run_window(int argc, char **argv) {
         fprintf(stderr, "nsh: desktop too small\n");
         goto done;
     }
-    int maxw = gallery ? 1080 : 480, maxh = gallery ? 850 : 640;
+    bool monitor = !strcmp(source, NSH_XPROCS_ENTRY);
+    const char *title = activity ? "Activity Monitor" : settings ? "System Settings" : monitor ? "xprocs" : gallery ? "Native Shell Gallery" : "Native Shell";
+    int maxw = activity ? x_hidpi_size(1000) : settings ? x_hidpi_size(800) : monitor ? x_hidpi_size(920) : gallery ? 1080 : 480;
+    int maxh = settings || activity ? x_hidpi_size(650) : monitor ? x_hidpi_size(620) : gallery ? 850 : 640;
     if (w > maxw) w = maxw;
     if (h > maxh) h = maxh;
     int left = desk.x + (desk.w - w) / 2;
     int y = desk.y + top + (desk.h - top - h) / 2;
-    xwin_t *win = xwin_open(&x, -1, left, y, w, h, gallery ? "Native Shell Gallery" : "Native Shell", XWIN_STYLE_NORMAL);
+    xwin_t *win = xwin_open(&x, -1, left, y, w, h, title, XWIN_STYLE_NORMAL);
     if (!win) {
         fprintf(stderr, "nsh: cannot open xserverd window\n");
         goto done;

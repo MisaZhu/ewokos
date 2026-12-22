@@ -7,8 +7,9 @@ require("../res/api.js");
 require("../res/terminal.js");
 require(process.env.BASE_JS||"../res/base.js");
 require("../res/runtime.js");
-let labels,next,colors;
+let labels,next,colors,dirty=false;
 Object.assign(globalThis,{
+  nativeFrame(index,flags){if(index===0 && flags&15)dirty=true;},
   nativeSignal:()=>1,nativeTouch(){},nativeAdd:()=>next++,
   nativeMeasure:(size,line)=>line.length*8,nativeCompute(){},
   nativeBox:()=>[0,0,800,600],nativeClip(){},
@@ -31,6 +32,16 @@ function type(text){
 }
 frame();
 assert.ok(labels.includes("Welcome to the "));
+// One burst may arrive between two paints. A command must schedule
+// its own frame without help from a focus change or unrelated timer.
+dirty=false;
+for(const ch of "echo hello\r"){
+  keyEvent(ch.charCodeAt(0),1,0,0);
+  keyEvent(ch.charCodeAt(0),0,0,0);
+}
+assert(dirty);
+frame();
+assert.ok(labels.includes("hello"));
 type("echo Testt\b\r");
 assert.ok(labels.includes("Test"));
 type("colors\r");

@@ -6,6 +6,108 @@ strips TypeScript and transforms JSX and imports on each launch. The
 EwokOS host implements a subset of [Native Shell](https://nsh.dev/),
 using the upstream Rust reactive graph and Taffy 0.16.0 for layout.
 
+## Using Widget++ with nsh-xwin
+
+Set `renderer="nsh-xwin"` on the outermost `Window` from `nsh/desktop`.
+The installed Gallery entry automatically selects nsh-xwin for all its
+windows, including tray menus and notification popups. Other applications
+without this option keep the default renderer. Both paths share QuickJS signals,
+Taffy layout, and the XWin event loop. A control lives inside its window.
+Adding a button does not create a separate xserverd window.
+
+Use `class` or `className` for [Widget++ utility styles](../../libs/widget++/README.md).
+Explicit TSX styles override the class properties. The native resolver supplies
+state variants, palette colors and responsive rules before Taffy measures the
+tree. Run `node tests/widget-style.js` to test the TSX bridge.
+
+The [effects example](tests/Effects.tsx) combines scoped selectors, radial and
+conic gradients, all four built-in motion utilities, a shadow and a button
+color transition. Run `node tests/widget-effects.js` for the runtime checks.
+After rebuilding the virt image with NSH enabled, run
+`python3 tests/effects_qemu.py --output /tmp/nsh-effects` here. On Apple
+Silicon add `--hvf`. The test installs the example in a temporary image,
+clicks the button and checks successive framebuffer samples for movement,
+opacity, color interpolation and shadow falloff. See `samples.json` and
+the numbered frames in the output directory.
+
+The Widget++ backend batches layout and drawing per window. During a render,
+signal and synchronous computed reads subscribe the current component to
+future changes. A render after multiple writes replays the outermost dirty
+regions in document order. A retained sibling keeps its JS nodes and hook
+state. When a controlled widget rejects an edit, the native host still gets
+the authoritative value. A paint-only clock tick can bypass TSX entirely.
+
+Both `<Component/>` and function children such as `{App}` can define regions.
+Read a signal in the smallest component that needs it. Reading it in the
+parent to construct a prop will invalidate the parent. Use stable keys for
+conditional siblings. Use `untracked(fn)` for incidental reads. A synchronous
+`computed(fn)` can keep its value when the callback stays identical. A new
+closure can capture different props. To reuse its value across replays,
+pass an array of **all non-reactive captures**, e.g.
+`computed(() => price() * rate, [rate])`. Entries compare with `Object.is`.
+Signals read during evaluation still invalidate the result. The array
+extension applies only to synchronous computations.
+
+Focus and scroll changes invalidate their component boundary. Popup
+producers and the trailing overlay replay together. Resize, active style
+selectors, transitions and incompatible structural edits can still require
+a root render. On a stable local edit, the renderer checks just the affected
+layout inputs and retains wrapped text outside those spans. The native
+Taffy tree updates changed styles and intrinsic text sizes, rebuilding on
+incompatible topology and clearing on surface switches.
+
+Static paint records survive while geometry, text lines, inherited clipping
+and transforms remain stable. Canvas callbacks still run by default. The
+renderer can reuse matching path strings and ellipse samples. Set
+`cachePaint={false}` to opt a subtree out of paint reuse.
+
+The host advertises `nativeXwinSparse === 1` for compact submissions.
+Only changed and touched rows cross the JS boundary. Stable trees update
+their controls in place. Structural changes rebind in order using retained
+rows. Older hosts receive dense batches and a cache miss forces a complete
+submission. `nativeXwinStats()` exposes cumulative `sparseFrames`,
+`sparseRows` and `patchFrames`. Damage intersection still scans native
+records. Clock-only frames keep the motion-layer path.
+When a control moves or disappears, the renderer also invalidates its old
+clip and redraws intersecting layers in order. Resizing invalidates the
+cache. Shader, terminal, WebSurface, Video and Plot frames use immediate
+painting because their backing content can change independently of TSX.
+
+Local repaint can cover several rectangles. XWin receives their bounding
+rectangle. A clean frame skips painting and submits a one-pixel region
+because an empty damage report means a full frame in libx. Asynchronous
+presentation still copies the full canvas. See the [benchmark guide](tests/BENCH.md)
+for the measured boundaries and the three renderer modes.
+
+| TSX content | Widget++ implementation |
+| --- | --- |
+| View, Text, Button | Fixed containers, styled Blank, Label and Button |
+| Input, TextView | EditLine for single-line editing, Text and styled children for documents |
+| Switch, Checkbox, Toggle, Radio | SwitchButton with state supplied by the TSX owner |
+| Slider | Slider with pointer capture and a normalized position |
+| List, ScrollView, DataTable | List, Scrollable and Grid with Taffy-sized rows and cells |
+| Tree | Tree containing TreeNode models and clickable rows |
+| Menu | Inline List with MenuItem models and Button selection |
+| Canvas, Image, Plot, Shader, WebView, Video | Styled drawing surfaces backed by the existing engines |
+
+Complex components can combine multiple widgets. The JS runtime remains
+responsible for controlled values, application callbacks and composition.
+The native host keeps a separate tree per window and reuses compatible
+controls in sibling order. `nativeXwinStats().types` gives live control
+counts and cumulative paint and event counts per kind in the current window.
+
+See [xprocs](../xprocs/res/App.tsx) for a complete application. It uses
+`View` for panels, `Text` for labels, `Button` with `onPress` for sortable
+headers and rows, and a controlled `Input` with `value` and `onChange` for
+the search field. The process table nests a `List` in a `ScrollView`.
+Its `onWheel` handler changes pages, so a selected snapshot stays fixed
+while browsing. The CPU history uses `Canvas` with `drawRects` for drawing
+in client pixels. Its press coordinates select a historical sample.
+
+Deploy the NSH executable and matching JS resources together before
+updating the application's TSX. Close and reopen the app to load them.
+Run the [xprocs interaction tests](../xprocs/README.md) on the virt build.
+
 ## Build and run
 
 From the repository root, put the EwokOS AArch64 cross tools
@@ -102,7 +204,9 @@ python3 porting.qemu/test_nsh.py --sync
 python3 porting.qemu/test_nsh.py --modules
 python3 porting.qemu/test_nsh_gallery.py --output /tmp/ewok-gallery
 python3 porting.qemu/test_nsh_keys.py --log /tmp/ewok-keys.log
-python3 porting.qemu/test_nsh_gallery_all.py --interact --output /tmp/ewok-pages
+python3 porting.qemu/test_nsh_gallery_all.py --interact --xwin --output /tmp/ewok-pages
+python3 porting.qemu/test_nsh_gallery_controls.py --output /tmp/ewok-controls
+python3 porting.qemu/test_nsh_sparse.py --log /tmp/ewok-sparse.log
 python3 porting.qemu/report_nsh_gallery.py /tmp/ewok-pages
 python3 porting.qemu/test_nsh_loopback.py --output /tmp/ewok-loopback
 python3 porting.qemu/test_nsh_video.py --output /tmp/ewok-video
@@ -137,11 +241,25 @@ entry. It appends a test observer to the temporary JS runtime, checks
 the sidebar selection, module read, lazy component and visible content,
 and records serial output, screenshots and content hashes in the output
 directory. With `--interact`, the runner sends QMP input and checks
-the response defined in [actions.js](tests/actions.js). The observer
+the response defined in [actions.js](tests/actions.js). Add `--xwin` to
+check native painting against submitted controls by type and require
+Widget++ event delivery during the interaction. Inspect `pages.jsonl` for
+the native hits, results and before/after image hashes. The observer
 reads mounted labels, accessibility state and painted text. A label
 can be below the viewport. This checks a representative action for
 each demo. It does not cover every control or every backend side effect.
 Without this flag the runner checks startup and rendering only.
+
+Add `--work-counts` alongside `--interact --xwin` to collect component work
+in the frame that first satisfies each interaction assertion. The optional
+probe instruments only the guest copy. Inspect `work` in `pages.jsonl` for
+root visits, JSX functions, sidebar rows, computed evaluations and retained
+JS nodes. Sound can succeed on PCM output without a matching visual frame.
+Use a separate build without work counters for timing.
+
+The separate controls test selects New document in the File menu, opens
+and closes a branch in the file tree, and drags the Volume slider through
+intermediate positions before checking its released value.
 The keys test injects all 22 key transitions of `colorshello`
 in one QMP call and checks both the XIM events and the search text.
 The virt keyboard queues changes, including empty release snapshots.
@@ -161,6 +279,15 @@ From this directory, run the host checks with Node.
 
 ```sh
 node tests/keyboard.js
+node tests/xwin.js
+node tests/widget-controls.js
+node tests/reactive.js
+node tests/reactive-switch.js
+node tests/reactive-input.js
+node tests/layout-retained.js
+node tests/local-press-fallback.js
+node tests/local-press-check.js Tailwind
+node tests/local-press-check.js Animations
 node tests/base.js
 node tests/render.js
 node tests/input.js

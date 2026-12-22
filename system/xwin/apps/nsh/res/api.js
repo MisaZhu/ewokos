@@ -1,4 +1,4 @@
-// Single-window EwokOS environment. Reduced motion commits the final value.
+// Single-window EwokOS environment. Clock-driven timing loops with reduced motion fallback.
 globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, untracked, cleanup, mount, Each, If}) => {
   const platform = {os:"ewokos", desktop:true, idiom:"desktop",catalyst:false,version:"",select:o=>o.ewokos??o.desktop??o.default};
   let viewport = {width:1080,height:850};
@@ -109,8 +109,20 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     exp:x=>2**(10*(x-1)),bounce:"bounce"
   });
   function createAnimatedValue(n) {
-    const value=signal(n);
-    value.stop=async()=>({value:value()});
+    const state=signal(n);
+    const value=()=>state.loop?state.loop.sample(Date.now()):state();
+    value.state=state;
+    value.set=x=>{
+      const running=state.loop;
+      state.loop=null;
+      state.set(x);
+      if(running) {
+        const result={finished:false};
+        running.finish(result);running.done?.(result);
+      }
+    };
+    value.update=fn=>value.set(fn(value()));
+    value.stop=async()=>{if(state.loop)value.set(value());return {value:value()};};
     value.getValue=async()=>value();
     value.spring=value.timing=async to=>{value.set(to);return {finished:true}};
     value.keyframes=frames=>value.timing(frames[frames.length-1]);
@@ -118,36 +130,86 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     value.get=value;
     return animated(value);
   }
-  function animated(value) {
+  function animated(value,source=value.state) {
+    value.source=source;
+    const derive=fn=>animated(fn,source);
     value.valueOf=value;
-    value.mod=x=>animated(()=>value()%x);
+    value.mod=x=>derive(()=>value()%x);
     value.diffClamp=(min,max)=>{
       let last=value(),result=Math.max(min,Math.min(max,last));
-      return animated(()=>{
+      return derive(()=>{
         const n=value();
         result=Math.max(min,Math.min(max,result+n-last));
         last=n;
         return result;
       });
     };
-    value.mul=x=>animated(()=>value()*x);
-    value.add=x=>animated(()=>value()+Number(x));
-    value.sub=x=>animated(()=>value()-x);
-    value.div=x=>animated(()=>value()/x);
-    value.interpolate=({inputRange:a,outputRange:b})=>animated(()=>{
+    value.mul=x=>derive(()=>value()*x);
+    value.add=x=>derive(()=>value()+Number(x));
+    value.sub=x=>derive(()=>value()-x);
+    value.div=x=>derive(()=>value()/x);
+    value.interpolate=({inputRange:a,outputRange:b})=>derive(()=>{
       const v=Number(value());
       let i=1;
       while(i<a.length-1 && v>a[i]) i++;
       const p=Math.max(0,Math.min(1,(v-a[i-1])/(a[i]-a[i-1])));
-      return typeof b[i]==="number"?b[i-1]+p*(b[i]-b[i-1]):b[p<.5?i-1:i];
+      if(typeof b[i]==="number")return b[i-1]+p*(b[i]-b[i-1]);
+      if(/^#[0-9a-f]{6}$/i.test(b[i-1]) && /^#[0-9a-f]{6}$/i.test(b[i])) {
+        const from=parseInt(b[i-1].slice(1),16),to=parseInt(b[i].slice(1),16);
+        const rgb=[0,8,16].reduce((v,k)=>v|Math.round((from>>k&255)*(1-p)+(to>>k&255)*p)<<k,0);
+        return "#"+rgb.toString(16).padStart(6,"0");
+      }
+      return b[p<.5?i-1:i];
     });
     return value;
   }
-  const transition=(v,{toValue})=>({start(done){v.set(toValue);done?.({finished:true})},stop(){}});
-  const group=items=>({
-    start(done){for(const item of items)item.start();done?.({finished:true})},
-    stop(){for(const item of items)item.stop()}
+  const transition=(v,{toValue,duration=300,easing})=>({
+    steps:[{v,toValue,duration:Math.max(1,duration),easing}],
+    start(done){v.set(toValue);done?.({finished:true});return Promise.resolve({finished:true});},
+    stop(){v.stop?.();}
   });
+  const group=(items,delay=0)=>({
+    start(done){
+      const promises=items.map((item,i)=>item.start(undefined,i*delay));
+      return Promise.all(promises).then(all=>{
+        const result={finished:all.every(r=>r?.finished!==false)};
+        done?.(result);return result;
+      });
+    },
+    stop(){for(const item of items)item.stop();}
+  });
+  // Single-channel timing sequences use an absolute clock. Replaying a
+  // component must not reset its oscillator or install another timer.
+  function loop(item) {
+    const steps=item.steps, v=steps?.[0]?.v;
+    if(!v?.state || !steps.every(s=>s.v===v && Number.isFinite(s.toValue)))return group([item]);
+    const duration=steps.reduce((a,s)=>a+s.duration,0);
+    return {
+      start(done,delay=0) {
+        if(v.state.loop)return;
+        const initial=v(), epoch=Date.now()+delay;
+        let finish;
+        const promise=new Promise(resolve=>{finish=resolve;});
+        v.state.loop={duration,finish,done,sample(now){
+          if(now<epoch)return initial;
+          let time=(now-epoch)%duration, from=initial;
+          for(const s of steps) {
+            if(time<s.duration){
+              const t=time/s.duration;
+              const k=typeof s.easing==="function"?s.easing(t):t;
+              return from+(s.toValue-from)*(Number.isFinite(k)?k:t);
+            }
+            time-=s.duration;from=s.toValue;
+          }
+          return from;
+        }};
+        return promise;
+      },
+      stop(){
+        v.stop();
+      }
+    };
+  }
   const motions={
     fadeIn:{kind:"enter",keyframes:[{opacity:0},{opacity:1}]},
     fadeOut:{kind:"exit",keyframes:[{opacity:1},{opacity:0}]},
@@ -212,8 +274,8 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
       return here.pending?fallback:result;
     } finally {boundary=saved}
   }
-  function derive(fn){
-    if(fn.constructor?.name!=="AsyncFunction")return computed(fn);
+  function derive(fn,inputs){
+    if(fn.constructor?.name!=="AsyncFunction")return computed(fn,inputs);
     const value=signal(undefined),state=signal("pending"),error=signal(null);
     effect(()=>{
       const listeners=new Set();
@@ -238,8 +300,8 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
       onStartShouldSetResponder:callbacks.onStartShouldSetPanResponder,
     }})},
     List:"List",split,resource,lifecycle:()=>"active",fontScale:()=>1,verticalSizeClass:()=>viewport.height<600?"compact":"regular",
-    Scroll:"Scroll",Canvas:"Canvas",Image:"Image",Overlay:"Overlay",Path2D,
-    Animated:{keyframes:(v,{keyframes:a})=>transition(v,{toValue:a[a.length-1]}),timing:transition,spring:transition,sequence:group,parallel:group,stagger:(_,items)=>group(items),loop:item=>group([item]),delay:()=>group([])},motions,createAnimatedValue,Easing,reduceMotion:()=>true,
+    Button:"Button",Input:"Input",ScrollView:"Scroll",Scroll:"Scroll",Canvas:"Canvas",Image:"Image",Overlay:"Overlay",Path2D,
+    Animated:{keyframes:(v,{keyframes:a})=>transition(v,{toValue:a[a.length-1]}),timing:transition,spring:transition,sequence:items=>({...group(items),steps:items.flatMap(x=>x.steps||[])}),parallel:group,stagger:(delay,items)=>group(items,delay),loop,delay:()=>group([])},motions,createAnimatedValue,Easing,reduceMotion:()=>true,
     LayoutAnimation:{configureNext:()=>{},create:(duration,type)=>({duration,type}),Presets:{spring:{type:"spring"},linear:{type:"linear"},easeInEaseOut:{type:"easeInEaseOut"}}},createMotion,
     windowSize:()=>viewport,horizontalSizeClass:()=>viewport.width>=700?"regular":"compact",
     safeArea:zero,safeAreaInsets:()=>zero,keyboardFrame:()=>({...zero(),height:0,width:0}),

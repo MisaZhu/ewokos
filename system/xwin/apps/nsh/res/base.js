@@ -9,6 +9,8 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   const wrapper = (defaults = {}) => p => h(View, {...p, style:{...defaults,...p.style}}, p.children);
   const row = wrapper(horizontal), group = wrapper();
   function action(p, press, content, defaults = {}) {
+    if((p.class||p.className) && globalThis.nativeXwinStyle)
+      return h(View,{...p,__styleDefaults:defaults,onPress:p.disabled?undefined:press},content);
     return h(View, {...p, style:{...defaults, ...p.style, ...(p.disabled && {opacity:0.5})},
       onPress:p.disabled ? undefined : press}, content);
   }
@@ -27,7 +29,8 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     {...horizontal,justifyContent:"center",paddingHorizontal:8,paddingVertical:5,borderRadius:6});
   const Tab = p => action(p,p.onPress,p.children,{...horizontal,padding:6,borderRadius:5,
     ...(p.selected && {backgroundColor:"#dae9ff"})});
-  const Toggle = p => action(p,()=>p.onChange?.({pressed:!p.pressed}),p.children,
+  const Toggle = p => action({...p,__control:"SwitchButton",__meta:{checked:!!p.pressed}},
+    e=>p.onChange?.({pressed:e?.nativeValue??!p.pressed}),p.children,
     {...horizontal,padding:6,borderRadius:5,...(p.pressed && {backgroundColor:"#dae9ff"})});
   function Switch(p) {
     const style=p.style || {}, t=p.trackStyle || {};
@@ -45,21 +48,24 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
       ? {flexDirection:"column",alignItems:"flex-start",marginBottom:8,...style,
          ...(p.checked && {backgroundColor:"#e9f6d5"})}
       : {...horizontal,...style,flexDirection:reversed?"row":style.flexDirection||"row"};
-    return action({...p,style:layout},()=>{
-      p.onChange?.({checked:!p.checked});
-      if (globalThis.galleryDemo) globalThis.nativeLog?.("NSH_SWITCH checked="+Number(!p.checked));
+    return action({...p,style:layout,__control:"SwitchButton",__meta:{checked:!!p.checked}},event=>{
+      const checked=event?.nativeValue??!p.checked;
+      p.onChange?.({checked});
+      if (globalThis.galleryDemo) globalThis.nativeLog?.("NSH_SWITCH checked="+Number(checked));
     },reversed?content.reverse():content);
   }
   function Checkbox(p) {
     const mark = view({width:18,height:18,alignItems:"center",justifyContent:"center",borderRadius:4,
       backgroundColor:p.checked || p.indeterminate ? accent : "#cdd7e4"},
       label(p.indeterminate ? "−" : p.checked ? "✓" : "", "#ffffff"));
-    return action(p,()=>p.onChange?.({checked:!p.checked}),[mark,p.children],horizontal);
+    return action({...p,__control:"Checkbox",__meta:{checked:!!p.checked}},
+      e=>p.onChange?.({checked:e?.nativeValue??!p.checked}),[mark,p.children],horizontal);
   }
   function Radio(p) {
     const ring = view({width:18,height:18,borderRadius:9,padding:4,backgroundColor:p.checked ? accent : line},
       view({width:10,height:10,borderRadius:5,backgroundColor:"#ffffff"}));
-    return action(p,()=>!p.checked && p.onChange?.({checked:true}),p.children ?? ring,horizontal);
+    return action({...p,__control:"SwitchButton",__meta:{checked:!!p.checked}},
+      e=>!p.checked && e?.nativeValue!==false && p.onChange?.({checked:true}),p.children ?? ring,horizontal);
   }
   function Input(p) {
     return h("Input",{...p,style:[{minHeight:28},p.inputStyle,p.style],
@@ -95,14 +101,15 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     const percent=n=>clamp(100*(n-min)/(max-min || 1),0,100);
     const set=e=>{
       if (!e?.width || step<=0) return;
-      const n=clamp(+(min+Math.round(e.x/e.width*(max-min)/step)*step).toFixed(8),min,max);
+      const ratio=e.nativeValue??(e.x/e.width);
+      const n=clamp(+(min+Math.round(ratio*(max-min)/step)*step).toFixed(8),min,max);
       const index=values.reduce((a,v,i)=>Math.abs(v-n)<Math.abs(values[a]-n)?i:a,0);
       const value=range ? values.map((v,i)=>i===index?n:v).sort((a,b)=>a-b) : n;
       change(p,value);
-      p.onChangeEnd?.({value});
+      if(!e.dragging)p.onChangeEnd?.({value});
     };
     const start=range ? percent(values[0]):0, end=percent(values.at(-1));
-    return action(p,set,[
+    return action({...p,__control:"Slider",__meta:{value:end/100}},set,[
       view({height:5,borderRadius:3,backgroundColor:line},
         view({marginLeft:start+"%",width:(end-start)+"%",height:5,borderRadius:3,backgroundColor:accent})),
       ...values.map(n=>view({position:"absolute",left:percent(n)+"%",marginLeft:-7,width:14,height:14,borderRadius:7,backgroundColor:accent}))
@@ -162,7 +169,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   function Menu(p) {
     const [open,set]=disclosure(p);
     return view(p.style,action(p,()=>set(!open),p.trigger),
-      open && scoped({children:p.children},menus,()=>set(false,"select"),{...panel,...p.popupStyle}));
+      open && scoped({children:p.children,__control:"Menu"},menus,()=>set(false,"select"),{...panel,...p.popupStyle}));
   }
   function HoverCard(p) {
     const [open,set]=disclosure(p);
@@ -184,7 +191,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   }
   function MenuItem(p) {
     const close=menus.at(-1);
-    return action(p,()=>{p.onSelect?.({value:p.value});if(p.closeOnSelect!==false)close?.();},p.children ?? label(p.title),horizontal);
+    return action({...p,__control:"MenuItem",__text:p.title??p.value},()=>{p.onSelect?.({value:p.value});if(p.closeOnSelect!==false)close?.();},p.children ?? label(p.title),horizontal);
   }
   function Select(p) {
     const [open,set]=disclosure(p), search=signal("");
@@ -275,11 +282,12 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     const walk=(nodes,depth)=>{
       for(const node of nodes) {
         const {id,children}=node, active=expanded.includes(id);
-        const click=()=>{
-          if(children) expand(toggle(expanded,id));
+        const click=e=>{
+          if(children && (e?.nativeValue??!active)!==active)expand(toggle(expanded,id));
           select(id);
         };
-        rows.push(action({disabled:node.disabled},click,
+        rows.push(action({disabled:node.disabled,__control:"TreeItem",__text:node.label,
+          __meta:{depth,expanded:active,branch:!!children,selected:(p.selected??choice())===id}},click,
           label((children ? active ? "−  " : "+  " : "    ")+node.label),
           {paddingLeft:8+depth*16,paddingVertical:5,borderRadius:5,
             backgroundColor:(p.selected??choice())===id?"#dceaff":"#ffffff"}));
@@ -298,7 +306,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
       const path=ancestors(p.items,id);
       if(path){expand([...new Set([...expanded,...path])]); select(id);}
     }});
-    return h("Scroll",{style:p.style},rows);
+    return h("Scroll",{style:p.style,__control:"Tree"},rows);
   }
   const carousels=[];
   function Carousel(p) {return scoped(p,carousels,{...p,seen:0});}
@@ -396,7 +404,8 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
         },selection()===r?"#dceaff":p.stripe!==false&&r%2?"#f6f8fa":"#ffffff");
       })));
     }
-    return view(p.style,view(horizontal,chip("‹",()=>pan(left()-5)),chip("›",()=>pan(left()+5)),
+    return h(View,{style:p.style,__control:"Grid",__meta:{columns:columns.length}},
+      view(horizontal,chip("‹",()=>pan(left()-5)),chip("›",()=>pan(left()+5)),
       chip("Previous",()=>go(start()-10)),label((start()+1)+" / "+count),chip("Next",()=>go(start()+10))),
       view({flexDirection:"row"},header),rows);
   }
@@ -426,7 +435,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
       .replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&amp;/g,"&");
     const doc=p.document || parseMarkdown(p.markdown ?? html ?? "");
     let offset=0;
-    return view({gap:3,...p.style},doc.blocks.map(b=>{
+    return h(View,{style:{gap:3,...p.style},__control:"Text",__text:TextView.plainText(doc)},doc.blocks.map(b=>{
       const size=b.level?Math.max(15,24-b.level*2):14;
       const line=blockText(b);
       const hit=p.searchMatches?.findIndex(m=>m.start>=offset && m.start<offset+line.length);
@@ -659,6 +668,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
     const doc=documents.get(key);
     const value=p.value??doc.text,lines=value.split("\n"),refs=[];
     const revision=signal(0);
+    revision(); // Read the mutable document and selection version.
     const refresh=()=>revision.set(revision()+1);
     function change(next,remember=true){
       if(p.readOnly||next===value)return;
@@ -969,6 +979,7 @@ globalThis.makeBase = ({h, View, Text, signal, openUrl}) => {
   }
   function RichEditor(p){
     const e=p.editor;
+    void e.revision; // Subscribe the view, even for an externally supplied editor.
     if(e.structured)return nodeDocument(e,p);
     const lines=e.getMarkdown().split("\n");
     const page=signal(0), first=clamp(page(),0,Math.max(0,lines.length-1));

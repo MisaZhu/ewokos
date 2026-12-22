@@ -489,6 +489,10 @@ JS_EXTERN void JS_AddIntrinsicDOMException(JSContext *ctx);
 
 /* for equality comparisons and sameness */
 JS_EXTERN int JS_IsEqual(JSContext *ctx, JSValueConst op1, JSValueConst op2);
+/* 1 equal, 0 unequal, -1 if ordinary array comparison is required. */
+JS_EXTERN int JS_CompareNumberArray(JSContext *ctx, JSValueConst a, JSValueConst b, uint32_t width);
+/* Copy a dense row into caller storage. On failure discard any prefix. */
+JS_EXTERN bool JS_CopyNumberArray(JSContext *ctx, JSValueConst a, uint32_t width, double *out);
 JS_EXTERN bool JS_IsStrictEqual(JSContext *ctx, JSValueConst op1, JSValueConst op2);
 JS_EXTERN bool JS_IsSameValue(JSContext *ctx, JSValueConst op1, JSValueConst op2);
 /* Similar to same-value equality, but +0 and -0 are considered equal. */

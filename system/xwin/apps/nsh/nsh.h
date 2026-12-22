@@ -1,5 +1,9 @@
 #ifndef NSH_EWOKOS_H
 #define NSH_EWOKOS_H
+#define NSH_MAX_WINDOWS 12
+#define NSH_SETTINGS_ENTRY "/apps/settings/res/App.tsx"
+#define NSH_ACTIVITY_ENTRY "/apps/activity/res/App.tsx"
+#define NSH_XPROCS_ENTRY "/apps/xprocs/res/App.tsx"
 #include <graph/graph.h>
 
 /* Reserve half of the aligned stack for native callbacks and libraries. */
@@ -19,6 +23,8 @@ void nsh_rect(int x, int y, int w, int h, int radius, unsigned argb);
 void nsh_text(int x, int y, int size, unsigned argb, const char *text);
 
 int nsh_width(int size, const char *text);
+int nsh_workspace_id(void);
+void nsh_damage(const grect_t *area);
 void nsh_clip(int x, int y, int w, int h);
 void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source);
 int nsh_scroll(int x,int y,int delta);

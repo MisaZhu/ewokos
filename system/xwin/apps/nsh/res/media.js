@@ -8,6 +8,7 @@ globalThis.makeMedia=({signal,h,View,Text})=>{
 
   function Video(p){
     const state=signal({})(), frame=signal(0), controlsChanged=signal(0);
+    controlsChanged(); // A pause can update playback controls without advancing time.
     const path=p.src===url?"/apps/nsh/res/flower.mp4":p.src;
     const meta=globalThis.videoInfo?videoInfo(path):{duration:5,width:960,height:540};
     const duration=meta?.duration||0;

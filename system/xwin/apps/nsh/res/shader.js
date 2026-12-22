@@ -35,6 +35,7 @@ globalThis.makeShaders=({h,View,signal})=>{
       if(p.value!==transition.value){transition.value=p.value;transition.time=age;}
       const progress=kind==="ShaderTransition"?Math.min(1,(age-transition.time)/(p.duration||300)):read(p.progress)??0;
       const tick=signal(0);
+      tick(); // Transition progress and time uniforms depend on this clock.
       transition.moving=progress<1 && kind==="ShaderTransition";
       if(globalThis.nativeShader && (kind==="ShaderTransition" || p.source.includes("nsh.time")))
         setInterval(()=>{if(transition.moving||kind==="Shader")tick.update(n=>n+1);},80);

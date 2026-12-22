@@ -1,15 +1,22 @@
 // One QuickJS runtime shares application signals across all xserverd surfaces.
-globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
+globalThis.installDesktop=(modules,{h,Window,signal,activate,release,stateDependency})=>{
   const host=nativeDesktop, surfaces=new Map(), keys=new Map(), revision=signal(0);
   const notify=()=>revision.update(n=>n+1);
+  // Captured children, tray icons and notification text live outside
+  // the signal graph. Their own surface must refresh even if no other
+  // window reads the desktop revision.
+  const refresh=win=>globalThis.nativeFrame?.(win.index,1);
   const bounds=([x,y,width,height])=>({origin:{x,y},size:{width,height}});
   const displays=()=>{
     const area=bounds(host("display",0));
     return [{name:"EwokOS",bounds:area,visibleBounds:area,scaleFactor:1}];
   };
   let current, tray, menu;
+  const stateChanges=new Map();
   function make(index,id,component,options){
-    const listeners=new Map();
+    const listeners=new Map(), dependency=stateDependency?.();
+    // Closed numeric slots can be reused before delayed callbacks run.
+    const send=(op,...args)=>surfaces.get(index)===win ? host(op,index,...args) : undefined;
     const win={
       id,index,component,options,main:index===0,
       on(name,f){
@@ -19,21 +26,24 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
       },
       emit(name,data){for(const f of listeners.get(name)||[])f(data);},
       state(){
-        const info=host("state",index);
+        if(surfaces.get(index)!==win)return null;
+        dependency?.read();
+        const info=dependency ? host("state",index,1) : host("state",index);
         return info?{bounds:bounds(info),focused:!!info[4],visible:!!info[5],minimized:!info[5],
           mode:info[6]?"maximized":"normal",scaleFactor:1,display:displays()[0]}:null;
       },
-      focus:()=>host("focus",index), close:()=>host("close",index),
-      minimize:()=>host("hide",index), restore:()=>host("focus",index),
-      setMode:mode=>host("max",index,mode==="normal"?0:1),
-      requestAttention:()=>host("focus",index),
+      focus:()=>send("focus"), close:()=>send("close"),
+      minimize:()=>send("hide"), restore:()=>send("focus"),
+      setMode:mode=>send("max",mode==="normal"?0:1),
+      requestAttention:()=>send("focus"),
       set(props){
+        if(surfaces.get(index)!==win)return;
         Object.assign(options,props);
-        if(props.title!=null)host("title",index,String(props.title));
+        if(props.title!=null)send("title",String(props.title));
       },
       setBounds({origin={},size={}}){
         const old=win.state()?.bounds;
-        if(old)host("bounds",index,origin.x??old.origin.x,origin.y??old.origin.y,
+        if(old)send("bounds",origin.x??old.origin.x,origin.y??old.origin.y,
           size.width??old.size.width,size.height??old.size.height);
       },
       center(){
@@ -41,6 +51,7 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
         if(box)win.setBounds({origin:{x:origin.x+(size.width-box.size.width)/2,y:origin.y+(size.height-box.size.height)/2}});
       }
     };
+    if(dependency)stateChanges.set(win,dependency.changed);
     surfaces.set(index,win);
     return win;
   }
@@ -65,11 +76,12 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
     return win;
   }
   function DesktopWindow(props){
-    if(!props.id || props.id==="main")return props.children;
+    if(!props.id || props.id==="main")return props.renderer
+      ? h(Window,{renderer:props.renderer},props.children) : props.children;
     const old=get(props.id);
     if(props.open===false)old?.close();
     else if(!old)open(()=>props.children,props);
-    else {old.component=()=>props.children;old.options=props;}
+    else {old.component=()=>props.children;old.options=props;refresh(old);}
     return null;
   }
   DesktopWindow.open=open;
@@ -80,7 +92,8 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
       const old=get("@tray");
       if(!tray){old?.close();get("@menu")?.close();return;}
       const area=displays()[0].visibleBounds;
-      if(!old)open(()=>h("View",{style:{flex:1,backgroundColor:"#344265",alignItems:"center",justifyContent:"center"},
+      if(old)refresh(old);
+      else open(()=>h("View",{style:{flex:1,backgroundColor:"#344265",alignItems:"center",justifyContent:"center"},
         onPress:()=>tray?.onClick?.({bounds:get("@tray").state().bounds})},
         h("Image",{src:tray?.icon,style:{width:26,height:26}})),
         {id:"@tray",title:tray.tooltip,kind:"tray",defaultSize:{width:36,height:36},
@@ -92,10 +105,10 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
     if(!items?.length)return;
     const icon=get("@tray").state().bounds;
     const render=items=>items.flatMap(item=>item.submenu?render(item.submenu):item.label?
-      [h("View",{style:{padding:9},onPress:()=>{get("@menu")?.close();item.onSelect?.();}},
+      [h("View",{__control:"MenuItem",__text:item.label,style:{padding:9},onPress:()=>{get("@menu")?.close();item.onSelect?.();}},
         h("Text",{style:{fontSize:14,color:"#193455"}},(item.checked?"✓ ":"")+item.label))]:[]);
     const rows=render(items);
-    open(()=>h("View",{style:{flex:1,backgroundColor:"#f7f9ff"}},rows),{id:"@menu",kind:"popup",
+    open(()=>h("View",{__control:"Menu",style:{flex:1,backgroundColor:"#f7f9ff"}},rows),{id:"@menu",kind:"popup",
       defaultPosition:{x:icon.origin.x-142,y:icon.origin.y+38},defaultSize:{width:178,height:rows.length*38}});
   }
   // Guest-local, session-scoped notifications. No outbound service or
@@ -154,6 +167,7 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
       }
       message.title=String(title??"");
       message.body=String(body??"");
+      refresh(get(key));
       notify();
       return true;
     },
@@ -168,7 +182,7 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
       const {origin,size}=displays()[0].visibleBounds;
       const content=()=>h("View",{style:{flex:1,backgroundColor:"#ac2541",justifyContent:"center",alignItems:"center"}},
         h("Text",{style:{color:"#ffffff",fontSize:16}},String(count)));
-      if(old)old.component=content;
+      if(old){old.component=content;refresh(old);}
       else open(content,{id:"@badge",kind:"tray",defaultSize:{width:42,height:32},
         defaultPosition:{x:origin.x+size.width-108,y:origin.y+42}});
       notify();
@@ -194,9 +208,13 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release})=>{
     if(!event){current=win;activate(index,win.component);}
     else if(event===1){
       if(current===win){current=surfaces.get(0);activate(0);}
-      surfaces.delete(index);release(index);win.emit("close");
+      surfaces.delete(index);release(index);
+      stateChanges.get(win)?.();
+      stateChanges.delete(win);
+      win.emit("close");
       win.options.onOpenChange?.({open:false,reason:"close"});notify();
     }
+    else if(event===4)stateChanges.get(win)?.();
     else if(event===2 && win.options.kind==="popup"){
       win.options.onOpenChange?.({open:false,reason:"blur"});win.close();
     }else if(event===3 && win.id==="@tray")showMenu(tray?.menu);

@@ -2,6 +2,7 @@
 globalThis.makeWebView=({signal,h,cleanup})=>function WebView(p){
   const state=signal({history:[],index:-1})(), revision=signal(0);
   const dirty=()=>revision.update(n=>n+1);
+  revision(); // Browser paint events update a native surface, not JSX props.
   const bootstrap=`<script>
     window.nsh={postMessage:function(value){alert("nsh:"+String(value))}};
     window.nshListeners=[];

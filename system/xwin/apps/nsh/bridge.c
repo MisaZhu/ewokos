@@ -6,7 +6,14 @@
 #include "nsh.h"
 #include "rust/layout.h"
 
+void register_widgets(JSContext *,JSValueConst);
+void widgets_window(int id, int event);
 void register_desktop(JSContext *,JSValueConst);
+void desktop_dispatch_begin(void);
+void desktop_dispatch_end(int,bool);
+void register_settings(JSContext *,JSValueConst);
+void register_activity(JSContext *,JSValueConst);
+void register_process(JSContext *,JSValueConst);
 void register_sound(JSContext *,JSValueConst);
 void register_web(JSContext *,JSValueConst);
 void close_web(void);
@@ -135,6 +142,396 @@ static JSValue native_call(JSContext *c, JSValueConst self, int argc, JSValueCon
         break;
     }
     return JS_ThrowInternalError(c,"layout or signal operation %d failed",op);
+}
+
+/* Batch the existing Taffy ABI without creating a second style parser. */
+/* The event thread owns every scene. A patch row is slot, stable key,
+ * parent slot and 28 style values. Numeric records can be sent in a
+ * Float64Array; scattered rows may instead share existing JS input arrays. */
+static int layout_surface;
+
+static int decode_layout_row(const double *v, layout_row_t *row) {
+    if (!(v[0]>=0 && v[0]<4096 && (uint32_t)v[0]==v[0] &&
+          v[1]>=1 && v[1]<=UINT32_MAX && (uint32_t)v[1]==v[1] &&
+          v[2]>=-1 && v[2]<4096 && (int32_t)v[2]==v[2]))
+        return 0;
+    for (int i=3;i<6;i++)
+        if (!(v[i]>=INT32_MIN && v[i]<=INT32_MAX && (int32_t)v[i]==v[i])) return 0;
+    row->slot=(uint32_t)v[0];
+    row->key=(uint32_t)v[1];
+    row->parent=(int32_t)v[2];
+    float sizes[25];
+    for (int i=0;i<25;i++) {
+        double d=v[i+6];
+        sizes[i]=(d>=-32768 && d<=32767) ? (float)d : 0;
+    }
+    row->style=(layout_style_t){(int)v[3],(int)v[4],(int)v[5],
+        sizes[0],sizes[1],sizes[2],sizes[3],sizes[4],sizes[5],sizes[6],sizes[7],
+        sizes[8],sizes[9],sizes[10],sizes[11],sizes[12],sizes[13],sizes[14],sizes[15],
+        sizes[16],sizes[17],sizes[18],sizes[19],sizes[20],sizes[21],sizes[22],sizes[23],sizes[24]};
+    return 1;
+}
+
+static int read_layout_numbers(JSContext *c,JSValueConst src,int first,int count,double *dest,int *numeric) {
+    if(first==0 && count==29 && JS_CopyNumberArray(c,src,29,dest))return 1;
+    for(int j=0;j<count;j++) {
+        JSValue num=JS_GetPropertyUint32(c,src,first+j);
+        if(JS_IsException(num))return -1;
+        if(numeric && !JS_IsNumber(num))*numeric=0;
+        int status=JS_ToFloat64(c,dest+j,num);
+        JS_FreeValue(c,num);
+        if(status<0)return -1;
+    }
+    return 1;
+}
+
+static int read_layout_row(JSContext *c,JSValueConst src,int i,layout_row_t *row) {
+    double v[31];
+    if(read_layout_numbers(c,src,3*i,2,v,NULL)<0)return -1;
+    JSValue args=JS_GetPropertyUint32(c,src,3*i+2);
+    if(JS_IsException(args))return -1;
+    int64_t len;
+    int ok=0;
+    if(JS_IsArray(args)) {
+        if(JS_GetLength(c,args,&len)<0)ok=-1;
+        else if(len==29)ok=read_layout_numbers(c,args,0,29,v+2,NULL);
+    }
+    JS_FreeValue(c,args);
+    return ok==1 ? decode_layout_row(v,row) : ok;
+}
+
+static int same_layout_input(JSContext *c,JSValueConst a,JSValueConst b) {
+    if(JS_IsStrictEqual(c,a,b))return 1;
+    if(!JS_IsArray(b))return 0;
+    int fast=JS_CompareNumberArray(c,a,b,29);
+    if(fast>=0)return fast?2:0; /* 2 also certifies the numeric flag */
+    int64_t n,m;
+    if(JS_GetLength(c,a,&n)<0 || JS_GetLength(c,b,&m)<0)return -1;
+    if(n!=29 || m!=29)return 0;
+    for(int j=0;j<29;j++) {
+        JSValue x=JS_GetPropertyUint32(c,a,j);
+        if(JS_IsException(x))return -1;
+        JSValue y=JS_GetPropertyUint32(c,b,j);
+        int same=!JS_IsException(y) && JS_IsStrictEqual(c,x,y);
+        JS_FreeValue(c,x);
+        JS_FreeValue(c,y);
+        if(!same)return JS_IsException(y)?-1:0;
+    }
+    return 1;
+}
+
+static JSValue native_layout_same_rows(JSContext *c,JSValueConst self,int argc,JSValueConst *args) {
+    (void)self;
+    int64_t n,m;
+    if(argc<2 || !JS_IsArray(args[0]) || !JS_IsArray(args[1]))return JS_FALSE;
+    if(JS_GetLength(c,args[0],&n)<0 || JS_GetLength(c,args[1],&m)<0)return JS_EXCEPTION;
+    if(n!=m || n>4096)return JS_FALSE;
+    for(int i=0;i<n;i++) {
+        JSValue a=JS_GetPropertyUint32(c,args[0],i);
+        if(JS_IsException(a))return JS_EXCEPTION;
+        JSValue b=JS_GetPropertyUint32(c,args[1],i);
+        int same=JS_IsException(b)?-1:JS_IsArray(a) && JS_IsArray(b);
+        if(same>0)same=same_layout_input(c,a,b);
+        JS_FreeValue(c,a);
+        JS_FreeValue(c,b);
+        if(same<=0)return same<0?JS_EXCEPTION:JS_FALSE;
+    }
+    return JS_TRUE;
+}
+
+/* Validate a retained geometry snapshot directly against the current
+ * nodes. A key mismatch permits geometry reuse but never a sparse diff. */
+static JSValue native_layout_match_nodes(JSContext *c,JSValueConst self,int argc,JSValueConst *args) {
+    int64_t n,m;
+    if(argc!=3 || !JS_IsArray(args[0]) || !JS_IsArray(args[1]))return JS_FALSE;
+    if(JS_GetLength(c,args[0],&n)<0 || JS_GetLength(c,args[1],&m)<0)return JS_EXCEPTION;
+    if(n!=m || n>4096)return JS_FALSE;
+    int keyed=JS_IsArray(args[2]), same=1;
+    JSAtom style=JS_NewAtom(c,"args"), key=JS_NewAtom(c,"layoutKey");
+    if(style==JS_ATOM_NULL || key==JS_ATOM_NULL)same=-1;
+    for(int i=0;same>0 && i<n;i++) {
+        JSValue node=JS_GetPropertyUint32(c,args[0],i);
+        if(JS_IsException(node)){same=-1;break;}
+        JSValue row=JS_GetProperty(c,node,style);
+        if(JS_IsException(row))same=-1;
+        else {
+            JSValue prior=JS_GetPropertyUint32(c,args[1],i);
+            same=JS_IsException(prior)?-1:JS_IsArray(row)?same_layout_input(c,row,prior):0;
+            JS_FreeValue(c,prior);
+        }
+        JS_FreeValue(c,row);
+        if(same>0 && keyed) {
+            JSValue a=JS_GetProperty(c,node,key);
+            if(JS_IsException(a))same=-1;
+            else {
+                JSValue b=JS_GetPropertyUint32(c,args[2],i);
+                if(JS_IsException(b))same=-1;
+                else keyed=JS_IsStrictEqual(c,a,b);
+                JS_FreeValue(c,b);
+            }
+            JS_FreeValue(c,a);
+        }
+        JS_FreeValue(c,node);
+    }
+    JS_FreeAtom(c,style);
+    JS_FreeAtom(c,key);
+    return same<0?JS_EXCEPTION:JS_NewInt32(c,!same?0:keyed?2:1);
+}
+
+/* Return 1 for a changed row, 0 for an unchanged one, -1 for an
+ * exception and -2 for malformed data. Read no children for shared rows. */
+static int dense_layout_row(JSContext *c,JSValueConst keys,JSValueConst inputs,
+                            JSValueConst *prior,int i,layout_row_t *row,int *numeric,int known) {
+    JSValue key=JS_GetPropertyUint32(c,keys,i);
+    if(JS_IsException(key))return -1;
+    JSValue a=JS_GetPropertyUint32(c,inputs,i);
+    int status=-1;
+    if(JS_IsException(a))goto done;
+    if(!JS_IsNumber(key)||!JS_IsArray(a)){status=-2;goto done;}
+    if(prior) {
+        JSValue prev=JS_GetPropertyUint32(c,prior[0],i);
+        if(JS_IsException(prev))goto done;
+        int same=JS_IsStrictEqual(c,key,prev);
+        JS_FreeValue(c,prev);
+        if(same) {
+            JSValue old=JS_GetPropertyUint32(c,prior[1],i);
+            if(JS_IsException(old))goto done;
+            same=same_layout_input(c,a,old);
+            JS_FreeValue(c,old);
+            if(same<0)goto done;
+            if(same) {
+                if(same!=2 && !known && *numeric) {
+                    for(int j=0;j<29;j++) {
+                        JSValue x=JS_GetPropertyUint32(c,a,j);
+                        if(JS_IsException(x))goto done;
+                        if(!JS_IsNumber(x))*numeric=0;
+                        JS_FreeValue(c,x);
+                        if(!*numeric)break;
+                    }
+                }
+                status=0;
+                goto done;
+            }
+        }
+    }
+    double v[31]={i};
+    if(JS_ToFloat64(c,v+1,key)<0)goto done;
+    // The numeric fast path checks the exact array length as well.
+    if(!JS_CopyNumberArray(c,a,29,v+2)) {
+        int64_t len;
+        if(JS_GetLength(c,a,&len)<0)goto done;
+        if(len!=29){status=-2;goto done;}
+        if(read_layout_numbers(c,a,0,29,v+2,numeric)<0)goto done;
+    }
+    status=decode_layout_row(v,row)?1:-2;
+done:
+    JS_FreeValue(c,a);
+    JS_FreeValue(c,key);
+    return status;
+}
+
+static JSValue dense_layout_boxes(JSContext *c,JSValueConst previous,
+        const layout_box_t *out,int count,int changed,int nrows,int numeric) {
+    JSValue *boxes=js_mallocz(c,count*sizeof(*boxes));
+    if(!boxes)return JS_EXCEPTION;
+    for(int j=0;j<changed;j++) {
+        JSValue xywh[]={JS_NewInt32(c,out[j].x),JS_NewInt32(c,out[j].y),
+                        JS_NewInt32(c,out[j].w),JS_NewInt32(c,out[j].h)};
+        JSValue box=JS_NewArrayFrom(c,4,xywh);
+        if(JS_IsException(box))goto error;
+        boxes[out[j].slot]=box;
+    }
+    for(int i=0;i<count;i++)if(!JS_IsArray(boxes[i])) {
+        boxes[i]=JS_GetPropertyUint32(c,previous,i);
+        if(JS_IsException(boxes[i]))goto error;
+        if(!JS_IsArray(boxes[i])) {
+            JS_ThrowTypeError(c,"missing retained layout box");
+            goto error;
+        }
+    }
+    JSValue result=JS_NewArrayFrom(c,count,boxes);
+    js_free(c,boxes);
+    if(JS_IsException(result))return result;
+    if(JS_DefinePropertyValueStr(c,result,"numeric",JS_NewBool(c,numeric),0)<0 ||
+       JS_DefinePropertyValueStr(c,result,"submitted",JS_NewInt32(c,nrows),0)<0 ||
+       JS_DefinePropertyValueStr(c,result,"changed",JS_NewInt32(c,changed),0)<0) {
+        JS_FreeValue(c,result);
+        return JS_EXCEPTION;
+    }
+    return result;
+error:
+    for(int i=0;i<count;i++)JS_FreeValue(c,boxes[i]);
+    js_free(c,boxes);
+    return JS_EXCEPTION;
+}
+
+static JSValue submit_layout(JSContext *c,int argc,JSValueConst *args,int dense) {
+    // P4_INPUT
+    if(argc!=6 || (!dense && !JS_IsBool(args[4])))return JS_FALSE;
+    int32_t params[4];
+    for(int i=0;i<(dense?3:4);i++) {
+        double value;
+        if(!JS_IsNumber(args[i]))return JS_FALSE;
+        if(JS_ToFloat64(c,&value,args[i])<0)return JS_EXCEPTION;
+        if(!(value>=0 && value<=INT32_MAX && (int32_t)value==value))return JS_FALSE;
+        params[i]=(int32_t)value;
+    }
+    if(dense) {
+        int64_t n,k;
+        if(!JS_IsArray(args[3])||!JS_IsArray(args[4]))return JS_FALSE;
+        if(JS_GetLength(c,args[4],&n)<0 || JS_GetLength(c,args[3],&k)<0)return JS_EXCEPTION;
+        if(n<1 || n>4096 || n!=k)return JS_FALSE;
+        params[3]=(int32_t)n;
+    }
+    int w=params[0], h=params[1], pass=params[2], count=params[3];
+    int full=dense?JS_IsNull(args[5])||JS_IsUndefined(args[5]):JS_ToBool(c,args[4]);
+    if(w<1 || h<1 || pass>1 || count<1 || count>4096)return JS_FALSE;
+    int nrows;
+    JSValue src=args[5], buffer=JS_UNDEFINED, result=JS_FALSE;
+    const double *typed=NULL;
+    layout_row_t *rows=NULL;
+    layout_box_t *out=NULL;
+    JSValue *values=NULL;
+    int numeric=1, known=0;
+    JSValue prior[3]={JS_UNDEFINED,JS_UNDEFINED,JS_UNDEFINED};
+    if(dense) {
+        if(!full) {
+            const char *names[]={"keys","rows","boxes"};
+            for(int j=0;j<3;j++) {
+                prior[j]=JS_GetPropertyStr(c,src,names[j]);
+                if(JS_IsException(prior[j])){result=JS_EXCEPTION;goto done;}
+                if(!JS_IsArray(prior[j]))goto done;
+            }
+            JSValue flag=JS_GetPropertyStr(c,prior[2],"numeric");
+            if(JS_IsException(flag)){result=JS_EXCEPTION;goto done;}
+            known=JS_IsBool(flag)&&JS_ToBool(c,flag);
+            JS_FreeValue(c,flag);
+        }
+        nrows=count;
+    } else if(JS_IsArray(src)) {
+        int64_t len;
+        if(JS_GetLength(c,src,&len)<0)return JS_EXCEPTION;
+        if(len<0 || len%3 || len>count*3)return JS_FALSE;
+        nrows=len/3;
+    } else {
+        if(JS_GetTypedArrayType(src)!=JS_TYPED_ARRAY_FLOAT64)return JS_FALSE;
+        size_t offset,length,size;
+        buffer=JS_GetTypedArrayBuffer(c,src,&offset,&length,NULL);
+        if(JS_IsException(buffer))return JS_EXCEPTION;
+        size_t stride=31*sizeof(double);
+        if(length%stride || length/stride>(size_t)count)goto done;
+        nrows=length/stride;
+        if(nrows) {
+            uint8_t *base=JS_GetArrayBuffer(c,&size,buffer);
+            if(!base){result=JS_EXCEPTION;goto done;}
+            if(offset>size || length>size-offset)goto done;
+            typed=(const double *)(base+offset);
+        }
+    }
+    if(full && nrows!=count)goto done;
+    if(nrows) {
+        rows=js_malloc(c,nrows*sizeof(*rows));
+        if(!rows){result=JS_EXCEPTION;goto done;}
+    }
+    if(dense) {
+        nrows=0;
+        for(int i=0;i<count;i++) {
+            int ok=dense_layout_row(c,args[3],args[4],full?NULL:prior,i,rows+nrows,&numeric,known);
+            if(ok<0){if(ok==-1)result=JS_EXCEPTION;goto done;}
+            nrows+=ok;
+        }
+    } else for(int i=0;i<nrows;i++) {
+        int ok=typed?decode_layout_row(typed+i*31,rows+i):read_layout_row(c,src,i,rows+i);
+        if(ok<=0){if(ok<0)result=JS_EXCEPTION;goto done;}
+    }
+    out=js_malloc(c,count*sizeof(*out));
+    if(!out){result=JS_EXCEPTION;goto done;}
+    layout_stats_t stats={0};
+    int changed=layout_patch(layout_surface,pass,w,h,count,full,rows,nrows,out,&stats);
+    // P4_OUTPUT
+    if(changed<0 || changed>count)goto done;
+    if(dense) {
+        result=dense_layout_boxes(c,prior[2],out,count,changed,nrows,numeric);
+        /* A second text pass can reuse the first pass diff if both
+         * snapshots still match. Large updates keep the dense path. */
+        if(!pass && !full && nrows<=64 && !JS_IsException(result)) {
+            JSValue ids[64];
+            for(int i=0;i<nrows;i++)ids[i]=JS_NewInt32(c,rows[i].slot);
+            JSValue slots=JS_NewArrayFrom(c,nrows,ids);
+            if(JS_IsException(slots) || JS_DefinePropertyValueStr(c,result,"inputSlots",slots,0)<0) {
+                JS_FreeValue(c,result);
+                result=JS_EXCEPTION;
+            }
+        }
+    } else {
+        if(changed) {
+            values=js_malloc(c,changed*5*sizeof(*values));
+            if(!values){result=JS_EXCEPTION;goto done;}
+        }
+        for(int i=0;i<changed;i++) {
+            values[5*i]=JS_NewInt32(c,out[i].slot);
+            values[5*i+1]=JS_NewInt32(c,out[i].x);
+            values[5*i+2]=JS_NewInt32(c,out[i].y);
+            values[5*i+3]=JS_NewInt32(c,out[i].w);
+            values[5*i+4]=JS_NewInt32(c,out[i].h);
+        }
+        result=JS_NewArrayFrom(c,changed*5,values);
+    }
+    // P4_DONE
+done:
+    for(int j=0;j<3;j++)JS_FreeValue(c,prior[j]);
+    js_free(c,values);
+    js_free(c,out);
+    js_free(c,rows);
+    JS_FreeValue(c,buffer);
+    return result;
+}
+
+static JSValue native_layout_patch(JSContext *c, JSValueConst self, int argc, JSValueConst *args) {
+    return submit_layout(c,argc,args,0);
+}
+
+static JSValue native_layout_dense(JSContext *c, JSValueConst self, int argc, JSValueConst *args) {
+    return submit_layout(c,argc,args,1);
+}
+
+static JSValue native_layout(JSContext *c, JSValueConst self, int argc, JSValueConst *args) {
+    int64_t count;
+    if(argc!=3 || !JS_IsArray(args[2]) || JS_GetLength(c,args[2],&count)<0 || count>4096)
+        return JS_ThrowRangeError(c,"invalid layout batch");
+    layout_reset();
+    for(int i=0;i<count;i++) {
+        JSValue row=JS_GetPropertyUint32(c,args[2],i);
+        int64_t n;
+        if(JS_IsException(row)) return JS_EXCEPTION;
+        if(!JS_IsArray(row) || JS_GetLength(c,row,&n)<0 || n!=29) {
+            JS_FreeValue(c,row);
+            return JS_ThrowTypeError(c,"invalid layout style");
+        }
+        JSValue a[29];
+        int j=0;
+        for(;j<29;j++) {
+            a[j]=JS_GetPropertyUint32(c,row,j);
+            if(JS_IsException(a[j])) break;
+        }
+        JS_FreeValue(c,row);
+        JSValue id=j==29?native_call(c,self,29,a,0):JS_EXCEPTION;
+        while(j>0) JS_FreeValue(c,a[--j]);
+        if(JS_IsException(id)) return JS_EXCEPTION;
+        JS_FreeValue(c,id);
+    }
+    if(JS_IsException(native_call(c,self,2,args,1))) return JS_EXCEPTION;
+    JSValue boxes=JS_NewArray(c);
+    if(JS_IsException(boxes)) return JS_EXCEPTION;
+    for(int i=0;i<count;i++) {
+        JSValue id=JS_NewInt32(c,i);
+        JSValue box=native_call(c,self,1,&id,2);
+        if(JS_IsException(box) || JS_SetPropertyUint32(c,boxes,i,box)<0) {
+            JS_FreeValue(c,boxes);
+            return JS_EXCEPTION;
+        }
+    }
+    return boxes;
 }
 
 static int exception(void) {
@@ -269,6 +666,15 @@ int nsh_open(const char *path) {
     ctx = JS_NewContext(rt);
     if (!ctx) return -1;
     JSValue global = JS_GetGlobalObject(ctx);
+    if (!strcmp(path,NSH_SETTINGS_ENTRY)) register_settings(ctx,global);
+    if (!strcmp(path,NSH_ACTIVITY_ENTRY)) register_activity(ctx,global);
+    if (!strcmp(path,NSH_XPROCS_ENTRY)) register_process(ctx,global);
+    register_widgets(ctx,global);
+    JS_SetPropertyStr(ctx,global,"nativeLayoutMatchNodes",JS_NewCFunction(ctx,native_layout_match_nodes,"nativeLayoutMatchNodes",3));
+    JS_SetPropertyStr(ctx,global,"nativeLayoutSameRows",JS_NewCFunction(ctx,native_layout_same_rows,"nativeLayoutSameRows",2));
+    JS_SetPropertyStr(ctx,global,"nativeLayoutDense",JS_NewCFunction(ctx,native_layout_dense,"nativeLayoutDense",6));
+    JS_SetPropertyStr(ctx,global,"nativeLayoutPatch",JS_NewCFunction(ctx,native_layout_patch,"nativeLayoutPatch",6));
+    JS_SetPropertyStr(ctx,global,"nativeLayout",JS_NewCFunction(ctx,native_layout,"nativeLayout",3));
     register_desktop(ctx,global);
     register_sound(ctx,global);
     register_web(ctx,global);
@@ -299,19 +705,31 @@ int nsh_open(const char *path) {
 int nsh_failed(void) { return failed; }
 
 void nsh_close(void) {
+    widgets_window(-1,1);
     nsh_sound_close();
     close_web();
     nsh_video_close();
     if (ctx) JS_FreeContext(ctx);
     if (rt) JS_FreeRuntime(rt);
-    layout_reset();
+    layout_clear();
+    layout_surface=0;
     signal_reset();
 }
 
 void nsh_desktop_event(int id,int event){
+    if (layout_surface != id || event == 1) layout_legacy_clear();
+    if (event == 1) layout_release(id);
+    layout_surface = id;
+    widgets_window(id,event);
     budget=100000;
     JSValue args[]={JS_NewInt32(ctx,id),JS_NewInt32(ctx,event)};
+    /* Activation (event zero) is part of the surrounding render, timer
+     * or input call. Other desktop callbacks own their dirty latch. A
+     * closed window has already released its slot, so legacy writes fall
+     * back to the surviving root. Explicit surface marks always win. */
+    if(event)desktop_dispatch_begin();
     if(!failed)call("desktopEvent",2,args,NULL);
+    if(event)desktop_dispatch_end(event==1 ? 0 : id,signal_dirty()!=0);
 }
 void nsh_render(int w,int h) {
     budget = 100000;
@@ -334,7 +752,12 @@ int nsh_scroll(int x,int y,int delta) {
     JSValue args[] = {JS_NewInt32(ctx,x),JS_NewInt32(ctx,y),JS_NewInt32(ctx,delta)};
     int changed=0;
     budget=100000;
-    return !failed && !call("scrollAt",3,args,&changed) && changed;
+    if(failed || call("scrollAt",3,args,&changed))return 0;
+    /* A handled wheel can move a native viewport without a JS signal.
+     * Conversely a callback may mutate a signal but decline the wheel.
+     * Always drain the latch, including the handled case. */
+    int dirty=signal_dirty();
+    return changed || dirty;
 }
 
 int nsh_drag(int x,int y,int phase) {
@@ -365,8 +788,13 @@ int nsh_key(int key,int down,int shift,int ctrl) {
                       JS_NewInt32(ctx,shift),JS_NewInt32(ctx,ctrl)};
     budget = 100000;
     int close = 0;
-    if (failed || call("keyEvent",4,args,&close) || close) return -1;
-    return signal_dirty();
+    if (failed || call("keyEvent",4,args,&close)) return -1;
+    int dirty=signal_dirty();
+    if(close){
+        desktop_dispatch_end(0,dirty!=0);
+        return -1;
+    }
+    return dirty;
 }
 
 int nsh_test_step(int start) {

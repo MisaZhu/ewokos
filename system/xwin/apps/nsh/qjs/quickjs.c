@@ -15604,6 +15604,49 @@ static bool js_get_fast_array(JSContext *ctx, JSValue obj,
     return false;
 }
 
+/* NSH: no JS calls, coercions or borrowed pointers returned to the caller. */
+static bool js_get_dense_row(JSContext *ctx, JSValueConst a, uint32_t width, JSValue **values)
+{
+    uint32_t count;
+    if (!js_get_fast_array(ctx, a, values, &count) || count != width)
+        return false;
+    /* A fast array may have holes beyond the dense prefix. */
+    JSValue len = JS_VALUE_GET_OBJ(a)->prop[0].u.value;
+    return JS_VALUE_GET_TAG(len) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(len) == width;
+}
+
+static inline double js_row_number(JSValueConst x)
+{
+    return JS_VALUE_GET_TAG(x) == JS_TAG_INT ? JS_VALUE_GET_INT(x) : JS_VALUE_GET_FLOAT64(x);
+}
+
+bool JS_CopyNumberArray(JSContext *ctx, JSValueConst a, uint32_t width, double *out)
+{
+    JSValue *x;
+    if (!js_get_dense_row(ctx, a, width, &x))
+        return false;
+    for (uint32_t i = 0; i < width; i++) {
+        if (!JS_IsNumber(x[i]))
+            return false;
+        out[i] = js_row_number(x[i]);
+    }
+    return true;
+}
+
+int JS_CompareNumberArray(JSContext *ctx, JSValueConst a, JSValueConst b, uint32_t width)
+{
+    JSValue *x, *y;
+    if (!js_get_dense_row(ctx, a, width, &x) || !js_get_dense_row(ctx, b, width, &y))
+        return -1;
+    for (uint32_t i = 0; i < width; i++) {
+        if (!JS_IsNumber(x[i]) || !JS_IsNumber(y[i]))
+            return -1;
+        if (js_row_number(x[i]) != js_row_number(y[i]))
+            return 0;
+    }
+    return 1;
+}
+
 static __exception int js_append_enumerate(JSContext *ctx, JSValue *sp)
 {
     JSValue iterator, enumobj, method, value;

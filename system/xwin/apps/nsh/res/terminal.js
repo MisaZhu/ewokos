@@ -121,6 +121,9 @@ globalThis.makeTerminal = ({h,signal,cleanup}) => {
     // The app may keep its command line in the original onData closure.
     // Preserve that session across signal-driven re-renders.
     const state=signal({}), revision=signal(0);
+    // ANSI cells are mutable. Subscribe this component to writes and
+    // scrolls so the scheduler can target the owning surface.
+    revision();
     const term=state().screen??=screen(p,()=>revision.update(v=>v+1));
     term.cell=Math.max(1,nativeMeasure(15,"M"));
     cleanup(()=>term.attach(null));
