@@ -359,15 +359,17 @@ Measured results for the full 3D set (3840x2160 unless noted):
 | `opengl/pixar` | 1 FPS | GPU shader; heavy fullscreen effect |
 | `opengl/tuner` | 3-4.6 FPS | GPU (`Renderer: GPU`); heavy ray-march |
 | `opengl/imgui_demo` | 117 FPS @640x480 | runs normally |
-| `opengl/3ddemo` | 39 FPS @640x480 | partial CPU fallback; below the historical ~117 FPS |
-| `opengl/matrix` | 7 FPS @4K | mostly CPU (`gpu_draws=1`) |
-| `opengl/Fireworks` | 8.6 FPS @4K | mostly CPU (`gpu_draws=1`) |
-| `opengl/bricks` | no frame | indirect uniform array unsupported by nvcompiler; CPU fallback does not produce a usable frame |
-| `opengl/rainwin` | no frame in cold run | cold shader compile/startup exceeds 50 s; `ga10b: MAP` not reached |
+| `opengl/3ddemo` | 520-585 FPS @640x480 | GPU (`interp_vs=0`); all draws on device |
+| `opengl/matrix` | 60.9 FPS @4K | GPU (`gpu_draws=608`, `interp_vs=0`) |
+| `opengl/Fireworks` | 49.4 FPS @4K | GPU (`gpu_draws=514`, `interp_vs=0`) |
+| `opengl/bricks` | 229 FPS @608x400, 18.8 FPS @4K | GPU compute; brick hit table packed into a 16x16 RGBA8 texture |
+| `opengl/rainwin` | 6 FPS @4K | GPU compute; ~3 s cold shader compile (`ga10b: MAP`, 364592-byte text) |
 | `vulkan/vkinfo` | OK | reports EwokOS GPU (V3D), Vulkan 1.3.0 |
-| `vulkan/vktest` | 90/90 API checks | GPU compute upload returns `-2` on Orin; CPU backend passes |
-| `vulkan/vkfonts`, `vkmatrix`, `vkolddisp` | run with `EWOK_VULKAN_CPU=1` | CPU backend; `vkmatrix` uses CPU rain |
-| `vulkan/vkteapot`, `vktuner` | CPU backend runs | Vulkan GPU path currently faults on Orin (`sem timeout` on the first `pgl_cs` launch) |
+| `vulkan/vktest` | 90/90 API checks, GPU compute PASS | GPU saxpy/matmul/math ~0.14 ms/dispatch vs ~84 ms CPU |
+| `vulkan/vkteapot`, `vktuner` | GPU | vkteapot 97-191 FPS; vktuner 1.8-2.3 FPS @4K (`renderer=GPU`) |
+| `vulkan/vkfonts`, `vkmatrix`, `vkolddisp` | GPU | vkfonts/vkolddisp GPU kernels; vkmatrix passes the compute probe (GPU rain + HUD) |
+
+`EWOK_VULKAN_CPU=1` still forces the CPU Vulkan backend.
 
 ### 6.3 Where the models come from
 

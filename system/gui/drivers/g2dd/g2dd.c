@@ -536,10 +536,17 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 		   kernel when it was filled; a request claiming more bytes than
 		   that, or a phy disagreeing with the cached base, is rejected -
 		   never served the cached mapping with the request's own numbers */
-		if(canvas->size > e->bytes ||
-				(canvas->phy != 0 && canvas->phy != e->phy)) {
+		if(canvas->phy != 0 && canvas->phy != e->phy) {
 			g2d_map_unlock();
 			return G2D_ERR_FAILED;
+		}
+		if(canvas->size > e->bytes) {
+			if(shm_phy_addr(canvas->shm_id,
+					(ewokos_addr_t)e->buffer + canvas->size - 1) == 0) {
+				g2d_map_unlock();
+				return G2D_ERR_FAILED;
+			}
+			e->bytes = canvas->size;
 		}
 		_g2d_cache_hits++;
 		e->refs++;

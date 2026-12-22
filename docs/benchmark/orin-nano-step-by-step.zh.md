@@ -335,15 +335,17 @@ cd /apps/opengl/ocean
 | `opengl/pixar` | 1 FPS | GPU shader；全屏重计算 |
 | `opengl/tuner` | 3-4.6 FPS | GPU（`Renderer: GPU`）；ray-march 重计算 |
 | `opengl/imgui_demo` | 117 FPS @640x480 | 正常运行 |
-| `opengl/3ddemo` | 39 FPS @640x480 | 部分 CPU 回落；低于历史约 117 FPS |
-| `opengl/matrix` | 7 FPS @4K | 主要走 CPU（`gpu_draws=1`） |
-| `opengl/Fireworks` | 8.6 FPS @4K | 主要走 CPU（`gpu_draws=1`） |
-| `opengl/bricks` | 无帧输出 | 着色器使用间接 uniform 数组，nvcompiler 不支持；CPU 回落无法产出可用帧 |
-| `opengl/rainwin` | 冷启动无帧输出 | 冷启动 shader 编译/初始化超过 50 s，尚未出现 `ga10b: MAP` |
+| `opengl/3ddemo` | 520-585 FPS @640x480 | GPU（`interp_vs=0`），全部绘制在设备上 |
+| `opengl/matrix` | 60.9 FPS @4K | GPU（`gpu_draws=608`，`interp_vs=0`） |
+| `opengl/Fireworks` | 49.4 FPS @4K | GPU（`gpu_draws=514`，`interp_vs=0`） |
+| `opengl/bricks` | 229 FPS @608x400，18.8 FPS @4K | GPU compute；砖块命中表打包进 16x16 RGBA8 纹理 |
+| `opengl/rainwin` | 6 FPS @4K | GPU compute；冷启动编译约 3 s（`ga10b: MAP`，text 364592 字节） |
 | `vulkan/vkinfo` | 通过 | 识别到 EwokOS GPU (V3D)、Vulkan 1.3.0 |
-| `vulkan/vktest` | 90/90 API 检查通过 | Orin 上 GPU compute 上传返回 `-2`；CPU 后端通过 |
-| `vulkan/vkfonts`、`vkmatrix`、`vkolddisp` | 使用 `EWOK_VULKAN_CPU=1` 运行 | CPU 后端；`vkmatrix` 走 CPU rain |
-| `vulkan/vkteapot`、`vktuner` | CPU 后端可运行 | Orin 上 Vulkan GPU 路径当前会在首个 `pgl_cs` launch 触发 `sem timeout` |
+| `vulkan/vktest` | 90/90 API 检查通过，GPU compute PASS | GPU saxpy/matmul/math 约 0.14 ms/dispatch，CPU 约 84 ms |
+| `vulkan/vkteapot`、`vktuner` | GPU | vkteapot 97-191 FPS；vktuner 1.8-2.3 FPS @4K（`renderer=GPU`） |
+| `vulkan/vkfonts`、`vkmatrix`、`vkolddisp` | GPU | vkfonts/vkolddisp GPU 内核；vkmatrix 通过 compute 探测（GPU rain + HUD） |
+
+`EWOK_VULKAN_CPU=1` 仍可强制回退 CPU Vulkan 后端。
 
 ### 6.3 模型来源
 
