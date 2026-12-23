@@ -460,7 +460,10 @@ __asm__(".text\n"
 
 int main(int argc, char **argv) {
 #ifdef NSH_WAYLAND
-    dpi_init(argv[0]);
+    if(dpi_init(argv[0])<0) {
+        fprintf(stderr,"NSH: could not read the active Wayland display profile\n");
+        return 1;
+    }
 #endif
     gallery_test = argc > 1 && !strcmp(argv[1], "--gallery-test");
     gallery = gallery_test || (argc > 1 &&

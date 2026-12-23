@@ -252,7 +252,7 @@ static int touch(surface_t *s,const ewwl_event_t *e) {
         return nsh_drag(e->x,e->y,0);
     case EWWL_TOUCH_MOTION:
         if(s->suppress || e->touch_id!=s->touch_id) return 0;
-        s->drag|=abs(s->start_x-e->x)>8 || abs(s->start_y-e->y)>8;
+        s->drag|=abs(s->start_x-e->x)>touch_dp(8) || abs(s->start_y-e->y)>touch_dp(8);
         return nsh_drag(e->x,e->y,1);
     case EWWL_TOUCH_UP: {
         if(!s->contacts || --s->contacts || s->suppress || e->touch_id!=s->touch_id) return 0;
@@ -330,7 +330,7 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         changed=nsh_hover(-1,-1);
         break;
     case EWWL_AXIS:
-        if(e->y) changed=nsh_scroll(s->x,s->y,e->y<0 ? -72:72);
+        if(e->y) changed=nsh_scroll(s->x,s->y,e->y<0 ? -dp(72):dp(72));
         break;
     case EWWL_BUTTON:
         s->pasting=false;
