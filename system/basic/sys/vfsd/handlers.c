@@ -304,7 +304,7 @@ static void do_vfs_open(int32_t pid, proto_t* in, proto_t* out) {
             ((flags & O_WRONLY) != 0 || (flags & O_RDWR) != 0) &&
             vfsd_check_access(pid, &node->fsinfo, W_OK) != 0) {
         pthread_rwlock_unlock(&_vfs_lock);
-        PF->addi(out, EPERM);
+        PF->addi(out, EACCES);
         return;
     }
 
@@ -320,7 +320,7 @@ static void do_vfs_open(int32_t pid, proto_t* in, proto_t* out) {
     if(!create_open && (flags & O_WRONLY) == 0 &&
             vfsd_check_access(pid, &node->fsinfo, R_OK) != 0) {
         pthread_rwlock_unlock(&_vfs_lock);
-        PF->addi(out, EPERM);
+        PF->addi(out, EACCES);
         return;
     }
 

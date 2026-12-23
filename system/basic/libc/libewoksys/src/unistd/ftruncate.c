@@ -19,16 +19,11 @@ static int shrink(int fd, off_t length) {
     char path[FS_FULL_NAME_MAX + 1];
     off_t save, got;
     unsigned char *buf;
-    int tmp, flags;
+    int tmp;
 
     if(vfs_get_by_fd(fd, &info) != 0 ||
             !FS_IS_TYPE(info.type, FS_TYPE_FILE)) {
         errno = EINVAL;
-        return -1;
-    }
-    flags = vfs_get_flags(fd);
-    if((flags & (O_WRONLY | O_RDWR)) == 0) {
-        errno = EBADF;
         return -1;
     }
     if(vfs_fd_fullname(fd, path, sizeof(path)) != 0) {
@@ -96,31 +91,48 @@ static int shrink(int fd, off_t length) {
 
 int ftruncate(int fd, off_t length) {
     char zero[256];
-    off_t cur;
+    off_t cur, save;
 
-    if (fd < 0 || length < 0) {
+    if (length < 0) {
         errno = EINVAL;
         return -1;
     }
 
+    int flags = vfs_get_flags(fd);
+    if (flags < 0 || (flags & (O_WRONLY | O_RDWR)) == 0) {
+        errno = EBADF;
+        return -1;
+    }
+
+    /* SEEK_END used to move the caller's offset before shrink() saved it.
+     * A copy onto a longer file then started writing at the old EOF. */
+    save = lseek(fd, 0, SEEK_CUR);
+    if (save < 0)
+        return -1;
     cur = lseek(fd, 0, SEEK_END);
     if (cur < 0) {
         errno = EBADF;
         return -1;
     }
-    if (length == cur)
-        return 0;
-    if (length < cur)
-        return shrink(fd, length);
+    if (length <= cur) {
+        if (lseek(fd, save, SEEK_SET) < 0)
+            return -1;
+        return length == cur ? 0 : shrink(fd, length);
+    }
 
     memset(zero, 0, sizeof(zero));
     while (cur < length) {
         size_t chunk = sizeof(zero);
         if ((off_t)chunk > length - cur)
             chunk = (size_t)(length - cur);
-        if (write(fd, zero, chunk) != (ssize_t)chunk)
+        ssize_t n = write(fd, zero, chunk);
+        if (n <= 0) {
+            int err = n == 0 ? EIO : errno;
+            lseek(fd, save, SEEK_SET);
+            errno = err;
             return -1;
-        cur += (off_t)chunk;
+        }
+        cur += (off_t)n;
     }
-    return 0;
+    return lseek(fd, save, SEEK_SET) < 0 ? -1 : 0;
 }
