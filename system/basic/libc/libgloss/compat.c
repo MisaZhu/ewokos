@@ -89,6 +89,22 @@ void *memcpy(void *dest, const void *src, size_t n) {
         return dest;
     }
 
+#if defined(__aarch64__)
+    /* Same alignment trap on AArch64: the word path below only engages
+       when both pointers share a misalignment, so IPC/shm copies with
+       different header offsets fell back to the byte loop.  ld1/st1
+       accept arbitrary byte alignment on normal memory. */
+    while (n >= 64) {
+        __asm__ __volatile__(
+            "ld1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%0]\n\t"
+            "st1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%1]\n\t"
+            :: "r"(s), "r"(d) : "v0", "v1", "v2", "v3", "memory");
+        s += 64;
+        d += 64;
+        n -= 64;
+    }
+#endif
+
     if (n >= 2 * MEM_WORD_SZ &&
             (((uintptr_t)d ^ (uintptr_t)s) & MEM_WORD_MASK) == 0) {
         while (((uintptr_t)d & MEM_WORD_MASK) != 0) {

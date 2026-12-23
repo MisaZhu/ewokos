@@ -26,6 +26,7 @@ static vdevice_t* _dev = NULL;
    FS_CMD_DEV_CNTL instead of going through the SD driver */
 static bool _usb_mode = false;
 static int _usb_dev_pid = -1;
+static uint32_t _usb_max_sectors = USBMSC_MAX_SECTORS;
 static uint32_t _usb_io_fail = 0;
 #define USB_IO_FAIL_STOP 8u
 
@@ -91,7 +92,7 @@ static int32_t fat_usb_read_sector(int32_t sector, void* buf) {
 static int32_t fat_usb_read_sectors(int32_t sector, void* buf, uint32_t count) {
     uint8_t* p = (uint8_t*)buf;
     while(count > 0) {
-        uint32_t n = (count > USBMSC_MAX_SECTORS) ? USBMSC_MAX_SECTORS : count;
+        uint32_t n = (count > _usb_max_sectors) ? _usb_max_sectors : count;
         if(fat_usb_io(false, sector, p, n) != 0)
             return -1;
         sector += (int32_t)n;
@@ -459,7 +460,16 @@ static int wait_usb_device_ready(void) {
         PF->init(&out);
         int res = dev_cntl_by_pid(_usb_dev_pid, USBMSC_CMD_INFO, &in, &out);
         PF->clear(&in);
-        int present = (res == 0 && proto_read_int(&out) == 1) ? 1 : 0;
+        int present = 0;
+        if(res == 0) {
+            present = proto_read_int(&out) == 1 ? 1 : 0;
+            (void)proto_read_int(&out); /* sector_count */
+            (void)proto_read_int(&out); /* sector_size */
+            int max_sectors = proto_read_int(&out);
+            if(present && max_sectors > (int)USBMSC_MAX_SECTORS &&
+                    max_sectors <= 4096)
+                _usb_max_sectors = (uint32_t)max_sectors;
+        }
         PF->clear(&out);
         if(present)
             return 0;
