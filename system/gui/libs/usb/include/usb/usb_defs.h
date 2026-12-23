@@ -28,6 +28,7 @@
 #define USB_REQ_SET_ADDRESS 0x05
 #define USB_REQ_GET_DESCRIPTOR 0x06
 #define USB_REQ_SET_CONFIGURATION 0x09
+#define USB_REQ_SET_HUB_DEPTH 0x0C
 #define USB_REQ_SET_INTERFACE 0x0B
 /* HID class requests */
 #define USB_REQ_SET_IDLE 0x0A
@@ -41,6 +42,7 @@
 #define USB_REQTYPE_STD_EP_OUT 0x02
 #define USB_REQTYPE_CLASS_IFACE_OUT 0x21
 #define USB_REQTYPE_CLASS_IFACE_IN 0xA1
+#define USB_REQTYPE_CLASS_DEV_OUT 0x20
 #define USB_REQTYPE_CLASS_DEV_IN 0xA0
 #define USB_REQTYPE_CLASS_PORT_OUT 0x23
 #define USB_REQTYPE_CLASS_PORT_IN 0xA3
@@ -53,6 +55,7 @@
 #define USB_DESC_HID 0x21
 #define USB_DESC_HID_REPORT 0x22
 #define USB_DESC_HUB 0x29
+#define USB_DESC_SS_HUB 0x2a
 
 /* device/interface classes */
 #define USB_CLASS_HID 0x03
@@ -109,6 +112,10 @@
 #define USB_HUB_PS_POWER (1u << 8)
 #define USB_HUB_PS_LOW_SPEED (1u << 9)
 #define USB_HUB_PS_HIGH_SPEED (1u << 10)
+/* SuperSpeed hub port status speed field (wPortStatus bits 12:10). */
+#define USB_SS_HUB_PS_SPEED_MASK 0x1c00u
+#define USB_SS_HUB_PS_SPEED_5GBPS 0x0000u
+#define USB_SS_HUB_PS_SPEED_10GBPS 0x0400u
 
 /* hub wPortChange bits (positions mirror the C_PORT_* feature selectors) */
 #define USB_HUB_PC_CONNECTION (1u << 0)
