@@ -8,17 +8,22 @@
 #include <stdio.h>
 
 typedef struct { int uid, gid; } session_info_t;
-typedef struct { int uid, gid, type, state; char cmd[256]; } procinfo_t;
+typedef struct { int uid, gid, type, state; char cmd[256]; int pid; unsigned uuid; } procinfo_t;
 typedef uintptr_t ewokos_addr_t;
 enum { TASK_TYPE_PROC, UNUSED, ZOMBIE };
 static procinfo_t tasks[] = {
-    {0,0,0,3,"/sbin/wl_once"},
-    {0,0,0,3,"/sbin/sshd 22 "},
-    {100,100,0,3,"/home/misa/wlnative/ewwayd gk-native"},
-    {100,100,0,3,"/home/misa/wlnative/ewwayd app notes "},
-    {100,100,0,3,"/home/misa/wlnative/ewwayd app calc"},
-    {100,100,1,3,"/home/misa/wlnative/ewwayd gk-native"},
-    {0,0,0,ZOMBIE,"/drivers/xserverd /dev/x"},
+    {0,0,0,3,"/sbin/wl_once",0,0},
+    {0,0,0,3,"/sbin/sshd 22 ",0,0},
+    {100,100,0,3,"/home/misa/wlnative/ewwayd gk-native",0,0},
+    {100,100,0,3,"/home/misa/wlnative/ewwayd app notes ",0,0},
+    {100,100,0,3,"/home/misa/wlnative/ewwayd app calc",0,0},
+    {100,100,1,3,"/home/misa/wlnative/ewwayd gk-native",0,0},
+    {0,0,0,ZOMBIE,"/drivers/xserverd /dev/x",0,0},
+    {100,100,0,3,"/home/misa/wlp4/wlnsh --activity",0,0},
+    {100,100,0,3,"/home/misa/wlp4/wlnsh --gallery",0,0},
+    {100,100,0,3,"/home/misa/wlp4/wlnsh --gomoku",0,0},
+    {100,100,0,3,"/home/misa/wlp4/wlnsh",0,0},
+    {100,100,0,3,"/home/misa/wlp4/palette",0,0},
 };
 static int present;
 static int mock_stat(const char *name, struct stat *st) {
@@ -38,7 +43,27 @@ static int session_get_by_name(const char *name, session_info_t *u) {
 #include "wl_status.c"
 #undef main
 int main(void) {
+    for(unsigned i = 0; i < sizeof(tasks)/sizeof(*tasks); ++i) {
+        tasks[i].pid = 100+i;
+        tasks[i].uuid = 900+i;
+    }
     assert(!run_status());
+    strcpy(tasks[2].cmd, EW " gk-native extra");
+    assert(run_status());
+    strcpy(tasks[2].cmd, EW " gk-native");
+    strcpy(tasks[7].cmd, EW4 " gk-native");
+    assert(run_status());
+    strcpy(tasks[7].cmd, NSH " --activity");
+    strcpy(tasks[2].cmd, EW4 " gk-native");
+    strcpy(tasks[3].cmd, EW4 " app notes");
+    strcpy(tasks[4].cmd, EW4 " app calc");
+    assert(!run_status());
+    strcpy(tasks[7].cmd, NSH " --gallery");
+    assert(run_status());
+    strcpy(tasks[7].cmd, NSH " --activity");
+    tasks[7].gid = 0;
+    assert(run_status());
+    tasks[7].gid = 100;
     tasks[6].state = 3;
     assert(run_status());
     tasks[6].state = ZOMBIE;

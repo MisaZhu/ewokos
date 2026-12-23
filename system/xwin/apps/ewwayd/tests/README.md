@@ -35,3 +35,18 @@ python3 -B "$T/test_upstream.py" /tmp/waytest --native --split --output /tmp/ew-
 `--native` 自动验证 wl_data_device_manager v1。探针收到 wl_keyboard.keymap 和主表面 enter 后，QMP 注入 A 键。客户端先尝试错误序列号并确认未产生 offer，再用实际的按键序列号设置选择内容。客户端同时担任发送方与接收方。接收方通过 wl_data_offer.receive 传入一个 4096 字节 memfd，合成器将 FD 随 wl_data_source.send 转发，发送方映射并写入 UTF-8 文本，接收方重新映射原 FD 并逐字节核对。每轮清空选择、检查 cancelled 和空 selection、销毁 source 和 offer，再做 roundtrip。最后一次直接销毁当前选中的 source，确认收到空 selection 并释放旧 offer。成功标识为 `UPSTREAM_SOURCE_DROP_OK` 和 `UPSTREAM_SELECTION_OK transfers=2 cancelled=2`。
 
 该测试走标准 Wayland 请求和事件，限定为同一客户端、单 MIME 类型和定长 memfd。常规管道 FD、跨客户端的标准数据设备传输及拖放另需验证。桌面自带应用的 ew_text_v1 走独立路径。
+
+## P4 应用验收
+
+在 `system/xwin/apps/ewwayd` 下运行。准备已构建的独立 virt 镜像，AArch64 SDK 目录 `SDK`，包含 `ewwayd`、`wlnsh`、`palette` 三个可执行文件的目录 `BIN`，以及包含 nsh、activity、gomoku、xprocs、settings 各自 res 子目录的 `APPS`。脚本只写临时镜像和指定证据目录，默认 TCG，可选 `--hvf`。两种模式使用同一个 wlsession 权限配置。下列第一条在临时镜像中模拟板端 P4 目录，第二条使用常规 native 的 /apps 路径。
+
+```sh
+python3 -B tests/test_p4.py --sdk "$SDK" --apps "$APPS" --bin-dir "$BIN" --output /tmp/p4-gk
+python3 -B tests/test_p4.py --sdk "$SDK" --apps "$APPS" --bin-dir "$BIN" --native "$VIRT_EWWAYD" --output /tmp/p4-virt
+```
+
+普通会话检查 `/apps/nsh/wlnsh` 与 `/apps/palette/palette`。仅以 `/home/misa/wlp4/ewwayd gk-native` 启动的板端测试会话使用同目录的 wlnsh 和 palette，复用 /apps 下已安装的应用资源。P3 入口 `/home/misa/wlnative/ewwayd gk-native` 保持两个内置应用。应用列表在合成器启动时生成。全量菜单依次为 Notes、Calculator、NSH、Palette、NSH Gallery、Gomoku、Activity Monitor，普通会话可使用 F2 至 F8。Dock 左右两侧分别启动 NSH 计数器和调色板。菜单最下面一行可点按切换窗口。
+
+验收检查调色板颜色变化、跨进程粘贴到便笺、焦点切换、窗口关闭与重开、重复启动抑制、计数器操作及其重绘，并验证 Gallery、Gomoku 和 Activity Monitor 的内容像素和关闭。该测试使用 QEMU 指针，未覆盖物理触摸屏采样。若只验证 Palette 和两个内置应用，附加 `--palette-only`。
+
+板端只读命令 `ewwayd capture` 输出逻辑画布的统计量，`nsh`、`plus`、`minus` 表示计数器背景和按钮的颜色像素数量，`red`、`orange` 表示调色板前两色的像素数量。这些数值受遮挡和桌面其他内容影响。`tests/gaokun3/wl_status.c` 保留一次性启动检查，并统计每个应用实例。仅当检查通过、合成器唯一且账号匹配时打印 WL_PIDS。PID 和 UUID 只代表采样时刻，进程退出后 PID 可能被复用。

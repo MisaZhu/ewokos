@@ -2,6 +2,23 @@
 
 调研基线为 `a2f2d132e`，首个目标平台为 AArch64 QEMU。这里的“兼容”指在 EwokOS 上重新编译的客户端能通过标准 Wayland 协议互通。运行 Linux ELF、完整 GNOME/KDE 或现有 GTK/Qt 应用还需要独立的运行时和工具包移植。
 
+## P4 原生 NSH 应用
+
+在下文 P3 的 AArch64 内核与工具链基础上，按 [NSH 构建要求](../system/xwin/apps/nsh/README.md) 准备 Rust、FFmpeg、Web 引擎及 projects 子模块。完整镜像用 `make -C porting.qemu/system wayland-sd ARCH=aarch64 NSH=yes -j1`。不启用 NSH 时仍可使用调色板、便笺和计算器。普通会话只从系统应用目录启动程序，板端测试目录只供专用 GK 构建使用。
+
+| 入口 | 操作 |
+|---|---|
+| Dock 从左到右 | NSH 计数器、便笺、计算器、Palette 调色板 |
+| Applications | 另可启动 NSH Gallery、Gomoku 五子棋和 Activity Monitor 活动监视器。再次选择已运行的应用会切回其窗口。 |
+| 调色板 | 点按色块或按 1–6 选择颜色，再到便笺粘贴颜色值。 |
+| NSH | 默认加载 App.tsx，另有 `--gallery`、`--gomoku` 和 `--activity`。可传入其他 TSX 文件路径，依赖 XWin 专有接口的应用需单独适配。 |
+
+[libewwl](../system/xwin/libs/ewwl/README.md) 为每个顶层窗口建立独立连接。wlnsh 沿用 QuickJS、Taffy 和软件控件，使用 wl_shm 提交整帧。当前使用固定美式键盘映射，支持已提交的常用汉字和可打印 ASCII，聚焦的单行编辑框支持复制全文和粘贴。尚未实现 NSH 内联预编辑、指定窗口绝对位置、程序请求最大化和注册全局快捷键。
+
+按 [P4 验收说明](../system/xwin/apps/ewwayd/tests/README.md) 运行两种路径的七项应用测试。在带有 P4 应用的普通根目录上运行 `python3 -B porting.qemu/test_wayland_nsh.py` 验证落子和电脑应手、搜索框复制粘贴、画廊换页。真机的 `wl_status` 只能校验进程和会话，`ewwayd capture` 只统计逻辑画布，实物显示和触摸需另行确认。
+
+启动器优先查找已经显示的窗口。窗口尚未出现时，先核对自身启动记录，再按同一用户、组、可执行路径和参数检查已经进入应用的进程。关闭窗口后会忽略上一次映射的进程 UUID，允许立即重新打开。这个检查不能阻止另一条 SSH 命令在检查后独立启动应用。板端测试建议只从桌面启动，等待 TSX 加载完成。启动较慢时，刚 fork 的子进程可能暂时沿用合成器命令名，需等加载完成后再判断实例数。
+
 ## P3 独立 Wayland 桌面
 
 在仓库根目录使用 AArch64 裸机 GCC、e2fsprogs 和 QEMU 构建。独立镜像固定以 misa 自动登录，仅供本地实验。默认构建仍启动 Misa。两种构建共享 SDK 和暂存目录，需依次执行。生成的根目录和磁盘镜像分别存放。

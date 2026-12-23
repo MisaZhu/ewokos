@@ -2,6 +2,9 @@ all: x_libs
 	@echo "all done."
 
 DIRS = x x++ widget++
+ifeq ($(WAYLAND),yes)
+DIRS += ewwl
+endif
 x_libs: $(DIRS)
 
 # build chain: x -> x++ -> widget++

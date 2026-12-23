@@ -19,6 +19,7 @@
 #include <string.h>
 extern "C" {
 #include "nsh.h"
+#include "wayland.h"
 graph_t *nsh_shader_target(void);
 }
 
@@ -1799,4 +1800,16 @@ extern "C" void register_widgets(JSContext *c,JSValueConst global) {
     JS_SetPropertyStr(c,global,"nativeXwinSparse",JS_NewInt32(c,1));
     for(const auto &e:api)
         JS_SetPropertyStr(c,global,e.name,JS_NewCFunction(c,e.fn,e.name,e.arity));
+}
+
+// Borrow the focused native editor's value only for synchronous clipboard copy.
+extern "C" const char *nsh_focused_edit(void) {
+    WidgetTree *t=tree();
+    if(!t || busy || t->building) return nullptr;
+    for(int i=0;i<t->count;i++) {
+        Branch *b=t->nodes[i];
+        if(b && b->kind==Edit && (b->flags&Focus) && b->control)
+            return static_cast<EditLine*>(b->control)->getContent().c_str();
+    }
+    return nullptr;
 }

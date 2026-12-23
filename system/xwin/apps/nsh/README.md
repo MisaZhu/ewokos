@@ -6,6 +6,48 @@ strips TypeScript and transforms JSX and imports on each launch. The
 EwokOS host implements a subset of [Native Shell](https://nsh.dev/),
 using the upstream Rust reactive graph and Taffy 0.16.0 for layout.
 
+## Wayland windows
+
+The separate `wlnsh` executable runs the same TSX, QuickJS, Taffy and widget
+code on the standalone EwokOS Wayland desktop. Each toplevel has its own
+Wayland connection and a persistent software canvas. The client sends a full
+frame through libewwl after the compositor releases the previous buffer.
+There is no requirement for a running X server.
+
+Enable both `WAYLAND=yes` and `NSH=yes` in an AArch64 X application build
+to install both executables and the shared runtime. For a separate client
+build, start with a fresh source tree and a populated target SDK containing
+the NSH dependencies, including FFmpeg, the web engine, Widget++ and the
+current socket and libc libraries. From the repository root, with the
+cross compiler in PATH and the locked Rust crates already cached, use
+
+```sh
+export ARCH=aarch64 ARCH_VER=v8 HW=8gen3 BSP_LFLAGS="-lbsp -ladreno"
+export CARGO_NET_OFFLINE=true
+make -C system/xwin/libs/ewwl all
+make -C system/xwin/apps/nsh -o web-engine wayland
+```
+
+This writes `system/build_aarch64/8gen3/rootfs/apps/nsh/wlnsh` and its
+`res` directory. The `-o web-engine` option uses the installed static web
+libraries. Omit it to build them from the projects submodule. Use the
+matching platform settings when targeting virt. Keep separate working
+trees for different BSPs because object filenames share the AArch64 path.
+
+The P4 shell can launch `/home/misa/wlp4/wlnsh`. With no arguments it runs
+`/apps/nsh/res/App.tsx`. Pass `--gallery`, `--gomoku`, `--activity` or an
+absolute TSX path to choose another application. The latter two named apps
+need their existing `/apps/gomoku/res` and `/apps/activity/res` directories.
+Run `python3 porting.qemu/test_wayland_nsh.py` from the repository root
+against a standalone P4 rootfs to exercise board moves, search text,
+clipboard copy and paste, Gallery navigation and window closure.
+
+Ctrl+C copies the focused Widget++ single-line editor's contents. Ctrl+V
+inserts ASCII and CJK text supported by the existing NSH key handler.
+The backend leaves absolute placement, stacking and global shortcuts to
+the compositor. Desktop state reports surface-local bounds. Tray positioning,
+programmatic maximizing and preedit rendering are currently unsupported.
+
 ## Using Widget++ with nsh-xwin
 
 Set `renderer="nsh-xwin"` on the outermost `Window` from `nsh/desktop`.

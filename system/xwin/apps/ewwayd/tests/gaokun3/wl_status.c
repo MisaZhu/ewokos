@@ -11,9 +11,18 @@
 #include <string.h>
 
 #define EW "/home/misa/wlnative/ewwayd"
+#define P4 "/home/misa/wlp4/"
+#define EW4 P4 "ewwayd"
+#define NSH P4 "wlnsh"
 static int prefix(const char *cmd, const char *pattern) {
     size_t n = strlen(pattern);
     return !strncmp(cmd, pattern, n) && (!cmd[n] || cmd[n] == ' ');
+}
+static int exact(const char *cmd, const char *pattern) {
+    if(!prefix(cmd, pattern)) return 0;
+    const char *end = cmd + strlen(pattern);
+    while(*end == ' ') ++end;
+    return !*end;
 }
 static int absent(const char *name) {
     struct stat st;
@@ -30,6 +39,10 @@ int main(void) {
     int got = syscall2(SYS_GET_PROCS, n, (ewokos_addr_t)ps);
     if(got <= 0 || got >= n) return 1;
     int ssh = 0, x = 0, compositor = 0, notes = 0, calc = 0, bad = 0, guard = 0;
+    int p4 = 0, nsh = 0, gallery = 0, gomoku = 0, activity = 0, palette = 0;
+    int native_pid = 0, notes_pid = 0, calc_pid = 0, palette_pid = 0;
+    int nsh_pid = 0, gallery_pid = 0, gomoku_pid = 0, activity_pid = 0;
+    unsigned native_uuid = 0;
     for(int i = 0; i < got; ++i) {
         procinfo_t *p = ps + i;
         if(p->type != TASK_TYPE_PROC || p->state == ZOMBIE || p->state == UNUSED) continue;
@@ -38,16 +51,49 @@ int main(void) {
         if(prefix(p->cmd, "/sbin/wl_once")) ++guard;
         if(prefix(p->cmd, "/drivers/xserverd") || !strncmp(p->cmd, "/sbin/x/", 8) ||
            prefix(p->cmd, "/bin/x/xsession")) ++x;
-        if(!prefix(p->cmd, EW)) continue;
+        if(!prefix(p->cmd, EW) && !prefix(p->cmd, EW4) &&
+           !prefix(p->cmd, NSH) && !prefix(p->cmd, P4 "palette")) continue;
         if(p->uid != user.uid || p->gid != user.gid) ++bad;
-        if(prefix(p->cmd, EW " gk-native")) ++compositor;
-        if(prefix(p->cmd, EW " app notes")) ++notes;
-        if(prefix(p->cmd, EW " app calc")) ++calc;
+        if(exact(p->cmd, EW " gk-native") || exact(p->cmd, EW4 " gk-native")) {
+            ++compositor;
+            if(exact(p->cmd, EW4 " gk-native")) ++p4;
+            native_pid = p->pid;
+            native_uuid = p->uuid;
+        }
+        if(exact(p->cmd, EW " app notes") || exact(p->cmd, EW4 " app notes")) {
+            ++notes;
+            notes_pid = p->pid;
+        }
+        if(exact(p->cmd, EW " app calc") || exact(p->cmd, EW4 " app calc")) {
+            ++calc;
+            calc_pid = p->pid;
+        }
+        if(exact(p->cmd, P4 "palette")) { ++palette; palette_pid = p->pid; }
+        if(exact(p->cmd, NSH " --gallery")) { ++gallery; gallery_pid = p->pid; }
+        if(exact(p->cmd, NSH " --gomoku")) { ++gomoku; gomoku_pid = p->pid; }
+        if(exact(p->cmd, NSH " --activity")) { ++activity; activity_pid = p->pid; }
+        if(exact(p->cmd, NSH)) { ++nsh; nsh_pid = p->pid; }
     }
     free(ps);
     int consumed = absent("/etc/init0.rd");
     int ok = consumed && guard == 1 && ssh && !x && absent("/dev/x") && !bad && compositor == 1;
-    printf("WL_STATUS ok=%d consumed=%d guard=%d ssh=%d x=%d native=%d wrong_user=%d notes=%d calc=%d\n",
-           ok, consumed, guard, ssh, x, compositor, bad, notes, calc);
+    int duplicate = notes > 1 || calc > 1 || nsh > 1 || gallery > 1 ||
+                    gomoku > 1 || activity > 1 || palette > 1;
+    ok = ok && !duplicate && native_pid > 1 && native_uuid;
+    printf("WL_STATUS ok=%d consumed=%d guard=%d ssh=%d x=%d native=%d wrong_user=%d notes=%d calc=%d "
+           "p4=%d nsh=%d gallery=%d gomoku=%d activity=%d palette=%d duplicate=%d\n",
+           ok, consumed, guard, ssh, x, compositor, bad, notes, calc,
+           p4, nsh, gallery, gomoku, activity, palette, duplicate);
+    if(ok) {
+        printf("WL_PIDS native_pid=%d native_uuid=%u p4=%d", native_pid, native_uuid, p4);
+        if(notes) printf(" notes_pid=%d", notes_pid);
+        if(calc) printf(" calc_pid=%d", calc_pid);
+        if(palette) printf(" palette_pid=%d", palette_pid);
+        if(nsh) printf(" nsh_pid=%d", nsh_pid);
+        if(gallery) printf(" gallery_pid=%d", gallery_pid);
+        if(gomoku) printf(" gomoku_pid=%d", gomoku_pid);
+        if(activity) printf(" activity_pid=%d", activity_pid);
+        putchar('\n');
+    }
     return !ok;
 }

@@ -706,6 +706,7 @@ int main(int argc,char **argv) {
 #else
 #ifdef EWWAYD_GK_NATIVE
     if(argc==2 && !strcmp(argv[1],"capture")) return native_stats();
+    shell_p4_path=argc && !strcmp(argv[0],"/home/misa/wlp4/ewwayd");
     native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
     if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))
         return 1;

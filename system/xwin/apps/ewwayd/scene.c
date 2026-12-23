@@ -70,6 +70,7 @@ void scene_map(peer_t *p) {
     else { p->x=20+24*count; p->y=40+24*count; }
     scene_constrain(p);
     stack[count++]=p;
+    if(shell_enabled()) shell_window(p,1);
     set_focus(p);
 }
 
@@ -83,6 +84,7 @@ void desktop_cancel(void) {
 void scene_unmap(peer_t *p) {
     connection_t *c=p->conn;
     if(!c->pixels) return;
+    if(shell_enabled()) shell_window(p,0);
     free(c->pixels);
     c->pixels=NULL;
     if(grab==p) desktop_cancel();

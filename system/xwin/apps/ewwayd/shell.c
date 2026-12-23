@@ -1,17 +1,45 @@
 #include "state.h"
 #include "shell.h"
 #include <ewoksys/proc.h>
+#include <ewoksys/syscall.h>
+#include <ewoksys/vfs.h>
 #include <font/font.h>
 #include <graph/graph_png.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static graph_t *wall,*icons[2],*logo;
+#ifdef EWWAYD_GK_NATIVE
+#define P4 "/home/misa/wlp4/"
+#define NSH P4 "wlnsh"
+#define PALETTE P4 "palette"
+#else
+#define NSH "/apps/nsh/wlnsh"
+#define PALETTE "/apps/palette/palette"
+#endif
+#define THEME "/usr/x/themes/misawm/"
+static const struct {
+    const char *title,*icon,*command,*resource;
+    int dock;
+} apps[]={
+    {"Notes","xread",NULL,NULL,-35},
+    {"Calculator","calculator",NULL,NULL,35},
+    {"NSH","nsh",NSH,"/apps/nsh/res/App.tsx",-105},
+    {"Palette","xtheme",PALETTE,NULL,105},
+    {"NSH Gallery","ximg",NSH " --gallery","/apps/nsh/res/gallery/App.tsx",0},
+    {"Gomoku","xeyes",NSH " --gomoku","/apps/gomoku/res/App.tsx",0},
+    {"Activity Monitor","xprocs",NSH " --activity","/apps/activity/res/App.tsx",0}
+};
+enum { APP_COUNT=sizeof(apps)/sizeof(*apps) };
+static int rows[APP_COUNT],row_count,half_width;
+static struct { int pid; unsigned uuid; } pending[APP_COUNT];
+static graph_t *wall,*icons[APP_COUNT],*logo;
+#ifdef EWWAYD_GK_NATIVE
+int shell_p4_path;
+#endif
 static font_t *font,*chinese;
 static int menu,pressed,ime,offset;
 static char composition[25];
 static const char *choices="";
-static const char *const labels[]={"Notes","Calculator"};
 static const struct { const char *key,*value; } table[]={
 #include "../xapps/Pinyin.inc"
 };
@@ -56,8 +84,30 @@ void shell_init(void) {
     font=font_new("system",true);
     chinese=font_new("system-cn",false);
     logo=icon("/usr/system/icons/ewok.png",26);
-    icons[0]=icon("/usr/x/themes/misawm/xread/icon.png",44);
-    icons[1]=icon("/usr/x/themes/misawm/calculator/icon.png",44);
+    fsinfo_t st;
+    int external=native_mode;
+#ifdef EWWAYD_GK_NATIVE
+    external=external && shell_p4_path;
+#endif
+    int nsh=external && !vfs_get_by_name(NSH,&st);
+    int palette=external && !vfs_get_by_name(PALETTE,&st);
+    half_width=80;
+    for(int i=0;i<APP_COUNT;i++) {
+        if(apps[i].command && (apps[i].resource ?
+           !nsh || vfs_get_by_name(apps[i].resource,&st) : !palette)) continue;
+        rows[row_count++]=i;
+        char path[96];
+        if(apps[i].resource) {
+            const char *file=strrchr(apps[i].resource,'/');
+            snprintf(path,sizeof(path),"%.*s/icon.png",(int)(file-apps[i].resource),apps[i].resource);
+            icons[i]=icon(path,44);
+        }
+        if(!icons[i]) {
+            snprintf(path,sizeof(path),THEME "%s/icon.png",apps[i].icon);
+            icons[i]=icon(path,44);
+        }
+        if(i>=2 && apps[i].dock) half_width=150;
+    }
     graph_t *src=png_image_new("/usr/x/themes/misawm/xwm/dawn.png");
     if(!src) src=png_image_new("/usr/system/images/wallpapers/wallpaper1.png");
     if(src) {
@@ -77,16 +127,58 @@ void shell_init(void) {
 void shell_finish(void) {
     if(wall) graph_free(wall);
     if(logo) graph_free(logo);
-    for(int i=0;i<2;i++) if(icons[i]) graph_free(icons[i]);
+    for(int i=0;i<APP_COUNT;i++) if(icons[i]) graph_free(icons[i]);
     if(chinese) font_free(chinese);
     if(font) font_free(font);
 }
 
 static peer_t *find_app(int i) {
     for(unsigned j=0;j<CLIENTS;j++)
-        if(clients[j].pixels && !strcmp(clients[j].title,labels[i]))
+        if(clients[j].pixels && !strcmp(clients[j].title,apps[i].title))
             return &clients[j].peer;
     return NULL;
+}
+
+/* A separately started client can still be compiling its UI before it
+ * connects. Check for it on launch or an external map, never on paint. */
+static unsigned last_mapped[APP_COUNT];
+static unsigned starting_uuid(int app) {
+    const char *cmd=apps[app].command;
+    int cap=syscall0(SYS_GET_PROCS_NUM);
+    if(cap<=0 || cap>16384) return 0;
+    cap+=32;
+    procinfo_t *ps=malloc(cap*sizeof(*ps));
+    if(!ps) return 0;
+    int uid=getuid(),gid=getgid();
+    unsigned found=0;
+    int count=syscall2(SYS_GET_PROCS,cap,(ewokos_addr_t)ps);
+    size_t len=strlen(cmd);
+    for(int i=0;i<count && i<cap;i++) {
+        procinfo_t *p=&ps[i];
+        if(p->type!=TASK_TYPE_PROC || p->uuid==last_mapped[app] || p->uid!=uid || p->gid!=gid ||
+           p->state==ZOMBIE || p->state==UNUSED || strncmp(p->cmd,cmd,len)) continue;
+        size_t end=len;
+        while(end<sizeof(p->cmd) && p->cmd[end]==' ') end++;
+        if(end<sizeof(p->cmd) && !p->cmd[end]) { found=p->uuid; break; }
+    }
+    free(ps);
+    return found;
+}
+
+void shell_window(peer_t *p,int mapped) {
+    for(int r=0;r<row_count;r++) {
+        int i=rows[r];
+        if(strcmp(apps[i].title,p->conn->title)) continue;
+        if(mapped) {
+            /* The process may outlive its last surface while freeing NSH
+             * resources. Don't let that previous instance veto a restart. */
+            if(apps[i].command)
+                last_mapped[i]=pending[i].pid>0 ? proc_get_uuid(pending[i].pid):starting_uuid(i);
+            pending[i].pid=0;
+        }
+        klog("SHELL_WINDOW %d %d %d %d %u %u\n",i,mapped,p->x,p->y,p->w,p->h);
+        break;
+    }
 }
 
 void native_child_close(void);
@@ -96,6 +188,28 @@ static void launch(int app) {
     redraw=1;
     peer_t *p=find_app(app);
     if(p) { set_focus(p); return; }
+    const char *cmd=apps[app].command;
+    if(!cmd) {
+        const char *exe="/apps/ewwayd/ewwayd";
+#ifdef EWWAYD_GK_NATIVE
+        exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
+#else
+        if(gk_mode) exe="/home/misa/wlp3e890/ewwayd";
+#endif
+        static char builtin[96];
+        snprintf(builtin,sizeof(builtin),"%s app %s",exe,app ? "calc":"notes");
+        cmd=builtin;
+    }
+    /* exec changes the process UUID. Check both sides of the exec boundary
+     * so double taps during NSH startup do not launch a second instance. */
+    int prev=pending[app].pid;
+    if(prev>0) {
+        procinfo_t info;
+        if(proc_check_uuid(prev,pending[app].uuid) ||
+           (!proc_info(prev,&info) && info.state!=ZOMBIE && info.state!=UNUSED &&
+            !strcmp(info.cmd,cmd))) return;
+    }
+    if(apps[app].command && starting_uuid(app)) return;
     int pid=fork();
     if(!pid) {
         proc_detach();
@@ -104,18 +218,16 @@ static void launch(int app) {
 #endif
         input_child_close();
         server_child_close();
-#ifdef EWWAYD_GK_NATIVE
-        proc_exec(app ? "/home/misa/wlnative/ewwayd app calc":
-                        "/home/misa/wlnative/ewwayd app notes");
-#else
-        if(gk_mode) proc_exec(app ? "/home/misa/wlp3e890/ewwayd app calc":
-                                       "/home/misa/wlp3e890/ewwayd app notes");
-        else proc_exec(app ? "/apps/ewwayd/ewwayd app calc":"/apps/ewwayd/ewwayd app notes");
-#endif
+        proc_exec(cmd);
         klog("SHELL_EXEC_FAIL\n");
         exit(1);
     }
     if(pid<0) klog("SHELL_FORK_FAIL\n");
+    else {
+        pending[app].pid=pid;
+        pending[app].uuid=proc_get_uuid(pid);
+        klog("SHELL_LAUNCH %d\n",app);
+    }
 }
 
 static void label(graph_t *g,int x,int y,const char *s,int size,word color) {
@@ -143,26 +255,33 @@ void shell_paint(graph_t *g) {
     label(g,150,10,"Applications",15,0xffc9d6e7);
     label(g,g->w-235,10,ime ? "Pinyin":"ABC",15,0xff8bdccd);
     label(g,g->w-120,10,"Wayland",15,0xffe9edf6);
-    graph_fill_round(g,mid-80,base-31,160,72,24,0x340b1727);
-    graph_fill_round(g,mid-80,base-35,160,72,24,paper);
-    for(int i=0;i<2;i++) {
-        int x=mid-35+i*70;
+    graph_fill_round(g,mid-half_width,base-31,2*half_width,72,24,0x340b1727);
+    graph_fill_round(g,mid-half_width,base-35,2*half_width,72,24,paper);
+    for(int r=0;r<row_count;r++) {
+        int i=rows[r];
+        if(!apps[i].dock) continue;
+        int x=mid+apps[i].dock;
         peer_t *p=find_app(i);
-        if(!icons[i]) label(g,x-20,base-8,i ? "Calc":"Notes",14,ink);
+        if(!icons[i]) label(g,x-20,base-8,i==1 ? "Calc":apps[i].title,14,ink);
         image(g,x-22,base-24,icons[i]);
         if(p) graph_fill_round(g,x-8,base+24,16,4,2,p==focus ? 0xff246bd3:muted);
     }
     if(menu) {
-        graph_fill_round(g,13,52,296,196,16,0x440b1727);
-        graph_fill_round(g,12,48,296,196,16,paper);
+        graph_fill_round(g,13,52,296,88+54*row_count,16,0x440b1727);
+        graph_fill_round(g,12,48,296,88+54*row_count,16,paper);
         label(g,32,62,"APPLICATIONS",13,muted);
-        for(int i=0;i<2;i++) {
-            int y=92+i*54;
+        for(int r=0;r<row_count;r++) {
+            int i=rows[r],y=92+r*54;
+            peer_t *p=find_app(i);
             image(g,30,y,icons[i]);
-            label(g,88,y+10,labels[i],17,ink);
-            label(g,254,y+12,i ? "F3":"F2",14,muted);
+            label(g,88,y+10,apps[i].title,17,ink);
+            if(p) graph_fill_circle(g,280,y+21,5,p==focus ? 0xff246bd3:muted);
+            else if(!gk_mode) {
+                char key[]={'F','2'+i,0};
+                label(g,268,y+12,key,14,muted);
+            }
         }
-        label(g,32,207,"Alt + Tab     Switch windows",14,muted);
+        label(g,32,99+row_count*54,gk_mode ? "Switch windows":"Alt + Tab     Switch windows",14,muted);
     }
     if(*composition) {
         int x=mid-216,y=base-130;
@@ -191,12 +310,18 @@ int shell_mouse(int x,int y,int down) {
         klog("SHELL_MENU %d\n",menu);
     } else if(menu) {
         menu=0;
-        if(x>=12 && x<308 && y>=92 && y<200) launch((y-92)/54);
-#if defined(EWWAYD_LEGACY) || defined(EWWAYD_GK_NATIVE)
-        else if(x>=12 && x<308 && y>=200 && y<244) shell_cycle();
-#endif
+        if(x>=12 && x<308 && y>=92) {
+            int r=(y-92)/54;
+            if(r<row_count) launch(rows[r]);
+            else if(y<136+54*row_count) shell_cycle();
+        }
     } else if(y>=desktop_h-85 && y<desktop_h-13 &&
-              x>=desktop_w/2-80 && x<desktop_w/2+80) launch(x>=desktop_w/2);
+              x>=desktop_w/2-half_width && x<desktop_w/2+half_width) {
+        for(int r=0;r<row_count;r++) {
+            int i=rows[r],dx=x-desktop_w/2-apps[i].dock;
+            if(apps[i].dock && dx>=-35 && dx<35) { launch(i); break; }
+        }
+    }
     else return 0;
     redraw=pressed=1;
     return 1;
@@ -212,7 +337,8 @@ void shell_focus(peer_t *p) {
 int shell_key(unsigned code,int down,unsigned mods) {
     if(!shell_enabled() || !down) return 0;
     if((mods&8) && code==15) { shell_cycle(); return 1; }
-    if(code==60 || code==61) { launch(code-60); return 1; }
+    for(int r=0;r<row_count;r++)
+        if(code==60u+rows[r]) { launch(rows[r]); return 1; }
     if(code==1 && menu) { menu=0; redraw=1; return 1; }
     if((mods&4) && code==57) {
         ime=!ime;

@@ -10,9 +10,14 @@
 #include <ewoksys/vfs.h>
 #include <font/font.h>
 #include <graph/graph_ex.h>
+#include "nsh.h"
+
+static graph_t *canvas;
+static bool gallery, gallery_test, system_font;
+
+#ifndef NSH_WAYLAND
 #include <x/x.h>
 #include <x/xwin.h>
-#include "nsh.h"
 #include "frame_clock.h"
 
 int desktop_id(xwin_t *);
@@ -27,7 +32,6 @@ void desktop_submit(void);
 
 /* Multiple windows, single event thread. libx owns the workspace mapping,
  * which can be replaced on every resize. Borrow it only during repaint. */
-static graph_t *canvas;
 static xwin_t *painting_window;
 static bool damage_staged;
 
@@ -41,6 +45,18 @@ void nsh_damage(const grect_t *area) {
     damage_staged=true;
 }
 
+#else
+#include "wayland.h"
+int nsh_workspace_id(void) { return nsh_wl_workspace(); }
+void nsh_damage(const grect_t *area) { /* ewwl submits full persistent buffers. */ }
+void nsh_wl_render(graph_t *g) {
+    canvas=g;
+    nsh_render(g->w,g->h);
+    graph_unset_clip(g);
+    canvas=NULL;
+}
+#endif
+
 graph_t *nsh_shader_target(void) { return canvas; }
 static font_t *font, *han_font;
 static font_t* text_face(const char* text) {
@@ -53,13 +69,10 @@ static font_t* text_face(const char* text) {
     return font;
 }
 static const char gallery_entry[] = "/apps/nsh/res/gallery/App.tsx";
-static bool smoke, gallery, gallery_test, ready, system_font;
 
 int nsh_gallery_test(void) {
     return gallery_test;
 }
-
-static uint64_t deadline;
 
 void nsh_clip(int x, int y, int w, int h) {
     if (canvas) graph_set_clip(canvas,x,y,w,h);
@@ -86,9 +99,6 @@ void nsh_video_blit(graph_t *image, int x, int y, int w, int h) {
         graph_blt_fit(image,0,0,image->w,image->h,canvas,x,y,w,h);
 }
 
-static bool passed;
-static uint32_t frame_hash;
-
 void nsh_rect(int x, int y, int w, int h, int radius, unsigned argb) {
     if (!canvas || w <= 0 || h <= 0)
         return;
@@ -114,6 +124,10 @@ int nsh_width(int size, const char *text) {
     return w;
 }
 
+#ifndef NSH_WAYLAND
+static bool smoke, ready, passed;
+static uint32_t frame_hash;
+static uint64_t deadline;
 static void repaint(xwin_t *win, graph_t *g) {
     int id=desktop_id(win);
     desktop_paint_begin(id);
@@ -338,6 +352,37 @@ done:
         puts(status == 0 ? "NSH_SMOKE_OK" : "NSH_SMOKE_FAIL");
     return status;
 }
+
+#else
+static int run_window(int argc,char **argv) {
+    const char *source=argc>1 ? argv[1] : "/apps/nsh/res/App.tsx";
+    const char *title="NSH";
+    int width=480;
+    if(gallery) {
+        source=gallery_entry;
+        title="NSH Gallery";
+        width=960;
+        nsh_set_demo(argc>2 ? argv[2] : NULL);
+    } else if(!strcmp(source,"--gomoku") || !strcmp(source,"/apps/gomoku/res/App.tsx")) {
+        source="/apps/gomoku/res/App.tsx";
+        title="Gomoku";
+        width=840;
+    } else if(!strcmp(source,"--activity") || !strcmp(source,NSH_ACTIVITY_ENTRY)) {
+        source=NSH_ACTIVITY_ENTRY;
+        title="Activity Monitor";
+        width=960;
+    }
+    system_font=!strcmp(source,NSH_SETTINGS_ENTRY) || !strcmp(source,NSH_ACTIVITY_ENTRY);
+    font=font_new(DEFAULT_SYSTEM_FONT,true);
+    if(!font) return 1;
+    int status=1;
+    if(!nsh_open(source)) status=nsh_wl_run(title,width,540);
+    nsh_close();
+    if(han_font) font_free(han_font);
+    font_free(font);
+    return status;
+}
+#endif
 
 /* Large TSX modules can exceed EwokOS's default 32-page process stack
  * while Sucrase walks their syntax trees. Keep the VM and all callbacks

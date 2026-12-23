@@ -49,6 +49,7 @@ int native_stats(void) {
     if(!pixels || pixels==(void*)-1) return 1;
     unsigned hash=2166136261u,nonblack=0;
     unsigned bar=0,dock=0,notes=0,body=0,calc=0,buttons=0,quad[4]={0},popup=0;
+    unsigned nsh=0,plus=0,minus=0,red=0,orange=0;
     for(int i=0;i<w*h;i++) {
         word rgb=pixels[i]&0xffffff;
         if(rgb) nonblack++;
@@ -66,14 +67,20 @@ int native_stats(void) {
         case 0x6554ce: quad[2]++; break;
         case 0xfad254: quad[3]++; break;
         case 0xd72386: popup++; break;
+        case 0xf4f5f7: nsh++; break;
+        case 0x1f883d: plus++; break;
+        case 0xcf222e: minus++; break;
+        case 0xe24555: red++; break;
+        case 0xed8538: orange++; break;
         }
         hash=(hash^rgb)*16777619u;
     }
     shmdt((void*)pixels);
     printf("WL_CAPTURE w=%d h=%d nonblack=%u hash=%08x bar=%u dock=%u "
-           "notes=%u body=%u calc=%u keys=%u quad=%u,%u,%u,%u popup=%u\n",
+           "notes=%u body=%u calc=%u keys=%u quad=%u,%u,%u,%u popup=%u "
+           "nsh=%u plus=%u minus=%u red=%u orange=%u\n",
            w,h,nonblack,hash,bar,dock,notes,body,calc,buttons,
-           quad[0],quad[1],quad[2],quad[3],popup);
+           quad[0],quad[1],quad[2],quad[3],popup,nsh,plus,minus,red,orange);
     fflush(stdout);
     return 0;
 }
