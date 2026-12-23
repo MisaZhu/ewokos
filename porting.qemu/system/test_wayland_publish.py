@@ -87,6 +87,23 @@ class ReleaseTest(unittest.TestCase):
         (resources / 'documents.tsx').write_text('documents')
         wl.p11_policy(root, True)
 
+    def test_p12_requires_nsh_and_p11(self):
+        self.publish()
+        old = self.current.resolve()
+        with self.assertRaisesRegex(RuntimeError, 'P12 needs NSH'):
+            wl.publish(SimpleNamespace(target='wayland', arch='test', sdk='sdk', make='make',
+                                       nsh='no', p12='yes'), self.store)
+        self.assertEqual(self.current.resolve(), old)
+        root = old / 'rootfs'
+        flag = root / 'etc/wayland-p12'
+        self.assertFalse(flag.exists())
+        flag.write_bytes(b'1')
+        with self.assertRaisesRegex(RuntimeError, 'invalid P12 selector'):
+            wl.p11_policy(root, True)
+        flag.write_bytes(b'1\n')
+        with self.assertRaisesRegex(RuntimeError, 'P12 needs P11 selector'):
+            wl.p11_policy(root, True)
+
     def test_previous_release(self):
         self.publish()
         old = self.current.resolve()
