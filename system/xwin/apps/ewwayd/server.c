@@ -4,10 +4,17 @@
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/vdevice.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 
 connection_t clients[CLIENTS];
 static int listener;
+static int activity;
+static uint64_t next_frame;
+#ifdef EW_P5_TRACE
+unsigned frame_copies,frame_allocs,frame_loops,frame_idle;
+#endif
 int native_mode, gk_mode;
 
 #define CHECK(e) do { if(!(e)) { klog("EWWAYD_REJECT line=%d errno=%d\n",__LINE__,errno); return -1; } } while(0)
@@ -63,13 +70,13 @@ int queue(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
 int queue_fd(peer_t *p,word id,unsigned op,const word *a,unsigned n,int fd) {
     connection_t *c=p->conn;
     unsigned pos=c->queued;
-    if(fd<0 || c->outgoing>=0 || queue(p,id,op,a,n)) {
+    if(fd<0 || c->nfd>=OUTPUT_FDS || queue(p,id,op,a,n)) {
         if(fd>=0) close(fd);
         p->failed=1;
         return -1;
     }
-    c->outgoing=fd;
-    c->fd_offset=pos;
+    c->outgoing[c->nfd].fd=fd;
+    c->outgoing[c->nfd++].offset=pos;
     return 0;
 }
 
@@ -108,7 +115,7 @@ static int make_pool(peer_t *p,word id,unsigned size) {
         if(!c->pools[i].data) pool=&c->pools[i];
         total+=c->pools[i].size;
     }
-    CHECK(pool && total<=MAX_POOL);
+    CHECK(pool && total<=MAX_POOL && session_pool(size));
 #ifdef EWWAYD_LEGACY
     /* Old shmget ignores size on lookup and has no IPC_STAT. Never accept a
      * client-supplied segment. Allocate, attach and retain our own mapping
@@ -136,6 +143,7 @@ static int make_pool(peer_t *p,word id,unsigned size) {
     CHECK(data!=MAP_FAILED);
     *pool=(pool_t){id,data,size,0};
 #endif
+    session_trace("map",c);
     return 0;
 }
 
@@ -257,6 +265,8 @@ static int unmap_surface(peer_t *p) {
     c->min_w=c->min_h=c->max_w=c->max_h=0;
     c->next_min_w=c->next_min_h=c->next_max_w=c->next_max_h=0;
     c->title[0]=0;
+    c->app=c->app_pid=c->app_uuid=c->start_id=0;
+    c->handshake=kernel_tic_ms(0)+15000;
     return 0;
 }
 
@@ -280,25 +290,62 @@ static int commit(peer_t *p) {
         CHECK(!b);
         configure(p,0,0,0);
     }
-    if(!c->attached) return 0;
+    if(!c->attached) { c->damage=(damage_t){0}; return 0; }
     c->attached=0;
     c->pending=NULL;
-    if(!b) return c->pixels ? unmap_surface(p):0;
+    if(!b) { c->damage=(damage_t){0}; return c->pixels ? unmap_surface(p):0; }
     CHECK(c->acknowledged);
-    word *copy=malloc(b->w*b->h*4);
-    CHECK(copy);
-    for(unsigned y=0;y<b->h;y++)
-        memcpy(copy+y*b->w,b->pool->data+b->offset+y*b->stride,b->w*4);
-    if(b->format==1) for(unsigned i=0;i<b->w*b->h;i++) copy[i]|=0xff000000u;
     int first=!c->pixels;
-    free(c->pixels);
-    c->pixels=copy;
-    p->w=b->w; p->h=b->h;
+    int resize=first || p->w!=b->w || p->h!=b->h;
+    if(resize) {
+        unsigned bytes=b->w*b->h*4;
+        CHECK(session_budget(c,bytes,0));
+        word *copy=malloc(bytes);
+        CHECK(copy);
+        if(!first) scene_damage_window(p);
+        free(c->pixels);
+        c->pixels=copy;
+        p->w=b->w; p->h=b->h;
+#ifdef EW_P5_TRACE
+        frame_allocs++;
+        session_trace("snapshot",c);
+#endif
+    }
+    /* A recycled buffer object can refer to a different pool. Destroy
+     * clears snapshot_source before its slot becomes reusable. */
+    if(resize || c->snapshot_source!=b || !c->damage.n) c->damage.full=1;
+#ifdef EW_P5_FULL
+    c->damage.full=1;
+#endif
+    int visible=resize || !scene_occluded(p);
+    damage_expand(&c->damage,b->w,b->h);
+    for(unsigned i=0;i<c->damage.n;i++) {
+        grect_t r=intersection(c->damage.rect[i],(grect_t){0,0,b->w,b->h});
+        for(int y=r.y;y<r.y+r.h;y++) {
+            word *dst=c->pixels+y*b->w+r.x;
+            memcpy(dst,b->pool->data+b->offset+y*b->stride+r.x*4,r.w*4);
+            if(b->format) for(int x=0;x<r.w;x++) dst[x]|=0xff000000u;
+        }
+#ifdef EW_P5_TRACE
+        frame_copies+=r.w*r.h*4;
+#endif
+        if(!resize && visible && r.w) {
+            r.x+=p->x;
+            r.y+=p->y;
+            scene_damage(r);
+        }
+    }
+    c->damage=(damage_t){0};
+    c->snapshot_source=b;
+    c->opaque=b->format==1;
     CHECK(!queue(p,b->id,0,NULL,0));
+    c->handshake=0;
     if(first) scene_map(p);
-    else scene_constrain(p);
+    else if(resize) {
+        scene_constrain(p);
+        scene_damage_window(p);
+    }
     CHECK(!enter_output(p));
-    redraw=1;
     return 0;
 }
 
@@ -312,6 +359,7 @@ static int surface_request(peer_t *p,unsigned op,const word *a,unsigned n) {
             if(c->frames[i].id) CHECK(!remove_id(p,&c->frames[i].id));
         c->input_region=(region_t){0};
         c->assigned=c->attached=c->input_changed=0;
+        c->damage=(damage_t){0};
         c->pending=NULL;
         return remove_id(p,&p->id[SURFACE]);
     case 1:
@@ -320,8 +368,9 @@ static int surface_request(peer_t *p,unsigned op,const word *a,unsigned n) {
         c->pending=a[0] ? &c->buffers[slot]:NULL;
         c->attached=1;
         return 0;
-    case 2: /* Damage is conservatively expanded to the full scene. */
+    case 2:
         CHECK(n==4);
+        damage_add(&c->damage,(grect_t){a[0],a[1],a[2],a[3]},MAX_SIDE,MAX_SIDE);
         return 0;
     case 3:
         CHECK(n==1 && available(p,a[0]));
@@ -358,7 +407,8 @@ static int top_request(peer_t *p,unsigned op,const word *a,unsigned n) {
     case 3: {
         CHECK(n>1 && a[0] && a[0]<=4*(n-1) && padded_words(a[0])==n-1);
         const char *s=(const char*)(a+1);
-        CHECK(!s[a[0]-1]);
+        CHECK(!s[a[0]-1] && strlen(s)==a[0]-1);
+        if(op==3 && shell_enabled()) return shell_identify(p,s);
         if(op==2) {
             /* Limit the caption to printable ASCII until the font renderer
              * handles malformed and truncated UTF-8 reliably. */
@@ -479,8 +529,10 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
     case BUFFER: {
         buffer_t *b=&c->buffers[slot];
         CHECK(!op && !n && c->pending!=b && c->popup.pending!=b && !remove_id(p,&b->id));
+        if(c->snapshot_source==b) c->snapshot_source=NULL;
         b->pool->refs--;
         drop_pool(b->pool);
+        if(!b->pool->data) session_trace("unmap",c);
         return 0;
     }
     case EW_TEXT: case DATA_MANAGER: case DATA_DEVICE: case DATA_SOURCE: case DATA_OFFER:
@@ -514,6 +566,7 @@ static int receive(connection_t *c) {
     }
     CHECK(!(msg.msg_flags&MSG_CTRUNC));
 #endif
+    activity=1;
     c->used+=got;
     while(c->used>=8) {
         unsigned bytes=c->input[1]>>16;
@@ -526,34 +579,42 @@ static int receive(connection_t *c) {
     return 0;
 }
 
-/* Send the prefix before a keymap separately. A short positive sendmsg
+/* Stop at each descriptor boundary. A short positive sendmsg
  * transfers the descriptor exactly once; EAGAIN leaves ownership here. */
 static int flush(connection_t *c) {
     if(!c->queued) return 0;
     int sent;
 #ifdef EWWAYD_LEGACY
-    CHECK(c->outgoing<0);
+    CHECK(!c->nfd);
     sent=send(c->fd,c->output,c->queued,MSG_DONTWAIT);
 #else
-    if(c->outgoing>=0 && !c->fd_offset) {
+    if(c->nfd && !c->outgoing[0].offset) {
         control_t control={0};
-        struct iovec vec={c->output,c->queued};
+        struct iovec vec={c->output,c->nfd>1 ? c->outgoing[1].offset:c->queued};
         struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=control.bytes,
                            .msg_controllen=sizeof(control.bytes)};
         struct cmsghdr *h=CMSG_FIRSTHDR(&msg);
         h->cmsg_level=SOL_SOCKET;
         h->cmsg_type=SCM_RIGHTS;
         h->cmsg_len=CMSG_LEN(sizeof(int));
-        memcpy(CMSG_DATA(h),&c->outgoing,sizeof(int));
+        memcpy(CMSG_DATA(h),&c->outgoing[0].fd,sizeof(int));
         sent=sendmsg(c->fd,&msg,MSG_DONTWAIT);
-        if(sent>0) { close(c->outgoing); c->outgoing=-1; }
+        if(sent>0) {
+            close(c->outgoing[0].fd);
+            c->nfd--;
+            memmove(c->outgoing,c->outgoing+1,c->nfd*sizeof(*c->outgoing));
+        }
     } else {
-        sent=send(c->fd,c->output,c->outgoing>=0 ? c->fd_offset:c->queued,MSG_DONTWAIT);
-        if(sent>0 && c->outgoing>=0) c->fd_offset-=sent;
+        sent=send(c->fd,c->output,c->nfd ? c->outgoing[0].offset:c->queued,MSG_DONTWAIT);
     }
 #endif
-    if(sent<0 && errno==EAGAIN) return 0;
+    if(sent<0 && errno==EAGAIN) {
+        if(!c->stalled) c->stalled=kernel_tic_ms(0)+10000;
+        return 0;
+    }
+    c->stalled=0;
     if(sent<=0) return -1;
+    for(unsigned i=0;i<c->nfd;i++) c->outgoing[i].offset-=sent;
     c->queued-=sent;
     memmove(c->output,(char*)c->output+sent,c->queued);
     return 0;
@@ -561,16 +622,19 @@ static int flush(connection_t *c) {
 
 static void disconnect_peer(connection_t *c) {
     if(c->fd<0) return;
+    session_trace("drop",c);
     popup_clear(&c->peer);
     selection_drop(&c->peer);
     scene_unmap(&c->peer);
     if(c->received>=0) close(c->received);
-    if(c->outgoing>=0) close(c->outgoing);
+    for(unsigned j=0;j<c->nfd;j++) close(c->outgoing[j].fd);
     close(c->fd);
     for(unsigned i=0;i<POOLS;i++) {
         pool_t *pool=&c->pools[i];
         if(pool->data) detach_pool(pool);
     }
+    c->fd=-1;
+    session_trace("released",c);
     memset(c,0,sizeof(*c));
     c->fd=-1;
 }
@@ -580,21 +644,30 @@ static void accept_one(void) {
         connection_t *c=&clients[i];
         c->fd=accept(listener,NULL,NULL);
         if(c->fd<0) return;
-        c->received=c->outgoing=-1;
+        activity=1;
+        c->received=-1;
+        c->handshake=kernel_tic_ms(0)+15000;
+        session_trace("accept",c);
         c->peer.id[DISPLAY]=1;
         c->peer.conn=c;
         return;
+    }
+    int fd=accept(listener,NULL,NULL);
+    if(fd>=0) {
+        close(fd);
+        klog("EWWAYD_CONNECTION_LIMIT\n");
     }
 }
 
 static void iterate(xwin_t *w) {
     accept_one();
+    uint64_t tick=kernel_tic_ms(0);
+    if(shell_enabled()) shell_tick(tick);
     for(unsigned i=0;i<CLIENTS;i++) {
         connection_t *c=&clients[i];
-        if(c->fd>=0 && (c->peer.failed || receive(c))) disconnect_peer(c);
+        if(c->fd>=0 && (c->peer.failed || session_expired(c,tick) || receive(c))) disconnect_peer(c);
     }
     input_refresh();
-    static uint64_t next_frame;
     uint64_t now=kernel_tic_ms(0);
     if(now>=next_frame) {
         int presented=1;
@@ -613,6 +686,11 @@ static void iterate(xwin_t *w) {
                 done(&c->peer,&c->peer.id[POP_FRAME],(word)now);
                 c->popup.frame=0;
             }
+            if(!c->frames[0].id) continue;
+            if(scene_occluded(&c->peer)) {
+                if(now<c->callback_deadline) continue;
+                c->callback_deadline=now+100;
+            } else c->callback_deadline=0;
             /* Compact uncommitted frame requests to preserve FIFO order
              * when one batch spans the end of a compositor frame. */
             unsigned pending=0;
@@ -679,6 +757,25 @@ static int nested_session(void) {
 }
 
 #ifndef EWWAYD_LEGACY
+/* AF_UNIX readiness is routed through ipc_wait_sources. Input drivers
+ * without reliable poll events still need a bounded periodic check. */
+static void wait_native(unsigned idle) {
+    struct pollfd watch[CLIENTS+1]={{.fd=listener,.events=POLLIN}};
+    unsigned n=1;
+    int pending=redraw;
+    for(unsigned i=0;i<CLIENTS;i++) {
+        connection_t *c=&clients[i];
+        if(c->fd<0) continue;
+        watch[n++]=(struct pollfd){.fd=c->fd,.events=POLLIN|(c->queued ? POLLOUT:0)};
+        if(c->frames[0].id || c->popup.frame) pending=1;
+    }
+    int timeout=idle>=32 ? 12:4;
+    uint64_t now=kernel_tic_ms(0);
+    if(pending && next_frame<=now) return;
+    if(pending && next_frame-now<(unsigned)timeout) timeout=(int)(next_frame-now);
+    if(poll(watch,n,timeout)<0 && errno!=EINTR) usleep(timeout*1000);
+}
+
 static int direct_session(void) {
     CHECK(!native_init());
     scene_init();
@@ -686,16 +783,29 @@ static int direct_session(void) {
     shell_init();
     redraw=1;
     klog("EWWAYD_READY\n");
+    unsigned idle=0;
     for(;;) {
+        activity=0;
         native_poll();
+        if(redraw) activity=1;
         iterate(NULL);
-        usleep(4000);
+        if(activity) idle=0;
+        else if(idle<32) idle++;
+#ifdef EW_P5_TRACE
+        frame_loops++;
+        if(!activity) frame_idle++;
+#endif
+        wait_native(idle);
     }
 }
 
 #endif
 
 int main(int argc,char **argv) {
+#ifndef EWWAYD_LEGACY
+    if(argc==3 && !strcmp(argv[1],"launch"))
+        return native_session() || shell_cli(argv[2]);
+#endif
     if(argc==3 && !strcmp(argv[1],"app")) return shell_app(argv[2]);
 #ifdef EWWAYD_LEGACY
     /* Keep the old-board build nested. It must not compete for /dev/disp0. */
@@ -707,6 +817,7 @@ int main(int argc,char **argv) {
 #ifdef EWWAYD_GK_NATIVE
     if(argc==2 && !strcmp(argv[1],"capture")) return native_stats();
     shell_p4_path=argc && !strcmp(argv[0],"/home/misa/wlp4/ewwayd");
+    if(argc && !strcmp(argv[0],"/home/misa/wlp5/ewwayd")) shell_p4_path=5;
     native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
     if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))
         return 1;
@@ -720,7 +831,11 @@ int main(int argc,char **argv) {
     if(native_mode) CHECK(!native_session());
 #endif
     listener=socket(AF_UNIX,SOCK_STREAM,0);
-    CHECK(listener>=0 && !bind(listener,(const struct sockaddr*)&endpoint,sizeof(endpoint)));
+    /* PX_CONNECT enforces write permission on the bound socket. */
+    mode_t saved=native_mode ? umask(0077):0;
+    int bound=listener>=0 && !bind(listener,(const struct sockaddr*)&endpoint,sizeof(endpoint));
+    if(native_mode) umask(saved);
+    CHECK(bound);
     CHECK(!listen(listener,CLIENTS) && !fcntl(listener,F_SETFL,O_NONBLOCK));
     for(unsigned i=0;i<CLIENTS;i++) clients[i].fd=-1;
 #ifdef EWWAYD_LEGACY
@@ -744,6 +859,6 @@ void server_child_close(void) {
         if(c->fd<0) continue;
         close(c->fd);
         if(c->received>=0) close(c->received);
-        if(c->outgoing>=0) close(c->outgoing);
+        for(unsigned j=0;j<c->nfd;j++) close(c->outgoing[j].fd);
     }
 }

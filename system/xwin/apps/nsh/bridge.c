@@ -576,7 +576,13 @@ static int call(const char *name, int n, JSValue *args, int *out) {
 
 static char directory[FS_FULL_NAME_MAX];
 
-static JSValue read_source(const char *path, int evaluate) {
+#if defined(NSH_WAYLAND) && defined(EW_P5_TRACE)
+int nsh_phase(int);
+#else
+static inline int nsh_phase(int stage) { return 0; }
+#endif
+
+static JSValue read_source_file(const char *path, int evaluate) {
     FILE *f = fopen(path,"rb");
     if (!f) return evaluate ? JS_ThrowInternalError(ctx,"cannot load %s",path) : JS_UNDEFINED;
     fseek(f,0,SEEK_END);
@@ -590,9 +596,17 @@ static JSValue read_source(const char *path, int evaluate) {
         return JS_ThrowInternalError(ctx,"invalid source %s",path);
     }
     data[size] = 0;
+    nsh_phase(3);
     JSValue src = !evaluate ? JS_NewStringLen(ctx,data,size)
                         : JS_Eval(ctx,data,size,path,JS_EVAL_TYPE_GLOBAL);
     free(data);
+    return src;
+}
+
+static JSValue read_source(const char *path,int evaluate) {
+    int previous=nsh_phase(1);
+    JSValue src=read_source_file(path,evaluate);
+    nsh_phase(previous);
     return src;
 }
 
@@ -646,6 +660,40 @@ static int load(const char *path, const char *entry) {
     return status;
 }
 
+#ifdef NSH_WAYLAND
+#include "wayland.h"
+void nsh_cache_init(JSContext *,JSValueConst,const char *);
+JSValue nsh_runtime(JSContext *);
+void nsh_cache_report(int status);
+
+void nsh_wl_blur(void) {
+    if(!failed) call("nshBlur",0,NULL,NULL);
+}
+
+static JSValue feature(JSContext *c,JSValueConst self,int argc,JSValueConst *argv) {
+    static const char *names[]={"compiler","plot","terminal","shader","media","webview"};
+    if(argc!=1) return JS_ThrowTypeError(c,"Expected feature");
+    const char *name=JS_ToCString(c,argv[0]);
+    if(!name) return JS_EXCEPTION;
+    JSValue result=JS_UNDEFINED;
+    for(size_t i=0;i<sizeof(names)/sizeof(*names);i++) if(!strcmp(name,names[i])) {
+        char path[64];
+        snprintf(path,sizeof(path),"/apps/nsh/res/%s.js",name);
+        result=read_source(path,1);
+        break;
+    }
+    JS_FreeCString(c,name);
+    return result;
+}
+
+static int load_runtime(void) {
+    JSValue value=nsh_runtime(ctx);
+    if(JS_IsException(value)) return exception();
+    JS_FreeValue(ctx,value);
+    return 0;
+}
+#endif
+
 int nsh_open(const char *path) {
     static const char *names[] = {"nativeAdd","nativeCompute","nativeBox","nativeRect",
                                   "nativeText","nativeMeasure","nativeSignal","nativeTouch","nativeClip","nativeIcon","nativeLog"};
@@ -689,6 +737,21 @@ int nsh_open(const char *path) {
     if (section) JS_SetPropertyStr(ctx,global,"gallerySection",JS_NewString(ctx,section));
     for (int i = 0; i < (nsh_gallery_test()?11:10); ++i)
         JS_SetPropertyStr(ctx,global,names[i],JS_NewCFunctionMagic(ctx,native_call,names[i],0,JS_CFUNC_generic_magic,i));
+#ifdef NSH_WAYLAND
+    nsh_cache_init(ctx,global,directory);
+    JS_SetPropertyStr(ctx,global,"nativeFeature",JS_NewCFunction(ctx,feature,"nativeFeature",1));
+    JS_FreeValue(ctx,global);
+    if(load("/apps/nsh/res/api.js",NULL) || load("/apps/nsh/res/standard-web.js",NULL)
+       || load("/apps/nsh/res/standard.js",NULL) || load("/apps/nsh/res/base.js",NULL)
+       || load_runtime() || load("/apps/nsh/res/desktop.js",NULL)) return -1;
+    nsh_stage("runtime");
+    nsh_phase(3);
+    int status=load(path,"loadApp");
+    nsh_phase(0);
+    nsh_cache_report(status);
+    if(!status) nsh_stage("entry");
+    return status;
+#else
     JS_FreeValue(ctx,global);
     return load("/apps/nsh/res/compiler.js",NULL) || load("/apps/nsh/res/api.js",NULL)
         || load("/apps/nsh/res/standard-web.js",NULL)
@@ -700,6 +763,7 @@ int nsh_open(const char *path) {
         || load("/apps/nsh/res/desktop.js",NULL)
         || load("/apps/nsh/res/webview.js",NULL)
         || load(path,"loadApp");
+#endif
 }
 
 int nsh_failed(void) { return failed; }

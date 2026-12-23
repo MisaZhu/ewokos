@@ -21,7 +21,7 @@ void server_child_close(void);
 word pointer_surface(peer_t *p,int *u,int *v);
 void popup_paint(peer_t *p,graph_t *g);
 int popup_hit(peer_t *p,int x,int y);
-void popup_click(int x,int y);
+int popup_click(int x,int y);
 void selection_focus(peer_t *old,peer_t *now);
 int text_commit(peer_t *p,const char *utf8);
 int text_preedit(peer_t *p,const char *utf8);

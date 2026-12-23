@@ -50,21 +50,10 @@ gui: gui_sys
 x: x_sys
 	@$(MAKE) final
 
-# Build the shared SDK, then overlay only the native session. Keep the
-# desktop's rootfs and capability policy separate from the default image.
-.PHONY: wayland
-wayland:
-	@$(MAKE) WAYLAND=yes x_sys
-	@cp -p etc/wayland/init.rd $(TARGET_DIR)/etc/init.rd
-	@grep -q '"/bin/x/xsession"' etc/basic/cap.json
-	@sed '/"\/bin\/x\/xsession"/ { s|"/bin/x/xsession"|"/bin/wlsession"|; s|after auth|for fixed misa auto-login|; }' etc/basic/cap.json > $(TARGET_DIR)/etc/cap.json
-	@$(MAKE) FINAL_DIR=build_$(ARCH)_wayland final
-
-# mke2fs -d keeps image creation independent of the default sd target.
-.PHONY: wayland-sd
-wayland-sd: wayland
-	mke2fs -q -F -t $(FS) -b 4096 -I 128 -d build_$(ARCH)_wayland root_$(ARCH)_wayland.img 1024M
-	@e2fsck -fn root_$(ARCH)_wayland.img
+# Publish a matched Wayland tree and image through a single release pointer.
+.PHONY: wayland wayland-sd wayland-verify wayland-rollback wayland-prune
+wayland wayland-sd wayland-verify wayland-rollback wayland-prune:
+	+@python3 -B wayland_publish.py $@ --arch "$(ARCH)" --fs "$(FS)" --nsh "$(if $(filter yes,$(NSH)),yes,no)" --sdk "$(BUILD_DIR)" --make "$(MAKE)"
 
 platform_headers:
 	@mkdir -p $(BUILD_DIR)/include

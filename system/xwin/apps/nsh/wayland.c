@@ -19,11 +19,41 @@ typedef struct {
     nsh_frame_t frame;
     int x,y,start_x,start_y;
     int id,workspace;
-    bool focus,down,drag,close,shown,pasting;
+    bool focus,down,drag,close,shown,mapped,pasting;
+    int keys[128];
 } surface_t;
 static surface_t surfaces[NSH_MAX_WINDOWS];
 static bool classified;
 static int workspace,serial;
+static const char *app_id;
+static unsigned start_id;
+static ewwl_rect_t damage[EWWL_MAX_DAMAGE];
+static unsigned damaged;
+static bool full;
+
+void nsh_stage(const char *stage) {
+#ifdef EW_P5_TRACE
+    uint64_t now=0;
+    kernel_tic_nsec(&now);
+    klog("P5_START id=%u app=%s stage=%s t_ms=%u\n",start_id,
+         app_id ? app_id:"custom",stage,(unsigned)(now/1000000));
+#endif
+}
+
+void nsh_wl_start(const char *source) {
+    if(!strcmp(source,"/apps/nsh/res/App.tsx")) app_id="org.ewokos.counter";
+    else if(!strcmp(source,"/apps/nsh/res/gallery/App.tsx")) app_id="org.ewokos.gallery";
+    else if(!strcmp(source,"/apps/gomoku/res/App.tsx")) app_id="org.ewokos.gomoku";
+    else if(!strcmp(source,NSH_ACTIVITY_ENTRY)) app_id="org.ewokos.activity";
+    const char *id=getenv("EW_START_ID");
+    start_id=id ? strtoul(id,NULL,10):0;
+    nsh_stage("main");
+}
+
+void nsh_wl_damage(const grect_t *area) {
+    if(!area || damaged==EWWL_MAX_DAMAGE) full=true;
+    else if(!full) damage[damaged++]=(ewwl_rect_t){area->x,area->y,area->w,area->h};
+}
 
 int nsh_wl_workspace(void) { return workspace; }
 
@@ -46,11 +76,14 @@ static JSValue frame(JSContext *c,JSValueConst self,int argc,JSValueConst *a) {
 
 static bool create(int id,const char *title,int w,int h) {
     surface_t *s=&surfaces[id];
-    if(s->window || w<=0 || h<=0) return false;
-    s->window=ewwl_open(title,w,h);
+    if(s->window || s->close || w<=0 || h<=0) return false;
+    s->window=ewwl_open_app(title,w,h,id ? NULL:app_id,id ? NULL:getenv("EW_START_TOKEN"));
     s->id=id;
     nsh_invalidate(&s->frame,FRAME_LAYOUT);
-    return s->window!=NULL;
+    /* Report a failed auxiliary open through its close callback after
+     * Window.open has installed the JS handlers. */
+    if(!s->window && id) s->close=true;
+    return id || s->window!=NULL;
 }
 
 static void destroy(surface_t *s) {
@@ -108,17 +141,24 @@ static int keyboard(surface_t *s,const ewwl_event_t *e) {
     };
     if(e->code<0 || e->code>=128) return 0;
     if(special[e->code]) return key(s,special[e->code],e->down,e->mods);
+    if(!e->down) {
+        int ch=s->keys[e->code];
+        s->keys[e->code]=0;
+        return ch ? key(s,ch,0,e->mods):0;
+    }
+    int ch=ewwl_printable(e->code,e->mods);
     if(e->mods&EWWL_CTRL) {
-        if(e->code==47 && e->down && !s->pasting && nsh_focused_edit())
+        if(e->code==47 && !s->pasting && nsh_focused_edit())
             s->pasting=ewwl_paste(s->window)==0;
-        if(e->code==46 && e->down) {
+        if(e->code==46) {
             const char *text=nsh_focused_edit();
             if(text && strlen(text)<sizeof(e->text)) ewwl_copy(s->window,text);
         }
-        if(e->code==37 || e->code==48)
-            return key(s,e->code==37 ? 'k':'b',e->down,e->mods);
+        if(e->code==37 || e->code==48) ch=e->code==37 ? 'k':'b';
     }
-    return 0;
+    if(!ch) return 0;
+    s->keys[e->code]=ch;
+    return key(s,ch,1,e->mods);
 }
 
 /* The existing TSX keyEvent bridge accepts ASCII and CJK scalar values.
@@ -154,19 +194,19 @@ static int insert(surface_t *s,const ewwl_event_t *e) {
 static void dispatch(surface_t *s,const ewwl_event_t *e) {
     if(e->type==EWWL_CLOSE) { s->close=true; return; }
     if(e->type==EWWL_FRAME) {
+        if(!s->id && !s->mapped) nsh_stage("frame");
         if(!s->shown) klog("NSH_WL_READY %d %dx%d\n",s->id,e->w,e->h);
-        s->shown=true;
+        s->mapped=s->shown=true;
         return;
     }
     if(e->type==EWWL_RESIZE || e->type==EWWL_FOCUS) {
+        if(!s->id && !s->mapped && e->type==EWWL_RESIZE) nsh_stage("configured");
         if(!e->focus && s->focus) {
             s->pasting=false;
             nsh_desktop_event(s->id,0);
-            if(s->down) nsh_drag(-1,-1,2);
             s->down=false;
-            key(s,17,0,0);
-            key(s,162,0,0);
-            key(s,163,0,0);
+            memset(s->keys,0,sizeof(s->keys));
+            nsh_wl_blur();
             if(s->id) nsh_desktop_event(s->id,2);
         }
         s->focus=e->focus;
@@ -211,6 +251,10 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         break;
     case EWWL_KEY: changed=keyboard(s,e); break;
     case EWWL_TEXT:
+        /* The keyboard already dispatched this character. IME commits
+         * have no physical code and use the separate insertion path. */
+        if(!e->code) changed=insert(s,e);
+        break;
     case EWWL_PASTE: changed=insert(s,e); break;
     }
     desktop_dispatch_end(s->id,changed);
@@ -218,39 +262,72 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
 
 static int draw(surface_t *s) {
     int w=ewwl_width(s->window),h=ewwl_height(s->window);
-    if(w<=0 || h<=0 || w>4096 || h>4096) return -1;
+    if(w<=0 || h<=0 || w>4096 || h>4096) return -2;
     if(!s->image || s->image->w!=w || s->image->h!=h) {
         if(s->image) graph_free(s->image);
         s->image=graph_new(NULL,w,h);
-        if(!s->image || !s->image->buffer) return -1;
+        if(!s->image || !s->image->buffer) return -2;
         s->workspace=++serial;
     }
     nsh_begin_paint(&s->frame);
     desktop_dispatch_begin();
     nsh_desktop_event(s->id,0);
     workspace=s->workspace;
+    full=false;
+    damaged=0;
     nsh_wl_render(s->image);
     nsh_continue_paint(&s->frame,nsh_needs_render() && !classified);
-    if(nsh_failed()) return -1;
-    int rc=ewwl_present(s->window,s->image->buffer);
+    if(nsh_failed()) return -2;
+    int rc=ewwl_present_damage(s->window,s->image->buffer,damage,full ? 0:damaged);
+    if(!rc && !s->id && !s->mapped) nsh_stage("submit");
     if(rc>0) nsh_invalidate(&s->frame,FRAME_PAINT);
     return rc;
 }
 
+/* A secondary connection can fail without invalidating the primary.
+ * Re-negotiate the root after compositor loss. Never retry a close event. */
+static void lost(surface_t *s) {
+    klog("NSH_WL_DISCONNECT %d\n",s->id);
+    if(s->id) {
+        int id=s->id;
+        destroy(s);
+        nsh_desktop_event(id,1);
+        return;
+    }
+    nsh_desktop_event(0,0);
+    nsh_wl_blur();
+    ewwl_close(s->window);
+    s->window=NULL;
+    s->focus=s->shown=s->down=s->drag=s->pasting=false;
+    memset(s->keys,0,sizeof(s->keys));
+    nsh_invalidate(&s->frame,FRAME_LAYOUT);
+}
+
 int nsh_wl_run(const char *title,int width,int height) {
-    uint64_t deadline=0,now=0;
-    if(!create(0,title,width,height)) return 1;
+    uint64_t deadline=0,now=0,retry=0;
     int status=1;
+    if(!create(0,title,width,height)) goto done;
+    unsigned attempts=0;
     while(!nsh_failed()) {
+        surface_t *root=surfaces;
+        if(!root->window && kernel_tic_ms(0)>=retry) {
+            if(root->close) { status=0; goto done; }
+            if(!root->mapped || attempts>=8) goto done;
+            if(root->image) { width=root->image->w; height=root->image->h; }
+            root->window=ewwl_open_app(title,width,height,app_id,NULL);
+            retry=kernel_tic_ms(0)+(100u<<(attempts<4 ? attempts:4));
+            attempts++;
+        }
         for(int i=0;i<NSH_MAX_WINDOWS;i++) {
             surface_t *s=&surfaces[i];
-            if(!s->window) continue;
+            if(!s->window && !s->close) continue;
             for(int n=0;n<16 && !s->close;n++) {
                 ewwl_event_t e;
                 int rc=ewwl_poll(s->window,&e);
-                if(rc<0) goto done;
+                if(rc<0) { lost(s); break; }
                 if(!rc) break;
                 dispatch(s,&e);
+                if(!i && s->shown) attempts=0;
                 if(nsh_failed()) goto done;
             }
             if(s->close) {
@@ -265,14 +342,21 @@ int nsh_wl_run(const char *title,int width,int height) {
             nsh_desktop_event(0,0);
             desktop_dispatch_end(0,nsh_tick()!=0);
         }
+        ewwl_t *windows[NSH_MAX_WINDOWS];
+        unsigned count=0;
         for(int i=0;i<NSH_MAX_WINDOWS;i++) {
             surface_t *s=&surfaces[i];
-            if(s->window && !s->close && s->frame.flags && ewwl_ready(s->window)
-               && draw(s)<0) goto done;
+            if(s->window && !s->close && s->frame.flags && ewwl_ready(s->window)) {
+                int rc=draw(s);
+                if(rc==-2 && !i) goto done;
+                if(rc<0) lost(s);
+            }
+            if(s->window) windows[count++]=s->window;
         }
         kernel_tic_nsec(&now);
         uint32_t wait=nsh_frame_wait(deadline,now);
-        if(wait) usleep(wait>4000 ? 4000:wait);
+        if(wait && (!count || ewwl_wait(windows,count,(wait+999)/1000)<0))
+            usleep(wait);
     }
 done:
     for(int i=0;i<NSH_MAX_WINDOWS;i++) destroy(&surfaces[i]);

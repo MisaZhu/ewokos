@@ -368,10 +368,17 @@
     cache.set(name, exports);
     try {
       const local = request => require(request,name);
+      globalThis.nativePhase?.(2);
+      let js=globalThis.nativeTSX?.(name,source);
+      if(js===undefined) {
+        if(!globalThis.compileTSX) globalThis.nativeFeature("compiler");
+        js=compileTSX(source);
+      }
+      globalThis.nativePhase?.(3);
       const prior=slots, pos=cursor, owner=current;
       slots=[];cursor=0;current=null;
       try {
-        new Function("require","exports","__nshJSX","Each","Fragment","If","__nshMeta",compileTSX(source))(
+        new Function("require","exports","__nshJSX","Each","Fragment","If","__nshMeta",js)(
           local,exports,h,Each,Fragment,If,{once,url:"file:///apps/nsh/res/"+name});
       } finally { slots=prior;cursor=pos;current=owner; }
       if (name.startsWith("gallery/demos/")) {
@@ -422,6 +429,27 @@
     if (globalThis.makeBase) modules["nsh/base"]={...makeBase(modules.nsh),DockArea:makeDock(modules.nsh)};
     if (globalThis.makeTerminal && modules["nsh/base"]) modules["nsh/base"].Terminal=makeTerminal(modules.nsh);
     if (globalThis.makePlot) modules["nsh/base/plot"]=makePlot(modules.nsh);
+    // XWin keeps the eager factories installed by bridge.c. The Wayland
+    // host supplies a constrained feature loader for optional scripts.
+    if(globalThis.nativeFeature) {
+      const lazy=(target,keys,file,init)=>{
+        if(!target)return;
+        for(const key of keys) Object.defineProperty(target,key,{
+          configurable:true,enumerable:true,get(){
+            nativeFeature(file);
+            const values=init();
+            for(const k of keys) Object.defineProperty(target,k,{
+              configurable:true,enumerable:true,writable:true,value:values[k]});
+            return values[key];
+          }});
+      };
+      const api=modules.nsh;
+      lazy(api,["Video"],"media",()=>makeMedia(api));
+      lazy(api,["WebView"],"webview",()=>({WebView:makeWebView(api)}));
+      lazy(api,["Shader","ShaderEffect","ShaderTransition","ScreenEffect"],"shader",()=>makeShaders(api));
+      lazy(modules["nsh/base"],["Terminal"],"terminal",()=>({Terminal:makeTerminal(api)}));
+      lazy(modules,["nsh/base/plot"],"plot",()=>({"nsh/base/plot":makePlot(api)}));
+    }
     globalThis.installStandard?.(modules);
     if(globalThis.nativeDesktop && globalThis.installDesktop){
       const states=new Map();
@@ -2654,6 +2682,11 @@
   // xim_none sets modifier fields only on the modifier's own press.
   // Keep both shifts distinct (ewoksys/keydef.h), even across auto-repeat.
   let held = new Set(), armed = new Set();
+  if(globalThis.nativeFeature) globalThis.nshBlur=()=>{
+    held.clear();
+    armed.clear();
+    if(drag) cancelDrag();
+  };
   const leftShift = 0xa2, rightShift = 0xa3, control = 0x11;
   globalThis.keyEvent = (value,down,shift,ctrl) => {
     const key = ({4:"right",5:"up",19:"left",24:"down",9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]

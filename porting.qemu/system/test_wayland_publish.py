@@ -1,0 +1,69 @@
+"""Run with python3 -B test_wayland_publish.py. Only temporary fixtures change."""
+import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+
+import wayland_publish as wl
+
+
+class ReleaseTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(folder.name)
+        self.store = Path('.wayland-test')
+        self.store.mkdir()
+        self.current = self.store / 'current'
+        self.previous = self.store / 'previous'
+        Path('etc/basic').mkdir(parents=True)
+        Path('etc/wayland').mkdir()
+        Path('etc/basic/cap.json').write_text('{"rules":[{"cmd":"/bin/x/xsession"}]}')
+        Path('etc/wayland/init.rd').write_text('@/bin/wlsession')
+        self.sdk = Path('sdk/rootfs')
+        self.sdk.mkdir(parents=True)
+        (self.sdk / 'untouched').write_text('original')
+        Path('Makefile').write_text(
+            'x_sys:\n\t@mkdir -p sdk/rootfs/etc\n'
+            '\t@for p in bin/wlsession apps/ewwayd/ewwayd apps/palette/palette; do '
+            'mkdir -p sdk/rootfs/$$(dirname $$p); echo app >sdk/rootfs/$$p; '
+            'chmod 755 sdk/rootfs/$$p; done\n')
+
+    def publish(self, target='wayland'):
+        wl.publish(SimpleNamespace(target=target, arch='test', sdk='sdk', make='make', nsh='no'), self.store)
+
+    def test_publish(self):
+        self.publish()
+        first = self.current.resolve()
+        self.publish()
+        second = self.current.resolve()
+        self.assertEqual(first, self.previous.resolve())
+        self.publish('wayland-verify')
+        self.assertFalse((first / 'rootfs/untouched').exists())
+        with self.assertRaises(FileNotFoundError):
+            Path('etc/wayland/init.rd').unlink()
+            self.publish()
+        self.assertEqual((self.sdk / 'untouched').read_text(), 'original')
+        self.assertEqual(second, self.current.resolve())
+        exe = first / 'rootfs/bin/wlsession'
+        exe.chmod(0o644)
+        with self.assertRaises(RuntimeError):
+            self.publish('wayland-rollback')
+        self.assertEqual(second, self.current.resolve())
+        exe.chmod(0o755)
+        manifest = first / 'manifest.json'
+        saved = manifest.read_text()
+        manifest.write_text(saved.replace('bin/wlsession', 'bin/wrong'))
+        with self.assertRaises(RuntimeError):
+            self.publish('wayland-rollback')
+        manifest.write_text(saved)
+        self.publish('wayland-rollback')
+        self.assertEqual(first, self.current.resolve())
+        self.publish('wayland-prune')
+        self.assertTrue(first.is_dir() and second.is_dir())
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,5 +1,8 @@
 #include "wire.h"
 #include "apps.h"
+#include <stdlib.h>
+#include <stdio.h>
+#include <ewoksys/proc.h>
 
 static const char *app,*caption;
 static unsigned initial_w,initial_h;
@@ -172,6 +175,17 @@ static int session(unsigned which, enum probe probe) {
     SEND(W,2,XDG,SURF);
     SEND(XDG,1,TOP);
     if(!probe) REQUIRE(!set_title(fd,which));
+    if(app) {
+        const char *token=getenv("EW_START_TOKEN");
+        if(!token || !*token) token="0";
+        word args[24]={0};
+        int pid=getpid();
+        int n=snprintf((char*)(args+1),sizeof(args)-4,"org.ewokos.%s@%s:%d:%u",
+                       app,token,pid,proc_get_uuid(pid));
+        REQUIRE(n>0 && n<(int)sizeof(args)-4);
+        args[0]=n+1;
+        REQUIRE(!request(fd,TOP,3,args,1+padded_words(args[0]),-1));
+    }
     if(which==2) {
         /* Keep the whole surface interactive except a 32x32 overlap probe.
          * Destroy the source region before commit to verify copy semantics. */

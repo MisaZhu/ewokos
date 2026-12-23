@@ -3,6 +3,12 @@
 #include <procinfo.h>
 #include <ewoksys/syscall.h>
 #include <ewoksys/session.h>
+#include <ewoksys/proc.h>
+#include <ewoksys/kernel_tic.h>
+#include "../../session-query.h"
+static int probe(int *pid,unsigned *uuid) {
+    return session_query(0,pid,uuid);
+}
 #endif
 #include <sys/stat.h>
 #include <errno.h>
@@ -13,6 +19,8 @@
 #define EW "/home/misa/wlnative/ewwayd"
 #define P4 "/home/misa/wlp4/"
 #define EW4 P4 "ewwayd"
+#define P5 "/home/misa/wlp5/"
+#define EW5 P5 "ewwayd"
 #define NSH P4 "wlnsh"
 static int prefix(const char *cmd, const char *pattern) {
     size_t n = strlen(pattern);
@@ -31,6 +39,12 @@ static int absent(const char *name) {
 int main(void) {
     session_info_t user;
     if(session_get_by_name("misa", &user) || user.uid <= 1 || user.gid <= 1) return 1;
+    int listener = 0;
+    unsigned listener_uuid = 0;
+#ifndef WL_STATUS_HOST_TEST
+    if(getuid()!=(uid_t)user.uid || getgid()!=(gid_t)user.gid) return 1;
+#endif
+    int responded = probe(&listener,&listener_uuid)==0;
     int n = syscall0(SYS_GET_PROCS_NUM);
     if(n <= 0 || n > 16384) return 1;
     n += 64;
@@ -39,7 +53,7 @@ int main(void) {
     int got = syscall2(SYS_GET_PROCS, n, (ewokos_addr_t)ps);
     if(got <= 0 || got >= n) return 1;
     int ssh = 0, x = 0, compositor = 0, notes = 0, calc = 0, bad = 0, guard = 0;
-    int p4 = 0, nsh = 0, gallery = 0, gomoku = 0, activity = 0, palette = 0;
+    int inherited = 0, p5 = 0, p4 = 0, nsh = 0, gallery = 0, gomoku = 0, activity = 0, palette = 0;
     int native_pid = 0, notes_pid = 0, calc_pid = 0, palette_pid = 0;
     int nsh_pid = 0, gallery_pid = 0, gomoku_pid = 0, activity_pid = 0;
     unsigned native_uuid = 0;
@@ -51,12 +65,17 @@ int main(void) {
         if(prefix(p->cmd, "/sbin/wl_once")) ++guard;
         if(prefix(p->cmd, "/drivers/xserverd") || !strncmp(p->cmd, "/sbin/x/", 8) ||
            prefix(p->cmd, "/bin/x/xsession")) ++x;
+        int newer = prefix(p->cmd, EW5) || prefix(p->cmd, P5 "wlnsh") ||
+                    prefix(p->cmd, P5 "palette");
+        if(newer) memcpy(p->cmd,P4,sizeof(P4)-1);
         if(!prefix(p->cmd, EW) && !prefix(p->cmd, EW4) &&
            !prefix(p->cmd, NSH) && !prefix(p->cmd, P4 "palette")) continue;
         if(p->uid != user.uid || p->gid != user.gid) ++bad;
         if(exact(p->cmd, EW " gk-native") || exact(p->cmd, EW4 " gk-native")) {
+            if(p->pid!=listener || p->uuid!=listener_uuid) { ++inherited; continue; }
             ++compositor;
-            if(exact(p->cmd, EW4 " gk-native")) ++p4;
+            if(newer) ++p5;
+            else if(exact(p->cmd, EW4 " gk-native")) ++p4;
             native_pid = p->pid;
             native_uuid = p->uuid;
         }
@@ -69,21 +88,21 @@ int main(void) {
             calc_pid = p->pid;
         }
         if(exact(p->cmd, P4 "palette")) { ++palette; palette_pid = p->pid; }
-        if(exact(p->cmd, NSH " --gallery")) { ++gallery; gallery_pid = p->pid; }
-        if(exact(p->cmd, NSH " --gomoku")) { ++gomoku; gomoku_pid = p->pid; }
-        if(exact(p->cmd, NSH " --activity")) { ++activity; activity_pid = p->pid; }
-        if(exact(p->cmd, NSH)) { ++nsh; nsh_pid = p->pid; }
+        if(exact(p->cmd, NSH " --gallery") || exact(p->cmd, NSH " /apps/nsh/res/gallery/App.tsx")) { ++gallery; gallery_pid = p->pid; }
+        if(exact(p->cmd, NSH " --gomoku") || exact(p->cmd, NSH " /apps/gomoku/res/App.tsx")) { ++gomoku; gomoku_pid = p->pid; }
+        if(exact(p->cmd, NSH " --activity") || exact(p->cmd, NSH " /apps/activity/res/App.tsx")) { ++activity; activity_pid = p->pid; }
+        if(exact(p->cmd, NSH) || exact(p->cmd, NSH " /apps/nsh/res/App.tsx")) { ++nsh; nsh_pid = p->pid; }
     }
     free(ps);
     int consumed = absent("/etc/init0.rd");
-    int ok = consumed && guard == 1 && ssh && !x && absent("/dev/x") && !bad && compositor == 1;
+    int ok = responded && consumed && guard == 1 && ssh && !x && absent("/dev/x") && !bad && compositor == 1;
     int duplicate = notes > 1 || calc > 1 || nsh > 1 || gallery > 1 ||
                     gomoku > 1 || activity > 1 || palette > 1;
     ok = ok && !duplicate && native_pid > 1 && native_uuid;
     printf("WL_STATUS ok=%d consumed=%d guard=%d ssh=%d x=%d native=%d wrong_user=%d notes=%d calc=%d "
-           "p4=%d nsh=%d gallery=%d gomoku=%d activity=%d palette=%d duplicate=%d\n",
+           "p4=%d nsh=%d gallery=%d gomoku=%d activity=%d palette=%d duplicate=%d p5=%d probe=%d candidates=%d\n",
            ok, consumed, guard, ssh, x, compositor, bad, notes, calc,
-           p4, nsh, gallery, gomoku, activity, palette, duplicate);
+           p4, nsh, gallery, gomoku, activity, palette, duplicate, p5, responded, inherited);
     if(ok) {
         printf("WL_PIDS native_pid=%d native_uuid=%u p4=%d", native_pid, native_uuid, p4);
         if(notes) printf(" notes_pid=%d", notes_pid);

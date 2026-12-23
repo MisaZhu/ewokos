@@ -71,12 +71,27 @@ resources: $(APP_DIR)/res/plot.js $(APP_DIR)/res/terminal.js
 resources: $(APP_DIR)/res/standard.js $(APP_DIR)/res/standard-web.js $(APP_DIR)/res/LICENSE-STANDARD
 
 clean:
-	rm -f $(ARCH)/wlmain.o $(ARCH)/wayland.o $(ARCH)/wlmain.d $(ARCH)/wayland.d $(ARCH)/shaders.inc $(OBJS) $(OBJS:.o=.d)
+	rm -f $(ARCH)/wltrace.cfg* $(ARCH)/wlbridge.d $(ARCH)/wlcache.d $(ARCH)/wlbridge.o $(ARCH)/wlcache.o $(ARCH)/wlcache*.inc $(ARCH)/wlmain.o $(ARCH)/wayland.o $(ARCH)/wlmain.d $(ARCH)/wayland.d $(ARCH)/shaders.inc $(OBJS) $(OBJS:.o=.d)
 	rm -rf $(NSH_CARGO_DIR) $(APP_DIR)
 
 # An independent executable. Share QuickJS, Taffy and the software widget
 # renderer with nsh, but use Wayland for all window and input operations.
-WL_OBJS = $(filter-out $(ARCH)/main.o $(ARCH)/desktop.o,$(OBJS)) $(ARCH)/wlmain.o $(ARCH)/wayland.o
+WL_OBJS = $(filter-out $(ARCH)/main.o $(ARCH)/desktop.o $(ARCH)/bridge.o,$(OBJS)) \
+    $(ARCH)/wlmain.o $(ARCH)/wayland.o $(ARCH)/wlbridge.o $(ARCH)/wlcache.o
+ifeq ($(EW_P5_TRACE),yes)
+$(ARCH)/wayland.o $(ARCH)/wlbridge.o $(ARCH)/wlcache.o: CFLAGS += -DEW_P5_TRACE
+endif
+# Keep XWin objects independent of the Wayland trace and cache settings.
+NODE ?= node
+WL_TS = $(shell find res ../activity/res ../gomoku/res ../settings/res ../xprocs/res -name '*.ts' -o -name '*.tsx')
+$(ARCH)/wlcache.inc: res/compiler.js res/runtime.js compiler/precompile.cjs $(WL_TS)
+	@mkdir -p $(dir $@)
+	$(NODE) compiler/precompile.cjs > $@.tmp && mv $@.tmp $@
+$(ARCH)/wlcache.o: CFLAGS += -I$(ARCH) -I$(BUILD_DIR)/include/wolfssl -DWOLFSSL_USER_SETTINGS
+$(ARCH)/wlcache.o: $(ARCH)/wlcache.inc wayland.h
+$(ARCH)/wlbridge.o: bridge.c nsh.h wayland.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DNSH_WAYLAND -c $< -o $@
 $(ARCH)/wlmain.o: main.c nsh.h wayland.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DNSH_WAYLAND -c $< -o $@
@@ -86,3 +101,15 @@ wayland: resources $(APP_DIR)/wlnsh
 $(APP_DIR)/wlnsh: $(WL_OBJS) $(RUST_LIB) $(BUILD_DIR)/lib/libewwl.a $(BUILD_DIR)/lib/libsocket.a $(BUILD_DIR)/lib/libewoksys.a $(BUILD_DIR)/lib/libc.a $(BUILD_DIR)/lib/libgloss.a
 	$(LD) -Ttext=100 $(WL_OBJS) $(RUST_LIB) -o $@ -L $(BUILD_DIR)/lib \
 		-lavformat -lavcodec -lswscale -lswresample --whole-archive -lavutil --no-whole-archive $(EWOK_LIB_X) $(WEB_LIBS) $(EWOK_LIB_GRAPH) -lz -lwolfssl -lewwl -lsocket -lopenlibm $(EWOK_LIBC) -lcxx $(shell $(CC) -print-libgcc-file-name)
+
+# GNU Make 3.81 compares whole seconds. Force recompilation and relinking
+# on a mode change even if it happens in the same second as the last build.
+P5_MODE = trace=$(EW_P5_TRACE)
+P5_CONFIG = $(ARCH)/wltrace.cfg
+ifneq ($(shell cat $(P5_CONFIG) 2>/dev/null),$(P5_MODE))
+.PHONY: changed-p5-mode
+$(ARCH)/wayland.o $(ARCH)/wlcache.o $(ARCH)/wlbridge.o $(APP_DIR)/wlnsh: changed-p5-mode
+changed-p5-mode:
+	@mkdir -p $(ARCH)
+	@echo "$(P5_MODE)" > $(P5_CONFIG)
+endif

@@ -10,8 +10,9 @@ using the upstream Rust reactive graph and Taffy 0.16.0 for layout.
 
 The separate `wlnsh` executable runs the same TSX, QuickJS, Taffy and widget
 code on the standalone EwokOS Wayland desktop. Each toplevel has its own
-Wayland connection and a persistent software canvas. The client sends a full
-frame through libewwl after the compositor releases the previous buffer.
+Wayland connection and a persistent software canvas. Widget++ sends up to 16 dirty
+rectangles after the compositor releases the previous buffer. Resizes, the
+first frame and renderers without rectangle information send full frames.
 There is no requirement for a running X server.
 
 Enable both `WAYLAND=yes` and `NSH=yes` in an AArch64 X application build
@@ -19,7 +20,8 @@ to install both executables and the shared runtime. For a separate client
 build, start with a fresh source tree and a populated target SDK containing
 the NSH dependencies, including FFmpeg, the web engine, Widget++ and the
 current socket and libc libraries. From the repository root, with the
-cross compiler in PATH and the locked Rust crates already cached, use
+cross compiler and Node.js (tested with v22) in PATH, wolfSSL and zlib in
+the SDK, and the locked Rust crates already cached, use
 
 ```sh
 export ARCH=aarch64 ARCH_VER=v8 HW=8gen3 BSP_LFLAGS="-lbsp -ladreno"
@@ -34,13 +36,50 @@ libraries. Omit it to build them from the projects submodule. Use the
 matching platform settings when targeting virt. Keep separate working
 trees for different BSPs because object filenames share the AArch64 path.
 
-The P4 shell can launch `/home/misa/wlp4/wlnsh`. With no arguments it runs
+The native shell launches `/apps/nsh/wlnsh`. With no arguments it runs
 `/apps/nsh/res/App.tsx`. Pass `--gallery`, `--gomoku`, `--activity` or an
 absolute TSX path to choose another application. The latter two named apps
 need their existing `/apps/gomoku/res` and `/apps/activity/res` directories.
 Run `python3 porting.qemu/test_wayland_nsh.py` from the repository root
-against a standalone P4 rootfs to exercise board moves, search text,
+against a standalone Wayland rootfs to exercise board moves, search text,
 clipboard copy and paste, Gallery navigation and window closure.
+
+### P5 startup and recovery
+
+The Wayland build compiles bundled TS/TSX modules on the host and embeds
+compressed JavaScript and the matching runtime.js in wlnsh. Editing runtime.js
+requires a rebuild. A launch checks the installed compiler.js digest, then
+each imported module's path, source digest and decompressed code digest.
+Changed source or damaged entries use the installed compiler on demand.
+A changed or unavailable compiler disables all cache hits. Keep compiler.js
+and the original source tree installed for fallback. To bypass the cache,
+set `NSH_SOURCE_ONLY=1` in the guest process environment. No cache writes
+are needed. JavaScript execution errors propagate without replaying effects.
+XWin retains its own interpreter and resource loading path.
+
+Build both commands above with `EW_P5_TRACE=yes` for startup stages,
+exclusive module timings in microseconds (`P5_CACHE`) and pixel copy counts.
+Add `EW_P5_FULL=yes` to the libewwl build and relink wlnsh for a full-copy
+baseline. Omit these flags and rebuild both to restore the default mode.
+The client waits for socket activity or the next frame deadline. A lost
+auxiliary connection removes that window. An already displayed main window
+can reconnect up to eight times with backoff while retaining JavaScript
+state. A refused initial connection exits with failure. An explicit close
+exits normally and cancels retries.
+
+With the target SDK environment still exported, a native QEMU image and
+the trace build without forced full copies, run the following from the
+repository root. Supply `--root`, `--kernel` and `--wlnsh` if using separate
+outputs. The final two cases build a temporary test compositor using the
+same SDK. Only disposable copies of the guest rootfs are modified.
+
+```sh
+make -C system/xwin/libs/ewwl EW_P5_TRACE=yes probes
+python3 porting.qemu/test_wayland_runtime.py
+python3 porting.qemu/test_wayland_runtime.py --compiler-change
+python3 porting.qemu/test_wayland_runtime.py --recovery --palette system/xwin/libs/ewwl/aarch64/palette
+python3 porting.qemu/test_wayland_runtime.py --reject-start
+```
 
 Ctrl+C copies the focused Widget++ single-line editor's contents. Ctrl+V
 inserts ASCII and CJK text supported by the existing NSH key handler.

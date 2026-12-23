@@ -25,7 +25,7 @@ def exercise(proc, work, args):
     def log():
         data = serial.read_text(errors="replace")
         if any(s in data for s in ("SHELL_EXEC_FAIL", "SHELL_FORK_FAIL", "EWWAYD_CLIENT_FAIL",
-                                   "WL_NATIVE_FAILED", "EWWL_PALETTE_FAIL", "EWWAYD_REJECT")):
+                                   "SESSION_FAIL", "WL_NATIVE_FAILED", "EWWL_PALETTE_FAIL", "EWWAYD_REJECT")):
             raise RuntimeError("Guest failure")
         return data
 
@@ -99,6 +99,24 @@ def exercise(proc, work, args):
 
     wait("WL_NATIVE uid=100 xdev=absent")
     wait("SHELL_READY 2560x1440")
+    if args.session:
+        wait("SESSION_HEALTH_OK")
+        wait("SHELL_WINDOW 0 1 ")
+        wait("SESSION_DELAYED")
+        click(proc, (W//2+135, H-120))
+        wait("stage=cancelled")
+        wait("SESSION_ALIAS_OK")
+        wait("app=org.ewokos.counter stage=external")
+        wait("app=org.ewokos.counter stage=failed")
+        wait("SESSION_LIMIT_OK")
+        wait("event=timeout", 15)
+        wait("SESSION_RECOVERED")
+        inspect("quota-recovered", lambda d: active(0, d))
+        if (log().count("SHELL_LAUNCH 0\n") != 1 or "SHELL_WINDOW 0 0 " in log()
+                or "SHELL_LAUNCH 2\n" in log() or "SHELL_WINDOW 3 1 " in log() or "EWWAYD_CONNECTION_LIMIT" not in log()):
+            raise RuntimeError("Session state changed unexpectedly")
+        print("PASS P5 handshake, launch, cancel, quota, timeout, recovery")
+        return
     palette = launch(3)
     x, y, w, h = palette
     inspect("red", lambda d: pixel(d, x+40, y+h-20) == bytes.fromhex("e24555"))
@@ -158,8 +176,14 @@ def main():
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--hvf", action="store_true")
     parser.add_argument("--palette-only", action="store_true")
+    parser.add_argument("--p5", action="store_true", help="Deploy under /home/misa/wlp5")
+    parser.add_argument("--session", action="store_true", help="P5 trace build, handshake and quota checks")
     parser.add_argument("--native", type=Path, help="Use a regular virt ewwayd with /apps clients")
     args = parser.parse_args()
+    if args.session:
+        args.p5 = args.palette_only = True
+    if args.native and args.p5:
+        parser.error("Use --p5 only with the GK build")
     if not args.palette_only and not args.apps:
         parser.error("--apps is required for NSH")
     sys.path.insert(0, str(args.port.resolve()))
@@ -179,19 +203,30 @@ def main():
             if not args.palette_only:
                 shutil.copy2(args.bin_dir / "wlnsh", args.root / "apps/nsh/wlnsh")
         else:
-            deploy = args.root / "home/misa/wlp4"
+            location = "/home/misa/wlp5" if args.p5 else "/home/misa/wlp4"
+            deploy = args.root / location[1:]
             deploy.mkdir(parents=True, exist_ok=True)
             for binary in ("ewwayd", "palette") if args.palette_only else ("ewwayd", "palette", "wlnsh"):
                 shutil.copy2(args.bin_dir / binary, deploy / binary)
             # Keep the original wlsession account and capability drop.
             obj = work / "session.o"
             src = '#include <ewoksys/proc.h>\nint main(void){return proc_exec("/home/misa/wlp4/ewwayd gk-native");}\n'
-            subprocess.run(["aarch64-none-elf-gcc", "-x", "c", "-std=c99", "-D__ewokos__=1",
+            src = src.replace("/home/misa/wlp4", location)
+            if args.session:
+                src = (HERE / "session-probe.c").read_text()
+            subprocess.run(["aarch64-none-elf-gcc", "-I", HERE.parent, "-x", "c", "-std=c99", "-D__ewokos__=1",
                             "-fPIC", "-mno-outline-atomics", "-I", args.sdk / "include", "-c", "-",
                             "-o", obj], input=src, text=True, check=True)
             subprocess.run(["aarch64-none-elf-ld", "-Ttext=100", obj, "-L", args.sdk / "lib",
-                            "--start-group", "-lewoksys", "-lc", "-lgloss", "-lopenlibm",
+                            "--start-group", "-lsocket", "-lewoksys", "-lc", "-lgloss", "-lopenlibm",
                             "--end-group", "-o", args.root / "apps/ewwayd/ewwayd"], check=True)
+            if args.session:
+                fixture = args.root / "apps/ewwayd/ewwayd"
+                shutil.copy2(fixture, deploy / "palette")
+                shutil.copy2(fixture, deploy / "wlnsh")
+                counter = args.root / "apps/nsh/res/App.tsx"
+                counter.parent.mkdir(exist_ok=True, parents=True)
+                counter.touch()
         boot(args, work, lambda proc, work, *_: exercise(proc, work, args))
 
 

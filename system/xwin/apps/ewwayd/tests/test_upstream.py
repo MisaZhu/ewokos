@@ -18,7 +18,11 @@ def main():
     parser.add_argument("--native", action="store_true", help="Boot wlsession and test popup lifecycle")
     parser.add_argument("--popup", action="store_true", help="Also test popup lifecycle in XWin")
     parser.add_argument("--split", action="store_true", help="Require two logical outputs on native virt")
+    parser.add_argument("--grab", action="store_true", help="Test ordered clipboard FDs and popup grab dismissal")
+    parser.add_argument("--compositor", type=Path, help="Override the compositor in the temporary native image")
     args = parser.parse_args()
+    if (args.grab or args.compositor) and not args.native:
+        parser.error("--grab and --compositor require --native")
     if args.split and not args.native:
         parser.error("--split requires --native")
     popup = args.native or args.popup
@@ -38,11 +42,13 @@ def main():
                     "UPSTREAM_FRAME_OK")
         if args.native:
             expected += ("WL_NATIVE", "xdev=absent", "UPSTREAM_SOURCE_DROP_OK",
-                         "UPSTREAM_SELECTION_OK transfers=2 cancelled=2")
+                         "UPSTREAM_SELECTION_OK transfers=%d cancelled=2" % (4 if args.grab else 2))
+        if args.grab:
+            expected += ("UPSTREAM_ORDERED_PASTE_OK",)
         if args.split:
             expected += ("UPSTREAM_OUTPUT 0 x=0 y=0 w=1280 h=1440 entered=1",
                          "UPSTREAM_OUTPUT 1 x=1280 y=0 w=1280 h=1440 entered=1")
-        sent_key = seen_popup = False
+        sent_key = seen_popup = pressed = False
         while time.monotonic() < deadline and proc.poll() is None:
             log = serial.read_text(errors="replace")
             if "UPSTREAM_FAIL" in log or "EWWAYD_REJECT" in log:
@@ -63,6 +69,11 @@ def main():
                     if pos<0 or pos%3:
                         time.sleep(0.1)
                         continue
+                    py, px = divmod(pos//3, width)
+                    if args.grab and not pressed and "UPSTREAM_BUTTON_READY" in log:
+                        desktop.move(proc, px+200, py+125)
+                        desktop.button(proc, True)
+                        pressed = True
                     def patch(color):
                         for row in (32, 54, 79):
                             start = pos + (row*width + 32)*3
@@ -72,11 +83,25 @@ def main():
                     if not seen_popup and "UPSTREAM_POPUP_OK" in log and patch(bytes.fromhex("d72386")):
                         desktop.qmp(proc, "screendump", filename=str(work / "popup.png"), format="png")
                         seen_popup = True
+                        if args.grab:
+                            desktop.button(proc, False)
+                            desktop.click(proc,(px+308,py-12))
                     if not seen_popup or "UPSTREAM_POPUP_DESTROY_OK" not in log or not patch(cyan):
                         time.sleep(0.15)
                         continue
                 if pattern(ppm):
                     desktop.qmp(proc, "screendump", filename=str(work / "upstream.png"), format="png")
+                    if args.grab:
+                        if "UPSTREAM_DISMISS_OK" not in log:
+                            break
+                        desktop.click(proc,(px+308,py-12))
+                        while time.monotonic()<deadline:
+                            log = serial.read_text(errors="replace")
+                            if "UPSTREAM_GRAB_OK" in log:
+                                print("PASS grabbed dismissal then close")
+                                return
+                            time.sleep(.2)
+                        break
                     print("PASS", *expected, "popup + restore" if popup else "quadrant pixels")
                     return
             time.sleep(0.25)
@@ -105,7 +130,12 @@ def main():
                 display["wayland_split"] = 2
                 config.write_text(json.dumps(display))
             original = args.root / "apps/ewwayd/ewwayd"
-            original.rename(original.with_name("ewwayd-real"))
+            real = original.with_name("ewwayd-real")
+            original.rename(real)
+            if args.grab:
+                (args.root / "bin/waytest-grab").write_text("test\n")
+            if args.compositor:
+                shutil.copy2(args.compositor,real)
             shutil.copy2(target, original)
         else:
             if profile.count(session) != 1:

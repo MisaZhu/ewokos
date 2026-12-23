@@ -21,6 +21,10 @@ typedef struct {
  * Events use surface pixels, evdev key/button codes and signed scroll units.
  * Use KEY for shortcuts, TEXT for insertion, PREEDIT for IME feedback. */
 ewwl_t *ewwl_open(const char *title,int w,int h);
+ewwl_t *ewwl_open_app(const char *title,int w,int h,const char *app_id,const char *token);
+/* Wait until any connection needs pumping. Time is in milliseconds. */
+int ewwl_wait(ewwl_t *const *windows,unsigned count,int timeout);
+int ewwl_printable(int evdev,int mods);
 void ewwl_close(ewwl_t *window);
 int ewwl_width(const ewwl_t *window);
 int ewwl_height(const ewwl_t *window);
@@ -30,6 +34,11 @@ int ewwl_poll(ewwl_t *window,ewwl_event_t *event);
 /* Copy width*height tightly packed XRGB8888 pixels. 0 queued, 1 busy, -1 error.
  * Keep polling until FRAME before submitting another frame. */
 int ewwl_present(ewwl_t *window,const uint32_t *pixels);
+typedef struct { int x,y,w,h; } ewwl_rect_t;
+enum { EWWL_MAX_DAMAGE=16 };
+/* Damage is in surface pixels. A null list or zero count requests a full
+ * copy. Rectangles outside the image are clipped or discarded. */
+int ewwl_present_damage(ewwl_t *c,const uint32_t *pixels,const ewwl_rect_t *rects,unsigned count);
 /* Focused clients only, up to 2047 UTF-8 bytes. Paste arrives as EWWL_PASTE.
  * 0 queued, -1 rejected. */
 int ewwl_copy(ewwl_t *window,const char *text);

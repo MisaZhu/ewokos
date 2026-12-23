@@ -2,9 +2,15 @@ SYS_DIR=../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
 CFLAGS += -I$(BUILD_DIR)/include
+ifeq ($(EW_P5_TRACE),yes)
+CFLAGS += -DEW_P5_TRACE
+endif
+ifeq ($(EW_P5_FULL),yes)
+CFLAGS += -DEW_P5_FULL
+endif
 TASK = $(BUILD_DIR)/rootfs/apps/ewwayd/ewwayd
 OBJS = $(ARCH)/server.o $(ARCH)/client.o $(ARCH)/input.o $(ARCH)/scene.o
-OBJS += $(ARCH)/native.o $(ARCH)/popup.o $(ARCH)/selection.o $(ARCH)/shell.o $(ARCH)/apps.o
+OBJS += $(ARCH)/native.o $(ARCH)/popup.o $(ARCH)/selection.o $(ARCH)/shell.o $(ARCH)/apps.o $(ARCH)/session.o
 ifeq ($(WAYLAND_GK_NATIVE),yes)
 ifeq ($(WAYLAND_LEGACY),yes)
 $(error WAYLAND_GK_NATIVE requires the current memfd/SCM_RIGHTS SDK)
@@ -43,12 +49,27 @@ all: $(TASK) $(if $(filter yes,$(WAYLAND_LEGACY) $(WAYLAND_GK_NATIVE)),,$(SESSIO
 $(SESSION): $(ARCH)/wlsession.o $(addprefix $(BUILD_DIR)/lib/,libewoksys.a libgloss.a)
 	$(LD) -Ttext=100 $(ARCH)/wlsession.o -o $@ -L$(BUILD_DIR)/lib $(EWOK_LIBC)
 
-$(OBJS): wire.h server.h state.h native.h shell.h
+# A changed compiler option must invalidate objects even on a shared SDK.
+CONFIG_STAMP := $(dir $(firstword $(OBJS)))ewwayd.flags
+CONFIG_VALUE := v2 $(CC) $(CFLAGS) $(BUILD_DIR) $(LEGACY_LIB_DIR)
+# GNU make 3.81 truncates mtimes to whole seconds. Explicitly force both
+# compile and link for same-second switches, including a return to old flags.
+ifeq ($(shell printf '%s\n' '$(CONFIG_VALUE)' | cmp -s - $(CONFIG_STAMP) && echo same),)
+.PHONY: check-ewwayd-flags
+check-ewwayd-flags:
+	@rm -f $(CONFIG_STAMP)
+$(OBJS) $(TASK): check-ewwayd-flags
+endif
+
+$(OBJS): wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
 $(ARCH)/client.o $(ARCH)/apps.o: apps.h
 $(ARCH)/shell.o: ../xapps/Pinyin.inc
 
 $(TASK): $(OBJS) $(addprefix $(BUILD_DIR)/lib/,libsocket.a libx.a libgraph.a libewoksys.a libgloss.a)
 	$(LD) -Ttext=100 $(OBJS) -o $@ -L$(if $(filter yes,$(WAYLAND_LEGACY)),$(LEGACY_LIB_DIR),$(BUILD_DIR)/lib) -lsocket $(EWOK_LIB_X) $(EWOK_LIB_GRAPH) $(EWOK_LIBC)
 
+	@printf '%s\n' '$(CONFIG_VALUE)' > $(CONFIG_STAMP).tmp
+	@mv -f $(CONFIG_STAMP).tmp $(CONFIG_STAMP)
+
 clean:
-	rm -f $(OBJS) $(TASK) $(if $(filter yes,$(WAYLAND_LEGACY) $(WAYLAND_GK_NATIVE)),,$(ARCH)/wlsession.o $(SESSION))
+	rm -f $(OBJS) $(CONFIG_STAMP) $(TASK) $(if $(filter yes,$(WAYLAND_LEGACY) $(WAYLAND_GK_NATIVE)),,$(ARCH)/wlsession.o $(SESSION))

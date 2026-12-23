@@ -48,7 +48,7 @@ void nsh_damage(const grect_t *area) {
 #else
 #include "wayland.h"
 int nsh_workspace_id(void) { return nsh_wl_workspace(); }
-void nsh_damage(const grect_t *area) { /* ewwl submits full persistent buffers. */ }
+void nsh_damage(const grect_t *area) { nsh_wl_damage(area); }
 void nsh_wl_render(graph_t *g) {
     canvas=g;
     nsh_render(g->w,g->h);
@@ -372,11 +372,13 @@ static int run_window(int argc,char **argv) {
         title="Activity Monitor";
         width=960;
     }
+    nsh_wl_start(source);
     system_font=!strcmp(source,NSH_SETTINGS_ENTRY) || !strcmp(source,NSH_ACTIVITY_ENTRY);
     font=font_new(DEFAULT_SYSTEM_FONT,true);
     if(!font) return 1;
     int status=1;
     if(!nsh_open(source)) status=nsh_wl_run(title,width,540);
+    if(status) nsh_stage("error");
     nsh_close();
     if(han_font) font_free(han_font);
     font_free(font);

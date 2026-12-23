@@ -7,6 +7,10 @@ void input_child_close(void);
 #ifdef EWWAYD_GK_NATIVE
 extern int shell_p4_path;
 #endif
+void shell_restore(graph_t *g,grect_t r);
+void shell_tick(uint64_t now);
+void shell_limit(void);
+int shell_identify(peer_t *p,const char *id);
 void shell_window(peer_t *p,int mapped);
 void shell_init(void);
 void shell_finish(void);
@@ -17,3 +21,5 @@ int shell_key(unsigned code,int down,unsigned mods);
 void shell_focus(peer_t *p);
 void shell_cycle(void);
 int shell_app(const char *name);
+int shell_cli(const char *name);
+int shell_request(unsigned action);

@@ -5,6 +5,21 @@
 
 int desktop_w=640, desktop_h=440, redraw;
 peer_t *focus;
+damage_t scene_dirty;
+
+/* Existing Shell invalidations use 1 for an unconditional repaint. Never
+ * weaken one of these to a partial repaint when damage arrives later. */
+void scene_damage(grect_t r) {
+    if(!native_mode || redraw==1) { redraw=1; return; }
+    damage_add(&scene_dirty,r,desktop_w,desktop_h);
+    if(scene_dirty.full || scene_dirty.n) redraw=2;
+}
+
+void scene_damage_window(peer_t *p) {
+    scene_damage((grect_t){p->x-12,p->y-TITLE-12,p->w+24,p->h+TITLE+28});
+    popup_t *m=&p->conn->popup;
+    if(m->pixels) scene_damage((grect_t){p->x+m->x,p->y+m->y,m->w,m->h});
+}
 static peer_t *stack[CLIENTS], *grab;
 static int count, resizing, origin_x, origin_y, base_x, base_y;
 static int mouse_x, mouse_y, desired_w, desired_h, decoration;
@@ -59,6 +74,24 @@ static int visible_width(peer_t *p) {
 
 static int visible_height(peer_t *p) {
     return clamp(desktop_h-p->y,0,p->h);
+}
+
+/* Conservative: only one proven XRGB cover is enough. Keep all snapshots
+ * current so moving that cover can reveal a freshly committed image. */
+int scene_occluded(peer_t *p) {
+#ifndef EW_P5_FULL
+    if(!native_mode || p==focus || p->conn->popup.pixels) return 0;
+    grect_t r={p->x,p->y,visible_width(p),visible_height(p)};
+    for(int i=count-1;i>=0 && stack[i]!=p;i--) {
+        peer_t *top=stack[i];
+        if(!top->conn->opaque) continue;
+        grect_t a=intersection(r,(grect_t){top->x,top->y,top->w,top->h});
+        if(a.w==r.w && a.h==r.h) return 1;
+    }
+#else
+    (void)p;
+#endif
+    return 0;
 }
 
 void scene_map(peer_t *p) {
@@ -146,7 +179,12 @@ void scene_interactive(peer_t *p,int resize) {
 
 int desktop_mouse(int x,int y,int down) {
     mouse_x=x; mouse_y=y;
-    if(down>0) popup_click(x,y);
+    if(down>0 && popup_click(x,y)) {
+        /* Swallow the entire dismissal gesture, including motion/up. */
+        desktop_cancel();
+        decoration=1;
+        return 1;
+    }
     if(shell_enabled() && !decoration && shell_mouse(x,y,down)) return 1;
     if(down>0 && !decoration) {
         int part;
@@ -169,9 +207,10 @@ int desktop_mouse(int x,int y,int down) {
                 configure(grab,a,b,1);
             }
         } else {
+            scene_damage_window(grab);
             grab->x=a; grab->y=b;
             scene_constrain(grab);
-            redraw=1;
+            scene_damage_window(grab);
         }
     }
     if(down<0) desktop_cancel();
@@ -189,37 +228,61 @@ static word over(word src,word dst) {
     return out;
 }
 
-void scene_paint(xwin_t *w,graph_t *g) {
-    if(shell_enabled()) shell_background(g);
-    else graph_clear(g,0xff162435);
-    for(int i=0;i<count;i++) {
+void scene_clip(graph_t *g,grect_t r) {
+    if(!r.w || !r.h) return;
+    grect_t old=g->clip;
+    g->clip=r;
+    int start=0,covered=0;
+#ifndef EW_P5_FULL
+    /* A fully opaque surface covering this entire damaged rectangle
+     * makes the background and every lower layer irrelevant. */
+    for(int i=count-1;i>=0;i--) {
+        peer_t *p=stack[i];
+        if(!p->conn->opaque) continue;
+        grect_t a=intersection(r,(grect_t){p->x,p->y,p->w,p->h});
+        if(a.w==r.w && a.h==r.h) { start=i; covered=1; break; }
+    }
+#endif
+    if(!covered) {
+        if(shell_enabled()) {
+            if(r.w==g->w && r.h==g->h) shell_background(g);
+            else shell_restore(g,r);
+        } else graph_fill_rect(g,r.x,r.y,r.w,r.h,0xff162435);
+    }
+    for(int i=start;i<count;i++) {
         peer_t *p=stack[i];
         int width=visible_width(p),height=visible_height(p);
         int x=p->x,y=p->y,right=x+width,bottom=y+height;
-        if(x>=g->w || y-TITLE>=g->h) continue;
-        if(shell_enabled()) {
-            for(int j=12;j>0;j-=3)
-                graph_fill_round(g,x-j,y-TITLE-j+4,width+j*2,height+TITLE+j*2,10,0x1608101f);
-            graph_fill_rect(g,x,y-TITLE,width,TITLE,p==focus ? 0xff243552:0xff48556b);
-            if(width>=TITLE) graph_fill_circle(g,right-12,y-12,8,0xffd45757);
-        } else graph_fill_rect(g,x,y-TITLE,width,TITLE,p==focus ? 0xff186a94:0xff364c61);
-        if(font && width>=80) {
-            char text[64];
-            unsigned n=(width-36)/14;
-            if(n>=sizeof(text)) n=sizeof(text)-1;
-            strncpy(text,p->conn->title[0] ? p->conn->title:"Wayland",n);
-            text[n]=0;
-            graph_draw_text_font(g,x+8,y-20,text,font,14,0xfff5f9ff);
+        if(!intersection(r,(grect_t){x-12,y-TITLE-12,width+24,height+TITLE+28}).w) {
+            popup_paint(p,g);
+            continue;
         }
-        if(width>=TITLE) {
-            graph_line(g,right-16,y-16,right-8,y-8,0xffffffff);
-            graph_line(g,right-16,y-8,right-8,y-16,0xffffffff);
+        if(!covered || i!=start) {
+            if(shell_enabled()) {
+                for(int j=12;j>0;j-=3)
+                    graph_fill_round(g,x-j,y-TITLE-j+4,width+j*2,height+TITLE+j*2,10,0x1608101f);
+                graph_fill_rect(g,x,y-TITLE,width,TITLE,p==focus ? 0xff243552:0xff48556b);
+                if(width>=TITLE) graph_fill_circle(g,right-12,y-12,8,0xffd45757);
+            } else graph_fill_rect(g,x,y-TITLE,width,TITLE,p==focus ? 0xff186a94:0xff364c61);
+            if(font && width>=80) {
+                char text[64];
+                unsigned n=(width-36)/14;
+                if(n>=sizeof(text)) n=sizeof(text)-1;
+                strncpy(text,p->conn->title[0] ? p->conn->title:"Wayland",n);
+                text[n]=0;
+                graph_draw_text_font(g,x+8,y-20,text,font,14,0xfff5f9ff);
+            }
+            if(width>=TITLE) {
+                graph_line(g,right-16,y-16,right-8,y-8,0xffffffff);
+                graph_line(g,right-16,y-8,right-8,y-16,0xffffffff);
+            }
         }
-        for(int row=y;row<bottom && row<g->h;row++) {
-            word *dst=g->buffer+row*g->w;
-            word *src=p->conn->pixels+(row-y)*p->w;
-            for(int col=x;col<right && col<g->w;col++)
-                dst[col]=over(src[col-x],dst[col]);
+        grect_t a=intersection(r,(grect_t){x,y,width,height});
+        for(int row=a.y;row<a.y+a.h;row++) {
+            word *dst=g->buffer+row*g->w+a.x;
+            word *src=p->conn->pixels+(row-y)*p->w+(a.x-x);
+            if(p->conn->opaque) memcpy(dst,src,a.w*4);
+            else for(int col=0;col<a.w;col++) dst[col]=over(src[col],dst[col]);
         }
         if(width>=32 && height>=32)
             for(int j=4;j<14;j+=4)
@@ -227,6 +290,11 @@ void scene_paint(xwin_t *w,graph_t *g) {
         popup_paint(p,g);
     }
     if(shell_enabled()) shell_paint(g);
+    g->clip=old;
+}
+
+void scene_paint(xwin_t *w,graph_t *g) {
+    scene_clip(g,(grect_t){0,0,g->w,g->h});
 }
 
 void shell_cycle(void) {

@@ -35,9 +35,12 @@ static void paint(uint32_t *pixels,int w,int h,uint32_t color) {
                 pixels[(h-30+y)*w+w-82+i*12+x]=ink;
     }
 }
+static uint32_t color;
+static int mapped;
+
 static int run(ewwl_t *c,int test) {
     int redraw=1,frames=0,sent=0;
-    uint32_t color=tiles[0];
+
     for(unsigned tick=0;!test || tick<5000;tick++) {
         ewwl_event_t e;
         int n=ewwl_poll(c,&e);
@@ -58,6 +61,7 @@ static int run(ewwl_t *c,int test) {
                 redraw=1;
             }
             if(e.type==EWWL_FRAME) {
+                mapped=1;
                 frames++;
                 if(test && frames==1) { color=tiles[1]; redraw=1; }
             }
@@ -77,23 +81,36 @@ static int run(ewwl_t *c,int test) {
             if(rc<0) return 1;
             redraw=rc;
         }
-        if(!n) usleep(4000);
+        if(!n && ewwl_wait(&c,1,test ? 4:50)<0) usleep(4000);
     }
     return 1;
 }
 int main(int argc,char **argv) {
     int reopen=argc==2 && !strcmp(argv[1],"--test-reopen");
     int test=reopen || (argc==2 && !strcmp(argv[1],"--test"));
-    ewwl_t *c=ewwl_open("Palette",360,260);
-    int rc=c ? run(c,test):1;
-    ewwl_close(c);
+    color=tiles[0];
+    int rc=1;
+    ewwl_t *c;
+    unsigned attempts=0;
+    for(;;) {
+        c=ewwl_open_app("Palette",360,260,"org.ewokos.palette",
+                        attempts ? NULL:getenv("EW_START_TOKEN"));
+        mapped=0;
+        rc=c ? run(c,test):1;
+        ewwl_close(c);
+        if(!rc || test || (!mapped && !attempts)) break;
+        if(mapped) attempts=0;
+        if(attempts>=8) break;
+        usleep(100000u<<(attempts<4 ? attempts:4));
+        attempts++;
+    }
     if(test || rc) {
         const char *result=rc ? "EWWL_PALETTE_FAIL":"EWWL_PALETTE_OK";
         klog("%s\n",result);
         if(reopen) {
             if(rc) return 1;
             sleep(1);
-            c=ewwl_open("Palette",360,260);
+            c=ewwl_open_app("Palette",360,260,"org.ewokos.palette",NULL);
             rc=c ? run(c,0):1;
             ewwl_close(c);
             klog("EWWL_REOPEN_EXIT %d\n",rc);

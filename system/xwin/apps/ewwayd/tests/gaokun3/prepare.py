@@ -70,7 +70,7 @@ def main():
             "-Werror", "-march=armv8-a", "-mno-outline-atomics", "-fPIC", "-O2",
             "-I", sdk / "include", "-c", source, "-o", name + ".o")
         run("aarch64-none-elf-ld", "-Ttext=100", name + ".o", "-o", name, "-L", sdk / "lib",
-            "--start-group", "-lewoksys", "-lc", "-lgloss", "-lopenlibm", "--end-group")
+            "--start-group", *(["-lsocket"] if name == "wl_status" else []), "-lewoksys", "-lc", "-lgloss", "-lopenlibm", "--end-group")
     files = ["wl_once", "wl_once.rd", "wlsession", "wl_status", "init0.rd"]
     (out / "SHA256SUMS").write_text("".join(
         f"{sha256((out / name).read_bytes()).hexdigest()}  {name}\n" for name in files))

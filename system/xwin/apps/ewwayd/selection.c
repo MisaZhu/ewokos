@@ -1,4 +1,6 @@
 #include "state.h"
+#include "shell.h"
+#include <ewoksys/proc.h>
 
 /* wl_data_device v1: one MIME type and source per client. The guest accepts
  * fixed-size memfds as SCM_RIGHTS, not ordinary pipe ends. The transport for
@@ -74,10 +76,15 @@ static int offer_request(peer_t *p,word id,unsigned op,const word *a,unsigned n)
     if(!mime) return -1;
     int fd=c->received;
     c->received=-1;
-    if(p!=focus || id!=c->offered || !owner || strcmp(mime,owner->conn->mime) ||
-            owner->conn->outgoing>=0 || owner->conn->queued+8+n*4>sizeof(owner->conn->output)) {
+    if(p!=focus || id!=c->offered || !owner || strcmp(mime,owner->conn->mime)) {
         close(fd);
         return 0;
+    }
+    if(owner->conn->nfd>=OUTPUT_FDS || owner->conn->queued+8+n*4>sizeof(owner->conn->output)) {
+        close(fd);
+        session_trace("selection_full",c);
+        klog("EWWAYD_SELECTION_OVERLOAD\n");
+        return -1; /* Disconnect the requesting peer, never the selection owner. */
     }
     queue_fd(owner,owner->id[DATA_SOURCE],1,a,n,fd);
     return 0;
@@ -87,6 +94,15 @@ int selection_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned
     connection_t *c=p->conn;
     if(kind>=0xff000000u && kind<0xff000008u) return offer_request(p,kind,op,a,n);
     if(kind==EW_TEXT) {
+        /* Read-only liveness query. No process control requests are exposed. */
+        if(op==2 && n==1 && native_mode) {
+            int pid=getpid();
+            return queue(p,p->id[EW_TEXT],3,(word[]){a[0],pid,proc_get_uuid(pid)},3);
+        }
+        if(op==3 && n==2 && native_mode) {
+            int accepted=shell_request(a[1]);
+            return queue(p,p->id[EW_TEXT],4,(word[]){a[0],accepted,a[1]},3);
+        }
         if(op==1 && !n)
             return send_text(p,p->id[EW_TEXT],0,p==focus ? clipboard:"");
         const char *s=get_string(a,n,sizeof(clipboard));

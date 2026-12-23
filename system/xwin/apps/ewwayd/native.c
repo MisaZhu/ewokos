@@ -8,6 +8,7 @@
 #include <tinyjson/tinyjson.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <ewoksys/kernel_tic.h>
 
 /* displayd exposes a packed ARGB32 logical canvas even for a pitched or
  * rotated panel. It alone handles the physical scanout pitch and rotation. */
@@ -15,11 +16,22 @@ typedef struct {
     display_t display;
     graph_t *canvas;
     int left;
+    damage_t pending;
+    unsigned failures;
+    uint64_t retry;
+#ifdef EW_P5_TRACE
+    uint64_t since;
+#endif
 } head_t;
 static head_t heads[DISP_MAX];
 static grect_t outputs[DISP_MAX];
 static int count, monitors, rotation, mouse=-1, keys=-1, mx, my;
 static graph_t *desktop;
+static int cursor_changed;
+static void move_cursor(void) {
+    cursor_changed=1;
+    if(!redraw) redraw=2;
+}
 
 #ifdef EWWAYD_GK_NATIVE
 #include "gk-input.h"
@@ -264,7 +276,7 @@ static void pointer_event(int state,int button) {
 
 static void finger(int x,int y,int state) {
     if(x>=0 && y>=0) { mx=x; my=y; }
-    if(!hidden) redraw=1;
+    if(!hidden) move_cursor();
     hidden=1;
     pointer_event(state==GK_DOWN ? MOUSE_STATE_DOWN:
                   state==GK_DRAG ? MOUSE_STATE_DRAG:MOUSE_STATE_UP,MOUSE_BUTTON_LEFT);
@@ -302,7 +314,7 @@ static void touchpad(const touchpad_evt_t *r) {
         if(dx || dy) {
             mx=clamp(mx+dx,desktop_w);
             my=clamp(my+dy,desktop_h);
-            redraw=1;
+            move_cursor();
             pointer_event(button ? MOUSE_STATE_DRAG:MOUSE_STATE_MOVE,button);
         }
     }
@@ -324,7 +336,7 @@ static void poll_board(void) {
             if(panel.dragging) continue;
             int ox=mx,oy=my;
             position(&m);
-            if(hidden || ox!=mx || oy!=my) redraw=1;
+            if(hidden || ox!=mx || oy!=my) move_cursor();
             hidden=0;
             pointer_event(m.state,m.button);
         }
@@ -332,7 +344,7 @@ static void poll_board(void) {
     touchpad_evt_t report;
     for(int n=0;pad>=0 && n<16 && read(pad,&report,sizeof(report))==sizeof(report);n++) {
         if(panel.dragging) continue;
-        if(hidden) redraw=1;
+        if(hidden) move_cursor();
         hidden=0;
         touchpad(&report);
     }
@@ -358,7 +370,7 @@ void native_poll(void) {
     for(unsigned batch=0;batch<16 && mouse_read(mouse,&m);batch++) {
         int ox=mx,oy=my;
         position(&m);
-        if(ox!=mx || oy!=my) redraw=1;
+        if(ox!=mx || oy!=my) move_cursor();
         xevent_t e={.type=XEVT_MOUSE,.state=m.state};
         e.value.mouse.x=mx; e.value.mouse.y=my;
         e.value.mouse.button=m.button;
@@ -378,21 +390,128 @@ static void cursor(graph_t *g) {
     }
 }
 
-int native_present(void) {
-    for(int i=0;i<count;i++) if(display_busy(&heads[i].display)) return 1;
-    scene_paint(NULL,desktop);
-#ifdef EWWAYD_GK_NATIVE
-    if(!hidden)
+/* Keep accepted heads out of a retry. Pending damage is expressed in
+ * physical head-local logical pixels, including both sides of a seam. */
+static void stage_damage(head_t *head,grect_t r) {
+    r.x-=head->left;
+    damage_add(&head->pending,r,head->canvas->w,head->canvas->h);
+}
+
+static int push_head(head_t *head,uint64_t now) {
+    graph_t *g=head->canvas;
+    damage_t *d=&head->pending;
+    if(now<head->retry || display_busy(&head->display)) return 1;
+    if(d->n>DISPLAY_DIRTY_MAX || !display_ctrl(&head->display)) d->full=1;
+    damage_expand(d,g->w,g->h);
+    if(g!=desktop) for(unsigned j=0;j<d->n;j++) {
+        grect_t r=d->rect[j];
+        graph_blt(desktop,head->left+r.x,r.y,r.w,r.h,g,r.x,r.y,r.w,r.h);
+    }
+    if(display_set_dirty(&head->display,d->rect,d->n)<0 && display_ctrl(&head->display))
+        return -1;
+    /* Synchronous IPC preserves driver error reporting. The busy check
+     * above avoids waiting through a known in-flight presentation. */
+    return display_flush(&head->display,true);
+}
+
+/* Keep cursor pixels separate from the composition snapshot. A motion
+ * across the wallpaper requires no window redraw or font calls. */
+static word saved[22][12];
+static grect_t cursor_rect;
+static void cursor_copy(int restore) {
+    grect_t r=cursor_rect;
+    for(int y=0;y<r.h;y++) {
+        word *line=desktop->buffer+(r.y+y)*desktop->w+r.x;
+        if(restore) memcpy(line,saved[y],r.w*4);
+        else memcpy(saved[y],line,r.w*4);
+    }
+}
+
+#ifdef EW_P5_TRACE
+static uint64_t trace_us(void) {
+    uint64_t ns;
+    return !kernel_tic_nsec(&ns) ? ns/1000:kernel_tic_ms(0)*1000;
+}
 #endif
-        cursor(desktop);
+
+int native_present(void) {
+    if(count==1 && !heads[0].display.cache_g && display_busy(&heads[0].display))
+        return 1;
+    if(redraw==1) scene_dirty.full=1;
+#ifdef EW_P5_FULL
+    if(scene_dirty.n || cursor_changed) scene_dirty.full=1;
+#endif
+    damage_expand(&scene_dirty,desktop_w,desktop_h);
+#ifdef EW_P5_TRACE
+    static unsigned seq;
+    seq++;
+    unsigned area=0;
+    uint64_t begin=trace_us();
+#endif
+    if(scene_dirty.n || cursor_changed) cursor_copy(1);
+    for(unsigned j=0;j<scene_dirty.n;j++) {
+        grect_t r=scene_dirty.rect[j];
+        scene_clip(desktop,r);
+#ifdef EW_P5_TRACE
+        area+=r.w*r.h;
+#endif
+        for(int i=0;i<count;i++) stage_damage(&heads[i],r);
+    }
+    if(scene_dirty.n || cursor_changed) {
+        grect_t last=cursor_rect;
+        cursor_rect=intersection((grect_t){mx,my,12,22},(grect_t){0,0,desktop_w,desktop_h});
+#ifdef EWWAYD_GK_NATIVE
+        if(hidden) cursor_rect=(grect_t){0};
+#endif
+        if(cursor_rect.w) {
+            cursor_copy(0);
+            cursor(desktop);
+        }
+        if(cursor_changed) for(int i=0;i<count;i++) {
+            stage_damage(&heads[i],last);
+            stage_damage(&heads[i],cursor_rect);
+        }
+        cursor_changed=0;
+    }
+#ifdef EW_P5_TRACE
+    unsigned compose_us=(unsigned)(trace_us()-begin);
+#endif
+    scene_dirty=(damage_t){0};
+    redraw=2; /* Only pending heads need retry unless new damage arrives. */
+    int waiting=0;
     for(int i=0;i<count;i++) {
         head_t *head=&heads[i];
-        graph_t *g=head->canvas;
-        if(g!=desktop)
-            graph_blt(desktop,head->left,0,g->w,g->h,g,0,0,g->w,g->h);
-        display_set_dirty(&head->display,NULL,0);
-        int result=display_flush(&head->display,true);
-        if(result) return result;
+        damage_t *d=&head->pending;
+        if(!d->n && !d->full) continue;
+        uint64_t now=kernel_tic_ms(0);
+#ifdef EW_P5_TRACE
+        if(!head->since) head->since=now;
+#endif
+        int status=push_head(head,now);
+#ifdef EW_P5_TRACE
+        /* Pixels accepted for this head, not a panel bandwidth counter. */
+        unsigned output_px=0;
+        if(!status) for(unsigned j=0;j<d->n;j++) output_px+=d->rect[j].w*d->rect[j].h;
+        klog("P5_FRAME seq=%u out=%d t_ms=%llu rects=%u copy=%u alloc=%u area=%u output_px=%u compose_us=%u wait_ms=%u flush_ms=%u result=%d loops=%u idle=%u\n",
+             seq,i,(unsigned long long)now,d->full ? 1:d->n,frame_copies,frame_allocs,area,output_px,compose_us,
+             (unsigned)(now-head->since),(unsigned)(kernel_tic_ms(0)-now),status,frame_loops,frame_idle);
+        if(!status) head->since=0;
+#endif
+        if(!status) {
+            *d=(damage_t){0};
+            head->retry=head->failures=0;
+        } else {
+            waiting=1;
+            if(status<0) {
+                if(!head->failures) klog("EWWAYD_OUTPUT_FAILED head=%d rc=%d\n",i,status);
+                if(head->failures<5) head->failures++;
+                head->retry=now+(8u<<head->failures);
+                d->full=1;
+            }
+        }
     }
-    return 0;
+#ifdef EW_P5_TRACE
+    frame_copies=frame_allocs=frame_loops=frame_idle=0;
+#endif
+    return waiting;
 }

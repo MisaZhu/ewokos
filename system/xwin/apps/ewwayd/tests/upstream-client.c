@@ -10,7 +10,10 @@
 #include <stdio.h>
 
 /* Keep serial regression markers and make progress visible in an SSH tty. */
-#define REPORT(...) do { klog(__VA_ARGS__); printf(__VA_ARGS__); fflush(stdout); } while(0)
+/* wlsession has no tty. Never write stdout there, since the socket may
+ * have reused an unoccupied stdio descriptor. */
+static int serial_only;
+#define REPORT(...) do { klog(__VA_ARGS__); if(!serial_only) { printf(__VA_ARGS__); fflush(stdout); } } while(0)
 
 enum { WIDTH=320, HEIGHT=200, SIZE=4*WIDTH*HEIGHT };
 static struct wl_compositor *compositor;
@@ -60,7 +63,21 @@ static int test_selection, has_keyboard, keymap_ok, sent, cancelled, offered;
 static struct wl_seat *seat;
 static struct wl_keyboard *keyboard;
 static struct wl_surface *key_surface;
-static uint32_t key_serial;
+static uint32_t key_serial,button_serial;
+static int test_grab,dismissed,presses,releases;
+static struct wl_pointer *pointer;
+static void pointer_enter(void *d,struct wl_pointer *p,uint32_t serial,struct wl_surface *s,
+                          wl_fixed_t x,wl_fixed_t y) {}
+static void pointer_leave(void *d,struct wl_pointer *p,uint32_t serial,struct wl_surface *s) {}
+static void pointer_move(void *d,struct wl_pointer *p,uint32_t t,wl_fixed_t x,wl_fixed_t y) {}
+static void pointer_button(void *d,struct wl_pointer *p,uint32_t serial,uint32_t t,
+                           uint32_t button,uint32_t state) {
+    if(state) { button_serial=serial; presses++; }
+    else releases++;
+}
+static const struct wl_pointer_listener pointer_listener={
+    .enter=pointer_enter,.leave=pointer_leave,.motion=pointer_move,.button=pointer_button
+};
 static struct wl_data_device_manager *manager;
 static struct wl_data_device *device;
 static struct wl_data_offer *offer, *selection;
@@ -102,6 +119,7 @@ static void source_send(void *data,struct wl_data_source *source,const char *typ
         void *map=mmap(NULL,PAGE_BYTES,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
         if(map!=MAP_FAILED) {
             memcpy(map,payload,sizeof(payload));
+            ((unsigned char *)map)[sizeof(payload)]=(unsigned char)(sent+1);
             if(!munmap(map,PAGE_BYTES)) sent++;
         }
     }
@@ -169,6 +187,29 @@ static int probe_selection(struct wl_display *display,struct wl_surface *surface
     wl_data_source_offer(active,mime);
     wl_data_device_set_selection(device,active,key_serial);
     CHECK(wl_display_roundtrip(display)>=0 && offer && selection==offer && offered==3);
+    if(test_grab) {
+        /* One descriptor per guest sendmsg. The sync response in front
+         * of send #1 makes both descriptors compete for queue space. */
+        struct wl_callback *sync=wl_display_sync(display);
+        CHECK(sync);
+        wl_callback_destroy(sync);
+        int pair[2];
+        for(int i=0;i<2;i++) {
+            pair[i]=memfd_create("ordered-paste",0);
+            CHECK(pair[i]>=0 && !ftruncate(pair[i],PAGE_BYTES));
+            wl_data_offer_receive(offer,mime,pair[i]);
+            CHECK(wl_display_flush(display)>=0);
+        }
+        usleep(250000); /* Source dispatch deliberately paused. */
+        CHECK(wl_display_roundtrip(display)>=0 && sent==4);
+        for(int i=0;i<2;i++) {
+            unsigned char *map=mmap(NULL,PAGE_BYTES,PROT_READ,MAP_SHARED,pair[i],0);
+            CHECK(map!=MAP_FAILED && !memcmp(map,payload,sizeof(payload)) &&
+                  map[sizeof(payload)]==3+i);
+            CHECK(!munmap(map,PAGE_BYTES) && !close(pair[i]));
+        }
+        REPORT("UPSTREAM_ORDERED_PASTE_OK\n");
+    }
     wl_data_source_destroy(active);
     CHECK(wl_display_roundtrip(display)>=0 && !selection);
     wl_data_offer_destroy(offer);
@@ -227,13 +268,20 @@ static void popup_configure(void *data,struct xdg_popup *popup,int32_t x,int32_t
                             int32_t width,int32_t height) {
     popup_size=(x==32 && y==32 && width==96 && height==48);
 }
-static void popup_done(void *data,struct xdg_popup *popup) { closed=1; }
+static void popup_done(void *data,struct xdg_popup *popup) { dismissed=1; }
 static const struct xdg_popup_listener popup_listener={
     .configure=popup_configure,.popup_done=popup_done
 };
 
 static int probe_popup(struct wl_display *display,struct xdg_surface *parent) {
     enum { W=96,H=48,BYTES=W*H*4 };
+    if(test_grab) {
+        pointer=wl_seat_get_pointer(seat);
+        CHECK(pointer && !wl_pointer_add_listener(pointer,&pointer_listener,NULL));
+        CHECK(wl_display_roundtrip(display)>=0);
+        REPORT("UPSTREAM_BUTTON_READY\n");
+        while(!button_serial) CHECK(!closed && wl_display_dispatch(display)>=0);
+    }
     struct xdg_positioner *position=xdg_wm_base_create_positioner(shell);
     CHECK(position);
     xdg_positioner_set_size(position,W,H);
@@ -246,6 +294,7 @@ static int probe_popup(struct wl_display *display,struct xdg_surface *parent) {
     CHECK(xdg && !xdg_surface_add_listener(xdg,&surface_listener,NULL));
     struct xdg_popup *popup=xdg_surface_get_popup(xdg,parent,position);
     CHECK(popup && !xdg_popup_add_listener(popup,&popup_listener,NULL));
+    if(test_grab) xdg_popup_grab(popup,seat,button_serial);
     xdg_positioner_destroy(position);
     configured=released=framed=0;
     wl_surface_commit(surface);
@@ -270,7 +319,11 @@ static int probe_popup(struct wl_display *display,struct xdg_surface *parent) {
     wl_surface_commit(surface);
     while(!released || !framed) CHECK(!closed && wl_display_dispatch(display)>=0);
     REPORT("UPSTREAM_POPUP_OK\n");
-    sleep(4); /* Give the external QMP probe time to sample the overlay. */
+    if(test_grab) {
+        while(!dismissed) CHECK(!closed && wl_display_dispatch(display)>=0);
+        CHECK(wl_display_roundtrip(display)>=0 && !closed && presses==1 && releases==1);
+        REPORT("UPSTREAM_DISMISS_OK\n");
+    } else sleep(4);
     wl_buffer_destroy(buf);
     xdg_popup_destroy(popup);
     xdg_surface_destroy(xdg);
@@ -291,9 +344,12 @@ int main(int argc,char **argv) {
         if(child) return proc_exec("/apps/ewwayd/ewwayd-real native");
         proc_detach();
         sleep(3);
-        return proc_exec("/bin/waytest popup selection");
+        if(!access("/bin/waytest-grab",F_OK)) return proc_exec("/bin/waytest popup grab serial");
+        return proc_exec("/bin/waytest popup selection serial");
     }
-    test_selection=argc==3 && !strcmp(argv[2],"selection");
+    serial_only=argc==4 && !strcmp(argv[3],"serial");
+    test_grab=argc>=3 && !strcmp(argv[2],"grab");
+    test_selection=test_grab || (argc>=3 && !strcmp(argv[2],"selection"));
     struct wl_display *display=wl_display_connect("/tmp/wayland-0");
     CHECK(display);
     struct wl_registry *registry=wl_display_get_registry(display);
@@ -349,6 +405,7 @@ int main(int argc,char **argv) {
     if(test_selection) CHECK(!probe_selection(display,surface));
     if(argc>1 && !strcmp(argv[1],"popup")) CHECK(!probe_popup(display,xdg));
     while(!closed) CHECK(wl_display_dispatch(display)>=0);
+    if(test_grab) REPORT("UPSTREAM_GRAB_OK\n");
     xdg_toplevel_destroy(top);
     xdg_surface_destroy(xdg);
     wl_surface_destroy(surface);
@@ -358,6 +415,7 @@ int main(int argc,char **argv) {
     for(unsigned i=0;i<count;i++) wl_output_destroy(heads[i].output);
     if(device) wl_data_device_destroy(device);
     if(manager) wl_data_device_manager_destroy(manager);
+    if(pointer) wl_pointer_destroy(pointer);
     if(keyboard) wl_keyboard_destroy(keyboard);
     if(seat) wl_seat_destroy(seat);
     wl_registry_destroy(registry);

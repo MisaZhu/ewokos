@@ -64,7 +64,7 @@ void popup_clear(peer_t *p) {
         update_outputs(p,p->id[POP_SURFACE],&m->entered,0,0,0,0);
         free(m->pixels);
         m->pixels=NULL;
-        redraw=1;
+        scene_damage((grect_t){p->x+m->x,p->y+m->y,m->w,m->h});
     }
     if(p->id[POP_ROLE]) m->dismissed=1;
     m->pending=NULL;
@@ -84,14 +84,17 @@ word pointer_surface(peer_t *p,int *u,int *v) {
     return p->id[POP_SURFACE];
 }
 
-void popup_click(int x,int y) {
+int popup_click(int x,int y) {
+    int consumed=0;
     for(unsigned i=0;i<CLIENTS;i++) {
         peer_t *p=&clients[i].peer;
         if(clients[i].popup.pixels && !popup_hit(p,x,y)) {
+            consumed|=clients[i].popup.grab;
             queue(p,p->id[POP_ROLE],1,NULL,0);
             popup_clear(p);
         }
     }
+    return consumed;
 }
 
 static int commit_popup(peer_t *p) {
@@ -109,6 +112,7 @@ static int commit_popup(peer_t *p) {
     buffer_t *b=m->pending;
     if(!b) { popup_clear(p); return 0; }
     if(!m->ack || b->w!=(unsigned)m->w || b->h!=(unsigned)m->h) return -1;
+    if(!m->pixels && !session_budget(p->conn,b->w*b->h*4,1)) return -1;
     if(!m->pixels) m->pixels=malloc(b->w*b->h*4);
     if(!m->pixels) return -1;
     for(unsigned y=0;y<b->h;y++)
@@ -116,7 +120,7 @@ static int commit_popup(peer_t *p) {
     if(b->format) for(unsigned i=0;i<b->w*b->h;i++) m->pixels[i]|=0xff000000u;
     m->pending=NULL;
     m->attached=0;
-    redraw=1;
+    scene_damage((grect_t){p->x+m->x,p->y+m->y,m->w,m->h});
     return queue(p,b->id,0,NULL,0);
 }
 
@@ -163,10 +167,9 @@ void popup_paint(peer_t *p,graph_t *g) {
     popup_t *m=&p->conn->popup;
     if(!m->pixels) return;
     int x=p->x+m->x,y=p->y+m->y;
-    for(int j=0;j<m->h;j++) {
-        if(y+j<0 || y+j>=g->h) continue;
-        for(int i=0;i<m->w;i++) {
-            if(x+i<0 || x+i>=g->w) continue;
+    grect_t area=intersection(g->clip,(grect_t){x,y,m->w,m->h});
+    for(int j=area.y-y;j<area.y-y+area.h;j++) {
+        for(int i=area.x-x;i<area.x-x+area.w;i++) {
             word src=m->pixels[j*m->w+i],*dst=g->buffer+(y+j)*g->w+x+i;
             unsigned inv=255-(src>>24);
             word result=0xff000000;

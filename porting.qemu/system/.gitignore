@@ -1,0 +1,4 @@
+/.wayland-*/
+/build_*_wayland
+/root_*_wayland.img
+/wayland_*.manifest.json

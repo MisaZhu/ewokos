@@ -1,5 +1,10 @@
 #include "state.h"
 #include "shell.h"
+#ifndef EWWAYD_LEGACY
+#include "session-query.h"
+#endif
+#include <ewoksys/kernel_tic.h>
+#include <sys/random.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/syscall.h>
 #include <ewoksys/vfs.h>
@@ -17,7 +22,7 @@
 #define PALETTE "/apps/palette/palette"
 #endif
 #define THEME "/usr/x/themes/misawm/"
-static const struct {
+static struct {
     const char *title,*icon,*command,*resource;
     int dock;
 } apps[]={
@@ -31,7 +36,18 @@ static const struct {
 };
 enum { APP_COUNT=sizeof(apps)/sizeof(*apps) };
 static int rows[APP_COUNT],row_count,half_width;
-static struct { int pid; unsigned uuid; } pending[APP_COUNT];
+typedef struct {
+    int pid,cancel,slow;
+    unsigned uuid,id,token;
+    uint64_t began;
+} launch_t;
+static launch_t pending[APP_COUNT];
+static unsigned last_mapped[APP_COUNT];
+static const char *nsh_path=NSH;
+static const char *const ids[APP_COUNT]={
+    "org.ewokos.notes","org.ewokos.calc","org.ewokos.counter","org.ewokos.palette",
+    "org.ewokos.gallery","org.ewokos.gomoku","org.ewokos.activity"
+};
 static graph_t *wall,*icons[APP_COUNT],*logo;
 #ifdef EWWAYD_GK_NATIVE
 int shell_p4_path;
@@ -89,11 +105,30 @@ void shell_init(void) {
 #ifdef EWWAYD_GK_NATIVE
     external=external && shell_p4_path;
 #endif
-    int nsh=external && !vfs_get_by_name(NSH,&st);
-    int palette=external && !vfs_get_by_name(PALETTE,&st);
+    const char *exe="/apps/ewwayd/ewwayd";
+#ifdef EWWAYD_GK_NATIVE
+    exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
+    if(shell_p4_path==5) {
+        exe="/home/misa/wlp5/ewwayd";
+        nsh_path=apps[2].command="/home/misa/wlp5/wlnsh";
+        apps[3].command="/home/misa/wlp5/palette";
+        apps[4].command="/home/misa/wlp5/wlnsh --gallery";
+        apps[5].command="/home/misa/wlp5/wlnsh --gomoku";
+        apps[6].command="/home/misa/wlp5/wlnsh --activity";
+    }
+#else
+    if(gk_mode) exe="/home/misa/wlp3e890/ewwayd";
+#endif
+    static char builtins[2][96];
+    for(int i=0;i<2;i++) {
+        snprintf(builtins[i],sizeof(builtins[i]),"%s app %s",exe,i ? "calc":"notes");
+        apps[i].command=builtins[i];
+    }
+    int nsh=external && !vfs_get_by_name(nsh_path,&st);
+    int palette=external && !vfs_get_by_name(apps[3].command,&st);
     half_width=80;
     for(int i=0;i<APP_COUNT;i++) {
-        if(apps[i].command && (apps[i].resource ?
+        if(i>=2 && (apps[i].resource ?
            !nsh || vfs_get_by_name(apps[i].resource,&st) : !palette)) continue;
         rows[row_count++]=i;
         char path[96];
@@ -133,83 +168,220 @@ void shell_finish(void) {
 }
 
 static peer_t *find_app(int i) {
-    for(unsigned j=0;j<CLIENTS;j++)
-        if(clients[j].pixels && !strcmp(clients[j].title,apps[i].title))
-            return &clients[j].peer;
-    return NULL;
+    peer_t *found=NULL;
+    for(unsigned j=0;j<CLIENTS;j++) {
+        connection_t *c=&clients[j];
+        if(!c->pixels || c->app!=(unsigned)i+1) continue;
+        if(&c->peer==focus) return focus;
+        found=&c->peer;
+    }
+    return found;
 }
 
-/* A separately started client can still be compiling its UI before it
- * connects. Check for it on launch or an external map, never on paint. */
-static unsigned last_mapped[APP_COUNT];
-static unsigned starting_uuid(int app) {
-    const char *cmd=apps[app].command;
+static int matches(int i,const char *cmd) {
+    const char *expected=apps[i].command;
+    size_t len=strlen(expected);
+    if(!strncmp(cmd,expected,len) && !cmd[len+strspn(cmd+len," ")]) return 1;
+    if(!apps[i].resource) return 0;
+    size_t base=strlen(nsh_path);
+    if(strncmp(cmd,nsh_path,base) || cmd[base]!=' ') return 0;
+    cmd+=base+strspn(cmd+base," ");
+    len=strlen(apps[i].resource);
+    return !strncmp(cmd,apps[i].resource,len) && !cmd[len+strspn(cmd+len," ")];
+}
+
+static int live(const procinfo_t *p) {
+    return p->type==TASK_TYPE_PROC && p->state!=ZOMBIE && p->state!=UNUSED &&
+        p->uid==(int)getuid() && p->gid==(int)getgid() && p->uuid;
+}
+
+static int existing(int i,procinfo_t *result) {
     int cap=syscall0(SYS_GET_PROCS_NUM);
-    if(cap<=0 || cap>16384) return 0;
+    if(cap<=0 || cap>16384) return -1;
     cap+=32;
     procinfo_t *ps=malloc(cap*sizeof(*ps));
-    if(!ps) return 0;
-    int uid=getuid(),gid=getgid();
-    unsigned found=0;
+    if(!ps) return -1;
     int count=syscall2(SYS_GET_PROCS,cap,(ewokos_addr_t)ps);
-    size_t len=strlen(cmd);
-    for(int i=0;i<count && i<cap;i++) {
-        procinfo_t *p=&ps[i];
-        if(p->type!=TASK_TYPE_PROC || p->uuid==last_mapped[app] || p->uid!=uid || p->gid!=gid ||
-           p->state==ZOMBIE || p->state==UNUSED || strncmp(p->cmd,cmd,len)) continue;
-        size_t end=len;
-        while(end<sizeof(p->cmd) && p->cmd[end]==' ') end++;
-        if(end<sizeof(p->cmd) && !p->cmd[end]) { found=p->uuid; break; }
+    int found=count<0 || count>=cap ? -1:0;
+    for(int j=0;j<count && j<cap;j++) {
+        procinfo_t *p=&ps[j];
+        if(p->uuid==last_mapped[i] || !live(p) || !matches(i,p->cmd)) continue;
+        *result=*p;
+        found=1;
+        break;
     }
     free(ps);
     return found;
 }
 
+static void trace_start(int i,const char *stage) {
+#ifdef EW_P5_TRACE
+    launch_t *s=&pending[i];
+    uint64_t now=kernel_tic_ms(0);
+    klog("P5_START id=%u app=%s stage=%s t_ms=%llu elapsed_ms=%llu\n",
+         s->id,ids[i],stage,(unsigned long long)now,(unsigned long long)(now-s->began));
+#else
+    (void)i;
+    (void)stage;
+#endif
+}
+
+static int number(const char **s,word *value,char sep) {
+    const char *p=*s;
+    uint64_t v=0;
+    while(*p>='0' && *p<='9') {
+        v=v*10+(*p++-'0');
+        if(v>UINT32_MAX) return -1;
+    }
+    if(p==*s || *p!=sep) return -1;
+    *value=v;
+    *s=p+1;
+    return 0;
+}
+
+/* This ABI lacks peer credentials. The process snapshot and one-use launch
+ * token correlate windows; they do not authorize privileged operations. */
+static int identify_peer(connection_t *c,word pid,word uuid,procinfo_t *info) {
+#ifdef SO_PEERCRED
+    struct ucred peer;
+    uint32_t size=sizeof(peer);
+    if(getsockopt(c->fd,SOL_SOCKET,SO_PEERCRED,&peer,&size) || size!=sizeof(peer) ||
+       peer.pid!=pid || peer.uid!=getuid() || peer.gid!=getgid()) return -1;
+#else
+    (void)c;
+#endif
+    return pid>1 && pid<=INT32_MAX && !proc_info(pid,info) && live(info) &&
+           info->uuid==uuid ? 0:-1;
+}
+
+int shell_identify(peer_t *p,const char *id) {
+    connection_t *c=p->conn;
+    const char *suffix=strchr(id,'@');
+    if(!suffix) return 0;
+    int i;
+    for(i=0;i<APP_COUNT;i++)
+        if(strlen(ids[i])==(size_t)(suffix-id) && !strncmp(ids[i],id,suffix-id)) break;
+    if(i==APP_COUNT) return 0;
+    const char *s=suffix+1;
+    word token,pid,uuid;
+    procinfo_t info;
+    if(c->app || c->pixels || number(&s,&token,':') || number(&s,&pid,':') ||
+       number(&s,&uuid,0) || identify_peer(c,pid,uuid,&info) || !matches(i,info.cmd)) return -1;
+    launch_t *l=&pending[i];
+    if(token && (token!=l->token || pid!=(word)l->pid || l->cancel)) return -1;
+    if(l->pid && (pid!=(word)l->pid || l->token!=token || l->cancel)) return -1;
+    if(token) l->token=0;
+    c->app=i+1;
+    c->app_pid=pid;
+    c->app_uuid=uuid;
+    if(l->pid) {
+        c->start_id=l->id;
+        l->uuid=uuid;
+        trace_start(i,"identified");
+    }
+    return 0;
+}
+
+static int notice=-1;
+static const char *message;
+static uint64_t clear_at;
+static void show(int i,const char *msg,unsigned duration) {
+    notice=i;
+    message=msg;
+    clear_at=duration ? kernel_tic_ms(0)+duration:0;
+    redraw=1;
+}
+
+void shell_limit(void) {
+    if(shell_enabled()) show(-1,"Resource limit. Close a window.",5000);
+}
+
 void shell_window(peer_t *p,int mapped) {
-    for(int r=0;r<row_count;r++) {
-        int i=rows[r];
-        if(strcmp(apps[i].title,p->conn->title)) continue;
-        if(mapped) {
-            /* The process may outlive its last surface while freeing NSH
-             * resources. Don't let that previous instance veto a restart. */
-            if(apps[i].command)
-                last_mapped[i]=pending[i].pid>0 ? proc_get_uuid(pending[i].pid):starting_uuid(i);
-            pending[i].pid=0;
+    connection_t *c=p->conn;
+    if(!c->app) return;
+    int i=(int)c->app-1;
+    if(mapped) {
+        last_mapped[i]=c->app_uuid;
+        if(pending[i].pid && pending[i].id==c->start_id) {
+            trace_start(i,"mapped");
+            pending[i]=(launch_t){0};
+            if(notice==i) show(-1,NULL,0);
         }
-        klog("SHELL_WINDOW %d %d %d %d %u %u\n",i,mapped,p->x,p->y,p->w,p->h);
+        session_trace("mapped",c);
+    }
+    klog("SHELL_WINDOW %d %d %d %d %u %u\n",i,mapped,p->x,p->y,p->w,p->h);
+}
+
+static void cancel_start(void) {
+    if(notice<0 || !pending[notice].pid) return;
+    launch_t *l=&pending[notice];
+    l->cancel=1;
+    l->token=0;
+    trace_start(notice,"cancel");
+    /* Never signal a PID on a non-atomic process snapshot. Revoke the
+     * in-flight registration and close it if identify already ran. */
+    for(unsigned j=0;j<CLIENTS;j++)
+        if(clients[j].fd>=0 && clients[j].start_id==l->id)
+            clients[j].peer.failed=1;
+    show(notice,"Cancelling",0);
+}
+
+void shell_tick(uint64_t now) {
+    static uint64_t next;
+    if(now<next) return;
+    next=now+100;
+    if(clear_at && now>=clear_at) show(-1,NULL,0);
+    for(int i=0;i<APP_COUNT;i++) {
+        launch_t *l=&pending[i];
+        if(!l->pid) {
+            if(i==notice && !clear_at) show(-1,NULL,0);
+            continue;
+        }
+        procinfo_t info;
+        if(proc_info(l->pid,&info) || !live(&info) ||
+           (info.uuid!=l->uuid && !matches(i,info.cmd))) {
+            trace_start(i,l->cancel ? "cancelled":"failed");
+            if(notice==i) show(i,l->cancel ? "Cancelled":"Startup failed. Retry",4000);
+            *l=(launch_t){0};
+        } else if(!l->slow && !l->cancel && now-l->began>15000) {
+            l->slow=1;
+            trace_start(i,"waiting");
+            if(notice==i) show(i,"Still loading",0);
+        }
+    }
+    if(!message) for(int i=0;i<APP_COUNT;i++) if(pending[i].pid) {
+        show(i,pending[i].cancel ? "Cancelling":pending[i].slow ? "Still loading":"Loading",0);
         break;
     }
 }
 
-void native_child_close(void);
-void server_child_close(void);
 static void launch(int app) {
+    static unsigned next_id;
     menu=0;
     redraw=1;
     peer_t *p=find_app(app);
     if(p) { set_focus(p); return; }
-    const char *cmd=apps[app].command;
-    if(!cmd) {
-        const char *exe="/apps/ewwayd/ewwayd";
-#ifdef EWWAYD_GK_NATIVE
-        exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
-#else
-        if(gk_mode) exe="/home/misa/wlp3e890/ewwayd";
-#endif
-        static char builtin[96];
-        snprintf(builtin,sizeof(builtin),"%s app %s",exe,app ? "calc":"notes");
-        cmd=builtin;
+    launch_t *l=&pending[app];
+    if(l->pid) {
+        show(app,l->cancel ? "Cancelling":l->slow ? "Still loading":"Loading",0);
+        return;
     }
-    /* exec changes the process UUID. Check both sides of the exec boundary
-     * so double taps during NSH startup do not launch a second instance. */
-    int prev=pending[app].pid;
-    if(prev>0) {
-        procinfo_t info;
-        if(proc_check_uuid(prev,pending[app].uuid) ||
-           (!proc_info(prev,&info) && info.state!=ZOMBIE && info.state!=UNUSED &&
-            !strcmp(info.cmd,cmd))) return;
+    unsigned free_slots=0;
+    for(unsigned i=0;i<CLIENTS;i++) free_slots+=clients[i].fd<0;
+    if(!free_slots) { shell_limit(); return; }
+    *l=(launch_t){.id=++next_id,.began=kernel_tic_ms(0)};
+    trace_start(app,"request");
+    procinfo_t info;
+    int present=existing(app,&info);
+    if(present<0) { show(app,"Process check failed. Retry",4000); return; }
+    show(app,"Loading",0);
+    if(present) {
+        l->pid=info.pid;
+        l->uuid=info.uuid;
+        trace_start(app,"external");
+        return;
     }
-    if(apps[app].command && starting_uuid(app)) return;
+    if(getentropy(&l->token,sizeof(l->token)) || !l->token) l->token=l->id;
     int pid=fork();
     if(!pid) {
         proc_detach();
@@ -218,17 +390,51 @@ static void launch(int app) {
 #endif
         input_child_close();
         server_child_close();
-        proc_exec(cmd);
+        char token[16],id[16];
+        snprintf(token,sizeof(token),"%u",l->token);
+        snprintf(id,sizeof(id),"%u",l->id);
+        if(!setenv("EW_START_TOKEN",token) && !setenv("EW_START_ID",id) &&
+           !setenv("EW_APP_ID",ids[app])) proc_exec(apps[app].command);
         klog("SHELL_EXEC_FAIL\n");
         exit(1);
     }
-    if(pid<0) klog("SHELL_FORK_FAIL\n");
-    else {
-        pending[app].pid=pid;
-        pending[app].uuid=proc_get_uuid(pid);
+    if(pid<0) {
+        trace_start(app,"fork_failed");
+        show(app,"Fork failed. Retry",4000);
+        klog("SHELL_FORK_FAIL\n");
+    } else {
+        l->pid=pid;
+        l->uuid=proc_get_uuid(pid);
+        trace_start(app,"fork");
         klog("SHELL_LAUNCH %d\n",app);
     }
 }
+
+/* Only resolve entries already visible in the launcher's application list.
+ * Acknowledgement reports admission, not presentation of a first frame. */
+int shell_request(unsigned action) {
+    for(int i=0;i<row_count;i++) {
+        int app=rows[i];
+        if(action!=(unsigned)app+1) continue;
+        launch(app);
+        return find_app(app) || (pending[app].pid && !pending[app].cancel);
+    }
+    return 0;
+}
+
+#ifndef EWWAYD_LEGACY
+int shell_cli(const char *name) {
+    for(int i=0;i<APP_COUNT;i++) {
+        if(strcmp(name,strrchr(ids[i],'.')+1)) continue;
+        int accepted=0;
+        word app=0;
+        if(session_query(i+1,&accepted,&app) || app!=(word)i+1 || !accepted) return 1;
+        printf("WL_ACCEPTED %s\n",ids[i]);
+        return 0;
+    }
+    return 1;
+}
+#endif
 
 static void label(graph_t *g,int x,int y,const char *s,int size,word color) {
     font_t *face=font;
@@ -238,6 +444,17 @@ static void label(graph_t *g,int x,int y,const char *s,int size,word color) {
 }
 static void image(graph_t *g,int x,int y,graph_t *src) {
     if(src) graph_blt_alpha_cpu(src,0,0,src->w,src->h,g,x,y,src->w,src->h,255);
+}
+
+void shell_restore(graph_t *g,grect_t r) {
+    grect_t screen={0,0,g->w,g->h};
+    if(!grect_insect(&screen,&r)) return;
+    if(!wall || g->w!=wall->w || g->h!=wall->h) {
+        graph_fill_rect(g,r.x,r.y,r.w,r.h,0xff183552);
+        return;
+    }
+    for(int y=r.y;y<r.y+r.h;y++)
+        memcpy(g->buffer+y*g->w+r.x,wall->buffer+y*g->w+r.x,r.w*4);
 }
 
 void shell_background(graph_t *g) {
@@ -283,6 +500,15 @@ void shell_paint(graph_t *g) {
         }
         label(g,32,99+row_count*54,gk_mode ? "Switch windows":"Alt + Tab     Switch windows",14,muted);
     }
+    if(message) {
+        int x=mid-210,y=base-98;
+        graph_fill_round(g,x,y,420,50,14,0xff152539);
+        char status[80];
+        snprintf(status,sizeof(status),"%s  %s",notice<0 ? "":apps[notice].title,message);
+        label(g,x+16,y+15,status,15,paper);
+        if(notice>=0 && pending[notice].pid && !pending[notice].cancel)
+            label(g,x+340,y+15,"Cancel",15,0xffffb68a);
+    }
     if(*composition) {
         int x=mid-216,y=base-130;
         graph_fill_round(g,x,y,432,82,14,0xff152539);
@@ -299,6 +525,15 @@ void shell_paint(graph_t *g) {
 int shell_mouse(int x,int y,int down) {
     if(pressed) { if(down<0) pressed=0; return 1; }
     if(down<=0) return 0;
+    if(message && !*composition && y>=desktop_h-148 && y<desktop_h-98 &&
+       x>=desktop_w/2-210 && x<desktop_w/2+210) {
+        if(notice>=0 && pending[notice].pid) {
+            if(x>=desktop_w/2+110) cancel_start();
+        } else if(notice>=0) launch(notice);
+        else show(-1,NULL,0);
+        pressed=1;
+        return 1;
+    }
 #if defined(EWWAYD_LEGACY) || defined(EWWAYD_GK_NATIVE)
     if(y>=0 && y<40 && x>=desktop_w-248 && x<desktop_w-140) {
         shell_key(57,1,4);
@@ -340,6 +575,7 @@ int shell_key(unsigned code,int down,unsigned mods) {
     for(int r=0;r<row_count;r++)
         if(code==60u+rows[r]) { launch(rows[r]); return 1; }
     if(code==1 && menu) { menu=0; redraw=1; return 1; }
+    if(code==1 && !*composition && notice>=0 && pending[notice].pid) { cancel_start(); return 1; }
     if((mods&4) && code==57) {
         ime=!ime;
         composition[0]=0;

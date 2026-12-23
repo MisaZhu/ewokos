@@ -26,6 +26,12 @@ static procinfo_t tasks[] = {
     {100,100,0,3,"/home/misa/wlp4/palette",0,0},
 };
 static int present;
+static unsigned handshake=902;
+static int probe(int *pid,unsigned *uuid) {
+    *pid=102;
+    *uuid=handshake;
+    return handshake ? 0:-1;
+}
 static int mock_stat(const char *name, struct stat *st) {
     (void)st;
     errno = ENOENT;
@@ -52,7 +58,14 @@ int main(void) {
     assert(run_status());
     strcpy(tasks[2].cmd, EW " gk-native");
     strcpy(tasks[7].cmd, EW4 " gk-native");
+    assert(!run_status()); /* fork still has the listener command */
+    handshake=903;
     assert(run_status());
+    handshake=0;
+    assert(run_status());
+    handshake=902;
+    strcpy(tasks[2].cmd, EW5 " gk-native");
+    assert(!run_status());
     strcpy(tasks[7].cmd, NSH " --activity");
     strcpy(tasks[2].cmd, EW4 " gk-native");
     strcpy(tasks[3].cmd, EW4 " app notes");
