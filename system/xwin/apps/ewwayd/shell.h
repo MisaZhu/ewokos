@@ -23,4 +23,7 @@ void shell_cycle(void);
 int shell_app(const char *name);
 int shell_cli(const char *name);
 int shell_request(unsigned action);
+void shell_overlay_paint(graph_t *g);
+int shell_overlay_hit(int x,int y);
+void shell_text_reset(void);
 void shell_overview(graph_t *g);

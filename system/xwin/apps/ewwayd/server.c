@@ -63,8 +63,9 @@ static unsigned lookup(peer_t *p,word id,unsigned *slot) {
 
 static void mirror(connection_t *w) {
     peer_t *dst=&w->peer,*src=&w->owner->peer;
-    for(unsigned k=1;k<=EW_WINDOW;k++) dst->id[k]=src->id[k];
+    for(unsigned k=1;k<=GESTURE;k++) dst->id[k]=src->id[k];
     dst->id[POINTER]=src->id[POINTER];
+    dst->id[TOUCH]=src->id[TOUCH];
     dst->id[KEYBOARD]=src->id[KEYBOARD];
     dst->id[DATA_DEVICE]=src->id[DATA_DEVICE];
 }
@@ -248,8 +249,8 @@ static int enter_output(peer_t *p) {
 }
 
 static int bind_global(peer_t *p,unsigned kind,word id) {
-    CHECK((kind<global_limit() || (kind==EW_WINDOW && native_mode)) && !create(p,kind,id));
-    if(kind==EW_WINDOW) return 0;
+    CHECK((kind<global_limit() || (kind>=EW_WINDOW && kind<=GESTURE && native_mode)) && !create(p,kind,id));
+    if(kind>=EW_WINDOW) return 0;
     if(kind==SHM) {
         EVENT(id,0,0);
         EVENT(id,0,1);
@@ -316,6 +317,7 @@ static int unmap_surface(peer_t *p) {
     c->parent=NULL;
     c->modal=c->minimized=c->initial_state=c->sent_minimized=c->mode=c->head=c->previous=0;
     c->normal=(grect_t){0};
+    c->text_token=0;
     c->app_id[0]=0;
     c->entered=c->configured=c->acknowledged=c->outstanding=0;
     c->min_w=c->min_h=c->max_w=c->max_h=0;
@@ -618,9 +620,9 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
             unsigned len=describe(desc,i);
             CHECK(!queue(p,a[0],0,desc,len));
         }
-        if(native_mode) {
+        if(native_mode) for(unsigned name=EW_WINDOW;name<=GESTURE;name++) {
             word desc[16]={0};
-            unsigned len=describe(desc,EW_WINDOW);
+            unsigned len=describe(desc,name);
             CHECK(!queue(p,a[0],0,desc,len));
         }
         return 0;
@@ -708,7 +710,7 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
         if(!b->pool->data) session_trace("unmap",c);
         return 0;
     }
-    case EW_TEXT: case DATA_MANAGER: case DATA_DEVICE: case DATA_SOURCE: case DATA_OFFER:
+    case EW_INPUT: case EW_TEXT: case DATA_MANAGER: case DATA_DEVICE: case DATA_SOURCE: case DATA_OFFER:
         return selection_request(p,k==DATA_OFFER ? id:k,op,a,n);
     case SURFACE: return surface_request(p,op,a,n);
     case SEAT: case POINTER: case KEYBOARD:
@@ -1017,6 +1019,7 @@ int main(int argc,char **argv) {
     shell_p4_path=argc && !strcmp(argv[0],"/home/misa/wlp4/ewwayd");
     if(argc && !strcmp(argv[0],"/home/misa/wlp5/ewwayd")) shell_p4_path=5;
     if(argc && !strcmp(argv[0],"/home/misa/wlp6/ewwayd")) shell_p4_path=6;
+    if(argc && !strcmp(argv[0],"/home/misa/wlp7/ewwayd")) shell_p4_path=7;
     native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
     if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))
         return 1;

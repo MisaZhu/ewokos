@@ -1,5 +1,7 @@
 #include "state.h"
 #include "native.h"
+#include "scale.h"
+#include "touch.h"
 #include <displayman/displayman.h>
 #include <ewoksys/keydef.h>
 #include <ewoksys/session.h>
@@ -15,7 +17,7 @@
 typedef struct {
     display_t display;
     graph_t *canvas;
-    int left;
+    int left,width,height;
     damage_t pending;
     unsigned failures;
     uint64_t retry;
@@ -27,6 +29,10 @@ static head_t heads[DISP_MAX];
 static grect_t outputs[DISP_MAX];
 static int count, monitors, rotation, mouse=-1, keys=-1, mx, my;
 static graph_t *desktop;
+static int scale=100;
+#ifdef EW_P7_INJECT
+static int injector=-1;
+#endif
 static int cursor_changed;
 static void move_cursor(void) {
     cursor_changed=1;
@@ -41,7 +47,8 @@ static void move_cursor(void) {
 #include <stdio.h>
 
 static int touch=-1,pad=-1,mouse_bt=-1,keys_bt=-1,hidden;
-static gk_touch_t panel={.primary=-1};
+static gk_touch_t panel;
+static int panel_rotation;
 
 int native_stats(void) {
     /* Logical pixels only. Never flush or attach to an input service. */
@@ -107,6 +114,11 @@ static int open_panel(void) {
     panel.xrev=json_get_bool_def(cfg,"x_rev",false);
     panel.yrev=json_get_bool_def(cfg,"y_rev",false);
     panel.swap=json_get_bool_def(cfg,"xy_switch",false);
+    /* The deployed landscape calibration already includes panel orientation.
+     * An optional reference rotation allows the same calibration to be used
+     * after changing displayd orientation. */
+    int base=json_get_int_def(cfg,"calibrated_rotate",rotation);
+    panel_rotation=base>=0 && base<=3 ? (rotation+4-base)%4:0;
     json_var_unref(cfg);
     if(panel.xmax<=0 || panel.xmax>65535 || panel.ymax<=0 || panel.ymax>65535 ||
        panel.xoff< -65535 || panel.xoff>65535 || panel.yoff< -65535 || panel.yoff>65535)
@@ -138,6 +150,9 @@ int native_output(int i,int *x,int *y,int *w,int *h) {
 }
 
 void native_child_close(void) {
+#ifdef EW_P7_INJECT
+    if(injector>=0) close(injector);
+#endif
 #ifdef EWWAYD_GK_NATIVE
     close_extra();
 #endif
@@ -147,13 +162,17 @@ void native_child_close(void) {
 }
 
 void native_finish(void) {
+#ifdef EW_P7_INJECT
+    if(injector>=0) close(injector);
+    injector=-1;
+#endif
 #ifdef EWWAYD_GK_NATIVE
     close_extra();
 #endif
     if(keys>=0) close(keys);
     if(mouse>=0) close(mouse);
     mouse=keys=-1;
-    if(count>1 && desktop) graph_free(desktop);
+    if(desktop && desktop!=heads[0].canvas) graph_free(desktop);
     desktop=NULL;
     while(count) display_close(&heads[--count].display);
     monitors=0;
@@ -164,6 +183,16 @@ int native_init(void) {
     if(!native_session() && vfs_get_by_name("/dev/x",&info)!=0) {
         klog("WL_NATIVE uid=%d xdev=absent\n",getuid());
     } else return -1;
+    int split=0;
+    json_var_t *config=json_parse_file("/etc/display.json");
+    if(config) {
+        rotation=json_get_int_def(config,"rotate",0);
+        if(rotation<0 || rotation>3) rotation=0;
+        scale=json_get_int_def(config,"wayland_scale",100);
+        if(scale!=150 && scale!=200) scale=100;
+        split=json_get_int_def(config,"wayland_split",0);
+        json_var_unref(config);
+    }
     desktop_w=desktop_h=0;
     for(int i=0;i<DISP_MAX;i++) {
         head_t *head=&heads[count];
@@ -173,29 +202,26 @@ int native_init(void) {
         count++;
         int w,h,bpp;
         if(display_info(&head->display,&w,&h,&bpp) || w<=0 || h<=0 ||
-                w>16384-desktop_w || h>16384 || (bpp!=32 && bpp!=16)) goto fail;
-        desktop_h=h>desktop_h ? h:desktop_h;
-        if((uint64_t)(desktop_w+w)*desktop_h>32u*1024*1024) goto fail;
+                w>16384 || h>16384 || (bpp!=32 && bpp!=16)) goto fail;
         head->canvas=display_fetch_graph(&head->display);
         if(!head->canvas || head->canvas->w!=w || head->canvas->h!=h) goto fail;
         head->left=desktop_w;
+        head->width=w=logical_extent(w,scale);
+        head->height=h=logical_extent(h,scale);
+        desktop_h=h>desktop_h ? h:desktop_h;
+        if(w>16384-desktop_w || (uint64_t)(desktop_w+w)*desktop_h>32u*1024*1024) goto fail;
         outputs[monitors++]=(grect_t){desktop_w,0,w,h};
         desktop_w+=w;
     }
     if(!count) goto fail;
-    desktop=count==1 ? heads[0].canvas:graph_new(NULL,desktop_w,desktop_h);
+    desktop=count==1 && scale==100 ? heads[0].canvas:graph_new(NULL,desktop_w,desktop_h);
     if(!desktop || !desktop->buffer) goto fail;
-    json_var_t *config=json_parse_file("/etc/display.json");
-    if(config) {
-        rotation=json_get_int_def(config,"rotate",0);
-        /* Two logical monitors on the virt machine's single ramfb. */
-        if(count==1 && desktop_w>=2 && json_get_int_def(config,"wayland_split",0)==2) {
-            int half=desktop_w/2;
-            outputs[0].w=half;
-            outputs[monitors++]=(grect_t){half,0,desktop_w-half,desktop_h};
-        }
-        json_var_unref(config);
+    if(count==1 && desktop_w>=2 && split==2) {
+        int half=desktop_w/2;
+        outputs[0].w=half;
+        outputs[monitors++]=(grect_t){half,0,desktop_w-half,desktop_h};
     }
+    klog("WL_SCALE percent=%d rotate=%d\n",scale,rotation);
     for(int i=0;i<monitors;i++)
         klog("WL_OUTPUT %d x=%d w=%d h=%d\n",i,outputs[i].x,outputs[i].w,outputs[i].h);
     keys=open("/dev/keyb0",O_RDONLY|O_NONBLOCK);
@@ -220,31 +246,50 @@ fail:
     return -1;
 }
 
-static int clamp(int a,int size) { return a<0 ? 0:a>=size ? size-1:a; }
+/* The integrated touch panel is wired to display 0. A physical position
+ * is unrotated exactly once, then sampled just like the scanout canvas. */
+static void panel_point(int *x,int *y,int rot) {
+    graph_t *g=heads[0].canvas;
+    unrotate_pixel(x,y,g->w,g->h,rot);
+    *x=logical_pixel(*x,scale);
+    *y=logical_pixel(*y,scale);
+}
 
-/* Invert displayd's rotation for the virt tablet's physical coordinates.
- * Relative motion and wheel frames carry no absolute coordinates. */
 static void position(mouse_evt_t *m) {
+    static int dx,dy;
     if(m->type==MOUSE_TYPE_ABS) {
-        int u=clamp(m->x,32768),v=clamp(m->y,32768);
+        int u=bound_pixel(m->x,32768),v=bound_pixel(m->y,32768);
         if(count==1) {
-            int tmp=u;
-            switch(rotation) {
-            case G_ROTATE_90: u=v; v=32767-tmp; break;
-            case G_ROTATE_180: u=32767-u; v=32767-v; break;
-            case G_ROTATE_270: u=32767-v; v=tmp; break;
+            graph_t *g=heads[0].canvas;
+            mx=u*((rotation&1) ? g->h:g->w)/32768;
+            my=v*((rotation&1) ? g->w:g->h)/32768;
+            panel_point(&mx,&my,rotation);
+        } else {
+            /* A desktop-wide absolute tablet spans all physical heads. */
+            int width=0;
+            for(int i=0;i<count;i++) width+=heads[i].canvas->w;
+            int x=(int)((int64_t)u*width/32768);
+            for(int i=0;i<count;i++) {
+                head_t *head=&heads[i];
+                if(x<head->canvas->w) {
+                    mx=head->left+logical_pixel(x,scale);
+                    my=logical_pixel(v*head->canvas->h/32768,scale);
+                    break;
+                }
+                x-=head->canvas->w;
             }
         }
-        mx=u*desktop_w/32768;
-        my=v*desktop_h/32768;
+        dx=dy=0;
     } else {
-        mx=clamp(mx+m->x,desktop_w);
-        my=clamp(my+m->y,desktop_h);
+        dx+=m->x*100; dy+=m->y*100;
+        mx=bound_pixel(mx+dx/scale,desktop_w);
+        my=bound_pixel(my+dy/scale,desktop_h);
+        dx%=scale; dy%=scale;
     }
     for(int i=0;i<count;i++) {
         head_t *head=&heads[i];
-        if(mx<head->left+head->canvas->w) {
-            my=clamp(my,head->canvas->h);
+        if(mx<head->left+head->width) {
+            my=bound_pixel(my,head->height);
             break;
         }
     }
@@ -274,17 +319,26 @@ static void pointer_event(int state,int button) {
     input_native(&e);
 }
 
-static void finger(int x,int y,int state) {
-    if(x>=0 && y>=0) { mx=x; my=y; }
-    if(!hidden) move_cursor();
-    hidden=1;
-    pointer_event(state==GK_DOWN ? MOUSE_STATE_DOWN:
-                  state==GK_DRAG ? MOUSE_STATE_DRAG:MOUSE_STATE_UP,MOUSE_BUTTON_LEFT);
+static void panel_record(gk_record_t r) {
+    if(r.state!=0x8000) {
+        graph_t *g=heads[0].canvas;
+        int w=(panel_rotation&1) ? g->h:g->w;
+        int h=(panel_rotation&1) ? g->w:g->h;
+        int x=gk_axis(panel.swap?r.y:r.x,panel.xoff,panel.xmax,w,panel.xrev);
+        int y=gk_axis(panel.swap?r.x:r.y,panel.yoff,panel.ymax,h,!panel.yrev);
+        panel_point(&x,&y,panel_rotation);
+        r.x=x; r.y=y;
+        if(!hidden) move_cursor();
+        hidden=1;
+    }
+    touch_feed(r);
 }
 
 static void touchpad(const touchpad_evt_t *r) {
     static int id=-1,last_x,last_y,button,travel;
     static uint64_t began;
+    static int multiple;
+    if(r->contact_count>1) multiple=1;
     if(r->contact_count>HID_TOUCHPAD_MAX_CONTACTS) return;
     int next=r->buttons&1 ? MOUSE_BUTTON_LEFT:r->buttons&2 ? MOUSE_BUTTON_RIGHT:
              r->buttons&4 ? MOUSE_BUTTON_MID:0;
@@ -296,10 +350,11 @@ static void touchpad(const touchpad_evt_t *r) {
     }
     const touchpad_contact_t *c=r->contacts;
     if(r->contact_count!=1 || !c->tip || !c->confidence) {
-        if(!r->contact_count && id>=0 && !button && travel<10 && kernel_tic_ms(0)-began<300) {
+        if(!multiple && !r->contact_count && id>=0 && !button && travel<10 && kernel_tic_ms(0)-began<300) {
             pointer_event(MOUSE_STATE_DOWN,MOUSE_BUTTON_LEFT);
             pointer_event(MOUSE_STATE_UP,MOUSE_BUTTON_LEFT);
         }
+        if(!r->contact_count) multiple=0;
         id=-1;
         return;
     }
@@ -312,8 +367,8 @@ static void touchpad(const touchpad_evt_t *r) {
         int dy=(c->y-last_y)*desktop_h/(r->y_max ? r->y_max:desktop_h);
         travel+=abs(dx)+abs(dy);
         if(dx || dy) {
-            mx=clamp(mx+dx,desktop_w);
-            my=clamp(my+dy,desktop_h);
+            mx=bound_pixel(mx+dx,desktop_w);
+            my=bound_pixel(my+dy,desktop_h);
             move_cursor();
             pointer_event(button ? MOUSE_STATE_DRAG:MOUSE_STATE_MOVE,button);
         }
@@ -328,12 +383,12 @@ static void poll_board(void) {
     if(keys_bt>=0) key_snapshot(keys_bt,previous[1]);
     gk_record_t r;
     for(int n=0;touch>=0 && n<44 && read(touch,&r,sizeof(r))==sizeof(r);n++)
-        gk_record(&panel,r,desktop_w,desktop_h,finger);
+        panel_record(r);
     for(int i=0;i<2;i++) {
         int fd=i ? mouse_bt:mouse;
         mouse_evt_t m;
         for(int n=0;fd>=0 && n<16 && mouse_read(fd,&m);n++) {
-            if(panel.dragging) continue;
+            if(touch_active()) continue;
             int ox=mx,oy=my;
             position(&m);
             if(hidden || ox!=mx || oy!=my) move_cursor();
@@ -343,7 +398,7 @@ static void poll_board(void) {
     }
     touchpad_evt_t report;
     for(int n=0;pad>=0 && n<16 && read(pad,&report,sizeof(report))==sizeof(report);n++) {
-        if(panel.dragging) continue;
+        if(touch_active()) continue;
         if(hidden) move_cursor();
         hidden=0;
         touchpad(&report);
@@ -351,7 +406,49 @@ static void poll_board(void) {
 }
 #endif
 
+#ifdef EW_P7_INJECT
+/* Test-only replay. No production file or socket accepts injected input.
+ * Header.y is the inter-frame delay in milliseconds. Contacts are supplied
+ * in physical panel pixels, before displayd rotation and logical scaling. */
+static void inject(void) {
+    static int started;
+    static gk_record_t header;
+    static uint64_t due;
+    if(!started && focus) {
+        started=1;
+        injector=open("/etc/wayland-touch.bin",O_RDONLY);
+    }
+    if(injector<0) return;
+    if(!due) {
+        if(read(injector,&header,sizeof(header))!=sizeof(header) ||
+           header.state!=0x8000 || !header.x || header.x>10) {
+            if(touch_active()) touch_abort();
+            close(injector);
+            injector=-1;
+            klog("WL_TOUCH_REPLAY_END\n");
+            return;
+        }
+        due=kernel_tic_ms(0)+header.y;
+    }
+    if(kernel_tic_ms(0)<due) return;
+    due=0;
+    touch_feed(header);
+    for(unsigned i=0;i<header.x;i++) {
+        gk_record_t r;
+        if(read(injector,&r,sizeof(r))!=sizeof(r)) { touch_abort(); break; }
+        int x=r.x,y=r.y;
+        panel_point(&x,&y,rotation);
+        r.x=x; r.y=y;
+        touch_feed(r);
+    }
+}
+#endif
+
 void native_poll(void) {
+    touch_tick();
+#ifdef EW_P7_INJECT
+    inject();
+#endif
 #ifdef EWWAYD_GK_NATIVE
     poll_board();
 #else
@@ -393,8 +490,13 @@ static void cursor(graph_t *g) {
 /* Keep accepted heads out of a retry. Pending damage is expressed in
  * physical head-local logical pixels, including both sides of a seam. */
 static void stage_damage(head_t *head,grect_t r) {
+    r=intersection(r,(grect_t){head->left,0,head->width,head->height});
+    if(!r.w) return;
     r.x-=head->left;
-    damage_add(&head->pending,r,head->canvas->w,head->canvas->h);
+    graph_t *g=head->canvas;
+    int x=pixel_boundary(r.x,scale,g->w), y=pixel_boundary(r.y,scale,g->h);
+    int right=pixel_boundary(r.x+r.w,scale,g->w), bottom=pixel_boundary(r.y+r.h,scale,g->h);
+    damage_add(&head->pending,(grect_t){x,y,right-x,bottom-y},g->w,g->h);
 }
 
 static int push_head(head_t *head,uint64_t now) {
@@ -405,7 +507,23 @@ static int push_head(head_t *head,uint64_t now) {
     damage_expand(d,g->w,g->h);
     if(g!=desktop) for(unsigned j=0;j<d->n;j++) {
         grect_t r=d->rect[j];
-        graph_blt(desktop,head->left+r.x,r.y,r.w,r.h,g,r.x,r.y,r.w,r.h);
+        if(scale==100) {
+            graph_blt(desktop,head->left+r.x,r.y,r.w,r.h,g,r.x,r.y,r.w,r.h);
+            continue;
+        }
+        /* Anchor sampling at output origin, never at the dirty rectangle.
+         * Repeating a row avoids recomputing identical samples at 2x. */
+        int last=-1;
+        for(int y=r.y;y<r.y+r.h;y++) {
+            int sy=logical_pixel(y,scale);
+            word *dst=g->buffer+y*g->w+r.x;
+            if(sy==last) memcpy(dst,dst-g->w,r.w*4);
+            else {
+                const word *src=desktop->buffer+sy*desktop->w+head->left;
+                for(int x=0;x<r.w;x++) dst[x]=src[logical_pixel(r.x+x,scale)];
+            }
+            last=sy;
+        }
     }
     if(display_set_dirty(&head->display,d->rect,d->n)<0 && display_ctrl(&head->display))
         return -1;

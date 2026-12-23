@@ -1,5 +1,6 @@
 #include "state.h"
 #include "shell.h"
+#include "touch.h"
 #include "native.h"
 #include <ewoksys/kernel_tic.h>
 
@@ -100,6 +101,28 @@ void input_focus(peer_t *old,peer_t *now) {
     modifiers();
 }
 
+static const char plain[]="1234567890-=" "qwertyuiop[]" "asdfghjkl;'" "`" "\\zxcvbnm,./";
+static const char upper[]="!@#$%^&*()_+" "QWERTYUIOP{}" "ASDFGHJKL:\"" "~" "|ZXCVBNM<>?";
+static const unsigned char codes[]={
+    2,3,4,5,6,7,8,9,10,11,12,13,16,17,18,19,20,21,22,23,24,25,26,27,
+    30,31,32,33,34,35,36,37,38,39,40,41,43,44,45,46,47,48,49,50,51,52,53
+};
+
+/* The raw keyboard stream remains evdev. Only an active text context
+ * opts into UTF-8 commits from this US layout. */
+static void printable(peer_t *p,unsigned code) {
+    unsigned mods=depressed();
+    if(!p->id[EW_INPUT] || !text_enabled(p) || (mods&(4|8|64))) return;
+    if(code==57) { text_commit(p," "); return; }
+    for(unsigned i=0;i<sizeof(codes);i++) if(code==codes[i]) {
+        int shifted=(mods&1)!=0;
+        if((locked&2) && plain[i]>='a' && plain[i]<='z') shifted=!shifted;
+        char s[2]={shifted ? upper[i]:plain[i],0};
+        text_commit(p,s);
+        return;
+    }
+}
+
 static void key(xevent_t *ev) {
     /* v1 has no repeat_info. Leave repeat to the client. Never reconstruct
      * physical transitions from XIM text or from translated key_code. */
@@ -118,6 +141,7 @@ static void key(xevent_t *ev) {
     if(!keyboard) return;
     EMIT(keyboard,KEYBOARD,3,next_serial(),kernel_tic_ms(0),code,down);
     if(before!=depressed() || locks!=locked) modifiers();
+    if(down) printable(keyboard,code);
 }
 
 /* Legacy hid_keybd/xim_none supplies translated characters, not raw key
@@ -128,15 +152,9 @@ static void translated(xevent_t *ev) {
     int value=ev->value.im.value;
     char han[4];
     if(x_ime_utf8(value,han)) {
-        if(keyboard && keyboard->id[EW_TEXT]) text_commit(keyboard,han);
+        if(text_enabled(keyboard)) text_commit(keyboard,han);
         return;
     }
-    static const char plain[]="1234567890-=" "qwertyuiop[]" "asdfghjkl;'" "`" "\\zxcvbnm,./";
-    static const char upper[]="!@#$%^&*()_+" "QWERTYUIOP{}" "ASDFGHJKL:\"" "~" "|ZXCVBNM<>?";
-    static const unsigned char codes[]={
-        2,3,4,5,6,7,8,9,10,11,12,13,16,17,18,19,20,21,22,23,24,25,26,27,
-        30,31,32,33,34,35,36,37,38,39,40,41,43,44,45,46,47,48,49,50,51,52,53
-    };
     unsigned code=0,mod=0;
     switch(value) {
     case 1: mod=29; code=30; break; /* Ctrl+A */
@@ -206,6 +224,7 @@ static void release(void) {
 }
 
 void input_popup_leave(peer_t *p) {
+    touch_leave(p);
     if(pointer==p && pointer_id==p->id[POP_SURFACE]) {
         if(grab==p) release();
         point(NULL);
@@ -213,6 +232,7 @@ void input_popup_leave(peer_t *p) {
 }
 
 void input_leave(peer_t *p) {
+    touch_leave(p);
     if(restore==p) restore=NULL;
     if(grab==p) release();
     if(pointer==p) point(NULL);
@@ -239,7 +259,10 @@ static void handle(xwin_t *w,xevent_t *ev) {
     int up=ev->state==MOUSE_STATE_UP;
     if(desktop_mouse(x,y,down ? 1:up ? -1:0)) {
         if(grab) release();
-        decorating=!up;
+        /* Hover over an input overlay consumes motion, never the next
+         * press. Capture only begins on a real button transition. */
+        if(up) decorating=0;
+        else if(down) decorating=1;
         input_refresh();
         return;
     }
@@ -296,12 +319,13 @@ void input_init(xwin_t *w) {
 }
 
 int input_bind(peer_t *p) {
-    return queue(p,p->id[SEAT],0,(word[]){3},1);
+    return queue(p,p->id[SEAT],0,(word[]){native_mode ? 7u:3u},1);
 }
 
 int input_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned n) {
     if(kind==POINTER && op==0 && n==4 && !a[1]) return 0;
-    if(kind!=SEAT || n!=1 || op>1) return -1;
+    if(kind!=SEAT || n!=1 || op>2) return -1;
+    if(op==2) return native_mode ? create(p,TOUCH,a[0]):-1;
     if(create(p,op ? KEYBOARD:POINTER,a[0])) return -1;
     if(op) {
         if(send_keymap(p)) return -1;

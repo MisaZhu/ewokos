@@ -3,7 +3,7 @@
 #include "wire.h"
 #include <x/xwin.h>
 
-enum { DISPLAY=EW_WINDOW+1, REGISTRY, SURFACE, XDG, TOP, POINTER, KEYBOARD,
+enum { DISPLAY=GESTURE+1, REGISTRY, SURFACE, XDG, TOP, POINTER, KEYBOARD, TOUCH,
        SYNC, REGION, POOL, BUFFER, FRAME, POSITIONER, POP_SURFACE, POP_XDG, POP_ROLE, POP_FRAME,
        DATA_SOURCE, DATA_DEVICE, DATA_OFFER, KINDS };
 
@@ -24,6 +24,8 @@ int popup_hit(peer_t *p,int x,int y);
 int popup_click(int x,int y);
 void selection_focus(peer_t *old,peer_t *now);
 int text_commit(peer_t *p,const char *utf8);
+int text_action(peer_t *p,unsigned key);
+int text_enabled(peer_t *p);
 int text_preedit(peer_t *p,const char *utf8);
 int remove_id(peer_t *p,word *id);
 word next_serial(void);

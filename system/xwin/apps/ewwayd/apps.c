@@ -84,7 +84,7 @@ static char translated(unsigned code,int shift) {
     return ch>='a' && ch<='z' ? ch-'a'+'A':ch;
 }
 
-int app_key(unsigned code,unsigned mods) {
+int app_key(unsigned code,unsigned mods,int text_input) {
     if(mods&4) {
         if(code==46) return APP_COPY;
         if(code==47) return APP_PASTE;
@@ -108,7 +108,7 @@ int app_key(unsigned code,unsigned mods) {
         while((text[cursor]&0xc0)==0x80) ++cursor;
     } else if(code==102) cursor=0;
     else if(code==107) cursor=strlen(text);
-    else if(ch) app_paste((char[]){ch,0});
+    else if(ch && (!text_input || ch=='\n')) app_paste((char[]){ch,0});
     else return APP_IDLE;
     selected=0;
     return APP_DIRTY;
@@ -142,6 +142,18 @@ static void draw_calc(graph_t *g) {
     }
 }
 
+/* A compact version of the smile on the keyboard, aligned to the
+ * editor's 18-pixel glyphs. Its UTF-8 bytes stay intact in text[]. */
+static void draw_smile(graph_t *g,int x,int y) {
+    int cx=x+10,cy=y+10;
+    graph_fill_circle(g,cx,cy,9,0xffffbd42);
+    graph_fill_circle(g,cx-3,cy-2,1,ink);
+    graph_fill_circle(g,cx+3,cy-2,1,ink);
+    graph_fill_rect(g,cx-3,cy+4,7,1,ink);
+    graph_fill_rect(g,cx-4,cy+2,1,2,ink);
+    graph_fill_rect(g,cx+4,cy+2,1,2,ink);
+}
+
 /* Keep the caret visible while wrapping on UTF-8 boundaries. */
 static void draw_notes(graph_t *g) {
     graph_clear(g,0xfffffefa);
@@ -161,10 +173,18 @@ static void draw_notes(graph_t *g) {
             size_t start=at;
             if(text[at]) ++at;
             while((text[at]&0xc0)==0x80) ++at;
-            char glyph[5]={0};
-            if(at-start<=4) memcpy(glyph,text+start,at-start);
-            unsigned w=0,h=0;
-            font_t *face=(unsigned char)*glyph>=128 && chinese ? chinese:font;
+            char glyph[16]={0};
+            int smile=0;
+            const unsigned char *p=(const unsigned char*)text+start;
+            /* The bitmap renderer consumes UTF-16 code units independently.
+             * Keep the original UTF-8 in the editor and clipboard. */
+            if(at-start==4 && p[0]>=0xf0 && p[0]<=0xf4) {
+                unsigned cp=((p[0]&7)<<18)|((p[1]&63)<<12)|((p[2]&63)<<6)|(p[3]&63);
+                smile=cp==0x1f642;
+                if(!smile) snprintf(glyph,sizeof(glyph),"[U+%X]",cp);
+            } else if(at-start<=3) memcpy(glyph,p,at-start);
+            unsigned w=smile ? 21:0,h=0;
+            font_t *face=at-start==3 && chinese ? chinese:font;
             if(*glyph && *glyph!='\n') font_text_size(glyph,face,18,&w,&h);
             if(x+(int)w>=width-18) { row++; x=22; }
             if(pass==0 && start==cursor) {
@@ -175,7 +195,8 @@ static void draw_notes(graph_t *g) {
             if(pass && row>=(int)first && row<(int)first+lines) {
                 if(selected && w) graph_fill_rect(g,x,y,w,24,0xffd5e9ff);
                 if(!selected && start==cursor) graph_fill_rect(g,x-1,y,2,23,blue);
-                if(*glyph && *glyph!='\n') graph_draw_text_font(g,x,y,glyph,face,18,ink);
+                if(smile) draw_smile(g,x,y);
+                else if(*glyph && *glyph!='\n') graph_draw_text_font(g,x,y,glyph,face,18,ink);
             }
             if(!text[start]) break;
             if(*glyph=='\n') { row++; x=22; } else x+=w;

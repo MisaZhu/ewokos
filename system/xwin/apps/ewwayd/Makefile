@@ -5,11 +5,14 @@ CFLAGS += -I$(BUILD_DIR)/include
 ifeq ($(EW_P5_TRACE),yes)
 CFLAGS += -DEW_P5_TRACE
 endif
+ifeq ($(EW_P7_INJECT),yes)
+CFLAGS += -DEW_P7_INJECT
+endif
 ifeq ($(EW_P5_FULL),yes)
 CFLAGS += -DEW_P5_FULL
 endif
 TASK = $(BUILD_DIR)/rootfs/apps/ewwayd/ewwayd
-OBJS = $(ARCH)/server.o $(ARCH)/wm.o $(ARCH)/client.o $(ARCH)/input.o $(ARCH)/scene.o
+OBJS = $(ARCH)/server.o $(ARCH)/wm.o $(ARCH)/client.o $(ARCH)/input.o $(ARCH)/touch.o $(ARCH)/scene.o
 OBJS += $(ARCH)/native.o $(ARCH)/popup.o $(ARCH)/selection.o $(ARCH)/shell.o $(ARCH)/apps.o $(ARCH)/session.o
 ifeq ($(WAYLAND_GK_NATIVE),yes)
 ifeq ($(WAYLAND_LEGACY),yes)
@@ -61,7 +64,7 @@ check-ewwayd-flags:
 $(OBJS) $(TASK): check-ewwayd-flags
 endif
 
-$(OBJS): wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
+$(OBJS): touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
 $(ARCH)/client.o $(ARCH)/apps.o: apps.h
 $(ARCH)/shell.o: ../xapps/Pinyin.inc
 

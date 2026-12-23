@@ -64,6 +64,10 @@ int main(void) {
     handshake=0;
     assert(run_status());
     handshake=902;
+    assert(version(EW7 " gk-native")==7 && version(P7 "wlnsh ")==7 && version(P7 "palette")==7);
+    assert(!version("/home/misa/wlp70/ewwayd gk-native") && !version(EW7 "-old gk-native"));
+    strcpy(tasks[2].cmd, EW7 " gk-native");
+    assert(!run_status());
     assert(version(EW6 " gk-native")==6 && version(P6 "wlnsh ")==6 && version(P6 "palette")==6);
     assert(!version("/home/misa/wlp60/ewwayd gk-native") && !version(EW6 "-old gk-native"));
     assert(version(EW4)==4 && version(EW5)==5 && !version(EW));

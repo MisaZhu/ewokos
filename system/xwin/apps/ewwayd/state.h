@@ -47,6 +47,7 @@ typedef struct connection {
     popup_t popup;
     char mime[128];
     int source_used;
+    word text_token;
     word selection_serial, offered, offers[8];
     int fd, received;
     struct { int fd; unsigned offset; } outgoing[OUTPUT_FDS];

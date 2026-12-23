@@ -21,7 +21,9 @@ typedef struct {
     int id,workspace;
     bool focus,down,drag,close,shown,mapped,pasting;
     int keys[128];
-    bool configured,pending,modal;
+    bool configured,pending,modal,tagged,suppress;
+    unsigned editor,contacts;
+    int touch_id;
     int parent,w,h;
     char title[64];
 } surface_t;
@@ -100,6 +102,7 @@ static bool create(int id,const char *title,int w,int h,int parent,int modal) {
     nsh_invalidate(&s->frame,FRAME_LAYOUT);
     if(!id) {
         s->window=ewwl_open_app(title,w,h,app_id,getenv("EW_START_TOKEN"));
+        if(s->window) ewwl_enable_touch(s->window);
         return s->window!=NULL;
     }
     s->parent=parent;
@@ -170,6 +173,19 @@ static int key(surface_t *s,int value,int down,int mods) {
     return result>0;
 }
 
+/* Called only while this window's JS tree is active. A new generation
+ * invalidates pending paste and IME replies, even on the same surface. */
+static void bind_editor(surface_t *s) {
+    if(!s->focus || !s->configured) return;
+    unsigned editor=nsh_wl_editor();
+    if(s->editor==editor) return;
+    int rc=ewwl_set_input(s->window,editor);
+    if(rc<0) return;
+    s->pasting=false;
+    s->editor=editor;
+    s->tagged=rc==1;
+}
+
 static int keyboard(surface_t *s,const ewwl_event_t *e) {
     static const unsigned char special[128]={
         [1]=27,[14]=8,[15]=9,[28]=13,[29]=17,[42]=162,[54]=163,
@@ -184,11 +200,12 @@ static int keyboard(surface_t *s,const ewwl_event_t *e) {
     }
     int ch=ewwl_printable(e->code,e->mods);
     if(e->mods&EWWL_CTRL) {
-        if(e->code==47 && !s->pasting && nsh_focused_edit())
+        if(e->code==30 && s->editor) return nsh_wl_edit("",2);
+        if(e->code==47 && !s->pasting && s->editor)
             s->pasting=ewwl_paste(s->window)==0;
         if(e->code==46) {
-            const char *text=nsh_focused_edit();
-            if(text && strlen(text)<sizeof(e->text)) ewwl_copy(s->window,text);
+            char text[2048];
+            if(s->editor && nsh_wl_copy(text,sizeof(text))) ewwl_copy(s->window,text);
         }
         if(e->code==37 || e->code==48) ch=e->code==37 ? 'k':'b';
     }
@@ -197,34 +214,39 @@ static int keyboard(surface_t *s,const ewwl_event_t *e) {
     return key(s,ch,1,e->mods);
 }
 
-/* The existing TSX keyEvent bridge accepts ASCII and CJK scalar values.
- * Do not translate clipboard control bytes into shortcuts or submissions. */
-static int insert(surface_t *s,const ewwl_event_t *e) {
-    const unsigned char *p=(const unsigned char *)e->text;
-    int changed=0;
-    if(e->type==EWWL_PASTE) {
-        if(!s->pasting) return 0;
+static int touch(surface_t *s,const ewwl_event_t *e) {
+    switch(e->type) {
+    case EWWL_TOUCH_DOWN:
         s->pasting=false;
-        if(!s->focus || !nsh_focused_edit()) return 0;
-        /* keyEvent keeps its own held Ctrl latch. Drop it briefly while
-         * the compositor delivers plain text for a Ctrl+V request. */
-        changed|=key(s,17,0,0);
-    }
-    while(*p) {
-        unsigned ch=*p++;
-        if(ch>=0xe4 && ch<=0xe9 && (p[0]&192)==128 && (p[1]&192)==128) {
-            ch=((ch&15)<<12)|((p[0]&63)<<6)|(p[1]&63);
-            p+=2;
+        if(++s->contacts>1) {
+            s->suppress=true;
+            return nsh_wl_gesture(0,0,0,0,0);
         }
-        if((ch>=32 && ch<127) || (ch>=0x4e00 && ch<=0x9fff)) {
-            int mods=e->type==EWWL_PASTE ? 0:e->mods;
-            changed|=key(s,ch,1,mods);
-            changed|=key(s,ch,0,mods);
-        }
+        s->suppress=false;
+        s->touch_id=e->touch_id;
+        s->start_x=e->x;
+        s->start_y=e->y;
+        s->drag=false;
+        return nsh_drag(e->x,e->y,0);
+    case EWWL_TOUCH_MOTION:
+        if(s->suppress || e->touch_id!=s->touch_id) return 0;
+        s->drag|=abs(s->start_x-e->x)>8 || abs(s->start_y-e->y)>8;
+        return nsh_drag(e->x,e->y,1);
+    case EWWL_TOUCH_UP: {
+        if(!s->contacts || --s->contacts || s->suppress || e->touch_id!=s->touch_id) return 0;
+        int changed=nsh_drag(e->x,e->y,2);
+        if(!s->drag) changed|=nsh_press(e->x,e->y);
+        return changed;
     }
-    if(e->type==EWWL_PASTE && (e->mods&EWWL_CTRL))
-        changed|=key(s,17,1,EWWL_CTRL);
-    return changed;
+    case EWWL_TOUCH_CANCEL:
+        s->contacts=0;
+        s->suppress=true;
+        return nsh_wl_gesture(0,0,0,0,0);
+    case EWWL_LONG_PRESS: case EWWL_SCROLL: case EWWL_PINCH:
+        s->suppress=true;
+        return nsh_wl_gesture(1+e->type-EWWL_LONG_PRESS,e->x,e->y,e->dx_fixed,e->dy_fixed);
+    default: return 0;
+    }
 }
 
 static void dispatch(surface_t *s,const ewwl_event_t *e) {
@@ -242,12 +264,15 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
             s->pasting=false;
             nsh_desktop_event(s->id,0);
             s->down=false;
+            s->editor=s->contacts=0;
             memset(s->keys,0,sizeof(s->keys));
             nsh_wl_blur();
             if(s->id) nsh_desktop_event(s->id,2);
         }
         s->focus=e->focus;
         nsh_desktop_event(s->id,4);
+        nsh_desktop_event(s->id,0);
+        bind_editor(s);
         nsh_invalidate(&s->frame,FRAME_LAYOUT);
         return;
     }
@@ -287,13 +312,23 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         }
         break;
     case EWWL_KEY: changed=keyboard(s,e); break;
-    case EWWL_TEXT:
-        /* The keyboard already dispatched this character. IME commits
-         * have no physical code and use the separate insertion path. */
-        if(!e->code) changed=insert(s,e);
+    case EWWL_TEXT: case EWWL_PASTE: case EWWL_SOFT_KEY:
+        bind_editor(s);
+        if(!s->focus || !s->editor || (s->tagged && e->token!=s->editor)) break;
+        if(e->type==EWWL_PASTE) {
+            if(!s->pasting) break;
+            s->pasting=false;
+        }
+        if(e->type==EWWL_SOFT_KEY) {
+            int value=e->code==14 ? 8:13;
+            changed=key(s,value,1,0);
+            changed|=key(s,value,0,0);
+        } else changed=nsh_wl_edit(e->text,0);
         break;
-    case EWWL_PASTE: changed=insert(s,e); break;
+    default:
+        if(e->type>=EWWL_TOUCH_DOWN) changed=touch(s,e);
     }
+    bind_editor(s);
     desktop_dispatch_end(s->id,changed);
 }
 
@@ -313,6 +348,7 @@ static int draw(surface_t *s) {
     full=false;
     damaged=0;
     nsh_wl_render(s->image);
+    bind_editor(s);
     nsh_continue_paint(&s->frame,nsh_needs_render() && !classified);
     if(nsh_failed()) return -2;
     int rc=ewwl_present_damage(s->window,s->image->buffer,damage,full ? 0:damaged);
@@ -335,6 +371,7 @@ static void lost(surface_t *s) {
     nsh_wl_blur();
     ewwl_close(s->window);
     s->window=NULL;
+    s->editor=s->contacts=0;
     s->configured=s->focus=s->shown=s->down=s->drag=s->pasting=false;
     memset(s->keys,0,sizeof(s->keys));
     nsh_invalidate(&s->frame,FRAME_LAYOUT);
@@ -352,6 +389,7 @@ int nsh_wl_run(const char *title,int width,int height) {
             if(!root->mapped || attempts>=8) goto done;
             if(root->image) { width=root->image->w; height=root->image->h; }
             root->window=ewwl_open_app(title,width,height,app_id,NULL);
+            if(root->window) ewwl_enable_touch(root->window);
             retry=kernel_tic_ms(0)+(100u<<(attempts<4 ? attempts:4));
             attempts++;
         }

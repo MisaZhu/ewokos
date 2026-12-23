@@ -668,10 +668,88 @@
   let offsets = new Map(), zooms = new Map();
   let inputId = -1, scrollIndex, shown = "";
   let previousInputs;
+  // The font engine measures 16-bit units. Keep scalar values intact in the
+  // model, and render an unambiguous label for unsupported supplementary glyphs.
+  function displayString(s) {
+    return globalThis.nativeWayland && typeof s==="string" ?
+      s.replace(/[\u{10000}-\u{10ffff}]/gu,c=>"[U+"+c.codePointAt(0).toString(16).toUpperCase()+"]") : s;
+  }
+  if(globalThis.nativeWayland) {
+    let sequence=0;
+    const editor=()=>{
+      const n=nodes?.[inputId];
+      return n?.type==="Input" && !n.props.disabled && !n.props.__terminal ? n:null;
+    };
+    globalThis.nshEditor=()=>{
+      const n=editor();
+      if(!n) { tree.editorKey=null; return 0; }
+      const key=inputId+":"+n.identity;
+      if(tree.editorKey!==key) {
+        tree.editorKey=key;
+        tree.editGeneration=++sequence;
+        tree.selectAll=false;
+      }
+      return tree.editGeneration;
+    };
+    globalThis.nshCopyText=()=>{
+      const n=editor();
+      return n && !n.props.masked ? n.value:null;
+    };
+    globalThis.nshCommit=(text,command)=>{
+      const n=editor();
+      if(!n)return;
+      const p=n.props;
+      if(command===2) {
+        tree.selectAll=true;
+        p.onSelectionChange?.({start:0,end:n.value.length});
+        return;
+      }
+      if(p.readOnly||p.readonly)return;
+      let next=tree.selectAll?"":n.value;
+      if(command===1) {
+        const chars=Array.from(next);
+        chars.pop();
+        next=chars.join("");
+      } else {
+        const clean=text.replace(/[\x00-\x09\x0b-\x1f\x7f]/g,"");
+        next+=p.multiline?clean:clean.replace(/\n/g,"");
+      }
+      tree.selectAll=false;
+      if(p.maxLength>0)next=Array.from(next).slice(0,p.maxLength).join("");
+      if(next!==n.value) {
+        n.value=next;
+        invalidateNode(n);
+        p.onChange?.(next);
+        p.onSelectionChange?.({start:next.length,end:next.length});
+      }
+    };
+    globalThis.nshGesture=(kind,x,y,dx,dy)=>{
+      if(!nodes)return;
+      if(!kind || kind===1) {
+        if(drag)cancelDrag();
+        if(nodes.xwin)widgetEvent("cancel",0,0,0);
+        classPointer("styleActive","active:",null,y);
+        if(!kind)return;
+      }
+      if(kind===1) {
+        const n=nodes.findLast(n=>n.props.onLongPress && !n.props.disabled && inside(n.visible,x,y));
+        if(n)n.props.onLongPress({x:x-n.box[0],y:y-n.box[1]});
+      } else if(kind===2) {
+        if(dy)scrollAt(x,y,-Math.round(dy/256));
+      } else if(kind===3 && dx>0) {
+        const n=nodes.findLast(n=>n.type==="Scroll" && n.props.maximumZoomScale>1 && inside(n.visible,x,y));
+        if(!n)return;
+        const old=zooms.get(n.scroll), scale=old?.scale??1;
+        scrollRef(n).zoomTo({scale:scale*dx/256,x:(x-n.box[0]+(old?.left||0))/scale,
+            y:(y-n.box[1]+(offsets.get(n.scroll)||0))/scale});
+      }
+    };
+  }
   function focusInput(n) {
     if(n?.props.disabled || (n?.id??-1)===inputId) return;
     const previous=nodes[inputId];
     inputId=n?.id??-1;
+    if(globalThis.nativeWayland)tree.editorKey=null;
     previous?.props.onBlur?.();
     n?.props.onFocus?.();
     armed.clear();
@@ -1177,8 +1255,8 @@
     const identity=(input||props.focusable) && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
     const previous=input && previousInputs.get(id);
     const value=input && String(props.value??(previous?.identity===identity?previous.value:props.defaultValue)??"");
-    const label=input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
-      : type===Text?flatten(props.children):"";
+    const label=displayString(input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
+      : type===Text?flatten(props.children):"");
     let lines=[],tw=0;
     if(label) {
       const limit=s.numberOfLines;
@@ -1273,11 +1351,11 @@
       else if(n.type===Text && n.lines.length>1)type="Text";
       else if(p.__cols>1)type="Grid";
       const meta=p.__meta || (p.__cols>1?{columns:p.__cols}:null);
-      const text=input?n.value:p.__text??n.label;
+      const text=displayString(input?n.value:p.__text??n.label);
       const b=n.box,c=n.paintClip||n.visible;
       if(nodes.direct)return directWidget(n.id,n.parent,type,b,c,flags,text,paint,meta);
       sendWidget([n.id,n.parent,type,b[0],b[1],b[2],b[3],c[0],c[1],c[2],c[3],flags,text,paint,meta]);
-    } else nativeXwinNode(n.id,n.parent,type,...n.box,...(n.paintClip||n.visible),flags,input?n.value:n.label,paint);
+    } else nativeXwinNode(n.id,n.parent,type,...n.box,...(n.paintClip||n.visible),flags,displayString(input?n.value:n.label),paint);
   }
   // Keep the layout identity independent of the dense paint slot. Component
   // owners follow TSX keys. Within one component key primitives by their
@@ -2683,6 +2761,10 @@
   // Keep both shifts distinct (ewoksys/keydef.h), even across auto-repeat.
   let held = new Set(), armed = new Set();
   if(globalThis.nativeFeature) globalThis.nshBlur=()=>{
+    if(globalThis.nativeWayland && tree) {
+      tree.editorKey=null;
+      if(nodes)globalThis.nshGesture(0,0,0,0,0);
+    }
     held.clear();
     armed.clear();
     if(drag) cancelDrag();
@@ -2715,6 +2797,13 @@
         if(value===27) focusInput(null);
         else if(value===13 && !p.multiline) p.onSubmit?.({value:text});
         else if(!p.readOnly && !p.readonly && !p.disabled && !ctrl) {
+          if(globalThis.nativeWayland) {
+            if(value===127||value===8)nshCommit("",1);
+            else if(value===13)nshCommit("\n",0);
+            // Physical printable keys notify handlers. The matching UTF-8
+            // commit arrives separately and is the only insertion path.
+            return false;
+          }
           let next=text;
           const editable=value===127||value===8||(value>=32&&value<127)||(value>=0x4e00&&value<=0x9fff);
           if(nodes.xwin && !p.multiline && editable) {

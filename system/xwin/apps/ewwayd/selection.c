@@ -24,12 +24,48 @@ static int send_text(peer_t *p,word id,unsigned op,const char *text) {
     return queue(p,id,op,args,1+padded_words(bytes));
 }
 
-static int ime(peer_t *p,unsigned op,const char *s) {
-    if(!p || p!=focus || !p->id[EW_TEXT] || !s) return -1;
-    return send_text(p,p->id[EW_TEXT],op,s);
+/* Reject truncated sequences, overlong encodings, UTF-16 surrogates and
+ * code points beyond U+10FFFF before storing text from another client. */
+static int valid_utf8(const char *str) {
+    const unsigned char *s=(const unsigned char*)str;
+    while(*s) {
+        unsigned c=*s++;
+        if(c<128) continue;
+        if(c<0xc2 || c>0xf4) return 0;
+        unsigned extra=c<0xe0 ? 1:c<0xf0 ? 2:3;
+        if((c==0xe0 && *s<0xa0) || (c==0xed && *s>=0xa0) ||
+           (c==0xf0 && *s<0x90) || (c==0xf4 && *s>=0x90)) return 0;
+        while(extra--) if((*s++&0xc0)!=0x80) return 0;
+    }
+    return 1;
 }
-int text_commit(peer_t *p,const char *s) { return ime(p,1,s); }
-int text_preedit(peer_t *p,const char *s) { return ime(p,2,s); }
+
+int text_enabled(peer_t *p) {
+    return p && p==focus && p->conn->pixels &&
+        (p->id[EW_INPUT] ? p->conn->text_token!=0:p->id[EW_TEXT]!=0);
+}
+
+/* Every queued event identifies both the surface and its edit context.
+ * Receivers discard stale tokens even when the same surface is refocused. */
+static int tagged(peer_t *p,unsigned op,const char *s) {
+    size_t bytes=strlen(s)+1;
+    if(!p->conn->text_token || bytes>sizeof(clipboard)) return -1;
+    word args[515]={p->id[SURFACE],p->conn->text_token,bytes};
+    memcpy(args+3,s,bytes);
+    return queue(p,p->id[EW_INPUT],op,args,3+padded_words(bytes));
+}
+
+static int ime(peer_t *p,unsigned op,const char *s) {
+    if(!text_enabled(p) || !s || !valid_utf8(s)) return -1;
+    if(p->id[EW_INPUT]) return tagged(p,op,s);
+    return send_text(p,p->id[EW_TEXT],op+1,s);
+}
+int text_commit(peer_t *p,const char *s) { return ime(p,0,s); }
+int text_preedit(peer_t *p,const char *s) { return ime(p,1,s); }
+int text_action(peer_t *p,unsigned code) {
+    if(!text_enabled(p) || !p->id[EW_INPUT] || (code!=14 && code!=28)) return -1;
+    return queue(p,p->id[EW_INPUT],3,(word[]){p->id[SURFACE],p->conn->text_token,code},3);
+}
 
 static void notify_selection(peer_t *p) {
     if(!p || !p->id[DATA_DEVICE]) return;
@@ -50,6 +86,10 @@ static void notify_selection(peer_t *p) {
 
 void selection_focus(peer_t *old,peer_t *now) {
     if(old) {
+        if(old->conn->text_token) {
+            tagged(old,1,"");
+            old->conn->text_token=0;
+        }
         old->conn->owner->selection_serial=0;
         old->conn->owner->offered=0;
     }
@@ -94,6 +134,22 @@ int selection_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned
     connection_t *c=p->conn;
     int focused=focus && focus->conn->owner==c;
     if(kind>=0xff000000u && kind<0xff000008u) return offer_request(p,kind,op,a,n);
+    if(kind==EW_INPUT) {
+        if(op>1 || n!=2 || !a[0]) return -1;
+        /* Focus can change while a request is in flight. Never retarget it. */
+        if(!focused || focus->id[SURFACE]!=a[0] || !focus->conn->pixels) return 0;
+        connection_t *target=focus->conn;
+        if(op==1) {
+            if(!a[1] || target->text_token!=a[1]) return 0;
+            return tagged(focus,2,clipboard);
+        }
+        if(target->text_token!=a[1]) {
+            if(target->text_token) tagged(focus,1,"");
+            shell_text_reset();
+            target->text_token=a[1];
+        }
+        return 0;
+    }
     if(kind==EW_TEXT) {
         /* Read-only liveness query. No process control requests are exposed. */
         if(op==2 && n==1 && native_mode) {
@@ -107,7 +163,7 @@ int selection_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned
         if(op==1 && !n)
             return send_text(p,p->id[EW_TEXT],0,focused ? clipboard:"");
         const char *s=get_string(a,n,sizeof(clipboard));
-        if(op || !s) return -1;
+        if(op || !s || !valid_utf8(s)) return -1;
         if(focused) memcpy(clipboard,s,a[0]);
         return 0;
     }

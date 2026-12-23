@@ -14,10 +14,11 @@
 
 typedef uint32_t word;
 enum { DISPLAY=1, REGISTRY, SYNC, COMPOSITOR, SHM, WM, SEAT, TEXT, SURFACE,
-       XDG, TOP, POINTER, KEYBOARD, POOL, BUF_A, BUF_B, FRAME, WINDOW, STRIDE=32, WINDOWS=12 };
+       XDG, TOP, POINTER, KEYBOARD, POOL, BUF_A, BUF_B, FRAME, WINDOW, INPUT, GESTURE, TOUCH, STRIDE=32, WINDOWS=12 };
 static const char *const interfaces[] = {
     [COMPOSITOR]="wl_compositor", [SHM]="wl_shm", [WM]="xdg_wm_base",
-    [SEAT]="wl_seat", [TEXT]="ew_text_v1", [WINDOW]="ew_window_v1"
+    [SEAT]="wl_seat", [TEXT]="ew_text_v1", [WINDOW]="ew_window_v1",
+    [INPUT]="ew_input_v1", [GESTURE]="ew_gesture_v1"
 };
 typedef union {
     struct cmsghdr align;
@@ -32,7 +33,9 @@ typedef struct {
     unsigned used, queued, offset;
     word input[1024];
     unsigned char output[8192];
-    word globals[WINDOW+1], next, pointer, keyboard;
+    int want_touch;
+    struct { word surface; int id,x,y; } touches[10];
+    word globals[GESTURE+1], next, pointer, keyboard;
     int bound, xrgb, seat, keymap;
     ewwl_t *windows[WINDOWS];
 } display_t;
@@ -44,7 +47,8 @@ typedef struct event_node {
 
 struct ewwl {
     display_t *d;
-    word base;
+    word base,token;
+    int input_enabled,touch_frame;
     event_node_t *head,*tail;
     unsigned pending;
     int closed,failed,focus,mods,x,y;
@@ -198,6 +202,8 @@ void ewwl_close(ewwl_t *c) {
     if(!c) return;
     display_t *d=c->d;
     unsigned remaining=0;
+    for(unsigned k=0;k<10;k++)
+        if(d->touches[k].surface==object(c,SURFACE)) d->touches[k].surface=0;
     for(unsigned i=0;i<WINDOWS;i++) {
         if(d->windows[i]==c) d->windows[i]=NULL;
         if(d->windows[i]) remaining++;
@@ -288,8 +294,9 @@ int ewwl_set_mode(ewwl_t *c,int mode) {
 
 static int bind_window(ewwl_t *c) {
     CHECK(!c->d->bound);
-    for(unsigned i=COMPOSITOR;i<=WINDOW;i++) {
-        if(!interfaces[i] || ((i==TEXT || i==WINDOW) && !c->d->globals[i])) continue;
+    for(unsigned i=COMPOSITOR;i<=GESTURE;i++) {
+        if(!interfaces[i] || ((i>=TEXT) && !c->d->globals[i])) continue;
+        if(i==GESTURE && !c->d->want_touch) continue;
         CHECK(c->d->globals[i]);
         unsigned len=strlen(interfaces[i])+1, n=(len+3)/4;
         word args[16]={c->d->globals[i],len};
@@ -382,13 +389,30 @@ int ewwl_present_damage(ewwl_t *c,const word *pixels,const ewwl_rect_t *r,unsign
     return 0;
 }
 
+int ewwl_enable_touch(ewwl_t *c) {
+    CHECK(c && !c->d->bound);
+    c->d->want_touch=1;
+    return 0;
+}
+
+int ewwl_set_input(ewwl_t *c,word token) {
+    CHECK(live(c));
+    if(!c->d->globals[INPUT]) return 0;
+    CHECK(!token || c->focus);
+    if(c->token!=token) SEND(INPUT,0,object(c,SURFACE),token);
+    c->input_enabled=1;
+    c->token=token;
+    return 1;
+}
+
 int ewwl_copy(ewwl_t *c,const char *s) {
     CHECK(c && c->focus && c->d->globals[TEXT] && !c->closed && !c->failed);
     return string_request(c,TEXT,0,s);
 }
 int ewwl_paste(ewwl_t *c) {
     CHECK(c && c->focus && c->d->globals[TEXT] && !c->closed && !c->failed);
-    SEND(TEXT,1);
+    if(c->token) SEND(INPUT,1,object(c,SURFACE),c->token);
+    else SEND(TEXT,1);
     return 0;
 }
 
@@ -423,6 +447,7 @@ static int keyboard(ewwl_t *c,ewwl_event_t *e,unsigned op,const word *a,unsigned
     } else if(op==1 || op==2) {
         CHECK(c->d->keymap && (op==1 ? n>=3 && a[2]==(n-3)*4:n==2) && a[1]==object(c,SURFACE));
         c->focus=op==1;
+        if(!c->focus) c->token=0;
         c->mods=0;
         e->type=EWWL_FOCUS;
     } else if(op==4) {
@@ -435,7 +460,7 @@ static int keyboard(ewwl_t *c,ewwl_event_t *e,unsigned op,const word *a,unsigned
         e->type=EWWL_KEY;
         e->code=a[2];
         e->down=a[3];
-        if(e->down) {
+        if(e->down && !c->input_enabled) {
             c->printable=ewwl_printable(a[2],c->mods);
             c->printable_code=e->code;
         }
@@ -448,7 +473,7 @@ static int dispatch(ewwl_t *c,ewwl_event_t *e,word id,unsigned op,const word *a,
     case REGISTRY:
         CHECK(!op && n>=4 && a[1] && a[1]<=4*(n-3) && (a[1]+3)/4==n-3 &&
               !((const char*)(a+2))[a[1]-1] && a[n-1]>=1);
-        for(unsigned i=COMPOSITOR;i<=WINDOW;i++)
+        for(unsigned i=COMPOSITOR;i<=GESTURE;i++)
             if(interfaces[i] && !c->d->globals[i] && strlen(interfaces[i])+1==a[1] &&
                !memcmp(a+2,interfaces[i],a[1])) c->d->globals[i]=a[0];
         break;
@@ -475,6 +500,7 @@ static int dispatch(ewwl_t *c,ewwl_event_t *e,word id,unsigned op,const word *a,
         if(!c->d->seat) {
             SEND(SEAT,0,POINTER);
             SEND(SEAT,1,KEYBOARD);
+            if(c->d->want_touch && (a[0]&4)) SEND(SEAT,2,TOUCH);
             c->d->seat=1;
         }
         break;
@@ -500,6 +526,31 @@ static int dispatch(ewwl_t *c,ewwl_event_t *e,word id,unsigned op,const word *a,
             if(a[1]) e->x=(int)a[2]/256;
             else e->y=(int)a[2]/256;
         }
+        break;
+    case GESTURE:
+        CHECK(!op && n==7 && a[0]==object(c,SURFACE) && a[2]>=1 && a[2]<=3);
+        e->time_ms=a[1];
+        e->type=EWWL_LONG_PRESS+a[2]-1;
+        e->x=(int)a[3]/256;
+        e->y=(int)a[4]/256;
+        e->dx_fixed=(int)a[5];
+        e->dy_fixed=(int)a[6];
+        break;
+    case INPUT:
+        CHECK(op<=3 && n>=3 && a[0]==object(c,SURFACE));
+        if(!c->focus || !c->token || a[1]!=c->token) break;
+        e->token=a[1];
+        if(op==3) {
+            CHECK(n==3 && (a[2]==14 || a[2]==28));
+            e->type=EWWL_SOFT_KEY;
+            e->code=a[2];
+            break;
+        }
+        CHECK(n>=4 && a[2] && a[2]<=sizeof(e->text) && (a[2]+3)/4==n-3 &&
+              !((const char*)(a+3))[a[2]-1]);
+        memcpy(e->text,a+3,a[2]);
+        CHECK(strlen(e->text)==a[2]-1);
+        e->type=op==0 ? EWWL_TEXT:op==1 ? EWWL_PREEDIT:EWWL_PASTE;
         break;
     case TEXT:
         CHECK(op<=2 && n>=2 && a[0] && a[0]<=sizeof(e->text) &&
@@ -563,7 +614,7 @@ static void describe_event(const ewwl_t *c,ewwl_event_t *e) {
     e->focus=c->focus;
     e->w=c->w;
     e->h=c->h;
-    if(e->type!=EWWL_AXIS) { e->x=c->x; e->y=c->y; }
+    if(e->type!=EWWL_AXIS && e->type<EWWL_TOUCH_DOWN) { e->x=c->x; e->y=c->y; }
 }
 
 /* Each window has its own event queue. An unresponsive sibling may lose
@@ -586,11 +637,65 @@ static int post(ewwl_t *c,ewwl_event_t *e) {
     return 0;
 }
 
+/* wl_touch.motion/up carry only the contact ID. Keep ownership fixed
+ * until up, cancel, or destruction of the original surface. */
+static int touch(display_t *d,unsigned op,const word *a,unsigned n) {
+    ewwl_event_t e={0};
+    if(op==3 || op==4) {
+        CHECK(!n);
+        for(unsigned i=0;i<WINDOWS;i++) {
+            ewwl_t *c=d->windows[i];
+            if(!c || c->closed || c->failed) continue;
+            if(op==4) {
+                for(unsigned k=0;k<10;k++) if(d->touches[k].surface==object(c,SURFACE)) {
+                    e.type=EWWL_TOUCH_CANCEL;
+                    e.touch_id=d->touches[k].id;
+                    post(c,&e);
+                }
+            } else if(c->touch_frame) {
+                e.type=EWWL_TOUCH_FRAME;
+                post(c,&e);
+            }
+            c->touch_frame=0;
+        }
+        if(op==4) memset(d->touches,0,sizeof(d->touches));
+        return 0;
+    }
+    CHECK((op==0 && n==6) || (op==1 && n==3) || (op==2 && n==4));
+    e.touch_id=(int)a[op==0 ? 3:op==1 ? 2:1];
+    e.time_ms=a[op==2 ? 0:1];
+    unsigned k=0;
+    while(k<10 && !(d->touches[k].surface && d->touches[k].id==e.touch_id)) k++;
+    if(!op) {
+        if(k==10) for(k=0;k<10 && d->touches[k].surface;k++) {}
+        CHECK(k<10);
+        d->touches[k].id=e.touch_id;
+        d->touches[k].surface=a[2];
+    }
+    if(k>=10) return 0;
+    word surface=d->touches[k].surface;
+    if(op!=1) {
+        d->touches[k].x=(int)a[n-2]/256;
+        d->touches[k].y=(int)a[n-1]/256;
+    } else d->touches[k].surface=0;
+    e.x=d->touches[k].x;
+    e.y=d->touches[k].y;
+    e.type=!op ? EWWL_TOUCH_DOWN:op==1 ? EWWL_TOUCH_UP:EWWL_TOUCH_MOTION;
+    for(unsigned i=0;i<WINDOWS;i++) {
+        ewwl_t *c=d->windows[i];
+        if(!c || c->closed || c->failed || object(c,SURFACE)!=surface) continue;
+        c->touch_frame=1;
+        return post(c,&e);
+    }
+    return 0;
+}
+
 static int route(ewwl_t *reader,word id,unsigned op,const word *a,unsigned n) {
     display_t *d=reader->d;
     word target=id;
     if(id==DISPLAY && op==1 && n==1) target=a[0];
-    if(id==WINDOW && n>=1) target=a[0];
+    if(id==TOUCH) return touch(d,op,a,n);
+    if((id==WINDOW || id==INPUT || id==GESTURE) && n>=1) target=a[0];
     if(id==KEYBOARD && op) {
         if((op==1 || op==2) && n>=2) d->keyboard=a[1];
         target=d->keyboard;

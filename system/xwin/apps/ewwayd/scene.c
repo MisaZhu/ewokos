@@ -1,4 +1,5 @@
 #include "wm.h"
+#include "touch.h"
 #include <ewoksys/kernel_tic.h>
 #include "shell.h"
 #include <font/font.h>
@@ -175,9 +176,18 @@ static peer_t *locate(int x,int y,int *part) {
     return NULL;
 }
 peer_t *hit_test(int x,int y) {
+    if(shell_enabled() && shell_overlay_hit(x,y)) return NULL;
     int part;
     peer_t *p=locate(x,y,&part);
     return part==CONTENT ? p:NULL;
+}
+
+/* Only drag handles need live pointer emulation. Toolbar keys, launchers
+ * and destructive decoration buttons wait for a confirmed single tap. */
+int touch_drag_target(int x,int y) {
+    int part;
+    if(shell_enabled() && shell_overlay_hit(x,y)) return 0;
+    return locate(x,y,&part) && (part==BAR || part==GRIP);
 }
 
 void scene_interactive(peer_t *p,int resize) {
@@ -205,7 +215,7 @@ int desktop_mouse(int x,int y,int down) {
         if(down>0) { wm_pick(x,y); decoration=1; }
         return down!=0;
     }
-    if(shell_enabled() && !decoration && !wm_full_at(x,y) && shell_mouse(x,y,down)) return 1;
+    if(shell_enabled() && !decoration && (shell_overlay_hit(x,y) || !wm_full_at(x,y)) && shell_mouse(x,y,down)) return 1;
     if(down>0 && !decoration) {
         int part;
         peer_t *p=locate(x,y,&part);
@@ -368,6 +378,7 @@ void scene_clip(graph_t *g,grect_t r) {
         popup_paint(p,g);
     }
     if(shell_enabled() && !full) shell_paint(g);
+    if(shell_enabled()) shell_overlay_paint(g);
     if(wm_overview) shell_overview(g);
     g->clip=old;
 }

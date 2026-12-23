@@ -21,6 +21,39 @@ static inline int gk_axis(int sample,int offset,int range,int pixels,int reverse
     return x>=pixels ? pixels-1:x;
 }
 
+/* A contact report contains edges only. Do not deliver any part before
+ * the advertised number of records, ids and transitions are validated. */
+typedef struct {
+    gk_record_t events[10];
+    unsigned expected,count,seen,down;
+} gk_frame_t;
+
+/* -1 invalid/cancel, 0 incomplete, 1 complete. A replacement header
+ * cancels the truncated sequence but still starts a new valid report. */
+static inline int gk_push(gk_frame_t *f,gk_record_t r) {
+    if(r.state==0x8000) {
+        int broken=f->expected!=0 || !r.x || r.x>10;
+        if(broken) f->down=0;
+        f->expected=r.x<=10 ? r.x:0;
+        f->count=f->seen=0;
+        return broken ? -1:0;
+    }
+    unsigned id=r.state&255,act=(r.state>>8)&127;
+    if(!f->expected || !(r.state&0x8000) || id>=10 || act<1 || act>3 ||
+       (f->seen&(1u<<id)) || !!(f->down&(1u<<id))==(act==1)) {
+        *f=(gk_frame_t){0};
+        return -1;
+    }
+    f->seen|=1u<<id;
+    f->events[f->count++]=r;
+    if(act==1) f->down|=1u<<id;
+    if(act==3) f->down&=~(1u<<id);
+    if(f->count<f->expected) return 0;
+    f->expected=0;
+    return 1;
+}
+
+/* Historical single-pointer test adapter. The native path uses gk_push. */
 typedef void (*gk_pointer_fn)(int x,int y,int state);
 enum { GK_DOWN, GK_DRAG, GK_UP };
 static inline void gk_cancel(gk_touch_t *s,gk_pointer_fn send) {

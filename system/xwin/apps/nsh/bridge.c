@@ -670,6 +670,48 @@ void nsh_wl_blur(void) {
     if(!failed) call("nshBlur",0,NULL,NULL);
 }
 
+int nsh_wl_editor(void) {
+    int editor=0;
+    budget=100000;
+    if(failed || call("nshEditor",0,NULL,&editor)) return 0;
+    return editor;
+}
+
+int nsh_wl_edit(const char *text,int command) {
+    if(failed) return 0;
+    budget=100000;
+    JSValue a[]={JS_NewString(ctx,text),JS_NewInt32(ctx,command)};
+    int error=call("nshCommit",2,a,NULL);
+    JS_FreeValue(ctx,a[0]);
+    return !error && signal_dirty();
+}
+
+int nsh_wl_copy(char *out,unsigned size) {
+    if(failed) return 0;
+    budget=100000;
+    JSValue global=JS_GetGlobalObject(ctx);
+    JSValue fn=JS_GetPropertyStr(ctx,global,"nshCopyText");
+    JSValue value=JS_Call(ctx,fn,global,0,NULL);
+    JS_FreeValue(ctx,fn);
+    JS_FreeValue(ctx,global);
+    if(JS_IsException(value)) { exception(); return 0; }
+    size_t n=0;
+    const char *s=JS_IsString(value) ? JS_ToCStringLen(ctx,&n,value):NULL;
+    int valid=s && n<size && !memchr(s,0,n);
+    if(valid) memcpy(out,s,n+1);
+    if(s) JS_FreeCString(ctx,s);
+    JS_FreeValue(ctx,value);
+    return valid;
+}
+
+int nsh_wl_gesture(int kind,int x,int y,int dx,int dy) {
+    if(failed) return 0;
+    budget=100000;
+    JSValue a[]={JS_NewInt32(ctx,kind),JS_NewInt32(ctx,x),JS_NewInt32(ctx,y),
+                 JS_NewInt32(ctx,dx),JS_NewInt32(ctx,dy)};
+    return !call("nshGesture",5,a,NULL) && signal_dirty();
+}
+
 static JSValue feature(JSContext *c,JSValueConst self,int argc,JSValueConst *argv) {
     static const char *names[]={"compiler","plot","terminal","shader","media","webview"};
     if(argc!=1) return JS_ThrowTypeError(c,"Expected feature");

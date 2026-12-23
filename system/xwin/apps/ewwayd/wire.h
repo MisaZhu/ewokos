@@ -16,7 +16,7 @@ static const struct sockaddr_un endpoint = {.sun_family=AF_UNIX,.sun_path="/tmp/
 #else
 static const struct sockaddr_un endpoint = {.sun_family=AF_UNIX,.sun_path="/tmp/wayland-0"};
 #endif
-enum { COMPOSITOR=1, SHM, WM, OUTPUT, SEAT, GLOBALS, EW_TEXT=GLOBALS, DATA_MANAGER, EXTRA_OUTPUT, GLOBAL_LIMIT=EXTRA_OUTPUT+7, EW_WINDOW=GLOBAL_LIMIT };
+enum { COMPOSITOR=1, SHM, WM, OUTPUT, SEAT, GLOBALS, EW_TEXT=GLOBALS, DATA_MANAGER, EXTRA_OUTPUT, GLOBAL_LIMIT=EXTRA_OUTPUT+7, EW_WINDOW=GLOBAL_LIMIT, EW_INPUT, GESTURE };
 #ifdef EWWAYD_LEGACY
 /* This endpoint deliberately advertises neither wl_shm nor wl_seat.
  * Only the bundled client understands the SysV pool and raw key messages. */
@@ -42,7 +42,8 @@ static inline unsigned padded_words(unsigned bytes) {
 /* Both registry.global and registry.bind begin with name, interface, version. */
 static inline unsigned describe(word *args, unsigned name) {
     unsigned kind=name>=EXTRA_OUTPUT ? OUTPUT:name;
-    const char *iface=name==EW_WINDOW ? "ew_window_v1":names[kind];
+    const char *iface=name==EW_WINDOW ? "ew_window_v1":name==EW_INPUT ? "ew_input_v1":
+                      name==GESTURE ? "ew_gesture_v1":names[kind];
     unsigned len = strlen(iface)+1;
     args[0] = name;
     args[1] = len;
@@ -52,7 +53,7 @@ static inline unsigned describe(word *args, unsigned name) {
 }
 
 static inline int description_valid(const word *args, unsigned count) {
-    if(count < 3 || !args[0] || args[0]>EW_WINDOW) return 0;
+    if(count < 3 || !args[0] || args[0]>GESTURE) return 0;
     if(args[0]<EXTRA_OUTPUT && !names[args[0]]) return 0;
     word expected[16] = {0};
     return describe(expected,args[0]) == count &&

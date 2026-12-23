@@ -54,7 +54,7 @@ static graph_t *wall,*icons[APP_COUNT],*logo;
 int shell_p4_path;
 #endif
 static font_t *font,*chinese;
-static int menu,pressed,ime,offset;
+static int menu,pressed,ime,offset,soft,shift;
 static char composition[25];
 static const char *choices="";
 static const struct { const char *key,*value; } table[]={
@@ -84,7 +84,7 @@ static void lookup(void) {
     if(!phrase)
         for(unsigned i=0;i<sizeof(table)/sizeof(*table);i++)
             if(!strcmp(table[i].key,composition)) { choices=table[i].value; break; }
-    if(focus && focus->id[EW_TEXT]) text_preedit(focus,composition);
+    if(text_enabled(focus)) text_preedit(focus,composition);
     redraw=1;
 }
 
@@ -109,8 +109,9 @@ void shell_init(void) {
     const char *exe="/apps/ewwayd/ewwayd";
 #ifdef EWWAYD_GK_NATIVE
     exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
-    if(shell_p4_path==5 || shell_p4_path==6) {
-#define GK_COMMAND(cmd) (shell_p4_path==6 ? "/home/misa/wlp6/" cmd : "/home/misa/wlp5/" cmd)
+    if(shell_p4_path==5 || shell_p4_path==6 || shell_p4_path==7) {
+#define GK_COMMAND(cmd) (shell_p4_path==7 ? "/home/misa/wlp7/" cmd : \
+                         shell_p4_path==6 ? "/home/misa/wlp6/" cmd : "/home/misa/wlp5/" cmd)
         exe=GK_COMMAND("ewwayd");
         nsh_path=apps[2].command=GK_COMMAND("wlnsh");
         apps[3].command=GK_COMMAND("palette");
@@ -487,7 +488,10 @@ void shell_paint(graph_t *g) {
         }
     }
     label(g,g->w-235,10,ime ? "Pinyin":"ABC",15,0xff8bdccd);
-    label(g,g->w-120,10,"Wayland",15,0xffe9edf6);
+    if(text_enabled(focus) && focus->id[EW_INPUT]) {
+        graph_fill_round(g,g->w-132,5,120,30,8,soft ? 0xff246bd3:0xff344863);
+        label(g,g->w-112,10,soft ? "Hide keys":"Keyboard",15,0xffe9edf6);
+    } else label(g,g->w-120,10,"Wayland",15,0xffe9edf6);
     graph_fill_round(g,mid-half_width,base-31,2*half_width,72,24,0x340b1727);
     graph_fill_round(g,mid-half_width,base-35,2*half_width,72,24,paper);
     for(int r=0;r<row_count;r++) {
@@ -525,22 +529,158 @@ void shell_paint(graph_t *g) {
         if(notice>=0 && pending[notice].pid && !pending[notice].cancel)
             label(g,x+340,y+15,"Cancel",15,0xffffb68a);
     }
+}
+
+/* The same logical-pixel geometry drives hit testing and painting. */
+typedef struct { int x,y,w,h; } keys_t;
+static keys_t layout(void) {
+    int w=(desktop_w-24)/10,h=(desktop_h-144)/5;
+    if(w>72) w=72;
+    if(h>52) h=52;
+    if(w<1) w=1;
+    if(h<1) h=1;
+    return (keys_t){desktop_w/2-5*w,desktop_h-12-5*h,w,h};
+}
+
+static int candidate_y(void) { return soft ? layout().y-90:desktop_h-180; }
+
+static void toggle_keys(void) {
+    if(!text_enabled(focus) || !focus->id[EW_INPUT]) return;
+    soft=!soft;
+    shift=menu=0;
+    redraw=1;
+}
+
+static const char *const caps[5][10]={
+    {"1","2","3","4","5","6","7","8","9","0"},
+    {"q","w","e","r","t","y","u","i","o","p"},
+    {"a","s","d","f","g","h","j","k","l","Del"},
+    {"Shift","z","x","c","v","b","n","m","é","🙂"},
+    {"中英",",",".","Space",NULL,NULL,NULL,"Enter",NULL,"Hide"}
+};
+
+void shell_overlay_paint(graph_t *g) {
+    if(!shell_enabled() || !text_enabled(focus)) return;
     if(*composition) {
-        int x=mid-216,y=base-130;
+        int x=desktop_w/2-216,y=candidate_y();
         graph_fill_round(g,x,y,432,82,14,0xff152539);
         label(g,x+16,y+9,composition,19,0xff8bdccd);
+        if(!phrase && strlen(choices)>18) {
+            label(g,x+338,y+7,"<",19,offset ? 0xffffffff:0xff66758a);
+            label(g,x+394,y+7,">",19,offset+18<(int)strlen(choices) ? 0xffffffff:0xff66758a);
+        }
         if(phrase) label(g,x+16,y+42,choices,20,0xffffffff);
-        else for(int i=0;i<6 && offset+3*i<(int)strlen(choices);i++) {
+        else for(int i=0;i<6 && offset+3*i+3<=(int)strlen(choices);i++) {
             char item[8]={'1'+i,' ',0};
             memcpy(item+2,choices+offset+3*i,3);
             label(g,x+16+i*68,y+42,item,19,0xffffffff);
         }
     }
+    if(!soft) return;
+    keys_t b=layout();
+    graph_fill_round(g,b.x-8,b.y-7,10*b.w+16,5*b.h+14,14,0xff152539);
+    for(int j=0;j<5;j++) for(int i=0;i<10;i++) {
+        const char *key=caps[j][i];
+        if(!key) continue;
+        int x=b.x+i*b.w,y=b.y+j*b.h;
+        int span=j==4 && i==3 ? 4:j==4 && i==7 ? 2:1;
+        int accent=(j==3 && !i && shift) || (j==4 && ((!i && ime) || i==7));
+        int action=(j==3 && !i) || (j==2 && i==9) || (j==4 && (!i || i==9));
+        graph_fill_round(g,x+3,y+3,span*b.w-6,b.h-6,8,
+                         accent ? 0xff246bd3:action ? 0xffc8d9e9:0xfff7f9fc);
+        word ink=accent ? 0xffffffff:0xff1e3049;
+        int mid=x+span*b.w/2,base=y+b.h/2;
+        if(j==3 && i==9) {
+            graph_fill_circle(g,mid,base,13,0xffffbd42);
+            graph_fill_circle(g,mid-5,base-3,2,ink);
+            graph_fill_circle(g,mid+5,base-3,2,ink);
+            graph_fill_rect(g,mid-4,base+6,9,2,ink);
+            graph_fill_rect(g,mid-6,base+4,2,2,ink);
+            graph_fill_rect(g,mid+5,base+4,2,2,ink);
+            continue;
+        }
+        char upper[2]={0};
+        if(shift && key[0]>='a' && key[0]<='z' && !key[1]) {
+            upper[0]=key[0]-32;
+            key=upper;
+        }
+        int size=action || span>1 ? 15:19;
+        int width=(unsigned char)key[0]>=128 ? (i ? 12:30):(int)strlen(key)*(size+1)/2;
+        label(g,mid-width/2,base-size/2-2,key,size,ink);
+    }
+}
+
+static int keyboard_hit(int x,int y) {
+    if(!shell_enabled() || !text_enabled(focus)) return 0;
+    int cy=candidate_y();
+    if(*composition && y>=cy && y<cy+82 && x>=desktop_w/2-216 && x<desktop_w/2+216) return 1;
+    keys_t b=layout();
+    return soft && y>=b.y-7 && y<b.y+5*b.h+7 && x>=b.x-8 && x<b.x+10*b.w+8;
+}
+
+int shell_overlay_hit(int x,int y) {
+    return pressed || menu || keyboard_hit(x,y);
+}
+
+static void tap_key(int x,int y) {
+    keys_t b=layout();
+    int cy=candidate_y();
+    if(*composition && y>=cy && y<cy+82) {
+        int u=x-desktop_w/2+216;
+        if(y<cy+38) {
+            if(u>=318) shell_key(u<372 ? 12:13,1,0);
+        } else if(*choices && u>=10 && u<418) shell_key(2+(u-10)/68,1,0);
+        return;
+    }
+    if(!soft || x<b.x || y<b.y || x>=b.x+10*b.w || y>=b.y+5*b.h) return;
+    int i=(x-b.x)/b.w,j=(y-b.y)/b.h;
+    if(j==3 && !i) { shift=!shift; return; }
+    if(j==4 && i==9) { toggle_keys(); return; }
+    if(j==4 && !i) { shell_key(57,1,4); return; }
+    if(j==2 && i==9) {
+        if(!shell_key(14,1,0)) text_action(focus,14);
+        return;
+    }
+    if(j==4 && i>=7) {
+        if(!shell_key(28,1,0)) text_action(focus,28);
+        return;
+    }
+    if(j==4 && i>=3) {
+        if(!shell_key(57,1,0)) text_commit(focus," ");
+        return;
+    }
+    const char *key=caps[j][i];
+    if(key[0]>='a' && key[0]<='z') {
+        if(!shift && ime) {
+            for(unsigned c=0;c<sizeof(letters);c++) if(letters[c]==key[0]) {
+                shell_key(c,1,0);
+                return;
+            }
+        }
+        if(shift) {
+            char upper[2]={key[0]-32,0};
+            shift=0;
+            text_commit(focus,upper);
+            return;
+        }
+    }
+    if(j==0 && *composition && i<6) { shell_key(2+i,1,0); return; }
+    if(*composition) shell_key(57,1,0);
+    text_commit(focus,key);
 }
 
 int shell_mouse(int x,int y,int down) {
     if(pressed) { if(down<0) pressed=0; return 1; }
+    if(keyboard_hit(x,y)) {
+        if(down>0) { tap_key(x,y); pressed=redraw=1; }
+        return 1;
+    }
     if(down<=0) return 0;
+    if(y>=0 && y<40 && x>=desktop_w-132 && x<desktop_w && text_enabled(focus) && focus->id[EW_INPUT]) {
+        toggle_keys();
+        pressed=1;
+        return 1;
+    }
     if(desktop_w>=752 && y>=0 && y<40 && x>=270 && x<470) {
         menu=0;
         if(x<378) wm_toggle();
@@ -556,13 +696,9 @@ int shell_mouse(int x,int y,int down) {
         pressed=1;
         return 1;
     }
-#if defined(EWWAYD_LEGACY) || defined(EWWAYD_GK_NATIVE)
     if(y>=0 && y<40 && x>=desktop_w-248 && x<desktop_w-140) {
         shell_key(57,1,4);
     } else if(y>=0 && y<40 && x>=0 && x<270) {
-#else
-    if(y<40 && x<270) {
-#endif
         menu=!menu;
         klog("SHELL_MENU %d\n",menu);
     } else if(menu) {
@@ -584,15 +720,24 @@ int shell_mouse(int x,int y,int down) {
     return 1;
 }
 
+void shell_text_reset(void) {
+    composition[0]=0;
+    choices="";
+    offset=phrase=shift=0;
+    redraw=1;
+}
+
 void shell_focus(peer_t *p) {
     (void)p;
-    composition[0]=0;
+    shell_text_reset();
+    soft=0;
     menu=0;
     redraw=1;
 }
 
 int shell_key(unsigned code,int down,unsigned mods) {
     if(!shell_enabled() || !down) return 0;
+    if(code==37 && (mods&12)==12) { toggle_keys(); return 1; }
     if(wm_key(code,mods)) return 1;
     if((mods&8) && code==15) { shell_cycle(); return 1; }
     for(int r=0;r<row_count;r++)
@@ -606,7 +751,7 @@ int shell_key(unsigned code,int down,unsigned mods) {
         klog("IME_MODE %d\n",ime);
         return 1;
     }
-    if(!ime || !focus || !focus->id[EW_TEXT] || (mods&(4|8|64))) return 0;
+    if(!ime || !text_enabled(focus) || (mods&(4|8|64))) return 0;
     size_t len=strlen(composition);
     if(code<128 && letters[code]) {
         if(len+1<sizeof(composition)) {

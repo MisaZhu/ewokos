@@ -9,11 +9,15 @@ typedef struct ewwl ewwl_t;
 enum {
     EWWL_RESIZE=1, EWWL_FOCUS, EWWL_CLOSE, EWWL_FRAME,
     EWWL_KEY, EWWL_MOTION, EWWL_BUTTON, EWWL_AXIS,
-    EWWL_TEXT, EWWL_PASTE, EWWL_PREEDIT, EWWL_LEAVE, EWWL_STATE
+    EWWL_TEXT, EWWL_PASTE, EWWL_PREEDIT, EWWL_LEAVE, EWWL_STATE, EWWL_SOFT_KEY,
+    EWWL_TOUCH_DOWN, EWWL_TOUCH_MOTION, EWWL_TOUCH_UP, EWWL_TOUCH_CANCEL,
+    EWWL_TOUCH_FRAME, EWWL_LONG_PRESS, EWWL_SCROLL, EWWL_PINCH
 };
 enum { EWWL_SHIFT=1, EWWL_CTRL=2, EWWL_ALT=4, EWWL_CAPS=8, EWWL_SUPER=16 };
 typedef struct {
     int type,x,y,w,h,code,down,mods,focus;
+    uint32_t token,time_ms;
+    int touch_id,dx_fixed,dy_fixed;
     char text[2048];
 } ewwl_event_t;
 
@@ -30,6 +34,14 @@ int ewwl_mode(const ewwl_t *window);
 int ewwl_set_mode(ewwl_t *window,int mode);
 int ewwl_activate(ewwl_t *window);
 int ewwl_title(ewwl_t *window,const char *title);
+/* Opt in before polling the first window on a connection. All windows
+ * then receive logical touch coordinates. Gesture deltas use 24.8 units,
+ * and PINCH dx_fixed is a relative scale (256 = unchanged). */
+int ewwl_enable_touch(ewwl_t *window);
+/* Pass a fresh nonzero token on each editor focus change, 0 to disable.
+ * Returns 1 for ew_input_v1, 0 for the legacy keyboard path, -1 on error.
+ * Check event.token again when applying delayed edits in the application. */
+int ewwl_set_input(ewwl_t *window,uint32_t token);
 /* Wait until any connection needs pumping. Time is in milliseconds. */
 int ewwl_wait(ewwl_t *const *windows,unsigned count,int timeout);
 int ewwl_printable(int evdev,int mods);

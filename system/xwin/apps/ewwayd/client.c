@@ -8,8 +8,8 @@ static const char *app,*caption;
 static unsigned initial_w,initial_h;
 
 /* Fixed client object ids. Interface names and formats are checked before use. */
-enum { D=1,R,S,C,H,W,SURF,XDG,TOP,POOL,BUF,FRAME,OUT,ST,PTR,KBD,INPUT,TEXT,HEAD };
-enum { ALL_GLOBALS=(1u<<GLOBALS)-2, EVENT_WORDS=2+1+512 };
+enum { D=1,R,S,C,H,W,SURF,XDG,TOP,POOL,BUF,FRAME,OUT,ST,PTR,KBD,INPUT,TEXT,EDITOR,HEAD };
+enum { ALL_GLOBALS=(1u<<GLOBALS)-2, EVENT_WORDS=2+3+512 };
 #define REQUIRE(e) do { if(!(e)) { klog("EWWAYD_CLIENT_FAIL line=%d errno=%d\n",__LINE__,errno); return -1; } } while(0)
 
 static int request(int fd, word id, unsigned op, const word *a, unsigned n, int right) {
@@ -164,6 +164,14 @@ static int session(unsigned which, enum probe probe) {
         args[len]=TEXT;
         REQUIRE(!request(fd,R,0,args,len+1,-1));
     }
+    int editor=app && !strcmp(app,"notes") && (globals&(1u<<EW_INPUT));
+    word token=0;
+    if(editor) {
+        word args[16]={0};
+        unsigned len=describe(args,EW_INPUT);
+        args[len]=EDITOR;
+        REQUIRE(!request(fd,R,0,args,len+1,-1));
+    }
     if(app) for(unsigned i=EXTRA_OUTPUT;i<GLOBAL_LIMIT;i++) {
         if(!(globals & (1u<<i))) continue;
         word args[16]={0};
@@ -253,6 +261,10 @@ static int session(unsigned which, enum probe probe) {
 #endif
         } else if(m[0]==KBD && op==1 && n>=3 && m[3]==SURF && m[4]==(word)(n-3)*4) {
             keyboard=1;
+            if(editor) {
+                if(!++token) token++;
+                SEND(EDITOR,0,SURF,token);
+            }
             klog("WL_FOCUS %u\n",which);
         } else if(m[0]==KBD && op==2 && n==2 && m[3]==SURF) {
             keyboard=0;
@@ -263,7 +275,7 @@ static int session(unsigned which, enum probe probe) {
         } else if(m[0]==KBD && op==3 && n==4) {
             REQUIRE(keyboard && keymap);
             if(!app) klog("WL_KEY %u %u %u\n",which,m[4],m[5]);
-            if(app && m[5]) action=app_key(m[4],mods);
+            if(app && m[5]) action=app_key(m[4],mods,editor);
             if(!app && m[5] && m[4]==1 && which==2) {
                 klog("WL_DISCONNECT 2\n");
                 return 0; /* process exit, deliberately omit object destruction */
@@ -276,7 +288,22 @@ static int session(unsigned which, enum probe probe) {
                 remap=1;
                 drawn_w=drawn_h=0;
             }
-        } else if(app && m[0]==TEXT && op<=2 && n>=2) {
+        } else if(editor && m[0]==EDITOR && op<=3 && n>=3 && m[2]==SURF) {
+            if(!keyboard || m[3]!=token) continue;
+            if(op==3) {
+                REQUIRE(n==3 && (m[4]==14 || m[4]==28));
+                action=app_key(m[4],0,1);
+            } else {
+                REQUIRE(m[4] && m[4]<=2048 && padded_words(m[4])==(word)(n-3));
+                const char *str=(const char*)(m+5);
+                REQUIRE(!str[m[4]-1] && strlen(str)==m[4]-1);
+                if(op!=1) {
+                    app_paste(str);
+                    action=APP_DIRTY;
+                    if(op==2) klog("APP_PASTE %s\n",app);
+                }
+            }
+        } else if(app && !editor && m[0]==TEXT && op<=2 && n>=2) {
             REQUIRE(m[2] && m[2]<=2048 && padded_words(m[2])==(word)(n-1));
             char *str=(char*)(m+3);
             REQUIRE(!str[m[2]-1]);
@@ -357,7 +384,10 @@ static int session(unsigned which, enum probe probe) {
             memcpy(args+1,s,args[0]);
             REQUIRE(!request(fd,TEXT,0,args,1+padded_words(args[0]),-1));
             klog("APP_COPY %s\n",app);
-        } else if(action==APP_PASTE) SEND(TEXT,1);
+        } else if(action==APP_PASTE) {
+            if(editor) SEND(EDITOR,1,SURF,token);
+            else SEND(TEXT,1);
+        }
         else if(action==APP_DIRTY) dirty=pending=1;
         if(released && callback) {
             if(app && !ready) { ready=1; klog("APP_READY %s\n",app); }

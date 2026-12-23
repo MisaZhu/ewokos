@@ -1455,6 +1455,11 @@ JSValue event(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
         return JS_NewInt32(c,-1);
     const char *op=JS_ToCString(c,a[0]);
     if(!op) return JS_EXCEPTION;
+    if(!strcmp(op,"cancel")) {
+        JS_FreeCString(c,op);
+        t->root.drag(nullptr);
+        return JS_NewInt32(c,-1);
+    }
     bool key=!strcmp(op,"key");
     t->mask=!strcmp(op,"press")?Press|Input:!strcmp(op,"scroll")?Wheel:!strcmp(op,"drag")?(value==0?Drag:Drop):
         !strcmp(op,"hover")?Hover:0;

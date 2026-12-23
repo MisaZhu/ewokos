@@ -1,5 +1,7 @@
 # EwokOS 上的 Wayland 桌面可行性研究
 
+P7 的软键盘、拼音、触点和缩放配置见 [Wayland P7 触摸、文本与显示缩放](Wayland-P7.md)。
+
 P6 的窗口操作、客户端接口、资源限制和回归方法见 [Wayland P6 窗口管理与验收](Wayland-P6.md)。
 
 P5 的构建、原盘回归、实测数据和已知限制见 [Wayland P5 实现和复测](Wayland-P5.md)。
