@@ -1,3 +1,4 @@
+#include "dpi.h"
 #include "lock.h"
 #include "state.h"
 #include "native.h"
@@ -357,7 +358,8 @@ int selection_request(peer_t *p,unsigned kind,word id,unsigned op,const word *a,
         if(op==3 && n==2 && native_mode) {
             int accepted=0;
 #ifndef EWWAYD_LEGACY
-            if(a[1]==DISPLAY_WAKE || (a[1]==DISPLAY_SLEEP && !lock_active())) {
+            if(a[1]==DPI_QUERY) accepted=EW_DPI_STATE;
+            else if(a[1]==DISPLAY_WAKE || (a[1]==DISPLAY_SLEEP && !lock_active())) {
                 native_standby(a[1]==DISPLAY_SLEEP);
                 accepted=1;
             } else if(!native_sleeping())

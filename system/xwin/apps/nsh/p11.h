@@ -1,4 +1,6 @@
 #pragma once
+#define P12_STAGE "/home/misa/wlp12/"
+#define P12_TRIAL P12_STAGE "res/p11/"
 #define P11_RES "/apps/nsh/res/p11/"
 #define P11_STAGE "/home/misa/wlp11/"
 #define P11_TRIAL P11_STAGE "res/p11/"
