@@ -88,13 +88,19 @@ static int run(ewwl_t *c,int test) {
 int main(int argc,char **argv) {
     int reopen=argc==2 && !strcmp(argv[1],"--test-reopen");
     int test=reopen || (argc==2 && !strcmp(argv[1],"--test"));
+    /* Probes run outside the managed launcher and must not claim its id. */
+    if(test) {
+        unsetenv("EW_APP_ID");
+        unsetenv("EW_START_TOKEN");
+    }
     color=tiles[0];
     int rc=1;
     ewwl_t *c;
     unsigned attempts=0;
     for(;;) {
-        c=ewwl_open_app("Palette",360,260,"org.ewokos.palette",
-                        attempts ? NULL:getenv("EW_START_TOKEN"));
+        c=test ? ewwl_open("Palette",360,260) :
+            ewwl_open_app("Palette",360,260,"org.ewokos.palette",
+                          attempts ? NULL:getenv("EW_START_TOKEN"));
         mapped=0;
         rc=c ? run(c,test):1;
         ewwl_close(c);
@@ -110,7 +116,8 @@ int main(int argc,char **argv) {
         if(reopen) {
             if(rc) return 1;
             sleep(1);
-            c=ewwl_open_app("Palette",360,260,"org.ewokos.palette",NULL);
+            color=tiles[0];
+            c=ewwl_open("Palette",360,260);
             rc=c ? run(c,0):1;
             ewwl_close(c);
             klog("EWWL_REOPEN_EXIT %d\n",rc);
