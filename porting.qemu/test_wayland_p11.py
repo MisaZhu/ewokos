@@ -81,12 +81,39 @@ def trial(proc, work, _, timeout):
         if len(set(before[i:i+3] for i in range(0,len(before),3))) < 8:
             raise RuntimeError(f'{key} empty content')
         qmp(proc, 'screendump', filename=str(work / (key+'.png')), format='png')
-        if key in ('palette', 'calc', 'calendar', 'notes'):
+        def check_action(label, target, region, minimum=30):
+            # Compare a content region away from the button and focus ring.
+            move(proc, 16, 48)
+            left, top, width, height = region
+            initial = pixels(x+left, y+top, width, height)
+            click(proc, (x+target[0], y+target[1]))
+            move(proc, 16, 48)
+            changed = pixels(x+left, y+top, width, height)
+            qmp(proc, 'screendump', filename=str(work / (key+'-'+label+'.png')), format='png')
+            if sum(a!=b for a,b in zip(initial,changed)) < minimum:
+                raise RuntimeError(f'{key} {label} produced no content change')
+
+        if key == 'network':
+            check_action('rescan', (w-45,66), (10,166,320,55))
+            wait('ONLINE_SCAN 0')  # The guest has no wireless device.
+        elif key == 'browser':
+            check_action('guide', (65,170), (15,101,375,49))
+            check_action('back', (32,66), (15,101,375,49))
+            wait(r'ONLINE_PAGE 6[\s\S]*ONLINE_PAGE 4[\s\S]*ONLINE_PAGE 6')
+        elif key == 'media':
+            video = (w//2-100,h//2-45,200,90)
+            check_action('play', (164,h-32), video, 2000)
+            check_action('sound', (140,114), video, 2000)
+            wait('ONLINE_AUDIO_READY 240000 48000')
+            check_action('sample', (40,114), video, 2000)
+        elif key == 'palette':
+            check_action('copy', (31,60), (8,h-31,w-16,24))
+        elif key in ('calc', 'calendar', 'notes'):
             # Compare content after moving the pointer away. A cursor movement
             # alone must never count as a successful application interaction.
             move(proc, 16, 48)
             initial = pixels(x,y,w,h)
-            target = {'palette':(31,68), 'calc':(48,136), 'calendar':(26,66), 'notes':(45,65)}[key]
+            target = {'calc':(48,136), 'calendar':(26,66), 'notes':(45,65)}[key]
             click(proc, (x+target[0],y+target[1]))
             move(proc, 16,48)
             after = pixels(x,y,w,h)
