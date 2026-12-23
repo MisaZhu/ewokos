@@ -250,7 +250,10 @@ void shell_init(void) {
     }
     graph_t *src=NULL;
 #ifdef EWWAYD_GK_NATIVE
-    if(shell_p4_path==9) src=png_image_new("/home/misa/wlp9/ewok-endor.png");
+    if(shell_p4_path==9) {
+        src=png_image_new("/home/misa/wlp9/ewok-endor.png");
+        if(!src) src=png_image_new("/home/misa/wlp8/ewok-endor.png");
+    }
     if(shell_p4_path==8) src=png_image_new("/home/misa/wlp8/ewok-endor.png");
     if(shell_p4_path==7) src=png_image_new("/home/misa/wlp7/ewok-endor.png");
 #endif

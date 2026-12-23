@@ -1,6 +1,6 @@
 # Wayland P9 日常应用和跨进程数据交换
 
-P9 从 P8 的 `b8d189d5f` 开始实现。九个应用都能从 Applications 打开，无需在桌面外启动命令。自动验收使用 AArch64 QEMU，包含 Gaokun3 交叉编译程序的模拟部署。真机无 SSH 交互验收仍待单独执行。未修改亮度、音量驱动或 Gaokun3 启动配置。
+P9 从 P8 的 `b8d189d5f` 开始实现。九个应用都能从 Applications 打开，无需在桌面外启动命令。自动验收使用 AArch64 QEMU，包含 Gaokun3 交叉编译程序的模拟部署。Gaokun3 真机部署和验收范围见末节。未修改亮度、音量驱动或 Gaokun3 启动配置。
 
 ## 使用入口
 
@@ -69,10 +69,20 @@ python3 -B "$D/test_p9_data.py" "$T/waytest" --hvf --output "$T/v3"
 
 ## Gaokun3 验收步骤
 
-单独部署时使用 `/home/misa/wlp9`，保留 P8 目录。部署包包含 ewwayd、wl_status、daily、online、wlnsh、palette、ewok-endor.png 和 LICENSE-FFMPEG。只重开 Wayland 即可，不改默认启动项。进入桌面后按下面流程触摸操作，无需从 SSH 启动应用。
+单独部署时使用 `/home/misa/wlp9`，保留 P8 目录。完整部署包包含 ewwayd、wl_status、daily、online、wlnsh、palette、ewok-endor.png 和 LICENSE-FFMPEG。只重开 Wayland 即可，不改默认启动项。进入桌面后按下面流程触摸操作，无需从 SSH 启动应用。
 
 1. 在 Files 主目录新建一个未使用的文件名，输入文字、保存，返回列表再打开，确认文字一致。
 2. 在 Terminal 调出软键盘，执行 `echo ok`，确认有单独一行输出。关闭后重新打开。
 3. 在 Settings 切换主题，点 Restore，确认顶栏和菜单恢复。没有设备服务时相应项应显示不可用。
 4. 浏览图片、日历和本地 HTML，检查网络状态，播放本地样例。需要接入真实 Wi-Fi 时由设备使用者选网和输入口令。
 5. 逐个关闭应用，检查无重复窗口、桌面仍能响应。记录真机与 QEMU 的差异。
+
+## Gaokun3 本次实测
+
+以 `8d271921a` 为基础，在 Gaokun3 的 P9 版本增加壁纸回退。优先加载 P9 目录的 ewok-endor.png，加载失败时读取 /home/misa/wlp8/ewok-endor.png。本机 P8 图片与部署原图校验一致，精简部署依赖该文件，请保留 P8 目录。
+
+传输完整包时 wlnsh 多次停在 9,175,040 字节。设备 df 仅报告使用量，无法确定剩余空间。为减少占用，省去重复图片，并用 `aarch64-none-elf-strip --strip-all` 处理 wlnsh。精简后为 9,688,760 字节，前后用 objcopy -O binary 导出的内容逐字节一致。部署目录为 `dist/gaokun3-wayland-p9/device`，在上级目录用 `shasum -a 256 -c device.sha256` 复核。七个文件均与真机 MD5 回读一致。该组合通过 QEMU 原有七项应用回归和九个新增应用的启动关闭测试。
+
+仅结束原 Wayland 会话，手动启动 `/home/misa/wlp9/ewwayd gk-native`。真机回读为单个 P9 合成器，2560×1600，顶栏和 Dock 有绘制。切换前后 /etc/init.rd 和 /etc/display.json 的 MD5 分别保持为 `38f814906c9791694cf12f6f19c1669f` 和 `06ee473cff442bff3e8905a6ee2d3870`。未将 P9 设置为开机默认桌面。
+
+通过 SSH 向本次会话分别发送两次 Browser 和两次 Calendar 启动请求，四次均受理，回读 browser=1、calendar=1、duplicate=0。此项只验证进程单实例，不覆盖公网浏览、无线连接或媒体播放。
