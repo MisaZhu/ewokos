@@ -5,22 +5,16 @@
 #include <string.h>
 #include <unistd.h>
 #define _VFSD_H_
-#define FS_MOUNT_MAX 8
-#define FS_FULL_NAME_MAX 128
-#define DESC_MAX 32
+#include <ewoksys/fsinfo.h>
 typedef struct { int uid; } procinfo_t;
-typedef struct { char name[32]; } fsinfo_t;
 typedef struct node {
     struct node* father;
     int mount_id, refs, refs_w, pending_umount;
     fsinfo_t fsinfo;
 } vfs_node_t;
-typedef struct {
-    int pid;
-    uint32_t org_node;
-    char org_name[FS_FULL_NAME_MAX], desc[DESC_MAX];
-} mount_t;
-static vfs_node_t nodes[6], *_vfs_root = nodes;
+/* Each mount needs a covered node and a device root. Include one extra
+ * pair to test the full-table failure and later reuse. */
+static vfs_node_t nodes[1 + 2 * (FS_MOUNT_MAX + 1)], *_vfs_root = nodes;
 static int task_owner[100];
 enum { SYS_GET_PID = 1 };
 static int syscall1(int call, int task) {
@@ -42,8 +36,54 @@ static void vfs_add_node(int pid, vfs_node_t* f, vfs_node_t* n) { (void)pid; n->
 static void vfsd_del_node(vfs_node_t* n) { assert(!n->father); }
 #include "../mount.c"
 
+static void test_capacity(void) {
+    mount_t record;
+    assert(FS_MOUNT_MAX >= 64);
+    memset(nodes, 0, sizeof(nodes));
+    for (unsigned i = 0; i < sizeof(nodes)/sizeof(nodes[0]); ++i)
+        nodes[i].mount_id = -1;
+    task_owner[20] = 20;
+    for (int i = 0; i < FS_MOUNT_MAX; ++i) {
+        vfs_node_t *org = &nodes[1 + 2*i], *dev = org + 1;
+        org->father = _vfs_root;
+        snprintf(org->fsinfo.name, sizeof(org->fsinfo.name), "console%d", i);
+        assert(vfsd_mount(10, org, dev, "console") == 0 && dev->mount_id == i);
+    }
+
+    vfs_node_t *extra = &nodes[1 + 2*FS_MOUNT_MAX], *replacement = extra + 1;
+    extra->father = _vfs_root;
+    strcpy(extra->fsinfo.name, "xconsole255");
+    assert(vfsd_mount(20, extra, replacement, "xconsole") == -1);
+    assert(extra->father == _vfs_root && !replacement->father && replacement->mount_id == -1);
+    assert(vfsd_get_mount_by_id(-1, &record) == -1);
+    assert(vfsd_get_mount_by_id(FS_MOUNT_MAX, &record) == -1);
+    for (int i = 0; i < FS_MOUNT_MAX; ++i) {
+        assert(vfsd_get_mount_by_id(i, &record) == 0);
+        assert(record.pid == 10 && record.org_node == vfs_get_node_id(&nodes[1 + 2*i]));
+    }
+
+    /* A busy high slot stays reserved until its last reference closes. */
+    vfs_node_t *last = extra - 1;
+    last->refs = 1;
+    vfsd_umount(10, last);
+    assert(last->pending_umount && get_mount_pid(last) == 10);
+    assert(vfsd_mount(20, extra, replacement, "xconsole") == -1);
+    last->refs = 0;
+    vfs_try_finish_umount(last);
+    assert(get_mount_pid(last) == -1 && vfsd_get_mount_by_id(FS_MOUNT_MAX-1, &record) == -1);
+    assert(vfsd_mount(20, extra, replacement, "xconsole") == 0);
+    assert(replacement->mount_id == FS_MOUNT_MAX-1 && get_mount_pid(last) == -1);
+    vfs_umount_by_pid(10);
+    assert(vfsd_get_mount_by_id(FS_MOUNT_MAX-1, &record) == 0);
+    assert(record.pid == 20 && !strcmp(record.org_name, "/dev/xconsole255"));
+    vfs_umount_by_pid(20);
+    for (int i = 0; i < FS_MOUNT_MAX; ++i)
+        assert(vfsd_get_mount_by_id(i, &record) == -1);
+    printf("VFS %d mounts, exhaustion, deferred release and slot reuse passed\n", FS_MOUNT_MAX);
+}
+
 int main(void) {
-    for (unsigned i = 0; i < 6; i++) nodes[i].mount_id = -1;
+    for (unsigned i = 0; i < sizeof(nodes)/sizeof(nodes[0]); i++) nodes[i].mount_id = -1;
     task_owner[1] = 1;
     task_owner[10] = task_owner[50] = task_owner[51] = 10;
     nodes[1].father = nodes[3].father = nodes[5].father = _vfs_root;
@@ -67,4 +107,5 @@ int main(void) {
     task_owner[52] = -1;
     assert(vfsd_mount(52, &nodes[5], &nodes[4], "dead") == -1);
     puts("VFS mount process ownership and remount worker recycling passed");
+    test_capacity();
 }

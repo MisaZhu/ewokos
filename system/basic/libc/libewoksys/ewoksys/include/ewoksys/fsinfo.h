@@ -8,7 +8,9 @@
 extern "C" { 
 #endif
 
-#define FS_MOUNT_MAX 32
+/* Boot and desktop devices share this table with per-session mounts such
+ * as /dev/xconsole<pid>. VFS_GET_MOUNT_BY_ID returns one mount_t at a time. */
+#define FS_MOUNT_MAX 64
 #define FS_NODE_NAME_MAX 64
 #define FS_FULL_NAME_MAX 512
 

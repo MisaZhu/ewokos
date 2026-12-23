@@ -44,7 +44,9 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    mount_t mounts[FS_MOUNT_MAX];
+    /* Remounting can change slot order. Keep the snapshot off the bootstrap
+     * stack (64 AArch64 mount records occupy 41 KiB). */
+    static mount_t mounts[FS_MOUNT_MAX];
     int count = 0;
     for(int i = 0; i < FS_MOUNT_MAX; i++) {
         if(count >= FS_MOUNT_MAX)

@@ -251,7 +251,7 @@ void vfsd_umount(int32_t pid, vfs_node_t* node) {
  * leave its mount-table slot owned by a dead pid and keep the mounted subtree
  * wired into the namespace: every later path lookup under the mount point
  * routes IPC to the dead mount_pid and stalls/fails, and the slot is never
- * reclaimed (FS_MOUNT_MAX is only 32). Called from clear_zombie() under the
+ * reclaimed. Called from clear_zombie() under the
  * write lock, this mirrors vfsd_umount()'s per-mount semantics: detach now
  * when the mounted root is idle, otherwise mark pending_umount so teardown
  * completes once the last open descriptor drops its ref. Either way the
