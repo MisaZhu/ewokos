@@ -62,7 +62,7 @@ def p11_policy(root, nsh, compare_source=False):
     require(selector.read_bytes() == b'1\n', 'invalid P11 selector')
     resources = root / 'apps/nsh/res/p11'
     entries = inventory(resources)
-    for name in [*P11_ENTRIES, 'ui']:
+    for name in [*P11_ENTRIES, 'ui', 'documents']:
         file = resources / (name + '.tsx')
         require(file.is_file() and file.stat().st_size, f'missing P11 resource {name}')
     if compare_source:

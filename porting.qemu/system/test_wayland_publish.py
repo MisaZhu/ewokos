@@ -82,6 +82,9 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'missing P11 resource ui'):
             wl.p11_policy(root, True)
         (resources / 'ui.tsx').write_text('ui')
+        with self.assertRaisesRegex(RuntimeError, 'missing P11 resource documents'):
+            wl.p11_policy(root, True)
+        (resources / 'documents.tsx').write_text('documents')
         wl.p11_policy(root, True)
 
     def test_previous_release(self):
