@@ -37,6 +37,14 @@ bt_wait_debug_t _wait_debug;
 static int      _init_state    = 0;
 static uint64_t _init_retry_ms = 0;
 static bool     _known_loaded  = false;
+
+#if GK_BT_INIT_BACKOFF
+/* A missing UART controller must not keep resetting the radio forever.
+   Try once at boot and three more times after 3, 6 and 12 seconds. */
+#define BT_INIT_PAUSED 3
+#define BT_INIT_ATTEMPTS 4u
+static unsigned _init_failures = 0;
+#endif
 /* set by "close" so the next "open" passes recovery=true to bsp_bt_init,
    per the bsp contract (open-after-close is a recovery bring-up, not the
    first cold probe) */
@@ -1563,6 +1571,20 @@ static int bt_handle_cmd_args(int argc, char** argv, char* ret, size_t ret_sz) {
     arg1 = argc > 1 ? argv[1] : NULL;
     arg2 = argc > 2 ? argv[2] : NULL;
 
+#if GK_BT_INIT_BACKOFF
+    /* After exhaustion each explicit open authorizes one recovery attempt.
+       Publish the retry state last so another command cannot queue a second
+       firmware download. The handler itself never touches the controller. */
+    if (_init_state == BT_INIT_PAUSED && (!strcmp(cmd, "open") ||
+            !strcmp(cmd, "on") || !strcmp(cmd, "poweron"))) {
+        _init_retry_ms = kernel_tic_ms(0);
+        _init_state = 2;
+        bt_emit("power_on state=powering_on\n");
+        snprintf(ret, ret_sz, "open_begin state=powering_on\n");
+        return 0;
+    }
+#endif
+
     /* IPC can interrupt loop-driven initialization. In particular, "stop"
        must not issue an HCI command and overwrite the firmware command wait,
        and "forget" must not race the deferred store load. Status stays usable. */
@@ -1943,6 +1965,11 @@ static void bt_bringup_step(void) {
     if (_init_state == 1) {
         return;
     }
+#if GK_BT_INIT_BACKOFF
+    if (_init_state == BT_INIT_PAUSED) {
+        return;
+    }
+#endif
     if (_init_state == 2 && (int64_t)(kernel_tic_ms(0) - _init_retry_ms) < 0) {
         return;
     }
@@ -1959,17 +1986,39 @@ static void bt_bringup_step(void) {
     }
 
     start_ms = kernel_tic_ms(0);
-    if (bt_driver_init() == 0) {
+    int result = bt_driver_init();
+    if (result == 0) {
         _powered = true;
         _init_state = 1;
+#if GK_BT_INIT_BACKOFF
+        if (_init_failures == BT_INIT_ATTEMPTS)
+            bt_emit("power_on state=powered_on\n");
+        _init_failures = 0;
+#endif
         bt_help_emit();
         bt_autoconnect_known();
     }
     else {
+#if GK_BT_INIT_BACKOFF
+        if (_init_failures < BT_INIT_ATTEMPTS)
+            ++_init_failures;
+        if (_init_failures == BT_INIT_ATTEMPTS) {
+            _init_state = BT_INIT_PAUSED;
+            slog("bluetooth init paused ret=%d; use open to retry\n", result);
+            bt_emit("open_fail status=%d\n", result);
+            return;
+        }
+        uint32_t delay_ms = 3000u << (_init_failures - 1);
+        _init_retry_ms = kernel_tic_ms(0) + delay_ms;
+        _init_state = 2;
+        slog("bluetooth init attempt=%u retry_ms=%u elapsed_ms=%u\n",
+            _init_failures, delay_ms, (uint32_t)(kernel_tic_ms(0) - start_ms));
+#else
         _init_state = 2;
         _init_retry_ms = kernel_tic_ms(0) + 3000;
         slog("bluetooth init retry_scheduled elapsed_ms=%u\n",
             (uint32_t)(kernel_tic_ms(0) - start_ms));
+#endif
     }
 }
 
@@ -2045,6 +2094,15 @@ int bt_loop(vdevice_t* dev, void* p) {
             bt_emit("open_fail status=%d\n", r);
         }
     }
+
+#if GK_BT_INIT_BACKOFF
+    /* IPC commands still run during sleep. Skip transport polling, RSSI and
+       reconnect work until the full bring-up (including HCI) succeeded. */
+    if (!_ready) {
+        usleep(250000);
+        return 0;
+    }
+#endif
 
     while (bt_poll_once(0) > 0) {
         ++packets;
@@ -2142,6 +2200,9 @@ static int bt_mounted(vdevice_t* dev, ewokos_addr_t node, void* p) {
     /* No filesystem I/O, MMIO, sleeps, or HCI transactions in mounted. */
     _init_state = 0;
     _init_retry_ms = 0;
+#if GK_BT_INIT_BACKOFF
+    _init_failures = 0;
+#endif
     _known_loaded = false;
     return 0;
 }
