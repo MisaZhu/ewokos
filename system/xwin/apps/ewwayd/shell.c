@@ -147,7 +147,12 @@ void shell_init(void) {
         }
         if(i>=2 && apps[i].dock) half_width=150;
     }
-    graph_t *src=png_image_new("/usr/x/themes/misawm/xwm/dawn.png");
+    graph_t *src=NULL;
+#ifdef EWWAYD_GK_NATIVE
+    if(shell_p4_path==7) src=png_image_new("/home/misa/wlp7/ewok-endor.png");
+#endif
+    if(!src) src=png_image_new("/usr/system/images/wallpapers/ewok-endor.png");
+    if(!src) src=png_image_new("/usr/x/themes/misawm/xwm/dawn.png");
     if(!src) src=png_image_new("/usr/system/images/wallpapers/wallpaper1.png");
     if(src) {
         wall=graph_new(NULL,desktop_w,desktop_h);
