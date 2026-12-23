@@ -53,10 +53,28 @@ static inline uint32_t app_next(const char **text) {
     return c;
 }
 
+/* graph_draw_unicode_font adds the face's own 26.6 ascender. Anchor
+ * fallback glyphs to the primary baseline even in single-glyph editor calls.
+ * A client keeps its faces for its entire lifetime. */
+static inline int baseline_offset(enum text_role role,int size,font_t *face) {
+    static struct offset { font_t *face; int dy; } cache[3][32];
+    font_t *primary=app_face(role,0);
+    if(face==primary || (unsigned)size>=32) return 0;
+    struct offset *entry=&cache[role][size];
+    if(entry->face!=face) {
+        face_info_t base,other;
+        entry->face=face;
+        entry->dy=0;
+        if(!font_get_face(primary,size,&base) && !font_get_face(face,size,&other))
+            entry->dy=base.ascender/64-other.ascender/64;
+    }
+    return entry->dy;
+}
+
 static inline int app_glyph(graph_t *g,int x,int y,enum text_role role,int size,uint32_t color,uint32_t cp) {
     uint32_t w=0;
     font_t *face=app_face(role,cp);
-    if(g) graph_draw_unicode_font(g,x,y,cp,face,size,color,&w,NULL);
+    if(g) graph_draw_unicode_font(g,x,y+baseline_offset(role,size,face),cp,face,size,color,&w,NULL);
     else font_char_size(cp,face,size,&w,NULL);
     return (int)w;
 }
