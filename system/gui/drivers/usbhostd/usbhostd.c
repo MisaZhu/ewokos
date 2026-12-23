@@ -25,6 +25,7 @@
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/klog.h>
 #include <ewoksys/proc.h>
+#include <ewoksys/syscall.h>
 #include <ewoksys/usbhci.h>
 #include <ewoksys/usb_uvc.h>
 #include <usb/bsp_usb.h>
@@ -37,6 +38,7 @@
 
 /* Older BSPs do not implement the QCOM8GEN3 MSC auto-mount policy hook. */
 extern void bsp_usb_set_msc_auto_mount(bool enabled) __attribute__((weak));
+extern void bsp_usb_set_yield_hook(void (*fn)(void)) __attribute__((weak));
 
 /* UVC webcam claim hooks: only BSPs with isochronous support (orin.nano)
  * provide them; every other platform links them as NULL and the guarded
@@ -229,6 +231,7 @@ typedef struct {
 
 static usb_dev_t _devs[USB_MAX_DEVS];
 static usb_input_dev_t _inputs[USB_MAX_INPUTS];
+static vdevice_t* _host_dev = NULL;
 static uint64_t _next_scan_ms = 0;
 static uint32_t _idle_sleep_us = USB_IDLE_SLEEP_MIN_US;
 /* powerd sleep fan-out flag: set by the sleep/wake devcmd, read by usb_step */
@@ -1804,6 +1807,30 @@ static bool usb_poll_inputs(vdevice_t* dev) {
     return got;
 }
 
+/* Called from the MSC worker between 16KB bulk chunks while usb_lock is
+ * held.  Drain/re-arm HID endpoints and wake their consumers, then yield the
+ * lock so the consumer read callbacks (and usb_step) can run during long
+ * mass-storage transfers. */
+static void usb_msc_yield(void) {
+    if (_host_dev == NULL)
+        return;
+    bool any = false;
+    for (int i = 0; i < USB_MAX_INPUTS; ++i) {
+        if (_inputs[i].present) {
+            any = true;
+            break;
+        }
+    }
+    if (!any)
+        return;
+    bsp_usb_poll();
+    if (usb_poll_inputs(_host_dev))
+        _next_reassert_ms = kernel_tic_ms(0) + USB_WAKE_REASSERT_MS;
+    usb_unlock();
+    syscall0(SYS_YIELD);
+    usb_lock();
+}
+
 /* ---------------- main loop ---------------- */
 
 static int __usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
@@ -2013,5 +2040,8 @@ int main(int argc, char** argv) {
     /* multi-task: synchronous MSC/BT dev_cntl I/O runs on kernel IPC workers
      * under usb_lock, off the ipc_disable main context that previously
      * starved sdfsd rootfs I/O on the shared USB disk and wedged fork. */
+    _host_dev = &dev;
+    if (bsp_usb_set_yield_hook != NULL)
+        bsp_usb_set_yield_hook(usb_msc_yield);
     return device_run(&dev, mnt_point, FS_TYPE_CHAR, 0444, true);
 }
