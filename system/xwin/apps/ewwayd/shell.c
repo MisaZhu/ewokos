@@ -649,9 +649,10 @@ int shell_cli(const char *name) {
  * labels inside their controls even with proportional fonts. */
 static int run(graph_t *g,int x,int y,int width,const char *s,int size,word color,int strong) {
     int used=0;
+    font_t *latin=strong && medium ? medium:font;
     while(*s) {
         unsigned cp=next_codepoint(&s);
-        font_t *face=strong && medium ? medium:font;
+        font_t *face=latin;
         if(cp>=0x2e80) {
             font_t *cn=strong ? chinese:wl_cn_pick(regular_cn,chinese,cp);
             if(cn) face=cn;
@@ -660,7 +661,8 @@ static int run(graph_t *g,int x,int y,int width,const char *s,int size,word colo
         unsigned advance;
         font_char_size(cp,face,size,&advance,NULL);
         if((int)advance>width-used) break;
-        if(g) graph_draw_unicode_font(g,x+used,y,cp,face,size,color,NULL,NULL);
+        if(g) graph_draw_unicode_font(g,x+used,y+baseline_shift(latin,face,size),
+                                      cp,face,size,color,NULL,NULL);
         used+=advance;
     }
     return used;
