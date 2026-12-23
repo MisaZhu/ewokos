@@ -11,7 +11,7 @@ flowchart TD
     KUDA --> TORQ["A210 TORQ 后端"]
     Module["llama-torq-tile.torq"] -.-> TORQ
     TORQ -->|"加载时调用 k3_prepack"| Packed["原地重排 Q4_K / Q6_K 权重"]
-    Packed -->|"复用权重和量化参数"| Quant["TORQ-Tile 整数微内核"]
+    Packed -->|"按矩阵缓存 Q4_K 和 Q6_K 的 FP32 缩放参数"| Quant["TORQ-Tile 整数微内核"]
     TORQ -->|"预填充 GEMM，每批最多 8 个 token"| Panel["共享权重和 scale · Q4_K 最多 8 行，Q6_K 最多 4 行"]
     Panel --> Quant
     TORQ -->|"单 token 解码 GEMV"| Quant
@@ -20,7 +20,9 @@ flowchart TD
     GQA --> K["K 分块转置 · 按历史位置并行计算 QK"]
     K --> SM["因果边界与 TORQ-Tile RVV softmax"]
     SM --> V["V 按头连续分块 · 分组累加"]
-    TORQ -->|"RMSNorm、RoPE、单行注意力、嵌入查表"| Other["适配 libllm 布局的 RVV 算子"]
+    TORQ -->|"单 token attention_decode_gqa"| Single["同组查询共享 KV 头 · 保留原有 QK 累加顺序"]
+    Single --> SM
+    TORQ -->|"RMSNorm、RoPE、嵌入查表"| Other["适配 libllm 布局的 RVV 算子"]
     Quant --> CPU["A210 玄铁 CPU · RVV 1.0"]
     Float --> CPU
     V --> CPU
@@ -46,13 +48,15 @@ Q6_K 在同一个 4×1VL 驱动中也支持 2 至 4 行共用权重。每组 16 
 2. **因果注意力**。每个查询只补算本行可见的后续位置，独立求最大值并使用 TORQ-Tile 的 RVV 指数函数计算 softmax。
 3. **V 连续分块**。按 KV 头打包为「历史位置 × 特征」。Qwen3-0.6B 的原始缓存每隔 4 KiB 才能读到同一头的下一个位置，打包后内层循环的步长缩短为 512 字节。跨块保留部分和，最后统一归一化。
 
-更短的前缀或更宽的头沿用四查询分块。原始 KV 缓存布局保持不变，每次提交都从当前缓存读取。最后一个提示 token 和解码走单行路径，不做 K/V 打包。
+更短的前缀或更宽的头沿用四查询分块。原始 KV 缓存布局保持不变，每次提交都从当前缓存读取。
+
+最后一个提示 token 和解码仍分别提交单行注意力。可见长度为 16 到 2,048、头宽不超过 128 且覆盖全部查询头时，同一 KV 头的查询共享连续的 V 块。Qwen3-0.6B 每个 KV 头对应两个查询头，内层循环每加载一次 V 向量，分别用两个查询的权重做乘加。K 保持原来的点积顺序，V 按历史位置依次累加。其余情况走原有逐行路径。
 
 内存开销分为四部分。
 
 - **权重重排**最多使用 256 KiB 临时空间。共享分配区中的子矩阵、超出临时空间上限的权重或分配失败时，TORQ 在计算中按块重排。
 - **注意力临时区**每个模块预留 32 KiB 存放 FP32 分数，按可见长度容纳 4 到 16 个查询。启用 K 或 V 分块时再预留 32 KiB，供查询和交替使用的 K/V 块复用。卸载模块时释放。超过 2,048 个位置时继续使用原有逐行路径。
-- **权重 scale 缓存**默认每进程最多 64 MiB，按矩阵缓存展开后的 FP32 参数，供不同批次和解码复用。基础缓存至少保留 32 MiB 可用内存。可选的 `--q4-cache-extra` 允许放不进基础缓存的 Q4_K 矩阵额外使用最多 96 MiB，分配时至少保留 128 MiB。后续加载仍需内存，建议先看基础缓存的未命中次数再试扩容。空间不足或分配失败时按批展开，权重被覆盖或释放后回收缓存。
+- **权重 scale 缓存**按矩阵存放展开后的 FP32 参数。每进程的基础池为 64 MiB，分配时至少保留 32 MiB 可用内存。超出基础池容量的 Q6_K 矩阵默认可使用 96 MiB 扩展池，包括最后预排的输出层。加 `--q4-cache-extra` 后，Q4_K 和 Q6_K 共享这 96 MiB，两池合计最多 160 MiB。扩展分配时至少保留 128 MiB 可用内存。空间不足或分配失败时按批展开，权重被覆盖或释放后回收缓存。
 - **批处理缓冲区**由 `libllm` 分配。当前版本识别到两个 GEMM 算子后会按 128 个 token 预留空间，测试仍按 8 个一批运行。与仅注册 GEMV 的版本相比，本文 1B 模型约多占 33 MiB。全部对照组均有这部分预留。
 
 ## 1. 准备环境并构建
@@ -107,6 +111,7 @@ TORQ_VEC_ADD_OK vec_add count=259 launches=2
 TORQ_GRAPH_OK
 TORQ_QUANT_GEMV_OK formats=2 cases=4 rows=17
 TORQ_Q4_GEMM_OK tokens=2-9 modes=4 layouts=3
+TORQ_DECODE_V_OK cases=10 max_error=0
 TORQ_GQA_OK cases=7 rows=35 layouts=4
 TORQ_LLAMA_FIXTURE_OK positions=3 vocab=256
 ```
@@ -209,11 +214,28 @@ system/build_riscv/a210/toqr-obj/gen-fixture --qwen3 ./tiny-qwen3.gguf
 | --- | --- |
 | `TORQ_GQA` | 整次生成的批量和单行提交次数，包含解码 |
 | `TORQ_CALLS` | 每阶段的 `attention` 是提交次数，`attention_rows` 是处理的 token 行数，`attention_batches` 是批量提交次数 |
-| `TORQ_KV` | `k_transpose` 和 `v_pack` 分别记录开关，实际分块数看 `TORQ_ATTN` |
-| `TORQ_ATTN` | `k_pack_ms` 含 Q 整理和 K 转置，`qk_ms` 含点积和求最大值，`softmax_ms` 记录 softmax 权重计算，`v_pack_ms` 记录 V 打包，`pv_ms` 记录加权求和。五项均已包含在 `attention_ms`，另有少量准备和计时开销。解码的 `k_blocks` 和 `v_blocks` 应为零 |
+| `TORQ_KV` | `k_transpose`、`v_pack` 控制多行路径，`decode_v` 控制单行路径。实际执行次数看 `TORQ_ATTN` |
+| `TORQ_ATTN` | `k_pack_ms` 含 Q 整理和 K 转置，`qk_ms` 含点积和求最大值，`softmax_ms` 记录 softmax 权重计算，`v_pack_ms` 记录 V 打包，`pv_ms` 记录加权求和。五项均已包含在 `attention_ms`，另有少量准备和计时开销。`k_blocks` 和 `v_blocks` 只计多行打包，单行打包单列 `single_v_calls` 和 `single_v_blocks` |
 | `TORQ_Q6` | `mode` 为 `shared`、`stock` 或 `serial`。`panels` 和 `panel_rows` 只统计共享路径。`saved_passes` 以原版双行为基线，每个三行或四行面板少遍历一次权重，实际内存流量还受缓存影响 |
 
 在八个 token 一批的配置下，每层的前 255 个提示 token 分为 31 批八行和一批七行，最后一个提示 token 单独处理。对于 28 层模型，预填充从 7,168 次提交降到 924 次，其中 896 次为批量，仍处理 7,168 行。解码两组均为 28 次单行提交。
+
+### 单独比较 Q6_K 缓存和单 token GQA
+
+以下四组保持 Q4_K 扩展缓存开启，依次测旧路径、只开 Q6_K 扩展缓存、只开单行 V 优化和两项全开。`--no-q6-cache-extra` 保留 Q6_K 的基础缓存。`--no-decode-v` 恢复单行参考实现，也影响最后一个提示 token。`--gqa-serial` 同时关闭批量注意力和单行 V 优化。
+
+```sh
+/bin/a210-rvv-bench /models/model.gguf torq-tile 256+1 --q4-cache-extra --no-q6-cache-extra --no-decode-v --profile
+/bin/a210-rvv-bench /models/model.gguf torq-tile 256+1 --q4-cache-extra --no-decode-v --profile
+/bin/a210-rvv-bench /models/model.gguf torq-tile 256+1 --q4-cache-extra --no-q6-cache-extra --profile
+/bin/a210-rvv-bench /models/model.gguf torq-tile 256+1 --q4-cache-extra --profile
+```
+
+先核对同一 hart 和两个输出 ID，再看 `phase=decode` 的分项。
+
+- **缩放参数**。在 `TORQ_CALLS` 中查看 `q4_scale_tiles` 和 `q6_scale_tiles`，缓存完全命中时两项均为 0。`TORQ_Q6_PHASE` 分列 GEMM、GEMV、命中和展开次数。解码时 `gemm_ms` 应为 0，Q6_K 总耗时按 `q6k_ms + q6_scale_ms` 计算。另看 `load_ms`，预先展开会增加加载工作。
+- **内存**。`TORQ_Q4` 和 `TORQ_Q6` 的 `extra_bytes` 分别记录实际扩展占用，两者都已计入 `TORQ_GEMM scale_bytes`。每个 256 列的权重块缓存 16 个 FP32 数。以每块 16 行为例，45,152 个完整 tile 需要约 44.09 MiB。
+- **单行注意力**。在 28 层、8 个 KV 头的模型上，解码可见 257 个位置，每头分成 6 块。开启后 `TORQ_ATTN` 应有 `single_v_calls=28 single_v_blocks=1344`，关闭后均为 0。预填充最后一个 token 的单行工作计入 `phase=prefill`。比较 `v_pack_ms + pv_ms`、`attention_ms` 以及去掉 `--profile` 后的 `decode_ms`。
 
 ### 单独比较 Q4_K 多行 GEMM 和 scale 复用
 
@@ -227,13 +249,13 @@ system/build_riscv/a210/toqr-obj/gen-fixture --qwen3 ./tiny-qwen3.gguf
 /bin/a210-rvv-bench /models/model.gguf torq-tile 256+1 --q4-serial --profile
 ```
 
-确认同一 hart、同一 GGUF 和两个输出 ID 一致后，逐轮计算 `q4k_ms + q4_scale_ms` 再取中位数。比较端到端吞吐时去掉 `--profile`。额外缓存与 `--no-scale-cache`、`--no-prepack` 互斥。
+确认同一 hart、同一 GGUF 和两个输出 ID 一致后，逐轮计算 `q4k_ms + q4_scale_ms` 再取中位数。比较端到端吞吐时去掉 `--profile`。`--q4-cache-extra` 与 `--no-scale-cache`、`--no-prepack` 互斥。
 
 - `TORQ_HART hart_id=...` 显示本次运行的硬件线程编号。当前 A210 只启用一个 hart，内核记录固件通过 a0 传入的编号。旧内核或非单核配置会显示 `unknown`。更新时请同时替换内核镜像和模型文件系统。
 - `TORQ_Q4` 的 `mode` 为 `four`、`strided`、`wide`（默认）或 `serial`。`panels` 和 `panel_rows` 统计共享次数与总行数，`saved_passes` 是相对逐行少遍历的次数。`wide_panels` 和 `wide_rows` 只统计其中 5 至 8 行的部分。`extra_bytes` 是实际分配的额外缓存字节数，已计入 `scale_bytes`。
 - `TORQ_Q4_PHASE` 按阶段列出 `gemm_ms`、`gemv_ms`，两项之和为 `q4k_ms`。`act_ms` 是其中的激活量化、打包和校正准备时间。只看 Q4_K 的缓存命中和展开次数时，读取本行的 `scale_hits` 和 `scale_expansions`。解码的 `wide_panels` 应为零。
 - `TORQ_PHASE` 按首个输出 ID 分成 `prefill` 和 `decode`。最后一个提示 token 的 GEMV 计入预填充。`q4k_ms` 和 `q6k_ms` 包含激活量化，已扣除 scale 展开。`attention_ms` 只计 GQA 注意力。这几项未覆盖归一化、RoPE 和采样等工作。
-- `scale_ms` 是 `q4_scale_ms` 和 `q6_scale_ms` 之和，只统计推理中缓存未命中时的展开。全部命中时为零。要测每块都展开的成本，在计时命令末尾追加 `--no-scale-cache`。加载时建立缓存的开销包含在 `load_ms`。
+- `scale_ms` 是 `q4_scale_ms` 和 `q6_scale_ms` 之和，只统计推理中缓存未命中时的展开。全部命中时为零。要测每块都展开的成本，去掉 `--q4-cache-extra` 并加上 `--no-scale-cache`。加载时建立缓存的开销包含在 `load_ms`。
 - `TORQ_CALLS` 分阶段列出 GEMM、GEMV、注意力的调用次数和两种量化格式的 scale 展开块数。两阶段、两种格式的展开块数之和应等于 `scale_expansions`。
 
 ### 读取计数和时间
@@ -265,7 +287,9 @@ system/build_riscv/a210/toqr-obj/gen-fixture --qwen3 ./tiny-qwen3.gguf
 
 两层 Qwen3 的 256+1 测试中，四行、八行跨步、八行连续和逐行路径均输出 `37 177`。VLEN 256 下 Q4_K 处理 36,720 行时，四行基线遍历 9,216 个面板，八行路径遍历 4,608 个。该计数表示逻辑上的权重复用次数，实际访存和吞吐需在实板测量。
 
-在 VLEN 128 和 256 下，四种 K/V 布局对拍的最大绝对误差分别为 `1.04308e-7` 和 `9.68575e-8`。两层 Qwen3 测试模型运行 256+1，逐行、四查询基线、单独开启 K、V 或 Q6_K 优化以及全部开启均输出 `37 177`。预填充共处理 512 行，逐行提交 512 次，分块提交 66 次，解码均提交 2 次。VLEN 256 下，默认配置的 Q6_K 共享内循环处理 12,240 行，相比双行内循环少遍历 3,072 次权重。解码阶段没有 K/V 打包。
+在 VLEN 128 和 256 下，四种 K/V 布局对拍的最大绝对误差分别为 `1.04308e-7` 和 `9.68575e-8`。两层 Qwen3 测试模型运行 256+1，逐行、四查询基线、单独开启 K、V 或 Q6_K 优化以及全部开启均输出 `37 177`。预填充共处理 512 行，逐行提交 512 次，分块提交 66 次，解码均提交 2 次。VLEN 256 下，默认配置的 Q6_K 共享内循环处理 12,240 行，相比双行内循环少遍历 3,072 次权重。单行 V 的 10 组对拍最大绝对误差为 0。开启后，两层模型解码阶段共打包 24 个 V 块。
+
+另在仅供测试的镜像中将基础缓存缩小到 64 KiB，触发两层 Qwen3 的扩展分配。开启 Q6_K 扩展缓存后，VLEN 128 和 256 的解码展开次数分别从 96 和 48 降到 0，输出 ID 一致。正式构建的基础缓存仍为 64 MiB。
 
 EwokOS 在 VLEN 128 和 256 下均通过两层模型自检。小模型的三 token 调用使用 10 次 Q4_K GEMM 和 5 次 Q6_K GEMM，输出与逐个调用一致。两层 Qwen3 测试模型在四种配置下都完成 256+1，ID 相同。此前完整 1B 模型读入 147 个张量，24 个提示 token 生成了两个 ID `791 13180`。在 VLEN 256 下，在开启连续读取优化前的三组测试中，输出一致，推理时的 scale 现场展开次数分别为 3,033,728、658,048 和 494,208。模拟器结果仅用于验证功能，吞吐以同一块 A210 上的对照测试为准。
 
@@ -288,4 +312,4 @@ EwokOS 在 VLEN 128 和 256 下均通过两层模型自检。小模型的三 tok
 | `fetch-torq-tile/CMakeLists.txt` | 按需获取固定版本的 TORQ-Tile 源码 |
 | `compile_torq.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
 
-[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/5a693bfb7aa02fac5b00d89eb13ee5656cd5ab46/zhihe/a210/system/libs/kuda)
+[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/fc4faca7bff67cf2b5318fd36dc44bfe567b33ca/zhihe/a210/system/libs/kuda)
