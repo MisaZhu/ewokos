@@ -1,4 +1,5 @@
 #include "p11_service.h"
+#define P11_READER
 #include "../online/browser.inc"
 
 /* Hand only display text and stable row numbers to TSX. Links are always
