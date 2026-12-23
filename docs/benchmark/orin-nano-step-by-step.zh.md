@@ -8932,8 +8932,8 @@ kudacc 镜像：`adc986f1a5cef82e8949ea295f206e31`（88 核）；原始 nvcc 镜
 
 | 产物 | 字节数 | 入口数 | MD5 |
 |---|---:|---:|---|
-| `rootfs/bin/kllm`（安装到 `/bin/kllm`） | 1023840 | — | `276338bbc1f7e70858e1ef7c8a04f6cc` |
-| `rootfs/models/kllm_ops.cubin` | 2153696 | 93 | `50f83970b938723321e5a6ed2b36301c` |
+| `rootfs/bin/kllm`（安装到 `/bin/kllm`） | 1023952 | — | `cdd8b1cfd09b31c15c5e8dba1229cca3` |
+| `rootfs/models/kllm_ops.cubin` | 2195168 | 95 | `8446feb8b7c7e49d81a3dc64c36608db` |
 
 **测量口径。** Orin Nano（GA10B，8 SM），NVMe 模型
 `/nvme/models/{llama,qwen,gemma-4-E4B-it-Q4_K_M}.gguf`，命令：
@@ -8942,12 +8942,16 @@ kudacc 镜像：`adc986f1a5cef82e8949ea295f206e31`（88 核）；原始 nvcc 镜
 
 | 模型 | 设备权重 / 张量 | 加载 | 预填充 | 解码 | 有效带宽 |
 | --- | --- | ---: | ---: | ---: | ---: |
-| **Llama-3.2-1B Q4_K_M** | 0.745 GiB / 146 | 4.6 s | 2 tok 35.8 ms（55.8 tok/s） | 64 tok 646 ms（**99.0 tok/s**，10.10 ms/tok） | 79.2 GB/s |
-| **Qwen3-4B Q4_K_M** | 2.320 GiB / 398 | 9.3 s | 1 tok 53.8 ms（18.6 tok/s） | 64 tok 1908 ms（**33.6 tok/s**，29.80 ms/tok） | 83.6 GB/s |
-| **Gemma-4-E4B Q4_K_M** | 2.784 GiB / 622 | 11.2 s | 2 tok 104.7 ms（19.1 tok/s） | 64 tok 2364 ms（**27.1 tok/s**，36.94 ms/tok） | 80.9 GB/s |
+| **Llama-3.2-1B Q4_K_M** | 0.745 GiB / 146 | 4.6 s | 2 tok 36.0 ms（55.5 tok/s） | 64 tok 649 ms（**98.6 tok/s**，10.14 ms/tok） | 78.9 GB/s |
+| **Qwen3-4B Q4_K_M** | 2.320 GiB / 398 | 9.3 s | 1 tok 54.2 ms（18.5 tok/s） | 64 tok 1928 ms（**33.2 tok/s**，30.12 ms/tok） | 82.7 GB/s |
+| **Gemma-4-E4B Q4_K_M** | 2.784 GiB / 622 | 11.2 s | 2 tok 103.9 ms（19.2 tok/s） | 64 tok 2342 ms（**27.3 tok/s**，36.60 ms/tok） | 81.7 GB/s |
 
 GA10B 理论 HBM roofline 为 102.4 GB/s（单大 GEMV 实测上限约 97 GB/s）；三个模型达到理论值的
-77–82%，剩余差距在小矩阵 QKV 建表、非权重 attention/norm 与逐次 launch 开销。三模型 raw `Count`
+77–81%，剩余差距在小矩阵 QKV 建表、非权重 attention/norm 与逐次 launch 开销。同机交错 A/B
+相对上一版 kllm 的 64 token 解码为：Llama 654.0 -> 649.6 ms、Qwen 1928.7 -> 1927.9 ms、
+Gemma 2386.3 -> 2341.3 ms；收益来自融合 `qkv_an`/`ffn_an` 的 384 线程/16 block 几何、
+混合 Q4/Q6 `q4q6k_gemv3r` 的 `__launch_bounds__(256,3)`，以及 Gemma 融合 post-attention/
+post-FFN RMSNorm 的 `gemma_ffn_an_2560`/`gemma_ple_gate_2560`。三模型 raw `Count`
 贪心输出均与旧 kllm 基线逐 token 一致（Llama `ing the number of times a word appears...`，
 Qwen ` the number of ways to select 3 distinct numbers...`，Gemma `CountCount...`）。
 
@@ -8956,8 +8960,10 @@ launch，gate/up + 激活 + residual norm 为一次 launch，per-head Q/K/V norm
 （`rms_rope_qk`/`rms_rope_qkv`）；head_dim ≤128 选择 `attention_decode_gqa3` / `gqa3_hd64`，
 Gemma head_dim 256/512 使用 block-per-head `attention_decode_gqa`；设备端 `argmax_f32`；packed
 `q4k_gemvr`/`q6k_gemvr` 使用 SM 均衡 block 几何；packed `qkv_an`/`ffn_an`（Gemma 用负 eps 选择
-GELU）。Gemma 另用原生 BF16 GEMV 计算 `per_layer_model_proj`、设备并行 Q5_K PLE 行反量化
-（`kllm_q5k_row_fast`）加主机行缓存，以及 `gemv_f32_gelu` 融合 PLE 门控。详细布局与实测数据维护在
+GELU）。Gemma 另用 `gemma_ffn_an_2560` 融合 post-attention RMSNorm + GELU FFN、
+`gemma_ple_gate_2560` 融合 post-FFN RMSNorm + PLE GELU 门控、原生 BF16 GEMV 计算
+`per_layer_model_proj`，并以设备并行 Q5_K PLE 行反量化（`kllm_q5k_row_fast`）加主机行缓存。
+详细布局与实测数据维护在
 `projects/kllm/README.md`。
 
 ## 9. 问题排查

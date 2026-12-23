@@ -9016,8 +9016,8 @@ non-KUDA HW targets skip kllm instead of failing the default all-projects build.
 
 | Artifact | Bytes | Entry points | MD5 |
 |---|---:|---:|---|
-| `rootfs/bin/kllm` (staged `/bin/kllm`) | 1023840 | — | `276338bbc1f7e70858e1ef7c8a04f6cc` |
-| `rootfs/models/kllm_ops.cubin` | 2153696 | 93 | `50f83970b938723321e5a6ed2b36301c` |
+| `rootfs/bin/kllm` (staged `/bin/kllm`) | 1023952 | — | `cdd8b1cfd09b31c15c5e8dba1229cca3` |
+| `rootfs/models/kllm_ops.cubin` | 2195168 | 95 | `8446feb8b7c7e49d81a3dc64c36608db` |
 
 **Benchmark protocol.** Orin Nano (GA10B, 8 SM), NVMe models
 `/nvme/models/{llama,qwen,gemma-4-E4B-it-Q4_K_M}.gguf`, command:
@@ -9027,13 +9027,18 @@ weight bytes by decode time.
 
 | Model | Device weights / tensors | Load | Prefill | Decode | Effective BW |
 | --- | --- | ---: | ---: | ---: | ---: |
-| **Llama-3.2-1B Q4_K_M** | 0.745 GiB / 146 | 4.6 s | 2 tok in 35.8 ms (55.8 tok/s) | 64 tok in 646 ms (**99.0 tok/s**, 10.10 ms/tok) | 79.2 GB/s |
-| **Qwen3-4B Q4_K_M** | 2.320 GiB / 398 | 9.3 s | 1 tok in 53.8 ms (18.6 tok/s) | 64 tok in 1908 ms (**33.6 tok/s**, 29.80 ms/tok) | 83.6 GB/s |
-| **Gemma-4-E4B Q4_K_M** | 2.784 GiB / 622 | 11.2 s | 2 tok in 104.7 ms (19.1 tok/s) | 64 tok in 2364 ms (**27.1 tok/s**, 36.94 ms/tok) | 80.9 GB/s |
+| **Llama-3.2-1B Q4_K_M** | 0.745 GiB / 146 | 4.6 s | 2 tok in 36.0 ms (55.5 tok/s) | 64 tok in 649 ms (**98.6 tok/s**, 10.14 ms/tok) | 78.9 GB/s |
+| **Qwen3-4B Q4_K_M** | 2.320 GiB / 398 | 9.3 s | 1 tok in 54.2 ms (18.5 tok/s) | 64 tok in 1928 ms (**33.2 tok/s**, 30.12 ms/tok) | 82.7 GB/s |
+| **Gemma-4-E4B Q4_K_M** | 2.784 GiB / 622 | 11.2 s | 2 tok in 103.9 ms (19.2 tok/s) | 64 tok in 2342 ms (**27.3 tok/s**, 36.60 ms/tok) | 81.7 GB/s |
 
 The GA10B theoretical HBM roofline is 102.4 GB/s (single large GEMV measured ceiling ~97 GB/s);
-the three models reach 77-82% of the theoretical roofline, with the remaining gap in small-matrix
-QKV setup, non-weight attention/norm work and per-launch cost. Greedy raw `Count` output for all
+the three models reach 77-81% of the theoretical roofline, with the remaining gap in small-matrix
+QKV setup, non-weight attention/norm work and per-launch cost. An interleaved same-boot A/B
+against the preceding kllm build measured 64-token decode 654.0 -> 649.6 ms (Llama),
+1928.7 -> 1927.9 ms (Qwen) and 2386.3 -> 2341.3 ms (Gemma); the gains are from the 384-thread /
+16-block fused `qkv_an`/`ffn_an` geometry, `__launch_bounds__(256,3)` on mixed Q4/Q6
+`q4q6k_gemv3r`, and Gemma's fused post-attention/post-FFN RMSNorm kernels
+(`gemma_ffn_an_2560`, `gemma_ple_gate_2560`). Greedy raw `Count` output for all
 three models matches the previous kllm baseline token for token (Llama
 `ing the number of times a word appears...`, Qwen ` the number of ways to select 3 distinct numbers...`,
 Gemma `CountCount...`).
@@ -9045,7 +9050,8 @@ norm + RoPE into one launch (`rms_rope_qk`/`rms_rope_qkv`). It selects `attentio
 uses device `argmax_f32`, SM-balanced block sizing for packed `q4k_gemvr`/`q6k_gemvr`, and the packed
 `qkv_an`/`ffn_an` (including negative-eps GELU for Gemma) kernels. Gemma additionally uses native BF16
 GEMV for `per_layer_model_proj`, a device-parallel Q5_K PLE row dequant (`kllm_q5k_row_fast`) with a
-host row cache, and fused `gemv_f32_gelu` for PLE gating. Detailed layout and measured data are kept in
+host row cache, fused post-attention RMSNorm + FFN (`gemma_ffn_an_2560`) and fused post-FFN
+RMSNorm + PLE GELU gate (`gemma_ple_gate_2560`). Detailed layout and measured data are kept in
 `projects/kllm/README.md`.
 
 ## 9. Troubleshooting
