@@ -61,6 +61,8 @@ graph_t *nsh_shader_target(void) { return canvas; }
 #ifdef NSH_WAYLAND
 #include "../../libs/ewwl/app_text.h"
 #include "p11.h"
+#define EW_DPI_IMPL
+#include "dpi.h"
 const p11_app_t *p11;
 #define ENTRY(k,title,w,h) {#k,title,"org.ewokos." #k,w,h}
 static const p11_app_t apps[]={
@@ -76,8 +78,8 @@ static const p11_app_t apps[]={
 /* Keep measurement and painting on the same face. NSH provides a size,
  * not a separate weight, for each text primitive. */
 static font_t *text_face(const char *s,int size) {
-    enum text_role role=size>=18 ? TITLE_TEXT:BODY_TEXT;
-    if(mono_face && size==16) role=TERM_TEXT;
+    enum text_role role=size>=sp(18) ? TITLE_TEXT:BODY_TEXT;
+    if(mono_face && size==sp(16)) role=TERM_TEXT;
     font_t *result=app_face(role,0);
     while(s && *s) {
         uint32_t cp=app_next(&s);
@@ -400,7 +402,8 @@ static int run_window(int argc,char **argv) {
         for(unsigned i=0;i<sizeof(apps)/sizeof(*apps);i++)
             if(!strcmp(argv[2],apps[i].key)) p11=&apps[i];
         if(!p11) return 1;
-        const char *base=!strncmp(argv[0],P11_STAGE,sizeof(P11_STAGE)-1) ? P11_TRIAL:P11_RES;
+        const char *base=!strncmp(argv[0],P12_STAGE,sizeof(P12_STAGE)-1) ? P12_TRIAL:
+                         !strncmp(argv[0],P11_STAGE,sizeof(P11_STAGE)-1) ? P11_TRIAL:P11_RES;
         snprintf(entry,sizeof(entry),"%s%s.tsx",base,p11->key);
         source=entry;
         title=p11->title;
@@ -419,6 +422,12 @@ static int run_window(int argc,char **argv) {
         source=NSH_ACTIVITY_ENTRY;
         title="Activity Monitor";
         width=960;
+    }
+    if(dpi_active() && p11) {
+        // Reserve title, panel and dock on the 720dp reference display.
+        if(height>540) height=540;
+        if(!strcmp(p11->key,"palette")) height=324;
+        if(!strcmp(p11->key,"calc")) width=360;
     }
     nsh_wl_start(source);
     system_font=!strcmp(source,NSH_SETTINGS_ENTRY) || !strcmp(source,NSH_ACTIVITY_ENTRY);
@@ -450,6 +459,9 @@ __asm__(".text\n"
         "ret\n");
 
 int main(int argc, char **argv) {
+#ifdef NSH_WAYLAND
+    dpi_init(argv[0]);
+#endif
     gallery_test = argc > 1 && !strcmp(argv[1], "--gallery-test");
     gallery = gallery_test || (argc > 1 &&
         (!strcmp(argv[1], "--gallery") || !strcmp(argv[1], gallery_entry)));

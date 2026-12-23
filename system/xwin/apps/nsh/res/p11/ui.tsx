@@ -2,6 +2,7 @@ import { View, Text, Input, signal } from "nsh";
 
 // The compositor scales logical pixels and input together. Use flex tracks
 // and actual layout width instead of scaling a second time in applications.
+const high=!!globalThis.p12Active, touch=!!globalThis.p12Touch;
 const light = {
   bg:"#f2f5fa", panel:"#ffffff", ink:"#172942", muted:"#4d6079",
   border:"#d4ddea", accent:"#205fb9", danger:"#ad3042"
@@ -15,7 +16,7 @@ globalThis.p11ThemeChanged = value => dark.set(!!value);
 export const colors = () => dark() ? night : light;
 export const tr = (en:string,zh:string) => globalThis.p11Chinese ? zh : en;
 
-export function Label({text,size=15,muted=false,style={}}) {
+export function Label({text,size=high?16:15,muted=false,style={}}) {
   const c=colors();
   return <Text style={{fontSize:size,color:muted?c.muted:c.ink,...style}}>{text}</Text>;
 }
@@ -40,13 +41,13 @@ export function Button({label,onPress,primary=false,danger=false,disabled=false,
   const backgroundColor=disabled?c.border:danger?c.danger:primary?c.accent:c.panel;
   return <View accessibilityLabel={label} onPress={disabled?undefined:onPress}
     class="transition-colors duration-150"
-    style={{height:40,paddingHorizontal:12,borderRadius:9,alignItems:"center",
+    style={{height:touch?44:40,minWidth:touch?44:0,paddingHorizontal:12,borderRadius:9,alignItems:"center",
       justifyContent:"center",backgroundColor,...style}}>
-    <Text style={{fontSize:15,fontWeight:"bold",color}}>{label}</Text>
+    <Text style={{fontSize:high?16:15,fontWeight:"bold",numberOfLines:1,color}}>{label}</Text>
   </View>;
 }
 export function Field({style={},...props}) {
   const c=colors();
-  return <Input {...props} style={{height:40,fontSize:16,borderRadius:8,
+  return <Input {...props} style={{height:touch?48:40,fontSize:16,borderRadius:8,
     backgroundColor:c.panel,color:c.ink,borderWidth:1,borderColor:c.border,padding:8,...style}}/>;
 }

@@ -1,6 +1,25 @@
 // EwokOS single-window NSH host. TSX compiles inside QuickJS; the application
 // is evaluated once. A repaint reconciles signal slots in creation order.
 (() => {
+  // TSX styles and component viewports use dp. Resolve dimensions exactly
+  // once, before Taffy, so glyphs, clips, widget hits and damage all share
+  // the backing store's physical coordinates. Never scale cached styles.
+  const density=(globalThis.p12Scale||100)/100;
+  const fontFactor=density*(globalThis.p12Font||100)/100;
+  const dpKeys=/^(?:width|height|minWidth|minHeight|maxWidth|maxHeight|gap|top|bottom|start|end|left|right|borderRadius|borderWidth|translateX|translateY|shadowRadius|shadowOffsetX|shadowOffsetY|(?:padding|margin)(?:Horizontal|Vertical|Start|End|Left|Right|Top|Bottom)?)$/;
+  function resolveUnits(s) {
+    if(density!==1) {
+      for(const key in s)
+        if(typeof s[key]==="number" && dpKeys.test(key))s[key]=Math.round(s[key]*density);
+    }
+    if(fontFactor!==1){
+      s.fontSize=Math.round((s.fontSize||16)*fontFactor);
+      if(s.lineHeight)s.lineHeight=Math.round(s.lineHeight*fontFactor);
+    }
+  }
+  function viewport(w,h) {
+    globalThis.setViewport?.(Math.floor(w/density),Math.floor(h/density));
+  }
   // Modules retain state independently of render-time component slots.
   let slots = [], current = null;
   let tree = {index:0,slots:[], children:new Map()};
@@ -478,7 +497,7 @@
           ({tree,frame,root,nodes,focus,inputId,offsets,zooms,drag,hovered,recentScroll,held,armed,viewHeight}=state);
           if(index && component!==root){if(nodes)nodes.invalid=true;root=component;}
           active=index;
-          if(nodes)globalThis.setViewport?.(nodes[0]?.box[2],nodes[0]?.box[3]);
+          if(nodes)viewport(nodes[0]?.box[2],nodes[0]?.box[3]);
         },
         release(index){
           const state=states.get(index);
@@ -893,7 +912,7 @@
             const v=modules.nsh.token(name);
             return /^#[0-9a-f]{6}$/i.test(v)?prefix+kind+"-["+v+"]":full;
           }):tokens;
-      saved=nativeXwinStyle(classes,state,nodes.width);
+      saved=nativeXwinStyle(classes,state,Math.floor(nodes.width/density));
       if(tokens.length<=2048) {
         if(classStyles.size>=256)classStyles.delete(classStyles.keys().next().value);
         classStyles.set(key,saved);
@@ -947,8 +966,8 @@
     const rows=Math.ceil(count/columns), gap=+p.contentStyle?.gap||0;
     const extent=Math.max(1,(+p.estimatedItemSize||52)+gap);
     const embedded=p.viewport==="parent";
-    const start=Math.max(0,Math.min(rows,Math.floor((offsets.get(embedded?scrollIndex-1:scrollIndex)||0)/extent))-6);
-    const end=Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/extent)+12));
+    const start=Math.max(0,Math.min(rows,Math.floor((offsets.get(embedded?scrollIndex-1:scrollIndex)||0)/(extent*density)))-6);
+    const end=Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/(extent*density))+12));
     const children=[];
     if(p.header) children.push(p.header);
     if(start) children.push(h(View,{style:{height:start*extent}}));
@@ -965,7 +984,7 @@
     if(!count) children.push(p.empty);
     if(p.footer) children.push(p.footer);
     if(embedded)return h(View,{style:p.contentStyle,__list:true},children);
-    return h("Scroll",{...p,__extent:extent,__cols:columns},
+    return h("Scroll",{...p,__extent:extent*density,__cols:columns},
       h(View,{style:p.contentStyle},children));
   }
   let viewHeight=0, dirtyID, recentScroll;
@@ -1244,6 +1263,7 @@
   // Never cache nodes, and never mutate a shared line array during reflow.
   const textMetrics=new Map();
   function measureStyle(type,props,parent,s,available,id) {
+    if(globalThis.p12Active)resolveUnits(s);
     const p=s.padding||0, px=s.paddingHorizontal??p, py=s.paddingVertical??p;
     const left=s.paddingStart??s.paddingLeft??px, right=s.paddingEnd??s.paddingRight??px;
     const mx=s.marginHorizontal??s.margin??0,my=s.marginVertical??s.margin??0;
@@ -1274,7 +1294,7 @@
         }
       }
     }
-    const lineHeight=s.lineHeight||size+4;
+    const lineHeight=s.lineHeight||size+4*density;
     // Preserve the original parent and node ids. Taffy creates the tracks,
     // including row gaps and partial final rows, without synthetic wrappers.
     const grid=Number.isInteger(s.gridColumns)&&s.gridColumns>=1&&s.gridColumns<=32?s.gridColumns:0;
@@ -1314,7 +1334,10 @@
     return [Math.max(a,x),Math.max(b,y),Math.max(0,Math.min(a+c,x+w)-Math.max(a,x)),Math.max(0,Math.min(b+d,y+h)-Math.max(b,y))];
   }
   const inside=([a,b,w,h],x,y)=>x>=a&&y>=b&&x<a+w&&y<b+h;
-  const bounds=([x,y,w,h])=>({origin:{x,y},size:{width:w,height:h},x,y,width:w,height:h});
+  function bounds([x,y,w,h]) {
+    x/=density;y/=density;w/=density;h/=density;
+    return {origin:{x,y},size:{width:w,height:h},x,y,width:w,height:h};
+  }
   function paintSurface(n) {
     const [x,y,width,height]=n.box;
     if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
@@ -2135,7 +2158,7 @@
   function makeRenderer(start,widgetApp) {
     return (w,h,owner)=>{
       viewHeight=h;
-      globalThis.setViewport?.(w,h);
+      viewport(w,h);
       cursor=start;
       previousInputs=nodes?.inputs||new Map();
       const previous=nodes?.width===w && nodes.height===h?nodes:null;
@@ -2739,7 +2762,7 @@
         focus=buttons().indexOf(n);
         globalThis.nativeLog?.("NSH_PRESS "+(n.props.accessibilityLabel||n.label||n.id)+" "+x+","+y);
         const [a,b,width,height]=n.box;
-        const event={x:x-a,y:y-b,width,height};
+        const event={x:(x-a)/density,y:(y-b)/density,width:width/density,height:height/density};
         if(nodes.controls && stateful.has(n.props.__control)) {
           event.nativeValue=nativeXwinValue(n.id);
           // Controlled fields must reconcile even if the owner rejects a change.

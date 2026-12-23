@@ -738,6 +738,7 @@ static int load_runtime(void) {
 
 #ifdef NSH_WAYLAND
 #include "p11.h"
+#include "dpi.h"
 #include "../ewwayd/prefs.h"
 #include <ewoksys/klog.h>
 #include <ewoksys/kernel_tic.h>
@@ -822,6 +823,12 @@ int nsh_open(const char *path) {
     for (int i = 0; i < (nsh_gallery_test()?11:10); ++i)
         JS_SetPropertyStr(ctx,global,names[i],JS_NewCFunctionMagic(ctx,native_call,names[i],0,JS_CFUNC_generic_magic,i));
 #ifdef NSH_WAYLAND
+    if(dpi_active()) {
+        JS_SetPropertyStr(ctx,global,"p12Active",JS_TRUE);
+        JS_SetPropertyStr(ctx,global,"p12Scale",JS_NewInt32(ctx,dpi_scale()));
+        JS_SetPropertyStr(ctx,global,"p12Font",JS_NewInt32(ctx,dpi_font()));
+        JS_SetPropertyStr(ctx,global,"p12Touch",JS_NewBool(ctx,dpi_touch()));
+    }
     p11_install(global);
     nsh_cache_init(ctx,global,directory);
     JS_SetPropertyStr(ctx,global,"nativeFeature",JS_NewCFunction(ctx,feature,"nativeFeature",1));

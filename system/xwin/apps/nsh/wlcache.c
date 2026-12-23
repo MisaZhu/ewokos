@@ -113,7 +113,7 @@ void nsh_cache_init(JSContext *ctx,JSValueConst global,const char *dir) {
     JS_SetPropertyStr(ctx,global,"nativePhase",JS_NewCFunction(ctx,mark,"nativePhase",1));
 #endif
     if(p11) cache_start=kernel_tic_ms(NULL);
-    base=!strcmp(dir,P11_TRIAL) ? P11_RES:dir;
+    base=(!strcmp(dir,P11_TRIAL) || !strcmp(dir,P12_TRIAL)) ? P11_RES:dir;
     enabled=compiler_matches();
     JS_SetPropertyStr(ctx,global,"nativeTSX",JS_NewCFunction(ctx,cached,"nativeTSX",2));
 }

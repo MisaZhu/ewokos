@@ -9,7 +9,7 @@ export function Documents({kind}:{kind:string}) {
   const draft=signal(false),mode=signal(kind==="editor"?"edit":"list"),dialog=signal("");
   const alert=signal(""),items=signal<any[]>([]),first=signal(0),scale=signal(100),size=signal("");
   const started=signal(false),pending=signal("");
-  const count=Math.max(1,Math.floor((windowSize().height-235)/46));
+  const count=Math.max(1,Math.floor((windowSize().height-235)/(globalThis.p12Touch?49:46)));
   function dirty(flag:boolean){draft.set(flag);call("dirty",flag?"1":"0");}
   function input(v:string){data.set(v);dirty(true);}
   function list(p:string) {

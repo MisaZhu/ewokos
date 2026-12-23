@@ -3,6 +3,7 @@
 #include "wm.h"
 #include "native.h"
 #include "shell.h"
+#include "chrome.h"
 #include <ewoksys/kernel_tic.h>
 #include <stdlib.h>
 
@@ -29,6 +30,7 @@ static void pointer(int state,point_t pt) {
 }
 
 static void cancel(void) {
+    chrome_touch(0,0,0);
     sequence_t old=seq;
     seq=(sequence_t){0};
     if(old.raw && old.peer) queue(old.peer,old.peer->id[TOUCH],4,NULL,0);
@@ -129,7 +131,11 @@ static void begin(unsigned id,point_t pt) {
         return;
     }
     peer_t *p=hit_test(pt.x,pt.y);
-    if(!p) { seq.handle=touch_drag_target(pt.x,pt.y); return; }
+    if(!p) {
+        seq.handle=touch_drag_target(pt.x,pt.y);
+        if(!seq.handle) chrome_touch(pt.x,pt.y,1);
+        return;
+    }
     if(popup_click(pt.x,pt.y)) { seq.blocked=1; return; }
     set_focus(p);
     if(focus!=p) { seq.blocked=1; return; }
@@ -156,6 +162,8 @@ static void emulate(void) {
         if(!seq.active && !seq.multiple && !seq.moved) lock_tap(pt.x,pt.y);
         return;
     }
+    if(!seq.active || seq.moved || seq.multiple) chrome_touch(0,0,0);
+    if(dpi_active() && seq.moved && !seq.peer && !seq.handle) seq.blocked=1;
     if(seq.blocked || seq.multiple) {
         if(seq.drag) {
             seq.drag=0;
@@ -205,7 +213,7 @@ void touch_feed(gk_record_t r) {
             seq.active|=1u<<id;
         }
         if(act==3) seq.active&=~(1u<<id);
-        if(abs(pt.x-seq.origin.x)>8 || abs(pt.y-seq.origin.y)>8) seq.moved=1;
+        if(abs(pt.x-seq.origin.x)>touch_dp(8) || abs(pt.y-seq.origin.y)>touch_dp(8)) seq.moved=1;
         if(seq.raw) raw_edge(id,act,pt);
     }
     if(seq.raw) {

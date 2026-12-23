@@ -1,6 +1,7 @@
 #include "lock.h"
 #include "state.h"
 #include "shell.h"
+#include "chrome.h"
 #include "touch.h"
 #include "native.h"
 #include <ewoksys/kernel_tic.h>
@@ -314,7 +315,7 @@ static void handle(xwin_t *w,xevent_t *ev) {
     int up=ev->state==MOUSE_STATE_UP;
     if(lock_active()) {
         if(down && b==MOUSE_BUTTON_LEFT) { lock_press=1; lock_x=x; lock_y=y; }
-        if(abs(x-lock_x)>8 || abs(y-lock_y)>8) lock_press=0;
+        if(abs(x-lock_x)>touch_dp(8) || abs(y-lock_y)>touch_dp(8)) lock_press=0;
         if(up && lock_press) {
             lock_press=0;
             lock_tap(lock_x,lock_y);

@@ -3,14 +3,15 @@
 #include "services.h"
 #include "lock.h"
 #include "panel.h"
+#include "chrome.h"
 #include <stdio.h>
 #include <ewoksys/kernel_tic.h>
 
 static int opened,dark,history,page;
 enum { WIDTH=368, MARGIN=12, PANEL_TOP=48, ROW=62 };
-static int left(void) { return desktop_w-WIDTH-MARGIN; }
+static int left(void) { return ui_width()-WIDTH-MARGIN; }
 static int rows(void) {
-    int n=(desktop_h-178)/ROW;
+    int n=(ui_height()-178)/ROW;
     return n<1 ? 1:n>5 ? 5:n;
 }
 static int height(void) { return history ? 118+rows()*ROW:368; }
@@ -29,7 +30,7 @@ void panel_tick(uint64_t now) {
     if(spare<2 || now-since>=96) progress=96;
     else if(now-since>=(unsigned)(progress+16)) progress+=16;
     else return;
-    scene_damage((grect_t){left()+16,PANEL_TOP+44,96,3});
+    scene_damage(ui_bounds(left()+16,PANEL_TOP+44,96,3));
 }
 
 void panel_theme(int enabled) { dark=!!enabled; }
@@ -45,13 +46,13 @@ void panel_close(void) {
 /* Reserve the P7 input controls at the far right. On compact desktops only
  * show the clock and unread marker here. The panel always has all values. */
 static int bar_width(void) {
-    int available=desktop_w-248-(desktop_w>=752 ? 474:desktop_w>=620 ? 268:124);
+    int available=ui_width()-248-(ui_width()>=752 ? 474:ui_width()>=620 ? 268:124);
     return available>556 ? 556:available<32 ? 32:available;
 }
 void panel_bar(graph_t *g) {
-    int w=bar_width(),x=g->w-248-w;
+    int w=bar_width(),x=ui_width()-248-w;
     const service_state_t *s=services_get();
-    graph_fill_round(g,x,4,w,32,10,opened ? 0xff246bd3:0xff304760);
+    ui_round(g,x,4,w,dpi_active() ? 36:32,10,opened ? 0xff246bd3:0xff304760);
     char text[64],power[24]="Bat --";
     if(s->battery>=0) snprintf(power,sizeof(power),"%s%d%%",s->charging>0 ? "+":"Bat ",s->battery);
     const char *clock=*s->clock ? s->clock:"--:--";
@@ -63,22 +64,22 @@ void panel_bar(graph_t *g) {
     } else if(w>=350) snprintf(text,sizeof(text),"%.15s  %s  %s",*s->network ? s->network:"Network --",power,clock);
     else if(w>=190) snprintf(text,sizeof(text),"%s  %s",power,clock);
     else snprintf(text,sizeof(text),"%s",clock);
-    if(w>=76) shell_body(g,x+10,11,w-34,text,14,0xfff3f7ff);
+    if(w>=76) shell_body(g,x+10,11,w-34,text,dpi_active() ? 16:14,0xfff3f7ff);
     if(w>84 || w<76) {
         int r=x+w-22;
         for(int i=0;i<2;i++) {
-            graph_fill_rect(g,r-6,15+i*9,15,2,0xffb8daed);
-            graph_fill_rect(g,r-4+i*7,13+i*9,4,6,0xffb8daed);
+            ui_rect(g,r-6,15+i*9,15,2,0xffb8daed);
+            ui_rect(g,r-4+i*7,13+i*9,4,6,0xffb8daed);
         }
     }
-    if(s->unread) graph_fill_round(g,x+w-10,4,9,9,4,0xffffac57);
+    if(s->unread) ui_round(g,x+w-10,4,9,9,4,0xffffac57);
 }
 
 static word ink(void) { return dark ? 0xffebf3ff:0xff182e48; }
 static word muted(void) { return dark ? 0xffafc2dc:0xff536984; }
 static word card(void) { return dark ? 0xff30435b:0xffe5edf7; }
 static void button(graph_t *g,int x,int y,int w,const char *name,int enabled) {
-    graph_fill_round(g,x,y,w,46,12,enabled ? 0xff225da9:card());
+    ui_round(g,x,y,w,46,12,enabled ? 0xff225da9:card());
     shell_button(g,x+3,y+13,w-6,name,15,enabled ? 0xffffffff:muted());
 }
 
@@ -87,8 +88,8 @@ static void level(graph_t *g,int x,int y,const char *name,int value,int enabled)
     if(value>=0) snprintf(text,sizeof(text),"%s  %d%%",name,value);
     else snprintf(text,sizeof(text),"%s %s",name,enabled ? "Unset":"Unavailable");
     shell_label(g,x,y,text,enabled ? 15:13,enabled ? ink():muted());
-    graph_fill_round(g,x,y+26,193,6,3,card());
-    if(value>0) graph_fill_round(g,x,y+26,193*value/100,6,3,0xff218d8e);
+    ui_round(g,x,y+26,193,6,3,card());
+    if(value>0) ui_round(g,x,y+26,193*value/100,6,3,0xff218d8e);
     button(g,x+210,y-7,58,value<0 && enabled ? "25%":" -",enabled);
     button(g,x+278,y-7,58,value<0 && enabled ? "75%":" +",enabled);
 }
@@ -99,7 +100,7 @@ static void notices(graph_t *g,const service_state_t *s,int x) {
     if(!s->count) shell_label(g,x,y+10,"No notifications",16,muted());
     for(int i=0;i<n && i+page*n<(int)s->count;i++) {
         const service_notice_t *m=&s->notices[i+page*n];
-        graph_fill_round(g,x,y+i*ROW,336,ROW-5,10,card());
+        ui_round(g,x,y+i*ROW,336,ROW-5,10,card());
         shell_heading(g,x+12,y+6+i*ROW,248,m->title,15,ink());
         shell_label(g,x+267,y+6+i*ROW,m->time,14,muted());
         shell_body(g,x+12,y+30+i*ROW,312,m->body,14,muted());
@@ -114,10 +115,10 @@ void panel_paint(graph_t *g) {
     if(!opened) return;
     const service_state_t *s=services_get();
     int x=left()+16;
-    graph_fill_round(g,left(),PANEL_TOP+5,WIDTH,height(),20,0x440b1727);
-    graph_fill_round(g,left(),PANEL_TOP,WIDTH,height(),20,dark ? 0xff1d2c40:0xfff7f9fc);
+    ui_round(g,left(),PANEL_TOP+5,WIDTH,height(),20,0x440b1727);
+    ui_round(g,left(),PANEL_TOP,WIDTH,height(),20,dark ? 0xff1d2c40:0xfff7f9fc);
     shell_heading(g,x,PANEL_TOP+16,300,history ? "Notifications":"Control center",19,ink());
-    if(progress) graph_fill_rect(g,x,PANEL_TOP+44,progress,3,0xff218d8e);
+    if(progress) ui_rect(g,x,PANEL_TOP+44,progress,3,0xff218d8e);
     shell_label(g,x+310,PANEL_TOP+16,"x",18,muted());
     if(history) { notices(g,s,x); return; }
     char text[80];
@@ -146,7 +147,7 @@ void panel_paint(graph_t *g) {
 
 int panel_mouse(int x,int y) {
     const service_state_t *s=services_get();
-    if(y>=0 && y<40 && x>=desktop_w-248-bar_width() && x<desktop_w-248) {
+    if(y>=0 && y<bar_height() && x>=ui_width()-248-bar_width() && x<ui_width()-248) {
         if(opened) panel_close();
         else {
             since=kernel_tic_ms(0);
