@@ -7,7 +7,7 @@
 #include <WidgetEx/ColorDialog.h>
 #include <WidgetEx/FontDialog.h>
 #include <WidgetEx/FileDialog.h>
-#include <WidgetEx/Menu.h>
+#include <WidgetEx/ComboBox.h>
 #include <x/xtheme.h>
 #include <vector>
 #include <string>
@@ -20,7 +20,7 @@ namespace Ewok {
    WM selection goes through xserverd SET_CONF (xwm key); the theme
    tweaks use X_DCNTL_*_XWM_THEME. */
 class WmPane: public Pane {
-	PaneButton* wmBtn;
+	ComboBox* wmCombo;
 	WallPreview* preview;
 	PaneButton* wallBtn;
 	ColorSwatch* desktopSw;
@@ -36,18 +36,15 @@ class WmPane: public Pane {
 	ColorDialog* colorDialog;
 	FontDialog* fontDialog;
 	FileDialog* fileDialog;
-	Menu* menu;
 	std::vector<std::string> wmNames;
 	xwm_theme_t themeCopy;
 	bool loaded;
 
 	void loadTheme();
 	void applyTheme();
-	void popupWmMenu(Widget* anchor);
 	void selectWm(const char* name);
 
-	static void wmClick(Widget* wd, xevent_t* evt, void* arg);
-	static void wmMenuPick(MenuItem* item, void* arg);
+	static void wmPick(ComboBox* box, int32_t index, void* arg);
 	static void swatchClick(Widget* wd, xevent_t* evt, void* arg);
 	static void fontClick(Widget* wd, xevent_t* evt, void* arg);
 	static void wallClick(Widget* wd, xevent_t* evt, void* arg);
@@ -57,6 +54,7 @@ protected:
 public:
 	WmPane(ColorDialog* cd, FontDialog* fd, FileDialog* fild);
 	void activate();
+	void deactivate();
 	bool handleDialog(XWin* from, int res, void* arg);
 	void onRepaint(graph_t* g, XTheme* theme, const grect_t& r);
 };
