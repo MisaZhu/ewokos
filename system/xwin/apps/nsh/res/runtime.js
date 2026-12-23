@@ -752,7 +752,7 @@
       }
       if(kind===1) {
         const n=nodes.findLast(n=>n.props.onLongPress && !n.props.disabled && inside(n.visible,x,y));
-        if(n)n.props.onLongPress({x:x-n.box[0],y:y-n.box[1]});
+        if(n)n.props.onLongPress({x:(x-n.box[0])/density,y:(y-n.box[1])/density});
       } else if(kind===2) {
         if(dy)scrollAt(x,y,-Math.round(dy/256));
       } else if(kind===3 && dx>0) {
@@ -2559,10 +2559,10 @@
           else paintSurface(n);
         }
         const input=n.type==="Input";
-        if(input&&inputId===n.id&&!n.props.__terminal) addRect(paint,x,y+height-2,width,2,0,0xff366af6);
+        if(input&&inputId===n.id&&!n.props.__terminal) addRect(paint,x,y+height-2*density,width,2*density,0,0xff366af6);
         if(n.lines.length) {
           const ink=tint(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
-          let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2+n.args[8]);
+          let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2*density+n.args[8]);
           if(!nodes.items) globalThis.nativeClip?.(...n.visible);
           for(let i=0;i<n.lines.length;i++) {
             const line=n.lines[i];
@@ -2677,7 +2677,7 @@
     if(drag.scroll!=null) {
       const n=nodes[drag.id], dy=drag.y-y;
       // Ignore the same small vertical jitter as xserverd's MT drag gate.
-      if(!drag.active && Math.abs(dy)>12 && Math.abs(dy)>=Math.abs(x-drag.x)) {
+      if(!drag.active && Math.abs(dy)>12*density && Math.abs(dy)>=Math.abs(x-drag.x)) {
         drag.active=true;
         classPointer("styleHover","hover:",null,y);
         hovered?.(false);
@@ -2695,7 +2695,7 @@
       }
       return;
     }
-    if(!drag.active&&Math.hypot(x-drag.x,y-drag.y)<5){
+    if(!drag.active&&Math.hypot(x-drag.x,y-drag.y)<5*density){
       if(phase===2)cancelDrag();
       return;
     }
@@ -2704,7 +2704,7 @@
       if(hit?.props.__control==="Slider") {
         controlEdit();
         const [a,b,width,height]=hit.box;
-        hit.props.onPress?.({x:x-a,y:y-b,width,height,dragging:phase===1,nativeValue:nativeXwinValue(hit.id)});
+        hit.props.onPress?.({x:(x-a)/density,y:(y-b)/density,width:width/density,height:height/density,dragging:phase===1,nativeValue:nativeXwinValue(hit.id)});
       }
       if(phase===2)drag=null;
       return;
@@ -2716,7 +2716,7 @@
     drag.over=next;
     if(next){
       const [a,b,width,height]=next.box;
-      const event={value,x:x-a,y:y-b,width,height};
+      const event={value,x:(x-a)/density,y:(y-b)/density,width:width/density,height:height/density};
       if(phase===2)next.props.onDrop(event);
       else next.props.onDragOver?.(event);
     }
