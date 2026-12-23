@@ -17,9 +17,11 @@ flowchart TD
     TORQ -->|"Q6_K 批量 GEMM"| Quant
     TORQ -->|"单 token 解码 GEMV"| Quant
     TORQ -->|"FP32 GEMV、加法、乘法、SiLU"| Float["TORQ-Tile FP32 微内核"]
-    TORQ -->|"RMSNorm、RoPE、注意力、嵌入查表"| Other["适配 libllm 布局的 RVV 算子"]
+    TORQ -->|"预填充 attention_prefill_gqa_rows"| GQA["分块因果 GQA · 最多四个查询共享 K/V"]
+    TORQ -->|"RMSNorm、RoPE、单行注意力、嵌入查表"| Other["适配 libllm 布局的 RVV 算子"]
     Quant --> CPU["A210 玄铁 CPU · RVV 1.0"]
     Float --> CPU
+    GQA --> CPU
     Other --> CPU
     CPU --> Output["libllm 根据 logits 选择下一个 token"]
 ```
@@ -32,9 +34,12 @@ flowchart TD
 
 Q4_K 的多行计算发生在 TORQ-Tile 的 4×1VL 内循环。每次向量加载一组压缩权重，拆出高低 4 位，分别与 2、3 或 4 个 token 的激活值做乘加。每行有自己的累加器。处理 8 个 token 时分成两组，每组只读一遍这段权重。单行继续使用原有微内核。
 
-内存开销分为三部分。
+预填充时，`libllm` 通过 KUDA 查询可选算子 `attention_prefill_gqa_rows`。同一 KV 头下，最多四个查询共用一次 K 向量加载和一次 V 向量加载。每个查询只访问当前位置及之前的内容，独立做 softmax，指数运算沿用 TORQ-Tile 的 RVV 实现。末尾不足四个查询时也按实际长度处理。最后一个提示 token 和后续解码走单行路径。
+
+内存开销分为四部分。
 
 - **权重重排**最多使用 256 KiB 临时空间。共享分配区中的子矩阵、超出临时空间上限的权重或分配失败时，TORQ 在计算中按块重排。
+- **注意力临时区**每个模型模块预留 32 KiB，最多同时存放四行、每行 2,048 个 FP32 分数，各层同步复用，卸载模块时释放。超过 2,048 个位置时继续使用原有逐行路径。
 - **权重 scale 缓存**在每个进程内最多占用 64 MiB，按矩阵缓存展开后的 FP32 参数，供不同批次和解码复用。若预计剩余可用内存少于 32 MiB，或缓存分配失败，当前矩阵改为每批按块展开。写入、释放权重时会释放其缓存。
 - **批处理缓冲区**由 `libllm` 分配。当前版本识别到两个 GEMM 算子后会按 128 个 token 预留空间，测试仍按 8 个一批运行。与仅注册 GEMV 的版本相比，本文 1B 模型约多占 33 MiB。全部对照组均有这部分预留。
 
@@ -169,6 +174,25 @@ system/build_riscv/a210/toqr-obj/gen-fixture --qwen3 ./tiny-qwen3.gguf
 /bin/a210-rvv-bench /models/model.gguf torq-tile 96
 ```
 
+### 对拍分块因果 GQA 并测量预填充耗时
+
+先用 `/bin/a210-rvv-bench --check` 确认有 `TORQ_GQA_OK cases=4 rows=20`。自检逐项比较批量与逐行输出，包括前面已有 248 个 token、16 个查询头和 8 个 KV 头的情况。测试还在最后一个位置写入标记，检查前面的查询读不到它。
+
+```sh
+/bin/a210-rvv-bench /models/model.gguf torq-tile 256+1 --gqa-serial --profile
+/bin/a210-rvv-bench /models/model.gguf torq-tile 256+1 --profile
+```
+
+第一条命令使用原有逐 token 提交和临时区分配，第二条使用分块计算。两组都保留 Q4_K 多行复用和 scale 缓存。固定模型、频率和 hart，先核对两组 `TORQ_IDS` 完全一致。预热后交替测五次，取 `TORQ_PHASE phase=prefill` 的 `attention_ms` 中位数。比较端到端吞吐时，两条命令都去掉 `--profile`。
+
+| 串口输出 | 读法 |
+| --- | --- |
+| `TORQ_GQA` | 整次生成的批量和单行提交次数，包含解码 |
+| `TORQ_CALLS` | 每阶段的 `attention` 是提交次数，`attention_rows` 是处理的 token 行数，`attention_batches` 是批量提交次数 |
+| `TORQ_ATTN` | `qk_ms` 是查询和键的点积耗时，`softmax_ms` 是归一化耗时，`pv_ms` 是对 V 加权求和的耗时。这三项包含在 `attention_ms` 中，另有少量准备和计时开销 |
+
+在八个 token 一批的配置下，每层的前 255 个提示 token 分为 31 批八行和一批七行，最后一个提示 token 单独处理。对于 28 层模型，预填充从 7,168 次提交降到 924 次，其中 896 次为批量，仍处理 7,168 行。解码两组均为 28 次单行提交。
+
 ### 单独比较 Q4_K 多行复用
 
 在同一镜像上交替运行前两条命令，核对 `TORQ_HART` 和两个 `TORQ_IDS` 一致后比较吞吐。`--q4-serial` 只切换到 TORQ-Tile 原有的逐行内循环，保留预重排、批量 GEMM、scale 缓存和单 token GEMV。后两条命令用来定位耗时。计时器有额外开销，吞吐对比请用前两条。
@@ -213,7 +237,7 @@ system/build_riscv/a210/toqr-obj/gen-fixture --qwen3 ./tiny-qwen3.gguf
 
 ### QEMU 功能验证
 
-两层 Qwen3 测试模型在 VLEN 128 和 256 下运行 256+1，逐行与多行模式都输出 `37 177`。预填充和解码分别调用 512 次和 2 次注意力算子。VLEN 256 下共享内循环共处理 36,720 行，读取 9,216 组权重，少遍历 27,504 次。
+两层 Qwen3 测试模型在 VLEN 128 和 256 下运行 256+1，逐行与分块 GQA 都输出 `37 177`。预填充共处理 512 行，逐行提交 512 次，分块提交 66 次，解码都提交 2 次。VLEN 256 下 Q4_K 共享内循环共处理 36,720 行，读取 9,216 组权重，少遍历 27,504 次。
 
 EwokOS 在 VLEN 128 和 256 下均通过两层模型自检。小模型的三 token 调用使用 10 次 Q4_K GEMM 和 5 次 Q6_K GEMM，输出与逐个调用一致。两层 Qwen3 测试模型在四种配置下都完成 256+1，ID 相同。此前完整 1B 模型读入 147 个张量，24 个提示 token 生成了两个 ID `791 13180`。在 VLEN 256 下，在开启连续读取优化前的三组测试中，输出一致，推理时的 scale 现场展开次数分别为 3,033,728、658,048 和 494,208。模拟器结果仅用于验证功能，吞吐以同一块 A210 上的对照测试为准。
 
@@ -235,4 +259,4 @@ EwokOS 在 VLEN 128 和 256 下均通过两层模型自检。小模型的三 tok
 | `fetch-torq-tile/CMakeLists.txt` | 按需获取固定版本的 TORQ-Tile 源码 |
 | `compile_torq.py`、`model_rootfs.py` | 构建板端程序和打包模型文件系统 |
 
-[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/9fff8a7e8a18158ab46d550c8cc92060a3fb7419/zhihe/a210/system/libs/kuda)
+[查看 A210 板级源码和英文说明](https://github.com/MisaZhu/ewokos.hardwares/tree/ac31d9658d2fb39b3c2dd4a5878183e0fc5f8d12/zhihe/a210/system/libs/kuda)
