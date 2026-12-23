@@ -879,13 +879,45 @@ protected:
 		memSegs(segs);
 		float scale = memScale();
 
-		/* donut: composition of USED memory (free lives in the bar/legend,
-		   a 95% free arc would drown the ring in track color). Tiny
-		   segments get a minimum sweep so the ring reads even at 1x. */
-		int D = S(92);
-		int cx = r.x + pad + D/2;
-		int cy = rowY + rowH/2;
-		int R = S(36), rw = S(14);
+		/* Vertical layout for this tall panel: a centered donut on top,
+		   then a full-width composition bar + wrapping legend + note below.
+		   The donut diameter adapts to the height left after the legend, so
+		   the panel fills with a larger ring instead of empty space. */
+		int bw = r.w - pad*2;
+		int lh = txtH(f, S(9)) + S(2);
+		int lines = 1, lw = 0;
+		for(int i=0; i<5; i++) {
+			char v[32];
+			fmtSize(segs[i].bytes, v, sizeof(v));
+			char pc[16];
+			snprintf(pc, sizeof(pc), "%d%%",
+					S_.managed ? (int)(segs[i].bytes*100/S_.managed) : 0);
+			int iw = S(7) + S(3) + txtW(f, segs[i].name, S(9)) + S(3) +
+				txtW(f, v, S(9)) + S(3) + txtW(f, pc, S(8)) + S(8);
+			if(lw + iw > bw && lw > 0) {
+				lines++;
+				lw = 0;
+			}
+			lw += iw;
+		}
+		int bh = S(9);
+		int noteH = txtH(f, S(8)) + S(2);
+		int legendH = bh + S(4) + lines*lh + S(2) + noteH;
+		int gap = S(6);
+		int donutZoneH = rowH - legendH - gap;
+		if(donutZoneH < S(56))
+			donutZoneH = S(56);
+		int D = donutZoneH - S(6);
+		if(D > bw - S(8))
+			D = bw - S(8);
+		if(D > S(200))
+			D = S(200);
+		if(D < S(48))
+			D = S(48);
+		int sc = D * 100 / S(92); /* 100 == the original doubled size */
+		int cx = r.x + r.w/2;
+		int cy = rowY + donutZoneH/2;
+		int R = S(36) * sc / 100, rw = S(14) * sc / 100;
 		graph_circle(g, cx, cy, R, rw, TRACK);
 		float ufr[4], sum = 0;
 		for(int i=0; i<4; i++) {
@@ -916,34 +948,19 @@ protected:
 				off += sweep/3.6f;
 			}
 		}
+		int pctSz = S(16) * sc / 100;
+		if(pctSz > S(32))
+			pctSz = S(32);
+		int capSz = S(10) * sc / 100;
+		int pOff = S(18) * sc / 100;
+		int uOff = S(5) * sc / 100;
 		snprintf(s, sizeof(s), "%d%%", (int)(S_.memPct + 0.5f));
-		txt(g, f, cx - txtW(f, s, S(16))/2, cy - S(18), s, S(16), INDIGO);
-		txt(g, f, cx - txtW(f, "used", S(10))/2, cy + S(5), "used", S(10), INK3);
+		txt(g, f, cx - txtW(f, s, pctSz)/2, cy - pOff, s, pctSz, INDIGO);
+		txt(g, f, cx - txtW(f, "used", capSz)/2, cy + uOff, "used", capSz, INK3);
 
-		/* stacked bar + legend block, vertically centered beside the donut */
-		int bx = r.x + pad + D + S(8);
-		int bw = r.x + r.w - pad - bx;
-		int bh = S(9);
-		int lh = txtH(f, S(9)) + S(2);
-		int lines = 1, lw = 0;
-		for(int i=0; i<5; i++) {
-			char v[32];
-			fmtSize(segs[i].bytes, v, sizeof(v));
-			char pc[16];
-			snprintf(pc, sizeof(pc), "%d%%",
-					S_.managed ? (int)(segs[i].bytes*100/S_.managed) : 0);
-			int iw = S(7) + S(3) + txtW(f, segs[i].name, S(9)) + S(3) +
-				txtW(f, v, S(9)) + S(3) + txtW(f, pc, S(8)) + S(8);
-			if(lw + iw > bw && lw > 0) {
-				lines++;
-				lw = 0;
-			}
-			lw += iw;
-		}
-		int blockH = bh + S(4) + lines*lh;
-		int by = rowY + (rowH - blockH)/2;
-		if(by < rowY)
-			by = rowY;
+		/* full-width stacked bar below the donut */
+		int bx = r.x + pad;
+		int by = rowY + donutZoneH + gap;
 		graph_fill_round(g, bx, by, bw, bh, S(4), TRACK);
 		graph_round(g, bx, by, bw, bh, S(4), LW(), LINE());
 		int x = bx + LW();
@@ -1737,11 +1754,22 @@ protected:
 		if(bodyH < 0)
 			bodyH = 0;
 		int coresH = coresPanelH(S_.cores);
-		int memH = S(140);
+		/* left column below the core grid is shared by memory + history.
+		   History is an auxiliary trend band, so keep it compact (it used to
+		   swallow all remaining height and dominate the column); the memory
+		   panel centers its donut/bar and absorbs the rest gracefully. */
+		int avail = bodyH - coresH - gap*2;
+		if(avail < S(232))
+			avail = S(232);
+		int histH = avail * 2 / 5;
+		if(histH > S(150))
+			histH = S(150);
+		if(histH < S(72))
+			histH = S(72);
+		int memH = avail - histH;
+		if(memH < S(150))
+			memH = S(150);
 		int histY = bodyY + coresH + gap + memH + gap;
-		int histH = area.h - S(6) - histY;
-		if(histH < S(60))
-			histH = S(60);
 		cores->setArea(padX, bodyY, leftW, coresH);
 		mem->setArea(padX, bodyY+coresH+gap, leftW, memH);
 		hist->setArea(padX, histY, leftW, histH);
