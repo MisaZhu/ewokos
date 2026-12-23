@@ -38,8 +38,8 @@ function App() {
       <Button label={tr("Clear","清空")} onPress={()=>{call("clear");output.set("");offset.set(0);}}/>
       <Button label={tr("Paste","粘贴")} onPress={()=>call("paste")}/>
       <Button label="/" onPress={()=>cmd.update(c=>c+"/")}/>
-      <Button label="↑" onPress={()=>offset.set(Math.max(0,Math.min(lines.length-rows,offset()+rows)))}/>
-      <Button label="↓" onPress={()=>offset.set(Math.max(0,offset()-rows))}/>
+      <Button label={tr("PgUp","上页")} onPress={()=>offset.set(Math.max(0,Math.min(lines.length-rows,offset()+rows)))}/>
+      <Button label={tr("PgDn","下页")} onPress={()=>offset.set(Math.max(0,offset()-rows))}/>
     </Row>
     <View style={{flex:1,padding:10,backgroundColor:"#15273e",borderRadius:10,overflow:"hidden"}}>
       {lines.slice(Math.max(0,end-rows),end).map((s,i)=><Text key={i} style={{color:"#daf4e9",fontSize:16,height:24}}>{s||" "}</Text>)}

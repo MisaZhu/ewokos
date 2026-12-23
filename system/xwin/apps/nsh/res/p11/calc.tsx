@@ -34,7 +34,7 @@ function App() {
   return <Page title={tr("Calculator","计算器")}>
     <Field value={expr()} placeholder="0" onChange={edit} onSubmit={()=>press("=")} style={{fontSize:24,height:54}}/>
     {["789/","456*","123-","0.⌫+","C="].map(row=><Row key={row}>
-      {row.split("").map(k=><Button key={k} label={k} style={{flex:1}} primary={k==="="} onPress={()=>press(k)}/>)}
+      {row.split("").map(k=><Button key={k} label={k==="⌫"?"DEL":k} style={{flex:1}} primary={k==="="} onPress={()=>press(k)}/>)}
     </Row>)}
   </Page>;
 }

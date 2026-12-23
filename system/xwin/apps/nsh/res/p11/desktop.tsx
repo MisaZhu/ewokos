@@ -73,7 +73,7 @@ function App(){
             {v<0?<Label muted text={tr("Unavailable","不可用")}/>:i===0?
             <Row><Button label={tr("Light","浅色")} primary={!v} onPress={()=>change(0,0)}/>
               <Button label={tr("Dark","深色")} primary={!!v} onPress={()=>change(0,1)}/></Row>:
-            <Row><Button label="−" disabled={!adjust} onPress={()=>change(i,v-10)}/>
+            <Row><Button label="-" disabled={!adjust} onPress={()=>change(i,v-10)}/>
               <Label text={v+"%"}/><Button label="+" disabled={!adjust} onPress={()=>change(i,v+10)}/></Row>}
           </Row></Card>;
         })}
