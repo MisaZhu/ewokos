@@ -162,6 +162,9 @@ int p11_daily_blit(graph_t *canvas) {
     if(!image || !visible || !canvas) return 0;
     int w=canvas->w,width=w-24,height=canvas->h-156;
     if(height<1 || width<1) return 0;
+    /* NSH preserves undamaged pixels. Erase the previous native preview
+     * before drawing a smaller one, matching the page background. */
+    graph_fill_rect(canvas,12,140,width,height,canvas->buffer[0]);
     int sw=image->w,sh=image->h;
     int dw=width,dh=(int)((int64_t)width*sh/sw);
     if(dh>height) { dw=(int)((int64_t)height*sw/sh); dh=height; }

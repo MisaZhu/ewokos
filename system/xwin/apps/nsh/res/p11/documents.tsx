@@ -69,7 +69,7 @@ export function Documents({kind}:{kind:string}) {
     const s=call("take");
     if(s!=null&&mode()==="edit"&&!dialog())input(data()+s);
   },200);
-  const title=mode()==="image"?tr("Images","图片"):mode()==="edit"?tr("Editor","编辑器"):tr("Files","文件");
+  const title=mode()==="image"||(mode()==="list"&&kind==="images")?tr("Images","图片"):mode()==="edit"?tr("Editor","编辑器"):tr("Files","文件");
   if(dialog())return <Page title={title}>
     {dialog()==="discard"?<View style={{gap:12}}>
       <Label text={tr("Discard unsaved changes?","放弃未保存的更改？")}/>

@@ -10,6 +10,8 @@ function App() {
     if(next[0]>=0&&!initial()) initial.set(next);
     if(next.join()!==values().join()) values.set(next);
   }
+  setTimeout(refresh,20);
+  setTimeout(refresh,180);
   setInterval(refresh,750);
   function change(i:number,v:number) {
     call("set",String(i),String(Math.min(100,Math.max(0,v))));
@@ -23,7 +25,7 @@ function App() {
       const v=values()[i];
       return <Card key={i}><Row>
         <Label text={name} style={{flex:1}}/>
-        {v<0?<Label muted text={tr("Unavailable","不可用")}/>:i===0?
+        {!initial()?<Label muted text={tr("Loading...","正在加载...")}/>:v<0?<Label muted text={tr("Unavailable","不可用")}/>:i===0?
           <Row><Button label={tr("Light","浅色")} primary={!v} onPress={()=>change(i,0)}/>
           <Button label={tr("Dark","深色")} primary={!!v} onPress={()=>change(i,1)}/></Row>:
           <Row><Label text={v+"%"}/>{(i===1||!!values()[3])&&[-10,10].map(delta=>
