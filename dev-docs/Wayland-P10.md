@@ -43,3 +43,11 @@ python3 -B "$D/tests/test_p9_apps.py" --image "$P/system/root_aarch64_wayland.im
 启动前必须核对[原板端基线](../system/xwin/apps/ewwayd/tests/gaokun3/README.md)的 staging checks，特别是 /etc/cap.json 应不存在。若存在权限策略，停止套用此基线，不应删除或放宽策略。启动测试须另行授权。先验证一次性启动、失败回退到可交互的 Misa 和下一次冷启动，再评估持续试用。保留原启动介质与恢复路径。
 
 按路线图继续记录板端图形对照、真实休眠前后输入和显示状态、长时间资源趋势与崩溃证据。使用 --hours 24 可运行虚拟机长测。真机条件未满足前保持 CPU 合成和原默认桌面。
+
+## Gaokun3 独立会话实测
+
+在 P9 会话运行期间新建 /home/misa/wlp10，仅上传 ewwayd 和 wl_status。本地 SHA-256 校验通过，两项程序与 P9 的 daily、online、palette、wlnsh 和 P8 壁纸均通过真机 MD5 回读。仅结束已核实的 P9 合成器，原应用随连接关闭退出。用普通用户启动 P10 的 gk-native 模式，未安装启动包、替换驱动或重启设备。/etc/init.rd 与 /etc/display.json 的 MD5 在切换前后分别保持为 `38f814906c9791694cf12f6f19c1669f` 和 `06ee473cff442bff3e8905a6ee2d3870`。
+
+通过 P10 启动 NSH 计数器，首次加载时有明显等待。显示稳定后执行 ewwayd sleep 和 ewwayd wake。2560×1600 帧缓冲的非黑像素数依次为 4,096,000、0、4,096,000。恢复前后 NSH 特征像素数均为 188,619，加减按钮分别为 2,995 和 3,027。全屏哈希不同，未判定整帧逐像素相同。合成器 PID 436、UUID 18014 和计数器 PID 498 均保持，状态查询返回 native=1、p10=1、duplicate=0。此项验证显示待机，未测物理背光、电源状态或整机挂起。
+
+现场触摸复测通过。计数器加 1 后在控制中心点 Sleep，黑屏后轻触唤醒，数字仍然保留，再次点加 1 正常递增。随后复查合成器和计数器身份未变，仍为单实例，两份配置的校验值也未变。
