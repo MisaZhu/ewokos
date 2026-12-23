@@ -16,6 +16,7 @@
 #include <ewoksys/usbmsc.h>
 
 #include "cap_policy.h"
+#include "usb_root_mount.h"
 #include <bsp/bsp_init.h>
 
 /* Per-machine driver namespace, PCIe-owner path and rescue-console serial
@@ -267,19 +268,29 @@ static int rootfs_policy(void) {
     return policy;
 }
 
+static usb_root_owner_t _usb_owner;
+
 static int start_usb_host(void) {
     char cmd[FS_FULL_NAME_MAX];
     /* The boot profile (init.ramfs.rd) already starts a usbhostd; switchroot
      * remounts it into the persistent root, so it keeps owning the controller.
      * A second instance runs bsp_usb_init() again and resets xHCI underneath
      * the first one, which wedges the bus and every device on it. */
-    if(dev_get_pid("/dev/usb0") > 0) {
+    _usb_owner = usb_root_owner();
+    if(_usb_owner.pid == 0) {
+        klog("init: /dev/usb0 already occupied; refusing second controller owner\n");
+        return -1;
+    }
+    if(_usb_owner.pid > 0) {
         klog("init: usb host already running\n");
         return 0;
     }
     snprintf(cmd, sizeof(cmd), "/drivers/%s/usbhostd /dev/usb0 --no-msc-mount",
             bsp_init_driver_dir());
-    return run_before_vfs(cmd);
+    int result = run_before_vfs(cmd);
+    if(result == 0)
+        _usb_owner = usb_root_owner();
+    return result;
 }
 
 static int start_pcie_owner(void) {
@@ -366,6 +377,7 @@ static int select_rootfs(int policy, int* usb_host_out, int* usb_root_out) {
             if (run_before_vfs("/sbin/sdfsd") == 0)
                 selected = ROOTFS_SD;
             else if (start_usb_host() == 0 && try_usb_rootfs() == 0) {
+                usb_root = 1;
                 usb_host = 1;
                 selected = ROOTFS_USB;
             } else if (try_net_rootfs() == 0)
@@ -604,6 +616,10 @@ int main(int argc, char** argv) {
                 klog("init: switchroot failed\n");
                 rescue_shell();
                 return -1;
+            }
+            if(usb_root) {
+                int rc = usb_root_verify(_usb_owner);
+                klog("init: USB root /dev/usb0 owner=%d verify=%d\n", _usb_owner.pid, rc);
             }
             /* For an SD root, finish the PCIe power/link transaction before
              * publishing /dev/usb0 when the platform requires the early PCIe

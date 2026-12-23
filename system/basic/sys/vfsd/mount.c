@@ -55,7 +55,7 @@ int32_t get_mount_pid(vfs_node_t* node) {
  */
 static inline int32_t check_mount(int32_t pid, vfs_node_t* node) {
     int32_t mnt_pid = get_mount_pid(node);
-    if(mnt_pid == pid) //the mounting proc itself.
+    if(mnt_pid >= 0 && mnt_pid == (int32_t)syscall1(SYS_GET_PID, pid))
         return 0;
 
     procinfo_t procinfo;
@@ -138,7 +138,15 @@ int32_t vfsd_mount(int32_t pid, vfs_node_t* org, vfs_node_t* node, const char* d
     char org_name[FS_FULL_NAME_MAX];
     vfsd_fullname(org, org_name, sizeof(org_name));
 
-    _vfs_mounts[id].pid = pid;
+    /* VFS_MOUNT carries the calling task id. During switchroot a pooled
+     * DEV_CMD_REMOUNT worker issues this call on the driver's behalf. That
+     * worker can exit seconds later and its id can be reused by an unrelated
+     * process. Resolve the service while the caller is still waiting for us.
+     * Mount authorization in do_vfs_mount still checks the original caller. */
+    int32_t owner = (int32_t)syscall1(SYS_GET_PID, pid);
+    if(owner < 0)
+        return -1;
+    _vfs_mounts[id].pid = owner;
     _vfs_mounts[id].org_node = vfs_get_node_id(org);
     _vfs_mount_node[id] = vfs_get_node_id(node);
     strcpy(_vfs_mounts[id].org_name, org_name);
