@@ -1,4 +1,5 @@
 #include "lock.h"
+#include "blend.h"
 #include "wm.h"
 #include "touch.h"
 #include <ewoksys/kernel_tic.h>
@@ -286,17 +287,6 @@ int desktop_mouse(int x,int y,int down) {
     return 1;
 }
 
-static word over(word src,word dst) {
-    unsigned inv=255-(src>>24);
-    if(!inv) return src;
-    word out=0xff000000;
-    for(int shift=0;shift<24;shift+=8) {
-        unsigned value=((src>>shift)&255)+(((dst>>shift)&255)*inv+127)/255;
-        out|=(value>255 ? 255:value)<<shift;
-    }
-    return out;
-}
-
 void scene_clip(graph_t *g,grect_t r) {
     if(!r.w || !r.h) return;
     grect_t old=g->clip;
@@ -366,7 +356,7 @@ void scene_clip(graph_t *g,grect_t r) {
             word *dst=g->buffer+row*g->w+a.x;
             word *src=p->conn->pixels+(row-y)*p->w+(a.x-x);
             if(p->conn->opaque) memcpy(dst,src,a.w*4);
-            else for(int col=0;col<a.w;col++) dst[col]=over(src[col],dst[col]);
+            else blend_row(dst,src,a.w);
         }
         if(fullscreen) {
             grect_t area=wm_bounds(p);

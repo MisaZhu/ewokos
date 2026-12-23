@@ -2,6 +2,9 @@ SYS_DIR=../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
 CFLAGS += -I$(BUILD_DIR)/include
+ifeq ($(EW_P10_NEON),yes)
+CFLAGS += -DEW_P10_NEON
+endif
 ifeq ($(EW_P5_TRACE),yes)
 CFLAGS += -DEW_P5_TRACE
 endif
@@ -64,7 +67,7 @@ check-ewwayd-flags:
 $(OBJS) $(TASK): check-ewwayd-flags
 endif
 
-$(OBJS): lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
+$(OBJS): blend.h lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
 $(ARCH)/client.o $(ARCH)/apps.o: apps.h
 $(ARCH)/shell.o: ../xapps/Pinyin.inc
 
@@ -75,4 +78,9 @@ $(TASK): $(OBJS) $(addprefix $(BUILD_DIR)/lib/,libsocket.a libx.a libgraph.a lib
 	@mv -f $(CONFIG_STAMP).tmp $(CONFIG_STAMP)
 
 clean:
-	rm -f $(OBJS) $(CONFIG_STAMP) $(TASK) $(if $(filter yes,$(WAYLAND_LEGACY) $(WAYLAND_GK_NATIVE)),,$(ARCH)/wlsession.o $(SESSION))
+	rm -f $(OBJS) $(CONFIG_STAMP) $(TASK) $(ARCH)/wlblit $(ARCH)/wlblit.o $(if $(filter yes,$(WAYLAND_LEGACY) $(WAYLAND_GK_NATIVE)),,$(ARCH)/wlsession.o $(SESSION))
+
+# Independent synthetic trial. Never install or run at session startup.
+.PHONY: p10-blit
+p10-blit: $(ARCH)/wlblit.o
+	$(LD) -Ttext=100 $< -o $(ARCH)/wlblit -L$(BUILD_DIR)/lib -lg2dclient $(EWOK_LIBC)

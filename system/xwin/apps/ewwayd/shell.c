@@ -194,16 +194,30 @@ void shell_init(void) {
 #ifdef EWWAYD_GK_NATIVE
     exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
     daily=online=NULL;
-    if(shell_p4_path==9) {
-        daily="/home/misa/wlp9/daily";
-        online="/home/misa/wlp9/online";
+    int group=shell_p4_path;
+    if(group==10) {
+        /* Keep app binaries together. Built-ins always use this compositor. */
+        static const char *const names[]={"wlnsh","palette","daily","online"};
+        int complete[2]={1,1};
+        for(int v=9;v<=10;v++) for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
+            char path[96];
+            snprintf(path,sizeof(path),"/home/misa/wlp%d/%s",v,names[i]);
+            if(vfs_get_by_name(path,&st) || st.type!=FS_TYPE_FILE || !st.stat.size) complete[v-9]=0;
+        }
+        if(!complete[1] && complete[0]) group=9;
+        klog("WL_P10_APP_GROUP version=%d\n",group);
     }
-    if(shell_p4_path>=5 && shell_p4_path<=9) {
-#define GK_COMMAND(cmd) (shell_p4_path==9 ? "/home/misa/wlp9/" cmd : \
-                         shell_p4_path==8 ? "/home/misa/wlp8/" cmd : \
-                         shell_p4_path==7 ? "/home/misa/wlp7/" cmd : \
-                         shell_p4_path==6 ? "/home/misa/wlp6/" cmd : "/home/misa/wlp5/" cmd)
-        exe=GK_COMMAND("ewwayd");
+    if(group>=5 && group<=10) {
+#define GK_COMMAND(cmd) (group==10 ? "/home/misa/wlp10/" cmd : \
+                         group==9 ? "/home/misa/wlp9/" cmd : \
+                         group==8 ? "/home/misa/wlp8/" cmd : \
+                         group==7 ? "/home/misa/wlp7/" cmd : \
+                         group==6 ? "/home/misa/wlp6/" cmd : "/home/misa/wlp5/" cmd)
+        if(group>=9) {
+            daily=GK_COMMAND("daily");
+            online=GK_COMMAND("online");
+        }
+        exe=shell_p4_path==10 ? "/home/misa/wlp10/ewwayd":GK_COMMAND("ewwayd");
         nsh_path=apps[2].command=GK_COMMAND("wlnsh");
         apps[3].command=GK_COMMAND("palette");
         apps[4].command=GK_COMMAND("wlnsh --gallery");
@@ -250,7 +264,8 @@ void shell_init(void) {
     }
     graph_t *src=NULL;
 #ifdef EWWAYD_GK_NATIVE
-    if(shell_p4_path==9) {
+    if(shell_p4_path==10) src=png_image_new("/home/misa/wlp10/ewok-endor.png");
+    if(!src && (shell_p4_path==9 || shell_p4_path==10)) {
         src=png_image_new("/home/misa/wlp9/ewok-endor.png");
         if(!src) src=png_image_new("/home/misa/wlp8/ewok-endor.png");
     }
