@@ -10,8 +10,14 @@ function App() {
     if(next[0]>=0&&!initial()) initial.set(next);
     if(next.join()!==values().join()) values.set(next);
   }
-  setTimeout(refresh,20);
-  setTimeout(refresh,180);
+  // Unlike setInterval, NSH timeouts do not occupy a stable hook slot.
+  // Schedule initial queries once so settings replies cannot rearm them.
+  const started=signal(false);
+  if(!started()){
+    started.set(true);
+    setTimeout(refresh,20);
+    setTimeout(refresh,180);
+  }
   setInterval(refresh,750);
   function change(i:number,v:number) {
     call("set",String(i),String(Math.min(100,Math.max(0,v))));
