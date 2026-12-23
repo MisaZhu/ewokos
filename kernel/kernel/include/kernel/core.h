@@ -25,6 +25,11 @@ extern void     arch_smp_report(void);
 #define get_core_id() 0
 #define get_cpu_cores() 1
 
+/* A single core needs no inter-core exclusion. Callers still save and
+ * restore local IRQ state around data shared with interrupt handlers. */
+static inline void mcore_lock(int32_t* v) { (void)v; }
+static inline void mcore_unlock(int32_t* v) { (void)v; }
+
 #endif
 
 typedef struct {
