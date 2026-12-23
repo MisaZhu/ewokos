@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="assemble" viewBox="0 0 480 270" fill="none" stroke-linejoin="round">
+  <style>
+    /* Only the article requests #assemble. Previews use the static diagram. */
+    @media screen and (prefers-reduced-motion: no-preference) {
+      :target .stack use { animation: lift 600ms 80ms cubic-bezier(.22,.7,.24,1) backwards; }
+      :target .arrow {
+        transform-origin: 215px 128px;
+        animation: connect 260ms 400ms ease-out backwards;
+      }
+      :target .base { animation: lift 380ms 500ms ease-out backwards; }
+      :target .chip { animation: lift 510ms 620ms cubic-bezier(.18,.78,.19,1) backwards; }
+      @keyframes lift {
+        from { transform: translateY(var(--offset)); opacity: 0; }
+      }
+      @keyframes connect {
+        from { transform: scaleX(0); opacity: 0; }
+      }
+    }
+  </style>
+  <defs>
+    <g id="plate">
+      <path fill="currentColor" d="M-98 0v6l98 47 98-47V0L0 47Z"/>
+      <path fill="inherit" d="M0-47 98 0 0 47-98 0Z"/>
+    </g>
+    <pattern id="grid" width="32" height="16" patternUnits="userSpaceOnUse">
+      <path d="M0 8 16 0 32 8 16 16Z" stroke="#bcd9cf" stroke-width=".8"/>
+    </pattern>
+    <pattern id="cores" width="12" height="12" patternUnits="userSpaceOnUse">
+      <rect width="9" height="9" rx="1" fill="#b6f2de"/>
+    </pattern>
+  </defs>
+  <path d="M0 135 240 15 480 135v30L240 270 0 165Z" fill="url(#grid)" opacity=".55"/>
+  <g class="stack" stroke="#928f86" color="#cccac2" fill="#f6f5f1">
+    <use href="#plate" x="108" y="206" style="--offset: 0px"/>
+    <use href="#plate" x="108" y="180" style="--offset: 26px"/>
+    <use href="#plate" x="108" y="154" style="--offset: 52px"/>
+    <use href="#plate" x="108" y="128" style="--offset: 78px"/>
+    <use href="#plate" x="108" y="102" style="--offset: 104px"/>
+    <use href="#plate" x="108" y="76" style="--offset: 130px"/>
+    <use href="#plate" x="108" y="50" fill="#fff" style="--offset: 156px"/>
+  </g>
+  <path class="arrow" stroke="#0e7c6b" stroke-width="2" d="M215 128h50m-10-10 10 10-10 10"/>
+  <g stroke="#085c51" color="#07574b">
+    <use class="base" href="#plate" x="372" y="206" fill="#62bea5" style="--offset: 8px"/>
+    <g class="chip" style="--offset: 63px">
+      <use href="#plate" x="372" y="143" fill="#0e7c6b"/>
+      <g transform="matrix(.84 .4 -.84 .4 372 104)">
+        <rect width="96" height="96" fill="url(#cores)" stroke="none"/>
+        <rect x="-6" y="-6" width="105" height="105" stroke="#b6f2de"/>
+      </g>
+    </g>
+  </g>
+</svg>

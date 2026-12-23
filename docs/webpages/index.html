@@ -4,64 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>EwokOS — cover</title>
-<meta name="description" content="EwokOS cover page: system screenshots, the kuda/kudacc CUDA-compatible compute platform map and related open-source projects.">
+<meta name="description" content="EwokOS screenshots, real hardware, the KUDA platform map, project updates and related open-source projects.">
+<link rel="stylesheet" href="site.css">
 <style>
-  :root {
-    --bg: #faf9f5;
-    --card: #ffffff;
-    --ink: #1c1917;
-    --muted: #78716c;
-    --faint: #a8a29e;
-    --line: #e7e5e0;
-    --accent: #0e7c6b;
-    --accent-soft: #f0f7f4;
-    --accent-line: #bcd9cf;
-    --amber: #b45309;
-    --radius: 14px;
-  }
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body {
-    background: var(--bg);
-    color: var(--ink);
-    font-family: "Helvetica Neue", Helvetica, Arial, "PingFang SC", sans-serif;
-    font-size: 15px;
-    line-height: 1.5;
-  }
   .page { max-width: 1840px; margin: 0 auto; padding: 40px 48px; }
-
-  /* ---------- top nav ---------- */
-  nav {
-    position: sticky; top: 0; z-index: 20;
-    background: rgba(250, 249, 245, .92); backdrop-filter: blur(6px);
-    border-bottom: 1px solid var(--line);
-  }
-  .navin {
-    max-width: 1840px; margin: 0 auto; padding: 12px 48px;
-    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  }
-  .brand {
-    font-weight: 800; letter-spacing: .14em; font-size: 14px;
-    color: var(--ink); text-decoration: none; margin-right: 14px;
-  }
-  .brand em { font-style: normal; color: var(--accent); }
-  .tab {
-    font-size: 13.5px; font-weight: 600; color: var(--muted);
-    text-decoration: none; border: 1px solid var(--line);
-    background: var(--card); border-radius: 999px; padding: 6px 16px;
-    transition: color .15s, border-color .15s;
-  }
-  .tab:hover { color: var(--accent); border-color: var(--accent-line); }
-  .tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-
-  /* ---------- source strip (right below the toolbar) ---------- */
-  .srcbar { border-bottom: 1px solid var(--line); }
-  .srcin {
-    max-width: 1840px; margin: 0 auto; padding: 7px 48px;
-    text-align: right; font-size: 12.5px; color: var(--faint);
-  }
-  .srcin a { color: var(--muted); text-decoration: none; }
-  .srcin a:hover { color: var(--accent); }
 
   /* ---------- header ---------- */
   .eyebrow {
@@ -102,7 +48,7 @@
   .dot.no { background: transparent; border: 1.5px solid var(--faint); width: 8px; height: 8px; }
 
   /* ---------- home entries ---------- */
-  .entries { display: grid; grid-template-columns: repeat(4, 1fr); gap: 26px; margin-top: 34px; }
+  .entries { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 26px; margin-top: 34px; }
   .entry {
     background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
     padding: 26px 28px 24px; text-decoration: none; color: var(--ink);
@@ -110,10 +56,11 @@
     opacity: 0; transform: translateY(10px); animation: rise .55s ease forwards;
     transition: border-color .15s, box-shadow .15s;
   }
-  .entry:hover { border-color: var(--accent-line); box-shadow: 0 6px 24px rgba(28, 25, 23, .07); }
+  .entry:hover, .update:hover { border-color: var(--accent-line); box-shadow: 0 6px 24px rgba(28, 25, 23, .07); }
   .entry:nth-child(2) { animation-delay: 110ms; }
   .entry:nth-child(3) { animation-delay: 220ms; }
   .entry:nth-child(4) { animation-delay: 330ms; }
+  .entry:nth-child(5) { animation-delay: 440ms; }
   .entry .kicker { font-size: 11.5px; font-weight: 700; letter-spacing: .14em; color: var(--faint); }
   .entry h2 { font-size: 28px; font-weight: 800; letter-spacing: -.01em; margin: 10px 0 10px; }
   .entry .d { color: var(--muted); font-size: 15px; line-height: 1.6; margin-bottom: 18px; }
@@ -123,10 +70,35 @@
     display: flex; align-items: center; justify-content: center;
   }
   .entry .preview img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
-  .entry .preview.pad img { width: auto; height: 82%; object-fit: contain; }
+  .entry .preview.pad img { width: auto; max-width: 100%; height: 82%; object-fit: contain; object-position: center; }
   .entry .foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
   .entry .foot .f { font-size: 12.5px; color: var(--faint); }
   .entry .foot .go { font-size: 14px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+
+  /* ---------- project updates ---------- */
+  .page:is([data-view="home"], [data-view="updates"]) { --muted: var(--secondary); --faint: var(--secondary); }
+  .updates { list-style: none; margin-top: 32px; display: grid; gap: 24px; }
+  .update {
+    display: flex; align-items: center; gap: clamp(28px, 4vw, 72px);
+    color: var(--ink); text-decoration: none; padding: clamp(24px, 3vw, 48px);
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .update img { width: 37%; max-height: 310px; object-fit: contain; }
+  .update .copy { max-width: 780px; }
+  .update .meta { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; color: var(--secondary); font-size: 14px; }
+  .update .tag { font-weight: 700; color: var(--accent); }
+  .update h2 { font-size: clamp(24px, 2.2vw, 34px); line-height: 1.15; letter-spacing: -.025em; margin: 14px 0; text-wrap: pretty; }
+  .update p { color: var(--secondary); font-size: 16px; line-height: 1.6; max-width: 62ch; text-wrap: pretty; }
+  .update .go { display: inline-block; margin-top: 20px; color: var(--accent); font-weight: 700; }
+  .update:hover .go, .update:focus-visible .go { text-decoration: underline; text-underline-offset: 3px; }
+  @media (max-width: 740px) {
+    .updates { margin-top: 22px; }
+    .update { flex-direction: column; padding: 20px; gap: 16px; }
+    .update img { width: 100%; max-width: 340px; }
+    .update h2 { font-size: 22px; margin: 10px 0; }
+    .update p { font-size: 15px; }
+  }
 
   /* ---------- related projects (gallery-style cards that link out) ---------- */
   .projs { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 30px; }
@@ -214,6 +186,7 @@
   .layer .val { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 700; }
   .layer .val.off { color: var(--faint); font-weight: 500; }
   .layer .measured { font-size: 13px; color: var(--muted); line-height: 1.55; }
+  .board .article-link { display: inline-block; margin-top: 10px; color: var(--accent); font-weight: 600; }
   .board .layer:last-child { margin-top: auto; padding-top: 12px; }
   .board .layer:nth-last-child(2) { margin-bottom: 12px; }
 
@@ -294,6 +267,12 @@
   @media (max-width: 1600px) {
     .entries { grid-template-columns: repeat(2, 1fr); }
   }
+  @media (min-width: 1001px) and (max-width: 1600px) {
+    .entry:last-child:nth-child(odd) {
+      grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; column-gap: 40px;
+    }
+    .entry:last-child:nth-child(odd) .preview { grid-column: 2; grid-row: 1 / 5; height: 190px; margin: 0; }
+  }
   @media (max-width: 1500px) {
     .boards, .tools { grid-template-columns: repeat(3, 1fr); }
     .pipe { flex-wrap: wrap; gap: 12px; }
@@ -302,8 +281,6 @@
   }
   @media (max-width: 1000px) {
     .page { padding: 28px 22px; }
-    .navin { padding: 10px 22px; }
-    .srcin { padding: 7px 22px; }
     h1 { font-size: 34px; }
     .boards, .tools { grid-template-columns: repeat(2, 1fr); }
     .shots, .entries, .projs { grid-template-columns: 1fr; }
@@ -314,6 +291,8 @@
     .entry .preview { height: 210px; }
   }
   @media (max-width: 620px) {
+    .page { overflow-wrap: anywhere; }
+    .entry { padding: 20px; }
     .boards, .tools { grid-template-columns: 1fr; }
     .step { flex: 1 1 100%; }
   }
@@ -324,15 +303,16 @@
 </style>
 </head>
 <body>
-<nav><div class="navin" id="nav"></div></nav>
-<div class="srcbar"><div class="srcin" id="srcbar"></div></div>
-<div class="page" id="app"></div>
+<nav class="site-nav" aria-label="Main"><div class="navin" id="nav"></div></nav>
+<header class="srcbar"><div class="srcin" id="srcbar"></div></header>
+<main class="page" id="app"></main>
 <div class="lightbox" id="lightbox" role="dialog" aria-modal="true">
   <button class="close" id="lb-close" aria-label="Close">×</button>
   <figure><img id="lb-img" alt=""><figcaption id="lb-cap"></figcaption></figure>
 </div>
 
 <script src="data.js"></script>
+<script src="site.js"></script>
 <script>
 (function () {
   "use strict";
@@ -357,21 +337,7 @@
   }
 
   var app = document.getElementById("app");
-  var nav = document.getElementById("nav");
-
-  /* ----- nav (built once, active state per view) ----- */
-  nav.appendChild(el('<a class="brand" href="#/home">EWOK<em>OS</em></a>'));
-  D.nav.forEach(function (n) {
-    nav.appendChild(el('<a class="tab" data-view="' + esc(n.id) + '" href="#/' + esc(n.id) + '">' + esc(n.label) + '</a>'));
-  });
-  function markNav(view) {
-    nav.querySelectorAll(".tab").forEach(function (t) {
-      t.classList.toggle("on", t.getAttribute("data-view") === view);
-    });
-  }
-
-  /* ----- source strip: repo address right below the toolbar, on every view ----- */
-  document.getElementById("srcbar").innerHTML = "source: " + repoLink();
+  var site = initSite(D);
 
   /* ----- shared header block ----- */
   function headerBlock(h, withStats) {
@@ -401,25 +367,56 @@
       '<span>' + esc(caption) + ' · ' + esc(D.updated) + '</span></footer>');
   }
 
+  function updateDate(date) {
+    return new Date(date).toLocaleDateString("en-US", {
+      timeZone: "UTC", year: "numeric", month: "long", day: date.length === 10 ? "numeric" : undefined
+    });
+  }
+
   /* ----- view: home (entry cards) ----- */
   function renderHome() {
     app.appendChild(headerBlock(D.home, false));
     var grid = el('<section class="entries"></section>');
     D.home.entries.forEach(function (e) {
-      var pad = (e.view === "kuda" || e.pad) ? " pad" : "";
+      var latest = e.view === "updates" && D.updates.items[0];
+      var image = (latest && latest.image) || e.image;
+      var foot = latest ? "Latest · " + latest.name + " · " + updateDate(latest.date) : e.foot;
+      var pad = (e.view === "kuda" || e.pad || latest) ? " pad" : "";
       grid.appendChild(el(
-        '<a class="entry" href="#/' + esc(e.view) + '">' +
+        '<a class="entry" href="' + esc(site.href(e.view)) + '">' +
           '<div class="kicker">' + esc(e.kicker) + '</div>' +
           '<h2>' + esc(e.name) + '</h2>' +
           '<div class="d">' + esc(e.desc) + '</div>' +
-          '<div class="preview' + pad + '"><img src="' + esc(e.image) + '" alt="' + esc(e.name) + '" loading="lazy"></div>' +
-          '<div class="foot"><span class="f">' + esc(e.foot) + '</span>' +
+          '<div class="preview' + pad + '"><img src="' + esc(image) + '" alt="" loading="lazy"></div>' +
+          '<div class="foot"><span class="f">' + esc(foot) + '</span>' +
           '<span class="go">Open →</span></div>' +
         '</a>'
       ));
     });
     app.appendChild(grid);
     app.appendChild(simpleFooter("EwokOS cover"));
+  }
+
+  /* ----- view: project updates, newest first ----- */
+  function renderUpdates() {
+    app.appendChild(headerBlock(D.updates, false));
+    var list = el('<ol class="updates"></ol>');
+    D.updates.items.forEach(function (item) {
+      list.appendChild(el(
+        '<li><a class="update" href="' + esc(item.href) + '">' +
+          (item.image ? '<img src="' + esc(item.image) + '" alt="" loading="lazy">' : '') +
+          '<div class="copy">' +
+            '<div class="meta"><span class="tag">' + esc(item.name) + '</span>' +
+              '<time datetime="' + esc(item.date) + '">' + esc(updateDate(item.date)) + '</time></div>' +
+            '<h2>' + esc(item.title) + '</h2>' +
+            '<p>' + esc(item.summary) + '</p>' +
+            '<span class="go">Read article →</span>' +
+          '</div>' +
+        '</a></li>'
+      ));
+    });
+    app.appendChild(list);
+    app.appendChild(simpleFooter("EwokOS updates"));
   }
 
   /* ----- view: screenshots gallery ----- */
@@ -530,7 +527,9 @@
           '<div class="layer"><div class="lbl">KUDACC</div>' +
             '<div class="val' + (b.kudacc.supported ? "" : " off") + '">' + dot(b.kudacc.supported) + esc(b.kudacc.text) + '</div></div>' +
           '<div class="layer"><div class="lbl">MEASURED</div>' +
-            '<div class="measured">' + esc(b.measured) + '</div></div>' +
+            '<div class="measured">' + esc(b.measured) + '</div>' +
+            (b.article ? '<a class="article-link" href="' + esc(site.href(b.article)) + '">Read the AMD benchmarks →</a>' : '') +
+          '</div>' +
         '</article>'
       ));
     });
@@ -661,18 +660,24 @@
     screenshots: "EwokOS — screenshots",
     hardware: "EwokOS — real hardware",
     kuda: "kuda / kudacc platform map — EwokOS",
+    updates: "EwokOS — updates",
     related: "EwokOS — related projects"
   };
   function route() {
     var v = location.hash.replace(/^#\/?/, "");
-    if (v !== "screenshots" && v !== "hardware" && v !== "kuda" && v !== "related") v = "home";
+    /* Accept the usual #/view deep links for standalone articles too. */
+    var article = site.article(v);
+    if (article) { location.replace(article.href); return; }
+    if (!Object.prototype.hasOwnProperty.call(titles, v)) v = "home";
     closeLightbox();
     app.innerHTML = "";
-    markNav(v);
+    app.dataset.view = v;
+    site.markNav(v);
     document.title = titles[v];
     if (v === "screenshots") renderScreenshots();
     else if (v === "hardware") renderHardware();
     else if (v === "kuda") renderKuda();
+    else if (v === "updates") renderUpdates();
     else if (v === "related") renderRelated();
     else renderHome();
     window.scrollTo(0, 0);
