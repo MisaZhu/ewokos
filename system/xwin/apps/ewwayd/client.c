@@ -80,7 +80,7 @@ static int event(int fd, word m[EVENT_WORDS]) {
 }
 
 static int draw(int fd, unsigned which, unsigned width, unsigned height, int segment) {
-    REQUIRE(width && width<=2048 && height && height<=2048);
+    REQUIRE(width && width<=4096 && height && height<=4096 && (uint64_t)width*height*4<=16*1024*1024);
     unsigned size=width*height*4;
 #ifdef EWWAYD_LEGACY
     if(segment<0) {
@@ -190,7 +190,7 @@ static int session(unsigned which, enum probe probe) {
         /* Keep the whole surface interactive except a 32x32 overlap probe.
          * Destroy the source region before commit to verify copy semantics. */
         SEND(C,1,INPUT);
-        SEND(INPUT,1,0,0,2048,2048);
+        SEND(INPUT,1,0,0,4096,4096);
         SEND(INPUT,2,14,52,32,32);
         SEND(SURF,5,INPUT);
         SEND(INPUT,0);

@@ -84,7 +84,7 @@ endif
 # Keep XWin objects independent of the Wayland trace and cache settings.
 NODE ?= node
 WL_TS = $(shell find res ../activity/res ../gomoku/res ../settings/res ../xprocs/res -name '*.ts' -o -name '*.tsx')
-$(ARCH)/wlcache.inc: res/compiler.js res/runtime.js compiler/precompile.cjs $(WL_TS)
+$(ARCH)/wlcache.inc: res/compiler.js res/runtime.js res/desktop.js compiler/precompile.cjs $(WL_TS)
 	@mkdir -p $(dir $@)
 	$(NODE) compiler/precompile.cjs > $@.tmp && mv $@.tmp $@
 $(ARCH)/wlcache.o: CFLAGS += -I$(ARCH) -I$(BUILD_DIR)/include/wolfssl -DWOLFSSL_USER_SETTINGS

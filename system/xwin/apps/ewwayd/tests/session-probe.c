@@ -1,11 +1,14 @@
 /* QEMU-only supervisor installed in a disposable rootfs by test_p4.py. */
 #include "session-query.h"
 #include <stdlib.h>
-#define APP "/home/misa/wlp5/ewwayd"
+#ifndef DEPLOY
+#define DEPLOY "/home/misa/wlp5/"
+#endif
+#define APP DEPLOY "ewwayd"
 #define REQUIRE(x) do { if(!(x)) { klog("SESSION_FAIL line=%d errno=%d\n",__LINE__,errno); return 1; } } while(0)
 
 int main(int argc,char **argv) {
-    if(argc && !strcmp(argv[0],"/home/misa/wlp5/wlnsh")) {
+    if(argc && !strcmp(argv[0],DEPLOY "wlnsh")) {
         /* Simulate direct execution under the long pathname, then a
          * concurrent launch request followed by abnormal pre-map exit. */
         REQUIRE(argc==2 && !strcmp(argv[1],"/apps/nsh/res/App.tsx"));
@@ -15,7 +18,7 @@ int main(int argc,char **argv) {
         klog("SESSION_ALIAS_OK\n");
         return 1;
     }
-    if(argc && !strcmp(argv[0],"/home/misa/wlp5/palette")) {
+    if(argc && !strcmp(argv[0],DEPLOY "palette")) {
         klog("SESSION_DELAYED\n");
         usleep(5000000);
         return 0;
@@ -40,7 +43,7 @@ int main(int argc,char **argv) {
     usleep(6500000);
     int alias=fork();
     REQUIRE(alias>=0);
-    if(!alias) return proc_exec("/home/misa/wlp5/wlnsh /apps/nsh/res/App.tsx");
+    if(!alias) return proc_exec(DEPLOY "wlnsh /apps/nsh/res/App.tsx");
     usleep(1500000);
     int held[15];
     for(int i=0;i<15;i++) {

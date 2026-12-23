@@ -115,7 +115,7 @@ def exercise(proc, work, args):
         if (log().count("SHELL_LAUNCH 0\n") != 1 or "SHELL_WINDOW 0 0 " in log()
                 or "SHELL_LAUNCH 2\n" in log() or "SHELL_WINDOW 3 1 " in log() or "EWWAYD_CONNECTION_LIMIT" not in log()):
             raise RuntimeError("Session state changed unexpectedly")
-        print("PASS P5 handshake, launch, cancel, quota, timeout, recovery")
+        print("PASS session handshake, launch, cancel, quota, timeout, recovery")
         return
     palette = launch(3)
     x, y, w, h = palette
@@ -176,14 +176,17 @@ def main():
     parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--hvf", action="store_true")
     parser.add_argument("--palette-only", action="store_true")
-    parser.add_argument("--p5", action="store_true", help="Deploy under /home/misa/wlp5")
-    parser.add_argument("--session", action="store_true", help="P5 trace build, handshake and quota checks")
+    deployment = parser.add_mutually_exclusive_group()
+    deployment.add_argument("--p6", action="store_true", help="Deploy under /home/misa/wlp6")
+    deployment.add_argument("--p5", action="store_true", help="Deploy under /home/misa/wlp5")
+    parser.add_argument("--session", action="store_true", help="Trace build, handshake and quota checks")
     parser.add_argument("--native", type=Path, help="Use a regular virt ewwayd with /apps clients")
     args = parser.parse_args()
     if args.session:
-        args.p5 = args.palette_only = True
-    if args.native and args.p5:
-        parser.error("Use --p5 only with the GK build")
+        args.p5 = not args.p6
+        args.palette_only = True
+    if args.native and (args.p5 or args.p6):
+        parser.error("Use --p5 or --p6 only with the GK build")
     if not args.palette_only and not args.apps:
         parser.error("--apps is required for NSH")
     sys.path.insert(0, str(args.port.resolve()))
@@ -203,7 +206,7 @@ def main():
             if not args.palette_only:
                 shutil.copy2(args.bin_dir / "wlnsh", args.root / "apps/nsh/wlnsh")
         else:
-            location = "/home/misa/wlp5" if args.p5 else "/home/misa/wlp4"
+            location = "/home/misa/wlp" + ("6" if args.p6 else "5" if args.p5 else "4")
             deploy = args.root / location[1:]
             deploy.mkdir(parents=True, exist_ok=True)
             for binary in ("ewwayd", "palette") if args.palette_only else ("ewwayd", "palette", "wlnsh"):
@@ -213,7 +216,7 @@ def main():
             src = '#include <ewoksys/proc.h>\nint main(void){return proc_exec("/home/misa/wlp4/ewwayd gk-native");}\n'
             src = src.replace("/home/misa/wlp4", location)
             if args.session:
-                src = (HERE / "session-probe.c").read_text()
+                src = f'#define DEPLOY "{location}/"\n' + (HERE / "session-probe.c").read_text()
             subprocess.run(["aarch64-none-elf-gcc", "-I", HERE.parent, "-x", "c", "-std=c99", "-D__ewokos__=1",
                             "-fPIC", "-mno-outline-atomics", "-I", args.sdk / "include", "-c", "-",
                             "-o", obj], input=src, text=True, check=True)

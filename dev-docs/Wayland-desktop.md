@@ -1,5 +1,7 @@
 # EwokOS 上的 Wayland 桌面可行性研究
 
+P6 的窗口操作、客户端接口、资源限制和回归方法见 [Wayland P6 窗口管理与验收](Wayland-P6.md)。
+
 P5 的构建、原盘回归、实测数据和已知限制见 [Wayland P5 实现和复测](Wayland-P5.md)。
 
 后续开发见 [Wayland 桌面目标架构与实施路线](Wayland-architecture-roadmap.md)，涵盖 P5 优化步骤、P6–P10 依赖、真机验收指标和回退方案。

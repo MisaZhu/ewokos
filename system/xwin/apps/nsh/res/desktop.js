@@ -30,11 +30,11 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release,stateDepend
         dependency?.read();
         const info=dependency ? host("state",index,1) : host("state",index);
         return info?{bounds:bounds(info),focused:!!info[4],visible:!!info[5],minimized:!info[5],
-          mode:info[6]?"maximized":"normal",scaleFactor:1,display:displays()[0]}:null;
+          mode:globalThis.nativeWayland && info[6]===2?"fullScreen":info[6]===1?"maximized":"normal",scaleFactor:1,display:displays()[0]}:null;
       },
       focus:()=>send("focus"), close:()=>send("close"),
       minimize:()=>send("hide"), restore:()=>send("focus"),
-      setMode:mode=>send("max",mode==="normal"?0:1),
+      setMode:mode=>send("max",mode==="normal"?0:globalThis.nativeWayland && mode==="fullScreen"?2:1),
       requestAttention:()=>send("focus"),
       set(props){
         if(surfaces.get(index)!==win)return;
@@ -70,7 +70,8 @@ globalThis.installDesktop=(modules,{h,Window,signal,activate,release,stateDepend
     let flags=kind==="popup"||options.frame==="none"?3:0;
     if(kind==="popup"||options.level==="floating")flags|=32;
     if(kind==="tray")flags=3|16|32;
-    if(!host("open",index,title,x,y,w,h,flags))throw Error("Cannot create xserverd window");
+    const relation=globalThis.nativeWayland?[get(options.parent)?.index??0,options.modal?1:0]:[];
+    if(!host("open",index,title,x,y,w,h,flags,...relation))throw Error("Cannot create xserverd window");
     const win=make(index,id,component,options);
     notify();
     return win;

@@ -9,7 +9,7 @@ typedef struct ewwl ewwl_t;
 enum {
     EWWL_RESIZE=1, EWWL_FOCUS, EWWL_CLOSE, EWWL_FRAME,
     EWWL_KEY, EWWL_MOTION, EWWL_BUTTON, EWWL_AXIS,
-    EWWL_TEXT, EWWL_PASTE, EWWL_PREEDIT, EWWL_LEAVE
+    EWWL_TEXT, EWWL_PASTE, EWWL_PREEDIT, EWWL_LEAVE, EWWL_STATE
 };
 enum { EWWL_SHIFT=1, EWWL_CTRL=2, EWWL_ALT=4, EWWL_CAPS=8, EWWL_SUPER=16 };
 typedef struct {
@@ -17,11 +17,19 @@ typedef struct {
     char text[2048];
 } ewwl_event_t;
 
-/* One window per connection. After connect, pump until the first RESIZE.
+/* After connect, pump until the first RESIZE.
  * Events use surface pixels, evdev key/button codes and signed scroll units.
  * Use KEY for shortcuts, TEXT for insertion, PREEDIT for IME feedback. */
 ewwl_t *ewwl_open(const char *title,int w,int h);
 ewwl_t *ewwl_open_app(const char *title,int w,int h,const char *app_id,const char *token);
+/* Create a toplevel on an existing, configured connection. The parent and
+ * child have independent handles. Pump and close every returned handle. */
+ewwl_t *ewwl_open_child(ewwl_t *parent,const char *title,int w,int h,int modal);
+enum { EWWL_NORMAL, EWWL_MAXIMIZED, EWWL_FULLSCREEN, EWWL_MINIMIZED };
+int ewwl_mode(const ewwl_t *window);
+int ewwl_set_mode(ewwl_t *window,int mode);
+int ewwl_activate(ewwl_t *window);
+int ewwl_title(ewwl_t *window,const char *title);
 /* Wait until any connection needs pumping. Time is in milliseconds. */
 int ewwl_wait(ewwl_t *const *windows,unsigned count,int timeout);
 int ewwl_printable(int evdev,int mods);

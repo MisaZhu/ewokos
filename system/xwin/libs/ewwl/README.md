@@ -1,7 +1,7 @@
 # libewwl
 
-Small C client for the EwokOS P3 compositor. One handle owns one AF_UNIX
-connection and one xdg_toplevel. Use multiple handles for separate windows.
+Small C client for the EwokOS Wayland compositor. Each handle represents
+one xdg_toplevel. A main window and its children share an AF_UNIX connection.
 The library speaks the v1 registry, wl_shm, xdg-shell and seat wire protocols
 used by P3. It requires the memfd and SCM_RIGHTS kernel support and the
 matching socket SDK. The old SysV compatibility endpoint is unsupported.
@@ -34,7 +34,7 @@ clipboard round-trip. This test overwrites the text clipboard.
 ## Event loop
 
 * Call ewwl_open with a short title (up to 63 bytes) and initial dimensions
-  of 1 through 2048 per side. Connect is synchronous. Initialization, input,
+  of 1 through 4096 per side (at most 16 MiB of XRGB pixels). Connect is synchronous. Initialization, input,
   ping replies, configuration and rendering are driven by ewwl_poll.
 * Pump the handle frequently on one thread, even if nothing needs drawing.
   Poll processes a bounded batch with nonblocking socket calls. A result of
@@ -55,3 +55,27 @@ clipboard round-trip. This test overwrites the text clipboard.
   A focused client can queue up to 2047 UTF-8 bytes via ewwl_copy or request
   EWWL_PASTE via ewwl_paste. Keep pumping to deliver queued requests. This
   extension is separate from wl_data_device MIME negotiation.
+
+## Multiple windows
+
+After the first EWWL_RESIZE, call
+`ewwl_open_child(parent, "Inspector", 360, 280, 0)` to create a window
+sharing the parent's socket and registry. Pass 1 for a modal dialog.
+This API requires the native P6 compositor's ew_window_v1 global. It
+returns NULL if unsupported or the twelve-window local limit is reached.
+Calling `ewwl_open` again creates another independent connection.
+
+Pump every live handle on one thread and pass all handles to `ewwl_wait`.
+It deduplicates sockets. Each window receives its own queued events and
+owns one outstanding frame at most. A stalled window can queue up to 128
+events before it fails. Stop submitting on failure and call `ewwl_close`
+for that handle. A socket error affects all windows on that connection.
+Closing one window releases its Wayland objects. Only the final close
+releases the socket.
+
+Use `ewwl_title`, `ewwl_set_mode` and `ewwl_activate` after configuration.
+Read `ewwl_mode` on EWWL_STATE or EWWL_RESIZE. State requests are
+asynchronous. See windows_test.c for the event loop, modal routing and
+resize checks. Run `make ... probes` as above and
+`python3 -B porting.qemu/test_wayland_runtime.py --windows` at the
+repository root with a native P6 QEMU image.

@@ -305,7 +305,7 @@ int input_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned n) 
     if(create(p,op ? KEYBOARD:POINTER,a[0])) return -1;
     if(op) {
         if(send_keymap(p)) return -1;
-        if(focus==p) input_focus(NULL,p);
+        if(focus && focus->conn->owner==p->conn) input_focus(NULL,focus);
     } else input_refresh();
     return p->failed ? -1:0;
 }

@@ -9,8 +9,8 @@ using the upstream Rust reactive graph and Taffy 0.16.0 for layout.
 ## Wayland windows
 
 The separate `wlnsh` executable runs the same TSX, QuickJS, Taffy and widget
-code on the standalone EwokOS Wayland desktop. Each toplevel has its own
-Wayland connection and a persistent software canvas. Widget++ sends up to 16 dirty
+code on the standalone EwokOS Wayland desktop. One application uses
+one Wayland connection. Each toplevel has a persistent software canvas. Widget++ sends up to 16 dirty
 rectangles after the compositor releases the previous buffer. Resizes, the
 first frame and renderers without rectangle information send full frames.
 There is no requirement for a running X server.
@@ -47,8 +47,9 @@ clipboard copy and paste, Gallery navigation and window closure.
 ### P5 startup and recovery
 
 The Wayland build compiles bundled TS/TSX modules on the host and embeds
-compressed JavaScript and the matching runtime.js in wlnsh. Editing runtime.js
-requires a rebuild. A launch checks the installed compiler.js digest, then
+compressed JavaScript and the matching runtime.js and desktop.js in wlnsh.
+Editing either runtime script requires a rebuild. A P6 wlnsh can use the
+unchanged P5 resources on disk, including XWin's original desktop.js. A launch checks the installed compiler.js digest, then
 each imported module's path, source digest and decompressed code digest.
 Changed source or damaged entries use the installed compiler on demand.
 A changed or unavailable compiler disables all cache hits. Keep compiler.js
@@ -61,8 +62,8 @@ Build both commands above with `EW_P5_TRACE=yes` for startup stages,
 exclusive module timings in microseconds (`P5_CACHE`) and pixel copy counts.
 Add `EW_P5_FULL=yes` to the libewwl build and relink wlnsh for a full-copy
 baseline. Omit these flags and rebuild both to restore the default mode.
-The client waits for socket activity or the next frame deadline. A lost
-auxiliary connection removes that window. An already displayed main window
+The client waits for socket activity or the next frame deadline. Closing an
+auxiliary toplevel removes just that window. An already displayed main window
 can reconnect up to eight times with backoff while retaining JavaScript
 state. A refused initial connection exits with failure. An explicit close
 exits normally and cancels retries.
@@ -70,7 +71,7 @@ exits normally and cancels retries.
 With the target SDK environment still exported, a native QEMU image and
 the trace build without forced full copies, run the following from the
 repository root. Supply `--root`, `--kernel` and `--wlnsh` if using separate
-outputs. The final two cases build a temporary test compositor using the
+outputs. The recovery and rejection cases build a temporary test compositor using the
 same SDK. Only disposable copies of the guest rootfs are modified.
 
 ```sh
@@ -79,13 +80,46 @@ python3 porting.qemu/test_wayland_runtime.py
 python3 porting.qemu/test_wayland_runtime.py --compiler-change
 python3 porting.qemu/test_wayland_runtime.py --recovery --palette system/xwin/libs/ewwl/aarch64/palette
 python3 porting.qemu/test_wayland_runtime.py --reject-start
+python3 porting.qemu/test_wayland_runtime.py --windows
 ```
 
 Ctrl+C copies the focused Widget++ single-line editor's contents. Ctrl+V
 inserts ASCII and CJK text supported by the existing NSH key handler.
 The backend leaves absolute placement, stacking and global shortcuts to
-the compositor. Desktop state reports surface-local bounds. Tray positioning,
-programmatic maximizing and preedit rendering are currently unsupported.
+the compositor. Desktop state reports surface-local bounds. Tray positioning
+and preedit rendering are currently unsupported.
+
+### P6 shared windows
+
+On the native P6 compositor, `Window.open` creates an independent toplevel
+on the main connection. Opens requested during module evaluation or the
+first render wait for the parent configure. The host accepts up to twelve
+windows per application, including the main one. All windows share signals.
+Each has its own event queue, focus, frame callback and software buffer.
+Pass the parent's string id and set `modal: true` to block input to that
+parent while the dialog is visible.
+
+```tsx
+import { View } from "nsh";
+import { Window } from "nsh/desktop";
+
+const dialog = Window.open(() => <View style={{flex:1}}/>, {
+  id:"preferences", title:"Preferences", kind:"dialog", parent:"main",
+  modal:true, defaultSize:{width:420,height:280}
+});
+dialog.on("close", () => { /* release dialog-only resources */ });
+```
+
+Use `win.setMode("maximized")`, `win.setMode("fullScreen")` or
+`win.setMode("normal")` for asynchronous state requests. Use `win.minimize()`
+and `win.restore()` to hide and activate. Read `win.state()` for the current
+mode, size, visibility and focus. Closing the main NSH window exits the app.
+After a transport failure only the main window is recreated. A new
+`Window.open` can recreate any auxiliary UI required by the application.
+The `--windows` probe checks modal input routing and all of the above
+state transitions on a 2560×1440 QEMU display. The recovery probe checks
+that a compositor-initiated child close uses the same client connection
+and leaves the main window interactive.
 
 ## Using Widget++ with nsh-xwin
 

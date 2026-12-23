@@ -743,7 +743,7 @@ int nsh_open(const char *path) {
     JS_FreeValue(ctx,global);
     if(load("/apps/nsh/res/api.js",NULL) || load("/apps/nsh/res/standard-web.js",NULL)
        || load("/apps/nsh/res/standard.js",NULL) || load("/apps/nsh/res/base.js",NULL)
-       || load_runtime() || load("/apps/nsh/res/desktop.js",NULL)) return -1;
+       || load_runtime()) return -1;
     nsh_stage("runtime");
     nsh_phase(3);
     int status=load(path,"loadApp");

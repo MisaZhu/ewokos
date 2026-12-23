@@ -33,7 +33,7 @@ int text_preedit(peer_t *p,const char *s) { return ime(p,2,s); }
 
 static void notify_selection(peer_t *p) {
     if(!p || !p->id[DATA_DEVICE]) return;
-    connection_t *c=p->conn;
+    connection_t *c=p->conn->owner;
     c->offered=0;
     if(owner) {
         /* Old offers can still receive destroy after a focus change. Server
@@ -50,8 +50,8 @@ static void notify_selection(peer_t *p) {
 
 void selection_focus(peer_t *old,peer_t *now) {
     if(old) {
-        old->conn->selection_serial=0;
-        old->conn->offered=0;
+        old->conn->owner->selection_serial=0;
+        old->conn->owner->offered=0;
     }
     notify_selection(now);
 }
@@ -76,7 +76,7 @@ static int offer_request(peer_t *p,word id,unsigned op,const word *a,unsigned n)
     if(!mime) return -1;
     int fd=c->received;
     c->received=-1;
-    if(p!=focus || id!=c->offered || !owner || strcmp(mime,owner->conn->mime)) {
+    if(!focus || focus->conn->owner!=c || id!=c->offered || !owner || strcmp(mime,owner->conn->mime)) {
         close(fd);
         return 0;
     }
@@ -92,6 +92,7 @@ static int offer_request(peer_t *p,word id,unsigned op,const word *a,unsigned n)
 
 int selection_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned n) {
     connection_t *c=p->conn;
+    int focused=focus && focus->conn->owner==c;
     if(kind>=0xff000000u && kind<0xff000008u) return offer_request(p,kind,op,a,n);
     if(kind==EW_TEXT) {
         /* Read-only liveness query. No process control requests are exposed. */
@@ -104,17 +105,17 @@ int selection_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned
             return queue(p,p->id[EW_TEXT],4,(word[]){a[0],accepted,a[1]},3);
         }
         if(op==1 && !n)
-            return send_text(p,p->id[EW_TEXT],0,p==focus ? clipboard:"");
+            return send_text(p,p->id[EW_TEXT],0,focused ? clipboard:"");
         const char *s=get_string(a,n,sizeof(clipboard));
         if(op || !s) return -1;
-        if(p==focus) memcpy(clipboard,s,a[0]);
+        if(focused) memcpy(clipboard,s,a[0]);
         return 0;
     }
     if(kind==DATA_MANAGER) {
         if(!op && n==1) return create(p,DATA_SOURCE,a[0]);
         if(op!=1 || n!=2 || !a[1] || a[1]!=p->id[SEAT] || create(p,DATA_DEVICE,a[0]))
             return -1;
-        if(p==focus) notify_selection(p);
+        if(focused) notify_selection(p);
         return 0;
     }
     if(kind==DATA_SOURCE) {
@@ -130,7 +131,7 @@ int selection_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned
         return 0;
     }
     if(kind==DATA_DEVICE && op==1 && n==2) {
-        if(p!=focus || !a[1] || a[1]!=c->selection_serial) return 0;
+        if(!focused || !a[1] || a[1]!=c->selection_serial) return 0;
         if(a[0] && (a[0]!=p->id[DATA_SOURCE] || !*c->mime || c->source_used)) return -1;
         if(owner) queue(owner,owner->id[DATA_SOURCE],2,NULL,0);
         owner=a[0] ? p:NULL;

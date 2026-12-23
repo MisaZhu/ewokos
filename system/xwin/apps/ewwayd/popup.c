@@ -47,10 +47,10 @@ static int get_popup(peer_t *p,const word *a) {
     static const int dx[]={0,0,0,-1,1,-1,-1,1,1};
     static const int dy[]={0,-1,1,0,0,-1,1,-1,1};
     connection_t *c=p->conn;
-    positioner_t *z=&c->positioner;
+    positioner_t *z=&c->owner->positioner;
     popup_t *m=&c->popup;
     if(!c->pixels || !z->w || !z->aw || !a[1] || a[1]!=p->id[XDG] ||
-            !a[2] || a[2]!=p->id[POSITIONER] || m->dismissed || create(p,POP_ROLE,a[0])) return -1;
+            !a[2] || a[2]!=c->owner->peer.id[POSITIONER] || m->dismissed || create(p,POP_ROLE,a[0])) return -1;
     m->w=z->w; m->h=z->h;
     m->x=axis(z->ax,z->aw,dx[z->anchor],dx[z->gravity],z->ox,z->adjust,p->x,desktop_w,&m->w);
     m->y=axis(z->ay,z->ah,dy[z->anchor],dy[z->gravity],z->oy,z->adjust>>1,p->y,desktop_h,&m->h);
@@ -147,13 +147,19 @@ int popup_request(peer_t *p,unsigned k,unsigned op,const word *a,unsigned n) {
         popup_clear(p);
         *m=(popup_t){0};
         if(p->id[POP_FRAME] && remove_id(p,&p->id[POP_FRAME])) return -1;
-        return remove_id(p,&p->id[k]);
+        int rc=remove_id(p,&p->id[k]);
+        if(!p->id[SURFACE]) {
+            connection_t *w=p->conn;
+            memset(w,0,sizeof(*w));
+            w->fd=-1;
+        }
+        return rc;
     }
     if(op==1 && n==3 && !a[1] && !a[2]) {
         m->attached=1;
         m->pending=NULL;
         for(unsigned i=0;i<BUFFERS;i++)
-            if(a[0] && p->conn->buffers[i].id==a[0]) m->pending=&p->conn->buffers[i];
+            if(a[0] && p->conn->owner->buffers[i].id==a[0]) m->pending=&p->conn->owner->buffers[i];
         return a[0] && !m->pending ? -1:0;
     }
     if(op==2 && n==4) return 0;

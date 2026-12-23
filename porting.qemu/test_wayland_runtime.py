@@ -49,7 +49,7 @@ def exercise(proc, work, unused, timeout):
             match = re.search(pattern, text)
             if match:
                 return match
-            if "NSH_WL_CLOSE status=1" in text or "abort!!" in text:
+            if "P6_WINDOWS_FAIL" in text or "NSH_WL_CLOSE status=1" in text or "abort!!" in text:
                 break
             time.sleep(.2)
         raise RuntimeError("Missing " + pattern)
@@ -80,6 +80,36 @@ def exercise(proc, work, unused, timeout):
         raise RuntimeError("Missing count button color " + rgb)
 
     wait("EWWAYD_READY")
+    if args.windows:
+        tap("f5")
+        pane = wait(r"SHELL_WINDOW 3 1 (\d+) (\d+) 440 320")
+        x, y = map(int, pane.groups())
+        wait("P6_MODAL_READY")
+        color("1a9256")
+        click(proc, (x+30, y+30))
+        click(proc, (x+220, y+160))
+        wait("P6_MODAL_CLICK")
+        tap("a")
+        wait("P6_WINDOWS_OK")
+        wait("SHELL_WINDOW 3 0")
+        for key, app, expected in [("f2", "notes", "fffefa"), ("f3", "calc", "395ea0")]:
+            tap(key)
+            wait("APP_READY " + app)
+            tap("f11")
+            deadline = time.monotonic() + timeout
+            pos = ((H - 120) * W + W - 120) * 3
+            for fullscreen in [True, False]:
+                while time.monotonic() < deadline:
+                    if (frame()[pos:pos+3].hex() == expected) == fullscreen:
+                        break
+                    time.sleep(.2)
+                else:
+                    raise RuntimeError(f"Unexpected fullscreen={fullscreen} in {app}")
+                if fullscreen:
+                    tap("f11")
+        print("PASS Notes and Calculator fullscreen pixels beyond 2048")
+        print("PASS modal pointer and keyboard routing, maximize, fullscreen, restore, minimize and activate")
+        return
     tap("f4")
     if args.reject_start:
         wait("NSH_WL_CLOSE status=1")
@@ -95,8 +125,8 @@ def exercise(proc, work, unused, timeout):
         x, y = map(int, wait(geometry).groups())
         color("0969da")
         click(proc, (x + 160, y + 160))
-        wait("TEST_DETACH")
-        wait("NSH_WL_DISCONNECT 1")
+        wait("TEST_DETACH_SHARED")
+        wait("NSH_WL_CLOSED 1")
         color("1a9256")
         palette = r"SHELL_WINDOW 3 1 (\d+) (\d+) 360 260"
         if args.palette:
@@ -181,6 +211,7 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--compiler-change", action="store_true")
     mode.add_argument("--recovery", action="store_true")
+    mode.add_argument("--windows", action="store_true")
     mode.add_argument("--reject-start", action="store_true")
     parser.add_argument("--hvf", action="store_true")
     args = parser.parse_args()
@@ -198,6 +229,10 @@ if __name__ == "__main__":
             boot(args, work, exercise)
             raise SystemExit(0)
         (apps / "palette").mkdir(exist_ok=True)
+        if args.windows:
+            shutil.copy2(args.probe.with_name("windows_test"), apps / "palette/palette")
+            boot(args, work, exercise)
+            raise SystemExit(0)
         shutil.copy2(args.probe, apps / "palette/palette")
         res = apps / "nsh/res"
         source = (res / "Keyboard.tsx").read_text()

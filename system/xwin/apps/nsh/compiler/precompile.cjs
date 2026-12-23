@@ -7,11 +7,13 @@ const vm = require("node:vm");
 const sha = data => createHash("sha256").update(data).digest();
 const bytes = data => "{"+Array.from(data).join(",")+"}";
 const compiler = fs.readFileSync("res/compiler.js");
-const runtime = fs.readFileSync("res/runtime.js");
 const context = vm.createContext({});
 vm.runInContext(compiler.toString(),context);
 console.log("static const unsigned char compiler_sha[]="+bytes(sha(compiler))+";");
-console.log("static const unsigned char runtime_js[]="+bytes(Buffer.concat([runtime,Buffer.from([0])]))+";");
+for(const name of ["runtime","desktop"]) {
+    const source=fs.readFileSync("res/"+name+".js");
+    console.log("static const unsigned char "+name+"_js[]="+bytes(Buffer.concat([source,Buffer.from([0])]))+";");
+}
 const packed=[], entries=[];
 let offset=0;
 function directory(dir,guest) {

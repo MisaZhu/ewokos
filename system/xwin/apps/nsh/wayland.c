@@ -21,6 +21,9 @@ typedef struct {
     int id,workspace;
     bool focus,down,drag,close,shown,mapped,pasting;
     int keys[128];
+    bool configured,pending,modal;
+    int parent,w,h;
+    char title[64];
 } surface_t;
 static surface_t surfaces[NSH_MAX_WINDOWS];
 static bool classified;
@@ -74,16 +77,35 @@ static JSValue frame(JSContext *c,JSValueConst self,int argc,JSValueConst *a) {
     return JS_UNDEFINED;
 }
 
-static bool create(int id,const char *title,int w,int h) {
+/* Window.open may run while evaluating the entry module, before the
+ * main window has a connection. Order these requests after parent configure. */
+static void open_child(surface_t *s) {
+    surface_t *parent=&surfaces[s->parent];
+    if(!parent->configured && (parent->pending || parent->window)) return;
+    s->pending=false;
+    if(parent->configured && !parent->close)
+        s->window=ewwl_open_child(parent->window,s->title,s->w,s->h,s->modal);
+    if(!s->window) s->close=true;
+}
+
+static bool create(int id,const char *title,int w,int h,int parent,int modal) {
     surface_t *s=&surfaces[id];
-    if(s->window || s->close || w<=0 || h<=0) return false;
-    s->window=ewwl_open_app(title,w,h,id ? NULL:app_id,id ? NULL:getenv("EW_START_TOKEN"));
+    if(s->window || s->pending || s->close || w<=0 || h<=0 ||
+       parent<0 || parent>=NSH_MAX_WINDOWS || (id && parent==id) ||
+       strlen(title)>=sizeof(s->title)) return false;
     s->id=id;
+    s->w=w;
+    s->h=h;
+    strcpy(s->title,title);
     nsh_invalidate(&s->frame,FRAME_LAYOUT);
-    /* Report a failed auxiliary open through its close callback after
-     * Window.open has installed the JS handlers. */
-    if(!s->window && id) s->close=true;
-    return id || s->window!=NULL;
+    if(!id) {
+        s->window=ewwl_open_app(title,w,h,app_id,getenv("EW_START_TOKEN"));
+        return s->window!=NULL;
+    }
+    s->parent=parent;
+    s->modal=modal;
+    s->pending=true;
+    return true;
 }
 
 static void destroy(surface_t *s) {
@@ -100,30 +122,44 @@ static JSValue desktop(JSContext *c,JSValueConst self,int argc,JSValueConst *a) 
     if(!op) return JS_EXCEPTION;
     JSValue result=JS_UNDEFINED;
     surface_t *s=&surfaces[id];
-    if(!strcmp(op,"open") && argc==8 && id>0) {
-        int w,h;
+    if(!strcmp(op,"open") && (argc==8 || argc==10) && id>0) {
+        int w,h,parent=0,modal=0;
         const char *title=JS_ToCString(c,a[2]);
-        if(!title || JS_ToInt32(c,&w,a[5]) || JS_ToInt32(c,&h,a[6]))
+        if(!title || JS_ToInt32(c,&w,a[5]) || JS_ToInt32(c,&h,a[6]) ||
+           (argc==10 && (JS_ToInt32(c,&parent,a[8]) || JS_ToInt32(c,&modal,a[9]))))
             result=JS_EXCEPTION;
-        else result=JS_NewBool(c,create(id,title,w,h));
+        else result=JS_NewBool(c,create(id,title,w,h,parent,modal));
         if(title) JS_FreeCString(c,title);
     } else if(!strcmp(op,"display") || (!strcmp(op,"state") && s->window)) {
         /* Wayland doesn't expose global toplevel positions. Report the
          * application viewport in local coordinates. */
         int w=s->window ? ewwl_width(s->window):0;
         int h=s->window ? ewwl_height(s->window):0;
-        int values[]={0,0,w,h,s->focus,1,0};
+        int mode=s->window ? ewwl_mode(s->window):EWWL_NORMAL;
+        int values[]={0,0,w,h,s->focus,mode!=EWWL_MINIMIZED,mode};
         result=JS_NewArray(c);
         int n=!strcmp(op,"display") ? 4:7;
         for(int i=0;i<n;i++)
             JS_SetPropertyUint32(c,result,i,JS_NewInt32(c,values[i]));
-    } else if(!strcmp(op,"close") && s->window) s->close=true;
+    } else if(!strcmp(op,"close") && (s->window || s->pending)) s->close=true;
+    else if(!strcmp(op,"hide") && s->window) ewwl_set_mode(s->window,EWWL_MINIMIZED);
+    else if(!strcmp(op,"focus") && s->window) ewwl_activate(s->window);
+    else if(!strcmp(op,"max") && argc==3 && s->window) {
+        int mode;
+        if(JS_ToInt32(c,&mode,a[2])) result=JS_EXCEPTION;
+        else ewwl_set_mode(s->window,mode);
+    } else if(!strcmp(op,"title") && argc==3 && s->window) {
+        const char *title=JS_ToCString(c,a[2]);
+        if(!title) result=JS_EXCEPTION;
+        else { ewwl_title(s->window,title); JS_FreeCString(c,title); }
+    }
     else if(!strcmp(op,"shortcut")) result=JS_FALSE;
     JS_FreeCString(c,op);
     return result;
 }
 
 void register_desktop(JSContext *c,JSValueConst global) {
+    JS_SetPropertyStr(c,global,"nativeWayland",JS_TRUE);
     JS_SetPropertyStr(c,global,"nativeDesktop",JS_NewCFunction(c,desktop,"nativeDesktop",2));
     JS_SetPropertyStr(c,global,"nativeFrame",JS_NewCFunction(c,frame,"nativeFrame",2));
 }
@@ -199,7 +235,8 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         s->mapped=s->shown=true;
         return;
     }
-    if(e->type==EWWL_RESIZE || e->type==EWWL_FOCUS) {
+    if(e->type==EWWL_RESIZE || e->type==EWWL_FOCUS || e->type==EWWL_STATE) {
+        if(e->type==EWWL_RESIZE) s->configured=true;
         if(!s->id && !s->mapped && e->type==EWWL_RESIZE) nsh_stage("configured");
         if(!e->focus && s->focus) {
             s->pasting=false;
@@ -298,7 +335,7 @@ static void lost(surface_t *s) {
     nsh_wl_blur();
     ewwl_close(s->window);
     s->window=NULL;
-    s->focus=s->shown=s->down=s->drag=s->pasting=false;
+    s->configured=s->focus=s->shown=s->down=s->drag=s->pasting=false;
     memset(s->keys,0,sizeof(s->keys));
     nsh_invalidate(&s->frame,FRAME_LAYOUT);
 }
@@ -306,7 +343,7 @@ static void lost(surface_t *s) {
 int nsh_wl_run(const char *title,int width,int height) {
     uint64_t deadline=0,now=0,retry=0;
     int status=1;
-    if(!create(0,title,width,height)) goto done;
+    if(!create(0,title,width,height,0,0)) goto done;
     unsigned attempts=0;
     while(!nsh_failed()) {
         surface_t *root=surfaces;
@@ -320,6 +357,7 @@ int nsh_wl_run(const char *title,int width,int height) {
         }
         for(int i=0;i<NSH_MAX_WINDOWS;i++) {
             surface_t *s=&surfaces[i];
+            if(s->pending && !s->close) open_child(s);
             if(!s->window && !s->close) continue;
             for(int n=0;n<16 && !s->close;n++) {
                 ewwl_event_t e;
@@ -333,6 +371,7 @@ int nsh_wl_run(const char *title,int width,int height) {
             if(s->close) {
                 if(!i) { status=0; goto done; }
                 destroy(s);
+                klog("NSH_WL_CLOSED %d\n",i);
                 nsh_desktop_event(i,1);
             }
         }

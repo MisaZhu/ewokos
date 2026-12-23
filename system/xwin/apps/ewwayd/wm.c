@@ -1,0 +1,356 @@
+#include "wm.h"
+#include "shell.h"
+#include "native.h"
+
+peer_t *wm_stack[CLIENTS];
+int wm_count,wm_space,wm_overview;
+static int output[CLIENTS];
+
+/* Never persist an untrusted title or use it as a key. Only a registered
+ * application with one independent primary window may claim a remembered
+ * place. Positions are local to this desktop session and workspace. */
+typedef struct {
+    unsigned app;
+    char id[80];
+    int x,y;
+} place_t;
+static place_t places[2][CLIENTS];
+static unsigned next_place[2];
+
+static void position(peer_t *p,int save) {
+    connection_t *c=p->conn;
+    if(c->parent || !c->app || !c->app_id[0]) return;
+    for(int i=0;i<wm_count;i++) {
+        connection_t *other=wm_stack[i]->conn;
+        if(c!=other && !other->parent && c->app==other->app &&
+           !strcmp(c->app_id,other->app_id)) return;
+    }
+    place_t *table=places[c->workspace], *slot=NULL;
+    for(int i=0;i<CLIENTS;i++)
+        if(c->app==table[i].app && !strcmp(c->app_id,table[i].id)) { slot=&table[i]; break; }
+    if(save) {
+        if(!slot) slot=&table[next_place[c->workspace]++%CLIENTS];
+        slot->app=c->app;
+        memcpy(slot->id,c->app_id,sizeof(slot->id));
+        slot->x=c->mode ? c->normal.x:p->x;
+        slot->y=c->mode ? c->normal.y:p->y;
+    } else if(slot) {
+        p->x=slot->x;
+        p->y=slot->y;
+    }
+}
+
+grect_t wm_output(int i) {
+#ifndef EWWAYD_LEGACY
+    grect_t r;
+    if(native_mode && !native_output(i,&r.x,&r.y,&r.w,&r.h)) return r;
+#else
+    (void)i;
+#endif
+    return (grect_t){0,0,desktop_w,desktop_h};
+}
+
+int wm_output_at(int x) {
+#ifndef EWWAYD_LEGACY
+    for(int i=0;i<native_count();i++) {
+        grect_t r=wm_output(i);
+        if(x<r.x+r.w) return i;
+    }
+#else
+    (void)x;
+#endif
+    return 0;
+}
+
+grect_t wm_bounds(peer_t *p) {
+    int mode=p->conn->mode;
+    grect_t r=wm_output(output[p->conn-clients]);
+    if(mode==WM_FULL) return r;
+    if(mode==WM_LEFT || mode==WM_RIGHT) {
+        int half=r.w/2;
+        if(mode==WM_RIGHT) { r.x+=half; r.w-=half; }
+        else r.w=half;
+    }
+    int top=TITLE+(shell_enabled() ? 44:0);
+    r.h-=top+(shell_enabled() && r.y+r.h==desktop_h ? 96:0);
+    r.y+=top;
+    if(r.h<1) r.h=1;
+    if(r.w<1) r.w=1;
+    return r;
+}
+
+/* Client sizes change only on a successful buffer commit. During a
+ * transition the compositor clips the previous snapshot to this tile. */
+void wm_layout(peer_t *p,int mode,int head) {
+    connection_t *c=p->conn;
+    if(!c->mode && mode && c->pixels)
+        c->normal=(grect_t){p->x,p->y,p->w,p->h};
+    if(mode==WM_FULL && c->mode!=WM_FULL) c->previous=c->mode;
+    if(head>=0) output[c-clients]=head;
+    c->mode=mode;
+    grect_t r=mode ? wm_bounds(p):c->normal;
+    if(!mode && !r.w) r=(grect_t){40,TITLE+44,desktop_w/2,desktop_h/2};
+    if(c->max_w && r.w>c->max_w) r.w=c->max_w;
+    if(c->max_h && r.h>c->max_h) r.h=c->max_h;
+    if(r.w<c->min_w) r.w=c->min_w;
+    if(r.h<c->min_h) r.h=c->min_h;
+    if(r.w>MAX_SIDE) r.w=MAX_SIDE;
+    if(r.h>MAX_SIDE) r.h=MAX_SIDE;
+    if(r.w>MAX_POOL/4/r.h) r.h=MAX_POOL/4/r.w;
+    if(c->pixels) {
+        desktop_cancel();
+        if(mode) scene_constrain(p);
+        else { p->x=r.x; p->y=r.y; }
+    }
+    configure(p,r.w,r.h,0);
+    redraw=1;
+}
+
+static peer_t *root(peer_t *p) {
+    while(p->conn->parent) p=p->conn->parent;
+    return p;
+}
+
+int scene_visible(peer_t *p) {
+    for(;p;p=p->conn->parent)
+        if(!p->conn->pixels || p->conn->minimized || p->conn->workspace!=wm_space) return 0;
+    return 1;
+}
+
+/* A dialog blocks only its own parent tree, never unrelated applications. */
+peer_t *wm_modal(peer_t *p) {
+    for(int i=wm_count-1;i>=0;i--) {
+        peer_t *q=wm_stack[i];
+        if(!q->conn->modal || !q->conn->parent || !scene_visible(q)) continue;
+        if(root(q)!=root(p)) continue;
+        for(peer_t *a=p;a;a=a->conn->parent) if(a==q) return p;
+        return q;
+    }
+    return p;
+}
+
+static peer_t *front(void) {
+    for(int i=wm_count-1;i>=0;i--)
+        if(scene_visible(wm_stack[i])) return wm_stack[i];
+    return NULL;
+}
+
+static void raise_one(peer_t *p) {
+    for(int i=0;i<wm_count;i++) if(wm_stack[i]==p) {
+        memmove(wm_stack+i,wm_stack+i+1,(wm_count-i-1)*sizeof(*wm_stack));
+        wm_stack[wm_count-1]=p;
+        break;
+    }
+}
+
+static void raise_family(peer_t *p) {
+    peer_t *order[CLIENTS];
+    int n=0;
+    peer_t *r=root(p);
+    for(int i=0;i<wm_count;i++) if(root(wm_stack[i])==r)
+        order[n++]=wm_stack[i];
+    /* Keep descendants above their parent even after late set_parent. */
+    for(int pass=0;n && pass<CLIENTS;pass++)
+        for(int i=0;i<n;i++) if(order[i]) {
+            peer_t *q=order[i];
+            if(q->conn->parent) {
+                int j=0;
+                while(j<n && order[j]!=q->conn->parent) j++;
+                if(j<n) continue;
+            }
+            raise_one(q);
+            order[i]=NULL;
+        }
+    if(p!=r) {
+        raise_one(p);
+        for(int i=0;i<wm_count;i++) order[i]=wm_stack[i];
+        for(int i=0;i<wm_count;i++)
+            for(peer_t *a=order[i]->conn->parent;a;a=a->conn->parent)
+                if(a==p) { raise_one(order[i]); break; }
+    }
+}
+
+static void hide_inputs(void) {
+    desktop_cancel();
+    for(int i=0;i<wm_count;i++) {
+        peer_t *p=wm_stack[i];
+        if(scene_visible(p) && !wm_overview) continue;
+        if(p->conn->popup.pixels) {
+            queue(p,p->id[POP_ROLE],1,NULL,0);
+            popup_clear(p);
+        }
+        input_leave(p);
+    }
+    redraw=1;
+}
+
+void set_focus(peer_t *p) {
+    if(p) {
+        if(!p->conn->pixels) return;
+        wm_overview=0;
+        if(p->conn->workspace!=wm_space) {
+            wm_space=p->conn->workspace;
+            hide_inputs();
+        }
+        for(peer_t *a=p;a;a=a->conn->parent) a->conn->minimized=0;
+        p=wm_modal(p);
+        if(!scene_visible(p)) return;
+        raise_family(p);
+    }
+    if(focus==p) return;
+    peer_t *old=focus;
+    focus=p;
+    if(old && old->conn->pixels) configure(old,0,0,0);
+    if(p) configure(p,0,0,0);
+    selection_focus(old,p);
+    input_focus(old,p);
+    redraw=1;
+}
+
+void scene_parent(peer_t *p) {
+    connection_t *c=p->conn;
+    if(!c->pixels) return;
+    if(c->parent) c->workspace=c->parent->conn->workspace;
+    if(scene_visible(p)) set_focus(p);
+    else {
+        hide_inputs();
+        if(focus && !scene_visible(focus)) set_focus(front());
+    }
+    redraw=1;
+}
+
+void scene_state(peer_t *p,int op) {
+    connection_t *c=p->conn;
+    int head=c->head ? c->head-1:wm_output_at(p->x+p->w/2);
+    c->head=0;
+    if(op==13) {
+        c->minimized=1;
+        if(!c->pixels) return;
+        hide_inputs();
+        if(focus && !scene_visible(focus)) set_focus(front());
+        return;
+    }
+    if(op==11) wm_layout(p,WM_FULL,head);
+    else if(op==12 && c->mode==WM_FULL) wm_layout(p,c->previous,-1);
+    else if(op==9 || op==10) {
+        int mode=op==9 ? WM_MAX:WM_NORMAL;
+        if(c->mode==WM_FULL) { c->previous=mode; configure(p,0,0,0); }
+        else if(c->mode!=mode) wm_layout(p,mode,head);
+        else configure(p,0,0,0);
+    } else configure(p,0,0,0);
+}
+
+void wm_insert(peer_t *p) {
+    connection_t *c=p->conn;
+    c->workspace=c->parent ? c->parent->conn->workspace:wm_space;
+    if(c->parent) {
+        peer_t *a=c->parent;
+        int siblings=0;
+        for(int i=0;i<wm_count;i++) if(wm_stack[i]->conn->parent==a) siblings++;
+        p->x=a->x+((int)a->w-(int)p->w)/2+siblings*36;
+        p->y=a->y+((int)a->h-(int)p->h)/2+siblings*32;
+    } else position(p,0);
+    scene_constrain(p);
+    wm_stack[wm_count++]=p;
+    if(shell_enabled()) shell_window(p,1);
+    if(scene_visible(p)) set_focus(p);
+    redraw=1;
+}
+
+void wm_remove(peer_t *p) {
+    connection_t *c=p->conn;
+    position(p,1);
+    for(int i=0;i<wm_count;i++) {
+        connection_t *q=wm_stack[i]->conn;
+        if(q->parent==p) { q->parent=c->parent; q->modal=0; }
+    }
+    for(int i=0;i<wm_count;i++) if(wm_stack[i]==p) {
+        memmove(wm_stack+i,wm_stack+i+1,(wm_count-i-1)*sizeof(*wm_stack));
+        wm_count--;
+        break;
+    }
+    if(focus==p) set_focus(front());
+    c->mode=c->minimized=c->previous=0;
+    c->normal=(grect_t){0};
+}
+
+void shell_cycle(void) {
+    for(int i=0;i<wm_count;i++) {
+        peer_t *p=wm_stack[i];
+        if(scene_visible(p) && wm_modal(p)!=focus) {
+            set_focus(p);
+            klog("SHELL_SWITCH\n");
+            return;
+        }
+    }
+}
+
+void wm_switch(int space,int move) {
+    if(move && focus) {
+        peer_t *r=root(focus);
+        position(r,1);
+        for(int i=0;i<wm_count;i++)
+            if(root(wm_stack[i])==r) wm_stack[i]->conn->workspace=space;
+    }
+    wm_space=space;
+    wm_overview=0;
+    hide_inputs();
+    set_focus(front());
+}
+
+void wm_toggle(void) {
+    wm_overview=!wm_overview;
+    hide_inputs();
+    set_focus(wm_overview ? NULL:front());
+}
+
+int wm_key(unsigned code,unsigned mods) {
+    if(code==24 && (mods&8)) { wm_toggle(); return 1; }
+    if((code==2 || code==3) && (mods&8)) { wm_switch(code-2,mods&1); return 1; }
+    if(wm_overview) {
+        if(code==1) wm_toggle();
+        return 1;
+    }
+    if(!focus) return 0;
+    int mode=focus->conn->mode;
+    if(code==87) { scene_state(focus,mode==WM_FULL ? 12:11); return 1; }
+    if(!(mods&8)) return 0;
+    if(code==67) scene_state(focus,13);
+    else if(code==68) scene_state(focus,mode==WM_MAX ? 10:9);
+    else if(code==105 || code==106)
+        wm_layout(focus,code==105 ? WM_LEFT:WM_RIGHT,wm_output_at(focus->x+focus->w/2));
+    else return 0;
+    return 1;
+}
+
+grect_t wm_card(int i) {
+    int cols=1;
+    while(cols*cols<wm_count) cols++;
+    int rows=wm_count ? (wm_count+cols-1)/cols:1;
+    int w=(desktop_w-96)/cols, h=(desktop_h-160)/rows;
+    if(w>520) w=520;
+    if(h>340) h=340;
+    return (grect_t){(desktop_w-cols*w)/2+i%cols*w+6,(desktop_h-rows*h)/2+i/cols*h+6,w-12,h-12};
+}
+
+int wm_pick(int x,int y) {
+    for(int i=0;i<wm_count;i++) {
+        grect_t r=wm_card(i);
+        if(x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h) {
+            set_focus(wm_stack[i]);
+            return 1;
+        }
+    }
+    wm_toggle();
+    return 1;
+}
+
+int wm_full_at(int x,int y) {
+    for(int i=wm_count-1;i>=0;i--) {
+        peer_t *p=wm_stack[i];
+        if(p->conn->mode!=WM_FULL || !scene_visible(p)) continue;
+        grect_t r=wm_bounds(p);
+        if(x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h) return 1;
+    }
+    return 0;
+}

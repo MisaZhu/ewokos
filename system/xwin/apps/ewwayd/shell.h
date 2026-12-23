@@ -23,3 +23,4 @@ void shell_cycle(void);
 int shell_app(const char *name);
 int shell_cli(const char *name);
 int shell_request(unsigned action);
+void shell_overview(graph_t *g);

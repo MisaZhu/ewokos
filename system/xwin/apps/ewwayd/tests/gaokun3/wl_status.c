@@ -21,10 +21,20 @@ static int probe(int *pid,unsigned *uuid) {
 #define EW4 P4 "ewwayd"
 #define P5 "/home/misa/wlp5/"
 #define EW5 P5 "ewwayd"
+#define P6 "/home/misa/wlp6/"
+#define EW6 P6 "ewwayd"
 #define NSH P4 "wlnsh"
 static int prefix(const char *cmd, const char *pattern) {
     size_t n = strlen(pattern);
     return !strncmp(cmd, pattern, n) && (!cmd[n] || cmd[n] == ' ');
+}
+/* Return the deployment version before normalizing the local snapshot.
+ * Match complete executable names, never commands in a similarly named tree. */
+static int version(const char *cmd) {
+    if(prefix(cmd, EW6) || prefix(cmd, P6 "wlnsh") || prefix(cmd, P6 "palette")) return 6;
+    if(prefix(cmd, EW5) || prefix(cmd, P5 "wlnsh") || prefix(cmd, P5 "palette")) return 5;
+    if(prefix(cmd, EW4) || prefix(cmd, NSH) || prefix(cmd, P4 "palette")) return 4;
+    return 0;
 }
 static int exact(const char *cmd, const char *pattern) {
     if(!prefix(cmd, pattern)) return 0;
@@ -53,7 +63,7 @@ int main(void) {
     int got = syscall2(SYS_GET_PROCS, n, (ewokos_addr_t)ps);
     if(got <= 0 || got >= n) return 1;
     int ssh = 0, x = 0, compositor = 0, notes = 0, calc = 0, bad = 0, guard = 0;
-    int inherited = 0, p5 = 0, p4 = 0, nsh = 0, gallery = 0, gomoku = 0, activity = 0, palette = 0;
+    int inherited = 0, p6 = 0, p5 = 0, p4 = 0, nsh = 0, gallery = 0, gomoku = 0, activity = 0, palette = 0;
     int native_pid = 0, notes_pid = 0, calc_pid = 0, palette_pid = 0;
     int nsh_pid = 0, gallery_pid = 0, gomoku_pid = 0, activity_pid = 0;
     unsigned native_uuid = 0;
@@ -65,17 +75,16 @@ int main(void) {
         if(prefix(p->cmd, "/sbin/wl_once")) ++guard;
         if(prefix(p->cmd, "/drivers/xserverd") || !strncmp(p->cmd, "/sbin/x/", 8) ||
            prefix(p->cmd, "/bin/x/xsession")) ++x;
-        int newer = prefix(p->cmd, EW5) || prefix(p->cmd, P5 "wlnsh") ||
-                    prefix(p->cmd, P5 "palette");
-        if(newer) memcpy(p->cmd,P4,sizeof(P4)-1);
-        if(!prefix(p->cmd, EW) && !prefix(p->cmd, EW4) &&
-           !prefix(p->cmd, NSH) && !prefix(p->cmd, P4 "palette")) continue;
+        int tree = version(p->cmd);
+        if(!tree && !prefix(p->cmd, EW)) continue;
+        if(tree > 4) memcpy(p->cmd, P4, sizeof(P4)-1);
         if(p->uid != user.uid || p->gid != user.gid) ++bad;
         if(exact(p->cmd, EW " gk-native") || exact(p->cmd, EW4 " gk-native")) {
             if(p->pid!=listener || p->uuid!=listener_uuid) { ++inherited; continue; }
             ++compositor;
-            if(newer) ++p5;
-            else if(exact(p->cmd, EW4 " gk-native")) ++p4;
+            if(tree == 6) ++p6;
+            else if(tree == 5) ++p5;
+            else if(tree == 4) ++p4;
             native_pid = p->pid;
             native_uuid = p->uuid;
         }
@@ -100,11 +109,11 @@ int main(void) {
                     gomoku > 1 || activity > 1 || palette > 1;
     ok = ok && !duplicate && native_pid > 1 && native_uuid;
     printf("WL_STATUS ok=%d consumed=%d guard=%d ssh=%d x=%d native=%d wrong_user=%d notes=%d calc=%d "
-           "p4=%d nsh=%d gallery=%d gomoku=%d activity=%d palette=%d duplicate=%d p5=%d probe=%d candidates=%d\n",
+           "p4=%d nsh=%d gallery=%d gomoku=%d activity=%d palette=%d duplicate=%d p5=%d probe=%d candidates=%d p6=%d\n",
            ok, consumed, guard, ssh, x, compositor, bad, notes, calc,
-           p4, nsh, gallery, gomoku, activity, palette, duplicate, p5, responded, inherited);
+           p4, nsh, gallery, gomoku, activity, palette, duplicate, p5, responded, inherited, p6);
     if(ok) {
-        printf("WL_PIDS native_pid=%d native_uuid=%u p4=%d", native_pid, native_uuid, p4);
+        printf("WL_PIDS native_pid=%d native_uuid=%u p4=%d p5=%d p6=%d", native_pid, native_uuid, p4, p5, p6);
         if(notes) printf(" notes_pid=%d", notes_pid);
         if(calc) printf(" calc_pid=%d", calc_pid);
         if(palette) printf(" palette_pid=%d", palette_pid);

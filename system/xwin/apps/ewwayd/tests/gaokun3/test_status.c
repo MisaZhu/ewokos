@@ -64,6 +64,17 @@ int main(void) {
     handshake=0;
     assert(run_status());
     handshake=902;
+    assert(version(EW6 " gk-native")==6 && version(P6 "wlnsh ")==6 && version(P6 "palette")==6);
+    assert(!version("/home/misa/wlp60/ewwayd gk-native") && !version(EW6 "-old gk-native"));
+    assert(version(EW4)==4 && version(EW5)==5 && !version(EW));
+    strcpy(tasks[2].cmd, EW6 " gk-native ");
+    strcpy(tasks[7].cmd, EW5 " gk-native");
+    strcpy(tasks[10].cmd, P6 "wlnsh /apps/nsh/res/App.tsx ");
+    assert(!run_status());
+    strcpy(tasks[7].cmd, P5 "wlnsh");
+    assert(run_status()); /* duplicate counter across two deployments */
+    strcpy(tasks[7].cmd, EW4 " gk-native");
+    strcpy(tasks[10].cmd, NSH);
     strcpy(tasks[2].cmd, EW5 " gk-native");
     assert(!run_status());
     strcpy(tasks[7].cmd, NSH " --activity");

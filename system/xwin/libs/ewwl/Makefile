@@ -39,11 +39,11 @@ $(ARCH)/palette: $(ARCH)/palette.o $(LIB) $(BUILD_DIR)/lib/libsocket.a $(CRT)
 	$(LD) -Ttext=100 $< -o $@ -L$(BUILD_DIR)/lib -lewwl -lsocket $(EWOK_LIBC)
 
 clean:
-	rm -f $(ARCH)/config.cfg* $(ARCH)/damage_test.o $(ARCH)/damage_test $(PALETTE) $(ARCH)/qemu_start.o $(ARCH)/qemu_start $(ARCH)/ewwl.o $(ARCH)/palette.o $(ARCH)/palette $(LIB) $(BUILD_DIR)/include/ewwl.h
+	rm -f $(ARCH)/config.cfg* $(ARCH)/windows_test.o $(ARCH)/windows_test $(ARCH)/damage_test.o $(ARCH)/damage_test $(PALETTE) $(ARCH)/qemu_start.o $(ARCH)/qemu_start $(ARCH)/ewwl.o $(ARCH)/palette.o $(ARCH)/palette $(LIB) $(BUILD_DIR)/include/ewwl.h
 
 .PHONY: probes
-probes: example $(ARCH)/qemu_start $(ARCH)/damage_test
-$(ARCH)/damage_test: $(ARCH)/damage_test.o $(LIB) $(BUILD_DIR)/lib/libsocket.a $(CRT)
+probes: $(ARCH)/windows_test example $(ARCH)/qemu_start $(ARCH)/damage_test
+$(ARCH)/windows_test $(ARCH)/damage_test: $(ARCH)/%: $(ARCH)/%.o $(LIB) $(BUILD_DIR)/lib/libsocket.a $(CRT)
 	$(LD) -Ttext=100 $< -o $@ -L$(BUILD_DIR)/lib -lewwl -lsocket $(EWOK_LIBC)
 $(ARCH)/qemu_start: $(ARCH)/qemu_start.o $(CRT)
 	$(LD) -Ttext=100 $< -o $@ -L$(BUILD_DIR)/lib $(EWOK_LIBC)
@@ -54,7 +54,7 @@ P5_MODE = trace=$(EW_P5_TRACE) full=$(EW_P5_FULL)
 P5_CONFIG = $(ARCH)/config.cfg
 ifneq ($(shell cat $(P5_CONFIG) 2>/dev/null),$(P5_MODE))
 .PHONY: changed-p5-mode
-$(ARCH)/ewwl.o $(LIB) $(ARCH)/palette $(ARCH)/damage_test $(PALETTE): changed-p5-mode
+$(ARCH)/ewwl.o $(LIB) $(ARCH)/palette $(ARCH)/damage_test $(ARCH)/windows_test $(PALETTE): changed-p5-mode
 changed-p5-mode:
 	@mkdir -p $(ARCH)
 	@echo "$(P5_MODE)" > $(P5_CONFIG)

@@ -19,8 +19,14 @@ void observe_poll(void) {
 #else
         if(!c->pixels) continue;
         if(!strcmp(c->title,"Detach")) {
-            klog("TEST_DETACH\n");
-            c->peer.failed=1;
+            for(unsigned j=0;j<CLIENTS;j++) {
+                if(i==j || !clients[j].pixels || clients[j].owner!=c->owner) continue;
+                if(!queue(&c->peer,c->peer.id[TOP],1,NULL,0)) {
+                    klog("TEST_DETACH_SHARED\n");
+                    c->title[0]=0;
+                }
+                break;
+            }
         }
         if(!strcmp(c->title,"Restart")) {
             klog("TEST_RESTART\n");

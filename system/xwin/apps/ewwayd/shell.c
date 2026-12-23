@@ -1,4 +1,5 @@
-#include "state.h"
+#include "wm.h"
+#include "native.h"
 #include "shell.h"
 #ifndef EWWAYD_LEGACY
 #include "session-query.h"
@@ -108,13 +109,15 @@ void shell_init(void) {
     const char *exe="/apps/ewwayd/ewwayd";
 #ifdef EWWAYD_GK_NATIVE
     exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
-    if(shell_p4_path==5) {
-        exe="/home/misa/wlp5/ewwayd";
-        nsh_path=apps[2].command="/home/misa/wlp5/wlnsh";
-        apps[3].command="/home/misa/wlp5/palette";
-        apps[4].command="/home/misa/wlp5/wlnsh --gallery";
-        apps[5].command="/home/misa/wlp5/wlnsh --gomoku";
-        apps[6].command="/home/misa/wlp5/wlnsh --activity";
+    if(shell_p4_path==5 || shell_p4_path==6) {
+#define GK_COMMAND(cmd) (shell_p4_path==6 ? "/home/misa/wlp6/" cmd : "/home/misa/wlp5/" cmd)
+        exe=GK_COMMAND("ewwayd");
+        nsh_path=apps[2].command=GK_COMMAND("wlnsh");
+        apps[3].command=GK_COMMAND("palette");
+        apps[4].command=GK_COMMAND("wlnsh --gallery");
+        apps[5].command=GK_COMMAND("wlnsh --gomoku");
+        apps[6].command=GK_COMMAND("wlnsh --activity");
+#undef GK_COMMAND
     }
 #else
     if(gk_mode) exe="/home/misa/wlp3e890/ewwayd";
@@ -168,14 +171,18 @@ void shell_finish(void) {
 }
 
 static peer_t *find_app(int i) {
-    peer_t *found=NULL;
+    peer_t *found=NULL,*other=NULL;
     for(unsigned j=0;j<CLIENTS;j++) {
         connection_t *c=&clients[j];
-        if(!c->pixels || c->app!=(unsigned)i+1) continue;
+        if(!c->pixels) continue;
+        if(c->app!=(unsigned)i+1) {
+            if(c->owner->app==(unsigned)i+1 && (!other || &c->peer==focus)) other=&c->peer;
+            continue;
+        }
         if(&c->peer==focus) return focus;
         found=&c->peer;
     }
-    return found;
+    return found ? found:other;
 }
 
 static int matches(int i,const char *cmd) {
@@ -368,7 +375,9 @@ static void launch(int app) {
     }
     unsigned free_slots=0;
     for(unsigned i=0;i<CLIENTS;i++) free_slots+=clients[i].fd<0;
-    if(!free_slots) { shell_limit(); return; }
+    int free_links=0;
+    for(unsigned i=0;i<LINKS;i++) free_links+=links[i].fd<0;
+    if(!free_slots || !free_links) { shell_limit(); return; }
     *l=(launch_t){.id=++next_id,.began=kernel_tic_ms(0)};
     trace_start(app,"request");
     procinfo_t info;
@@ -470,6 +479,13 @@ void shell_paint(graph_t *g) {
     image(g,16,7,logo);
     label(g,50,9,"EwokOS",17,0xffffffff);
     label(g,150,10,"Applications",15,0xffc9d6e7);
+    if(g->w>=752) {
+        label(g,284,10,"Overview",15,0xffe9edf6);
+        for(int i=0;i<2;i++) {
+            graph_fill_round(g,380+i*46,5,40,30,7,i==wm_space ? 0xff246bd3:0xff344863);
+            label(g,395+i*46,10,i ? "2":"1",15,0xffffffff);
+        }
+    }
     label(g,g->w-235,10,ime ? "Pinyin":"ABC",15,0xff8bdccd);
     label(g,g->w-120,10,"Wayland",15,0xffe9edf6);
     graph_fill_round(g,mid-half_width,base-31,2*half_width,72,24,0x340b1727);
@@ -525,6 +541,12 @@ void shell_paint(graph_t *g) {
 int shell_mouse(int x,int y,int down) {
     if(pressed) { if(down<0) pressed=0; return 1; }
     if(down<=0) return 0;
+    if(desktop_w>=752 && y>=0 && y<40 && x>=270 && x<470) {
+        menu=0;
+        if(x<378) wm_toggle();
+        else wm_switch(x>=424,0);
+        return 1;
+    }
     if(message && !*composition && y>=desktop_h-148 && y<desktop_h-98 &&
        x>=desktop_w/2-210 && x<desktop_w/2+210) {
         if(notice>=0 && pending[notice].pid) {
@@ -571,6 +593,7 @@ void shell_focus(peer_t *p) {
 
 int shell_key(unsigned code,int down,unsigned mods) {
     if(!shell_enabled() || !down) return 0;
+    if(wm_key(code,mods)) return 1;
     if((mods&8) && code==15) { shell_cycle(); return 1; }
     for(int r=0;r<row_count;r++)
         if(code==60u+rows[r]) { launch(rows[r]); return 1; }
@@ -615,4 +638,28 @@ int shell_key(unsigned code,int down,unsigned mods) {
     } else return 0;
     lookup();
     return 1;
+}
+
+void shell_overview(graph_t *g) {
+    graph_fill_rect(g,0,0,g->w,g->h,0xff122138);
+    label(g,48,24,"Windows   /   Choose a window to restore it",20,0xffe9edf6);
+    label(g,g->w-120,26,"Close",17,0xff8bdccd);
+    for(int i=0;i<wm_count;i++) {
+        peer_t *p=wm_stack[i];
+        connection_t *c=p->conn;
+        grect_t r=wm_card(i);
+        if(r.w<=0 || r.h<=0) continue;
+        graph_fill_round(g,r.x,r.y,r.w,r.h,12,c->minimized ? 0xff405068:0xff294567);
+        if(r.w<48 || r.h<56) continue;
+        int w=r.w-20,h=r.h-44;
+        if(w*(int)p->h>h*(int)p->w) w=h*p->w/p->h;
+        else h=w*p->h/p->w;
+        graph_t src={.buffer=c->pixels,.w=p->w,.h=p->h,.clip={0,0,p->w,p->h}};
+        graph_blt_fit_cpu(&src,0,0,p->w,p->h,g,r.x+(r.w-w)/2,r.y+34+(r.h-44-h)/2,w,h);
+        char caption[96];
+        snprintf(caption,sizeof(caption),"%d  %s%s",c->workspace+1,c->minimized ? "[-] ":"",
+                 c->title[0] ? c->title:"Wayland");
+        if((r.w-20)/13<(int)sizeof(caption)) caption[(r.w-20)/13]=0;
+        label(g,r.x+10,r.y+8,caption,15,0xffe9edf6);
+    }
 }

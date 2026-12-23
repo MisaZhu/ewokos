@@ -9,12 +9,15 @@ typedef struct { unsigned maps,images,connections,fds; } usage_t;
 
 static usage_t usage(void) {
     usage_t u={0};
-    for(unsigned i=0;i<CLIENTS;i++) {
-        connection_t *c=&clients[i];
+    for(unsigned i=0;i<LINKS;i++) {
+        connection_t *c=&links[i];
         if(c->fd<0) continue;
         u.connections++;
         u.fds+=1+c->nfd+(c->received>=0);
         for(unsigned j=0;j<POOLS;j++) u.maps+=c->pools[j].size;
+    }
+    for(unsigned i=0;i<CLIENTS;i++) {
+        connection_t *c=&clients[i];
         if(c->pixels) u.images+=4*c->peer.w*c->peer.h;
         if(c->popup.pixels) u.images+=4*c->popup.w*c->popup.h;
     }
@@ -24,6 +27,7 @@ static usage_t usage(void) {
 void session_trace(const char *event,connection_t *c) {
 #ifdef EW_P5_TRACE
     usage_t u=usage();
+    if(c && c->owner && !c->app_uuid) c=c->owner;
     klog("P5_RESOURCE t_ms=%llu event=%s uuid=%u connections=%u fds=%u maps=%u snapshots=%u\n",
          (unsigned long long)kernel_tic_ms(0),event,c ? c->app_uuid:0,
          u.connections,u.fds,u.maps,u.images);

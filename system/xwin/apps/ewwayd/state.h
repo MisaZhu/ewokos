@@ -3,8 +3,8 @@
 #include "server.h"
 #include "damage.h"
 
-enum { CLIENTS=16, OUTPUT_FDS=8, POOLS=4, BUFFERS=16, REGIONS=8, RECTS=32, CALLBACKS=16,
-       CONFIGS=64, TITLE=24, MAX_SIDE=2048, MAX_POOL=16*1024*1024 };
+enum { LINKS=16, CLIENTS=32, WINDOWS=12, OUTPUT_FDS=8, POOLS=16, BUFFERS=32, REGIONS=8, RECTS=32, CALLBACKS=16,
+       CONFIGS=64, TITLE=24, MAX_SIDE=4096, MAX_POOL=16*1024*1024 };
 typedef struct {
     word id;
     unsigned char *data;
@@ -31,9 +31,17 @@ typedef struct {
     buffer_t *pending;
 } popup_t;
 
-/* A connection supports a toplevel and a transient popup. Resource ids for recyclable
- * objects are independent of storage slots (destroyed pools can stay mapped). */
+enum { WM_NORMAL, WM_MAX, WM_FULL, WM_LEFT, WM_RIGHT };
+/* links[] owns sockets, shared objects and wire queues. clients[] holds the
+ * independent surface slots used by the scene; owner points back to a link.
+ * Only the link owns its fd. The window copies it as a liveness marker. */
 typedef struct connection {
+    struct connection *owner;
+    int mode, minimized, workspace, previous, head, initial_state, sent_minimized;
+    grect_t normal;
+    char app_id[80];
+    peer_t *parent;
+    int modal;
     peer_t peer;
     positioner_t positioner;
     popup_t popup;
@@ -73,7 +81,10 @@ int popup_request(peer_t *p,unsigned k,unsigned op,const word *a,unsigned n);
 void popup_clear(peer_t *p);
 void selection_drop(peer_t *p);
 int selection_request(peer_t *p,unsigned k,unsigned op,const word *a,unsigned n);
-extern connection_t clients[CLIENTS];
+extern connection_t clients[CLIENTS],links[LINKS];
+void scene_state(peer_t *p,int op);
+int scene_visible(peer_t *p);
+void scene_parent(peer_t *p);
 extern int redraw, desktop_w, desktop_h;
 extern damage_t scene_dirty;
 void scene_damage(grect_t r);

@@ -14,25 +14,43 @@
 
 typedef uint32_t word;
 enum { DISPLAY=1, REGISTRY, SYNC, COMPOSITOR, SHM, WM, SEAT, TEXT, SURFACE,
-       XDG, TOP, POINTER, KEYBOARD, POOL, BUF_A, BUF_B, FRAME };
+       XDG, TOP, POINTER, KEYBOARD, POOL, BUF_A, BUF_B, FRAME, WINDOW, STRIDE=32, WINDOWS=12 };
 static const char *const interfaces[] = {
     [COMPOSITOR]="wl_compositor", [SHM]="wl_shm", [WM]="xdg_wm_base",
-    [SEAT]="wl_seat", [TEXT]="ew_text_v1"
+    [SEAT]="wl_seat", [TEXT]="ew_text_v1", [WINDOW]="ew_window_v1"
 };
 typedef union {
     struct cmsghdr align;
     unsigned char bytes[CMSG_SPACE(sizeof(int))];
 } control_t;
 
-struct ewwl {
-    int fd, incoming, outgoing, failed, closed;
+/* Globals share one socket and one FD queue. Each toplevel owns a disjoint
+ * block of IDs. Never reuse a block: late releases/deletes cannot target a
+ * replacement window, even when the local array slot is reused. */
+typedef struct {
+    int fd, incoming, outgoing, failed;
     unsigned used, queued, offset;
     word input[1024];
     unsigned char output[8192];
+    word globals[WINDOW+1], next, pointer, keyboard;
+    int bound, xrgb, seat, keymap;
+    ewwl_t *windows[WINDOWS];
+} display_t;
+
+typedef struct event_node {
+    struct event_node *next;
+    ewwl_event_t event;
+} event_node_t;
+
+struct ewwl {
+    display_t *d;
+    word base;
+    event_node_t *head,*tail;
+    unsigned pending;
+    int closed,failed,focus,mods,x,y;
+    int mode,next_mode,minimized;
     char title[64],app_id[112];
     uint64_t deadline;
-    word globals[TEXT+1];
-    int bound, xrgb, seat, keymap, focus, mods, x, y;
     char printable;
     int printable_code;
     int w,h,next_w,next_h,configured,have_size;
@@ -46,25 +64,37 @@ struct ewwl {
 #define SEND(id,op,...) do { const word args_[]={0, __VA_ARGS__}; \
     CHECK(!queue(c,id,op,args_+1,sizeof(args_)/4-1)); } while(0)
 
+static int local(word id) {
+    return (id>=SURFACE && id<=TOP) || (id>=POOL && id<=FRAME);
+}
+
+static word object(const ewwl_t *c,word id) {
+    return id + (local(id) ? c->base:0);
+}
+
+static int valid_size(unsigned w,unsigned h) {
+    return w && h && w<=4096 && h<=4096 && w*h<=4*1024*1024;
+}
+
 static int queue(ewwl_t *c,word id,unsigned op,const word *a,unsigned n) {
     unsigned bytes=(n+2)*4;
-    CHECK(bytes<=sizeof(c->output)-c->queued);
-    word header[]={id,(bytes<<16)|op};
-    unsigned char *dst=c->output+c->queued;
+    CHECK(bytes<=sizeof(c->d->output)-c->d->queued);
+    word header[]={object(c,id),(bytes<<16)|op};
+    unsigned char *dst=c->d->output+c->d->queued;
     memcpy(dst,header,8);
     if(n) memcpy(dst+8,a,n*4);
-    c->queued+=bytes;
+    c->d->queued+=bytes;
     return 0;
 }
 
 /* A positive short sendmsg transfers the fd exactly once. Never associate
  * it with bytes from earlier messages still waiting for socket space. */
 static int flush(ewwl_t *c) {
-    if(!c->queued) return 0;
+    if(!c->d->queued) return 0;
     int n;
-    if(c->outgoing>=0 && !c->offset) {
+    if(c->d->outgoing>=0 && !c->d->offset) {
         control_t control={0};
-        struct iovec iov={c->output,c->queued};
+        struct iovec iov={c->d->output,c->d->queued};
         struct msghdr msg={.msg_iov=&iov,.msg_iovlen=1,.msg_control=control.bytes,
                            .msg_controllen=sizeof(control.bytes)};
         struct cmsghdr *h=CMSG_FIRSTHDR(&msg);
@@ -72,26 +102,26 @@ static int flush(ewwl_t *c) {
         h->cmsg_level=SOL_SOCKET;
         h->cmsg_type=SCM_RIGHTS;
         h->cmsg_len=CMSG_LEN(sizeof(int));
-        memcpy(CMSG_DATA(h),&c->outgoing,sizeof(int));
-        n=sendmsg(c->fd,&msg,MSG_DONTWAIT);
-        if(n>0) { close(c->outgoing); c->outgoing=-1; }
+        memcpy(CMSG_DATA(h),&c->d->outgoing,sizeof(int));
+        n=sendmsg(c->d->fd,&msg,MSG_DONTWAIT);
+        if(n>0) { close(c->d->outgoing); c->d->outgoing=-1; }
     } else {
-        n=send(c->fd,c->output,c->offset ? c->offset:c->queued,MSG_DONTWAIT);
-        if(n>0 && c->offset) c->offset-=n;
+        n=send(c->d->fd,c->d->output,c->d->offset ? c->d->offset:c->d->queued,MSG_DONTWAIT);
+        if(n>0 && c->d->offset) c->d->offset-=n;
     }
     if(n<0 && (errno==EAGAIN || errno==EINTR)) return 0;
     CHECK(n>0);
-    c->queued-=n;
-    memmove(c->output,c->output+n,c->queued);
+    c->d->queued-=n;
+    memmove(c->d->output,c->d->output+n,c->d->queued);
     return 0;
 }
 
 static int receive(ewwl_t *c) {
     control_t control={0};
-    struct iovec iov={(char*)c->input+c->used,sizeof(c->input)-c->used};
+    struct iovec iov={(char*)c->d->input+c->d->used,sizeof(c->d->input)-c->d->used};
     struct msghdr msg={.msg_iov=&iov,.msg_iovlen=1,.msg_control=control.bytes,
                        .msg_controllen=sizeof(control.bytes)};
-    int n=recvmsg(c->fd,&msg,MSG_DONTWAIT);
+    int n=recvmsg(c->d->fd,&msg,MSG_DONTWAIT);
     if(n<0 && (errno==EAGAIN || errno==EINTR)) return 0;
     CHECK(n>0);
     struct cmsghdr *h=CMSG_FIRSTHDR(&msg);
@@ -100,11 +130,11 @@ static int receive(ewwl_t *c) {
               h->cmsg_len==CMSG_LEN(sizeof(int)));
         int fd;
         memcpy(&fd,CMSG_DATA(h),sizeof(fd));
-        if(c->incoming>=0) { close(fd); return -1; }
-        c->incoming=fd;
+        if(c->d->incoming>=0) { close(fd); return -1; }
+        c->d->incoming=fd;
     }
     CHECK(!(msg.msg_flags&MSG_CTRUNC));
-    c->used+=n;
+    c->d->used+=n;
     return 1;
 }
 
@@ -128,10 +158,10 @@ ewwl_t *ewwl_open(const char *title,int w,int h) {
 
 ewwl_t *ewwl_open_app(const char *title,int w,int h,const char *app_id,const char *token) {
     static const struct sockaddr_un endpoint={.sun_family=AF_UNIX,.sun_path="/tmp/wayland-0"};
-    if(!title || strlen(title)>=64 || w<1 || h<1 || w>2048 || h>2048) return NULL;
+    if(!title || strlen(title)>=64 || !valid_size(w,h)) return NULL;
     ewwl_t *c=calloc(1,sizeof(*c));
     if(!c) return NULL;
-    c->incoming=c->outgoing=-1;
+
     c->w=w;
     c->h=h;
     strcpy(c->title,title);
@@ -142,51 +172,142 @@ ewwl_t *ewwl_open_app(const char *title,int w,int h,const char *app_id,const cha
         int pid=getpid();
         snprintf(c->app_id,sizeof(c->app_id),"%s@%s:%d:%u",app_id,token,pid,proc_get_uuid(pid));
     }
+    c->d=calloc(1,sizeof(*c->d));
+    if(!c->d) { free(c); return NULL; }
+    c->d->windows[0]=c;
+    c->d->next=STRIDE;
+    c->d->incoming=c->d->outgoing=-1;
     c->deadline=kernel_tic_ms(0)+5000;
-    c->fd=socket(AF_UNIX,SOCK_STREAM,0);
-    if(c->fd<0 || fcntl(c->fd,F_SETFL,O_NONBLOCK)<0 || connect(c->fd,(const struct sockaddr*)&endpoint,sizeof(endpoint)) || start(c)) {
+    c->d->fd=socket(AF_UNIX,SOCK_STREAM,0);
+    if(c->d->fd<0 || fcntl(c->d->fd,F_SETFL,O_NONBLOCK)<0 || connect(c->d->fd,(const struct sockaddr*)&endpoint,sizeof(endpoint)) || start(c)) {
         ewwl_close(c);
         return NULL;
     }
     return c;
 }
 
+static int destroy_objects(ewwl_t *c) {
+    if(c->buffer) SEND(c->buffer,0);
+    SEND(TOP,0);
+    SEND(XDG,0);
+    SEND(SURFACE,0);
+    return flush(c);
+}
+
 void ewwl_close(ewwl_t *c) {
     if(!c) return;
-    if(c->fd>=0) close(c->fd);
-    if(c->incoming>=0) close(c->incoming);
-    if(c->outgoing>=0) close(c->outgoing);
+    display_t *d=c->d;
+    unsigned remaining=0;
+    for(unsigned i=0;i<WINDOWS;i++) {
+        if(d->windows[i]==c) d->windows[i]=NULL;
+        if(d->windows[i]) remaining++;
+    }
+    if(!remaining) {
+        if(d->fd>=0) close(d->fd);
+        if(d->incoming>=0) close(d->incoming);
+        if(d->outgoing>=0) close(d->outgoing);
+        free(d);
+    } else if(!d->failed && destroy_objects(c)) d->failed=1;
+    while(c->head) {
+        event_node_t *next=c->head->next;
+        free(c->head);
+        c->head=next;
+    }
     if(c->pixels) munmap(c->pixels,c->bw*c->bh*4);
     free(c);
 }
 
+static int map_window(ewwl_t *c,ewwl_t *parent,int modal) {
+    SEND(COMPOSITOR,0,object(c,SURFACE));
+    SEND(WM,2,object(c,XDG),object(c,SURFACE));
+    SEND(XDG,1,object(c,TOP));
+    CHECK(!string_request(c,TOP,2,c->title));
+    if(c->app_id[0]) CHECK(!string_request(c,TOP,3,c->app_id));
+    if(parent) {
+        SEND(TOP,1,object(parent,TOP));
+        if(modal) SEND(WINDOW,0,object(c,TOP),1);
+    }
+    SEND(SURFACE,6);
+    return 0;
+}
+
+ewwl_t *ewwl_open_child(ewwl_t *parent,const char *title,int w,int h,int modal) {
+    if(!parent || !parent->configured || parent->closed || parent->failed ||
+       !title || strlen(title)>=64 || !valid_size(w,h)) return NULL;
+    display_t *d=parent->d;
+    if(d->failed || !d->globals[WINDOW] || d->next>=0xff000000 ||
+       sizeof(d->output)-d->queued<512) return NULL;
+    unsigned slot=0;
+    while(slot<WINDOWS && d->windows[slot]) slot++;
+    if(slot==WINDOWS) return NULL;
+    ewwl_t *c=calloc(1,sizeof(*c));
+    if(!c) return NULL;
+    c->d=d;
+    c->base=d->next;
+    d->next+=STRIDE;
+    c->w=w;
+    c->h=h;
+    strcpy(c->title,title);
+    c->deadline=kernel_tic_ms(0)+5000;
+    d->windows[slot]=c;
+    if(map_window(c,parent,modal)) { d->failed=1; ewwl_close(c); return NULL; }
+    return c;
+}
+
+static int live(ewwl_t *c) {
+    return c && c->configured && !c->closed && !c->failed && !c->d->failed;
+}
+
+int ewwl_activate(ewwl_t *c) {
+    CHECK(live(c) && c->d->globals[WINDOW]);
+    SEND(WINDOW,1,object(c,TOP));
+    return 0;
+}
+
+int ewwl_title(ewwl_t *c,const char *title) {
+    CHECK(live(c) && title && strlen(title)<sizeof(c->title));
+    CHECK(!string_request(c,TOP,2,title));
+    strcpy(c->title,title);
+    return 0;
+}
+
+int ewwl_mode(const ewwl_t *c) {
+    return c->minimized ? EWWL_MINIMIZED:c->mode;
+}
+
+int ewwl_set_mode(ewwl_t *c,int mode) {
+    CHECK(live(c) && mode>=EWWL_NORMAL && mode<=EWWL_MINIMIZED);
+    if(mode==EWWL_MINIMIZED) { SEND(TOP,13); return 0; }
+    if(c->minimized) CHECK(!ewwl_activate(c));
+    if(c->mode==EWWL_FULLSCREEN && mode!=EWWL_FULLSCREEN) SEND(TOP,12);
+    if(mode==EWWL_MAXIMIZED) SEND(TOP,9);
+    else if(mode==EWWL_FULLSCREEN) SEND(TOP,11,0);
+    else SEND(TOP,10);
+    return 0;
+}
+
 static int bind_window(ewwl_t *c) {
-    CHECK(!c->bound);
-    for(unsigned i=COMPOSITOR;i<=TEXT;i++) {
-        if(i==TEXT && !c->globals[i]) continue;
-        CHECK(c->globals[i]);
+    CHECK(!c->d->bound);
+    for(unsigned i=COMPOSITOR;i<=WINDOW;i++) {
+        if(!interfaces[i] || ((i==TEXT || i==WINDOW) && !c->d->globals[i])) continue;
+        CHECK(c->d->globals[i]);
         unsigned len=strlen(interfaces[i])+1, n=(len+3)/4;
-        word args[16]={c->globals[i],len};
+        word args[16]={c->d->globals[i],len};
         memcpy(args+2,interfaces[i],len);
         args[n+2]=1;
         args[n+3]=i;
         CHECK(!queue(c,REGISTRY,0,args,n+4));
     }
-    c->bound=1;
-    SEND(COMPOSITOR,0,SURFACE);
-    SEND(WM,2,XDG,SURFACE);
-    SEND(XDG,1,TOP);
-    CHECK(!string_request(c,TOP,2,c->title));
-    if(c->app_id[0]) CHECK(!string_request(c,TOP,3,c->app_id));
-    SEND(SURFACE,6);
-    return 0;
+    c->d->bound=1;
+    return map_window(c,NULL,0);
 }
 
 int ewwl_width(const ewwl_t *c) { return c->w; }
 int ewwl_height(const ewwl_t *c) { return c->h; }
 int ewwl_ready(const ewwl_t *c) {
-    return c && !c->failed && !c->closed && c->configured && !c->busy &&
-           sizeof(c->output)-c->queued>=768;
+    return c && !c->failed && !c->d->failed && !c->closed && c->configured && !c->busy &&
+           (c->d->outgoing<0 || (c->bw==c->w && c->bh==c->h)) &&
+           sizeof(c->d->output)-c->d->queued>=768;
 }
 
 static int submit(ewwl_t *c,const word *pixels,const ewwl_rect_t *r,unsigned count) {
@@ -194,7 +315,7 @@ static int submit(ewwl_t *c,const word *pixels,const ewwl_rect_t *r,unsigned cou
     if(c->bw!=c->w || c->bh!=c->h) {
         /* Alternate ids across resizes. The old id stays retired until
          * delete_id; the pool is destroyed immediately after create_buffer. */
-        CHECK(!c->pool_live && !c->retiring && c->outgoing<0);
+        CHECK(!c->pool_live && !c->retiring && c->d->outgoing<0);
         if(c->pixels) {
             SEND(c->buffer,0);
             c->retiring=c->buffer;
@@ -203,20 +324,20 @@ static int submit(ewwl_t *c,const word *pixels,const ewwl_rect_t *r,unsigned cou
         }
         count=0;
         c->buffer=c->buffer==BUF_A ? BUF_B:BUF_A;
-        c->outgoing=memfd_create("ewwl",0);
-        CHECK(c->outgoing>=0 && !ftruncate(c->outgoing,size));
-        void *p=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,c->outgoing,0);
+        c->d->outgoing=memfd_create("ewwl",0);
+        CHECK(c->d->outgoing>=0 && !ftruncate(c->d->outgoing,size));
+        void *p=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,c->d->outgoing,0);
         CHECK(p!=MAP_FAILED);
         c->pixels=p;
         c->bw=c->w;
         c->bh=c->h;
-        c->offset=c->queued;
+        c->d->offset=c->d->queued;
         c->pool_live=1;
-        SEND(SHM,0,POOL,size);
-        SEND(POOL,0,c->buffer,0,c->w,c->h,c->w*4,1);
+        SEND(SHM,0,object(c,POOL),size);
+        SEND(POOL,0,object(c,c->buffer),0,c->w,c->h,c->w*4,1);
         SEND(POOL,1);
     }
-    SEND(SURFACE,1,c->buffer,0,0);
+    SEND(SURFACE,1,object(c,c->buffer),0,0);
     unsigned copied=0;
 #ifdef EW_P5_FULL
     count=0;
@@ -242,7 +363,7 @@ static int submit(ewwl_t *c,const word *pixels,const ewwl_rect_t *r,unsigned cou
 #ifdef EW_P5_TRACE
     klog("P5_COPY pid=%d pixels=%u rects=%u\n",getpid(),copied,count);
 #endif
-    SEND(SURFACE,3,FRAME);
+    SEND(SURFACE,3,object(c,FRAME));
     SEND(SURFACE,6);
     c->busy=1;
     c->deadline=kernel_tic_ms(0)+5000;
@@ -262,11 +383,11 @@ int ewwl_present_damage(ewwl_t *c,const word *pixels,const ewwl_rect_t *r,unsign
 }
 
 int ewwl_copy(ewwl_t *c,const char *s) {
-    CHECK(c && c->focus && c->globals[TEXT] && !c->closed && !c->failed);
+    CHECK(c && c->focus && c->d->globals[TEXT] && !c->closed && !c->failed);
     return string_request(c,TEXT,0,s);
 }
 int ewwl_paste(ewwl_t *c) {
-    CHECK(c && c->focus && c->globals[TEXT] && !c->closed && !c->failed);
+    CHECK(c && c->focus && c->d->globals[TEXT] && !c->closed && !c->failed);
     SEND(TEXT,1);
     return 0;
 }
@@ -290,17 +411,17 @@ int ewwl_printable(int code,int mods) {
 
 static int keyboard(ewwl_t *c,ewwl_event_t *e,unsigned op,const word *a,unsigned n) {
     if(!op) {
-        CHECK(n==2 && a[0]==1 && a[1]>=11 && a[1]<=65536 && c->incoming>=0);
-        char *map=mmap(NULL,a[1],PROT_READ,MAP_SHARED,c->incoming,0);
+        CHECK(n==2 && a[0]==1 && a[1]>=11 && a[1]<=65536 && c->d->incoming>=0);
+        char *map=mmap(NULL,a[1],PROT_READ,MAP_SHARED,c->d->incoming,0);
         CHECK(map!=MAP_FAILED);
         int ok=!memcmp(map,"xkb_keymap",10) && !map[a[1]-1];
         CHECK(!munmap(map,a[1]));
-        close(c->incoming);
-        c->incoming=-1;
+        close(c->d->incoming);
+        c->d->incoming=-1;
         CHECK(ok);
-        c->keymap=1;
+        c->d->keymap=1;
     } else if(op==1 || op==2) {
-        CHECK(c->keymap && (op==1 ? n>=3 && a[2]==(n-3)*4:n==2) && a[1]==SURFACE);
+        CHECK(c->d->keymap && (op==1 ? n>=3 && a[2]==(n-3)*4:n==2) && a[1]==object(c,SURFACE));
         c->focus=op==1;
         c->mods=0;
         e->type=EWWL_FOCUS;
@@ -327,23 +448,23 @@ static int dispatch(ewwl_t *c,ewwl_event_t *e,word id,unsigned op,const word *a,
     case REGISTRY:
         CHECK(!op && n>=4 && a[1] && a[1]<=4*(n-3) && (a[1]+3)/4==n-3 &&
               !((const char*)(a+2))[a[1]-1] && a[n-1]>=1);
-        for(unsigned i=COMPOSITOR;i<=TEXT;i++)
-            if(!c->globals[i] && strlen(interfaces[i])+1==a[1] &&
-               !memcmp(a+2,interfaces[i],a[1])) c->globals[i]=a[0];
+        for(unsigned i=COMPOSITOR;i<=WINDOW;i++)
+            if(interfaces[i] && !c->d->globals[i] && strlen(interfaces[i])+1==a[1] &&
+               !memcmp(a+2,interfaces[i],a[1])) c->d->globals[i]=a[0];
         break;
     case SYNC:
         CHECK(!op && n==1);
         return bind_window(c);
     case DISPLAY:
         CHECK(op==1 && n==1);
-        if(a[0]==FRAME && c->done) c->callback_deleted=1;
-        else if(a[0]==POOL && c->pool_live) c->pool_live=0;
-        else if(a[0] && a[0]==c->retiring) c->retiring=0;
+        if(a[0]==object(c,FRAME) && c->done) c->callback_deleted=1;
+        else if(a[0]==object(c,POOL) && c->pool_live) c->pool_live=0;
+        else if(a[0] && a[0]==object(c,c->retiring)) c->retiring=0;
         else CHECK(a[0]==SYNC);
         break;
     case SHM:
         CHECK(!op && n==1);
-        if(a[0]==1) c->xrgb=1;
+        if(a[0]==1) c->d->xrgb=1;
         break;
     case WM:
         CHECK(!op && n==1);
@@ -351,22 +472,22 @@ static int dispatch(ewwl_t *c,ewwl_event_t *e,word id,unsigned op,const word *a,
         break;
     case SEAT:
         CHECK(!op && n==1 && (a[0]&3)==3);
-        if(!c->seat) {
+        if(!c->d->seat) {
             SEND(SEAT,0,POINTER);
             SEND(SEAT,1,KEYBOARD);
-            c->seat=1;
+            c->d->seat=1;
         }
         break;
     case KEYBOARD:
         return keyboard(c,e,op,a,n);
     case POINTER:
         if(!op || op==2) {
-            CHECK(op==2 ? n==3:n==4 && a[1]==SURFACE);
+            CHECK(op==2 ? n==3:n==4 && a[1]==object(c,SURFACE));
             c->x=(int)a[n-2]/256;
             c->y=(int)a[n-1]/256;
             e->type=EWWL_MOTION;
         } else if(op==1) {
-            CHECK(n==2 && a[1]==SURFACE);
+            CHECK(n==2 && a[1]==object(c,SURFACE));
             e->type=EWWL_LEAVE;
         } else if(op==3) {
             CHECK(n==4 && a[3]<=1);
@@ -387,23 +508,38 @@ static int dispatch(ewwl_t *c,ewwl_event_t *e,word id,unsigned op,const word *a,
         CHECK(strlen(e->text)==a[0]-1);
         e->type=op==0 ? EWWL_PASTE:op==1 ? EWWL_TEXT:EWWL_PREEDIT;
         break;
+    case WINDOW:
+        CHECK(!op && n==2 && a[0]==object(c,TOP) && a[1]<=1);
+        c->minimized=a[1];
+        e->type=EWWL_STATE;
+        break;
     case TOP:
         if(op==1 && !n) {
             e->type=EWWL_CLOSE;
             c->closed=1;
             break;
         }
-        CHECK(!op && n>=3 && a[2]==(n-3)*4 && a[0]<=2048 && a[1]<=2048);
+        CHECK(!op && n>=3 && a[2]==(n-3)*4 && a[0]<=4096 && a[1]<=4096);
         c->next_w=a[0] ? (int)a[0]:c->w;
         c->next_h=a[1] ? (int)a[1]:c->h;
+        CHECK(valid_size(c->next_w,c->next_h));
+        c->next_mode=EWWL_NORMAL;
+        for(unsigned i=3;i<n;i++) {
+            if(a[i]==2) c->next_mode=EWWL_FULLSCREEN;
+            else if(a[i]==1 && !c->next_mode) c->next_mode=EWWL_MAXIMIZED;
+        }
         c->have_size=1;
         break;
     case XDG:
-        CHECK(!op && n==1 && c->have_size && c->xrgb);
+        CHECK(!op && n==1 && c->have_size && c->d->xrgb);
         SEND(XDG,4,a[0]);
         if(!c->configured || c->next_w!=c->w || c->next_h!=c->h)
             e->type=EWWL_RESIZE;
-        else SEND(SURFACE,6);
+        else {
+            if(c->mode!=c->next_mode) e->type=EWWL_STATE;
+            SEND(SURFACE,6);
+        }
+        c->mode=c->next_mode;
         c->w=c->next_w;
         c->h=c->next_h;
         c->configured=1;
@@ -422,63 +558,136 @@ static int dispatch(ewwl_t *c,ewwl_event_t *e,word id,unsigned op,const word *a,
     return 0;
 }
 
-static int pump(ewwl_t *c,ewwl_event_t *e) {
-    CHECK(!flush(c));
-    if(c->printable) {
-        e->type=EWWL_TEXT;
-        e->text[0]=c->printable;
-        e->code=c->printable_code;
-        c->printable=0;
-        return 1;
-    }
-    /* Bound work even if the peer continuously sends internal events. */
-    for(unsigned i=0;i<32;i++) {
-        unsigned bytes=c->used>=8 ? c->input[1]>>16:8;
-        CHECK(bytes>=8 && bytes<=sizeof(c->input) && !(bytes%4));
-        if(c->used<bytes) {
-            int n=receive(c);
-            CHECK(n>=0);
-            if(!n) break;
-            continue;
-        }
-        CHECK(!dispatch(c,e,c->input[0],c->input[1]&65535,c->input+2,bytes/4-2));
-        c->used-=bytes;
-        memmove(c->input,(char*)c->input+bytes,c->used);
-        if(c->busy && c->released && c->callback_deleted && !c->retiring && !c->pool_live) {
-            c->busy=0;
-            e->type=EWWL_FRAME;
-        }
-        if(e->type) break;
-    }
-    CHECK(!flush(c));
-    return e->type!=0;
-}
-
-int ewwl_poll(ewwl_t *c,ewwl_event_t *e) {
-    CHECK(c && e && !c->failed);
-    if(c->closed) return 0;
-    memset(e,0,sizeof(*e));
-    int rc=pump(c,e);
-    if(rc<0 || (!rc && (!c->configured || c->busy) && kernel_tic_ms(0)>=c->deadline)) {
-        c->failed=1;
-        return -1;
-    }
+static void describe_event(const ewwl_t *c,ewwl_event_t *e) {
     e->mods=c->mods;
     e->focus=c->focus;
     e->w=c->w;
     e->h=c->h;
     if(e->type!=EWWL_AXIS) { e->x=c->x; e->y=c->y; }
-    return rc;
+}
+
+/* Each window has its own event queue. An unresponsive sibling may lose
+ * its window, but it cannot grow this queue without bound. */
+static int post(ewwl_t *c,ewwl_event_t *e) {
+    if(!e->type) return 0;
+    describe_event(c,e);
+    if(e->type==EWWL_MOTION && c->tail && c->tail->event.type==EWWL_MOTION) {
+        c->tail->event=*e;
+        return 0;
+    }
+    event_node_t *node=c->pending<128 ? malloc(sizeof(*node)):NULL;
+    if(!node) { c->failed=1; return 0; }
+    node->next=NULL;
+    node->event=*e;
+    if(c->tail) c->tail->next=node;
+    else c->head=node;
+    c->tail=node;
+    c->pending++;
+    return 0;
+}
+
+static int route(ewwl_t *reader,word id,unsigned op,const word *a,unsigned n) {
+    display_t *d=reader->d;
+    word target=id;
+    if(id==DISPLAY && op==1 && n==1) target=a[0];
+    if(id==WINDOW && n>=1) target=a[0];
+    if(id==KEYBOARD && op) {
+        if((op==1 || op==2) && n>=2) d->keyboard=a[1];
+        target=d->keyboard;
+        if(op==2) d->keyboard=0;
+    }
+    if(id==POINTER) {
+        if(op<=1 && n>=2) d->pointer=a[1];
+        target=d->pointer;
+        if(op==1) d->pointer=0;
+    }
+    if(id==TEXT) target=d->keyboard;
+    if(!target) return 0;
+    ewwl_t *c=reader;
+    if(local(target%STRIDE)) {
+        word base=target-target%STRIDE;
+        CHECK(base<d->next);
+        c=NULL;
+        for(unsigned i=0;i<WINDOWS;i++) {
+            if(d->windows[i] && d->windows[i]->base==base) {
+                c=d->windows[i];
+                break;
+            }
+        }
+        /* A close can race with events already queued on the socket. */
+        if(!c || c->failed || c->closed) return 0;
+        if(id>=STRIDE) id-=base;
+    }
+    ewwl_event_t e={0};
+    CHECK(!dispatch(c,&e,id,op,a,n));
+    if(c->busy && c->released && c->callback_deleted && !c->retiring && !c->pool_live) {
+        c->busy=0;
+        e.type=EWWL_FRAME;
+    }
+    post(c,&e);
+    if(c->printable) {
+        e=(ewwl_event_t){.type=EWWL_TEXT,.code=c->printable_code};
+        e.text[0]=c->printable;
+        c->printable=0;
+        post(c,&e);
+    }
+    return 0;
+}
+
+static int pump(ewwl_t *c) {
+    display_t *d=c->d;
+    CHECK(!flush(c));
+    for(unsigned i=0;i<32 && !c->head;i++) {
+        unsigned bytes=d->used>=8 ? d->input[1]>>16:8;
+        CHECK(bytes>=8 && bytes<=sizeof(d->input) && !(bytes%4));
+        if(d->used<bytes) {
+            int n=receive(c);
+            CHECK(n>=0);
+            if(!n) break;
+            continue;
+        }
+        CHECK(!route(c,d->input[0],d->input[1]&65535,d->input+2,bytes/4-2));
+        d->used-=bytes;
+        memmove(d->input,(char*)d->input+bytes,d->used);
+    }
+    return flush(c);
+}
+
+int ewwl_poll(ewwl_t *c,ewwl_event_t *e) {
+    CHECK(c && e && !c->failed);
+    memset(e,0,sizeof(*e));
+    if(!c->head && c->closed) return 0;
+    if(!c->head && !c->d->failed && pump(c)<0) c->d->failed=1;
+    if(c->head) {
+        event_node_t *node=c->head;
+        *e=node->event;
+        c->head=node->next;
+        if(!c->head) c->tail=NULL;
+        c->pending--;
+        free(node);
+        return 1;
+    }
+    if(c->d->failed || c->failed ||
+       ((!c->configured || c->busy) && kernel_tic_ms(0)>=c->deadline)) {
+        c->failed=1;
+        return -1;
+    }
+    return 0;
 }
 
 int ewwl_wait(ewwl_t *const *windows,unsigned count,int timeout) {
     struct pollfd fds[32];
     if(!windows || !count || count>32 || timeout<0) return -1;
+    unsigned used=0;
     for(unsigned i=0;i<count;i++) {
         ewwl_t *c=windows[i];
-        if(!c || c->failed || c->closed) return -1;
-        if(c->printable || (c->used>=8 && c->used>=c->input[1]>>16)) return 1;
-        fds[i]=(struct pollfd){.fd=c->fd,.events=POLLIN|(c->queued ? POLLOUT:0)};
+        if(!c) return -1;
+        display_t *d=c->d;
+        if(c->head || c->failed || c->closed || d->failed ||
+           (d->used>=8 && d->used>=d->input[1]>>16)) return 1;
+        unsigned j=0;
+        while(j<used && fds[j].fd!=d->fd) j++;
+        if(j==used) fds[used++]=(struct pollfd){.fd=d->fd,.events=POLLIN|(d->queued ? POLLOUT:0)};
     }
-    return poll(fds,count,timeout);
+    return poll(fds,used,timeout);
 }
