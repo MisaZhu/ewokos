@@ -85,7 +85,7 @@ export function Documents({kind}:{kind:string}) {
   if(mode()==="image")return <Page title={title}>
     <Row>
       <Button label={tr("Browse","浏览")} onPress={()=>leave("back")}/>
-      <Button label="−" onPress={()=>zoom(scale()-25)}/>
+      <Button label="-" onPress={()=>zoom(scale()-25)}/>
       <Button label={tr("Fit","适配")} onPress={()=>zoom(100)}/>
       <Button label="+" onPress={()=>zoom(scale()+25)}/>
       <Label text={size()+"   "+scale()+"%"}/>
@@ -106,13 +106,13 @@ export function Documents({kind}:{kind:string}) {
   </Page>;
   return <Page title={title}>
     <Row>
-      <Button label="↑" onPress={()=>list(dir().slice(0,dir().lastIndexOf("/"))||"/")}/>
+      <Button label={tr("Up","上级")} onPress={()=>list(dir().slice(0,dir().lastIndexOf("/"))||"/")}/>
       <Button label={tr("Home","主目录")} onPress={()=>list(home)}/>
       <Button label="/" onPress={()=>list("/")}/>
       <Button label={tr("Path","路径")} onPress={()=>ask("path")}/>
       <Button label={tr("New","新建")} primary onPress={()=>ask("new")}/>
       <Button label={tr("Folder","目录")} onPress={()=>ask("folder")}/>
-      <Button label="↻" onPress={()=>list(dir())}/>
+      <Button label={tr("Refresh","刷新")} onPress={()=>list(dir())}/>
     </Row>
     <Label text={alert()||dir()}/>
     <View style={{flex:1,gap:5}}>
