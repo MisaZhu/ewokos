@@ -32,6 +32,11 @@
 /* HID class requests */
 #define USB_REQ_SET_IDLE 0x0A
 #define USB_REQ_SET_PROTOCOL 0x0B
+#define USB_REQ_GET_PROTOCOL 0x03
+#define USB_REQ_SET_REPORT 0x09
+#define USB_HID_REPORT_INPUT 0x01
+#define USB_HID_REPORT_OUTPUT 0x02
+#define USB_HID_REPORT_FEATURE 0x03
 
 /* bmRequestType recipes used by the enumeration/HID/hub paths */
 #define USB_REQTYPE_STD_IN 0x80
