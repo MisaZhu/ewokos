@@ -5,7 +5,8 @@ extern int gk_mode;
 static inline int shell_enabled(void) { return native_mode || gk_mode; }
 void input_child_close(void);
 #ifdef EWWAYD_GK_NATIVE
-enum { GK_FONT_TRIAL=11 };
+enum { GK_FONT_TRIAL=11, GK_NSH_TRIAL=12 };
+#define GK_NSH_DIR "/home/misa/wlp11/"
 #define GK_FONT_DIR "/home/misa/wlf/"
 extern int shell_p4_path;
 #endif

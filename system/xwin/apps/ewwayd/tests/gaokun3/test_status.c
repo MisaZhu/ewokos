@@ -66,6 +66,14 @@ int main(void) {
     handshake=0;
     assert(run_status());
     handshake=902;
+    assert(version(P11 "ewwayd gk-native")==11 && !version(P11 "ewwayd-old"));
+    assert(mode_index(P11 "wlnsh --p11 files")==0 && mode_index(P11 "wlnsh --p11 media ")==8);
+    assert(mode_index(P11 "wlnsh --p11 files extra")==-1);
+    strcpy(tasks[2].cmd,P11 "ewwayd gk-native");
+    strcpy(tasks[7].cmd,P11 "wlnsh --p11 desktop");
+    assert(!run_status());
+    strcpy(tasks[7].cmd,P11 "wlnsh --p11 notes");
+    assert(run_status()); /* native + TSX Notes */
     assert(version(WLF "ewwayd gk-native")==10 && !version(WLF "ewwayd-old"));
     assert(mode_index(WLF "daily files")==0 && mode_index(WLF "online browser")==7);
     strcpy(tasks[2].cmd,WLF "ewwayd gk-native");
