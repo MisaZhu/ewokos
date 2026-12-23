@@ -1,0 +1,406 @@
+/* Privileged operations stay with the native user process. No eval, script
+ * paths or open handles cross the bridge. Only expose the active app's API. */
+#include <quickjs.h>
+#include <ewwl.h>
+#include <ewoksys/klog.h>
+#include <ewoksys/fsinfo.h>
+#include <graph/graph_image.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <strings.h>
+#include <string.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <ewoksys/proc.h>
+#include <ewoksys/proto.h>
+#include <ewoksys/vdevice.h>
+#include <ewoksys/vfs.h>
+#include <sys/wait.h>
+#include <time.h>
+extern ewwl_t *p11_window(void);
+#define MAXPATH FS_FULL_NAME_MAX
+#define MAXTEXT 65535
+static char home[MAXPATH],path[MAXPATH],message[160];
+static char *original,*document;
+static int exists,changed,closing,waiting,visible,zoom;
+static graph_t *image;
+static char paste[2048];
+static int current[4]={-1,-1,-1,0};
+static void status(const char *s) { snprintf(message,sizeof(message),"%s",s); }
+static int previous_char(const char *s,int i) {
+    if(i>0) --i;
+    while(i>0 && (s[i]&192)==128) --i;
+    return i;
+}
+
+/* Adapted from daily_tools.c. The native shell runs in a child with the
+ * parent's Wayland connection closed. Only Run/Enter dispatch a command. */
+static int exited,updated;
+static int reader=-1,writer=-1,child=-1;
+static char queued[1025],output[32768];
+static int sent,remaining,used,escape;
+static void terminal_close(void) {
+    if(reader>=0) close(reader);
+    if(writer>=0) close(writer);
+    reader=writer=-1;
+}
+static void terminal_start(void) {
+    int in[2],out[2];
+    if(pipe(in)) goto fail;
+    if(pipe(out)) { close(in[0]); close(in[1]); goto fail; }
+    child=fork();
+    if(!child) {
+        close(in[1]); close(out[0]);
+        if(dup2(in[0],0)<0 || dup2(out[1],1)<0 || dup2(out[1],2)<0 ||
+           dup2(in[0],VFS_BACKUP_FD0)<0) _exit(1);
+        for(int i=3;i<MAX_OPEN_FILE_PER_PROC;i++) if(i!=VFS_BACKUP_FD0) close(i);
+        unsetenv("EW_START_TOKEN");
+        unsetenv("EW_APP_ID");
+        setenv("HOME",home);
+        setenv("CONSOLE_ID","wayland");
+        proc_exec("/bin/shell");
+        _exit(1);
+    }
+    close(in[0]); close(out[1]);
+    writer=in[1]; reader=out[0];
+    if(child<0 || fcntl(reader,F_SETFL,O_NONBLOCK) || fcntl(writer,F_SETFL,O_NONBLOCK)) {
+        terminal_close();
+        goto fail;
+    }
+
+    return;
+fail:
+    status("Cannot start /bin/shell");
+}
+
+static void append(unsigned char ch) {
+    if(ch==27) { escape=1; return; }
+    if(escape) {
+        if(escape==1 && ch=='[') escape=2;
+        else if(escape==1 || ch>=64) escape=0;
+        return;
+    }
+    if(ch==8) { used=previous_char(output,used); output[used]=0; return; }
+    if(ch=='\t') ch=' ';
+    if(ch<' ' && ch!='\n') return;
+    if(used+1>=(int)sizeof(output)) {
+        int cut=8192;
+        while(cut<used && (output[cut]&0xc0)==0x80) cut++;
+        memmove(output,output+cut,used-cut);
+        used-=cut;
+    }
+    output[used++]=ch;
+    output[used]=0;
+}
+static void terminal_tick(void) {
+    if(writer>=0 && remaining) {
+        int n=write(writer,queued+sent,remaining);
+        if(n>0) { remaining-=n; sent+=n; }
+        else if(n<0 && errno!=EINTR && errno!=EAGAIN) {
+            remaining=0;
+            status("Shell input closed");
+        }
+    }
+    if(reader<0) return;
+    for(int i=0;i<8;i++) {
+        char buf[512];
+        int n=read(reader,buf,sizeof(buf));
+        if(n<=0) {
+            if(child>0 && waitpid(child,NULL,WNOHANG)==child) {
+                child=-1;
+                klog("DAILY_SHELL_REAPED\n");
+                terminal_close();
+                exited=1;
+            }
+            break;
+        }
+        for(int j=0;j<n;j++) append(buf[j]);
+        updated=1;
+    }
+}
+void p11_daily_finish(void) {
+    free(original); free(document);
+    original=document=NULL;
+    if(image) graph_free(image);
+    image=NULL;
+    terminal_close();
+    /* EOF lets an idle shell exit normally. Bound teardown for a long
+     * foreground command. The kernel stops attached descendants when
+     * the parent exits, without risking signalling an already reused pid. */
+    for(int i=0;child>0 && i<50;i++) {
+        int pid=waitpid(child,NULL,WNOHANG);
+        if(pid==child) {
+            child=-1;
+            klog("DAILY_SHELL_REAPED\n");
+            break;
+        }
+        if(pid<0 && errno!=EINTR) break;
+        usleep(10000);
+    }
+}
+int p11_daily_close(void) {
+    if(changed) closing=1;
+    return !changed;
+}
+int p11_daily_paste(const char *text) {
+    if(!waiting) return 0;
+    waiting=0;
+    snprintf(paste,sizeof(paste),"%s",text);
+    return 1;
+}
+void p11_daily_settings(const ewwl_event_t *e) {
+    current[0]=e->dark;
+    current[1]=e->volume;
+    current[2]=e->brightness;
+    current[3]=e->brightness_control;
+}
+int p11_daily_blit(graph_t *canvas) {
+    if(!image || !visible || !canvas) return 0;
+    int w=canvas->w,width=w-24,height=canvas->h-156;
+    if(height<1 || width<1) return 0;
+    int sw=image->w,sh=image->h;
+    int dw=width,dh=(int)((int64_t)width*sh/sw);
+    if(dh>height) { dw=(int)((int64_t)height*sw/sh); dh=height; }
+    dw=dw*zoom/100; dh=dh*zoom/100;
+    int sx=0,sy=0;
+    if(dw>width) { int crop=(int)((int64_t)sw*width/dw); sx=(sw-crop)/2; sw=crop; dw=width; }
+    if(dh>height) { int crop=(int)((int64_t)sh*height/dh); sy=(sh-crop)/2; sh=crop; dh=height; }
+    if(dw && dh && sw && sh)
+        graph_blt_fit_cpu(image,sx,sy,sw,sh,canvas,(w-dw)/2,140+(height-dh)/2,dw,dh);
+    return 1;
+}
+
+/* Preserve the native editor's readback, conflict and rollback checks. */
+static int utf8(const unsigned char *s) {
+    while(*s) {
+        unsigned c=*s++;
+        if(c<128) continue;
+        if(c<0xc2 || c>0xf4 || (c==0xe0 && *s<0xa0) || (c==0xed && *s>=0xa0) ||
+           (c==0xf0 && *s<0x90) || (c==0xf4 && *s>=0x90)) return 0;
+        for(int n=c<224 ? 1:c<240 ? 2:3;n;n--) if((*s++&0xc0)!=0x80) return 0;
+    }
+    return 1;
+}
+static int load_text(const char *name,char *dest) {
+    struct stat st;
+    if(lstat(name,&st) || !S_ISREG(st.st_mode) || st.st_size<0 || st.st_size>MAXTEXT) return 0;
+    int fd=open(name,O_RDONLY);
+    if(fd<0) return 0;
+    int n=0;
+    while(n<st.st_size) {
+        int got=read(fd,dest+n,st.st_size-n);
+        if(got<=0) break;
+        n+=got;
+    }
+    char extra;
+    int ok=n==st.st_size && !read(fd,&extra,1);
+    close(fd);
+    dest[n]=0;
+    return ok && !memchr(dest,0,n) && utf8((const unsigned char *)dest);
+}
+static int picture(const char *name) {
+    const char *ext=strrchr(name,'.');
+    return ext && (!strcasecmp(ext,".png") || !strcasecmp(ext,".jpg") || !strcasecmp(ext,".jpeg") ||
+                   !strcasecmp(ext,".gif") || !strcasecmp(ext,".tga"));
+}
+static int write_all(int fd,const char *s) {
+    int left=strlen(s);
+    while(left) {
+        int n=write(fd,s,left);
+        if(n<=0) return 0;
+        s+=n; left-=n;
+    }
+    return 1;
+}
+static int save(const char *name) {
+    if(!*name || name[0]!='/') { status("Enter an absolute path"); return 0; }
+    int old=exists && !strcmp(name,path);
+    static char check[MAXTEXT+1];
+    if(old && (!load_text(name,check) || strcmp(check,original))) {
+        status("File changed on disk. Use Save as."); return 0;
+    }
+    int fd=open(name,O_WRONLY|(old ? O_TRUNC:O_CREAT|O_EXCL),0644);
+    if(fd<0) { status("Cannot write or file already exists"); return 0; }
+    int ok=write_all(fd,document);
+    if(close(fd) || !ok || !load_text(name,check) || strcmp(check,document)) {
+        if(old) {
+            fd=open(name,O_WRONLY|O_TRUNC);
+            if(fd>=0) { write_all(fd,original); close(fd); }
+        }
+        status("Save failed. Use Save as to keep your changes.");
+        return 0;
+    }
+    strcpy(original,document);
+    if(name!=path) strcpy(path,name);
+    exists=1; changed=0;
+    status("Saved and verified");
+    klog("DAILY_SAVED verified=1\n");
+    return 1;
+}
+static JSValue files(JSContext *ctx,const char *op,const char *name,const char *value) {
+    if(!strcmp(op,"home")) return JS_NewString(ctx,home);
+    if(!strcmp(op,"zoom")) {
+        int n=atoi(name);
+        if(n>=25 && n<=400) zoom=n;
+        visible=n>0;
+        return JS_TRUE;
+    }
+    if(!strcmp(op,"blank")) {
+        exists=0; path[0]=0;
+        return JS_TRUE;
+    }
+    if(*name!='/' || strlen(name)>=MAXPATH) return JS_NULL;
+    if(!strcmp(op,"list")) {
+        DIR *d=opendir(name);
+        if(!d) return JS_NULL;
+        JSValue a=JS_NewArray(ctx);
+        struct dirent *e;
+        unsigned i=0;
+        while((e=readdir(d)) && i<4096) {
+            if(*e->d_name=='.') continue;
+            JSValue row=JS_NewObject(ctx);
+            JS_SetPropertyStr(ctx,row,"name",JS_NewString(ctx,e->d_name));
+            JS_SetPropertyStr(ctx,row,"dir",JS_NewBool(ctx,e->d_type==DT_DIR));
+            JS_SetPropertyUint32(ctx,a,i++,row);
+        }
+        closedir(d);
+        return a;
+    }
+    if(!strcmp(op,"mkdir")) return JS_NewBool(ctx,!mkdir(name,0750));
+    if(!strcmp(op,"image")) {
+        struct stat st;
+        if(!picture(name) || lstat(name,&st) || !S_ISREG(st.st_mode) ||
+           st.st_size<=0 || st.st_size>16*1024*1024) return JS_NULL;
+        graph_t *next=graph_image_new(name);
+        if(!next || next->w<=0 || next->h<=0) {
+            if(next) graph_free(next);
+            return JS_NULL;
+        }
+        if(image) graph_free(image);
+        image=next;
+        zoom=100; visible=1;
+        char dims[48];
+        snprintf(dims,sizeof(dims),"%d x %d",image->w,image->h);
+        return JS_NewString(ctx,dims);
+    }
+    if(!original) original=malloc(MAXTEXT+1);
+    if(!document) document=malloc(MAXTEXT+1);
+    if(!original || !document) return JS_ThrowOutOfMemory(ctx);
+    if(!strcmp(op,"read") && load_text(name,document)) {
+        strcpy(original,document);
+        strcpy(path,name);
+        exists=1;
+        return JS_NewString(ctx,document);
+    }
+    if(!strcmp(op,"save")) {
+        if(strlen(value)>MAXTEXT || !utf8((const unsigned char*)value))
+            return JS_NewString(ctx,"Maximum UTF-8 size is 65535 bytes");
+        strcpy(document,value);
+        if(!save(name)) return JS_NewString(ctx,message);
+        return JS_TRUE;
+    }
+    return JS_NULL;
+}
+enum { DOCUMENTS,TERMINAL,SETTINGS,CALENDAR,NOTES };
+static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,const char *value) {
+    if(mode==SETTINGS) {
+        if(!strcmp(op,"set")) {
+            int k=atoi(arg),v=atoi(value);
+            if(k<0 || k>2 || current[k]<0 || (k==2 && !current[3])) return JS_FALSE;
+            return JS_NewBool(ctx,!ewwl_settings(p11_window(),k,v));
+        }
+        if(!strcmp(op,"query")) ewwl_settings(p11_window(),-1,0);
+        JSValue a=JS_NewArray(ctx);
+        for(int i=0;i<4;i++) JS_SetPropertyUint32(ctx,a,i,JS_NewInt32(ctx,current[i]));
+        return a;
+    }
+    if(mode==CALENDAR) {
+        proto_t out;
+        PF->init(&out);
+        time_t stamp=0;
+        if(!dev_cntl("/dev/time",0,NULL,&out) && !proto_read_int(&out))
+            stamp=proto_read_int(&out);
+        PF->clear(&out);
+        struct tm now;
+        if(stamp<=0 || !localtime_r(&stamp,&now)) return JS_NULL;
+        return JS_NewInt32(ctx,(1900+now.tm_year)*10000+100*(1+now.tm_mon)+now.tm_mday);
+    }
+    if(!strcmp(op,"copy")) return JS_NewBool(ctx,strlen(arg)<=2047 && !ewwl_copy(p11_window(),arg));
+    if(!strcmp(op,"paste")) {
+        waiting=!ewwl_paste(p11_window());
+        return JS_NewBool(ctx,waiting);
+    }
+    if(!strcmp(op,"take")) {
+        if(!*paste) return JS_NULL;
+        JSValue s=JS_NewString(ctx,paste);
+        *paste=0;
+        return s;
+    }
+    if(mode==TERMINAL) {
+        if(!strcmp(op,"start") && child<0 && !exited) terminal_start();
+        if(!strcmp(op,"run")) {
+            if(remaining || writer<0 || strlen(arg)>1023 || strpbrk(arg,"\r\n")) return JS_FALSE;
+            snprintf(queued,sizeof(queued),"%s\n",arg);
+            remaining=strlen(queued); sent=0;
+            terminal_tick();
+            return JS_TRUE;
+        }
+        if(!strcmp(op,"clear")) { used=0; *output=0; updated=1; }
+        terminal_tick();
+        if(exited || *message) return JS_FALSE;
+        if(!updated) return JS_NULL;
+        updated=0;
+        return JS_NewString(ctx,output);
+    }
+    if(mode==DOCUMENTS) {
+        if(!strcmp(op,"dirty")) {
+            changed=*arg=='1';
+            ewwl_confirm_close(p11_window(),changed);
+            return JS_TRUE;
+        }
+        if(!strcmp(op,"close")) {
+            int n=closing; closing=0;
+            return JS_NewBool(ctx,n);
+        }
+        return files(ctx,op,arg,value);
+    }
+    return JS_NULL;
+}
+static JSValue daily(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv,int mode) {
+    (void)self;
+    const char *args[3]={"","",""};
+    int n=0;
+    JSValue result=JS_EXCEPTION;
+    for(;n<argc && n<3;n++) {
+        size_t len;
+        const char *s=JS_ToCStringLen(ctx,&len,argv[n]);
+        if(!s) goto done;
+        if(len!=strlen(s)) {
+            JS_FreeCString(ctx,s);
+            result=JS_ThrowTypeError(ctx,"Unexpected NUL");
+            goto done;
+        }
+        args[n]=s;
+    }
+    result=request(ctx,mode,args[0],args[1],args[2]);
+done:
+    while(n) JS_FreeCString(ctx,args[--n]);
+    return result;
+}
+void p11_daily_install(JSContext *ctx,JSValueConst global,const char *key) {
+    if(!key) return;
+    int mode;
+    if(!strcmp(key,"files") || !strcmp(key,"editor") || !strcmp(key,"images")) mode=DOCUMENTS;
+    else if(!strcmp(key,"terminal")) mode=TERMINAL;
+    else if(!strcmp(key,"settings")) mode=SETTINGS;
+    else if(!strcmp(key,"calendar")) mode=CALENDAR;
+    else if(!strcmp(key,"notes")) mode=NOTES;
+    else return;
+    const char *h=getenv("HOME");
+    snprintf(home,sizeof(home),"%s",h && *h=='/' ? h:"/home/misa");
+    JS_SetPropertyStr(ctx,global,"nativeDaily",JS_NewCFunctionMagic(ctx,daily,"nativeDaily",0,JS_CFUNC_generic_magic,mode));
+}

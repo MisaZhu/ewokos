@@ -1,0 +1,54 @@
+import { View, Text, mount, signal, windowSize } from "nsh";
+import { Window, currentWindow } from "nsh/desktop";
+import { Page, Button, Field, Label, Row, tr } from "./ui";
+
+const call=(globalThis as any).nativeDaily;
+function App() {
+  const cmd=signal(""),last=signal(""),output=signal(""),offset=signal(0);
+  const started=signal(false),ended=signal(false),msg=signal("");
+  if(!started()){started.set(true);call("start");}
+  setInterval(()=>{
+    if(ended())return;
+    const text=call("poll");
+    if(text===false){ended.set(true);msg.set(tr("Shell closed","终端已退出"));return;}
+    if(text!=null){output.set(text);offset.set(0);}
+    const s=call("take");
+    if(s!=null)cmd.update(c=>c+s.replace(/[\r\n]/g," "));
+  },150);
+  function run(){
+    if(!call("run",cmd()))return msg.set(tr("Wait, or enter a shorter single line","请稍候，或缩短单行命令"));
+    if(cmd())last.set(cmd());
+    cmd.set("");msg.set("");
+  }
+  const size=windowSize(), rows=Math.max(1,Math.floor((size.height-240)/24));
+  const cols=Math.max(8,Math.floor((size.width-64)/10)), lines=[];
+  for(const line of output().split("\n")){
+    let s="",w=0;
+    for(const c of line) {
+      const n=c.charCodeAt(0)>255?2:1;
+      if(w+n>cols){lines.push(s);s="";w=0;}
+      w+=n;s+=c;
+    }
+    lines.push(s);
+  }
+  const end=Math.max(1,lines.length-offset());
+  return <Page title={tr("Terminal","终端")}>
+    <Row>
+      <Button label={tr("Recall","历史")} onPress={()=>cmd.set(last())}/>
+      <Button label={tr("Clear","清空")} onPress={()=>{call("clear");output.set("");offset.set(0);}}/>
+      <Button label={tr("Paste","粘贴")} onPress={()=>call("paste")}/>
+      <Button label="/" onPress={()=>cmd.update(c=>c+"/")}/>
+      <Button label="↑" onPress={()=>offset.set(Math.max(0,Math.min(lines.length-rows,offset()+rows)))}/>
+      <Button label="↓" onPress={()=>offset.set(Math.max(0,offset()-rows))}/>
+    </Row>
+    <View style={{flex:1,padding:10,backgroundColor:"#15273e",borderRadius:10,overflow:"hidden"}}>
+      {lines.slice(Math.max(0,end-rows),end).map((s,i)=><Text key={i} style={{color:"#daf4e9",fontSize:16,height:24}}>{s||" "}</Text>)}
+    </View>
+    <Row>
+      <Field style={{flex:1,fontSize:16}} value={cmd()} placeholder="$" onChange={v=>cmd.set(v)} onSubmit={run}/>
+      <Button label={ended()?tr("Close","关闭"):tr("Run","运行")} primary onPress={()=>ended()?currentWindow()?.close():run()}/>
+    </Row>
+    <Label muted text={msg()||tr("Enter to run","回车运行")}/>
+  </Page>;
+}
+mount(()=><Window id="main" renderer="nsh-xwin">{App}</Window>);
