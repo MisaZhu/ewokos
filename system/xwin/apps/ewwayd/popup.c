@@ -1,3 +1,4 @@
+#include "lock.h"
 #include "state.h"
 #include <stdlib.h>
 
@@ -101,6 +102,11 @@ static int commit_popup(peer_t *p) {
     popup_t *m=&p->conn->popup;
     if(!p->id[POP_ROLE] || !p->conn->pixels) return -1;
     if(m->dismissed) return 0;
+    if(lock_active()) {
+        if(m->pending) queue(p,m->pending->id,0,NULL,0);
+        popup_clear(p);
+        return queue(p,p->id[POP_ROLE],1,NULL,0);
+    }
     if(p->id[POP_FRAME]) m->frame=1;
     if(!m->serial) {
         if(m->pending) return -1;

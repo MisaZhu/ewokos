@@ -1,3 +1,4 @@
+#include "lock.h"
 #include "wm.h"
 #include "shell.h"
 #include "native.h"
@@ -185,6 +186,7 @@ static void hide_inputs(void) {
 }
 
 void set_focus(peer_t *p) {
+    if(p && lock_active()) return;
     if(p) {
         if(!p->conn->pixels) return;
         wm_overview=0;
@@ -258,6 +260,7 @@ void wm_insert(peer_t *p) {
 }
 
 void wm_remove(peer_t *p) {
+    lock_forget(p);
     connection_t *c=p->conn;
     position(p,1);
     for(int i=0;i<wm_count;i++) {

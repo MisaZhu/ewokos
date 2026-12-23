@@ -1,5 +1,6 @@
 #include "state.h"
 #include "native.h"
+#include "panel.h"
 #include "scale.h"
 #include "touch.h"
 #include <displayman/displayman.h>
@@ -555,6 +556,7 @@ static uint64_t trace_us(void) {
 int native_present(void) {
     if(count==1 && !heads[0].display.cache_g && display_busy(&heads[0].display))
         return 1;
+    uint64_t frame_start=kernel_tic_ms(0);
     if(redraw==1) scene_dirty.full=1;
 #ifdef EW_P5_FULL
     if(scene_dirty.n || cursor_changed) scene_dirty.full=1;
@@ -631,5 +633,6 @@ int native_present(void) {
 #ifdef EW_P5_TRACE
     frame_copies=frame_allocs=frame_loops=frame_idle=0;
 #endif
+    panel_budget(waiting ? 16:(unsigned)(kernel_tic_ms(0)-frame_start));
     return waiting;
 }

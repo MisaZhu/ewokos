@@ -1,3 +1,4 @@
+#include "lock.h"
 #include "wm.h"
 #include "touch.h"
 #include <ewoksys/kernel_tic.h>
@@ -300,6 +301,7 @@ void scene_clip(graph_t *g,grect_t r) {
     if(!r.w || !r.h) return;
     grect_t old=g->clip;
     g->clip=r;
+    if(lock_active()) { lock_paint(g); g->clip=old; return; }
     int start=0,covered=0;
 #ifndef EW_P5_FULL
     /* A fully opaque surface covering this entire damaged rectangle

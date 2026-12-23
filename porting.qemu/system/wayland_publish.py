@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -107,7 +108,36 @@ def build(args, dest):
     policy(root, args.nsh == 'yes', compare_source=True)
 
 
-def manifest(dest, nsh):
+def guest_home(root, image, *, install=False):
+    """Set and verify the session account's directory only inside a private disk."""
+    account = [line.split(':') for line in (root / 'etc/passwd').read_text().splitlines()
+               if line.startswith('misa:')]
+    require(len(account) == 1 and account[0][3:4] == ['/home/misa'], 'unexpected session home')
+    # EwokOS passwd records have gid before uid.
+    gid, uid = map(int, account[0][1:3])
+    require(1 < uid < 65536 and 1 < gid < 65536, 'invalid session identity')
+    if install:
+        commands = []
+        for name in ('home', 'home/misa'):
+            path = root / name
+            require(not path.is_symlink(), f'unsafe home path {path}')
+            if not path.exists():
+                commands.append(f'mkdir /{name}')
+            else:
+                require(path.is_dir(), f'invalid home path {path}')
+        for field, value in [('uid', uid), ('gid', gid), ('mode', '040750')]:
+            commands.append(f'set_inode_field /home/misa {field} {value}')
+        subprocess.run(['debugfs', '-w', '-f', '-', image], input='\n'.join(commands)+'\n',
+                       text=True, stdout=subprocess.DEVNULL, check=True)
+    # debugfs can exit successfully on a failed command. Read back the inode.
+    info = subprocess.check_output(['debugfs', '-R', 'stat /home/misa', image], text=True)
+    require(re.search(r'Type:\s+directory\s+Mode:\s+0750\b', info)
+            and re.search(fr'User:\s+{uid}\s+Group:\s+{gid}\b', info),
+            'invalid guest home owner or permissions')
+    return {'uid': uid, 'gid': gid, 'mode': 0o750}
+
+
+def manifest(dest, nsh, check_home=True):
     root = dest / 'rootfs'
     files = inventory(root)
     permissions = modes(root)
@@ -118,8 +148,13 @@ def manifest(dest, nsh):
         require(bits & 4 and (not (p.is_dir() or bits & 0o100) or bits & 1),
                 f'insufficient guest access {p}')
     image = dest / 'root.img'
+    home = None
     sha = None
     if image.exists():
+        if check_home:
+            home = guest_home(root, image)
+            permissions.setdefault('home', 0o755)
+            permissions['home/misa'] = home['mode']
         subprocess.run(['e2fsck', '-fn', image], check=True)
         with tempfile.TemporaryDirectory(dir=dest) as tmp:
             # Unprivileged extraction cannot restore root ownership on / or
@@ -127,6 +162,10 @@ def manifest(dest, nsh):
             result = subprocess.run(['debugfs', '-R', 'rdump / .', image.resolve()], cwd=tmp,
                                     text=True, stderr=subprocess.PIPE, check=True)
             for line in result.stderr.splitlines():
+                if home and line in (
+                        'rdump: Operation not permitted while changing ownership of .//home',
+                        'rdump: Operation not permitted while changing ownership of .//home/misa'):
+                    continue
                 if not line.startswith('debugfs ') and line not in (
                         'rdump: Operation not permitted while changing ownership of ./',
                         'rdump: Operation not permitted while changing ownership of .//lost+found'):
@@ -135,18 +174,21 @@ def manifest(dest, nsh):
             actual = inventory(Path(tmp))
             require(actual == files, 'image contents differ from staged rootfs')
         sha = digest(image)
-    return dict(nsh=nsh, files=files, modes=permissions, image_sha256=sha)
+    data = dict(nsh=nsh, files=files, modes=permissions, image_sha256=sha)
+    if home:
+        data['guest_home'] = home
+    return data
 
 
-def seal(dest, nsh):
-    data = manifest(dest, nsh)
+def seal(dest, nsh, check_home=True):
+    data = manifest(dest, nsh, check_home)
     (dest / 'manifest.json').write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
     print(f'Wayland {dest.name} NSH={nsh} files={len(data["files"])} image={data["image_sha256"]}')
 
 
 def verify(dest):
     data = json.loads((dest / 'manifest.json').read_text())
-    actual = manifest(dest, data['nsh'])
+    actual = manifest(dest, data['nsh'], 'guest_home' in data)
     if 'modes' not in data:  # Earlier manifests still require a mode match against the image.
         actual.pop('modes')
     require(data == actual, f'failed verification {dest}')
@@ -203,6 +245,7 @@ def publish(args, store):
         if args.target == 'wayland-sd' or image.exists():
             subprocess.run(['mke2fs', '-q', '-F', '-t', args.fs, '-b', '4096', '-I', '128',
                             '-d', dest / 'rootfs', dest / 'root.img', '1024M'], check=True)
+            guest_home(dest / 'rootfs', dest / 'root.img', install=True)
         seal(dest, args.nsh)
     except BaseException:
         shutil.rmtree(dest)
@@ -215,7 +258,7 @@ def publish(args, store):
             tree.rename(old / 'rootfs')
             if image.exists():
                 image.rename(old / 'root.img')
-            seal(old, 'yes' if (old / 'rootfs/apps/nsh/wlnsh').exists() else 'no')
+            seal(old, 'yes' if (old / 'rootfs/apps/nsh/wlnsh').exists() else 'no', check_home=False)
             point(current, old.name)
         except BaseException:
             for path, name in paths.items():

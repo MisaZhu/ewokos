@@ -1,8 +1,10 @@
+#include "lock.h"
 #include "state.h"
 #include "shell.h"
 #include "touch.h"
 #include "native.h"
 #include <ewoksys/kernel_tic.h>
+#include <stdlib.h>
 
 /* One US seat. The keymap is self-contained: clients need no include
  * directory. XKB uses evdev + 8, wl_keyboard.key uses evdev directly. */
@@ -51,6 +53,7 @@ static peer_t *pointer, *grab, *keyboard, *restore;
 static int x,y, last_x,last_y, located, active=1, decorating;
 static word button, locked, pointer_id;
 static unsigned char held[256];
+static int lock_press,lock_x,lock_y;
 
 static int host_fd=-1;
 void input_child_close(void) {
@@ -131,6 +134,27 @@ static void key(xevent_t *ev) {
     if(ev->state!=XIM_STATE_PRESS && ev->state!=XIM_STATE_RELEASE) return;
     int down=ev->state==XIM_STATE_PRESS;
     if(held[code]==down) return;
+    if(lock_active()) {
+        held[code]=down;
+        if(!down) return;
+        if(code==58) { locked^=2; return; }
+        if(depressed()&(4|8|64)) return;
+        if(code==28 || code==96) lock_key(13);
+        else if(code==14 || code==111) lock_key(8);
+        else if(code==1) lock_key(27);
+        else if(code==57) lock_key(' ');
+        else for(unsigned i=0;i<sizeof(codes);i++) if(codes[i]==code) {
+            int shift=(depressed()&1)!=0;
+            if((locked&2) && plain[i]>='a' && plain[i]<='z') shift=!shift;
+            lock_key(shift ? upper[i]:plain[i]);
+            break;
+        }
+        return;
+    }
+    if(native_mode && down && code==38 && ((depressed()&12)==12 || (depressed()&64))) {
+        lock_start();
+        return;
+    }
     /* Consume shortcuts before adding them to the enter key array. Their
      * corresponding release will be filtered by the held-state check. */
     if(shell_enabled() && shell_key(code,down,depressed())) return;
@@ -150,6 +174,7 @@ static void key(xevent_t *ev) {
 static void translated(xevent_t *ev) {
     if(ev->state!=XIM_STATE_PRESS) return;
     int value=ev->value.im.value;
+    if(lock_active()) { lock_key(value); return; }
     char han[4];
     if(x_ime_utf8(value,han)) {
         if(text_enabled(keyboard)) text_commit(keyboard,han);
@@ -211,7 +236,7 @@ static void point(peer_t *p) {
 }
 
 void input_refresh(void) {
-    point(!active || !located || decorating ? NULL:grab ? grab:hit_test(x,y));
+    point(lock_active() || !active || !located || decorating ? NULL:grab ? grab:hit_test(x,y));
 }
 
 static void release(void) {
@@ -221,6 +246,15 @@ static void release(void) {
     }
     grab=NULL;
     button=0;
+}
+
+void input_reset_seat(void) {
+    touch_abort();
+    release();
+    point(NULL);
+    desktop_cancel();
+    memset(held,0,sizeof(held));
+    lock_press=located=decorating=locked=0;
 }
 
 void input_popup_leave(peer_t *p) {
@@ -257,7 +291,17 @@ static void handle(xwin_t *w,xevent_t *ev) {
     int b=ev->value.mouse.button;
     int down=ev->state==MOUSE_STATE_DOWN && !button && !decorating;
     int up=ev->state==MOUSE_STATE_UP;
+    if(lock_active()) {
+        if(down && b==MOUSE_BUTTON_LEFT) { lock_press=1; lock_x=x; lock_y=y; }
+        if(abs(x-lock_x)>8 || abs(y-lock_y)>8) lock_press=0;
+        if(up && lock_press) {
+            lock_press=0;
+            lock_tap(lock_x,lock_y);
+        }
+        return;
+    }
     if(desktop_mouse(x,y,down ? 1:up ? -1:0)) {
+        if(lock_active()) return;
         if(grab) release();
         /* Hover over an input overlay consumes motion, never the next
          * press. Capture only begins on a real button transition. */

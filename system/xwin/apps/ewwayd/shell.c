@@ -1,6 +1,10 @@
 #include "wm.h"
 #include "native.h"
 #include "shell.h"
+#include "services.h"
+#include "lock.h"
+#include "panel.h"
+#include "prefs.h"
 #ifndef EWWAYD_LEGACY
 #include "session-query.h"
 #endif
@@ -25,7 +29,7 @@
 #define THEME "/usr/x/themes/misawm/"
 static struct {
     const char *title,*icon,*command,*resource;
-    int dock;
+    int slot;
 } apps[]={
     {"Notes","xread",NULL,NULL,-35},
     {"Calculator","calculator",NULL,NULL,35},
@@ -36,7 +40,18 @@ static struct {
     {"Activity Monitor","xprocs",NSH " --activity","/apps/activity/res/App.tsx",0}
 };
 enum { APP_COUNT=sizeof(apps)/sizeof(*apps) };
-static int rows[APP_COUNT],row_count,half_width;
+static int rows[APP_COUNT],row_count;
+static int pinned[APP_COUNT]={1,1,1,1};
+static int dock[APP_COUNT],half_width;
+static int recent[3],recent_count;
+static void remember(int app) {
+    int pos=0;
+    while(pos<recent_count && recent[pos]!=app) pos++;
+    if(pos==recent_count && recent_count<3) recent_count++;
+    if(pos>2) pos=2;
+    for(;pos;pos--) recent[pos]=recent[pos-1];
+    recent[0]=app;
+}
 typedef struct {
     int pid,cancel,slow;
     unsigned uuid,id,token;
@@ -96,8 +111,21 @@ static graph_t *icon(const char *path,int size) {
     return dst;
 }
 
+static void save_preferences(void) {
+    if(!native_mode) return;
+    unsigned value=panel_dark()<<7;
+    for(int i=0;i<APP_COUNT;i++) value|=pinned[i]<<i;
+    if(services_save(value)) services_notify("Desktop","Preferences not saved");
+}
+
 void shell_init(void) {
     if(!shell_enabled()) return;
+    int prefs=native_mode ? prefs_load():-1;
+    if(prefs>=0) {
+        for(int i=0;i<APP_COUNT;i++) pinned[i]=(prefs>>i)&1;
+        panel_theme(prefs&128);
+        klog("SHELL_PREFS_LOADED\n");
+    }
     font=font_new("system",true);
     chinese=font_new("system-cn",false);
     logo=icon("/usr/system/icons/ewok.png",26);
@@ -109,8 +137,9 @@ void shell_init(void) {
     const char *exe="/apps/ewwayd/ewwayd";
 #ifdef EWWAYD_GK_NATIVE
     exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
-    if(shell_p4_path==5 || shell_p4_path==6 || shell_p4_path==7) {
-#define GK_COMMAND(cmd) (shell_p4_path==7 ? "/home/misa/wlp7/" cmd : \
+    if(shell_p4_path==5 || shell_p4_path==6 || shell_p4_path==7 || shell_p4_path==8) {
+#define GK_COMMAND(cmd) (shell_p4_path==8 ? "/home/misa/wlp8/" cmd : \
+                         shell_p4_path==7 ? "/home/misa/wlp7/" cmd : \
                          shell_p4_path==6 ? "/home/misa/wlp6/" cmd : "/home/misa/wlp5/" cmd)
         exe=GK_COMMAND("ewwayd");
         nsh_path=apps[2].command=GK_COMMAND("wlnsh");
@@ -130,7 +159,6 @@ void shell_init(void) {
     }
     int nsh=external && !vfs_get_by_name(nsh_path,&st);
     int palette=external && !vfs_get_by_name(apps[3].command,&st);
-    half_width=80;
     for(int i=0;i<APP_COUNT;i++) {
         if(i>=2 && (apps[i].resource ?
            !nsh || vfs_get_by_name(apps[i].resource,&st) : !palette)) continue;
@@ -145,10 +173,10 @@ void shell_init(void) {
             snprintf(path,sizeof(path),THEME "%s/icon.png",apps[i].icon);
             icons[i]=icon(path,44);
         }
-        if(i>=2 && apps[i].dock) half_width=150;
     }
     graph_t *src=NULL;
 #ifdef EWWAYD_GK_NATIVE
+    if(shell_p4_path==8) src=png_image_new("/home/misa/wlp8/ewok-endor.png");
     if(shell_p4_path==7) src=png_image_new("/home/misa/wlp7/ewok-endor.png");
 #endif
     if(!src) src=png_image_new("/usr/system/images/wallpapers/ewok-endor.png");
@@ -189,6 +217,26 @@ static peer_t *find_app(int i) {
         found=&c->peer;
     }
     return found ? found:other;
+}
+
+/* Keep the original four anchors stable as applications open and close.
+ * Unpinned running applications remain reachable until the last window exits. */
+static void dock_layout(void) {
+    int extra=0;
+    half_width=0;
+    for(int r=0;r<row_count;r++) {
+        int i=rows[r];
+        dock[i]=0;
+        if(!pinned[i] && !find_app(i)) continue;
+        int x=apps[i].slot;
+        if(!x) {
+            x=(175+70*(extra/2))*(extra%2 ? 1:-1);
+            extra++;
+        }
+        dock[i]=x;
+        int edge=(x<0 ? -x:x)+45;
+        if(edge>half_width) half_width=edge;
+    }
 }
 
 static int matches(int i,const char *cmd) {
@@ -299,6 +347,8 @@ static int notice=-1;
 static const char *message;
 static uint64_t clear_at;
 static void show(int i,const char *msg,unsigned duration) {
+    if(msg && duration && strcmp(msg,"Cancelled"))
+        services_notify(i<0 ? "Desktop":apps[i].title,msg);
     notice=i;
     message=msg;
     clear_at=duration ? kernel_tic_ms(0)+duration:0;
@@ -314,6 +364,7 @@ void shell_window(peer_t *p,int mapped) {
     if(!c->app) return;
     int i=(int)c->app-1;
     if(mapped) {
+        remember(i);
         last_mapped[i]=c->app_uuid;
         if(pending[i].pid && pending[i].id==c->start_id) {
             trace_start(i,"mapped");
@@ -340,6 +391,7 @@ static void cancel_start(void) {
 }
 
 void shell_tick(uint64_t now) {
+    panel_tick(now);
     static uint64_t next;
     if(now<next) return;
     next=now+100;
@@ -354,10 +406,13 @@ void shell_tick(uint64_t now) {
         if(proc_info(l->pid,&info) || !live(&info) ||
            (info.uuid!=l->uuid && !matches(i,info.cmd))) {
             trace_start(i,l->cancel ? "cancelled":"failed");
+            if(l->cancel) services_notify(apps[i].title,"Launch cancelled");
+            if(notice!=i && !l->cancel) services_notify(apps[i].title,"Startup failed. Retry");
             if(notice==i) show(i,l->cancel ? "Cancelled":"Startup failed. Retry",4000);
             *l=(launch_t){0};
         } else if(!l->slow && !l->cancel && now-l->began>15000) {
             l->slow=1;
+            services_notify(apps[i].title,"Still loading after 15 seconds");
             trace_start(i,"waiting");
             if(notice==i) show(i,"Still loading",0);
         }
@@ -369,11 +424,19 @@ void shell_tick(uint64_t now) {
 }
 
 static void launch(int app) {
+    if(lock_active()) return;
+    panel_close();
     static unsigned next_id;
     menu=0;
     redraw=1;
     peer_t *p=find_app(app);
-    if(p) { set_focus(p); return; }
+    if(p) {
+        int minimized=p->conn->minimized;
+        set_focus(p);
+        if(minimized && !p->conn->minimized) klog("SHELL_RESTORE %d\n",app);
+        remember(app);
+        return;
+    }
     launch_t *l=&pending[app];
     if(l->pid) {
         show(app,l->cancel ? "Cancelling":l->slow ? "Still loading":"Loading",0);
@@ -403,6 +466,7 @@ static void launch(int app) {
 #ifndef EWWAYD_LEGACY
         if(native_mode) native_child_close();
 #endif
+        services_child_close();
         input_child_close();
         server_child_close();
         char token[16],id[16];
@@ -428,6 +492,7 @@ static void launch(int app) {
 /* Only resolve entries already visible in the launcher's application list.
  * Acknowledgement reports admission, not presentation of a first frame. */
 int shell_request(unsigned action) {
+    if(lock_active()) return 0;
     for(int i=0;i<row_count;i++) {
         int app=rows[i];
         if(action!=(unsigned)app+1) continue;
@@ -451,7 +516,7 @@ int shell_cli(const char *name) {
 }
 #endif
 
-static void label(graph_t *g,int x,int y,const char *s,int size,word color) {
+void shell_label(graph_t *g,int x,int y,const char *s,int size,word color) {
     font_t *face=font;
     for(const unsigned char *c=(const unsigned char *)s; *c; c++)
         if(*c>=128 && chinese) { face=chinese; break; }
@@ -479,60 +544,74 @@ void shell_background(graph_t *g) {
 }
 
 void shell_paint(graph_t *g) {
-    const word ink=0xff1e3049,muted=0xff66758a,paper=0xfff7f9fc;
+    int dark=panel_dark();
+    const word ink=dark ? 0xffeaf2fb:0xff1e3049,muted=dark ? 0xffacc0d7:0xff66758a;
+    const word paper=dark ? 0xff1d2c40:0xfff7f9fc;
+    dock_layout();
     int mid=g->w/2,base=g->h-50;
-    graph_fill_rect(g,0,0,g->w,40,0xff152539);
+    graph_fill_rect(g,0,0,g->w,40,dark ? 0xff0d1522:0xff152539);
     image(g,16,7,logo);
-    label(g,50,9,"EwokOS",17,0xffffffff);
-    label(g,150,10,"Applications",15,0xffc9d6e7);
+    shell_label(g,50,9,"EwokOS",17,0xffffffff);
+    if(g->w>=620) shell_label(g,145,10,g->w<850 ? "Apps":"Applications",14,0xffc9d6e7);
     if(g->w>=752) {
-        label(g,284,10,"Overview",15,0xffe9edf6);
+        shell_label(g,284,10,"Overview",15,0xffe9edf6);
         for(int i=0;i<2;i++) {
             graph_fill_round(g,380+i*46,5,40,30,7,i==wm_space ? 0xff246bd3:0xff344863);
-            label(g,395+i*46,10,i ? "2":"1",15,0xffffffff);
+            shell_label(g,395+i*46,10,i ? "2":"1",15,0xffffffff);
         }
     }
-    label(g,g->w-235,10,ime ? "Pinyin":"ABC",15,0xff8bdccd);
+    panel_bar(g);
+    shell_label(g,g->w-235,10,ime ? "Pinyin":"ABC",15,0xff8bdccd);
     if(text_enabled(focus) && focus->id[EW_INPUT]) {
         graph_fill_round(g,g->w-132,5,120,30,8,soft ? 0xff246bd3:0xff344863);
-        label(g,g->w-112,10,soft ? "Hide keys":"Keyboard",15,0xffe9edf6);
-    } else label(g,g->w-120,10,"Wayland",15,0xffe9edf6);
-    graph_fill_round(g,mid-half_width,base-31,2*half_width,72,24,0x340b1727);
-    graph_fill_round(g,mid-half_width,base-35,2*half_width,72,24,paper);
+        shell_label(g,g->w-114,11,soft ? "Hide keys":"Keyboard",14,0xffe9edf6);
+    } else shell_label(g,g->w-120,10,"Wayland",15,0xffe9edf6);
+    if(half_width) graph_fill_round(g,mid-half_width,base-31,2*half_width,72,24,0x340b1727);
+    if(half_width) graph_fill_round(g,mid-half_width,base-35,2*half_width,72,24,paper);
     for(int r=0;r<row_count;r++) {
         int i=rows[r];
-        if(!apps[i].dock) continue;
-        int x=mid+apps[i].dock;
+        if(!dock[i]) continue;
+        int x=mid+dock[i];
         peer_t *p=find_app(i);
-        if(!icons[i]) label(g,x-20,base-8,i==1 ? "Calc":apps[i].title,14,ink);
+        if(!icons[i]) shell_label(g,x-20,base-8,i==1 ? "Calc":apps[i].title,14,ink);
         image(g,x-22,base-24,icons[i]);
-        if(p) graph_fill_round(g,x-8,base+24,16,4,2,p==focus ? 0xff246bd3:muted);
+        if(p && p->conn->minimized) {
+            graph_fill_round(g,x-10,base+24,8,4,2,0xffcb721b);
+            graph_fill_round(g,x+2,base+24,8,4,2,0xffcb721b);
+        } else if(p) graph_fill_round(g,x-8,base+24,16,4,2,p==focus ? 0xff246bd3:muted);
     }
     if(menu) {
         graph_fill_round(g,13,52,296,88+54*row_count,16,0x440b1727);
         graph_fill_round(g,12,48,296,88+54*row_count,16,paper);
-        label(g,32,62,"APPLICATIONS",13,muted);
+        shell_label(g,32,62,"APPLICATIONS",13,muted);
         for(int r=0;r<row_count;r++) {
             int i=rows[r],y=92+r*54;
             peer_t *p=find_app(i);
             image(g,30,y,icons[i]);
-            label(g,88,y+10,apps[i].title,17,ink);
-            if(p) graph_fill_circle(g,280,y+21,5,p==focus ? 0xff246bd3:muted);
-            else if(!gk_mode) {
-                char key[]={'F','2'+i,0};
-                label(g,268,y+12,key,14,muted);
+            shell_label(g,84,y+10,i==6 ? "Activity":apps[i].title,17,ink);
+            if(p) graph_fill_round(g,18,y+18,8,8,4,p==focus ? 0xff246bd3:muted);
+            graph_fill_round(g,250,y,48,44,10,pinned[i] ? 0xff225da9:dark ? 0xff30435b:0xffe5edf7);
+            shell_label(g,256,y+12,pinned[i] ? "Unpin":" Pin",13,pinned[i] ? 0xffffffff:ink);
+        }
+        shell_label(g,32,99+row_count*54,gk_mode ? "Switch windows":"Alt + Tab     Switch windows",14,muted);
+        if(recent_count && g->w>=550) {
+            graph_fill_round(g,318,48,220,56+54*recent_count,16,paper);
+            shell_label(g,338,62,"RECENT",13,muted);
+            for(int r=0;r<recent_count;r++) {
+                int i=recent[r],y=92+r*54;
+                image(g,330,y,icons[i]);
+                shell_label(g,382,y+10,i==6 ? "Activity":apps[i].title,14,ink);
             }
         }
-        label(g,32,99+row_count*54,gk_mode ? "Switch windows":"Alt + Tab     Switch windows",14,muted);
     }
     if(message) {
         int x=mid-210,y=base-98;
         graph_fill_round(g,x,y,420,50,14,0xff152539);
         char status[80];
         snprintf(status,sizeof(status),"%s  %s",notice<0 ? "":apps[notice].title,message);
-        label(g,x+16,y+15,status,15,paper);
+        shell_label(g,x+16,y+15,status,15,0xfff7f9fc);
         if(notice>=0 && pending[notice].pid && !pending[notice].cancel)
-            label(g,x+340,y+15,"Cancel",15,0xffffb68a);
+            shell_label(g,x+340,y+15,"Cancel",15,0xffffb68a);
     }
 }
 
@@ -565,20 +644,22 @@ static const char *const caps[5][10]={
 };
 
 void shell_overlay_paint(graph_t *g) {
-    if(!shell_enabled() || !text_enabled(focus)) return;
+    if(!shell_enabled()) return;
+    if(panel_open()) { panel_paint(g); return; }
+    if(!text_enabled(focus)) return;
     if(*composition) {
         int x=desktop_w/2-216,y=candidate_y();
         graph_fill_round(g,x,y,432,82,14,0xff152539);
-        label(g,x+16,y+9,composition,19,0xff8bdccd);
+        shell_label(g,x+16,y+9,composition,19,0xff8bdccd);
         if(!phrase && strlen(choices)>18) {
-            label(g,x+338,y+7,"<",19,offset ? 0xffffffff:0xff66758a);
-            label(g,x+394,y+7,">",19,offset+18<(int)strlen(choices) ? 0xffffffff:0xff66758a);
+            shell_label(g,x+338,y+7,"<",19,offset ? 0xffffffff:0xff66758a);
+            shell_label(g,x+394,y+7,">",19,offset+18<(int)strlen(choices) ? 0xffffffff:0xff66758a);
         }
-        if(phrase) label(g,x+16,y+42,choices,20,0xffffffff);
+        if(phrase) shell_label(g,x+16,y+42,choices,20,0xffffffff);
         else for(int i=0;i<6 && offset+3*i+3<=(int)strlen(choices);i++) {
             char item[8]={'1'+i,' ',0};
             memcpy(item+2,choices+offset+3*i,3);
-            label(g,x+16+i*68,y+42,item,19,0xffffffff);
+            shell_label(g,x+16+i*68,y+42,item,19,0xffffffff);
         }
     }
     if(!soft) return;
@@ -611,7 +692,7 @@ void shell_overlay_paint(graph_t *g) {
         }
         int size=action || span>1 ? 15:19;
         int width=(unsigned char)key[0]>=128 ? (i ? 12:30):(int)strlen(key)*(size+1)/2;
-        label(g,mid-width/2,base-size/2-2,key,size,ink);
+        shell_label(g,mid-width/2,base-size/2-2,key,size,ink);
     }
 }
 
@@ -624,7 +705,7 @@ static int keyboard_hit(int x,int y) {
 }
 
 int shell_overlay_hit(int x,int y) {
-    return pressed || menu || keyboard_hit(x,y);
+    return pressed || menu || panel_open() || keyboard_hit(x,y);
 }
 
 static void tap_key(int x,int y) {
@@ -675,7 +756,18 @@ static void tap_key(int x,int y) {
 }
 
 int shell_mouse(int x,int y,int down) {
+    if(down>0) dock_layout();
     if(pressed) { if(down<0) pressed=0; return 1; }
+    int dark=panel_dark();
+    if(down>0 && panel_mouse(x,y)) {
+        if(*composition && text_enabled(focus)) text_preedit(focus,"");
+        if(dark!=panel_dark()) save_preferences();
+        menu=soft=0;
+        shell_text_reset();
+        pressed=!lock_active();
+        return 1;
+    }
+    if(panel_open()) return 1;
     if(keyboard_hit(x,y)) {
         if(down>0) { tap_key(x,y); pressed=redraw=1; }
         return 1;
@@ -704,20 +796,34 @@ int shell_mouse(int x,int y,int down) {
     if(y>=0 && y<40 && x>=desktop_w-248 && x<desktop_w-140) {
         shell_key(57,1,4);
     } else if(y>=0 && y<40 && x>=0 && x<270) {
+        if(*composition && text_enabled(focus)) text_preedit(focus,"");
+        shell_text_reset();
+        soft=0;
         menu=!menu;
         klog("SHELL_MENU %d\n",menu);
     } else if(menu) {
         menu=0;
         if(x>=12 && x<308 && y>=92) {
             int r=(y-92)/54;
-            if(r<row_count) launch(rows[r]);
+            if(r<row_count && x>=246) {
+                int i=rows[r];
+                pinned[i]=!pinned[i];
+                save_preferences();
+                menu=1;
+                klog("SHELL_PIN %d %d\n",i,pinned[i]);
+            } else if(r<row_count) launch(rows[r]);
             else if(y<136+54*row_count) shell_cycle();
+        }
+        else if(desktop_w>=550 && x>=318 && x<538 && y>=92 && y<92+54*recent_count) {
+            int i=recent[(y-92)/54];
+            klog("SHELL_RECENT %d\n",i);
+            launch(i);
         }
     } else if(y>=desktop_h-85 && y<desktop_h-13 &&
               x>=desktop_w/2-half_width && x<desktop_w/2+half_width) {
         for(int r=0;r<row_count;r++) {
-            int i=rows[r],dx=x-desktop_w/2-apps[i].dock;
-            if(apps[i].dock && dx>=-35 && dx<35) { launch(i); break; }
+            int i=rows[r],dx=x-desktop_w/2-dock[i];
+            if(dock[i] && dx>=-35 && dx<35) { launch(i); break; }
         }
     }
     else return 0;
@@ -733,7 +839,9 @@ void shell_text_reset(void) {
 }
 
 void shell_focus(peer_t *p) {
-    (void)p;
+    panel_close();
+    if(!p) pressed=0;
+    if(p && p->conn->app) remember((int)p->conn->app-1);
     shell_text_reset();
     soft=0;
     menu=0;
@@ -742,6 +850,7 @@ void shell_focus(peer_t *p) {
 
 int shell_key(unsigned code,int down,unsigned mods) {
     if(!shell_enabled() || !down) return 0;
+    if(panel_open()) { panel_close(); return 1; }
     if(code==37 && (mods&12)==12) { toggle_keys(); return 1; }
     if(wm_key(code,mods)) return 1;
     if((mods&8) && code==15) { shell_cycle(); return 1; }
@@ -792,8 +901,8 @@ int shell_key(unsigned code,int down,unsigned mods) {
 
 void shell_overview(graph_t *g) {
     graph_fill_rect(g,0,0,g->w,g->h,0xff122138);
-    label(g,48,24,"Windows   /   Choose a window to restore it",20,0xffe9edf6);
-    label(g,g->w-120,26,"Close",17,0xff8bdccd);
+    shell_label(g,48,24,"Windows   /   Choose a window to restore it",20,0xffe9edf6);
+    shell_label(g,g->w-120,26,"Close",17,0xff8bdccd);
     for(int i=0;i<wm_count;i++) {
         peer_t *p=wm_stack[i];
         connection_t *c=p->conn;
@@ -810,6 +919,6 @@ void shell_overview(graph_t *g) {
         snprintf(caption,sizeof(caption),"%d  %s%s",c->workspace+1,c->minimized ? "[-] ":"",
                  c->title[0] ? c->title:"Wayland");
         if((r.w-20)/13<(int)sizeof(caption)) caption[(r.w-20)/13]=0;
-        label(g,r.x+10,r.y+8,caption,15,0xffe9edf6);
+        shell_label(g,r.x+10,r.y+8,caption,15,0xffe9edf6);
     }
 }

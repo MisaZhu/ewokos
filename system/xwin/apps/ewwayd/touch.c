@@ -1,3 +1,4 @@
+#include "lock.h"
 #include "touch.h"
 #include "wm.h"
 #include "native.h"
@@ -31,7 +32,9 @@ static void cancel(void) {
     sequence_t old=seq;
     seq=(sequence_t){0};
     if(old.raw && old.peer) queue(old.peer,old.peer->id[TOUCH],4,NULL,0);
-    if(old.drag) {
+    /* A lock transition resets the pointer seat itself. Replaying the old
+     * release here could re-enter the same lock button from its callback. */
+    if(old.drag && !lock_active()) {
         desktop_cancel();
         pointer(MOUSE_STATE_UP,old.points[old.primary]);
     }
@@ -118,6 +121,7 @@ static void begin(unsigned id,point_t pt) {
     seq.primary=id;
     seq.origin=pt;
     seq.began=kernel_tic_ms(0);
+    if(lock_active()) return;
     if(shell_overlay_hit(pt.x,pt.y)) {
         seq.overlay=1;
         seq.editor=focus;
@@ -148,6 +152,10 @@ static void raw_edge(unsigned id,unsigned act,point_t pt) {
 
 static void emulate(void) {
     point_t pt=seq.points[seq.primary];
+    if(lock_active()) {
+        if(!seq.active && !seq.multiple && !seq.moved) lock_tap(pt.x,pt.y);
+        return;
+    }
     if(seq.blocked || seq.multiple) {
         if(seq.drag) {
             seq.drag=0;

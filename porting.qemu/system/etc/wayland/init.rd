@@ -6,6 +6,8 @@
 @/bin/ipcserv /drivers/piped /dev/pipe0
 @/bin/ipcserv /drivers/ramfsd /tmp
 @/bin/ipcserv /drivers/timerd
+@/bin/ipcserv /drivers/timed /dev/time
+@/bin/bgrun /drivers/virt/snd /dev/sound0
 @/bin/ipcserv /drivers/virt/g2dd /dev/g2d
 @/bin/ipcserv /drivers/displaymand
 @/bin/ipcserv /drivers/virt/fbdisplayd /dev/disp0

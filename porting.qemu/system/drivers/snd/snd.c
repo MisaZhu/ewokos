@@ -13,6 +13,8 @@
 #include <ewoksys/proc.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/vfs.h>
+#include <ewoksys/vfsc.h>
+#include <unistd.h>
 
 #define UNUSED(v) ((void)(v))
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -65,6 +67,7 @@ typedef struct
     bool input_prepared;
     bool input_started;
     int occupied_pid;
+    uint32_t occupied_uuid;
     int volume_percent;
     uint32_t xrun_count;
 } snd_dev_t;
@@ -421,6 +424,7 @@ static int snd_open(vdevice_t* dev, int fd, int from_pid, fsinfo_t *info, int of
     snd_stop_and_release(true);
     _snd.open_count = 1;
     _snd.occupied_pid = snd_owner_pid(from_pid);
+    _snd.occupied_uuid = proc_get_uuid(_snd.occupied_pid);
     return 0;
 }
 
@@ -670,9 +674,24 @@ static int snd_dcntl(vdevice_t* dev, int from_pid, int cmd, proto_t *in, proto_t
     int result = 0;
     struct pcm_config cfg;
 
-    if (_snd.occupied_pid != snd_owner_pid(from_pid)) {
-        return -1;
+    int caller = snd_owner_pid(from_pid);
+    if (cmd == CTRL_SND_GET_VOLUME || cmd == CTRL_SND_SET_VOLUME)
+    {
+        /* The session mixer must never open snd: open resets the PCM stream.
+         * Even when idle, enforce the device mode on descriptor-free RPC. */
+        int access = cmd == CTRL_SND_GET_VOLUME ? R_OK : W_OK;
+        procinfo_t sender, owner;
+        if (vfs_check_access(caller, &dev->mnt_info, access) ||
+            proc_info(caller, &sender) || sender.uid < 0)
+            return -1;
+        if (_snd.open_count && sender.uid != 0 &&
+            (!_snd.occupied_uuid || !proc_check_uuid(_snd.occupied_pid, _snd.occupied_uuid) ||
+             proc_info(_snd.occupied_pid, &owner) || sender.uid != owner.uid))
+            return -1;
     }
+    else if (!_snd.open_count || _snd.occupied_pid != caller ||
+             !_snd.occupied_uuid || !proc_check_uuid(caller, _snd.occupied_uuid))
+        return -1;
 
     switch (cmd)
     {
@@ -736,7 +755,12 @@ static int snd_dcntl(vdevice_t* dev, int from_pid, int cmd, proto_t *in, proto_t
         result = snd_start_input_stream();
         break;
     case CTRL_SND_SET_VOLUME:
-        result = proto_read_int(in);
+    {
+        int32_t size = 0;
+        void *arg = proto_read(in, &size);
+        if (!arg || size != sizeof(result) || in->offset != in->size)
+            return -1;
+        memcpy(&result, arg, sizeof(result));
         if (result >= 0 && result <= 100)
         {
             _snd.volume_percent = result;
@@ -747,6 +771,7 @@ static int snd_dcntl(vdevice_t* dev, int from_pid, int cmd, proto_t *in, proto_t
             result = -1;
         }
         break;
+    }
     case CTRL_SND_GET_VOLUME:
         result = _snd.volume_percent;
         break;

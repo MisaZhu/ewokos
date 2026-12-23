@@ -1,3 +1,5 @@
+#include "lock.h"
+#include "services.h"
 #include "state.h"
 #include "native.h"
 #include "shell.h"
@@ -981,12 +983,14 @@ static int direct_session(void) {
     scene_init();
     input_init(NULL);
     shell_init();
+    if(lock_init()) return -1;
     redraw=1;
     klog("EWWAYD_READY\n");
     unsigned idle=0;
     for(;;) {
         activity=0;
         native_poll();
+        if(services_tick() && !lock_active()) redraw=1;
         if(redraw) activity=1;
         iterate(NULL);
         if(activity) idle=0;
@@ -1002,6 +1006,7 @@ static int direct_session(void) {
 #endif
 
 int main(int argc,char **argv) {
+    if(argc==5 && !strcmp(argv[1],"services")) return services_worker(argc,argv);
 #ifndef EWWAYD_LEGACY
     if(argc==3 && !strcmp(argv[1],"launch"))
         return native_session() || shell_cli(argv[2]);
@@ -1020,6 +1025,7 @@ int main(int argc,char **argv) {
     if(argc && !strcmp(argv[0],"/home/misa/wlp5/ewwayd")) shell_p4_path=5;
     if(argc && !strcmp(argv[0],"/home/misa/wlp6/ewwayd")) shell_p4_path=6;
     if(argc && !strcmp(argv[0],"/home/misa/wlp7/ewwayd")) shell_p4_path=7;
+    if(argc && !strcmp(argv[0],"/home/misa/wlp8/ewwayd")) shell_p4_path=8;
     native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
     if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))
         return 1;
@@ -1030,15 +1036,21 @@ int main(int argc,char **argv) {
 #endif
     if(argc>=2 && !strcmp(argv[1],"client")) return demo_client(argc,argv);
 #ifndef EWWAYD_LEGACY
-    if(native_mode) CHECK(!native_session());
+    if(native_mode) {
+        CHECK(!native_session());
+        services_init(argv[0]);
+    }
 #endif
     listener=socket(AF_UNIX,SOCK_STREAM,0);
     /* PX_CONNECT enforces write permission on the bound socket. */
     mode_t saved=native_mode ? umask(0077):0;
     int bound=listener>=0 && !bind(listener,(const struct sockaddr*)&endpoint,sizeof(endpoint));
     if(native_mode) umask(saved);
-    CHECK(bound);
-    CHECK(!listen(listener,LINKS) && !fcntl(listener,F_SETFL,O_NONBLOCK));
+    if(!bound || listen(listener,LINKS) || fcntl(listener,F_SETFL,O_NONBLOCK)) {
+        if(listener>=0) close(listener);
+        if(native_mode) services_finish();
+        return -1;
+    }
     for(unsigned i=0;i<CLIENTS;i++) clients[i].fd=-1;
     for(unsigned i=0;i<LINKS;i++) links[i].fd=-1;
 #ifdef EWWAYD_LEGACY
@@ -1050,7 +1062,7 @@ int main(int argc,char **argv) {
     close(listener);
     scene_finish();
 #ifndef EWWAYD_LEGACY
-    if(native_mode) native_finish();
+    if(native_mode) { lock_finish(); services_finish(); native_finish(); }
 #endif
     return rc;
 }

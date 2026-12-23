@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from test_desktop import button, qmp
+from system.wayland_publish import guest_home
 
 PORT = Path(__file__).resolve().parent
 
@@ -36,9 +37,19 @@ def boot(args, work, scenario):
         if args.split:
             display["wayland_split"] = 2
         config.write_text(json.dumps(display))
-    disk, log = work / "wayland.img", work / "serial.log"
+    disk = work / "wayland.img"
     subprocess.run(["mke2fs", "-q", "-F", "-t", "ext3", "-b", "4096", "-I", "128",
                     "-d", root, disk, "512M"], check=True)
+    guest_home(root, disk, install=True)
+    boot_image(args, work, scenario, disk, snapshot=False)
+
+
+def boot_image(args, work, scenario, disk, *, snapshot=True):
+    """Keep writes through guest resets. Only private scratch disks opt out of snapshot mode."""
+    log = work / "serial.log"
+    disk = str(disk.resolve(strict=True)).replace(",", ",,")
+    if snapshot:
+        disk += ",snapshot=on"
     accel, cpu = ("hvf", "host") if args.hvf else ("tcg", "max")
     cmd = [
         "qemu-system-aarch64", "-M", f"virt,highmem=on,gic-version=3,accel={accel}",
@@ -48,6 +59,8 @@ def boot(args, work, scenario):
         "-device", "virtio-blk-device,drive=blk0", "-nic", "none",
         "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device",
     ]
+    if getattr(args, "sound", False):
+        cmd.extend(["-audiodev", "none,id=snd", "-device", "virtio-sound-device,audiodev=snd"])
     with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             scenario(proc, work, None, args.timeout)

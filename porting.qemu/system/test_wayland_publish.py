@@ -1,5 +1,7 @@
 """Run with python3 -B test_wayland_publish.py. Only temporary fixtures change."""
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -33,6 +35,31 @@ class ReleaseTest(unittest.TestCase):
 
     def publish(self, target='wayland'):
         wl.publish(SimpleNamespace(target=target, arch='test', sdk='sdk', make='make', nsh='no'), self.store)
+
+    @unittest.skipUnless(all(shutil.which(x) for x in ('debugfs', 'mke2fs', 'e2fsck')),
+                         'guest ownership checks require e2fsprogs')
+    def test_guest_home(self):
+        self.publish()
+        dest = self.current.resolve()
+        root, image = dest / 'rootfs', dest / 'root.img'
+        (root / 'etc/passwd').write_text('misa:107:102:/home/misa:/bin/shell:\n')
+        home = root / 'home/misa'
+        for existing in (False, True):
+            if existing:
+                (home / 'wlp8').mkdir(parents=True)
+                (home / 'wlp8/test').write_text('unchanged')
+            modes = wl.modes(root)
+            subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext3', '-b', '4096',
+                            '-I', '128', '-d', root, image, '32M'], check=True)
+            wl.guest_home(root, image, install=True)
+            self.assertEqual(modes, wl.modes(root))
+            self.assertEqual(home.exists(), existing)
+            data = wl.manifest(dest, 'no')
+            self.assertEqual(data['guest_home'], {'uid': 102, 'gid': 107, 'mode': 0o750})
+            subprocess.run(['debugfs', '-w', '-R', 'set_inode_field /home/misa uid 501', image],
+                           check=True)
+            with self.assertRaisesRegex(RuntimeError, 'invalid guest home'):
+                wl.manifest(dest, 'no')
 
     def test_publish(self):
         self.publish()
