@@ -24,7 +24,8 @@ def instrument(sdk, work):
     source = work / "system/xwin/apps/ewwayd"
     shutil.copytree(SERVER, source, ignore=shutil.ignore_patterns("aarch64", "__pycache__"))
     system = SERVER.parents[2]
-    for path in ["platform", "xwin/apps/xapps"]:
+    for path in ["platform", "xwin/apps/xapps", "gui/libs/font/include"]:
+        (work / "system" / path).parent.mkdir(parents=True, exist_ok=True)
         (work / "system" / path).symlink_to(system / path, target_is_directory=True)
     obj = work / "diagnostics.o"
     subprocess.run(["aarch64-none-elf-gcc", "-std=c99", "-D__ewokos__=1", "-fPIC", "-O2",

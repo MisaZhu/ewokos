@@ -673,11 +673,13 @@ static int top_request(peer_t *p,unsigned op,const word *a,unsigned n) {
             }
         }
         if(op==2) {
-            /* Limit the caption to printable ASCII until the font renderer
-             * handles malformed and truncated UTF-8 reliably. */
+            /* Native captions are decoded by the bounded shell renderer. */
             unsigned i=0;
-            for(;i<sizeof(c->title)-1 && s[i];i++)
-                c->title[i]=(s[i]>=32 && s[i]<=126) ? s[i]:'?';
+            for(;i<sizeof(c->title)-1 && s[i];i++) {
+                unsigned char ch=s[i];
+                c->title[i]=(ch>=32 && (ch<=126 || shell_enabled())) ? ch:'?';
+            }
+            if(s[i]) while(i && (s[i]&0xc0)==0x80) --i;
             c->title[i]=0;
             redraw=1;
         }
@@ -1228,6 +1230,7 @@ int main(int argc,char **argv) {
     if(argc && !strcmp(argv[0],"/home/misa/wlp8/ewwayd")) shell_p4_path=8;
     if(argc && !strcmp(argv[0],"/home/misa/wlp9/ewwayd")) shell_p4_path=9;
     if(argc && !strcmp(argv[0],"/home/misa/wlp10/ewwayd")) shell_p4_path=10;
+    if(argc && !strcmp(argv[0],GK_FONT_DIR "ewwayd")) shell_p4_path=GK_FONT_TRIAL;
     native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
     if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))
         return 1;

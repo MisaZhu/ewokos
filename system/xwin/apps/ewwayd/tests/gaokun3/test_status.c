@@ -66,6 +66,11 @@ int main(void) {
     handshake=0;
     assert(run_status());
     handshake=902;
+    assert(version(WLF "ewwayd gk-native")==10 && !version(WLF "ewwayd-old"));
+    assert(mode_index(WLF "daily files")==0 && mode_index(WLF "online browser")==7);
+    strcpy(tasks[2].cmd,WLF "ewwayd gk-native");
+    strcpy(tasks[7].cmd,WLF "daily editor");
+    assert(!run_status());
     assert(version(EW10)==10 && !version(EW10 "-old") && !version("/home/misa/wlp100/ewwayd"));
     assert(mode_index(P10 "daily files")==0 && mode_index(P10 "online browser")==7);
     strcpy(tasks[2].cmd, EW10 " gk-native");

@@ -1,7 +1,7 @@
 SYS_DIR=../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
-CFLAGS += -I$(BUILD_DIR)/include
+CFLAGS += -I$(SYS_DIR)/gui/libs/font/include -I$(BUILD_DIR)/include
 ifeq ($(EW_P10_NEON),yes)
 CFLAGS += -DEW_P10_NEON
 endif
@@ -67,7 +67,7 @@ check-ewwayd-flags:
 $(OBJS) $(TASK): check-ewwayd-flags
 endif
 
-$(OBJS): blend.h lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
+$(OBJS): typography.h $(wildcard $(SYS_DIR)/gui/libs/font/include/font/wl_fonts.h) blend.h lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
 $(ARCH)/client.o $(ARCH)/apps.o: apps.h
 $(ARCH)/shell.o: ../xapps/Pinyin.inc
 

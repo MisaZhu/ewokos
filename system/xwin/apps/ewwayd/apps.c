@@ -1,12 +1,12 @@
 #include "wire.h"
 #include "apps.h"
-#include <font/font.h>
+#include "typography.h"
 #include <ewoksys/klog.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-static font_t *font,*chinese;
+static font_t *font,*medium,*chinese,*regular_cn;
 static int calc,selected;
 static char text[2048];
 static size_t cursor;
@@ -18,10 +18,17 @@ static void label(graph_t *g,int x,int y,const char *str,int size,word color) {
     if(font) graph_draw_text_font(g,x,y,str,font,size,color);
 }
 
+static void heading(graph_t *g,int x,int y,const char *str,int size,word color) {
+    if(medium) graph_draw_text_font(g,x,y,str,medium,size,color);
+    else label(g,x,y,str,size,color);
+}
+
 const char *app_init(const char *name,unsigned *w,unsigned *h) {
     calc=!strcmp(name,"calc");
     if(!calc && strcmp(name,"notes")) return NULL;
-    font=font_new("system",true);
+    font=font_new("Roboto-Regular",true);
+    medium=font_new("Roboto-Medium",true);
+    if(!calc) regular_cn=wl_body_cn();
     if(!calc) chinese=font_new("system-cn",false);
     *w=calc ? 320:560;
     *h=calc ? 428:400;
@@ -130,14 +137,14 @@ int app_click(int x,int y) {
 static void draw_calc(graph_t *g) {
     graph_clear(g,0xff182840);
     if(width<128 || height<212 || !font) return;
-    label(g,18,14,"CALCULATOR",13,0xff8fc4ee);
+    heading(g,18,14,"CALCULATOR",13,0xff8fc4ee);
     graph_draw_text_font_align(g,16,40,width-32,56,*text ? text:"0",font,
         strlen(text)>12 ? 17:32,0xffffffff,FONT_ALIGN_RIGHT|FONT_ALIGN_V_CENTER);
     int w=(width-24)/4,h=(height-122)/4;
     for(int i=0;i<16;i++) {
         int x=14+i%4*w,y=112+i/4*h;
         graph_fill_round(g,x,y,w-4,h-4,9,i==14 ? 0xff148b81:i%4==3 ? 0xff395ea0:0xff2b405d);
-        graph_draw_text_font_align(g,x,y,w-4,h-4,(char[]){keys[i],0},font,24,
+        graph_draw_text_font_align(g,x,y,w-4,h-4,(char[]){keys[i],0},medium ? medium:font,24,
                                    0xffffffff,FONT_ALIGN_CENTER);
     }
 }
@@ -159,9 +166,9 @@ static void draw_notes(graph_t *g) {
     graph_clear(g,0xfffffefa);
     if(width<192 || height<128) return;
     graph_fill_rect(g,0,0,width,52,0xfffff1cb);
-    label(g,20,14,"Notes",18,ink);
-    label(g,width-148,16,"Copy",15,blue);
-    label(g,width-78,16,"Paste",15,blue);
+    if(width>=232) heading(g,20,14,"Notes",18,ink);
+    heading(g,width-148,16,"Copy",15,blue);
+    heading(g,width-78,16,"Paste",15,blue);
     label(g,18,height-26,"Ctrl + Space    Pinyin",14,0xff678099);
     if(!*text) label(g,26,72,"Start typing...",18,0xff8793a0);
     if(!font) return;
@@ -184,7 +191,12 @@ static void draw_notes(graph_t *g) {
                 if(!smile) snprintf(glyph,sizeof(glyph),"[U+%X]",cp);
             } else if(at-start<=3) memcpy(glyph,p,at-start);
             unsigned w=smile ? 21:0,h=0;
-            font_t *face=at-start==3 && chinese ? chinese:font;
+            font_t *face=font;
+            if(at-start==3) {
+                const char *s=glyph;
+                font_t *cn=wl_cn_pick(regular_cn,chinese,next_codepoint(&s));
+                if(cn) face=cn;
+            }
             if(*glyph && *glyph!='\n') font_text_size(glyph,face,18,&w,&h);
             if(x+(int)w>=width-18) { row++; x=22; }
             if(pass==0 && start==cursor) {

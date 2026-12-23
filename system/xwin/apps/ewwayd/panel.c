@@ -63,7 +63,7 @@ void panel_bar(graph_t *g) {
     } else if(w>=350) snprintf(text,sizeof(text),"%.15s  %s  %s",*s->network ? s->network:"Network --",power,clock);
     else if(w>=190) snprintf(text,sizeof(text),"%s  %s",power,clock);
     else snprintf(text,sizeof(text),"%s",clock);
-    if(w>=76) shell_label(g,x+10,11,text,14,0xfff3f7ff);
+    if(w>=76) shell_body(g,x+10,11,w-34,text,14,0xfff3f7ff);
     if(w>84 || w<76) {
         int r=x+w-22;
         for(int i=0;i<2;i++) {
@@ -79,7 +79,7 @@ static word muted(void) { return dark ? 0xffafc2dc:0xff536984; }
 static word card(void) { return dark ? 0xff30435b:0xffe5edf7; }
 static void button(graph_t *g,int x,int y,int w,const char *name,int enabled) {
     graph_fill_round(g,x,y,w,46,12,enabled ? 0xff225da9:card());
-    shell_label(g,x+14,y+13,name,15,enabled ? 0xffffffff:muted());
+    shell_button(g,x+3,y+13,w-6,name,15,enabled ? 0xffffffff:muted());
 }
 
 static void level(graph_t *g,int x,int y,const char *name,int value,int enabled) {
@@ -100,12 +100,9 @@ static void notices(graph_t *g,const service_state_t *s,int x) {
     for(int i=0;i<n && i+page*n<(int)s->count;i++) {
         const service_notice_t *m=&s->notices[i+page*n];
         graph_fill_round(g,x,y+i*ROW,336,ROW-5,10,card());
-        char title[32],body[48];
-        snprintf(title,sizeof(title),"%.24s",m->title);
-        snprintf(body,sizeof(body),"%.33s",m->body);
-        shell_label(g,x+12,y+6+i*ROW,title,15,ink());
+        shell_heading(g,x+12,y+6+i*ROW,248,m->title,15,ink());
         shell_label(g,x+267,y+6+i*ROW,m->time,14,muted());
-        shell_label(g,x+12,y+30+i*ROW,body,14,muted());
+        shell_body(g,x+12,y+30+i*ROW,312,m->body,14,muted());
     }
     y+=n*ROW;
     button(g,x,y,95,"Back",1);
@@ -119,7 +116,7 @@ void panel_paint(graph_t *g) {
     int x=left()+16;
     graph_fill_round(g,left(),PANEL_TOP+5,WIDTH,height(),20,0x440b1727);
     graph_fill_round(g,left(),PANEL_TOP,WIDTH,height(),20,dark ? 0xff1d2c40:0xfff7f9fc);
-    shell_label(g,x,PANEL_TOP+16,history ? "Notifications":"Control center",19,ink());
+    shell_heading(g,x,PANEL_TOP+16,300,history ? "Notifications":"Control center",19,ink());
     if(progress) graph_fill_rect(g,x,PANEL_TOP+44,progress,3,0xff218d8e);
     shell_label(g,x+310,PANEL_TOP+16,"x",18,muted());
     if(history) { notices(g,s,x); return; }

@@ -178,6 +178,7 @@ def main():
     parser.add_argument("--palette-only", action="store_true")
     deployment = parser.add_mutually_exclusive_group()
     deployment.add_argument("--p7", action="store_true", help="Deploy under /home/misa/wlp7")
+    deployment.add_argument("--font-trial", action="store_true", help="Use /home/misa/wlf with P9 clients as fallback")
     deployment.add_argument("--p10", action="store_true", help="Deploy under /home/misa/wlp10")
     parser.add_argument("--reuse-p9", action="store_true", help="Place P10 external clients in wlp9")
     deployment.add_argument("--p9", action="store_true", help="Deploy under /home/misa/wlp9")
@@ -188,15 +189,17 @@ def main():
     parser.add_argument("--session", action="store_true", help="Trace build, handshake and quota checks")
     parser.add_argument("--native", type=Path, help="Use a regular virt ewwayd with /apps clients")
     args = parser.parse_args()
-    if args.reuse_p9 and (not args.p10 or args.palette_only or args.session):
-        parser.error("--reuse-p9 requires full --p10")
-    if args.daily_apps and (not (args.p9 or args.p10) or args.session):
-        parser.error("--daily-apps requires --p9 or --p10 without --session")
+    if args.font_trial and args.session:
+        parser.error("--font-trial uses a separate palette path and cannot use --session")
+    if args.reuse_p9 and (not (args.p10 or args.font_trial) or args.palette_only or args.session):
+        parser.error("--reuse-p9 requires full --p10 or --font-trial")
+    if args.daily_apps and (not (args.p9 or args.p10 or args.font_trial) or args.session):
+        parser.error("--daily-apps requires --p9, --p10 or --font-trial without --session")
     if args.session:
-        args.p5 = not (args.p6 or args.p7 or args.p8 or args.p9 or args.p10)
+        args.p5 = not (args.p6 or args.p7 or args.p8 or args.p9 or args.p10 or args.font_trial)
         args.palette_only = True
-    if args.native and (args.p5 or args.p6 or args.p7 or args.p8 or args.p9 or args.p10):
-        parser.error("Use --p5, --p6, --p7, --p8, --p9 or --p10 only with the GK build")
+    if args.native and (args.p5 or args.p6 or args.p7 or args.p8 or args.p9 or args.p10 or args.font_trial):
+        parser.error("Use --p5, --p6, --p7, --p8, --p9, --p10 or --font-trial only with the GK build")
     if not args.palette_only and not args.apps:
         parser.error("--apps is required for NSH")
     sys.path.insert(0, str(args.port.resolve()))
@@ -217,20 +220,27 @@ def main():
                 shutil.copy2(args.bin_dir / "wlnsh", args.root / "apps/nsh/wlnsh")
         else:
             version = 10 if args.p10 else 9 if args.p9 else 8 if args.p8 else 7 if args.p7 else 6 if args.p6 else 5 if args.p5 else 4
-            location = f"/home/misa/wlp{version}"
+            location = "/home/misa/wlf" if args.font_trial else f"/home/misa/wlp{version}"
             deploy = args.root / location[1:]
             deploy.mkdir(parents=True, exist_ok=True)
             shutil.copy2(args.bin_dir / "ewwayd", deploy / "ewwayd")
+            if args.font_trial:
+                (deploy.parent / "wlp9").mkdir(exist_ok=True)
+                if (args.bin_dir / "cn.ttf").is_file():
+                    shutil.copy2(args.bin_dir / "cn.ttf", deploy / "cn.ttf")
             if args.reuse_p9:
                 deploy = deploy.parent / "wlp9"
                 deploy.mkdir(exist_ok=True)
             for binary in ("palette",) if args.palette_only else ("palette", "wlnsh"):
-                shutil.copy2(args.bin_dir / binary, deploy / binary)
-            if args.p9 or args.p10:
+                target = deploy.parent / "wlp9" if args.font_trial and binary == "palette" else deploy
+                shutil.copy2(args.bin_dir / binary, target / binary)
+            if args.p9 or args.p10 or args.font_trial:
                 for binary in ("daily", "online"):
                     shutil.copy2(args.bin_dir / binary, deploy / binary)
-            if (args.p8 or args.p9 or args.p10) and (args.bin_dir / "ewok-endor.png").is_file():
-                shutil.copy2(args.bin_dir / "ewok-endor.png", deploy / "ewok-endor.png")
+            if (args.p8 or args.p9 or args.p10 or args.font_trial) and (args.bin_dir / "ewok-endor.png").is_file():
+                wallpaper = deploy.parent / "wlp8" if args.font_trial else deploy
+                wallpaper.mkdir(exist_ok=True)
+                shutil.copy2(args.bin_dir / "ewok-endor.png", wallpaper / "ewok-endor.png")
             # Keep the original wlsession account and capability drop.
             obj = work / "session.o"
             src = '#include <ewoksys/proc.h>\nint main(void){return proc_exec("/home/misa/wlp4/ewwayd gk-native");}\n'

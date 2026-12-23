@@ -31,6 +31,7 @@ static int probe(int *pid,unsigned *uuid) {
 #define EW9 P9 "ewwayd"
 #define P10 "/home/misa/wlp10/"
 #define EW10 P10 "ewwayd"
+#define WLF "/home/misa/wlf/"
 #define NSH P4 "wlnsh"
 static int prefix(const char *cmd, const char *pattern) {
     size_t n = strlen(pattern);
@@ -39,6 +40,8 @@ static int prefix(const char *cmd, const char *pattern) {
 /* Return the deployment version before normalizing the local snapshot.
  * Match complete executable names, never commands in a similarly named tree. */
 static int version(const char *cmd) {
+    if(prefix(cmd, WLF "ewwayd") || prefix(cmd,WLF "wlnsh") ||
+       prefix(cmd,WLF "daily") || prefix(cmd,WLF "online")) return 10;
     if(prefix(cmd, EW10) || prefix(cmd, P10 "wlnsh") || prefix(cmd, P10 "palette") ||
        prefix(cmd, P10 "daily") || prefix(cmd, P10 "online")) return 10;
     if(prefix(cmd, EW9) || prefix(cmd, P9 "wlnsh") || prefix(cmd, P9 "palette") ||
@@ -55,7 +58,8 @@ static const char *const modes[]={"files","terminal","settings","images","editor
                                   "network","browser","media"};
 enum { MODES=sizeof(modes)/sizeof(*modes) };
 static int mode_index(const char *cmd) {
-    const char *exe=prefix(cmd,P10 "daily") ? P10 "daily":prefix(cmd,P10 "online") ? P10 "online":
+    const char *exe=prefix(cmd,WLF "daily") ? WLF "daily":prefix(cmd,WLF "online") ? WLF "online":
+                    prefix(cmd,P10 "daily") ? P10 "daily":prefix(cmd,P10 "online") ? P10 "online":
                     prefix(cmd,P9 "daily") ? P9 "daily":prefix(cmd,P9 "online") ? P9 "online":NULL;
     if(!exe) return -1;
     const char *args=cmd+strlen(exe);
@@ -112,10 +116,16 @@ int main(void) {
             int index=mode_index(p->cmd);
             if(index>=0) { ++running[index]; app_pid[index]=p->pid; }
         }
-        if(tree==10) memmove(p->cmd,p->cmd+1,strlen(p->cmd));
-        if(tree > 4) memcpy(p->cmd, P4, sizeof(P4)-1);
+        char normalized[sizeof(p->cmd)+1];
+        const char *cmd=p->cmd;
+        if(tree>4) {
+            const char *name=strchr(cmd+sizeof("/home/misa/")-1,'/');
+            if(!name) continue;
+            snprintf(normalized,sizeof(normalized),P4 "%s",name+1);
+            cmd=normalized;
+        }
         if(p->uid != user.uid || p->gid != user.gid) ++bad;
-        if(exact(p->cmd, EW " gk-native") || exact(p->cmd, EW4 " gk-native")) {
+        if(exact(cmd, EW " gk-native") || exact(cmd, EW4 " gk-native")) {
             if(p->pid!=listener || p->uuid!=listener_uuid) { ++inherited; continue; }
             ++compositor;
             if(tree == 10) ++p10;
@@ -128,19 +138,19 @@ int main(void) {
             native_pid = p->pid;
             native_uuid = p->uuid;
         }
-        if(exact(p->cmd, EW " app notes") || exact(p->cmd, EW4 " app notes")) {
+        if(exact(cmd, EW " app notes") || exact(cmd, EW4 " app notes")) {
             ++notes;
             notes_pid = p->pid;
         }
-        if(exact(p->cmd, EW " app calc") || exact(p->cmd, EW4 " app calc")) {
+        if(exact(cmd, EW " app calc") || exact(cmd, EW4 " app calc")) {
             ++calc;
             calc_pid = p->pid;
         }
-        if(exact(p->cmd, P4 "palette")) { ++palette; palette_pid = p->pid; }
-        if(exact(p->cmd, NSH " --gallery") || exact(p->cmd, NSH " /apps/nsh/res/gallery/App.tsx")) { ++gallery; gallery_pid = p->pid; }
-        if(exact(p->cmd, NSH " --gomoku") || exact(p->cmd, NSH " /apps/gomoku/res/App.tsx")) { ++gomoku; gomoku_pid = p->pid; }
-        if(exact(p->cmd, NSH " --activity") || exact(p->cmd, NSH " /apps/activity/res/App.tsx")) { ++activity; activity_pid = p->pid; }
-        if(exact(p->cmd, NSH) || exact(p->cmd, NSH " /apps/nsh/res/App.tsx")) { ++nsh; nsh_pid = p->pid; }
+        if(exact(cmd, P4 "palette")) { ++palette; palette_pid = p->pid; }
+        if(exact(cmd, NSH " --gallery") || exact(cmd, NSH " /apps/nsh/res/gallery/App.tsx")) { ++gallery; gallery_pid = p->pid; }
+        if(exact(cmd, NSH " --gomoku") || exact(cmd, NSH " /apps/gomoku/res/App.tsx")) { ++gomoku; gomoku_pid = p->pid; }
+        if(exact(cmd, NSH " --activity") || exact(cmd, NSH " /apps/activity/res/App.tsx")) { ++activity; activity_pid = p->pid; }
+        if(exact(cmd, NSH) || exact(cmd, NSH " /apps/nsh/res/App.tsx")) { ++nsh; nsh_pid = p->pid; }
     }
     free(ps);
     int consumed = absent("/etc/init0.rd");

@@ -13,7 +13,7 @@
 #include <ewoksys/proc.h>
 #include <ewoksys/syscall.h>
 #include <ewoksys/vfs.h>
-#include <font/font.h>
+#include "typography.h"
 #include <graph/graph_png.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -100,7 +100,7 @@ static graph_t *wall,*icons[APP_COUNT],*logo;
 #ifdef EWWAYD_GK_NATIVE
 int shell_p4_path;
 #endif
-static font_t *font,*chinese;
+static font_t *font,*medium,*chinese,*regular_cn;
 static int menu,pressed,ime,offset,soft,shift;
 static char composition[25];
 static const char *choices="";
@@ -182,8 +182,13 @@ void shell_init(void) {
         panel_theme(prefs&(1<<16));
         klog("SHELL_PREFS_LOADED\n");
     }
-    font=font_new("system",true);
+    font=font_new("Roboto-Regular",true);
+    medium=font_new("Roboto-Medium",true);
+    regular_cn=wl_body_cn();
     chinese=font_new("system-cn",false);
+    klog("WL_FONTS body=%s title=%s han=%s han_title=%s\n",
+         font ? font->name:"-",medium ? medium->name:"-",
+         regular_cn ? regular_cn->name:"-",chinese ? chinese->name:"-");
     logo=icon("/usr/system/icons/ewok.png",26);
     fsinfo_t st;
     int external=native_mode;
@@ -195,6 +200,23 @@ void shell_init(void) {
     exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
     daily=online=NULL;
     int group=shell_p4_path;
+    if(group==GK_FONT_TRIAL) {
+        /* Allow an incremental typography trial without replacing any P9 binary. */
+        exe=GK_FONT_DIR "ewwayd";
+#define STAGED(file) (!vfs_get_by_name(GK_FONT_DIR file,&st) && st.type==FS_TYPE_FILE && st.stat.size)
+        daily=STAGED("daily") ? GK_FONT_DIR "daily":"/home/misa/wlp9/daily";
+        online=STAGED("online") ? GK_FONT_DIR "online":"/home/misa/wlp9/online";
+        int local_nsh=STAGED("wlnsh");
+#undef STAGED
+#define TRIAL_NSH(args) (local_nsh ? GK_FONT_DIR "wlnsh" args:"/home/misa/wlp9/wlnsh" args)
+        nsh_path=apps[2].command=TRIAL_NSH("");
+        apps[3].command="/home/misa/wlp9/palette";
+        apps[4].command=TRIAL_NSH(" --gallery");
+        apps[5].command=TRIAL_NSH(" --gomoku");
+        apps[6].command=TRIAL_NSH(" --activity");
+#undef TRIAL_NSH
+        klog("WL_FONT_APPS daily=%s online=%s nsh=%s\n",daily,online,nsh_path);
+    }
     if(group==10) {
         /* Keep app binaries together. Built-ins always use this compositor. */
         static const char *const names[]={"wlnsh","palette","daily","online"};
@@ -264,8 +286,8 @@ void shell_init(void) {
     }
     graph_t *src=NULL;
 #ifdef EWWAYD_GK_NATIVE
-    if(shell_p4_path==10) src=png_image_new("/home/misa/wlp10/ewok-endor.png");
-    if(!src && (shell_p4_path==9 || shell_p4_path==10)) {
+    if(shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL) src=png_image_new("/home/misa/wlp10/ewok-endor.png");
+    if(!src && (shell_p4_path==9 || shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL)) {
         src=png_image_new("/home/misa/wlp9/ewok-endor.png");
         if(!src) src=png_image_new("/home/misa/wlp8/ewok-endor.png");
     }
@@ -293,6 +315,8 @@ void shell_finish(void) {
     if(wall) graph_free(wall);
     if(logo) graph_free(logo);
     for(int i=0;i<APP_COUNT;i++) if(icons[i]) graph_free(icons[i]);
+    if(medium) font_free(medium);
+    if(regular_cn) font_free(regular_cn);
     if(chinese) font_free(chinese);
     if(font) font_free(font);
 }
@@ -621,11 +645,42 @@ int shell_cli(const char *name) {
 }
 #endif
 
+/* Measure and paint with the same face for each Unicode scalar. Keep
+ * labels inside their controls even with proportional fonts. */
+static int run(graph_t *g,int x,int y,int width,const char *s,int size,word color,int strong) {
+    int used=0;
+    while(*s) {
+        unsigned cp=next_codepoint(&s);
+        font_t *face=strong && medium ? medium:font;
+        if(cp>=0x2e80) {
+            font_t *cn=strong ? chinese:wl_cn_pick(regular_cn,chinese,cp);
+            if(cn) face=cn;
+        }
+        if(!face) break;
+        unsigned advance;
+        font_char_size(cp,face,size,&advance,NULL);
+        if((int)advance>width-used) break;
+        if(g) graph_draw_unicode_font(g,x+used,y,cp,face,size,color,NULL,NULL);
+        used+=advance;
+    }
+    return used;
+}
+
+void shell_heading(graph_t *g,int x,int y,int width,const char *s,int size,word color) {
+    run(g,x,y,width,s,size,color,1);
+}
+
+void shell_body(graph_t *g,int x,int y,int width,const char *s,int size,word color) {
+    run(g,x,y,width,s,size,color,0);
+}
+
 void shell_label(graph_t *g,int x,int y,const char *s,int size,word color) {
-    font_t *face=font;
-    for(const unsigned char *c=(const unsigned char *)s; *c; c++)
-        if(*c>=128 && chinese) { face=chinese; break; }
-    if(face) graph_draw_text_font(g,x,y,s,face,size,color);
+    run(g,x,y,g->w-x,s,size,color,0);
+}
+
+void shell_button(graph_t *g,int x,int y,int width,const char *s,int size,word color) {
+    int used=run(NULL,0,0,width,s,size,color,1);
+    shell_heading(g,x+(width-used)/2,y,width,s,size,color);
 }
 static void image(graph_t *g,int x,int y,graph_t *src) {
     if(src) graph_blt_alpha_cpu(src,0,0,src->w,src->h,g,x,y,src->w,src->h,255);
@@ -656,20 +711,20 @@ void shell_paint(graph_t *g) {
     int mid=g->w/2,base=g->h-50;
     graph_fill_rect(g,0,0,g->w,40,dark ? 0xff0d1522:0xff152539);
     image(g,16,7,logo);
-    shell_label(g,50,9,"EwokOS",17,0xffffffff);
-    if(g->w>=620) shell_label(g,145,10,g->w<850 ? "Apps":"Applications",14,0xffc9d6e7);
+    shell_heading(g,50,9,85,"EwokOS",17,0xffffffff);
+    if(g->w>=620) shell_heading(g,145,10,123,g->w<850 ? "Apps":"Applications",14,0xffc9d6e7);
     if(g->w>=752) {
-        shell_label(g,284,10,"Overview",15,0xffe9edf6);
+        shell_heading(g,284,10,90,"Overview",15,0xffe9edf6);
         for(int i=0;i<2;i++) {
             graph_fill_round(g,380+i*46,5,40,30,7,i==wm_space ? 0xff246bd3:0xff344863);
-            shell_label(g,395+i*46,10,i ? "2":"1",15,0xffffffff);
+            shell_button(g,380+i*46,10,40,i ? "2":"1",15,0xffffffff);
         }
     }
     panel_bar(g);
-    shell_label(g,g->w-235,10,ime ? "Pinyin":"ABC",15,0xff8bdccd);
+    shell_heading(g,g->w-235,10,94,ime ? "Pinyin":"ABC",15,0xff8bdccd);
     if(text_enabled(focus) && focus->id[EW_INPUT]) {
         graph_fill_round(g,g->w-132,5,120,30,8,soft ? 0xff246bd3:0xff344863);
-        shell_label(g,g->w-114,11,soft ? "Hide keys":"Keyboard",14,0xffe9edf6);
+        shell_button(g,g->w-132,11,120,soft ? "Hide keys":"Keyboard",14,0xffe9edf6);
     } else shell_label(g,g->w-120,10,"Wayland",15,0xffe9edf6);
     if(half_width) graph_fill_round(g,mid-half_width,base-31,2*half_width,72,24,0x340b1727);
     if(half_width) graph_fill_round(g,mid-half_width,base-35,2*half_width,72,24,paper);
@@ -678,7 +733,7 @@ void shell_paint(graph_t *g) {
         if(!dock[i]) continue;
         int x=mid+dock[i];
         peer_t *p=find_app(i);
-        if(!icons[i]) shell_label(g,x-20,base-8,i==1 ? "Calc":apps[i].title,14,ink);
+        if(!icons[i]) shell_button(g,x-32,base-8,64,i==1 ? "Calc":apps[i].title,14,ink);
         image(g,x-22,base-24,icons[i]);
         if(p && p->conn->minimized) {
             graph_fill_round(g,x-10,base+24,8,4,2,0xffcb721b);
@@ -695,7 +750,7 @@ void shell_paint(graph_t *g) {
         graph_fill_round(g,13,52,296,height,16,0x440b1727);
         graph_fill_round(g,12,48,296,height,16,paper);
         const char *section=menu_page==1 ? "DAILY":menu_page==2 ? "ONLINE":"APPLICATIONS";
-        shell_label(g,32,62,section,13,muted);
+        shell_heading(g,32,62,254,section,13,muted);
         for(int r=0;r<MENU_ROWS;r++) {
             int i=page_app(menu_page,r),y=92+r*54;
             if(i<0) break;
@@ -704,18 +759,18 @@ void shell_paint(graph_t *g) {
             shell_label(g,84,y+10,i==6 ? "Activity":apps[i].title,17,ink);
             if(p) graph_fill_round(g,18,y+18,8,8,4,p==focus ? 0xff246bd3:muted);
             graph_fill_round(g,250,y,48,44,10,pinned[i] ? 0xff225da9:dark ? 0xff30435b:0xffe5edf7);
-            shell_label(g,256,y+12,pinned[i] ? "Unpin":" Pin",13,pinned[i] ? 0xffffffff:ink);
+            shell_button(g,250,y+12,48,pinned[i] ? "Unpin":"Pin",13,pinned[i] ? 0xffffffff:ink);
         }
         if(paged) {
             graph_fill_round(g,22,MENU_FOOT,56,44,10,0xff225da9);
             graph_fill_round(g,242,MENU_FOOT,56,44,10,0xff225da9);
             shell_label(g,43,MENU_FOOT+10,"<",18,0xffffffff);
             shell_label(g,263,MENU_FOOT+10,">",18,0xffffffff);
-            shell_label(g,99,MENU_FOOT+12,"Switch window",14,muted);
+            shell_button(g,78,MENU_FOOT+12,164,"Switch window",14,muted);
         } else shell_label(g,32,99+row_count*54,gk_mode ? "Switch windows":"Alt + Tab     Switch windows",14,muted);
         if(recent_count && g->w>=550) {
             graph_fill_round(g,318,48,220,56+54*recent_count,16,paper);
-            shell_label(g,338,62,"RECENT",13,muted);
+            shell_heading(g,338,62,180,"RECENT",13,muted);
             for(int r=0;r<recent_count;r++) {
                 int i=recent[r],y=92+r*54;
                 image(g,330,y,icons[i]);
@@ -728,9 +783,9 @@ void shell_paint(graph_t *g) {
         graph_fill_round(g,x,y,420,50,14,0xff152539);
         char status[80];
         snprintf(status,sizeof(status),"%s  %s",notice<0 ? "":apps[notice].title,message);
-        shell_label(g,x+16,y+15,status,15,0xfff7f9fc);
+        shell_body(g,x+16,y+15,318,status,15,0xfff7f9fc);
         if(notice>=0 && pending[notice].pid && !pending[notice].cancel)
-            shell_label(g,x+340,y+15,"Cancel",15,0xffffb68a);
+            shell_heading(g,x+340,y+15,76,"Cancel",15,0xffffb68a);
     }
 }
 
@@ -810,8 +865,7 @@ void shell_overlay_paint(graph_t *g) {
             key=upper;
         }
         int size=action || span>1 ? 15:19;
-        int width=(unsigned char)key[0]>=128 ? (i ? 12:30):(int)strlen(key)*(size+1)/2;
-        shell_label(g,mid-width/2,base-size/2-2,key,size,ink);
+        shell_button(g,x+4,base-size/2-2,span*b.w-8,key,size,ink);
     }
 }
 
@@ -1030,8 +1084,8 @@ int shell_key(unsigned code,int down,unsigned mods) {
 
 void shell_overview(graph_t *g) {
     graph_fill_rect(g,0,0,g->w,g->h,0xff122138);
-    shell_label(g,48,24,"Windows   /   Choose a window to restore it",20,0xffe9edf6);
-    shell_label(g,g->w-120,26,"Close",17,0xff8bdccd);
+    shell_heading(g,48,24,g->w-180,"Windows   /   Choose a window to restore it",20,0xffe9edf6);
+    shell_heading(g,g->w-120,26,100,"Close",17,0xff8bdccd);
     for(int i=0;i<wm_count;i++) {
         peer_t *p=wm_stack[i];
         connection_t *c=p->conn;
@@ -1047,7 +1101,6 @@ void shell_overview(graph_t *g) {
         char caption[96];
         snprintf(caption,sizeof(caption),"%d  %s%s",c->workspace+1,c->minimized ? "[-] ":"",
                  c->title[0] ? c->title:"Wayland");
-        if((r.w-20)/13<(int)sizeof(caption)) caption[(r.w-20)/13]=0;
-        shell_label(g,r.x+10,r.y+8,caption,15,0xffe9edf6);
+        shell_heading(g,r.x+10,r.y+8,r.w-20,caption,15,0xffe9edf6);
     }
 }
