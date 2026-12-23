@@ -1,5 +1,7 @@
 # EwokOS 上的 Wayland 桌面可行性研究
 
+后续开发见 [Wayland 桌面目标架构与实施路线](Wayland-architecture-roadmap.md)，涵盖 P5 优化步骤、P6–P10 依赖、真机验收指标和回退方案。
+
 调研基线为 `a2f2d132e`，首个目标平台为 AArch64 QEMU。这里的“兼容”指在 EwokOS 上重新编译的客户端能通过标准 Wayland 协议互通。运行 Linux ELF、完整 GNOME/KDE 或现有 GTK/Qt 应用还需要独立的运行时和工具包移植。
 
 ## P4 原生 NSH 应用
