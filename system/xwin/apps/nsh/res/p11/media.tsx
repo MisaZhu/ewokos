@@ -67,4 +67,4 @@ function App() {
     </Row>
   </Page>;
 }
-mount(() => <Window id="main">{App}</Window>);
+mount(() => <Window id="main" renderer="nsh-xwin">{App}</Window>);

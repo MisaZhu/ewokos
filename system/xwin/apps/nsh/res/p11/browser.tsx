@@ -14,7 +14,7 @@ function navigate(action, value = 0) {
   } catch (_) { error.set(tr("Invalid address", "地址无效")); }
 }
 function App() {
-  setInterval(() => { if(model().loading) navigate(0); }, 160);
+  setInterval(() => { if(model().loading) { const result=p11Service(0); if(!result.loading) model.set(result); } }, 160);
   const state = model();
   return <Page title={tr("Browser", "浏览器")}>
     <Row>
@@ -37,4 +37,4 @@ function App() {
     </Row>
   </Page>;
 }
-mount(() => <Window id="main">{App}</Window>);
+mount(() => <Window id="main" renderer="nsh-xwin">{App}</Window>);

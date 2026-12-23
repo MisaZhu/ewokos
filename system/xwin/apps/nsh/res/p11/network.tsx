@@ -46,4 +46,4 @@ function App() {
     </Scroll>
   </Page>;
 }
-mount(() => <Window id="main">{App}</Window>);
+mount(() => <Window id="main" renderer="nsh-xwin">{App}</Window>);

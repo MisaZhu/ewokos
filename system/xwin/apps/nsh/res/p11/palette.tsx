@@ -21,4 +21,4 @@ function App() {
       tr("Tap a color to copy","点击色块复制色值")} />
   </Page>;
 }
-mount(() => <Window id="main">{App}</Window>);
+mount(() => <Window id="main" renderer="nsh-xwin">{App}</Window>);
