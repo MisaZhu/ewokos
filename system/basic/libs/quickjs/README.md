@@ -1,8 +1,8 @@
 # QuickJS-ng for EwokOS
 
 The core sources, generated builtin headers and MIT license come from
-[quickjs-ng/quickjs](https://github.com/quickjs-ng/quickjs/tree/7b5f588e0f9b643e2996f291bfc861abeaceddc2)
-at commit `7b5f588e0f9b643e2996f291bfc861abeaceddc2` (0.17.0).
+[quickjs-ng/quickjs](https://github.com/quickjs-ng/quickjs/tree/d7215b0ad3fc2c562e8317fd9bca058fd4863804)
+at commit `d7215b0ad3fc2c562e8317fd9bca058fd4863804` (0.18.0).
 The command-line tools and QuickJS libc bindings are omitted.
 
 The AArch64 basic SDK build installs `include/quickjs.h` and `lib/libquickjs.a`.
