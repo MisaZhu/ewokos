@@ -1,6 +1,9 @@
 #ifndef EWWAYD_NATIVE_H
 #define EWWAYD_NATIVE_H
 #include "server.h"
+#ifdef EWWAYD_GK_NATIVE
+int native_stats(void);
+#endif
 int native_session(void);
 int native_init(void);
 void native_poll(void);

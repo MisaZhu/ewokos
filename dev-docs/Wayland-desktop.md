@@ -36,6 +36,35 @@ python3 -B porting.qemu/test_wayland_native.py --rotate 1 --split --output /tmp/
 python3 -B porting.qemu/test_wayland_shell.py --output /tmp/ew-shell
 ```
 
+### Gaokun3 独立桌面
+
+实机使用 USB 启动。保留 v6 原板级 BSP 和 `bddb82be2` 内核基线，仅回移 `git diff 4149e6f75 9007262e3 -- kernel` 涉及的四个文件。保留原调度器、16 KiB 页和设备初始化。编译前复建的旧内核必须与实际 ESP 文件一致。本次旧版与新版均为 967104 字节。
+
+| 文件 | SHA-256 |
+|---|---|
+| 原始 8GEN3/KERNEL.BIN | `b62ff0a2c2467aff65405167323596fb9f539c46e0e46b39b2efb76e68b508d2` |
+| 带共享内存传输的内核 | `b5e437ef0db3a3566bbfced17b91ed23dfd4234094c2bb0eb14d77ad1ea22ba9` |
+
+以下命令在仓库根目录运行。SDK 指向使用当前 P3 用户态构建的 8gen3 SDK 绝对路径。原生版使用标准 wl_shm 和 SCM_RIGHTS，独占桌面直接读取面板、USB 和蓝牙输入。键盘驱动提供翻译后的字符，无法完整还原物理按键时序。
+
+```sh
+D=system/xwin/apps/ewwayd
+make -B -C "$D" ARCH=aarch64 HW=8gen3 BUILD_DIR="$SDK" WAYLAND_GK_NATIVE=yes
+SDK="$SDK" sh "$D/tests/build-upstream.sh" "$D/aarch64/gk-native/waytest"
+cc -std=c99 -Wall -Wextra -Werror "$D/tests/gk-input.c" -o /tmp/gk-input && /tmp/gk-input
+python3 -B "$D/tests/test_gk_native.py" --sdk "$SDK" --port "$PWD/porting.qemu"
+```
+
+先用原桌面启动新内核并验证 wlshmtest，再按[一次性会话说明](../system/xwin/apps/ewwayd/tests/gaokun3/README.md)准备用户态。一次性入口会在启动服务前自行删除，后续开机使用原 init.rd，保留新内核。原内核需通过外部主机单独恢复。保留 SSH，禁止在 XWin 已接管显示时再启动该原生会话。
+
+#### 2026-12-23 真机结果
+
+EFI 分区先做本地备份，只更新内核簇链中的 363 个扇区，写后完整回读 64 MiB 与目标一致。原版 wlshmtest 在旧内核第 103 行失败，更新后同一程序在 Misa 和独立 Wayland 会话均通过。板端原 /etc/init.rd 校验值未变。
+
+独立启动后 wl_status 返回 ok=1、consumed=1、guard=1、x=0、native=1、wrong_user=0，/dev/x 不存在。SSH 保持可用，逻辑显示为 2560×1600。现场确认桌面可见、触摸能打开便笺。便笺与计算器同屏时两个进程及画布特征均已确认。
+
+上游客户端 waytest popup 完成注册、首个配置、输出进入、首帧、弹窗显示与销毁。96×48 弹窗覆盖 4608 个像素，关闭后对应色块采样从 11392 恢复到 16000。退出上游客户端后两应用画面恢复。显示计数来自逻辑画布。标准数据设备选择传输的两轮回归在 QEMU 中通过，实体键盘、蓝牙输入和标准选择传输未在本次实机中验证。
+
 ### Gaokun3 旧内核上的嵌套测试
 
 已在运行 Misa 的 8gen3 真机以普通账户测试。板端标准版可以启动宿主，wlshmtest 却在第 103 行失败，发送不受支持的套接字 FD 时没有得到预期的拒绝。标准演示客户端随即退出。对应的旧内核源码没有 PX_MEMFD 等操作。不要将 QEMU 的 virt 镜像直接用于该硬件。

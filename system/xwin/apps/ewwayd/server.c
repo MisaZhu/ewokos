@@ -704,7 +704,14 @@ int main(int argc,char **argv) {
     else if(argc>1 && strcmp(argv[1],"client")) return 1;
     klog("EWWAYD_LEGACY AF_UNIX+SysV no-SCM_RIGHTS\n");
 #else
+#ifdef EWWAYD_GK_NATIVE
+    if(argc==2 && !strcmp(argv[1],"capture")) return native_stats();
+    native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
+    if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))
+        return 1;
+#else
     native_mode=argc==2 && !strcmp(argv[1],"native");
+#endif
     if(argc==2 && !strcmp(argv[1],"negative")) return negative_client();
 #endif
     if(argc>=2 && !strcmp(argv[1],"client")) return demo_client(argc,argv);

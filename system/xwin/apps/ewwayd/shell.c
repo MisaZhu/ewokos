@@ -104,9 +104,14 @@ static void launch(int app) {
 #endif
         input_child_close();
         server_child_close();
+#ifdef EWWAYD_GK_NATIVE
+        proc_exec(app ? "/home/misa/wlnative/ewwayd app calc":
+                        "/home/misa/wlnative/ewwayd app notes");
+#else
         if(gk_mode) proc_exec(app ? "/home/misa/wlp3e890/ewwayd app calc":
                                        "/home/misa/wlp3e890/ewwayd app notes");
         else proc_exec(app ? "/apps/ewwayd/ewwayd app calc":"/apps/ewwayd/ewwayd app notes");
+#endif
         klog("SHELL_EXEC_FAIL\n");
         exit(1);
     }
@@ -175,7 +180,7 @@ void shell_paint(graph_t *g) {
 int shell_mouse(int x,int y,int down) {
     if(pressed) { if(down<0) pressed=0; return 1; }
     if(down<=0) return 0;
-#ifdef EWWAYD_LEGACY
+#if defined(EWWAYD_LEGACY) || defined(EWWAYD_GK_NATIVE)
     if(y>=0 && y<40 && x>=desktop_w-248 && x<desktop_w-140) {
         shell_key(57,1,4);
     } else if(y>=0 && y<40 && x>=0 && x<270) {
@@ -187,7 +192,7 @@ int shell_mouse(int x,int y,int down) {
     } else if(menu) {
         menu=0;
         if(x>=12 && x<308 && y>=92 && y<200) launch((y-92)/54);
-#ifdef EWWAYD_LEGACY
+#if defined(EWWAYD_LEGACY) || defined(EWWAYD_GK_NATIVE)
         else if(x>=12 && x<308 && y>=200 && y<244) shell_cycle();
 #endif
     } else if(y>=desktop_h-85 && y<desktop_h-13 &&

@@ -7,6 +7,10 @@
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
+#include <stdio.h>
+
+/* Keep serial regression markers and make progress visible in an SSH tty. */
+#define REPORT(...) do { klog(__VA_ARGS__); printf(__VA_ARGS__); fflush(stdout); } while(0)
 
 enum { WIDTH=320, HEIGHT=200, SIZE=4*WIDTH*HEIGHT };
 static struct wl_compositor *compositor;
@@ -14,7 +18,7 @@ static struct wl_shm *shm;
 static struct xdg_wm_base *shell;
 static int configured, released, framed, closed, pong;
 
-#define CHECK(e) do { if(!(e)) { klog("UPSTREAM_FAIL line=%d errno=%d\n", __LINE__, errno); return 1; } } while(0)
+#define CHECK(e) do { if(!(e)) { REPORT("UPSTREAM_FAIL line=%d errno=%d\n", __LINE__, errno); return 1; } } while(0)
 
 static void ping(void *data,struct xdg_wm_base *wm,uint32_t serial) {
     xdg_wm_base_pong(wm,serial);
@@ -130,7 +134,7 @@ static int probe_selection(struct wl_display *display,struct wl_surface *surface
     keyboard=wl_seat_get_keyboard(seat);
     CHECK(keyboard && !wl_keyboard_add_listener(keyboard,&keyboard_listener,NULL));
     CHECK(wl_display_roundtrip(display)>=0 && keymap_ok && key_surface==surface);
-    klog("UPSTREAM_KEY_READY\n");
+    REPORT("UPSTREAM_KEY_READY\n");
     while(!key_serial) CHECK(!closed && wl_display_dispatch(display)>=0);
     CHECK(key_surface==surface);
     for(int i=0;i<2;i++) {
@@ -170,8 +174,8 @@ static int probe_selection(struct wl_display *display,struct wl_surface *surface
     wl_data_offer_destroy(offer);
     offer=NULL;
     CHECK(wl_display_roundtrip(display)>=0);
-    klog("UPSTREAM_SOURCE_DROP_OK\n");
-    klog("UPSTREAM_SELECTION_OK transfers=%d cancelled=%d\n",sent,cancelled);
+    REPORT("UPSTREAM_SOURCE_DROP_OK\n");
+    REPORT("UPSTREAM_SELECTION_OK transfers=%d cancelled=%d\n",sent,cancelled);
     return 0;
 }
 
@@ -265,14 +269,14 @@ static int probe_popup(struct wl_display *display,struct xdg_surface *parent) {
     wl_surface_damage(surface,0,0,W,H);
     wl_surface_commit(surface);
     while(!released || !framed) CHECK(!closed && wl_display_dispatch(display)>=0);
-    klog("UPSTREAM_POPUP_OK\n");
+    REPORT("UPSTREAM_POPUP_OK\n");
     sleep(4); /* Give the external QMP probe time to sample the overlay. */
     wl_buffer_destroy(buf);
     xdg_popup_destroy(popup);
     xdg_surface_destroy(xdg);
     wl_surface_destroy(surface);
     CHECK(wl_display_roundtrip(display)>=0);
-    klog("UPSTREAM_POPUP_DESTROY_OK\n");
+    REPORT("UPSTREAM_POPUP_DESTROY_OK\n");
     return 0;
 }
 
@@ -295,7 +299,7 @@ int main(int argc,char **argv) {
     struct wl_registry *registry=wl_display_get_registry(display);
     CHECK(registry && !wl_registry_add_listener(registry,&registry_listener,NULL));
     CHECK(wl_display_roundtrip(display)>=0 && compositor && shm && shell);
-    klog("UPSTREAM_REGISTRY_OK\n");
+    REPORT("UPSTREAM_REGISTRY_OK\n");
 
     struct wl_surface *surface=wl_compositor_create_surface(compositor);
     CHECK(surface && !wl_surface_add_listener(surface,&outputs_listener,NULL));
@@ -306,7 +310,7 @@ int main(int argc,char **argv) {
     xdg_toplevel_set_title(top,"libwayland-client");
     wl_surface_commit(surface);
     CHECK(wl_display_roundtrip(display)>=0 && configured && pong);
-    klog("UPSTREAM_CONFIGURE_OK\n");
+    REPORT("UPSTREAM_CONFIGURE_OK\n");
 
     int fd=memfd_create("upstream",0);
     CHECK(fd>=0 && !ftruncate(fd,SIZE));
@@ -338,10 +342,10 @@ int main(int argc,char **argv) {
         struct head *h=&heads[i];
         CHECK(h->geometry && h->mode);
         if(h->entered) entered++;
-        klog("UPSTREAM_OUTPUT %u x=%d y=%d w=%d h=%d entered=%d\n",i,h->x,h->y,h->w,h->h,h->entered);
+        REPORT("UPSTREAM_OUTPUT %u x=%d y=%d w=%d h=%d entered=%d\n",i,h->x,h->y,h->w,h->h,h->entered);
     }
     CHECK(entered);
-    klog("UPSTREAM_FRAME_OK\n");
+    REPORT("UPSTREAM_FRAME_OK\n");
     if(test_selection) CHECK(!probe_selection(display,surface));
     if(argc>1 && !strcmp(argv[1],"popup")) CHECK(!probe_popup(display,xdg));
     while(!closed) CHECK(wl_display_dispatch(display)>=0);
