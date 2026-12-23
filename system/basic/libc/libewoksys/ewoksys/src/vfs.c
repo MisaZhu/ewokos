@@ -54,9 +54,10 @@ typedef struct {
  *
  * vfsd keeps only one read and one write waiter per pid, so a multi-fd
  * poll() registering on several nodes leaves only the LAST registration
- * armed — events on the evicted nodes can never wake the block. An
- * infinite timeout therefore must not block forever: it sleeps on this
- * bounded deadline and re-checks every fd level-triggered each round.
+ * armed — events on the evicted nodes can never wake the block. Every
+ * multi-fd wait therefore sleeps on this bounded deadline and re-checks
+ * every fd level-triggered each round; a finite timeout only bounds how
+ * long that repeats, it must not become one uninterrupted sleep.
  *
  * Ramp instead of a flat sleep: catch the common sub-millisecond refill
  * on the first retry (a flat 10ms/20ms would cap a relay such as
@@ -1807,6 +1808,13 @@ static uint32_t vfs_get_poll_events_cached(int fd, const fsinfo_t* info) {
     return sticky;
 }
 
+static uint64_t poll_now_ns(void) {
+    uint64_t ns;
+    if(kernel_tic_nsec(&ns) != 0)
+        return (uint64_t)kernel_tic_ms(0) * 1000000ULL;
+    return ns;
+}
+
 int vfs_poll(vfs_pollfd_t* fds, int num, int timeout) {
     if(num <= 0)
         return -1;
@@ -1815,9 +1823,8 @@ int vfs_poll(vfs_pollfd_t* fds, int num, int timeout) {
     poll_fd_cache_t* cache = NULL;
     bool registered = false;
     uint32_t backoff_us = VFS_POLL_BACKOFF_START_US;
-    uint64_t start_ms = 0;
-    if(timeout > 0)
-        start_ms = kernel_tic_ms(0);
+    uint64_t start_ns = timeout > 0 ? poll_now_ns() : 0;
+    uint64_t timeout_ns = timeout > 0 ? (uint64_t)timeout * 1000000ULL : 0;
 
     cache = (poll_fd_cache_t*)calloc((size_t)num, sizeof(poll_fd_cache_t));
     if(cache == NULL)
@@ -1852,13 +1859,8 @@ int vfs_poll(vfs_pollfd_t* fds, int num, int timeout) {
             break;
 
         /* Phase 2: Check timeout */
-        if(timeout == 0)
+        if(timeout == 0 || (timeout > 0 && poll_now_ns() - start_ns >= timeout_ns))
             break;
-        if(timeout > 0) {
-            uint64_t now_ms = kernel_tic_ms(0);
-            if((now_ms - start_ms) >= (uint64_t)timeout)
-                break;
-        }
 
         /*
          * Phase 3: Register a waiter for every valid fd.
@@ -1922,65 +1924,39 @@ int vfs_poll(vfs_pollfd_t* fds, int num, int timeout) {
         if(ready_during_register)
             continue; /* Events appeared during registration, re-do full check */
 
-        /*
-         * Phase 5: Really sleep until a registered source wakes us.
-         *
-         * Single fd: block scoped to that node token (vfsd wakes registered
-         * poll waiters with proc_wakeup_by(pid, node); piped uses the pipe
-         * ring token). Multiple fds: a generic block, released by ANY node
-         * token wake — a wake from any registered source carries a non-zero
-         * token. But vfsd armed only the LAST registered node (one read
-         * waiter per pid), so fds evicted from the waiter slot never raise
-         * a wake: with an infinite timeout the block below must stay bounded
-         * by the capped backoff, otherwise input on an evicted fd (telnet's
-         * keyboard, evicted by its socket registration) is lost forever.
-         * proc_block_timeout discards the latched generic token-0 wakes our
-         * registration IPCs left behind and honours the deadline, so a
-         * finite timeout no longer degrades into a usleep/probe spin loop:
-         * an idle waiter issues zero readiness IPCs until an event edge or
-         * its deadline arrives.
-         */
-        if(num == 1) {
-            if(timeout < 0) {
-                if(wait_node != 0)
-                    proc_block_by(wait_node);
-                else
-                    proc_block();
-            }
-            else {
-                uint64_t elapsed = kernel_tic_ms(0) - start_ms;
-                uint64_t remaining_us = ((uint64_t)timeout > elapsed) ?
-                        ((uint64_t)timeout - elapsed) * 1000 : 1;
-                if(remaining_us > 0xffffffffULL)
-                    remaining_us = 0xffffffffULL;
-                if(wait_node != 0)
-                    proc_block_timeout(wait_node, (uint32_t)remaining_us);
-                else
-                    usleep((uint32_t)remaining_us);
-            }
+        /* Phase 5: single-device waits are scoped to their wake token.
+         * A pipe edge can race PIPE_POLL_WAIT, and vfsd may evict all but
+         * the last device registration. Bound both finite and indefinite
+         * waits in those cases so libuv sees readiness on the next scan. */
+        if(num == 1 && timeout < 0 && !cache[0].pipe_wait) {
+            if(wait_node != 0)
+                proc_block_by(wait_node);
+            else
+                proc_block();
+            continue;
         }
-        else {
-            if(timeout < 0) {
-                /*
-                 * Never block unbounded here: vfsd armed only the LAST
-                 * registered node (one read waiter per pid), so events on
-                 * the evicted fds never wake us — they are caught by the
-                 * level-triggered re-check after this bounded deadline.
-                 */
-                proc_block_timeout(0, backoff_us);
-                if(backoff_us < VFS_MULTI_POLL_BACKOFF_US) {
-                    backoff_us *= 2;
-                    if(backoff_us > VFS_MULTI_POLL_BACKOFF_US)
-                        backoff_us = VFS_MULTI_POLL_BACKOFF_US;
-                }
-            }
-            else {
-                uint64_t elapsed = kernel_tic_ms(0) - start_ms;
-                uint64_t remaining_us = ((uint64_t)timeout > elapsed) ?
-                        ((uint64_t)timeout - elapsed) * 1000 : 1;
-                if(remaining_us > 0xffffffffULL)
-                    remaining_us = 0xffffffffULL;
-                proc_block_timeout(0, (uint32_t)remaining_us);
+        uint32_t slice = 0xffffffffU;
+        if(timeout > 0) {
+            uint64_t elapsed = poll_now_ns() - start_ns;
+            if(elapsed >= timeout_ns)
+                break;
+            uint64_t left_us = (timeout_ns - elapsed + 999) / 1000;
+            if(left_us < slice)
+                slice = (uint32_t)left_us;
+        }
+        if(num == 1) {
+            if(cache[0].pipe_wait && slice > VFS_PIPE_BLOCK_RETRY_US)
+                slice = VFS_PIPE_BLOCK_RETRY_US;
+            if(wait_node != 0)
+                proc_block_timeout(wait_node, slice);
+            else
+                usleep(slice);
+        } else {
+            proc_block_timeout(0, slice < backoff_us ? slice : backoff_us);
+            if(backoff_us < VFS_MULTI_POLL_BACKOFF_US) {
+                backoff_us *= 2;
+                if(backoff_us > VFS_MULTI_POLL_BACKOFF_US)
+                    backoff_us = VFS_MULTI_POLL_BACKOFF_US;
             }
         }
     }

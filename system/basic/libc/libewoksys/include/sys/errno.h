@@ -96,6 +96,9 @@ int *__errno(void);
 #ifndef ENOTSOCK
 #define ENOTSOCK 88
 #endif
+#ifndef EDESTADDRREQ
+#define EDESTADDRREQ 89
+#endif
 #ifndef EPROTOTYPE
 #define EPROTOTYPE 91
 #endif

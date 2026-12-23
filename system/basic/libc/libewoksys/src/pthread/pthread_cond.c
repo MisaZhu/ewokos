@@ -21,9 +21,8 @@
  * counter that pthread_cond_signal() could bump with nobody parked to observe
  * it. The permit in sem_wait IS the signal now - there is nothing left to lose.
  *
- * `signaled` in pthread_cond_t is unused. The field stays because the struct is
- * embedded in pthread_rwlock_t and pthread_barrier_t, and changing its layout
- * would mean rebuilding every consumer for no gain.
+ * The unused signaled slot now holds the deadline clock without changing
+ * the layout of statically initialized or embedded condition variables.
  */
 
 static inline int cond_state_lock(pthread_cond_t* cond) {
@@ -57,13 +56,6 @@ static int cond_ensure_init(pthread_cond_t* cond) {
     return 0;
 }
 
-// Get current time in microseconds
-static inline uint64_t get_time_usec(void) {
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    return (uint64_t)tv.tv_sec * 1000000ULL + tv.tv_usec;
-}
-
 // Convert timespec to microseconds
 static inline uint64_t timespec_to_usec(const struct timespec *ts) {
     if(ts == NULL) return 0;
@@ -72,7 +64,6 @@ static inline uint64_t timespec_to_usec(const struct timespec *ts) {
 
 // Initialize condition variable
 int pthread_cond_init(pthread_cond_t* cond, const pthread_condattr_t *attr) {
-    (void)attr;
     if(cond == NULL)
         return EINVAL;
     
@@ -100,7 +91,7 @@ int pthread_cond_init(pthread_cond_t* cond, const pthread_condattr_t *attr) {
     }
     
     cond->waiters = 0;
-    cond->signaled = 0;
+    cond->clock_id = attr ? (int)attr->attr : CLOCK_REALTIME;
     
     return 0;
 }
@@ -123,7 +114,7 @@ int pthread_cond_destroy(pthread_cond_t* cond) {
     pthread_mutex_destroy(&cond->state_lock);
     
     cond->waiters = 0;
-    cond->signaled = 0;
+    cond->clock_id = CLOCK_REALTIME;
     
     return 0;
 }
@@ -161,19 +152,16 @@ static int cond_wait_internal(pthread_cond_t* cond, pthread_mutex_t* mutex,
     int result = 0;
     
     if(timed && abstime != NULL) {
-        /*
-         * abstime is a wall-clock (CLOCK_REALTIME) instant, so the remaining
-         * budget is measured against gettimeofday. semaphore_enter_timeout()
-         * then tracks that budget on the monotonic kernel tic, which keeps a
-         * clock adjustment from stretching or truncating the wait once it has
-         * started.
-         */
+        /* Convert once using the requested clock. The kernel then measures
+         * the remaining interval on its monotonic timer. */
+        struct timespec now;
         uint64_t deadline = timespec_to_usec(abstime);
-        uint64_t now = get_time_usec();
-        if(now >= deadline) {
+        if(clock_gettime(cond->clock_id, &now) != 0) {
+            result = errno;
+        } else if(timespec_to_usec(&now) >= deadline) {
             result = ETIMEDOUT;
         } else {
-            uint64_t remaining = deadline - now;
+            uint64_t remaining = deadline - timespec_to_usec(&now);
             if(remaining > 0xffffffffULL)
                 remaining = 0xffffffffULL;
             int res = semaphore_enter_timeout(cond->sem_wait, (uint32_t)remaining);
