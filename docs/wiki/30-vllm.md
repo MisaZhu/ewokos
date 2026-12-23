@@ -29,7 +29,7 @@ over the torch subset:
 |---|---|---|
 | Offline API | `vllm.LLM`, `SamplingParams`, `RequestOutput` | the familiar `LLM(...).generate/.chat` entrypoint |
 | Engine | `vllm/engine` (`llm_engine`, `scheduler`, `block_manager`, `sequence`) | continuous batching, paged KV blocks, copy-on-write fork, prefix caching |
-| Model executor | `vllm/model_executor` (`loader`, `layers`, `llama`) | GGUF/HF/npz loading, llama-family forward on torch |
+| Model executor | `vllm/model_executor` (`loader`, `layers`, `llama`) | GGUF/HF/npz loading, dense-family forward on torch (llama/gemma/phi3 traits) |
 | Serving | `vllm/entrypoints/openai` (`api_server`, `protocol`) | stdlib `ThreadingHTTPServer`, `/v1/models` + `/v1/completions` + `/v1/chat/completions` (SSE) |
 
 Promised surface: `LLM.generate/.chat`, `SamplingParams` (`n`,
@@ -37,13 +37,16 @@ Promised surface: `LLM.generate/.chat`, `SamplingParams` (`n`,
 `presence_penalty`, `frequency_penalty`, `repetition_penalty`,
 `ignore_eos`), `LLMEngine.add_request/step/abort_request`, paged block
 manager with ref-counted physical blocks and CoW fork for parallel
-sampling, optional prefix caching, GGUF (llama/mistral/qwen2/qwen3) /
+sampling, optional prefix caching, GGUF
+(llama/mistral/qwen2/qwen3/gemma/gemma2/phi3) /
 HuggingFace safetensors / npz loading, and the OpenAI routes above with
 `"stream": true` SSE terminated by `data: [DONE]`.
 
 Deliberate deviations (full table in
-[`projects/vLLM/README.md`](../../projects/vLLM/README.md)): llama-family
-models only; reference attention over paged blocks (KUDA carries the
+[`projects/vLLM/README.md`](../../projects/vLLM/README.md)): dense
+families only (llama/mistral/qwen2/qwen3/gemma/gemma2/phi3 traits,
+mirroring the projects/llm table; hybrid/MoE archs rejected); reference
+attention over paged blocks (KUDA carries the
 linear/norm/activation ops, not a fused PagedAttention kernel); fp32
 compute with **weights-only** Q4_K/Q6_K blocks; single process / single
 thread; continuous batching but no chunked prefill or speculation;
@@ -55,8 +58,12 @@ never a silent mis-compute.
 ## 30.2 How the engine and KUDA fit together
 
 The model forward is a `LlamaModel` built from the torch subset's
-`nn`/`functional` surface (RMSNorm, Linear, GQA attention, RoPE, SiLU
-MLP). Every covered torch operator dispatches through KUDA exactly as in
+`nn`/`functional` surface (RMSNorm, Linear, GQA attention, RoPE,
+SiLU/GeGLU MLP).  Gemma's embd·√E scale, (1+w) norms and logit softcaps,
+gemma2's post-norms and query_pre_attn_scalar scale, and phi3's fused
+projections are trait switches on the same graph (fused tensors are
+byte-split at load).  Every covered torch operator dispatches through
+KUDA exactly as in
 [29.2](29-pytorch.md); the engine adds the *scheduling* around it:
 
 - **Paged KV cache.** Each sequence owns a block table mapping logical
@@ -88,7 +95,7 @@ make -C porting.qemu/system ARCH=aarch64 HW=virt projs PyTorch vLLM Python
 make -C porting.qemu/system ARCH=aarch64 HW=virt sd
 
 # in the guest
-python3 /data/test/vllm/run_all.py        # 59 tests (engine + quantization)
+python3 /data/test/vllm/run_all.py        # 67 tests (engine + quantization + archs)
 python3 /lib/python3.12/site-packages/vllm/examples/generate.py MODEL --device kuda
 python3 -m vllm.entrypoints.openai.api_server --model MODEL --port 8080
 ```
@@ -103,16 +110,18 @@ OpenAI-compatible client at the guest's `http://HOST:8080/v1`.
 
 - **torch C selftest**: 83 known-value assertions including Q4_K/Q6_K
   dequantize and quantized-linear CPU↔KUDA equivalence.
-- **vLLM host suite**: 59 unittest cases — paged block manager (CoW,
+- **vLLM host suite**: 67 unittest cases — paged block manager (CoW,
   prefix cache), continuous-batching scheduler, sampler, GGUF/HF/npz
   loaders + tokenizers, Q4_K/Q6_K quantized linear and keep-quantized GGUF
-  loading, and end-to-end generate on cpu and kuda against a pure-Python
-  reference forward.
+  loading, gemma/gemma2/phi3 arch variants (trait configs, cross-format
+  weight identity, softcap/post-norm logits, chat templates), and
+  end-to-end generate on cpu and kuda against a pure-Python reference
+  forward.
 - **OpenAI protocol (host)**: `scripts/test_openai.sh` drives a real
   subprocess server — models, chat/completions non-stream + SSE, greedy
   determinism, stop strings, usage arithmetic, concurrent batching,
   400/404 handling and early-disconnect survival (13 checks).
-- **Guest (QEMU virt)**: `/data/test/vllm` 59 OK, `/data/test/pytorch`
+- **Guest (QEMU virt)**: `/data/test/vllm` 67 OK, `/data/test/pytorch`
   23 OK, `/data/test/python` 119 OK. The OpenAI server is additionally
   verified host→guest over QEMU user-net hostfwd (`/v1/models`, chat
   non-stream, chat/completions SSE).
