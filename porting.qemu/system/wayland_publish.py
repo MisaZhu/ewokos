@@ -50,7 +50,28 @@ def profile(root):
             and '/apps/ewwayd/ewwayd' not in commands, 'unexpected session permissions')
 
 
+P11_ENTRIES = ('desktop notes calc palette files terminal settings images editor calendar '
+               'network browser media').split()
+
+
+def p11_policy(root, nsh, compare_source=False):
+    selector = root / 'etc/wayland-p11'
+    if not selector.exists():
+        return
+    require(nsh, 'P11 needs NSH=yes')
+    require(selector.read_bytes() == b'1\n', 'invalid P11 selector')
+    resources = root / 'apps/nsh/res/p11'
+    entries = inventory(resources)
+    for name in [*P11_ENTRIES, 'ui']:
+        file = resources / (name + '.tsx')
+        require(file.is_file() and file.stat().st_size, f'missing P11 resource {name}')
+    if compare_source:
+        require(entries == inventory(Path('../../system/xwin/apps/nsh/res/p11')),
+                'stale P11 resources')
+
+
 def policy(root, nsh, compare_source=False, daily=True):
+    p11_policy(root, nsh, compare_source)
     commands = ['bin/wlsession', 'apps/ewwayd/ewwayd', 'apps/palette/palette']
     if daily:
         commands += ['apps/daily/daily', 'apps/online/online']
@@ -74,6 +95,8 @@ def policy(root, nsh, compare_source=False, daily=True):
 
 def build(args, dest):
     # x_sys writes to SDK/rootfs by convention. Isolate any existing build.
+    p11 = getattr(args, 'p11', 'no') == 'yes'
+    require(not p11 or args.nsh == 'yes', 'P11 needs NSH=yes')
     sdk = Path(args.sdk).resolve()
     sdk.mkdir(parents=True, exist_ok=True)
     root = sdk / 'rootfs'
@@ -95,6 +118,10 @@ def build(args, dest):
                       if '"/bin/x/xsession"' in line else line
                       for line in cap.splitlines(keepends=True))
         (root / 'etc/cap.json').write_text(cap)
+        selector = root / 'etc/wayland-p11'
+        require(not selector.exists() and not selector.is_symlink(), 'unexpected P11 selector')
+        if p11:
+            selector.write_bytes(b'1\n')
         shutil.move(root, dest / 'rootfs')
     finally:
         if root.exists():
@@ -179,6 +206,8 @@ def manifest(dest, nsh, check_home=True, daily=True):
     data = dict(nsh=nsh, files=files, modes=permissions, image_sha256=sha)
     if daily:
         data['desktop_apps'] = 9
+    if 'etc/wayland-p11' in files:
+        data['p11_entries'] = P11_ENTRIES
     if home:
         data['guest_home'] = home
     return data
@@ -285,6 +314,7 @@ def main():
     args.add_argument('target', choices=('wayland', 'wayland-sd', 'wayland-verify', 'wayland-rollback', 'wayland-prune'))
     for name in ('arch', 'fs', 'sdk', 'nsh', 'make'):
         args.add_argument('--' + name, required=True)
+    args.add_argument('--p11', choices=('yes', 'no'), default='no')
     flags = os.environ.get('MAKEFLAGS', '').split(' ', 1)[0]
     if not flags.startswith('--') and any(f in flags for f in 'nqt'):
         return
