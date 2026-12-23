@@ -64,6 +64,18 @@ int main(void) {
     handshake=0;
     assert(run_status());
     handshake=902;
+    assert(version(EW9 " gk-native")==9 && version(P9 "wlnsh ")==9 && version(P9 "palette")==9);
+    assert(!version("/home/misa/wlp90/ewwayd gk-native") && !version(EW9 "-old gk-native"));
+    assert(mode_index(P9 "daily terminal ")==1 && mode_index(P9 "daily editor /home/misa/test.txt")==4);
+    assert(mode_index(P9 "online media")==8 && mode_index(P9 "online files")==-1);
+    assert(mode_index(P9 "daily files-old")==-1 && mode_index(P9 "daily-old editor")==-1);
+    strcpy(tasks[2].cmd, EW9 " gk-native");
+    strcpy(tasks[7].cmd, P9 "daily editor /tmp/private");
+    assert(!run_status());
+    strcpy(tasks[8].cmd, P9 "daily editor");
+    assert(run_status());
+    strcpy(tasks[8].cmd, NSH " --gallery");
+    strcpy(tasks[7].cmd, EW4 " gk-native");
     assert(version(EW8 " gk-native")==8 && version(P8 "wlnsh ")==8 && version(P8 "palette")==8);
     assert(!version("/home/misa/wlp80/ewwayd gk-native") && !version(EW8 "-old gk-native"));
     strcpy(tasks[2].cmd, EW8 " gk-native");

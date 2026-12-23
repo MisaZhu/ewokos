@@ -382,6 +382,16 @@ void scene_clip(graph_t *g,grect_t r) {
     if(shell_enabled() && !full) shell_paint(g);
     if(shell_enabled()) shell_overlay_paint(g);
     if(wm_overview) shell_overview(g);
+    peer_t *icon=drag_image();
+    if(icon && icon->conn->sprite) {
+        int x=icon->x+icon->conn->off_x,y=icon->y+icon->conn->off_y;
+        grect_t a=intersection(r,(grect_t){x,y,icon->w,icon->h});
+        for(int j=a.y;j<a.y+a.h;j++) for(int i=a.x;i<a.x+a.w;i++) {
+            word src=icon->conn->sprite[(j-y)*icon->w+i-x];
+            word *dst=g->buffer+j*g->w+i;
+            *dst=over(src,*dst);
+        }
+    }
     g->clip=old;
 }
 

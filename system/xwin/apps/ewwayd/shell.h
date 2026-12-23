@@ -27,3 +27,5 @@ void shell_overlay_paint(graph_t *g);
 int shell_overlay_hit(int x,int y);
 void shell_text_reset(void);
 void shell_overview(graph_t *g);
+void shell_set_dark(int enabled);
+int shell_settings(peer_t *p,unsigned op,const word *args,unsigned n);

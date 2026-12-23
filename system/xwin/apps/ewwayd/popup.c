@@ -60,6 +60,8 @@ static int get_popup(peer_t *p,const word *a) {
 
 void popup_clear(peer_t *p) {
     popup_t *m=&p->conn->popup;
+    free(m->map.raw);
+    m->map.raw=NULL;
     if(m->pixels) {
         input_popup_leave(p);
         update_outputs(p,p->id[POP_SURFACE],&m->entered,0,0,0,0);
@@ -114,16 +116,27 @@ static int commit_popup(peer_t *p) {
         if(queue(p,p->id[POP_ROLE],0,(word[]){m->x,m->y,m->w,m->h},4)) return -1;
         return queue(p,p->id[POP_XDG],0,&m->serial,1);
     }
-    if(!m->attached) return 0;
+    unsigned w=m->w,h=m->h;
+    if(!m->attached) {
+        if(m->pixels && m->map.dirty) {
+            if(mapped_snapshot(p->conn,&m->map,NULL,&m->pixels,&w,&h,1)<0) return -1;
+            scene_damage((grect_t){p->x+m->x,p->y+m->y,m->w,m->h});
+        }
+        return 0;
+    }
     buffer_t *b=m->pending;
     if(!b) { popup_clear(p); return 0; }
-    if(!m->ack || b->w!=(unsigned)m->w || b->h!=(unsigned)m->h) return -1;
-    if(!m->pixels && !session_budget(p->conn,b->w*b->h*4,1)) return -1;
-    if(!m->pixels) m->pixels=malloc(b->w*b->h*4);
-    if(!m->pixels) return -1;
-    for(unsigned y=0;y<b->h;y++)
-        memcpy(m->pixels+y*b->w,b->pool->data+b->offset+y*b->stride,b->w*4);
-    if(b->format) for(unsigned i=0;i<b->w*b->h;i++) m->pixels[i]|=0xff000000u;
+    if(!m->ack) return -1;
+    int mapped=mapped_snapshot(p->conn,&m->map,b,&m->pixels,&w,&h,1);
+    if(mapped<0) return -1;
+    if(!mapped) {
+        if(!m->pixels && !session_budget(p->conn,b->w*b->h*4,1)) return -1;
+        if(!m->pixels) m->pixels=malloc(b->w*b->h*4);
+        if(!m->pixels) return -1;
+        for(unsigned y=0;y<b->h;y++)
+            memcpy(m->pixels+y*b->w,b->pool->data+b->offset+y*b->stride,b->w*4);
+        if(b->format) for(unsigned i=0;i<b->w*b->h;i++) m->pixels[i]|=0xff000000u;
+    }
     m->pending=NULL;
     m->attached=0;
     scene_damage((grect_t){p->x+m->x,p->y+m->y,m->w,m->h});

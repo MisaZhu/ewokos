@@ -11,7 +11,7 @@ enum {
     EWWL_KEY, EWWL_MOTION, EWWL_BUTTON, EWWL_AXIS,
     EWWL_TEXT, EWWL_PASTE, EWWL_PREEDIT, EWWL_LEAVE, EWWL_STATE, EWWL_SOFT_KEY,
     EWWL_TOUCH_DOWN, EWWL_TOUCH_MOTION, EWWL_TOUCH_UP, EWWL_TOUCH_CANCEL,
-    EWWL_TOUCH_FRAME, EWWL_LONG_PRESS, EWWL_SCROLL, EWWL_PINCH
+    EWWL_TOUCH_FRAME, EWWL_LONG_PRESS, EWWL_SCROLL, EWWL_PINCH, EWWL_SETTINGS
 };
 enum { EWWL_SHIFT=1, EWWL_CTRL=2, EWWL_ALT=4, EWWL_CAPS=8, EWWL_SUPER=16 };
 typedef struct {
@@ -19,6 +19,7 @@ typedef struct {
     uint32_t token,time_ms;
     int touch_id,dx_fixed,dy_fixed;
     char text[2048];
+    int dark,volume,brightness,brightness_control;
 } ewwl_event_t;
 
 /* After connect, pump until the first RESIZE.
@@ -45,6 +46,11 @@ int ewwl_set_input(ewwl_t *window,uint32_t token);
 /* Wait until any connection needs pumping. Time is in milliseconds. */
 int ewwl_wait(ewwl_t *const *windows,unsigned count,int timeout);
 int ewwl_printable(int evdev,int mods);
+/* Editors may keep their role alive while confirming a close request. */
+void ewwl_confirm_close(ewwl_t *window,int enable);
+/* For the focused native Settings client only. Query with kind=-1 or set
+ * kind=0 (theme), 1 (volume), 2 (brightness). Readback via EWWL_SETTINGS. */
+int ewwl_settings(ewwl_t *window,int kind,int value);
 void ewwl_close(ewwl_t *window);
 int ewwl_width(const ewwl_t *window);
 int ewwl_height(const ewwl_t *window);

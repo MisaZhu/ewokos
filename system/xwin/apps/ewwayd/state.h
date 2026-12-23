@@ -26,11 +26,18 @@ typedef struct {
     int w,h,ax,ay,aw,ah,anchor,gravity,adjust,ox,oy;
 } positioner_t;
 typedef struct {
+    unsigned scale,transform,w,h;
+    word *raw;
+    int dirty;
+} mapping_t;
+typedef struct {
+    mapping_t map;
     int x,y,w,h,ack,attached,frame,dismissed,grab,entered;
     word *pixels,serial;
     buffer_t *pending;
 } popup_t;
 
+enum { ROLE_XDG=1, ROLE_DRAG, ROLE_CURSOR };
 enum { WM_NORMAL, WM_MAX, WM_FULL, WM_LEFT, WM_RIGHT };
 /* links[] owns sockets, shared objects and wire queues. clients[] holds the
  * independent surface slots used by the scene; owner points back to a link.
@@ -45,8 +52,9 @@ typedef struct connection {
     peer_t peer;
     positioner_t positioner;
     popup_t popup;
-    char mime[128];
-    int source_used;
+    mapping_t map;
+    unsigned version[GESTURE+1];
+    word sources[8];
     word text_token;
     word selection_serial, offered, offers[8];
     int fd, received;
@@ -66,6 +74,8 @@ typedef struct connection {
     damage_t damage;
     buffer_t *snapshot_source;
     int opaque;
+    word *sprite;
+    int off_x,off_y,pending_dx,pending_dy;
     uint64_t callback_deadline;
     word *pixels;
     char title[64];
@@ -73,6 +83,8 @@ typedef struct connection {
     int next_min_w,next_min_h,next_max_w,next_max_h;
 } connection_t;
 
+int mapped_snapshot(connection_t *c,mapping_t *m,buffer_t *b,word **pixels,
+                    unsigned *width,unsigned *height,int popup);
 int session_budget(connection_t *c,unsigned bytes,int popup);
 int session_pool(unsigned bytes);
 int session_expired(connection_t *c,uint64_t now);
@@ -81,7 +93,17 @@ int update_outputs(peer_t *p,word surface,int *entered,int u,int v,int width,int
 int popup_request(peer_t *p,unsigned k,unsigned op,const word *a,unsigned n);
 void popup_clear(peer_t *p);
 void selection_drop(peer_t *p);
-int selection_request(peer_t *p,unsigned k,unsigned op,const word *a,unsigned n);
+int object_available(peer_t *p,word id);
+peer_t *auxiliary(peer_t *link,word surface,unsigned role);
+peer_t *drag_image(void);
+void image_damage(peer_t *p);
+int drag_active(void);
+void drag_cancel(void);
+void drag_unmap(peer_t *p,word surface);
+void drag_motion(int x,int y,int up);
+void drag_tick(uint64_t now);
+peer_t *input_drag_origin(peer_t *link,word surface,word serial);
+int selection_request(peer_t *p,unsigned k,word id,unsigned op,const word *a,unsigned n);
 extern connection_t clients[CLIENTS],links[LINKS];
 void scene_state(peer_t *p,int op);
 int scene_visible(peer_t *p);

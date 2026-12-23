@@ -34,7 +34,20 @@ python3 -B "$T/test_upstream.py" /tmp/waytest --native --split --output /tmp/ew-
 
 `--native` 自动验证 wl_data_device_manager v1。探针收到 wl_keyboard.keymap 和主表面 enter 后，QMP 注入 A 键。客户端先尝试错误序列号并确认未产生 offer，再用实际的按键序列号设置选择内容。客户端同时担任发送方与接收方。接收方通过 wl_data_offer.receive 传入一个 4096 字节 memfd，合成器将 FD 随 wl_data_source.send 转发，发送方映射并写入 UTF-8 文本，接收方重新映射原 FD 并逐字节核对。每轮清空选择、检查 cancelled 和空 selection、销毁 source 和 offer，再做 roundtrip。最后一次直接销毁当前选中的 source，确认收到空 selection 并释放旧 offer。成功标识为 `UPSTREAM_SOURCE_DROP_OK` 和 `UPSTREAM_SELECTION_OK transfers=2 cancelled=2`。
 
-该测试走标准 Wayland 请求和事件，限定为同一客户端、单 MIME 类型和定长 memfd。常规管道 FD、跨客户端的标准数据设备传输及拖放另需验证。桌面自带应用的 ew_text_v1 走独立路径。
+这条 v1 回归覆盖同客户端、单 MIME 类型和定长 memfd。桌面自带应用的 ew_text_v1 仍走独立路径。
+
+## P9 跨进程剪贴板与拖放
+
+按上节重新构建上游探针，在独立会话镜像中运行以下两项。测试用临时镜像设定临时账户密码，镜像原件不变。使用 EW_P5_TRACE=yes 构建合成器还会核对两个连接均已释放，FD、映射和快照统计归零。
+
+```sh
+python3 -B "$T/test_upstream.py" /tmp/waytest --native --grab --split --output /tmp/ew-upstream-v1
+python3 -B "$T/test_p9_data.py" /tmp/waytest --output /tmp/ew-upstream-p9
+```
+
+P9 运行两个独立的上游 libwayland-client 进程。它们绑定 wl_compositor v4、wl_seat v4、wl_output v2、wl_data_device_manager v3 和 xdg_wm_base v1。测试检查 2 倍缓冲缩放、damage_buffer、销毁 wl_buffer 后旋转原有内容、键盘重复策略和输出属性。剪贴板逐字节比较 UTF-8 和二进制数据。拖放验证 URI 列表、拖动图标位置与移除、COPY 和 MOVE 协商、锁屏和对端突然退出时取消。测试还尝试错误序列号、过期 offer 和未声明 MIME，检测额外传输。这里的 MOVE 只验证协议协商和完成信号，文件移动由应用决定。
+
+每个连接限 8 个数据源和 8 个未销毁的 offer，每个源最多 8 种 MIME，每种不超过 127 字节。当前依赖 EwokOS memfd，每次 sendmsg 仅传一个文件描述符。探针在发送 receive 后显式 flush，普通管道和完整 GTK、Qt 工具包启动均未验证。拖放使用指针的实际按下序列号，协商 COPY 或 MOVE。桌面沿用系统指针主题。
 
 ## P4 应用验收
 

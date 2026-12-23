@@ -26,6 +26,8 @@
 #define NSH "/apps/nsh/wlnsh"
 #define PALETTE "/apps/palette/palette"
 #endif
+#define DAILY "/apps/daily/daily"
+#define ONLINE "/apps/online/online"
 #define THEME "/usr/x/themes/misawm/"
 static struct {
     const char *title,*icon,*command,*resource;
@@ -37,12 +39,39 @@ static struct {
     {"Palette","xtheme",PALETTE,NULL,105},
     {"NSH Gallery","ximg",NSH " --gallery","/apps/nsh/res/gallery/App.tsx",0},
     {"Gomoku","xeyes",NSH " --gomoku","/apps/gomoku/res/App.tsx",0},
-    {"Activity Monitor","xprocs",NSH " --activity","/apps/activity/res/App.tsx",0}
+    {"Activity Monitor","xprocs",NSH " --activity","/apps/activity/res/App.tsx",0},
+    {"Files","xfinder",DAILY " files",NULL,0},
+    {"Terminal","xterm",DAILY " terminal",NULL,0},
+    {"Settings","xtheme",DAILY " settings",NULL,0},
+    {"Images","ximg",DAILY " images",NULL,0},
+    {"Editor","xread",DAILY " editor",NULL,0},
+    {"Calendar","calendar",DAILY " calendar",NULL,0},
+    {"Network","xwifi",ONLINE " network",NULL,0},
+    {"Browser","xapps",ONLINE " browser",NULL,0},
+    {"Media","SndPlayer",ONLINE " media",NULL,0}
 };
-enum { APP_COUNT=sizeof(apps)/sizeof(*apps) };
+enum { FIRST_DAILY=7, SETTINGS_APP=9, FIRST_ONLINE=13, APP_COUNT=sizeof(apps)/sizeof(*apps) };
 static int rows[APP_COUNT],row_count;
 static int pinned[APP_COUNT]={1,1,1,1};
-static int dock[APP_COUNT],half_width;
+static int dock[APP_COUNT],half_width,dock_page,dock_pages;
+static int menu_page;
+enum { MENU_ROWS=7, MENU_FOOT=92+MENU_ROWS*54 };
+
+static int page_for(int app) {
+    return app<FIRST_DAILY ? 0:app<FIRST_ONLINE ? 1:2;
+}
+
+static int page_app(int page,int row) {
+    for(int i=0;i<row_count;i++)
+        if(page_for(rows[i])==page && !row--) return rows[i];
+    return -1;
+}
+
+static int next_page(int direction) {
+    int p=menu_page;
+    do p=(p+direction+3)%3; while(page_app(p,0)<0);
+    return p;
+}
 static int recent[3],recent_count;
 static void remember(int app) {
     int pos=0;
@@ -62,7 +91,10 @@ static unsigned last_mapped[APP_COUNT];
 static const char *nsh_path=NSH;
 static const char *const ids[APP_COUNT]={
     "org.ewokos.notes","org.ewokos.calc","org.ewokos.counter","org.ewokos.palette",
-    "org.ewokos.gallery","org.ewokos.gomoku","org.ewokos.activity"
+    "org.ewokos.gallery","org.ewokos.gomoku","org.ewokos.activity",
+    "org.ewokos.files","org.ewokos.terminal","org.ewokos.settings",
+    "org.ewokos.images","org.ewokos.editor","org.ewokos.calendar",
+    "org.ewokos.network","org.ewokos.browser","org.ewokos.media"
 };
 static graph_t *wall,*icons[APP_COUNT],*logo;
 #ifdef EWWAYD_GK_NATIVE
@@ -113,9 +145,33 @@ static graph_t *icon(const char *path,int size) {
 
 static void save_preferences(void) {
     if(!native_mode) return;
-    unsigned value=panel_dark()<<7;
+    unsigned value=panel_dark()<<16;
     for(int i=0;i<APP_COUNT;i++) value|=pinned[i]<<i;
     if(services_save(value)) services_notify("Desktop","Preferences not saved");
+}
+
+void shell_set_dark(int enabled) {
+    if(lock_active() || panel_dark()==!!enabled) return;
+    panel_theme(enabled);
+    save_preferences();
+    redraw=1;
+    klog("SHELL_DARK %d\n",panel_dark());
+}
+
+/* Return only observed service values. The application may poll while
+ * waiting for the worker to confirm an adjustment. Never retarget a late
+ * request to another window or accept settings commands during lock. */
+int shell_settings(peer_t *p,unsigned op,const word *a,unsigned n) {
+    if((op!=4 || n) && (op!=5 || n!=2 || a[0]>2 || a[1]>(a[0] ? 100u:1u))) return -1;
+    if(!native_mode || lock_active() || !focus || focus->conn->owner!=p->conn ||
+       !focus->conn->pixels || focus->conn->app!=SETTINGS_APP+1) return 0;
+    const service_state_t *s=services_get();
+    if(op==5) {
+        if(!a[0]) shell_set_dark(a[1]);
+        else if(a[0]==1 && s->volume>=0) services_set_volume(a[1]);
+        else if(a[0]==2 && s->brightness_control) services_set_brightness(a[1]<3 ? 3:a[1]);
+    }
+    return queue(p,p->id[EW_TEXT],5,(word[]){panel_dark(),s->volume,s->brightness,s->brightness_control},4);
 }
 
 void shell_init(void) {
@@ -123,7 +179,7 @@ void shell_init(void) {
     int prefs=native_mode ? prefs_load():-1;
     if(prefs>=0) {
         for(int i=0;i<APP_COUNT;i++) pinned[i]=(prefs>>i)&1;
-        panel_theme(prefs&128);
+        panel_theme(prefs&(1<<16));
         klog("SHELL_PREFS_LOADED\n");
     }
     font=font_new("system",true);
@@ -134,11 +190,17 @@ void shell_init(void) {
 #ifdef EWWAYD_GK_NATIVE
     external=external && shell_p4_path;
 #endif
-    const char *exe="/apps/ewwayd/ewwayd";
+    const char *exe="/apps/ewwayd/ewwayd",*daily=DAILY,*online=ONLINE;
 #ifdef EWWAYD_GK_NATIVE
     exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
-    if(shell_p4_path==5 || shell_p4_path==6 || shell_p4_path==7 || shell_p4_path==8) {
-#define GK_COMMAND(cmd) (shell_p4_path==8 ? "/home/misa/wlp8/" cmd : \
+    daily=online=NULL;
+    if(shell_p4_path==9) {
+        daily="/home/misa/wlp9/daily";
+        online="/home/misa/wlp9/online";
+    }
+    if(shell_p4_path>=5 && shell_p4_path<=9) {
+#define GK_COMMAND(cmd) (shell_p4_path==9 ? "/home/misa/wlp9/" cmd : \
+                         shell_p4_path==8 ? "/home/misa/wlp8/" cmd : \
                          shell_p4_path==7 ? "/home/misa/wlp7/" cmd : \
                          shell_p4_path==6 ? "/home/misa/wlp6/" cmd : "/home/misa/wlp5/" cmd)
         exe=GK_COMMAND("ewwayd");
@@ -157,10 +219,22 @@ void shell_init(void) {
         snprintf(builtins[i],sizeof(builtins[i]),"%s app %s",exe,i ? "calc":"notes");
         apps[i].command=builtins[i];
     }
+    static char commands[APP_COUNT-FIRST_DAILY][96];
+    int have_daily=external && daily && !vfs_get_by_name(daily,&st);
+    int have_online=external && online && !vfs_get_by_name(online,&st);
+    for(int i=FIRST_DAILY;i<APP_COUNT;i++) {
+        const char *path=i<FIRST_ONLINE ? daily:online;
+        if(!path) continue;
+        char *cmd=commands[i-FIRST_DAILY];
+        snprintf(cmd,96,"%s %s",path,strrchr(ids[i],'.')+1);
+        apps[i].command=cmd;
+    }
     int nsh=external && !vfs_get_by_name(nsh_path,&st);
     int palette=external && !vfs_get_by_name(apps[3].command,&st);
     for(int i=0;i<APP_COUNT;i++) {
-        if(i>=2 && (apps[i].resource ?
+        if(i>=FIRST_DAILY) {
+            if(i<FIRST_ONLINE ? !have_daily:!have_online) continue;
+        } else if(i>=2 && (apps[i].resource ?
            !nsh || vfs_get_by_name(apps[i].resource,&st) : !palette)) continue;
         rows[row_count++]=i;
         char path[96];
@@ -176,6 +250,7 @@ void shell_init(void) {
     }
     graph_t *src=NULL;
 #ifdef EWWAYD_GK_NATIVE
+    if(shell_p4_path==9) src=png_image_new("/home/misa/wlp9/ewok-endor.png");
     if(shell_p4_path==8) src=png_image_new("/home/misa/wlp8/ewok-endor.png");
     if(shell_p4_path==7) src=png_image_new("/home/misa/wlp7/ewok-endor.png");
 #endif
@@ -222,19 +297,27 @@ static peer_t *find_app(int i) {
 /* Keep the original four anchors stable as applications open and close.
  * Unpinned running applications remain reachable until the last window exits. */
 static void dock_layout(void) {
-    int extra=0;
+    int extra[APP_COUNT],count=0;
     half_width=0;
+    memset(dock,0,sizeof(dock));
     for(int r=0;r<row_count;r++) {
         int i=rows[r];
-        dock[i]=0;
         if(!pinned[i] && !find_app(i)) continue;
-        int x=apps[i].slot;
-        if(!x) {
-            x=(175+70*(extra/2))*(extra%2 ? 1:-1);
-            extra++;
-        }
-        dock[i]=x;
-        int edge=(x<0 ? -x:x)+45;
+        if(!apps[i].slot) extra[count++]=i;
+        else dock[i]=apps[i].slot;
+    }
+    int capacity=(desktop_w-340)/140*2;
+    if(capacity<2) capacity=2;
+    if(count>capacity && capacity>2) capacity-=2; /* Reserve arrow targets. */
+    dock_pages=count ? (count+capacity-1)/capacity:1;
+    if(dock_page>=dock_pages) dock_page=dock_pages-1;
+    for(int j=0;j<capacity && j+dock_page*capacity<count;j++) {
+        int i=extra[j+dock_page*capacity];
+        dock[i]=(175+70*(j/2))*(j%2 ? 1:-1);
+    }
+    if(dock_pages>1) half_width=150+35*capacity+50;
+    else for(int i=0;i<APP_COUNT;i++) if(dock[i]) {
+        int edge=(dock[i]<0 ? -dock[i]:dock[i])+45;
         if(edge>half_width) half_width=edge;
     }
 }
@@ -243,6 +326,10 @@ static int matches(int i,const char *cmd) {
     const char *expected=apps[i].command;
     size_t len=strlen(expected);
     if(!strncmp(cmd,expected,len) && !cmd[len+strspn(cmd+len," ")]) return 1;
+    if(i>=FIRST_DAILY && !strncmp(cmd,expected,len) && cmd[len]==' ') {
+        const char *arg=cmd+len+strspn(cmd+len," ");
+        return *arg!=0; /* An optional initial path belongs to the same app. */
+    }
     if(!apps[i].resource) return 0;
     size_t base=strlen(nsh_path);
     if(strncmp(cmd,nsh_path,base) || cmd[base]!=' ') return 0;
@@ -580,12 +667,20 @@ void shell_paint(graph_t *g) {
             graph_fill_round(g,x+2,base+24,8,4,2,0xffcb721b);
         } else if(p) graph_fill_round(g,x-8,base+24,16,4,2,p==focus ? 0xff246bd3:muted);
     }
+    if(dock_pages>1) {
+        shell_label(g,mid-half_width+20,base-10,"<",20,ink);
+        shell_label(g,mid+half_width-34,base-10,">",20,ink);
+    }
     if(menu) {
-        graph_fill_round(g,13,52,296,88+54*row_count,16,0x440b1727);
-        graph_fill_round(g,12,48,296,88+54*row_count,16,paper);
-        shell_label(g,32,62,"APPLICATIONS",13,muted);
-        for(int r=0;r<row_count;r++) {
-            int i=rows[r],y=92+r*54;
+        int paged=next_page(1)!=menu_page;
+        int height=paged ? MENU_FOOT+6:88+54*row_count;
+        graph_fill_round(g,13,52,296,height,16,0x440b1727);
+        graph_fill_round(g,12,48,296,height,16,paper);
+        const char *section=menu_page==1 ? "DAILY":menu_page==2 ? "ONLINE":"APPLICATIONS";
+        shell_label(g,32,62,section,13,muted);
+        for(int r=0;r<MENU_ROWS;r++) {
+            int i=page_app(menu_page,r),y=92+r*54;
+            if(i<0) break;
             peer_t *p=find_app(i);
             image(g,30,y,icons[i]);
             shell_label(g,84,y+10,i==6 ? "Activity":apps[i].title,17,ink);
@@ -593,7 +688,13 @@ void shell_paint(graph_t *g) {
             graph_fill_round(g,250,y,48,44,10,pinned[i] ? 0xff225da9:dark ? 0xff30435b:0xffe5edf7);
             shell_label(g,256,y+12,pinned[i] ? "Unpin":" Pin",13,pinned[i] ? 0xffffffff:ink);
         }
-        shell_label(g,32,99+row_count*54,gk_mode ? "Switch windows":"Alt + Tab     Switch windows",14,muted);
+        if(paged) {
+            graph_fill_round(g,22,MENU_FOOT,56,44,10,0xff225da9);
+            graph_fill_round(g,242,MENU_FOOT,56,44,10,0xff225da9);
+            shell_label(g,43,MENU_FOOT+10,"<",18,0xffffffff);
+            shell_label(g,263,MENU_FOOT+10,">",18,0xffffffff);
+            shell_label(g,99,MENU_FOOT+12,"Switch window",14,muted);
+        } else shell_label(g,32,99+row_count*54,gk_mode ? "Switch windows":"Alt + Tab     Switch windows",14,muted);
         if(recent_count && g->w>=550) {
             graph_fill_round(g,318,48,220,56+54*recent_count,16,paper);
             shell_label(g,338,62,"RECENT",13,muted);
@@ -799,20 +900,26 @@ int shell_mouse(int x,int y,int down) {
         if(*composition && text_enabled(focus)) text_preedit(focus,"");
         shell_text_reset();
         soft=0;
+        menu_page=0;
         menu=!menu;
         klog("SHELL_MENU %d\n",menu);
     } else if(menu) {
         menu=0;
         if(x>=12 && x<308 && y>=92) {
-            int r=(y-92)/54;
-            if(r<row_count && x>=246) {
-                int i=rows[r];
+            int i=page_app(menu_page,(y-92)/54);
+            if(y>=MENU_FOOT && y<MENU_FOOT+44 && next_page(1)!=menu_page) {
+                if(x<85 || x>=235) {
+                    menu_page=next_page(x<85 ? -1:1);
+                    menu=1;
+                    klog("SHELL_PAGE %d\n",menu_page+1);
+                } else shell_cycle();
+            } else if(i>=0 && x>=246) {
                 pinned[i]=!pinned[i];
                 save_preferences();
                 menu=1;
                 klog("SHELL_PIN %d %d\n",i,pinned[i]);
-            } else if(r<row_count) launch(rows[r]);
-            else if(y<136+54*row_count) shell_cycle();
+            } else if(i>=0) launch(i);
+            else if(next_page(1)==menu_page && y<136+54*row_count) shell_cycle();
         }
         else if(desktop_w>=550 && x>=318 && x<538 && y>=92 && y<92+54*recent_count) {
             int i=recent[(y-92)/54];
@@ -821,8 +928,12 @@ int shell_mouse(int x,int y,int down) {
         }
     } else if(y>=desktop_h-85 && y<desktop_h-13 &&
               x>=desktop_w/2-half_width && x<desktop_w/2+half_width) {
-        for(int r=0;r<row_count;r++) {
-            int i=rows[r],dx=x-desktop_w/2-dock[i];
+        int u=x-desktop_w/2;
+        if(dock_pages>1 && (u<50-half_width || u>=half_width-50)) {
+            dock_page=(dock_page+(u<0 ? -1:1)+dock_pages)%dock_pages;
+            klog("SHELL_DOCK_PAGE %d\n",dock_page+1);
+        } else for(int r=0;r<row_count;r++) {
+            int i=rows[r],dx=u-dock[i];
             if(dock[i] && dx>=-35 && dx<35) { launch(i); break; }
         }
     }
@@ -855,7 +966,7 @@ int shell_key(unsigned code,int down,unsigned mods) {
     if(wm_key(code,mods)) return 1;
     if((mods&8) && code==15) { shell_cycle(); return 1; }
     for(int r=0;r<row_count;r++)
-        if(code==60u+rows[r]) { launch(rows[r]); return 1; }
+        if(rows[r]<FIRST_DAILY && code==60u+rows[r]) { launch(rows[r]); return 1; }
     if(code==1 && menu) { menu=0; redraw=1; return 1; }
     if(code==1 && !*composition && notice>=0 && pending[notice].pid) { cancel_start(); return 1; }
     if((mods&4) && code==57) {

@@ -48,10 +48,10 @@ generate_protocol xdg-shell wayland-protocols-1.44/stable/xdg-shell/xdg-shell.xm
 aarch64-none-elf-gcc -std=gnu11 -O2 -fPIC -mno-outline-atomics -D__ewokos__=1 \
     -include "$tests/ew-compat.h" -I. -I"$src" -I"$sdk/include" -I"$ffi/include" \
     -c "$src/wayland-client.c" "$src/connection.c" "$src/wayland-util.c" \
-    wayland-protocol.c xdg-shell-protocol.c "$tests/ew-wayland-os.c" "$tests/upstream-client.c"
+    wayland-protocol.c xdg-shell-protocol.c "$tests/ew-wayland-os.c" "$tests/upstream-client.c" "$tests/upstream-data.c"
 aarch64-none-elf-ar rcs libwayland-client.a wayland-client.o connection.o wayland-util.o \
     wayland-protocol.o ew-wayland-os.o
-aarch64-none-elf-ld -Ttext=100 upstream-client.o xdg-shell-protocol.o libwayland-client.a \
+aarch64-none-elf-ld -Ttext=100 upstream-client.o upstream-data.o xdg-shell-protocol.o libwayland-client.a \
     "$ffi/.libs/libffi.a" -L"$sdk/lib" -lsocket --start-group -lewoksys -lc -lgloss -lopenlibm --end-group \
     -o "$target"
 echo "Built $target"

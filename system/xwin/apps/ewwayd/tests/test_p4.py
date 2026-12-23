@@ -178,17 +178,21 @@ def main():
     parser.add_argument("--palette-only", action="store_true")
     deployment = parser.add_mutually_exclusive_group()
     deployment.add_argument("--p7", action="store_true", help="Deploy under /home/misa/wlp7")
+    deployment.add_argument("--p9", action="store_true", help="Deploy under /home/misa/wlp9")
     deployment.add_argument("--p8", action="store_true", help="Deploy under /home/misa/wlp8")
     deployment.add_argument("--p6", action="store_true", help="Deploy under /home/misa/wlp6")
     deployment.add_argument("--p5", action="store_true", help="Deploy under /home/misa/wlp5")
+    parser.add_argument("--daily-apps", action="store_true", help="Exercise the nine P9 apps in the GK profile")
     parser.add_argument("--session", action="store_true", help="Trace build, handshake and quota checks")
     parser.add_argument("--native", type=Path, help="Use a regular virt ewwayd with /apps clients")
     args = parser.parse_args()
+    if args.daily_apps and (not args.p9 or args.session):
+        parser.error("--daily-apps requires --p9 without --session")
     if args.session:
-        args.p5 = not (args.p6 or args.p7 or args.p8)
+        args.p5 = not (args.p6 or args.p7 or args.p8 or args.p9)
         args.palette_only = True
-    if args.native and (args.p5 or args.p6 or args.p7 or args.p8):
-        parser.error("Use --p5, --p6, --p7 or --p8 only with the GK build")
+    if args.native and (args.p5 or args.p6 or args.p7 or args.p8 or args.p9):
+        parser.error("Use --p5, --p6, --p7, --p8 or --p9 only with the GK build")
     if not args.palette_only and not args.apps:
         parser.error("--apps is required for NSH")
     sys.path.insert(0, str(args.port.resolve()))
@@ -208,13 +212,16 @@ def main():
             if not args.palette_only:
                 shutil.copy2(args.bin_dir / "wlnsh", args.root / "apps/nsh/wlnsh")
         else:
-            version = 8 if args.p8 else 7 if args.p7 else 6 if args.p6 else 5 if args.p5 else 4
+            version = 9 if args.p9 else 8 if args.p8 else 7 if args.p7 else 6 if args.p6 else 5 if args.p5 else 4
             location = f"/home/misa/wlp{version}"
             deploy = args.root / location[1:]
             deploy.mkdir(parents=True, exist_ok=True)
             for binary in ("ewwayd", "palette") if args.palette_only else ("ewwayd", "palette", "wlnsh"):
                 shutil.copy2(args.bin_dir / binary, deploy / binary)
-            if args.p8 and (args.bin_dir / "ewok-endor.png").is_file():
+            if args.p9:
+                for binary in ("daily", "online"):
+                    shutil.copy2(args.bin_dir / binary, deploy / binary)
+            if (args.p8 or args.p9) and (args.bin_dir / "ewok-endor.png").is_file():
                 shutil.copy2(args.bin_dir / "ewok-endor.png", deploy / "ewok-endor.png")
             # Keep the original wlsession account and capability drop.
             obj = work / "session.o"
@@ -235,7 +242,11 @@ def main():
                 counter = args.root / "apps/nsh/res/App.tsx"
                 counter.parent.mkdir(exist_ok=True, parents=True)
                 counter.touch()
-        boot(args, work, lambda proc, work, *_: exercise(proc, work, args))
+        if args.daily_apps:
+            from test_p9_apps import scenario
+            boot(args, work, scenario)
+        else:
+            boot(args, work, lambda proc, work, *_: exercise(proc, work, args))
 
 
 if __name__ == "__main__":

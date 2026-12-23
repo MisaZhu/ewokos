@@ -12,7 +12,9 @@
 /* Keep serial regression markers and make progress visible in an SSH tty. */
 /* wlsession has no tty. Never write stdout there, since the socket may
  * have reused an unoccupied stdio descriptor. */
-static int serial_only;
+static int serial_only,data_role,seat_name,done_count,scale_count;
+int probe_data(struct wl_display *,struct wl_data_device_manager *,struct wl_seat *,
+               struct wl_surface *,int,struct wl_compositor *,struct wl_shm *);
 #define REPORT(...) do { klog(__VA_ARGS__); if(!serial_only) { printf(__VA_ARGS__); fflush(stdout); } } while(0)
 
 enum { WIDTH=320, HEIGHT=200, SIZE=4*WIDTH*HEIGHT };
@@ -47,7 +49,11 @@ static void mode(void *data,struct wl_output *output,uint32_t flags,int w,int h,
         head->w=w; head->h=h; head->mode=w>0 && h>0;
     }
 }
-static const struct wl_output_listener output_listener={.geometry=geometry,.mode=mode};
+static void output_done(void *d,struct wl_output *o) { done_count++; }
+static void output_scale(void *d,struct wl_output *o,int32_t scale) { if(scale==1) scale_count++; }
+static const struct wl_output_listener output_listener={
+    .geometry=geometry,.mode=mode,.done=output_done,.scale=output_scale
+};
 static void enter(void *data,struct wl_surface *surface,struct wl_output *output) {
     for(unsigned i=0;i<count;i++) if(heads[i].output==output) heads[i].entered=1;
 }
@@ -88,7 +94,8 @@ enum { PAGE_BYTES=4096 };
 static void capabilities(void *data,struct wl_seat *s,uint32_t caps) {
     has_keyboard=!!(caps&WL_SEAT_CAPABILITY_KEYBOARD);
 }
-static const struct wl_seat_listener seat_listener={.capabilities=capabilities};
+static void name_event(void *data,struct wl_seat *s,const char *name) { seat_name=!!name[0]; }
+static const struct wl_seat_listener seat_listener={.capabilities=capabilities,.name=name_event};
 
 static void keymap(void *data,struct wl_keyboard *kbd,uint32_t format,int fd,uint32_t size) {
     keymap_ok=format==WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && size>0 && fd>=0;
@@ -224,18 +231,18 @@ static void global(void *data,struct wl_registry *r,uint32_t name,
                    const char *interface,uint32_t version) {
     if(!version) return;
     if(test_selection && !strcmp(interface,wl_seat_interface.name)) {
-        seat=wl_registry_bind(r,name,&wl_seat_interface,1);
+        seat=wl_registry_bind(r,name,&wl_seat_interface,data_role ? 4:1);
         if(seat) wl_seat_add_listener(seat,&seat_listener,NULL);
     }
     if(test_selection && !strcmp(interface,wl_data_device_manager_interface.name))
-        manager=wl_registry_bind(r,name,&wl_data_device_manager_interface,1);
+        manager=wl_registry_bind(r,name,&wl_data_device_manager_interface,data_role ? 3:1);
     if(!strcmp(interface,wl_output_interface.name) && count<8) {
         struct head *head=&heads[count++];
-        head->output=wl_registry_bind(r,name,&wl_output_interface,1);
+        head->output=wl_registry_bind(r,name,&wl_output_interface,data_role ? 2:1);
         if(head->output) wl_output_add_listener(head->output,&output_listener,head);
     }
     if(!strcmp(interface,wl_compositor_interface.name))
-        compositor=wl_registry_bind(r,name,&wl_compositor_interface,1);
+        compositor=wl_registry_bind(r,name,&wl_compositor_interface,data_role ? 4:1);
     if(!strcmp(interface,wl_shm_interface.name))
         shm=wl_registry_bind(r,name,&wl_shm_interface,1);
     if(!strcmp(interface,xdg_wm_base_interface.name)) {
@@ -344,12 +351,23 @@ int main(int argc,char **argv) {
         if(child) return proc_exec("/apps/ewwayd/ewwayd-real native");
         proc_detach();
         sleep(3);
+        if(!access("/bin/waytest-data",F_OK)) {
+            int pid=fork();
+            CHECK(pid>=0);
+            if(!pid) {
+                proc_detach();
+                sleep(1);
+                return proc_exec("/bin/waytest data source serial");
+            }
+            return proc_exec("/bin/waytest data sink serial");
+        }
         if(!access("/bin/waytest-grab",F_OK)) return proc_exec("/bin/waytest popup grab serial");
         return proc_exec("/bin/waytest popup selection serial");
     }
     serial_only=argc==4 && !strcmp(argv[3],"serial");
     test_grab=argc>=3 && !strcmp(argv[2],"grab");
-    test_selection=test_grab || (argc>=3 && !strcmp(argv[2],"selection"));
+    if(argc>=3 && !strcmp(argv[1],"data")) data_role=!strcmp(argv[2],"source") ? 1:2;
+    test_selection=data_role || test_grab || (argc>=3 && !strcmp(argv[2],"selection"));
     struct wl_display *display=wl_display_connect("/tmp/wayland-0");
     CHECK(display);
     struct wl_registry *registry=wl_display_get_registry(display);
@@ -369,28 +387,42 @@ int main(int argc,char **argv) {
     REPORT("UPSTREAM_CONFIGURE_OK\n");
 
     int fd=memfd_create("upstream",0);
-    CHECK(fd>=0 && !ftruncate(fd,SIZE));
-    uint32_t *pixels=mmap(NULL,SIZE,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+    unsigned width=data_role==1 ? 2*HEIGHT:WIDTH,height=data_role==1 ? 2*WIDTH:HEIGHT;
+    unsigned bytes=width*height*4;
+    CHECK(fd>=0 && !ftruncate(fd,bytes));
+    uint32_t *pixels=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
     CHECK(pixels!=MAP_FAILED);
     const uint32_t color[]={0xff18bad0,0xfffd8050,0xff6554ce,0xfffad254};
-    for(unsigned y=0;y<HEIGHT;y++)
-        for(unsigned x=0;x<WIDTH;x++)
-            pixels[y*WIDTH+x]=color[2*(y>=HEIGHT/2)+(x>=WIDTH/2)];
-    CHECK(!munmap(pixels,SIZE));
-    struct wl_shm_pool *pool=wl_shm_create_pool(shm,fd,SIZE);
+    for(unsigned y=0;y<height;y++) for(unsigned x=0;x<width;x++) {
+        uint32_t pixel=data_role ? color[data_role-1]:color[2*(y>=HEIGHT/2)+(x>=WIDTH/2)];
+        /* A marker at (24,40) after 2x downsampling and inverse 90 degrees. */
+        if(data_role==1 && x>=80 && x<112 && y>=height-96 && y<height-48) pixel=color[2];
+        pixels[y*width+x]=pixel;
+    }
+    CHECK(!munmap(pixels,bytes));
+    struct wl_shm_pool *pool=wl_shm_create_pool(shm,fd,bytes);
     close(fd);
     CHECK(pool);
-    struct wl_buffer *buffer=wl_shm_pool_create_buffer(pool,0,WIDTH,HEIGHT,WIDTH*4,
+    struct wl_buffer *buffer=wl_shm_pool_create_buffer(pool,0,width,height,width*4,
                                                        WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     CHECK(buffer && !wl_buffer_add_listener(buffer,&buffer_listener,NULL));
     struct wl_callback *frame=wl_surface_frame(surface);
     CHECK(frame && !wl_callback_add_listener(frame,&frame_listener,NULL));
     wl_surface_attach(surface,buffer,0,0);
-    wl_surface_damage(surface,0,0,WIDTH,HEIGHT);
+    if(data_role==1) {
+        wl_surface_set_buffer_scale(surface,2);
+        wl_surface_set_buffer_transform(surface,WL_OUTPUT_TRANSFORM_270);
+    }
+    if(data_role) wl_surface_damage_buffer(surface,0,0,width,height);
+    else wl_surface_damage(surface,0,0,WIDTH,HEIGHT);
     wl_surface_commit(surface);
     while(!released || !framed) CHECK(!closed && wl_display_dispatch(display)>=0);
     wl_buffer_destroy(buffer);
+    if(data_role==1) {
+        wl_surface_set_buffer_transform(surface,WL_OUTPUT_TRANSFORM_90);
+        wl_surface_commit(surface);
+    }
     CHECK(wl_display_roundtrip(display)>=0);
     CHECK(count);
     unsigned entered=0;
@@ -402,6 +434,10 @@ int main(int argc,char **argv) {
     }
     CHECK(entered);
     REPORT("UPSTREAM_FRAME_OK\n");
+    if(data_role) {
+        CHECK(done_count && scale_count && seat_name && has_keyboard);
+        return probe_data(display,manager,seat,surface,data_role,compositor,shm);
+    }
     if(test_selection) CHECK(!probe_selection(display,surface));
     if(argc>1 && !strcmp(argv[1],"popup")) CHECK(!probe_popup(display,xdg));
     while(!closed) CHECK(wl_display_dispatch(display)>=0);

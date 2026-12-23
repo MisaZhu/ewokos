@@ -1,5 +1,7 @@
 # EwokOS 上的 Wayland 桌面可行性研究
 
+P9 的九个日常应用、标准剪贴板和拖放见 [Wayland P9 日常应用和跨进程数据交换](Wayland-P9.md)。
+
 P8 的 Dock、控制中心、设备服务和登录锁屏见 [Wayland P8 桌面交互与验收](Wayland-P8.md)。
 
 P7 的软键盘、拼音、触点和缩放配置见 [Wayland P7 触摸、文本与显示缩放](Wayland-P7.md)。
@@ -53,7 +55,7 @@ Apple Silicon 可改用 `accel=hvf -cpu host`。只生成目录时使用 `waylan
 
 原生后端通过 displayman 枚举显示器并横向排列。displayd 处理物理行距和旋转，合成器使用紧密排列的逻辑画布、软件光标和 CPU 全屏重绘。单屏时按 `/etc/display.json` 的 rotate 反向映射绝对指针。设置 `"wayland_split": 2` 可在单块 ramfb 模拟两个 wl_output，测试跨屏 enter/leave。未验证物理多屏、热插拔或非默认硬件行距。
 
-独立模式支持每个顶层窗口一个 xdg_popup 和对应的定位、抓取及关闭流程。内置应用使用 ew_text_v1 传递预编辑、提交和最长 2047 字节的 UTF-8 剪贴板文本。标准 wl_data_device_manager v1 的选择传输独立于该文本缓存，限单 MIME 和 memfd，未支持普通管道、拖放或通用工具包输入法协议。
+独立模式支持每个顶层窗口一个 xdg_popup 和对应的定位、抓取及关闭流程。内置应用使用 ew_text_v1 传递预编辑、提交和最长 2047 字节的 UTF-8 剪贴板文本。P9 已将独立于该文本缓存的标准选择传输扩展至 wl_data_device_manager v3，支持多 MIME 和拖放，传输仍依赖 memfd。
 
 以下测试使用临时镜像。原生脚本检查会话身份、鼠标、键盘、旋转及窗口跨屏，桌面脚本比较候选字形、计算结果和跨应用粘贴的像素。另见[上游客户端与弹窗测试](../system/xwin/apps/ewwayd/tests/README.md)。
 

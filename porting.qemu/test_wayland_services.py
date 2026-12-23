@@ -35,6 +35,9 @@ def run(args, work, absent):
         shutil.copy2(args.snd, root / "drivers/virt/snd")
     profile = root / "etc/init.rd"
     data = profile.read_text()
+    # Both probes require a missing network service, even on a P9 rootfs.
+    data = "".join(line for line in data.splitlines(keepends=True)
+                   if "/drivers/netd " not in line and "/drivers/virt/net " not in line)
     marker = "@/bin/bgrun /bin/wlsession"
     if marker not in data:
         raise RuntimeError("Expected standalone Wayland profile")

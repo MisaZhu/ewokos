@@ -289,7 +289,7 @@ static void *collect(void *arg) {
         }
         for(int op=PREFS;op<=BRIGHTNESS;op++) {
             int value=__atomic_exchange_n(&page->request[op],0,__ATOMIC_ACQ_REL);
-            if(value<=0 || value>(op==PREFS ? 256:101)) continue;
+            if(value<=0 || value>(op==PREFS ? PREF_MASK+1:101)) continue;
             if(op==PREFS) {
                 if(!prefs_save(value-1)) klog("SHELL_PREFS_SAVED\n");
                 else s.failed=PREFS;
@@ -395,13 +395,13 @@ void services_finish(void) {
 }
 
 static int adjust(int op,int percent) {
-    if(!channel || next_reap || percent<0 || percent>(op==PREFS ? 255:100)) return -1;
+    if(!channel || next_reap || percent<0 || percent>(op==PREFS ? PREF_MASK:100)) return -1;
     __atomic_store_n(&channel->request[op],percent+1,__ATOMIC_RELEASE);
     return 0;
 }
 
 int services_save(unsigned value) {
-    return value<=255 ? adjust(PREFS,value):-1;
+    return value<=PREF_MASK ? adjust(PREFS,value):-1;
 }
 
 int services_set_volume(int percent) {

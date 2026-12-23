@@ -50,8 +50,10 @@ def profile(root):
             and '/apps/ewwayd/ewwayd' not in commands, 'unexpected session permissions')
 
 
-def policy(root, nsh, compare_source=False):
+def policy(root, nsh, compare_source=False, daily=True):
     commands = ['bin/wlsession', 'apps/ewwayd/ewwayd', 'apps/palette/palette']
+    if daily:
+        commands += ['apps/daily/daily', 'apps/online/online']
     if nsh:
         commands += ['apps/nsh/wlnsh', 'apps/nsh/nsh', 'apps/gomoku/gomoku',
                      'apps/activity/activity', 'apps/xprocs/xprocs-classic']
@@ -137,12 +139,12 @@ def guest_home(root, image, *, install=False):
     return {'uid': uid, 'gid': gid, 'mode': 0o750}
 
 
-def manifest(dest, nsh, check_home=True):
+def manifest(dest, nsh, check_home=True, daily=True):
     root = dest / 'rootfs'
     files = inventory(root)
     permissions = modes(root)
     profile(root)
-    policy(root, nsh == 'yes')
+    policy(root, nsh == 'yes', daily=daily)
     for p in (root, *root.rglob('*')):
         bits = p.stat().st_mode
         require(bits & 4 and (not (p.is_dir() or bits & 0o100) or bits & 1),
@@ -175,20 +177,24 @@ def manifest(dest, nsh, check_home=True):
             require(actual == files, 'image contents differ from staged rootfs')
         sha = digest(image)
     data = dict(nsh=nsh, files=files, modes=permissions, image_sha256=sha)
+    if daily:
+        data['desktop_apps'] = 9
     if home:
         data['guest_home'] = home
     return data
 
 
-def seal(dest, nsh, check_home=True):
-    data = manifest(dest, nsh, check_home)
+def seal(dest, nsh, check_home=True, daily=True):
+    data = manifest(dest, nsh, check_home, daily=daily)
     (dest / 'manifest.json').write_text(json.dumps(data, indent=2, sort_keys=True) + '\n')
     print(f'Wayland {dest.name} NSH={nsh} files={len(data["files"])} image={data["image_sha256"]}')
 
 
 def verify(dest):
     data = json.loads((dest / 'manifest.json').read_text())
-    actual = manifest(dest, data['nsh'], 'guest_home' in data)
+    # P8 and earlier releases remain valid rollback targets. An image
+    # built with the expanded app set must retain both executable bundles.
+    actual = manifest(dest, data['nsh'], 'guest_home' in data, daily='desktop_apps' in data)
     if 'modes' not in data:  # Earlier manifests still require a mode match against the image.
         actual.pop('modes')
     require(data == actual, f'failed verification {dest}')
@@ -258,7 +264,7 @@ def publish(args, store):
             tree.rename(old / 'rootfs')
             if image.exists():
                 image.rename(old / 'root.img')
-            seal(old, 'yes' if (old / 'rootfs/apps/nsh/wlnsh').exists() else 'no', check_home=False)
+            seal(old, 'yes' if (old / 'rootfs/apps/nsh/wlnsh').exists() else 'no', check_home=False, daily=False)
             point(current, old.name)
         except BaseException:
             for path, name in paths.items():

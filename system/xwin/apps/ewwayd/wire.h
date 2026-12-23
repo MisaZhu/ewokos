@@ -52,12 +52,22 @@ static inline unsigned describe(word *args, unsigned name) {
     return 3+padded_words(len);
 }
 
+/* Clients in this tree continue binding v1. The native server can also
+ * negotiate later versions with toolkits using the upstream scanner. */
+static inline unsigned max_version(unsigned kind) {
+    if(kind==COMPOSITOR) return 4;
+    if(kind==DATA_MANAGER) return 3;
+    if(kind==SEAT) return 4;
+    if(kind==OUTPUT || (kind>=EXTRA_OUTPUT && kind<GLOBAL_LIMIT)) return 2;
+    return 1;
+}
+
 static inline int description_valid(const word *args, unsigned count) {
     if(count < 3 || !args[0] || args[0]>GESTURE) return 0;
     if(args[0]<EXTRA_OUTPUT && !names[args[0]]) return 0;
     word expected[16] = {0};
     return describe(expected,args[0]) == count &&
-        args[1] == expected[1] && args[count-1] == 1 &&
+        args[1] == expected[1] && args[count-1] && args[count-1]<=max_version(args[0]) &&
         !memcmp(args+2,expected+2,args[1]);
 }
 int negative_client(void);

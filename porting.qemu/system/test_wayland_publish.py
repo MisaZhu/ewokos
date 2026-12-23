@@ -29,7 +29,7 @@ class ReleaseTest(unittest.TestCase):
         (self.sdk / 'untouched').write_text('original')
         Path('Makefile').write_text(
             'x_sys:\n\t@mkdir -p sdk/rootfs/etc\n'
-            '\t@for p in bin/wlsession apps/ewwayd/ewwayd apps/palette/palette; do '
+            '\t@for p in bin/wlsession apps/ewwayd/ewwayd apps/palette/palette apps/daily/daily apps/online/online; do '
             'mkdir -p sdk/rootfs/$$(dirname $$p); echo app >sdk/rootfs/$$p; '
             'chmod 755 sdk/rootfs/$$p; done\n')
 
@@ -60,6 +60,20 @@ class ReleaseTest(unittest.TestCase):
                            check=True)
             with self.assertRaisesRegex(RuntimeError, 'invalid guest home'):
                 wl.manifest(dest, 'no')
+
+    def test_previous_release(self):
+        self.publish()
+        old = self.current.resolve()
+        for name in ('daily', 'online'):
+            (old / f'rootfs/apps/{name}/{name}').unlink()
+        with self.assertRaisesRegex(RuntimeError, 'missing executable'):
+            wl.verify(old)
+        # The P8 manifest predates the two application bundles.
+        wl.seal(old, 'no', daily=False)
+        self.publish()
+        self.publish('wayland-rollback')
+        self.assertEqual(old, self.current.resolve())
+        self.publish('wayland-verify')
 
     def test_publish(self):
         self.publish()

@@ -18,8 +18,10 @@ static usage_t usage(void) {
     }
     for(unsigned i=0;i<CLIENTS;i++) {
         connection_t *c=&clients[i];
-        if(c->pixels) u.images+=4*c->peer.w*c->peer.h;
+        if(c->pixels || c->sprite) u.images+=4*c->peer.w*c->peer.h;
         if(c->popup.pixels) u.images+=4*c->popup.w*c->popup.h;
+        if(c->map.raw) u.images+=4*c->map.w*c->map.h;
+        if(c->popup.map.raw) u.images+=4*c->popup.map.w*c->popup.map.h;
     }
     return u;
 }

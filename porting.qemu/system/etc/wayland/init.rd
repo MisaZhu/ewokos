@@ -15,4 +15,6 @@
 @/bin/ipcserv /drivers/virt/keybd /dev/keyb0
 @/bin/ipcserv /drivers/virt/moused /dev/mouse0
 @/bin/load_font
+@/bin/ipcserv /drivers/virt/net /dev/eth0
+@/bin/bgrun /drivers/netd /dev/net0 /dev/eth0
 @/bin/bgrun /bin/wlsession

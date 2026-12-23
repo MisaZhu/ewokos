@@ -59,6 +59,13 @@ def boot_image(args, work, scenario, disk, *, snapshot=True):
         "-device", "virtio-blk-device,drive=blk0", "-nic", "none",
         "-device", "virtio-tablet-device", "-device", "virtio-keyboard-device",
     ]
+    if getattr(args, "http_fixture", False):
+        # Only this fixed local responder is reachable from the isolated NIC.
+        import shlex
+        import sys
+        responder = shlex.join([sys.executable, str(PORT / "test_wayland_http.py"), "--respond"])
+        nic = "user,id=wltest,restrict=on,guestfwd=tcp:10.0.2.100:80-cmd:" + responder.replace(",", ",,")
+        cmd.extend(["-netdev", nic, "-device", "virtio-net-device,netdev=wltest"])
     if getattr(args, "sound", False):
         cmd.extend(["-audiodev", "none,id=snd", "-device", "virtio-sound-device,audiodev=snd"])
     with subprocess.Popen(cmd, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:

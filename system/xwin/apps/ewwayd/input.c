@@ -155,6 +155,7 @@ static void key(xevent_t *ev) {
         lock_start();
         return;
     }
+    if(down && code==1 && drag_active()) { drag_cancel(); return; }
     /* Consume shortcuts before adding them to the enter key array. Their
      * corresponding release will be filtered by the held-state check. */
     if(shell_enabled() && shell_key(code,down,depressed())) return;
@@ -235,7 +236,18 @@ static void point(peer_t *p) {
     last_x=u; last_y=v;
 }
 
+peer_t *input_drag_origin(peer_t *link,word surface,word serial) {
+    if(!grab || !serial || grab->press_serial!=serial || grab->conn->owner!=link->conn ||
+       pointer_id!=surface || !surface || lock_active() || grab!=focus) return NULL;
+    peer_t *origin=grab;
+    grab->press_serial=0;
+    grab=NULL;
+    point(NULL);
+    return origin;
+}
+
 void input_refresh(void) {
+    if(drag_active()) { drag_motion(x,y,0); return; }
     point(lock_active() || !active || !located || decorating ? NULL:grab ? grab:hit_test(x,y));
 }
 
@@ -249,6 +261,7 @@ static void release(void) {
 }
 
 void input_reset_seat(void) {
+    drag_cancel();
     touch_abort();
     release();
     point(NULL);
@@ -258,6 +271,7 @@ void input_reset_seat(void) {
 }
 
 void input_popup_leave(peer_t *p) {
+    drag_unmap(p,p->id[POP_SURFACE]);
     touch_leave(p);
     if(pointer==p && pointer_id==p->id[POP_SURFACE]) {
         if(grab==p) release();
@@ -266,6 +280,7 @@ void input_popup_leave(peer_t *p) {
 }
 
 void input_leave(peer_t *p) {
+    drag_unmap(p,0);
     touch_leave(p);
     if(restore==p) restore=NULL;
     if(grab==p) release();
@@ -300,6 +315,11 @@ static void handle(xwin_t *w,xevent_t *ev) {
         }
         return;
     }
+    if(drag_active()) {
+        drag_motion(x,y,up);
+        if(up) { release(); input_refresh(); }
+        return;
+    }
     if(desktop_mouse(x,y,down ? 1:up ? -1:0)) {
         if(lock_active()) return;
         if(grab) release();
@@ -331,6 +351,7 @@ static void blur(xwin_t *w) {
     /* A hide can be followed by an unfocus notification. Keep the
      * original restoration target until it unmaps or focus returns. */
     if(!active) return;
+    drag_cancel();
     active=located=decorating=0;
     release();
     point(NULL);
@@ -363,16 +384,32 @@ void input_init(xwin_t *w) {
 }
 
 int input_bind(peer_t *p) {
+    if(p->conn->version[SEAT]>=2) {
+        word name[3]={6};
+        memcpy(name+1,"seat0",6);
+        if(queue(p,p->id[SEAT],1,name,3)) return -1;
+    }
     return queue(p,p->id[SEAT],0,(word[]){native_mode ? 7u:3u},1);
 }
 
 int input_request(peer_t *p,unsigned kind,unsigned op,const word *a,unsigned n) {
-    if(kind==POINTER && op==0 && n==4 && !a[1]) return 0;
+    if(kind!=SEAT && p->conn->version[SEAT]>=3 && !n && op==(unsigned)(kind==POINTER)) {
+        if(kind==POINTER && pointer && pointer->conn->owner==p->conn) { release(); pointer=NULL; pointer_id=0; }
+        if(kind==KEYBOARD && keyboard && keyboard->conn->owner==p->conn) keyboard=NULL;
+        if(kind==TOUCH) for(unsigned i=0;i<CLIENTS;i++)
+            if(clients[i].owner==p->conn) touch_leave(&clients[i].peer);
+        return remove_id(p,&p->id[kind]);
+    }
+    /* The desktop retains its system cursor theme. Consume client cursor
+     * buffers and callbacks without ever promoting the surface to a window. */
+    if(kind==POINTER && op==0 && n==4)
+        return !a[1] || auxiliary(p,a[1],ROLE_CURSOR) ? 0:-1;
     if(kind!=SEAT || n!=1 || op>2) return -1;
     if(op==2) return native_mode ? create(p,TOUCH,a[0]):-1;
     if(create(p,op ? KEYBOARD:POINTER,a[0])) return -1;
     if(op) {
         if(send_keymap(p)) return -1;
+        if(p->conn->version[SEAT]>=4 && queue(p,p->id[KEYBOARD],5,(word[]){0,0},2)) return -1;
         if(focus && focus->conn->owner==p->conn) input_focus(NULL,focus);
     } else input_refresh();
     return p->failed ? -1:0;

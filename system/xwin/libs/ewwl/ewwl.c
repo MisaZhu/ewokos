@@ -48,7 +48,7 @@ typedef struct event_node {
 struct ewwl {
     display_t *d;
     word base,token;
-    int input_enabled,touch_frame;
+    int input_enabled,touch_frame,confirm_close;
     event_node_t *head,*tail;
     unsigned pending;
     int closed,failed,focus,mods,x,y;
@@ -405,6 +405,20 @@ int ewwl_set_input(ewwl_t *c,word token) {
     return 1;
 }
 
+void ewwl_confirm_close(ewwl_t *c,int enable) {
+    if(c) c->confirm_close=!!enable;
+}
+
+int ewwl_settings(ewwl_t *c,int kind,int value) {
+    CHECK(c && c->focus && c->d->globals[TEXT] && live(c));
+    if(kind==-1) { SEND(TEXT,4); }
+    else {
+        CHECK(kind>=0 && kind<=2 && value>=0 && value<=(kind ? 100:1));
+        SEND(TEXT,5,kind,value);
+    }
+    return 0;
+}
+
 int ewwl_copy(ewwl_t *c,const char *s) {
     CHECK(c && c->focus && c->d->globals[TEXT] && !c->closed && !c->failed);
     return string_request(c,TEXT,0,s);
@@ -553,6 +567,12 @@ static int dispatch(ewwl_t *c,ewwl_event_t *e,word id,unsigned op,const word *a,
         e->type=op==0 ? EWWL_TEXT:op==1 ? EWWL_PREEDIT:EWWL_PASTE;
         break;
     case TEXT:
+        if(op==5) {
+            CHECK(n==4);
+            e->type=EWWL_SETTINGS;
+            e->dark=a[0]; e->volume=a[1]; e->brightness=a[2]; e->brightness_control=a[3];
+            break;
+        }
         CHECK(op<=2 && n>=2 && a[0] && a[0]<=sizeof(e->text) &&
               (a[0]+3)/4==n-1 && !((const char*)(a+1))[a[0]-1]);
         memcpy(e->text,a+1,a[0]);
@@ -567,7 +587,7 @@ static int dispatch(ewwl_t *c,ewwl_event_t *e,word id,unsigned op,const word *a,
     case TOP:
         if(op==1 && !n) {
             e->type=EWWL_CLOSE;
-            c->closed=1;
+            if(!c->confirm_close) c->closed=1;
             break;
         }
         CHECK(!op && n>=3 && a[2]==(n-3)*4 && a[0]<=4096 && a[1]<=4096);

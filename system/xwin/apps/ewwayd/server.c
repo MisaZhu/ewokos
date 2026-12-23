@@ -32,7 +32,10 @@ word next_serial(void) {
 static unsigned local_kind(peer_t *p,word id,unsigned *slot) {
     if(!id) return 0;
     connection_t *c=p->conn;
-    for(unsigned i=0;i<8;i++) if(c->offers[i]==id) return DATA_OFFER;
+    for(unsigned i=0;i<8;i++) {
+        if(c->offers[i]==id) return DATA_OFFER;
+        if(c->sources[i]==id) return DATA_SOURCE;
+    }
     for(unsigned i=1;i<KINDS;i++) if(p->id[i]==id) return i;
     for(unsigned i=0;i<POOLS;i++) if(c->pools[i].id==id) { *slot=i; return POOL; }
     for(unsigned i=0;i<BUFFERS;i++) if(c->buffers[i].id==id) { *slot=i; return BUFFER; }
@@ -77,13 +80,13 @@ static void mirror_all(connection_t *link) {
         if(clients[i].owner==link) mirror(&clients[i]);
 }
 
-static int available(peer_t *p,word id) {
+int object_available(peer_t *p,word id) {
     unsigned unused;
     return id && id<0xff000000 && !lookup(p,id,&unused);
 }
 
 int create(peer_t *p,unsigned kind,word id) {
-    CHECK(available(p,id) && !p->id[kind]);
+    CHECK(object_available(p,id) && !p->id[kind]);
     p->id[kind]=id;
     if(p->conn==p->conn->owner) mirror_all(p->conn);
     return 0;
@@ -148,7 +151,7 @@ static void drop_pool(pool_t *pool) {
 
 static int make_pool(peer_t *p,word id,unsigned size) {
     connection_t *c=p->conn;
-    CHECK(available(p,id) && size && size<=MAX_POOL);
+    CHECK(object_available(p,id) && size && size<=MAX_POOL);
     pool_t *pool=NULL;
     unsigned total=size;
     for(unsigned i=0;i<POOLS;i++) {
@@ -188,7 +191,7 @@ static int make_pool(peer_t *p,word id,unsigned size) {
 }
 
 static int make_buffer(peer_t *p,pool_t *pool,const word *a) {
-    CHECK(available(p,a[0]) && a[2] && a[2]<=MAX_SIDE && a[3] && a[3]<=MAX_SIDE);
+    CHECK(object_available(p,a[0]) && a[2] && a[2]<=MAX_SIDE && a[3] && a[3]<=MAX_SIDE);
     CHECK(a[4]>=4*a[2] && a[4]<=MAX_POOL && a[5]<=1);
     CHECK((uint64_t)a[1]+(uint64_t)(a[3]-1)*a[4]+a[2]*4<=pool->size);
     for(unsigned i=0;i<BUFFERS;i++) if(!p->conn->buffers[i].id) {
@@ -221,6 +224,10 @@ static int output_mode(peer_t *p,unsigned kind) {
     int x,y,w,h;
     output_rect(kind,&x,&y,&w,&h);
     EVENT(p->id[kind],1,3,w,h,60000);
+    if(p->conn->owner->version[kind]>=2) {
+        EVENT(p->id[kind],3,1);
+        CHECK(!queue(p,p->id[kind],2,NULL,0));
+    }
     return 0;
 }
 
@@ -315,6 +322,8 @@ static int unmap_surface(peer_t *p) {
     CHECK(!update_outputs(p,p->id[SURFACE],&c->entered,0,0,0,0));
     popup_clear(p);
     scene_unmap(p);
+    free(c->map.raw);
+    c->map.raw=NULL;
     orphan(p);
     c->parent=NULL;
     c->modal=c->minimized=c->initial_state=c->sent_minimized=c->mode=c->head=c->previous=0;
@@ -335,6 +344,71 @@ static int unmap_surface(peer_t *p) {
         if(clients[i].owner==c->owner && clients[i].pixels) return 0;
     c->owner->handshake=kernel_tic_ms(0)+15000;
     return 0;
+}
+
+/* The scene and shell always see logical, premultiplied pixels. Preserve
+ * an unscaled private copy only for transformed surfaces: a later state-only
+ * commit may change the transform after buffer.release and buffer.destroy. */
+int mapped_snapshot(connection_t *c,mapping_t *m,buffer_t *b,word **pixels,
+                    unsigned *width,unsigned *height,int popup) {
+    unsigned w=b ? b->w:m->raw ? m->w:*width;
+    unsigned h=b ? b->h:m->raw ? m->h:*height;
+    unsigned scale=m->scale ? m->scale:1;
+    CHECK(w && h && !(w%scale) && !(h%scale));
+    unsigned lw=(m->transform&1 ? h:w)/scale,lh=(m->transform&1 ? w:h)/scale;
+    CHECK(!popup || (*width==lw && *height==lh));
+    int transformed=scale!=1 || m->transform;
+    if(b && !transformed) {
+        free(m->raw);
+        m->raw=NULL;
+        m->dirty=0;
+        return 0;
+    }
+    int resize=!*pixels || *width!=lw || *height!=lh;
+    int raw=!m->raw || m->w!=w || m->h!=h;
+    unsigned bytes=(raw ? w*h*4:0)+(resize ? lw*lh*4:0);
+    CHECK(!bytes || session_budget(c,bytes,popup));
+    if(raw) {
+        word *new_raw=malloc(w*h*4);
+        CHECK(new_raw);
+        if(!b) memcpy(new_raw,*pixels,w*h*4);
+        free(m->raw);
+        m->raw=new_raw;
+        m->w=w;
+        m->h=h;
+    }
+    if(b) {
+        for(unsigned y=0;y<h;y++)
+            memcpy(m->raw+y*w,b->pool->data+b->offset+y*b->stride,w*4);
+        if(b->format) for(unsigned i=0;i<w*h;i++) m->raw[i]|=0xff000000;
+    }
+    if(resize) {
+        word *out=malloc(lw*lh*4);
+        CHECK(out);
+        free(*pixels);
+        *pixels=out;
+    }
+    *width=lw;
+    *height=lh;
+    for(unsigned y=0;y<lh;y++) for(unsigned x=0;x<lw;x++) {
+        unsigned u=x*scale,v=y*scale;
+        if(m->transform&4) u=(lw-1-x)*scale;
+        unsigned index;
+        switch(m->transform&3) {
+        case 1: index=(h-1-u)*w+v; break;
+        case 2: index=(h-1-v)*w+w-1-u; break;
+        case 3: index=u*w+w-1-v; break;
+        default: index=v*w+u; break;
+        }
+        (*pixels)[y*lw+x]=m->raw[index];
+    }
+    if(!transformed) { free(m->raw); m->raw=NULL; }
+    m->dirty=0;
+#ifdef EW_P5_TRACE
+    frame_copies+=4*((b ? w*h:0)+lw*lh);
+    frame_allocs+=resize+raw;
+#endif
+    return 1;
 }
 
 static int commit(peer_t *p) {
@@ -362,53 +436,72 @@ static int commit(peer_t *p) {
         }
         if(!c->configured) configure(p,0,0,0);
     }
-    if(!c->attached) { c->damage=(damage_t){0}; return 0; }
+    if(!c->attached) {
+        c->damage=(damage_t){0};
+        if(!c->pixels || !c->map.dirty) return 0;
+        scene_damage_window(p);
+        CHECK(mapped_snapshot(c,&c->map,NULL,&c->pixels,&p->w,&p->h,0)>0);
+        c->snapshot_source=NULL;
+        scene_constrain(p);
+        scene_damage_window(p);
+        return enter_output(p);
+    }
     c->attached=0;
     c->pending=NULL;
     if(!b) { c->damage=(damage_t){0}; return c->pixels ? unmap_surface(p):0; }
     CHECK(c->acknowledged);
     int first=!c->pixels;
-    int resize=first || p->w!=b->w || p->h!=b->h;
-    if(resize) {
-        unsigned bytes=b->w*b->h*4;
-        CHECK(session_budget(c,bytes,0));
-        word *copy=malloc(bytes);
-        CHECK(copy);
-        if(!first) scene_damage_window(p);
-        free(c->pixels);
-        c->pixels=copy;
-        p->w=b->w; p->h=b->h;
+    int resize;
+    unsigned old_w=p->w,old_h=p->h;
+    if(!first && (c->map.scale>1 || c->map.transform)) scene_damage_window(p);
+    int mapped=mapped_snapshot(c,&c->map,b,&c->pixels,&p->w,&p->h,0);
+    CHECK(mapped>=0);
+    if(mapped) {
+        resize=first || p->w!=old_w || p->h!=old_h;
+        if(!resize) scene_damage_window(p);
+    } else {
+        resize=first || p->w!=b->w || p->h!=b->h;
+        if(resize) {
+            unsigned bytes=b->w*b->h*4;
+            CHECK(session_budget(c,bytes,0));
+            word *copy=malloc(bytes);
+            CHECK(copy);
+            if(!first) scene_damage_window(p);
+            free(c->pixels);
+            c->pixels=copy;
+            p->w=b->w; p->h=b->h;
 #ifdef EW_P5_TRACE
-        frame_allocs++;
-        session_trace("snapshot",c);
+            frame_allocs++;
+            session_trace("snapshot",c);
 #endif
-    }
-    /* A recycled buffer object can refer to a different pool. Destroy
-     * clears snapshot_source before its slot becomes reusable. */
-    if(resize || c->snapshot_source!=b || !c->damage.n) c->damage.full=1;
-#ifdef EW_P5_FULL
-    c->damage.full=1;
-#endif
-    int visible=resize || !scene_occluded(p);
-    damage_expand(&c->damage,b->w,b->h);
-    for(unsigned i=0;i<c->damage.n;i++) {
-        grect_t r=intersection(c->damage.rect[i],(grect_t){0,0,b->w,b->h});
-        for(int y=r.y;y<r.y+r.h;y++) {
-            word *dst=c->pixels+y*b->w+r.x;
-            memcpy(dst,b->pool->data+b->offset+y*b->stride+r.x*4,r.w*4);
-            if(b->format) for(int x=0;x<r.w;x++) dst[x]|=0xff000000u;
         }
-#ifdef EW_P5_TRACE
-        frame_copies+=r.w*r.h*4;
+        /* A recycled buffer object can refer to a different pool. Destroy
+         * clears snapshot_source before its slot becomes reusable. */
+        if(resize || c->snapshot_source!=b || !c->damage.n) c->damage.full=1;
+#ifdef EW_P5_FULL
+        c->damage.full=1;
 #endif
-        if(!resize && visible && r.w) {
-            r.x+=p->x;
-            r.y+=p->y;
-            scene_damage(r);
+        int visible=resize || !scene_occluded(p);
+        damage_expand(&c->damage,b->w,b->h);
+        for(unsigned i=0;i<c->damage.n;i++) {
+            grect_t r=intersection(c->damage.rect[i],(grect_t){0,0,b->w,b->h});
+            for(int y=r.y;y<r.y+r.h;y++) {
+                word *dst=c->pixels+y*b->w+r.x;
+                memcpy(dst,b->pool->data+b->offset+y*b->stride+r.x*4,r.w*4);
+                if(b->format) for(int x=0;x<r.w;x++) dst[x]|=0xff000000u;
+            }
+#ifdef EW_P5_TRACE
+            frame_copies+=r.w*r.h*4;
+#endif
+            if(!resize && visible && r.w) {
+                r.x+=p->x;
+                r.y+=p->y;
+                scene_damage(r);
+            }
         }
     }
     c->damage=(damage_t){0};
-    c->snapshot_source=b;
+    c->snapshot_source=mapped ? NULL:b;
     c->opaque=b->format==1;
     CHECK(!queue(p,b->id,0,NULL,0));
     c->handshake=c->owner->handshake=0;
@@ -426,12 +519,71 @@ static int commit(peer_t *p) {
     return 0;
 }
 
+peer_t *auxiliary(peer_t *link,word surface,unsigned role) {
+    unsigned slot;
+    peer_t *p;
+    if(resolve(link->conn,surface,&slot,&p)!=SURFACE || p->id[XDG]) return NULL;
+    connection_t *c=p->conn;
+    if(c->assigned && c->assigned!=(int)role) return NULL;
+    c->assigned=role;
+    c->handshake=0;
+    return p;
+}
+
+static int commit_aux(peer_t *p) {
+    connection_t *c=p->conn;
+    image_damage(p);
+    buffer_t *b=c->pending;
+    if(c->assigned==ROLE_DRAG) {
+        if(c->attached && !b) {
+            free(c->sprite);
+            free(c->map.raw);
+            c->sprite=c->map.raw=NULL;
+            p->w=p->h=0;
+        } else if(b || (c->sprite && c->map.dirty)) {
+            int transformed=mapped_snapshot(c,&c->map,b,&c->sprite,&p->w,&p->h,0);
+            CHECK(transformed>=0);
+            if(!transformed) {
+                if(!c->sprite || p->w!=b->w || p->h!=b->h) {
+                    unsigned bytes=b->w*b->h*4;
+                    CHECK(session_budget(c,bytes,0));
+                    word *image=malloc(bytes);
+                    CHECK(image);
+                    free(c->sprite);
+                    c->sprite=image;
+                    p->w=b->w; p->h=b->h;
+                }
+                for(unsigned y=0;y<b->h;y++)
+                    memcpy(c->sprite+y*b->w,b->pool->data+b->offset+y*b->stride,b->w*4);
+                if(b->format) for(unsigned i=0;i<b->w*b->h;i++) c->sprite[i]|=0xff000000;
+            }
+        }
+        if(b) {
+            int64_t x=(int64_t)c->off_x+c->pending_dx,y=(int64_t)c->off_y+c->pending_dy;
+            CHECK(x>=-MAX_SIDE && x<=MAX_SIDE && y>=-MAX_SIDE && y<=MAX_SIDE);
+            c->off_x=x;
+            c->off_y=y;
+        }
+    }
+    image_damage(p);
+    if(b) CHECK(!queue(p,b->id,0,NULL,0));
+    c->attached=0;
+    c->pending=NULL;
+    c->damage=(damage_t){0};
+    for(unsigned i=0;i<CALLBACKS;i++) if(c->frames[i].id) c->frames[i].committed=1;
+    return 0;
+}
+
 static int surface_request(peer_t *p,unsigned op,const word *a,unsigned n) {
     connection_t *c=p->conn;
     unsigned slot=0;
     switch(op) {
     case 0:
         CHECK(!n && !p->id[XDG]);
+        drag_unmap(p,p->id[SURFACE]);
+        free(c->sprite);
+        free(c->map.raw);
+        c->sprite=c->map.raw=NULL;
         for(unsigned i=0;i<CALLBACKS;i++)
             if(c->frames[i].id) CHECK(!remove_id(p,&c->frames[i].id));
         c->input_region=(region_t){0};
@@ -445,7 +597,9 @@ static int surface_request(peer_t *p,unsigned op,const word *a,unsigned n) {
         }
         return 0;
     case 1:
-        CHECK(n==3 && !a[1] && !a[2]);
+        CHECK(n==3 && ((!a[1] && !a[2]) || c->assigned>=ROLE_DRAG));
+        c->pending_dx=a[1];
+        c->pending_dy=a[2];
         CHECK(!a[0] || lookup(p,a[0],&slot)==BUFFER);
         c->pending=a[0] ? &c->owner->buffers[slot]:NULL;
         c->attached=1;
@@ -455,7 +609,7 @@ static int surface_request(peer_t *p,unsigned op,const word *a,unsigned n) {
         damage_add(&c->damage,(grect_t){a[0],a[1],a[2],a[3]},MAX_SIDE,MAX_SIDE);
         return 0;
     case 3:
-        CHECK(n==1 && available(p,a[0]));
+        CHECK(n==1 && object_available(p,a[0]));
         for(unsigned i=0;i<CALLBACKS;i++) if(!c->frames[i].id) {
             c->frames[i]=(callback_t){a[0],0};
             return 0;
@@ -471,7 +625,7 @@ static int surface_request(peer_t *p,unsigned op,const word *a,unsigned n) {
         return 0;
     case 6:
         CHECK(!n);
-        return commit(p);
+        return c->assigned>=ROLE_DRAG ? commit_aux(p):commit(p);
     }
     return -1;
 }
@@ -526,6 +680,9 @@ static int top_request(peer_t *p,unsigned op,const word *a,unsigned n) {
         }
         return 0;
     }
+    case 4: /* show_window_menu is an optional compositor policy */
+        CHECK(n==4 && a[0] && a[0]==p->id[SEAT]);
+        return 0;
     case 5:
     case 6:
         CHECK(n==(op==5 ? 2u:3u) && a[0] && a[0]==p->id[SEAT]);
@@ -562,7 +719,7 @@ static int new_surface(connection_t *link,word id) {
         if(clients[i].owner==link) count++;
         if(!slot && clients[i].fd<0) slot=&clients[i];
     }
-    CHECK(slot && count<WINDOWS && available(&link->peer,id));
+    CHECK(slot && count<WINDOWS && object_available(&link->peer,id));
     slot->owner=link;
     slot->fd=link->fd;
     slot->app_pid=link->app_pid;
@@ -582,6 +739,7 @@ static int bind_popup(peer_t *p,const word *a) {
     connection_t *c=p->conn,*link=c->owner;
     CHECK(resolve(link,a[1],&slot,&parent)==XDG && parent!=p && parent->id[TOP]);
     CHECK(!c->assigned && !c->attached && !c->frames[0].id && !parent->id[POP_SURFACE]);
+    parent->conn->popup.map=c->map;
     parent->id[POP_SURFACE]=p->id[SURFACE];
     parent->id[POP_XDG]=p->id[XDG];
     memset(c,0,sizeof(*c));
@@ -609,6 +767,19 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
     unsigned slot=0,k=resolve(link,id,&slot,&p);
     CHECK(k);
     connection_t *c=p->conn;
+    if((k==SURFACE || k==POP_SURFACE) && op>=7) {
+        mapping_t *map=k==SURFACE ? &c->map:&c->popup.map;
+        unsigned v=link->version[COMPOSITOR];
+        if(op==9 && v>=4 && n==4) op=2; /* transformed copies always refresh in full */
+        else {
+            CHECK(n==1);
+            if(op==7 && v>=2 && a[0]<8) map->transform=a[0];
+            else if(op==8 && v>=3 && (int)a[0]>0) map->scale=a[0];
+            else return -1;
+            map->dirty=1;
+            return 0;
+        }
+    }
     switch(k) {
     case DISPLAY:
         CHECK(n==1);
@@ -620,6 +791,7 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
         for(unsigned i=1;i<global_limit();i++) {
             word desc[16]={0};
             unsigned len=describe(desc,i);
+            if(native_mode) desc[len-1]=max_version(i);
             CHECK(!queue(p,a[0],0,desc,len));
         }
         if(native_mode) for(unsigned name=EW_WINDOW;name<=GESTURE;name++) {
@@ -632,11 +804,13 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
         return window_request(link,op,a,n);
     case REGISTRY:
         CHECK(!op && n && description_valid(a,n-1));
+        CHECK(native_mode || a[n-2]==1);
+        c->version[a[0]]=a[n-2];
         return bind_global(p,a[0],a[n-1]);
     case COMPOSITOR:
         CHECK(n==1);
         if(!op) return new_surface(c,a[0]);
-        CHECK(op==1 && available(p,a[0]));
+        CHECK(op==1 && object_available(p,a[0]));
         for(unsigned i=0;i<REGIONS;i++) if(!c->regions[i].id) {
             c->regions[i]=(region_t){.id=a[0]};
             return 0;
@@ -678,7 +852,7 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
         if(!op && !n && !p->id[TOP]) return remove_id(p,&p->id[XDG]);
         if(op==1 && n==1) {
             CHECK(!c->assigned && !create(p,TOP,a[0]));
-            c->assigned=1;
+            c->assigned=ROLE_XDG;
             return 0;
         }
         if(op==3 && n==4 && (int)a[2]>0 && (int)a[3]>0) return 0;
@@ -713,9 +887,9 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
         return 0;
     }
     case EW_INPUT: case EW_TEXT: case DATA_MANAGER: case DATA_DEVICE: case DATA_SOURCE: case DATA_OFFER:
-        return selection_request(p,k==DATA_OFFER ? id:k,op,a,n);
+        return selection_request(p,k,id,op,a,n);
     case SURFACE: return surface_request(p,op,a,n);
-    case SEAT: case POINTER: case KEYBOARD:
+    case SEAT: case POINTER: case KEYBOARD: case TOUCH:
         CHECK(!input_request(p,k,op,a,n));
         if(k==SEAT && op==1 && focus && focus->conn->owner==link)
             input_focus(NULL,focus);
@@ -810,6 +984,8 @@ static void disconnect_peer(connection_t *c) {
         if(w->owner!=c) continue;
         popup_clear(&w->peer);
         scene_unmap(&w->peer);
+        free(w->map.raw);
+        free(w->sprite);
         orphan(&w->peer);
         memset(w,0,sizeof(*w));
         w->fd=-1;
@@ -851,6 +1027,7 @@ static void accept_one(void) {
 static void iterate(xwin_t *w) {
     accept_one();
     uint64_t tick=kernel_tic_ms(0);
+    drag_tick(tick);
     if(shell_enabled()) shell_tick(tick);
     for(unsigned i=0;i<CLIENTS;i++) {
         connection_t *w=&clients[i];
@@ -873,6 +1050,16 @@ static void iterate(xwin_t *w) {
         }
         for(unsigned i=0;i<CLIENTS;i++) {
             connection_t *c=&clients[i];
+            if(c->assigned>=ROLE_DRAG) {
+                if(presented) for(unsigned j=0;j<CALLBACKS;j++) {
+                    callback_t *cb=&c->frames[j];
+                    if(cb->id && cb->committed) {
+                        done(&c->peer,&cb->id,(word)now);
+                        cb->committed=0;
+                    }
+                }
+                continue;
+            }
             if(!c->pixels || !presented) continue;
             enter_output(&c->peer);
             if(c->peer.id[EW_WINDOW] && c->sent_minimized!=c->minimized) {
@@ -1026,6 +1213,7 @@ int main(int argc,char **argv) {
     if(argc && !strcmp(argv[0],"/home/misa/wlp6/ewwayd")) shell_p4_path=6;
     if(argc && !strcmp(argv[0],"/home/misa/wlp7/ewwayd")) shell_p4_path=7;
     if(argc && !strcmp(argv[0],"/home/misa/wlp8/ewwayd")) shell_p4_path=8;
+    if(argc && !strcmp(argv[0],"/home/misa/wlp9/ewwayd")) shell_p4_path=9;
     native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
     if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))
         return 1;
