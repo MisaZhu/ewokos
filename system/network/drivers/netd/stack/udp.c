@@ -386,8 +386,24 @@ udp_bind(int id, struct ip_endpoint *local)
         mutex_unlock(&mutex);
         return -1;
     }
+    if (local->port == 0) {
+        int p;
+        int found = 0;
+        for (p = UDP_SOURCE_PORT_MIN; p <= UDP_SOURCE_PORT_MAX; p++) {
+            if (!udp_pcb_select(local->addr, hton16(p))) {
+                local->port = hton16(p);
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            mutex_unlock(&mutex);
+            errno = EADDRINUSE;
+            return -1;
+        }
+    }
     exist = udp_pcb_select(local->addr, local->port);
-    if (exist) {
+    if (exist && exist != pcb) {
         errorf("already in use, id=%d, want=%s, exist=%s",
             id, ip_endpoint_ntop(local, ep1, sizeof(ep1)), ip_endpoint_ntop(&exist->local, ep2, sizeof(ep2)));
         mutex_unlock(&mutex);
@@ -445,6 +461,23 @@ udp_sendto(int id, uint8_t *data, size_t len, struct ip_endpoint *foreign)
     local.port = pcb->local.port;
     mutex_unlock(&mutex);
     return udp_output(&local, foreign, data, len);
+}
+
+int
+udp_get_local(int id, struct ip_endpoint *local)
+{
+    struct udp_pcb *pcb;
+
+    mutex_lock(&mutex);
+    pcb = udp_pcb_get(id);
+    if (!pcb) {
+        mutex_unlock(&mutex);
+        return -1;
+    }
+    if (local != NULL)
+        *local = pcb->local;
+    mutex_unlock(&mutex);
+    return 0;
 }
 
 ssize_t

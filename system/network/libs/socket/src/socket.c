@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <sys/uio.h>
 #include "sys/socket.h"
 #include "netinet/in.h"
 #include <netdb.h>
@@ -13,6 +14,9 @@
 #include <ewoksys/vfs.h>
 #include <sys/time.h>
 #include <time.h>
+#include <netinet/tcp.h>
+
+const struct in6_addr in6addr_any = IN6ADDR_ANY_INIT;
 
 static uint32_t fcntl_wait_event(int cmd) {
     switch (cmd) {
@@ -22,6 +26,8 @@ static uint32_t fcntl_wait_event(int cmd) {
         case SOCK_LINK:
         case SOCK_SETOPT:
         case SOCK_GETOPT:
+        case SOCK_GETNAME:
+        case SOCK_GETPEER:
             /*
              * netd completes these control-path commands on the per-socket
              * worker now. They do not have a semantic readiness edge of their
@@ -61,25 +67,45 @@ static int fcntl_wait_uses_fd_visibility(int cmd) {
 }
 
 
-static int do_vfs_fcntl(int fd, int cmd, proto_t* arg_in, proto_t* arg_out){ 
+static bool sock_is_nonblocking(int fd) {
+    int flags = vfs_get_flags(fd);
+    return flags >= 0 && (flags & O_NONBLOCK) != 0;
+}
+
+/*
+ * netd reports its internal "invalid socket" status as -17 and most
+ * control-path failures as a bare -1 without an errno.  POSIX callers only
+ * understand -1 plus errno, so normalize both here: never leak netd's
+ * negative status codes, and never leave errno at zero on a failure.
+ */
+static int sock_fail(int ret, int fallback_errno) {
+    if(errno == 0)
+        errno = (ret == -17) ? EBADF : fallback_errno;
+    return -1;
+}
+
+static int do_vfs_fcntl(int fd, int cmd, proto_t* arg_in, proto_t* arg_out){
     int ret;
     fsinfo_t info;
-    if(vfs_get_by_fd(fd, &info) != 0)
+    if(vfs_get_by_fd(fd, &info) != 0) {
+        errno = EBADF;
         return -1;
+    }
     uint32_t wait_event = fcntl_wait_event(cmd);
+    bool readiness_cmd = fcntl_wait_uses_fd_visibility(cmd) != 0;
     while(1){
+        errno = 0;
         ret = vfs_fcntl(fd, cmd,  arg_in , arg_out);
         if(ret != VFS_ERR_RETRY)
             break;
         /*
-         * Honor O_NONBLOCK (stored in file->flags by fcntl(F_SETFL), the
-         * same flag libgloss read/write check). A non-blocking caller must
-         * get EAGAIN immediately instead of being parked in vfs_block:
-         * servers like lighttpd loop accept()/recv() until EAGAIN and would
-         * otherwise sleep the whole process on the second empty attempt.
+         * Data-path operations honour O_NONBLOCK.  Control-path operations
+         * (OPEN/BIND/LISTEN/LINK/SETOPT/GETOPT) are completion-based, not
+         * readiness-based, and must still wait for netd's worker even when
+         * the fd is non-blocking.
          */
-        if(wait_event != 0 && (vfs_get_flags(fd) & O_NONBLOCK)) {
-            errno = EAGAIN;
+        if(readiness_cmd && sock_is_nonblocking(fd)) {
+            errno = (cmd == SOCK_CONNECT) ? EINPROGRESS : EAGAIN;
             return -1;
         }
         if(wait_event == 0 || info.node == 0) {
@@ -93,30 +119,57 @@ static int do_vfs_fcntl(int fd, int cmd, proto_t* arg_in, proto_t* arg_out){
          * corresponding live writable state; forcing them through
          * vfs_get_poll_events(fd) would hide their only completion signal.
          */
-        if(fcntl_wait_uses_fd_visibility(cmd)) {
-            if(vfs_block_by_fd(fd, wait_event) != 0)
+        if(readiness_cmd) {
+            if(vfs_block_by_fd(fd, wait_event) != 0) {
+                if(errno == 0)
+                    errno = EINTR;
                 return -1;
+            }
         } else if(vfs_block(info.node, wait_event) != 0) {
+            if(errno == 0)
+                errno = EINTR;
             return -1;
         }
     };
 
+    if(ret != 0 && errno == 0)
+        errno = EIO;
     return ret;
 }
 
 int socket (int domain, int type, int protocol){
     int ret;
     proto_t in,out;
+    int flags = type & (SOCK_NONBLOCK | SOCK_CLOEXEC);
+    int base_type = type & SOCK_TYPE_MASK;
+
+    if(domain != AF_INET) {
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+    if(base_type != SOCK_STREAM && base_type != SOCK_DGRAM &&
+            base_type != SOCK_RAW) {
+        errno = EINVAL;
+        return -1;
+    }
+    if((base_type == SOCK_STREAM && protocol != 0 && protocol != IPPROTO_TCP) ||
+            (base_type == SOCK_DGRAM && protocol != 0 && protocol != IPPROTO_UDP)) {
+        errno = EPROTONOSUPPORT;
+        return -1;
+    }
+
     int fd = open("/dev/net0", 0);
     if(fd < 0)
         return -1;
-    PF->init(&in)->addi(&in, domain)->addi(&in, type)->addi(&in, protocol);
+    PF->init(&in)->addi(&in, domain)->addi(&in, base_type)->addi(&in, protocol);
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_OPEN, &in , &out);
     if(ret != 0) {
+        int saved_errno = errno;
         PF->clear(&in);
         PF->clear(&out);
         close(fd);
+        errno = saved_errno != 0 ? saved_errno : EIO;
         return -1;
     }
     int sock = proto_read_int(&out);
@@ -124,14 +177,41 @@ int socket (int domain, int type, int protocol){
     PF->clear(&out);
 
     if (sock < 0) {
+        int saved_errno = (sock == -17) ? EAFNOSUPPORT : ENFILE;
         close(fd);
+        errno = saved_errno;
         return -1;
     }
 
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0) {
         close(fd);
+        errno = EBADF;
         return -1;
+    }
+
+    /*
+     * Apply the socket(2) flags.  netd only knows the base type, so
+     * these cannot be passed through to it; doing them here keeps the
+     * SOCK_NONBLOCK/SOCK_CLOEXEC contract of ported POSIX code (libuv uses
+     * both on every socket it creates).
+     */
+    if(flags & SOCK_NONBLOCK) {
+        int fl = fcntl(fd, F_GETFL);
+        if(fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) {
+            int saved_errno = errno != 0 ? errno : EIO;
+            close(fd);
+            errno = saved_errno;
+            return -1;
+        }
+    }
+    if(flags & SOCK_CLOEXEC) {
+        if(fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+            int saved_errno = errno != 0 ? errno : EIO;
+            close(fd);
+            errno = saved_errno;
+            return -1;
+        }
     }
     return fd;
 }
@@ -213,17 +293,44 @@ int bind (int fd, const struct sockaddr* addr, uint32_t len){
     PF->init(&in)->add(&in, addr, len);
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_BIND, &in , &out);
-    if(ret == 0)
+    if(ret == 0) {
         ret = proto_read_int(&out);
+        if(ret < 0) {
+            int code = proto_read_int(&out);
+            errno = code ? code : EADDRINUSE;
+            ret = -1;
+        }
+    }
     PF->clear(&in);
     PF->clear(&out);
+    return ret;
+}
 
+static int sock_get_name(int fd, struct sockaddr* addr, uint32_t* len, int cmd) {
+    proto_t in, out;
+    if(!addr || !len) { errno = EINVAL; return -1; }
+    PF->init(&in);
+    PF->init(&out);
+    int ret = do_vfs_fcntl(fd, cmd, &in, &out);
+    if(ret == 0) {
+        ret = proto_read_int(&out);
+        if(ret < 0) {
+            int code = proto_read_int(&out);
+            errno = code ? code : EIO;
+            ret = -1;
+        } else {
+            uint32_t actual = proto_read_int(&out);
+            proto_read_to(&out, addr, *len < actual ? *len : actual);
+            *len = actual;
+        }
+    }
+    PF->clear(&in);
+    PF->clear(&out);
     return ret;
 }
 
 int getsockname (int fd, struct sockaddr* addr,uint32_t * len){
-    //TODO:
-    return -1;
+    return sock_get_name(fd, addr, len, SOCK_GETNAME);
 }
 
 int connect (int fd, const struct sockaddr* addr, uint32_t len){
@@ -231,7 +338,7 @@ int connect (int fd, const struct sockaddr* addr, uint32_t len){
     proto_t in,out;
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
-        return -1;
+        { errno = EBADF; return -1; }
 
     PF->init(&in)->add(&in, addr, len);
     PF->init(&out);
@@ -240,8 +347,9 @@ int connect (int fd, const struct sockaddr* addr, uint32_t len){
         int sock_errno;
         ret = proto_read_int(&out);
         sock_errno = proto_read_int(&out);
-        if (ret < 0 && sock_errno != 0) {
-            errno = sock_errno;
+        if (ret < 0) {
+            if(sock_errno != 0) errno = sock_errno;
+            ret = sock_fail(ret, ECONNREFUSED);
         }
     }
     PF->clear(&in);
@@ -251,8 +359,7 @@ int connect (int fd, const struct sockaddr* addr, uint32_t len){
 }
 
 int getpeername (int fd, struct sockaddr* addr,uint32_t * len){
-    //TODO:
-    return -1;
+    return sock_get_name(fd, addr, len, SOCK_GETPEER);
 }
 
 int32_t send (int fd, const void *buf, uint32_t n, int flags){
@@ -260,7 +367,7 @@ int32_t send (int fd, const void *buf, uint32_t n, int flags){
     proto_t in,out;
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
-        return -1;
+        { errno = EBADF; return -1; }
 
     PF->init(&in)->add(&in, buf, n);
     PF->init(&out);
@@ -269,8 +376,9 @@ int32_t send (int fd, const void *buf, uint32_t n, int flags){
         int sock_errno;
         ret = proto_read_int(&out);
         sock_errno = proto_read_int(&out);
-        if (ret < 0 && sock_errno != 0) {
-            errno = sock_errno;
+        if (ret < 0) {
+            if(sock_errno != 0) errno = sock_errno;
+            ret = sock_fail(ret, EIO);
         }
     }
     PF->clear(&in);
@@ -283,7 +391,7 @@ int32_t recv (int fd, void *buf, uint32_t n, int flags){
     proto_t in,out;
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
-        return -1;
+        { errno = EBADF; return -1; }
 
     PF->init(&in)->addi(&in, n);
     PF->init(&out);
@@ -295,8 +403,9 @@ int32_t recv (int fd, void *buf, uint32_t n, int flags){
            proto_read_to(&out, buf, ret);
         }
         sock_errno = proto_read_int(&out);
-        if (ret < 0 && sock_errno != 0) {
-            errno = sock_errno;
+        if (ret < 0) {
+            if(sock_errno != 0) errno = sock_errno;
+            ret = sock_fail(ret, EIO);
         }
     }
     PF->clear(&in);
@@ -312,7 +421,7 @@ int32_t sendto (int fd, const void *buf, uint32_t n,
     proto_t in,out;
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
-        return -1;
+        { errno = EBADF; return -1; }
     
     PF->init(&in)->add(&in, buf, n)->add(&in, addr, addr_len);
     PF->init(&out);
@@ -321,8 +430,9 @@ int32_t sendto (int fd, const void *buf, uint32_t n,
         int sock_errno;
         ret = proto_read_int(&out);
         sock_errno = proto_read_int(&out);
-        if (ret < 0 && sock_errno != 0) {
-            errno = sock_errno;
+        if (ret < 0) {
+            if(sock_errno != 0) errno = sock_errno;
+            ret = sock_fail(ret, EIO);
         }
     }
     PF->clear(&in);
@@ -338,9 +448,9 @@ int32_t recvfrom (int fd, void * buf, uint32_t n,
     proto_t in,out;
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
-        return -1;
+        { errno = EBADF; return -1; }
 
-    PF->init(&in)->addi(&in, n)->addi(&in, *addr_len);
+    PF->init(&in)->addi(&in, n)->addi(&in, addr_len ? *addr_len : 0);
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_RECVFROM, &in , &out);
     if(ret == 0) {
@@ -356,8 +466,9 @@ int32_t recvfrom (int fd, void * buf, uint32_t n,
             }
         }
         sock_errno = proto_read_int(&out);
-        if (ret < 0 && sock_errno != 0) {
-            errno = sock_errno;
+        if (ret < 0) {
+            if(sock_errno != 0) errno = sock_errno;
+            ret = sock_fail(ret, EIO);
         }
     }
     PF->clear(&in);
@@ -418,14 +529,53 @@ int32_t recvfrom_batch(int fd, void *buf, uint32_t size, int max,
     return count;
 }
 
+/* One kernel operation per vector preserves datagram boundaries. */
+static int vector_io(int fd, const struct msghdr* msg, int flags, struct msghdr* out) {
+    if(!msg || msg->msg_iovlen < 0 || msg->msg_iovlen > 1024 ||
+            (msg->msg_iovlen && !msg->msg_iov)) { errno = EINVAL; return -1; }
+    if(!out && msg->msg_controllen) { errno = ENOTSUP; return -1; }
+    size_t n = 0;
+    for(int i=0; i<msg->msg_iovlen; i++) {
+        struct iovec v = msg->msg_iov[i];
+        if(v.iov_len && !v.iov_base) { errno = EFAULT; return -1; }
+        if(v.iov_len > 0x7fffffffU-n) { errno = EMSGSIZE; return -1; }
+        n += v.iov_len;
+    }
+    char* data = malloc(n ? n : 1);
+    if(!data) { errno = ENOMEM; return -1; }
+    int rc = (int)n;
+    if(out) {
+        if(out->msg_name)
+            rc = recvfrom(fd, data, n, flags, out->msg_name, &out->msg_namelen);
+        else rc = recv(fd, data, n, flags);
+    }
+    if(rc >= 0) {
+        size_t pos = 0;
+        for(int i=0; i<msg->msg_iovlen && pos < (size_t)rc; i++) {
+            struct iovec v = msg->msg_iov[i];
+            size_t part = v.iov_len < rc-pos ? v.iov_len : rc-pos;
+            if(!part) continue;
+            if(out) memcpy(v.iov_base, data+pos, part);
+            else memcpy(data+pos, v.iov_base, part);
+            pos += part;
+        }
+        if(out) {
+            out->msg_flags = 0;
+            out->msg_controllen = 0;
+        } else if(msg->msg_name)
+            rc = sendto(fd, data, n, flags, msg->msg_name, msg->msg_namelen);
+        else rc = send(fd, data, n, flags);
+    }
+    free(data);
+    return rc;
+}
+
 int32_t sendmsg (int fd, const struct msghdr *message,int flags){
-    //TODO:
-    return -1;
+    return vector_io(fd, message, flags, NULL);
 }
 
 int32_t recvmsg (int fd, struct msghdr *message, int flags){
-    //TODO:
-    return -1;
+    return vector_io(fd, message, flags, message);
 }
 
 int getsockopt (int fd, int level, int optname, void * optval, uint32_t * optlen)
@@ -434,7 +584,7 @@ int getsockopt (int fd, int level, int optname, void * optval, uint32_t * optlen
     proto_t in, out;
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
-        return -1;
+        { errno = EBADF; return -1; }
 
     PF->init(&in)->addi(&in, level)->addi(&in, optname)->addi(&in, *optlen);
     PF->init(&out);
@@ -447,7 +597,7 @@ int getsockopt (int fd, int level, int optname, void * optval, uint32_t * optlen
                 proto_read_to(&out, optval, returned_len);
                 *optlen = returned_len;
             }
-        }
+        } else ret = sock_fail(ret, ENOPROTOOPT);
     }
     PF->clear(&in);
     PF->clear(&out);
@@ -460,13 +610,25 @@ int setsockopt (int fd, int level, int optname,
     proto_t in,out;
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
-        return -1;
+        { errno = EBADF; return -1; }
+
+    /* Keep netd's SO_REUSEADDR and TCP_NODELAY handling. Other advisory
+     * tuning options are accepted for libuv on the IPv4 stack. */
+    if(level == SOL_SOCKET && (optname == SO_REUSEPORT || optname == SO_KEEPALIVE ||
+            optname == SO_BROADCAST || optname == SO_LINGER ||
+            optname == SO_RCVBUF || optname == SO_SNDBUF))
+        return 0;
+    if(level == IPPROTO_TCP && (optname == TCP_KEEPIDLE ||
+            optname == TCP_KEEPINTVL || optname == TCP_KEEPCNT))
+        return 0;
 
     PF->init(&in)->addi(&in, level)->addi(&in, optname)->add(&in, optval, optlen);
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_SETOPT, &in , &out);
-    if(ret == 0)
+    if(ret == 0) {
         ret = proto_read_int(&out);
+        if(ret < 0) ret = sock_fail(ret, ENOPROTOOPT);
+    }
     PF->clear(&in);
     PF->clear(&out);
 
@@ -479,8 +641,10 @@ int listen (int fd, int n){
     PF->init(&in)->addi(&in, n);
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_LISTEN, &in , &out);
-    if(ret == 0)
+    if(ret == 0) {
         ret = proto_read_int(&out);
+        if(ret < 0) ret = sock_fail(ret, EINVAL);
+    }
     PF->clear(&in);
     PF->clear(&out);
 
@@ -491,14 +655,23 @@ int accept (int fd, struct sockaddr* addr,uint32_t * addr_len){
     int ret;
     proto_t in,out;
     fsinfo_t info;
-    if(vfs_get_by_fd(fd, &info) != 0)
+    if(vfs_get_by_fd(fd, &info) != 0) {
+        errno = EBADF;
         return -1;
+    }
 
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_ACCEPT, NULL , &out);
     if(ret != 0) {
-        slog("socket: accept fcntl failed fd=%d ret=%d node=%u\n",
-                fd, ret, info.node);
+        /*
+         * EAGAIN/EINPROGRESS is the normal non-blocking result and must not
+         * spam the kernel log on every event-loop iteration.
+         */
+        if(errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR &&
+                errno != EINPROGRESS) {
+            slog("socket: accept fcntl failed fd=%d ret=%d node=%u errno=%d\n",
+                    fd, ret, info.node, errno);
+        }
         PF->clear(&out);
         return -1;
     }
@@ -507,12 +680,14 @@ int accept (int fd, struct sockaddr* addr,uint32_t * addr_len){
         int sock_errno = proto_read_int(&out);
         if(sock_errno != 0)
             errno = sock_errno;
-        slog("socket: accept result failed fd=%d ret=%d out_size=%u node=%u\n",
-                fd, ret, (unsigned int)out.size, info.node);
+        if(errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            slog("socket: accept result failed fd=%d ret=%d out_size=%u node=%u errno=%d\n",
+                    fd, ret, (unsigned int)out.size, info.node, errno);
+        ret = sock_fail(ret, EIO);
         PF->clear(&out);
-        return -1;
+        return ret;
     }
-    if(ret >= 0 && addr != NULL && addr_len != NULL) {
+    if(addr != NULL && addr_len != NULL) {
         proto_read_to(&out, addr, *addr_len);
     }
     PF->clear(&out);
@@ -520,25 +695,29 @@ int accept (int fd, struct sockaddr* addr,uint32_t * addr_len){
     if(accept_fd < 0) {
         slog("socket: accept open link fd failed listen_fd=%d sock=%d node=%u err=%d\n",
                 fd, ret, info.node, errno);
-        return -1; 
+        return -1;
     }
 
     PF->init(&in)->addi(&in, ret);
     PF->init(&out);
     ret = do_vfs_fcntl(accept_fd, SOCK_LINK, &in , &out);
     if(ret != 0) {
+        int saved_errno = errno != 0 ? errno : EIO;
         slog("socket: accept link failed listen_fd=%d accept_fd=%d sock=%d ret=%d node=%u\n",
                 fd, accept_fd, proto_read_int(&in), ret, info.node);
         PF->clear(&in);
         PF->clear(&out);
         close(accept_fd);
+        errno = saved_errno;
         return -1;
     }
     ret = proto_read_int(&out);
     PF->clear(&in);
     PF->clear(&out);
     if (ret != 0) {
+        int saved_errno = (ret == -17) ? EBADF : EIO;
         close(accept_fd);
+        errno = saved_errno;
         return -1;
     }
 

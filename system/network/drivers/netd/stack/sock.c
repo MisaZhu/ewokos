@@ -224,6 +224,8 @@ sock_open(int domain, int type, int protocol)
     s->family = domain;
     s->type = type;
     s->protocol = protocol;
+    s->connected = 0;
+    memset(&s->foreign, 0, sizeof(s->foreign));
     memset(&s->rcv_timeout, 0, sizeof(struct timeval));
     memset(&s->snd_timeout, 0, sizeof(struct timeval));
     switch (s->type) {
@@ -358,6 +360,16 @@ sock_recvfrom(int id, void *buf, size_t n, struct sockaddr *addr, int *addrlen)
     }
 }
 
+static int datagram_peer(struct sock *s, struct ip_endpoint *peer)
+{
+    pthread_mutex_lock(&socks_lock);
+    int connected = s->connected;
+    if (connected)
+        *peer = s->foreign;
+    pthread_mutex_unlock(&socks_lock);
+    return connected;
+}
+
 ssize_t
 sock_sendto(int id, const void *buf, size_t n, const struct sockaddr *addr, int addrlen)
 {
@@ -372,8 +384,19 @@ sock_sendto(int id, const void *buf, size_t n, const struct sockaddr *addr, int 
     case SOCK_DGRAM:
         switch (s->family) {
         case AF_INET:
-            ep.addr = ((struct sockaddr_in *)addr)->sin_addr;
-            ep.port = ((struct sockaddr_in *)addr)->sin_port;
+            if (addr == NULL) {
+                if (!datagram_peer(s, &ep)) {
+                    errno = EDESTADDRREQ;
+                    return -1;
+                }
+            } else {
+                if (addrlen < (int)sizeof(struct sockaddr_in)) {
+                    errno = EINVAL;
+                    return -1;
+                }
+                ep.addr = ((struct sockaddr_in *)addr)->sin_addr;
+                ep.port = ((struct sockaddr_in *)addr)->sin_port;
+            }
             return udp_sendto(s->desc, (uint8_t *)buf, n, &ep);
         }
         return -1;
@@ -496,6 +519,34 @@ sock_connect(int id, const struct sockaddr *addr, int addrlen)
     if (!s) {
         return -17;
     }
+    if (s->type == SOCK_DGRAM) {
+        if (addr == NULL || addrlen < (int)sizeof(struct sockaddr)) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (addr->sa_family == AF_UNSPEC) {
+            pthread_mutex_lock(&socks_lock);
+            s->connected = 0;
+            pthread_mutex_unlock(&socks_lock);
+            return 0;
+        }
+        if (addr->sa_family != AF_INET) {
+            errno = EAFNOSUPPORT;
+            return -1;
+        }
+        pthread_mutex_lock(&socks_lock);
+        if (s->connected) {
+            pthread_mutex_unlock(&socks_lock);
+            errno = EISCONN;
+            return -1;
+        }
+        ep.addr = ((const struct sockaddr_in *)addr)->sin_addr;
+        ep.port = ((const struct sockaddr_in *)addr)->sin_port;
+        s->foreign = ep;
+        s->connected = 1;
+        pthread_mutex_unlock(&socks_lock);
+        return 0;
+    }
     if (s->type != SOCK_STREAM) {
         return -1;
     }
@@ -509,6 +560,85 @@ sock_connect(int id, const struct sockaddr *addr, int addrlen)
     return ret;
 }
 
+static void
+sock_store_addr(struct sockaddr *addr, int *addrlen, const struct ip_endpoint *ep)
+{
+    struct sockaddr_in *in = (struct sockaddr_in *)addr;
+
+    memset(in, 0, sizeof(*in));
+    in->sin_family = AF_INET;
+    in->sin_addr = ep->addr;
+    in->sin_port = ep->port;
+    *addrlen = sizeof(*in);
+}
+
+int
+sock_getname(int id, struct sockaddr *addr, int *addrlen)
+{
+    struct sock *s;
+    struct ip_endpoint local;
+
+    s = sock_get(id);
+    if (!s)
+        return -17;
+    if (addr == NULL || addrlen == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (s->family != AF_INET) {
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+    memset(&local, 0, sizeof(local));
+    if (s->type == SOCK_STREAM) {
+        if (tcp_get_endpoints(s->desc, s->desc_gen, &local, NULL) != 0)
+            return -1;
+    } else if (s->type == SOCK_DGRAM) {
+        if (udp_get_local(s->desc, &local) != 0)
+            return -1;
+    }
+    sock_store_addr(addr, addrlen, &local);
+    return 0;
+}
+
+int
+sock_getpeername(int id, struct sockaddr *addr, int *addrlen)
+{
+    struct sock *s;
+    struct ip_endpoint foreign;
+
+    s = sock_get(id);
+    if (!s)
+        return -17;
+    if (addr == NULL || addrlen == NULL) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (s->family != AF_INET) {
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+    memset(&foreign, 0, sizeof(foreign));
+    if (s->type == SOCK_STREAM) {
+        if (tcp_get_endpoints(s->desc, s->desc_gen, NULL, &foreign) != 0)
+            return -1;
+        if (foreign.addr == IP_ADDR_ANY && foreign.port == 0) {
+            errno = ENOTCONN;
+            return -1;
+        }
+    } else if (s->type == SOCK_DGRAM) {
+        if (!datagram_peer(s, &foreign)) {
+            errno = ENOTCONN;
+            return -1;
+        }
+    } else {
+        errno = ENOTCONN;
+        return -1;
+    }
+    sock_store_addr(addr, addrlen, &foreign);
+    return 0;
+}
+
 ssize_t
 sock_recv(int id, void *buf, size_t n)
 {
@@ -517,6 +647,10 @@ sock_recv(int id, void *buf, size_t n)
     s = sock_get(id);
     if (!s) {
         return -17;
+    }
+    if (s->type == SOCK_DGRAM) {
+        struct ip_endpoint foreign;
+        return udp_recvfrom(s->desc, (uint8_t *)buf, n, &foreign);
     }
     if (s->type != SOCK_STREAM) {
         return -1;
@@ -545,6 +679,14 @@ sock_send(int id, const void *buf, size_t n)
     if (!s) {
         errno = EBADF;
         return -17;
+    }
+    if (s->type == SOCK_DGRAM) {
+        struct ip_endpoint peer;
+        if (!datagram_peer(s, &peer)) {
+            errno = EDESTADDRREQ;
+            return -1;
+        }
+        return udp_sendto(s->desc, (uint8_t *)buf, n, &peer);
     }
     if (s->type != SOCK_STREAM) {
         errno = EINVAL;
@@ -662,6 +804,13 @@ sock_getsockopt(int id, int level, int optname, void *optval, int *optlen)
     
     if (level == SOL_SOCKET) {
         switch (optname) {
+        case SO_TYPE:
+            if (*optlen >= sizeof(int)) {
+                *(int *)optval = s->type;
+                *optlen = sizeof(int);
+                return 0;
+            }
+            break;
         case SO_ERROR: {
             if (*optlen >= sizeof(int)) {
                 /*

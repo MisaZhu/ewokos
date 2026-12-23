@@ -30,6 +30,8 @@ extern int sock_bind(int id, const struct sockaddr *addr, int addrlen);
 extern int sock_listen(int id, int backlog);
 extern int sock_accept(int id, struct sockaddr *addr, int *addrlen);
 extern int sock_connect(int id, const struct sockaddr *addr, int addrlen);
+extern int sock_getname(int id, struct sockaddr *addr, int *addrlen);
+extern int sock_getpeername(int id, struct sockaddr *addr, int *addrlen);
 extern ssize_t sock_recv(int id, void *buf, size_t n);
 extern ssize_t sock_send(int id, const void *buf, size_t n);
 extern int sock_setsockopt(int id, int level, int optname, const void *optval, int optlen);
@@ -514,8 +516,14 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
         break;
     case SOCK_BIND:
         paddr = (struct sockaddr*)proto_read(in, &addrlen);
+        errno = 0;
         ret = (paddr == NULL) ? -1 : sock_bind(sock, paddr, addrlen);
+        sock_errno = errno;
+        if (ret < 0 && sock_errno == 0)
+            sock_errno = (ret == -17) ? EBADF : EADDRINUSE;
         PF->addi(out, ret);
+        if (ret < 0)
+            PF->addi(out, sock_errno);
         break;
     case SOCK_LISTEN:
         size = proto_read_int(in);
@@ -803,6 +811,30 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
         if (ret == 0) {
             PF->addi(out, optlen);
             PF->add(out, optbuf, optlen);
+        }
+        break;
+    }
+    case SOCK_GETNAME:
+    case SOCK_GETPEER: {
+        struct sockaddr_in sa;
+        int len = sizeof(sa);
+        if (sock < 0) {
+            PF->addi(out, -1);
+            PF->addi(out, EBADF);
+            break;
+        }
+        memset(&sa, 0, sizeof(sa));
+        if (cmd == SOCK_GETNAME)
+            ret = sock_getname(sock, (struct sockaddr *)&sa, &len);
+        else
+            ret = sock_getpeername(sock, (struct sockaddr *)&sa, &len);
+        PF->addi(out, ret);
+        if (ret == 0) {
+            PF->addi(out, len);
+            PF->add(out, &sa, len);
+        } else {
+            int sock_errno = errno != 0 ? errno : EIO;
+            PF->addi(out, sock_errno);
         }
         break;
     }
