@@ -48,6 +48,19 @@ $(TARGET_DIR)/bin/movetest: $(ARCH)/movetest.o $(BUILD_DIR)/lib/libewoksys.a
 $(ROUTER_BINS): $(TARGET_DIR)/bin/%: $(ARCH)/%.o $(BUILD_DIR)/lib/libewoksys.a
 	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) $(EWOK_LIBC)
 
+# Opt-in AArch64 diagnostics. Keep both variants outside the default rootfs.
+ifeq ($(ARCH),aarch64)
+.PHONY: tailprobe
+tailprobe: $(ARCH)/tailprobe $(ARCH)/tailprobe-ns
+
+$(ARCH)/tailprobe-ns.o: tailprobe.c
+	$(CC) $(CFLAGS) -DNO_TRACE -c $< -o $@
+
+$(ARCH)/tailprobe $(ARCH)/tailprobe-ns: $(ARCH)/%: $(ARCH)/%.o $(BUILD_DIR)/lib/libewoksys.a
+	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) $(EWOK_LIBC)
+endif
+
 clean:
+	rm -f $(ARCH)/tailprobe $(ARCH)/tailprobe-ns $(ARCH)/tailprobe.o $(ARCH)/tailprobe-ns.o
 	rm -f $(addprefix $(ARCH)/,$(addsuffix .o,$(ROUTER_TESTS)))
 	rm -f $(ARCH)/movetest.o $(ARCH)/lendtest.o $(ARCH)/buftest.o $(ARCH)/msgtest.o $(TEST_OBJS) $(DMATEST_OBJS) $(SHMCTEST_OBJS)
