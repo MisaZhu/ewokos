@@ -151,6 +151,12 @@ static void key(xevent_t *ev) {
         }
         return;
     }
+#ifndef EWWAYD_LEGACY
+    if(native_mode && down && code==31 && (depressed()&12)==12) {
+        native_standby(1);
+        return;
+    }
+#endif
     if(native_mode && down && code==38 && ((depressed()&12)==12 || (depressed()&64))) {
         lock_start();
         return;
@@ -370,7 +376,20 @@ static void activate(xwin_t *w) {
     input_focus(NULL,focus);
 }
 
+void input_standby(int asleep) {
+    if(asleep) blur(NULL);
+    else activate(NULL);
+}
+
 void input_native(xevent_t *ev) {
+#ifndef EWWAYD_LEGACY
+    if(native_sleeping()) {
+        if((ev->type==XEVT_IM && ev->state==XIM_STATE_PRESS) ||
+           (ev->type==XEVT_MOUSE && ev->state==MOUSE_STATE_DOWN))
+            native_standby(0);
+        return;
+    }
+#endif
     handle(NULL,ev);
 }
 

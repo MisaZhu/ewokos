@@ -31,6 +31,13 @@ static grect_t outputs[DISP_MAX];
 static int count, monitors, rotation, mouse=-1, keys=-1, mx, my;
 static graph_t *desktop;
 static int scale=100;
+/* Transitions run outside input dispatch. In particular a Sleep tap can
+ * originate inside touch_feed(), which must unwind before touch_abort(). */
+static int sleeping,requested,resuming;
+static uint64_t transition;
+static int blanked[DISP_MAX];
+int native_sleeping(void) { return sleeping || requested; }
+void native_standby(int asleep) { requested=asleep; }
 #ifdef EW_P7_INJECT
 static int injector=-1;
 #endif
@@ -332,6 +339,10 @@ static void panel_record(gk_record_t r) {
         if(!hidden) move_cursor();
         hidden=1;
     }
+    if(native_sleeping()) {
+        if(((r.state>>8)&127)==1) native_standby(0);
+        return;
+    }
     touch_feed(r);
 }
 
@@ -339,6 +350,12 @@ static void touchpad(const touchpad_evt_t *r) {
     static int id=-1,last_x,last_y,button,travel;
     static uint64_t began;
     static int multiple;
+    if(native_sleeping()) {
+        if(r->contact_count || r->buttons) native_standby(0);
+        id=-1;
+        multiple=button=0;
+        return;
+    }
     if(r->contact_count>1) multiple=1;
     if(r->contact_count>HID_TOUCHPAD_MAX_CONTACTS) return;
     int next=r->buttons&1 ? MOUSE_BUTTON_LEFT:r->buttons&2 ? MOUSE_BUTTON_RIGHT:
@@ -445,6 +462,48 @@ static void inject(void) {
 }
 #endif
 
+static void power_tick(void) {
+    uint64_t now=kernel_tic_ms(0);
+    if(requested!=sleeping) {
+        sleeping=requested;
+        transition=now;
+        resuming=!sleeping;
+        touch_abort();
+        input_standby(sleeping);
+        memset(blanked,0,sizeof(blanked));
+        if(!sleeping) {
+            scene_dirty.full=redraw=1;
+            for(int i=0;i<count;i++) {
+                heads[i].pending=(damage_t){.full=1};
+                heads[i].retry=0;
+            }
+        }
+    }
+    if(!sleeping) return;
+    int updated=0;
+    for(int i=0;i<count;i++) {
+        if(blanked[i]) continue;
+        head_t *head=&heads[i];
+        graph_t *g=head->canvas;
+        if(!display_busy(&head->display)) {
+            graph_clear(g,0xff000000);
+            grect_t full={0,0,g->w,g->h};
+            if((display_set_dirty(&head->display,&full,1)>=0 || !display_ctrl(&head->display))
+                    && !display_flush(&head->display,true)) {
+                blanked[i]=updated=1;
+                continue;
+            }
+        }
+        /* Never leave a partially blanked multi-output desktop asleep. */
+        if(now-transition>=2000) {
+            klog("WL_STANDBY_FAILED head=%d\n",i);
+            requested=0;
+        }
+        return;
+    }
+    if(updated) klog("WL_STANDBY heads=%d\n",count);
+}
+
 void native_poll(void) {
     touch_tick();
 #ifdef EW_P7_INJECT
@@ -475,6 +534,7 @@ void native_poll(void) {
         input_native(&e);
     }
 #endif
+    power_tick();
 }
 
 static void cursor(graph_t *g) {
@@ -634,5 +694,9 @@ int native_present(void) {
     frame_copies=frame_allocs=frame_loops=frame_idle=0;
 #endif
     panel_budget(waiting ? 16:(unsigned)(kernel_tic_ms(0)-frame_start));
+    if(resuming && !waiting) {
+        resuming=0;
+        klog("WL_RESUMED heads=%d ms=%u\n",count,(unsigned)(kernel_tic_ms(0)-transition));
+    }
     return waiting;
 }

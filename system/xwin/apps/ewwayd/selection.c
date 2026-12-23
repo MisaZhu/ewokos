@@ -1,5 +1,6 @@
 #include "lock.h"
 #include "state.h"
+#include "native.h"
 #include "shell.h"
 #include <ewoksys/proc.h>
 
@@ -354,7 +355,14 @@ int selection_request(peer_t *p,unsigned kind,word id,unsigned op,const word *a,
             return queue(p,p->id[EW_TEXT],3,(word[]){a[0],pid,proc_get_uuid(pid)},3);
         }
         if(op==3 && n==2 && native_mode) {
-            int accepted=lock_active() ? 0:shell_request(a[1]);
+            int accepted=0;
+#ifndef EWWAYD_LEGACY
+            if(a[1]==DISPLAY_WAKE || (a[1]==DISPLAY_SLEEP && !lock_active())) {
+                native_standby(a[1]==DISPLAY_SLEEP);
+                accepted=1;
+            } else if(!native_sleeping())
+#endif
+                accepted=lock_active() ? 0:shell_request(a[1]);
             return queue(p,p->id[EW_TEXT],4,(word[]){a[0],accepted,a[1]},3);
         }
         if(op==1 && !n)
