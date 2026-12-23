@@ -1,5 +1,8 @@
 #include "state.h"
 #include "native.h"
+#include "shell.h"
+#define EW_DPI_IMPL
+#include "dpi-prefs.h"
 #include "panel.h"
 #include "scale.h"
 #include "touch.h"
@@ -200,6 +203,16 @@ int native_init(void) {
         if(scale!=150 && scale!=200) scale=100;
         split=json_get_int_def(config,"wayland_split",0);
         json_var_unref(config);
+    }
+#ifdef EWWAYD_GK_NATIVE
+    int use_dpi=shell_p4_path==GK_DPI_TRIAL;
+#else
+    int use_dpi=dpi_selector();
+#endif
+    if(use_dpi) {
+        scale=100;
+        ew_dpi_profile=dpi_load();
+        klog("WL_DPI scale=%d font=%d touch=%d large=%d\n",dpi_scale(),dpi_font(),dpi_touch(),dpi_large());
     }
     desktop_w=desktop_h=0;
     for(int i=0;i<DISP_MAX;i++) {
