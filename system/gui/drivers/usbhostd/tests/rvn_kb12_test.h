@@ -31,15 +31,6 @@ static int usb_hid_set_idle(int dev, int iface) {
     assert(dev == 8 && (iface == 2 || iface == 0));
     return 0;
 }
-static int set_report_calls, set_report_id, set_report_value;
-static int usb_hid_set_report(int dev, int iface, int type, int id,
-        const uint8_t* data, int len) {
-    assert(dev == 8 && iface == 2 && type == USB_HID_REPORT_FEATURE && len == 1);
-    set_report_calls++;
-    set_report_id = id;
-    set_report_value = data[0];
-    return 0;
-}
 static unsigned kernel_tic_ms(int unused) { return !unused; }
 static int usb_input_setup(int idx, const hid_candidate_t* c, int type) {
     assert(!idx && (c->ep_addr == 0x81 || c->ep_addr == 0x83));
@@ -142,24 +133,31 @@ static void test_rvn(void) {
     assert(input_type == HID_INPUT_COMPOSITE && _inputs[0].rvn_boot);
     assert(!strcmp(d->rvn_mode, "boot-frames"));
     assert(_inputs[0].mouse_report_id == 1 && _inputs[0].touchpad.report_id == 3);
-    assert(_inputs[0].keyboard.id == 7 && _inputs[0].keyboard.bytes == 7);
+    assert(_inputs[0].keyboard.id == 0 && _inputs[0].keyboard.bytes == 8);
     assert(_inputs[0].report_len == 64);
-    assert(set_report_calls == 2 && set_report_id == 11 && set_report_value == 3);
     /* A non-boot frame must fall through to the touchpad parser. */
     uint8_t pad_frame[10] = {3,0,1,2,3,4,5,6,7,8};
     bool edge = false;
     assert(keyboard_input(&_inputs[0], pad_frame, sizeof pad_frame, &edge) == 0);
-    usb_input_dev_t pad8 = _inputs[0];
-    pad8.touchpad.report_bytes = 8;
-    assert(keyboard_input(&pad8, pad_frame, 8, &edge) == 0 && !edge);
-    uint8_t tagged[8] = {7, 2, 4};
-    assert(keyboard_input(&_inputs[0], tagged, 8, &edge) == 1 && edge);
-    assert(!memcmp(last, (uint8_t[8]){2,0,4}, 8));
+    /* MI_02 sends boot frames even with Report protocol selected. A
+     * modifier mask may equal a descriptor ID. Keep the modifiers and
+     * never reinterpret the reserved byte as a tagged modifier field. */
+    usb_input_dev_t shared = _inputs[0];
+    shared.touchpad.report_bytes = 8;
+    uint8_t chord[8] = {7,0,4};
+    assert(keyboard_input(&shared, chord, sizeof chord, &edge) == 1 && edge);
+    assert(!memcmp(last, chord, sizeof chord));
     edge = false;
-    assert(keyboard_input(&_inputs[0], tagged, 7, &edge) == 0 && !edge);
-    memset(tagged + 1, 0, 7);
-    assert(keyboard_input(&_inputs[0], tagged, 8, &edge) == 1 && edge);
-    assert(!memcmp(last, (uint8_t[8]){0}, 8));
+    uint8_t tagged[8] = {7,2,4};
+    assert(!keyboard_input(&shared, tagged, sizeof tagged, &edge) && !edge);
+    uint8_t pad30[30] = {7,0,4};
+    assert(!keyboard_input(&shared, pad30, sizeof pad30, &edge) && !edge);
+    assert(!memcmp(last, chord, sizeof chord));
+    chord[0] = shared.touchpad.report_id;
+    assert(keyboard_input(&shared, chord, sizeof chord, &edge) == 1 && edge);
+    assert(!memcmp(last, chord, sizeof chord));
+    keyboard_detach(shared.dev_idx);
+    assert(!memcmp(last, (uint8_t[8]){0}, sizeof last));
     fail_protocol = 1; /* Report protocol failure is non-fatal now */
     calls = 0;
     assert(!rvn_register(0, &c, desc) && calls == 1 && protocol == 1);

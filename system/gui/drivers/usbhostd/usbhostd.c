@@ -303,20 +303,6 @@ static int usb_hid_set_idle(bsp_usb_dev_t* hdev, uint8_t iface) {
     return bsp_usb_control_xfer(hdev, &setup, NULL, false);
 }
 
-/* HID SET_REPORT: used by the RVN-KB12 touchpad activation (Input Mode and
- * the surface/button switches are Feature reports). */
-static int usb_hid_set_report(bsp_usb_dev_t* hdev, uint8_t iface,
-        uint8_t type, uint8_t id, const uint8_t* data, uint16_t len) {
-    usb_setup_pkt_t setup;
-    memset(&setup, 0, sizeof(setup));
-    setup.bmRequestType = USB_REQTYPE_CLASS_IFACE_OUT;
-    setup.bRequest = USB_REQ_SET_REPORT;
-    setup.wValue = (uint16_t)((type << 8) | id);
-    setup.wIndex = iface;
-    setup.wLength = len;
-    return bsp_usb_control_xfer(hdev, &setup, (void*)data, false);
-}
-
 static int usb_hub_port_status(bsp_usb_dev_t* hdev, uint8_t port,
         uint16_t* status, uint16_t* change) {
     usb_setup_pkt_t setup;

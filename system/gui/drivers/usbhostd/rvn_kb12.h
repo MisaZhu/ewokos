@@ -73,16 +73,7 @@ static int rvn_register(int idx, const hid_candidate_t* c, const uint8_t* desc) 
         return -1;
     }
     usb_input_dev_t* in = &_inputs[slot];
-    /* Some revisions also emit the keyboard report advertised in the
-     * descriptor. Only accept a tagged layout distinct from other inputs. */
-    keyboard_layout_t tagged;
-    if (desc && keyboard_parse(desc, len, &tagged) && tagged.id &&
-            tagged.bytes < c->max_packet &&
-            (!pointer || tagged.id != mouse.report_id) &&
-            (!touchpad || tagged.id != pad.report_id))
-        in->keyboard = tagged;
-    else
-        in->keyboard = keyboard_boot_layout(0);
+    in->keyboard = keyboard_boot_layout(0);
     in->rvn_boot = true;
     in->report_len = c->max_packet;
     if (pointer) {
@@ -92,17 +83,6 @@ static int rvn_register(int idx, const hid_candidate_t* c, const uint8_t* desc) 
     if (touchpad) {
         in->touchpad = pad;
         in->tp_last_activity_ms = kernel_tic_ms(0);
-        /* What hid-multitouch does after its reset+rebind: Input Mode
-         * (report 10) = Touchpad and the Surface/Button switches (report 11)
-         * = 1. Without these the cover only sends keyboard boot frames. */
-        static const uint8_t input_mode = 3;
-        static const uint8_t switches = 3;
-        int mode_ret = usb_hid_set_report(d->hdev, c->iface_num,
-                USB_HID_REPORT_FEATURE, 10, &input_mode, 1);
-        int switch_ret = usb_hid_set_report(d->hdev, c->iface_num,
-                USB_HID_REPORT_FEATURE, 11, &switches, 1);
-        slog("usbhostd: rvn touchpad mode=%d switches=%d\n",
-                mode_ret, switch_ret);
     }
     d->rvn_mode = "boot-frames";
     slog("usbhostd: rvn keyboard boot-frames ptr=%d/%u pad=%d/%u\n",
