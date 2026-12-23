@@ -44,13 +44,13 @@ static void wmCards(int32_t w, int32_t h,
 
 WmPane::WmPane(ColorDialog* cd, FontDialog* fd, FileDialog* fild):
 		Pane("Window Manager"), colorDialog(cd), fontDialog(fd),
-		fileDialog(fild), menu(NULL), loaded(false) {
+		fileDialog(fild), loaded(false) {
 	memset(&themeCopy, 0, sizeof(themeCopy));
 	hint = "Apply saves the theme and pushes it to the window manager.";
 
-	wmBtn = new PaneButton("");
-	wmBtn->setEventFunc(wmClick, this);
-	add(wmBtn);
+	wmCombo = new ComboBox();
+	wmCombo->setSelectFunc(wmPick, this);
+	add(wmCombo);
 
 	preview = new WallPreview();
 	add(preview);
@@ -117,7 +117,7 @@ void WmPane::onLayout() {
 		if(bw > maxBw)
 			bw = maxBw;
 	}
-	placeChild(wmBtn, pick.x + pick.w - X::hidpiSize(12) - bw,
+	placeChild(wmCombo, pick.x + pick.w - X::hidpiSize(12) - bw,
 			pick.y + X::hidpiSize(4) + (pickRowH - bh)/2, bw, bh);
 
 	int32_t m = X::hidpiSize(8);
@@ -245,36 +245,8 @@ void WmPane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	drawScrollBar(g, theme, r);
 }
 
-void WmPane::wmClick(Widget* wd, xevent_t* evt, void* arg) {
-	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
-		return;
-	((WmPane*)arg)->popupWmMenu(wd);
-}
-
-void WmPane::wmMenuPick(MenuItem* item, void* arg) {
-	((WmPane*)arg)->selectWm(item->title.c_str());
-}
-
-void WmPane::popupWmMenu(Widget* anchor) {
-	if(menu != NULL) {
-		delete menu;
-		menu = NULL;
-	}
-	/*installed WMs are the binaries under /sbin/x/xwm; a desktop always
-	  runs one of them - no "none" choice. The theme packs under
-	  /usr/x/xwm follow the WM names and are not listed separately.*/
-	setupListChoices("/sbin/x/xwm", false, wmNames);
-	if(wmNames.empty())
-		return;
-
-	menu = new Menu();
-	menu->setItemSize(X::hidpiSize(24));
-	for(uint32_t i=0; i<wmNames.size(); i++)
-		menu->add(i, wmNames[i], NULL, NULL, wmMenuPick, this);
-	grect_t sa = anchor->getScreenArea(false);
-	menu->popup(getWin(), sa.x, sa.y + sa.h, X::hidpiSize(200),
-			wmNames.size()*menu->getItemSize(), "menu", XWIN_STYLE_NO_TITLE);
-	menu->pop();
+void WmPane::wmPick(ComboBox* box, int32_t index, void* arg) {
+	((WmPane*)arg)->selectWm(box->getItem(index).c_str());
 }
 
 void WmPane::selectWm(const char* name) {
@@ -287,7 +259,7 @@ void WmPane::selectWm(const char* name) {
 	if(!setupLoadConf(&c))
 		return;
 	if(strcmp(c.xwm, name) == 0) {
-		wmBtn->setLabel(name);
+		wmCombo->setSelected(name);
 		update();
 		return;
 	}
@@ -295,7 +267,7 @@ void WmPane::selectWm(const char* name) {
 	strncpy(c.xwm, name, sizeof(c.xwm)-1);
 	if(setupSaveConf(&c) != 0)
 		return;
-	wmBtn->setLabel(name);
+	wmCombo->setSelected(name);
 	/*the server already loaded the new WM's pack: refresh the page so
 	  the colors/sliders show what is actually applied*/
 	loadTheme();
@@ -341,6 +313,11 @@ void WmPane::activate() {
 	loadTheme();
 }
 
+void WmPane::deactivate() {
+	wmCombo->close();
+	Pane::deactivate();
+}
+
 void WmPane::loadTheme() {
 	int xserv_pid = dev_get_pid("/dev/x");
 	if(xserv_pid < 0)
@@ -349,8 +326,15 @@ void WmPane::loadTheme() {
 	if(setupLoadConf(&c)) {
 		/*an unset xwm falls back to the default WM, never to a "none" choice*/
 		const char* defwm = strrchr(X_DEFAULT_XWM, '/');
-		wmBtn->setLabel(c.xwm[0] != 0 ? c.xwm :
-				(defwm != NULL ? defwm+1 : X_DEFAULT_XWM));
+		std::string cur = c.xwm[0] != 0 ? c.xwm :
+				(defwm != NULL ? defwm+1 : X_DEFAULT_XWM);
+		/*installed WMs are the binaries under /sbin/x/xwm; a desktop always
+		  runs one of them. The theme packs under /usr/x/xwm follow the WM
+		  names and are not listed separately. The running WM is the
+		  drop-down's default option.*/
+		setupListChoices("/sbin/x/xwm", false, wmNames);
+		wmCombo->setItems(wmNames);
+		wmCombo->setDefault(cur);
 	}
 	proto_t out;
 	PF->init(&out);

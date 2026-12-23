@@ -48,7 +48,8 @@ LIB_WIDGET_OBJS =  $(ARCH)/src/Widget/Widget.o \
 		$(ARCH)/src/WidgetEx/LayoutWidget.o \
 		$(ARCH)/src/WidgetEx/LayoutWin.o \
 		$(ARCH)/src/WidgetEx/Menu.o \
-		$(ARCH)/src/WidgetEx/Menubar.o
+		$(ARCH)/src/WidgetEx/Menubar.o \
+		$(ARCH)/src/WidgetEx/ComboBox.o
 
 WIDGET = $(TARGET_DIR)/lib/libwidget++.a
 
