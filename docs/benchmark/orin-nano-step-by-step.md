@@ -9089,6 +9089,29 @@ ceiling; the remaining gap is the fixed CBW/CSW wait and the remaining `vfsd`/`s
 copy chains. Relative to the baseline the file paths are 3.1x faster on read and ~65x faster
 on write.
 
+### 8.144 Orin Nano: HID/mouse latency during USB mass-storage I/O (2026-12-23)
+
+While an MSC read/write ran, `usbhostd` held the shared `usb_lock` for the whole
+batched request (up to 1MB read / 512KB write, ~65-70ms on this media), blocking
+`usb_step`, HID endpoint drainage/re-arm and consumer reads; xHCI also floored
+interrupt-IN intervals at 8ms.
+
+- Orin xHCI lowers the interrupt-IN interval floor from 8ms to 2ms
+  (`INT_IN_MIN_EXP 4`), matching a 2ms mouse.
+- Direct DMA bulk reads split into 16KB TDs (writes stay one 32KB TD because
+  splitting a WRITE10 data phase fails on this bridge) and call a yield hook
+  after each TD.
+- `usbhostd` registers that hook: it drains/re-arms HID endpoints and wakes
+  their consumers (`bsp_usb_poll` + `usb_poll_inputs`), releases `usb_lock`,
+  calls `SYS_YIELD`, and reacquires the lock. Lock hold is therefore bounded
+  to about 1ms during reads and about 4ms during writes instead of 65-70ms;
+  HID reports are re-armed and consumer read callbacks can run while storage
+  I/O continues.
+
+Fresh 16MiB `filebench` throughput is unchanged (read 14.9 MiB/s vs 15.1,
+write 7.6 MiB/s vs 7.7, `verify MATCHES`); raw MSC write/readback stays
+7.08/14.35 MiB/s with `PASS` and zero USB errors.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

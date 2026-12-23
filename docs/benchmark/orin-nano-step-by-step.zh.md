@@ -8996,6 +8996,23 @@ port 6，high-speed 480 Mbit/s），通用 USB2 U 盘 `346d:5678`（7.5 GiB）�
 91%（写）；剩余差距来自固定 CBW/CSW 等待与 `vfsd`/`sdfsd`/IPC 拷贝链。相对基线文件级读提升
 3.1 倍、写提升约 65 倍。
 
+### 8.144 Orin Nano：USB 大容量存储 I/O 期间的 HID/鼠标延迟（2026-12-23）
+
+MSC 读写一次批量请求期间，`usbhostd` 曾整段持有共享 `usb_lock`（最高 1MB 读 / 512KB
+写，在该介质上约 65–70ms），阻塞 `usb_step`、HID 端点排空/重挂与消费者读取；xHCI 还把
+中断 IN 间隔底限钳在 8ms。
+
+- Orin xHCI 将中断 IN 间隔底限从 8ms 降到 2ms（`INT_IN_MIN_EXP 4`），匹配 2ms 鼠标。
+- 直连 DMA bulk 读拆成 16KB TD（写保持单 32KB TD，因为该桥接芯片会拒绝被拆分的
+  WRITE10 数据阶段），每个 TD 后调用让行钩子。
+- `usbhostd` 注册该钩子：先排空/重挂 HID 端点并唤醒消费者（`bsp_usb_poll` +
+  `usb_poll_inputs`），再释放 `usb_lock`、执行 `SYS_YIELD` 并重新加锁。读期间持锁时间
+  被限制到约 1ms、写期间约 4ms（原为 65–70ms），存储 I/O 继续期间 HID 报告可被及时
+  重挂与分发，消费者读回调也可运行。
+
+新建文件 16MiB `filebench` 吞吐保持不变（读 14.9 MiB/s 对 15.1，写 7.6 MiB/s 对 7.7，
+`verify MATCHES`）；原始 MSC 写/回读仍为 7.08/14.35 MiB/s，`PASS` 且 USB 错误数为 0。
+
 ## 9. 问题排查
 
 ### 9.1 构建
