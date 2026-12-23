@@ -35,7 +35,9 @@ static int probe(int *pid,unsigned *uuid) {
 static int mock_stat(const char *name, struct stat *st) {
     (void)st;
     errno = ENOENT;
-    return present && !strcmp(name, "/etc/init0.rd") ? 0 : -1;
+    if(present && !strcmp(name,"/etc/init0.rd")) return 0;
+    if(present==2 && !strcmp(name,"/etc/wl_keep")) return 0;
+    return -1;
 }
 static int session_get_by_name(const char *name, session_info_t *u) {
     assert(!strcmp(name,"misa"));
@@ -64,6 +66,21 @@ int main(void) {
     handshake=0;
     assert(run_status());
     handshake=902;
+    assert(version(EW10)==10 && !version(EW10 "-old") && !version("/home/misa/wlp100/ewwayd"));
+    assert(mode_index(P10 "daily files")==0 && mode_index(P10 "online browser")==7);
+    strcpy(tasks[2].cmd, EW10 " gk-native");
+    strcpy(tasks[7].cmd, P10 "daily editor");
+    assert(!run_status());
+    strcpy(tasks[0].cmd,"/sbin/wl_boot");
+    present=1;
+    assert(run_status());
+    present=2;
+    assert(!run_status());
+    present=0;
+    strcpy(tasks[0].cmd,"/sbin/wl_once");
+    strcpy(tasks[8].cmd, P9 "daily editor");
+    assert(run_status());
+    strcpy(tasks[8].cmd, NSH " --gallery");
     assert(version(EW9 " gk-native")==9 && version(P9 "wlnsh ")==9 && version(P9 "palette")==9);
     assert(!version("/home/misa/wlp90/ewwayd gk-native") && !version(EW9 "-old gk-native"));
     assert(mode_index(P9 "daily terminal ")==1 && mode_index(P9 "daily editor /home/misa/test.txt")==4);

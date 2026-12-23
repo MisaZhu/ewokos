@@ -3,6 +3,9 @@
 #include <ewoksys/session.h>
 #include <unistd.h>
 #include <stdlib.h>
+#ifdef WL_P10_BOOT
+#include "supervisor.h"
+#endif
 
 /* Fixed account and executable. Only this small launcher receives the
  * image's setuid capability, revoked by setuid before the compositor exec. */
@@ -17,5 +20,9 @@ int main(void) {
         return 1;
     }
     klog("WL_SESSION uid=%d gid=%d\n",getuid(),getgid());
+#ifdef WL_P10_BOOT
+    return supervise();
+#else
     return proc_exec("/apps/ewwayd/ewwayd native");
+#endif
 }
