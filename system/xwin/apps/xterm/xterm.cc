@@ -27,7 +27,7 @@ extern "C" {
 #include <ewoksys/basic_math.h>
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/timer.h>
-#include <ewoksys/wait.h>
+#include <ewoksys/klog.h>
 #include <ewoksys/tty.h>
 
 #include <WidgetEx/ConsoleWidget.h>
@@ -802,11 +802,17 @@ static bool readConfig(const char* fname, bool desktop) {
 	return true;
 }
 
-static bool _win_opened = false;
-static bool _win_failed = false;
+enum { WIN_FAILED = -1, WIN_STARTING, WIN_READY, WIN_CLOSED };
+static int _win_state = WIN_STARTING;
+static pthread_t _win_thread;
+static pthread_mutex_t _widget_lock;
+
+static int window_state() {
+	return __atomic_load_n(&_win_state, __ATOMIC_ACQUIRE);
+}
 
 static void terminate_shell_session(void) {
-	if(_shell_pid <= 0)
+	if(_shell_pid <= 0 || getppid() != _shell_pid)
 		return;
 
 	uint32_t live_uuid = proc_get_uuid(_shell_pid);
@@ -866,20 +872,19 @@ static void* thread_loop(void* p) {
 		top = desk.y + (desk.h-height)/2;
 	}
 	if(!win.open(&x, -1, left, top, width, height, desktop ? "Terminal" : "xconsole", 0)) {
-		_win_failed = true;
-		_win_opened = true;
+		slog("xterm: window open failed\n");
+		__atomic_store_n(&_win_state, WIN_FAILED, __ATOMIC_RELEASE);
 		return NULL;
 	}
-	_win_opened = true;
-
 	win.setAlpha(true);
 	win.setTimer(30);
-
+	__atomic_store_n(&_win_state, WIN_READY, __ATOMIC_RELEASE);
 	widgetXRun(&x, &win);
-	_consoleWidget = NULL;
+	pthread_mutex_lock(&_widget_lock);
+	__atomic_store_n(&_win_state, WIN_CLOSED, __ATOMIC_RELEASE);
+	pthread_mutex_unlock(&_widget_lock);
 	vfs_wakeup(_dev->mnt_info.node, VFS_EVT_RD | VFS_EVT_CLOSE);
 	terminate_shell_session();
-	device_stop(_dev);
 	return NULL;
 }
 
@@ -896,7 +901,7 @@ static int console_write(vdevice_t* dev, int fd,
 	(void)info;
 	(void)offset;
 
-	if(size <= 0 || _consoleWidget == NULL)
+	if(size <= 0 || window_state() != WIN_READY)
 		return 0;
 
 	if((_tty.tio.c_oflag & OPOST) == 0) {
@@ -927,7 +932,7 @@ static int console_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
 
 	tty_set_foreground(&_tty, from_pid);
 
-	if(_consoleWidget == NULL) {
+	if(window_state() != WIN_READY) {
 		return 0; //closed
 	}
 
@@ -954,7 +959,7 @@ static uint32_t console_check_poll_events(vdevice_t* dev, int fd, int from_pid, 
 	(void)info;
 	(void)p;
 
-	if(_consoleWidget == NULL) {
+	if(window_state() != WIN_READY) {
 		return VFS_EVT_CLOSE;
 	}
 	if(!buffer_is_empty()) {
@@ -964,8 +969,12 @@ static uint32_t console_check_poll_events(vdevice_t* dev, int fd, int from_pid, 
 }
 
 static int console_loop(vdevice_t* dev, void* p) {
-	(void)dev;
-	(void)p;
+	int state = window_state();
+	if(state == WIN_FAILED || state == WIN_CLOSED) {
+		pthread_join(_win_thread, NULL);
+		device_stop(dev);
+		return 0;
+	}
 	usleep(20000);
 	return 0;
 }
@@ -975,94 +984,157 @@ static int console_dcntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, pro
 	(void)from_pid;
 	(void)p;
 	/* Report the live textgrid geometry so TIOCGWINSZ answers without a probe. */
-	if(_consoleWidget != NULL) {
+	pthread_mutex_lock(&_widget_lock);
+	if(window_state() == WIN_READY) {
 		unsigned short r = 0, c = 0;
 		_consoleWidget->queryWinsize(&r, &c);
 		tty_set_winsize(&_tty, r, c);
 	}
+	pthread_mutex_unlock(&_widget_lock);
 	return tty_dev_cntl(&_tty, cmd, in, ret);
 }
 
-static void do_signal(int sig, void* p) {
-	_dev->terminated = true;
+/* device_run resolves the path again. Never cover a different node. */
+static int console_mount(vdevice_t* dev, fsinfo_t* node, void* p) {
+	return node->node && dev->mnt_info.node == *(ewokos_addr_t*)p ? 0 : -1;
 }
 
-#ifdef __cplusplus
-extern "C" { 
-	int kill(int, int);
+static int console_mounted(vdevice_t* dev, ewokos_addr_t, void*) {
+	if(dev->terminated)
+		return -1;
+	if(pthread_create(&_win_thread, NULL, thread_loop, NULL) != 0) {
+		slog("xterm: window thread creation failed\n");
+		return -1;
+	}
+	return 0;
 }
-#endif
 
-int run(const char* mnt_point) {
+/* The mount becomes visible before mounted() starts the window thread.
+ * A CHAR open must not succeed until the widget can accept shell I/O. */
+static int console_open(vdevice_t* dev, int, int, fsinfo_t*, int, void*) {
+	if(!dev->terminated && window_state() == WIN_READY)
+		return 0;
+	errno = EAGAIN;
+	return -1;
+}
+
+static int serve_console(vdevice_t* dev, const char* mnt_point) {
+	/* Exclusive creation gives us an ID we can roll back on mount failure.
+	 * VFS owns the covered placeholder after a successful mount. */
+	fsinfo_t placeholder = {};
+	if(vfs_create(mnt_point, &placeholder, FS_TYPE_CHAR, 0600, true, false) != 0 ||
+			!placeholder.node) {
+		slog("xterm: cannot reserve %s\n", mnt_point);
+		return -1;
+	}
+	dev->extra_data = &placeholder.node;
+	dev->mount = console_mount;
+	if(device_run(dev, mnt_point, FS_TYPE_CHAR, 0600, false) != 0) {
+		slog("xterm: cannot mount %s\n", mnt_point);
+		fsinfo_t current = {};
+		if(vfs_get_by_name(mnt_point, &current) == 0 && current.node == placeholder.node &&
+				vfs_del_node(placeholder.node) != 0)
+			slog("xterm: cannot release %s\n", mnt_point);
+		return -1;
+	}
+	return 0;
+}
+
+/* Before device_run installs its handler, keep STOP from interrupting
+ * exclusive creation and stranding the placeholder. */
+static void stop_console(int, void* p) {
+	device_stop((vdevice_t*)p);
+}
+
+static int run(const char* mnt_point) {
 	sys_signal_init();
-	sys_signal(SYS_SIG_STOP, do_signal, NULL);
 	_buffer = charbuf_new(4096);
+	if(!_buffer) {
+		slog("xterm: console buffer allocation failed\n");
+		return -1;
+	}
 	pthread_mutex_init(&_buffer_lock, NULL);
 	pthread_mutex_init(&_output_lock, NULL);
+	pthread_mutex_init(&_widget_lock, NULL);
 	_output_pending = new std::string();
 	tty_init(&_tty);
 
-	vdevice_t dev;
-	memset(&dev, 0, sizeof(vdevice_t));
+	static vdevice_t dev;
 	strcpy(dev.desc, "xconsole");
+	dev.mounted = console_mounted;
+	dev.open = console_open;
 	dev.write = console_write;
 	dev.read = console_read;
 	dev.loop_step = console_loop;
 	dev.check_poll_events = console_check_poll_events;
 	dev.dev_cntl = console_dcntl;
 	_dev = &dev;
-
-	pthread_t tid;
-	pthread_create(&tid, NULL, thread_loop, NULL);
-
-	while(!_win_opened)
-		usleep(100000);
-
-	/* Without a window there is nothing to attach a shell to; bail out instead
-	 * of publishing a console device that can never show anything. */
-	if(_win_failed)
+	sys_signal(SYS_SIG_STOP, stop_console, &dev);
+	if(serve_console(&dev, mnt_point) != 0)
 		return -1;
-
-	device_run(&dev, mnt_point, FS_TYPE_CHAR, 0600, false);
-	syscall1(SYS_EXIT, (ewokos_addr_t)0);
+	/* device_run returns zero even when its mounted callback failed. */
+	int state = window_state();
+	syscall1(SYS_EXIT, (ewokos_addr_t)(state == WIN_STARTING || state == WIN_FAILED));
 	__builtin_unreachable();
 }
 
-static int set_stdio(const char* dev) {
+/* Positive means the child is still mounting or opening its window. */
+static int set_stdio(const char* dev, int pid, uint32_t uuid) {
+	fsinfo_t target = {}, opened = {};
+	if(vfs_get_by_name(dev, &target) != 0 || target.mount_pid != pid)
+		return 1;
 	int fd = open(dev, O_RDWR);
-	if(fd > 0) {
-		dup2(fd, 0);
-		dup2(fd, 1);
-		dup2(fd, VFS_BACKUP_FD0);
-		dup2(fd, VFS_BACKUP_FD1);
+	if(fd < 0)
+		return 1;
+	if(vfs_get_by_fd(fd, &opened) != 0 || opened.node != target.node ||
+			opened.mount_pid != pid || proc_get_uuid(pid) != uuid) {
 		close(fd);
-		setenv("CONSOLE_ID", dev);
-		return 0;
+		return -1;
 	}
-	return -1;
+
+	const int fds[] = {0, 1, VFS_BACKUP_FD0, VFS_BACKUP_FD1};
+	bool keep = false;
+	for(int to : fds) {
+		if(fd == to)
+			keep = true;
+		else if(dup2(fd, to) < 0) {
+			close(fd);
+			return -1;
+		}
+	}
+	if(!keep)
+		close(fd);
+	return setenv("CONSOLE_ID", dev, 1) == 0 ? 0 : -1;
 }
 
 int main(int argc, char* argv[]) {
 	char dev[128];
-	snprintf(dev, 127, "/dev/xconsole%d", getpid());
-
+	snprintf(dev, sizeof(dev), "/dev/xconsole%d-%u", getpid(), proc_get_uuid(getpid()));
 	int pid = fork();
+	if(pid < 0) {
+		slog("xterm: fork failed\n");
+		return 1;
+	}
 	if(pid == 0) {
 		_shell_pid = getppid();
-		if(run(dev) != 0) {
-			exit(-1);
-		}
+		return run(dev) != 0;
 	}
 
-	/* Wait for the child to publish the console device, but give up as soon as
-	 * the child is gone, otherwise a failed window open hangs us forever. */
-	uint32_t child_uuid = proc_get_uuid(pid);
-	while(set_stdio(dev) != 0) {
-		if(child_uuid == 0 || proc_get_uuid(pid) != child_uuid)
-			exit(-1);
+	uint32_t uuid = proc_get_uuid(pid);
+	uint64_t start = kernel_tic_ms(0);
+	while(uuid && proc_get_uuid(pid) == uuid && kernel_tic_ms(0) - start < 10000) {
+		int rc = set_stdio(dev, pid, uuid);
+		if(rc < 0)
+			break;
+		if(rc == 0) {
+			proc_exec("/bin/shell");
+			/* Any return means exec failed. Parent exit sends SYS_SIG_STOP
+			 * to its forked child, including a still-starting console. */
+			slog("xterm: shell exec failed\n");
+			return 1;
+		}
 		usleep(10000);
 	}
-	proc_exec("/bin/shell");
-	ewok_waitpid(pid);
-	return 0;
+	slog("xterm: console startup failed %s\n", dev);
+	return 1;
 }
