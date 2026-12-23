@@ -48,7 +48,8 @@ completion_tokens, cached_tokens}}`，其中 `cached_tokens` 报告基数缓存
 
 有意的偏差（完整表见
 [`projects/SGLang/README.md`](../../projects/SGLang/README.md)）：仅
-llama 系模型（继承自 vLLM 子集）；基数树是**页粒度**（`page_size`，
+稠密家族模型 —— llama/mistral/qwen2/qwen3/gemma/gemma2/phi3（继承自
+vLLM 子集；hybrid/MoE 架构拒绝加载）；基数树是**页粒度**（`page_size`，
 默认 16；取 1 即 token 级），而非上游带 GPU radix 内核的 token 级树；
 attention 是 vLLM 子集在 paged KV 上的参考 forward；有 LPM/FCFS +
 chunked prefill + retract，但无 overlap schedule 与 DFS-weight；仅
@@ -96,7 +97,7 @@ make -C porting.qemu/system ARCH=aarch64 HW=virt projs Python PyTorch vLLM SGLan
 make -C porting.qemu/system ARCH=aarch64 HW=virt sd
 
 # guest 内
-python3 /data/test/sglang/run_all.py        # 38 个测试（radix 缓存 + 调度器 + 引擎）
+python3 /data/test/sglang/run_all.py        # 39 个测试（radix 缓存 + 调度器 + 引擎）
 python3 /lib/python3.12/site-packages/sglang/examples/generate.py MODEL --device kuda
 python3 -m sglang.launch_server --model-path MODEL --host 0.0.0.0 --port 30000
 ```
@@ -109,12 +110,13 @@ python3 -m sglang.launch_server --model-path MODEL --host 0.0.0.0 --port 30000
 
 ## 34.4 验证
 
-- **SGLang 宿主套件**：38 个 unittest 用例 —— radix 缓存（页对齐
+- **SGLang 宿主套件**：39 个 unittest 用例 —— radix 缓存（页对齐
   匹配/插入、lock 引用与驱逐、去重、LRU 顺序、级联叶驱逐、flush、
   禁用模式）、调度器（LPM 插队、FCFS 队头阻塞、chunked prefill 预算、
   运行数上限、decode 页边界、retract + 缓存命中再准入、输出页缓存）、
   引擎（对照与 vLLM 套件共享的纯 Python 参考 forward 的 greedy、
-  GGUF pair-RoPE、radix 复用 `cached_tokens`、有/无缓存采样等价、
+  GGUF pair-RoPE、gemma2 fixture 继承 —— post-norm + softcap 来自
+  vLLM 特征表 —— 以及 radix 复用 `cached_tokens`、有/无缓存采样等价、
   stop 字符串、容量上限、种子确定性、batching 不变性、input_ids、
   flush_cache、cpu↔kuda、chat、诚实拒绝）。
 - **HTTP 协议（宿主）**：`scripts/test_http.sh` 驱动真实子进程服务器 ——
@@ -122,10 +124,10 @@ python3 -m sglang.launch_server --model-path MODEL --host 0.0.0.0 --port 30000
   复用 + flush_cache + input_ids + 累积 SSE、OpenAI models/chat/
   completions 非流式 + SSE、usage 算术、400/404 处理、并发 batching
   （16 项检查）。
-- **vLLM 回归**：底层 vLLM 子集的 59 用例套件保持全绿（顺带修复了
+- **vLLM 回归**：底层 vLLM 子集的 67 用例套件保持全绿（顺带修复了
   `fence.cu` / `q46k_gemv.cu` 里两个既有的 KUDA CPU-sim 守卫 bug）。
 - **Guest（QEMU virt，aarch64）**：`/data/test/sglang/run_all.py`
-  在进程内跑同样 38 用例 —— cpu 与 kuda 上 `Ran 38 tests ... OK`；
+  在进程内跑同样 39 用例 —— cpu 与 kuda 上 `Ran 39 tests ... OK`；
   fixture/oracle 来自共享的 `/data/test/vllm` 套件。服务器另经 QEMU
   user-net hostfwd 以宿主→guest 方式验证：`/health`（200）、
   `/get_model_info`、`/get_server_info`、`/generate`（greedy 确定性；
