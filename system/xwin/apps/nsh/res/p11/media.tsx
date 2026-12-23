@@ -6,7 +6,12 @@ const sample="/apps/nsh/res/flower.mp4";
 const path=signal(sample), movie=signal(sample), pcm=signal(null);
 const paused=signal(true), muted=signal(true), failed=signal(false);
 const position=signal(0), duration=signal(0);
+const aspect=signal(16/9), bounds=signal({width:334,height:188});
 let player;
+function resize({bounds:{size}}) {
+  if(size.width!==bounds().width || size.height!==bounds().height)
+    bounds.set(size);
+}
 function openFile(file) {
   if (file && (!file.startsWith("/") || file.length>500)) { failed.set(true); return; }
   path.set(file);
@@ -37,9 +42,10 @@ function App() {
   const playing=movie() ? !paused() : pcm()?.playing;
   const elapsed=movie() ? position() : pcm()?.position;
   const length=movie() ? duration() : pcm()?.length;
+  const width=Math.max(1,Math.floor(Math.min(bounds().width,bounds().height*aspect())));
   return <Page title={tr("Media","媒体")}>
     <Row>
-      <Field style={{flex:1}} value={path()} onChange={path.set} placeholder={tr("Local WAV or MP4","本地 WAV 或 MP4 文件")} />
+      <Field style={{flex:1}} value={path()} onChange={path.set} onSubmit={() => openFile(path())} placeholder={tr("Local WAV or MP4","本地 WAV 或 MP4 文件")} />
       <Button primary label={tr("Open","打开")} onPress={() => openFile(path())} />
     </Row>
     <Row>
@@ -47,10 +53,10 @@ function App() {
       <Button label={tr("Sound check","试音")} onPress={() => openFile("")} />
       {movie() && <Button label={muted()?tr("Unmute","开启声音"):tr("Mute","静音")} onPress={() => muted.set(!muted())} />}
     </Row>
-    <View style={{flex:1,backgroundColor:colors().panel,justifyContent:"center",overflow:"hidden"}}>
+    <View onLayout={resize} style={{flex:1,backgroundColor:colors().panel,alignItems:"center",justifyContent:"center",overflow:"hidden"}}>
       {movie() ? <Video ref={player} src={movie()} paused={paused()} muted={muted()}
-        style={{width:"100%",height:188,backgroundColor:"#111827"}}
-        onLoad={m => duration.set(m.duration)} onEnd={() => paused.set(true)}
+        style={{width:width,height:Math.round(width/aspect()),backgroundColor:"#111827"}}
+        onLoad={m => { duration.set(m.duration); if(m.width && m.height) aspect.set(m.width/m.height); }} onEnd={() => paused.set(true)}
         onProgress={e => position.set(e.currentTime)} onError={() => failed.set(true)} /> :
         <Label text={pcm()?.message || ""} />}
     </View>

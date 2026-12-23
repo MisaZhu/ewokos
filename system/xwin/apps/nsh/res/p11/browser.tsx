@@ -20,7 +20,7 @@ function App() {
     <Row>
       <Button disabled={!state.back || state.loading} onPress={() => navigate(2)} label={tr("Back","返回")} />
       <Button onPress={() => navigate(1,"about:home")} disabled={state.loading} label={tr("Home","主页")} />
-      <Field value={address()} onChange={address.set} style={{flex:1}} placeholder="http://  /  /home/…" />
+      <Field value={address()} onChange={address.set} onSubmit={() => navigate(1,address())} style={{flex:1}} placeholder="http://  /  /home/…" />
       <Button primary onPress={() => navigate(1,address())} disabled={state.loading} label={tr("Go","转到")} />
     </Row>
     <Scroll style={{flex:1,backgroundColor:colors().panel}}>

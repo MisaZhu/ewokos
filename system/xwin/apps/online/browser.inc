@@ -15,7 +15,11 @@ static pthread_t worker;
 static const char home[]=
     "<h1>Welcome</h1><p>Read local HTML or enter an http:// address above.</p>"
     "<a href='about:guide'>Getting started</a>"
+#ifdef P11_READER
+    "<h2>Navigation</h2><p>Enter an address and press Go.</p><p>Tap Back to return.</p>";
+#else
     "<h2>Keyboard</h2><p>Ctrl + L   Select address</p><p>Enter   Open</p>";
+#endif
 static const char guide[]=
     "<h1>Getting started</h1><p>Use absolute local paths and plain HTTP links.</p>"
     "<p>This reader displays text and links. Scripts never run.</p>"
