@@ -1,6 +1,7 @@
 #include "lock.h"
 #include "wm.h"
 #include "shell.h"
+#include "chrome.h"
 #include "native.h"
 
 peer_t *wm_stack[CLIENTS];
@@ -72,8 +73,8 @@ grect_t wm_bounds(peer_t *p) {
         if(mode==WM_RIGHT) { r.x+=half; r.w-=half; }
         else r.w=half;
     }
-    int top=TITLE+(shell_enabled() ? 44:0);
-    r.h-=top+(shell_enabled() && r.y+r.h==desktop_h ? 96:0);
+    int top=title_height()+(shell_enabled() ? top_margin():0);
+    r.h-=top+(shell_enabled() && r.y+r.h==desktop_h ? dock_margin():0);
     r.y+=top;
     if(r.h<1) r.h=1;
     if(r.w<1) r.w=1;
@@ -90,7 +91,7 @@ void wm_layout(peer_t *p,int mode,int head) {
     if(head>=0) output[c-clients]=head;
     c->mode=mode;
     grect_t r=mode ? wm_bounds(p):c->normal;
-    if(!mode && !r.w) r=(grect_t){40,TITLE+44,desktop_w/2,desktop_h/2};
+    if(!mode && !r.w) r=(grect_t){40,title_height()+top_margin(),desktop_w/2,desktop_h/2};
     if(c->max_w && r.w>c->max_w) r.w=c->max_w;
     if(c->max_h && r.h>c->max_h) r.h=c->max_h;
     if(r.w<c->min_w) r.w=c->min_w;
@@ -330,13 +331,14 @@ grect_t wm_card(int i) {
     int cols=1;
     while(cols*cols<wm_count) cols++;
     int rows=wm_count ? (wm_count+cols-1)/cols:1;
-    int w=(desktop_w-96)/cols, h=(desktop_h-160)/rows;
+    int w=(ui_width()-96)/cols, h=(ui_height()-160)/rows;
     if(w>520) w=520;
     if(h>340) h=340;
-    return (grect_t){(desktop_w-cols*w)/2+i%cols*w+6,(desktop_h-rows*h)/2+i/cols*h+6,w-12,h-12};
+    return (grect_t){(ui_width()-cols*w)/2+i%cols*w+6,(ui_height()-rows*h)/2+i/cols*h+6,w-12,h-12};
 }
 
 int wm_pick(int x,int y) {
+    x=ui_logical(x); y=ui_logical(y);
     for(int i=0;i<wm_count;i++) {
         grect_t r=wm_card(i);
         if(x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h) {

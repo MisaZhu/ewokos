@@ -1,6 +1,7 @@
 #include "lock.h"
 #include "wm.h"
 #include "shell.h"
+#include "chrome.h"
 #include <ewoksys/session.h>
 #include <ewoksys/kernel_tic.h>
 #include <tinyjson/tinyjson.h>
@@ -28,7 +29,7 @@ static void clear_secret(void) {
 
 static int ready(void) {
     session_info_t info;
-    if(!native_mode || !font || desktop_w<336 || desktop_h<310 ||
+    if(!native_mode || !font || ui_width()<336 || ui_height()<310 ||
        session_get_by_uid(getuid(),&info) || info.uid!=(int)getuid() ||
        info.gid!=(int)getgid() || !info.user[0]) return 0;
     memcpy(user,info.user,sizeof(user));
@@ -122,15 +123,15 @@ static const char *const rows[2][4]={
 };
 typedef struct { int x,y,w,h; } layout_t;
 static layout_t layout(void) {
-    int w=(desktop_w-24)/13, h=(desktop_h-158)/5;
+    int w=(ui_width()-24)/13, h=(ui_height()-158)/5;
     if(w>58) w=58;
     if(h>50) h=50;
-    return (layout_t){(desktop_w-13*w)/2,(desktop_h-5*h+132)/2,w,h};
+    return (layout_t){(ui_width()-13*w)/2,(ui_height()-5*h+132)/2,w,h};
 }
 
 void lock_tap(int x,int y) {
     layout_t b=layout();
-    x-=b.x; y-=b.y;
+    x=ui_logical(x)-b.x; y=ui_logical(y)-b.y;
     if(!active || x<0 || x>=13*b.w || y<0 || y>=5*b.h) return;
     int i=x/b.w,j=y/b.h;
     if(j<4) {
@@ -143,20 +144,20 @@ void lock_tap(int x,int y) {
 }
 
 static void label(graph_t *g,int x,int y,int w,int h,const char *s,int size,word color) {
-    graph_draw_text_font_align(g,x,y,w,h,s,font,size,color,FONT_ALIGN_CENTER);
+    graph_draw_text_font_align(g,dp(x),dp(y),dp(w),dp(h),s,font,sp(size),color,FONT_ALIGN_CENTER);
 }
 static void button(graph_t *g,layout_t b,int i,int j,int n,const char *s,word color) {
     int x=b.x+i*b.w,y=b.y+j*b.h,w=n*b.w;
-    graph_fill_round(g,x+2,y+2,w-4,b.h-4,6,color);
+    ui_round(g,x+2,y+2,w-4,b.h-4,6,color);
     label(g,x,y,w,b.h,s,b.h<38 ? 13:17,0xfff3f7ff);
 }
 void lock_paint(graph_t *g) {
     layout_t b=layout();
     int x=b.x,w=b.w*13,y=b.y-136;
-    graph_fill_rect(g,0,0,g->w,g->h,0xff101a2c);
+    ui_rect(g,0,0,ui_width(),ui_height(),0xff101a2c);
     label(g,x,y,w,24,login ? "EwokOS   /   Sign in":"EwokOS   /   Locked",15,0xff89baff);
     label(g,x,y+26,w,30,user,23,0xfff3f7ff);
-    graph_fill_round(g,x+2,y+62,w-4,38,8,0xff1f314b);
+    ui_round(g,x+2,y+62,w-4,38,8,0xff1f314b);
     char mask[SESSION_PSWD_MAX];
     size_t count=used>24 ? 24:used;
     memset(mask,'*',count);

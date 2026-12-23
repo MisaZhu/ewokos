@@ -4,6 +4,7 @@
 #include "touch.h"
 #include <ewoksys/kernel_tic.h>
 #include "shell.h"
+#include "chrome.h"
 #include "panel.h"
 #include <font/font.h>
 #include <stdlib.h>
@@ -21,7 +22,7 @@ void scene_damage(grect_t r) {
 }
 
 void scene_damage_window(peer_t *p) {
-    scene_damage((grect_t){p->x-12,p->y-TITLE-12,p->w+24,p->h+TITLE+28});
+    scene_damage((grect_t){p->x-12,p->y-title_height()-12,p->w+24,p->h+title_height()+28});
     popup_t *m=&p->conn->popup;
     if(m->pixels) scene_damage((grect_t){p->x+m->x,p->y+m->y,m->w,m->h});
 }
@@ -60,8 +61,8 @@ void scene_constrain(peer_t *p) {
     grect_t head=wm_output(wm_output_at(p->x+p->w/2));
     int bottom=head.h-(int)p->h;
     p->x=clamp(p->x,0,right>0 ? right:0);
-    int top=shell_enabled() ? TITLE+44:TITLE;
-    if(shell_enabled() && bottom-96>=top) bottom-=96;
+    int top=shell_enabled() ? title_height()+top_margin():title_height();
+    if(shell_enabled() && bottom-dock_margin()>=top) bottom-=dock_margin();
     p->y=clamp(p->y,top,bottom>top ? bottom:top);
 }
 
@@ -118,6 +119,7 @@ void scene_unmap(peer_t *p) {
     if(shell_enabled()) shell_window(p,0);
     free(c->pixels);
     c->pixels=NULL;
+    chrome_touch(0,0,0);
     if(grab==p) desktop_cancel();
     if(last_bar==p) last_bar=NULL;
     wm_remove(p);
@@ -139,6 +141,12 @@ static int contains(const region_t *r,int x,int y) {
 }
 
 enum { CONTENT, BAR, CLOSE, GRIP, MINIMIZE, MAXIMIZE, BLOCKED, EXIT_FULL };
+static int three_controls(int width) {
+    return width>=(dpi_active() ? 3*title_height()+dp(48):112);
+}
+
+static int grip_size(void) { return dpi_active() ? touch_dp(24):16; }
+
 static peer_t *locate(int x,int y,int *part) {
     *part=CONTENT;
     if(wm_overview) return NULL;
@@ -153,7 +161,7 @@ static peer_t *locate(int x,int y,int *part) {
             grect_t r=wm_bounds(p);
             if(x<r.x || y<r.y || x>=r.x+r.w || y>=r.y+r.h) continue;
             if(wm_modal(p)!=p) { *part=BLOCKED; return p; }
-            if(x<r.x+36 && y<r.y+32) { *part=EXIT_FULL; return p; }
+            if(x<r.x+(dpi_active() ? dp(44):36) && y<r.y+(dpi_active() ? dp(44):32)) { *part=EXIT_FULL; return p; }
             if(x<p->x || y<p->y || x>=p->x+(int)p->w || y>=p->y+(int)p->h) {
                 *part=BLOCKED;
                 return p;
@@ -161,23 +169,76 @@ static peer_t *locate(int x,int y,int *part) {
         }
         int u=x-p->x,v=y-p->y;
         int width=visible_width(p),height=visible_height(p);
-        if(u<0 || u>=width || v < -TITLE || v>=height) continue;
+        if(u<0 || u>=width || v < -title_height() || v>=height) continue;
         if(wm_modal(p)!=p) *part=BLOCKED;
         else if(p->conn->mode==WM_FULL) {
             if(v<0 || !contains(&p->conn->input_region,u,v)) *part=BLOCKED;
         } else if(v<0) {
-            if(u>=width-TITLE) *part=CLOSE;
-            else if(width>=112 && u>=width-2*TITLE) *part=MAXIMIZE;
-            else if(width>=112 && u>=width-3*TITLE) *part=MINIMIZE;
+            if(u>=width-title_height()) *part=CLOSE;
+            else if(three_controls(width) && u>=width-2*title_height()) *part=MAXIMIZE;
+            else if(three_controls(width) && u>=width-3*title_height()) *part=MINIMIZE;
             else *part=BAR;
         }
-        else if(!p->conn->mode && u>=width-16 && v>=height-16 && width>=32 && height>=32)
+        else if(!p->conn->mode && u>=width-grip_size() && v>=height-grip_size() && width>=dp(32) && height>=dp(32))
             *part=GRIP;
         else if(!contains(&p->conn->input_region,u,v)) continue;
         return p;
     }
     return NULL;
 }
+/* A held finger may highlight a control. Activation still requires a
+ * confirmed single tap, and feedback never changes focus or input state. */
+static peer_t *highlight;
+static int highlighted;
+void chrome_touch(int x,int y,int active) {
+    if(!dpi_active()) return;
+    int part=CONTENT;
+    peer_t *p=active ? locate(x,y,&part):NULL;
+    if(part!=CLOSE && part!=MINIMIZE && part!=MAXIMIZE) p=NULL;
+    if(p==highlight && (!p || part==highlighted)) return;
+    if(highlight) scene_damage_window(highlight);
+    highlight=p;
+    highlighted=part;
+    if(p) scene_damage_window(p);
+}
+
+static void paint_title(graph_t *g,peer_t *p,int width) {
+    int h=title_height(),x=p->x,y=p->y-h,right=x+width;
+    for(int j=12;j>0;j-=3)
+        graph_fill_round(g,x-j,y-j+4,width+j*2,h+j*2,10,0x1608101f);
+    graph_fill_rect(g,x,y,width,h,p==focus ? 0xff243552:0xff48556b);
+    int count=three_controls(width) ? 3:width>=h;
+    int room=width-count*h-dp(24);
+    if(room>=dp(16)) {
+        const char *s=p->conn->title[0] ? p->conn->title:"Wayland";
+        shell_heading(g,ui_logical(x)+12,ui_logical(y+(h-sp(16))/2)-2,
+                      ui_logical(room),s,16,0xfff5f9ff);
+    }
+    for(int i=0;i<count;i++) {
+        int cx=right-h*i-h/2,cy=y+h/2;
+        int part=i==0 ? CLOSE:i==1 ? MAXIMIZE:MINIMIZE;
+        int pressed=highlight==p && highlighted==part;
+        if(!i || pressed)
+            graph_fill_circle(g,cx,cy,dp(14),i ? 0xff2879da:pressed ? 0xffff726b:0xffc94c51);
+        int line=dp(2),r=dp(10);
+        if(part==MINIMIZE) graph_fill_rect(g,cx-r,cy+dp(5),2*r,line,0xffffffff);
+        else if(part==MAXIMIZE) {
+            int d=p->conn->mode ? dp(4):0;
+            for(int j=0;j<line;j++) {
+                int side=2*r-2*j-d;
+                graph_rect(g,cx-r+j,cy-r+j+d,side,side,0xffffffff);
+                if(d) graph_rect(g,cx-r+j+d,cy-r+j,side,side,0xffffffff);
+            }
+        } else {
+            r=dp(7);
+            for(int j=-line/2;j<=line/2;j++) {
+                graph_line(g,cx-r,cy-r+j,cx+r,cy+r+j,0xffffffff);
+                graph_line(g,cx-r,cy+r+j,cx+r,cy-r+j,0xffffffff);
+            }
+        }
+    }
+}
+
 peer_t *hit_test(int x,int y) {
     if(shell_enabled() && shell_overlay_hit(x,y)) return NULL;
     int part;
@@ -232,7 +293,7 @@ int desktop_mouse(int x,int y,int down) {
         else if(part==GRIP) scene_interactive(p,1);
         else if(part==BAR) {
             uint64_t now=kernel_tic_ms(0);
-            if(last_bar==p && now-click_time<=420 && abs(x-click_x)<=6 && abs(y-click_y)<=6) {
+            if(last_bar==p && now-click_time<=420 && abs(x-click_x)<=touch_dp(6) && abs(y-click_y)<=touch_dp(6)) {
                 last_bar=NULL;
                 scene_state(p,p->conn->mode ? 10:9);
             } else {
@@ -253,7 +314,7 @@ int desktop_mouse(int x,int y,int down) {
                 desired_w=a; desired_h=b;
                 configure(grab,a,b,1);
             }
-        } else if(dragged || abs(x-origin_x)>3 || abs(y-origin_y)>3) {
+        } else if(dragged || abs(x-origin_x)>touch_dp(3) || abs(y-origin_y)>touch_dp(3)) {
             if(!dragged && grab->conn->mode) {
                 peer_t *p=grab;
                 int dx=grab->conn->normal.w/2;
@@ -262,7 +323,7 @@ int desktop_mouse(int x,int y,int down) {
                 scene_interactive(p,0);
                 drag_start=saved;
                 base_x=a=x-dx;
-                base_y=b=y+TITLE/2;
+                base_y=b=y+title_height()/2;
             }
             dragged=1;
             last_bar=NULL;
@@ -276,7 +337,8 @@ int desktop_mouse(int x,int y,int down) {
         if(grab && dragged && !resizing) {
             int head=wm_output_at(x);
             grect_t r=wm_output(head);
-            int mode=y<=r.y+8 ? WM_MAX:x<=r.x+8 ? WM_LEFT:x>=r.x+r.w-9 ? WM_RIGHT:WM_NORMAL;
+            int edge=touch_dp(8);
+            int mode=y<=r.y+edge ? WM_MAX:x<=r.x+edge ? WM_LEFT:x>=r.x+r.w-edge-1 ? WM_RIGHT:WM_NORMAL;
             if(mode) {
                 peer_t *p=grab;
                 wm_layout(p,mode,head);
@@ -323,11 +385,13 @@ void scene_clip(graph_t *g,grect_t r) {
         }
         int width=visible_width(p),height=visible_height(p);
         int x=p->x,y=p->y,right=x+width,bottom=y+height;
-        if(!intersection(r,(grect_t){x-12,y-TITLE-12,width+24,height+TITLE+28}).w) {
+        if(!intersection(r,(grect_t){x-12,y-title_height()-12,width+24,height+title_height()+28}).w) {
             popup_paint(p,g);
             continue;
         }
-        if(!fullscreen && (!covered || i!=start)) {
+        if(!fullscreen && (!covered || i!=start) && dpi_active()) {
+            paint_title(g,p,width);
+        } else if(!fullscreen && (!covered || i!=start)) {
             if(shell_enabled()) {
                 for(int j=12;j>0;j-=3)
                     graph_fill_round(g,x-j,y-TITLE-j+4,width+j*2,height+TITLE+j*2,10,0x1608101f);
@@ -364,13 +428,13 @@ void scene_clip(graph_t *g,grect_t r) {
         }
         if(fullscreen) {
             grect_t area=wm_bounds(p);
-            graph_fill_round(g,area.x+4,area.y+4,28,24,5,0xff243552);
-            graph_rect(g,area.x+11,area.y+12,11,10,0xffffffff);
-            graph_rect(g,area.x+15,area.y+9,11,10,0xffffffff);
+            graph_fill_round(g,area.x+dp(4),area.y+dp(4),dp(dpi_active()?36:28),dp(dpi_active()?36:24),dp(5),0xff243552);
+            graph_rect(g,area.x+dp(11),area.y+dp(12),dp(11),dp(10),0xffffffff);
+            graph_rect(g,area.x+dp(15),area.y+dp(9),dp(11),dp(10),0xffffffff);
         }
-        if(!p->conn->mode && width>=32 && height>=32)
+        if(!p->conn->mode && width>=dp(32) && height>=dp(32))
             for(int j=4;j<14;j+=4)
-                graph_line(g,right-j,bottom-2,right-2,bottom-j,0xffffffff);
+                graph_line(g,right-dp(j),bottom-dp(2),right-dp(2),bottom-dp(j),0xffffffff);
         popup_paint(p,g);
     }
     if(shell_enabled() && !full) shell_paint(g);
