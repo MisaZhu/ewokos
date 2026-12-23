@@ -138,6 +138,10 @@ static void set_inode_stat(node_stat_t* stat, EXT3_INODE* inode);
 static int _usb_mode = 0;
 static int _usb_dev_pid = -1;
 static uint32_t _usb_partition_start = 0;
+/* Per-request sector cap advertised by usbhostd USBMSC_CMD_INFO; defaults to
+ * the legacy 8-sector contract for backends that do not report one. */
+static uint32_t _usb_max_sectors = USBMSC_MAX_SECTORS;
+static uint32_t _usb_write_max = USBMSC_MAX_SECTORS;
 /* "-b" serves a firmware boot initramfs through the bsp_bootfs backend
  * implemented by this machine's libbsp (see <bsp/bsp_bootfs.h>). */
 static int _boot_mode = 0;
@@ -154,7 +158,7 @@ static int usb_msc_io(int write, int32_t sector, void* buf, uint32_t count) {
     proto_t in, out;
     int ret = -1;
 
-    if (count == 0 || count > USBMSC_MAX_SECTORS || sector < 0 ||
+    if (count == 0 || count > (write ? _usb_write_max : _usb_max_sectors) || sector < 0 ||
             (uint64_t)(uint32_t)sector + _usb_partition_start + count >
                     0x100000000ULL)
         return -1;
@@ -187,42 +191,42 @@ static int usb_msc_io(int write, int32_t sector, void* buf, uint32_t count) {
 
 #include "usb_ext_read.h"
 
-static int32_t usb_ext_write_block(int32_t block, const void* buf) {
-    uint32_t block_size = sd_get_block_size();
-    uint32_t sectors = block_size / SECTOR_SIZE;
-    const uint8_t* p = (const uint8_t*)buf;
-    if (block < 0 || sectors == 0 || block_size % SECTOR_SIZE != 0)
-        return -1;
-    for (uint32_t i = 0; i < sectors; i++) {
-        if (usb_msc_io(1, block * (int32_t)sectors + (int32_t)i,
-                (void*)(p + i * SECTOR_SIZE), 1) != 0)
-            return -1;
-    }
-    return 0;
-}
-
 static int32_t usb_ext_write_blocks(int32_t block, const void* buf, uint32_t count) {
     uint32_t block_size = sd_get_block_size();
     uint32_t sectors = block_size / SECTOR_SIZE;
     const uint8_t* p = (const uint8_t*)buf;
     if (block < 0 || sectors == 0 || block_size % SECTOR_SIZE != 0)
         return -1;
-    while (count != 0) {
-        uint32_t blocks = count;
-        if (blocks * sectors > USBMSC_MAX_SECTORS)
-            blocks = USBMSC_MAX_SECTORS / sectors;
-        if (blocks == 0)
-            return -1;
-        for (uint32_t i = 0; i < blocks; i++) {
-            if (usb_ext_write_block(block + (int32_t)i,
-                    p + i * block_size) != 0)
+    if (count == 0)
+        return 0;
+    uint64_t first = (uint64_t)(uint32_t)block * sectors;
+    uint64_t left = (uint64_t)count * sectors;
+    if (first + left > 0x80000000ULL)
+        return -1;
+    while (left != 0) {
+        uint32_t max = __atomic_load_n(&_usb_write_max, __ATOMIC_RELAXED);
+        uint32_t n = left > max ? max : (uint32_t)left;
+        if (usb_msc_io(1, (int32_t)first, (void*)p, n) != 0) {
+            if (n == 1)
                 return -1;
+            /* Same compatibility fallback as reads: step the write chunk
+             * down for bridges that cannot complete large WRITE10 phases. */
+            uint32_t next = n > 1 ? n / 2 : 1;
+            if (next < 1)
+                next = 1;
+            __atomic_store_n(&_usb_write_max, next, __ATOMIC_RELAXED);
+            klog("sdfsd: USB bulk write failed, chunk sectors=%u\n", next);
+            continue;
         }
-        block += (int32_t)blocks;
-        p += blocks * block_size;
-        count -= blocks;
+        first += n;
+        left -= n;
+        p += n * SECTOR_SIZE;
     }
     return 0;
+}
+
+static int32_t usb_ext_write_block(int32_t block, const void* buf) {
+    return usb_ext_write_blocks(block, buf, 1);
 }
 
 static int32_t usb_read_sector(int32_t sector, void* buf) {
@@ -1438,7 +1442,28 @@ static int usb_wait_ready(void) {
         PF->init(&out);
         int ret = dev_cntl_by_pid(_usb_dev_pid, USBMSC_CMD_INFO, &in, &out);
         PF->clear(&in);
-        int ready = ret == 0 && proto_read_int(&out) == 1;
+        int ready = 0;
+        if (ret == 0) {
+            ready = proto_read_int(&out) == 1;
+            (void)proto_read_int(&out); /* sector_count */
+            (void)proto_read_int(&out); /* sector_size */
+            int max_read = proto_read_int(&out);
+            int max_write = proto_read_int(&out);
+            if (ready && max_read > (int)USBMSC_MAX_SECTORS &&
+                    max_read <= 4096) {
+                _usb_max_sectors = (uint32_t)max_read;
+                _usb_read_max = _usb_max_sectors;
+            }
+            if (ready && max_write > (int)USBMSC_MAX_SECTORS &&
+                    max_write <= 4096) {
+                _usb_write_max = (uint32_t)max_write;
+            }
+            else if (ready && max_write == 0 &&
+                    _usb_max_sectors > USBMSC_MAX_SECTORS) {
+                /* older backend exposing only the shared read/write limit */
+                _usb_write_max = _usb_max_sectors;
+            }
+        }
         PF->clear(&out);
         if (ready)
             return 0;

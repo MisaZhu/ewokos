@@ -8966,6 +8966,36 @@ GELU）。Gemma 另用 `gemma_ffn_an_2560` 融合 post-attention RMSNorm + GELU 
 详细布局与实测数据维护在
 `projects/kllm/README.md`。
 
+### 8.143 Orin Nano：USB2 大容量存储吞吐优化（2026-12-23）
+
+范围：`usbhostd` bulk-only transport 路径与 `sdfsd` USB rootfs 路径；载板 USB2 hub（root
+port 6，high-speed 480 Mbit/s），通用 USB2 U 盘 `346d:5678`（7.5 GiB）。USB2 high-speed bulk
+接口上限约 53 MiB/s，而该 U 盘实测数据阶段上限约为读 17 MiB/s、写 7.7 MiB/s。
+
+**交付改动。**
+- xHCI bulk 使用 64KB、64KB 对齐 DMA 槽位，并在 Orin BSP 增加 cached-DMA 直连传输：
+  提交 OUT 前用 `sys_cache_op` clean，IN 完成后 invalidate，去掉了 uncached bounce 拷贝；
+  AArch64 `memcpy` 增加任意对齐的 128-bit NEON 快速路径，消除 IPC/shm 字节循环拷贝。
+- 一次 IPC 请求内使用设备安全分片：READ10 最大 256KB（512 扇区），WRITE10 32KB（64 扇区；
+  该桥接芯片在 64KB WRITE10 下会卡死）。`usbhostd` 将 4 个 READ10 / 16 个 WRITE10 合成一次
+  `USBMSC_CMD_READ/WRITE` 请求或应答，并通过 `USBMSC_CMD_INFO` 上报
+  `max_read=2048`、`max_write=1024` 扇区。`sdfsd` 将连续 ext3 块合并为大扇区区间，写失败时
+  逐级减半分片，不再逐 512B 扇区下发命令；未上报可选 INFO 字段的旧后端保持 8 扇区与 bounce
+  兼容路径。
+
+| 测量（16MiB，同机，USB ext3 rootfs 挂载到 `/mnt`） | 基线：8 扇区读 / 512B 逐扇区写 | 优化后 |
+| --- | ---: | ---: |
+| `filebench /mnt/usb_bench.tmp 16 1024 wr` 写 | 0.1 MiB/s（135.7 s） | **7.7 MiB/s**（2.09 s） |
+| `filebench ...` 读 | 4.9 MiB/s（3.28 s） | **15.1 MiB/s**（1.06 s） |
+| 校验 | MATCHES | **MATCHES（0 bad bytes）** |
+| 原始 MSC 读（16MiB，1MB IPC / 256KB READ10） | — | **15.7 MiB/s**（服务侧 17.2 MiB/s） |
+| 原始 MSC 写 + 回读（16MiB，512KB IPC / 32KB WRITE10） | — | **7.14 / 14.7 MiB/s，PASS** |
+
+优化后 close（flush+commit）耗时 2.1–3.4 ms，USB 错误计数为 0。xHCI 等待阶段（主机等待设备）
+吞吐约为读 17.3 MiB/s、写 7.7 MiB/s，交付的文件路径达到实测设备/传输上限的约 87%（读）和
+91%（写）；剩余差距来自固定 CBW/CSW 等待与 `vfsd`/`sdfsd`/IPC 拷贝链。相对基线文件级读提升
+3.1 倍、写提升约 65 倍。
+
 ## 9. 问题排查
 
 ### 9.1 构建

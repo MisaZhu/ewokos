@@ -9054,6 +9054,41 @@ host row cache, fused post-attention RMSNorm + FFN (`gemma_ffn_an_2560`) and fus
 RMSNorm + PLE GELU gate (`gemma_ple_gate_2560`). Detailed layout and measured data are kept in
 `projects/kllm/README.md`.
 
+### 8.143 Orin Nano: USB2 mass-storage throughput optimization (2026-12-23)
+
+Scope: the `usbhostd` bulk-only transport path and the `sdfsd` USB rootfs path on the
+onboard USB2 hub (root port 6, high-speed 480 Mbit/s; generic USB2 flash drive `346d:5678`,
+7.5 GiB). The USB2 high-speed bulk interface ceiling is ~53 MiB/s, while this stick's measured
+data-phase ceiling is ~17 MiB/s read and ~7.7 MiB/s write.
+
+**Delivered changes.**
+- xHCI bulk transfers use 64KB, 64KB-aligned DMA slots and a direct cached-DMA path in the Orin
+  BSP: `sys_cache_op` cleans OUT buffers before submission and invalidates IN buffers after
+  completion, removing the uncached bounce copy. AArch64 `memcpy` now has a 128-bit NEON fast
+  path for arbitrary alignment, eliminating the byte-loop IPC/shm copies.
+- Device-safe SCSI phases are used inside one IPC request: READ10 up to 256KB (512 sectors) and
+  WRITE10 32KB (64 sectors; 64KB WRITE10 wedges this bridge). `usbhostd` batches four READ10 /
+  sixteen WRITE10 phases into one `USBMSC_CMD_READ/WRITE` reply/request and advertises
+  `max_read=2048`, `max_write=1024` sectors through `USBMSC_CMD_INFO`. `sdfsd` turns ext3 runs
+  into large contiguous sector requests, halves the write chunk on failure, and no longer
+  writes one 512-byte sector per command. Backends that do not report the optional INFO fields
+  keep the legacy 8-sector limit and bounce-buffer path.
+
+| Measurement (16MiB, same board, USB ext3 rootfs at `/mnt`) | Baseline: 8-sector read / 512B-sector write | Final |
+| --- | ---: | ---: |
+| `filebench /mnt/usb_bench.tmp 16 1024 wr` write | 0.1 MiB/s (135.7 s) | **7.7 MiB/s** (2.09 s) |
+| `filebench ...` read | 4.9 MiB/s (3.28 s) | **15.1 MiB/s** (1.06 s) |
+| Verify pass | MATCHES | **MATCHES (0 bad bytes)** |
+| Raw MSC read (16MiB, 1MB IPC / 256KB READ10) | — | **15.7 MiB/s** (service 17.2 MiB/s) |
+| Raw MSC write + readback (16MiB, 512KB IPC / 32KB WRITE10) | — | **7.14 MiB/s / 14.7 MiB/s, PASS** |
+
+The final close/flush+commit cost is 2.1–3.4 ms with zero USB errors. The xHCI wait-phase
+throughput (host waiting on the device) is ~17.3 MiB/s read and ~7.7 MiB/s write, so the
+delivered file paths reach ~87% (read) and ~91% (write) of the measured device/transport
+ceiling; the remaining gap is the fixed CBW/CSW wait and the remaining `vfsd`/`sdfsd`/IPC
+copy chains. Relative to the baseline the file paths are 3.1x faster on read and ~65x faster
+on write.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

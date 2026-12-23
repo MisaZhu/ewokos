@@ -9,7 +9,7 @@
  */
 
 /* fcntl commands served by usbhostd on its device node (e.g. /dev/usb0) */
-#define USBMSC_CMD_INFO   10 /* out: present, sector_count, sector_size */
+#define USBMSC_CMD_INFO   10 /* out: present, sector_count, sector_size, max_read_sectors?, max_write_sectors? */
 #define USBMSC_CMD_READ   11 /* in: sector, count; out: count*sector_size data */
 #define USBMSC_CMD_WRITE  12 /* in: sector, count, data; out: none (status only) */
 #define USBMSC_CMD_FLUSH  13 /* in: none; out: none (USB backend flush) */
@@ -46,7 +46,9 @@ typedef struct {
 #define SDFSD_CMD_BLK_WRITE 25 /* in: lba(int64), count, data; out: none (status only) */
 #define SDFSD_BLK_MAX_LBAS  8u
 
-/* max sectors per USBMSC_CMD_READ/WRITE request */
+/* Legacy baseline max sectors per USBMSC_CMD_READ/WRITE request; backends
+ * may advertise a larger per-request limit as the optional fourth
+ * USBMSC_CMD_INFO field. */
 #define USBMSC_MAX_SECTORS 8u
 
 #endif
