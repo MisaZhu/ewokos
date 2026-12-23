@@ -23,3 +23,4 @@ Wayland 镜像使用 /usr/system/fonts/wl-cn.ttf。在 Gaokun3 只更新用户�
 - AArch64 QEMU 通过完整镜像校验、150% 缩放下的便笺混排、软键盘、拼音、选择和粘贴测试。test_daily.py --soft --sound 验证文件重开、比例字体光标、终端和其他日常流程。test_p4.py --font-trial 使用 8gen3 部署程序完成七应用和 --daily-apps 九应用两组回归。
 - Gaokun3 使用 /home/misa/wlf 下的 ewwayd、daily、online、wlnsh、wl_status、cn.ttf、OFL.txt 和 LICENSE-FFMPEG。仍用 P9 的 palette 和 P8 壁纸。仅重开 Wayland，保留 /etc/init.rd、/etc/display.json、/usr/system/fonts.json，三项切换前后回读一致。未改系统级 system 和 system-cn 的指向。
 - 首次加载约 10 MiB 字体时 SSH 和会话查询曾明显延迟，随后恢复。/bin/devcmd /dev/font list 确认注册 wl-cn-400-26305be8。最终只运行一个 2560×1600 独立合成器，便笺和终端均已启动。状态工具将字体试用路径识别为 P10。
+- 现场触摸验收通过。便笺输入「WiFi 中文 123」后，中英文对齐，光标正常跟随。切到 Terminal 后确认等宽显示。
