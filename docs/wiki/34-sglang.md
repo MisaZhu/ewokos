@@ -54,7 +54,8 @@ OpenAI routes `/v1/models`, `/v1/completions`, `/v1/chat/completions`
 
 Deliberate deviations (full table in
 [`projects/SGLang/README.md`](../../projects/SGLang/README.md)):
-llama-family models only (inherited from the vLLM subset); the radix
+dense-family models only — llama/mistral/qwen2/qwen3/gemma/gemma2/phi3
+(inherited from the vLLM subset; hybrid/MoE archs rejected); the radix
 tree is **page-granular** (`page_size`, default 16; 1 gives token-level)
 rather than upstream's token-level tree with GPU radix kernels;
 attention is the vLLM subset's reference forward over paged KV; LPM/FCFS
@@ -115,7 +116,7 @@ make -C porting.qemu/system ARCH=aarch64 HW=virt projs Python PyTorch vLLM SGLan
 make -C porting.qemu/system ARCH=aarch64 HW=virt sd
 
 # in the guest
-python3 /data/test/sglang/run_all.py        # 38 tests (radix cache + scheduler + engine)
+python3 /data/test/sglang/run_all.py        # 39 tests (radix cache + scheduler + engine)
 python3 /lib/python3.12/site-packages/sglang/examples/generate.py MODEL --device kuda
 python3 -m sglang.launch_server --model-path MODEL --host 0.0.0.0 --port 30000
 ```
@@ -129,13 +130,15 @@ or use the native `/generate` route.
 
 ## 34.4 Verification
 
-- **SGLang host suite**: 38 unittest cases — radix cache (page-aligned
+- **SGLang host suite**: 39 unittest cases — radix cache (page-aligned
   match/insert, lock refs vs eviction, dedup, LRU order, cascading leaf
   eviction, flush, disabled mode), scheduler (LPM queue-jumping, FCFS
   head blocking, chunked prefill budget, running cap, decode page
   boundaries, retract + cache-hit re-admission, output-page caching),
   engine (greedy vs the pure-Python reference forward shared with the
-  vLLM suite, GGUF pair-RoPE, radix reuse `cached_tokens`, cache/no-cache
+  vLLM suite, GGUF pair-RoPE, gemma2 fixture inheritance — post-norms +
+  softcaps from the vLLM trait table — plus radix reuse
+  `cached_tokens`, cache/no-cache
   sampling equivalence, stop strings, capacity cap, seeded determinism,
   batching invariance, input_ids, flush_cache, cpu↔kuda, chat, honest
   rejections).
@@ -144,11 +147,11 @@ or use the native `/generate` route.
   + determinism + radix reuse + flush_cache + input_ids + cumulative
   SSE, OpenAI models/chat/completions non-stream + SSE, usage
   arithmetic, 400/404 handling, concurrent batching (16 checks).
-- **vLLM regression**: the vLLM subset's 59-test suite stays green
+- **vLLM regression**: the vLLM subset's 67-test suite stays green
   underneath (two pre-existing KUDA CPU-sim guard bugs in `fence.cu` /
   `q46k_gemv.cu` were fixed along the way).
 - **Guest (QEMU virt, aarch64)**: `/data/test/sglang/run_all.py` ran the
-  same 38 cases in-process — `Ran 38 tests ... OK` on cpu and kuda; the
+  same 39 cases in-process — `Ran 39 tests ... OK` on cpu and kuda; the
   fixtures/oracle come from the shared `/data/test/vllm` suite. The
   server was additionally verified host→guest over QEMU user-net
   hostfwd: `/health` (200), `/get_model_info`, `/get_server_info`,

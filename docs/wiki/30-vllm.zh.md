@@ -26,7 +26,7 @@ FastAPI/uvicorn 异步服务、Ray 分布式运行时和几十种模型架构放
 |---|---|---|
 | 离线 API | `vllm.LLM`、`SamplingParams`、`RequestOutput` | 熟悉的 `LLM(...).generate/.chat` 入口 |
 | 引擎 | `vllm/engine`（`llm_engine`、`scheduler`、`block_manager`、`sequence`） | continuous batching、paged KV 块、copy-on-write fork、前缀缓存 |
-| 模型执行器 | `vllm/model_executor`（`loader`、`layers`、`llama`） | GGUF/HF/npz 加载，torch 上的 llama 系 forward |
+| 模型执行器 | `vllm/model_executor`（`loader`、`layers`、`llama`） | GGUF/HF/npz 加载，torch 上的稠密系 forward（llama/gemma/phi3 特征） |
 | 服务 | `vllm/entrypoints/openai`（`api_server`、`protocol`） | 标准库 `ThreadingHTTPServer`，`/v1/models` + `/v1/completions` + `/v1/chat/completions`（SSE） |
 
 承诺面：`LLM.generate/.chat`、`SamplingParams`（`n`、`temperature`、
@@ -34,12 +34,14 @@ FastAPI/uvicorn 异步服务、Ray 分布式运行时和几十种模型架构放
 `frequency_penalty`、`repetition_penalty`、`ignore_eos`）、
 `LLMEngine.add_request/step/abort_request`、带引用计数物理块与并行采样
 CoW fork 的 paged 块管理器、可选前缀缓存、GGUF（llama/mistral/qwen2/
-qwen3）/ HuggingFace safetensors / npz 加载，以及上述 OpenAI 路由 ——
+qwen3/gemma/gemma2/phi3）/ HuggingFace safetensors / npz 加载，以及上述
+OpenAI 路由 ——
 `"stream": true` 时以 `data: [DONE]` 收尾的 SSE 流式返回。
 
 有意的偏差（完整表见
-[`projects/vLLM/README.md`](../../projects/vLLM/README.md)）：仅 llama 系
-模型；paged 块上的参考 attention（KUDA 承担 linear/norm/激活算子，而非
+[`projects/vLLM/README.md`](../../projects/vLLM/README.md)）： 仅稠密系
+模型（llama/mistral/qwen2/qwen3/gemma/gemma2/phi3 特征，对齐 projects/llm
+的架构表；hybrid/MoE 架构拒绝加载）；paged 块上的参考 attention（KUDA 承担 linear/norm/激活算子，而非
 融合 PagedAttention 内核）；fp32 计算 + **仅权重**的 Q4_K/Q6_K 块；单进程
 单线程；有 continuous batching 但无 chunked prefill 与投机解码；
 greedy/top-k/top-p 采样但无 beam search、logprobs 与 guided decoding；
@@ -49,7 +51,10 @@ greedy/top-k/top-p 采样但无 beam search、logprobs 与 guided decoding；
 ## 30.2 引擎与 KUDA 如何配合
 
 模型 forward 是用 torch 子集的 `nn`/`functional` 面搭出的 `LlamaModel`
-（RMSNorm、Linear、GQA attention、RoPE、SiLU MLP）。每个被覆盖的 torch
+（RMSNorm、Linear、GQA attention、RoPE、SiLU/GeGLU MLP）。gemma 的
+embd·√E 缩放、(1+w) 范数与 logit softcap，gemma2 的 post-norm 与
+query_pre_attn_scalar 缩放，以及 phi3 的融合投影，都是同一张图上的
+特征开关（融合张量在加载时按字节拆分）。每个被覆盖的 torch
 算子都按 [29.2](29-pytorch.zh.md) 的方式经 KUDA dispatch；引擎在其外围
 补上*调度*：
 
@@ -79,7 +84,7 @@ make -C porting.qemu/system ARCH=aarch64 HW=virt projs PyTorch vLLM Python
 make -C porting.qemu/system ARCH=aarch64 HW=virt sd
 
 # guest 内
-python3 /data/test/vllm/run_all.py        # 59 个测试（引擎 + 量化）
+python3 /data/test/vllm/run_all.py        # 67 个测试（引擎 + 量化 + 架构变体）
 python3 /lib/python3.12/site-packages/vllm/examples/generate.py MODEL --device kuda
 python3 -m vllm.entrypoints.openai.api_server --model MODEL --port 8080
 ```
@@ -94,15 +99,17 @@ ELF 镜像（没有 `/bin/sh`，不支持 shebang），所以
 
 - **torch C 自测**：83 条已知值断言，含 Q4_K/Q6_K 反量化与量化 linear 的
   CPU↔KUDA 等价性。
-- **vLLM 宿主套件**：59 个 unittest 用例 —— paged 块管理器（CoW、前缀
+- **vLLM 宿主套件**：67 个 unittest 用例 —— paged 块管理器（CoW、前缀
   缓存）、continuous-batching 调度器、采样器、GGUF/HF/npz 加载器与
-  tokenizer、Q4_K/Q6_K 量化 linear 与保持量化的 GGUF 加载，以及 cpu 与
+  tokenizer、Q4_K/Q6_K 量化 linear 与保持量化的 GGUF 加载、
+  gemma/gemma2/phi3 架构变体（特征配置、跨格式权重一致、softcap/post-norm
+  logits、chat 模板），以及 cpu 与
   kuda 上对照纯 Python 参考 forward 的端到端 generate。
 - **OpenAI 协议（宿主）**：`scripts/test_openai.sh` 驱动真实子进程服务器 ——
   models、chat/completions 非流式 + SSE、greedy 确定性、stop 字符串、
   usage 算术、并发 batching、400/404 处理与客户端提前断连后的存活
   （13 项检查）。
-- **Guest（QEMU virt）**：`/data/test/vllm` 59 OK、`/data/test/pytorch`
+- **Guest（QEMU virt）**：`/data/test/vllm` 67 OK、`/data/test/pytorch`
   23 OK、`/data/test/python` 119 OK。OpenAI 服务器另经 QEMU user-net
   hostfwd 以宿主→guest 方式验证（`/v1/models`、chat 非流式、
   chat/completions SSE）。
