@@ -552,7 +552,7 @@ static void rescue_shell(void) {
             bsp_init_driver_dir(), bsp_init_serial_driver());
     run_before_vfs(cmd);
     run_before_vfs("/sbin/sessiond");
-    run_before_vfs("/bin/bgrun /bin/session -r -t /dev/tty0");
+    run_before_vfs_sync("/bin/bgrun /bin/session -r -t /dev/tty0");
     while(true)
         usleep(100000);
 }

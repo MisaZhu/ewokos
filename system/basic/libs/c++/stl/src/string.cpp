@@ -773,6 +773,10 @@ const char* string::data() const {
     return data_;
 }
 
+char* string::data() {
+    return data_;
+}
+
 size_t string::copy(char* s, size_t len, size_t pos) {
     assert(pos <= length_);
     if (pos >= length_) {

@@ -92,6 +92,8 @@ int       vfs_flush(int fd, bool wait);
 int32_t   vfs_shm(int fd, int* size); 
 
 int       vfs_read(int fd, fsinfo_t* info, void* buf, uint32_t size);
+int       vfs_pread(int fd, fsinfo_t* info, void* buf, uint32_t size, off_t offset);
+int       vfs_pread_dma(int fd, fsinfo_t* info, void* buf, uint32_t size, off_t offset);
 int       vfs_write(int fd, fsinfo_t* info, const void* buf, uint32_t size);
 
 int       vfs_fcntl(int fd, int cmd, proto_t* in, proto_t* out);

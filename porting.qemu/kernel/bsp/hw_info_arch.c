@@ -14,6 +14,7 @@
 
 #ifdef KERNEL_SMP
 #include <kernel/core.h>
+#include "virt_mpidr.h"
 #endif
 
 ewokos_addr_t _core_base_offset = 0;
@@ -204,8 +205,9 @@ static unsigned long psci_cpu_on(unsigned long target_cpu, unsigned long entry_p
 
 /* PSCI AFFINITY_INFO_64: 0 = on, 1 = off for a present MPIDR; QEMU answers
    a negative error (INVALID_PARAMETERS) for MPIDRs it does not back, so a
-   negative result means "core absent" without booting anything. */
-uint32_t psci_affinity_info(uint32_t core_id) {
+   negative result means "core absent" without booting anything. Takes the
+   raw MPIDR; callers translate logical ids via VIRT_CORE_TO_MPIDR. */
+uint32_t psci_affinity_info(uint32_t mpidr) {
     unsigned long ret;
     __asm__ volatile(
         "mov x0, %1\n"          // PSCI_AFFINITY_INFO_64
@@ -214,7 +216,7 @@ uint32_t psci_affinity_info(uint32_t core_id) {
         "hvc #0\n"
         "mov %0, x0"
         : "=r" (ret)
-        : "r" (0xc4000004), "r" ((unsigned long)core_id)
+        : "r" (0xc4000004), "r" ((unsigned long)mpidr)
         : "x0", "x1", "x2", "memory"
     );
     return (uint32_t)ret;
@@ -222,7 +224,9 @@ uint32_t psci_affinity_info(uint32_t core_id) {
 extern char __entry[];
 inline void __attribute__((optimize("O0"))) start_core(uint32_t core_id) {
     flush_dcache();
-    unsigned long ret = psci_cpu_on(core_id, __entry);
+    /* QEMU virt packs MPIDR with 16 cores per Aff1 (virt_cpu_mp_affinity):
+       past core 15 the logical id is not the raw MPIDR. */
+    unsigned long ret = psci_cpu_on(VIRT_CORE_TO_MPIDR(core_id), __entry);
     if(ret != 0) {
         printf("\npsci CPU_ON core %d failed: %ld\n", core_id, (long)ret);
     }

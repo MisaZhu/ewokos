@@ -350,6 +350,14 @@ typedef struct g2d_pgl_ext_s {
 	int32_t  dispatch_h;
 } g2d_pgl_ext_t;
 
+/* High bit of g2d_pgl_ext_t.color_mask (outside the GL RGBA nibble):
+ * G2D_PGL_EXT_MASK_FILL_FB asks the GPU back end to perform the frame's
+ * first-frame colour fill because the caller has not pre-cleared the host
+ * target (Vulkan deferred clear), unlike the OpenGL path whose CPU pgl_Clear
+ * already wrote the clear colour.  Keeping this in an existing field preserves
+ * the request ABI for old clients. */
+#define G2D_PGL_EXT_MASK_FILL_FB  0x100u
+
 /* Phase D texture state passed to bsp_g3d_draw as an opaque pointer
    (mirrors g2d_pgl_ext_t so the six stub bsp layers only forward-declare the
    tag and ignore the pointer; the raspi5 back end fills its

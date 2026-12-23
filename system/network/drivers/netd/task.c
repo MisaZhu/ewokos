@@ -575,9 +575,11 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
         if (ret < 0 && sock_errno == 0)
             sock_errno = EAGAIN;
         if (ret < 0 && (sock_errno == EAGAIN || sock_errno == EINTR)) {
+            net_tx_tryflush();
             res = VFS_ERR_RETRY;
             break;
         }
+        net_tx_tryflush();
         PF->addi(out, ret);
         PF->addi(out, ret < 0 ? sock_errno : 0);
         break;
@@ -612,6 +614,8 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             ret = 0;
             sock_errno = 0;
         }
+        if (ret > 0)
+            net_tx_tryflush();
         PF->addi(out, ret);
         PF->addi(out, ret < 0 ? sock_errno : 0);
         break;
@@ -634,6 +638,8 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             if (ret < 0 && sock_errno == 0)
                 sock_errno = (ret == -17) ? EBADF : EIO;
         }
+        if (ret > 0)
+            net_tx_tryflush();
         PF->addi(out, ret);
         PF->addi(out, ret < 0 ? sock_errno : 0);
         break;

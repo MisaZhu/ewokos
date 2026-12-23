@@ -19,9 +19,13 @@ ewokos_addr_t dma_alloc(uint32_t size);
 ewokos_addr_t dma_alloc_cached(uint32_t size);
 void     dma_free(ewokos_addr_t vaddr);
 ewokos_addr_t dma_phy_addr(ewokos_addr_t vaddr);
-/* 1 when [va,va+size) lies inside a dma_alloc_cached() buffer this process
- * owns; *phys then holds its DMA address. */
+/* 1 when [va,va+size) lies inside a dma_alloc_cached() or registered
+ * external buffer this process owns; *phys then holds its DMA address. */
 int dma_range_cached(ewokos_addr_t va, uint32_t size, ewokos_addr_t* phys);
+/* Register a caller-owned VA range linearly backed by phys, so vfs_pread_dma()
+ * can DMA directly into it (zero-copy reads). */
+int dma_register_external(ewokos_addr_t va, ewokos_addr_t phys, uint32_t size);
+void dma_unregister_external(ewokos_addr_t va);
 
 
 #ifdef __cplusplus

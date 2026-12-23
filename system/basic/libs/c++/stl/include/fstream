@@ -155,8 +155,14 @@ public:
 
     streamsize xsgetn(char_type* s, streamsize n) {
         if (!is_open_) return 0;
-        ssize_t result = read(fd_, s, n * sizeof(char_type));
-        return result > 0 ? result / sizeof(char_type) : 0;
+        /* VFS/NFS reads can return short before EOF; loop until n or EOF. */
+        streamsize got = 0;
+        while (got < n) {
+            ssize_t r = read(fd_, s + got, (n - got) * sizeof(char_type));
+            if (r <= 0) break;
+            got += r / static_cast<ssize_t>(sizeof(char_type));
+        }
+        return got;
     }
 
     streamsize xsputn(const char_type* s, streamsize n) {
@@ -202,6 +208,10 @@ public:
         open(filename, mode);
     }
 
+    explicit basic_ifstream(const ::std::string& filename, openmode mode = in) {
+        open(filename.c_str(), mode);
+    }
+
     ~basic_ifstream() {
         if (buf_.is_open()) {
             buf_.close();
@@ -218,6 +228,10 @@ public:
         if (!buf_.open(filename, mode | in)) {
             fail_ = true;
         }
+    }
+
+    void open(const ::std::string& filename, openmode mode = in) {
+        open(filename.c_str(), mode);
     }
 
     void close() {
@@ -335,6 +349,10 @@ public:
         open(filename, mode);
     }
 
+    explicit basic_ofstream(const ::std::string& filename, openmode mode = out) {
+        open(filename.c_str(), mode);
+    }
+
     ~basic_ofstream() {
         if (buf_.is_open()) {
             buf_.close();
@@ -350,6 +368,10 @@ public:
         if (!buf_.open(filename, mode | out)) {
             fail_ = true;
         }
+    }
+
+    void open(const ::std::string& filename, openmode mode = out) {
+        open(filename.c_str(), mode);
     }
 
     void close() {
@@ -469,6 +491,10 @@ public:
         open(filename, mode);
     }
 
+    explicit basic_fstream(const ::std::string& filename, openmode mode = in | out) {
+        open(filename.c_str(), mode);
+    }
+
     ~basic_fstream() {
         if (buf_.is_open()) {
             buf_.close();
@@ -485,6 +511,10 @@ public:
         if (!buf_.open(filename, mode)) {
             fail_ = true;
         }
+    }
+
+    void open(const ::std::string& filename, openmode mode = in | out) {
+        open(filename.c_str(), mode);
     }
 
     void close() {

@@ -1,0 +1,178 @@
+#ifndef EWOK_STL_FILESYSTEM_H
+#define EWOK_STL_FILESYSTEM_H
+
+/*
+ * <filesystem> - the small subset of std::filesystem that ported file-driven
+ * code uses: path, file_size, exists, is_regular_file, is_directory, a
+ * range-for capable directory_iterator over EwokOS's dirent API, and
+ * filesystem_error.
+ */
+
+#include <dirent.h>
+#include <sys/stat.h>
+#include <string.h>
+#include <string>
+#include <system_error>
+
+namespace std {
+namespace filesystem {
+
+class path {
+public:
+    path() {}
+    path(const ::std::string& p) : p_(p) {}
+    path(const char* p) : p_(p ? p : "") {}
+
+    const ::std::string& string() const { return p_; }
+    const char* c_str() const { return p_.c_str(); }
+
+    path filename() const {
+        const size_t slash = p_.rfind('/');
+        if (slash == string::npos) return path(p_);
+        return path(p_.substr(slash + 1));
+    }
+
+    path extension() const {
+        const path f = filename();
+        const ::std::string s = f.string();
+        const size_t dot = s.rfind('.');
+        if (dot == string::npos || dot == 0) return path();
+        return path(s.substr(dot));
+    }
+
+    path parent_path() const {
+        const size_t slash = p_.rfind('/');
+        if (slash == string::npos) return path();
+        if (slash == 0) return path("/");
+        return path(p_.substr(0, slash));
+    }
+
+    path operator/(const path& other) const {
+        if (p_.empty()) return other;
+        if (other.p_.empty()) return *this;
+        if (p_[p_.size() - 1] == '/') return path(p_ + other.p_);
+        return path(p_ + "/" + other.p_);
+    }
+
+    bool operator==(const path& other) const { return p_ == other.p_; }
+    bool operator!=(const path& other) const { return p_ != other.p_; }
+
+private:
+    ::std::string p_;
+};
+
+class filesystem_error : public runtime_error {
+public:
+    filesystem_error(const ::std::string& what_arg, const ::std::string& path1)
+        : runtime_error(what_arg + ": " + path1) {}
+    filesystem_error(const ::std::string& what_arg, const ::std::string& path1, const ::std::string& path2)
+        : runtime_error(what_arg + ": " + path1 + ", " + path2) {}
+};
+
+inline uintmax_t file_size(const path& p, error_code& ec) noexcept {
+    struct stat st;
+    if (stat(p.c_str(), &st) != 0) {
+        ec = error_code(errno, generic_category());
+        return static_cast<uintmax_t>(-1);
+    }
+    ec.clear();
+    return static_cast<uintmax_t>(st.st_size);
+}
+
+inline uintmax_t file_size(const path& p) {
+    error_code ec;
+    const uintmax_t n = file_size(p, ec);
+    if (ec) throw filesystem_error("file_size", p.string(), ec.message());
+    return n;
+}
+
+inline bool exists(const path& p, error_code& ec) noexcept {
+    struct stat st;
+    if (stat(p.c_str(), &st) != 0) {
+        ec = error_code(errno, generic_category());
+        return false;
+    }
+    ec.clear();
+    return true;
+}
+
+inline bool exists(const path& p) { error_code ec; return exists(p, ec); }
+
+inline bool is_directory(const path& p) {
+    struct stat st;
+    return stat(p.c_str(), &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR;
+}
+
+inline bool is_regular_file(const path& p) {
+    struct stat st;
+    return stat(p.c_str(), &st) == 0 && (st.st_mode & S_IFMT) == S_IFREG;
+}
+
+class directory_entry {
+public:
+    directory_entry() {}
+    explicit directory_entry(const ::std::filesystem::path& p) : p_(p) {}
+    const ::std::filesystem::path& path() const { return p_; }
+
+private:
+    ::std::filesystem::path p_;
+};
+
+class directory_iterator {
+public:
+    directory_iterator() : dir_(nullptr), valid_(false) {}
+    explicit directory_iterator(const path& p)
+        : dir_(opendir(p.c_str())), base_(p), valid_(false) {
+        if (dir_) advance();
+    }
+    directory_iterator(const directory_iterator&) = delete;
+    directory_iterator& operator=(const directory_iterator&) = delete;
+    directory_iterator(directory_iterator&& other) noexcept
+        : dir_(other.dir_), cur_(other.cur_), base_(other.base_), valid_(other.valid_) {
+        other.dir_ = nullptr;
+        other.valid_ = false;
+    }
+    ~directory_iterator() {
+        if (dir_) closedir(dir_);
+    }
+
+    bool is_end() const { return !valid_; }
+    const directory_entry& operator*() const { return cur_; }
+    const directory_entry* operator->() const { return &cur_; }
+
+    directory_iterator& operator++() {
+        advance();
+        return *this;
+    }
+
+    bool operator==(const directory_iterator& other) const { return valid_ == other.valid_; }
+    bool operator!=(const directory_iterator& other) const { return !(*this == other); }
+    directory_iterator& begin() { return *this; }
+    directory_iterator end() const { return directory_iterator(); }
+
+private:
+    void advance() {
+        valid_ = false;
+        if (!dir_) return;
+        struct dirent* e;
+        while ((e = readdir(dir_)) != nullptr) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+            cur_ = directory_entry(base_ / path(e->d_name));
+            valid_ = true;
+            return;
+        }
+    }
+
+    DIR* dir_;
+    directory_entry cur_;
+    path base_;
+    bool valid_;
+};
+
+inline directory_iterator begin(directory_iterator it) { return it; }
+inline directory_iterator end(const directory_iterator&) { return directory_iterator(); }
+
+} // namespace filesystem
+} // namespace std
+
+#endif // EWOK_STL_FILESYSTEM_H

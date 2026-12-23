@@ -12,6 +12,7 @@
 #include <sys/errno.h>
 #include <sys/shm.h>
 #include <sys/stat.h>
+#include <ewoksys/shm.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/syscall.h>
 #include <ewoksys/signal.h>
@@ -384,6 +385,9 @@ static void do_dup(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, void
 }
 
 #define READ_BUF_SIZE 32
+/* Large shm-backed writes on x86 can DMA straight from the physically
+   contiguous shm segment through dev->write_phys, skipping the bounce copy. */
+#define SHM_DMA_WRITE_MIN (64 * 1024)
 
 /*
  * Server-side shm mapping cache.
@@ -622,8 +626,7 @@ static void do_write(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, vo
         /* zero-copy: the device reads the caller's DMA buffer directly */
         size = proto_read_int(in);
         uint64_t bphys = (uint64_t)proto_read_int64(in);
-        static char zc_dummy;
-        int wr2 = dev->write_phys(dev, fd, from_pid, &finfo, &zc_dummy,
+        int wr2 = dev->write_phys(dev, fd, from_pid, &finfo, NULL,
                 bphys, size, offset, p);
         finfo.state |= FS_STATE_CHANGED;
         dev_update_file(fd, from_pid, &finfo);
@@ -645,7 +648,25 @@ static void do_write(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, vo
             PF->addi(out, -1);
         }
         else {
-            size = dev->write(dev, fd, from_pid, &finfo, data, size, offset, p);
+            int wr_size = -1;
+            ewokos_addr_t shm_phys = 0;
+#if defined(__x86_64__) || defined(__i386__)
+            if(shm_id > 0 && dev->write_phys != NULL &&
+                    size >= SHM_DMA_WRITE_MIN)
+                shm_phys = shm_phy_addr(shm_id, (ewokos_addr_t)data);
+#endif
+            if(shm_phys != 0) {
+                wr_size = dev->write_phys(dev, fd, from_pid, &finfo, data,
+                        (uint64_t)shm_phys, size, offset, p);
+                if(wr_size < 0)
+                    wr_size = dev->write(dev, fd, from_pid, &finfo, data,
+                            size, offset, p);
+            }
+            else {
+                wr_size = dev->write(dev, fd, from_pid, &finfo, data, size,
+                        offset, p);
+            }
+            size = wr_size;
             wr = size;
             finfo.state |= FS_STATE_CHANGED;
             dev_update_file(fd, from_pid, &finfo);

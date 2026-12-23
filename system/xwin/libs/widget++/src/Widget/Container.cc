@@ -85,6 +85,14 @@ bool  Container::has(Widget* w) {
 			return true;
 		wd = wd->next;
 	}
+	wd = overlays;
+	while(wd != NULL) {
+		if(wd == w)
+			return true;
+		if(wd->isContainer() && ((Container*)wd)->has(w))
+			return true;
+		wd = wd->next;
+	}
 	return false;
 }
 
@@ -111,12 +119,27 @@ void  Container::layout() {
 
 void  Container::onResize() { 
 	layout();
+	/* overlays own their area but may anchor to it (drop-down lists clamp
+	   to the workspace): let them react to the container's new size */
+	Widget* wd = overlays;
+	while(wd != NULL) {
+		wd->onResize();
+		wd = wd->next;
+	}
 }
 
 bool  Container::onEvent(xevent_t* ev) {
 	if(!visible || disabled)
 		return false;
-	Widget* wd = childrenEnd;
+	/* overlays float above everything: they get the event first */
+	Widget* wd = overlaysEnd;
+	while(wd != NULL) {
+		if(wd->onEvent(ev)) {
+			return true;
+		}
+		wd = wd->prev;
+	}
+	wd = childrenEnd;
 	while(wd != NULL) {
 		if(wd->onEvent(ev)) {
 			return true;
@@ -141,6 +164,44 @@ void  Container::add(Widget* child) {
 	layout();
 }
 
+void  Container::addOverlay(Widget* child) {
+	child->father = this;
+	if(overlaysEnd != NULL) {
+		overlaysEnd->next = child;
+		child->prev = overlaysEnd;
+	}
+	else
+		overlays = child;
+	overlaysEnd = child;
+	child->onAdd();
+	/* no layout(): an overlay owns its area, the regular children keep theirs */
+	update();
+}
+
+void  Container::removeOverlay(Widget* child) {
+	if(child == NULL || child->father != this)
+		return;
+	if(child->prev != NULL)
+		child->prev->next = child->next;
+	else
+		overlays = child->next;
+	if(child->next != NULL)
+		child->next->prev = child->prev;
+	else
+		overlaysEnd = child->prev;
+	child->next = NULL;
+	child->prev = NULL;
+	child->father = NULL;
+
+	RootWidget* root = getRoot();
+	if(root != NULL) {
+		root->release(child);
+		if(root->isPartialRepaint())
+			root->markFull();
+	}
+	update();
+}
+
 void  Container::doTimer(uint32_t fps, uint32_t timerSteps) {
 	Widget::doTimer(fps, timerSteps);
 
@@ -148,6 +209,37 @@ void  Container::doTimer(uint32_t fps, uint32_t timerSteps) {
 	while(wd != NULL) {
 		wd->doTimer(fps, timerSteps);
 		wd = wd->next;
+	}
+	wd = overlays;
+	while(wd != NULL) {
+		wd->doTimer(fps, timerSteps);
+		wd = wd->next;
+	}
+}
+
+void Container::repaintChild(graph_t* g, XTheme* theme, Widget* wd,
+		const grect_t& r, const grect_t& clip, bool partial) {
+	if(dirty)
+		wd->dirty = true;
+	bool doRepaint = true;
+	if(partial) {
+		grect_t wa = wd->getRootArea(false);
+		doRepaint = (wd->isVisible() && grect_insect(&clip, &wa));
+	}
+	if(doRepaint) {
+		/* a child-only update leaves our surface beneath it stale:
+		   opaque widgets that don't cover their whole rect (rounded
+		   corners, ink-only draws) would repaint over old pixels.
+		   Restore our own background clipped to the child first, so
+		   the surface stays owned by whoever paints it, not guessed
+		   by the child. Alpha children dirty us on update (legacy
+		   propagation) or manage their own canvas (ConsoleWidget). */
+		if(!dirty && !wd->isAlpha() && wd->isDirty() && wd->isVisible()) {
+			grect_t wa = wd->getRootArea(false);
+			graph_set_clip(g, wa.x, wa.y, wa.w, wa.h);
+			onRepaint(g, theme, r);
+		}
+		wd->repaint(g, theme);
 	}
 }
 
@@ -180,28 +272,13 @@ void  Container::repaint(graph_t* g, XTheme* theme) {
 
 	Widget* wd = children;
 	while(wd != NULL) {
-		if(dirty)
-			wd->dirty = true;
-		bool doRepaint = true;
-		if(partial) {
-			grect_t wa = wd->getRootArea(false);
-			doRepaint = (wd->isVisible() && grect_insect(&clip, &wa));
-		}
-		if(doRepaint) {
-			/* a child-only update leaves our surface beneath it stale:
-			   opaque widgets that don't cover their whole rect (rounded
-			   corners, ink-only draws) would repaint over old pixels.
-			   Restore our own background clipped to the child first, so
-			   the surface stays owned by whoever paints it, not guessed
-			   by the child. Alpha children dirty us on update (legacy
-			   propagation) or manage their own canvas (ConsoleWidget). */
-			if(!dirty && !wd->isAlpha() && wd->isDirty() && wd->isVisible()) {
-				grect_t wa = wd->getRootArea(false);
-				graph_set_clip(g, wa.x, wa.y, wa.w, wa.h);
-				onRepaint(g, theme, r);
-			}
-			wd->repaint(g, theme);
-		}
+		repaintChild(g, theme, wd, r, clip, partial);
+		wd = wd->next;
+	}
+	/* overlays paint above every regular child, in add order */
+	wd = overlays;
+	while(wd != NULL) {
+		repaintChild(g, theme, wd, r, clip, partial);
 		wd = wd->next;
 	}
 	dirty = false;
@@ -209,6 +286,18 @@ void  Container::repaint(graph_t* g, XTheme* theme) {
 
 Widget* Container::getChild(uint32_t id) {
 	Widget* wd = children;
+	while(wd != NULL) {
+		if(wd->id != 0 && wd->id == id)
+			return wd;
+
+		if(wd->isContainer()) {
+			Widget* w = ((Container*)wd)->getChild(id);
+			if(w != NULL)
+				return w;
+		}
+		wd = wd->next;
+	}
+	wd = overlays;
 	while(wd != NULL) {
 		if(wd->id != 0 && wd->id == id)
 			return wd;
@@ -236,6 +325,18 @@ Widget* Container::getChild(const string& name) {
 		}
 		wd = wd->next;
 	}
+	wd = overlays;
+	while(wd != NULL) {
+		if(wd->name == name)
+			return wd;
+
+		if(wd->isContainer()) {
+			Widget* w = ((Container*)wd)->getChild(name);
+			if(w != NULL)
+				return w;
+		}
+		wd = wd->next;
+	}
 	return NULL;
 }
 
@@ -243,6 +344,8 @@ Container::Container() {
 	beContainer = true;
 	children = NULL;
 	childrenEnd = NULL;
+	overlays = NULL;
+	overlaysEnd = NULL;
 	type = HORIZONTAL;
 	alpha = true;
 	num = 0;
@@ -281,6 +384,18 @@ void  Container::clear() {
 	children = NULL;
 	childrenEnd = NULL;
 	num = 0;
+	/* overlays outlive their owners only if nobody unlinked them first
+	   (a ComboBox destructor removes its own popup); drop the rest */
+	wd = overlays;
+	while(wd != NULL) {
+		Widget* next = wd->next;
+		if(root != NULL)
+			root->release(wd);
+		delete wd;
+		wd = next;
+	}
+	overlays = NULL;
+	overlaysEnd = NULL;
 }
 
 Container::~Container() {

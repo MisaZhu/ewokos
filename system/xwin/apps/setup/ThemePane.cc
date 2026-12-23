@@ -32,12 +32,12 @@ static void themeCards(int32_t w, int32_t h,
 
 ThemePane::ThemePane(ColorDialog* cd, FontDialog* fd):
 		Pane("Appearance"), colorDialog(cd), fontDialog(fd),
-		menu(NULL), loaded(false) {
+		loaded(false) {
 	memset(&themeCopy, 0, sizeof(themeCopy));
 	hint = "Changes preview instantly. Apply to keep them.";
-	themeBtn = new PaneButton("");
-	themeBtn->setEventFunc(themeClick, this);
-	add(themeBtn);
+	themeCombo = new ComboBox();
+	themeCombo->setSelectFunc(themePick, this);
+	add(themeCombo);
 	for(int i=0; i<4; i++) {
 		swatches[i] = new ColorSwatch();
 		swatches[i]->setEventFunc(swatchClick, this);
@@ -63,7 +63,7 @@ void ThemePane::onLayout() {
 	int32_t rowH = X::hidpiSize(36);
 	int32_t bw = X::hidpiSize(170);
 	int32_t bh = X::hidpiSize(30);
-	placeChild(themeBtn, pick.x + pick.w - X::hidpiSize(12) - bw,
+	placeChild(themeCombo, pick.x + pick.w - X::hidpiSize(12) - bw,
 			pick.y + X::hidpiSize(4) + (rowH - bh)/2, bw, bh);
 
 	int32_t sw = X::hidpiSize(44);
@@ -124,33 +124,8 @@ void ThemePane::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	drawScrollBar(g, theme, r);
 }
 
-void ThemePane::themeClick(Widget* wd, xevent_t* evt, void* arg) {
-	if(evt->type != XEVT_MOUSE || evt->state != MOUSE_STATE_CLICK)
-		return;
-	((ThemePane*)arg)->popupThemeMenu(wd);
-}
-
-void ThemePane::themeMenuPick(MenuItem* item, void* arg) {
-	((ThemePane*)arg)->selectTheme(item->title.c_str());
-}
-
-void ThemePane::popupThemeMenu(Widget* anchor) {
-	if(menu != NULL) {
-		delete menu;
-		menu = NULL;
-	}
-	setupListChoices(X_THEME_ROOT, true, themeNames);
-	if(themeNames.empty())
-		return;
-
-	menu = new Menu();
-	menu->setItemSize(X::hidpiSize(24));
-	for(uint32_t i=0; i<themeNames.size(); i++)
-		menu->add(i, themeNames[i], NULL, NULL, themeMenuPick, this);
-	grect_t sa = anchor->getScreenArea(false);
-	menu->popup(getWin(), sa.x, sa.y + sa.h, X::hidpiSize(200),
-			themeNames.size()*menu->getItemSize(), "menu", XWIN_STYLE_NO_TITLE);
-	menu->pop();
+void ThemePane::themePick(ComboBox* box, int32_t index, void* arg) {
+	((ThemePane*)arg)->selectTheme(box->getItem(index).c_str());
 }
 
 void ThemePane::selectTheme(const char* name) {
@@ -162,7 +137,7 @@ void ThemePane::selectTheme(const char* name) {
 	if(!setupLoadConf(&c))
 		return;
 	if(strcmp(c.theme, name) == 0) {
-		themeBtn->setLabel(name);
+		themeCombo->setSelected(name);
 		update();
 		return;
 	}
@@ -170,7 +145,7 @@ void ThemePane::selectTheme(const char* name) {
 	strncpy(c.theme, name, sizeof(c.theme)-1);
 	if(setupSaveConf(&c) != 0)
 		return;
-	themeBtn->setLabel(name);
+	themeCombo->setSelected(name);
 	/*the server reloaded the pack from disk: refresh the swatches/font
 	  from the new live theme so the page shows what is actually applied*/
 	loadTheme();
@@ -204,13 +179,23 @@ void ThemePane::activate() {
 	loadTheme();
 }
 
+void ThemePane::deactivate() {
+	themeCombo->close();
+	Pane::deactivate();
+}
+
 void ThemePane::loadTheme() {
 	int xserv_pid = dev_get_pid("/dev/x");
 	if(xserv_pid < 0)
 		return;
 	x_conf_info_t c;
-	if(setupLoadConf(&c))
-		themeBtn->setLabel(c.theme);
+	if(setupLoadConf(&c)) {
+		/*refresh the pack list and pre-select the live theme as the
+		  default option of the drop-down*/
+		setupListChoices(X_THEME_ROOT, true, themeNames);
+		themeCombo->setItems(themeNames);
+		themeCombo->setDefault(c.theme);
+	}
 	proto_t out;
 	PF->init(&out);
 	if(dev_cntl_by_pid(xserv_pid, X_DCNTL_GET_THEME, NULL, &out) != 0) {

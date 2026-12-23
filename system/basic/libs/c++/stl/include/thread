@@ -1,0 +1,136 @@
+#ifndef EWOK_STL_THREAD_H
+#define EWOK_STL_THREAD_H
+
+/*
+ * <thread> - std::thread on the EwokOS pthread layer, plus this_thread.
+ *
+ * EwokOS pthreads are kernel tasks, so std::thread is a thin wrapper around
+ * pthread_create/join/detach.  The callable is carried in a heap-allocated
+ * std::function that the new thread deletes after it returns.
+ */
+
+#include <pthread.h>
+#include <sched.h>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <utility>
+
+namespace std {
+
+class thread {
+public:
+    typedef pthread_t native_handle_type;
+
+    thread() noexcept : handle_(), joinable_(false) {}
+
+    template <class F, class... Args>
+    explicit thread(F&& f, Args&&... args) : handle_(), joinable_(false) {
+        typedef function<void()> target_t;
+        target_t bound = [fn = forwards_copy(std::forward<F>(f)),
+                          args...](void) {
+            fn(args...);
+        };
+        target_t* target = new target_t(std::move(bound));
+        if (pthread_create(&handle_, nullptr, &thread::trampoline, target) != 0) {
+            delete target;
+            return;
+        }
+        joinable_ = true;
+    }
+
+    ~thread() {
+        if (joinable_) {
+            pthread_detach(handle_);
+        }
+    }
+
+    thread(const thread&) = delete;
+    thread& operator=(const thread&) = delete;
+
+    thread(thread&& other) noexcept : handle_(other.handle_), joinable_(other.joinable_) {
+        other.joinable_ = false;
+    }
+
+    thread& operator=(thread&& other) noexcept {
+        if (this != &other) {
+            if (joinable_) pthread_detach(handle_);
+            handle_ = other.handle_;
+            joinable_ = other.joinable_;
+            other.joinable_ = false;
+        }
+        return *this;
+    }
+
+    bool joinable() const noexcept { return joinable_; }
+
+    void join() {
+        if (joinable_) {
+            pthread_join(handle_, nullptr);
+            joinable_ = false;
+        }
+    }
+
+    void detach() {
+        if (joinable_) {
+            pthread_detach(handle_);
+            joinable_ = false;
+        }
+    }
+
+    native_handle_type native_handle() { return handle_; }
+
+    static unsigned hardware_concurrency() noexcept {
+        return 1;
+    }
+
+private:
+    template <class T>
+    static typename decay<T>::type forwards_copy(T&& v) { return std::forward<T>(v); }
+
+    static void* trampoline(void* arg) {
+        function<void()>* target = static_cast<function<void()>*>(arg);
+        (*target)();
+        delete target;
+        return nullptr;
+    }
+
+    pthread_t handle_;
+    bool joinable_;
+};
+
+namespace this_thread {
+
+inline void yield() noexcept {
+    sched_yield();
+}
+
+template <class Clock, class Duration>
+inline void sleep_until(const chrono::time_point<Clock, Duration>& wakeup) {
+    while (true) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        const int64_t now_ns = static_cast<int64_t>(now.tv_sec) * 1000000000LL + now.tv_nsec;
+        const int64_t wake_ns = chrono::duration_cast<chrono::nanoseconds>(
+                                    wakeup.time_since_epoch()).count();
+        if (wake_ns <= now_ns) return;
+        const int64_t delta = wake_ns - now_ns;
+        struct timespec req;
+        req.tv_sec = delta / 1000000000LL;
+        req.tv_nsec = delta % 1000000000LL;
+        nanosleep(&req, nullptr);
+    }
+}
+
+template <class Rep, class Period>
+inline void sleep_for(const chrono::duration<Rep, Period>& d) {
+    sleep_until(chrono::steady_clock::now() + d);
+}
+
+inline void yield_now() { yield(); }
+
+} // namespace this_thread
+
+} // namespace std
+
+#endif // EWOK_STL_THREAD_H

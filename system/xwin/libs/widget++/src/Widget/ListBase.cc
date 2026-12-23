@@ -56,7 +56,9 @@ bool ListBase::onMouse(xevent_t* ev) {
 					step = 8;
 			}
 			bool up = (ev->value.mouse.button == MOUSE_BUTTON_SCROLL_UP);
-			if(!up)
+			/*pixel pos grows towards the list end (same convention as the
+			  drag path: pointer up = content down), so wheel down adds*/
+			if(up)
 				step = -step;
 			if(defaultScrollType == SCROLL_TYPE_H)
 				onScrollPixels(step, 0);

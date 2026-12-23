@@ -3,6 +3,7 @@
 #include <string.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/vfs.h>
+#include <pthread.h>
 
 #define XEVT_MAX 128
 
@@ -22,6 +23,9 @@ typedef struct evt_pool {
 } xevt_pool_t;
 
 static xevt_pool_t* _xevt_pool_head = NULL;
+static pthread_mutex_t _evt_lock = PTHREAD_MUTEX_INITIALIZER;
+static void evt_lock(void) { pthread_mutex_lock(&_evt_lock); }
+static void evt_unlock(void) { pthread_mutex_unlock(&_evt_lock); }
 
 /*overflow eviction must never eat a contact edge: a multi-finger drag
   floods the pool with MOVE frames, and blindly popping the oldest used
@@ -146,53 +150,64 @@ static inline bool xevent_pool_pop(xevt_pool_t* pool, xevent_t* evt) {
 }
 
 void xevent_push(int pid, xevent_t* evt) {
+    evt_lock();
     xevt_pool_t* pool = get_or_new_pool(pid);
-    if(pool == NULL)
+    if(pool == NULL) {
+        evt_unlock();
         return;
+    }
     if(pool->num >= XEVT_MAX)
         (void)pool_evict_move(pool);
     xevent_pool_push(pool, evt);
+    evt_unlock();
 }
 
 bool xevent_pop(int pid, xevent_t* evt) {
+    evt_lock();
     xevt_pool_t* pool = get_pool(pid);
-    if(pool == NULL)
-        return false;
-    return xevent_pool_pop(pool, evt);
+    bool ret = (pool == NULL) ? false : xevent_pool_pop(pool, evt);
+    evt_unlock();
+    return ret;
 }
 
 uint32_t xevent_get_node(int pid) {
+    evt_lock();
     xevt_pool_t* pool = get_or_new_pool(pid);
-    if(pool == NULL)
-        return 0;
-    return pool->node;
+    uint32_t node = (pool == NULL) ? 0 : pool->node;
+    evt_unlock();
+    return node;
 }
 
 void xevent_remove(int pid) {
+    evt_lock();
     xevt_pool_t* pool = get_pool(pid);
-    if(pool == NULL)
+    if(pool == NULL) {
+        evt_unlock();
         return;
-    
-    xevt_item_t* item = pool->head;
-    while(item != NULL) {
-        xevt_item_t* it = item;
-        item = item->next;
-        free(it);
     }
-
     if(pool == _xevt_pool_head)
         _xevt_pool_head = pool->next;
     if(pool->next != NULL)
         pool->next->prev = pool->prev;
     if(pool->prev != NULL)
         pool->prev->next = pool->next;
-    if(pool->node != 0)
-        vfs_del_node(pool->node);
+    uint32_t node = pool->node;
+    xevt_item_t* item = pool->head;
+    evt_unlock();
+    while(item != NULL) {
+        xevt_item_t* it = item;
+        item = item->next;
+        free(it);
+    }
+    if(node != 0)
+        vfs_del_node(node);
     free(pool);
 }
 
 void xevent_pool_init(void) {
+    evt_lock();
     _xevt_pool_head = NULL;
+    evt_unlock();
 }
 
 /*diagnostic snapshot for the 'stat' command: how many client pools and
@@ -201,12 +216,14 @@ void xevent_pool_init(void) {
 void xevent_pool_stats(uint32_t* pools, uint32_t* events) {
     uint32_t p = 0;
     uint32_t e = 0;
+    evt_lock();
     xevt_pool_t* pool = _xevt_pool_head;
     while(pool != NULL) {
         p++;
         e += pool->num;
         pool = pool->next;
     }
+    evt_unlock();
     if(pools != NULL)
         *pools = p;
     if(events != NULL)
@@ -214,5 +231,8 @@ void xevent_pool_stats(uint32_t* pools, uint32_t* events) {
 }
 
 uint32_t xevent_pool_evicted(void) {
-    return _evicted;
+    evt_lock();
+    uint32_t e = _evicted;
+    evt_unlock();
+    return e;
 }

@@ -64,6 +64,11 @@ int32_t ext3_read_phys(ext3_t* ext3, EXT3_INODE* node, char *buf, uint64_t buf_p
 		int32_t nbytes, off_t offset);
 int32_t ext3_probe(read_block_func_t read_block);
 
+/* Grow the indirect-block metadata cache (entries are one fs block each).
+ * 0/1 leaves the default 128; capped at 8192.  Large files read at random
+ * offsets otherwise re-fetch their leaf blocks for every data read. */
+void ext3_set_ind_cache_entries(uint32_t entries);
+
 void ext3_quit(ext3_t* ext3);
 
 /*

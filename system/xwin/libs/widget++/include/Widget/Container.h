@@ -8,9 +8,16 @@ class Container: public Blank {
 	void layoutV();
 	void layoutH();
 	void layoutO();
+	void repaintChild(graph_t* g, XTheme* theme, Widget* wd,
+			const grect_t& r, const grect_t& clip, bool partial);
 protected:
 	Widget* children;
 	Widget* childrenEnd;
+	/* overlay layer: floating children (drop-down lists, in-window popups)
+	   that take events before the regular children and paint above them,
+	   but never participate in layout */
+	Widget* overlays;
+	Widget* overlaysEnd;
 	uint32_t num;
 	uint8_t type;
 
@@ -28,6 +35,11 @@ public:
 
 	void layout();
 	void add(Widget* child);
+	/* float a child above everything else without touching the layout;
+	   it receives events before the regular children (last added first) */
+	void addOverlay(Widget* child);
+	/* unlink an overlay without deleting it (the caller owns it) */
+	void removeOverlay(Widget* child);
 	Widget* getChild(uint32_t id);
 	Widget* getChild(const string& name);
 	bool has(Widget* wd);

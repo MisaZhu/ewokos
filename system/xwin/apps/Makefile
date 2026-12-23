@@ -1,4 +1,4 @@
-DIRS = xterm xapps xfinder setup utils
+DIRS = xterm xapps xfinder setup utils sysmonitor
 all: $(DIRS)
 
 $(DIRS):

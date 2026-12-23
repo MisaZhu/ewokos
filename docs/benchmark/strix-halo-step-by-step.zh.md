@@ -213,6 +213,232 @@ kernel 逐个提交，前一个 dispatch 退役后才启动下一个，但 CPU �
 当前 kernel 时就已写好下一次提交：完整 CPU 往返的 launch 实测 14.1 us，
 而 GPU 侧 dispatch 为 8.8 us，把这段工作重叠起来约值 25% 的 decode。
 
+### 6.1 图形吞吐与提交链路
+
+`g2dtest` 1920x1080 默认组的单帧耗时（同一块板、同一构建链，单位 us）：
+
+| 操作 | 优化前 | 优化后 |
+|---|---:|---:|
+| `fill_rect`（不透明填充） | 52 | 42 |
+| `fill_alpha`（半透明填充） | 65 | 52 |
+| `blit_opaque`（1:1 拷贝） | 70 | 51 |
+| `blit_alpha`（1:1 混合） | 73 | 66 |
+| `rotate_180` | 72 | 52 |
+| `rotate_90_pingpong` | 404 | 76 |
+| `rotate_45_bbox` | 259 | 226 |
+| `scale_to_1to1` | 70 | 52 |
+| `gaussian_blur_r2` | 270 | 174 |
+| `mixed_frame`（fill+blit+alpha） | 197 | 159 |
+
+3840x2160 下同一路径实测：`fill_rect` 约 82 us，1:1 拷贝/旋转 180/同尺寸
+缩放约 342–345 us。图形链路改动：
+
+- 生成 gfx1151 `uint4` 向量化计算核用于不透明/半透明填充、1:1 矩形拷贝和
+  180° 旋转（不满足 16 字节对齐时回退原标量核）；同尺寸 `scale_to` 走拷贝
+  快路径；半透明混合本身已受三流带宽限制。
+- 90° 旋转改为 16×16 LDS 分块转置（源/目的均按 `uint4` 合并访问）；任意
+  角度旋转按 4 行/线程复用逆旋转坐标；高斯模糊增加 r2/r4 的 4 像素向量
+  可分离核，320x200 参考测试逐位一致。
+- 同步 G2D/G3D 提交去掉门铃后的 PCIe 读回，fence 等待完成后恢复 GRBM
+  选择；保留每次提交前的缓存失效与提交后的写回。
+- GART map/unmap 增加直接映射索引缓存，重复画布命中 O(1)，未命中回退
+  线性查找。
+- `gpu_submit_lock` 竞争从毫秒级 `usleep` 退避改为短自旋加 `SYS_YIELD`。
+
+最后一项修复了多线程 present/合成并发时的串行化放大：EGL profile 中
+4K 背缓冲 present 拷贝由 6.81 ms 降到 0.72 ms，4K `ocean nohud` 客户端
+渲染循环约 141 FPS（`fps_async` 下可高于 60 Hz 显示节拍）。后续 staging、
+光照与事件路径优化（6.2）把 4K `ocean` 提到 199-215 FPS（带全 GPU HUD
+约 188 FPS）、640x480 `teapot` 提到 1678 FPS（nohud）/ 1370-1400 FPS（带 GPU
+HUD）。G2D 正确性套件 69 项全部 PASS。看门狗守卫保持启用
+（`aimax-guard 240 20 300`）。
+
+### 6.2 3D 管线耗时
+
+同板 `nohud` 最终实测（除注明外为当前 4K 桌面会话）：
+
+| 路径 | 指标 | 优化前 | 优化后 |
+|---|---|---:|---:|
+| `teapot` 640x480，19200 顶点 / 6400 三角形 | FPS | 28 | 1678 nohud / 1370-1400（带 GPU HUD） |
+| `teapot` CPU 顶点光照（SSE2，逐位一致） | 每帧 | 6.0 ms | 0.04 ms |
+| `teapot` EGL 内部 flush | 每帧 | 28.8 ms | 0.89 ms |
+| `teapot` EGL swap（墙钟） | 每帧 | 29.2 ms | 0.39 ms |
+| `teapot` PGL staging + clflush | 每帧 | ~28 ms | 0.39 ms |
+| `teapot` PGL IPC + fence | 每帧 | 含在上项 | 0.44 ms |
+| `teapot` GPU 几何 dispatch（daemon 侧） | 每帧 | 0.58 ms | 0.58 ms |
+| `teapot` x_run 事件轮询（`GET_EVT`） | 每帧 | 5.35 ms | 0.01 ms |
+| `ocean` 2560x1440 全屏 compute | FPS | 205 | 205 |
+| `ocean` 3840x2160 全屏 compute | FPS | 107 | 199-215 |
+| `ocean` 3840x2160 GPU compute | 每帧 | 4.0 ms | 4.0 ms |
+
+`ocean` 的 EGL fallback present blit 在 2560x1440 下为 0.29 ms，在
+3840x2160 下为 0.67 ms；`teapot` 的 present blit 约 0.2 ms。显示扫描
+`blit_phy` 约 60 次/秒。最终干净启动实测可连续运行 10 秒以上无 GPU 超时：
+4K `ocean` 约 188 FPS，640x480 `teapot` 带 GPU HUD 1370-1400 FPS、
+`nohud` 1678 FPS。
+
+teapot 的耗时分三层压掉：
+
+1. 客户端 staging 每帧把 19200 顶点（约 460 KiB）用逐顶点 `memcpy`
+   写入 NOCACHE shm（约 28 ms），而 daemon 侧几何工作仅 0.58 ms。现在
+   x86 的 GLES staging 改为 cacheable shm，并在提交 GPU 前用 `clflush`
+   + `mfence` 回写本次写入范围；非 x86 保持 NOCACHE。EGL flush 由
+   28.8 ms 降到 0.89 ms。
+2. CPU 逐顶点 Blinn-Phong 光照原本 6.0 ms/帧；改为四顶点 SSE2 并行后
+   降到 0.04 ms，19200 顶点结果与标量逐位一致（`maxdiff=0`）。
+3. `x_run` 每帧调用 `X_DCNTL_GET_EVT`，受 xserverd 单线程 60 Hz 合成循环
+   拖累（5.35 ms）。strix.halo 上 xserverd 开启 `multi_task=1`，并用独立的
+   事件池锁在 `x_server_lock` 之外响应 `GET_EVT`，事件轮询降到 0.01 ms。
+4. EGL fallback present 会把拷贝拆到 worker 线程池；在 G2D 板上每个 band
+   都变成一路并发 G2D GPU blit（1250 FPS 时同时 7 路），高速下会把 GPU
+   打进 fence 超时。`present_blt` 现在在 G2D 可接管两个画布时只发一次
+   `graph_blt`；多线程 CPU 拷贝仅保留给非 G2D 画布。
+5. ImGui HUD 原本每帧两次 GPU texcol draw，约 0.5 ms/帧（716 FPS，对照
+   nohud 1250）。临时 CPU 软件光栅化方案因花屏已放弃，最终 HUD 全部留在 GPU：
+   - `ImGui_ImplGLES2` 将纹理相同、裁剪框兼容的相邻命令合并为一次
+     `glDrawElements`，并把 scissor 收紧到合并后顶点包围盒，teapot HUD 的
+     两次 draw 合并为一次。
+   - gfx1151 把每三角形一个 workgroup 的 texcol 光栅换成 32x32 像素屏幕分块
+     核（8x8 线程，按三角形顺序逐像素混合、无原子操作），并通过
+     `ext->dispatch_*` 只派发 scissor 覆盖的 tile；大块半透明 UI 四边形可以
+     跨 tile 并行。
+   - BSP 将 uniform 暂存放入 cacheable DMA 并用 `clflush`+`mfence` 回写
+     （相比非缓存写每次约省 0.1 ms），保持完整 512 字节几何 karg（截断到
+     144 字节会引发间歇 fence 超时），跳过冗余 GPU 颜色 clear（`pgl_Clear`
+     已在 CPU 侧清共享目标，深度仍由 GPU 填充），使用 stride-6 快速解交错
+     拷贝，并把深度填充、xform、raster 拆成各自等待 fence 的独立提交
+     （计算队列会重叠背靠背 dispatch，读到未写完的 vout/depth）。
+   - 全屏 compute 路径同样在提交前回写 cacheable uniform 暂存。
+
+上述优化后，640x480 teapot 剩余单帧约 0.60 ms（nohud，1678 FPS）/ 约
+0.72 ms（GPU HUD，1370-1400 FPS），主要受 `draw_teapot` CPU 工作（约
+0.33 ms）、present swap（约 0.04 ms）和单次 GPU HUD 绘制限制；`ocean` 受
+compute 限制，随像素数缩放（4K 约 4.0 ms；带 HUD 约 188 FPS）。ocean 循环
+将按 tick 量化的 `usleep(1000)` 换成 `sched_yield()`，4K no-hud 由 107 提升
+到 199-215 FPS。最终构建的全帧缓冲截图确认 HUD 无花屏，且全程保持
+`aimax-guard 240 20 300` 看门狗武装。
+
+### 6.3 Vulkan 接口性能
+
+同一块板、同一构建链，`vkteapot` 与 OpenGL `teapot` 的 640x480 实测：
+
+| 路径 | OpenGL | Vulkan |
+|---|---:|---:|
+| `teapot` 带 GPU HUD | 1227 FPS | 1551 FPS |
+| `teapot` `nohud` | 1671 FPS | 1906 FPS |
+
+3840x2160 `tuner` 稳态：`vktuner` 约 84-114 FPS，OpenGL `tuner`
+约 88-115 FPS，处于板卡时钟状态带来的约 5% 波动范围内（Vulkan 首秒
+包含冷启动/缓存阶段，初始读数偏低）。看门狗守卫保持
+`aimax-guard 240 20 300` 武装。
+
+Vulkan gfx1151 后端的图形快速路径复用 OpenGL 已编译的 tile 内核：不透明
+预光照网格使用 kind1（`geom_xform_color` + `geom_raster_tile`，pos/color
+双流、UBO 提供 `uMVP`），ImGui 叠加层使用 kind4
+（`geom_xform_texcol` + 32x32 screen-tile texcol 光栅，stride-10 顶点、
+push constant 变换、RGBA→0xAARRGGBB 纹理重排和 scissor tile 派发）。
+Vulkan 生成源哈希在描述符表中映射到这些内核，缓存版本号递增使旧 blob
+失效。Vulkan 首帧清除通过 `color_mask` 高位 `G2D_PGL_EXT_MASK_FILL_FB`
+请求（不改变结构体 ABI），由 BSP 填充颜色/深度；ImGui Vulkan 后端合并
+相邻同纹理命令并收紧 scissor，`vkteapot` CPU 光照改为 SSE2 并直接写入
+映射颜色缓冲，`vktuner` 在构建覆盖网格后解除静态位置缓冲映射。快速路径
+判断在管线几何准备之后进行，且仅对 BGRA 目标启用，否则回退 CPU。
+
+### 6.4 kllm 稠密解码
+
+`projects/kllm` 同样支持 `ARCH=x86 HW=strix.halo`，需要独占 GPU 冷初始化
+（测试 init 不启动 `g2dd`），加载共享的 `/lib/kuda/ops.gfx1151` 镜像。上传
+改为可缓存 GPU shm 并显式 `clflush` + `mfence`（`GFX1151_CACHEABLE=0` 可
+退回 `SHM_NOCACHE`），Strix 后端在稠密解码路径默认设置 `GART_FRAG=5`
+（128 KiB）。同板同模型上传由约 91 s 降到 0.43 s。解码路径默认使用 fp16
+KV cache（与 vLLM 一致，`KLLM_KV_FP32` 可切回 fp32），tied Q6_K 输出头
+打包为 interleaved-16 布局。融合核覆盖：寄存器 RMSNorm + Q4_K QKV + RoPE
+（`q4k_qkv_norm_rope` / `q4k_qkv_q6v_norm_rope`，RoPE 查表）、
+gate/up + SwiGLU + RMSNorm（`q4k_gate_silu_norm`）、残差加法 Q4_K/Q6_K
+GEMV 及精确两行 warp 划分（`q4k_gemv_res` / `q6k_gemv_res_w32`）、
+全 warp fp16-KV GQA（`attention_decode_gqa_h64_32`）、带最终 RMSNorm 的
+打包头 GEMV（`q6k_gemv_v2_i16_w32_sx_u2_norm`），以及 greedy 解码中将
+头 argmax 与下一 token embedding 合并的核（`head_argmax_next` /
+`argmax_q6k_embed`），省去 128256 维 logits 往返；BSP 在相邻 dispatch
+间缓存未变化的 compute-state PM4 寄存器。
+
+批量 prefill 路径（`prefill.cu`）提供 Q4_K/Q6_K 批量 GEMM（按 token 数
+分 2/4/16 三档 tile，一条 warp 复用权重覆盖多个 token）、RoPE 与因果 GQA
+prefill attention，输出与逐 token 解码一致。异步 staged 提交为每个
+dispatch 的 kernarg 槽位做缓存写回/失效并带 release 屏障，在飞窗口限制为
+96（适配 32 KiB CP 环），修复了此前 prefill 结果随轮次漂移、偶发
+`unspecified launch failure` 以及长序列挂死的问题。
+
+预热（`KLLM_WARMUP=8`：先对同一 prompt 跑一次 prefill + 8 token decode 再
+`reset`，随后再计时）后 `Count` 提示词 120 token greedy 实测（ctx 512）：
+prefill 2 token 为 **5.1 ms（388.73 tok/s）**，decode 120 token 为
+**485.3 ms（247.29 tok/s，4.04 ms/token）**，输出文本与预期一致
+（`ing the number of times a word appears in a text can be a useful task, ...`）。
+同一构建下按 Orin §7.1 场景做散文/代码/复述回归（均先 `KLLM_WARMUP=8`
+预热；代码场景 prompt 为 "Write a Python function that checks whether a
+number is prime."）：
+
+| 场景 | prompt tok | prefill ms | prefill tok/s | decode tok | decode ms | decode tok/s | decode ms/token |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 散文（`-n 96 --ctx 512`） | 35 | 44.4 | 787.54 | 96 | 400.5 | 239.72 | 4.17 |
+| 代码（`-n 96 --ignore-eos --ctx 512`） | 33 | 38.8 | 849.60 | 96 | 389.3 | 246.61 | 4.05 |
+| 复述（`-n 64 --ignore-eos --ctx 512`） | 37 | 45.0 | 822.57 | 64 | 261.3 | 244.91 | 4.08 |
+
+decode 随板卡时钟状态波动约 ±0.5%。本次结果对应产物：`kllm` md5
+`963d56d753e62b46fb672220798c0e37`，`ops.gfx1151` md5
+`6c1de4a3f477c29e9c91de9c0de3028e`。
+
+### 6.5 Linux vLLM 基准
+
+同板 Ubuntu Linux（kernel 7.0.0-48、ROCm 10.1、Python 3.14.4、
+vLLM 0.35.0+rocm101、torch 2.13.0+rocm10.1.0）上，用转换后的 bf16 HF 模型
+（`/home/tony/models/llama32-hf`，2.4 GiB），设置 `max_model_len=512`、
+`gpu_memory_utilization=0.6`，默认 V1 inductor + graph capture
+（`enforce_eager=False`）在 `Count` 提示词上 greedy 生成 120 token，实测
+**1332.1–1332.5 ms = 90.06–90.08 tok/s（11.10 ms/token）**，输出正常
+（`ing the number of times a word appears in a text can be a useful task, ...`）。
+`enforce_eager=True` 为 85.6 tok/s；vLLM GGUF 插件路径
+（`quantization="gguf"`）仅 28.6 tok/s 且输出退化，不计入，因此 Linux 最佳
+基准为 **90.1 tok/s**。PyPI 的 SGLang 0.5.10.post1 可导入但无法在 gfx1151
+启动，因为依赖 CUDA 编译的 `sgl_kernel` 扩展（无 ROCm wheel）。
+
+GGUF 转 HF 时必须撤销 llama.cpp 对 `attn_q`/`attn_k` 的交错 RoPE 行排列
+（`reshape(nh, head_dim/2, 2, in)` 后 `transpose(0,2,1,3)`），否则即使形状正确
+文本也会退化；修正后 vLLM 与 kllm 输出一致。EwokOS 上的 kllm 预热 247.3 tok/s
+是 Linux vLLM 指标的 **2.73-2.75 倍**。
+
+### 6.6 在线调优核实与平台上限
+
+gfx1151/Strix Halo 的在线资料（kyuz0 toolboxes、strixhalo.wiki、epheo
+ROCm 笔记、soothill 引擎对比、libstrix）推荐：ROCm 环境变量
+（`TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`、
+`HIP_FORCE_DEV_KERNARG=1`、`ROCBLAS_USE_HIPBLASLT=1`、
+`FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE`）、`--dtype float16`、Triton
+attention、`tcmalloc`、CPU/GPU 性能档、内核参数 `amd_iommu=off` + GTT
+上限，以及 llama.cpp 的 Vulkan/RADV。同板同 120 token greedy `Count`
+实测：
+
+- vLLM 0.35 bf16 基线：90.06-90.08 tok/s；ROCm 环境变量组合：
+  89.80-89.81；`dtype=float16`：89.83-90.16；`TRITON_ATTN`：
+  90.21-90.28；`max_num_seqs=1`：**90.36-90.40**（vLLM 最佳）；关闭
+  prefix caching：89.87-90.00；tcmalloc 预加载：89.95-90.06；CPU
+  governor `performance`：90.04-90.07；GPU DPM `high`：90.10-90.16。
+- vLLM AWQ 4-bit（`casperhansen/llama-3.2-1b-instruct-awq`、
+  `VLLM_USE_TRITON_AWQ=1`、`max_num_seqs=1`）：2909.4-2910.1 ms =
+  41.24-41.25 tok/s，Triton AWQ 路径低于 bf16。
+- 同一 GGUF（`/home/tony/q4o/models/llama.gguf`）在 llama.cpp Vulkan
+  RADV 上（`/home/tony/llama.cpp/build-vk/bin/llama-bench`，`-ngl 999
+  -fa on -p 2 -n 120`，`RADV STRIX_HALO`、KHR_coopmat、int dot 已启用）：
+  pp2 449-461 tok/s，**tg120 244.50-244.83 tok/s**（线程 6/8/16/32、
+  `RADV_PERFTEST=nogttspill`，波动 ±0.15）。这是同权重同量化下实测
+  Linux 最高 decode 指标。
+- 当前 `/proc/cmdline` 未启用 `amd_iommu=off`；在线报告该重启级配置对
+  tg 影响 <2%、对访存读约 6%，本次未改动。
+
+Linux vLLM 最佳为 90.4 tok/s（kllm 预热 247.3 tok/s 为其 2.735 倍），
+跨引擎平台实测最佳为 llama.cpp Vulkan **244.8 tok/s**；kllm 预热
+247.3 tok/s 为其 **1.010 倍**，kudacc 超过平台最佳的目标已达成。
+
 ## 7. 产物与验证
 
 - 每个性能数字都要同时记录 `kernel.elf`、`initramfs.img`、`root_x86.img`
