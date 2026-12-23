@@ -29,6 +29,8 @@ static int probe(int *pid,unsigned *uuid) {
 #define EW8 P8 "ewwayd"
 #define P9 "/home/misa/wlp9/"
 #define EW9 P9 "ewwayd"
+#define P10 "/home/misa/wlp10/"
+#define EW10 P10 "ewwayd"
 #define NSH P4 "wlnsh"
 static int prefix(const char *cmd, const char *pattern) {
     size_t n = strlen(pattern);
@@ -37,6 +39,8 @@ static int prefix(const char *cmd, const char *pattern) {
 /* Return the deployment version before normalizing the local snapshot.
  * Match complete executable names, never commands in a similarly named tree. */
 static int version(const char *cmd) {
+    if(prefix(cmd, EW10) || prefix(cmd, P10 "wlnsh") || prefix(cmd, P10 "palette") ||
+       prefix(cmd, P10 "daily") || prefix(cmd, P10 "online")) return 10;
     if(prefix(cmd, EW9) || prefix(cmd, P9 "wlnsh") || prefix(cmd, P9 "palette") ||
        prefix(cmd, P9 "daily") || prefix(cmd, P9 "online")) return 9;
     if(prefix(cmd, EW8) || prefix(cmd, P8 "wlnsh") || prefix(cmd, P8 "palette")) return 8;
@@ -51,12 +55,13 @@ static const char *const modes[]={"files","terminal","settings","images","editor
                                   "network","browser","media"};
 enum { MODES=sizeof(modes)/sizeof(*modes) };
 static int mode_index(const char *cmd) {
-    const char *exe=prefix(cmd,P9 "daily") ? P9 "daily":prefix(cmd,P9 "online") ? P9 "online":NULL;
+    const char *exe=prefix(cmd,P10 "daily") ? P10 "daily":prefix(cmd,P10 "online") ? P10 "online":
+                    prefix(cmd,P9 "daily") ? P9 "daily":prefix(cmd,P9 "online") ? P9 "online":NULL;
     if(!exe) return -1;
     const char *args=cmd+strlen(exe);
     args+=strspn(args," ");
     for(int i=0;i<MODES;i++)
-        if((i<6)==(exe[sizeof(P9)-1]=='d') && prefix(args,modes[i])) return i;
+        if((i<6)==(strrchr(exe,'/')[1]=='d') && prefix(args,modes[i])) return i;
     return -1;
 }
 
@@ -88,7 +93,7 @@ int main(void) {
     if(got <= 0 || got >= n) return 1;
     int ssh = 0, x = 0, compositor = 0, notes = 0, calc = 0, bad = 0, guard = 0;
     int running[MODES]={0}, app_pid[MODES]={0};
-    int inherited = 0, p9 = 0, p8 = 0, p7 = 0, p6 = 0, p5 = 0, p4 = 0, nsh = 0, gallery = 0, gomoku = 0, activity = 0, palette = 0;
+    int inherited = 0, p10 = 0, persistent = 0, p9 = 0, p8 = 0, p7 = 0, p6 = 0, p5 = 0, p4 = 0, nsh = 0, gallery = 0, gomoku = 0, activity = 0, palette = 0;
     int native_pid = 0, notes_pid = 0, calc_pid = 0, palette_pid = 0;
     int nsh_pid = 0, gallery_pid = 0, gomoku_pid = 0, activity_pid = 0;
     unsigned native_uuid = 0;
@@ -98,20 +103,23 @@ int main(void) {
         p->cmd[sizeof(p->cmd)-1] = 0;
         if(prefix(p->cmd, "/sbin/sshd")) ++ssh;
         if(prefix(p->cmd, "/sbin/wl_once")) ++guard;
+        if(prefix(p->cmd, "/sbin/wl_boot")) { ++guard; ++persistent; }
         if(prefix(p->cmd, "/drivers/xserverd") || !strncmp(p->cmd, "/sbin/x/", 8) ||
            prefix(p->cmd, "/bin/x/xsession")) ++x;
         int tree = version(p->cmd);
         if(!tree && !prefix(p->cmd, EW)) continue;
-        if(tree==9) {
+        if(tree>=9) {
             int index=mode_index(p->cmd);
             if(index>=0) { ++running[index]; app_pid[index]=p->pid; }
         }
+        if(tree==10) memmove(p->cmd,p->cmd+1,strlen(p->cmd));
         if(tree > 4) memcpy(p->cmd, P4, sizeof(P4)-1);
         if(p->uid != user.uid || p->gid != user.gid) ++bad;
         if(exact(p->cmd, EW " gk-native") || exact(p->cmd, EW4 " gk-native")) {
             if(p->pid!=listener || p->uuid!=listener_uuid) { ++inherited; continue; }
             ++compositor;
-            if(tree == 9) ++p9;
+            if(tree == 10) ++p10;
+            else if(tree == 9) ++p9;
             else if(tree == 8) ++p8;
             else if(tree == 7) ++p7;
             else if(tree == 6) ++p6;
@@ -136,22 +144,23 @@ int main(void) {
     }
     free(ps);
     int consumed = absent("/etc/init0.rd");
-    int ok = responded && consumed && guard == 1 && ssh && !x && absent("/dev/x") && !bad && compositor == 1;
+    int retained = !consumed && persistent==1 && p10 && !absent("/etc/wl_keep");
+    int ok = responded && (consumed || retained) && guard == 1 && ssh && !x && absent("/dev/x") && !bad && compositor == 1;
     int duplicate = notes > 1 || calc > 1 || nsh > 1 || gallery > 1 ||
                     gomoku > 1 || activity > 1 || palette > 1;
     for(int i=0;i<MODES;i++) if(running[i]>1) duplicate=1;
     ok = ok && !duplicate && native_pid > 1 && native_uuid;
     printf("WL_STATUS ok=%d consumed=%d guard=%d ssh=%d x=%d native=%d wrong_user=%d notes=%d calc=%d "
-           "p4=%d nsh=%d gallery=%d gomoku=%d activity=%d palette=%d duplicate=%d p5=%d probe=%d candidates=%d p6=%d p7=%d p8=%d p9=%d\n",
+           "p4=%d nsh=%d gallery=%d gomoku=%d activity=%d palette=%d duplicate=%d p5=%d probe=%d candidates=%d p6=%d p7=%d p8=%d p9=%d p10=%d\n",
            ok, consumed, guard, ssh, x, compositor, bad, notes, calc,
-           p4, nsh, gallery, gomoku, activity, palette, duplicate, p5, responded, inherited, p6, p7, p8, p9);
-    if(p9) {
+           p4, nsh, gallery, gomoku, activity, palette, duplicate, p5, responded, inherited, p6, p7, p8, p9, p10);
+    if(p9 || p10) {
         printf("WL_APPS");
         for(int i=0;i<MODES;i++) printf(" %s=%d",modes[i],running[i]);
         putchar('\n');
     }
     if(ok) {
-        printf("WL_PIDS native_pid=%d native_uuid=%u p4=%d p5=%d p6=%d p7=%d p8=%d p9=%d", native_pid, native_uuid, p4, p5, p6, p7, p8, p9);
+        printf("WL_PIDS native_pid=%d native_uuid=%u p4=%d p5=%d p6=%d p7=%d p8=%d p9=%d p10=%d", native_pid, native_uuid, p4, p5, p6, p7, p8, p9, p10);
         for(int i=0;i<MODES;i++)
             if(running[i]) printf(" %s_pid=%d",modes[i],app_pid[i]);
         if(notes) printf(" notes_pid=%d", notes_pid);
