@@ -1,6 +1,7 @@
 /* Privileged operations stay with the native user process. No eval, script
  * paths or open handles cross the bridge. Only expose the active app's API. */
 #include <quickjs.h>
+#include "dpi.h"
 #include <ewwl.h>
 #include <ewoksys/klog.h>
 #include <ewoksys/fsinfo.h>
@@ -160,11 +161,12 @@ void p11_daily_settings(const ewwl_event_t *e) {
 }
 int p11_daily_blit(graph_t *canvas) {
     if(!image || !visible || !canvas) return 0;
-    int w=canvas->w,width=w-24,height=canvas->h-156;
+    int top=dp(140),side=dp(12);
+    int w=canvas->w,width=w-side*2,height=canvas->h-top-dp(16);
     if(height<1 || width<1) return 0;
     /* NSH preserves undamaged pixels. Erase the previous native preview
      * before drawing a smaller one, matching the page background. */
-    graph_fill_rect(canvas,12,140,width,height,canvas->buffer[0]);
+    graph_fill_rect(canvas,side,top,width,height,canvas->buffer[0]);
     int sw=image->w,sh=image->h;
     int dw=width,dh=(int)((int64_t)width*sh/sw);
     if(dh>height) { dw=(int)((int64_t)height*sw/sh); dh=height; }
@@ -173,7 +175,7 @@ int p11_daily_blit(graph_t *canvas) {
     if(dw>width) { int crop=(int)((int64_t)sw*width/dw); sx=(sw-crop)/2; sw=crop; dw=width; }
     if(dh>height) { int crop=(int)((int64_t)sh*height/dh); sy=(sh-crop)/2; sh=crop; dh=height; }
     if(dw && dh && sw && sh)
-        graph_blt_fit_cpu(image,sx,sy,sw,sh,canvas,(w-dw)/2,140+(height-dh)/2,dw,dh);
+        graph_blt_fit_cpu(image,sx,sy,sw,sh,canvas,(w-dw)/2,top+(height-dh)/2,dw,dh);
     return 1;
 }
 

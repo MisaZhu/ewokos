@@ -20,8 +20,10 @@ function App() {
     if(cmd())last.set(cmd());
     cmd.set("");msg.set("");
   }
-  const size=windowSize(), rows=Math.max(1,Math.floor((size.height-240)/24));
-  const cols=Math.max(8,Math.floor((size.width-64)/10)), lines=[];
+  const ratio=(globalThis.p12Font||100)/100;
+  const rowHeight=Math.max(24,Math.ceil(20*ratio));
+  const size=windowSize(), rows=Math.max(1,Math.floor((size.height-240)/rowHeight));
+  const cols=Math.max(8,Math.floor((size.width-64)/(10*ratio))), lines=[];
   for(const line of output().split("\n")){
     let s="",w=0;
     for(const c of line) {
@@ -42,7 +44,7 @@ function App() {
       <Button label={tr("PgDn","下页")} onPress={()=>offset.set(Math.max(0,offset()-rows))}/>
     </Row>
     <View style={{flex:1,padding:10,backgroundColor:"#15273e",borderRadius:10,overflow:"hidden"}}>
-      {lines.slice(Math.max(0,end-rows),end).map((s,i)=><Text key={i} style={{color:"#daf4e9",fontSize:16,height:24}}>{s||" "}</Text>)}
+      {lines.slice(Math.max(0,end-rows),end).map((s,i)=><Text key={i} style={{color:"#daf4e9",fontSize:16,height:rowHeight,numberOfLines:1}}>{s||" "}</Text>)}
     </View>
     <Row>
       <Field style={{flex:1,fontSize:16}} value={cmd()} placeholder="$" onChange={v=>cmd.set(v)} onSubmit={run}/>

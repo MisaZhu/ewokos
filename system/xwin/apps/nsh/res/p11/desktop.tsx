@@ -46,7 +46,7 @@ function App(){
   function tile(id:number){
     const item=apps[id];
     return <View key={id} onPress={()=>launch(id)} accessibilityLabel={name(id)}
-      class="transition-colors duration-150" style={{flex:1,height:72,borderRadius:14,
+      class="transition-colors duration-150" style={{flex:1,height:globalThis.p12Active?68:72,borderRadius:14,
         flexDirection:"row",alignItems:"center",paddingHorizontal:wide?14:8,gap:10,backgroundColor:colors().panel}}>
       <View style={{width:40,height:40,backgroundColor:item[3],borderRadius:12,alignItems:"center",justifyContent:"center"}}>
         <Text style={{fontWeight:"bold",fontSize:18,color:"#ffffff"}}>{item[2]}</Text>

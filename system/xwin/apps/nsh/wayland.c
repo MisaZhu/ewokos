@@ -11,6 +11,7 @@
 #include "nsh.h"
 #include "wayland.h"
 #include "p11.h"
+#include "dpi.h"
 extern void p11_daily_settings(const ewwl_event_t*) __attribute__((weak));
 extern void p11_desktop_settings(const ewwl_event_t*) __attribute__((weak));
 extern void p11_daily_finish(void) __attribute__((weak));
@@ -111,6 +112,11 @@ static bool create(int id,const char *title,int w,int h,int parent,int modal) {
     if(s->window || s->pending || s->close || w<=0 || h<=0 ||
        parent<0 || parent>=NSH_MAX_WINDOWS || (id && parent==id) ||
        strlen(title)>=sizeof(s->title)) return false;
+    // The window contract and JS viewport are in dp. All buffers, input
+    // events, retained paint records and damage below this boundary use px.
+    if(w>4096 || h>4096) return false;
+    w=dp(w);
+    h=dp(h);
     s->id=id;
     s->w=w;
     s->h=h;
@@ -155,7 +161,7 @@ static JSValue desktop(JSContext *c,JSValueConst self,int argc,JSValueConst *a) 
         int w=s->window ? ewwl_width(s->window):0;
         int h=s->window ? ewwl_height(s->window):0;
         int mode=s->window ? ewwl_mode(s->window):EWWL_NORMAL;
-        int values[]={0,0,w,h,s->focus,mode!=EWWL_MINIMIZED,mode};
+        int values[]={0,0,ui_logical(w),ui_logical(h),s->focus,mode!=EWWL_MINIMIZED,mode};
         result=JS_NewArray(c);
         int n=!strcmp(op,"display") ? 4:7;
         for(int i=0;i<n;i++)
