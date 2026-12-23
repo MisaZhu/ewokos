@@ -473,18 +473,18 @@ static uint32_t stateColor(int state) {
 	return INK3;
 }
 
-/* ---- core grid tiers: L <=8 big tiles, M <=16, S >16 heatmap 32/page ---- */
+/* ---- core grid tiers: L <=8 big tiles, M >8 four columns, 16 per page
+   (pager engages past 16 cores so tiles keep room for label + percent) ---- */
 static inline int coreTier(uint32_t cores) {
-	return cores <= 8 ? 0 : cores <= 16 ? 1 : 2;
+	return cores <= 8 ? 0 : 1;
 }
 static inline int coreCols(uint32_t cores) {
-	int t = coreTier(cores);
-	if(t == 0)
+	if(coreTier(cores) == 0)
 		return cores < 4 ? (int)cores : 4;
-	return t == 1 ? 4 : 8;
+	return 4;
 }
 static inline int corePerPage(uint32_t cores) {
-	return coreTier(cores) == 2 ? 32 : (int)cores;
+	return coreTier(cores) == 0 ? (int)cores : 16;
 }
 static int coresPanelH(uint32_t cores) {
 	if(cores == 0)
@@ -494,7 +494,7 @@ static int coresPanelH(uint32_t cores) {
 	int shown = (int)cores < per ? (int)cores : per;
 	int cols = coreCols(cores);
 	int rows = (shown + cols - 1) / cols;
-	int tileH = t == 0 ? S(70) : t == 1 ? S(48) : S(30);
+	int tileH = t == 0 ? S(70) : S(48);
 	int gridH = rows*tileH + (rows-1)*S(3);
 	return S(4) + S(18) + S(4) + gridH + S(3) + S(13) + S(5);
 }
@@ -601,7 +601,7 @@ protected:
 		int px = tier == 0 ? S(6) : S(3);
 		int py = tier == 0 ? S(3) : S(1);
 		int cnSize = tier == 0 ? S(9) : S(8);
-		int cpSize = tier == 0 ? S(16) : tier == 1 ? S(12) : S(11);
+		int cpSize = tier == 0 ? S(16) : S(12);
 		char s[24];
 		snprintf(s, sizeof(s), "C%02u", id);
 		txt(g, f, r.x+px, r.y+py, s, cnSize, INK3);
@@ -614,15 +614,13 @@ protected:
 		txt(g, f, nx+nw, r.y+py + (cpSize - cpSize*2/3), "%", cpSize*2/3, lc);
 		int y = r.y + py + txtH(f, cpSize) + S(1);
 
-		if(tier != 2) {
-			snprintf(s, sizeof(s), "U %d%%", (int)(u + 0.5f));
-			txt(g, f, r.x+px, y, s, S(8), CYAN);
-			snprintf(s, sizeof(s), "K %d%%", (int)(k + 0.5f));
-			txt(g, f, r.x+r.w-px-txtW(f, s, S(8)), y, s, S(8), MAGENTA);
-			y += txtH(f, S(8)) + S(1);
-		}
+		snprintf(s, sizeof(s), "U %d%%", (int)(u + 0.5f));
+		txt(g, f, r.x+px, y, s, S(8), CYAN);
+		snprintf(s, sizeof(s), "K %d%%", (int)(k + 0.5f));
+		txt(g, f, r.x+r.w-px-txtW(f, s, S(8)), y, s, S(8), MAGENTA);
+		y += txtH(f, S(8)) + S(1);
 
-		int barH = tier == 0 ? S(5) : tier == 1 ? S(3) : S(2);
+		int barH = tier == 0 ? S(5) : S(3);
 		int barY = r.y + r.h - py - barH;
 		int sparkH = barY - y - S(1);
 		int sparkW = r.w - px*2;
@@ -743,7 +741,7 @@ protected:
 		int innerW = r.w - pad*2;
 		int gap = S(3);
 		int tileW = (innerW - (cols-1)*gap) / cols;
-		int tileH = tier == 0 ? S(70) : tier == 1 ? S(48) : S(30);
+		int tileH = tier == 0 ? S(70) : S(48);
 		int start = page * per;
 		int end = start + per;
 		if(end > (int)cores)
