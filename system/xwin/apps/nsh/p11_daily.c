@@ -29,6 +29,8 @@ static char home[MAXPATH],path[MAXPATH],message[160];
 static char *original,*document;
 static int exists,changed,closing,waiting,visible,zoom;
 static graph_t *image;
+static int preview_dirty;
+extern void p12_preview_closed(void);
 static char paste[2048];
 static int current[4]={-1,-1,-1,0};
 static void status(const char *s) { snprintf(message,sizeof(message),"%s",s); }
@@ -159,11 +161,23 @@ void p11_daily_settings(const ewwl_event_t *e) {
     current[2]=e->brightness;
     current[3]=e->brightness_control;
 }
-int p11_daily_blit(graph_t *canvas) {
+int p11_daily_blit(graph_t *canvas,const ewwl_rect_t *damage,unsigned count,
+                   int force,grect_t *area) {
     if(!image || !visible || !canvas) return 0;
     int top=dp(140),side=dp(12);
     int w=canvas->w,width=w-side*2,height=canvas->h-top-dp(16);
     if(height<1 || width<1) return 0;
+    *area=(grect_t){side,top,width,height};
+    if(dpi_active() && !force && !preview_dirty) {
+        unsigned i=0;
+        for(;i<count;i++) {
+            const ewwl_rect_t *r=damage+i;
+            if(r->x<side+width && r->x+r->w>side &&
+               r->y<top+height && r->y+r->h>top) break;
+        }
+        if(i==count) return -1;
+    }
+    preview_dirty=0;
     /* NSH preserves undamaged pixels. Erase the previous native preview
      * before drawing a smaller one, matching the page background. */
     graph_fill_rect(canvas,side,top,width,height,canvas->buffer[0]);
@@ -250,7 +264,15 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
     if(!strcmp(op,"home")) return JS_NewString(ctx,home);
     if(!strcmp(op,"zoom")) {
         int n=atoi(name);
-        if(n>=25 && n<=400) zoom=n;
+        if(n>=25 && n<=400) {
+            if(n!=zoom) preview_dirty=1;
+            zoom=n;
+        }
+        if(dpi_active() && visible && n<=0 && image) {
+            graph_free(image);
+            image=NULL;
+            p12_preview_closed();
+        }
         visible=n>0;
         return JS_TRUE;
     }
@@ -287,7 +309,7 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
         }
         if(image) graph_free(image);
         image=next;
-        zoom=100; visible=1;
+        zoom=100; visible=1; preview_dirty=1;
         char dims[48];
         snprintf(dims,sizeof(dims),"%d x %d",image->w,image->h);
         return JS_NewString(ctx,dims);
