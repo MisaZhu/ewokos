@@ -7,30 +7,19 @@
 static int keyboard_input(usb_input_dev_t* in, const uint8_t* report,
         int len, bool* any_edge) {
     if (len <= 0) return -1;
-    const keyboard_layout_t* layout = &in->keyboard;
-    if (!layout->fields) return 0;
-    keyboard_layout_t boot;
-    if (in->rvn_boot) {
-        /* MI_02 shares one endpoint. Accept an exact tagged keyboard
-         * packet or an untagged eight-byte boot frame. Other lengths
-         * must reach the pointer/touchpad decoders unchanged. */
-        if ((in->touchpad.valid && report[0] == in->touchpad.report_id &&
-                len == in->touchpad.report_bytes) ||
-                (in->mouse.valid && report[0] == in->mouse.report_id &&
-                len == in->mouse.report_bytes))
-            return 0;
-        bool tagged = layout->id && report[0] == layout->id && len == layout->bytes + 1;
-        if (!tagged) {
-            if (!rvn_boot_frame(report, len))
-                return in->type == HID_INPUT_KEYBOARD ? -1 : 0;
-            boot = keyboard_boot_layout(0);
-            layout = &boot;
-        }
-    } else if (layout->id && report[0] != layout->id) {
+    if (!in->keyboard.fields || (in->keyboard.id && report[0] != in->keyboard.id))
         return 0;
-    }
     uint8_t payload[HID_KEYBOARD_EVENT_SIZE];
-    if (!keyboard_normalize(layout, report, len, payload)) return -1;
+    if (in->rvn_boot && !rvn_boot_frame(report, len)) {
+        /* The cover sends standard eight-byte boot frames for its keyboard
+         * and report-ID frames for its touchpad on the same endpoint. The
+         * keyboard uses the boot layout; leave everything else to the
+         * pointer/touchpad parsers. */
+        if (in->type == HID_INPUT_COMPOSITE || in->type == HID_INPUT_TOUCHPAD)
+            return 0;
+        return -1;
+    }
+    if (!keyboard_normalize(&in->keyboard, report, len, payload)) return -1;
     if (in->keys_valid && !memcmp(in->last_keys, payload, sizeof(payload)))
         return -1;
     memcpy(in->last_keys, payload, sizeof(payload));
