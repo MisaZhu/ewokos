@@ -48,9 +48,10 @@ static struct {
     {"Calendar","calendar",DAILY " calendar",NULL,0},
     {"Network","xwifi",ONLINE " network",NULL,0},
     {"Browser","xapps",ONLINE " browser",NULL,0},
-    {"Media","SndPlayer",ONLINE " media",NULL,0}
+    {"Media","SndPlayer",ONLINE " media",NULL,0},
+    {"Desktop","nsh",NULL,NULL,0}
 };
-enum { FIRST_DAILY=7, SETTINGS_APP=9, FIRST_ONLINE=13, APP_COUNT=sizeof(apps)/sizeof(*apps) };
+enum { FIRST_DAILY=7, SETTINGS_APP=9, FIRST_ONLINE=13, DESKTOP_APP=16, APP_COUNT=sizeof(apps)/sizeof(*apps) };
 static int rows[APP_COUNT],row_count;
 static int pinned[APP_COUNT]={1,1,1,1};
 static int dock[APP_COUNT],half_width,dock_page,dock_pages;
@@ -94,8 +95,11 @@ static const char *const ids[APP_COUNT]={
     "org.ewokos.gallery","org.ewokos.gomoku","org.ewokos.activity",
     "org.ewokos.files","org.ewokos.terminal","org.ewokos.settings",
     "org.ewokos.images","org.ewokos.editor","org.ewokos.calendar",
-    "org.ewokos.network","org.ewokos.browser","org.ewokos.media"
+    "org.ewokos.network","org.ewokos.browser","org.ewokos.media","org.ewokos.desktop"
 };
+static char p11_cmd[APP_COUNT][96];
+static const char *fallback[APP_COUNT];
+static int desktop_available;
 static graph_t *wall,*icons[APP_COUNT],*logo;
 #ifdef EWWAYD_GK_NATIVE
 int shell_p4_path;
@@ -146,7 +150,7 @@ static graph_t *icon(const char *path,int size) {
 static void save_preferences(void) {
     if(!native_mode) return;
     unsigned value=panel_dark()<<16;
-    for(int i=0;i<APP_COUNT;i++) value|=pinned[i]<<i;
+    for(int i=0;i<DESKTOP_APP;i++) value|=pinned[i]<<i;
     if(services_save(value)) services_notify("Desktop","Preferences not saved");
 }
 
@@ -164,7 +168,8 @@ void shell_set_dark(int enabled) {
 int shell_settings(peer_t *p,unsigned op,const word *a,unsigned n) {
     if((op!=4 || n) && (op!=5 || n!=2 || a[0]>2 || a[1]>(a[0] ? 100u:1u))) return -1;
     if(!native_mode || lock_active() || !focus || focus->conn->owner!=p->conn ||
-       !focus->conn->pixels || focus->conn->app!=SETTINGS_APP+1) return 0;
+       !focus->conn->pixels || (focus->conn->app!=SETTINGS_APP+1 &&
+       (!desktop_available || focus->conn->app!=DESKTOP_APP+1))) return 0;
     const service_state_t *s=services_get();
     if(op==5) {
         if(!a[0]) shell_set_dark(a[1]);
@@ -174,11 +179,43 @@ int shell_settings(peer_t *p,unsigned op,const word *a,unsigned n) {
     return queue(p,p->id[EW_TEXT],5,(word[]){panel_dark(),s->volume,s->brightness,s->brightness_control},4);
 }
 
+/* Only fixed executable and resource paths enter commands. The desktop
+ * stays native unless the dedicated user trial or image opted in. */
+static int p11_enabled(void) {
+#ifdef EWWAYD_GK_NATIVE
+    return shell_p4_path==GK_NSH_TRIAL;
+#else
+    char buf[3];
+    int fd=open("/etc/wayland-p11",O_RDONLY|O_NONBLOCK);
+    if(fd<0) return 0;
+    int ok=read(fd,buf,sizeof(buf))==2 && !memcmp(buf,"1\n",2);
+    close(fd);
+    return ok;
+#endif
+}
+
+static int installed(const char *path) {
+    fsinfo_t st;
+    return path && !vfs_get_by_name(path,&st) && st.type==FS_TYPE_FILE && st.stat.size;
+}
+#ifdef EWWAYD_GK_NATIVE
+#define P11_BASE GK_NSH_DIR "res/p11/"
+#else
+#define P11_BASE "/apps/nsh/res/p11/"
+#endif
+
+static int p11_resources(int app) {
+    char path[96];
+    snprintf(path,sizeof(path),P11_BASE "%s.tsx",strrchr(ids[app],'.')+1);
+    return installed(nsh_path) && installed(P11_BASE "ui.tsx") && installed(path) &&
+           ((app!=FIRST_DAILY && app!=11) || installed(P11_BASE "documents.tsx"));
+}
+
 void shell_init(void) {
     if(!shell_enabled()) return;
     int prefs=native_mode ? prefs_load():-1;
     if(prefs>=0) {
-        for(int i=0;i<APP_COUNT;i++) pinned[i]=(prefs>>i)&1;
+        for(int i=0;i<DESKTOP_APP;i++) pinned[i]=(prefs>>i)&1;
         panel_theme(prefs&(1<<16));
         klog("SHELL_PREFS_LOADED\n");
     }
@@ -200,9 +237,9 @@ void shell_init(void) {
     exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
     daily=online=NULL;
     int group=shell_p4_path;
-    if(group==GK_FONT_TRIAL) {
+    if(group==GK_FONT_TRIAL || group==GK_NSH_TRIAL) {
         /* Allow an incremental typography trial without replacing any P9 binary. */
-        exe=GK_FONT_DIR "ewwayd";
+        exe=group==GK_NSH_TRIAL ? GK_NSH_DIR "ewwayd":GK_FONT_DIR "ewwayd";
 #define STAGED(file) (!vfs_get_by_name(GK_FONT_DIR file,&st) && st.type==FS_TYPE_FILE && st.stat.size)
         daily=STAGED("daily") ? GK_FONT_DIR "daily":"/home/misa/wlp9/daily";
         online=STAGED("online") ? GK_FONT_DIR "online":"/home/misa/wlp9/online";
@@ -215,6 +252,12 @@ void shell_init(void) {
         apps[5].command=TRIAL_NSH(" --gomoku");
         apps[6].command=TRIAL_NSH(" --activity");
 #undef TRIAL_NSH
+        if(group==GK_NSH_TRIAL && installed(GK_NSH_DIR "wlnsh")) {
+            nsh_path=apps[2].command=GK_NSH_DIR "wlnsh";
+            apps[4].command=GK_NSH_DIR "wlnsh --gallery";
+            apps[5].command=GK_NSH_DIR "wlnsh --gomoku";
+            apps[6].command=GK_NSH_DIR "wlnsh --activity";
+        }
         klog("WL_FONT_APPS daily=%s online=%s nsh=%s\n",daily,online,nsh_path);
     }
     if(group==10) {
@@ -258,7 +301,7 @@ void shell_init(void) {
     static char commands[APP_COUNT-FIRST_DAILY][96];
     int have_daily=external && daily && !vfs_get_by_name(daily,&st);
     int have_online=external && online && !vfs_get_by_name(online,&st);
-    for(int i=FIRST_DAILY;i<APP_COUNT;i++) {
+    for(int i=FIRST_DAILY;i<DESKTOP_APP;i++) {
         const char *path=i<FIRST_ONLINE ? daily:online;
         if(!path) continue;
         char *cmd=commands[i-FIRST_DAILY];
@@ -267,11 +310,22 @@ void shell_init(void) {
     }
     int nsh=external && !vfs_get_by_name(nsh_path,&st);
     int palette=external && !vfs_get_by_name(apps[3].command,&st);
+    int trial=external && p11_enabled() && nsh;
+#ifdef EWWAYD_GK_NATIVE
+    trial=trial && !strcmp(nsh_path,GK_NSH_DIR "wlnsh");
+#endif
     for(int i=0;i<APP_COUNT;i++) {
-        if(i>=FIRST_DAILY) {
-            if(i<FIRST_ONLINE ? !have_daily:!have_online) continue;
-        } else if(i>=2 && (apps[i].resource ?
-           !nsh || vfs_get_by_name(apps[i].resource,&st) : !palette)) continue;
+        int native=i<2 || (i==3 && palette) ||
+            (i>=FIRST_DAILY && i<DESKTOP_APP && (i<FIRST_ONLINE ? have_daily:have_online));
+        if(apps[i].resource) {
+            if(!nsh || vfs_get_by_name(apps[i].resource,&st)) continue;
+        } else if(trial && p11_resources(i)) {
+            if(native) fallback[i]=apps[i].command;
+            snprintf(p11_cmd[i],sizeof(p11_cmd[i]),"%s --p11 %s",nsh_path,strrchr(ids[i],'.')+1);
+            apps[i].command=p11_cmd[i];
+            if(i==DESKTOP_APP) desktop_available=1;
+            klog("P11_ENTRY %d %s\n",i,ids[i]);
+        } else if(!native) continue;
         rows[row_count++]=i;
         char path[96];
         if(apps[i].resource) {
@@ -286,8 +340,8 @@ void shell_init(void) {
     }
     graph_t *src=NULL;
 #ifdef EWWAYD_GK_NATIVE
-    if(shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL) src=png_image_new("/home/misa/wlp10/ewok-endor.png");
-    if(!src && (shell_p4_path==9 || shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL)) {
+    if(shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL || shell_p4_path==GK_NSH_TRIAL) src=png_image_new("/home/misa/wlp10/ewok-endor.png");
+    if(!src && (shell_p4_path==9 || shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL || shell_p4_path==GK_NSH_TRIAL)) {
         src=png_image_new("/home/misa/wlp9/ewok-endor.png");
         if(!src) src=png_image_new("/home/misa/wlp8/ewok-endor.png");
     }
@@ -366,8 +420,10 @@ static void dock_layout(void) {
 
 static int matches(int i,const char *cmd) {
     const char *expected=apps[i].command;
+    if(!expected) return 0;
     size_t len=strlen(expected);
     if(!strncmp(cmd,expected,len) && !cmd[len+strspn(cmd+len," ")]) return 1;
+    if(expected==p11_cmd[i]) return 0;
     if(i>=FIRST_DAILY && !strncmp(cmd,expected,len) && cmd[len]==' ') {
         const char *arg=cmd+len+strspn(cmd+len," ");
         return *arg!=0; /* An optional initial path belongs to the same app. */
@@ -535,6 +591,12 @@ void shell_tick(uint64_t now) {
         if(proc_info(l->pid,&info) || !live(&info) ||
            (info.uuid!=l->uuid && !matches(i,info.cmd))) {
             trace_start(i,l->cancel ? "cancelled":"failed");
+            if(!l->cancel && fallback[i] && apps[i].command==p11_cmd[i]) {
+                /* No surface mapped. A deliberate retry uses the original
+                 * application. Never relaunch after a user cancellation. */
+                apps[i].command=fallback[i];
+                klog("P11_FALLBACK %d retry\n",i);
+            }
             if(l->cancel) services_notify(apps[i].title,"Launch cancelled");
             if(notice!=i && !l->cancel) services_notify(apps[i].title,"Startup failed. Retry");
             if(notice==i) show(i,l->cancel ? "Cancelled":"Startup failed. Retry",4000);
@@ -570,6 +632,11 @@ static void launch(int app) {
     if(l->pid) {
         show(app,l->cancel ? "Cancelling":l->slow ? "Still loading":"Loading",0);
         return;
+    }
+    if(apps[app].command==p11_cmd[app] && !p11_resources(app)) {
+        if(!fallback[app]) { show(app,"Missing resources",4000); return; }
+        apps[app].command=fallback[app];
+        klog("P11_FALLBACK %d missing\n",app);
     }
     unsigned free_slots=0;
     for(unsigned i=0;i<CLIENTS;i++) free_slots+=clients[i].fd<0;
@@ -727,6 +794,9 @@ void shell_paint(graph_t *g) {
     if(text_enabled(focus) && focus->id[EW_INPUT]) {
         graph_fill_round(g,g->w-132,5,120,30,8,soft ? 0xff246bd3:0xff344863);
         shell_button(g,g->w-132,11,120,soft ? "Hide keys":"Keyboard",14,0xffe9edf6);
+    } else if(desktop_available) {
+        graph_fill_round(g,g->w-132,5,120,30,8,0xff246bd3);
+        shell_button(g,g->w-132,11,120,"Desktop",14,0xffffffff);
     } else shell_label(g,g->w-120,10,"Wayland",15,0xffe9edf6);
     if(half_width) graph_fill_round(g,mid-half_width,base-31,2*half_width,72,24,0x340b1727);
     if(half_width) graph_fill_round(g,mid-half_width,base-35,2*half_width,72,24,paper);
@@ -760,6 +830,7 @@ void shell_paint(graph_t *g) {
             image(g,30,y,icons[i]);
             shell_label(g,84,y+10,i==6 ? "Activity":apps[i].title,17,ink);
             if(p) graph_fill_round(g,18,y+18,8,8,4,p==focus ? 0xff246bd3:muted);
+            if(i==DESKTOP_APP) continue;
             graph_fill_round(g,250,y,48,44,10,pinned[i] ? 0xff225da9:dark ? 0xff30435b:0xffe5edf7);
             shell_button(g,250,y+12,48,pinned[i] ? "Unpin":"Pin",13,pinned[i] ? 0xffffffff:ink);
         }
@@ -953,6 +1024,11 @@ int shell_mouse(int x,int y,int down) {
         pressed=1;
         return 1;
     }
+    if(desktop_available && y>=0 && y<40 && x>=desktop_w-132 && x<desktop_w) {
+        launch(DESKTOP_APP);
+        pressed=1;
+        return 1;
+    }
     if(desktop_w>=752 && y>=0 && y<40 && x>=270 && x<470) {
         menu=0;
         if(x<378) wm_toggle();
@@ -987,7 +1063,7 @@ int shell_mouse(int x,int y,int down) {
                     menu=1;
                     klog("SHELL_PAGE %d\n",menu_page+1);
                 } else shell_cycle();
-            } else if(i>=0 && x>=246) {
+            } else if(i>=0 && i!=DESKTOP_APP && x>=246) {
                 pinned[i]=!pinned[i];
                 save_preferences();
                 menu=1;
