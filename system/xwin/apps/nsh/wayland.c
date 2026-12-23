@@ -10,6 +10,13 @@
 #include <unistd.h>
 #include "nsh.h"
 #include "wayland.h"
+#include "p11.h"
+extern void p11_daily_settings(const ewwl_event_t*) __attribute__((weak));
+extern void p11_desktop_settings(const ewwl_event_t*) __attribute__((weak));
+extern void p11_daily_finish(void) __attribute__((weak));
+extern int p11_daily_blit(graph_t*) __attribute__((weak));
+extern int p11_daily_close(void) __attribute__((weak));
+extern int p11_daily_paste(const char*) __attribute__((weak));
 #include "frame_clock.h"
 #include "frame_scheduler.h"
 
@@ -28,6 +35,10 @@ typedef struct {
     char title[64];
 } surface_t;
 static surface_t surfaces[NSH_MAX_WINDOWS];
+ewwl_t *p11_window(void) { return surfaces[0].window; }
+int p11_copy(const char *text) { return ewwl_copy(p11_window(),text); }
+static unsigned submitted,backpressure,partial;
+static uint64_t started;
 static bool classified;
 static int workspace,serial;
 static const char *app_id;
@@ -50,6 +61,11 @@ void nsh_wl_start(const char *source) {
     else if(!strcmp(source,"/apps/nsh/res/gallery/App.tsx")) app_id="org.ewokos.gallery";
     else if(!strcmp(source,"/apps/gomoku/res/App.tsx")) app_id="org.ewokos.gomoku";
     else if(!strcmp(source,NSH_ACTIVITY_ENTRY)) app_id="org.ewokos.activity";
+    if(p11) {
+        app_id=p11->id;
+        started=kernel_tic_ms(NULL);
+        klog("P11_START key=%s\n",p11->key);
+    }
     const char *id=getenv("EW_START_ID");
     start_id=id ? strtoul(id,NULL,10):0;
     nsh_stage("main");
@@ -250,9 +266,26 @@ static int touch(surface_t *s,const ewwl_event_t *e) {
 }
 
 static void dispatch(surface_t *s,const ewwl_event_t *e) {
+    if(p11 && !s->id) {
+        if(e->type==EWWL_CLOSE && p11_daily_close && !p11_daily_close()) return;
+        if(e->type==EWWL_PASTE && s->focus && p11_daily_paste && p11_daily_paste(e->text)) return;
+        if(e->type==EWWL_SETTINGS) {
+            if(p11_daily_settings) p11_daily_settings(e);
+            if(p11_desktop_settings) p11_desktop_settings(e);
+            p11_theme(e->dark);
+            nsh_invalidate(&s->frame,FRAME_LAYOUT);
+            return;
+        }
+        if(e->type==EWWL_FOCUS && e->focus && !s->focus && s->mapped) p11_theme(-1);
+    }
     if(e->type==EWWL_CLOSE) { s->close=true; return; }
     if(e->type==EWWL_FRAME) {
         if(!s->id && !s->mapped) nsh_stage("frame");
+        if(!s->id && !s->mapped && p11) {
+            klog("P11_READY key=%s ms=%u canvas=%u\n",p11->key,
+                (unsigned)(kernel_tic_ms(NULL)-started),e->w*e->h*4);
+            p11_metrics("first");
+        }
         if(!s->shown) klog("NSH_WL_READY %d %dx%d\n",s->id,e->w,e->h);
         s->mapped=s->shown=true;
         return;
@@ -348,10 +381,15 @@ static int draw(surface_t *s) {
     full=false;
     damaged=0;
     nsh_wl_render(s->image);
+    if(p11 && !s->id && p11_daily_blit && p11_daily_blit(s->image)) full=true;
     bind_editor(s);
     nsh_continue_paint(&s->frame,nsh_needs_render() && !classified);
     if(nsh_failed()) return -2;
     int rc=ewwl_present_damage(s->window,s->image->buffer,damage,full ? 0:damaged);
+    if(p11) {
+        if(!rc) { submitted++; if(!full && damaged) partial++; }
+        else if(rc>0) backpressure++;
+    }
     if(!rc && !s->id && !s->mapped) nsh_stage("submit");
     if(rc>0) nsh_invalidate(&s->frame,FRAME_PAINT);
     return rc;
@@ -436,6 +474,12 @@ int nsh_wl_run(const char *title,int width,int height) {
             usleep(wait);
     }
 done:
+    if(p11) {
+        if(p11_daily_finish) p11_daily_finish();
+        klog("P11_RENDER key=%s submitted=%u partial=%u retries=%u\n",
+             p11->key,submitted,partial,backpressure);
+        p11_metrics("exit");
+    }
     for(int i=0;i<NSH_MAX_WINDOWS;i++) destroy(&surfaces[i]);
     klog("NSH_WL_CLOSE status=%d\n",status);
     return status;

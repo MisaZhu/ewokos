@@ -10,6 +10,7 @@
 #include <ewoksys/klog.h>
 #include <ewoksys/kernel_tic.h>
 #include "wayland.h"
+#include "p11.h"
 
 typedef struct {
     const char *name;
@@ -21,6 +22,7 @@ typedef struct {
 static const char *base;
 static int enabled;
 static unsigned hits,misses;
+static uint64_t cache_start;
 static int valid(const void *bytes,size_t len,const unsigned char *expected) {
     unsigned char actual[32];
     return !wc_Sha256Hash(bytes,len,actual) && !memcmp(actual,expected,32);
@@ -34,10 +36,21 @@ static int compiler_matches(void) {
     fseek(fp,0,SEEK_END);
     long size=ftell(fp);
     rewind(fp);
-    char *data=size>0 && size<=2097152 ? malloc(size):NULL;
-    int ok=data && fread(data,1,size,fp)==(size_t)size && valid(data,size,compiler_sha);
+    /* Stream the compiler fingerprint instead of retaining a second
+     * compiler-sized buffer on every launch. Never trust a partial read. */
+    unsigned char data[16384],digest[32];
+    wc_Sha256 sha;
+    int ok=0;
+    if(size>0 && size<=2097152 && !wc_InitSha256(&sha)) {
+        while(size>0) {
+            unsigned n=size>(long)sizeof(data) ? sizeof(data):(unsigned)size;
+            if(fread(data,1,n,fp)!=n || wc_Sha256Update(&sha,data,n)) break;
+            size-=n;
+        }
+        ok=!size && !wc_Sha256Final(&sha,digest) && !memcmp(digest,compiler_sha,32);
+        wc_Sha256Free(&sha);
+    }
     fclose(fp);
-    free(data);
     return ok;
 }
 
@@ -99,7 +112,8 @@ void nsh_cache_init(JSContext *ctx,JSValueConst global,const char *dir) {
 #ifdef EW_P5_TRACE
     JS_SetPropertyStr(ctx,global,"nativePhase",JS_NewCFunction(ctx,mark,"nativePhase",1));
 #endif
-    base=dir;
+    if(p11) cache_start=kernel_tic_ms(NULL);
+    base=!strcmp(dir,P11_TRIAL) ? P11_RES:dir;
     enabled=compiler_matches();
     JS_SetPropertyStr(ctx,global,"nativeTSX",JS_NewCFunction(ctx,cached,"nativeTSX",2));
 }
@@ -114,6 +128,8 @@ JSValue nsh_runtime(JSContext *ctx) {
 }
 
 void nsh_cache_report(int status) {
+    if(p11) klog("P11_CACHE key=%s hits=%u misses=%u load_ms=%u failed=%d\n",
+        p11->key,hits,misses,(unsigned)(kernel_tic_ms(NULL)-cache_start),!!status);
 #ifdef EW_P5_TRACE
     finished=1;
     const char *id=getenv("EW_START_ID");

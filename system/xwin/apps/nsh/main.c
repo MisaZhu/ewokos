@@ -60,10 +60,24 @@ void nsh_wl_render(graph_t *g) {
 graph_t *nsh_shader_target(void) { return canvas; }
 #ifdef NSH_WAYLAND
 #include "../../libs/ewwl/app_text.h"
+#include "p11.h"
+const p11_app_t *p11;
+#define ENTRY(k,title,w,h) {#k,title,"org.ewokos." #k,w,h}
+static const p11_app_t apps[]={
+    ENTRY(notes,"Notes",560,400), ENTRY(calc,"Calculator",320,428),
+    ENTRY(files,"Files",720,540), ENTRY(terminal,"Terminal",720,540),
+    ENTRY(settings,"Settings",720,540), ENTRY(images,"Images",720,540),
+    ENTRY(editor,"Editor",720,540), ENTRY(calendar,"Calendar",720,540),
+    ENTRY(network,"Network",720,540), ENTRY(browser,"Browser",720,540),
+    ENTRY(media,"Media",720,540), ENTRY(palette,"Palette",360,260),
+    ENTRY(desktop,"Desktop",900,600)
+};
+#undef ENTRY
 /* Keep measurement and painting on the same face. NSH provides a size,
  * not a separate weight, for each text primitive. */
 static font_t *text_face(const char *s,int size) {
     enum text_role role=size>=18 ? TITLE_TEXT:BODY_TEXT;
+    if(mono_face && size==16) role=TERM_TEXT;
     font_t *result=app_face(role,0);
     while(s && *s) {
         uint32_t cp=app_next(&s);
@@ -379,8 +393,20 @@ done:
 static int run_window(int argc,char **argv) {
     const char *source=argc>1 ? argv[1] : "/apps/nsh/res/App.tsx";
     const char *title="NSH";
-    int width=480;
-    if(gallery) {
+    int width=480,height=540;
+    char entry[96];
+    if(!strcmp(source,"--p11")) {
+        if(argc!=3) return 1;
+        for(unsigned i=0;i<sizeof(apps)/sizeof(*apps);i++)
+            if(!strcmp(argv[2],apps[i].key)) p11=&apps[i];
+        if(!p11) return 1;
+        const char *base=!strncmp(argv[0],P11_STAGE,sizeof(P11_STAGE)-1) ? P11_TRIAL:P11_RES;
+        snprintf(entry,sizeof(entry),"%s%s.tsx",base,p11->key);
+        source=entry;
+        title=p11->title;
+        width=p11->w;
+        height=p11->h;
+    } else if(gallery) {
         source=gallery_entry;
         title="NSH Gallery";
         width=960;
@@ -396,9 +422,9 @@ static int run_window(int argc,char **argv) {
     }
     nsh_wl_start(source);
     system_font=!strcmp(source,NSH_SETTINGS_ENTRY) || !strcmp(source,NSH_ACTIVITY_ENTRY);
-    if(!text_init(0)) { text_finish(); return 1; }
+    if(!text_init(p11 && !strcmp(p11->key,"terminal"))) { text_finish(); return 1; }
     int status=1;
-    if(!nsh_open(source)) status=nsh_wl_run(title,width,540);
+    if(!nsh_open(source)) status=nsh_wl_run(title,width,height);
     if(status) nsh_stage("error");
     nsh_close();
     text_finish();

@@ -84,6 +84,8 @@ endif
 # Keep XWin objects independent of the Wayland trace and cache settings.
 NODE ?= node
 WL_TS = $(shell find res ../activity/res ../gomoku/res ../settings/res ../xprocs/res -name '*.ts' -o -name '*.tsx')
+WL_OBJS += $(patsubst %.c,$(ARCH)/%.o,$(wildcard p11_*.c))
+$(ARCH)/wlmain.o $(ARCH)/wlbridge.o $(ARCH)/wayland.o $(ARCH)/wlcache.o: p11.h
 $(ARCH)/wlcache.inc: res/compiler.js res/runtime.js res/desktop.js compiler/precompile.cjs $(WL_TS)
 	@mkdir -p $(dir $@)
 	$(NODE) compiler/precompile.cjs > $@.tmp && mv $@.tmp $@
@@ -98,9 +100,11 @@ $(ARCH)/wlmain.o: main.c nsh.h wayland.h
 $(ARCH)/wayland.o: wayland.h nsh.h frame_clock.h frame_scheduler.h $(BUILD_DIR)/include/ewwl.h
 .PHONY: wayland
 wayland: resources $(APP_DIR)/wlnsh
+	@mkdir -p $(APP_DIR)/res
+	cp -R res/p11 $(APP_DIR)/res/
 $(APP_DIR)/wlnsh: $(WL_OBJS) $(RUST_LIB) $(BUILD_DIR)/lib/libewwl.a $(BUILD_DIR)/lib/libsocket.a $(BUILD_DIR)/lib/libewoksys.a $(BUILD_DIR)/lib/libc.a $(BUILD_DIR)/lib/libgloss.a
 	$(LD) -Ttext=100 $(WL_OBJS) $(RUST_LIB) -o $@ -L $(BUILD_DIR)/lib \
-		-lavformat -lavcodec -lswscale -lswresample --whole-archive -lavutil --no-whole-archive $(EWOK_LIB_X) $(WEB_LIBS) $(EWOK_LIB_GRAPH) -lz -lwolfssl -lewwl -lsocket -lopenlibm $(EWOK_LIBC) -lcxx $(shell $(CC) -print-libgcc-file-name)
+		-lavformat -lavcodec -lswscale -lswresample --whole-archive -lavutil --no-whole-archive $(EWOK_LIB_X) $(WEB_LIBS) $(EWOK_LIB_GRAPH) -lz -lwolfssl -lewwl -ltinyjson -lsocket -lopenlibm $(EWOK_LIBC) -lcxx $(shell $(CC) -print-libgcc-file-name)
 
 # GNU Make 3.81 compares whole seconds. Force recompilation and relinking
 # on a mode change even if it happens in the same second as the last build.

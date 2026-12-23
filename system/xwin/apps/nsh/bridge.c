@@ -736,6 +736,48 @@ static int load_runtime(void) {
 }
 #endif
 
+#ifdef NSH_WAYLAND
+#include "p11.h"
+#include "../ewwayd/prefs.h"
+#include <ewoksys/klog.h>
+#include <ewoksys/kernel_tic.h>
+#define INSTALL(name) extern void name(JSContext*,JSValueConst,const char*) __attribute__((weak))
+INSTALL(p11_daily_install);
+INSTALL(p11_online_install);
+INSTALL(p11_desktop_install);
+static int dark;
+static int dark_pref(void) {
+    int bits=prefs_load();
+    return bits>=0 ? (bits>>16)&1:dark;
+}
+void p11_theme(int value) {
+    if(!p11 || failed) return;
+    if(value<0) value=dark_pref();
+    if(value==dark) return;
+    dark=value;
+    budget=100000;
+    JSValue arg=JS_NewBool(ctx,dark);
+    call("p11ThemeChanged",1,&arg,NULL);
+}
+static void p11_install(JSValue global) {
+    if(!p11) return;
+    dark=dark_pref();
+    const char *lang=getenv("NSH_LANG");
+    if(!lang) lang=getenv("LANG");
+    JS_SetPropertyStr(ctx,global,"p11Dark",JS_NewBool(ctx,dark));
+    JS_SetPropertyStr(ctx,global,"p11Chinese",JS_NewBool(ctx,lang && !strncmp(lang,"zh",2)));
+    if(p11_daily_install) p11_daily_install(ctx,global,p11->key);
+    if(p11_online_install) p11_online_install(ctx,global,p11->key);
+    if(p11_desktop_install) p11_desktop_install(ctx,global,p11->key);
+}
+void p11_metrics(const char *event) {
+    if(!p11) return;
+    JSMemoryUsage usage;
+    JS_ComputeMemoryUsage(rt,&usage);
+    klog("P11_JS key=%s event=%s bytes=%u objects=%u\n",p11->key,event,
+        (unsigned)usage.malloc_size,(unsigned)usage.obj_count);
+}
+#endif
 int nsh_open(const char *path) {
     static const char *names[] = {"nativeAdd","nativeCompute","nativeBox","nativeRect",
                                   "nativeText","nativeMeasure","nativeSignal","nativeTouch","nativeClip","nativeIcon","nativeLog"};
@@ -780,6 +822,7 @@ int nsh_open(const char *path) {
     for (int i = 0; i < (nsh_gallery_test()?11:10); ++i)
         JS_SetPropertyStr(ctx,global,names[i],JS_NewCFunctionMagic(ctx,native_call,names[i],0,JS_CFUNC_generic_magic,i));
 #ifdef NSH_WAYLAND
+    p11_install(global);
     nsh_cache_init(ctx,global,directory);
     JS_SetPropertyStr(ctx,global,"nativeFeature",JS_NewCFunction(ctx,feature,"nativeFeature",1));
     JS_FreeValue(ctx,global);
