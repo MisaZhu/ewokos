@@ -208,7 +208,8 @@ static void draw_notes(graph_t *g) {
                 if(selected && w) graph_fill_rect(g,x,y,w,24,0xffd5e9ff);
                 if(!selected && start==cursor) graph_fill_rect(g,x-1,y,2,23,blue);
                 if(smile) draw_smile(g,x,y);
-                else if(*glyph && *glyph!='\n') graph_draw_text_font(g,x,y,glyph,face,18,ink);
+                else if(*glyph && *glyph!='\n')
+                    graph_draw_text_font(g,x,y+baseline_shift(font,face,18),glyph,face,18,ink);
             }
             if(!text[start]) break;
             if(*glyph=='\n') { row++; x=22; } else x+=w;
