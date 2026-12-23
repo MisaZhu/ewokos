@@ -12,7 +12,7 @@ LIB_font_OBJS = $(ARCH)/src/font.o $(ARCH)/src/font_cs.o
 
 LIB_font = $(TARGET_DIR)/lib/libfont.a
 
-$(LIB_font): $(LIB_font_OBJS)
+$(LIB_font): $(LIB_font_OBJS) include/font/wl_fonts.h
 	$(AR) rcs $(LIB_font) $(LIB_font_OBJS)
 	cp -r include/* $(TARGET_DIR)/include
 
