@@ -2,6 +2,10 @@ all: basic_libs
 	@echo "all done."
 
 DIRS = sd ext2 ext3 fat32 elf tinyjson openlibm zlib gpio c++/c++ c++/stl c++/object++ dl
+ifeq ($(ARCH),aarch64)
+DIRS += quickjs
+quickjs: openlibm
+endif
 basic_libs: $(DIRS)
 
 # header dependencies between libs
