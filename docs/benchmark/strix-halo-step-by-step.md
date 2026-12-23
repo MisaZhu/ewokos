@@ -227,6 +227,262 @@ current one: a launch measured 14.1 us with a full CPU round trip against
 8.8 us of GPU-side dispatch, and overlapping that work is worth about 25% of
 decode.
 
+### 6.1 Graphics throughput and submission chain
+
+`g2dtest` per-frame time for the default 1920x1080 group (same board and build
+chain, microseconds):
+
+| Operation | Before | After |
+|---|---:|---:|
+| `fill_rect` (opaque fill) | 52 | 42 |
+| `fill_alpha` (translucent fill) | 65 | 52 |
+| `blit_opaque` (1:1 copy) | 70 | 51 |
+| `blit_alpha` (1:1 blend) | 73 | 66 |
+| `rotate_180` | 72 | 52 |
+| `rotate_90_pingpong` | 404 | 76 |
+| `rotate_45_bbox` | 259 | 226 |
+| `scale_to_1to1` | 70 | 52 |
+| `gaussian_blur_r2` | 270 | 174 |
+| `mixed_frame` (fill+blit+alpha) | 197 | 159 |
+
+At 3840x2160 the same paths measure about 82 us for `fill_rect` and
+342-345 us for 1:1 copy, rotate 180 and same-size scale. Graphics chain changes:
+
+- Added gfx1151 `uint4` vector kernels for opaque/translucent fill, 1:1
+  rectangle copy and 180-degree rotation (unaligned geometries fall back to the
+  scalar kernels); same-size `scale_to` takes the copy fast path, while alpha
+  blend is already limited by its three-stream bandwidth.
+- Rotate 90 uses a 16x16 LDS tiled transpose (both source and destination stay
+  coalesced with `uint4`); arbitrary-angle rotation amortizes inverse-rotation
+  coordinates across 4 rows per thread; gaussian blur adds r2/r4 four-pixel
+  vector separable kernels, bit-exact against the 320x200 reference.
+- Synchronous G2D/G3D submissions skip the PCIe doorbell readback and restore
+  GRBM selection after the fence wait; the pre-dispatch cache invalidate and
+  post-dispatch writeback stay in place.
+- GART map/unmap uses a direct-mapped hint index so repeated canvas mappings
+  are O(1), falling back to the linear scan on a miss.
+- `gpu_submit_lock` contention now spins briefly and yields with `SYS_YIELD`
+  instead of sleeping for a kernel tick.
+
+The lock change fixes multi-thread present/compositor serialization: the EGL
+profile's 4K back-buffer present copy drops from 6.81 ms to 0.72 ms, and the
+4K `ocean nohud` client render loop reaches about 141 FPS (`fps_async` can run
+above the 60 Hz display cadence). Later staging, lighting and event-path
+fixes (6.2) raise 4K `ocean` to 199-215 FPS no-hud (about 188 FPS with the
+GPU HUD) and 640x480 `teapot` to 1678 FPS no-hud / 1370-1400 FPS with the
+fully-GPU HUD. All 69 G2D correctness checks pass. The watchdog guard stays
+enabled (`aimax-guard 240 20 300`).
+
+### 6.2 3D pipeline timing
+
+Final measurements on the same board with `nohud` (4K desktop session unless
+noted):
+
+| Path | Measure | Before | After |
+|---|---|---:|---:|
+| `teapot` 640x480, 19200 verts / 6400 tris | FPS | 28 | 1678 nohud / 1370-1400 with GPU HUD |
+| `teapot` CPU vertex lighting (SSE2, bit-identical) | per frame | 6.0 ms | 0.04 ms |
+| `teapot` EGL internal flush | per frame | 28.8 ms | 0.89 ms |
+| `teapot` EGL swap (wall) | per frame | 29.2 ms | 0.39 ms |
+| `teapot` PGL staging + clflush | per frame | ~28 ms | 0.39 ms |
+| `teapot` PGL IPC + fence | per frame | included above | 0.44 ms |
+| `teapot` GPU geometry dispatch (daemon) | per frame | 0.58 ms | 0.58 ms |
+| `teapot` x_run event poll (`GET_EVT`) | per frame | 5.35 ms | 0.01 ms |
+| `ocean` 2560x1440 fullscreen compute | FPS | 205 | 205 |
+| `ocean` 3840x2160 fullscreen compute | FPS | 107 | 199-215 |
+| `ocean` 3840x2160 GPU compute | per frame | 4.0 ms | 4.0 ms |
+
+`ocean` EGL present fallback blit is 0.29 ms at 2560x1440 and 0.67 ms at
+3840x2160; `teapot` present blit is about 0.2 ms. Display scan-out `blit_phy`
+runs at roughly 60/s. Final clean-boot runs sustain 4K `ocean` at about
+188 FPS and 640x480 `teapot` at 1370-1400 FPS with the GPU HUD (1678 FPS with
+`nohud`) for more than 10 seconds without GPU timeouts.
+
+The teapot cost was reduced in three layers:
+
+1. Client vertex staging copied 19200 vertices (about 460 KiB) into NOCACHE
+   shm with per-vertex `memcpy` (~28 ms/frame), while daemon geometry work was
+   only 0.58 ms. GLES staging is now cacheable shm on x86 with `clflush` +
+   `mfence` writeback before each GPU dispatch; non-x86 keeps NOCACHE. EGL
+   flush dropped from 28.8 ms to 0.89 ms.
+2. CPU per-vertex Blinn-Phong lighting took 6.0 ms/frame. A four-vertex SSE2
+   path (bit-identical to the scalar result: 19200-vertex `maxdiff=0`) cuts it
+   to 0.04 ms.
+3. `x_run` polled `X_DCNTL_GET_EVT` every frame and waited on xserverd's
+   single-threaded, 60 Hz compositor loop (5.35 ms). On strix.halo xserverd
+   runs with `multi_task=1` and answers `GET_EVT` on its own event-pool lock
+   without taking `x_server_lock`; event polling drops to 0.01 ms.
+4. The EGL fallback present split the copy across a worker pool; on G2D
+   boards every band became its own concurrent G2D GPU blit (7 in flight at
+   1250 FPS), which could drive the GPU into a fence timeout. `present_blt`
+   now issues one `graph_blt` when G2D can take both canvases; the threaded
+   CPU copy remains only for non-G2D canvases.
+5. The Dear ImGui HUD originally cost about 0.5 ms/frame as two GPU texcol
+   draws (716 FPS vs 1250 no-hud). A temporary CPU-rasterized HUD route was
+   dropped for visual artifacts; the final HUD stays fully on the GPU:
+   - `ImGui_ImplGLES2` merges adjacent same-texture commands with compatible
+     clip boxes into one `glDrawElements` and tightens the scissor to the
+     merged vertex bounding box, collapsing the teapot HUD's two draws into
+     one.
+   - gfx1151 uses a 32x32-pixel screen-tile texcol raster kernel (8x8
+     threads, ordered per-pixel blending without atomics) instead of one
+     workgroup per triangle, with scissor-limited tile dispatch passed through
+     `ext->dispatch_*`; large translucent UI quads now parallelize across
+     tiles.
+   - BSP stages uniforms in cacheable DMA memory flushed with `clflush` +
+     `mfence` (~0.1 ms/draw saved versus uncached stores), keeps the full
+     512-byte geometry karg (truncating it to 144 B caused intermittent fence
+     timeouts), skips the redundant GPU colour clear (`pgl_Clear` already
+     clears the shared target CPU-side; depth is still GPU-filled), uses a
+     fast stride-6 deinterleave copy, and submits depth fill, xform and raster
+     as separate fence-waited launches (the compute queue can overlap
+     back-to-back dispatches and read stale vout/depth).
+   - The full-screen compute path also flushes the cached uniform scratch
+     before dispatch.
+
+After these changes the remaining 640x480 teapot frame is about 0.60 ms with
+`nohud` (1678 FPS) and about 0.72 ms with the GPU HUD (1370-1400 FPS), limited
+by `draw_teapot` CPU work (~0.33 ms), present swap (~0.04 ms) and the single
+GPU HUD draw; `ocean` is compute-bound and scales with pixel count (~4.0 ms at
+4K, ~1.83 ms at 2560x1440). The ocean loop uses `sched_yield()` instead of the
+tick-quantized `usleep(1000)`, raising 4K no-hud from 107 to 199-215 FPS.
+Full back-buffer screenshots from the final build verified clean HUD output
+with no artifacts, and `aimax-guard 240 20 300` remained armed throughout.
+
+### 6.3 Vulkan API performance
+
+Same board and build chain, `vkteapot` against OpenGL `teapot` at 640x480:
+
+| Path | OpenGL | Vulkan |
+|---|---:|---:|
+| `teapot` with GPU HUD | 1227 FPS | 1551 FPS |
+| `teapot` `nohud` | 1671 FPS | 1906 FPS |
+
+At 3840x2160 the steady-state `tuner`: `vktuner` runs about 84-114 FPS
+and OpenGL `tuner` about 88-115 FPS, within the ~5% variation from the
+board's clock state (Vulkan's first second includes cold start/cache work
+and reads low). The watchdog guard stays armed as `aimax-guard 240 20 300`.
+
+The Vulkan gfx1151 fast path reuses the precompiled OpenGL tile kernels:
+opaque pre-lighted meshes use kind1 (`geom_xform_color` +
+`geom_raster_tile`, dual position/colour streams, `uMVP` from the UBO),
+while the ImGui overlay uses kind4 (`geom_xform_texcol` + 32x32
+screen-tile texcol raster, stride-10 vertices, push-constant transform,
+RGBA->0xAARRGGBB texture swizzle and scissor tile dispatch). The
+descriptor table maps Vulkan generated-source hashes to those kernels and
+the cache version is bumped to invalidate old blobs. Vulkan deferred
+first-frame clearing requests the BSP fill through the existing
+`color_mask` high bit `G2D_PGL_EXT_MASK_FILL_FB` (ABI unchanged), which
+fills colour/depth; the ImGui Vulkan backend merges adjacent compatible
+same-texture commands and tightens the scissor, `vkteapot` uses SSE2 CPU
+lighting written directly into the mapped colour buffer, and `vktuner`
+unmaps its static position buffer after building the coverage mesh. The
+fast-layout predicates run after pipeline geometry preparation and only
+enable for BGRA colour targets, falling back to the CPU otherwise.
+
+### 6.4 kllm dense decode
+
+`projects/kllm` also builds for `ARCH=x86 HW=strix.halo`; it needs the GPU
+cold-init exclusivity (run without `g2dd` on a test init) and loads the shared
+`/lib/kuda/ops.gfx1151` image. Uploads use cacheable GPU shm with explicit
+`clflush` + `mfence` (`GFX1151_CACHEABLE=0` restores `SHM_NOCACHE`), and the
+Strix backend selects `GART_FRAG=5` (128 KiB) for the dense decode path.
+On the same board and model the upload dropped from about 91 s to 0.43 s.
+The decode path stores K/V in fp16 (matching vLLM; `KLLM_KV_FP32` selects
+fp32) and packs the tied Q6_K head into the interleaved-16 layout. Fused
+kernels cover register-held RMSNorm + Q4_K QKV + RoPE (`q4k_qkv_norm_rope` /
+`q4k_qkv_q6v_norm_rope`, RoPE table), gate/up + SwiGLU + RMSNorm
+(`q4k_gate_silu_norm`), residual-add Q4_K/Q6_K GEMV with exact two-row warp
+partition (`q4k_gemv_res` / `q6k_gemv_res_w32`), full-warp fp16-KV GQA
+(`attention_decode_gqa_h64_32`), packed head GEMV with final RMSNorm
+(`q6k_gemv_v2_i16_w32_sx_u2_norm`), and a greedy decode kernel that fuses
+head argmax with the next-token embedding (`head_argmax_next` /
+`argmax_q6k_embed`), avoiding the 128256-logit round trip. The BSP caches
+unchanged compute-state PM4 registers between dispatches.
+
+A batched prefill path (`prefill.cu`) adds Q4_K/Q6_K GEMMs tiled by prompt
+size (2/4/16 tokens so one weight read covers up to 16 tokens), RoPE and
+causal GQA prefill attention, matching sequential decode output. The async
+staged submit now writes back/invalidates caches for each dispatch's kernarg
+slot and carries a release barrier, with the in-flight window capped at 96
+to fit the 32 KiB CP ring; this fixes nondeterministic prefill output,
+intermittent `unspecified launch failure` and long-run hangs.
+
+A warmed run (`KLLM_WARMUP=8`: one prefill + 8 decode tokens on the same
+prompt, then reset before timing) on prompt `Count` (context 512) measures
+prefill 2 tokens **5.1 ms (388.73 tok/s)** and decode 120 tokens
+**485.3 ms (247.29 tok/s, 4.04 ms/token)**, with the exact expected output
+text (`ing the number of times a word appears in a text can be a useful
+task, ...`). The same build regressed the prose/code/repeat scenarios from
+Orin §7.1 (all warmed with `KLLM_WARMUP=8`; code prompt is "Write a Python
+function that checks whether a number is prime."):
+
+| scenario | prompt tok | prefill ms | prefill tok/s | decode tok | decode ms | decode tok/s | decode ms/token |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| prose (`-n 96 --ctx 512`) | 35 | 44.4 | 787.54 | 96 | 400.5 | 239.72 | 4.17 |
+| code (`-n 96 --ignore-eos --ctx 512`) | 33 | 38.8 | 849.60 | 96 | 389.3 | 246.61 | 4.05 |
+| repeat (`-n 64 --ignore-eos --ctx 512`) | 37 | 45.0 | 822.57 | 64 | 261.3 | 244.91 | 4.08 |
+
+Decode varies about ±0.5% with board clock state. Final artifacts for this
+version: `kllm` md5 `963d56d753e62b46fb672220798c0e37`, `ops.gfx1151` md5
+`6c1de4a3f477c29e9c91de9c0de3028e`.
+
+### 6.5 Linux vLLM baseline
+
+On the same board in Ubuntu Linux (kernel 7.0.0-48, ROCm 10.1, Python
+3.14.4, vLLM 0.35.0+rocm101, torch 2.13.0+rocm10.1.0), the converted bf16
+HF model (`/home/tony/models/llama32-hf`, 2.4 GiB) loaded with
+`max_model_len=512` and `gpu_memory_utilization=0.6` in the default V1
+inductor + graph-capture mode (`enforce_eager=False`) measured
+**1332.1–1332.5 ms for 120 tokens = 90.06–90.08 tok/s (11.10 ms/token)**
+greedy on prompt `Count`, with coherent output (`ing the number of times a
+word appears in a text can be a useful task, ...`). `enforce_eager=True`
+gives 85.6 tok/s. The vLLM GGUF plugin path (`quantization="gguf"`) ran at
+28.6 tok/s but produced degraded text, so it is excluded; the valid Linux
+baseline is **90.1 tok/s**. The PyPI SGLang 0.5.10.post1 wheel imports but
+cannot start on gfx1151 because it requires the CUDA-built `sgl_kernel`
+extension (no ROCm wheel).
+
+The GGUF-to-HF conversion must undo llama.cpp's interleaved-RoPE row
+permutation for `attn_q`/`attn_k` (`reshape(nh, head_dim/2, 2, in)`,
+`transpose(0,2,1,3)`), otherwise the text degrades despite correct tensor
+shapes; after this fix vLLM and kllm produce the same output. kllm on
+kllm on EwokOS at 247.3 tok/s warmed is **2.73-2.75x** this vLLM metric.
+
+### 6.6 Online tuning audit and platform ceiling
+
+Web sources on gfx1151/Strix Halo (kyuz0 toolboxes, strixhalo.wiki,
+epheo's ROCm note, soothill's engine comparison, libstrix) recommend ROCm
+environment switches (`TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=1`,
+`HIP_FORCE_DEV_KERNARG=1`, `ROCBLAS_USE_HIPBLASLT=1`,
+`FLASH_ATTENTION_TRITON_AMD_ENABLE=TRUE`), `--dtype float16`, Triton
+attention, `tcmalloc`, CPU/GPU performance profiles, kernel command-line
+`amd_iommu=off` + GTT limits, and Vulkan/RADV for llama.cpp decode. Tested
+on the board with the same 120-token greedy `Count` run:
+
+- vLLM 0.35 bf16 baseline: 90.06-90.08 tok/s; ROCm env switches combined:
+  89.80-89.81; `dtype=float16`: 89.83-90.16; `TRITON_ATTN`: 90.21-90.28;
+  `max_num_seqs=1`: **90.36-90.40** (best vLLM); prefix caching off:
+  89.87-90.00; tcmalloc preload: 89.95-90.06; CPU governor `performance`:
+  90.04-90.07; GPU DPM `high`: 90.10-90.16.
+- vLLM AWQ 4-bit (`casperhansen/llama-3.2-1b-instruct-awq`,
+  `VLLM_USE_TRITON_AWQ=1`, `max_num_seqs=1`): 2909.4-2910.1 ms =
+  41.24-41.25 tok/s; slower than bf16 on the Triton AWQ path.
+- The same GGUF (`/home/tony/q4o/models/llama.gguf`) with llama.cpp Vulkan
+  on RADV (`/home/tony/llama.cpp/build-vk/bin/llama-bench`, `-ngl 999
+  -fa on -p 2 -n 120`, `RADV STRIX_HALO`, KHR_coopmat, int dot enabled):
+  pp2 449-461 tok/s and **tg120 244.50-244.83 tok/s** (threads 6/8/16/32,
+  `RADV_PERFTEST=nogttspill`; stable within ±0.15). This is the highest
+  measured Linux decode on the same weights and quantization.
+- The current `/proc/cmdline` has no `amd_iommu=off`; online reports
+  <2% tg / ~6% memory-read impact for that reboot-level change, not
+  applied here.
+
+Linux vLLM best is 90.4 tok/s (kllm at 247.3 tok/s warmed is 2.735x), and
+the measured platform best across engines is llama.cpp Vulkan **244.8
+tok/s**; kllm at 247.3 tok/s warmed is **1.010x** that platform ceiling, so
+the kudacc target is exceeded.
+
 ## 7. Artifacts and verification
 
 - Keep the exact `kernel.elf`, `initramfs.img`, `root_x86.img` and

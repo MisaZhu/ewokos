@@ -48,8 +48,17 @@ struct pair {
     pair() : first(T1()), second(T2()) {}
     pair(const T1& a, const T2& b) : first(a), second(b) {}
 
+    template <typename U1, typename V1>
+    pair(U1&& a, V1&& b)
+        : first(std::forward<U1>(a)), second(std::forward<V1>(b)) {}
+
     template <typename U, typename V>
     pair(const pair<U, V>& other) : first(other.first), second(other.second) {}
+
+    pair(pair&& other) noexcept : first(std::move(other.first)), second(std::move(other.second)) {}
+
+    template <typename U, typename V>
+    pair(pair<U, V>&& other) : first(std::move(other.first)), second(std::move(other.second)) {}
 
     /* Declared rather than left implicit.  The converting constructor above is a
        template, so it is not a copy constructor, and with operator= below being
@@ -61,6 +70,12 @@ struct pair {
     pair& operator=(const pair& other) {
         first = other.first;
         second = other.second;
+        return *this;
+    }
+
+    pair& operator=(pair&& other) noexcept {
+        first = std::move(other.first);
+        second = std::move(other.second);
         return *this;
     }
 
@@ -82,8 +97,13 @@ struct pair {
     }
 
     bool operator<(const pair& other) const {
-        // Only compare first for map key comparison
-        return first < other.first;
+        /* Lexicographic, as the standard requires.  Comparing only `first`
+           made pair<const Backend*, const TensorInfo*> and pair<String,String>
+           map keys collide whenever their first components matched (the
+           tokenizer's merge ranks and TensorCache's weight table). */
+        if (first < other.first) return true;
+        if (other.first < first) return false;
+        return second < other.second;
     }
 
     bool operator<=(const pair& other) const {

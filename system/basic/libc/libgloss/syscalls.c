@@ -25,6 +25,7 @@
 #include <ewoksys/devcmd.h>
 #include <ewoksys/vfs.h>
 #include <ewoksys/kernel_tic.h>
+#include <ewoksys/sys.h>
 #include <ewoksys/core.h>
 #include <ewoksys/proc.h>
 
@@ -638,9 +639,8 @@ _unlink (const char *path)
 }
 
 uint64_t get_kernel_usec(void) {
-    vsyscall_info_t *vsys = (vsyscall_info_t *)syscall0(SYS_GET_VSYSCALL_INFO);
-    if (vsys != NULL)
-            return  vsys->kernel_usec;
+    if (_vsyscall_info != NULL)
+        return _vsyscall_info->kernel_usec;
     return 0;
 }
 

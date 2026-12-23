@@ -8,7 +8,19 @@
 
 namespace std {
 
-enum openmode { in, out, app, ate, binary, trunc_ };
+/* Bit flags, as the standard requires: code ORs them together (in | binary,
+   out | binary | trunc_) and tests individual bits in basic_filebuf::open.
+   The original sequential enum { in, out, app, ate, binary, trunc_ } gave
+   in=0 and binary=4, so `binary` accidentally intersected trunc_ and every
+   std::ios::binary ifstream opened the file with O_TRUNC. */
+enum openmode {
+    in = 1,
+    out = 2,
+    app = 4,
+    ate = 8,
+    binary = 16,
+    trunc_ = 32
+};
 
 // streamsize is defined in streambuf
 // typedef int streamsize;
@@ -48,6 +60,17 @@ struct ios_base {
     };
     fmtflags flags() const { return fmtflags_; }
     fmtflags flags(fmtflags f) { fmtflags_ = f; return fmtflags_; }
+
+    /* std::ios::binary / std::ios::out / ...: the standard puts these
+       constants on ios_base; EWOK_STL's unscoped enum lives at namespace
+       scope, so mirror them as class constants for portable code. */
+    typedef ::std::openmode openmode;
+    static constexpr openmode in = ::std::in;
+    static constexpr openmode out = ::std::out;
+    static constexpr openmode app = ::std::app;
+    static constexpr openmode ate = ::std::ate;
+    static constexpr openmode binary = ::std::binary;
+    static constexpr openmode trunc = ::std::trunc_;
 private:
     fmtflags fmtflags_;
 };

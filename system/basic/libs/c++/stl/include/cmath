@@ -109,6 +109,30 @@ using ::frexpf;
 /* C++ puts the floating-point abs() in <cmath>, while the integral ones live
    in <cstdlib>.  The platform only offers fabs(), so spell the overloads out;
    they coexist with ::abs(int) brought in by <cstdlib>. */
+/* C++ overloads: <math.h> declares only double fabs/sqrt/exp/log/pow/round
+   (plus float *f spellings under separate names), so overload resolution on
+   std::fabs(float) would otherwise pick the double form and promote.  Spell
+   the float overloads out over the compiler builtins. */
+inline float fabs(float x) { return __builtin_fabsf(x); }
+inline float sqrt(float x) { return __builtin_sqrtf(x); }
+inline float exp(float x) { return __builtin_expf(x); }
+inline float exp2(float x) { return __builtin_exp2f(x); }
+inline float log(float x) { return __builtin_logf(x); }
+inline float log2(float x) { return __builtin_log2f(x); }
+inline float log10(float x) { return __builtin_log10f(x); }
+inline float sin(float x) { return __builtin_sinf(x); }
+inline float cos(float x) { return __builtin_cosf(x); }
+inline float tan(float x) { return __builtin_tanf(x); }
+inline float pow(float x, float y) { return __builtin_powf(x, y); }
+inline float floor(float x) { return __builtin_floorf(x); }
+inline float ceil(float x) { return __builtin_ceilf(x); }
+inline float round(float x) { return __builtin_roundf(x); }
+inline float log1p(float x) { return __builtin_log1pf(x); }
+inline float log1pf(float x) { return __builtin_log1pf(x); }
+inline float fmaf(float a, float b, float c) { return __builtin_fmaf(a, b, c); }
+inline double fma(double a, double b, double c) { return __builtin_fma(a, b, c); }
+inline double log1p(double x) { return __builtin_log1p(x); }
+
 inline float abs(float x) { return __builtin_fabsf(x); }
 inline double abs(double x) { return __builtin_fabs(x); }
 inline long double abs(long double x) { return __builtin_fabsl(x); }

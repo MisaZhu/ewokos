@@ -45,7 +45,12 @@ using ::atol;
 using ::atof;
 using ::strtol;
 using ::strtoul;
+using ::strtoll;
+using ::strtoull;
 using ::strtod;
+inline float strtof(const char* s, char** end) {
+    return static_cast<float>(::strtod(s, end));
+}
 
 using ::rand;
 using ::srand;

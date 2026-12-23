@@ -1451,6 +1451,36 @@ int vfs_read(int fd, fsinfo_t *info, void* buf, uint32_t size) {
     return res;
 }
 
+/* Offset-addressed read for pread(): does not touch the fd's file offset,
+ * so concurrent readers can proceed without the libc seek+read lock. */
+int vfs_pread(int fd, fsinfo_t *info, void* buf, uint32_t size, off_t offset) {
+    errno = 0;
+    if(FS_IS_TYPE(info->type, FS_TYPE_DIR)) {
+        errno = EISDIR;
+        return -1;
+    }
+    int res = dev_read(info->mount_pid, fd, info, offset, buf, size);
+    if(res == VFS_ERR_RETRY) {
+        errno = EAGAIN;
+        res = -1;
+    }
+    return res;
+}
+
+int vfs_pread_dma(int fd, fsinfo_t *info, void* buf, uint32_t size, off_t offset) {
+    errno = 0;
+    if(FS_IS_TYPE(info->type, FS_TYPE_DIR)) {
+        errno = EISDIR;
+        return -1;
+    }
+    int res = dev_read_dma(info->mount_pid, fd, info, offset, buf, size);
+    if(res == VFS_ERR_RETRY) {
+        errno = EAGAIN;
+        res = -1;
+    }
+    return res;
+}
+
 int vfs_write_pipe(int fd, ewokos_addr_t node, const void* buf, uint32_t size, bool block) {
     (void)node; /* piped pipes block/wake on the ring token, not this fd's node */
     int res = write_pipe(fd, buf, size, block);

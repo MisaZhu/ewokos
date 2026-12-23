@@ -259,14 +259,15 @@ static void* io_copy_half(void* arg) {
     return NULL;
 }
 
-int dev_read(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint32_t size) {
+static int dev_read_min_zc(int dev_pid, int fd, fsinfo_t* info, off_t offset,
+        void* buf, uint32_t size, uint32_t zc_min) {
     int32_t shm_id = -1;
     void* shm = NULL;
     io_shm_t* io = NULL;
     ewokos_addr_t bphys = 0;
     /* SHM_MAX bounds the bounce segment, not the transfer: a zero-copy read
      * into a caller DMA buffer never touches shm, so it may be larger. */
-    int zc = (size >= 4194304 &&
+    int zc = (size >= zc_min &&
             dma_range_cached((ewokos_addr_t)buf, size, &bphys));
     if(!zc && size > SHM_MAX)
         size = SHM_MAX;
@@ -336,6 +337,14 @@ int dev_read(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint3
     if(io != NULL)
         pthread_mutex_unlock(&io->lock);
     return res;
+}
+
+int dev_read(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint32_t size) {
+    return dev_read_min_zc(dev_pid, fd, info, offset, buf, size, 4194304);
+}
+
+int dev_read_dma(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint32_t size) {
+    return dev_read_min_zc(dev_pid, fd, info, offset, buf, size, 128u * 1024u);
 }
 
 int dev_write(int dev_pid, int fd, fsinfo_t* info, off_t offset, const void* buf, uint32_t size) {

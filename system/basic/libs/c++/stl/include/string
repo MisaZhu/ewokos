@@ -91,6 +91,7 @@ class string {
 
         const char* c_str() const;
         const char* data() const;
+        char* data();
         size_t copy(char* s, size_t len, size_t pos=0);
 
         string substr(size_t pos=0, size_t len=npos) const;
@@ -642,6 +643,77 @@ inline string to_string(unsigned long val) {
     }
     buf[len] = '\0';
     return string(buf);
+}
+
+/* ---- string to number ---------------------------------------------------
+ *
+ * The std::stoi / stol / stoull / stod family, implemented on the libc
+ * strtol/strtod conversions so ported code that parses config values without
+ * stringstream compiles and behaves like the standard library.
+ */
+inline int stoi(const string& s, size_t* pos = nullptr, int base = 10) {
+    char* end = nullptr;
+    const long v = strtol(s.c_str(), &end, base);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return static_cast<int>(v);
+}
+inline long stol(const string& s, size_t* pos = nullptr, int base = 10) {
+    char* end = nullptr;
+    const long v = strtol(s.c_str(), &end, base);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return v;
+}
+inline unsigned long stoul(const string& s, size_t* pos = nullptr, int base = 10) {
+    char* end = nullptr;
+    const unsigned long v = strtoul(s.c_str(), &end, base);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return v;
+}
+inline long long stoll(const string& s, size_t* pos = nullptr, int base = 10) {
+    char* end = nullptr;
+    const long long v = strtoll(s.c_str(), &end, base);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return v;
+}
+inline unsigned long long stoull(const string& s, size_t* pos = nullptr, int base = 10) {
+    char* end = nullptr;
+    const unsigned long long v = strtoull(s.c_str(), &end, base);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return v;
+}
+inline float stof(const string& s, size_t* pos = nullptr) {
+    char* end = nullptr;
+    const double v = strtod(s.c_str(), &end);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return static_cast<float>(v);
+}
+inline double stod(const string& s, size_t* pos = nullptr) {
+    char* end = nullptr;
+    const double v = strtod(s.c_str(), &end);
+    if (pos) *pos = static_cast<size_t>(end - s.c_str());
+    return v;
+}
+
+/* Generic std::getline: works on any EwokOS stream exposing int_type get().
+   Defined here (after string is complete) so <iostream>, <sstream> and
+   <fstream> users all get it without pulling in each other. */
+template <class Stream>
+inline bool getline(Stream& is, string& line, char delim) {
+    line.clear();
+    bool got = false;
+    for (;;) {
+        int ch = is.get();
+        if (ch == -1) break;
+        got = true;
+        if (ch == static_cast<unsigned char>(delim)) break;
+        line.push_back(static_cast<char>(ch));
+    }
+    return got;
+}
+
+template <class Stream>
+inline bool getline(Stream& is, string& line) {
+    return getline(is, line, '\n');
 }
 
 }

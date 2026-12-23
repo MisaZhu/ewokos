@@ -133,12 +133,21 @@ static uint32_t usb_poll_locked(vdevice_t* dev, int fd, int from_pid,
 #define USB_MAX_DEVS 8
 #endif
 #define USB_SCAN_INTERVAL_MS 1000u
-/* active-loop pacing floor. Interrupt reports arrive at most every 8ms
-   (INT_IN_MIN_EXP clamp in the xhci bsp), so a 2ms loop floor adds at
-   most a quarter-report of latency while halving the loop's own share of
-   the active CPU load versus a 1ms floor */
+/* active-loop pacing floor. Fast HID endpoints request 1-2ms reports and
+   the x86 bsp poll floor is 2ms, so the active loop runs on the shortest
+   tick quantisation available: on x86 usleep(400) wakes after one 976us
+   tick, while usleep(2000) needs three ticks (~2.9ms) and delays every
+   report pass. Keep the idle backoff inside one tick as well so a report
+   completing after a quiet period is drained on the next tick instead of
+   waiting out the multi-tick park; non-x86 BSPs keep their 8ms poll floor
+   and idle ceiling. */
+#if defined(__x86_64__) || defined(__i386__)
+#define USB_IDLE_SLEEP_MIN_US 400u
+#define USB_IDLE_SLEEP_MAX_US 900u
+#else
 #define USB_IDLE_SLEEP_MIN_US 2000u
 #define USB_IDLE_SLEEP_MAX_US 8000u
+#endif
 #define USB_NO_INPUT_SLEEP_US 20000u
 /* powerd sleep fan-out: while the board is asleep the idle cadence rises to
    500ms and the hotplug scan relaxes to 5s so this core can stay PSCI-parked

@@ -16,6 +16,7 @@
  * <memory>, <new> and <stdexcept> can share one definition.
  */
 
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 
@@ -84,6 +85,43 @@ inline int uncaught_exceptions() noexcept { return 0; }
 
 inline unexpected_handler set_unexpected(unexpected_handler) noexcept { return 0; }
 inline unexpected_handler get_unexpected() noexcept { return 0; }
+
+/* ---- std::exception_ptr -------------------------------------------------
+ *
+ * Ported C++ (projects/kllm) compiles with -fexceptions so it can use the
+ * standard try/catch syntax, but the EwokOS runtime has no unwinder: the
+ * __cxa_throw shim in src/cxx_runtime.cpp reports the exception and stops the
+ * process, so a catch block never executes.  These entry points exist for
+ * source compatibility and are safe to call from code that may be compiled
+ * with exceptions enabled.
+ */
+class exception_ptr {
+public:
+    constexpr exception_ptr() noexcept : p_(nullptr) {}
+    constexpr exception_ptr(std::nullptr_t) noexcept : p_(nullptr) {}
+    explicit exception_ptr(const exception* p) noexcept : p_(p) {}
+    exception_ptr& operator=(std::nullptr_t) noexcept { p_ = nullptr; return *this; }
+    explicit operator bool() const noexcept { return p_ != nullptr; }
+    const exception* get() const noexcept { return p_; }
+
+private:
+    const exception* p_;
+};
+
+inline bool operator==(const exception_ptr& a, std::nullptr_t) noexcept { return a.get() == nullptr; }
+inline bool operator!=(const exception_ptr& a, std::nullptr_t) noexcept { return a.get() != nullptr; }
+inline bool operator==(std::nullptr_t, const exception_ptr& a) noexcept { return a.get() == nullptr; }
+inline bool operator!=(std::nullptr_t, const exception_ptr& a) noexcept { return a.get() != nullptr; }
+
+inline exception_ptr current_exception() noexcept { return exception_ptr(); }
+inline exception_ptr make_exception_ptr(const exception& e) noexcept { return exception_ptr(&e); }
+inline void rethrow_exception(exception_ptr p) {
+    if (p) {
+        fprintf(stderr, "rethrow_exception: %s\n", p.get()->what());
+        fflush(stderr);
+    }
+    abort();
+}
 
 }
 

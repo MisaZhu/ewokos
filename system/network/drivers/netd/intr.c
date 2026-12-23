@@ -203,6 +203,7 @@ void intr_step(void) {
     int protocol_more_pending = 0;
     int event_ready = 0;
     int tap_pending = 0;
+    int tap_drained = 0;
     int tcp_timer_due = -1;
     int passes = 0;
     int progress;
@@ -235,6 +236,9 @@ void intr_step(void) {
                 net_direct_dispatch = 0;
                 if (r == 0) {
                     tap_pending = 1;
+                    progress = 1;
+                } else if (r > 0) {
+                    tap_drained = 1;
                     progress = 1;
                 }
             }
@@ -386,7 +390,7 @@ void intr_step(void) {
          * delivers frames every round (did_work), resets the counter, and keeps
          * the zero-added-latency poll wakeup, so healthy RX is unaffected.
          */
-        did_work = (tap_pending || protocol_more_pending || event_ready);
+        did_work = (tap_pending || tap_drained || protocol_more_pending || event_ready);
         if (g_tap_poll_fd >= 0) {
             struct pollfd pfd;
             int timeout_ms = (int)((sleep_us + 999) / 1000);

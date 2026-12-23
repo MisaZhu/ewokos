@@ -31,11 +31,21 @@ extern "C" {
 #define POSIX_MADV_WILLNEED   3
 #define POSIX_MADV_DONTNEED   4
 
+/* Linux-style MADV_* names as aliases of the POSIX_MADV_* values, and the
+   madvise() spelling ported code expects.  EwokOS has no page-cache advice
+   interface; the call is accepted as a no-op. */
+#define MADV_NORMAL     POSIX_MADV_NORMAL
+#define MADV_RANDOM     POSIX_MADV_RANDOM
+#define MADV_SEQUENTIAL POSIX_MADV_SEQUENTIAL
+#define MADV_WILLNEED   POSIX_MADV_WILLNEED
+#define MADV_DONTNEED   POSIX_MADV_DONTNEED
+
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset);
 int munmap(void *addr, size_t len);
 int mprotect(void *addr, size_t len, int prot);
 int msync(void *addr, size_t len, int flags);
 int posix_madvise(void *addr, size_t len, int advice);
+int madvise(void *addr, size_t len, int advice);
 int getpagesize(void);
 
 #ifdef __cplusplus
