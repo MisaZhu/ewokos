@@ -5,7 +5,7 @@
 desktop_t ui;
 const char *const titles[APPS]={"Files","Terminal","Settings","Images","Text Editor","Calendar"};
 static const char *const keys[APPS]={"files","terminal","settings","images","editor","calendar"};
-static font_t *font,*han;
+#include "app_text.h"
 static int items,press,px,py,contacts,cancelled;
 static struct item { int id,x,y,w,h; } hits[256];
 
@@ -30,12 +30,20 @@ void field(int mode) {
 void box(int x,int y,int w,int h,uint32_t c) {
     if(w>0 && h>0) graph_fill_round(ui.g,x,y,w,h,7,c);
 }
+static enum text_role role(int size) {
+    if(size>=19) return TITLE_TEXT;
+    return ui.view==TERMINAL && size>=16 ? TERM_TEXT:BODY_TEXT;
+}
+int advance(const char *s) {
+    return app_glyph(NULL,0,0,role(16),16,0,app_next(&s));
+}
+const char *tail_text(const char *s,int width) {
+    return app_tail(role(17),17,width,s);
+}
 void label(int x,int y,int w,int size,uint32_t color,const char *s) {
     if(w<1 || !*s) return;
-    graph_set_clip(ui.g,x,y,w,size+6);
-    const char *p=s;
-    while(*p && (unsigned char)*p<128) p++;
-    graph_draw_text_font(ui.g,x,y,s,*p && han ? han:font,size,color);
+    graph_set_clip(ui.g,x,y,w,size+7);
+    app_line(ui.g,x,y,role(size),size,color,s);
     graph_unset_clip(ui.g);
 }
 void hit(int id,int x,int y,int w,int h) {
@@ -45,7 +53,7 @@ void button(int id,int x,int y,int w,const char *s,uint32_t color) {
     if(w<12) return;
     hit(id,x,y,w,38);
     box(x,y,w,38,color);
-    graph_draw_text_font_align(ui.g,x,y,w,38,s,font,15,
+    graph_draw_text_font_align(ui.g,x,y,w,38,s,app_face(TITLE_TEXT,0),15,
                               color==SHADE || color==WHITE ? INK:WHITE,FONT_ALIGN_CENTER);
 }
 void footer(const char *fallback) {
@@ -176,10 +184,8 @@ int main(int argc,char **argv) {
     if(!ui.window) return 1;
     ewwl_enable_touch(ui.window);
     ewwl_confirm_close(ui.window,1);
-    font=font_new("system",true);
-    han=font_new("system-cn",false);
     int ready=0,rc=1;
-    if(!font) goto done;
+    if(!text_init(a==TERMINAL)) goto done;
     if(files_view()) files_init(argc==3 ? argv[2]:NULL);
     else tools_init();
     while(!ui.quitting) {
@@ -202,8 +208,7 @@ done:
     if(files_view()) files_finish();
     else tools_finish();
     if(ui.g) graph_free(ui.g);
-    if(han) font_free(han);
-    if(font) font_free(font);
+    text_finish();
     ewwl_close(ui.window);
     klog("DAILY_EXIT %s %d\n",keys[a],rc);
     return rc;

@@ -58,8 +58,25 @@ void nsh_wl_render(graph_t *g) {
 #endif
 
 graph_t *nsh_shader_target(void) { return canvas; }
+#ifdef NSH_WAYLAND
+#include "../../libs/ewwl/app_text.h"
+/* Keep measurement and painting on the same face. NSH provides a size,
+ * not a separate weight, for each text primitive. */
+static font_t *text_face(const char *s,int size) {
+    enum text_role role=size>=18 ? TITLE_TEXT:BODY_TEXT;
+    font_t *result=app_face(role,0);
+    while(s && *s) {
+        uint32_t cp=app_next(&s);
+        if(cp<0x2e80) continue;
+        result=app_face(role,cp);
+        if(result==cn_title) break;
+    }
+    return result;
+}
+#else
 static font_t *font, *han_font;
-static font_t* text_face(const char* text) {
+static font_t* text_face(const char* text,int size) {
+    (void)size;
     for(const unsigned char* p=(const unsigned char*)text; p && *p; ++p) {
         if(*p < 0xe4 || *p > 0xe9) continue;
         if(!han_font) han_font=font_new("system-cn",true);
@@ -68,6 +85,7 @@ static font_t* text_face(const char* text) {
     }
     return font;
 }
+#endif
 static const char gallery_entry[] = "/apps/nsh/res/gallery/App.tsx";
 
 int nsh_gallery_test(void) {
@@ -113,14 +131,18 @@ void nsh_rect(int x, int y, int w, int h, int radius, unsigned argb) {
 
 void nsh_text(int x, int y, int size, unsigned argb, const char *text) {
     if (canvas && text && size > 0)
-        graph_draw_text_font_align(canvas, x, y, 0, size, text, text_face(text), size,
+        graph_draw_text_font_align(canvas, x, y, 0, size, text, text_face(text,size), size,
                 argb, system_font ? FONT_ALIGN_CENTER : (FONT_ALIGN_H_CENTER | FONT_ALIGN_TOP));
 }
 
 int nsh_width(int size, const char *text) {
     uint32_t w = 0, h = 0;
+#ifdef NSH_WAYLAND
+    if (body_face && size > 0 && size <= 128)
+#else
     if (font && size > 0 && size <= 128)
-        font_text_size(text,text_face(text),size,&w,&h);
+#endif
+        font_text_size(text,text_face(text,size),size,&w,&h);
     return w;
 }
 
@@ -374,14 +396,12 @@ static int run_window(int argc,char **argv) {
     }
     nsh_wl_start(source);
     system_font=!strcmp(source,NSH_SETTINGS_ENTRY) || !strcmp(source,NSH_ACTIVITY_ENTRY);
-    font=font_new(DEFAULT_SYSTEM_FONT,true);
-    if(!font) return 1;
+    if(!text_init(0)) { text_finish(); return 1; }
     int status=1;
     if(!nsh_open(source)) status=nsh_wl_run(title,width,540);
     if(status) nsh_stage("error");
     nsh_close();
-    if(han_font) font_free(han_font);
-    font_free(font);
+    text_finish();
     return status;
 }
 #endif

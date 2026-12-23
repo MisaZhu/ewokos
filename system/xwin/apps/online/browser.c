@@ -260,8 +260,10 @@ static void paint(void) {
     graph_fill_round(canvas,20,134,width-40,height-175,14,WHITE);
     for(int i=first,y=150;i<total && y+27<height-42;i++,y+=30) {
         line_t *l=&lines[i];
-        label(38,y,l->text,l->heading ? 21:15,*l->href ? BLUE:INK);
-        if(*l->href) graph_fill_rect(canvas,38,y+20,strlen(l->text)*10,1,BLUE);
+        graph_set_clip(canvas,38,y,width-76,30);
+        int advance=label(38,y,l->text,l->heading ? 21:15,*l->href ? BLUE:INK);
+        if(*l->href) graph_fill_rect(canvas,38,y+(l->heading ? 26:20),advance,1,BLUE);
+        graph_unset_clip(canvas);
     }
 }
 static int tick(uint64_t now) {

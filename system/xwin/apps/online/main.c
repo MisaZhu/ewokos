@@ -3,7 +3,7 @@
 int width,height,dirty=1,editing;
 char field[LIMIT],status[112];
 graph_t *canvas;
-static font_t *font,*cjk;
+#include "../../libs/ewwl/app_text.h"
 static ewwl_t *window;
 static const page_t *page;
 static unsigned token;
@@ -16,16 +16,14 @@ void edit(int enabled) {
     dirty=1;
 }
 
-void label(int x,int y,const char *s,int size,uint32_t color) {
-    font_t *face=font;
-    for(const unsigned char *p=(const unsigned char*)s;*p;p++)
-        if(*p>=128 && cjk) { face=cjk; break; }
-    if(face) graph_draw_text_font(canvas,x,y,s,face,size,color);
+int label(int x,int y,const char *s,int size,uint32_t color) {
+    return app_line(canvas,x,y,size>=18 ? TITLE_TEXT:BODY_TEXT,size,color,s);
 }
 void button(int x,int y,int w,const char *s,uint32_t bg) {
     if(w<18) return;
     graph_fill_round(canvas,x,y,w,42,10,bg);
-    label(x+12,y+11,s,15,bg==PLATE ? INK:WHITE);
+    graph_draw_text_font_align(canvas,x,y,w,42,s,app_face(TITLE_TEXT,0),15,
+                               bg==PLATE ? INK:WHITE,FONT_ALIGN_CENTER);
 }
 void entry(int x,int y,int w,const char *placeholder,int secret) {
     if(w<20) return;
@@ -38,12 +36,9 @@ void entry(int x,int y,int w,const char *placeholder,int secret) {
         mask[strlen(field)]=0;
         s=mask;
     }
-    int chars=(w-20)/10;
-    if((int)strlen(s)>chars) {
-        s+=strlen(s)-chars;
-        while((*s&0xc0)==0x80) s++;
-    }
-    label(x+10,y+11,*s ? s:placeholder,15,*s ? INK:MUTED);
+    graph_set_clip(canvas,x+10,y,w-20,42);
+    label(x+10,y+11,*s ? app_tail(BODY_TEXT,15,w-20,s):placeholder,15,*s ? INK:MUTED);
+    graph_unset_clip(canvas);
 }
 
 static void insert(const char *str) {
@@ -154,15 +149,13 @@ int main(int argc,char **argv) {
     window=ewwl_open_app(page->title,720,540,id,getenv("EW_START_TOKEN"));
     if(!window) return 1;
     ewwl_enable_touch(window);
-    font=font_new("system",true);
-    cjk=font_new("system-cn",false);
+    if(!text_init(0)) { text_finish(); ewwl_close(window); return 1; }
     page->start(argc==3 ? argv[2]:NULL);
     int rc=run();
     ewwl_close(window);
     page->finish();
     if(canvas) graph_free(canvas);
-    if(font) font_free(font);
-    if(cjk) font_free(cjk);
+    text_finish();
     klog("ONLINE_EXIT %s %d\n",page->name,rc);
     return rc;
 }
