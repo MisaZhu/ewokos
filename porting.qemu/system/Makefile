@@ -117,6 +117,9 @@ sd:
 
 	cd $(FINAL_DIR); \
 	find . -type f | e2cp -ap -G0 -O0 -d ../${SD}:/
+# e2cp only copies files, so provision empty account homes explicitly.
+	@e2mkdir -O 1 -G 1 -P 0700 ${SD}:/home/sys
+	@e2mkdir -O 100 -G 100 -P 0700 ${SD}:/home/misa
 	@e2fsck -fy "${SD}" || test $$? -eq 1
 
 	@echo "==== ${FS} format sdcard image created  ====\n"

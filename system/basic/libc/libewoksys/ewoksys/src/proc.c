@@ -12,6 +12,7 @@
 #include <ewoksys/core.h>
 #include <malloc.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <sys/shm.h>
 
 #ifdef __cplusplus
@@ -291,20 +292,27 @@ int proc_exec_with_cmdline(const char *path, const char *cmd_line) {
     int sz = 0;
     fsinfo_t info;
 
-    if(path == NULL || path[0] == 0 || cmd_line == NULL)
+    if(path == NULL || path[0] == 0 || cmd_line == NULL) {
+        errno = EINVAL;
         return -1;
+    }
     saveenv();
-    if(vfs_get_by_name(path, &info) != 0 || info.stat.size <= 0)
+    if(vfs_get_by_name(path, &info) != 0 || info.stat.size <= 0) {
+        errno = ENOENT;
         return -1;
+    }
     sz = (int)info.stat.size;
 
     /* Allocate shm and read file directly into it */
     int shm_id = shmget(0, sz, 0666);
-    if(shm_id <= 0)
+    if(shm_id <= 0) {
+        errno = ENOMEM;
         return -1;
+    }
     uint8_t* shm_buf = (uint8_t*)shmat(shm_id, NULL, 0);
     if(shm_buf == NULL) {
         shmctl(shm_id, IPC_RMID, NULL);
+        errno = ENOMEM;
         return -1;
     }
 
@@ -312,15 +320,21 @@ int proc_exec_with_cmdline(const char *path, const char *cmd_line) {
     if(rd < 0) {
         shmdt(shm_buf);
         shmctl(shm_id, IPC_RMID, NULL);
+        errno = EIO;
         return -1;
     }
 
     close_on_exec_fds();
     proc_exec_elf(cmd_line, shm_id, sz);
-    /* If exec fails, clean up shm */
+    /*
+     * A successful exec never returns.  Reaching here means the image did
+     * not load; report it instead of pretending the exec succeeded (libuv
+     * relies on this to fail uv_spawn cleanly).
+     */
     shmdt(shm_buf);
     shmctl(shm_id, IPC_RMID, NULL);
-    return 0;
+    errno = ENOEXEC;
+    return -1;
 }
 
 int proc_exec(const char *name) {

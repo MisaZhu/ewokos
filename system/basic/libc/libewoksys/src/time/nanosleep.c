@@ -14,22 +14,27 @@
 int nanosleep(const struct timespec *req, struct timespec *rem) {
     unsigned long long total_nsec;
     unsigned long long total_usec;
+    struct timespec request;
 
     if (req == NULL || req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000L) {
         errno = EINVAL;
         return -1;
     }
 
+    /* libuv calls nanosleep(&ts, &ts); snapshot before clearing rem or the
+       request zeroes itself and the sleep returns immediately. */
+    request = *req;
+
     if (rem != NULL) {
         rem->tv_sec = 0;
         rem->tv_nsec = 0;
     }
 
-    if ((unsigned long long)req->tv_sec >= NANOSLEEP_SATURATE_SEC)
+    if ((unsigned long long)request.tv_sec >= NANOSLEEP_SATURATE_SEC)
         total_nsec = NANOSLEEP_MAX_NSEC;
     else
-        total_nsec = (unsigned long long)req->tv_sec * 1000000000ULL +
-            (unsigned long long)req->tv_nsec;
+        total_nsec = (unsigned long long)request.tv_sec * 1000000000ULL +
+            (unsigned long long)request.tv_nsec;
 
     if (total_nsec == 0) {
         return 0;

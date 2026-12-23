@@ -4,6 +4,7 @@
 #include <ewoksys/ewokdef.h>
 #include <stddef.h>
 #include <sys/time.h>
+#include <time.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,7 +49,7 @@ typedef struct {
 	int32_t sem_wait;            // Waiter queue: kernel counting semaphore, one permit posted per signal
 	pthread_mutex_t state_lock;  // Guards `waiters`; uncontended path is a userspace CAS, no syscall
 	volatile int waiters;        // Waiter count
-	volatile int signaled;       // unused; kept so the layout pthread_rwlock_t and pthread_barrier_t embed is unchanged
+	volatile int clock_id;       // CLOCK_REALTIME (default) or CLOCK_MONOTONIC for timedwait
 } pthread_cond_t;
 
 typedef struct {
@@ -147,6 +148,7 @@ int pthread_cond_broadcast(pthread_cond_t* cond);
 // Condition variable attribute operations
 int pthread_condattr_init(pthread_condattr_t *attr);
 int pthread_condattr_destroy(pthread_condattr_t *attr);
+int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clock_id);
 
 // Once-init and thread-specific data
 int pthread_once(pthread_once_t *once_control, void (*init_routine)(void));
