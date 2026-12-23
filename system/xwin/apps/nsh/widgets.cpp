@@ -21,6 +21,7 @@ extern "C" {
 #include "nsh.h"
 #include "wayland.h"
 graph_t *nsh_shader_target(void);
+int nsh_wl_unchanged(void) __attribute__((weak));
 }
 
 using namespace Ewok;
@@ -1427,7 +1428,7 @@ JSValue batch(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
         // libx still presents when on_repaint returns. An empty rectangle
         // means full damage, so stage its minimum conservative update.
         grect_t minimal={0,0,1,1};
-        nsh_damage(&minimal);
+        if(!nsh_wl_unchanged || !nsh_wl_unchanged()) nsh_damage(&minimal);
     } else {
         ++t->partialFrames;
         // libx accumulates these until the callback returns. Never send

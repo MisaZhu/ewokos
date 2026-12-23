@@ -1,7 +1,7 @@
 import { View, Text, Input, signal } from "nsh";
 
-// The compositor scales logical pixels and input together. Use flex tracks
-// and actual layout width instead of scaling a second time in applications.
+// TSX measures in dp. P12 resolves lengths and fonts before native layout,
+// so component styles must not multiply dimensions by screen density.
 const high=!!globalThis.p12Active, touch=!!globalThis.p12Touch;
 const light = {
   bg:"#f2f5fa", panel:"#ffffff", ink:"#172942", muted:"#4d6079",

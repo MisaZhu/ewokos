@@ -15,7 +15,7 @@
 extern void p11_daily_settings(const ewwl_event_t*) __attribute__((weak));
 extern void p11_desktop_settings(const ewwl_event_t*) __attribute__((weak));
 extern void p11_daily_finish(void) __attribute__((weak));
-extern int p11_daily_blit(graph_t*) __attribute__((weak));
+extern int p11_daily_blit(graph_t*,const ewwl_rect_t*,unsigned,int,grect_t*) __attribute__((weak));
 extern int p11_daily_close(void) __attribute__((weak));
 extern int p11_daily_paste(const char*) __attribute__((weak));
 #include "frame_clock.h"
@@ -29,7 +29,7 @@ typedef struct {
     int id,workspace;
     bool focus,down,drag,close,shown,mapped,pasting;
     int keys[128];
-    bool configured,pending,modal,tagged,suppress;
+    bool configured,pending,modal,tagged,suppress,force_present;
     unsigned editor,contacts;
     int touch_id;
     int parent,w,h;
@@ -46,7 +46,20 @@ static const char *app_id;
 static unsigned start_id;
 static ewwl_rect_t damage[EWWL_MAX_DAMAGE];
 static unsigned damaged;
-static bool full;
+static bool full,unchanged;
+static unsigned skipped,preview_draws,preview_reused;
+
+// A missing damage callback normally means an immediate painter. Only
+// skip a frame when Widget++ explicitly reported zero updated pixels.
+int nsh_wl_unchanged(void) {
+    if(!dpi_active()) return 0;
+    unchanged=true;
+    return 1;
+}
+
+// The native preview is painted over the widget cache. Force a fresh
+// background when closing it so no pixels leak through the next view.
+void p12_preview_closed(void) { surfaces[0].workspace=++serial; }
 
 void nsh_stage(const char *stage) {
 #ifdef EW_P5_TRACE
@@ -375,6 +388,7 @@ static int draw(surface_t *s) {
     int w=ewwl_width(s->window),h=ewwl_height(s->window);
     if(w<=0 || h<=0 || w>4096 || h>4096) return -2;
     if(!s->image || s->image->w!=w || s->image->h!=h) {
+        s->force_present=true;
         if(s->image) graph_free(s->image);
         s->image=graph_new(NULL,w,h);
         if(!s->image || !s->image->buffer) return -2;
@@ -384,19 +398,33 @@ static int draw(surface_t *s) {
     desktop_dispatch_begin();
     nsh_desktop_event(s->id,0);
     workspace=s->workspace;
-    full=false;
+    unchanged=false;
+    full=dpi_active() && (!s->mapped || s->force_present);
     damaged=0;
     nsh_wl_render(s->image);
-    if(p11 && !s->id && p11_daily_blit && p11_daily_blit(s->image)) full=true;
+    if(p11 && !s->id && p11_daily_blit) {
+        grect_t area;
+        int result=p11_daily_blit(s->image,damage,damaged,full || (!damaged && !unchanged),&area);
+        if(result>0) {
+            if(dpi_active()) {
+                preview_draws++;
+                nsh_wl_damage(&area);
+            } else full=true;
+        } else if(result<0) preview_reused++;
+    }
     bind_editor(s);
     nsh_continue_paint(&s->frame,nsh_needs_render() && !classified);
     if(nsh_failed()) return -2;
+    if(unchanged && !damaged && !full) { skipped++; return 0; }
     int rc=ewwl_present_damage(s->window,s->image->buffer,damage,full ? 0:damaged);
     if(p11) {
         if(!rc) { submitted++; if(!full && damaged) partial++; }
         else if(rc>0) backpressure++;
     }
     if(!rc && !s->id && !s->mapped) nsh_stage("submit");
+    // A declined commit consumed the retained damage list. Retry from
+    // the whole backing store even if no widget changes during the retry.
+    s->force_present=rc!=0;
     if(rc>0) nsh_invalidate(&s->frame,FRAME_PAINT);
     return rc;
 }
@@ -415,6 +443,7 @@ static void lost(surface_t *s) {
     nsh_wl_blur();
     ewwl_close(s->window);
     s->window=NULL;
+    if(dpi_active()) s->mapped=false;
     s->editor=s->contacts=0;
     s->configured=s->focus=s->shown=s->down=s->drag=s->pasting=false;
     memset(s->keys,0,sizeof(s->keys));
@@ -484,6 +513,8 @@ done:
         if(p11_daily_finish) p11_daily_finish();
         klog("P11_RENDER key=%s submitted=%u partial=%u retries=%u\n",
              p11->key,submitted,partial,backpressure);
+        if(dpi_active()) klog("P12_PAINT key=%s skipped=%u preview_draws=%u preview_reused=%u\n",
+            p11->key,skipped,preview_draws,preview_reused);
         p11_metrics("exit");
     }
     for(int i=0;i<NSH_MAX_WINDOWS;i++) destroy(&surfaces[i]);
