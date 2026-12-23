@@ -7,9 +7,11 @@
  *   sdk=system/build_aarch64/virt
  *   aarch64-none-elf-gcc -march=armv8-a -mno-outline-atomics -fPIC -O2 -std=c99 \
  *     -D__ewokos__=1 -DARCH_BOOST -I"$sdk/include" -c tools/tests/schedprobe.c -o /tmp/schedprobe.o
- *   aarch64-none-elf-ld -Ttext=100 /tmp/schedprobe.o -o "$sdk/rootfs/bin/schedprobe" \
+ *   aarch64-none-elf-ld -Ttext=100 /tmp/schedprobe.o -o /tmp/schedprobe \
  *     -L"$sdk/lib" --start-group -lewoksys -lc -lgloss -lopenlibm --end-group
- * Repack that rootfs and run /bin/schedprobe in the guest. Require PASS,
+ * Copy /tmp/schedprobe into bin/ in a disposable copy of the guest rootfs
+ * (porting.qemu/system/build_aarch64 after make basic). Repack the copy
+ * and run /bin/schedprobe in the four-core guest. Require PASS,
  * peak=2, cores_mask=14 and child=73. A timeout or missing result fails. */
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/sys.h>
