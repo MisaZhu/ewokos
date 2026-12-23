@@ -30,6 +30,7 @@ struct st_proc {
     proc_t *ipc_waiting_on;
     space_t *space;
     int block_by, wake_by, wake_pending;
+    uint64_t sid;
 };
 typedef void context_t;
 static struct { unsigned uptime_sec; } _kernel_info = {123};
@@ -56,7 +57,51 @@ static inline void ipc_waitq_link_tail(ipc_server_t *, ipc_queue_item_t *);
 proc_t *proc_ipc_wakeup(proc_t *);
 void proc_ipc_pool_park(context_t *, proc_t *, proc_t *, proc_t *);
 
+#ifdef PROCESS_LIMIT
+static void init_owner(proc_t *);
+static proc_t thread(proc_t *, int);
+static void capture(ipc_task_t *, proc_t *);
+
+static void test_thread_admission(void) {
+    space_t a = {0}, b = {0};
+    proc_t parent = {.space = &a, .sid = 1};
+    proc_t other = {.space = &b, .sid = 0x100000001ULL};
+    init_owner(&parent);
+    init_owner(&other);
+    proc_t first = thread(&parent, 11), second = thread(&parent, 12);
+    proc_t third = thread(&parent, 13), reused = thread(&other, 11);
+    assert(first.space == second.space && second.space == third.space);
+    assert(first.info.pid != second.info.pid && second.info.pid != third.info.pid);
+    assert(first.info.pid == reused.info.pid && first.info.uuid != reused.info.uuid);
+
+    ipc_server_t s = {.flags = IPC_MULTI_TASK, .multi_task = true};
+    assert(IPC_CLIENT_PROC_INFLIGHT_MAX == 2);
+    proc_t *threads[] = {&first, &second, &third};
+    for (unsigned i = 0; i < 3; ++i) {
+        ipc_task_t *slot = &s.tasks[i];
+        slot->uid = ++s.task_num;
+        slot->state = IPC_BUSY;
+        capture(slot, threads[i]);
+        assert(slot->client_process_id == parent.sid);
+        assert(deny(&s, slot) == (i == 2));
+    }
+    /* Same PID, new UUID and address space. The low 32 SID bits also match. */
+    capture(&s.tasks[2], &reused);
+    assert(s.tasks[2].client_process_id == other.sid && !deny(&s, &s.tasks[2]));
+    s.tasks[2] = (ipc_task_t){0};
+    --s.task_num;
+    assert(ipc_server_client_busy_locked(&s, third.info.pid, third.info.uuid, parent.sid, NULL));
+    s.tasks[0] = (ipc_task_t){0};
+    --s.task_num;
+    assert(!ipc_server_client_busy_locked(&s, third.info.pid, third.info.uuid, parent.sid, NULL));
+    puts("PASS thread identity capture, process limit, PID reuse and waiter retry");
+}
+#endif
+
 int main(void) {
+#ifdef PROCESS_LIMIT
+    test_thread_admission();
+#endif
     /* Four sparse slots, each empty, foreign, same PID or same identity. */
     for (unsigned pattern = 0; pattern < 256; ++pattern) {
         ipc_server_t s = {0};

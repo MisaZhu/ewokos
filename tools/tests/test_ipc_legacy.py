@@ -25,7 +25,7 @@ def build(revision=None):
     proc = source("src/proc.c")
     headers = source("include/kernel/ipc.h") + "\n" + source("include/procinfo.h")
     parts = []
-    for macro in ("IPC_CTX_MAX", "IPC_MULTI_CORE", "IPC_NON_RETURN",
+    for macro in ("IPC_CTX_MAX", "IPC_MULTI_CORE", "IPC_MULTI_TASK", "IPC_NON_RETURN",
                   "IPC_CLIENT_PROC_INFLIGHT_MAX", "IPC_WAKE_BATCH_LIMIT"):
         parts.append(re.search(r"^#define\s+" + macro + r"\s+\S+", headers + "\n" + ipc, re.M)[0])
     if "client_process_id" in ipc:
@@ -35,6 +35,22 @@ def build(revision=None):
         header = source("include/kernel/proc.h")
         begin = header.index("static inline uint64_t proc_process_id(")
         parts.append(header[begin:header.index("\n}", begin) + 2])
+        # Feed the existing dispatch fixture via the actual thread and request
+        # identity assignments. Hand-built slots alone miss capture regressions.
+        parts += [
+            "static void init_owner(proc_t *proc) {",
+            re.search(r"proc->space->process_id = [^;]+;", proc)[0], "}",
+            "static uint32_t _proc_uuid;",
+            "static proc_t thread(proc_t *parent, int index) {",
+            "proc_t task = {0}, *proc = &task;",
+            re.search(r"proc->info.uuid = [^;]+;\s*proc->info.pid = [^;]+;", proc)[0],
+            re.search(r"proc->space = parent->space;", proc)[0],
+            "return task; }",
+            "static void capture(ipc_task_t *ipc, proc_t *client_proc) {",
+            re.search(r"ipc->client_pid = client_proc->[^;]+;\s*"
+                      r"ipc->client_uuid = [^;]+;\s*ipc->client_process_id = [^;]+;", ipc)[0],
+            "}",
+        ]
     for name in ("ipc_waitq_unlink", "ipc_waitq_link_tail", "ipc_waitq_pop", "ipc_wait_item_clear_server",
                  "ipc_server_client_busy_locked", "ipc_server_client_proc_count_locked",
                  "proc_ipc_wakeup"):
