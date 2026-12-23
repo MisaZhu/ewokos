@@ -61,6 +61,29 @@ class ReleaseTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'invalid guest home'):
                 wl.manifest(dest, 'no')
 
+    def test_p11_opt_in(self):
+        self.publish()
+        selected = self.current.resolve()
+        root = selected / 'rootfs'
+        flag = root / 'etc/wayland-p11'
+        self.assertFalse(flag.exists())
+        with self.assertRaisesRegex(RuntimeError, 'P11 needs NSH'):
+            wl.publish(SimpleNamespace(target='wayland', arch='test', sdk='sdk', make='make',
+                                       nsh='no', p11='yes'), self.store)
+        self.assertEqual(self.current.resolve(), selected)
+        flag.write_bytes(b'1')
+        with self.assertRaisesRegex(RuntimeError, 'invalid P11 selector'):
+            wl.p11_policy(root, True)
+        flag.write_bytes(b'1\n')
+        resources = root / 'apps/nsh/res/p11'
+        resources.mkdir(parents=True)
+        for key in wl.P11_ENTRIES:
+            (resources / (key + '.tsx')).write_text(key)
+        with self.assertRaisesRegex(RuntimeError, 'missing P11 resource ui'):
+            wl.p11_policy(root, True)
+        (resources / 'ui.tsx').write_text('ui')
+        wl.p11_policy(root, True)
+
     def test_previous_release(self):
         self.publish()
         old = self.current.resolve()
