@@ -223,6 +223,22 @@ OBJ_DIRS = $(sort $(dir $(LIB_EWOKSYS_OBJS)))
 
 all: prep_obj_dirs $(EWOKSYS) install_headers
 
+# Rebuild the router on profile changes, including a return to production.
+REGION_TRACE_MODE := $(if $(filter 1,$(IPC_REGION_TRACE)),1,0)
+REGION_TRACE_STAMP := $(ARCH)/ewoksys/src/build-region-trace-$(REGION_TRACE_MODE)
+ifeq ($(wildcard $(REGION_TRACE_STAMP)),)
+.PHONY: $(REGION_TRACE_STAMP)
+$(EWOKSYS): $(REGION_TRACE_STAMP)
+endif
+$(REGION_TRACE_STAMP):
+	@mkdir -p $(@D)
+	@rm -f $(@D)/build-region-trace-0 $(@D)/build-region-trace-1
+	@touch $@
+$(ARCH)/ewoksys/src/ipc_router.o: $(REGION_TRACE_STAMP)
+ifeq ($(REGION_TRACE_MODE),1)
+$(ARCH)/ewoksys/src/ipc_router.o: CFLAGS += -DIPC_REGION_TRACE=1
+endif
+
 # Bootstrap old object trees without .d files. Both sides allocate or
 # initialize ipc_io_pending_t and must agree on its size.
 $(ARCH)/ewoksys/src/ipc_router.o: ewoksys/src/ipc_route_cost.h
