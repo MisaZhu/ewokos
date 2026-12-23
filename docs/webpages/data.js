@@ -248,9 +248,10 @@ window.KUDA_MAP = {
     items: [
       { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the six BSPs.",       foot: "the floor everything else stands on" },
       { path: "projects/kudacc", name: "kudacc",  desc: "Retargetable CUDA compiler: one .cu to five images, packed into kfatbin.",            foot: "nv · qc · v3d · rv · amdgpu" },
-      { path: "projects/llm",    name: "llm",     desc: "Hand-written GGUF inference; CLI plus llm_server with an OpenAI-compatible API.",     foot: "llama / mistral / qwen2 / qwen3" },
+      { path: "projects/llm",    name: "llm",     desc: "Hand-written GGUF inference; CLI plus llm_server with an OpenAI-compatible API.",     foot: "10 arch traits: llama / qwen / gemma / phi3 families" },
       { path: "projects/PyTorch",name: "PyTorch", desc: "A torch subset: tensors, matmul, norms, nn; device \"kuda\" (\"cuda\" aliases it).",  foot: "q4_k / q6_k weights via KUDA GEMV" },
-      { path: "projects/vLLM",   name: "vLLM",    desc: "A serving subset: continuous batching, paged KV, prefix cache, OpenAI HTTP server.",  foot: "built on the torch subset" }
+      { path: "projects/vLLM",   name: "vLLM",    desc: "A serving subset: continuous batching, paged KV, prefix cache, OpenAI HTTP server.",  foot: "7 dense archs (llama → gemma2 / phi3) on the torch subset" },
+      { path: "projects/SGLang", name: "SGLang",  desc: "RadixAttention serving: page-granular radix KV cache, cache-aware LPM scheduler, native /generate + OpenAI routes.", foot: "pure Python importing vLLM — no C module of its own" }
     ]
   },
 
@@ -293,7 +294,7 @@ window.KUDA_MAP = {
   ],
 
   footer: {
-    source: "source: github.com/MisaZhu/ewokos — hardwares/*/*/system/libs/kuda · projects/{kuda,kudacc,llm,PyTorch,vLLM}",
+    source: "source: github.com/MisaZhu/ewokos — hardwares/*/*/system/libs/kuda · projects/{kuda,kudacc,llm,PyTorch,vLLM,SGLang}",
     caption: "kuda / kudacc platform map"
   }
 };
