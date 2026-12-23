@@ -2,6 +2,7 @@
 #include <mm/mmu.h>
 #include <kernel/hw_info.h>
 #include <kernel/core.h>
+#include "virt_mpidr.h"
 
 /*
  * GICv3 driver for the QEMU virt machine (machine.virt).
@@ -12,8 +13,10 @@
  *
  * QEMU virt layout (all inside the MMIO_BASE -> 0x08000000 256MB window):
  *   GICD 0x08000000, GICR 0x080A0000, redistributor stride 0x20000.
- *   CPU affinities are Aff0 = core index (MPIDR 0x0..N-1, Aff1 = 0), so
- *   SGIs target the Aff0 target-list bits, not Aff1 like SC8280XP.
+ *   Redistributor frames are laid out in vCPU index order, so logical core
+ *   ids index them directly. MPIDR is packed 16 cores per Aff1
+ *   (virt_cpu_mp_affinity, see virt_mpidr.h): SGIs need both the Aff0
+ *   target-list bit and the Aff1 field past core 15.
  *
  * Interrupt model used by EwokOS:
  *   - SGIs/PPIs (INTID < 32) live in each core's redistributor,
@@ -314,10 +317,13 @@ void gic_v3_send_sgi(int core, int irq) {
     if (core < 0 || core >= (int)CPU_MAX_CORES)
         return;
     /*
-     * QEMU virt CPUs are MPIDR 0x0..N-1 (Aff0 = core index, Aff1 = 0),
-     * so select the target through the Aff0 target-list bits.
+     * QEMU virt packs MPIDR with 16 cores per Aff1 (virt_cpu_mp_affinity,
+     * mirroring the 16-bit ICC_SGI1R target list): target-list bit =
+     * core % 16, Aff1 field (bits 23:16) = core / 16.
      */
-    uint64_t val = (1ULL << core) | ((uint64_t)(irq & 0xF) << 24);
+    uint64_t val = (1ULL << (core % VIRT_CPUS_PER_CLUSTER)) |
+        ((uint64_t)(core / VIRT_CPUS_PER_CLUSTER) << 16) |
+        ((uint64_t)(irq & 0xF) << 24);
     /* Publish ready-queue and need_resched stores before the target handles
      * the SGI (ordering required by GICv3, same as Linux gic_ipi_send_mask). */
     __asm__ volatile("dsb ishst" ::: "memory");
