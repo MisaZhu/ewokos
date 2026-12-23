@@ -10,8 +10,14 @@ static inline int dpi_init(const char *argv0) {
     if((!argv0 || strncmp(argv0,P12_STAGE,sizeof(P12_STAGE)-1)) && !dpi_selector()) return 0;
     int code=0;
     unsigned action=0;
-    if(!session_query(DPI_QUERY,&code,&action) && action==DPI_QUERY && dpi_valid(code))
-        ew_dpi_profile=code;
-    return dpi_active();
+    for(int i=0;i<3;i++) {
+        if(!session_query(DPI_QUERY,&code,&action) && action==DPI_QUERY && dpi_valid(code)) {
+            ew_dpi_profile=code;
+            klog("NSH_DPI scale=%d font=%d touch=%d large=%d\n",dpi_scale(),dpi_font(),dpi_touch(),dpi_large());
+            return 1;
+        }
+        usleep(50000);
+    }
+    return -1;
 }
 #endif

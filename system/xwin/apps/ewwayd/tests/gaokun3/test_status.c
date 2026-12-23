@@ -66,6 +66,13 @@ int main(void) {
     handshake=0;
     assert(run_status());
     handshake=902;
+    assert(version(P12 "ewwayd gk-native")==12 && !version(P12 "ewwayd-old"));
+    assert(mode_index(P12 "wlnsh --p11 settings")==2 && mode_index(P12 "wlnsh --p11 media ")==8);
+    strcpy(tasks[2].cmd,P12 "ewwayd gk-native");
+    strcpy(tasks[7].cmd,P12 "wlnsh --p11 desktop");
+    assert(!run_status());
+    strcpy(tasks[7].cmd,P12 "wlnsh --p11 notes");
+    assert(run_status());
     assert(version(P11 "ewwayd gk-native")==11 && !version(P11 "ewwayd-old"));
     assert(mode_index(P11 "wlnsh --p11 files")==0 && mode_index(P11 "wlnsh --p11 media ")==8);
     assert(mode_index(P11 "wlnsh --p11 files extra")==-1);

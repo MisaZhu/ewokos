@@ -3,6 +3,47 @@ import { Window } from "nsh/desktop";
 import { Page, Button, Label, Row, Card, tr } from "./ui";
 
 const call=(globalThis as any).nativeDaily;
+const enabled=!!(globalThis as any).p12Active;
+const display=signal(false),draft=signal(enabled?call("dpi"):3111),message=signal("");
+function choose(place:number,n:number) {
+  draft.set(draft()+(n-Math.floor(draft()/place)%10)*place);
+  message.set("");
+}
+function save(){
+  message.set(call("dpi-save",String(draft()))?
+    tr("Saved for next session","已保存，下次会话生效"):tr("Could not save","保存失败"));
+}
+function Display(){
+  const code=draft();
+  const toggle=(place:number,label:string)=>{
+    const selected=Math.floor(code/place)%10;
+    return <Row>
+      <Label text={label} style={{flex:1}}/>
+      <Button primary={!!selected} label={selected?tr("On","开"):tr("Off","关")}
+        style={{width:100}} onPress={()=>choose(place,1-selected)}/>
+    </Row>;
+  };
+  return <Page title={tr("Display and fonts","显示与字体")}>
+    <Card>
+      <Label text={tr("Display scale","显示缩放")}/>
+      <Row>{[100,150,200].map((s,i)=>
+        <Button key={s} style={{flex:1}} primary={Math.floor(code/1000)===i+1}
+          label={s+"%"} onPress={()=>choose(1000,i+1)}/>)}</Row>
+      <Label text={tr("Text size","字体大小")}/>
+      <Row>{[90,100,110,120,130].map((s,i)=>
+        <Button key={s} style={{flex:1,paddingHorizontal:0}} primary={Math.floor(code/100)%10===i}
+          label={s+"%"} onPress={()=>choose(100,i)}/>)}</Row>
+      {toggle(10,tr("Touch optimization","触摸优化"))}
+      {toggle(1,tr("Large window controls","大尺寸窗口按钮"))}
+    </Card>
+    <Label text={message()||tr("Applies next Wayland session","下次 Wayland 会话生效")}/>
+    <Row>
+      <Button label={tr("Back","返回")} onPress={()=>display.set(false)}/>
+      <Button label={tr("Defaults","默认值")} onPress={()=>{draft.set(3111);message.set("");}}/>
+      <Button primary label={tr("Save","保存")} onPress={save}/>
+    </Row>
+  </Page>;
+}
 function App() {
   const values=signal([-1,-1,-1,0]),initial=signal<number[]|null>(null);
   function refresh() {
@@ -26,6 +67,7 @@ function App() {
   function restore() {
     initial()?.slice(0,3).forEach((v,i)=>{if(v>=0&&v!==values()[i])change(i,v);});
   }
+  if(display()) return <Display/>;
   return <Page title={tr("Desktop settings","桌面设置")}>
     {[tr("Appearance","外观"),tr("Volume","音量"),tr("Brightness","亮度")].map((name,i)=>{
       const v=values()[i];
@@ -38,7 +80,10 @@ function App() {
             <Button label={delta<0?"-10":"+10"} onPress={()=>change(i,v+delta)}/>)}</Row>}
       </Row></Card>;
     })}
-    <Button label={tr("Restore","恢复初始设置")} onPress={restore}/>
+    {enabled?<Row>
+      <Button label={tr("Restore","恢复初始设置")} onPress={restore}/>
+      <Button primary label={tr("Display and fonts","显示与字体")} onPress={()=>display.set(true)}/>
+    </Row>:<Button label={tr("Restore","恢复初始设置")} onPress={restore}/>}
   </Page>;
 }
 mount(()=><Window id="main" renderer="nsh-xwin">{App}</Window>);

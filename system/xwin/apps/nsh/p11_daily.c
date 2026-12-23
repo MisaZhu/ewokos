@@ -308,9 +308,17 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
     }
     return JS_NULL;
 }
+#include "../ewwayd/dpi-prefs.h"
 enum { DOCUMENTS,TERMINAL,SETTINGS,CALENDAR,NOTES };
 static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,const char *value) {
     if(mode==SETTINGS) {
+        if(dpi_active() && !strcmp(op,"dpi")) return JS_NewInt32(ctx,dpi_load());
+        if(dpi_active() && !strcmp(op,"dpi-save")) {
+            if(strlen(arg)!=4 || strspn(arg,"0123456789")!=4) return JS_FALSE;
+            int code=atoi(arg),ok=dpi_save(code);
+            klog("WL_DPI_SAVE requested=%d active=%d verified=%d\n",code,EW_DPI_STATE,ok);
+            return JS_NewBool(ctx,ok);
+        }
         if(!strcmp(op,"set")) {
             int k=atoi(arg),v=atoi(value);
             if(k<0 || k>2 || current[k]<0 || (k==2 && !current[3])) return JS_FALSE;

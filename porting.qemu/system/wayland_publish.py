@@ -56,6 +56,10 @@ P11_ENTRIES = ('desktop notes calc palette files terminal settings images editor
 
 def p11_policy(root, nsh, compare_source=False):
     selector = root / 'etc/wayland-p11'
+    dpi = root / 'etc/wayland-p12'
+    if dpi.exists():
+        require(dpi.read_bytes() == b'1\n', 'invalid P12 selector')
+        require(selector.exists(), 'P12 needs P11 selector')
     if not selector.exists():
         return
     require(nsh, 'P11 needs NSH=yes')
@@ -95,7 +99,9 @@ def policy(root, nsh, compare_source=False, daily=True):
 
 def build(args, dest):
     # x_sys writes to SDK/rootfs by convention. Isolate any existing build.
-    p11 = getattr(args, 'p11', 'no') == 'yes'
+    p12 = getattr(args, 'p12', 'no') == 'yes'
+    require(not p12 or args.nsh == 'yes', 'P12 needs NSH=yes')
+    p11 = p12 or getattr(args, 'p11', 'no') == 'yes'
     require(not p11 or args.nsh == 'yes', 'P11 needs NSH=yes')
     sdk = Path(args.sdk).resolve()
     sdk.mkdir(parents=True, exist_ok=True)
@@ -120,6 +126,10 @@ def build(args, dest):
         (root / 'etc/cap.json').write_text(cap)
         selector = root / 'etc/wayland-p11'
         require(not selector.exists() and not selector.is_symlink(), 'unexpected P11 selector')
+        dpi = root / 'etc/wayland-p12'
+        require(not dpi.exists() and not dpi.is_symlink(), 'unexpected P12 selector')
+        if p12:
+            dpi.write_bytes(b'1\n')
         if p11:
             selector.write_bytes(b'1\n')
         shutil.move(root, dest / 'rootfs')
@@ -206,6 +216,8 @@ def manifest(dest, nsh, check_home=True, daily=True):
     data = dict(nsh=nsh, files=files, modes=permissions, image_sha256=sha)
     if daily:
         data['desktop_apps'] = 9
+    if 'etc/wayland-p12' in files:
+        data['p12'] = True
     if 'etc/wayland-p11' in files:
         data['p11_entries'] = P11_ENTRIES
     if home:
@@ -314,6 +326,7 @@ def main():
     args.add_argument('target', choices=('wayland', 'wayland-sd', 'wayland-verify', 'wayland-rollback', 'wayland-prune'))
     for name in ('arch', 'fs', 'sdk', 'nsh', 'make'):
         args.add_argument('--' + name, required=True)
+    args.add_argument('--p12', choices=('yes', 'no'), default='no')
     args.add_argument('--p11', choices=('yes', 'no'), default='no')
     flags = os.environ.get('MAKEFLAGS', '').split(' ', 1)[0]
     if not flags.startswith('--') and any(f in flags for f in 'nqt'):
