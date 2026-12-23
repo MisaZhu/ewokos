@@ -12,6 +12,7 @@
 #define SO_SNDTIMEO 0x1005
 #define SO_RCVTIMEO 0x1006
 #define SO_ERROR    0x1007
+#define SO_TYPE     0x1008
 
 #define TCP_NODELAY 0x01
 
@@ -60,6 +61,9 @@ struct sock {
      * refuse access to a recycled slot now owned by a different connection.
      */
     uint32_t desc_gen;
+    /* Peer of a connected datagram socket, protected by socks_lock. */
+    struct ip_endpoint foreign;
+    int connected;
     // For RAW sockets
     struct icmp_packet *recv_queue;
     struct icmp_packet *recv_queue_tail;
@@ -114,6 +118,10 @@ extern int
 sock_accept(int id, struct sockaddr *addr, int *addrlen);
 extern int
 sock_connect(int id, const struct sockaddr *addr, int addrlen);
+extern int
+sock_getname(int id, struct sockaddr *addr, int *addrlen);
+extern int
+sock_getpeername(int id, struct sockaddr *addr, int *addrlen);
 extern ssize_t
 sock_recv(int id, void *buf, size_t n);
 extern ssize_t

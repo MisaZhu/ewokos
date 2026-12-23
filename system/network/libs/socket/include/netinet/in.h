@@ -2,10 +2,16 @@
 #define	_NETINET_IN_H	1
 
 #include <stdint.h>
+#include <sys/types.h>
 
 typedef uint32_t in_addr_t;
 typedef uint32_t socklen_t;
 
+/*
+ * POSIX layout with the historic EwokOS s_un aliases kept for existing
+ * sources.  sin_family/sa_family live at offset 0, matching netd's internal
+ * sockaddr so userland and the stack agree without conversion.
+ */
 typedef struct in_addr {
   union {
     struct {
@@ -19,7 +25,8 @@ typedef struct in_addr {
       uint16_t s_w2;
     } s_un_w;
     uint32_t s_addr;
-  } s_un;
+    struct { uint32_t s_addr; } s_un;
+  };
 } IN_ADDR, *PIN_ADDR, *LPIN_ADDR;
 
 /* POSIX layout (family first, no BSD sin_len): sockaddr_in is marshalled
@@ -163,6 +170,8 @@ enum
 #define INADDR_MAX_LOCAL_GROUP  ((in_addr_t) 0xe00000ff) /* 224.0.0.255 */
 
 #define INET_ADDRSTRLEN 16
+#define IN6ADDR_ANY_INIT { { { 0 } } }
+extern const struct in6_addr in6addr_any;
 
 #define  __bswap_32(x)	((((x)>>24)&0xff) | \
 					(((x)<<8)&0xff0000) | \

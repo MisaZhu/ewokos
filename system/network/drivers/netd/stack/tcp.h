@@ -42,6 +42,8 @@ tcp_bind(int id, struct ip_endpoint *local, int reuseaddr);
 extern int
 tcp_connect(int id, struct ip_endpoint *foreign);
 extern int
+tcp_get_endpoints(int id, uint32_t gen, struct ip_endpoint *local, struct ip_endpoint *foreign);
+extern int
 tcp_listen(int id, int backlog);
 extern int
 tcp_accept(int id, struct ip_endpoint *foreign);

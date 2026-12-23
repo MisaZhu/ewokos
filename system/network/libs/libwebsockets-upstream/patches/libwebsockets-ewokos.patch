@@ -1,0 +1,150 @@
+--- a/lib/plat/unix/unix-init.c	2026-10-30 19:39:27
++++ b/lib/plat/unix/unix-init.c	2026-11-05 10:21:47
+@@ -213,9 +213,9 @@
+ #endif
+ 	context->fd_random = fd;
+ 	if (context->fd_random < 0) {
+-		lwsl_err("Unable to open random device %s %d, errno %d\n",
+-			 SYSTEM_RANDOM_FILEPATH, context->fd_random, errno);
+-		return 1;
++		/* EwokOS has no /dev/urandom: LWS_WITH_EWOKOS supplies the RNG */
++		lwsl_notice("random device %s unavailable (%d), using platform RNG\n",
++			    SYSTEM_RANDOM_FILEPATH, errno);
+ 	}
+ 
+ #if defined(LWS_WITH_TLS_KEYLOG) && !defined(__COVERITY__) && \
+--- a/lib/plat/unix/unix-misc.c	2026-10-30 19:39:27
++++ b/lib/plat/unix/unix-misc.c	2026-11-05 10:21:47
+@@ -59,9 +59,16 @@
+ #endif
+ }
+ 
++#if defined(LWS_WITH_EWOKOS)
++int lws_ewokos_get_random(void *buf, size_t len);
++#endif
++
+ size_t
+ lws_plat_get_random(struct lws_context *context, void *buf, size_t len)
+ {
++#if defined(LWS_WITH_EWOKOS)
++	return lws_ewokos_get_random(buf, len);
++#else
+ #if defined(__COVERITY__)
+ 	memset(buf, 0, len);
+ 	return len;
+@@ -98,6 +105,7 @@
+ 
+ 	return done;
+ #endif
++#endif /* !LWS_WITH_EWOKOS */
+ }
+ 
+ void lwsl_emit_syslog(int level, const char *line)
+--- a/lib/tls/openssl/openssl-client.c	2026-10-30 19:39:27
++++ b/lib/tls/openssl/openssl-client.c	2026-11-05 10:58:54
+@@ -411,9 +411,20 @@
+ 		if (CyaSSL_check_domain_name(wsi->io->tls.ssl, hostname) !=
+ 								SSL_SUCCESS)
+ #else
++#if defined(LWS_WITH_EWOKOS)
++		/*
++		 * wolfSSL_check_domain_name() does not consider IP SANs;
++		 * EwokOS certificates are commonly addressed by IP.
++		 */
++		if ((lws_tls_client_host_is_literal(hostname) ?
++		     wolfSSL_check_ip_address(wsi->io->tls.ssl, hostname) :
++		     wolfSSL_check_domain_name(wsi->io->tls.ssl, hostname)) !=
++								SSL_SUCCESS)
++#else
+ 		if (wolfSSL_check_domain_name(wsi->io->tls.ssl, hostname) !=
+ 								SSL_SUCCESS)
+ #endif
++#endif
+ 		{
+ 			lwsl_err("%s: unable to bind peer cert check to '%s'\n",
+ 				 __func__, hostname);
+@@ -438,6 +449,16 @@
+ #endif
+ #endif /* USE_WOLFSSL */
+ 
++#if defined(LWS_WITH_EWOKOS) && defined(USE_WOLFSSL)
++	/*
++	 * EwokOS wolfSSL is built with WOLFSSL_USER_IO, so wolfSSL's socket
++	 * BIO is not compiled in.  SSL_set_fd() records rfd/wfd and the IO
++	 * contexts; the CTX-registered user IO callbacks below drive TLS.
++	 */
++	SSL_set_fd(wsi->io->tls.ssl,
++		   (int)(lws_intptr_t)wsi->io->desc.sockfd);
++	wolfSSL_set_using_nonblock(wsi->io->tls.ssl, 1);
++#else
+ 	wsi->io->tls.client_bio = BIO_new_socket((int)(lws_intptr_t)wsi->io->desc.sockfd,
+ 					     BIO_NOCLOSE);
+ 	SSL_set_bio(wsi->io->tls.ssl, wsi->io->tls.client_bio, wsi->io->tls.client_bio);
+@@ -451,6 +472,7 @@
+ #else
+ 	BIO_set_nbio(wsi->io->tls.client_bio, 1); /* nonblocking */
+ #endif
++#endif
+ 
+ #if (defined(LWS_HAVE_SSL_set_alpn_protos) || defined(OPENSSL_IS_AWSLC)) && \
+     (defined(LWS_HAVE_SSL_get0_alpn_selected) || defined(OPENSSL_IS_AWSLC))
+@@ -1069,6 +1091,11 @@
+ 			error, es);
+ 		return 1;
+ 	}
++
++#if defined(LWS_WITH_EWOKOS) && defined(USE_WOLFSSL)
++	wolfSSL_CTX_SetIORecv(vh->tls.ssl_client_ctx, lws_ewokos_ssl_recv);
++	wolfSSL_CTX_SetIOSend(vh->tls.ssl_client_ctx, lws_ewokos_ssl_send);
++#endif
+ 
+ 	SSL_CTX_set_ex_data(vh->tls.ssl_client_ctx,
+ 				openssl_SSL_CTX_private_data_index,
+--- a/lib/tls/openssl/openssl-server.c	2026-10-30 19:39:27
++++ b/lib/tls/openssl/openssl-server.c	2026-11-05 10:40:21
+@@ -727,6 +727,12 @@
+ 		return 1;
+ 	}
+ 	tls->ssl_ctx = SSL_CTX_new(method);	/* create context */
++#if defined(LWS_WITH_EWOKOS) && defined(USE_WOLFSSL)
++	if (tls->ssl_ctx) {
++		wolfSSL_CTX_SetIORecv(tls->ssl_ctx, lws_ewokos_ssl_recv);
++		wolfSSL_CTX_SetIOSend(tls->ssl_ctx, lws_ewokos_ssl_send);
++	}
++#endif
+ 	if (!tls->ssl_ctx) {
+ 		const char *s;
+ 		char buf[256];
+--- a/lib/sansio/socks5-client.c	2026-10-30 19:39:27
++++ b/lib/sansio/socks5-client.c	2026-11-05 11:10:00
+@@ -213,6 +213,10 @@
+ 
+ 	/* socks proxy */
+ 	if (info->socks_proxy_address) {
++		/* An empty address explicitly disables the proxy, as
++		 * http_proxy_address does; keep the env fallback out of it. */
++		if (!info->socks_proxy_address[0])
++			return 0;
+ 		/* override for backwards compatibility */
+ 		if (info->socks_proxy_port)
+ 			vh->socks_proxy_port = info->socks_proxy_port;
+--- a/lib/misc/cache-ttl/file.c	2026-10-30 19:39:27
++++ b/lib/misc/cache-ttl/file.c	2026-11-05 11:31:00
+@@ -828,12 +828,16 @@
+ 	close(ctx.fdt);
+ 	ctx.fdt = -1;
+ 
+-#if defined(WIN32)
++#if defined(WIN32) || defined(LWS_WITH_EWOKOS)
+ 	/*
+ 	 * On Windows, unlink / rename fail while fd holds the original
+ 	 * file open for reading.  Close it first so the replace can
+ 	 * succeed.  nsc_backing_close_unlock() checks fd >= 0, so
+ 	 * setting it to -1 makes the later close a safe no-op.
++	 *
++	 * EwokOS's VFS also mishandles replacing a non-empty file that is
++	 * still open: the rename reports success but the new jar reads back
++	 * empty, so close it first there too.
+ 	 */
+ 	close(fd);
+ 	fd = -1;

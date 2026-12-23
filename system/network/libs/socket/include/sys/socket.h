@@ -10,6 +10,12 @@
 #define SO_RCVTIMEO 0x1006
 #define SO_ERROR    0x1007
 #define SO_KEEPALIVE 0x0008
+#define SO_BROADCAST 0x1003
+#define SO_LINGER    0x1004
+#define SO_RCVBUF    0x1009
+#define SO_SNDBUF    0x100a
+#define SO_REUSEPORT 0x100b
+#define MSG_CTRUNC   0x08
 
 /*
  * Standard recv/send flag constants (Linux values).  The current stack
@@ -35,6 +41,27 @@ struct sockaddr
 };
 
 #define h_addr h_addr_list[0] 
+
+struct cmsghdr {
+  uint32_t cmsg_len;
+  int cmsg_level;
+  int cmsg_type;
+};
+
+#define SCM_RIGHTS      1
+#define SCM_CREDENTIALS 2
+#define CMSG_ALIGN(len) (((len) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
+#define CMSG_DATA(cmsg) ((unsigned char *)(cmsg) + CMSG_ALIGN(sizeof(struct cmsghdr)))
+#define CMSG_SPACE(len) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(len))
+#define CMSG_LEN(len)   (CMSG_ALIGN(sizeof(struct cmsghdr)) + (len))
+#define CMSG_FIRSTHDR(msg) ((msg)->msg_controllen >= sizeof(struct cmsghdr) ? \
+    (struct cmsghdr *)(msg)->msg_control : (struct cmsghdr *)0)
+#define CMSG_NXTHDR(msg, cmsg) ((cmsg) == 0 ? CMSG_FIRSTHDR(msg) : \
+    (((unsigned char *)(cmsg) + CMSG_ALIGN((cmsg)->cmsg_len) + \
+      CMSG_ALIGN(sizeof(struct cmsghdr)) > \
+      (unsigned char *)(msg)->msg_control + (msg)->msg_controllen) ? \
+     (struct cmsghdr *)0 : \
+     (struct cmsghdr *)((unsigned char *)(cmsg) + CMSG_ALIGN((cmsg)->cmsg_len))))
 
 struct hostent {
      char  *h_name;         /* official name of host */
@@ -112,6 +139,10 @@ struct msghdr {
 #define SOCK_STREAM   1
 #define SOCK_DGRAM    2
 #define SOCK_RAW      3
+#define SOCK_SEQPACKET 5
+#define SOCK_CLOEXEC  0x80000
+#define SOCK_NONBLOCK 0x800
+#define SOCK_TYPE_MASK (~(SOCK_CLOEXEC | SOCK_NONBLOCK))
 
 /* Maximum listen() backlog accepted by the netd stack. */
 #define SOMAXCONN     128
@@ -122,6 +153,10 @@ struct msghdr {
 /* Address-family constants only: the netd stack is IPv4-only and has no
  * unix-domain transport; code may still reference these in comparisons. */
 #define AF_INET6  10
+#define PF_LOCAL AF_LOCAL
+#define PF_UNSPEC AF_UNSPEC
+#define PF_INET AF_INET
+#define PF_INET6 AF_INET6
 
 
 #define NETD_SET_PROTOL    0
@@ -145,6 +180,8 @@ struct msghdr {
 /* Batch receive: one IPC returns up to `max` datagrams as
    [i32 count][ (i32 len, i32 addrlen, payload, addr) * count ][i32 errno]. */
 #define SOCK_RECVFROM_BATCH 15
+#define SOCK_GETNAME    16
+#define SOCK_GETPEER    17
 
 #define SOCK_REQUEST    100
 #define SOCK_ACK        101
