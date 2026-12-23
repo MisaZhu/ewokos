@@ -83,7 +83,53 @@ static void invalidate_regions(ipc_conn_t conn) {
             retire(&regions[i]);
 }
 
+/* Enable IPC_REGION_TRACE=1 for the 32 KiB synchronous ipcbench run.
+ * ipc_region_call now fuses submission and waiting, so report one call
+ * interval. Keep stamps local to the request and print only at trim. */
+#if defined(IPC_REGION_TRACE) && IPC_REGION_TRACE
+#include <stdio.h>
+#define TRACE_ARG(arg) , arg
+#define TRACE_MARK(i) do { if(trace && kernel_tic_nsec(&trace[i])) trace[i] = 0; } while(0)
+static uint32_t spans[32][8];
+static unsigned captured;
+
+static void capture_region(const uint64_t* trace) {
+    uint32_t row[8];
+    for(unsigned i = 0; i < 8; i++) {
+        if(!trace[i] || trace[i+1] < trace[i] || trace[i+1] - trace[i] > UINT32_MAX)
+            return;
+        row[i] = trace[i+1] - trace[i];
+    }
+    pthread_mutex_lock(&lock);
+    if(captured < 32)
+        memcpy(spans[captured++], row, sizeof(row));
+    pthread_mutex_unlock(&lock);
+}
+
+static void report_regions(void) {
+    uint32_t rows[32][8];
+    int saved = errno;
+    pthread_mutex_lock(&lock);
+    unsigned n = captured;
+    memcpy(rows, spans, n * sizeof(rows[0]));
+    captured = 0;
+    pthread_mutex_unlock(&lock);
+    for(unsigned i = 0; i < n; i++) {
+        uint32_t* a = rows[i];
+        printf("region-ns: n=%u resolve=%u route=%u acquire=%u clear=%u call=%u stats=%u copy=%u release=%u\n",
+            i, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+    }
+    errno = saved;
+}
+#else
+#define TRACE_ARG(arg)
+#define TRACE_MARK(i) ((void)0)
+#endif
+
 void ipc_router_trim_regions(void) {
+#if defined(IPC_REGION_TRACE) && IPC_REGION_TRACE
+    report_regions();
+#endif
     pthread_mutex_lock(&lock);
     invalidate_regions(0);
     memset(read_costs, 0, sizeof(read_costs));
@@ -436,16 +482,22 @@ void ipc_router_stats(ipc_route_stats_t* out) {
 /* A non-NULL completion requests a synchronous Region round trip.
  * AIO always uses separate submission and collection. */
 static int begin_io(int pid, int fd, fsinfo_t* info, off_t offset,
-        void* data, ipc_io_request_t* q, ipc_io_pending_t* pending, int* completion) {
+        void* data, ipc_io_request_t* q, ipc_io_pending_t* pending, int* completion TRACE_ARG(uint64_t* trace)) {
     ipc_service_t service;
     ipc_buffer_t b = {0};
     if(!data || !q->size || q->dma || q->size > IPC_BUFFER_MAX_SIZE)
         return 0;
     int policy = ipc_router_get_mode();
+#if defined(IPC_REGION_TRACE) && IPC_REGION_TRACE
+    if(policy != IPC_MODE_REGION || q->size != 32768 || q->operation != IPC_IO_READ)
+        trace = NULL;
+#endif
+    TRACE_MARK(0);
     uint32_t read_size = policy != IPC_MODE_PACKET && q->operation == IPC_IO_READ &&
         q->size > IPC_IO_INLINE_MAX && q->size <= REGION_LIMIT ? q->size : 0;
     if(policy == IPC_MODE_LEGACY || lookup_service(pid, fd, &service, read_size))
         return 0;
+    TRACE_MARK(1);
     q->features = service.features;
     q->generation = service.conn;
     if(!(q->features & q->operation) || (q->features & q->required) != q->required)
@@ -488,18 +540,22 @@ static int begin_io(int pid, int fd, fsinfo_t* info, off_t offset,
             q->size <= REGION_LIMIT) {
         int hit = 0;
         pkt->rights = writing ? IPC_BUFFER_READ : IPC_BUFFER_RW;
+        TRACE_MARK(2);
         region_slot_t* slot = acquire_region(q, pkt->rights, &hit);
         if(slot) {
             pending->region_slot = slot - regions + 1;
             pending->staging = slot->buffer.addr;
+            TRACE_MARK(3);
             if(writing)
                 memcpy(pending->staging, data, q->size);
             else
                 memset(pending->staging, 0, slot->buffer.capacity);
             kernel_tic_nsec(&pending->start);
+            TRACE_MARK(4);
             int rc = completion ?
                 ipc_region_call(service.conn, pkt, slot->region, 0, q->size) :
                 ipc_region_submit(service.conn, pkt, slot->region, 0, q->size);
+            TRACE_MARK(5);
             /* Once the kernel has published a ticket, even an error on
              * return is final. Never send a second write via legacy I/O. */
             int accepted = !rc || (completion && pkt->env.reply);
@@ -555,17 +611,18 @@ static int begin_io(int pid, int fd, fsinfo_t* info, off_t offset,
 
 int ipc_router_begin(int pid, int fd, fsinfo_t* info, off_t offset,
         void* data, ipc_io_request_t* q, ipc_io_pending_t* pending) {
-    return begin_io(pid, fd, info, offset, data, q, pending, NULL);
+    return begin_io(pid, fd, info, offset, data, q, pending, NULL TRACE_ARG(NULL));
 }
 
 static int finish_io(ipc_io_pending_t* pending, ipc_io_request_t* q,
-        fsinfo_t* info, void* data, int rc) {
+        fsinfo_t* info, void* data, int rc TRACE_ARG(uint64_t* trace)) {
     ipc_packet_t* pkt = &pending->packet;
     ipc_route_t route = pending->route;
     ipc_io_header_t h;
     int result;
     /* No replay beyond this point, even on close or malformed replies. */
     result = -1;
+    TRACE_MARK(6);
     if(rc || pkt->length < sizeof(h) || pkt->result > (int)q->size)
         errno = EIO;
     else {
@@ -585,6 +642,7 @@ static int finish_io(ipc_io_pending_t* pending, ipc_io_request_t* q,
                 errno = result == VFS_ERR_RETRY ? EAGAIN : h.error;
         }
     }
+    TRACE_MARK(7);
     int saved = errno;
     if(pending->region_slot)
         release_region(pending, rc != 0);
@@ -596,24 +654,33 @@ static int finish_io(ipc_io_pending_t* pending, ipc_io_request_t* q,
     unsigned us = start && !kernel_tic_nsec(&end) && end >= start ? (end-start+999)/1000 : 0;
     ipc_router_sample(q, route, result);
     ipc_router_measure(route, result, 0, us);
+#if defined(IPC_REGION_TRACE) && IPC_REGION_TRACE
+    if(trace) {
+        TRACE_MARK(8);
+        capture_region(trace);
+    }
+#endif
     return result;
 }
 
 int ipc_router_finish(ipc_io_pending_t* pending, ipc_io_request_t* q,
         fsinfo_t* info, void* data) {
-    return finish_io(pending, q, info, data, ipc_packet_wait(&pending->packet));
+    return finish_io(pending, q, info, data, ipc_packet_wait(&pending->packet) TRACE_ARG(NULL));
 }
 
 int ipc_router_io(int pid, int fd, fsinfo_t* info, off_t offset,
         void* data, ipc_io_request_t* q, int* result) {
     ipc_io_pending_t pending;
     int completion = 0;
-    if(!begin_io(pid, fd, info, offset, data, q, &pending, &completion)) {
+#if defined(IPC_REGION_TRACE) && IPC_REGION_TRACE
+    uint64_t trace[9] = {0};
+#endif
+    if(!begin_io(pid, fd, info, offset, data, q, &pending, &completion TRACE_ARG(trace))) {
         /* Re-select only the legacy transports in dev_read/dev_write. */
         q->features = 0;
         return 0;
     }
     if(!pending.region_slot) completion = ipc_packet_wait(&pending.packet);
-    *result = finish_io(&pending, q, info, data, completion);
+    *result = finish_io(&pending, q, info, data, completion TRACE_ARG(trace[0] && pending.region_slot ? trace : NULL));
     return 1;
 }
