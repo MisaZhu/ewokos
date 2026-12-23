@@ -35,7 +35,13 @@
 #include <hid/hid_report.h>
 #include <hid/hid_joystick.h>
 #include <hid/hid_srv.h>
+#include "keyboard_snapshot.h"
+#include "keyboard_report.h"
 #include <pthread.h>
+
+extern bool bsp_usb_root_port_deferred(int port) __attribute__((weak));
+extern int bsp_usb_port_status(char* buf, int size) __attribute__((weak));
+extern int bsp_usb_hs2(char* buf, int size, int recover) __attribute__((weak));
 
 /* Older BSPs do not implement the QCOM8GEN3 MSC auto-mount policy hook. */
 extern void bsp_usb_set_msc_auto_mount(bool enabled) __attribute__((weak));
@@ -195,8 +201,13 @@ typedef struct {
     uint8_t depth;
     int root_port;       /* bsp flat root port this tree hangs off */
     uint64_t port_retry_ms[9]; /* per hub port: next allowed attach retry */
+    uint8_t root_misses;
     uint8_t hub_dead_polls;    /* consecutive scans the hub answered nothing */
     bsp_usb_dev_t* hdev;
+    uint16_t vid, pid;
+    const char* rvn_mode; /* MI_02 only, exposed by devices */
+    unsigned hid_count;
+    hid_candidate_t hid[USB_MAX_CANDIDATES];
 } usb_dev_t;
 
 typedef struct {
@@ -207,7 +218,10 @@ typedef struct {
     uint8_t ep_addr;
     uint16_t max_packet;
     uint8_t report_len;
-    uint8_t kbd_report_id;   /* report-ID keyboard / composite */
+    keyboard_layout_t keyboard;
+    uint8_t last_keys[HID_KEYBOARD_EVENT_SIZE];
+    bool keys_valid;
+    bool rvn_boot;
     uint8_t mouse_report_id; /* composite only */
     uint8_t joystick_report_id; /* composite: the gamepad collection's id */
     mouse_parser_t mouse;
@@ -231,6 +245,8 @@ typedef struct {
 
 static usb_dev_t _devs[USB_MAX_DEVS];
 static usb_input_dev_t _inputs[USB_MAX_INPUTS];
+#include "usb_ports.h"
+
 static uint64_t _next_scan_ms = 0;
 static uint32_t _idle_sleep_us = USB_IDLE_SLEEP_MIN_US;
 /* powerd sleep fan-out flag: set by the sleep/wake devcmd, read by usb_step */
@@ -285,6 +301,20 @@ static int usb_hid_set_idle(bsp_usb_dev_t* hdev, uint8_t iface) {
     setup.wValue = 0; /* duration 0: report only on change */
     setup.wIndex = iface;
     return bsp_usb_control_xfer(hdev, &setup, NULL, false);
+}
+
+/* HID SET_REPORT: used by the RVN-KB12 touchpad activation (Input Mode and
+ * the surface/button switches are Feature reports). */
+static int usb_hid_set_report(bsp_usb_dev_t* hdev, uint8_t iface,
+        uint8_t type, uint8_t id, const uint8_t* data, uint16_t len) {
+    usb_setup_pkt_t setup;
+    memset(&setup, 0, sizeof(setup));
+    setup.bmRequestType = USB_REQTYPE_CLASS_IFACE_OUT;
+    setup.bRequest = USB_REQ_SET_REPORT;
+    setup.wValue = (uint16_t)((type << 8) | id);
+    setup.wIndex = iface;
+    setup.wLength = len;
+    return bsp_usb_control_xfer(hdev, &setup, (void*)data, false);
 }
 
 static int usb_hub_port_status(bsp_usb_dev_t* hdev, uint8_t port,
@@ -367,6 +397,7 @@ static void usb_dev_remove(int idx) {
             memset(&_inputs[i], 0, sizeof(_inputs[i]));
         }
     }
+    keyboard_detach(idx);
     bsp_usb_msc_detach(_devs[idx].hdev);
     bsp_usb_bt_detach(_devs[idx].hdev);
     if (bsp_usb_uvc_detach != NULL)
@@ -396,55 +427,7 @@ static void usb_root_remove(int root_port) {
 
 /* ---------------- HID candidate parsing/registration ---------------- */
 
-static int usb_parse_candidates(const uint8_t* cfg, int cfg_len,
-        hid_candidate_t* candidates, int max_candidates) {
-    const usb_iface_desc_t* current_iface = NULL;
-    uint16_t current_report_desc_len = 0;
-    int count = 0;
-
-    for (int off = 0; off + 2 <= cfg_len; ) {
-        uint8_t len = cfg[off];
-        uint8_t type = cfg[off + 1];
-
-        if (len < 2 || off + len > cfg_len) {
-            break;
-        }
-
-        if (type == USB_DESC_INTERFACE && len >= sizeof(usb_iface_desc_t)) {
-            current_iface = (const usb_iface_desc_t*)(cfg + off);
-            current_report_desc_len = 0;
-        }
-        else if (type == USB_DESC_HID && current_iface != NULL && len >= sizeof(usb_hid_desc_t)) {
-            const usb_hid_desc_t* hid = (const usb_hid_desc_t*)(cfg + off);
-            current_report_desc_len = hid->wReportDescriptorLength;
-        }
-        else if (type == USB_DESC_ENDPOINT &&
-                current_iface != NULL &&
-                len >= sizeof(usb_ep_desc_t) &&
-                current_iface->bInterfaceClass == USB_CLASS_HID) {
-            const usb_ep_desc_t* ep = (const usb_ep_desc_t*)(cfg + off);
-
-            if ((ep->bEndpointAddress & USB_ENDPOINT_IN) != 0 &&
-                    (ep->bmAttributes & 0x3u) == USB_ENDPOINT_XFER_INTERRUPT &&
-                    count < max_candidates) {
-                candidates[count].valid = true;
-                candidates[count].iface_num = current_iface->bInterfaceNumber;
-                candidates[count].subclass = current_iface->bInterfaceSubClass;
-                candidates[count].protocol = current_iface->bInterfaceProtocol;
-                candidates[count].ep_addr = ep->bEndpointAddress;
-                /* bInterval is passed through verbatim: the bsp layer
-                   decides how to honour it on its controller */
-                candidates[count].interval = ep->bInterval == 0 ? 10 : ep->bInterval;
-                candidates[count].max_packet = (uint16_t)(ep->wMaxPacketSize & 0x07FFu);
-                candidates[count].report_desc_len = current_report_desc_len;
-                count++;
-            }
-        }
-
-        off += len;
-    }
-    return count;
-}
+#include "usb_candidates.h"
 
 /* open the interrupt endpoint and fill the common input slot fields */
 static int usb_input_setup(int dev_idx, const hid_candidate_t* cand,
@@ -458,6 +441,8 @@ static int usb_input_setup(int dev_idx, const hid_candidate_t* cand,
     }
     slot = usb_input_alloc();
     if (slot < 0) {
+        const usb_dev_t* d = &_devs[dev_idx];
+        usb_note_failure("hid_no_slot", d->root_port, d->parent, d->parent_port, d->vid, d->pid);
         slog("usbhostd: register %s failed no_slot iface=%u\n",
                 hid_input_type_name(type), cand->iface_num);
         return -1;
@@ -467,6 +452,8 @@ static int usb_input_setup(int dev_idx, const hid_candidate_t* cand,
             hid_input_type_name(type), dev_idx, cand->iface_num,
             cand->ep_addr, mps, cand->interval, open_ret);
     if (open_ret != 0) {
+        const usb_dev_t* d = &_devs[dev_idx];
+        usb_note_failure("hid_open", d->root_port, d->parent, d->parent_port, d->vid, d->pid);
         slog("usbhostd: register %s failed ep_open iface=%u ep=%02x\n",
                 hid_input_type_name(type), cand->iface_num, cand->ep_addr);
         return -1;
@@ -481,33 +468,28 @@ static int usb_input_setup(int dev_idx, const hid_candidate_t* cand,
     return slot;
 }
 
+#include "rvn_kb12.h"
+#include "keyboard_input.h"
+
 static int usb_register_keyboard(int dev_idx, const hid_candidate_t* cand,
-        uint8_t kbd_rid) {
+        const keyboard_layout_t* keyboard) {
     bsp_usb_dev_t* hdev = _devs[dev_idx].hdev;
     int slot;
-
-    /* Set_Protocol is only defined for boot-subclass interfaces; non-boot
-       interfaces default to Report protocol and must not receive it.
-       Report IDs only exist in Report protocol, so a boot interface whose
-       descriptor carries one must run in Report protocol or the IDs are
-       silently dropped from every report. */
+    uint8_t kbd_rid = keyboard->id;
+    bool boot = cand->subclass == USB_SUBCLASS_BOOT && !kbd_rid;
+    /* Only the report descriptor is needed. In particular do not prime the
+       interface with GET_REPORT: some keyboard covers stall on that request. */
     if (cand->subclass == USB_SUBCLASS_BOOT) {
-        (void)usb_hid_set_protocol(hdev, cand->iface_num, kbd_rid != 0 ? 1 : 0);
+        if (usb_hid_set_protocol(hdev, cand->iface_num, boot ? 0 : 1) < 0)
+            boot = false; /* device may have remained in Report protocol */
     }
     (void)usb_hid_set_idle(hdev, cand->iface_num);
     slot = usb_input_setup(dev_idx, cand, HID_INPUT_KEYBOARD);
     if (slot < 0) {
         return -1;
     }
-    _inputs[slot].kbd_report_id = kbd_rid;
-    if (kbd_rid != 0) {
-        /* the endpoint may also carry other collections (consumer/media):
-           request full packets and filter by report ID when polling */
-        _inputs[slot].report_len = (uint8_t)_inputs[slot].max_packet;
-    }
-    else {
-        _inputs[slot].report_len = 8;
-    }
+    _inputs[slot].keyboard = boot ? keyboard_boot_layout(0) : *keyboard;
+    _inputs[slot].report_len = _inputs[slot].keyboard.bytes + !!kbd_rid;
     slog("usbhostd: register keyboard slot=%d dev=%d iface=%u ep=%02x interval=%u maxpkt=%u rid=%u\n",
             slot, dev_idx, cand->iface_num, cand->ep_addr, cand->interval,
             cand->max_packet, kbd_rid);
@@ -573,8 +555,9 @@ static int usb_register_mouse(int dev_idx, const hid_candidate_t* cand, const mo
 }
 
 static int usb_register_composite(int dev_idx, const hid_candidate_t* cand,
-        uint8_t kbd_id, uint8_t mouse_id, const mouse_parser_t* parser,
-        const joystick_parser_t* joy) {
+        const keyboard_layout_t* keyboard, uint8_t mouse_id, const mouse_parser_t* parser,
+        const joystick_parser_t* joy, const touchpad_parser_t* pad) {
+    uint8_t kbd_id = keyboard->id;
     bsp_usb_dev_t* hdev = _devs[dev_idx].hdev;
     int slot;
 
@@ -590,7 +573,12 @@ static int usb_register_composite(int dev_idx, const hid_candidate_t* cand,
     }
     /* variable-size reports: always request a full packet */
     _inputs[slot].report_len = (uint8_t)_inputs[slot].max_packet;
-    _inputs[slot].kbd_report_id = kbd_id;
+    _inputs[slot].keyboard = *keyboard;
+    if (pad && keyboard_shares_endpoint(keyboard, pad->report_id) &&
+            pad->report_id != mouse_id) {
+        _inputs[slot].touchpad = *pad;
+        _inputs[slot].tp_last_activity_ms = kernel_tic_ms(0);
+    }
     _inputs[slot].mouse_report_id = mouse_id;
     if (parser != NULL && parser->valid) {
         if (mouse_parser_sane(parser, cand->max_packet, false)) {
@@ -619,7 +607,8 @@ static int usb_register_composite(int dev_idx, const hid_candidate_t* cand,
 }
 
 static int usb_register_touch(int dev_idx, const hid_candidate_t* cand,
-        const touch_parser_t* parser, const touch_mt_parser_t* mt) {
+        const touch_parser_t* parser, const touch_mt_parser_t* mt,
+        const keyboard_layout_t* keyboard) {
     bsp_usb_dev_t* hdev = _devs[dev_idx].hdev;
     int slot;
 
@@ -636,6 +625,10 @@ static int usb_register_touch(int dev_idx, const hid_candidate_t* cand,
     if (slot < 0) {
         return -1;
     }
+    /* Some PTP descriptors only satisfy the legacy touch parser. */
+    uint8_t touch_id = mt && mt->valid ? mt->report_id : parser->report_id;
+    if (keyboard_shares_endpoint(keyboard, touch_id))
+        _inputs[slot].keyboard = *keyboard;
     if (mt != NULL && mt->valid) {
         _inputs[slot].report_len = mt->report_bytes;
         _inputs[slot].touch_mt = *mt;
@@ -687,7 +680,7 @@ static void usb_dispatch_mouse_touch(usb_input_dev_t* in,
    endpoint may also carry the pad's button/mouse report (report id 1), so
    request a full packet and filter by report id when polling. */
 static int usb_register_touchpad(int dev_idx, const hid_candidate_t* cand,
-        const touchpad_parser_t* parser) {
+        const touchpad_parser_t* parser, const keyboard_layout_t* keyboard) {
     bsp_usb_dev_t* hdev = _devs[dev_idx].hdev;
     int slot;
 
@@ -703,6 +696,8 @@ static int usb_register_touchpad(int dev_idx, const hid_candidate_t* cand,
        packets and filter by report id when polling */
     _inputs[slot].report_len = (uint8_t)_inputs[slot].max_packet;
     _inputs[slot].touchpad = *parser;
+    if (keyboard_shares_endpoint(keyboard, parser->report_id))
+        _inputs[slot].keyboard = *keyboard;
     _inputs[slot].tp_last_activity_ms = kernel_tic_ms(0);
     slog("usbhostd: register touchpad slot=%d dev=%d iface=%u ep=%02x report_id=%u report_len=%u contacts=%d slot_bits=%d x=%d y=%d\n",
             slot, dev_idx, cand->iface_num, cand->ep_addr, parser->report_id,
@@ -715,7 +710,7 @@ static int usb_register_touchpad(int dev_idx, const hid_candidate_t* cand,
    (when the descriptor declares one) prefixed by a report id, so request a
    full packet and let the descriptor-driven normalizer pick the fields out. */
 static int usb_register_joystick(int dev_idx, const hid_candidate_t* cand,
-        const joystick_parser_t* parser) {
+        const joystick_parser_t* parser, const keyboard_layout_t* keyboard) {
     bsp_usb_dev_t* hdev = _devs[dev_idx].hdev;
     int slot;
 
@@ -728,6 +723,8 @@ static int usb_register_joystick(int dev_idx, const hid_candidate_t* cand,
         return -1;
     }
     _inputs[slot].joystick = *parser;
+    if (keyboard_shares_endpoint(keyboard, parser->report_id))
+        _inputs[slot].keyboard = *keyboard;
     _inputs[slot].joystick_report_id = parser->report_id;
     /* variable-size reports: always request a full packet */
     _inputs[slot].report_len = (uint8_t)_inputs[slot].max_packet;
@@ -779,15 +776,17 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     uint8_t* cfg_buf = NULL;
     uint16_t total_len;
     int cand_count;
-    hid_candidate_t candidates[USB_MAX_CANDIDATES];
+    hid_candidate_t* candidates;
     int registered = 0;
     bool msc_probe_failed = false;
+    bool keyboard_candidate = false;
     int dev_idx;
     uint8_t depth = parent >= 0 ? _devs[parent].depth + 1 : 0;
 
     dev_idx = usb_dev_alloc();
     if (dev_idx < 0) {
         slog("usbhostd: enumerate no_dev_slot\n");
+        usb_note_failure("no_slot", root_port, parent, hub_port, 0, 0);
         return -1;
     }
     usb_dev_t* dev = &_devs[dev_idx];
@@ -806,6 +805,7 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
                 root_port, speed, parent, hub_port);
         slog("usbhostd: enumerate attach_failed root=%d speed=%d parent=%d hub_port=%u\n",
                 root_port, speed, parent, hub_port);
+        usb_note_failure("attach", root_port, parent, hub_port, 0, 0);
         return -1;
     }
     dev->present = true;
@@ -820,12 +820,14 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
             USB_DESC_DEVICE, 0, 0, &dev_desc, 8) < 8) {
         slog("usbhostd: enumerate get_desc8_failed\n");
         slog("usbhostd: enumerate get_desc8_failed root=%d\n", root_port);
+        usb_note_failure("descriptor8", root_port, parent, hub_port, 0, 0);
         usb_dev_remove(dev_idx);
         return -1;
     }
     if (bsp_usb_device_update_mps0(dev->hdev, dev_desc.bMaxPacketSize0) != 0) {
         slog("usbhostd: enumerate update_mps0_failed mps0=%u\n",
                 dev_desc.bMaxPacketSize0);
+        usb_note_failure("ep0", root_port, parent, hub_port, 0, 0);
         usb_dev_remove(dev_idx);
         return -1;
     }
@@ -833,9 +835,12 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
             USB_DESC_DEVICE, 0, 0, &dev_desc, sizeof(dev_desc)) < (int)sizeof(dev_desc)) {
         slog("usbhostd: enumerate get_device_desc_failed\n");
         slog("usbhostd: enumerate get_device_desc_failed root=%d\n", root_port);
+        usb_note_failure("device_descriptor", root_port, parent, hub_port, 0, 0);
         usb_dev_remove(dev_idx);
         return -1;
     }
+    dev->vid = dev_desc.idVendor;
+    dev->pid = dev_desc.idProduct;
     slog("usbhostd: dev=%d vid=%04x pid=%04x class=%02x mps0=%u speed=%d depth=%u\n",
             dev_idx, dev_desc.idVendor, dev_desc.idProduct,
             dev_desc.bDeviceClass, dev_desc.bMaxPacketSize0, speed, depth);
@@ -846,6 +851,7 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     if (usb_get_descriptor(dev->hdev, USB_REQTYPE_STD_IN,
             USB_DESC_CONFIG, 0, 0, cfg_head, sizeof(cfg_head)) < (int)sizeof(cfg_head)) {
         slog("usbhostd: enumerate get_config_head_failed\n");
+        usb_note_failure("config_header", root_port, parent, hub_port, dev->vid, dev->pid);
         usb_dev_remove(dev_idx);
         return -1;
     }
@@ -855,12 +861,14 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
        up to 4KB. */
     if (total_len < sizeof(usb_config_desc_t) || total_len > 4096) {
         slog("usbhostd: enumerate invalid_config_len total=%u\n", total_len);
+        usb_note_failure("config_length", root_port, parent, hub_port, dev->vid, dev->pid);
         usb_dev_remove(dev_idx);
         return -1;
     }
 
     cfg_buf = (uint8_t*)malloc(total_len);
     if (cfg_buf == NULL) {
+        usb_note_failure("config_alloc", root_port, parent, hub_port, dev->vid, dev->pid);
         usb_dev_remove(dev_idx);
         return -1;
     }
@@ -868,6 +876,7 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
             USB_DESC_CONFIG, 0, 0, cfg_buf, total_len) < total_len) {
         slog("usbhostd: enumerate get_config_failed total=%u\n", total_len);
         free(cfg_buf);
+        usb_note_failure("config_read", root_port, parent, hub_port, dev->vid, dev->pid);
         usb_dev_remove(dev_idx);
         return -1;
     }
@@ -881,6 +890,7 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
         }
         if (usb_set_configuration(dev->hdev, ((usb_config_desc_t*)cfg_head)->bConfigurationValue) < 0) {
             slog("usbhostd: hub set_config_failed\n");
+            usb_note_failure("hub_config", root_port, parent, hub_port, dev->vid, dev->pid);
             usb_dev_remove(dev_idx);
             return -1;
         }
@@ -890,6 +900,7 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     if (usb_set_configuration(dev->hdev, ((usb_config_desc_t*)cfg_buf)->bConfigurationValue) < 0) {
         slog("usbhostd: enumerate set_config_failed\n");
         free(cfg_buf);
+        usb_note_failure("set_config", root_port, parent, hub_port, dev->vid, dev->pid);
         usb_dev_remove(dev_idx);
         return -1;
     }
@@ -926,8 +937,9 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
         registered++;
     }
 
-    memset(candidates, 0, sizeof(candidates));
+    candidates = dev->hid; /* dev was zeroed before descriptor fetch */
     cand_count = usb_parse_candidates(cfg_buf, total_len, candidates, USB_MAX_CANDIDATES);
+    dev->hid_count = cand_count > 0 ? (unsigned)cand_count : 0;
     slog("usbhostd: hid candidates dev=%d count=%d\n", dev_idx, cand_count);
     free(cfg_buf);
 
@@ -938,7 +950,10 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
         bool touch_desc_ok = false;
         bool touchpad_desc_ok = false;
         bool joy_desc_ok = false;
-        uint8_t kbd_id = 0, mouse_id = 0;
+        keyboard_layout_t keyboard = {0};
+        bool keyboard_ok = false;
+        bool boot_keyboard = candidates[i].subclass == USB_SUBCLASS_BOOT &&
+                candidates[i].protocol == USB_PROTOCOL_KEYBOARD;
         uint8_t probe_kbd_id = 0, probe_mouse_id = 0;
         bool composite_ok = false;
         hid_dev_type_t dev_type = HID_DEV_TYPE_UNKNOWN;
@@ -965,6 +980,19 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
                         candidates[i].report_desc_len) >= candidates[i].report_desc_len) {
                 desc_ok = true;
             }
+        }
+        if (rvn_receiver(dev)) {
+            const uint8_t* desc = desc_ok ? report_desc : NULL;
+            if (rvn_keyboard(dev, &candidates[i])) {
+                keyboard_candidate = true;
+                if (rvn_register(dev_idx, &candidates[i], desc) == 0) registered++;
+            }
+            else if (rvn_mouse(dev, &candidates[i]) &&
+                    rvn_register_mouse(dev_idx, &candidates[i], desc) == 0) {
+                registered++;
+            }
+            free(report_desc);
+            continue;
         }
         if (desc_ok) {
             mouse_desc_ok = hid_probe_mouse_report(report_desc,
@@ -1016,51 +1044,68 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
             composite_ok = hid_parse_report_ids(report_desc,
                     candidates[i].report_desc_len, &probe_kbd_id,
                     &probe_mouse_id) == 0;
+            /* Use the actual keyboard Input, not a preceding LED/Feature ID.
+               Some devices declare Report ID before Application Collection. */
+            keyboard_ok = keyboard_parse(report_desc, candidates[i].report_desc_len, &keyboard);
+            if (keyboard_ok) {
+                if (!composite_ok && mouse_desc_ok && mouse_probe.has_report_id)
+                    probe_mouse_id = mouse_probe.report_id;
+                composite_ok = keyboard_shares_endpoint(&keyboard, probe_mouse_id) &&
+                        (!touchpad_desc_ok || probe_mouse_id != touchpad_probe.report_id);
+            }
+            else {
+                uint8_t rid = composite_ok ? probe_kbd_id :
+                        hid_find_kbd_report_id(report_desc, candidates[i].report_desc_len);
+                if (composite_ok || dev_type == HID_DEV_TYPE_KEYBOARD || boot_keyboard)
+                    keyboard = keyboard_boot_layout(rid);
+            }
+        }
+        if (touchpad_desc_ok || touch_desc_ok || touch_mt_desc_ok) {
+            uint8_t digitizer_id = touchpad_desc_ok ? touchpad_probe.report_id :
+                    touch_mt_desc_ok ? touch_mt_probe.report_id : touch_probe.report_id;
+            if (keyboard_boot_fallback(boot_keyboard, keyboard_ok, &keyboard, digitizer_id)) {
+                keyboard = keyboard_boot_layout(0);
+                composite_ok = false;
+                dev_type = HID_DEV_TYPE_KEYBOARD;
+                slog("usbhostd: boot keyboard fallback dev=%d iface=%u\n",
+                        dev_idx, candidates[i].iface_num);
+            }
         }
         slog("usbhostd: hid probe dev=%d iface=%u desc=%d type=%d mouse=%d touch=%d touchpad=%d joy=%d kbd_rid=%u mouse_rid=%u\n",
                 dev_idx, candidates[i].iface_num, desc_ok ? 1 : 0,
                 dev_type, mouse_desc_ok ? 1 : 0, touch_desc_ok ? 1 : 0,
                 touchpad_desc_ok ? 1 : 0, joy_desc_ok ? 1 : 0,
-                desc_ok ? hid_find_kbd_report_id(report_desc,
-                        candidates[i].report_desc_len) : 0,
-                composite_ok ? probe_mouse_id : 0);
+                keyboard.id, composite_ok ? probe_mouse_id : 0);
 
-        /* composite: boot-keyboard interface whose report descriptor
-           actually multiplexes kbd+mouse via report IDs */
-        if (desc_ok && hid_parse_report_ids(report_desc,
-                candidates[i].report_desc_len, &kbd_id, &mouse_id) == 0) {
-            if (usb_register_composite(dev_idx, &candidates[i], kbd_id, mouse_id,
+        if (keyboard.fields || boot_keyboard)
+            keyboard_candidate = true;
+        if (composite_ok) {
+            if (usb_register_composite(dev_idx, &candidates[i], &keyboard, probe_mouse_id,
                     mouse_desc_ok ? &mouse_probe : NULL,
-                    joy_desc_ok ? &joy_probe : NULL) == 0) {
+                    joy_desc_ok ? &joy_probe : NULL,
+                    touchpad_desc_ok ? &touchpad_probe : NULL) == 0) {
                 registered++;
             }
         }
         else if (dev_type == HID_DEV_TYPE_TOUCHPAD && touchpad_desc_ok) {
-            if (usb_register_touchpad(dev_idx, &candidates[i], &touchpad_probe) == 0) {
+            if (usb_register_touchpad(dev_idx, &candidates[i], &touchpad_probe, &keyboard) == 0) {
                 registered++;
             }
         }
         else if (dev_type == HID_DEV_TYPE_TOUCH && (touch_desc_ok || touch_mt_desc_ok)) {
             if (usb_register_touch(dev_idx, &candidates[i], &touch_probe,
-                    &touch_mt_probe) == 0) {
+                    &touch_mt_probe, &keyboard) == 0) {
                 registered++;
             }
         }
         else if (dev_type == HID_DEV_TYPE_JOYSTICK && joy_desc_ok) {
-            if (usb_register_joystick(dev_idx, &candidates[i], &joy_probe) == 0) {
+            if (usb_register_joystick(dev_idx, &candidates[i], &joy_probe, &keyboard) == 0) {
                 registered++;
             }
         }
-        else if (dev_type == HID_DEV_TYPE_KEYBOARD ||
-                (candidates[i].subclass == USB_SUBCLASS_BOOT &&
-                 candidates[i].protocol == USB_PROTOCOL_KEYBOARD)) {
-            /* a keyboard collection may multiplex extra reports (e.g.
-               consumer/media) on the same endpoint via report IDs even
-               without a mouse collection; plain boot layouts have ID 0 */
-            uint8_t kbd_rid = desc_ok ?
-                    hid_find_kbd_report_id(report_desc,
-                            candidates[i].report_desc_len) : 0;
-            if (usb_register_keyboard(dev_idx, &candidates[i], kbd_rid) == 0) {
+        else if (keyboard.fields || dev_type == HID_DEV_TYPE_KEYBOARD || boot_keyboard) {
+            if (!keyboard.fields) keyboard = keyboard_boot_layout(0);
+            if (usb_register_keyboard(dev_idx, &candidates[i], &keyboard) == 0) {
                 registered++;
             }
         }
@@ -1085,6 +1130,14 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
         /* Do not park a failed MSC as an unsupported device.  That prevents
          * the next root-port scan from retrying a Type-C disk whose media was
          * not ready during its first descriptor pass. */
+        usb_note_failure("msc_probe", root_port, parent, hub_port, dev->vid, dev->pid);
+        usb_dev_remove(dev_idx);
+        return -1;
+    }
+    /* A failed keyboard endpoint open is transient, not an unsupported
+       device. Retry only an otherwise unclaimed direct keyboard. Never
+       disturb a composite device with any working interface. */
+    if (usb_retry_keyboard(parent, registered, keyboard_candidate, root_port)) {
         usb_dev_remove(dev_idx);
         return -1;
     }
@@ -1343,6 +1396,10 @@ static void usb_scan_root_ports(void) {
     int port_count = bsp_usb_root_port_count();
     uint32_t changes = bsp_usb_root_port_changes();
 
+    port_diag.scans++;
+    port_diag.count = port_count;
+    port_diag.changes = changes;
+    port_diag.connected = 0;
     if (!startup_logged) {
         slog("usbhostd: startup root_ports=%d changes=%08x\n",
                 port_count, changes);
@@ -1355,26 +1412,26 @@ static void usb_scan_root_ports(void) {
 
     for (int p = 1; p <= port_count; ++p) {
         bool connected = bsp_usb_root_port_connected(p);
-        bool have_dev = false;
-
+        if (connected) port_diag.connected |= usb_port_bit(p);
+        usb_dev_t* root = NULL;
         for (int i = 0; i < USB_MAX_DEVS; ++i) {
             if (_devs[i].present && _devs[i].parent < 0 &&
                     _devs[i].root_port == p) {
-                have_dev = true;
+                root = &_devs[i];
                 break;
             }
         }
 
-        if ((changes & (1u << (p - 1))) != 0 && have_dev && !connected) {
-            slog("usbhostd: root port=%d disconnected\n", p);
+        if (root && usb_root_gone(&root->root_misses, connected,
+                (changes & usb_port_bit(p)) != 0,
+                usb_has_disk(p))) {
             slog("usbhostd: root port=%d disconnected\n", p);
             usb_root_remove(p);
-            have_dev = false;
         }
-        if (connected && !have_dev) {
+        if (usb_root_should_probe(p, connected, root != NULL, bsp_usb_root_port_deferred)) {
             int speed = bsp_usb_root_port_reset(p);
             if (speed < 0) {
-                slog("usbhostd: root port=%d reset_failed\n", p);
+                usb_note_failure("reset", p, -1, 0, 0, 0);
                 slog("usbhostd: root port=%d reset_failed\n", p);
                 usb_enum_failed();
                 continue;
@@ -1436,7 +1493,9 @@ static void usb_enum_failed(void) {
     if (retry_ms > USB_SCAN_INTERVAL_MS) {
         retry_ms = USB_SCAN_INTERVAL_MS;
     }
-    if (_enum_fail_streak >= USB_ENUM_FAIL_REINIT_AFTER && !have_inputs) {
+    /* A keyboard failing on another controller must never drop the USB
+       rootfs, including a disk behind a hub with no registered inputs. */
+    if (_enum_fail_streak >= USB_ENUM_FAIL_REINIT_AFTER && !have_inputs && !usb_has_disk(0)) {
         _enum_fail_streak = 0;
         if (bsp_usb_reinit() == 0) {
             slog("usbhostd: controller re-init after repeated enumeration failures\n");
@@ -1548,7 +1607,7 @@ static bool usb_poll_inputs(vdevice_t* dev) {
                a contact was active never sent the lift frame -- synthesize
                one all-up frame so the gesture client releases. One-shot
                until a new contact arrives. */
-            if (in->type == HID_INPUT_TOUCHPAD && in->tp_has_contact &&
+            if (in->touchpad.valid && in->tp_has_contact &&
                     !in->tp_silence_fired &&
                     kernel_tic_ms(0) - in->tp_last_activity_ms >= TP_SILENCE_MS) {
                 touchpad_evt_t tp;
@@ -1583,35 +1642,9 @@ static bool usb_poll_inputs(vdevice_t* dev) {
             }
         }
 
-        if (in->type == HID_INPUT_KEYBOARD) {
-            /* the endpoint may carry reports from other collections
-               (consumer/media): keep only the keyboard collection's
-               report ID */
-            if (in->kbd_report_id != 0 &&
-                    (ret < 2 || report[0] != in->kbd_report_id)) {
-                continue;
-            }
-            if ((uint8_t)ret == in->last_len && memcmp(in->last_report, report, ret) == 0) {
-                continue;
-            }
-            memcpy(in->last_report, report, ret);
-            in->last_len = (uint8_t)ret;
-            memset(payload, 0, sizeof(payload));
-            if (in->kbd_report_id != 0) {
-                /* strip the report ID: consumers expect the plain body */
-                memcpy(payload, report + 1,
-                        (ret - 1) > HID_KEYBOARD_EVENT_SIZE ?
-                                HID_KEYBOARD_EVENT_SIZE : (ret - 1));
-            }
-            else {
-                memcpy(payload, report,
-                        ret > HID_KEYBOARD_EVENT_SIZE ? HID_KEYBOARD_EVENT_SIZE : ret);
-            }
-            if (hid_dispatch_evt(HID_REPORT_ID_KEYBOARD, payload, HID_KEYBOARD_EVENT_SIZE)) {
-                any_edge = true;
-            }
-            got = true;
-        }
+        int key = keyboard_input(in, report, ret, &any_edge);
+        if (key < 0) continue;
+        if (key > 0) got = true;
         else if (in->type == HID_INPUT_MOUSE) {
             memset(payload, 0, sizeof(payload));
             if (mouse_normalize_report(&in->mouse, report, ret, payload) == HID_POINTER_EVENT_SIZE) {
@@ -1621,6 +1654,8 @@ static bool usb_poll_inputs(vdevice_t* dev) {
                 in->last_mouse_btn = payload[0];
             }
             else {
+                if (rvn_receiver(&_devs[in->dev_idx]) &&
+                        (!in->rvn_boot || (ret != 3 && ret != 4))) continue;
                 memcpy(payload, report, ret > HID_POINTER_EVENT_SIZE ? HID_POINTER_EVENT_SIZE : ret);
             }
             if (hid_dispatch_evt(HID_REPORT_ID_MOUSE, payload, HID_POINTER_EVENT_SIZE)) {
@@ -1637,13 +1672,13 @@ static bool usb_poll_inputs(vdevice_t* dev) {
             }
             got = true;
         }
-        else if (in->type == HID_INPUT_TOUCHPAD) {
+        else if (in->touchpad.valid &&
+                (!in->touchpad.has_report_id || report[0] == in->touchpad.report_id)) {
             /* digitizer reports arrive as full packets: strip the leading
                report id when polling the endpoint, then filter on the
                parser's id (the endpoint also carries the pad's mouse report
                id 1, which must not reach the touchpad consumers) */
-            if (in->touchpad.has_report_id &&
-                    (ret < 2 || report[0] != in->touchpad.report_id)) {
+            if (in->touchpad.has_report_id && ret < 2) {
                 continue;
             }
             /* any touchpad report -- even a byte-identical one -- proves the
@@ -1746,21 +1781,7 @@ static bool usb_poll_inputs(vdevice_t* dev) {
             if (ret < 2) {
                 continue;
             }
-            if (rid == in->kbd_report_id) {
-                if ((uint8_t)ret == in->last_len && memcmp(in->last_report, report, ret) == 0) {
-                    continue;
-                }
-                memcpy(in->last_report, report, ret);
-                in->last_len = (uint8_t)ret;
-                memset(payload, 0, sizeof(payload));
-                memcpy(payload, report + 1,
-                        (ret - 1) > HID_KEYBOARD_EVENT_SIZE ? HID_KEYBOARD_EVENT_SIZE : (ret - 1));
-                if (hid_dispatch_evt(HID_REPORT_ID_KEYBOARD, payload, HID_KEYBOARD_EVENT_SIZE)) {
-                    any_edge = true;
-                }
-                got = true;
-            }
-            else if (rid == in->mouse_report_id) {
+            if (rid == in->mouse_report_id) {
                 memset(payload, 0, sizeof(payload));
                 if (mouse_normalize_report(&in->mouse, report, ret, payload) == HID_POINTER_EVENT_SIZE) {
                     if (mouse_payload_idle(in, payload)) {
@@ -1772,6 +1793,7 @@ static bool usb_poll_inputs(vdevice_t* dev) {
                     in->last_mouse_btn = payload[0];
                 }
                 else {
+                    if (rvn_receiver(&_devs[in->dev_idx])) continue;
                     memcpy(payload, report + 1,
                             (ret - 1) > HID_POINTER_EVENT_SIZE ? HID_POINTER_EVENT_SIZE : (ret - 1));
                 }
@@ -1940,6 +1962,9 @@ static int usb_step(vdevice_t* dev, void* p) {
     return 0;
 }
 
+#include "usb_status.h"
+#include "usb_hs2.h"
+
 /*
  * Textual status query served on the device node (dev_cmd). "kbd_state"
  * reports whether a USB keyboard is currently enumerated, so hid_keybd can
@@ -1957,11 +1982,12 @@ static char* usb_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, vo
 }
 static char* __usb_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* p) {
     (void)dev;
-    (void)from_pid;
     (void)p;
 
     if (argc <= 0)
         return NULL;
+    if (!strcmp(argv[0], "ports"))
+        return usb_ports(bsp_usb_port_status);
     /* powerd sleep/wake fan-out: relax the idle poll and hotplug scan while
        the board sleeps so this core can stay PSCI-parked. */
     if (strcmp(argv[0], "sleep") == 0 || strcmp(argv[0], "wake") == 0) {
@@ -1972,23 +1998,11 @@ static char* __usb_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, 
         snprintf(ret, 8, "%s\n", argv[0]);
         return ret;
     }
-    if (strcmp(argv[0], "kbd_state") != 0)
-        return NULL;
-
-    int present = 0;
-    for (int i = 0; i < USB_MAX_INPUTS; ++i) {
-        if (_inputs[i].present &&
-                (_inputs[i].type == HID_INPUT_KEYBOARD ||
-                 _inputs[i].kbd_report_id != 0)) {
-            present = 1;
-            break;
-        }
-    }
-    char* ret = (char*)malloc(24);
-    if (ret == NULL)
-        return NULL;
-    snprintf(ret, 24, "keyboard=%d\n", present);
-    return ret;
+    if (!strcmp(argv[0], "devices"))
+        return usb_status(true);
+    if (!strcmp(argv[0], "kbd_state"))
+        return usb_status(false);
+    return usb_hs2_command(from_pid, argc, argv[0], bsp_usb_hs2);
 }
 
 int main(int argc, char** argv) {
@@ -2023,8 +2037,8 @@ int main(int argc, char** argv) {
     memset(_inputs, 0, sizeof(_inputs));
 
     /* first scan right away so boot-attached devices come up fast */
-    usb_scan_root_ports();
     _next_scan_ms = kernel_tic_ms(0) + USB_SCAN_INTERVAL_MS;
+    usb_scan_root_ports();
 
     memset(&dev, 0, sizeof(dev));
     strcpy(dev.desc, "usb-hid");
