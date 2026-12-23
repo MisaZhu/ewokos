@@ -1,4 +1,5 @@
 #include "state.h"
+#include "native.h"
 #include "services.h"
 #include "lock.h"
 #include "panel.h"
@@ -134,7 +135,14 @@ void panel_paint(graph_t *g) {
     int can_lock=lock_available();
     button(g,x+174,195,162,can_lock ? "Lock screen":"Lock disabled",can_lock);
     snprintf(text,sizeof(text),"Notifications    %u unread",s->unread);
-    button(g,x,251,336,text,1);
+#ifndef EWWAYD_LEGACY
+    if(native_mode) {
+        snprintf(text,sizeof(text),"Notifications (%u)",s->unread);
+        button(g,x,251,221,text,1);
+        button(g,x+230,251,106,"Sleep",1);
+    } else
+#endif
+        button(g,x,251,336,text,1);
     level(g,x,315,"Volume",s->volume,s->volume>=0);
     level(g,x,368,"Brightness",s->brightness,s->brightness_control);
 }
@@ -170,6 +178,12 @@ int panel_mouse(int x,int y) {
             if(lock_start()) services_notify("Lock screen","Unable to lock");
         }
     } else if(y>=251 && y<297 && u>=0 && u<336) {
+#ifndef EWWAYD_LEGACY
+        if(native_mode && u>=221) {
+            if(u>=230) { panel_close(); native_standby(1); }
+            return 1;
+        }
+#endif
         history=1;
         services_read();
         klog("SHELL_HISTORY %u\n",s->count);

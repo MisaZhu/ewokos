@@ -2,6 +2,9 @@
 #include "services.h"
 #include "state.h"
 #include "native.h"
+#ifndef EWWAYD_LEGACY
+#include "session-query.h"
+#endif
 #include "shell.h"
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/vdevice.h>
@@ -1039,7 +1042,11 @@ static void iterate(xwin_t *w) {
     }
     input_refresh();
     uint64_t now=kernel_tic_ms(0);
-    if(now>=next_frame) {
+    int enabled=1;
+#ifndef EWWAYD_LEGACY
+    if(native_mode && native_sleeping()) enabled=0;
+#endif
+    if(enabled && now>=next_frame) {
         int presented=1;
         if(redraw) {
             if(w) xwin_repaint(w);
@@ -1160,6 +1167,7 @@ static void wait_native(unsigned idle) {
     }
     int timeout=idle>=32 ? 12:4;
     uint64_t now=kernel_tic_ms(0);
+    if(native_sleeping()) { pending=0; timeout=40; }
     if(pending && next_frame<=now) return;
     if(pending && next_frame-now<(unsigned)timeout) timeout=(int)(next_frame-now);
     if(poll(watch,n,timeout)<0 && errno!=EINTR) usleep(timeout*1000);
@@ -1195,6 +1203,11 @@ static int direct_session(void) {
 int main(int argc,char **argv) {
     if(argc==5 && !strcmp(argv[1],"services")) return services_worker(argc,argv);
 #ifndef EWWAYD_LEGACY
+    if(argc==2 && (!strcmp(argv[1],"sleep") || !strcmp(argv[1],"wake"))) {
+        int ok=0;
+        unsigned action=!strcmp(argv[1],"sleep") ? DISPLAY_SLEEP:DISPLAY_WAKE,reply=0;
+        return native_session() || session_query(action,&ok,&reply) || !ok || reply!=action;
+    }
     if(argc==3 && !strcmp(argv[1],"launch"))
         return native_session() || shell_cli(argv[2]);
 #endif
@@ -1214,6 +1227,7 @@ int main(int argc,char **argv) {
     if(argc && !strcmp(argv[0],"/home/misa/wlp7/ewwayd")) shell_p4_path=7;
     if(argc && !strcmp(argv[0],"/home/misa/wlp8/ewwayd")) shell_p4_path=8;
     if(argc && !strcmp(argv[0],"/home/misa/wlp9/ewwayd")) shell_p4_path=9;
+    if(argc && !strcmp(argv[0],"/home/misa/wlp10/ewwayd")) shell_p4_path=10;
     native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
     if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))
         return 1;

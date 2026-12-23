@@ -1,5 +1,6 @@
 /* Link only in the disposable QEMU image with --wrap=shell_key. */
 #include "../state.h"
+#include <ewoksys/proc.h>
 
 int __real_shell_key(unsigned code,int down,unsigned mods);
 int __wrap_shell_key(unsigned code,int down,unsigned mods) {
@@ -24,6 +25,10 @@ int __wrap_shell_key(unsigned code,int down,unsigned mods) {
             if(c->map.raw) images+=4*c->map.w*c->map.h;
             if(c->popup.map.raw) images+=4*c->popup.map.w*c->popup.map.h;
         }
+        procinfo_t me;
+        if(!proc_info(getpid(),&me))
+            klog("P10_MEMORY heap=%llu shm=%llu\n",(unsigned long long)me.heap_size,
+                 (unsigned long long)me.shm_size);
         klog("P9_USAGE connections=%u windows=%u fds=%u pools=%u maps=%u buffers=%u snapshots=%u\n",
              sockets,windows,fds,pools,bytes,buffers,images);
         return 1;
