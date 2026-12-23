@@ -52,7 +52,7 @@ static graph_t *icon(const char *path,int size) {
 }
 
 void shell_init(void) {
-    if(!native_mode) return;
+    if(!shell_enabled()) return;
     font=font_new("system",true);
     chinese=font_new("system-cn",false);
     logo=icon("/usr/system/icons/ewok.png",26);
@@ -99,9 +99,14 @@ static void launch(int app) {
     int pid=fork();
     if(!pid) {
         proc_detach();
-        native_child_close();
+#ifndef EWWAYD_LEGACY
+        if(native_mode) native_child_close();
+#endif
+        input_child_close();
         server_child_close();
-        proc_exec(app ? "/apps/ewwayd/ewwayd app calc":"/apps/ewwayd/ewwayd app notes");
+        if(gk_mode) proc_exec(app ? "/home/misa/wlp3e890/ewwayd app calc":
+                                       "/home/misa/wlp3e890/ewwayd app notes");
+        else proc_exec(app ? "/apps/ewwayd/ewwayd app calc":"/apps/ewwayd/ewwayd app notes");
         klog("SHELL_EXEC_FAIL\n");
         exit(1);
     }
@@ -170,12 +175,21 @@ void shell_paint(graph_t *g) {
 int shell_mouse(int x,int y,int down) {
     if(pressed) { if(down<0) pressed=0; return 1; }
     if(down<=0) return 0;
+#ifdef EWWAYD_LEGACY
+    if(y>=0 && y<40 && x>=desktop_w-248 && x<desktop_w-140) {
+        shell_key(57,1,4);
+    } else if(y>=0 && y<40 && x>=0 && x<270) {
+#else
     if(y<40 && x<270) {
+#endif
         menu=!menu;
         klog("SHELL_MENU %d\n",menu);
     } else if(menu) {
         menu=0;
         if(x>=12 && x<308 && y>=92 && y<200) launch((y-92)/54);
+#ifdef EWWAYD_LEGACY
+        else if(x>=12 && x<308 && y>=200 && y<244) shell_cycle();
+#endif
     } else if(y>=desktop_h-85 && y<desktop_h-13 &&
               x>=desktop_w/2-80 && x<desktop_w/2+80) launch(x>=desktop_w/2);
     else return 0;
@@ -191,7 +205,7 @@ void shell_focus(peer_t *p) {
 }
 
 int shell_key(unsigned code,int down,unsigned mods) {
-    if(!native_mode || !down) return 0;
+    if(!shell_enabled() || !down) return 0;
     if((mods&8) && code==15) { shell_cycle(); return 1; }
     if(code==60 || code==61) { launch(code-60); return 1; }
     if(code==1 && menu) { menu=0; redraw=1; return 1; }

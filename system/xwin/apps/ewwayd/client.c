@@ -14,6 +14,9 @@ static int request(int fd, word id, unsigned op, const word *a, unsigned n, int 
     REQUIRE(n<=EVENT_WORDS-2);
     if(n) memcpy(m+2,a,n*4);
     unsigned bytes=(n+2)*4, pos=0;
+#ifdef EWWAYD_LEGACY
+    REQUIRE(right<0);
+#else
     if(right>=0) {
         control_t control={0};
         struct iovec vec={m,bytes};
@@ -29,6 +32,7 @@ static int request(int fd, word id, unsigned op, const word *a, unsigned n, int 
         REQUIRE(sent>0);
         pos=sent; /* descriptor sent once, including on short write */
     }
+#endif
     while(pos<bytes) {
         int sent=send(fd,(char*)m+pos,bytes-pos,0);
         REQUIRE(sent>0);
@@ -40,10 +44,15 @@ static int request(int fd, word id, unsigned op, const word *a, unsigned n, int 
 #define SEND(id,op,...) REQUIRE(!request(fd,id,op,(word[]){__VA_ARGS__},sizeof((word[]){__VA_ARGS__})/4,-1))
 
 /* The keyboard keymap descriptor may accompany any byte of the stream. */
+#ifndef EWWAYD_LEGACY
 static int keyfd=-1;
+#endif
 static int event(int fd, word m[EVENT_WORDS]) {
     unsigned pos=0, bytes=8;
     while(pos<bytes) {
+#ifdef EWWAYD_LEGACY
+        int got=recv(fd,(char*)m+pos,bytes-pos,0);
+#else
         control_t control={0};
         struct iovec vec={(char*)m+pos,bytes-pos};
         struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=control.bytes,
@@ -56,6 +65,7 @@ static int event(int fd, word m[EVENT_WORDS]) {
                     c->cmsg_len==CMSG_LEN(sizeof(int)));
             memcpy(&keyfd,CMSG_DATA(c),sizeof(int));
         }
+#endif
         REQUIRE(got>0);
         pos+=got;
         if(pos==8) {
@@ -66,12 +76,20 @@ static int event(int fd, word m[EVENT_WORDS]) {
     return bytes/4-2;
 }
 
-static int draw(int fd, unsigned which, unsigned width, unsigned height) {
+static int draw(int fd, unsigned which, unsigned width, unsigned height, int segment) {
     REQUIRE(width && width<=2048 && height && height<=2048);
     unsigned size=width*height*4;
+#ifdef EWWAYD_LEGACY
+    if(segment<0) {
+        SEND(H,0,POOL,size);
+        return 0;
+    }
+    word *pixels=shmat(segment,NULL,0);
+#else
     int mem=memfd_create("ewwayd",0);
     REQUIRE(mem>=0 && !ftruncate(mem,size));
     word *pixels=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,mem,0);
+#endif
     REQUIRE(pixels!=MAP_FAILED);
     static const word colors[][4]={
         {0xff18bad0,0xfffd8050,0xff6554ce,0xfffad254},
@@ -87,9 +105,13 @@ static int draw(int fd, unsigned which, unsigned width, unsigned height) {
             for(unsigned x=0;x<width;x++)
                 pixels[y*width+x]=color[2*(y>=height/2)+(x>=width/2)];
     }
+#ifdef EWWAYD_LEGACY
+    REQUIRE(!shmdt(pixels));
+#else
     REQUIRE(!munmap(pixels,size));
     REQUIRE(!request(fd,H,0,(word[]){POOL,size},2,mem));
     close(mem);
+#endif
     SEND(POOL,0,BUF,0,width,height,width*4,1);
     SEND(POOL,1);
     SEND(SURF,1,BUF,0,0);
@@ -172,6 +194,13 @@ static int session(unsigned which, enum probe probe) {
         REQUIRE(n>=0);
         unsigned op=m[1]&65535;
         int action=APP_IDLE;
+#ifdef EWWAYD_LEGACY
+        if(m[0]==POOL && !op && n==2) {
+            REQUIRE(!pool_free && (int)m[2]>=0 && m[3]==drawn_w*drawn_h*4);
+            REQUIRE(!draw(fd,which,drawn_w,drawn_h,(int)m[2]));
+            continue;
+        }
+#endif
         if(m[0]==D && op==1 && n==1) {
             if(m[2]==FRAME) frame_free=1;
             if(m[2]==POOL) pool_free=1;
@@ -194,6 +223,10 @@ static int session(unsigned which, enum probe probe) {
                 SEND(ST,1,KBD);
                 bound=1;
             }
+#ifdef EWWAYD_LEGACY
+        } else if(m[0]==KBD && !op && n==1 && m[2]==0) {
+            keymap=1;
+#else
         } else if(m[0]==KBD && !op && n==2) {
             REQUIRE(m[2]==1 && m[3]>=10 && keyfd>=0);
             char *map=mmap(NULL,m[3],PROT_READ,MAP_SHARED,keyfd,0);
@@ -203,6 +236,7 @@ static int session(unsigned which, enum probe probe) {
             keyfd=-1;
             keymap=1;
             klog("WL_KEYMAP %u\n",which);
+#endif
         } else if(m[0]==KBD && op==1 && n>=3 && m[3]==SURF && m[4]==(word)(n-3)*4) {
             keyboard=1;
             klog("WL_FOCUS %u\n",which);
@@ -265,6 +299,7 @@ static int session(unsigned which, enum probe probe) {
         } else if(m[0]==XDG && !op && n==1 && configured && format && pong) {
             configured=0;
             if(probe==BAD_PONG) SEND(W,3,pong+1);
+#ifndef EWWAYD_LEGACY
             else if(probe==EARLY_ATTACH) {
                 int mem=memfd_create("early",0);
                 REQUIRE(mem>=0 && !ftruncate(mem,4096));
@@ -276,7 +311,9 @@ static int session(unsigned which, enum probe probe) {
                 word commit[]={SURF,header(6,2)};
                 int rc=send(fd,commit,sizeof(commit),0);
                 REQUIRE(rc==8 || (rc<0 && errno==EPIPE));
-            } else {
+            }
+#endif
+            else {
                 SEND(XDG,4,m[2]);
                 if(probe==STALE_ACK) SEND(XDG,4,m[2]);
             }
@@ -321,7 +358,7 @@ static int session(unsigned which, enum probe probe) {
             pending=0;
             if(dirty || width!=drawn_w || height!=drawn_h) {
                 dirty=0;
-                REQUIRE(!draw(fd,which,width,height));
+                REQUIRE(!draw(fd,which,width,height,-1));
                 drawn_w=width;
                 drawn_h=height;
                 frame_free=pool_free=buffer_free=0;
@@ -345,6 +382,7 @@ int demo_client(int argc, char **argv) {
     return session(which,NORMAL);
 }
 
+#ifndef EWWAYD_LEGACY
 /* Synchronize after pool creation to prove the mapping itself succeeded.
  * The 32 x 32 XRGB image fits exactly at offset zero. Moving it by one
  * pixel puts the final four bytes beyond the pool. */
@@ -403,3 +441,4 @@ int negative_client(void) {
     klog("EWWAYD_NEGATIVE_OK\n");
     return 0;
 }
+#endif

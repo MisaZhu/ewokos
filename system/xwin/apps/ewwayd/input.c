@@ -26,6 +26,7 @@
  X(107,Print) X(108,Alt_R) X(110,Home) X(111,Up) X(112,Prior) X(113,Left) \
  X(114,Right) X(115,End) X(116,Down) X(117,Next) X(118,Insert) X(119,Delete) \
  X(127,Pause) X(133,Super_L) X(134,Super_R) X(135,Menu)
+#ifndef EWWAYD_LEGACY
 #define CODE(k,...) "<K" #k ">=" #k ";"
 #define SYM(k,...) "key <K" #k "> { [ " #__VA_ARGS__ " ] };\n"
 static const char keymap[] =
@@ -41,6 +42,7 @@ static const char keymap[] =
     "modifier_map Shift { Shift_L, Shift_R }; modifier_map Control { Control_L, Control_R };"
     "modifier_map Mod1 { Alt_L, Alt_R }; modifier_map Mod4 { Super_L, Super_R };"
     "modifier_map Lock { Caps_Lock }; modifier_map Mod2 { Num_Lock }; };\n};\n";
+#endif
 #define KNOWN(k,...) [k-8]=1,
 static const unsigned char supported[256]={ US_KEYS(KNOWN) };
 
@@ -49,7 +51,16 @@ static int x,y, last_x,last_y, located, active=1, decorating;
 static word button, locked, pointer_id;
 static unsigned char held[256];
 
+static int host_fd=-1;
+void input_child_close(void) {
+    if(host_fd>=0) close(host_fd);
+}
+
 static int send_keymap(peer_t *p) {
+#ifdef EWWAYD_LEGACY
+    /* Private legacy demo clients have no fd-backed keymap transport. */
+    return queue(p,p->id[KEYBOARD],0,(word[]){0},1);
+#else
     int fd=memfd_create("ewwayd-us",0);
     if(fd<0) return -1;
     if(ftruncate(fd,sizeof(keymap))) { close(fd); return -1; }
@@ -58,6 +69,7 @@ static int send_keymap(peer_t *p) {
     memcpy(data,keymap,sizeof(keymap));
     if(munmap(data,sizeof(keymap))) { close(fd); return -1; }
     return queue_fd(p,p->id[KEYBOARD],0,(word[]){1,sizeof(keymap)},2,fd);
+#endif
 }
 
 /* Evaluate arguments once: serials and timestamps are stateful. */
@@ -74,7 +86,7 @@ static void modifiers(void) {
 }
 
 void input_focus(peer_t *old,peer_t *now) {
-    if(native_mode && old!=now) shell_focus(now);
+    if(shell_enabled() && old!=now) shell_focus(now);
     if(!active || !now || !now->id[KEYBOARD]) now=NULL;
     if(keyboard==now) return;
     if(keyboard) EMIT(keyboard,KEYBOARD,2,next_serial(),keyboard->id[SURFACE]);
@@ -98,7 +110,7 @@ static void key(xevent_t *ev) {
     if(held[code]==down) return;
     /* Consume shortcuts before adding them to the enter key array. Their
      * corresponding release will be filtered by the held-state check. */
-    if(native_mode && shell_key(code,down,depressed())) return;
+    if(shell_enabled() && shell_key(code,down,depressed())) return;
     word before=depressed(), locks=locked;
     held[code]=down;
     if(down && code==58) locked^=2;
@@ -106,6 +118,54 @@ static void key(xevent_t *ev) {
     if(!keyboard) return;
     EMIT(keyboard,KEYBOARD,3,next_serial(),kernel_tic_ms(0),code,down);
     if(before!=depressed() || locks!=locked) modifiers();
+}
+
+/* Legacy hid_keybd/xim_none supplies translated characters, not raw key
+ * transitions. Emit a complete tap for each text press, including repeats.
+ * No release is inferred from the next character or from idle time. */
+static void translated(xevent_t *ev) {
+    if(ev->state!=XIM_STATE_PRESS) return;
+    int value=ev->value.im.value;
+    char han[4];
+    if(x_ime_utf8(value,han)) {
+        if(keyboard && keyboard->id[EW_TEXT]) text_commit(keyboard,han);
+        return;
+    }
+    static const char plain[]="1234567890-=" "qwertyuiop[]" "asdfghjkl;'" "`" "\\zxcvbnm,./";
+    static const char upper[]="!@#$%^&*()_+" "QWERTYUIOP{}" "ASDFGHJKL:\"" "~" "|ZXCVBNM<>?";
+    static const unsigned char codes[]={
+        2,3,4,5,6,7,8,9,10,11,12,13,16,17,18,19,20,21,22,23,24,25,26,27,
+        30,31,32,33,34,35,36,37,38,39,40,41,43,44,45,46,47,48,49,50,51,52,53
+    };
+    unsigned code=0,mod=0;
+    switch(value) {
+    case 1: mod=29; code=30; break; /* Ctrl+A */
+    case 3: mod=29; code=46; break; /* Ctrl+C */
+    case 22: mod=29; code=47; break; /* Ctrl+V */
+    case 8: case 127: code=14; break;
+    case 9: code=15; break;
+    case 10: case 13: code=28; break;
+    case 27: code=1; break;
+    case 32: code=57; break;
+    case 4: code=106; break;
+    case 19: code=105; break;
+    case 5: code=103; break;
+    case 24: code=108; break;
+    default:
+        for(unsigned i=0;i<sizeof(codes);i++) {
+            if(value==plain[i]) { code=codes[i]; break; }
+            if(value==upper[i]) { code=codes[i]; mod=42; break; }
+        }
+    }
+    if(!code || held[code]) return;
+    xevent_t tap={.type=XEVT_IM,.state=XIM_STATE_PRESS};
+    if(mod && held[mod]) mod=0;
+    if(mod) { tap.value.im.evdev=mod; key(&tap); }
+    tap.value.im.evdev=code;
+    key(&tap);
+    tap.state=XIM_STATE_RELEASE;
+    key(&tap);
+    if(mod) { tap.value.im.evdev=mod; key(&tap); }
 }
 
 static void point(peer_t *p) {
@@ -163,7 +223,12 @@ static void handle(xwin_t *w,xevent_t *ev) {
     /* XWin can still route an old capture to an unfocused host until
      * physical button-up. Never let it restart a nested grab. */
     if(!active) return;
-    if(ev->type==XEVT_IM) { key(ev); return; }
+    if(ev->type==XEVT_IM) {
+        /* Old xim_none leaves the padding now occupied by evdev uninitialized. */
+        if(gk_mode) translated(ev);
+        else key(ev);
+        return;
+    }
     if(ev->type!=XEVT_MOUSE || ev->state==MOUSE_STATE_CLICK ||
             ev->state==MOUSE_STATE_DOUBLE_CLICK) return;
     gpos_t pos={ev->value.mouse.x,ev->value.mouse.y};
@@ -223,6 +288,7 @@ void input_native(xevent_t *ev) {
 
 void input_init(xwin_t *w) {
     if(!w) return;
+    host_fd=w->fd;
     w->on_event=handle;
     w->on_focus=activate;
     w->on_unfocus=blur;

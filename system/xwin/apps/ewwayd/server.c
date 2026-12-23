@@ -8,7 +8,7 @@
 
 connection_t clients[CLIENTS];
 static int listener;
-int native_mode;
+int native_mode, gk_mode;
 
 #define CHECK(e) do { if(!(e)) { klog("EWWAYD_REJECT line=%d errno=%d\n",__LINE__,errno); return -1; } } while(0)
 #define EVENT(id,op,...) CHECK(!queue(p,id,op,(word[]){__VA_ARGS__},sizeof((word[]){__VA_ARGS__})/4))
@@ -84,16 +84,24 @@ static int done(peer_t *p,word *id,word data) {
     return remove_id(p,id);
 }
 
+static void detach_pool(pool_t *pool) {
+#ifdef EWWAYD_LEGACY
+    shmdt(pool->data);
+#else
+    munmap(pool->data,pool->size);
+#endif
+}
+
 static void drop_pool(pool_t *pool) {
     if(!pool->id && !pool->refs) {
-        munmap(pool->data,pool->size);
+        detach_pool(pool);
         *pool=(pool_t){0};
     }
 }
 
 static int make_pool(peer_t *p,word id,unsigned size) {
     connection_t *c=p->conn;
-    CHECK(c->received>=0 && available(p,id) && size && size<=MAX_POOL);
+    CHECK(available(p,id) && size && size<=MAX_POOL);
     pool_t *pool=NULL;
     unsigned total=size;
     for(unsigned i=0;i<POOLS;i++) {
@@ -101,11 +109,33 @@ static int make_pool(peer_t *p,word id,unsigned size) {
         total+=c->pools[i].size;
     }
     CHECK(pool && total<=MAX_POOL);
+#ifdef EWWAYD_LEGACY
+    /* Old shmget ignores size on lookup and has no IPC_STAT. Never accept a
+     * client-supplied segment. Allocate, attach and retain our own mapping
+     * until the pool and all its buffers have been destroyed. */
+    static unsigned serial;
+    int sid=-1;
+    for(unsigned i=0;i<32 && sid<0;i++) {
+        key_t key=(key_t)(0x57000000u|((++serial)&0xffffff));
+        sid=shmget(key,size,IPC_CREAT|IPC_EXCL|0600);
+    }
+    CHECK(sid>=0);
+    void *data=shmat(sid,NULL,0);
+    if(data==(void*)-1) {
+        shmctl(sid,IPC_RMID,NULL);
+        return -1;
+    }
+    memset(data,0,size);
+    *pool=(pool_t){id,data,size,0};
+    EVENT(id,0,sid,size);
+#else
+    CHECK(c->received>=0);
     void *data=mmap(NULL,size,PROT_READ,MAP_SHARED,c->received,0);
     close(c->received);
     c->received=-1;
     CHECK(data!=MAP_FAILED);
     *pool=(pool_t){id,data,size,0};
+#endif
     return 0;
 }
 
@@ -122,15 +152,21 @@ static int make_buffer(peer_t *p,pool_t *pool,const word *a) {
 }
 
 static unsigned global_limit(void) {
+#ifdef EWWAYD_LEGACY
+    return DATA_MANAGER; /* EW_TEXT is the last global, no descriptor transfer. */
+#else
     if(!native_mode) return GLOBALS;
     int count=native_count();
     return EXTRA_OUTPUT+(count>8 ? 7:count>1 ? count-1:0);
+#endif
 }
 
 static void output_rect(unsigned kind,int *x,int *y,int *w,int *h) {
     *x=*y=0;
     *w=desktop_w; *h=desktop_h;
+#ifndef EWWAYD_LEGACY
     if(native_mode) native_output(kind==OUTPUT ? 0:1+kind-EXTRA_OUTPUT,x,y,w,h);
+#endif
 }
 
 static int output_mode(peer_t *p,unsigned kind) {
@@ -456,6 +492,11 @@ static int dispatch(peer_t *p,word id,unsigned op,const word *a,unsigned n) {
 }
 
 static int receive(connection_t *c) {
+#ifdef EWWAYD_LEGACY
+    int got=recv(c->fd,(char*)c->input+c->used,sizeof(c->input)-c->used,MSG_DONTWAIT);
+    if(got<0 && errno==EAGAIN) return 0;
+    if(got<=0) return -1;
+#else
     control_t control={0};
     struct iovec vec={(char*)c->input+c->used,sizeof(c->input)-c->used};
     struct msghdr msg={.msg_iov=&vec,.msg_iovlen=1,.msg_control=control.bytes,
@@ -472,6 +513,7 @@ static int receive(connection_t *c) {
         c->received=fd;
     }
     CHECK(!(msg.msg_flags&MSG_CTRUNC));
+#endif
     c->used+=got;
     while(c->used>=8) {
         unsigned bytes=c->input[1]>>16;
@@ -489,6 +531,10 @@ static int receive(connection_t *c) {
 static int flush(connection_t *c) {
     if(!c->queued) return 0;
     int sent;
+#ifdef EWWAYD_LEGACY
+    CHECK(c->outgoing<0);
+    sent=send(c->fd,c->output,c->queued,MSG_DONTWAIT);
+#else
     if(c->outgoing>=0 && !c->fd_offset) {
         control_t control={0};
         struct iovec vec={c->output,c->queued};
@@ -505,6 +551,7 @@ static int flush(connection_t *c) {
         sent=send(c->fd,c->output,c->outgoing>=0 ? c->fd_offset:c->queued,MSG_DONTWAIT);
         if(sent>0 && c->outgoing>=0) c->fd_offset-=sent;
     }
+#endif
     if(sent<0 && errno==EAGAIN) return 0;
     if(sent<=0) return -1;
     c->queued-=sent;
@@ -522,7 +569,7 @@ static void disconnect_peer(connection_t *c) {
     close(c->fd);
     for(unsigned i=0;i<POOLS;i++) {
         pool_t *pool=&c->pools[i];
-        if(pool->data) munmap(pool->data,pool->size);
+        if(pool->data) detach_pool(pool);
     }
     memset(c,0,sizeof(*c));
     c->fd=-1;
@@ -553,7 +600,9 @@ static void iterate(xwin_t *w) {
         int presented=1;
         if(redraw) {
             if(w) xwin_repaint(w);
+#ifndef EWWAYD_LEGACY
             else presented=native_present()==0;
+#endif
             if(presented) redraw=0;
         }
         for(unsigned i=0;i<CLIENTS;i++) {
@@ -602,6 +651,7 @@ static int nested_session(void) {
     CHECK(w && w->xinfo && w->fd>0);
     scene_init();
     input_init(w);
+    if(gk_mode) shell_init();
     w->on_repaint=scene_paint;
     w->on_resize=resized;
     CHECK(xwin_set_visible(w,true)>=0);
@@ -628,6 +678,7 @@ static int nested_session(void) {
     return 0;
 }
 
+#ifndef EWWAYD_LEGACY
 static int direct_session(void) {
     CHECK(!native_init());
     scene_init();
@@ -642,21 +693,39 @@ static int direct_session(void) {
     }
 }
 
+#endif
+
 int main(int argc,char **argv) {
     if(argc==3 && !strcmp(argv[1],"app")) return shell_app(argv[2]);
+#ifdef EWWAYD_LEGACY
+    /* Keep the old-board build nested. It must not compete for /dev/disp0. */
+    gk_mode=argc==2 && !strcmp(argv[1],"gk");
+    if(gk_mode) { desktop_w=1280; desktop_h=800; }
+    else if(argc>1 && strcmp(argv[1],"client")) return 1;
+    klog("EWWAYD_LEGACY AF_UNIX+SysV no-SCM_RIGHTS\n");
+#else
     native_mode=argc==2 && !strcmp(argv[1],"native");
     if(argc==2 && !strcmp(argv[1],"negative")) return negative_client();
+#endif
     if(argc>=2 && !strcmp(argv[1],"client")) return demo_client(argc,argv);
+#ifndef EWWAYD_LEGACY
     if(native_mode) CHECK(!native_session());
+#endif
     listener=socket(AF_UNIX,SOCK_STREAM,0);
     CHECK(listener>=0 && !bind(listener,(const struct sockaddr*)&endpoint,sizeof(endpoint)));
     CHECK(!listen(listener,CLIENTS) && !fcntl(listener,F_SETFL,O_NONBLOCK));
     for(unsigned i=0;i<CLIENTS;i++) clients[i].fd=-1;
+#ifdef EWWAYD_LEGACY
+    int rc=nested_session();
+#else
     int rc=native_mode ? direct_session():nested_session();
+#endif
     for(unsigned i=0;i<CLIENTS;i++) disconnect_peer(&clients[i]);
     close(listener);
     scene_finish();
+#ifndef EWWAYD_LEGACY
     if(native_mode) native_finish();
+#endif
     return rc;
 }
 

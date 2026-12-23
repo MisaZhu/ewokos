@@ -16,7 +16,7 @@ typedef struct peer {
     struct connection *conn;
 } peer_t;
 extern peer_t *focus;
-extern int native_mode;
+extern int native_mode, gk_mode;
 void server_child_close(void);
 word pointer_surface(peer_t *p,int *u,int *v);
 void popup_paint(peer_t *p,graph_t *g);

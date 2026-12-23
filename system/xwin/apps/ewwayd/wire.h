@@ -10,14 +10,25 @@
 #include <ewoksys/klog.h>
 
 typedef uint32_t word;
+#ifdef EWWAYD_LEGACY
+#include <sys/shm.h>
+static const struct sockaddr_un endpoint = {.sun_family=AF_UNIX,.sun_path="/tmp/ewwayd-legacy"};
+#else
 static const struct sockaddr_un endpoint = {.sun_family=AF_UNIX,.sun_path="/tmp/wayland-0"};
+#endif
 enum { COMPOSITOR=1, SHM, WM, OUTPUT, SEAT, GLOBALS, EW_TEXT=GLOBALS, DATA_MANAGER, EXTRA_OUTPUT, GLOBAL_LIMIT=EXTRA_OUTPUT+7 };
+#ifdef EWWAYD_LEGACY
+/* This endpoint deliberately advertises neither wl_shm nor wl_seat.
+ * Only the bundled client understands the SysV pool and raw key messages. */
+static const char *const names[EXTRA_OUTPUT] = {NULL,"wl_compositor","ew_gk_pool_v1","xdg_wm_base","wl_output","ew_gk_seat_v1","ew_text_v1",NULL};
+#else
 static const char *const names[EXTRA_OUTPUT] = {NULL,"wl_compositor","wl_shm","xdg_wm_base","wl_output","wl_seat","ew_text_v1","wl_data_device_manager"};
 
 typedef union {
     struct cmsghdr align;
     unsigned char bytes[CMSG_SPACE(sizeof(int))];
 } control_t;
+#endif
 
 /* Native endian, length in bytes including header. Strings include the NUL. */
 static inline word header(unsigned opcode, unsigned words) {
@@ -41,6 +52,7 @@ static inline unsigned describe(word *args, unsigned name) {
 
 static inline int description_valid(const word *args, unsigned count) {
     if(count < 3 || !args[0] || args[0]>=GLOBAL_LIMIT) return 0;
+    if(args[0]<EXTRA_OUTPUT && !names[args[0]]) return 0;
     word expected[16] = {0};
     return describe(expected,args[0]) == count &&
         args[1] == expected[1] && args[count-1] == 1 &&

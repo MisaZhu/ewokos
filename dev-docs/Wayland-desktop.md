@@ -36,6 +36,32 @@ python3 -B porting.qemu/test_wayland_native.py --rotate 1 --split --output /tmp/
 python3 -B porting.qemu/test_wayland_shell.py --output /tmp/ew-shell
 ```
 
+### Gaokun3 旧内核上的嵌套测试
+
+已在运行 Misa 的 8gen3 真机以普通账户测试。板端标准版可以启动宿主，wlshmtest 却在第 103 行失败，发送不受支持的套接字 FD 时没有得到预期的拒绝。标准演示客户端随即退出。对应的旧内核源码没有 PX_MEMFD 等操作。不要将 QEMU 的 virt 镜像直接用于该硬件。
+
+为保留真机当前会话，另设 `WAYLAND_LEGACY=yes` 构建。它在 XWin 内显示 1280×800 桌面，使用专用 AF_UNIX 端点和合成器分配的 SysV 共享内存。ew_gk_pool_v1 和 ew_gk_seat_v1 仅与同一构建的客户端配套使用。旧版 xim_none 仅提供翻译后的字符，gk 模式忽略未定义的 evdev 字段。左上菜单可切换任务，点击右上 ABC 切换拼音。
+
+在已构建 8gen3 用户态 SDK 的工作树根目录运行。LEGACY_LIB_DIR 指向与在用桌面匹配的旧版静态库目录，SDK 为本次交叉编译目录。两套构建产物相互独立。
+
+```sh
+D=system/xwin/apps/ewwayd
+make -C "$D" ARCH=aarch64 HW=8gen3 BUILD_DIR="$SDK" LEGACY_LIB_DIR="$LEGACY_LIB_DIR" WAYLAND_LEGACY=yes
+make -f "$D/tests/wlverify.mk" SDK="$SDK" wlverify check-wlverify
+python3 -B "$D/tests/test_legacy.py" --repo "$OLD_QEMU_REPO" --binary "$D/aarch64/legacy/ewwayd"
+```
+
+OLD_QEMU_REPO 为已构建 1 GiB 内核和 Misa 根目录的 P1 之前的工作树。将兼容版 ewwayd 与 SDK 下 rootfs/bin/wlverify 传到板端专用目录，核对摘要和执行权限。启动器按以下路径查找应用。
+
+```sh
+/bin/bgrun /home/misa/wlp3e890/ewwayd gk
+/bin/bgrun /home/misa/wlp3e890/ewwayd app notes
+/bin/bgrun /home/misa/wlp3e890/ewwayd app calc
+/home/misa/wlp3e890/wlverify both
+```
+
+2026-12-23 真机验证覆盖顶栏、Dock、四色图、便笺和计算器同屏。wlverify 连续两次读取 XWin 合成缓冲区，只输出匹配计数。测试未替换系统文件、重启或接管物理显示，不能据此推断标准 FD 传输、面板扫描输出或独立启动已通过。
+
 ## P2 嵌套多窗口桌面
 
 在 Misa 中启动一个 640×440 的 [ewwayd](../system/xwin/apps/ewwayd) 宿主。每个客户端是独立进程。点击窗口可置顶并切换键盘焦点，按住标题栏拖动，拖动右下角调整大小，点右上角关闭。客户区按下后，指针保持抓取到松开。宿主失焦时取消拖动和按键状态。原有桌面的启动配置保持不变。
