@@ -74,15 +74,16 @@
 #define KEYB_DRAIN_SIZE (HID_QUEUE_DEPTH * HID_KEYBOARD_REPORT_SIZE)
 
 /*
- * Cap the drain/wakeup pass rate at 100Hz: gaming keyboards report at up
+ * Cap the drain/wakeup pass rate at 250Hz: gaming keyboards report at up
  * to 1000Hz, and without pacing every report would wake the loop for a
  * full drain pass. Pacing is lossless here - every report is a complete
  * state snapshot and the drain keeps only the newest one anyway, so
- * coalescing passes changes nothing the reader could observe. The
- * keys-held repeat stream runs at the slower HID_WAIT_FALLBACK_US cadence
- * and is unaffected.
+ * coalescing passes changes nothing the reader could observe. 4ms keeps
+ * key latency low on a 1ms-report keyboard while bounding loop wakeups.
+ * The keys-held repeat stream runs at the slower HID_WAIT_FALLBACK_US
+ * cadence and is unaffected.
  */
-#define KEYB_PASS_MS 10u
+#define KEYB_PASS_MS 4u
 
 static int hid = -1;
 static const char* _dev_point = "/dev/usb0";

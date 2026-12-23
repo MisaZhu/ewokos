@@ -313,6 +313,19 @@ void nth_element_loop(Iterator first, Iterator nth, Iterator last,
 
 } // namespace ewok_sort_detail
 
+template <typename Iterator, typename Compare>
+void partial_sort(Iterator first, Iterator middle, Iterator last, Compare comp) {
+    /* EwokOS callers sort small block-order lists: a full sort with the same
+       comparator gives the standard's guaranteed prefix and leaves the
+       remainder in an unspecified (but sorted) order, which is valid. */
+    sort(first, last, comp);
+}
+
+template <typename Iterator>
+void partial_sort(Iterator first, Iterator middle, Iterator last) {
+    sort(first, last);
+}
+
 template <typename Iterator>
 void sort(Iterator first, Iterator last) {
     if (first >= last) return;

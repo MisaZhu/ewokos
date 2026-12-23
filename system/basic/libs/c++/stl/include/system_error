@@ -1,0 +1,74 @@
+#ifndef EWOK_STL_SYSTEM_ERROR_H
+#define EWOK_STL_SYSTEM_ERROR_H
+
+/*
+ * <system_error> - the small error_code/error_category surface used by the
+ * std::filesystem subset and portable code that wants std::error_code.
+ */
+
+#include <errno.h>
+#include <string.h>
+#include <exception>
+#include <string>
+#include <stdexcept>
+
+namespace std {
+
+class error_category {
+public:
+    virtual ~error_category() {}
+    virtual const char* name() const noexcept = 0;
+    virtual string message(int ev) const = 0;
+};
+
+namespace detail {
+class generic_error_category : public error_category {
+public:
+    const char* name() const noexcept override { return "generic"; }
+    string message(int ev) const override { return string(strerror(ev)); }
+};
+} // namespace detail
+
+inline const error_category& generic_category() noexcept {
+    static detail::generic_error_category cat;
+    return cat;
+}
+
+inline const error_category& system_category() noexcept {
+    return generic_category();
+}
+
+class error_code {
+public:
+    error_code() noexcept : value_(0), category_(&generic_category()) {}
+    error_code(int v, const error_category& cat) noexcept : value_(v), category_(&cat) {}
+    int value() const noexcept { return value_; }
+    const error_category& category() const noexcept { return *category_; }
+    string message() const { return category_->message(value_); }
+    explicit operator bool() const noexcept { return value_ != 0; }
+    void clear() noexcept { value_ = 0; }
+
+private:
+    int value_;
+    const error_category* category_;
+};
+
+inline bool operator==(const error_code& a, const error_code& b) noexcept {
+    return a.value() == b.value() && a.category().name() == b.category().name();
+}
+inline bool operator!=(const error_code& a, const error_code& b) noexcept { return !(a == b); }
+
+class system_error : public runtime_error {
+public:
+    system_error(error_code ec, const string& what_arg)
+        : runtime_error(what_arg + ": " + ec.message()), ec_(ec) {}
+    const error_code& code() const noexcept { return ec_; }
+
+private:
+    error_code ec_;
+};
+
+} // namespace std
+
+
+#endif // EWOK_STL_SYSTEM_ERROR_H

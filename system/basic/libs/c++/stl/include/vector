@@ -289,6 +289,7 @@ class vector {
          * @param last The last, non-inclusive element to consider in the range
          */
         void assign(iterator first, iterator last);
+        void assign(const T* first, const T* last);
 
         /**
          * Fill the vector with a value
@@ -364,6 +365,8 @@ class vector {
         * @return An iterator that points to the first of the newly inserted elements
         */
         iterator insert(iterator position, iterator first, iterator last);
+        template <class InputIt>
+        iterator insert(iterator position, InputIt first, InputIt last);
 
         /**
          * Erase an element from the vector
@@ -777,6 +780,41 @@ void vector<T, Alloc>::assign(iterator first, iterator last) {
         new (&data_[i]) T(*first);
     }
     length_ = n;
+}
+
+template <typename T, typename Alloc>
+void vector<T, Alloc>::assign(const T* first, const T* last) {
+    size_t n = (size_t)(last - first);
+    clear();
+    reserve(n);
+    if (capacity_ < n) {
+        length_ = 0;
+        return;
+    }
+    for (size_t i = 0; i < n; ++i, ++first) {
+        new (&data_[i]) T(*first);
+    }
+    length_ = n;
+}
+
+template <typename T, typename Alloc>
+template <class InputIt>
+typename vector<T, Alloc>::iterator vector<T, Alloc>::insert(iterator position, InputIt first,
+                                                             InputIt last) {
+    /* Append the range at position, tolerating const_iterator inputs (the
+       standard's iterator-pair insert accepts any input iterator). */
+    vector<T, Alloc> tmp(first, last);
+    size_t pos = length_;
+    if (position.ptr_ != nullptr && length_ > 0) {
+        pos = ((size_t)position.ptr_ - (size_t)data_) / sizeof(T);
+        if (pos > length_) pos = length_;
+    }
+    const size_t add = tmp.size();
+    for (size_t i = 0; i < add; ++i) {
+        T v(static_cast<T&&>(tmp[i]));
+        insert(begin() + pos + i, static_cast<T&&>(v));
+    }
+    return begin() + pos;
 }
 
 template <typename T, typename Alloc>

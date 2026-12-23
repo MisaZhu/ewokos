@@ -84,17 +84,70 @@ static uint32_t _cached_indirect_block[EXT3_MAX_BLOCK_SIZE / sizeof(uint32_t)];
  * across calls; readers run in parallel under sdfsd's shared lock, so the
  * table is mutex-guarded.  Any metadata write drops it. */
 #define EXT3_IND_CACHE 128
-static struct {
+#define EXT3_IND_CACHE_MAX 8192
+typedef struct {
     uint32_t blk;
     uint32_t ptr[EXT3_MAX_BLOCK_SIZE / sizeof(uint32_t)];
-} _ind_cache[EXT3_IND_CACHE];
+} ext3_ind_entry_t;
+static ext3_ind_entry_t _ind_cache[EXT3_IND_CACHE];
+static ext3_ind_entry_t* _ind_dyn;
+static uint32_t* _ind_dyn_keys;
+static uint32_t _ind_cap = EXT3_IND_CACHE;
 static uint32_t _ind_cache_next;
 static pthread_mutex_t _ind_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static inline uint32_t ind_cache_blk(uint32_t i) {
+    return _ind_dyn != NULL ? _ind_dyn_keys[i] : _ind_cache[i].blk;
+}
+
+static inline void ind_cache_set_blk(uint32_t i, uint32_t blk) {
+    if(_ind_dyn != NULL) {
+        _ind_dyn[i].blk = blk;
+        _ind_dyn_keys[i] = blk;
+    } else {
+        _ind_cache[i].blk = blk;
+    }
+}
+
+static inline uint32_t ind_cache_slot(uint32_t blk, uint32_t cap) {
+    uint32_t h = blk ^ (blk >> 7);
+    return h & (cap - 1u);
+}
+
+void ext3_set_ind_cache_entries(uint32_t entries) {
+    if(entries < EXT3_IND_CACHE)
+        entries = EXT3_IND_CACHE;
+    if(entries > EXT3_IND_CACHE_MAX)
+        entries = EXT3_IND_CACHE_MAX;
+    uint32_t pow2 = 1u;
+    while(pow2 * 2u <= entries)
+        pow2 *= 2u;
+    entries = pow2;
+    pthread_mutex_lock(&_ind_cache_lock);
+    if(entries > _ind_cap && _ind_dyn == NULL) {
+        while(entries > EXT3_IND_CACHE) {
+            ext3_ind_entry_t* e = (ext3_ind_entry_t*)calloc(entries, sizeof(*e));
+            uint32_t* k = (uint32_t*)calloc(entries, sizeof(*k));
+            if(e != NULL && k != NULL) {
+                _ind_dyn = e;
+                _ind_dyn_keys = k;
+                _ind_cap = entries;
+                _ind_cache_next = 0;
+                break;
+            }
+            free(e);
+            free(k);
+            entries /= 2u;
+        }
+    }
+    pthread_mutex_unlock(&_ind_cache_lock);
+}
+
 static void ext3_ind_cache_invalidate(void) {
     pthread_mutex_lock(&_ind_cache_lock);
-    for(uint32_t i = 0; i < EXT3_IND_CACHE; i++)
-        _ind_cache[i].blk = 0;
+    for(uint32_t i = 0; i < _ind_cap; i++)
+        ind_cache_set_blk(i, 0);
+    _ind_cache_next = 0;
     pthread_mutex_unlock(&_ind_cache_lock);
 }
 
@@ -103,9 +156,9 @@ static void ext3_ind_cache_invalidate(void) {
  * block from the device (measured: ~2 QD1 reads per 4KB written). */
 static void ext3_ind_cache_invalidate_blk(uint32_t blk) {
     pthread_mutex_lock(&_ind_cache_lock);
-    for(uint32_t i = 0; i < EXT3_IND_CACHE; i++)
-        if(_ind_cache[i].blk == blk)
-            _ind_cache[i].blk = 0;
+    uint32_t slot = ind_cache_slot(blk, _ind_cap);
+    if(ind_cache_blk(slot) == blk)
+        ind_cache_set_blk(slot, 0);
     pthread_mutex_unlock(&_ind_cache_lock);
 }
 
@@ -448,21 +501,22 @@ static int32_t ext3_read_indirect_block(ext3_t* ext3, uint32_t blk, uint32_t* bu
     }
     uint32_t bs = ext3_block_size(ext3);
     pthread_mutex_lock(&_ind_cache_lock);
-    for(uint32_t i = 0; i < EXT3_IND_CACHE; i++) {
-        if(_ind_cache[i].blk == blk) {
-            memcpy(buf, _ind_cache[i].ptr, bs);
-            pthread_mutex_unlock(&_ind_cache_lock);
-            return 0;
-        }
+    uint32_t slot = ind_cache_slot(blk, _ind_cap);
+    if(ind_cache_blk(slot) == blk) {
+        ext3_ind_entry_t* e = _ind_dyn != NULL ? &_ind_dyn[slot] : &_ind_cache[slot];
+        memcpy(buf, e->ptr, bs);
+        pthread_mutex_unlock(&_ind_cache_lock);
+        return 0;
     }
     pthread_mutex_unlock(&_ind_cache_lock);
     if(ext3_read_blk(ext3, blk, (char*)buf) != 0)
         return -1;
     pthread_mutex_lock(&_ind_cache_lock);
-    uint32_t slot = _ind_cache_next++ % EXT3_IND_CACHE;
-    _ind_cache[slot].blk = 0;
-    memcpy(_ind_cache[slot].ptr, buf, bs);
-    _ind_cache[slot].blk = blk;
+    slot = ind_cache_slot(blk, _ind_cap);
+    ext3_ind_entry_t* e = _ind_dyn != NULL ? &_ind_dyn[slot] : &_ind_cache[slot];
+    ind_cache_set_blk(slot, 0);
+    memcpy(e->ptr, buf, bs);
+    ind_cache_set_blk(slot, blk);
     pthread_mutex_unlock(&_ind_cache_lock);
     return 0;
 }
@@ -509,31 +563,37 @@ static void ext3_prefetch_indirect(ext3_t* ext3, const uint32_t* ptrs,
     for(uint32_t i = 0; i < cnt; i++)
         if(blks[i] == _cached_indirect_blk)
             return;
-    uint32_t have = 0;
+    uint32_t missing[EXT3_IND_PREFETCH];
+    uint32_t nmiss = 0;
     pthread_mutex_lock(&_ind_cache_lock);
-    for(uint32_t i = 0; i < cnt; i++)
-        for(uint32_t k = 0; k < EXT3_IND_CACHE; k++)
-            if(_ind_cache[k].blk == blks[i]) {
-                have++;
-                break;
-            }
+    uint32_t target_slot = ind_cache_slot(blks[0], _ind_cap);
+    if(ind_cache_blk(target_slot) == blks[0]) {
+        pthread_mutex_unlock(&_ind_cache_lock);
+        return;
+    }
+    for(uint32_t i = 0; i < cnt; i++) {
+        uint32_t slot = ind_cache_slot(blks[i], _ind_cap);
+        if(ind_cache_blk(slot) != blks[i])
+            missing[nmiss++] = blks[i];
+    }
     pthread_mutex_unlock(&_ind_cache_lock);
-    if(have == cnt)
+    if(nmiss == 0)
         return;
     char tmp[EXT3_IND_PREFETCH * EXT3_MAX_BLOCK_SIZE];
     int32_t rc;
     if(ext3->read_scatter != NULL)
-        rc = ext3->read_scatter(blks, cnt, tmp);
+        rc = ext3->read_scatter(missing, nmiss, tmp);
     else
-        rc = ext3_read_blocks_io(ext3, (int32_t)blks[0], tmp, cnt);
+        rc = ext3_read_blocks_io(ext3, (int32_t)missing[0], tmp, nmiss);
     if(rc != 0)
         return;
     pthread_mutex_lock(&_ind_cache_lock);
-    for(uint32_t i = 0; i < cnt; i++) {
-        uint32_t slot = _ind_cache_next++ % EXT3_IND_CACHE;
-        _ind_cache[slot].blk = 0;
-        memcpy(_ind_cache[slot].ptr, tmp + (size_t)i * bs, bs);
-        _ind_cache[slot].blk = blks[i];
+    for(uint32_t i = 0; i < nmiss; i++) {
+        uint32_t slot = ind_cache_slot(missing[i], _ind_cap);
+        ext3_ind_entry_t* e = _ind_dyn != NULL ? &_ind_dyn[slot] : &_ind_cache[slot];
+        ind_cache_set_blk(slot, 0);
+        memcpy(e->ptr, tmp + (size_t)i * bs, bs);
+        ind_cache_set_blk(slot, missing[i]);
     }
     pthread_mutex_unlock(&_ind_cache_lock);
 }

@@ -151,6 +151,33 @@ static uint32_t disp_pitch32(const disp_info_t* fbi) {
     return pitch;
 }
 
+static void fb_copy32(uint8_t* dst, const void* src, size_t bytes) {
+#if defined(__x86_64__)
+    const void* s = src;
+    void* d = dst;
+    uint64_t n = bytes >> 4;
+    if (n) {
+        __asm__ __volatile__(
+            "1:\n\t"
+            "movdqu (%0), %%xmm0\n\t"
+            "movdqu %%xmm0, (%1)\n\t"
+            "add $16, %0\n\t"
+            "add $16, %1\n\t"
+            "dec %2\n\t"
+            "jnz 1b\n\t"
+            : "+r"(s), "+r"(d), "+r"(n)
+            :: "xmm0", "memory");
+    }
+    size_t tail = bytes & 15u;
+    const uint8_t* ss = (const uint8_t*)s;
+    uint8_t* dd = (uint8_t*)d;
+    while (tail--)
+        *dd++ = *ss++;
+#else
+    memcpy(dst, src, bytes);
+#endif
+}
+
 /*common gate for the g2d scan-out pushes: the src must be a shm
   canvas (so the no-mmu engine can address it physically) and the fb must
   expose a physical base. fills *off with the byte offset of the visible
@@ -320,7 +347,7 @@ uint32_t fbdisplayd_rotate_to(const disp_info_t* fbinfo, const graph_t* g, int r
     }
     else {
         for(int32_t y = 0; y < dh; y++)
-            memcpy(base + (uint32_t)y * pitch, tmp->buffer + y * dw,
+            fb_copy32(base + (uint32_t)y * pitch, tmp->buffer + y * dw,
                     (uint32_t)dw * 4u);
     }
     return (uint32_t)dw * (uint32_t)dh * 4;
@@ -377,7 +404,7 @@ uint32_t fbdisplayd_flush_rect_to(const disp_info_t* fbinfo, const graph_t* g, c
         uint8_t* base = (uint8_t*)(ewokos_addr_t)fbinfo->pointer +
                 fbinfo->yoffset * pitch + fbinfo->xoffset * 4;
         for(int32_t y = 0; y < r->h; y++)
-            memcpy(base + (uint32_t)(r->y + y) * pitch + (uint32_t)r->x * 4u,
+            fb_copy32(base + (uint32_t)(r->y + y) * pitch + (uint32_t)r->x * 4u,
                     g->buffer + (r->y + y) * g->w + r->x,
                     (uint32_t)r->w * 4u);
         return (uint32_t)r->w * (uint32_t)r->h * 4;
@@ -658,8 +685,17 @@ static uint32_t _disp_shm_seq = 1;
   buffer is the separate firmware fb, not this segment. */
 static int disp_shm_nocache(void) {
     static int cached = -1;
-    if(cached < 0)
-        cached = (access("/dev/g2d", F_OK) == 0) ? 1 : 0;
+    if(cached < 0) {
+        cached = 0;
+        if(access("/dev/g2d", F_OK) == 0) {
+            uint32_t ver = 0;
+            /* only a hardware 2d engine needs uncontended non-cacheable
+               canvases; a software/NEON backend runs on the cpu and gains
+               from cached mappings */
+            if(g2d_get_version(&ver) == 0 && ver != 0)
+                cached = 1;
+        }
+    }
     return cached;
 }
 

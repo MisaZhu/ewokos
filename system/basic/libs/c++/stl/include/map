@@ -19,6 +19,8 @@ struct map_node {
 
     map_node(const T& k, bool red = true, bool nil = false)
         : key(k), left(nullptr), right(nullptr), parent(nullptr), is_nil(nil), is_red(red) {}
+    map_node(T&& k, bool red = true, bool nil = false)
+        : key(std::move(k)), left(nullptr), right(nullptr), parent(nullptr), is_nil(nil), is_red(red) {}
 };
 
 // Forward declaration
@@ -259,6 +261,69 @@ class map {
                 }
             }
             return end();
+        }
+
+        template <class... Args>
+        pair<iterator, bool> emplace(Args&&... args) {
+            value_type value(std::forward<Args>(args)...);
+            iterator found = find(value.first);
+            if (found != end()) return pair<iterator, bool>(found, false);
+            return pair<iterator, bool>(insert(std::move(value)), true);
+        }
+
+        iterator insert(value_type&& val) {
+            map_node<value_type>* z = new map_node<value_type>(std::move(val), true);
+            map_node<value_type>* y = nil_;
+            map_node<value_type>* x = root_;
+            while (x != nil_) {
+                y = x;
+                if (z->key.first < x->key.first) x = x->left;
+                else if (x->key.first < z->key.first) x = x->right;
+                else {
+                    x->key.second = std::move(z->key.second);
+                    delete z;
+                    return iterator(x);
+                }
+            }
+            z->parent = y;
+            if (y == nil_) root_ = z;
+            else if (z->key.first < y->key.first) y->left = z;
+            else y->right = z;
+            z->left = nil_;
+            z->right = nil_;
+            size_++;
+            insert_fixup(z);
+            return iterator(z);
+        }
+
+        iterator lower_bound(const Key& key) {
+            map_node<value_type>* x = root_;
+            map_node<value_type>* res = nil_;
+            while (x != nil_) {
+                if (!(x->key.first < key)) {
+                    res = x;
+                    x = x->left;
+                } else {
+                    x = x->right;
+                }
+            }
+            if (res == nil_) return end();
+            return iterator(res);
+        }
+
+        const_iterator lower_bound(const Key& key) const {
+            map_node<value_type>* x = root_;
+            map_node<value_type>* res = nil_;
+            while (x != nil_) {
+                if (!(x->key.first < key)) {
+                    res = x;
+                    x = x->left;
+                } else {
+                    x = x->right;
+                }
+            }
+            if (res == nil_) return end();
+            return const_iterator(res);
         }
 
         iterator insert(const value_type& val) {

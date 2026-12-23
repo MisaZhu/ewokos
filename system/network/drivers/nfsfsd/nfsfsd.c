@@ -88,6 +88,22 @@ static void ra_fill(nfs_node_t* nn, uint64_t base, uint32_t depth) {
     g_ra.ready = 1;
 }
 
+static int ra_serve(nfs_node_t* nn, uint64_t uoff, uint32_t want, void* buf) {
+    if(!g_ra.ready || g_ra.node != nn || g_ra.count == 0)
+        return 0;
+    if(uoff < g_ra.base ||
+            uoff >= g_ra.base + (uint64_t)g_ra.nslots * g_ra.count)
+        return 0;
+    uint32_t k = (uint32_t)((uoff - g_ra.base) / g_ra.count);
+    uint64_t so = g_ra.base + (uint64_t)k * g_ra.count;
+    if(g_ra.len[k] == 0 || uoff >= so + g_ra.len[k])
+        return 0;
+    uint32_t avail = (uint32_t)(so + g_ra.len[k] - uoff);
+    uint32_t take = want < avail ? want : avail;
+    memcpy(buf, g_ra.buf[k] + (uoff - so), take);
+    return (int)take;
+}
+
 static uint32_t nf3_type_to_fs(uint32_t t) {
     switch(t) {
     case NF3DIR:  return FS_TYPE_DIR;
@@ -272,35 +288,35 @@ static int nfsd_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     if(want > rcap) want = rcap;
 
     /* served out of a batch already fetched */
-    if(g_ra.ready && g_ra.node == nn && g_ra.count > 0 &&
-            uoff >= g_ra.base &&
-            uoff < g_ra.base + (uint64_t)g_ra.nslots * g_ra.count) {
-        uint32_t k = (uint32_t)((uoff - g_ra.base) / g_ra.count);
-        uint64_t so = g_ra.base + (uint64_t)k * g_ra.count;
-        if(g_ra.len[k] > 0 && uoff < so + g_ra.len[k]) {
-            uint32_t avail = (uint32_t)(so + g_ra.len[k] - uoff);
-            uint32_t take = want < avail ? want : avail;
-            memcpy(buf, g_ra.buf[k] + (uoff - so), take);
-            return (int)take;
-        }
-    }
+    int served = ra_serve(nn, uoff, want, buf);
+    if(served > 0)
+        return served;
 
-    /* Cache miss: fetch a batch with every request in flight. Bulk reads get
-       the full depth; a small read only pays for one window so it stays
-       responsive. Never read past EOF. */
-    uint32_t depth = (want >= NFS_RA_MIN) ? NFS_RA_SLOTS : 1;
-    if(nn->attr.size != 0 && nn->attr.size > uoff) {
-        uint64_t need = (nn->attr.size - uoff + rcap - 1) / rcap;
+    /* Small reads (embedding rows, metadata) must not pull a full readahead
+       window: one RPC round trip for the exact byte count is cheaper. */
+    if(want < NFS_RA_MIN) {
+        if(nfs_read(n, &nn->fh, uoff, want, buf, &got, &eof) != 0)
+            return -1;
+        return (int)got;
+    }
+    /* Cache miss: fetch a batch with every request in flight. The batch base
+       is aligned to a window so consecutive tensors reuse it instead of
+       refetching overlapping ranges at every unaligned tensor offset. Never
+       read past EOF. */
+    uint32_t depth = NFS_RA_SLOTS;
+    uint64_t base = (uoff / rcap) * rcap;
+    if(nn->attr.size != 0 && nn->attr.size > base) {
+        uint64_t need = (nn->attr.size - base + rcap - 1) / rcap;
         if(need < depth)
             depth = (uint32_t)(need ? need : 1);
+    } else if(nn->attr.size != 0 && nn->attr.size <= base) {
+        depth = 1;
     }
     g_ra.count = rcap;
-    ra_fill(nn, uoff, depth);
-    if(g_ra.len[0] > 0) {
-        uint32_t take = want < g_ra.len[0] ? want : g_ra.len[0];
-        memcpy(buf, g_ra.buf[0], take);
-        return (int)take;
-    }
+    ra_fill(nn, base, depth);
+    served = ra_serve(nn, uoff, want, buf);
+    if(served > 0)
+        return served;
 
     if(nfs_read(n, &nn->fh, uoff, want, buf, &got, &eof) != 0)
         return -1;

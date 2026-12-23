@@ -39,8 +39,8 @@ public:
     unordered_map_iterator(unordered_map_node<Key, T>* node, unordered_map_node<Key, T>** bucket, size_t bucket_idx, size_t bucket_count)
         : node_(node), bucket_(bucket), bucket_idx_(bucket_idx), bucket_count_(bucket_count) {}
 
-    reference operator*() { return node_->value; }
-    pointer operator->() { return &node_->value; }
+    reference operator*() const { return node_->value; }
+    pointer operator->() const { return &node_->value; }
 
     unordered_map_iterator& operator++() {
         if (node_->next) {
@@ -91,16 +91,16 @@ class unordered_map {
         typedef unordered_map_iterator<Key, T> iterator;
         typedef unordered_map_iterator<Key, T> const_iterator;
 
-        unordered_map() : size_(0) {
-            buckets_ = new unordered_map_node<Key, T>*[BUCKET_COUNT]();
+        unordered_map() : buckets_(nullptr), size_(0), bucket_count_(32) {
+            buckets_ = new unordered_map_node<Key, T>*[bucket_count_]();
         }
 
-        unordered_map(const unordered_map<Key, T>& src) : size_(0) {
-            buckets_ = new unordered_map_node<Key, T>*[BUCKET_COUNT]();
-            for (size_t i = 0; i < BUCKET_COUNT; i++) {
+        unordered_map(const unordered_map<Key, T>& src) : buckets_(nullptr), size_(0), bucket_count_(32) {
+            buckets_ = new unordered_map_node<Key, T>*[bucket_count_]();
+            for (size_t i = 0; i < bucket_count_; i++) {
                 buckets_[i] = nullptr;
             }
-            for (size_t i = 0; i < BUCKET_COUNT; i++) {
+            for (size_t i = 0; i < src.bucket_count_; i++) {
                 unordered_map_node<Key, T>* node = src.buckets_[i];
                 while (node) {
                     insert(node->value.first, node->value.second);
@@ -117,7 +117,7 @@ class unordered_map {
         unordered_map<Key, T>& operator=(const unordered_map& rhs) {
             if (this != &rhs) {
                 clear();
-                for (size_t i = 0; i < BUCKET_COUNT; i++) {
+                for (size_t i = 0; i < rhs.bucket_count_; i++) {
                     unordered_map_node<Key, T>* node = rhs.buckets_[i];
                     while (node) {
                         insert(node->value.first, node->value.second);
@@ -129,36 +129,36 @@ class unordered_map {
         }
 
         iterator begin() {
-            for (size_t i = 0; i < BUCKET_COUNT; i++) {
+            for (size_t i = 0; i < bucket_count_; i++) {
                 if (buckets_[i]) {
-                    return iterator(buckets_[i], buckets_, i, BUCKET_COUNT);
+                    return iterator(buckets_[i], buckets_, i, bucket_count_);
                 }
             }
             return end();
         }
 
         const_iterator begin() const {
-            for (size_t i = 0; i < BUCKET_COUNT; i++) {
+            for (size_t i = 0; i < bucket_count_; i++) {
                 if (buckets_[i]) {
-                    return const_iterator(buckets_[i], buckets_, i, BUCKET_COUNT);
+                    return const_iterator(buckets_[i], buckets_, i, bucket_count_);
                 }
             }
             return end();
         }
 
         iterator end() {
-            return iterator(nullptr, buckets_, BUCKET_COUNT, BUCKET_COUNT);
+            return iterator(nullptr, buckets_, bucket_count_, bucket_count_);
         }
 
         const_iterator end() const {
-            return const_iterator(nullptr, buckets_, BUCKET_COUNT, BUCKET_COUNT);
+            return const_iterator(nullptr, buckets_, bucket_count_, bucket_count_);
         }
 
         size_t size() const { return size_; }
         bool empty() const { return size_ == 0; }
 
         void clear() {
-            for (size_t i = 0; i < BUCKET_COUNT; i++) {
+            for (size_t i = 0; i < bucket_count_; i++) {
                 unordered_map_node<Key, T>* node = buckets_[i];
                 while (node) {
                     unordered_map_node<Key, T>* next = node->next;
@@ -175,7 +175,7 @@ class unordered_map {
             unordered_map_node<Key, T>* node = buckets_[idx];
             while (node) {
                 if (node->value.first == key) {
-                    return iterator(node, buckets_, idx, BUCKET_COUNT);
+                    return iterator(node, buckets_, idx, bucket_count_);
                 }
                 node = node->next;
             }
@@ -187,11 +187,15 @@ class unordered_map {
             unordered_map_node<Key, T>* node = buckets_[idx];
             while (node) {
                 if (node->value.first == key) {
-                    return const_iterator(node, buckets_, idx, BUCKET_COUNT);
+                    return const_iterator(node, buckets_, idx, bucket_count_);
                 }
                 node = node->next;
             }
             return end();
+        }
+
+        size_t count(const Key& key) const {
+            return find(key) == end() ? 0 : 1;
         }
 
         size_t insert(const Key& key, const T& value) {
@@ -204,6 +208,8 @@ class unordered_map {
                 }
                 node = node->next;
             }
+            maybe_grow();
+            idx = hash(key);
             unordered_map_node<Key, T>* new_node = new unordered_map_node<Key, T>(key, value);
             new_node->next = buckets_[idx];
             buckets_[idx] = new_node;
@@ -221,13 +227,14 @@ class unordered_map {
             if (it != end()) {
                 return pair<iterator, bool>(it, false);
             }
+            maybe_grow();
             size_t idx = hash(value.first);
             unordered_map_node<Key, T>* new_node =
                 new unordered_map_node<Key, T>(value.first, value.second);
             new_node->next = buckets_[idx];
             buckets_[idx] = new_node;
             size_++;
-            return pair<iterator, bool>(iterator(new_node, buckets_, idx, BUCKET_COUNT), true);
+            return pair<iterator, bool>(iterator(new_node, buckets_, idx, bucket_count_), true);
         }
 
         /* emplace(Args&&...): build the value_type from the forwarded arguments
@@ -312,13 +319,40 @@ class unordered_map {
             size_t temp_size = size_;
             size_ = other.size_;
             other.size_ = temp_size;
+
+            size_t temp_count = bucket_count_;
+            bucket_count_ = other.bucket_count_;
+            other.bucket_count_ = temp_count;
         }
 
     private:
-        static const size_t BUCKET_COUNT = 32;
-
         unordered_map_node<Key, T>** buckets_;
         size_t size_;
+        size_t bucket_count_;
+
+        /* Grow the bucket array when the load factor passes 1.  Without this
+           every insertion into a large map walked an O(n) chain (the old
+           fixed 32 buckets made loading a 128k-entry vocabulary quadratic).
+           Rehash keeps node allocations and relinks them into the new table. */
+        void maybe_grow() {
+            if (size_ + 1 <= bucket_count_) return;
+            const size_t new_count = bucket_count_ * 2;
+            unordered_map_node<Key, T>** nb =
+                new unordered_map_node<Key, T>*[new_count]();
+            for (size_t i = 0; i < bucket_count_; i++) {
+                unordered_map_node<Key, T>* node = buckets_[i];
+                while (node) {
+                    unordered_map_node<Key, T>* next = node->next;
+                    const size_t idx = hash_with(node->value.first, new_count);
+                    node->next = nb[idx];
+                    nb[idx] = node;
+                    node = next;
+                }
+            }
+            delete[] buckets_;
+            buckets_ = nb;
+            bucket_count_ = new_count;
+        }
 
         size_t hash(const Key& key) const {
             // Use a hash specialization if available, otherwise fall back to memory hash
@@ -328,21 +362,35 @@ class unordered_map {
         // Generic hash for types that don't have a specialization
         template<typename K>
         size_t do_hash(const K& key) const {
-            size_t h = 0;
-            const char* data = reinterpret_cast<const char*>(&key);
-            for (size_t i = 0; i < sizeof(K); i++) {
-                h = h * 31 + data[i];
-            }
-            return h % BUCKET_COUNT;
+            return hash_with(key, bucket_count_);
         }
 
         // Specialized hash for std::string
         size_t do_hash(const string& key) const {
-            size_t h = 0;
+            return hash_with(key, bucket_count_);
+        }
+
+        size_t hash_with(const string& key, size_t nbuckets) const {
+            /* FNV-1a: the old h*31 hash lost all high bits to the fixed mod 32
+               and clustered short vocabulary strings. */
+            size_t h = sizeof(size_t) == 8 ? static_cast<size_t>(1469598103934665603ULL)
+                                           : static_cast<size_t>(2166136261UL);
             for (size_t i = 0; i < key.size(); i++) {
-                h = h * 31 + key[i];
+                h ^= static_cast<unsigned char>(key[i]);
+                h *= sizeof(size_t) == 8 ? static_cast<size_t>(1099511628211ULL)
+                                         : static_cast<size_t>(16777619UL);
             }
-            return h % BUCKET_COUNT;
+            return h % nbuckets;
+        }
+
+        template <typename K>
+        size_t hash_with(const K& key, size_t nbuckets) const {
+            size_t h = 0;
+            const char* data = reinterpret_cast<const char*>(&key);
+            for (size_t i = 0; i < sizeof(K); i++) {
+                h = h * 31 + static_cast<unsigned char>(data[i]);
+            }
+            return h % nbuckets;
         }
 };
 

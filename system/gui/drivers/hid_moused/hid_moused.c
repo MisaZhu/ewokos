@@ -26,11 +26,12 @@
 
 /*
  * Movement/wheel coalescing cadence: pending deltas are flushed at most
- * once per interval, capping the event rate on /dev/mouse0 at 100Hz even
- * for 1000Hz USB mice. Button DOWN/UP events are NEVER coalesced - they
- * bypass this path and are pushed immediately.
+ * once per interval, capping the event rate on /dev/mouse0 at 250Hz even
+ * for 1000Hz USB mice while keeping cursor latency under ~4ms. Button
+ * DOWN/UP events are NEVER coalesced - they bypass this path and are
+ * pushed immediately.
  */
-#define MOUSE_FLUSH_MS 10u
+#define MOUSE_FLUSH_MS 4u
 #define HID_WAIT_FALLBACK_US 20000u
 
 /*

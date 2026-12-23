@@ -155,8 +155,17 @@ static uint32_t _graph_shm_seq = 0;
    render/composite path, so keep such canvases cacheable WRBACK. */
 static int graph_shm_nocache(void) {
     static int cached = -1;
-    if(cached < 0)
-        cached = (access("/dev/g2d", F_OK) == 0) ? 1 : 0;
+    if(cached < 0) {
+        cached = 0;
+        if(access("/dev/g2d", F_OK) == 0) {
+            uint32_t ver = 0;
+            /* only a hardware 2d engine needs uncontended non-cacheable
+               canvases; a software/NEON backend runs on the cpu and gains
+               from cached mappings */
+            if(g2d_get_version(&ver) == 0 && ver != 0)
+                cached = 1;
+        }
+    }
     return cached;
 }
 

@@ -129,6 +129,17 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
     (void)dev;
     x_t* x = (x_t*)p;
 
+    /* Client event polling is on every animated frame; the event pools have
+       their own lock, so answer it without waiting for compositing to drop
+       x_server_lock. */
+    if(cmd == X_DCNTL_GET_EVT) {
+        x_get_event(from_pid, ret);
+        return 0;
+    }
+    if(cmd == X_DCNTL_GET_EVT_NODE) {
+        x_get_event_node(from_pid, ret);
+        return 0;
+    }
     x_server_lock_enter();
     if(cmd == DEV_CNTL_REFRESH) {
         x_dirty(x, -1);
@@ -177,12 +188,6 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
         xevent_t ev;
         proto_read_to(in, &ev, sizeof(xevent_t));
         handle_input(x, from_pid, &ev);
-    }
-    else if(cmd == X_DCNTL_GET_EVT) {
-        x_get_event(from_pid, ret);
-    }
-    else if(cmd == X_DCNTL_GET_EVT_NODE) {
-        x_get_event_node(from_pid, ret);
     }
     else if(cmd == X_DCNTL_GET_POINTER) {
         /*global pointer position, independent of event routing: a client

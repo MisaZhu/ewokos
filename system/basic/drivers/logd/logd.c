@@ -26,17 +26,28 @@ static int log_read(vdevice_t* dev,
 
     uint8_t *data = (uint8_t *)buf;
     charbuf_t* buffer = (charbuf_t*)p;
-    int i = 0;
-    while(i<size) {
-        if(charbuf_pop(buffer, &data[i]) != 0)
-            break;
-        i++;
-    }
+    if(size <= 0 || buffer == NULL || buffer->buffer == NULL ||
+            buffer->size == 0)
+        return 0;
+    uint32_t n = buffer->size;
+    if(n > (uint32_t)size)
+        n = (uint32_t)size;
+    uint32_t first = buffer->buf_size - buffer->start;
+    if(first > n)
+        first = n;
+    memcpy(data, buffer->buffer + buffer->start, first);
+    if(n > first)
+        memcpy(data + first, buffer->buffer, n - first);
+    uint32_t start = buffer->start + n;
+    if(start >= buffer->buf_size)
+        start -= buffer->buf_size;
+    buffer->start = start;
+    buffer->size -= n;
 
     /* Once the buffered log content is drained, report EOF (0) so the read
      * finishes normally like a regular file, instead of returning
      * VFS_ERR_RETRY which makes the reader block waiting for more logs. */
-    return i;
+    return (int)n;
 }
 
 static bool _log_kmsg = false;
@@ -47,15 +58,31 @@ static bool _log_kmsg = false;
  * both feed exactly the same buffer. Returns the number of bytes accepted.
  */
 static int log_push(vdevice_t* dev, charbuf_t* buffer, const uint8_t* data, int size) {
-    int i = 0;
-    while(i<size) {
-        if(charbuf_push(buffer, data[i], true) != 0)
-            break;
-        i++;
-    }
-    if(i > 0)
+    if(size <= 0 || buffer == NULL || buffer->buffer == NULL ||
+            buffer->buf_size == 0 || data == NULL)
+        return 0;
+    int was_empty = (buffer->size == 0);
+    uint32_t cap = buffer->buf_size;
+    uint32_t len = buffer->size;
+    uint32_t n = (uint32_t)size;
+    uint64_t total = (uint64_t)len + (uint64_t)n;
+    uint32_t shift = total > cap ? (uint32_t)(total - cap) : 0;
+    uint32_t j0 = shift > len ? shift - len : 0;
+    uint32_t w = n - j0;
+    uint32_t pos = (uint32_t)(((uint64_t)buffer->start + len + j0) % cap);
+    uint32_t first = cap - pos;
+    if(first > w)
+        first = w;
+    memcpy(buffer->buffer + pos, data + j0, first);
+    if(w > first)
+        memcpy(buffer->buffer, data + j0 + first, w - first);
+    buffer->start = (uint32_t)(((uint64_t)buffer->start + shift) % cap);
+    buffer->size = total > cap ? cap : (uint32_t)total;
+    /* Only the empty->non-empty edge needs to wake a reader; repeated pushes
+       while the ring already has data would each cost a vfsd IPC. */
+    if(was_empty)
         vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
-    return i;
+    return size;
 }
 
 static int log_write(vdevice_t* dev,

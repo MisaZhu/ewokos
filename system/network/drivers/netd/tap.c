@@ -712,7 +712,20 @@ ether_tap_isr(unsigned int irq, void *id)
      * -1 (delivered == 0), so the anti-spin backoff is preserved.
      */
     (void)more_work;
-    return (delivered > 0) ? 0 : -1;
+    /*
+     * 0  : a unicast frame addressed to us was delivered (session activity)
+     * 1  : frames were drained but only ambient broadcast/foreign/noise
+     * -1 : nothing drained (queue empty / device not ready)
+     *
+     * intr_step() must distinguish the middle case from "nothing drained":
+     * draining broadcast frames is progress and must reset its ready-but-idle
+     * counter, otherwise ambient traffic drives it into the sleep_us backstop
+     * and delays the next unicast frame by the full poll timeout. Only a wake
+     * that drains nothing is a stuck readiness edge.
+     */
+    if(delivered > 0)
+        return 0;
+    return (drained > 0) ? 1 : -1;
 }
 
 static struct net_device_ops ether_tap_ops = {

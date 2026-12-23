@@ -80,6 +80,24 @@ int __bss_end__ __attribute__((weak));
 #define MEM_WORD_SZ   sizeof(unsigned long)
 #define MEM_WORD_MASK (MEM_WORD_SZ - 1)
 
+#if defined(__x86_64__)
+static inline uint64_t mem_load64(const void *p) {
+    uint64_t v;
+    __asm__ __volatile__("movq (%1), %0" : "=r"(v) : "r"(p) : "memory");
+    return v;
+}
+
+static inline uint32_t mem_load32(const void *p) {
+    uint32_t v;
+    __asm__ __volatile__("movl (%1), %0" : "=r"(v) : "r"(p) : "memory");
+    return v;
+}
+
+static inline void mem_store64(void *p, uint64_t v) {
+    __asm__ __volatile__("movq %0, (%1)" :: "r"(v), "r"(p) : "memory");
+}
+#endif
+
 MEM_NO_IDIOM
 void *memcpy(void *dest, const void *src, size_t n) {
     unsigned char *d = (unsigned char *)dest;
@@ -89,19 +107,56 @@ void *memcpy(void *dest, const void *src, size_t n) {
         return dest;
     }
 
-#if defined(__aarch64__)
-    /* Same alignment trap on AArch64: the word path below only engages
-       when both pointers share a misalignment, so IPC/shm copies with
-       different header offsets fell back to the byte loop.  ld1/st1
-       accept arbitrary byte alignment on normal memory. */
-    while (n >= 64) {
-        __asm__ __volatile__(
-            "ld1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%0]\n\t"
-            "st1 {v0.16b, v1.16b, v2.16b, v3.16b}, [%1]\n\t"
-            :: "r"(s), "r"(d) : "v0", "v1", "v2", "v3", "memory");
-        s += 64;
-        d += 64;
-        n -= 64;
+#if defined(__x86_64__)
+    /* ERMS/FSRM rep movsb on x86-64 handles arbitrary alignment at
+       cache bandwidth; the scalar fallback below degrades to a byte loop
+       when pointers disagree mod 8 and tops out ~25 GB/s aligned. */
+    if (n >= 64) {
+        void *out = dest;
+        const void *in = src;
+        size_t count = n;
+        __asm__ __volatile__("cld; rep movsb"
+                : "+D"(out), "+S"(in), "+c"(count) :: "memory");
+        return dest;
+    }
+#endif
+/* AArch64 NEON memcpy removed: the kernel exception path does not preserve
+ * the full vector register file, and st1 into Device/TCM MMIO (M4 WiFi BAR2)
+ * external-aborts after firmware starts. Keep the GPR word path. */
+#if defined(__x86_64__)
+    if (n >= 8) {
+        while (n >= 32) {
+            uint64_t a = mem_load64(s + 0);
+            uint64_t b = mem_load64(s + 8);
+            uint64_t c = mem_load64(s + 16);
+            uint64_t e = mem_load64(s + 24);
+            mem_store64(d + 0, a);
+            mem_store64(d + 8, b);
+            mem_store64(d + 16, c);
+            mem_store64(d + 24, e);
+            d += 32;
+            s += 32;
+            n -= 32;
+        }
+        if (n >= 16) {
+            uint64_t a = mem_load64(s + 0);
+            uint64_t b = mem_load64(s + 8);
+            mem_store64(d + 0, a);
+            mem_store64(d + 8, b);
+            d += 16;
+            s += 16;
+            n -= 16;
+        }
+        if (n >= 8) {
+            mem_store64(d, mem_load64(s));
+            d += 8;
+            s += 8;
+            n -= 8;
+        }
+        while (n-- > 0) {
+            *d++ = *s++;
+        }
+        return dest;
     }
 #endif
 
@@ -150,8 +205,46 @@ void *memmove(void *dest, const void *src, size_t n) {
     }
 
     /* overlapping with dest above src: copy backward */
+#if defined(__x86_64__)
+    {
+        size_t gap = (size_t)(d - s);
+        if (gap >= 512) {
+            /* Copy non-overlapping chunks of `gap` from the end forward so
+               each chunk uses the fast forward memcpy (rep movsb). */
+            while (n > gap) {
+                n -= gap;
+                memcpy(d + n, s + n, gap);
+            }
+            memcpy(d, s, n);
+            return dest;
+        }
+    }
+#endif
     d += n;
     s += n;
+#if defined(__x86_64__)
+    /* Unaligned qword backward copy; load the whole 32-byte block before
+       storing it so an overlap distance below 32 bytes stays correct. */
+    while (n >= 32) {
+        d -= 32;
+        s -= 32;
+        uint64_t a = mem_load64(s + 0);
+        uint64_t b = mem_load64(s + 8);
+        uint64_t c = mem_load64(s + 16);
+        uint64_t e = mem_load64(s + 24);
+        mem_store64(d + 0, a);
+        mem_store64(d + 8, b);
+        mem_store64(d + 16, c);
+        mem_store64(d + 24, e);
+        n -= 32;
+    }
+    while (n >= 8) {
+        d -= 8;
+        s -= 8;
+        mem_store64(d, mem_load64(s));
+        n -= 8;
+    }
+#else
     if (n >= 2 * MEM_WORD_SZ &&
             (((uintptr_t)d ^ (uintptr_t)s) & MEM_WORD_MASK) == 0) {
         while (((uintptr_t)d & MEM_WORD_MASK) != 0) {
@@ -167,6 +260,7 @@ void *memmove(void *dest, const void *src, size_t n) {
         d = (unsigned char *)dw;
         s = (const unsigned char *)sw;
     }
+#endif
     while (n-- > 0) {
         *--d = *--s;
     }
@@ -181,6 +275,48 @@ void *memset(void *s, int c, size_t n) {
     if (p == NULL) {
         return s;
     }
+
+#if defined(__x86_64__)
+    /* ERMS/FSRM rep stosb wins over the qword loop for 4KiB..1MiB,
+       aligned or not; outside that band the scalar path stays ahead. */
+    if (n >= 4096 && n <= (1024u * 1024u)) {
+        void *out = s;
+        size_t count = n;
+        int val = (int)v;
+        __asm__ __volatile__("cld; rep stosb"
+                : "+D"(out), "+c"(count) : "a"(val) : "memory");
+        return s;
+    }
+    if (n >= 16 && n <= 64) {
+        uint64_t w = v;
+        w |= w << 8;
+        w |= w << 16;
+        w |= (w << 16) << 16;
+        while (n >= 32) {
+            mem_store64(p + 0, w);
+            mem_store64(p + 8, w);
+            mem_store64(p + 16, w);
+            mem_store64(p + 24, w);
+            p += 32;
+            n -= 32;
+        }
+        if (n >= 16) {
+            mem_store64(p + 0, w);
+            mem_store64(p + 8, w);
+            p += 16;
+            n -= 16;
+        }
+        if (n >= 8) {
+            mem_store64(p, w);
+            p += 8;
+            n -= 8;
+        }
+        while (n-- > 0) {
+            *p++ = v;
+        }
+        return s;
+    }
+#endif
 
     if (n >= 2 * MEM_WORD_SZ) {
         while (((uintptr_t)p & MEM_WORD_MASK) != 0) {
@@ -220,6 +356,39 @@ int memcmp(const void *s1, const void *s2, size_t n) {
     const unsigned char *a = (const unsigned char *)s1;
     const unsigned char *b = (const unsigned char *)s2;
 
+#if defined(__x86_64__)
+    while (n >= 32) {
+        uint64_t a0 = mem_load64(a + 0), b0 = mem_load64(b + 0);
+        uint64_t a1 = mem_load64(a + 8), b1 = mem_load64(b + 8);
+        uint64_t a2 = mem_load64(a + 16), b2 = mem_load64(b + 16);
+        uint64_t a3 = mem_load64(a + 24), b3 = mem_load64(b + 24);
+        if ((a0 ^ b0) | (a1 ^ b1) | (a2 ^ b2) | (a3 ^ b3))
+            break;
+        a += 32;
+        b += 32;
+        n -= 32;
+    }
+    while (n >= 8) {
+        if (mem_load64(a) != mem_load64(b))
+            break;
+        a += 8;
+        b += 8;
+        n -= 8;
+    }
+    if (n >= 4 && mem_load32(a) == mem_load32(b)) {
+        a += 4;
+        b += 4;
+        n -= 4;
+    }
+    while (n > 0) {
+        if (*a != *b)
+            return (int)*a - (int)*b;
+        a++;
+        b++;
+        n--;
+    }
+    return 0;
+#else
     if (n >= 2 * MEM_WORD_SZ &&
             (((uintptr_t)a ^ (uintptr_t)b) & MEM_WORD_MASK) == 0) {
         while (((uintptr_t)a & MEM_WORD_MASK) != 0) {
@@ -249,6 +418,7 @@ int memcmp(const void *s1, const void *s2, size_t n) {
         }
     }
     return 0;
+#endif
 }
 
 char *strcpy(char *dest, const char *src) {
@@ -322,6 +492,26 @@ int strncmp(const char *s1, const char *s2, size_t n) {
 size_t strlen(const char *s) {
     const char *p;
     if (s == NULL) return 0;
+#if defined(__x86_64__)
+    p = s;
+    while (((uintptr_t)p & 7u) != 0) {
+        if (*p == 0)
+            return (size_t)(p - s);
+        ++p;
+    }
+    const uint64_t ones = 0x0101010101010101ULL;
+    const uint64_t highs = 0x8080808080808080ULL;
+    for (;;) {
+        uint64_t v = mem_load64(p);
+        if (((v - ones) & ~v & highs) != 0) {
+            for (int i = 0; i < 8; i++) {
+                if (p[i] == 0)
+                    return (size_t)(p + i - s);
+            }
+        }
+        p += 8;
+    }
+#else
     /* NOTE: use a pointer-walk loop instead of the index-counter form
      * (while (s[n] != 0) ++n;). GCC's -ftree-loop-idiom recognizes the
      * counter form as the strlen builtin and, at -O2, replaces the loop with
@@ -334,6 +524,7 @@ size_t strlen(const char *s) {
         ++p;
     }
     return (size_t)(p - s);
+#endif
 }
 
 char *strchr(const char *s, int c) {
@@ -1234,13 +1425,44 @@ static int ewok_win_contains(void *addr, size_t len) {
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t offset) {
     void *ptr;
 
-    (void)offset;
     if (len == 0 || len > UINT32_MAX - EWOK_MMAP_ANON_ALIGN) {
         errno = EINVAL;
         return MAP_FAILED;
     }
+    /* File-backed private mappings: EwokOS's VFS has no page-cache mapping
+       interface, so emulate the mapping by allocating a heap block and
+       pread()ing the requested window into it.  Ported inference engines map
+       multi-hundred-megabyte GGUF shards read-only this way; the block is
+       registered like any other emulated mapping, so munmap() releases it. */
+    if (fd >= 0 && (flags & MAP_ANONYMOUS) == 0) {
+        if (addr != NULL || (flags & MAP_FIXED) != 0) {
+            errno = EINVAL;
+            return MAP_FAILED;
+        }
+        ptr = ewok_reg_alloc(len, 4096);
+        if (ptr == NULL) {
+            errno = ENOMEM;
+            return MAP_FAILED;
+        }
+        size_t done = 0;
+        while (done < len) {
+            const ssize_t n = pread(fd, (char *)ptr + done, len - done,
+                                    (off_t)(offset + (off_t)done));
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                munmap(ptr, len);
+                return MAP_FAILED;
+            }
+            if (n == 0) {
+                memset((char *)ptr + done, 0, len - done);
+                break;
+            }
+            done += (size_t)n;
+        }
+        return ptr;
+    }
     if (fd >= 0 || (flags & MAP_FIXED) != 0 || addr != NULL) {
-        /* file-backed and fixed-address mappings are not supported */
+        /* fixed-address mappings are not supported */
         errno = ENODEV;
         return MAP_FAILED;
     }
@@ -1349,6 +1571,15 @@ int posix_madvise(void *addr, size_t len, int advice) {
     if (addr == NULL || advice < POSIX_MADV_NORMAL ||
             advice > POSIX_MADV_DONTNEED) {
         return EINVAL;
+    }
+    return 0;
+}
+
+int madvise(void *addr, size_t len, int advice) {
+    int r = posix_madvise(addr, len, advice);
+    if (r != 0) {
+        errno = r;
+        return -1;
     }
     return 0;
 }
