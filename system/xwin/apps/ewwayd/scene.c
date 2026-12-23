@@ -4,6 +4,7 @@
 #include "touch.h"
 #include <ewoksys/kernel_tic.h>
 #include "shell.h"
+#include "panel.h"
 #include <font/font.h>
 #include <stdlib.h>
 
@@ -35,7 +36,7 @@ static font_t *font;
 void scene_init(void) {
     x_theme_t theme={0};
     if(!shell_enabled()) x_get_theme(&theme);
-    font=font_new(shell_enabled() ? "system":theme.fontName,true);
+    if(!shell_enabled()) font=font_new(theme.fontName,true);
 }
 void scene_finish(void) {
     if(shell_enabled()) shell_finish();
@@ -333,7 +334,10 @@ void scene_clip(graph_t *g,grect_t r) {
                 graph_fill_rect(g,x,y-TITLE,width,TITLE,p==focus ? 0xff243552:0xff48556b);
                 if(width>=TITLE) graph_fill_circle(g,right-12,y-12,8,0xffd45757);
             } else graph_fill_rect(g,x,y-TITLE,width,TITLE,p==focus ? 0xff186a94:0xff364c61);
-            if(font && width>=80) {
+            if(shell_enabled() && width>=80) {
+                shell_heading(g,x+8,y-20,width-(width>=112 ? 84:36),
+                              p->conn->title[0] ? p->conn->title:"Wayland",14,0xfff5f9ff);
+            } else if(font && width>=80) {
                 char text[64];
                 unsigned n=(width-(width>=112 ? 84:36))/14;
                 if(n>=sizeof(text)) n=sizeof(text)-1;

@@ -57,7 +57,7 @@ int lock_start(void) {
 }
 
 int lock_init(void) {
-    font=font_new("system",true);
+    font=font_new("Roboto-Medium",true);
     available=ready();
     json_var_t *config=json_parse_file("/etc/display.json");
     if(config) {

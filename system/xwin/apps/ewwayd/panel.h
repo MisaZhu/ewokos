@@ -3,6 +3,9 @@
 
 /* Shared shell typefaces, including the CJK fallback. */
 void shell_label(graph_t *g,int x,int y,const char *s,int size,word color);
+void shell_body(graph_t *g,int x,int y,int width,const char *s,int size,word color);
+void shell_heading(graph_t *g,int x,int y,int width,const char *s,int size,word color);
+void shell_button(graph_t *g,int x,int y,int width,const char *s,int size,word color);
 int panel_dark(void);
 int panel_open(void);
 void panel_close(void);
