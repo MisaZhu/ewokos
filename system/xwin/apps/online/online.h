@@ -14,7 +14,7 @@ extern int width,height,dirty,editing;
 extern char field[LIMIT],status[112];
 extern graph_t *canvas;
 void edit(int enabled);
-void label(int x,int y,const char *s,int size,uint32_t color);
+int label(int x,int y,const char *s,int size,uint32_t color);
 void button(int x,int y,int w,const char *s,uint32_t bg);
 void entry(int x,int y,int w,const char *placeholder,int secret);
 typedef struct {

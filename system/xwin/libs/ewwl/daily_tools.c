@@ -97,14 +97,15 @@ static void terminal_paint(int w,int h) {
     button(SLASH,288,10,48,"/",SHADE);
     button(RUN,w-78,10,66,"Run",GREEN);
     box(12,58,w-24,h-153,NAVY);
-    int rows=(h-165)/23,cols=(w-50)/11;
+    int rows=(h-165)/23,cols=w-50;
     static int starts[sizeof(output)+1];
     int lines=1,n=0;
     for(int i=0;i<used;i=next_char(output,i)) {
         if(output[i]=='\n') { starts[lines++]=i+1; n=0; }
         else {
-            if(n==cols) { starts[lines++]=i; n=0; }
-            n++;
+            int width=advance(output+i);
+            if(n+width>cols) { starts[lines++]=i; n=0; }
+            n+=width;
         }
     }
     starts[lines]=used;
@@ -122,9 +123,7 @@ static void terminal_paint(int w,int h) {
     }
     box(12,h-86,w-24,48,WHITE);
     label(24,h-74,22,18,GREEN,"$");
-    int pos=strlen(command);
-    for(int i=0;i<cols-3 && pos;i++) pos=previous_char(command,pos);
-    label(48,h-74,w-72,17,INK,*command ? command+pos:"Type a command, then press Run");
+    label(48,h-74,w-72,17,INK,*command ? tail_text(command,w-72):"Type a command, then press Run");
     footer("Enter to run   /   Up to recall   /   exit to close");
 }
 static int current[3]={-1,-1,-1},initial[3],known,writable;

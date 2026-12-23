@@ -85,13 +85,18 @@ def exercise(proc, work, _, timeout, *, sound=False, soft=False):
             key("i")
             key("ctrl", "s")
             wait("DAILY_SAVED verified=1")
+            # The caret must follow proportional "hi" at its real advance.
+            time.sleep(.35)
+            saved = pixels()(23, 106, 32, 22)
             hit(48, 72)
             wait("DAILY_FILES count=")
             hit(169, 119)
             wait("DAILY_EDITOR loaded=1")
             shot("reopened")
-            # Two characters, followed by the insertion caret in column 3.
-            assert pixels()(47, 106, 2, 22) == bytes.fromhex("2364bc")*44
+            region = pixels()
+            assert region(23, 106, 32, 22) == saved
+            assert any(region(i, 106, 2, 22) == bytes.fromhex("2364bc")*44
+                       for i in range(31, 43))
         elif mode == "terminal":
             # Keys and Enter in another workspace must not reach this shell.
             click(proc, (446, 20))

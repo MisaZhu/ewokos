@@ -170,17 +170,17 @@ static void edit(const char *s) {
     ui.scroll=-1;
     status("");
 }
-static int cols(void) { return (ui.g->w-54)/12; }
 static int rows(void) { return (ui.g->h-146)/24; }
-static int span(int i) { return (unsigned char)document[i]>=0xe0 ? 2:1; }
+static int span(int i) { return advance(document+i); }
 static void wrap(void) {
     int col=0;
     lines=1; position=0;
     for(int i=0;document[i];i=next_char(document,i)) {
         if(document[i]=='\n') { starts[lines++]=i+1; col=0; }
         else {
-            if(col+span(i)>cols()) { starts[lines++]=i; col=0; }
-            col+=span(i);
+            int width=span(i);
+            if(col+width>ui.g->w-54) { starts[lines++]=i; col=0; }
+            col+=width;
         }
     }
     starts[lines]=strlen(document);
@@ -208,10 +208,13 @@ static void editor(int w,int h) {
         for(int i=starts[l];i<end;) {
             if(i==cursor && !select_all) graph_fill_rect(ui.g,x-1,y,2,22,BLUE);
             int next=next_char(document,i);
-            char glyph[5]={0};
-            memcpy(glyph,document+i,next-i);
-            int width=span(i)*12;
-            if(*glyph!='\r' && *glyph!='\t') label(x,y,width,16,INK,next-i==4 ? "[]":glyph);
+            int width=span(i);
+            if(document[i]!='\r' && document[i]!='\t') {
+                char old=document[next];
+                document[next]=0;
+                label(x,y,width+3,16,INK,document+i);
+                document[next]=old;
+            }
             x+=width;
             i=next;
         }
@@ -231,8 +234,8 @@ void files_click(int x,int y) {
     if(l<0) l=0;
     cursor=starts[l];
     int left=24;
-    while(cursor<starts[l+1] && document[cursor]!='\n' && left+span(cursor)*6<x) {
-        left+=span(cursor)*12;
+    while(cursor<starts[l+1] && document[cursor]!='\n' && left+span(cursor)/2<x) {
+        left+=span(cursor);
         cursor=next_char(document,cursor);
     }
     select_all=0;
@@ -309,9 +312,7 @@ void files_paint(void) {
         label(24,60,w-50,16,WHITE,modal==SAVE_AS ? "Save as (new path)":modal==FOLDER ?
               "New folder name":modal==NEW ? "New file name":"Open absolute path");
         box(20,92,w-40,42,WHITE);
-        int pos=strlen(entry);
-        for(int i=0;i<cols() && pos;i++) pos=previous_char(entry,pos);
-        label(30,102,w-62,17,INK,*entry ? entry+pos:"Type here");
+        label(30,102,w-62,17,INK,*entry ? tail_text(entry,w-62):"Type here");
         button(ACCEPT,20,148,100,"OK",GREEN);
         button(CANCEL,126,148,100,"Cancel",SHADE);
         button(SLASH,232,148,54,"/",SHADE);

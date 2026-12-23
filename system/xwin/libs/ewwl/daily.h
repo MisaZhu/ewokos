@@ -43,6 +43,8 @@ extern const char *const titles[APPS];
 void field(int mode);
 void status(const char *text);
 void box(int x,int y,int w,int h,uint32_t color);
+int advance(const char *s);
+const char *tail_text(const char *s,int width);
 void label(int x,int y,int w,int size,uint32_t color,const char *text);
 void hit(int action,int x,int y,int w,int h);
 void button(int action,int x,int y,int w,const char *title,uint32_t color);
