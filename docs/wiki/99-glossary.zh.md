@@ -227,6 +227,11 @@
 | **prefill / decode** | — | 预填充（一次处理全部 prompt token）与逐 token 生成两个阶段。 | 30 章 |
 | **SSE** | Server-Sent Events | 服务器推送事件：以 `data:` 行流式返回的 HTTP 格式；OpenAI `"stream": true` 的传输格式，以 `data: [DONE]` 收尾。 | 30 章 |
 | **FCFS** | First Come, First Served | 先来先服务：vLLM 子集的调度顺序。 | 30 章 |
+| **SGLang 子集** | — | EwokOS 的 SGLang 兼容服务层（`projects/SGLang`）：RadixAttention 前缀缓存 + 缓存感知调度器 + `Engine`/`launch_server`，导入 vllm 包的纯 Python。 | 34 章 |
+| **RadixAttention** | — | SGLang 的 KV 前缀缓存：token id 上的基数树，跨请求、跨轮次共享已算页，带 lock 引用与 LRU 驱逐；EwokOS 的树是页粒度。 | 34 章 |
+| **LPM** | Longest Prefix Match | 最长前缀匹配：SGLang 子集的缓存感知准入顺序，缓存前缀最长者优先，FCFS 打破平局。 | 34 章 |
+| **retract 抢占** | — | 页不够时把运行中请求退回等待队列，其已算整页留在缓存，再准入命中自己的前缀。 | 34 章 |
+| **chunked prefill** | — | 分块预填充：把长 prompt 的 prefill 预算摊到多个引擎 step，而非一次巨型 step。 | 34 章 |
 | **WPR** | Write Protected Region | 写保护区：GA10B 固件启动所用的安全 carve-out（WPR1）。 | 27 章 |
 | **PMU** | Power Management Unit | 电源管理单元：GA10B 上跑 RTOS 的电源微控制器；其 dmesg 环必须被 ack。 | 27 章 |
 | **FECS / GPCCS** | Front End / GPC Context Switch | 前端/GPC 上下文切换：负责上下文切换的 GR falcon 微控制器，启动时做 HS 签名。 | 27 章 |

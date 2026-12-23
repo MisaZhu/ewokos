@@ -229,6 +229,11 @@
 | **prefill / decode** | — | The prompt-processing phase (all prompt tokens at once) vs the token-by-token generation phase. | Ch. 30 |
 | **SSE** | Server-Sent Events | HTTP streaming of `data:` lines; the OpenAI `"stream": true` wire format, terminated by `data: [DONE]`. | Ch. 30 |
 | **FCFS** | First Come, First Served | The vLLM subset's scheduling order. | Ch. 30 |
+| **SGLang subset** | — | EwokOS's SGLang-compatible serving layer (`projects/SGLang`): RadixAttention prefix cache + cache-aware scheduler + `Engine`/`launch_server`, pure Python importing the vllm package. | Ch. 34 |
+| **RadixAttention** | — | SGLang's KV prefix cache: a radix tree over token ids sharing computed pages across requests and turns, with lock refs and LRU eviction; the EwokOS tree is page-granular. | Ch. 34 |
+| **LPM** | Longest Prefix Match | The SGLang subset's cache-aware admission order: longest cached prefix first, FCFS breaks ties. | Ch. 34 |
+| **retract preemption** | — | Returning a running request to the waiting queue when pages run out, keeping its computed full pages cached so re-admission hits its own prefix. | Ch. 34 |
+| **chunked prefill** | — | Budgeting a long prompt's prefill across several engine steps instead of one giant step. | Ch. 34 |
 | **WPR** | Write Protected Region | The secure carve-out GA10B firmware boots from (WPR1). | Ch. 27 |
 | **PMU** | Power Management Unit | GA10B's power microcontroller running an RTOS; its dmesg ring must be acked. | Ch. 27 |
 | **FECS / GPCCS** | Front End / GPC Context Switch | The GR falcon microcontrollers handling context switch, HS-signed at boot. | Ch. 27 |

@@ -127,4 +127,6 @@ OpenAI 验证采用宿主→guest 方式；服务器本身通过跳过这些不�
 ---
 
 底层框架见 [29 KUDA 上的 PyTorch](29-pytorch.zh.md)，计算层见
-[28 KUDA](28-kuda.zh.md)；不熟悉的缩写见[术语表](99-glossary.zh.md)。
+[28 KUDA](28-kuda.zh.md)；下一个服务消费者 [34 SGLang](34-sglang.zh.md)
+直接在本子集之上构建其 RadixAttention 前缀缓存与缓存感知调度器。
+不熟悉的缩写见[术语表](99-glossary.zh.md)。
