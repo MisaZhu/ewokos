@@ -73,7 +73,11 @@ window.KUDA_MAP = {
       { image: "images/shots/xapps.jpg",   tag: "APPS · XAPPS",    name: "App launcher",      desc: "Native apps and folders: calendar, calculator, SndPlayer, xread, ereader, macemu, nesemu, Vulkan/OpenGL demos and more." },
       { image: "images/shots/sysinfo.jpg", tag: "SYSTEM · SYSINFO", name: "sysinfo dashboard", desc: "Live memory and per-core CPU usage with the physical memory map, refreshing every second in xconsole." },
       { image: "images/shots/xprocs.jpg",  tag: "SYSTEM · XPROCS", name: "Process monitor",   desc: "xprocs lists every service: drivers, daemons and apps are ordinary user-space processes with per-process CPU and heap." },
-      { image: "images/shots/widgets.jpg", tag: "GUI · WIDGETS",   name: "Desktop widgets",   desc: "xcores CPU/memory graphs and an analog clock beside a shell running ps -af — 55 tasks, ~3% memory used." }
+      { image: "images/shots/widgets.jpg", tag: "GUI · WIDGETS",   name: "Desktop widgets",   desc: "xcores CPU/memory graphs and an analog clock beside a shell running ps -af — 55 tasks, ~3% memory used." },
+      { image: "images/shots/theme-opencde.jpg", tag: "THEME · OPENCDE", name: "OpenCDE (SGI 4Dwm) theme", desc: "Motif/4Dwm-style decoration: the Setup appearance pane behind an xconsole running ps -af over a patterned wallpaper." },
+      { image: "images/shots/theme-macosx.jpg", tag: "THEME · MACOSX", name: "macOS-style theme + Vulkan teapot", desc: "The macosx theme with traffic-light buttons: Setup appearance, the vkteapot Vulkan demo and xcores per-core CPU graphs." },
+      { image: "images/shots/cards-finder.jpg", tag: "APPS · GAMES & FILES", name: "Cards & finder", desc: "Klondike solitaire (Cards), the xfinder file manager and xcores CPU/memory graphs sharing one desktop." },
+      { image: "images/shots/theme-misa-glass.jpg", tag: "THEME · MISA GLASS", name: "Misa liquid-glass desktop", desc: "Liquid-glass frost: the widget++ calendar dashboard, calculator and Setup Wi-Fi pane over a themed wallpaper." }
     ]
   },
 
