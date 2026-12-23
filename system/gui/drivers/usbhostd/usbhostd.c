@@ -28,6 +28,7 @@
 #include <ewoksys/syscall.h>
 #include <ewoksys/usbhci.h>
 #include <ewoksys/usb_uvc.h>
+#include <ewoksys/mtp.h>
 #include <usb/bsp_usb.h>
 #include <usb/usb_defs.h>
 #include <hid/hid_defs.h>
@@ -194,6 +195,7 @@ typedef struct {
     uint8_t parent_port; /* hub port (1-based) when parent >= 0 */
     uint8_t depth;
     int root_port;       /* bsp flat root port this tree hangs off */
+    int speed;           /* BSP_USB_SPEED_* */
     uint64_t port_retry_ms[9]; /* per hub port: next allowed attach retry */
     uint8_t hub_dead_polls;    /* consecutive scans the hub answered nothing */
     bsp_usb_dev_t* hdev;
@@ -323,6 +325,7 @@ static int usb_hub_port_feature(bsp_usb_dev_t* hdev, uint8_t port,
 /* ---------------- device table ---------------- */
 
 static void usb_dev_remove(int idx);
+static void usb_mtp_detach(bsp_usb_dev_t* hdev);
 
 static int usb_dev_alloc(void) {
     for (int i = 0; i < USB_MAX_DEVS; ++i) {
@@ -370,6 +373,7 @@ static void usb_dev_remove(int idx) {
     }
     bsp_usb_msc_detach(_devs[idx].hdev);
     bsp_usb_bt_detach(_devs[idx].hdev);
+    usb_mtp_detach(_devs[idx].hdev);
     if (bsp_usb_uvc_detach != NULL)
         bsp_usb_uvc_detach(_devs[idx].hdev);
     bsp_usb_device_detach(_devs[idx].hdev);
@@ -392,6 +396,657 @@ static void usb_root_remove(int root_port) {
                 _devs[i].root_port == root_port) {
             usb_dev_remove_tree(i);
         }
+    }
+}
+
+/* ---------------- MTP (media transfer protocol) ---------------- */
+
+#define MTP_TYPE_CMD   1
+#define MTP_TYPE_DATA  2
+#define MTP_TYPE_RESP  3
+#define MTP_RESP_OK         0x2001
+#define MTP_RESP_SESSION_OPEN 0x2019
+#define MTP_OP_OPEN_SESSION      0x1002
+#define MTP_OP_CLOSE_SESSION     0x1003
+#define MTP_OP_GET_STORAGE_IDS   0x1004
+#define MTP_OP_GET_STORAGE_INFO  0x1005
+#define MTP_OP_GET_OBJECT_HANDLES 0x1007
+#define MTP_OP_GET_OBJECT_INFO   0x1008
+#define MTP_OP_DELETE_OBJECT     0x100B
+#define MTP_OP_SEND_OBJECT_INFO  0x100C
+#define MTP_OP_SEND_OBJECT       0x100D
+#define MTP_OP_GET_PARTIAL_OBJECT 0x101B
+#define MTP_MAX_XFER             (2u * 1024u * 1024u)
+
+typedef struct {
+    bool present;
+    bool session;
+    bsp_usb_dev_t* hdev;
+    uint8_t ep_in;
+    uint8_t ep_out;
+    uint32_t txid;
+    uint32_t storage_id;
+    bool send_active;
+    bool send_hdr_sent;
+    uint32_t send_handle;
+    uint32_t send_size;
+    uint32_t send_sent;
+    uint32_t send_txid;
+} mtp_state_t;
+static mtp_state_t _mtp;
+
+static uint16_t mtp_le16(const uint8_t* p) {
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+static uint32_t mtp_le32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void mtp_put16(uint8_t* p, uint16_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+static void mtp_put32(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+static int mtp_bulk_out(const void* data, int len) {
+    const uint8_t* p = (const uint8_t*)data;
+    int done = 0;
+    while (done < len) {
+        int chunk = len - done;
+        if (chunk > 65536)
+            chunk = 65536;
+        int n = bsp_usb_bulk_xfer(_mtp.hdev, _mtp.ep_out,
+                (void*)(p + done), chunk, false);
+        if (n <= 0)
+            return -1;
+        done += n;
+    }
+    return 0;
+}
+/* MTP bulk IN is stream oriented: issue full-size IN TDs and buffer the
+ * result.  Requesting only the 12-byte container header makes the xHCI
+ * TD shorter than one max-packet (1024) and trips a babble error. */
+static uint8_t _mtp_in_buf[65536];
+static int _mtp_in_pos;
+static int _mtp_in_len;
+static uint8_t _mtp_out_buf[65536];
+static int mtp_bulk_out_hdr_data(const uint8_t* hdr, const uint8_t* data,
+        uint32_t len) {
+    uint32_t first = len;
+    if (first > sizeof(_mtp_out_buf) - 12)
+        first = (uint32_t)(sizeof(_mtp_out_buf) - 12);
+    memcpy(_mtp_out_buf, hdr, 12);
+    if (first > 0)
+        memcpy(_mtp_out_buf + 12, data, first);
+    if (mtp_bulk_out(_mtp_out_buf, (int)(12 + first)) != 0)
+        return -1;
+    if (len > first && mtp_bulk_out(data + first, (int)(len - first)) != 0)
+        return -1;
+    return 0;
+}
+static int mtp_bulk_in(void* data, int len) {
+    uint8_t* p = (uint8_t*)data;
+    int done = 0;
+    while (done < len) {
+        if (_mtp_in_pos < _mtp_in_len) {
+            int n = _mtp_in_len - _mtp_in_pos;
+            if (n > len - done)
+                n = len - done;
+            memcpy(p + done, _mtp_in_buf + _mtp_in_pos, (size_t)n);
+            _mtp_in_pos += n;
+            done += n;
+            continue;
+        }
+        int n = bsp_usb_bulk_xfer(_mtp.hdev, _mtp.ep_in,
+                _mtp_in_buf, (int)sizeof(_mtp_in_buf), true);
+        if (n <= 0)
+            return -1;
+        _mtp_in_pos = 0;
+        _mtp_in_len = n;
+    }
+    return 0;
+}
+
+static uint32_t mtp_next_txid(void) {
+    uint32_t t = ++_mtp.txid;
+    if (t == 0)
+        t = ++_mtp.txid;
+    return t;
+}
+static int mtp_send_cmd(uint16_t op, const uint32_t* params, int nparams,
+        uint32_t txid) {
+    uint8_t buf[12 + 5 * 4];
+    uint16_t len = (uint16_t)(12 + nparams * 4);
+    mtp_put32(buf, len);
+    mtp_put16(buf + 4, MTP_TYPE_CMD);
+    mtp_put16(buf + 6, op);
+    mtp_put32(buf + 8, txid);
+    for (int i = 0; i < nparams; ++i)
+        mtp_put32(buf + 12 + i * 4, params[i]);
+    return mtp_bulk_out(buf, len);
+}
+static int mtp_read_resp(uint16_t* code_out, uint32_t* params, int max_params,
+        int* nparams) {
+    uint8_t hdr[12];
+    if (mtp_bulk_in(hdr, 12) != 0)
+        return -1;
+    uint32_t len = mtp_le32(hdr);
+    uint16_t type = mtp_le16(hdr + 4);
+    uint16_t code = mtp_le16(hdr + 6);
+    if (type != MTP_TYPE_RESP || len < 12) {
+        slog("usbhostd: mtp bad response type=%u len=%u code=%04x\n",
+                type, len, code);
+        return -1;
+    }
+    int rest = (int)(len - 12);
+    int total = rest / 4;
+    if (nparams != NULL)
+        *nparams = total < max_params ? total : max_params;
+    int np = total < max_params ? total : max_params;
+    if (max_params > 0) {
+        uint8_t pbuf[20];
+        int need = total * 4;
+        if (need > (int)sizeof(pbuf))
+            need = sizeof(pbuf);
+        if (need > 0 && mtp_bulk_in(pbuf, need) != 0)
+            return -1;
+        for (int i = 0; i < np; ++i)
+            params[i] = mtp_le32(pbuf + i * 4);
+        rest -= need;
+    }
+    if (rest > 0) {
+        uint8_t tmp[32];
+        while (rest > 0) {
+            int n = rest > (int)sizeof(tmp) ? (int)sizeof(tmp) : rest;
+            if (mtp_bulk_in(tmp, n) != 0)
+                return -1;
+            rest -= n;
+        }
+    }
+    if (code_out != NULL)
+        *code_out = code;
+    return 0;
+}
+static int mtp_cmd_no_data(uint16_t op, const uint32_t* params, int nparams,
+        uint16_t* code_out, uint32_t* rparams, int max_rparams, int* nrparams) {
+    uint32_t txid = mtp_next_txid();
+    if (mtp_send_cmd(op, params, nparams, txid) != 0)
+        return -1;
+    return mtp_read_resp(code_out, rparams, max_rparams, nrparams);
+}
+static int mtp_ensure_session(void) {
+    if (!_mtp.present)
+        return -1;
+    if (_mtp.session)
+        return 0;
+    uint32_t p[1] = { 1 };
+    uint16_t code = 0;
+    uint32_t rp[5];
+    int nrp = 0;
+    if (mtp_cmd_no_data(MTP_OP_OPEN_SESSION, p, 1, &code, rp, 5, &nrp) != 0) {
+        slog("usbhostd: mtp open_session transport failed\n");
+        return -1;
+    }
+    if (code != MTP_RESP_OK && code != MTP_RESP_SESSION_OPEN) {
+        slog("usbhostd: mtp open_session failed code=%04x\n", code);
+        return -1;
+    }
+    _mtp.session = true;
+    return 0;
+}
+static int mtp_cmd_data_in(uint16_t op, const uint32_t* params, int nparams,
+        uint8_t** out, uint32_t* out_len) {
+    if (mtp_ensure_session() != 0)
+        return -1;
+    uint32_t txid = mtp_next_txid();
+    if (mtp_send_cmd(op, params, nparams, txid) != 0)
+        return -1;
+    uint8_t hdr[12];
+    if (mtp_bulk_in(hdr, 12) != 0)
+        return -1;
+    uint32_t len = mtp_le32(hdr);
+    uint16_t type = mtp_le16(hdr + 4);
+    if (type == MTP_TYPE_RESP) {
+        /* error before the data stage: consume response params */
+        int rest = (int)len - 12;
+        if (rest < 0)
+            return -1;
+        uint16_t code = mtp_le16(hdr + 6);
+        uint8_t tmp[32];
+        while (rest > 0) {
+            int n = rest > (int)sizeof(tmp) ? (int)sizeof(tmp) : rest;
+            if (mtp_bulk_in(tmp, n) != 0)
+                return -1;
+            rest -= n;
+        }
+        slog("usbhostd: mtp op=%04x failed response=%04x\n", op, code);
+        return -1;
+    }
+    if (type != MTP_TYPE_DATA || len < 12) {
+        slog("usbhostd: mtp op=%04x bad data type=%u len=%u\n", op, type, len);
+        return -1;
+    }
+    uint32_t plen = len - 12;
+    if (plen > MTP_MAX_XFER) {
+        slog("usbhostd: mtp op=%04x data too large %u\n", op, plen);
+        return -1;
+    }
+    uint8_t* buf = (uint8_t*)malloc(plen ? plen : 1);
+    if (buf == NULL)
+        return -1;
+    if (plen > 0 && mtp_bulk_in(buf, (int)plen) != 0) {
+        free(buf);
+        return -1;
+    }
+    uint16_t code = 0;
+    int nrp = 0;
+    uint32_t rp[5];
+    if (mtp_read_resp(&code, rp, 5, &nrp) != 0) {
+        free(buf);
+        return -1;
+    }
+    if (code != MTP_RESP_OK) {
+        slog("usbhostd: mtp op=%04x response=%04x\n", op, code);
+        free(buf);
+        return -1;
+    }
+    *out = buf;
+    *out_len = plen;
+    return 0;
+}
+static int mtp_cmd_data_out(uint16_t op, const uint32_t* params, int nparams,
+        const void* data, uint32_t len, uint16_t* code_out,
+        uint32_t* rparams, int max_rparams, int* nrparams) {
+    if (mtp_ensure_session() != 0)
+        return -1;
+    uint32_t txid = mtp_next_txid();
+    if (mtp_send_cmd(op, params, nparams, txid) != 0)
+        return -1;
+    uint8_t hdr[12];
+    mtp_put32(hdr, 12 + len);
+    mtp_put16(hdr + 4, MTP_TYPE_DATA);
+    mtp_put16(hdr + 6, op);
+    mtp_put32(hdr + 8, txid);
+    if (mtp_bulk_out_hdr_data(hdr, (const uint8_t*)data, len) != 0)
+        return -1;
+    return mtp_read_resp(code_out, rparams, max_rparams, nrparams);
+}
+static int mtp_get_string(const uint8_t* buf, int len, int off,
+        char* out, int outmax) {
+    if (off >= len)
+        return -1;
+    int n = buf[off++];
+    if (off + n * 2 > len)
+        return -1;
+    int j = 0;
+    for (int i = 0; i < n; ++i) {
+        uint16_t ch = mtp_le16(buf + off + i * 2);
+        if (ch == 0)
+            break;
+        if (j < outmax - 1)
+            out[j++] = (ch >= 32 && ch < 127) ? (char)ch : '?';
+    }
+    out[j] = 0;
+    return off + n * 2;
+}
+static int mtp_put_string(uint8_t* buf, int max, int off, const char* s) {
+    int n = (int)strlen(s);
+    if (n > 254)
+        n = 254;
+    if (off + 1 + (n + 1) * 2 > max)
+        return -1;
+    buf[off++] = (uint8_t)(n + 1); /* includes the UTF-16 NUL terminator */
+    for (int i = 0; i < n; ++i) {
+        buf[off++] = (uint8_t)s[i];
+        buf[off++] = 0;
+    }
+    buf[off++] = 0;
+    buf[off++] = 0;
+    return off;
+}
+
+static bool usb_mtp_from_cfg(const uint8_t* cfg, int len,
+        uint8_t* ep_in, uint8_t* ep_out, uint16_t* mps_in, uint16_t* mps_out) {
+    const usb_iface_desc_t* iface = NULL;
+    bool in_mtp = false;
+    *ep_in = 0;
+    *ep_out = 0;
+    *mps_in = 0;
+    *mps_out = 0;
+    for (int off = 0; off + 2 <= len; ) {
+        uint8_t dlen = cfg[off];
+        uint8_t type = cfg[off + 1];
+        if (dlen < 2 || off + dlen > len)
+            break;
+        if (type == USB_DESC_INTERFACE &&
+                dlen >= sizeof(usb_iface_desc_t)) {
+            iface = (const usb_iface_desc_t*)(cfg + off);
+            in_mtp = iface->bInterfaceClass == 0x06 &&
+                    iface->bInterfaceSubClass == 0x01 &&
+                    iface->bInterfaceProtocol == 0x01;
+        }
+        else if (type == USB_DESC_ENDPOINT && in_mtp &&
+                dlen >= sizeof(usb_ep_desc_t)) {
+            const usb_ep_desc_t* ep = (const usb_ep_desc_t*)(cfg + off);
+            if ((ep->bmAttributes & 0x3u) == USB_ENDPOINT_XFER_BULK) {
+                if ((ep->bEndpointAddress & USB_ENDPOINT_IN) != 0) {
+                    *ep_in = ep->bEndpointAddress;
+                    *mps_in = (uint16_t)(ep->wMaxPacketSize & 0x7ffu);
+                }
+                else {
+                    *ep_out = ep->bEndpointAddress;
+                    *mps_out = (uint16_t)(ep->wMaxPacketSize & 0x7ffu);
+                }
+            }
+        }
+        off += dlen;
+    }
+    return *ep_in != 0 && *ep_out != 0;
+}
+static bool usb_mtp_claim(bsp_usb_dev_t* hdev, const uint8_t* cfg, int len) {
+    if (_mtp.present)
+        return false;
+    uint8_t ep_in, ep_out;
+    uint16_t mps_in, mps_out;
+    if (!usb_mtp_from_cfg(cfg, len, &ep_in, &ep_out, &mps_in, &mps_out))
+        return false;
+    if (bsp_usb_bulk_open(hdev, ep_in, mps_in ? mps_in : 512) != 0 ||
+            bsp_usb_bulk_open(hdev, ep_out, mps_out ? mps_out : 512) != 0) {
+        slog("usbhostd: mtp bulk endpoint open failed in=%02x out=%02x\n",
+                ep_in, ep_out);
+        return false;
+    }
+    memset(&_mtp, 0, sizeof(_mtp));
+    _mtp_in_pos = 0;
+    _mtp_in_len = 0;
+    _mtp.present = true;
+    _mtp.hdev = hdev;
+    _mtp.ep_in = ep_in;
+    _mtp.ep_out = ep_out;
+    slog("usbhostd: mtp claimed ep_in=%02x ep_out=%02x mps=%u/%u\n",
+            ep_in, ep_out, mps_in, mps_out);
+    return true;
+}
+static void usb_mtp_detach(bsp_usb_dev_t* hdev) {
+    if (_mtp.present && _mtp.hdev == hdev) {
+        if (_mtp.session) {
+            uint32_t txid = mtp_next_txid();
+            uint8_t buf[12];
+            mtp_put32(buf, 12);
+            mtp_put16(buf + 4, MTP_TYPE_CMD);
+            mtp_put16(buf + 6, MTP_OP_CLOSE_SESSION);
+            mtp_put32(buf + 8, txid);
+            (void)mtp_bulk_out(buf, 12);
+        }
+        memset(&_mtp, 0, sizeof(_mtp));
+        _mtp_in_pos = 0;
+        _mtp_in_len = 0;
+    }
+}
+
+static int mtp_select_storage(void) {
+    if (_mtp.storage_id != 0)
+        return 0;
+    if (mtp_ensure_session() != 0)
+        return -1;
+    uint8_t* data = NULL;
+    uint32_t len = 0;
+    if (mtp_cmd_data_in(MTP_OP_GET_STORAGE_IDS, NULL, 0, &data, &len) != 0)
+        return -1;
+    if (len < 4) {
+        free(data);
+        return -1;
+    }
+    uint32_t count = mtp_le32(data);
+    if (count == 0 || 4 + count * 4 > len) {
+        slog("usbhostd: mtp bad storage ids count=%u len=%u\n", count, len);
+        free(data);
+        return -1;
+    }
+    _mtp.storage_id = mtp_le32(data + 4);
+    slog("usbhostd: mtp storages=%u first=%08x\n", count, _mtp.storage_id);
+    free(data);
+    return 0;
+}
+static int mtp_fill_info(mtp_info_t* info) {
+    memset(info, 0, sizeof(*info));
+    if (!_mtp.present)
+        return -1;
+    if (mtp_ensure_session() != 0 || mtp_select_storage() != 0)
+        return -1;
+    uint32_t p[1] = { _mtp.storage_id };
+    uint8_t* data = NULL;
+    uint32_t len = 0;
+    if (mtp_cmd_data_in(MTP_OP_GET_STORAGE_INFO, p, 1, &data, &len) != 0)
+        return -1;
+    if (len < 26) {
+        free(data);
+        return -1;
+    }
+    info->present = 1;
+    info->storage_id = _mtp.storage_id;
+    info->max_capacity = (uint64_t)mtp_le32(data + 6) |
+            ((uint64_t)mtp_le32(data + 10) << 32);
+    info->free_space = (uint64_t)mtp_le32(data + 14) |
+            ((uint64_t)mtp_le32(data + 18) << 32);
+    mtp_get_string(data, (int)len, 26, info->description,
+            sizeof(info->description));
+    free(data);
+    return 0;
+}
+
+static int mtp_send_begin(uint32_t parent, const char* name, uint32_t size,
+        uint32_t* handle) {
+    if (mtp_select_storage() != 0)
+        return -1;
+    uint8_t obj[512];
+    memset(obj, 0, sizeof(obj));
+    mtp_put32(obj + 0, _mtp.storage_id);
+    mtp_put16(obj + 4, 0x3000);
+    mtp_put32(obj + 8, size);
+    mtp_put32(obj + 38, parent);
+    int off = 52;
+    off = mtp_put_string(obj, sizeof(obj), off, name);
+    if (off < 0) return -1;
+    off = mtp_put_string(obj, sizeof(obj), off, "");
+    if (off < 0) return -1;
+    off = mtp_put_string(obj, sizeof(obj), off, "");
+    if (off < 0) return -1;
+    off = mtp_put_string(obj, sizeof(obj), off, "");
+    if (off < 0) return -1;
+    uint32_t p[2] = { _mtp.storage_id, parent };
+    uint16_t code = 0;
+    uint32_t rp[5];
+    int nrp = 0;
+    if (mtp_cmd_data_out(MTP_OP_SEND_OBJECT_INFO, p, 2, obj,
+            (uint32_t)off, &code, rp, 5, &nrp) != 0 || code != MTP_RESP_OK)
+        return -1;
+    uint32_t obj_handle = nrp >= 3 ? rp[2] : 0;
+    uint32_t txid = mtp_next_txid();
+    if (mtp_send_cmd(MTP_OP_SEND_OBJECT, NULL, 0, txid) != 0)
+        return -1;
+    _mtp.send_active = true;
+    _mtp.send_hdr_sent = false;
+    _mtp.send_handle = obj_handle;
+    _mtp.send_size = size;
+    _mtp.send_sent = 0;
+    _mtp.send_txid = txid;
+    *handle = obj_handle;
+    return 0;
+}
+static int mtp_send_send_hdr(void) {
+    uint8_t hdr[12];
+    mtp_put32(hdr, 12 + _mtp.send_size);
+    mtp_put16(hdr + 4, MTP_TYPE_DATA);
+    mtp_put16(hdr + 6, MTP_OP_SEND_OBJECT);
+    mtp_put32(hdr + 8, _mtp.send_txid);
+    if (mtp_bulk_out(hdr, 12) != 0)
+        return -1;
+    _mtp.send_hdr_sent = true;
+    return 0;
+}
+static int mtp_send_end(void) {
+    if (!_mtp.send_active || _mtp.send_sent != _mtp.send_size)
+        return -1;
+    if (!_mtp.send_hdr_sent && mtp_send_send_hdr() != 0)
+        return -1;
+    uint16_t code = 0;
+    if (mtp_read_resp(&code, NULL, 0, NULL) != 0 || code != MTP_RESP_OK) {
+        slog("usbhostd: mtp send_object resp=%04x\n", code);
+        _mtp.send_active = false;
+        return -1;
+    }
+    _mtp.send_active = false;
+    return 0;
+}
+
+static int mtp_dev_cntl(vdevice_t* vdev, int from_pid, int cmd,
+        proto_t* in, proto_t* out) {
+    (void)vdev;
+    (void)from_pid;
+    switch (cmd) {
+    case MTP_CMD_INFO: {
+        mtp_info_t info;
+        if (mtp_fill_info(&info) != 0)
+            info.present = 0;
+        PF->add(out, &info, sizeof(info));
+        return 0;
+    }
+    case MTP_CMD_HANDLES: {
+        uint32_t storage = (uint32_t)proto_read_int(in);
+        uint32_t parent = (uint32_t)proto_read_int(in);
+        if (storage == 0 && mtp_select_storage() != 0)
+            return -1;
+        if (storage == 0)
+            storage = _mtp.storage_id;
+        uint32_t p[3] = { storage, 0, parent };
+        uint8_t* data = NULL;
+        uint32_t len = 0;
+        if (mtp_cmd_data_in(MTP_OP_GET_OBJECT_HANDLES, p, 3,
+                &data, &len) != 0)
+            return -1;
+        if (len < 4) {
+            free(data);
+            return -1;
+        }
+        uint32_t count = mtp_le32(data);
+        if (count > MTP_MAX_HANDLES)
+            count = MTP_MAX_HANDLES;
+        if (4 + count * 4 > len)
+            count = (len - 4) / 4;
+        PF->addi(out, (int)count);
+        for (uint32_t i = 0; i < count; ++i)
+            PF->addi(out, (int)mtp_le32(data + 4 + i * 4));
+        free(data);
+        return 0;
+    }
+    case MTP_CMD_OBJINFO: {
+        uint32_t handle = (uint32_t)proto_read_int(in);
+        uint32_t p[1] = { handle };
+        uint8_t* data = NULL;
+        uint32_t len = 0;
+        if (mtp_cmd_data_in(MTP_OP_GET_OBJECT_INFO, p, 1, &data, &len) != 0)
+            return -1;
+        mtp_objinfo_t oi;
+        memset(&oi, 0, sizeof(oi));
+        if (len < 52) {
+            free(data);
+            return -1;
+        }
+        oi.handle = handle;
+        oi.format = mtp_le16(data + 4);
+        oi.size = mtp_le32(data + 8);
+        oi.parent = mtp_le32(data + 38);
+        mtp_get_string(data, (int)len, 52, oi.name, sizeof(oi.name));
+        free(data);
+        PF->add(out, &oi, sizeof(oi));
+        return 0;
+    }
+    case MTP_CMD_READ: {
+        uint32_t handle = (uint32_t)proto_read_int(in);
+        uint32_t offset = (uint32_t)proto_read_int(in);
+        uint32_t length = (uint32_t)proto_read_int(in);
+        if (length > MTP_MAX_XFER)
+            length = MTP_MAX_XFER;
+        uint32_t p[3] = { handle, offset, length };
+        uint8_t* data = NULL;
+        uint32_t len = 0;
+        if (mtp_cmd_data_in(MTP_OP_GET_PARTIAL_OBJECT, p, 3,
+                &data, &len) != 0)
+            return -1;
+        if (len > length)
+            len = length;
+        if (len > 0)
+            PF->add(out, data, len);
+        free(data);
+        return 0;
+    }
+    case MTP_CMD_DELETE: {
+        uint32_t handle = (uint32_t)proto_read_int(in);
+        uint32_t p[1] = { handle };
+        uint16_t code = 0;
+        if (mtp_cmd_no_data(MTP_OP_DELETE_OBJECT, p, 1, &code,
+                NULL, 0, NULL) != 0 || code != MTP_RESP_OK) {
+            slog("usbhostd: mtp delete failed code=%04x\n", code);
+            return -1;
+        }
+        return 0;
+    }
+    case MTP_CMD_SEND_BEGIN: {
+        uint32_t parent = (uint32_t)proto_read_int(in);
+        uint32_t size = (uint32_t)proto_read_int(in);
+        int32_t nlen = 0;
+        void* np = proto_read(in, &nlen);
+        if (np == NULL || nlen <= 0 || nlen >= MTP_MAX_NAME)
+            return -1;
+        char name[MTP_MAX_NAME];
+        memcpy(name, np, (size_t)nlen);
+        name[nlen] = 0;
+        uint32_t handle = 0;
+        if (mtp_send_begin(parent, name, size, &handle) != 0) {
+            slog("usbhostd: mtp send_begin failed name=%s size=%u\n", name, size);
+            return -1;
+        }
+        PF->addi(out, (int)handle);
+        return 0;
+    }
+    case MTP_CMD_SEND_DATA: {
+        int32_t dlen = 0;
+        void* d = proto_read(in, &dlen);
+        if (!_mtp.send_active || d == NULL || dlen < 0 ||
+                _mtp.send_sent + (uint32_t)dlen > _mtp.send_size)
+            return -1;
+        if (dlen > 0) {
+            if (!_mtp.send_hdr_sent) {
+                uint8_t hdr[12];
+                mtp_put32(hdr, 12 + _mtp.send_size);
+                mtp_put16(hdr + 4, MTP_TYPE_DATA);
+                mtp_put16(hdr + 6, MTP_OP_SEND_OBJECT);
+                mtp_put32(hdr + 8, _mtp.send_txid);
+                if (mtp_bulk_out_hdr_data(hdr, (const uint8_t*)d,
+                        (uint32_t)dlen) != 0)
+                    return -1;
+                _mtp.send_hdr_sent = true;
+            }
+            else if (mtp_bulk_out(d, dlen) != 0) {
+                return -1;
+            }
+        }
+        _mtp.send_sent += (uint32_t)dlen;
+        PF->addi(out, dlen);
+        return 0;
+    }
+    case MTP_CMD_SEND_END:
+        if (mtp_send_end() != 0)
+            return -1;
+        PF->addi(out, (int)_mtp.send_handle);
+        return 0;
+    default:
+        return -1;
     }
 }
 
@@ -814,6 +1469,7 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     dev->parent_port = (uint8_t)(parent >= 0 ? hub_port : 0);
     dev->depth = depth;
     dev->root_port = root_port;
+    dev->speed = speed;
 
     /* first 8 bytes reveal bMaxPacketSize0 before the full descriptor */
     memset(&dev_desc, 0, sizeof(dev_desc));
@@ -898,7 +1554,12 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     /* give the bsp layer a chance to claim a bulk-only mass-storage
        interface before the HID walk (platforms without bulk support
        return -1 and the device falls through to HID/unsupported) */
-    if (usb_config_has_msc(cfg_buf, total_len)) {
+    bool mtp_claimed = usb_mtp_claim(dev->hdev, cfg_buf, total_len);
+    if (mtp_claimed) {
+        slog("usbhostd: mtp claimed dev=%d\n", dev_idx);
+        registered++;
+    }
+    if (!mtp_claimed && usb_config_has_msc(cfg_buf, total_len)) {
         if (bsp_usb_msc_probe(dev->hdev, cfg_buf, total_len) == 0) {
             slog("usbhostd: msc claimed dev=%d\n", dev_idx);
             registered++;
@@ -1118,7 +1779,7 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
             slog("usbhostd: hub dev=%d port=%u reset_req_failed\n", dev_idx, port);
             return -1;
         }
-        for (int waited = 0; waited < 20; ++waited) {
+        for (int waited = 0; waited < 50; ++waited) {
             usleep(10000);
             if (usb_hub_port_status(dev->hdev, port, &status, &change) != 0) {
                 return -1;
@@ -1141,8 +1802,18 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
                 dev_idx, port, status);
         return -1;
     }
+    /* TRSTRCY recovery: SuperSpeed link training / device state settle
+     * before the first control transfer (Linux waits ~50ms here). */
+    usleep(50000);
 
-    if (status & USB_HUB_PS_LOW_SPEED)
+    if (dev->speed >= BSP_USB_SPEED_SUPER) {
+        /* SS/SS+ hub downstream port status carries the link rate in bits
+         * 12:10 (0 = 5 Gbps, 1 = 10 Gbps). */
+        uint16_t ss_speed = status & USB_SS_HUB_PS_SPEED_MASK;
+        speed = (ss_speed == USB_SS_HUB_PS_SPEED_10GBPS) ?
+                BSP_USB_SPEED_SUPER_PLUS : BSP_USB_SPEED_SUPER;
+    }
+    else if (status & USB_HUB_PS_LOW_SPEED)
         speed = BSP_USB_SPEED_LOW;
     else if (status & USB_HUB_PS_HIGH_SPEED)
         speed = BSP_USB_SPEED_HIGH;
@@ -1156,16 +1827,18 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
 static int usb_enumerate_hub(int dev_idx) {
     usb_dev_t* dev = &_devs[dev_idx];
     usb_setup_pkt_t setup;
-    uint8_t hub_desc[9];
+    uint8_t hub_desc[12];
     uint8_t num_ports;
     int registered = 0;
 
     memset(&setup, 0, sizeof(setup));
     setup.bmRequestType = USB_REQTYPE_CLASS_DEV_IN;
     setup.bRequest = USB_REQ_GET_DESCRIPTOR;
-    setup.wValue = (uint16_t)(USB_DESC_HUB << 8);
+    setup.wValue = (uint16_t)((dev->speed >= BSP_USB_SPEED_SUPER ?
+            USB_DESC_SS_HUB : USB_DESC_HUB) << 8);
     setup.wLength = sizeof(hub_desc);
-    if (bsp_usb_control_xfer(dev->hdev, &setup, hub_desc, true) < (int)sizeof(hub_desc)) {
+    /* USB2 hubs return a 9-byte short descriptor, SuperSpeed hubs 12. */
+    if (bsp_usb_control_xfer(dev->hdev, &setup, hub_desc, true) < 9) {
         slog("usbhostd: hub dev=%d get_hub_desc_failed\n", dev_idx);
         usb_dev_remove(dev_idx);
         return -1;
@@ -1177,6 +1850,22 @@ static int usb_enumerate_hub(int dev_idx) {
     dev->is_hub = true;
     dev->hub_ports = num_ports;
     slog("usbhostd: hub dev=%d ports=%u depth=%u\n", dev_idx, num_ports, dev->depth);
+
+    /* SuperSpeed hubs use the Hub Depth as the offset into the route
+       string to locate their downstream port nibble.  Without it the hub
+       cannot route packets from children and xHCI Address Device fails
+       with a transaction error. */
+    if (dev->speed >= BSP_USB_SPEED_SUPER) {
+        memset(&setup, 0, sizeof(setup));
+        setup.bmRequestType = USB_REQTYPE_CLASS_DEV_OUT;
+        setup.bRequest = USB_REQ_SET_HUB_DEPTH;
+        setup.wValue = (uint16_t)dev->depth;
+        if (bsp_usb_control_xfer(dev->hdev, &setup, NULL, false) < 0) {
+            slog("usbhostd: hub dev=%d set_hub_depth_failed\n", dev_idx);
+            usb_dev_remove(dev_idx);
+            return -1;
+        }
+    }
 
     /* the controller may need to know about the hub before children attach */
     if (bsp_usb_device_configure_hub(dev->hdev, num_ports) != 0) {
@@ -1853,6 +2542,8 @@ static int __usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
             return bsp_usb_uvc_cntl(dev, from_pid, cmd, in, out);
         return -1;
     }
+    if (cmd >= MTP_CMD_INFO && cmd <= MTP_CMD_SEND_END)
+        return mtp_dev_cntl(dev, from_pid, cmd, in, out);
     return bsp_usb_msc_cntl(dev, from_pid, cmd, in, out);
 }
 
