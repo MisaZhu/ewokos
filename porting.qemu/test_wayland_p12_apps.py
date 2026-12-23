@@ -12,7 +12,7 @@ import time
 
 from test_desktop import H, W, qmp
 from test_wayland_native import PORT, boot_image
-from test_wayland_p11 import APPS, DOCK
+from test_wayland_p11 import APPS, DOCK, P11_ENTRIES
 
 
 def trial(proc, work, _, timeout):
@@ -61,13 +61,29 @@ def trial(proc, work, _, timeout):
             raise RuntimeError('Unexpected guest framebuffer')
         return b''.join(rgb[3*(j*W+x):3*(j*W+x+w)] for j in range(y, y+h))
 
+    checked = set()
+    sizes = {'desktop': (900, 540), 'notes': (560, 400),
+             'calc': (360, 428), 'palette': (360, 324)}
+
     def window(key):
         i = APPS.index(key)
         wait(fr'P11_READY key={key} ')
         wait(fr'P11_CACHE key={key} hits=[1-9]\d* misses=0 ')
         x,y,w,h = map(int, wait(fr'SHELL_WINDOW {i} 1 (\d+) (\d+) (\d+) (\d+)'))
-        if x<0 or y<dp(44) or x+w>W or y+h>H:
+        if (w, h) != tuple(map(dp, sizes.get(key, (720, 540)))):
+            raise RuntimeError(f'{key} unexpected canvas {w}x{h}')
+        if x<0 or y<dp(88) or x+w>W or y+h>H-dp(85):
             raise RuntimeError(f'{key} outside desktop')
+        # Exclude the WM frame and resize grip. The pointer stays outside
+        # this strip for Dock/menu launches. Wait for the actual first paint.
+        end = time.monotonic()+timeout
+        while True:
+            rgb = crop(x+dp(5), y+dp(5), dp(220), dp(36))
+            if len({rgb[j:j+3] for j in range(0,len(rgb),3)}) >= 8:
+                break
+            if time.monotonic() >= end:
+                raise RuntimeError(f'{key} blank content')
+            time.sleep(.1)
         capture(key)
         return x,y,w,h
 
@@ -78,6 +94,10 @@ def trial(proc, work, _, timeout):
         wait(fr'SHELL_WINDOW {i} 0 ')
         if log().count(f'P11_START key={key}') != 1 or log().count(f'SHELL_WINDOW {i} 1 ') != 1:
             raise RuntimeError(f'Duplicate {key}')
+
+        checked.add(key)
+        wait(rf'(?:NSH_WL_CLOSE status=0[\s\S]*?){{{len(checked)}}}')
+        print(f'PASS {key} {w}x{h}', flush=True)
 
     wait(f'WL_DPI scale={args.scale} font=100 touch=1 large=1')
     wait('SHELL_READY 2560x1440')
@@ -143,7 +163,23 @@ def trial(proc, work, _, timeout):
             raise RuntimeError('Software and physical q differ')
         tap(*top)
         close('notes', notes)
-    if log().count('NSH_WL_CLOSE status=0') != (3 if args.scale==200 else 2):
+    if args.all_entries:
+        for name in P11_ENTRIES:
+            if name in checked:
+                continue
+            i = APPS.index(name)
+            if f'P11_ENTRY {i} org.ewokos.{name}' not in log():
+                raise RuntimeError(f'{name} missing from launcher')
+            if name in DOCK:
+                tap(W//2+dp(DOCK[name]), H-dp(50))
+            else:
+                tap(dp(94), dp(20))
+                tap(dp(262 if i < 13 else 52), dp(490))
+                tap(dp(128), dp(114+54*((i-7)%6)))
+            close(name, window(name))
+        if checked != set(P11_ENTRIES):
+            raise RuntimeError('Missing entry')
+    if log().count('NSH_WL_CLOSE status=0') != len(checked):
         raise RuntimeError('Abnormal client shutdown')
     print(f'PASS {args.scale}% NSH Desktop, 7+5=12, reactivation and close',
           'and keyboard equivalence' if args.scale == 200 else '')
@@ -157,6 +193,7 @@ if __name__ == '__main__':
     p.add_argument('--hvf', action='store_true')
     p.add_argument('--timeout', type=int, default=30)
     p.add_argument('--scale', type=int, choices=[100, 150, 200], default=200)
+    p.add_argument('--all-entries', action='store_true', help='Also open and verify every other P11 app')
     args = p.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         boot_image(args, Path(tmp), trial, args.image)
