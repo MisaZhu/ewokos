@@ -457,12 +457,19 @@
     if (children.length) attributes.children=children.length===1 ? children[0] : children;
     return {type,props:attributes};
   }
+  let reduced=false;
   globalThis.loadApp = (source, name) => {
     cursor = 0;
     if(globalThis.nativeWayland){
       const palette=signal(null);
       globalThis.p16Theme=palette;
-      globalThis.p16ThemeChanged=value=>palette.set(value);
+      globalThis.p16ThemeChanged=value=>{
+        const previous=palette();
+        reduced=!!value?.reduced;
+        if(reduced)stopCoast();
+        if(tree && previous && previous.id!==value?.id)tree.themeEnd=Date.now()+200;
+        palette.set(value);
+      };
     }
     modules=globalThis.makeAPI?.({h,signal,View,Text,Window,Each,If,effect,computed,batch,untracked,cleanup,mount}) ?? {};
     if (globalThis.makeBase) modules["nsh/base"]={...makeBase(modules.nsh),DockArea:makeDock(modules.nsh)};
@@ -1470,7 +1477,9 @@
       s.opacity??1,s.boxScale??100,s.rotate??0,s.translateX??0,s.translateY??0];
     const motion=n.motion=old&&sameRow(target,old.target)?old:
       {start:nodes.now,target,from:old?.value||target,value:old?.value||target};
-    const t=Math.min(1,Math.max(0,(nodes.now-motion.start)/s.duration));
+    const duration=motion.duration??=(tree.themeEnd>motion.start?200:
+      n.element?.state&2?75:s.duration);
+    const t=Math.min(1,Math.max(0,(nodes.now-motion.start)/duration));
     if(t>=1 || motion.from===motion.target){motion.value=target;return;}
     nodes.transitioning=true;
     anotherFrame();
@@ -2812,7 +2821,10 @@
         }
         if(!nodes.items)globalThis.nativeClip?.(...clip);
         const prior=previous?.[n.id];
-        if(nodes.xwin && s.duration>0)transition(n,prior);
+        if(reduced) {
+          if(s.duration)s.duration=0;
+          if(s.animation)s.animation=0;
+        } else if(nodes.xwin && s.duration>0)transition(n,prior);
         if(p?.animatedInk!=null && !n.element?.classes && n.props.style?.color==null)s.color=p.animatedInk;
         if(n.motion||p?.animatedInk!=null)n.animatedInk=s.color;
         if(n.motion||p?.motionOpacity!=null)
@@ -2826,7 +2838,7 @@
         const edge=(border||s.opacity?.source?.loop&&s.borderColor!=null)&&s.borderWidth||0;
         if(!nodes.items && n.props.__shader?.kind==="Shader") n.props.__shader.pass(n.box,r);
         const orbit=p?.s.rotate?.source?.loop;
-        const live=paint && (orbit || s.scale?.source?.loop || s.rotate?.source?.loop ||
+        const live=!reduced && paint && (orbit || s.scale?.source?.loop || s.rotate?.source?.loop ||
           s.opacity?.source?.loop || s.backgroundColor?.source?.loop);
         if(paint && (live || s.animation>0 || s.shadow>0 || s.shadowX || s.shadowY || s.shadowSpread || s.stop || s.gradient>=8 ||
            s.rotate || s.skewX || s.skewY || s.boxScale!=null || s.translateX || s.translateY)) {
@@ -2955,6 +2967,25 @@
           else if(paint)paint.custom=()=>paintSurface(n);
           else paintSurface(n);
         }
+        // Draw focus and short tap feedback inside the already measured
+        // bounds. Custom inline colours must not hide a keyboard target.
+        if(paint && globalThis.nativeWayland && n.props.onPress && !n.props.disabled) {
+          const focused=tree.tabID===n.id && !nodes.dialog;
+          const pulse=tree.pulse;
+          const active=(n.element?.state&2) || (pulse && pulse.id===n.id &&
+            pulse.key===n.props.key && pulse.label===n.props.accessibilityLabel);
+          if((focused || active) && width>=8*density && height>=8*density) {
+            const theme=globalThis.p16Theme?.();
+            const ink=bg===theme?.accent?theme.on_accent:theme?.focus??0xff2462be;
+            const pad=3*density,edge=2*density;
+            addRect(paint,x+pad,y+height-pad-edge,width-pad*2,edge,0,ink);
+            if(focused) {
+              addRect(paint,x+pad,y+pad,width-pad*2,edge,0,ink);
+              for(const left of [x+pad,x+width-pad-edge])
+                addRect(paint,left,y+pad,edge,height-pad*2,0,ink);
+            }
+          }
+        }
         const input=n.type==="Input";
         if(n.props.__ptyRow)paintGridRow(n,paint,tint);
         const editing=input&&inputId===n.id&&!n.props.__terminal&&!n.props.__pty;
@@ -3050,13 +3081,13 @@
     }
   }
   function coastScroll(n,velocity) {
-    if(!n?.props.inertia || !globalThis.nativeCoast || Math.abs(velocity)<150 || timers.size>=510)return;
+    if(reduced || !n?.props.inertia || !globalThis.nativeCoast || Math.abs(velocity)<150 || timers.size>=510)return;
     const owner=tree,id=n.id;
     let last=Date.now();
     function step() {
       owner.coast=0;
       const view=nodes?.[id],now=Date.now();
-      if(tree!==owner || !view?.props.inertia || view.scroll!==n.scroll ||
+      if(reduced || tree!==owner || !view?.props.inertia || view.scroll!==n.scroll ||
           view.props.resetKey!==n.props.resetKey || !view.max)return;
       const [y,speed]=nativeCoast(Math.min(view.max,offsets.get(view.scroll)||0),view.max,velocity,now-last);
       last=now;
@@ -3090,7 +3121,19 @@
     }
     return 0;
   };
-  const buttons=()=>nodes.filter(n=>n.props.onPress);
+  const buttons=()=>nodes.filter(n=>n.props.onPress && !n.props.disabled &&
+    (!globalThis.nativeWayland || (n.visible?.[2]>0 && n.visible?.[3]>0)));
+  function pulse(n) {
+    if(!globalThis.nativeWayland || !n?.element?.active || timers.size>=510)return;
+    const owner=tree;
+    if(owner.pulse)timers.delete(owner.pulse.timer);
+    owner.pulse={id:n.id,key:n.props.key,label:n.props.accessibilityLabel,
+      timer:schedule(()=>{
+        owner.pulse=null;
+        if(owner===tree)invalidate(false,PAINT);
+      },75,false)};
+    invalidate(false,PAINT);
+  }
   let drag;
   function cancelDrag(){
     drag?.over?.props.onDragLeave?.();
@@ -3264,7 +3307,8 @@
         else if(control==="minimize")win.minimize();
         return 1;
       }
-      if(n.props.onPress) {
+      if(n.props.onPress && !n.props.disabled) {
+        pulse(n);
         focusInput(null);
         if(!nodes.dialog)focus=buttons().indexOf(n);
         globalThis.nativeLog?.("NSH_PRESS "+(n.props.accessibilityLabel||n.label||n.id)+" "+x+","+y);
@@ -3293,6 +3337,9 @@
   if(globalThis.nativeFeature) globalThis.nshBlur=()=>{
     if(globalThis.nativeWayland && tree) {
       tree.editorKey=null;
+      if(tree.pulse){timers.delete(tree.pulse.timer);tree.pulse=null;invalidate(false,PAINT);}
+      classPointer("styleActive","active:",null,0);
+      if(nodes)globalThis.hoverAt(-1,-1);
       stopCoast();
       const e=nodes?.[inputId]?.editor;
       if(e && e.anchor!==e.pos) {
@@ -3426,14 +3473,21 @@
     if (down && key==="tab" && !defaultPrevented) {
       const targets=buttons();
       if(targets.length) {
-        focus=(focus+(shift?-1:1)+targets.length)%targets.length;
+        if(globalThis.nativeWayland && tree.tabID==null)focus=shift?targets.length-1:0;
+        else focus=(focus+(shift?-1:1)+targets.length)%targets.length;
+        armed.clear();
         tree.tabID=targets[focus].id;
         invalidate(false,PAINT);
       }
     }
     if (key==="space" || key==="enter") {
       if (down && !repeat && !defaultPrevented) armed.add(key);
-      if (!down && armed.delete(key) && !defaultPrevented) buttons()[focus]?.props.onPress();
+      if (!down && armed.delete(key) && !defaultPrevented) {
+        const target=buttons()[focus];
+        if(target && (tree.tabID==null || tree.tabID===target.id)) {
+          pulse(target);target.props.onPress();
+        }
+      }
     }
     return key==="escape" && !defaultPrevented && down;
   };

@@ -23,6 +23,7 @@ static int pref_apply(const pref_request_t *r) {
     unsigned v=r->value;
     if(r->action>=PREF_PLUGINS && r->action<PREF_SHORTCUT && v) return 0;
     switch(r->action) {
+    case PREF_REDUCED: return theme_set_reduced(v);
     case PREF_PROFILE: return v<=2 && p17_mode(v);
     case PREF_CLOCK: return v<=1 && pref_input(v,ime);
     case PREF_IME: return v<=1 && pref_input(clock_only,v);

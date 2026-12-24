@@ -40,7 +40,7 @@ int ewwl_title(ewwl_t *window,const char *title);
  * and PINCH dx_fixed is a relative scale (256 = unchanged). */
 int ewwl_enable_touch(ewwl_t *window);
 /* P16 clients opt in before the first poll. EWWL_THEME delivers one
- * ew_theme_t in event.text to the main window, independent of seat focus. */
+ * ew_theme_t in event.text and reduced motion (0 or 1) in event.code to the main window, independent of seat focus. */
 int ewwl_enable_theme(ewwl_t *window);
 /* Pass a fresh nonzero token on each editor focus change, 0 to disable.
  * Returns 1 for ew_input_v1, 0 for the legacy keyboard path, -1 on error.

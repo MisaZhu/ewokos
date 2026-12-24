@@ -75,7 +75,7 @@ static JSValue pref_change(JSContext *ctx,const char *op,const char *arg,const c
         [PREF_SPACES]="spaces",[PREF_WORKSPACE]="workspace",[PREF_PIN]="pin",
         [PREF_UNPIN]="unpin",[PREF_LAUNCH]="launch",[PREF_PLUGINS]="plugins",
         [PREF_SESSION]="session",[PREF_HELP]="help",[PREF_SLEEP]="sleep",
-        [PREF_LOCK]="lock",[PREF_RELOAD]="reload"
+        [PREF_LOCK]="lock",[PREF_RELOAD]="reload",[PREF_REDUCED]="reduced"
     };
     if(!strcmp(op,"shortcut")) {
         int id=pref_uint(arg);

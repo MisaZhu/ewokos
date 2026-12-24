@@ -313,7 +313,7 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     NativeVirtualList:p=>h("List",{touchScroll:true,inertia:true,...p,nativeRows:true},p.children),
     List:"List",split,resource,lifecycle:()=>"active",fontScale:()=>1,verticalSizeClass:()=>viewport.height<600?"compact":"regular",
     Button:"Button",Input:"Input",ScrollView:"Scroll",Scroll:"Scroll",Canvas:"Canvas",Image:"Image",Overlay:"Overlay",Path2D,
-    Animated:{keyframes:(v,{keyframes:a})=>transition(v,{toValue:a[a.length-1]}),timing:transition,spring:transition,sequence:items=>({...group(items),steps:items.flatMap(x=>x.steps||[])}),parallel:group,stagger:(delay,items)=>group(items,delay),loop,delay:()=>group([])},motions,createAnimatedValue,Easing,reduceMotion:()=>true,
+    Animated:{keyframes:(v,{keyframes:a})=>transition(v,{toValue:a[a.length-1]}),timing:transition,spring:transition,sequence:items=>({...group(items),steps:items.flatMap(x=>x.steps||[])}),parallel:group,stagger:(delay,items)=>group(items,delay),loop,delay:()=>group([])},motions,createAnimatedValue,Easing,reduceMotion:()=>globalThis.nativeWayland?!!globalThis.p16Theme?.()?.reduced:true,
     LayoutAnimation:{configureNext:()=>{},create:(duration,type)=>({duration,type}),Presets:{spring:{type:"spring"},linear:{type:"linear"},easeInEaseOut:{type:"easeInEaseOut"}}},createMotion,
     windowSize:()=>viewport,horizontalSizeClass:()=>viewport.width>=700?"regular":"compact",
     safeArea:zero,safeAreaInsets:()=>zero,keyboardFrame:()=>({...zero(),height:0,width:0}),

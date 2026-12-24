@@ -752,13 +752,14 @@ INSTALL(p11_daily_install);
 INSTALL(p11_online_install);
 INSTALL(p11_desktop_install);
 static int dark,theme_received;
-void p16_theme(const ew_theme_t *t) {
+void p16_theme(const ew_theme_t *t,int reduced) {
     if(failed) return;
     dark=t->dark;
     theme_received=1;
     budget=100000;
     JSValue value=JS_NewObject(ctx);
 #define TOKEN(name) JS_SetPropertyStr(ctx,value,#name,JS_NewUint32(ctx,t->name))
+    JS_SetPropertyStr(ctx,value,"reduced",JS_NewBool(ctx,reduced));
     TOKEN(id); TOKEN(dark); TOKEN(preview); TOKEN(gap); TOKEN(font); TOKEN(radius);
     TOKEN(shadow); TOKEN(icons); TOKEN(wallpaper); TOKEN(bg); TOKEN(surface); TOKEN(ink);
     TOKEN(muted); TOKEN(accent); TOKEN(on_accent); TOKEN(focus); TOKEN(border);
@@ -768,7 +769,7 @@ void p16_theme(const ew_theme_t *t) {
 #undef TOKEN
     int ok=!call("p16ThemeChanged",1,&value,NULL);
     JS_FreeValue(ctx,value);
-    if(ok && p11) klog("P16_APP key=%s id=%u preview=%u bg=%x\n",p11->key,t->id,t->preview,t->bg);
+    if(ok && p11) klog("P16_APP key=%s id=%u preview=%u bg=%x reduced=%d\n",p11->key,t->id,t->preview,t->bg,reduced);
 }
 static int dark_pref(void) {
     int bits=prefs_load();

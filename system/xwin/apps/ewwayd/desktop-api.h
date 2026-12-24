@@ -45,6 +45,10 @@ typedef struct { unsigned requested,active; } module_info_t;
 /* DESK_THEME_WATCH on an existing ew_text_v1 connection opts in to
  * DESK_STATE events (nonce followed by the complete ew_theme_t). */
 #include "theme.h"
+/* An opt-in WATCH tag keeps the P16 wire size and all legacy replies.
+ * Shadow intensity occupies bits 0..7. ewwl removes bit 8 before delivery. */
+#define EW_MOTION_WATCH 0x54484d32u
+#define EW_MOTION_FLAG 0x100u
 enum { DESK_THEME_INFO=21, DESK_THEME_PREVIEW, DESK_THEME_APPLY,
        DESK_THEME_CANCEL, DESK_THEME_RELOAD, DESK_THEME_WATCH };
 
