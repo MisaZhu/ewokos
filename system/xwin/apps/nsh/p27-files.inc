@@ -1,13 +1,14 @@
 /* Bounded, cooperative File Manager jobs. No user-supplied shell strings,
  * no implicit replacement and no deletion of a source before verification.
- * One request advances at most one file, directory or I/O chunk. */
+ * Each step advances one file, directory or I/O chunk. Failure and
+ * cancellation can also perform bounded synchronous rollback. */
 enum { F_NODES=256, F_DEPTH=16, F_BYTES=64*1024*1024, F_CHUNK=32768 };
 enum file_phase { F_IDLE,F_SCAN,F_COPY,F_VERIFY,F_REMOVE };
 typedef struct {
     char path[MAXPATH];
     struct stat st;
     uint64_t id,created;
-    int depth;
+    int depth,written;
 } file_item;
 typedef struct {
     enum file_phase phase;
@@ -91,6 +92,27 @@ static void file_target(char *dest,const file_item *item) {
     strcpy(dest,job->target);
     strcat(dest,item->path+strlen(job->items[0].path));
 }
+static int file_chunk(int fd,unsigned char *buf,int size,int writing);
+/* Roll back only an unchanged copy (including its confirmed partial
+ * prefix). If either path has changed, prefer leaving both files in place. */
+static int file_unchanged(file_item *item,const char *dest) {
+    if(!file_matches(item,item->path,0,1))return 0;
+    int a=open(item->path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    if(a<0)return 0;
+    int b=open(dest,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    int ok=b>=0 && file_fd_id(a)==item->id && file_fd_id(b)==item->created;
+    for(int left=item->written;ok && left>0;) {
+        int n=left>F_CHUNK ? F_CHUNK:left;
+        ok=file_chunk(a,job->buf,n,0) && file_chunk(b,job->readback,n,0) &&
+            !memcmp(job->buf,job->readback,n);
+        left-=n;
+    }
+    char c;
+    if(ok)ok=read(b,&c,1)==0;
+    close(a);
+    if(b>=0)close(b);
+    return ok && file_matches(item,dest,1,0);
+}
 static void file_stop(int rollback) {
     if(!job)return;
     if(job->in>=0) close(job->in);
@@ -104,7 +126,7 @@ static void file_stop(int rollback) {
         file_target(dest,item);
         if(!file_matches(item,dest,1,0))continue;
         if(S_ISDIR(item->st.st_mode))rmdir(dest);
-        else unlink(dest);
+        else if(file_unchanged(item,dest))unlink(dest);
     }
     free(job);
     job=NULL;
@@ -188,6 +210,7 @@ static const char *file_transfer(file_item *item,int verify) {
             return "Copy verification failed";
     } else {
         if(!file_chunk(job->out,job->buf,n,1))return "Write failed. Check free space";
+        item->written+=n;
         job->bytes+=n;
     }
     job->offset+=n;
@@ -198,7 +221,7 @@ static const char *file_transfer(file_item *item,int verify) {
         job->in=job->out=-1;
         if(a || b || !file_matches(item,dest,1,1))return "Cannot finish copy";
         job->offset=0;
-        job->index++;
+        if(job->phase!=F_REMOVE)job->index++;
     }
     return NULL;
 }
@@ -214,9 +237,18 @@ static const char *file_step(void) {
     } else if(job->phase==F_REMOVE) {
         if(!file_matches(item,item->path,0,1))return "Source changed. Removal stopped";
         if(job->move) {
-            char dest[MAXPATH];
-            file_target(dest,item);
-            if(!file_matches(item,dest,1,1))return "Destination changed. Removal stopped";
+            /* The whole tree already passed F_VERIFY. Compare this file
+             * again immediately before removal, even if its size and
+             * timestamps match. VFS has no atomic compare-and-unlink. */
+            if(S_ISREG(item->st.st_mode)) {
+                const char *err=file_transfer(item,1);
+                if(err || job->in>=0)return err;
+                if(!file_matches(item,item->path,0,1))return "Source changed. Removal stopped";
+            } else {
+                char dest[MAXPATH];
+                file_target(dest,item);
+                if(!file_matches(item,dest,1,1))return "Destination changed. Removal stopped";
+            }
         }
         if(S_ISDIR(item->st.st_mode) ? rmdir(item->path):unlink(item->path))return "Could not remove item";
         job->removed++;
