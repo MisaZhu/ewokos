@@ -233,6 +233,7 @@ static void palette_action(int op,int arg) {
         opening.pending=0;
         if(n<=0 || n>=SEARCH_PATH || !safe_document(opening.path) ||
            apps[i].command!=p11_cmd[i] || !shell_request(EW_APP_files) || apps[i].command!=p11_cmd[i]) {
+            memset(&opening,0,sizeof(opening));
             services_notify("Files","Cannot open document");
             return;
         }
@@ -348,7 +349,13 @@ static void palette_enter(void) {
     if(!palette.enter || !(resident_active() & module) || shell_blocked()) return;
     int selected=resident_selected(module,&op,&arg);
     if(selected<0) return;
+    int pin=palette.enter==2;
     palette.enter=0;
+    if(pin) {
+        if(selected && op==RA_LAUNCH && arg>=1 && arg<=DESKTOP_APP)
+            palette_action(pinned[arg-1]?RA_UNPIN:RA_PIN,arg);
+        return;
+    }
     if(selected) palette_action(op,arg);
 }
 
@@ -376,8 +383,8 @@ static int palette_key(unsigned code,unsigned mods) {
         ime=!ime;
         palette.changed=redraw=1;
     }
-    else if(code==28 || code==96) {
-        palette.enter=1;
+    else if(code==28 || code==96 || (module==RS_LAUNCHER && code==25 && (mods&12)==4)) {
+        palette.enter=code==25 ? 2:1;
         if(!palette.changed) palette_enter();
     } else if(code==103 || code==108 || code==15) {
         palette.selected+=(code==103 || (code==15 && (mods&1))) ? -1:1;

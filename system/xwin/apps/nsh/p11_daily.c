@@ -38,6 +38,7 @@ static int preview_dirty;
 extern void p12_preview_closed(void);
 static char paste[2048],requested_path[MAXPATH];
 void p11_daily_document(const char *path) {
+    memset(requested_path,0,sizeof(requested_path));
     if(strlen(path)<MAXPATH) strcpy(requested_path,path);
 }
 static int fonts_requested;
@@ -302,7 +303,7 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
     if(!strcmp(op,"requested")) {
         if(!*requested_path)return JS_NULL;
         JSValue name=JS_NewString(ctx,requested_path);
-        *requested_path=0;
+        memset(requested_path,0,sizeof(requested_path));
         return name;
     }
     if(!strcmp(op,"recent")) return recent(ctx,NULL);

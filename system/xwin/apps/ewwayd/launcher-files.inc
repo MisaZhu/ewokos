@@ -20,11 +20,9 @@ static int public_path(const char *relative) {
     return 1;
 }
 
-static int safe_document(const char *path) {
-    session_info_t user;
-    if(!prefs_home(&user))return 0;
-    size_t base=strlen(user.home);
-    if(!base || strncmp(path,user.home,base) || path[base]!='/' ||
+static int home_document(const char *path,const char *home) {
+    size_t base=strlen(home);
+    if(!base || strncmp(path,home,base) || path[base]!='/' ||
        !public_path(path+base+1) || strlen(path)>=SEARCH_PATH) return 0;
     char copy[SEARCH_PATH];
     strcpy(copy,path);
@@ -37,6 +35,11 @@ static int safe_document(const char *path) {
     return !lstat(copy,&st) && S_ISREG(st.st_mode);
 }
 
+static int safe_document(const char *path) {
+    session_info_t user;
+    return prefs_home(&user) && home_document(path,user.home);
+}
+
 static void add_document(const char *name) {
     if(catalog.count>=SEARCH_ROWS || strlen(name)>=sizeof(((resident_state_t*)0)->files[0].name)) return;
     for(int i=0;i<catalog.recents;i++) if(!strcmp(catalog.rows[i],name)) return;
@@ -45,6 +48,7 @@ static void add_document(const char *name) {
 
 static void index_search(void) {
     if(catalog.loaded) return;
+    uint64_t start=kernel_tic_ms(0);
     catalog.loaded=1;
     session_info_t user;
     if(!prefs_home(&user) || strlen(user.home)>=sizeof(catalog.home)) return;
@@ -65,7 +69,7 @@ static void index_search(void) {
                 char *next;
                 for(char *p=buf;catalog.count<16 && (next=strchr(p,'\n'));p=next+1) {
                     *next=0;
-                    if(safe_document(p)) add_document(p+base+1);
+                    if(home_document(p,catalog.home)) add_document(p+base+1);
                     catalog.recents=catalog.count;
                 }
             }
@@ -92,6 +96,7 @@ static void index_search(void) {
         }
         closedir(dir);
     }
+    klog("P24_INDEX rows=%d ms=%u\n",catalog.count,(unsigned)(kernel_tic_ms(0)-start));
 }
 
 static int query_contains(const char *text,const char *q) {
@@ -141,9 +146,11 @@ static void deliver_document(peer_t *p) {
         args[0]=strlen(opening.path)+1;
         memcpy(args+1,opening.path,args[0]);
         if(!queue(p,p->id[EW_TEXT],DESK_DOCUMENT,args,1+padded_words(args[0]))) {
+            memset(&opening,0,sizeof(opening));
             klog("P24_DOCUMENT delivered\n");
             return;
         }
     }
+    memset(&opening,0,sizeof(opening));
     services_notify("Files","Cannot open document");
 }
