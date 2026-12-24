@@ -1,6 +1,8 @@
 #ifndef XSERVER_H
 #define XSERVER_H
 
+#include "xfps.h"
+#include "xmask.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -50,6 +52,11 @@ typedef struct st_xwin {
 
 	graph_t* ws_g; //workspace graph, owns its shm canvas (graph_new_shm)
 	graph_t* ws_g2; //second workspace graph for fps_async double-buffering (graph_new_shm), NULL when fps_async=0
+	bool motion_hidden;
+	bool frost_mask_valid;
+	x_mask_t frost_coverage;
+	bool track_move, move_pending;
+	uint32_t move_style;
 	graph_t* frame_g; //frame graph, owns its shm canvas (graph_new_shm)
 	/*clean snapshot of everything below this window, in window-local coords,
 	  maintained by the compositor whenever something below repaints. Handed
@@ -64,6 +71,8 @@ typedef struct st_xwin {
 	uint32_t backdrop_drawn_generation;
 
 	xinfo_t* xinfo;
+    xdamage_t damage; /* immutable until release, workspace coordinates */
+    bool damage_used, damage_applied;
 	bool dirty;
 	bool ready;
 	bool frame_dirty;
@@ -141,6 +150,9 @@ typedef struct st_xwin {
 
 	struct st_xwin *next;
 	struct st_xwin *prev;
+	uint32_t shortcuts;
+	uint8_t space;
+	bool off_space; /* server-owned, independent of client minimization */
 } xwin_t;
 
 typedef struct {
@@ -206,6 +218,7 @@ typedef struct {
 	graph_t* drag_band;
 	grect_t drag_rect;      //where drag_band was taken from (clipped)
 	int32_t drag_display;   //display the band belongs to
+	bool drag_started;      //once past the press threshold, track every position
 	bool drag_band_valid;   //the outline is on screen at drag_rect
 } x_current_t;
 
@@ -238,6 +251,7 @@ typedef struct {
 	bool dirty;
 	bool cursor_task;
 	bool need_repaint;
+	unsigned frame_kind, frame_run;
 	bool pending_flush; //flush is issued outside the server lock section
 	/*full rebuilds spent waiting for a window's painter to finish: a rebuild
 	  paints the desktop over everything, so a mid-frame window cannot simply
@@ -318,6 +332,9 @@ typedef struct {
 	bool sleep_blank;
 
 	xwin_t* win_head;
+	bool shortcut_ctrl, shortcut_alt;
+	uint32_t shortcut_down;
+	uint8_t active_space, space_keys;
 	xwin_t* win_tail;
 	xwin_t* win_focus;
 	xwin_t* win_launcher;
@@ -413,6 +430,8 @@ static inline bool win_bg_effect_active(x_t* x, xwin_t* win) {
 			!win->xinfo->focused &&
 			(win->xinfo->style & XWIN_STYLE_NO_BG_EFFECT) == 0;
 }
+
+bool x_opaque_damage(x_t* x, xwin_t* win, grect_t* screen);
 
 /*small rectangle helpers shared between the compositor modules*/
 static inline bool rect_is_valid(const grect_t* r) {

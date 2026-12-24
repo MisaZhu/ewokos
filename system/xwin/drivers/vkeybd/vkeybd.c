@@ -19,6 +19,9 @@ static uint32_t _fps = 60;
 static uint8_t _keys[KEY_NUM];
 static int32_t _rd = 0;
 static bool _release = false;
+// Ordered sources retain transitions upstream. Do not overwrite an unread
+// transition (including the last key-up) before xim consumes it.
+static bool _ordered, _unread;
 
 static int vkeyb_read(vdevice_t* dev, int fd,
         int from_pid,
@@ -38,6 +41,7 @@ static int vkeyb_read(vdevice_t* dev, int fd,
     if(_keyb_fd < 0)
         return -1;
 
+    _unread = false;
     /* Keep returning the current held-key snapshot until loop_step()
        observes a change. keyb.c relies on stable held-state reads to
        derive HOLD/REPEAT without synthesizing spurious releases when the
@@ -240,6 +244,13 @@ static int vkeyb_loop(vdevice_t* dev, void* p){
 
     ipc_disable();
 
+    if (_ordered && _unread) {
+        ipc_enable();
+        usleep(1000);
+        return 0;
+    }
+    if (_ordered)
+        _release = false;
     int32_t rd = read(_keyb_fd, keys, KEY_NUM);
     for(int i=0; i<KEY_NUM; i++) {
         uint32_t c = _keys[i];
@@ -292,6 +303,7 @@ static int vkeyb_loop(vdevice_t* dev, void* p){
     _rd = rd;
 
     if(_rd > 0 || _release) {
+        _unread = _ordered;
         do_wakeup = true;
     }
     ipc_enable();
@@ -314,11 +326,14 @@ static int vkeyb_loop(vdevice_t* dev, void* p){
 static int doargs(int argc, char* argv[]) {
     int c = 0;
     while (c != -1) {
-        c = getopt (argc, argv, "f:t:");
+        c = getopt (argc, argv, "qf:t:");
         if(c == -1)
             break;
 
         switch (c) {
+        case 'q':
+            _ordered = true;
+            break;
         case 'f':
             _fps = atoi(optarg);
             break;

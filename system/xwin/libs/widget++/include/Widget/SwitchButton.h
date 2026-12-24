@@ -26,6 +26,8 @@ protected:
 	SwitchedFuncT onSwitchFunc;
 	void* onSwitchFuncArg;
 public:
+	const char* styleType() const override { return "SwitchButton"; }
+	bool styleChecked() const override { return on; }
 	SwitchButton();
 
 	void setOn(bool on);

@@ -1,5 +1,6 @@
 /*the vdevice interface of the x server: fcntl/open/close/dev_cntl
   callbacks dispatching into the modules, and the main loop step*/
+#include "xoverview.h"
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -10,8 +11,10 @@
 #include <ewoksys/klog.h>
 #include "xserver.h"
 #include "xwin.h"
+#include "xmotion.h"
 #include "xrepaint.h"
 #include "xinput.h"
+#include "xpace.h"
 #include "xwin_cmd.h"
 #include "xtheme.h"
 
@@ -23,6 +26,54 @@
   cycle can form - but released before the blocking fb flush and the step
   pacing sleep, which must not stall input delivery.*/
 pthread_mutex_t x_server_lock;
+
+/* A discrete input can arrive anywhere in the idle part of a display
+ * period. Wake the compositor on its own token, then look only for a
+ * published handoff. No wakeup per repaint or pointer motion. */
+/* A cold client can miss more than one poll. Keep a bounded hint
+ * across idle slots, consumed on the first focused publish. The X lock
+ * serializes the deadline and all writers; readers may skip the lock
+ * entirely while the atomic hint is clear. */
+#define X_INPUT_PROBE_US 50000u
+static uint32_t input_pending;
+static uint64_t input_deadline;
+static int32_t pace_tid = -1;
+
+static void input_published(void) {
+    input_deadline=x_now_us()+X_INPUT_PROBE_US;
+    __atomic_store_n(&input_pending, 1, __ATOMIC_RELEASE);
+    int32_t tid = __atomic_load_n(&pace_tid, __ATOMIC_ACQUIRE);
+    if(tid >= 0)
+        proc_wakeup_by(tid, (ewokos_addr_t)&input_pending);
+}
+
+static bool wait_for_present(uint64_t target, x_t* x) {
+    for(;;) {
+        uint64_t now=x_now_us();
+        if(now >= target) return false;
+        bool probing=__atomic_load_n(&input_pending, __ATOMIC_ACQUIRE);
+        if(probing) {
+            x_server_lock_enter();
+            now=x_now_us();
+            xwin_t* w=x->win_focus;
+            probing=now<input_deadline && !x->sleeping && w && w->xinfo &&
+                w->ready && !w->off_space && w->xinfo->visible && w->xinfo->fps_async;
+            bool ready=probing && !w->accept_ms &&
+                __atomic_load_n(&w->xinfo->update_requested, __ATOMIC_ACQUIRE);
+            if(!probing || ready)
+                __atomic_store_n(&input_pending, 0, __ATOMIC_RELEASE);
+            x_server_lock_leave();
+            now=x_now_us();
+            if(now >= target) return false;
+            if(ready) return true;
+        }
+        /* Wakeups can race this block. Even a lost hint can only delay
+         * the next poll to the regular slot. Never keep a window pointer
+         * or the X lock across the wait. */
+        uint32_t delay=xpace_wait(target-now, probing);
+        proc_block_timeout((ewokos_addr_t)&input_pending, delay);
+    }
+}
 
 void x_server_lock_enter(void) {
     pthread_mutex_lock(&x_server_lock);
@@ -41,7 +92,9 @@ int xserver_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     int res = -1;
     x_server_lock_enter();
     if(cmd == XWIN_CNTL_UPDATE_INFO) {
+        uint64_t info_start=x_now_us();
         res = xwin_update_info(fd, from_pid, in, out, x);
+        x_phase(PH_INFO,info_start);
     }
     else if(cmd == XWIN_CNTL_WORK_SPACE) {
         res = x_win_space(x, in, out);
@@ -57,6 +110,24 @@ int xserver_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     }
     else if(cmd == XWIN_CNTL_SET_BUSY) {
         res = do_xwin_set_busy(fd, from_pid, in, x);
+    }
+    else if(cmd == XWIN_CNTL_SHORTCUT) {
+        xwin_t *owner = x_get_win(x, fd, from_pid);
+        int key = in ? proto_read_int(in) : 0;
+        res = -1;
+        if(owner && owner->xinfo && key >= -'z' && key <= -'a') {
+            owner->shortcuts &= ~(1u << (-key - 'a'));
+            res = 0;
+        } else if(owner && owner->xinfo && key >= 'a' && key <= 'z') {
+            uint32_t bit = 1u << (key - 'a');
+            xwin_t *w = x->win_head;
+            for(; w; w = w->next)
+                if(w != owner && (w->shortcuts & bit)) break;
+            if(!w) {
+                owner->shortcuts |= bit;
+                res = 0;
+            }
+        }
     }
     else if(cmd == XWIN_CNTL_GRAB_MOUSE) {
         res = do_xwin_grab_mouse(fd, from_pid, in, x);
@@ -83,6 +154,15 @@ int xserver_win_open(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, int o
     win->from_main_pid = proc_getpid(from_pid);
     win->from_main_pid_uuid = proc_get_uuid(win->from_main_pid);
     x_server_lock_enter();
+    win->space = x->active_space;
+    /* Dialogs and menus follow their owner even if created in background. */
+    for(xwin_t* owner=x->win_tail; owner; owner=owner->prev) {
+        if(owner->from_main_pid == win->from_main_pid) {
+            win->space = owner->space;
+            win->off_space = owner->off_space;
+            break;
+        }
+    }
     push_win(x, win);
     x_server_lock_leave();
     return 0;
@@ -115,11 +195,20 @@ static void xwin_launcher(x_t* x, xwin_t* win) {
     }
 }
 
-static int x_set_top(x_t* x, const char* name, proto_t* out) {
-    xwin_t* win = x_get_win_by_name(x, name);
+static int x_set_top(x_t* x, const char* name, proto_t* out, int caller) {
+    xwin_t* win = x_get_win_by_name(x, name, caller);
     PF->clear(out)->addi(out, -1);
     if(win != NULL) {
-        xwin_top(x, win);
+        // Dock activation restores a hidden main window via the same
+        // visibility event used for minimize. The client then takes focus.
+        if(!win->xinfo->visible) {
+            xevent_t e = {0};
+            e.type = XEVT_WIN;
+            e.value.window.event = XEVT_WIN_VISIBLE;
+            e.value.window.v0 = 1;
+            x_push_event(x, win, &e);
+        }
+        else xwin_top(x, win);
         PF->clear(out)->addi(out, 0);
     }
     return 0;
@@ -187,7 +276,21 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
     else if(cmd == X_DCNTL_INPUT) {
         xevent_t ev;
         proto_read_to(in, &ev, sizeof(xevent_t));
+        bool discrete=ev.type==XEVT_IM || ev.type==XEVT_IM_VKEYB ||
+            ((ev.type==XEVT_MOUSE || ev.type==XEVT_MOUSE_TPAD || ev.type==XEVT_TOUCH) &&
+             (ev.state==MOUSE_STATE_UP || ev.state==MOUSE_STATE_DOWN));
         handle_input(x, from_pid, &ev);
+        if(discrete && x->config.multi_task && x->config.fps_async)
+            input_published();
+    }
+    else if(cmd == X_DCNTL_DOCK_TILES) {
+        x_motion_tiles(x, from_pid, in);
+    }
+    else if(cmd == X_DCNTL_SPACE) {
+        int space = proto_read_int(in);
+        if(space == -2) overview_toggle(x);
+        else x_switch_space(x, space, false);
+        PF->clear(ret)->addi(ret, x->active_space);
     }
     else if(cmd == X_DCNTL_GET_POINTER) {
         /*global pointer position, independent of event routing: a client
@@ -233,7 +336,7 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
     }
     else if(cmd == X_DCNTL_SET_TOP) {
         const char* name = proto_read_str(in);
-        x_set_top(x, name, ret);
+        x_set_top(x, name, ret, from_pid);
     }
     else if(cmd == X_DCNTL_SHOW_CURSOR) {
         x->show_cursor = (bool)proto_read_int(in);
@@ -291,8 +394,18 @@ int xserver_step(vdevice_t* dev, void* p) {
     (void)dev;
     x_t* x = (x_t*)p;
 
-    uint64_t tik = kernel_tic_ms(0);
-    uint32_t tm = 1000/x->config.fps;
+    static xpace_t pace;
+    static bool retry_flush[DISP_MAX];
+    if(x->config.multi_task && x->config.fps_async &&
+            __atomic_load_n(&pace_tid, __ATOMIC_RELAXED)<0)
+        __atomic_store_n(&pace_tid, gettid(), __ATOMIC_RELEASE);
+    static bool follow_async;
+    bool collision=false, submitted=false;
+    unsigned fps=x->config.fps ? x->config.fps : 60;
+    unsigned period=(1000000u+fps/2)/fps;
+    static unsigned step;
+    uint64_t start=x_now_us();
+    if(!pace.retries) step++;
 
     /*pending xwm switch staged by X_DCNTL_SET_CONF (setup X pane): kill the
       old WM and spawn the new one here in the clean main context, the same
@@ -383,6 +496,8 @@ int xserver_step(vdevice_t* dev, void* p) {
     else
         ipc_disable();
 
+    x_phase(PH_ACQUIRE,start);
+    if(x->current.win_drag && x->current.drag_state) period=X_DRAG_STEP_MS*1000;
     if(x->sleeping) {
         /*sleep entry: blank the scan-out once. The flush itself runs
           below with the lock released, like every normal frame flush;
@@ -413,7 +528,7 @@ int xserver_step(vdevice_t* dev, void* p) {
                         grect_t wsr_pre = w->xinfo->wsr;
                         grect_t winr_pre = w->xinfo->winr;
                         if(xwin_apply_geometry(x, w, X_UPDATE_REFRESH,
-                                    &wsr_pre, &winr_pre) == 0) {
+                                    &wsr_pre, &winr_pre, w->xinfo->state) == 0) {
                             w->xinfo->update_theme = true;
                             xevent_t ev;
                             ev.type = XEVT_WIN;
@@ -459,6 +574,7 @@ int xserver_step(vdevice_t* dev, void* p) {
             }
         }
 
+        uint64_t poll_start=x_now_us();
         check_wins(x);
         /*poll the shm UPDATE handshake flags: clients that painted since the
           last step are parked in proc_block_by(xinfo->win), so their ws_g is
@@ -466,12 +582,33 @@ int xserver_step(vdevice_t* dev, void* p) {
           entirely - the server now runs strictly at its own fps regardless
           of how fast clients repaint (see x_poll_updates). While asleep this
           is skipped too, so blocked painters stay parked until wake.*/
+        /* When a focused double-buffered client was producing frames and
+           we arrive just before its next publish, poll again after yielding
+           the lock instead of missing an entire frame. A pending update is
+           still accepted only through the ordinary acquire/commit path. */
+        xwin_t* focus=x->win_focus;
+        if(focus && focus->xinfo && focus->ready && !focus->off_space &&
+                focus->xinfo->visible && focus->xinfo->fps_async) {
+            bool publishing=focus->xinfo->update_requested!=0;
+            if(publishing && !focus->accept_ms)
+                __atomic_store_n(&input_pending, 0, __ATOMIC_RELEASE);
+            collision=follow_async && !publishing;
+            follow_async=publishing || collision;
+        } else follow_async=false;
         x_poll_updates(x);
+        x_phase(PH_POLL,poll_start);
         for(uint32_t i=0; i<DISP_MAX; i++) {
             x_display_t* display = &x->displays[i];
             if(!display->active)
                 continue;
+            display->frame_kind = FPS_NONE;
+            display->frame_run = 0;
+            uint64_t draw_start=x_now_us();
+            uint32_t before=display->paint_wait;
             x_repaint(x, i);
+            if(display->paint_wait>before) collision=true;
+            if(display->pending_flush) submitted=true;
+            if(display->pending_flush && display->frame_kind) x_phase(PH_REPAINT,draw_start);
         }
     }
 
@@ -496,9 +633,22 @@ int xserver_step(vdevice_t* dev, void* p) {
               cursor redraw out of the scan-out buffer and the ctrl dirty
               list for that window*/
             display->flush_inflight = true;
-            display_flush(&display->display, true);
-            display->flush_inflight = false;
-            display->pending_flush = false;
+            if(retry_flush[i]) {
+                /* A timed-out push still owns the shared framebuffer.
+                   Poll without another blocking wait. Once free, include
+                   every repaint accumulated in the private canvas. */
+                if(display_busy(&display->display)) continue;
+                display_set_dirty(&display->display, NULL, 0);
+            }
+            uint64_t submit=x_now_us();
+            int status=display_flush(&display->display, true);
+            if(i==0 && display->frame_kind)
+                x_fps_commit(display->frame_kind,step,display->frame_run,start,
+                        submit,x_now_us(),status);
+            display->frame_kind=FPS_NONE;
+            retry_flush[i] = status == 1;
+            display->flush_inflight = retry_flush[i];
+            display->pending_flush = retry_flush[i];
         }
     }
 
@@ -507,21 +657,20 @@ int xserver_step(vdevice_t* dev, void* p) {
       still answers the wake command promptly. The power key is polled by
       powerd independently of this loop, so wake never depends on it.*/
     if(x->sleeping) {
+        pace=(xpace_t){0};
+        follow_async=false;
         usleep(X_SLEEP_STEP_MS*1000);
         return 0;
     }
 
-    /*a window drag tracks the pointer: pace tighter than the frame fps
-      while one is active, so the drag frame doesn't lag a whole frame
-      period behind*/
-    uint32_t quantum = tm;
-    if(x->current.win_drag != NULL && x->current.drag_state != 0)
-        quantum = X_DRAG_STEP_MS;
-
-    uint32_t gap = (uint32_t)(kernel_tic_ms(0) - tik);
-    if(gap < quantum) {
-        gap = quantum - gap;
-        usleep(gap*1000);
-    }
+    uint32_t delay=xpace_next(&pace,start,x_now_us(),period,collision && !submitted);
+    if(collision && !pace.retries) follow_async=false;
+    if(delay && !submitted && !pace.retries && x->config.multi_task &&
+            x->config.fps_async && period > X_DRAG_STEP_MS*1000) {
+        /* Only rephase idle slots. An active animation stays locked to
+         * the regular display cadence, even during a stream of clicks. */
+        if(wait_for_present(pace.target, x))
+            pace=(xpace_t){0};
+    } else if(delay) usleep(delay);
     return 0;
 }

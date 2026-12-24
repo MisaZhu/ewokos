@@ -1,3 +1,6 @@
+#include "xoverview.h"
+#include "xpinyin.h"
+#include <ewoksys/posix_ipc.h>
 /*window list management, focus handling, client events and the
   workspace accept/dirty bookkeeping of the x server*/
 #include <stdlib.h>
@@ -9,6 +12,8 @@
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/klog.h>
 #include "xwin.h"
+#include "xmotion.h"
+#include "xdamage.h"
 
 /*how long a published frame may sit unconsumed before its client is let go
   anyway. Normally one step: x_poll_updates accepts, x_repaint composites
@@ -95,6 +100,7 @@ void show_win(x_t* x, xwin_t* win) {
 }
 
 void x_unfocus(x_t* x) {
+    pinyin_cancel(x);
     if(x->win_focus == NULL)
         return;
 
@@ -122,7 +128,7 @@ void x_unfocus(x_t* x) {
 }
 
 void try_focus(x_t* x, xwin_t* win) {
-    if(x->win_focus == win || win->xinfo == NULL) 
+    if(x->win_focus == win || win->off_space || win->xinfo == NULL)
         return;
     if((win->xinfo->style & XWIN_STYLE_NO_FOCUS) == 0 && 
             (win->xinfo->style & XWIN_STYLE_LAZY) == 0) {
@@ -141,6 +147,90 @@ void try_focus(x_t* x, xwin_t* win) {
 
         proc_priority(x->win_focus->from_pid, 0);
     }
+}
+
+bool x_notify_bar(x_t* x, int action) {
+    for(xwin_t* w=x->win_head; w; w=w->next) {
+        if(!w->xinfo || !(w->xinfo->style & XWIN_STYLE_SYSBOTTOM) ||
+                strcmp(w->xinfo->title, "statusbar") != 0)
+            continue;
+        xevent_t e = {0};
+        e.type = XEVT_IM;
+        e.state = XIM_STATE_PRESS;
+        e.value.im.value = action;
+        e.value.im.key_code = x->active_space;
+        x_push_event(x, w, &e);
+        return true;
+    }
+    return false;
+}
+
+static bool pinned(xwin_t* win) {
+    if(!win || !win->xinfo) return false;
+    unsigned style = win->xinfo->style;
+    return (style & (XWIN_STYLE_SYSBOTTOM | XWIN_STYLE_LAUNCHER | XWIN_STYLE_XIM)) ||
+           ((style & (XWIN_STYLE_LAZY | XWIN_STYLE_NO_FOCUS)) ==
+                     (XWIN_STYLE_LAZY | XWIN_STYLE_NO_FOCUS));
+}
+
+/* A single transaction updates group membership, the input target and
+   compositor visibility, even for moves between two inactive spaces. */
+static void place(x_t* x, xwin_t* group, int space, bool activate) {
+    if(space < 0 || space >= X_SPACE_COUNT ||
+            strcmp(x->config.theme.name, "misa") || x->current.win_drag ||
+            x->current.mt_grab)
+        return;
+    bool switching = activate && space != x->active_space;
+    xwin_t* focus = x->win_focus;
+    bool lose_focus = switching || (group && focus && group->from_main_pid == focus->from_main_pid &&
+            space != x->active_space);
+    if(lose_focus) x_unfocus(x);
+    x_motion_cancel(x);
+    if(switching) {
+        x_slide_begin(x, space > x->active_space);
+        x->active_space = space;
+    }
+    x->current.popup_grab = x->current.mouse_grab = NULL;
+    x->im_state.down_win_fd = -1;
+    for(xwin_t* w=x->win_head; w; w=w->next) {
+        if(group && w->from_main_pid == group->from_main_pid &&
+                w->from_main_pid_uuid == group->from_main_pid_uuid)
+            w->space = space;
+        w->off_space = !pinned(w) && w->space != x->active_space;
+        w->shadow_valid = w->backdrop_valid = false;
+        if(w->off_space && w->accept_ms)
+            x_update_commit(x, w);
+        if(!w->off_space && w->xinfo && w->xinfo->visible)
+            w->frame_full = w->frame_dirty = true;
+    }
+    if(activate && group) {
+        if(group->xinfo->visible) xwin_top(x, group);
+        else {
+            xevent_t e = {0};
+            e.type = XEVT_WIN;
+            e.value.window.event = XEVT_WIN_VISIBLE;
+            e.value.window.v0 = 1;
+            x_push_event(x, group, &e);
+        }
+    }
+    if(!x->win_focus) {
+        xwin_t* next = get_top_focus_win(x, false);
+        if(next) try_focus(x, next);
+    }
+    x->win_last = get_top_focus_win(x, true);
+    x_dirty(x, -1);
+    if(switching) x_notify_bar(x, X_BAR_SPACE);
+}
+
+void x_place_window(x_t* x, xwin_t* win, int space, bool activate) {
+    if(win && win->xinfo && !pinned(win))
+        place(x, win, space, activate);
+}
+
+void x_switch_space(x_t* x, int space, bool move) {
+    if(space == x->active_space) return;
+    if(move) x_place_window(x, x->win_focus, space, true);
+    else place(x, NULL, space, true);
 }
 
 void push_win(x_t* x, xwin_t* win) {
@@ -230,7 +320,7 @@ void push_win(x_t* x, xwin_t* win) {
 xwin_t* get_top_focus_win(x_t* x, bool skip_launcher) {
     xwin_t* ret = x->win_tail; 
     while(ret != NULL) {
-        if(ret->xinfo != NULL && ret->xinfo->visible &&
+        if(!ret->off_space && ret->xinfo != NULL && ret->xinfo->visible &&
                 (ret->xinfo->style & XWIN_STYLE_NO_FOCUS) == 0 &&
                 (!skip_launcher || ret != x->win_launcher))
             return ret;
@@ -242,7 +332,7 @@ xwin_t* get_top_focus_win(x_t* x, bool skip_launcher) {
 xwin_t* get_next_focus_win(x_t* x, bool skip_launcher) {
     xwin_t* ret = x->win_head;
     while(ret != NULL) {
-        if(ret->xinfo != NULL && ret->xinfo->visible &&
+        if(!ret->off_space && ret->xinfo != NULL && ret->xinfo->visible &&
                 (ret->xinfo->style & XWIN_STYLE_NO_FOCUS) == 0 &&
                 (!skip_launcher || ret != x->win_launcher))
             return ret;
@@ -252,6 +342,7 @@ xwin_t* get_next_focus_win(x_t* x, bool skip_launcher) {
 }
 
 void x_del_win(x_t* x, xwin_t* win) {
+    if(x_motion_owns(win)) x_motion_cancel(x);
     if(win == x->win_focus) {
         hide_win(x, x->im_state.win_xim);
         x->im_state.xim_wanted = false; /*the input session died with its window*/
@@ -315,8 +406,11 @@ void x_del_win(x_t* x, xwin_t* win) {
     }
     
     shmdt(win->xinfo);
-    if(win == x->win_focus)
+    if(win == x->win_focus) {
+        pinyin_cancel(x);
         x->win_focus = NULL;
+    }
+    free(win->frost_coverage.bytes);
     free(win);
     win = get_top_focus_win(x, false);
     x->win_last = get_top_focus_win(x, true);
@@ -354,12 +448,19 @@ bool has_win_by_main_pid(x_t* x, int main_pid) {
     return false;
 }
 
-xwin_t* x_get_win_by_name(x_t* x, const char* name) {
+xwin_t* x_get_win_by_name(x_t* x, const char* name, int caller) {
     xwin_t* win = x->win_head;
     while(win != NULL) {
-        if(win->xinfo != NULL && win->xinfo->is_main &&
-                strcmp(win->xinfo->name, name) == 0) {
-            return win;
+        if(win->xinfo && win->xinfo->is_main && !strcmp(win->xinfo->name, name)) {
+            if(win->xinfo->style & XWIN_STYLE_SPACE_POPUP) {
+                // A hidden session popup rebinds to the current desktop on show.
+                procinfo_t owner, requester;
+                if((!win->off_space || !win->xinfo->visible) &&
+                        proc_info(win->from_main_pid, &owner)==0 &&
+                        proc_info(caller, &requester)==0 && owner.uid==requester.uid)
+                    return win;
+            } else if(!win->off_space)
+                return win;
         }
         win = win->next;
     }
@@ -384,7 +485,7 @@ static void mark_dirty_confirm(x_t* x, xwin_t* win) {
                     if(!win_alpha_inplace_ok(v))
                         x_dirty(x, v->xinfo->display_index);
                 }
-                if(frame_cuts_ws(x, v) || v->xinfo->alpha) {
+                if(frame_cuts_ws(x, v) || v->xinfo->alpha || v->accept_ms) {
                     /*a window below v repainted, so what sits under v changed:
                       v's frosted backdrop is stale and its frame has to be built
                       again from scratch, not just re-cornered*/
@@ -397,18 +498,68 @@ static void mark_dirty_confirm(x_t* x, xwin_t* win) {
     }
 }
 
+/* An accepted, workspace-only update to a placed opaque client cannot
+   affect the retained WM ring if it misses the curved corners. Use the
+   same predicate for upward propagation and for the actual GPU copy.
+   A lower redraw marks frame_full before either can narrow the damage. */
+bool x_opaque_damage(x_t* x, xwin_t* win, grect_t* screen) {
+    xinfo_t* info = win->xinfo;
+    if(!info || info->display_index >= x->display_num || info->display_index >= DISP_MAX ||
+            !win->accept_ms || !info->update_requested ||
+            !info->ws_damage_valid || info->alpha || win->frame_full ||
+            win->move_pending || !win->shadow_valid || !win->frame_g ||
+            !x->xwm_retained_decorations ||
+            win_bg_effect_active(x, win) || x->displays[info->display_index].dirty ||
+            memcmp(&win->shadow_rect, &info->winr, sizeof(grect_t)) ||
+            strncmp(win->last_title, info->title, XWIN_TITLE_MAX) ||
+            win->backdrop_drawn_generation != win->backdrop_generation)
+        return false;
+    graph_t* src = win_comp_src(win);
+    grect_t ws = info->wsr, d = info->ws_damage;
+    grect_t bounds = info->winr;
+    if(ws.x < bounds.x || ws.y < bounds.y ||
+            (int64_t)ws.x + ws.w > (int64_t)bounds.x + bounds.w ||
+            (int64_t)ws.y + ws.h > (int64_t)bounds.y + bounds.h ||
+            (int64_t)ws.x + ws.w > INT32_MAX || (int64_t)ws.y + ws.h > INT32_MAX ||
+            !src || src->w != ws.w || src->h != ws.h ||
+            win->frame_g->w != info->winr.w || win->frame_g->h != info->winr.h ||
+            d.x < 0 || d.y < 0 || d.w <= 0 || d.h <= 0 ||
+            d.w > ws.w || d.h > ws.h || d.x > ws.w-d.w || d.y > ws.h-d.h)
+        return false;
+    /* A strip can run from edge to edge provided the other axis
+       excludes both corner squares. Keep the full path for edge cases. */
+    int edge = x->config.xwm_theme.round;
+    /* The top arc starts at winr.y, not wsr.y. A title bar can
+       completely contain it. A rectangular ring draws no arcs. */
+    if(frame_cuts_ws(x, win)) {
+        if(edge<1)return false;
+        for(uint32_t i=0;i<(win->damage.count?win->damage.count:1u);i++){
+            grect_t r=win->damage.count?win->damage.rects[i]:d;
+            if((r.x<edge || ws.w-r.x-r.w<edge) &&
+                    ((int64_t)ws.y-bounds.y+r.y<edge || ws.h-r.y-r.h<edge))
+                return false;
+        }
+    }
+    d.x += ws.x;
+    d.y += ws.y;
+    *screen = d;
+    return true;
+}
+
 static void mark_dirty(x_t* x, xwin_t* win) {
-    if(win == NULL ||
+    if(win == NULL || x_motion_owns(win) ||
             !win->dirty ||
             win->xinfo == NULL ||
             !win->xinfo->visible) 
         return;
 
+    grect_t interior;
+    bool narrow = x_opaque_damage(x, win, &interior);
     xwin_t* win_next = win->next;
     xwin_t* top = win->next;
     while(top != NULL) {
         grect_t r;
-        if(top->xinfo != NULL && top->xinfo->visible &&
+        if(!x_motion_owns(top) && !top->off_space && top->xinfo != NULL && top->xinfo->visible &&
                 top->xinfo->display_index == win->xinfo->display_index) {
             memcpy(&r, &top->xinfo->winr, sizeof(grect_t));
 
@@ -418,6 +569,19 @@ static void mark_dirty(x_t* x, xwin_t* win) {
             else
                 check_r = &win->xinfo->wsr;
 
+            if(narrow) {
+                if(win->damage.count){
+                    bool touches=false;
+                    for(uint32_t i=0;i<win->damage.count;i++){
+                        grect_t piece=win->damage.rects[i];
+                        piece.x+=win->xinfo->wsr.x;
+                        piece.y+=win->xinfo->wsr.y;
+                        if(grect_insect(&r,&piece)){touches=true;break;}
+                    }
+                    if(!touches){top=top->next;continue;}
+                }
+                check_r=&interior;
+            }
             grect_insect(check_r, &r);
             if(r.w > 0 && r.h > 0)
                 top->dirty_mark = true; //mark top win dirty temporary
@@ -447,12 +611,12 @@ static void mark_dirty(x_t* x, xwin_t* win) {
 void x_prepare_repaint(x_t* x, uint32_t display_index) {
     x_display_t* d = &x->displays[display_index];
     for(xwin_t* w = x->win_head; w != NULL; w = w->next) {
-        if(w->xinfo == NULL || !w->xinfo->visible ||
+        if(x_motion_owns(w) || w->off_space || w->xinfo == NULL || !w->xinfo->visible ||
                 w->xinfo->display_index != display_index)
             continue;
         if(w->frame_dirty)
             w->dirty = true;
-        if(w->backdrop_valid) {
+        if(w->backdrop_valid && !w->move_pending) {
             grect_t visible = w->xinfo->winr;
             if(!rect_clip_to_graph(d->g, &visible) ||
                     memcmp(&w->backdrop_rect, &w->xinfo->winr, sizeof(grect_t)) != 0 ||
@@ -488,7 +652,7 @@ void check_wins(x_t* x) {
 }
 
 void xwin_top(x_t* x, xwin_t* win) {
-    if(win == x->win_focus)
+    if(win->off_space || win == x->win_focus)
         return;
     remove_win(x, win);
     push_win(x, win);
@@ -563,7 +727,19 @@ static void win_dirty(x_t* x, xwin_t* win) {
   What is left to do here is the bookkeeping - the window became ready, its
   content changed, and xwm has to be pointed at the canvas the compositor
   will actually read.*/
+static void accept_damage(xwin_t* w) {
+    xinfo_t *info=w->xinfo;
+    uint32_t previous=w->damage.version;
+    w->damage.count=w->damage.version=0;
+    if(info->ws_damage_valid==X_DAMAGE_LIST &&
+            !x_damage_read(info,&w->damage,previous,4096u-((uintptr_t)info&4095u))) {
+        info->ws_damage_valid=0;
+        w->frame_full=true;
+    }
+}
+
 static void x_accept_update(x_t* x, xwin_t* win) {
+    if(!win->accept_ms)accept_damage(win);
     graph_t* src = win_comp_src(win);
     if(src != NULL) {
         /*xwm blends decorations over the same pixels the compositor reads, so
@@ -572,9 +748,28 @@ static void x_accept_update(x_t* x, xwin_t* win) {
         win->xinfo->ws_g_buffer_shm_id = src->shm_id;
     }
 
+    win->frost_mask_valid = false;
+    win->frost_coverage.valid = false;
     win->ready = true;
     win->not_ready_ms = 0;
     win->repaint_req_ms = 0;
+    if(overview_active(win->xinfo->display_index)) {
+        if(!win->accept_ms) win->accept_ms=kernel_tic_ms(NULL);
+        x_repaint_req(x,win->xinfo->display_index);
+        return;
+    }
+    if(x_motion_owns(win)) {
+        /* The overlay owns a snapshot, not the client surface. Publish
+           the new front buffer on completion; no damage underneath. */
+        win->frame_full = win->frame_dirty = win->dirty = true;
+        x_update_commit(x, win);
+        return;
+    }
+    if(win->off_space) {
+        /* Keep the latest front buffer but never block an off-screen painter. */
+        x_update_commit(x, win);
+        return;
+    }
     if(win->accept_ms == 0) {
         uint64_t now = kernel_tic_ms(0);
         win->accept_ms = (now == 0) ? 1 : now;
@@ -600,21 +795,30 @@ void x_update_commit(x_t* x, xwin_t* win) {
         return;
 
     win->accept_ms = 0;
+    /* A dropped frame (timeout, overview or occlusion) was not used as
+     * the history for a future partial update. Repair before narrowing. */
+    win->damage.count=0;
     if(!win->xinfo->update_requested)
         return;
+    if(!win->damage_applied){
+        win->xinfo->ws_damage_valid=0;
+        win->frame_full=true;
+    }
+    win->damage_applied=false;
 
     if(win->xinfo->fps_async) {
-        __sync_synchronize();
-        win->xinfo->update_requested = 0;
+        __atomic_store_n(&win->xinfo->update_requested, 0, __ATOMIC_RELEASE);
         return;
     }
 
     int32_t pid = win->xinfo->update_pid;
-    win->xinfo->update_requested = 0;
     win->xinfo->update_pid = -1;
+    __atomic_store_n(&win->xinfo->update_requested, 0, __ATOMIC_RELEASE);
     __sync_synchronize();
     if(pid >= 0)
         proc_wakeup_by(pid, win->xinfo->win);
+    else if(pid < -1)
+        px_signal(PX_PRESENT, (uint32_t)(-(int64_t)pid-2), PX_READ);
 }
 
 /*release a client that is parked on the shm UPDATE handshake without
@@ -682,7 +886,10 @@ void x_poll_updates(x_t* x) {
 
             /*an accepted frame that never reached the compositor still holds
               its client off the buffer; bound that (see x_accept_abandon)*/
-            if(win->accept_ms != 0 && (now - win->accept_ms) >= X_ACCEPT_TIMEOUT_MS)
+            /* Acceptance reads the clock again and can be newer than
+               this pass's timestamp. Never underflow a fresh frame. */
+            if(win->accept_ms != 0 && now >= win->accept_ms &&
+                    (now - win->accept_ms) >= X_ACCEPT_TIMEOUT_MS)
                 x_accept_abandon(x, win);
 
             /*a visible window that never became ready is simply not on screen:
@@ -721,7 +928,8 @@ void x_poll_updates(x_t* x) {
 bool covered_by_opaque_win(x_t* x, xwin_t* from, uint32_t display_index, const grect_t* r) {
     xwin_t* top = (from == NULL) ? x->win_head : from->next;
     while(top != NULL) {
-        if(top->ready && top->xinfo != NULL && top->xinfo->visible &&
+        if(top->ready && !top->off_space && !x_motion_owns(top) &&
+                top->xinfo != NULL && top->xinfo->visible &&
                 top->xinfo->display_index == display_index) {
             /*win_bg_effect_active, not a hand-rolled "focused || NO_BG_EFFECT":
               the two are the same only while the theme actually has a bg
@@ -743,4 +951,73 @@ bool covered_by_opaque_win(x_t* x, xwin_t* from, uint32_t display_index, const g
         top = top->next;
     }
     return false;
+}
+
+/*Use the live bar and launcher bounds. Small floating widgets, prompts
+  and status icons do not reserve a strip of the desktop.*/
+grect_t x_work_area(x_t* x, int display) {
+    graph_t* screen = x_display_graph(x, display);
+    if(!screen)
+        return (grect_t){0};
+    grect_t full = {0, 0, screen->w, screen->h};
+    if(strcmp(x->config.theme.name, "misa") != 0)
+        return full;
+    int top = 0, bottom = full.h;
+    for(xwin_t* w = x->win_head; w; w = w->next) {
+        xinfo_t* info = w->xinfo;
+        if(!info || !info->visible || info->display_index != (uint32_t)display)
+            continue;
+        grect_t r = info->wsr;
+        if((info->style & (XWIN_STYLE_SYSBOTTOM | XWIN_STYLE_SYSTOP)) &&
+                r.y == 0 && r.w == full.w && r.h < full.h/5 && r.h > top)
+            top = r.h;
+        if((info->style & XWIN_STYLE_LAUNCHER) &&
+                r.y > full.h*2/3 && r.y < bottom)
+            bottom = r.y;
+    }
+    return (grect_t){0, top, full.w, bottom-top};
+}
+
+bool x_snap_target(x_t* x, grect_t* target, bool* maximize) {
+    xwin_t* win = x->current.win_drag;
+    if(!win || !win->xinfo || x->current.drag_state != X_win_DRAG_MOVE ||
+            strcmp(x->config.theme.name, "misa") != 0 ||
+            win->xinfo->state != XWIN_STATE_NORMAL ||
+            (win->xinfo->style & (XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_RESIZE |
+                XWIN_STYLE_NO_FRAME | XWIN_STYLE_PROMPT)) ||
+            (!x->current.pos_delta.x && !x->current.pos_delta.y))
+        return false;
+    int display = win->xinfo->display_index;
+    if((uint32_t)display != x->current_display)
+        return false;
+    graph_t* g = x_display_graph(x, display);
+    if(!g)
+        return false;
+    int title = x->config.xwm_theme.titleH;
+    int edge = title/2 + 4;
+    int px = x->cursor.cpos.x, py = x->cursor.cpos.y;
+    bool left = px <= edge, right = px >= g->w-edge;
+    bool top = py <= edge, bottom = py >= g->h-edge;
+    if(!left && !right && !top)
+        return false;
+    grect_t r = x_work_area(x, display);
+    *maximize = !left && !right;
+    if(!*maximize) {
+        int gap = title/4;
+        if(right) r.x += r.w/2;
+        r.w /= 2;
+        if(top || bottom) {
+            if(bottom) r.y += r.h/2;
+            r.h /= 2;
+        }
+        r.x += gap;
+        r.y += gap;
+        r.w -= 2*gap;
+        r.h -= 2*gap;
+        if(r.w < 5*title + 2*(int)x->config.xwm_theme.frameW ||
+                r.h < 3*title + 2*(int)x->config.xwm_theme.frameW)
+            return false;
+    }
+    *target = r;
+    return true;
 }

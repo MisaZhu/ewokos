@@ -26,6 +26,18 @@
 extern "C" {
 #endif
 
+/* VFS_EVT_RD is sticky. Clear only an observed wake, then let the
+ * caller poll the event queue again. Clearing before parking loses input
+ * queued between the last empty poll and this wait (including while an
+ * on_loop timer was running). A timeout must leave any late edge intact. */
+static void x_wait_ready(uint32_t node, uint32_t timeout_usec) {
+    int result = timeout_usec ?
+        vfs_block_by_node_timeout(node, VFS_EVT_RD, timeout_usec) :
+        vfs_block(node, VFS_EVT_RD);
+    if(result == 0)
+        vfs_clear_poll_events(node, VFS_EVT_RD);
+}
+
 static int x_get_event(x_t* x, int xserv_pid, xevent_t* ev, bool block) {
     proto_t out;
     PF->init(&out);
@@ -49,8 +61,7 @@ static int x_get_event(x_t* x, int xserv_pid, xevent_t* ev, bool block) {
         }
 
         if(x->evt_node != 0) {
-            vfs_clear_poll_events(x->evt_node, VFS_EVT_RD);
-            vfs_block(x->evt_node, VFS_EVT_RD);
+            x_wait_ready(x->evt_node, 0);
         }
         else {
             usleep(1000);
@@ -119,7 +130,7 @@ static int x_xserv_pid(void) {
   vfs_wakeup() releases us early, so input latency no longer waits out the
   whole timer cadence.*/
 void x_wait_event_timeout(x_t* x, uint32_t timeout_usec) {
-    if(x == NULL || timeout_usec == 0)
+    if(x == NULL || timeout_usec == 0 || x->event_head != NULL || x->terminated)
         return;
 
     int xserv_pid = x_xserv_pid();
@@ -137,8 +148,7 @@ void x_wait_event_timeout(x_t* x, uint32_t timeout_usec) {
     }
 
     if(x->evt_node != 0) {
-        vfs_clear_poll_events(x->evt_node, VFS_EVT_RD);
-        vfs_block_by_node_timeout(x->evt_node, VFS_EVT_RD, timeout_usec);
+        x_wait_ready(x->evt_node, timeout_usec);
     }
     else {
         usleep(timeout_usec);

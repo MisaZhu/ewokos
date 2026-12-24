@@ -76,6 +76,11 @@ typedef struct st_xwin {
 	void (*on_event)(struct st_xwin* xwin, xevent_t* ev);
 
 	struct st_xwin* reg_next; //process-wide registry link (xwin_open/xwin_close)
+
+    /* Private staging. The in-flight shared trailer remains immutable
+       until update_requested is released by the server. */
+    xdamage_t damage_list;
+    uint32_t handoff_version;
 } xwin_t;
 
 xwin_t*  xwin_open(x_t* xp, int32_t disp_index, int x, int y, int w, int h, const char* title, int style);
