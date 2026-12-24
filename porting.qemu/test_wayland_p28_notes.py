@@ -39,6 +39,21 @@ def exercise(proc, work, _, timeout):
         s.key('end')
         mark=s.key('z')
         s.wait(r'P28_NOTE saved=1 revision=\d+ verified=1',mark)
+        hit(274,34)
+        hit(450,150)
+        s.wait(r'P28_NOTE saved=2 revision=\d+ verified=1',s.key('x'))
+        s.wait(r'P28_NOTE saved=2 revision=\d+ verified=1',s.key('y'))
+        hit(1240,34)
+        hit(1100,300)
+        s.shot('confirm')
+        hit(562,302)
+        if 'P28_NOTE removed' in s.log():
+            raise RuntimeError('Cancelled removal changed the library')
+        hit(1240,34)
+        hit(1100,300)
+        hit(712,302)
+        s.wait('P28_NOTE removed=2')
+        s.shot('deleted')
         return
 
     s.wait('P28_NOTES loaded=0 damaged=0')
@@ -68,6 +83,8 @@ def exercise(proc, work, _, timeout):
     s.key('ret')
     time.sleep(.35)
     s.shot('returned')
+    if pixels()!=raw:
+        raise RuntimeError('Search did not restore the first note and caret')
     # A document switch must not alter or overwrite the search result.
     if s.log().count('P11_START key=notes\n')!=1:
         raise RuntimeError('Notes restarted')
@@ -107,4 +124,7 @@ if __name__=='__main__':
         boot_image(args,restart,exercise,disk,snapshot=False)
         if contents(disk,0)!=b'# alpha' or contents(disk,1)!=b'betaz':
             raise RuntimeError('Lost library or current document')
-        print('PASS P28 Notes verified autosave, Markdown, library, search and persistent restart')
+        listing=subprocess.check_output(['debugfs','-R','ls -p /home/misa/.ewnotes',disk])
+        if b'/02.a/' in listing or b'/02.b/' in listing:
+            raise RuntimeError('Deleted note left a version behind')
+        print('PASS P28 Notes verified autosave, Markdown, search, restart, cancelled and confirmed removal')
