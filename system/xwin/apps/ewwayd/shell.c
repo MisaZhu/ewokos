@@ -1219,7 +1219,7 @@ static void spaces_popup(graph_t *g,int x,int y) {
             int u=j==0 ? w-172+i*50:indent+k*cell;
             int width=j==0 && i==2 ? 66:cell;
             int selected=0,enabled=1;
-            char number[4];
+            char number[12];
             const char *text;
             unsigned op=0,arg=i;
             if(!j) {
