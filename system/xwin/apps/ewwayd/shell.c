@@ -1288,6 +1288,9 @@ static void space_contents(graph_t *g,peer_t **layers,int i,int x,int y,int w,in
 
 static void toggle_keys(void);
 #include "resident-policy.inc"
+static int shell_dock_visible(void) {
+    return overlay_module()!=RS_LAUNCHER && p17_dock_visible();
+}
 #include "touch.h"
 enum { TOOL_MENU=1,TOOL_CLIPS,TOOL_CALC,TOOL_PLUGINS,TOOL_SESSION };
 static int tool;
@@ -1337,7 +1340,7 @@ void shell_paint(graph_t *g) {
             shell_button(g,ui_width()-132,11,120,resident_requested() ? "Search":"Desktop",large ? 16:14,t->on_accent);
         } else shell_label(g,ui_width()-120,10,"Wayland",15,bar_ink());
     }
-    if(p17_dock_visible() && !(modules&RS_DOCK)) {
+    if(shell_dock_visible() && !(modules&RS_DOCK)) {
         int half=profile==2 ? 40:35,dh=profile==2 ? 80:large ? 68:72;
         if(half_width) ui_round(g,mid-half_width,base-half+4,2*half_width,dh,t->radius*2,chrome_shadow());
         if(half_width) ui_round(g,mid-half_width,base-half,2*half_width,dh,t->radius*2,paper);
@@ -1359,7 +1362,7 @@ void shell_paint(graph_t *g) {
             shell_label(g,mid+half_width-34,base-10,">",20,ink);
         }
     }
-    if(p17_dock_visible()) resident_paint(g,modules&RS_DOCK);
+    if(shell_dock_visible()) resident_paint(g,modules&RS_DOCK);
     if(menu) {
         int paged=next_page(1)!=menu_page;
         int height=paged ? MENU_FOOT+6:88+54*row_count;
@@ -1564,7 +1567,7 @@ int shell_overlay_hit(int x,int y) {
     if(resident_active() && !wm_full_at(x,y)) {
         int u=ui_logical(x),v=ui_logical(y),op,arg;
         if(v<bar_height()) return 1;
-        if(p17_dock_visible() && v>=ui_height()-100 && (resident_active()&RS_DOCK) &&
+        if(shell_dock_visible() && v>=ui_height()-100 && (resident_active()&RS_DOCK) &&
            resident_hit(RS_DOCK,u,v,&op,&arg)) return 1;
         if(message && v>=ui_height()-156 && v<ui_height()-104 && (resident_active()&RS_OSD) &&
            resident_hit(RS_OSD,u,v,&op,&arg)) return 1;
@@ -1573,7 +1576,7 @@ int shell_overlay_hit(int x,int y) {
 }
 
 int p17_dock_at(int x,int y) {
-    if(!p17_dock_visible() || shell_blocked() || menu || space_menu || panel_open() ||
+    if(!shell_dock_visible() || shell_blocked() || menu || space_menu || panel_open() ||
        overlay_module() || p17_help_visible() || wm_full_at(x,y)) return 0;
     x=ui_logical(x); y=ui_logical(y);
     if(keyboard_hit(x,y) || y<ui_height()-100) return 0;
@@ -1766,7 +1769,7 @@ int shell_mouse(int x,int y,int down) {
             klog("SHELL_RECENT %d\n",i);
             launch(i);
         }
-    } else if(!p17_dock_visible()) return 0;
+    } else if(!shell_dock_visible()) return 0;
     else if(modules&RS_DOCK) {
         if(y<ui_height()-100 || !palette_click(RS_DOCK,x,y)) return 0;
     } else if(y>=ui_height()-(profile==2 ? 96:85) && y<ui_height()-(profile==2 ? 16:13) &&

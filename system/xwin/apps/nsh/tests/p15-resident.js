@@ -227,6 +227,9 @@ for(const [width,height] of [[352,360],[640,360],[600,450],[1280,720],[2560,1600
     const card=frame.find(c=>c[0]===8&&c[1]===shell.RD_RECT);
     assert(Math.abs(2*card[3]+card[5]-height-base.bar)<=1);
     assert(commands.some(c=>c[0]===8&&c[7]===1));
+    const pins=commands.filter(c=>c[0]===8&&[shell.RA_PIN,shell.RA_UNPIN].includes(c[8]));
+    assert.equal(pins.length,1);
+    assert.equal(pins[0][9],commands.find(c=>c[0]===8&&c[7]===1)[9]);
     if(search_keys===2)assert(commands.some(c=>c[8]===shell.RA_SEARCH&&c[9]===43));
   }
 }

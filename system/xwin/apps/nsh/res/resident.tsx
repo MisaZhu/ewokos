@@ -335,8 +335,10 @@ function Launcher() {
     if(a)box(x+10,ry,width-20,50,c.card,7);
     if(a)box(x+10,ry+9,3,32,blue,1);
     if(app)icon(x+22,ry+10,30,app.id);
-    else label(x+18,ry,38,50,op===RA_FILE?'▤':op===RA_PICK?'↗':'›',c.accent,22,true);
-    const side=app?(app.multiple?142:70):0;
+    else if(op===RA_FILE)icon(x+22,ry+10,30,apps.find(a=>a.name==='files').id);
+    else label(x+18,ry,38,50,op===RA_PICK?'↗':'›',c.accent,22,true);
+    const actions=app&&a&&op===RA_LAUNCH;
+    const side=actions?(app.multiple?142:70):0;
     const hint=compact?'':op===RA_ANSWER?tr('Copy result','复制结果'):op===RA_FILE?
       (recent?tr('Recent file','最近文件'):tr('File','文件')):op===RA_PICK?tr('Window','窗口'):
       op===RA_PRESET?tr('Apply','应用'):op===RA_PLUGIN?tr('Plugin','插件'):
@@ -345,14 +347,15 @@ function Launcher() {
     label(x+66,ry,width-side-84-(hint?94:0),50,text,a?c.accent:c.ink,16);
     if(hint)label(x+width-side-112,ry,92,50,hint,c.muted,13,true);
     hit(x+10,ry,width-side-20,50,op,arg,a);
-    if(app) {
+    if(actions) {
       if(app.multiple)button(x+width-152,ry+2,72,46,tr('New','新建'),RA_NEW,app.id);
       const pin=has(s.pinned,app.id);
       button(x+width-80,ry+2,68,46,pin?tr('Unpin','取消'):tr('Pin','固定'),pin?RA_UNPIN:RA_PIN,app.id);
     }
   });
   const info=count>1?(p+1)+' / '+count+'     ':'';
-  label(x+74,bottom+1,width-148,48,info+(compact?tr('Enter','回车'):tr('Enter to open    ·    Esc to close','回车执行   ·   Esc 关闭')),c.muted,13,true);
+  const pinHint=!compact&&rows[selected]?.op===RA_LAUNCH?tr('   ·   Ctrl+P pin/unpin','   ·   Ctrl+P 切换固定'):'';
+  label(x+74,bottom+1,width-148,48,info+(compact?tr('Enter','回车'):tr('Enter open   ·   Esc close','回车执行   ·   Esc 关闭'))+pinHint,c.muted,13,true);
   if(count>1) {
     button(x+12,bottom+1,54,48,'‹',RA_PAGE,-1);
     button(x+width-66,bottom+1,54,48,'›',RA_PAGE,1);

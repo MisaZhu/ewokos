@@ -326,6 +326,7 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
             nsh_invalidate(&s->frame,FRAME_LAYOUT);
             return;
         }
+        if(e->type==EWWL_FOCUS && !e->focus && p11_daily_document) p11_daily_document("");
         if(e->type==EWWL_FOCUS && e->focus && !s->focus && s->mapped) p11_theme(-1);
     }
     if(e->type==EWWL_CLOSE) { s->close=true; return; }
