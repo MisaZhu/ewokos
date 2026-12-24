@@ -20,7 +20,7 @@ def exercise(proc, work, _, timeout):
     s.wait('P11_READY key=notes ', s.key('ret'))
     x, y = map(int, s.wait(r'P14_TILE space=1 mode=3 app=1 x=(\d+) y=(\d+)'))
     time.sleep(.45)
-    click(proc, (x+180, y+290))
+    click(proc, (x+720, y+290))
 
     def sample():
         time.sleep(.4)
@@ -29,8 +29,8 @@ def exercise(proc, work, _, timeout):
         data = path.read_bytes().split(b'\n', 3)[3]
         if len(data) != W*H*3:
             raise RuntimeError('Expected 2560x1440')
-        return b''.join(data[3*(row*W+x+30):3*(row*W+x+280)]
-                        for row in range(y+120, y+190))
+        return b''.join(data[3*(row*W+x+506):3*(row*W+x+786)]
+                        for row in range(y+130, y+206))
 
     s.wait('P17_ACTION keyboard', s.key('ctrl', 'alt', 'k'))
     s.wait('P14_COMMIT app=1 x=4 y=184 w=2552 h=520')
