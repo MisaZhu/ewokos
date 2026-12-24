@@ -79,9 +79,11 @@ def image(work, sync, edit, modules=False):
         raise RuntimeError("Expected the virt X startup profile")
     # Run on the serial console after X has launched. Invoke session
     # directly, because bgrun joins argv and discards the inner quotes.
+    # origin-kernel keeps the upstream kernel, so there is no IPC audit
+    # service or keyed frame transport to run after the smoke command.
     init.write_text(profile.replace(session, "") +
                     '\n@/bin/sleep 4\n@/bin/session -t /dev/tty0 '
-                    '"/apps/nsh/nsh --smoke" /bin/ipcstat\n')
+                    '"/apps/nsh/nsh --smoke"\n')
     disk = work / "nsh.img"
     subprocess.run(["mke2fs", "-q", "-F", "-t", "ext3", "-b", "4096", "-I", "128",
                     "-d", root, disk, "512M"], check=True)
@@ -120,8 +122,10 @@ def run(work, memory, timeout, sync, edit=False, modules=False):
 
 
 def verify(output, sync):
-    expected = "present=keyed" if sync else "present=async"
-    markers = ("IPC_IO_FRAME=1", expected, "NSH_SMOKE_OK", "audit_errors=0", "login:")
+    # Without kernel IPC transport NSH falls back to the shared-memory
+    # presentation path: async when fps_async is enabled, blocking otherwise.
+    expected = "present=legacy" if sync else "present=async"
+    markers = ("IPC_IO_FRAME=0", expected, "NSH_SMOKE_OK", "login:")
     markers += tuple(f"nsh: loaded /apps/nsh/res/{name}"
                      for name in ("compiler.js", "runtime.js", "App.tsx", "App.test.tsx"))
     if (not all(s in output for s in markers)
@@ -141,7 +145,7 @@ if __name__ == "__main__":
     parser.add_argument("--memory", type=int, default=1024, help="kernel QEMU_MEM in MiB")
     parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--sync", action="store_true",
-                        help="disable fps_async in the temporary image and check keyed presentation")
+                        help="disable fps_async in the temporary image and check blocking legacy presentation")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--modules", action="store_true",
                       help="boot once with relative TSX and TS imports in the temporary copy")
