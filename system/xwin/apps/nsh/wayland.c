@@ -388,7 +388,8 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
 static int draw(surface_t *s) {
     int w=ewwl_width(s->window),h=ewwl_height(s->window);
     if(w<=0 || h<=0 || w>4096 || h>4096) return -2;
-    if(!s->image || s->image->w!=w || s->image->h!=h) {
+    int resized=!s->image || s->image->w!=w || s->image->h!=h;
+    if(resized) {
         s->force_present=true;
         if(s->image) graph_free(s->image);
         s->image=graph_new(NULL,w,h);
@@ -419,7 +420,11 @@ static int draw(surface_t *s) {
     if(unchanged && !damaged && !full) { skipped++; return 0; }
     int rc=ewwl_present_damage(s->window,s->image->buffer,damage,full ? 0:damaged);
     if(p11) {
-        if(!rc) { submitted++; if(!full && damaged) partial++; }
+        if(!rc) {
+            submitted++;
+            if(!full && damaged) partial++;
+            if(!s->id && resized) klog("P14_RENDER key=%s w=%d h=%d\n",p11->key,w,h);
+        }
         else if(rc>0) backpressure++;
     }
     if(!rc && !s->id && !s->mapped) nsh_stage("submit");

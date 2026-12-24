@@ -15,7 +15,7 @@ ifeq ($(EW_P5_FULL),yes)
 CFLAGS += -DEW_P5_FULL
 endif
 TASK = $(BUILD_DIR)/rootfs/apps/ewwayd/ewwayd
-OBJS = $(ARCH)/lock.o $(ARCH)/panel.o $(ARCH)/services.o $(ARCH)/server.o $(ARCH)/wm.o $(ARCH)/client.o $(ARCH)/input.o $(ARCH)/touch.o $(ARCH)/scene.o
+OBJS = $(ARCH)/lock.o $(ARCH)/panel.o $(ARCH)/services.o $(ARCH)/server.o $(ARCH)/wm.o $(ARCH)/layout.o $(ARCH)/client.o $(ARCH)/input.o $(ARCH)/touch.o $(ARCH)/scene.o
 OBJS += $(ARCH)/native.o $(ARCH)/popup.o $(ARCH)/selection.o $(ARCH)/desktop.o $(ARCH)/shell.o $(ARCH)/apps.o $(ARCH)/session.o
 ifeq ($(WAYLAND_GK_NATIVE),yes)
 ifeq ($(WAYLAND_LEGACY),yes)
@@ -77,7 +77,7 @@ check-ewwayd-flags:
 $(OBJS) $(TASK): check-ewwayd-flags
 endif
 
-$(OBJS): desktop-api.h app-registry.h chrome.h dpi.h dpi-prefs.h typography.h $(wildcard $(SYS_DIR)/gui/libs/font/include/font/wl_fonts.h) blend.h lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
+$(OBJS): app-layout.h split.h desktop-api.h app-registry.h chrome.h dpi.h dpi-prefs.h typography.h $(wildcard $(SYS_DIR)/gui/libs/font/include/font/wl_fonts.h) blend.h lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
 $(ARCH)/client.o $(ARCH)/apps.o: apps.h
 $(ARCH)/shell.o: ../xapps/Pinyin.inc
 

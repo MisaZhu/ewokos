@@ -26,3 +26,14 @@ enum {
  * Event 6: nonce, operation, accepted. Event 7: nonce, full snapshot.
  * Revision 0 denotes redaction during lock/standby. */
 enum { DESK_CONTROL=6, DESK_STATE=7 };
+
+/* P14 uses a separate query to keep the size and wire format of P13's
+ * list/watch messages unchanged. Workspace numbers on the wire start at 1.
+ * Names are zero-padded UTF-8. No paths or executable text are accepted. */
+enum { SPACE_COUNT=10, SPACE_NAME=24 };
+typedef struct {
+    unsigned count, mode[SPACE_COUNT], ratio[SPACE_COUNT], home[DESK_APPS];
+    char names[SPACE_COUNT][SPACE_NAME];
+} space_prefs_t;
+enum { DESK_SPACES_INFO=8, DESK_LAYOUT, DESK_SPACES, DESK_SWITCH, DESK_MOVE,
+       DESK_DIRECTION, DESK_SWAP, DESK_STEP, DESK_FLOAT, DESK_ASSIGN, DESK_RENAME };

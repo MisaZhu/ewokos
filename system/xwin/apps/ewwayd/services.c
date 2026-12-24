@@ -66,10 +66,23 @@ static const sample_t unavailable={.battery=-1,.charging=-1,.volume=-1,.brightne
 /* ready transfers exclusive ownership of sample, using acquire/release.
  * Independent control slots coalesce slider motion. Zero means no request. */
 typedef struct {
-    int ready,stop,request[4];
+    int ready,stop,request[4],spaces_ready;
+    space_prefs_t spaces;
     sample_t sample;
 } channel_t;
 static channel_t *channel;
+static space_prefs_t latest;
+static int pending_spaces;
+
+/* Only the compositor updates latest. While the worker owns the shared
+ * slot, coalesce subsequent layout changes into a single new record. */
+static void send_spaces(void) {
+    if(!channel || !pending_spaces ||
+       __atomic_load_n(&channel->spaces_ready,__ATOMIC_ACQUIRE)) return;
+    channel->spaces=latest;
+    pending_spaces=0;
+    __atomic_store_n(&channel->spaces_ready,1,__ATOMIC_RELEASE);
+}
 static int received,worker_pid;
 static uint64_t last_sample,next_reap;
 #endif
@@ -297,6 +310,13 @@ static void *collect(void *arg) {
             update=1;
             break;
         }
+        if(__atomic_load_n(&page->spaces_ready,__ATOMIC_ACQUIRE)) {
+            space_prefs_t prefs=page->spaces;
+            __atomic_store_n(&page->spaces_ready,0,__ATOMIC_RELEASE);
+            if(!space_save(&prefs)) klog("P14_PREFS_SAVED\n");
+            else s.failed=PREFS;
+            update=1;
+        }
         if(update) {
             page->sample=s;
             __atomic_store_n(&page->ready,1,__ATOMIC_RELEASE);
@@ -356,6 +376,7 @@ void services_init(const char *exe) {
 }
 
 int services_tick(void) {
+    send_spaces();
     uint64_t now=kernel_tic_ms(0);
     if(channel && __atomic_load_n(&channel->ready,__ATOMIC_ACQUIRE)) {
         sample_t s=channel->sample;
@@ -400,6 +421,14 @@ static int adjust(int op,int percent) {
     return 0;
 }
 
+int services_save_spaces(const space_prefs_t *value) {
+    if(!channel || next_reap || !space_valid(value)) return -1;
+    latest=*value;
+    pending_spaces=1;
+    send_spaces();
+    return 0;
+}
+
 int services_save(unsigned value) {
     return value<=PREF_MASK ? adjust(PREFS,value):-1;
 }
@@ -419,6 +448,7 @@ void services_init(const char *exe) {}
 void services_child_close(void) {}
 void services_finish(void) {}
 int services_save(unsigned value) { return -1; }
+int services_save_spaces(const space_prefs_t *value) { return -1; }
 int services_set_volume(int percent) { return -1; }
 int services_set_brightness(int percent) { return -1; }
 #endif

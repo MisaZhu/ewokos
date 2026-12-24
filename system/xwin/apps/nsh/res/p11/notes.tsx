@@ -1,4 +1,4 @@
-import { View, mount, signal } from "nsh";
+import { View, mount, signal, windowSize } from "nsh";
 import { Window } from "nsh/desktop";
 import { Page, Button, Field, Label, Row, tr } from "./ui";
 
@@ -19,10 +19,10 @@ function App() {
     <Row>
       <Button label={tr("Copy","复制")} onPress={()=>message.set(call("copy",text())?tr("Copied","已复制"):tr("Copy failed","复制失败"))}/>
       <Button label={tr("Paste","粘贴")} onPress={paste}/>
-      <Label muted text={message()}/>
+      <Label muted style={{flex:1,numberOfLines:1}} text={message()}/>
     </Row>
     <Field multiline value={text()} placeholder={tr("Start typing...","开始输入…")} onChange={v=>{text.set(v);message.set("");}} style={{flex:1,fontSize:17}}/>
-    <Label muted text={tr("Ctrl + Space   Pinyin","Ctrl + Space   拼音")}/>
+    {windowSize().height>=260&&<Label muted text={tr("Ctrl + Space   Pinyin","Ctrl + Space   拼音")}/>}
   </Page>;
 }
 mount(()=><Window id="main" renderer="nsh-xwin">{App}</Window>);

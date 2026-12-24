@@ -33,6 +33,83 @@ static void show(const desktop_state_t *s) {
     print_order("recent",s->recent,DESK_RECENTS);
 }
 
+static const char *const modes[]={"floating","tile","scroll","smart"};
+static const char *const dirs[]={"left","up","right","down"};
+
+static int read_spaces(void) {
+    space_prefs_t prefs;
+    if(desktop_exchange(DESK_SPACES_INFO,0,NULL,&prefs,sizeof(prefs))!=1 ||
+       !prefs.count || prefs.count>SPACE_COUNT) {
+        printf("EWCTL unavailable\n");
+        return 1;
+    }
+    printf("EWCTL spaces=%u\n",prefs.count);
+    for(unsigned i=0;i<prefs.count;i++) {
+        if(prefs.mode[i]>3) return 1;
+        prefs.names[i][SPACE_NAME-1]=0;
+        printf("workspace=%u layout=%s ratio=%u name=%s\n",i+1,modes[prefs.mode[i]],
+               prefs.ratio[i] ? prefs.ratio[i]:500,prefs.names[i]);
+    }
+    for(unsigned i=0;i<DESK_APPS;i++)
+        if(prefs.home[i]) printf("%s workspace=%u\n",ids[i+1],prefs.home[i]);
+    return 0;
+}
+
+static unsigned app_id(const char *s) {
+    for(unsigned i=1;i<=DESK_APPS;i++)
+        if(!strcmp(s,ids[i]) || !strcmp(s,strrchr(ids[i],'.')+1)) return i;
+    return 0;
+}
+
+static int number(const char *s) {
+    if(!strcmp(s,"10")) return 10;
+    return s[0]>='0' && s[0]<='9' && !s[1] ? s[0]-'0':-1;
+}
+
+static int space_command(int argc,char **argv) {
+    if(argc<2) return 2;
+    const char *verb=argv[1],*name=NULL;
+    int op=0,arg=-1;
+    if(argc==2 && !strcmp(verb,"layout")) return read_spaces();
+    if(argc==2 && !strcmp(verb,"float")) { op=DESK_FLOAT; arg=0; }
+    if(argc==3) {
+        const char *v=argv[2];
+        if(!strcmp(verb,"workspace")) op=DESK_SWITCH;
+        if(!strcmp(verb,"spaces")) op=DESK_SPACES;
+        if(!strcmp(verb,"move")) op=DESK_MOVE;
+        if(op) {
+            arg=number(v);
+            if(arg<=0) return 2;
+        }
+        if(!strcmp(verb,"step")) {
+            op=DESK_STEP;
+            if(!strcmp(v,"prev")) arg=0;
+            if(!strcmp(v,"next")) arg=1;
+        }
+        if(!strcmp(verb,"layout")) op=DESK_LAYOUT;
+        if(!strcmp(verb,"swap")) op=DESK_SWAP;
+        if(!strcmp(verb,"direction")) op=DESK_DIRECTION;
+        if(op==DESK_LAYOUT || op==DESK_SWAP || op==DESK_DIRECTION)
+            for(int i=0;i<4;i++) if(!strcmp(v,op==DESK_LAYOUT ? modes[i]:dirs[i])) arg=i;
+    }
+    if(argc==4 && !strcmp(verb,"assign")) {
+        int id=app_id(argv[2]),home=number(argv[3]);
+        if(!id || home<0) return 2;
+        op=DESK_ASSIGN;
+        arg=(id<<8)|home;
+    }
+    if(argc==4 && !strcmp(verb,"rename")) {
+        op=DESK_RENAME;
+        arg=number(argv[2]);
+        name=argv[3];
+        if(arg<=0 || strlen(name)>=SPACE_NAME) return 2;
+    }
+    if(!op || arg<0) return 2;
+    int rc=desktop_exchange(op,arg,name,NULL,0);
+    printf("EWCTL %s %s\n",verb,rc<0 ? "no-reply":rc ? "accepted":"rejected");
+    return rc==1 ? 0:1;
+}
+
 int main(int argc,char **argv) {
     desktop_state_t s;
     if(argc==2 && !strcmp(argv[1],"list")) {
@@ -59,8 +136,8 @@ int main(int argc,char **argv) {
     if(argc==3) {
         for(unsigned v=0;v<sizeof(verbs)/sizeof(*verbs);v++) {
             if(strcmp(argv[1],verbs[v].name)) continue;
-            for(unsigned id=1;id<=DESK_APPS;id++) {
-                if(strcmp(argv[2],ids[id]) && strcmp(argv[2],strrchr(ids[id],'.')+1)) continue;
+            unsigned id=app_id(argv[2]);
+            if(id) {
                 int rc=desktop_action(verbs[v].op,id);
                 printf("EWCTL %s %s %s\n",verbs[v].name,ids[id],
                        rc<0 ? "no-reply":rc ? "accepted":"rejected");
@@ -68,6 +145,11 @@ int main(int argc,char **argv) {
             }
         }
     }
-    printf("usage: ewctl list | watch | {launch|focus|new-window|pin|unpin} APP\n");
+    int result=space_command(argc,argv);
+    if(result!=2) return result;
+    printf("usage: ewctl list | watch | {launch|focus|new-window|pin|unpin} APP\n"
+           "       ewctl layout [floating|tile|scroll|smart] | float | step next|prev\n"
+           "       ewctl {workspace|move|spaces} N | {swap|direction} left|up|right|down\n"
+           "       ewctl rename N NAME | assign APP N (0 clears assignment)\n");
     return 2;
 }

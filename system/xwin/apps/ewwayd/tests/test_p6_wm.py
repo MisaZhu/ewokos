@@ -60,7 +60,7 @@ def scenario(proc, work, terminal, timeout):
         return lambda px: (px(x+250, y-8) == title and px(x+540, y+390) == paper
                            and px(x+565, y+390) != paper and px(x+540, y+405) != paper)
 
-    wait("desktop", lambda px: px(600, 5) == bar)
+    wait("desktop", lambda px: px(600, 2) == bar)
     key("f2")
     original = wait("notes", normal(nx, ny), "APP_READY notes")
     move(proc, nx+220, ny-10)

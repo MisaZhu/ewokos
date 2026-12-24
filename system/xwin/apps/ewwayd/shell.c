@@ -212,8 +212,10 @@ static int p11_resources(int app) {
            ((app!=FIRST_DAILY && app!=11) || installed(P11_FILE("documents.tsx")));
 }
 
+static void spaces_init(void);
 void shell_init(void) {
     if(!shell_enabled()) return;
+    spaces_init();
     int prefs=native_mode ? prefs_load():-1;
     for(int i=0;i<DESKTOP_APP;i++) pinned[i]=prefs<0 ? apps[i].slot!=0:(prefs>>i)&1;
     if(prefs>=0) {
@@ -689,6 +691,14 @@ static void cancel_start(void) {
 
 void shell_tick(uint64_t now) {
     panel_tick(now);
+    /* Focus and text tokens can change during a commit. Defer restoring the
+     * covered tile to the main loop, outside the input and map callbacks. */
+    static peer_t *inset;
+    peer_t *next_inset=soft && text_enabled(focus) && focus->conn->mode==WM_TILED ? focus:NULL;
+    if(inset!=next_inset) {
+        inset=next_inset;
+        wm_reflow(focus);
+    }
     static uint64_t next;
     if(now<next) return;
     next=now+100;
@@ -941,6 +951,205 @@ void shell_background(graph_t *g) {
     else graph_clear(g,0xff183552);
 }
 
+/* Each setting is scoped to the current session owner. Protocol space
+ * numbers are one-based; the WM uses zero-based indexes internally. */
+static space_prefs_t spaces;
+static int space_menu;
+static const char *const layouts[]={"Floating","Tile","Scroll","Smart"};
+
+static void spaces_init(void) {
+    if(!native_mode || space_load(&spaces)) {
+        spaces=(space_prefs_t){.count=4};
+        if(dpi_active()) {
+            spaces.mode[1]=WM_SMART;
+            spaces.mode[2]=WM_TILE;
+            spaces.mode[3]=WM_SCROLL;
+        }
+    }
+    wm_spaces=spaces.count;
+    for(int i=0;i<WM_SPACES;i++) {
+        wm_modes[i]=spaces.mode[i];
+        wm_ratios[i]=spaces.ratio[i];
+    }
+    klog("P14_PREFS spaces=%d modes=%d,%d,%d,%d ratio=%d,%d,%d,%d\n",
+         wm_spaces,wm_modes[0],wm_modes[1],wm_modes[2],wm_modes[3],
+         wm_ratios[0],wm_ratios[1],wm_ratios[2],wm_ratios[3]);
+}
+
+int shell_default_space(unsigned app) {
+    if(!app || app>DESK_APPS) return -1;
+    unsigned home=spaces.home[app-1];
+    return home && home<=(unsigned)wm_spaces ? (int)home-1:-1;
+}
+
+void shell_space_info(space_prefs_t *prefs) { *prefs=spaces; }
+
+void shell_save_layout(void) {
+    if(!native_mode) return;
+    spaces.count=wm_spaces;
+    for(int i=0;i<WM_SPACES;i++) {
+        spaces.mode[i]=i<wm_spaces ? wm_modes[i]:0;
+        spaces.ratio[i]=i<wm_spaces ? wm_ratios[i]:0;
+        if(i>=wm_spaces) memset(spaces.names[i],0,SPACE_NAME);
+    }
+    for(int i=0;i<DESK_APPS;i++)
+        if(spaces.home[i]>spaces.count) spaces.home[i]=0;
+    if(services_save_spaces(&spaces)) services_notify("Workspaces","Preferences not saved");
+    redraw=1;
+}
+
+int shell_space_action(unsigned op,unsigned arg,const char *name) {
+    if(!native_mode || shell_blocked() || wm_overview) return 0;
+    switch(op) {
+    case DESK_LAYOUT:
+        return arg<=WM_SMART && wm_set_mode(arg);
+    case DESK_SPACES:
+        return arg && arg<=WM_SPACES && wm_set_spaces(arg);
+    case DESK_SWITCH:
+    case DESK_MOVE:
+        if(!arg || arg>(unsigned)wm_spaces || (op==DESK_MOVE && !focus)) return 0;
+        wm_switch(arg-1,op==DESK_MOVE);
+        return wm_space==(int)arg-1;
+    case DESK_DIRECTION:
+    case DESK_SWAP: {
+        static const int dx[]={-1,0,1,0},dy[]={0,-1,0,1};
+        return arg<4 && wm_direction(dx[arg],dy[arg],op==DESK_SWAP);
+    }
+    case DESK_STEP:
+        return arg<2 && wm_step(arg ? 1:-1);
+    case DESK_FLOAT:
+        return !arg && wm_float_toggle();
+    case DESK_ASSIGN: {
+        unsigned id=arg>>8,home=arg&255;
+        if(!id || id>=EW_APP_desktop || home>(unsigned)wm_spaces) return 0;
+        spaces.home[id-1]=home;
+        break;
+    }
+    case DESK_RENAME:
+        if(!arg || arg>(unsigned)wm_spaces || !name || !space_name_valid(name)) return 0;
+        memcpy(spaces.names[arg-1],name,SPACE_NAME);
+        break;
+    default: return 0;
+    }
+    shell_save_layout();
+    return 1;
+}
+
+/* The four quick switches fit alongside Overview on wide displays.
+ * Compact layouts keep all ten destinations in the same popup. */
+static int space_button_x(void) {
+    return ui_width()>=976 ? 566:ui_width()>=620 ? 146:48;
+}
+
+static int space_button_w(void) { return ui_width()>=620 ? 104:74; }
+
+static void spaces_bar(graph_t *g) {
+    int width=ui_width(),start=space_button_x(),w=space_button_w();
+    if(width>=752) {
+        shell_heading(g,284,10,90,"Overview",dpi_active() ? 16:15,0xffe9edf6);
+        for(int i=0;i<wm_spaces && i<(width>=976 ? 4:2);i++) {
+            char number[4];
+            snprintf(number,sizeof(number),"%d",i+1);
+            ui_round(g,380+i*46,5,40,dpi_active() ? 34:30,7,i==wm_space ? 0xff246bd3:0xff344863);
+            shell_button(g,380+i*46,10,40,number,dpi_active() ? 16:15,0xffffffff);
+        }
+    }
+    char text[32];
+    snprintf(text,sizeof(text),"%d %s",wm_space+1,width<620 ? "WM":layouts[wm_modes[wm_space]]);
+    ui_round(g,start,4,w,bar_height()-8,8,space_menu ? 0xff246bd3:0xff30516b);
+    shell_button(g,start+2,11,w-4,text,15,0xffffffff);
+}
+
+static void space_tile(graph_t *g,int x,int y,int w,int h,const char *label,int selected,int enabled) {
+    if(!g) return;
+    int dark=panel_dark();
+    ui_round(g,x+2,y+2,w-4,h-4,9,selected ? 0xff246bd3:dark ? 0xff30435b:0xffe5edf7);
+    shell_button(g,x+4,y+h/2-10,w-8,label,w<80 ? 14:15,
+                 !enabled ? 0xff889bb0:selected ? 0xffffffff:dark ? 0xffeaf2fb:0xff182e48);
+}
+
+/* Shared hit/paint geometry. The compact path shortens rows only on
+ * displays with less than 410 dp of vertical space. */
+static void spaces_popup(graph_t *g,int x,int y) {
+    int w=ui_width()<540 ? ui_width()-12:528;
+    int left=ui_width()>=760 ? 220:(ui_width()-w)/2;
+    int row=(ui_height()-60)/7;
+    if(row>50) row=50;
+    if(row<20 || w<220) return;
+    int top=55,indent=w>=480 ? 78:60,span=w-indent-10;
+    static const char *const labels[]={"","Go","Move","Layout","Focus","Swap","Cycle"};
+    static const char *const dirs[]={"Left","Up","Right","Down"};
+    static const char *const controls[]={"-","+","Close"};
+    static const char *const actions[]={"Previous","Next","Toggle float"};
+    if(g) {
+        word ink=panel_dark() ? 0xffeaf2fb:0xff182e48;
+        ui_round(g,left,50,w,7*row+10,14,panel_dark() ? 0xff1d2c40:0xfff7f9fc);
+        char title[64];
+        snprintf(title,sizeof(title),"Workspace %d  %s",wm_space+1,spaces.names[wm_space]);
+        if(ui_width()<752)
+            space_tile(g,left+6,top,w-184,row,"Overview",0,1);
+        else shell_heading(g,left+14,top+row/2-11,w-206,title,17,ink);
+        for(int j=1;j<=6;j++)
+            shell_heading(g,left+10,top+j*row+row/2-9,indent-12,labels[j],14,ink);
+    }
+    x-=left;
+    y-=top;
+    if(!g && ui_width()<752 && x>=6 && x<w-178 && y>=0 && y<row) {
+        space_menu=0;
+        wm_toggle();
+        return;
+    }
+    for(int j=0;j<=6;j++) {
+        int count=j==0 || j==6 ? 3:j<3 ? 10:4;
+        int cell=j==0 ? 50:span/count;
+        for(int i=0;i<count;i++) {
+            int u=j==0 ? w-172+i*50:indent+i*cell;
+            int width=j==0 && i==2 ? 66:cell;
+            int selected=0,enabled=1;
+            char number[4];
+            const char *text;
+            unsigned op=0,arg=i;
+            if(!j) {
+                text=controls[i];
+                if(i!=2) {
+                    op=DESK_SPACES;
+                    arg=wm_spaces+(i ? 1:-1);
+                    enabled=arg && arg<=WM_SPACES;
+                }
+            } else if(j<3) {
+                snprintf(number,sizeof(number),"%d",i+1);
+                text=number;
+                selected=i==wm_space && j==1;
+                enabled=i<wm_spaces && (j==1 || focus);
+                op=j==1 ? DESK_SWITCH:DESK_MOVE;
+                arg=i+1;
+            } else if(j==3) {
+                text=layouts[i];
+                selected=wm_modes[wm_space]==i;
+                op=DESK_LAYOUT;
+            } else if(j<6) {
+                text=dirs[i];
+                enabled=focus!=NULL;
+                op=j==4 ? DESK_DIRECTION:DESK_SWAP;
+            } else {
+                text=actions[i];
+                op=i==2 ? DESK_FLOAT:DESK_STEP;
+                if(i==2) { arg=0; enabled=focus!=NULL; }
+            }
+            if(g) space_tile(g,left+u,top+j*row,width,row,text,selected,enabled);
+            else if(x>=u && x<u+width && y>=j*row && y<(j+1)*row) {
+                if(!enabled) return;
+                space_menu=0;
+                if(op && !shell_space_action(op,arg,NULL))
+                    show(-1,op==DESK_SPACES ? "Last workspace must be empty":"No matching window",2200);
+                if(op==DESK_SPACES) space_menu=1;
+                return;
+            }
+        }
+    }
+    if(!g) space_menu=0;
+}
+
 void shell_paint(graph_t *g) {
     int dark=panel_dark();
     const word ink=dark ? 0xffeaf2fb:0xff1e3049,muted=dark ? 0xffacc0d7:0xff66758a;
@@ -950,15 +1159,9 @@ void shell_paint(graph_t *g) {
     int large=dpi_active();
     ui_rect(g,0,0,ui_width(),bar_height(),dark ? 0xff0d1522:0xff152539);
     image(g,16,large ? 9:7,logo);
-    shell_heading(g,50,9,85,"EwokOS",large ? 18:17,0xffffffff);
-    if(ui_width()>=620) shell_heading(g,145,10,123,ui_width()<850 ? "Apps":"Applications",large ? 16:14,0xffc9d6e7);
-    if(ui_width()>=752) {
-        shell_heading(g,284,10,90,"Overview",large ? 16:15,0xffe9edf6);
-        for(int i=0;i<2;i++) {
-            ui_round(g,380+i*46,5,40,large ? 34:30,7,i==wm_space ? 0xff246bd3:0xff344863);
-            shell_button(g,380+i*46,10,40,i ? "2":"1",large ? 16:15,0xffffffff);
-        }
-    }
+    if(ui_width()>=620) shell_heading(g,50,9,85,"EwokOS",large ? 18:17,0xffffffff);
+    if(ui_width()>=976) shell_heading(g,145,10,123,"Applications",large ? 16:14,0xffc9d6e7);
+    spaces_bar(g);
     panel_bar(g);
     shell_heading(g,ui_width()-235,10,94,ime ? "Pinyin":"ABC",large ? 16:15,0xff8bdccd);
     if(text_enabled(focus) && focus->id[EW_INPUT]) {
@@ -1038,13 +1241,46 @@ void shell_paint(graph_t *g) {
 
 /* The same logical-pixel geometry drives hit testing and painting. */
 typedef struct { int x,y,w,h; } keys_t;
-static keys_t layout(void) {
+static keys_t keyboard_bounds(const grect_t *tile) {
     int w=(ui_width()-24)/10,h=(ui_height()-144)/5;
     if(w>72) w=72;
     if(h>52) h=52;
     if(w<1) w=1;
     if(h<1) h=1;
-    return (keys_t){ui_width()/2-5*w,ui_height()-12-5*h,w,h};
+    int center=ui_width()/2;
+    if(tile) {
+        int left=ui_logical(tile->x),right=ui_logical(tile->x+tile->w-1)+1;
+        int available=left>ui_width()-right ? left:ui_width()-right;
+        /* Keep ten 50dp cells, including gaps, or use a bottom inset. */
+        if(available>=524) {
+            center=left==available ? left/2:right+available/2;
+            if(w>(available-24)/10) w=(available-24)/10;
+        } else {
+            /* An asymmetrical split can leave a wide bottom tile. Place
+             * keys above its client when no side can fit ten columns. */
+            int y=bar_height()+94,rows=(ui_logical(tile->y)-y-10)/5;
+            if(rows>=48) return (keys_t){center-5*w,y,w,rows<h ? rows:h};
+        }
+    }
+    return (keys_t){center-5*w,ui_height()-12-5*h,w,h};
+}
+
+int shell_input_height(peer_t *p,grect_t tile,int minimum) {
+    if(!soft || p!=focus || !text_enabled(p)) return tile.h;
+    keys_t b=keyboard_bounds(&tile);
+    if(tile.x>=dp(b.x+10*b.w+8) || tile.x+tile.w<=dp(b.x-8)) return tile.h;
+    int space=dp(b.y-96)-tile.y; /* Include the Pinyin strip. */
+    if(space<minimum) space=dp(b.y-12)-tile.y;
+    return space>=minimum && space<tile.h ? space:tile.h;
+}
+
+static keys_t layout(void) {
+    return keyboard_bounds(focus && focus->conn->mode==WM_TILED ? &focus->conn->tile:NULL);
+}
+
+static int candidate_x(void) {
+    keys_t b=layout();
+    return b.x+5*b.w-216;
 }
 
 static int candidate_y(void) { return soft ? layout().y-90:ui_height()-180; }
@@ -1066,10 +1302,11 @@ static const char *const caps[5][10]={
 
 void shell_overlay_paint(graph_t *g) {
     if(!shell_enabled()) return;
+    if(space_menu) { spaces_popup(g,0,0); return; }
     if(panel_open()) { panel_paint(g); return; }
     if(!text_enabled(focus)) return;
     if(*composition) {
-        int x=ui_width()/2-216,y=candidate_y();
+        int x=candidate_x(),y=candidate_y();
         ui_round(g,x,y,432,82,14,0xff152539);
         shell_label(g,x+16,y+9,composition,19,0xff8bdccd);
         if(!phrase && strlen(choices)>18) {
@@ -1119,20 +1356,20 @@ void shell_overlay_paint(graph_t *g) {
 static int keyboard_hit(int x,int y) {
     if(!shell_enabled() || !text_enabled(focus)) return 0;
     int cy=candidate_y();
-    if(*composition && y>=cy && y<cy+82 && x>=ui_width()/2-216 && x<ui_width()/2+216) return 1;
+    if(*composition && y>=cy && y<cy+82 && x>=candidate_x() && x<candidate_x()+432) return 1;
     keys_t b=layout();
     return soft && y>=b.y-7 && y<b.y+5*b.h+7 && x>=b.x-8 && x<b.x+10*b.w+8;
 }
 
 int shell_overlay_hit(int x,int y) {
-    return pressed || menu || panel_open() || keyboard_hit(ui_logical(x),ui_logical(y));
+    return pressed || menu || space_menu || panel_open() || keyboard_hit(ui_logical(x),ui_logical(y));
 }
 
 static void tap_key(int x,int y) {
     keys_t b=layout();
     int cy=candidate_y();
     if(*composition && y>=cy && y<cy+82) {
-        int u=x-ui_width()/2+216;
+        int u=x-candidate_x();
         if(y<cy+38) {
             if(u>=318) shell_key(u<372 ? 12:13,1,0);
         } else if(*choices && u>=10 && u<418) shell_key(2+(u-10)/68,1,0);
@@ -1180,6 +1417,10 @@ int shell_mouse(int x,int y,int down) {
     if(down>0) dock_layout();
     if(pressed) { if(down<0) pressed=0; return 1; }
     int dark=panel_dark();
+    if(space_menu) {
+        if(down>0) { spaces_popup(NULL,x,y); pressed=redraw=1; }
+        return 1;
+    }
     if(down>0 && panel_mouse(x,y)) {
         if(*composition && text_enabled(focus)) text_preedit(focus,"");
         if(dark!=panel_dark()) save_preferences();
@@ -1204,10 +1445,18 @@ int shell_mouse(int x,int y,int down) {
         pressed=1;
         return 1;
     }
-    if(ui_width()>=752 && y>=0 && y<bar_height() && x>=270 && x<470) {
+    if(native_mode && y>=0 && y<bar_height() && x>=space_button_x() && x<space_button_x()+space_button_w()) {
+        if(*composition && text_enabled(focus)) text_preedit(focus,"");
+        shell_text_reset();
+        menu=soft=0;
+        space_menu=pressed=redraw=1;
+        return 1;
+    }
+    if(ui_width()>=752 && y>=0 && y<bar_height() && x>=270 && x<(ui_width()>=976 ? 562:470)) {
         menu=0;
         if(x<378) wm_toggle();
-        else wm_switch(x>=424,0);
+        else if((x-378)/46<wm_spaces) wm_switch((x-378)/46,0);
+        pressed=redraw=1;
         return 1;
     }
     if(message && !*composition && y>=ui_height()-148 && y<ui_height()-98 &&
@@ -1274,6 +1523,7 @@ void shell_text_reset(void) {
 }
 
 void shell_focus(peer_t *p) {
+    space_menu=0;
     panel_close();
     if(!p) pressed=0;
     if(p && window_app(p->conn)) remember((int)window_app(p->conn)-1);
@@ -1285,6 +1535,7 @@ void shell_focus(peer_t *p) {
 
 int shell_key(unsigned code,int down,unsigned mods) {
     if(!shell_enabled() || !down) return 0;
+    if(space_menu) { space_menu=0; redraw=1; if(code==1) return 1; }
     if(panel_open()) { panel_close(); return 1; }
     if(code==37 && (mods&12)==12) { toggle_keys(); return 1; }
     if(wm_key(code,mods)) return 1;
@@ -1334,8 +1585,59 @@ int shell_key(unsigned code,int down,unsigned mods) {
     return 1;
 }
 
+/* wm_card reserves the last 80 dp even with many windows. Keep empty
+ * workspaces visible and selectable alongside the live previews. */
+static grect_t space_preview(int i) {
+    int cell=(ui_width()-16)/wm_spaces;
+    if(cell>144) cell=144;
+    return (grect_t){(ui_width()-cell*wm_spaces)/2+i*cell,ui_height()-74,cell,66};
+}
+
+int shell_pick_space(int x,int y) {
+    if(!wm_overview || shell_blocked()) return 0;
+    for(int i=0;i<wm_spaces;i++) {
+        grect_t r=space_preview(i);
+        if(x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h) {
+            wm_switch(i,0);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void space_previews(graph_t *g) {
+    for(int i=0;i<wm_spaces;i++) {
+        grect_t r=space_preview(i);
+        if(r.w<16) continue;
+        ui_round(g,r.x+2,r.y,r.w-4,r.h,8,i==wm_space ? 0xff246bd3:0xff294567);
+        char caption[40];
+        snprintf(caption,sizeof(caption),"%d %s",i+1,spaces.names[i]);
+        shell_heading(g,r.x+7,r.y+44,r.w-12,caption,14,0xffe9edf6);
+        int x=r.x+6,y=r.y+4,w=r.w-12,h=38;
+        ui_rect(g,x,y,w,h,0xff192d46);
+        for(int j=0;j<wm_count;j++) {
+            peer_t *p=wm_stack[j];
+            connection_t *c=p->conn;
+            if(c->workspace!=i || !c->pixels || c->minimized || c->tab_hidden) continue;
+            /* Crop the source to the visible portion of a scrolling column. */
+            int l=p->x,t=p->y,b=t+(int)p->h,a=l+(int)p->w;
+            if(l<0) l=0;
+            if(t<0) t=0;
+            if(a>desktop_w) a=desktop_w;
+            if(b>desktop_h) b=desktop_h;
+            if(a<=l || b<=t) continue;
+            int dw=dp((a-l)*w/desktop_w),dh=dp((b-t)*h/desktop_h);
+            if(!dw || !dh) continue;
+            graph_t src={.buffer=c->pixels,.w=p->w,.h=p->h,.clip={0,0,p->w,p->h}};
+            graph_blt_fit_cpu(&src,l-p->x,t-p->y,a-l,b-t,g,
+                              dp(x+l*w/desktop_w),dp(y+t*h/desktop_h),dw,dh);
+        }
+    }
+}
+
 void shell_overview(graph_t *g) {
     ui_rect(g,0,0,ui_width(),ui_height(),0xff122138);
+    space_previews(g);
     shell_heading(g,48,24,ui_width()-180,"Windows   /   Choose a window to restore it",20,0xffe9edf6);
     shell_heading(g,ui_width()-120,26,100,"Close",17,0xff8bdccd);
     for(int i=0;i<wm_count;i++) {

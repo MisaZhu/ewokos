@@ -1,4 +1,4 @@
-import { View, Text, Input, signal } from "nsh";
+import { View, Text, Input, signal, windowSize } from "nsh";
 
 // TSX measures in dp. P12 resolves lengths and fonts before native layout,
 // so component styles must not multiply dimensions by screen density.
@@ -28,10 +28,10 @@ export function Card({children,style={}}) {
     backgroundColor:colors().panel,gap:8,...style}}>{children}</View>;
 }
 export function Page({title,children,style={}}) {
-  const narrow=signal(false);
+  const narrow=signal(false),short=windowSize().height<320;
   return <View onLayout={e=>{const small=e.bounds.size.width<420;if(small!==narrow())narrow.set(small);}}
-    style={{flex:1,padding:narrow()?8:12,gap:8,backgroundColor:colors().bg,...style}}>
-    <Label size={narrow()?18:22} text={title}/>
+    style={{flex:1,padding:short||narrow()?8:12,gap:short?5:8,backgroundColor:colors().bg,...style}}>
+    {!short&&<Label size={narrow()?18:22} text={title}/>}
     {children}
   </View>;
 }
@@ -50,4 +50,22 @@ export function Field({style={},...props}) {
   const c=colors();
   return <Input {...props} style={{height:touch?48:40,fontSize:16,borderRadius:8,
     backgroundColor:c.panel,color:c.ink,borderWidth:1,borderColor:c.border,padding:8,...style}}/>;
+}
+
+// A single touch-sized toolbar stays visible even on short quarter tiles.
+// Keep commands in their original order and page at the current font size.
+export function Toolbar({children}) {
+  const page=signal(0);
+  const items=Array.isArray(children)?children:[children];
+  const width=windowSize().width-24;
+  const font=(globalThis.p12Font||100)/100;
+  const cell=Math.ceil(24+68*font);
+  if(width>=(cell+8)*items.length-8)return <Row>{items}</Row>;
+  const count=Math.max(1,Math.floor((width-52)/(cell+8)));
+  const pages=Math.ceil(items.length/count),i=page()%pages;
+  return <Row>
+    {items.slice(i*count,(i+1)*count)}
+    <View style={{flex:1}}/>
+    <Button label="•••" primary onPress={()=>page.set((i+1)%pages)} style={{width:48,paddingHorizontal:0}}/>
+  </Row>;
 }

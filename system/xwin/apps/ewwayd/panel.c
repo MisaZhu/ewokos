@@ -46,7 +46,7 @@ void panel_close(void) {
 /* Reserve the P7 input controls at the far right. On compact desktops only
  * show the clock and unread marker here. The panel always has all values. */
 static int bar_width(void) {
-    int available=ui_width()-248-(ui_width()>=752 ? 474:ui_width()>=620 ? 268:124);
+    int available=ui_width()-248-(ui_width()>=976 ? 674:ui_width()>=752 ? 474:ui_width()>=620 ? 268:124);
     return available>556 ? 556:available<32 ? 32:available;
 }
 void panel_bar(graph_t *g) {

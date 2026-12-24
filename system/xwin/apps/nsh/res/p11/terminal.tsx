@@ -1,6 +1,6 @@
 import { View, Text, mount, signal, windowSize } from "nsh";
 import { Window, currentWindow } from "nsh/desktop";
-import { Page, Button, Field, Label, Row, tr } from "./ui";
+import { Page, Button, Field, Label, Row, Toolbar, tr } from "./ui";
 
 const call=(globalThis as any).nativeDaily;
 function App() {
@@ -22,7 +22,8 @@ function App() {
   }
   const ratio=(globalThis.p12Font||100)/100;
   const rowHeight=Math.max(24,Math.ceil(20*ratio));
-  const size=windowSize(), rows=Math.max(1,Math.floor((size.height-240)/rowHeight));
+  const size=windowSize(),short=size.height<320;
+  const rows=Math.max(1,Math.floor((size.height-(short?142:240))/rowHeight));
   const cols=Math.max(8,Math.floor((size.width-64)/(10*ratio))), lines=[];
   for(const line of output().split("\n")){
     let s="",w=0;
@@ -35,14 +36,14 @@ function App() {
   }
   const end=Math.max(1,lines.length-offset());
   return <Page title={tr("Terminal","终端")}>
-    <Row>
+    <Toolbar>
       <Button label={tr("Recall","历史")} onPress={()=>cmd.set(last())}/>
       <Button label={tr("Clear","清空")} onPress={()=>{call("clear");output.set("");offset.set(0);}}/>
       <Button label={tr("Paste","粘贴")} onPress={()=>call("paste")}/>
       <Button label="/" onPress={()=>cmd.update(c=>c+"/")}/>
       <Button label={tr("PgUp","上页")} onPress={()=>offset.set(Math.max(0,Math.min(lines.length-rows,offset()+rows)))}/>
       <Button label={tr("PgDn","下页")} onPress={()=>offset.set(Math.max(0,offset()-rows))}/>
-    </Row>
+    </Toolbar>
     <View style={{flex:1,padding:10,backgroundColor:"#15273e",borderRadius:10,overflow:"hidden"}}>
       {lines.slice(Math.max(0,end-rows),end).map((s,i)=><Text key={i} style={{color:"#daf4e9",fontSize:16,height:rowHeight,numberOfLines:1}}>{s||" "}</Text>)}
     </View>
@@ -50,7 +51,7 @@ function App() {
       <Field style={{flex:1,fontSize:16}} value={cmd()} placeholder="$" onChange={v=>cmd.set(v)} onSubmit={run}/>
       <Button label={ended()?tr("Close","关闭"):tr("Run","运行")} primary onPress={()=>ended()?currentWindow()?.close():run()}/>
     </Row>
-    <Label muted text={msg()||tr("Enter to run","回车运行")}/>
+    {(!short||!!msg())&&<Label muted style={{numberOfLines:1}} text={msg()||tr("Enter to run","回车运行")}/>}
   </Page>;
 }
 mount(()=><Window id="main" renderer="nsh-xwin">{App}</Window>);

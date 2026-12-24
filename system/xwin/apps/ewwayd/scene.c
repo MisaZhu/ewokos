@@ -8,6 +8,7 @@
 #include "panel.h"
 #include <font/font.h>
 #include <stdlib.h>
+#include <stdio.h>
 
 int desktop_w=640, desktop_h=440, redraw;
 peer_t *focus;
@@ -28,7 +29,7 @@ void scene_damage_window(peer_t *p) {
 }
 static peer_t *grab, *last_bar;
 static int click_x,click_y,dragged;
-static grect_t drag_start;
+static grect_t drag_start,edge_preview;
 static uint64_t click_time;
 static int resizing, origin_x, origin_y, base_x, base_y;
 static int mouse_x, mouse_y, desired_w, desired_h, decoration;
@@ -107,6 +108,8 @@ void scene_map(peer_t *p) {
 }
 
 void desktop_cancel(void) {
+    wm_divider_cancel();
+    if(edge_preview.w) { edge_preview=(grect_t){0}; redraw=1; }
     if(grab && resizing && grab->conn->pixels)
         configure(grab,desired_w,desired_h,0);
     grab=NULL;
@@ -140,7 +143,7 @@ static int contains(const region_t *r,int x,int y) {
     return 0;
 }
 
-enum { CONTENT, BAR, CLOSE, GRIP, MINIMIZE, MAXIMIZE, BLOCKED, EXIT_FULL };
+enum { CONTENT, BAR, CLOSE, GRIP, MINIMIZE, MAXIMIZE, BLOCKED, EXIT_FULL, NEXT_TAB };
 static int three_controls(int width) {
     return width>=(dpi_active() ? 3*title_height()+dp(48):112);
 }
@@ -177,6 +180,8 @@ static peer_t *locate(int x,int y,int *part) {
             if(u>=width-title_height()) *part=CLOSE;
             else if(three_controls(width) && u>=width-2*title_height()) *part=MAXIMIZE;
             else if(three_controls(width) && u>=width-3*title_height()) *part=MINIMIZE;
+            else if(p->conn->mode==WM_TILED && p->conn->tab_count>1 && u<title_height()+dp(12))
+                *part=NEXT_TAB;
             else *part=BAR;
         }
         else if(!p->conn->mode && u>=width-grip_size() && v>=height-grip_size() && width>=dp(32) && height>=dp(32))
@@ -209,6 +214,15 @@ static void paint_title(graph_t *g,peer_t *p,int width) {
     graph_fill_rect(g,x,y,width,h,p==focus ? 0xff243552:0xff48556b);
     int count=three_controls(width) ? 3:width>=h;
     int room=width-count*h-dp(24);
+    if(p->conn->mode==WM_TILED && p->conn->tab_count>1) {
+        char label[32];
+        snprintf(label,sizeof(label),"%d/%d",p->conn->tab_index+1,p->conn->tab_count);
+        graph_fill_round(g,x+dp(3),y+dp(3),h+dp(6),h-dp(6),dp(6),0xff226bb4);
+        shell_heading(g,ui_logical(x)+6,ui_logical(y+(h-sp(14))/2)-2,
+                      ui_logical(h),label,14,0xffffffff);
+        x+=h+dp(12);
+        room-=h+dp(12);
+    }
     if(room>=dp(16)) {
         const char *s=p->conn->title[0] ? p->conn->title:"Wayland";
         shell_heading(g,ui_logical(x)+12,ui_logical(y+(h-sp(16))/2)-2,
@@ -223,7 +237,7 @@ static void paint_title(graph_t *g,peer_t *p,int width) {
         int line=dp(2),r=dp(10);
         if(part==MINIMIZE) graph_fill_rect(g,cx-r,cy+dp(5),2*r,line,0xffffffff);
         else if(part==MAXIMIZE) {
-            int d=p->conn->mode ? dp(4):0;
+            int d=p->conn->mode && p->conn->mode!=WM_TILED ? dp(4):0;
             for(int j=0;j<line;j++) {
                 int side=2*r-2*j-d;
                 graph_rect(g,cx-r+j,cy-r+j+d,side,side,0xffffffff);
@@ -239,8 +253,15 @@ static void paint_title(graph_t *g,peer_t *p,int width) {
     }
 }
 
+static int divider(int x,int y) {
+    if(wm_overview || !wm_modes[wm_space] || !wm_divider_hit(x,y)) return 0;
+    int part;
+    peer_t *p=locate(x,y,&part);
+    return !p || (p->conn->mode==WM_TILED && part==CONTENT && !popup_hit(p,x,y));
+}
+
 peer_t *hit_test(int x,int y) {
-    if(shell_enabled() && shell_overlay_hit(x,y)) return NULL;
+    if((shell_enabled() && shell_overlay_hit(x,y)) || divider(x,y)) return NULL;
     int part;
     peer_t *p=locate(x,y,&part);
     return part==CONTENT ? p:NULL;
@@ -251,11 +272,12 @@ peer_t *hit_test(int x,int y) {
 int touch_drag_target(int x,int y) {
     int part;
     if(shell_enabled() && shell_overlay_hit(x,y)) return 0;
-    return locate(x,y,&part) && (part==BAR || part==GRIP);
+    return divider(x,y) || (locate(x,y,&part) && (part==BAR || part==GRIP));
 }
 
 void scene_interactive(peer_t *p,int resize) {
     if(!scene_visible(p) || wm_modal(p)!=p || p->conn->mode==WM_FULL) return;
+    if(resize && p->conn->mode==WM_TILED) return;
     drag_start=p->conn->mode ? p->conn->normal:(grect_t){p->x,p->y,p->w,p->h};
     dragged=0;
     grab=p;
@@ -276,10 +298,18 @@ int desktop_mouse(int x,int y,int down) {
         return 1;
     }
     if(!decoration && wm_overview) {
+        /* Release the top-bar press that entered Overview. Otherwise
+         * its stale shell capture swallows the next window action. */
+        if(down<0 && shell_enabled()) shell_mouse(x,y,down);
         if(down>0) { wm_pick(x,y); decoration=1; }
         return down!=0;
     }
     if(shell_enabled() && !decoration && (shell_overlay_hit(x,y) || !wm_full_at(x,y)) && shell_mouse(x,y,down)) return 1;
+    if(!grab && ((down>0 && !decoration && divider(x,y)) || (down<=0 && decoration))
+       && wm_divider_drag(x,y,down)) {
+        decoration=down>=0;
+        return 1;
+    }
     if(down>0 && !decoration) {
         int part;
         peer_t *p=locate(x,y,&part);
@@ -289,15 +319,16 @@ int desktop_mouse(int x,int y,int down) {
         if(part==CLOSE) {
             if(!queue(p,p->id[TOP],1,NULL,0)) shell_closing(p);
         }
+        else if(part==NEXT_TAB) wm_next_tab();
         else if(part==MINIMIZE) scene_state(p,13);
         else if(part==EXIT_FULL) scene_state(p,12);
-        else if(part==MAXIMIZE) scene_state(p,p->conn->mode ? 10:9);
+        else if(part==MAXIMIZE) scene_state(p,p->conn->mode && p->conn->mode!=WM_TILED ? 10:9);
         else if(part==GRIP) scene_interactive(p,1);
         else if(part==BAR) {
             uint64_t now=kernel_tic_ms(0);
             if(last_bar==p && now-click_time<=420 && abs(x-click_x)<=touch_dp(6) && abs(y-click_y)<=touch_dp(6)) {
                 last_bar=NULL;
-                scene_state(p,p->conn->mode ? 10:9);
+                scene_state(p,p->conn->mode && p->conn->mode!=WM_TILED ? 10:9);
             } else {
                 last_bar=p; click_time=now; click_x=x; click_y=y;
                 scene_interactive(p,0);
@@ -321,7 +352,8 @@ int desktop_mouse(int x,int y,int down) {
                 peer_t *p=grab;
                 int dx=grab->conn->normal.w/2;
                 grect_t saved=drag_start;
-                wm_layout(p,WM_NORMAL,-1);
+                if(p->conn->mode==WM_TILED) wm_detach(p);
+                else wm_layout(p,WM_NORMAL,-1);
                 scene_interactive(p,0);
                 drag_start=saved;
                 base_x=a=x-dx;
@@ -333,6 +365,19 @@ int desktop_mouse(int x,int y,int down) {
             grab->x=a; grab->y=b;
             scene_constrain(grab);
             scene_damage_window(grab);
+            grect_t head=wm_output(wm_output_at(x));
+            int edge=touch_dp(8),left=x<=head.x+edge,right=x>=head.x+head.w-edge-1;
+            if(edge_preview.w) { edge_preview=(grect_t){0}; redraw=1; }
+            if(y<=head.y+edge || left || right) {
+                edge_preview=head;
+                edge_preview.y+=top_margin();
+                edge_preview.h-=top_margin()+dock_margin();
+                if(y>head.y+edge) {
+                    if(left) edge_preview.w/=2;
+                    else { edge_preview.x+=head.w/2; edge_preview.w-=head.w/2; }
+                }
+                redraw=1;
+            }
         }
     }
     if(down<0) {
@@ -377,9 +422,11 @@ void scene_clip(graph_t *g,grect_t r) {
     int full=0;
     for(int i=0;i<wm_count;i++) if(scene_visible(wm_stack[i]) && wm_stack[i]->conn->mode==WM_FULL) full=1;
     if(shell_enabled() && full) shell_paint(g);
+    int guides=0;
     for(int i=start;i<wm_count;i++) {
         peer_t *p=wm_stack[i];
         if(!scene_visible(p)) continue;
+        if(!guides && !full && (p->conn->mode!=WM_TILED || p->conn->popup.pixels)) { wm_divider_paint(g); guides=1; }
         int fullscreen=p->conn->mode==WM_FULL;
         if(fullscreen) {
             grect_t area=wm_bounds(p);
@@ -438,6 +485,12 @@ void scene_clip(graph_t *g,grect_t r) {
             for(int j=4;j<14;j+=4)
                 graph_line(g,right-dp(j),bottom-dp(2),right-dp(2),bottom-dp(j),0xffffffff);
         popup_paint(p,g);
+    }
+    if(!guides && !full) wm_divider_paint(g);
+    if(edge_preview.w) {
+        grect_t a=edge_preview;
+        for(int j=0;j<dp(4);j++)
+            graph_rect(g,a.x+j,a.y+j,a.w-2*j,a.h-2*j,0xff49d4ff);
     }
     if(shell_enabled() && !full) shell_paint(g);
     if(shell_enabled()) shell_overlay_paint(g);

@@ -84,3 +84,75 @@ static inline int prefs_save(unsigned value) {
     close(fd);
     return n==sizeof(data)-1 && prefs_read(path,2)==(int)value ? 0:-1;
 }
+
+#include "desktop-api.h"
+/* WS1 is separate from pins/theme and DPI. No window identity or state is
+ * restored. The complete fixed-width record is validated before use. */
+typedef struct {
+    char version[4];
+    space_prefs_t prefs;
+} space_record_t;
+
+static inline int space_name_valid(const char name[SPACE_NAME]) {
+    const unsigned char *p=(const unsigned char *)name,*end=p+SPACE_NAME;
+    while(p<end && *p) {
+        unsigned c=*p++;
+        if(c<32 || c==127) return 0;
+        if(c<128) continue;
+        if(c<0xc2 || c>0xf4) return 0;
+        unsigned n=c<0xe0 ? 1:c<0xf0 ? 2:3;
+        if((unsigned)(end-p)<=n || (c==0xc2 && *p<0xa0) || (c==0xe0 && *p<0xa0) ||
+           (c==0xed && *p>=0xa0) || (c==0xf0 && *p<0x90) || (c==0xf4 && *p>=0x90)) return 0;
+        while(n--) if((*p++&0xc0)!=0x80) return 0;
+    }
+    if(p==end) return 0;
+    while(p<end) if(*p++) return 0;
+    return 1;
+}
+
+static inline int space_valid(const space_prefs_t *s) {
+    if(!s->count || s->count>SPACE_COUNT) return 0;
+    for(int i=0;i<SPACE_COUNT;i++)
+        if(s->mode[i]>3 || (s->ratio[i] && (s->ratio[i]<100 || s->ratio[i]>900)) ||
+           !space_name_valid(s->names[i])) return 0;
+    for(int i=0;i<DESK_APPS;i++) if(s->home[i]>s->count) return 0;
+    return !s->home[EW_APP_desktop-1];
+}
+
+static inline int space_path(char path[96]) {
+    session_info_t user;
+    if(!prefs_home(&user)) return -1;
+    int n=snprintf(path,96,"%s/.ewwayd-spaces-v1",user.home);
+    return n>0 && n<96 ? 0:-1;
+}
+
+static inline int space_load(space_prefs_t *s) {
+    struct stat st;
+    char path[96];
+    space_record_t r;
+    if(space_path(path) || lstat(path,&st) || !S_ISREG(st.st_mode) ||
+       st.st_uid!=getuid() || st.st_size!=sizeof(r)) return -1;
+    int fd=open(path,O_RDONLY|O_NONBLOCK);
+    if(fd<0) return -1;
+    int n=read(fd,&r,sizeof(r));
+    close(fd);
+    if(n!=sizeof(r) || memcmp(r.version,"WS1:",4) || !space_valid(&r.prefs)) return -1;
+    *s=r.prefs;
+    return 0;
+}
+
+static inline int space_save(const space_prefs_t *s) {
+    struct stat st;
+    char path[96];
+    if(space_path(path) || !space_valid(s)) return -1;
+    int create=lstat(path,&st)!=0;
+    if(!create && (!S_ISREG(st.st_mode) || st.st_uid!=getuid())) return -1;
+    int fd=open(path,O_WRONLY|O_NONBLOCK|(create ? O_CREAT|O_EXCL:
+                st.st_size==sizeof(space_record_t) ? 0:O_TRUNC),0600);
+    if(fd<0) return -1;
+    space_record_t r={{'W','S','1',':'},*s};
+    int n=write(fd,&r,sizeof(r));
+    close(fd);
+    space_prefs_t check;
+    return n==sizeof(r) && !space_load(&check) && !memcmp(&check,s,sizeof(check)) ? 0:-1;
+}

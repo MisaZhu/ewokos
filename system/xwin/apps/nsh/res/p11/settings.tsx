@@ -1,4 +1,4 @@
-import { View, mount, signal } from "nsh";
+import { View, mount, signal, Scroll, windowSize } from "nsh";
 import { Window } from "nsh/desktop";
 import { Page, Button, Label, Row, Card, tr } from "./ui";
 
@@ -13,6 +13,12 @@ function save(){
   message.set(call("dpi-save",String(draft()))?
     tr("Saved for next session","已保存，下次会话生效"):tr("Could not save","保存失败"));
 }
+function Options({children}) {
+  if(windowSize().height<500)return <Scroll style={{flex:1}}>
+    <View style={{gap:8}}>{children}</View>
+  </Scroll>;
+  return <View style={{gap:8}}>{children}</View>;
+}
 function Display(){
   const code=draft();
   const toggle=(place:number,label:string)=>{
@@ -24,7 +30,7 @@ function Display(){
     </Row>;
   };
   return <Page title={tr("Display and fonts","显示与字体")}>
-    <Card>
+    <Options><Card>
       <Label text={tr("Display scale","显示缩放")}/>
       <Row>{[100,150,200].map((s,i)=>
         <Button key={s} style={{flex:1}} primary={Math.floor(code/1000)===i+1}
@@ -35,7 +41,7 @@ function Display(){
           label={s+"%"} onPress={()=>choose(100,i)}/>)}</Row>
       {toggle(10,tr("Touch optimization","触摸优化"))}
       {toggle(1,tr("Large window controls","大尺寸窗口按钮"))}
-    </Card>
+    </Card></Options>
     <Label text={message()||tr("Applies next Wayland session","下次 Wayland 会话生效")}/>
     <Row>
       <Button label={tr("Back","返回")} onPress={()=>display.set(false)}/>
@@ -69,7 +75,7 @@ function App() {
   }
   if(display()) return <Display/>;
   return <Page title={tr("Desktop settings","桌面设置")}>
-    {[tr("Appearance","外观"),tr("Volume","音量"),tr("Brightness","亮度")].map((name,i)=>{
+    <Options>{[tr("Appearance","外观"),tr("Volume","音量"),tr("Brightness","亮度")].map((name,i)=>{
       const v=values()[i];
       return <Card key={i}><Row>
         <Label text={name} style={{flex:1}}/>
@@ -79,11 +85,11 @@ function App() {
           <Row><Label text={v+"%"}/>{(i===1||!!values()[3])&&[-10,10].map(delta=>
             <Button label={delta<0?"-10":"+10"} onPress={()=>change(i,v+delta)}/>)}</Row>}
       </Row></Card>;
-    })}
+    })}</Options>
     {enabled?<Row>
-      <Button label={tr("Restore","恢复初始设置")} onPress={restore}/>
+      <Button label={tr("Restore",windowSize().width<520?"恢复":"恢复初始设置")} onPress={restore}/>
       <Button primary label={tr("Display and fonts","显示与字体")} onPress={()=>display.set(true)}/>
-    </Row>:<Button label={tr("Restore","恢复初始设置")} onPress={restore}/>}
+    </Row>:<Button label={tr("Restore",windowSize().width<520?"恢复":"恢复初始设置")} onPress={restore}/>}
   </Page>;
 }
 mount(()=><Window id="main" renderer="nsh-xwin">{App}</Window>);

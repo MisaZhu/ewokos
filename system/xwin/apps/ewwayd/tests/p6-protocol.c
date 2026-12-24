@@ -3,6 +3,7 @@
 #include "wire.h"
 #include <ewoksys/proc.h>
 #include <stdlib.h>
+#include <fcntl.h>
 
 enum { COUNT=12, W=256, H=192, STRIDE=W*H*4, D=1, R, C, WM_ID, SHM_ID, EXT, POOL_ID,
        SURF=100, XDG=200, TOP=300, BUF=400, FRAME=500 };
@@ -10,6 +11,10 @@ enum { COUNT=12, W=256, H=192, STRIDE=W*H*4, D=1, R, C, WM_ID, SHM_ID, EXT, POOL
 static int fd;
 static word serial[COUNT],width[COUNT],height[COUNT],state[COUNT];
 static unsigned frames;
+#ifdef P14_SMART
+enum { POS=600, POP };
+static int placed,dismissed;
+#endif
 
 static void request(word id,word op,const word *args,unsigned n,int right) {
     word m[32]={id,header(op,n+2)};
@@ -52,6 +57,17 @@ static int event(void) {
         }
     }
     word id=m[0],op=m[1]&65535;
+#ifdef P14_SMART
+    if(id==POP) {
+        if(!op) {
+            CHECK(bytes==24 && m[2]==32 && m[3]==32 && m[4]==W && m[5]==H);
+            placed++;
+        } else {
+            CHECK(op==1 && bytes==8);
+            dismissed++;
+        }
+    }
+#endif
     if(id==WM_ID) SEND(WM_ID,3,m[2]);
     if(id>=TOP && id<TOP+COUNT) {
         unsigned i=id-TOP;
@@ -99,6 +115,15 @@ static void frame(unsigned i,word buffer) {
 }
 
 int main(void) {
+#ifdef P14_SMART
+    /* Only the disposable guest creates this file. Never overwrite an
+     * existing preference even if the launcher is run independently. */
+    char profile[]="DP1:3111\n";
+    profile[4]='0'+P14_SMART;
+    int cfg=open("/home/misa/.ewwayd-dpi-v1",O_WRONLY|O_CREAT|O_EXCL,0600);
+    CHECK(cfg>=0 && write(cfg,profile,9)==9);
+    close(cfg);
+#endif
     int pid=fork();
     CHECK(pid>=0);
     if(!pid) return proc_exec("/apps/ewwayd/server native");
@@ -107,6 +132,49 @@ int main(void) {
     CHECK(mem>=0 && !ftruncate(mem,COUNT*STRIDE));
     request(SHM_ID,0,(word[]){POOL_ID,COUNT*STRIDE},2,mem);
     close(mem);
+#ifdef P14_SMART
+    /* Map a family, move it as a unit via QMP, and use only the existing
+     * session socket. Neither child should consume its own tile. */
+    role(0);
+    role(1);
+    SEND(EXT,0,TOP+1,1);
+    for(unsigned i=0;i<3;i++) SEND(POOL_ID,0,BUF+i,i*STRIDE,W,H,W*4,1);
+    SEND(POOL_ID,1);
+    while(!serial[1]) CHECK(!event());
+    for(unsigned i=0;i<2;i++) {
+        SEND(XDG+i,4,serial[i]);
+        frame(i,BUF+i);
+    }
+    while(frames!=3 || !(state[1]&16)) CHECK(!event());
+    klog("P14_PROTOCOL_MAPPED\n");
+    while(!width[0]) CHECK(!event());
+    CHECK(width[0]==2560 && height[0]>900 && !width[1] && !height[1]);
+    CHECK(!event());
+    SEND(XDG,4,serial[0]);
+    SEND(WM_ID,1,POS);
+    SEND(POS,1,W,H);
+    SEND(POS,2,16,16,16,16);
+    SEND(POS,3,8);
+    SEND(POS,4,8);
+    SEND(C,0,SURF+2);
+    SEND(WM_ID,2,XDG+2,SURF+2);
+    SEND(XDG+2,2,POP,XDG+1,POS);
+    SEND(SURF+2,6);
+    while(!serial[2]) CHECK(!event());
+    CHECK(placed==1 && !dismissed);
+    SEND(XDG+2,4,serial[2]);
+    frame(2,BUF+2);
+    while(!(frames&4)) CHECK(!event());
+    klog("P14_PROTOCOL_POPUP\n");
+    while(!dismissed || (state[1]&16)) CHECK(!event());
+    CHECK(dismissed==1 && !(state[0]&16));
+    klog("P14_PROTOCOL_HIDDEN\n");
+    while(!(state[1]&16)) CHECK(!event());
+    CHECK(!width[1] && !height[1] && !(state[0]&16));
+    klog("P14_PROTOCOL_RESTORED\n");
+    close(fd);
+    for(;;) usleep(1000000);
+#else
     for(unsigned i=0;i<COUNT;i++) {
         role(i);
         SEND(POOL_ID,0,BUF+i,i*STRIDE,W,H,W*4,1);
@@ -163,4 +231,5 @@ int main(void) {
     close(fd);
     klog("P6_PROTOCOL_BAD_ACK_REJECTED\n");
     for(;;) usleep(1000000);
+#endif
 }

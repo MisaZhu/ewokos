@@ -1,6 +1,6 @@
 import { View, signal, windowSize } from "nsh";
 import { currentWindow } from "nsh/desktop";
-import { Page, Button, Field, Label, Row, tr } from "./ui";
+import { Page, Button, Field, Label, Row, Toolbar, tr } from "./ui";
 
 const call=(globalThis as any).nativeDaily;
 const join=(p:string,f:string)=>(p==="/"?"":p)+"/"+f;
@@ -9,7 +9,9 @@ export function Documents({kind}:{kind:string}) {
   const draft=signal(false),mode=signal(kind==="editor"?"edit":"list"),dialog=signal("");
   const alert=signal(""),items=signal<any[]>([]),first=signal(0),scale=signal(100),size=signal("");
   const started=signal(false),pending=signal("");
-  const count=Math.max(1,Math.floor((windowSize().height-235)/(globalThis.p12Touch?49:46)));
+  const viewport=windowSize(),small=viewport.height<320;
+  const count=Math.max(1,Math.floor((viewport.height-(small?150:235))/(globalThis.p12Touch?49:46)));
+  const single={numberOfLines:1};
   function dirty(flag:boolean){draft.set(flag);call("dirty",flag?"1":"0");}
   function input(v:string){data.set(v);dirty(true);}
   function list(p:string) {
@@ -71,16 +73,18 @@ export function Documents({kind}:{kind:string}) {
   },200);
   const title=mode()==="image"||(mode()==="list"&&kind==="images")?tr("Images","图片"):mode()==="edit"?tr("Editor","编辑器"):tr("Files","文件");
   if(dialog())return <Page title={title}>
-    {dialog()==="discard"?<View style={{gap:12}}>
+    {dialog()==="discard"?<View style={{gap:small?5:12}}>
       <Label text={tr("Discard unsaved changes?","放弃未保存的更改？")}/>
       <Button danger label={tr("Discard","放弃")} onPress={()=>leave(pending(),true)}/>
-    </View>:<View style={{gap:12}}>
+    </View>:<View style={{gap:small?5:12}}>
       <Label text={dialog()==="new"?tr("File name","文件名"):dialog()==="folder"?tr("Folder name","目录名"):tr("Absolute path","完整路径")}/>
       <Field value={entry()} onChange={v=>entry.set(v)} onSubmit={accept}/>
-      <Button primary label={tr("OK","确定")} onPress={accept}/>
     </View>}
-    <Button label={tr("Cancel","取消")} onPress={()=>{dialog.set("");alert.set("");}}/>
-    <Label text={alert()}/>
+    <Row>
+      {dialog()!=="discard"&&<Button primary label={tr("OK","确定")} onPress={accept}/>}
+      <Button label={tr("Cancel","取消")} onPress={()=>{dialog.set("");alert.set("");}}/>
+    </Row>
+    <Label style={single} text={alert()}/>
   </Page>;
   if(mode()==="image")return <Page title={title}>
     <Row>
@@ -88,24 +92,24 @@ export function Documents({kind}:{kind:string}) {
       <Button label="-" onPress={()=>zoom(scale()-25)}/>
       <Button label={tr("Fit","适配")} onPress={()=>zoom(100)}/>
       <Button label="+" onPress={()=>zoom(scale()+25)}/>
-      <Label text={size()+"   "+scale()+"%"}/>
+      <Label style={{flex:1,...single}} text={(viewport.width<520?"":size()+"   ")+scale()+"%"}/>
     </Row>
   </Page>;
   if(mode()==="edit")return <Page title={title}>
-    <Row>
+    <Toolbar>
       <Button label={tr("Back","返回")} onPress={()=>leave("back")}/>
       <Button label={tr("New","新建")} onPress={()=>leave("blank")}/>
       <Button primary label={tr("Save","保存")} onPress={()=>save(path(),data())}/>
       <Button label={tr("Save as","另存为")} onPress={()=>ask("save")}/>
       <Button label={tr("Copy","复制")} onPress={()=>alert.set(call("copy",data())?tr("Copied","已复制"):tr("Too long","文本过长"))}/>
       <Button label={tr("Paste","粘贴")} onPress={()=>call("paste")}/>
-    </Row>
-    <Label muted text={(draft()?"* ":"")+(path()||tr("Untitled","未命名"))}/>
+    </Toolbar>
+    <Label muted style={single} text={(draft()?"* ":"")+(path()||tr("Untitled","未命名"))}/>
     <Field multiline value={data()} onChange={input} style={{flex:1}} placeholder={tr("Start typing...","开始输入…")}/>
-    <Label text={alert()}/>
+    <Label style={single} text={alert()}/>
   </Page>;
   return <Page title={title}>
-    <Row>
+    <Toolbar>
       <Button label={tr("Up","上级")} onPress={()=>list(dir().slice(0,dir().lastIndexOf("/"))||"/")}/>
       <Button label={tr("Home","主目录")} onPress={()=>list(home)}/>
       <Button label="/" onPress={()=>list("/")}/>
@@ -113,8 +117,8 @@ export function Documents({kind}:{kind:string}) {
       <Button label={tr("New","新建")} primary onPress={()=>ask("new")}/>
       <Button label={tr("Folder","目录")} onPress={()=>ask("folder")}/>
       <Button label={tr("Refresh","刷新")} onPress={()=>list(dir())}/>
-    </Row>
-    <Label text={alert()||dir()}/>
+    </Toolbar>
+    <Label style={single} text={alert()||dir()}/>
     <View style={{flex:1,gap:5}}>
       {items().slice(first(),first()+count).map(file=>{
         const target=join(dir(),file.name);

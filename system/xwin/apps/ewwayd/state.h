@@ -38,7 +38,7 @@ typedef struct {
 } popup_t;
 
 enum { ROLE_XDG=1, ROLE_DRAG, ROLE_CURSOR };
-enum { WM_NORMAL, WM_MAX, WM_FULL, WM_LEFT, WM_RIGHT };
+enum { WM_NORMAL, WM_MAX, WM_FULL, WM_LEFT, WM_RIGHT, WM_TILED };
 /* links[] owns sockets, shared objects and wire queues. clients[] holds the
  * independent surface slots used by the scene; owner points back to a link.
  * Only the link owns its fd. The window copies it as a liveness marker. */
@@ -46,6 +46,9 @@ typedef struct connection {
     struct connection *owner;
     int mode, minimized, workspace, previous, head, initial_state, sent_minimized;
     grect_t normal;
+    grect_t tile;
+    int tab_hidden,tab_count,tab_index,tile_choice,layout_head;
+
     char app_id[80];
     peer_t *parent;
     int modal;

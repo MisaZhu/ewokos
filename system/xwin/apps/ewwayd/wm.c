@@ -16,8 +16,8 @@ typedef struct {
     char id[80];
     int x,y;
 } place_t;
-static place_t places[2][CLIENTS];
-static unsigned next_place[2];
+static place_t places[WM_SPACES][CLIENTS];
+static unsigned next_place[WM_SPACES];
 
 static void position(peer_t *p,int save) {
     connection_t *c=p->conn;
@@ -66,6 +66,7 @@ int wm_output_at(int x) {
 
 grect_t wm_bounds(peer_t *p) {
     int mode=p->conn->mode;
+    if(mode==WM_TILED) return p->conn->tile;
     grect_t r=wm_output(output[p->conn-clients]);
     if(mode==WM_FULL) return r;
     if(mode==WM_LEFT || mode==WM_RIGHT) {
@@ -102,6 +103,8 @@ void wm_layout(peer_t *p,int mode,int head) {
     if(c->pixels) {
         desktop_cancel();
         if(mode) scene_constrain(p);
+        /* The committed buffer may still fill the old tile. Constrain
+         * floating placement after the client commits its restored size. */
         else { p->x=r.x; p->y=r.y; }
     }
     configure(p,r.w,r.h,0);
@@ -115,7 +118,7 @@ static peer_t *root(peer_t *p) {
 
 int scene_visible(peer_t *p) {
     for(;p;p=p->conn->parent)
-        if(!p->conn->pixels || p->conn->minimized || p->conn->workspace!=wm_space) return 0;
+        if(!p->conn->pixels || p->conn->minimized || p->conn->tab_hidden || p->conn->workspace!=wm_space) return 0;
     return 1;
 }
 
@@ -191,11 +194,16 @@ void set_focus(peer_t *p) {
     if(p) {
         if(!p->conn->pixels) return;
         wm_overview=0;
+        int reflow=root(p)->conn->tab_hidden || p->conn->workspace!=wm_space;
         if(p->conn->workspace!=wm_space) {
             wm_space=p->conn->workspace;
             hide_inputs();
         }
-        for(peer_t *a=p;a;a=a->conn->parent) a->conn->minimized=0;
+        for(peer_t *a=p;a;a=a->conn->parent) {
+            reflow|=a->conn->minimized;
+            a->conn->minimized=0;
+        }
+        if(reflow) wm_reflow(p);
         p=wm_modal(p);
         if(!scene_visible(p)) return;
         raise_family(p);
@@ -214,6 +222,7 @@ void scene_parent(peer_t *p) {
     connection_t *c=p->conn;
     if(!c->pixels) return;
     if(c->parent) c->workspace=c->parent->conn->workspace;
+    wm_reflow(p);
     if(scene_visible(p)) set_focus(p);
     else {
         hide_inputs();
@@ -229,6 +238,7 @@ void scene_state(peer_t *p,int op) {
     if(op==13) {
         c->minimized=1;
         if(!c->pixels) return;
+        wm_reflow(NULL);
         hide_inputs();
         if(focus && !scene_visible(focus)) set_focus(front());
         return;
@@ -241,6 +251,14 @@ void scene_state(peer_t *p,int op) {
         else if(c->mode!=mode) wm_layout(p,mode,head);
         else configure(p,0,0,0);
     } else configure(p,0,0,0);
+    if(c->pixels && !c->mode && wm_modes[wm_space]) {
+        /* Rejoining a tile must not save the old maximized buffer as
+         * the new floating geometry while configure is in flight. */
+        grect_t saved=c->normal;
+        wm_reflow(p);
+        if(c->mode==WM_TILED && saved.w) c->normal=saved;
+    }
+    if(op==9 || op==10) klog("P14_MAX app=%u active=%d\n",c->app,c->mode==WM_MAX);
 }
 
 void wm_insert(peer_t *p) {
@@ -252,10 +270,19 @@ void wm_insert(peer_t *p) {
         for(int i=0;i<wm_count;i++) if(wm_stack[i]->conn->parent==a) siblings++;
         p->x=a->x+((int)a->w-(int)p->w)/2+siblings*36;
         p->y=a->y+((int)a->h-(int)p->h)/2+siblings*32;
-    } else position(p,0);
+    } else {
+        int assigned=c->app && shell_enabled() ? shell_default_space(c->app):-1;
+        if(assigned>=0 && assigned<wm_spaces && assigned!=wm_space && !lock_active()) {
+            wm_switch(assigned,0);
+            c->workspace=assigned;
+        }
+        position(p,0);
+    }
     scene_constrain(p);
     wm_stack[wm_count++]=p;
     if(shell_enabled()) shell_window(p,1);
+    wm_track(p,1);
+    if(wm_modes[wm_space]) wm_reflow(p);
     if(scene_visible(p)) set_focus(p);
     redraw=1;
 }
@@ -273,7 +300,9 @@ void wm_remove(peer_t *p) {
         wm_count--;
         break;
     }
-    if(focus==p) set_focus(front());
+    wm_track(p,0);
+    if(wm_modes[wm_space]) wm_reflow(focus==p ? NULL:focus);
+    if(focus==p || (focus && !scene_visible(focus))) set_focus(front());
     c->mode=c->minimized=c->previous=0;
     c->normal=(grect_t){0};
 }
@@ -281,7 +310,7 @@ void wm_remove(peer_t *p) {
 void shell_cycle(void) {
     for(int i=0;i<wm_count;i++) {
         peer_t *p=wm_stack[i];
-        if(scene_visible(p) && wm_modal(p)!=focus) {
+        if((scene_visible(p) || (p->conn->workspace==wm_space && p->conn->tab_hidden && !p->conn->minimized)) && wm_modal(p)!=focus) {
             set_focus(p);
             klog("SHELL_SWITCH\n");
             return;
@@ -290,7 +319,10 @@ void shell_cycle(void) {
 }
 
 void wm_switch(int space,int move) {
-    if(move && focus) {
+    if(space<0 || space>=WM_SPACES || lock_active()) return;
+    if(space>=wm_spaces && !wm_set_spaces(space+1)) return;
+    peer_t *moved=move ? focus:NULL;
+    if(moved) {
         peer_t *r=root(focus);
         position(r,1);
         for(int i=0;i<wm_count;i++)
@@ -298,8 +330,10 @@ void wm_switch(int space,int move) {
     }
     wm_space=space;
     wm_overview=0;
+    wm_reflow(moved);
     hide_inputs();
-    set_focus(front());
+    set_focus(moved ? moved:front());
+    klog("P14_SPACE space=%d move=%d\n",space+1,!!moved);
 }
 
 void wm_toggle(void) {
@@ -310,19 +344,27 @@ void wm_toggle(void) {
 
 int wm_key(unsigned code,unsigned mods) {
     if(code==24 && (mods&8)) { wm_toggle(); return 1; }
-    if((code==2 || code==3) && (mods&8)) { wm_switch(code-2,mods&1); return 1; }
+    if((mods&8) && code>=2 && code<=11) { wm_switch(code-2,mods&1); return 1; }
     if(wm_overview) {
         if(code==1) wm_toggle();
         return 1;
     }
+    if((mods&8) && code==38) return wm_set_mode((wm_modes[wm_space]+1)%4);
     if(!focus) return 0;
     int mode=focus->conn->mode;
     if(code==87) { scene_state(focus,mode==WM_FULL ? 12:11); return 1; }
     if(!(mods&8)) return 0;
-    if(code==67) scene_state(focus,13);
-    else if(code==68) scene_state(focus,mode==WM_MAX ? 10:9);
-    else if(code==105 || code==106)
-        wm_layout(focus,code==105 ? WM_LEFT:WM_RIGHT,wm_output_at(focus->x+focus->w/2));
+    if(code==20) wm_float_toggle();
+    else if(code==26 || code==27) wm_step(code==26 ? -1:1);
+    else if(code==35 || code==36 || code==37 || code==39)
+        wm_direction((code==39)-(code==35),(code==36)-(code==37),mods&1);
+    else if(code==67) scene_state(focus,13);
+    else if(code==68) scene_state(focus,mode && mode!=WM_TILED ? 10:9);
+    else if(code==105 || code==106) {
+        if(wm_modes[wm_space]) wm_direction(code==105 ? -1:1,0,mods&1);
+        else wm_layout(focus,code==105 ? WM_LEFT:WM_RIGHT,wm_output_at(focus->x+focus->w/2));
+    } else if((code==103 || code==108) && wm_modes[wm_space])
+        wm_direction(0,code==103 ? -1:1,mods&1);
     else return 0;
     return 1;
 }
@@ -339,6 +381,7 @@ grect_t wm_card(int i) {
 
 int wm_pick(int x,int y) {
     x=ui_logical(x); y=ui_logical(y);
+    if(shell_pick_space(x,y)) return 1;
     for(int i=0;i<wm_count;i++) {
         grect_t r=wm_card(i);
         if(x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h) {

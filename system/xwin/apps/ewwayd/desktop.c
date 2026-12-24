@@ -35,11 +35,26 @@ static int publish(peer_t *p,word nonce) {
 }
 
 int desktop_request(peer_t *p,const word *a,unsigned n) {
-    if(!native_mode || n!=3 || !a[0]) return -1;
+    if(!native_mode || n<3 || !a[0]) return -1;
+    if(n!=(a[1]==DESK_RENAME ? 3+SPACE_NAME/4:3)) return -1;
     word nonce=a[0], op=a[1], app=a[2];
     connection_t *link=p->conn->owner;
     int accepted=0;
     switch(op) {
+    case DESK_SPACES_INFO: {
+        if(blocked() || app) break;
+        space_prefs_t prefs;
+        shell_space_info(&prefs);
+        word data[1+sizeof(prefs)/sizeof(word)];
+        data[0]=nonce;
+        memcpy(data+1,&prefs,sizeof(prefs));
+        return queue(p,p->id[EW_TEXT],DESK_STATE,data,sizeof(data)/sizeof(word));
+    }
+    case DESK_LAYOUT: case DESK_SPACES: case DESK_SWITCH: case DESK_MOVE:
+    case DESK_DIRECTION: case DESK_SWAP: case DESK_STEP: case DESK_FLOAT:
+    case DESK_ASSIGN: case DESK_RENAME:
+        if(!blocked()) accepted=shell_space_action(op,app,op==DESK_RENAME ? (const char*)(a+3):NULL);
+        break;
     case DESK_LIST:
     case DESK_WATCH:
         if(app) return -1;

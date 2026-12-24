@@ -1,3 +1,4 @@
+#include "wm.h"
 #include "lock.h"
 #include "services.h"
 #include "state.h"
@@ -421,8 +422,11 @@ static int commit(peer_t *p) {
      * Zero is the protocol's unconstrained value on each individual axis. */
     CHECK(!c->next_max_w || c->next_min_w<=c->next_max_w);
     CHECK(!c->next_max_h || c->next_min_h<=c->next_max_h);
+    int constraints=c->min_w!=c->next_min_w || c->min_h!=c->next_min_h ||
+                    c->max_w!=c->next_max_w || c->max_h!=c->next_max_h;
     c->min_w=c->next_min_w; c->min_h=c->next_min_h;
     c->max_w=c->next_max_w; c->max_h=c->next_max_h;
+    if(constraints && c->pixels && c->workspace==wm_space && wm_modes[wm_space]) wm_reflow(focus);
     if(c->input_changed) {
         c->input_region=c->pending_input;
         c->input_changed=0;
@@ -517,6 +521,8 @@ static int commit(peer_t *p) {
     } else if(resize) {
         scene_constrain(p);
         scene_damage_window(p);
+        if(c->mode==WM_TILED)
+            klog("P14_COMMIT app=%u x=%d y=%d w=%u h=%u\n",c->app,p->x,p->y,p->w,p->h);
     }
     CHECK(!enter_output(p));
     return 0;
