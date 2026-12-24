@@ -82,7 +82,7 @@ EwokOS X 窗口里运行原始 `.tsx`/`.ts` 源码，在 guest 内部完成 Type
 | **更快的应用迭代** | 修改 TSX/TS 资源，与现有 `/apps/nsh` 可执行文件一起部署，关闭再打开应用即可；UI 修改不需要 C++ 重编译或打包步骤。 |
 | **原生集成，而不是浏览器** | NSH 使用 xserverd 窗口、libx 输入与帧提交、EwokOS 字体、graph 绘制、Widget++ 控件，以及与原生应用相同的桌面外壳。控件位于窗口内部；增加一个按钮不会创建新的 xserverd 窗口。 |
 | **TSX 与 C++ 共用设计系统** | Widget++ Tailwind 工具类同时用于 `nsh-xwin` TSX 和原生 C++ 控件：颜色、间距、圆角、排版、渐变、阴影、状态变体、响应式断点与过渡。 |
-| **平台能力试验场** | 构建并运行 NSH 会实际检验 kernel/libc 的 IPC 帧路径（`IPC_IO_FRAME`）、QuickJS 静态链接、loopback socket/WebSocket、PCM 声音、FFmpeg 视频、EWebView、Naga WGSL 解释、持久化存储代际，以及多 surface 桌面窗口。 |
+| **平台能力试验场** | 构建并运行 NSH 会实际检验 libx 帧路径（内核提供时使用 `IPC_IO_FRAME`，未修改的内核上使用共享内存遗留回退）、QuickJS 静态链接、loopback socket/WebSocket、PCM 声音、FFmpeg 视频、EWebView、Naga WGSL 解释、持久化存储代际，以及多 surface 桌面窗口。 |
 | **可选且边界清晰** | 必须显式传入 `NSH=yes`，且仅支持 AArch64；普通 X 构建不依赖 Rust 工具链。宿主明确记录覆盖范围，并限制栈、堆、输入与执行预算。 |
 
 > **范围说明。** 这是一个部分实现，不是完整的上游 NSH 发行版。响应式核心、
@@ -118,7 +118,7 @@ EwokOS X 窗口里运行原始 `.tsx`/`.ts` 源码，在 guest 内部完成 Type
                                             │ Widget++ / libx / graph
                      ┌──────────────────────▼───────────────────────┐
   EwokOS 桌面        │ xserverd · libx · libgraph · 字体 · 输入     │
-                     │ IPC_IO_FRAME · netd/socket · wolfSSL · zlib  │
+                     │ 帧呈现 · netd/socket · wolfSSL · zlib      │
                      │ FFmpeg（projects）· EWebView（projects）     │
                      └──────────────────────────────────────────────┘
 ```
@@ -195,9 +195,11 @@ NSH 不是在 JavaScript 里维护一个虚拟 DOM 再绘制。Signal 活在 Jav
 显示路径同样经过设计：
 
 - libx 通过 `/dev/x` 管理共享窗口缓冲和呈现；默认桌面使用异步交付。
-- 当 `fps_async` 关闭时，libx 会协商 `IPC_IO_FRAME`，并在可用时等待
-  `PX_PRESENT`。`test_nsh.py --sync` 验证这条 keyed 呈现路径；默认测试
-  观察到 `present=async`。
+- 内核提供 IPC 传输时，libx 可以协商 `IPC_IO_FRAME` 并等待 `PX_PRESENT`。
+  本 `origin-kernel` 分支不修改上游内核，因此该传输不可用：兼容层报告
+  legacy 模式与 `IPC_IO_FRAME=0`，libx 走共享内存回退。默认测试观察到
+  `present=async`；关闭 `fps_async` 后，`test_nsh.py --sync` 观察到阻塞的
+  `present=legacy`。
 - Canvas 只在绘制期间借用。损伤矩形和裁剪状态按窗口暂存；干净帧可以完全
   跳过绘制。
 
@@ -289,7 +291,7 @@ Widget++ 的映射刻意贴近上游 NSH 的控件模型：
   阴影、动画与过渡。
 - 多窗口桌面、托盘、通知、快捷键、存储代际、声音、视频、着色器、
   WebView 后端，以及上面列出的 Standard APIs。
-- 可选构建，以及覆盖 smoke、同步呈现、模块加载、TSX 编辑、Gallery、
+- 可选构建，以及覆盖 smoke、异步与阻塞遗留呈现、模块加载、TSX 编辑、Gallery、
   键盘、控件、稀疏更新、loopback、视频、WGSL、声音、桌面、存储和工具
   API 的 QEMU 验证套件。
 
@@ -308,6 +310,10 @@ Widget++ 的映射刻意贴近上游 NSH 的控件模型：
 - guest 数据目录是易失的；`standard.c` 把文件操作限制在 `/tmp/nsh`。
 - 宿主暴露 `nativeXwin*` 扩展，并刻意围绕 EwokOS 单线程 libx 事件循环
   设计；它不是通用 WebAssembly 或浏览器环境。
+- `origin-kernel` 不修改内核：内核侧 IPC mailbox/POSIX 传输不存在，因此
+  没有 keyed `IPC_IO_FRAME` 呈现与内核 IPC 审计。`libewoksys` 提供遗留兼容
+  桩（legacy 路由模式、空操作的 POSIX present 通知、遗留设备路由钩子与
+  DMA 缓冲区辅助），帧流水线改用共享内存呈现。
 
 ---
 
@@ -367,7 +373,7 @@ make -C system/xwin/apps/nsh ARCH=aarch64 HW=virt test-rust
 # 交互式 QEMU 冒烟测试（默认异步呈现）
 python3 porting.qemu/test_nsh.py
 
-# keyed IPC_IO_FRAME 呈现路径
+# 阻塞遗留呈现路径（关闭 fps_async）
 python3 porting.qemu/test_nsh.py --sync
 
 # 运行时 TSX 修改与模块解析检查
@@ -384,9 +390,10 @@ python3 porting.qemu/test_nsh_sound.py --output /tmp/ewok-sound
 ```
 
 `test_nsh.py` 运行 `/apps/nsh/nsh --smoke` 与上游 `App.test.tsx`，通过
-libx 依次按下 +1、+1 和 −1，并检查计数、像素哈希、帧能力、呈现模式和 IPC
-审计。典型串口标记包括像素哈希、`present=async` 或 `present=keyed`、
-`NSH_SMOKE_OK` 与 `audit_errors=0`。`--edit-tsx` 会启动第二个一次性镜像，
+libx 依次按下 +1、+1 和 −1，并检查计数、像素哈希、帧能力与呈现模式。
+在未修改的 `origin-kernel` 上，串口标记为 `IPC_IO_FRAME=0`、
+`present=async`（默认）或 `present=legacy`（`--sync`）以及
+`NSH_SMOKE_OK`。`--edit-tsx` 会启动第二个一次性镜像，
 把初始计数改为 40 并期望 41，证明同一个二进制可以执行新的 TSX 资源；
 `--modules` 会把示例拆成三个文件，覆盖相对导入、重复导入和循环导入。
 

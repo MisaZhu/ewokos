@@ -193,9 +193,11 @@ EwokOS fonts, builds a Taffy tree and uses the computed rectangles for
 both painting and hit testing. The canvas is borrowed only for that frame.
 
 libx handles shared window buffers and presentation through /dev/x. The
-default desktop uses asynchronous delivery. With fps_async disabled,
-libx negotiates IPC_IO_FRAME and waits for PX_PRESENT when available.
-The normal application honors the existing libx fallback policy.
+default desktop uses asynchronous delivery. On kernels with the IPC transport
+libx may negotiate IPC_IO_FRAME and wait for PX_PRESENT. This origin-kernel
+branch keeps the upstream kernel unchanged, so it reports legacy mode
+(IPC_IO_FRAME=0) and falls back to shared-memory presentation; with fps_async
+disabled the blocking path reports present=legacy.
 
 ## Verification
 
@@ -226,7 +228,8 @@ python3 porting.qemu/test_nsh_utilities.py --log /tmp/ewok-utilities.log
 The guest runs `/apps/nsh/nsh --smoke` and evaluates the original
 `App.test.tsx` against the mounted app. The test presses +1, +1 and −1
 through libx, then checks the count and history. The runner checks the
-pixel hashes, frame capability, presentation mode and IPC audit.
+pixel hashes, frame capability and presentation mode (IPC_IO_FRAME=0 with
+present=async or present=legacy on the unmodified kernel).
 `--edit-tsx` boots a second copy with the initial count changed to 40
 and the expected result to 41. Both boots use the same executable.
 `--modules` splits the example into three files in a temporary image

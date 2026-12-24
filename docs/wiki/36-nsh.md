@@ -89,7 +89,7 @@ What is actually in this port:
 | **Faster application iteration** | Edit TSX/TS resources, deploy them with the existing `/apps/nsh` binary, close and reopen the app. No C++ recompilation or bundler step is needed for UI changes. |
 | **Native integration, not a browser** | NSH uses xserverd windows, libx input and frame delivery, EwokOS fonts, graph drawing, Widget++ controls, and the same desktop shell as native apps. Controls live inside their window; adding a button does not create a separate xserverd window. |
 | **One design system for TSX and C++** | Widget++ Tailwind utilities work in both `nsh-xwin` TSX and native C++ widgets: colors, spacing, radius, typography, gradients, shadows, state variants, responsive breakpoints and transitions. |
-| **Platform capability testbed** | Building and running NSH exercises the kernel/libc IPC frame path (`IPC_IO_FRAME`), QuickJS static linking, loopback sockets/WebSocket, PCM sound, FFmpeg video, EWebView, Naga WGSL interpretation, persistent storage generations, and multi-surface desktop windows. |
+| **Platform capability testbed** | Building and running NSH exercises the libx frame path (using `IPC_IO_FRAME` when the kernel provides it, or the shared-memory legacy fallback on the unmodified kernel), QuickJS static linking, loopback sockets/WebSocket, PCM sound, FFmpeg video, EWebView, Naga WGSL interpretation, persistent storage generations, and multi-surface desktop windows. |
 | **Opt-in and bounded** | `NSH=yes` is required and only AArch64 is supported. A normal X build remains free of the Rust toolchain. The host documents partial coverage and enforces stack, heap, input and execution budgets. |
 
 > **Scope note.** This is a partial implementation, not a full upstream NSH
@@ -126,7 +126,7 @@ What is actually in this port:
                                             │ Widget++ / libx / graph
                      ┌──────────────────────▼───────────────────────┐
   EwokOS desktop     │ xserverd · libx · libgraph · fonts · input   │
-                     │ IPC_IO_FRAME · netd/socket · wolfSSL · zlib  │
+                     │ frame present · netd/socket · wolfSSL · zlib │
                      │ FFmpeg (projects) · EWebView (projects)      │
                      └──────────────────────────────────────────────┘
 ```
@@ -214,9 +214,12 @@ The display path is equally deliberate:
 
 - libx handles shared window buffers and presentation through `/dev/x`.
   The default desktop uses asynchronous delivery.
-- When `fps_async` is disabled, libx negotiates `IPC_IO_FRAME` and waits for
-  `PX_PRESENT` when available. `test_nsh.py --sync` exercises this keyed
-  presentation path; the default test observes `present=async`.
+- On kernels that provide the IPC transport, libx can negotiate
+  `IPC_IO_FRAME` and wait for `PX_PRESENT`. This `origin-kernel` branch keeps
+  the upstream kernel unchanged, so that transport is absent: the compatibility
+  layer reports legacy mode, `IPC_IO_FRAME=0`, and libx uses the shared-memory
+  fallback. The default test observes `present=async`; with `fps_async`
+  disabled, `test_nsh.py --sync` observes blocking `present=legacy`.
 - The canvas is borrowed only while painting. Damage rectangles and clip
   state are staged per window; clean frames can skip painting entirely.
 
@@ -313,7 +316,7 @@ Other gallery backends worth knowing:
 - Multi-window desktop, tray, notifications, shortcuts, storage generations,
   sound, video, shader and WebView backends, plus the Standard APIs listed
   above.
-- Opt-in build and a QEMU verification suite covering smoke, sync present,
+- Opt-in build and a QEMU verification suite covering smoke, async and blocking legacy present,
   module loading, editing TSX, gallery, keyboard, controls, sparse updates,
   loopback, video, WGSL, sound, desktop, storage and utility APIs.
 
@@ -338,6 +341,12 @@ Other gallery backends worth knowing:
 - The host exposes `nativeXwin*` extensions and is intentionally shaped to
   EwokOS's single-threaded libx event loop; it is not a general WebAssembly or
   browser environment.
+- `origin-kernel` does not modify the kernel: the kernel-side IPC mailbox and
+  POSIX transport are not present, so keyed `IPC_IO_FRAME` presentation and the
+  kernel IPC audit are unavailable. `libewoksys` supplies legacy compatibility
+  stubs (legacy router mode, no-op POSIX present signalling, legacy device
+  route hooks and DMA buffer helpers) and the frame pipeline uses shared-memory
+  presentation instead.
 
 ---
 
@@ -403,7 +412,7 @@ make -C system/xwin/apps/nsh ARCH=aarch64 HW=virt test-rust
 # Interactive QEMU smoke test (default async present)
 python3 porting.qemu/test_nsh.py
 
-# Keyed IPC_IO_FRAME presentation
+# Blocking legacy presentation (fps_async disabled)
 python3 porting.qemu/test_nsh.py --sync
 
 # Runtime TSX edit and module-resolution checks
@@ -421,9 +430,9 @@ python3 porting.qemu/test_nsh_sound.py --output /tmp/ewok-sound
 
 `test_nsh.py` runs `/apps/nsh/nsh --smoke` and the upstream `App.test.tsx`,
 presses +1, +1 and −1 through libx, and checks the count, pixel hashes,
-frame capability, presentation mode and IPC audit. Typical serial markers are
-`pixel hashes`, `present=async` or `present=keyed`, `NSH_SMOKE_OK` and
-`audit_errors=0`. `--edit-tsx` boots a second disposable copy with the initial
+frame capability and presentation mode. On the unmodified `origin-kernel` the
+serial markers are `IPC_IO_FRAME=0`, `present=async` (default) or
+`present=legacy` (`--sync`) and `NSH_SMOKE_OK`. `--edit-tsx` boots a second disposable copy with the initial
 count changed to 40 and expects 41, proving that the same binary executes new
 TSX resources. `--modules` splits the example into three files to exercise
 relative imports, duplicate imports and cycles.
