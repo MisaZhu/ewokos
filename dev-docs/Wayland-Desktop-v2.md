@@ -54,3 +54,6 @@
 ## 验收记录
 
 - P20 对照。AArch64 HVF，2560×1440，`test_wayland_p17_modes.py --hvf` 两次启动通过。覆盖三模式、标签、标题隐藏、Dock 计时、拖动吸附及重启保持。取[混合模式原图](Wayland-Desktop-v2-results/p20-hybrid.png)对照标题重复、顶栏密度、应用操作区及窗口间距。
+- P20 的 [主题设置](Wayland-Desktop-v2-results/p20-themes.png) 预览、取消、保存和重载，以及 P18 终端、文档、文件搜索和 UTF-8 往返通过。[拼音搜索](Wayland-Desktop-v2-results/p20-search.png) 通过后，旧 P15 脚本按固定坐标点击计算器时实际激活便笺。P17 默认新增固定项导致图标位置变化。仅在临时副本移出 P17 开关后，原始 P15 套件通过。新版 Dock 需要单独测量命中。
+- P20 [本机采样](Wayland-Desktop-v2-results/p20-baseline.json)。`test_wayland_p20_perf.py --hvf --samples 100 --idle 10`，来宾处理输入至首帧被显示输出接受，启动器、控制中心、工作区、窗口激活 P95 分别 22.815、21.525、8.012、10.847 ms。宿主机另有编译任务，结果供参考。
+- P21 原生主题第一批 `1a1d08b99`。P16、P19、P21 主机主题测试在 ASan 和 UBSan 下通过。交叉构建与发布校验通过；旧布局临时副本通过 P16 四窗口、主题预览取消、损坏配置、用户覆盖及重启保持测试。尚需与新版 Shell 一起复测。
