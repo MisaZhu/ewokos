@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from test_desktop import W, H, click, qmp
+from test_desktop import W, H, click, move, qmp
 from test_wayland_native import boot
 from test_wayland_p17_keys import Seat, arguments
 
@@ -33,6 +33,9 @@ def exercise(proc, work, _, timeout):
 
     def wallpaper(name):
         seat.wait("P14_SPACE space=2 move=0", seat.key("alt", "2"))
+        # Park the hardware cursor outside the comparison region. Its exact
+        # footprint is part of screendump, including the initial centre cursor.
+        move(proc, 80, H//2)
         seat.shot(name)
         path = work / "desktop.ppm"
         qmp(proc, "screendump", filename=str(path), format="ppm")
@@ -51,7 +54,7 @@ def exercise(proc, work, _, timeout):
         raise RuntimeError("Solid wallpaper did not replace Endor")
     style(1, 1, 790, 310)
     dawn = wallpaper("dawn")
-    if dawn in (original, solid):
+    if any(sum(a != b for a, b in zip(dawn, other)) < len(dawn)//4 for other in (original, solid)):
         raise RuntimeError("Missing distinct Dawn wallpaper")
     style(2, 0, 550, 364)
     style(3, 1, 990, 418)
