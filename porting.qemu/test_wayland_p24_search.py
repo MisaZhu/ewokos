@@ -33,6 +33,8 @@ def exercise(proc, work, _, timeout):
         click(proc, (2*x, 2*y))
         time.sleep(.28)
 
+    editor = True
+
     def text_pixels():
         time.sleep(.3)
         dest = work/'doc.ppm'
@@ -40,10 +42,12 @@ def exercise(proc, work, _, timeout):
         data = dest.read_bytes().split(b'\n', 3)[3]
         if len(data) != W*H*3:
             raise RuntimeError('Expected 2560x1440')
+        if editor:
+            return b''.join(data[3*(row*W+570):3*(row*W+820)] for row in range(306, 351))
         return b''.join(data[3*(row*W+40):3*(row*W+290)] for row in range(380, 425))
 
     def edit(text):
-        tap(100, 308)
+        tap(430 if editor else 100, 308)
         s.key('ctrl', 'a')
         for ch in text:
             s.key(ch)
@@ -66,7 +70,7 @@ def exercise(proc, work, _, timeout):
     query('2+3*6')
     s.shot('expression')
     s.wait('P24_ANSWER copied', s.key('ret'))
-    tap(100, 308)
+    tap(430 if editor else 100, 308)
     s.key('ctrl', 'a')
     s.key('ctrl', 'v')
     if twenty != text_pixels():
@@ -87,20 +91,24 @@ def exercise(proc, work, _, timeout):
     s.wait('P11_READY key=files ', start)
     s.wait('P14_COMMIT app=8 x=4 y=184 w=2552', start)
     time.sleep(.65)
+    editor = False
     s.shot('opened')
-    tap(100, 308)
+    tap(430 if editor else 100, 308)
     s.key('end')
-    if text_pixels() != twenty:
+    # Files uses a plain text area while the code editor has a gutter.
+    # Compare to the same known text entered in Files at identical geometry.
+    first = text_pixels()
+    if first != edit('20'):
         raise RuntimeError('Files did not open the requested content')
     unsaved = edit('changed')
     enter('seedtwo', 'P24_DOCUMENT delivered')
     s.wait('P18_TAB active=1')
     s.shot('second')
-    if text_pixels() == unsaved:
+    if unsaved == first or text_pixels() == unsaved:
         raise RuntimeError('Second document did not open')
     enter('seedone', 'P24_DOCUMENT delivered')
     s.wait('P18_TAB active=0')
-    tap(100, 308)
+    tap(430 if editor else 100, 308)
     s.key('end')
     if text_pixels() != unsaved:
         raise RuntimeError('Opening a file overwrote an unsaved tab')
@@ -109,8 +117,9 @@ def exercise(proc, work, _, timeout):
     s.shot('recent')
     s.key('esc')
     # Search and switch to the prior workspace through the actual window command.
+    editor = True
     enter('window editor', 'P15_ACTION source=8 op=15 ')
-    tap(100, 308)
+    tap(430 if editor else 100, 308)
     s.key('end')
     if draft != text_pixels():
         raise RuntimeError('The Editor draft changed')

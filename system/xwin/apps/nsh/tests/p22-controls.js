@@ -89,7 +89,8 @@ nshCommit("",2);
 nshCommit("中文\t\r\nabc",0);
 assert.equal(nshCopyText(),"中文\t\nabc");
 frame();
-const text=()=>list.items[target][13].lines.map(l=>l[4]);
+const text=()=>list.items[target][13].lines
+  .filter(l=>app!=="editor"||l[0]>=list[target].editor.x).map(l=>l[4]);
 assert.deepEqual(text(),["中文    ","abc"]);
 assert.equal(nshEditor(),token);
 nshCommit("",2);
