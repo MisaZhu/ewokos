@@ -783,15 +783,17 @@ void p11_theme(int value) {
     JSValue arg=JS_NewBool(ctx,dark);
     call("p11ThemeChanged",1,&arg,NULL);
 }
+static void install_language(JSValue global) {
+    const char *lang=getenv("NSH_LANG");
+    if(!lang) lang=getenv("LANG");
+    JS_SetPropertyStr(ctx,global,"p11Chinese",JS_NewBool(ctx,lang && !strncmp(lang,"zh",2)));
+}
 static void p11_install(JSValue global) {
     if(!p11) return;
     dark=dark_pref();
-    const char *lang=getenv("NSH_LANG");
-    if(!lang) lang=getenv("LANG");
     const char *page=getenv("EW_SETTINGS_PAGE");
     JS_SetPropertyStr(ctx,global,"p15Fonts",JS_NewBool(ctx,page && !strcmp(page,"fonts")));
     JS_SetPropertyStr(ctx,global,"p11Dark",JS_NewBool(ctx,dark));
-    JS_SetPropertyStr(ctx,global,"p11Chinese",JS_NewBool(ctx,lang && !strncmp(lang,"zh",2)));
     if(p11_daily_install) p11_daily_install(ctx,global,p11->key);
     if(p11_online_install) p11_online_install(ctx,global,p11->key);
     if(p11_desktop_install) p11_desktop_install(ctx,global,p11->key);
@@ -854,6 +856,7 @@ int nsh_open(const char *path) {
         JS_SetPropertyStr(ctx,global,"p12Font",JS_NewInt32(ctx,dpi_font()));
         JS_SetPropertyStr(ctx,global,"p12Touch",JS_NewBool(ctx,dpi_touch()));
     }
+    if(p11 || !strcmp(path,NSH_ACTIVITY_ENTRY)) install_language(global);
     p11_install(global);
     nsh_cache_init(ctx,global,directory);
     JS_SetPropertyStr(ctx,global,"nativeFeature",JS_NewCFunction(ctx,feature,"nativeFeature",1));
