@@ -145,7 +145,9 @@ function key(value,ctrl,shift,repeat){
   const code={8:"\x7f",9:"\t",13:"\n",27:"\x1b",256:"\x1b[H",257:"\x1b[F",258:"\x1b[3~"}[value];
   if(code)return send(code);
   if(ctrl&&value>=64&&value<=127)return send(String.fromCharCode(value&31));
-  if(!ctrl&&value>=32&&value<=126)send(String.fromCharCode(value));
+  // Wayland sends both evdev transitions and a committed text event.
+  // Printable text, including IME input, enters through commit() only.
+  if(!globalThis.nativeWayland&&!ctrl&&value>=32&&value<=126)send(String.fromCharCode(value));
 }
 function Grid({rows,cols,cell,height}){
   revision();

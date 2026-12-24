@@ -63,6 +63,11 @@ wide();
 const generation=nshEditor();
 assert(generation);
 nshCommit("",2);
+if(app==="terminal"){
+  keyEvent(65,true,true,false);
+  keyEvent(65,false,true,false);
+  assert.equal(nshCopyText(),"","physical key must not duplicate UTF-8 commit");
+}
 nshCommit("Aé中🙂",0);
 wide();
 assert.equal(app==="terminal"?nshCopyText():field().value,"Aé中🙂");
