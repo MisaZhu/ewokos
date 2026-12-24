@@ -7,6 +7,7 @@ const records=call("library"), ready=Array.isArray(records);
 const library=signal(ready?records.sort((a,b)=>b.rev-a.rev):[]);
 const latest=library()[0], text=signal(latest?.text||""), id=signal(latest?.id??-1);
 const pending=signal(false), page=signal(0), preview=signal(false), size=signal(17);
+const confirm=signal(false);
 const query=signal(""), recent=signal(false), drawer=signal(false), menu=signal(false);
 const failure=signal(""), notice=signal(ready&&records.damaged?
   tr("Damaged version skipped","已跳过损坏版本"):"");
@@ -131,12 +132,31 @@ function Markdown(){
       <IconButton icon="right" label={tr("Next","下一页")} disabled={start/48+1>=pages} onPress={()=>page.set(page()+1)}/></Row>}
   </View>;
 }
+function erase(){
+  confirm.set(false);
+  const result=call("erase",String(id()));
+  if(result!==id()){
+    notice.set(result===-2?tr("Changed on disk","磁盘内容已改变"):tr("Could not delete","删除失败"));
+    return;
+  }
+  library.set(library().filter(r=>r.id!==id()));
+  choose(library()[0]||null);
+}
 function Actions({width,height}){
   const c=colors(), w=Math.min(324,width-24);
   const button={height:44,flex:1,paddingHorizontal:2};
+  if(confirm())return <View style={{position:"absolute",left:0,top:0,right:0,bottom:0,
+    alignItems:"center",justifyContent:"center",backgroundColor:"#00000066"}}>
+    <View style={{width:w,padding:12,gap:12,backgroundColor:c.panel,borderRadius:c.radius}}>
+      <Label text={tr("Delete both versions permanently?","永久删除便笺的两个版本？")} style={{fontWeight:"bold"}}/>
+      <Label text={title(text())} muted style={{numberOfLines:1}}/>
+      <Row><Button style={button} label={tr("Cancel","取消")} onPress={()=>confirm.set(false)}/>
+        <Button danger style={button} label={tr("Delete","删除")} onPress={erase}/></Row>
+    </View>
+  </View>;
   return <View style={{position:"absolute",left:0,top:0,right:0,bottom:0,backgroundColor:"#00000066"}}
     onPress={()=>menu.set(false)}>
-    <View style={{position:"absolute",right:12,top:8,width:w,height:Math.min(height-16,300),
+    <View style={{position:"absolute",right:12,top:8,width:w,height:Math.min(height-16,356),
       backgroundColor:c.panel,borderRadius:c.radius,padding:12,gap:8}}>
       <Row><Label text={tr("Note","便笺")} style={single}/><IconButton icon="close" label={tr("Close","关闭")}
         style={square} onPress={()=>menu.set(false)}/></Row>
@@ -156,6 +176,8 @@ function Actions({width,height}){
             <IconButton style={square} icon="plus" label={tr("Larger","放大")} disabled={size()>=27} onPress={()=>size.set(size()+2)}/>
           </Row>
           <Button style={{height:44}} label={preview()?tr("Plain text","纯文本"):tr("Markdown preview","Markdown 预览")} onPress={toggle}/>
+          {id()>=0&&!failure()&&<Button danger style={{height:44}} label={tr("Delete note","删除便笺")}
+            onPress={()=>{if(save()){menu.set(false);confirm.set(true);}}}/>}
           {!!failure()&&<Button danger style={{height:44}} label={tr("Discard and close","放弃更改并关闭")} onPress={()=>{call("dirty","0");currentWindow()?.close();}}/>}
         </View>
       </Scroll>
@@ -169,8 +191,8 @@ function App(){
     pending()?tr("Saving…","保存中…"):id()<0?tr("New note","新便笺"):tr("Saved","已保存"));
   return <View style={{flex:1,backgroundColor:c.bg,paddingLeft:wide?240:0}}
     captureKeys={["escape","ctrl+n","ctrl+s","ctrl+f"]}
-    onKeyDown={e=>{if(e.key==="escape"){menu.set(false);drawer.set(false);}
-      else if(e.modifiers.control&&!e.repeat)shortcut(e);}}>
+    onKeyDown={e=>{if(e.key==="escape"){menu.set(false);drawer.set(false);confirm.set(false);}
+      else if(!confirm()&&e.modifiers.control&&!e.repeat)shortcut(e);}}>
     <View style={{padding:12,gap:8,flex:1}}>
       <Row style={{height:44,gap:8}}>
         {!wide&&<IconButton icon="list" label={tr("Library","便笺库")} style={square} onPress={()=>drawer.set(true)}/>}
@@ -182,7 +204,7 @@ function App(){
         <IconButton icon="more" label={tr("Actions","操作")} style={square} onPress={()=>menu.set(true)}/>
       </Row>
       {preview()?<Markdown/>:
-        <Field testID={field()} nativeEditor multiline onShortcut={shortcut}
+        <Field testID={field()} nativeEditor multiline onShortcut={e=>{if(!confirm())shortcut(e);}} readOnly={confirm()}
           onContextMenu={()=>menu.set(true)} onLongPress={()=>menu.set(true)}
           onLimit={()=>notice.set(tr("Note too large","便笺过大"))}
           value={text()} placeholder={tr("Start typing…","开始输入…")} onChange={change}
@@ -193,7 +215,7 @@ function App(){
       </Row>}
     </View>
     {(wide||drawer())&&<Library width={wide?240:width}/>}
-    {menu()&&<Actions width={width} height={height}/>}
+    {(menu()||confirm())&&<Actions width={width} height={height}/>}
   </View>;
 }
 mount(()=><Window id="main" renderer="nsh-xwin">{App}</Window>);
