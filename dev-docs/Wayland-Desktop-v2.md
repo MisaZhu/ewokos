@@ -135,3 +135,13 @@ P26 完成后，注入副本另通过 P17、P18、P19 触屏操作回归，包�
 
 - [编辑器说明](Wayland-P28-editor.md) · [项目树和查找替换](Wayland-Desktop-v2-results/p28-editor.png)。六标签、独立历史、自动缩进、行号、可见行词法着色。验证替换、撤销、重做、手动和可选自动保存、关闭未命名草稿时取消。主机测试覆盖后台标签和外部修改冲突。
 - [便笺说明](Wayland-P28-notes.md) · [搜索](Wayland-Desktop-v2-results/p28-notes.png) · [确认删除](Wayland-Desktop-v2-results/p28-delete.png)。QEMU 验证 Markdown、自动保存、两次启动、查找切回和删除确认。对临时磁盘离线回读，确认被删除便笺的两个版本均已移除。主机 ASan、UBSan 验证损坏回退、冲突、失败保留和槽位复用。每用户 64 篇，每篇和编辑器单文档均为 65,535 UTF-8 字节。便笺的自动保存有延迟，突然断电可能丢失尚未写入的修改。
+
+P28 另通过 P17 触摸注入与[四项延迟测试](Wayland-Desktop-v2-results/p28-measured.json)。每项 100 次，启动器、控制中心、工作区及窗口激活的 P95 分别为 21.759、21.907、10.422、10.115 ms。
+
+### P29 日常应用和系统界面
+
+第一批通过 AArch64 HVF。六组视口和缩放、P15 与 P23 在 release-1n5kwbhj 通过，P17 模式和 P15 Shell 恢复在 release-l3g5kfq4 通过。修订后 release-tifitdbv 通过 Daily、Online，release-obkawb9i 通过 Media、P21 和 P22。三组主机组件测试覆盖月界、重复色值、凭据清除、失败重试和窄屏等分支。
+
+- [计算器、日历和调色板](Wayland-P29-daily.md)。在[历史](Wayland-Desktop-v2-results/p29-history.png)和[主题色](Wayland-Desktop-v2-results/p29-theme.png)复制后粘贴到便笺，验证算式结果和颜色值。修正相同颜色多选与不足六周时摘要上移。[键盘选日](Wayland-Desktop-v2-results/p29-next-day.png)。
+- [网络和浏览器](Wayland-P29-online.md)。隔离网络下访问[本地 HTTP 文章](Wayland-Desktop-v2-results/p29-article.png)、链接、历史、刷新，及 HTTPS 不可用提示。[缺少无线设备](Wayland-Desktop-v2-results/p29-adapter.png)时可重扫。连接成功由主机模拟，未验证无线硬件。
+- [图片和媒体](Wayland-P29-media.md)。缩略图、[缩放](Wayland-Desktop-v2-results/p29-zoom.png)、平移、适应、下一张、JPEG、损坏 PNG 和随附 MP4 的暂停、[定位](Wayland-Desktop-v2-results/p29-seek.png)、重播。修正共享滑块的圆点停留在起点，增加位置断言。使用静音模式，未验证音频输出。
