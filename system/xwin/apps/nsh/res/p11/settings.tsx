@@ -1,138 +1,98 @@
-import { View, mount, signal, Scroll, windowSize } from "nsh";
+import { View, Canvas, Path2D, mount, signal, Scroll, windowSize } from "nsh";
 import { Window } from "nsh/desktop";
-import { Page, Button, Label, Row, Card, colors, tr, presets } from "@ewok/ui";
+import { Button, IconButton, Field, Label, Row, colors, tr } from "@ewok/ui";
 import { Showcase } from "./showcase";
+import { Appearance, Display } from "./appearance";
+import { Preferences, refresh, snapshot, resetEditor } from "./preferences";
 
-const call=(globalThis as any).nativeDaily;
-const enabled=!!(globalThis as any).p12Active;
-const display=signal(enabled && !!(globalThis as any).p15Fonts),draft=signal(enabled?call("dpi"):3111),message=signal("");
-function choose(place:number,n:number) {
-  draft.set(draft()+(n-Math.floor(draft()/place)%10)*place);
-  message.set("");
-}
-function save(){
-  message.set(call("dpi-save",String(draft()))?
-    tr("Saved for next session","已保存，下次会话生效"):tr("Could not save","保存失败"));
-}
-function Options({children}) {
-  if(windowSize().height<500)return <Scroll style={{flex:1}}>
-    <View style={{gap:8}}>{children}</View>
-  </Scroll>;
-  return <View style={{gap:8}}>{children}</View>;
-}
-function Display(){
-  const code=draft();
-  const toggle=(place:number,label:string)=>{
-    const selected=Math.floor(code/place)%10;
-    return <Row>
-      <Label text={label} style={{flex:1}}/>
-      <Button primary={!!selected} label={selected?tr("On","开"):tr("Off","关")}
-        style={{width:100}} onPress={()=>choose(place,1-selected)}/>
-    </Row>;
-  };
-  return <Page title={tr("Display and fonts","显示与字体")}>
-    <Options><Card>
-      <Label text={tr("Display scale","显示缩放")}/>
-      <Row>{[100,150,200].map((s,i)=>
-        <Button key={s} style={{flex:1}} primary={Math.floor(code/1000)===i+1}
-          label={s+"%"} onPress={()=>choose(1000,i+1)}/>)}</Row>
-      <Label text={tr("Text size","字体大小")}/>
-      <Row>{[90,100,110,120,130].map((s,i)=>
-        <Button key={s} style={{flex:1,paddingHorizontal:0}} primary={Math.floor(code/100)%10===i}
-          label={s+"%"} onPress={()=>choose(100,i)}/>)}</Row>
-      {toggle(10,tr("Touch optimization","触摸优化"))}
-      {toggle(1,tr("Large window controls","大尺寸窗口按钮"))}
-    </Card></Options>
-    <Label text={message()||tr("Applies next Wayland session","下次 Wayland 会话生效")}/>
-    <Row>
-      <Button label={tr("Back","返回")} onPress={()=>display.set(false)}/>
-      <Button label={tr("Defaults","默认值")} onPress={()=>{draft.set(3111);message.set("");}}/>
-      <Button primary label={tr("Save","保存")} onPress={save}/>
-    </Row>
-  </Page>;
-}
-const themes=signal(false),showcase=signal(false);
-function Themes(){
-  const t=colors(), id=t.id??0;
-  const result=signal("");
-  function send(op:string,n=0) {
-    const ok=call("theme",op,String(n));
-    result.set(!ok?tr("Theme rejected","无法加载主题"):op==="apply"?tr("Saved","已保存"):"");
-    return ok;
+const call=globalThis.nativeDaily;
+const page=signal(globalThis.p15Fonts?"display":""), search=signal(""), error=signal("");
+const started=signal(false);
+const sidebar=228;
+const categories=[
+  ["appearance","Appearance","外观","theme color wallpaper icons endor zhuti bizhi 主题 配色 壁纸 图标","M12 2A10 10 0 1 0 12 22A3 3 0 0 0 15 19V16H18A4 4 0 0 0 22 12A10 10 0 0 0 12 2 M6 11H9 M10 7H13 M15 10H18"],
+  ["display","Display and fonts","显示与字体","dpi scale touch resolution font size 缩放 分辨率 触摸 字号 ziti","M2 4H22V17H2Z M12 17V20 M6 21H18"],
+  ["desktop","Desktop","桌面","top bar date clock dock pinned mode profile tablet hybrid 顶栏 时间 日期 固定 模式 平板 桌面 混合","M2 4H22V20H2Z M2 9H22 M8 16H16"],
+  ["workspace","Workspaces","工作区","workspace layout smart tile float scroll 布局 智能 平铺 浮动 滚动","M2 4H10V20H2Z M14 4H22V10H14Z M14 14H22V20H14Z"],
+  ["input","Input","输入","keyboard touch ime pinyin chinese 输入法 拼音 软键盘 触控 中文","M2 5H22V19H2Z M5 10H7 M9 10H11 M13 10H15 M17 10H19 M7 15H17"],
+  ["shortcuts","Shortcuts","快捷键","keyboard bindings hotkey help 键盘 按键 绑定 帮助","M8 8H5A3 3 0 1 1 8 5V19A3 3 0 1 1 5 16H19A3 3 0 1 1 16 19V5A3 3 0 1 1 19 8H8"],
+  ["network","Network","网络","wifi wi-fi wlan internet ip 无线 联网","M2 9Q12 -1 22 9 M5 13Q12 6 19 13 M8 17Q12 13 16 17 M11 20H13"],
+  ["power","Power and sound","电源与声音","sleep battery brightness volume audio lock 待机 睡眠 电池 亮度 音量 锁屏","M2 6H19V18H2Z M22 10V14 M6 10V14 M10 10V14"],
+  ["apps","Applications","应用","launch dock pin running start 启动 固定 运行","M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 17H22 M18 13V21"],
+  ["plugins","Plugins","插件","extension permission 权限 扩展","M8 2V8 M16 2V8 M5 8H19V12L15 17H9L5 12Z M12 17V22"],
+  ["session","Session","会话","restore save 恢复 保存","M4 3V10H11 M4 10A9 9 0 1 1 5 18 M12 7V13L16 15"],
+  ["about","About","关于","ewokos version system device memory cpu uptime 系统 设备 版本 内存","M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12 M12 10V18 M12 6V8"]
+];
+function navigate(id){
+  if(colors().preview&&!call("theme","cancel","0")){
+    error.set(tr("Could not cancel preview. Try again.","预览撤销失败，请重试。"));
+    return;
   }
-  const narrow=windowSize().width<426,cols=narrow?1:2;
-  const names=[tr("Light","浅色"),"Endor Classic",tr("Dark","深色"),tr("High contrast","高对比度"),
-    ...presets.slice(4,9),tr("Import colors.toml","导入 colors.toml")];
-  const swatch=["#2462be","#136246","#87bdff","#ffff00","#9ccfa6","#7aa2f7","#cba6f7","#fabd2f","#88c0d0",t.muted];
-  return <Page title={tr("Themes","主题")}>
-    <Row style={{gap:8}}>
-      <Button label={tr("Back","返回")} style={{width:68,paddingHorizontal:2}} onPress={()=>{if(!t.preview||send("cancel"))themes.set(false);}}/>
-      <Button label={tr("Reload","重载")} style={{width:76,paddingHorizontal:2}} onPress={()=>send("reload")}/>
-      <Button label={tr("Cancel","取消")} style={{width:76,paddingHorizontal:2}} onPress={()=>send("cancel")}/>
-      <Button primary label={tr("Apply","应用")} style={{width:68,paddingHorizontal:2}} onPress={()=>send("apply",id)}/>
+  error.set("");
+  resetEditor();
+  search.set("");
+  page.set(id);
+  refresh();
+}
+function update(){
+  const values=call("query");
+  if(values?.[4])navigate("display");
+  else if(!snapshot()||["desktop","workspace","input","apps","power","network","about"].includes(page()))refresh();
+}
+function Navigation({active,width}){
+  const c=colors(), query=search().trim().toLowerCase();
+  const matches=categories.filter(item=>item.slice(0,4).join(" ").toLowerCase().includes(query));
+  return <View style={{width,padding:12,gap:12,backgroundColor:c.panel}}>
+    <Row style={{height:44,gap:8}}>
+      <Field style={{flex:1,height:44,backgroundColor:c.bg}} placeholder={tr("Search","搜索设置")}
+        value={search()} onChange={search.set} onKeyPress={e=>{if(e.key==="Escape")search.set("");else if(e.modifiers?.control&&e.key===",")navigate("");}}
+        onSubmit={()=>{if(matches.length)navigate(matches[0][0]);}}/>
+      {search()?<IconButton icon="close" label={tr("Clear","清空")} onPress={()=>search.set("")} style={{height:44,width:44}}/>:
+        <IconButton icon="grid" label={tr("Ewok UI","界面组件")} onPress={()=>navigate("gallery")} style={{height:44,width:44}}/>}
     </Row>
-    <Options>{Array.from({length:Math.ceil(names.length/cols)},(_,row)=>
-      <Row key={row} style={{gap:8}}>
-        {names.slice(row*cols,row*cols+cols).map((name,col)=>{
-          const i=row*cols+col;
-          return <Button key={i} label={name} primary={id===i} style={{width:192,paddingHorizontal:4,justifyContent:"flex-start"}}
-            onPress={()=>send("preview",i)}>
-            <View style={{width:16,height:16,borderRadius:8,borderWidth:1,borderColor:t.border,backgroundColor:swatch[i]}}/>
-            <Label text={name} style={{flex:1,color:id===i?t.on_accent:t.ink,numberOfLines:1}}/>
+    <Scroll key={query?"matches":"all"} touchScroll style={{flex:1}}>
+      <View style={{gap:4}}>
+        {!matches.length&&<Label muted text={tr("No matches","未找到相关设置")}/>}
+        {matches.map(([id,en,zh,_,path])=>{
+          const selected=id===active,ink=selected?c.on_accent:c.ink;
+          const label=tr(en,zh);
+          return <Button key={id} primary={selected} label={label} onPress={()=>navigate(id)}
+            style={{height:44,paddingHorizontal:8,gap:10,borderColor:selected?c.accent:c.panel,justifyContent:"flex-start"}}>
+            <Canvas style={{width:20,height:20,pointerEvents:"none"}} draw={(ctx,{width})=>{
+              ctx.scale(width/24,width/24);
+              ctx.strokeStyle=selected?ink:c.muted;
+              ctx.lineWidth=1.8;
+              ctx.stroke(new Path2D(path));
+            }}/>
+            <Label size={globalThis.p12Font>110&&width===sidebar?13:15} text={label}
+              style={{color:ink,flex:1,numberOfLines:1,fontWeight:selected?"bold":"normal"}}/>
           </Button>;
         })}
-      </Row>)}
-    </Options>
-    <Label muted text={result()||(t.preview?tr("Preview","预览中"):tr("Select to preview","点击预览"))}/>
-  </Page>;
+      </View>
+    </Scroll>
+  </View>;
 }
-function App() {
-  const values=signal([-1,-1,-1,0]),initial=signal<number[]|null>(null);
-  function refresh() {
-    const next=call("query");
-    if(enabled && next[4])display.set(true);
-    if(next[0]>=0&&!initial()) initial.set(next);
-    if(next.join()!==values().join()) values.set(next);
-  }
-  // Unlike setInterval, NSH timeouts do not occupy a stable hook slot.
-  // Schedule initial queries once so settings replies cannot rearm them.
-  const started=signal(false);
+function App(){
   if(!started()){
     started.set(true);
-    setTimeout(refresh,20);
-    setTimeout(refresh,180);
+    setTimeout(update,20);
+    setTimeout(update,180);
   }
-  setInterval(refresh,750);
-  function change(i:number,v:number) {
-    call("set",String(i),String(Math.min(100,Math.max(0,v))));
-    setTimeout(refresh,160);
-  }
-  function restore() {
-    initial()?.slice(0,3).forEach((v,i)=>{if(v>=0&&v!==values()[i])change(i,v);});
-  }
-  if(showcase()) return <Showcase onClose={()=>showcase.set(false)}/>;
-  if(display()) return <Display/>;
-  if(themes()) return <Themes/>;
-  return <Page title={tr("Desktop settings","桌面设置")}>
-    <Row>
-      <Button icon="grid" label={tr("Ewok UI","界面组件")} onPress={()=>showcase.set(true)}/>
-      <Button icon="settings" label={tr("Themes","主题")} onPress={()=>themes.set(true)}/>
-    </Row>
-    <Options>{[tr("Appearance","外观"),tr("Volume","音量"),tr("Brightness","亮度")].map((name,i)=>{
-      const v=values()[i];
-      return <Card key={i}><Row>
-        <Label text={name} style={{flex:1}}/>
-        {!initial()?<Label muted text={tr("Loading...","正在加载...")}/>:v<0?<Label muted text={tr("Unavailable","不可用")}/>:i===0?
-          <Row><Button label={tr("Light","浅色")} primary={!v} onPress={()=>change(i,0)}/>
-          <Button label={tr("Dark","深色")} primary={!!v} onPress={()=>change(i,1)}/></Row>:
-          <Row><Label text={v+"%"}/>{(i===1||!!values()[3])&&[-10,10].map(delta=>
-            <Button label={delta<0?"-10":"+10"} onPress={()=>change(i,v+delta)}/>)}</Row>}
-      </Row></Card>;
-    })}</Options>
-    {enabled?<Row>
-      <Button label={tr("Restore",windowSize().width<520?"恢复":"恢复初始设置")} onPress={restore}/>
-      <Button primary label={tr("Display and fonts","显示与字体")} onPress={()=>display.set(true)}/>
-    </Row>:<Button label={tr("Restore",windowSize().width<520?"恢复":"恢复初始设置")} onPress={restore}/>}
-  </Page>;
+  setInterval(update,1200);
+  const width=windowSize().width,wide=width>=768;
+  const id=page()||(wide?"appearance":"");
+  const back=()=>navigate("");
+  const props={width:wide?width-sidebar:width,onClose:back,prefs:snapshot()};
+  const entry=categories.find(c=>c[0]===id);
+  return <View style={{flex:1,backgroundColor:colors().bg}} captureKeys={["ctrl+,"]}
+    onKeyDown={e=>{if(e.modifiers.control&&e.key===","&&!e.repeat)back();}}>
+    {error()&&<Label text={error()} style={{padding:8,color:colors().danger}}/>}
+    {id==="gallery"?<Showcase onClose={back}/>:
+      <View style={{flex:1,flexDirection:"row"}}>
+        {(wide||!id)&&<Navigation active={id} width={wide?sidebar:width}/>}
+        {id==="appearance"?<Appearance {...props}/>:id==="display"?<Display {...props}/>:
+          entry?<Preferences {...props} title={tr(entry[1],entry[2])} id={id} navigate={navigate}/>:null}
+      </View>}
+  </View>;
 }
 mount(()=><Window id="main" renderer="nsh-xwin">{App}</Window>);
