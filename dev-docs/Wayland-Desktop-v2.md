@@ -145,3 +145,10 @@ P28 另通过 P17 触摸注入与[四项延迟测试](Wayland-Desktop-v2-results
 - [计算器、日历和调色板](Wayland-P29-daily.md)。在[历史](Wayland-Desktop-v2-results/p29-history.png)和[主题色](Wayland-Desktop-v2-results/p29-theme.png)复制后粘贴到便笺，验证算式结果和颜色值。修正相同颜色多选与不足六周时摘要上移。[键盘选日](Wayland-Desktop-v2-results/p29-next-day.png)。
 - [网络和浏览器](Wayland-P29-online.md)。隔离网络下访问[本地 HTTP 文章](Wayland-Desktop-v2-results/p29-article.png)、链接、历史、刷新，及 HTTPS 不可用提示。[缺少无线设备](Wayland-Desktop-v2-results/p29-adapter.png)时可重扫。连接成功由主机模拟，未验证无线硬件。
 - [图片和媒体](Wayland-P29-media.md)。缩略图、[缩放](Wayland-Desktop-v2-results/p29-zoom.png)、平移、适应、下一张、JPEG、损坏 PNG 和随附 MP4 的暂停、[定位](Wayland-Desktop-v2-results/p29-seek.png)、重播。修正共享滑块的圆点停留在起点，增加位置断言。使用静音模式，未验证音频输出。
+
+第二批在 `7790da37a` 的 release-zmxlb0kt 通过 Activity、IME、Capture。旧版 P17 IME、键位冲突、独立触摸注入及 P18 截图也已回归。P18 Daily 验证跨应用 UTF-8 往返，P19 UI 验证插件热更新和锁屏隔离。
+
+- [活动监视器](Wayland-P29-activity.md)的五个分页、暂停、排序、过滤、[详情](Wayland-Desktop-v2-results/p29-activity.png)与 Esc。首次测试发现 Esc 连带退出整个进程，已修复并检查原行保持选中。结束进程仅模拟 PID 复用、取消和失败处理，未实际终止用户进程。
+- [截图与对话框](Wayland-P29-capture.md)。[区域遮罩](Wayland-Desktop-v2-results/p29-selection.png)、标注、撤销、移动工具栏、保存及取消。[确认](Wayland-Desktop-v2-results/p29-confirm.png)、恢复失败、键盘焦点及底层隔离。
+- [输入法](Wayland-P29-ime.md)。[中文高对比](Wayland-Desktop-v2-results/p29-ime.png)、浅色和森林，验证软键反馈、候选分页、词组整行点击、焦点变化取消、便笺持久化。测试修正了保存日志中首个槽位编号从 0 开始的判断。沿用原词典。
+- 旧更新脚本通过 P19 → 新版 → P19。首次用 P20 代替 P19 时，脚本通过菜单缺失识别旧版，实际 P20 已有该菜单。增加 `--previous-p20` 选项后，以 release-xmdlyl51 为起点，P20 → 新版 → P20 三次启动检查顶栏像素、编辑器几何和会话保存。破坏临时清单后更新被拒绝且选择器不变。
