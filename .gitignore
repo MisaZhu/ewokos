@@ -41,3 +41,6 @@ system/basic/libs/dl/arm/gen/dl_export.c
 system/basic/libs/dl/x86/gen/dl_export.c
 system/basic/libs/dl/riscv/gen/dl_export.c
 system/basic/libs/dl/arm/gen/dl_export.c
+
+system/network/libs/socket/*/unixsocktest
+system/network/libs/socket/*/servicecheck
