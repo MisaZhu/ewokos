@@ -1,4 +1,4 @@
-"""Check 200% native fallback content and pointer targets on a private P15 disk."""
+"""Check 200% native fallback content and pointer targets on private P15 and P17+ disks."""
 import argparse
 import json
 from pathlib import Path
@@ -39,14 +39,21 @@ def exercise(proc, work, _, timeout):
         return b''.join(data[3*(row*W+x):3*(row*W+x+w)] for row in range(y, y+h))
 
     def launch(idx, app):
-        click(proc, (W//2 + (70 if idx else -70), H-100))
+        # P17 pins Terminal before Counter, Notes and Calculator.
+        click(proc, (W//2 + idx*140 - (0 if p17 else 70), H-100))
         wait('P16_NATIVE key='+app+' scale=200 ')
         wait('APP_READY '+app)
         wait('P16_APP key='+app+' ')
-        return map(int, wait(rf'SHELL_WINDOW {idx} 1 (\d+) (\d+) (\d+) (\d+)'))
+        rect = wait(rf'SHELL_WINDOW {idx} 1 (\d+) (\d+) (\d+) (\d+)')
+        if p17 and app == 'notes':
+            # Notes commits a second buffer after it is tiled. Calculator
+            # stays floating. Never use the pre-tile buttons for a tiled app.
+            rect = wait(r'P14_COMMIT app=1 x=(\d+) y=(\d+) w=(\d+) h=(\d+)')
+        return map(int, rect)
 
     wait('WL_DPI scale=200 ')
     wait('P15_READY modules=255 ')
+    p17 = 'P17_INIT ' in (work/'serial.log').read_text(errors='replace')
     time.sleep(.35)
     x, y, w, h = launch(0, 'notes')
     if w < 1000 or h < 720:
