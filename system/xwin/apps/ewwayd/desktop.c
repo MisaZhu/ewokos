@@ -39,7 +39,10 @@ static int publish(peer_t *p,word nonce) {
 static int publish_theme(peer_t *p,word nonce) {
     word data[1+sizeof(ew_theme_t)/sizeof(word)];
     data[0]=nonce;
-    memcpy(data+1,theme_current(),sizeof(ew_theme_t));
+    ew_theme_t palette=*theme_current();
+    if(nonce==EW_MOTION_WATCH && p->conn->owner->theme_nonce==nonce && theme_reduced())
+        palette.shadow|=EW_MOTION_FLAG;
+    memcpy(data+1,&palette,sizeof(palette));
     return queue(p,p->id[EW_TEXT],DESK_STATE,data,sizeof(data)/sizeof(word));
 }
 

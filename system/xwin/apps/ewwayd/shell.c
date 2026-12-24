@@ -1564,6 +1564,7 @@ void shell_overlay_paint(graph_t *g) {
     if(palette.overlay) { resident_paint(g,palette.overlay); return; }
     if(space_menu) { spaces_popup(g,0,0); return; }
     if(panel_open()) { panel_paint(g); return; }
+    if(!menu && !soft && !*composition && !wm_full_at(0,0) && !wm_overview)resident_tooltip(g);
     if(!text_enabled(focus)) return;
     const ew_theme_t *t=theme_current();
     if(*composition) draw_candidates(g,t);
@@ -1719,6 +1720,12 @@ int shell_mouse(int x,int y,int down) {
     if(p17_enabled() && p17_context_mouse(x,y,down)) return 1;
     x=ui_logical(x); y=ui_logical(y);
     if(down>0) dock_layout();
+    if(resident_active() && !pressed) {
+        unsigned mask=tool || help_open || space_menu || menu || panel_open() || keyboard_hit(x,y) ? 0:
+            palette.overlay ? (unsigned)palette.overlay:y<bar_height() ? RS_BAR|RS_SPACES:
+            shell_dock_visible() && y>=ui_height()-100 ? RS_DOCK:0;
+        resident_pointer(mask,x,y,down);
+    }
     if(pressed) { if(down<0) pressed=0; return 1; }
     if(p17_enabled()) {
         if(tool) {

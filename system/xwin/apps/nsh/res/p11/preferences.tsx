@@ -63,6 +63,8 @@ function Desktop({prefs:p,navigate,width}){
     <Hint text={tr("Switching mode resets the layout of all workspaces.","切换模式会重置全部工作区的窗口布局。")}/>
     <Choice title={tr("Top bar","顶栏")} labels={[tr("Date + time","日期与时间"),tr("Time","时间")]}
       field="clock" value={p.clock} width={width}/>
+    <Choice title={tr("Motion","动效")} labels={[tr("Standard","标准"),tr("Reduced","减少动效")]}
+      field="reduced" value={+!!colors().reduced} width={width}/>
     <Card>
       <Pair name="Dock" value={p.profile===1?tr("Auto-hide","自动隐藏"):tr("Always visible","始终显示")}/>
       <ListItem label={tr("Pinned apps","固定应用")} icon="grid" detail={String(count)}

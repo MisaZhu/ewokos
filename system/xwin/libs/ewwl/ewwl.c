@@ -1,7 +1,7 @@
 #include "ewwl.h"
 #include "../../apps/ewwayd/desktop-api.h"
 #include "../../apps/ewwayd/settings-api.h"
-#define THEME_NONCE 0x54484d45u
+#define THEME_NONCE EW_MOTION_WATCH
 #include <sys/un.h>
 #include <sys/mman.h>
 #include <errno.h>
@@ -761,7 +761,11 @@ static int route(ewwl_t *reader,word id,unsigned op,const word *a,unsigned n) {
         ewwl_event_t e={.type=EWWL_THEME};
         _Static_assert(sizeof(ew_theme_t)<=sizeof(e.text),"theme event too large");
         CHECK(n==1+sizeof(ew_theme_t)/4 && a[0]==THEME_NONCE);
-        memcpy(e.text,a+1,sizeof(ew_theme_t));
+        ew_theme_t palette;
+        memcpy(&palette,a+1,sizeof(palette));
+        e.code=!!(palette.shadow&EW_MOTION_FLAG);
+        palette.shadow&=~EW_MOTION_FLAG;
+        memcpy(e.text,&palette,sizeof(palette));
         ewwl_t *root=d->windows[0];
         return root && !root->base && !root->closed ? post(root,&e):0;
     }

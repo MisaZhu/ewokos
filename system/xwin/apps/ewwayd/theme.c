@@ -42,13 +42,20 @@ static const struct field fields[]={
     COLOR(focus),COLOR(border),COLOR(terminal_bg),COLOR(terminal_fg),COLOR(cursor),
     COLOR(selection),COLOR(editor_bg),COLOR(editor_fg),
     TOKEN(gap,4,16),TOKEN(radius,0,18),TOKEN(shadow,0,255),
-    TOKEN(icons,0,1),TOKEN(wallpaper,0,2),TOKEN(font,0,1)
+    TOKEN(icons,0,1),TOKEN(wallpaper,0,2),TOKEN(font,0,1),
+    /* A stored preference, deliberately outside the P16 palette ABI. */
+    {"reduced",sizeof(ew_theme_t),0,1}
 };
-enum { COUNT=sizeof(fields)/sizeof(fields[0]), COLOR_COUNT=14, LIMIT=1024 };
+enum { COUNT=sizeof(fields)/sizeof(fields[0]), REDUCED=COUNT-1, COLOR_COUNT=14, LIMIT=1024 };
 typedef struct { unsigned id,mask,value[COUNT]; } config_t;
 static config_t defaults,saved;
 static ew_theme_t active;
 static unsigned revision,plugin_color;
+static int reduced;
+int theme_reduced(void) { return reduced; }
+static int motion_pref(void) {
+    return (saved.mask&(1u<<REDUCED) ? &saved:&defaults)->value[REDUCED];
+}
 static char data[LIMIT+1],check[LIMIT+1],dir[128];
 static const char *file="theme.json",*backup="theme.last.json";
 
@@ -57,7 +64,7 @@ static const char *file="theme.json",*backup="theme.last.json";
 static int resolve(const config_t *cfg,ew_theme_t *t) {
     if(cfg->id>=EW_THEME_COUNT) return 0;
     *t=palettes[cfg->id];
-    for(unsigned i=0;i<COUNT;i++) {
+    for(unsigned i=0;i<REDUCED;i++) {
         const config_t *source=cfg->mask&(1u<<i) ? cfg:&defaults;
         if(source->mask&(1u<<i))
             memcpy((char*)t+fields[i].offset,&source->value[i],sizeof(unsigned));
@@ -310,12 +317,15 @@ void theme_init(int dark) {
     }
     resolve(&saved,&active);
     plugin_color=0;
+    reduced=motion_pref();
     revision=1;
     klog("P16_INIT theme=%s config=%d\n",theme_names[active.id],status);
 }
 
 static int publish_theme(ew_theme_t t) {
-    if(!memcmp(&t,&active,sizeof(t))) return 1;
+    int next=motion_pref();
+    if(reduced==next && !memcmp(&t,&active,sizeof(t))) return 1;
+    reduced=next;
     int changed=t.dark!=active.dark;
     active=t;
     if(!++revision) revision=1;
@@ -372,6 +382,21 @@ int theme_plugin_set(unsigned accent) {
     /* Keep any P16 preview on screen. Cancel resolves the latest overlay. */
     if(!active.preview) publish_theme(t);
     return 1;
+}
+
+/* A palette reset must not turn off an accessibility preference. */
+int theme_set_reduced(unsigned value) {
+#ifndef EW_PREFS_HOST_TEST
+    if(shell_safe) return 0;
+#endif
+    if(value>1 || active.preview) return 0;
+    if((unsigned)reduced==value) return 1;
+    config_t next=saved;
+    next.mask|=1u<<REDUCED;
+    next.value[REDUCED]=value;
+    if(!persist(&next)) return 0;
+    saved=next;
+    return publish_theme(active);
 }
 
 /* Only the three named fields are mutable through Settings. Preview

@@ -24,6 +24,8 @@ static struct {
     resident_frame_t frame;
 } rs;
 
+#include "feedback.inc"
+
 /* Only one borrower, and only the directly launched worker. Holding the
  * loan between frames blocks that process without polling or sharing a
  * writable buffer with another client. Copy before returning the loan. */
@@ -40,6 +42,8 @@ static void shutdown_worker(void) {
             rs.reaping=rs.pid;
         }
     }
+    clear_pointer_fx();
+    memset(&reveal,0,sizeof(reveal));
     rs.pid=0;
     rs.uuid=rs.active=0;
     rs.stable=0;
@@ -141,6 +145,7 @@ static int receive_frame(uint64_t now) {
     if(!rs.stable) rs.stable=now;
     memcpy(&rs.frame,f,offsetof(resident_frame_t,items)+f->count*sizeof(f->items[0]));
     rs.active=f->modules;
+    feedback_frame(now);
     klog("P15_FRAME epoch=%u overlay=%d count=%u selected=%d\n",
          f->epoch,rs.sent.overlay,f->count,rs.sent.selected);
     redraw=1;
@@ -171,6 +176,7 @@ void resident_tick(uint64_t now,int blocked) {
         return;
     }
     rs.suspended=0;
+    feedback_tick(now);
     if(rs.failures>=3 || rs.reaping) return;
     if(!rs.pid) {
         if(now>=rs.retry && start(now)) failure(now,"spawn");
@@ -269,8 +275,11 @@ void resident_paint(graph_t *g,unsigned modules) {
             else shell_heading(g,x,y,w,d->text,size,d->color);
         } else shell_resident_draw(g,d);
     }
+    feedback_paint(g,modules&rs.active);
 }
 #else
+void resident_pointer(unsigned mask,int x,int y,int down) {}
+void resident_tooltip(graph_t *g) {}
 void resident_tick(uint64_t now,int blocked) {}
 void resident_finish(void) {}
 void resident_child_close(void) {}

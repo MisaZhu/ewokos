@@ -14,3 +14,5 @@ void shell_resident_state(resident_state_t *state);
 void shell_resident_draw(graph_t *g,const resident_draw_t *d);
 void shell_resident_reset(void);
 int resident_selected(unsigned module,int *op,int *arg);
+void resident_pointer(unsigned mask,int x,int y,int down);
+void resident_tooltip(graph_t *g);

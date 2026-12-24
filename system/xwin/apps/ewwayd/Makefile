@@ -81,7 +81,7 @@ check-ewwayd-flags:
 $(OBJS) $(TASK): check-ewwayd-flags
 endif
 
-$(OBJS): shell-icons.h recovery.inc $(wildcard snapshot-cache.h) plugins.h $(wildcard plugin-assets.h) capture.h capture.inc capture-png.h $(wildcard tools.inc productivity.h tool-grid.h) p17.h modes.inc $(wildcard shortcuts.h shortcuts.inc touch-menu.inc) resident-api.h resident.h $(wildcard resident-policy.inc launcher-files.inc) app-layout.h split.h desktop-api.h app-registry.h chrome.h dpi.h dpi-prefs.h typography.h $(wildcard $(SYS_DIR)/gui/libs/font/include/font/wl_fonts.h) blend.h lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
+$(OBJS): feedback.inc shell-icons.h recovery.inc $(wildcard snapshot-cache.h) plugins.h $(wildcard plugin-assets.h) capture.h capture.inc capture-png.h $(wildcard tools.inc productivity.h tool-grid.h) p17.h modes.inc $(wildcard shortcuts.h shortcuts.inc touch-menu.inc) resident-api.h resident.h $(wildcard resident-policy.inc launcher-files.inc) app-layout.h split.h desktop-api.h app-registry.h chrome.h dpi.h dpi-prefs.h typography.h $(wildcard $(SYS_DIR)/gui/libs/font/include/font/wl_fonts.h) blend.h lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
 $(ARCH)/client.o $(ARCH)/apps.o: apps.h
 $(ARCH)/shell.o: ../xapps/Pinyin.inc
 

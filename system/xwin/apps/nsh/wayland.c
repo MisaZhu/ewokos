@@ -320,7 +320,7 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
     if(!s->id && e->type==EWWL_THEME) {
         ew_theme_t theme;
         memcpy(&theme,e->text,sizeof(theme));
-        p16_theme(&theme);
+        p16_theme(&theme,e->code);
         s->force_present=true;
         nsh_invalidate(&s->frame,FRAME_LAYOUT);
         return;

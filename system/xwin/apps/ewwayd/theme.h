@@ -22,4 +22,6 @@ int theme_plugin_set(unsigned accent);
 
 /* Style selectors are independent of colour previews. */
 enum { EW_CUSTOM_WALLPAPER=1, EW_CUSTOM_ICONS, EW_CUSTOM_FONT, EW_CUSTOM_RESET };
+int theme_reduced(void);
+int theme_set_reduced(unsigned value);
 int theme_customize(unsigned field,unsigned value);
