@@ -49,6 +49,11 @@ void irq_disable_arch(uint32_t irq) {
     gic_v3_irq_disable(0, irq);
 }
 
+/* GICv3 IAR/EOIR and CNTV_TVAL are banked per CPU. */
+bool irq_local_timer_supported(void) {
+    return true;
+}
+
 inline uint32_t irq_get_arch(void) {
     uint32_t irqno = gic_v3_get_irq() & 0x3FF;
     return irqno;

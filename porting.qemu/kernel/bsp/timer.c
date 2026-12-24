@@ -3,6 +3,7 @@
 #include <kernel/kernel.h>
 #include <dev/timer.h>
 #include <kernel/irq.h>
+#include <kernel/core.h>
 #include <kprintf.h>
 
 static inline void enable_cntv(void) {
@@ -53,6 +54,30 @@ static inline void write_cntv_tval(uint32_t tval) {
 
 static uint32_t _cntv_step;
 static uint32_t _cntv_us_div;
+
+/* CPU 0 owns all software deadlines. Idle secondaries only need a
+ * watchdog tick in case a wake IPI goes missing. Keep it bounded and
+ * return to the normal quantum on the next non-idle interrupt. */
+static bool deferred[CPU_MAX_CORES];
+
+void irq_idle_timer_ack(void) {
+    unsigned core = get_core_id();
+    uint32_t limit = _cntv_us_div * 8000u;
+    uint32_t interval = _cntv_step;
+    if(interval && interval < limit) {
+        interval = interval > limit / 8 ? limit : interval * 8;
+        deferred[core] = true;
+    }
+    write_cntv_tval(interval);
+}
+
+void irq_idle_timer_restore(void) {
+    unsigned core = get_core_id();
+    if(deferred[core]) {
+        deferred[core] = false;
+        write_cntv_tval(_cntv_step);
+    }
+}
 
 void timer_init(void){
     _cntv_us_div = read_cntfrq()/1000000;
