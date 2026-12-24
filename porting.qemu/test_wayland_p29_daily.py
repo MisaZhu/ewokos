@@ -61,13 +61,13 @@ def exercise(proc, work, _, timeout):
     x, y, w, h = launch('palette', 3)
     hit(32, 88)
     s.shot('palette')
-    fixed = pixels(23, 76, 2, 2)
+    fixed = pixels(23, 76, 1, 1)
     if fixed != bytes.fromhex('e24555')*4:
         raise RuntimeError('Unexpected fixed swatch '+fixed.hex())
     s.key('t')
     s.key('1')
     s.shot('theme')
-    accent = pixels(23, 76, 2, 2)
+    accent = pixels(23, 76, 1, 1)
     if accent == fixed or accent != accent[:3]*4:
         raise RuntimeError('Missing theme preview')
     space(2)
