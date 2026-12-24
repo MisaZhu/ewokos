@@ -29,12 +29,12 @@ def exercise(proc, work, _, timeout):
         time.sleep(.45)
 
     search('notes')
-    click(proc, (350, 620))
+    click(proc, (840, 620))
     # Compare independently typed content to a mid-string splice. Exclude
     # shell pixels, the clock and pointer. A failed launch cannot pass by
     # comparing two identical empty crops.
     def field():
-        return crop(15, 290, 650, 400)
+        return crop(500, 308, 650, 380)
 
     empty = field()
     for c in 'abc':
