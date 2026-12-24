@@ -86,6 +86,11 @@ def main():
     put(LAUNCHER,"binary",0755);
     prepare(); put(KEEP, "misa",0600); assert(!attempt() && !spawned);
     prepare(); put(KEEP, CHOICE,0666); assert(!attempt() && !spawned);
+    prepare(); put(KEEP, CHOICE,0600);
+    put(PROFILE, profile,0666); assert(!attempt() && !spawned);
+    prepare(); put(PROFILE, "other",0644); assert(!attempt() && !spawned);
+    prepare(); put(ENTRY, "other",0644); assert(!attempt() && !spawned);
+    prepare(); put(COPY, "other",0644); assert(!attempt() && !spawned);
     prepare(); put(KEEP, CHOICE,0600); assert(attempt()==1 && waited==1 && !absent(ENTRY));
     assert(!unlink(path(KEEP)));
     prepare(); uid = 1;""")
