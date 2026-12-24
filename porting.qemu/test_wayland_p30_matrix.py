@@ -18,7 +18,7 @@ def check(args, mode):
     width, height, scale = mode
     name = f'{width}x{height}-{scale}'
     args.scale = scale
-    samples = []
+    samples = {"status": [], "title": []}
 
     def exercise(proc, work, _, timeout):
         s = Seat(proc, work, timeout, width=width, height=height, scale=scale)
@@ -62,8 +62,11 @@ def check(args, mode):
             raise RuntimeError('Wrong physical ramfb geometry')
         # The bottom right of the editor says Plain text / 纯文本. Avoid
         # the blinking caret, pointer and clock when checking locale changes.
-        samples.append(b''.join(data[3*(width*j+x+w-dp(166)):3*(width*j+x+w-dp(12))]
-                                for j in range(y+h-dp(36), y+h-dp(12))))
+        def crop(left, top, right, bottom):
+            return b''.join(data[3*(width*j+left):3*(width*j+right)] for j in range(top, bottom))
+
+        samples['status'].append(crop(x+w-dp(166), y+h-dp(36), x+w-dp(12), y+h-dp(12)))
+        samples['title'].append(crop(x+dp(44), y-dp(40), x+dp(170), y-dp(4)))
         if s.log().count('P15_START attempt=') != 1 or s.log().count('P11_START key=notes\n') != 1:
             raise RuntimeError('Unexpected restart')
         print('PASS', args.output.name, 'ramfb, launcher, Esc, Dock, editor input and save', flush=True)
@@ -78,9 +81,10 @@ def check(args, mode):
             subprocess.run(['debugfs', '-w', '-f', '-', disk], input='rm /etc/init.rd\nwrite init.rd /etc/init.rd\n',
                            cwd=work, text=True, check=True)
             boot_image(args, work, exercise, disk, snapshot=False)
-    if any(len(set(frame)) < 8 for frame in samples) or sum(a != b for a, b in zip(*samples)) < 100:
-        raise RuntimeError('Missing or identical translated status label in '+name)
-    print('PASS', name, 'translated label pixels', flush=True)
+    for label, pair in samples.items():
+        if any(len(set(frame)) < 8 for frame in pair) or sum(a != b for a, b in zip(*pair)) < 100:
+            raise RuntimeError(f'Missing or identical translated {label} label in {name}')
+    print('PASS', name, 'translated title and status pixels', flush=True)
 
 
 if __name__ == '__main__':

@@ -283,7 +283,7 @@ static void paint_title(graph_t *g,peer_t *p,int width) {
     }
     word ink=p17_enabled() ? (p==focus ? t->ink:t->muted):title_ink(p);
     if(room>=dp(16)) {
-        const char *s=p->conn->title[0] ? p->conn->title:"Wayland";
+        const char *s=shell_window_title(p->conn);
         shell_heading(g,ui_logical(x)+pad,ui_logical(y+(h-sp(16))/2)-2,
                       ui_logical(room),s,16,ink);
     }
