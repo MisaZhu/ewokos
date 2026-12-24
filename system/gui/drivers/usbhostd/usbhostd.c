@@ -67,6 +67,10 @@ static pthread_mutex_t _usb_m = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t  _usb_c = PTHREAD_COND_INITIALIZER;
 static pid_t _usb_owner = 0;
 static int _usb_depth = 0;
+/* usb_msc_yield() drops _usb_m between bulk chunks so HID/usb_step can run;
+ * a second dev_cntl worker must not start a transfer on the same device
+ * during that window. Serialize all dev_cntl requests across that yield. */
+static pthread_mutex_t _devcntl_m = PTHREAD_MUTEX_INITIALIZER;
 
 static void usb_lock(void) {
     pid_t self = gettid();
@@ -2535,9 +2539,11 @@ static int __usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
         proto_t* in, proto_t* out, void* p);
 static int usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
         proto_t* in, proto_t* out, void* p) {
+    pthread_mutex_lock(&_devcntl_m);
     usb_lock();
     int r = __usb_dev_cntl(dev, from_pid, cmd, in, out, p);
     usb_unlock();
+    pthread_mutex_unlock(&_devcntl_m);
     return r;
 }
 static int __usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
