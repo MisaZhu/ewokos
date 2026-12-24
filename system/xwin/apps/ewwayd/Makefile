@@ -98,3 +98,5 @@ clean:
 .PHONY: p10-blit
 p10-blit: $(ARCH)/wlblit.o
 	$(LD) -Ttext=100 $< -o $(ARCH)/wlblit -L$(BUILD_DIR)/lib -lg2dclient $(EWOK_LIBC)
+
+$(ARCH)/shell.o $(ARCH)/legacy/shell.o $(ARCH)/gk-native/shell.o: settings.inc settings-storage.inc settings-api.h

@@ -57,6 +57,7 @@ void shell_resident_state(resident_state_t *s) {
     shell_snapshot(&s->desktop);
     shell_space_info(&s->spaces);
     s->services=*services_get();
+    if(clock_only) s->services.date[0]=0;
     const plugin_t *p=plugins_get();
     if(p && p17_enabled()) {
         s->plugin_clock=plugins_allowed(PL_CLOCK);

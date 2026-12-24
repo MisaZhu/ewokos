@@ -37,6 +37,7 @@ void shell_text_reset(void);
 int shell_pick_space(int x,int y);
 void shell_overview(graph_t *g);
 void shell_set_dark(int enabled);
+int shell_preferences(peer_t *p,const word *a,unsigned n);
 int shell_settings(peer_t *p,unsigned op,const word *args,unsigned n);
 void shell_snapshot(desktop_state_t *out);
 int shell_action(unsigned op,unsigned app);

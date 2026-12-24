@@ -25,7 +25,7 @@ enum {
 /* ew_text_v1 request 6: nonce, operation, application ID (0 for reads).
  * Event 6: nonce, operation, accepted. Event 7: nonce, full snapshot.
  * Revision 0 denotes redaction during lock/standby. */
-enum { DESK_CONTROL=6, DESK_STATE=7, DESK_DOCUMENT=8 };
+enum { DESK_CONTROL=6, DESK_STATE=7, DESK_DOCUMENT=8, DESK_PREFS=9 };
 
 /* P14 uses a separate query to keep the size and wire format of P13's
  * list/watch messages unchanged. Workspace numbers on the wire start at 1.
