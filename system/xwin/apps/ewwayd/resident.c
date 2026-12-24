@@ -238,7 +238,18 @@ static int find_hit(unsigned modules,int x,int y,int selected,int *op,int *arg) 
     return 0;
 }
 int resident_hit(unsigned modules,int x,int y,int *op,int *arg) {
-    return find_hit(modules,x,y,0,op,arg);
+    int found=find_hit(modules,x,y,0,op,arg);
+    if(found || !(modules&(RS_LAUNCHER|RS_CONTROL|RS_NOTICES))) return found;
+    /* The first rectangle bounds a floating panel. Swallow its padding
+     * instead of dismissing the panel as if the click were outside. */
+    for(unsigned i=0;i<rs.frame.count;i++) {
+        const resident_draw_t *d=&rs.frame.items[i];
+        if(!(d->module&modules&rs.active) || d->kind!=RD_RECT) continue;
+        if(x<d->x || y<d->y || x>=d->x+d->w || y>=d->y+d->h)return 0;
+        *op=RA_NONE; *arg=0;
+        return 1;
+    }
+    return 0;
 }
 int resident_selected(unsigned modules,int *op,int *arg) {
     return find_hit(modules,0,0,1,op,arg);

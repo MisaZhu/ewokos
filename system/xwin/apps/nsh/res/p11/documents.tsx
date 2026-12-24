@@ -111,6 +111,20 @@ export function Documents({kind}:{kind:string}) {
   }
   setInterval(()=>{
     if(call("close"))leave("close");
+    else if(kind==="files" && !dialog()) {
+      const requested=call("requested");
+      if(requested){
+        const existing=tabs().find(t=>t.id===active()?path()===requested:t.path===requested);
+        if(existing)select(existing);
+        else if((draft()||path())&&tabs().length>=6)
+          alert.set(tr("Close a tab to open another document","请先关闭一个标签页"));
+        else {
+          if(draft()||path())create();
+          dir.set(requested.slice(0,requested.lastIndexOf("/"))||"/");
+          open(requested);
+        }
+      }
+    }
     const s=call("take");
     if(s!=null&&mode()==="edit"&&!dialog()) {
       if(globalThis.nativeFitsText && !globalThis.nativeFitsText(data()+s))

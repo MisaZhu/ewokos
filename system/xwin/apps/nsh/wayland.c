@@ -17,6 +17,7 @@ extern void p11_desktop_settings(const ewwl_event_t*) __attribute__((weak));
 extern void p11_desktop_finish(void) __attribute__((weak));
 extern void p11_daily_finish(void) __attribute__((weak));
 extern int p11_daily_blit(graph_t*,const ewwl_rect_t*,unsigned,int,grect_t*) __attribute__((weak));
+extern void p11_daily_document(const char *) __attribute__((weak));
 extern int p11_daily_close(void) __attribute__((weak));
 extern int p11_daily_paste(const char*) __attribute__((weak));
 #include "frame_clock.h"
@@ -314,6 +315,10 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
     if(p11 && !s->id) {
         if(e->type==EWWL_CLOSE && p11_daily_close && !p11_daily_close()) return;
         if(e->type==EWWL_PASTE && !e->token && s->focus && p11_daily_paste && p11_daily_paste(e->text)) return;
+        if(e->type==EWWL_DOCUMENT) {
+            if(p11_daily_document && !strcmp(p11->key,"files")) p11_daily_document(e->text);
+            return;
+        }
         if(e->type==EWWL_SETTINGS) {
             if(p11_daily_settings) p11_daily_settings(e);
             if(p11_desktop_settings) p11_desktop_settings(e);

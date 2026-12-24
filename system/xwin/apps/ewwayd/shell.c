@@ -687,6 +687,7 @@ static void panel_failed(uint64_t now) {
     klog("P13_PANEL native-fallback\n");
 }
 
+static void deliver_document(peer_t *p);
 void shell_window(peer_t *p,int mapped) {
     static unsigned next_window;
     connection_t *c=p->conn;
@@ -722,6 +723,7 @@ void shell_window(peer_t *p,int mapped) {
             pending[i]=(launch_t){0};
             if(notice==i) show(-1,NULL,0);
         }
+        deliver_document(p);
         session_trace("mapped",c);
     }
     klog("SHELL_WINDOW %d %d %d %d %u %u\n",i,mapped,p->x,p->y,p->w,p->h);

@@ -5,11 +5,15 @@ static struct {
     char query[96];
 } palette;
 
+#include "launcher-files.inc"
+static int tools_open_panel(int page);
+
 static int overlay_module(void) {
     return wm_overview ? RS_OVERVIEW:palette.overlay;
 }
 
 static void palette_clear(void) {
+    if(catalog.loaded) memset(&catalog,0,sizeof(catalog));
     palette.overlay=palette.page=palette.selected=palette.keys=palette.enter=0;
     memset(palette.query,0,sizeof(palette.query));
     palette.changed=redraw=1;
@@ -17,6 +21,7 @@ static void palette_clear(void) {
 
 void shell_resident_reset(void) {
     palette_clear();
+    memset(&opening,0,sizeof(opening));
     palette.dock_page=menu=space_menu=0;
     panel_close();
     /* A native overview can inherit the existing cards without a focus
@@ -41,6 +46,8 @@ void shell_resident_state(resident_state_t *s) {
     s->language=resident_chinese;
     s->lock_available=lock_available();
     memcpy(s->query,palette.query,sizeof(s->query));
+    s->profile=p17_enabled()?profile:-1;
+    search_state(s);
     if(message) {
         snprintf(s->osd,sizeof(s->osd),"%s%s%s",notice<0 ? "":apps[notice].title,
                  notice<0 ? "":"  ",message);
@@ -164,6 +171,8 @@ static void palette_text(int ch) {
     palette.enter=0;
     if(ch==' ' && ime && palette_pinyin()) ch=-1;
     if(ch==9) palette.keys=!palette.keys;
+    else if(ch==10) palette.keys=palette.keys==2?1:2;
+    else if(ch==11) ime=!ime;
     else if(!ch) memset(palette.query,0,sizeof(palette.query));
     else if(ch==8 && n) {
         do n--; while(n && (palette.query[n]&0xc0)==0x80);
@@ -190,6 +199,50 @@ static void palette_action(int op,int arg) {
     klog("P15_ACTION source=%d op=%d arg=%d\n",source,op,op==RA_SEARCH ? 0:arg);
     switch(op) {
     case RA_NONE: return;
+    case RA_PROFILE:
+        if(p17_enabled() && (source==RS_CONTROL || source==RS_LAUNCHER) && arg>=0 && arg<=2) {
+            palette_open(0);
+            p17_mode(arg);
+        }
+        return;
+    case RA_TOOL:
+        if(p17_enabled() && (source==RS_CONTROL || source==RS_LAUNCHER) && arg>=1 && arg<=5)
+            tools_open_panel(arg);
+        return;
+    case RA_PRESET:
+        if(source==RS_LAUNCHER && arg>=0 && arg<EW_CUSTOM) {
+            palette_open(0);
+            if(!theme_action(DESK_THEME_APPLY,arg)) services_notify("Theme","Could not apply theme");
+        }
+        return;
+    case RA_ANSWER: {
+        char result[32];
+        if(source==RS_LAUNCHER && p17_enabled() && search_answer(palette.query,result)) {
+            clip_put(&text_store,result,EW_APP_calc);
+            palette_open(0);
+            show(-1,resident_chinese ? "已复制计算结果":"Result copied",1300);
+            klog("P24_ANSWER copied\n");
+        }
+        return;
+    }
+    case RA_FILE: {
+        int i=EW_APP_files-1;
+        if(source!=RS_LAUNCHER || !p17_enabled() || arg<1 || arg>catalog.count ||
+           !*palette.query || !match_document(arg-1,palette.query))return;
+        int n=snprintf(opening.path,sizeof(opening.path),"%s/%s",catalog.home,catalog.rows[arg-1]);
+        opening.pending=0;
+        if(n<=0 || n>=SEARCH_PATH || !safe_document(opening.path) ||
+           apps[i].command!=p11_cmd[i] || !shell_request(EW_APP_files) || apps[i].command!=p11_cmd[i]) {
+            services_notify("Files","Cannot open document");
+            return;
+        }
+        peer_t *p=find_app(i);
+        opening.pending=1;
+        opening.start=p?p->conn->start_id:pending[i].id;
+        if(p)deliver_document(p);
+        palette_open(0);
+        return;
+    }
     case RA_OPEN: palette_open(arg); return;
     case RA_PAGE:
         if(arg==1 || arg==-1) {
@@ -335,7 +388,15 @@ static int palette_key(unsigned code,unsigned mods) {
         if(code>=2 && code<=11) ch="1234567890"[code-2];
         if(code==14) ch=8;
         if(code==57) ch=' ';
-        if(code==12) ch='-';
+        if(code==12) ch=(mods&1)?'_':'-';
+        if(code==13) ch=(mods&1)?'+':'=';
+        if(code==9 && (mods&1)) ch='*';
+        if(code==52)ch='.';
+        if(code==53)ch='/';
+        if(code==55)ch='*';
+        if(code==78)ch='+';
+        if(code==74)ch='-';
+        if(code==98)ch='/';
         if(ch) palette_text(ch);
     }
     return 1;

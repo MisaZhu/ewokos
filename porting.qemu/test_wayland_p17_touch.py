@@ -57,8 +57,8 @@ def replay(root):
     frame(100, (0, 3, 200, 240), (1, 3, 370, 240))
     triple(-12, 5)  # cancel without switching
     tap(68, 22)
-    tap(906, 570, 800)  # launcher, page two
-    tap(575, 308, 600)  # Editor
+    tap(906, 624, 800)  # launcher, page two
+    tap(575, 364, 600)  # Editor
     tap(945, 315, 2600)
     tap(1205, 22)
     # OSK on the left of the right tile, commit the first ni candidate.
@@ -76,14 +76,14 @@ def replay(root):
     triple(0, -110)
     tap(1210, 70, 850)  # close Overview
     drag(120, 5, 0, 110)
-    tap(1228, 82, 800)
+    tap(1230, 82, 800)
     drag(645, 716, 0, -120)
     triple(0, 110)
     drag(1100, 6, 0, 120, 900)
-    tap(960, 360, 900)  # Sleep
+    tap(1058, 458, 900)  # Sleep
     tap(500, 670, 1400)  # wake only
     drag(1100, 6, 0, 120, 2100)
-    tap(1160, 360, 900)  # Lock
+    tap(1186, 458, 900)  # Lock
     triple(-110, 0, 1300)
     drag(1100, 6, 0, 120)
     tap(22, 22)

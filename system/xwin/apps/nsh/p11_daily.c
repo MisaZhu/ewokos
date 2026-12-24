@@ -36,7 +36,10 @@ static int changed,closing,waiting,visible,zoom;
 static graph_t *image;
 static int preview_dirty;
 extern void p12_preview_closed(void);
-static char paste[2048];
+static char paste[2048],requested_path[MAXPATH];
+void p11_daily_document(const char *path) {
+    if(strlen(path)<MAXPATH) strcpy(requested_path,path);
+}
 static int fonts_requested;
 static int current[4]={-1,-1,-1,0};
 static void status(const char *s) { snprintf(message,sizeof(message),"%s",s); }
@@ -295,6 +298,12 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
         active=*name-'0';
         klog("P18_TAB active=%d\n",active);
         return JS_TRUE;
+    }
+    if(!strcmp(op,"requested")) {
+        if(!*requested_path)return JS_NULL;
+        JSValue name=JS_NewString(ctx,requested_path);
+        *requested_path=0;
+        return name;
     }
     if(!strcmp(op,"recent")) return recent(ctx,NULL);
     if(!strcmp(op,"forget")) return recent(ctx,"");

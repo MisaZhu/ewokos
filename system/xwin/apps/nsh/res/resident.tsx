@@ -227,8 +227,15 @@ function results() {
   function add(op,arg,en,zh,keys='',app=null) {
     rows.push({op,arg,label:tr(en,zh),match:(en+' '+zh+' '+keys).toLowerCase(),app});
   }
-  for(const a of apps)if(a.name!=='desktop'&&has(s.available,a.id))
-    add(RA_LAUNCH,a.id,a.english,a.chinese,a.name+' '+(aliases[a.name]||''),a);
+  const query=s.query.trim().toLowerCase(),recent=s.recent||[];
+  const visible=apps.filter(a=>a.name!=='desktop'&&has(s.available,a.id));
+  const order=id=>recent.includes(id)?recent.indexOf(id):100+id;
+  if(!query || ['最近','recent','zuijin'].includes(query))visible.sort((a,b)=>order(a.id)-order(b.id));
+  for(const a of visible) {
+    const used=recent.includes(a.id);
+    add(RA_LAUNCH,a.id,a.english,a.chinese,a.name+' '+(aliases[a.name]||'')+
+      (used?' recent 最近 zuijin':''),a);
+  }
   const target=apps.find(a=>a.id===s.plugin_app);
   if(target && s.plugin_alias && has(s.available,target.id)) {
     const text=s.plugin_alias+' · '+title(target);
@@ -239,6 +246,19 @@ function results() {
   add(RA_OPEN,RS_CONTROL,'Control center','控制中心','panel kongzhi shengyin sound volume brightness 音量 声音 亮度');
   add(RA_OPEN,RS_NOTICES,'Notifications','通知中心','history tongzhi');
   add(RA_THEME,!s.dark?1:0,s.dark?'Light theme':'Dark theme',s.dark?'浅色主题':'深色主题','appearance theme zhuti');
+  if(s.profile>=0) {
+    add(RA_TOOL,1,'Tools','工具','gongju screenshot capture 截图');
+    add(RA_TOOL,2,'Clipboard history','剪贴板历史','jiantieban paste');
+    add(RA_TOOL,3,'Quick calculation','快速计算','math expression');
+    add(RA_TOOL,4,'Manage plugins','插件管理','chajian extensions');
+    add(RA_TOOL,5,'Session and recovery','会话与恢复','huihua restore safe');
+    add(RA_PROFILE,0,'Hybrid mode','混合模式','hunhe');
+    add(RA_PROFILE,1,'Desktop mode','桌面模式','zhuomian');
+    add(RA_PROFILE,2,'Tablet mode','平板模式','pingban');
+  }
+  ['Light','Endor Classic','Dark','High contrast','Ewok Endor','Tokyo Night','Catppuccin Mocha','Gruvbox','Nord']
+    .forEach((name,id)=>add(RA_PRESET,id,'Theme · '+name,'主题 · '+name,
+                            'zhuti '+['浅色','经典','深色','高对比','forest 森林','tokyo','mocha','gruvbox','nord'][id]));
   for(const a of apps)if(a.name!=='desktop'&&has(s.available,a.id)) {
     if(a.multiple)add(RA_NEW,a.id,'New '+a.english,'新建'+a.chinese,'new window');
     const pin=has(s.pinned,a.id);
@@ -261,42 +281,69 @@ function results() {
   modes.forEach((mode,i)=>add(RA_LAYOUT,i,mode+' layout',names[i]+'布局','layout'));
   add(RA_SLEEP,0,'Sleep','待机','sleep shuimian 睡眠');
   if(s.lock_available)add(RA_LOCK,0,'Lock screen','锁屏','lock suoping');
-  const words=s.query.trim().toLowerCase().split(/\s+/);
-  return rows.filter(r=>words.every(w=>r.match.includes(w)));
+  const words=query.split(/\s+/);
+  const found=rows.filter(r=>words.every(w=>r.match.includes(w)));
+  if(query && s.answer)found.unshift({op:RA_ANSWER,arg:0,label:'=  '+s.answer});
+  if(query && s.files)for(const f of s.files)
+    found.push({op:RA_FILE,arg:f.id,label:f.name,recent:f.recent});
+  return found;
 }
 function Keys({x,y,w}) {
-  ['qwertyuiop','asdfghjkl','zxcvbnm'].forEach((row,i)=>{
+  const numeric=s.search_keys===2;
+  const lines=numeric?['1234567890','+-*/.=_',' ']:['qwertyuiop','asdfghjkl','zxcvbnm'];
+  lines.forEach((row,i)=>{
     const cell=min(54,floor(w/10)),base=x+floor((w-row.length*cell)/2);
+    if(numeric&&i===2)return;
     for(let j=0;j<row.length;j++)
       button(base+j*cell,y+46*i,cell,46,row[j],RA_SEARCH,row.charCodeAt(j));
   });
+  const cell=min(54,floor(w/10)),base=x+floor((w-10*cell)/2);
+  button(base,y+92,cell,46,numeric?'ABC':'123',RA_SEARCH,10);
+  button(base+9*cell,y+92,cell,46,tr('Spc','空格'),RA_SEARCH,32);
+  if(numeric) {
+    button(base+cell,y+92,3*cell,46,s.ime?'拼音':'ABC',RA_SEARCH,11);
+    button(base+4*cell,y+92,5*cell,46,tr('Clear','清空'),RA_SEARCH,0);
+  }
 }
 function Launcher() {
-  const width=min(610,W-16),x=floor((W-width)/2),y=s.bar+12;
-  const keys=s.search_keys&&H>=370?138:0;
-  const cap=min(8,max(1,floor((H-y-138-keys)/52))),entries=results();
+  const width=min(610,W-16),x=floor((W-width)/2);
+  const keys=s.search_keys&&H-s.bar>=308?138:0;
+  const cap=min(8,max(1,floor((H-s.bar-126-keys)/52))),entries=results();
   const count=max(1,Math.ceil(entries.length/cap));
   const index=mod(mod(s.page,count)*cap+s.selected,max(1,entries.length)),p=floor(index/cap);
   const rows=entries.slice(p*cap,(p+1)*cap),selected=index%cap;
-  // Keep the text field and touch keys stationary while filtering. Only
-  // collapse the result area, so a held key cannot move under the finger.
-  const bottom=y+72+max(1,rows.length)*52;
-  const keyTop=y+72+cap*52+54;
-  box(x,y,width,bottom+(count>1?60:12)-y,c.paper,18);
-  box(x+12,y+10,width-80,50,c.card,11);
-  label(x+26,y+10,width-198,50,s.query||tr('Search apps and commands','搜索应用与命令'),s.query?c.ink:c.muted,17);
-  hit(x+12,y+10,width-190,50,RA_SEARCH,9);
-  if(s.query)button(x+width-178,y+10,50,50,'Del',RA_SEARCH,8);
-  button(x+width-128,y+10,58,50,'ABC',RA_SEARCH,9,!!s.search_keys);
-  button(x+width-62,y+10,50,50,'×',RA_DISMISS);
-  if(!rows.length)label(x+20,y+72,width-40,48,tr('No matches','没有匹配的结果'),c.muted,16,true);
-  rows.forEach(({op,arg,label:text,app},i)=>{
-    const a=i===selected,ry=y+72+i*52;
-    if(a)box(x+10,ry,width-20,50,blue,10);
-    if(app)icon(x+20,ry+8,34,app.id);
-    else label(x+18,ry,38,50,'›',a?white:c.accent,25,true);
+  // Do not move the search field or soft keys when a query filters the list.
+  const pad=H-s.bar<316?64:72,full=pad+cap*52+54+keys;
+  const y=s.bar+max(0,floor((H-s.bar-full)/2));
+  const bottom=y+pad+(keys?cap:max(1,rows.length))*52;
+  const frame=bottom-y+54+keys;
+  box(x,y,width,frame,c.line,12);
+  box(x+1,y+1,width-2,frame-2,c.paper,11);
+  const compact=width<455;
+  const field=width-(compact?162:217),hint=compact?tr('Search','搜索'):tr('Search apps, files and commands','搜索应用、文件和命令');
+  label(x+20,y+8,24,48,'›',c.accent,24,true);
+  label(x+48,y+8,field-40,48,s.query||hint,s.query?c.ink:c.muted,17);
+  hit(x+8,y+8,field,48,RA_SEARCH,9);
+  if(!compact)button(x+width-206,y+8,48,48,s.ime?'拼音':'EN',RA_SEARCH,11,!!s.ime);
+  if(s.query)button(x+width-158,y+8,50,48,tr('Del','删除'),RA_SEARCH,8);
+  button(x+width-108,y+8,50,48,'ABC',RA_SEARCH,9,!!s.search_keys);
+  button(x+width-58,y+8,50,48,'×',RA_DISMISS);
+  box(x+14,y+60,width-28,1,c.line);
+  if(!rows.length)label(x+20,y+pad,width-40,48,tr('No matches','没有匹配的结果'),c.muted,16,true);
+  rows.forEach(({op,arg,label:text,app,recent},i)=>{
+    const a=i===selected,ry=y+pad+i*52;
+    if(a)box(x+10,ry,width-20,50,c.card,7);
+    if(a)box(x+10,ry+9,3,32,blue,1);
+    if(app)icon(x+22,ry+10,30,app.id);
+    else label(x+18,ry,38,50,op===RA_FILE?'▤':op===RA_PICK?'↗':'›',c.accent,22,true);
     const side=app?(app.multiple?142:70):0;
-    label(x+66,ry,width-side-84,50,text,a?white:c.ink,16);
+    const hint=compact?'':op===RA_ANSWER?tr('Copy result','复制结果'):op===RA_FILE?
+      (recent?tr('Recent file','最近文件'):tr('File','文件')):op===RA_PICK?tr('Window','窗口'):
+      op===RA_PRESET?tr('Apply','应用'):op===RA_PLUGIN?tr('Plugin','插件'):
+      app&&s.recent?.includes(arg)?tr('Recent','最近使用'):app&&app.name==='terminal'?'Alt + Enter':
+      app&&app.name==='editor'?'Alt + E':'';
+    label(x+66,ry,width-side-84-(hint?94:0),50,text,a?c.accent:c.ink,16);
+    if(hint)label(x+width-side-112,ry,92,50,hint,c.muted,13,true);
     hit(x+10,ry,width-side-20,50,op,arg,a);
     if(app) {
       if(app.multiple)button(x+width-152,ry+2,72,46,tr('New','新建'),RA_NEW,app.id);
@@ -304,15 +351,13 @@ function Launcher() {
       button(x+width-80,ry+2,68,46,pin?tr('Unpin','取消'):tr('Pin','固定'),pin?RA_UNPIN:RA_PIN,app.id);
     }
   });
+  const info=count>1?(p+1)+' / '+count+'     ':'';
+  label(x+74,bottom+1,width-148,48,info+(compact?tr('Enter','回车'):tr('Enter to open    ·    Esc to close','回车执行   ·   Esc 关闭')),c.muted,13,true);
   if(count>1) {
-    button(x+12,bottom+4,54,48,'‹',RA_PAGE,-1);
-    button(x+width-66,bottom+4,54,48,'›',RA_PAGE,1);
-    label(x+74,bottom+4,width-148,48,(p+1)+' / '+count+'    '+tr('Apps & commands','应用与命令'),c.muted,14,true);
+    button(x+12,bottom+1,54,48,'‹',RA_PAGE,-1);
+    button(x+width-66,bottom+1,54,48,'›',RA_PAGE,1);
   }
-  if(keys) {
-    box(x,keyTop,width,keys+6,c.paper,14);
-    return <Keys x={x+12} y={keyTop+2} w={width-24}/>;
-  }
+  if(keys)return <Keys x={x+12} y={bottom+50} w={width-24}/>;
 }
 
 function Overview() {
