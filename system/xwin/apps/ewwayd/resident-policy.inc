@@ -77,7 +77,7 @@ void shell_resident_state(resident_state_t *s) {
         w->space=c->workspace+1;
         w->minimized=c->minimized;
         w->focused=p==focus;
-        snprintf(w->title,sizeof(w->title),"%s",*c->title ? c->title:"Wayland");
+        snprintf(w->title,sizeof(w->title),"%s",shell_window_title(c));
     }
 }
 

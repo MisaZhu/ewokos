@@ -34,9 +34,9 @@
 #define DAILY "/apps/daily/daily"
 #define ONLINE "/apps/online/online"
 #define THEME "/usr/x/themes/misawm/"
-#define APP_ROW(key,title,en,zh,badge,color,icon,cmd,res,slot,multi,w,h) {title,icon,cmd,res,slot,multi},
+#define APP_ROW(key,title,en,zh,badge,color,icon,cmd,res,slot,multi,w,h) {title,zh,icon,cmd,res,slot,multi},
 static struct {
-    const char *title,*icon,*command,*resource;
+    const char *title,*zh,*icon,*command,*resource;
     int slot,multi;
 } apps[]={ EW_APPS(APP_ROW) };
 #undef APP_ROW
@@ -437,6 +437,19 @@ void shell_finish(void) {
 
 static unsigned window_app(const connection_t *c) {
     return c->app ? c->app:c->owner->app;
+}
+
+/* Translate the default caption only on identified application surfaces.
+ * A child panel, document name or unregistered client's title is its own.
+ * Leave the Wayland title, wire ID and session identity untouched. */
+const char *shell_window_title(const connection_t *c) {
+    if(!*c->title) return "Wayland";
+    unsigned id=c->app;
+    if(resident_chinese && id && id<=APP_COUNT &&
+       (!strcmp(c->title,apps[id-1].title) ||
+        (id==EW_APP_editor && !strcmp(c->title,"Text Editor"))))
+        return apps[id-1].zh;
+    return c->title;
 }
 
 /* The stacking order follows the last activation, including workspaces
@@ -2020,7 +2033,7 @@ void shell_overview(graph_t *g) {
         graph_blt_fit_cpu(&src,0,0,p->w,p->h,g,dp(r.x+(r.w-w)/2),dp(r.y+34+(r.h-44-h)/2),dp(w),dp(h));
         char caption[96];
         snprintf(caption,sizeof(caption),"%d  %s%s",c->workspace+1,c->minimized ? "[-] ":"",
-                 c->title[0] ? c->title:"Wayland");
+                 shell_window_title(c));
         shell_heading(g,r.x+10,r.y+8,r.w-20,caption,15,c->minimized ? theme_current()->ink:bar_ink());
     }
 }

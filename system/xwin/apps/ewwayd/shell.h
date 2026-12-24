@@ -18,6 +18,7 @@ void shell_tick(uint64_t now);
 void shell_limit(void);
 int shell_identify(peer_t *p,const char *id);
 void shell_window(peer_t *p,int mapped);
+const char *shell_window_title(const struct connection *c);
 void shell_init(void);
 void shell_finish(void);
 void shell_theme_refresh(void);
