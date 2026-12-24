@@ -22,6 +22,10 @@ function picture(path){return /\.(png|jpe?g|gif|tga)$/i.test(path);}
 function folderSort(rows){
   return rows.filter(a=>a.dir).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
 }
+function resetNavigation(){
+  selected.set([]);multi.set(false);query.set("");recent.set(false);
+  drawer.set(false);note.set("");over.set("");previous="";
+}
 function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:showRecent}){
   const {width,height}=windowSize(),wide=width>=760,roomy=width>=550,c=colors();
   const left=wide?212:0,space=width-left;
@@ -33,8 +37,7 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
   const current=chosen[0],job=pending();
   const cancel=()=>{panel.set("");error.set("");name.set("");};
   function reset(){
-    selected.set([]);multi.set(false);query.set("");recent.set(false);
-    drawer.set(false);note.set("");over.set("");previous="";cancel();
+    resetNavigation();cancel();
   }
   function refresh(folder=dir){
     children.set({});expanded.set([]);epoch.update(n=>n+1);
@@ -203,7 +206,11 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
     cancel();drawer.set(false);
   }
   function run(command){
-    if(command==="open")return launch(rows.find(f=>path(f)===current));
+    if(command==="open"){
+      const row=rows.find(f=>path(f)===current);
+      if(row)return launch(row);
+      reset();return alert.set(tr("Selection no longer available","原选项已不可用"));
+    }
     if(command==="info")return detail();
     if(command==="copy"||command==="move")return stage(command);
     if(command==="delete")return queue("delete",chosen);
@@ -348,4 +355,4 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
     {!!panel()&&overlay()}
   </View>;
 }
-export const explorer={component:Browser,busy:()=>!!pending(),modal:()=>!!panel()};
+export const explorer={component:Browser,resetNavigation,busy:()=>!!pending(),modal:()=>!!panel()};
