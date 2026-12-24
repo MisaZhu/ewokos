@@ -6,6 +6,7 @@ Date.now=()=>now;
 for(const file of ["compiler","api","desktop","runtime"])require("../res/"+file+".js");
 const boxes=[[0,0,200,200],[0,0,200,100],[0,0,200,500]];
 Object.assign(globalThis,{
+  nativeWayland:process.argv.includes("--wayland"),
   nativeSignal:()=>1,nativeTouch(){},nativeDesktop(){},nativeClip(){},
   nativeAdd:()=>next++,nativeBox:id=>boxes[id],nativeCompute(){next=0;},
   nativeXwinBegin(){},nativeXwinEnd(){},
@@ -41,4 +42,24 @@ now+=16;
 runTimers();
 frame(36);
 assert.equal(coasts,1);
+if(nativeWayland) {
+  now+=20;
+  dragAt(10,50,1);
+  dragAt(10,50,2);
+  frame(56);
+  p16ThemeChanged({reduced:true});
+  now+=16;
+  runTimers();
+  frame(56);
+  dragAt(10,70,0);
+  now+=20;
+  dragAt(10,50,1);
+  dragAt(10,50,2);
+  frame(76);
+  now+=16;
+  runTimers();
+  frame(76);
+  assert.equal(coasts,1);
+  console.log("PASS reduced motion cancels pending momentum but retains direct drag");
+}
 console.log("PASS native scroll deceleration scheduling and cancellation");
