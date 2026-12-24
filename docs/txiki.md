@@ -18,14 +18,16 @@ make -C porting.qemu/kernel ARCH=aarch64 PAGE_SIZE=16k QEMU_MEM=1024
 make -C porting.qemu/system ARCH=aarch64 x_sys
 make -C projects/txiki ARCH=aarch64 HW=virt js-tests-install snake-install
 make -C porting.qemu/system ARCH=aarch64 projs txiki
-python3 porting.qemu/test_txiki.py --workers --process
+python3 porting.qemu/test_txiki.py --workers --process --loopback
 ```
 
 The test copies console dependencies from `porting.qemu/system/build_aarch64`
-into a temporary ext3 image and boots it without networking. Pass `--root DIR`
-for a different root filesystem and `--kernel FILE` for a different kernel.
-The default checks cover the CLI version, timers and a file round trip in
-`/tmp`. The two flags add workers, shared memory and child processes.
+into a temporary ext3 image. Pass `--root DIR` for a different root filesystem
+and `--kernel FILE` for a different kernel. The default checks cover the CLI
+version, relative and absolute script paths, the module URL, timers and file
+I/O in `/tmp`. Use `--workers` for workers and shared memory, `--process` for
+child processes and `--loopback` for a TCP round trip through the guest's
+`netd`. The optional network device is isolated from the host and the LAN.
 
 ## Gaokun3
 
