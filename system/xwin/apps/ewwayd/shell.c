@@ -1479,7 +1479,7 @@ static int unified_bar(void) {
 void shell_overlay_paint(graph_t *g) {
     if(!shell_enabled()) return;
     if(p17_enabled() && !shell_blocked()) {
-        if(tool) { tools_panel(g,0,0); return; }
+        if(tool) { tools_panel(g); return; }
         if(p17_context_paint(g)) return;
         if(help_open) { guide_paint(g); return; }
         if(!wm_full_at(0,0)) {
@@ -1642,7 +1642,7 @@ int shell_mouse(int x,int y,int down) {
     if(pressed) { if(down<0) pressed=0; return 1; }
     if(p17_enabled()) {
         if(tool) {
-            if(down>0) { redraw=1; tools_panel(NULL,x,y); }
+            if(down>=0) tools_pointer(x,y,down);
             return 1;
         }
         if(guide_hit(x,y,down)) return 1;

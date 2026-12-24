@@ -3,7 +3,7 @@
  * composition to the existing seat machinery. */
 #include "shortcuts.h"
 static keymap_t bindings;
-static int help_open,help_row;
+static int help_open,help_row,guide_over=-1;
 static char key_notice[96];
 static const unsigned char guide[]={
     P17_TERMINAL,P17_EDITOR,P17_NEW_TERMINAL,P17_SHRINK,P17_GROW,P17_PREV,P17_NEXT,P17_SMART,
@@ -83,7 +83,7 @@ int p17_action(int action) {
     if(overlay_module() || menu || panel_open() || space_menu) palette_open(0);
     switch(action) {
     case P17_HELP:
-        help_row=0; help_open=1;
+        help_row=0; help_open=1; guide_over=-1;
         break;
     case P17_PREV: case P17_NEXT:
         wm_switch((wm_space+wm_spaces+(action==P17_NEXT ? 1:-1))%wm_spaces,0);
@@ -123,63 +123,98 @@ static void guide_page(int delta) {
     help_row=(help_row/rows+delta+pages)%pages*rows;
     redraw=1;
 }
+static void panel_frame(graph_t *g,int x,int y,int w,int h) {
+    const ew_theme_t *t=theme_current();
+    ui_round(g,x,y+5,w,h,t->radius,chrome_shadow());
+    ui_round(g,x-1,y-1,w+2,h+2,t->radius+1,t->border);
+    ui_round(g,x,y,w,h,t->radius,t->bg);
+    ui_round(g,x+9,y+15,3,20,1,t->accent);
+}
+
+static void panel_action(graph_t *g,int x,int y,int w,const char *label,int over) {
+    const ew_theme_t *t=theme_current();
+    if(over) ui_round(g,x+1,y+1,w-2,42,t->radius,t->focus);
+    ui_round(g,x+3,y+3,w-6,38,t->radius,t->surface);
+    shell_button(g,x+4,y+12,w-8,label,w<90 ? 14:15,t->ink);
+}
+
+static int guide_tabs(int w) {
+    return w>=422 ? w-390:12;
+}
+
+static int guide_tab_width(int w) {
+    return w>=422 ? 100:(w-24)/3;
+}
+
+/* Return a shared row, tab or footer index. Decorative gaps do not activate
+ * their nearest command, and a click on the instructions stays in Help. */
+enum { GUIDE_HEAD=32,GUIDE_FOOT=35,GUIDE_OUT=38 };
+static int guide_target(int x,int y) {
+    int w=guide_width(),left=(ui_width()-w)/2,rows=guide_rows(),top=guide_top();
+    x-=left;
+    y-=top;
+    if(x<0 || x>=w || y< -76 || y>=rows*52+60) return GUIDE_OUT;
+    int tab=guide_tabs(w),cell=guide_tab_width(w);
+    if(y>=-74 && y< -30 && x>=tab && x<tab+cell*3) return GUIDE_HEAD+(x-tab)/cell;
+    if(y<0) return -1;
+    if(y>=rows*52) {
+        if(y>=rows*52+48) return -1;
+        return GUIDE_FOOT+x*3/w;
+    }
+    int index=help_row/rows*rows+y/52;
+    return index<GUIDE_COUNT ? index:-1;
+}
+
 static int guide_hit(int x,int y,int down) {
     if(!help_open) return 0;
+    int hit=guide_target(x,y);
+    if(hit!=guide_over) { guide_over=hit; redraw=1; }
     if(down<=0) return 1;
-    int w=guide_width(),left=(ui_width()-w)/2,rows=guide_rows(),top=guide_top();
-    int row=help_row/rows*rows;
     pressed=redraw=1;
-    if(w>=400 && x>=left+w-390 && x<left+w-294 && y>=top-74 && y<top-30) tools_show(TOOL_SESSION);
-    else if(x>=left+w-290 && x<left+w-194 && y>=top-74 && y<top-30) tools_show(TOOL_PLUGINS);
-    else if(x>=left+w-190 && x<left+w-98 && y>=top-74 && y<top-30) tools_show(TOOL_MENU);
-    else if(x<left || x>=left+w || y<top || y>=top+(rows+1)*52) help_open=0;
-    else if(y>=top+rows*52) {
-        if(x<left+w/3) guide_page(-1);
-        else if(x>=left+w-w/3) guide_page(1);
-        else help_open=0;
-    } else {
-        int i=row+(y-top)/52;
-        if(i<GUIDE_COUNT) p17_action(guide[i]);
-    }
+    if(hit==GUIDE_HEAD) tools_show(TOOL_SESSION);
+    else if(hit==GUIDE_HEAD+1) tools_show(TOOL_PLUGINS);
+    else if(hit==GUIDE_HEAD+2) tools_show(TOOL_MENU);
+    else if(hit==GUIDE_FOOT) guide_page(-1);
+    else if(hit==GUIDE_FOOT+2) guide_page(1);
+    else if(hit==GUIDE_OUT || hit==GUIDE_FOOT+1) help_open=0;
+    else if(hit>=0 && hit<GUIDE_COUNT) p17_action(guide[hit]);
     return 1;
 }
 
 static void guide_paint(graph_t *g) {
     const ew_theme_t *t=theme_current();
     int rows=guide_rows(),top=guide_top(),w=guide_width(),left=(ui_width()-w)/2;
-    ui_round(g,left-4,top-72,w+8,rows*52+136,t->radius,chrome_shadow());
-    ui_round(g,left,top-76,w,rows*52+136,t->radius,t->bg);
-    if(w>=400) {
-        if(w>480) shell_heading(g,left+16,top-68,w-412,TR("Keys","快捷键"),18,t->ink);
-        ui_round(g,left+w-390,top-74,96,44,t->radius,t->surface);
-        shell_button(g,left+w-390,top-64,96,TR("Session","会话"),16,t->ink);
-    }
-    ui_round(g,left+w-290,top-74,96,44,t->radius,t->surface);
-    shell_button(g,left+w-290,top-64,96,TR("Plugins","插件"),16,t->ink);
-    ui_round(g,left+w-190,top-74,92,44,t->radius,t->surface);
-    shell_button(g,left+w-190,top-64,92,TR("Tools","工具"),16,t->ink);
+    panel_frame(g,left,top-76,w,rows*52+136);
+    if(w>480) shell_heading(g,left+18,top-60,w-414,TR("Shortcuts","快捷键"),18,t->ink);
+    int tab=guide_tabs(w),cell=guide_tab_width(w);
+    const char *sections[]={TR("Session","会话"),TR("Plugins","插件"),TR("Tools","工具")};
+    for(int j=0;j<3;j++)
+        panel_action(g,left+tab+j*cell,top-74,cell,sections[j],guide_over==GUIDE_HEAD+j);
     char page[20];
     snprintf(page,sizeof(page),"%d / %d",help_row/rows+1,(GUIDE_COUNT+rows-1)/rows);
-    shell_button(g,left+w-96,top-66,84,page,16,t->ink);
+    if(w>=422) shell_button(g,left+w-90,top-62,82,page,15,t->muted);
     const char *mode=p17_mode_current()==1 ? TR("Desktop","桌面"):
                      p17_mode_current()==2 ? TR("Tablet","平板"):TR("Hybrid","混合");
     char line[100];
-    snprintf(line,sizeof(line),"%s   %s",mode,TR("Enter to run   Esc to close","回车执行   Esc 关闭"));
-    shell_body(g,left+16,top-36,w-32,*key_notice ? key_notice:line,15,t->muted);
+    snprintf(line,sizeof(line),"%s   %s",w<422 ? page:mode,TR("Enter to run   Esc to close","回车执行   Esc 关闭"));
+    shell_body(g,left+16,top-26,w-32,*key_notice ? key_notice:line,14,t->muted);
     for(int j=0;j<rows;j++) {
         int i=help_row/rows*rows+j;
         if(i>=GUIDE_COUNT) break;
-        int id=guide[i],y=top+52*j;
-        word ink=i==help_row ? t->on_accent:t->ink;
-        ui_round(g,left+8,y+2,w-16,48,t->radius,i==help_row ? t->accent:t->surface);
-        shell_heading(g,left+18,y+14,w/2-20,resident_chinese ? shortcuts[id].zh:shortcuts[id].en,16,ink);
-        shell_body(g,left+w/2,y+14,w/2-12,bindings.map[id].text,15,ink);
+        int id=guide[i],y=top+52*j,active=i==help_row;
+        word ink=active ? t->on_accent:t->ink;
+        if(i==guide_over) ui_round(g,left+6,y,w-12,52,t->radius,t->focus);
+        if(active || i==guide_over) ui_round(g,left+8,y+2,w-16,48,t->radius,active?t->accent:t->surface);
+        else if(j) ui_rect(g,left+18,y,w-36,1,t->border);
+        shell_heading(g,left+18,y+15,w/2-20,resident_chinese ? shortcuts[id].zh:shortcuts[id].en,w<422 ? 14:16,ink);
+        int key=w>=422 ? 174:w/2-16;
+        ui_round(g,left+w-16-key,y+10,key,32,t->radius,active?t->on_accent:t->surface);
+        shell_button(g,left+w-12-key,y+16,key-8,bindings.map[id].text,w>=422 ? 14:13,active?t->accent:t->muted);
     }
     const char *foot[]={TR("Previous","上一页"),TR("Close","关闭"),TR("Next","下一页")};
     for(int j=0;j<3;j++) {
         int x=left+j*w/3,y=top+rows*52;
-        ui_round(g,x+8,y+2,w/3-16,48,t->radius,t->surface);
-        shell_button(g,x+8,y+14,w/3-16,foot[j],16,t->ink);
+        panel_action(g,x+5,y+3,w/3-10,foot[j],guide_over==GUIDE_FOOT+j);
     }
 }
 
@@ -194,7 +229,9 @@ static int shortcut_key(unsigned code,unsigned mods) {
     }
     if(mods==12 && code==21) { tools_show(TOOL_SESSION); return 1; }
     if(mods==12 && code==25) { tools_show(TOOL_PLUGINS); return 1; }
+    if(help_open && mods==12 && code==22) { tools_show(TOOL_MENU); return 1; }
     if(help_open) {
+        guide_over=-1;
         if(code==1) help_open=0;
         else if(code==28 || code==96) p17_action(guide[help_row]);
         else if(code==104 || code==105) guide_page(-1);
