@@ -1,6 +1,7 @@
 import { View, mount, signal, Scroll, windowSize } from "nsh";
 import { Window } from "nsh/desktop";
-import { Page, Button, Label, Row, Card, colors, tr } from "./ui";
+import { Page, Button, Label, Row, Card, colors, tr, presets } from "@ewok/ui";
+import { Showcase } from "./showcase";
 
 const call=(globalThis as any).nativeDaily;
 const enabled=!!(globalThis as any).p12Active;
@@ -50,7 +51,7 @@ function Display(){
     </Row>
   </Page>;
 }
-const themes=signal(false);
+const themes=signal(false),showcase=signal(false);
 function Themes(){
   const t=colors(), id=t.id??0;
   const result=signal("");
@@ -59,17 +60,30 @@ function Themes(){
     result.set(!ok?tr("Theme rejected","无法加载主题"):op==="apply"?tr("Saved","已保存"):"");
     return ok;
   }
+  const narrow=windowSize().width<426,cols=narrow?1:2;
+  const names=[tr("Light","浅色"),"Endor Classic",tr("Dark","深色"),tr("High contrast","高对比度"),
+    ...presets.slice(4,9),tr("Import colors.toml","导入 colors.toml")];
+  const swatch=["#2462be","#136246","#87bdff","#ffff00","#9ccfa6","#7aa2f7","#cba6f7","#fabd2f","#88c0d0",t.muted];
   return <Page title={tr("Themes","主题")}>
-    <Options>{[tr("Ewok Default","默认"),"Endor",tr("Dark","深色"),tr("High contrast","高对比度")].map((name,i)=>
-      <Button key={i} label={name} primary={id===i} onPress={()=>send("preview",i)}/>)}
-    </Options>
-    <Label text={result()||(t.preview?tr("Preview","预览中"):tr("Select to preview","点击预览"))}/>
-    <Row>
-      <Button label={tr("Back","返回")} onPress={()=>{if(!t.preview||send("cancel"))themes.set(false);}}/>
-      <Button label={tr("Reload","重载")} onPress={()=>send("reload")}/>
-      <Button label={tr("Cancel","取消")} onPress={()=>send("cancel")}/>
-      <Button primary label={tr("Apply","应用")} onPress={()=>send("apply",id)}/>
+    <Row style={{gap:8}}>
+      <Button label={tr("Back","返回")} style={{width:68,paddingHorizontal:2}} onPress={()=>{if(!t.preview||send("cancel"))themes.set(false);}}/>
+      <Button label={tr("Reload","重载")} style={{width:76,paddingHorizontal:2}} onPress={()=>send("reload")}/>
+      <Button label={tr("Cancel","取消")} style={{width:76,paddingHorizontal:2}} onPress={()=>send("cancel")}/>
+      <Button primary label={tr("Apply","应用")} style={{width:68,paddingHorizontal:2}} onPress={()=>send("apply",id)}/>
     </Row>
+    <Options>{Array.from({length:Math.ceil(names.length/cols)},(_,row)=>
+      <Row key={row} style={{gap:8}}>
+        {names.slice(row*cols,row*cols+cols).map((name,col)=>{
+          const i=row*cols+col;
+          return <Button key={i} label={name} primary={id===i} style={{width:192,paddingHorizontal:4,justifyContent:"flex-start"}}
+            onPress={()=>send("preview",i)}>
+            <View style={{width:16,height:16,borderRadius:8,borderWidth:1,borderColor:t.border,backgroundColor:swatch[i]}}/>
+            <Label text={name} style={{flex:1,color:id===i?t.on_accent:t.ink,numberOfLines:1}}/>
+          </Button>;
+        })}
+      </Row>)}
+    </Options>
+    <Label muted text={result()||(t.preview?tr("Preview","预览中"):tr("Select to preview","点击预览"))}/>
   </Page>;
 }
 function App() {
@@ -96,14 +110,18 @@ function App() {
   function restore() {
     initial()?.slice(0,3).forEach((v,i)=>{if(v>=0&&v!==values()[i])change(i,v);});
   }
+  if(showcase()) return <Showcase onClose={()=>showcase.set(false)}/>;
   if(display()) return <Display/>;
   if(themes()) return <Themes/>;
   return <Page title={tr("Desktop settings","桌面设置")}>
+    <Row>
+      <Button icon="grid" label={tr("Ewok UI","界面组件")} onPress={()=>showcase.set(true)}/>
+      <Button icon="settings" label={tr("Themes","主题")} onPress={()=>themes.set(true)}/>
+    </Row>
     <Options>{[tr("Appearance","外观"),tr("Volume","音量"),tr("Brightness","亮度")].map((name,i)=>{
       const v=values()[i];
       return <Card key={i}><Row>
-        {i===0?<Button label={tr("Themes","主题")} style={{flex:1,backgroundColor:colors().bg}}
-          onPress={()=>themes.set(true)}/>:<Label text={name} style={{flex:1}}/>}
+        <Label text={name} style={{flex:1}}/>
         {!initial()?<Label muted text={tr("Loading...","正在加载...")}/>:v<0?<Label muted text={tr("Unavailable","不可用")}/>:i===0?
           <Row><Button label={tr("Light","浅色")} primary={!v} onPress={()=>change(i,0)}/>
           <Button label={tr("Dark","深色")} primary={!!v} onPress={()=>change(i,1)}/></Row>:
