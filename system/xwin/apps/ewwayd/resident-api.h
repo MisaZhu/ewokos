@@ -28,6 +28,7 @@ typedef struct {
     int lock_available,dock_page,osd_app,osd_cancel,search_keys;
     char query[96],osd[128];
     desktop_state_t desktop;
+    ew_theme_t theme;
     space_prefs_t spaces;
     service_state_t services;
     int count;

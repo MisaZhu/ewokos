@@ -1,4 +1,6 @@
 #include "ewwl.h"
+#include "../../apps/ewwayd/desktop-api.h"
+#define THEME_NONCE 0x54484d45u
 #include <sys/un.h>
 #include <sys/mman.h>
 #include <errno.h>
@@ -33,7 +35,7 @@ typedef struct {
     unsigned used, queued, offset;
     word input[1024];
     unsigned char output[8192];
-    int want_touch;
+    int want_touch,want_theme;
     struct { word surface; int id,x,y; } touches[10];
     word globals[GESTURE+1], next, pointer, keyboard;
     int bound, xrgb, seat, keymap;
@@ -305,6 +307,8 @@ static int bind_window(ewwl_t *c) {
         args[n+3]=i;
         CHECK(!queue(c,REGISTRY,0,args,n+4));
     }
+    if(c->d->want_theme && c->d->globals[TEXT])
+        SEND(TEXT,DESK_CONTROL,THEME_NONCE,DESK_THEME_WATCH,0);
     c->d->bound=1;
     return map_window(c,NULL,0);
 }
@@ -386,6 +390,12 @@ int ewwl_present_damage(ewwl_t *c,const word *pixels,const ewwl_rect_t *r,unsign
     if(!c || !pixels || c->closed || c->failed) return -1;
     if(!ewwl_ready(c)) return 1;
     if(submit(c,pixels,r,count)) { c->failed=1; return -1; }
+    return 0;
+}
+
+int ewwl_enable_theme(ewwl_t *c) {
+    CHECK(c && !c->d->bound);
+    c->d->want_theme=1;
     return 0;
 }
 
@@ -725,6 +735,14 @@ static int route(ewwl_t *reader,word id,unsigned op,const word *a,unsigned n) {
         if(op<=1 && n>=2) d->pointer=a[1];
         target=d->pointer;
         if(op==1) d->pointer=0;
+    }
+    if(id==TEXT && op==DESK_STATE && d->want_theme) {
+        ewwl_event_t e={.type=EWWL_THEME};
+        _Static_assert(sizeof(ew_theme_t)<=sizeof(e.text),"theme event too large");
+        CHECK(n==1+sizeof(ew_theme_t)/4 && a[0]==THEME_NONCE);
+        memcpy(e.text,a+1,sizeof(ew_theme_t));
+        ewwl_t *root=d->windows[0];
+        return root && !root->base && !root->closed ? post(root,&e):0;
     }
     if(id==TEXT) target=d->keyboard;
     if(!target) return 0;

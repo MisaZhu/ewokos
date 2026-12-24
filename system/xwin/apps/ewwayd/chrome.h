@@ -1,6 +1,26 @@
 #pragma once
 #include "dpi.h"
 #include "state.h"
+#include "theme.h"
+
+/* Preserve the native default's distinct title, bar and panel tones.
+ * A custom swatch wins even when based on the default theme. */
+static inline int classic_bar(void) {
+    const ew_theme_t *t=theme_current();
+    return t->id==EW_DEFAULT && t->bg==0xfff6f8fc;
+}
+static inline word bar_ink(void) { return classic_bar() ? 0xfff5f9ff:theme_current()->ink; }
+static inline word bar_card(void) { return classic_bar() ? 0xff344863:theme_current()->surface; }
+static inline word chrome_accent(void) {
+    const ew_theme_t *t=theme_current();
+    return t->id==EW_DEFAULT && t->accent==0xff2462be ? 0xff246bd3:t->accent;
+}
+static inline word chrome_paper(void) {
+    const ew_theme_t *t=theme_current();
+    if(classic_bar()) return 0xfff7f9fc;
+    return t->id==EW_DARK && t->bg==0xff192b40 ? 0xff1d2c40:t->bg;
+}
+static inline word chrome_shadow(void) { return (theme_current()->shadow<<24)|0xb1727; }
 
 /* Shell layout uses dp. The scene and all client rectangles stay physical.
  * Map both edges so fractional scale never leaves a gap between neighbours. */

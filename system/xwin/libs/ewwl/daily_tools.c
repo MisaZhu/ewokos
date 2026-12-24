@@ -118,12 +118,12 @@ static void terminal_paint(int w,int h) {
         if(end>starts[l] && output[end-1]=='\n') end--;
         char old=output[end];
         output[end]=0;
-        label(22,66+(l-first)*23,w-46,16,0xffdaf4e9,output+starts[l]);
+        label(22,66+(l-first)*23,w-46,16,daily_theme.terminal_fg,output+starts[l]);
         output[end]=old;
     }
-    box(12,h-86,w-24,48,WHITE);
-    label(24,h-74,22,18,GREEN,"$");
-    label(48,h-74,w-72,17,INK,*command ? tail_text(command,w-72):"Type a command, then press Run");
+    box(12,h-86,w-24,48,NAVY);
+    label(24,h-74,22,18,daily_theme.cursor,"$");
+    label(48,h-74,w-72,17,daily_theme.terminal_fg,*command ? tail_text(command,w-72):"Type a command, then press Run");
     footer("Enter to run   /   Up to recall   /   exit to close");
 }
 static int current[3]={-1,-1,-1},initial[3],known,writable;
@@ -227,7 +227,7 @@ static void calendar_paint(int w,int h) {
         hit(ROW+i,x,top,width,height);
         box(x,top,width-4,height-4,i==day ? BLUE:active ? GREEN:WHITE);
         snprintf(text,sizeof(text),"%d",i);
-        label(x+10,top+(height-24)/2,width-14,16,i==day || active ? WHITE:INK,text);
+        label(x+10,top+(height-24)/2,width-14,16,i==day ? daily_theme.on_accent:active ? 0xffffffff:INK,text);
     }
     snprintf(text,sizeof(text),"%04d-%02d-%02d    /    %s",year,month,day,week[(offset+day-1)%7]);
     footer(text);

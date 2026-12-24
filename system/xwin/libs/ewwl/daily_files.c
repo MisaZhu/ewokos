@@ -199,26 +199,26 @@ static void editor(int w,int h) {
         button(PAGE_UP,w-140,10,60,"Up",SHADE);
         button(PAGE_DOWN,w-74,10,60,"Down",SHADE);
     }
-    box(12,100,w-24,h-138,select_all ? 0xffdbedff:WHITE);
+    box(12,100,w-24,h-138,select_all ? daily_theme.selection:daily_theme.editor_bg);
     hit(EDIT,12,100,w-24,h-138);
     wrap();
     for(int l=ui.scroll;l<lines && l<ui.scroll+rows();l++) {
         int x=24,y=106+(l-ui.scroll)*24,end=starts[l+1];
         if(end>starts[l] && document[end-1]=='\n') end--;
         for(int i=starts[l];i<end;) {
-            if(i==cursor && !select_all) graph_fill_rect(ui.g,x-1,y,2,22,BLUE);
+            if(i==cursor && !select_all) graph_fill_rect(ui.g,x-1,y,2,22,daily_theme.focus);
             int next=next_char(document,i);
             int width=span(i);
             if(document[i]!='\r' && document[i]!='\t') {
                 char old=document[next];
                 document[next]=0;
-                label(x,y,width+3,16,INK,document+i);
+                label(x,y,width+3,16,select_all ? daily_theme.on_accent:daily_theme.editor_fg,document+i);
                 document[next]=old;
             }
             x+=width;
             i=next;
         }
-        if(cursor==end && !select_all && (l==position)) graph_fill_rect(ui.g,x-1,y,2,22,BLUE);
+        if(cursor==end && !select_all && (l==position)) graph_fill_rect(ui.g,x-1,y,2,22,daily_theme.focus);
     }
     char text[88];
     snprintf(text,sizeof(text),"%s    /    Line %d of %d    /    %u bytes",changed ? "Unsaved":
@@ -259,7 +259,7 @@ static void browser(int w,int h) {
         int y=102+48*(i-offset);
         box(12,y,w-24,44,WHITE);
         hit(ROW+i,12,y,w-24,44);
-        label(24,y+11,76,14,list[i].folder ? BLUE:GREEN,
+        label(24,y+11,76,14,list[i].folder ? daily_theme.focus:INK,
               list[i].folder ? "Folder":picture(list[i].name) ? "Image":"File");
         label(104,y+10,w-148,17,INK,list[i].name);
         label(w-40,y+10,16,17,MUTED,">");
@@ -305,11 +305,11 @@ void files_paint(void) {
     if(!modal) return;
     box(8,46,w-16,170,NAVY);
     if(modal==DISCARD) {
-        label(24,70,w-50,17,WHITE,"Discard unsaved changes?");
+        label(24,70,w-50,17,daily_theme.terminal_fg,"Discard unsaved changes?");
         button(DISCARD,20,130,114,"Discard",RED);
         button(CANCEL,142,130,116,"Cancel",BLUE);
     } else {
-        label(24,60,w-50,16,WHITE,modal==SAVE_AS ? "Save as (new path)":modal==FOLDER ?
+        label(24,60,w-50,16,daily_theme.terminal_fg,modal==SAVE_AS ? "Save as (new path)":modal==FOLDER ?
               "New folder name":modal==NEW ? "New file name":"Open absolute path");
         box(20,92,w-40,42,WHITE);
         label(30,102,w-62,17,INK,*entry ? tail_text(entry,w-62):"Type here");
@@ -318,7 +318,7 @@ void files_paint(void) {
         button(SLASH,232,148,54,"/",SHADE);
         button(CLEAR,292,148,80,"Clear",SHADE);
     }
-    if(*ui.message) label(20,190,w-50,14,WHITE,ui.message);
+    if(*ui.message) label(20,190,w-50,14,daily_theme.terminal_fg,ui.message);
 }
 void files_scroll(int n) {
     if(modal) return;

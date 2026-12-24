@@ -3,7 +3,7 @@
 const floor=Math.floor, min=Math.min, max=Math.max;
 const mod=(n,d)=>((n%d)+d)%d;
 const has=(mask,id)=>!!(mask&(1<<(id-1)));
-const navy=0xff142238, blue=0xff2462be, white=0xffffffff, ice=0xffd9e8ff;
+let navy,blue,white,ice,barInk,barCard,classic;
 const light={paper:0xfff6f8fc,ink:0xff172841,muted:0xff50637c,card:0xffe4ebf5,line:0xffc6d4e6,accent:0xff1d58ac};
 const night={paper:0xff192b40,ink:0xfff1f6ff,muted:0xffb1c6dd,card:0xff293f59,line:0xff45617d,accent:0xff87bdff};
 let s,c,W,H,layer;
@@ -22,6 +22,7 @@ function draw(kind,x,y,w,h,color=0,size=0,op=0,arg=0,text='') {
   emit(layer,kind,x,y,w,h,color,size,op,arg,String(text));
 }
 function box(x,y,w,h,color,r=0) {
+  if(s.theme && r>=6)r=floor(r*s.theme.radius/9);
   draw(RD_RECT,x,y,w,h,color,min(r,floor(w/2),floor(h/2)));
 }
 function label(x,y,w,h,text,color=c.ink,size=16,center=false) {
@@ -31,7 +32,8 @@ const hit=(x,y,w,h,op,arg=0,selected=false)=>draw(RD_HIT,x,y,w,h,0,+selected,op,
 const icon=(x,y,size,app)=>draw(RD_ICON,x,y,size,size,0,0,0,app);
 const preview=(x,y,w,h,id)=>draw(RD_PREVIEW,x,y,w,h,0,0,0,id);
 function button(x,y,w,h,text,op,arg=0,active=false,selected=false) {
-  box(x+2,y+2,w-4,h-4,active?blue:c.card,9);
+  const pad=s.theme?floor(s.theme.gap/4):2;
+  box(x+pad,y+pad,w-2*pad,h-2*pad,active?blue:c.card,9);
   label(x+5,y,w-10,h,text,active?white:op?c.ink:c.muted,15,true);
   if(op)hit(x,y,w,h,op,arg,selected);
 }
@@ -39,7 +41,7 @@ function TopBar() {
   const h=s.bar;
   box(0,0,W,h,navy);
   icon(12,(h-26)/2,26,0);
-  if(W>=620)label(48,0,91,h,'EwokOS',white,18);
+  if(W>=620)label(48,0,91,h,'EwokOS',barInk,18);
   if(W>=976)label(140,0,128,h,tr('Applications','应用'),ice,16,true);
   hit(0,0,W>=976?270:W>=620?146:48,h,RA_OPEN,RS_LAUNCHER);
   if(W>=752){
@@ -51,39 +53,39 @@ function TopBar() {
   if(width>=42) {
     const power=s.battery<0?'':(s.charging>0?'+':'')+s.battery+'%';
     const text=[width>340?s.network:'',width>158?power:'',s.clock||'--:--'].filter(Boolean).join('    ');
-    box(x,4,width,h-8,s.overlay===RS_CONTROL?blue:0xff29405c,9);
-    label(x+7,0,width-(width>110?40:14),h,text,white,15,true);
+    box(x,4,width,h-8,s.overlay===RS_CONTROL?blue:barCard,9);
+    label(x+7,0,width-(width>110?40:14),h,text,s.overlay===RS_CONTROL?white:barInk,15,true);
     if(width>110){
       for(let j=0;j<2;j++) {
-        box(x+width-28,h/2-5+j*9,17,2,ice);
-        box(x+width-25+j*7,h/2-7+j*9,4,6,ice);
+        box(x+width-28,h/2-5+j*9,17,2,s.overlay===RS_CONTROL?white:ice);
+        box(x+width-25+j*7,h/2-7+j*9,4,6,s.overlay===RS_CONTROL?white:ice);
       }
     }
     if(s.unread)box(x+width-11,5,9,9,0xffffae59,4);
     hit(x,0,width,h,RA_OPEN,RS_CONTROL);
   }
   if(W>=590){
-    label(W-248,0,112,h,s.ime?tr('Pinyin','拼音'):'ABC',0xff7ce3db,16,true);
+    label(W-248,0,112,h,s.ime?tr('Pinyin','拼音'):'ABC',classic?0xff7ce3db:c.accent,16,true);
     hit(W-248,0,112,h,RA_IME);
   }
   const right=W>=590?132:116;
-  box(W-right,4,right-8,h-8,s.keyboard===1?blue:0xff314a67,9);
+  box(W-right,4,right-8,h-8,s.keyboard===1?blue:barCard,9);
   label(W-right+4,0,right-16,h,s.keyboard<0?tr('Search','搜索'):
-        s.keyboard?tr('Hide keys','收起键盘'):tr('Keyboard','键盘'),white,15,true);
+        s.keyboard?tr('Hide keys','收起键盘'):tr('Keyboard','键盘'),s.keyboard===1?white:barInk,15,true);
   hit(W-right,0,right-8,h,s.keyboard<0?RA_OPEN:RA_KEYBOARD,s.keyboard<0?RS_LAUNCHER:0);
 }
 function Workspaces() {
   const h=s.bar;
   if(W>=752)for(let i=0;i<min(s.spaces.length,W>=976?4:2);i++){
     const x=378+46*i;
-    box(x+2,5,40,h-10,i===s.workspace?blue:0xff304861,8);
-    label(x,0,44,h,String(i+1),white,16,true);
+    box(x+2,5,40,h-10,i===s.workspace?blue:barCard,8);
+    label(x,0,44,h,String(i+1),i===s.workspace?white:barInk,16,true);
     hit(x,0,46,h,RA_SPACE,i+1);
   }
   const x=W>=976?566:W>=620?146:48,w=W>=620?104:74;
-  box(x,4,w,h-8,0xff26506a,9);
+  box(x,4,w,h-8,barCard,9);
   const mode=s.modes[s.workspace];
-  label(x+3,0,w-6,h,(s.workspace+1)+' '+(W<620?'WM':tr(modes[mode],names[mode])),white,15,true);
+  label(x+3,0,w-6,h,(s.workspace+1)+' '+(W<620?'WM':tr(modes[mode],names[mode])),barInk,15,true);
   hit(x,0,w,h,RA_OPEN,RS_SPACES);
 }
 function Dock() {
@@ -207,8 +209,8 @@ function Launcher() {
 }
 
 function Overview() {
-  box(0,s.bar,W,H-s.bar,0xff122138);
-  label(24,s.bar+6,W-152,48,tr('Open windows','打开的窗口')+'   '+s.windows.length,white,21);
+  box(0,s.bar,W,H-s.bar,classic?0xff122138:navy);
+  label(24,s.bar+6,W-152,48,tr('Open windows','打开的窗口')+'   '+s.windows.length,barInk,21);
   button(W-116,s.bar+6,100,48,tr('Close','关闭'),RA_DISMISS);
   const n=s.windows.length;
   const cols=min(4,max(1,floor((W-32)/235)),max(1,Math.ceil(Math.sqrt(n))));
@@ -225,17 +227,17 @@ function Overview() {
     const row=floor(i/cols),inRow=min(cols,list.length-row*cols);
     const x=floor((W-inRow*cell)/2)+(i%cols)*cell+4,y=top+row*rh,w=cell-8,h=rh-8;
     const active=i===selected;
-    box(x,y,w,h,active?blue:0xff2f435d,12);
-    box(x+6,y+6,w-12,h-48,0xff172942,8);
+    box(x,y,w,h,active?blue:barCard,12);
+    box(x+6,y+6,w-12,h-48,navy,8);
     preview(x+8,y+8,w-16,h-52,win.id);
     const text=win.title||(apps[win.app-1]?title(apps[win.app-1]):'Wayland');
     if(win.app)icon(x+10,y+h-34,26,win.app);
-    label(x+44,y+h-42,w-56,40,win.space+'   '+text+(win.minimized?'  —':''),white);
+    label(x+44,y+h-42,w-56,40,win.space+'   '+text+(win.minimized?'  —':''),active?white:barInk);
     hit(x,y,w,h,RA_PICK,win.id,active);
   });
   if(pages>1){
     button(W/2-110,H-136,60,48,'‹',RA_PAGE,-1);
-    label(W/2-50,H-136,100,48,(page+1)+' / '+pages,white,15,true);
+    label(W/2-50,H-136,100,48,(page+1)+' / '+pages,barInk,15,true);
     button(W/2+50,H-136,60,48,'›',RA_PAGE,1);
   }
   const step=min(144,floor((W-16)/s.spaces.length));
@@ -306,13 +308,21 @@ function Toast() {
   box(x,y,w,52,navy,14);
   const id=s.osd_app;
   if(id)icon(x+11,y+10,32,id);
-  label(x+(id?54:16),y,w-(id?64:24)-(id?110:0),52,s.osd,white,15);
+  label(x+(id?54:16),y,w-(id?64:24)-(id?110:0),52,s.osd,barInk,15);
   if(id)button(x+w-106,y+3,98,46,s.osd_cancel?tr('Cancel','取消'):tr('Retry','重试'),
                 s.osd_cancel?RA_CANCEL:RA_RETRY,id,true);
 }
 globalThis.paint=state=>{
   s=state; W=s.width; H=s.height;
-  c=s.dark?night:light;
+  const t=s.theme;
+  c=t?{paper:t.bg,ink:t.ink,muted:t.muted,card:t.surface,line:t.border,accent:t.focus}:s.dark?night:light;
+  classic=!t||(!t.id&&t.bg===0xfff6f8fc);
+  navy=classic?0xff142238:c.paper;
+  barInk=classic?0xffffffff:c.ink;
+  barCard=classic?0xff29405c:c.card;
+  blue=t?t.accent:0xff2462be;
+  white=t?t.on_accent:0xffffffff;
+  ice=classic?0xffd9e8ff:c.ink;
   const show=(module,node)=>{
     if(!(s.modules&module))return;
     layer=module;

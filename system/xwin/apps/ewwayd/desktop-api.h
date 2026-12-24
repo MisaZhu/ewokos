@@ -41,3 +41,9 @@ enum { DESK_SPACES_INFO=8, DESK_LAYOUT, DESK_SPACES, DESK_SWITCH, DESK_MOVE,
  * command data are returned by the public desktop query. */
 enum { DESK_MODULES=19, DESK_MODULE=20 };
 typedef struct { unsigned requested,active; } module_info_t;
+
+/* DESK_THEME_WATCH on an existing ew_text_v1 connection opts in to
+ * DESK_STATE events (nonce followed by the complete ew_theme_t). */
+#include "theme.h"
+enum { DESK_THEME_INFO=21, DESK_THEME_PREVIEW, DESK_THEME_APPLY,
+       DESK_THEME_CANCEL, DESK_THEME_RELOAD, DESK_THEME_WATCH };

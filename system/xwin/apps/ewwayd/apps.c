@@ -1,5 +1,7 @@
 #include "wire.h"
 #include "apps.h"
+#include "dpi-prefs.h"
+#include "session-query.h"
 #include "typography.h"
 #include <ewoksys/klog.h>
 #include <string.h>
@@ -11,7 +13,21 @@ static int calc,selected;
 static char text[2048];
 static size_t cursor;
 static int width,height;
-static const word ink=0xff253650,blue=0xff315fa9;
+/* Preserve the session profile across resizes. Only the local layout
+ * contracts when a tile no longer fits its minimum logical content. */
+static int density=100;
+static int px(int value) { return (value*density+99)/100; }
+static int text_px(int value) { return (value*density*dpi_font()+5000)/10000; }
+static ew_theme_t theme={
+    .bg=0xfffffefa,.surface=0xfffff1cb,.ink=0xff253650,.focus=0xff315fa9,
+    .muted=0xff678099,.selection=0xffd5e9ff,.cursor=0xff315fa9,.radius=9,
+    .accent=0xff395ea0,.on_accent=0xffffffff,.gap=8
+};
+void app_theme(const ew_theme_t *value) {
+    theme=*value;
+    klog("P16_APP key=%s id=%u preview=%u bg=%x\n",calc?"calc":"notes",theme.id,theme.preview,theme.bg);
+}
+
 static const char keys[]="789/456*123-C0=+";
 
 static void label(graph_t *g,int x,int y,const char *str,int size,word color) {
@@ -26,12 +42,25 @@ static void heading(graph_t *g,int x,int y,const char *str,int size,word color) 
 const char *app_init(const char *name,unsigned *w,unsigned *h) {
     calc=!strcmp(name,"calc");
     if(!calc && strcmp(name,"notes")) return NULL;
+#ifndef EWWAYD_LEGACY
+#ifndef EWWAYD_GK_NATIVE
+    if(dpi_selector())
+#endif
+    {
+        int profile=0;
+        unsigned reply=0;
+        if(!session_query(DPI_QUERY,&profile,&reply) && reply==DPI_QUERY && dpi_valid(profile)) {
+            ew_dpi_profile=profile;
+            klog("P16_NATIVE key=%s scale=%d font=%d\n",name,dpi_scale(),dpi_font());
+        }
+    }
+#endif
     font=font_new("Roboto-Regular",true);
     medium=font_new("Roboto-Medium",true);
     if(!calc) regular_cn=wl_body_cn();
     if(!calc) chinese=font_new("system-cn",false);
-    *w=calc ? 320:560;
-    *h=calc ? 428:400;
+    *w=dp(calc ? 320:560);
+    *h=dp(calc ? 428:400);
     return calc ? "Calculator":"Notes";
 }
 
@@ -123,59 +152,74 @@ int app_key(unsigned code,unsigned mods,int text_input) {
 
 int app_click(int x,int y) {
     if(!calc) {
-        if(y<52 && x>=width-156 && x<width-84) return APP_COPY;
-        if(y<52 && x>=width-84) return APP_PASTE;
+        if(y<px(52) && x>=width-px(156) && x<width-px(84)) return APP_COPY;
+        if(y<px(52) && x>=width-px(84)) return APP_PASTE;
         selected=0;
         cursor=strlen(text);
         return APP_DIRTY;
     }
-    if(x<12 || x>=width-12 || y<110 || y>=height-12 || height<=122) return APP_IDLE;
-    int row=(y-110)*4/(height-122),col=(x-12)*4/(width-24);
+    if(width<128 || height<212) return APP_IDLE;
+    int left=px(12),top=px(110),w=width-2*left,h=height-top-left;
+    if(x<left || x>=left+w || y<top || y>=top+h) return APP_IDLE;
+    int row=(y-top)*4/h,col=(x-left)*4/w;
     return calculate(keys[row*4+col]);
 }
 
 static void draw_calc(graph_t *g) {
-    graph_clear(g,0xff182840);
+    graph_clear(g,theme.bg);
     if(width<128 || height<212 || !font) return;
-    heading(g,18,14,"CALCULATOR",13,0xff8fc4ee);
-    graph_draw_text_font_align(g,16,40,width-32,56,*text ? text:"0",font,
-        strlen(text)>12 ? 17:32,0xffffffff,FONT_ALIGN_RIGHT|FONT_ALIGN_V_CENTER);
-    int w=(width-24)/4,h=(height-122)/4;
+    heading(g,px(18),px(14),"CALCULATOR",text_px(13),theme.muted);
+    graph_draw_text_font_align(g,px(16),px(40),width-2*px(16),px(56),*text ? text:"0",font,
+        text_px(strlen(text)>12 ? 17:32),theme.ink,FONT_ALIGN_RIGHT|FONT_ALIGN_V_CENTER);
+    int left=px(12),top=px(110),w=width-2*left,h=height-top-left;
+    int inset=px(theme.gap)/4;
     for(int i=0;i<16;i++) {
-        int x=14+i%4*w,y=112+i/4*h;
-        graph_fill_round(g,x,y,w-4,h-4,9,i==14 ? 0xff148b81:i%4==3 ? 0xff395ea0:0xff2b405d);
-        graph_draw_text_font_align(g,x,y,w-4,h-4,(char[]){keys[i],0},medium ? medium:font,24,
-                                   0xffffffff,FONT_ALIGN_CENTER);
+        int col=i%4,row=i/4;
+        int x=left+(w*col+3)/4+inset,y=top+(h*row+3)/4+inset;
+        int cw=left+(w*(col+1)+3)/4-inset-x,ch=top+(h*(row+1)+3)/4-inset-y;
+        int primary=i==14 || col==3;
+        int size=text_px(24);
+        if(size>ch) size=ch;
+        if(size>cw) size=cw;
+        int radius=px(theme.radius);
+        if(radius>ch/2) radius=ch/2;
+        if(radius>cw/2) radius=cw/2;
+        graph_fill_round(g,x,y,cw,ch,radius,primary ? theme.accent:theme.surface);
+        graph_draw_text_font_align(g,x,y,cw,ch,(char[]){keys[i],0},medium ? medium:font,size,
+                                   primary ? theme.on_accent:theme.ink,FONT_ALIGN_CENTER);
     }
 }
 
 /* A compact version of the smile on the keyboard, aligned to the
  * editor's 18-pixel glyphs. Its UTF-8 bytes stay intact in text[]. */
 static void draw_smile(graph_t *g,int x,int y) {
-    int cx=x+10,cy=y+10;
-    graph_fill_circle(g,cx,cy,9,0xffffbd42);
-    graph_fill_circle(g,cx-3,cy-2,1,ink);
-    graph_fill_circle(g,cx+3,cy-2,1,ink);
-    graph_fill_rect(g,cx-3,cy+4,7,1,ink);
-    graph_fill_rect(g,cx-4,cy+2,1,2,ink);
-    graph_fill_rect(g,cx+4,cy+2,1,2,ink);
+    int cx=x+text_px(10),cy=y+text_px(10);
+    graph_fill_circle(g,cx,cy,text_px(9),0xffffbd42);
+    graph_fill_circle(g,cx-text_px(3),cy-text_px(2),px(1),0xff253650);
+    graph_fill_circle(g,cx+text_px(3),cy-text_px(2),px(1),0xff253650);
+    graph_fill_rect(g,cx-text_px(3),cy+text_px(4),text_px(7),px(1),0xff253650);
+    graph_fill_rect(g,cx-text_px(4),cy+text_px(2),px(1),text_px(2),0xff253650);
+    graph_fill_rect(g,cx+text_px(4),cy+text_px(2),px(1),text_px(2),0xff253650);
 }
 
 /* Keep the caret visible while wrapping on UTF-8 boundaries. */
 static void draw_notes(graph_t *g) {
-    graph_clear(g,0xfffffefa);
+    graph_clear(g,theme.bg);
     if(width<192 || height<128) return;
-    graph_fill_rect(g,0,0,width,52,0xfffff1cb);
-    if(width>=232) heading(g,20,14,"Notes",18,ink);
-    heading(g,width-148,16,"Copy",15,blue);
-    heading(g,width-78,16,"Paste",15,blue);
-    label(g,18,height-26,"Ctrl + Space    Pinyin",14,0xff678099);
-    if(!*text) label(g,26,72,"Start typing...",18,0xff8793a0);
+    int size=text_px(18),line=size+px(8);
+    graph_fill_rect(g,0,0,width,px(52),theme.surface);
+    if(width>=px(176)+text_px(56)) heading(g,px(20),px(14),"Notes",size,theme.ink);
+    heading(g,width-px(148),px(16),"Copy",text_px(15),theme.focus);
+    heading(g,width-px(78),px(16),"Paste",text_px(15),theme.focus);
+    if(width>=text_px(168) && height>=px(106)+line)
+        label(g,px(18),height-px(26),"Ctrl + Space    Pinyin",text_px(14),theme.muted);
+    if(!*text) label(g,px(26),px(72),"Start typing...",size,theme.muted);
     if(!font) return;
-    int lines=(height-106)/26;
+    int lines=(height-px(106))/line;
+    if(lines<1) lines=1;
     size_t at=0,first=0;
     for(int pass=0;pass<2;pass++) {
-        int row=0,x=22;
+        int row=0,x=px(22);
         for(at=0;;) {
             size_t start=at;
             if(text[at]) ++at;
@@ -190,29 +234,29 @@ static void draw_notes(graph_t *g) {
                 smile=cp==0x1f642;
                 if(!smile) snprintf(glyph,sizeof(glyph),"[U+%X]",cp);
             } else if(at-start<=3) memcpy(glyph,p,at-start);
-            unsigned w=smile ? 21:0,h=0;
-            font_t *face=font;
+            unsigned w=smile ? text_px(21):0,h=0;
+            font_t *face=theme.font && medium ? medium:font;
             if(at-start==3) {
                 const char *s=glyph;
                 font_t *cn=wl_cn_pick(regular_cn,chinese,next_codepoint(&s));
                 if(cn) face=cn;
             }
-            if(*glyph && *glyph!='\n') font_text_size(glyph,face,18,&w,&h);
-            if(x+(int)w>=width-18) { row++; x=22; }
+            if(*glyph && *glyph!='\n') font_text_size(glyph,face,size,&w,&h);
+            if(x+(int)w>=width-px(18)) { row++; x=px(22); }
             if(pass==0 && start==cursor) {
                 first=row>=lines ? (size_t)(row-lines+1):0;
                 break;
             }
-            int y=72+(row-(int)first)*26;
+            int y=px(72)+(row-(int)first)*line;
             if(pass && row>=(int)first && row<(int)first+lines) {
-                if(selected && w) graph_fill_rect(g,x,y,w,24,0xffd5e9ff);
-                if(!selected && start==cursor) graph_fill_rect(g,x-1,y,2,23,blue);
+                if(selected && w) graph_fill_rect(g,x,y,w,line-px(2),theme.selection);
+                if(!selected && start==cursor) graph_fill_rect(g,x-px(1),y,px(2),line-px(3),theme.focus);
                 if(smile) draw_smile(g,x,y);
                 else if(*glyph && *glyph!='\n')
-                    graph_draw_text_font(g,x,y+baseline_shift(font,face,18),glyph,face,18,ink);
+                    graph_draw_text_font(g,x,y+baseline_shift(font,face,size),glyph,face,size,selected ? theme.on_accent:theme.ink);
             }
             if(!text[start]) break;
-            if(*glyph=='\n') { row++; x=22; } else x+=w;
+            if(*glyph=='\n') { row++; x=px(22); } else x+=w;
         }
     }
 }
@@ -220,6 +264,12 @@ static void draw_notes(graph_t *g) {
 void app_draw(graph_t *g) {
     width=g->w;
     height=g->h;
+    density=dpi_scale();
+    int fit_w=width*100/(calc ? 192:224);
+    int fit_h=height*100/(calc ? 266:146);
+    if(density>fit_w) density=fit_w;
+    if(density>fit_h) density=fit_h;
+    if(density<100) density=100;
     if(calc) draw_calc(g);
     else draw_notes(g);
 }

@@ -20,7 +20,9 @@ ifeq ($(WAYLAND),yes)
 all: $(PALETTE) $(DAILY)
 endif
 
-$(DAILY_OBJS): daily.h
+$(ARCH)/ewwl.o: ../../apps/ewwayd/desktop-api.h ../../apps/ewwayd/theme.h
+$(ARCH)/palette.o: ../../apps/ewwayd/theme.h
+$(DAILY_OBJS): daily.h ../../apps/ewwayd/theme.h
 $(DAILY): $(DAILY_OBJS) $(LIB) $(BUILD_DIR)/lib/libsocket.a $(BUILD_DIR)/lib/libgraph.a $(BUILD_DIR)/lib/libfont.a $(CRT)
 	@mkdir -p $(dir $@)
 	$(LD) -Ttext=100 $(DAILY_OBJS) -o $@ -L$(BUILD_DIR)/lib -lewwl -lsocket $(EWOK_LIB_GRAPH) $(EWOK_LIBC)

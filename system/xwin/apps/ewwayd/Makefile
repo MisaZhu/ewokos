@@ -15,7 +15,7 @@ ifeq ($(EW_P5_FULL),yes)
 CFLAGS += -DEW_P5_FULL
 endif
 TASK = $(BUILD_DIR)/rootfs/apps/ewwayd/ewwayd
-OBJS = $(ARCH)/resident.o $(ARCH)/lock.o $(ARCH)/panel.o $(ARCH)/services.o $(ARCH)/server.o $(ARCH)/wm.o $(ARCH)/layout.o $(ARCH)/client.o $(ARCH)/input.o $(ARCH)/touch.o $(ARCH)/scene.o
+OBJS = $(ARCH)/theme.o $(ARCH)/resident.o $(ARCH)/lock.o $(ARCH)/panel.o $(ARCH)/services.o $(ARCH)/server.o $(ARCH)/wm.o $(ARCH)/layout.o $(ARCH)/client.o $(ARCH)/input.o $(ARCH)/touch.o $(ARCH)/scene.o
 OBJS += $(ARCH)/native.o $(ARCH)/popup.o $(ARCH)/selection.o $(ARCH)/desktop.o $(ARCH)/shell.o $(ARCH)/apps.o $(ARCH)/session.o
 ifeq ($(WAYLAND_GK_NATIVE),yes)
 ifeq ($(WAYLAND_LEGACY),yes)
@@ -58,6 +58,7 @@ endif
 SESSION = $(BUILD_DIR)/rootfs/bin/wlsession
 all: $(TASK) $(if $(filter yes,$(WAYLAND_LEGACY)),,$(CTL)) $(if $(filter yes,$(WAYLAND_LEGACY) $(WAYLAND_GK_NATIVE)),,$(SESSION))
 
+$(CTL_OBJ) $(OBJS): theme.h
 $(CTL_OBJ): desktop-client.h desktop-api.h app-registry.h wire.h
 $(CTL): $(CTL_OBJ) $(addprefix $(BUILD_DIR)/lib/,libsocket.a libewoksys.a libgloss.a)
 	$(LD) -Ttext=100 $< -o $@ -L$(BUILD_DIR)/lib -lsocket $(EWOK_LIBC)

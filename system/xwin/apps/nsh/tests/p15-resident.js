@@ -116,4 +116,19 @@ for(const [width,height] of [[640,450],[1280,720],[1280,800]]) {
 }
 const dock=page=>paint({width:640,height:450,dock_page:page}).filter(c=>c[0]===2&&c[8]===shell.RA_LAUNCH).map(c=>c[9]);
 assert.deepEqual([...dock(0),...dock(1),...dock(2)],base.icons);
+// Exercise live changes on the same interpreter, including a square
+// high-contrast palette. Neither the hit targets nor the budget can move.
+const theme={id:3,bg:0xff000000,surface:0xff121212,ink:0xffffffff,muted:0xffeeeeee,
+  accent:0xffffff00,on_accent:0xff000000,focus:0xff00ffff,border:0xffffffff,radius:0,gap:16};
+for(const overlay of [0,8,16,32,64]) {
+  const before=paint({overlay});
+  const after=paint({theme,overlay});
+  assert.deepEqual(before,after);
+  const rects=frame.filter(r=>r[1]===shell.RD_RECT);
+  assert(rects.some(r=>r[6]===theme.accent));
+  assert(rects.every(r=>r[7]<6));
+  assert.equal(rects[0][6],theme.bg);
+  assert.deepEqual(before,paint({overlay}));
+  assert.equal(frame[0][6],0xff142238);
+}
 console.log('PASS resident NSH modules, geometry, search, paging and frame budget',tests,'snapshots, peak',peak);

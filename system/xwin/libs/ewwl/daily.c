@@ -3,6 +3,12 @@
 #include <ewoksys/session.h>
 
 desktop_t ui;
+ew_theme_t daily_theme={
+    .bg=0xfff1f5fa,.surface=0xffffffff,.ink=0xff162b44,.muted=0xff4b617e,
+    .accent=0xff2364bc,.on_accent=0xffffffff,.border=0xffdce7f5,.focus=0xff2364bc,
+    .terminal_bg=0xff15273e,.terminal_fg=0xffdaf4e9,.cursor=0xff75ddbc,
+    .editor_bg=0xffffffff,.editor_fg=0xff162b44,.selection=0xff2364bc,.radius=7
+};
 const char *const titles[APPS]={"Files","Terminal","Settings","Images","Text Editor","Calendar"};
 static const char *const keys[APPS]={"files","terminal","settings","images","editor","calendar"};
 #include "app_text.h"
@@ -28,7 +34,7 @@ void field(int mode) {
     ui.dirty=1;
 }
 void box(int x,int y,int w,int h,uint32_t c) {
-    if(w>0 && h>0) graph_fill_round(ui.g,x,y,w,h,7,c);
+    if(w>0 && h>0) graph_fill_round(ui.g,x,y,w,h,daily_theme.radius,c);
 }
 static enum text_role role(int size) {
     if(size>=19) return TITLE_TEXT;
@@ -54,7 +60,7 @@ void button(int id,int x,int y,int w,const char *s,uint32_t color) {
     hit(id,x,y,w,38);
     box(x,y,w,38,color);
     graph_draw_text_font_align(ui.g,x,y,w,38,s,app_face(TITLE_TEXT,0),15,
-                              color==SHADE || color==WHITE ? INK:WHITE,FONT_ALIGN_CENTER);
+                              color==SHADE ? INK:color==BLUE ? daily_theme.on_accent:0xffffffff,FONT_ALIGN_CENTER);
 }
 void footer(const char *fallback) {
     label(16,ui.g->h-29,ui.g->w-32,14,MUTED,*ui.message ? ui.message:fallback);
@@ -106,6 +112,12 @@ static void input(const ewwl_event_t *e) {
         press=contacts=0;
         if(ui.focused) field(ui.field);
         else cancelled=1;
+        break;
+    case EWWL_THEME:
+        memcpy(&daily_theme,e->text,sizeof(daily_theme));
+        klog("P16_APP key=%s id=%u preview=%u bg=%x\n",keys[ui.app],
+             daily_theme.id,daily_theme.preview,daily_theme.bg);
+        ui.dirty=1;
         break;
     case EWWL_RESIZE:
         ui.dirty=1;
@@ -183,6 +195,7 @@ int main(int argc,char **argv) {
     ui.window=ewwl_open_app(titles[a],720,540,appid,getenv("EW_START_TOKEN"));
     if(!ui.window) return 1;
     ewwl_enable_touch(ui.window);
+    ewwl_enable_theme(ui.window);
     ewwl_confirm_close(ui.window,1);
     int ready=0,rc=1;
     if(!text_init(a==TERMINAL)) goto done;

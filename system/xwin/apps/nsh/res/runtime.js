@@ -450,6 +450,11 @@
   }
   globalThis.loadApp = (source, name) => {
     cursor = 0;
+    if(globalThis.nativeWayland){
+      const palette=signal(null);
+      globalThis.p16Theme=palette;
+      globalThis.p16ThemeChanged=value=>palette.set(value);
+    }
     modules=globalThis.makeAPI?.({h,signal,View,Text,Window,Each,If,effect,computed,batch,untracked,cleanup,mount}) ?? {};
     if (globalThis.makeBase) modules["nsh/base"]={...makeBase(modules.nsh),DockArea:makeDock(modules.nsh)};
     if (globalThis.makeTerminal && modules["nsh/base"]) modules["nsh/base"].Terminal=makeTerminal(modules.nsh);
@@ -726,6 +731,7 @@
       const p=n.props;
       if(command===2) {
         tree.selectAll=true;
+        invalidateNode(n);
         p.onSelectionChange?.({start:0,end:n.value.length});
         return;
       }
@@ -2573,15 +2579,29 @@
           else paintSurface(n);
         }
         const input=n.type==="Input";
-        if(input&&inputId===n.id&&!n.props.__terminal) addRect(paint,x,y+height-2*density,width,2*density,0,0xff366af6);
+        const editing=input&&inputId===n.id&&!n.props.__terminal;
+        const selected=editing && tree.selectAll && n.value && s.selectionColor!=null;
+        if(editing) {
+          addRect(paint,x,y+height-2*density,width,2*density,0,tint(s.focusColor,0xff366af6));
+          if(!n.lines.length && s.cursorColor!=null)
+            addRect(paint,x+n.left,y+n.args[8],2*density,n.size,0,tint(s.cursorColor,0xff366af6));
+        }
         if(n.lines.length) {
-          const ink=tint(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
+          const ink=tint(selected?s.selectionInk:input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
           let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2*density+n.args[8]);
           if(!nodes.items) globalThis.nativeClip?.(...n.visible);
           for(let i=0;i<n.lines.length;i++) {
             const line=n.lines[i];
             const center=s.textAlign==="center"?x+width/2:
               s.textAlign==="right"?x+width-n.args[7]-measure(n.size,line)/2:x+n.left+measure(n.size,line)/2;
+            if(editing && s.cursorColor!=null) {
+              const length=measure(n.size,line),left=Math.floor(center-length/2);
+              if(selected) addRect(paint,left,top,length,n.lineHeight,0,tint(s.selectionColor,ink));
+              else if(i===n.lines.length-1) {
+                const caret=Math.min(x+width-3*density,n.value?left+length:left);
+                addRect(paint,caret,top,2*density,n.size,0,tint(s.cursorColor,ink));
+              }
+            }
             const bold=s.fontWeight==="bold"||s.fontWeight>=600;
             if(paint) {
               paint.lines.push([center,top,n.size,ink,line]);

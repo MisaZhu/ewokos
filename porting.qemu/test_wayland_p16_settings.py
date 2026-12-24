@@ -1,0 +1,91 @@
+"""Use the P15 launcher and real Settings buttons on a private P16 guest disk."""
+import argparse
+import json
+from pathlib import Path
+import re
+import tempfile
+import time
+
+from test_desktop import click, qmp
+from test_wayland_native import PORT, boot
+
+
+def exercise(proc, work, _, timeout):
+    if "QMP" not in json.loads(proc.stdout.readline()):
+        raise RuntimeError("Missing QMP greeting")
+    qmp(proc, "qmp_capabilities")
+    serial = work / "serial.log"
+
+    def log():
+        data = serial.read_text(errors="replace")
+        if proc.poll() is not None or re.search(
+                r"panic|P11_FALLBACK|P15_(FAIL|RESTART|INVALID)|SHELL_EXEC_FAIL|EWWAYD_REJECT|NSH_WL_DISCONNECT|Error:", data):
+            raise RuntimeError("Unexpected failure or fallback")
+        return data
+
+    def wait(pattern, start=0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            match = re.search(pattern, log()[start:])
+            if match:
+                return match
+            time.sleep(.08)
+        raise TimeoutError(pattern)
+
+    def key(*codes):
+        qmp(proc, "send-key", keys=[dict(type="qcode", data=c) for c in codes],
+            **{"hold-time": 75})
+        time.sleep(.22)
+
+    def capture(name):
+        time.sleep(.5)
+        qmp(proc, "screendump", filename=str(work / (name+".png")), format="png")
+
+    wait("SHELL_READY 2560x1440")
+    wait("WL_DPI scale=200 font=100 touch=1")
+    wait("P15_READY modules=255 ")
+    time.sleep(.5)
+    key("alt", "spc")
+    wait(r"P15_FRAME epoch=\d+ overlay=8 ")
+    for char in "settings":
+        key(char)
+    key("ret")
+    wait("P11_READY key=settings ")
+    wait("P16_APP key=settings id=0 preview=0 ")
+    x, y = map(int, wait(r"SHELL_WINDOW 9 1 (\d+) (\d+) ").groups())
+
+    def tap(a, b):
+        start = len(log())
+        click(proc, (x + 2*a, y + 2*b))
+        return start
+
+    def action(a, b, op, arg, active, preview, name):
+        start = tap(a, b)
+        wait(f"P16_SETTINGS {op} id={arg} ok=1", start)
+        if active is not None:
+            wait(f"P16_APP key=settings id={active} preview={preview} ", start)
+        capture(name)
+
+    capture("settings")
+    tap(80, 82)
+    capture("themes")
+    action(220, 172, "preview", 2, 2, 1, "dark-preview")
+    action(192, 304, "cancel", 0, 0, 0, "cancel")
+    action(220, 120, "preview", 1, 1, 1, "endor-preview")
+    action(267, 308, "apply", 1, 1, 0, "endor-saved")
+    action(112, 308, "reload", 0, None, None, "reload")
+    if log().count("P11_START key=settings\n") != 1:
+        raise RuntimeError("Settings process restarted")
+    print("PASS Settings theme preview, cancel, apply and reload in one live NSH window")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--kernel", type=Path, default=PORT / "kernel/kernel8.img")
+    p.add_argument("--root", type=Path, default=PORT / "system/build_aarch64_wayland")
+    p.add_argument("--hvf", action="store_true")
+    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--timeout", type=int, default=30)
+    args = p.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        boot(args, Path(tmp), exercise)

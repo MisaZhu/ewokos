@@ -38,6 +38,7 @@ static JSValue emit(JSContext *c,JSValueConst self,int argc,JSValueConst *argv) 
 
 #define PUT(o,key,v) JS_SetPropertyStr(ctx,o,#key,(v))
 #define NUM(o,s,k) PUT(o,k,JS_NewInt32(ctx,(s)->k))
+#define COLOR(o,s,k) PUT(o,k,JS_NewUint32(ctx,(s)->k))
 #define STR(o,s,k) PUT(o,k,JS_NewStringLen(ctx,(s)->k,strnlen((s)->k,sizeof((s)->k))))
 static JSValue catalog(void) {
     JSValue apps=JS_NewArray(ctx);
@@ -67,6 +68,12 @@ static JSValue snapshot(const resident_state_t *s) {
     NUM(o,s,ime); NUM(o,s,language); NUM(o,s,lock_available); NUM(o,s,dock_page);
     NUM(o,s,osd_app); NUM(o,s,osd_cancel); NUM(o,s,search_keys);
     STR(o,s,osd); STR(o,s,query);
+    const ew_theme_t *t=&s->theme;
+    JSValue theme=JS_NewObject(ctx);
+    NUM(theme,t,id); COLOR(theme,t,bg); COLOR(theme,t,surface); COLOR(theme,t,ink);
+    COLOR(theme,t,muted); COLOR(theme,t,accent); COLOR(theme,t,on_accent);
+    COLOR(theme,t,focus); COLOR(theme,t,border); NUM(theme,t,gap); NUM(theme,t,radius);
+    PUT(o,theme,theme);
     const desktop_state_t *d=&s->desktop;
     NUM(o,d,available); NUM(o,d,pinned); NUM(o,d,running); NUM(o,d,starting);
     NUM(o,d,focused); NUM(o,d,dark); NUM(o,d,workspace);

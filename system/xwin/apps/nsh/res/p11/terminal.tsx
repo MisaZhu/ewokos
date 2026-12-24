@@ -1,6 +1,6 @@
 import { View, Text, mount, signal, windowSize } from "nsh";
 import { Window, currentWindow } from "nsh/desktop";
-import { Page, Button, Field, Label, Row, Toolbar, tr } from "./ui";
+import { Page, Button, Field, Label, Row, Toolbar, colors, tr } from "./ui";
 
 const call=(globalThis as any).nativeDaily;
 function App() {
@@ -20,6 +20,7 @@ function App() {
     if(cmd())last.set(cmd());
     cmd.set("");msg.set("");
   }
+  const c=colors();
   const ratio=(globalThis.p12Font||100)/100;
   const rowHeight=Math.max(24,Math.ceil(20*ratio));
   const size=windowSize(),short=size.height<320;
@@ -44,11 +45,13 @@ function App() {
       <Button label={tr("PgUp","上页")} onPress={()=>offset.set(Math.max(0,Math.min(lines.length-rows,offset()+rows)))}/>
       <Button label={tr("PgDn","下页")} onPress={()=>offset.set(Math.max(0,offset()-rows))}/>
     </Toolbar>
-    <View style={{flex:1,padding:10,backgroundColor:"#15273e",borderRadius:10,overflow:"hidden"}}>
-      {lines.slice(Math.max(0,end-rows),end).map((s,i)=><Text key={i} style={{color:"#daf4e9",fontSize:16,height:rowHeight,numberOfLines:1}}>{s||" "}</Text>)}
+    <View style={{flex:1,padding:10,backgroundColor:c.terminal_bg??"#15273e",borderRadius:c.radius,overflow:"hidden"}}>
+      {lines.slice(Math.max(0,end-rows),end).map((s,i)=><Text key={i} style={{color:c.terminal_fg??"#daf4e9",fontWeight:c.font?"bold":"normal",fontSize:16,height:rowHeight,numberOfLines:1}}>{s||" "}</Text>)}
     </View>
     <Row>
-      <Field testID="terminal-command" style={{flex:1,fontSize:16}} value={cmd()} placeholder="$" onChange={v=>cmd.set(v)} onSubmit={run}/>
+      <Field testID="terminal-command" style={{flex:1,fontSize:16,
+        backgroundColor:c.terminal_bg??c.panel,color:c.terminal_fg??c.ink,placeholderColor:c.terminal_fg??c.muted,
+        cursorColor:c.cursor,focusColor:c.cursor}} value={cmd()} placeholder="$" onChange={v=>cmd.set(v)} onSubmit={run}/>
       <Button label={ended()?tr("Close","关闭"):tr("Run","运行")} primary onPress={()=>ended()?currentWindow()?.close():run()}/>
     </Row>
     {(!short||!!msg())&&<Label muted style={{numberOfLines:1}} text={msg()||tr("Enter to run","回车运行")}/>}

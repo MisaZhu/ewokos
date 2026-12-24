@@ -58,6 +58,15 @@ static int success(int pid) {
     return 0;
 }
 
+static int theme_blocked(void) {
+    ew_theme_t t;
+    return desktop_exchange(DESK_THEME_INFO,0,NULL,&t,sizeof(t))==0 &&
+           desktop_action(DESK_THEME_PREVIEW,EW_CONTRAST)==0 &&
+           desktop_action(DESK_THEME_APPLY,EW_ENDOR)==0 &&
+           desktop_action(DESK_THEME_RELOAD,0)==0 &&
+           desktop_action(DESK_THEME_CANCEL,0)==0;
+}
+
 static int server;
 static int modules(unsigned active) {
     module_info_t m;
@@ -188,8 +197,11 @@ int main(int argc,char **argv) {
     WAIT_FOR(s.workspace==0);
     CHECK(s.focused==EW_APP_counter);
     CHECK(desktop_action(DESK_MODULE,256|RS_ALL)==1 && modules(RS_ALL));
+    ew_theme_t initial,restored;
+    CHECK(desktop_exchange(DESK_THEME_INFO,0,NULL,&initial,sizeof(initial))==1);
     klog("P15_REARMED\n");
     WAIT_FOR(!s.revision);
+    CHECK(theme_blocked());
     module_info_t info;
     CHECK(!desktop_action(DESK_MODULE,RS_DOCK));
     CHECK(!desktop_action(DESK_LAUNCH,EW_APP_terminal));
@@ -199,14 +211,19 @@ int main(int argc,char **argv) {
     CHECK(worker(&p)==0 && proc_get_uuid(server));
     klog("P15_LOCK_ISOLATED\n");
     WAIT_FOR(s.revision);
+    CHECK(desktop_exchange(DESK_THEME_INFO,0,NULL,&restored,sizeof(restored))==1 &&
+          !memcmp(&initial,&restored,sizeof(initial)));
     CHECK(modules(RS_ALL) && worker(&p)==1);
     CHECK(s.workspace==0 && s.focused==EW_APP_counter && s.windows[EW_APP_counter-1]==1);
     klog("P15_UNLOCK_OK\n");
     WAIT_FOR(!s.revision);
+    CHECK(theme_blocked());
     usleep(400000);
     CHECK(worker(&p)==0 && !desktop_action(DESK_MODULE,RS_DOCK));
     klog("P15_SUSPENDED\n");
     WAIT_FOR(s.revision);
+    CHECK(desktop_exchange(DESK_THEME_INFO,0,NULL,&restored,sizeof(restored))==1 &&
+          !memcmp(&initial,&restored,sizeof(initial)));
     CHECK(modules(RS_ALL) && worker(&p)==1);
     CHECK(s.workspace==0 && s.focused==EW_APP_counter && s.windows[EW_APP_counter-1]==1);
     klog("P15_PASS\n");

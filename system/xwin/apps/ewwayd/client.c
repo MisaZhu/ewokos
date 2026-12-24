@@ -1,5 +1,6 @@
 #include "wire.h"
 #include "apps.h"
+#include "desktop-api.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <ewoksys/proc.h>
@@ -163,6 +164,9 @@ static int session(unsigned which, enum probe probe) {
         unsigned len=describe(args,EW_TEXT);
         args[len]=TEXT;
         REQUIRE(!request(fd,R,0,args,len+1,-1));
+#ifndef EWWAYD_LEGACY
+        SEND(TEXT,DESK_CONTROL,TEXT,DESK_THEME_WATCH,0);
+#endif
     }
     int editor=app && !strcmp(app,"notes") && (globals&(1u<<EW_INPUT));
     word token=0;
@@ -303,6 +307,13 @@ static int session(unsigned which, enum probe probe) {
                     if(op==2) klog("APP_PASTE %s\n",app);
                 }
             }
+        } else if(app && m[0]==TEXT && op==DESK_STATE) {
+            ew_theme_t theme;
+            REQUIRE(n==1+sizeof(theme)/4 && m[2]==TEXT);
+            memcpy(&theme,m+3,sizeof(theme));
+            app_theme(&theme);
+            // The first snapshot can precede xdg_surface.configure.
+            if(drawn_w) action=APP_DIRTY;
         } else if(app && !editor && m[0]==TEXT && op<=2 && n>=2) {
             REQUIRE(m[2] && m[2]<=2048 && padded_words(m[2])==(word)(n-1));
             char *str=(char*)(m+3);

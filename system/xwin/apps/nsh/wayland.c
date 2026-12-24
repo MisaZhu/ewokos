@@ -139,6 +139,7 @@ static bool create(int id,const char *title,int w,int h,int parent,int modal) {
     if(!id) {
         s->window=ewwl_open_app(title,w,h,app_id,getenv("EW_START_TOKEN"));
         if(s->window) ewwl_enable_touch(s->window);
+        if(s->window && app_id) ewwl_enable_theme(s->window);
         return s->window!=NULL;
     }
     s->parent=parent;
@@ -286,6 +287,14 @@ static int touch(surface_t *s,const ewwl_event_t *e) {
 }
 
 static void dispatch(surface_t *s,const ewwl_event_t *e) {
+    if(!s->id && e->type==EWWL_THEME) {
+        ew_theme_t theme;
+        memcpy(&theme,e->text,sizeof(theme));
+        p16_theme(&theme);
+        s->force_present=true;
+        nsh_invalidate(&s->frame,FRAME_LAYOUT);
+        return;
+    }
     if(p11 && !s->id) {
         if(e->type==EWWL_CLOSE && p11_daily_close && !p11_daily_close()) return;
         if(e->type==EWWL_PASTE && s->focus && p11_daily_paste && p11_daily_paste(e->text)) return;
@@ -471,6 +480,7 @@ int nsh_wl_run(const char *title,int width,int height) {
             if(root->image) { width=root->image->w; height=root->image->h; }
             root->window=ewwl_open_app(title,width,height,app_id,NULL);
             if(root->window) ewwl_enable_touch(root->window);
+            if(root->window && app_id) ewwl_enable_theme(root->window);
             retry=kernel_tic_ms(0)+(100u<<(attempts<4 ? attempts:4));
             attempts++;
         }

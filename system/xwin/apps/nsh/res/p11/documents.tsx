@@ -1,6 +1,6 @@
 import { View, signal, windowSize } from "nsh";
 import { currentWindow } from "nsh/desktop";
-import { Page, Button, Field, Label, Row, Toolbar, tr } from "./ui";
+import { Page, Button, Field, Label, Row, Toolbar, colors, tr } from "./ui";
 
 const call=(globalThis as any).nativeDaily;
 const join=(p:string,f:string)=>(p==="/"?"":p)+"/"+f;
@@ -105,7 +105,8 @@ export function Documents({kind}:{kind:string}) {
       <Button label={tr("Paste","粘贴")} onPress={()=>call("paste")}/>
     </Toolbar>
     <Label muted style={single} text={(draft()?"* ":"")+(path()||tr("Untitled","未命名"))}/>
-    <Field testID="editor-text" multiline value={data()} onChange={input} style={{flex:1}} placeholder={tr("Start typing...","开始输入…")}/>
+    <Field testID="editor-text" multiline value={data()} onChange={input}
+      style={{flex:1,backgroundColor:colors().editor_bg??colors().panel,color:colors().editor_fg??colors().ink}} placeholder={tr("Start typing...","开始输入…")}/>
     <Label style={single} text={alert()}/>
   </Page>;
   return <Page title={title}>

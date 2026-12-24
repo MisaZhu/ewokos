@@ -72,9 +72,9 @@ function App(){
       accessibilityLabel={name(item)}
       class="transition-colors duration-150" style={{flex:1,height:globalThis.p12Active?68:72,borderRadius:14,
         flexDirection:"row",alignItems:"center",paddingHorizontal:wide?14:8,gap:10,
-        backgroundColor:selection()===id?colors().border:colors().panel}}>
-      <View style={{width:40,height:40,backgroundColor:item.color,borderRadius:12,alignItems:"center",justifyContent:"center"}}>
-        <Text style={{fontWeight:"bold",fontSize:18,color:"#ffffff"}}>{item.badge}</Text>
+        backgroundColor:colors().panel,borderWidth:selection()===id?2:0,borderColor:colors().focus??colors().accent}}>
+      <View style={{width:40,height:40,backgroundColor:colors().icons?colors().accent:item.color,borderRadius:colors().radius,alignItems:"center",justifyContent:"center"}}>
+        <Text style={{fontWeight:"bold",fontSize:18,color:colors().icons?colors().on_accent:"#ffffff"}}>{item.badge}</Text>
       </View>
       <View style={{flex:1}}>
         <Label text={name(item)} size={wide?17:15} style={{numberOfLines:1}}/>

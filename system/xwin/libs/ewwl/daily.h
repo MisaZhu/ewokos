@@ -1,5 +1,6 @@
 #pragma once
 #include <ewwl.h>
+#include "../../apps/ewwayd/theme.h"
 #include <ewoksys/klog.h>
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/fsinfo.h>
@@ -19,15 +20,16 @@ enum { BACK=1,UP,HOME,REFRESH,NEW,FOLDER,OPEN,ADDRESS,SLASH,EDIT,SAVE,SAVE_AS,
        COPY,PASTE,ALL,SMALLER,LARGER,FIT,PREV,NEXT,TODAY,CLEAR,RUN,HISTORY,
        LIGHT,DARK,VOL_DOWN,VOL_UP,BR_DOWN,BR_UP,RESTORE,CANCEL,DISCARD,ACCEPT,
        PAGE_UP,PAGE_DOWN,ROOT,DESKTOP,BLANK,ROW=100 };
-#define PAPER 0xfff1f5fa
-#define WHITE 0xffffffff
-#define INK 0xff162b44
-#define MUTED 0xff4b617e
-#define BLUE 0xff2364bc
-#define SHADE 0xffdce7f5
+extern ew_theme_t daily_theme;
+#define PAPER daily_theme.bg
+#define WHITE daily_theme.surface
+#define INK daily_theme.ink
+#define MUTED daily_theme.muted
+#define BLUE daily_theme.accent
+#define SHADE daily_theme.surface
 #define GREEN 0xff157762
 #define RED 0xffb03746
-#define NAVY 0xff15273e
+#define NAVY daily_theme.terminal_bg
 #define MAXPATH FS_FULL_NAME_MAX
 #define MAXTEXT 65535
 

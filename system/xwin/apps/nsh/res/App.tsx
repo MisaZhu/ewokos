@@ -19,6 +19,7 @@ function Button(props: { label: string; color: string; onPress: () => void }) {
 }
 
 function App() {
+  const t=globalThis.p16Theme?.();
   const count = signal(0);
   const history = signal<number[]>([]);
 
@@ -29,19 +30,19 @@ function App() {
   };
 
   return (
-    <View style={{ flex: 1, backgroundColor: "#f4f5f7", padding: 24, paddingTop: 64, gap: 24 }}>
-      <Text style={{ fontSize: 28, fontWeight: "bold", color: "#1f2328" }}>nsh counter</Text>
+    <View style={{ flex: 1, backgroundColor: t?.bg??"#f4f5f7", padding: 24, paddingTop: 64, gap: 24 }}>
+      <Text style={{ fontSize: 28, fontWeight: "bold", color: t?.ink??"#1f2328" }}>nsh counter</Text>
       <View
         style={{
-          backgroundColor: "#ffffff",
-          borderRadius: 16,
+          backgroundColor: t?.surface??"#ffffff",
+          borderRadius: t?.radius??16,
           padding: 24,
           alignItems: "center",
           gap: 8,
         }}
       >
-        <Text style={{ fontSize: 14, color: "#6e7781" }}>Current value</Text>
-        <Text style={{ fontSize: 64, fontWeight: "bold", color: count() < 0 ? "#cf222e" : "#1f2328" }}>
+        <Text style={{ fontSize: 14, color: t?.muted??"#6e7781" }}>Current value</Text>
+        <Text style={{ fontSize: 64, fontWeight: "bold", color: t?.ink??(count() < 0 ? "#cf222e" : "#1f2328") }}>
           {count()}
         </Text>
       </View>
@@ -50,10 +51,10 @@ function App() {
         <Button label="+1" color="#1f883d" onPress={() => change(1)} />
       </View>
       <View style={{ gap: 6 }}>
-        <Text style={{ fontSize: 14, color: "#6e7781" }}>
-          Recent values: <Text style={{ fontWeight: "bold", color: "#1f2328" }}>{history().length}</Text>
+        <Text style={{ fontSize: 14, color: t?.muted??"#6e7781" }}>
+          Recent values: <Text style={{ fontWeight: "bold", color: t?.ink??"#1f2328" }}>{history().length}</Text>
         </Text>
-        <Each of={history()}>{(value) => <Text style={{ fontSize: 16, color: "#1f2328" }}>• {value()}</Text>}</Each>
+        <Each of={history()}>{(value) => <Text style={{ fontSize: 16, color: t?.ink??"#1f2328" }}>• {value()}</Text>}</Each>
       </View>
     </View>
   );

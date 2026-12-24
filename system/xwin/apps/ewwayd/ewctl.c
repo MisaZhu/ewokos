@@ -138,7 +138,37 @@ static int modules(int argc,char **argv) {
     return 2;
 }
 
+static int theme_command(int argc,char **argv) {
+    static const char *const names[]=EW_THEME_NAMES;
+    if(argc<2 || strcmp(argv[1],"theme")) return 2;
+    if(argc==2) {
+        ew_theme_t t;
+        if(desktop_exchange(DESK_THEME_INFO,0,NULL,&t,sizeof(t))!=1 || t.id>=EW_THEME_COUNT) {
+            printf("EWCTL theme unavailable\n");
+            return 1;
+        }
+        printf("EWCTL theme=%s preview=%u dark=%u bg=%x ink=%x accent=%x font=%u icons=%u wallpaper=%u\n",
+               names[t.id],t.preview,t.dark,t.bg,t.ink,t.accent,t.font,t.icons,t.wallpaper);
+        return 0;
+    }
+    unsigned op=0,id=0;
+    if(argc==3) {
+        if(!strcmp(argv[2],"cancel")) op=DESK_THEME_CANCEL;
+        if(!strcmp(argv[2],"reload")) op=DESK_THEME_RELOAD;
+    } else if(argc==4) {
+        if(!strcmp(argv[2],"preview")) op=DESK_THEME_PREVIEW;
+        if(!strcmp(argv[2],"apply")) op=DESK_THEME_APPLY;
+        while(id<EW_THEME_COUNT && strcmp(argv[3],names[id])) id++;
+    }
+    if(!op || id==EW_THEME_COUNT) return 2;
+    int ok=desktop_action(op,id)==1;
+    printf("EWCTL theme %s %s\n",argv[2],ok ? "accepted":"rejected");
+    return ok ? 0:1;
+}
+
 int main(int argc,char **argv) {
+    int theme=theme_command(argc,argv);
+    if(theme!=2) return theme;
     int module=modules(argc,argv);
     if(module!=2) return module;
     desktop_state_t s;
@@ -178,6 +208,7 @@ int main(int argc,char **argv) {
     int result=space_command(argc,argv);
     if(result!=2) return result;
     printf("usage: ewctl list | watch | {launch|focus|new-window|pin|unpin} APP\n"
+           "       ewctl theme [preview|apply default|endor|dark|contrast] | theme cancel|reload\n"
            "       ewctl modules | module {bar|dock|spaces|launcher|overview|control|notices|osd|all} on|off\n"
            "       ewctl layout [floating|tile|scroll|smart] | float | step next|prev\n"
            "       ewctl {workspace|move|spaces} N | {swap|direction} left|up|right|down\n"

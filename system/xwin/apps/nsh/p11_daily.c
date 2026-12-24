@@ -337,9 +337,20 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
     return JS_NULL;
 }
 #include "../ewwayd/dpi-prefs.h"
+#include "../ewwayd/desktop-client.h"
 enum { DOCUMENTS,TERMINAL,SETTINGS,CALENDAR,NOTES };
 static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,const char *value) {
     if(mode==SETTINGS) {
+        if(!strcmp(op,"theme")) {
+            unsigned action=!strcmp(arg,"preview") ? DESK_THEME_PREVIEW:
+                !strcmp(arg,"apply") ? DESK_THEME_APPLY:
+                !strcmp(arg,"cancel") ? DESK_THEME_CANCEL:
+                !strcmp(arg,"reload") ? DESK_THEME_RELOAD:0;
+            if(!action || strlen(value)!=1 || *value<'0' || *value>='0'+EW_THEME_COUNT) return JS_FALSE;
+            int ok=desktop_action(action,*value-'0')==1;
+            klog("P16_SETTINGS %s id=%s ok=%d\n",arg,value,ok);
+            return JS_NewBool(ctx,ok);
+        }
         if(dpi_active() && !strcmp(op,"dpi")) return JS_NewInt32(ctx,dpi_load());
         if(dpi_active() && !strcmp(op,"dpi-save")) {
             if(strlen(arg)!=4 || strspn(arg,"0123456789")!=4) return JS_FALSE;

@@ -61,6 +61,7 @@ typedef struct connection {
     word sources[8];
     word text_token;
     word desktop_nonce,desktop_revision;
+    word theme_nonce,theme_revision;
     word selection_serial, offered, offers[8];
     int fd, received;
     struct { int fd; unsigned offset; } outgoing[OUTPUT_FDS];

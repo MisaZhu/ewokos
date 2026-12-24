@@ -1,6 +1,7 @@
 /* A tiny colour swatch picker. Click a tile to copy its #RRGGBB value.
  * No X server, font daemon or graphics toolkit is required. */
 #include "ewwl.h"
+#include "../../apps/ewwayd/theme.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,10 +22,16 @@ static int tile(int x,int y,int w,int h) {
     int top=h>44 ? h-44:h;
     return x<0 || y<0 || x>=w || y>=top ? -1:(y*4/top)*6+x*6/w;
 }
+static ew_theme_t palette;
 static void paint(uint32_t *pixels,int w,int h,uint32_t color) {
     for(int y=0;y<h;y++) for(int x=0;x<w;x++) {
         int i=tile(x,y,w,h);
         pixels[y*w+x]=i<0 ? color:tiles[i];
+        // Theme the selection ring, never the sampled swatch.
+        if(i>=0 && palette.focus && tiles[i]==color &&
+           (tile(x-2,y,w,h)!=i || tile(x+2,y,w,h)!=i ||
+            tile(x,y-2,w,h)!=i || tile(x,y+2,w,h)!=i))
+            pixels[y*w+x]=palette.focus;
     }
     if(w<86 || h<=44) return;
     uint32_t ink=((color>>8)&255)>150 ? 0xff101827:0xffffffff;
@@ -48,6 +55,10 @@ static int run(ewwl_t *c,int test) {
         if(n) {
             if(e.type==EWWL_CLOSE || (e.type==EWWL_KEY && e.code==1 && e.down)) return test;
             if(e.type==EWWL_RESIZE) redraw=1;
+            if(e.type==EWWL_THEME) {
+                memcpy(&palette,e.text,sizeof(palette));
+                redraw=1;
+            }
             int i=-1;
             if(e.type==EWWL_BUTTON && e.code==272 && e.down)
                 i=tile(e.x,e.y,e.w,e.h);
@@ -101,6 +112,7 @@ int main(int argc,char **argv) {
         c=test ? ewwl_open("Palette",360,260) :
             ewwl_open_app("Palette",360,260,"org.ewokos.palette",
                           attempts ? NULL:getenv("EW_START_TOKEN"));
+        if(c && !test) ewwl_enable_theme(c);
         mapped=0;
         rc=c ? run(c,test):1;
         ewwl_close(c);

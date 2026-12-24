@@ -746,13 +746,30 @@ static int load_runtime(void) {
 INSTALL(p11_daily_install);
 INSTALL(p11_online_install);
 INSTALL(p11_desktop_install);
-static int dark;
+static int dark,theme_received;
+void p16_theme(const ew_theme_t *t) {
+    if(failed) return;
+    dark=t->dark;
+    theme_received=1;
+    budget=100000;
+    JSValue value=JS_NewObject(ctx);
+#define TOKEN(name) JS_SetPropertyStr(ctx,value,#name,JS_NewUint32(ctx,t->name))
+    TOKEN(id); TOKEN(dark); TOKEN(preview); TOKEN(gap); TOKEN(font); TOKEN(radius);
+    TOKEN(shadow); TOKEN(icons); TOKEN(bg); TOKEN(surface); TOKEN(ink);
+    TOKEN(muted); TOKEN(accent); TOKEN(on_accent); TOKEN(focus); TOKEN(border);
+    TOKEN(terminal_fg); TOKEN(terminal_bg); TOKEN(cursor); TOKEN(selection);
+    TOKEN(editor_bg); TOKEN(editor_fg);
+#undef TOKEN
+    int ok=!call("p16ThemeChanged",1,&value,NULL);
+    JS_FreeValue(ctx,value);
+    if(ok && p11) klog("P16_APP key=%s id=%u preview=%u bg=%x\n",p11->key,t->id,t->preview,t->bg);
+}
 static int dark_pref(void) {
     int bits=prefs_load();
     return bits>=0 ? (bits>>16)&1:dark;
 }
 void p11_theme(int value) {
-    if(!p11 || failed) return;
+    if(!p11 || failed || theme_received) return;
     if(value<0) value=dark_pref();
     if(value==dark) return;
     dark=value;

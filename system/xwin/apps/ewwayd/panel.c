@@ -3,6 +3,7 @@
 #include "services.h"
 #include "lock.h"
 #include "panel.h"
+#include "shell.h"
 #include "chrome.h"
 #include <stdio.h>
 #include <ewoksys/kernel_tic.h>
@@ -62,7 +63,7 @@ static int bar_width(void) {
 void panel_bar(graph_t *g) {
     int w=bar_width(),x=ui_width()-248-w;
     const service_state_t *s=services_get();
-    ui_round(g,x,4,w,dpi_active() ? 36:32,10,opened ? 0xff246bd3:0xff304760);
+    ui_round(g,x,4,w,dpi_active() ? 36:32,10,opened ? chrome_accent():bar_card());
     char text[64],power[24]="Bat --";
     if(s->battery>=0) snprintf(power,sizeof(power),"%s%d%%",s->charging>0 ? "+":"Bat ",s->battery);
     const char *clock=*s->clock ? s->clock:"--:--";
@@ -74,23 +75,23 @@ void panel_bar(graph_t *g) {
     } else if(w>=350) snprintf(text,sizeof(text),"%.15s  %s  %s",*s->network ? s->network:"Network --",power,clock);
     else if(w>=190) snprintf(text,sizeof(text),"%s  %s",power,clock);
     else snprintf(text,sizeof(text),"%s",clock);
-    if(w>=76) shell_body(g,x+10,11,w-34,text,dpi_active() ? 16:14,0xfff3f7ff);
+    if(w>=76) shell_body(g,x+10,11,w-34,text,dpi_active() ? 16:14,opened ? theme_current()->on_accent:bar_ink());
     if(w>84 || w<76) {
         int r=x+w-22;
         for(int i=0;i<2;i++) {
-            ui_rect(g,r-6,15+i*9,15,2,0xffb8daed);
-            ui_rect(g,r-4+i*7,13+i*9,4,6,0xffb8daed);
+            ui_rect(g,r-6,15+i*9,15,2,opened ? theme_current()->on_accent:bar_ink());
+            ui_rect(g,r-4+i*7,13+i*9,4,6,opened ? theme_current()->on_accent:bar_ink());
         }
     }
     if(s->unread) ui_round(g,x+w-10,4,9,9,4,0xffffac57);
 }
 
-static word ink(void) { return dark ? 0xffebf3ff:0xff182e48; }
-static word muted(void) { return dark ? 0xffafc2dc:0xff536984; }
-static word card(void) { return dark ? 0xff30435b:0xffe5edf7; }
+static word ink(void) { return theme_current()->ink; }
+static word muted(void) { return theme_current()->muted; }
+static word card(void) { return classic_bar() && theme_current()->surface==0xffe4ebf5 ? 0xffe5edf7:theme_current()->surface; }
 static void button(graph_t *g,int x,int y,int w,const char *name,int enabled) {
-    ui_round(g,x,y,w,46,12,enabled ? 0xff225da9:card());
-    shell_button(g,x+3,y+13,w-6,name,15,enabled ? 0xffffffff:muted());
+    ui_round(g,x,y,w,46,theme_current()->radius,enabled ? chrome_accent():card());
+    shell_button(g,x+3,y+13,w-6,name,15,enabled ? theme_current()->on_accent:muted());
 }
 
 static void level(graph_t *g,int x,int y,const char *name,int value,int enabled) {
@@ -99,7 +100,7 @@ static void level(graph_t *g,int x,int y,const char *name,int value,int enabled)
     else snprintf(text,sizeof(text),"%s %s",name,enabled ? "Unset":"Unavailable");
     shell_label(g,x,y,text,enabled ? 15:13,enabled ? ink():muted());
     ui_round(g,x,y+26,193,6,3,card());
-    if(value>0) ui_round(g,x,y+26,193*value/100,6,3,0xff218d8e);
+    if(value>0) ui_round(g,x,y+26,193*value/100,6,3,classic_bar() ? 0xff218d8e:theme_current()->focus);
     button(g,x+210,y-7,58,value<0 && enabled ? "25%":" -",enabled);
     button(g,x+278,y-7,58,value<0 && enabled ? "75%":" +",enabled);
 }
@@ -125,10 +126,10 @@ void panel_paint(graph_t *g) {
     if(!opened) return;
     const service_state_t *s=services_get();
     int x=left()+16;
-    ui_round(g,left(),PANEL_TOP+5,WIDTH,height(),20,0x440b1727);
-    ui_round(g,left(),PANEL_TOP,WIDTH,height(),20,dark ? 0xff1d2c40:0xfff7f9fc);
+    ui_round(g,left(),PANEL_TOP+5,WIDTH,height(),theme_current()->radius*2,chrome_shadow());
+    ui_round(g,left(),PANEL_TOP,WIDTH,height(),theme_current()->radius*2,chrome_paper());
     shell_heading(g,x,PANEL_TOP+16,300,history ? "Notifications":"Control center",19,ink());
-    if(progress) ui_rect(g,x,PANEL_TOP+44,progress,3,0xff218d8e);
+    if(progress) ui_rect(g,x,PANEL_TOP+44,progress,3,classic_bar() ? 0xff218d8e:theme_current()->focus);
     shell_label(g,x+310,PANEL_TOP+16,"x",18,muted());
     if(history) { notices(g,s,x); return; }
     char text[80];
@@ -175,7 +176,7 @@ int panel_mouse(int x,int y) {
             if(u>=235 && u<336) { services_clear(); page=0; }
         }
     } else if(y>=195 && y<241) {
-        if(u>=0 && u<162) { dark=!dark; klog("SHELL_DARK %d\n",dark); }
+        if(u>=0 && u<162) shell_set_dark(!dark);
         if(u>=174 && u<336 && lock_available()) {
             panel_close();
             if(lock_start()) services_notify("Lock screen","Unable to lock");

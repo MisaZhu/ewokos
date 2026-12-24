@@ -3,7 +3,8 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
   const platform = {os:"ewokos", desktop:true, idiom:"desktop",catalyst:false,version:"",select:o=>o.ewokos??o.desktop??o.default};
   let viewport = {width:1080,height:850};
   globalThis.setViewport = (width,height) => { viewport = {width,height}; };
-  const scheme = signal("light"), fps = signal(false);
+  const override = signal(null), fps = signal(false);
+  const scheme=()=>override()??(globalThis.p16Theme?.()?.dark?"dark":"light");
   const Sound = {
     async available(){return !!globalThis.nativeSound?.();},
     async load(src){
@@ -22,7 +23,15 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     }
   };
   let theme;
+  const desktopTokens={
+    background:"bg",card:"surface",inset:"bg",raised:"surface",field:"editor_bg",
+    input:"border",border:"border",line:"border",foreground:"ink",
+    "muted-foreground":"muted",brand:"accent","brand-fill":"accent","on-brand":"on_accent"
+  };
   function token(key) {
+    const palette=override()?null:globalThis.p16Theme?.();
+    const role=desktopTokens[key];
+    if(palette && typeof palette[role]==="number")return "#"+palette[role].toString(16).slice(-6);
     if (!theme) theme = JSON.parse(nativeModule("nsh-gallery-ui/theme.json") || "{}").cssVars || {};
     for (let i=0;i<8;i++) {
       const v = theme[scheme()]?.[key] ?? theme.theme?.[key];
@@ -305,7 +314,7 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     LayoutAnimation:{configureNext:()=>{},create:(duration,type)=>({duration,type}),Presets:{spring:{type:"spring"},linear:{type:"linear"},easeInEaseOut:{type:"easeInEaseOut"}}},createMotion,
     windowSize:()=>viewport,horizontalSizeClass:()=>viewport.width>=700?"regular":"compact",
     safeArea:zero,safeAreaInsets:()=>zero,keyboardFrame:()=>({...zero(),height:0,width:0}),
-    colorScheme:scheme,setColorScheme:v=>scheme.set(v==="dark"?"dark":"light"),
+    colorScheme:scheme,setColorScheme:v=>override.set(v==="system"?null:v==="dark"?"dark":"light"),
     Storage,keymap,Sound,fpsEnabled:fps,setFpsEnabled:fps.set,
     appInfo:()=>({name:"Gallery",version:"1.0.0"}),openUrl};
   if(globalThis.makeShaders)Object.assign(nsh,makeShaders(nsh));

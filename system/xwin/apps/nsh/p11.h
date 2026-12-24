@@ -1,4 +1,6 @@
 #pragma once
+#include "../ewwayd/theme.h"
+void p16_theme(const ew_theme_t *value);
 #define P13_STAGE "/home/misa/wlp13/"
 #define P13_TRIAL P13_STAGE "res/p11/"
 #define P12_STAGE "/home/misa/wlp12/"

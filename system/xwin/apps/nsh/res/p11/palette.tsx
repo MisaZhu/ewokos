@@ -1,6 +1,6 @@
 import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { Page, Label, Row, tr } from "./ui";
+import { Page, Label, Row, colors, tr } from "./ui";
 
 const swatches = [
   ["E24555","ED8538","F8C44F","62B176","428DED","9362DB"],
@@ -14,7 +14,7 @@ function App() {
     {swatches.map((row,n) => <Row key={n} style={{flex:1,gap:4}}>
       {row.map(color => <View key={color} accessibilityLabel={"#"+color}
         style={{flex:1,height:"100%",backgroundColor:"#"+color,borderRadius:6,
-          borderWidth:selection()===color ? 3:0,borderColor:"#ffffff"}}
+          borderWidth:selection()===color ? 3:0,borderColor:colors().focus??"#ffffff"}}
         onPress={() => { selection.set(color); copied.set(p11Service("#"+color)); }} />)}
     </Row>)}
     <Label text={selection() ? "#"+selection()+"   "+(copied()?tr("Copied","已复制"):tr("Copy failed","复制失败")):

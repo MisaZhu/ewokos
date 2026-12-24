@@ -20,6 +20,7 @@ int shell_identify(peer_t *p,const char *id);
 void shell_window(peer_t *p,int mapped);
 void shell_init(void);
 void shell_finish(void);
+void shell_theme_refresh(void);
 void shell_background(graph_t *g);
 void shell_paint(graph_t *g);
 int shell_mouse(int x,int y,int down);

@@ -26,6 +26,7 @@ void shell_resident_reset(void) {
 
 void shell_resident_state(resident_state_t *s) {
     if(shell_blocked()) return;
+    s->theme=*theme_current();
     s->width=ui_width();
     s->height=ui_height();
     s->bar=bar_height();
@@ -76,7 +77,7 @@ void shell_resident_draw(graph_t *g,const resident_draw_t *d) {
     grect_t r=ui_bounds(d->x,d->y,d->w,d->h);
     if(d->kind==RD_ICON && d->arg>=0 && d->arg<=APP_COUNT) {
         graph_t *src=d->arg ? icons[d->arg-1]:logo;
-        if(src) graph_blt_fit_alpha_cpu(src,0,0,src->w,src->h,g,r.x,r.y,r.w,r.h,255);
+        draw_icon(g,src,r);
     } else if(d->kind==RD_PREVIEW && d->module==RS_OVERVIEW && wm_overview) {
         if(d->arg<0 && d->arg>=-wm_spaces) {
             peer_t *layers[CLIENTS];
