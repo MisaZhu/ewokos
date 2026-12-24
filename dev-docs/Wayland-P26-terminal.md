@@ -7,7 +7,7 @@
 | 新建、关闭标签 | `Ctrl+Shift+T`、`Ctrl+Shift+W` 或点加号和关闭按钮。每个窗口最多四个标签，各自运行独立 shell。关闭最后一个标签会关闭窗口 |
 | 切换 | 点标签或按 `Ctrl+Tab`，加 Shift 反向切换。`Alt+Shift+Enter` 仍打开独立窗口 |
 | 历史命令 | 上、下方向键交由 shell 处理，菜单的历史按钮发送上方向键 |
-| 复制 | 鼠标或单指拖选，`Ctrl+Shift+C` 或点复制。没有选区时复制可见文本，过长会提示。`Ctrl+Shift+A` 选择最近一段连续输入的回显，无法定位时选可见屏幕 |
+| 复制 | 鼠标或单指拖选，`Ctrl+Shift+C` 或点复制。没有选区时复制可见文本，过长会提示。单次发送和复制的上限均为 2047 个 UTF-8 字节，括号粘贴标记占其中 12 字节。`Ctrl+Shift+A` 选择最近一段连续输入的回显，无法定位时选可见屏幕 |
 | 粘贴 | `Ctrl+Shift+V` 或点粘贴。换行、制表符和其他 ASCII 控制字符替换为空格，避免粘贴时执行多条命令 |
 | 滚动历史 | 滚轮、双指滚动或 Page Up / Page Down。输入新字符时回到末尾 |
 | 字号 | `Ctrl+=`、`Ctrl+-`、`Ctrl+0`，或菜单最后一行。支持双指缩放。基础字号范围 12～26，另受桌面字号与显示缩放影响 |
@@ -22,4 +22,4 @@
 
 ## 验证
 
-已构建的 AArch64 测试系统可运行 `python3 porting.qemu/test_wayland_p26.py --hvf --output /private/tmp/ew-terminal-check`。脚本只在临时镜像内安装 `pt` 探针，验证中英文字符格的 RGB 像素、回滚、拖选、跨标签启动探针、方向键、缩放和隐藏。另用 P18 daily 验证与其他应用的中文剪贴板往返，用 P20 render 检查待机唤醒保持。同名主机模拟仅验证 TSX 适配，不替代真 PTY 与显示测试。
+已构建的 AArch64 测试系统可运行 `python3 porting.qemu/test_wayland_p26.py --hvf --output /private/tmp/ew-terminal-check`。脚本只在临时镜像内安装 `pt` 探针，验证中英文字符格的 RGB 像素、回滚、拖选、跨标签启动探针、方向键、缩放和隐藏。再运行 `test_wayland_p26_shell.py` 检查插入和删除中文后的光标位置、四标签上限、槽位复用和 shell 退出。另用 P18 daily 验证与其他应用的中文剪贴板往返，用 P20 render 检查待机唤醒保持。同名主机模拟仅验证 TSX 适配，不替代真 PTY 与显示测试。
