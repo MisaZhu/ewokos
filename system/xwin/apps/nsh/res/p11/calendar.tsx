@@ -46,13 +46,13 @@ function App() {
   const week=tr("Sun Mon Tue Wed Thu Fri Sat","日 一 二 三 四 五 六").split(" ");
   const date=year+" / "+(m+1)+" / "+day();
   return <Page title={tr("Calendar","日历")} style={{padding:pad,gap}}>
-    <Row style={{height:head,gap:4}} onKeyDown={key}>
+    <View style={{flexDirection:"row",alignItems:"center",height:head,gap:4}} onKeyDown={key}>
       <Label size={width<510?18:24} text={tr(names[m]+" "+year,year+" 年 "+(m+1)+" 月")}
         style={{flex:1,fontWeight:"bold",numberOfLines:1}}/>
       <IconButton icon="left" label={tr("Previous month","上个月")} style={square} disabled={month()===12} onPress={()=>shift(-1)}/>
       <Button label={tr("Today","今天")} style={{height:head,paddingHorizontal:8}} onPress={jump}/>
       <IconButton icon="right" label={tr("Next month","下个月")} style={square} disabled={month()===119999} onPress={()=>shift(1)}/>
-    </Row>
+    </View>
     <Row style={{height:24,gap}}>{week.map((v,i)=>
       <Label key={i} size={14} muted text={v} style={{flex:1,textAlign:"center"}}/>)}</Row>
     {[0,1,2,3,4,5].map(r=><Row key={r} style={{gap}}>

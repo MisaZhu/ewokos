@@ -35,13 +35,13 @@ function App() {
     if(key==="c")pick(current);
   }
   return <Page title={tr("Palette","调色板")} style={{padding:pad,gap}}>
-    <Row style={{height:44,gap:6}} onKeyDown={key}>
+    <View style={{flexDirection:"row",alignItems:"center",height:44,gap:6}} onKeyDown={key}>
       <Button label={"#"+current} onPress={()=>pick(current)} style={{flex:1,height:44,backgroundColor:"#"+current,borderColor:c.border,paddingHorizontal:6}}>
         <Label text={"#"+current} size={16} style={{color:ink,fontWeight:"bold"}}/>
       </Button>
       <Button label={tr("Theme","主题色")} primary={theme()} style={{height:44,paddingHorizontal:10}} onPress={()=>{theme.set(!theme());selection.set("");}}/>
       <IconButton icon={selection()&&copied()?"check":"copy"} label={tr("Copy","复制")} style={{width:44,height:44}} onPress={()=>pick(current)}/>
-    </Row>
+    </View>
     {rows.map((row,n)=><Row key={n} style={{gap}}>
       {row.map((color,i)=><Button key={i} label={"#"+color} onPress={()=>pick(color)}
         style={{flex:1,minWidth:1,height:tile,backgroundColor:"#"+color,paddingHorizontal:0,borderWidth:1,borderColor:c.border}}>
