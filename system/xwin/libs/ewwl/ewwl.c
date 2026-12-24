@@ -736,6 +736,14 @@ static int route(ewwl_t *reader,word id,unsigned op,const word *a,unsigned n) {
         target=d->pointer;
         if(op==1) d->pointer=0;
     }
+    if(id==TEXT && op==DESK_DOCUMENT) {
+        ewwl_event_t e={.type=EWWL_DOCUMENT};
+        CHECK(n>=2 && a[0]>=2 && a[0]<=sizeof(e.text) && (a[0]+3)/4==n-1);
+        memcpy(e.text,a+1,a[0]);
+        CHECK(e.text[0]=='/' && !e.text[a[0]-1] && strlen(e.text)==a[0]-1);
+        ewwl_t *root=d->windows[0];
+        return root && !root->base && !root->closed ? post(root,&e):0;
+    }
     if(id==TEXT && op==DESK_STATE && d->want_theme) {
         ewwl_event_t e={.type=EWWL_THEME};
         _Static_assert(sizeof(ew_theme_t)<=sizeof(e.text),"theme event too large");

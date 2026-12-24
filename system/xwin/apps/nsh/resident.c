@@ -67,7 +67,15 @@ static JSValue snapshot(const resident_state_t *s) {
     NUM(o,s,overlay); NUM(o,s,page); NUM(o,s,selected); NUM(o,s,keyboard);
     NUM(o,s,ime); NUM(o,s,language); NUM(o,s,lock_available); NUM(o,s,dock_page);
     NUM(o,s,osd_app); NUM(o,s,osd_cancel); NUM(o,s,search_keys);
-    STR(o,s,osd); STR(o,s,query);
+    STR(o,s,osd); STR(o,s,query); NUM(o,s,profile); STR(o,s,answer);
+    JSValue files=JS_NewArray(ctx);
+    for(int i=0;i<s->documents;i++) {
+        JSValue f=JS_NewObject(ctx);
+        STR(f,&s->files[i],name); NUM(f,&s->files[i],id); NUM(f,&s->files[i],recent);
+        JS_SetPropertyUint32(ctx,files,i,f);
+    }
+    PUT(o,files,files);
+    PUT(o,recent,numbers(s->desktop.recent,DESK_RECENTS));
     STR(o,s,plugin_label); STR(o,s,plugin_alias);
     NUM(o,s,plugin_clock); NUM(o,s,plugin_battery); NUM(o,s,plugin_app);
     const ew_theme_t *t=&s->theme;
@@ -121,7 +129,7 @@ static int failed(JSValue result) {
     return 1;
 }
 static int draw(const resident_state_t *s,resident_frame_t *frame) {
-    if(s->count<0 || s->count>RS_WINDOWS || s->spaces.count>SPACE_COUNT ||
+    if(s->documents<0 || s->documents>RS_FILES || s->count<0 || s->count>RS_WINDOWS || s->spaces.count>SPACE_COUNT ||
        s->services.count>SERVICE_NOTICES) return 1;
     budget=100;
     JSValue state=snapshot(s);

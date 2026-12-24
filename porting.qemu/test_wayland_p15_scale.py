@@ -73,22 +73,27 @@ def exercise(proc, work, _, timeout):
         notes, calc = w//2-35, w//2+35
     # The logo has the same 48dp target beside Help at every scale.
     wait(r'P15_FRAME epoch=\d+ overlay=8 ', tap(68, 22))
+    def launcher(keys):
+        cap = min(8, max(1, (h-44-126-keys)//52))
+        y = 44 + max(0, (h-44-126-keys-52*cap)//2)
+        return y, cap
     if h < 370:
+        y, cap = launcher(0)
         for ch in 'calc':
             start = len(log())
             qmp(proc, 'send-key', keys=[dict(type='qcode', data=ch)], **{'hold-time': 70})
             wait(r'P15_FRAME epoch=\d+ overlay=8 ', start)
             time.sleep(.15)
     else:
-        search_tap(w//2+206, 91)
+        search_tap(w//2+206, launcher(0)[0]+32)
         frame('keyboard')
-        cap = max(1, min(8, (h-56-138-138)//52))
+        y, cap = launcher(138)
         for ch in 'calc':
             row, letters = next((i, text) for i, text in enumerate(('qwertyuiop', 'asdfghjkl', 'zxcvbnm'))
                                 if ch in text)
-            search_tap(w//2+(letters.index(ch)-(len(letters)-1)/2)*54, 56+72+52*cap+54+46*row+24)
+            search_tap(w//2+(letters.index(ch)-(len(letters)-1)/2)*54, y+72+52*cap+50+46*row+24)
     frame('filtered')
-    start = tap(w//2-100, 154)
+    start = tap(w//2-100, y+96)
     wait('P15_ACTION source=8 op=1 arg=2', start)
     wait('P11_READY key=calc ', start)
     if p17 and h <= 450:

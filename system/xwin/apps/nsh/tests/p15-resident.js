@@ -111,7 +111,8 @@ for(const [width,height] of [[640,450],[1280,720],[1280,800]]) {
     if(keys)assert.deepEqual(current,keys);
     keys=current;
     const panel=frame.find(c=>c[0]===8&&c[1]===shell.RD_RECT);
-    if(query)assert.equal(panel[5],136);
+    assert(panel[5]>=316 && panel[3]+panel[5]<=height);
+    assert.equal(panel[2],Math.floor((width-panel[4])/2));
   }
 }
 const dock=page=>paint({width:640,height:450,dock_page:page}).filter(c=>c[0]===2&&c[8]===shell.RA_LAUNCH).map(c=>c[9]);
@@ -166,3 +167,27 @@ for(const [bar,dock] of [[34,88],[44,88],[52,100]]) {
   }
 }
 console.log('PASS resident NSH modules, geometry, search, paging and frame budget',tests,'snapshots, peak',peak);
+
+// P24. Resolve the visible selection via the real numeric action table.
+function action(query,opts={}) {
+  const commands=paint({profile:0,overlay:8,query,...opts});
+  return commands.find(c=>c[0]===8&&c[7])?.slice(8,10);
+}
+assert.deepEqual(action('recent',{recent:[9,10]}),[shell.RA_LAUNCH,9]);
+assert.deepEqual(action('终端'),[shell.RA_LAUNCH,9]);
+assert.deepEqual(action('tokyo'),[shell.RA_PRESET,5]);
+assert.deepEqual(action('tablet'),[shell.RA_PROFILE,2]);
+assert.deepEqual(action('plugins'),[shell.RA_TOOL,4]);
+assert.deepEqual(action('2+3*6',{answer:"20"}),[shell.RA_ANSWER,0]);
+assert.deepEqual(action('work.txt',{files:[{name:"work.txt",id:12}]}),[shell.RA_FILE,12]);
+assert.equal(action('plugins',{profile:-1}),undefined);
+for(const [width,height] of [[352,360],[640,360],[600,450],[1280,720],[2560,1600]]) {
+  for(const search_keys of [0,1,2]) {
+    const commands=paint({profile:1,width,height,search_keys,overlay:8,language:1});
+    const card=frame.find(c=>c[0]===8&&c[1]===shell.RD_RECT);
+    assert(Math.abs(2*card[3]+card[5]-height-base.bar)<=1);
+    assert(commands.some(c=>c[0]===8&&c[7]===1));
+    if(search_keys===2)assert(commands.some(c=>c[8]===shell.RA_SEARCH&&c[9]===43));
+  }
+}
+console.log("PASS P24 centered launcher, recent, search, numeric and action dispatch, peak",peak);

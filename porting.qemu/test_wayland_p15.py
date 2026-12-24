@@ -21,7 +21,7 @@ def replay(root):
     # the Dock to focus Notes and its own top-right button to close it.
     modern = (root/'etc/wayland-p17').is_file()
     close = (2512, 140) if modern else (1678, 264)
-    for delay, x, y in [(2200, 136, 44), (1250, 1080, 412),
+    for delay, x, y in [(2200, 136, 44), (1250, 1080, 520),
                         (3800, 1280 if modern else 1210, 1340), (1250, *close)]:
         for phase, ms in [(1, delay), (3, 100)]:
             payload.extend(struct.pack('<6H', 0x8000, 1, ms, 0x8001 | phase << 8, x, y))
@@ -110,7 +110,7 @@ def exercise(proc, work, _, timeout):
         wait('P15_MIXED native-bar')
         frame(8, tap(1210, 22))
         capture('native-bar')
-        wait('P11_READY key=calc ', tap(540, 206))
+        wait('P11_READY key=calc ', tap(540, 260))
         wait('P15_MIXED native-menu')
         wait('SHELL_MENU 1', tap(68, 22))
         time.sleep(.25)
