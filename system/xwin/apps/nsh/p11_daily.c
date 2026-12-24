@@ -34,7 +34,7 @@ static unsigned active;
 static char *document;
 static int changed,closing,waiting,visible,zoom;
 static graph_t *image;
-static int preview_dirty;
+static int preview_dirty,photo,anchor_x,anchor_y;
 extern void p12_preview_closed(void);
 static char paste[2048],requested_path[MAXPATH];
 void p11_daily_document(const char *path) {
@@ -92,7 +92,10 @@ int p11_daily_blit(graph_t *canvas,const ewwl_rect_t *damage,unsigned count,
     /* Match Page's compact breakpoint. No title above the 44 dp
      * toolbar on short tiles, so give the space back to the preview. */
     int top=canvas->h<dp(320) ? dp(64):dp(140),side=dp(12);
-    int w=canvas->w,width=w-side*2,height=canvas->h-top-dp(16);
+    /* Images reserves a single 44 dp command row and a metadata strip.
+     * Keep the original Files preview geometry independent. */
+    if(photo)top=dp(60);
+    int w=canvas->w,width=w-side*2,height=canvas->h-top-dp(photo ? 36:16);
     if(height<1 || width<1) return 0;
     *area=(grect_t){side,top,width,height};
     if(dpi_active() && !force && !preview_dirty) {
@@ -115,7 +118,15 @@ int p11_daily_blit(graph_t *canvas,const ewwl_rect_t *damage,unsigned count,
     int sx=0,sy=0;
     if(dw>width) { int crop=(int)((int64_t)sw*width/dw); sx=(sw-crop)/2; sw=crop; dw=width; }
     if(dh>height) { int crop=(int)((int64_t)sh*height/dh); sy=(sh-crop)/2; sh=crop; dh=height; }
-    if(dw && dh && sw && sh)
+    if(photo) {
+        if(sw<1)sw=1;
+        if(sh<1)sh=1;
+        if(dw<1)dw=1;
+        if(dh<1)dh=1;
+        sx=(int)((int64_t)(image->w-sw)*anchor_x/1000);
+        sy=(int)((int64_t)(image->h-sh)*anchor_y/1000);
+        graph_blt_fit_alpha_cpu(image,sx,sy,sw,sh,canvas,(w-dw)/2,top+(height-dh)/2,dw,dh,255);
+    } else if(dw && dh && sw && sh)
         graph_blt_fit_cpu(image,sx,sy,sw,sh,canvas,(w-dw)/2,top+(height-dh)/2,dw,dh);
     return 1;
 }
@@ -253,13 +264,20 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
     if(!strcmp(op,"recent")) return recent(ctx,NULL);
     if(!strcmp(op,"forget")) return recent(ctx,"");
     if(!strcmp(op,"home")) return JS_NewString(ctx,home);
+    if(!strcmp(op,"pan") && photo && image && visible) {
+        int x=atoi(name),y=atoi(value);
+        if(x<0 || y<0 || x>1000 || y>1000)return JS_FALSE;
+        anchor_x=x; anchor_y=y; preview_dirty=1;
+        return JS_TRUE;
+    }
     if(!strcmp(op,"zoom")) {
         int n=atoi(name);
         if(n>=25 && n<=400) {
             if(n!=zoom) preview_dirty=1;
             zoom=n;
+            if(photo && n<=100)anchor_x=anchor_y=500;
         }
-        if(dpi_active() && visible && n<=0 && image) {
+        if((dpi_active() || photo) && visible && n<=0 && image) {
             graph_free(image);
             image=NULL;
             p12_preview_closed();
@@ -297,7 +315,7 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
         return a;
     }
     if(!strcmp(op,"mkdir")) return JS_NewBool(ctx,!mkdir(name,0750));
-    if(!strcmp(op,"image")) {
+    if(!strcmp(op,"image") || !strcmp(op,"photo")) {
         struct stat st;
         if(!picture(name) || lstat(name,&st) || !S_ISREG(st.st_mode) ||
            st.st_size<=0 || st.st_size>16*1024*1024) return JS_NULL;
@@ -308,6 +326,8 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
         }
         if(image) graph_free(image);
         image=next;
+        photo=!strcmp(op,"photo");
+        anchor_x=anchor_y=500;
         zoom=100; visible=1; preview_dirty=1;
         char dims[48];
         snprintf(dims,sizeof(dims),"%d x %d",image->w,image->h);

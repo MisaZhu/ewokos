@@ -111,7 +111,8 @@ void nsh_clip(int x, int y, int w, int h) {
 void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source) {
     if (!canvas || w <= 0 || h <= 0 || w > 512 || h > 512) return;
 #ifdef NSH_WAYLAND
-    if(p11 && !strcmp(p11->key,"files") && !strncmp(source,"nsh-thumbnail:",14)) {
+    if(p11 && (!strcmp(p11->key,"files") || !strcmp(p11->key,"images")) &&
+       !strncmp(source,"nsh-thumbnail:",14)) {
         draw_thumbnail(canvas,x,y,w,h,source+14,argb);
         return;
     }
