@@ -59,6 +59,9 @@ class MisaWM : public XWM {
 		graph_t* backdropSharp; //unblurred backdrop behind the window
 		graph_t* frostCache;    //blurred copy the glass is painted from
 		int frostX, frostY, frostW, frostH;
+		graph_t *shadowRight, *shadowBottom;
+		uint32_t shadowColor;
+		int shadowDepth;
 		bool frostValid;
 		uint32_t lastUse;       //LRU stamp
 		uint64_t lastDraw;
@@ -80,12 +83,15 @@ class MisaWM : public XWM {
 protected:
 	void releaseWindow(ewokos_addr_t win);
 	void updateTheme(bool loadFromX);
+	void drawDesktop(graph_t* g);
+	void getMin(xinfo_t* info, grect_t* rect);
 	void getMax(xinfo_t* info, grect_t* rect);
 	void getClose(xinfo_t* info, grect_t* rect);
 
 	void drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top);
 	void drawMin(graph_t* g, xinfo_t* info, grect_t* r, bool top);
 	void drawClose(graph_t* g, xinfo_t* info, grect_t* r, bool top);
+	void drawShadow(graph_t* desktop_g, graph_t* g, xinfo_t* info, bool top) override;
 	void drawDragFrame(graph_t* g, grect_t* r);
 	void drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinfo_t* info, grect_t* r, bool top);
 	void drawTitle(graph_t* desktop_g, graph_t* g, xinfo_t* info, grect_t* r, bool top);

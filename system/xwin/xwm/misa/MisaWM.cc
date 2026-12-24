@@ -76,6 +76,9 @@ MisaWM::FrostSlot* MisaWM::findFrost(ewokos_addr_t win) {
 void MisaWM::frostSlotFree(FrostSlot* s) {
 	if(s->backdropSharp != NULL) { graph_free(s->backdropSharp); s->backdropSharp = NULL; }
 	if(s->frostCache != NULL) { graph_free(s->frostCache); s->frostCache = NULL; }
+	if(s->shadowRight) graph_free(s->shadowRight);
+	if(s->shadowBottom) graph_free(s->shadowBottom);
+	s->shadowRight = s->shadowBottom = NULL;
 	s->win = 0;
 	s->frostX = s->frostY = s->frostW = s->frostH = 0;
 	s->frostValid = false;
@@ -131,7 +134,10 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 	  frame edge is thick enough to be read, both of which still need the full
 	  window.*/
 	int fhM = fh;
-	if(xwm.theme.frameW <= 1 && !(info->alpha && xwm.theme.wsBlur > 0)) {
+	const int pitch = frostPitch(fw);
+	bool wsGlass = info->alpha && xwm.theme.wsBlur > 0 &&
+			!(info->style & XWIN_STYLE_NO_WS_EFFECT);
+	if(xwm.theme.frameW == 1 && !wsGlass) {
 		fhM = (int)xwm.theme.titleH + 2*(int)xwm.theme.frameBlur + 2;
 		if(fhM > fh)
 			fhM = fh;
@@ -162,29 +168,22 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 	graph_t* frostCache = slot->frostCache;
 
 	if(desktop_g->w == (int)info->winr.w && desktop_g->h == (int)info->winr.h) {
-		/*xserverd handed us the clean window-local snapshot of everything
-		  below the window (theme frame_blur): it never carries our own glass,
-		  so it can be blurred straight away. Re-blur only when the snapshot
-		  actually changed, so idle frames cost a compare only. Only the top fhM
-		  rows (the region the glass reads) are kept, compared and blurred.*/
-		bool sameSize = backdropSharp != NULL && frostCache != NULL &&
-				backdropSharp->w == fw && backdropSharp->h == fhM &&
-				frostCache->w == fw && frostCache->h == fhM;
-		if(!sameSize) {
-			if(backdropSharp != NULL) { graph_free(backdropSharp); backdropSharp = NULL; }
-			if(frostCache != NULL) { graph_free(frostCache); frostCache = NULL; }
+		/* The clean snapshot belongs to the server and is immutable during
+		   DRAW_FRAME. Copy it directly into the aligned blur canvas. Only
+		   the live-display path below needs an extra sharp history image. */
+		if(backdropSharp != NULL) {
+			graph_free(backdropSharp);
+			slot->backdropSharp = NULL;
 			slot->frostValid = false;
-			backdropSharp = graph_new_shm(fw, fhM);
-			frostCache = graph_new_shm(fw, fhM);
-			slot->backdropSharp = backdropSharp;
-			slot->frostCache = frostCache;
-			if(backdropSharp == NULL || frostCache == NULL) {
-				if(backdropSharp != NULL) { graph_free(backdropSharp); slot->backdropSharp = NULL; }
-				if(frostCache != NULL) { graph_free(frostCache); slot->frostCache = NULL; }
-				return;
-			}
 		}
-		if(sameSize && slot->frostValid &&
+		bool sameSize = frostCache && frostCache->w == pitch && frostCache->h == fhM;
+		if(!sameSize) {
+			if(frostCache) graph_free(frostCache);
+			slot->frostValid = false;
+			slot->frostCache = frostCache = frostCanvas(pitch, fhM);
+			if(!frostCache) return;
+		}
+		if(sameSize && slot->frostValid && slot->frostW == fw &&
 				slot->frostX == info->winr.x && slot->frostY == info->winr.y) {
 			if(xwm.draw.frame.clean_snapshot) {
 				if(slot->generation == xwm.draw.frame.backdrop_generation)
@@ -194,12 +193,11 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 				return;
 		}
 		slot->generation = xwm.draw.frame.backdrop_generation;
-		/*Refresh both caches via graph_blt (routed to g2dd) rather than an
-		  uncached full-window CPU copy, then blur FROM the sharp snapshot,
-		  never from the previous blur.*/
-		graph_blt(desktop_g, 0, 0, fw, fhM, backdropSharp, 0, 0, fw, fhM);
-		graph_blt(backdropSharp, 0, 0, fw, fhM, frostCache, 0, 0, fw, fhM);
-		graph_gaussian_blur(frostCache, 0, 0, fw, fhM, xwm.theme.frameBlur);
+		graph_blt(desktop_g, 0, 0, fw, fhM, frostCache, 0, 0, fw, fhM);
+		blurFrost(frostCache, fw, xwm.theme.frameBlur);
+		/* The tint is independent of focus. Keep the finished glass so
+		   repeated client updates only copy the affected region. */
+		graph_fill_rect(frostCache, 0, 0, fw, fhM, glassTint());
 		slot->frostX = info->winr.x;
 		slot->frostY = info->winr.y;
 		slot->frostW = fw;
@@ -241,13 +239,13 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 		if(changed) {
 			/*blur FROM the sharp backdrop, never from the previous blur, so the
 			  frost cannot accumulate smear frame over frame*/
-			memcpy(frostCache->buffer, backdropSharp->buffer, (size_t)fw*fh*4);
-			graph_gaussian_blur(frostCache, 0, 0, fw, fh, xwm.theme.frameBlur);
+			graph_blt(backdropSharp, 0, 0, fw, fh, frostCache, 0, 0, fw, fh);
+			blurFrost(frostCache, fw, xwm.theme.frameBlur);
 		}
 		return;
 	}
 
-	if(frostCache != NULL && (frostCache->w != fw || frostCache->h != fh)) {
+	if(frostCache != NULL && (frostCache->w != pitch || frostCache->h != fh)) {
 		graph_free(frostCache);
 		frostCache = NULL;
 	}
@@ -264,8 +262,8 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 	  frostCache must be shm-backed (graph_new_shm): only those canvases can
 	  route to the g2d device, a plain graph_new here blurs the whole window
 	  on the cpu every placement.*/
-	if(backdropSharp == NULL) backdropSharp = graph_new_shm(fw, fh);
-	if(frostCache == NULL) frostCache = graph_new_shm(fw, fh);
+	if(backdropSharp == NULL) backdropSharp = frostCanvas(fw, fh);
+	if(frostCache == NULL) frostCache = frostCanvas(pitch, fh);
 	slot->backdropSharp = backdropSharp;
 	slot->frostCache = frostCache;
 	if(backdropSharp == NULL || frostCache == NULL) {
@@ -275,8 +273,8 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 	}
 	graph_blt(desktop_g, info->winr.x, info->winr.y, fw, fh,
 			backdropSharp, 0, 0, fw, fh);
-	memcpy(frostCache->buffer, backdropSharp->buffer, (size_t)fw*fh*4);
-	graph_gaussian_blur(frostCache, 0, 0, fw, fh, xwm.theme.frameBlur);
+	graph_blt(backdropSharp, 0, 0, fw, fh, frostCache, 0, 0, fw, fh);
+	blurFrost(frostCache, fw, xwm.theme.frameBlur);
 	slot->frostX = info->winr.x;
 	slot->frostY = info->winr.y;
 	slot->frostW = fw;
@@ -298,7 +296,7 @@ void MisaWM::frostRegion(graph_t* desktop_g, graph_t* frame_g, xinfo_t* info,
 	  can ever find a change. frostCache is already valid here.*/
 	(void)desktop_g;
 	FrostSlot* slot = findFrost(info->win);
-	if(slot == NULL || slot->frostCache == NULL)
+	if(slot == NULL || !slot->frostValid || slot->frostCache == NULL)
 		return;
 	/*Clip the region to what the cache actually holds, never read past it.
 	  ensureFrost sizes the cache to (winr minus the shadow bands - the whole
@@ -311,8 +309,8 @@ void MisaWM::frostRegion(graph_t* desktop_g, graph_t* frame_g, xinfo_t* info,
 	  degenerate rect is dropped.*/
 	if(gx < 0) { gw += gx; gx = 0; }
 	if(gy < 0) { gh += gy; gy = 0; }
-	if(gx + gw > slot->frostCache->w) gw = slot->frostCache->w - gx;
-	if(gy + gh > slot->frostCache->h) gh = slot->frostCache->h - gy;
+	if(gx + gw > slot->frostW) gw = slot->frostW - gx;
+	if(gy + gh > slot->frostH) gh = slot->frostH - gy;
 	if(gw <= 1 || gh <= 1)
 		return;
 
@@ -320,23 +318,98 @@ void MisaWM::frostRegion(graph_t* desktop_g, graph_t* frame_g, xinfo_t* info,
 	  translucent tint. Neither step reads the live display, so a content
 	  update cannot feed the previous frame back into the glass.*/
 	graph_blt(slot->frostCache, gx, gy, gw, gh, frame_g, gx, gy, gw, gh);
-	/*the tint is a CONSTANT translucent color laid src-over the frost, so it
-	  is exactly a fill-with-alpha: graph_fill_rect routes color_a != 0xff to
-	  the g2d fill_alpha primitive, which moves the whole-client-area ws_blur
-	  wash onto g2dd/GPU instead of a per-pixel loop on the WM's cpu (regions
-	  below G2D_MIN_SIZE fall back to the arch NEON blend, still faster than
-	  the old scalar loop). the device blend (g2d_blend_argb_scalar) is
-	  formula-identical to the div255 loop this replaces over the opaque
-	  backdrop the frost blit just laid down, so the glass is unchanged.*/
-	graph_fill_rect(frame_g, gx, gy, gw, gh, tint);
+	/* Live-display decontamination compares against an untinted blur.
+	   Snapshot caches already include the tint, including on a cache hit. */
+	if(slot->backdropSharp)
+		graph_fill_rect(frame_g, gx, gy, gw, gh, tint);
 }
 
 void MisaWM::drawDragFrame(graph_t* g, grect_t* r) {
-	int wd = xwm.theme.frameW;
-	if(wd <= 0)
-		wd = 2;
-	graph_frame(g, r->x-wd, r->y-wd,
-			r->w+wd*2, r->h+wd*2, wd, 0x88ffffff, false);
+	if(r->w < 4 || r->h < 4)
+		return;
+	int radius = xwm.theme.round;
+	int stroke = (int)xwm.theme.titleH / 8;
+	if(stroke < 2) stroke = 2;
+	graph_fill_round(g, r->x, r->y, r->w, r->h, radius, 0x365997ff);
+	graph_round(g, r->x, r->y, r->w, r->h, radius, stroke, 0xdd589eff);
+	graph_round(g, r->x, r->y, r->w, r->h, radius, 1, 0xead6f1ff);
+}
+
+void MisaWM::drawShadow(graph_t*, graph_t* g, xinfo_t* info, bool top) {
+	if((info->style & XWIN_STYLE_NO_FRAME) || info->state == XWIN_STATE_MAX)
+		return;
+	/* The mask only touches the right/bottom strips and corner squares. */
+	const int inset = (int)xwm.theme.shadow + (int)xwm.theme.round;
+	if(g->clip.w > 0 && g->clip.h > 0 &&
+			g->clip.x + g->clip.w <= (int)info->winr.w - inset &&
+			g->clip.y + g->clip.h <= (int)info->winr.h - inset)
+		return;
+	const uint32_t color = top ? 0x56101b36 : 0x36101b36;
+	const int depth = (int)xwm.theme.shadow, rad = (int)xwm.theme.round;
+	const int w = info->winr.w, h = info->winr.h;
+	const int fw = w-depth, fh = h-depth;
+	FrostSlot* slot = findFrost(info->win);
+	/* On a full redraw xserverd clears the ring outside the workspace.
+	   Only use that contract for ordinary framed windows. A clipped
+	   refresh must preserve the existing outer pixels. */
+	if(!slot || depth < 1 || depth > 64 || rad < 0 || rad > 128 ||
+			w != g->w || h != g->h || fw < 2*rad+2 || fh < 2*rad+2 ||
+			w > 8192 || h > 8192 || (g->clip.w && g->clip.h) ||
+			xwm.theme.frameW != 1 || fw < (int)xwm.theme.titleH*4 ||
+			info->wsr.x - info->winr.x + info->wsr.w > fw ||
+			info->wsr.y - info->winr.y + info->wsr.h > fh) {
+		graph_shadow_round(g, 0, 0, w, h, rad, depth, color);
+		return;
+	}
+	/* Keep just the L-shaped shadow, in cacheable memory. Render with
+	   the original geometry and translated origins so the stock kernel
+	   produces exactly the same samples as a full-frame shadow. */
+	const int split = h-inset;
+	if(!slot->shadowRight || !slot->shadowBottom ||
+			slot->shadowRight->w != inset || slot->shadowRight->h != split ||
+			slot->shadowBottom->w != w || slot->shadowDepth != depth ||
+			slot->shadowColor != color) {
+		if(slot->shadowRight) graph_free(slot->shadowRight);
+		if(slot->shadowBottom) graph_free(slot->shadowBottom);
+		graph_t* right = slot->shadowRight = graph_new(NULL, inset, split);
+		graph_t* bottom = slot->shadowBottom = graph_new(NULL, w, inset);
+		slot->shadowDepth = depth;
+		slot->shadowColor = color;
+		bool ok = right && bottom && right->buffer && bottom->buffer;
+		if(ok) {
+			memset(right->buffer, 0, inset*split*4);
+			memset(bottom->buffer, 0, w*inset*4);
+			graph_shadow_round(right, inset-w, 0, w, h, rad, depth, color);
+			graph_shadow_round(bottom, 0, -split, w, h, rad, depth, color);
+			/* A failed internal mask allocation leaves an empty strip.
+			   Never retain a failed render. */
+			ok = right->buffer[(split/2)*inset+rad] && bottom->buffer[rad*w+fw/2];
+		}
+		if(!ok) {
+			if(right) graph_free(right);
+			if(bottom) graph_free(bottom);
+			slot->shadowRight = slot->shadowBottom = NULL;
+			graph_shadow_round(g, 0, 0, w, h, rad, depth, color);
+			return;
+		}
+	}
+	/* The rounded corners and the first outer row/column can overlap
+	   client artwork and resize grips. Blend those afresh. Copy only
+	   the clear exterior without reading uncached destination pixels. */
+	for(int y=0; y<h; ++y) {
+		int start = y < split ? w-inset : 0;
+		const uint32_t* row = y < split ? slot->shadowRight->buffer+y*inset :
+				slot->shadowBottom->buffer+(y-split)*w;
+		uint32_t* dst = g->buffer+y*w;
+		if(y > fh) {
+			memcpy(dst, row, w*4);
+			continue;
+		}
+		memcpy(dst+fw+1, row+fw+1-start, (depth-1)*4);
+		for(int x=start; x<=fw; ++x) {
+			if(row[x-start]) graph_pixel(g, x, y, row[x-start]);
+		}
+	}
 }
 
 /*the rounded-rect SDF membership used by xlauncher's drawLiquidGlass (inRound):
@@ -461,7 +534,7 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 				markFrameRound(frame_g, r, round);
 			}
 		}
-		XWM::drawShadow(desktop_g, frame_g, info, top);
+		drawShadow(desktop_g, frame_g, info, top);
 		frame_g->clip = savedClip;
 		return;
 	}
@@ -474,10 +547,13 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 
 	uint32_t tint = glassTint();
 
-	/*ensure the frost once for the whole frame: the four border bands and the
-	  optional client-area band below all blit from the same cache, so a single
-	  backdrop scan here replaces the five this method used to trigger.*/
-	ensureFrost(desktop_g, info);
+	/* A one-pixel ring is skipped by frostRegion. drawTitle has already
+	   populated its own strip. In particular a sprite or frameless client
+	   with NO_WS_EFFECT needs no full-window blur. */
+	bool wsGlass = info->alpha && xwm.theme.wsBlur > 0 &&
+			!(info->style & XWIN_STYLE_NO_WS_EFFECT);
+	if(wsGlass || (!contentOnly && wd > 1 && !(info->style & XWIN_STYLE_NO_FRAME)))
+		ensureFrost(desktop_g, info);
 
     if(!contentOnly && (info->style & XWIN_STYLE_NO_FRAME) == 0) {
 		/*the border ring: frost the four bands that make up the frame edge. The
@@ -495,7 +571,7 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 	  back over it with alpha. Opaque content covers the glass completely and
 	  looks as before; translucent content now blends over the blurred
 	  backdrop instead of the raw copy prepare_win_content put here.*/
-	if(info->alpha && xwm.theme.wsBlur > 0 && (info->style & XWIN_STYLE_NO_WS_EFFECT) == 0) {
+	if(wsGlass) {
 		grect_t ws = {(int)info->wsr.x - (int)info->winr.x, (int)info->wsr.y - (int)info->winr.y,
 				(int)info->wsr.w, (int)info->wsr.h};
 		grect_t fr = {r->x, r->y, fw, fh};
@@ -529,46 +605,76 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 	}
 	if(contentOnly) {
 		if((info->style & XWIN_STYLE_NO_FRAME) == 0 && info->state != XWIN_STATE_MAX)
-			XWM::drawShadow(desktop_g, frame_g, info, top);
+			drawShadow(desktop_g, frame_g, info, top);
 		frame_g->clip = savedClip;
 	}
 }
 
-void MisaWM::drawTitle(graph_t* desktop_g, graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	uint32_t fg, bg;
-	getColor(&fg, &bg, top);
-	(void)bg;
+// FIT on this desktop means a centered, aspect-preserving cover. Scale
+// once per theme load, leaving XWM to clip the excess at the display edges.
+void MisaWM::drawDesktop(graph_t* g) {
+	graph_t* src = desktopPattern;
+	if(src && src->w > 0 && src->h > 0 && !patternFit &&
+			xwm.theme.desktopPatternMode == DESKTOP_PATTERN_FIT) {
+		int w = g->w, h = g->h;
+		if((int64_t)w * src->h > (int64_t)h * src->w)
+			h = ((int64_t)w * src->h + src->w - 1) / src->w;
+		else
+			w = ((int64_t)h * src->w + src->h - 1) / src->h;
+		if(w != src->w || h != src->h) {
+			graph_t* scaled = graph_new_shm(w, h);
+			if(scaled) {
+				graph_scale_fit_tof(src, scaled);
+				desktopPattern = scaled;
+				graph_free(src);
+			}
+		}
+		patternFit = true;
+	}
+	XWM::drawDesktop(g);
+}
 
-	/*the title bar is part of the glass sheet: frost it first, then centre
-	  the title text on top. This runs before the buttons and before
-	  drawFrame, so nothing painted here gets overwritten by the ring.*/
+void MisaWM::drawTitle(graph_t* desktop_g, graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	ensureFrost(desktop_g, info);
 	frostRegion(desktop_g, g, info, r->x, r->y, r->w, r->h, glassTint(), xwm.theme.frameBlur);
+	graph_fill_rect(g, r->x, r->y, r->w, r->h, top ? 0xbaf6f8ff : 0xa6dfe4f3);
+	graph_line(g, r->x, r->y, r->x+r->w-1, r->y, 0x88ffffff);
+	graph_line(g, r->x, r->y+r->h-1, r->x+r->w-1, r->y+r->h-1, 0x22112440);
 	/*held title: an extra dark tint pass so the press reads on the glass*/
 	if(xwm.pressed == XWM_PRESS_TITLE)
 		frostRegion(desktop_g, g, info, r->x, r->y, r->w, r->h, 0x60000000, 0);
 
 	gsize_t sz;
 	font_text_size(info->title, font, xwm.theme.fontSize, (uint32_t*)&sz.w, (uint32_t*)&sz.h);
+	int left = (info->style & XWIN_STYLE_NO_RESIZE) ? r->h : 5*r->h/2;
 	int pw = (r->w-sz.w)/2;
-	int ph = (r->h-sz.h)/2;
-	graph_draw_text_font(g, r->x+pw, r->y+ph, info->title, font, xwm.theme.fontSize, fg);
+	if(pw < left) pw = left;
+	grect_t prev = g->clip;
+	grect_t title = {r->x+left, r->y, r->w-left-r->h/4, r->h};
+	if(title.w > 0 && (prev.w <= 0 || prev.h <= 0 || grect_insect(&prev, &title))) {
+		g->clip = title;
+		graph_draw_text_font(g, r->x+pw, r->y+(r->h-sz.h)/2, info->title, font,
+			xwm.theme.fontSize, top ? 0xff16233a : 0xff526077);
+		g->clip = prev;
+	}
 }
 
 void MisaWM::getClose(xinfo_t* info, grect_t* rect) {
-	int frameW = (info->style & XWIN_STYLE_NO_FRAME) ? 0 : (int)xwm.theme.frameW;
-	rect->x = frameW;
-	rect->y = frameW;
-	rect->w = xwm.theme.titleH;
-	rect->h = xwm.theme.titleH;
+	XWM::getTitle(info, rect);
+	rect->x += rect->h/5;
+	rect->w = rect->h*7/10;
+}
+
+void MisaWM::getMin(xinfo_t* info, grect_t* rect) {
+	getClose(info, rect);
+	rect->x += rect->w;
+	if(!info->is_main || (info->style & XWIN_STYLE_NO_RESIZE))
+		rect->w = 0;
 }
 
 void MisaWM::getMax(xinfo_t* info, grect_t* rect) {
-	int frameW = (info->style & XWIN_STYLE_NO_FRAME) ? 0 : (int)xwm.theme.frameW;
-	rect->x = frameW + xwm.theme.titleH;
-	rect->y = frameW;
-	rect->w = xwm.theme.titleH;
-	rect->h = xwm.theme.titleH;
+	getClose(info, rect);
+	rect->x += rect->w * (info->is_main ? 2 : 1);
 }
 
 void MisaWM::drawResize(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
@@ -577,20 +683,22 @@ void MisaWM::drawResize(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 	(void)g; (void)info; (void)r; (void)top;
 }
 
-void MisaWM::drawMin(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	(void)g; (void)info; (void)r; (void)top;
+static void drawControl(graph_t* g, grect_t* r, bool top, uint32_t color) {
+	int x = r->x+r->w/2, y = r->y+r->h/2, radius = r->h*22/100;
+	graph_fill_circle(g, x, y, radius+1, 0x240b1224);
+	graph_fill_circle(g, x, y, radius, top ? color : 0xffafb5c3);
 }
 
-void MisaWM::drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	(void)info; (void)top;
-	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xff66aa22,
-			xwm.pressed == XWM_PRESS_MAX);
+void MisaWM::drawMin(graph_t* g, xinfo_t*, grect_t* r, bool top) {
+	drawControl(g, r, top, xwm.pressed == XWM_PRESS_MIN ? 0xff686f7c : 0xffffbd39);
 }
 
-void MisaWM::drawClose(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	(void)info; (void)top;
-	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xffdd6666,
-			xwm.pressed == XWM_PRESS_CLOSE);
+void MisaWM::drawMax(graph_t* g, xinfo_t*, grect_t* r, bool top) {
+	drawControl(g, r, top, xwm.pressed == XWM_PRESS_MAX ? 0xff686f7c : 0xff27c65b);
+}
+
+void MisaWM::drawClose(graph_t* g, xinfo_t*, grect_t* r, bool top) {
+	drawControl(g, r, top, xwm.pressed == XWM_PRESS_CLOSE ? 0xff686f7c : 0xffff5c59);
 }
 
 void MisaWM::releaseWindow(ewokos_addr_t win) {

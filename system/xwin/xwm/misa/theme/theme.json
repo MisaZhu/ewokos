@@ -3,26 +3,28 @@
     "desktop_bg_color": "0xff6666aa",
 
     "#frame_bg_color": "RGB base of the frosted-glass tint; MisaWM blends it semi-transparently over the blurred desktop",
-    "frame_bg_color": "0xff888e87",
+    "frame_bg_color": "0x88404a67",
     "frame_fg_color": "0xffffffff",
 
+    "font": "Roboto-Medium",
+    "font_size": 11,
     "title_h": 20,
     "#frame_width": "thickness of the frosted-glass border band; the glass border follows this exactly",
     "frame_width": 1,
-    "shadow": 5,
+    "shadow": 12,
 
     "#round": "radius of the rounded frame corners, 0 = square",
-    "round": 13,
+    "round": 9,
 
     "#bg_effect": "0: none; 1: transparent; 2: dots; 3: gaussian",
     "bg_effect": 0,
     "frame_alpha": 1,
     "#frame_blur": "xserverd keeps a clean per-window snapshot of what is below and hands it to xwm as the DRAW_FRAME desktop, so the frost blurs the real backdrop",
-    "frame_blur": 4,
+    "frame_blur": 7,
 
     "ws_blur": 2,
 
-    "pattern": "/usr/system/images/wallpapers/wallpaper1.png",
+    "pattern": "dawn.png",
     "#pattern_mode": "0 auto, 1 tile, 2 center, 3 fit",
-    "pattern_mode": 0
+    "pattern_mode": 3
 }
