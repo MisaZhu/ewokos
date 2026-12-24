@@ -221,12 +221,34 @@ export function Tooltip({text,...props}){
     <Label size={metrics.caption} text={text}/>
   </NativeTooltip>;
 }
-export function Dialog({open,title,onClose,children}) {
-  return open?<Overlay visible style={{justifyContent:"center",alignItems:"center",backgroundColor:"#00000066"}}>
-    <Card style={{width:Math.min(420,windowSize().width-48),borderColor:colors().border,borderWidth:1}}>
-      <WindowHeader title={title} onClose={onClose}/>{children}
-    </Card>
-  </Overlay>:null;
+export function Dialog({open,title,onClose,onConfirm,detail,error=false,confirmLabel,children}) {
+  if(!open)return null;
+  const c=colors(),{width,height}=windowSize(),compact=height<216||width<360;
+  const selected=signal(true),single=!onConfirm;
+  const accept=onConfirm||onClose;
+  function key({key,ctrl}) {
+    if(key==="escape")onClose();
+    else if(!ctrl && (key==="enter"||key==="space"))(single||selected()?accept:onClose)();
+    else if(!single && (key==="tab"||key==="left"||key==="right"))
+      selected.set(key==="tab"?!selected():key==="right");
+  }
+  function action(primary) {
+    const active=single||primary===selected();
+    return <Button primary={primary} label={primary?(confirmLabel||tr("OK","知道了")):tr("Cancel","取消")}
+      onPress={primary?accept:onClose} style={{flex:1,height:44,paddingHorizontal:4,
+        borderWidth:2,borderColor:active?c.focus:c.border}}/>;
+  }
+  return <Overlay visible __dialog onKeyDown={key} onPress={onClose}
+    style={{justifyContent:"center",alignItems:"center",backgroundColor:"#00000080"}}>
+    <View onPress={()=>{}} style={{width:Math.min(396,width-24),borderRadius:c.radius,
+      padding:compact?8:18,gap:compact?6:14,borderColor:c.border,borderWidth:1,backgroundColor:c.panel}}>
+      <Row><View style={{width:4,height:22,borderRadius:2,backgroundColor:error?c.danger:c.accent}}/>
+        <Label text={title} size={compact?16:19} style={{fontWeight:"bold",flex:1,numberOfLines:1}}/></Row>
+      {detail&&<Label muted text={detail} size={compact?13:15} style={{numberOfLines:compact?2:4}}/>}
+      {children}
+      <Row>{!single&&action(false)}{action(true)}</Row>
+    </View>
+  </Overlay>;
 }
 export function Toast({text,onClose}) {
   return <ListItem label={text} selected>{onClose&&<IconButton icon="close" label={tr("Close","关闭")} onPress={onClose}/>}</ListItem>;

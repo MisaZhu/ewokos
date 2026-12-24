@@ -5,7 +5,18 @@ import { Row, Button, IconButton, Icon, Input, SearchField, Checkbox, Radio, Swi
 
 export function Showcase({onClose}) {
   const section=signal(0), checked=signal(true), volume=signal(42), message=signal(""), text=signal("");
-  const pick=signal(1),confirm=signal(false);
+  const pick=signal(1),confirm=signal(false),saved=signal(null),error=signal(false);
+  function save(){
+    saved.set({level:volume(),enabled:checked(),choice:pick(),name:text()});
+    confirm.set(false);
+    message.set(tr("Saved in memory","已保存在内存中"));
+  }
+  function restore(){
+    const state=saved();
+    if(!state){error.set(true);return;}
+    volume.set(state.level);checked.set(state.enabled);pick.set(state.choice);text.set(state.name);
+    message.set(tr("Restored","已恢复"));
+  }
   const c=colors(),wide=windowSize().width>=620;
   const items=[{label:tr("Home","主页"),value:1,icon:"home"},
     {label:tr("Files","文件"),value:2,icon:"folder"},{label:tr("Recent","最近"),value:3,icon:"clock"}];
@@ -25,6 +36,7 @@ export function Showcase({onClose}) {
         <Row><Button primary label={tr("Save","保存")} icon="save" onPress={()=>confirm.set(true)}/>
           <Button disabled label={tr("Disabled","已禁用")}/>
           <IconButton icon="plus" label={tr("Add","添加")} onPress={()=>volume.set(Math.min(100,volume()+5))}/>
+          <IconButton icon="clock" label={tr("Restore","恢复")} onPress={restore}/>
         </Row>
         <Switch label={tr("Notifications","通知")} checked={checked()} onChange={checked.set}/>
         <Checkbox label={tr("Show badges","显示标记")} disabled={!checked()} checked={checked()} onChange={checked.set}/>
@@ -48,8 +60,10 @@ export function Showcase({onClose}) {
       {section()===2&&<CommandPalette items={items} onChange={value=>message.set(items[value-1].label)}/>}
     </View></Scroll>
     {!!message()&&<Toast text={message()} onClose={()=>message.set("")}/>}
-    <Dialog open={confirm()} title={tr("Save example?","保存示例？")} onClose={()=>confirm.set(false)}>
-      <Button primary label={tr("Confirm","确认")} onPress={()=>{confirm.set(false);message.set(tr("Saved in memory","已保存在内存中"));}}/>
-    </Dialog>
+    <Dialog open={confirm()} title={tr("Save example?","保存示例？")}
+      detail={tr("Keep these controls until you leave this page.","离开此页面前，可以恢复这些控件的状态。")}
+      onClose={()=>confirm.set(false)} onConfirm={save} confirmLabel={tr("Confirm","确认")}/>
+    <Dialog open={error()} error title={tr("Nothing to restore","没有可恢复的记录")}
+      detail={tr("Save your controls first.","请先保存控件状态。")} onClose={()=>error.set(false)}/>
   </View>;
 }
