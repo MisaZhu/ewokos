@@ -4,6 +4,7 @@
 #include <ewoksys/mstr.h>
 
 extern bool _script_mode;
+extern bool _graphical_pty;
 extern bool _terminated;
 
 typedef struct st_old_cmd {

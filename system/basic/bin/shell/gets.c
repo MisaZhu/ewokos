@@ -14,6 +14,7 @@
 #include <poll.h>
 #include <utils/telnet_console.h>
 #include "shell.h"
+#include "../../libc/libewoksys/ewoksys/include/ewoksys/terminal_cells.h"
 
 void add_history(const char* cmd) {
     if(_history != NULL && strcmp(cmd, _history->cmd->cstr) == 0)
@@ -66,7 +67,18 @@ static int write_all_retry(int fd, const void* buf, size_t len) {
  * for the command and only count display cells when moving the cursor. */
 static uint32_t cells(const char* s, uint32_t n) {
     uint32_t count=0;
-    for(uint32_t i=0;i<n;i++) if((s[i]&0xc0)!=0x80) ++count;
+    for(uint32_t i=0;i<n;i++) {
+        uint32_t ch=(unsigned char)s[i];
+        if((ch&0xc0)==0x80) continue;
+        if(!_graphical_pty || ch<128) { ++count; continue; }
+        uint32_t more=ch<224 ? 1:ch<240 ? 2:3;
+        ch&=63u>>more;
+        while(more && i+1<n && (s[i+1]&0xc0)==0x80) {
+            ch=(ch<<6) | (s[++i]&63);
+            --more;
+        }
+        count+=more ? 1:terminal_cell_width(ch);
+    }
     return count;
 }
 
@@ -82,17 +94,17 @@ static void write_lefts(uint32_t n) {
 }
 
 /*
- * Repaint the line from the cursor to its end, blanking one leftover column
+ * Repaint the line from the cursor to its end, blanking leftover columns
  * when a char was removed, then walk the cursor back to `pos`. That is what
  * makes in-line insertion and deletion visible.
  */
-static void redraw_tail(str_t* buf, uint32_t pos, int clear_one) {
+static void redraw_tail(str_t* buf, uint32_t pos, uint32_t clear) {
     uint32_t tail = buf->len - pos;
     if(tail > 0)
         (void)write_all_retry(1, buf->cstr + pos, tail);
-    if(clear_one)
-        (void)write_all_retry(1, " ", 1);
-    write_lefts(cells(buf->cstr+pos,tail) + (clear_one ? 1 : 0));
+    if(clear)
+        (void)write_all_retry(1, "  ", clear);
+    write_lefts(cells(buf->cstr+pos,tail) + clear);
 }
 
 /* Blank n screen columns that end at the cursor, leaving the cursor n back. */
@@ -230,7 +242,7 @@ static void splice_word(str_t* buf, uint32_t start, uint32_t end,
          * correct wherever inside the token the cursor happened to sit. */
         if(*pos < old_len)
             (void)write_all_retry(1, buf->cstr + *pos, old_len - *pos);
-        erase_cols(old_len - start);
+        erase_cols(_graphical_pty ? cells(buf->cstr+start,old_len-start):old_len-start);
     }
 
     /* Rebuild through a temp string so str_cpy does the capacity growth. */
@@ -251,7 +263,7 @@ static void splice_word(str_t* buf, uint32_t start, uint32_t end,
          * whenever the cursor ends up at end of line - the usual case. */
         if(start < buf->len)
             (void)write_all_retry(1, buf->cstr + start, buf->len - start);
-        write_lefts(buf->len - *pos);
+        write_lefts(_graphical_pty ? cells(buf->cstr+*pos,buf->len-*pos):buf->len-*pos);
     }
 }
 
@@ -275,7 +287,7 @@ static void list_matches(fsinfo_t* kids, uint32_t num,
     prompt();
     if(buf->len > 0)
         (void)write_all_retry(1, buf->cstr, buf->len);
-    write_lefts(buf->len - pos);
+    write_lefts(_graphical_pty ? cells(buf->cstr+pos,buf->len-pos):buf->len-pos);
 }
 
 /*
@@ -489,20 +501,22 @@ int32_t cmd_gets(int fd, str_t* buf) {
         else if (c == KEY_BACKSPACE || c == CONSOLE_LEFT) {
             if (pos > 0) {
                 //delete the char in front of the cursor
-                const char left = CONSOLE_LEFT;
-                while(pos && (buf->cstr[pos-1]&0xc0)==0x80) erase_char(buf,&pos);
-                erase_char(buf,&pos);
+                uint32_t start=pos;
+                do { --start; } while(start && (buf->cstr[start]&0xc0)==0x80);
+                uint32_t width=_graphical_pty ? cells(buf->cstr+start,pos-start):1;
+                while(pos>start) erase_char(buf,&pos);
                 if(show) {
-                    (void)write_all_retry(1, &left, 1);
-                    redraw_tail(buf, pos, 1);
+                    write_lefts(width);
+                    redraw_tail(buf, pos, width);
                 }
             }
         }
         else if (c == KEY_LEFT) { //move cursor left
             if (pos > 0) {
+                uint32_t end=pos;
                 do { --pos; } while(pos && (buf->cstr[pos]&0xc0)==0x80);
                 if(show)
-                    write_lefts(1);
+                    write_lefts(_graphical_pty ? cells(buf->cstr+pos,end-pos):1);
             }
         }
         else if (c == KEY_RIGHT) { //move cursor right
