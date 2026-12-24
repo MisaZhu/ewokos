@@ -1,4 +1,4 @@
-DIRS = xterm xapps xfinder setup utils sysmonitor
+DIRS = xterm xapps xfinder setup utils sysmonitor tetris
 all: $(DIRS)
 
 $(DIRS):
