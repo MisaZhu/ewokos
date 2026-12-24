@@ -5,7 +5,7 @@ extern int native_mode, shell_safe;
 extern int gk_mode;
 static inline int shell_enabled(void) { return native_mode || gk_mode; }
 void input_child_close(void);
-#ifdef EWWAYD_GK_NATIVE
+#if defined(EWWAYD_GK_NATIVE) && !defined(EWWAYD_GK_SYSTEM)
 enum { GK_FONT_TRIAL=11, GK_NSH_TRIAL=12, GK_DPI_TRIAL=13, GK_P13_TRIAL=14 };
 #define GK_NSH_DIR "/home/misa/wlp11/"
 #define GK_DPI_DIR "/home/misa/wlp12/"

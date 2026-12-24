@@ -117,11 +117,14 @@ $(APP_DIR)/wlnsh: $(WL_OBJS) $(RUST_LIB) $(BUILD_DIR)/lib/libewwl.a $(BUILD_DIR)
 
 # GNU Make 3.81 compares whole seconds. Force recompilation and relinking
 # on a mode change even if it happens in the same second as the last build.
-P5_MODE = trace=$(EW_P5_TRACE)
+ifeq ($(WAYLAND_GK_SYSTEM),yes)
+$(ARCH)/p11_daily.o: CFLAGS += -DEW_GK_PTY_SHELL
+endif
+P5_MODE = trace=$(EW_P5_TRACE) gk_system=$(WAYLAND_GK_SYSTEM)
 P5_CONFIG = $(ARCH)/wltrace.cfg
 ifneq ($(shell cat $(P5_CONFIG) 2>/dev/null),$(P5_MODE))
 .PHONY: changed-p5-mode
-$(ARCH)/wayland.o $(ARCH)/wlcache.o $(ARCH)/wlbridge.o $(APP_DIR)/wlnsh: changed-p5-mode
+$(ARCH)/wayland.o $(ARCH)/wlcache.o $(ARCH)/wlbridge.o $(ARCH)/p11_daily.o $(APP_DIR)/wlnsh: changed-p5-mode
 changed-p5-mode:
 	@mkdir -p $(ARCH)
 	@echo "$(P5_MODE)" > $(P5_CONFIG)

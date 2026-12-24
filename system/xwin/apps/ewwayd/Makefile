@@ -25,6 +25,11 @@ ifeq ($(WAYLAND_LEGACY),yes)
 $(error WAYLAND_GK_NATIVE requires the current memfd/SCM_RIGHTS SDK)
 endif
 CFLAGS += -DEWWAYD_GK_NATIVE
+# A full board root uses the normal /apps paths and /etc selectors.
+# Preserve the independent user-directory trial builds by default.
+ifeq ($(WAYLAND_GK_SYSTEM),yes)
+CFLAGS += -DEWWAYD_GK_SYSTEM
+endif
 OBJS := $(patsubst $(ARCH)/%.o,$(ARCH)/gk-native/%.o,$(OBJS))
 TASK = $(ARCH)/gk-native/ewwayd
 $(ARCH)/gk-native/%.o: %.c

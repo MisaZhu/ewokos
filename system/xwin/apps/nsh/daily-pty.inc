@@ -4,6 +4,13 @@
 #include <ewoksys/tty.h>
 #include <signal.h>
 #include "daily-pty-slave.inc"
+/* The board boot shell must remain paired with its BSP. Use the current
+ * interactive line discipline in the Wayland PTY only. */
+#ifdef EW_GK_PTY_SHELL
+#define PTY_SHELL "/apps/ewwayd/shell"
+#else
+#define PTY_SHELL "/bin/shell"
+#endif
 typedef struct {
     int driver,slave,child,masked;
     unsigned uuid;
@@ -46,10 +53,10 @@ static void terminal_close(pty_t *s) {
     for(int i=0;i<15 && !reap_shell(s);i++) usleep(10000);
     if(!reap_shell(s)) {
         /* An attached foreground task may keep the shell blocked. Only
-         * signal our own live /bin/shell, never a recycled process id. */
+         * signal our own live PTY shell, never a recycled process id. */
         procinfo_t p;
         if(!proc_info(s->child,&p) && p.father_pid==getpid() && p.uid==(int)getuid() &&
-           p.uuid && !strcmp(p.cmd,"/bin/shell") && proc_check_uuid(s->child,p.uuid)) {
+           p.uuid && !strcmp(p.cmd,PTY_SHELL) && proc_check_uuid(s->child,p.uuid)) {
             kill(s->child,SIGKILL);
             for(int i=0;i<10 && !reap_shell(s);i++) usleep(10000);
         }
@@ -106,7 +113,7 @@ static int terminal_start(pty_t *s,int rows,int cols) {
         setenv("HOME",home);
         setenv("CONSOLE_ID",node);
         setenv("EW_PTY_DISCARD_PARTIAL","1");
-        proc_exec("/bin/shell");
+        proc_exec(PTY_SHELL);
         _exit(1);
     }
     if(s->child>0) return 1;
