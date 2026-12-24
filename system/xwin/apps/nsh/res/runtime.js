@@ -704,6 +704,124 @@
     return globalThis.nativeWayland && typeof s==="string" ?
       s.replace(/[\u{10000}-\u{10ffff}]/gu,c=>"[U+"+c.codePointAt(0).toString(16).toUpperCase()+"]") : s;
   }
+  const editorDisplay=s=>displayString(s).replace(/\t/g,"    ");
+  // TSX owns document values and focus generations. Widget++ computes scalar
+  // boundaries and line ranges. Retain one selection per field, never per slot.
+  function nativeEdit(n,action,insert="",extend=false,place) {
+    const e=n.editor, p=n.props;
+    const splice=action===0||action===1||action===5;
+    if(e.oversized || (splice&&(p.readOnly||p.readonly)))return;
+    if(action===0) {
+      insert=insert.replace(/\r\n?/g,"\n");
+      if(!insert || /[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]/u.test(insert))return;
+    }
+    const [a,b,pos,anchor]=nativeEditPlan(n.value,action,place??e.pos,e.anchor,extend);
+    if(splice) {
+      const left=n.value.slice(0,a),right=n.value.slice(b);
+      if(action===0 && p.maxLength>0 &&
+          Array.from(insert).length>p.maxLength-Array.from(left).length-Array.from(right).length) {
+        p.onLimit?.();
+        return;
+      }
+      const next=left+insert+right;
+      if(next.length>65535 || !nativeFitsText(next)) {
+        p.onLimit?.();
+        return;
+      }
+      e.pos=e.anchor=pos+insert.length;
+      if(next!==n.value) {
+        e.text=n.value=next;
+        p.onChange?.(next);
+      }
+    } else {
+      e.pos=pos;
+      e.anchor=anchor;
+    }
+    e.reveal=true;
+    invalidateNode(n);
+    p.onSelectionChange?.({start:Math.min(e.pos,e.anchor),end:Math.max(e.pos,e.anchor)});
+  }
+  function editorRow(e) {
+    let a=0,b=e.rows.length/2;
+    while(a+1<b) {
+      const m=(a+b)>>1;
+      if(e.rows[m*2]<=e.pos)a=m;
+      else b=m;
+    }
+    return a;
+  }
+  function editorPoint(n,x,y,extend=false) {
+    const e=n.editor;
+    if(!e.rows)return;
+    const row=Math.min(e.rows.length/2-1,Math.max(0,e.first+Math.floor((y-e.y)/n.lineHeight)));
+    const from=e.rows[2*row],to=e.rows[2*row+1];
+    let pos=from,width=0;
+    for(const c of n.value.slice(from,to)) {
+      const dx=measure(n.size,editorDisplay(c));
+      if(x-e.x<width+dx/2)break;
+      width+=dx;pos+=c.length;
+    }
+    nativeEdit(n,8,"",extend,pos);
+  }
+  function paintEditor(n,paint,tint,focused) {
+    const e=n.editor,s=n.s,[x,y,w,h]=n.box;
+    const width=Math.max(1,w-n.left-n.right-2*density);
+    if(e.oversized) {
+      const label="Document exceeds 65535 bytes";
+      const cx=x+n.left+measure(n.size,label)/2,ink=tint(s.color,0xff556070);
+      if(paint)paint.lines.push([cx,y+n.args[8],n.size,ink,label]);
+      else nativeText(cx,y+n.args[8],n.size,ink,label);
+      return;
+    }
+    if(e.layoutText!==n.value || e.width!==width || e.size!==n.size) {
+      e.width=width;e.size=n.size;e.layoutText=n.value;
+      e.rows=new Int32Array(nativeTextLines(n.value,n.size,width));
+      e.reveal=focused;
+    }
+    e.x=x+n.left;
+    e.y=y+n.args[8]+2*density;
+    e.count=Math.max(1,Math.floor((h-n.args[8]-n.args[9]-2*density)/n.lineHeight));
+    const total=e.rows.length/2, cursor=editorRow(e);
+    e.limit=Math.max(0,total-e.count);
+    if(e.reveal) {
+      e.first=Math.min(cursor,Math.max(e.first,cursor-e.count+1));
+      e.reveal=false;
+    }
+    e.first=Math.min(e.limit,e.first);
+    const lo=Math.min(e.anchor,e.pos),hi=Math.max(e.anchor,e.pos);
+    const line=(left,top,text,ink)=>{
+      if(!text)return 0;
+      const label=editorDisplay(text),length=measure(n.size,label);
+      const cx=left+length/2;
+      if(paint) {
+        paint.lines.push([cx,top,n.size,ink,label]);
+        if(s.fontWeight==="bold"||s.fontWeight>=600)paint.lines.push([cx+1,top,n.size,ink,label]);
+      } else nativeText(cx,top,n.size,ink,label);
+      return length;
+    };
+    const ink=tint(s.color,0xff556070);
+    if(!n.value)line(e.x,e.y,n.props.placeholder,tint(s.placeholderColor,ink));
+    for(let i=e.first;i<Math.min(total,e.first+e.count);i++) {
+      const top=e.y+(i-e.first)*n.lineHeight;
+      const a=e.rows[2*i],b=e.rows[2*i+1];
+      if(focused && lo<hi && a<hi && b>lo) {
+        const start=Math.max(a,lo),end=Math.min(b,hi);
+        const left=e.x+line(e.x,top,n.value.slice(a,start),ink);
+        const run=n.value.slice(start,end);
+        const len=line(left,top,run,tint(s.selectionInk,ink));
+        addRect(paint,left,top,len,n.lineHeight,0,tint(s.selectionColor,0xff366af6));
+        line(left+len,top,n.value.slice(end,b),ink);
+      } else line(e.x,top,n.value.slice(a,b),ink);
+      if(focused && lo===hi && i===cursor) {
+        const at=e.x+measure(n.size,editorDisplay(n.value.slice(a,e.pos)));
+        addRect(paint,Math.min(x+w-3*density,at),top,2*density,n.size,0,tint(s.cursorColor,ink));
+      }
+    }
+    if(e.limit) {
+      const length=Math.max(8,h*e.count/total);
+      addRect(paint,x+w-4*density,y+(h-length)*e.first/e.limit,2*density,length,density,tint(s.borderColor,ink));
+    }
+  }
   if(globalThis.nativeWayland) {
     let sequence=0;
     const editor=()=>{
@@ -723,12 +841,15 @@
     };
     globalThis.nshCopyText=()=>{
       const n=editor();
+      if(n?.editor && n.editor.pos!==n.editor.anchor)
+        return n.value.slice(Math.min(n.editor.pos,n.editor.anchor),Math.max(n.editor.pos,n.editor.anchor));
       return n && !n.props.masked ? n.value:null;
     };
     globalThis.nshCommit=(text,command)=>{
       const n=editor();
       if(!n)return;
       const p=n.props;
+      if(n.editor)return nativeEdit(n,command,text);
       if(command===2) {
         tree.selectAll=true;
         invalidateNode(n);
@@ -978,8 +1099,17 @@
     const rows=Math.ceil(count/columns), gap=+p.contentStyle?.gap||0;
     const extent=Math.max(1,(+p.estimatedItemSize||52)+gap);
     const embedded=p.viewport==="parent";
-    const start=Math.max(0,Math.min(rows,Math.floor((offsets.get(embedded?scrollIndex-1:scrollIndex)||0)/(extent*density)))-6);
-    const end=Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/(extent*density))+12));
+    const slot=embedded?scrollIndex-1:scrollIndex;
+    if(p.nativeRows && (tree.listKeys??=new Map()).get(slot)!==p.resetKey) {
+      tree.listKeys.set(slot,p.resetKey);
+      offsets.set(slot,Math.max(0,Math.floor((p.initialIndex||0)/columns)*extent*density));
+    }
+    const offset=offsets.get(slot)||0;
+    const pitch=Math.max(1,Math.round(extent*density));
+    const band=p.nativeRows && globalThis.nativeRows?.(rows,pitch,viewHeight,
+      Math.round(offset*pitch/(extent*density)));
+    const start=band?band[0]:Math.max(0,Math.min(rows,Math.floor(offset/(extent*density)))-6);
+    const end=band?band[1]:Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/(extent*density))+12));
     const children=[];
     if(p.header) children.push(p.header);
     if(start) children.push(h(View,{style:{height:start*extent}}));
@@ -1287,7 +1417,11 @@
     const identity=(input||props.focusable) && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
     const previous=input && previousInputs.get(id);
     const value=input && String(props.value??(previous?.identity===identity?previous.value:props.defaultValue)??"");
-    const label=displayString(input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
+    const native=input && props.nativeEditor && props.multiline && !props.masked &&
+      globalThis.nativeWayland && globalThis.nativeEditPlan;
+    const editor=native ? previous?.identity===identity && previous.editor?.text===value ? previous.editor :
+      {text:value,pos:value.length,anchor:value.length,first:0,oversized:!nativeFitsText(value)}:null;
+    const label=native?"":displayString(input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
       : type===Text?flatten(props.children):"");
     let lines=[],tw=0;
     if(label) {
@@ -1317,7 +1451,7 @@
       s.marginStart??s.marginLeft??mx,s.marginEnd??s.marginRight??mx,s.marginTop??my,s.marginBottom??my,
       +s.minWidth||0,+s.minHeight||0,+s.maxWidth||0,+s.maxHeight||0,+(s.position==="absolute"),
       s.start??s.left??-32768,s.end??s.right??-32768,s.top??-32768,s.bottom??-32768,+(type==="Scroll"),+(s.flexWrap==="wrap")];
-    return {id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity,width,grid,available};
+    return {id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity,width,grid,available,editor};
   }
   function finishSelectors() {
     if(!nodes.structural||!nodes.batchedLayout)return;
@@ -1367,9 +1501,9 @@
   function submitWidget(n,paint) {
     const p=n.props,input=n.type==="Input";
     const press=p.onPress||p.desktop?.windowControl;
-    const scroll=n.max>0||p.onWheel||p.__terminal||n.type==="WebSurface";
+    const scroll=n.editor?.limit>0||n.max>0||p.onWheel||p.__terminal||n.type==="WebSurface";
     const flags=(n.liveSurface && paint?128:0)|(press?1:0)|(input?2:0)|(scroll?4:0)|
-      (p.dragValue!=null||(nodes.controls&&p.__control==="Slider"&&press)?8:0)|
+      (n.editor||p.dragValue!=null||(nodes.controls&&p.__control==="Slider"&&press)?8:0)|
       (p.onDrop?(nodes.controls?64:8):0)|
       (inputId===n.id?16:0)|(nodes.controls&&(p.__hover||n.tip)?32:0);
     let type=input?"EditLine":n.type===Text?"Label":p.__list||p.__extent?"List":
@@ -1386,11 +1520,11 @@
       else if(n.type===Text && n.lines.length>1)type="Text";
       else if(p.__cols>1)type="Grid";
       const meta=p.__meta || (p.__cols>1?{columns:p.__cols}:null);
-      const text=displayString(input?n.value:p.__text??n.label);
+      const text=displayString(input?(n.editor?"":n.value):p.__text??n.label);
       const b=n.box,c=n.paintClip||n.visible;
       if(nodes.direct)return directWidget(n.id,n.parent,type,b,c,flags,text,paint,meta);
       sendWidget([n.id,n.parent,type,b[0],b[1],b[2],b[3],c[0],c[1],c[2],c[3],flags,text,paint,meta]);
-    } else nativeXwinNode(n.id,n.parent,type,...n.box,...(n.paintClip||n.visible),flags,displayString(input?n.value:n.label),paint);
+    } else nativeXwinNode(n.id,n.parent,type,...n.box,...(n.paintClip||n.visible),flags,displayString(input?(n.editor?"":n.value):n.label),paint);
   }
   // Keep the layout identity independent of the dense paint slot. Component
   // owners follow TSX keys. Within one component key primitives by their
@@ -2208,7 +2342,10 @@
            old.type==="Input" && old.props.testID && old.props.value!=null &&
            old.value===matches[0].value && old.props.masked===matches[0].props.masked &&
            tree.editorKey===inputId+":"+old.identity)
+        {
           tree.editorKey=matches[0].id+":"+old.identity;
+          if(matches[0].editor && old.editor)matches[0].editor=old.editor;
+        }
         inputId=matches.length===1?matches[0].id:-1;
       }
       previousInputs=null;
@@ -2583,10 +2720,11 @@
         const selected=editing && tree.selectAll && n.value && s.selectionColor!=null;
         if(editing) {
           addRect(paint,x,y+height-2*density,width,2*density,0,tint(s.focusColor,0xff366af6));
-          if(!n.lines.length && s.cursorColor!=null)
+          if(!n.editor && !n.lines.length && s.cursorColor!=null)
             addRect(paint,x+n.left,y+n.args[8],2*density,n.size,0,tint(s.cursorColor,0xff366af6));
         }
-        if(n.lines.length) {
+        if(n.editor)paintEditor(n,paint,tint,editing);
+        else if(n.lines.length) {
           const ink=tint(selected?s.selectionInk:input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
           let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2*density+n.args[8]);
           if(!nodes.items) globalThis.nativeClip?.(...n.visible);
@@ -2667,6 +2805,12 @@
   globalThis.scrollAt=(x,y,delta)=>{
     for(const n of targets("scroll",x,y,delta)) {
       if(!inside(n.visible,x,y))continue;
+      if(n.editor?.limit) {
+        const e=n.editor;
+        e.first=Math.max(0,Math.min(e.limit,e.first+Math.sign(delta)*Math.ceil(Math.abs(delta)/n.lineHeight)));
+        invalidateNode(n);
+        return 1;
+      }
       if(n.props.onWheel && n.props.onWheel(delta)!==false)return 1;
       if(n.type==="WebSurface" && n.props.wheel(delta)) return 1;
       if(n.props.__terminal?.scroll(delta))return 1;
@@ -2692,6 +2836,10 @@
     if(phase===0){
       cancelDrag();
       tree.scrollRelease=null;
+      if(hit?.editor && !hit.props.disabled && !hit.editor.oversized) {
+        drag={x,y,field:hit.id,identity:hit.identity};
+        return;
+      }
       if(nodes?.controls && hit?.props.__control==="Slider") {
         drag={x,y,slider:true};
         return;
@@ -2708,6 +2856,20 @@
       return;
     }
     if(!drag)return;
+    if(drag.field!=null) {
+      const n=nodes[drag.field];
+      if(n?.editor && drag.identity===n.identity && !n.props.disabled &&
+          (drag.active || Math.hypot(x-drag.x,y-drag.y)>=5)) {
+        if(!drag.active) {
+          drag.active=true;
+          focusInput(n);
+          editorPoint(n,drag.x,drag.y);
+        }
+        editorPoint(n,x,y,true);
+      }
+      if(phase===2)drag=null;
+      return;
+    }
     if(drag.scroll!=null) {
       const n=nodes[drag.id], dy=drag.y-y;
       // Ignore the same small vertical jitter as xserverd's MT drag gate.
@@ -2782,7 +2944,7 @@
     for(const n of targets("press",x,y,0)){
       if(!inside(n.visible,x,y)) continue;
       if(n.type==="Scroll"&&n.max>0)recentScroll=n.scroll;
-      if(n.type==="Input"){focusInput(n);return;}
+      if(n.type==="Input"){focusInput(n);if(n.editor)editorPoint(n,x,y);return;}
       const control=n.props.desktop?.windowControl;
       if(control){
         const win=modules["nsh/desktop"].currentWindow();
@@ -2820,6 +2982,11 @@
   if(globalThis.nativeFeature) globalThis.nshBlur=()=>{
     if(globalThis.nativeWayland && tree) {
       tree.editorKey=null;
+      const e=nodes?.[inputId]?.editor;
+      if(e && e.anchor!==e.pos) {
+        e.anchor=e.pos;
+        invalidateNode(nodes[inputId]);
+      }
       if(nodes)globalThis.nshGesture(0,0,0,0,0);
     }
     held.clear();
@@ -2848,6 +3015,18 @@
     if (input?.type==="Input") {
       if (down && !modifier) {
         if(input.props.__terminal){input.props.__terminal.key(value,ctrl);return false;}
+        if(input.editor && !input.editor.oversized) {
+          const action=({19:3,4:4,258:5,256:6,257:7})[value];
+          if(action) {nativeEdit(input,action,"",shift);return false;}
+          if(value===5||value===24) {
+            const e=input.editor;
+            if(e.rows) {
+              const i=editorRow(e),j=Math.max(0,Math.min(e.rows.length/2-1,i+(value===5?-1:1)));
+              nativeEdit(input,8,"",shift,Math.min(e.rows[j*2+1],e.rows[j*2]+e.pos-e.rows[i*2]));
+            }
+            return false;
+          }
+        }
         const p=input.props, text=input.value;
         const char=String.fromCharCode(value);
         p.onKeyPress?.({key:({27:"Escape",13:"Enter",127:"Backspace",8:"Backspace"})[value]||char});
@@ -2855,7 +3034,7 @@
         else if(value===13 && !p.multiline) p.onSubmit?.({value:text});
         else if(!p.readOnly && !p.readonly && !p.disabled && !ctrl) {
           if(globalThis.nativeWayland) {
-            if(value===127||value===8)nshCommit("",1);
+            if(value===127||value===8||value===258)nshCommit("",1);
             else if(value===13)nshCommit("\n",0);
             // Physical printable keys notify handlers. The matching UTF-8
             // commit arrives separately and is the only insertion path.

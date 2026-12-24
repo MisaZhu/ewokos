@@ -242,6 +242,9 @@ static int keyboard(surface_t *s,const ewwl_event_t *e) {
         [96]=13,[97]=17,[103]=5,[105]=19,[106]=4,[108]=24,[111]=127
     };
     if(e->code<0 || e->code>=128) return 0;
+    // Distinguish the physical Delete key from the legacy DEL/Backspace.
+    if(s->editor && (e->code==102 || e->code==107 || e->code==111))
+        return key(s,e->code==102?256:e->code==107?257:258,e->down,e->mods);
     if(special[e->code]) return key(s,special[e->code],e->down,e->mods);
     if(!e->down) {
         int ch=s->keys[e->code];

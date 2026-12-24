@@ -10,7 +10,11 @@ function App() {
     let retries=0;
     function receive() {
       const s=call("take");
-      if(s!=null) text.update(old=>old+s);
+      if(s!=null) {
+        if(globalThis.nativeFitsText && !globalThis.nativeFitsText(text()+s))
+          message.set(tr("Note too large","便笺过大"));
+        else text.update(old=>old+s);
+      }
       else if(++retries<16) setTimeout(receive,80);
     }
     setTimeout(receive,60);
@@ -21,7 +25,7 @@ function App() {
       <Button label={tr("Paste","粘贴")} onPress={paste}/>
       <Label muted style={{flex:1,numberOfLines:1}} text={message()}/>
     </Row>
-    <Field testID="notes-text" multiline value={text()} placeholder={tr("Start typing...","开始输入…")} onChange={v=>{text.set(v);message.set("");}} style={{flex:1,fontSize:17}}/>
+    <Field testID="notes-text" nativeEditor multiline onLimit={()=>message.set(tr("Note too large","便笺过大"))} value={text()} placeholder={tr("Start typing...","开始输入…")} onChange={v=>{text.set(v);message.set("");}} style={{flex:1,fontSize:17}}/>
     {windowSize().height>=260&&<Label muted text={tr("Ctrl + Space   Pinyin","Ctrl + Space   拼音")}/>}
   </Page>;
 }
