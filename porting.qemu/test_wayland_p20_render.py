@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import time
 
-from test_desktop import click, qmp, W, H
+from test_desktop import qmp, W, H
 from test_wayland_native import PORT, boot
 from test_wayland_p17_keys import Seat
 
@@ -29,7 +29,7 @@ def exercise(proc, work, _, timeout):
     s.wait('P11_READY key=terminal ', s.key('alt', 'ret'))
     s.wait('P14_COMMIT app=9 x=4 y=184 w=2552')
     time.sleep(.6)
-    click(proc, (540, 1132))
+    s.wait('P18_PTY rows=21 cols=126 verified=1 slot=0')
     s.key('p')
     s.key('t')
     s.wait('P20_PROBE_(OK|FAIL)', s.key('ret'))
@@ -52,7 +52,9 @@ def exercise(proc, work, _, timeout):
 
     def content():
         pixels = screen()
-        return pixels[3*W*400:3*W*740]
+        # Probe output begins below the 48 dp tab strip and 6 dp inset.
+        # Include prompt, command, output and cursor in the pixel check.
+        return pixels[3*W*292:3*W*740]
 
     before = content()
     if len(set(before)) < 10:
@@ -84,9 +86,9 @@ def exercise(proc, work, _, timeout):
         raise RuntimeError('Lost terminal across load or idle periods')
     s.shot('restored')
     s.wait('P11_READY key=editor ', s.key('alt', 'e'))
-    s.wait('P18_PTY rows=12 cols=56 verified=1')
-    s.wait('P18_PTY rows=12 cols=63 verified=1', s.key('alt', 'equal'))
-    s.wait('P18_PTY rows=12 cols=56 verified=1', s.key('alt', 'minus'))
+    s.wait('P18_PTY rows=21 cols=61 verified=1 slot=0')
+    s.wait('P18_PTY rows=21 cols=68 verified=1 slot=0', s.key('alt', 'equal'))
+    s.wait('P18_PTY rows=21 cols=61 verified=1 slot=0', s.key('alt', 'minus'))
     print(f'PASS soak elapsed_s={time.monotonic()-start:.1f} loops={loops} and post-soak launch/resize')
 
 
