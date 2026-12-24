@@ -44,3 +44,16 @@ Run `/bin/tjs --version` in Terminal or `/bin/tjs run /bin/snake.js` in
 an XWin session. The demo is optional. Omit `snake-install` to skip it.
 See the [project README](../projects/txiki/README.md) for module support,
 network dependencies and additional tests.
+
+### Gaokun3 factory image retest
+
+A freshly flashed Gaokun3 booted build `b294dca8d` and connected to Wi-Fi.
+The installed `/bin/tjs` reported txiki.js 26.11.0 and QuickJS-ng 0.18.0.
+
+- From the RAM filesystem at `/tmp/jscheck`, `/bin/tjs run` completed the
+  timer and file round trip with `hello.js`, `./hello.js`, `../jscheck/hello.js`
+  and `/tmp/jscheck/hello.js`. None raised a `realpath` exception.
+- Worker messaging (128 KiB), MessageChannel, shared memory, Atomics,
+  child processes and compression passed.
+- TCP, UDP, polling, HTTP fetch and WebSocket echo passed over loopback
+  through `netd`. External HTTPS and WSS were untested.
