@@ -92,7 +92,7 @@ NODE ?= node
 WL_TS = $(shell find res ../activity/res ../gomoku/res ../settings/res ../xprocs/res -name '*.ts' -o -name '*.tsx')
 WL_OBJS += $(patsubst %.c,$(ARCH)/%.o,$(wildcard p11_*.c))
 $(ARCH)/wlmain.o $(ARCH)/wlbridge.o $(ARCH)/wayland.o $(ARCH)/wlcache.o: p11.h ../ewwayd/theme.h dpi.h ../ewwayd/dpi.h ../ewwayd/dpi-prefs.h ../ewwayd/session-query.h ../ewwayd/theme-ink.h
-$(ARCH)/wlmain.o: ../ewwayd/app-registry.h
+$(ARCH)/wlmain.o: ../ewwayd/app-registry.h p27-thumbnail.inc
 $(ARCH)/p11_desktop.o: ../ewwayd/app-registry.h ../ewwayd/desktop-api.h ../ewwayd/desktop-client.h ../ewwayd/session-query.h
 $(ARCH)/p11_daily.o: daily-pty.inc daily-pty-slave.inc ../ewwayd/theme.h ../ewwayd/desktop-client.h ../ewwayd/desktop-api.h dpi.h ../ewwayd/dpi.h ../ewwayd/dpi-prefs.h ../ewwayd/theme-ink.h
 $(ARCH)/wlcache.inc: res/compiler.js res/runtime.js res/desktop.js compiler/precompile.cjs $(WL_TS)

@@ -292,7 +292,9 @@ static int touch(surface_t *s,const ewwl_event_t *e) {
         s->start_x=e->x;
         s->start_y=e->y;
         s->drag=false;
-        return nsh_drag(e->x,e->y,0);
+        // Touch can scroll a draggable row vertically. A pointer (phase 0)
+        // always starts a file drag, even between neighbouring list rows.
+        return nsh_drag(e->x,e->y,p11 && !strcmp(p11->key,"files") ? 3:0);
     case EWWL_TOUCH_MOTION:
         if(s->suppress || e->touch_id!=s->touch_id) return 0;
         s->drag|=abs(s->start_x-e->x)>touch_dp(8) || abs(s->start_y-e->y)>touch_dp(8);
@@ -400,6 +402,8 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         if(e->code==273 && !e->down) {
             if(p11 && !strcmp(p11->key,"terminal"))
                 changed=nsh_wl_gesture(1,e->x,e->y,0,0);
+            else if(p11 && !strcmp(p11->key,"files"))
+                changed=nsh_wl_gesture(4,e->x,e->y,0,0);
             else nsh_desktop_event(s->id,3);
         }
         if(e->code!=272) break;
