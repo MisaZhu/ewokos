@@ -1259,6 +1259,7 @@ int main(int argc,char **argv) {
 #else
 #ifdef EWWAYD_GK_NATIVE
     if(argc==2 && !strcmp(argv[1],"capture")) return native_stats();
+#ifndef EWWAYD_GK_SYSTEM
     shell_p4_path=argc && !strcmp(argv[0],"/home/misa/wlp4/ewwayd");
     if(argc && !strcmp(argv[0],"/home/misa/wlp5/ewwayd")) shell_p4_path=5;
     if(argc && !strcmp(argv[0],"/home/misa/wlp6/ewwayd")) shell_p4_path=6;
@@ -1270,6 +1271,7 @@ int main(int argc,char **argv) {
     if(argc && !strcmp(argv[0],GK_DPI_DIR "ewwayd")) shell_p4_path=GK_DPI_TRIAL;
     if(argc && !strcmp(argv[0],GK_P13_DIR "ewwayd")) shell_p4_path=GK_P13_TRIAL;
     if(argc && !strcmp(argv[0],GK_FONT_DIR "ewwayd")) shell_p4_path=GK_FONT_TRIAL;
+#endif
     native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
     if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))
         return 1;

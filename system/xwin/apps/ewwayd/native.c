@@ -207,7 +207,7 @@ int native_init(void) {
         split=json_get_int_def(config,"wayland_split",0);
         json_var_unref(config);
     }
-#ifdef EWWAYD_GK_NATIVE
+#if defined(EWWAYD_GK_NATIVE) && !defined(EWWAYD_GK_SYSTEM)
     int use_dpi=shell_p4_path==GK_DPI_TRIAL || shell_p4_path==GK_P13_TRIAL;
 #else
     int use_dpi=dpi_selector();

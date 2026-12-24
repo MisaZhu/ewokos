@@ -23,7 +23,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#ifdef EWWAYD_GK_NATIVE
+#if defined(EWWAYD_GK_NATIVE) && !defined(EWWAYD_GK_SYSTEM)
+#define GK_USER_TRIAL
+int shell_p4_path;
 #define P4 "/home/misa/wlp4/"
 #define NSH P4 "wlnsh"
 #define PALETTE P4 "palette"
@@ -94,9 +96,6 @@ static struct {
     int recovering;
 } desktop;
 static graph_t *wall,*icons[APP_COUNT],*logo;
-#ifdef EWWAYD_GK_NATIVE
-int shell_p4_path;
-#endif
 static font_t *font,*medium,*chinese,*regular_cn;
 static int menu,pressed,ime,offset,soft,shift;
 static int resident_chinese,open_fonts,held_key;
@@ -204,13 +203,13 @@ int shell_settings(peer_t *p,unsigned op,const word *a,unsigned n) {
 
 /* Only fixed executable and resource paths enter commands. The desktop
  * stays native unless the dedicated user trial or image opted in. */
-#ifdef EWWAYD_GK_NATIVE
+#ifdef GK_USER_TRIAL
 static int nsh_trial(int group) {
     return group==GK_NSH_TRIAL || group==GK_DPI_TRIAL || group==GK_P13_TRIAL;
 }
 #endif
 static int p11_enabled(void) {
-#ifdef EWWAYD_GK_NATIVE
+#ifdef GK_USER_TRIAL
     return nsh_trial(shell_p4_path);
 #else
     char buf[3];
@@ -226,7 +225,7 @@ static int installed(const char *path) {
     fsinfo_t st;
     return path && !vfs_get_by_name(path,&st) && st.type==FS_TYPE_FILE && st.stat.size;
 }
-#ifdef EWWAYD_GK_NATIVE
+#ifdef GK_USER_TRIAL
 #define NSH_FILE(file) (shell_p4_path==GK_P13_TRIAL ? GK_P13_DIR file:shell_p4_path==GK_DPI_TRIAL ? GK_DPI_DIR file:GK_NSH_DIR file)
 #define P11_FILE(file) NSH_FILE("res/p11/" file)
 #else
@@ -279,11 +278,11 @@ void shell_init(void) {
     logo=icon("/usr/system/icons/ewok.png",dp(26));
     fsinfo_t st;
     int external=native_mode && !shell_safe;
-#ifdef EWWAYD_GK_NATIVE
+#ifdef GK_USER_TRIAL
     external=external && shell_p4_path;
 #endif
     const char *exe="/apps/ewwayd/ewwayd",*daily=DAILY,*online=ONLINE;
-#ifdef EWWAYD_GK_NATIVE
+#ifdef GK_USER_TRIAL
     exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
     daily=online=NULL;
     int group=shell_p4_path;
@@ -340,7 +339,7 @@ void shell_init(void) {
         apps[6].command=GK_COMMAND("wlnsh --activity");
 #undef GK_COMMAND
     }
-#else
+#elif defined(EWWAYD_LEGACY)
     if(gk_mode) exe="/home/misa/wlp3e890/ewwayd";
 #endif
     static char builtins[2][96];
@@ -361,7 +360,7 @@ void shell_init(void) {
     int nsh=external && !vfs_get_by_name(nsh_path,&st);
     int palette=external && !vfs_get_by_name(apps[3].command,&st);
     int trial=external && p11_enabled() && nsh;
-#ifdef EWWAYD_GK_NATIVE
+#ifdef GK_USER_TRIAL
     trial=trial && !strcmp(nsh_path,NSH_FILE("wlnsh"));
 #endif
     for(int i=0;i<APP_COUNT;i++) {
@@ -395,7 +394,7 @@ static void load_wallpaper(void) {
     if(wall) { graph_free(wall); wall=NULL; }
     if(id==2) return;
     graph_t *src=id==1 ? png_image_new("/usr/x/themes/misawm/xwm/dawn.png"):NULL;
-#ifdef EWWAYD_GK_NATIVE
+#ifdef GK_USER_TRIAL
     if(!src && (shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL || nsh_trial(shell_p4_path))) src=png_image_new("/home/misa/wlp10/ewok-endor.png");
     if(!src && (shell_p4_path==9 || shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL || nsh_trial(shell_p4_path))) {
         src=png_image_new("/home/misa/wlp9/ewok-endor.png");
