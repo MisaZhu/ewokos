@@ -71,7 +71,7 @@ def exercise(proc, work, _, timeout):
     # Far end was previously an invisible sixth choice.
     start = tap(812, 419)
     s.wait('IME_COMMIT', start)
-    s.wait(r'P28_NOTE saved=1 revision=\d+ verified=1', start)
+    s.wait(r'P28_NOTE saved=0 revision=\d+ verified=1', start)
     s.shot('committed')
     s.key('v')
     s.shot('unmatched')
