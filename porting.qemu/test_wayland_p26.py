@@ -38,7 +38,7 @@ def exercise(proc, work, _, timeout):
         pixels = path.read_bytes().split(b'\n', 3)[3]
         if len(pixels) != 3*W*H:
             raise RuntimeError('Unexpected framebuffer dimensions')
-        return b''.join(pixels[3*(row*W+20):3*(row*W+300)] for row in range(292, 380))
+        return b''.join(pixels[3*(row*W+20):3*(row*W+300)] for row in range(292, 424))
 
     def start_program():
         s.wait('P26_VT ready', s.key('ret'))
@@ -49,6 +49,13 @@ def exercise(proc, work, _, timeout):
         row = frame[44*280*3:45*280*3]
         if row[:80*3] != bytes.fromhex('b66020')*80 or row[80*3:81*3] == bytes.fromhex('b66020'):
             raise RuntimeError('Incorrect width of mixed Chinese and ASCII')
+        # E and w in EwokOS have different cap heights but the same baseline.
+        def bottom(col):
+            return max(y for y in range(88, 132)
+                       if any(frame[3*(280*y+col*20):3*(280*y+col*20+20)][i] > 120
+                              for i in range(1, 60, 3)))
+        if abs(bottom(0)-bottom(1)) > 1:
+            raise RuntimeError('Uppercase and lowercase glyphs have different baselines')
         return frame
 
     # No initial click or submit field. Run a real process from keyboard focus.
