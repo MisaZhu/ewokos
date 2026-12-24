@@ -140,6 +140,28 @@ void nsh_rect(int x, int y, int w, int h, int radius, unsigned argb) {
 }
 
 void nsh_text(int x, int y, int size, unsigned argb, const char *text) {
+#ifdef NSH_WAYLAND
+    /* Terminal records contain one scalar at a cell centre. Align the
+     * baseline across the whole row instead of aligning each ink box. */
+    if(mono_face && canvas && text && *text && size>0 && size<=128) {
+        const char *next=text;
+        uint32_t cp=app_next(&next);
+        if(!*next) {
+            font_t *face=app_face(TERM_TEXT,cp);
+            static struct metrics { font_t *font; int ascender; } cache[2][129];
+            struct metrics *m=&cache[face!=mono_face][size];
+            if(m->font!=face) {
+                face_info_t info;
+                m->font=face;
+                m->ascender=font_get_face(face,size,&info)==0 ? info.ascender/64:size;
+            }
+            int baseline=y+(size*4+2)/5;
+            graph_draw_char_font_fixed(canvas,x-size/2,baseline-m->ascender,cp,
+                    face,size,argb,size,size);
+            return;
+        }
+    }
+#endif
     if (canvas && text && size > 0)
         graph_draw_text_font_align(canvas, x, y, 0, size, text, text_face(text,size), size,
                 argb, system_font ? FONT_ALIGN_CENTER : (FONT_ALIGN_H_CENTER | FONT_ALIGN_TOP));
