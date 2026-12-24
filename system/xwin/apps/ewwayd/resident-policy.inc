@@ -50,6 +50,15 @@ void shell_resident_state(resident_state_t *s) {
     shell_snapshot(&s->desktop);
     shell_space_info(&s->spaces);
     s->services=*services_get();
+    const plugin_t *p=plugins_get();
+    if(p && p17_enabled()) {
+        s->plugin_clock=plugins_allowed(PL_CLOCK);
+        s->plugin_battery=plugins_allowed(PL_BATTERY);
+        if(s->plugin_clock || s->plugin_battery)
+            snprintf(s->plugin_label,sizeof(s->plugin_label),"%s",p->label);
+        if(plugins_allowed(PL_APP) && (s->plugin_app=plugin_alias_target())>0)
+            snprintf(s->plugin_alias,sizeof(s->plugin_alias),"%s",plugin_alias_name());
+    }
     for(int i=0;i<wm_count && s->count<RS_WINDOWS;i++) {
         peer_t *p=wm_stack[i];
         connection_t *c=p->conn;
@@ -172,6 +181,12 @@ static void palette_text(int ch) {
 static void palette_action(int op,int arg) {
     if(shell_blocked()) return;
     int source=overlay_module();
+    if(op==RA_PLUGIN) {
+        /* Reject an old frame if registration changed between paint and tap. */
+        if(source!=RS_LAUNCHER || !plugins_allowed(PL_APP) ||
+           arg<=0 || arg!=plugin_alias_target()) return;
+        op=RA_LAUNCH;
+    }
     klog("P15_ACTION source=%d op=%d arg=%d\n",source,op,op==RA_SEARCH ? 0:arg);
     switch(op) {
     case RA_NONE: return;

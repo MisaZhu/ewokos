@@ -14,3 +14,7 @@ void theme_init(int dark);
 int theme_action(unsigned op,unsigned id);
 unsigned theme_revision(void);
 unsigned theme_saved_dark(void);
+
+/* The plugin layer has no file, path or user preference write capability. */
+unsigned theme_plugin_color(const char *hex);
+int theme_plugin_set(unsigned accent);

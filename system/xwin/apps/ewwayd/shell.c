@@ -1,5 +1,7 @@
 #include "wm.h"
 #include "resident.h"
+#include "plugins.h"
+#include "plugin-assets.h"
 #include "native.h"
 #include "shell.h"
 #include "services.h"
@@ -1241,6 +1243,7 @@ static void space_contents(graph_t *g,peer_t **layers,int i,int x,int y,int w,in
 static void toggle_keys(void);
 #include "resident-policy.inc"
 #include "touch.h"
+enum { TOOL_MENU=1,TOOL_CLIPS,TOOL_CALC,TOOL_PLUGINS };
 static int tool;
 static void tools_show(int page);
 #include "shortcuts.inc"
@@ -1248,6 +1251,13 @@ static void tools_show(int page);
 
 static void policy_tick(uint64_t now) {
     if(!native_mode) return;
+    /* Services and theme are ready by the first policy tick. No plugin
+     * commands or samples are produced for a blocked seat. */
+    static int initialized;
+    if(p17_enabled() && !shell_blocked()) {
+        if(!initialized) { plugins_init(); initialized=1; }
+        if(plugins_tick()) redraw=1;
+    }
     resident_tick(now,shell_blocked());
     if(shell_blocked()) help_open=tool=0;
     palette.changed=0;

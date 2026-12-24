@@ -129,7 +129,8 @@ static int guide_hit(int x,int y,int down) {
     int w=guide_width(),left=(ui_width()-w)/2,rows=guide_rows(),top=guide_top();
     int row=help_row/rows*rows;
     pressed=redraw=1;
-    if(x>=left+w-190 && x<left+w-98 && y>=top-74 && y<top-30) tools_show(1);
+    if(x>=left+w-290 && x<left+w-194 && y>=top-74 && y<top-30) tools_show(TOOL_PLUGINS);
+    else if(x>=left+w-190 && x<left+w-98 && y>=top-74 && y<top-30) tools_show(TOOL_MENU);
     else if(x<left || x>=left+w || y<top || y>=top+(rows+1)*52) help_open=0;
     else if(y>=top+rows*52) {
         if(x<left+w/3) guide_page(-1);
@@ -147,7 +148,10 @@ static void guide_paint(graph_t *g) {
     int rows=guide_rows(),top=guide_top(),w=guide_width(),left=(ui_width()-w)/2;
     ui_round(g,left-4,top-72,w+8,rows*52+136,t->radius,chrome_shadow());
     ui_round(g,left,top-76,w,rows*52+136,t->radius,t->bg);
-    shell_heading(g,left+16,top-68,w-212,TR("Keyboard & touch","快捷键与触控"),18,t->ink);
+    if(w>340) shell_heading(g,left+16,top-68,w-312,
+        w>=512 ? TR("Keyboard & touch","快捷键与触控"):TR("Keys","快捷键"),18,t->ink);
+    ui_round(g,left+w-290,top-74,96,44,t->radius,t->surface);
+    shell_button(g,left+w-290,top-64,96,TR("Plugins","插件"),16,t->ink);
     ui_round(g,left+w-190,top-74,92,44,t->radius,t->surface);
     shell_button(g,left+w-190,top-64,92,TR("Tools","工具"),16,t->ink);
     char page[20];
@@ -184,6 +188,7 @@ static int shortcut_key(unsigned code,unsigned mods) {
         p17_action(i);
         return 1;
     }
+    if(mods==12 && code==25) { tools_show(TOOL_PLUGINS); return 1; }
     if(help_open) {
         if(code==1) help_open=0;
         else if(code==28 || code==96) p17_action(guide[help_row]);

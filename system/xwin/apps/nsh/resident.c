@@ -68,6 +68,8 @@ static JSValue snapshot(const resident_state_t *s) {
     NUM(o,s,ime); NUM(o,s,language); NUM(o,s,lock_available); NUM(o,s,dock_page);
     NUM(o,s,osd_app); NUM(o,s,osd_cancel); NUM(o,s,search_keys);
     STR(o,s,osd); STR(o,s,query);
+    STR(o,s,plugin_label); STR(o,s,plugin_alias);
+    NUM(o,s,plugin_clock); NUM(o,s,plugin_battery); NUM(o,s,plugin_app);
     const ew_theme_t *t=&s->theme;
     JSValue theme=JS_NewObject(ctx);
     NUM(theme,t,id); COLOR(theme,t,bg); COLOR(theme,t,surface); COLOR(theme,t,ink);

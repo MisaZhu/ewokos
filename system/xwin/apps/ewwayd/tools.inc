@@ -3,7 +3,7 @@
 #include "productivity.h"
 #include "capture.h"
 #define T18(en,zh) (resident_chinese ? (zh):(en))
-enum { TOOL_MENU=1,TOOL_CLIPS,TOOL_CALC };
+static int theme_result;
 static int clip_page;
 static char formula[25],answer[32];
 static int solved;
@@ -23,6 +23,10 @@ static void tools_show(int page) {
     palette_open(0);
     tool=page;
     redraw=1;
+    if(page==TOOL_PLUGINS) {
+        theme_result=0;
+        klog("P19_MENU open\n");
+    }
     if(page==TOOL_MENU) klog("P18_TOOLS open\n");
     if(page==TOOL_CLIPS) klog("P18_HISTORY count=%d paused=%d\n",text_store.count,text_store.paused);
     if(page==TOOL_CALC) klog("P18_CALC open\n");
@@ -78,8 +82,77 @@ static void calculate(char ch) {
     else if(n+1<(int)sizeof(formula)) { formula[n]=ch; formula[n+1]=0; }
 }
 
+/* All mutating operations require a local seat event, never an action
+ * emitted by a resident display list or a desktop protocol request. */
+static void plugin_command(int op) {
+    if(tool!=TOOL_PLUGINS || shell_blocked() || op<1 || op>9) return;
+    int ok=op==9 ? plugins_allowed(PL_THEME) && plugin_theme_toggle():plugins_action(op);
+    theme_result=op==9 ? (ok ? 1:-1):0;
+    klog("P19_COMMAND op=%d ok=%d\n",op,!!ok);
+    redraw=1;
+}
+
+static void plugin_panel(graph_t *g,int x,int y) {
+    const ew_theme_t *t=theme_current();
+    const plugin_t *p=plugins_get();
+    int w=ui_width()>600 ? 576:ui_width()-24;
+    int row=ui_height()<388 ? 48:60;
+    int h=184+3*row,left=(ui_width()-w)/2,top=(ui_height()-h)/2;
+    if(g) {
+        ui_round(g,left,top+5,w,h,t->radius,chrome_shadow());
+        ui_round(g,left,top,w,h,t->radius,t->bg);
+        shell_heading(g,left+16,top+12,w-112,T18("Plugins   Ctrl+Alt+P","插件   Ctrl+Alt+P"),18,t->ink);
+        ui_round(g,left+w-88,top+4,80,44,t->radius,t->surface);
+        shell_button(g,left+w-88,top+15,80,T18("Close","关闭"),15,t->ink);
+        char info[104],caps[128];
+        if(p) {
+            const char *state=p->fault ? T18("Fault","故障"):
+                p->enabled ? T18("Enabled","已启用"):T18("Disabled","已停用");
+            snprintf(info,sizeof(info),"%s   v%d   %s   %s",p->id,p->version,state,p->label);
+            snprintf(caps,sizeof(caps),"%s%s%s%s%s%s%s",
+                p->permissions&PL_CLOCK ? T18("Clock   ","时钟   "):"",
+                p->permissions&PL_BATTERY ? T18("Battery   ","电池   "):"",
+                p->permissions&PL_APP ? p->alias:"",
+                p->permissions&PL_APP ? " > ":"",
+                p->permissions&PL_APP ? p->app:"",
+                p->permissions&PL_THEME ? "   ":"",
+                p->permissions&PL_THEME ? p->accent:"");
+        } else {
+            strcpy(info,T18("No plugin installed","未安装插件"));
+            strcpy(caps,T18("Install the clock demo or import a package","安装时钟示例或导入插件包"));
+        }
+        shell_heading(g,left+16,top+54,w-32,info,16,t->ink);
+        shell_body(g,left+16,top+80,w-32,caps,15,t->muted);
+        shell_body(g,left+16,top+106,w-32,T18("Import / export   ~/Plugins.json","导入与导出   ~/Plugins.json"),15,t->muted);
+        const char *status=theme_result<0 ? T18("Theme unavailable","主题不可用"):
+            theme_result ? (plugin_theme_active()?T18("Theme on","已应用主题"):T18("Theme off","撤销主题")):plugins_status();
+        shell_body(g,left+16,top+134,w-32,status,16,t->ink);
+    } else if(x<left || x>=left+w || y<top || y>=top+h ||
+        (x>=left+w-88 && y<top+48)) {
+        tool=0;
+        return;
+    }
+    const char *labels[]={
+        T18("1  Install","1  安装"),T18("2  Update","2  更新"),T18("3  Enable","3  启用"),
+        T18("4  Disable","4  停用"),T18("5  Uninstall","5  卸载"),T18("6  Import","6  导入"),
+        T18("7  Export","7  导出"),T18("8  Restore","8  恢复"),
+        plugin_theme_active()?T18("9  Undo theme","9  撤销主题"):T18("9  Apply theme","9  应用主题")};
+    for(int i=0;i<9;i++) {
+        int bw=(w-16)/3,bx=left+8+(i%3)*bw,by=top+168+(i/3)*row;
+        if(g) {
+            int primary=(!p && !i) || (p && !p->enabled && i==2);
+            ui_round(g,bx+3,by+2,bw-6,row-4,t->radius,primary?t->accent:t->surface);
+            shell_button(g,bx+3,by+row/2-10,bw-6,labels[i],bw<142 ? 13:15,primary?t->on_accent:t->ink);
+        } else if(x>=bx && x<bx+bw && y>=by && y<by+row) {
+            plugin_command(i+1);
+            return;
+        }
+    }
+}
+
 /* Geometry is shared by painting and hit testing. */
 static void tools_panel(graph_t *g,int x,int y) {
+    if(tool==TOOL_PLUGINS) { plugin_panel(g,x,y); return; }
     const ew_theme_t *t=theme_current();
     int w=ui_width()>584 ? 560:ui_width()-24;
     int row=(ui_height()-112)/5;
@@ -156,6 +229,7 @@ static int tools_key(unsigned code,unsigned mods) {
     if(code==42 || code==54 || code==29 || code==97 || code==56 || code==100 ||
        code==125 || code==126) return 0;
     if(code==1) { tool=0; redraw=1; }
+    else if(tool==TOOL_PLUGINS && code>=2 && code<=10) plugin_command(code-1);
     else if(tool==TOOL_MENU && code>=2 && code<=10) tool_choose(code-1);
     else if(tool==TOOL_CLIPS) {
         if(code>=2 && code<=5) history_choose(code-2);

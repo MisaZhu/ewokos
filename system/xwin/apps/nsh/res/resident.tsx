@@ -52,7 +52,11 @@ function TopBar() {
   const width=end-x-6;
   if(width>=42) {
     const power=s.battery<0?'':(s.charging>0?'+':'')+s.battery+'%';
-    const text=[width>340?s.network:'',width>158?power:'',s.clock||'--:--'].filter(Boolean).join('    ');
+    const clock=s.clock||'--:--';
+    // A fixed, read-only slot. The system retains the control-center hit.
+    const value=[s.plugin_clock?clock:'',s.plugin_battery?power:''].filter(Boolean).join(' ');
+    const text=value ? [width>146?s.plugin_label:'',value].filter(Boolean).join('  '):
+      [width>340?s.network:'',width>158?power:'',clock].filter(Boolean).join('    ');
     box(x,4,width,h-8,s.overlay===RS_CONTROL?blue:barCard,9);
     label(x+7,0,width-(width>110?40:14),h,text,s.overlay===RS_CONTROL?white:barInk,15,true);
     if(width>110){
@@ -128,6 +132,11 @@ function results() {
   }
   for(const a of apps)if(a.name!=='desktop'&&has(s.available,a.id))
     add(RA_LAUNCH,a.id,a.english,a.chinese,a.name+' '+(aliases[a.name]||''),a);
+  const target=apps.find(a=>a.id===s.plugin_app);
+  if(target && s.plugin_alias && has(s.available,target.id)) {
+    const text=s.plugin_alias+' · '+title(target);
+    add(RA_PLUGIN,target.id,text,text,'plugin 插件',target);
+  }
   add(RA_FONT,0,'Display and fonts','显示与字体','font dpi size ziti 字号 缩放');
   add(RA_OPEN,RS_OVERVIEW,'Overview','窗口总览','switch overview 切换');
   add(RA_OPEN,RS_CONTROL,'Control center','控制中心','panel kongzhi shengyin sound volume brightness 音量 声音 亮度');

@@ -12,12 +12,12 @@ enum {
     RA_PICK, RA_OPEN, RA_DISMISS, RA_THEME, RA_SLEEP, RA_LOCK, RA_CLEAR,
     RA_VOLUME, RA_BRIGHTNESS, RA_KEYBOARD, RA_IME, RA_PAGE, RA_SEARCH,
     RA_DIRECTION, RA_SWAP, RA_COUNT, RA_CYCLE, RA_RETRY, RA_CANCEL, RA_FONT,
-    RA_LAST
+    RA_PLUGIN, RA_LAST
 };
 /* op/arg are numeric. Application ids and space numbers start at 1.
  * RA_OPEN arg = RS_* module, RA_PICK arg = window.id. */
 enum { RD_RECT=1, RD_TEXT, RD_HIT, RD_ICON, RD_PREVIEW };
-enum { RS_WINDOWS=32, RS_COMMANDS=384, RS_MAGIC=0x45573135 };
+enum { RS_WINDOWS=32, RS_COMMANDS=384, RS_MAGIC=0x45573139 };
 typedef struct {
     int id, app, space, minimized, focused;
     char title[64];
@@ -27,6 +27,9 @@ typedef struct {
     int width,height,bar,dock,overlay,page,selected,keyboard,ime,language;
     int lock_available,dock_page,osd_app,osd_cancel,search_keys;
     char query[96],osd[128];
+    /* Sanitized data only. Plugins never receive the shell snapshot. */
+    char plugin_label[16],plugin_alias[24];
+    int plugin_clock,plugin_battery,plugin_app;
     desktop_state_t desktop;
     ew_theme_t theme;
     space_prefs_t spaces;

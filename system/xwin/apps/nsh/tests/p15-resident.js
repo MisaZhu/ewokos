@@ -131,4 +131,21 @@ for(const overlay of [0,8,16,32,64]) {
   assert.deepEqual(before,paint({overlay}));
   assert.equal(frame[0][6],0xff142238);
 }
+// Untrusted labels only become display data. Extensions own no hit area.
+const plugin={plugin_label:'Local',plugin_clock:1,plugin_app:1,plugin_alias:'Notebook'};
+for(const [width,height] of [[600,450],[640,450],[1280,720],[1707,960]]) {
+  const state={width,height};
+  const before=paint(state);
+  assert.deepEqual(paint({...state,...plugin}),before);
+  const clock=frame.find(r=>r[0]===shell.RS_BAR&&r[1]===shell.RD_TEXT&&r[10].includes(base.clock));
+  assert(clock);
+  if(width>=1280)assert.equal(clock[10],'Local  09:58');
+  paint({...state,plugin_battery:1,plugin_label:'Cell'});
+  assert(frame.some(r=>r[0]===shell.RS_BAR&&r[1]===shell.RD_TEXT&&r[10].includes('87%')));
+}
+const findAlias=overrides=>paint({...plugin,overlay:shell.RS_LAUNCHER,query:'notebook',...overrides})
+  .filter(r=>r[8]===shell.RA_PLUGIN).map(r=>r[9]);
+assert.deepEqual(findAlias({}),[1]);
+assert.deepEqual(findAlias({available:0}),[]);
+assert.deepEqual(findAlias({plugin_app:0}),[]);
 console.log('PASS resident NSH modules, geometry, search, paging and frame budget',tests,'snapshots, peak',peak);

@@ -1,4 +1,5 @@
 #include "theme.h"
+#include "plugin-assets.h"
 #include "prefs.h"
 #ifndef EW_PREFS_HOST_TEST
 #include "state.h"
@@ -34,7 +35,7 @@ enum { COUNT=sizeof(fields)/sizeof(fields[0]), LIMIT=1024 };
 typedef struct { unsigned id,mask,value[COUNT]; } config_t;
 static config_t defaults,saved;
 static ew_theme_t active;
-static unsigned revision;
+static unsigned revision,plugin_color;
 static char data[LIMIT+1],check[LIMIT+1],dir[128];
 static const char *file="theme.json",*backup="theme.last.json";
 
@@ -258,8 +259,63 @@ void theme_init(int dark) {
         if(status<=0) load(backup,&saved);
     }
     resolve(&saved,&active);
+    plugin_color=0;
     revision=1;
     klog("P16_INIT theme=%s config=%d\n",theme_names[active.id],status);
+}
+
+static int publish_theme(ew_theme_t t) {
+    if(!memcmp(&t,&active,sizeof(t))) return 1;
+    int changed=t.dark!=active.dark;
+    active=t;
+    if(!++revision) revision=1;
+    panel_theme(t.dark);
+    shell_theme_refresh();
+    redraw=1;
+    if(changed) klog("SHELL_DARK %d\n",t.dark);
+    klog("P16_THEME theme=%s preview=%u revision=%u\n",theme_names[t.id],t.preview,revision);
+    return 1;
+}
+
+/* Derive a P16 theme without mutating the user's saved palette or previews.
+ * Prefer the saved colours when they support the accent. Otherwise use the
+ * light or dark preset with sufficient contrast, including editor selection. */
+static int layer(unsigned accent,ew_theme_t *t) {
+    if(!resolve(&saved,t)) return 0;
+    if(!accent) return 1;
+    unsigned fg=contrast(0xffffffff,accent,45) ? 0xffffffff:0xff000000;
+    for(int i=0;i<3;i++) {
+        if(i) *t=palettes[i==1 ? EW_DEFAULT:EW_DARK];
+        if(contrast(accent,t->bg,30) && contrast(accent,t->editor_bg,30) &&
+           contrast(fg,accent,45)) {
+            t->selection=t->accent=t->focus=accent;
+            t->on_accent=fg;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+unsigned theme_plugin_color(const char *hex) {
+    if(!hex || strlen(hex)!=7) return 0;
+    char text[10];
+    snprintf(text,sizeof(text),"\"%s\"",hex);
+    const char *p=text;
+    unsigned accent;
+    ew_theme_t t;
+    return color(&p,&accent) && layer(accent,&t) ? accent:0;
+}
+
+int plugin_theme_active(void) { return plugin_color!=0; }
+
+int theme_plugin_set(unsigned accent) {
+    if(accent==plugin_color) return 1;
+    ew_theme_t t;
+    if((accent && (accent>>24)!=255) || !layer(accent,&t)) return 0;
+    plugin_color=accent;
+    /* Keep any P16 preview on screen. Cancel resolves the latest overlay. */
+    if(!active.preview) publish_theme(t);
+    return 1;
 }
 
 int theme_action(unsigned op,unsigned id) {
@@ -287,14 +343,7 @@ int theme_action(unsigned op,unsigned id) {
     }
     t.preview=op==DESK_THEME_PREVIEW;
     if(!t.preview) saved=next;
-    if(!memcmp(&t,&active,sizeof(t))) return 1;
-    int changed=t.dark!=active.dark;
-    active=t;
-    if(!++revision) revision=1;
-    panel_theme(t.dark);
-    shell_theme_refresh();
-    redraw=1;
-    if(changed) klog("SHELL_DARK %d\n",t.dark);
-    klog("P16_THEME theme=%s preview=%u revision=%u\n",theme_names[t.id],t.preview,revision);
-    return 1;
+    if(op==DESK_THEME_CANCEL && plugin_color && !layer(plugin_color,&t)) return 0;
+    if(op==DESK_THEME_RELOAD || op==DESK_THEME_APPLY) plugin_color=0;
+    return publish_theme(t);
 }
