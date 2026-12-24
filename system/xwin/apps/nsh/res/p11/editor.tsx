@@ -277,7 +277,7 @@ function App(){
         <Row style={{flex:1,gap:2}}>
           {tabs().slice(start,start+slots).map(a=><Button key={a.id} primary={a===t} label={title(a)} onPress={()=>change(a)}
             style={{flex:1,height:44,paddingHorizontal:6,borderWidth:0,borderRadius:4,backgroundColor:a===t?c.editor_bg:c.panel}}>
-            {changed(a)&&<View style={{width:8,height:8,borderRadius:4,backgroundColor:c.accent,pointerEvents:"none"}}/>}
+            <View style={{width:8,height:8,borderRadius:4,backgroundColor:changed(a)?c.accent:a===t?c.editor_bg:c.panel,pointerEvents:"none"}}/>
             <Label text={title(a)} style={{...one,flex:1,color:a===t?c.accent:c.muted}}/>
           </Button>)}
           {tabs().length>slots&&icon("right",tr("Next tab","下一标签"),()=>shortcut({key:"tab"}))}
