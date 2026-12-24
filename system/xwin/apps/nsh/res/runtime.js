@@ -684,6 +684,11 @@
     if(n.type==="Canvas") {
       try {n.props.draw?.(c,{width,height});}catch(e){return;}
       if(c.parts){n.paths=c.parts;n.arcs=c.arcs;}
+    } else if(n.props.fileThumbnail && globalThis.nativeWayland && typeof n.props.src==="string") {
+      const generation=Number(n.props.fileThumbnail)>>>0;
+      if(n.props.src.startsWith("/")&&!n.props.src.includes("\0"))
+        emitIcon(x,y,width,height,color(n.s.tintColor,0xff82948c),"nsh-thumbnail:"+generation+":"+n.props.src);
+      return;
     } else if(String(n.props.src).startsWith("/apps/nsh/res/gallery/")) {
       emitIcon(x,y,width,height,0,n.props.src);
     } else if(String(n.props.src).startsWith("data:image/svg+xml,")) {
@@ -888,15 +893,16 @@
     };
     globalThis.nshGesture=(kind,x,y,dx,dy)=>{
       if(!nodes)return;
-      if(!kind || kind===1) {
+      if(!kind || kind===1 || kind===4) {
         if(drag)cancelDrag();
         if(nodes.xwin)widgetEvent("cancel",0,0,0);
         classPointer("styleActive","active:",null,y);
         if(!kind)return;
       }
-      if(kind===1) {
-        const n=nodes.findLast(n=>n.props.onLongPress && !n.props.disabled && inside(n.visible,x,y));
-        if(n)n.props.onLongPress({x:(x-n.box[0])/density,y:(y-n.box[1])/density});
+      if(kind===1 || kind===4) {
+        const handler=kind===4?"onContextMenu":"onLongPress";
+        const n=nodes.findLast(n=>n.props[handler] && !n.props.disabled && inside(n.visible,x,y));
+        if(n)n.props[handler]({x:(x-n.box[0])/density,y:(y-n.box[1])/density,pageX:x/density,pageY:y/density});
       } else if(kind===2) {
         if(dy)scrollAt(x,y,-Math.round(dy/256));
       } else if(kind===3 && dx>0) {
@@ -2924,6 +2930,8 @@
     drag=null;
   }
   globalThis.dragAt=(x,y,phase)=>{
+    const touch=phase===3;
+    if(touch)phase=0;
     if(phase===0||phase===2)classPointer("styleActive","active:",phase===0?x:null,y);
     const hit=nodes?.xwin?nodes[widgetEvent("drag",x,y,phase)]:null;
     if(phase===0){
@@ -2944,12 +2952,15 @@
       }
       const source=nodes?.findLast(n=>(!nodes.xwin||hit===n)&&n.props.dragValue!=null&&inside(n.visible,x,y));
       if(source)drag={x,y,value:source.props.dragValue};
-      else if(nodes?.xwin && nodes.touchScroll) {
+      if((!source||touch) && nodes?.xwin && nodes.touchScroll) {
         // Ask Widget++ which clipped viewport owns the gesture. A zero
         // wheel delta performs the hit test without moving its contents.
         const n=nodes[widgetEvent("scroll",x,y,0)];
-        if(n?.props.touchScroll && n.max>0 && inside(n.visible,x,y))
-          drag={x,y,scroll:n.scroll,id:n.id,last:Date.now(),speed:0};
+        if(n?.props.touchScroll && n.max>0 && inside(n.visible,x,y)) {
+          const scroller={x,y,scroll:n.scroll,id:n.id,last:Date.now(),speed:0};
+          if(source)drag.scroller=scroller;
+          else drag=scroller;
+        }
       }
       return;
     }
@@ -2977,6 +2988,16 @@
       }
       if(phase===2)drag=null;
       return;
+    }
+    if(drag.scroller) {
+      // Lock once. Starting sideways allows a subsequent vertical drop.
+      const dx=Math.abs(x-drag.x),dy=Math.abs(y-drag.y);
+      if(Math.max(dx,dy)<8*density) {
+        if(phase===2)cancelDrag();
+        return;
+      }
+      if(dy>=dx)drag=drag.scroller;
+      else drag.scroller=null;
     }
     if(drag.scroll!=null) {
       const n=nodes[drag.id], dy=drag.y-y;

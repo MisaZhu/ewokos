@@ -65,6 +65,7 @@ graph_t *nsh_shader_target(void) { return canvas; }
 #include "dpi.h"
 const p11_app_t *p11;
 #include "../ewwayd/app-registry.h"
+#include "p27-thumbnail.inc"
 #define ENTRY(key,title,en,zh,badge,color,icon,cmd,resource,slot,multi,w,h) \
     {#key,title,EW_APP_ID(key),w,h},
 static const p11_app_t apps[]={ EW_APPS(ENTRY) };
@@ -109,6 +110,12 @@ void nsh_clip(int x, int y, int w, int h) {
 /* Only accept the small generated path format, not arbitrary file URLs. */
 void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source) {
     if (!canvas || w <= 0 || h <= 0 || w > 512 || h > 512) return;
+#ifdef NSH_WAYLAND
+    if(p11 && !strcmp(p11->key,"files") && !strncmp(source,"nsh-thumbnail:",14)) {
+        draw_thumbnail(canvas,x,y,w,h,source+14,argb);
+        return;
+    }
+#endif
     graph_t *g = NULL;
     if (!strcmp(source, "/apps/nsh/res/gallery/star.svg") ||
         !strcmp(source, "/apps/nsh/res/gallery/logo-light.svg") ||
@@ -453,6 +460,7 @@ static int run_window(int argc,char **argv) {
     if(!nsh_open(source)) status=nsh_wl_run(title,width,height);
     if(status) nsh_stage("error");
     nsh_close();
+    clear_thumbnails();
     text_finish();
     return status;
 }
