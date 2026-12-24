@@ -1,5 +1,7 @@
 /*mouse/touch and IME input handling: pointer tracking, window hit
   testing, drag move/resize gestures and event routing to windows*/
+#include "xoverview.h"
+#include "xpinyin.h"
 #include <stdlib.h>
 #include <string.h>
 #include <ewoksys/basic_math.h>
@@ -53,7 +55,7 @@ static xwin_t* get_owner_at(x_t* x, int32_t px, int32_t py, int* win_frame_pos) 
         *win_frame_pos = -1;
 
     while(win != NULL) {
-        if(win->xinfo == NULL ||
+        if(win->off_space || win->xinfo == NULL ||
                 !win->xinfo->visible ||
                 (win->xinfo->style & XWIN_STYLE_LAZY) != 0 ||
                 win->xinfo->display_index != x->current_display) {
@@ -66,8 +68,19 @@ static xwin_t* get_owner_at(x_t* x, int32_t px, int32_t py, int* win_frame_pos) 
                 *win_frame_pos = pos;
             return win;
         }
-        if(check_in_rect(px, py, &win->xinfo->wsr))
-            return win;
+        if(check_in_rect(px, py, &win->xinfo->wsr)) {
+            /* The floating Dock owns only the shelf, not its soft shadow
+             * and transparent corners. Read the published surface bounds. */
+            uint32_t dock = XWIN_STYLE_LAUNCHER | XWIN_STYLE_SYSTOP;
+            if((win->xinfo->style & dock) != dock)
+                return win;
+            graph_t* src = win_comp_src(win);
+            int64_t sx = (int64_t)px-win->xinfo->wsr.x;
+            int64_t sy = (int64_t)py-win->xinfo->wsr.y;
+            if(src && src->buffer && sx>=0 && sx<src->w && sy>=0 && sy<src->h &&
+                    (src->buffer[sy*src->w+sx] >> 24) >= 56)
+                return win;
+        }
         win = win->prev;
     }
     return NULL;
@@ -126,7 +139,31 @@ static void mouse_cxy(x_t* x, uint32_t display_index, int32_t rx, int32_t ry) {
         x->cursor.cpos.y = display->g->h;
 }
 
+/* Apply click slop once per gesture. Keeping it active after a drag
+   starts freezes the preview near the press point and commits a stale
+   displacement if the pointer is released there. */
+static void drag_delta(x_current_t* current, gpos_t pos, bool down) {
+    int dx = pos.x - current->old_pos.x;
+    int dy = pos.y - current->old_pos.y;
+    if(down) {
+        current->drag_started = false;
+        current->pos_delta = (gpos_t){0, 0};
+    } else if(current->drag_started || abs(dx) > 3 || abs(dy) > 3) {
+        current->drag_started = true;
+        current->pos_delta = (gpos_t){dx, dy};
+    }
+}
+
 static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
+    /*Escape has cancelled a title drag. Retain capture through release
+      so a click cannot leak to a window below the pointer.*/
+    if(win == x->current.win_drag && !x->current.drag_state &&
+            strcmp(x->config.theme.name, "misa") == 0 &&
+            !(win->xinfo->style & XWIN_STYLE_NO_TITLE)) {
+        if(ev->state == MOUSE_STATE_UP)
+            x->current.win_drag = NULL;
+        return;
+    }
     if(ev->state ==  MOUSE_STATE_DOWN) {
         if(win != x->win_tail) {
             xwin_top(x, win);
@@ -157,7 +194,7 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
             x->current.old_pos.y = x->cursor.cpos.y;
             x->current.drag_state = X_win_DRAG_RESIZE_LEFT;
         }
-        else if(pos == FRAME_R_MAX || pos == FRAME_R_CLOSE) {
+        else if(pos == FRAME_R_MAX || pos == FRAME_R_CLOSE || pos == FRAME_R_MIN) {
             /*hold the pointer until release so a lift outside the button
               still routes here and clears the pressed look*/
             x->current.mouse_grab = win;
@@ -234,6 +271,10 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
         if(x->current.win_drag == win &&
                 x->current.drag_state != 0 &&
                 win->xinfo->state != XWIN_STATE_MAX) {
+            /* UP may contain the last motion sample. Only commit it
+               after crossing the drag threshold, never on a click. */
+            if(x->current.drag_started)
+                drag_delta(&x->current, x->cursor.cpos, false);
             ev->type = XEVT_WIN;
             ev->value.window.v0 =  x->current.pos_delta.x;
             ev->value.window.v1 =  x->current.pos_delta.y;
@@ -274,7 +315,33 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
                 }
             }
             else if(x->current.drag_state == X_win_DRAG_MOVE) {
+                int desk = overview_bar_target(x,NULL);
+                if(desk>=0 && desk!=x->active_space) {
+                    x->current.win_drag=NULL;
+                    x->current.drag_state=0;
+                    x_place_window(x,win,desk,true);
+                    return;
+                }
                 ev->value.window.event = XEVT_WIN_MOVE;
+                grect_t target;
+                bool maximize;
+                if(x_snap_target(x, &target, &maximize)) {
+                    if(maximize) {
+                        ev->value.window.event = XEVT_WIN_MAX;
+                    }
+                    else {
+                        /*Preserve the existing libx event ABI. The client
+                          consumes MOVE before applying the size delta.*/
+                        grect_t old = win->xinfo->winr;
+                        int shadow = x->config.xwm_theme.shadow;
+                        ev->value.window.v0 = target.x-old.x;
+                        ev->value.window.v1 = target.y-old.y;
+                        x_push_event(x, win, ev);
+                        ev->value.window.event = XEVT_WIN_RESIZE;
+                        ev->value.window.v0 = target.w-old.w+shadow;
+                        ev->value.window.v1 = target.h-old.h+shadow;
+                    }
+                }
             }
             x->current.pos_delta.x = 0;
             x->current.pos_delta.y = 0;
@@ -291,6 +358,12 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
                 ev->type = XEVT_WIN;
                 ev->value.window.event = XEVT_WIN_CLOSE;
             }
+            else if(pos == FRAME_R_MIN && win->xinfo->is_main &&
+                    !(win->xinfo->style & XWIN_STYLE_NO_RESIZE)) {
+                ev->type = XEVT_WIN;
+                ev->value.window.event = XEVT_WIN_VISIBLE;
+                ev->value.window.v0 = 0;
+            }
             else if(pos == FRAME_R_MAX) {
                 ev->type = XEVT_WIN;
                 ev->value.window.event = XEVT_WIN_MAX;
@@ -302,12 +375,7 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
     }
 
     if(x->current.win_drag == win && x->current.drag_state != 0) {
-        int mrx = x->cursor.cpos.x - x->current.old_pos.x;
-        int mry = x->cursor.cpos.y - x->current.old_pos.y;
-        if(abs(mrx) > 3 || abs(mry) > 3) {
-            x->current.pos_delta.x = mrx;
-            x->current.pos_delta.y = mry;
-        }
+        drag_delta(&x->current, x->cursor.cpos, ev->state == MOUSE_STATE_DOWN);
         /*the drag frame is an overlay now: only its old and new outline
           rects are repainted, the scene underneath stays untouched*/
         x_repaint_req(x, x->current_display);
@@ -388,6 +456,8 @@ static int mouse_handle(x_t* x, xevent_t* ev) {
         ev->value.mouse.from_x = x->mouse_state.down_pos.x;
         ev->value.mouse.from_y = x->mouse_state.down_pos.y;
     }
+
+    if(overview_mouse(x,ev)) return 0;
 
     /*persistent popup grab outranks every other routing rule: while a window
       holds it, each mouse event is pushed to that window raw and the handler
@@ -832,6 +902,54 @@ static void touch_mt_handle(x_t* x, xevent_t* ev) {
 }
 
 static int im_handle(x_t* x, int32_t from_pid, xevent_t* ev) {
+    /* Physical key codes survive the IM's control-character conversion.
+       Deliver only the registered chord, never unrelated user input. */
+    int key = ev->value.im.key_code;
+    bool down = ev->state == XIM_STATE_PRESS;
+    if(key == 0x11) x->shortcut_ctrl = down;
+    if(key == 0x12) x->shortcut_alt = down;
+    if(overview_key(x,key,down)) {
+        pinyin_cancel(x);
+        return 0;
+    }
+    if(pinyin_key(x,ev)) return 0;
+    if((key == ' ' || (key >= '1' && key < '1'+X_SPACE_COUNT)) &&
+            !strcmp(x->config.theme.name, "misa")) {
+        unsigned bit = key == ' ' ? 1u : 1u << (key - '0');
+        if(x->space_keys & bit) {
+            if(!down) x->space_keys &= ~bit;
+            return 0;
+        }
+        if(down && x->shortcut_ctrl) {
+            if(key == ' ') x_notify_bar(x, X_BAR_SEARCH);
+            else x_switch_space(x, key - '1', x->shortcut_alt);
+            x->space_keys |= bit;
+            return 0;
+        }
+    }
+    if(key >= 'a' && key <= 'z' && (x->shortcut_down & (1u << (key - 'a')))) {
+        if(!down) x->shortcut_down &= ~(1u << (key - 'a'));
+        return 0;
+    }
+    if((key == 27 || ev->value.im.value == 27) && x->current.win_drag &&
+            strcmp(x->config.theme.name, "misa") == 0 &&
+            (x->current.drag_state == X_win_DRAG_MOVE || !x->current.drag_state) &&
+            !(x->current.win_drag->xinfo->style & XWIN_STYLE_NO_TITLE)) {
+        x->current.drag_state = 0;
+        x->current.pos_delta = (gpos_t){0, 0};
+        x_repaint_req(x, x->current_display);
+        return 0;
+    }
+    if(down && x->shortcut_ctrl && x->shortcut_alt && key >= 'a' && key <= 'z') {
+        uint32_t bit = 1u << (key - 'a');
+        for(xwin_t *w = x->win_head; w; w = w->next) {
+            if(!(w->shortcuts & bit)) continue;
+            x->shortcut_down |= bit;
+            ev->value.im.value = X_SHORTCUT_BASE + key;
+            x_push_event(x, w, ev);
+            return 0;
+        }
+    }
     if(ev->state == XIM_STATE_PRESS && x->win_focus)
         x->im_state.down_win_fd = x->win_focus->fd;
 

@@ -1,4 +1,5 @@
 #include <Widget/SwitchButton.h>
+#include <Widget/RootWidget.h>
 
 namespace Ewok {
 
@@ -42,6 +43,7 @@ void SwitchButton::setOn(bool isOn) {
 	if(on == isOn)
 		return;
 	on = isOn;
+	if(auto root=getRoot()) if(hasStyle() || root->styleSheet().count) root->syncStyles();
 	onSwitch(on);
 	if(onSwitchFunc != NULL)
 		onSwitchFunc(this, on, onSwitchFuncArg);

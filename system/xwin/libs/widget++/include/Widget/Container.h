@@ -5,7 +5,13 @@
 namespace Ewok {
 
 class Container: public Blank {
+	bool arranging;
+	void layoutStyled();
 	void layoutV();
+	friend class Widget;
+	friend class RootWidget;
+	void pointerStyles(xevent_t* ev);
+	void relayoutStyles();
 	void layoutH();
 	void layoutO();
 	void repaintChild(graph_t* g, XTheme* theme, Widget* wd,
@@ -28,6 +34,7 @@ protected:
 	void doTimer(uint32_t fps, uint32_t timerSteps);
 	void setAttr(const string& attr, json_var_t* value);
 public:
+	const char* styleType() const override { return "Container"; }
 	static const uint8_t FIXED = 0;
 	static const uint8_t VERTICAL = 1;
 	static const uint8_t HORIZONTAL = 2;

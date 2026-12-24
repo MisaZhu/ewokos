@@ -15,13 +15,28 @@ void x_push_event(x_t* x, xwin_t* win, xevent_t* e);
 /*visibility and focus*/
 void hide_win(x_t* x, xwin_t* win);
 void show_win(x_t* x, xwin_t* win);
+void x_place_window(x_t* x, xwin_t* win, int space, bool activate);
+void x_switch_space(x_t* x, int space, bool move);
+bool x_notify_bar(x_t* x, int action);
 void x_unfocus(x_t* x);
 void try_focus(x_t* x, xwin_t* win);
+
+/*Display indices originate in shared client metadata. A configured
+  display may be offline even when its index is in bounds.*/
+static inline graph_t* x_display_graph(x_t* x, uint32_t display) {
+    if(display >= DISP_MAX || display >= x->display_num || !x->displays[display].active)
+        return NULL;
+    return x->displays[display].g;
+}
+
+/*The same outer-frame target is used for the drag preview and release.*/
+grect_t x_work_area(x_t* x, int display);
+bool x_snap_target(x_t* x, grect_t* target, bool* maximize);
 
 /*window list*/
 void push_win(x_t* x, xwin_t* win);
 xwin_t* x_get_win(x_t* x, int fd, int from_pid);
-xwin_t* x_get_win_by_name(x_t* x, const char* name);
+xwin_t* x_get_win_by_name(x_t* x, const char* name, int caller);
 bool has_win_by_main_pid(x_t* x, int main_pid);
 xwin_t* get_top_focus_win(x_t* x, bool skip_launcher);
 xwin_t* get_next_focus_win(x_t* x, bool skip_launcher);

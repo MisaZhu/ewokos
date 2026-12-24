@@ -1,3 +1,5 @@
+#include "xgpu.h"
+#include "xoverview.h"
 /*compositing: desktop drawing, per-window content preparation and the
   blits that put window pictures onto the display graph*/
 #include <string.h>
@@ -5,6 +7,7 @@
 #include <x/xwm.h>
 #include "xrender.h"
 #include "xwin.h"
+#include "xmotion.h"
 #include "xinput.h" //FRAME_R_* pressed-region ids
 
 static bool top_proc(x_t* x, xwin_t* win) {
@@ -58,7 +61,7 @@ static bool ws_blur_active(x_t* x, xwin_t* win) {
   (see prepare_win_content), because the display under a placed translucent
   window carries that window's own glass.*/
 static bool win_keeps_backdrop(x_t* x, xwin_t* win) {
-    if(win_backdrop_active(x, win))
+    if(win->track_move || win_backdrop_active(x, win))
         return true;
     if(win->xinfo != NULL && win->xinfo->alpha)
         return true;
@@ -85,7 +88,7 @@ static void capture_backdrop(x_t* x, xwin_t* win, const grect_t* rect) {
         win->backdrop = graph_new_shm(ww, wh);
         if(win->backdrop == NULL)
             return;
-        graph_clear(win->backdrop, 0);
+        /* Newly allocated exclusive SHM is already zero-filled. */
     }
 
     grect_t d = *rect;
@@ -103,9 +106,11 @@ static void capture_backdrop(x_t* x, xwin_t* win, const grect_t* rect) {
         win->backdrop_valid = false;
         return; //a partial capture cannot initialize a complete snapshot
     }
-    graph_blt(display->g, d.x, d.y, d.w, d.h,
+    uint64_t capturing=x_now_us();
+    x_blit(X_BACKDROP, display->g, d.x, d.y, d.w, d.h,
             win->backdrop, d.x - win->xinfo->winr.x, d.y - win->xinfo->winr.y,
             d.w, d.h);
+    x_phase(PH_BACKDROP,capturing);
     win->backdrop_rect = bounds;
     win->backdrop_visible = visible;
     win->backdrop_valid = true;
@@ -173,6 +178,11 @@ static void clear_frame_ring(xwin_t* win) {
     graph_set(g, ws.x + ws.w, ws.y, g->w - ws.x - ws.w, ws.h, 0); //right
 }
 
+static bool frosted_sprite(const xwin_t* win) {
+    const uint32_t flags = XWIN_STYLE_SPRITE | XWIN_STYLE_FROST;
+    return win->xinfo->alpha && (win->xinfo->style & flags) == flags;
+}
+
 static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
         const grect_t* band) {
     x_display_t *display = &x->displays[win->xinfo->display_index];
@@ -180,6 +190,11 @@ static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
         return;
 
     if(win->frame_g == NULL)
+        return;
+
+    /* frame_g belongs to frost_sprite here. A full decoration clear
+       would erase the cached blur without changing the backdrop generation. */
+    if(frosted_sprite(win))
         return;
 
     /*corners_only: nothing the decoration depends on changed (frame_full clear,
@@ -227,7 +242,7 @@ static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
                     cp.w = cp.h = 0;
             }
             if(cp.w > 0 && cp.h > 0)
-                graph_blt(g, cp.x, cp.y, cp.w, cp.h,
+                x_blit(X_COMPOSE, g, cp.x, cp.y, cp.w, cp.h,
                         win->frame_g, ox + cp.x, oy + cp.y, cp.w, cp.h);
         }
     }
@@ -293,7 +308,9 @@ static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
     }
     PF->add(&in, &meta, sizeof(meta));
 
+    uint64_t frame_start=x_now_us();
     ipc_call_wait(x->xwm_pid, XWM_CNTL_DRAW_FRAME, &in);
+    x_phase(PH_FRAME,frame_start);
     win->backdrop_drawn_generation = win->backdrop_generation;
     PF->clear(&in);
 }
@@ -303,7 +320,7 @@ static void draw_init_desktop(x_t* x, x_display_t *display) {
             0xff888888, 0xffffffff, 2, 1);
     
     if(x->config.logo != NULL) {
-        graph_blt_alpha(x->config.logo, 0, 0, x->config.logo->w, x->config.logo->h,
+        x_alpha(X_ALPHA, x->config.logo, 0, 0, x->config.logo->w, x->config.logo->h,
             display->g, 
             (display->g->w - x->config.logo->w)/2,
             (display->g->h - x->config.logo->h)/2,
@@ -338,7 +355,9 @@ int draw_desktop(x_t* x, uint32_t display_index) {
         display->g->w,
         display->g->h);
 
+    uint64_t bg_start=x_now_us();
     int res = ipc_call_wait(x->xwm_pid, XWM_CNTL_DRAW_DESKTOP, &in);
+    x_phase(PH_DESKTOP,bg_start);
     PF->clear(&in);
     if(res != 0)
         return -1;
@@ -351,6 +370,11 @@ void get_drag_frame_rect(x_t* x, grect_t* r) {
     /*the shadow band only sits in winr where getWinSpace reserved it: framed
       windows only, never edge-to-edge (maximized) ones. A frameless window's
       winr is its workspace rect as is, with nothing to strip off*/
+    bool maximize;
+    if(x->current.drag_state==X_win_DRAG_MOVE && overview_bar_target(x,r)>=0)
+        return;
+    if(x_snap_target(x, r, &maximize))
+        return;
     xwin_t* drag_win = x->current.win_drag;
     int shadow = ((drag_win->xinfo->style & XWIN_STYLE_NO_FRAME) == 0 &&
             drag_win->xinfo->state != XWIN_STATE_MAX) ?
@@ -427,10 +451,10 @@ static inline void blit_win_area(graph_t* g, graph_t* disp_g, int32_t win_x, int
         return;
 
     if(alpha)
-        graph_blt_alpha(g, d.x, d.y, d.w, d.h,
+        x_alpha(X_ALPHA, g, d.x, d.y, d.w, d.h,
                 disp_g, win_x + d.x, win_y + d.y, d.w, d.h, 0xff);
     else
-        graph_blt(g, d.x, d.y, d.w, d.h,
+        x_blit(X_COMPOSE, g, d.x, d.y, d.w, d.h,
                 disp_g, win_x + d.x, win_y + d.y, d.w, d.h);
 }
 
@@ -468,6 +492,45 @@ static void blit_win_area_opaque(graph_t* g, graph_t* disp_g, int32_t win_x, int
     }
 }
 
+/* A decoration-less sprite has an unused frame canvas. Cache only blurred
+   RGB there, never the client artwork. This lets the Dock animate over the
+   same glass and lets a changed backdrop invalidate it by generation. */
+static void frost_sprite(xwin_t* win, graph_t* ws, graph_t* display, grect_t part) {
+    graph_t* glass = win->frame_g;
+    graph_t* source = win->backdrop;
+    if(!win->backdrop_valid || !source || !ws->buffer || !glass->buffer ||
+            source->w != glass->w || source->h != glass->h ||
+            ws->w != glass->w || ws->h != glass->h)
+        return;
+    grect_t bounds = {0, 0, ws->w, ws->h};
+    if(!grect_insect(&bounds, &part) || part.w <= 0 || part.h <= 0)
+        return;
+    if(win->backdrop_drawn_generation != win->backdrop_generation) {
+        int sw = (source->w + 3) / 4, sh = (source->h + 3) / 4;
+        uint64_t frost_start=x_now_us();
+        if(!x_frost(X_GLASS_BLUR,source,glass,sw,sh,5)) return;
+        x_phase(PH_FROST,frost_start);
+        win->backdrop_drawn_generation = win->backdrop_generation;
+        win->frost_mask_valid = false;
+    }
+    /* The shell leaves the outside of each rounded tile transparent.
+       Feather the blur for partial coverage on the anti-aliased edge. */
+    if(!win->frost_mask_valid) {
+        uint64_t mask_start=x_now_us();
+        frost_mask(&win->frost_coverage,ws->buffer,glass->buffer,ws->w,ws->h,
+                part.x,part.y,part.w,part.h);
+        /* Only a complete mask survives other damage rectangles. Publishing
+           any new client content invalidates it, even on the same SHM id. */
+        x_phase(PH_MASK,mask_start);
+        win->frost_mask_valid = part.w == ws->w && part.h == ws->h;
+    }
+    uint64_t blend_start=x_now_us();
+    x_alpha(X_GLASS, glass, part.x, part.y, part.w, part.h, display,
+            win->xinfo->winr.x + part.x, win->xinfo->winr.y + part.y,
+            part.w, part.h, 0xff);
+    x_phase(PH_BLEND,blend_start);
+}
+
 /*blit the rect d (frame coordinates) of the window onto the display,
   sourcing the pixels split up: the workspace part comes straight from
   the buffer the client published (frame_g never received it), everything
@@ -488,13 +551,15 @@ static void blit_win_part(x_t* x, xwin_t* win, graph_t* disp_g,
     int32_t win_y = win->xinfo->winr.y;
 
     graph_t* ws = win_comp_src(win);
+    if(alpha && ws && frosted_sprite(win))
+        frost_sprite(win, ws, disp_g, *d);
     if(win_bg_effect_active(x, win) || frame_cuts_ws(x, win) ||
             ws == NULL || ws_blur_active(x, win)) {
         if(alpha)
-            graph_blt_alpha(ring, d->x, d->y, d->w, d->h,
+            x_alpha(X_ALPHA, ring, d->x, d->y, d->w, d->h,
                     disp_g, win_x + d->x, win_y + d->y, d->w, d->h, 0xff);
         else
-            graph_blt(ring, d->x, d->y, d->w, d->h,
+            x_blit(X_COMPOSE, ring, d->x, d->y, d->w, d->h,
                     disp_g, win_x + d->x, win_y + d->y, d->w, d->h);
         return;
     }
@@ -514,10 +579,10 @@ static void blit_win_part(x_t* x, xwin_t* win, graph_t* disp_g,
     int32_t iy2 = e2 < n2 ? e2 : n2;
     if(ix1 < ix2 && iy1 < iy2) {
         if(alpha)
-            graph_blt_alpha(ws, ix1 - ox, iy1 - oy, ix2 - ix1, iy2 - iy1,
+            x_alpha(X_ALPHA, ws, ix1 - ox, iy1 - oy, ix2 - ix1, iy2 - iy1,
                     disp_g, win_x + ix1, win_y + iy1, ix2 - ix1, iy2 - iy1, 0xff);
         else
-            graph_blt(ws, ix1 - ox, iy1 - oy, ix2 - ix1, iy2 - iy1,
+            x_blit(X_COMPOSE, ws, ix1 - ox, iy1 - oy, ix2 - ix1, iy2 - iy1,
                     disp_g, win_x + ix1, win_y + iy1, ix2 - ix1, iy2 - iy1);
     }
 
@@ -541,10 +606,10 @@ static void blit_win_part(x_t* x, xwin_t* win, graph_t* disp_g,
         if(b->w <= 0 || b->h <= 0)
             continue;
         if(alpha)
-            graph_blt_alpha(ring, b->x, b->y, b->w, b->h,
+            x_alpha(X_ALPHA, ring, b->x, b->y, b->w, b->h,
                     disp_g, win_x + b->x, win_y + b->y, b->w, b->h, 0xff);
         else
-            graph_blt(ring, b->x, b->y, b->w, b->h,
+            x_blit(X_COMPOSE, ring, b->x, b->y, b->w, b->h,
                     disp_g, win_x + b->x, win_y + b->y, b->w, b->h);
     }
 }
@@ -554,14 +619,45 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
     win_mark_frame_dirty(x, win);
     win->bands_kept = false;
 
+    /* Keep frame_g coherent for motion snapshots, then copy the exact
+       same opaque pixels to the display. Neither the glass backdrop nor
+       the WM needs to be touched for this kind of client update. */
+    win->damage_applied=win->accept_ms!=0;
+    win->damage_used=false;
+    grect_t part;
+    if(x_opaque_damage(x, win, &part)) {
+        graph_t* ws = win_comp_src(win);
+        *out_dmg = part;
+        win->damage_used=win->damage.count!=0;
+        for(uint32_t i=0;i<(win->damage_used?win->damage.count:1u);i++){
+            if(win->damage_used){
+                part=win->damage.rects[i];
+                part.x+=win->xinfo->wsr.x;
+                part.y+=win->xinfo->wsr.y;
+            }
+            int sx = part.x - win->xinfo->wsr.x, sy = part.y - win->xinfo->wsr.y;
+            /* Rectangular frames contain only decorations. Never copy
+               opaque workspace damage into an unused backing surface. */
+            if(frame_cuts_ws(x,win))
+                x_blit(X_COMPOSE, ws, sx, sy, part.w, part.h, win->frame_g,
+                        part.x - win->xinfo->winr.x, part.y - win->xinfo->winr.y, part.w, part.h);
+            x_blit(X_COMPOSE, ws, sx, sy, part.w, part.h, disp_g,
+                    part.x, part.y, part.w, part.h);
+            x_gpu_opaque_hit(part.w, part.h);
+        }
+        win->dirty = win->frame_dirty = false;
+        win->xinfo->ws_damage_valid = 0;
+        return 0;
+    }
+
     /*during a bottom-to-top rebuild the display under the window holds only
       what is below it right now, and a changed placement exposes a place the
       window never covered: both are clean backdrop worth snapshotting*/
     x_display_t* bd = &x->displays[win->xinfo->display_index];
-    bool bd_refresh = win_keeps_backdrop(x, win) && bd->dirty;
+    bool bd_refresh = win_keeps_backdrop(x, win) && (bd->dirty || win->move_pending);
     if(bd_refresh)
         capture_backdrop(x, win, &win->xinfo->winr);
-    bool restored = !bd->dirty && win->backdrop_valid &&
+    bool restored = !bd->dirty && !win->move_pending && win->backdrop_valid &&
             (win->xinfo->alpha || win->frame_full);
 
     /*damage-band fast path: the client published exactly which part of its
@@ -624,7 +720,7 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
                 rr.w = rr.h = 0;
         }
         if(rr.w > 0 && rr.h > 0)
-            graph_blt(win->backdrop, rr.x - win->xinfo->winr.x,
+            x_blit(X_BACKDROP, win->backdrop, rr.x - win->xinfo->winr.x,
                     rr.y - win->xinfo->winr.y, rr.w, rr.h,
                     disp_g, rr.x, rr.y, rr.w, rr.h);
     }
@@ -657,7 +753,7 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
 			!win_bg_effect_active(x, win) && !ws_blur_active(x, win)) {
 		graph_t* ws = win_comp_src(win);
 		if(ws != NULL && ws->buffer != NULL) {
-			graph_blt(ws, 0, 0, ws->w, ws->h, disp_g,
+			x_blit(X_COMPOSE, ws, 0, 0, ws->w, ws->h, disp_g,
 					win->xinfo->winr.x, win->xinfo->winr.y,
 					win->xinfo->wsr.w, win->xinfo->wsr.h);
 		}
@@ -819,6 +915,7 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
     out_dmg->w = dmg.w;
     out_dmg->h = dmg.h;
 
+    win->move_pending=false;
     win->dirty = false;
     win->frame_dirty = false;
     win->frame_full = false;
@@ -897,7 +994,7 @@ void refresh_shadows_above(x_t* x, xwin_t* below, const grect_t* region) {
     x_display_t* display = &x->displays[below->xinfo->display_index];
     xwin_t* w = below->next;
     while(w != NULL) {
-        if(w->ready && w->xinfo != NULL && w->xinfo->visible &&
+        if(!w->move_pending && !x_motion_owns(w) && w->ready && w->xinfo != NULL && !w->off_space && w->xinfo->visible &&
                 w->xinfo->display_index == below->xinfo->display_index &&
                 w->frame_g != NULL) {
             bool overlaps = false;
@@ -917,6 +1014,20 @@ void refresh_shadows_above(x_t* x, xwin_t* below, const grect_t* region) {
                 capture_backdrop(x, w, &fresh[i]);
             w->dirty = true;
             if(w->xinfo->alpha) {
+                /* A topmost glass sprite is about to be composited by
+                   draw_win. No higher backdrop needs an intermediate blend.
+                   Delay it until all fresh slabs have been captured. */
+                if(frosted_sprite(w) && w->backdrop_valid) {
+                    xwin_t* above=w->next;
+                    while(above && (!above->xinfo || above->off_space ||
+                            !above->xinfo->visible || above->xinfo->display_index!=w->xinfo->display_index ||
+                            !rect_overlap_or_touch(&above->xinfo->winr,&w->xinfo->winr)))
+                        above=above->next;
+                    if(!above) {
+                        w=w->next;
+                        continue;
+                    }
+                }
                 /*a translucent window keeps its whole picture blended on the
                   display, so a fresh repaint below wipes content and shadow
                   alike: refresh the intersection with what was just

@@ -24,8 +24,14 @@ enum {
 	  the same window releases it. This is the popup-menu grab Qt needs (see
 	  QPlatformWindow::setMouseGrabEnabled); it outlives a single button press,
 	  unlike the implicit mouse_grab the server arms on a client-area press.*/
-	XWIN_CNTL_GRAB_MOUSE
+	XWIN_CNTL_GRAB_MOUSE,
+	/* Signed ASCII letter. Positive registers Ctrl+Alt+letter, negative
+	   unregisters it. The owner is the window, not the process. */
+	XWIN_CNTL_SHORTCUT
 };
+
+/* Reserved IM value range above Unicode. key_code retains the physical key. */
+#define X_SHORTCUT_BASE 0x110000
 
 enum {
 	X_DCNTL_GET_INFO = 0,
@@ -63,7 +69,9 @@ enum {
 	  the next server restart. GET_CONF replies a validity marker 1 then
 	  x_conf_info_t, so an old server's empty reply is detectable.*/
 	X_DCNTL_GET_CONF,
-	X_DCNTL_SET_CONF
+	X_DCNTL_SET_CONF,
+	X_DCNTL_SPACE, /* input -1 queries, 0..3 switches, output active index */
+	X_DCNTL_DOCK_TILES /* launcher supplies a sequence of xdock_tile_t */
 };
 
 /*config snapshot exchanged over X_DCNTL_GET_CONF / X_DCNTL_SET_CONF.
@@ -84,6 +92,10 @@ enum {
 	XWIN_STATE_MIN
 };
 
+#define X_SPACE_COUNT 4
+#define X_BAR_SEARCH (X_SHORTCUT_BASE + 256)
+#define X_BAR_SPACE (X_SHORTCUT_BASE + 257)
+
 #define X_UPDATE_REBUILD 0x1
 #define X_UPDATE_REFRESH 0x2
 
@@ -101,11 +113,19 @@ enum {
 #define XWIN_STYLE_NO_BG_EFFECT   0x0400
 #define XWIN_STYLE_MAX            0x0800
 #define XWIN_STYLE_NO_WS_EFFECT   0x1000
+#define XWIN_STYLE_SPACE_POPUP    0x4000 //reusable transient owned by the desktop shell
+#define XWIN_STYLE_FROST          0x2000 //blur behind the alpha silhouette of a sprite
 
 #define XWIN_STYLE_SPRITE         (XWIN_STYLE_NO_FRAME | XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_BG_EFFECT | XWIN_STYLE_NO_WS_EFFECT)
 
 #define XWIN_TITLE_MAX 32
 #define X_APP_NAME_MAX 128
+#define X_DOCK_MAX 128
+typedef struct {
+	char command[X_APP_NAME_MAX];
+	grect_t rect; /* relative to launcher workspace */
+} xdock_tile_t;
+
 typedef struct {
 	ewokos_addr_t win;
 	int32_t  ws_g_shm_id;
@@ -138,7 +158,7 @@ typedef struct {
 	  barrier pairs with __sync_synchronize on ARM (dmb ish) so the server
 	  never sees update_requested=1 with a stale ws_g.*/
 	volatile uint32_t update_requested;
-	volatile int32_t  update_pid;
+	volatile int32_t  update_pid; /* -1 idle, tid for wakeup_by, -2-tid for PX_PRESENT */
 
 	/*fps_async double-buffering (x.json "fps_async":1). The server allocates a
 	  second workspace buffer ws_g2 (graph_new_shm) and publishes its shm id here.
@@ -245,6 +265,16 @@ everything below are all unchanged. The decoration ring already sitting in
 	grect_t ws_damage;
 	volatile uint32_t ws_damage_valid;
 } xinfo_t;
+
+/* Optional trailer of the client-allocated xinfo shared segment only.
+ * Never part of the WM's xinfo_t IPC copy. Old servers consume the
+ * nonzero valid flag and ws_damage bounding box as before. */
+#define X_DAMAGE_MAX 16
+#define X_DAMAGE_LIST 0x58444D31u
+typedef struct {
+    uint32_t version, count;
+    grect_t rects[X_DAMAGE_MAX];
+} xdamage_t;
 
 typedef struct {
 	int32_t id;

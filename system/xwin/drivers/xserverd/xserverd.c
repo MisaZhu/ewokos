@@ -1,3 +1,6 @@
+#include "xgpu.h"
+#include <ewoksys/ipc_router.h>
+#include <x/xcntl.h>
 /*xserverd: the X server daemon of EwokOS.
 
   This file holds the process entry (main), startup/shutdown and the
@@ -296,6 +299,7 @@ int main(int argc, char** argv) {
         return -1;
     }
 
+    x_gpu_init();
     cursor_init("default", &x.cursor);
     x_load_theme(&x, x.config.theme_name, &x.config.theme);
     /*the WM theme follows the WM's own name (basename of "xwm"), not the x
@@ -322,6 +326,9 @@ int main(int argc, char** argv) {
     /*multi_task serves the IPC requests on kernel worker threads, so the
       handlers and the loop_step run concurrently: the server state lock
       must be ready before the first request lands*/
+    static const int queries[] = {X_DCNTL_GET_EVT, X_DCNTL_GET_EVT_NODE, X_DCNTL_GET_POINTER};
+    device_route_queries(queries, sizeof(queries)/sizeof(queries[0]));
+    device_enable_router(IPC_IO_QUERY | IPC_IO_FRAME);
     pthread_mutex_init(&x_server_lock, NULL);
     int run_ret = device_run(&dev, mnt_point,
             FS_TYPE_CHAR | FS_TYPE_ANNOUNIMOUS, 0666, x.config.multi_task);
