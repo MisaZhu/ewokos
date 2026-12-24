@@ -115,6 +115,7 @@ wonder "which library do I use for X", look here.
 | [18 Common Libraries](18-libs.md) | Quick reference for base/graphics/window/network libraries; an "I want to do X → use library Y" table | `system/*/libs/` |
 | [19 Extra Libraries](19-extra-libs.md) | Optional libraries in `projects` (SDL2/litehtml/portablegl/imgui/ffmpeg/widget++ extended widgets); the former `sw.extra` is gone — curses is now a core gui library | `projects/` |
 | [25 Runtime Dynamic Loading (dlopen)](25-dlopen.md) | Why a static OS has no `ld.so`; the three-piece design — kernel anonymous window with real W^X + cache-sync syscall, the `libdl` ELF loader, and the build-time host ABI table; object graph, scope & search path; building a plugin; the `dltest` self-test | `system/basic/libs/dl/`, `kernel/kernel/src/mm/mmu.c` |
+| [35 Native Shell (NSH) on EwokOS: Architecture, Widget++ Tailwind CSS and Application Development](35-nsh.md) | Optional TSX/TypeScript application runtime: QuickJS-ng + Sucrase compiler, Rust reactive graph/Taffy/Naga, Widget++ nsh-xwin backend, platform services and limits; Widget++ Tailwind-style utility classes for both native C++ and TSX (state variants, breakpoints, selectors, gradients, shadows, animations, transitions, `stylec`); build and QEMU verification; two complete Gomoku tutorials — a TSX/Canvas NSH app and a standalone C++ Widget++ Tailwind app | `system/xwin/apps/nsh/`, `system/xwin/libs/widget++/`, `system/xwin/apps/gomoku/`, `system/xwin/apps/GomokuNative/` |
 
 ### Part 6: GPU & Compute
 
