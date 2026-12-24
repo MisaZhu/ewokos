@@ -33,7 +33,7 @@ def exercise(proc, work, _, timeout):
                         for row in range(y+120, y+190))
 
     s.wait('P17_ACTION keyboard', s.key('ctrl', 'alt', 'k'))
-    s.wait('P14_COMMIT app=1 x=0 y=184 w=2560 h=520')
+    s.wait('P14_COMMIT app=1 x=4 y=184 w=2552 h=520')
     s.shot('keyboard')
     s.key('q')
     physical = sample()

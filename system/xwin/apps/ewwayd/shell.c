@@ -250,7 +250,10 @@ void shell_init(void) {
     shell_safe=native_mode && recovery_safe();
     if(!shell_safe) profile_init();
     spaces_init();
-    if(p17_enabled()) p17_shortcuts_init();
+    if(p17_enabled()) {
+        p17_shortcuts_init();
+        klog("P23_CHROME bar=%d title=%d gap=%d\n",bar_height(),title_height(),tile_gap());
+    }
     if(p17_enabled()) resume_load();
     int prefs=!native_mode || shell_safe ? -1:p17_enabled() ? migrate_preferences():prefs_load();
     for(int i=0;i<DESKTOP_APP;i++) pinned[i]=prefs<0 ? apps[i].slot!=0:(prefs>>i)&1;
@@ -259,7 +262,7 @@ void shell_init(void) {
         panel_theme(prefs&(1<<16));
         klog("SHELL_PREFS_LOADED\n");
     }
-    if(!shell_safe) theme_init(panel_dark());
+    if(!shell_safe) theme_init(prefs<0 && p17_enabled() ? -1:panel_dark());
     panel_theme(theme_current()->dark);
     font=font_new("Roboto-Regular",true);
     medium=font_new("Roboto-Medium",true);
@@ -1149,7 +1152,7 @@ static void space_tile(graph_t *g,int x,int y,int w,int h,const char *label,int 
     if(!g) return;
     const ew_theme_t *t=theme_current();
     int d=t->gap/4;
-    ui_round(g,x+d,y+d,w-2*d,h-2*d,t->radius,selected ? chrome_accent():t->surface);
+    if(enabled) ui_round(g,x+d,y+d,w-2*d,h-2*d,t->radius,selected ? chrome_accent():t->surface);
     shell_button(g,x+4,y+h/2-10,w-8,label,w<80 ? 14:15,
                  !enabled ? t->muted:selected ? t->on_accent:t->ink);
 }
@@ -1157,26 +1160,33 @@ static void space_tile(graph_t *g,int x,int y,int w,int h,const char *label,int 
 /* Shared hit/paint geometry. The compact path shortens rows only on
  * displays with less than 410 dp of vertical space. */
 static void spaces_popup(graph_t *g,int x,int y) {
-    int w=ui_width()<540 ? ui_width()-12:528;
-    int left=ui_width()>=760 ? 220:(ui_width()-w)/2;
-    int row=(ui_height()-60)/7;
+    int w=ui_width()<560 ? ui_width()-12:548;
+    int left=ui_width()>=760 ? 184:(ui_width()-w)/2;
+    int row=(ui_height()-68)/7;
     if(row>50) row=50;
     if(row<20 || w<220) return;
-    int top=55,indent=w>=480 ? 78:60,span=w-indent-10;
+    int top=60,indent=w>=480 ? 78:60,span=w-indent-10;
     static const char *const labels[]={"","Go","Move","Layout","Focus","Swap","Cycle"};
     static const char *const dirs[]={"Left","Up","Right","Down"};
     static const char *const controls[]={"-","+","Close"};
     static const char *const actions[]={"Previous","Next","Toggle float"};
+    static const char *const labels_zh[]={"","前往","移动","布局","焦点","交换","切换"};
+    static const char *const dirs_zh[]={"左","上","右","下"};
+    static const char *const layouts_zh[]={"浮动","平铺","滚动","智能"};
+    static const char *const actions_zh[]={"上一项","下一项","切换浮动"};
+    int zh=resident_chinese;
     if(g) {
-        word ink=theme_current()->ink;
-        ui_round(g,left,50,w,7*row+10,14,chrome_paper());
+        const ew_theme_t *t=theme_current();
+        word ink=t->ink;
+        ui_round(g,left-1,54,w+2,7*row+12,t->radius,t->border);
+        ui_round(g,left,55,w,7*row+10,t->radius,chrome_paper());
         char title[64];
-        snprintf(title,sizeof(title),"Workspace %d  %s",wm_space+1,shell_layout.prefs.names[wm_space]);
+        snprintf(title,sizeof(title),zh ? "工作区 %d  %s":"Workspace %d  %s",wm_space+1,shell_layout.prefs.names[wm_space]);
         if(ui_width()<752)
-            space_tile(g,left+6,top,w-184,row,"Overview",0,1);
+            space_tile(g,left+6,top,w-184,row,zh ? "总览":"Overview",0,1);
         else shell_heading(g,left+14,top+row/2-11,w-206,title,17,ink);
         for(int j=1;j<=6;j++)
-            shell_heading(g,left+10,top+j*row+row/2-9,indent-12,labels[j],14,ink);
+            shell_heading(g,left+10,top+j*row+row/2-9,indent-12,zh ? labels_zh[j]:labels[j],14,t->muted);
     }
     x-=left;
     y-=top;
@@ -1196,7 +1206,7 @@ static void spaces_popup(graph_t *g,int x,int y) {
             const char *text;
             unsigned op=0,arg=i;
             if(!j) {
-                text=controls[i];
+                text=zh && i==2 ? "关闭":controls[i];
                 if(i!=2) {
                     op=DESK_SPACES;
                     arg=wm_spaces+(i ? 1:-1);
@@ -1210,15 +1220,15 @@ static void spaces_popup(graph_t *g,int x,int y) {
                 op=j==1 ? DESK_SWITCH:DESK_MOVE;
                 arg=i+1;
             } else if(j==3) {
-                text=layouts[i];
+                text=zh ? layouts_zh[i]:layouts[i];
                 selected=wm_modes[wm_space]==i;
                 op=DESK_LAYOUT;
             } else if(j<6) {
-                text=dirs[i];
+                text=zh ? dirs_zh[i]:dirs[i];
                 enabled=focus!=NULL;
                 op=j==4 ? DESK_DIRECTION:DESK_SWAP;
             } else {
-                text=actions[i];
+                text=zh ? actions_zh[i]:actions[i];
                 op=i==2 ? DESK_FLOAT:DESK_STEP;
                 if(i==2) { arg=0; enabled=focus!=NULL; }
             }
@@ -1443,6 +1453,12 @@ static const char *const caps[5][10]={
     {"中英",",",".","Space",NULL,NULL,NULL,"Enter",NULL,"Hide"}
 };
 
+/* Shared with the resident TSX bar. Keep legacy slots while a single
+ * module falls back, so no native target can overlap the resident. */
+static int unified_bar(void) {
+    return ui_width()>=352 && (resident_active()&(RS_BAR|RS_SPACES))==(RS_BAR|RS_SPACES);
+}
+
 void shell_overlay_paint(graph_t *g) {
     if(!shell_enabled()) return;
     if(p17_enabled() && !shell_blocked()) {
@@ -1451,9 +1467,15 @@ void shell_overlay_paint(graph_t *g) {
         if(help_open) { guide_paint(g); return; }
         if(!wm_full_at(0,0)) {
             const ew_theme_t *t=theme_current();
-            int center=ui_width()<620 ? 148:ui_width()<976 ? 130:33;
-            ui_circle(g,center,bar_height()-11,10,t->accent);
-            shell_button(g,center-10,bar_height()-21,20,"?",14,t->on_accent);
+            int center=unified_bar() ? 22:ui_width()<620 ? 148:ui_width()<976 ? 130:33;
+            if(unified_bar()) {
+                int cy=bar_height()/2;
+                graph_circle(g,dp(center),dp(cy),dp(10),dp(1),bar_ink());
+                shell_button(g,center-10,cy-10,20,"?",14,bar_ink());
+            } else {
+                ui_circle(g,center,bar_height()-11,10,t->accent);
+                shell_button(g,center-10,bar_height()-21,20,"?",14,t->on_accent);
+            }
         }
     }
     if(palette.overlay) { resident_paint(g,palette.overlay); return; }
@@ -1608,7 +1630,7 @@ int shell_mouse(int x,int y,int down) {
         }
         if(guide_hit(x,y,down)) return 1;
         /* Preserve the compact launcher on the logo at 640dp. */
-        int help_x=ui_width()<620 ? 126:ui_width()<976 ? 102:0;
+        int help_x=unified_bar() ? 0:ui_width()<620 ? 126:ui_width()<976 ? 102:0;
         if(down>0 && x>=help_x && x<help_x+44 && y>=0 && y<bar_height()) {
             p17_action(P17_HELP);
             pressed=1;
@@ -1627,7 +1649,7 @@ int shell_mouse(int x,int y,int down) {
     if(!menu && !panel_open() && modules && down>0 && y>=0 && y<bar_height()) {
         int spaces=(x>=space_button_x() && x<space_button_x()+space_button_w()) ||
                    (ui_width()>=752 && x>=378 && x<(ui_width()>=976 ? 566:470));
-        int module=spaces ? RS_SPACES:RS_BAR;
+        int module=unified_bar() ? RS_BAR|RS_SPACES:spaces ? RS_SPACES:RS_BAR;
         if(modules & module) {
             palette_click(module,x,y);
             pressed=!shell_blocked();

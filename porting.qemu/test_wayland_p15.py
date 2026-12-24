@@ -19,7 +19,7 @@ def replay(root):
     payload = bytearray()
     # Wait for Notes focus, open the palette and choose Calculator. Use
     # the Dock to focus Notes and its own top-right button to close it.
-    for delay, x, y in [(2200, 320, 44), (1250, 1080, 412),
+    for delay, x, y in [(2200, 136, 44), (1250, 1080, 412),
                         (3800, 1210, 1340), (1250, 1678, 264)]:
         for phase, ms in [(1, delay), (3, 100)]:
             payload.extend(struct.pack('<6H', 0x8000, 1, ms, 0x8001 | phase << 8, x, y))
@@ -78,7 +78,8 @@ def exercise(proc, work, _, timeout):
             if (magic, dims, limit, len(rgb)) != (b'P6', b'2560 1440', b'255', 2560*1440*3):
                 raise RuntimeError('Unexpected guest framebuffer')
             pos = 3*(1180*2560+1710)
-            if (rgb[pos:pos+3].hex() == '142238') == visible:
+            background = '171e1a' if 'P16_INIT theme=forest ' in log() else '142238'
+            if (rgb[pos:pos+3].hex() == background) == visible:
                 capture('osd' if visible else 'osd-cleared')
                 return
             time.sleep(.12)
@@ -109,7 +110,7 @@ def exercise(proc, work, _, timeout):
         capture('native-bar')
         wait('P11_READY key=calc ', tap(540, 206))
         wait('P15_MIXED native-menu')
-        wait('SHELL_MENU 1', tap(160, 22))
+        wait('SHELL_MENU 1', tap(68, 22))
         time.sleep(.25)
         capture('native-menu')
         # The guest also opens each launcher via ewctl launch desktop.
@@ -145,7 +146,8 @@ def exercise(proc, work, _, timeout):
 
     # The UI uses physical keyboard events and filters both labels and aliases.
     wait('P11_READY key=terminal ', search('term', 'op=1 arg=9'))
-    wait('P14_RENDER key=terminal w=1280 h=1080', search('left', 'op=13 '))
+    half = 1272 if 'P23_CHROME ' in log() else 1280
+    wait(f'P14_RENDER key=terminal w={half} h=1080', search('left', 'op=13 '))
     osd(True)
     osd(False)
     wait('P11_READY key=network ', search('wifi', 'op=1 arg=14'))
@@ -153,18 +155,19 @@ def exercise(proc, work, _, timeout):
     wait('SHELL_WINDOW 8 0 ', key('alt', 'f4'))
     wait('SHELL_WINDOW 13 0 ', key('alt', 'f4'))
     wait('P11_READY key=notes ', search('biji', 'op=1 arg=1', chinese=True))
-    wait('P11_READY key=calc ', tap(675, 670))
-    frame(16, tap(310, 22))
+    wait('P11_READY key=calc ', tap(710 if 'P17_INIT ' in log() else 675, 670))
+    frame(16, tap(290, 22))
     capture('overview')
     wait('P15_ACTION source=16 op=15 ', tap(320, 360))
     wait('SHELL_WINDOW 0 0 ', key('alt', 'f4'))
-    wait('P14_SPACE space=2 move=0', tap(445,22))
-    wait('P14_SPACE space=1 move=0', tap(400,22))
-    frame(32, tap(990,22))
+    wait('P14_SPACE space=2 move=0', tap(158,22))
+    wait('P14_SPACE space=1 move=0', tap(114,22))
+    frame(32, tap(1090,22))
     capture('control')
-    wait('SHELL_DARK 1', tap(982,171))
+    dark = int('P16_INIT theme=forest ' in log())
+    wait(f'SHELL_DARK {1-dark}', tap(982,171))
     time.sleep(.35)
-    wait('SHELL_DARK 0', tap(982,171))
+    wait(f'SHELL_DARK {dark}', tap(982,171))
     time.sleep(.35)
     frame(64, tap(980,318))
     capture('notifications')

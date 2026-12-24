@@ -116,7 +116,8 @@ def exercise(proc, work, _, timeout):
         launcher = kind=='launcher'
         marker = ('SHELL_MENU 1' if launcher else 'SHELL_PANEL 1') if args.p12 else (
             'P15_FRAME epoch=\\d+ overlay='+('8' if launcher else '32')+' ')
-        return frame(click(390 if launcher else 1580),marker,0)
+        targets = (136, 2180) if 'P23_CHROME ' in log else (390, 1580)
+        return frame(click(targets[0 if launcher else 1]),marker,0)
 
     def close():
         frame(key('esc'),None if args.p12 else r'P15_FRAME epoch=\d+ overlay=0 ',1)

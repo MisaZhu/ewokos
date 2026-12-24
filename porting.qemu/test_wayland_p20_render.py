@@ -27,7 +27,7 @@ def exercise(proc, work, _, timeout):
     s = Seat(proc, work, timeout)
     s.wait(r'P20_RENDER backend=cpu g2d_node=[01]')
     s.wait('P11_READY key=terminal ', s.key('alt', 'ret'))
-    s.wait('P14_COMMIT app=9 x=0 y=184 w=2560')
+    s.wait('P14_COMMIT app=9 x=4 y=184 w=2552')
     time.sleep(.6)
     click(proc, (540, 1132))
     s.key('p')
@@ -84,9 +84,9 @@ def exercise(proc, work, _, timeout):
         raise RuntimeError('Lost terminal across load or idle periods')
     s.shot('restored')
     s.wait('P11_READY key=editor ', s.key('alt', 'e'))
-    s.wait('P18_PTY rows=12 cols=57 verified=1')
+    s.wait('P18_PTY rows=12 cols=56 verified=1')
     s.wait('P18_PTY rows=12 cols=63 verified=1', s.key('alt', 'equal'))
-    s.wait('P18_PTY rows=12 cols=57 verified=1', s.key('alt', 'minus'))
+    s.wait('P18_PTY rows=12 cols=56 verified=1', s.key('alt', 'minus'))
     print(f'PASS soak elapsed_s={time.monotonic()-start:.1f} loops={loops} and post-soak launch/resize')
 
 

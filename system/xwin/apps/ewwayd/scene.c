@@ -10,6 +10,7 @@
 #include <font/font.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include "shell-icons.h"
 
 int desktop_w=640, desktop_h=440, redraw;
 peer_t *focus;
@@ -63,7 +64,8 @@ void scene_constrain(peer_t *p) {
     int right=desktop_w-(int)p->w;
     grect_t head=wm_output(wm_output_at(p->x+p->w/2));
     int bottom=head.h-(int)p->h;
-    p->x=clamp(p->x,0,right>0 ? right:0);
+    int inset=p17_enabled() && right>=2*dp(2) ? dp(2):0;
+    p->x=clamp(p->x,inset,right>0 ? right-inset:0);
     int top=shell_enabled() ? title_height()+top_margin():title_height();
     if(shell_enabled() && bottom-dock_margin()>=top) bottom-=dock_margin();
     p->y=clamp(p->y,top,bottom>top ? bottom:top);
@@ -241,34 +243,54 @@ static word title_ink(peer_t *p) {
     return p==focus ? t->on_accent:t->ink;
 }
 
+/* Draw outside the client extent. In particular a titleless tile keeps
+ * the same focus indication and no text or input target is obscured. */
+static void frame_edge(graph_t *g,peer_t *p,int width,int height,int title) {
+    const ew_theme_t *t=theme_current();
+    int line=dp(p==focus ? 2:1);
+    word color=p==focus ? t->focus:t->border;
+    for(int i=1;i<=line;i++)
+        graph_rect(g,p->x-i,p->y-title-i,width+2*i,height+title+2*i,color);
+}
+
 static void paint_title(graph_t *g,peer_t *p,int width) {
     int h=title_height(),x=p->x,y=p->y-h,right=x+width;
-    title_frame(g,p,width,h,h);
-    int pad=4+theme_current()->gap;
+    const ew_theme_t *t=theme_current();
+    if(p17_enabled()) {
+        graph_fill_rect(g,x,y,width,h,t->surface);
+        graph_fill_rect(g,x,y+h-dp(1),width,dp(1),t->border);
+    } else title_frame(g,p,width,h,h);
+    int pad=4+t->gap;
     int count=three_controls(width) ? 3:width>=h;
     int room=width-count*h-dp(pad*2);
     if(p->conn->mode==WM_TILED && p->conn->tab_count>1) {
         char label[32];
         snprintf(label,sizeof(label),"%d/%d",p->conn->tab_index+1,p->conn->tab_count);
-        graph_fill_round(g,x+dp(3),y+dp(3),h+dp(6),h-dp(6),dp(6),0xff226bb4);
+        graph_fill_round(g,x+dp(3),y+dp(3),h+dp(6),h-dp(6),dp(6),t->accent);
         shell_heading(g,ui_logical(x)+6,ui_logical(y+(h-sp(14))/2)-2,
-                      ui_logical(h),label,14,0xffffffff);
+                      ui_logical(h),label,14,t->on_accent);
         x+=h+dp(12);
         room-=h+dp(12);
     }
+    if(p17_enabled() && room>dp(88) && p->conn->app>0 && p->conn->app<=EW_APP_COUNT) {
+        int side=dp(22);
+        shell_glyph(g,(grect_t){x+dp(pad),y+(h-side)/2,side,side},p->conn->app);
+        x+=dp(30);
+        room-=dp(30);
+    }
+    word ink=p17_enabled() ? (p==focus ? t->ink:t->muted):title_ink(p);
     if(room>=dp(16)) {
         const char *s=p->conn->title[0] ? p->conn->title:"Wayland";
         shell_heading(g,ui_logical(x)+pad,ui_logical(y+(h-sp(16))/2)-2,
-                      ui_logical(room),s,16,title_ink(p));
+                      ui_logical(room),s,16,ink);
     }
     for(int i=0;i<count;i++) {
         int cx=right-h*i-h/2,cy=y+h/2;
         int part=i==0 ? CLOSE:i==1 ? MAXIMIZE:MINIMIZE;
         int pressed=highlight==p && highlighted==part;
-        if(!i || pressed)
-            graph_fill_circle(g,cx,cy,dp(14),i ? 0xff2879da:pressed ? 0xffff726b:0xffc94c51);
-        word glyph=pressed ? 0xffffffff:title_ink(p);
-        int line=dp(2),r=dp(10);
+        if(pressed) graph_fill_round(g,cx-dp(14),cy-dp(14),dp(28),dp(28),dp(6),i ? t->accent:0xffae343d);
+        word glyph=pressed ? (i ? t->on_accent:0xffffffff):ink;
+        int line=dp(1)+1,r=dp(7);
         if(part==MINIMIZE) graph_fill_rect(g,cx-r,cy+dp(5),2*r,line,glyph);
         else if(part==MAXIMIZE) {
             int d=p->conn->mode && p->conn->mode!=WM_TILED ? dp(4):0;
@@ -278,10 +300,10 @@ static void paint_title(graph_t *g,peer_t *p,int width) {
                 if(d) graph_rect(g,cx-r+j+d,cy-r+j,side,side,glyph);
             }
         } else {
-            r=dp(7);
-            for(int j=-line/2;j<=line/2;j++) {
-                graph_line(g,cx-r,cy-r+j,cx+r,cy+r+j,0xffffffff);
-                graph_line(g,cx-r,cy+r+j,cx+r,cy-r+j,0xffffffff);
+            r=dp(6);
+            for(int j=-line/2;j<line-line/2;j++) {
+                graph_line(g,cx-r,cy-r+j,cx+r,cy+r+j,glyph);
+                graph_line(g,cx-r,cy+r+j,cx+r,cy-r+j,glyph);
             }
         }
     }
@@ -406,9 +428,11 @@ int desktop_mouse(int x,int y,int down) {
                 edge_preview=head;
                 edge_preview.y+=top_margin();
                 edge_preview.h-=top_margin()+(head.y+head.h==desktop_h ? dock_margin():0);
-                if(y>head.y+edge && !wm_snap_pair(grab,wm_output_at(x),left ? WM_LEFT:WM_RIGHT,&edge_preview)) {
+                if(y<=head.y+edge) edge_preview=framed_bounds(edge_preview);
+                else if(!wm_snap_pair(grab,wm_output_at(x),left ? WM_LEFT:WM_RIGHT,&edge_preview)) {
                     if(left) edge_preview.w/=2;
                     else { edge_preview.x+=head.w/2; edge_preview.w-=head.w/2; }
+                    edge_preview=framed_bounds(edge_preview);
                 }
                 if(p17_enabled()) klog("P17_SNAP preview=%d x=%d w=%d\n",
                     y<=head.y+edge ? WM_MAX:left ? WM_LEFT:WM_RIGHT,edge_preview.x,edge_preview.w);
@@ -489,6 +513,8 @@ void scene_clip(graph_t *g,grect_t r) {
         }
         int decorated=!fullscreen && (!covered || i!=start) &&
                       (p->conn->mode!=WM_TILED || !p17_titles_hidden());
+        if(!fullscreen && p17_enabled() && (!covered || i!=start))
+            frame_edge(g,p,width,height,decorated ? title_height():0);
         if(decorated && dpi_active()) {
             paint_title(g,p,width);
         } else if(decorated) {

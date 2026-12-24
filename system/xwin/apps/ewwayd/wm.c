@@ -74,6 +74,7 @@ grect_t wm_bounds(peer_t *p) {
         if(mode==WM_RIGHT) { r.x+=half; r.w-=half; }
         else r.w=half;
     }
+    r=framed_bounds(r);
     int top=title_height()+(shell_enabled() ? top_margin():0);
     r.h-=top+(shell_enabled() && r.y+r.h==desktop_h ? dock_margin():0);
     r.y+=top;

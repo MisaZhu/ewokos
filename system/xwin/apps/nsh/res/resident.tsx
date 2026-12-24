@@ -37,7 +37,88 @@ function button(x,y,w,h,text,op,arg=0,active=false,selected=false) {
   label(x+5,y,w-10,h,text,active?white:op?c.ink:c.muted,15,true);
   if(op)hit(x,y,w,h,op,arg,selected);
 }
+// Keep native slots when either half of the bar is in fallback. The full
+// resident pair instead shares this geometry and compositor-owned hit map.
+function unified() { return W>=352 && (s.modules&(RS_BAR|RS_SPACES))===(RS_BAR|RS_SPACES); }
+function centerWidth() { return W>=1056?228:W>=790?152:W>=500?76:0; }
 function TopBar() {
+  if(!unified())return <MixedBar/>;
+  const h=s.bar,cy=floor(h/2),cw=centerWidth(),cx=floor((W-cw)/2);
+  box(0,0,W,h,navy);
+  box(0,h-1,W,1,classic?barCard:c.line);
+  // 0..44 is reserved for the native guide even when the shell is busy.
+  icon(55,cy-12,24,0);
+  hit(44,0,48,h,RA_OPEN,RS_LAUNCHER);
+  const power=s.battery<0?'':(s.charging>0?'+':'')+s.battery+'%';
+  const clock=s.clock||'--:--';
+  const plugin=[s.plugin_clock?clock:'',s.plugin_battery?power:''].filter(Boolean).join(' ');
+  if(cw) {
+    const date=(s.date||'').replace(/^\d{4}-/,'').replace('-',' / ');
+    const value=plugin?[cw>146?s.plugin_label:'',plugin].filter(Boolean).join('  '):
+                [cw>146?date:'',clock].filter(Boolean).join('    ');
+    label(cx,0,cw,h,value,barInk,cw>146?16:14,true);
+    hit(cx,0,cw,h,RA_OPEN,RS_CONTROL);
+  }
+  const compact=W<660,keys=compact?44:88,ime=compact?44:64;
+  const end=W-keys-ime, start=max(cw?cx+cw:180,end-(compact?54:254));
+  if(end-start>=38) {
+    const r=end-23;
+    const value=cw?[end-start>174?s.network:'',end-start>106?power:''].filter(Boolean).join('   '):'';
+    if(value)label(start+4,0,end-start-50,h,value,barInk,14,true);
+    for(let i=0;i<2;i++){
+      const y=cy-5+i*9;
+      box(r-9,y,18,2,barInk);
+      box(r-6+i*7,y-2,5,6,barInk,2);
+    }
+    if(s.unread&&s.keyboard>=0)box(r+8,cy-13,7,7,blue,3);
+    hit(start,0,end-start,h,RA_OPEN,RS_CONTROL);
+  }
+  label(end,0,ime,h,s.ime?tr('PY','中'):'ABC',classic?ice:c.accent,14,true);
+  hit(end,0,ime,h,RA_IME);
+  const x=W-keys;
+  if(s.keyboard===1)box(x+4,4,keys-8,h-8,blue,7);
+  const ink=s.keyboard===1?white:barInk;
+  if(s.keyboard<0) {
+    // When no client accepts text, expose notification history rather
+    // than a second launcher button.
+    const mid=x+keys/2;
+    box(mid-10,cy-8,20,16,ink,3);
+    box(mid-8,cy-6,16,12,navy,1);
+    box(mid-5,cy-3,10,2,ink);
+    box(mid-5,cy+1,7,2,ink);
+    if(s.unread)box(mid+7,cy-12,7,7,blue,3);
+  } else if(!compact)label(x,0,keys,h,s.keyboard?tr('Hide','收起'):tr('Keyboard','键盘'),ink,14,true);
+  else {
+    box(x+11,cy-8,22,16,ink,3);
+    box(x+13,cy-6,18,12,s.keyboard===1?blue:navy,2);
+    for(let i=0;i<4;i++)box(x+15+i*4,cy-3,2,2,ink);
+    box(x+17,cy+2,10,2,ink);
+  }
+  hit(x,0,keys,h,s.keyboard<0?RA_OPEN:RA_KEYBOARD,s.keyboard<0?RS_NOTICES:0);
+}
+function Workspaces() {
+  if(!unified())return <MixedSpaces/>;
+  const h=s.bar,cy=floor(h/2),cw=centerWidth(),edge=cw?floor((W-cw)/2):182;
+  const mode=s.modes[s.workspace],wide=edge>=386,modeWidth=wide?106:44;
+  const count=min(s.spaces.length,max(0,floor((edge-92-44-modeWidth)/44)));
+  const start=max(0,min(s.workspace-floor(count/2),s.spaces.length-count));
+  for(let i=start;i<start+count;i++) {
+    const x=92+44*(i-start),active=i===s.workspace;
+    if(active)box(x+6,cy-13,32,26,blue,7);
+    else if(s.windows.some(win=>win.space===i+1))box(x+17,h-6,10,2,blue);
+    label(x,0,44,h,String(i+1),active?white:barInk,15,true);
+    hit(x,0,44,h,RA_SPACE,i+1);
+  }
+  const x=92+44*count;
+  // Four panes for Overview. Draw strokes directly, independent of symbol fonts.
+  const ink=s.overlay===RS_OVERVIEW?blue:barInk;
+  for(let j=0;j<4;j++)box(x+13+(j%2)*10,cy-9+floor(j/2)*10,8,8,ink,2);
+  hit(x,0,44,h,RA_OPEN,RS_OVERVIEW);
+  label(x+44,0,modeWidth,h,wide?tr(modes[mode],names[mode])+'  ›':(s.workspace+1)+' ›',
+        classic?ice:c.accent,14,true);
+  hit(x+44,0,modeWidth,h,RA_OPEN,RS_SPACES);
+}
+function MixedBar() {
   const h=s.bar;
   box(0,0,W,h,navy);
   icon(12,(h-26)/2,26,0);
@@ -78,7 +159,7 @@ function TopBar() {
         s.keyboard?tr('Hide keys','收起键盘'):tr('Keyboard','键盘'),s.keyboard===1?white:barInk,15,true);
   hit(W-right,0,right-8,h,s.keyboard<0?RA_OPEN:RA_KEYBOARD,s.keyboard<0?RS_LAUNCHER:0);
 }
-function Workspaces() {
+function MixedSpaces() {
   const h=s.bar;
   if(W>=752)for(let i=0;i<min(s.spaces.length,W>=976?4:2);i++){
     const x=378+46*i;
@@ -95,22 +176,27 @@ function Workspaces() {
 function Dock() {
   const list=s.icons.filter(id=>id>0);
   if(!list.length)return;
-  const tablet=s.dock===100,size=tablet?56:48,cell=tablet?82:70;
+  const tablet=s.dock===100,size=tablet?52:42,cell=tablet?82:70;
   let cap=max(1,floor((W-32)/cell));
   if(list.length>cap)cap=max(1,floor((W-128)/cell));
   const pages=Math.ceil(list.length/cap),start=mod(s.dock_page,pages)*cap;
   const visible=list.slice(start,start+cap),left=floor((W-visible.length*cell)/2);
   const extra=pages>1?56:10,base=H-(tablet?56:50),half=cell/2-1;
-  box(left-extra,base-half,visible.length*cell+2*extra,half*2,c.paper,22);
+  const x0=left-extra,width=visible.length*cell+2*extra;
+  box(x0,base-half,width,half*2,c.line,16);
+  box(x0+1,base-half+1,width-2,half*2-2,c.paper,15);
   if(pages>1) {
     button(left-48,base-24,44,48,'‹',RA_PAGE,-1);
     button(W-left+4,base-24,44,48,'›',RA_PAGE,1);
   }
   visible.forEach((id,i)=>{
     const x=left+cell/2+i*cell;
-    if(s.focused===id)box(x-size/2-5,base-size/2-6,size+10,size+8,c.card,13);
+    if(s.focused===id)box(x-cell/2+4,base-half+4,cell-8,half*2-8,c.card,12);
     icon(x-size/2,base-size/2-2,size,id);
-    if(has(s.running|s.starting,id))box(x-9,base+size/2,18,4,has(s.starting,id)?0xffd48c26:c.accent,2);
+    if(has(s.running|s.starting,id)) {
+      const w=s.focused===id?20:8;
+      box(x-w/2,base+half-9,w,3,has(s.starting,id)?c.muted:c.accent,1);
+    }
     if(s.instances[id-1]>1) {
       box(x+10,base-30,22,22,blue,11);
       label(x+10,base-30,22,22,String(s.instances[id-1]),white,13,true);
@@ -237,12 +323,13 @@ function Overview() {
     const row=floor(i/cols),inRow=min(cols,list.length-row*cols);
     const x=floor((W-inRow*cell)/2)+(i%cols)*cell+4,y=top+row*rh,w=cell-8,h=rh-8;
     const active=i===selected;
-    box(x,y,w,h,active?blue:barCard,12);
+    box(x,y,w,h,active?blue:c.line,12);
+    box(x+2,y+2,w-4,h-4,barCard,10);
     box(x+6,y+6,w-12,h-48,navy,8);
     preview(x+8,y+8,w-16,h-52,win.id);
     const text=win.title||(apps[win.app-1]?title(apps[win.app-1]):'Wayland');
     if(win.app)icon(x+10,y+h-34,26,win.app);
-    label(x+44,y+h-42,w-56,40,win.space+'   '+text+(win.minimized?'  —':''),active?white:barInk);
+    label(x+44,y+h-42,w-56,40,win.space+'   '+text+(win.minimized?'  —':''),barInk);
     hit(x,y,w,h,RA_PICK,win.id,active);
   });
   if(pages>1){
@@ -253,9 +340,9 @@ function Overview() {
   const step=min(144,floor((W-16)/s.spaces.length));
   s.spaces.forEach((name,i)=>{
     const x=(W-step*s.spaces.length)/2+i*step,y=H-78,active=i===s.workspace;
-    box(x+2,y,step-4,70,active?blue:c.card,9);
+    box(x+2,y,step-4,70,active?blue:c.line,9);
     preview(x+7,y+5,step-14,38,-i-1);
-    label(x+4,y+43,step-8,24,(i+1)+' '+name,active?white:c.ink,14,true);
+    label(x+4,y+43,step-8,24,(i+1)+(step>=100?' '+name:''),active?white:c.ink,14,true);
     hit(x,y,step,70,RA_SPACE,i+1);
   });
 }
