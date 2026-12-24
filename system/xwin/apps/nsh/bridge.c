@@ -760,7 +760,7 @@ void p16_theme(const ew_theme_t *t) {
     JSValue value=JS_NewObject(ctx);
 #define TOKEN(name) JS_SetPropertyStr(ctx,value,#name,JS_NewUint32(ctx,t->name))
     TOKEN(id); TOKEN(dark); TOKEN(preview); TOKEN(gap); TOKEN(font); TOKEN(radius);
-    TOKEN(shadow); TOKEN(icons); TOKEN(bg); TOKEN(surface); TOKEN(ink);
+    TOKEN(shadow); TOKEN(icons); TOKEN(wallpaper); TOKEN(bg); TOKEN(surface); TOKEN(ink);
     TOKEN(muted); TOKEN(accent); TOKEN(on_accent); TOKEN(focus); TOKEN(border);
     TOKEN(terminal_fg); TOKEN(terminal_bg); TOKEN(cursor); TOKEN(selection);
     TOKEN(editor_bg); TOKEN(editor_fg);

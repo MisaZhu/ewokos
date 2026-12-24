@@ -384,9 +384,13 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
 }
 #include "../ewwayd/dpi-prefs.h"
 #include "../ewwayd/desktop-client.h"
+#include "p25-settings.inc"
 enum { DOCUMENTS,TERMINAL,SETTINGS,CALENDAR,NOTES };
 static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,const char *value) {
     if(mode==SETTINGS) {
+        if(!strcmp(op,"prefs")) return pref_query(ctx);
+        if(!strcmp(op,"pref") || !strcmp(op,"shortcut") || !strcmp(op,"customize"))
+            return pref_change(ctx,op,arg,value);
         if(!strcmp(op,"theme")) {
             unsigned action=!strcmp(arg,"preview") ? DESK_THEME_PREVIEW:
                 !strcmp(arg,"apply") ? DESK_THEME_APPLY:

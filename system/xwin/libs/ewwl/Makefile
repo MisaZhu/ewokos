@@ -68,3 +68,5 @@ changed-p5-mode:
 	@mkdir -p $(ARCH)
 	@echo "$(P5_MODE)" > $(P5_CONFIG)
 endif
+
+$(ARCH)/ewwl.o: ../../apps/ewwayd/settings-api.h ../../apps/ewwayd/shortcuts.h

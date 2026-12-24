@@ -53,6 +53,9 @@ int ewwl_printable(int evdev,int mods);
 void ewwl_confirm_close(ewwl_t *window,int enable);
 /* For the focused native Settings client only. Query with kind=-1 or set
  * kind=0 (theme), 1 (volume), 2 (brightness). Readback via EWWL_SETTINGS. */
+/* Accepted requests return 1. The optional response buffer is copied
+ * synchronously. Unrelated events remain in the window queue. */
+int ewwl_preferences(ewwl_t *window,unsigned action,unsigned value,const char *binding,void *out,unsigned size);
 int ewwl_settings(ewwl_t *window,int kind,int value);
 void ewwl_close(ewwl_t *window);
 int ewwl_width(const ewwl_t *window);

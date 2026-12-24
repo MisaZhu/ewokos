@@ -238,6 +238,8 @@ static int p11_resources(int app) {
            ((app!=FIRST_DAILY && app!=11) || installed(P11_FILE("documents.tsx")));
 }
 
+static int clock_only;
+static void preferences_init(void);
 #include "modes.inc"
 #include "recovery.inc"
 static void spaces_init(void);
@@ -252,6 +254,7 @@ void shell_init(void) {
     spaces_init();
     if(p17_enabled()) {
         p17_shortcuts_init();
+        preferences_init();
         klog("P23_CHROME bar=%d title=%d gap=%d\n",bar_height(),title_height(),tile_gap());
     }
     if(p17_enabled()) resume_load();
@@ -617,6 +620,7 @@ int shell_identify(peer_t *p,const char *id) {
     if(i==DESKTOP_APP && (!desktop_available || !token || !l->pid)) return -1;
     if(token && (token!=l->token || pid!=(word)l->pid || l->cancel)) return -1;
     if(l->pid && (pid!=(word)l->pid || l->token!=token || l->cancel)) return -1;
+    c->settings_authorized=i==SETTINGS_APP && token && l->pid;
     if(token) l->token=0;
     c->app=i+1;
     c->app_pid=pid;
@@ -694,7 +698,11 @@ void shell_window(peer_t *p,int mapped) {
     if(mapped) {
         if(next_window>=0x7fffffff) next_window=0;
         c->resident_id=++next_window;
-    } else c->resident_id=0;
+    } else {
+        c->resident_id=0;
+        if(c->settings_authorized && theme_current()->preview)
+            theme_action(DESK_THEME_CANCEL,0);
+    }
     if(!c->app) return;
     int i=(int)c->app-1;
     if(i==DESKTOP_APP) {
@@ -864,7 +872,7 @@ static int activate(unsigned op,int app) {
         return 1;
     }
     if(getentropy(&l->token,sizeof(l->token)) || !l->token) {
-        if(app==DESKTOP_APP) { show(app,"Panel token failed. Retry",4000); return 0; }
+        if(app==DESKTOP_APP || (app==SETTINGS_APP && p17_enabled())) { show(app,"Launch token failed. Retry",4000); return 0; }
         l->token=l->id;
     }
     int pid=fork();
@@ -1297,6 +1305,7 @@ static int tool;
 static void tools_show(int page);
 #include "shortcuts.inc"
 #include "tools.inc"
+#include "settings.inc"
 
 static void policy_tick(uint64_t now) {
     if(!native_mode) return;

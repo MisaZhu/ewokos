@@ -125,3 +125,5 @@ changed-p5-mode:
 	@mkdir -p $(ARCH)
 	@echo "$(P5_MODE)" > $(P5_CONFIG)
 endif
+
+$(ARCH)/p11_daily.o: p25-settings.inc ../ewwayd/settings-api.h ../ewwayd/shortcuts.h ../ewwayd/app-registry.h $(BUILD_DIR)/include/ewwl.h

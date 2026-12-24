@@ -65,7 +65,7 @@ typedef struct connection {
     word selection_serial, offered, offers[8];
     int fd, received;
     struct { int fd; unsigned offset; } outgoing[OUTPUT_FDS];
-    unsigned nfd,app,app_pid,app_uuid,start_id;
+    unsigned nfd,app,app_pid,app_uuid,start_id,settings_authorized;
     uint64_t handshake,stalled;
     word input[1024], output[2048];
     unsigned used, queued;

@@ -356,6 +356,7 @@ int selection_request(peer_t *p,unsigned kind,word id,unsigned op,const word *a,
     }
     if(kind==EW_TEXT) {
 #ifndef EWWAYD_LEGACY
+        if(op==DESK_PREFS) return shell_preferences(p,a,n);
         if(op==DESK_CONTROL) return desktop_request(p,a,n);
 #endif
         if(op==4 || op==5) return shell_settings(p,op,a,n);

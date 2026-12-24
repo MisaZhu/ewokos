@@ -1,5 +1,6 @@
 #include "ewwl.h"
 #include "../../apps/ewwayd/desktop-api.h"
+#include "../../apps/ewwayd/settings-api.h"
 #define THEME_NONCE 0x54484d45u
 #include <sys/un.h>
 #include <sys/mman.h>
@@ -36,6 +37,9 @@ typedef struct {
     word input[1024];
     unsigned char output[8192];
     int want_touch,want_theme;
+    word pref_nonce;
+    int pref_wait,pref_result;
+    pref_state_t *pref_out;
     struct { word surface; int id,x,y; } touches[10];
     word globals[GESTURE+1], next, pointer, keyboard;
     int bound, xrgb, seat, keymap;
@@ -736,6 +740,15 @@ static int route(ewwl_t *reader,word id,unsigned op,const word *a,unsigned n) {
         target=d->pointer;
         if(op==1) d->pointer=0;
     }
+    if(id==TEXT && op==DESK_PREFS) {
+        CHECK(n>=2);
+        if(!d->pref_wait || a[0]!=d->pref_nonce) return 0;
+        CHECK(n==2+(a[1] && d->pref_out ? sizeof(pref_state_t)/4:0));
+        if(a[1] && d->pref_out) memcpy(d->pref_out,a+2,sizeof(pref_state_t));
+        d->pref_result=a[1]==1;
+        d->pref_wait=0;
+        return 0;
+    }
     if(id==TEXT && op==DESK_DOCUMENT) {
         ewwl_event_t e={.type=EWWL_DOCUMENT};
         CHECK(n>=2 && a[0]>=2 && a[0]<=sizeof(e.text) && (a[0]+3)/4==n-1);
@@ -788,7 +801,7 @@ static int route(ewwl_t *reader,word id,unsigned op,const word *a,unsigned n) {
 static int pump(ewwl_t *c) {
     display_t *d=c->d;
     CHECK(!flush(c));
-    for(unsigned i=0;i<32 && !c->head;i++) {
+    for(unsigned i=0;i<32 && (!c->head || d->pref_wait);i++) {
         unsigned bytes=d->used>=8 ? d->input[1]>>16:8;
         CHECK(bytes>=8 && bytes<=sizeof(d->input) && !(bytes%4));
         if(d->used<bytes) {
@@ -802,6 +815,29 @@ static int pump(ewwl_t *c) {
         memmove(d->input,(char*)d->input+bytes,d->used);
     }
     return flush(c);
+}
+
+int ewwl_preferences(ewwl_t *c,unsigned action,unsigned value,const char *binding,void *out,unsigned size) {
+    if(!c || c->base || !c->focus || !live(c) || !c->d->globals[TEXT] ||
+       c->d->pref_wait || (binding && strlen(binding)>=CHORD_MAX)) return 0;
+    if(action==PREF_GET ? !out || size!=sizeof(pref_state_t):out || size) return 0;
+    display_t *d=c->d;
+    if(!++d->pref_nonce) d->pref_nonce++;
+    pref_request_t r={d->pref_nonce,action,value,{0}};
+    if(binding) strcpy(r.binding,binding);
+    if(queue(c,TEXT,DESK_PREFS,(const word*)&r,sizeof(r)/4)) return 0;
+    d->pref_out=out;
+    d->pref_wait=1;
+    d->pref_result=0;
+    uint64_t deadline=kernel_tic_ms(0)+500;
+    do {
+        if(pump(c)<0) { d->failed=1; break; }
+        if(!d->pref_wait) break;
+        usleep(1000);
+    } while(kernel_tic_ms(0)<deadline);
+    d->pref_out=NULL;
+    d->pref_wait=0;
+    return d->pref_result;
 }
 
 int ewwl_poll(ewwl_t *c,ewwl_event_t *e) {
