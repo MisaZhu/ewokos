@@ -337,6 +337,7 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
 #include "../ewwayd/dpi-prefs.h"
 #include "../ewwayd/desktop-client.h"
 #include "p25-settings.inc"
+#include "p28-notes.inc"
 enum { DOCUMENTS,TERMINAL,SETTINGS,CALENDAR,NOTES };
 static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,const char *value) {
     if(mode==SETTINGS) {
@@ -396,7 +397,7 @@ static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,co
         *paste=0;
         return s;
     }
-    if(mode==DOCUMENTS) {
+    if(mode==DOCUMENTS || mode==NOTES) {
         if(!strcmp(op,"dirty")) {
             changed=*arg=='1';
             ewwl_confirm_close(p11_window(),changed);
@@ -406,6 +407,7 @@ static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,co
             int n=closing; closing=0;
             return JS_NewBool(ctx,n);
         }
+        if(mode==NOTES)return note_request(ctx,op,arg,value);
         return files(ctx,op,arg,value);
     }
     return JS_NULL;
