@@ -495,7 +495,8 @@ function App() {
       </View>
     </View>;
   }
-  return <View style={{flex:1,backgroundColor:modern?bg:surface}} onKeyDown={e=>{
+  return <View style={{flex:1,backgroundColor:modern?bg:surface}}
+    captureKeys={modal()||query()||selected()?["escape"]:[]} onKeyDown={e=>{
     if(e.key==="escape"){if(modal())modal.set("");else if(query()){query.set("");reset();}else selected.set("");}
   }}>
     {toolbar()}
