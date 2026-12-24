@@ -2,6 +2,7 @@
 #define	_SYS_SOCKET_H	
 
 #include <stdint.h>
+#include <sys/uio.h>
 #include <netinet/in.h>
 
 #define SOL_SOCKET  0xFFFF
@@ -10,6 +11,7 @@
 #define SO_RCVTIMEO 0x1006
 #define SO_ERROR    0x1007
 #define SO_KEEPALIVE 0x0008
+#define SO_TYPE      0x1008
 #define SO_BROADCAST 0x1003
 #define SO_LINGER    0x1004
 #define SO_RCVBUF    0x1009
@@ -149,6 +151,8 @@ struct msghdr {
 
 #define AF_UNSPEC 0
 #define AF_UNIX   1
+#define AF_LOCAL  AF_UNIX
+#define PF_UNIX   AF_UNIX
 #define AF_INET   2
 /* Address-family constants only: the netd stack is IPv4-only and has no
  * unix-domain transport; code may still reference these in comparisons. */
