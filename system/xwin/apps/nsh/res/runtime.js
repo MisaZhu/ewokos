@@ -1285,7 +1285,19 @@
     const end=band?band[1]:Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/(extent*density))+12));
     const children=[];
     if(p.header) children.push(p.header);
-    if(start) children.push(h(View,{style:{height:start*extent}}));
+    // The layout bridge bounds each dimension to signed 16-bit pixels.
+    // Keep oversize spacers in one gap-free flex group so a deep HiDPI
+    // scroll cannot lose the leading rows or collapse the trailing extent.
+    function spacer(count) {
+      const height=count*extent;
+      const limit=Math.floor(32760/density);
+      if(height<=limit)return h(View,{style:{height}});
+      const parts=Math.ceil(height/limit);
+      if(!Number.isFinite(parts)||parts>4096)throw new RangeError("list extent out of range");
+      return h(View,{},Array.from({length:parts},(_,i)=>
+        h(View,{style:{height:Math.min(limit,height-limit*i)}})));
+    }
+    if(start) children.push(spacer(start));
     for(let r=start;r<end;r++) {
       const cells=[];
       for(let col=0;col<columns;col++) {
@@ -1295,7 +1307,7 @@
       }
       children.push(columns===1 ? cells[0] : h(View,{style:{flexDirection:"row",gap}},cells));
     }
-    if(rows>end) children.push(h(View,{style:{height:(rows-end)*extent}}));
+    if(rows>end) children.push(spacer(rows-end));
     if(!count) children.push(p.empty);
     if(p.footer) children.push(p.footer);
     if(embedded)return h(View,{style:p.contentStyle,__list:true},children);

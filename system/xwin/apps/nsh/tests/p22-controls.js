@@ -55,6 +55,9 @@ if(app==="files"){
   assert.equal(visible.length,17);
   assert.equal(visible[16].props.__item,16);
   assert(list.find(n=>n.props.touchScroll && n.props.nativeRows));
+  const chunks=list.filter(n=>n.args[11]>1000);
+  assert(chunks.every(n=>n.args[11]<=32767));
+  assert.equal(chunks.reduce((sum,n)=>sum+n.args[11],0),(4096-17)*100);
   return;
 }
 target=list.find(n=>n.type==="Input").id;
