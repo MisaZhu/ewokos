@@ -101,7 +101,8 @@ python3 -B prepare.py --baseline "$BASE" --sdk "$SDK" --desktop-v2-root "$ROOT" 
 (cd "$OUT" && shasum -a 256 -c SHA256SUMS)
 ```
 
-The builder pins both file digests. The generated `stage` tree contains only
+The builder pins both file digests and rejects an older fixed-size process
+table SDK using the compiled UUID accessor. The generated `stage` tree contains only
 the five additions needed on the offline image. Install as root:root, directories
 and executables 0755 and /etc files 0644. Require the original root-owned 0755
 shell (207256 bytes), an early pcied owner, no cap.json, and no other numbered

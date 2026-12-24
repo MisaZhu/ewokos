@@ -2,6 +2,7 @@
 import argparse
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 import subprocess
 
@@ -135,6 +136,14 @@ def main():
         (out / "wl_keep").write_text("wayland-p10\n")
         files.append("wl_keep")
     if args.desktop_v2_root:
+        # Reject an otherwise link-compatible old BSP SDK. Its process
+        # table has a different UUID offset and a fixed task limit.
+        disassembly = subprocess.check_output([
+            "aarch64-none-elf-objdump", "-d", "--disassemble=proc_check_uuid",
+            out / launcher], text=True)
+        if ("<sys_get_max_task_num>" not in disassembly or
+                not re.search(r"\bldr\s+w\d+,\s*\[x\d+,\s*#40\]", disassembly)):
+            raise ValueError("Desktop 2 requires the Gaokun3 dynamic process-table ABI")
         # wl_status is a diagnostic tool, not a boot dependency.
         for name in files:
             if name == "wl_status":
