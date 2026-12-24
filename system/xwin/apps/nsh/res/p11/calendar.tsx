@@ -55,7 +55,7 @@ function App() {
     </View>
     <Row style={{height:24,gap}}>{week.map((v,i)=>
       <Label key={i} size={14} muted text={v} style={{flex:1,textAlign:"center"}}/>)}</Row>
-    {[0,1,2,3,4,5].map(r=><Row key={r} style={{gap}}>
+    {[0,1,2,3,4,5].map(r=><Row key={r} style={{gap,height:tile}}>
       {[0,1,2,3,4,5,6].map(i=>{
         const d=r*7+i-start+1;
         if(d<1||d>lens[m])return <View key={i} style={{flex:1}}/>;
