@@ -85,13 +85,17 @@ def scenario(proc, work, _, timeout):
 
     time.sleep(.6)
     x, y, w, h, _ = tiles[12]
-    click(proc, (x+w//2, y+h-96))
+    # At 200%, P28 starts the first row at y+124 after its 52dp tab
+    # strip and text padding. Keep the gutter, active tab and focus border
+    # outside the sample so they cannot stand in for typed text or a caret.
+    line = (x+76, y+116, 180, 64, 0)
+    click(proc, (x+w//2, y+140))
     time.sleep(.3)
-    empty = region(frame(), tiles[12])
+    empty = region(frame(), line)
     for ch in 'ewok':
         key(ch)
     time.sleep(.4)
-    draft = region(frame(), tiles[12])
+    draft = region(frame(), line)
     if sum(a != b for a, b in zip(empty, draft)) < 300:
         raise RuntimeError('Editor did not accept input')
     samples = {}
@@ -119,7 +123,6 @@ def scenario(proc, work, _, timeout):
                 raise RuntimeError(f'{name} pixels {counts}, bar {accent.hex()}, focus {focus.hex()}')
         # The two acknowledgements (Alt+2 and the guest's switch back)
         # restore focus and clear selection. The draft must still be there.
-        line = (x+24, y+160, 180, 128, 0)
         content = region(data, line)
         if content.count(focus) < 48:
             raise RuntimeError(f'{name}: editor cursor missing')
