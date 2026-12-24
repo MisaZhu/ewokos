@@ -27,14 +27,18 @@ private:
     static int limit(int x,int lo,int hi) { return x<lo?lo:x>hi?hi:x; }
     struct Screen {
         Cell *data;
-        int rows,cols,capacity,first,lines,offset,x,y,saveX,saveY,top,bottom;
+        int rows,cols,stride,capacity,first,lines,offset,x,y,saveX,saveY,top,bottom,desired;
         bool pending,wrapped[MaxRows+History];
         Ink saved;
         int index(int y) const { return (first+y+capacity)%capacity; }
-        Cell *line(int y) const { return data+index(y)*cols; }
+        Cell *line(int y) const { return data+index(y)*stride; }
         void moveLine(int to,int from) {
-            memcpy(line(to),line(from),cols*sizeof(Cell));
+            memcpy(line(to),line(from),stride*sizeof(Cell));
             wrapped[index(to)]=wrapped[index(from)];
+        }
+        void forgetRight(int row) {
+            memset(line(row)+cols,0,(stride-cols)*sizeof(Cell));
+            wrapped[index(row)]=false;
         }
         static void repair(Cell *p,int cols) {
             for(int i=0;i<cols;i++) {
@@ -43,7 +47,10 @@ private:
             }
         }
         bool allocate(const Screen &old,int h,int w,int back) {
-            data=(Cell*)calloc((h+back)*w,sizeof(Cell));
+            // Keep the largest width reached by this tab. The extra cell
+            // stores a wide lead hidden by a cut between its two columns.
+            stride=w+1>old.stride?w+1:old.stride;
+            data=(Cell*)calloc((h+back)*stride,sizeof(Cell));
             if(!data)return false;
             rows=h; cols=w; capacity=h+back; bottom=h-1;
             // Shrink below the caret first. Preserve clipped rows above it
@@ -52,15 +59,21 @@ private:
                 -limit(h-old.rows,0,old.lines);
             lines=limit(old.lines+delta,0,back);
             offset=limit(old.offset,0,lines);
-            x=limit(old.x,0,w-1); y=limit(old.y-delta,0,h-1);
-            saveX=limit(old.saveX,0,w-1); saveY=limit(old.saveY-delta,0,h-1);
+            int column=old.desired?old.desired:old.x+int(old.pending);
+            x=limit(column,0,w-1); y=limit(old.y-delta,0,h-1);
+            desired=column>=w?column:0;
+            pending=column>=w;
+            saveX=old.saveX; saveY=limit(old.saveY-delta,0,h-1);
             saved=old.saved;
-            pending=old.pending && old.cols==w;
-            int n=w<old.cols?w:old.cols;
             for(int i=-lines;i<h && i+delta<old.rows;i++) {
-                memcpy(line(i),old.line(i+delta),n*sizeof(Cell));
-                repair(line(i),w);
-                wrapped[index(i)]=w==old.cols && old.wrapped[old.index(i+delta)];
+                Cell *dst=line(i),*src=old.line(i+delta);
+                memcpy(dst,src,(old.stride-1)*sizeof(Cell));
+                if(src[old.stride-1].ink.flags&Wide)dst[old.cols-1]=src[old.stride-1];
+                if(dst[w-1].ink.flags&Wide) {
+                    dst[stride-1]=dst[w-1];
+                    dst[w-1]={};
+                }
+                wrapped[index(i)]=old.wrapped[old.index(i+delta)];
             }
             return true;
         }
@@ -79,7 +92,13 @@ private:
         if(from>=to)return;
         if(from>0 && (p[from].ink.flags&Tail))--from;
         if(to<s.cols && (p[to].ink.flags&Tail))++to;
-        if(!overwrite && to==s.cols)s.wrapped[s.index(row)]=false;
+        if(to==s.cols) {
+            if(!overwrite)s.forgetRight(row);
+            else if(p[s.stride-1].ink.flags&Wide) {
+                // Replacing the visible half invalidates its hidden tail.
+                p[s.stride-1]=p[s.cols]={};
+            }
+        }
         while(from<to)p[from++]={0,0,{0,pen.bg,0}};
     }
     void shift(int top,int bottom,int n,bool up,bool remember=false) {
@@ -100,7 +119,7 @@ private:
     }
     void newline(bool reverse=false) {
         Screen &s=*active;
-        s.pending=false;
+        s.desired=0; s.pending=false;
         if(s.y==(reverse?s.top:s.bottom))shift(s.top,s.bottom,1,!reverse,true);
         else s.y=limit(s.y+(reverse?-1:1),0,s.rows-1);
     }
@@ -115,6 +134,7 @@ private:
             if(i>=0 && p[i].code)p[i].mark=u;
             return;
         }
+        s.desired=0;
         bool wide=width==2;
         if(wide && (s.cols==1 || (!wrap && s.x==s.cols-1))) { wide=false; u=0xfffd; }
         if(s.pending || (wide && s.x==s.cols-1)) {
@@ -185,7 +205,7 @@ private:
     }
     void restore() {
         Screen &s=*active;
-        s.x=s.saveX; s.y=s.saveY; s.pending=false; pen=s.saved;
+        s.x=limit(s.saveX,0,s.cols-1); s.y=s.saveY; s.desired=0; s.pending=false; pen=s.saved;
     }
     void command(unsigned char ch) {
         Screen &s=*active;
@@ -195,7 +215,7 @@ private:
             bool on=ch=='h';
             for(int i=0;i<count;i++)switch(args[i]) {
                 case 1: app=on; break;
-                case 7: wrap=on; if(!on)active->pending=false; break;
+                case 7: wrap=on; if(!on) { active->pending=false; active->desired=0; } break;
                 case 25: show=on; break;
                 case 47: case 1047: case 1049: alternate(on); break;
                 case 2004: paste=on; break;
@@ -203,7 +223,7 @@ private:
             return;
         }
         if(ch=='m') { style(); return; }
-        s.pending=false;
+        s.desired=0; s.pending=false;
         switch(ch) {
         case 'h': case 'l': if(a==20)crOnLF=ch=='h'; break;
         case 'A': case 'F': s.y-=n; if(ch=='F')s.x=0; break;
@@ -241,6 +261,7 @@ private:
             else memmove(p+s.x,p+s.x+n,len*sizeof(Cell));
             int from=ch=='@'?s.x:s.cols-n;
             for(int i=from;i<from+n;i++)p[i]={0,0,{0,pen.bg,0}};
+            s.forgetRight(s.y);
             Screen::repair(p,s.cols);
             break;
         }
@@ -291,6 +312,7 @@ private:
                 if(!invalid)command(c);
             } else invalid=true;
         } else if(c<32 || c==127) {
+            if(c>=8 && c<=13)s.desired=0;
             if(c==13) { s.x=0; s.pending=false; }
             // EwokOS starts PTYs in raw mode. The shell emits LF without CR.
             else if(c==10 || c==11 || c==12) { if(crOnLF)s.x=0; newline(); }
@@ -341,9 +363,9 @@ public:
     void clear() {
         Screen &s=*active;
         if(!s.data)return;
-        memset(s.data,0,s.capacity*s.cols*sizeof(Cell));
+        memset(s.data,0,s.capacity*s.stride*sizeof(Cell));
         memset(s.wrapped,0,sizeof(s.wrapped));
-        s.first=s.offset=s.lines=s.x=s.y=s.saveX=s.saveY=s.top=0;
+        s.desired=s.first=s.offset=s.lines=s.x=s.y=s.saveX=s.saveY=s.top=0;
         s.bottom=s.rows-1; s.pending=false; s.saved=pen={};
         state=Text; need=0; app=paste=false; crOnLF=wrap=show=true;
         deselect();
