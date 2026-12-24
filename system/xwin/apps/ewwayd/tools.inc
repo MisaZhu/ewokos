@@ -2,9 +2,22 @@
  * cross the resident protocol or desktop command interface. */
 #include "productivity.h"
 #include "capture.h"
+#include "tool-grid.h"
 #define T18(en,zh) (resident_chinese ? (zh):(en))
 static int theme_result,session_result;
-static int clip_page;
+static int clip_page,cursor_item,hover_item;
+static int saved_count,safe_pending;
+static const char calc_keys[]="789/456*123-0.<+X=C";
+
+/* Summarize the files only at open or write time. Do not call resume_load
+ * here: it would start programs merely from looking at the panel. */
+static void session_status(void) {
+    char flag[2];
+    resume_set_t s;
+    safe_pending=recovery_read(safe_file,flag,2) && !memcmp(flag,"1\n",2);
+    saved_count=recovery_read(resume_file,&s,sizeof(s)) && !memcmp(s.magic,"ERS1",4)
+        && s.count<=RESUME_LIMIT ? s.count:-1;
+}
 static char formula[25],answer[32];
 static int solved;
 
@@ -21,10 +34,12 @@ static void tools_show(int page) {
     help_open=clip_page=0;
     p17_context_dismiss();
     palette_open(0);
+    cursor_item=hover_item=GRID_BLANK;
     tool=page;
     redraw=1;
     if(page==TOOL_SESSION) {
         session_result=0;
+        session_status();
         klog("P20_MENU open\n");
     }
     if(page==TOOL_PLUGINS) {
@@ -34,6 +49,14 @@ static void tools_show(int page) {
     if(page==TOOL_MENU) klog("P18_TOOLS open\n");
     if(page==TOOL_CLIPS) klog("P18_HISTORY count=%d paused=%d\n",text_store.count,text_store.paused);
     if(page==TOOL_CALC) klog("P18_CALC open\n");
+}
+
+/* Called only for a validated local launcher selection. Never execute an
+ * operation from the resident process: the next input must come from the seat. */
+static int tools_open_panel(int page) {
+    if(shell_blocked() || !p17_enabled() || page<TOOL_MENU || page>TOOL_SESSION) return 0;
+    tools_show(page);
+    return 1;
 }
 
 static void tool_choose(int action) {
@@ -96,169 +119,166 @@ static void plugin_command(int op) {
     redraw=1;
 }
 
-static void plugin_panel(graph_t *g,int x,int y) {
-    const ew_theme_t *t=theme_current();
-    const plugin_t *p=plugins_get();
-    int w=ui_width()>600 ? 576:ui_width()-24;
-    int row=ui_height()<388 ? 48:60;
-    int h=184+3*row,left=(ui_width()-w)/2,top=(ui_height()-h)/2;
-    if(g) {
-        ui_round(g,left,top+5,w,h,t->radius,chrome_shadow());
-        ui_round(g,left,top,w,h,t->radius,t->bg);
-        shell_heading(g,left+16,top+12,w-112,T18("Plugins   Ctrl+Alt+P","插件   Ctrl+Alt+P"),18,t->ink);
-        ui_round(g,left+w-88,top+4,80,44,t->radius,t->surface);
-        shell_button(g,left+w-88,top+15,80,T18("Close","关闭"),15,t->ink);
-        char info[104],caps[128];
-        if(p) {
-            const char *state=p->fault ? T18("Fault","故障"):
-                p->enabled ? T18("Enabled","已启用"):T18("Disabled","已停用");
-            snprintf(info,sizeof(info),"%s   v%d   %s   %s",p->id,p->version,state,p->label);
-            snprintf(caps,sizeof(caps),"%s%s%s%s%s%s%s",
-                p->permissions&PL_CLOCK ? T18("Clock   ","时钟   "):"",
-                p->permissions&PL_BATTERY ? T18("Battery   ","电池   "):"",
-                p->permissions&PL_APP ? p->alias:"",
-                p->permissions&PL_APP ? " > ":"",
-                p->permissions&PL_APP ? p->app:"",
-                p->permissions&PL_THEME ? "   ":"",
-                p->permissions&PL_THEME ? p->accent:"");
-        } else {
-            strcpy(info,T18("No plugin installed","未安装插件"));
-            strcpy(caps,T18("Install the clock demo or import a package","安装时钟示例或导入插件包"));
-        }
-        shell_heading(g,left+16,top+54,w-32,info,16,t->ink);
-        shell_body(g,left+16,top+80,w-32,caps,15,t->muted);
-        shell_body(g,left+16,top+106,w-32,T18("Import / export   ~/Plugins.json","导入与导出   ~/Plugins.json"),15,t->muted);
-        const char *status=theme_result<0 ? T18("Theme unavailable","主题不可用"):
-            theme_result ? (plugin_theme_active()?T18("Theme on","已应用主题"):T18("Theme off","撤销主题")):plugins_status();
-        shell_body(g,left+16,top+134,w-32,status,16,t->ink);
-    } else if(x<left || x>=left+w || y<top || y>=top+h ||
-        (x>=left+w-88 && y<top+48)) {
-        tool=0;
-        return;
-    }
-    const char *labels[]={
-        T18("1  Install","1  安装"),T18("2  Update","2  更新"),T18("3  Enable","3  启用"),
-        T18("4  Disable","4  停用"),T18("5  Uninstall","5  卸载"),T18("6  Import","6  导入"),
-        T18("7  Export","7  导出"),T18("8  Restore","8  恢复"),
-        plugin_theme_active()?T18("9  Undo theme","9  撤销主题"):T18("9  Apply theme","9  应用主题")};
-    for(int i=0;i<9;i++) {
-        int bw=(w-16)/3,bx=left+8+(i%3)*bw,by=top+168+(i/3)*row;
-        if(g) {
-            int primary=(!p && !i) || (p && !p->enabled && i==2);
-            ui_round(g,bx+3,by+2,bw-6,row-4,t->radius,primary?t->accent:t->surface);
-            shell_button(g,bx+3,by+row/2-10,bw-6,labels[i],bw<142 ? 13:15,primary?t->on_accent:t->ink);
-        } else if(x>=bx && x<bx+bw && y>=by && y<by+row) {
-            plugin_command(i+1);
-            return;
-        }
-    }
-}
-
-/* Geometry is shared by painting and hit testing. */
 static void session_command(int op) {
-    if(shell_blocked() || tool!=TOOL_SESSION || restoring) return;
+    if(shell_blocked() || tool!=TOOL_SESSION || restoring || op<1 || op>4) return;
     int ok=op==1 ? resume_save():op==2 ? recovery_write(resume_file,NULL,0):
            op==3 ? recovery_write(safe_file,"1\n",2):recovery_write(safe_file,NULL,0);
     session_result=ok ? op:-1;
+    session_status();
     redraw=1;
     klog("P20_SESSION op=%d ok=%d\n",op,ok);
 }
 
-static void session_panel(graph_t *g,int x,int y) {
-    const ew_theme_t *t=theme_current();
-    int w=ui_width()>544 ? 520:ui_width()-24,h=278;
-    int left=(ui_width()-w)/2,top=(ui_height()-h)/2;
-    const char *states[]={T18("Save up to 6 apps. No documents or commands.","最多保存六个应用，不保存文档和命令"),
-        T18("Saved for future sessions","已保存到后续会话"),
-        T18("Saved session cleared","已清除保存的会话"),
-        T18("Next session only: native safe mode","下次会话将使用原生安全模式"),
-        T18("Safe mode cancelled","已取消安全模式")};
-    if(g) {
-        ui_round(g,left,top,w,h,t->radius,t->bg);
-        shell_heading(g,left+16,top+16,w-114,T18("Session   Ctrl+Alt+Y","会话   Ctrl+Alt+Y"),18,t->ink);
-        ui_round(g,left+w-90,top+6,80,44,t->radius,t->surface);
-        shell_button(g,left+w-90,top+18,80,T18("Close","关闭"),15,t->ink);
-        shell_body(g,left+16,top+66,w-32,restoring ? T18("Restoring…","正在恢复"):
-            session_result<0 ? T18("Write failed","写入失败"):states[session_result],16,t->ink);
-        shell_body(g,left+16,top+98,w-32,T18("Changes apply at the next login.","更改将在下次登录时生效。"),15,t->muted);
-    } else if(x<left || x>=left+w || y<top || y>=top+h || (x>=left+w-90 && y<top+50)) {
-        tool=0;
-        return;
-    }
-    const char *labels[]={T18("1  Save session","1  保存会话"),T18("2  Forget","2  清除"),
-                          T18("3  Safe once","3  安全模式"),T18("4  Cancel safe","4  取消安全模式")};
-    for(int i=0;i<4;i++) {
-        int bw=(w-16)/2,bx=left+8+(i%2)*bw,by=top+136+(i/2)*62;
-        if(g) {
-            ui_round(g,bx+3,by,bw-6,56,t->radius,t->surface);
-            shell_button(g,bx+3,by+17,bw-6,labels[i],15,t->ink);
-        } else if(x>=bx && x<bx+bw && y>=by && y<by+56) { session_command(i+1); return; }
-    }
+static unsigned tools_choices(tool_grid_t m) {
+    if(tool==TOOL_SESSION && restoring) return 0;
+    if(tool!=TOOL_CLIPS) return (1u<<m.count)-1;
+    unsigned mask=1u<<4;
+    if(text_store.count || text_store.current[0]) mask|=1u<<5;
+    if(text_store.count>4) mask|=1u<<6;
+    for(int i=0;i<4;i++) if(i+clip_page*4<text_store.count) mask|=1u<<i;
+    return mask;
 }
 
-static void tools_panel(graph_t *g,int x,int y) {
-    if(tool==TOOL_SESSION) { session_panel(g,x,y); return; }
-    if(tool==TOOL_PLUGINS) { plugin_panel(g,x,y); return; }
-    const ew_theme_t *t=theme_current();
-    int w=ui_width()>584 ? 560:ui_width()-24;
-    int row=(ui_height()-112)/5;
-    if(row>60) row=60;
-    int rows=tool==TOOL_MENU ? 3:5;
-    int cols=tool==TOOL_MENU ? 3:4;
-    int left=(ui_width()-w)/2,top=(ui_height()-rows*row-96)/2;
-    const char *title=tool==TOOL_MENU ? T18("Tools","工具"):tool==TOOL_CALC ?
-        T18("Quick calculation","快速计算"):T18("Clipboard","剪贴板");
-    const char *line="Ctrl+Alt+U     1-9       Alt+V";
-    if(tool==TOOL_CLIPS) line=text_store.paused ? T18("Paused","已暂停记录"):
-        T18("Tap to copy   ·   Session only","轻点复制   ·   仅当前会话");
-    if(tool==TOOL_CALC) line=solved<0 ? T18("Invalid or out of range","算式无效或超限"):
-        solved ? answer:*formula ? formula:"0";
-    if(g) {
-        ui_round(g,left,top+5,w,rows*row+96,t->radius,chrome_shadow());
-        ui_round(g,left,top,w,rows*row+96,t->radius,t->bg);
-        shell_heading(g,left+16,top+12,w-108,title,18,t->ink);
-        shell_body(g,left+16,top+53,w-26,line,16,t->muted);
-        ui_round(g,left+w-86,top+4,78,44,t->radius,t->surface);
-        shell_button(g,left+w-86,top+16,78,T18("Close","关闭"),15,t->ink);
-    } else if(x<left || x>=left+w || y<top || y>=top+rows*row+96 ||
-              (x>=left+w-86 && y<top+48)) {
-        tool=0;
-        return;
+static void tools_invoke(int item) {
+    if(shell_blocked() || item<0) return;
+    if(tool==TOOL_SESSION) session_command(item+1);
+    else if(tool==TOOL_PLUGINS) plugin_command(item+1);
+    else if(tool==TOOL_MENU) tool_choose(item+1);
+    else if(tool==TOOL_CALC) calculate(calc_keys[item]);
+    else if(tool==TOOL_CLIPS) history_choose(item);
+}
+
+static void tools_pointer(int x,int y,int down) {
+    if(shell_blocked()) return;
+    tool_grid_t m=tool_grid(ui_width(),ui_height(),tool);
+    int hit=tool_hit(m,x,y);
+    if(hit>=0 && !(tools_choices(m)&(1u<<hit))) hit=GRID_BLANK;
+    if(hit!=hover_item) {
+        hover_item=hit;
+        redraw=1;
     }
-    const char *labels[]={T18("1  Screen","1  全屏"),T18("2  Region","2  区域"),T18("3  Window","3  窗口"),
-        T18("4  Color","4  取色"),T18("5  Rec test","5  录屏评估"),T18("6  Clipboard","6  剪贴板"),
-        T18("7  Calculate","7  计算"),T18("8  Find / Recent","8  搜索与最近"),T18("9  Notices","9  通知历史")};
+    if(!down || hit==GRID_BLANK) return;
+    cursor_item=GRID_BLANK;
+    if(hit==GRID_CLOSE || hit==GRID_OUT) {
+        tool=0;
+        klog("P24_PANEL dismissed\n");
+    } else tools_invoke(hit);
+    redraw=1;
+}
+
+static void plugin_summary(graph_t *g,tool_grid_t m) {
+    const ew_theme_t *t=theme_current();
+    const plugin_t *p=plugins_get();
+    char info[112],caps[128];
+    int x=m.panel.x+18,y=m.panel.y+54,w=m.panel.w-36;
+    if(p) {
+        const char *state=p->fault ? T18("Fault","故障"):
+            p->enabled ? T18("Enabled","已启用"):T18("Disabled","已停用");
+        snprintf(info,sizeof(info),"%s   v%d   %s   %s",p->id,p->version,state,p->label);
+        snprintf(caps,sizeof(caps),"%s%s%s%s%s%s%s",
+            p->permissions&PL_CLOCK ? T18("Clock   ","时钟   "):"",
+            p->permissions&PL_BATTERY ? T18("Battery   ","电池   "):"",
+            p->permissions&PL_APP ? p->alias:"",
+            p->permissions&PL_APP ? " > ":"",
+            p->permissions&PL_APP ? p->app:"",
+            p->permissions&PL_THEME ? "   ":"",
+            p->permissions&PL_THEME ? p->accent:"");
+    } else {
+        strcpy(info,T18("No plugin installed","未安装插件"));
+        strcpy(caps,T18("Install the clock demo or import a package","安装时钟示例或导入插件包"));
+    }
+    const char *status=theme_result<0 ? T18("Theme unavailable","主题不可用"):
+        theme_result ? (plugin_theme_active()?T18("Theme on","已应用主题"):T18("Theme off","撤销主题")):plugins_status();
+    int pitch=(m.body-54)/4;
+    if(pitch<20) pitch=20;
+    shell_heading(g,x,y,w,info,16,t->ink);
+    shell_body(g,x,y+pitch,w,caps,14,t->muted);
+    if(m.body>=136) shell_body(g,x,y+2*pitch,w,T18("Import / export   ~/Plugins.json","导入与导出   ~/Plugins.json"),14,t->muted);
+    shell_body(g,x,y+(m.body>=136 ? 3:2)*pitch,w,status,15,t->ink);
+}
+
+static void session_summary(graph_t *g,tool_grid_t m) {
+    const ew_theme_t *t=theme_current();
+    const char *states[]={T18("Save up to 6 apps. No documents or commands.","最多保存六个应用，不保存文档和命令"),
+        T18("Saved for future logins","已保存到后续会话"),
+        T18("Saved session cleared","已清除保存的会话"),
+        T18("Safe mode for the next login only","下次会话将使用原生安全模式"),
+        T18("Safe mode cancelled","已取消安全模式")};
+    int x=m.panel.x+18,y=m.panel.y,w=m.panel.w-36;
+    shell_body(g,x,y+56,w,restoring ? T18("Restoring…","正在恢复"):
+        session_result<0 ? T18("Write failed","写入失败"):states[session_result],15,t->ink);
+    char summary[112];
+    snprintf(summary,sizeof(summary),T18("Saved apps   %d       Next login   %s","已保存应用   %d       下次登录   %s"),
+        saved_count<0 ? 0:saved_count,safe_pending ? T18("Safe mode","安全模式"):T18("Normal","正常"));
+    shell_body(g,x,y+92,w,summary,15,t->muted);
+}
+
+static void tools_panel(graph_t *g) {
+    const ew_theme_t *t=theme_current();
+    tool_grid_t m=tool_grid(ui_width(),ui_height(),tool);
+    tool_rect_t p=m.panel,close=tool_rect(m,GRID_CLOSE);
+    unsigned choices=tools_choices(m);
+    const char *title=tool==TOOL_MENU ? T18("Tools","工具"):tool==TOOL_CALC ?
+        T18("Quick calculation","快速计算"):tool==TOOL_SESSION ? T18("Session","会话"):
+        tool==TOOL_PLUGINS ? T18("Plugins","插件"):T18("Clipboard","剪贴板");
+    const char *chord=tool==TOOL_MENU ? "Ctrl+Alt+U":tool==TOOL_CLIPS ? "Alt+V":
+        tool==TOOL_SESSION ? "Ctrl+Alt+Y":tool==TOOL_PLUGINS ? "Ctrl+Alt+P":"Ctrl+C";
+    panel_frame(g,p.x,p.y,p.w,p.h);
+    shell_heading(g,p.x+18,p.y+14,p.w-114,title,19,t->ink);
+    if(p.w>436) shell_body(g,p.x+p.w-210,p.y+16,116,chord,14,t->muted);
+    panel_action(g,close.x,close.y,close.w,T18("Close","关闭"),hover_item==GRID_CLOSE);
+    if(tool==TOOL_PLUGINS) plugin_summary(g,m);
+    else if(tool==TOOL_SESSION) session_summary(g,m);
+    else {
+        const char *line=T18("Choose a tool    ·    1–9 or arrows + Enter","选择工具    ·    数字 1–9 或方向键与回车");
+        if(tool==TOOL_CLIPS) line=text_store.paused ? T18("History paused","已暂停记录"):
+            T18("Select to copy    ·    This session only","轻点复制    ·    仅当前会话");
+        if(tool==TOOL_CALC) line=solved<0 ? T18("Invalid or out of range","算式无效或超限"):
+            solved ? answer:*formula ? formula:"0";
+        shell_body(g,p.x+18,p.y+52,p.w-36,line,tool==TOOL_CALC ? 18:14,tool==TOOL_CALC ? t->ink:t->muted);
+    }
+    const char *labels[]={T18("Screen","全屏"),T18("Region","区域"),T18("Window","窗口"),
+        T18("Pick color","取色"),T18("Rec test","录屏评估"),T18("Clipboard","剪贴板"),
+        T18("Calculate","计算"),T18("Files","文件搜索"),T18("Notices","通知历史")};
+    const char *plugins[]={T18("Install","安装"),T18("Update","更新"),T18("Enable","启用"),
+        T18("Disable","停用"),T18("Uninstall","卸载"),T18("Import","导入"),T18("Export","导出"),
+        T18("Restore","恢复"),plugin_theme_active()?T18("Undo theme","撤销主题"):T18("Apply theme","应用主题")};
+    const char *sessions[]={T18("Save session","保存会话"),T18("Forget","清除"),
+        T18("Safe once","安全模式"),T18("Cancel safe","取消安全模式")};
     const char *history[]={text_store.paused ? T18("Resume","继续"):T18("Pause","暂停"),
         T18("Clear all","清空"),clip_page ? T18("Newer","上一页"):T18("Older","下一页")};
-    const char *keys="789/456*123-0.<+X=C";
-    for(int i=0;i<rows;i++) {
-        int count=tool==TOOL_CLIPS ? (i<4 ? 1:3):cols;
-        for(int j=0;j<count;j++) {
-            int k=i*cols+j,bx=left+6+j*(w-12)/count,by=top+82+row*i,bw=(w-12)/count;
-            char key[2]={0};
-            const char *name;
-            if(tool==TOOL_MENU) name=labels[k];
-            else if(tool==TOOL_CALC) {
-                if(k==19) break;
-                key[0]=keys[k];
-                name=*key=='X' ? T18("Clear","清除"):*key=='<' ? "DEL":*key=='C' ? T18("Copy","复制"):key;
-                if(k==18) bw*=2;
-            } else if(i==4) name=history[j];
+    for(int i=0;i<m.count;i++) {
+        tool_rect_t r=tool_rect(m,i);
+        int enabled=(choices&(1u<<i))!=0,selected=enabled && i==cursor_item;
+        int filled=selected || (tool==TOOL_CALC && i==17);
+        int over=i==hover_item && enabled;
+        word fg=filled?t->on_accent:enabled?t->ink:t->muted;
+        int cy=r.y+r.h/2,compact=r.w<142;
+        const char *label;
+        char key[2]={0};
+        if(tool==TOOL_PLUGINS) label=plugins[i];
+        else if(tool==TOOL_SESSION) label=sessions[i];
+        else if(tool==TOOL_MENU) label=labels[i];
+        else if(tool==TOOL_CALC) {
+            key[0]=calc_keys[i];
+            label=*key=='X' ? T18("Clear","清除"):*key=='<' ? "DEL":*key=='C' ? T18("Copy","复制"):key;
+        } else if(i>=4) label=history[i-4];
+        else if(enabled) label=text_store.items[i+clip_page*4];
+        else {
+            if(!text_store.count && !i) shell_button(g,r.x,r.y+12,r.w,T18("No history","暂无记录"),15,t->muted);
+            continue;
+        }
+        if(over || selected) ui_round(g,r.x+1,r.y+1,r.w-2,r.h-2,t->radius,t->focus);
+        ui_round(g,r.x+3,r.y+3,r.w-6,r.h-6,t->radius,filled ? t->accent:enabled?t->surface:t->bg);
+        if(tool==TOOL_CALC || (tool==TOOL_CLIPS && i>=4)) {
+            shell_button(g,r.x+4,cy-10,r.w-8,label,compact?14:16,fg);
+        } else {
+            key[0]='1'+i;
+            if(r.w<144) shell_button(g,r.x+5,cy-10,r.w-10,label,r.w<114 ? 12:14,fg);
             else {
-                int pos=i+clip_page*4;
-                if(pos>=text_store.count && (pos || text_store.count)) break;
-                name=text_store.count ? text_store.items[pos]:T18("No history","暂无记录");
-            }
-            if(g) {
-                int primary=tool==TOOL_CALC && k==17;
-                ui_round(g,bx+3,by+2,bw-6,row-4,t->radius,primary ? t->accent:t->surface);
-                if(tool==TOOL_CLIPS && i<4) shell_body(g,bx+12,by+row/2-10,bw-24,name,16,t->ink);
-                else shell_button(g,bx+4,by+row/2-10,bw-8,name,bw<142 ? 13:15,primary ? t->on_accent:t->ink);
-            } else if(x>=bx && x<bx+bw && y>=by && y<by+row) {
-                if(tool==TOOL_MENU) tool_choose(k+1);
-                else if(tool==TOOL_CALC) calculate(*key);
-                else history_choose(i+j);
-                return;
+                ui_round(g,r.x+12,cy-12,24,24,6,filled?t->on_accent:t->bg);
+                shell_button(g,r.x+12,cy-9,24,key,14,filled?t->accent:t->ink);
+                shell_body(g,r.x+46,cy-10,r.w-54,label,15,fg);
             }
         }
     }
@@ -274,20 +294,34 @@ static int tools_key(unsigned code,unsigned mods) {
     }
     if(code==42 || code==54 || code==29 || code==97 || code==56 || code==100 ||
        code==125 || code==126) return 0;
-    if(code==1) { tool=0; redraw=1; }
-    else if(tool==TOOL_SESSION && code>=2 && code<=5) session_command(code-1);
-    else if(tool==TOOL_PLUGINS && code>=2 && code<=10) plugin_command(code-1);
-    else if(tool==TOOL_MENU && code>=2 && code<=10) tool_choose(code-1);
-    else if(tool==TOOL_CLIPS) {
-        if(code>=2 && code<=5) history_choose(code-2);
-        if(code==25 || code==46 || code==15) history_choose(code==25 ? 4:code==46 ? 5:6);
-    } else if(tool==TOOL_CALC) {
-        if(code>=2 && code<=11) calculate(code==9 && (mods&1) ? '*':"1234567890"[code-2]);
-        else if(code==13) calculate(mods&1 ? '+':'=');
-        else if(code==28 || code==96) calculate('=');
-        else if(code==46) calculate(mods&4 ? 'C':'X');
-        else if(code==12 || code==14 || code==52 || code==53)
-            calculate(code==12 ? '-':code==14 ? '<':code==52 ? '.':'/');
+    hover_item=GRID_BLANK;
+    redraw=1;
+    tool_grid_t m=tool_grid(ui_width(),ui_height(),tool);
+    unsigned mask=tools_choices(m);
+    if(code==1) { tool=0; klog("P24_PANEL dismissed\n"); }
+    else if(code==103 || code==108 || code==105 || code==106 || code==102 || code==107 ||
+            (code==15 && tool!=TOOL_CLIPS)) {
+        int step=m.history ? 1:m.cols;
+        int delta=code==103 ? -step:code==108 ? step:code==105 || (code==15 && (mods&1)) || code==107 ? -1:1;
+        if(code==102 || code==107) cursor_item=GRID_BLANK;
+        cursor_item=tool_step(m,cursor_item,delta,mask);
+    } else if(code==28 || code==96 || code==57) {
+        if(cursor_item>=0 && (mask&(1u<<cursor_item))) tools_invoke(cursor_item);
+        else if(tool==TOOL_CALC) calculate('=');
+    } else {
+        cursor_item=GRID_BLANK;
+        if((tool==TOOL_MENU || tool==TOOL_PLUGINS || tool==TOOL_SESSION) &&
+            code>=2 && code<2u+(unsigned)m.count) tools_invoke(code-2);
+        else if(tool==TOOL_CLIPS) {
+            if(code>=2 && code<=5) history_choose(code-2);
+            if(code==25 || code==46 || code==15) history_choose(code==25 ? 4:code==46 ? 5:6);
+        } else if(tool==TOOL_CALC) {
+            if(code>=2 && code<=11) calculate(code==9 && (mods&1) ? '*':"1234567890"[code-2]);
+            else if(code==13) calculate(mods&1 ? '+':'=');
+            else if(code==46) calculate(mods&4 ? 'C':'X');
+            else if(code==12 || code==14 || code==52 || code==53)
+                calculate(code==12 ? '-':code==14 ? '<':code==52 ? '.':'/');
+        }
     }
     return 1;
 }
