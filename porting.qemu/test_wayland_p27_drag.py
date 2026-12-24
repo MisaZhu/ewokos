@@ -69,6 +69,12 @@ def exercise(proc, work, _, timeout):
     verify(pixels(222, 118, 100, 50), 850)
     if RED in pixels(222, 168, 100, 50):
         raise RuntimeError('Malformed file reuses image content')
+    def colours(y):
+        rgb = pixels(234, y, 36, 34)
+        return len(set(zip(rgb[::3], rgb[1::3], rgb[2::3])))
+
+    if colours(176) > 32 or colours(226) < 80:
+        raise RuntimeError('Expected a plain fallback and detailed JPEG thumbnail')
     click(proc, point(1100, 34))
     seat.shot('grid')
     verify(pixels(222, 68, 1040, 122), 3000)
@@ -113,9 +119,11 @@ if __name__ == '__main__':
         payload = fixture()
         (work/'valid').write_bytes(payload)
         (work/'invalid').write_bytes(b'not a PNG')
+        example = Path(__file__).resolve().parents[1]/'docs/webpages/images/shots/desktop.jpg'
+        (work/'photo').write_bytes(example.read_bytes())
         commands = ['mkdir /home/misa/Box', 'write valid /home/misa/demo.png',
-                    'write invalid /home/misa/invalid.png']
-        for item in ('Box', 'demo.png', 'invalid.png'):
+                    'write invalid /home/misa/invalid.png', 'write photo /home/misa/photo.jpg']
+        for item in ('Box', 'demo.png', 'invalid.png', 'photo.jpg'):
             for field in ('uid', 'gid'):
                 commands.append(f'set_inode_field /home/misa/{item} {field} {owner[field]}')
         subprocess.run(['debugfs', '-w', '-f', '-', disk], cwd=work, check=True,
@@ -125,6 +133,7 @@ if __name__ == '__main__':
         def contents(name):
             return subprocess.check_output(['debugfs', '-R', 'cat /home/misa/'+name, disk])
 
-        if contents('Box/demo.png') != payload or contents('demo.png') or contents('invalid.png') != b'not a PNG':
+        if (contents('Box/demo.png') != payload or contents('demo.png') or
+                contents('invalid.png') != b'not a PNG' or contents('photo.jpg') != example.read_bytes()):
             raise RuntimeError('Unexpected on-disk result of drag and drop')
-        print('PASS P27 list/grid thumbnail pixels, context, cancel and verified pointer move')
+        print('PASS P27 list/grid PNG and JPEG thumbnails, context, cancel and verified pointer move')
