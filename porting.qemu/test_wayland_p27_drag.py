@@ -46,9 +46,16 @@ def exercise(proc, work, _, timeout):
         return b''.join(data[3*(row*W+x):3*(row*W+x+w*2)] for row in range(y, y+h*2))
 
     def verify(area, minimum):
+        # Bilinear upsampling can round individual channels by one unit.
+        # Keep the area requirement for both halves, and account for that
+        # rounding without accepting a similarly coloured theme icon.
+        from collections import Counter
+        counts = Counter(zip(area[::3], area[1::3], area[2::3]))
         for ink in RED, BLUE:
-            if area.count(ink) < minimum:
-                raise RuntimeError(f'Missing {ink.hex()} thumbnail pixels ({area.count(ink)})')
+            found = sum(n for pixel, n in counts.items()
+                        if max(abs(a-b) for a, b in zip(pixel, ink)) <= 1)
+            if found < minimum:
+                raise RuntimeError(f'Missing {ink.hex()} thumbnail pixels ({found})')
 
     def drag_image():
         move(proc, *point(500, 143))
