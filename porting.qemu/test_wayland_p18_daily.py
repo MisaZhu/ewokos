@@ -58,23 +58,39 @@ def exercise(proc, work, _, timeout):
     s.shot('editor')
     tap(322)  # Copy
     s.wait('P11_READY key=terminal ', s.key('alt', 'ret'))
-    s.wait('P18_PTY rows=12 cols=56 verified=1')
-    tap(865, 566)
+    # The 633 × 540 dp tile has 8 dp side insets and 60 dp chrome.
+    # Only the 10 × 22 dp cells belong to the shell, including after resize.
+    s.wait('P18_PTY rows=21 cols=61 verified=1 slot=0')
+    s.wait('P14_COMMIT app=9 x=1290 y=184 w=1266 h=1080')
+    time.sleep(.5)
     type_text('pt')
-    s.wait('PTY_PROBE rows=12 cols=56', s.key('ret'))
-    # Explicit toolbar paste must survive blurring the focused input.
-    tap(855)  # Paste, then copy the command back without executing.
-    s.shot('terminal')
-    tap(935, 566)
+    s.wait('PTY_PROBE rows=21 cols=61', s.key('ret'))
+    time.sleep(.5)
+    # Paste onto the real PTY, then select the echoed cells, not a JS
+    # input mirror. Recopy "abc中a" for the Notes and disk checks below.
+    tap(1160, 116)
+    time.sleep(.4)
     s.key('a')
-    tap(935)
-    s.wait('P18_PTY rows=12 cols=50 verified=1', s.key('alt', 'equal'))
-    tap(840)  # Clear output
-    tap(950, 566)
-    s.key('ctrl', 'a')
+    time.sleep(.4)
+    s.key('ctrl', 'shift', 'a')
+    s.shot('terminal')
+    tap(1114, 116)
+    s.wait('P18_PTY rows=21 cols=55 verified=1 slot=0', s.key('alt', 'equal'))
+    s.wait('P14_COMMIT app=9 x=1416 y=184 w=1140 h=1080')
+    s.wait('P18_PTY rows=21 cols=55 verified=1 slot=1', s.key('ctrl', 'shift', 't'))
+    time.sleep(.5)
     type_text('pt')
-    s.wait('PTY_PROBE rows=12 cols=50', s.key('ret'))
+    s.wait('PTY_PROBE rows=21 cols=55', s.key('ret'))
     s.shot('resized')
+    # A PTY disconnect is not an Enter. Verify the shell doesn't run a
+    # half-typed command when the user closes an individual tab.
+    type_text('pt')
+    time.sleep(.35)
+    closed = s.key('ctrl', 'shift', 'w')
+    s.wait('DAILY_SHELL_REAPED', closed)
+    s.wait('P26_PTY closed slot=1', closed)
+    if s.log().count('PTY_PROBE ') != 2:
+        raise RuntimeError('Closing tab ran unsubmitted command')
     s.wait('P14_SPACE space=2 move=0', s.key('alt', '2'))
     s.wait(r'P15_FRAME epoch=\d+ overlay=8 ', s.key('alt', 'spc'))
     type_text('notes')
