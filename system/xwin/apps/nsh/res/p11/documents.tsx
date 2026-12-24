@@ -1,4 +1,4 @@
-import { View, signal, windowSize } from "nsh";
+import { View, signal, windowSize, NativeVirtualList } from "nsh";
 import { currentWindow } from "nsh/desktop";
 import { Page, Button, Field, Label, Row, Toolbar, colors, tr } from "./ui";
 
@@ -12,7 +12,8 @@ export function Documents({kind}:{kind:string}) {
   const active=signal(0),tabs=signal<any[]>([{id:0}]),page=signal(0),filter=signal("");
   const viewport=windowSize(),small=viewport.height<320;
   const count=Math.max(1,Math.floor((viewport.height-(small?150:235))/(globalThis.p12Touch?49:46)));
-  const single={numberOfLines:1};
+  const single={numberOfLines:1},pitch=globalThis.p12Touch?50:46;
+  let scroll;
   function dirty(flag:boolean){
     draft.set(flag);
     call("dirty",flag||tabs().some(t=>t.id!==active()&&t.draft)?"1":"0");
@@ -111,7 +112,11 @@ export function Documents({kind}:{kind:string}) {
   setInterval(()=>{
     if(call("close"))leave("close");
     const s=call("take");
-    if(s!=null&&mode()==="edit"&&!dialog())input(data()+s);
+    if(s!=null&&mode()==="edit"&&!dialog()) {
+      if(globalThis.nativeFitsText && !globalThis.nativeFitsText(data()+s))
+        alert.set(tr("File too large","文件过大"));
+      else input(data()+s);
+    }
   },200);
   const title=mode()==="image"||(mode()==="list"&&kind==="images")?tr("Images","图片"):mode()==="edit"?tr("Editor","编辑器"):tr("Files","文件");
   const perPage=Math.max(1,Math.min(6,Math.floor((viewport.height-(small?130:185))/56)));
@@ -164,7 +169,7 @@ export function Documents({kind}:{kind:string}) {
       {tabButton}
     </Toolbar>
     <Label muted style={single} text={(tabs().length>1?"["+(active()+1)+"] ":"")+(draft()?"* ":"")+(path()||tr("Untitled","未命名"))}/>
-    <Field key={active()} testID="editor-text" multiline value={data()} onChange={input}
+    <Field key={active()} testID="editor-text" nativeEditor multiline onLimit={()=>alert.set(tr("File too large","文件过大"))} value={data()} onChange={input}
       style={{flex:1,backgroundColor:colors().editor_bg??colors().panel,color:colors().editor_fg??colors().ink}} placeholder={tr("Start typing...","开始输入…")}/>
     <Label style={single} text={alert()}/>
   </Page>;
@@ -183,16 +188,18 @@ export function Documents({kind}:{kind:string}) {
       <Button label={tr("Forget","清历史")} onPress={()=>call("forget")?showRecent():alert.set(tr("Cannot clear","清除失败"))}/>
     </Toolbar>
     <Label style={single} text={alert()||((tabs().length>1?"["+(active()+1)+"] ":"")+(filter()||dir()))}/>
-    <View style={{flex:1,gap:5}}>
-      {items().slice(first(),first()+count).map(file=>{
-        const target=file.target||join(dir(),file.name);
+    <NativeVirtualList each={items()} estimatedItemSize={pitch} itemStyle={{height:pitch}}
+      resetKey={active()+"|"+dir()+"|"+filter()} initialIndex={first()} ref={v=>scroll=v}
+      style={{flex:1}} onScroll={e=>first.set(Math.floor(e.offset.y/(pitch*((globalThis.p12Scale||100)/100))))}>
+      {item=>{
+        const file=item(),target=file.target||join(dir(),file.name);
         return <Button key={target} label={(file.dir?"/  ":"")+file.name}
           onPress={()=>file.dir?list(target):open(target)}/>;
-      })}
-    </View>
-    <Row><Button label="<" onPress={()=>first.set(Math.max(0,first()-count))}/>
+      }}
+    </NativeVirtualList>
+    <Row><Button label="<" onPress={()=>scroll?.scrollToIndex({index:Math.max(0,first()-count)})}/>
       <Label text={Math.min(first()+count,items().length)+" / "+items().length}/>
-      <Button label=">" onPress={()=>{if(first()+count<items().length)first.update(v=>v+count);}}/>
+      <Button label=">" onPress={()=>scroll?.scrollToIndex({index:first()+count})}/>
     </Row>
   </Page>;
 }
