@@ -75,11 +75,24 @@ def exercise(proc, work, _, timeout):
     if tabs.count(bytes.fromhex("a2b3a7")) < 500:
         raise RuntimeError("Missing hovered tab outline")
     move(proc, x+80, y+1040)
-    seat.key("tab")
-    seat.shot("focus")
-    tabs = strip(region(), 12, 60, w//2-12, 114)
-    if tabs.count(bytes.fromhex("a7d9ae")) < 500:
-        raise RuntimeError("Missing keyboard focus outline")
+    # P30 begins with the first focusable item, including the close button.
+    # Verify each actual target and the disappearance of the previous ring.
+    def focus_order(name, expected, *keys):
+        seat.key(*keys)
+        seat.shot(name)
+        image = region()
+        regions = [strip(image, w//2-56, 12, w//2-12, 56)]
+        for i in range(3):
+            regions.append(strip(image, 12+i*(w//2-24)//3, 60,
+                                 12+(i+1)*(w//2-24)//3, 114))
+        counts = [r.count(bytes.fromhex("a7d9ae")) for r in regions]
+        if counts[expected] < 500 or any(n > 100 for i, n in enumerate(counts) if i != expected):
+            raise RuntimeError(f"Unexpected keyboard focus for {name}: {counts}")
+
+    focus_order("focus-close", 0, "tab")
+    focus_order("focus-controls", 1, "tab")
+    focus_order("focus", 2, "tab")
+    focus_order("focus-reverse", 1, "shift", "tab")
     tap(w//4, 86)
     seat.shot("lists")
     lists = region()
