@@ -4,7 +4,7 @@ import { Page, Button, Field, Label, Row, Toolbar, colors, tr } from "./ui";
 
 const call=(globalThis as any).nativeDaily;
 const join=(p:string,f:string)=>(p==="/"?"":p)+"/"+f;
-export function Documents({kind}:{kind:string}) {
+export function Documents({kind,explorer}) {
   const home=call("home"),dir=signal(home),path=signal(""),entry=signal(""),data=signal("");
   const draft=signal(false),mode=signal(kind==="editor"?"edit":"list"),dialog=signal("");
   const alert=signal(""),items=signal<any[]>([]),first=signal(0),scale=signal(100),size=signal("");
@@ -86,7 +86,7 @@ export function Documents({kind}:{kind:string}) {
     else if(action==="drop")select(tabs().find(t=>t.id!==active()),true);
     else if(action==="blank"){
       call("blank");path.set("");data.set("");mode.set("edit");alert.set("");
-    }else list(dir());
+    }else {list(dir());if(!alert())path.set("");}
   }
   function save(p:string,s:string) {
     if(!p)return ask("save");
@@ -110,8 +110,9 @@ export function Documents({kind}:{kind:string}) {
     n=Math.max(25,Math.min(n,400));scale.set(n);call("zoom",String(n));
   }
   setInterval(()=>{
+    if(explorer?.busy())return;
     if(call("close"))leave("close");
-    else if(kind==="files" && !dialog()) {
+    else if(kind==="files" && !dialog() && !explorer?.modal()) {
       const requested=call("requested");
       if(requested){
         const existing=tabs().find(t=>t.id===active()?path()===requested:t.path===requested);
@@ -187,6 +188,12 @@ export function Documents({kind}:{kind:string}) {
       style={{flex:1,backgroundColor:colors().editor_bg??colors().panel,color:colors().editor_fg??colors().ink}} placeholder={tr("Start typing...","开始输入…")}/>
     <Label style={single} text={alert()}/>
   </Page>;
+  if(explorer){
+    const Browser=explorer.component;
+    return <Browser home={home} dir={dir()} items={items()} alert={alert} first={first}
+      list={p=>{list(p);if(!alert())path.set("");}} open={open}
+      active={active()} tabs={tabs()} tabButton={tabButton} ask={ask} recent={showRecent}/>;
+  }
   return <Page title={title}>
     <Toolbar>
       <Button label={tr("Up","上级")} onPress={()=>list(dir().slice(0,dir().lastIndexOf("/"))||"/")}/>
