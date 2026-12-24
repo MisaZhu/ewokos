@@ -7,6 +7,8 @@
 #include <ewoksys/vdevice.h>
 #include <ewoksys/kernel_tic.h>
 #include <ntpc/ntpc.h>
+#include <ewoksys/sys.h>
+#include <ewoksys/mmio.h>
 #include <ewoksys/klog.h>
 #include <stdint.h>
 
@@ -143,6 +145,27 @@ static int time_loop(vdevice_t* dev, void* p) {
     return 0;
 }
 
+/* QEMU virt exposes the PL031 data register at 0x09010000.  Seed
+ * /dev/time even on offline boots. As with a successful NTP response,
+ * keep time from the kernel tick until the next network refresh. */
+static void seed_rtc(void) {
+#if defined(__aarch64__)
+    sys_info_t info = {0};
+    sys_get_sys_info(&info);
+    if(strcmp(info.machine, "virt") != 0 || info.mmio.phy_base != 0x08000000)
+        return;
+    ewokos_addr_t rtc = mmio_map_offset(0x01010000, 0x1000);
+    if(!rtc)
+        return;
+    uint32_t seconds = get32(rtc);
+    if(seconds == 0 || seconds == UINT32_MAX)
+        return;
+    kernel_tic(&_time_sec_init, NULL);
+    _time_init = seconds;
+    _next_sync_sec = _time_sec_init + TIME_SYNC_INTERVAL_SEC;
+#endif
+}
+
 int main(int argc, char** argv) {
     const char* mnt_point = "/dev/time";
     vdevice_t dev;
@@ -151,6 +174,7 @@ int main(int argc, char** argv) {
     dev.dev_cntl = time_dcntl;
     dev.loop_step = time_loop;
 
+    seed_rtc();
     device_run(&dev, mnt_point, FS_TYPE_CHAR, 0666, false);
     return 0;
 }

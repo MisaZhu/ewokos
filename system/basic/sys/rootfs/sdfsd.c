@@ -1,3 +1,4 @@
+#include <ewoksys/ipc_router.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <pthread.h>
@@ -20,6 +21,9 @@
 #include <bsp/bsp_nvme.h>
 #include <ewoksys/usbmsc.h>
 #include <ewoksys/dma.h>
+#include <ewoksys/activity_stats.h>
+
+static activity_stats_t file_stats;
 
 /* The NVMe backend rides the shared <bsp/bsp_nvme.h> block API: the
  * machine-specific bsp_nvme_init() owns controller bring-up (and fails
@@ -163,12 +167,20 @@ static int usb_msc_io(int write, int32_t sector, void* buf, uint32_t count) {
             (uint64_t)(uint32_t)sector + _usb_partition_start + count >
                     0x100000000ULL)
         return -1;
+    uint32_t start = profile_us();
+    ipc_io_request_t req = {.operation=write ? IPC_IO_BLOCK_WRITE : IPC_IO_BLOCK,
+        .required=IPC_IO_USB, .size=count*SECTOR_SIZE, .fd=-1};
+    int bytes;
+    if(ipc_router_io(_usb_dev_pid, -1, NULL, (uint32_t)sector + _usb_partition_start,
+            buf, &req, &bytes)) {
+        ret = bytes == (int)req.size ? 0 : -1;
+        goto account;
+    }
     PF->init(&in)->addi(&in,
             (ewokos_addr_t)((uint32_t)sector + _usb_partition_start))->addi(&in, count);
     if (write)
         PF->add(&in, buf, count * SECTOR_SIZE);
     PF->init(&out);
-    uint32_t start = profile_us();
     if (dev_cntl_by_pid(_usb_dev_pid, write ? USBMSC_CMD_WRITE : USBMSC_CMD_READ,
             &in, &out) == 0) {
         if (write) {
@@ -182,11 +194,12 @@ static int usb_msc_io(int write, int32_t sector, void* buf, uint32_t count) {
             }
         }
     }
+    PF->clear(&in);
+    PF->clear(&out);
+account:
     __atomic_fetch_add(&_io_stats.io_calls, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&_io_stats.io_bytes, count * SECTOR_SIZE, __ATOMIC_RELAXED);
     __atomic_fetch_add(&_io_stats.io_us, profile_us() - start, __ATOMIC_RELAXED);
-    PF->clear(&in);
-    PF->clear(&out);
     return ret;
 }
 
@@ -1281,6 +1294,7 @@ static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         void* buf, uint64_t buf_phys, int size, off_t offset, void* p) {
     (void)dev;
 
+    activity_io_t owner = activity_owner(from_pid);
     ext3_t* ext3 = (ext3_t*)p;
     int32_t ino = (int32_t)info->data;
     if(ino == 0)
@@ -1314,6 +1328,7 @@ static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
             size = ra_read(ext3, &inode, ino, buf, size, offset, file_size);
     }
     fs_unlock();
+    activity_record(&file_stats, owner, size, 0);
     return size;
 }
 
@@ -1357,6 +1372,7 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         const void* buf, int size, off_t offset, void* p) {
     (void)dev;
 
+    activity_io_t owner = activity_owner(from_pid);
     ext3_t* ext3 = (ext3_t*)p;
     int32_t ino = (int32_t)info->data;
     if(ino == 0)
@@ -1397,6 +1413,7 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         if(wr < chunk)
             break;
     }
+    activity_record(&file_stats, owner, 0, done);
     return done;
 }
 
@@ -1408,6 +1425,7 @@ static int sdext_write_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         const void* buf, uint64_t buf_phys, int size, off_t offset, void* p) {
     (void)dev;
 
+    activity_io_t owner = activity_owner(from_pid);
     ext3_t* ext3 = (ext3_t*)p;
     int32_t ino = (int32_t)info->data;
     if(ino == 0)
@@ -1448,6 +1466,7 @@ static int sdext_write_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         if(wr < chunk)
             break;
     }
+    activity_record(&file_stats, owner, 0, done);
     return done;
 }
 
@@ -1585,6 +1604,8 @@ static int usb_wait_ready(void) {
 static int sdext_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
         proto_t* in, proto_t* out, void* p) {
     (void)dev; (void)from_pid; (void)in; (void)p;
+    if (cmd == ACTIVITY_CMD_IO)
+        return activity_snapshot(&file_stats, out);
     if (cmd >= SDFSD_CMD_BLK_INFO && cmd <= SDFSD_CMD_BLK_WRITE)
         return _nvme_mode ? nvme_blk_cntl(from_pid, cmd, in, out) : -1;
     if (cmd != USBFS_CMD_STATS)
@@ -1623,6 +1644,7 @@ static char* sdext_cmd(vdevice_t* dev, int from_pid, int argc,
 }
 
 int main(int argc, char** argv) {
+    activity_stats_init(&file_stats);
     const char* mount_point = "/";
     int sd_mode = 1;
     klog("sdfsd: main argc=%d arg1=%s\n", argc, argc > 1 ? argv[1] : "-");
@@ -1805,6 +1827,9 @@ int main(int argc, char** argv) {
      * kernel-spawned thread, the rwlock keeps writes exclusive */
     pthread_rwlock_init(&_fs_lock, NULL);
     _sdfsd_mnt = mount_point;
+    device_route_adaptive();
+    device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_STAGE | IPC_IO_KIDS | IPC_IO_INLINE | IPC_IO_BORROW |
+            (readonly ? 0 : IPC_IO_WRITE));
     klog("sdfsd: entering device_run mnt=%s\n", mount_point);
     device_run(&dev, mount_point, FS_TYPE_DIR, 0777, true);
     klog("sdfsd: device_run returned\n");

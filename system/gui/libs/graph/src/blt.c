@@ -349,21 +349,28 @@ void graph_blt_cpu(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
     }
 }
 
-inline void graph_blt(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+int graph_blt_routed(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
         graph_t* dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh) {
-	if(src == NULL || dst == NULL || src->buffer == NULL || dst->buffer == NULL)
-		return;
+	if(src == NULL || dst == NULL || src->buffer == NULL || dst->buffer == NULL ||
+            sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
+		return -1;
 
     if(graph_g2d_avaliable(src) == 0 && graph_g2d_avaliable(dst) == 0) {
         if(graph_blt_g2d(src, sx, sy, sw, sh, dst, dx, dy, dw, dh) == 0)
-            return;
+            return 1;
     }
 
 #ifdef ARCH_BOOST
     if(graph_blt_arch(src, sx, sy, sw, sh, dst, dx, dy, dw, dh) == 0)
-        return;
+        return 0;
 #endif
     graph_blt_cpu(src, sx, sy, sw, sh, dst, dx, dy, dw, dh);
+    return 0;
+}
+
+inline void graph_blt(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+        graph_t* dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh) {
+    (void)graph_blt_routed(src, sx, sy, sw, sh, dst, dx, dy, dw, dh);
 }
 
 void graph_blt_alpha_cpu(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
@@ -523,21 +530,28 @@ void graph_blt_alpha_cpu(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32
     }
 }
 
-inline void graph_blt_alpha(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+int graph_blt_alpha_routed(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
         graph_t* dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh, uint8_t alpha) {
-	if(src == NULL || dst == NULL || src->buffer == NULL || dst->buffer == NULL)
-		return;
+	if(src == NULL || dst == NULL || src->buffer == NULL || dst->buffer == NULL ||
+            sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || alpha == 0)
+		return -1;
 
     if(graph_g2d_avaliable(src) == 0 && graph_g2d_avaliable(dst) == 0) {
         if(graph_blt_alpha_g2d(src, sx, sy, sw, sh, dst, dx, dy, dw, dh, alpha) == 0)
-            return;
+            return 1;
     }
 
 #ifdef ARCH_BOOST
     if(graph_blt_alpha_arch(src, sx, sy, sw, sh, dst, dx, dy, dw, dh, alpha) == 0)
-        return;
+        return 0;
 #endif
     graph_blt_alpha_cpu(src, sx, sy, sw, sh, dst, dx, dy, dw, dh, alpha);
+    return 0;
+}
+
+inline void graph_blt_alpha(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+        graph_t* dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh, uint8_t alpha) {
+    (void)graph_blt_alpha_routed(src, sx, sy, sw, sh, dst, dx, dy, dw, dh, alpha);
 }
 
 void graph_blt_mask_cpu(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,

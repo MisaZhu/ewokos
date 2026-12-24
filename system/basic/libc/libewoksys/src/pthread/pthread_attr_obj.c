@@ -1,9 +1,9 @@
 #include <pthread.h>
 #include <string.h>
 #include <stddef.h>
+#include <errno.h>
 
-/* Mutex/condition attribute objects only carry hints; all attributes are
- * accepted and ignored because the kernel semaphore has a fixed policy. */
+/* Mutex types remain hints. The condition clock selects the deadline timebase. */
 
 #define PTHREAD_MUTEX_NORMAL 0
 #define PTHREAD_MUTEX_RECURSIVE 1
@@ -44,6 +44,7 @@ int pthread_condattr_init(pthread_condattr_t *attr) {
 	if(attr == NULL)
 		return -1;
 	memset(attr, 0, sizeof(pthread_condattr_t));
+	attr->attr = CLOCK_REALTIME;
 	return 0;
 }
 
@@ -51,5 +52,14 @@ int pthread_condattr_destroy(pthread_condattr_t *attr) {
 	if(attr == NULL)
 		return -1;
 	memset(attr, 0, sizeof(pthread_condattr_t));
+	return 0;
+}
+
+int pthread_condattr_setclock(pthread_condattr_t *attr, clockid_t clock_id) {
+	if(attr == NULL)
+		return EINVAL;
+	if(clock_id != CLOCK_REALTIME && clock_id != CLOCK_MONOTONIC)
+		return EINVAL;
+	attr->attr = (uint32_t)clock_id;
 	return 0;
 }

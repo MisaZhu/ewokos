@@ -1,15 +1,43 @@
 #include "graph/graph_png.h"
 #include <png.h>
+#include <ewoksys/ipc_router.h>
+#include <string.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 
-static void png_read_data(png_structp ctx, png_bytep area, png_size_t size)
-{
-    FILE* src = png_get_io_ptr(ctx);
-    fread(area, size, 1, src);
+/* Stage sequential libpng reads in one reusable, loan-eligible buffer. */
+#define PNG_CHUNK_BYTES (32 * 1024)
+typedef struct {
+    FILE* file;
+    uint8_t* buffer;
+    size_t pos, length;
+} png_input_t;
+
+static void png_read_data(png_structp ctx, png_bytep area, png_size_t size) {
+    png_input_t* input = png_get_io_ptr(ctx);
+    if(!input->buffer) {
+        if(fread(area, 1, size, input->file) != size)
+            png_error(ctx, "short PNG read");
+        return;
+    }
+    while(size) {
+        if(input->pos == input->length) {
+            input->length = fread(input->buffer, 1, PNG_CHUNK_BYTES, input->file);
+            input->pos = 0;
+            if(!input->length)
+                png_error(ctx, "short PNG read");
+        }
+        size_t n = input->length - input->pos;
+        if(n > size)
+            n = size;
+        memcpy(area, input->buffer + input->pos, n);
+        input->pos += n;
+        area += n;
+        size -= n;
+    }
 }
 
 graph_t* png_image_new(const char* fname) {
@@ -35,6 +63,8 @@ graph_t* png_image_new(const char* fname) {
     }
 
 
+    uint8_t* chunk = io_alloc(PNG_CHUNK_BYTES);
+    png_input_t input = {.file = src, .buffer = chunk};
     /* Initialize the data we will clean up when we're done */
     png_ptr = NULL; info_ptr = NULL; row_pointers = NULL;
 
@@ -65,7 +95,7 @@ graph_t* png_image_new(const char* fname) {
     }
 
     /* Set up the input control */
-    png_set_read_fn(png_ptr, src, png_read_data);
+    png_set_read_fn(png_ptr, &input, png_read_data);
 
     /* Read PNG header info */
     png_read_info(png_ptr, info_ptr);
@@ -197,6 +227,7 @@ graph_t* png_image_new(const char* fname) {
     graph_reverse_rgb(g);
 
 done:   /* Clean up and return */
+    io_free(chunk);
     if(src != NULL)
         fclose(src);
 

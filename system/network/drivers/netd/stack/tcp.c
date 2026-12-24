@@ -2377,6 +2377,25 @@ tcp_bind(int id, struct ip_endpoint *local, int reuseaddr)
         mutex_unlock(&mutex);
         return -1;
     }
+    if (pcb->local.port != 0) {
+        errno = EINVAL;
+        mutex_unlock(&mutex);
+        return -1;
+    }
+    if (local->port == 0) {
+        int port;
+        for (port = TCP_SOURCE_PORT_MIN; port <= TCP_SOURCE_PORT_MAX; ++port) {
+            local->port = hton16(port);
+            if (!tcp_pcb_select(local, NULL))
+                break;
+        }
+        if (port > TCP_SOURCE_PORT_MAX) {
+            local->port = 0;
+            errno = EADDRINUSE;
+            mutex_unlock(&mutex);
+            return -1;
+        }
+    }
     exist = tcp_pcb_select(local, NULL);
     if (exist && reuseaddr) {
         /*
@@ -2405,6 +2424,26 @@ tcp_bind(int id, struct ip_endpoint *local, int reuseaddr)
     }
     pcb->local = *local;
     debugf("success: local=%s", ip_endpoint_ntop(&pcb->local, ep, sizeof(ep)));
+    mutex_unlock(&mutex);
+    return 0;
+}
+
+int
+tcp_get_endpoints(int id, uint32_t gen, struct ip_endpoint *local, struct ip_endpoint *foreign)
+{
+    struct tcp_pcb *pcb;
+
+    mutex_lock(&mutex);
+    pcb = tcp_pcb_get(id);
+    if (!pcb || pcb->gen != gen) {
+        errno = EBADF;
+        mutex_unlock(&mutex);
+        return -1;
+    }
+    if (local != NULL)
+        *local = pcb->local;
+    if (foreign != NULL)
+        *foreign = pcb->foreign;
     mutex_unlock(&mutex);
     return 0;
 }

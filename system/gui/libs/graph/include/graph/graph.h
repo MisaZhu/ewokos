@@ -132,6 +132,13 @@ void     graph_semi_round(graph_t* g, int32_t x, int32_t y,
 void     graph_semi_fill_round(graph_t* g, int32_t x, int32_t y,
 			int32_t w, int32_t r, uint32_t color, bool top_half);
 
+/* Same drawing and fallback as graph_blt[_alpha]. Return 1 for a completed
+ * device request (possibly software inside g2dd), 0 for local execution
+ * and -1 for an invalid or empty request. */
+int      graph_blt_routed(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+			graph_t* dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh);
+int      graph_blt_alpha_routed(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+			graph_t* dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh, uint8_t alpha);
 void     graph_blt(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
 			graph_t* dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh);
 void     graph_blt_alpha(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,

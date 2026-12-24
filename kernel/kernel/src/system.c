@@ -1,5 +1,6 @@
 #include <kernel/system.h>
 #include <kernel/core.h>
+#include <kernel/hw_info.h>
 #include <dev/timer.h>
 #include <mm/mmudef.h>
 
@@ -52,6 +53,28 @@ static int32_t _spin = 0;
 static int32_t _klock = 0;
 static int32_t _klock_owner = -1;
 
+#ifdef __aarch64__
+/* IRQs disabled, at most one transient reader per CPU. The existing writer
+ * spin word closes admission. The lock's dmb ish after stxr pairs with the
+ * reader's store/load barrier: the writer sees the pin or the reader sees
+ * a closed gate. Never enter kernel_lock (including via a user fault) while
+ * pinned. Readers on different CPUs do not share a counter cache line. */
+static struct { unsigned active; } __attribute__((aligned(64))) pins[CPU_MAX_CORES];
+
+void kernel_unpin(unsigned core) {
+    __atomic_store_n(&pins[core].active, 0, __ATOMIC_RELEASE);
+}
+
+int kernel_try_pin(unsigned core) {
+    if(core >= CPU_MAX_CORES || core >= _sys_info.cores ||
+            __atomic_load_n(&_spin, __ATOMIC_RELAXED)) return 0;
+    __atomic_store_n(&pins[core].active, 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if(!__atomic_load_n(&_spin, __ATOMIC_ACQUIRE)) return 1;
+    kernel_unpin(core);
+    return 0;
+}
+#endif
 /*
  * BKL observability (SYS_KLOCK_STATS). Every counter below is written only
  * while _spin is held by the updating core (kernel_lock after mcore_lock,
@@ -82,6 +105,16 @@ inline int32_t kernel_lock_check(void) {
 inline void kernel_lock(void) {
     uint64_t t0 = timer_read_sys_usec();
     mcore_lock(&_spin);
+#ifdef __aarch64__
+    unsigned self = get_core_id();
+    /* Boot fixes the online CPU range before any task can pin it. */
+    unsigned count = _sys_info.cores < CPU_MAX_CORES ? _sys_info.cores : CPU_MAX_CORES;
+    for(unsigned i=0; i<count; i++) {
+        if(i == self) continue;
+        while(__atomic_load_n(&pins[i].active, __ATOMIC_ACQUIRE))
+            __asm__ volatile("yield");
+    }
+#endif
     uint64_t t1 = timer_read_sys_usec();
     _klock_acquires++;
     if(t1 - t0 >= 1) {

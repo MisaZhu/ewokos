@@ -30,11 +30,14 @@ extern int sock_bind(int id, const struct sockaddr *addr, int addrlen);
 extern int sock_listen(int id, int backlog);
 extern int sock_accept(int id, struct sockaddr *addr, int *addrlen);
 extern int sock_connect(int id, const struct sockaddr *addr, int addrlen);
+extern int sock_getname(int id, struct sockaddr *addr, int *addrlen);
+extern int sock_getpeername(int id, struct sockaddr *addr, int *addrlen);
 extern ssize_t sock_recv(int id, void *buf, size_t n);
 extern ssize_t sock_send(int id, const void *buf, size_t n);
 extern int sock_setsockopt(int id, int level, int optname, const void *optval, int optlen);
 extern int sock_getsockopt(int id, int level, int optname, void *optval, int *optlen);
 extern int sock_readable(int id);
+extern int sock_writable(int id);
 extern int sock_poll_readable(int id);
 extern int sock_poll_writable(int id);
 extern int sock_connect_pending(int id);
@@ -478,7 +481,7 @@ static void task_recv_done(net_task_t *task) {
  * libs/socket/src/socket.c and must not change.
  */
 int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
-    (void)from_pid;
+    activity_io_t owner = activity_owner(from_pid);
     int sock = -1;
     net_task_t *task = task_begin_op(node, &sock);
     if (task == NULL)
@@ -514,8 +517,14 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
         break;
     case SOCK_BIND:
         paddr = (struct sockaddr*)proto_read(in, &addrlen);
+        errno = 0;
         ret = (paddr == NULL) ? -1 : sock_bind(sock, paddr, addrlen);
+        sock_errno = errno;
+        if (ret < 0 && sock_errno == 0)
+            sock_errno = (ret == -17) ? EBADF : EADDRINUSE;
         PF->addi(out, ret);
+        if (ret < 0)
+            PF->addi(out, sock_errno);
         break;
     case SOCK_LISTEN:
         size = proto_read_int(in);
@@ -614,6 +623,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             ret = 0;
             sock_errno = 0;
         }
+        activity_record(&socket_stats, owner, 0, ret);
         if (ret > 0)
             net_tx_tryflush();
         PF->addi(out, ret);
@@ -638,6 +648,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             if (ret < 0 && sock_errno == 0)
                 sock_errno = (ret == -17) ? EBADF : EIO;
         }
+        activity_record(&socket_stats, owner, 0, ret);
         if (ret > 0)
             net_tx_tryflush();
         PF->addi(out, ret);
@@ -695,6 +706,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
          * own IPC return. */
         if (ret > 0)
             net_tx_tryflush();
+        activity_record(&socket_stats, owner, ret, 0);
         PF->addi(out, ret);
         if (ret > 0) {
             if (cmd == SOCK_RECVFROM) {
@@ -776,6 +788,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             res = VFS_ERR_RETRY;
             break;
         }
+        activity_record(&socket_stats, owner, used, 0);
         task_recv_done(task);
         net_tx_tryflush();
         /* negative length terminates the record list, then errno */
@@ -803,6 +816,30 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
         if (ret == 0) {
             PF->addi(out, optlen);
             PF->add(out, optbuf, optlen);
+        }
+        break;
+    }
+    case SOCK_GETNAME:
+    case SOCK_GETPEER: {
+        struct sockaddr_in sa;
+        int len = sizeof(sa);
+        if (sock < 0) {
+            PF->addi(out, -1);
+            PF->addi(out, EBADF);
+            break;
+        }
+        memset(&sa, 0, sizeof(sa));
+        if (cmd == SOCK_GETNAME)
+            ret = sock_getname(sock, (struct sockaddr *)&sa, &len);
+        else
+            ret = sock_getpeername(sock, (struct sockaddr *)&sa, &len);
+        PF->addi(out, ret);
+        if (ret == 0) {
+            PF->addi(out, len);
+            PF->add(out, &sa, len);
+        } else {
+            int sock_errno = errno != 0 ? errno : EIO;
+            PF->addi(out, sock_errno);
         }
         break;
     }
@@ -870,7 +907,17 @@ int task_read(uint32_t node, char* buf, int size) {
     if (ret > 0)
         net_tx_tryflush();
 
+    /* Routed recv uses this same callback. Preserve SO_RCVTIMEO and the
+     * existing timer-driven fd wakeup used by SOCK_RECV. */
     int saved_errno = errno;
+    if (ret == VFS_ERR_RETRY) {
+        if (task_recv_should_timeout(task, sock)) {
+            ret = -1;
+            saved_errno = ETIMEDOUT;
+        }
+    } else {
+        task_recv_done(task);
+    }
     task_end_op(task);
     errno = saved_errno;
     return ret;

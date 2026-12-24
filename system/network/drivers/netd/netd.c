@@ -1,3 +1,4 @@
+#include <ewoksys/ipc_router.h>
 #include <stdlib.h>
 #include <stdbool.h>
 #include <unistd.h>
@@ -25,6 +26,16 @@
 #include "stack/ip.h"
 #include "stack/loopback.h"
 #include "stack/ether_tap.h"
+
+activity_stats_t socket_stats;
+
+static int network_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
+        proto_t* in, proto_t* out, void* p) {
+    (void)dev; (void)from_pid; (void)in; (void)p;
+    if(cmd != ACTIVITY_CMD_IO)
+        return -1;
+    return activity_snapshot(&socket_stats, out);
+}
 
 static int network_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
     int cmd, proto_t* in, proto_t* out, void* p) {
@@ -59,20 +70,24 @@ static int network_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         void* buf, int size, off_t offset, void* p) {
     (void)dev;
     (void)fd;
-    (void)from_pid;
+    activity_io_t owner = activity_owner(from_pid);
     (void)offset;
     (void)p;
-    return task_read(info->node, buf, size);
+    int count = task_read(info->node, buf, size);
+    activity_record(&socket_stats, owner, count, 0);
+    return count;
 }
 
 static int network_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         const void* buf, int size, off_t offset, void* p) {
     (void)dev;
     (void)fd;
-    (void)from_pid;
+    activity_io_t owner = activity_owner(from_pid);
     (void)offset;
     (void)p;
-    return task_write(info->node, (const char*)buf, size);
+    int count = task_write(info->node, (const char*)buf, size);
+    activity_record(&socket_stats, owner, 0, count);
+    return count;
 }
 
 static uint32_t network_check_poll_events(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, void* p) {
@@ -349,6 +364,7 @@ static int network_mounted(vdevice_t* dev, ewokos_addr_t node, void* p) {
 }
 
 int main(int argc, char** argv) {
+    activity_stats_init(&socket_stats);
     const char* mnt_point = argc > 1 ? argv[1]: "/dev/net0";
     const char* net_dev = argc > 2 ? argv[2]: "/dev/eth0";
     uint8_t mac[6];
@@ -372,6 +388,7 @@ int main(int argc, char** argv) {
     pthread_mutex_init(&task_list_lock, NULL);
         
     dev.mounted = network_mounted;
+    dev.dev_cntl = network_dev_cntl;
     dev.fcntl = network_fcntl;
     dev.open = network_open;
     dev.dup = network_dup;
@@ -391,6 +408,8 @@ int main(int argc, char** argv) {
      * vdevice framework); blocking socket ops never park a pool worker --
      * they return VFS_ERR_RETRY and are re-armed by stack wakeups.
      */
+    device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_WRITE | IPC_IO_INLINE | IPC_IO_BORROW |
+            IPC_IO_STAGE | IPC_IO_STREAM | IPC_IO_SOCKET);
     device_run(&dev, mnt_point, FS_TYPE_ANNOUNIMOUS | FS_TYPE_CHAR, 0666, true);
     pthread_mutex_destroy(&task_list_lock);
     return 0;

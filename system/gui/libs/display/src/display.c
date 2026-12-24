@@ -79,7 +79,7 @@ int display_info(display_t* display, int* w, int* h, int* bpp) {
       daemon was asked to push them (async for waiting==false, or after
       the idle wait for waiting==true)
   1:  skipped - the device is still pushing the previous frame, so nothing
-      was synced or submitted (only when waiting==false); the declared
+      was synced or submitted (nonblocking or timed out); the declared
       dirty rects stay pending in the ctrl block for the next flush
   <0: error
 
@@ -100,17 +100,12 @@ int display_flush(display_t* display, bool waiting) {
     if(display == NULL || display->fd < 0)
         return -1;
 
-    if(display->ctrl != NULL) {
-        volatile uint8_t* busy = &display->ctrl->busy;
-        if(*busy != 0) {
-            if(!waiting)
-                return 1;
-            uint32_t guard = DISPLAY_FLUSH_BUSY_WAIT_MAX;
-            while(*busy != 0 && guard > 0) {
-                usleep(1000);
-                guard--;
-            }
-        }
+    uint32_t guard = waiting ? DISPLAY_FLUSH_BUSY_WAIT_MAX : 0;
+    while(display_busy(display)) {
+        /* A timeout never grants ownership of an in-flight scanout. */
+        if(!guard) return 1;
+        guard--;
+        usleep(1000);
     }
 
     /*sync the completed frame from the off-screen back buffer into the
@@ -164,7 +159,7 @@ bool display_busy(display_t* display) {
     display_ctrl_t* ctrl = display_ctrl(display);
     if(ctrl == NULL)
         return false;
-    return ctrl->busy != 0;
+    return __atomic_load_n(&ctrl->busy, __ATOMIC_ACQUIRE) != 0;
 }
 
 static inline void dirty_rect_union_to(grect_t* dst, const grect_t* src) {

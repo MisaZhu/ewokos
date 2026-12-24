@@ -1,3 +1,5 @@
+#include <kernel/mailbox.h>
+#include <mm/ipc_buffer.h>
 #include <kernel/kernel.h>
 #include <kernel/interrupt.h>
 #include <kernel/svc.h>
@@ -27,8 +29,12 @@
 #define PTE_ATTR_FRAMEBUFFER PTE_ATTR_DEV
 #endif
 
-static uint32_t _svc_counter[SYS_CALL_NUM];
-static uint32_t _svc_total;
+/* SVC enters with IRQs masked. Each CPU is the only writer of its
+ * cache-aligned row. Readers aggregate on demand, off the IPC path. */
+typedef struct {
+    uint32_t count[SYS_CALL_NUM];
+} __attribute__((aligned(64))) svc_cpu_t;
+static svc_cpu_t svc_counts[CPU_MAX_CORES];
 
 __attribute__((weak)) ewokos_addr_t platform_control_arch(ewokos_addr_t op,
         ewokos_addr_t arg, ewokos_addr_t size) {
@@ -42,29 +48,12 @@ __attribute__((weak)) bool platform_user_mem_window_ok(ewokos_addr_t address,
     return true;
 }
 
-#ifdef KERNEL_SMP
-static int32_t _svc_stat_spin = 0;
-#endif
-
-static inline void svc_stat_lock(void) {
-#ifdef KERNEL_SMP
-    mcore_lock(&_svc_stat_spin);
-#endif
-}
-
-static inline void svc_stat_unlock(void) {
-#ifdef KERNEL_SMP
-    mcore_unlock(&_svc_stat_spin);
-#endif
-}
-
 static inline void svc_account(int32_t code) {
     if(code < 0 || code >= SYS_CALL_NUM)
         return;
-    svc_stat_lock();
-    _svc_total++;
-    _svc_counter[code]++;
-    svc_stat_unlock();
+    uint32_t* slot = &svc_counts[get_core_id()].count[code];
+    uint32_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    __atomic_store_n(slot, old + 1, __ATOMIC_RELAXED);
 }
 
 /*
@@ -408,10 +397,16 @@ static int32_t	sys_get_sys_state(sys_state_t* info) {
     arch_kernel_core_range(&kc_base, &kc_top);
     info->kernel_ram = (kc_top > kc_base) ? (kc_top - kc_base) : 0;
     info->kernel_usec = _kernel_info.uptime_usec;
-    svc_stat_lock();
-    info->svc_total = _svc_total;
-    memcpy(info->svc_counter, _svc_counter, SYS_CALL_NUM*4);
-    svc_stat_unlock();
+    /* Derive total from the exact samples copied, including wraparound. */
+    uint32_t total = 0;
+    for(unsigned i = 0; i < SYS_CALL_NUM; i++) {
+        uint32_t count = 0;
+        for(unsigned c = 0; c < CPU_MAX_CORES && c < _sys_info.cores; c++)
+            count += __atomic_load_n(&svc_counts[c].count[i], __ATOMIC_RELAXED);
+        info->svc_counter[i] = count;
+        total += count;
+    }
+    info->svc_total = total;
     return 0;
 }
 
@@ -734,6 +729,8 @@ static ewokos_addr_t sys_mem_map(ewokos_addr_t vaddr, ewokos_addr_t paddr, uint3
         if(span > (ewokos_addr_t)-1 - start)
             return 0;
         ewokos_addr_t mend = start + (ewokos_addr_t)span;
+        if(ipc_buffer_overlaps(cproc->space, start, mend))
+            return 0;
         if(start < KMALLOC_END && mend > KERNEL_BASE)
             return 0; /* range overlaps the kernel core */
         if(!platform_user_mem_window_ok(start, (ewokos_addr_t)span))
@@ -790,6 +787,8 @@ static int32_t sys_mem_unmap(ewokos_addr_t vaddr, uint32_t size) {
     bytes = (uint64_t)(vaddr - start) + (uint64_t)size;
     end = start + ALIGN_UP(bytes, PAGE_SIZE);
     if(end < start)
+        return -1;
+    if(ipc_buffer_overlaps(cproc->space, start, end))
         return -1;
     if(start < KMALLOC_END && end > KERNEL_BASE)
         return -1;
@@ -1328,6 +1327,9 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
     case SYS_IPC_SETUP:
         sys_ipc_setup(ctx, arg0, arg1, arg2);
         return;
+    case SYS_IPC_MSG:
+        mailbox_syscall(ctx, arg0, arg1, arg2);
+        return;
     case SYS_IPC_CALL:
         proc_ipc_call(ctx, arg0, arg1, (proto_t*)arg2);
         return;
@@ -1460,7 +1462,20 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
         svc_return_to_user();
         return;
     }
+    bool metered = mailbox_budget_active();
+    if(metered) proc_budget_lock_wait(true);
+    uint64_t lock_start = code == SYS_IPC_MSG ? mailbox_clock() : 0;
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    if(code == SYS_IPC_MSG && mailbox_try_shard(ctx, arg0, arg1, arg2, lock_start, metered)) {
+        svc_return_to_user();
+        return;
+    }
+#endif
     kernel_lock();
+    uint64_t acquired = lock_start ? mailbox_clock() : 0;
+    if(metered) proc_budget_lock_wait(false);
+    if(lock_start)
+        mailbox_trace(get_core_id(), IPC_TRACE_LOCK, lock_start, acquired);
     /* Attribute this hold to the syscall for SYS_KLOCK_STATS (IRQ and abort
      * entries keep the SYS_CALL_NUM "other" tag). */
     kernel_lock_site((code >= 0 && code < SYS_CALL_NUM) ? (uint32_t)code : SYS_CALL_NUM);
@@ -1500,6 +1515,20 @@ inline void svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t arg1, ew
         return;
     }
     _svc_handler(code, arg0, arg1, arg2, ctx);
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    bool poll = code == SYS_IPC_MSG && mailbox_arm_idle();
+#endif
     kernel_unlock();
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    if(poll && mailbox_poll_idle()) {
+        /* Idle owns the frame. schedule() drains the inbox and honours
+         * normal priorities. Never touch ctx after replacing the frame. */
+        proc_account_pause_current();
+        kernel_lock();
+        schedule(ctx);
+        kernel_unlock();
+        proc_account_resume_current();
+    }
+#endif
     svc_return_to_user();
 }

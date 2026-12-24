@@ -1,3 +1,7 @@
+#include <kernel/posix_ipc.h>
+#include <kernel/mailbox.h>
+#include <kernel/mailbox_age.h>
+#include <mm/ipc_buffer.h>
 #include <kernel/system.h>
 #include <kernel/proc.h>
 #include <kernel/cap.h>
@@ -96,6 +100,10 @@ static void vm_root_free(ewokos_addr_t run, uint32_t pages) {
 }
 
 static queue_t _ready_queue[CPU_MAX_CORES];
+/* A remote task owns exactly one ready_item. Task destruction, migration
+ * and ordinary wakes unlink it from either queue using the same backlink. */
+static queue_t _mail_inbox[CPU_MAX_CORES];
+static void drain_mailbox_locked(unsigned core);
 static queue_t _interrupt_timeout_queue;
 static queue_t _ipc_timeout_queue;
 static queue_t _priority_update_queue;
@@ -222,9 +230,39 @@ static inline void proc_account_running_until(proc_t* proc, uint64_t now_usec) {
         return;
     if(get_current_core_proc(proc->info.core) != proc)
         return;
-    if(now_usec > proc->run_last_start_usec)
-        proc->run_usec_counter += now_usec - proc->run_last_start_usec;
+    if(now_usec > proc->run_last_start_usec) {
+        uint64_t elapsed = now_usec - proc->run_last_start_usec;
+        proc->run_usec_counter += elapsed;
+    }
+    uint64_t ticks = mailbox_clock();
+    if(!proc->mb_lock_wait && ticks > proc->mb_start_ticks)
+        proc->mb_cpu_ticks += ticks - proc->mb_start_ticks;
+    proc->mb_start_ticks = ticks;
     proc->run_last_start_usec = now_usec;
+}
+
+/* A service cannot make progress while contending for the global SVC
+ * lock. Keep ordinary utilization accounting live, but freeze its donation
+ * clock, including snapshots taken by the boot CPU during the wait. */
+void proc_budget_lock_wait(bool waiting) {
+    proc_lock_enter();
+    proc_t* p = get_current_proc();
+    if(p) {
+        proc_account_running_until(p, proc_account_now_usec());
+        p->mb_lock_wait = waiting;
+    }
+    proc_lock_leave();
+}
+
+/* Unlike the utilization window this counter never resets at a tick. */
+uint64_t proc_mailbox_runtime(proc_t* p) {
+    proc_lock_enter();
+    uint64_t now = mailbox_clock();
+    uint64_t total = p->mb_cpu_ticks;
+    if(!p->mb_lock_wait && p->run_accounting_active && now > p->mb_start_ticks)
+        total += now - p->mb_start_ticks;
+    proc_lock_leave();
+    return total;
 }
 
 static inline void proc_account_switch_out(proc_t* proc, uint64_t now_usec) {
@@ -237,6 +275,7 @@ static inline void proc_account_switch_in(proc_t* proc, uint64_t now_usec) {
     if(proc == NULL)
         return;
     proc->run_last_start_usec = now_usec;
+    proc->mb_start_ticks = mailbox_clock();
     proc->run_accounting_active = true;
 }
 
@@ -370,6 +409,7 @@ int32_t procs_init(void) {
     for (i = 0; i < CPU_MAX_CORES; i++) {
         _current_proc[i] = -1;
         queue_init(&_ready_queue[i]);
+        queue_init(&_mail_inbox[i]);
     }
     queue_init(&_interrupt_timeout_queue);
     queue_init(&_ipc_timeout_queue);
@@ -524,14 +564,18 @@ void proc_account_pause_current(void) {
     proc_t* cproc = get_current_proc();
     if(cproc == NULL)
         return;
+    proc_lock_enter();
     proc_account_switch_out(cproc, proc_account_now_usec());
+    proc_lock_leave();
 }
 
 void proc_account_resume_current(void) {
     proc_t* cproc = get_current_proc();
     if(cproc == NULL || cproc->info.state != RUNNING || cproc->run_accounting_active)
         return;
+    proc_lock_enter();
     proc_account_switch_in(cproc, proc_account_now_usec());
+    proc_lock_leave();
 }
 
 static inline uint32_t proc_get_user_stack_pages(proc_t* proc) {
@@ -620,7 +664,10 @@ static bool user_range_prepare(proc_t* proc, ewokos_addr_t ptr, ewokos_addr_t si
         if(access == 0)
             return false; /* mapped, but not for user mode */
         if(access < 0 || (write && access != 2)) {
-            if(!user_lazy_range(proc, page))
+            /* A writable ELF segment can start part-way through its first
+             * page. After fork validate the first requested byte, exactly
+             * as a user write fault would, before breaking COW on the page. */
+            if(!user_lazy_range(proc, page < ptr ? ptr : page))
                 return false;
             if(proc_fault_in_page(proc, page) != 0)
                 return false;
@@ -951,6 +998,7 @@ static int32_t proc_init_space(proc_t* proc) {
     set_vm(vm);
     memset(proc->space, 0, sizeof(proc_space_t));
 
+    proc->space->process_id = proc->sid;
     proc->space->asid = asid_alloc();
     proc->space->vm = vm;
     proc->space->vm_run = run;
@@ -1253,12 +1301,37 @@ void proc_switch_multi_core(context_t* ctx, proc_t* to, uint32_t core) {
     }
 }
 
+/* Funded work may regain the head after preemption, but only for
+ * the CPU time actually transferred. Never bypass the selected task. */
+static bool funded_slice(proc_t* p) {
+    const struct mailbox_call* t = p->mb_donors;
+    if(!t || !t->remaining_us) return false;
+    uint64_t now = proc_mailbox_runtime(p);
+    uint64_t hz = mailbox_budget_hz();
+    return now >= p->mb_stamp &&
+        mailbox_spent(t->remaining_us, t->fraction, now - p->mb_stamp, hz) < (uint64_t)t->remaining_us * hz;
+}
+
+static inline bool below_run_cap(proc_t* next, uint32_t core);
+
 void proc_switch(context_t* ctx, proc_t* to, bool quick){
     proc_lock_enter();
     proc_t* cproc = get_current_proc();
     if(to == NULL) {
         proc_lock_leave();
         return;
+    }
+
+    /* Direct handoffs bypass the picker. A scheduled task can also lose
+     * its slot between selection and switch. Recheck at commit under the
+     * recursive proc lock, requeue even a premarked RUNNING target and
+     * select once without recursively switching or losing a blocked caller. */
+    if(!below_run_cap(to, to->info.core)) {
+        proc_ready(to);
+        to = proc_get_next_ready();
+        if(!to)
+            to = _cpu_cores[get_core_id()].idle_proc;
+        quick = false;
     }
 
     /* schedule() pops its target, but IPC dispatch and pool completion can
@@ -1385,13 +1458,29 @@ proc_switch_done:
              * though proc_block_by() kept it running. Requeue it only once. */
             proc_queue_remove_all(cproc);
             cproc->info.state = READY;
-            if(quick)
+            if(quick || funded_slice(cproc))
                 queue_link_head(&_ready_queue[cproc->info.core], &cproc->ready_item, cproc);
             else
                 queue_link(&_ready_queue[cproc->info.core], &cproc->ready_item, cproc);
         }	
     }
 
+    /* Any resume (including signal injection) consumes the saved trap frame. */
+    if(to->mb_posted) {
+        uint64_t now = mailbox_clock();
+        unsigned core = to->info.core;
+        unsigned stage = to->mb_direction;
+        if(!to->mb_drained) {
+            mailbox_trace(core, stage, to->mb_posted, now);
+        } else {
+            mailbox_trace(core, stage + 1, to->mb_drained, now);
+        }
+        to->mb_posted = to->mb_drained = 0;
+    }
+    if(to->mb_frame == EWOK_MB_REG_RECV && to->mb_donors &&
+            to->mb_donors->dispatched && !to->mb_donors->service_start)
+        to->mb_donors->service_start = mailbox_clock();
+    to->mb_frame = 0;
     to->info.state = RUNNING;
     proc_track_priority_update(to);
     if(cproc != to)
@@ -1444,10 +1533,13 @@ static inline void proc_ready_with_order(proc_t* proc, bool push_head) {
 
     proc->info.state = READY;
     proc_track_priority_update(proc);
+    /* Boost only at wakeup, never repeatedly on timeslice expiry. */
+    if((proc->mb_boosted || funded_slice(proc)) && !queue_linked_on(&proc->ready_item, &_ready_queue[proc->info.core]))
+        push_head = true;
 
 #ifdef __x86_64__
     if(proc->priority_count == 0)
-        proc->priority_count = proc->info.priority;
+        proc->priority_count = proc->mb_boosted ? proc->mb_priority : proc->info.priority;
 
     proc_queue_remove_all(proc);
     if(push_head)
@@ -1456,7 +1548,7 @@ static inline void proc_ready_with_order(proc_t* proc, bool push_head) {
         queue_link(&_ready_queue[proc->info.core], &proc->ready_item, proc);
 #else
     if(proc->priority_count == 0)
-        proc->priority_count = proc->info.priority;
+        proc->priority_count = proc->mb_boosted ? proc->mb_priority : proc->info.priority;
 
     queue_t* ready_queue = &_ready_queue[proc->info.core];
     if(queue_linked_on(&proc->ready_item, ready_queue) &&
@@ -1508,71 +1600,89 @@ bool proc_have_ready_task(uint32_t core) {
         proc_lock_leave();
         return false;
     }
-    bool ready = !queue_is_empty(&_ready_queue[core]);
+    bool ready = !queue_is_empty(&_ready_queue[core]) || !queue_is_empty(&_mail_inbox[core]);
     proc_lock_leave();
     return ready;
 }
 
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+static mailbox_age_t mailbox_age[CPU_MAX_CORES];
+
+/* proc_lock held. Look only when a previous drain suggests a contender.
+ * Never bypass an interrupt, funded/boosted task, or earlier mailbox wake.
+ * Reorder before selection so the normal per-process cap still applies. */
+static void age_mailbox_locked(unsigned core) {
+    queue_t* q = &_ready_queue[core];
+    mailbox_age_t* age = &mailbox_age[core];
+    if(!mailbox_age_check(age, q->num)) return;
+    unsigned best = ~0u, left = MAILBOX_LOOKAHEAD;
+    for(queue_item_t* it = q->head; it && left; it = it->next, left--) {
+        proc_t* p = it->data;
+        if(p->info.state != READY || !p->space || p->mb_boosted ||
+                p->space->interrupt.state == INTR_STATE_START || funded_slice(p))
+            return;
+        if(p->mb_posted) {
+            if(it == q->head || !p->mb_drained || p->mb_urgent) return;
+            uint64_t hz;
+            __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(hz));
+            if(mailbox_age_promote(age, p->info.priority, best, p->mb_posted,
+                                   mailbox_clock(), hz))
+                queue_link_head(q, &p->ready_item, p);
+            return;
+        }
+        if(p->info.priority < best) best = p->info.priority;
+    }
+}
+#endif
+
 /* Max concurrently RUNNING threads of one process across cores; keeps a
  * multi-threaded compute process from monopolizing every core. */
 #define PROC_RUN_CAP 2
+static inline bool below_run_cap(proc_t* next, uint32_t core) {
+    /* refs counts additional threads, not the owner. A switch replaces
+     * the task on this core, so only other CPUs consume slots here. */
+    if(!next->space || next->space->refs < PROC_RUN_CAP ||
+            _sys_info.cores <= PROC_RUN_CAP || next->is_core_idle_proc)
+        return true;
+    uint64_t owner = proc_process_id(next);
+    uint32_t run = 0;
+    for(uint32_t c = 0; c < _sys_info.cores; c++) {
+        if(c == core) continue;
+        proc_t* t = get_current_core_proc(c);
+        if(t && t->info.state == RUNNING && !t->is_core_idle_proc &&
+                proc_process_id(t) == owner && ++run >= PROC_RUN_CAP)
+            return false;
+    }
+    return true;
+}
+
 proc_t* proc_get_next_ready(void) {
     proc_lock_enter();
     uint32_t core_id = get_core_id();
-    proc_t* next = queue_pop(&_ready_queue[core_id]);
-    while(next != NULL && next->info.state != READY && next->info.state != RUNNING) {
-        next = queue_pop(&_ready_queue[core_id]);
-    }
-    /*
-     * Per-process CPU bandwidth cap: a multi-threaded compute process (browser
-     * engine/JS/TLS) must not occupy every core and starve unrelated system
-     * services (sshd/X/vfsd). Skip ready tasks whose process already has
-     * PROC_RUN_CAP threads RUNNING elsewhere; they wait for a free slot while
-     * other processes (and idle) use the core. Bounded scan, requeue to tail.
-     */
-    if(next != NULL) {
-        for(int guard = 0; guard < 64 && next != NULL; guard++) {
-            if(next->info.state != READY && next->info.state != RUNNING) {
-                next = queue_pop(&_ready_queue[core_id]);
-                continue;
-            }
-            uint32_t run = 0;
-            for(uint32_t c = 0; c < _sys_info.cores; c++) {
-                proc_t* t = get_current_core_proc(c);
-                if(t != NULL && t != next && t->info.state == RUNNING &&
-                        t->info.pid == next->info.pid && !t->is_core_idle_proc)
-                    run++;
-            }
-            if(run < PROC_RUN_CAP)
-                break;
-            queue_link(&_ready_queue[core_id], &next->ready_item, next);
-            next = queue_pop(&_ready_queue[core_id]);
+    if(_mail_inbox[core_id].head) drain_mailbox_locked(core_id);
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    age_mailbox_locked(core_id);
+#endif
+    queue_t* q = &_ready_queue[core_id];
+    proc_t* next = NULL;
+    /* Inspect each initial entry at most once. Leave unexamined entries
+     * queued when the scan budget expires, including the 65th candidate. */
+    for(uint32_t left = q->num < 64 ? q->num : 64; left; --left) {
+        proc_t* candidate = queue_pop(q);
+        if(candidate->info.state != READY && candidate->info.state != RUNNING)
+            continue;
+        if(below_run_cap(candidate, core_id)) {
+            next = candidate;
+            break;
         }
-        if(next != NULL && next->info.state != READY && next->info.state != RUNNING)
-            next = NULL;
+        queue_link(q, &candidate->ready_item, candidate);
     }
-    if(next == NULL) {
-        proc_t*	cproc = get_current_proc();
-        if(cproc != NULL && cproc->info.state == RUNNING &&
-                cproc != _cpu_cores[cproc->info.core].idle_proc) {
-                //halt proc can't be sheduled.
-            /*
-             * Do not keep an over-bandwidth compute thread running just
-             * because it is current: count its process's RUNNING threads
-             * (including itself) and yield to idle when over cap, so a
-             * multi-threaded process is forced down to PROC_RUN_CAP cores
-             * and the freed cores serve unrelated system services.
-             */
-            uint32_t run = 0;
-            for(uint32_t c = 0; c < _sys_info.cores; c++) {
-                proc_t* t = get_current_core_proc(c);
-                if(t != NULL && t->info.state == RUNNING &&
-                        t->info.pid == cproc->info.pid && !t->is_core_idle_proc)
-                    run++;
-            }
-            if(run <= PROC_RUN_CAP)
-                next = cproc;
-        }
+    if(!next) {
+        proc_t* current = get_current_proc();
+        if(current && current->info.state == RUNNING &&
+                current != _cpu_cores[core_id].idle_proc &&
+                below_run_cap(current, core_id))
+            next = current;
     }
     proc_lock_leave();
     return next;
@@ -1583,6 +1693,16 @@ static inline void proc_unready_locked(proc_t* proc, int32_t state) {
     proc_queue_remove_all(proc);
     proc_untrack_priority_update(proc);
     proc->info.state = state;
+}
+
+/* Both tasks and the register rendezvous have been checked under proc_lock.
+ * The caller is already committed: a later wake can only collect its ticket. */
+void proc_mailbox_handoff(context_t* ctx, proc_t* caller, proc_t* receiver) {
+    caller->block_by = 0;
+    caller->sleep_counter = 0;
+    proc_unready_locked(caller, BLOCK);
+    proc_account_pause_current();
+    proc_switch_multi_core(ctx, receiver, caller->info.core);
 }
 
 /* Park a fork parent/child on the clone token until the core daemon
@@ -1662,6 +1782,7 @@ static void proc_terminate(context_t* ctx, proc_t* proc) {
      * server's wait list after proc_funeral() kfrees the proc_t, corrupting
      * the list and stranding every later waiter of that server (vfsd).
      */
+    mailbox_cleanup(proc, proc->info.type == TASK_TYPE_PROC);
     proc_ipc_cancel_wait(proc);
 
     if(proc->info.type == TASK_TYPE_PROC) {
@@ -1938,6 +2059,7 @@ void proc_funeral(proc_t* proc) {
          * would leak its physical pages for the rest of the boot.
          */
 #if DL_WINDOW_SLOTS > 0
+        ipc_buffer_release_all(space);
         dl_window_release(space);
 #endif
 
@@ -2894,6 +3016,7 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
     /* ---- point of no return: the old image goes now ---- */
 
     /* before the uuid changes: the irq table is keyed by the old one */
+    mailbox_cleanup(proc, true);
     proc_exec_reset_handlers(proc);
     proc->info.uuid = ++_proc_uuid; //load elf means a totally new proc
     if(cmd != NULL)
@@ -2904,6 +3027,7 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
     /* an exec replaces the whole image, so anything dlopen()'d into the
        anonymous window by the previous image goes with it */
 #if DL_WINDOW_SLOTS > 0
+    ipc_buffer_release_all(proc->space);
     dl_window_release(proc->space);
 #endif
     /*
@@ -3132,6 +3256,28 @@ void proc_block_by(context_t* ctx, proc_t* proc, ewokos_addr_t token) {
      */
     proc->sleep_counter = 0;
     proc_unready_locked(proc, BLOCK);
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+    /* A queued CALL has already woken its receiver, or finish() has
+     * published the ticket and woken its waiter. With no competing task
+     * we can consume that ready link in proc_switch itself, without a
+     * second scheduler lock round trip. WAIT still collects the ticket. */
+    if(!token && (proc->mb_frame == EWOK_MB_WAIT || proc->mb_frame == EWOK_MB_REG_RECV)) {
+        unsigned core = get_core_id();
+        queue_t* q = &_ready_queue[core];
+        if(q->num == 1 && !_mail_inbox[core].head && proc == get_current_proc()) {
+            proc_t* peer = q->head->data;
+            unsigned frame = proc->mb_frame == EWOK_MB_WAIT ? EWOK_MB_REG_RECV : EWOK_MB_WAIT;
+            if(peer->mb_frame == frame && peer->info.state == READY &&
+                    peer->info.core == core && below_run_cap(peer, core)) {
+                mailbox_age_check(&mailbox_age[core], 1);
+                proc_account_pause_current();
+                proc_switch(ctx, peer, false);
+                proc_lock_leave();
+                return;
+            }
+        }
+    }
+#endif
     proc_lock_leave();
     if(proc == get_current_proc())
         proc_account_pause_current();
@@ -3285,7 +3431,7 @@ void proc_waitpid(context_t* ctx, int32_t pid) {
     proc_account_resume_current();
 }
 
-static void proc_wakeup_all_state(proc_t* proc) {
+static void proc_wakeup_state(proc_t* proc, bool inbox) {
     if(proc->space == NULL)
         return;
 
@@ -3297,7 +3443,12 @@ static void proc_wakeup_all_state(proc_t* proc) {
      * delivered cross-core.
      */
     bool push_head = (proc->space->interrupt.state == INTR_STATE_START);
-    proc_ready_with_order(proc, push_head);
+    if(inbox) {
+        proc->info.state = READY;
+        proc->mb_urgent = push_head || proc->mb_boosted || funded_slice(proc);
+        proc_track_priority_update(proc);
+        queue_link(&_mail_inbox[proc->info.core], &proc->ready_item, proc);
+    } else proc_ready_with_order(proc, push_head);
     /*
      * An ipc dispatch wake (do_switch armed by proc_ipc_do_task right
      * before the server is woken) borrows the main context only for the
@@ -3311,6 +3462,102 @@ static void proc_wakeup_all_state(proc_t* proc) {
         proc->space->ipc_server.saved_state.state = READY;
     proc->space->signal.saved_state.state = READY;
     proc->space->interrupt.saved_state.state = READY;
+}
+
+static void proc_wakeup_all_state(proc_t* p) {
+    proc_wakeup_state(p, false);
+}
+
+unsigned proc_mailbox_pending(unsigned core) {
+    return _mail_inbox[core].num;
+}
+
+unsigned proc_mailbox_load(unsigned core) {
+    return _ready_queue[core].num + proc_mailbox_pending(core);
+}
+
+/* Producer holds proc_lock. Only the empty-to-nonempty edge needs a kick.
+ * Consumer takes the same lock to drain, so a racing new edge cannot get
+ * lost between clearing the queue and checking for work. */
+void proc_mailbox_remote(proc_t* p, unsigned direction) {
+    unsigned core = p->info.core;
+    ipc_core_stats_t* s = mailbox_core(core);
+    bool kick = !_mail_inbox[core].head;
+    proc_ipc_cancel_wait(p);
+    p->wake_pending = 0;
+    p->wake_by = p->sleep_counter = 0;
+    p->mb_posted = mailbox_clock();
+    p->mb_drained = 0;
+    p->mb_direction = direction;
+    proc_wakeup_state(p, true);
+    s->posted++;
+    if(_mail_inbox[core].num > s->peak) s->peak = _mail_inbox[core].num;
+#ifdef KERNEL_SMP
+#ifdef __aarch64__
+    if(kick && mailbox_post_idle(core)) kick = false;
+#endif
+    if(kick) {
+        s->kicks++;
+        _cpu_cores[core].need_resched = 1;
+        __sync_synchronize();
+        ipi_send(core);
+    } else s->coalesced++;
+#else
+    (void)kick;
+#endif
+}
+
+/* Also batch regular endpoint wakes, preserving scoped and early edges. */
+void proc_mailbox_notify(proc_t* p, unsigned direction) {
+#ifdef KERNEL_SMP
+    proc_lock_enter();
+    if(p && p->info.core != get_core_id() && p->info.state == BLOCK &&
+            !p->block_by && p->space) {
+        proc_mailbox_remote(p, direction);
+        proc_lock_leave();
+        return;
+    }
+    proc_lock_leave();
+#endif
+    proc_wakeup(p);
+}
+
+/* IRQ entry drains before kernel_lock. Only touch scheduler-owned fields
+ * under proc_lock here. A local schedule can also consume the batch. */
+static void drain_mailbox_locked(unsigned core) {
+    queue_t* inbox = &_mail_inbox[core];
+    proc_t* p;
+    while((p = queue_pop(inbox)) != NULL) {
+        p->mb_drained = mailbox_clock();
+        mailbox_trace(core, p->mb_direction, p->mb_posted, p->mb_drained);
+        mailbox_core(core)->drained++;
+        if(p->mb_urgent)
+            queue_link_head(&_ready_queue[core], &p->ready_item, p);
+        else {
+            queue_link(&_ready_queue[core], &p->ready_item, p);
+#if defined(__aarch64__) && defined(KERNEL_SMP)
+            mailbox_age[core].horizon = _ready_queue[core].num;
+#endif
+        }
+    }
+}
+
+/* Pause accounting and drain the inbox under a single acquisition. Do
+ * not carry proc_lock into kernel_lock, including on an idle CPU. */
+bool proc_irq_pause_and_drain(void) {
+    proc_lock_enter();
+    proc_t* p = get_current_proc();
+    if(p) proc_account_switch_out(p, proc_account_now_usec());
+#ifdef KERNEL_SMP
+    unsigned core = get_core_id();
+    if(_mail_inbox[core].head) drain_mailbox_locked(core);
+    bool idle = p && p->is_core_idle_proc && p->info.state == RUNNING &&
+        !_ready_queue[core].head && !_cpu_cores[core].need_resched;
+#else
+    bool idle = false;
+#endif
+    proc_lock_leave();
+    return idle;
 }
 
 void proc_wakeup_by(proc_t* proc, ewokos_addr_t token) {
@@ -3589,7 +3836,7 @@ proc_t* kfork_raw(context_t* ctx, int32_t type, proc_t* parent) {
 #endif
 
     if(type == TASK_TYPE_PROC) {
-        if(proc_clone(child, parent) != 0) {
+        if(proc_clone(child, parent) != 0 || px_clone(child->space, parent->space) != 0) {
             printf("panic: kfork clone failed!!(%d)\n", parent->info.pid);
             /*
              * The half-built child never ran and nobody was told its pid:
@@ -3721,9 +3968,13 @@ void proc_ipc_pool_park(context_t* ctx, proc_t* worker, proc_t* serv_proc, proc_
             break;
         }
     }
+    /* The worker is already parked. A later enqueue must recheck worker
+     * availability under this same lock, so an empty queue needs no wake. */
+    bool has_waiters = server->wait_head != NULL;
     proc_ipc_server_unlock(server);
 
-    proc_ipc_wakeup(serv_proc); //let blocked callers reach the idle worker
+    if(has_waiters)
+        proc_ipc_wakeup(serv_proc); //let blocked callers reach the idle worker
     if(wake_client != NULL)
         proc_wakeup(wake_client);
 
@@ -4233,11 +4484,14 @@ static int32_t renew_priority_counter(uint32_t usec) {
         }
 
         if(proc->info.state == READY) {
-            proc_ready(proc);
+            /* The destination already has a pending wake. A timer requeue
+             * would steal the inbox node and send another IPI. */
+            if(!queue_linked_on(&proc->ready_item, &_mail_inbox[proc->info.core]))
+                proc_ready(proc);
         }
         else if(proc->info.state == RUNNING &&
                 get_current_core_proc(proc->info.core) == proc) {
-            proc->priority_count = proc->info.priority;
+            proc->priority_count = proc->mb_boosted ? proc->mb_priority : proc->info.priority;
         }
         it = next;
     }
@@ -4345,6 +4599,7 @@ int32_t renew_kernel_tic(uint32_t usec, uint64_t fine_cnt, uint32_t fine_hz) {
     renew_priority_counter(usec);
     renew_interrupt_counter(usec);
     renew_ipc_counter(usec);
+    mailbox_tick(_kernel_info.uptime_usec);
     return renew_sleep_counter(usec);	
 }
 

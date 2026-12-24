@@ -16,9 +16,13 @@ TEST = $(TARGET_DIR)/bin/test
 DMATEST = $(TARGET_DIR)/bin/dmatest
 SHMCTEST = $(TARGET_DIR)/bin/shmctest
 KLOCKSTAT = $(TARGET_DIR)/bin/klockstat
+IPCSTAT = $(TARGET_DIR)/bin/ipcstat
 
 .DEFAULT_GOAL := all
-all: $(TEST) $(DMATEST) $(SHMCTEST) $(KLOCKSTAT)
+all: $(IPCSTAT) $(TEST) $(DMATEST) $(SHMCTEST) $(KLOCKSTAT)
+
+$(IPCSTAT): $(ARCH)/ipcstat.o $(BUILD_DIR)/lib/libewoksys.a
+	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) $(EWOK_LIBC)
 
 $(TEST): $(TEST_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a
@@ -37,4 +41,4 @@ $(KLOCKSTAT): $(KLOCKSTAT_OBJS) \
 		$(LD) -Ttext=100 $(KLOCKSTAT_OBJS) -o $(KLOCKSTAT) $(LDFLAGS) $(EWOK_LIBC)
 
 clean:
-	rm -f $(TEST_OBJS) $(DMATEST_OBJS) $(SHMCTEST_OBJS) $(KLOCKSTAT_OBJS)
+	rm -f $(ARCH)/ipcstat.o $(TEST_OBJS) $(DMATEST_OBJS) $(SHMCTEST_OBJS) $(KLOCKSTAT_OBJS)

@@ -62,6 +62,12 @@ extern uint64_t irq_accounting_now_usec(void);
  */
 #include <kevent.h>
 
+/* True only if claiming an interrupt and servicing the local timer
+ * (including EOI) are safe before acquiring kernel_lock. */
+extern bool irq_local_timer_supported(void);
+/* Optional local idle timer backoff. Restore before switching to work. */
+extern void irq_idle_timer_ack(void);
+extern void irq_idle_timer_restore(void);
 /* raw interrupt vector for this trap: x86 reads it from the trap frame, the
    other arches ask the controller through irq_get_arch(). */
 extern uint32_t arch_irq_raw(context_t* ctx);

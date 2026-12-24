@@ -288,6 +288,7 @@ static inline void ipc_task_reset(ipc_task_t* ipc) {
     ipc->state = IPC_IDLE;
     ipc->client_pid = 0;
     ipc->client_uuid = 0;
+    ipc->client_process_id = 0;
     ipc->client_intr = 0;
     ipc->call_id = 0;
     ipc->handler_pid = 0;
@@ -595,6 +596,7 @@ ipc_task_t* proc_ipc_req(proc_t* serv_proc, proc_t* client_proc, int32_t call_id
     ipc->state = IPC_BUSY;
     ipc->client_pid = client_proc->info.pid;
     ipc->client_uuid = client_proc->info.uuid;
+    ipc->client_process_id = proc_process_id(client_proc);
     /*
      * Interrupt-originated calls get their reply in the process's dedicated
      * interrupt ipc_res (see proc_ipc_client_res). Only a process's MAIN
@@ -746,6 +748,10 @@ void proc_ipc_task_abort(proc_t* serv_proc, ipc_task_t* ipc) {
             client_proc->info.state != ZOMBIE) {
         proc_wakeup(client_proc);
     }
+    /* A sibling can be waiting on the process quota, even if the
+     * original caller is gone. The server lock is released above. */
+    if(!(server->flags & IPC_MULTI_CORE))
+        proc_ipc_wakeup(serv_proc);
 }
 
 /* Release accepted requests as well as their reply waiters on server exit. */
@@ -929,15 +935,6 @@ static bool ipc_pool_register_locked(ipc_server_t* server, proc_t* worker) {
  * scheduler picks the woken worker. Caller holds the server lock.
  */
 static void ipc_pool_bind_locked(ipc_server_t* server, proc_t* worker, ipc_task_t* ipc) {
-    /* the worker stops being idle: drop its park timestamp/quit mark */
-    for(uint32_t i = 0; i < server->pool_num; i++) {
-        if(server->pool[i].pid == worker->info.pid &&
-                server->pool[i].uuid == worker->info.uuid) {
-            server->pool[i].idle_sec = 0;
-            server->pool[i].quit = 0;
-            break;
-        }
-    }
     worker->ipc_task = ipc;
     ipc->handler_pid = worker->info.pid;
     ipc->handler_uuid = worker->info.uuid;
@@ -976,6 +973,9 @@ static proc_t* ipc_pool_pick_idle_locked(ipc_server_t* server, ipc_task_t* ipc, 
             continue;
         if(w->info.core != core)
             continue;
+        /* The selected slot is already known. Newly registered workers
+         * also start with idle_sec and quit cleared. */
+        server->pool[i].idle_sec = 0;
         ipc_pool_bind_locked(server, w, ipc);
         return w;
     }
@@ -1017,45 +1017,30 @@ static proc_t* ipc_pool_core_member_locked(ipc_server_t* server, uint32_t core) 
 }
 
 /*
- * True when the requesting client (pid+uuid) already owns ANOTHER
- * in-flight task on this server (skip excludes the request currently
- * being assigned). The match ignores call_id, so IPC_NON_RETURN counts
- * exactly like any other call. Used by the IPC_MULTI_TASK assignment
- * policy to keep one requester's requests strictly serialized.
- * Caller holds the server lock.
+ * Preserve per-task ordering (including IPC_NON_RETURN), and bound all
+ * tasks of a process together. The captured ID survives thread teardown.
+ * Apply both checks when rechecking a waiter as well as during assignment:
+ * an idle worker alone cannot lift either restriction.
  */
-static bool ipc_server_client_busy_locked(ipc_server_t* server, int32_t client_pid, uint32_t client_uuid, const ipc_task_t* skip) {
+#define IPC_CLIENT_PROC_INFLIGHT_MAX 2
+static bool ipc_server_client_busy_locked(ipc_server_t* server, int32_t client_pid,
+        uint32_t client_uuid, uint64_t client_process_id, const ipc_task_t* assigning) {
+    /* proc_ipc_req has already counted the task being assigned. */
+    if(assigning && server->task_num == 1 && assigning->uid != 0)
+        return false;
+
+    uint32_t in_flight = 0;
     for(uint32_t i = 0; i < IPC_CTX_MAX; i++) {
-        ipc_task_t* t = &server->tasks[i];
-        if(t == skip)
+        const ipc_task_t* t = &server->tasks[i];
+        if(t == assigning || t->uid == 0 || t->state == IPC_IDLE)
             continue;
-        if(t->uid != 0 && t->state != IPC_IDLE &&
-                t->client_pid == client_pid &&
-                t->client_uuid == client_uuid)
+        if(t->client_pid == client_pid && t->client_uuid == client_uuid)
+            return true;
+        if(t->client_process_id == client_process_id &&
+                ++in_flight >= IPC_CLIENT_PROC_INFLIGHT_MAX)
             return true;
     }
     return false;
-}
-
-/*
- * Count a client PROCESS's in-flight tasks on this server across ALL of its
- * threads (uuids). Per-thread serialization alone lets a multi-threaded
- * flood client (browser engine/JS/TLS) own one task per thread and exhaust
- * the whole worker pool, parking every unrelated client (sshd, top, X).
- * Capping per-process in-flight keeps a single process from monopolizing a
- * shared MULTI_TASK server. Caller holds the server lock.
- */
-#define IPC_CLIENT_PROC_INFLIGHT_MAX 2
-static uint32_t ipc_server_client_proc_count_locked(ipc_server_t* server, int32_t client_pid, const ipc_task_t* skip) {
-    uint32_t n = 0;
-    for(uint32_t i = 0; i < IPC_CTX_MAX; i++) {
-        ipc_task_t* t = &server->tasks[i];
-        if(t == skip)
-            continue;
-        if(t->uid != 0 && t->state != IPC_IDLE && t->client_pid == client_pid)
-            n++;
-    }
-    return n;
 }
 
 /*
@@ -1082,8 +1067,8 @@ static proc_t* ipc_pool_assign(proc_t* serv_proc, ipc_task_t* ipc, uint32_t core
 
     proc_ipc_server_lock(server);
     bool no_assign = ((server->flags & IPC_MULTI_CORE) == 0) &&
-            (ipc_server_client_busy_locked(server, ipc->client_pid, ipc->client_uuid, ipc) ||
-             ipc_server_client_proc_count_locked(server, ipc->client_pid, ipc) >= IPC_CLIENT_PROC_INFLIGHT_MAX);
+            ipc_server_client_busy_locked(server, ipc->client_pid, ipc->client_uuid,
+                    ipc->client_process_id, ipc);
     if(!no_assign) {
         worker = ipc_pool_pick_idle_locked(server, ipc, core);
         if(worker == NULL &&
@@ -1205,18 +1190,8 @@ static int32_t proc_ipc_wait_pool(context_t* ctx, proc_t* serv_proc, proc_t* pro
     return 0;
 }
 
-/*
- * Per-requester ordering wait (IPC_MULTI_TASK): block the requester
- * until its EARLIER in-flight task on this server completes. multi_task
- * serves one requester's requests strictly one at a time - any call
- * kind, IPC_NON_RETURN included - so request N+1 must not be assigned
- * before N finished. Same lock/re-check shape as proc_ipc_wait_pool():
- * the finish path wakes waiters through proc_ipc_wakeup() (park / end),
- * and a watchdog abort of that very task wakes this client directly, so
- * the re-check under the server lock only has to close the
- * finish-vs-enqueue race. Returns 1 when the requester is already free
- * again (caller retries at once), 0 after a block/wake cycle.
- */
+/* Wait for task ordering or shared process capacity. Both completion
+ * and abort can release the quota. Recheck under the enqueue lock. */
 static int32_t proc_ipc_wait_requester(context_t* ctx, proc_t* serv_proc, proc_t* proc) {
     if(serv_proc == NULL || proc == NULL || serv_proc->space == NULL)
         return -1;
@@ -1231,7 +1206,8 @@ static int32_t proc_ipc_wait_requester(context_t* ctx, proc_t* serv_proc, proc_t
     ipc_server_t* server = &serv_proc->space->ipc_server;
     proc_ipc_server_lock(server);
     if(!server->disabled &&
-            !ipc_server_client_busy_locked(server, proc->info.pid, proc->info.uuid, NULL)) {
+            !ipc_server_client_busy_locked(server, proc->info.pid, proc->info.uuid,
+                    proc_process_id(proc), NULL)) {
         proc_ipc_server_unlock(server);
         return 1;
     }
@@ -1288,16 +1264,36 @@ proc_t* proc_ipc_wakeup(struct st_proc* serv_proc) {
         return NULL;
 
     proc_ipc_server_lock(&serv_proc->space->ipc_server);
+    /* Avoid a second lock round trip just to pop an empty queue. */
+    if(serv_proc->space->ipc_server.wait_head == NULL) {
+        proc_ipc_server_unlock(&serv_proc->space->ipc_server);
+        return NULL;
+    }
     wake_budget = (uint32_t)(IPC_CTX_MAX - serv_proc->space->ipc_server.task_num);
     if(wake_budget > IPC_WAKE_BATCH_LIMIT)
         wake_budget = IPC_WAKE_BATCH_LIMIT;
     proc_ipc_server_unlock(&serv_proc->space->ipc_server);
 
+    ipc_server_t* server = &serv_proc->space->ipc_server;
     while(wake_budget > 0) {
-        proc_ipc_server_lock(&serv_proc->space->ipc_server);
-        ipc_queue_item_t* item = ipc_waitq_pop(&serv_proc->space->ipc_server);
+        proc_ipc_server_lock(server);
+        ipc_queue_item_t* item;
+        if(server->multi_task && !(server->flags & IPC_MULTI_CORE) && server->task_num) {
+            /* A capped prefix must not spend the wake budget. Walk the
+             * finite list without rotating it, keeping skipped waiters
+             * linked in FIFO order until a completion frees their quota. */
+            item = server->wait_head;
+            while(item && item->owner && item->owner->info.uuid == item->uuid &&
+                    ipc_server_client_busy_locked(server, item->pid, item->uuid,
+                            proc_process_id(item->owner), NULL))
+                item = item->next;
+            if(item)
+                ipc_waitq_unlink(server, item);
+        } else {
+            item = ipc_waitq_pop(server);
+        }
         ipc_wait_item_clear_server(item, serv_proc);
-        proc_ipc_server_unlock(&serv_proc->space->ipc_server);
+        proc_ipc_server_unlock(server);
         if(item == NULL)
             break;
 
@@ -1536,22 +1532,15 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
                      */
                     return;
                 }
-                /*
-                 * IPC_MULTI_TASK busy, two shapes: the requester already
-                 * owns an in-flight task on this server - its new request
-                 * must not overtake the earlier one (per-requester
-                 * ordering, IPC_NON_RETURN included), so park it until
-                 * that task completes. Otherwise no same-core worker is
-                 * idle and none may be spawned: park until one is.
-                 * The attempt's slot is already closed above, so any task
-                 * found now belongs to an earlier request of this client.
-                 */
+                /* A process at its cap waits for completion even when a
+                 * worker is idle. The failed attempt is already closed. */
                 if(no_wait)
                     return;
                 ipc_server_t* server = &serv_proc->space->ipc_server;
                 proc_ipc_server_lock(server);
                 bool client_busy = ipc_server_client_busy_locked(server,
-                        client_proc->info.pid, client_proc->info.uuid, NULL);
+                        client_proc->info.pid, client_proc->info.uuid,
+                        proc_process_id(client_proc), NULL);
                 proc_ipc_server_unlock(server);
                 if(client_busy) {
                     if(proc_ipc_wait_requester(ctx, serv_proc, client_proc) == 0)

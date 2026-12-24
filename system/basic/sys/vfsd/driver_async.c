@@ -32,6 +32,7 @@
  * in vfsd.h).
  */
 #include "vfsd.h"
+#include <ewoksys/ipc_router.h>
 #include <ewoksys/syscall.h>
 #include <ewoksys/kernel_tic.h>
 
@@ -1285,6 +1286,64 @@ static bool kids_job_wanted(const driver_kids_job_t* job) {
 #define KIDS_FETCH_ABANDONED IPC_ERROR_SELF      /* dropped with the request still out */
 #define KIDS_FETCH_FAILED    IPC_ERROR_NO_READY  /* no listing, nothing left out */
 
+/* A small listing fits a packet reply. Large listings explicitly ask for
+ * the original unbounded payload format. Charge both attempts to one budget. */
+#define KIDS_LEGACY 1
+static int packet_kids(driver_kids_job_t* job, uint32_t* budget) {
+    ipc_service_t s;
+    uint64_t start = driver_clock();
+    if(!start || !*budget || !driver_trusted(job->mount_pid) ||
+            ipc_router_service(job->mount_pid, job->mount_pid, &s) ||
+            !(s.features & IPC_IO_KIDS))
+        return KIDS_LEGACY;
+    ipc_io_header_t h = {.info = job->father_info};
+    ipc_packet_t pkt = {.env.msg.opcode = IPC_IO_KIDS,
+        .length = sizeof(h), .deadline = start + *budget};
+    memcpy(pkt.data, &h, sizeof(h));
+    int rc = ipc_packet_submit(s.conn, &pkt);
+    if(rc) {
+        *budget = driver_budget_left(start, *budget);
+        return *budget ? KIDS_LEGACY : KIDS_FETCH_TIMEOUT;
+    }
+    ipc_waitset_t set = {.count = 1, .tickets = {pkt.env.reply}};
+    for(;;) {
+        uint32_t left = driver_budget_left(start, *budget);
+        if(!left || !kids_job_wanted(job)) {
+            if(ipc_cancel(pkt.env.reply) == IPC_MSG_BUSY)
+                ipc_packet_wait(&pkt);
+            return left ? KIDS_FETCH_ABANDONED : KIDS_FETCH_TIMEOUT;
+        }
+        set.deadline = start + *budget - left + (left < 10000 ? left : 10000);
+        rc = ipc_wait_any(&set);
+        if(rc == IPC_MSG_TIMEOUT)
+            continue;
+        if(rc < 0) {
+            if(ipc_cancel(pkt.env.reply) == IPC_MSG_BUSY)
+                ipc_packet_wait(&pkt);
+            return KIDS_FETCH_FAILED;
+        }
+        break;
+    }
+    rc = ipc_packet_wait(&pkt);
+    if(rc)
+        return rc == IPC_MSG_TIMEOUT ? KIDS_FETCH_TIMEOUT : KIDS_FETCH_FAILED;
+    if(pkt.result == IPC_IO_OVERFLOW) {
+        *budget = driver_budget_left(start, *budget);
+        return *budget ? KIDS_LEGACY : KIDS_FETCH_TIMEOUT;
+    }
+    if(pkt.result < 0 || (uint32_t)pkt.result > IPC_INLINE_MAX / sizeof(fsinfo_t) ||
+            pkt.length != sizeof(fsinfo_t) * (uint32_t)pkt.result)
+        return KIDS_FETCH_FAILED;
+    if(pkt.length) {
+        job->infos = malloc(pkt.length);
+        if(!job->infos)
+            return KIDS_FETCH_FAILED;
+        memcpy(job->infos, pkt.data, pkt.length);
+    }
+    job->num = pkt.result;
+    return KIDS_FETCH_OK;
+}
+
 /*
  * Runs on a lane's kids thread ONLY, with no lock held. The request carries
  * IPC_NO_WAIT and the reply is polled for, so the thread is never parked on
@@ -1303,6 +1362,9 @@ static int32_t vfs_fetch_kids_from_driver(driver_kids_job_t* job, uint32_t budge
     if(job->mount_pid <= 0)
         return KIDS_FETCH_FAILED;
 
+    int packet_rc = packet_kids(job, &budget_us);
+    if(packet_rc != KIDS_LEGACY)
+        return packet_rc;
     PF->init(&in)->addi(&in, (int32_t)job->father_info.node)->
         add(&in, &job->father_info, sizeof(fsinfo_t));
     if(!driver_req_whole(&in, 1)) {

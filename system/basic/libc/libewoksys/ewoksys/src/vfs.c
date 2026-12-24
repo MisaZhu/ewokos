@@ -1,3 +1,5 @@
+#include <ewoksys/posix_ipc.h>
+#include <ewoksys/ipc_router.h>
 #include <ewoksys/vfs.h>
 #include <string.h>
 #include <ewoksys/syscall.h>
@@ -54,9 +56,10 @@ typedef struct {
  *
  * vfsd keeps only one read and one write waiter per pid, so a multi-fd
  * poll() registering on several nodes leaves only the LAST registration
- * armed — events on the evicted nodes can never wake the block. An
- * infinite timeout therefore must not block forever: it sleeps on this
- * bounded deadline and re-checks every fd level-triggered each round.
+ * armed — events on the evicted nodes can never wake the block. Every
+ * multi-fd wait therefore sleeps on this bounded deadline and re-checks
+ * every fd level-triggered each round; a finite timeout only bounds how
+ * long that repeats, it must not become one uninterrupted sleep.
  *
  * Ramp instead of a flat sleep: catch the common sub-millisecond refill
  * on the first retry (a flat 10ms/20ms would cap a relay such as
@@ -109,6 +112,8 @@ void  vfs_init(void) {
 }
 
 void  vfs_on_fork(void) {
+    px_aio_child();
+    px_cost_child();
     /* After fork the child inherits _pipe_shm[] pointers via COW but the
      * shared memory pages are not mapped in the child's page table.
      * Clear all entries so get_pipe_shm() will re-map via shmat() lazily. */
@@ -192,6 +197,7 @@ static fsfile_t* vfs_get_file(int fd) {
 }
 
 int vfs_get_flags(int fd) {
+    if(px_local(fd)) return px_flags(fd, 0, 0);
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
@@ -199,6 +205,7 @@ int vfs_get_flags(int fd) {
 }
 
 int vfs_set_flags(int fd, int flags) {
+    if(px_local(fd)) return px_flags(fd, 1, flags);
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
@@ -607,6 +614,7 @@ static int read_pipe(int fd, void* buf, uint32_t size, bool block) {
              */
             if(was_writable <= 0 && shm_pipe_writable(ring) > 0)
                 pipe_edge_notify(fd, file, ring, VFS_EVT_WR);
+            px_signal(PX_NODE, token, PX_WRITE);
             /* Consume the writer's block registration (if any) and wake
              * it exactly once. Exchange guarantees the stamp cannot
              * survive to fire a second, stale wake. */
@@ -667,6 +675,7 @@ static int write_pipe(int fd, const void* buf, uint32_t size, bool block) {
              */
             if(was_readable <= 0 && shm_pipe_readable(ring) > 0)
                 pipe_edge_notify(fd, file, ring, VFS_EVT_RD);
+            px_signal(PX_NODE, token, PX_READ);
             /* Consume the reader's block registration (if any) — see
              * read_pipe() for why this must be exchange, not load. */
             int32_t rpid = __atomic_exchange_n(&ring->reader_pid, 0,
@@ -700,6 +709,7 @@ int vfs_close_info(int fd) {
 }
 
 int vfs_close(int fd) {
+    px_forget(fd);
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
@@ -747,6 +757,11 @@ int vfs_dup(int fd) {
             proto_read_to(&out, &info, sizeof(fsinfo_t));
             fsfile_t* file_to = vfs_set_file(res, &info);
             file_to->flags = file->flags;
+            if(px_duplicate(fd, res) < 0) {
+                PF->clear(&out);
+                vfs_close(res);
+                return -1;
+            }
             /* Propagate shm pipe mapping on dup */
             if(fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC &&
                res >= 0 && res < MAX_OPEN_FILE_PER_PROC)
@@ -761,6 +776,7 @@ int vfs_dup2(int fd, int to) {
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
+    if(fd == to) return fd;
     vfs_clear_file(to);	
 
     proto_t in, out;
@@ -776,6 +792,11 @@ int vfs_dup2(int fd, int to) {
             proto_read_to(&out, &info, sizeof(fsinfo_t));
             fsfile_t* file_to = vfs_set_file(res, &info);
             file_to->flags = file->flags;
+            if(px_duplicate(fd, res) < 0) {
+                PF->clear(&out);
+                vfs_close(res);
+                return -1;
+            }
             /* Propagate shm pipe mapping on dup */
             if(fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC &&
                res >= 0 && res < MAX_OPEN_FILE_PER_PROC)
@@ -1023,12 +1044,25 @@ int vfs_get_by_name(const char* fname, fsinfo_t* info) {
 fsinfo_t* vfs_kids(fsinfo_t* info, uint32_t *num) {
     fsinfo_t* ret = NULL;
 
-    /* //read from mounted dev
-    if(info->mount_pid > 0)
-        ret = dev_kids(info->mount_pid, info, num);
-    if(ret != NULL) 
-        return ret;
-        */
+    if(!info || !num) return NULL;
+    *num = 0;
+    if(ipc_router_get_mode() != IPC_MODE_LEGACY) {
+        const unsigned capacity = 65536;
+        void* buf = io_alloc(capacity);
+        ipc_io_request_t req = {.operation=IPC_IO_LIST, .size=capacity, .fd=-1};
+        int bytes;
+        if(buf && ipc_router_io(get_vfsd_pid(), -1, info, 0, buf, &req, &bytes)) {
+            if(bytes > 0 && bytes % sizeof(fsinfo_t) == 0) {
+                ret = malloc(bytes);
+                if(ret) {
+                    memcpy(ret, buf, bytes);
+                    *num = bytes / sizeof(fsinfo_t);
+                }
+            }
+            io_free(buf);
+            if(bytes != IPC_IO_OVERFLOW) return ret;
+        } else io_free(buf);
+    }
 
     proto_t in, out;
     PF->init(&in)->addi(&in, info->node);
@@ -1411,6 +1445,7 @@ int vfs_flush(int fd, bool wait) {
 int vfs_read_pipe(int fd, ewokos_addr_t node, void* buf, uint32_t size, bool block) {
     (void)node; /* piped pipes block/wake on the ring token, not this fd's node */
     int res = read_pipe(fd, buf, size, block);
+    ipc_router_record(IPC_ROUTE_RING, res, 0);
     if(res == 0) { // pipe empty, do retry
         errno = EAGAIN;
         return -1;
@@ -1484,6 +1519,7 @@ int vfs_pread_dma(int fd, fsinfo_t *info, void* buf, uint32_t size, off_t offset
 int vfs_write_pipe(int fd, ewokos_addr_t node, const void* buf, uint32_t size, bool block) {
     (void)node; /* piped pipes block/wake on the ring token, not this fd's node */
     int res = write_pipe(fd, buf, size, block);
+    ipc_router_record(IPC_ROUTE_RING, res, 0);
     if(res == 0) { // pipe not empty, do retry
         errno = EAGAIN;
         return -1;
@@ -1523,7 +1559,8 @@ int vfs_write(int fd, fsinfo_t* info, const void* buf, uint32_t size) {
         offset += res;
         if(FS_IS_TYPE(info->type, FS_TYPE_FILE)) {
             /* Size changes must be visible before another process reopens the file. */
-            bool push = (file == NULL) ||
+            bool push = fd == STDOUT_FILENO || fd == STDERR_FILENO ||
+                    (file == NULL) ||
                     (file->info.data != info->data) ||
                     (file->info.stat.size != info->stat.size);
             vfs_update_file(info);
@@ -1741,6 +1778,18 @@ int  vfs_clear_poll_events(ewokos_addr_t node_id, uint32_t events) {
     return res;
 }
 
+/* Both ends of a shared pipe publish the read end's ring token. */
+ewokos_addr_t px_node(int fd) {
+    fsinfo_t info;
+    if(vfs_get_by_fd(fd, &info)) return 0;
+    if(FS_IS_TYPE(info.type, FS_TYPE_PIPE)) {
+        fsfile_t* file = vfs_get_file(fd);
+        shm_pipe_t* ring = file ? get_pipe_shm(fd, file) : NULL;
+        if(ring) return ring->node_id;
+    }
+    return info.node;
+}
+
 uint32_t  vfs_get_poll_events(int fd) {
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0 || info.node == 0)
@@ -1807,6 +1856,13 @@ static uint32_t vfs_get_poll_events_cached(int fd, const fsinfo_t* info) {
     return sticky;
 }
 
+static uint64_t poll_now_ns(void) {
+    uint64_t ns;
+    if(kernel_tic_nsec(&ns) != 0)
+        return (uint64_t)kernel_tic_ms(0) * 1000000ULL;
+    return ns;
+}
+
 int vfs_poll(vfs_pollfd_t* fds, int num, int timeout) {
     if(num <= 0)
         return -1;
@@ -1815,9 +1871,8 @@ int vfs_poll(vfs_pollfd_t* fds, int num, int timeout) {
     poll_fd_cache_t* cache = NULL;
     bool registered = false;
     uint32_t backoff_us = VFS_POLL_BACKOFF_START_US;
-    uint64_t start_ms = 0;
-    if(timeout > 0)
-        start_ms = kernel_tic_ms(0);
+    uint64_t start_ns = timeout > 0 ? poll_now_ns() : 0;
+    uint64_t timeout_ns = timeout > 0 ? (uint64_t)timeout * 1000000ULL : 0;
 
     cache = (poll_fd_cache_t*)calloc((size_t)num, sizeof(poll_fd_cache_t));
     if(cache == NULL)
@@ -1852,13 +1907,8 @@ int vfs_poll(vfs_pollfd_t* fds, int num, int timeout) {
             break;
 
         /* Phase 2: Check timeout */
-        if(timeout == 0)
+        if(timeout == 0 || (timeout > 0 && poll_now_ns() - start_ns >= timeout_ns))
             break;
-        if(timeout > 0) {
-            uint64_t now_ms = kernel_tic_ms(0);
-            if((now_ms - start_ms) >= (uint64_t)timeout)
-                break;
-        }
 
         /*
          * Phase 3: Register a waiter for every valid fd.
@@ -1922,65 +1972,39 @@ int vfs_poll(vfs_pollfd_t* fds, int num, int timeout) {
         if(ready_during_register)
             continue; /* Events appeared during registration, re-do full check */
 
-        /*
-         * Phase 5: Really sleep until a registered source wakes us.
-         *
-         * Single fd: block scoped to that node token (vfsd wakes registered
-         * poll waiters with proc_wakeup_by(pid, node); piped uses the pipe
-         * ring token). Multiple fds: a generic block, released by ANY node
-         * token wake — a wake from any registered source carries a non-zero
-         * token. But vfsd armed only the LAST registered node (one read
-         * waiter per pid), so fds evicted from the waiter slot never raise
-         * a wake: with an infinite timeout the block below must stay bounded
-         * by the capped backoff, otherwise input on an evicted fd (telnet's
-         * keyboard, evicted by its socket registration) is lost forever.
-         * proc_block_timeout discards the latched generic token-0 wakes our
-         * registration IPCs left behind and honours the deadline, so a
-         * finite timeout no longer degrades into a usleep/probe spin loop:
-         * an idle waiter issues zero readiness IPCs until an event edge or
-         * its deadline arrives.
-         */
-        if(num == 1) {
-            if(timeout < 0) {
-                if(wait_node != 0)
-                    proc_block_by(wait_node);
-                else
-                    proc_block();
-            }
-            else {
-                uint64_t elapsed = kernel_tic_ms(0) - start_ms;
-                uint64_t remaining_us = ((uint64_t)timeout > elapsed) ?
-                        ((uint64_t)timeout - elapsed) * 1000 : 1;
-                if(remaining_us > 0xffffffffULL)
-                    remaining_us = 0xffffffffULL;
-                if(wait_node != 0)
-                    proc_block_timeout(wait_node, (uint32_t)remaining_us);
-                else
-                    usleep((uint32_t)remaining_us);
-            }
+        /* Phase 5: single-device waits are scoped to their wake token.
+         * A pipe edge can race PIPE_POLL_WAIT, and vfsd may evict all but
+         * the last device registration. Bound both finite and indefinite
+         * waits in those cases so libuv sees readiness on the next scan. */
+        if(num == 1 && timeout < 0 && !cache[0].pipe_wait) {
+            if(wait_node != 0)
+                proc_block_by(wait_node);
+            else
+                proc_block();
+            continue;
         }
-        else {
-            if(timeout < 0) {
-                /*
-                 * Never block unbounded here: vfsd armed only the LAST
-                 * registered node (one read waiter per pid), so events on
-                 * the evicted fds never wake us — they are caught by the
-                 * level-triggered re-check after this bounded deadline.
-                 */
-                proc_block_timeout(0, backoff_us);
-                if(backoff_us < VFS_MULTI_POLL_BACKOFF_US) {
-                    backoff_us *= 2;
-                    if(backoff_us > VFS_MULTI_POLL_BACKOFF_US)
-                        backoff_us = VFS_MULTI_POLL_BACKOFF_US;
-                }
-            }
-            else {
-                uint64_t elapsed = kernel_tic_ms(0) - start_ms;
-                uint64_t remaining_us = ((uint64_t)timeout > elapsed) ?
-                        ((uint64_t)timeout - elapsed) * 1000 : 1;
-                if(remaining_us > 0xffffffffULL)
-                    remaining_us = 0xffffffffULL;
-                proc_block_timeout(0, (uint32_t)remaining_us);
+        uint32_t slice = 0xffffffffU;
+        if(timeout > 0) {
+            uint64_t elapsed = poll_now_ns() - start_ns;
+            if(elapsed >= timeout_ns)
+                break;
+            uint64_t left_us = (timeout_ns - elapsed + 999) / 1000;
+            if(left_us < slice)
+                slice = (uint32_t)left_us;
+        }
+        if(num == 1) {
+            if(cache[0].pipe_wait && slice > VFS_PIPE_BLOCK_RETRY_US)
+                slice = VFS_PIPE_BLOCK_RETRY_US;
+            if(wait_node != 0)
+                proc_block_timeout(wait_node, slice);
+            else
+                usleep(slice);
+        } else {
+            proc_block_timeout(0, slice < backoff_us ? slice : backoff_us);
+            if(backoff_us < VFS_MULTI_POLL_BACKOFF_US) {
+                backoff_us *= 2;
+                if(backoff_us > VFS_MULTI_POLL_BACKOFF_US)
+                    backoff_us = VFS_MULTI_POLL_BACKOFF_US;
             }
         }
     }

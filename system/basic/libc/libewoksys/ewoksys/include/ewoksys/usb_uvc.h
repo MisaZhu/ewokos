@@ -51,9 +51,11 @@ typedef struct {
 	volatile uint32_t index; /* buffer holding the latest frame (0/1) */
 	volatile uint32_t seq;   /* frame sequence, 0 = no frame yet */
 	uint32_t size;       /* valid bytes of the latest frame */
-	uint32_t reserved[7];
+	uint32_t reserved[7]; /* [0] publication sequence, [1] notification magic */
 } usb_uvc_shm_header_t;
 
+/* Keep the v1 layout. Odd means the single producer is writing. */
+#define USB_UVC_NOTIFY 0x554e5431u
 #define USB_UVC_SHM_MAGIC 0x31435655u /* "UVC1" */
 
 #endif

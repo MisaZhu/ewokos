@@ -304,7 +304,7 @@ static void do_vfs_open(int32_t pid, proto_t* in, proto_t* out) {
             ((flags & O_WRONLY) != 0 || (flags & O_RDWR) != 0) &&
             vfsd_check_access(pid, &node->fsinfo, W_OK) != 0) {
         pthread_rwlock_unlock(&_vfs_lock);
-        PF->addi(out, EPERM);
+        PF->addi(out, EACCES);
         return;
     }
 
@@ -320,7 +320,7 @@ static void do_vfs_open(int32_t pid, proto_t* in, proto_t* out) {
     if(!create_open && (flags & O_WRONLY) == 0 &&
             vfsd_check_access(pid, &node->fsinfo, R_OK) != 0) {
         pthread_rwlock_unlock(&_vfs_lock);
-        PF->addi(out, EPERM);
+        PF->addi(out, EACCES);
         return;
     }
 
@@ -543,22 +543,20 @@ static void do_vfs_set_by_fd(int32_t pid, proto_t* in, proto_t* out) {
         PF->clear(out)->addi(out, 0);
 }
 
-static void do_vfs_get_kids(int pid, proto_t* in, proto_t* out) {
-    PF->addi(out, 0);
-    uint32_t node_id = (uint32_t)proto_read_int(in);
-    if(node_id == 0)
-        return;
-
+fsinfo_t* vfs_authorized_kids(int pid, uint32_t node_id, uint32_t* num) {
+    *num = 0;
+    if(!node_id) return NULL;
     pthread_rwlock_rdlock(&_vfs_lock);
     vfs_node_t* node = vfs_get_node_by_id(node_id);
-    if(node == NULL || vfsd_check_access(pid, &node->fsinfo, X_OK) != 0) {
-        pthread_rwlock_unlock(&_vfs_lock);
-        return;
-    }
+    bool allowed = node && vfsd_check_access(pid, &node->fsinfo, X_OK) == 0;
     pthread_rwlock_unlock(&_vfs_lock);
+    return allowed ? vfs_get_kids(node_id, num) : NULL;
+}
 
-    uint32_t num = 0;
-    fsinfo_t* kids = vfs_get_kids(node_id, &num);
+static void do_vfs_get_kids(int pid, proto_t* in, proto_t* out) {
+    PF->addi(out, 0);
+    uint32_t num;
+    fsinfo_t* kids = vfs_authorized_kids(pid, proto_read_int(in), &num);
     if(kids == NULL || num == 0)
         return;
     PF->clear(out)->addi(out, num)->add(out, kids, sizeof(fsinfo_t)*num);
