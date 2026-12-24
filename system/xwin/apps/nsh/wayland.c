@@ -261,7 +261,12 @@ static int keyboard(surface_t *s,const ewwl_event_t *e) {
             char text[2048];
             if(s->editor && nsh_wl_copy(text,sizeof(text))) ewwl_copy(s->window,text);
         }
-        if(e->code==37 || e->code==48) ch=e->code==37 ? 'k':'b';
+        /* Daily applications receive the key and Ctrl independently. Keep
+         * text insertion gated by Ctrl in JS. The editor already handled
+         * select-all, copy and paste, so do not dispatch them twice. */
+        if(s->editor && (e->code==46 || e->code==47)) return 0;
+        if(p11) ch=ewwl_printable(e->code,e->mods&~EWWL_CTRL);
+        else if(e->code==37 || e->code==48) ch=e->code==37 ? 'k':'b';
     }
     if(!ch) return 0;
     s->keys[e->code]=ch;
