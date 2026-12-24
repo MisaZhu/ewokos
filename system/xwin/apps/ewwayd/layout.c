@@ -101,7 +101,7 @@ static void hide_tab(peer_t *p,int hidden) {
 }
 
 static void arrange(int head,peer_t *target) {
-    grect_t r=wm_output(head);
+    grect_t r=framed_bounds(wm_output(head));
     int top=top_margin(),bottom=r.y+r.h==desktop_h ? dock_margin():0;
     box_t area={r.x,r.y+top,r.w,r.h-top-bottom};
     int mode=wm_modes[wm_space],n=0,active=-1;
@@ -121,7 +121,7 @@ static void arrange(int head,peer_t *target) {
     }
     if(!n) return;
     tree.count=0;
-    tree.gap=dp(12);
+    tree.gap=tile_gap();
     tree.smart=mode==WM_SMART;
     if(mode==WM_SCROLL || (tree.smart && n>4 && p17_mode_current()!=2)) columns(head,n,active,area);
     else {
@@ -246,7 +246,7 @@ int wm_snap_pair(peer_t *p,int head,int side,grect_t *preview) {
        !wm_modes[wm_space] || wm_modes[wm_space]==WM_SCROLL ||
        p->conn->parent || p->conn->layout_head!=head || !app_layout(p->conn->app).tile)
         return 0;
-    grect_t r=wm_output(head);
+    grect_t r=framed_bounds(wm_output(head));
     int bottom=r.y+r.h==desktop_h ? dock_margin():0;
     box_t area={r.x,r.y+top_margin(),r.w,r.h-top_margin()-bottom};
     int index=position_of(p),other=-1;
@@ -259,14 +259,14 @@ int wm_snap_pair(peer_t *p,int head,int side,grect_t *preview) {
     }
     if(other<0) return 0;
     minimum_t a=minimum(p),b=minimum(order[other]);
-    int width=r.w-dp(12),left=side==WM_LEFT;
+    int width=r.w-tile_gap(),left=side==WM_LEFT;
     if(width<a.w+b.w || a.h>area.h ||
        (p->conn->max_w && p->conn->max_w<a.w) ||
        (p->conn->max_h && p->conn->max_h<a.h-tile_title_height())) return 0;
     if(preview) {
         int ratio=wm_ratios[wm_space];
         int cut=split_clamp(width*(ratio ? ratio:500)/1000,left ? a.w:b.w,width-(left ? b.w:a.w));
-        *preview=(grect_t){left ? r.x:r.x+cut+dp(12),area.y,left ? cut:width-cut,area.h};
+        *preview=(grect_t){left ? r.x:r.x+cut+tile_gap(),area.y,left ? cut:width-cut,area.h};
         return 1;
     }
     if((index<other)!=left) {
@@ -348,7 +348,7 @@ int wm_direction(int dx,int dy,int swap) {
  * During a grab only the guide moves. Commit once on release so a slow
  * client cannot exhaust its configure queue during a long finger drag. */
 static int span(branch_t b) {
-    return (b.vertical ? b.area.w:b.area.h)-dp(12);
+    return (b.vertical ? b.area.w:b.area.h)-tile_gap();
 }
 
 static int handle_at(int x,int y) {
@@ -357,8 +357,8 @@ static int handle_at(int x,int y) {
         int along=b.vertical ? x-b.area.x:y-b.area.y;
         int across=b.vertical ? y-b.area.y:x-b.area.x;
         int length=b.vertical ? b.area.h:b.area.w;
-        int center=b.at+dp(12)/2;
-        if(across>=0 && across<length && (abs(along-center)<dp(12)/2 ||
+        int center=b.at+tile_gap()/2;
+        if(across>=0 && across<length && (abs(along-center)<tile_gap()/2 ||
            (abs(across-length/2)<dp(24) && abs(along-center)<touch_dp(20)))) return i;
     }
     return -1;
@@ -382,7 +382,7 @@ int wm_divider_drag(int x,int y,int down) {
         return 1;
     }
     branch_t b=moving.branch;
-    int pos=(b.vertical ? x-b.area.x:y-b.area.y)-dp(12)/2;
+    int pos=(b.vertical ? x-b.area.x:y-b.area.y)-tile_gap()/2;
     preview=split_clamp(pos,b.lo,b.hi);
     redraw=1;
     if(down<0) {
@@ -399,19 +399,19 @@ int wm_divider_drag(int x,int y,int down) {
 
 static void guide(graph_t *g,branch_t b,int at,word color,int thumb) {
     int length=b.vertical ? b.area.h:b.area.w;
-    int center=at+dp(12)/2,w=dp(3);
+    int center=at+tile_gap()/2,w=dp(thumb ? 1:3);
     int x=b.area.x,y=b.area.y;
     if(b.vertical) graph_fill_rect(g,x+center-w/2,y,w,length,color);
     else graph_fill_rect(g,x,y+center-w/2,length,w,color);
     if(!thumb) return;
-    if(b.vertical) graph_fill_round(g,x+center-dp(4),y+length/2-dp(22),dp(8),dp(44),dp(4),0xffb3cee8);
-    else graph_fill_round(g,x+length/2-dp(22),y+center-dp(4),dp(44),dp(8),dp(4),0xffb3cee8);
+    if(b.vertical) graph_fill_round(g,x+center-dp(2),y+length/2-dp(16),dp(4),dp(32),dp(2),theme_current()->muted);
+    else graph_fill_round(g,x+length/2-dp(16),y+center-dp(2),dp(32),dp(4),dp(2),theme_current()->muted);
 }
 
 void wm_divider_paint(graph_t *g) {
     for(int i=0;i<handle_count;i++) {
         branch_t b=handles[i].branch;
-        guide(g,b,b.at,0xff4277a3,1);
+        guide(g,b,b.at,theme_current()->border,1);
     }
-    if(dragging) guide(g,moving.branch,preview,0xff49d4ff,0);
+    if(dragging) guide(g,moving.branch,preview,theme_current()->focus,0);
 }

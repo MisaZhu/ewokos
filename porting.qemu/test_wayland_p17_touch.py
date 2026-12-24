@@ -56,7 +56,7 @@ def replay(root):
     frame(110, (0, 2, 200, 240), (1, 2, 370, 240))
     frame(100, (0, 3, 200, 240), (1, 3, 370, 240))
     triple(-12, 5)  # cancel without switching
-    tap(170, 22)
+    tap(68, 22)
     tap(906, 570, 800)  # launcher, page two
     tap(575, 308, 600)  # Editor
     tap(945, 315, 2600)
@@ -153,11 +153,11 @@ def scenario(proc, work, _, timeout):
     require(r'P14_RATIO space=1 ratio=5[3-9]\d', 1)
     require('P14_SPACE space=2 move=0', 1)
     require('P14_SPACE space=1 move=0', 1)
-    left = r'P14_TILE space=1 mode=3 app=9 x=0 y=184 w=(\d+) h=1080 hidden=0'
+    left = r'P14_TILE space=1 mode=3 app=9 x=4 y=184 w=(\d+) h=1080 hidden=0'
     before, after = text.split('P14_SPACE space=2 move=0')
     original = re.findall(left, before)
     returned = re.findall(left, after)
-    if '1268' not in original or not returned or original[-1] != returned[0] or int(returned[0]) <= 1268:
+    if '1266' not in original or not returned or original[-1] != returned[0] or int(returned[0]) <= 1266:
         raise RuntimeError('Dragged terminal split was not preserved')
     for action in ('next', 'prev', 'overview', 'show-desktop', 'dock', 'control', 'notices'):
         require('P17_ACTION '+action+r'\b', 1 if action not in ('control', 'dock') else 2)

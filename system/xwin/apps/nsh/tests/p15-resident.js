@@ -148,4 +148,21 @@ const findAlias=overrides=>paint({...plugin,overlay:shell.RS_LAUNCHER,query:'not
 assert.deepEqual(findAlias({}),[1]);
 assert.deepEqual(findAlias({available:0}),[]);
 assert.deepEqual(findAlias({plugin_app:0}),[]);
+// P23. Exercise compact width transitions, both languages, Help's native
+// exclusion zone and every profile against the actual resident compiler.
+for(const [bar,dock] of [[34,88],[44,88],[52,100]]) {
+  for(const width of [352,360,400,480,499,500,560,600,640,659,660,751,752,789,790,975,976,1055,1056,1280,1707,2560]) {
+    for(const workspace of [0,5,9]) {
+      const tabs=paint({bar,dock,width,workspace,language:workspace%2,theme,overlay:16});
+      const top=tabs.filter(r=>r[0]===shell.RS_BAR||r[0]===shell.RS_SPACES);
+      assert(top.every(r=>r[2]>=44 && r[4]>=38));
+      const open=top.filter(r=>r[8]===shell.RA_OPEN).map(r=>r[9]);
+      for(const module of [4,8,16,32,64])assert(open.includes(module),[bar,width,module]);
+      const quick=top.filter(r=>r[8]===shell.RA_SPACE);
+      if(quick.length)assert(quick.some(r=>r[9]===workspace+1));
+      if(width>=500)assert(frame.some(r=>r[0]===1&&r[1]===2&&r[10].includes(base.clock)&&
+          Math.abs(r[2]+r[4]/2-width/2)<=1));
+    }
+  }
+}
 console.log('PASS resident NSH modules, geometry, search, paging and frame budget',tests,'snapshots, peak',peak);

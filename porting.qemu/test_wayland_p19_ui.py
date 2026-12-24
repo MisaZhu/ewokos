@@ -29,7 +29,7 @@ def exercise(proc, work, _, timeout):
         if len(data) != W*H*3:
             raise RuntimeError('Unexpected guest display size')
         # Left half of the widget, avoiding the changing minute digits.
-        return b''.join(data[3*(W*y+1400):3*(W*y+1660)] for y in range(20, 68))
+        return b''.join(data[3*(W*y+1090):3*(W*y+1270)] for y in range(20, 68))
 
     s.wait('P17_ACTION help', s.key('alt', 'f1'))
     s.shot('guide')

@@ -81,12 +81,12 @@ static peer_t *window_by_id(int id) {
     return NULL;
 }
 
+#include "shell-icons.h"
 void shell_resident_draw(graph_t *g,const resident_draw_t *d) {
     if(shell_blocked()) return;
     grect_t r=ui_bounds(d->x,d->y,d->w,d->h);
     if(d->kind==RD_ICON && d->arg>=0 && d->arg<=APP_COUNT) {
-        graph_t *src=d->arg ? app_icon(d->arg-1):logo;
-        draw_icon(g,src,r);
+        shell_glyph(g,r,d->arg);
     } else if(d->kind==RD_PREVIEW && d->module==RS_OVERVIEW && wm_overview) {
         if(d->arg<0 && d->arg>=-wm_spaces) {
             peer_t *layers[CLIENTS];

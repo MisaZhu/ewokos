@@ -109,8 +109,11 @@ def scenario(proc, work, _, timeout):
             data = frame()
             counts = {clients[i]: region(data, tiles[i]).count(color*4) for i, color in target.items()}
             bar = data[:W*3*80]
-            title = data[3*(W*(y-4)+x):3*(W*y+x)]
-            if min(counts.values()) > 100 and accent*10 in bar and (tid == '0' or focus*10 in title):
+            # Sample only the focused editor, not adjacent windows in the same scanlines.
+            modern = 'P23_CHROME ' in log()
+            edge = region(data, (x, y-(92 if modern else 4), w, 4, 0))
+            focused = focus*10 in edge if modern or tid != '0' else True
+            if min(counts.values()) > 100 and accent*10 in bar and focused:
                 break
             if time.monotonic() > deadline:
                 raise RuntimeError(f'{name} pixels {counts}, bar {accent.hex()}, focus {focus.hex()}')

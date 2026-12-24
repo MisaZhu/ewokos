@@ -64,15 +64,15 @@ def exercise(proc, work, _, timeout):
     if p17:
         if w < 976:
             # The guide and compact launcher have independent touch targets.
-            help_x = 148 if w < 620 else 130
+            help_x = 22
             wait('P17_ACTION help', tap(help_x, 22))
             frame('guide')
             tap(10, h//2)
         notes, calc = w//2, w//2+70
     else:
         notes, calc = w//2-35, w//2+35
-    # The compact menu is on the logo. At 640dp the layout occupies x=146.
-    wait(r'P15_FRAME epoch=\d+ overlay=8 ', tap(160 if w >= 976 else 24, 22))
+    # The logo has the same 48dp target beside Help at every scale.
+    wait(r'P15_FRAME epoch=\d+ overlay=8 ', tap(68, 22))
     search_tap(w//2+206, 91)
     frame('keyboard')
     cap = max(1, min(8, (h-56-138-138)//52))

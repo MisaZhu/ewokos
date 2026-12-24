@@ -25,7 +25,7 @@ def build(sdk, work):
 def exercise(proc, work, _, timeout):
     s = Seat(proc, work, timeout)
 
-    def tap(x, y=160):
+    def tap(x, y=126):
         start = len(s.log())
         qmp(proc, 'input-send-event', events=[
             {'type': 'abs', 'data': {'axis': axis, 'value': round(pos*32767/size)}}
@@ -48,7 +48,7 @@ def exercise(proc, work, _, timeout):
         return b''.join(data[3*(j*W+2*x):3*(j*W+2*(x+w))] for j in range(2*y, 2*(y+h)))
 
     s.wait('P11_READY key=editor ', s.key('alt', 'e'))
-    s.wait('P14_COMMIT app=12 x=0 y=184 w=2560')
+    s.wait('P14_COMMIT app=12 x=4 y=184 w=2552')
     tap(120, 315)
     type_text('abc')
     s.key('ctrl', 'spc')
@@ -58,10 +58,10 @@ def exercise(proc, work, _, timeout):
     s.shot('editor')
     tap(322)  # Copy
     s.wait('P11_READY key=terminal ', s.key('alt', 'ret'))
-    s.wait('P18_PTY rows=12 cols=57 verified=1')
+    s.wait('P18_PTY rows=12 cols=56 verified=1')
     tap(865, 566)
     type_text('pt')
-    s.wait('PTY_PROBE rows=12 cols=57', s.key('ret'))
+    s.wait('PTY_PROBE rows=12 cols=56', s.key('ret'))
     # Explicit toolbar paste must survive blurring the focused input.
     tap(855)  # Paste, then copy the command back without executing.
     s.shot('terminal')
@@ -79,7 +79,7 @@ def exercise(proc, work, _, timeout):
     s.wait(r'P15_FRAME epoch=\d+ overlay=8 ', s.key('alt', 'spc'))
     type_text('notes')
     s.wait('P11_READY key=notes ', s.key('ret'))
-    s.wait('P14_COMMIT app=1 x=0 y=184 w=2560')
+    s.wait('P14_COMMIT app=1 x=4 y=184 w=2552')
     tap(122)
     tap(200, 256)
     s.key('b')
@@ -90,7 +90,7 @@ def exercise(proc, work, _, timeout):
     closed = s.key('alt', 'f4')
     s.wait('SHELL_WINDOW 8 0 ', closed)
     s.wait('DAILY_SHELL_REAPED', closed)
-    s.wait('P14_COMMIT app=12 x=0 y=184 w=2560', closed)
+    s.wait('P14_COMMIT app=12 x=4 y=184 w=2552', closed)
     tap(475)  # Tabs
     s.shot('tabs')
     s.wait('P18_TAB active=1', tap(45))
@@ -98,34 +98,34 @@ def exercise(proc, work, _, timeout):
     s.shot('returned')
     tap(177)
     s.shot('save')
-    tap(420, 194)
+    tap(420, 160)
     type_text('roundtrip')
     s.wait('DAILY_SAVED verified=1', s.key('ret'))
     s.shot('saved')
-    expected = crop(20, 225, 66, 20)
+    expected = crop(20, 191, 66, 20)
     tap(40)
     s.shot('files')
     tap(590)
-    tap(200, 194)
+    tap(200, 160)
     type_text('trip')
     s.key('ret')
     s.shot('search')
-    tap(640, 240)
+    tap(640, 206)
     s.shot('opened')
-    if crop(20, 225, 66, 20) != expected:
+    if crop(20, 191, 66, 20) != expected:
         raise RuntimeError('Search result did not open saved content')
     tap(45)
     tap(668)
     s.shot('recent')
-    tap(640, 240)
-    if crop(20, 225, 66, 20) != expected:
+    tap(640, 206)
+    if crop(20, 191, 66, 20) != expected:
         raise RuntimeError('Recent did not open saved content')
     tap(45)
     tap(512)
-    s.wait('P18_TAB active=0', tap(640, 212))
+    s.wait('P18_TAB active=0', tap(640, 178))
     s.shot('draft')
     tap(176)
-    tap(420, 194)
+    tap(420, 160)
     type_text('draft')
     s.wait('DAILY_SAVED verified=1', s.key('ret'))
     s.shot('restored')

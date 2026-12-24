@@ -29,8 +29,21 @@ static inline word chrome_shadow(void) { return (theme_current()->shadow<<24)|0x
  * Map both edges so fractional scale never leaves a gap between neighbours. */
 static inline int ui_width(void) { return ui_logical(desktop_w-1)+1; }
 static inline int ui_height(void) { return ui_logical(desktop_h-1)+1; }
-static inline int bar_height(void) { return p17_mode_current()==1 ? 36:dpi_active() ? 44:40; }
+static inline int bar_height(void) {
+    return p17_mode_current()==1 ? 34:p17_mode_current()==2 ? 52:dpi_active() ? 44:40;
+}
+static inline int tile_gap(void) {
+    return dp(!p17_enabled() || p17_mode_current()==2 ? 12:p17_mode_current()==1 ? 8:10);
+}
+/* Reserve both sides of the largest focus stroke. The top and bottom
+ * already have at least four dp outside client and title rectangles. */
+static inline grect_t framed_bounds(grect_t r) {
+    int inset=dp(2);
+    if(p17_enabled() && r.w>2*inset) { r.x+=inset; r.w-=2*inset; }
+    return r;
+}
 static inline int title_height(void) {
+    if(p17_mode_current()==1) return dp(36);
     if(p17_mode_current()==2) return dp(52);
     return dpi_active() ? dp(dpi_large() ? 44:34):TITLE;
 }
