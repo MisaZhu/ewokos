@@ -1157,15 +1157,26 @@ static void space_tile(graph_t *g,int x,int y,int w,int h,const char *label,int 
                  !enabled ? t->muted:selected ? t->on_accent:t->ink);
 }
 
-/* Shared hit/paint geometry. The compact path shortens rows only on
- * displays with less than 410 dp of vertical space. */
+/* Shared paint and hit map. Empty workspaces expose only destinations
+ * and layout. Split the number row on narrow touch displays. */
 static void spaces_popup(graph_t *g,int x,int y) {
     int w=ui_width()<560 ? ui_width()-12:548;
     int left=ui_width()>=760 ? 184:(ui_width()-w)/2;
-    int row=(ui_height()-68)/7;
-    if(row>50) row=50;
-    if(row<20 || w<220) return;
     int top=60,indent=w>=480 ? 78:60,span=w-indent-10;
+    int split=wm_spaces>5 && span<44*wm_spaces;
+    int slots=split ? (wm_spaces+1)/2:wm_spaces;
+    int rows[9],n=0;
+    for(int j=0;j<=6;j++) {
+        if(!focus && (j==2 || j>3)) continue;
+        rows[n++]=j;
+        if(split && (j==1 || j==2)) rows[n++]=j;
+    }
+    int row=(ui_height()-68)/n;
+    if(row>50) row=50;
+    if(row<20 || w<220 || slots<1) {
+        if(!g) space_menu=0;
+        return;
+    }
     static const char *const labels[]={"","Go","Move","Layout","Focus","Swap","Cycle"};
     static const char *const dirs[]={"Left","Up","Right","Down"};
     static const char *const controls[]={"-","+","Close"};
@@ -1178,15 +1189,18 @@ static void spaces_popup(graph_t *g,int x,int y) {
     if(g) {
         const ew_theme_t *t=theme_current();
         word ink=t->ink;
-        ui_round(g,left-1,54,w+2,7*row+12,t->radius,t->border);
-        ui_round(g,left,55,w,7*row+10,t->radius,chrome_paper());
+        ui_round(g,left-1,54,w+2,n*row+12,t->radius,t->border);
+        ui_round(g,left,55,w,n*row+10,t->radius,chrome_paper());
         char title[64];
         snprintf(title,sizeof(title),zh ? "工作区 %d  %s":"Workspace %d  %s",wm_space+1,shell_layout.prefs.names[wm_space]);
         if(ui_width()<752)
             space_tile(g,left+6,top,w-184,row,zh ? "总览":"Overview",0,1);
         else shell_heading(g,left+14,top+row/2-11,w-206,title,17,ink);
-        for(int j=1;j<=6;j++)
-            shell_heading(g,left+10,top+j*row+row/2-9,indent-12,zh ? labels_zh[j]:labels[j],14,t->muted);
+        for(int r=1;r<n;r++) {
+            int j=rows[r];
+            if(rows[r-1]!=j)
+                shell_heading(g,left+10,top+r*row+row/2-9,indent-12,zh ? labels_zh[j]:labels[j],14,t->muted);
+        }
     }
     x-=left;
     y-=top;
@@ -1195,11 +1209,14 @@ static void spaces_popup(graph_t *g,int x,int y) {
         wm_toggle();
         return;
     }
-    for(int j=0;j<=6;j++) {
-        int count=j==0 || j==6 ? 3:j<3 ? 10:4;
+    for(int r=0;r<n;r++) {
+        int j=rows[r],start=r && rows[r-1]==j ? slots:0;
+        int count=j==0 || j==6 ? 3:j<3 ? slots:4;
         int cell=j==0 ? 50:span/count;
-        for(int i=0;i<count;i++) {
-            int u=j==0 ? w-172+i*50:indent+i*cell;
+        for(int k=0;k<count;k++) {
+            int i=start+k;
+            if((j==1 || j==2) && i>=wm_spaces) break;
+            int u=j==0 ? w-172+i*50:indent+k*cell;
             int width=j==0 && i==2 ? 66:cell;
             int selected=0,enabled=1;
             char number[4];
@@ -1232,8 +1249,8 @@ static void spaces_popup(graph_t *g,int x,int y) {
                 op=i==2 ? DESK_FLOAT:DESK_STEP;
                 if(i==2) { arg=0; enabled=focus!=NULL; }
             }
-            if(g) space_tile(g,left+u,top+j*row,width,row,text,selected,enabled);
-            else if(x>=u && x<u+width && y>=j*row && y<(j+1)*row) {
+            if(g) space_tile(g,left+u,top+r*row,width,row,text,selected,enabled);
+            else if(x>=u && x<u+width && y>=r*row && y<(r+1)*row) {
                 if(!enabled) return;
                 space_menu=0;
                 if(op && !shell_space_action(op,arg,NULL))
@@ -1857,9 +1874,12 @@ int shell_pick_space(int x,int y) {
             /* The bar remains visible in Overview. Exit the modal layer
              * before resolving the bar action (including native modules). */
             wm_toggle();
-            if(x>=270 && x<378 && ui_width()>=752) return 1;
+            if(unified_bar() && p17_enabled() && x<44) { p17_action(P17_HELP); return 1; }
+            if(!unified_bar() && x>=270 && x<378 && ui_width()>=752) return 1;
             int op,arg;
-            if(resident_hit(RS_BAR|RS_SPACES,x,y,&op,&arg)>0) palette_action(op,arg);
+            if(resident_hit(RS_BAR|RS_SPACES,x,y,&op,&arg)>0) {
+                if(op!=RA_OPEN || arg!=RS_OVERVIEW) palette_action(op,arg);
+            }
             else if(!(resident_active()&RS_BAR) || !(resident_active()&RS_SPACES)) {
                 shell_mouse(dp(x),dp(y),1);
                 shell_mouse(dp(x),dp(y),-1);

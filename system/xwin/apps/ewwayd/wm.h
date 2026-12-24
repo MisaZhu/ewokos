@@ -7,6 +7,8 @@ extern int wm_count, wm_space, wm_overview;
 void wm_layers(peer_t **layers);
 peer_t *wm_modal(peer_t *p);
 void wm_insert(peer_t *p);
+void wm_fit_float(peer_t *p);
+void wm_limit_float(peer_t *p,int *width,int *height);
 void wm_remove(peer_t *p);
 void wm_layout(peer_t *p,int mode,int output);
 int wm_output_at(int x);
