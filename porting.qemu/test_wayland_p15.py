@@ -19,8 +19,10 @@ def replay(root):
     payload = bytearray()
     # Wait for Notes focus, open the palette and choose Calculator. Use
     # the Dock to focus Notes and its own top-right button to close it.
+    modern = (root/'etc/wayland-p17').is_file()
+    close = (2512, 140) if modern else (1678, 264)
     for delay, x, y in [(2200, 136, 44), (1250, 1080, 412),
-                        (3800, 1210, 1340), (1250, 1678, 264)]:
+                        (3800, 1280 if modern else 1210, 1340), (1250, *close)]:
         for phase, ms in [(1, delay), (3, 100)]:
             payload.extend(struct.pack('<6H', 0x8000, 1, ms, 0x8001 | phase << 8, x, y))
     (root/'etc/wayland-touch.bin').write_bytes(payload)

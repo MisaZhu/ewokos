@@ -83,6 +83,23 @@ grect_t wm_bounds(peer_t *p) {
     return r;
 }
 
+/* Send a bounded configure for an oversized floating window. Never lie
+ * about a client's committed size or override its xdg minimum. */
+void wm_limit_float(peer_t *p,int *width,int *height) {
+    if(!p17_enabled() || p->conn->mode!=WM_NORMAL) return;
+    grect_t r=framed_bounds(wm_output(wm_output_at(p->x+p->w/2)));
+    int h=r.h-top_margin()-title_height()-(r.y+r.h==desktop_h ? dock_margin():0);
+    if(*width>r.w && r.w>=p->conn->min_w) *width=r.w;
+    if(h>0 && *height>h && h>=p->conn->min_h) *height=h;
+}
+
+void wm_fit_float(peer_t *p) {
+    if(!p->conn->pixels) return;
+    int w=p->w,h=p->h;
+    wm_limit_float(p,&w,&h);
+    if(w!=(int)p->w || h!=(int)p->h) configure(p,w,h,0);
+}
+
 /* Client sizes change only on a successful buffer commit. During a
  * transition the compositor clips the previous snapshot to this tile. */
 void wm_layout(peer_t *p,int mode,int head) {
@@ -98,6 +115,7 @@ void wm_layout(peer_t *p,int mode,int head) {
     if(c->max_h && r.h>c->max_h) r.h=c->max_h;
     if(r.w<c->min_w) r.w=c->min_w;
     if(r.h<c->min_h) r.h=c->min_h;
+    wm_limit_float(p,&r.w,&r.h);
     if(r.w>MAX_SIDE) r.w=MAX_SIDE;
     if(r.h>MAX_SIDE) r.h=MAX_SIDE;
     if(r.w>MAX_POOL/4/r.h) r.h=MAX_POOL/4/r.w;
@@ -305,6 +323,7 @@ void wm_insert(peer_t *p) {
     wm_track(p,1);
     if(wm_modes[wm_space]) wm_reflow(p);
     if(scene_visible(p)) set_focus(p);
+    wm_fit_float(p);
     redraw=1;
 }
 

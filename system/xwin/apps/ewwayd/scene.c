@@ -249,8 +249,11 @@ static void frame_edge(graph_t *g,peer_t *p,int width,int height,int title) {
     const ew_theme_t *t=theme_current();
     int line=dp(p==focus ? 2:1);
     word color=p==focus ? t->focus:t->border;
-    for(int i=1;i<=line;i++)
-        graph_rect(g,p->x-i,p->y-title-i,width+2*i,height+title+2*i,color);
+    int x=p->x-line,y=p->y-title-line;
+    graph_fill_rect(g,x,y,width+2*line,line,color);
+    graph_fill_rect(g,x,p->y+height,width+2*line,line,color);
+    graph_fill_rect(g,x,y+line,line,height+title,color);
+    graph_fill_rect(g,p->x+width,y+line,line,height+title,color);
 }
 
 static void paint_title(graph_t *g,peer_t *p,int width) {
@@ -398,6 +401,7 @@ int desktop_mouse(int x,int y,int down) {
             connection_t *c=grab->conn;
             a=clamp(a,c->min_w ? c->min_w:1,c->max_w ? c->max_w:MAX_SIDE);
             b=clamp(b,c->min_h ? c->min_h:1,c->max_h ? c->max_h:MAX_SIDE);
+            wm_limit_float(grab,&a,&b);
             if(b>MAX_POOL/4/a) b=MAX_POOL/4/a;
             if(a!=desired_w || b!=desired_h) {
                 desired_w=a; desired_h=b;

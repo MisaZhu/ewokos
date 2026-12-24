@@ -63,8 +63,19 @@ function TopBar() {
   const end=W-keys-ime, start=max(cw?cx+cw:180,end-(compact?54:254));
   if(end-start>=38) {
     const r=end-23;
-    const value=cw?[end-start>174?s.network:'',end-start>106?power:''].filter(Boolean).join('   '):'';
-    if(value)label(start+4,0,end-start-50,h,value,barInk,14,true);
+    // Keep literal addresses in Control Center. This glyph describes
+    // address assignment only. A link-local address is not Internet access.
+    if(s.network && end-start>=100) {
+      const col=s.network==='Offline'?(classic?ice:c.muted):barInk;
+      const mid=r-53;
+      box(mid-5,cy-8,10,7,col,2);
+      box(mid-1,cy-1,2,4,col);
+      box(mid-8,cy+2,16,2,col);
+      box(mid-10,cy+3,6,5,col,1);
+      box(mid+4,cy+3,6,5,col,1);
+      if(s.network==='Offline')box(mid-3,cy-6,6,3,navy);
+    }
+    if(power && end-start>172)label(r-156,0,72,h,power,barInk,14,true);
     for(let i=0;i<2;i++){
       const y=cy-5+i*9;
       box(r-9,y,18,2,barInk);

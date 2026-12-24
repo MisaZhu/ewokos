@@ -1,4 +1,4 @@
-import { View, mount, signal } from "nsh";
+import { mount, signal, windowSize } from "nsh";
 import { Window } from "nsh/desktop";
 import { Page, Button, Field, Label, Row, tr } from "./ui";
 
@@ -31,10 +31,19 @@ function App() {
     const old=expr()==="Error"?"":expr();
     edit(k==="C"?"":k==="⌫"?old.slice(0,-1):(done()&&/[.0-9]/.test(k)?"":old)+k);
   }
-  return <Page title={tr("Calculator","计算器")}>
-    <Field value={expr()} placeholder="0" onChange={edit} onSubmit={()=>press("=")} style={{fontSize:24,height:54}}/>
-    {["789/","456*","123-","0.⌫+","C="].map(row=><Row key={row}>
-      {row.split("").map(k=><Button key={k} label={k==="⌫"?"DEL":k} style={{flex:1}} primary={k==="="} onPress={()=>press(k)}/>)}
+  // Reserve the bottom row for real buttons even under a 200% small
+  // display. The calculator has 18 keys, so three rows suffice in landscape.
+  const {height,width}=windowSize(),small=height<348,short=height<242;
+  const rows=short?["789/C⌫","456*0.","123-+="]:small?["789/C","456*⌫","123-","0.+="]:
+    ["789/","456*","123-","0.⌫+","C="];
+  const gap=short?2:small?4:8,pad=short?3:small?5:12,input=short?34:small?40:54;
+  const keyHeight=Math.max(24,Math.min(56,Math.floor((height-2*pad-input)/rows.length)-gap));
+  return <Page title={tr("Calculator","计算器")} style={{padding:pad,gap}}>
+    <Field value={expr()} placeholder="0" onChange={edit} onSubmit={()=>press("=")} style={{fontSize:short?18:24,height:input,padding:4}}/>
+    {rows.map(row=><Row key={row} style={{gap}}>
+      {row.split("").map(k=><Button key={k} label={k==="⌫"?"DEL":k}
+        style={{flex:1,height:keyHeight,paddingHorizontal:2,minWidth:Math.max(1,Math.min(44,Math.floor(width/row.length)-gap-pad))}}
+        primary={k==="="} onPress={()=>press(k)}/>)}
     </Row>)}
   </Page>;
 }

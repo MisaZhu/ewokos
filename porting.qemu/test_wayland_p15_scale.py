@@ -73,17 +73,58 @@ def exercise(proc, work, _, timeout):
         notes, calc = w//2-35, w//2+35
     # The logo has the same 48dp target beside Help at every scale.
     wait(r'P15_FRAME epoch=\d+ overlay=8 ', tap(68, 22))
-    search_tap(w//2+206, 91)
-    frame('keyboard')
-    cap = max(1, min(8, (h-56-138-138)//52))
-    for ch in 'calc':
-        row, letters = next((i, text) for i, text in enumerate(('qwertyuiop', 'asdfghjkl', 'zxcvbnm'))
-                            if ch in text)
-        search_tap(w//2+(letters.index(ch)-(len(letters)-1)/2)*54, 56+72+52*cap+54+46*row+24)
+    if h < 370:
+        for ch in 'calc':
+            start = len(log())
+            qmp(proc, 'send-key', keys=[dict(type='qcode', data=ch)], **{'hold-time': 70})
+            wait(r'P15_FRAME epoch=\d+ overlay=8 ', start)
+            time.sleep(.15)
+    else:
+        search_tap(w//2+206, 91)
+        frame('keyboard')
+        cap = max(1, min(8, (h-56-138-138)//52))
+        for ch in 'calc':
+            row, letters = next((i, text) for i, text in enumerate(('qwertyuiop', 'asdfghjkl', 'zxcvbnm'))
+                                if ch in text)
+            search_tap(w//2+(letters.index(ch)-(len(letters)-1)/2)*54, 56+72+52*cap+54+46*row+24)
     frame('filtered')
     start = tap(w//2-100, 154)
     wait('P15_ACTION source=8 op=1 arg=2', start)
     wait('P11_READY key=calc ', start)
+    if p17 and h <= 450:
+        # A floating calculator used to place the last row under the Dock.
+        # Compare actual text pixels after 1 + 1 = and an independent 2.
+        wait(f'P14_RENDER key=calc w=720 h={2*(h-180)}', start)
+        x, y = map(int, re.search(r'SHELL_WINDOW 1 1 (\d+) (\d+)', log()).groups())
+
+        def display():
+            time.sleep(.18)
+            path = work/'calc.ppm'
+            qmp(proc, 'screendump', filename=str(path), format='ppm')
+            data = path.read_bytes().split(b'\n', 3)[3]
+            return b''.join(data[3*(width*j+x+16):3*(width*j+x+180)] for j in range(y+16, y+62))
+
+        def key(pos):
+            tap(x/2+pos[0], y/2+pos[1])
+
+        if h == 450:
+            one, plus, equal, clear, two = (48,184), (224,239), (312,239), (322,74), (136,184)
+        else:
+            one, plus, equal, clear, two = (32,155), (269,155), (328,155), (269,61), (91,155)
+        initial = display()
+        key(one)
+        key(plus)
+        key(one)
+        draft = display()
+        key(equal)
+        answer = display()
+        frame('sum')
+        key(clear)
+        if display() != initial:
+            raise RuntimeError('Clear did not restore the calculator')
+        key(two)
+        if answer == initial or answer == draft or display() != answer:
+            raise RuntimeError('Last calculator row was not usable above the Dock')
     frame('calculator')
     start = tap(notes, h-50)
     wait('P15_ACTION source=0 op=1 arg=1', start)
@@ -118,7 +159,7 @@ if __name__ == '__main__':
         cases.append((1280, 900, 200))
     if (args.compact or not args.scale) and subprocess.check_output(
             ['debugfs', '-R', 'cat /etc/wayland-p17', args.image], stderr=subprocess.DEVNULL) == b'1\n':
-        cases.append((1200, 900, 200))
+        cases.extend([(1200, 900, 200), (1280, 720, 200)])
     output = args.output
     args.inject = None
     for p14.W, p14.H, args.scale in cases:

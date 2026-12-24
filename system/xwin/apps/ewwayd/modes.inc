@@ -92,6 +92,7 @@ int p17_mode(int mode) {
     }
     for(int i=0;i<wm_spaces;i++) wm_modes[i]=mode==1 ? WM_TILE:WM_SMART;
     wm_reflow(focus);
+    for(int i=0;i<wm_count;i++) wm_fit_float(wm_stack[i]);
     shell_save_layout();
     klog("P17_MODE mode=%d bar=%d title=%d dock=%d\n",
          profile,bar_height(),tile_title_height(),p17_dock_visible());
