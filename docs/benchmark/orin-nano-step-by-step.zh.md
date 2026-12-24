@@ -9055,6 +9055,50 @@ MSC 读写一次批量请求期间，`usbhostd` 曾整段持有共享 `usb_lock`
 - 脚本模式 shell 退出会触发 `proc_terminate` 回收同父 xterm 的窗口子进程，表现为窗口闪退；
   在 `llm_bench.rd` 末尾补 `/bin/shell` 可在 benchmark 结束后保持窗口和结果可见。
 
+### 8.146 Orin Nano：kllm 运行 Llama-3.2-1B Q4 下载、安装与自动测试（2026-12-24）
+
+镜像已含 `/bin/kllm`、`/models/kllm_ops.cubin` 和支持脚本参数的 xterm，不含模型。
+
+**下载模型**（`Llama-3.2-1B-Instruct-Q4_K_M.gguf`）：
+
+```sh
+curl -L --fail -o llama.gguf \
+  https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf
+sha256sum llama.gguf  # 3f5a22426976ab26cfe84dba63c1d08391717abb1af893e10f1b2968d862dcc1
+```
+
+**安装到 U 盘 rootfs**（`/dev/sdX2` 为 16GB ext3 分区）：
+
+```sh
+sudo mount -t ext3 /dev/sdX2 /mnt
+sudo install -m 0644 llama.gguf /mnt/models/llama.gguf
+sudo sync && sudo umount /mnt
+```
+
+**手动测试**：进入桌面 xterm，以 root 运行（`misa` 无 `CAP_DMA`，用 `sudo`）：
+
+```sh
+sudo /bin/kllm /models/llama.gguf --raw -p Count -n 64 --temp 0 --ignore-eos --quiet --cubin /models/kllm_ops.cubin
+```
+
+预期可见 `uploaded 0.745 GiB in 146 tensors`、`prefill:`、`decode: 64 tokens ...`（约 98 tok/s），
+串口无 `ALLOC_PHY_CONTIG failed`。
+
+**自动启动**：在 U 盘 rootfs 写入 `/etc/x/kllm_bench.rd`：
+
+```sh
+/bin/kllm /models/llama.gguf --raw -p Count -n 64 --temp 0 --ignore-eos --quiet --cubin /models/kllm_ops.cubin
+/bin/shell
+```
+
+在 root 的 `/etc/init.rd` 的 xsession 行后追加：
+
+```sh
+@/bin/bgrun /apps/xterm/xterm /etc/x/kllm_bench.rd
+```
+
+`/bin/shell` 用于 benchmark 结束后保持 xterm 窗口；`sync` 后重启即可。
+
 ## 9. 问题排查
 
 ### 9.1 构建

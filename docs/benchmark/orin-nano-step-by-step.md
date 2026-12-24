@@ -9162,6 +9162,50 @@ Goal: after booting the USB rootfs into xwin, automatically run the Llama-3.2-1B
   parent, which looks like a flash/close. Ending `llm_bench.rd` with `/bin/shell` keeps the window
   and results visible after the benchmark.
 
+### 8.146 Orin Nano: kllm Llama-3.2-1B Q4 download, install and auto-test (2026-12-24)
+
+The image includes `/bin/kllm`, `/models/kllm_ops.cubin` and the script-capable xterm; no model.
+
+**Download the model** (`Llama-3.2-1B-Instruct-Q4_K_M.gguf`):
+
+```sh
+curl -L --fail -o llama.gguf \
+  https://huggingface.co/unsloth/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf
+sha256sum llama.gguf  # 3f5a22426976ab26cfe84dba63c1d08391717abb1af893e10f1b2968d862dcc1
+```
+
+**Install into the USB rootfs** (`/dev/sdX2` is the 16GB ext3 partition):
+
+```sh
+sudo mount -t ext3 /dev/sdX2 /mnt
+sudo install -m 0644 llama.gguf /mnt/models/llama.gguf
+sudo sync && sudo umount /mnt
+```
+
+**Manual test**: open xterm on the desktop and run as root (`misa` lacks `CAP_DMA`, use `sudo`):
+
+```sh
+sudo /bin/kllm /models/llama.gguf --raw -p Count -n 64 --temp 0 --ignore-eos --quiet --cubin /models/kllm_ops.cubin
+```
+
+Expected: `uploaded 0.745 GiB in 146 tensors`, `prefill:`, `decode: 64 tokens ...` (~98 tok/s), with
+no `ALLOC_PHY_CONTIG failed` in the serial log.
+
+**Auto-start**: create `/etc/x/kllm_bench.rd` in the USB rootfs:
+
+```sh
+/bin/kllm /models/llama.gguf --raw -p Count -n 64 --temp 0 --ignore-eos --quiet --cubin /models/kllm_ops.cubin
+/bin/shell
+```
+
+Append after the xsession line in the root `/etc/init.rd`:
+
+```sh
+@/bin/bgrun /apps/xterm/xterm /etc/x/kllm_bench.rd
+```
+
+`/bin/shell` keeps the xterm window open after the benchmark; `sync` and reboot.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build
