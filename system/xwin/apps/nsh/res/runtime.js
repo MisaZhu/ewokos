@@ -1038,6 +1038,7 @@
         classPointer("styleActive","active:",null,y);
         if(!kind)return;
       }
+      if(nodes.dialog)return;
       if(kind===1 || kind===4) {
         const handler=kind===4?"onContextMenu":"onLongPress";
         const n=nodes.findLast(n=>n.props[handler] && !n.props.disabled && inside(n.visible,x,y));
@@ -1540,6 +1541,7 @@
     if(s.opacity!=null && (props.class||props.className) || nodes[parent]?.classOpacity!=null)
       n.classOpacity=(nodes[parent]?.classOpacity??1)*Math.min(1,Math.max(0,s.opacity??1));
     nodes.push(n);
+    if(props.__dialog)nodes.hasDialog=true;
     if(props.tooltip)run(attachTip,{key:id},()=>attachTip(n,props.tooltip));
     if(type==="Scroll") {
       n.scroll=scrollIndex++;
@@ -2375,6 +2377,7 @@
     nodes["hover:"]=old["hover:"];
     nodes["active:"]=old["active:"];
     nodes.touchScroll=old.touchScroll;
+    nodes.hasDialog=old.hasDialog;
     nodes.virtualized=old.virtualized;
     nodes.overlay=old.overlay;nodes.portals=popups;
     const edits=[];
@@ -2564,6 +2567,15 @@
       // A PTY always owns keyboard input, including after a tab or a
       // touch command. The per-tab testID still revokes stale IME replies.
       if(inputId<0 && globalThis.nativePty)inputId=nodes.find(n=>n.props.__pty)?.id??-1;
+      // Dialog capture is opt-in. Ordinary overlays (including tooltips)
+      // and virtual lists must not incur a focus scan on every frame.
+      if(nodes.hasDialog)nodes.dialog=nodes.findLast(n=>n.props.__dialog);
+      if(nodes.dialog && !previous?.dialog) {
+        focusInput(null);
+        stopCoast();
+        armed.clear();
+        if(drag)cancelDrag();
+      }
       previousInputs=null;
       nodes.stableSpans=!!(nodes.edits && !nodes.structural && nodes.length===previous?.length &&
         nodes.edits.every(e=>!e.delta));
@@ -3044,6 +3056,7 @@
   }
   globalThis.scrollAt=(x,y,delta)=>{
     stopCoast();
+    if(nodes.dialog)return 1;
     for(const n of targets("scroll",x,y,delta)) {
       if(!inside(n.visible,x,y))continue;
       if(n.editor?.limit) {
@@ -3075,6 +3088,7 @@
     const touch=phase===3;
     if(touch)phase=0;
     if(phase===0||phase===2)classPointer("styleActive","active:",phase===0?x:null,y);
+    if(nodes?.dialog)return;
     const hit=nodes?.xwin?nodes[widgetEvent("drag",x,y,phase)]:null;
     if(phase===0){
       stopCoast();
@@ -3200,7 +3214,7 @@
   let hovered;
   globalThis.hoverAt=(x,y)=>{
     classPointer("styleHover","hover:",x,y);
-    const target=nodes?.controls ? nodes[widgetEvent("hover",x,y,0)]
+    const target=nodes?.dialog ? null : nodes?.controls ? nodes[widgetEvent("hover",x,y,0)]
       : nodes?.findLast(n=>(n.props.__hover || n.tip) && inside(n.visible,x,y));
     const next=target?.props.__hover||target?.tip?.hover;
     if(hovered===next)return;
@@ -3223,6 +3237,11 @@
     if(hovered?.tip)hovered(false,null,"press");
     for(const n of targets("press",x,y,0)){
       if(!inside(n.visible,x,y)) continue;
+      if(nodes.dialog) {
+        let owner=n;
+        while(owner && owner!==nodes.dialog)owner=nodes[owner.parent];
+        if(!owner)continue;
+      }
       if(n.type==="Scroll"&&n.max>0)recentScroll=n.scroll;
       if(n.type==="Input"){focusInput(n);n.props.__pty?.tap();if(n.editor)editorPoint(n,x,y);return;}
       const control=n.props.desktop?.windowControl;
@@ -3235,7 +3254,7 @@
       }
       if(n.props.onPress) {
         focusInput(null);
-        focus=buttons().indexOf(n);
+        if(!nodes.dialog)focus=buttons().indexOf(n);
         globalThis.nativeLog?.("NSH_PRESS "+(n.props.accessibilityLabel||n.label||n.id)+" "+x+","+y);
         const [a,b,width,height]=n.box;
         const event={x:(x-a)/density,y:(y-b)/density,width:width/density,height:height/density};
@@ -3288,6 +3307,10 @@
     else held.delete(physical);
     shift = held.has(leftShift) || held.has(rightShift) || (!modifier && !!shift);
     ctrl = held.has(control) || (!modifier && !!ctrl);
+    if(nodes.dialog) {
+      if(down && !repeat)nodes.dialog.props.onKeyDown?.({key,shift,ctrl});
+      return false;
+    }
     const term=nodes[inputId]?.props.__pty;
     if(term) {
       if(down && !modifier)term.key(value,ctrl,shift,repeat);
