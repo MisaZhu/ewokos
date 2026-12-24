@@ -1,5 +1,6 @@
 #include "wire.h"
 #include "apps.h"
+#include "theme-ink.h"
 #include "dpi-prefs.h"
 #include "session-query.h"
 #include "typography.h"
@@ -253,7 +254,7 @@ static void draw_notes(graph_t *g) {
                 if(!selected && start==cursor) graph_fill_rect(g,x-px(1),y,px(2),line-px(3),theme.focus);
                 if(smile) draw_smile(g,x,y);
                 else if(*glyph && *glyph!='\n')
-                    graph_draw_text_font(g,x,y+baseline_shift(font,face,size),glyph,face,size,selected ? theme.on_accent:theme.ink);
+                    graph_draw_text_font(g,x,y+baseline_shift(font,face,size),glyph,face,size,selected ? ew_selection_ink(&theme):theme.ink);
             }
             if(!text[start]) break;
             if(*glyph=='\n') { row++; x=px(22); } else x+=w;

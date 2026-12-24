@@ -738,6 +738,7 @@ static int load_runtime(void) {
 
 #ifdef NSH_WAYLAND
 #include "p11.h"
+#include "../ewwayd/theme-ink.h"
 #include "dpi.h"
 #include "../ewwayd/prefs.h"
 #include <ewoksys/klog.h>
@@ -759,6 +760,7 @@ void p16_theme(const ew_theme_t *t) {
     TOKEN(muted); TOKEN(accent); TOKEN(on_accent); TOKEN(focus); TOKEN(border);
     TOKEN(terminal_fg); TOKEN(terminal_bg); TOKEN(cursor); TOKEN(selection);
     TOKEN(editor_bg); TOKEN(editor_fg);
+    JS_SetPropertyStr(ctx,value,"selection_ink",JS_NewUint32(ctx,ew_selection_ink(t)));
 #undef TOKEN
     int ok=!call("p16ThemeChanged",1,&value,NULL);
     JS_FreeValue(ctx,value);

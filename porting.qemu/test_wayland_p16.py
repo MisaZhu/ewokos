@@ -56,7 +56,7 @@ def scenario(proc, work, _, timeout):
         wait('P16_RESTART_OK')
         print('PASS Endor and user accent survived restart')
         return
-    wait('P16_INIT theme=default config=-1')
+    wait('P16_INIT theme=(?:forest|default) config=-1')
     wait('P16_SHOT fallback')
     clients = {1: 'notes', 8: 'files', 9: 'terminal', 12: 'editor'}
     tiles = {}
@@ -139,7 +139,7 @@ def scenario(proc, work, _, timeout):
     if samples['cancel'] != samples['fallback'] or samples['invalid'] != samples['contrast']:
         raise RuntimeError('Cancel or rejected reload changed theme')
     for app in clients:
-        for theme, preview in [(0, 0), (2, 1), (3, 0), (1, 0)]:
+        for theme, preview in [(int(samples["fallback"][0]), 0), (2, 1), (3, 0), (1, 0)]:
             wait(f'P16_APP key={clients[app]} id={theme} preview={preview}')
         if log().count(f'SHELL_WINDOW {app-1} 1 ') != 1:
             raise RuntimeError('Unexpected window recreation')

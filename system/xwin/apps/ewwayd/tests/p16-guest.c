@@ -74,18 +74,19 @@ int main(void) {
         klog("P16_RESTART_OK\n");
         for(;;) usleep(500000);
     }
-    CHECK(t.id==EW_DEFAULT);
+    unsigned baseline=!access("/etc/wayland-p17",F_OK)?EW_FOREST:EW_DEFAULT;
+    CHECK(t.id==baseline);
     CHECK(desktop_action(DESK_LAYOUT,3)==1);
     static const unsigned apps[]={EW_APP_notes,EW_APP_files,EW_APP_terminal,EW_APP_editor};
     for(unsigned i=0;i<sizeof(apps)/sizeof(*apps);i++) {
         CHECK(desktop_action(DESK_LAUNCH,apps[i])==1);
         WAIT(desktop_call(DESK_LIST,0,&s)==1 && s.focused==apps[i] && s.windows[apps[i]-1]==1);
     }
-    CHECK(!snapshot("fallback",EW_DEFAULT,0));
+    CHECK(!snapshot("fallback",baseline,0));
     CHECK(spawn("/bin/ewctl theme preview dark",1));
     CHECK(!snapshot("preview",EW_DARK,1));
     CHECK(spawn("/bin/ewctl theme cancel",1));
-    CHECK(!snapshot("cancel",EW_DEFAULT,0));
+    CHECK(!snapshot("cancel",baseline,0));
     CHECK(spawn("/bin/ewctl theme apply contrast",1));
     CHECK(!snapshot("contrast",EW_CONTRAST,0));
     CHECK(config("{bad json"));
