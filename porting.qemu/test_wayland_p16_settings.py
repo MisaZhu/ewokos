@@ -52,12 +52,12 @@ def exercise(proc, work, _, timeout):
     key("ret")
     wait("P11_READY key=settings ")
     baseline = int(wait(r"P16_APP key=settings id=([04]) preview=0 ").group(1))
-    x, y = map(int, wait(r"SHELL_WINDOW 9 1 (\d+) (\d+) ").groups())
+    x, y, w = map(int, wait(r"SHELL_WINDOW 9 1 (\d+) (\d+) (\d+) ").groups())
 
     # P17 defaults to smart tiling. The launch coordinates above precede
     # the first resize, so wait for the committed tile before tapping.
     if re.search(r"P14_PREFS spaces=\d+ modes=[123],", log()):
-        x, y = map(int, wait(r"P14_COMMIT app=10 x=(\d+) y=(\d+) ").groups())
+        x, y, w = map(int, wait(r"P14_COMMIT app=10 x=(\d+) y=(\d+) w=(\d+) ").groups())
 
     def tap(a, b):
         start = len(log())
@@ -72,13 +72,23 @@ def exercise(proc, work, _, timeout):
         capture(name)
 
     capture("settings")
-    tap(180, 34)
+    sidebar = 228 if w//2 >= 768 else 0
+    if not sidebar:
+        tap(104, 90)
     capture("themes")
-    action(110, 138, "preview", 2, 2, 1, "dark-preview")
-    action(192, 34, "cancel", 0, baseline, 0, "cancel")
-    action(306, 86, "preview", 1, 1, 1, "endor-preview")
-    action(267, 34, "apply", 1, 1, 0, "endor-saved")
-    action(112, 34, "reload", 0, None, None, "reload")
+    width = w//2 - sidebar
+    pad = 8 if width < 360 else 16
+    columns = max(1, min(5, (width-24)//178))
+    cell = (width-2*pad+10)//columns
+    def swatch(index):
+        return sidebar+pad+cell*(index%columns)+cell//2, pad+96+90*(index//columns)
+    apply, cancel, reload_x = (42, 132, 222) if width >= 520 else (34, 111, 191)
+    right = w//2-pad
+    action(*swatch(2), "preview", 2, 2, 1, "dark-preview")
+    action(right-cancel, 34, "cancel", 0, baseline, 0, "cancel")
+    action(*swatch(1), "preview", 1, 1, 1, "endor-preview")
+    action(right-apply, 34, "apply", 1, 1, 0, "endor-saved")
+    action(right-reload_x, 34, "reload", 0, None, None, "reload")
     if log().count("P11_START key=settings\n") != 1:
         raise RuntimeError("Settings process restarted")
     print("PASS Settings theme preview, cancel, apply and reload in one live NSH window")
