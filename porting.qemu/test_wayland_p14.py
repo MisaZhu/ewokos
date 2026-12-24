@@ -24,14 +24,15 @@ TILE = re.compile(r'P14_TILE space=(\d+) mode=(\d+) app=(\d+) x=(\d+) y=(\d+) '
 RENDER = re.compile(r'P14_RENDER key=(\w+) w=(\d+) h=(\d+)')
 
 
-def private_disk(args, work):
+def private_disk(args, work, *, size=None):
     disk = work / 'p14.img'
     shutil.copyfile(args.image, disk)
     (work / 'dpi').write_text(f'DP1:{args.scale//50-1}111\n')
     profile = '/home/misa/.ewwayd-dpi-v1'
     display = '/etc/display.json'
     conf = json.loads(subprocess.check_output(['debugfs', '-R', 'cat '+display, disk]))
-    conf.update(width=W, height=H, rotate=0)
+    width, height = size or (W, H)
+    conf.update(width=width, height=height, rotate=0)
     (work / 'display').write_text(json.dumps(conf))
     commands = [f'rm {display}', f'write display {display}']
     if subprocess.check_output(['debugfs', '-R', 'stat '+profile, disk],
@@ -44,9 +45,9 @@ def private_disk(args, work):
             raise ValueError('Use the EW_P7_INJECT=yes test build for --inject')
         # Native replay starts on first focus. Wait for the second mapping.
         replay = bytearray()
-        for phase, ms, x in [(1, 6500, W//2), (2, 70, W//2+45),
-                             (2, 100, W//2+112), (3, 80, W//2+112)]:
-            replay.extend(struct.pack('<6H', 0x8000, 1, ms, 0x8001 | phase << 8, x, H//2))
+        for phase, ms, x in [(1, 6500, width//2), (2, 70, width//2+45),
+                             (2, 100, width//2+112), (3, 80, width//2+112)]:
+            replay.extend(struct.pack('<6H', 0x8000, 1, ms, 0x8001 | phase << 8, x, height//2))
         (work / 'touch').write_bytes(replay)
         shutil.copyfile(args.inject, work / 'server')
         commands.extend(['rm /apps/ewwayd/ewwayd', 'write server /apps/ewwayd/ewwayd',

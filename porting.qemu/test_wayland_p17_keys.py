@@ -13,15 +13,15 @@ from test_wayland_p14 import TILE
 
 
 class Seat:
-    def __init__(self, proc, work, timeout):
+    def __init__(self, proc, work, timeout, *, width=2560, height=1440, scale=200):
         self.proc, self.work, self.timeout = proc, work, timeout
         if 'QMP' not in json.loads(proc.stdout.readline()):
             raise RuntimeError('Missing QMP greeting')
         qmp(proc, 'qmp_capabilities')
         self.wait('P17_INIT mode=0')
         self.wait('P15_READY modules=255 ')
-        self.wait('SHELL_READY 2560x1440')
-        self.wait('WL_DPI scale=200 ')
+        self.wait(f'SHELL_READY {width}x{height}')
+        self.wait(f'WL_DPI scale={scale} ')
         time.sleep(.35)
 
     def log(self):
