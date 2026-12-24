@@ -45,20 +45,18 @@ def exercise(proc, work, _, timeout):
         time.sleep(.22)
 
     seat.shot("settings")
-    tap(180, 34)
     # Each preview is a real click inside the currently visible client.
     themes = [(4,"forest","171e1a","9ccfa6"), (5,"tokyo","1a1b26","7aa2f7"),
               (6,"mocha","1e1e2e","cba6f7"), (7,"gruvbox","282828","fabd2f"),
               (8,"nord","2e3440","88c0d0"), (0,"light","f6f8fc","2462be"),
               (3,"contrast","000000","ffff00"), (9,"import","101010","d7eabc")]
     for index, name, bg, accent in themes:
-        command(108+200*(index%2), 86+52*(index//2), "preview", index, index, 1)
+        command(314+((w//2-250)//5)*(index%5), 112+90*(index//5), "preview", index, index, 1)
         verify(bg, accent)
         seat.shot(name)
-    command(192, 34, "cancel", 0, 4, 0)
+    command(w//2-148, 34, "cancel", 0, 4, 0)
     verify("171e1a", "9ccfa6")
-    tap(40, 34)
-    tap(64, 34)
+    tap(194, 34)
     seat.shot("controls")
     controls = region()
 
