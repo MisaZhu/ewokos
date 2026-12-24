@@ -335,7 +335,13 @@ static int layer(unsigned accent,ew_theme_t *t) {
     if(!accent) return 1;
     unsigned fg=ew_contrast(0xffffffff,accent,45) ? 0xffffffff:0xff000000;
     for(int i=0;i<3;i++) {
-        if(i) *t=palettes[i==1 ? EW_DEFAULT:EW_DARK];
+        if(i) {
+            /* A high contrast plugin may replace the base palette. Keep
+             * explicit style overrides even on that alternate palette. */
+            unsigned wallpaper=t->wallpaper,icons=t->icons,font=t->font;
+            *t=palettes[i==1 ? EW_DEFAULT:EW_DARK];
+            t->wallpaper=wallpaper; t->icons=icons; t->font=font;
+        }
         if(ew_contrast(accent,t->bg,30) && ew_contrast(accent,t->editor_bg,30) &&
            ew_contrast(fg,accent,45)) {
             t->selection=t->accent=t->focus=accent;
@@ -368,6 +374,40 @@ int theme_plugin_set(unsigned accent) {
     return 1;
 }
 
+/* Only the three named fields are mutable through Settings. Preview
+ * colours must never leak into the saved document. */
+int theme_customize(unsigned field,unsigned value) {
+#ifndef EW_PREFS_HOST_TEST
+    if(shell_safe) return 0;
+#endif
+    if(active.preview || field<EW_CUSTOM_WALLPAPER || field>EW_CUSTOM_RESET ||
+       (field==EW_CUSTOM_RESET && value)) return 0;
+    const unsigned offsets[]={offsetof(ew_theme_t,wallpaper),
+        offsetof(ew_theme_t,icons),offsetof(ew_theme_t,font)};
+    config_t next=saved;
+    for(unsigned which=1;which<=3;which++) {
+        if(field!=EW_CUSTOM_RESET && which!=field) continue;
+        unsigned i=COLOR_COUNT;
+        while(i<COUNT && fields[i].offset!=offsets[which-1]) i++;
+        if(i==COUNT || value>fields[i].max) return 0;
+        if(field==EW_CUSTOM_RESET) {
+            next.mask&=~(1u<<i);
+            next.value[i]=0;
+        } else {
+            next.mask|=1u<<i;
+            next.value[i]=value;
+        }
+    }
+    ew_theme_t t;
+    if(!resolve(&next,&t)) return 0;
+    if(!memcmp(&next,&saved,sizeof(saved))) return 1;
+    if(!persist(&next)) return 0;
+    saved=next;
+    if(plugin_color) layer(plugin_color,&t);
+    klog("P25_STYLE field=%u value=%u\n",field,value);
+    return publish_theme(t);
+}
+
 int theme_action(unsigned op,unsigned id) {
 #ifndef EW_PREFS_HOST_TEST
     if(shell_safe) return 0;
@@ -379,8 +419,12 @@ int theme_action(unsigned op,unsigned id) {
         if(id>=EW_THEME_COUNT) return 0;
         if(id==EW_CUSTOM) {
             if(!import_colors(&next)) return 0;
+            for(unsigned i=COLOR_COUNT;i<COUNT;i++) if(saved.mask&(1u<<i)) {
+                next.mask|=1u<<i;
+                next.value[i]=saved.value[i];
+            }
         } else {
-            if(next.id==EW_CUSTOM) next=(config_t){0};
+            if(next.id==EW_CUSTOM) next.mask&=~((1u<<COLOR_COUNT)-1);
             next.id=id;
         }
         break;
