@@ -31,7 +31,7 @@ int main() {
         return true;
     });
     assert(selected==2);
-    feed("\r\033[2K中\bA\nB");
+    feed("\r\033[2K中\b\bA\nB");
     assert(text(t)=="A\nB");
     feed("\033[20l\nZ");
     assert(text(t)=="A\nB\n Z");
@@ -52,6 +52,12 @@ int main() {
     assert(text(t)=="abcdf");
     t.clear();
     assert(t.resize(2,4));
+    feed("ab中\b\bY");
+    assert(text(t)=="abY");
+    t.clear();
+    feed("abcde\b\bZ");
+    assert(text(t)=="abcZe");
+    t.clear();
     feed("abcde\nx");
     assert(t.history()==1 && text(t)=="e\nx");
     t.scroll(INT32_MAX);

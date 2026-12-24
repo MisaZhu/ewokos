@@ -4,6 +4,11 @@
 // A bounded cell surface with no dependency on a window server, PTY or JS.
 // Feed arbitrary byte boundaries. Only visible runs are exported for painting.
 #include <stdint.h>
+#if __has_include(<ewoksys/terminal_cells.h>)
+#include <ewoksys/terminal_cells.h>
+#else
+#include "../../../../../basic/libc/libewoksys/ewoksys/include/ewoksys/terminal_cells.h"
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -68,25 +73,13 @@ private:
     uint32_t rune=0,minimum=0;
     bool priv=false,invalid=false,crOnLF=true,wrap=true,show=true,app=false,paste=false;
     int begin=-1,end=-1;
-    static bool doubleWidth(uint32_t u) {
-        return (u>=0x1100 && u<=0x115f) || u==0x2329 || u==0x232a ||
-            (u>=0x2e80 && u<=0xa4cf && u!=0x303f) ||
-            (u>=0xac00 && u<=0xd7a3) || (u>=0xf900 && u<=0xfaff) ||
-            (u>=0xfe10 && u<=0xfe19) || (u>=0xfe30 && u<=0xfe6f) ||
-            (u>=0xff01 && u<=0xff60) || (u>=0xffe0 && u<=0xffe6) ||
-            (u>=0x1f300 && u<=0x1faff) || (u>=0x20000 && u<=0x3fffd);
-    }
-    static bool combining(uint32_t u) {
-        return (u>=0x300 && u<=0x36f) || (u>=0x1ab0 && u<=0x1aff) ||
-            (u>=0x20d0 && u<=0x20ff) || (u>=0xfe00 && u<=0xfe0f);
-    }
-    void erase(int row,int from,int to) {
+    void erase(int row,int from,int to,bool overwrite=false) {
         Screen &s=*active;
         Cell *p=s.line(row);
         if(from>=to)return;
         if(from>0 && (p[from].ink.flags&Tail))--from;
         if(to<s.cols && (p[to].ink.flags&Tail))++to;
-        if(to==s.cols)s.wrapped[s.index(row)]=false;
+        if(!overwrite && to==s.cols)s.wrapped[s.index(row)]=false;
         while(from<to)p[from++]={0,0,{0,pen.bg,0}};
     }
     void shift(int top,int bottom,int n,bool up,bool remember=false) {
@@ -113,22 +106,23 @@ private:
     }
     void put(uint32_t u) {
         Screen &s=*active;
-        if(combining(u)) {
+        if(u==0x200d || u==0xfeff || u==0x200b)return;
+        int width=terminal_cell_width(u);
+        if(width==0) {
             int i=s.x-(s.pending?0:1);
             Cell *p=s.line(s.y);
             if(i>0 && (p[i].ink.flags&Tail))--i;
             if(i>=0 && p[i].code)p[i].mark=u;
             return;
         }
-        if(u==0x200d || u==0xfeff || u==0x200b)return;
-        bool wide=doubleWidth(u);
+        bool wide=width==2;
         if(wide && (s.cols==1 || (!wrap && s.x==s.cols-1))) { wide=false; u=0xfffd; }
         if(s.pending || (wide && s.x==s.cols-1)) {
             s.wrapped[s.index(s.y)]=true;
             s.x=0; newline();
         }
         int next=s.x+(wide?2:1);
-        erase(s.y,s.x,next);
+        erase(s.y,s.x,next,true);
         Cell *p=s.line(s.y)+s.x;
         p[0]={u,0,pen};
         if(wide) { p[0].ink.flags|=Wide; p[1].ink.flags=Tail; }
@@ -301,9 +295,13 @@ private:
             // EwokOS starts PTYs in raw mode. The shell emits LF without CR.
             else if(c==10 || c==11 || c==12) { if(crOnLF)s.x=0; newline(); }
             else if(c==8) {
-                if(s.x>0)--s.x;
-                if(s.x>0 && (s.line(s.y)[s.x].ink.flags&Tail))--s.x;
-                s.pending=false;
+                // The shell counts cells, including a pending wrap at the
+                // right edge. Back across soft wraps but never a hard LF.
+                if(s.pending)s.pending=false;
+                else if(s.x>0)--s.x;
+                else if(s.y>s.top && s.wrapped[s.index(s.y-1)]) {
+                    --s.y; s.x=s.cols-1;
+                }
             }
             else if(c==9) { s.x=limit((s.x/8+1)*8,0,s.cols-1); s.pending=false; }
         } else if(c<128)put(c);
