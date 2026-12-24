@@ -362,17 +362,21 @@ GEMV 及精确两行 warp 划分（`q4k_gemv_res` / `q6k_gemv_res_w32`）、
 `argmax_q6k_embed`），省去 128256 维 logits 往返；BSP 在相邻 dispatch
 间缓存未变化的 compute-state PM4 寄存器。
 
-批量 prefill 路径（`prefill.cu`）提供 Q4_K/Q6_K 批量 GEMM（按 token 数
-分 2/4/16 三档 tile，一条 warp 复用权重覆盖多个 token）、RoPE 与因果 GQA
-prefill attention，输出与逐 token 解码一致。异步 staged 提交为每个
-dispatch 的 kernarg 槽位做缓存写回/失效并带 release 屏障，在飞窗口限制为
-96（适配 32 KiB CP 环），修复了此前 prefill 结果随轮次漂移、偶发
-`unspecified launch failure` 以及长序列挂死的问题。
+批量 prefill 路径（`prefill.cu`）默认走 WMMA：Q4_K GEMM 使用紧凑 p 循环的
+M16×N48 WMMA kernel，Q/K/V 合并为单 grid（`q4k_qkv_wmma_k4`），o/down
+（rows≤2048）采用 4-warp K-split 与共享归约（`q4k_gemm_wmma_k4`）；
+Q6_K down/v 使用 NT39 单组 F2 dot2（行间交错以提升 dual-dot2 配对）；
+RMSNorm 与 WMMA 连续 half 激活打包融合（`rmsadd_pack_wh`），SwiGLU 与
+down 输入打包融合（`silu_mul_pack`）。RoPE 与因果 GQA prefill attention
+输出与逐 token 解码一致。异步 staged 提交为每个 dispatch 的 kernarg
+槽位做缓存写回/失效并带 release 屏障，在飞窗口限制为 96（适配 32 KiB CP
+环），修复了此前 prefill 结果随轮次漂移、偶发 `unspecified launch
+failure` 以及长序列挂死的问题。
 
 预热（`KLLM_WARMUP=8`：先对同一 prompt 跑一次 prefill + 8 token decode 再
 `reset`，随后再计时）后 `Count` 提示词 120 token greedy 实测（ctx 512）：
-prefill 2 token 为 **5.1 ms（388.73 tok/s）**，decode 120 token 为
-**485.3 ms（247.29 tok/s，4.04 ms/token）**，输出文本与预期一致
+prefill 2 token 为 **8.7 ms（229.52 tok/s）**，decode 120 token 为
+**489.9 ms（244.96 tok/s，4.08 ms/token）**，输出文本与预期一致
 （`ing the number of times a word appears in a text can be a useful task, ...`）。
 同一构建下按 Orin §7.1 场景做散文/代码/复述回归（均先 `KLLM_WARMUP=8`
 预热；代码场景 prompt 为 "Write a Python function that checks whether a
@@ -380,13 +384,14 @@ number is prime."）：
 
 | 场景 | prompt tok | prefill ms | prefill tok/s | decode tok | decode ms | decode tok/s | decode ms/token |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 散文（`-n 96 --ctx 512`） | 35 | 44.4 | 787.54 | 96 | 400.5 | 239.72 | 4.17 |
-| 代码（`-n 96 --ignore-eos --ctx 512`） | 33 | 38.8 | 849.60 | 96 | 389.3 | 246.61 | 4.05 |
-| 复述（`-n 64 --ignore-eos --ctx 512`） | 37 | 45.0 | 822.57 | 64 | 261.3 | 244.91 | 4.08 |
+| 散文（`-n 96 --ctx 512`） | 35 | 8.6 | 4071.19 | 96 | 397.5 | 241.51 | 4.14 |
+| 代码（`-n 96 --ignore-eos --ctx 512`） | 33 | 8.5 | 3861.91 | 96 | 389.3 | 246.61 | 4.06 |
+| 复述（`-n 64 --ignore-eos --ctx 512`） | 37 | 9.2 | 4021.30 | 64 | 262.1 | 244.21 | 4.09 |
 
-decode 随板卡时钟状态波动约 ±0.5%。本次结果对应产物：`kllm` md5
-`963d56d753e62b46fb672220798c0e37`，`ops.gfx1151` md5
-`6c1de4a3f477c29e9c91de9c0de3028e`。
+三个场景的完整输出均与逐 token 解码基线逐字符一致。decode 随板卡时钟
+状态波动约 ±0.5%。本次结果对应产物：`kllm` md5
+`8eb7dc044039b5d6405f891a8c3167dd`，`ops.gfx1151` md5
+`fb2b73e91ba891a32d8147ab1264a244`。
 
 ### 6.5 Linux vLLM 基准
 
