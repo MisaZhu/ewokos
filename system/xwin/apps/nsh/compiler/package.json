@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "sucrase": "3.35.0"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "node generate-compiler.js"
+  }
+}
