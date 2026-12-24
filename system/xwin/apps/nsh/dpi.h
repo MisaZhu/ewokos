@@ -7,7 +7,9 @@
 /* Query the running compositor, never the pending user preference.
  * Existing windows and newly launched processes share one snapshot. */
 static inline int dpi_init(const char *argv0) {
-    if((!argv0 || strncmp(argv0,P12_STAGE,sizeof(P12_STAGE)-1)) && !dpi_selector()) return 0;
+    int staged=argv0 && (!strncmp(argv0,P13_STAGE,sizeof(P13_STAGE)-1) ||
+                         !strncmp(argv0,P12_STAGE,sizeof(P12_STAGE)-1));
+    if(!staged && !dpi_selector()) return 0;
     int code=0;
     unsigned action=0;
     for(int i=0;i<3;i++) {

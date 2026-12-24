@@ -205,7 +205,7 @@ int native_init(void) {
         json_var_unref(config);
     }
 #ifdef EWWAYD_GK_NATIVE
-    int use_dpi=shell_p4_path==GK_DPI_TRIAL;
+    int use_dpi=shell_p4_path==GK_DPI_TRIAL || shell_p4_path==GK_P13_TRIAL;
 #else
     int use_dpi=dpi_selector();
 #endif

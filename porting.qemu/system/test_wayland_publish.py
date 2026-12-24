@@ -29,7 +29,7 @@ class ReleaseTest(unittest.TestCase):
         (self.sdk / 'untouched').write_text('original')
         Path('Makefile').write_text(
             'x_sys:\n\t@mkdir -p sdk/rootfs/etc\n'
-            '\t@for p in bin/wlsession apps/ewwayd/ewwayd apps/palette/palette apps/daily/daily apps/online/online; do '
+            '\t@for p in bin/wlsession bin/ewctl apps/ewwayd/ewwayd apps/palette/palette apps/daily/daily apps/online/online; do '
             'mkdir -p sdk/rootfs/$$(dirname $$p); echo app >sdk/rootfs/$$p; '
             'chmod 755 sdk/rootfs/$$p; done\n')
 

@@ -1096,6 +1096,9 @@ static void iterate(xwin_t *w) {
         }
         next_frame=now+16;
     }
+#ifndef EWWAYD_LEGACY
+    if(native_mode) desktop_publish();
+#endif
     for(unsigned i=0;i<LINKS;i++) {
         connection_t *c=&links[i];
         if(c->fd>=0 && (c->peer.failed || flush(c))) disconnect_peer(c);
@@ -1232,6 +1235,7 @@ int main(int argc,char **argv) {
     if(argc && !strcmp(argv[0],"/home/misa/wlp10/ewwayd")) shell_p4_path=10;
     if(argc && !strcmp(argv[0],GK_NSH_DIR "ewwayd")) shell_p4_path=GK_NSH_TRIAL;
     if(argc && !strcmp(argv[0],GK_DPI_DIR "ewwayd")) shell_p4_path=GK_DPI_TRIAL;
+    if(argc && !strcmp(argv[0],GK_P13_DIR "ewwayd")) shell_p4_path=GK_P13_TRIAL;
     if(argc && !strcmp(argv[0],GK_FONT_DIR "ewwayd")) shell_p4_path=GK_FONT_TRIAL;
     native_mode=gk_mode=argc==2 && !strcmp(argv[1],"gk-native");
     if(!native_mode && (argc<2 || (strcmp(argv[1],"negative") && strcmp(argv[1],"client"))))

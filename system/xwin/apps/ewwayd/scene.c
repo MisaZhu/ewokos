@@ -286,7 +286,9 @@ int desktop_mouse(int x,int y,int down) {
         set_focus(p);
         if(!p || part==CONTENT) return 0;
         decoration=1;
-        if(part==CLOSE) queue(p,p->id[TOP],1,NULL,0);
+        if(part==CLOSE) {
+            if(!queue(p,p->id[TOP],1,NULL,0)) shell_closing(p);
+        }
         else if(part==MINIMIZE) scene_state(p,13);
         else if(part==EXIT_FULL) scene_state(p,12);
         else if(part==MAXIMIZE) scene_state(p,p->conn->mode ? 10:9);

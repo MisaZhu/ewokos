@@ -3,6 +3,7 @@
 #include "state.h"
 #include "native.h"
 #include "shell.h"
+#include "desktop-api.h"
 #include <ewoksys/proc.h>
 
 #include <ewoksys/kernel_tic.h>
@@ -349,6 +350,9 @@ int selection_request(peer_t *p,unsigned kind,word id,unsigned op,const word *a,
         return 0;
     }
     if(kind==EW_TEXT) {
+#ifndef EWWAYD_LEGACY
+        if(op==DESK_CONTROL) return desktop_request(p,a,n);
+#endif
         if(op==4 || op==5) return shell_settings(p,op,a,n);
         /* Read-only liveness query. No process control requests are exposed. */
         if(op==2 && n==1 && native_mode) {

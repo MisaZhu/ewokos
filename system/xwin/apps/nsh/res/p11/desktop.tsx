@@ -2,58 +2,90 @@ import { View, Text, mount, signal, windowSize } from "nsh";
 import { Window } from "nsh/desktop";
 import { Page, Button, Row, Card, Label, colors, tr } from "./ui";
 
-// IDs follow ewwayd's fixed application registry. A button can only ask
-// the compositor to activate a registered app, never spawn a command.
-const apps=[
-  ["Notes","便笺","N","#ad6a1a"], ["Calculator","计算器","=","#395ea0"],
-  ["Counter","计数器","+1","#16806a"], ["Palette","调色板","P","#bc4a63"],
-  ["Gallery","组件库","G","#7657b3"], ["Gomoku","五子棋","5","#865635"],
-  ["Activity","活动监视器","A","#137a80"], ["Files","文件","F","#2972c9"],
-  ["Terminal","终端",">_","#223751"], ["Settings","设置","S","#57697f"],
-  ["Images","图片","I","#268365"], ["Editor","编辑器","E","#8451a9"],
-  ["Calendar","日历","31","#c14853"], ["Network","网络","@","#197a9f"],
-  ["Browser","浏览器","B","#235fbe"], ["Media","媒体","M","#a43f77"]
-];
+// The native registry supplies immutable metadata, never executable paths.
+// Snapshot masks and window counts use (wire ID - 1), not the grid position.
+const catalog=(globalThis as any).desktopApps;
 const host=(globalThis as any).nativeLauncher;
-const name=(id:number)=>tr(apps[id][0],apps[id][1]);
+const dispatch=(globalThis as any).desktopAction;
+const name=item=>tr(item.en,item.zh);
+const has=(mask:number,id:number)=>!!(mask & (1<<(id-1)));
 
 function App(){
   const controls=signal(false),offset=signal(0),msg=signal("");
-  const dock=signal([7,0,8,14,9]);
+  // Subscribe from the first timer tick, after the window connection opens.
+  // Loading a TSX module must not open a second Wayland stream.
+  const desktop=signal(undefined),dockPage=signal(0);
+  const managing=signal(false),selection=signal(0);
   const state=signal([-1,-1,-1,0]);
   const size=windowSize(),wide=size.width>=720,cols=wide?4:size.width>=490?3:2;
   const rows=Math.max(1,Math.min(4,Math.floor((size.height-212)/80)));
-  const count=cols*rows,page=Math.min(offset(),Math.ceil(apps.length/count)-1);
+  const snap=desktop();
+  const apps=snap?catalog.filter(a=>has(snap.available,a.id)):catalog;
+  const count=cols*rows,page=Math.max(0,Math.min(offset(),Math.ceil(apps.length/count)-1));
+  const selected=apps.find(a=>a.id===selection());
+  const ids=snap?[...snap.recent,...snap.dock]:[];
+  const dock=ids.filter((id,i)=>id && ids.indexOf(id)===i).map(id=>apps.find(a=>a.id===id)).filter(Boolean);
+  const capacity=wide?5:size.width>=490?3:2;
+  const pages=Math.max(1,Math.ceil(dock.length/capacity)),start=(dockPage()%pages)*capacity;
+  setInterval(()=>{
+    // Undefined means no event. A disconnect discards stale state and
+    // causes the native subscriber to request a fresh snapshot on retry.
+    const next=host(5);
+    if(next!==undefined){
+      if(!next||!next.available) manage(-1);
+      desktop.set(next);
+    }
+  },100);
   function refresh(){
     const next=host(-1);
     if(next.join()!==state().join()) state.set(next);
   }
   setInterval(()=>{if(controls())refresh();},1500);
+  function manage(id:number){
+    managing.set(id>=0);selection.set(id);msg.set("");
+  }
   function toggle(){
-    msg.set("");controls.update(v=>!v);
+    manage(-1);controls.update(v=>!v);
     if(controls()){refresh();setTimeout(refresh,200);}
   }
-  function launch(id:number){
-    const ok=host(101+id);
-    msg.set(ok?name(id):tr("Not available","当前不可用"));
-    if(ok) dock.update(list=>[id,...list.filter(i=>i!==id)].slice(0,5));
+  function action(item,verb="launch"){
+    if(verb!=="launch"&&(!snap||snap!==desktop()))return;
+    const ok=dispatch(verb,item.id);
+    manage(-1);dockPage.set(0);
+    if(!ok) msg.set(tr("Not available","当前不可用"));
+  }
+  function activate(item){
+    if(managing()) manage(item.id);
+    else action(item);
   }
   function change(i:number,v:number) {
     const ok=host(i+1,Math.max(0,Math.min(100,v)));
     msg.set(ok?"":tr("Unavailable","不可用"));
     if(ok)setTimeout(refresh,200);
   }
-  function tile(id:number){
-    const item=apps[id];
-    return <View key={id} onPress={()=>launch(id)} accessibilityLabel={name(id)}
+  function tile(item){
+    const id=item.id;
+    const windows=snap?snap.windows[id-1]:0;
+    const status=snap && has(snap.starting,id)?tr("Starting…","启动中…"):
+      snap && has(snap.running,id)?tr("Running","运行中")+(windows>1?" × "+windows:""):"";
+    return <View key={id} onPress={()=>activate(item)} onLongPress={()=>{if(snap)manage(id);}}
+      accessibilityLabel={name(item)}
       class="transition-colors duration-150" style={{flex:1,height:globalThis.p12Active?68:72,borderRadius:14,
-        flexDirection:"row",alignItems:"center",paddingHorizontal:wide?14:8,gap:10,backgroundColor:colors().panel}}>
-      <View style={{width:40,height:40,backgroundColor:item[3],borderRadius:12,alignItems:"center",justifyContent:"center"}}>
-        <Text style={{fontWeight:"bold",fontSize:18,color:"#ffffff"}}>{item[2]}</Text>
+        flexDirection:"row",alignItems:"center",paddingHorizontal:wide?14:8,gap:10,
+        backgroundColor:selection()===id?colors().border:colors().panel}}>
+      <View style={{width:40,height:40,backgroundColor:item.color,borderRadius:12,alignItems:"center",justifyContent:"center"}}>
+        <Text style={{fontWeight:"bold",fontSize:18,color:"#ffffff"}}>{item.badge}</Text>
       </View>
-      <Label text={name(id)} size={wide?17:15} style={{flex:1}}/>
+      <View style={{flex:1}}>
+        <Label text={name(item)} size={wide?17:15} style={{numberOfLines:1}}/>
+        {!!status&&<Label muted text={status} size={14} style={{numberOfLines:1}}/>}
+      </View>
     </View>;
   }
+  const pinned=!!(selected && snap && has(snap.pinned,selected.id));
+  const hint=snap===false?tr("Reconnecting…","正在重新连接…"):
+    managing()?(selected?name(selected):tr("Select an app","请选择应用")):
+    msg()||tr("Recent apps   ·   Dock","最近使用   ·   程序坞");
   return <Page title="EwokOS">
     <Row>
       <Label size={wide?20:15} text={controls()?tr("Control Center","控制中心"):tr("Applications","应用程序")} style={{flex:1}}/>
@@ -79,21 +111,29 @@ function App(){
         })}
         <Row>
           <Button primary label={tr("Sleep","待机")} onPress={()=>host(4)}/>
-          <Button label={name(13)} onPress={()=>launch(13)}/>
-          <Button label={name(9)} onPress={()=>launch(9)}/>
+          {apps.filter(a=>a.key==="network"||a.key==="settings").map(a=>
+            <Button key={a.id} label={name(a)} onPress={()=>action(a)}/>)}
         </Row>
       </View>:Array.from({length:rows},(_,r)=><Row key={r}>
         {Array.from({length:cols},(_,c)=>{
-          const id=page*count+r*cols+c;
-          return id<apps.length?tile(id):<View style={{flex:1}}/>;
+          const item=apps[page*count+r*cols+c];
+          return item?tile(item):<View style={{flex:1}}/>;
         })}
       </Row>)}
     </View>
-    <Label muted text={msg()||tr("Dock   ·   Recent apps","程序坞   ·   最近使用")}/>
+    <Label muted text={hint}/>
     <Card style={{padding:8}}><Row>
-      {dock().slice(0,wide?5:3).map(id=><Button key={id} label={name(id)} onPress={()=>launch(id)}
-        style={{flex:1,paddingHorizontal:3,backgroundColor:colors().bg}}/>)}
-      <Button label={controls()?tr("Apps","应用"):tr("Controls","控制")} primary onPress={toggle}/>
+      {selected&&snap?<Row style={{flex:1}}>
+        <Button label={pinned?tr("Unpin","取消固定"):tr("Pin","固定")}
+          onPress={()=>action(selected,pinned?"unpin":"pin")}/>
+        {selected.multi&&<Button label={tr("New window","新建窗口")} disabled={has(snap.starting,selected.id)}
+          onPress={()=>action(selected,"new-window")}/>}
+      </Row>:dock.slice(start,start+capacity).map(item=><Button key={item.id} label={name(item)}
+        onPress={()=>activate(item)} style={{flex:1,paddingHorizontal:3,backgroundColor:colors().bg}}/>)}
+      {!selected&&pages>1&&<Button label=">" onPress={()=>dockPage.set((dockPage()+1)%pages)}/>}
+      {controls()?<Button label={tr("Apps","应用")} primary onPress={toggle}/>:
+        <Button label={managing()?tr("Done","完成"):tr("Manage","管理")} disabled={!snap&&!managing()}
+          primary onPress={()=>manage(managing()?-1:0)}/>}
     </Row></Card>
   </Page>;
 }

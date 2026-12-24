@@ -1,5 +1,7 @@
 #pragma once
+#ifndef EW_PREFS_HOST_TEST
 #include <ewoksys/session.h>
+#endif
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -9,13 +11,34 @@
 /* Sixteen fixed application flags and one theme bit. No titles, paths,
  * commands or recent activity are restored from user-controlled data. */
 enum { PREF_BITS=17, PREF_MASK=(1<<PREF_BITS)-1 };
+static inline int prefs_home(session_info_t *user) {
+    int uid=getuid();
+    return uid>1 && !session_get_by_uid(uid,user) && user->uid==uid &&
+        user->home[0]=='/' && memchr(user->home,0,sizeof(user->home));
+}
+
 static inline int prefs_path(char path[96],int version) {
     session_info_t user;
-    int uid=getuid();
-    if(uid<=1 || session_get_by_uid(uid,&user) || user.uid!=uid || user.home[0]!='/'
-       || !memchr(user.home,0,sizeof(user.home))) return -1;
-    snprintf(path,96,"%s/.ewwayd-shell-v%d",user.home,version);
-    return 0;
+    if(!prefs_home(&user)) return -1;
+    int n=snprintf(path,96,"%s/.ewwayd-shell-v%d",user.home,version);
+    return n>0 && n<96 ? 0:-1;
+}
+
+/* Disable the optional Desktop panel for this user's next session.
+ * Neither the boot profile nor the choice of NSH applications changes. */
+static inline int prefs_native_shell(void) {
+    session_info_t user;
+    char path[96],data[3];
+    struct stat st;
+    if(!prefs_home(&user)) return 0;
+    int n=snprintf(path,sizeof(path),"%s/.ewwayd-native-shell",user.home);
+    if(n<=0 || n>=(int)sizeof(path) || stat(path,&st) || !S_ISREG(st.st_mode) ||
+       st.st_uid!=getuid() || st.st_size!=2) return 0;
+    int fd=open(path,O_RDONLY|O_NONBLOCK);
+    if(fd<0) return 0;
+    int enabled=read(fd,data,sizeof(data))==2 && !memcmp(data,"1\n",2);
+    close(fd);
+    return enabled;
 }
 
 static inline int prefs_read(const char *path,int version) {

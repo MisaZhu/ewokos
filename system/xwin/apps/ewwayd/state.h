@@ -56,6 +56,7 @@ typedef struct connection {
     unsigned version[GESTURE+1];
     word sources[8];
     word text_token;
+    word desktop_nonce,desktop_revision;
     word selection_serial, offered, offers[8];
     int fd, received;
     struct { int fd; unsigned offset; } outgoing[OUTPUT_FDS];
@@ -92,6 +93,8 @@ void session_trace(const char *event,connection_t *c);
 int update_outputs(peer_t *p,word surface,int *entered,int u,int v,int width,int height);
 int popup_request(peer_t *p,unsigned k,unsigned op,const word *a,unsigned n);
 void popup_clear(peer_t *p);
+int desktop_request(peer_t *p,const word *a,unsigned n);
+void desktop_publish(void);
 void selection_drop(peer_t *p);
 int object_available(peer_t *p,word id);
 peer_t *auxiliary(peer_t *link,word surface,unsigned role);

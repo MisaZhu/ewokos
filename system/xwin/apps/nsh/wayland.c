@@ -14,6 +14,7 @@
 #include "dpi.h"
 extern void p11_daily_settings(const ewwl_event_t*) __attribute__((weak));
 extern void p11_desktop_settings(const ewwl_event_t*) __attribute__((weak));
+extern void p11_desktop_finish(void) __attribute__((weak));
 extern void p11_daily_finish(void) __attribute__((weak));
 extern int p11_daily_blit(graph_t*,const ewwl_rect_t*,unsigned,int,grect_t*) __attribute__((weak));
 extern int p11_daily_close(void) __attribute__((weak));
@@ -443,7 +444,9 @@ static void lost(surface_t *s) {
     nsh_wl_blur();
     ewwl_close(s->window);
     s->window=NULL;
-    if(dpi_active()) s->mapped=false;
+    /* The compositor issues a single-use token for each Desktop launch.
+     * Only the state subscription can reconnect without a new launch. */
+    if(dpi_active() || (p11 && !strcmp(p11->key,"desktop"))) s->mapped=false;
     s->editor=s->contacts=0;
     s->configured=s->focus=s->shown=s->down=s->drag=s->pasting=false;
     memset(s->keys,0,sizeof(s->keys));
@@ -510,6 +513,7 @@ int nsh_wl_run(const char *title,int width,int height) {
     }
 done:
     if(p11) {
+        if(p11_desktop_finish && !strcmp(p11->key,"desktop")) p11_desktop_finish();
         if(p11_daily_finish) p11_daily_finish();
         klog("P11_RENDER key=%s submitted=%u partial=%u retries=%u\n",
              p11->key,submitted,partial,backpressure);

@@ -77,6 +77,9 @@ def p11_policy(root, nsh, compare_source=False):
 def policy(root, nsh, compare_source=False, daily=True):
     p11_policy(root, nsh, compare_source)
     commands = ['bin/wlsession', 'apps/ewwayd/ewwayd', 'apps/palette/palette']
+    # Require the CLI on new builds without invalidating older rollback images.
+    if compare_source or (root / 'bin/ewctl').exists():
+        commands.append('bin/ewctl')
     if daily:
         commands += ['apps/daily/daily', 'apps/online/online']
     if nsh:

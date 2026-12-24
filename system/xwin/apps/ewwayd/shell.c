@@ -30,31 +30,19 @@
 #define DAILY "/apps/daily/daily"
 #define ONLINE "/apps/online/online"
 #define THEME "/usr/x/themes/misawm/"
+#define APP_ROW(key,title,en,zh,badge,color,icon,cmd,res,slot,multi,w,h) {title,icon,cmd,res,slot,multi},
 static struct {
     const char *title,*icon,*command,*resource;
-    int slot;
-} apps[]={
-    {"Notes","xread",NULL,NULL,-35},
-    {"Calculator","calculator",NULL,NULL,35},
-    {"NSH","nsh",NSH,"/apps/nsh/res/App.tsx",-105},
-    {"Palette","xtheme",PALETTE,NULL,105},
-    {"NSH Gallery","ximg",NSH " --gallery","/apps/nsh/res/gallery/App.tsx",0},
-    {"Gomoku","xeyes",NSH " --gomoku","/apps/gomoku/res/App.tsx",0},
-    {"Activity Monitor","xprocs",NSH " --activity","/apps/activity/res/App.tsx",0},
-    {"Files","xfinder",DAILY " files",NULL,0},
-    {"Terminal","xterm",DAILY " terminal",NULL,0},
-    {"Settings","xtheme",DAILY " settings",NULL,0},
-    {"Images","ximg",DAILY " images",NULL,0},
-    {"Editor","xread",DAILY " editor",NULL,0},
-    {"Calendar","calendar",DAILY " calendar",NULL,0},
-    {"Network","xwifi",ONLINE " network",NULL,0},
-    {"Browser","xapps",ONLINE " browser",NULL,0},
-    {"Media","SndPlayer",ONLINE " media",NULL,0},
-    {"Desktop","nsh",NULL,NULL,0}
-};
-enum { FIRST_DAILY=7, SETTINGS_APP=9, FIRST_ONLINE=13, DESKTOP_APP=16, APP_COUNT=sizeof(apps)/sizeof(*apps) };
+    int slot,multi;
+} apps[]={ EW_APPS(APP_ROW) };
+#undef APP_ROW
+#define APP_NAME(key,...) EW_APP_ID(key),
+static const char *const ids[]={ EW_APPS(APP_NAME) };
+#undef APP_NAME
+enum { FIRST_DAILY=EW_APP_files-1, SETTINGS_APP=EW_APP_settings-1, FIRST_ONLINE=EW_APP_network-1,
+       DESKTOP_APP=EW_APP_desktop-1, APP_COUNT=EW_APP_COUNT };
 static int rows[APP_COUNT],row_count;
-static int pinned[APP_COUNT]={1,1,1,1};
+static int pinned[APP_COUNT];
 static int dock[APP_COUNT],half_width,dock_page,dock_pages;
 static int menu_page;
 enum { MENU_ROWS=7, MENU_FOOT=92+MENU_ROWS*54 };
@@ -74,12 +62,13 @@ static int next_page(int direction) {
     do p=(p+direction+3)%3; while(page_app(p,0)<0);
     return p;
 }
-static int recent[3],recent_count;
+static int recent[DESK_RECENTS],recent_count;
 static void remember(int app) {
+    if(app==DESKTOP_APP) return;
     int pos=0;
     while(pos<recent_count && recent[pos]!=app) pos++;
-    if(pos==recent_count && recent_count<3) recent_count++;
-    if(pos>2) pos=2;
+    if(pos==recent_count && recent_count<DESK_RECENTS) recent_count++;
+    if(pos>=DESK_RECENTS) pos=DESK_RECENTS-1;
     for(;pos;pos--) recent[pos]=recent[pos-1];
     recent[0]=app;
 }
@@ -91,16 +80,14 @@ typedef struct {
 static launch_t pending[APP_COUNT];
 static unsigned last_mapped[APP_COUNT];
 static const char *nsh_path=NSH;
-static const char *const ids[APP_COUNT]={
-    "org.ewokos.notes","org.ewokos.calc","org.ewokos.counter","org.ewokos.palette",
-    "org.ewokos.gallery","org.ewokos.gomoku","org.ewokos.activity",
-    "org.ewokos.files","org.ewokos.terminal","org.ewokos.settings",
-    "org.ewokos.images","org.ewokos.editor","org.ewokos.calendar",
-    "org.ewokos.network","org.ewokos.browser","org.ewokos.media","org.ewokos.desktop"
-};
 static char p11_cmd[APP_COUNT][96];
 static const char *fallback[APP_COUNT];
 static int desktop_available;
+static struct {
+    unsigned mapped_id,closing_id,attempts;
+    uint64_t retry_at,first_failure;
+    int recovering;
+} desktop;
 static graph_t *wall,*icons[APP_COUNT],*logo;
 #ifdef EWWAYD_GK_NATIVE
 int shell_p4_path;
@@ -163,14 +150,21 @@ void shell_set_dark(int enabled) {
     klog("SHELL_DARK %d\n",panel_dark());
 }
 
+static int shell_blocked(void) {
+#ifndef EWWAYD_LEGACY
+    if(native_mode && native_sleeping()) return 1;
+#endif
+    return lock_active();
+}
+
 /* Return only observed service values. The application may poll while
  * waiting for the worker to confirm an adjustment. Never retarget a late
  * request to another window or accept settings commands during lock. */
 int shell_settings(peer_t *p,unsigned op,const word *a,unsigned n) {
     if((op!=4 || n) && (op!=5 || n!=2 || a[0]>2 || a[1]>(a[0] ? 100u:1u))) return -1;
-    if(!native_mode || lock_active() || !focus || focus->conn->owner!=p->conn ||
+    if(!native_mode || shell_blocked() || !focus || focus->conn->owner!=p->conn ||
        !focus->conn->pixels || (focus->conn->app!=SETTINGS_APP+1 &&
-       (!desktop_available || focus->conn->app!=DESKTOP_APP+1))) return 0;
+       !shell_panel_authorized(p))) return 0;
     const service_state_t *s=services_get();
     if(op==5) {
         if(!a[0]) shell_set_dark(a[1]);
@@ -182,9 +176,14 @@ int shell_settings(peer_t *p,unsigned op,const word *a,unsigned n) {
 
 /* Only fixed executable and resource paths enter commands. The desktop
  * stays native unless the dedicated user trial or image opted in. */
+#ifdef EWWAYD_GK_NATIVE
+static int nsh_trial(int group) {
+    return group==GK_NSH_TRIAL || group==GK_DPI_TRIAL || group==GK_P13_TRIAL;
+}
+#endif
 static int p11_enabled(void) {
 #ifdef EWWAYD_GK_NATIVE
-    return (shell_p4_path==GK_NSH_TRIAL || shell_p4_path==GK_DPI_TRIAL);
+    return nsh_trial(shell_p4_path);
 #else
     char buf[3];
     int fd=open("/etc/wayland-p11",O_RDONLY|O_NONBLOCK);
@@ -200,7 +199,7 @@ static int installed(const char *path) {
     return path && !vfs_get_by_name(path,&st) && st.type==FS_TYPE_FILE && st.stat.size;
 }
 #ifdef EWWAYD_GK_NATIVE
-#define NSH_FILE(file) (shell_p4_path==GK_DPI_TRIAL ? GK_DPI_DIR file:GK_NSH_DIR file)
+#define NSH_FILE(file) (shell_p4_path==GK_P13_TRIAL ? GK_P13_DIR file:shell_p4_path==GK_DPI_TRIAL ? GK_DPI_DIR file:GK_NSH_DIR file)
 #define P11_FILE(file) NSH_FILE("res/p11/" file)
 #else
 #define P11_FILE(file) "/apps/nsh/res/p11/" file
@@ -216,8 +215,8 @@ static int p11_resources(int app) {
 void shell_init(void) {
     if(!shell_enabled()) return;
     int prefs=native_mode ? prefs_load():-1;
+    for(int i=0;i<DESKTOP_APP;i++) pinned[i]=prefs<0 ? apps[i].slot!=0:(prefs>>i)&1;
     if(prefs>=0) {
-        for(int i=0;i<DESKTOP_APP;i++) pinned[i]=(prefs>>i)&1;
         panel_theme(prefs&(1<<16));
         klog("SHELL_PREFS_LOADED\n");
     }
@@ -239,9 +238,9 @@ void shell_init(void) {
     exe=shell_p4_path ? P4 "ewwayd":"/home/misa/wlnative/ewwayd";
     daily=online=NULL;
     int group=shell_p4_path;
-    if(group==GK_FONT_TRIAL || (group==GK_NSH_TRIAL || group==GK_DPI_TRIAL)) {
+    if(group==GK_FONT_TRIAL || nsh_trial(group)) {
         /* Allow an incremental typography trial without replacing any P9 binary. */
-        exe=(group==GK_NSH_TRIAL || group==GK_DPI_TRIAL) ? NSH_FILE("ewwayd"):GK_FONT_DIR "ewwayd";
+        exe=nsh_trial(group) ? NSH_FILE("ewwayd"):GK_FONT_DIR "ewwayd";
 #define STAGED(file) (!vfs_get_by_name(GK_FONT_DIR file,&st) && st.type==FS_TYPE_FILE && st.stat.size)
         daily=STAGED("daily") ? GK_FONT_DIR "daily":"/home/misa/wlp9/daily";
         online=STAGED("online") ? GK_FONT_DIR "online":"/home/misa/wlp9/online";
@@ -254,7 +253,7 @@ void shell_init(void) {
         apps[5].command=TRIAL_NSH(" --gomoku");
         apps[6].command=TRIAL_NSH(" --activity");
 #undef TRIAL_NSH
-        if((group==GK_NSH_TRIAL || group==GK_DPI_TRIAL) && installed(NSH_FILE("wlnsh"))) {
+        if(nsh_trial(group) && installed(NSH_FILE("wlnsh"))) {
             nsh_path=apps[2].command=NSH_FILE("wlnsh");
             apps[4].command=NSH_FILE("wlnsh --gallery");
             apps[5].command=NSH_FILE("wlnsh --gomoku");
@@ -317,6 +316,10 @@ void shell_init(void) {
     trial=trial && !strcmp(nsh_path,NSH_FILE("wlnsh"));
 #endif
     for(int i=0;i<APP_COUNT;i++) {
+        if(i==DESKTOP_APP && trial && prefs_native_shell()) {
+            klog("P13_PANEL native-only\n");
+            continue;
+        }
         int native=i<2 || (i==3 && palette) ||
             (i>=FIRST_DAILY && i<DESKTOP_APP && (i<FIRST_ONLINE ? have_daily:have_online));
         if(apps[i].resource) {
@@ -342,8 +345,8 @@ void shell_init(void) {
     }
     graph_t *src=NULL;
 #ifdef EWWAYD_GK_NATIVE
-    if(shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL || (shell_p4_path==GK_NSH_TRIAL || shell_p4_path==GK_DPI_TRIAL)) src=png_image_new("/home/misa/wlp10/ewok-endor.png");
-    if(!src && (shell_p4_path==9 || shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL || (shell_p4_path==GK_NSH_TRIAL || shell_p4_path==GK_DPI_TRIAL))) {
+    if(shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL || nsh_trial(shell_p4_path)) src=png_image_new("/home/misa/wlp10/ewok-endor.png");
+    if(!src && (shell_p4_path==9 || shell_p4_path==10 || shell_p4_path==GK_FONT_TRIAL || nsh_trial(shell_p4_path))) {
         src=png_image_new("/home/misa/wlp9/ewok-endor.png");
         if(!src) src=png_image_new("/home/misa/wlp8/ewok-endor.png");
     }
@@ -377,33 +380,76 @@ void shell_finish(void) {
     if(font) font_free(font);
 }
 
-static peer_t *find_app(int i) {
-    peer_t *found=NULL,*other=NULL;
-    for(unsigned j=0;j<CLIENTS;j++) {
-        connection_t *c=&clients[j];
-        if(!c->pixels) continue;
-        if(c->app!=(unsigned)i+1) {
-            if(c->owner->app==(unsigned)i+1 && (!other || &c->peer==focus)) other=&c->peer;
-            continue;
-        }
-        if(&c->peer==focus) return focus;
-        found=&c->peer;
-    }
-    return found ? found:other;
+static unsigned window_app(const connection_t *c) {
+    return c->app ? c->app:c->owner->app;
 }
+
+/* The stacking order follows the last activation, including workspaces
+ * and minimized windows. Prefer a root window over its child surfaces. */
+static peer_t *find_app(int i) {
+    peer_t *child=NULL;
+    for(int j=wm_count-1;j>=0;j--) {
+        peer_t *p=wm_stack[j];
+        if(!p->conn->pixels || window_app(p->conn)!=(unsigned)i+1) continue;
+        if(p->conn->app) return p;
+        if(!child) child=p;
+    }
+    return child;
+}
+
+static int dock_extra(int j) { return (175+70*(j/2))*(j%2 ? 1:-1); }
 
 /* Keep the original four anchors stable as applications open and close.
  * Unpinned running applications remain reachable until the last window exits. */
-static void dock_layout(void) {
-    int extra[APP_COUNT],count=0;
-    half_width=0;
-    memset(dock,0,sizeof(dock));
+static int dock_slots(int slots[APP_COUNT],int extra[APP_COUNT]) {
+    int count=0;
+    memset(slots,0,sizeof(int)*APP_COUNT);
     for(int r=0;r<row_count;r++) {
         int i=rows[r];
         if(!pinned[i] && !find_app(i)) continue;
         if(!apps[i].slot) extra[count++]=i;
-        else dock[i]=apps[i].slot;
+        else slots[i]=apps[i].slot;
     }
+    return count;
+}
+
+void shell_snapshot(desktop_state_t *out) {
+    *out=(desktop_state_t){.workspace=wm_space,.dark=!!panel_dark(),.dpi=EW_DPI_STATE};
+    if(focus) out->focused=window_app(focus->conn);
+    for(int r=0;r<row_count;r++) {
+        int i=rows[r];
+        out->available|=1u<<i;
+        if(pinned[i]) out->pinned|=1u<<i;
+        if(pending[i].pid && !pending[i].cancel) out->starting|=1u<<i;
+    }
+    for(int j=0;j<wm_count;j++) {
+        connection_t *c=wm_stack[j]->conn;
+        unsigned id=window_app(c);
+        if(c->pixels && id && id<=APP_COUNT) {
+            out->running|=1u<<(id-1);
+            out->windows[id-1]++;
+        }
+    }
+    for(int j=0;j<recent_count;j++) out->recent[j]=recent[j]+1;
+    /* Publish the full left-to-right Dock before pagination without
+     * moving the native Dock page or losing an off-screen application. */
+    int slots[APP_COUNT],extra[APP_COUNT];
+    int count=dock_slots(slots,extra);
+    for(int j=0;j<count;j++) slots[extra[j]]=dock_extra(j);
+    int used=0;
+    for(int i=0;i<APP_COUNT;i++) if(slots[i]) {
+        int j=used++;
+        while(j && slots[out->dock[j-1]-1]>slots[i]) {
+            out->dock[j]=out->dock[j-1];
+            j--;
+        }
+        out->dock[j]=i+1;
+    }
+}
+
+static void dock_layout(void) {
+    int extra[APP_COUNT],count=dock_slots(dock,extra);
+    half_width=0;
     int capacity=(ui_width()-340)/140*2;
     if(capacity<2) capacity=2;
     if(count>capacity && capacity>2) capacity-=2; /* Reserve arrow targets. */
@@ -411,7 +457,7 @@ static void dock_layout(void) {
     if(dock_page>=dock_pages) dock_page=dock_pages-1;
     for(int j=0;j<capacity && j+dock_page*capacity<count;j++) {
         int i=extra[j+dock_page*capacity];
-        dock[i]=(175+70*(j/2))*(j%2 ? 1:-1);
+        dock[i]=dock_extra(j);
     }
     if(dock_pages>1) half_width=150+35*capacity+50;
     else for(int i=0;i<APP_COUNT;i++) if(dock[i]) {
@@ -516,6 +562,9 @@ int shell_identify(peer_t *p,const char *id) {
     if(c->app || c->pixels || number(&s,&token,':') || number(&s,&pid,':') ||
        number(&s,&uuid,0) || identify_peer(c,pid,uuid,&info) || !matches(i,info.cmd)) return -1;
     launch_t *l=&pending[i];
+    /* A Desktop role is never granted to an external process or by
+     * public app ID alone. Reject replay after the first identification. */
+    if(i==DESKTOP_APP && (!desktop_available || !token || !l->pid)) return -1;
     if(token && (token!=l->token || pid!=(word)l->pid || l->cancel)) return -1;
     if(l->pid && (pid!=(word)l->pid || l->token!=token || l->cancel)) return -1;
     if(token) l->token=0;
@@ -528,6 +577,23 @@ int shell_identify(peer_t *p,const char *id) {
         trace_start(i,"identified");
     }
     return 0;
+}
+
+int shell_panel_authorized(peer_t *p) {
+    if(!desktop_available || !desktop.mapped_id || !p || !p->conn) return 0;
+    connection_t *owner=p->conn->owner;
+    if(!owner || owner->app!=EW_APP_desktop) return 0;
+    for(int j=0;j<wm_count;j++) {
+        connection_t *c=wm_stack[j]->conn;
+        if(c->owner==owner && c->pixels && c->app==EW_APP_desktop &&
+           c->start_id==desktop.mapped_id && c->app_pid==owner->app_pid &&
+           c->app_uuid==owner->app_uuid) return 1;
+    }
+    return 0;
+}
+
+void shell_closing(peer_t *p) {
+    if(shell_panel_authorized(p)) desktop.closing_id=desktop.mapped_id;
 }
 
 static int notice=-1;
@@ -546,10 +612,53 @@ void shell_limit(void) {
     if(shell_enabled()) show(-1,"Resource limit. Close a window.",5000);
 }
 
+/* Only supervise a requested panel. The native menu stays usable even
+ * after a crash loop; an intentional close cancels supervision. */
+static void panel_failed(uint64_t now) {
+    desktop.recovering=0;
+    if(!desktop.attempts || now-desktop.first_failure>=30000) {
+        desktop.attempts=0;
+        desktop.first_failure=now;
+    }
+    if(++desktop.attempts<=2) {
+        desktop.retry_at=now+300*desktop.attempts;
+        klog("P13_PANEL retry=%u\n",desktop.attempts);
+        return;
+    }
+    desktop_available=0;
+    desktop.retry_at=0;
+    for(int r=0;r<row_count;r++) if(rows[r]==DESKTOP_APP) {
+        memmove(rows+r,rows+r+1,(row_count-r-1)*sizeof(*rows));
+        row_count--;
+        break;
+    }
+    menu_page=0;
+    show(-1,"Desktop unavailable. Using native menu",4000);
+    klog("P13_PANEL native-fallback\n");
+}
+
 void shell_window(peer_t *p,int mapped) {
     connection_t *c=p->conn;
     if(!c->app) return;
     int i=(int)c->app-1;
+    if(i==DESKTOP_APP) {
+        if(mapped) {
+            desktop.mapped_id=c->start_id;
+            if(desktop.recovering) {
+                /* wm_insert focuses only visible windows. */
+                if(focus || shell_blocked()) c->minimized=1;
+                klog("P13_PANEL restored\n");
+            }
+            desktop.recovering=0;
+            desktop.retry_at=0;
+        } else {
+            desktop.mapped_id=0;
+            if(c->start_id==desktop.closing_id) {
+                desktop.closing_id=desktop.attempts=0;
+                klog("P13_PANEL closed\n");
+            } else panel_failed(kernel_tic_ms(0));
+        }
+    }
     if(mapped) {
         remember(i);
         last_mapped[i]=c->app_uuid;
@@ -566,6 +675,7 @@ void shell_window(peer_t *p,int mapped) {
 static void cancel_start(void) {
     if(notice<0 || !pending[notice].pid) return;
     launch_t *l=&pending[notice];
+    if(notice==DESKTOP_APP) desktop.recovering=0;
     l->cancel=1;
     l->token=0;
     trace_start(notice,"cancel");
@@ -602,6 +712,7 @@ void shell_tick(uint64_t now) {
             if(l->cancel) services_notify(apps[i].title,"Launch cancelled");
             if(notice!=i && !l->cancel) services_notify(apps[i].title,"Startup failed. Retry");
             if(notice==i) show(i,l->cancel ? "Cancelled":"Startup failed. Retry",4000);
+            if(i==DESKTOP_APP && !l->cancel) panel_failed(now);
             *l=(launch_t){0};
         } else if(!l->slow && !l->cancel && now-l->began>15000) {
             l->slow=1;
@@ -610,33 +721,56 @@ void shell_tick(uint64_t now) {
             if(notice==i) show(i,"Still loading",0);
         }
     }
+    if(desktop.retry_at && now>=desktop.retry_at && !shell_blocked()) {
+        desktop.retry_at=0;
+        desktop.recovering=1;
+        if(!shell_action(DESK_LAUNCH,EW_APP_desktop)) panel_failed(now);
+    }
     if(!message) for(int i=0;i<APP_COUNT;i++) if(pending[i].pid) {
         show(i,pending[i].cancel ? "Cancelling":pending[i].slow ? "Still loading":"Loading",0);
         break;
     }
 }
 
-static void launch(int app) {
-    if(lock_active()) return;
+/* A native session launched by bgrun may have no terminal at all.
+ * After dropping compositor handles, reserve any empty standard slots
+ * before NSH can open a socket there and printf into its own protocol.
+ * Keep inherited terminals and file redirects intact. */
+static int child_stdio(void) {
+    for(int i=STDIN_FILENO;i<=STDERR_FILENO;i++) {
+        if(fcntl(i,F_GETFD)>=0) continue;
+        int fd=open("/dev/null",O_RDWR);
+        if(fd<0) return -1;
+        if(fd!=i) {
+            int rc=dup2(fd,i);
+            close(fd);
+            if(rc<0) return -1;
+        }
+    }
+    return 0;
+}
+
+static int activate(unsigned op,int app) {
+    peer_t *p=find_app(app);
+    if((op==DESK_FOCUS && !p) || (op==DESK_NEW_WINDOW && !apps[app].multi)) return 0;
     panel_close();
     static unsigned next_id;
     menu=0;
     redraw=1;
-    peer_t *p=find_app(app);
-    if(p) {
+    if(p && op!=DESK_NEW_WINDOW) {
         int minimized=p->conn->minimized;
         set_focus(p);
         if(minimized && !p->conn->minimized) klog("SHELL_RESTORE %d\n",app);
         remember(app);
-        return;
+        return 1;
     }
     launch_t *l=&pending[app];
     if(l->pid) {
         show(app,l->cancel ? "Cancelling":l->slow ? "Still loading":"Loading",0);
-        return;
+        return op!=DESK_NEW_WINDOW && !l->cancel;
     }
     if(apps[app].command==p11_cmd[app] && !p11_resources(app)) {
-        if(!fallback[app]) { show(app,"Missing resources",4000); return; }
+        if(!fallback[app]) { show(app,"Missing resources",4000); return 0; }
         apps[app].command=fallback[app];
         klog("P11_FALLBACK %d missing\n",app);
     }
@@ -644,20 +778,27 @@ static void launch(int app) {
     for(unsigned i=0;i<CLIENTS;i++) free_slots+=clients[i].fd<0;
     int free_links=0;
     for(unsigned i=0;i<LINKS;i++) free_links+=links[i].fd<0;
-    if(!free_slots || !free_links) { shell_limit(); return; }
-    *l=(launch_t){.id=++next_id,.began=kernel_tic_ms(0)};
+    if(!free_slots || !free_links) { shell_limit(); return 0; }
+    if(!++next_id) ++next_id;
+    *l=(launch_t){.id=next_id,.began=kernel_tic_ms(0)};
     trace_start(app,"request");
     procinfo_t info;
-    int present=existing(app,&info);
-    if(present<0) { show(app,"Process check failed. Retry",4000); return; }
+    /* Never adopt an untrusted panel or coalesce an explicit new
+     * terminal into an existing process. Other cold starts must account
+     * for an external launch (e.g. SSH) before the first window maps. */
+    int present=app==DESKTOP_APP || op==DESK_NEW_WINDOW ? 0:existing(app,&info);
+    if(present<0) { show(app,"Process check failed. Retry",4000); return 0; }
     show(app,"Loading",0);
     if(present) {
         l->pid=info.pid;
         l->uuid=info.uuid;
         trace_start(app,"external");
-        return;
+        return 1;
     }
-    if(getentropy(&l->token,sizeof(l->token)) || !l->token) l->token=l->id;
+    if(getentropy(&l->token,sizeof(l->token)) || !l->token) {
+        if(app==DESKTOP_APP) { show(app,"Panel token failed. Retry",4000); return 0; }
+        l->token=l->id;
+    }
     int pid=fork();
     if(!pid) {
         proc_detach();
@@ -667,6 +808,10 @@ static void launch(int app) {
         services_child_close();
         input_child_close();
         server_child_close();
+        if(child_stdio()) {
+            klog("SHELL_STDIO_FAIL\n");
+            _exit(1);
+        }
         char token[16],id[16];
         snprintf(token,sizeof(token),"%u",l->token);
         snprintf(id,sizeof(id),"%u",l->id);
@@ -679,26 +824,47 @@ static void launch(int app) {
         trace_start(app,"fork_failed");
         show(app,"Fork failed. Retry",4000);
         klog("SHELL_FORK_FAIL\n");
+        return 0;
     } else {
         l->pid=pid;
         l->uuid=proc_get_uuid(pid);
         trace_start(app,"fork");
         klog("SHELL_LAUNCH %d\n",app);
+        return 1;
     }
 }
 
-/* Only resolve entries already visible in the launcher's application list.
- * Acknowledgement reports admission, not presentation of a first frame. */
-int shell_request(unsigned action) {
-    if(lock_active()) return 0;
-    for(int i=0;i<row_count;i++) {
-        int app=rows[i];
-        if(action!=(unsigned)app+1) continue;
-        launch(app);
-        return find_app(app) || (pending[app].pid && !pending[app].cancel);
+/* Native menu, Dock, shortcuts, CLI and panel share admission. A
+ * successful launch acknowledges a reservation, not the first frame. */
+int shell_action(unsigned op,unsigned id) {
+    if(!shell_enabled() || shell_blocked() || !id || id>APP_COUNT) return 0;
+    int app=(int)id-1;
+    int row=0;
+    while(row<row_count && rows[row]!=app) row++;
+    if(row==row_count) return 0;
+    switch(op) {
+    case DESK_LAUNCH:
+    case DESK_FOCUS:
+    case DESK_NEW_WINDOW:
+        return activate(op,app);
+    case DESK_PIN:
+    case DESK_UNPIN:
+        if(app==DESKTOP_APP) return 0;
+        if(pinned[app]!=(op==DESK_PIN)) {
+            pinned[app]=op==DESK_PIN;
+            save_preferences();
+            redraw=1;
+            klog("SHELL_PIN %d %d\n",app,pinned[app]);
+        }
+        return 1;
+    default:
+        return 0;
     }
-    return 0;
 }
+
+int shell_request(unsigned action) { return shell_action(DESK_LAUNCH,action); }
+
+static void launch(int app) { shell_request(app+1); }
 
 #ifndef EWWAYD_LEGACY
 int shell_cli(const char *name) {
@@ -835,6 +1001,10 @@ void shell_paint(graph_t *g) {
             shell_label(g,84,y+10,i==6 ? "Activity":apps[i].title,17,ink);
             if(p) ui_round(g,18,y+18,8,8,4,p==focus ? 0xff246bd3:muted);
             if(i==DESKTOP_APP) continue;
+            if(apps[i].multi) {
+                ui_round(g,198,y,48,44,10,dark ? 0xff30435b:0xffe5edf7);
+                shell_button(g,198,y+12,48,"New",13,ink);
+            }
             ui_round(g,250,y,48,44,10,pinned[i] ? 0xff225da9:dark ? 0xff30435b:0xffe5edf7);
             shell_button(g,250,y+12,48,pinned[i] ? "Unpin":"Pin",13,pinned[i] ? 0xffffffff:ink);
         }
@@ -1069,11 +1239,10 @@ int shell_mouse(int x,int y,int down) {
                     klog("SHELL_PAGE %d\n",menu_page+1);
                 } else shell_cycle();
             } else if(i>=0 && i!=DESKTOP_APP && x>=246) {
-                pinned[i]=!pinned[i];
-                save_preferences();
+                shell_action(pinned[i] ? DESK_UNPIN:DESK_PIN,i+1);
                 menu=1;
-                klog("SHELL_PIN %d %d\n",i,pinned[i]);
-            } else if(i>=0) launch(i);
+            } else if(i>=0 && apps[i].multi && x>=198) shell_action(DESK_NEW_WINDOW,i+1);
+            else if(i>=0) launch(i);
             else if(next_page(1)==menu_page && y<136+54*row_count) shell_cycle();
         }
         else if(ui_width()>=550 && x>=318 && x<538 && y>=92 && y<92+54*recent_count) {
@@ -1107,7 +1276,7 @@ void shell_text_reset(void) {
 void shell_focus(peer_t *p) {
     panel_close();
     if(!p) pressed=0;
-    if(p && p->conn->app) remember((int)p->conn->app-1);
+    if(p && window_app(p->conn)) remember((int)window_app(p->conn)-1);
     shell_text_reset();
     soft=0;
     menu=0;

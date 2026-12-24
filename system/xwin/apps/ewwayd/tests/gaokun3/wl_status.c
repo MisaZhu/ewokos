@@ -33,6 +33,7 @@ static int probe(int *pid,unsigned *uuid) {
 #define EW10 P10 "ewwayd"
 #define P11 "/home/misa/wlp11/"
 #define P12 "/home/misa/wlp12/"
+#define P13 "/home/misa/wlp13/"
 #define WLF "/home/misa/wlf/"
 #define NSH P4 "wlnsh"
 static int prefix(const char *cmd, const char *pattern) {
@@ -42,6 +43,7 @@ static int prefix(const char *cmd, const char *pattern) {
 /* Return the deployment version before normalizing the local snapshot.
  * Match complete executable names, never commands in a similarly named tree. */
 static int version(const char *cmd) {
+    if(prefix(cmd,P13 "ewwayd") || prefix(cmd,P13 "wlnsh")) return 13;
     if(prefix(cmd,P12 "ewwayd") || prefix(cmd,P12 "wlnsh")) return 12;
     if(prefix(cmd,P11 "ewwayd") || prefix(cmd,P11 "wlnsh")) return 11;
     if(prefix(cmd, WLF "ewwayd") || prefix(cmd,WLF "wlnsh") ||
@@ -62,7 +64,7 @@ static const char *const modes[]={"files","terminal","settings","images","editor
                                   "network","browser","media"};
 enum { MODES=sizeof(modes)/sizeof(*modes) };
 static int mode_index(const char *cmd) {
-    if(prefix(cmd,P11 "wlnsh --p11") || prefix(cmd,P12 "wlnsh --p11")) {
+    if(prefix(cmd,P11 "wlnsh --p11") || prefix(cmd,P12 "wlnsh --p11") || prefix(cmd,P13 "wlnsh --p11")) {
         const char *args=cmd+strlen(P11 "wlnsh --p11");
         args+=strspn(args," ");
         for(int i=0;i<MODES;i++) {
@@ -110,7 +112,10 @@ int main(void) {
     if(got <= 0 || got >= n) return 1;
     int ssh = 0, x = 0, compositor = 0, notes = 0, calc = 0, bad = 0, guard = 0;
     int running[MODES]={0}, app_pid[MODES]={0};
-    int desktop=0,desktop_pid=0,p11=0,p12=0;
+    int desktop=0,desktop_pid=0,p11=0,p12=0,p13=0;
+    /* Only the P13 TSX terminal supports explicit instances. Bound
+     * reported PIDs to the compositor's connection limit. */
+    int terminals[16],terminal_count=0;
     int inherited = 0, p10 = 0, persistent = 0, p9 = 0, p8 = 0, p7 = 0, p6 = 0, p5 = 0, p4 = 0, nsh = 0, gallery = 0, gomoku = 0, activity = 0, palette = 0;
     int native_pid = 0, notes_pid = 0, calc_pid = 0, palette_pid = 0;
     int nsh_pid = 0, gallery_pid = 0, gomoku_pid = 0, activity_pid = 0;
@@ -128,7 +133,11 @@ int main(void) {
         if(!tree && !prefix(p->cmd, EW)) continue;
         if(tree>=9) {
             int index=mode_index(p->cmd);
-            if(index>=0) { ++running[index]; app_pid[index]=p->pid; }
+            if(index>=0) {
+                if(tree==13 && index==1 && terminal_count<16)
+                    terminals[terminal_count++]=p->pid;
+                if(!running[index]++) app_pid[index]=p->pid;
+            }
         }
         char normalized[sizeof(p->cmd)+1];
         const char *cmd=p->cmd;
@@ -142,7 +151,8 @@ int main(void) {
         if(exact(cmd, EW " gk-native") || exact(cmd, EW4 " gk-native")) {
             if(p->pid!=listener || p->uuid!=listener_uuid) { ++inherited; continue; }
             ++compositor;
-            if(tree == 12) ++p12;
+            if(tree == 13) ++p13;
+            else if(tree == 12) ++p12;
             else if(tree == 11) ++p11;
             else if(tree == 10) ++p10;
             else if(tree == 9) ++p9;
@@ -175,21 +185,23 @@ int main(void) {
     int ok = responded && (consumed || retained) && guard == 1 && ssh && !x && absent("/dev/x") && !bad && compositor == 1;
     int duplicate = desktop > 1 || notes > 1 || calc > 1 || nsh > 1 || gallery > 1 ||
                     gomoku > 1 || activity > 1 || palette > 1;
-    for(int i=0;i<MODES;i++) if(running[i]>1) duplicate=1;
+    for(int i=0;i<MODES;i++)
+        if(running[i]>1 && !(p13 && i==1 && terminal_count==running[i])) duplicate=1;
     ok = ok && !duplicate && native_pid > 1 && native_uuid;
     printf("WL_STATUS ok=%d consumed=%d guard=%d ssh=%d x=%d native=%d wrong_user=%d notes=%d calc=%d "
-           "p4=%d nsh=%d gallery=%d gomoku=%d activity=%d palette=%d duplicate=%d p5=%d probe=%d candidates=%d p6=%d p7=%d p8=%d p9=%d p10=%d p11=%d desktop=%d p12=%d\n",
+           "p4=%d nsh=%d gallery=%d gomoku=%d activity=%d palette=%d duplicate=%d p5=%d probe=%d candidates=%d p6=%d p7=%d p8=%d p9=%d p10=%d p11=%d desktop=%d p12=%d p13=%d\n",
            ok, consumed, guard, ssh, x, compositor, bad, notes, calc,
-           p4, nsh, gallery, gomoku, activity, palette, duplicate, p5, responded, inherited, p6, p7, p8, p9, p10, p11, desktop, p12);
-    if(p9 || p10 || p11 || p12) {
+           p4, nsh, gallery, gomoku, activity, palette, duplicate, p5, responded, inherited, p6, p7, p8, p9, p10, p11, desktop, p12, p13);
+    if(p9 || p10 || p11 || p12 || p13) {
         printf("WL_APPS");
         for(int i=0;i<MODES;i++) printf(" %s=%d",modes[i],running[i]);
         putchar('\n');
     }
     if(ok) {
-        printf("WL_PIDS native_pid=%d native_uuid=%u p4=%d p5=%d p6=%d p7=%d p8=%d p9=%d p10=%d p11=%d desktop=%d p12=%d", native_pid, native_uuid, p4, p5, p6, p7, p8, p9, p10, p11, desktop, p12);
+        printf("WL_PIDS native_pid=%d native_uuid=%u p4=%d p5=%d p6=%d p7=%d p8=%d p9=%d p10=%d p11=%d desktop=%d p12=%d p13=%d", native_pid, native_uuid, p4, p5, p6, p7, p8, p9, p10, p11, desktop, p12, p13);
         for(int i=0;i<MODES;i++)
             if(running[i]) printf(" %s_pid=%d",modes[i],app_pid[i]);
+        for(int i=1;i<terminal_count;i++) printf(" terminal%d_pid=%d",i+1,terminals[i]);
         if(desktop) printf(" desktop_pid=%d",desktop_pid);
         if(notes) printf(" notes_pid=%d", notes_pid);
         if(calc) printf(" calc_pid=%d", calc_pid);

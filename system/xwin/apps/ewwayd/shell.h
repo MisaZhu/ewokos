@@ -1,13 +1,15 @@
 #pragma once
 #include "server.h"
+#include "desktop-api.h"
 extern int native_mode;
 extern int gk_mode;
 static inline int shell_enabled(void) { return native_mode || gk_mode; }
 void input_child_close(void);
 #ifdef EWWAYD_GK_NATIVE
-enum { GK_FONT_TRIAL=11, GK_NSH_TRIAL=12, GK_DPI_TRIAL=13 };
+enum { GK_FONT_TRIAL=11, GK_NSH_TRIAL=12, GK_DPI_TRIAL=13, GK_P13_TRIAL=14 };
 #define GK_NSH_DIR "/home/misa/wlp11/"
 #define GK_DPI_DIR "/home/misa/wlp12/"
+#define GK_P13_DIR "/home/misa/wlp13/"
 #define GK_FONT_DIR "/home/misa/wlf/"
 extern int shell_p4_path;
 #endif
@@ -33,3 +35,7 @@ void shell_text_reset(void);
 void shell_overview(graph_t *g);
 void shell_set_dark(int enabled);
 int shell_settings(peer_t *p,unsigned op,const word *args,unsigned n);
+void shell_snapshot(desktop_state_t *out);
+int shell_action(unsigned op,unsigned app);
+int shell_panel_authorized(peer_t *p);
+void shell_closing(peer_t *p);

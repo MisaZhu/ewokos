@@ -64,16 +64,10 @@ graph_t *nsh_shader_target(void) { return canvas; }
 #define EW_DPI_IMPL
 #include "dpi.h"
 const p11_app_t *p11;
-#define ENTRY(k,title,w,h) {#k,title,"org.ewokos." #k,w,h}
-static const p11_app_t apps[]={
-    ENTRY(notes,"Notes",560,400), ENTRY(calc,"Calculator",320,428),
-    ENTRY(files,"Files",720,540), ENTRY(terminal,"Terminal",720,540),
-    ENTRY(settings,"Settings",720,540), ENTRY(images,"Images",720,540),
-    ENTRY(editor,"Editor",720,540), ENTRY(calendar,"Calendar",720,540),
-    ENTRY(network,"Network",720,540), ENTRY(browser,"Browser",720,540),
-    ENTRY(media,"Media",720,540), ENTRY(palette,"Palette",360,260),
-    ENTRY(desktop,"Desktop",900,600)
-};
+#include "../ewwayd/app-registry.h"
+#define ENTRY(key,title,en,zh,badge,color,icon,cmd,resource,slot,multi,w,h) \
+    {#key,title,EW_APP_ID(key),w,h},
+static const p11_app_t apps[]={ EW_APPS(ENTRY) };
 #undef ENTRY
 /* Keep measurement and painting on the same face. NSH provides a size,
  * not a separate weight, for each text primitive. */
@@ -400,9 +394,10 @@ static int run_window(int argc,char **argv) {
     if(!strcmp(source,"--p11")) {
         if(argc!=3) return 1;
         for(unsigned i=0;i<sizeof(apps)/sizeof(*apps);i++)
-            if(!strcmp(argv[2],apps[i].key)) p11=&apps[i];
+            if(apps[i].w && !strcmp(argv[2],apps[i].key)) p11=&apps[i];
         if(!p11) return 1;
-        const char *base=!strncmp(argv[0],P12_STAGE,sizeof(P12_STAGE)-1) ? P12_TRIAL:
+        const char *base=!strncmp(argv[0],P13_STAGE,sizeof(P13_STAGE)-1) ? P13_TRIAL:
+                         !strncmp(argv[0],P12_STAGE,sizeof(P12_STAGE)-1) ? P12_TRIAL:
                          !strncmp(argv[0],P11_STAGE,sizeof(P11_STAGE)-1) ? P11_TRIAL:P11_RES;
         snprintf(entry,sizeof(entry),"%s%s.tsx",base,p11->key);
         source=entry;
