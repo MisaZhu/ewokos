@@ -1,4 +1,5 @@
 #include "lock.h"
+#include "capture.h"
 #include "state.h"
 #include "shell.h"
 #include "chrome.h"
@@ -162,6 +163,10 @@ static void key(xevent_t *ev) {
         lock_start();
         return;
     }
+    if(down && capture_active() && code!=29 && code!=97 && code!=56 && code!=100 && code!=125 && code!=126) {
+        capture_key(code);
+        return;
+    }
     if(down && code==1 && drag_active()) { drag_cancel(); return; }
     /* Consume shortcuts before adding them to the enter key array. Their
      * corresponding release will be filtered by the held-state check. */
@@ -183,6 +188,7 @@ static void translated(xevent_t *ev) {
     if(ev->state!=XIM_STATE_PRESS) return;
     int value=ev->value.im.value;
     if(lock_active()) { lock_key(value); return; }
+    if(capture_active()) { capture_key(value==27 ? 1:value==13 ? 28:0); return; }
     char han[4];
     if(x_ime_utf8(value,han)) {
         if(text_enabled(keyboard)) text_commit(keyboard,han);
@@ -255,7 +261,7 @@ peer_t *input_drag_origin(peer_t *link,word surface,word serial) {
 
 void input_refresh(void) {
     if(drag_active()) { drag_motion(x,y,0); return; }
-    point(lock_active() || !active || !located || decorating ? NULL:grab ? grab:hit_test(x,y));
+    point(lock_active() || capture_active() || !active || !located || decorating ? NULL:grab ? grab:hit_test(x,y));
 }
 
 static void release(void) {
@@ -320,6 +326,11 @@ static void handle(xwin_t *w,xevent_t *ev) {
             lock_press=0;
             lock_tap(lock_x,lock_y);
         }
+        return;
+    }
+    if(capture_active()) {
+        if(up) decorating=0;
+        capture_pointer(x,y,down ? 1:up ? -1:0);
         return;
     }
     if(drag_active()) {

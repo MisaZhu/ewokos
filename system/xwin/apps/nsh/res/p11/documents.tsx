@@ -9,15 +9,54 @@ export function Documents({kind}:{kind:string}) {
   const draft=signal(false),mode=signal(kind==="editor"?"edit":"list"),dialog=signal("");
   const alert=signal(""),items=signal<any[]>([]),first=signal(0),scale=signal(100),size=signal("");
   const started=signal(false),pending=signal("");
+  const active=signal(0),tabs=signal<any[]>([{id:0}]),page=signal(0),filter=signal("");
   const viewport=windowSize(),small=viewport.height<320;
   const count=Math.max(1,Math.floor((viewport.height-(small?150:235))/(globalThis.p12Touch?49:46)));
   const single={numberOfLines:1};
-  function dirty(flag:boolean){draft.set(flag);call("dirty",flag?"1":"0");}
+  function dirty(flag:boolean){
+    draft.set(flag);
+    call("dirty",flag||tabs().some(t=>t.id!==active()&&t.draft)?"1":"0");
+  }
+  function snapshot(){
+    return {id:active(),dir:dir(),path:path(),data:data(),draft:draft(),mode:mode(),
+      items:items(),first:first(),filter:filter()};
+  }
+  function select(t:any,drop=false){
+    if(t.id===active())return dialog.set("");
+    if(!call("tab",String(t.id)))return;
+    const old=snapshot();
+    tabs.set(tabs().filter(a=>!drop||a.id!==old.id).map(a=>a.id===old.id?old:a));
+    active.set(t.id);
+    dir.set(t.dir);path.set(t.path);data.set(t.data);mode.set(t.mode);
+    items.set(t.items);first.set(t.first);filter.set(t.filter);dirty(t.draft);
+    dialog.set("");alert.set("");
+  }
+  function create(){
+    let id=0;
+    while(tabs().some(t=>t.id===id))id++;
+    if(id>=6)return;
+    const t={id,dir:dir(),path:"",data:"",draft:false,items:[],first:0,filter:"",
+      mode:kind==="editor"?"edit":"list"};
+    tabs.set([...tabs(),t]);select(t);call("blank");
+    if(t.mode==="list")list(t.dir);
+  }
+  function showRecent(){
+    const paths=call("recent");
+    if(!Array.isArray(paths))return alert.set(tr("Recent unavailable","最近记录不可用"));
+    filter.set(tr("Recent","最近"));first.set(0);alert.set("");
+    items.set(paths.map(p=>({name:p,target:p,dir:false})));
+  }
+  function find(q:string) {
+    const rows=call("list",dir());
+    if(!Array.isArray(rows))return alert.set(tr("Cannot read directory","无法读取目录"));
+    filter.set(q?"⌕ "+q:"");dialog.set("");alert.set("");first.set(0);
+    items.set(rows.filter(f=>f.name.toLowerCase().includes(q.toLowerCase())));
+  }
   function input(v:string){data.set(v);dirty(true);}
   function list(p:string) {
     const rows=call("list",p);
     if(!Array.isArray(rows))return alert.set(tr("Cannot read directory","无法读取目录"));
-    call("zoom","0");dir.set(p);mode.set("list");first.set(0);
+    call("zoom","0");filter.set("");dir.set(p);mode.set("list");first.set(0);
     items.set(rows.sort((a,b)=>a.dir!==b.dir?+b.dir-+a.dir:a.name<b.name?-1:a.name>b.name?1:0));
     alert.set("");dialog.set("");
   }
@@ -38,10 +77,12 @@ export function Documents({kind}:{kind:string}) {
     entry.set(d==="path"?dir():d==="save"?path()||join(dir(),""):"");dialog.set(d);alert.set("");
   }
   function leave(action:string,force=false) {
-    if(draft()&&!force){pending.set(action);ask("discard");return;}
+    const hasDraft=draft()||(action==="close"&&tabs().some(t=>t.id!==active()&&t.draft));
+    if(hasDraft&&!force){pending.set(action);ask("discard");return;}
     if(force)dirty(false);
     dialog.set("");
-    if(action==="close")currentWindow()?.close();
+    if(action==="close"){call("dirty","0");currentWindow()?.close();}
+    else if(action==="drop")select(tabs().find(t=>t.id!==active()),true);
     else if(action==="blank"){
       call("blank");path.set("");data.set("");mode.set("edit");alert.set("");
     }else list(dir());
@@ -55,6 +96,7 @@ export function Documents({kind}:{kind:string}) {
   }
   function accept() {
     const p=entry();
+    if(dialog()==="search")return find(p);
     if(dialog()==="path")return call("list",p)!==null?list(p):open(p);
     if(dialog()==="save")return save(p,data());
     if(!p||p.includes("/")||p==="."||p==="..")return alert.set(tr("Invalid name","名称无效"));
@@ -72,12 +114,28 @@ export function Documents({kind}:{kind:string}) {
     if(s!=null&&mode()==="edit"&&!dialog())input(data()+s);
   },200);
   const title=mode()==="image"||(mode()==="list"&&kind==="images")?tr("Images","图片"):mode()==="edit"?tr("Editor","编辑器"):tr("Files","文件");
+  const perPage=Math.max(1,Math.min(6,Math.floor((viewport.height-(small?130:185))/56)));
+  const start=Math.min(page(),Math.floor((tabs().length-1)/perPage))*perPage;
+  const tabButton=<Button label={tr("Tabs ","标签 ")+tabs().length} onPress={()=>{page.set(0);ask("tabs");}}/>;
+  if(dialog()==="tabs")return <Page title={tr("Tabs","标签页")}>
+    <Row>
+      <Button primary label={tr("+ Tab","+ 标签")} disabled={tabs().length>=6} onPress={create}/>
+      <Button danger label={tr("Close tab","关闭标签")} disabled={tabs().length===1} onPress={()=>leave("drop")}/>
+      <Button label={tr("Back","返回")} onPress={()=>dialog.set("")}/>
+    </Row>
+    {tabs().slice(start,start+perPage).map(item=>{
+      const t=item.id===active()?snapshot():item;
+      const name=t.mode==="list"?t.dir:t.path||tr("Untitled","未命名");
+      return <Button key={t.id} primary={t.id===active()} label={(t.id+1)+"  "+(t.draft?"* ":"")+name} onPress={()=>select(t)}/>;
+    })}
+    {tabs().length>perPage&&<Button label="•••" onPress={()=>page.set(start+perPage<tabs().length?start/perPage+1:0)}/>}
+  </Page>;
   if(dialog())return <Page title={title}>
     {dialog()==="discard"?<View style={{gap:small?5:12}}>
-      <Label text={tr("Discard unsaved changes?","放弃未保存的更改？")}/>
+      <Label text={pending()==="close"?tr("Discard changes in ALL tabs?","放弃全部标签页的更改？"):tr("Discard unsaved changes?","放弃未保存的更改？")}/>
       <Button danger label={tr("Discard","放弃")} onPress={()=>leave(pending(),true)}/>
     </View>:<View style={{gap:small?5:12}}>
-      <Label text={dialog()==="new"?tr("File name","文件名"):dialog()==="folder"?tr("Folder name","目录名"):tr("Absolute path","完整路径")}/>
+      <Label text={dialog()==="search"?tr("Name in current folder","搜索当前目录中的名称"):dialog()==="new"?tr("File name","文件名"):dialog()==="folder"?tr("Folder name","目录名"):tr("Absolute path","完整路径")}/>
       <Field testID={"document-"+dialog()} value={entry()} onChange={v=>entry.set(v)} onSubmit={accept}/>
     </View>}
     <Row>
@@ -103,9 +161,10 @@ export function Documents({kind}:{kind:string}) {
       <Button label={tr("Save as","另存为")} onPress={()=>ask("save")}/>
       <Button label={tr("Copy","复制")} onPress={()=>alert.set(call("copy",data())?tr("Copied","已复制"):tr("Too long","文本过长"))}/>
       <Button label={tr("Paste","粘贴")} onPress={()=>call("paste")}/>
+      {tabButton}
     </Toolbar>
-    <Label muted style={single} text={(draft()?"* ":"")+(path()||tr("Untitled","未命名"))}/>
-    <Field testID="editor-text" multiline value={data()} onChange={input}
+    <Label muted style={single} text={(tabs().length>1?"["+(active()+1)+"] ":"")+(draft()?"* ":"")+(path()||tr("Untitled","未命名"))}/>
+    <Field key={active()} testID="editor-text" multiline value={data()} onChange={input}
       style={{flex:1,backgroundColor:colors().editor_bg??colors().panel,color:colors().editor_fg??colors().ink}} placeholder={tr("Start typing...","开始输入…")}/>
     <Label style={single} text={alert()}/>
   </Page>;
@@ -118,11 +177,15 @@ export function Documents({kind}:{kind:string}) {
       <Button label={tr("New","新建")} primary onPress={()=>ask("new")}/>
       <Button label={tr("Folder","目录")} onPress={()=>ask("folder")}/>
       <Button label={tr("Refresh","刷新")} onPress={()=>list(dir())}/>
+      {tabButton}
+      <Button label={tr("Search","搜索")} onPress={()=>ask("search")}/>
+      <Button label={tr("Recent","最近")} onPress={showRecent}/>
+      <Button label={tr("Forget","清历史")} onPress={()=>call("forget")?showRecent():alert.set(tr("Cannot clear","清除失败"))}/>
     </Toolbar>
-    <Label style={single} text={alert()||dir()}/>
+    <Label style={single} text={alert()||((tabs().length>1?"["+(active()+1)+"] ":"")+(filter()||dir()))}/>
     <View style={{flex:1,gap:5}}>
       {items().slice(first(),first()+count).map(file=>{
-        const target=join(dir(),file.name);
+        const target=file.target||join(dir(),file.name);
         return <Button key={target} label={(file.dir?"/  ":"")+file.name}
           onPress={()=>file.dir?list(target):open(target)}/>;
       })}

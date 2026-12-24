@@ -12,7 +12,7 @@ static const unsigned char guide[]={
 };
 #define GUIDE_COUNT ((int)sizeof(guide))
 #define TR(en,zh) (resident_chinese ? (zh):(en))
-int p17_help_visible(void) { return help_open; }
+int p17_help_visible(void) { return help_open || tool; }
 void p17_bindings(keymap_t *out) { *out=bindings; }
 
 static int reload_keys(void) {
@@ -129,7 +129,8 @@ static int guide_hit(int x,int y,int down) {
     int w=guide_width(),left=(ui_width()-w)/2,rows=guide_rows(),top=guide_top();
     int row=help_row/rows*rows;
     pressed=redraw=1;
-    if(x<left || x>=left+w || y<top || y>=top+(rows+1)*52) help_open=0;
+    if(x>=left+w-190 && x<left+w-98 && y>=top-74 && y<top-30) tools_show(1);
+    else if(x<left || x>=left+w || y<top || y>=top+(rows+1)*52) help_open=0;
     else if(y>=top+rows*52) {
         if(x<left+w/3) guide_page(-1);
         else if(x>=left+w-w/3) guide_page(1);
@@ -146,7 +147,9 @@ static void guide_paint(graph_t *g) {
     int rows=guide_rows(),top=guide_top(),w=guide_width(),left=(ui_width()-w)/2;
     ui_round(g,left-4,top-72,w+8,rows*52+136,t->radius,chrome_shadow());
     ui_round(g,left,top-76,w,rows*52+136,t->radius,t->bg);
-    shell_heading(g,left+16,top-68,w-115,TR("Keyboard & touch","快捷键与触控"),18,t->ink);
+    shell_heading(g,left+16,top-68,w-212,TR("Keyboard & touch","快捷键与触控"),18,t->ink);
+    ui_round(g,left+w-190,top-74,92,44,t->radius,t->surface);
+    shell_button(g,left+w-190,top-64,92,TR("Tools","工具"),16,t->ink);
     char page[20];
     snprintf(page,sizeof(page),"%d / %d",help_row/rows+1,(GUIDE_COUNT+rows-1)/rows);
     shell_button(g,left+w-96,top-66,84,page,16,t->ink);

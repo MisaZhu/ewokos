@@ -1,4 +1,5 @@
 #include "lock.h"
+#include "capture.h"
 #include "blend.h"
 #include "wm.h"
 #include "touch.h"
@@ -41,6 +42,7 @@ void scene_init(void) {
     if(!shell_enabled()) font=font_new(theme.fontName,true);
 }
 void scene_finish(void) {
+    capture_cancel();
     if(shell_enabled()) shell_finish();
     if(font) font_free(font);
 }
@@ -432,6 +434,8 @@ int desktop_mouse(int x,int y,int down) {
     return 1;
 }
 
+#include "capture.inc"
+
 void scene_clip(graph_t *g,grect_t r) {
     if(!r.w || !r.h) return;
     grect_t old=g->clip;
@@ -542,6 +546,7 @@ void scene_clip(graph_t *g,grect_t r) {
             *dst=over(src,*dst);
         }
     }
+    if(capture_active()) capture_paint(g,r);
     g->clip=old;
 }
 

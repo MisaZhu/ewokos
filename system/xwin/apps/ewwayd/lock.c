@@ -1,4 +1,6 @@
 #include "lock.h"
+#include "capture.h"
+#include "productivity.h"
 #include "wm.h"
 #include "shell.h"
 #include "chrome.h"
@@ -44,6 +46,8 @@ int lock_start(void) {
     if(!available) { klog("WL_LOCK_UNAVAILABLE\n"); return -1; }
     saved=focus;
     active=1;
+    capture_cancel();
+    tools_secure();
     clear_secret();
     error=NULL;
     retry=0;

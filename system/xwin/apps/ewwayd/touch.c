@@ -1,4 +1,5 @@
 #include "lock.h"
+#include "capture.h"
 #include "touch.h"
 #include "wm.h"
 #include "native.h"
@@ -22,7 +23,7 @@ typedef struct {
     peer_t *peer,*editor;
     word surface,token;
     unsigned active;
-    int primary,multiple,moved,held,drag,raw,blocked,overlay,handle;
+    int primary,multiple,moved,held,drag,raw,blocked,overlay,handle,shot;
     point_t origin,points[10];
     peer_t *title;
     int dock,edge,system,claimed;
@@ -50,7 +51,7 @@ static void cancel(void) {
     if(old.raw && old.peer) queue(old.peer,old.peer->id[TOUCH],4,NULL,0);
     /* A lock transition resets the pointer seat itself. Replaying the old
      * release here could re-enter the same lock button from its callback. */
-    if(old.drag && !lock_active()) {
+    if(old.drag && !lock_active() && !capture_active()) {
         desktop_cancel();
         pointer(MOUSE_STATE_UP,old.points[old.primary]);
     }
@@ -150,6 +151,7 @@ static void begin(unsigned id,point_t pt) {
     seq.origin=pt;
     seq.began=kernel_tic_ms(0);
     if(lock_active()) return;
+    if(capture_active()) { seq.shot=1; return; }
     seq.system=p17_enabled() && !native_sleeping() && !p17_context_open() &&
         !p17_help_visible() && !wm_overview;
     if(seq.system) {
@@ -194,6 +196,18 @@ static void emulate(void) {
     point_t pt=seq.points[seq.primary];
     if(lock_active()) {
         if(!seq.active && !seq.multiple && !seq.moved) lock_tap(pt.x,pt.y);
+        return;
+    }
+    if(seq.shot || capture_active()) {
+        /* A keyboard cancellation cannot turn an unfinished touch into
+         * a press in the client under the old capture overlay. */
+        if(!seq.shot || !capture_active() || seq.multiple) seq.blocked=1;
+        if(seq.blocked) return;
+        if(seq.shot==1) {
+            capture_pointer(seq.origin.x,seq.origin.y,1);
+            seq.shot=2;
+        }
+        capture_pointer(pt.x,pt.y,seq.active ? 0:-1);
         return;
     }
     if(!seq.active || seq.moved || seq.multiple) chrome_touch(0,0,0);

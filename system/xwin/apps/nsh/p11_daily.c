@@ -23,11 +23,16 @@
 #include <sys/wait.h>
 #include <time.h>
 extern ewwl_t *p11_window(void);
+extern int p11_toolbar_paste(void);
 #define MAXPATH FS_FULL_NAME_MAX
 #define MAXTEXT 65535
-static char home[MAXPATH],path[MAXPATH],message[160];
-static char *original,*document;
-static int exists,changed,closing,waiting,visible,zoom;
+static char home[MAXPATH],message[160];
+/* Independent optimistic-concurrency baselines for each open tab. */
+enum { TAB_LIMIT=6 };
+static struct { char path[MAXPATH]; char *original; } tabs[TAB_LIMIT];
+static unsigned active;
+static char *document;
+static int changed,closing,waiting,visible,zoom;
 static graph_t *image;
 static int preview_dirty;
 extern void p12_preview_closed(void);
@@ -41,45 +46,7 @@ static int previous_char(const char *s,int i) {
     return i;
 }
 
-/* Adapted from daily_tools.c. The native shell runs in a child with the
- * parent's Wayland connection closed. Only Run/Enter dispatch a command. */
-static int exited,updated;
-static int reader=-1,writer=-1,child=-1;
-static char queued[1025],output[32768];
-static int sent,remaining,used,escape;
-static void terminal_close(void) {
-    if(reader>=0) close(reader);
-    if(writer>=0) close(writer);
-    reader=writer=-1;
-}
-static void terminal_start(void) {
-    int in[2],out[2];
-    if(pipe(in)) goto fail;
-    if(pipe(out)) { close(in[0]); close(in[1]); goto fail; }
-    child=fork();
-    if(!child) {
-        close(in[1]); close(out[0]);
-        if(dup2(in[0],0)<0 || dup2(out[1],1)<0 || dup2(out[1],2)<0 ||
-           dup2(in[0],VFS_BACKUP_FD0)<0) _exit(1);
-        for(int i=3;i<MAX_OPEN_FILE_PER_PROC;i++) if(i!=VFS_BACKUP_FD0) close(i);
-        unsetenv("EW_START_TOKEN");
-        unsetenv("EW_APP_ID");
-        setenv("HOME",home);
-        setenv("CONSOLE_ID","wayland");
-        proc_exec("/bin/shell");
-        _exit(1);
-    }
-    close(in[0]); close(out[1]);
-    writer=in[1]; reader=out[0];
-    if(child<0 || fcntl(reader,F_SETFL,O_NONBLOCK) || fcntl(writer,F_SETFL,O_NONBLOCK)) {
-        terminal_close();
-        goto fail;
-    }
-
-    return;
-fail:
-    status("Cannot start /bin/shell");
-}
+#include "daily-pty.inc"
 
 static void append(unsigned char ch) {
     if(ch==27) { escape=1; return; }
@@ -100,38 +67,41 @@ static void append(unsigned char ch) {
     output[used++]=ch;
     output[used]=0;
 }
-static void terminal_tick(void) {
-    if(writer>=0 && remaining) {
-        int n=write(writer,queued+sent,remaining);
-        if(n>0) { remaining-=n; sent+=n; }
-        else if(n<0 && errno!=EINTR && errno!=EAGAIN) {
-            remaining=0;
-            status("Shell input closed");
+static int private_input;
+static int terminal_tick(const char *line) {
+    if(slave<0) return 0;
+    proto_t in,out;
+    PF->init(&in);
+    PF->init(&out);
+    if(line) PF->add(&in,line,strlen(line));
+    int ok=!dev_cntl_by_pid(driver,MASTER_IO,&in,&out);
+    int n=0;
+    const char *buf=proto_read(&out,&n);
+    if(ok && buf && n>0) {
+        if(!private_input) {
+            for(int j=0;j<n;j++) append(buf[j]);
+            updated=1;
         }
+    } else if(child>0 && waitpid(child,NULL,WNOHANG)==child) {
+        child=-1;
+        klog("DAILY_SHELL_REAPED\n");
+        terminal_close();
+        exited=1;
     }
-    if(reader<0) return;
-    for(int i=0;i<8;i++) {
-        char buf[512];
-        int n=read(reader,buf,sizeof(buf));
-        if(n<=0) {
-            if(child>0 && waitpid(child,NULL,WNOHANG)==child) {
-                child=-1;
-                klog("DAILY_SHELL_REAPED\n");
-                terminal_close();
-                exited=1;
-            }
-            break;
-        }
-        for(int j=0;j<n;j++) append(buf[j]);
-        updated=1;
-    }
+    PF->clear(&in);
+    PF->clear(&out);
+    return ok;
 }
 void p11_daily_finish(void) {
-    free(original); free(document);
-    original=document=NULL;
+    for(int i=0;i<TAB_LIMIT;i++) {
+        free(tabs[i].original);
+        tabs[i].original=NULL;
+    }
+    free(document);
+    document=NULL;
     if(image) graph_free(image);
     image=NULL;
-    terminal_close();
+    if(slave>=0) dev_cntl_by_pid(driver,MASTER_END,NULL,NULL);
     /* EOF lets an idle shell exit normally. Bound teardown for a long
      * foreground command. The kernel stops attached descendants when
      * the parent exits, without risking signalling an already reused pid. */
@@ -145,12 +115,18 @@ void p11_daily_finish(void) {
         if(pid<0 && errno!=EINTR) break;
         usleep(10000);
     }
+    terminal_close();
 }
 int p11_daily_close(void) {
     if(changed) closing=1;
     return !changed;
 }
 int p11_daily_paste(const char *text) {
+    if(!text) {
+        waiting=0;
+        paste[0]=0;
+        return 0;
+    }
     if(!waiting) return 0;
     waiting=0;
     snprintf(paste,sizeof(paste),"%s",text);
@@ -241,7 +217,8 @@ static int write_all(int fd,const char *s) {
 }
 static int save(const char *name) {
     if(!*name || name[0]!='/') { status("Enter an absolute path"); return 0; }
-    int old=exists && !strcmp(name,path);
+    char *path=tabs[active].path,*original=tabs[active].original;
+    int old=!strcmp(name,path);
     static char check[MAXTEXT+1];
     if(old && (!load_text(name,check) || strcmp(check,original))) {
         status("File changed on disk. Use Save as."); return 0;
@@ -259,12 +236,68 @@ static int save(const char *name) {
     }
     strcpy(original,document);
     if(name!=path) strcpy(path,name);
-    exists=1; changed=0;
+
     status("Saved and verified");
     klog("DAILY_SAVED verified=1\n");
     return 1;
 }
+/* Only record paths after a successful open/save. These are untrusted
+ * suggestions, never commands or files to reopen automatically. */
+static JSValue recent(JSContext *ctx,const char *add) {
+    char file[MAXPATH];
+    static char buf[MAXPATH*16+1];
+    struct stat st;
+    int len=snprintf(file,sizeof(file),"%s/.wlnsh-recent",home);
+    if(len<1 || len>=MAXPATH) return JS_NULL;
+    int create=lstat(file,&st)!=0;
+    if(!create && (!S_ISREG(st.st_mode) || st.st_uid!=getuid() ||
+                   (st.st_mode&077) || st.st_size<0 || st.st_size>=(int)sizeof(buf))) return JS_NULL;
+    int n=0;
+    if(!create) {
+        int fd=open(file,O_RDONLY|O_NONBLOCK);
+        if(fd<0) return JS_NULL;
+        while(n<st.st_size) {
+            int got=read(fd,buf+n,st.st_size-n);
+            if(got<=0) break;
+            n+=got;
+        }
+        close(fd);
+        if(n!=st.st_size) return JS_NULL;
+    }
+    buf[n]=0;
+    if(add && *add && (*add!='/' || strlen(add)>=MAXPATH || strpbrk(add,"\r\n"))) return JS_NULL;
+    char *entries[16];
+    int total=0;
+    if(add && *add) entries[total++]=(char *)add;
+    for(char *p=buf;total<16 && (!add || *add);) {
+        char *end=strchr(p,'\n');
+        if(!end) break;
+        *end=0;
+        if(*p=='/' && end-p<MAXPATH && (!add || strcmp(add,p)) &&
+           utf8((unsigned char *)p)) entries[total++]=p;
+        p=end+1;
+    }
+    if(!add) {
+        JSValue a=JS_NewArray(ctx);
+        for(int i=0;i<total;i++) JS_SetPropertyUint32(ctx,a,i,JS_NewString(ctx,entries[i]));
+        return a;
+    }
+    int fd=open(file,O_WRONLY|O_NONBLOCK|(create?O_CREAT|O_EXCL:O_TRUNC),0600);
+    if(fd<0) return JS_FALSE;
+    int ok=1;
+    for(int i=0;ok && i<total;i++) ok=write_all(fd,entries[i]) && write_all(fd,"\n");
+    return JS_NewBool(ctx,!close(fd) && ok);
+}
 static JSValue files(JSContext *ctx,const char *op,const char *name,const char *value) {
+    if(!strcmp(op,"tab")) {
+        if(strlen(name)!=1 || *name<'0' || *name>='0'+TAB_LIMIT) return JS_FALSE;
+        p11_daily_paste(NULL);
+        active=*name-'0';
+        klog("P18_TAB active=%d\n",active);
+        return JS_TRUE;
+    }
+    if(!strcmp(op,"recent")) return recent(ctx,NULL);
+    if(!strcmp(op,"forget")) return recent(ctx,"");
     if(!strcmp(op,"home")) return JS_NewString(ctx,home);
     if(!strcmp(op,"zoom")) {
         int n=atoi(name);
@@ -281,7 +314,7 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
         return JS_TRUE;
     }
     if(!strcmp(op,"blank")) {
-        exists=0; path[0]=0;
+        tabs[active].path[0]=0;
         return JS_TRUE;
     }
     if(*name!='/' || strlen(name)>=MAXPATH) return JS_NULL;
@@ -316,15 +349,17 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
         zoom=100; visible=1; preview_dirty=1;
         char dims[48];
         snprintf(dims,sizeof(dims),"%d x %d",image->w,image->h);
+        recent(ctx,name);
         return JS_NewString(ctx,dims);
     }
-    if(!original) original=malloc(MAXTEXT+1);
+    if(!tabs[active].original) tabs[active].original=malloc(MAXTEXT+1);
+    char *original=tabs[active].original;
     if(!document) document=malloc(MAXTEXT+1);
     if(!original || !document) return JS_ThrowOutOfMemory(ctx);
     if(!strcmp(op,"read") && load_text(name,document)) {
         strcpy(original,document);
-        strcpy(path,name);
-        exists=1;
+        strcpy(tabs[active].path,name);
+        recent(ctx,name);
         return JS_NewString(ctx,document);
     }
     if(!strcmp(op,"save")) {
@@ -332,6 +367,7 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
             return JS_NewString(ctx,"Maximum UTF-8 size is 65535 bytes");
         strcpy(document,value);
         if(!save(name)) return JS_NewString(ctx,message);
+        recent(ctx,name);
         return JS_TRUE;
     }
     return JS_NULL;
@@ -385,7 +421,7 @@ static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,co
     }
     if(!strcmp(op,"copy")) return JS_NewBool(ctx,strlen(arg)<=2047 && !ewwl_copy(p11_window(),arg));
     if(!strcmp(op,"paste")) {
-        waiting=!ewwl_paste(p11_window());
+        waiting=!p11_toolbar_paste();
         return JS_NewBool(ctx,waiting);
     }
     if(!strcmp(op,"take")) {
@@ -395,16 +431,29 @@ static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,co
         return s;
     }
     if(mode==TERMINAL) {
-        if(!strcmp(op,"start") && child<0 && !exited) terminal_start();
+        if(!strcmp(op,"start") && child<0 && !exited) {
+            terminal_start(atoi(arg),atoi(value));
+            return JS_NewBool(ctx,child>0);
+        }
+        if(!strcmp(op,"resize")) return JS_NewBool(ctx,resize_pty(atoi(arg),atoi(value)));
         if(!strcmp(op,"run")) {
-            if(remaining || writer<0 || strlen(arg)>1023 || strpbrk(arg,"\r\n")) return JS_FALSE;
-            snprintf(queued,sizeof(queued),"%s\n",arg);
-            remaining=strlen(queued); sent=0;
-            terminal_tick();
+            if(strlen(arg)>1023 || strpbrk(arg,"\r\n")) return JS_FALSE;
+            char line[1025];
+            snprintf(line,sizeof(line),"%s\n",arg);
+            return JS_NewBool(ctx,terminal_tick(line));
+        }
+        if(!strcmp(op,"send") && strlen(arg)<=1024) return JS_NewBool(ctx,terminal_tick(arg));
+        if(!strcmp(op,"private")) {
+            /* A raw shell can echo even when ECHO is disabled. Discard
+             * output, including queued echo, while the user opts out. */
+            if(private_input) for(int i=0;i<4;i++) terminal_tick(NULL);
+            private_input=*arg=='1';
+            used=escape=0;
+            memset(output,0,sizeof(output));
             return JS_TRUE;
         }
         if(!strcmp(op,"clear")) { used=0; *output=0; updated=1; }
-        terminal_tick();
+        terminal_tick(NULL);
         if(exited || *message) return JS_FALSE;
         if(!updated) return JS_NULL;
         updated=0;

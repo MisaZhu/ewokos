@@ -1,0 +1,153 @@
+"""P18 daily applications on a private, writable Wayland guest disk."""
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import time
+
+from test_desktop import qmp, W, H
+from test_wayland_native import boot, PORT
+from test_wayland_p17_keys import Seat
+
+
+def build(sdk, work):
+    source = PORT.parent / 'system/xwin/apps/nsh/tests/p18-pty.c'
+    obj = work / 'guest.o'
+    subprocess.run(['aarch64-none-elf-gcc', '-march=armv8-a', '-mno-outline-atomics',
+                    '-O2', '-std=c99', '-D__ewokos__=1', '-Wall', '-Wextra', '-Werror',
+                    '-I', sdk / 'include', '-c', source, '-o', obj], check=True)
+    subprocess.run(['aarch64-none-elf-ld', '-Ttext=100', obj, '-o', work / 'root/bin/pt',
+                    '-L', sdk / 'lib', '-lsocket', '--start-group', '-lewoksys', '-lc',
+                    '-lgloss', '-lopenlibm', '--end-group'], check=True)
+
+
+def exercise(proc, work, _, timeout):
+    s = Seat(proc, work, timeout)
+
+    def tap(x, y=160):
+        start = len(s.log())
+        qmp(proc, 'input-send-event', events=[
+            {'type': 'abs', 'data': {'axis': axis, 'value': round(pos*32767/size)}}
+            for axis, pos, size in (('x', 2*x, W), ('y', 2*y, H))])
+        time.sleep(.1)
+        for down in (True, False):
+            qmp(proc, 'input-send-event', events=[
+                {'type': 'btn', 'data': {'button': 'left', 'down': down}}])
+            time.sleep(.1 if down else .4)
+        return start
+
+    def type_text(text):
+        for c in text:
+            s.key(c)
+
+    def crop(x, y, w, h):
+        path = work/'frame.ppm'
+        qmp(proc, 'screendump', filename=str(path), format='ppm')
+        data = path.read_bytes().split(b'\n', 3)[3]
+        return b''.join(data[3*(j*W+2*x):3*(j*W+2*(x+w))] for j in range(2*y, 2*(y+h)))
+
+    s.wait('P11_READY key=editor ', s.key('alt', 'e'))
+    s.wait('P14_COMMIT app=12 x=0 y=184 w=2560')
+    tap(120, 315)
+    type_text('abc')
+    s.key('ctrl', 'spc')
+    type_text('zhong')
+    s.key('spc')
+    s.key('ctrl', 'spc')
+    s.shot('editor')
+    tap(322)  # Copy
+    s.wait('P11_READY key=terminal ', s.key('alt', 'ret'))
+    s.wait('P18_PTY rows=12 cols=57 verified=1')
+    tap(865, 566)
+    type_text('pt')
+    s.wait('PTY_PROBE rows=12 cols=57', s.key('ret'))
+    # Explicit toolbar paste must survive blurring the focused input.
+    tap(855)  # Paste, then copy the command back without executing.
+    s.shot('terminal')
+    tap(935, 566)
+    s.key('a')
+    tap(935)
+    s.wait('P18_PTY rows=12 cols=50 verified=1', s.key('alt', 'equal'))
+    tap(840)  # Clear output
+    tap(950, 566)
+    s.key('ctrl', 'a')
+    type_text('pt')
+    s.wait('PTY_PROBE rows=12 cols=50', s.key('ret'))
+    s.shot('resized')
+    s.wait('P14_SPACE space=2 move=0', s.key('alt', '2'))
+    s.wait(r'P15_FRAME epoch=\d+ overlay=8 ', s.key('alt', 'spc'))
+    type_text('notes')
+    s.wait('P11_READY key=notes ', s.key('ret'))
+    s.wait('P14_COMMIT app=1 x=0 y=184 w=2560')
+    tap(122)
+    tap(200, 256)
+    s.key('b')
+    s.shot('notes')
+    tap(44)
+    s.wait('P14_SPACE space=1 move=0', s.key('alt', '1'))
+    tap(810, 375)
+    closed = s.key('alt', 'f4')
+    s.wait('SHELL_WINDOW 8 0 ', closed)
+    s.wait('DAILY_SHELL_REAPED', closed)
+    s.wait('P14_COMMIT app=12 x=0 y=184 w=2560', closed)
+    tap(475)  # Tabs
+    s.shot('tabs')
+    s.wait('P18_TAB active=1', tap(45))
+    tap(390)
+    s.shot('returned')
+    tap(177)
+    s.shot('save')
+    tap(420, 194)
+    type_text('roundtrip')
+    s.wait('DAILY_SAVED verified=1', s.key('ret'))
+    s.shot('saved')
+    expected = crop(20, 225, 66, 20)
+    tap(40)
+    s.shot('files')
+    tap(590)
+    tap(200, 194)
+    type_text('trip')
+    s.key('ret')
+    s.shot('search')
+    tap(640, 240)
+    s.shot('opened')
+    if crop(20, 225, 66, 20) != expected:
+        raise RuntimeError('Search result did not open saved content')
+    tap(45)
+    tap(668)
+    s.shot('recent')
+    tap(640, 240)
+    if crop(20, 225, 66, 20) != expected:
+        raise RuntimeError('Recent did not open saved content')
+    tap(45)
+    tap(512)
+    s.wait('P18_TAB active=0', tap(640, 212))
+    s.shot('draft')
+    tap(176)
+    tap(420, 194)
+    type_text('draft')
+    s.wait('DAILY_SAVED verified=1', s.key('ret'))
+    s.shot('restored')
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--root', type=Path, default=PORT/'system/build_aarch64_wayland')
+    p.add_argument('--kernel', type=Path, default=PORT/'kernel/kernel8.img')
+    p.add_argument('--sdk', type=Path, default=PORT.parent/'system/build_aarch64/virt')
+    p.add_argument('--output', type=Path, required=True)
+    p.add_argument('--hvf', action='store_true')
+    p.add_argument('--timeout', type=int, default=25)
+    args = p.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        args.root = shutil.copytree(args.root.resolve(), work/'root')
+        build(args.sdk, work)
+        boot(args, work, exercise)
+        for file, expected in [('draft', 'abc中'), ('roundtrip', 'abc中ab')]:
+            result = subprocess.check_output(['debugfs', '-R', 'cat /home/misa/'+file,
+                                              work/'wayland.img'])
+            if result != expected.encode():
+                raise RuntimeError(f'Unexpected {file} ({len(result)} bytes)')
+    print('PASS PTY command/resize, tabs, search/recent and editor → terminal → notes → editor UTF-8')

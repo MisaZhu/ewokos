@@ -529,7 +529,9 @@ static void power_tick(void) {
     if(updated) klog("WL_STANDBY heads=%d\n",count);
 }
 
+#include "capture.h"
 void native_poll(void) {
+    capture_tick();
     touch_tick();
 #ifdef EW_P7_INJECT
     inject();

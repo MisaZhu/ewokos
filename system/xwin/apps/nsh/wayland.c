@@ -223,6 +223,19 @@ static void bind_editor(surface_t *s) {
     s->tagged=rc==1;
 }
 
+/* Toolbar Paste belongs to the focused application. Tapping a button
+ * blurs the old field; its generation-tagged response would be discarded.
+ * Detach only for this request, then bind the current field normally. */
+int p11_toolbar_paste(void) {
+    surface_t *s=&surfaces[0];
+    if(!s->focus || ewwl_set_input(s->window,0)<0) return -1;
+    s->editor=0;
+    s->pasting=false;
+    int rc=ewwl_paste(s->window);
+    bind_editor(s);
+    return rc;
+}
+
 static int keyboard(surface_t *s,const ewwl_event_t *e) {
     static const unsigned char special[128]={
         [1]=27,[14]=8,[15]=9,[28]=13,[29]=17,[42]=162,[54]=163,
@@ -297,7 +310,7 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
     }
     if(p11 && !s->id) {
         if(e->type==EWWL_CLOSE && p11_daily_close && !p11_daily_close()) return;
-        if(e->type==EWWL_PASTE && s->focus && p11_daily_paste && p11_daily_paste(e->text)) return;
+        if(e->type==EWWL_PASTE && !e->token && s->focus && p11_daily_paste && p11_daily_paste(e->text)) return;
         if(e->type==EWWL_SETTINGS) {
             if(p11_daily_settings) p11_daily_settings(e);
             if(p11_desktop_settings) p11_desktop_settings(e);
@@ -323,6 +336,7 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         if(e->type==EWWL_RESIZE) s->configured=true;
         if(!s->id && !s->mapped && e->type==EWWL_RESIZE) nsh_stage("configured");
         if(!e->focus && s->focus) {
+            if(!s->id && p11_daily_paste) p11_daily_paste(NULL);
             s->pasting=false;
             nsh_desktop_event(s->id,0);
             s->down=false;

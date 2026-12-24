@@ -2,7 +2,7 @@
 
 **状态**　设计提案，基于 `codex/wayland-desktop` 的 P12（`0c43a251d`）。P13–P20 是建议的工作顺序，性能数字是验收目标。已有实现和测试结果以[原路线图](Wayland-architecture-roadmap.md)及各阶段记录为准。
 
-**实施记录**　[P13 统一桌面服务](Wayland-P13.md)、[P14 智能平铺及工作区](Wayland-P14.md)、[P15 常驻 NSH Shell](Wayland-P15.md)、[P16 全局主题](Wayland-P16.md) 与 [P17 快捷键与触摸交互](Wayland-P17.md) 已实现。P18 起仍为设计提案。
+**实施记录**　[P13 统一桌面服务](Wayland-P13.md)、[P14 智能平铺及工作区](Wayland-P14.md)、[P15 常驻 NSH Shell](Wayland-P15.md)、[P16 全局主题](Wayland-P16.md)、[P17 快捷键与触摸交互](Wayland-P17.md) 与 [P18 日常生产力工具](Wayland-P18.md) 已实现。P19 起仍为设计提案。
 
 **目标设备**　Gaokun3，2560×1600 触摸屏。使用 AArch64 QEMU virt 做可重复回归，真机验证触摸、显示、延迟和资源消耗。
 

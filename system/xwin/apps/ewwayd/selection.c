@@ -1,3 +1,5 @@
+#include "p17.h"
+#include "productivity.h"
 #include "dpi.h"
 #include "lock.h"
 #include "state.h"
@@ -27,7 +29,7 @@ static struct {
     int x,y,accepted,dropped,requested;
     uint64_t deadline;
 } drag;
-static char clipboard[2048];
+clip_store_t text_store;
 
 static const char *get_string(const word *a,unsigned n,unsigned max) {
     if(!n || !a[0] || a[0]>max || padded_words(a[0])+1!=n) return NULL;
@@ -39,7 +41,7 @@ static const char *get_string(const word *a,unsigned n,unsigned max) {
 static int send_text(peer_t *p,word id,unsigned op,const char *text) {
     word args[513]={0};
     size_t bytes=strlen(text)+1;
-    if(bytes>sizeof(clipboard)) return -1;
+    if(bytes>CLIP_BYTES) return -1;
     args[0]=bytes;
     memcpy(args+1,text,bytes);
     return queue(p,id,op,args,1+padded_words(bytes));
@@ -70,7 +72,7 @@ int text_enabled(peer_t *p) {
  * Receivers discard stale tokens even when the same surface is refocused. */
 static int tagged(peer_t *p,unsigned op,const char *s) {
     size_t bytes=strlen(s)+1;
-    if(!p->conn->text_token || bytes>sizeof(clipboard)) return -1;
+    if(!p->conn->text_token || bytes>CLIP_BYTES) return -1;
     word args[515]={p->id[SURFACE],p->conn->text_token,bytes};
     memcpy(args+3,s,bytes);
     return queue(p,p->id[EW_INPUT],op,args,3+padded_words(bytes));
@@ -332,6 +334,9 @@ static int source_request(peer_t *p,word id,unsigned op,const word *a,unsigned n
 int selection_request(peer_t *p,unsigned kind,word id,unsigned op,const word *a,unsigned n) {
     connection_t *c=p->conn;
     int focused=!lock_active() && focus && focus->conn->owner==c;
+#ifndef EWWAYD_LEGACY
+    if(native_mode && native_sleeping()) focused=0;
+#endif
     if(kind==DATA_OFFER) return offer_request(p,id,op,a,n);
     if(kind==EW_INPUT) {
         if(op>1 || n!=2 || !a[0]) return -1;
@@ -340,7 +345,7 @@ int selection_request(peer_t *p,unsigned kind,word id,unsigned op,const word *a,
         connection_t *target=focus->conn;
         if(op==1) {
             if(!a[1] || target->text_token!=a[1]) return 0;
-            return tagged(focus,2,clipboard);
+            return tagged(focus,2,text_store.current);
         }
         if(target->text_token!=a[1]) {
             if(target->text_token) tagged(focus,1,"");
@@ -372,10 +377,10 @@ int selection_request(peer_t *p,unsigned kind,word id,unsigned op,const word *a,
             return queue(p,p->id[EW_TEXT],4,(word[]){a[0],accepted,a[1]},3);
         }
         if(op==1 && !n)
-            return send_text(p,p->id[EW_TEXT],0,focused ? clipboard:"");
-        const char *s=get_string(a,n,sizeof(clipboard));
+            return send_text(p,p->id[EW_TEXT],0,focused ? text_store.current:"");
+        const char *s=get_string(a,n,CLIP_BYTES);
         if(op || !s || !valid_utf8(s)) return -1;
-        if(focused) memcpy(clipboard,s,a[0]);
+        if(focused) clip_put(&text_store,s,p17_enabled() ? c->app:0);
         return 0;
     }
     if(kind==DATA_MANAGER) {

@@ -1241,12 +1241,15 @@ static void space_contents(graph_t *g,peer_t **layers,int i,int x,int y,int w,in
 static void toggle_keys(void);
 #include "resident-policy.inc"
 #include "touch.h"
+static int tool;
+static void tools_show(int page);
 #include "shortcuts.inc"
+#include "tools.inc"
 
 static void policy_tick(uint64_t now) {
     if(!native_mode) return;
     resident_tick(now,shell_blocked());
-    if(shell_blocked()) help_open=0;
+    if(shell_blocked()) help_open=tool=0;
     palette.changed=0;
     palette_enter();
 }
@@ -1416,6 +1419,7 @@ static const char *const caps[5][10]={
 void shell_overlay_paint(graph_t *g) {
     if(!shell_enabled()) return;
     if(p17_enabled() && !shell_blocked()) {
+        if(tool) { tools_panel(g,0,0); return; }
         if(p17_context_paint(g)) return;
         if(help_open) { guide_paint(g); return; }
         if(!wm_full_at(0,0)) {
@@ -1487,7 +1491,7 @@ static int keyboard_hit(int x,int y) {
 }
 
 int shell_overlay_hit(int x,int y) {
-    if(p17_enabled() && (p17_context_open() || help_open)) return 1;
+    if(p17_enabled() && (p17_context_open() || p17_help_visible())) return 1;
     if(palette.overlay) return 1;
     if(resident_active() && !wm_full_at(x,y)) {
         int u=ui_logical(x),v=ui_logical(y),op,arg;
@@ -1571,6 +1575,10 @@ int shell_mouse(int x,int y,int down) {
     if(down>0) dock_layout();
     if(pressed) { if(down<0) pressed=0; return 1; }
     if(p17_enabled()) {
+        if(tool) {
+            if(down>0) { redraw=1; tools_panel(NULL,x,y); }
+            return 1;
+        }
         if(guide_hit(x,y,down)) return 1;
         /* Preserve the compact launcher on the logo at 640dp. */
         int help_x=ui_width()<620 ? 126:ui_width()<976 ? 102:0;
@@ -1731,7 +1739,9 @@ void shell_focus(peer_t *p) {
 int shell_key(unsigned code,int down,unsigned mods) {
     if(!shell_enabled() || !down) return 0;
     if(p17_enabled() && p17_context_key(code,down,mods)) return 1;
+    if(tool) return tools_key(code,mods);
     if(shortcut_key(code,mods)) return 1;
+    if(tools_key(code,mods)) return 1;
     if(palette_key(code,mods)) return 1;
     if(space_menu) { space_menu=0; redraw=1; if(code==1) return 1; }
     if(panel_open()) { panel_close(); return 1; }
