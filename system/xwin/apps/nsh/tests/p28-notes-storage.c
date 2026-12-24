@@ -76,7 +76,8 @@ int main(void) {
     assert(note_write(-1,"slot reused")==0);
     assert(note_erase(0)==0);
     assert(!symlink("invalid",older));
-    assert(note_write(-1,"blocked")==-2);
+    assert(note_write(-1,"copy to free slot")==1);
+    assert(note_erase(1)==1);
     assert(!unlink(older));
     assert(!rmdir(note_root) && !rmdir(temp));
     puts("PASS Notes current and fallback conflicts, damaged recovery, failed deletion, slot reuse and symlink rejection");

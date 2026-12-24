@@ -158,14 +158,17 @@ done:
 static int note_write(int slot,const char *text) {
     if(!note_ready || !note_dir(0) || note_revision==UINT32_MAX)return -1;
     if(strlen(text)>MAXTEXT || !utf8((const unsigned char *)text))return -4;
-    if(slot<0) {
-        for(slot=0;slot<NOTE_LIMIT;slot++)
-            if(!notes[slot].versions[0].state && !notes[slot].versions[1].state)break;
-        if(slot==NOTE_LIMIT)return -3;
-    }
     if(slot>=NOTE_LIMIT)return -1;
     char *buf=malloc(MAXTEXT+NOTE_HEADER+1);
     if(!buf)return -1;
+    if(slot<0) {
+        /* Another Notes process can have claimed a blank slot since
+         * startup. Do not let that block Save copy on every retry. */
+        for(slot=0;slot<NOTE_LIMIT;slot++)
+            if(!notes[slot].versions[0].state && !notes[slot].versions[1].state &&
+               note_matches(slot,0,buf) && note_matches(slot,1,buf))break;
+        if(slot==NOTE_LIMIT) { free(buf);return -3; }
+    }
     note_entry *item=notes+slot;
     int result=-1;
     for(int s=0;s<2;s++) {
