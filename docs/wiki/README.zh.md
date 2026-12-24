@@ -108,6 +108,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [18 EwokOS 常用库](18-libs.zh.md) | 基础库/图形库/窗口库/网络库速查；“我想干什么→用哪个库”对照表 | `system/*/libs/` |
 | [19 EwokOS 扩展库](19-extra-libs.zh.md) | `projects`（SDL2/litehtml/portablegl/imgui/ffmpeg/widget++ 扩展控件）等选装库；原 `sw.extra` 已移除，curses 现为核心 gui 库 | `projects/` |
 | [25 运行时动态加载（dlopen）](25-dlopen.zh.md) | 为什么静态操作系统没有 `ld.so`；三部件设计——具备真正 W^X 的内核匿名窗口 + 缓存同步系统调用、`libdl` ELF 加载器、编译期生成的宿主 ABI 导出表；对象图、作用域与搜索路径；构建插件；`dltest` 自测 | `system/basic/libs/dl/`、`kernel/kernel/src/mm/mmu.c` |
+| [35 EwokOS 上的 txiki.js：架构、能力与应用开发](35-txiki-js.zh.md) | 可选静态 JavaScript 运行时：QuickJS-ng 0.18.0 / libuv / 上游 libwebsockets v5.1.0 / EwokOS libc–socket–netd 栈、`tjsXwin` 画布绑定、能力与明确限制；构建与 QEMU 冒烟测试；以贪吃蛇游戏和原生俄罗斯方块模型的 txiki.js 移植为主线的分步应用教程 | `projects/txiki/`、`system/basic/libs/quickjs/`、`system/network/libs/libwebsockets-upstream/`、`system/xwin/apps/tetris/` |
 
 ### 第 6 部分：GPU 与计算
 

@@ -115,6 +115,7 @@ wonder "which library do I use for X", look here.
 | [18 Common Libraries](18-libs.md) | Quick reference for base/graphics/window/network libraries; an "I want to do X → use library Y" table | `system/*/libs/` |
 | [19 Extra Libraries](19-extra-libs.md) | Optional libraries in `projects` (SDL2/litehtml/portablegl/imgui/ffmpeg/widget++ extended widgets); the former `sw.extra` is gone — curses is now a core gui library | `projects/` |
 | [25 Runtime Dynamic Loading (dlopen)](25-dlopen.md) | Why a static OS has no `ld.so`; the three-piece design — kernel anonymous window with real W^X + cache-sync syscall, the `libdl` ELF loader, and the build-time host ABI table; object graph, scope & search path; building a plugin; the `dltest` self-test | `system/basic/libs/dl/`, `kernel/kernel/src/mm/mmu.c` |
+| [35 txiki.js on EwokOS: Architecture, Capabilities and Application Development](35-txiki-js.md) | The opt-in static JavaScript runtime: QuickJS-ng 0.18.0 / libuv / upstream libwebsockets v5.1.0 / EwokOS libc–socket–netd stack, the `tjsXwin` canvas binding, capabilities and explicit limits; build and QEMU smoke test; a step-by-step app tutorial using the Snake game and a txiki.js port of the native Tetris game model | `projects/txiki/`, `system/basic/libs/quickjs/`, `system/network/libs/libwebsockets-upstream/`, `system/xwin/apps/tetris/` |
 
 ### Part 6: GPU & Compute
 
