@@ -90,7 +90,7 @@ export function Appearance({onClose}){
       <Button label={tr("Cancel","取消")} style={{...unit,width:wide?84:74}} disabled={!t.preview} onPress={()=>request("cancel")}/>
       <Button label={tr("Apply","应用")} style={{...unit,width:wide?84:68}} primary disabled={!t.preview} onPress={()=>request("apply",t.id)}/>
     </Header>
-    <Scroll style={{flex:1}}>
+    <Scroll key="appearance" touchScroll style={{flex:1}}>
       <View style={{gap:10,paddingBottom:12}}>
         {Array.from({length:Math.ceil(names.length/cols)},(_,row)=>
           <Row key={row} style={{gap:10}}>
@@ -116,7 +116,8 @@ const feedback=signal("");
 export function Display({onClose,prefs}){
   const code=draft(),width=geometry();
   function update(place,n){
-    draft.set(code+(n-Math.floor(code/place)%10)*place);
+    const next=draft();
+    draft.set(next+(n-Math.floor(next/place)%10)*place);
     feedback.set("");
   }
   function save(){
@@ -131,7 +132,7 @@ export function Display({onClose,prefs}){
         onPress={()=>{draft.set(3111);feedback.set("");}}/>
       <Button label={tr("Save","保存")} disabled={!scaleEnabled} primary style={{...unit,width:84}} onPress={save}/>
     </Header>
-    <Scroll style={{flex:1}}>
+    <Scroll key="display" touchScroll style={{flex:1}}>
       <View style={{gap:14,paddingBottom:12}}>
         <Row style={{padding:14,borderRadius:colors().radius,backgroundColor:colors().panel}}>
           <Label text={tr("Resolution","分辨率")} style={{flex:1}}/>

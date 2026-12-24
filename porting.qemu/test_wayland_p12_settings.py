@@ -7,7 +7,7 @@ import shutil
 import tempfile
 import time
 
-from test_desktop import H, W, click, qmp
+from test_desktop import click, qmp
 from test_wayland_native import PORT, boot_image
 
 
@@ -38,41 +38,50 @@ def exercise(proc, work, _, timeout):
         time.sleep(.4)
         qmp(proc, 'screendump', filename=str(work / (name+'.png')), format='png')
 
+    def key(*codes):
+        qmp(proc, 'send-key', keys=[dict(type='qcode', data=c) for c in codes],
+            **{'hold-time': 80})
+        time.sleep(.22)
+
+    def launch(name):
+        key('alt', 'spc')
+        wait(r'P15_FRAME epoch=\d+ overlay=8 ')
+        for char in name:
+            key(char)
+        key('ret')
+        wait('NSH_DPI ' + profile)
+        wait(f'P11_READY key={name} ')
+
     wait('WL_DPI ' + profile)
     wait('SHELL_READY 2560x1440')
+    wait('P15_READY modules=255 ')
+    time.sleep(.4)
     if first:
-        click(proc, (188, 40))
-        wait('SHELL_MENU 1')
-        click(proc, (524, 980))
-        wait('SHELL_PAGE 2')
-        click(proc, (256, 444))
-        wait('NSH_DPI ' + profile)
-        wait('P11_READY key=settings ')
-        x, y, w, h = map(int, wait(r'SHELL_WINDOW 9 1 (\d+) (\d+) (\d+) (\d+)'))
+        launch('settings')
+        x, y, w, h = map(int, wait(r'P14_COMMIT app=10 x=(\d+) y=(\d+) w=(\d+) h=(\d+)'))
         print('Settings', x, y, w, h, flush=True)
 
         def hit(a, b):
             click(proc, (x+2*a, y+2*b))
+            time.sleep(.25)
 
         shot('settings')
-        hit(165, 247)
+        hit(104, 138)
         shot('display')
-        hit(360, 108)
-        hit(360, 188)
-        hit(636, 240)
-        hit(636, 292)
+        middle = (386+w//2-16)//2
+        hit(middle, 157)
+        hit(middle, 213)
+        hit(550, 269)
+        hit(550, 325)
         shot('choices')
-        hit(196, 384)
+        hit(w//2-58, 34)
         shot('saved')
         wait('WL_DPI_SAVE requested=2200 active=3111 verified=1')
-        click(proc, (x+w-44, y-44))
+        key('alt', 'f4')
         wait('SHELL_WINDOW 9 0 ')
         offset = len(serial.read_text(errors='replace'))
     # A client launched immediately after saving still gets this session's DPI.
-    s = 2 if first else 1.5
-    click(proc, (int(W//2+35*s), int(H-50*s)))
-    wait('NSH_DPI ' + profile)
-    wait('P11_READY key=calc ')
+    launch('calc')
     dims = wait(r'SHELL_WINDOW 1 1 \d+ \d+ (\d+) (\d+)')
     expected = (720, 856) if first else (540, 642)
     if tuple(map(int, dims)) != expected:
