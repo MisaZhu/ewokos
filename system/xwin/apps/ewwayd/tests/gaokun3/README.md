@@ -87,3 +87,32 @@ its identity before removing only the trial entry on an authorized target.
 A failure before user-space startup leaves it armed. The filtered copy alone
 is inert. The auxiliary binaries and profile remain installed until separately
 removed. No bootloader or kernel rollback is performed.
+
+## Desktop 2.0 full-image profile
+
+This profile uses the newer root-owned shell and board startup file. It is
+separate from the older touch2 profile above. Use an offline copy of
+`etc/init.rd` and `bin/shell` in ROOT, the pinned platform_touch fixture
+in BASE, and the matching Desktop 2.0 8gen3 user SDK.
+
+```sh
+python3 -B prepare.py --baseline "$BASE" --sdk "$SDK" --desktop-v2-root "$ROOT" \
+  --p10 persistent --out "$OUT"
+(cd "$OUT" && shasum -a 256 -c SHA256SUMS)
+```
+
+The builder pins both file digests. The generated `stage` tree contains only
+the five additions needed on the offline image. Install as root:root, directories
+and executables 0755 and /etc files 0644. Require the original root-owned 0755
+shell (207256 bytes), an early pcied owner, no cap.json, and no other numbered
+init profiles. Do not replace the normal init.rd. Its services run in original
+order, skipping the prestarted pcied and inserting a foreground session after
+font loading. This keeps the RAM filesystem, SSH, platform_touch, WLAN,
+Bluetooth and display configuration unchanged.
+
+The supervisor switches to misa before setting NSH_LANG=zh and running
+`/apps/ewwayd/ewwayd gk-native`. Use the system-path build of the compositor.
+Normal exit, missing compositor or handshake timeout allows the script to
+continue into Misa once the child has exited. To restore regular boot offline,
+remove the generated /etc/init0.rd and /etc/wl_keep together. A failed kernel,
+driver stall, or unkillable compositor needs separate recovery.

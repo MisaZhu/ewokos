@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <stdint.h>
+#include <string.h>
 #include <stdlib.h>
 #define WL_WATCH_TEST
 enum { UNUSED,ZOMBIE,LIVE,SYS_SIG_KILL };
@@ -29,6 +30,11 @@ static void ewok_waitpid(int pid) { assert(pid==7); ++waited; }
 #define _exit(code) abort()
 #include "supervisor.h"
 int main(void) {
+#ifdef WL_GK_DESKTOP_V2
+    assert(!strcmp(NATIVE_P10,"/apps/ewwayd/ewwayd gk-native"));
+#else
+    assert(!strcmp(NATIVE_P10,"/home/misa/wlp10/ewwayd gk-native"));
+#endif
     child=-1;
     assert(supervise() && !waited);
     child=7; state=ZOMBIE;

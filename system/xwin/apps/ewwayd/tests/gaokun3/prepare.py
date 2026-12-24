@@ -20,7 +20,11 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--p10", choices=("once", "persistent"),
                         help="build an opt-in supervised profile with Misa fallback")
+    parser.add_argument("--desktop-v2-root", type=Path,
+                        help="use verified 8gen3 root files etc/init.rd and bin/shell with --p10")
     args = parser.parse_args()
+    if args.desktop_v2_root and not args.p10:
+        parser.error("--desktop-v2-root requires --p10 once or persistent")
     src = Path(__file__).resolve().parent
     sdk = args.sdk.resolve()
     out = args.out.resolve()
@@ -29,8 +33,24 @@ def main():
     # Reuse the exact one-shot guard and its negative tests from the board BSP.
     guard = checked(mt / "gk_once.c", "9684d732fb8f8e0ce53bb98d71b62527ec544570130509ecaa3d49cbdf814567")
     tests = checked(mt / "test_once.c", "0306e30e8cd97bf209a3d60158d6ca1937841df5947d03b4de5979068f5e9616")
-    original = checked(base / "dist/gaokun3-touch-production/init.original",
-                       "a95ae77ee32f55f84fff37a8f6637d5f60273a20d873bbacc1956a204c9327c2")
+    if args.desktop_v2_root:
+        root = args.desktop_v2_root.resolve()
+        original = checked(root / "etc/init.rd",
+                           "7b6ac857efff6bcc945853c50640c3acce4f7c7411f6292f61d58e063a0d6f00")
+        shell = (root / "bin/shell").read_bytes()
+        if (len(shell) != 207256 or sha256(shell).hexdigest() !=
+                "3b6e497699f29e7d9b822d555f3108a2862be181a97c3bf8a5e7442e1ac46f5d"):
+            raise ValueError("unexpected Desktop 2 shell")
+        # This release uses a root-owned shell, not the P3 uid-501 binary.
+        guard = guard.replace("st.st_uid == 501", "st.st_uid == 0").replace("204608", "207256")
+        tests = tests.replace("static int uid,", "static int shell_owner, uid,")
+        tests = tests.replace("? 501 : 0", "? shell_owner : 0").replace("204608", "207256")
+        stale = '    prepare(); shell_owner=501; assert(!attempt() && !spawned); shell_owner=0;\n'
+        marker = '    prepare(); put(SHELL, "changed"'
+        tests = tests.replace(marker, stale + marker)
+    else:
+        original = checked(base / "dist/gaokun3-touch-production/init.original",
+                           "a95ae77ee32f55f84fff37a8f6637d5f60273a20d873bbacc1956a204c9327c2")
     commands = []
     for line in original.splitlines():
         if not line.startswith("@") or "/drivers/8gen3/pcied" in line:
@@ -84,6 +104,8 @@ def main():
         raise ValueError("unexpected session launcher")
     if args.p10:
         session = "#define WL_P10_BOOT\n" + session
+        if args.desktop_v2_root:
+            session = "#define WL_GK_DESKTOP_V2\n" + session
     else:
         session = session.replace("/apps/ewwayd/ewwayd native", "/home/misa/wlnative/ewwayd gk-native")
     (out / "wlsession.c").write_text(session)
@@ -94,7 +116,9 @@ def main():
     run("cc", "-Wall", "-Wextra", "-Werror", "-I", src, "test_once.c", "-o", "test_once")
     run("./test_once")
     if args.p10:
-        run("cc", "-Wall", "-Wextra", "-Werror", src / "test_supervisor.c", "-o", "test_supervisor")
+        defines = ["-DWL_GK_DESKTOP_V2"] if args.desktop_v2_root else []
+        run("cc", "-Wall", "-Wextra", "-Werror", *defines,
+            src / "test_supervisor.c", "-o", "test_supervisor")
         run("./test_supervisor")
     run("cc", "-Wall", "-Wextra", "-Werror", "-DWL_STATUS_HOST_TEST",
         src / "test_status.c", "-o", "test_status")
@@ -110,6 +134,22 @@ def main():
     if args.p10 == "persistent":
         (out / "wl_keep").write_text("wayland-p10\n")
         files.append("wl_keep")
+    if args.desktop_v2_root:
+        # wl_status is a diagnostic tool, not a boot dependency.
+        for name in files:
+            if name == "wl_status":
+                continue
+            folder = "sbin" if name == entry else "bin" if name == launcher else "etc"
+            dest = out / "stage" / folder / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes((out / name).read_bytes())
+            dest.chmod(0o644 if folder == "etc" else 0o755)
+        expected = [line for line in original.splitlines() if line.startswith("@")
+                    and "/drivers/8gen3/pcied" not in line]
+        expected.insert(next(i for i, line in enumerate(expected)
+                             if "/drivers/xserverd" in line), "@/bin/" + launcher)
+        if commands != expected or b"/apps/ewwayd/ewwayd gk-native\0" not in (out / launcher).read_bytes():
+            raise ValueError("unexpected desktop launch profile")
     (out / "SHA256SUMS").write_text("".join(
         f"{sha256((out / name).read_bytes()).hexdigest()}  {name}\n" for name in files))
 

@@ -11,7 +11,11 @@
 #define NATIVE_P10 "/apps/ewwayd/ewwayd native"
 #else
 #define READY_LIMIT_MS 60000
+#ifdef WL_GK_DESKTOP_V2
+#define NATIVE_P10 "/apps/ewwayd/ewwayd gk-native"
+#else
 #define NATIVE_P10 "/home/misa/wlp10/ewwayd gk-native"
+#endif
 #endif
 static int supervise(void) {
     int child=fork();

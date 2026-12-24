@@ -15,6 +15,9 @@ int main(void) {
             setgid(user.gid) || setuid(user.uid) ||
             getuid()!=(uid_t)user.uid || getgid()!=(gid_t)user.gid ||
             setenv("HOME",user.home) || setenv("USER","misa") ||
+#ifdef WL_GK_DESKTOP_V2
+            setenv("NSH_LANG","zh") ||
+#endif
             setenv("WAYLAND_DISPLAY","/tmp/wayland-0")) {
         klog("WL_SESSION_FAILED\n");
         return 1;
