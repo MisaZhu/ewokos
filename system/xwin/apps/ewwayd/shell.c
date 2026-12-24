@@ -100,6 +100,7 @@ int shell_p4_path;
 static font_t *font,*medium,*chinese,*regular_cn;
 static int menu,pressed,ime,offset,soft,shift;
 static int resident_chinese,open_fonts,held_key;
+static uint64_t key_until;
 static void policy_tick(uint64_t now);
 static char composition[25];
 static const char *choices="";
@@ -754,6 +755,9 @@ static void cancel_start(void) {
 }
 
 void shell_tick(uint64_t now) {
+    /* Touch delivers down and up together after gesture recognition.
+     * Paint one short pulse without delaying text input or holding focus. */
+    if(held_key && !pressed && now>=key_until) { held_key=0; redraw=1; }
     profile_tick(now);
     panel_tick(now);
     policy_tick(now);
@@ -1483,8 +1487,8 @@ static void draw_candidates(graph_t *g,const ew_theme_t *t) {
     int end=r.x+r.w-IME_PAGE,top=r.y+IME_ROW;
     int radius=t->radius;
     int zh=resident_chinese;
-    ui_round(g,r.x,r.y,r.w,r.h,radius,t->border);
-    ui_round(g,r.x+1,r.y+1,r.w-2,r.h-2,radius ? radius-1:0,t->bg);
+    ui_round(g,r.x,r.y,r.w,r.h-1,radius,t->border);
+    ui_round(g,r.x+1,r.y+1,r.w-2,r.h-3,radius ? radius-1:0,t->bg);
     shell_button(g,end,r.y+10,IME_PAGE,zh ? "取消":"Esc",15,t->ink);
     if(pages>1) {
         char label[32];
@@ -1673,6 +1677,7 @@ static void tap_key(int x,int y) {
     }
     if(!soft || x<b.x || y<b.y || x>=b.x+10*b.w || y>=b.y+5*b.h) return;
     int i=(x-b.x)/b.w,j=(y-b.y)/b.h;
+    key_until=kernel_tic_ms(0)+70;
     held_key=1+j*10+(j==4 && i>=3 && i<9 ? (i<7 ? 3:7):i);
     if(j==3 && !i) { shift=!shift; return; }
     if(j==4 && i==9) { toggle_keys(); return; }
@@ -1711,7 +1716,6 @@ static void tap_key(int x,int y) {
 }
 
 int shell_mouse(int x,int y,int down) {
-    if(down<0 && held_key) { held_key=0; redraw=1; }
     if(p17_enabled() && p17_context_mouse(x,y,down)) return 1;
     x=ui_logical(x); y=ui_logical(y);
     if(down>0) dock_layout();
