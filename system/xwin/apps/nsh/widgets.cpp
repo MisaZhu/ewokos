@@ -1762,7 +1762,7 @@ extern "C" void widgets_window(int id,int action) {
 
 extern "C" void register_widgets(JSContext *c,JSValueConst global) {
     const struct { const char *name; JSCFunction *fn; int arity; } api[]={
-        {"nativeFitsText",fitsText,1},
+        {"nativeCoast",coast,4},{"nativeFitsText",fitsText,1},
         {"nativeRows",visibleRows,4},{"nativeEditPlan",textPlan,5},{"nativeTextLines",textLines,3},
         {"nativeXwinSelect",selectClasses,2},
         {"nativeXwinStyle",widgetStyle,3},{"nativeXwinBatch",batch,4},{"nativeXwinBegin",begin,2},{"nativeXwinNode",node,15},{"nativeXwinValue",controlValue,1},{"nativeXwinEnd",end,0},

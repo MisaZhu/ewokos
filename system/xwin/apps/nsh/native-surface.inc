@@ -21,6 +21,17 @@ static JSValue visibleRows(JSContext *ctx,JSValueConst,int argc,JSValueConst *ar
     return numbers(ctx,result,3);
 }
 
+static JSValue coast(JSContext *ctx,JSValueConst,int argc,JSValueConst *args) {
+    int32_t v[4];
+    if(argc!=4)return JS_ThrowTypeError(ctx,"expected viewport, velocity and time");
+    for(int i=0;i<4;i++)if(JS_ToInt32(ctx,&v[i],args[i]))return JS_EXCEPTION;
+    if(v[0]<0 || v[0]>v[1])return JS_ThrowRangeError(ctx,"invalid viewport");
+    NativeSurface::Viewport view{v[0],v[1]};
+    int next=view.coast(v[2],v[3]);
+    const int result[]={view.offset,next};
+    return numbers(ctx,result,2);
+}
+
 static JSValue fitsText(JSContext *ctx,JSValueConst,int argc,JSValueConst *args) {
     if(argc!=1 || !JS_IsString(args[0]))return JS_FALSE;
     size_t bytes;

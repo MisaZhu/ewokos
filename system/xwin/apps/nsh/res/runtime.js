@@ -2802,7 +2802,31 @@
     const n=nodes[widgetEvent(kind,x,y,value)];
     return n?[n]:[];
   }
+  function stopCoast() {
+    if(tree?.coast) {
+      timers.delete(tree.coast);
+      tree.coast=0;
+    }
+  }
+  function coastScroll(n,velocity) {
+    if(!n?.props.inertia || !globalThis.nativeCoast || Math.abs(velocity)<150 || timers.size>=510)return;
+    const owner=tree,id=n.id;
+    let last=Date.now();
+    function step() {
+      owner.coast=0;
+      const view=nodes?.[id],now=Date.now();
+      if(tree!==owner || !view?.props.inertia || view.scroll!==n.scroll ||
+          view.props.resetKey!==n.props.resetKey || !view.max)return;
+      const [y,speed]=nativeCoast(Math.min(view.max,offsets.get(view.scroll)||0),view.max,velocity,now-last);
+      last=now;
+      velocity=speed;
+      scrollRef(view).scrollTo({y});
+      if(speed && timers.size<510)owner.coast=schedule(step,16,false);
+    }
+    owner.coast=schedule(step,16,false);
+  }
   globalThis.scrollAt=(x,y,delta)=>{
+    stopCoast();
     for(const n of targets("scroll",x,y,delta)) {
       if(!inside(n.visible,x,y))continue;
       if(n.editor?.limit) {
@@ -2834,6 +2858,7 @@
     if(phase===0||phase===2)classPointer("styleActive","active:",phase===0?x:null,y);
     const hit=nodes?.xwin?nodes[widgetEvent("drag",x,y,phase)]:null;
     if(phase===0){
+      stopCoast();
       cancelDrag();
       tree.scrollRelease=null;
       if(hit?.editor && !hit.props.disabled && !hit.editor.oversized) {
@@ -2851,7 +2876,7 @@
         // wheel delta performs the hit test without moving its contents.
         const n=nodes[widgetEvent("scroll",x,y,0)];
         if(n?.props.touchScroll && n.max>0 && inside(n.visible,x,y))
-          drag={x,y,scroll:n.scroll,id:n.id};
+          drag={x,y,scroll:n.scroll,id:n.id,last:Date.now(),speed:0};
       }
       return;
     }
@@ -2883,10 +2908,18 @@
       if(drag.active && n?.scroll===drag.scroll && n.props.touchScroll) {
         recentScroll=n.scroll;
         scrollRef(n).scrollTo({y:(offsets.get(n.scroll)??n.offset)+dy});
+        if(dy) {
+          const now=Date.now(),elapsed=now-drag.last;
+          drag.speed=elapsed>0 && elapsed<100 ? Math.round(dy*1000/elapsed):0;
+          drag.last=now;
+        }
         drag.y=y;
       }
       if(phase===2) {
-        if(drag.active)tree.scrollRelease={x,y};
+        if(drag.active) {
+          tree.scrollRelease={x,y};
+          if(Date.now()-drag.last<70)coastScroll(n,drag.speed);
+        }
         drag=null;
       }
       return;
@@ -2982,6 +3015,7 @@
   if(globalThis.nativeFeature) globalThis.nshBlur=()=>{
     if(globalThis.nativeWayland && tree) {
       tree.editorKey=null;
+      stopCoast();
       const e=nodes?.[inputId]?.editor;
       if(e && e.anchor!==e.pos) {
         e.anchor=e.pos;
@@ -2995,6 +3029,7 @@
   };
   const leftShift = 0xa2, rightShift = 0xa3, control = 0x11;
   globalThis.keyEvent = (value,down,shift,ctrl) => {
+    if(down)stopCoast();
     const key = ({4:"right",5:"up",19:"left",24:"down",9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]
       || String.fromCharCode(value).toLowerCase();
     if(key==="escape"&&drag){cancelDrag();return false;}

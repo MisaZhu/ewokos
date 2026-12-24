@@ -2,6 +2,9 @@ SYS_DIR=../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
 BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
 CFLAGS += -I$(SYS_DIR)/gui/libs/font/include -I$(BUILD_DIR)/include
+ifeq ($(HW),virt)
+CFLAGS += -DEWWAYD_VIRTIO_MOUSE
+endif
 ifeq ($(EW_P10_NEON),yes)
 CFLAGS += -DEW_P10_NEON
 endif
