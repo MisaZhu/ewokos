@@ -338,7 +338,7 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
 #include "../ewwayd/desktop-client.h"
 #include "p25-settings.inc"
 #include "p28-notes.inc"
-enum { DOCUMENTS,TERMINAL,SETTINGS,CALENDAR,NOTES };
+enum { DOCUMENTS,TERMINAL,SETTINGS,CALENDAR,NOTES,COPY_ONLY };
 static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,const char *value) {
     if(mode==SETTINGS) {
         if(!strcmp(op,"prefs")) return pref_query(ctx);
@@ -387,6 +387,7 @@ static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,co
         return JS_NewInt32(ctx,(1900+now.tm_year)*10000+100*(1+now.tm_mon)+now.tm_mday);
     }
     if(!strcmp(op,"copy")) return JS_NewBool(ctx,strlen(arg)<=2047 && !ewwl_copy(p11_window(),arg));
+    if(mode==COPY_ONLY)return JS_FALSE;
     if(!strcmp(op,"paste")) {
         waiting=!p11_toolbar_paste();
         return JS_NewBool(ctx,waiting);
@@ -440,6 +441,7 @@ void p11_daily_install(JSContext *ctx,JSValueConst global,const char *key) {
     else if(!strcmp(key,"terminal")) mode=TERMINAL;
     else if(!strcmp(key,"settings")) mode=SETTINGS;
     else if(!strcmp(key,"calendar")) mode=CALENDAR;
+    else if(!strcmp(key,"calc")) mode=COPY_ONLY;
     else if(!strcmp(key,"notes")) mode=NOTES;
     else return;
     const char *h=getenv("HOME");
