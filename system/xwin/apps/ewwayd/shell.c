@@ -8,6 +8,7 @@
 #include "lock.h"
 #include "panel.h"
 #include "chrome.h"
+#include "theme-ink.h"
 #include "prefs.h"
 #ifndef EWWAYD_LEGACY
 #include "session-query.h"
@@ -98,7 +99,7 @@ int shell_p4_path;
 #endif
 static font_t *font,*medium,*chinese,*regular_cn;
 static int menu,pressed,ime,offset,soft,shift;
-static int resident_chinese,open_fonts;
+static int resident_chinese,open_fonts,held_key;
 static void policy_tick(uint64_t now);
 static char composition[25];
 static const char *choices="";
@@ -1340,10 +1341,10 @@ void shell_paint(graph_t *g) {
     else spaces_bar(g);
     if(!(modules&RS_BAR)) {
         panel_bar(g);
-        shell_heading(g,ui_width()-235,10,94,ime ? "Pinyin":"ABC",large ? 16:15,classic_bar() ? 0xff8bdccd:theme_current()->focus);
+        shell_heading(g,ui_width()-235,10,94,ime ? (resident_chinese ? "拼音":"Pinyin"):"ABC",large ? 16:15,classic_bar() ? 0xff8bdccd:theme_current()->focus);
         if(text_enabled(focus) && focus->id[EW_INPUT]) {
             ui_round(g,ui_width()-132,5,120,bar_height()-10,8,soft ? chrome_accent():bar_card());
-            shell_button(g,ui_width()-132,11,120,soft ? "Hide keys":"Keyboard",large ? 16:14,soft ? t->on_accent:bar_ink());
+            shell_button(g,ui_width()-132,11,120,resident_chinese ? (soft ? "收起键盘":"键盘"):(soft ? "Hide keys":"Keyboard"),large ? 16:14,soft ? t->on_accent:bar_ink());
         } else if(desktop_available || resident_requested()) {
             ui_round(g,ui_width()-132,5,120,bar_height()-10,8,chrome_accent());
             shell_button(g,ui_width()-132,11,120,resident_requested() ? "Search":"Desktop",large ? 16:14,t->on_accent);
@@ -1462,12 +1463,59 @@ static keys_t layout(void) {
     return keyboard_bounds(focus && focus->conn->mode==WM_TILED ? &focus->conn->tile:NULL);
 }
 
-static int candidate_x(void) {
+/* Keep six numbered choices on narrow displays. The top row reserves
+ * separate targets for cancellation and paging, never a seventh choice. */
+enum { IME_ROW=44, IME_PAGE=54, IME_PAD=12 };
+static keys_t candidates(void) {
     keys_t b=layout();
-    return b.x+5*b.w-216;
+    int w=ui_width()-8;
+    if(w>432) w=432;
+    return (keys_t){b.x+5*b.w-w/2,soft ? b.y-94:ui_height()-180,w,2*IME_ROW};
 }
 
-static int candidate_y(void) { return soft ? layout().y-90:ui_height()-180; }
+static int candidate_count(void) {
+    return phrase ? 1:(int)strlen(choices)/3;
+}
+
+static void draw_candidates(graph_t *g,const ew_theme_t *t) {
+    keys_t r=candidates();
+    int count=candidate_count(),pages=(count+5)/6,page=offset/18;
+    int end=r.x+r.w-IME_PAGE,top=r.y+IME_ROW;
+    int radius=t->radius;
+    int zh=resident_chinese;
+    ui_round(g,r.x,r.y,r.w,r.h,radius,t->border);
+    ui_round(g,r.x+1,r.y+1,r.w-2,r.h-2,radius ? radius-1:0,t->bg);
+    shell_button(g,end,r.y+10,IME_PAGE,zh ? "取消":"Esc",15,t->ink);
+    if(pages>1) {
+        char label[32];
+        snprintf(label,sizeof(label),"%d/%d",page+1,pages);
+        end-=2*IME_PAGE;
+        shell_button(g,end,r.y+8,IME_PAGE,"<",20,page ? t->ink:t->muted);
+        shell_button(g,end+IME_PAGE,r.y+8,IME_PAGE,">",20,page+1<pages ? t->ink:t->muted);
+        if(r.w>=350) {
+            end-=68;
+            shell_button(g,end,r.y+12,68,label,14,t->muted);
+        }
+    }
+    int room=end-r.x-IME_PAD;
+    const char *text=composition;
+    while(text[1] && run(NULL,0,0,ui_width(),text,17,t->ink,1)>dp(room)) text++;
+    shell_heading(g,r.x+IME_PAD,r.y+9,room,text,17,t->ink);
+    int width=r.w-2*IME_PAD;
+    if(!count) {
+        shell_body(g,r.x+IME_PAD,top+10,width,zh ? "回车输入原文":"Enter to insert as typed",15,t->muted);
+        return;
+    }
+    for(int i=0;i<6 && page*6+i<count;i++) {
+        int x=r.x+IME_PAD+width*i/6;
+        int w=phrase ? width:width*(i+1)/6-width*i/6;
+        char item[4]={0},digit[2]={'1'+i,0};
+        if(!phrase) memcpy(item,choices+offset+3*i,3);
+        if(!i) ui_round(g,x+2,top+1,w-4,IME_ROW-5,radius,t->accent);
+        shell_button(g,x+2,top+11,18,digit,13,i ? t->muted:t->on_accent);
+        shell_button(g,x+18,top+6,w-20,phrase ? choices:item,w<55 ? 16:20,i ? t->ink:t->on_accent);
+    }
+}
 
 static void toggle_keys(void) {
     if(!text_enabled(focus) || !focus->id[EW_INPUT]) return;
@@ -1514,24 +1562,12 @@ void shell_overlay_paint(graph_t *g) {
     if(panel_open()) { panel_paint(g); return; }
     if(!text_enabled(focus)) return;
     const ew_theme_t *t=theme_current();
-    if(*composition) {
-        int x=candidate_x(),y=candidate_y();
-        ui_round(g,x,y,432,82,t->radius,classic_bar() ? 0xff152539:t->bg);
-        shell_label(g,x+16,y+9,composition,19,classic_bar() ? 0xff8bdccd:theme_current()->focus);
-        if(!phrase && strlen(choices)>18) {
-            shell_label(g,x+338,y+7,"<",19,offset ? bar_ink():t->muted);
-            shell_label(g,x+394,y+7,">",19,offset+18<(int)strlen(choices) ? bar_ink():t->muted);
-        }
-        if(phrase) shell_label(g,x+16,y+42,choices,20,bar_ink());
-        else for(int i=0;i<6 && offset+3*i+3<=(int)strlen(choices);i++) {
-            char item[8]={'1'+i,' ',0};
-            memcpy(item+2,choices+offset+3*i,3);
-            shell_label(g,x+16+i*68,y+42,item,19,bar_ink());
-        }
-    }
+    if(*composition) draw_candidates(g,t);
     if(!soft) return;
     keys_t b=layout();
-    ui_round(g,b.x-8,b.y-7,10*b.w+16,5*b.h+14,t->radius,classic_bar() ? 0xff152539:t->bg);
+    int radius=t->radius;
+    ui_round(g,b.x-8,b.y-7,10*b.w+16,5*b.h+14,radius,t->border);
+    ui_round(g,b.x-7,b.y-6,10*b.w+14,5*b.h+12,radius ? radius-1:0,t->bg);
     for(int j=0;j<5;j++) for(int i=0;i<10;i++) {
         const char *key=caps[j][i];
         if(!key) continue;
@@ -1539,33 +1575,49 @@ void shell_overlay_paint(graph_t *g) {
         int span=j==4 && i==3 ? 4:j==4 && i==7 ? 2:1;
         int accent=(j==3 && !i && shift) || (j==4 && ((!i && ime) || i==7));
         int action=(j==3 && !i) || (j==2 && i==9) || (j==4 && (!i || i==9));
-        ui_round(g,x+3,y+3,span*b.w-6,b.h-6,t->radius,
-                         accent ? chrome_accent():action ? t->border:t->surface);
-        word ink=accent ? t->on_accent:t->ink;
+        int held=held_key==1+j*10+i;
+        word fill=held ? t->selection:accent ? t->accent:action ? t->bg:t->surface;
+        word ink=held ? ew_selection_ink(t):accent ? t->on_accent:t->ink;
+        if(!ew_contrast(fill,ink,45)) ink=ew_auto_ink(fill);
+        int edge=action || held || t->id==EW_CONTRAST;
+        if(edge) ui_round(g,x+3,y+3,span*b.w-6,b.h-6,radius,held ? t->focus:t->border);
+        int d=3+edge;
+        ui_round(g,x+d,y+d,span*b.w-2*d,b.h-2*d,radius ? radius-edge:0,fill);
         int mid=x+span*b.w/2,base=y+b.h/2;
         if(j==3 && i==9) {
-            ui_circle(g,mid,base,13,0xffffbd42);
-            ui_circle(g,mid-5,base-3,2,ink);
-            ui_circle(g,mid+5,base-3,2,ink);
-            ui_rect(g,mid-4,base+6,9,2,ink);
-            ui_rect(g,mid-6,base+4,2,2,ink);
-            ui_rect(g,mid+5,base+4,2,2,ink);
+            graph_circle(g,dp(mid),dp(base),dp(12),dp(2),ink);
+            ui_circle(g,mid-4,base-3,2,ink);
+            ui_circle(g,mid+4,base-3,2,ink);
+            ui_rect(g,mid-4,base+5,9,2,ink);
+            ui_rect(g,mid-6,base+3,2,2,ink);
+            ui_rect(g,mid+5,base+3,2,2,ink);
             continue;
+        }
+        if(j==4 && !i) key=ime ? "拼音":"ABC";
+        if(resident_chinese) {
+            if(j==3 && !i) key="大写";
+            if(j==2 && i==9) key="删除";
+            if(j==4 && i==3) key="空格";
+            if(j==4 && i==7) key="回车";
+            if(j==4 && i==9) key="收起";
         }
         char upper[2]={0};
         if(shift && key[0]>='a' && key[0]<='z' && !key[1]) {
             upper[0]=key[0]-32;
             key=upper;
         }
-        int size=action || span>1 ? 15:19;
-        shell_button(g,x+4,base-size/2-2,span*b.w-8,key,size,ink);
+        int size=action || span>1 ? 16:20,width=span*b.w-8;
+        while(size>10 && run(NULL,0,0,ui_width(),key,size,ink,1)>dp(width)) size--;
+        shell_button(g,x+4,base-ui_logical(sp(size))/2-2,width,key,size,ink);
     }
 }
 
 static int keyboard_hit(int x,int y) {
     if(!shell_enabled() || !text_enabled(focus)) return 0;
-    int cy=candidate_y();
-    if(*composition && y>=cy && y<cy+82 && x>=candidate_x() && x<candidate_x()+432) return 1;
+    if(*composition) {
+        keys_t r=candidates();
+        if(y>=r.y && y<r.y+r.h && x>=r.x && x<r.x+r.w) return 1;
+    }
     keys_t b=layout();
     return soft && y>=b.y-7 && y<b.y+5*b.h+7 && x>=b.x-8 && x<b.x+10*b.w+8;
 }
@@ -1604,16 +1656,24 @@ int p17_dock_at(int x,int y) {
 
 static void tap_key(int x,int y) {
     keys_t b=layout();
-    int cy=candidate_y();
-    if(*composition && y>=cy && y<cy+82) {
-        int u=x-candidate_x();
-        if(y<cy+38) {
-            if(u>=318) shell_key(u<372 ? 12:13,1,0);
-        } else if(*choices && u>=10 && u<418) shell_key(2+(u-10)/68,1,0);
-        return;
+    if(*composition) {
+        keys_t r=candidates();
+        if(y>=r.y && y<r.y+r.h) {
+            int u=x-r.x;
+            if(y<r.y+IME_ROW) {
+                if(u>=r.w-IME_PAGE) shell_key(1,1,0);
+                else if(candidate_count()>6 && u>=r.w-3*IME_PAGE)
+                    shell_key(u<r.w-2*IME_PAGE ? 12:13,1,0);
+            } else if(*choices && u>=IME_PAD && u<r.w-IME_PAD) {
+                int i=((u-IME_PAD+1)*6-1)/(r.w-2*IME_PAD);
+                shell_key(2+(phrase ? 0:i),1,0);
+            }
+            return;
+        }
     }
     if(!soft || x<b.x || y<b.y || x>=b.x+10*b.w || y>=b.y+5*b.h) return;
     int i=(x-b.x)/b.w,j=(y-b.y)/b.h;
+    held_key=1+j*10+(j==4 && i>=3 && i<9 ? (i<7 ? 3:7):i);
     if(j==3 && !i) { shift=!shift; return; }
     if(j==4 && i==9) { toggle_keys(); return; }
     if(j==4 && !i) { shell_key(57,1,4); return; }
@@ -1638,6 +1698,7 @@ static void tap_key(int x,int y) {
             }
         }
         if(shift) {
+            if(*composition) shell_key(57,1,0);
             char upper[2]={key[0]-32,0};
             shift=0;
             text_commit(focus,upper);
@@ -1650,6 +1711,7 @@ static void tap_key(int x,int y) {
 }
 
 int shell_mouse(int x,int y,int down) {
+    if(down<0 && held_key) { held_key=0; redraw=1; }
     if(p17_enabled() && p17_context_mouse(x,y,down)) return 1;
     x=ui_logical(x); y=ui_logical(y);
     if(down>0) dock_layout();
@@ -1800,7 +1862,7 @@ int shell_mouse(int x,int y,int down) {
 void shell_text_reset(void) {
     composition[0]=0;
     choices="";
-    offset=phrase=shift=0;
+    offset=phrase=shift=held_key=0;
     redraw=1;
 }
 
