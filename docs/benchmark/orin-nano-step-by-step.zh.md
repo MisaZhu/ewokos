@@ -9013,6 +9013,48 @@ MSC 读写一次批量请求期间，`usbhostd` 曾整段持有共享 `usb_lock`
 新建文件 16MiB `filebench` 吞吐保持不变（读 14.9 MiB/s 对 15.1，写 7.6 MiB/s 对 7.7，
 `verify MATCHES`）；原始 MSC 写/回读仍为 7.08/14.35 MiB/s，`PASS` 且 USB 错误数为 0。
 
+### 8.145 Orin Nano：xwin 默认 xterm 自动运行 Llama-3.2-1B Q4 benchmark（2026-12-24）
+
+目标：USB rootfs 启动进入 xwin 后，默认在 xterm 中运行 Llama-3.2-1B Q4 的 `llm --bench`，结束后保留窗口和交互 shell。
+
+**落盘改动**
+
+- `system/xwin/apps/xterm/xterm.cc`：支持可选 `argv[1]`，存在时执行 `/bin/shell <脚本>`，无参数时保持原有交互 shell。
+- `hardwares/nvidia/orin.nano/system/etc/xwin/x/llm_bench.rd`：
+  ```sh
+  export LLM_PB=8
+  /bin/llm --bench /models/llama.gguf --cubin /models/ops.cubin --ctx 2048 --pp 128 --tg 16
+  /bin/shell
+  ```
+- `hardwares/nvidia/orin.nano/system/etc/xwin/init.rd`：在 `xserverd`/`xsession` 之后追加
+  ```sh
+  @/bin/bgrun /apps/xterm/xterm /etc/x/llm_bench.rd
+  ```
+  该行放在 root 的 `/etc/init.rd`，不要放进 misa 的 `/etc/x/xinit.rd`。
+- rootfs 需包含 `/bin/llm`、`/models/ops.cubin`、`/fs/nvidia/ga10b` 与 `/models/llama.gguf`
+  （Llama-3.2-1B-Instruct Q4，770MiB / 807,694,368 B）。512MB rootfs 放不下模型，需用 2GB
+  ext3 rootfs 镜像（或更大）并将模型拷入 `/models/llama.gguf`。
+
+**步骤**
+
+1. 正常执行 `make -C hardwares/nvidia/orin.nano/system x HW=orin.nano ARCH=aarch64` 构建 xwin 与 llm。
+2. 生成至少 2GB 的 rootfs 镜像（`ROOTFS_MB=2048`），将 `llama.gguf` 放到镜像的 `/models/llama.gguf`；
+   确认 initramfs 的 `/etc/kernel/kernel.conf` 为 `rootfs = usb`。
+3. 将 `BOOTAA64.EFI`、`kernel.bin`、`initramfs.img` 写到 U 盘 ESP，将含模型的 rootfs 镜像写到
+   rootfs 分区；`fsck.ext3 -fn` 校验通过后 sync。
+4. 上电后串口应出现 `gpud: client pid ... opened (idx 1...)`、`ga10b: flush ... rc=0` 与
+   `gpud: client pid ... released (idx 1)`，且没有 `client_mem ALLOC_PHY_CONTIG failed`；
+   xterm 窗口显示 benchmark 输出并停在交互 shell。
+
+**两个踩坑点**
+
+- `llm` 以 `misa` 在 xterm 中运行时首次 GPU 显存分配会失败：
+  `ga10b: client_mem ALLOC_PHY_CONTIG failed size=67108864`，随后 `gpud: client ... released`。
+  `misa` 的 cnode 为空、没有 `CAP_DMA`，而 `ga10b_client_mem_alloc()` 走
+  `SYS_ALLOC_PHY_CONTIG` 需要 `CAP_DMA`；因此 benchmark xterm 必须由 root profile 启动。
+- 脚本模式 shell 退出会触发 `proc_terminate` 回收同父 xterm 的窗口子进程，表现为窗口闪退；
+  在 `llm_bench.rd` 末尾补 `/bin/shell` 可在 benchmark 结束后保持窗口和结果可见。
+
 ## 9. 问题排查
 
 ### 9.1 构建

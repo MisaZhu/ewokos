@@ -9112,6 +9112,56 @@ Fresh 16MiB `filebench` throughput is unchanged (read 14.9 MiB/s vs 15.1,
 write 7.6 MiB/s vs 7.7, `verify MATCHES`); raw MSC write/readback stays
 7.08/14.35 MiB/s with `PASS` and zero USB errors.
 
+### 8.145 Orin Nano: auto-run Llama-3.2-1B Q4 benchmark in xwin xterm (2026-12-24)
+
+Goal: after booting the USB rootfs into xwin, automatically run the Llama-3.2-1B Q4
+`llm --bench` in an xterm window and keep the window/interactive shell after it finishes.
+
+**Changes**
+
+- `system/xwin/apps/xterm/xterm.cc`: accept an optional `argv[1]` script path and run
+  `/bin/shell <script>` when present; keep the original interactive shell with no arguments.
+- `hardwares/nvidia/orin.nano/system/etc/xwin/x/llm_bench.rd`:
+  ```sh
+  export LLM_PB=8
+  /bin/llm --bench /models/llama.gguf --cubin /models/ops.cubin --ctx 2048 --pp 128 --tg 16
+  /bin/shell
+  ```
+- `hardwares/nvidia/orin.nano/system/etc/xwin/init.rd`: append the root-profile launch after
+  `xserverd`/`xsession`:
+  ```sh
+  @/bin/bgrun /apps/xterm/xterm /etc/x/llm_bench.rd
+  ```
+  Keep it in the root `/etc/init.rd`, not in misa's `/etc/x/xinit.rd`.
+- The rootfs must include `/bin/llm`, `/models/ops.cubin`, `/fs/nvidia/ga10b` and
+  `/models/llama.gguf` (Llama-3.2-1B-Instruct Q4, 770MiB / 807,694,368 B). A 512MB rootfs cannot
+  hold the model; use a 2GB (or larger) ext3 rootfs image and install the model at
+  `/models/llama.gguf`.
+
+**Steps**
+
+1. Build xwin and llm normally with
+   `make -C hardwares/nvidia/orin.nano/system x HW=orin.nano ARCH=aarch64`.
+2. Create a rootfs image of at least 2GB (`ROOTFS_MB=2048`) and place `llama.gguf` at
+   `/models/llama.gguf`; ensure the initramfs `/etc/kernel/kernel.conf` has `rootfs = usb`.
+3. Write `BOOTAA64.EFI`, `kernel.bin`, and `initramfs.img` to the USB ESP and the modeled rootfs
+   image to the rootfs partition; run `fsck.ext3 -fn` and sync.
+4. On power-up the serial log should show `gpud: client pid ... opened (idx 1...)`,
+   `ga10b: flush ... rc=0`, and `gpud: client pid ... released (idx 1)`, with no
+   `client_mem ALLOC_PHY_CONTIG failed`; the xterm window displays benchmark output and remains
+   open at an interactive shell.
+
+**Two pitfalls**
+
+- Running `llm` in xterm as `misa` fails the first GPU allocation with
+  `ga10b: client_mem ALLOC_PHY_CONTIG failed size=67108864` followed by
+  `gpud: client ... released`. `misa` has an empty cnode without `CAP_DMA`, while
+  `ga10b_client_mem_alloc()` uses `SYS_ALLOC_PHY_CONTIG` and requires `CAP_DMA`; the benchmark
+  xterm therefore has to be launched from the root profile.
+- Exiting the script shell makes `proc_terminate` kill the xterm window child with the same
+  parent, which looks like a flash/close. Ending `llm_bench.rd` with `/bin/shell` keeps the window
+  and results visible after the benchmark.
+
 ## 9. Troubleshooting
 
 ### 9.1 Build

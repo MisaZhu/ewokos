@@ -944,6 +944,13 @@ int main(int argc, char* argv[]) {
 			exit(-1);
 		usleep(10000);
 	}
+	/* An optional script path replaces the interactive shell, so a desktop
+	 * profile can run a command inside a real xterm window. */
+	if(argc > 1 && argv[1][0] != 0) {
+		char cmd[FS_FULL_NAME_MAX];
+		snprintf(cmd, sizeof(cmd), "/bin/shell %s", argv[1]);
+		proc_exec(cmd);
+	}
 	proc_exec("/bin/shell");
 	ewok_waitpid(pid);
 	return 0;
