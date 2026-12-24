@@ -26,5 +26,11 @@ $(FBDISPLAYD): $(FBDISPLAYD_OBJS) \
 		$(BUILD_DIR)/lib/libtextgrid.a
 	$(LD) -Ttext=100 $(FBDISPLAYD_OBJS) -o $(FBDISPLAYD) $(LDFLAGS) -lgterminal -ltextgrid -ldisplayd -ltinyjson $(EWOK_LIB_GRAPH) $(EWOK_LIBC)
 
+# Re-link even on make versions with second-resolution timestamps.
+# An immediately preceding libarch_virt rebuild may have changed
+# VIRT_RAMFB_TRACE without changing the apparent archive timestamp.
+.PHONY: force-ramfb-link
+$(FBDISPLAYD): force-ramfb-link
+
 clean:
 	rm -f $(FBDISPLAYD_OBJS)

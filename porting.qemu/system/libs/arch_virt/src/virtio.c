@@ -3,12 +3,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stddef.h>
+#include <sched.h>
+#include <unistd.h>
 
 #include <arch/virt/dma.h>
 #include <arch/virt/virtio.h>
 #include <arch/virt/virtio_net.h>
 #include <arch/virt/virtio_snd.h>
 #include <ewoksys/interrupt.h>
+#include <ewoksys/ipc_buffer.h>
 #include <ewoksys/klog.h>
 #include <ewoksys/mmio.h>
 #include <ewoksys/proc.h>
@@ -254,6 +257,10 @@ struct virtio_device
     uintptr_t phy;
     uint8_t *blk_data;
     uintptr_t blk_data_phy;
+    ipc_mem_t blk_handle;
+    ipc_dma_pin_t blk_pin;
+    bool blk_reported;
+    bool blk_reset_pending;
     int queue_ready;
     int interrupt;
     int device_id;
@@ -339,6 +346,64 @@ static uintptr_t virtio_find_device(int dev_id, const char *input_name, int *int
     return 0;
 }
 
+/* QEMU virt has no IOMMU between this virtio-mmio device and RAM.
+ * Hold the noncached payload AND descriptor/status pages together.
+ * A driver crash cannot leave an active queue pointing into reused RAM. */
+static bool virtio_blk_pin(virtio_dev_t dev)
+{
+    ipc_buffer_t buffer;
+    if (ipc_buffer_alloc_dma(VIRTIO_BLK_DMA_SIZE + sizeof(struct virtq_t), &buffer))
+        return false;
+    ipc_dma_pin_t pin;
+    if (ipc_buffer_pin(buffer.handle, &pin))
+    {
+        ipc_buffer_free(buffer.handle);
+        return false;
+    }
+    if (ipc_dma_begin(pin))
+    {
+        ipc_buffer_unpin(pin);
+        ipc_buffer_free(buffer.handle);
+        return false;
+    }
+    dev->virtq = (struct virtq_t *)((uint8_t *)buffer.addr + VIRTIO_BLK_DMA_SIZE);
+    dev->phy = pin.phys + VIRTIO_BLK_DMA_SIZE;
+    dev->blk_pin = pin;
+    dev->blk_handle = buffer.handle;
+    dev->blk_data = buffer.addr;
+    dev->blk_data_phy = pin.phys;
+    return true;
+}
+
+/* blk requests are synchronous and serialized. On timeout, reset instead
+ * of reusing descriptors or dropping the pin while DMA may still run. */
+static void virtio_blk_reset(virtio_dev_t dev)
+{
+    dev->queue_ready = 0;
+    dev->blk_reset_pending = true;
+    put32(dev->base + VIRTIO_MMIO_STATUS, 0);
+    for (unsigned i = 0; i < VIRTIO_TIMEOUT_LOOPS; i++)
+    {
+        mem_barrier();
+        if (!get32(dev->base + VIRTIO_MMIO_STATUS))
+        {
+            dev->blk_reset_pending = false;
+            return;
+        }
+    }
+    klog("virtio-blk: reset unconfirmed, retaining DMA buffer\n");
+}
+
+static void virtio_blk_unpin(virtio_dev_t dev)
+{
+    if (!dev->blk_handle)
+        return;
+    virtio_blk_reset(dev);
+    if (!dev->blk_reset_pending && !ipc_dma_end(dev->blk_pin) &&
+        !ipc_buffer_unpin(dev->blk_pin))
+        ipc_buffer_free(dev->blk_handle);
+}
+
 static virtio_dev_t virtio_alloc_device(uintptr_t base, int dev_id, bool alloc_queue, int interrupt)
 {
     virtio_dev_t dev = malloc(sizeof(*dev));
@@ -354,18 +419,13 @@ static virtio_dev_t virtio_alloc_device(uintptr_t base, int dev_id, bool alloc_q
 
     if (alloc_queue)
     {
-        /*
-         * Allocate the blk data buffer before the virtq: dma_user_alloc is a
-         * bump allocator that sizes the underlying region on first call, so
-         * the largest user must go first.
-         */
         if (dev_id == VIRTIO_ID_BLOCK)
         {
-            dev->blk_data = dma_user_alloc(VIRTIO_BLK_DMA_SIZE);
-            if (dev->blk_data != NULL)
-            {
-                dev->blk_data_phy = (uintptr_t)dma_user_phy(dev->blk_data);
-            }
+            /* Never bypass a refused device hold with untracked DMA. */
+            if (virtio_blk_pin(dev))
+                return dev;
+            free(dev);
+            return NULL;
         }
         dev->virtq = dma_user_alloc(sizeof(struct virtq_t));
         if (dev->virtq == NULL || (intptr_t)dev->virtq == -1)
@@ -690,6 +750,7 @@ void virtio_free(virtio_dev_t dev)
     {
         free(dev->snd);
     }
+    virtio_blk_unpin(dev);
     free(dev);
 }
 
@@ -1160,50 +1221,26 @@ int virtio_net_write(virtio_dev_t dev, const void *buf, uint32_t size)
 
 int virtio_blk_transfer(virtio_dev_t dev, uint64_t sector, void *buffer, uint32_t count, int isWrite)
 {
+    if (!dev || !dev->queue_ready)
+        return -1;
     uintptr_t base = dev->base;
     struct virtq_t *virtq = dev->virtq;
-    /*
-     * Payload lives in the dedicated 64KB DMA buffer when available (128
-     * sectors/request); fall back to the small in-ring area (6 sectors)
-     * if the buffer could not be allocated.
-     */
-    uint32_t max_sectors = VIRTIO_BLK_MAX_SECTORS;
-    if (dev->blk_data == NULL)
-    {
-        uint32_t payload_bytes_max = sizeof(virtq->buf0) - sizeof(struct virtio_blk_req) - sizeof(uint8_t);
-        max_sectors = payload_bytes_max / 512;
-    }
-    uint8_t *io_buf = (uint8_t *)buffer;
-
-    if (count == 0)
-    {
-        return 0;
-    }
-    if (max_sectors == 0)
-    {
+    if (!dev->blk_handle)
         return -1;
-    }
+    const uint32_t max_sectors = VIRTIO_BLK_MAX_SECTORS;
+    uint8_t *io_buf = (uint8_t *)buffer;
+    if (!count)
+        return 0;
 
     while (count > 0)
     {
         uint32_t chunk = count > max_sectors ? max_sectors : count;
         uint32_t bytes = chunk * 512;
         struct virtio_blk_req *req = (struct virtio_blk_req *)virtq->buf0;
-        uint8_t *buf;
-        uint64_t buf_phy;
+        uint8_t *buf = dev->blk_data;
+        uint64_t buf_phy = dev->blk_data_phy;
         uint8_t *status = (uint8_t *)virtq->buf1;
         uint16_t used_before = virtq->used.idx;
-
-        if (dev->blk_data != NULL)
-        {
-            buf = dev->blk_data;
-            buf_phy = dev->blk_data_phy;
-        }
-        else
-        {
-            buf = (uint8_t *)virtq->buf0 + sizeof(struct virtio_blk_req);
-            buf_phy = get_phy_addr(dev, buf);
-        }
 
         req->type = isWrite ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN;
         req->reserved = 0;
@@ -1274,6 +1311,8 @@ int virtio_blk_transfer(virtio_dev_t dev, uint64_t sector, void *buffer, uint32_
             klog("vioU: TIMEOUT sec=%llu n=%u ub=%u used=%u isr=%x st=%x qphy=%llx\n",
                  (unsigned long long)sector, count, used_before,
                  virtq->used.idx, isr, *status, (unsigned long long)dev->phy);
+            virtio_blk_reset(dev);
+            return -1;
         }
         else if (*status != VIRTIO_BLK_OK)
         {
@@ -1281,13 +1320,13 @@ int virtio_blk_transfer(virtio_dev_t dev, uint64_t sector, void *buffer, uint32_
                  (unsigned long long)sector, count, *status, isr);
         }
 
-        if (completed && !isWrite)
+        if (*status == VIRTIO_BLK_OK && !isWrite)
         {
             memcpy(io_buf, buf, bytes);
         }
 
         memset(&virtq->desc[0], 0, sizeof(struct virtq_desc) * 3);
-        if (!completed || *status != VIRTIO_BLK_OK)
+        if (*status != VIRTIO_BLK_OK)
         {
             return -1;
         }
@@ -1297,6 +1336,11 @@ int virtio_blk_transfer(virtio_dev_t dev, uint64_t sector, void *buffer, uint32_
         count -= chunk;
     }
 
+    if (dev->blk_handle && !dev->blk_reported)
+    {
+        dev->blk_reported = true;
+        klog("virtio-blk: DMA pin transfer PASS\n");
+    }
     return 0;
 }
 
@@ -1309,7 +1353,7 @@ int virtio_blk_flush(virtio_dev_t dev)
     uint16_t used_before;
     uint8_t completed = 0;
 
-    if (dev == NULL || dev->virtq == NULL)
+    if (dev == NULL || !dev->queue_ready)
     {
         return -1;
     }
@@ -1361,8 +1405,13 @@ int virtio_blk_flush(virtio_dev_t dev)
     if (isr & 0x1)
         put32(base + VIRTIO_MMIO_INTERRUPT_ACK, 0x1);
 
+    if (!completed)
+    {
+        virtio_blk_reset(dev);
+        return -1;
+    }
     memset(&virtq->desc[0], 0, sizeof(struct virtq_desc) * 2);
-    if (!completed || *status != VIRTIO_BLK_OK)
+    if (*status != VIRTIO_BLK_OK)
     {
         return -1;
     }

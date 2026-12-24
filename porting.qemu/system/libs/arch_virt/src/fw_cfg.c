@@ -20,7 +20,7 @@
 #define dma_address ((uint64_t*)(fw_cfg_base + 16))
 
 struct fw_dma_access {
-    uint32_t control;
+    volatile uint32_t control;
     uint32_t length;
     uint64_t address;
 }__attribute__((packed));
@@ -34,7 +34,7 @@ struct fw_file {
 
 struct fw_dir {
     uint32_t count;
-    struct fw_file files[16];
+    struct fw_file files[128];
 }__attribute__((packed));
 
 static struct fw_cfg_t{
@@ -51,12 +51,13 @@ uint64_t fw_cfg_read_data() {
     return *data_register;
 }
 
-void fw_cfg_dma_transfer(void* address, uint32_t length, uint32_t control) {
+static int fw_cfg_dma_transfer(void* address, uint32_t length, uint32_t control) {
     fw_cfg_vaddr->dma.control = BE32(control);
     fw_cfg_vaddr->dma.address = BE64((uint64_t)address);
     fw_cfg_vaddr->dma.length = BE32(length);
 
-    *dma_address = BE64(&fw_cfg_paddr->dma);
+    __sync_synchronize();
+    *(volatile uint64_t*)dma_address = BE64((uintptr_t)&fw_cfg_paddr->dma);
     /* Per the QEMU fw_cfg DMA spec the device clears the control command bits
      * (leaving 0, or ERROR bit 0 which the ~0x01 mask ignores) before the
      * guest re-reads, so this normally exits on the first test. Poll tightly
@@ -66,18 +67,10 @@ void fw_cfg_dma_transfer(void* address, uint32_t length, uint32_t control) {
     uint32_t spins = 0;
     while (BE32(fw_cfg_vaddr->dma.control) & ~0x01) {
         if (++spins > FW_CFG_DMA_SPIN_LIMIT)
-            break;
+            return -1;
     }
-}
-
-void fw_cfg_dma_read(void* buf, int e, int length) {
-    uint32_t control = (e << 16) | 0x08 | 0x02;
-    fw_cfg_dma_transfer(buf, length, control);
-}
-
-void fw_cfg_dma_write(void* buf, int e, int length) {
-    uint32_t control = (e << 16) | 0x08 | 0x10;
-    fw_cfg_dma_transfer(buf, length, control);
+    __sync_synchronize();
+    return fw_cfg_vaddr->dma.control == 0 ? 0 : -1;
 }
 
 struct fw_file *fw_file_get(const char* path) {
@@ -93,23 +86,35 @@ struct fw_file *fw_file_get(const char* path) {
     return NULL;
 }
 
-int fw_init(){
-    uint32_t count;
-    fw_cfg_vaddr = dma_user_alloc(sizeof(struct fw_cfg_t));
-    fw_cfg_paddr = dma_user_phy(fw_cfg_vaddr);
-    fw_cfg_dma_read(&fw_cfg_paddr->dirs, 0x19, sizeof(struct fw_dir));
-    count = BE32(fw_cfg_vaddr->dirs.count);
-    uint64_t size = sizeof(struct fw_dir) + (sizeof(struct fw_file) * count);
-    fw_cfg_dma_read(&fw_cfg_paddr->dirs, 0x19, size);
-    return 0;
+int fw_init(void) {
+    if(fw_cfg_vaddr)
+        return 0;
+    struct fw_cfg_t* v = dma_user_alloc(sizeof(*v));
+    if(!v)
+        return -1;
+    fw_cfg_paddr = dma_user_phy(v);
+    fw_cfg_vaddr = v;
+    /* Read the big-endian count, then rewind and fetch exactly that
+       many records. Never DMA past the file table into the payload. */
+    uint32_t read_dir = (0x19u << 16) | 0x08 | 0x02;
+    if(fw_cfg_dma_transfer(&fw_cfg_paddr->dirs, 4, read_dir) == 0) {
+        uint32_t count = BE32(v->dirs.count);
+        if(count <= sizeof(v->dirs.files)/sizeof(v->dirs.files[0]) &&
+                fw_cfg_dma_transfer(&fw_cfg_paddr->dirs,
+                    4 + count*sizeof(struct fw_file), read_dir) == 0 &&
+                BE32(v->dirs.count) == count)
+            return 0;
+    }
+    fw_cfg_vaddr = NULL;
+    return -1;
 }
 
-int fw_set_cfg(const char* path, void* cfg, int len){
-    struct fw_file* f = fw_file_get("etc/ramfb");
-    if(f != NULL && len >= 0 && (size_t)len < sizeof(fw_cfg_vaddr->buffer)){
-        memcpy(fw_cfg_vaddr->buffer, cfg, len);
-        fw_cfg_dma_write(&fw_cfg_paddr->buffer, BE16(f->select), len);
-        return 0;
-    }
-    return -1;
+int fw_set_cfg(const char* path, void* cfg, int len) {
+    struct fw_file* f = fw_file_get(path);
+    if(!f || len < 0 || (size_t)len > sizeof(fw_cfg_vaddr->buffer) ||
+            (uint32_t)len > BE32(f->size))
+        return -1;
+    memcpy(fw_cfg_vaddr->buffer, cfg, len);
+    uint32_t write = ((uint32_t)BE16(f->select) << 16) | 0x08 | 0x10;
+    return fw_cfg_dma_transfer(fw_cfg_paddr->buffer, len, write);
 }
