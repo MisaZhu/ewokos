@@ -17,6 +17,7 @@
 #include "shell.h"
 
 bool _script_mode = false;
+bool _graphical_pty = false;
 bool _terminated = false;
 
 old_cmd_t* _history = NULL;
@@ -482,6 +483,7 @@ int main(int argc, char* argv[]) {
         _script_mode = true;
     }
 
+    _graphical_pty = discard_partial && !_script_mode && !has_c;
     setenv("PATH", "/sbin:/bin:/bin/x");
 
     const char* home = getenv("HOME");
@@ -514,7 +516,7 @@ int main(int argc, char* argv[]) {
         }
 
         int gets_res = cmd_gets(fd_in, cmdstr);
-        if(gets_res != 0 && (cmdstr->len == 0 || (discard_partial && !_script_mode)))
+        if(gets_res != 0 && (cmdstr->len == 0 || _graphical_pty))
             break;
 
         char* cmd = cmdstr->cstr;
