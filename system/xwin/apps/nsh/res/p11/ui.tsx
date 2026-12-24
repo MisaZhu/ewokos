@@ -3,7 +3,7 @@ import { Tooltip as NativeTooltip } from "nsh/base";
 
 // TSX measures in dp. P12 resolves lengths and fonts before native layout,
 // so component styles must not multiply dimensions by screen density.
-const high=!!globalThis.p12Active, touch=!!globalThis.p12Touch;
+const touch=!!globalThis.p12Touch;
 export const metrics={
   body:touch?16:15, caption:touch?14:13, title:touch?24:22, icon:touch?22:18,
   control:touch?44:34, gap:8, radius:touch?8:6, focus:2, unit:4,
@@ -141,7 +141,7 @@ function Check({checked,disabled,label,onChange,kind}) {
   return <View disabled={disabled} checked={checked} class={feedback} accessibilityLabel={label}
     onPress={disabled?undefined:()=>onChange(radio||!checked)}
     style={{height:metrics.control,alignItems:"center",flexDirection:"row",gap:10,
-      borderRadius:c.radius,borderWidth:1,paddingHorizontal:8}} __styleDefaults={{borderColor:c.panel}}>
+      borderRadius:c.radius,borderWidth:1,paddingHorizontal:8,backgroundColor:c.panel}} __styleDefaults={{borderColor:c.panel}}>
     <View style={{width:toggle?38:20,height:20,borderRadius:radio||toggle?10:4,
       backgroundColor:checked&&!disabled?c.accent:c.border,alignItems:"center",justifyContent:"center"}}>
       {toggle?<View style={{position:"absolute",left:checked?20:2,top:2,width:16,height:16,

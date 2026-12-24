@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import time
 
-from test_desktop import W, H, click, qmp
+from test_desktop import W, H, click, move, qmp
 from test_wayland_native import boot_image, guest_home
 from test_wayland_p17_keys import Seat, arguments
 
@@ -61,6 +61,27 @@ def exercise(proc, work, _, timeout):
     tap(64, 34)
     seat.shot("controls")
     controls = region()
+
+    def strip(data, left, top, right, bottom):
+        return b"".join(data[3*(row*w+left*2):3*(row*w+right*2)] for row in range(top*2, bottom*2))
+
+    # Assert text and surface independently. A white control background
+    # can otherwise pass a test that only counts correctly tinted labels.
+    for name, center in [("switch", 268), ("checkbox", 324), ("radio", 380)]:
+        row = strip(controls, 16, center-14, 190, center+14)
+        if row.count(bytes.fromhex("202a24")) < 7000 or row.count(bytes.fromhex("e4ede6")) < 30:
+            raise RuntimeError(f"Incorrect {name} panel or label contrast")
+    move(proc, x+w//2, y+172)
+    seat.shot("hover")
+    tabs = strip(region(), 12, 60, w//2-12, 114)
+    if tabs.count(bytes.fromhex("a2b3a7")) < 500:
+        raise RuntimeError("Missing hovered tab outline")
+    move(proc, x+80, y+1040)
+    seat.key("tab")
+    seat.shot("focus")
+    tabs = strip(region(), 12, 60, w//2-12, 114)
+    if tabs.count(bytes.fromhex("a7d9ae")) < 500:
+        raise RuntimeError("Missing keyboard focus outline")
     tap(w//4, 86)
     seat.shot("lists")
     lists = region()
