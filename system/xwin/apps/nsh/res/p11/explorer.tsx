@@ -8,7 +8,7 @@ const parent=p=>p.slice(0,p.lastIndexOf("/"))||"/";
 const single={numberOfLines:1};
 const square={width:44,height:44};
 const panel=signal(""),name=signal(""),note=signal(""),props=signal(null);
-const selected=signal([]),multi=signal(false),clipboard=signal(null),target=signal("");
+const selected=signal([]),multi=signal(false),clipboard=signal(null);
 const grid=signal(false),query=signal(""),recent=signal(false),drawer=signal(false);
 const children=signal({}),expanded=signal([]),epoch=signal(1);
 const pending=signal(null),progress=signal(0),error=signal(""),over=signal("");
@@ -31,14 +31,14 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
   const path=f=>f.target||join(dir,f.name);
   const inside=p=>p===home||p.startsWith(home+"/");
   const current=chosen[0],job=pending();
-  const cancel=()=>{panel.set("");error.set("");name.set("");target.set("");};
+  const cancel=()=>{panel.set("");error.set("");name.set("");};
   function reset(){
     selected.set([]);multi.set(false);query.set("");recent.set(false);
     drawer.set(false);note.set("");over.set("");previous="";cancel();
   }
-  function refresh(){
+  function refresh(folder=dir){
     children.set({});expanded.set([]);epoch.update(n=>n+1);
-    reset();list(dir);
+    reset();list(folder);
   }
   function navigate(p){
     reset();list(p);
@@ -72,14 +72,15 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
   function queue(op,paths,dest="",fromClipboard=false){
     if(!paths?.length||pending())return;
     cancel();note.set("");alert.set("");
-    pending.set({op,paths,dest,index:0,started:false,fromClipboard});
+    pending.set({op,paths,dest,dir,index:0,started:false,fromClipboard});
     progress.set(0);
     panel.set(op==="move"||op==="delete"?"confirm":"running");
   }
   function finish(problem=""){
     const task=pending();pending.set(null);
     if(task.fromClipboard && task.op==="move")clipboard.set(null);
-    refresh();
+    // Timer closures belong to the first mounted directory. Always return to the operation origin.
+    refresh(task.dir);
     if(problem){
       error.set(problem);panel.set("failed");
     } else note.set(tr("Completed","已完成")+" · "+task.paths.length);
@@ -122,6 +123,7 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
     props.set(r);panel.set("info");
   }
   function drop(p){
+    if(panel()||(!wide&&drawer()))return {};
     return {canDrop:v=>inside(p)&&v!==p&&!p.startsWith(v+"/")&&parent(v)!==p,
       onDragOver:()=>over.set(p),onDragLeave:()=>over.set(""),
       onDrop:e=>{over.set("");queue("move",chosen.includes(e.value)?chosen:[e.value],p);}};
@@ -178,11 +180,12 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
   function row(f){
     const p=path(f),on=chosen.includes(p)||over()===p,ink=on?c.on_accent:c.ink;
     const glyph=f.dir?"folder":picture(p)?"grid":/\.(sh|js|py|tsx|c|h)$/.test(p)?"terminal":"file";
-    const thumb=picture(p)&&!f.dir,sz=grid()?62:34;
-    const more=()=>context(p),dest=f.dir?drop(p):{};
+    const thumb=/\.(png|jpe?g)$/i.test(p)&&!f.dir,sz=grid()?62:34;
+    const blocked=panel()||(!wide&&drawer());
+    const more=blocked?undefined:()=>context(p),dest=f.dir?drop(p):{};
     return <View style={{height:pitch,padding:2}}>
-      <Button label={p} key={p} primary={on} onPress={()=>tap(f)} onLongPress={more} onContextMenu={more}
-        {...dest} dragValue={p}
+      <Button label={p} key={p} primary={on} onPress={e=>!on&&!f.dir&&!grid()&&e&&e.x>=e.width-44?context(p):tap(f)} onLongPress={more} onContextMenu={more}
+        {...dest} dragValue={blocked?undefined:p}
         style={{height:pitch-4,backgroundColor:on?c.accent:c.bg,borderWidth:1,borderColor:on?c.accent:c.bg,
           paddingHorizontal:10,flexDirection:grid()?"column":"row",justifyContent:grid()?"center":"flex-start",gap:8}}>
         {thumb?<Image src={p} fileThumbnail={epoch()} style={{width:sz,height:sz,pointerEvents:"none"}}/>:
@@ -213,7 +216,7 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
     if(command==="path"){name.set(dir);panel.set("path");return;}
     cancel();
     if(command==="refresh")refresh();
-    if(command==="select"){multi.set(!multi());selected.set([]);note.set("");}
+    if(command==="select"){if(multi())selected.set([]);multi.set(!multi());note.set("");}
     if(command==="all"){multi.set(true);selected.set(rows.map(path));}
     if(command==="tabs"){reset();ask("tabs");}
     if(command==="forget")call("forget")?history():alert.set(tr("Cannot clear","清除失败"));
@@ -289,7 +292,7 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
       else {selected.set([]);multi.set(false);query.set("");}
       return;
     }
-    if(panel())return;
+    if(panel()||drawer())return;
     if(e.key==="enter"&&many===1)return run("open");
     if(e.modifiers.control){
       if(e.key==="a")run("all");
@@ -324,7 +327,7 @@ function Browser({home,dir,items,alert,first,list,open,active,tabs,ask,recent:sh
           style={square} onPress={()=>{grid.set(!grid());first.set(0);}}/>
         {roomy&&<IconButton icon="check" primary={multi()} label={tr("Multi-select","多选")} style={square} onPress={()=>run("select")}/>}
         {wide&&<IconButton icon={clipboard()?"paste":"plus"} label={clipboard()?tr("Paste","粘贴"):tr("New","新建")} style={square}
-          onPress={()=>clipboard()&&!recent()?run("paste"):panel.set("actions")}/>}
+          onPress={()=>clipboard()&&!recent()?run("paste"):askName("create")}/>}
         <IconButton icon="more" style={square} label={tr("Actions","操作")} onPress={()=>panel.set("actions")}/>
       </Row>
       <NativeVirtualList each={rows} numColumns={columns} estimatedItemSize={pitch} itemStyle={{height:pitch}}

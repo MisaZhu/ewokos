@@ -87,7 +87,7 @@ def exercise(proc, work, _, timeout):
     tap(490,93)
     tap(1244,512)
     tap(544,276)
-    tap(557,197)
+    tap(557,227)
     seat.key('ctrl','a')
     for ch in 'delta':
         seat.key(ch)
