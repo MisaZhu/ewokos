@@ -19,3 +19,7 @@ unsigned theme_saved_dark(void);
 /* The plugin layer has no file, path or user preference write capability. */
 unsigned theme_plugin_color(const char *hex);
 int theme_plugin_set(unsigned accent);
+
+/* Style selectors are independent of colour previews. */
+enum { EW_CUSTOM_WALLPAPER=1, EW_CUSTOM_ICONS, EW_CUSTOM_FONT, EW_CUSTOM_RESET };
+int theme_customize(unsigned field,unsigned value);
