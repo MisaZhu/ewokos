@@ -1,3 +1,4 @@
+#include <ewoksys/ipc_router.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -769,6 +770,7 @@ static int snd_loop_step(vdevice_t *dev, void *p)
     (void)dev;
     (void)p;
 
+    device_route_lock();
     int err = virtio_snd_process_events(_snd.dev);
 
     int tx_avail = 0;
@@ -820,6 +822,7 @@ static int snd_loop_step(vdevice_t *dev, void *p)
     else if (idle_ms < 50)
         idle_ms += 5;
 
+    device_route_unlock();
     usleep(idle_ms * 1000);
     return err;
 }
@@ -870,6 +873,9 @@ int main(int argc, char **argv)
     dev.dev_cntl = snd_dcntl;
     dev.loop_step = snd_loop_step;
 
-    device_run(&dev, mnt_point, FS_TYPE_CHAR, 0666, false);
+    device_route_serial();
+    device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_WRITE | IPC_IO_STREAM |
+            IPC_IO_INLINE | IPC_IO_BORROW | IPC_IO_STAGE);
+    device_run(&dev, mnt_point, FS_TYPE_CHAR, 0666, true);
     return 0;
 }

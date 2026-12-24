@@ -12,13 +12,17 @@ LIB_SOCKET_OBJS = $(ARCH)/src/socket.o $(ARCH)/src/inet_ntoa.o $(ARCH)/src/inet_
 
 SOCKET = $(TARGET_DIR)/lib/libsocket.a
 
-
 $(SOCKET): $(LIB_SOCKET_OBJS)
 	$(AR) rcs $(SOCKET) $(LIB_SOCKET_OBJS)
 	cp -r include/* $(TARGET_DIR)/include
 
-
 clean:
 	rm -f $(LIB_SOCKET_OBJS)
-	rm -f $(SOCKET)
+	rm -f $(SOCKET) $(ARCH)/unixsocktest.o $(ARCH)/unixsocktest
+	rm -f $(ARCH)/servicecheck.o $(ARCH)/servicecheck
 
+$(ARCH)/unixsocktest: $(ARCH)/unixsocktest.o $(SOCKET) $(TARGET_DIR)/lib/libewoksys.a
+	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) -lsocket $(EWOK_LIBC)
+
+$(ARCH)/servicecheck: $(ARCH)/servicecheck.o $(SOCKET) $(TARGET_DIR)/lib/libewoksys.a
+	$(LD) -Ttext=100 $< -o $@ $(LDFLAGS) -lsocket $(EWOK_LIBC)

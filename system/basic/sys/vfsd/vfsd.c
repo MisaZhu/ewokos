@@ -1,3 +1,4 @@
+#include <ewoksys/ipc_router.h>
 /*
  * vfsd.c - virtual file system server: global state init and main loop.
  * See vfsd.h for the module layout and the concurrency model.
@@ -32,6 +33,48 @@ static void vfsd_init(void) {
     }
 }
 
+/* Keep namespace resolution and permissions in vfsd. The packet carries
+ * only the node identity and a bounded, caller-owned output loan. */
+static ipc_endpoint_t listing;
+
+static void* list_loop(void* unused) {
+    (void)unused;
+    ipc_packet_t pkt;
+    for(;;) {
+        int rc = ipc_packet_receive(listing, &pkt);
+        if(rc == IPC_MSG_CLOSED) break;
+        if(rc) { usleep(1000); continue; }
+        ipc_io_header_t h;
+        ipc_borrow_view_t view;
+        pkt.result = -1;
+        if(pkt.env.msg.opcode == IPC_IO_LIST && pkt.length == sizeof(h) &&
+                !ipc_borrow_view(&pkt.env, &view) && view.rights == IPC_BUFFER_RW) {
+            memcpy(&h, pkt.data, sizeof(h));
+            if(h.size == view.size) {
+                uint32_t n;
+                fsinfo_t* kids = vfs_authorized_kids(pkt.env.sender_pid, h.info.node, &n);
+                if(n > view.size / sizeof(*kids)) pkt.result = IPC_IO_OVERFLOW;
+                else if(!n || kids) {
+                    pkt.result = n * sizeof(*kids);
+                    if(n) memcpy(view.addr, kids, pkt.result);
+                }
+                free(kids);
+            }
+        }
+        ipc_packet_reply(&pkt);
+    }
+    return NULL;
+}
+
+static void start_listing(void) {
+    pthread_t thread;
+    if(ipc_endpoint_create(16, &listing)) return;
+    if(ipc_advertise(listing, IPC_IO_LIST | IPC_IO_BORROW) ||
+            pthread_create(&thread, NULL, list_loop, NULL))
+        ipc_endpoint_close(listing);
+    else pthread_detach(thread);
+}
+
 int main(int argc, char** argv) {
     (void)argc;
     (void)argv;
@@ -52,6 +95,7 @@ int main(int argc, char** argv) {
         klog("vfsd: ipc setup refused!\n");
         return -1;
     }
+    start_listing();
 
     while(true) {
         /*

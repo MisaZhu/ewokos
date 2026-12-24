@@ -1,3 +1,5 @@
+#include <ewoksys/usbmsc.h>
+#include <ewoksys/ipc_router.h>
 /*
  * usbhostd: USB HID host daemon on /dev/usb0.
  *
@@ -2556,6 +2558,35 @@ static int __usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
     return bsp_usb_msc_cntl(dev, from_pid, cmd, in, out);
 }
 
+/* Preserve the BSP's existing media checks, command serialization and
+ * caller identity. No physical addresses cross the service boundary. */
+static int usb_blocks(vdevice_t* dev, int pid, void* data, int size, int index, void* p, bool write) {
+    if(size <= 0 || size % 512 || (unsigned)size/512 > USBMSC_MAX_SECTORS ||
+            (uint64_t)(uint32_t)index + size/512 > 0x100000000ULL) return -1;
+    proto_t in, out;
+    PF->init(&in)->addi(&in, index)->addi(&in, size/512);
+    if(write) PF->add(&in, data, size);
+    PF->init(&out);
+    int rc = usb_dev_cntl(dev, pid, write ? USBMSC_CMD_WRITE : USBMSC_CMD_READ, &in, &out, p);
+    if(!rc && !write) {
+        int32_t n = 0;
+        void* bytes = proto_read(&out, &n);
+        if(bytes && n == size) memcpy(data, bytes, size);
+        else rc = -1;
+    }
+    PF->clear(&in);
+    PF->clear(&out);
+    return rc ? -1 : size;
+}
+
+static int usb_block_read(vdevice_t* dev, int pid, void* data, int size, int index, void* p) {
+    return usb_blocks(dev, pid, data, size, index, p, false);
+}
+
+static int usb_block_write(vdevice_t* dev, int pid, const void* data, int size, int index, void* p) {
+    return usb_blocks(dev, pid, (void*)data, size, index, p, true);
+}
+
 static int usb_step(vdevice_t* dev, void* p) {
     uint64_t now = kernel_tic_ms(0);
     bool have_inputs = false;
@@ -2740,6 +2771,12 @@ int main(int argc, char** argv) {
     /* multi-task: synchronous MSC/BT dev_cntl I/O runs on kernel IPC workers
      * under usb_lock, off the ipc_disable main context that previously
      * starved sdfsd rootfs I/O on the shared USB disk and wedged fork. */
+    static const int queries[] = {USB_UVC_CMD_INFO, USB_UVC_CMD_STATS};
+    device_route_queries(queries, sizeof(queries)/sizeof(queries[0]));
+    dev.read_block = usb_block_read;
+    dev.write_block = usb_block_write;
+    device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_INLINE | IPC_IO_QUERY | IPC_IO_USB |
+            IPC_IO_STAGE | IPC_IO_BLOCK | IPC_IO_BLOCK_WRITE | IPC_IO_BORROW);
     _host_dev = &dev;
     if (bsp_usb_set_yield_hook != NULL)
         bsp_usb_set_yield_hook(usb_msc_yield);

@@ -193,8 +193,8 @@ static const char* svc_name(int32_t code) {
         return "semaphore_alloc_count";
     case SYS_SEMAPHORE_GET_COUNT:
         return "semaphore_get_count";
-    case SYS_RESERVED1:
-        return "reserved1";
+    case SYS_IPC_MSG:
+        return "ipc_msg";
     case SYS_CAP_MINT:
         return "cap_mint";
     case SYS_CAP_REVOKE:

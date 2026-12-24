@@ -313,6 +313,7 @@ extern vfs_node_t* vfsd_dup2(int32_t pid, int32_t from, int32_t to,
         driver_close_task_t** pipe_victim);
 extern void vfs_fill_node_fsinfo(vfs_node_t* node, fsinfo_t* out);
 extern int32_t vfs_fill_file_fsinfo(file_t* file, fsinfo_t* out);
+fsinfo_t* vfs_authorized_kids(int pid, uint32_t node_id, uint32_t* num);
 extern fsinfo_t* vfs_get_kids(uint32_t node_id, uint32_t* num);
 
 /* ---- waitq.c ---- */

@@ -1,3 +1,4 @@
+#include <ewoksys/posix_ipc.h>
 /*window list management, focus handling, client events and the
   workspace accept/dirty bookkeeping of the x server*/
 #include <stdlib.h>
@@ -610,11 +611,13 @@ void x_update_commit(x_t* x, xwin_t* win) {
     }
 
     int32_t pid = win->xinfo->update_pid;
-    win->xinfo->update_requested = 0;
     win->xinfo->update_pid = -1;
+    __atomic_store_n(&win->xinfo->update_requested, 0, __ATOMIC_RELEASE);
     __sync_synchronize();
     if(pid >= 0)
         proc_wakeup_by(pid, win->xinfo->win);
+    else if(pid < -1)
+        px_signal(PX_PRESENT, (uint32_t)(-(int64_t)pid-2), PX_READ);
 }
 
 /*release a client that is parked on the shm UPDATE handshake without

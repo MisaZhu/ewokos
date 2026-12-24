@@ -2,6 +2,8 @@
 #define	_SYS_SOCKET_H	
 
 #include <stdint.h>
+#include <sys/uio.h>
+#define SO_TYPE 0x1008
 #include <netinet/in.h>
 
 #define SOL_SOCKET  0xFFFF
@@ -11,13 +13,7 @@
 #define SO_ERROR    0x1007
 #define SO_KEEPALIVE 0x0008
 
-/*
- * Standard recv/send flag constants (Linux values).  The current stack
- * ignores them: sockets are driven non-blocking via fcntl(O_NONBLOCK),
- * there is no SIGPIPE to suppress, and MSG_PEEK is not implemented, so
- * callers must not rely on peek semantics (e.g. lighttpd mod_extforward
- * PROXY-protocol sniffing is left unconfigured).
- */
+/* AF_UNIX supports MSG_PEEK and MSG_DONTWAIT. netd ignores flags. */
 #define MSG_OOB       0x01
 #define MSG_PEEK      0x02
 #define MSG_DONTROUTE 0x04
@@ -119,8 +115,8 @@ struct msghdr {
 #define AF_UNSPEC 0
 #define AF_UNIX   1
 #define AF_INET   2
-/* Address-family constants only: the netd stack is IPv4-only and has no
- * unix-domain transport; code may still reference these in comparisons. */
+#define AF_LOCAL AF_UNIX
+#define PF_UNIX AF_UNIX
 #define AF_INET6  10
 
 
