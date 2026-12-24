@@ -45,6 +45,11 @@ an XWin session. The demo is optional. Omit `snake-install` to skip it.
 See the [project README](../projects/txiki/README.md) for module support,
 network dependencies and additional tests.
 
+For the runtime architecture, capabilities and a guided application
+tutorial built around the Snake demo and the Tetris game, see the wiki
+chapter [35 txiki.js on EwokOS](wiki/35-txiki-js.md)
+([中文](wiki/35-txiki-js.zh.md)).
+
 ### Gaokun3 factory image retest
 
 A freshly flashed Gaokun3 booted build `b294dca8d` and connected to Wi-Fi.
