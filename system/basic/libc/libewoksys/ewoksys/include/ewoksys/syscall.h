@@ -5,7 +5,7 @@
 #include <syscalls.h>
 
 /* origin-kernel keeps the upstream kernel; SYS_IPC_MSG's slot is still
- * SYS_RESERVED1 there. Userland IPC paths are adapted in px_user.c. */
+ * SYS_RESERVED1 there. Userland IPC paths are adapted in posix_ipc.c. */
 #ifndef SYS_IPC_MSG
 #define SYS_IPC_MSG SYS_RESERVED1
 #endif

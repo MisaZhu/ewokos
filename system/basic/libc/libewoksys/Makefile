@@ -23,10 +23,8 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/ewoksys/src/mqueue.o \
 	$(ARCH)/ewoksys/src/aio.o \
 	$(ARCH)/ewoksys/src/ipc_router.o \
-	$(ARCH)/ewoksys/src/ipc_user.o \
 	$(ARCH)/ewoksys/src/ipc_msg.o \
 	$(ARCH)/ewoksys/src/ipc_buffer.o \
-	$(ARCH)/ewoksys/src/px_user.o \
 	$(ARCH)/ewoksys/src/ipc.o \
 	$(ARCH)/ewoksys/src/ipc_serv.o \
 	$(ARCH)/ewoksys/src/signal.o \

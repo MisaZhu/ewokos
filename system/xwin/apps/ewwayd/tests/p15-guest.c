@@ -9,8 +9,6 @@
 #include <sys/wait.h>
 
 #include "../resident-client.h"
-#include <ewoksys/ipc_msg.h>
-#include <ewoksys/ipc_buffer.h>
 static desktop_client_t watch;
 static desktop_state_t s;
 #define CHECK(test) do { if(!(test)) { \
@@ -111,23 +109,23 @@ static int worker(procinfo_t *out) {
 static int rejected(void) {
     procinfo_t p;
     if(worker(&p)!=1) return 0;
-    char name[IPC_NAME_MAX];
+    char name[RES_NAME_MAX];
     const char *start=strstr(p.cmd,"ews.");
     if(!start) return 0;
     size_t n=strcspn(start," ");
     if(n>=sizeof(name)) return 0;
     memcpy(name,start,n); name[n]=0;
-    ipc_conn_t conn;
-    ipc_buffer_t b;
-    if(ipc_connect(name,&conn) || ipc_buffer_alloc(sizeof(resident_page_t),&b)) return 0;
+    uint32_t conn;
+    res_buffer_t b;
+    if(res_connect(name,&conn) || res_buffer_alloc(sizeof(resident_page_t),&b)) return 0;
     memset(b.addr,0,b.size);
-    ewokos_addr_t result=1;
+    uint64_t result=1;
     uint64_t now;
     kernel_tic(NULL,&now);
-    int rc=ipc_lend_mut(conn,RS_MAGIC,b.handle,now+5000000,&result);
+    int rc=res_lend_mut(conn,RS_MAGIC,b.handle,now+5000000,&result);
     int ok=!rc && !result && !((resident_page_t*)b.addr)->state.epoch;
-    ipc_buffer_free(b.handle);
-    ipc_disconnect(conn);
+    res_buffer_free(b.handle);
+    res_disconnect(conn);
     return ok;
 }
 

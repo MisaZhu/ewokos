@@ -5,7 +5,7 @@
 #include "prefs.h"
 #include "native.h"
 #include "lock.h"
-#include <ewoksys/ipc_msg.h>
+#include "resident-client.h"
 #include <ewoksys/proc.h>
 #include <ewoksys/sys.h>
 #include <ewoksys/kernel_tic.h>
@@ -17,8 +17,8 @@ static struct {
     int initialized,enabled,suspended,pid,reaping,failures;
     unsigned requested,active,uuid,sequence;
     uint64_t retry,deadline,pulse,stable;
-    ipc_endpoint_t endpoint;
-    ipc_reply_t loan;
+    uint32_t endpoint;
+    uint64_t loan;
     resident_page_t *page;
     resident_state_t sent,next;
     resident_frame_t frame;
@@ -30,10 +30,10 @@ static struct {
  * loan between frames blocks that process without polling or sharing a
  * writable buffer with another client. Copy before returning the loan. */
 static void shutdown_worker(void) {
-    if(rs.loan) ipc_return_memory(rs.loan,0);
+    if(rs.loan) res_reply_memory(rs.loan,0);
     rs.loan=0;
     rs.page=NULL;
-    if(rs.endpoint) ipc_endpoint_close(rs.endpoint);
+    if(rs.endpoint) res_endpoint_close(rs.endpoint);
     rs.endpoint=0;
     if(rs.pid>1) {
         if(!waitpid(rs.pid,NULL,WNOHANG)) {
@@ -67,9 +67,9 @@ static void failure(uint64_t now,const char *reason) {
 static int start(uint64_t now) {
     int parent=getpid();
     unsigned uuid=proc_get_uuid(parent);
-    char name[IPC_NAME_MAX];
+    char name[RES_NAME_MAX];
     snprintf(name,sizeof(name),"ews.%d.%u",parent,++rs.sequence);
-    if(!uuid || ipc_endpoint_create(4,&rs.endpoint) || ipc_publish(rs.endpoint,name)) return -1;
+    if(!uuid || res_endpoint_create(4,&rs.endpoint) || res_publish(rs.endpoint,name)) return -1;
     int pid=fork();
     if(!pid) {
         char cmd[144];
@@ -111,24 +111,23 @@ static int valid(const resident_draw_t *d) {
 /* One nonblocking receive per tick. A named endpoint is a rendezvous,
  * never proof of identity. Reject unexpected senders before mapping. */
 static int receive_frame(uint64_t now) {
-    ipc_envelope_t env;
-    int rc=ipc_try_receive(rs.endpoint,&env);
-    if(rc==IPC_MSG_AGAIN) return 0;
+    res_env_t env;
+    int rc=res_try_receive(rs.endpoint,&env);
+    if(rc==RES_MSG_AGAIN) return 0;
     if(rc) return -1;
-    ipc_borrow_view_t view;
     if(env.sender_pid!=rs.pid || !env.sender_uuid || (rs.uuid && env.sender_uuid!=rs.uuid) ||
        !proc_check_uuid(rs.pid,env.sender_uuid) || env.msg.opcode!=RS_MAGIC ||
-       env.msg.type!=IPC_MSG_BORROW_MUT || ipc_borrow_view(&env,&view) ||
-       view.size!=sizeof(resident_page_t) || view.rights!=IPC_BUFFER_RW) {
-        if(env.msg.type==IPC_MSG_BORROW || env.msg.type==IPC_MSG_BORROW_MUT)
-            ipc_return_memory(env.reply,0);
-        else if(env.reply) ipc_reply_scalar(env.reply,0);
+       env.msg.type!=RES_MSG_BORROW_MUT ||
+       env.msg.args[1]!=sizeof(resident_page_t) || env.msg.args[3]!=RES_BUFFER_RW) {
+        if(env.msg.type==RES_MSG_BORROW || env.msg.type==RES_MSG_BORROW_MUT)
+            res_reply_memory(env.reply,0);
+        else if(env.reply) res_reply_memory(env.reply,0);
         klog("P15_REJECT\n");
         return 0;
     }
     rs.uuid=env.sender_uuid;
     rs.loan=env.reply;
-    rs.page=view.addr;
+    rs.page=(resident_page_t*)env.msg.args[0];
     resident_frame_t *f=&rs.page->frame;
     if(f->epoch!=rs.sent.epoch || f->modules!=rs.sent.modules || f->count>RS_COMMANDS) return -1;
     if(!f->epoch || f->epoch==rs.frame.epoch) return 0;
@@ -209,10 +208,10 @@ void resident_tick(uint64_t now,int blocked) {
     }
     rs.deadline=now+4000;
     rs.pulse=now+1500;
-    ipc_reply_t reply=rs.loan;
+    uint64_t reply=rs.loan;
     rs.loan=0;
     rs.page=NULL;
-    if(ipc_return_memory(reply,1)) failure(now,"closed");
+    if(res_reply_memory(reply,1)) failure(now,"closed");
 }
 
 void resident_finish(void) { if(rs.pid) shutdown_worker(); }

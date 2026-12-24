@@ -1,5 +1,4 @@
 #include <ewoksys/proc.h>
-#include "px_user.h"
 #include <ewoksys/ipc.h>
 #include <ewoksys/ipc_serv.h>
 #include <ewoksys/vfs.h>
@@ -175,6 +174,8 @@ int proc_getpid_or_raw(int pid) {
         owner = pid;
     return owner;
 }
+
+extern void px_user_fork_parent(int child_pid);
 
 inline int proc_fork(void) {
     int ret = syscall0(SYS_FORK);
