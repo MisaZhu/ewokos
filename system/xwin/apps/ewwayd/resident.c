@@ -148,7 +148,7 @@ static int receive_frame(uint64_t now) {
 }
 
 static int configured(void) {
-    if(!native_mode || !dpi_active()) return 0;
+    if(!native_mode || shell_safe || !dpi_active()) return 0;
     int fd=open("/etc/wayland-p15",O_RDONLY|O_NONBLOCK);
     if(fd<0) return 0;
     char buf[3];

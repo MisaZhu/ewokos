@@ -18,6 +18,20 @@ static inline grect_t intersection(grect_t a,grect_t b) {
     return (grect_t){x,y,r-x,t-y};
 }
 
+/* Split a clipped, positive rectangle around an opaque subrectangle.
+ * The four disjoint strips cover exactly what remains visible. */
+static inline unsigned background_strips(grect_t r,grect_t hole,grect_t out[4]) {
+    grect_t a=intersection(r,hole);
+    if(!a.w) { out[0]=r; return 1; }
+    unsigned n=0;
+    int right=a.x+a.w,bottom=a.y+a.h;
+    if(a.y>r.y) out[n++]=(grect_t){r.x,r.y,r.w,a.y-r.y};
+    if(bottom<r.y+r.h) out[n++]=(grect_t){r.x,bottom,r.w,r.y+r.h-bottom};
+    if(a.x>r.x) out[n++]=(grect_t){r.x,a.y,a.x-r.x,a.h};
+    if(right<r.x+r.w) out[n++]=(grect_t){right,a.y,r.x+r.w-right,a.h};
+    return n;
+}
+
 static inline void damage_add(damage_t *d,grect_t r,int w,int h) {
     if(d->full) return;
     r=intersection(r,(grect_t){0,0,w,h});

@@ -3,7 +3,7 @@
 #include "productivity.h"
 #include "capture.h"
 #define T18(en,zh) (resident_chinese ? (zh):(en))
-static int theme_result;
+static int theme_result,session_result;
 static int clip_page;
 static char formula[25],answer[32];
 static int solved;
@@ -23,6 +23,10 @@ static void tools_show(int page) {
     palette_open(0);
     tool=page;
     redraw=1;
+    if(page==TOOL_SESSION) {
+        session_result=0;
+        klog("P20_MENU open\n");
+    }
     if(page==TOOL_PLUGINS) {
         theme_result=0;
         klog("P19_MENU open\n");
@@ -151,7 +155,49 @@ static void plugin_panel(graph_t *g,int x,int y) {
 }
 
 /* Geometry is shared by painting and hit testing. */
+static void session_command(int op) {
+    if(shell_blocked() || tool!=TOOL_SESSION || restoring) return;
+    int ok=op==1 ? resume_save():op==2 ? recovery_write(resume_file,NULL,0):
+           op==3 ? recovery_write(safe_file,"1\n",2):recovery_write(safe_file,NULL,0);
+    session_result=ok ? op:-1;
+    redraw=1;
+    klog("P20_SESSION op=%d ok=%d\n",op,ok);
+}
+
+static void session_panel(graph_t *g,int x,int y) {
+    const ew_theme_t *t=theme_current();
+    int w=ui_width()>544 ? 520:ui_width()-24,h=278;
+    int left=(ui_width()-w)/2,top=(ui_height()-h)/2;
+    const char *states[]={T18("Save up to 6 apps. No documents or commands.","最多保存六个应用，不保存文档和命令"),
+        T18("Saved for future sessions","已保存到后续会话"),
+        T18("Saved session cleared","已清除保存的会话"),
+        T18("Next session only: native safe mode","下次会话将使用原生安全模式"),
+        T18("Safe mode cancelled","已取消安全模式")};
+    if(g) {
+        ui_round(g,left,top,w,h,t->radius,t->bg);
+        shell_heading(g,left+16,top+16,w-114,T18("Session   Ctrl+Alt+Y","会话   Ctrl+Alt+Y"),18,t->ink);
+        ui_round(g,left+w-90,top+6,80,44,t->radius,t->surface);
+        shell_button(g,left+w-90,top+18,80,T18("Close","关闭"),15,t->ink);
+        shell_body(g,left+16,top+66,w-32,restoring ? T18("Restoring…","正在恢复"):
+            session_result<0 ? T18("Write failed","写入失败"):states[session_result],16,t->ink);
+        shell_body(g,left+16,top+98,w-32,T18("Changes apply at the next login.","更改将在下次登录时生效。"),15,t->muted);
+    } else if(x<left || x>=left+w || y<top || y>=top+h || (x>=left+w-90 && y<top+50)) {
+        tool=0;
+        return;
+    }
+    const char *labels[]={T18("1  Save session","1  保存会话"),T18("2  Forget","2  清除"),
+                          T18("3  Safe once","3  安全模式"),T18("4  Cancel safe","4  取消安全模式")};
+    for(int i=0;i<4;i++) {
+        int bw=(w-16)/2,bx=left+8+(i%2)*bw,by=top+136+(i/2)*62;
+        if(g) {
+            ui_round(g,bx+3,by,bw-6,56,t->radius,t->surface);
+            shell_button(g,bx+3,by+17,bw-6,labels[i],15,t->ink);
+        } else if(x>=bx && x<bx+bw && y>=by && y<by+56) { session_command(i+1); return; }
+    }
+}
+
 static void tools_panel(graph_t *g,int x,int y) {
+    if(tool==TOOL_SESSION) { session_panel(g,x,y); return; }
     if(tool==TOOL_PLUGINS) { plugin_panel(g,x,y); return; }
     const ew_theme_t *t=theme_current();
     int w=ui_width()>584 ? 560:ui_width()-24;
@@ -229,6 +275,7 @@ static int tools_key(unsigned code,unsigned mods) {
     if(code==42 || code==54 || code==29 || code==97 || code==56 || code==100 ||
        code==125 || code==126) return 0;
     if(code==1) { tool=0; redraw=1; }
+    else if(tool==TOOL_SESSION && code>=2 && code<=5) session_command(code-1);
     else if(tool==TOOL_PLUGINS && code>=2 && code<=10) plugin_command(code-1);
     else if(tool==TOOL_MENU && code>=2 && code<=10) tool_choose(code-1);
     else if(tool==TOOL_CLIPS) {

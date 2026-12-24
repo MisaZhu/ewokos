@@ -194,6 +194,9 @@ int native_init(void) {
     if(!native_session() && vfs_get_by_name("/dev/x",&info)!=0) {
         klog("WL_NATIVE uid=%d xdev=absent\n",getuid());
     } else return -1;
+    /* Discovery is not a submission guarantee. The experimental G2D
+     * path only accepts synthetic buffers, never private desktop data. */
+    klog("P20_RENDER backend=cpu g2d_node=%d\n",!vfs_get_by_name("/dev/g2d",&info));
     int split=0;
     json_var_t *config=json_parse_file("/etc/display.json");
     if(config) {

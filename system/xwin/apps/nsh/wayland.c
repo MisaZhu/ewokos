@@ -333,6 +333,12 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         return;
     }
     if(e->type==EWWL_RESIZE || e->type==EWWL_FOCUS || e->type==EWWL_STATE) {
+        /* Desktop state subscribers invalidate their own view in event 4.
+         * A focus transfer alone does not change geometry or pixels; avoid
+         * rebuilding a retained window on every workspace switch. Keep the
+         * conservative redraw for text selections and cancelled gestures. */
+        int layout=e->type!=EWWL_FOCUS || !p11 || !dpi_active() ||
+                   !s->mapped || s->editor || s->contacts || s->down;
         if(e->type==EWWL_RESIZE) s->configured=true;
         if(!s->id && !s->mapped && e->type==EWWL_RESIZE) nsh_stage("configured");
         if(!e->focus && s->focus) {
@@ -349,7 +355,7 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         nsh_desktop_event(s->id,4);
         nsh_desktop_event(s->id,0);
         bind_editor(s);
-        nsh_invalidate(&s->frame,FRAME_LAYOUT);
+        if(layout || s->editor) nsh_invalidate(&s->frame,FRAME_LAYOUT);
         return;
     }
     desktop_dispatch_begin();

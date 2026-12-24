@@ -51,8 +51,9 @@ x: x_sys
 	@$(MAKE) final
 
 # Publish a matched Wayland tree and image through a single release pointer.
-.PHONY: wayland wayland-sd wayland-verify wayland-rollback wayland-prune
-wayland wayland-sd wayland-verify wayland-rollback wayland-prune:
+export WAYLAND_RELEASE
+.PHONY: wayland wayland-sd wayland-verify wayland-update wayland-rollback wayland-prune
+wayland wayland-sd wayland-verify wayland-update wayland-rollback wayland-prune:
 	+@python3 -B wayland_publish.py $@ --arch "$(ARCH)" --fs "$(FS)" --nsh "$(if $(filter yes,$(NSH)),yes,no)" --p17 "$(if $(filter yes,$(P17)),yes,no)" --p15 "$(if $(filter yes,$(P15)),yes,no)" --p12 "$(if $(filter yes,$(P12)),yes,no)" --p11 "$(if $(filter yes,$(P11)),yes,no)" --sdk "$(BUILD_DIR)" --make "$(MAKE)"
 
 platform_headers:

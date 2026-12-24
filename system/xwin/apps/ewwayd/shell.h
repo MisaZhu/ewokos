@@ -1,7 +1,7 @@
 #pragma once
 #include "server.h"
 #include "desktop-api.h"
-extern int native_mode;
+extern int native_mode, shell_safe;
 extern int gk_mode;
 static inline int shell_enabled(void) { return native_mode || gk_mode; }
 void input_child_close(void);

@@ -141,8 +141,29 @@ static graph_t *icon(const char *path,int size) {
     return dst;
 }
 
+/* Resolve static artwork on first use. Missing files are negative-cached
+ * so they do not turn every dock or launcher frame into VFS work. */
+static graph_t *app_icon(unsigned i) {
+    static unsigned char attempted[APP_COUNT];
+    if(i>=APP_COUNT) return NULL;
+    if(!attempted[i]) {
+        attempted[i]=1;
+        char path[96];
+        if(apps[i].resource) {
+            const char *file=strrchr(apps[i].resource,'/');
+            snprintf(path,sizeof(path),"%.*s/icon.png",(int)(file-apps[i].resource),apps[i].resource);
+            icons[i]=icon(path,dp(dpi_active() ? 48:44));
+        }
+        if(!icons[i]) {
+            snprintf(path,sizeof(path),THEME "%s/icon.png",apps[i].icon);
+            icons[i]=icon(path,dp(dpi_active() ? 48:44));
+        }
+    }
+    return icons[i];
+}
+
 static void save_preferences(void) {
-    if(!native_mode) return;
+    if(!native_mode || shell_safe) return;
     unsigned value=theme_saved_dark()<<16;
     for(int i=0;i<DESKTOP_APP;i++) value|=pinned[i]<<i;
     if(services_save(value)) services_notify("Desktop","Preferences not saved");
@@ -218,6 +239,7 @@ static int p11_resources(int app) {
 }
 
 #include "modes.inc"
+#include "recovery.inc"
 static void spaces_init(void);
 static void load_wallpaper(void);
 void shell_init(void) {
@@ -225,17 +247,19 @@ void shell_init(void) {
     if(!lang) lang=getenv("LANG");
     resident_chinese=lang && !strncmp(lang,"zh",2);
     if(!shell_enabled()) return;
-    profile_init();
+    shell_safe=native_mode && recovery_safe();
+    if(!shell_safe) profile_init();
     spaces_init();
     if(p17_enabled()) p17_shortcuts_init();
-    int prefs=native_mode ? prefs_load():-1;
+    if(p17_enabled()) resume_load();
+    int prefs=!native_mode || shell_safe ? -1:p17_enabled() ? migrate_preferences():prefs_load();
     for(int i=0;i<DESKTOP_APP;i++) pinned[i]=prefs<0 ? apps[i].slot!=0:(prefs>>i)&1;
     if(p17_enabled() && prefs<0) pinned[EW_APP_terminal-1]=1;
     if(prefs>=0) {
         panel_theme(prefs&(1<<16));
         klog("SHELL_PREFS_LOADED\n");
     }
-    theme_init(panel_dark());
+    if(!shell_safe) theme_init(panel_dark());
     panel_theme(theme_current()->dark);
     font=font_new("Roboto-Regular",true);
     medium=font_new("Roboto-Medium",true);
@@ -246,7 +270,7 @@ void shell_init(void) {
          regular_cn ? regular_cn->name:"-",chinese ? chinese->name:"-");
     logo=icon("/usr/system/icons/ewok.png",dp(26));
     fsinfo_t st;
-    int external=native_mode;
+    int external=native_mode && !shell_safe;
 #ifdef EWWAYD_GK_NATIVE
     external=external && shell_p4_path;
 #endif
@@ -349,18 +373,8 @@ void shell_init(void) {
             klog("P11_ENTRY %d %s\n",i,ids[i]);
         } else if(!native) continue;
         rows[row_count++]=i;
-        char path[96];
-        if(apps[i].resource) {
-            const char *file=strrchr(apps[i].resource,'/');
-            snprintf(path,sizeof(path),"%.*s/icon.png",(int)(file-apps[i].resource),apps[i].resource);
-            icons[i]=icon(path,dp(dpi_active() ? 48:44));
-        }
-        if(!icons[i]) {
-            snprintf(path,sizeof(path),THEME "%s/icon.png",apps[i].icon);
-            icons[i]=icon(path,dp(dpi_active() ? 48:44));
-        }
     }
-    load_wallpaper();
+    if(!shell_safe) load_wallpaper();
     redraw=1;
     klog("SHELL_READY %dx%d\n",desktop_w,desktop_h);
 }
@@ -398,7 +412,7 @@ static void load_wallpaper(void) {
 }
 
 void shell_theme_refresh(void) {
-    load_wallpaper();
+    if(!shell_safe) load_wallpaper();
     redraw=1;
 }
 
@@ -729,6 +743,7 @@ void shell_tick(uint64_t now) {
     profile_tick(now);
     panel_tick(now);
     policy_tick(now);
+    resume_tick(now);
     /* Focus and text tokens can change during a commit. Defer restoring the
      * covered tile to the main loop, outside the input and map callbacks. */
     static peer_t *inset;
@@ -1023,7 +1038,7 @@ static int space_menu;
 static const char *const layouts[]={"Floating","Tile","Scroll","Smart"};
 
 static void spaces_init(void) {
-    if(!native_mode || space_load(&shell_layout)) {
+    if(!native_mode || shell_safe || space_load(&shell_layout)) {
         memset(&shell_layout,0,sizeof(shell_layout));
         shell_layout.prefs.count=4;
         if(p17_enabled()) {
@@ -1046,6 +1061,8 @@ static void spaces_init(void) {
 
 int shell_default_space(unsigned app) {
     if(!app || app>DESK_APPS) return -1;
+    if(restoring && restore_index<resume.count && resume.item[restore_index].id==app)
+        return resume.item[restore_index].space;
     unsigned home=shell_layout.prefs.home[app-1];
     return home && home<=(unsigned)wm_spaces ? (int)home-1:-1;
 }
@@ -1053,7 +1070,7 @@ int shell_default_space(unsigned app) {
 void shell_space_info(space_prefs_t *prefs) { *prefs=shell_layout.prefs; }
 
 void shell_save_layout(void) {
-    if(!native_mode) return;
+    if(!native_mode || shell_safe) return;
     shell_layout.prefs.count=wm_spaces;
     for(int i=0;i<WM_SPACES;i++) {
         shell_layout.prefs.mode[i]=i<wm_spaces ? wm_modes[i]:0;
@@ -1243,7 +1260,7 @@ static void space_contents(graph_t *g,peer_t **layers,int i,int x,int y,int w,in
 static void toggle_keys(void);
 #include "resident-policy.inc"
 #include "touch.h"
-enum { TOOL_MENU=1,TOOL_CLIPS,TOOL_CALC,TOOL_PLUGINS };
+enum { TOOL_MENU=1,TOOL_CLIPS,TOOL_CALC,TOOL_PLUGINS,TOOL_SESSION };
 static int tool;
 static void tools_show(int page);
 #include "shortcuts.inc"
@@ -1300,9 +1317,9 @@ void shell_paint(graph_t *g) {
             if(!dock[i]) continue;
             int x=mid+dock[i];
             peer_t *p=find_app(i);
-            if(!icons[i]) shell_button(g,x-32,base-8,64,i==1 ? "Calc":apps[i].title,14,ink);
-            if(profile==2) draw_icon(g,icons[i],ui_bounds(x-28,base-30,56,56));
-            else image(g,x-(large ? 24:22),base-(large ? 26:24),icons[i]);
+            if(!app_icon(i)) shell_button(g,x-32,base-8,64,i==1 ? "Calc":apps[i].title,14,ink);
+            if(profile==2) draw_icon(g,app_icon(i),ui_bounds(x-28,base-30,56,56));
+            else image(g,x-(large ? 24:22),base-(large ? 26:24),app_icon(i));
             if(p && p->conn->minimized) {
                 ui_round(g,x-10,base+half-11,8,4,2,0xffcb721b);
                 ui_round(g,x+2,base+half-11,8,4,2,0xffcb721b);
@@ -1325,7 +1342,7 @@ void shell_paint(graph_t *g) {
             int i=page_app(menu_page,r),y=92+r*54;
             if(i<0) break;
             peer_t *p=find_app(i);
-            image(g,30,y,icons[i]);
+            image(g,30,y,app_icon(i));
             shell_label(g,84,y+10,i==6 ? "Activity":apps[i].title,17,ink);
             if(p) ui_round(g,18,y+18,8,8,4,p==focus ? chrome_accent():muted);
             if(i==DESKTOP_APP) continue;
@@ -1348,7 +1365,7 @@ void shell_paint(graph_t *g) {
             shell_heading(g,338,62,180,"RECENT",13,muted);
             for(int r=0;r<recent_count;r++) {
                 int i=recent[r],y=92+r*54;
-                image(g,330,y,icons[i]);
+                image(g,330,y,app_icon(i));
                 shell_label(g,382,y+10,i==6 ? "Activity":apps[i].title,14,ink);
             }
         }

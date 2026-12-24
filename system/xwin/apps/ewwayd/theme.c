@@ -319,6 +319,9 @@ int theme_plugin_set(unsigned accent) {
 }
 
 int theme_action(unsigned op,unsigned id) {
+#ifndef EW_PREFS_HOST_TEST
+    if(shell_safe) return 0;
+#endif
     config_t next=saved;
     ew_theme_t t;
     switch(op) {

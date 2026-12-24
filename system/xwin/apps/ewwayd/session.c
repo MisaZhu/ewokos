@@ -1,4 +1,7 @@
 #include "state.h"
+#include "snapshot-cache.h"
+
+snapshot_cache_t resize_spare;
 #include "shell.h"
 #include <ewoksys/kernel_tic.h>
 
@@ -40,6 +43,10 @@ void session_trace(const char *event,connection_t *c) {
 }
 
 static int allowed(connection_t *c,usage_t u) {
+    /* The spare must never displace a live mapping or exceed the
+     * aggregate budget, even during an allocate-before-free resize. */
+    if(u.images+resize_spare.bytes>IMAGE_BYTES ||
+       u.maps+u.images+resize_spare.bytes>TOTAL_BYTES) snapshot_trim(&resize_spare);
     if(u.maps<=MAP_BYTES && u.images<=IMAGE_BYTES && u.maps+u.images<=TOTAL_BYTES) return 1;
     session_trace("limit",c);
     shell_limit();

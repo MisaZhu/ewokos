@@ -444,6 +444,7 @@ void scene_clip(graph_t *g,grect_t r) {
     peer_t *layers[CLIENTS];
     wm_layers(layers);
     int start=0,covered=0;
+    grect_t hole={0};
 #ifndef EW_P5_FULL
     /* A fully opaque surface covering this entire damaged rectangle
      * makes the background and every lower layer irrelevant. */
@@ -452,11 +453,18 @@ void scene_clip(graph_t *g,grect_t r) {
         if(!scene_visible(p) || !p->conn->opaque) continue;
         grect_t a=intersection(r,(grect_t){p->x,p->y,visible_width(p),visible_height(p)});
         if(a.w==r.w && a.h==r.h) { start=i; covered=1; break; }
+        if(a.w*a.h>hole.w*hole.h) hole=a;
     }
 #endif
     if(!covered) {
         if(shell_enabled()) {
-            if(r.w==g->w && r.h==g->h) shell_background(g);
+            /* Even a tiled window that misses the bar or Dock can hide
+             * most wallpaper reads. Leave small regions on the fast path. */
+            if(hole.w*hole.h>=65536) {
+                grect_t strips[4];
+                unsigned n=background_strips(r,hole,strips);
+                for(unsigned j=0;j<n;j++) shell_restore(g,strips[j]);
+            } else if(r.w==g->w && r.h==g->h) shell_background(g);
             else shell_restore(g,r);
         } else graph_fill_rect(g,r.x,r.y,r.w,r.h,0xff162435);
     }

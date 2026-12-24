@@ -1,4 +1,5 @@
 """Run with python3 -B test_wayland_publish.py. Only temporary fixtures change."""
+import json
 import os
 import shutil
 import subprocess
@@ -6,6 +7,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import wayland_publish as wl
 
@@ -141,6 +143,59 @@ class ReleaseTest(unittest.TestCase):
         self.publish('wayland-rollback')
         self.assertEqual(old, self.current.resolve())
         self.publish('wayland-verify')
+
+    def update(self, name):
+        wl.publish(SimpleNamespace(target='wayland-update', arch='test', release=name), self.store)
+
+    def test_update(self):
+        self.publish()
+        first = os.readlink(self.current)
+        self.publish()
+        second = os.readlink(self.current)
+        self.publish()
+        third = os.readlink(self.current)
+        for name in ('', '../'+first, first+'/rootfs', 'current', 'release-lost'):
+            with self.assertRaises(RuntimeError):
+                self.update(name)
+        with patch.object(wl.shutil, 'disk_usage', return_value=SimpleNamespace(free=0)):
+            with self.assertRaisesRegex(RuntimeError, 'insufficient update space'):
+                self.update(first)
+        real = os.replace
+
+        def fail(src, dst):
+            if dst == self.current:
+                raise OSError('injected switch failure')
+            return real(src, dst)
+
+        with patch.object(wl.os, 'replace', side_effect=fail):
+            with self.assertRaisesRegex(OSError, 'injected switch failure'):
+                self.update(first)
+        self.assertEqual((os.readlink(self.current), os.readlink(self.previous)), (third, second))
+        self.assertFalse((self.store/'switch.json').exists())
+        self.update(first)
+        self.assertEqual((os.readlink(self.current), os.readlink(self.previous)), (first, third))
+        self.publish('wayland-rollback')
+        self.assertEqual((os.readlink(self.current), os.readlink(self.previous)), (third, first))
+
+    def test_switch_interruption(self):
+        self.publish()
+        first = os.readlink(self.current)
+        self.publish()
+        second = os.readlink(self.current)
+        journal = self.store/'switch.json'
+        intent = json.dumps(dict(old=second, new=first, prior=first))
+        # Interrupted before current changed. Recover the previous slot.
+        wl.point(self.previous, second)
+        journal.write_text(intent)
+        self.publish('wayland-verify')
+        self.assertFalse(journal.exists())
+        self.assertEqual(os.readlink(self.previous), first)
+        # Interrupted after current changed. Finish the matching rollback slot.
+        wl.point(self.current, first)
+        journal.write_text(intent)
+        self.publish('wayland-verify')
+        self.assertFalse(journal.exists())
+        self.assertEqual(os.readlink(self.previous), second)
 
     def test_publish(self):
         self.publish()

@@ -277,9 +277,88 @@ def point(link, target):
         os.replace(new, link)
 
 
+def release_name(value):
+    return isinstance(value, str) and re.fullmatch(r'(?:release|import)-[A-Za-z0-9_-]+', value)
+
+
+def preflight(store, dest):
+    """Check free space for the rootfs extraction used by verify(), not a new SD."""
+    root = dest / 'rootfs'
+    require(root.is_dir() and not root.is_symlink(), 'missing release tree')
+    require(all(not (dest / name).is_symlink() for name in ('root.img', 'manifest.json')),
+            'linked release artifacts')
+    require((dest / 'manifest.json').is_file(), 'missing release manifest')
+    require(not (dest / 'root.img').exists() or (dest / 'root.img').is_file(), 'invalid image')
+    stats = os.statvfs(store)
+    block = max(stats.f_frsize, 4096)
+    need = 16 * 1024 * 1024
+    count = 16
+    if (dest / 'root.img').exists():
+        for entry in root.rglob('*'):
+            require(not entry.is_symlink(), 'linked release entry')
+            need += max(block, (entry.stat().st_size + block - 1) // block * block)
+            count += 1
+    require(shutil.disk_usage(store).free >= need, f'insufficient update space, need {need} bytes')
+    require(not stats.f_files or stats.f_favail >= count, 'insufficient update inodes')
+
+
+def recover_switch(store):
+    """The current pointer is the commit point. Repair an interrupted pair."""
+    journal = store / 'switch.json'
+    if not journal.exists():
+        return
+    require(journal.is_file() and not journal.is_symlink(), 'invalid switch journal')
+    txn = json.loads(journal.read_text())
+    old, new, prior = txn['old'], txn['new'], txn['prior']
+    require(release_name(old) and release_name(new) and (prior is None or release_name(prior)),
+            'invalid switch names')
+    active = os.readlink(store / 'current')
+    require(active in (old, new), 'unexpected active release during recovery')
+    wanted = prior if active == old else old
+    previous = store / 'previous'
+    if wanted is None:
+        if previous.is_symlink():
+            previous.unlink()
+    else:
+        folder = store / wanted
+        require(folder.is_dir() and not folder.is_symlink(), 'missing recovery release')
+        if not previous.is_symlink() or os.readlink(previous) != wanted:
+            point(previous, wanted)
+    journal.unlink()
+
+
+def switch(store, new, with_image):
+    current, previous = store / 'current', store / 'previous'
+    old = os.readlink(current)
+    prior = os.readlink(previous) if previous.is_symlink() else None
+    require(release_name(new) and release_name(old) and (not prior or release_name(prior)),
+            'invalid release name')
+    require(new != old, 'release already active')
+    candidate = store / new
+    require(candidate.is_dir() and not candidate.is_symlink(), 'missing release')
+    require(with_image == (candidate / 'root.img').is_file(),
+            'update changes published image layout')
+    preflight(store, candidate)
+    verify(candidate)
+    # Write intent first. A failure before the last os.replace leaves the
+    # verified running desktop selected; a later invocation can repair previous.
+    with tempfile.TemporaryDirectory(dir=store) as tmp:
+        intent = Path(tmp) / 'switch.json'
+        intent.write_text(json.dumps(dict(old=old, new=new, prior=prior)))
+        os.replace(intent, store / 'switch.json')
+    try:
+        point(previous, old)
+        point(current, new)
+    finally:
+        recover_switch(store)
+    print('Wayland selected', new, 'rollback', old)
+
+
 def publish(args, store):
     current, previous = store / 'current', store / 'previous'
+    recover_switch(store)
     for link in (current, previous):
+        require(not link.exists() or link.is_symlink(), f'unmanaged pointer {link}')
         if link.is_symlink():
             require(link.resolve(strict=True).parent == store.resolve(), f'unmanaged release {link}')
     if args.target == 'wayland-prune':
@@ -302,12 +381,24 @@ def publish(args, store):
                         f'bad published link {path}')
         verify(current)
         return
-    if args.target == 'wayland-rollback':
-        verify(previous)
-        old, new = os.readlink(current), os.readlink(previous)
-        point(current, new)
-        point(previous, old)
-        print('Wayland restored', new)
+    if args.target in ('wayland-update', 'wayland-rollback'):
+        require(current.is_symlink(), 'no active desktop')
+        for path, name in paths.items():
+            if path.is_symlink() or path.exists() or (current / name).exists():
+                require(path.is_symlink() and os.readlink(path) == str(current / name),
+                        f'bad published link {path}')
+        if args.target == 'wayland-update':
+            new = args.release
+            require(release_name(new) and new.startswith('release-'), 'invalid update release')
+            # Never discard the last good rollback slot for a broken current.
+            require(image.is_symlink() == (current / 'root.img').is_file(),
+                    'incomplete current image layout')
+            preflight(store, current)
+            verify(current)
+        else:
+            require(previous.is_symlink(), 'no rollback release')
+            new = os.readlink(previous)
+        switch(store, new, image.is_symlink())
         return
     for path, name in paths.items():
         if path.is_symlink():
@@ -351,9 +442,10 @@ def publish(args, store):
 
 def main():
     args = argparse.ArgumentParser()
-    args.add_argument('target', choices=('wayland', 'wayland-sd', 'wayland-verify', 'wayland-rollback', 'wayland-prune'))
+    args.add_argument('target', choices=('wayland', 'wayland-sd', 'wayland-verify', 'wayland-update', 'wayland-rollback', 'wayland-prune'))
     for name in ('arch', 'fs', 'sdk', 'nsh', 'make'):
         args.add_argument('--' + name, required=True)
+    args.add_argument('--release', default=os.environ.get('WAYLAND_RELEASE', ''))
     args.add_argument('--p17', choices=('yes', 'no'), default='no')
     args.add_argument('--p15', choices=('yes', 'no'), default='no')
     args.add_argument('--p12', choices=('yes', 'no'), default='no')

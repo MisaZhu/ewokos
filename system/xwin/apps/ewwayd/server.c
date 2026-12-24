@@ -2,6 +2,7 @@
 #include "lock.h"
 #include "services.h"
 #include "state.h"
+#include "snapshot-cache.h"
 #include "native.h"
 #ifndef EWWAYD_LEGACY
 #include "session-query.h"
@@ -471,14 +472,25 @@ static int commit(peer_t *p) {
         if(resize) {
             unsigned bytes=b->w*b->h*4;
             CHECK(session_budget(c,bytes,0));
-            word *copy=malloc(bytes);
+            word *copy=native_mode ? snapshot_take(&resize_spare,bytes):NULL;
+#ifdef EW_P5_TRACE
+            if(!copy) frame_allocs++;
+            else klog("P20_REUSE bytes=%u\n",bytes);
+#endif
+            if(!copy) {
+                copy=malloc(bytes);
+                if(!copy && resize_spare.pixels) {
+                    snapshot_trim(&resize_spare);
+                    copy=malloc(bytes);
+                }
+            }
             CHECK(copy);
             if(!first) scene_damage_window(p);
-            free(c->pixels);
+            if(native_mode) snapshot_keep(&resize_spare,c->pixels,old_w*old_h*4,kernel_tic_ms(0));
+            else free(c->pixels);
             c->pixels=copy;
             p->w=b->w; p->h=b->h;
 #ifdef EW_P5_TRACE
-            frame_allocs++;
             session_trace("snapshot",c);
 #endif
         }
@@ -1055,7 +1067,9 @@ static void iterate(xwin_t *w) {
     if(native_mode && native_sleeping()) enabled=0;
 #endif
     if(enabled && now>=next_frame) {
-        int presented=1;
+        /* An idle scheduler has no outstanding presentation deadline.
+         * Start the next burst immediately rather than ticking at 60 Hz. */
+        int presented=1,scheduled=!!redraw;
         if(redraw) {
             if(w) xwin_repaint(w);
 #ifndef EWWAYD_LEGACY
@@ -1069,6 +1083,7 @@ static void iterate(xwin_t *w) {
                 if(presented) for(unsigned j=0;j<CALLBACKS;j++) {
                     callback_t *cb=&c->frames[j];
                     if(cb->id && cb->committed) {
+                        scheduled=1;
                         done(&c->peer,&cb->id,(word)now);
                         cb->committed=0;
                     }
@@ -1082,10 +1097,12 @@ static void iterate(xwin_t *w) {
                 queue(&c->peer,c->peer.id[EW_WINDOW],0,(word[]){c->peer.id[TOP],c->minimized},2);
             }
             if(c->popup.frame && c->popup.pixels) {
+                scheduled=1;
                 done(&c->peer,&c->peer.id[POP_FRAME],(word)now);
                 c->popup.frame=0;
             }
             if(!c->frames[0].id) continue;
+            scheduled=1;
             if(scene_occluded(&c->peer)) {
                 if(now<c->callback_deadline) continue;
                 c->callback_deadline=now+100;
@@ -1100,7 +1117,7 @@ static void iterate(xwin_t *w) {
             }
             memset(c->frames+pending,0,(CALLBACKS-pending)*sizeof(callback_t));
         }
-        next_frame=now+16;
+        next_frame=scheduled ? now+16:0;
     }
 #ifndef EWWAYD_LEGACY
     if(native_mode) desktop_publish();
@@ -1174,9 +1191,12 @@ static void wait_native(unsigned idle) {
         watch[n++]=(struct pollfd){.fd=c->fd,.events=POLLIN|(c->queued ? POLLOUT:0)};
     }
     for(unsigned i=0;i<CLIENTS;i++) {
-        if(clients[i].frames[0].id || clients[i].popup.frame) pending=1;
+        connection_t *c=&clients[i];
+        if(c->popup.frame && c->popup.pixels) pending=1;
+        if((c->pixels || c->assigned>=ROLE_DRAG) &&
+           c->frames[0].id && c->frames[0].committed) pending=1;
     }
-    int timeout=idle>=32 ? 12:4;
+    int timeout=idle>=32 ? 24:4;
     uint64_t now=kernel_tic_ms(0);
     if(native_sleeping()) { pending=0; timeout=40; }
     if(pending && next_frame<=now) return;
@@ -1196,6 +1216,8 @@ static int direct_session(void) {
     for(;;) {
         activity=0;
         native_poll();
+        if(resize_spare.pixels && (native_sleeping() || lock_active() ||
+           kernel_tic_ms(0)>=resize_spare.expires)) snapshot_trim(&resize_spare);
         if(services_tick() && !lock_active()) redraw=1;
         if(redraw) activity=1;
         iterate(NULL);
