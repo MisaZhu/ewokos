@@ -560,6 +560,14 @@ void native_poll(void) {
         if(ox!=mx || oy!=my) move_cursor();
         xevent_t e={.type=XEVT_MOUSE,.state=m.state};
         e.value.mouse.x=mx; e.value.mouse.y=my;
+        /* QEMU's virtio moused keeps the XWin convention: a positive
+         * REL_WHEEL is named DOWN there, although the wheel moved up.
+         * Normalize only this adapter; HID/Gaokun and horizontal wheel
+         * events already use the Wayland convention. */
+#ifdef EWWAYD_VIRTIO_MOUSE
+        if(m.button==MOUSE_BUTTON_SCROLL_UP)m.button=MOUSE_BUTTON_SCROLL_DOWN;
+        else if(m.button==MOUSE_BUTTON_SCROLL_DOWN)m.button=MOUSE_BUTTON_SCROLL_UP;
+#endif
         e.value.mouse.button=m.button;
         input_native(&e);
     }

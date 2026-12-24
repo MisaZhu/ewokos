@@ -40,6 +40,10 @@ int main() {
     Viewport view{1,100};
     assert(view.scroll(INT32_MAX) && view.offset==100 && !view.scroll(1));
     assert(view.scroll(INT32_MIN) && view.offset==0);
+    assert(view.coast(1000,16)==920 && view.offset==16);
+    assert(view.coast(1000,101)==0 && view.offset==16);
+    assert(view.coast(INT32_MAX,16)==0 && view.offset==100);
+    assert(view.coast(INT32_MIN,16)==0 && view.offset==0);
     auto last=Band::visible(4096,100,900,INT32_MAX);
     assert(last.first==4081 && last.end==4096 && last.offset==408700);
     auto mid=Band::visible(4096,100,901,4001);

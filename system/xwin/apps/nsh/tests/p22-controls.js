@@ -8,7 +8,7 @@ if(!app) {
   console.log("PASS P22 virtual list and native editor composition, selection and focus");
   return;
 }
-let list,target,drawn;
+let list,target;
 Object.assign(globalThis,{
   nativeWayland:true,p12Scale:200,p12Font:100,p12Touch:true,p12Active:true,
   nativeLog(){},nativeMeasure:(size,s)=>[...s].length*20,
@@ -33,7 +33,7 @@ Object.assign(globalThis,{
     assert.equal(op,0);
     return [from,to,from,from];
   },
-  nativeFitsText:()=>true,
+  nativeFitsText:s=>Buffer.byteLength(s)<=65535,
   nativeTextLines(value){
     const rows=[];
     let i=0;
@@ -68,14 +68,29 @@ frame();
 keyEvent(19,true,true,false);
 keyEvent(19,false,true,false);
 assert.equal(nshCopyText(),"d");
+for(const invalid of ["","\0","\ud800","中".repeat(22000)]) {
+  nshCommit(invalid,0);
+  assert.equal(nshCopyText(),"d");
+  assert.equal(list[target].value,"ab中🙂d");
+}
+list[target].props.readOnly=true;
+nshCommit("x",0);
+nshCommit("",1);
+assert.equal(nshCopyText(),"d");
+list[target].props.readOnly=false;
+list[target].props.maxLength=1;
+nshCommit("too long",0);
+assert.equal(nshCopyText(),"d");
+delete list[target].props.maxLength;
 nshCommit("ef",0);
 frame();
 assert.equal(nshCopyText(),"ab中🙂ef");
 nshCommit("",2);
-nshCommit("中文\nabc",0);
+nshCommit("中文\t\r\nabc",0);
+assert.equal(nshCopyText(),"中文\t\nabc");
 frame();
 const text=()=>list.items[target][13].lines.map(l=>l[4]);
-assert.deepEqual(text(),["中文","abc"]);
+assert.deepEqual(text(),["中文    ","abc"]);
 assert.equal(nshEditor(),token);
 nshCommit("",2);
 nshCommit("a\n".repeat(300),0);

@@ -20,6 +20,16 @@ struct Viewport {
         offset=next;
         return true;
     }
+    // Pixels/second. Integrate with bounded elapsed time and friction so a
+    // delayed frame never jumps across a whole document after a resume.
+    int coast(int velocity,int elapsed) {
+        if(elapsed<=0 || elapsed>100 || velocity==0)return 0;
+        int ms=clamp(elapsed,40);
+        int speed=velocity>12000?12000:velocity<-12000?-12000:velocity;
+        int step=(speed*ms+(speed>0?500:-500))/1000;
+        if(!step || !scroll(step) || offset==0 || offset==limit)return 0;
+        return speed*(100-ms/2)/100;
+    }
 };
 
 // Fixed-height row model. The trailing index is exclusive. No per-item storage.
