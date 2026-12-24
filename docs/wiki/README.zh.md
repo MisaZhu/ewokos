@@ -108,6 +108,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [18 EwokOS 常用库](18-libs.zh.md) | 基础库/图形库/窗口库/网络库速查；“我想干什么→用哪个库”对照表 | `system/*/libs/` |
 | [19 EwokOS 扩展库](19-extra-libs.zh.md) | `projects`（SDL2/litehtml/portablegl/imgui/ffmpeg/widget++ 扩展控件）等选装库；原 `sw.extra` 已移除，curses 现为核心 gui 库 | `projects/` |
 | [25 运行时动态加载（dlopen）](25-dlopen.zh.md) | 为什么静态操作系统没有 `ld.so`；三部件设计——具备真正 W^X 的内核匿名窗口 + 缓存同步系统调用、`libdl` ELF 加载器、编译期生成的宿主 ABI 导出表；对象图、作用域与搜索路径；构建插件；`dltest` 自测 | `system/basic/libs/dl/`、`kernel/kernel/src/mm/mmu.c` |
+| [35 内核 IPC 扩展：邮箱、受管内存、POSIX IPC 与调度器集成](35-kernel-ipc.zh.md) | 纯内核迁移自 `gaokun3-desktop-v0.1.0`：增量式 `SYS_IPC_MSG` ABI；有界邮箱、票据、截止时间、取消、等待集合、数据包服务、能力传递与内存所有权；受管按页 IPC 缓冲区与借用/转移/注册区域/DMA 固定；内核 POSIX IPC 后端（消息队列、本地套接字、AIO 事件）；调度/锁/IRQ 集成（AArch64 寄存器会合、读者钉住、优先级继承与 CPU 预算、每核系统调用计数、本地定时器与空闲退避）；逐文件目的、限制、验证结果以及未迁移的 libc/驱动/测试/文档配套清单 | `kernel/kernel/src/{mailbox,posix_ipc,proc,svc,irq,system,ipc}.c`、`kernel/kernel/src/mm/{ipc_buffer,mmu}.c`、`kernel/kernel/include/ipc_msg.h`、`porting.qemu/kernel/bsp/` |
 
 ### 第 6 部分：GPU 与计算
 
