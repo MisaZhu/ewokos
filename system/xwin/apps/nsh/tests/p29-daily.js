@@ -80,6 +80,7 @@ if(app==="calc"){
   key("t");key("1");assert.match(clipboard,/^#[0-9A-F]{6}$/);
   assert.notEqual(clipboard,"#E24555");
   const expected=clipboard;
+  assert.equal(list.filter(n=>n.props.style?.borderWidth===3&&n.props.style?.width===12).length,1);
   clipboard="";tap("Copy");assert.equal(clipboard,expected);
   tap("Theme");key("c");assert.equal(clipboard,"#E24555");
 }
