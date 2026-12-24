@@ -65,7 +65,7 @@ static bool can_quit(const procinfo_t *p, int uid, int self) {
         strncmp(p->cmd,"/apps/activity/",15) && strncmp(p->cmd,"/apps/xfinder/",14) &&
         !strstr(p->cmd,"/apps/activity/res/App.tsx") &&
         !strstr(p->cmd," --activity") && !strstr(p->cmd," --p11 desktop") &&
-        strncmp(p->cmd,"/apps/ewwayd/",13);
+        !strstr(p->cmd," --resident") && strncmp(p->cmd,"/apps/ewwayd/",13);
 }
 
 static JSValue activity_quit(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
