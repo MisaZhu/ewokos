@@ -13,7 +13,10 @@ static JSValue wifi(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv
     else if(action==2) {
         char ssid[33];
         if(argc!=3 || arg(ctx,argv[1],ssid,sizeof(ssid)) ||
-           arg(ctx,argv[2],field,64)) return JS_ThrowRangeError(ctx,"Invalid credentials");
+           arg(ctx,argv[2],field,64)) {
+            wipe(field,sizeof(field));
+            return JS_ThrowRangeError(ctx,"Invalid credentials");
+        }
         int i=0;
         while(i<count && strcmp(ssid,list[i].ssid)) i++;
         if(i==count || !available) strcpy(status,"Network no longer available");
@@ -28,6 +31,7 @@ static JSValue wifi(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv
     STR(out,"state",state);
     STR(out,"address",address);
     NUM(out,"available",available);
+    NUM(out,"pending",*pending!=0);
     for(int i=0;i<count;i++) {
         JSValue row=JS_NewObject(ctx);
         STR(row,"ssid",list[i].ssid);
