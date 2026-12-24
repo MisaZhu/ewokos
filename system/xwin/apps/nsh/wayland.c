@@ -243,6 +243,9 @@ static int keyboard(surface_t *s,const ewwl_event_t *e) {
         [96]=13,[97]=17,[103]=5,[105]=19,[106]=4,[108]=24,[111]=127
     };
     if(e->code<0 || e->code>=128) return 0;
+    int terminal=p11 && !strcmp(p11->key,"terminal");
+    if(terminal && (e->code==104 || e->code==109))
+        return key(s,e->code==104 ? 259:260,e->down,e->mods);
     // Distinguish the physical Delete key from the legacy DEL/Backspace.
     if(s->editor && (e->code==102 || e->code==107 || e->code==111))
         return key(s,e->code==102?256:e->code==107?257:258,e->down,e->mods);
@@ -253,7 +256,10 @@ static int keyboard(surface_t *s,const ewwl_event_t *e) {
         return ch ? key(s,ch,0,e->mods):0;
     }
     int ch=ewwl_printable(e->code,e->mods);
-    if(e->mods&EWWL_CTRL) {
+    if(terminal && (e->mods&EWWL_CTRL)) {
+        // A terminal owns its control characters and Shift+Ctrl clipboard.
+        ch=ewwl_printable(e->code,e->mods&~EWWL_CTRL);
+    } else if(e->mods&EWWL_CTRL) {
         if(e->code==30 && s->editor) return nsh_wl_edit("",2);
         if(e->code==47 && !s->pasting && s->editor)
             s->pasting=ewwl_paste(s->window)==0;
@@ -391,7 +397,11 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         break;
     case EWWL_BUTTON:
         s->pasting=false;
-        if(e->code==273 && !e->down) nsh_desktop_event(s->id,3);
+        if(e->code==273 && !e->down) {
+            if(p11 && !strcmp(p11->key,"terminal"))
+                changed=nsh_wl_gesture(1,e->x,e->y,0,0);
+            else nsh_desktop_event(s->id,3);
+        }
         if(e->code!=272) break;
         if(e->down) {
             s->down=true;

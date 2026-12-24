@@ -18,6 +18,7 @@ Object.assign(globalThis,{
   nativeModule:name=>fs.readFileSync(__dirname+"/../res/p11/"+name,"utf8"),
   nativeDaily(action){return action==="home"?"/home/misa":null;}
 });
+if(app==="terminal")require("./p26-terminal-mock");
 delete globalThis.setInterval;
 delete globalThis.setTimeout;
 for(const file of ["compiler","api","base","runtime"])require("../res/"+file+".js");
@@ -25,6 +26,10 @@ loadApp(nativeModule(app+".tsx"),app+".tsx");
 function frame(){
   render(1440,1080);
   target=list.find(n=>n.type==="Input").id;
+  if(app==="terminal"){
+    const items=list.filter(n=>n.props.__ptyRow||n.props.__pty).map(n=>list.items[n.id][13]);
+    return {lines:items.flatMap(p=>p.lines),rects:items.flatMap(p=>p.rects)};
+  }
   return list.items[target][13];
 }
 const t={id:3,dark:1,bg:0xff000000,surface:0xff121212,ink:0xffffffff,muted:0xffeeeeee,
@@ -48,11 +53,12 @@ assert.equal(nshCopyText(),"Aé中");
 nshCommit("",2);
 paint=frame();
 assert(has(t.selection));
-assert(paint.lines.some(l=>l[3]===t.on_accent && l[4]==="Aé中"));
+if(app==="terminal")assert.equal(paint.lines.filter(l=>l[3]===t.on_accent).map(l=>l[4]).join(""),"AAéé中中");
+else assert(paint.lines.some(l=>l[3]===t.on_accent && l[4]==="Aé中"));
 p16ThemeChanged({...t,id:1,selection:0xff075641});
 paint=frame();
 assert(has(0xff075641));
 nshCommit("保留",0);
 frame();
-assert.equal(nshCopyText(),"保留");
+assert.equal(nshCopyText(),app==="terminal"?"Aé中保留":"保留");
 assert.equal(nshEditor(),token);
