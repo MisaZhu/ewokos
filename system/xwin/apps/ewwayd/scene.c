@@ -176,7 +176,7 @@ static peer_t *locate(int x,int y,int *part) {
         }
         int u=x-p->x,v=y-p->y;
         int width=visible_width(p),height=visible_height(p);
-        if(u<0 || u>=width || v < -title_height() || v>=height) continue;
+        if(u<0 || u>=width || v < -(p->conn->mode==WM_TILED ? tile_title_height():title_height()) || v>=height) continue;
         if(wm_modal(p)!=p) *part=BLOCKED;
         else if(p->conn->mode==WM_FULL) {
             if(v<0 || !contains(&p->conn->input_region,u,v)) *part=BLOCKED;
@@ -195,6 +195,12 @@ static peer_t *locate(int x,int y,int *part) {
     }
     return NULL;
 }
+peer_t *p17_hit_title(int x,int y) {
+    int part;
+    peer_t *p=locate(x,y,&part);
+    return part==BAR ? p:NULL;
+}
+
 /* A held finger may highlight a control. Activation still requires a
  * confirmed single tap, and feedback never changes focus or input state. */
 static peer_t *highlight;
@@ -397,11 +403,13 @@ int desktop_mouse(int x,int y,int down) {
             if(y<=head.y+edge || left || right) {
                 edge_preview=head;
                 edge_preview.y+=top_margin();
-                edge_preview.h-=top_margin()+dock_margin();
-                if(y>head.y+edge) {
+                edge_preview.h-=top_margin()+(head.y+head.h==desktop_h ? dock_margin():0);
+                if(y>head.y+edge && !wm_snap_pair(grab,wm_output_at(x),left ? WM_LEFT:WM_RIGHT,&edge_preview)) {
                     if(left) edge_preview.w/=2;
                     else { edge_preview.x+=head.w/2; edge_preview.w-=head.w/2; }
                 }
+                if(p17_enabled()) klog("P17_SNAP preview=%d x=%d w=%d\n",
+                    y<=head.y+edge ? WM_MAX:left ? WM_LEFT:WM_RIGHT,edge_preview.x,edge_preview.w);
                 redraw=1;
             }
         }
@@ -414,7 +422,8 @@ int desktop_mouse(int x,int y,int down) {
             int mode=y<=r.y+edge ? WM_MAX:x<=r.x+edge ? WM_LEFT:x>=r.x+r.w-edge-1 ? WM_RIGHT:WM_NORMAL;
             if(mode) {
                 peer_t *p=grab;
-                wm_layout(p,mode,head);
+                if(!wm_snap_pair(p,head,mode,NULL)) wm_layout(p,mode,head);
+                if(p17_enabled()) klog("P17_SNAP commit=%d\n",mode);
                 if(drag_start.w) p->conn->normal=drag_start;
             }
         }
@@ -466,9 +475,11 @@ void scene_clip(graph_t *g,grect_t r) {
             popup_paint(p,g);
             continue;
         }
-        if(!fullscreen && (!covered || i!=start) && dpi_active()) {
+        int decorated=!fullscreen && (!covered || i!=start) &&
+                      (p->conn->mode!=WM_TILED || !p17_titles_hidden());
+        if(decorated && dpi_active()) {
             paint_title(g,p,width);
-        } else if(!fullscreen && (!covered || i!=start)) {
+        } else if(decorated) {
             if(shell_enabled()) {
                 title_frame(g,p,width,TITLE,height+TITLE);
                 if(width>=TITLE) graph_fill_circle(g,right-12,y-12,8,0xffd45757);

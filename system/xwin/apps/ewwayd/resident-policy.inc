@@ -30,7 +30,7 @@ void shell_resident_state(resident_state_t *s) {
     s->width=ui_width();
     s->height=ui_height();
     s->bar=bar_height();
-    s->dock=dpi_active() ? 88:96;
+    s->dock=profile==2 ? 100:dpi_active() ? 88:96;
     s->overlay=overlay_module();
     s->page=palette.page;
     s->selected=palette.selected;

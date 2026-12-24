@@ -57,13 +57,13 @@ void panel_close(void) {
 /* Reserve the P7 input controls at the far right. On compact desktops only
  * show the clock and unread marker here. The panel always has all values. */
 static int bar_width(void) {
-    int available=ui_width()-248-(ui_width()>=976 ? 674:ui_width()>=752 ? 474:ui_width()>=620 ? 268:124);
+    int available=ui_width()-248-(ui_width()>=976 ? 674:ui_width()>=752 ? 474:ui_width()>=620 ? 268:172);
     return available>556 ? 556:available<32 ? 32:available;
 }
 void panel_bar(graph_t *g) {
     int w=bar_width(),x=ui_width()-248-w;
     const service_state_t *s=services_get();
-    ui_round(g,x,4,w,dpi_active() ? 36:32,10,opened ? chrome_accent():bar_card());
+    ui_round(g,x,4,w,bar_height()-8,10,opened ? chrome_accent():bar_card());
     char text[64],power[24]="Bat --";
     if(s->battery>=0) snprintf(power,sizeof(power),"%s%d%%",s->charging>0 ? "+":"Bat ",s->battery);
     const char *clock=*s->clock ? s->clock:"--:--";

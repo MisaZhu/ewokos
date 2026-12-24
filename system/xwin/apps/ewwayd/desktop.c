@@ -4,6 +4,7 @@
 #include "native.h"
 #include "lock.h"
 #include "resident.h"
+#include "shortcuts.h"
 
 #ifndef EWWAYD_LEGACY
 /* Existing single-session sockets have no SO_PEERCRED. Expose only fixed
@@ -64,6 +65,18 @@ int desktop_request(peer_t *p,const word *a,unsigned n) {
     case DESK_THEME_PREVIEW: case DESK_THEME_APPLY:
     case DESK_THEME_CANCEL: case DESK_THEME_RELOAD:
         if(!blocked()) accepted=theme_action(op,app);
+        break;
+    case DESK_KEYS: {
+        if(blocked() || app || !p17_enabled()) break;
+        keymap_t keys;
+        p17_bindings(&keys);
+        word data[1+sizeof(keys)/sizeof(word)];
+        data[0]=nonce;
+        memcpy(data+1,&keys,sizeof(keys));
+        return queue(p,p->id[EW_TEXT],DESK_STATE,data,sizeof(data)/sizeof(word));
+    }
+    case DESK_ACTION:
+        if(!blocked() && app<P17_ACTION_LIMIT) accepted=p17_action(app);
         break;
     case DESK_MODULES:
         if(!blocked() && !app)

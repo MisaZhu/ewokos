@@ -215,6 +215,7 @@ static int p11_resources(int app) {
            ((app!=FIRST_DAILY && app!=11) || installed(P11_FILE("documents.tsx")));
 }
 
+#include "modes.inc"
 static void spaces_init(void);
 static void load_wallpaper(void);
 void shell_init(void) {
@@ -222,9 +223,12 @@ void shell_init(void) {
     if(!lang) lang=getenv("LANG");
     resident_chinese=lang && !strncmp(lang,"zh",2);
     if(!shell_enabled()) return;
+    profile_init();
     spaces_init();
+    if(p17_enabled()) p17_shortcuts_init();
     int prefs=native_mode ? prefs_load():-1;
     for(int i=0;i<DESKTOP_APP;i++) pinned[i]=prefs<0 ? apps[i].slot!=0:(prefs>>i)&1;
+    if(p17_enabled() && prefs<0) pinned[EW_APP_terminal-1]=1;
     if(prefs>=0) {
         panel_theme(prefs&(1<<16));
         klog("SHELL_PREFS_LOADED\n");
@@ -720,6 +724,7 @@ static void cancel_start(void) {
 }
 
 void shell_tick(uint64_t now) {
+    profile_tick(now);
     panel_tick(now);
     policy_tick(now);
     /* Focus and text tokens can change during a commit. Defer restoring the
@@ -1019,7 +1024,9 @@ static void spaces_init(void) {
     if(!native_mode || space_load(&shell_layout)) {
         memset(&shell_layout,0,sizeof(shell_layout));
         shell_layout.prefs.count=4;
-        if(dpi_active()) {
+        if(p17_enabled()) {
+            for(int i=0;i<4;i++) shell_layout.prefs.mode[i]=profile==1 ? WM_TILE:WM_SMART;
+        } else if(dpi_active()) {
             shell_layout.prefs.mode[1]=WM_SMART;
             shell_layout.prefs.mode[2]=WM_TILE;
             shell_layout.prefs.mode[3]=WM_SCROLL;
@@ -1109,7 +1116,7 @@ static void spaces_bar(graph_t *g) {
         for(int i=0;i<wm_spaces && i<(width>=976 ? 4:2);i++) {
             char number[4];
             snprintf(number,sizeof(number),"%d",i+1);
-            ui_round(g,380+i*46,5,40,dpi_active() ? 34:30,7,i==wm_space ? chrome_accent():bar_card());
+            ui_round(g,380+i*46,5,40,bar_height()-10,7,i==wm_space ? chrome_accent():bar_card());
             shell_button(g,380+i*46,10,40,number,dpi_active() ? 16:15,i==wm_space ? theme_current()->on_accent:bar_ink());
         }
     }
@@ -1233,10 +1240,13 @@ static void space_contents(graph_t *g,peer_t **layers,int i,int x,int y,int w,in
 
 static void toggle_keys(void);
 #include "resident-policy.inc"
+#include "touch.h"
+#include "shortcuts.inc"
 
 static void policy_tick(uint64_t now) {
     if(!native_mode) return;
     resident_tick(now,shell_blocked());
+    if(shell_blocked()) help_open=0;
     palette.changed=0;
     palette_enter();
 }
@@ -1245,12 +1255,12 @@ void shell_paint(graph_t *g) {
     const ew_theme_t *t=theme_current();
     const word ink=t->ink,muted=t->muted,paper=chrome_paper();
     dock_layout();
-    int mid=ui_width()/2,base=ui_height()-50;
+    int mid=ui_width()/2,base=ui_height()-(profile==2 ? 56:50);
     int large=dpi_active();
     unsigned modules=resident_active();
     ui_rect(g,0,0,ui_width(),bar_height(),classic_bar() ? 0xff152539:t->bg);
     if(!(modules&RS_BAR)) {
-        image(g,16,large ? 9:7,logo);
+        image(g,16,(bar_height()-26)/2,logo);
         if(ui_width()>=620) shell_heading(g,50,9,85,"EwokOS",large ? 18:17,bar_ink());
         if(ui_width()>=976) shell_heading(g,145,10,123,"Applications",large ? 16:14,bar_ink());
     }
@@ -1261,34 +1271,36 @@ void shell_paint(graph_t *g) {
         panel_bar(g);
         shell_heading(g,ui_width()-235,10,94,ime ? "Pinyin":"ABC",large ? 16:15,classic_bar() ? 0xff8bdccd:theme_current()->focus);
         if(text_enabled(focus) && focus->id[EW_INPUT]) {
-            ui_round(g,ui_width()-132,5,120,large ? 34:30,8,soft ? chrome_accent():bar_card());
+            ui_round(g,ui_width()-132,5,120,bar_height()-10,8,soft ? chrome_accent():bar_card());
             shell_button(g,ui_width()-132,11,120,soft ? "Hide keys":"Keyboard",large ? 16:14,soft ? t->on_accent:bar_ink());
         } else if(desktop_available || resident_requested()) {
-            ui_round(g,ui_width()-132,5,120,large ? 34:30,8,chrome_accent());
+            ui_round(g,ui_width()-132,5,120,bar_height()-10,8,chrome_accent());
             shell_button(g,ui_width()-132,11,120,resident_requested() ? "Search":"Desktop",large ? 16:14,t->on_accent);
         } else shell_label(g,ui_width()-120,10,"Wayland",15,bar_ink());
     }
-    if(!(modules&RS_DOCK)) {
-        if(half_width) ui_round(g,mid-half_width,base-31,2*half_width,large ? 68:72,t->radius*2,chrome_shadow());
-        if(half_width) ui_round(g,mid-half_width,base-35,2*half_width,large ? 68:72,t->radius*2,paper);
+    if(p17_dock_visible() && !(modules&RS_DOCK)) {
+        int half=profile==2 ? 40:35,dh=profile==2 ? 80:large ? 68:72;
+        if(half_width) ui_round(g,mid-half_width,base-half+4,2*half_width,dh,t->radius*2,chrome_shadow());
+        if(half_width) ui_round(g,mid-half_width,base-half,2*half_width,dh,t->radius*2,paper);
         for(int r=0;r<row_count;r++) {
             int i=rows[r];
             if(!dock[i]) continue;
             int x=mid+dock[i];
             peer_t *p=find_app(i);
             if(!icons[i]) shell_button(g,x-32,base-8,64,i==1 ? "Calc":apps[i].title,14,ink);
-            image(g,x-(large ? 24:22),base-(large ? 26:24),icons[i]);
+            if(profile==2) draw_icon(g,icons[i],ui_bounds(x-28,base-30,56,56));
+            else image(g,x-(large ? 24:22),base-(large ? 26:24),icons[i]);
             if(p && p->conn->minimized) {
-                ui_round(g,x-10,base+24,8,4,2,0xffcb721b);
-                ui_round(g,x+2,base+24,8,4,2,0xffcb721b);
-            } else if(p) ui_round(g,x-8,base+24,16,4,2,p==focus ? chrome_accent():muted);
+                ui_round(g,x-10,base+half-11,8,4,2,0xffcb721b);
+                ui_round(g,x+2,base+half-11,8,4,2,0xffcb721b);
+            } else if(p) ui_round(g,x-8,base+half-11,16,4,2,p==focus ? chrome_accent():muted);
         }
         if(dock_pages>1) {
             shell_label(g,mid-half_width+20,base-10,"<",20,ink);
             shell_label(g,mid+half_width-34,base-10,">",20,ink);
         }
     }
-    resident_paint(g,modules&RS_DOCK);
+    if(p17_dock_visible()) resident_paint(g,modules&RS_DOCK);
     if(menu) {
         int paged=next_page(1)!=menu_page;
         int height=paged ? MENU_FOOT+6:88+54*row_count;
@@ -1403,6 +1415,16 @@ static const char *const caps[5][10]={
 
 void shell_overlay_paint(graph_t *g) {
     if(!shell_enabled()) return;
+    if(p17_enabled() && !shell_blocked()) {
+        if(p17_context_paint(g)) return;
+        if(help_open) { guide_paint(g); return; }
+        if(!wm_full_at(0,0)) {
+            const ew_theme_t *t=theme_current();
+            int center=ui_width()<620 ? 148:ui_width()<976 ? 130:33;
+            ui_circle(g,center,bar_height()-11,10,t->accent);
+            shell_button(g,center-10,bar_height()-21,20,"?",14,t->on_accent);
+        }
+    }
     if(palette.overlay) { resident_paint(g,palette.overlay); return; }
     if(space_menu) { spaces_popup(g,0,0); return; }
     if(panel_open()) { panel_paint(g); return; }
@@ -1465,16 +1487,35 @@ static int keyboard_hit(int x,int y) {
 }
 
 int shell_overlay_hit(int x,int y) {
+    if(p17_enabled() && (p17_context_open() || help_open)) return 1;
     if(palette.overlay) return 1;
     if(resident_active() && !wm_full_at(x,y)) {
         int u=ui_logical(x),v=ui_logical(y),op,arg;
         if(v<bar_height()) return 1;
-        if(v>=ui_height()-88 && (resident_active()&RS_DOCK) &&
+        if(p17_dock_visible() && v>=ui_height()-100 && (resident_active()&RS_DOCK) &&
            resident_hit(RS_DOCK,u,v,&op,&arg)) return 1;
         if(message && v>=ui_height()-156 && v<ui_height()-104 && (resident_active()&RS_OSD) &&
            resident_hit(RS_OSD,u,v,&op,&arg)) return 1;
     }
     return pressed || menu || space_menu || panel_open() || keyboard_hit(ui_logical(x),ui_logical(y));
+}
+
+int p17_dock_at(int x,int y) {
+    if(!p17_dock_visible() || shell_blocked() || menu || space_menu || panel_open() ||
+       overlay_module() || p17_help_visible() || wm_full_at(x,y)) return 0;
+    x=ui_logical(x); y=ui_logical(y);
+    if(keyboard_hit(x,y) || y<ui_height()-100) return 0;
+    if(resident_active()&RS_DOCK) {
+        int op,arg;
+        return resident_hit(RS_DOCK,x,y,&op,&arg)>0 && op==RA_LAUNCH ? arg:0;
+    }
+    dock_layout();
+    int u=x-ui_width()/2;
+    if(y<ui_height()-(profile==2 ? 96:85) || y>=ui_height()-(profile==2 ? 16:13) || u < -half_width || u>=half_width ||
+       (dock_pages>1 && (u<50-half_width || u>=half_width-50))) return 0;
+    for(int i=0;i<APP_COUNT;i++)
+        if(dock[i] && u-dock[i]>=-35 && u-dock[i]<35) return i+1;
+    return 0;
 }
 
 static void tap_key(int x,int y) {
@@ -1525,9 +1566,20 @@ static void tap_key(int x,int y) {
 }
 
 int shell_mouse(int x,int y,int down) {
+    if(p17_enabled() && p17_context_mouse(x,y,down)) return 1;
     x=ui_logical(x); y=ui_logical(y);
     if(down>0) dock_layout();
     if(pressed) { if(down<0) pressed=0; return 1; }
+    if(p17_enabled()) {
+        if(guide_hit(x,y,down)) return 1;
+        /* Preserve the compact launcher on the logo at 640dp. */
+        int help_x=ui_width()<620 ? 126:ui_width()<976 ? 102:0;
+        if(down>0 && x>=help_x && x<help_x+44 && y>=0 && y<bar_height()) {
+            p17_action(P17_HELP);
+            pressed=1;
+            return 1;
+        }
+    }
     if(space_menu) {
         if(down>0) { spaces_popup(NULL,x,y); pressed=redraw=1; }
         return 1;
@@ -1561,6 +1613,8 @@ int shell_mouse(int x,int y,int down) {
         if(down>0) { tap_key(x,y); pressed=redraw=1; }
         return 1;
     }
+    if(profile==1 && !menu && (y>=ui_height()-4 || (dock_until && y>=ui_height()-88)))
+        p17_dock_show();
     if(down<=0) return 0;
     if(y>=0 && y<bar_height() && x>=ui_width()-132 && x<ui_width() && text_enabled(focus) && focus->id[EW_INPUT]) {
         toggle_keys();
@@ -1636,9 +1690,10 @@ int shell_mouse(int x,int y,int down) {
             klog("SHELL_RECENT %d\n",i);
             launch(i);
         }
-    } else if(modules&RS_DOCK) {
-        if(y<ui_height()-88 || !palette_click(RS_DOCK,x,y)) return 0;
-    } else if(y>=ui_height()-85 && y<ui_height()-13 &&
+    } else if(!p17_dock_visible()) return 0;
+    else if(modules&RS_DOCK) {
+        if(y<ui_height()-100 || !palette_click(RS_DOCK,x,y)) return 0;
+    } else if(y>=ui_height()-(profile==2 ? 96:85) && y<ui_height()-(profile==2 ? 16:13) &&
               x>=ui_width()/2-half_width && x<ui_width()/2+half_width) {
         int u=x-ui_width()/2;
         if(dock_pages>1 && (u<50-half_width || u>=half_width-50)) {
@@ -1675,6 +1730,8 @@ void shell_focus(peer_t *p) {
 
 int shell_key(unsigned code,int down,unsigned mods) {
     if(!shell_enabled() || !down) return 0;
+    if(p17_enabled() && p17_context_key(code,down,mods)) return 1;
+    if(shortcut_key(code,mods)) return 1;
     if(palette_key(code,mods)) return 1;
     if(space_menu) { space_menu=0; redraw=1; if(code==1) return 1; }
     if(panel_open()) { panel_close(); return 1; }

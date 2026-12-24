@@ -48,7 +48,7 @@ function TopBar() {
     label(270,0,108,h,tr('Overview','总览'),ice,16,true);
     hit(270,0,108,h,RA_OPEN,RS_OVERVIEW);
   }
-  const x=W>=976?674:W>=752?474:W>=620?254:126,end=W>=590?W-248:W-120;
+  const x=W>=976?674:W>=752?474:W>=620?254:172,end=W>=590?W-248:W-120;
   const width=end-x-6;
   if(width>=42) {
     const power=s.battery<0?'':(s.charging>0?'+':'')+s.battery+'%';
@@ -91,26 +91,27 @@ function Workspaces() {
 function Dock() {
   const list=s.icons.filter(id=>id>0);
   if(!list.length)return;
-  let cap=max(1,floor((W-32)/70));
-  if(list.length>cap)cap=max(1,floor((W-128)/70));
+  const tablet=s.dock===100,size=tablet?56:48,cell=tablet?82:70;
+  let cap=max(1,floor((W-32)/cell));
+  if(list.length>cap)cap=max(1,floor((W-128)/cell));
   const pages=Math.ceil(list.length/cap),start=mod(s.dock_page,pages)*cap;
-  const visible=list.slice(start,start+cap),left=floor((W-visible.length*70)/2);
-  const extra=pages>1?56:10,base=H-50;
-  box(left-extra,base-34,visible.length*70+2*extra,68,c.paper,22);
+  const visible=list.slice(start,start+cap),left=floor((W-visible.length*cell)/2);
+  const extra=pages>1?56:10,base=H-(tablet?56:50),half=cell/2-1;
+  box(left-extra,base-half,visible.length*cell+2*extra,half*2,c.paper,22);
   if(pages>1) {
     button(left-48,base-24,44,48,'‹',RA_PAGE,-1);
     button(W-left+4,base-24,44,48,'›',RA_PAGE,1);
   }
   visible.forEach((id,i)=>{
-    const x=left+35+i*70;
-    if(s.focused===id)box(x-29,base-30,58,56,c.card,13);
-    icon(x-24,base-26,48,id);
-    if(has(s.running|s.starting,id))box(x-9,base+24,18,4,has(s.starting,id)?0xffd48c26:c.accent,2);
+    const x=left+cell/2+i*cell;
+    if(s.focused===id)box(x-size/2-5,base-size/2-6,size+10,size+8,c.card,13);
+    icon(x-size/2,base-size/2-2,size,id);
+    if(has(s.running|s.starting,id))box(x-9,base+size/2,18,4,has(s.starting,id)?0xffd48c26:c.accent,2);
     if(s.instances[id-1]>1) {
       box(x+10,base-30,22,22,blue,11);
       label(x+10,base-30,22,22,String(s.instances[id-1]),white,13,true);
     }
-    hit(x-35,base-34,70,68,RA_LAUNCH,id);
+    hit(x-cell/2,base-half,cell,half*2,RA_LAUNCH,id);
   });
 }
 const aliases={

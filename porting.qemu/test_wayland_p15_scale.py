@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import time
 
@@ -59,6 +60,17 @@ def exercise(proc, work, _, timeout):
     wait(f'WL_DPI scale={args.scale} ')
     wait('P15_READY modules=255 ')
     frame('desktop')
+    p17 = 'P17_INIT ' in log()
+    if p17:
+        if w < 976:
+            # The guide and compact launcher have independent touch targets.
+            help_x = 148 if w < 620 else 130
+            wait('P17_ACTION help', tap(help_x, 22))
+            frame('guide')
+            tap(10, h//2)
+        notes, calc = w//2, w//2+70
+    else:
+        notes, calc = w//2-35, w//2+35
     # The compact menu is on the logo. At 640dp the layout occupies x=146.
     wait(r'P15_FRAME epoch=\d+ overlay=8 ', tap(160 if w >= 976 else 24, 22))
     search_tap(w//2+206, 91)
@@ -73,12 +85,12 @@ def exercise(proc, work, _, timeout):
     wait('P15_ACTION source=8 op=1 arg=2', start)
     wait('P11_READY key=calc ', start)
     frame('calculator')
-    start = tap(w//2-35, h-50)
+    start = tap(notes, h-50)
     wait('P15_ACTION source=0 op=1 arg=1', start)
     wait('P11_READY key=notes ', start)
     frame('notes')
     for _ in range(2):
-        wait('P15_ACTION source=0 op=1 arg=2', tap(w//2+35, h-50))
+        wait('P15_ACTION source=0 op=1 arg=2', tap(calc, h-50))
     frame('returned')
     for pattern in ('P15_START ', 'P15_READY ', 'P11_START key=calc\n', 'P11_START key=notes\n',
                     'SHELL_WINDOW 1 1 ', 'SHELL_WINDOW 0 1 '):
@@ -104,6 +116,9 @@ if __name__ == '__main__':
         cases = [case for case in cases if case[-1] == args.scale]
     elif not args.compact:
         cases.append((1280, 900, 200))
+    if (args.compact or not args.scale) and subprocess.check_output(
+            ['debugfs', '-R', 'cat /etc/wayland-p17', args.image], stderr=subprocess.DEVNULL) == b'1\n':
+        cases.append((1200, 900, 200))
     output = args.output
     args.inject = None
     for p14.W, p14.H, args.scale in cases:

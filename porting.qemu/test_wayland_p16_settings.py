@@ -54,6 +54,11 @@ def exercise(proc, work, _, timeout):
     wait("P16_APP key=settings id=0 preview=0 ")
     x, y = map(int, wait(r"SHELL_WINDOW 9 1 (\d+) (\d+) ").groups())
 
+    # P17 defaults to smart tiling. The launch coordinates above precede
+    # the first resize, so wait for the committed tile before tapping.
+    if re.search(r"P14_PREFS spaces=\d+ modes=[123],", log()):
+        x, y = map(int, wait(r"P14_COMMIT app=10 x=(\d+) y=(\d+) ").groups())
+
     def tap(a, b):
         start = len(log())
         click(proc, (x + 2*a, y + 2*b))

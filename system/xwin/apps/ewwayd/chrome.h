@@ -2,6 +2,9 @@
 #include "dpi.h"
 #include "state.h"
 #include "theme.h"
+#include "p17.h"
+int p17_titles_hidden(void);
+int p17_dock_visible(void);
 
 /* Preserve the native default's distinct title, bar and panel tones.
  * A custom swatch wins even when based on the default theme. */
@@ -26,12 +29,14 @@ static inline word chrome_shadow(void) { return (theme_current()->shadow<<24)|0x
  * Map both edges so fractional scale never leaves a gap between neighbours. */
 static inline int ui_width(void) { return ui_logical(desktop_w-1)+1; }
 static inline int ui_height(void) { return ui_logical(desktop_h-1)+1; }
-static inline int bar_height(void) { return dpi_active() ? 44:40; }
+static inline int bar_height(void) { return p17_mode_current()==1 ? 36:dpi_active() ? 44:40; }
 static inline int title_height(void) {
+    if(p17_mode_current()==2) return dp(52);
     return dpi_active() ? dp(dpi_large() ? 44:34):TITLE;
 }
-static inline int top_margin(void) { return dp(dpi_active() ? 48:44); }
-static inline int dock_margin(void) { return dp(dpi_active() ? 88:96); }
+static inline int tile_title_height(void) { return p17_titles_hidden() ? 0:title_height(); }
+static inline int top_margin(void) { return dp(bar_height()+4); }
+static inline int dock_margin(void) { return dp(p17_mode_current()==1 ? 4:p17_mode_current()==2 ? 100:dpi_active() ? 88:96); }
 
 static inline grect_t ui_bounds(int x,int y,int w,int h) {
     return (grect_t){dp(x),dp(y),dp(x+w)-dp(x),dp(y+h)-dp(y)};

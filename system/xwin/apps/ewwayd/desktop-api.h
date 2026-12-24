@@ -47,3 +47,6 @@ typedef struct { unsigned requested,active; } module_info_t;
 #include "theme.h"
 enum { DESK_THEME_INFO=21, DESK_THEME_PREVIEW, DESK_THEME_APPLY,
        DESK_THEME_CANCEL, DESK_THEME_RELOAD, DESK_THEME_WATCH };
+
+/* P17 uses separate snapshots to keep DESK_LIST backward compatible. */
+enum { DESK_ACTION=27, DESK_KEYS };

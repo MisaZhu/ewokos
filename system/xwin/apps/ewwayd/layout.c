@@ -49,7 +49,7 @@ static int larger(int x,int y) { return x>y ? x:y; }
 static minimum_t minimum(peer_t *p) {
     connection_t *c=p->conn;
     app_layout_t a=app_layout(c->app);
-    return (minimum_t){larger(dp(a.min_w),c->min_w),larger(dp(a.min_h),c->min_h)+title_height()};
+    return (minimum_t){larger(dp(a.min_w),c->min_w),larger(dp(a.min_h),c->min_h)+tile_title_height()};
 }
 
 static int eligible(peer_t *p,box_t area) {
@@ -59,7 +59,7 @@ static int eligible(peer_t *p,box_t area) {
     if(!wm_modes[wm_space] || c->parent || c->minimized || c->tile_choice<0 ||
        !a.tile || (a.floating && !c->tile_choice)) return 0;
     return m.w<=area.w && m.h<=area.h && (!c->max_w || c->max_w>=m.w) &&
-           (!c->max_h || c->max_h>=m.h-title_height());
+           (!c->max_h || c->max_h>=m.h-tile_title_height());
 }
 
 /* Focus follows the active column. Only configure columns intersecting
@@ -69,7 +69,7 @@ static void columns(int head,int n,int active,box_t area) {
     for(int i=0;i<n;i++) {
         app_layout_t a=app_layout(leaves[i]->conn->app);
         width=larger(width,tree.minimum[i].w);
-        int ideal=(area.h-title_height())*a.aspect_w/a.aspect_h;
+        int ideal=(area.h-tile_title_height())*a.aspect_w/a.aspect_h;
         if(ideal>dp(620)) ideal=dp(620);
         width=larger(width,ideal);
     }
@@ -123,12 +123,18 @@ static void arrange(int head,peer_t *target) {
     tree.count=0;
     tree.gap=dp(12);
     tree.smart=mode==WM_SMART;
-    if(mode==WM_SCROLL || (tree.smart && n>4)) columns(head,n,active,area);
+    if(mode==WM_SCROLL || (tree.smart && n>4 && p17_mode_current()!=2)) columns(head,n,active,area);
     else {
         for(int i=0;i<n;i++)
             tree.ratio[i]=shell_layout.nested[wm_space][head][i];
         tree.ratio[tree.smart && n==4 ? 2:1]=wm_ratios[wm_space];
-        split_build(&tree,0,n,area,0);
+        /* Tablet uses one or two panes. The second is a tab group when
+         * a third client arrives. The normal minimum-size rules still apply. */
+        if(p17_mode_current()==2) {
+            tree.smart=0;
+            tree.ratio[1]=wm_ratios[wm_space];
+            split_place(&tree,0,n,area,0,n>1 ? 2:1);
+        } else split_build(&tree,0,n,area,0);
         for(int j=0;j<tree.count;j++) handles[handle_count++]=(divider_t){tree.branches[j],!j,head};
     }
     for(int i=0;i<n;i++) {
@@ -141,10 +147,10 @@ static void arrange(int head,peer_t *target) {
         }
         int hidden=selected!=i;
         box_t box=tree.boxes[i];
-        grect_t tile={box.x,box.y+title_height(),box.w,box.h-title_height()};
+        grect_t tile={box.x,box.y+tile_title_height(),box.w,box.h-tile_title_height()};
         if(c->max_w && tile.w>c->max_w) tile.w=c->max_w;
         if(c->max_h && tile.h>c->max_h) tile.h=c->max_h;
-        tile.h=shell_input_height(p,tile,tree.minimum[i].h-title_height());
+        tile.h=shell_input_height(p,tile,tree.minimum[i].h-tile_title_height());
         int changed=c->tab_hidden!=hidden || memcmp(&c->tile,&tile,sizeof(tile));
         hide_tab(p,hidden);
         c->tab_count=a<0 ? 0:b-a;
@@ -230,6 +236,46 @@ int wm_set_spaces(int count) {
 static int position_of(peer_t *p) {
     for(int i=0;i<total;i++) if(order[i]==p) return i;
     return -1;
+}
+
+/* A side drop beside one tile rejoins the split instead of covering
+ * half the other client. Preview and commit use the same constrained
+ * ratio. A floating utility or a larger tree retains ordinary snapping. */
+int wm_snap_pair(peer_t *p,int head,int side,grect_t *preview) {
+    if(!p17_enabled() || (side!=WM_LEFT && side!=WM_RIGHT) ||
+       !wm_modes[wm_space] || wm_modes[wm_space]==WM_SCROLL ||
+       p->conn->parent || p->conn->layout_head!=head || !app_layout(p->conn->app).tile)
+        return 0;
+    grect_t r=wm_output(head);
+    int bottom=r.y+r.h==desktop_h ? dock_margin():0;
+    box_t area={r.x,r.y+top_margin(),r.w,r.h-top_margin()-bottom};
+    int index=position_of(p),other=-1;
+    if(index<0) return 0;
+    for(int i=0;i<total;i++) {
+        connection_t *c=order[i]->conn;
+        if(i==index || c->workspace!=wm_space || c->layout_head!=head || !eligible(order[i],area)) continue;
+        if(other>=0 || c->mode!=WM_TILED) return 0;
+        other=i;
+    }
+    if(other<0) return 0;
+    minimum_t a=minimum(p),b=minimum(order[other]);
+    int width=r.w-dp(12),left=side==WM_LEFT;
+    if(width<a.w+b.w || a.h>area.h ||
+       (p->conn->max_w && p->conn->max_w<a.w) ||
+       (p->conn->max_h && p->conn->max_h<a.h-tile_title_height())) return 0;
+    if(preview) {
+        int ratio=wm_ratios[wm_space];
+        int cut=split_clamp(width*(ratio ? ratio:500)/1000,left ? a.w:b.w,width-(left ? b.w:a.w));
+        *preview=(grect_t){left ? r.x:r.x+cut+dp(12),area.y,left ? cut:width-cut,area.h};
+        return 1;
+    }
+    if((index<other)!=left) {
+        order[index]=order[other];
+        order[other]=p;
+    }
+    p->conn->tile_choice=1;
+    wm_reflow(p);
+    return 1;
 }
 
 static int navigate(peer_t *p,peer_t *q,int swap) {

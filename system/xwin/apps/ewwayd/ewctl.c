@@ -1,4 +1,5 @@
 #include "desktop-client.h"
+#include "shortcuts.h"
 #include <stdio.h>
 
 #define ENTRY(key,...) [EW_APP_##key]=EW_APP_ID(key),
@@ -167,6 +168,21 @@ static int theme_command(int argc,char **argv) {
 }
 
 int main(int argc,char **argv) {
+    if(argc==2 && !strcmp(argv[1],"keys")) {
+        keymap_t keys;
+        if(desktop_exchange(DESK_KEYS,0,NULL,&keys,sizeof(keys))!=1) return 1;
+        for(int i=1;i<P17_ACTION_LIMIT;i++) {
+            keys.map[i].text[CHORD_MAX-1]=0;
+            printf("%s %s\n",shortcuts[i].name,keys.map[i].text);
+        }
+        return 0;
+    }
+    if(argc==3 && !strcmp(argv[1],"action")) {
+        int id=shortcut_id(argv[2]);
+        int ok=id && desktop_action(DESK_ACTION,id)==1;
+        printf("EWCTL action %s %s\n",argv[2],ok ? "accepted":"rejected");
+        return ok ? 0:1;
+    }
     int theme=theme_command(argc,argv);
     if(theme!=2) return theme;
     int module=modules(argc,argv);
@@ -208,6 +224,7 @@ int main(int argc,char **argv) {
     int result=space_command(argc,argv);
     if(result!=2) return result;
     printf("usage: ewctl list | watch | {launch|focus|new-window|pin|unpin} APP\n"
+           "       ewctl keys | action NAME (reload reads keyboard.json)\n"
            "       ewctl theme [preview|apply default|endor|dark|contrast] | theme cancel|reload\n"
            "       ewctl modules | module {bar|dock|spaces|launcher|overview|control|notices|osd|all} on|off\n"
            "       ewctl layout [floating|tile|scroll|smart] | float | step next|prev\n"

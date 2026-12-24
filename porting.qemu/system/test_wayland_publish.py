@@ -33,6 +33,17 @@ class ReleaseTest(unittest.TestCase):
             'mkdir -p sdk/rootfs/$$(dirname $$p); echo app >sdk/rootfs/$$p; '
             'chmod 755 sdk/rootfs/$$p; done\n')
 
+    def test_interaction_profile(self):
+        with self.assertRaisesRegex(RuntimeError, 'P17 needs P15'):
+            wl.build(SimpleNamespace(p17='yes', p15='no'), Path('.'))
+        flag = Path('etc/wayland-p17')
+        flag.write_bytes(b'0\n')
+        with self.assertRaisesRegex(RuntimeError, 'invalid P17'):
+            wl.p11_policy(Path('.'), True)
+        flag.write_bytes(b'1\n')
+        with self.assertRaisesRegex(RuntimeError, 'P17 needs P15 selector'):
+            wl.p11_policy(Path('.'), True)
+
     def test_resident_profile(self):
         with self.assertRaisesRegex(RuntimeError, 'P15 needs P12'):
             wl.build(SimpleNamespace(p15='yes', p12='no', nsh='yes'), Path('.'))

@@ -1,5 +1,6 @@
 /* QEMU-only wlsession replacement for a disposable copy of a P15 rootfs. */
 #include "../desktop-client.h"
+#include "../shortcuts.h"
 #include <ewoksys/proc.h>
 #include <ewoksys/session.h>
 #include <ewoksys/syscall.h>
@@ -56,6 +57,13 @@ static int success(int pid) {
     if(!proc_info(pid,&p))
         klog("P15_TIMEOUT pid=%d cmd=%s state=%d wait=%d\n",pid,p.cmd,p.state,p.wait_for);
     return 0;
+}
+
+static int keys_blocked(void) {
+    keymap_t keys;
+    return desktop_exchange(DESK_KEYS,0,NULL,&keys,sizeof(keys))==0 &&
+           desktop_action(DESK_ACTION,P17_HELP)==0 &&
+           desktop_action(DESK_ACTION,P17_TERMINAL)==0;
 }
 
 static int theme_blocked(void) {
@@ -169,6 +177,15 @@ int main(int argc,char **argv) {
     klog("P15_IDLE_END\n");
     CHECK(rejected());
     CHECK(success(spawn("/bin/ewctl modules")));
+    if(!access("/etc/wayland-p17",F_OK)) {
+        keymap_t keys;
+        CHECK(desktop_exchange(DESK_KEYS,0,NULL,&keys,sizeof(keys))==1 &&
+              keys.map[P17_TERMINAL].key==chord("Alt+Enter"));
+        CHECK(success(spawn("/bin/ewctl keys")));
+        CHECK(success(spawn("/bin/ewctl action reload")));
+        CHECK(!desktop_action(DESK_ACTION,P17_ACTION_LIMIT));
+        klog("P17_CLI_OK\n");
+    }
     CHECK(!desktop_action(DESK_MODULE,3));
     CHECK(success(spawn("/bin/ewctl module dock off")));
     CHECK(modules(RS_ALL^RS_DOCK));
@@ -202,6 +219,7 @@ int main(int argc,char **argv) {
     klog("P15_REARMED\n");
     WAIT_FOR(!s.revision);
     CHECK(theme_blocked());
+    CHECK(keys_blocked());
     module_info_t info;
     CHECK(!desktop_action(DESK_MODULE,RS_DOCK));
     CHECK(!desktop_action(DESK_LAUNCH,EW_APP_terminal));
@@ -218,6 +236,7 @@ int main(int argc,char **argv) {
     klog("P15_UNLOCK_OK\n");
     WAIT_FOR(!s.revision);
     CHECK(theme_blocked());
+    CHECK(keys_blocked());
     usleep(400000);
     CHECK(worker(&p)==0 && !desktop_action(DESK_MODULE,RS_DOCK));
     klog("P15_SUSPENDED\n");

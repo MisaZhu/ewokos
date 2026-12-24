@@ -58,6 +58,11 @@ def p11_policy(root, nsh, compare_source=False):
     selector = root / 'etc/wayland-p11'
     dpi = root / 'etc/wayland-p12'
     resident = root / 'etc/wayland-p15'
+    interaction = root / 'etc/wayland-p17'
+    if interaction.exists() or interaction.is_symlink():
+        require(not interaction.is_symlink() and interaction.is_file() and interaction.read_bytes() == b'1\n',
+                'invalid P17 selector')
+        require(resident.exists(), 'P17 needs P15 selector')
     if resident.exists():
         require(resident.read_bytes() == b'1\n', 'invalid P15 selector')
         require(dpi.exists(), 'P15 needs P12 selector')
@@ -108,6 +113,8 @@ def build(args, dest):
     # x_sys writes to SDK/rootfs by convention. Isolate any existing build.
     p12 = getattr(args, 'p12', 'no') == 'yes'
     p15 = getattr(args, 'p15', 'no') == 'yes'
+    p17 = getattr(args, 'p17', 'no') == 'yes'
+    require(not p17 or p15, 'P17 needs P15=yes')
     require(not p15 or p12, 'P15 needs P12=yes')
     require(not p12 or args.nsh == 'yes', 'P12 needs NSH=yes')
     p11 = p12 or getattr(args, 'p11', 'no') == 'yes'
@@ -139,6 +146,10 @@ def build(args, dest):
         require(not dpi.exists() and not dpi.is_symlink(), 'unexpected P12 selector')
         resident = root / 'etc/wayland-p15'
         require(not resident.exists() and not resident.is_symlink(), 'unexpected P15 selector')
+        interaction = root / 'etc/wayland-p17'
+        require(not interaction.exists() and not interaction.is_symlink(), 'unexpected P17 selector')
+        if p17:
+            interaction.write_bytes(b'1\n')
         if p15:
             resident.write_bytes(b'1\n')
         if p12:
@@ -229,6 +240,8 @@ def manifest(dest, nsh, check_home=True, daily=True):
     data = dict(nsh=nsh, files=files, modes=permissions, image_sha256=sha)
     if daily:
         data['desktop_apps'] = 9
+    if 'etc/wayland-p17' in files:
+        data['p17'] = True
     if 'etc/wayland-p15' in files:
         data['p15'] = True
     if 'etc/wayland-p12' in files:
@@ -341,6 +354,7 @@ def main():
     args.add_argument('target', choices=('wayland', 'wayland-sd', 'wayland-verify', 'wayland-rollback', 'wayland-prune'))
     for name in ('arch', 'fs', 'sdk', 'nsh', 'make'):
         args.add_argument('--' + name, required=True)
+    args.add_argument('--p17', choices=('yes', 'no'), default='no')
     args.add_argument('--p15', choices=('yes', 'no'), default='no')
     args.add_argument('--p12', choices=('yes', 'no'), default='no')
     args.add_argument('--p11', choices=('yes', 'no'), default='no')

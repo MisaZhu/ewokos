@@ -59,7 +59,7 @@ SESSION = $(BUILD_DIR)/rootfs/bin/wlsession
 all: $(TASK) $(if $(filter yes,$(WAYLAND_LEGACY)),,$(CTL)) $(if $(filter yes,$(WAYLAND_LEGACY) $(WAYLAND_GK_NATIVE)),,$(SESSION))
 
 $(CTL_OBJ) $(OBJS): theme.h
-$(CTL_OBJ): desktop-client.h desktop-api.h app-registry.h wire.h
+$(CTL_OBJ): shortcuts.h p17.h desktop-client.h desktop-api.h app-registry.h wire.h
 $(CTL): $(CTL_OBJ) $(addprefix $(BUILD_DIR)/lib/,libsocket.a libewoksys.a libgloss.a)
 	$(LD) -Ttext=100 $< -o $@ -L$(BUILD_DIR)/lib -lsocket $(EWOK_LIBC)
 
@@ -78,7 +78,7 @@ check-ewwayd-flags:
 $(OBJS) $(TASK): check-ewwayd-flags
 endif
 
-$(OBJS): resident-api.h resident.h $(wildcard resident-policy.inc) app-layout.h split.h desktop-api.h app-registry.h chrome.h dpi.h dpi-prefs.h typography.h $(wildcard $(SYS_DIR)/gui/libs/font/include/font/wl_fonts.h) blend.h lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
+$(OBJS): p17.h modes.inc $(wildcard shortcuts.h shortcuts.inc touch-menu.inc) resident-api.h resident.h $(wildcard resident-policy.inc) app-layout.h split.h desktop-api.h app-registry.h chrome.h dpi.h dpi-prefs.h typography.h $(wildcard $(SYS_DIR)/gui/libs/font/include/font/wl_fonts.h) blend.h lock.h panel.h prefs.h services.h touch.h scale.h gk-input.h wm.h wire.h server.h state.h native.h shell.h session-query.h $(wildcard damage.h)
 $(ARCH)/client.o $(ARCH)/apps.o: apps.h
 $(ARCH)/shell.o: ../xapps/Pinyin.inc
 

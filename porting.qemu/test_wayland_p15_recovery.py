@@ -100,7 +100,7 @@ def scenario(proc, work, _, timeout):
     key('ctrl', 'alt', 'l')
     wait('WL_LOCKED')
     wait('P15_LOCK_ISOLATED')
-    for chord in [('alt', 'spc'), ('alt', '2'), ('alt', 'f4'), ('f3',), ('esc',)]:
+    for chord in [('alt', 'f1'), ('alt', 'ret'), ('alt', 'spc'), ('alt', '2'), ('alt', 'f4'), ('f3',), ('esc',)]:
         key(*chord)
         time.sleep(.2)
     click(proc, (180, 40))
@@ -130,7 +130,7 @@ def scenario(proc, work, _, timeout):
     text = serial.read_text(errors='replace')
     locked = text.split('WL_LOCKED', 1)[1].split('WL_UNLOCKED', 1)[0]
     if password in text or re.search('SHELL_WINDOW 1 1 |WL_LOCK_DENIED', text) or re.search(
-            'P15_(START|READY|ACTION|FRAME)|P14_SPACE|SHELL_MENU|SHELL_LAUNCH', locked):
+            'P15_(START|READY|ACTION|FRAME)|P17_ACTION|P14_SPACE|SHELL_MENU|SHELL_LAUNCH', locked):
         raise RuntimeError('Unexpected shortcut or shell activation on locked seat')
     print('PASS lock shortcut isolation, login, single shell after wake and counter state')
     for marker, count in [('SHELL_WINDOW 2 1 ', 1), ('P15_REJECT', 1),

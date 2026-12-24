@@ -316,6 +316,18 @@ static void position(mouse_evt_t *m) {
     }
 }
 
+#if defined(EWWAYD_GK_NATIVE) || defined(EW_P7_INJECT)
+/* The wake contact belongs to the display. Its unmatched motion and up
+ * cannot activate an application because gk_push requires a fresh down. */
+static void panel_dispatch(gk_record_t r) {
+    if(native_sleeping()) {
+        if(((r.state>>8)&127)==1) native_standby(0);
+        return;
+    }
+    touch_feed(r);
+}
+#endif
+
 #ifdef EWWAYD_GK_NATIVE
 /* USB and Bluetooth drivers each expose a snapshot of translated characters.
  * Read independently: libkeyb's key state is global to the process. */
@@ -352,11 +364,7 @@ static void panel_record(gk_record_t r) {
         if(!hidden) move_cursor();
         hidden=1;
     }
-    if(native_sleeping()) {
-        if(((r.state>>8)&127)==1) native_standby(0);
-        return;
-    }
-    touch_feed(r);
+    panel_dispatch(r);
 }
 
 static void touchpad(const touchpad_evt_t *r) {
@@ -445,7 +453,11 @@ static void inject(void) {
     static int started;
     static gk_record_t header;
     static uint64_t due;
-    if(!started && focus) {
+    /* Only the opt-in test fixture may start without an application.
+     * Real builds have no input reader here. */
+    static int from_boot=-1;
+    if(from_boot<0) from_boot=!access("/etc/wayland-touch-boot",F_OK);
+    if(!started && (focus || from_boot)) {
         started=1;
         injector=open("/etc/wayland-touch.bin",O_RDONLY);
     }
@@ -463,14 +475,14 @@ static void inject(void) {
     }
     if(kernel_tic_ms(0)<due) return;
     due=0;
-    touch_feed(header);
+    panel_dispatch(header);
     for(unsigned i=0;i<header.x;i++) {
         gk_record_t r;
         if(read(injector,&r,sizeof(r))!=sizeof(r)) { touch_abort(); break; }
         int x=r.x,y=r.y;
         panel_point(&x,&y,rotation);
         r.x=x; r.y=y;
-        touch_feed(r);
+        panel_dispatch(r);
     }
 }
 #endif

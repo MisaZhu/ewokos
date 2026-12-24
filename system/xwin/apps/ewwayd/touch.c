@@ -4,16 +4,30 @@
 #include "native.h"
 #include "shell.h"
 #include "chrome.h"
+#include "panel.h"
+#include "p17.h"
+#include <ewoksys/klog.h>
 #include <ewoksys/kernel_tic.h>
 #include <stdlib.h>
 
+/* Legacy nested builds omit native.o and have no display standby. */
+#ifdef EWWAYD_LEGACY
+#define native_sleeping() 0
+#endif
+
 typedef struct { int x,y; } point_t;
+#include "touch-menu.inc"
+
 typedef struct {
     peer_t *peer,*editor;
     word surface,token;
     unsigned active;
     int primary,multiple,moved,held,drag,raw,blocked,overlay,handle;
     point_t origin,points[10];
+    peer_t *title;
+    int dock,edge,system,claimed;
+    unsigned trio;
+    point_t start[10];
     uint64_t began;
 } sequence_t;
 
@@ -43,12 +57,15 @@ static void cancel(void) {
 }
 
 void touch_abort(void) {
+    p17_context_dismiss();
+    capture=0;
     frame=(gk_frame_t){0};
     cancel();
 }
 
 void touch_leave(peer_t *p) {
-    if(seq.peer==p || seq.editor==p) touch_abort();
+    if(context.window==p) p17_context_dismiss();
+    if(seq.peer==p || seq.editor==p || seq.title==p) touch_abort();
 }
 
 int touch_active(void) { return frame.down || frame.expected || seq.active; }
@@ -67,6 +84,9 @@ static point_t local(point_t pt) {
 static void gesture(word kind,point_t pt,int dx,int dy) {
     peer_t *p=seq.peer;
     if(!seq.raw || !p->id[GESTURE]) return;
+#ifdef EW_P7_INJECT
+    klog("P17_APP_GESTURE kind=%u\n",kind);
+#endif
     pt=local(pt);
     queue(p,p->id[GESTURE],0,(word[]){seq.surface,kernel_tic_ms(0),kind,
           pt.x*256,pt.y*256,dx,dy},7);
@@ -113,7 +133,13 @@ void touch_tick(void) {
         touch_abort();
         return;
     }
-    if(seq.raw && !seq.moved && !seq.held && !seq.multiple && now-seq.began>=550) {
+    if(!seq.moved && !seq.held && !seq.multiple && !seq.blocked && now-seq.began>=550) {
+        if(seq.system && !seq.raw && !lock_active() && !native_sleeping() &&
+           (seq.title || seq.dock)) {
+            seq.blocked=1;
+            chrome_touch(0,0,0);
+            open_menu(seq.title,seq.dock,seq.origin);
+        }
         seq.held=1;
         gesture(1,seq.points[seq.primary],0,0);
     }
@@ -124,6 +150,13 @@ static void begin(unsigned id,point_t pt) {
     seq.origin=pt;
     seq.began=kernel_tic_ms(0);
     if(lock_active()) return;
+    seq.system=p17_enabled() && !native_sleeping() && !p17_context_open() &&
+        !p17_help_visible() && !wm_overview;
+    if(seq.system) {
+        if(pt.y<dp(16)) seq.edge=pt.x<desktop_w/2 ? P17_NOTICES:P17_CONTROL;
+        if(pt.y>=desktop_h-dp(16)) seq.edge=P17_DOCK;
+        seq.dock=p17_dock_at(pt.x,pt.y);
+    }
     if(shell_overlay_hit(pt.x,pt.y)) {
         seq.overlay=1;
         seq.editor=focus;
@@ -133,6 +166,7 @@ static void begin(unsigned id,point_t pt) {
     peer_t *p=hit_test(pt.x,pt.y);
     if(!p) {
         seq.handle=touch_drag_target(pt.x,pt.y);
+        if(seq.system && seq.handle) seq.title=p17_hit_title(pt.x,pt.y);
         if(!seq.handle) chrome_touch(pt.x,pt.y,1);
         return;
     }
@@ -163,7 +197,10 @@ static void emulate(void) {
         return;
     }
     if(!seq.active || seq.moved || seq.multiple) chrome_touch(0,0,0);
-    if(dpi_active() && seq.moved && !seq.peer && !seq.handle) seq.blocked=1;
+    /* A moving edge contact is still eligible for an inward swipe until
+     * release, even though the chrome can no longer receive a tap. */
+    if(dpi_active() && seq.moved && !seq.peer && !seq.handle &&
+       (!seq.edge || !seq.active)) seq.blocked=1;
     if(seq.blocked || seq.multiple) {
         if(seq.drag) {
             seq.drag=0;
@@ -191,6 +228,70 @@ static void emulate(void) {
     }
 }
 
+/* An application owns one or two fingers until a third joins within
+ * 320 ms, before a drag/hold or significant pair movement. Cancel once
+ * before any third contact reaches the client. Keep eating edges through
+ * the last up, including a rejected fourth finger or a short swipe. */
+static void claim(void) {
+    if(seq.raw) {
+        queue(seq.peer,seq.peer->id[TOUCH],4,NULL,0);
+        seq.raw=0;
+        klog("P17_TOUCH_CANCEL\n");
+    }
+    seq.peer=seq.editor=seq.title=NULL;
+    seq.claimed=seq.blocked=1;
+    chrome_touch(0,0,0);
+}
+
+static int swipe(point_t start,point_t end,int minimum) {
+    int dx=end.x-start.x,dy=end.y-start.y;
+    if(abs(dx)>=dp(minimum) && abs(dx)>2*abs(dy))
+        return dx<0 ? P17_NEXT:P17_PREV;
+    if(abs(dy)>=dp(minimum) && abs(dy)>2*abs(dx))
+        return dy<0 ? P17_OVERVIEW:P17_SHOW_DESKTOP;
+    return 0;
+}
+
+static int recognize(unsigned previous) {
+    if(!seq.system || seq.drag || seq.held || lock_active() || native_sleeping()) return 0;
+    if(seq.trio) {
+        if(seq.active==seq.trio) return 0;
+        unsigned mask=seq.trio;
+        seq.trio=0;
+        if((seq.active&~mask) || last_record-seq.began>1250) return 0;
+        int op=0;
+        for(int i=0;i<10;i++) if(mask&(1u<<i)) {
+            int dir=swipe(seq.start[i],seq.points[i],48);
+            if(!dir || (op && op!=dir)) return 0;
+            op=dir;
+        }
+        return op;
+    }
+    if(seq.blocked) return 0;
+    if(seq.multiple) {
+        if(last_record-seq.began>320 || (previous&~seq.active)) seq.system=0;
+        int count=0;
+        for(int i=0;i<10;i++) if(seq.active&(1u<<i)) {
+            if(distance(seq.start[i],seq.points[i])>dp(16)) seq.system=0;
+            count++;
+        }
+        if(count>3) seq.system=0;
+        if(seq.system && count==3) {
+            seq.trio=seq.active;
+            claim();
+        }
+        return 0;
+    }
+    if(seq.edge && !seq.active && last_record-seq.began<=900) {
+        int dir=swipe(seq.origin,seq.points[seq.primary],48);
+        if(dir==(seq.edge==P17_DOCK ? P17_OVERVIEW:P17_SHOW_DESKTOP)) {
+            claim();
+            return seq.edge;
+        }
+    }
+    return 0;
+}
+
 void touch_feed(gk_record_t r) {
     last_record=kernel_tic_ms(0);
     int result=gk_push(&frame,r);
@@ -211,12 +312,25 @@ void touch_feed(gk_record_t r) {
         if(act==1) {
             if(previous || seq.active) seq.multiple=1;
             seq.active|=1u<<id;
+            seq.start[id]=pt;
         }
         if(act==3) seq.active&=~(1u<<id);
         if(abs(pt.x-seq.origin.x)>touch_dp(8) || abs(pt.y-seq.origin.y)>touch_dp(8)) seq.moved=1;
-        if(seq.raw) raw_edge(id,act,pt);
+    }
+    int action=recognize(previous);
+    if(action) {
+        klog("P17_TOUCH action=%d\n",action);
+        p17_action(action);
+    }
+    if(seq.claimed) {
+        if(!seq.active) seq=(sequence_t){0};
+        return;
     }
     if(seq.raw) {
+        for(unsigned i=0;i<frame.count;i++) {
+            unsigned state=frame.events[i].state,id=state&255;
+            raw_edge(id,(state>>8)&127,seq.points[id]);
+        }
         if(previous==seq.active && seq.multiple) update_pair(old);
         queue(seq.peer,seq.peer->id[TOUCH],3,NULL,0);
     } else emulate();

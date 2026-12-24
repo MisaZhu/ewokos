@@ -28,6 +28,7 @@ int wm_float_toggle(void);
 int wm_step(int delta);
 void wm_reflow(peer_t *reveal);
 void wm_detach(peer_t *p);
+int wm_snap_pair(peer_t *p,int head,int side,grect_t *preview);
 int wm_divider_hit(int x,int y);
 int wm_divider_drag(int x,int y,int down);
 void wm_divider_cancel(void);
