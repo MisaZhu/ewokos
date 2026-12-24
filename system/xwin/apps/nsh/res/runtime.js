@@ -721,39 +721,122 @@
   const editorDisplay=s=>displayString(s).replace(/\t/g,"    ");
   // TSX owns document values and focus generations. Widget++ computes scalar
   // boundaries and line ranges. Retain one selection per field, never per slot.
-  function nativeEdit(n,action,insert="",extend=false,place) {
+  function editorModel(key,previous,text,retain) {
+    // Keep at most eight open/hidden documents per window. A replacement
+    // supplied externally (open, reload or discard) revokes the old history.
+    const cache=retain && (tree.editors??=new Map());
+    let e=previous||(cache&&cache.get(key));
+    if(!e||e.text!==text)e={text,pos:text.length,anchor:text.length,first:0,
+      oversized:!nativeFitsText(text),undo:[],redo:[]};
+    if(cache) {
+      cache.delete(key);
+      if(cache.size>=8)cache.delete(cache.keys().next().value);
+      cache.set(key,e);
+    }
+    return e;
+  }
+  function editState(e) {
+    const prefix=e.text.slice(0,e.pos), start=prefix.lastIndexOf("\n")+1;
+    let line=1;
+    for(let i=prefix.indexOf("\n");i>=0;i=prefix.indexOf("\n",i+1))line++;
+    return {start:Math.min(e.pos,e.anchor),end:Math.max(e.pos,e.anchor),pos:e.pos,
+      line,column:Array.from(prefix.slice(start)).length+1,canUndo:!!e.undo.length,canRedo:!!e.redo.length};
+  }
+  function reveal(n) {
+    n.editor.reveal=true;
+    invalidateNode(n);
+    n.props.onSelectionChange?.(editState(n.editor));
+    return true;
+  }
+  function snapshotEdit(e,stack) {
+    stack.push({text:e.text,pos:e.pos,anchor:e.anchor});
+    let units=0;
+    // Bound the total retained payload independently from the edit count.
+    for(let i=stack.length-1;i>=0;i--) {
+      units+=stack[i].text.length;
+      if(units>196608||stack.length-i>64) {stack.splice(0,i+1);break;}
+    }
+  }
+  function editSplice(n,a,b,insert,pos=a+insert.length,anchor=pos) {
     const e=n.editor, p=n.props;
-    const splice=action===0||action===1||action===5;
-    if(e.oversized || (splice&&(p.readOnly||p.readonly)))return;
+    if(p.disabled||e.oversized||p.readOnly||p.readonly)return false;
+    const next=n.value.slice(0,a)+insert+n.value.slice(b);
+    if(next.length>65535 || !nativeFitsText(next) ||
+       (p.maxLength>0 && Array.from(next).length>p.maxLength)) {
+      p.onLimit?.();return false;
+    }
+    if(next!==n.value) {
+      snapshotEdit(e,e.undo);
+      e.redo.length=0;
+      e.text=n.value=next;
+      e.anchor=anchor;e.pos=pos;
+      p.onChange?.(next);
+    } else {e.anchor=anchor;e.pos=pos;}
+    return reveal(n);
+  }
+  function nativeEdit(n,action,insert="",extend=false,place) {
+    const e=n.editor;
+    if(n.props.disabled||e.oversized||((action===0||action===1||action===5)&&(n.props.readOnly||n.props.readonly)))return false;
     if(action===0) {
       insert=insert.replace(/\r\n?/g,"\n");
-      if(!insert || /[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]/u.test(insert))return;
+      if(!insert || /[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]/u.test(insert))return false;
     }
     const [a,b,pos,anchor]=nativeEditPlan(n.value,action,place??e.pos,e.anchor,extend);
-    if(splice) {
-      const left=n.value.slice(0,a),right=n.value.slice(b);
-      if(action===0 && p.maxLength>0 &&
-          Array.from(insert).length>p.maxLength-Array.from(left).length-Array.from(right).length) {
-        p.onLimit?.();
-        return;
+    if(action===0||action===1||action===5)return editSplice(n,a,b,insert);
+    e.pos=pos;e.anchor=anchor;
+    return reveal(n);
+  }
+  function indentEdit(n,out) {
+    const e=n.editor, size=Math.max(1,Math.min(8,n.props.indentSize|0||2));
+    const lo=Math.min(e.pos,e.anchor),hi=Math.max(e.pos,e.anchor);
+    const start=n.value.slice(0,lo).lastIndexOf("\n")+1;
+    const pad=" ".repeat(size);
+    if(!out && lo===hi)return nativeEdit(n,0,pad);
+    const end=hi>lo && n.value[hi-1]==="\n" ? hi-1:hi;
+    const tail=n.value.indexOf("\n",end);
+    const last=tail<0?n.value.length:tail;
+    let first=0;
+    const next=n.value.slice(start,last).split("\n").map((line,i)=>{
+      const count=line[0]==="\t"?1:Math.min(size,line.match(/^ */)[0].length);
+      if(!i)first=out?-count:size;
+      return out?line.slice(count):pad+line;
+    }).join("\n");
+    if(lo===hi)return editSplice(n,start,last,next,Math.max(start,lo+first));
+    const left=start,right=start+next.length+(hi-end);
+    return editSplice(n,start,last,next,e.pos===lo?left:right,e.pos===lo?right:left);
+  }
+  function editCommand(n,op,a,b) {
+    const e=n?.editor;
+    if(!e||e.oversized||n.props.disabled)return false;
+    if(op==="state")return editState(e);
+    if(op==="copy")return e.pos===e.anchor?n.value:
+      n.value.slice(Math.min(e.pos,e.anchor),Math.max(e.pos,e.anchor));
+    if(op!=="mark")focusInput(n);
+    e.marked=op==="mark";
+    switch(op) {
+      case "focus":return reveal(n);
+      case "select":case "mark":{
+        const at=v=>nativeEditPlan(n.value,8,Math.min(n.value.length,Math.max(0,Math.trunc(v)||0)),0,false)[2];
+        e.anchor=at(a);e.pos=at(b??a);
+        return reveal(n);
       }
-      const next=left+insert+right;
-      if(next.length>65535 || !nativeFitsText(next)) {
-        p.onLimit?.();
-        return;
+      case "all":return nativeEdit(n,2);
+      case "insert":return a===""?editSplice(n,Math.min(e.pos,e.anchor),Math.max(e.pos,e.anchor),""):
+        typeof a==="string"&&nativeEdit(n,0,a);
+      case "indent":case "outdent":return indentEdit(n,op==="outdent");
+      case "undo":case "redo":{
+        if(n.props.readOnly||n.props.readonly)return false;
+        const undo=op==="undo",from=undo?e.undo:e.redo;
+        if(!from.length)return false;
+        snapshotEdit(e,undo?e.redo:e.undo);
+        const value=from.pop();
+        e.pos=value.pos;e.anchor=value.anchor;
+        e.text=n.value=value.text;
+        n.props.onChange?.(n.value);
+        return reveal(n);
       }
-      e.pos=e.anchor=pos+insert.length;
-      if(next!==n.value) {
-        e.text=n.value=next;
-        p.onChange?.(next);
-      }
-    } else {
-      e.pos=pos;
-      e.anchor=anchor;
     }
-    e.reveal=true;
-    invalidateNode(n);
-    p.onSelectionChange?.({start:Math.min(e.pos,e.anchor),end:Math.max(e.pos,e.anchor)});
+    return false;
   }
   function editorRow(e) {
     let a=0,b=e.rows.length/2;
@@ -777,9 +860,34 @@
     }
     nativeEdit(n,8,"",extend,pos);
   }
+  // Colour visible runs only. Cap fragment count on long rows without
+  // truncating the document or overrunning the retained paint record.
+  const sourceTokens=/(\/\/.*|\/\*.*?\*\/|#.*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60)|(\b(?:0[xX][a-fA-F0-9]+|\d+(?:\.\d+)?)\b)|\b(?:abstract|as|async|auto|await|bool|break|case|catch|char|class|const|continue|def|default|do|double|else|enum|export|extends|false|float|for|from|function|if|import|in|int|let|long|new|None|null|private|public|return|self|sizeof|static|struct|switch|this|throw|true|try|type|typedef|undefined|var|void|while|yield)\b/g;
+  function syntaxPalette(n,ink,tint) {
+    const theme=globalThis.p16Theme?.();
+    const luma=value=>{
+      const channel=v=>{v=(v&255)/255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
+      return .2126*channel(value>>16)+.7152*channel(value>>8)+.0722*channel(value)+.05;
+    };
+    const background=luma(color(n.s.backgroundColor,0xffffffff));
+    const colours=theme?.id===3?[theme.muted,theme.focus,theme.cursor,theme.accent]:
+      background<.23?["#a1adba","#a6d9aa","#f4ba86","#b8aeff"]:
+      ["#526575","#176647","#943f02","#5740a5"];
+    return colours.map(c=>{
+      const v=tint(c,ink),ratio=luma(v)/background;
+      return Math.max(ratio,1/ratio)>=4.5?v:ink;
+    });
+  }
   function paintEditor(n,paint,tint,focused) {
     const e=n.editor,s=n.s,[x,y,w,h]=n.box;
-    const width=Math.max(1,w-n.left-n.right-2*density);
+    const numbers=n.props.lineNumbers&&!e.oversized;
+    if(numbers && (e.numberText!==n.value||!e.numbers)) {
+      e.numberText=n.value;e.numbers=1;
+      for(let k=n.value.indexOf("\n");k>=0;k=n.value.indexOf("\n",k+1))e.numbers++;
+    }
+    const gutter=numbers?Math.min(Math.floor(w/3),
+      measure(n.size,"0".repeat(Math.max(2,String(e.numbers).length)))+16*density):0;
+    const width=Math.max(1,w-n.left-n.right-2*density-gutter);
     if(e.oversized) {
       const label="Document exceeds 65535 bytes";
       const cx=x+n.left+measure(n.size,label)/2,ink=tint(s.color,0xff556070);
@@ -790,9 +898,16 @@
     if(e.layoutText!==n.value || e.width!==width || e.size!==n.size) {
       e.width=width;e.size=n.size;e.layoutText=n.value;
       e.rows=new Int32Array(nativeTextLines(n.value,n.size,width));
-      e.reveal=focused;
+      e.reveal=focused||e.reveal;
+      e.rowNumbers=null;
     }
-    e.x=x+n.left;
+    if(numbers && !e.rowNumbers) {
+      e.rowNumbers=new Uint32Array(e.rows.length/2);
+      let number=1;
+      for(let i=0;i<e.rowNumbers.length;i++)
+        if(!i || e.rows[2*i]>e.rows[2*i-1])e.rowNumbers[i]=number++;
+    }
+    e.x=x+n.left+gutter;
     e.y=y+n.args[8]+2*density;
     e.count=Math.max(1,Math.floor((h-n.args[8]-n.args[9]-2*density)/n.lineHeight));
     const total=e.rows.length/2, cursor=editorRow(e);
@@ -814,18 +929,36 @@
       return length;
     };
     const ink=tint(s.color,0xff556070);
+    const syntax=n.props.codeEditor && !/^(txt|text|plain|plaintext)$/i.test(n.props.language||"");
+    const accents=(syntax||numbers)&&syntaxPalette(n,ink,tint);
+    const drawSource=(x,top,text)=>{
+      if(!syntax||!text||(paint&&paint.lines.length>3500))return line(x,top,text,ink);
+      let i=0,left=x,match,fragments=0;
+      sourceTokens.lastIndex=0;
+      while(fragments++<48 && (match=sourceTokens.exec(text))) {
+        left+=line(left,top,text.slice(i,match.index),ink);
+        left+=line(left,top,match[0],accents[match[1]?0:match[2]?1:match[3]?2:3]);
+        i=sourceTokens.lastIndex;
+      }
+      return left-x+line(left,top,text.slice(i),ink);
+    };
+    if(numbers)addRect(paint,e.x-7*density,e.y,Math.max(1,density),e.count*n.lineHeight,0,tint(s.borderColor,ink));
     if(!n.value)line(e.x,e.y,n.props.placeholder,tint(s.placeholderColor,ink));
     for(let i=e.first;i<Math.min(total,e.first+e.count);i++) {
       const top=e.y+(i-e.first)*n.lineHeight;
       const a=e.rows[2*i],b=e.rows[2*i+1];
-      if(focused && lo<hi && a<hi && b>lo) {
+      if(numbers && e.rowNumbers[i]) {
+        const digits=String(e.rowNumbers[i]);
+        line(e.x-12*density-measure(n.size,digits),top,digits,focused&&i===cursor?ink:accents[0]);
+      }
+      if((focused||e.marked) && lo<hi && a<hi && b>lo) {
         const start=Math.max(a,lo),end=Math.min(b,hi);
-        const left=e.x+line(e.x,top,n.value.slice(a,start),ink);
+        const left=e.x+drawSource(e.x,top,n.value.slice(a,start));
         const run=n.value.slice(start,end);
         const len=line(left,top,run,tint(s.selectionInk,ink));
         addRect(paint,left,top,len,n.lineHeight,0,tint(s.selectionColor,0xff366af6));
-        line(left+len,top,n.value.slice(end,b),ink);
-      } else line(e.x,top,n.value.slice(a,b),ink);
+        drawSource(left+len,top,n.value.slice(end,b));
+      } else drawSource(e.x,top,n.value.slice(a,b));
       if(focused && lo===hi && i===cursor) {
         const at=e.x+measure(n.size,editorDisplay(n.value.slice(a,e.pos)));
         addRect(paint,Math.min(x+w-3*density,at),top,2*density,n.size,0,tint(s.cursorColor,ink));
@@ -837,6 +970,12 @@
     }
   }
   if(globalThis.nativeWayland) {
+    globalThis.nshEdit=(id,op,a,b)=>{
+      const n=nodes?.find(n=>n.type==="Input"&&n.props.testID===id);
+      if(!n||n.props.disabled)return false;
+      if(op==="focus"&&!n.editor){focusInput(n);return true;}
+      return editCommand(n,op,a,b);
+    };
     let sequence=0;
     const editor=()=>{
       const n=nodes?.[inputId];
@@ -902,6 +1041,10 @@
       if(kind===1 || kind===4) {
         const handler=kind===4?"onContextMenu":"onLongPress";
         const n=nodes.findLast(n=>n.props[handler] && !n.props.disabled && inside(n.visible,x,y));
+        if(n?.editor) {
+          focusInput(n);
+          if(n.editor.pos===n.editor.anchor)editorPoint(n,x,y);
+        }
         if(n)n.props[handler]({x:(x-n.box[0])/density,y:(y-n.box[1])/density,pageX:x/density,pageY:y/density});
       } else if(kind===2) {
         if(dy)scrollAt(x,y,-Math.round(dy/256));
@@ -1443,13 +1586,12 @@
     const size=Math.round(Math.max(8,Math.min(128,s.fontSize||16)));
     if(type==="Video" && !s.height) s.height=Math.round(width/(s.aspectRatio||16/9));
     const input=type==="Input";
-    const identity=(input||props.focusable) && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
+    const identity=(input||props.focusable) && [props.key,props.testID,props.accessibilityLabel,props.placeholder,props.historyKey].join("|");
     const previous=input && previousInputs.get(id);
     const value=input && String(props.value??(previous?.identity===identity?previous.value:props.defaultValue)??"");
     const native=input && props.nativeEditor && props.multiline && !props.masked &&
       globalThis.nativeWayland && globalThis.nativeEditPlan;
-    const editor=native ? previous?.identity===identity && previous.editor?.text===value ? previous.editor :
-      {text:value,pos:value.length,anchor:value.length,first:0,oversized:!nativeFitsText(value)}:null;
+    const editor=native ? editorModel(identity,previous?.identity===identity?previous.editor:null,value,props.testID):null;
     const label=native?"":displayString(input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
       : type===Text?flatten(props.children):"");
     let lines=[],tw=0;
@@ -3150,6 +3292,28 @@
     if(term) {
       if(down && !modifier)term.key(value,ctrl,shift,repeat);
       return false;
+    }
+    const field=nodes[inputId];
+    if(down && field?.editor && !field.editor.oversized) {
+      const p=field.props;
+      if(ctrl && (key==="z" || key==="y")) {
+        editCommand(field,key==="y"||shift?"redo":"undo");
+        return false;
+      }
+      if(!p.disabled && ctrl && !modifier && p.onShortcut) {
+        if(!repeat)p.onShortcut({key,shift});
+        return false;
+      }
+      if(p.codeEditor && value===9) {
+        indentEdit(field,shift);return false;
+      }
+      if(p.codeEditor && value===13) {
+        const e=field.editor, before=field.value.slice(0,Math.min(e.pos,e.anchor));
+        const line=before.slice(before.lastIndexOf("\n")+1);
+        const extra=/[{:\[]\s*$/.test(line)?" ".repeat(Math.max(1,Math.min(8,p.indentSize|0||2))):"";
+        nativeEdit(field,0,"\n"+line.match(/^[ \t]*/)[0]+extra);
+        return false;
+      }
     }
     if(down && ctrl && (value===11||key==="k"||key==="b")) {
       globalThis.dispatchKey?.("mod+"+(value===11?"k":key));

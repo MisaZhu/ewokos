@@ -402,7 +402,7 @@ static void dispatch(surface_t *s,const ewwl_event_t *e) {
         if(e->code==273 && !e->down) {
             if(p11 && !strcmp(p11->key,"terminal"))
                 changed=nsh_wl_gesture(1,e->x,e->y,0,0);
-            else if(p11 && !strcmp(p11->key,"files"))
+            else if(p11 && (!strcmp(p11->key,"files") || !strcmp(p11->key,"notes") || !strcmp(p11->key,"editor")))
                 changed=nsh_wl_gesture(4,e->x,e->y,0,0);
             else nsh_desktop_event(s->id,3);
         }
