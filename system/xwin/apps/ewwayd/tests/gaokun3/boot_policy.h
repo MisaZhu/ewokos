@@ -14,5 +14,9 @@ static int select_wayland(void) {
     fd=open(ENTRY,O_RDONLY);
     if(fd<0) return 0;
     ok=checked(fd,ARMED);
+    if(close(fd) || !ok) return 0;
+    fd=open(PROFILE,O_RDONLY);
+    if(fd<0) return 0;
+    ok=checked(fd,profile);
     return !close(fd) && ok;
 }
