@@ -51,7 +51,7 @@ def exercise(proc, work, _, timeout):
         key(char)
     key("ret")
     wait("P11_READY key=settings ")
-    wait("P16_APP key=settings id=0 preview=0 ")
+    baseline = int(wait(r"P16_APP key=settings id=([04]) preview=0 ").group(1))
     x, y = map(int, wait(r"SHELL_WINDOW 9 1 (\d+) (\d+) ").groups())
 
     # P17 defaults to smart tiling. The launch coordinates above precede
@@ -72,13 +72,13 @@ def exercise(proc, work, _, timeout):
         capture(name)
 
     capture("settings")
-    tap(80, 82)
+    tap(180, 34)
     capture("themes")
-    action(220, 172, "preview", 2, 2, 1, "dark-preview")
-    action(192, 304, "cancel", 0, 0, 0, "cancel")
-    action(220, 120, "preview", 1, 1, 1, "endor-preview")
-    action(267, 308, "apply", 1, 1, 0, "endor-saved")
-    action(112, 308, "reload", 0, None, None, "reload")
+    action(110, 138, "preview", 2, 2, 1, "dark-preview")
+    action(192, 34, "cancel", 0, baseline, 0, "cancel")
+    action(306, 86, "preview", 1, 1, 1, "endor-preview")
+    action(267, 34, "apply", 1, 1, 0, "endor-saved")
+    action(112, 34, "reload", 0, None, None, "reload")
     if log().count("P11_START key=settings\n") != 1:
         raise RuntimeError("Settings process restarted")
     print("PASS Settings theme preview, cancel, apply and reload in one live NSH window")

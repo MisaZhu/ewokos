@@ -13,7 +13,7 @@ if(!app){
 let list,target,dpi=3111;
 const message="HTTPS unavailable. This reader supports HTTP and local files.";
 Object.assign(globalThis,{
-  nativeWayland:true,p12Scale:200,p12Font:130,p12Touch:true,p12Active:true,
+  nativeWayland:true,p11Dark:false,p12Scale:200,p12Font:130,p12Touch:true,p12Active:true,
   nativeLog(){},nativeMeasure:(size,s)=>Math.ceil([...s].reduce((w,c)=>w+(c.codePointAt(0)>255?size:size*.59),0)),
   nativeSignal:()=>1,nativeTouch(){},nativeLayout(w,h,rows){return rows.map(()=>[0,0,w,h]);},
   nativeXwinEnd(){},nativeXwinNode(){},nativeXwinBegin(){},nativeXwinBatch(){return true;},nativeXwinValue(){},
@@ -67,7 +67,10 @@ wide();
 assert.equal(field().value,"Aé中🙂");
 nshCommit("",2);
 small();
-assert.notEqual(field().id,target);
+// P21 removed the duplicate application title. Only the toolbar-paging
+// editor and terminal are expected to move their input to a different id.
+if(app==="editor"||app==="terminal")assert.notEqual(field().id,target);
+else assert.equal(field().id,target);
 assert.equal(nshEditor(),generation);
 if(app==="browser"){
   let status=list.find(n=>n.label===message);

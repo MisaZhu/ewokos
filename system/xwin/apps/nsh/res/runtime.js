@@ -422,6 +422,15 @@
     if (name === "nsh") return {View, Text, signal, mount, Each, Button:"Button", Input:"Input", ScrollView:"Scroll", List:"List", Canvas:"Canvas"};
     if (name === "nsh/desktop") return {Window};
     if (name === "nsh/test") return tests;
+    if (name === "@ewok/ui") {
+      // Share a module instance with legacy ./ui imports. Other apps use
+      // the fixed system binding, never relative traversal to another app.
+      if(globalThis.p11Dark!==undefined)return require("./ui","entry.tsx");
+      if(cache.has(name))return cache.get(name);
+      const source=nativeModule("@ewok/ui.tsx");
+      if(source===undefined)throw Error("Ewok UI is not installed");
+      return execute(name,source);
+    }
     if (!name.startsWith("./") && !name.startsWith("../"))
       throw Error("Unsupported NSH module " + name);
     const parts = from.split("/").slice(0,-1);
@@ -1004,7 +1013,7 @@
     if(active)nodes["active:"]=true;
     const hit=h=>h?.has(nodes.length);
     const direct=(p.disabled?8:(hover&&hit(tree.styleHover)?1:0)|(active&&hit(tree.styleActive)?2:0)|
-      (inputId===nodes.length?4:0)) | (p.checked||p.__meta?.checked?131072:0);
+      (inputId===nodes.length || (p.onPress && tree.tabID===nodes.length)?4:0)) | (p.checked||p.__meta?.checked?131072:0);
     const group=(owner?.element?.group||0);
     const peers=(prev?.peers||0);
     const state=direct | group | peers | (index===1?32:0) | (index===count?64:0) |
@@ -1031,7 +1040,17 @@
     invalidate(false,PAINT);
   }
   function styleOf(p,e) {
-    const tokens=e?.sheet && (e.count>0 || !nodes.batchedLayout)?matchingClasses(e):e?.classes||"";
+    let tokens=e?.sheet && (e.count>0 || !nodes.batchedLayout)?matchingClasses(e):e?.classes||"";
+    if(tokens.includes("-ew-")) {
+      // Resolve before computing the style cache key. This also preserves
+      // native variant and opacity handling across a live theme change.
+      const t=globalThis.p16Theme?.();
+      if(t)tokens=tokens.replace(/(^|[\s:])(text|bg|border|from|via|to)-ew-(bg|surface|ink|muted|accent|on-accent|focus|border|selection|cursor|editor-bg|editor-fg|terminal-bg|terminal-fg)(?=\s|\/|$)/g,
+        (all,sep,kind,key)=>{
+          const v=t[key.replace("-","_")];
+          return typeof v==="number"?sep+kind+"-[#"+(v&0xffffff).toString(16).padStart(6,"0")+"]":all;
+        });
+    }
     if(!tokens || !globalThis.nativeXwinStyle)return fallbackStyle(p,tokens);
     const state=/(?:first|last|odd|even|only|checked|group-\w+|peer-\w+):/.test(tokens)?e.state:e.state&31;
     const key=nodes.width+":"+state+":"+tokens;
@@ -1260,7 +1279,7 @@
       state.open=open;
     }
     if(open)popups.push(h(View,{__tip:state,style:{position:"absolute",left:0,top:0,
-      maxWidth:Math.max(1,Math.min(340,popupWidth-16)),borderRadius:8,backgroundColor:"#ffffff",padding:6}},p.children));
+      maxWidth:Math.max(1,Math.min(340,popupWidth-16)),borderRadius:8,backgroundColor:"#ffffff",padding:6,...p.popupStyle}},p.children));
   }
   function positionTip(state,w,h){
     const [x,y,width,height]=state.anchor||[0,0,0,0];
@@ -2935,6 +2954,7 @@
     invalidate(true,PAINT);
   }
   globalThis.press=(x,y)=>{
+    if(tree.tabID!=null){tree.tabID=null;invalidate(false,PAINT);}
     // A short drag may still generate CLICK at UP (22px MT tap slop).
     // Consume only that release. The next DOWN also clears this guard.
     const release=tree.scrollRelease;
@@ -3079,7 +3099,14 @@
       : key.length === 1 ? "Key"+key.toUpperCase() : key[0].toUpperCase()+key.slice(1));
     for (const n of nodes)
       if(!n.props.focusable || input===n) n.props[down?"onKeyDown":"onKeyUp"]?.({key:arrow||key,code,defaultPrevented,modifiers,repeat});
-    if (down && key==="tab") focus = (focus+1) % Math.max(1,buttons().length);
+    if (down && key==="tab" && !defaultPrevented) {
+      const targets=buttons();
+      if(targets.length) {
+        focus=(focus+(shift?-1:1)+targets.length)%targets.length;
+        tree.tabID=targets[focus].id;
+        invalidate(false,PAINT);
+      }
+    }
     if (key==="space" || key==="enter") {
       if (down && !repeat && !defaultPrevented) armed.add(key);
       if (!down && armed.delete(key) && !defaultPrevented) buttons()[focus]?.props.onPress();

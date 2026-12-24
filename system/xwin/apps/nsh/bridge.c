@@ -623,6 +623,10 @@ static JSValue read_module(JSContext *c, JSValueConst self, int argc, JSValueCon
     const char *name = JS_ToCStringLen(c,&n,argv[0]);
     if (!name) return JS_EXCEPTION;
     char path[FS_FULL_NAME_MAX];
+    if(n==sizeof("@ewok/ui.tsx")-1 && !memcmp(name,"@ewok/ui.tsx",n)) {
+        JS_FreeCString(c,name);
+        return read_source("/apps/nsh/res/p11/ui.tsx",0);
+    }
     size_t prefix = strlen(directory);
     int valid = n && n < sizeof(path) - prefix && n == strlen(name)
              && (source_type(name) || (n>5 && !strcmp(name+n-5,".json"))) && !strchr(name,'\\');
