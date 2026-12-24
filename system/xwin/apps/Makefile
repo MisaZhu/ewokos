@@ -1,4 +1,12 @@
-DIRS = xterm xapps xfinder setup utils sysmonitor tetris
+DIRS = xterm xapps xfinder setup utils sysmonitor tetris settings xprocs
+DIRS += GomokuNative
+# Opt in explicitly: the other X applications require no Rust toolchain.
+ifeq ($(NSH),yes)
+ifneq ($(ARCH),aarch64)
+$(error NSH=yes requires ARCH=aarch64)
+endif
+DIRS += nsh gomoku activity
+endif
 all: $(DIRS)
 
 $(DIRS):

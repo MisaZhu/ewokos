@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="wood" x2="0" y2="1">
+      <stop stop-color="#ffe4ab"/><stop offset="1" stop-color="#d49250"/>
+    </linearGradient>
+    <radialGradient id="black" cx=".28" cy=".2" r=".8">
+      <stop stop-color="#61716c"/><stop offset=".36" stop-color="#31403e"/><stop offset="1" stop-color="#0b1816"/>
+    </radialGradient>
+    <radialGradient id="white" cx=".35" cy=".25" r=".77">
+      <stop stop-color="#fff"/><stop offset=".6" stop-color="#fffcf0"/><stop offset="1" stop-color="#cec8b6"/>
+    </radialGradient>
+  </defs>
+  <rect x="3" y="3" width="122" height="122" rx="30" fill="#18493d"/>
+  <rect x="9" y="9" width="110" height="110" rx="25" fill="url(#wood)"/>
+  <path d="M22 18v92m21-95v98m21-98v98m21-98v98m21-95v92M18 22h92M15 43h98M15 64h98M15 85h98M18 106h92" fill="none" stroke="#996436" stroke-width="1.6"/>
+  <g fill="#703815" opacity=".55">
+    <circle cx="45" cy="89" r="25"/><circle cx="87" cy="47" r="25"/>
+  </g>
+  <circle cx="43" cy="85" r="25" fill="url(#white)"/>
+  <circle cx="85" cy="43" r="25" fill="url(#black)"/>
+  <circle cx="85" cy="43" r="5" fill="#ff8453"/>
+</svg>
