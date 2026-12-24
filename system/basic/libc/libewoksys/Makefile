@@ -19,6 +19,12 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/ewoksys/src/cmain.o \
 	$(ARCH)/ewoksys/src/charbuf.o \
 	$(ARCH)/ewoksys/src/vfs.o \
+	$(ARCH)/ewoksys/src/posix_ipc.o \
+	$(ARCH)/ewoksys/src/mqueue.o \
+	$(ARCH)/ewoksys/src/aio.o \
+	$(ARCH)/ewoksys/src/ipc_router.o \
+	$(ARCH)/ewoksys/src/ipc_msg.o \
+	$(ARCH)/ewoksys/src/ipc_buffer.o \
 	$(ARCH)/ewoksys/src/ipc.o \
 	$(ARCH)/ewoksys/src/ipc_serv.o \
 	$(ARCH)/ewoksys/src/signal.o \
@@ -216,6 +222,35 @@ EWOKSYS = $(TARGET_DIR)/lib/libewoksys.a
 OBJ_DIRS = $(sort $(dir $(LIB_EWOKSYS_OBJS)))
 
 all: prep_obj_dirs $(EWOKSYS) install_headers
+
+# Rebuild the router on profile changes, including a return to production.
+REGION_TRACE_MODE := $(if $(filter 1,$(IPC_REGION_TRACE)),1,0)
+REGION_TRACE_STAMP := $(ARCH)/ewoksys/src/build-region-trace-$(REGION_TRACE_MODE)
+ifeq ($(wildcard $(REGION_TRACE_STAMP)),)
+.PHONY: $(REGION_TRACE_STAMP)
+$(EWOKSYS): $(REGION_TRACE_STAMP)
+endif
+$(REGION_TRACE_STAMP):
+	@mkdir -p $(@D)
+	@rm -f $(@D)/build-region-trace-0 $(@D)/build-region-trace-1
+	@touch $@
+$(ARCH)/ewoksys/src/ipc_router.o: $(REGION_TRACE_STAMP)
+ifeq ($(REGION_TRACE_MODE),1)
+$(ARCH)/ewoksys/src/ipc_router.o: CFLAGS += -DIPC_REGION_TRACE=1
+endif
+
+# Bootstrap old object trees without .d files. Both sides allocate or
+# initialize ipc_io_pending_t and must agree on its size.
+$(ARCH)/ewoksys/src/ipc_router.o: ewoksys/src/ipc_route_cost.h
+$(ARCH)/ewoksys/src/aio.o $(ARCH)/ewoksys/src/ipc_router.o: ewoksys/include/ewoksys/ipc_router.h
+$(ARCH)/ewoksys/src/ipc_router.o $(ARCH)/ewoksys/src/ipc_buffer.o $(ARCH)/ewoksys/src/ipc_msg.o: ewoksys/include/ewoksys/ipc_buffer.h
+$(ARCH)/ewoksys/src/aio.o $(ARCH)/ewoksys/src/ipc_router.o $(ARCH)/ewoksys/src/ipc_buffer.o $(ARCH)/ewoksys/src/ipc_msg.o: \
+	ewoksys/include/ewoksys/ipc_msg.h $(TARGET_DIR)/include/ipc_msg.h
+
+# A direct submake may skip the platform's kernel_heads step.
+$(TARGET_DIR)/include/ipc_msg.h: $(SYS_DIR)/../kernel/kernel/include/ipc_msg.h
+	@mkdir -p $(@D)
+	cp -p $< $@
 
 prep_obj_dirs:
 	@mkdir -p $(OBJ_DIRS)

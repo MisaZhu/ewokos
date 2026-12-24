@@ -1,3 +1,4 @@
+#include <ewoksys/posix_ipc.h>
 /* Support files for GNU libc.  Files in the system namespace go here.
    Files in the C namespace (ie those that do not start with an
    underscore) go in .c.  */
@@ -265,6 +266,8 @@ checkerror (int result)
 int __attribute__((weak))
 _read (int fd, void * buf, size_t size)
 {
+    if(px_local(fd))
+        return px_io(fd, buf, size, 0, 0, NULL);
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
         return -1;
@@ -310,6 +313,8 @@ _read (int fd, void * buf, size_t size)
 off_t
 _lseek (int fd, off_t offset, int whence)
 {
+    if(px_local(fd))
+        return px_fail(ESPIPE);
     if(whence == SEEK_CUR) {
         off_t cur = vfs_tell(fd);
         if(cur < 0)
@@ -330,6 +335,8 @@ _lseek (int fd, off_t offset, int whence)
 int __attribute__((weak))
 _write (int fd, const void * buf, size_t size)
 {
+    if(px_local(fd))
+        return px_io(fd, (void*)buf, size, 1, 0, NULL);
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
         return -1;

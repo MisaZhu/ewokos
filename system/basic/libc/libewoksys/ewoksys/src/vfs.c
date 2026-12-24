@@ -1,3 +1,5 @@
+#include <ewoksys/posix_ipc.h>
+#include <ewoksys/ipc_router.h>
 #include <ewoksys/vfs.h>
 #include <string.h>
 #include <ewoksys/syscall.h>
@@ -109,6 +111,8 @@ void  vfs_init(void) {
 }
 
 void  vfs_on_fork(void) {
+    px_aio_child();
+    px_cost_child();
     /* After fork the child inherits _pipe_shm[] pointers via COW but the
      * shared memory pages are not mapped in the child's page table.
      * Clear all entries so get_pipe_shm() will re-map via shmat() lazily. */
@@ -192,6 +196,7 @@ static fsfile_t* vfs_get_file(int fd) {
 }
 
 int vfs_get_flags(int fd) {
+    if(px_local(fd)) return px_flags(fd, 0, 0);
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
@@ -199,6 +204,7 @@ int vfs_get_flags(int fd) {
 }
 
 int vfs_set_flags(int fd, int flags) {
+    if(px_local(fd)) return px_flags(fd, 1, flags);
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
@@ -607,6 +613,7 @@ static int read_pipe(int fd, void* buf, uint32_t size, bool block) {
              */
             if(was_writable <= 0 && shm_pipe_writable(ring) > 0)
                 pipe_edge_notify(fd, file, ring, VFS_EVT_WR);
+            px_signal(PX_NODE, token, PX_WRITE);
             /* Consume the writer's block registration (if any) and wake
              * it exactly once. Exchange guarantees the stamp cannot
              * survive to fire a second, stale wake. */
@@ -667,6 +674,7 @@ static int write_pipe(int fd, const void* buf, uint32_t size, bool block) {
              */
             if(was_readable <= 0 && shm_pipe_readable(ring) > 0)
                 pipe_edge_notify(fd, file, ring, VFS_EVT_RD);
+            px_signal(PX_NODE, token, PX_READ);
             /* Consume the reader's block registration (if any) — see
              * read_pipe() for why this must be exchange, not load. */
             int32_t rpid = __atomic_exchange_n(&ring->reader_pid, 0,
@@ -700,6 +708,7 @@ int vfs_close_info(int fd) {
 }
 
 int vfs_close(int fd) {
+    px_forget(fd);
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
@@ -747,6 +756,11 @@ int vfs_dup(int fd) {
             proto_read_to(&out, &info, sizeof(fsinfo_t));
             fsfile_t* file_to = vfs_set_file(res, &info);
             file_to->flags = file->flags;
+            if(px_duplicate(fd, res) < 0) {
+                PF->clear(&out);
+                vfs_close(res);
+                return -1;
+            }
             /* Propagate shm pipe mapping on dup */
             if(fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC &&
                res >= 0 && res < MAX_OPEN_FILE_PER_PROC)
@@ -761,6 +775,7 @@ int vfs_dup2(int fd, int to) {
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
+    if(fd == to) return fd;
     vfs_clear_file(to);	
 
     proto_t in, out;
@@ -776,6 +791,11 @@ int vfs_dup2(int fd, int to) {
             proto_read_to(&out, &info, sizeof(fsinfo_t));
             fsfile_t* file_to = vfs_set_file(res, &info);
             file_to->flags = file->flags;
+            if(px_duplicate(fd, res) < 0) {
+                PF->clear(&out);
+                vfs_close(res);
+                return -1;
+            }
             /* Propagate shm pipe mapping on dup */
             if(fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC &&
                res >= 0 && res < MAX_OPEN_FILE_PER_PROC)
@@ -1023,12 +1043,25 @@ int vfs_get_by_name(const char* fname, fsinfo_t* info) {
 fsinfo_t* vfs_kids(fsinfo_t* info, uint32_t *num) {
     fsinfo_t* ret = NULL;
 
-    /* //read from mounted dev
-    if(info->mount_pid > 0)
-        ret = dev_kids(info->mount_pid, info, num);
-    if(ret != NULL) 
-        return ret;
-        */
+    if(!info || !num) return NULL;
+    *num = 0;
+    if(ipc_router_get_mode() != IPC_MODE_LEGACY) {
+        const unsigned capacity = 65536;
+        void* buf = io_alloc(capacity);
+        ipc_io_request_t req = {.operation=IPC_IO_LIST, .size=capacity, .fd=-1};
+        int bytes;
+        if(buf && ipc_router_io(get_vfsd_pid(), -1, info, 0, buf, &req, &bytes)) {
+            if(bytes > 0 && bytes % sizeof(fsinfo_t) == 0) {
+                ret = malloc(bytes);
+                if(ret) {
+                    memcpy(ret, buf, bytes);
+                    *num = bytes / sizeof(fsinfo_t);
+                }
+            }
+            io_free(buf);
+            if(bytes != IPC_IO_OVERFLOW) return ret;
+        } else io_free(buf);
+    }
 
     proto_t in, out;
     PF->init(&in)->addi(&in, info->node);
@@ -1411,6 +1444,7 @@ int vfs_flush(int fd, bool wait) {
 int vfs_read_pipe(int fd, ewokos_addr_t node, void* buf, uint32_t size, bool block) {
     (void)node; /* piped pipes block/wake on the ring token, not this fd's node */
     int res = read_pipe(fd, buf, size, block);
+    ipc_router_record(IPC_ROUTE_RING, res, 0);
     if(res == 0) { // pipe empty, do retry
         errno = EAGAIN;
         return -1;
@@ -1484,6 +1518,7 @@ int vfs_pread_dma(int fd, fsinfo_t *info, void* buf, uint32_t size, off_t offset
 int vfs_write_pipe(int fd, ewokos_addr_t node, const void* buf, uint32_t size, bool block) {
     (void)node; /* piped pipes block/wake on the ring token, not this fd's node */
     int res = write_pipe(fd, buf, size, block);
+    ipc_router_record(IPC_ROUTE_RING, res, 0);
     if(res == 0) { // pipe not empty, do retry
         errno = EAGAIN;
         return -1;
@@ -1739,6 +1774,18 @@ int  vfs_clear_poll_events(ewokos_addr_t node_id, uint32_t events) {
         res = proto_read_int(&out);
     PF->clear(&out);
     return res;
+}
+
+/* Both ends of a shared pipe publish the read end's ring token. */
+ewokos_addr_t px_node(int fd) {
+    fsinfo_t info;
+    if(vfs_get_by_fd(fd, &info)) return 0;
+    if(FS_IS_TYPE(info.type, FS_TYPE_PIPE)) {
+        fsfile_t* file = vfs_get_file(fd);
+        shm_pipe_t* ring = file ? get_pipe_shm(fd, file) : NULL;
+        if(ring) return ring->node_id;
+    }
+    return info.node;
 }
 
 uint32_t  vfs_get_poll_events(int fd) {
