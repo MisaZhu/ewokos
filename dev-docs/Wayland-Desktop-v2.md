@@ -109,3 +109,12 @@ P17、P18、P19 的独立触摸注入副本均通过，覆盖手势、输入、�
 [设置使用说明](Wayland-P25-settings.md) · [分屏输入页](Wayland-Desktop-v2-results/p25-compact.png)。首次 QEMU 操作发现 Ctrl+, 被 NSH 的按键过滤器拦截。修复后 `8d2f5fa9d` 发布的 `release-yj3jxfwu` 通过 P25 Settings、Bridge、Appearance 三个专项，以及 P22、P17 IME 回归。实测主题撤销、顶栏、布局、输入法、搜索、固定、快捷键重载、Ctrl+, 及窄屏导航。图中右侧终端是 P26 改版前的对照。
 
 [连续切换工作区 500 次](Wayland-Desktop-v2-results/p25-long.json)在同一镜像的插桩副本完成，0 次失败，P95 为 11.152 ms。第 0～500 次每 50 次采集一次，11 个检查点的合计堆均为 116,506,624 字节，共享映射 29,540,352 字节。该场景包含合成器、服务、常驻 Shell、便笺和计算器，不覆盖终端或文件应用。
+
+### P26 终端
+
+[操作说明](Wayland-P26-terminal.md) · [独立标签](Wayland-Desktop-v2-results/p26-tabs.png) · [触摸菜单](Wayland-Desktop-v2-results/p26-actions.png) · [行中输入中文](Wayland-Desktop-v2-results/p26-inline.png)
+
+- `088eaec76` 的 `release-3tzv1hjg` 通过发布校验、P26、P26 Shell 和 P18 Daily。首测输入 pt 变成 pptt，已分开处理 Wayland 的文字提交和控制键。逐格绘制最初按字形顶部对齐，改用基线后 QEMU 校验 E 和 w 的下边缘相差不超过一个像素。验证了 ANSI 真彩、常用 VT 序列、宽字符占两格、方向键、退格、拖选复制、滚动、缩放、中文跨应用复制和落盘。
+- 每个窗口最多四个独立 PTY，已测第五个被拒、标签关闭复用、自然退出及关闭时未提交的 pt 不执行。普通脚本保留原来的文件结束行为。ASan 与 UBSan 覆盖网格 18,000 次编辑、缩窄后恢复、主进程身份、背压与挂起。
+- 基线调整前的 `release-raj08013` 另通过 32 个软件绘制图案、10 次待机恢复、62.9 秒的 13 轮负载及后续启动和调整大小。唤醒最慢 18 ms。
+- 历史 256 行。单次输入或复制 2047 字节。隐藏模式只遮蔽显示，交互 Shell 仍可记住命令。支持单个组合附标，非 BMP 字符在此渲染路径使用占位方框，复制保留原始码点。
