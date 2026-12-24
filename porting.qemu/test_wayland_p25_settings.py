@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from test_desktop import W, H, click, qmp
+from test_desktop import W, H, click, move, qmp
 from test_wayland_native import boot
 from test_wayland_p17_keys import Seat, arguments
 
@@ -28,6 +28,7 @@ def exercise(proc, work, _, timeout):
 
     def content():
         # Ignore bar, title, cursor parking position, Dock and adjacent tiles.
+        move(proc, 2100, 910)
         time.sleep(.3)
         path = work/'settings.ppm'
         qmp(proc, 'screendump', filename=str(path), format='ppm')
