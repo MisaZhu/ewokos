@@ -225,7 +225,7 @@ int main(int argc,char **argv) {
     if(result!=2) return result;
     printf("usage: ewctl list | watch | {launch|focus|new-window|pin|unpin} APP\n"
            "       ewctl keys | action NAME (reload reads keyboard.json)\n"
-           "       ewctl theme [preview|apply default|endor|dark|contrast] | theme cancel|reload\n"
+           "       ewctl theme [preview|apply default|endor|dark|contrast|forest|tokyo|mocha|gruvbox|nord|custom] | theme cancel|reload\n"
            "       ewctl modules | module {bar|dock|spaces|launcher|overview|control|notices|osd|all} on|off\n"
            "       ewctl layout [floating|tile|scroll|smart] | float | step next|prev\n"
            "       ewctl {workspace|move|spaces} N | {swap|direction} left|up|right|down\n"

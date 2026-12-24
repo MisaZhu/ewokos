@@ -7,14 +7,14 @@ int main(void) {
     assert(theme_current()->id==EW_DEFAULT);
     assert(!theme_action(DESK_THEME_RELOAD,0));
     assert(!theme_action(DESK_THEME_CANCEL,1));
-    assert(!theme_action(DESK_THEME_PREVIEW,4));
+    assert(!theme_action(DESK_THEME_PREVIEW,EW_THEME_COUNT));
     assert(!theme_action(DESK_THEME_APPLY,123));
-    for(unsigned i=0;i<EW_THEME_COUNT;i++) {
+    for(unsigned i=0;i<EW_CUSTOM;i++) {
         assert(theme_action(DESK_THEME_PREVIEW,i));
         assert(theme_current()->id==i && theme_current()->preview);
         assert(theme_saved_dark()==0);
     }
-    assert(dark && redraw && refresh==4);
+    assert(dark && redraw && refresh==EW_CUSTOM);
     assert(theme_action(DESK_THEME_CANCEL,0));
     assert(!dark && !theme_current()->preview && !folder(0));
     assert(theme_action(DESK_THEME_APPLY,EW_ENDOR));

@@ -1,6 +1,7 @@
 /* Files opens a document in the same window. Back retains the directory
  * and never silently discards a dirty document. */
 #include "daily.h"
+#include "../../apps/ewwayd/theme-ink.h"
 #include <graph/graph_image.h>
 #include <dirent.h>
 #include <strings.h>
@@ -212,7 +213,7 @@ static void editor(int w,int h) {
             if(document[i]!='\r' && document[i]!='\t') {
                 char old=document[next];
                 document[next]=0;
-                label(x,y,width+3,16,select_all ? daily_theme.on_accent:daily_theme.editor_fg,document+i);
+                label(x,y,width+3,16,select_all ? ew_selection_ink(&daily_theme):daily_theme.editor_fg,document+i);
                 document[next]=old;
             }
             x+=width;

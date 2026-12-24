@@ -7,8 +7,9 @@ typedef struct {
              terminal_bg,terminal_fg,cursor,selection,editor_bg,editor_fg,
              gap,radius,shadow,icons,wallpaper,font,preview;
 } ew_theme_t;
-enum { EW_DEFAULT, EW_ENDOR, EW_DARK, EW_CONTRAST, EW_THEME_COUNT };
-#define EW_THEME_NAMES {"default","endor","dark","contrast"}
+enum { EW_DEFAULT, EW_ENDOR, EW_DARK, EW_CONTRAST,
+       EW_FOREST, EW_TOKYO, EW_MOCHA, EW_GRUVBOX, EW_NORD, EW_CUSTOM, EW_THEME_COUNT };
+#define EW_THEME_NAMES {"default","endor","dark","contrast","forest","tokyo","mocha","gruvbox","nord","custom"}
 const ew_theme_t *theme_current(void);
 void theme_init(int dark);
 int theme_action(unsigned op,unsigned id);

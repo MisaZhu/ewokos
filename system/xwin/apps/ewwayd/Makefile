@@ -58,7 +58,7 @@ endif
 SESSION = $(BUILD_DIR)/rootfs/bin/wlsession
 all: $(TASK) $(if $(filter yes,$(WAYLAND_LEGACY)),,$(CTL)) $(if $(filter yes,$(WAYLAND_LEGACY) $(WAYLAND_GK_NATIVE)),,$(SESSION))
 
-$(CTL_OBJ) $(OBJS): theme.h
+$(CTL_OBJ) $(OBJS): theme.h theme-ink.h
 $(CTL_OBJ): shortcuts.h p17.h desktop-client.h desktop-api.h app-registry.h wire.h
 $(CTL): $(CTL_OBJ) $(addprefix $(BUILD_DIR)/lib/,libsocket.a libewoksys.a libgloss.a)
 	$(LD) -Ttext=100 $< -o $@ -L$(BUILD_DIR)/lib -lsocket $(EWOK_LIBC)

@@ -18,7 +18,20 @@ static const ew_theme_t palettes[EW_THEME_COUNT]={
     {EW_DARK,1,0xff192b40,0xff293f59,0xfff1f6ff,0xffb1c6dd,0xff87bdff,0xff0e2338,0xff8cd6ff,0xff58738c,
      0xff091327,0xffcee7ff,0xfff8c379,0xff87bdff,0xff122237,0xfff1f6ff,8,10,110,0,1,0,0},
     {EW_CONTRAST,1,0xff000000,0xff121212,0xffffffff,0xffeeeeee,0xffffff00,0xff000000,0xff00ffff,0xffffffff,
-     0xff000000,0xffffffff,0xff00ffff,0xffffff00,0xff000000,0xffffffff,12,0,0,1,2,1,0}
+     0xff000000,0xffffffff,0xff00ffff,0xffffff00,0xff000000,0xffffffff,12,0,0,1,2,1,0},
+    /* Desktop 2.0. Preserve 0..3 so existing preferences and scripts keep their semantics. */
+    {EW_FOREST,1,0xff171e1a,0xff202a24,0xffe4ede6,0xffa2b3a7,0xff9ccfa6,0xff111713,0xffa7d9ae,0xff34463b,
+     0xff111713,0xffe4ede6,0xffeac58a,0xff9ccfa6,0xff171e1a,0xffe4ede6,8,8,44,1,0,0,0},
+    {EW_TOKYO,1,0xff1a1b26,0xff24283b,0xffc0caf5,0xff9aa5ce,0xff7aa2f7,0xff11121a,0xff7dcfff,0xff414868,
+     0xff16161e,0xffc0caf5,0xffbb9af7,0xff7aa2f7,0xff1a1b26,0xffc0caf5,8,6,40,0,1,0,0},
+    {EW_MOCHA,1,0xff1e1e2e,0xff313244,0xffcdd6f4,0xffbac2de,0xffcba6f7,0xff11111b,0xff89dceb,0xff585b70,
+     0xff181825,0xffcdd6f4,0xfff5e0dc,0xffcba6f7,0xff1e1e2e,0xffcdd6f4,8,8,48,1,1,0,0},
+    {EW_GRUVBOX,1,0xff282828,0xff3c3836,0xffebdbb2,0xffd5c4a1,0xfffabd2f,0xff1d2021,0xffb8bb26,0xff665c54,
+     0xff1d2021,0xffebdbb2,0xfffe8019,0xfffabd2f,0xff282828,0xffebdbb2,8,4,36,0,1,0,0},
+    {EW_NORD,1,0xff2e3440,0xff3b4252,0xffeceff4,0xffd8dee9,0xff88c0d0,0xff242933,0xff8fbcbb,0xff59667e,
+     0xff272d38,0xffeceff4,0xffebcb8b,0xff88c0d0,0xff2e3440,0xffeceff4,8,6,40,0,1,0,0},
+    /* Imported colours are copied to the user's JSON, never to the executable or argv. */
+    {EW_CUSTOM,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,8,8,44,1,0,0,0}
 };
 
 struct field { const char *name; unsigned offset,min,max; };
@@ -31,7 +44,7 @@ static const struct field fields[]={
     TOKEN(gap,4,16),TOKEN(radius,0,18),TOKEN(shadow,0,255),
     TOKEN(icons,0,1),TOKEN(wallpaper,0,2),TOKEN(font,0,1)
 };
-enum { COUNT=sizeof(fields)/sizeof(fields[0]), LIMIT=1024 };
+enum { COUNT=sizeof(fields)/sizeof(fields[0]), COLOR_COUNT=14, LIMIT=1024 };
 typedef struct { unsigned id,mask,value[COUNT]; } config_t;
 static config_t defaults,saved;
 static ew_theme_t active;
@@ -39,34 +52,7 @@ static unsigned revision,plugin_color;
 static char data[LIMIT+1],check[LIMIT+1],dir[128];
 static const char *file="theme.json",*backup="theme.last.json";
 
-/* WCAG relative luminance in 1/10000 units. Generated from the sRGB
- * transfer function so the compositor has no floating-point dependency. */
-static unsigned luminance(unsigned color) {
-    static const unsigned short linear[256]={
-        0,3,6,9,12,15,18,21,24,27,30,33,37,40,44,48,
-        52,56,60,65,70,75,80,86,91,97,103,110,116,123,130,137,
-        144,152,160,168,176,185,194,203,212,222,232,242,252,262,273,284,
-        296,307,319,331,343,356,369,382,395,409,423,437,452,467,482,497,
-        513,529,545,561,578,595,612,630,648,666,685,704,723,742,762,782,
-        802,823,844,865,887,908,931,953,976,999,1022,1046,1070,1095,1119,1144,
-        1170,1195,1221,1248,1274,1301,1329,1356,1384,1413,1441,1470,1500,1529,1559,1590,
-        1620,1651,1683,1714,1746,1779,1812,1845,1878,1912,1946,1981,2016,2051,2086,2122,
-        2159,2195,2232,2270,2307,2346,2384,2423,2462,2502,2542,2582,2623,2664,2705,2747,
-        2789,2831,2874,2918,2961,3005,3050,3095,3140,3185,3231,3278,3325,3372,3419,3467,
-        3515,3564,3613,3663,3712,3763,3813,3864,3916,3968,4020,4072,4125,4179,4233,4287,
-        4342,4397,4452,4508,4564,4621,4678,4735,4793,4851,4910,4969,5029,5089,5149,5210,
-        5271,5333,5395,5457,5520,5583,5647,5711,5776,5841,5906,5972,6038,6105,6172,6240,
-        6308,6376,6445,6514,6584,6654,6724,6795,6867,6939,7011,7084,7157,7231,7305,7379,
-        7454,7529,7605,7682,7758,7835,7913,7991,8070,8148,8228,8308,8388,8469,8550,8632,
-        8714,8796,8879,8963,9047,9131,9216,9301,9387,9473,9560,9647,9734,9823,9911,10000,
-    };
-    return (2126*linear[(color>>16)&255]+7152*linear[(color>>8)&255]+722*linear[color&255])/10000;
-}
-
-static int contrast(unsigned a,unsigned b,unsigned tenths) {
-    unsigned x=luminance(a)+500,y=luminance(b)+500;
-    return (x>y ? x:y)*10>=(x>y ? y:x)*tenths;
-}
+#include "theme-ink.h"
 
 static int resolve(const config_t *cfg,ew_theme_t *t) {
     if(cfg->id>=EW_THEME_COUNT) return 0;
@@ -76,14 +62,18 @@ static int resolve(const config_t *cfg,ew_theme_t *t) {
         if(source->mask&(1u<<i))
             memcpy((char*)t+fields[i].offset,&source->value[i],sizeof(unsigned));
     }
-    return contrast(t->ink,t->bg,45) && contrast(t->ink,t->surface,45) &&
-           contrast(t->muted,t->bg,45) && contrast(t->muted,t->surface,45) &&
-           contrast(t->focus,t->bg,30) && contrast(t->on_accent,t->accent,45) &&
-           contrast(t->on_accent,t->selection,45) && contrast(t->selection,t->bg,30) &&
-           contrast(t->selection,t->editor_bg,30) && contrast(t->focus,t->editor_bg,30) &&
-           contrast(t->accent,t->bg,30) &&
-           contrast(t->terminal_fg,t->terminal_bg,45) && contrast(t->cursor,t->terminal_bg,30) &&
-           contrast(t->editor_fg,t->editor_bg,45);
+    if(cfg->id==EW_CUSTOM) {
+        if((cfg->mask&((1u<<COLOR_COUNT)-1))!=((1u<<COLOR_COUNT)-1)) return 0;
+        t->dark=ew_luminance(t->bg)<ew_luminance(t->ink);
+    }
+    return ew_contrast(t->ink,t->bg,45) && ew_contrast(t->ink,t->surface,45) &&
+           ew_contrast(t->muted,t->bg,45) && ew_contrast(t->muted,t->surface,45) &&
+           ew_contrast(t->focus,t->bg,30) && ew_contrast(t->on_accent,t->accent,45) &&
+           ew_contrast(ew_selection_ink(t),t->selection,45) && ew_contrast(t->selection,t->bg,30) &&
+           ew_contrast(t->selection,t->editor_bg,30) && ew_contrast(t->focus,t->editor_bg,30) &&
+           ew_contrast(t->accent,t->bg,30) &&
+           ew_contrast(t->terminal_fg,t->terminal_bg,45) && ew_contrast(t->cursor,t->terminal_bg,30) &&
+           ew_contrast(t->editor_fg,t->editor_bg,45);
 }
 
 /* The supported JSON subset is one flat object. Only exact ASCII keys,
@@ -202,6 +192,66 @@ static int read_config(const char *path,char *out,uid_t uid) {
     return n;
 }
 
+/* One flat colours table. Reject duplicate keys, sections, inline commands,
+ * overlong files and non-colour data. ANSI palette entries are validated
+ * but not executed or passed through to arbitrary terminal configuration. */
+static const char *horizontal(const char *p) {
+    while(*p==' ' || *p=='\t') ++p;
+    return p;
+}
+
+static unsigned blend(unsigned a,unsigned b,unsigned weight) {
+    unsigned out=0xff000000;
+    for(int i=0;i<24;i+=8)
+        out|=((((a>>i)&255)*(100-weight)+((b>>i)&255)*weight)/100)<<i;
+    return out;
+}
+
+static int import_colors(config_t *cfg) {
+    static const char *const keys[]={
+        "background","foreground","accent","cursor","selection_background","selection_foreground",
+        "color0","color1","color2","color3","color4","color5","color6","color7",
+        "color8","color9","color10","color11","color12","color13","color14","color15"
+    };
+    enum { KEYS=sizeof(keys)/sizeof(*keys) };
+    unsigned seen=0,v[KEYS]={0};
+    char path[160];
+    if(!folder(0)) return 0;
+    snprintf(path,sizeof(path),"%s/colors.toml",dir);
+    if(read_config(path,data,getuid())<=0) return 0;
+    const char *p=space(data);
+    while(*p) {
+        if(*p!='#') {
+            const char *key=p;
+            while((*p>='a'&&*p<='z')||(*p>='0'&&*p<='9')||*p=='_') ++p;
+            size_t len=p-key;
+            unsigned i=0;
+            while(i<KEYS && (strlen(keys[i])!=len || strncmp(keys[i],key,len))) ++i;
+            if(i==KEYS || (seen&(1u<<i))) return 0;
+            seen|=1u<<i;
+            p=horizontal(p);
+            if(*p!='=') return 0;
+            p=horizontal(p+1);
+            if(!color(&p,&v[i])) return 0;
+            p=horizontal(p);
+            if(*p && *p!='#' && *p!='\r' && *p!='\n') return 0;
+        }
+        if(*p=='#') while(*p && *p!='\n') ++p;
+        p=space(p);
+    }
+    if((seen&7)!=7) return 0;
+    unsigned bg=v[0],ink=v[1],accent=v[2];
+    unsigned on=ew_auto_ink(accent);
+    if(v[5] && !ew_contrast(v[5],v[4]?v[4]:accent,45)) return 0;
+    unsigned surface=blend(bg,ink,6),muted=blend(bg,ink,74);
+    if(!ew_contrast(ink,surface,45)) surface=bg;
+    if(!ew_contrast(muted,surface,45) || !ew_contrast(muted,bg,45)) muted=ink;
+    *cfg=(config_t){.id=EW_CUSTOM,.mask=(1u<<COLOR_COUNT)-1,
+        .value={bg,surface,ink,muted,accent,on,accent,blend(bg,ink,20),
+                bg,ink,v[3]?v[3]:accent,v[4]?v[4]:accent,bg,ink}};
+    return 1;
+}
+
 static int load(const char *name,config_t *cfg) {
     char path[160];
     int system=name[0]=='/';
@@ -247,10 +297,10 @@ static int persist(const config_t *cfg) {
 
 const ew_theme_t *theme_current(void) { return revision ? &active:&palettes[0]; }
 unsigned theme_revision(void) { return revision ? revision:1; }
-unsigned theme_saved_dark(void) { return palettes[saved.id].dark; }
+unsigned theme_saved_dark(void) { ew_theme_t t; return resolve(&saved,&t) && t.dark; }
 
 void theme_init(int dark) {
-    defaults=(config_t){.id=dark ? EW_DARK:EW_DEFAULT};
+    defaults=(config_t){.id=dark<0 ? EW_FOREST:dark ? EW_DARK:EW_DEFAULT};
     load("/usr/share/ewdesktop/defaults/theme.json",&defaults);
     saved=(config_t){.id=defaults.id};
     int status=0;
@@ -283,11 +333,11 @@ static int publish_theme(ew_theme_t t) {
 static int layer(unsigned accent,ew_theme_t *t) {
     if(!resolve(&saved,t)) return 0;
     if(!accent) return 1;
-    unsigned fg=contrast(0xffffffff,accent,45) ? 0xffffffff:0xff000000;
+    unsigned fg=ew_contrast(0xffffffff,accent,45) ? 0xffffffff:0xff000000;
     for(int i=0;i<3;i++) {
         if(i) *t=palettes[i==1 ? EW_DEFAULT:EW_DARK];
-        if(contrast(accent,t->bg,30) && contrast(accent,t->editor_bg,30) &&
-           contrast(fg,accent,45)) {
+        if(ew_contrast(accent,t->bg,30) && ew_contrast(accent,t->editor_bg,30) &&
+           ew_contrast(fg,accent,45)) {
             t->selection=t->accent=t->focus=accent;
             t->on_accent=fg;
             return 1;
@@ -327,7 +377,12 @@ int theme_action(unsigned op,unsigned id) {
     switch(op) {
     case DESK_THEME_PREVIEW: case DESK_THEME_APPLY:
         if(id>=EW_THEME_COUNT) return 0;
-        next.id=id;
+        if(id==EW_CUSTOM) {
+            if(!import_colors(&next)) return 0;
+        } else {
+            if(next.id==EW_CUSTOM) next=(config_t){0};
+            next.id=id;
+        }
         break;
     case DESK_THEME_CANCEL:
         if(id) return 0;
