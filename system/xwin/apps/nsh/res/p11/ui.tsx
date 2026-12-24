@@ -162,6 +162,9 @@ export function Progress({value,max=100,style={}}) {
   </View>;
 }
 export function Slider({value,min=0,max=100,step=1,onChange,disabled=false,label,style={}}) {
+  // Widget++ accepts numeric absolute offsets. Use the measured track in
+  // logical units so the thumb stays aligned with the percentage fill.
+  const track=signal(0);
   const width=max-min||1,fraction=Math.max(0,Math.min(1,(value-min)/width));
   function set(e) {
     const ratio=e?.nativeValue??(e?.width?e.x/e.width:fraction+step/width);
@@ -169,9 +172,10 @@ export function Slider({value,min=0,max=100,step=1,onChange,disabled=false,label
   }
   return <View class={feedback} accessibilityLabel={label} disabled={disabled} __control="Slider"
     __meta={{value:fraction}} onPress={disabled?undefined:set}
+    onLayout={e=>track.set(e.bounds.size.width)}
     style={{height:metrics.control,justifyContent:"center",...style}}>
     <Progress value={fraction} max={1}/>
-    <View style={{position:"absolute",left:fraction*100+"%",marginLeft:-7,width:14,height:14,
+    <View style={{position:"absolute",left:Math.round(track()*fraction)-7,width:14,height:14,
       borderRadius:7,backgroundColor:disabled?colors().muted:colors().accent}}/>
   </View>;
 }
