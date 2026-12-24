@@ -71,6 +71,13 @@ typedef struct st_vdevice {
 	uint32_t (*check_poll_events)(struct st_vdevice* dev, int fd, int from_pid, fsinfo_t* info, void* p);
 } vdevice_t;
 
+/* Legacy-kernel compatibility hooks used by drivers shared with the IPC tree. */
+extern void device_route_queries(const int* commands, unsigned count);
+extern void device_route_serial(void);
+extern void device_route_adaptive(void);
+extern void device_route_lock(void);
+extern void device_route_unlock(void);
+extern void device_enable_router(uint32_t features);
 extern int device_run(vdevice_t* dev, const char* mnt_point, int mnt_type, int mode, bool multi_task);
 extern void device_stop(vdevice_t* dev);
 /* Wake readers/waiters on the current mount node and, after a remount, on

@@ -1225,6 +1225,7 @@ static void handle(int from_pid, int cmd, proto_t* in, proto_t* out, void* p) {
     PF->clear(out);
 
     p = dev->extra_data;
+    device_route_lock();
     switch(cmd) {
     case FS_CMD_OPEN:
         do_open(dev, from_pid, in, out, p);
@@ -1290,6 +1291,7 @@ static void handle(int from_pid, int cmd, proto_t* in, proto_t* out, void* p) {
         do_dev_cntl(dev, from_pid, in, out, p);
         break;
     }
+    device_route_unlock();
 }
 
 static int do_mount(vdevice_t* dev, int type, int mode) {

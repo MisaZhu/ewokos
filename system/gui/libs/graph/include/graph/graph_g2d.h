@@ -9,6 +9,8 @@
 extern "C" { 
 #endif
 
+/* Process-local opt-in. All other operations retain their own thresholds. */
+void graph_g2d_small_blits(int enable);
 int   graph_g2d_avaliable(graph_t* g);
 
 /* diagnostic counters for requests the device path turned down, and the

@@ -28,6 +28,9 @@ typedef struct {
     int (*step_loop)(void);
 } displayd_t;
 
+/* Opt in to packed 90-degree GOP damage and completed-write counters. */
+void fbdisplayd_enable_gop_damage(void);
+
 extern int fbdisplayd_run(displayd_t* fbdisplayd, const char* mnt_name,
     uint32_t def_w,
     uint32_t def_h,
@@ -50,6 +53,11 @@ extern uint32_t fbdisplayd_rotate_to(const disp_info_t* fbinfo, const graph_t* g
  * zoom is active; returning 0 makes libfbdisplayd fall back to a full flush. */
 extern void fbdisplayd_set_flush_rect(uint32_t (*flush_rect)(const disp_info_t* fbinfo,
 		const graph_t* g, const grect_t* r));
+
+/* Page-flipping drivers must receive the entire clipped damage list
+ * before publishing one page. A zero result requests a full refresh. */
+extern void fbdisplayd_set_flush_batch(uint32_t (*fn)(const disp_info_t*,
+        const graph_t*, const grect_t*, uint32_t));
 
 /* Generic flush_rect implementation for drivers whose flush is a plain
  * memory blit into fbinfo->pointer (32bpp and 16bpp, pitch aware). NOT for
