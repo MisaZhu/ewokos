@@ -93,7 +93,7 @@ for(const [width,height] of [[640,450],[1280,720],[1280,800]]) {
     if(n>2)assert(cards[2][3]>cards[0][3]);
   }
 }
-for(const [overlay,expected] of [[32,9],[64,3]]) {
+for(const [overlay,expected] of [[32,10],[64,4]]) {
   const entries=new Set();
   for(let selected=0;selected<expected;selected++) {
     const row=paint({overlay,selected}).filter(c=>c[0]===overlay&&c[7]===1);
@@ -164,5 +164,45 @@ for(const [bar,dock] of [[34,88],[44,88],[52,100]]) {
           Math.abs(r[2]+r[4]/2-width/2)<=1));
     }
   }
+}
+// P24. Include the compact 360dp case and the taller tablet bar. Verify
+// every real hit stays inside the same panel rectangle used for dismissal.
+for(const [width,height] of [[320,360],[352,420],[640,360],[640,450],[1280,720],[720,1280]]) {
+  for(const [profile,bar] of [[-1,44],[0,44],[1,34],[2,52]]) {
+    for(const overlay of [shell.RS_CONTROL,shell.RS_NOTICES])for(const options of [
+      {},{language:1,page:-1,selected:-1,theme,lock_available:0,volume:-1,
+        brightness:-1,brightness_control:0,notices:[]},
+      {volume:100,brightness:-1,brightness_control:1,selected:100,available:0}
+    ]) {
+      const current={width,height,profile,bar,overlay,...options};
+      const targets=paint(current).filter(c=>c[0]===overlay);
+      const [,,left,top,w,h]=frame.find(c=>c[0]===overlay && c[1]===shell.RD_RECT);
+      assert(top>=bar);
+      for(const [,,x,y,u,v] of targets) {
+        assert(u>=44 && v>=44 && x>=left && y>=top && x+u<=left+w && y+v<=top+h,[width,height,overlay,x,y,u,v]);
+      }
+      assert.equal(targets.filter(c=>c[7]===1).length,1);
+      const commands=op=>targets.filter(c=>c[8]===op).map(c=>c[9]);
+      if(overlay===shell.RS_CONTROL) {
+        assert.deepEqual(commands(shell.RA_PROFILE),profile>=0?[0,1,2]:[]);
+        assert.equal(commands(shell.RA_VOLUME).length,options.volume===-1?0:2);
+        if(options.brightness===-1)
+          assert.deepEqual(commands(shell.RA_BRIGHTNESS),options.brightness_control?[50]:[]);
+        assert.deepEqual(commands(shell.RA_OPEN),[shell.RS_NOTICES]);
+        assert.equal(commands(shell.RA_LOCK).length,options.lock_available===0?0:1);
+        assert.equal(commands(shell.RA_LAUNCH).length,options.available===0?0:1);
+        assert.equal(commands(shell.RA_IME).length,1);
+        assert.equal(commands(shell.RA_SLEEP).length,1);
+      } else {
+        assert.deepEqual(commands(shell.RA_PAGE),options.notices?[]:[-1,1]);
+        assert.deepEqual(commands(shell.RA_CLEAR),options.notices?[]:[0]);
+      }
+    }
+  }
+}
+for(const dock of [88,96,100])for(const osd_cancel of [0,1]) {
+  const toast=paint({dock,osd_cancel}).find(c=>c[0]===shell.RS_OSD);
+  assert.equal(toast[8],osd_cancel?shell.RA_CANCEL:shell.RA_RETRY);
+  assert(toast[3]>=base.height-156&&toast[3]+toast[5]<=base.height-104);
 }
 console.log('PASS resident NSH modules, geometry, search, paging and frame budget',tests,'snapshots, peak',peak);

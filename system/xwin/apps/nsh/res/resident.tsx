@@ -357,66 +357,184 @@ function Overview() {
     hit(x,y,step,70,RA_SPACE,i+1);
   });
 }
-function Panel({heading,children,height}) {
-  const w=min(W-16,382),x=W-w-16;
-  box(x,56,w,height,c.paper,18);
-  label(x+18,60,w-88,50,heading,c.ink,19);
-  button(x+w-60,60,48,48,'×',RA_DISMISS);
-  return children;
+// The first rectangle is also the compositor's inside/outside boundary.
+// Profile changes preserve 44dp targets down to a 360dp high screen.
+function panelArea() {
+  const edge=W>=500?12:6,width=min(W-2*edge,420),compact=H<s.bar+464;
+  const pad=compact?8:16,top=s.bar+(compact?4:10);
+  return {left:W-width-edge,top,width,x:W-width-edge+pad,w:width-2*pad,compact};
 }
-// Disabled controls do not consume a keyboard stop. Use the exact same
-// hit record for Enter and touch, including when device drivers are absent.
-function actionRow(count) {
-  let i=0;
-  return (x,y,w,h,text,op,arg=0)=>{
-    const active=!!op&&i++===mod(s.selected,count);
-    button(x,y,w,h,text,op,arg,active,active);
-  };
+function Panel(area,height,heading,trailing=0) {
+  const {left,top,width,x,w}=area;
+  box(left,top,width,height,c.line,15);
+  box(left+1,top+1,width-2,height-2,c.paper,14);
+  label(x+4,top+6,w-54-trailing,44,heading,c.ink,20);
+  const close=x+w-44;
+  label(close,top+6,44,44,'×',c.muted,22,true);
+  hit(close,top+6,44,44,RA_DISMISS);
 }
-function Level({name,value,op,y,action}) {
-  const w=min(W-16,382),x=W-w;
-  label(x,y,w-152,48,name+(value>=0?'   '+value+'%':'   '+tr('Unavailable','不可用')),c.ink,15);
-  action(x+w-146,y,56,48,'−',op,max(0,value-10));
-  action(x+w-88,y,56,48,'+',op,min(100,value<0?50:value+10));
+// Resolve selection *after* filtering capabilities. Enter and touch share
+// one hit record. Device readings and disabled controls cannot take focus.
+function panelActions() {
+  const items=[];
+  function add(x,y,w,h,op,arg,paint) {
+    if(!op) {paint(false);return;}
+    items.push({x,y,w,h,op,arg,paint});
+  }
+  function finish() {
+    items.forEach(({x,y,w,h,op,arg,paint},i)=>{
+      const active=i===mod(s.selected,items.length);
+      paint(active);
+      hit(x,y,w,h,op,arg,active);
+    });
+  }
+  return {add,finish};
+}
+// Small, pixel-aligned strokes avoid dependence on an icon font.
+function panelGlyph(name,x,y,ink,bg) {
+  const rect=(a,b,w,h,r=0,col=ink)=>box(x+a,y+b,w,h,col,r);
+  if(name==='theme'){
+    rect(0,0,18,18,9);rect(2,2,14,14,7,bg);rect(9,2,3,14);rect(12,3,2,12);rect(14,5,2,8);
+  } else if(name==='keys'){
+    rect(0,2,19,14,3);rect(2,4,15,10,1,bg);
+    for(let i=0;i<4;i++)rect(4+i*3,6,2,2);
+    rect(5,10,9,2);
+  } else if(name==='sound'){
+    rect(1,6,4,6,1);rect(5,4,2,10);rect(7,2,2,14);rect(12,6,2,6,1);rect(16,3,2,12,1);
+  } else if(name==='light'){
+    rect(4,4,10,10,5);rect(6,6,6,6,3,bg);
+    rect(8,0,2,3);rect(8,15,2,3);rect(0,8,3,2);rect(15,8,3,2);
+  } else if(name==='inbox'){
+    rect(0,1,18,16,3);rect(2,3,14,12,1,bg);rect(4,6,10,2);rect(4,10,6,2);
+  } else if(name==='lock'){
+    rect(3,0,12,12,5);rect(5,2,8,8,3,bg);rect(1,7,16,11,2);rect(8,10,2,5,1,bg);
+  } else if(name==='settings'){
+    rect(0,4,18,2);rect(4,2,4,6,1);rect(0,12,18,2);rect(10,10,4,6,1);
+  } else if(name==='sleep'){
+    rect(0,0,18,18,9);rect(6,-2,14,14,7,bg);
+  }
+}
+function tile(actions,x,y,w,h,text,op,arg=0,glyph='',chosen=false) {
+  actions.add(x,y,w,h,op,arg,active=>{
+    const fg=chosen?white:op?c.ink:c.muted,bg=chosen?blue:c.card;
+    if(active)box(x+1,y+1,w-2,h-2,c.accent,9);
+    const inset=active?3:2;
+    box(x+inset,y+inset,w-inset*2,h-inset*2,bg,8);
+    if(active&&chosen)box(x+6,y+h-8,w-12,2,white);
+    const mark=glyph && w>=108;
+    if(mark)panelGlyph(glyph,x+13,y+floor(h/2)-9,chosen?fg:op?c.accent:c.muted,bg);
+    label(x+(mark?34:4),y,w-(mark?42:8),h,text,fg,w<108?14:15,true);
+  });
+}
+function Level(actions,x,y,w,h,kind,name,value,op) {
+  const cy=y+floor(h/2),live=value>=0;
+  panelGlyph(kind,x+8,cy-9,op?c.ink:c.muted,c.paper);
+  label(x+34,y,94,h,name,c.ink,15);
+  const end=x+w-(op?102:10);
+  if(!live) {
+    // A write-only backlight must not display a fabricated current level.
+    const empty=op?tr('Set level','设置'):tr('Unavailable','不可用');
+    label(end-78,y,78,h,empty,c.muted,14,true);
+    if(op)tile(actions,x+w-96,y,96,h,'50%',op,50);
+    return;
+  }
+  label(end-44,y,44,h,value+'%',c.muted,14,true);
+  const span=end-x-170;
+  if(span>12) {
+    box(x+122,cy-2,span,4,c.line,2);
+    box(x+122,cy-2,floor(span*value/100),4,op?blue:c.muted,2);
+    if(op)box(x+118+floor(span*value/100),cy-4,8,8,blue,4);
+  }
+  if(op) {
+    // Keep the keyboard sequence stable at both extremes. Repeated Enter
+    // must not move on to the next control when a reading reaches 100%.
+    tile(actions,x+w-96,y,48,h,'−',op,max(op===RA_BRIGHTNESS?3:0,value-10));
+    tile(actions,x+w-48,y,48,h,'+',op,min(100,value+10));
+  }
 }
 function Switches() {
-  // Keep both controls and notifications at touch size on a 400dp screen.
-  const width=min(W-16,382),x=W-width,w=width-32,half=floor(w/2);
-  const action=actionRow(4+2*Number(s.volume>=0)+2*Number(!!s.brightness_control)+Number(!!s.lock_available));
-  const power=s.battery<0?'':(s.charging>0?'+':'')+s.battery+'%';
-  label(x,110,w,30,[s.clock,s.date,s.network,power].filter(Boolean).join('   '),c.muted,14);
-  action(x,146,half,48,s.dark?tr('Light theme','浅色模式'):tr('Dark theme','深色模式'),RA_THEME,+!s.dark);
-  action(x+half,146,half,48,tr('Settings','设置'),RA_LAUNCH,apps.find(a=>a.name==='settings').id);
-  mount(<Level name={tr('Volume','音量')} value={s.volume} op={s.volume>=0?RA_VOLUME:0} y={196} action={action}/>);
-  mount(<Level name={tr('Brightness','亮度')} value={s.brightness} op={s.brightness_control?RA_BRIGHTNESS:0} y={246} action={action}/>);
-  action(x,296,w,44,tr('Notifications','通知中心')+'   '+s.notices.length,RA_OPEN,RS_NOTICES);
-  action(x,340,half,48,tr('Sleep','待机'),RA_SLEEP);
-  action(x+half,340,half,48,tr('Lock','锁屏'),s.lock_available?RA_LOCK:0);
+  const area=panelArea(),{x,w,top,compact}=area;
+  const half=floor(w/2),third=floor(w/3),profiles=s.profile>=0;
+  const rows=profiles?6:5;
+  const h=compact?min(56,floor((H-top-12)/rows)):52;
+  const extra=compact?0:112;
+  Panel(area,12+h*rows+extra,tr('Control center','控制中心'),compact?52:0);
+  const actions=panelActions();
+  const address=s.network&&s.network!=='Offline'?s.network:tr('Offline','离线');
+  const power=s.battery>=0?(s.charging>0?'+':'')+s.battery+'%':'';
+  const notice=tr('Notifications','通知')+'   '+s.notices.length;
+  let y=top+6+h;
+  if(compact) {
+    // Keep alerts available even when a short screen omits the status line.
+    tile(actions,x+w-96,top+6,50,44,tr('Inbox','通知'),RA_OPEN,RS_NOTICES);
+  } else {
+    label(x+4,y,w-96,34,address,c.muted,15);
+    label(x+w-90,y,86,34,power||s.clock,c.muted,15,true);
+    y+=40;
+  }
+  tile(actions,x,y,half,h,s.dark?tr('Light mode','浅色模式'):tr('Dark mode','深色模式'),
+       RA_THEME,+!s.dark,'theme');
+  tile(actions,x+half,y,w-half,h,s.ime?tr('Pinyin','拼音输入'):'ABC',RA_IME,0,'keys');
+  y+=h;
+  if(profiles) {
+    [tr('Hybrid','混合'),tr('Desktop','桌面'),tr('Tablet','平板')].forEach((name,i)=>
+      tile(actions,x+third*i,y,i===2?w-2*third:third,h,name,RA_PROFILE,i,'',s.profile===i));
+    y+=h;
+  }
+  if(!compact)y+=8;
+  Level(actions,x,y,w,h,'sound',tr('Volume','音量'),s.volume,s.volume>=0?RA_VOLUME:0);
+  Level(actions,x,y+h,w,h,'light',tr('Brightness','亮度'),s.brightness,s.brightness_control?RA_BRIGHTNESS:0);
+  y+=2*h;
+  if(!compact) {
+    y+=6;
+    tile(actions,x,y,w,h,notice,RA_OPEN,RS_NOTICES,'inbox');
+    y+=h+6;
+  }
+  const settings=apps.find(a=>a.name==='settings').id;
+  tile(actions,x,y,third,h,tr('Settings','设置'),has(s.available,settings)?RA_LAUNCH:0,settings,'settings');
+  tile(actions,x+third,y,third,h,tr('Sleep','待机'),RA_SLEEP,0,'sleep');
+  tile(actions,x+third*2,y,w-third*2,h,tr('Lock','锁屏'),s.lock_available?RA_LOCK:0,0,'lock');
+  actions.finish();
 }
 function Notices() {
-  const w=min(W-16,382),x=W-w;
-  const cap=max(1,min(5,floor((H-184)/66)));
-  const pages=max(1,Math.ceil(s.notices.length/cap)),page=mod(s.page,pages);
-  const bottom=114+cap*66;
-  if(!s.notices.length)label(x,140,w-32,64,tr('No notifications','暂无通知'),c.muted,16,true);
-  s.notices.slice(page*cap,(page+1)*cap).forEach((item,i)=>{
-    const y=114+i*66;
-    box(x,y,w-32,62,c.card,9);
-    label(x+10,y+3,w-118,26,item.title,c.ink,15);
-    label(x+w-98,y+3,60,26,item.time,c.muted,13);
-    label(x+10,y+29,w-52,28,item.body,c.muted,14);
+  const area=panelArea(),{x,w,top,compact}=area;
+  const total=s.notices.length,step=compact?60:72;
+  const cap=max(1,min(5,floor((H-top-124)/step)));
+  const pages=max(1,Math.ceil(total/cap)),page=mod(s.page,pages);
+  const visible=s.notices.slice(page*cap,(page+1)*cap);
+  const body=max(step,visible.length*step),bottom=top+60+body;
+  Panel(area,body+118,tr('Notifications','通知中心')+'   '+total);
+  if(!total) {
+    panelGlyph('inbox',x+floor(w/2)-9,top+65,c.muted,c.paper);
+    label(x,top+86,w,32,tr('Nothing new','暂无通知'),c.muted,15,true);
+  }
+  visible.forEach((item,i)=>{
+    const y=top+56+i*step;
+    if(i>0)box(x+4,y,w-8,1,c.line);
+    box(x+5,y+15,6,6,i<s.unread?blue:c.line,3);
+    label(x+20,y+4,w-92,28,item.title,c.ink,16);
+    label(x+w-64,y+4,60,28,item.time,c.muted,13,true);
+    label(x+20,y+30,w-24,26,item.body,c.muted,14);
   });
-  const action=actionRow(1+Number(pages>1)+Number(s.notices.length>0));
-  action(x,bottom,96,48,tr('Back','返回'),RA_OPEN,RS_CONTROL);
-  action(x+98,bottom,w-234,48,tr('Next','下一页'),pages>1?RA_PAGE:0,1);
-  action(x+w-134,bottom,102,48,tr('Clear','清空'),s.notices.length?RA_CLEAR:0);
+  const actions=panelActions(),edge=pages>1?min(96,floor((w-152)/2)):100;
+  tile(actions,x,bottom,edge,48,tr('Back','返回'),RA_OPEN,RS_CONTROL);
+  if(pages>1) {
+    tile(actions,x+edge,bottom,48,48,'‹',RA_PAGE,-1);
+    label(x+edge+48,bottom,w-2*edge-96,48,(page+1)+' / '+pages,c.muted,14,true);
+    tile(actions,x+w-edge-48,bottom,48,48,'›',RA_PAGE,1);
+  }
+  if(total)tile(actions,x+w-edge,bottom,edge,48,tr('Clear','清空'),RA_CLEAR);
+  actions.finish();
 }
 function Toast() {
-  const w=min(W-20,490),x=(W-w)/2,y=H-s.dock-68;
-  box(x,y,w,52,navy,14);
-  const id=s.osd_app;
-  if(id)icon(x+11,y+10,32,id);
-  label(x+(id?54:16),y,w-(id?64:24)-(id?110:0),52,s.osd,barInk,15);
+  // Match the native interlock's hit band for every Dock profile.
+  const w=min(W-20,490),x=floor((W-w)/2),y=H-156,id=s.osd_app;
+  box(x,y,w,52,c.line,12);
+  box(x+1,y+1,w-2,50,navy,11);
+  if(id)icon(x+12,y+10,32,id);
+  else box(x+14,y+16,4,20,blue,2);
+  const start=id?54:30;
+  label(x+start,y,w-start-(id?112:12),52,s.osd,barInk,15);
   if(id)button(x+w-106,y+3,98,46,s.osd_cancel?tr('Cancel','取消'):tr('Retry','重试'),
                 s.osd_cancel?RA_CANCEL:RA_RETRY,id,true);
 }
@@ -442,9 +560,7 @@ globalThis.paint=state=>{
   if(s.osd)show(RS_OSD,<Toast/>);
   if(s.overlay===RS_LAUNCHER)show(RS_LAUNCHER,<Launcher/>);
   if(s.overlay===RS_OVERVIEW)show(RS_OVERVIEW,<Overview/>);
-  if(s.overlay===RS_CONTROL)show(RS_CONTROL,
-    <Panel height={342} heading={tr('Control center','控制中心')}><Switches/></Panel>);
-  if(s.overlay===RS_NOTICES)show(RS_NOTICES,
-    <Panel height={118+max(1,min(5,floor((H-184)/66)))*66} heading={tr('Notifications','通知中心')}><Notices/></Panel>);
+  if(s.overlay===RS_CONTROL)show(RS_CONTROL,<Switches/>);
+  if(s.overlay===RS_NOTICES)show(RS_NOTICES,<Notices/>);
   s=null;
 };
