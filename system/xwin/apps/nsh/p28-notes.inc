@@ -88,6 +88,7 @@ static note_version note_read(int slot,int side,char *buf) {
 static int note_current(note_entry *item) {
     return item->versions[1].generation>item->versions[0].generation;
 }
+#ifndef P28_STORAGE_TEST
 static JSValue notes_load(JSContext *ctx) {
     if(!note_dir(1))return JS_NULL;
     char *buf=malloc(MAXTEXT+NOTE_HEADER+1);
@@ -123,6 +124,37 @@ static JSValue notes_load(JSContext *ctx) {
     klog("P28_NOTES loaded=%d damaged=%d\n",count,damaged);
     return list;
 }
+#endif
+static int note_matches(int slot,int side,char *buf) {
+    note_version old=notes[slot].versions[side],now=note_read(slot,side,buf);
+    return now.state>=0 && now.state==old.state && now.fingerprint==old.fingerprint &&
+           now.generation==old.generation;
+}
+static int note_erase(int slot) {
+    if(!note_ready || slot<0 || slot>=NOTE_LIMIT || !note_dir(0))return -1;
+    note_entry *item=notes+slot;
+    if(item->versions[item->live].state!=1)return -1;
+    char *buf=malloc(MAXTEXT+NOTE_HEADER+1);
+    if(!buf)return -1;
+    int result=-2;
+    if(!note_matches(slot,0,buf) || !note_matches(slot,1,buf))goto done;
+    /* Remove the fallback first. A failed erase must leave the live
+     * generation readable. Repeat the check just before each unlink. */
+    for(int i=0;i<2;i++) {
+        int side=i?item->live:1-item->live;
+        if(!item->versions[side].state)continue;
+        if(!note_matches(slot,side,buf))goto done;
+        char path[MAXPATH];
+        note_path(path,slot,side);
+        if(unlink(path)) { result=-1;goto done; }
+        item->versions[side]=(note_version){0};
+    }
+    result=slot;
+    klog("P28_NOTE removed=%d\n",slot);
+done:
+    free(buf);
+    return result;
+}
 static int note_write(int slot,const char *text) {
     if(!note_ready || !note_dir(0) || note_revision==UINT32_MAX)return -1;
     if(strlen(text)>MAXTEXT || !utf8((const unsigned char *)text))return -4;
@@ -137,9 +169,7 @@ static int note_write(int slot,const char *text) {
     note_entry *item=notes+slot;
     int result=-1;
     for(int s=0;s<2;s++) {
-        note_version old=item->versions[s],now=note_read(slot,s,buf);
-        if(now.state<0 || now.state!=old.state || now.fingerprint!=old.fingerprint ||
-           now.generation!=old.generation) {result=-2;goto done;}
+        if(!note_matches(slot,s,buf)) {result=-2;goto done;}
     }
     int side=item->versions[item->live].state==1 ? 1-item->live:0;
     char path[MAXPATH],header[NOTE_HEADER+1];
@@ -161,16 +191,18 @@ done:
     free(buf);
     return result;
 }
+#ifndef P28_STORAGE_TEST
 static JSValue note_request(JSContext *ctx,const char *op,const char *arg,const char *value) {
     if(!strcmp(op,"library"))return notes_load(ctx);
-    if(!strcmp(op,"store")) {
+    if(!strcmp(op,"store") || !strcmp(op,"erase")) {
         int slot=-1;
         if(strcmp(arg,"new")) {
             if(!*arg || strlen(arg)>2 || strspn(arg,"0123456789")!=strlen(arg))return JS_FALSE;
             slot=atoi(arg);
             if(slot>=NOTE_LIMIT || notes[slot].versions[notes[slot].live].state!=1)return JS_FALSE;
         }
-        return JS_NewInt32(ctx,note_write(slot,value));
+        return JS_NewInt32(ctx,!strcmp(op,"erase")?note_erase(slot):note_write(slot,value));
     }
     return JS_NULL;
 }
+#endif
