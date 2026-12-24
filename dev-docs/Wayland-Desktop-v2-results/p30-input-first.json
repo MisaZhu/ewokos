@@ -1,0 +1,34 @@
+{
+  "samples": 100,
+  "key_ms": {
+    "p50": 7.622,
+    "p95": 8.747,
+    "max": 16.773
+  },
+  "rows": 440,
+  "events_per_direction": 240,
+  "scroll": {
+    "down": {
+      "fps": 60.02619037464241,
+      "accepted": 115,
+      "changes": 115,
+      "duration_us": 1899171,
+      "intervals_ms": {
+        "p50": 16.661,
+        "p95": 16.718,
+        "max": 17.305
+      }
+    },
+    "up": {
+      "fps": 60.0197547779088,
+      "accepted": 117,
+      "changes": 117,
+      "duration_us": 1932697,
+      "intervals_ms": {
+        "p50": 16.66,
+        "p95": 16.696,
+        "max": 17.346
+      }
+    }
+  }
+}

@@ -1,0 +1,173 @@
+test_wayland_p15.py
+PASS P15 launcher, term/wifi/left, OSD, keyboard switch, Pinyin search, Dock, Overview, workspace, theme, notices, fonts and close
+
+test_wayland_p15_recovery.py
+PASS idle frames=0 during 3.8 s (at most one clock update)
+PASS lock shortcut isolation, login, single shell after wake and counter state
+PASS authenticated loans, eight module switches, crash recovery, native fallback, counter pixels, manual rearm and lock isolation
+
+test_wayland_p15_scale.py
+PASS 2560x1600 100% resident, pointer search, launch, Dock and dedup
+PASS 2560x1600 150% resident, pointer search, launch, Dock and dedup
+PASS 2560x1600 200% resident, pointer search, launch, Dock and dedup
+PASS 1280x900 200% resident, pointer search, launch, Dock and dedup
+PASS 1200x900 200% resident, pointer search, launch, Dock and dedup
+PASS 1280x720 200% resident, pointer search, launch, Dock and dedup
+
+test_wayland_p16.py
+PASS fallback id=4 preview=0 {'notes': 119573, 'files': 126747, 'terminal': 128103, 'editor': 108840}
+PASS preview id=2 preview=1 {'notes': 119573, 'files': 126933, 'terminal': 128103, 'editor': 108840}
+PASS cancel id=4 preview=0 {'notes': 119573, 'files': 126747, 'terminal': 128103, 'editor': 108840}
+PASS contrast id=3 preview=0 {'notes': 119573, 'files': 126316, 'terminal': 127815, 'editor': 108756}
+PASS invalid id=3 preview=0 {'notes': 119573, 'files': 126316, 'terminal': 127815, 'editor': 108756}
+PASS endor id=1 preview=0 {'notes': 119565, 'files': 127151, 'terminal': 128104, 'editor': 108839}
+PASS override id=1 preview=0 {'notes': 119565, 'files': 127151, 'terminal': 128104, 'editor': 108839}
+PASS native id=1 preview=0 {'notes': 119565, 'files': 127151, 'terminal': 128104, 'editor': 108839}
+PASS live theme, focus, native Notes, NSH Files, terminal and editor without remapping
+PASS Endor and user accent survived restart
+
+test_wayland_p16_fallback.py
+PASS 200% native Notes copy/paste and Calculator 1+2=3 via Dock and pointer
+
+test_wayland_p16_settings.py
+PASS Settings theme preview, cancel, apply and reload in one live NSH window
+
+test_wayland_p17_ime.py
+PASS Pinyin launcher, physical/soft key equality, Pinyin candidate strip and Notes commit
+
+test_wayland_p17_keys.py
+PASS keyboard help, user binding, activation, split, ratio, workspace, new terminal and close
+PASS shortcut conflict rejected on boot and reload, default Enter retained
+
+test_wayland_p17_modes.py
+PASS three interaction profiles, tablet tabs, hidden titles and timed Dock
+PASS drag from tiled title, preview and snap on release
+PASS desktop layout, full focus border and hidden tile titles after reboot
+
+test_wayland_p17_touch.py
+PASS touch-only launch, tiling, resize, new terminal, workspaces, menus, Pinyin, gestures, app cancellation, sleep, wake and lock isolation
+
+test_wayland_p18_capture.py
+PASS wallpaper 6 PNG samples 320x180 elapsed_ms=2546 avg_us=2673 peak_us=3658 bytes=720558
+PASS editor 6 PNG samples 320x180 elapsed_ms=2521 avg_us=269 peak_us=347 bytes=15216
+PASS capture cancelled on lock and capture shortcuts suppressed
+PASS PNG readback 2560x1440 marks=0 bytes=6675323
+PASS PNG readback 400x300 marks=1 bytes=228520
+PASS PNG readback 2552x1080 marks=0 bytes=88424
+PASS failed save on invalid ~/Shots
+
+test_wayland_p18_daily.py
+PASS PTY command/resize, tabs, search/recent and editor → terminal → notes → editor UTF-8
+
+test_wayland_p18_tools.py
+PASS P18 help → tools, arithmetic pixels, history pause/resume/select/clear, notices and lock isolation
+
+test_wayland_p18_touch.py
+PASS touch-only tools, calculator, pause/resume/select/clear, exact region, annotation and save
+
+test_wayland_p19_touch.py
+PASS touch-only P19 management, hot update, disable, enable, theme, export, remove, import
+
+test_wayland_p19_ui.py
+PASS Help and keyboard management, NSH bar pixels, hot update without restart, lock isolation, uninstall
+
+test_wayland_p20_render.py
+PASS software desktop, 32/32 CPU patterns, G2D unavailable, link exhaustion and same-process recovery
+PASS standby cycles=20 black frames and restored content, max_resume_ms=11
+PASS soak elapsed_s=183.0 loops=41 and post-soak launch/resize
+
+test_wayland_p20_session.py
+PASS EW1 migration and launch-set bytes
+PASS one-shot native safe mode, no extensions, native Notes launched
+PASS damaged EW2 fallback, editor and terminal on correct workspaces, forget
+
+test_wayland_p20_update.py
+PASS verified P20 boot, damaged candidate rejected, selectors preserved
+PASS P20 -> Desktop 2 -> P20, verified chrome, editor, session menu and save on all boots
+
+test_wayland_p21.py
+PASS P21 six themes, high contrast, imported colours, cancel and three live Gallery pages
+
+test_wayland_p22.py
+PASS P22 native caret, selection, clipboard, IME, blur and virtual rows
+
+test_wayland_p23.py
+PASS P23 real Help, logo, notices, control, workspaces, layout, Dock, focus and overview
+
+test_wayland_p24_panels.py
+PASS P24 hardware absence, focus, IME, profiles, dismissal, settings, capture notice, clear and back
+
+test_wayland_p24_search.py
+PASS P24 query, arithmetic, clipboard, home file opens, tab reuse, drafts, window switch, preset and tool actions
+
+test_wayland_p24_tools.py
+PASS P24 pointer, help, session, plugins, arrow navigation, hover, calculator and sparse history
+
+test_wayland_p25_appearance.py
+PASS P25 Endor, solid, Dawn, icon tint, font, restore and pending DPI
+
+test_wayland_p25_bridge.py
+PASS P25 unrelated sockets denied, preference readback and conflict checks
+PASS P25 unrelated sockets denied, preferences and keymap restored after reboot
+
+test_wayland_p25_settings.py
+PASS P25 preview rollback, clock, layout, IME, search, pin, reload, Ctrl+, and compact navigation
+
+test_wayland_p26.py
+PASS P26 raw input, ANSI, CJK cells, scrollback, drag copy, two PTYs, arrows, zoom and privacy
+
+test_wayland_p26_shell.py
+PASS P26 inline CJK insertion, motion and erase, four PTYs, limit, reuse and exit
+
+test_wayland_p27.py
+PASS P27 list and grid, double click, search, multiple selection, copy, rename and confirmed deletion
+
+test_wayland_p27_drag.py
+PASS P27 list/grid PNG and JPEG thumbnails, context, cancel and verified pointer move
+
+test_wayland_p27_ops.py
+PASS P27 home boundary, metadata, create, copy, progress, cancellation, collision, rename, move, delete and ext3 readback
+
+test_wayland_p28_editor.py
+PASS P28 project tree, find, replace all, undo, redo, indent, save, auto-save and unnamed draft
+
+test_wayland_p28_notes.py
+PASS P28 Notes verified autosave, Markdown, search, restart, cancelled and confirmed removal
+
+test_wayland_p29_activity.py
+PASS P29 Activity Monitor live tabs, pause, sort, search, inspect and Esc
+
+test_wayland_p29_capture.py
+PASS P29 selection mask, annotation undo, toolbar move, save, cancel, gallery error/confirm and modal focus
+
+test_wayland_p29_daily.py
+PASS P29 calculator history, palette, clipboard to Notes, calendar pointer and keyboard
+
+test_wayland_p29_ime.py
+PASS P29 soft-key feedback, paging, cancel, phrase persistence, focus, light/dark/high contrast
+
+test_wayland_p29_media.py
+PASS P29 thumbnails, zoom, pan, fit, next JPEG, corrupt PNG, muted MP4 playback, pause, seek, restart
+
+test_wayland_p29_online.py
+PASS reader HTTP, link, history, reload, HTTPS fallback, missing Wi-Fi, button and keyboard rescan
+
+test_wayland_p30_matrix.py
+PASS 1280x720-100-en ramfb, launcher, Esc, Dock, editor input and save
+PASS 1280x720-100-zh ramfb, launcher, Esc, Dock, editor input and save
+PASS 1280x720-100 translated title and status pixels
+PASS 1920x1080-150-en ramfb, launcher, Esc, Dock, editor input and save
+PASS 1920x1080-150-zh ramfb, launcher, Esc, Dock, editor input and save
+PASS 1920x1080-150 translated title and status pixels
+PASS 2560x1440-200-en ramfb, launcher, Esc, Dock, editor input and save
+PASS 2560x1440-200-zh ramfb, launcher, Esc, Dock, editor input and save
+PASS 2560x1440-200 translated title and status pixels
+PASS 2560x1600-200-en ramfb, launcher, Esc, Dock, editor input and save
+PASS 2560x1600-200-zh ramfb, launcher, Esc, Dock, editor input and save
+PASS 2560x1600-200 translated title and status pixels
+PASS 1080x1920-150-en ramfb, launcher, Esc, Dock, editor input and save
+PASS 1080x1920-150-zh ramfb, launcher, Esc, Dock, editor input and save
+PASS 1080x1920-150 translated title and status pixels
+
+test_wayland_p30_ux.py
+PASS P30 tooltip, press and release, live motion preference, disk, relaunch, workspace and restart
