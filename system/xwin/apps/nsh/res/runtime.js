@@ -3084,7 +3084,7 @@
         }
         const p=input.props, text=input.value;
         const char=String.fromCharCode(value);
-        p.onKeyPress?.({key:({27:"Escape",13:"Enter",127:"Backspace",8:"Backspace"})[value]||char});
+        p.onKeyPress?.({key:({27:"Escape",13:"Enter",127:"Backspace",8:"Backspace"})[value]||char,modifiers:{control:ctrl,shift}});
         if(value===27) focusInput(null);
         else if(value===13 && !p.multiline) p.onSubmit?.({value:text});
         else if(!p.readOnly && !p.readonly && !p.disabled && !ctrl) {
