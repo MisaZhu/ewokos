@@ -2,11 +2,11 @@
 
 > 语言：[English](35-kernel-ipc.md) | **中文**
 >
-> 目标：说明只包含内核修改的分支 `feature/kernel`——它把
-> `gaokun3-desktop-v0.1.0` 中的内核侧 IPC 工作迁移到上游 `master`。
-> 本章逐一说明每个新增或修改的内核文件的目的、作用、相互关系、
-> 限制与不变量，记录编译与启动验证结果，并明确列出**没有迁移**的
-> 用户态、驱动、测试等配套内容。
+> 目标：说明 `feature/kernel` 分支——它把 `gaokun3-desktop-v0.1.0`
+> 中完整的 IPC 工作迁移到上游 `master`：包括内核 ABI 与实现、配套的
+> libc/POSIX API、自适应 IPC 路由器和驱动集成、回归测试/基准/工具以及
+> 项目文档。本章逐一说明每个新增或修改文件的目的与作用、各层如何协作、
+> 限制与不变量、编译与 QEMU 验证结果，以及不属于 IPC 工作的剩余排除项。
 >
 > 本章是 [09 IPC](09-ipc.zh.md) 的扩展，并依赖
 > [21 能力系统](21-capability.zh.md)、
@@ -25,25 +25,30 @@
 | 修改的内核实现 | [`ipc.c`](../../kernel/kernel/src/ipc.c)、[`proc.c`](../../kernel/kernel/src/proc.c)、[`svc.c`](../../kernel/kernel/src/svc.c)、[`irq.c`](../../kernel/kernel/src/irq.c)、[`system.c`](../../kernel/kernel/src/system.c)、[`mmu.c`](../../kernel/kernel/src/mm/mmu.c) |
 | 构建集成 | [`kernel/platform/aarch64/make.rule`](../../kernel/platform/aarch64/make.rule)（以及 arm/riscv/x86）、[`system/platform/make.inc`](../../system/platform/make.inc) |
 | QEMU virt 内核 BSP | [`porting.qemu/kernel/bsp/irq.c`](../../porting.qemu/kernel/bsp/irq.c)、[`porting.qemu/kernel/bsp/timer.c`](../../porting.qemu/kernel/bsp/timer.c) |
+| 配套 libc/POSIX API | [`ipc_msg.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_msg.h)、[`ipc_buffer.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_buffer.h)、[`ipc_router.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_router.h)、[`posix_ipc.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/posix_ipc.h)、[`mqueue.h`](../../system/basic/libc/libewoksys/include/mqueue.h)、[`aio.h`](../../system/basic/libc/libewoksys/include/aio.h) |
+| 配套路由器/驱动集成 | [`vfsd/`](../../system/basic/sys/vfsd/)、[`sdfsd.c`](../../system/basic/sys/rootfs/sdfsd.c)、[`socket/`](../../system/network/libs/socket/)、[`netd/`](../../system/network/drivers/netd/)、[`xserverd/`](../../system/xwin/drivers/xserverd/)、[`xwin.c`](../../system/xwin/libs/x/src/xwin.c)、[`usbhostd.c`](../../system/gui/drivers/usbhostd/usbhostd.c)、[`arch_virt/`](../../porting.qemu/system/libs/arch_virt/) |
+| 配套测试、基准与工具 | [`test_ipc_router.py`](../../porting.qemu/test_ipc_router.py)、[`system/basic/bin/test/`](../../system/basic/bin/test/)、[`tools/tests/`](../../tools/tests/)、[`tools/test_ipc_regression.py`](../../tools/test_ipc_regression.py) |
+| 扩展 IPC 文档 | [`docs/wiki/09-ipc.zh.md`](09-ipc.zh.md)（9.11–9.25 节） |
 | 背景章节 | [09 IPC](09-ipc.zh.md)、[21 能力系统](21-capability.zh.md)、[25 运行时动态加载](25-dlopen.zh.md)、[33 RCU](33-rcu.zh.md) |
 
 ---
 
 ## 35.1 范围与迁移摘要
 
-`feature/kernel` 直接基于上游 `master`（`6ef14ff4c`），只包含两个提交：
+`feature/kernel` 直接基于上游 `master`（`6ef14ff4c`），包含
+`gaokun3-desktop-v0.1.0` 中完整的 IPC 变更集，按可审查的层次迁移：
 
 ```text
 f0b58c295 qemu: enable virt local timer hooks for idle IPC scheduling
 a6ca96bef kernel: migrate IPC mailbox, memory objects and POSIX IPC from v0.1.0
+          + 配套提交：libc/POSIX API、路由器/驱动集成、
+            测试/基准/工具和文档
 ```
 
-第一个提交包含 **27 个文件，新增 4522 行、删除 204 行**：其中 26 个在
-`kernel/` 下，另外 1 个是 `system/platform/make.inc` 中两行内核头文件
-导出配置。第二个提交包含 **2 个文件，新增 30 行**，位于 QEMU virt 的
-内核 BSP 中。
-
-迁移后的文件与 `gaokun3-desktop-v0.1.0` 对应文件逐字节一致：
+两个内核提交共 **29 个文件，新增 4552 行、删除 204 行**（26 个在
+`kernel/` 下、`system/platform/make.inc` 中的两行内核头文件导出配置，
+以及 2 个 QEMU virt BSP 文件）。内核文件与
+`gaokun3-desktop-v0.1.0` 最终版本逐字节一致：
 
 ```sh
 git diff gaokun3-desktop-v0.1.0..feature/kernel -- \
@@ -51,10 +56,24 @@ git diff gaokun3-desktop-v0.1.0..feature/kernel -- \
 # 输出为空
 ```
 
-原始分支在 2026-12-16 到 2026-12-22 之间有约 40 个非合并提交触及内核，
-构成一套完整的 IPC 架构演进（原始分支文档把它划分为 15 个阶段），
-涵盖内核对象、AArch64 快路径、调度器集成和诊断。本分支把内核侧压缩为
-两个可审查的提交，同时保持最终代码完全一致。
+配套迁移新增 **93 个文件**，涵盖用户态 C/POSIX API、自适应 IPC 路由器、
+设备/服务集成、QEMU 测试、基准/工具和扩展 IPC 文档。
+
+### 配套内容如何隔离迁移
+
+`gaokun3-desktop-v0.1.0` 中核心 IPC 系列最初基于较早的基线
+`efe95a954` 开发，之后该分支才合入上游 `master`（`52beaa4fe`，已包含在
+本分支的 `6ef14ff4c` 基线中）。为了保留 IPC 修改而不带入无关的桌面、
+NSH、txiki.js 或 Gaokun3 工作，配套文件按以下方式生成：
+
+1. 对核心 IPC 系列（`efe95a954..3db371a8c`）触及的每个文件，以
+   `efe95a954` 为 base、本分支为 ours、IPC 系列为 theirs 做三方合并，
+   使共享文件保留上游 master 修改并只加入 IPC hunk；
+2. 覆盖后续仅涉及 IPC 的集成提交（IPC 14/15、Region、自适应路由、
+   local queue、remote-tail 及其测试/工具）；
+3. 对四处小交叉在 `system/basic/bin/test/Makefile`、`vfsd.c`、
+   `sdfsd.c`、`usbhostd.c` 中手工解决：保留上游 master 代码，只加入
+   IPC 集成。
 
 ### 本分支包含什么
 
@@ -63,15 +82,25 @@ git diff gaokun3-desktop-v0.1.0..feature/kernel -- \
 | 内核 ABI 头文件 | `ipc_msg.h`、`posix_ipc.h`、`syscalls.h`、`kernel/*.h`、`mm/ipc_buffer.h` | 稳定通信 ABI 与内部原型 |
 | 内核实现 | `mailbox.c`、`ipc_buffer.c`、`posix_ipc.c` | 邮箱/数据包/能力、受管内存、POSIX IPC 后端 |
 | 内核集成 | `ipc.c`、`proc.c`、`svc.c`、`irq.c`、`system.c`、`mm/mmu.c` | 调度、锁、系统调用分发、IRQ/系统调用统计、虚拟窗口隔离 |
-| 构建集成 | `kernel/platform/*/make.rule`、`system/platform/make.inc` | 编译链接新对象并导出头文件 |
+| 内核构建接入 | `kernel/platform/*/make.rule`、`system/platform/make.inc` | 编译链接新内核对象并导出头文件 |
 | QEMU virt BSP 钩子 | `porting.qemu/kernel/bsp/{irq,timer}.c` | 本地定时器支持与空闲定时器退避 |
+| 用户态 libc/POSIX API | `ewoksys/include/ewoksys/{ipc_msg,ipc_buffer,ipc_router,posix_ipc}.h`、`ewoksys/src/{ipc_msg,ipc_buffer,ipc_router,posix_ipc,mqueue,aio}.c`、`mqueue.h`、`aio.h`、`poll.c`、`vfs.c`、`vdevice.c`、`devcmd.c`、`libgloss/syscalls.c` | 新内核 ABI 的 C 封装、POSIX 消息队列/AIO/本地套接字/混合等待、自适应 I/O 路由 |
+| 设备/路由器集成 | `vfsd`、`sdfsd`、`piped`、`ramfsd`、`usbfat32fsd`、`usbhostd`、`netd`、`socket`、`graph_png.c`、`arch_virt/{virtio,sd,Makefile}`、`snd.c`、`xserverd`、`xwin` | 供 packet/借用/Region/环形缓冲/AIO/帧/设备 I/O 路径使用的真实服务端 |
+| 测试、基准与工具 | `porting.qemu/test_ipc_router.py`、`system/basic/bin/test/*`、`tools/tests/*` | 邮箱、缓冲区、POSIX IPC、路由器、调度与计数的 guest 矩阵和宿主测试 |
+| 文档 | `docs/wiki/09-ipc.zh.md` 9.11–9.25 节以及本章中英文分析 | 完整 API/行为指南与内核分支分析 |
 
-### 本分支故意不包含什么
+### 剩余排除项（非 IPC 工作）
 
-这是一个**纯 kernel 分支**。`gaokun3-desktop-v0.1.0` 中配套的 libc 封装、
-设备路由层、驱动、用户态测试、基准和文档扩展都没有迁移，详见 35.9 节。
-因此本分支可以直接和未修改的上游用户态一起编译启动，而新的内核 ABI
-留给后续的配套集成 PR 使用。
+- `gaokun3-desktop-v0.1.0` 中无关的功能：桌面/NSH/txiki.js/JSC/
+  QuickJS/五子棋以及 Gaokun3 板级驱动不属于本分支。
+- `hardwares` 与 `projects` 子模块指针更新属于板级/应用依赖变更，
+  不是 IPC 配套代码；`projects` 子模块保持上游 `28d2ea54`（它提供的
+  主题/资源文件只在构建完整 X 桌面时需要）。
+- v0.1.0 中曾被临时跟踪的两个 `dev-docs/` 笔记已由无关的 chore 提交
+  删除，不加入本分支。
+- 之后的 `gaokun3-desktop-v0.2.0` 内核工作（`secure_random.h`、
+  `core_window.h`、RNDR 系统调用）不在请求的源分支范围内。
+- 本分支未做真实硬件/板级验证；已验证目标为 QEMU virt。
 
 ---
 
@@ -850,84 +879,64 @@ int kernel_try_pin(unsigned core) {
 
 ---
 
-## 35.9 未迁移的配套内容
+## 35.9 本分支已迁移的配套内容
 
-本分支严格只包含编译并以现有上游用户态启动内核所需的内核修改。
-`gaokun3-desktop-v0.1.0` 中的以下部分属于后续集成 PR。
+以下配套层使内核 ABI 可以端到端使用，现已全部包含在 `feature/kernel`
+中。
 
-### 35.9.1 libc / libewoksys 封装与 POSIX API
+### 35.9.1 libc / libewoksys API 与 POSIX 层
 
-未迁移：
+- **[`ipc_msg.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_msg.h) / `ipc_msg.c`**：端点创建/发布/连接、标量发送/调用/快速调用、异步/带截止时间调用、等待/尝试等待/取消、回复/回复接收、借用/归还、move、能力授予、数据包 advertise/resolve/submit/receive/reply/reply-receive/wait/cancel-pending、wait-any、服务端 bind/follow/adaptive、预算/周期预算和调度器/快速路径/每核统计的用户态封装；同时实现 AArch64 寄存器快速调用 `ipc_fast_call` 及借用/数据包视图辅助函数。
+- **[`ipc_buffer.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_buffer.h) / `ipc_buffer.c`**：受管缓冲区 alloc/map/unmap/free/info，Region register/range register/unregister/submit/call/stats 以及 DMA alloc/pin/unpin/begin/end/stats 封装。
+- **[`posix_ipc.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/posix_ipc.h) / `posix_ipc.c`、[`mqueue.h`](../../system/basic/libc/libewoksys/include/mqueue.h)/`mqueue.c`、[`aio.h`](../../system/basic/libc/libewoksys/include/aio.h)/`aio.c`**：POSIX `mq_*` 消息队列、`aio_*`/`lio_listio` 异步文件 I/O worker 与请求、`ipc_wait_sources()` 混合等待（FD/队列/票据/端点/AIO）、`ipc_transport_stats/trim`、`ipc_mq_move/take`、`ipc_stream_view/consume` 以及 `PX_*` 事件/epoch 辅助。`signal.h` 新增 `sigevent`/`sigval`/`SIGEV_*`；`umask.c` 提供队列权限掩码；`poll.c` 增加混合来源路径；`libgloss/syscalls.c` 接入系统调用桩。
+- **[`ipc_router.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_router.h) / `ipc_router.c` + [`ipc_route_cost.h`](../../system/basic/libc/libewoksys/ewoksys/src/ipc_route_cost.h)**：自适应 I/O 路由器，支持 `AUTO`/`LEGACY`/`PACKET`/`REGION` 模式，在 protocol/SHM/DMA/inline/borrow/ring/region 之间选路，按服务协商能力、采样成本与回退、复用已注册暂存区，并提供 `io_alloc`/`io_free` 独占缓冲池和 `ipc_router_begin/finish/io` 提交 API。
+- **`vfs.c`、`vdevice.c`、`devcmd.c`、`vdevice.h`**：本地 POSIX 描述符集成（`px_local`、`px_duplicate`、`px_io`、`px_flags`、`px_forget`、`px_node`）、`px_signal` 节点/读/写唤醒、基于 `IPC_IO_LIST` 的协作式 `vfs_kids` 列举、设备路由器注册（`device_enable_router`、`device_route_queries`、`device_route_serial`、`device_route_adaptive`、`device_route_lock/unlock`）及设备数据包辅助。`usb_uvc.h` 新增 keyed 帧路径使用的 UVC 帧通知序列/magic。
 
-- `system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_msg.h`
-- `.../ewoksys/include/ewoksys/ipc_buffer.h`
-- `.../ewoksys/include/ewoksys/posix_ipc.h`
-- `.../ewoksys/include/ewoksys/ipc_router.h`
-- `.../ewoksys/src/ipc_msg.c`、`ipc_buffer.c`、`posix_ipc.c`、`mqueue.c`、
-  `aio.c`、`ipc_router.c`、`ipc_route_cost.h`
-- libc 头文件和实现：`mqueue.h`、`aio.h`、信号扩展、`poll()` 混合等待、
-  `vfs.c`、`libgloss/syscalls.c`、`umask`、`sys/socket.h`（`AF_UNIX`
-  扩展）等
+### 35.9.2 驱动、服务与自适应路由器集成
 
-影响：在这些封装迁移前，用户态无法使用新的 C API（`ipc_endpoint_*`、
-`ipc_buffer_*`、`mq_*`、`aio_*`、`ipc_wait_sources`、路由器模式）。
-内核 ABI 头文件已导出，后续 libc PR 可以实现它们。
-
-### 35.9.2 驱动、路由器与自适应 I/O
-
-未迁移：
-
-- `system/basic/sys/vfsd` 修改（混合等待、目录协作协议、vfs 描述符注册）
-- `system/basic/drivers/piped` 环/共享管道修改
-- `system/network`（`netd`、socket 库）的 packet/retry 和本地套接字集成
-- `system/xwin/drivers/xserverd`、`system/xwin/libs/x` 的
-  `PX_PRESENT`/`PX_VIDEO`/帧/路由器修改
-- `porting.qemu/system/libs/arch_virt` 修改（`virtio.c`、`framebuffer.c`、
-  `fw_cfg.c`、`sd.c`、Makefile trace 开关、测试）
-- 媒体/摄像头/USB/块设备的 router 集成
-
-这些驱动提供实际设备侧对端；没有它们，内核后端只能由新自定义用户态或
-后续测试来触发。
+| 组件 | 迁移的 IPC 工作 |
+|---|---|
+| [`system/basic/sys/vfsd/`](../../system/basic/sys/vfsd/) | 基于数据包的目录列举端点（`ipc_endpoint_create` + `ipc_advertise` + `list_loop`）、`vfs_authorized_kids()`、带等待集合/截止时间/溢出回退旧路径的 `packet_kids()`、`waitq.c` 中的 `px_signal(PX_NODE, ...)` 唤醒、感知路由器的异步驱动流程 |
+| [`system/basic/sys/rootfs/sdfsd.c`](../../system/basic/sys/rootfs/sdfsd.c) | `device_route_adaptive()` + `device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_STAGE | IPC_IO_KIDS | IPC_IO_INLINE | IPC_IO_BORROW | WRITE)`，以及 `usb_msc_io()` 中的数据包块 I/O 路径 |
+| `piped`、`ramfsd`、`usbfat32fsd`、`netd`、`socket` | 管道共享通知（`px_signal`）、块/网络路由器钩子、`socket.c`/`socket.h`/`un.h` 中的 `AF_UNIX` 本地套接字/mqueue/AIO 系统调用，以及 `servicecheck`/`unixsocktest` 用户态工具 |
+| [`system/gui/drivers/usbhostd/usbhostd.c`](../../system/gui/drivers/usbhostd/usbhostd.c) | `device_route_queries`、UVC/USB 块 I/O 的路由器能力标志及块读写回调 |
+| [`graph_png.c`](../../system/gui/libs/graph/src/graph_png.c) | PNG 解码通过路由器缓冲池复用 `io_alloc` 输入缓冲区 |
+| [`porting.qemu/system/libs/arch_virt/`](../../porting.qemu/system/libs/arch_virt/) | `virtio.c`：固定 DMA 队列/负载生命周期与重置隔离；`sd.c`：块路径集成；`Makefile`：直接 libc 构建所需的 `ipc_msg.h` 依赖/复制规则 |
+| [`porting.qemu/system/drivers/snd/snd.c`](../../porting.qemu/system/drivers/snd/snd.c)、[`system/basic/libs/sd/src/sd.c`](../../system/basic/libs/sd/src/sd.c)、[`system/basic/sys/init/readfs.c`](../../system/basic/sys/init/readfs.c) | 路由器/DMA 路径所需的流/块设备与启动读取钩子 |
+| [`xserverd.c`](../../system/xwin/drivers/xserverd/xserverd.c)、[`xwin.c`](../../system/xwin/drivers/xserverd/xwin.c)、[`xwin.c`](../../system/xwin/libs/x/src/xwin.c)、[`x/xcntl.h`](../../system/xwin/libs/x/include/x/xcntl.h)、`x.json` | X 服务器的 `device_route_queries` 事件/指针查询及 `IPC_IO_QUERY | IPC_IO_FRAME`、`PX_PRESENT` 通知、帧/update_requested 标志和 `multi_task: 1` 配置 |
+| `system/network/drivers/netd/{netd,task}.c` | UDP/TCP 设备路径的套接字/重试集成 |
 
 ### 35.9.3 测试、基准与工具
 
-未迁移：
+- **QEMU 集成测试框架**：[`porting.qemu/test_ipc_router.py`](../../porting.qemu/test_ipc_router.py) 构建一次性 ext3 镜像并运行完整 guest 测试；`--matrix` 会按 4 KiB、64 KiB、16 KiB 页配置重新构建内核，`--bench-runs`/`--host-stats` 支持重复计时与宿主调度观测。[`analyze_ipc_tail.py`](../../porting.qemu/analyze_ipc_tail.py)、[`analyze_tailprobe.py`](../../porting.qemu/analyze_tailprobe.py)、[`test_ipc_tail_analysis.py`](../../porting.qemu/test_ipc_tail_analysis.py)、[`test_tailprobe.py`](../../porting.qemu/test_tailprobe.py) 提供尾部/探针分析。
+- **Guest 测试**（[`system/basic/bin/test/`](../../system/basic/bin/test/)）：`msgtest`（邮箱/票据/取消/关闭/退出）、`buftest`（缓冲区配额/生命周期）、`lendtest`（借用/归还）、`movetest`（所有权/能力转移）、`regiontest`（Region 生命周期/DMA 隔离）、`posixtest`（mqueue/AIO/自适应）、`routecheck`（路由器模式/回退/Region）、`servicecheck`（数据包服务）、`unixsocktest`（本地套接字环形缓冲/背压）、`ipcstress`（MPMC/选择性等待/计数）、`fastbench`（AArch64 会合/预算）、`ipcbench`（文件读取路由）、`ipcstat`（内核统计/审计）、`corecontract`/`msgcontract`/`memcontract`（契约检查）与 `tailprobe`。
+- **宿主测试/工具**（[`tools/`](../../tools/)）：`tools/ipc_baseline.py`、`tools/ipc_regression.py`、`tools/test_ipc_regression.py`、`tools/tests/test_ipc_legacy.py`、`test_ipc_run_cap.py`、`test_ipc_shard_pin.py`、`test_ipc_mailbox_age.c`、`test_ipc_route_cost.c`、`test_mailbox_region.c`、`schedprobe.c`、`ipc_legacy_host.h`、`repro/*`；`porting.qemu/test_ipc_budget.c` 检查亚微秒预算算术。
 
-- `porting.qemu/test_ipc_router.py`、`test_ipc_budget.c`、
-  `test_ipc_tail_analysis.py`、`analyze_ipc_tail.py`
-- `system/basic/bin/test/{msgtest,buftest,lendtest,movetest,posixtest,routecheck,ipcstat,ipcstress,ipcbench,fastbench,msgcontract,memcontract,regiontest,tailprobe,...}`
-- `tools/ipc_baseline.py`、`tools/ipc_regression.py`、
-  `tools/test_ipc_regression.py`、`tools/tests/*ipc*`、`repro/*`
-- QEMU 矩阵脚本（`test_ipc_router.py --matrix`）和板级基线工具
+### 35.9.4 文档
 
-### 35.9.4 文档与子模块
+[`docs/wiki/09-ipc.zh.md`](09-ipc.zh.md) 新增 9.11–9.25 节，记录邮箱事务、异步票据/截止时间/取消、IPC 内存对象、借用、move/能力转移、自适应路由、POSIX IPC、页池、系统服务集成、AArch64 快路径、调度/预算、分片/锁、注册内存/DMA 和验证命令。本章（35）提供中英文的内核分支分析与逐文件映射。
 
-未迁移：
+### 35.9.5 剩余排除项与限制
 
-- v0.1.0 向 `docs/wiki/09-ipc.zh.md` 追加的 700 多行 IPC 文档（本章是
-  针对纯内核分支的说明）
-- `hardwares`、`projects` 子模块指针更新及板级代码
-- `porting.qemu/system/libs/arch_virt/Makefile` 对 libc 头文件的依赖
-  （需与对应 libc/router 工作一起迁移）
-- 硬件相关 DMA/IOMMU、摄像头、网络、音频和显示修改
+- 无关的 v0.1.0 功能（桌面 UI、NSH、JSC/QuickJS/txiki.js、五子棋、Gaokun3 硬件驱动）以及 `hardwares`/`projects` 子模块指针更新不属于本 IPC 分支。
+- 临时 `dev-docs/` 笔记已由无关的 v0.1.0 chore 提交删除，不加入。
+- 后续 `gaokun3-desktop-v0.2.0` 内核修改（`secure_random.h`、`core_window.h`、RNDR 系统调用）不在请求的 v0.1.0 源范围内。
+- 未做真实硬件板级运行。宿主测试和 QEMU 矩阵验证了内核/API/路由器行为；厂商相关的 DMA/IOMMU、摄像头、音频、网络和显示硬件路径仍需板级验证。
 
-### 35.9.5 v0.1.0 之后的其它内核工作
-
-本分支也不包含 `gaokun3-desktop-v0.2.0` 中的后续内核修改
-（`secure_random.h`、`core_window.h`、`syscalls.h`/`svc.c` 中的 RNDR
-系统调用），因为迁移源被明确指定为 `gaokun3-desktop-v0.1.0`。
-
-### 35.9.6 目前可用的能力
+### 35.9.6 能力概览
 
 | 能力 | 本分支状态 |
 |---|---|
-| AArch64 QEMU virt 内核构建 | 是——`mailbox.o`、`ipc_buffer.o`、`posix_ipc.o` 已链接 |
-| 现有上游用户态启动 | 是——保留旧 IPC ABI；用 NSH 镜像启动冒烟通过 |
-| 旧 `proto_t` IPC | 是——未改动 |
-| 新邮箱/ABI 调用 | 对内核/自定义系统调用客户端可用；尚无 libc 封装 |
-| POSIX mqueue/socket/AIO 用户 API | 内核后端已存在；libc 封装缺失 |
-| IPC 路由器/自适应 I/O/设备集成 | 不在本分支 |
-| v0.1.0 的内核单元/矩阵测试 | 不在本分支 |
+| 内核编译（AArch64 QEMU virt） | 可以——链接 `mailbox.o`、`ipc_buffer.o`、`posix_ipc.o` |
+| 基础用户态编译（`make -C porting.qemu/system basic`） | 可以 |
+| 完整 X 用户态编译（`make -C porting.qemu/system x`） | 可以（需检出已记录的上游 `projects` 子模块） |
+| 旧 `proto_t` IPC | 保留 |
+| 新邮箱/ABI 与 libc 封装 | 可用（`ipc_msg.h`、`ipc_buffer.h`、`posix_ipc.h`、`ipc_router.h`） |
+| POSIX mqueue/socket/AIO API | 通过 libc 可用，由内核后端实现 |
+| 自适应 IPC 路由器与驱动集成 | 已迁移基础、网络、USB、存储、声音、显示/X 及 QEMU virtio 路径 |
+| IPC 回归矩阵（4k/64k/16k，1/4 核） | 通过——全部 guest 测试 PASS 且 `audit_errors=0` |
+| 内核/头文件宿主测试 | 通过 |
+| 真实硬件验证 | 本分支未执行 |
 
 ---
 
@@ -936,72 +945,89 @@ int kernel_try_pin(unsigned core) {
 ### 35.10.1 编译内核
 
 ```sh
-export PATH="<aarch64-none-elf-toolchain-path>/bin:$PATH"
+export PATH="<aarch64-none-elf 工具链路径>/bin:$PATH"
 make -C porting.qemu/kernel ARCH=aarch64 PAGE_SIZE=16k QEMU_MEM=1024 -j4
 ```
 
-产物：
+产物：`porting.qemu/kernel/kernel8.elf` 与 `kernel8.img`，链接
+`mm/ipc_buffer.o`、`posix_ipc.o` 和 `mailbox.o`。
 
-```text
-porting.qemu/kernel/kernel8.elf
-porting.qemu/kernel/kernel8.img
+### 35.10.2 编译基础与完整 X 用户态
+
+```sh
+# IPC guest 矩阵使用的基础 rootfs（全新 SDK 请串行构建）
+make -C porting.qemu/system basic -j1
+
+# 矩阵脚本使用的本地套接字测试程序
+make -C system/network/libs/socket ARCH=aarch64 HW=virt \
+  aarch64/unixsocktest aarch64/servicecheck
+
+# 完整桌面构建（需检出已记录的 projects 子模块）
+make -C porting.qemu/system x -j6
 ```
 
-链接行包含 `mm/ipc_buffer.o`、`posix_ipc.o` 和 `mailbox.o`。
+`basic` 与 `x` 均编译成功。完整 X 构建在把已记录的 `projects` 子模块
+检出到 `28d2ea54` 后验证通过（本分支不修改子模块指针）。
 
-### 35.10.2 启动验证
+### 35.10.3 QEMU IPC 回归矩阵
 
-验证方式是把新内核与已有的 NSH 用户态镜像一起启动（该镜像来自独立的
-`feature/nsh` 工作，会实际使用 `SYS_IPC_MSG` 数据包和 `IPC_IO_FRAME`
-呈现路径）。该镜像不属于本分支，仅作为启动/IPC 验证的客户端。
-
-两种呈现模式均通过：
-
-- 异步呈现：`NSH_SMOKE_OK`、`present=async`、`IPC_IO_FRAME=1`、
-  `audit_errors=0`；
-- 同步呈现（`fps_async=0`）：`present=keyed`、`KERNEL_NSH_SYNC_OK`。
-
-guest 内观察到的内核计数：
-
-```text
-packets since boot
-submitted 1435 received 1435 replies 1435 loans 406 timeouts 0 wait sleeps 34
-ipcstat: ... audit_errors=0
+```sh
+python3 -B porting.qemu/test_ipc_router.py --matrix
 ```
 
-这说明新内核可在 QEMU virt（4 核 TCG）下启动，邮箱、数据包、借用、
-等待/唤醒、事件通知和 `IPC_IO_FRAME` 路径均能与新 ABI 一起工作。
+四组配置全部通过：
 
-### 35.10.3 本验证不能证明什么
+- 4 KiB 页，4 核；
+- 64 KiB 页，4 核；
+- 16 KiB 页，1 核；
+- 16 KiB 页，4 核。
 
-- v0.1.0 的完整用户态与 IPC 矩阵（`test_ipc_router.py --matrix`、
-  `msgtest`、`lendtest`、`movetest`、`posixtest`、`ipcstress` 等）不在
-  本分支，未执行。
-- 由于旧 IPC 未改动，本内核预期可启动上游基础用户态，但本次只执行了
-  NSH 根文件系统组合的冒烟。
-- 未测试真实硬件（raspi5 等）以及平台 DMA/IOMMU 行为。
+每组配置中 `servicecheck`、`fastbench`、`unixsocktest`、`posixtest`、
+`ipcstress`、`routecheck`、`ipcbench`、`msgtest`、`lendtest`、
+`movetest`、`regiontest`、`corecontract`、`msgcontract`、
+`memcontract` 全部 PASS，最终审计为
+`objects=0 handles=0 queued=0 live=0 uid=0 ... audit_errors=0`，
+4 核运行时每核分片计数正常。
+
+### 35.10.4 宿主侧检查
+
+本分支通过：
+
+```sh
+python3 -I tools/test_ipc_regression.py          # 2 tests OK
+python3 porting.qemu/test_ipc_tail_analysis.py   # 5 tests OK
+cc -std=c99 -Wall -Wextra -Werror -Ikernel/kernel/include/kernel \
+   porting.qemu/test_ipc_budget.c -o /tmp/test_ipc_budget && /tmp/test_ipc_budget
+python3 tools/tests/test_ipc_legacy.py           # PASS lines, rc=0
+python3 tools/tests/test_ipc_run_cap.py          # PASS, rc=0
+python3 tools/tests/test_ipc_shard_pin.py        # PASS, rc=0
+```
+
+C 头文件测试 `tools/tests/test_ipc_mailbox_age.c`、`test_ipc_route_cost.c`
+和 `test_mailbox_region.c` 也编译并以 0 退出。更早的 NSH 冒烟验证
+（异步与 keyed 呈现）同样在此内核上通过。
+
+### 35.10.5 尚未验证的内容
+
+- 真实硬件（raspi5/Gaokun3 等）、平台相关 DMA/IOMMU 路径、摄像头/音频/
+  网络硬件行为及板级 P99 基线。
+- 非 AArch64 架构编译（新对象有可移植回退，但这里只构建并测试了
+  AArch64 QEMU virt）。
+- 完整桌面/NSH/txiki 负载不属于本分支范围，未作为 IPC 测试重新运行。
 
 ---
 
 ## 35.11 小结
 
-`feature/kernel` 分支是对 `gaokun3-desktop-v0.1.0` IPC 重构的干净、
-纯内核提取：
+`feature/kernel` 分支以干净、可审查的形式携带完整的
+`gaokun3-desktop-v0.1.0` IPC 变更集：
 
-- 新增增量式 `SYS_IPC_MSG` ABI：有界邮箱、票据、截止时间、取消、
-  等待集合/watch 事件、数据包服务、能力传递和内存所有权操作；
-- 受管的按页 IPC 内存：借用、转移、注册区域、DMA 固定/隔离和共享
-  传输页池；
-- 内核 POSIX IPC 后端：消息队列、本地流/数据报套接字、共享/环形缓冲、
-  AIO 事件与审计统计；
-- 调度与锁修改：进程级准入公平性、AArch64 寄存器直接会合、读者钉住、
-  批量收件箱唤醒、优先级继承、CPU 预算捐赠、每核系统调用统计、空闲
-  本地定时器处理和若干正确性修复；
-- QEMU virt BSP 钩子：启用本地定时器快路径与空闲 tick 退避。
+- 增量式 `SYS_IPC_MSG` ABI：有界邮箱、票据、截止时间、取消、等待集合/watch 事件、数据包服务、能力传递和内存所有权操作；
+- 受管的按页 IPC 内存：借用/归还、move、注册 Region、DMA 固定/隔离和共享传输页池；
+- 内核 POSIX IPC 后端以及用户态 POSIX mqueue/AIO/本地套接字和混合等待 API；
+- 自适应 IPC 路由器与真实服务/驱动集成（`vfsd`、`sdfsd`、`netd`/socket、USB/存储、声音、X/显示和 QEMU virtio）；
+- 调度与锁修改：进程级准入公平性、AArch64 寄存器直接会合、读者钉住、批量收件箱唤醒、优先级继承、CPU 预算捐赠、每核系统调用计数、空闲本地定时器处理和若干正确性修复；
+- QEMU virt BSP 钩子以及完整的 guest/宿主测试、基准和工具套件；
+- 扩展的 IPC 文档（第 09 章）和本章中英文分析。
 
-旧 IPC 模型保持完整。缺失的 libc 封装、路由器、驱动、测试和文档已在
-35.9 节明确列出，留待后续 PR。背景模型请阅读
-[第 09 章 IPC](09-ipc.zh.md)；能力细节阅读
-[第 21 章](21-capability.zh.md)；虚拟窗口细节阅读
-[第 25 章](25-dlopen.zh.md)；回收任务的 RCU/生命周期模型阅读
-[第 33 章](33-rcu.zh.md)。
+旧 `proto_t` IPC 模型保持完整。本分支通过了跨页大小与核数的完整 QEMU IPC 矩阵和宿主侧测试；剩余排除项仅限无关功能、子模块指针、后续 v0.2.0 内核工作以及真实硬件验证。用户 API 细节请阅读 [09 IPC](09-ipc.zh.md) 及其扩展章节；能力细节阅读 [第 21 章](21-capability.zh.md)；虚拟窗口细节阅读 [第 25 章](25-dlopen.zh.md)；回收任务的 RCU/生命周期模型阅读 [第 33 章](33-rcu.zh.md)。

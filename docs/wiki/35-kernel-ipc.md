@@ -2,12 +2,14 @@
 
 > Language: **English** | [中文](35-kernel-ipc.zh.md)
 >
-> Goal: document the kernel-only branch `feature/kernel`, which migrates the
-> kernel-side IPC work from `gaokun3-desktop-v0.1.0` onto upstream
-> `master`. This chapter explains what each modified or added kernel file is
-> for, what it changes, how the pieces interact, which limits and invariants
-> apply, how the branch was built and boot-tested, and which companion
-> userland/driver/test changes were deliberately **not** migrated.
+> Goal: document the `feature/kernel` branch, which migrates the complete
+> IPC work from `gaokun3-desktop-v0.1.0` onto upstream `master`: the kernel
+> ABI and implementation, the companion libc/POSIX APIs, the adaptive IPC
+> router and driver integration, the regression tests/benchmarks/tools and
+> the project documentation. This chapter explains the purpose and effect
+> of every modified or added file, how the pieces interact, the applicable
+> limits and invariants, the build and QEMU verification results, and the
+> remaining exclusions that are not part of the IPC work.
 >
 > This chapter extends [09 IPC](09-ipc.md) and relies on
 > [21 Capability](21-capability.md), [25 Runtime Dynamic Loading](25-dlopen.md)
@@ -25,6 +27,10 @@ Every reference below points to a real file in this branch:
 | Modified kernel implementations | [`ipc.c`](../../kernel/kernel/src/ipc.c), [`proc.c`](../../kernel/kernel/src/proc.c), [`svc.c`](../../kernel/kernel/src/svc.c), [`irq.c`](../../kernel/kernel/src/irq.c), [`system.c`](../../kernel/kernel/src/system.c), [`mmu.c`](../../kernel/kernel/src/mm/mmu.c) |
 | Build integration | [`kernel/platform/aarch64/make.rule`](../../kernel/platform/aarch64/make.rule) (and arm/riscv/x86), [`system/platform/make.inc`](../../system/platform/make.inc) |
 | QEMU virt kernel BSP | [`porting.qemu/kernel/bsp/irq.c`](../../porting.qemu/kernel/bsp/irq.c), [`porting.qemu/kernel/bsp/timer.c`](../../porting.qemu/kernel/bsp/timer.c) |
+| Companion libc/POSIX APIs | [`ipc_msg.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_msg.h), [`ipc_buffer.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_buffer.h), [`ipc_router.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_router.h), [`posix_ipc.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/posix_ipc.h), [`mqueue.h`](../../system/basic/libc/libewoksys/include/mqueue.h), [`aio.h`](../../system/basic/libc/libewoksys/include/aio.h) |
+| Companion router/driver integration | [`vfsd/`](../../system/basic/sys/vfsd/), [`sdfsd.c`](../../system/basic/sys/rootfs/sdfsd.c), [`socket/`](../../system/network/libs/socket/), [`netd/`](../../system/network/drivers/netd/), [`xserverd/`](../../system/xwin/drivers/xserverd/), [`xwin.c`](../../system/xwin/libs/x/src/xwin.c), [`usbhostd.c`](../../system/gui/drivers/usbhostd/usbhostd.c), [`arch_virt/`](../../porting.qemu/system/libs/arch_virt/) |
+| Companion tests, benchmarks and tools | [`test_ipc_router.py`](../../porting.qemu/test_ipc_router.py), [`system/basic/bin/test/`](../../system/basic/bin/test/), [`tools/tests/`](../../tools/tests/), [`tools/test_ipc_regression.py`](../../tools/test_ipc_regression.py) |
+| Extended IPC documentation | [`docs/wiki/09-ipc.zh.md`](09-ipc.zh.md) (sections 9.11–9.25) |
 | Background chapters | [09 IPC](09-ipc.md), [21 Capability](21-capability.md), [25 Runtime Dynamic Loading](25-dlopen.md), [33 RCU](33-rcu.md) |
 
 ---
@@ -32,20 +38,20 @@ Every reference below points to a real file in this branch:
 ## 35.1 Scope and migration summary
 
 `feature/kernel` is based directly on upstream `master` (`6ef14ff4c`) and
-contains only two commits:
+contains the full IPC change set from `gaokun3-desktop-v0.1.0`. The work was
+migrated in reviewable groups:
 
 ```text
 f0b58c295 qemu: enable virt local timer hooks for idle IPC scheduling
 a6ca96bef kernel: migrate IPC mailbox, memory objects and POSIX IPC from v0.1.0
+          + companion commits: libc/POSIX APIs, router/driver integration,
+            tests/benchmarks/tools and documentation
 ```
 
-The first commit carries **27 files: 4522 insertions, 204 deletions**:
-26 files under `kernel/` plus the two-line kernel-header export update in
-`system/platform/make.inc`. The second commit carries **2 files: 30
-insertions** in the QEMU virt kernel BSP.
-
-The migrated files are byte-for-byte identical to their
-`gaokun3-desktop-v0.1.0` versions:
+The two kernel commits carry **29 files: 4552 insertions, 204 deletions**
+(26 files under `kernel/`, the two-line kernel-header export update in
+`system/platform/make.inc`, and 2 QEMU virt BSP files). The kernel files are
+byte-for-byte identical to their `gaokun3-desktop-v0.1.0` final versions:
 
 ```sh
 git diff gaokun3-desktop-v0.1.0..feature/kernel -- \
@@ -53,12 +59,26 @@ git diff gaokun3-desktop-v0.1.0..feature/kernel -- \
 # empty
 ```
 
-The original branch contained roughly forty non-merge commits touching the
-kernel between 2026-12-16 and 2026-12-22. They formed one coherent IPC
-architecture effort — described in the original branch documentation as
-fifteen phases — spanning kernel objects, an AArch64 fast path, scheduler
-integration and diagnostics. This branch condenses the kernel side into
-two reviewable commits while preserving the exact final state.
+The companion migration adds **93 files** covering the userland C/POSIX
+APIs, adaptive IPC router, device/service integration, QEMU tests,
+benchmarks/tools and the extended IPC documentation.
+
+### How the companion content was isolated
+
+The core IPC series in `gaokun3-desktop-v0.1.0` was originally developed on
+an earlier base (`efe95a954`), before the branch merged upstream `master`
+(`52beaa4fe`, included in this branch's `6ef14ff4c` base). To preserve the
+IPC changes without pulling unrelated desktop, NSH, txiki.js or Gaokun3
+work, the companion files were built by:
+
+1. three-way merging the core IPC series (`efe95a954..3db371a8c`) onto the
+   upstream-master base for each touched file (shared files keep their
+   upstream-master changes plus only the IPC hunks);
+2. overlaying the later IPC-only integration commits (IPC 14/15, Region,
+   adaptive routing, local queue, remote-tail and their tests/tools);
+3. resolving four small merge intersections in `system/basic/bin/test/Makefile`,
+   `vfsd.c`, `sdfsd.c` and `usbhostd.c` by keeping upstream-master code and
+   adding only the IPC integration.
 
 ### What is in this branch
 
@@ -67,17 +87,28 @@ two reviewable commits while preserving the exact final state.
 | Kernel ABI headers | `ipc_msg.h`, `posix_ipc.h`, `syscalls.h`, `kernel/*.h`, `mm/ipc_buffer.h` | Stable wire ABI and internal prototypes |
 | Kernel implementations | `mailbox.c`, `ipc_buffer.c`, `posix_ipc.c` | Mailboxes/packets/capabilities, managed memory, POSIX IPC backend |
 | Kernel integrations | `ipc.c`, `proc.c`, `svc.c`, `irq.c`, `system.c`, `mm/mmu.c` | Scheduling, locking, syscall dispatch, IRQ/syscall accounting, virtual-window isolation |
-| Build plumbing | `kernel/platform/*/make.rule`, `system/platform/make.inc` | Compile/link the new objects and export headers |
+| Kernel build plumbing | `kernel/platform/*/make.rule`, `system/platform/make.inc` | Compile/link the new kernel objects and export headers |
 | QEMU virt BSP hooks | `porting.qemu/kernel/bsp/{irq,timer}.c` | Local timer support and idle timer backoff |
+| Userland libc/POSIX API | `ewoksys/include/ewoksys/{ipc_msg,ipc_buffer,ipc_router,posix_ipc}.h`, `ewoksys/src/{ipc_msg,ipc_buffer,ipc_router,posix_ipc,mqueue,aio}.c`, `mqueue.h`, `aio.h`, `poll.c`, `vfs.c`, `vdevice.c`, `devcmd.c`, `libgloss/syscalls.c` | C wrappers for the new kernel ABI, POSIX message queues/AIO/local sockets/waits, adaptive I/O routing |
+| Device/router integration | `vfsd`, `sdfsd`, `piped`, `ramfsd`, `usbfat32fsd`, `usbhostd`, `netd`, `socket`, `graph_png.c`, `arch_virt/{virtio,sd,Makefile}`, `snd.c`, `xserverd`, `xwin` | Real service peers for packet, loan, region, ring, AIO, frame and device I/O paths |
+| Tests, benchmarks, tools | `porting.qemu/test_ipc_router.py`, `system/basic/bin/test/*`, `tools/tests/*` | Guest matrix and host coverage for mailbox, buffers, POSIX IPC, router, scheduling and accounting |
+| Documentation | `docs/wiki/09-ipc.zh.md` sections 9.11–9.25 plus this bilingual chapter | Full API/behavior guide and kernel-branch analysis |
 
-### What is intentionally not in this branch
+### Remaining exclusions (not IPC work)
 
-This is a **kernel-only** branch. The matching libc wrappers, device-router
-integration, drivers, userland tests and documentation changes from
-`gaokun3-desktop-v0.1.0` are not migrated. Section 35.9 lists them in
-detail. The branch therefore builds and boots with the unchanged upstream
-userland, while the new kernel ABI is available for follow-up integration
-PRs.
+- Unrelated `gaokun3-desktop-v0.1.0` features: desktop/NSH/txiki.js/JSC/
+  QuickJS/Gomoku work and Gaokun3 board drivers are not part of this
+  branch.
+- `hardwares` and `projects` submodule pointer updates are board/app
+  dependency changes, not IPC companion code; the `projects` submodule stays
+  at upstream `28d2ea54` (the theme/asset files it provides are only needed
+  when building the full X desktop).
+- The two `dev-docs/` notes tracked temporarily by v0.1.0 were removed by an
+  unrelated chore commit and are not added.
+- Later `gaokun3-desktop-v0.2.0` kernel work (`secure_random.h`,
+  `core_window.h`, RNDR syscalls) is outside the requested source branch.
+- Real hardware/board verification was not performed here; QEMU virt is the
+  verified target.
 
 ---
 
@@ -951,92 +982,71 @@ lock contention while IPIs still wake them immediately.
 
 ---
 
-## 35.9 What was not migrated
+## 35.9 Companion content migrated in this branch
 
-This branch deliberately excludes everything not required to compile and
-boot the kernel with its existing upstream userland. The following pieces
-from `gaokun3-desktop-v0.1.0` belong to follow-up integration PRs.
+The following companion layers make the kernel ABI usable end to end and
+are now part of `feature/kernel`.
 
-### 35.9.1 libc / libewoksys wrappers and POSIX APIs
+### 35.9.1 libc / libewoksys APIs and POSIX layer
 
-Not in this branch:
+- **[`ipc_msg.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_msg.h) / `ipc_msg.c`**: userland wrappers for endpoint create/publish/connect, scalar send/call/fast-call, async/timed calls, wait/try-wait/cancel, reply/reply-receive, lend/borrow/return, move, capability grant, packet advertise/resolve/submit/receive/reply/reply-receive/wait/cancel-pending, wait-any, server bind/follow/adaptive, budget/periodic budget and scheduler/fast/core statistics. It also implements the AArch64 register fast call (`ipc_fast_call`) and the loan/packet view helpers.
+- **[`ipc_buffer.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_buffer.h) / `ipc_buffer.c`**: managed buffer alloc/map/unmap/free/info, region register/range register/unregister/submit/call/stats and DMA alloc/pin/unpin/begin/end/stats wrappers.
+- **[`posix_ipc.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/posix_ipc.h) / `posix_ipc.c`, [`mqueue.h`](../../system/basic/libc/libewoksys/include/mqueue.h)/`mqueue.c`, [`aio.h`](../../system/basic/libc/libewoksys/include/aio.h)/`aio.c`**: POSIX `mq_*` message queues, `aio_*`/`lio_listio` asynchronous file I/O worker and requests, `ipc_wait_sources()` mixed waits (FD/queue/ticket/endpoint/AIO), `ipc_transport_stats/trim`, `ipc_mq_move/take`, `ipc_stream_view/consume`, and `PX_*` event/epoch helpers. `signal.h` adds `sigevent`/`sigval`/`SIGEV_*`; `umask.c` supplies queue permission masks; `poll.c` adds the mixed source path; `libgloss/syscalls.c` wires the syscall stubs.
+- **[`ipc_router.h`](../../system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_router.h) / `ipc_router.c` + [`ipc_route_cost.h`](../../system/basic/libc/libewoksys/ewoksys/src/ipc_route_cost.h)**: adaptive I/O router with `AUTO`/`LEGACY`/`PACKET`/`REGION` modes, route selection among protocol/SHM/DMA/inline/borrow/ring/region, per-service capability negotiation, cost sampling/fallback, registered staging reuse, `io_alloc`/`io_free` exclusive buffer pool and `ipc_router_begin/finish/io` submission APIs.
+- **`vfs.c`, `vdevice.c`, `devcmd.c`, `vdevice.h`**: local POSIX descriptor integration (`px_local`, `px_duplicate`, `px_io`, `px_flags`, `px_forget`, `px_node`), `px_signal` node/read/write wakeups, cooperative `vfs_kids` listing over `IPC_IO_LIST`, device-router registration (`device_enable_router`, `device_route_queries`, `device_route_serial`, `device_route_adaptive`, `device_route_lock/unlock`) and device packet helpers. `usb_uvc.h` adds the UVC frame notification sequence/magic used by the keyed frame path.
 
-- `system/basic/libc/libewoksys/ewoksys/include/ewoksys/ipc_msg.h`
-- `.../ewoksys/include/ewoksys/ipc_buffer.h`
-- `.../ewoksys/include/ewoksys/posix_ipc.h`
-- `.../ewoksys/include/ewoksys/ipc_router.h`
-- `.../ewoksys/src/ipc_msg.c`, `ipc_buffer.c`, `posix_ipc.c`, `mqueue.c`,
-  `aio.c`, `ipc_router.c`, `ipc_route_cost.h`
-- libc headers and implementations for `mqueue.h`, `aio.h`, signal
-  extensions, `poll()` mixed waits, `vfs.c`, `libgloss/syscalls.c`,
-  `umask`, `sys/socket.h` (`AF_UNIX` additions), etc.
+### 35.9.2 Drivers, services and adaptive router integration
 
-Effect without them: userland cannot call the new C APIs (`ipc_endpoint_*`,
-`ipc_buffer_*`, `mq_*`, `aio_*`, `ipc_wait_sources`, router modes) until
-those wrappers are ported. Kernel ABI headers are exported, so a follow-up
-libc PR can implement them.
-
-### 35.9.2 Drivers, routers and adaptive I/O
-
-Not in this branch:
-
-- `system/basic/sys/vfsd` changes (mixed waits, directory cooperative
-  protocol, vfs descriptor registration)
-- `system/basic/drivers/piped` ring/shared-pipe changes
-- `system/network` (`netd`, socket library) changes for packet/retry and
-  local socket integration
-- `system/xwin/drivers/xserverd`, `system/xwin/libs/x`
-  `PX_PRESENT`/`PX_VIDEO`/frame/router changes
-- `porting.qemu/system/libs/arch_virt` changes (`virtio.c`,
-  `framebuffer.c`, `fw_cfg.c`, `sd.c`, Makefile trace switch, tests)
-- media/camera/USB/block device router integration
-
-These drivers provide the actual device-side peers for region/packet/ring
-paths. Without them, the kernel backends can be exercised only by new
-custom userland clients or future tests.
+| Component | Migrated IPC work |
+|---|---|
+| [`system/basic/sys/vfsd/`](../../system/basic/sys/vfsd/) | Packet-based directory listing endpoint (`ipc_endpoint_create` + `ipc_advertise` + `list_loop`), `vfs_authorized_kids()`, `packet_kids()` with wait-set/deadline/overflow fallback to legacy, `px_signal(PX_NODE, ...)` wakeups in `waitq.c`, router-aware async driver flow |
+| [`system/basic/sys/rootfs/sdfsd.c`](../../system/basic/sys/rootfs/sdfsd.c) | `device_route_adaptive()` + `device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_STAGE | IPC_IO_KIDS | IPC_IO_INLINE | IPC_IO_BORROW | WRITE)`, packet block I/O path in `usb_msc_io()` |
+| `piped`, `ramfsd`, `usbfat32fsd`, `netd`, `socket` | shared pipe notifications (`px_signal`), block/network router hooks, `AF_UNIX` local socket / `mqueue` / AIO syscalls in `socket.c`, `socket.h`, `un.h`, plus `servicecheck`/`unixsocktest` userspace tools |
+| [`system/gui/drivers/usbhostd/usbhostd.c`](../../system/gui/drivers/usbhostd/usbhostd.c) | `device_route_queries`, `device_route_router` features for UVC/USB block I/O and block read/write callbacks |
+| [`graph_png.c`](../../system/gui/libs/graph/src/graph_png.c) | Reusable `io_alloc` input buffer for PNG decoding through the router pool |
+| [`porting.qemu/system/libs/arch_virt/`](../../porting.qemu/system/libs/arch_virt/) | `virtio.c`: pinned DMA queue/payload lifetime and reset quarantine; `sd.c`: block path integration; `Makefile`: `ipc_msg.h` dependency/copy rule for direct libc builds |
+| [`porting.qemu/system/drivers/snd/snd.c`](../../porting.qemu/system/drivers/snd/snd.c), [`system/basic/libs/sd/src/sd.c`](../../system/basic/libs/sd/src/sd.c), [`system/basic/sys/init/readfs.c`](../../system/basic/sys/init/readfs.c) | Stream/block device and bootstrap read-path hooks needed by the router/DMA paths |
+| [`xserverd.c`](../../system/xwin/drivers/xserverd/xserverd.c), [`xwin.c`](../../system/xwin/drivers/xserverd/xwin.c), [`xwin.c`](../../system/xwin/libs/x/src/xwin.c), [`x/xcntl.h`](../../system/xwin/libs/x/include/x/xcntl.h), `x.json` | X server `device_route_queries` for event/pointer queries and `IPC_IO_QUERY | IPC_IO_FRAME`, `PX_PRESENT` notifications, frame/update_requested flags and `multi_task: 1` configuration |
+| `system/network/drivers/netd/{netd,task}.c` | Socket/retry integration for UDP/TCP device paths |
 
 ### 35.9.3 Tests, benchmarks and tools
 
-Not in this branch:
+- **QEMU integration harness**: [`porting.qemu/test_ipc_router.py`](../../porting.qemu/test_ipc_router.py) builds disposable ext3 images and runs the full guest test suite across page sizes and core counts. Its `--matrix` mode rebuilds the kernel for 4 KiB, 64 KiB and 16 KiB page configurations; `--bench-runs`/`--host-stats` support repeated timing and host scheduling observation. [`analyze_ipc_tail.py`](../../porting.qemu/analyze_ipc_tail.py), [`analyze_tailprobe.py`](../../porting.qemu/analyze_tailprobe.py), [`test_ipc_tail_analysis.py`](../../porting.qemu/test_ipc_tail_analysis.py) and [`test_tailprobe.py`](../../porting.qemu/test_tailprobe.py) provide tail/probe analysis.
+- **Guest tests** under [`system/basic/bin/test/`](../../system/basic/bin/test/): `msgtest` (mailbox/tickets/cancel/close/exit), `buftest` (buffer quotas/lifecycle), `lendtest` (borrow/return), `movetest` (ownership/capability transfer), `regiontest` (region lifecycle/DMA quarantine), `posixtest` (mqueue/AIO/adaptive), `routecheck` (router modes/fallback/Region), `servicecheck` (packet service), `unixsocktest` (local socket ring/backpressure), `ipcstress` (MPMC/selective waits/accounting), `fastbench` (AArch64 rendezvous/budget), `ipcbench` (file read routes), `ipcstat` (kernel stats/audit), `corecontract`/`msgcontract`/`memcontract` (contract checks) and `tailprobe`.
+- **Host tests/tools** under [`tools/`](../../tools/): `tools/ipc_baseline.py`, `tools/ipc_regression.py`, `tools/test_ipc_regression.py`, `tools/tests/test_ipc_legacy.py`, `test_ipc_run_cap.py`, `test_ipc_shard_pin.py`, `test_ipc_mailbox_age.c`, `test_ipc_route_cost.c`, `test_mailbox_region.c`, `schedprobe.c`, `ipc_legacy_host.h`, `repro/*`; `porting.qemu/test_ipc_budget.c` checks sub-microsecond budget arithmetic.
 
-- `porting.qemu/test_ipc_router.py`, `test_ipc_budget.c`,
-  `test_ipc_tail_analysis.py`, `analyze_ipc_tail.py`
-- `system/basic/bin/test/{msgtest,buftest,lendtest,movetest,posixtest,routecheck,ipcstat,ipcstress,ipcbench,fastbench,msgcontract,memcontract,regiontest,tailprobe,...}`
-- `tools/ipc_baseline.py`, `tools/ipc_regression.py`,
-  `tools/test_ipc_regression.py`, `tools/tests/*ipc*`, `repro/*`
-- the QEMU matrix harness (`test_ipc_router.py --matrix`) and board
-  baseline tooling
+### 35.9.4 Documentation
 
-### 35.9.4 Documentation and submodules
+[`docs/wiki/09-ipc.zh.md`](09-ipc.zh.md) now includes sections 9.11–9.25, documenting mailbox transactions, async tickets/deadlines/cancellation, IPC memory objects, borrowing, move/capability transfer, adaptive routing, POSIX IPC, page pooling, system-service integration, the AArch64 fast path, scheduling/budgets, sharding/locking, registered memory/DMA and verification commands. This chapter (35) provides the English/Chinese kernel-branch analysis and file-by-file map.
 
-Not in this branch:
+### 35.9.5 Remaining exclusions and limits
 
-- the 700+ lines of new IPC documentation appended to
-  `docs/wiki/09-ipc.zh.md` in v0.1.0 (this chapter is the kernel-branch
-  explanation instead)
-- `hardwares` and `projects` submodule pointer updates and their board code
-- `porting.qemu/system/libs/arch_virt/Makefile` dependency on libc
-  headers, which must be migrated with the corresponding libc/router work
-- hardware-specific DMA/IOMMU, camera, network, audio and display changes
+- Unrelated v0.1.0 features (desktop UI, NSH, JSC/QuickJS/txiki.js, Gomoku,
+  Gaokun3 hardware drivers) and `hardwares`/`projects` submodule pointer
+  updates are not part of this IPC branch.
+- The temporary `dev-docs/` notes were removed by an unrelated v0.1.0 chore
+  commit and are not added.
+- Later `gaokun3-desktop-v0.2.0` kernel changes (`secure_random.h`,
+  `core_window.h`, RNDR syscalls) are outside the requested v0.1.0 source.
+- Real-hardware board runs were not performed. The host tests and QEMU
+  matrix verify the kernel/API/router behavior; vendor-specific DMA/IOMMU,
+  camera, audio, network and display hardware paths still require board
+  validation.
 
-### 35.9.5 Later kernel work outside v0.1.0
+### 35.9.6 Capability summary
 
-The branch also does not include the later `gaokun3-desktop-v0.2.0` kernel
-changes (`secure_random.h`, `core_window.h`, RNDR syscalls in `syscalls.h`
-and `svc.c`), because the requested source is specifically
-`gaokun3-desktop-v0.1.0`.
-
-### 35.9.6 Summary of what works now
-
-| Capability | In this branch |
+| Capability | Status in this branch |
 |---|---|
 | Kernel builds for AArch64 QEMU virt | Yes — `mailbox.o`, `ipc_buffer.o`, `posix_ipc.o` linked |
-| Existing upstream userland boots | Yes — legacy IPC ABI preserved; smoke boot with NSH image passed |
-| Legacy `proto_t` IPC | Yes — unchanged |
-| New mailbox/ABI exercises | Available to kernel/custom syscall clients; no libc wrappers yet |
-| POSIX mqueue/socket/AIO user API | Kernel backend present; libc wrappers absent |
-| IPC router / adaptive I/O / device integration | Not in this branch |
-| Kernel unit/matrix tests from v0.1.0 | Not in this branch |
+| Basic userland build (`make -C porting.qemu/system basic`) | Yes |
+| Full X userland build (`make -C porting.qemu/system x`) | Yes (with the recorded upstream `projects` submodule checked out) |
+| Legacy `proto_t` IPC | Preserved |
+| New mailbox/ABI and libc wrappers | Available (`ipc_msg.h`, `ipc_buffer.h`, `posix_ipc.h`, `ipc_router.h`) |
+| POSIX mqueue/socket/AIO APIs | Available through libc, built on the kernel backend |
+| Adaptive IPC router and driver integration | Migrated for basic, network, USB, storage, sound, display/X and QEMU virtio paths |
+| IPC regression matrix (4k/64k/16k, 1/4 cores) | Passed — all guest tests PASS and `audit_errors=0` |
+| Kernel/headers host tests | Passed |
+| Real hardware validation | Not performed in this branch |
 
 ---
 
@@ -1049,78 +1059,104 @@ export PATH="<path-to-aarch64-none-elf-toolchain>/bin:$PATH"
 make -C porting.qemu/kernel ARCH=aarch64 PAGE_SIZE=16k QEMU_MEM=1024 -j4
 ```
 
-Result:
+Result: `porting.qemu/kernel/kernel8.elf` and `kernel8.img`, linking
+`mm/ipc_buffer.o`, `posix_ipc.o` and `mailbox.o`.
 
-```text
-porting.qemu/kernel/kernel8.elf
-porting.qemu/kernel/kernel8.img
+### 35.10.2 Build basic and full X userland
+
+```sh
+# Basic rootfs for the IPC guest matrix (use a serial build for a fresh SDK)
+make -C porting.qemu/system basic -j1
+
+# Socket local-IPC test binaries built by the matrix harness
+make -C system/network/libs/socket ARCH=aarch64 HW=virt \
+  aarch64/unixsocktest aarch64/servicecheck
+
+# Full desktop build (requires projects submodule checked out at its recorded commit)
+make -C porting.qemu/system x -j6
 ```
 
-The link line includes `mm/ipc_buffer.o`, `posix_ipc.o` and `mailbox.o`.
+Both `basic` and `x` builds completed successfully. The full X build was
+verified after initializing the recorded `projects` submodule at
+`28d2ea54` (no submodule pointer change is made by this branch).
 
-### 35.10.2 Boot verification
+### 35.10.3 QEMU IPC regression matrix
 
-The branch was tested by booting the new kernel together with an existing
-NSH userland image (from the separate `feature/nsh` work, which exercises
-`SYS_IPC_MSG` packets and `IPC_IO_FRAME` presentation). The image is not
-part of this branch; it is used only as a userland client for boot/IPC
-verification.
-
-Both presentation modes passed:
-
-- asynchronous presentation: `NSH_SMOKE_OK`, `present=async`,
-  `IPC_IO_FRAME=1`, `audit_errors=0`;
-- keyed presentation (`fps_async=0`): `present=keyed`,
-  `KERNEL_NSH_SYNC_OK`.
-
-Kernel counters observed in the guest:
-
-```text
-packets since boot
-submitted 1435 received 1435 replies 1435 loans 406 timeouts 0 wait sleeps 34
-ipcstat: ... audit_errors=0
+```sh
+python3 -B porting.qemu/test_ipc_router.py --matrix
 ```
 
-This confirms that the new kernel boots under QEMU virt (4-core TCG) and
-that mailbox, packet, loan, wait/wakeup, event notification and
-`IPC_IO_FRAME` paths operate with the new ABI.
+Passed on all four configurations:
 
-### 35.10.3 What this verification does not prove
+- 4 KiB pages, 4 cores;
+- 64 KiB pages, 4 cores;
+- 16 KiB pages, 1 core;
+- 16 KiB pages, 4 cores.
 
-- The full v0.1.0 userland and IPC matrix (`test_ipc_router.py --matrix`,
-  `msgtest`, `lendtest`, `movetest`, `posixtest`, `ipcstress`, etc.) is
-  not in this branch and was not run.
-- Base upstream userland with this kernel is expected to boot because
-  legacy IPC is untouched, but only the NSH-rootfs smoke combination was
-  executed in this work.
-- Real hardware (raspi5/other boards) and platform DMA/IOMMU behavior were
-  not tested.
+Every configuration reported PASS for `servicecheck`, `fastbench`,
+`unixsocktest`, `posixtest`, `ipcstress`, `routecheck`, `ipcbench`,
+`msgtest`, `lendtest`, `movetest`, `regiontest`, `corecontract`,
+`msgcontract` and `memcontract`, with final audit
+`objects=0 handles=0 queued=0 live=0 uid=0 ... audit_errors=0` and the
+per-core shard counters active on 4-core runs.
+
+### 35.10.4 Host-side checks
+
+Passed in this branch:
+
+```sh
+python3 -I tools/test_ipc_regression.py          # 2 tests OK
+python3 porting.qemu/test_ipc_tail_analysis.py   # 5 tests OK
+cc -std=c99 -Wall -Wextra -Werror -Ikernel/kernel/include/kernel \
+   porting.qemu/test_ipc_budget.c -o /tmp/test_ipc_budget && /tmp/test_ipc_budget
+python3 tools/tests/test_ipc_legacy.py           # PASS lines, rc=0
+python3 tools/tests/test_ipc_run_cap.py          # PASS, rc=0
+python3 tools/tests/test_ipc_shard_pin.py        # PASS, rc=0
+```
+
+The C header tests `tools/tests/test_ipc_mailbox_age.c`,
+`test_ipc_route_cost.c` and `test_mailbox_region.c` also compile and exit 0.
+Earlier NSH smoke verification (async and keyed presentation) also passed
+with this kernel.
+
+### 35.10.5 What remains unverified
+
+- Real hardware (raspi5/Gaokun3/other boards), platform-specific DMA/IOMMU
+  paths, camera/audio/network hardware behavior and board P99 baselines.
+- Non-AArch64 architecture builds (the new objects have portable fallbacks,
+  but only AArch64 QEMU virt was built and tested here).
+- Full desktop/NSH/txiki workloads are not part of this branch's scope and
+  were not re-run as IPC tests.
 
 ---
 
 ## 35.11 Summary
 
-The `feature/kernel` branch is a clean, kernel-only extraction of the
-`gaokun3-desktop-v0.1.0` IPC overhaul:
+The `feature/kernel` branch now carries the complete `gaokun3-desktop-v0.1.0`
+IPC change set in a clean, reviewable form:
 
 - a new additive `SYS_IPC_MSG` ABI with bounded mailboxes, tickets,
   deadlines, cancellation, wait sets/watch events, packet services,
   capability grants and memory ownership operations;
 - managed page-backed IPC memory with borrow/loan, move, registered
   regions, DMA pinning/quarantine and a shared transport page pool;
-- a kernel POSIX IPC backend for message queues, local stream/datagram
-  sockets, shared/ring buffering, AIO events and audit stats;
+- a kernel POSIX IPC backend plus userland POSIX mqueue/AIO/local-socket
+  and mixed-wait APIs;
+- the adaptive IPC router and real service/driver integration (`vfsd`,
+  `sdfsd`, `netd`/socket, USB/storage, sound, X/display and QEMU virtio);
 - scheduler and locking changes for process-wide admission fairness, direct
   AArch64 register rendezvous, reader pinning, batched inbox wakeups,
   priority inheritance, CPU budget donation, per-CPU syscall accounting,
   idle local timer handling and several correctness fixes;
-- QEMU virt BSP hooks that enable the local timer fast path and idle
-  tick backoff.
+- QEMU virt BSP hooks and the full guest/host test, benchmark and tool
+  suite;
+- extended IPC documentation (chapter 09) and this bilingual chapter.
 
-The old IPC model remains intact. The missing libc wrappers, routers,
-drivers, tests and documentation are explicitly left for follow-up PRs and
-are listed in Section 35.9. For the background model, read
-[Chapter 09 IPC](09-ipc.md); for capability details, read
-[Chapter 21](21-capability.md); for virtual-window details, read
-[Chapter 25](25-dlopen.md); and for the RCU/lifetime model used by retired
-tasks, read [Chapter 33](33-rcu.md).
+The legacy `proto_t` IPC model remains intact. The branch passes the full
+QEMU IPC matrix across page sizes and core counts, plus host-side tests; the
+remaining exclusions are limited to unrelated features, submodule pointers,
+later v0.2.0 kernel work and real-hardware validation. For the user API
+details, read [09 IPC](09-ipc.md) and its Chinese extended sections; for
+capability details, read [Chapter 21](21-capability.md); for virtual-window
+details, read [Chapter 25](25-dlopen.md); and for the RCU/lifetime model used
+by retired tasks, read [Chapter 33](33-rcu.md).
