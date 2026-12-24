@@ -1744,11 +1744,14 @@ JSValue stats(JSContext *c,JSValueConst,int,JSValueConst*) {
 }
 }
 
+#include "native-terminal.inc"
+
 extern "C" void widgets_window(int id,int action) {
     if(id<0 || id>=NSH_MAX_WINDOWS) {
         if(action==1) {
             for(auto &w:windows) { delete w; w=nullptr; }
             scratch.reset();
+            closeTerminals();
         }
         current=0;
     } else if(action==1) {
@@ -1762,7 +1765,7 @@ extern "C" void widgets_window(int id,int action) {
 
 extern "C" void register_widgets(JSContext *c,JSValueConst global) {
     const struct { const char *name; JSCFunction *fn; int arity; } api[]={
-        {"nativeCoast",coast,4},{"nativeFitsText",fitsText,1},
+        {"nativeTerm",nativeTerm,2},{"nativeCoast",coast,4},{"nativeFitsText",fitsText,1},
         {"nativeRows",visibleRows,4},{"nativeEditPlan",textPlan,5},{"nativeTextLines",textLines,3},
         {"nativeXwinSelect",selectClasses,2},
         {"nativeXwinStyle",widgetStyle,3},{"nativeXwinBatch",batch,4},{"nativeXwinBegin",begin,2},{"nativeXwinNode",node,15},{"nativeXwinValue",controlValue,1},{"nativeXwinEnd",end,0},
