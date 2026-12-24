@@ -12,6 +12,7 @@ OBJS += $(ARCH)/widgets.o
 $(ARCH)/widgets.o: CXXFLAGS += -I$(BUILD_DIR)/include -Iqjs
 OBJS += $(ARCH)/settings.o $(ARCH)/process.o $(ARCH)/desktop.o $(ARCH)/standard.o $(ARCH)/sound.o
 $(ARCH)/main.o $(ARCH)/bridge.o $(ARCH)/desktop.o $(ARCH)/widgets.o: nsh.h
+$(ARCH)/widgets.o: native-terminal.inc ../../libs/widget++/include/Widget/TerminalGrid.h
 $(ARCH)/widgets.o: wayland.h native-surface.inc ../../libs/widget++/include/Widget/NativeSurface.h
 $(ARCH)/standard.o: CFLAGS += -I$(BUILD_DIR)/include/wolfssl -DWOLFSSL_USER_SETTINGS
 RES = media.js flower.mp4 LICENSE-FFMPEG MEDIA.md api.js base.js icon.png compiler.js runtime.js App.tsx App.test.tsx Keyboard.tsx
