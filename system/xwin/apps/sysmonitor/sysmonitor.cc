@@ -542,14 +542,12 @@ protected:
 				x += S(7);
 			}
 		}
-		/* right: live pulse + host */
+		/* right: live pulse + host. The pulse dot is a drawLive overlay,
+		   not part of the cached base frame: it animates every timer tick
+		   while the base only re-renders when data changes. */
 		int rx = r.x + r.w - S(8);
-		static const uint32_t pulse[8] = {255,210,160,100,100,160,210,255};
-		uint32_t pa = pulse[lastSteps % 8];
 		txt(g, f, rx - txtW(f, "1s", S(9)), cy - txtH(f, S(9))/2, "1s", S(9), GREEN);
-		rx -= txtW(f, "1s", S(9)) + S(5);
-		graph_fill_circle(g, rx, cy, S(3), argb(pa, 61, 255, 140));
-		rx -= S(8);
+		rx -= txtW(f, "1s", S(9)) + S(5) + S(8);
 		if(wide) {
 			char host[96];
 			snprintf(host, sizeof(host), "%s · %s · %uC",
@@ -561,15 +559,29 @@ protected:
 	}
 	void onTimer(uint32_t fps, uint32_t steps) {
 		lastSteps = steps;
-		if((steps % fps) == 0)
+		if((steps % fps) == 0) {
 			refresh_sample(steps);
-		update(); /* live-dot pulse */
+			update();
+		}
+		else if(getWin() != NULL)
+			getWin()->repaint(); /* pulse only: present the cached frame */
 	}
 public:
 	Strip() {
 		wide = false;
 		lastSteps = 0;
 		setAlpha(true);
+	}
+	/* live pulse dot, painted over the freshly blitted base frame */
+	void drawLive(graph_t* g, font_t* f) {
+		grect_t r = getRootArea();
+		if(r.w <= 0 || r.h <= 0)
+			return;
+		static const uint32_t pulse[8] = {255,210,160,100,100,160,210,255};
+		int cy = r.y + r.h/2;
+		int rx = r.x + r.w - S(8) - txtW(f, "1s", S(9)) - S(5);
+		graph_set_clip(g, r.x, r.y, r.w, r.h);
+		graph_fill_circle(g, rx, cy, S(3), argb(pulse[lastSteps % 8], 61, 255, 140));
 	}
 	void setWide(bool w) {
 		if(wide == w)
@@ -1103,19 +1115,8 @@ protected:
 			}
 		}
 
-		/* radar sweep, 6 s per pass */
-		int bandW = S(36);
-		int sx = cx0 + (int)((lastSteps % 24) * (cw + bandW) / 24) - bandW;
-		graph_set_clip(g, cx0, cy0, cw, ch);
-		for(int k=0; k<bandW; k++) {
-			int d = k - bandW/2;
-			if(d < 0)
-				d = -d;
-			int a = 26 - 26*d/(bandW/2);
-			if(a > 0)
-				graph_fill_rect(g, sx+k, cy0, 1, ch, argb(a, 0, 229, 255));
-		}
-		graph_set_clip(g, r.x, r.y, r.w, r.h);
+		/* radar sweep lives in drawLive: it animates every timer tick over
+		   the cached base frame instead of forcing a full re-render */
 
 		/* footer */
 		int fy = r.y + r.h - S(5) - S(13);
@@ -1138,14 +1139,41 @@ protected:
 	}
 	void onTimer(uint32_t fps, uint32_t steps) {
 		lastSteps = steps;
-		if((steps % fps) == 0)
+		if((steps % fps) == 0) {
 			refresh_sample(steps);
-		update(); /* sweep animation */
+			update();
+		}
+		else if(getWin() != NULL)
+			getWin()->repaint(); /* sweep only: present the cached frame */
 	}
 public:
 	HistPanel() {
 		lastSteps = 0;
 		setAlpha(true);
+	}
+	/* radar sweep, 6 s per pass, painted over the blitted base frame */
+	void drawLive(graph_t* g) {
+		grect_t r = getRootArea();
+		int pad = S(6);
+		int hy = r.y + S(4);
+		int cx0 = r.x + pad;
+		int cy0 = hy + S(18) + S(4);
+		int cw = r.w - pad*2;
+		int ch = r.y + r.h - S(5) - S(13) - cy0;
+		if(cw < 8 || ch < 8)
+			return;
+		int bandW = S(36);
+		int sx = cx0 + (int)((lastSteps % 24) * (cw + bandW) / 24) - bandW;
+		graph_set_clip(g, cx0, cy0, cw, ch);
+		for(int k=0; k<bandW; k++) {
+			int d = k - bandW/2;
+			if(d < 0)
+				d = -d;
+			int a = 26 - 26*d/(bandW/2);
+			if(a > 0)
+				graph_fill_rect(g, sx+k, cy0, 1, ch, argb(a, 0, 229, 255));
+		}
+		graph_set_clip(g, r.x, r.y, r.w, r.h);
 	}
 };
 
@@ -1790,11 +1818,63 @@ public:
 		proc = new ProcPanel();
 		add(proc);
 	}
+	/* the window paints these two live overlays over the cached frame */
+	Strip* getStrip() { return strip; }
+	HistPanel* getHist() { return hist; }
 };
 
 /* ---- window: 640x480 logical minimum ---- */
 class SysMonWin: public WidgetWin {
+	graph_t* frame;
+	Dashboard* dash;
 protected:
+	/* The dashboard is expensive to render (supersampled rounded corners,
+	   per-pixel donut arcs, per-scanline gradients, per-cell text measurement)
+	   but its data only changes at 1 Hz; the 4 fps timer exists solely for the
+	   pulse dot and radar sweep. In full-repaint alpha mode every widget
+	   update() dirties the whole chain to the root, so letting those two
+	   animations call update() re-rendered the entire window 4x per second
+	   (~76% of a core on 8gen3). Instead the fully composited base frame is
+	   cached offscreen and re-rendered only when something is actually dirty
+	   (data tick, input, resize, theme); animation ticks just blit the cache
+	   and paint the two live overlays on top. The base is still composited
+	   exactly once per render from a cleared canvas, so translucent fills
+	   never stack (the reason this app cannot use partial-repaint mode). */
+	void onRepaint(graph_t* g) {
+		RootWidget* r = getRoot();
+		if(r == NULL || g == NULL)
+			return;
+		if(frame == NULL || frame->w != g->w || frame->h != g->h) {
+			if(frame != NULL)
+				graph_free(frame);
+			frame = graph_new(NULL, g->w, g->h);
+			r->markFull();
+		}
+		if(xwin->xinfo != NULL && xwin->xinfo->update_theme)
+			r->markFull();
+
+		if(frame != NULL && frame->buffer != NULL) {
+			/* rebuild only when something changed: the base implementation
+			   wipes the canvas and repaints the whole tree (full alpha mode),
+			   which is exactly the expensive pass we want at data rate.
+			   Animation ticks skip it and reuse the cached pixels. */
+			if(r->isDirty())
+				WidgetWin::onRepaint(frame);
+			graph_blt(frame, 0, 0, g->w, g->h, g, 0, 0, g->w, g->h);
+			if(dash != NULL) {
+				if(theme.getFont() == NULL)
+					theme.loadSystem();
+				dash->getStrip()->drawLive(g, theme.getFont());
+				dash->getHist()->drawLive(g);
+			}
+		}
+		else {
+			/* cache allocation failed: degrade to the legacy direct path */
+			WidgetWin::onRepaint(g);
+		}
+		xwin_set_damage(xwin, NULL);
+		r->clearDamage();
+	}
 	void onResize(void) {
 		/* clamp before any painting: libx repaints right after on_resize */
 		if(clampMinSize())
@@ -1828,7 +1908,15 @@ protected:
 		return true;
 	}
 public:
-	SysMonWin() {}
+	SysMonWin() {
+		frame = NULL;
+		dash = NULL;
+	}
+	~SysMonWin() {
+		if(frame != NULL)
+			graph_free(frame);
+	}
+	void setDashboard(Dashboard* d) { dash = d; }
 };
 
 /* ---- transparent root: fixed scrim, never paints a theme background ---- */
@@ -1860,8 +1948,12 @@ int main(int argc, char** argv) {
 	win.setRoot(root);
 	root->setType(Container::VERTICAL);
 	/* full repaints (no partial mode): alpha children must repaint over a
-	   freshly restored parent surface, else translucent fills stack up */
-	root->add(new Dashboard());
+	   freshly restored parent surface, else translucent fills stack up.
+	   SysMonWin caches that fully composited frame so the 4 fps animation
+	   ticks do not re-render it (see SysMonWin::onRepaint). */
+	Dashboard* dash = new Dashboard();
+	root->add(dash);
+	win.setDashboard(dash);
 
 	/* prefer a wide first impression, capped by the actual screen */
 	xscreen_info_t scr;
