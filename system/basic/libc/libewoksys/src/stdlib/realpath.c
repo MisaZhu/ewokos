@@ -4,15 +4,40 @@
 #include <errno.h>
 #include <ewoksys/vfs.h>
 
-/*
- * No symbolic links exist on this system, so realpath() only needs to
- * canonicalize "." / ".." / duplicate slashes and verify existence.
- */
+/* Keep the root as an empty prefix until the final component is known.
+ * chdir() can store an unnormalized cwd, so process it just like path. */
+static int append_components(char *work, size_t *pos, const char *path) {
+    while (*path) {
+        while (*path == '/')
+            path++;
+        const char *comp = path;
+        while (*path && *path != '/')
+            path++;
+        size_t len = path - comp;
+        if (!len || (len == 1 && comp[0] == '.'))
+            continue;
+        if (len == 2 && comp[0] == '.' && comp[1] == '.') {
+            while (*pos > 0) {
+                (*pos)--;
+                if (work[*pos] == '/')
+                    break;
+            }
+            continue;
+        }
+        if (len >= PATH_MAX - *pos - 1) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        work[(*pos)++] = '/';
+        memcpy(work + *pos, comp, len);
+        *pos += len;
+    }
+    return 0;
+}
+
+/* EwokOS has no symbolic links. Canonicalize first, then verify existence. */
 char *realpath(const char *path, char *resolved) {
     char work[PATH_MAX];
-    char *out;
-    char *comp;
-    char *p;
     size_t pos = 0;
     fsinfo_t info;
 
@@ -20,77 +45,33 @@ char *realpath(const char *path, char *resolved) {
         errno = EINVAL;
         return NULL;
     }
+    if (path[0] != '/') {
+        char cwd[FS_FULL_NAME_MAX + 1];
+        if (!getcwd(cwd, sizeof(cwd)) || append_components(work, &pos, cwd))
+            return NULL;
+    }
+    if (append_components(work, &pos, path))
+        return NULL;
+    if (!pos)
+        work[pos++] = '/';
+    work[pos] = '\0';
 
-    out = resolved;
-    if (out == NULL) {
-        out = (char *)malloc(PATH_MAX);
-        if (out == NULL) {
+    /* vfs_get_by_name copies at most FS_FULL_NAME_MAX bytes. */
+    if (pos > FS_FULL_NAME_MAX) {
+        errno = ENAMETOOLONG;
+        return NULL;
+    }
+    if (vfs_get_by_name(work, &info) != 0) {
+        errno = ENOENT;
+        return NULL;
+    }
+    if (!resolved) {
+        resolved = malloc(pos + 1);
+        if (!resolved) {
             errno = ENOMEM;
             return NULL;
         }
     }
-
-    /* make the path absolute */
-    if (path[0] == '/') {
-        work[0] = '\0';
-    } else {
-        if (getcwd(work, sizeof(work)) == NULL) {
-            if (resolved == NULL)
-                free(out);
-            return NULL;
-        }
-    }
-
-    p = (char *)path;
-    while (*p != '\0') {
-        size_t len = 0;
-
-        while (*p == '/')
-            p++;
-        if (*p == '\0')
-            break;
-        while (p[len] != '\0' && p[len] != '/')
-            len++;
-
-        comp = p;
-        p += len;
-
-        if (len == 1 && comp[0] == '.') {
-            continue;
-        }
-        if (len == 2 && comp[0] == '.' && comp[1] == '.') {
-            /* pop one component from the accumulated path */
-            if (pos > 0) {
-                pos--;
-                while (pos > 0 && work[pos - 1] != '/')
-                    pos--;
-            }
-            continue;
-        }
-        if (pos + len + 1 >= sizeof(work)) {
-            errno = ENAMETOOLONG;
-            if (resolved == NULL)
-                free(out);
-            return NULL;
-        }
-        work[pos++] = '/';
-        memcpy(work + pos, comp, len);
-        pos += len;
-        work[pos] = '\0';
-    }
-
-    if (pos == 0) {
-        work[0] = '/';
-        work[1] = '\0';
-    }
-
-    if (vfs_get_by_name(work, &info) != 0) {
-        errno = ENOENT;
-        if (resolved == NULL)
-            free(out);
-        return NULL;
-    }
-
-    strcpy(out, work);
-    return out;
+    memcpy(resolved, work, pos + 1);
+    return resolved;
 }
