@@ -3,22 +3,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-source = (Path(__file__).resolve().parents[1]/"widgets.cpp").read_text()
-region = source[source.index("struct Region {"):source.index("// Each record holds")]
-host = """
-#include <algorithm>
+header = Path(__file__).resolve().parents[3]/"libs/widget++/include/Widget/NativeSurface.h"
+host = f"""
 #include <cassert>
-#include <cstdint>
 #include <random>
-struct grect_t {int x,y,w,h;};
-bool grect_insect(grect_t *a, grect_t *b) {
-    int r=std::min(a->x+a->w,b->x+b->w), d=std::min(a->y+a->h,b->y+b->h);
-    b->x=std::max(a->x,b->x);
-    b->y=std::max(a->y,b->y);
-    b->w=r-b->x;
-    b->h=d-b->y;
-    return b->w>0 && b->h>0;
-}
+#include "{header}"
+struct grect_t {{int x,y,w,h;}};
+using Region = Ewok::NativeSurface::Region<grect_t>;
 """
 check = """
 int main() {
@@ -47,6 +38,6 @@ int main() {
 with tempfile.TemporaryDirectory() as work:
     binary=Path(work)/"damage"
     subprocess.run(["c++","-x","c++","-std=c++17","-O2","-","-o",binary],
-                   input=host+region+check, text=True, check=True)
+                   input=host+check, text=True, check=True)
     subprocess.run([binary], check=True)
 print("Damage regions preserve coverage without double blending")

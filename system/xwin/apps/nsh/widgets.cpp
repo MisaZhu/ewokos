@@ -1,6 +1,7 @@
 // Widget++ owns the native controls. Taffy supplies absolute client rectangles;
 // only the placement of each FIXED container is relative to its parent.
 #include <Widget/RootWidget.h>
+#include "../../libs/widget++/include/Widget/NativeSurface.h"
 #include <Widget/Style.h>
 #include <Widget/Selector.h>
 #include <Widget/Label.h>
@@ -16,10 +17,13 @@
 #include <quickjs.h>
 #include <new>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 extern "C" {
 #include "nsh.h"
+#include "wayland.h"
 graph_t *nsh_shader_target(void);
+int nsh_wl_unchanged(void) __attribute__((weak));
 }
 
 using namespace Ewok;
@@ -270,37 +274,7 @@ public:
     void render(graph_t *g,XTheme *theme) { repaint(g,theme); }
 };
 
-struct Region {
-    static constexpr int Capacity=16;
-    grect_t frame, rects[Capacity];
-    int count=0;
-
-    static grect_t unite(grect_t a,grect_t b) {
-        int r=a.x+a.w>b.x+b.w?a.x+a.w:b.x+b.w;
-        int d=a.y+a.h>b.y+b.h?a.y+a.h:b.y+b.h;
-        int x=a.x<b.x?a.x:b.x, y=a.y<b.y?a.y:b.y;
-        return {x,y,r-x,d-y};
-    }
-
-    // Disjoint clips avoid blending translucent pixels twice. When full,
-    // coalesce with the nearest rectangle instead of repainting the window.
-    void add(grect_t r) {
-        if(r.w<=0 || r.h<=0 || !grect_insect(&frame,&r)) return;
-        for(;;) {
-            int near=-1;
-            int64_t cost=INT64_MAX;
-            for(int j=0;j<count;j++) {
-                grect_t both=unite(rects[j],r), intersect=r;
-                if(grect_insect(&rects[j],&intersect)) { near=j; cost=-1; break; }
-                int64_t extra=(int64_t)both.w*both.h-(int64_t)rects[j].w*rects[j].h-(int64_t)r.w*r.h;
-                if(extra<cost) { near=j; cost=extra; }
-            }
-            if(count<Capacity && cost>0) { rects[count++]=r; return; }
-            r=unite(r,rects[near]);
-            rects[near]=rects[--count];
-        }
-    }
-};
+using Region = NativeSurface::Region<grect_t>;
 
 // Each record holds a single immutable argument array. The interpreter stays
 // alive until after all windows have released their records. Never retain a
@@ -519,18 +493,11 @@ struct Branch: Container {
     }
 };
 
-class ScrollControl: public Scrollable {
+class ScrollControl: public Scrollable, public NativeSurface::Viewport {
     void updateScroller() override {}
-    bool onScroll(int step,bool) override {
-        int y=offset+step;
-        if(y<0) y=0;
-        if(y>limit) y=limit;
-        if(y==offset) return false;
-        offset=y;
-        return true;
-    }
+    bool onScroll(int step,bool) override { return NativeSurface::Viewport::scroll(step); }
 public:
-    int offset=0,limit=0;
+    ScrollControl():NativeSurface::Viewport{0,0} {}
 };
 class ListControl: public List {
     // Rows are child widgets with Taffy geometry, not uniform-height cells.
@@ -1426,7 +1393,7 @@ JSValue batch(JSContext *c,JSValueConst,int argc,JSValueConst *args) {
         // libx still presents when on_repaint returns. An empty rectangle
         // means full damage, so stage its minimum conservative update.
         grect_t minimal={0,0,1,1};
-        nsh_damage(&minimal);
+        if(!nsh_wl_unchanged || !nsh_wl_unchanged()) nsh_damage(&minimal);
     } else {
         ++t->partialFrames;
         // libx accumulates these until the callback returns. Never send
@@ -1454,6 +1421,11 @@ JSValue event(JSContext *c,JSValueConst,int argc,JSValueConst *a) {
         return JS_NewInt32(c,-1);
     const char *op=JS_ToCString(c,a[0]);
     if(!op) return JS_EXCEPTION;
+    if(!strcmp(op,"cancel")) {
+        JS_FreeCString(c,op);
+        t->root.drag(nullptr);
+        return JS_NewInt32(c,-1);
+    }
     bool key=!strcmp(op,"key");
     t->mask=!strcmp(op,"press")?Press|Input:!strcmp(op,"scroll")?Wheel:!strcmp(op,"drag")?(value==0?Drag:Drop):
         !strcmp(op,"hover")?Hover:0;
@@ -1772,11 +1744,14 @@ JSValue stats(JSContext *c,JSValueConst,int,JSValueConst*) {
 }
 }
 
+#include "native-terminal.inc"
+
 extern "C" void widgets_window(int id,int action) {
     if(id<0 || id>=NSH_MAX_WINDOWS) {
         if(action==1) {
             for(auto &w:windows) { delete w; w=nullptr; }
             scratch.reset();
+            closeTerminals();
         }
         current=0;
     } else if(action==1) {
@@ -1786,8 +1761,12 @@ extern "C" void widgets_window(int id,int action) {
     } else if(!action) current=id;
 }
 
+#include "native-surface.inc"
+
 extern "C" void register_widgets(JSContext *c,JSValueConst global) {
     const struct { const char *name; JSCFunction *fn; int arity; } api[]={
+        {"nativeTerm",nativeTerm,2},{"nativeCoast",coast,4},{"nativeFitsText",fitsText,1},
+        {"nativeRows",visibleRows,4},{"nativeEditPlan",textPlan,5},{"nativeTextLines",textLines,3},
         {"nativeXwinSelect",selectClasses,2},
         {"nativeXwinStyle",widgetStyle,3},{"nativeXwinBatch",batch,4},{"nativeXwinBegin",begin,2},{"nativeXwinNode",node,15},{"nativeXwinValue",controlValue,1},{"nativeXwinEnd",end,0},
         {"nativeXwinScroll",scrollPosition,1},{"nativeXwinEvent",event,4},{"nativeXwinEdit",edit,1},{"nativeXwinStats",stats,0}
@@ -1799,4 +1778,16 @@ extern "C" void register_widgets(JSContext *c,JSValueConst global) {
     JS_SetPropertyStr(c,global,"nativeXwinSparse",JS_NewInt32(c,1));
     for(const auto &e:api)
         JS_SetPropertyStr(c,global,e.name,JS_NewCFunction(c,e.fn,e.name,e.arity));
+}
+
+// Borrow the focused native editor's value only for synchronous clipboard copy.
+extern "C" const char *nsh_focused_edit(void) {
+    WidgetTree *t=tree();
+    if(!t || busy || t->building) return nullptr;
+    for(int i=0;i<t->count;i++) {
+        Branch *b=t->nodes[i];
+        if(b && b->kind==Edit && (b->flags&Focus) && b->control)
+            return static_cast<EditLine*>(b->control)->getContent().c_str();
+    }
+    return nullptr;
 }

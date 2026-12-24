@@ -1,6 +1,31 @@
 // EwokOS single-window NSH host. TSX compiles inside QuickJS; the application
 // is evaluated once. A repaint reconciles signal slots in creation order.
 (() => {
+  // The resident shell reuses NSH element construction, without exposing
+  // the module loader, application input methods or native widget APIs.
+  if (globalThis.nativeResident) {
+    globalThis.__nshJSX=h;
+    return;
+  }
+  // TSX styles and component viewports use dp. Resolve dimensions exactly
+  // once, before Taffy, so glyphs, clips, widget hits and damage all share
+  // the backing store's physical coordinates. Never scale cached styles.
+  const density=(globalThis.p12Scale||100)/100;
+  const fontFactor=density*(globalThis.p12Font||100)/100;
+  const dpKeys=/^(?:width|height|minWidth|minHeight|maxWidth|maxHeight|gap|top|bottom|start|end|left|right|borderRadius|borderWidth|translateX|translateY|shadowRadius|shadowOffsetX|shadowOffsetY|(?:padding|margin)(?:Horizontal|Vertical|Start|End|Left|Right|Top|Bottom)?)$/;
+  function resolveUnits(s) {
+    if(density!==1) {
+      for(const key in s)
+        if(typeof s[key]==="number" && dpKeys.test(key))s[key]=Math.round(s[key]*density);
+    }
+    if(fontFactor!==1){
+      s.fontSize=Math.round((s.fontSize||16)*fontFactor);
+      if(s.lineHeight)s.lineHeight=Math.round(s.lineHeight*fontFactor);
+    }
+  }
+  function viewport(w,h) {
+    globalThis.setViewport?.(Math.floor(w/density),Math.floor(h/density));
+  }
   // Modules retain state independently of render-time component slots.
   let slots = [], current = null;
   let tree = {index:0,slots:[], children:new Map()};
@@ -368,10 +393,17 @@
     cache.set(name, exports);
     try {
       const local = request => require(request,name);
+      globalThis.nativePhase?.(2);
+      let js=globalThis.nativeTSX?.(name,source);
+      if(js===undefined) {
+        if(!globalThis.compileTSX) globalThis.nativeFeature("compiler");
+        js=compileTSX(source);
+      }
+      globalThis.nativePhase?.(3);
       const prior=slots, pos=cursor, owner=current;
       slots=[];cursor=0;current=null;
       try {
-        new Function("require","exports","__nshJSX","Each","Fragment","If","__nshMeta",compileTSX(source))(
+        new Function("require","exports","__nshJSX","Each","Fragment","If","__nshMeta",js)(
           local,exports,h,Each,Fragment,If,{once,url:"file:///apps/nsh/res/"+name});
       } finally { slots=prior;cursor=pos;current=owner; }
       if (name.startsWith("gallery/demos/")) {
@@ -390,6 +422,15 @@
     if (name === "nsh") return {View, Text, signal, mount, Each, Button:"Button", Input:"Input", ScrollView:"Scroll", List:"List", Canvas:"Canvas"};
     if (name === "nsh/desktop") return {Window};
     if (name === "nsh/test") return tests;
+    if (name === "@ewok/ui") {
+      // Share a module instance with legacy ./ui imports. Other apps use
+      // the fixed system binding, never relative traversal to another app.
+      if(globalThis.p11Dark!==undefined)return require("./ui","entry.tsx");
+      if(cache.has(name))return cache.get(name);
+      const source=nativeModule("@ewok/ui.tsx");
+      if(source===undefined)throw Error("Ewok UI is not installed");
+      return execute(name,source);
+    }
     if (!name.startsWith("./") && !name.startsWith("../"))
       throw Error("Unsupported NSH module " + name);
     const parts = from.split("/").slice(0,-1);
@@ -416,12 +457,45 @@
     if (children.length) attributes.children=children.length===1 ? children[0] : children;
     return {type,props:attributes};
   }
+  let reduced=false;
   globalThis.loadApp = (source, name) => {
     cursor = 0;
+    if(globalThis.nativeWayland){
+      const palette=signal(null);
+      globalThis.p16Theme=palette;
+      globalThis.p16ThemeChanged=value=>{
+        const previous=palette();
+        reduced=!!value?.reduced;
+        if(reduced)stopCoast();
+        if(tree && previous && previous.id!==value?.id)tree.themeEnd=Date.now()+200;
+        palette.set(value);
+      };
+    }
     modules=globalThis.makeAPI?.({h,signal,View,Text,Window,Each,If,effect,computed,batch,untracked,cleanup,mount}) ?? {};
     if (globalThis.makeBase) modules["nsh/base"]={...makeBase(modules.nsh),DockArea:makeDock(modules.nsh)};
     if (globalThis.makeTerminal && modules["nsh/base"]) modules["nsh/base"].Terminal=makeTerminal(modules.nsh);
     if (globalThis.makePlot) modules["nsh/base/plot"]=makePlot(modules.nsh);
+    // XWin keeps the eager factories installed by bridge.c. The Wayland
+    // host supplies a constrained feature loader for optional scripts.
+    if(globalThis.nativeFeature) {
+      const lazy=(target,keys,file,init)=>{
+        if(!target)return;
+        for(const key of keys) Object.defineProperty(target,key,{
+          configurable:true,enumerable:true,get(){
+            nativeFeature(file);
+            const values=init();
+            for(const k of keys) Object.defineProperty(target,k,{
+              configurable:true,enumerable:true,writable:true,value:values[k]});
+            return values[key];
+          }});
+      };
+      const api=modules.nsh;
+      lazy(api,["Video"],"media",()=>makeMedia(api));
+      lazy(api,["WebView"],"webview",()=>({WebView:makeWebView(api)}));
+      lazy(api,["Shader","ShaderEffect","ShaderTransition","ScreenEffect"],"shader",()=>makeShaders(api));
+      lazy(modules["nsh/base"],["Terminal"],"terminal",()=>({Terminal:makeTerminal(api)}));
+      lazy(modules,["nsh/base/plot"],"plot",()=>({"nsh/base/plot":makePlot(api)}));
+    }
     globalThis.installStandard?.(modules);
     if(globalThis.nativeDesktop && globalThis.installDesktop){
       const states=new Map();
@@ -450,7 +524,7 @@
           ({tree,frame,root,nodes,focus,inputId,offsets,zooms,drag,hovered,recentScroll,held,armed,viewHeight}=state);
           if(index && component!==root){if(nodes)nodes.invalid=true;root=component;}
           active=index;
-          if(nodes)globalThis.setViewport?.(nodes[0]?.box[2],nodes[0]?.box[3]);
+          if(nodes)viewport(nodes[0]?.box[2],nodes[0]?.box[3]);
         },
         release(index){
           const state=states.get(index);
@@ -617,6 +691,11 @@
     if(n.type==="Canvas") {
       try {n.props.draw?.(c,{width,height});}catch(e){return;}
       if(c.parts){n.paths=c.parts;n.arcs=c.arcs;}
+    } else if(n.props.fileThumbnail && globalThis.nativeWayland && typeof n.props.src==="string") {
+      const generation=Number(n.props.fileThumbnail)>>>0;
+      if(n.props.src.startsWith("/")&&!n.props.src.includes("\0"))
+        emitIcon(x,y,width,height,color(n.s.tintColor,0xff82948c),"nsh-thumbnail:"+generation+":"+n.props.src);
+      return;
     } else if(String(n.props.src).startsWith("/apps/nsh/res/gallery/")) {
       emitIcon(x,y,width,height,0,n.props.src);
     } else if(String(n.props.src).startsWith("data:image/svg+xml,")) {
@@ -640,10 +719,359 @@
   let offsets = new Map(), zooms = new Map();
   let inputId = -1, scrollIndex, shown = "";
   let previousInputs;
+  // The font engine measures 16-bit units. Keep scalar values intact in the
+  // model, and render an unambiguous label for unsupported supplementary glyphs.
+  function displayString(s) {
+    return globalThis.nativeWayland && typeof s==="string" ?
+      s.replace(/[\u{10000}-\u{10ffff}]/gu,c=>"[U+"+c.codePointAt(0).toString(16).toUpperCase()+"]") : s;
+  }
+  const editorDisplay=s=>displayString(s).replace(/\t/g,"    ");
+  // TSX owns document values and focus generations. Widget++ computes scalar
+  // boundaries and line ranges. Retain one selection per field, never per slot.
+  function editorModel(key,previous,text,retain) {
+    // Keep at most eight open/hidden documents per window. A replacement
+    // supplied externally (open, reload or discard) revokes the old history.
+    const cache=retain && (tree.editors??=new Map());
+    let e=previous||(cache&&cache.get(key));
+    if(!e||e.text!==text)e={text,pos:text.length,anchor:text.length,first:0,
+      oversized:!nativeFitsText(text),undo:[],redo:[]};
+    if(cache) {
+      cache.delete(key);
+      if(cache.size>=8)cache.delete(cache.keys().next().value);
+      cache.set(key,e);
+    }
+    return e;
+  }
+  function editState(e) {
+    const prefix=e.text.slice(0,e.pos), start=prefix.lastIndexOf("\n")+1;
+    let line=1;
+    for(let i=prefix.indexOf("\n");i>=0;i=prefix.indexOf("\n",i+1))line++;
+    return {start:Math.min(e.pos,e.anchor),end:Math.max(e.pos,e.anchor),pos:e.pos,
+      line,column:Array.from(prefix.slice(start)).length+1,canUndo:!!e.undo.length,canRedo:!!e.redo.length};
+  }
+  function reveal(n) {
+    n.editor.reveal=true;
+    invalidateNode(n);
+    n.props.onSelectionChange?.(editState(n.editor));
+    return true;
+  }
+  function snapshotEdit(e,stack) {
+    stack.push({text:e.text,pos:e.pos,anchor:e.anchor});
+    let units=0;
+    // Bound the total retained payload independently from the edit count.
+    for(let i=stack.length-1;i>=0;i--) {
+      units+=stack[i].text.length;
+      if(units>196608||stack.length-i>64) {stack.splice(0,i+1);break;}
+    }
+  }
+  function editSplice(n,a,b,insert,pos=a+insert.length,anchor=pos) {
+    const e=n.editor, p=n.props;
+    if(p.disabled||e.oversized||p.readOnly||p.readonly)return false;
+    const next=n.value.slice(0,a)+insert+n.value.slice(b);
+    if(next.length>65535 || !nativeFitsText(next) ||
+       (p.maxLength>0 && Array.from(next).length>p.maxLength)) {
+      p.onLimit?.();return false;
+    }
+    if(next!==n.value) {
+      snapshotEdit(e,e.undo);
+      e.redo.length=0;
+      e.text=n.value=next;
+      e.anchor=anchor;e.pos=pos;
+      p.onChange?.(next);
+    } else {e.anchor=anchor;e.pos=pos;}
+    return reveal(n);
+  }
+  function nativeEdit(n,action,insert="",extend=false,place) {
+    const e=n.editor;
+    if(n.props.disabled||e.oversized||((action===0||action===1||action===5)&&(n.props.readOnly||n.props.readonly)))return false;
+    if(action===0) {
+      insert=insert.replace(/\r\n?/g,"\n");
+      if(!insert || /[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]/u.test(insert))return false;
+    }
+    const [a,b,pos,anchor]=nativeEditPlan(n.value,action,place??e.pos,e.anchor,extend);
+    if(action===0||action===1||action===5)return editSplice(n,a,b,insert);
+    e.pos=pos;e.anchor=anchor;
+    return reveal(n);
+  }
+  function indentEdit(n,out) {
+    const e=n.editor, size=Math.max(1,Math.min(8,n.props.indentSize|0||2));
+    const lo=Math.min(e.pos,e.anchor),hi=Math.max(e.pos,e.anchor);
+    const start=n.value.slice(0,lo).lastIndexOf("\n")+1;
+    const pad=" ".repeat(size);
+    if(!out && lo===hi)return nativeEdit(n,0,pad);
+    const end=hi>lo && n.value[hi-1]==="\n" ? hi-1:hi;
+    const tail=n.value.indexOf("\n",end);
+    const last=tail<0?n.value.length:tail;
+    let first=0;
+    const next=n.value.slice(start,last).split("\n").map((line,i)=>{
+      const count=line[0]==="\t"?1:Math.min(size,line.match(/^ */)[0].length);
+      if(!i)first=out?-count:size;
+      return out?line.slice(count):pad+line;
+    }).join("\n");
+    if(lo===hi)return editSplice(n,start,last,next,Math.max(start,lo+first));
+    const left=start,right=start+next.length+(hi-end);
+    return editSplice(n,start,last,next,e.pos===lo?left:right,e.pos===lo?right:left);
+  }
+  function editCommand(n,op,a,b) {
+    const e=n?.editor;
+    if(!e||e.oversized||n.props.disabled)return false;
+    if(op==="state")return editState(e);
+    if(op==="copy")return e.pos===e.anchor?n.value:
+      n.value.slice(Math.min(e.pos,e.anchor),Math.max(e.pos,e.anchor));
+    if(op!=="mark")focusInput(n);
+    e.marked=op==="mark";
+    switch(op) {
+      case "focus":return reveal(n);
+      case "select":case "mark":{
+        const at=v=>nativeEditPlan(n.value,8,Math.min(n.value.length,Math.max(0,Math.trunc(v)||0)),0,false)[2];
+        e.anchor=at(a);e.pos=at(b??a);
+        return reveal(n);
+      }
+      case "all":return nativeEdit(n,2);
+      case "insert":return a===""?editSplice(n,Math.min(e.pos,e.anchor),Math.max(e.pos,e.anchor),""):
+        typeof a==="string"&&nativeEdit(n,0,a);
+      case "indent":case "outdent":return indentEdit(n,op==="outdent");
+      case "undo":case "redo":{
+        if(n.props.readOnly||n.props.readonly)return false;
+        const undo=op==="undo",from=undo?e.undo:e.redo;
+        if(!from.length)return false;
+        snapshotEdit(e,undo?e.redo:e.undo);
+        const value=from.pop();
+        e.pos=value.pos;e.anchor=value.anchor;
+        e.text=n.value=value.text;
+        n.props.onChange?.(n.value);
+        return reveal(n);
+      }
+    }
+    return false;
+  }
+  function editorRow(e) {
+    let a=0,b=e.rows.length/2;
+    while(a+1<b) {
+      const m=(a+b)>>1;
+      if(e.rows[m*2]<=e.pos)a=m;
+      else b=m;
+    }
+    return a;
+  }
+  function editorPoint(n,x,y,extend=false) {
+    const e=n.editor;
+    if(!e.rows)return;
+    const row=Math.min(e.rows.length/2-1,Math.max(0,e.first+Math.floor((y-e.y)/n.lineHeight)));
+    const from=e.rows[2*row],to=e.rows[2*row+1];
+    let pos=from,width=0;
+    for(const c of n.value.slice(from,to)) {
+      const dx=measure(n.size,editorDisplay(c));
+      if(x-e.x<width+dx/2)break;
+      width+=dx;pos+=c.length;
+    }
+    nativeEdit(n,8,"",extend,pos);
+  }
+  // Colour visible runs only. Cap fragment count on long rows without
+  // truncating the document or overrunning the retained paint record.
+  const sourceTokens=/(\/\/.*|\/\*.*?\*\/|#.*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60)|(\b(?:0[xX][a-fA-F0-9]+|\d+(?:\.\d+)?)\b)|\b(?:abstract|as|async|auto|await|bool|break|case|catch|char|class|const|continue|def|default|do|double|else|enum|export|extends|false|float|for|from|function|if|import|in|int|let|long|new|None|null|private|public|return|self|sizeof|static|struct|switch|this|throw|true|try|type|typedef|undefined|var|void|while|yield)\b/g;
+  function syntaxPalette(n,ink,tint) {
+    const theme=globalThis.p16Theme?.();
+    const luma=value=>{
+      const channel=v=>{v=(v&255)/255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
+      return .2126*channel(value>>16)+.7152*channel(value>>8)+.0722*channel(value)+.05;
+    };
+    const background=luma(color(n.s.backgroundColor,0xffffffff));
+    const colours=theme?.id===3?[theme.muted,theme.focus,theme.cursor,theme.accent]:
+      background<.23?["#a1adba","#a6d9aa","#f4ba86","#b8aeff"]:
+      ["#526575","#176647","#943f02","#5740a5"];
+    return colours.map(c=>{
+      const v=tint(c,ink),ratio=luma(v)/background;
+      return Math.max(ratio,1/ratio)>=4.5?v:ink;
+    });
+  }
+  function paintEditor(n,paint,tint,focused) {
+    const e=n.editor,s=n.s,[x,y,w,h]=n.box;
+    const numbers=n.props.lineNumbers&&!e.oversized;
+    if(numbers && (e.numberText!==n.value||!e.numbers)) {
+      e.numberText=n.value;e.numbers=1;
+      for(let k=n.value.indexOf("\n");k>=0;k=n.value.indexOf("\n",k+1))e.numbers++;
+    }
+    const gutter=numbers?Math.min(Math.floor(w/3),
+      measure(n.size,"0".repeat(Math.max(2,String(e.numbers).length)))+16*density):0;
+    const width=Math.max(1,w-n.left-n.right-2*density-gutter);
+    if(e.oversized) {
+      const label="Document exceeds 65535 bytes";
+      const cx=x+n.left+measure(n.size,label)/2,ink=tint(s.color,0xff556070);
+      if(paint)paint.lines.push([cx,y+n.args[8],n.size,ink,label]);
+      else nativeText(cx,y+n.args[8],n.size,ink,label);
+      return;
+    }
+    if(e.layoutText!==n.value || e.width!==width || e.size!==n.size) {
+      e.width=width;e.size=n.size;e.layoutText=n.value;
+      e.rows=new Int32Array(nativeTextLines(n.value,n.size,width));
+      e.reveal=focused||e.reveal;
+      e.rowNumbers=null;
+    }
+    if(numbers && !e.rowNumbers) {
+      e.rowNumbers=new Uint32Array(e.rows.length/2);
+      let number=1;
+      for(let i=0;i<e.rowNumbers.length;i++)
+        if(!i || e.rows[2*i]>e.rows[2*i-1])e.rowNumbers[i]=number++;
+    }
+    e.x=x+n.left+gutter;
+    e.y=y+n.args[8]+2*density;
+    e.count=Math.max(1,Math.floor((h-n.args[8]-n.args[9]-2*density)/n.lineHeight));
+    const total=e.rows.length/2, cursor=editorRow(e);
+    e.limit=Math.max(0,total-e.count);
+    if(e.reveal) {
+      e.first=Math.min(cursor,Math.max(e.first,cursor-e.count+1));
+      e.reveal=false;
+    }
+    e.first=Math.min(e.limit,e.first);
+    const lo=Math.min(e.anchor,e.pos),hi=Math.max(e.anchor,e.pos);
+    const line=(left,top,text,ink)=>{
+      if(!text)return 0;
+      const label=editorDisplay(text),length=measure(n.size,label);
+      const cx=left+length/2;
+      if(paint) {
+        paint.lines.push([cx,top,n.size,ink,label]);
+        if(s.fontWeight==="bold"||s.fontWeight>=600)paint.lines.push([cx+1,top,n.size,ink,label]);
+      } else nativeText(cx,top,n.size,ink,label);
+      return length;
+    };
+    const ink=tint(s.color,0xff556070);
+    const syntax=n.props.codeEditor && !/^(txt|text|plain|plaintext)$/i.test(n.props.language||"");
+    const accents=(syntax||numbers)&&syntaxPalette(n,ink,tint);
+    const drawSource=(x,top,text)=>{
+      if(!syntax||!text||(paint&&paint.lines.length>3500))return line(x,top,text,ink);
+      let i=0,left=x,match,fragments=0;
+      sourceTokens.lastIndex=0;
+      while(fragments++<48 && (match=sourceTokens.exec(text))) {
+        left+=line(left,top,text.slice(i,match.index),ink);
+        left+=line(left,top,match[0],accents[match[1]?0:match[2]?1:match[3]?2:3]);
+        i=sourceTokens.lastIndex;
+      }
+      return left-x+line(left,top,text.slice(i),ink);
+    };
+    if(numbers)addRect(paint,e.x-7*density,e.y,Math.max(1,density),e.count*n.lineHeight,0,tint(s.borderColor,ink));
+    if(!n.value)line(e.x,e.y,n.props.placeholder,tint(s.placeholderColor,ink));
+    for(let i=e.first;i<Math.min(total,e.first+e.count);i++) {
+      const top=e.y+(i-e.first)*n.lineHeight;
+      const a=e.rows[2*i],b=e.rows[2*i+1];
+      if(numbers && e.rowNumbers[i]) {
+        const digits=String(e.rowNumbers[i]);
+        line(e.x-12*density-measure(n.size,digits),top,digits,focused&&i===cursor?ink:accents[0]);
+      }
+      if((focused||e.marked) && lo<hi && a<hi && b>lo) {
+        const start=Math.max(a,lo),end=Math.min(b,hi);
+        const left=e.x+drawSource(e.x,top,n.value.slice(a,start));
+        const run=n.value.slice(start,end);
+        const len=line(left,top,run,tint(s.selectionInk,ink));
+        addRect(paint,left,top,len,n.lineHeight,0,tint(s.selectionColor,0xff366af6));
+        drawSource(left+len,top,n.value.slice(end,b));
+      } else drawSource(e.x,top,n.value.slice(a,b));
+      if(focused && lo===hi && i===cursor) {
+        const at=e.x+measure(n.size,editorDisplay(n.value.slice(a,e.pos)));
+        addRect(paint,Math.min(x+w-3*density,at),top,2*density,n.size,0,tint(s.cursorColor,ink));
+      }
+    }
+    if(e.limit) {
+      const length=Math.max(8,h*e.count/total);
+      addRect(paint,x+w-4*density,y+(h-length)*e.first/e.limit,2*density,length,density,tint(s.borderColor,ink));
+    }
+  }
+  if(globalThis.nativeWayland) {
+    globalThis.nshEdit=(id,op,a,b)=>{
+      const n=nodes?.find(n=>n.type==="Input"&&n.props.testID===id);
+      if(!n||n.props.disabled)return false;
+      if(op==="focus"&&!n.editor){focusInput(n);return true;}
+      return editCommand(n,op,a,b);
+    };
+    let sequence=0;
+    const editor=()=>{
+      const n=nodes?.[inputId];
+      return n?.type==="Input" && !n.props.disabled && !n.props.__terminal ? n:null;
+    };
+    globalThis.nshEditor=()=>{
+      const n=editor();
+      if(!n) { tree.editorKey=null; return 0; }
+      const key=inputId+":"+n.identity;
+      if(tree.editorKey!==key) {
+        tree.editorKey=key;
+        tree.editGeneration=++sequence;
+        tree.selectAll=false;
+      }
+      return tree.editGeneration;
+    };
+    globalThis.nshCopyText=()=>{
+      const n=editor();
+      if(n?.props.__pty)return n.props.__pty.copyText();
+      if(n?.editor && n.editor.pos!==n.editor.anchor)
+        return n.value.slice(Math.min(n.editor.pos,n.editor.anchor),Math.max(n.editor.pos,n.editor.anchor));
+      return n && !n.props.masked ? n.value:null;
+    };
+    globalThis.nshCommit=(text,command)=>{
+      const n=editor();
+      if(!n)return;
+      const p=n.props;
+      if(p.__pty)return p.__pty.commit(text,command);
+      if(n.editor)return nativeEdit(n,command,text);
+      if(command===2) {
+        tree.selectAll=true;
+        invalidateNode(n);
+        p.onSelectionChange?.({start:0,end:n.value.length});
+        return;
+      }
+      if(p.readOnly||p.readonly)return;
+      let next=tree.selectAll?"":n.value;
+      if(command===1) {
+        const chars=Array.from(next);
+        chars.pop();
+        next=chars.join("");
+      } else {
+        const clean=text.replace(/[\x00-\x09\x0b-\x1f\x7f]/g,"");
+        next+=p.multiline?clean:clean.replace(/\n/g,"");
+      }
+      tree.selectAll=false;
+      if(p.maxLength>0)next=Array.from(next).slice(0,p.maxLength).join("");
+      if(next!==n.value) {
+        n.value=next;
+        invalidateNode(n);
+        p.onChange?.(next);
+        p.onSelectionChange?.({start:next.length,end:next.length});
+      }
+    };
+    globalThis.nshGesture=(kind,x,y,dx,dy)=>{
+      if(!nodes)return;
+      if(!kind || kind===1 || kind===4) {
+        if(drag)cancelDrag();
+        if(nodes.xwin)widgetEvent("cancel",0,0,0);
+        classPointer("styleActive","active:",null,y);
+        if(!kind)return;
+      }
+      if(nodes.dialog)return;
+      if(kind===1 || kind===4) {
+        const handler=kind===4?"onContextMenu":"onLongPress";
+        const n=nodes.findLast(n=>n.props[handler] && !n.props.disabled && inside(n.visible,x,y));
+        if(n?.editor) {
+          focusInput(n);
+          if(n.editor.pos===n.editor.anchor)editorPoint(n,x,y);
+        }
+        if(n)n.props[handler]({x:(x-n.box[0])/density,y:(y-n.box[1])/density,pageX:x/density,pageY:y/density});
+      } else if(kind===2) {
+        if(dy)scrollAt(x,y,-Math.round(dy/256));
+      } else if(kind===3 && dx>0) {
+        const term=nodes.findLast(n=>n.props.__pty && inside(n.visible,x,y));
+        if(term)return term.props.__pty.pinch(dx/256);
+        const n=nodes.findLast(n=>n.type==="Scroll" && n.props.maximumZoomScale>1 && inside(n.visible,x,y));
+        if(!n)return;
+        const old=zooms.get(n.scroll), scale=old?.scale??1;
+        scrollRef(n).zoomTo({scale:scale*dx/256,x:(x-n.box[0]+(old?.left||0))/scale,
+            y:(y-n.box[1]+(offsets.get(n.scroll)||0))/scale});
+      }
+    };
+  }
   function focusInput(n) {
     if(n?.props.disabled || (n?.id??-1)===inputId) return;
     const previous=nodes[inputId];
     inputId=n?.id??-1;
+    if(globalThis.nativeWayland)tree.editorKey=null;
     previous?.props.onBlur?.();
     n?.props.onFocus?.();
     armed.clear();
@@ -746,7 +1174,7 @@
     if(active)nodes["active:"]=true;
     const hit=h=>h?.has(nodes.length);
     const direct=(p.disabled?8:(hover&&hit(tree.styleHover)?1:0)|(active&&hit(tree.styleActive)?2:0)|
-      (inputId===nodes.length?4:0)) | (p.checked||p.__meta?.checked?131072:0);
+      (inputId===nodes.length || (p.onPress && tree.tabID===nodes.length)?4:0)) | (p.checked||p.__meta?.checked?131072:0);
     const group=(owner?.element?.group||0);
     const peers=(prev?.peers||0);
     const state=direct | group | peers | (index===1?32:0) | (index===count?64:0) |
@@ -773,7 +1201,17 @@
     invalidate(false,PAINT);
   }
   function styleOf(p,e) {
-    const tokens=e?.sheet && (e.count>0 || !nodes.batchedLayout)?matchingClasses(e):e?.classes||"";
+    let tokens=e?.sheet && (e.count>0 || !nodes.batchedLayout)?matchingClasses(e):e?.classes||"";
+    if(tokens.includes("-ew-")) {
+      // Resolve before computing the style cache key. This also preserves
+      // native variant and opacity handling across a live theme change.
+      const t=globalThis.p16Theme?.();
+      if(t)tokens=tokens.replace(/(^|[\s:])(text|bg|border|from|via|to)-ew-(bg|surface|ink|muted|accent|on-accent|focus|border|selection|cursor|editor-bg|editor-fg|terminal-bg|terminal-fg)(?=\s|\/|$)/g,
+        (all,sep,kind,key)=>{
+          const v=t[key.replace("-","_")];
+          return typeof v==="number"?sep+kind+"-[#"+(v&0xffffff).toString(16).padStart(6,"0")+"]":all;
+        });
+    }
     if(!tokens || !globalThis.nativeXwinStyle)return fallbackStyle(p,tokens);
     const state=/(?:first|last|odd|even|only|checked|group-\w+|peer-\w+):/.test(tokens)?e.state:e.state&31;
     const key=nodes.width+":"+state+":"+tokens;
@@ -787,7 +1225,7 @@
             const v=modules.nsh.token(name);
             return /^#[0-9a-f]{6}$/i.test(v)?prefix+kind+"-["+v+"]":full;
           }):tokens;
-      saved=nativeXwinStyle(classes,state,nodes.width);
+      saved=nativeXwinStyle(classes,state,Math.floor(nodes.width/density));
       if(tokens.length<=2048) {
         if(classStyles.size>=256)classStyles.delete(classStyles.keys().next().value);
         classStyles.set(key,saved);
@@ -841,11 +1279,32 @@
     const rows=Math.ceil(count/columns), gap=+p.contentStyle?.gap||0;
     const extent=Math.max(1,(+p.estimatedItemSize||52)+gap);
     const embedded=p.viewport==="parent";
-    const start=Math.max(0,Math.min(rows,Math.floor((offsets.get(embedded?scrollIndex-1:scrollIndex)||0)/extent))-6);
-    const end=Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/extent)+12));
+    const slot=embedded?scrollIndex-1:scrollIndex;
+    if(p.nativeRows && (tree.listKeys??=new Map()).get(slot)!==p.resetKey) {
+      tree.listKeys.set(slot,p.resetKey);
+      offsets.set(slot,Math.max(0,Math.floor((p.initialIndex||0)/columns)*extent*density));
+    }
+    const offset=offsets.get(slot)||0;
+    const pitch=Math.max(1,Math.round(extent*density));
+    const band=p.nativeRows && globalThis.nativeRows?.(rows,pitch,viewHeight,
+      Math.round(offset*pitch/(extent*density)));
+    const start=band?band[0]:Math.max(0,Math.min(rows,Math.floor(offset/(extent*density)))-6);
+    const end=band?band[1]:Math.min(rows,start+Math.max(12,Math.ceil(viewHeight/(extent*density))+12));
     const children=[];
     if(p.header) children.push(p.header);
-    if(start) children.push(h(View,{style:{height:start*extent}}));
+    // The layout bridge bounds each dimension to signed 16-bit pixels.
+    // Keep oversize spacers in one gap-free flex group so a deep HiDPI
+    // scroll cannot lose the leading rows or collapse the trailing extent.
+    function spacer(count) {
+      const height=count*extent;
+      const limit=Math.floor(32760/density);
+      if(height<=limit)return h(View,{style:{height}});
+      const parts=Math.ceil(height/limit);
+      if(!Number.isFinite(parts)||parts>4096)throw new RangeError("list extent out of range");
+      return h(View,{},Array.from({length:parts},(_,i)=>
+        h(View,{style:{height:Math.min(limit,height-limit*i)}})));
+    }
+    if(start) children.push(spacer(start));
     for(let r=start;r<end;r++) {
       const cells=[];
       for(let col=0;col<columns;col++) {
@@ -855,11 +1314,11 @@
       }
       children.push(columns===1 ? cells[0] : h(View,{style:{flexDirection:"row",gap}},cells));
     }
-    if(rows>end) children.push(h(View,{style:{height:(rows-end)*extent}}));
+    if(rows>end) children.push(spacer(rows-end));
     if(!count) children.push(p.empty);
     if(p.footer) children.push(p.footer);
     if(embedded)return h(View,{style:p.contentStyle,__list:true},children);
-    return h("Scroll",{...p,__extent:extent,__cols:columns},
+    return h("Scroll",{...p,__extent:extent*density,__cols:columns},
       h(View,{style:p.contentStyle},children));
   }
   let viewHeight=0, dirtyID, recentScroll;
@@ -993,7 +1452,7 @@
       state.open=open;
     }
     if(open)popups.push(h(View,{__tip:state,style:{position:"absolute",left:0,top:0,
-      maxWidth:Math.max(1,Math.min(340,popupWidth-16)),borderRadius:8,backgroundColor:"#ffffff",padding:6}},p.children));
+      maxWidth:Math.max(1,Math.min(340,popupWidth-16)),borderRadius:8,backgroundColor:"#ffffff",padding:6,...p.popupStyle}},p.children));
   }
   function positionTip(state,w,h){
     const [x,y,width,height]=state.anchor||[0,0,0,0];
@@ -1018,7 +1477,9 @@
       s.opacity??1,s.boxScale??100,s.rotate??0,s.translateX??0,s.translateY??0];
     const motion=n.motion=old&&sameRow(target,old.target)?old:
       {start:nodes.now,target,from:old?.value||target,value:old?.value||target};
-    const t=Math.min(1,Math.max(0,(nodes.now-motion.start)/s.duration));
+    const duration=motion.duration??=(tree.themeEnd>motion.start?200:
+      n.element?.state&2?75:s.duration);
+    const t=Math.min(1,Math.max(0,(nodes.now-motion.start)/duration));
     if(t>=1 || motion.from===motion.target){motion.value=target;return;}
     nodes.transitioning=true;
     anotherFrame();
@@ -1101,6 +1562,7 @@
     if(s.opacity!=null && (props.class||props.className) || nodes[parent]?.classOpacity!=null)
       n.classOpacity=(nodes[parent]?.classOpacity??1)*Math.min(1,Math.max(0,s.opacity??1));
     nodes.push(n);
+    if(props.__dialog)nodes.hasDialog=true;
     if(props.tooltip)run(attachTip,{key:id},()=>attachTip(n,props.tooltip));
     if(type==="Scroll") {
       n.scroll=scrollIndex++;
@@ -1138,6 +1600,7 @@
   // Never cache nodes, and never mutate a shared line array during reflow.
   const textMetrics=new Map();
   function measureStyle(type,props,parent,s,available,id) {
+    if(globalThis.p12Active)resolveUnits(s);
     const p=s.padding||0, px=s.paddingHorizontal??p, py=s.paddingVertical??p;
     const left=s.paddingStart??s.paddingLeft??px, right=s.paddingEnd??s.paddingRight??px;
     const mx=s.marginHorizontal??s.margin??0,my=s.marginVertical??s.margin??0;
@@ -1146,11 +1609,14 @@
     const size=Math.round(Math.max(8,Math.min(128,s.fontSize||16)));
     if(type==="Video" && !s.height) s.height=Math.round(width/(s.aspectRatio||16/9));
     const input=type==="Input";
-    const identity=(input||props.focusable) && [props.key,props.testID,props.accessibilityLabel,props.placeholder].join("|");
+    const identity=(input||props.focusable) && [props.key,props.testID,props.accessibilityLabel,props.placeholder,props.historyKey].join("|");
     const previous=input && previousInputs.get(id);
     const value=input && String(props.value??(previous?.identity===identity?previous.value:props.defaultValue)??"");
-    const label=input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
-      : type===Text?flatten(props.children):"";
+    const native=input && props.nativeEditor && props.multiline && !props.masked &&
+      globalThis.nativeWayland && globalThis.nativeEditPlan;
+    const editor=native ? editorModel(identity,previous?.identity===identity?previous.editor:null,value,props.testID):null;
+    const label=native?"":displayString(input ? (props.masked?"•".repeat(Array.from(value).length):value)||String(props.placeholder||"")
+      : type===Text?flatten(props.children):"");
     let lines=[],tw=0;
     if(label) {
       const limit=s.numberOfLines;
@@ -1168,7 +1634,7 @@
         }
       }
     }
-    const lineHeight=s.lineHeight||size+4;
+    const lineHeight=s.lineHeight||size+4*density;
     // Preserve the original parent and node ids. Taffy creates the tracks,
     // including row gaps and partial final rows, without synthetic wrappers.
     const grid=Number.isInteger(s.gridColumns)&&s.gridColumns>=1&&s.gridColumns<=32?s.gridColumns:0;
@@ -1179,7 +1645,7 @@
       s.marginStart??s.marginLeft??mx,s.marginEnd??s.marginRight??mx,s.marginTop??my,s.marginBottom??my,
       +s.minWidth||0,+s.minHeight||0,+s.maxWidth||0,+s.maxHeight||0,+(s.position==="absolute"),
       s.start??s.left??-32768,s.end??s.right??-32768,s.top??-32768,s.bottom??-32768,+(type==="Scroll"),+(s.flexWrap==="wrap")];
-    return {id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity,width,grid,available};
+    return {id,type,parent,props,s,label,lines,size,lineHeight,left,right,args,value,identity,width,grid,available,editor};
   }
   function finishSelectors() {
     if(!nodes.structural||!nodes.batchedLayout)return;
@@ -1208,7 +1674,10 @@
     return [Math.max(a,x),Math.max(b,y),Math.max(0,Math.min(a+c,x+w)-Math.max(a,x)),Math.max(0,Math.min(b+d,y+h)-Math.max(b,y))];
   }
   const inside=([a,b,w,h],x,y)=>x>=a&&y>=b&&x<a+w&&y<b+h;
-  const bounds=([x,y,w,h])=>({origin:{x,y},size:{width:w,height:h},x,y,width:w,height:h});
+  function bounds([x,y,w,h]) {
+    x/=density;y/=density;w/=density;h/=density;
+    return {origin:{x,y},size:{width:w,height:h},x,y,width:w,height:h};
+  }
   function paintSurface(n) {
     const [x,y,width,height]=n.box;
     if(n.type==="Canvas" || n.type==="Image") paintIcon(n);
@@ -1226,9 +1695,9 @@
   function submitWidget(n,paint) {
     const p=n.props,input=n.type==="Input";
     const press=p.onPress||p.desktop?.windowControl;
-    const scroll=n.max>0||p.onWheel||p.__terminal||n.type==="WebSurface";
+    const scroll=n.editor?.limit>0||n.max>0||p.onWheel||p.__terminal||n.type==="WebSurface";
     const flags=(n.liveSurface && paint?128:0)|(press?1:0)|(input?2:0)|(scroll?4:0)|
-      (p.dragValue!=null||(nodes.controls&&p.__control==="Slider"&&press)?8:0)|
+      (n.editor||p.__pty||p.dragValue!=null||(nodes.controls&&p.__control==="Slider"&&press)?8:0)|
       (p.onDrop?(nodes.controls?64:8):0)|
       (inputId===n.id?16:0)|(nodes.controls&&(p.__hover||n.tip)?32:0);
     let type=input?"EditLine":n.type===Text?"Label":p.__list||p.__extent?"List":
@@ -1245,11 +1714,11 @@
       else if(n.type===Text && n.lines.length>1)type="Text";
       else if(p.__cols>1)type="Grid";
       const meta=p.__meta || (p.__cols>1?{columns:p.__cols}:null);
-      const text=input?n.value:p.__text??n.label;
+      const text=displayString(input?(n.editor?"":n.value):p.__text??n.label);
       const b=n.box,c=n.paintClip||n.visible;
       if(nodes.direct)return directWidget(n.id,n.parent,type,b,c,flags,text,paint,meta);
       sendWidget([n.id,n.parent,type,b[0],b[1],b[2],b[3],c[0],c[1],c[2],c[3],flags,text,paint,meta]);
-    } else nativeXwinNode(n.id,n.parent,type,...n.box,...(n.paintClip||n.visible),flags,input?n.value:n.label,paint);
+    } else nativeXwinNode(n.id,n.parent,type,...n.box,...(n.paintClip||n.visible),flags,displayString(input?(n.editor?"":n.value):n.label),paint);
   }
   // Keep the layout identity independent of the dense paint slot. Component
   // owners follow TSX keys. Within one component key primitives by their
@@ -1929,6 +2398,7 @@
     nodes["hover:"]=old["hover:"];
     nodes["active:"]=old["active:"];
     nodes.touchScroll=old.touchScroll;
+    nodes.hasDialog=old.hasDialog;
     nodes.virtualized=old.virtualized;
     nodes.overlay=old.overlay;nodes.portals=popups;
     const edits=[];
@@ -2026,10 +2496,52 @@
     if(paint)paint.rects.push([x,y,w,h,r,c]);
     else nativeRect(x,y,w,h,r,c);
   }
+  // Submit each grid row as a retained record. A changed cursor or short
+  // echo need not recompose the rest of the terminal. Anchor every glyph to
+  // its cell even when a fallback face has a different natural advance.
+  function paintGridRow(n,paint,tint) {
+    const {runs,cell,theme,cursor}=n.props.__ptyRow;
+    const [x,y,,height]=n.box, dx=cell*density, top=y+Math.max(0,(height-n.size)>>1);
+    const line=(cx,ink,glyph)=>{
+      if(paint)paint.lines.push([cx,top,n.size,ink,glyph]);
+      else nativeText(cx,top,n.size,ink,glyph);
+    };
+    for(const [,start,count,text,fg,bg,flags] of runs) {
+      const left=x+Math.round(start*dx),width=Math.round(count*dx);
+      let ink=tint(fg||theme.terminal_fg,0xffffffff),paper=tint(bg||theme.terminal_bg,0xff000000);
+      if(flags&4)[ink,paper]=[paper,ink];
+      if(flags&8) {
+        ink=tint(theme.selection_ink??theme.on_accent,ink);
+        paper=tint(theme.selection,paper);
+      }
+      if(bg||(flags&12))addRect(paint,left,y,width,height,0,paper);
+      if(flags&2)addRect(paint,left,y+height-2*density,width,density,0,ink);
+      let at=0;
+      for(const c of text) {
+        const cp=c.codePointAt(0);
+        const combining=(cp>=0x300&&cp<=0x36f)||(cp>=0x1ab0&&cp<=0x1aff)||
+          (cp>=0x20d0&&cp<=0x20ff)||(cp>=0xfe00&&cp<=0xfe0f);
+        const span=flags&16?2:1;
+        if(combining){
+          if(at&&cp<0xfe00)line(left+Math.round((at-span/2)*dx),ink,c);
+          continue;
+        }
+        if(at>=count)break;
+        if(c!==" ") {
+          const cx=left+Math.round((at+span/2)*dx);
+          const glyph=cp>65535?"□":c;
+          line(cx,ink,glyph);
+          if((flags&1)||theme.font)line(cx+1,ink,glyph);
+        }
+        at+=span;
+      }
+    }
+    if(cursor>=0)addRect(paint,x+Math.round(cursor*dx),y,2*density,height,0,tint(theme.cursor,0xffffffff));
+  }
   function makeRenderer(start,widgetApp) {
     return (w,h,owner)=>{
       viewHeight=h;
-      globalThis.setViewport?.(w,h);
+      viewport(w,h);
       cursor=start;
       previousInputs=nodes?.inputs||new Map();
       const previous=nodes?.width===w && nodes.height===h?nodes:null;
@@ -2060,7 +2572,30 @@
       const old=previousInputs.get(inputId);
       if(old && nodes[inputId]?.identity!==old.identity){
         const matches=nodes.filter(n=>n.type===old.type && n.identity===old.identity);
+        // A compact toolbar or a hidden title moves the editor to another
+        // paint slot. Preserve its pending IME replies and selection only
+        // on resize, for a uniquely identified, unchanged controlled field.
+        if(!previous && matches.length===1 && previousInputs.size===1 &&
+           old.type==="Input" && old.props.testID && old.props.value!=null &&
+           old.value===matches[0].value && old.props.masked===matches[0].props.masked &&
+           tree.editorKey===inputId+":"+old.identity)
+        {
+          tree.editorKey=matches[0].id+":"+old.identity;
+          if(matches[0].editor && old.editor)matches[0].editor=old.editor;
+        }
         inputId=matches.length===1?matches[0].id:-1;
+      }
+      // A PTY always owns keyboard input, including after a tab or a
+      // touch command. The per-tab testID still revokes stale IME replies.
+      if(inputId<0 && globalThis.nativePty)inputId=nodes.find(n=>n.props.__pty)?.id??-1;
+      // Dialog capture is opt-in. Ordinary overlays (including tooltips)
+      // and virtual lists must not incur a focus scan on every frame.
+      if(nodes.hasDialog)nodes.dialog=nodes.findLast(n=>n.props.__dialog);
+      if(nodes.dialog && !previous?.dialog) {
+        focusInput(null);
+        stopCoast();
+        armed.clear();
+        if(drag)cancelDrag();
       }
       previousInputs=null;
       nodes.stableSpans=!!(nodes.edits && !nodes.structural && nodes.length===previous?.length &&
@@ -2286,7 +2821,10 @@
         }
         if(!nodes.items)globalThis.nativeClip?.(...clip);
         const prior=previous?.[n.id];
-        if(nodes.xwin && s.duration>0)transition(n,prior);
+        if(reduced) {
+          if(s.duration)s.duration=0;
+          if(s.animation)s.animation=0;
+        } else if(nodes.xwin && s.duration>0)transition(n,prior);
         if(p?.animatedInk!=null && !n.element?.classes && n.props.style?.color==null)s.color=p.animatedInk;
         if(n.motion||p?.animatedInk!=null)n.animatedInk=s.color;
         if(n.motion||p?.motionOpacity!=null)
@@ -2300,7 +2838,7 @@
         const edge=(border||s.opacity?.source?.loop&&s.borderColor!=null)&&s.borderWidth||0;
         if(!nodes.items && n.props.__shader?.kind==="Shader") n.props.__shader.pass(n.box,r);
         const orbit=p?.s.rotate?.source?.loop;
-        const live=paint && (orbit || s.scale?.source?.loop || s.rotate?.source?.loop ||
+        const live=!reduced && paint && (orbit || s.scale?.source?.loop || s.rotate?.source?.loop ||
           s.opacity?.source?.loop || s.backgroundColor?.source?.loop);
         if(paint && (live || s.animation>0 || s.shadow>0 || s.shadowX || s.shadowY || s.shadowSpread || s.stop || s.gradient>=8 ||
            s.rotate || s.skewX || s.skewY || s.boxScale!=null || s.translateX || s.translateY)) {
@@ -2429,16 +2967,51 @@
           else if(paint)paint.custom=()=>paintSurface(n);
           else paintSurface(n);
         }
+        // Draw focus and short tap feedback inside the already measured
+        // bounds. Custom inline colours must not hide a keyboard target.
+        if(paint && globalThis.nativeWayland && n.props.onPress && !n.props.disabled) {
+          const focused=tree.tabID===n.id && !nodes.dialog;
+          const pulse=tree.pulse;
+          const active=(n.element?.state&2) || (pulse && pulse.id===n.id &&
+            pulse.key===n.props.key && pulse.label===n.props.accessibilityLabel);
+          if((focused || active) && width>=8*density && height>=8*density) {
+            const theme=globalThis.p16Theme?.();
+            const ink=bg===theme?.accent?theme.on_accent:theme?.focus??0xff2462be;
+            const pad=3*density,edge=2*density;
+            addRect(paint,x+pad,y+height-pad-edge,width-pad*2,edge,0,ink);
+            if(focused) {
+              addRect(paint,x+pad,y+pad,width-pad*2,edge,0,ink);
+              for(const left of [x+pad,x+width-pad-edge])
+                addRect(paint,left,y+pad,edge,height-pad*2,0,ink);
+            }
+          }
+        }
         const input=n.type==="Input";
-        if(input&&inputId===n.id&&!n.props.__terminal) addRect(paint,x,y+height-2,width,2,0,0xff366af6);
-        if(n.lines.length) {
-          const ink=tint(input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
-          let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2+n.args[8]);
+        if(n.props.__ptyRow)paintGridRow(n,paint,tint);
+        const editing=input&&inputId===n.id&&!n.props.__terminal&&!n.props.__pty;
+        const selected=editing && tree.selectAll && n.value && s.selectionColor!=null;
+        if(editing) {
+          addRect(paint,x,y+height-2*density,width,2*density,0,tint(s.focusColor,0xff366af6));
+          if(!n.editor && !n.lines.length && s.cursorColor!=null)
+            addRect(paint,x+n.left,y+n.args[8],2*density,n.size,0,tint(s.cursorColor,0xff366af6));
+        }
+        if(n.editor)paintEditor(n,paint,tint,editing);
+        else if(n.lines.length) {
+          const ink=tint(selected?s.selectionInk:input&&!n.value?s.placeholderColor:s.color,input?0xff556070:0xff000000);
+          let top=y+(input&&!n.props.multiline?Math.floor((height-n.size)/2):2*density+n.args[8]);
           if(!nodes.items) globalThis.nativeClip?.(...n.visible);
           for(let i=0;i<n.lines.length;i++) {
             const line=n.lines[i];
             const center=s.textAlign==="center"?x+width/2:
               s.textAlign==="right"?x+width-n.args[7]-measure(n.size,line)/2:x+n.left+measure(n.size,line)/2;
+            if(editing && s.cursorColor!=null) {
+              const length=measure(n.size,line),left=Math.floor(center-length/2);
+              if(selected) addRect(paint,left,top,length,n.lineHeight,0,tint(s.selectionColor,ink));
+              else if(i===n.lines.length-1) {
+                const caret=Math.min(x+width-3*density,n.value?left+length:left);
+                addRect(paint,caret,top,2*density,n.size,0,tint(s.cursorColor,ink));
+              }
+            }
             const bold=s.fontWeight==="bold"||s.fontWeight>=600;
             if(paint) {
               paint.lines.push([center,top,n.size,ink,line]);
@@ -2501,9 +3074,40 @@
     const n=nodes[widgetEvent(kind,x,y,value)];
     return n?[n]:[];
   }
+  function stopCoast() {
+    if(tree?.coast) {
+      timers.delete(tree.coast);
+      tree.coast=0;
+    }
+  }
+  function coastScroll(n,velocity) {
+    if(reduced || !n?.props.inertia || !globalThis.nativeCoast || Math.abs(velocity)<150 || timers.size>=510)return;
+    const owner=tree,id=n.id;
+    let last=Date.now();
+    function step() {
+      owner.coast=0;
+      const view=nodes?.[id],now=Date.now();
+      if(reduced || tree!==owner || !view?.props.inertia || view.scroll!==n.scroll ||
+          view.props.resetKey!==n.props.resetKey || !view.max)return;
+      const [y,speed]=nativeCoast(Math.min(view.max,offsets.get(view.scroll)||0),view.max,velocity,now-last);
+      last=now;
+      velocity=speed;
+      scrollRef(view).scrollTo({y});
+      if(speed && timers.size<510)owner.coast=schedule(step,16,false);
+    }
+    owner.coast=schedule(step,16,false);
+  }
   globalThis.scrollAt=(x,y,delta)=>{
+    stopCoast();
+    if(nodes.dialog)return 1;
     for(const n of targets("scroll",x,y,delta)) {
       if(!inside(n.visible,x,y))continue;
+      if(n.editor?.limit) {
+        const e=n.editor;
+        e.first=Math.max(0,Math.min(e.limit,e.first+Math.sign(delta)*Math.ceil(Math.abs(delta)/n.lineHeight)));
+        invalidateNode(n);
+        return 1;
+      }
       if(n.props.onWheel && n.props.onWheel(delta)!==false)return 1;
       if(n.type==="WebSurface" && n.props.wheel(delta)) return 1;
       if(n.props.__terminal?.scroll(delta))return 1;
@@ -2517,38 +3121,99 @@
     }
     return 0;
   };
-  const buttons=()=>nodes.filter(n=>n.props.onPress);
+  const buttons=()=>nodes.filter(n=>n.props.onPress && !n.props.disabled &&
+    (!globalThis.nativeWayland || (n.visible?.[2]>0 && n.visible?.[3]>0)));
+  function pulse(n) {
+    if(!globalThis.nativeWayland || !n?.element?.active || timers.size>=510)return;
+    const owner=tree;
+    if(owner.pulse)timers.delete(owner.pulse.timer);
+    owner.pulse={id:n.id,key:n.props.key,label:n.props.accessibilityLabel,
+      timer:schedule(()=>{
+        owner.pulse=null;
+        if(owner===tree)invalidate(false,PAINT);
+      },75,false)};
+    invalidate(false,PAINT);
+  }
   let drag;
   function cancelDrag(){
     drag?.over?.props.onDragLeave?.();
     drag=null;
   }
   globalThis.dragAt=(x,y,phase)=>{
+    const touch=phase===3;
+    if(touch)phase=0;
     if(phase===0||phase===2)classPointer("styleActive","active:",phase===0?x:null,y);
+    if(nodes?.dialog)return;
     const hit=nodes?.xwin?nodes[widgetEvent("drag",x,y,phase)]:null;
     if(phase===0){
+      stopCoast();
       cancelDrag();
       tree.scrollRelease=null;
+      if(hit?.props.__pty) {
+        drag={x,y,term:hit.id,identity:hit.identity};
+        return;
+      }
+      if(hit?.editor && !hit.props.disabled && !hit.editor.oversized) {
+        drag={x,y,field:hit.id,identity:hit.identity};
+        return;
+      }
       if(nodes?.controls && hit?.props.__control==="Slider") {
         drag={x,y,slider:true};
         return;
       }
       const source=nodes?.findLast(n=>(!nodes.xwin||hit===n)&&n.props.dragValue!=null&&inside(n.visible,x,y));
       if(source)drag={x,y,value:source.props.dragValue};
-      else if(nodes?.xwin && nodes.touchScroll) {
+      if((!source||touch) && nodes?.xwin && nodes.touchScroll) {
         // Ask Widget++ which clipped viewport owns the gesture. A zero
         // wheel delta performs the hit test without moving its contents.
         const n=nodes[widgetEvent("scroll",x,y,0)];
-        if(n?.props.touchScroll && n.max>0 && inside(n.visible,x,y))
-          drag={x,y,scroll:n.scroll,id:n.id};
+        if(n?.props.touchScroll && n.max>0 && inside(n.visible,x,y)) {
+          const scroller={x,y,scroll:n.scroll,id:n.id,last:Date.now(),speed:0};
+          if(source)drag.scroller=scroller;
+          else drag=scroller;
+        }
       }
       return;
     }
     if(!drag)return;
+    if(drag.term!=null) {
+      const n=nodes[drag.term];
+      if(n?.props.__pty && n.identity===drag.identity && (drag.active||Math.hypot(x-drag.x,y-drag.y)>=5)) {
+        drag.active=true;
+        n.props.__pty.select((drag.x-n.box[0])/density,(drag.y-n.box[1])/density,
+                            (x-n.box[0])/density,(y-n.box[1])/density);
+      }
+      if(phase===2)drag=null;
+      return;
+    }
+    if(drag.field!=null) {
+      const n=nodes[drag.field];
+      if(n?.editor && drag.identity===n.identity && !n.props.disabled &&
+          (drag.active || Math.hypot(x-drag.x,y-drag.y)>=5)) {
+        if(!drag.active) {
+          drag.active=true;
+          focusInput(n);
+          editorPoint(n,drag.x,drag.y);
+        }
+        editorPoint(n,x,y,true);
+      }
+      if(phase===2)drag=null;
+      return;
+    }
+    if(drag.scroller) {
+      // Lock once. Starting sideways allows a subsequent vertical drop.
+      const dx=Math.abs(x-drag.x),dy=Math.abs(y-drag.y);
+      if(Math.max(dx,dy)<8*density) {
+        if(phase===2)cancelDrag();
+        return;
+      }
+      if(dy>=dx)drag=drag.scroller;
+      else drag.scroller=null;
+    }
     if(drag.scroll!=null) {
       const n=nodes[drag.id], dy=drag.y-y;
       // Ignore the same small vertical jitter as xserverd's MT drag gate.
-      if(!drag.active && Math.abs(dy)>12 && Math.abs(dy)>=Math.abs(x-drag.x)) {
+      if(!drag.active && Math.abs(dy)>12*density && Math.abs(dy)>=Math.abs(x-drag.x)) {
         drag.active=true;
         classPointer("styleHover","hover:",null,y);
         hovered?.(false);
@@ -2558,15 +3223,23 @@
       if(drag.active && n?.scroll===drag.scroll && n.props.touchScroll) {
         recentScroll=n.scroll;
         scrollRef(n).scrollTo({y:(offsets.get(n.scroll)??n.offset)+dy});
+        if(dy) {
+          const now=Date.now(),elapsed=now-drag.last;
+          drag.speed=elapsed>0 && elapsed<100 ? Math.round(dy*1000/elapsed):0;
+          drag.last=now;
+        }
         drag.y=y;
       }
       if(phase===2) {
-        if(drag.active)tree.scrollRelease={x,y};
+        if(drag.active) {
+          tree.scrollRelease={x,y};
+          if(Date.now()-drag.last<70)coastScroll(n,drag.speed);
+        }
         drag=null;
       }
       return;
     }
-    if(!drag.active&&Math.hypot(x-drag.x,y-drag.y)<5){
+    if(!drag.active&&Math.hypot(x-drag.x,y-drag.y)<5*density){
       if(phase===2)cancelDrag();
       return;
     }
@@ -2575,7 +3248,7 @@
       if(hit?.props.__control==="Slider") {
         controlEdit();
         const [a,b,width,height]=hit.box;
-        hit.props.onPress?.({x:x-a,y:y-b,width,height,dragging:phase===1,nativeValue:nativeXwinValue(hit.id)});
+        hit.props.onPress?.({x:(x-a)/density,y:(y-b)/density,width:width/density,height:height/density,dragging:phase===1,nativeValue:nativeXwinValue(hit.id)});
       }
       if(phase===2)drag=null;
       return;
@@ -2587,7 +3260,7 @@
     drag.over=next;
     if(next){
       const [a,b,width,height]=next.box;
-      const event={value,x:x-a,y:y-b,width,height};
+      const event={value,x:(x-a)/density,y:(y-b)/density,width:width/density,height:height/density};
       if(phase===2)next.props.onDrop(event);
       else next.props.onDragOver?.(event);
     }
@@ -2596,7 +3269,7 @@
   let hovered;
   globalThis.hoverAt=(x,y)=>{
     classPointer("styleHover","hover:",x,y);
-    const target=nodes?.controls ? nodes[widgetEvent("hover",x,y,0)]
+    const target=nodes?.dialog ? null : nodes?.controls ? nodes[widgetEvent("hover",x,y,0)]
       : nodes?.findLast(n=>(n.props.__hover || n.tip) && inside(n.visible,x,y));
     const next=target?.props.__hover||target?.tip?.hover;
     if(hovered===next)return;
@@ -2610,6 +3283,7 @@
     invalidate(true,PAINT);
   }
   globalThis.press=(x,y)=>{
+    if(tree.tabID!=null){tree.tabID=null;invalidate(false,PAINT);}
     // A short drag may still generate CLICK at UP (22px MT tap slop).
     // Consume only that release. The next DOWN also clears this guard.
     const release=tree.scrollRelease;
@@ -2618,8 +3292,13 @@
     if(hovered?.tip)hovered(false,null,"press");
     for(const n of targets("press",x,y,0)){
       if(!inside(n.visible,x,y)) continue;
+      if(nodes.dialog) {
+        let owner=n;
+        while(owner && owner!==nodes.dialog)owner=nodes[owner.parent];
+        if(!owner)continue;
+      }
       if(n.type==="Scroll"&&n.max>0)recentScroll=n.scroll;
-      if(n.type==="Input"){focusInput(n);return;}
+      if(n.type==="Input"){focusInput(n);n.props.__pty?.tap();if(n.editor)editorPoint(n,x,y);return;}
       const control=n.props.desktop?.windowControl;
       if(control){
         const win=modules["nsh/desktop"].currentWindow();
@@ -2628,12 +3307,13 @@
         else if(control==="minimize")win.minimize();
         return 1;
       }
-      if(n.props.onPress) {
+      if(n.props.onPress && !n.props.disabled) {
+        pulse(n);
         focusInput(null);
-        focus=buttons().indexOf(n);
+        if(!nodes.dialog)focus=buttons().indexOf(n);
         globalThis.nativeLog?.("NSH_PRESS "+(n.props.accessibilityLabel||n.label||n.id)+" "+x+","+y);
         const [a,b,width,height]=n.box;
-        const event={x:x-a,y:y-b,width,height};
+        const event={x:(x-a)/density,y:(y-b)/density,width:width/density,height:height/density};
         if(nodes.controls && stateful.has(n.props.__control)) {
           event.nativeValue=nativeXwinValue(n.id);
           // Controlled fields must reconcile even if the owner rejects a change.
@@ -2654,8 +3334,27 @@
   // xim_none sets modifier fields only on the modifier's own press.
   // Keep both shifts distinct (ewoksys/keydef.h), even across auto-repeat.
   let held = new Set(), armed = new Set();
+  if(globalThis.nativeFeature) globalThis.nshBlur=()=>{
+    if(globalThis.nativeWayland && tree) {
+      tree.editorKey=null;
+      if(tree.pulse){timers.delete(tree.pulse.timer);tree.pulse=null;invalidate(false,PAINT);}
+      classPointer("styleActive","active:",null,0);
+      if(nodes)globalThis.hoverAt(-1,-1);
+      stopCoast();
+      const e=nodes?.[inputId]?.editor;
+      if(e && e.anchor!==e.pos) {
+        e.anchor=e.pos;
+        invalidateNode(nodes[inputId]);
+      }
+      if(nodes)globalThis.nshGesture(0,0,0,0,0);
+    }
+    held.clear();
+    armed.clear();
+    if(drag) cancelDrag();
+  };
   const leftShift = 0xa2, rightShift = 0xa3, control = 0x11;
   globalThis.keyEvent = (value,down,shift,ctrl) => {
+    if(down)stopCoast();
     const key = ({4:"right",5:"up",19:"left",24:"down",9:"tab",13:"enter",17:"ctrl",27:"escape",32:"space",162:"shift",163:"shift"})[value]
       || String.fromCharCode(value).toLowerCase();
     if(key==="escape"&&drag){cancelDrag();return false;}
@@ -2667,6 +3366,37 @@
     else held.delete(physical);
     shift = held.has(leftShift) || held.has(rightShift) || (!modifier && !!shift);
     ctrl = held.has(control) || (!modifier && !!ctrl);
+    if(nodes.dialog) {
+      if(down && !repeat)nodes.dialog.props.onKeyDown?.({key,shift,ctrl});
+      return false;
+    }
+    const term=nodes[inputId]?.props.__pty;
+    if(term) {
+      if(down && !modifier)term.key(value,ctrl,shift,repeat);
+      return false;
+    }
+    const field=nodes[inputId];
+    if(down && field?.editor && !field.editor.oversized) {
+      const p=field.props;
+      if(ctrl && (key==="z" || key==="y")) {
+        editCommand(field,key==="y"||shift?"redo":"undo");
+        return false;
+      }
+      if(!p.disabled && ctrl && !modifier && p.onShortcut) {
+        if(!repeat)p.onShortcut({key,shift});
+        return false;
+      }
+      if(p.codeEditor && value===9) {
+        indentEdit(field,shift);return false;
+      }
+      if(p.codeEditor && value===13) {
+        const e=field.editor, before=field.value.slice(0,Math.min(e.pos,e.anchor));
+        const line=before.slice(before.lastIndexOf("\n")+1);
+        const extra=/[{:\[]\s*$/.test(line)?" ".repeat(Math.max(1,Math.min(8,p.indentSize|0||2))):"";
+        nativeEdit(field,0,"\n"+line.match(/^[ \t]*/)[0]+extra);
+        return false;
+      }
+    }
     if(down && ctrl && (value===11||key==="k"||key==="b")) {
       globalThis.dispatchKey?.("mod+"+(value===11?"k":key));
       invalidate();
@@ -2676,12 +3406,31 @@
     if (input?.type==="Input") {
       if (down && !modifier) {
         if(input.props.__terminal){input.props.__terminal.key(value,ctrl);return false;}
+        if(input.editor && !input.editor.oversized) {
+          const action=({19:3,4:4,258:5,256:6,257:7})[value];
+          if(action) {nativeEdit(input,action,"",shift);return false;}
+          if(value===5||value===24) {
+            const e=input.editor;
+            if(e.rows) {
+              const i=editorRow(e),j=Math.max(0,Math.min(e.rows.length/2-1,i+(value===5?-1:1)));
+              nativeEdit(input,8,"",shift,Math.min(e.rows[j*2+1],e.rows[j*2]+e.pos-e.rows[i*2]));
+            }
+            return false;
+          }
+        }
         const p=input.props, text=input.value;
         const char=String.fromCharCode(value);
-        p.onKeyPress?.({key:({27:"Escape",13:"Enter",127:"Backspace",8:"Backspace"})[value]||char});
+        p.onKeyPress?.({key:({27:"Escape",13:"Enter",127:"Backspace",8:"Backspace"})[value]||char,modifiers:{control:ctrl,shift}});
         if(value===27) focusInput(null);
         else if(value===13 && !p.multiline) p.onSubmit?.({value:text});
         else if(!p.readOnly && !p.readonly && !p.disabled && !ctrl) {
+          if(globalThis.nativeWayland) {
+            if(value===127||value===8||value===258)nshCommit("",1);
+            else if(value===13)nshCommit("\n",0);
+            // Physical printable keys notify handlers. The matching UTF-8
+            // commit arrives separately and is the only insertion path.
+            return false;
+          }
           let next=text;
           const editable=value===127||value===8||(value>=32&&value<127)||(value>=0x4e00&&value<=0x9fff);
           if(nodes.xwin && !p.multiline && editable) {
@@ -2721,10 +3470,24 @@
       : key.length === 1 ? "Key"+key.toUpperCase() : key[0].toUpperCase()+key.slice(1));
     for (const n of nodes)
       if(!n.props.focusable || input===n) n.props[down?"onKeyDown":"onKeyUp"]?.({key:arrow||key,code,defaultPrevented,modifiers,repeat});
-    if (down && key==="tab") focus = (focus+1) % Math.max(1,buttons().length);
+    if (down && key==="tab" && !defaultPrevented) {
+      const targets=buttons();
+      if(targets.length) {
+        if(globalThis.nativeWayland && tree.tabID==null)focus=shift?targets.length-1:0;
+        else focus=(focus+(shift?-1:1)+targets.length)%targets.length;
+        armed.clear();
+        tree.tabID=targets[focus].id;
+        invalidate(false,PAINT);
+      }
+    }
     if (key==="space" || key==="enter") {
       if (down && !repeat && !defaultPrevented) armed.add(key);
-      if (!down && armed.delete(key) && !defaultPrevented) buttons()[focus]?.props.onPress();
+      if (!down && armed.delete(key) && !defaultPrevented) {
+        const target=buttons()[focus];
+        if(target && (tree.tabID==null || tree.tabID===target.id)) {
+          pulse(target);target.props.onPress();
+        }
+      }
     }
     return key==="escape" && !defaultPrevented && down;
   };

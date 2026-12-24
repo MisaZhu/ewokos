@@ -3,7 +3,8 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
   const platform = {os:"ewokos", desktop:true, idiom:"desktop",catalyst:false,version:"",select:o=>o.ewokos??o.desktop??o.default};
   let viewport = {width:1080,height:850};
   globalThis.setViewport = (width,height) => { viewport = {width,height}; };
-  const scheme = signal("light"), fps = signal(false);
+  const override = signal(null), fps = signal(false);
+  const scheme=()=>override()??(globalThis.p16Theme?.()?.dark?"dark":"light");
   const Sound = {
     async available(){return !!globalThis.nativeSound?.();},
     async load(src){
@@ -22,7 +23,15 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
     }
   };
   let theme;
+  const desktopTokens={
+    background:"bg",card:"surface",inset:"bg",raised:"surface",field:"editor_bg",
+    input:"border",border:"border",line:"border",foreground:"ink",
+    "muted-foreground":"muted",brand:"accent","brand-fill":"accent","on-brand":"on_accent"
+  };
   function token(key) {
+    const palette=override()?null:globalThis.p16Theme?.();
+    const role=desktopTokens[key];
+    if(palette && typeof palette[role]==="number")return "#"+palette[role].toString(16).slice(-6);
     if (!theme) theme = JSON.parse(nativeModule("nsh-gallery-ui/theme.json") || "{}").cssVars || {};
     for (let i=0;i<8;i++) {
       const v = theme[scheme()]?.[key] ?? theme.theme?.[key];
@@ -299,13 +308,16 @@ globalThis.makeAPI = ({signal, h, View, Text, Window, effect, computed, batch, u
       onResponderRelease:callbacks.onPanResponderRelease,onResponderTerminate:callbacks.onPanResponderTerminate,
       onStartShouldSetResponder:callbacks.onStartShouldSetPanResponder,
     }})},
+    NativeTextEditor:p=>h("Input",{multiline:true,...p,nativeEditor:true}),
+    NativeScrollView:p=>h("Scroll",{touchScroll:true,inertia:true,...p},p.children),
+    NativeVirtualList:p=>h("List",{touchScroll:true,inertia:true,...p,nativeRows:true},p.children),
     List:"List",split,resource,lifecycle:()=>"active",fontScale:()=>1,verticalSizeClass:()=>viewport.height<600?"compact":"regular",
     Button:"Button",Input:"Input",ScrollView:"Scroll",Scroll:"Scroll",Canvas:"Canvas",Image:"Image",Overlay:"Overlay",Path2D,
-    Animated:{keyframes:(v,{keyframes:a})=>transition(v,{toValue:a[a.length-1]}),timing:transition,spring:transition,sequence:items=>({...group(items),steps:items.flatMap(x=>x.steps||[])}),parallel:group,stagger:(delay,items)=>group(items,delay),loop,delay:()=>group([])},motions,createAnimatedValue,Easing,reduceMotion:()=>true,
+    Animated:{keyframes:(v,{keyframes:a})=>transition(v,{toValue:a[a.length-1]}),timing:transition,spring:transition,sequence:items=>({...group(items),steps:items.flatMap(x=>x.steps||[])}),parallel:group,stagger:(delay,items)=>group(items,delay),loop,delay:()=>group([])},motions,createAnimatedValue,Easing,reduceMotion:()=>globalThis.nativeWayland?!!globalThis.p16Theme?.()?.reduced:true,
     LayoutAnimation:{configureNext:()=>{},create:(duration,type)=>({duration,type}),Presets:{spring:{type:"spring"},linear:{type:"linear"},easeInEaseOut:{type:"easeInEaseOut"}}},createMotion,
     windowSize:()=>viewport,horizontalSizeClass:()=>viewport.width>=700?"regular":"compact",
     safeArea:zero,safeAreaInsets:()=>zero,keyboardFrame:()=>({...zero(),height:0,width:0}),
-    colorScheme:scheme,setColorScheme:v=>scheme.set(v==="dark"?"dark":"light"),
+    colorScheme:scheme,setColorScheme:v=>override.set(v==="system"?null:v==="dark"?"dark":"light"),
     Storage,keymap,Sound,fpsEnabled:fps,setFpsEnabled:fps.set,
     appInfo:()=>({name:"Gallery",version:"1.0.0"}),openUrl};
   if(globalThis.makeShaders)Object.assign(nsh,makeShaders(nsh));

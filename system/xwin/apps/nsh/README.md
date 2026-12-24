@@ -6,6 +6,121 @@ strips TypeScript and transforms JSX and imports on each launch. The
 EwokOS host implements a subset of [Native Shell](https://nsh.dev/),
 using the upstream Rust reactive graph and Taffy 0.16.0 for layout.
 
+## Wayland windows
+
+The separate `wlnsh` executable runs the same TSX, QuickJS, Taffy and widget
+code on the standalone EwokOS Wayland desktop. One application uses
+one Wayland connection. Each toplevel has a persistent software canvas. Widget++ sends up to 16 dirty
+rectangles after the compositor releases the previous buffer. Resizes, the
+first frame and renderers without rectangle information send full frames.
+There is no requirement for a running X server.
+
+Enable both `WAYLAND=yes` and `NSH=yes` in an AArch64 X application build
+to install both executables and the shared runtime. For a separate client
+build, start with a fresh source tree and a populated target SDK containing
+the NSH dependencies, including FFmpeg, the web engine, Widget++ and the
+current socket and libc libraries. From the repository root, with the
+cross compiler and Node.js (tested with v22) in PATH, wolfSSL and zlib in
+the SDK, and the locked Rust crates already cached, use
+
+```sh
+export ARCH=aarch64 ARCH_VER=v8 HW=8gen3 BSP_LFLAGS="-lbsp -ladreno"
+export CARGO_NET_OFFLINE=true
+make -C system/xwin/libs/ewwl all
+make -C system/xwin/apps/nsh -o web-engine wayland
+```
+
+This writes `system/build_aarch64/8gen3/rootfs/apps/nsh/wlnsh` and its
+`res` directory. The `-o web-engine` option uses the installed static web
+libraries. Omit it to build them from the projects submodule. Use the
+matching platform settings when targeting virt. Keep separate working
+trees for different BSPs because object filenames share the AArch64 path.
+
+The native shell launches `/apps/nsh/wlnsh`. With no arguments it runs
+`/apps/nsh/res/App.tsx`. Pass `--gallery`, `--gomoku`, `--activity` or an
+absolute TSX path to choose another application. The latter two named apps
+need their existing `/apps/gomoku/res` and `/apps/activity/res` directories.
+Run `python3 porting.qemu/test_wayland_nsh.py` from the repository root
+against a standalone Wayland rootfs to exercise board moves, search text,
+clipboard copy and paste, Gallery navigation and window closure.
+
+### P5 startup and recovery
+
+The Wayland build compiles bundled TS/TSX modules on the host and embeds
+compressed JavaScript and the matching runtime.js and desktop.js in wlnsh.
+Editing either runtime script requires a rebuild. A P6 wlnsh can use the
+unchanged P5 resources on disk, including XWin's original desktop.js. A launch checks the installed compiler.js digest, then
+each imported module's path, source digest and decompressed code digest.
+Changed source or damaged entries use the installed compiler on demand.
+A changed or unavailable compiler disables all cache hits. Keep compiler.js
+and the original source tree installed for fallback. To bypass the cache,
+set `NSH_SOURCE_ONLY=1` in the guest process environment. No cache writes
+are needed. JavaScript execution errors propagate without replaying effects.
+XWin retains its own interpreter and resource loading path.
+
+Build both commands above with `EW_P5_TRACE=yes` for startup stages,
+exclusive module timings in microseconds (`P5_CACHE`) and pixel copy counts.
+Add `EW_P5_FULL=yes` to the libewwl build and relink wlnsh for a full-copy
+baseline. Omit these flags and rebuild both to restore the default mode.
+The client waits for socket activity or the next frame deadline. Closing an
+auxiliary toplevel removes just that window. An already displayed main window
+can reconnect up to eight times with backoff while retaining JavaScript
+state. A refused initial connection exits with failure. An explicit close
+exits normally and cancels retries.
+
+With the target SDK environment still exported, a native QEMU image and
+the trace build without forced full copies, run the following from the
+repository root. Supply `--root`, `--kernel` and `--wlnsh` if using separate
+outputs. The recovery and rejection cases build a temporary test compositor using the
+same SDK. Only disposable copies of the guest rootfs are modified.
+
+```sh
+make -C system/xwin/libs/ewwl EW_P5_TRACE=yes probes
+python3 porting.qemu/test_wayland_runtime.py
+python3 porting.qemu/test_wayland_runtime.py --compiler-change
+python3 porting.qemu/test_wayland_runtime.py --recovery --palette system/xwin/libs/ewwl/aarch64/palette
+python3 porting.qemu/test_wayland_runtime.py --reject-start
+python3 porting.qemu/test_wayland_runtime.py --windows
+```
+
+Ctrl+C copies the focused Widget++ single-line editor's contents. Ctrl+V
+inserts ASCII and CJK text supported by the existing NSH key handler.
+The backend leaves absolute placement, stacking and global shortcuts to
+the compositor. Desktop state reports surface-local bounds. Tray positioning
+and preedit rendering are currently unsupported.
+
+### P6 shared windows
+
+On the native P6 compositor, `Window.open` creates an independent toplevel
+on the main connection. Opens requested during module evaluation or the
+first render wait for the parent configure. The host accepts up to twelve
+windows per application, including the main one. All windows share signals.
+Each has its own event queue, focus, frame callback and software buffer.
+Pass the parent's string id and set `modal: true` to block input to that
+parent while the dialog is visible.
+
+```tsx
+import { View } from "nsh";
+import { Window } from "nsh/desktop";
+
+const dialog = Window.open(() => <View style={{flex:1}}/>, {
+  id:"preferences", title:"Preferences", kind:"dialog", parent:"main",
+  modal:true, defaultSize:{width:420,height:280}
+});
+dialog.on("close", () => { /* release dialog-only resources */ });
+```
+
+Use `win.setMode("maximized")`, `win.setMode("fullScreen")` or
+`win.setMode("normal")` for asynchronous state requests. Use `win.minimize()`
+and `win.restore()` to hide and activate. Read `win.state()` for the current
+mode, size, visibility and focus. Closing the main NSH window exits the app.
+After a transport failure only the main window is recreated. A new
+`Window.open` can recreate any auxiliary UI required by the application.
+The `--windows` probe checks modal input routing and all of the above
+state transitions on a 2560×1440 QEMU display. The recovery probe checks
+that a compositor-initiated child close uses the same client connection
+and leaves the main window interactive.
+
 ## Using Widget++ with nsh-xwin
 
 Set `renderer="nsh-xwin"` on the outermost `Window` from `nsh/desktop`.
@@ -114,12 +229,7 @@ From the repository root, put the EwokOS AArch64 cross tools
 (`aarch64-none-elf-*`), Python 3, Cargo and Rust on PATH. The tested environment
 uses GCC 14.2.1, Rust 1.96.0 and 16 KiB guest pages. Cargo fetches the
 locked dependencies on the first build. The compiler is checked in, so
-only rebuilding [compiler.js](compiler/README.md) requires Node and npm.
-
-NSH uses the SDK's `quickjs.h` and links `libquickjs.a` from
-[the system QuickJS-ng library](../../../basic/libs/quickjs). The shell
-runs its own single-threaded VM and installs the engine license in
-`/apps/nsh/res/LICENSE-QUICKJS`.
+only rebuilding [compiler.js](qjs/README.md) requires Node and npm.
 
 ```sh
 git submodule update --init projects
@@ -193,11 +303,9 @@ EwokOS fonts, builds a Taffy tree and uses the computed rectangles for
 both painting and hit testing. The canvas is borrowed only for that frame.
 
 libx handles shared window buffers and presentation through /dev/x. The
-default desktop uses asynchronous delivery. On kernels with the IPC transport
-libx may negotiate IPC_IO_FRAME and wait for PX_PRESENT. This origin-kernel
-branch keeps the upstream kernel unchanged, so it reports legacy mode
-(IPC_IO_FRAME=0) and falls back to shared-memory presentation; with fps_async
-disabled the blocking path reports present=legacy.
+default desktop uses asynchronous delivery. With fps_async disabled,
+libx negotiates IPC_IO_FRAME and waits for PX_PRESENT when available.
+The normal application honors the existing libx fallback policy.
 
 ## Verification
 
@@ -228,8 +336,7 @@ python3 porting.qemu/test_nsh_utilities.py --log /tmp/ewok-utilities.log
 The guest runs `/apps/nsh/nsh --smoke` and evaluates the original
 `App.test.tsx` against the mounted app. The test presses +1, +1 and −1
 through libx, then checks the count and history. The runner checks the
-pixel hashes, frame capability and presentation mode (IPC_IO_FRAME=0 with
-present=async or present=legacy on the unmodified kernel).
+pixel hashes, frame capability, presentation mode and IPC audit.
 `--edit-tsx` boots a second copy with the initial count changed to 40
 and the expected result to 41. Both boots use the same executable.
 `--modules` splits the example into three files in a temporary image

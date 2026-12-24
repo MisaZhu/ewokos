@@ -19,7 +19,13 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/ewoksys/src/cmain.o \
 	$(ARCH)/ewoksys/src/charbuf.o \
 	$(ARCH)/ewoksys/src/vfs.o \
-	$(ARCH)/ewoksys/src/ipc_compat.o \
+	$(ARCH)/ewoksys/src/posix_ipc.o \
+	$(ARCH)/ewoksys/src/mqueue.o \
+	$(ARCH)/ewoksys/src/aio.o \
+	$(ARCH)/ewoksys/src/ipc_router.o \
+	$(ARCH)/ewoksys/src/ipc_msg.o \
+	$(ARCH)/ewoksys/src/ipc_buffer.o \
+	$(ARCH)/ewoksys/src/px_user.o \
 	$(ARCH)/ewoksys/src/ipc.o \
 	$(ARCH)/ewoksys/src/ipc_serv.o \
 	$(ARCH)/ewoksys/src/signal.o \
@@ -217,6 +223,23 @@ EWOKSYS = $(TARGET_DIR)/lib/libewoksys.a
 OBJ_DIRS = $(sort $(dir $(LIB_EWOKSYS_OBJS)))
 
 all: prep_obj_dirs $(EWOKSYS) install_headers
+
+# Bootstrap old object trees without .d files. Both sides allocate or
+# initialize ipc_io_pending_t and must agree on its size.
+$(ARCH)/ewoksys/src/ipc_router.o: ewoksys/src/ipc_route_cost.h
+$(ARCH)/ewoksys/src/aio.o $(ARCH)/ewoksys/src/ipc_router.o: ewoksys/include/ewoksys/ipc_router.h
+$(ARCH)/ewoksys/src/ipc_router.o $(ARCH)/ewoksys/src/ipc_buffer.o $(ARCH)/ewoksys/src/ipc_msg.o: ewoksys/include/ewoksys/ipc_buffer.h
+$(ARCH)/ewoksys/src/aio.o $(ARCH)/ewoksys/src/ipc_router.o $(ARCH)/ewoksys/src/ipc_buffer.o $(ARCH)/ewoksys/src/ipc_msg.o: \
+	ewoksys/include/ewoksys/ipc_msg.h $(TARGET_DIR)/include/ipc_msg.h
+
+# Our libc carries the ABI headers itself; the upstream kernel has no
+# SYS_IPC_MSG/posix_ipc headers on origin-kernel.
+$(TARGET_DIR)/include/ipc_msg.h: include/ipc_msg.h
+	@mkdir -p $(@D)
+	cp -p $< $@
+$(TARGET_DIR)/include/posix_ipc.h: include/posix_ipc.h
+	@mkdir -p $(@D)
+	cp -p $< $@
 
 prep_obj_dirs:
 	@mkdir -p $(OBJ_DIRS)

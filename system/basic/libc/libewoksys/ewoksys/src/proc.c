@@ -1,4 +1,5 @@
 #include <ewoksys/proc.h>
+#include "px_user.h"
 #include <ewoksys/ipc.h>
 #include <ewoksys/ipc_serv.h>
 #include <ewoksys/vfs.h>
@@ -181,6 +182,9 @@ inline int proc_fork(void) {
         _current_pid = -1;
         proc_getpid(-1);
         vfs_on_fork();
+    }
+    else if(ret > 0) {
+        px_user_fork_parent(ret);
     }
     return ret;
 }

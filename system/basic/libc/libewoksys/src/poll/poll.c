@@ -1,3 +1,5 @@
+#include <ewoksys/posix_ipc.h>
+#include <stdlib.h>
 #include <ewoksys/vfs.h>
 #include <unistd.h>
 #include <poll.h>
@@ -29,6 +31,24 @@ int poll(struct pollfd* fds, nfds_t nfds, int timeout) {
         errno = EINVAL;
         return -1;
     }
-    int res = vfs_poll(fds, nfds, timeout);
-    return res;
+    for(nfds_t i = 0; i < nfds; i++) {
+        if(!px_local(fds[i].fd))
+            continue;
+        if(nfds > 1024)
+            return px_fail(EINVAL);
+        ipc_source_t* sources = calloc(nfds, sizeof(*sources));
+        if(!sources)
+            return px_fail(ENOMEM);
+        for(nfds_t j = 0; j < nfds; j++) {
+            sources[j].type = IPC_SOURCE_FD;
+            sources[j].source.fd = fds[j].fd;
+            sources[j].events = fds[j].events;
+        }
+        int res = ipc_wait_sources(sources, nfds, timeout);
+        for(nfds_t j = 0; j < nfds; j++)
+            fds[j].revents = sources[j].revents;
+        free(sources);
+        return res;
+    }
+    return vfs_poll(fds, nfds, timeout);
 }

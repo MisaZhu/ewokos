@@ -31,6 +31,10 @@ mkdirs:
 	@mkdir -p ${TARGET_DIR}/data ${TARGET_DIR}/usr ${TARGET_DIR}/etc
 	@cp -Rp data/. ${TARGET_DIR}/data/
 	@cp -Rp usr/. ${TARGET_DIR}/usr/
+ifeq ($(WAYLAND),yes)
+	@cp wayland-fonts/cn.ttf ${TARGET_DIR}/usr/system/fonts/wl-cn.ttf
+	@cp wayland-fonts/OFL.txt ${TARGET_DIR}/usr/system/fonts/LICENSE-NotoSansSC
+endif
 	@cp -Rp etc/. ${TARGET_DIR}/etc/
 	@mkdir -p ${TARGET_DIR}/usr/x/xwm
 

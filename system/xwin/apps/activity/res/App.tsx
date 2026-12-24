@@ -19,7 +19,27 @@ type Snapshot = Counters & {
 const host=globalThis as any;
 const tabs=["CPU","Memory","Energy","Disk","Network"];
 const filters=["All Processes","My Processes","System Processes","Active Processes"];
-const ink="#242428", dim="#6f7077", blue="#0076ed", red="#f43840", cyan="#00a8db";
+const modern=!!host.nativeWayland;
+const zh:Record<string,string>={
+  Memory:"内存",Energy:"能耗",Disk:"磁盘",Network:"网络",Search:"搜索",Info:"详情",More:"更多",
+  "All Processes":"所有进程","My Processes":"我的进程","System Processes":"系统进程","Active Processes":"活动进程",
+  "Process Name":"进程名称",Shared:"共享","CPU Share":"CPU 占比","Avg. CPU %":"平均 CPU",
+  Read:"读取",Written:"写入",Mounts:"挂载点",Driver:"驱动",Received:"接收",Sent:"发送",
+  "CPU Time*":"CPU 时间*",Threads:"线程",Core:"核心",Priority:"优先级",State:"状态",User:"用户",
+  System:"系统",Idle:"空闲",Processes:"进程","CPU LOAD":"CPU 负载","* Sampled CPU time":"* 采样时间",
+  "MEMORY USED":"内存使用","Physical RAM":"物理内存",Used:"已用",Free:"可用",Kernel:"内核",
+  "AVG. CPU LOAD":"平均负载",Battery:"电池",Unavailable:"不可用",Charging:"充电",Yes:"是",No:"否",
+  "CPU Load":"CPU 负载","Moving Avg":"移动平均",Active:"活跃","DISK I/O":"磁盘 I/O","NETWORK I/O":"网络 I/O",
+  Drivers:"驱动",Root:"根目录","Process I/O":"进程 I/O",Gateway:"网关",Interfaces:"接口",Traffic:"流量",
+  Resume:"继续",Pause:"暂停",Paused:"已暂停","Refresh Now":"立即刷新",Cancel:"取消","Quit…":"退出…",
+  "Update failed":"刷新失败","Activity Monitor":"活动监视器","PID / Parent":"PID / 父进程",
+  "CPU Time (sampled)":"CPU 时间（采样）","Threads / Core":"线程 / 核心","Shared Memory":"共享内存",
+  Architecture:"架构",Age:"运行时间",Done:"完成","Force Quit Process?":"强制退出进程？",
+  "Unable to quit process":"进程退出失败","Process ended":"进程已结束","Force Quit":"强制退出",
+  "The process is no longer available.":"进程已不存在。","Unsaved changes may be lost.":"未保存的更改可能丢失。",
+  "Process information unavailable":"无法读取进程信息","No matching processes":"没有匹配的进程"
+};
+const tr=(label:string)=>host.p11Chinese && Object.hasOwnProperty.call(zh,label)?zh[label]:label;
 const id=(p:Proc)=>p.pid+"/"+p.uuid;
 const percent=(n:number)=>Number.isFinite(n)?n.toFixed(2)+"%":"—";
 function bytes(n:number) {
@@ -89,26 +109,38 @@ function App() {
   if(!started()){started.set(true);refresh();}
   setInterval(()=>{if(!paused()&&Date.now()-refs.last>=period()*1000-50)refresh();},1000);
 
-  const size=windowSize(), scale=Math.min(Math.max(1,Number(host.nativeDisplayScale)||1),
+  const theme=host.p16Theme?.();
+  const ink=theme?.ink??"#242428", dim=theme?.muted??"#6f7077", blue=theme?.accent??"#0076ed";
+  const bg=theme?.bg??"#f5f5f6", surface=theme?.surface??"#ffffff", edge=theme?.border??"#dadadd";
+  const activeInk=theme?.on_accent??"#ffffff", focus=theme?.focus??blue;
+  const red=theme?.cursor??"#f43840", cyan=theme?.focus??"#00a8db";
+  const size=windowSize(), scale=modern?1:Math.min(Math.max(1,Number(host.nativeDisplayScale)||1),
     Math.max(1,Math.min(size.width/570,size.height/380)));
   const W=Math.floor(size.width/scale), H=Math.floor(size.height/scale);
   const px=(v:number)=>Math.round(v*scale);
   const at=(x:number,y:number,w:number,h:number)=>({position:"absolute",left:px(x),top:px(y),
     width:px(Math.max(1,w)),height:px(Math.max(1,h))});
+  const font=(host.p12Font||100)/100;
   function text(value:any,x:number,cy:number,w:number,f=12,c=ink,b=false,align="left") {
-    return <Text class={b?"font-bold":""} style={{...at(x,0,w,f+7),
-      top:Math.round(cy*scale-px(f)/2)-2,fontSize:px(f),color:c,textAlign:align,numberOfLines:1}}>
+    if(modern)f=Math.max(f,13);
+    return <Text class={b?"font-bold":""} style={{...at(x,0,w,Math.ceil(f*font)+7),
+      top:Math.round(cy*scale-px(f)*font/2)-2,fontSize:px(f),color:c,textAlign:align,numberOfLines:1}}>
       {String(value??"—")}</Text>;
   }
   function icon(key:keyof typeof paths,x:number,y:number,n:number,c=dim) {
     return <Canvas style={at(x,y,n,n)} draw={(ctx:any)=>{
-      ctx.scale(px(n)/24,px(n)/24);ctx.strokeStyle=c;
+      ctx.scale(px(n)*(host.p12Scale||100)/2400,px(n)*(host.p12Scale||100)/2400);ctx.strokeStyle=c;
       ctx.lineWidth=n<14?3:2;ctx.stroke(new Path2D(paths[key]));
     }}/>;
   }
   const s=data(), procs=s?.processes||[], current=procs.find(p=>id(p)===selected());
   const active=tab(), narrow=W<810, compact=W<630, short=H<470;
-  const head=narrow?96:54, top=head+26, foot=short?94:118, rh=24;
+  const twoLines=W<Math.ceil(825*font);
+  const head=modern?(twoLines?108:60):narrow?96:54, heading=modern?44:26;
+  const top=head+heading, foot=short?94:118, rh=modern?(host.p12Touch?44:36):24;
+  const hitClass="transition-colors duration-100 hover:border-ew-muted active:border-ew-accent focus:border-ew-focus";
+  const hitStyle={borderWidth:1,borderRadius:theme?.radius??6};
+  const enabled=!modal();
   const tx=narrow?12:Math.min(376,Math.floor(W*.36)+16);
   const tw=narrow?W-24:Math.min(480,Math.floor(W*.4));
   const tools=narrow?(compact?12:172):tx-154, sx=narrow?tools+150:tx+tw+12, sw=W-sx-15;
@@ -119,7 +151,45 @@ function App() {
     descending.set(true);
     refresh();
   }
+  function commandBar() {
+    const start=twoLines?10:160;
+    const width=twoLines?W-20:Math.min(Math.floor(W*.5),Math.round(462*font));
+    const search=twoLines?Math.max(160,W-260):start+width+12;
+    const sw=W-search-10;
+    const status=failed()?"Update failed":paused()?"Paused":filters[filter()];
+    return <View style={{...at(0,0,W,head),backgroundColor:bg}}>
+      {["menu","info","quit"].map((key,i)=>{
+        const ok=enabled && (!i || !!current && (i===1||current.canQuit));
+        const label=tr(["More","Info","Quit…"][i]);
+        return <Button accessibilityLabel={label} disabled={!ok} class={ok?hitClass:""}
+          __styleDefaults={{borderColor:edge}} onPress={ok?()=>modal.set(key):undefined}
+          style={{...at(10+48*i,8,44,44),...hitStyle,backgroundColor:ok?surface:bg}}>
+          {icon(i===0?"more":i===1?"info":"stop",11,11,20,ok?(i===2||(!i&&paused())?red:ink):dim)}
+        </Button>;
+      })}
+      {twoLines && search>=320 && text(tr(status),162,30,search-166,14,paused()||failed()?red:dim)}
+      {tabs.map((name,i)=>{
+        const w=width/5,on=i===active;
+        return <Button accessibilityLabel={tr(name)} class={hitClass} __styleDefaults={{borderColor:on?blue:edge}}
+          style={{...at(start+i*w,twoLines?58:8,w-3,44),...hitStyle,backgroundColor:on?blue:surface}}
+          onPress={enabled?()=>switchTab(i):undefined}>
+          {text(tr(name),0,21,w-5,14,on?activeInk:ink,on,"center")}
+        </Button>;
+      })}
+      <View style={{...at(search,8,sw,44),backgroundColor:surface,...hitStyle,borderColor:edge}}>
+        {icon("search",11,12,18)}
+        <Input value={query()} disabled={!enabled} placeholder={tr("Search")} onChange={(v:string)=>{if(enabled){query.set(v);reset();}}}
+          onKeyPress={e=>{if(e.key==="Escape"){query.set("");reset();}}}
+          style={{...at(35,0,sw-(query()?81:40),42),fontSize:15,color:ink,placeholderColor:dim,
+            focusColor:focus,cursorColor:focus,selectionColor:theme?.selection,selectionInk:theme?.selection_ink}}/>
+        {!!query() && <Button style={at(sw-45,0,44,44)} onPress={enabled?()=>{query.set("");reset();}:undefined}>
+          {text("×",0,21,44,18,dim,false,"center")}
+        </Button>}
+      </View>
+    </View>;
+  }
   function toolbar() {
+    if(modern)return commandBar();
     const status=failed()?"Update failed":paused()?"Paused":filters[filter()];
     const pill="rounded-full border border-[#d7d7d9] bg-[#efeff0]";
     const hit="rounded-full hover:bg-[#e2e2e4] active:bg-[#d4d4d7]";
@@ -161,7 +231,7 @@ function App() {
   }
   const mounts=s?.mounts||[], net=s?.interfaces?.[0];
   const diskReady=s?.readBytes!=null, netReady=s?.rxBytes!=null;
-  const name=(p:Proc)=>p.pid===s?.self?"Activity Monitor":p.name||p.cmd||String(p.pid);
+  const name=(p:Proc)=>p.pid===s?.self?tr("Activity Monitor"):p.name||p.cmd||String(p.pid);
   type Col={key:string;title:string;w:number;get:(p:Proc)=>number|string;format?:(n:any)=>string};
   const cols:Col[]=[];
   const add=(key:string,title:string,w:number,get:Col["get"],format?:Col["format"])=>cols.push({key,title,w,get,format});
@@ -197,6 +267,7 @@ function App() {
   add("state","State",94,p=>p.state);
   add("pid","PID",64,p=>p.pid);
   add("user","User",87,p=>p.user);
+  if(modern)for(const col of cols)col.w=Math.max(col.w,Math.ceil(col.w*font*1.09));
   const sort=cols.find(c=>c.key===order())||cols.find(c=>c.key==="cpu")!;
   let room=W-cols.reduce((sum,c)=>sum+c.w,0);
   for(const key of ["priority","core","state","threads","user","memory","sampled","shm","cpu"]) {
@@ -204,6 +275,9 @@ function App() {
     const idx=cols.findIndex(c=>c.key===key && c!==sort && c!==cols[1]);
     if(idx>=0)room+=cols.splice(idx,1)[0].w;
   }
+  // Keep name and PID reachable even on a narrow tile at 130% text.
+  if(modern)for(let i=cols.length-1;room<150&&i>1;i--)
+    if(cols[i]!==sort&&cols[i].key!=="pid")room+=cols.splice(i,1)[0].w;
   cols[0].w=room;
   const q=query().toLowerCase().trim();
   const rows=procs.filter(p=>(!filter()||(filter()===1?p.uid===s?.uid:filter()===2?p.uid<=0:p.cpu>0))
@@ -214,21 +288,22 @@ function App() {
   });
   function tableHead() {
     let x=0;
-    return <View style={at(0,head,W,26)}>
+    return <View style={{...at(0,head,W,heading),backgroundColor:surface}}>
       {cols.map((c,i)=>{
         const left=x,on=c===sort;
         x+=c.w;
-        return <Button class="hover:bg-[#f3f3f5] active:bg-[#e4e4e8]" style={at(left,0,c.w,25)}
-          onPress={()=>{
+        return <Button accessibilityLabel={tr(c.title)} class={modern?hitClass:"hover:bg-[#f3f3f5] active:bg-[#e4e4e8]"}
+          __styleDefaults={{borderColor:surface}} style={{...at(left,0,c.w,heading),borderWidth:modern?1:0}}
+          onPress={!enabled?undefined:()=>{
             descending.set(on?!descending():!["name","pid","user","state"].includes(c.key));
             order.set(c.key);refs.scroll?.scrollTo({y:0});
           }}>
-          {i>0 && <View class="bg-[#dfdfe1]" style={at(0,5,1,16)}/>}
-          {text(c.title,i?4:20,13,c.w-(i?4:20)-(on?21:11),11,ink,on,i?"right":"left")}
-          {on && icon(descending()?"down":"up",c.w-17,7,12)}
+          {i>0 && <View style={{...at(0,heading/2-8,1,16),backgroundColor:edge}}/>}
+          {text(tr(c.title),i?4:20,heading/2,c.w-(i?4:20)-(on?21:11),11,modern&&!on?dim:ink,on,i?"right":"left")}
+          {on && icon(descending()?"down":"up",c.w-17,heading/2-6,12)}
         </Button>;
       })}
-      <View class="bg-[#dadadd]" style={at(0,25,W,1)}/>
+      <View style={{...at(0,heading-1,W,1),backgroundColor:edge}}/>
     </View>;
   }
   function row(item:()=>Proc,index:()=>number) {
@@ -236,24 +311,26 @@ function App() {
     const terminal=/^(shell|sh|term|xterm|console)$/.test(p.name);
     const badge=Object.hasOwnProperty.call(badges,p.name)?badges[p.name]:null;
     let x=0;
-    return <Button key={id(p)} onPress={()=>selected.set(on?"":id(p))}
-      class={on?"bg-[#0979ee]":index()%2?"bg-[#f5f5f6] hover:bg-[#e8edf3]":"bg-white hover:bg-[#edf3fa]"}
-      style={{width:px(W),height:px(rh)}}>
-      {(self||terminal||badge||p.cmd?.startsWith("/apps/")) && <View
+    return <Button key={id(p)} accessibilityLabel={name(p)+" #"+p.pid} onPress={enabled?()=>selected.set(on?"":id(p)):undefined}
+      class={modern?hitClass:on?"bg-[#0979ee]":index()%2?"bg-[#f5f5f6] hover:bg-[#e8edf3]":"bg-white hover:bg-[#edf3fa]"}
+      __styleDefaults={{borderColor:on?blue:index()%2?bg:surface}}
+      style={modern?{width:W,height:rh,borderWidth:1,backgroundColor:on?blue:index()%2?bg:surface}:{width:px(W),height:px(rh)}}>
+      {modern&&icon(self?"pulse":terminal?"shell":badge?.[0]||"app",14,rh/2-10,18,on?activeInk:dim)}
+      {!modern&&(self||terminal||badge||p.cmd?.startsWith("/apps/")) && <View
         style={{...at(19,4,16,16),borderRadius:px(4),backgroundColor:self||terminal?"#192126":badge?.[1]||"#258af3"}}>
         {icon(self?"pulse":terminal?"shell":badge?.[0]||"app",1,1,14,self?"#43e890":"#ffffff")}
       </View>}
       {cols.map((c,i)=>{
         const left=x+(i?4:43), v=c.get(p);
         x+=c.w;
-        return text(c.format?c.format(v):v,left,rh/2,x-left-11,11,on?"#ffffff":ink,false,i?"right":"left");
+        return text(c.format?c.format(v):v,left,rh/2,x-left-11,modern?14:11,on?activeInk:ink,false,i?"right":"left");
       })}
     </Button>;
   }
 
   function footer() {
     if(!s)return null;
-    const h=foot-(short?10:26), w=Math.min(624,W-22), edge=Math.floor(w*.34), chart=w-2*edge;
+    const h=foot-(short?10:26), w=modern?W-20:Math.min(624,W-22), side=Math.floor(w*(modern&&W<690?.37:.34)), chart=w-2*side;
     type Pair=[string,any,string?];
     const points=history();
     let left:Pair[]=[["System",percent(s.system),red],["User",percent(s.user),cyan],["Idle",percent(100-s.cpu)]];
@@ -300,28 +377,29 @@ function App() {
       }
     }
     function stats(list:Pair[],x:number) {
-      return <View style={at(x,3,edge-16,h-6)}>
+      return <View style={at(x,3,side-16,h-6)}>
         {list.map(([label,value,color],i)=>{
-          const f=compact?10:11, cw=edge-16, split=Math.min(cw*.6,Math.max(44,(label.length+1)*f*.72+4));
+          const f=modern?13:compact?10:11, cw=side-16;
+          const split=Math.min(cw*.55,Math.max(44,(label.length+1)*f*font*.72+4));
           return <View style={at(0,i*21,cw,21)}>
-            {i>0 && <View class="bg-[#d4d4d6]" style={at(0,0,cw,1)}/>}
-            {text(label+":",2,11,split,f)}
-            {text(value,split,11,cw-split-2,f,color||ink,false,"right")}
+            {i>0 && <View style={{...at(0,0,cw,1),backgroundColor:edge}}/>}
+            {text(tr(label)+":",2,11,split,f)}
+            {text(typeof value==="string"?tr(value):value,split,11,cw-split-2,f,color||ink,false,"right")}
           </View>;
         })}
       </View>;
     }
     return <View style={at(0,H-foot,W,foot)}>
-      <View class="bg-[#cacacd]" style={at(0,0,W,1)}/>
-      <View class="border border-[#c7c7ca] bg-white" style={{...at((W-w)/2,(foot-h)/2,w,h),borderRadius:px(5)}}>
-        {stats(left,8)}{stats(right,w-edge+8)}
-        {note!=="" && text(note,8,h-10,edge-13,10,dim)}
-        <View class="bg-[#c7c7ca]" style={at(edge,0,1,h)}/>
-        <View class="bg-[#c7c7ca]" style={at(w-edge,0,1,h)}/>
-        {text(title,edge,12,chart,10,dim,true,"center")}
-        <View class="bg-[#c7c7ca]" style={at(edge+10,23,chart-20,1)}/>
-        <Canvas style={at(edge+4,26,chart-8,h-29)} drawRects={(rect:any,width:number,height:number)=>{
-          const step=1,thick=Math.max(1,px(1));
+      <View style={{...at(0,0,W,1),backgroundColor:edge}}/>
+      <View style={{...at((W-w)/2,(foot-h)/2,w,h),borderRadius:px(theme?.radius??5),borderWidth:1,borderColor:edge,backgroundColor:surface}}>
+        {stats(left,8)}{stats(right,w-side+8)}
+        {(modern||note!=="") && text(modern?(failed()?tr("Update failed"):paused()?tr("Paused"):tr(filters[filter()]))+" · "+rows.length:note,8,h-10,side-13,10,dim)}
+        <View style={{backgroundColor:edge,...at(side,0,1,h)}}/>
+        <View style={{backgroundColor:edge,...at(w-side,0,1,h)}}/>
+        {text(tr(title),side,12,chart,10,dim,true,"center")}
+        <View style={{backgroundColor:edge,...at(side+10,23,chart-20,1)}}/>
+        <Canvas style={at(side+4,26,chart-8,h-29)} drawRects={(rect:any,width:number,height:number)=>{
+          const step=1,thick=Math.max(1,px(1),Math.round((host.p12Scale||100)/100));
           const y=(n:number)=>Math.round((height-thick)*(1-Math.min(1,Math.max(0,n/limit))));
           for(let j=1;j>=0;j--) {
             if(!j&&(active===1||active===2))break;
@@ -331,8 +409,8 @@ function App() {
               const v=series[i][j], next=series[i+1]?.[j]??v;
               const py=y(v+(next-v)*(t-i));
               if(prev<0)prev=py;
-              if(py<height-thick)rect(x,py,step,height-py,0,j?active===1?0xffc6efd4:0xffc5f1fe:0xffffc5c7);
-              rect(x,Math.min(prev,py),step,Math.abs(prev-py)+thick,0,j?active===1?0xff21b957:0xff00b8ec:0xfffa424b);
+              if(py<height-thick)rect(x,py,step,height-py,0,theme?(j?theme.border:theme.bg):j?active===1?0xffc6efd4:0xffc5f1fe:0xffffc5c7);
+              rect(x,Math.min(prev,py),step,Math.abs(prev-py)+thick,0,theme?(j?cyan:red):j?active===1?0xff21b957:0xff00b8ec:0xfffa424b);
               prev=py;
             }
           }
@@ -345,15 +423,30 @@ function App() {
     if(!mode)return null;
     const close=()=>modal.set("");
     const menu=mode==="menu", info=mode==="info" && !!current, quit=mode==="quit"&&current?.canQuit;
-    const w=menu?210:Math.min(380,W-16), h=menu?314:info?322:162;
-    const x=menu?Math.min(W-w-6,tools+18):(W-w)/2, y=menu?Math.max(3,Math.min(H-h-4,52)):(H-h)/2;
+    const step=modern?44:30, gap=modern?24:20;
+    const w=modern?(menu?Math.min(500,W-22):Math.min(464,W-16)):menu?210:Math.min(380,W-16);
+    const h=modern?(menu?5*step+16:info?370:178):menu?314:info?322:162;
+    const x=menu&&modern?10:menu?Math.min(W-w-6,tools+18):(W-w)/2, y=menu?Math.max(3,Math.min(H-h-4,modern?56:52)):(H-h)/2;
     function action(label:string,x:number,run:()=>void,danger=false) {
+      if(modern)return <Button accessibilityLabel={tr(label)} class={hitClass}
+        __styleDefaults={{borderColor:edge}} style={{...at(x,h-56,122,44),...hitStyle,backgroundColor:danger?"#ad3042":bg}} onPress={run}>
+        {text(tr(label),0,21,120,14,danger?"#ffffff":ink,true,"center")}
+      </Button>;
       return <Button class={danger?"bg-[#e7333d] active:bg-[#ba2228]":"bg-[#ededf0] hover:bg-[#e2e2e6] active:bg-[#d4d4d9]"}
         style={{...at(x,h-44,90,29),borderRadius:px(7)}} onPress={run}>
         {text(label,0,14.5,90,13,danger?"#ffffff":ink,true,"center")}
       </Button>;
     }
     function option(label:string,i:number,fn:()=>void,checked=false) {
+      if(modern) {
+        const cell=(w-16)/2;
+        return <Button class={hitClass} accessibilityLabel={tr(label)} __styleDefaults={{borderColor:surface}}
+          style={{...at(7+i%2*cell,7+Math.floor(i/2)*step,cell,step),...hitStyle,backgroundColor:checked?bg:surface}}
+          onPress={()=>{fn();close();}}>
+          {checked&&icon("check",6,13,16,focus)}
+          {text(tr(label),27,21,cell-32,14,ink,checked)}
+        </Button>;
+      }
       return <Button class="rounded-lg hover:bg-[#e8edf5] active:bg-[#dce8fa]" style={at(7,7+30*i,w-14,30)}
         onPress={()=>{fn();close();}}>
         {checked&&icon("check",5,7,16,blue)}
@@ -375,41 +468,44 @@ function App() {
     ]:[];
     return <View style={at(0,0,W,H)}>
       <Button style={{...at(0,0,W,H),backgroundColor:menu?"#090c1612":"#090c1633"}} onPress={close}/>
-      <View class="bg-white border border-[#c6c6cc]" style={{...at(x,y,w,h),borderRadius:px(13)}}>
+      <View style={{...at(x,y,w,h),borderRadius:px(theme?.radius??13),borderColor:edge,borderWidth:1,backgroundColor:surface}}>
         {menu?<View style={at(0,0,w,h)}>
           {option(paused()?"Resume":"Pause",0,()=>{paused.set(!paused());refs.last=0;if(!paused())refresh();})}
           {option("Refresh Now",1,refresh)}
           {filters.map((label,i)=>option(label,i+2,()=>{filter.set(i);reset();},i===filter()))}
-          {[1,2,5].map((sec,i)=>option("Update every "+sec+" s",i+6,()=>period.set(sec),period()===sec))}
+          {[1,2,5].map((sec,i)=>option(host.p11Chinese?"每 "+sec+" 秒刷新":"Update every "+sec+" s",i+6,()=>period.set(sec),period()===sec))}
           {option("Cancel",9,close)}
-          {[2,6,9].map(i=><View class="bg-[#dedee2]" style={at(12,i*30+6,w-24,1)}/>)}
+          {!modern&&[2,6,9].map(i=><View class="bg-[#dedee2]" style={at(12,i*30+6,w-24,1)}/>)}
         </View>:info&&current?<View style={at(0,0,w,h)}>
           {text(name(current),18,23,w-36,16,ink,true)}
           {text(current.cmd,18,44,w-36,12,dim)}
-          {details.map(([label,value],i)=><View class={i%2?"bg-[#f5f5f7]":"bg-white"} style={at(12,60+i*20,w-24,20)}>
-            {text(label,6,10,w/2-18)}
-            {text(value,w/2-12,10,w/2-18,12,ink,false,"right")}
+          {details.map(([label,value],i)=><View style={{...at(12,60+i*gap,w-24,gap),backgroundColor:i%2?bg:surface}}>
+            {text(tr(String(label)),6,gap/2,w/2-18)}
+            {text(value,w/2-12,gap/2,w/2-18,12,ink,false,"right")}
           </View>)}
           {current.canQuit&&action("Quit…",16,()=>modal.set("quit"))}
-          {action("Done",w-106,close)}
+          {action("Done",w-(modern?138:106),close)}
         </View>:<View style={at(0,0,w,h)}>
-          {text(quit?"Force Quit Process?":mode==="error"?"Unable to quit process":"Process ended",18,26,w-36,16,ink,true)}
-          {text(current?name(current)+"  (PID "+current.pid+")":"The process is no longer available.",18,57,w-36,13)}
-          {quit&&text("Unsaved changes may be lost.",18,82,w-36,13,dim)}
-          {quit&&action("Cancel",w-204,close)}
-          {action(quit?"Force Quit":"Done",w-106,quit?terminate:close,!!quit)}
+          {text(tr(quit?"Force Quit Process?":mode==="error"?"Unable to quit process":"Process ended"),18,26,w-36,16,ink,true)}
+          {text(current?name(current)+"  (PID "+current.pid+")":tr("The process is no longer available."),18,57,w-36,13)}
+          {quit&&text(tr("Unsaved changes may be lost."),18,82,w-36,13,dim)}
+          {quit&&action("Cancel",w-(modern?268:204),close)}
+          {action(quit?"Force Quit":"Done",w-(modern?138:106),quit?terminate:close,!!quit)}
         </View>}
       </View>
     </View>;
   }
-  return <View class="bg-white" style={{flex:1}}>
+  return <View style={{flex:1,backgroundColor:modern?bg:surface}}
+    captureKeys={modal()||query()||selected()?["escape"]:[]} onKeyDown={e=>{
+    if(e.key==="escape"){if(modal())modal.set("");else if(query()){query.set("");reset();}else selected.set("");}
+  }}>
     {toolbar()}
     {tableHead()}
     <ScrollView ref={(v:any)=>{refs.scroll=v;}} touchScroll={true} style={at(0,top,W,H-foot-top)}>
       <List each={rows} viewport="parent" estimatedItemSize={px(rh)} contentStyle={{width:px(W)}}
         itemStyle={{height:px(rh)}}>{row}</List>
     </ScrollView>
-    {!rows.length && text(!s?"Process information unavailable":"No matching processes",0,(H-foot+top)/2,W,14,dim,false,"center")}
+    {!rows.length && text(tr(!s?"Process information unavailable":"No matching processes"),0,(H-foot+top)/2,W,14,dim,false,"center")}
     {footer()}
     {overlay()}
   </View>;

@@ -1,5 +1,9 @@
+#include <ewoksys/ipc_router.h>
 #include <stdint.h>
 #include <sys/uio.h>
+#include <sys/un.h>
+#include <ewoksys/posix_ipc.h>
+#include <stddef.h>
 #include "sys/socket.h"
 #include "netinet/in.h"
 #include <netdb.h>
@@ -138,6 +142,12 @@ static int do_vfs_fcntl(int fd, int cmd, proto_t* arg_in, proto_t* arg_out){
 }
 
 int socket (int domain, int type, int protocol){
+    if(domain == AF_UNIX) {
+        if(protocol || type != SOCK_STREAM) return px_fail(EPROTONOSUPPORT);
+        px_req_t q = {0};
+        return px_call(PX_SOCKET, &q, NULL) ? -1 : px_adopt(q.handle);
+    }
+
     int ret;
     proto_t in,out;
     int flags = type & (SOCK_NONBLOCK | SOCK_CLOEXEC);
@@ -217,76 +227,66 @@ int socket (int domain, int type, int protocol){
 }
 
 int socketpair (int domain, int type, int protocol,int fds[2]){
-    /*
-     * netd has no unix-domain transport; emulate the stream socketpair
-     * that ported code (e.g. CPython asyncio's self-pipe) needs with a TCP
-     * connection over the loopback interface.  bind(port 0) does not
-     * allocate an ephemeral port in the stack and there is no getsockname
-     * yet, so pick a random high port and retry on conflict.
-     */
-    (void)domain;
-    (void)protocol;
-    if (type != SOCK_STREAM) {
-        errno = EOPNOTSUPP;
+    if(!fds) return px_fail(EINVAL);
+    if(domain != AF_UNIX) return px_fail(EAFNOSUPPORT);
+    if(protocol || (type != SOCK_STREAM && type != SOCK_DGRAM))
+        return px_fail(EPROTONOSUPPORT);
+    px_req_t q = {.flags=type == SOCK_DGRAM ? PX_DGRAM : 0};
+    if(px_call(PX_PAIR, &q, NULL)) return -1;
+    int a = px_adopt(q.handle);
+    if(a < 0) {
+        q.handle = q.other;
+        px_call(PX_CLOSE, &q, NULL);
         return -1;
     }
-    if (fds == NULL) {
-        errno = EINVAL;
+    int b = px_adopt(q.other);
+    if(b < 0) {
+        close(a);
         return -1;
     }
-
-    int lfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (lfd < 0)
-        return -1;
-
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_addr.s_un.s_addr = htonl(INADDR_LOOPBACK);
-
-    static uint32_t seq = 0;
-    uint32_t seed = (uint32_t)getpid() ^ (uint32_t)time(NULL) ^ (++seq * 2654435761u);
-    int bound = 0;
-    for (int i = 0; i < 64; i++) {
-        seed = seed * 1103515245u + 12345u;
-        addr.sin_port = htons((unsigned short)(49152 + (seed >> 16) % 16384));
-        if (bind(lfd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
-            bound = 1;
-            break;
-        }
-    }
-    if (!bound) {
-        close(lfd);
-        errno = EADDRINUSE;
-        return -1;
-    }
-    if (listen(lfd, 1) != 0) {
-        close(lfd);
-        return -1;
-    }
-
-    int cfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (cfd < 0) {
-        close(lfd);
-        return -1;
-    }
-    if (connect(cfd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
-        close(cfd);
-        close(lfd);
-        return -1;
-    }
-    int afd = accept(lfd, NULL, NULL);
-    close(lfd);
-    if (afd < 0) {
-        close(cfd);
-        return -1;
-    }
-    fds[0] = cfd;
-    fds[1] = afd;
+    fds[0] = a;
+    fds[1] = b;
     return 0;
 }
 
+extern mode_t ewok_umask_get(void);
+
+static int local_address(int fd, unsigned op, const struct sockaddr* addr, uint32_t len) {
+    const struct sockaddr_un* un = (const struct sockaddr_un*)addr;
+    size_t base = offsetof(struct sockaddr_un, sun_path);
+    if(!addr || len <= base || len > sizeof(*un) || un->sun_family != AF_UNIX)
+        return px_fail(EINVAL);
+    size_t n = strnlen(un->sun_path, len-base);
+    if(!n) return px_fail(EINVAL);
+    if(n >= PX_NAME) return px_fail(ENAMETOOLONG);
+    px_req_t q = {.handle=px_local(fd), .mode=0777 & ~ewok_umask_get()};
+    memcpy(q.name, un->sun_path, n);
+    return px_call(op, &q, NULL);
+}
+
+static int local_name(int fd, unsigned op, struct sockaddr* addr, uint32_t* len) {
+    if(!addr || !len) return px_fail(EFAULT);
+    px_req_t q = {.handle=px_local(fd)};
+    if(px_call(op, &q, NULL)) return -1;
+    struct sockaddr_un un = {.sun_family=AF_UNIX};
+    strcpy(un.sun_path, q.name);
+    size_t n = offsetof(struct sockaddr_un, sun_path);
+    if(q.name[0]) n += strlen(q.name)+1;
+    memcpy(addr, &un, *len < n ? *len : n);
+    *len = n;
+    return 0;
+}
+
+static int local_io(int fd, void* buf, uint32_t n, int flags, int writing, unsigned* actual) {
+    if(flags & ~(MSG_DONTWAIT | (writing ? MSG_NOSIGNAL : MSG_PEEK)))
+        return px_fail(ENOTSUP);
+    unsigned opts = (flags & MSG_DONTWAIT ? PX_NONBLOCK : 0) | (flags & MSG_PEEK ? PX_PEEK : 0);
+    return px_io(fd, buf, n, writing, opts, actual);
+}
+
 int bind (int fd, const struct sockaddr* addr, uint32_t len){
+    if(px_local(fd)) return local_address(fd, PX_BIND, addr, len);
+
     int ret;
     proto_t in,out;
     
@@ -330,10 +330,14 @@ static int sock_get_name(int fd, struct sockaddr* addr, uint32_t* len, int cmd) 
 }
 
 int getsockname (int fd, struct sockaddr* addr,uint32_t * len){
+    if(px_local(fd)) return local_name(fd, PX_NAME_LOCAL, addr, len);
+
     return sock_get_name(fd, addr, len, SOCK_GETNAME);
 }
 
 int connect (int fd, const struct sockaddr* addr, uint32_t len){
+    if(px_local(fd)) return local_address(fd, PX_CONNECT, addr, len);
+
     int ret;
     proto_t in,out;
     fsinfo_t info;
@@ -359,16 +363,41 @@ int connect (int fd, const struct sockaddr* addr, uint32_t len){
 }
 
 int getpeername (int fd, struct sockaddr* addr,uint32_t * len){
+    if(px_local(fd)) return local_name(fd, PX_NAME_PEER, addr, len);
+
     return sock_get_name(fd, addr, len, SOCK_GETPEER);
 }
 
+/* Only connected send/recv can use netd's read/write callbacks.
+ * Keep address-bearing datagrams and unsupported flags on the old ABI. */
+static int network_io(int fd, fsinfo_t* info, void* data, uint32_t n, int flags,
+                      int writing, int* result) {
+    if(!n || !data || (flags & ~(MSG_DONTWAIT | MSG_NOSIGNAL))) return 0;
+    for(;;) {
+        ipc_io_request_t req = {.operation=writing ? IPC_IO_WRITE : IPC_IO_READ,
+            .required=IPC_IO_SOCKET, .size=n, .fd=fd};
+        if(!ipc_router_io(info->mount_pid, fd, info, 0, data, &req, result))
+            return 0;
+        if(*result != VFS_ERR_RETRY) return 1;
+        *result = -1;
+        if((flags & MSG_DONTWAIT) || (vfs_get_flags(fd) & O_NONBLOCK)) {
+            errno = EAGAIN;
+            return 1;
+        }
+        if(vfs_block_by_fd(fd, writing ? VFS_EVT_WR : VFS_EVT_RD)) return 1;
+    }
+}
+
 int32_t send (int fd, const void *buf, uint32_t n, int flags){
+    if(px_local(fd)) return local_io(fd, (void*)buf, n, flags, 1, NULL);
+
     int ret;
     proto_t in,out;
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
         { errno = EBADF; return -1; }
 
+    if(network_io(fd, &info, (void*)buf, n, flags, 1, &ret)) return ret;
     PF->init(&in)->add(&in, buf, n);
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_SEND, &in , &out);
@@ -387,12 +416,15 @@ int32_t send (int fd, const void *buf, uint32_t n, int flags){
 }
 
 int32_t recv (int fd, void *buf, uint32_t n, int flags){
+    if(px_local(fd)) return local_io(fd, buf, n, flags, 0, NULL);
+
     int ret;
     proto_t in,out;
     fsinfo_t info;
     if(vfs_get_by_fd(fd, &info) != 0)
         { errno = EBADF; return -1; }
 
+    if(network_io(fd, &info, (void*)buf, n, flags, 0, &ret)) return ret;
     PF->init(&in)->addi(&in, n);
     PF->init(&out);
     ret = do_vfs_fcntl(fd, SOCK_RECV, &in , &out);
@@ -417,6 +449,8 @@ int32_t recv (int fd, void *buf, uint32_t n, int flags){
 int32_t sendto (int fd, const void *buf, uint32_t n,
                int flags, const struct sockaddr* addr,
                uint32_t addr_len){
+    if(px_local(fd)) return addr ? px_fail(EISCONN) : send(fd, buf, n, flags);
+
     int ret;
     proto_t in,out;
     fsinfo_t info;
@@ -443,6 +477,11 @@ int32_t sendto (int fd, const void *buf, uint32_t n,
 int32_t recvfrom (int fd, void * buf, uint32_t n,
              int flags, struct sockaddr* addr,
              uint32_t * addr_len){
+    if(px_local(fd)) {
+        if(addr && getpeername(fd, addr, addr_len)) return -1;
+        return recv(fd, buf, n, flags);
+    }
+
     int ret;
     uint32_t out_addr_len;
     proto_t in,out;
@@ -530,7 +569,80 @@ int32_t recvfrom_batch(int fd, void *buf, uint32_t size, int max,
 }
 
 /* One kernel operation per vector preserves datagram boundaries. */
+static int local_vector_io(int fd, const struct msghdr* msg, int flags, struct msghdr* out) {
+    if(!msg || msg->msg_iovlen < 0 || msg->msg_iovlen > 1024 ||
+            (msg->msg_iovlen && !msg->msg_iov)) return px_fail(EINVAL);
+    if(!out && msg->msg_name) return px_fail(ENOTSUP);
+    if(flags & ~(MSG_DONTWAIT | (out ? MSG_PEEK : MSG_NOSIGNAL)))
+        return px_fail(ENOTSUP);
+    px_req_t q = {.handle=px_local(fd),
+        .flags=(flags & MSG_DONTWAIT ? PX_NONBLOCK : 0) | (flags & MSG_PEEK ? PX_PEEK : 0)};
+    if(out) {
+        if(out->msg_control && out->msg_controllen >= CMSG_LEN(sizeof(int)))
+            q.flags |= PX_RIGHT;
+    } else if(msg->msg_controllen) {
+        struct cmsghdr c;
+        if(!msg->msg_control || msg->msg_controllen < CMSG_LEN(sizeof(int)) ||
+                msg->msg_controllen > CMSG_SPACE(sizeof(int))) return px_fail(EINVAL);
+        memcpy(&c, msg->msg_control, sizeof(c));
+        if(c.cmsg_level != SOL_SOCKET || c.cmsg_type != SCM_RIGHTS ||
+                c.cmsg_len != CMSG_LEN(sizeof(int))) return px_fail(ENOTSUP);
+        int fd_to_send;
+        memcpy(&fd_to_send, CMSG_DATA(msg->msg_control), sizeof(int));
+        q.mode = px_local(fd_to_send);
+        if(!q.mode) return px_fail(EBADF);
+        q.flags |= PX_RIGHT;
+    }
+    size_t n = 0;
+    for(int i=0; i<msg->msg_iovlen; i++) {
+        struct iovec v = msg->msg_iov[i];
+        if(v.iov_len && !v.iov_base) return px_fail(EFAULT);
+        if(v.iov_len > 0x7fffffffU-n) return px_fail(EMSGSIZE);
+        n += v.iov_len;
+    }
+    if(n > 16384) n = 16384;
+    char* data = malloc(n ? n : 1);
+    if(!data) return px_fail(ENOMEM);
+    q.data = (ewokos_addr_t)data;
+    q.length = n;
+    int rc = out ? px_call(PX_RECV, &q, NULL) : (int)n;
+    if(rc >= 0) {
+        size_t pos = 0;
+        for(int i=0; i<msg->msg_iovlen && pos < (size_t)rc; i++) {
+            struct iovec v = msg->msg_iov[i];
+            size_t part = v.iov_len < rc-pos ? v.iov_len : rc-pos;
+            if(!part) continue;
+            if(out) memcpy(v.iov_base, data+pos, part);
+            else memcpy(data+pos, v.iov_base, part);
+            pos += part;
+        }
+        if(out) {
+            out->msg_flags = q.size > (unsigned)rc ? MSG_TRUNC : 0;
+            unsigned capacity = out->msg_controllen;
+            out->msg_controllen = 0;
+            if(q.mode) {
+                int received = q.mode == (unsigned)-1 ? -1 : px_adopt(q.mode);
+                if(received < 0) out->msg_flags |= MSG_CTRUNC;
+                else {
+                    struct cmsghdr c = {CMSG_LEN(sizeof(int)), SOL_SOCKET, SCM_RIGHTS};
+                    unsigned used = CMSG_SPACE(sizeof(int));
+                    if(used > capacity) used = capacity;
+                    memset(out->msg_control, 0, used);
+                    memcpy(out->msg_control, &c, sizeof(c));
+                    memcpy(CMSG_DATA(out->msg_control), &received, sizeof(received));
+                    out->msg_controllen = used;
+                }
+            }
+            if(out->msg_name && getpeername(fd, out->msg_name, &out->msg_namelen))
+                out->msg_namelen = 0;
+        } else rc = px_call(PX_SEND, &q, NULL);
+    }
+    free(data);
+    return rc;
+}
+
 static int vector_io(int fd, const struct msghdr* msg, int flags, struct msghdr* out) {
+    if(px_local(fd)) return local_vector_io(fd, msg, flags, out);
     if(!msg || msg->msg_iovlen < 0 || msg->msg_iovlen > 1024 ||
             (msg->msg_iovlen && !msg->msg_iov)) { errno = EINVAL; return -1; }
     if(!out && msg->msg_controllen) { errno = ENOTSUP; return -1; }
@@ -580,6 +692,18 @@ int32_t recvmsg (int fd, struct msghdr *message, int flags){
 
 int getsockopt (int fd, int level, int optname, void * optval, uint32_t * optlen)
 {
+    if(px_local(fd)) {
+        if(level != SOL_SOCKET || (optname != SO_TYPE && optname != SO_ERROR))
+            return px_fail(ENOTSUP);
+        if(!optval || !optlen || *optlen < sizeof(int)) return px_fail(EINVAL);
+        px_req_t q = {.handle=px_local(fd)};
+        int value = optname == SO_TYPE ? px_call(PX_CHECK, &q, NULL) : 0;
+        if(value < 0) return -1;
+        memcpy(optval, &value, sizeof(value));
+        *optlen = sizeof(value);
+        return 0;
+    }
+
     int ret;
     proto_t in, out;
     fsinfo_t info;
@@ -606,6 +730,8 @@ int getsockopt (int fd, int level, int optname, void * optval, uint32_t * optlen
 
 int setsockopt (int fd, int level, int optname,
                const void *optval, uint32_t optlen){
+    if(px_local(fd)) return px_fail(ENOTSUP);
+
     int ret;
     proto_t in,out;
     fsinfo_t info;
@@ -636,6 +762,11 @@ int setsockopt (int fd, int level, int optname,
 }
 
 int listen (int fd, int n){
+    if(px_local(fd)) {
+        px_req_t q = {.handle=px_local(fd), .count=n > 0 ? n : 1};
+        return px_call(PX_LISTEN, &q, NULL);
+    }
+
     int ret;
     proto_t in,out;
     PF->init(&in)->addi(&in, n);
@@ -652,6 +783,15 @@ int listen (int fd, int n){
 }
 
 int accept (int fd, struct sockaddr* addr,uint32_t * addr_len){
+    if(px_local(fd)) {
+        if(addr && !addr_len) return px_fail(EFAULT);
+        px_req_t q = {.handle=px_local(fd)};
+        if(px_call(PX_ACCEPT, &q, NULL)) return -1;
+        int client = px_adopt(q.other);
+        if(client >= 0 && addr && getpeername(client, addr, addr_len)) *addr_len = 0;
+        return client;
+    }
+
     int ret;
     proto_t in,out;
     fsinfo_t info;
@@ -725,6 +865,13 @@ int accept (int fd, struct sockaddr* addr,uint32_t * addr_len){
 }
 
 int shutdown (int fd, int how){
+    if(px_local(fd)) {
+        if(how < SHUT_RD || how > SHUT_RDWR) return px_fail(EINVAL);
+        px_req_t q = {.handle=px_local(fd), .flags=how == SHUT_RD ? PX_READ :
+            how == SHUT_WR ? PX_WRITE : PX_READ|PX_WRITE};
+        return px_call(PX_SHUT, &q, NULL);
+    }
+
     /*
      * EwokOS has no half-close: netd's SOCK_CLOSE detaches the socket from
      * the task and fully closes the stack pcb while the vfs fd stays open,

@@ -63,17 +63,15 @@ class Board : public Widget {
             rect(rounded(w*(.05+(i*19%39)/80.)),w*i/86,rounded(w*(.08+(i*37%43)/123.)),1,0,
                  i%2 ? 0xffefc789 : 0xffeabf80);
         int edge=at(0), span=at(14)-edge+1;
-        // Keep the grid legible when QEMU scales the framebuffer down.
-        int line=w/256;
-        if (line<3) line=3;
+        int line=w/256; if (line<3) line=3;
         int half=line/2;
         for (int i=0;i<15;i++) {
             uint32_t color=i==0 || i==14 ? 0xff754b2b : 0xff946a40;
-            rect(edge-half,at(i)-half,span+line-1,line,0,color);
-            rect(at(i)-half,edge-half,line,span+line-1,0,color);
+            rect(edge,at(i)-half,span+line-1,line,0,color);
+            rect(at(i)-half,edge,line,span+line-1,0,color);
             if (!(i%2)) {
                 rect(at(i)-1,rounded(p*.42),3,3,1,0xffb68652);
-                rect(at(i)-1,w-rounded(p*.42),3,3,1,0xffb68652);
+                rect(at(i)-1,w-rounded(p*.42)-2,3,3,1,0xffb68652);
             }
         }
         const int stars[]={48,56,112,168,176};

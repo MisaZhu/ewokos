@@ -4,6 +4,12 @@
 #include <ewoksys/ewokdef.h>
 #include <syscalls.h>
 
+/* origin-kernel keeps the upstream kernel; SYS_IPC_MSG's slot is still
+ * SYS_RESERVED1 there. Userland IPC paths are adapted in px_user.c. */
+#ifndef SYS_IPC_MSG
+#define SYS_IPC_MSG SYS_RESERVED1
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

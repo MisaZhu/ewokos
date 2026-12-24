@@ -31,6 +31,9 @@ extern "C" {
 #define POSIX_MADV_WILLNEED   3
 #define POSIX_MADV_DONTNEED   4
 
+/* EwokOS P1: flags=0, size once with ftruncate, map entire file. */
+int memfd_create(const char *name, unsigned int flags);
+
 /* Linux-style MADV_* names as aliases of the POSIX_MADV_* values, and the
    madvise() spelling ported code expects.  EwokOS has no page-cache advice
    interface; the call is accepted as a no-op. */

@@ -17,12 +17,14 @@
 class XIM {
 	int x_pid;
 	int keybFD;
+	bool physical;
 
-	void input(uint8_t c, uint8_t state) {
+	void input(uint8_t c, uint8_t state, uint8_t code) {
 		static bool shift = false;
 		static bool ctrl = false;
 
-		xevent_t ev;
+		xevent_t ev = {};
+		ev.value.im.evdev = code;
 		ev.type = XEVT_IM;
 		ev.value.im.shift = 0;
 		ev.value.im.ctrl = 0;
@@ -75,6 +77,7 @@ public:
 				break;
 			usleep(300000);
 		}
+		physical = vfs_fcntl_wait(keybFD, KEYB_FCNTL_EVDEV, NULL) == 0;
 	}
 
 	inline ~XIM() {
@@ -89,10 +92,12 @@ public:
 		if(x_pid <= 0 || keybFD < 0)
 			return 0;
 
-		keyb_evt_t evts[KEYB_EVT_MAX] = {0};
-		int n = keyb_read(keybFD, evts, KEYB_EVT_MAX);
+		keyb_evt_t evts[KEYB_EVT_MAX] = {};
+		uint8_t codes[KEYB_EVT_MAX] = {};
+		int n = physical ? keyb_read_evdev(keybFD, evts, KEYB_EVT_MAX, codes)
+		                 : keyb_read(keybFD, evts, KEYB_EVT_MAX);
 		for(int i=0; i<n; i++)
-			input(evts[i].key, evts[i].state);
+			input(evts[i].key, evts[i].state, codes[i]);
 		return n;
 	}
 };

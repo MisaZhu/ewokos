@@ -27,8 +27,7 @@ export function stone(rect:Rect, x:number, y:number, r:number, side:number) {
 export function boardPaint(board:number[], last:number, hint:number, win:number[]) {
   return (rect:Rect, width:number) => {
     const p = width/16, at = (i:number) => round((i+1)*p);
-    const edge = at(0), span = at(14)-edge+1;
-    const line = Math.max(3, round(width/256)), half = Math.floor(line/2);
+    const edge = at(0), span = at(14)-edge;
     const r = round(.42*p);
     rect(0,0,width,width,round(.4*p),0xffab7043);
     rect(1,1,width-2,width-2,round(.39*p),0xffffe1a4);
@@ -39,14 +38,15 @@ export function boardPaint(board:number[], last:number, hint:number, win:number[
       const length = round(width*(.08+(i*37%43)/123));
       rect(x,round(width*i/86),length,1,0,i%2 ? 0xffefc789 : 0xffeabf80);
     }
+    const line = Math.max(3, round(width/256));
+    const half = Math.floor(line/2);
     for (let i=0; i<15; i++) {
       const color = i===0 || i===14 ? 0xff754b2b : 0xff946a40;
-      // Thick enough to stay visible when QEMU scales the framebuffer down.
-      rect(edge-half,at(i)-half,span+line-1,line,0,color);
-      rect(at(i)-half,edge-half,line,span+line-1,0,color);
+      rect(edge,at(i)-half,span+line,line,0,color);
+      rect(at(i)-half,edge,line,span+line,0,color);
       if (i%2===0) {
         rect(at(i)-1,round(p*.42),3,3,1,0xffb68652);
-        rect(at(i)-1,width-round(p*.42),3,3,1,0xffb68652);
+        rect(at(i)-1,width-round(p*.42)-2,3,3,1,0xffb68652);
       }
     }
     for (const i of [48,56,112,168,176])

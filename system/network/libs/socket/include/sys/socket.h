@@ -19,13 +19,7 @@
 #define SO_REUSEPORT 0x100b
 #define MSG_CTRUNC   0x08
 
-/*
- * Standard recv/send flag constants (Linux values).  The current stack
- * ignores them: sockets are driven non-blocking via fcntl(O_NONBLOCK),
- * there is no SIGPIPE to suppress, and MSG_PEEK is not implemented, so
- * callers must not rely on peek semantics (e.g. lighttpd mod_extforward
- * PROXY-protocol sniffing is left unconfigured).
- */
+/* AF_UNIX supports MSG_PEEK and MSG_DONTWAIT. netd ignores flags. */
 #define MSG_OOB       0x01
 #define MSG_PEEK      0x02
 #define MSG_DONTROUTE 0x04
@@ -43,27 +37,6 @@ struct sockaddr
 };
 
 #define h_addr h_addr_list[0] 
-
-struct cmsghdr {
-  uint32_t cmsg_len;
-  int cmsg_level;
-  int cmsg_type;
-};
-
-#define SCM_RIGHTS      1
-#define SCM_CREDENTIALS 2
-#define CMSG_ALIGN(len) (((len) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
-#define CMSG_DATA(cmsg) ((unsigned char *)(cmsg) + CMSG_ALIGN(sizeof(struct cmsghdr)))
-#define CMSG_SPACE(len) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(len))
-#define CMSG_LEN(len)   (CMSG_ALIGN(sizeof(struct cmsghdr)) + (len))
-#define CMSG_FIRSTHDR(msg) ((msg)->msg_controllen >= sizeof(struct cmsghdr) ? \
-    (struct cmsghdr *)(msg)->msg_control : (struct cmsghdr *)0)
-#define CMSG_NXTHDR(msg, cmsg) ((cmsg) == 0 ? CMSG_FIRSTHDR(msg) : \
-    (((unsigned char *)(cmsg) + CMSG_ALIGN((cmsg)->cmsg_len) + \
-      CMSG_ALIGN(sizeof(struct cmsghdr)) > \
-      (unsigned char *)(msg)->msg_control + (msg)->msg_controllen) ? \
-     (struct cmsghdr *)0 : \
-     (struct cmsghdr *)((unsigned char *)(cmsg) + CMSG_ALIGN((cmsg)->cmsg_len))))
 
 struct hostent {
      char  *h_name;         /* official name of host */
@@ -134,6 +107,31 @@ struct msghdr {
 };
 
 
+/* One memfd per stream sendmsg, with at least one payload byte. */
+#define SCM_RIGHTS 1
+#define SCM_CREDENTIALS 2
+#define MSG_CTRUNC 0x08
+struct cmsghdr {
+    size_t cmsg_len;
+    int cmsg_level;
+    int cmsg_type;
+};
+#define CMSG_ALIGN(n) (((n) + sizeof(size_t)-1) & ~(sizeof(size_t)-1))
+#define CMSG_LEN(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + (n))
+#define CMSG_SPACE(n) (CMSG_ALIGN(sizeof(struct cmsghdr)) + CMSG_ALIGN(n))
+#define CMSG_DATA(c) ((unsigned char*)(c) + CMSG_LEN(0))
+#define CMSG_FIRSTHDR(m) ((m)->msg_controllen >= CMSG_LEN(0) ? (struct cmsghdr*)(m)->msg_control : (struct cmsghdr*)0)
+static inline struct cmsghdr* CMSG_NXTHDR(const struct msghdr* m, const struct cmsghdr* c) {
+    uintptr_t offset = (uintptr_t)c - (uintptr_t)m->msg_control;
+    if(offset > m->msg_controllen || m->msg_controllen-offset < sizeof(*c) ||
+            c->cmsg_len < sizeof(*c) || c->cmsg_len > m->msg_controllen-offset)
+        return (struct cmsghdr*)0;
+    size_t step = CMSG_ALIGN(c->cmsg_len);
+    if(step < c->cmsg_len || step > m->msg_controllen-offset-sizeof(*c))
+        return (struct cmsghdr*)0;
+    return (struct cmsghdr*)((unsigned char*)m->msg_control + offset + step);
+}
+
 #define SHUT_RD   0
 #define SHUT_WR   1
 #define SHUT_RDWR 2
@@ -151,11 +149,9 @@ struct msghdr {
 
 #define AF_UNSPEC 0
 #define AF_UNIX   1
-#define AF_LOCAL  AF_UNIX
-#define PF_UNIX   AF_UNIX
 #define AF_INET   2
-/* Address-family constants only: the netd stack is IPv4-only and has no
- * unix-domain transport; code may still reference these in comparisons. */
+#define AF_LOCAL AF_UNIX
+#define PF_UNIX AF_UNIX
 #define AF_INET6  10
 #define PF_LOCAL AF_LOCAL
 #define PF_UNSPEC AF_UNSPEC

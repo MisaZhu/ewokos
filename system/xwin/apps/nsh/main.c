@@ -10,9 +10,14 @@
 #include <ewoksys/vfs.h>
 #include <font/font.h>
 #include <graph/graph_ex.h>
+#include "nsh.h"
+
+static graph_t *canvas;
+static bool gallery, gallery_test, system_font;
+
+#ifndef NSH_WAYLAND
 #include <x/x.h>
 #include <x/xwin.h>
-#include "nsh.h"
 #include "frame_clock.h"
 
 int desktop_id(xwin_t *);
@@ -27,7 +32,6 @@ void desktop_submit(void);
 
 /* Multiple windows, single event thread. libx owns the workspace mapping,
  * which can be replaced on every resize. Borrow it only during repaint. */
-static graph_t *canvas;
 static xwin_t *painting_window;
 static bool damage_staged;
 
@@ -41,9 +45,49 @@ void nsh_damage(const grect_t *area) {
     damage_staged=true;
 }
 
+#else
+#include "wayland.h"
+int nsh_workspace_id(void) { return nsh_wl_workspace(); }
+void nsh_damage(const grect_t *area) { nsh_wl_damage(area); }
+void nsh_wl_render(graph_t *g) {
+    canvas=g;
+    nsh_render(g->w,g->h);
+    graph_unset_clip(g);
+    canvas=NULL;
+}
+#endif
+
 graph_t *nsh_shader_target(void) { return canvas; }
+#ifdef NSH_WAYLAND
+#include "../../libs/ewwl/app_text.h"
+#include "p11.h"
+#define EW_DPI_IMPL
+#include "dpi.h"
+const p11_app_t *p11;
+#include "../ewwayd/app-registry.h"
+#include "p27-thumbnail.inc"
+#define ENTRY(key,title,en,zh,badge,color,icon,cmd,resource,slot,multi,w,h) \
+    {#key,title,EW_APP_ID(key),w,h},
+static const p11_app_t apps[]={ EW_APPS(ENTRY) };
+#undef ENTRY
+/* Keep measurement and painting on the same face. NSH provides a size,
+ * not a separate weight, for each text primitive. */
+static font_t *text_face(const char *s,int size) {
+    enum text_role role=size>=sp(18) ? TITLE_TEXT:BODY_TEXT;
+    if(mono_face) role=TERM_TEXT;
+    font_t *result=app_face(role,0);
+    while(s && *s) {
+        uint32_t cp=app_next(&s);
+        if(cp<0x2e80) continue;
+        result=app_face(role,cp);
+        if(result==cn_title) break;
+    }
+    return result;
+}
+#else
 static font_t *font, *han_font;
-static font_t* text_face(const char* text) {
+static font_t* text_face(const char* text,int size) {
+    (void)size;
     for(const unsigned char* p=(const unsigned char*)text; p && *p; ++p) {
         if(*p < 0xe4 || *p > 0xe9) continue;
         if(!han_font) han_font=font_new("system-cn",true);
@@ -52,14 +96,12 @@ static font_t* text_face(const char* text) {
     }
     return font;
 }
+#endif
 static const char gallery_entry[] = "/apps/nsh/res/gallery/App.tsx";
-static bool smoke, gallery, gallery_test, ready, system_font;
 
 int nsh_gallery_test(void) {
     return gallery_test;
 }
-
-static uint64_t deadline;
 
 void nsh_clip(int x, int y, int w, int h) {
     if (canvas) graph_set_clip(canvas,x,y,w,h);
@@ -68,6 +110,13 @@ void nsh_clip(int x, int y, int w, int h) {
 /* Only accept the small generated path format, not arbitrary file URLs. */
 void nsh_icon(int x,int y,int w,int h,unsigned argb,const char *source) {
     if (!canvas || w <= 0 || h <= 0 || w > 512 || h > 512) return;
+#ifdef NSH_WAYLAND
+    if(p11 && (!strcmp(p11->key,"files") || !strcmp(p11->key,"images")) &&
+       !strncmp(source,"nsh-thumbnail:",14)) {
+        draw_thumbnail(canvas,x,y,w,h,source+14,argb);
+        return;
+    }
+#endif
     graph_t *g = NULL;
     if (!strcmp(source, "/apps/nsh/res/gallery/star.svg") ||
         !strcmp(source, "/apps/nsh/res/gallery/logo-light.svg") ||
@@ -86,9 +135,6 @@ void nsh_video_blit(graph_t *image, int x, int y, int w, int h) {
         graph_blt_fit(image,0,0,image->w,image->h,canvas,x,y,w,h);
 }
 
-static bool passed;
-static uint32_t frame_hash;
-
 void nsh_rect(int x, int y, int w, int h, int radius, unsigned argb) {
     if (!canvas || w <= 0 || h <= 0)
         return;
@@ -102,18 +148,48 @@ void nsh_rect(int x, int y, int w, int h, int radius, unsigned argb) {
 }
 
 void nsh_text(int x, int y, int size, unsigned argb, const char *text) {
+#ifdef NSH_WAYLAND
+    /* Terminal records contain one scalar at a cell centre. Align the
+     * baseline across the whole row instead of aligning each ink box. */
+    if(mono_face && canvas && text && *text && size>0 && size<=128) {
+        const char *next=text;
+        uint32_t cp=app_next(&next);
+        if(!*next) {
+            font_t *face=app_face(TERM_TEXT,cp);
+            static struct metrics { font_t *font; int ascender; } cache[2][129];
+            struct metrics *m=&cache[face!=mono_face][size];
+            if(m->font!=face) {
+                face_info_t info;
+                m->font=face;
+                m->ascender=font_get_face(face,size,&info)==0 ? info.ascender/64:size;
+            }
+            int baseline=y+(size*4+2)/5;
+            graph_draw_char_font_fixed(canvas,x-size/2,baseline-m->ascender,cp,
+                    face,size,argb,size,size);
+            return;
+        }
+    }
+#endif
     if (canvas && text && size > 0)
-        graph_draw_text_font_align(canvas, x, y, 0, size, text, text_face(text), size,
+        graph_draw_text_font_align(canvas, x, y, 0, size, text, text_face(text,size), size,
                 argb, system_font ? FONT_ALIGN_CENTER : (FONT_ALIGN_H_CENTER | FONT_ALIGN_TOP));
 }
 
 int nsh_width(int size, const char *text) {
     uint32_t w = 0, h = 0;
+#ifdef NSH_WAYLAND
+    if (body_face && size > 0 && size <= 128)
+#else
     if (font && size > 0 && size <= 128)
-        font_text_size(text,text_face(text),size,&w,&h);
+#endif
+        font_text_size(text,text_face(text,size),size,&w,&h);
     return w;
 }
 
+#ifndef NSH_WAYLAND
+static bool smoke, ready, passed;
+static uint32_t frame_hash;
+static uint64_t deadline;
 static void repaint(xwin_t *win, graph_t *g) {
     int id=desktop_id(win);
     desktop_paint_begin(id);
@@ -227,7 +303,9 @@ static void app_loop(void *data) {
 
 /* The test runs several clicks in one x_run callback. Give libx the
  * retries it would normally get between events, or desktop_submit can
- * skip the next paint while the previous frame is waiting for xserverd. */
+ * skip the next paint while the previous frame is waiting for xserverd.
+ * origin-kernel keeps the shared-memory legacy presentation path, so the
+ * retry hook is still required here. */
 static bool smoke_present(xwin_t *win) {
     for (int retry = 0; win->present_pending && retry < 1000; ++retry) {
         xwin_retry_pending_presents();
@@ -356,6 +434,58 @@ done:
     return status;
 }
 
+#else
+static int run_window(int argc,char **argv) {
+    const char *source=argc>1 ? argv[1] : "/apps/nsh/res/App.tsx";
+    const char *title="NSH";
+    int width=480,height=540;
+    char entry[96];
+    if(!strcmp(source,"--p11")) {
+        if(argc!=3) return 1;
+        for(unsigned i=0;i<sizeof(apps)/sizeof(*apps);i++)
+            if(apps[i].w && !strcmp(argv[2],apps[i].key)) p11=&apps[i];
+        if(!p11) return 1;
+        const char *base=!strncmp(argv[0],P13_STAGE,sizeof(P13_STAGE)-1) ? P13_TRIAL:
+                         !strncmp(argv[0],P12_STAGE,sizeof(P12_STAGE)-1) ? P12_TRIAL:
+                         !strncmp(argv[0],P11_STAGE,sizeof(P11_STAGE)-1) ? P11_TRIAL:P11_RES;
+        snprintf(entry,sizeof(entry),"%s%s.tsx",base,p11->key);
+        source=entry;
+        title=p11->title;
+        width=p11->w;
+        height=p11->h;
+    } else if(gallery) {
+        source=gallery_entry;
+        title="NSH Gallery";
+        width=960;
+        nsh_set_demo(argc>2 ? argv[2] : NULL);
+    } else if(!strcmp(source,"--gomoku") || !strcmp(source,"/apps/gomoku/res/App.tsx")) {
+        source="/apps/gomoku/res/App.tsx";
+        title="Gomoku";
+        width=840;
+    } else if(!strcmp(source,"--activity") || !strcmp(source,NSH_ACTIVITY_ENTRY)) {
+        source=NSH_ACTIVITY_ENTRY;
+        title="Activity Monitor";
+        width=960;
+    }
+    if(dpi_active() && p11) {
+        // Reserve title, panel and dock on the 720dp reference display.
+        if(height>540) height=540;
+        if(!strcmp(p11->key,"palette")) height=324;
+        if(!strcmp(p11->key,"calc")) width=360;
+    }
+    nsh_wl_start(source);
+    system_font=!strcmp(source,NSH_SETTINGS_ENTRY) || !strcmp(source,NSH_ACTIVITY_ENTRY);
+    if(!text_init(p11 && !strcmp(p11->key,"terminal"))) { text_finish(); return 1; }
+    int status=1;
+    if(!nsh_open(source)) status=nsh_wl_run(title,width,height);
+    if(status) nsh_stage("error");
+    nsh_close();
+    clear_thumbnails();
+    text_finish();
+    return status;
+}
+#endif
+
 /* Large TSX modules can exceed EwokOS's default 32-page process stack
  * while Sucrase walks their syntax trees. Keep the VM and all callbacks
  * on one AAPCS64-aligned stack for their entire lifetime. Preserve the
@@ -374,6 +504,14 @@ __asm__(".text\n"
         "ret\n");
 
 int main(int argc, char **argv) {
+#ifdef NSH_WAYLAND
+    extern int nsh_resident(int,char **);
+    int resident=argc>1 && !strcmp(argv[1],"--resident");
+    if(!resident && dpi_init(argv[0])<0) {
+        fprintf(stderr,"NSH: could not read the active Wayland display profile\n");
+        return 1;
+    }
+#endif
     gallery_test = argc > 1 && !strcmp(argv[1], "--gallery-test");
     gallery = gallery_test || (argc > 1 &&
         (!strcmp(argv[1], "--gallery") || !strcmp(argv[1], gallery_entry)));
@@ -384,7 +522,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     void *end = (void *)((uintptr_t)(stack + size + 15) & ~(uintptr_t)15);
-    int status = nsh_stack_call(argc, argv, end, run_window);
+    int (*entry)(int,char **)=run_window;
+#ifdef NSH_WAYLAND
+    if(resident) entry=nsh_resident;
+#endif
+    int status = nsh_stack_call(argc, argv, end, entry);
     free(stack);
     return status;
 }

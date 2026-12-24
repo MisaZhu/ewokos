@@ -63,7 +63,9 @@ static bool can_quit(const procinfo_t *p, int uid, int self) {
         p->uuid && p->type == TASK_TYPE_PROC && p->state > CREATED && p->state < ZOMBIE &&
         !strncmp(p->cmd,"/apps/",6) && strncmp(p->cmd,"/apps/xapps/",12) &&
         strncmp(p->cmd,"/apps/activity/",15) && strncmp(p->cmd,"/apps/xfinder/",14) &&
-        !strstr(p->cmd,"/apps/activity/res/App.tsx");
+        !strstr(p->cmd,"/apps/activity/res/App.tsx") &&
+        !strstr(p->cmd," --activity") && !strstr(p->cmd," --p11 desktop") &&
+        !strstr(p->cmd," --resident") && strncmp(p->cmd,"/apps/ewwayd/",13);
 }
 
 static JSValue activity_quit(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
@@ -145,12 +147,18 @@ static JSValue activity_mounts(JSContext *ctx, const procinfo_t *tasks, int coun
     JSValue mounts = JS_NewArray(ctx);
     if (JS_IsException(mounts)) return mounts;
     int n = 0;
+#ifdef FS_MOUNT_ITER_END
     for (int i = 0; ; ++i) {
+#else
+    for (int i = 0; i < FS_MOUNT_MAX; ++i) {
+#endif
         mount_t m;
         fsinfo_t root;
-        int res = vfs_get_mount_by_id(i,&m);
-        if (res == FS_MOUNT_ITER_END) break;
-        if (res || vfs_get_by_name(m.org_name,&root) ||
+        int result = vfs_get_mount_by_id(i,&m);
+#ifdef FS_MOUNT_ITER_END
+        if (result == FS_MOUNT_ITER_END) break;
+#endif
+        if (result || vfs_get_by_name(m.org_name,&root) ||
             !FS_IS_TYPE(root.type,FS_TYPE_DIR)) continue;
         const char *cmd = "Unknown";
         for (int j = 0; j < count; ++j)

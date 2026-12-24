@@ -82,7 +82,10 @@ void* read_fs(const char* fname, off_t* size) {
     if (bsp_sd_init() != 0)
         return NULL;
     void* ret = read_ext3(fname, size);
-    if (ret != NULL)
-        return ret;
-    return read_ext2(fname, size);
+    if (ret == NULL)
+        ret = read_ext2(fname, size);
+    /* A bootstrap reader is short-lived. Hand the controller back
+     * before another loader or the persistent filesystem takes over. */
+    sd_quit();
+    return ret;
 }

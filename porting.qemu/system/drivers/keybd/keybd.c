@@ -64,6 +64,24 @@ void key_release(uint8_t key_code)
     }
 }
 
+static int paired_pid = -1, paired_fd = -1;
+static int end_pairs(vdevice_t* dev, int fd, int pid, ewokos_addr_t node,
+                     fsinfo_t* info, void* data) {
+    (void)dev; (void)node; (void)info; (void)data;
+    if(paired_fd == fd && paired_pid == pid) paired_pid = paired_fd = -1;
+    return 0;
+}
+
+static int enable_pairs(vdevice_t* dev, int fd, int pid, fsinfo_t* info, int cmd,
+                        proto_t* in, proto_t* out, void* data) {
+    (void)dev; (void)info; (void)in; (void)out; (void)data;
+    if(cmd != KEYB_FCNTL_EVDEV) return -1;
+    if(paired_pid >= 0 && (paired_pid != pid || paired_fd != fd)) return -1;
+    paired_pid = pid;
+    paired_fd = fd;
+    return 0;
+}
+
 static int keybd_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t *info,
                       void *buf, int size, off_t offset, void *p)
 {
@@ -84,12 +102,15 @@ static int keybd_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t *info,
         first = (first + 1) % SNAPSHOTS;
         count--;
     }
+    int step = fd == paired_fd && from_pid == paired_pid ? 2 : 1;
+    size /= step;
     int n = state->key_count < size ? state->key_count : size;
     for (int i = 0; i < n; i++) {
         uint8_t key = state->key_code[i];
-        ((uint8_t*)buf)[i] = key < sizeof(keymap) && keymap[key] ? keymap[key] : key;
+        if(step == 2) ((uint8_t*)buf)[2*i+1] = key;
+        ((uint8_t*)buf)[step*i] = key < sizeof(keymap) && keymap[key] ? keymap[key] : key;
     }
-    return n;
+    return n*step;
 }
 
 static uint32_t keybd_check_poll_events(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, void* p)
@@ -118,7 +139,7 @@ void keybd_interrupt_handle(virtio_dev_t virt_dev, struct virtio_input_event *ev
     if(_dev == NULL)
         return;
 
-    if (event->type == EV_KEY)
+    if (event->type == EV_KEY && event->code && event->code <= UINT8_MAX)
     {
         uint8_t before = key_data.key_count;
         if (event->value)
@@ -169,6 +190,8 @@ int main(int argc, char **argv)
 
     memset(&dev, 0, sizeof(vdevice_t));
     strcpy(dev.desc, "keyboard");
+    dev.close = end_pairs;
+    dev.fcntl = enable_pairs;
     dev.read = keybd_read;
     dev.check_poll_events = keybd_check_poll_events;
     dev.loop_step = keybd_loop_step;

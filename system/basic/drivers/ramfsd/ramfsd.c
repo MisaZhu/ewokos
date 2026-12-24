@@ -1,3 +1,4 @@
+#include <ewoksys/ipc_router.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -321,6 +322,8 @@ int main(int argc, char** argv) {
     dev.stat = ramfs_stat;
     dev.unlink = ramfs_unlink;
     
-    device_run(&dev, mnt_point, FS_TYPE_DIR, 0777, false);
+    device_route_serial();
+    device_enable_router(IPC_SERVICE_REGION | IPC_IO_READ | IPC_IO_WRITE | IPC_IO_INLINE | IPC_IO_BORROW | IPC_IO_STAGE);
+    device_run(&dev, mnt_point, FS_TYPE_DIR, 0777, true);
     return 0;
 }

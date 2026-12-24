@@ -145,6 +145,11 @@ $(LIBWOLFSSL): $(OBJS) Makefile
 	cp -r wolfssl/openssl/*.h $(TARGET_DIR)/include/wolfssl/openssl/
 	cp include/user_settings.h $(TARGET_DIR)/include/
 
+# A Linux-hosted cross compiler may predefine __linux__. EwokOS exposes
+# accept and fcntl, so select wolfSSL's portable close-on-exec path.
+$(ARCH)/wolfcrypt/src/wc_port.o: CFLAGS += -U__linux__
+$(ARCH)/wolfcrypt/src/wc_port.o: Makefile
+
 $(ARCH)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -std=c99 -c -o $@ $<

@@ -576,7 +576,13 @@ static int call(const char *name, int n, JSValue *args, int *out) {
 
 static char directory[FS_FULL_NAME_MAX];
 
-static JSValue read_source(const char *path, int evaluate) {
+#if defined(NSH_WAYLAND) && defined(EW_P5_TRACE)
+int nsh_phase(int);
+#else
+static inline int nsh_phase(int stage) { return 0; }
+#endif
+
+static JSValue read_source_file(const char *path, int evaluate) {
     FILE *f = fopen(path,"rb");
     if (!f) return evaluate ? JS_ThrowInternalError(ctx,"cannot load %s",path) : JS_UNDEFINED;
     fseek(f,0,SEEK_END);
@@ -590,9 +596,17 @@ static JSValue read_source(const char *path, int evaluate) {
         return JS_ThrowInternalError(ctx,"invalid source %s",path);
     }
     data[size] = 0;
+    nsh_phase(3);
     JSValue src = !evaluate ? JS_NewStringLen(ctx,data,size)
                         : JS_Eval(ctx,data,size,path,JS_EVAL_TYPE_GLOBAL);
     free(data);
+    return src;
+}
+
+static JSValue read_source(const char *path,int evaluate) {
+    int previous=nsh_phase(1);
+    JSValue src=read_source_file(path,evaluate);
+    nsh_phase(previous);
     return src;
 }
 
@@ -609,6 +623,10 @@ static JSValue read_module(JSContext *c, JSValueConst self, int argc, JSValueCon
     const char *name = JS_ToCStringLen(c,&n,argv[0]);
     if (!name) return JS_EXCEPTION;
     char path[FS_FULL_NAME_MAX];
+    if(n==sizeof("@ewok/ui.tsx")-1 && !memcmp(name,"@ewok/ui.tsx",n)) {
+        JS_FreeCString(c,name);
+        return read_source("/apps/nsh/res/p11/ui.tsx",0);
+    }
     size_t prefix = strlen(directory);
     int valid = n && n < sizeof(path) - prefix && n == strlen(name)
              && (source_type(name) || (n>5 && !strcmp(name+n-5,".json"))) && !strchr(name,'\\');
@@ -646,6 +664,149 @@ static int load(const char *path, const char *entry) {
     return status;
 }
 
+#ifdef NSH_WAYLAND
+#include "wayland.h"
+void nsh_cache_init(JSContext *,JSValueConst,const char *);
+JSValue nsh_runtime(JSContext *);
+void nsh_cache_report(int status);
+
+void nsh_wl_blur(void) {
+    if(!failed) call("nshBlur",0,NULL,NULL);
+}
+
+int nsh_wl_editor(void) {
+    int editor=0;
+    budget=100000;
+    if(failed || call("nshEditor",0,NULL,&editor)) return 0;
+    return editor;
+}
+
+int nsh_wl_edit(const char *text,int command) {
+    if(failed) return 0;
+    budget=100000;
+    JSValue a[]={JS_NewString(ctx,text),JS_NewInt32(ctx,command)};
+    int error=call("nshCommit",2,a,NULL);
+    JS_FreeValue(ctx,a[0]);
+    return !error && signal_dirty();
+}
+
+int nsh_wl_copy(char *out,unsigned size) {
+    if(failed) return 0;
+    budget=100000;
+    JSValue global=JS_GetGlobalObject(ctx);
+    JSValue fn=JS_GetPropertyStr(ctx,global,"nshCopyText");
+    JSValue value=JS_Call(ctx,fn,global,0,NULL);
+    JS_FreeValue(ctx,fn);
+    JS_FreeValue(ctx,global);
+    if(JS_IsException(value)) { exception(); return 0; }
+    size_t n=0;
+    const char *s=JS_IsString(value) ? JS_ToCStringLen(ctx,&n,value):NULL;
+    int valid=s && n<size && !memchr(s,0,n);
+    if(valid) memcpy(out,s,n+1);
+    if(s) JS_FreeCString(ctx,s);
+    JS_FreeValue(ctx,value);
+    return valid;
+}
+
+int nsh_wl_gesture(int kind,int x,int y,int dx,int dy) {
+    if(failed) return 0;
+    budget=100000;
+    JSValue a[]={JS_NewInt32(ctx,kind),JS_NewInt32(ctx,x),JS_NewInt32(ctx,y),
+                 JS_NewInt32(ctx,dx),JS_NewInt32(ctx,dy)};
+    return !call("nshGesture",5,a,NULL) && signal_dirty();
+}
+
+static JSValue feature(JSContext *c,JSValueConst self,int argc,JSValueConst *argv) {
+    static const char *names[]={"compiler","plot","terminal","shader","media","webview"};
+    if(argc!=1) return JS_ThrowTypeError(c,"Expected feature");
+    const char *name=JS_ToCString(c,argv[0]);
+    if(!name) return JS_EXCEPTION;
+    JSValue result=JS_UNDEFINED;
+    for(size_t i=0;i<sizeof(names)/sizeof(*names);i++) if(!strcmp(name,names[i])) {
+        char path[64];
+        snprintf(path,sizeof(path),"/apps/nsh/res/%s.js",name);
+        result=read_source(path,1);
+        break;
+    }
+    JS_FreeCString(c,name);
+    return result;
+}
+
+static int load_runtime(void) {
+    JSValue value=nsh_runtime(ctx);
+    if(JS_IsException(value)) return exception();
+    JS_FreeValue(ctx,value);
+    return 0;
+}
+#endif
+
+#ifdef NSH_WAYLAND
+#include "p11.h"
+#include "../ewwayd/theme-ink.h"
+#include "dpi.h"
+#include "../ewwayd/prefs.h"
+#include <ewoksys/klog.h>
+#include <ewoksys/kernel_tic.h>
+#define INSTALL(name) extern void name(JSContext*,JSValueConst,const char*) __attribute__((weak))
+INSTALL(p11_daily_install);
+INSTALL(p11_online_install);
+INSTALL(p11_desktop_install);
+static int dark,theme_received;
+void p16_theme(const ew_theme_t *t,int reduced) {
+    if(failed) return;
+    dark=t->dark;
+    theme_received=1;
+    budget=100000;
+    JSValue value=JS_NewObject(ctx);
+#define TOKEN(name) JS_SetPropertyStr(ctx,value,#name,JS_NewUint32(ctx,t->name))
+    JS_SetPropertyStr(ctx,value,"reduced",JS_NewBool(ctx,reduced));
+    TOKEN(id); TOKEN(dark); TOKEN(preview); TOKEN(gap); TOKEN(font); TOKEN(radius);
+    TOKEN(shadow); TOKEN(icons); TOKEN(wallpaper); TOKEN(bg); TOKEN(surface); TOKEN(ink);
+    TOKEN(muted); TOKEN(accent); TOKEN(on_accent); TOKEN(focus); TOKEN(border);
+    TOKEN(terminal_fg); TOKEN(terminal_bg); TOKEN(cursor); TOKEN(selection);
+    TOKEN(editor_bg); TOKEN(editor_fg);
+    JS_SetPropertyStr(ctx,value,"selection_ink",JS_NewUint32(ctx,ew_selection_ink(t)));
+#undef TOKEN
+    int ok=!call("p16ThemeChanged",1,&value,NULL);
+    JS_FreeValue(ctx,value);
+    if(ok && p11) klog("P16_APP key=%s id=%u preview=%u bg=%x reduced=%d\n",p11->key,t->id,t->preview,t->bg,reduced);
+}
+static int dark_pref(void) {
+    int bits=prefs_load();
+    return bits>=0 ? (bits>>16)&1:dark;
+}
+void p11_theme(int value) {
+    if(!p11 || failed || theme_received) return;
+    if(value<0) value=dark_pref();
+    if(value==dark) return;
+    dark=value;
+    budget=100000;
+    JSValue arg=JS_NewBool(ctx,dark);
+    call("p11ThemeChanged",1,&arg,NULL);
+}
+static void install_language(JSValue global) {
+    const char *lang=getenv("NSH_LANG");
+    if(!lang) lang=getenv("LANG");
+    JS_SetPropertyStr(ctx,global,"p11Chinese",JS_NewBool(ctx,lang && !strncmp(lang,"zh",2)));
+}
+static void p11_install(JSValue global) {
+    if(!p11) return;
+    dark=dark_pref();
+    const char *page=getenv("EW_SETTINGS_PAGE");
+    JS_SetPropertyStr(ctx,global,"p15Fonts",JS_NewBool(ctx,page && !strcmp(page,"fonts")));
+    JS_SetPropertyStr(ctx,global,"p11Dark",JS_NewBool(ctx,dark));
+    if(p11_daily_install) p11_daily_install(ctx,global,p11->key);
+    if(p11_online_install) p11_online_install(ctx,global,p11->key);
+    if(p11_desktop_install) p11_desktop_install(ctx,global,p11->key);
+}
+void p11_metrics(const char *event) {
+    if(!p11) return;
+    JSMemoryUsage usage;
+    JS_ComputeMemoryUsage(rt,&usage);
+    klog("P11_JS key=%s event=%s bytes=%u objects=%u\n",p11->key,event,
+        (unsigned)usage.malloc_size,(unsigned)usage.obj_count);
+}
+#endif
 int nsh_open(const char *path) {
     static const char *names[] = {"nativeAdd","nativeCompute","nativeBox","nativeRect",
                                   "nativeText","nativeMeasure","nativeSignal","nativeTouch","nativeClip","nativeIcon","nativeLog"};
@@ -689,6 +850,29 @@ int nsh_open(const char *path) {
     if (section) JS_SetPropertyStr(ctx,global,"gallerySection",JS_NewString(ctx,section));
     for (int i = 0; i < (nsh_gallery_test()?11:10); ++i)
         JS_SetPropertyStr(ctx,global,names[i],JS_NewCFunctionMagic(ctx,native_call,names[i],0,JS_CFUNC_generic_magic,i));
+#ifdef NSH_WAYLAND
+    if(dpi_active()) {
+        JS_SetPropertyStr(ctx,global,"p12Active",JS_TRUE);
+        JS_SetPropertyStr(ctx,global,"p12Scale",JS_NewInt32(ctx,dpi_scale()));
+        JS_SetPropertyStr(ctx,global,"p12Font",JS_NewInt32(ctx,dpi_font()));
+        JS_SetPropertyStr(ctx,global,"p12Touch",JS_NewBool(ctx,dpi_touch()));
+    }
+    if(p11 || !strcmp(path,NSH_ACTIVITY_ENTRY)) install_language(global);
+    p11_install(global);
+    nsh_cache_init(ctx,global,directory);
+    JS_SetPropertyStr(ctx,global,"nativeFeature",JS_NewCFunction(ctx,feature,"nativeFeature",1));
+    JS_FreeValue(ctx,global);
+    if(load("/apps/nsh/res/api.js",NULL) || load("/apps/nsh/res/standard-web.js",NULL)
+       || load("/apps/nsh/res/standard.js",NULL) || load("/apps/nsh/res/base.js",NULL)
+       || load_runtime()) return -1;
+    nsh_stage("runtime");
+    nsh_phase(3);
+    int status=load(path,"loadApp");
+    nsh_phase(0);
+    nsh_cache_report(status);
+    if(!status) nsh_stage("entry");
+    return status;
+#else
     JS_FreeValue(ctx,global);
     return load("/apps/nsh/res/compiler.js",NULL) || load("/apps/nsh/res/api.js",NULL)
         || load("/apps/nsh/res/standard-web.js",NULL)
@@ -700,6 +884,7 @@ int nsh_open(const char *path) {
         || load("/apps/nsh/res/desktop.js",NULL)
         || load("/apps/nsh/res/webview.js",NULL)
         || load(path,"loadApp");
+#endif
 }
 
 int nsh_failed(void) { return failed; }

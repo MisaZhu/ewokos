@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <sys/errno.h>
 #include <ewoksys/vfs.h>
+#include <ewoksys/posix_ipc.h>
 
 /*
  * The vfs layer has no truncate protocol.
@@ -96,6 +97,13 @@ int ftruncate(int fd, off_t length) {
     if (length < 0) {
         errno = EINVAL;
         return -1;
+    }
+
+    int handle = px_local(fd);
+    if(handle) {
+        if(length > (off_t)IPC_BUFFER_MAX_SIZE) return px_fail(EINVAL);
+        px_req_t q = {.handle=handle, .length=(unsigned)length};
+        return px_call(PX_RESIZE, &q, NULL);
     }
 
     int flags = vfs_get_flags(fd);
