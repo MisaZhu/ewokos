@@ -3,15 +3,24 @@
 #include <ewoksys/syscall.h>
 #include <ewoksys/dma.h>
 #include <string.h>
+#include "ipc_user.h"
 
 static int buffer_request(uint32_t op, uint32_t arg, uint32_t rights, ipc_buffer_t* out) {
     if(!out)
         return IPC_MSG_INVALID;
-    ipc_buffer_t info = {.rights = rights};
-    int rc = (int)syscall3(SYS_IPC_MSG, op, arg, (ewokos_addr_t)&info);
-    if(rc == 0)
-        *out = info;
-    return rc;
+    if(op == EWOK_MB_BUFFER_ALLOC)
+        return mbx_user_buffer_alloc(arg, out);
+    if(op == EWOK_MB_BUFFER_INFO)
+        return mbx_user_buffer_info(arg, out);
+    if(op == EWOK_MB_BUFFER_MAP) {
+        int rc = mbx_user_buffer_info(arg, out);
+        if(rc == 0 && rights && (rights & ~out->rights))
+            rc = IPC_MSG_DENIED;
+        else if(rc == 0)
+            out->rights = rights ? rights : out->rights;
+        return rc;
+    }
+    return IPC_MSG_DENIED;
 }
 
 int ipc_buffer_alloc(size_t size, ipc_buffer_t* out) {
@@ -45,7 +54,7 @@ int ipc_buffer_free(ipc_mem_t handle) {
         legacy_dma[handle-1].size = 0;
         return 0;
     }
-    return (int)syscall2(SYS_IPC_MSG, EWOK_MB_BUFFER_FREE, handle);
+    return mbx_user_buffer_free(handle);
 }
 
 static int register_region(ipc_conn_t conn, ipc_mem_t handle, uint32_t rights,

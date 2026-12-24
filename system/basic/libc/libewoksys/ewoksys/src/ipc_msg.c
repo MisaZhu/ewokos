@@ -1,17 +1,10 @@
 #include <ewoksys/ipc_msg.h>
 #include <ewoksys/ipc_buffer.h>
 #include <ewoksys/syscall.h>
+#include "ipc_user.h"
 
 static int request(uint32_t op, uint32_t handle, void* data) {
-    int rc;
-    do {
-        rc = (int)syscall3(SYS_IPC_MSG, op, handle, (ewokos_addr_t)data);
-    } while(rc == IPC_MSG_AGAIN && (op == EWOK_MB_SEND || op == EWOK_MB_CALL ||
-                op == EWOK_MB_RECEIVE || op == EWOK_MB_WAIT ||
-                op == EWOK_MB_CALL_UNTIL || op == EWOK_MB_WAIT_UNTIL ||
-                op == EWOK_MB_PACKET_RECV || op == EWOK_MB_PACKET_WAIT ||
-                op == EWOK_MB_WAIT_ANY || op == EWOK_MB_LEND || op == EWOK_MB_MOVE || op == EWOK_MB_GRANT));
-    return rc;
+    return mbx_user_call(op, handle, data);
 }
 
 int ipc_endpoint_create(uint32_t capacity, ipc_endpoint_t* endpoint) {
@@ -21,8 +14,7 @@ int ipc_endpoint_create(uint32_t capacity, ipc_endpoint_t* endpoint) {
 int ipc_endpoint_create_ex(uint32_t capacity, uint32_t accepts, ipc_endpoint_t* endpoint) {
     if(!endpoint)
         return IPC_MSG_INVALID;
-    int rc = accepts ? (int)syscall3(SYS_IPC_MSG, EWOK_MB_CREATE_EX, capacity, accepts) :
-        request(EWOK_MB_CREATE, capacity, 0);
+    int rc = mbx_user_call(EWOK_MB_CREATE, capacity, (void*)(uintptr_t)accepts);
     if(rc <= 0)
         return rc;
     *endpoint = rc;
@@ -180,11 +172,7 @@ static int receive_registers(unsigned op, ipc_endpoint_t endpoint, ipc_envelope_
 #endif
 
 int ipc_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env) {
-#ifdef __aarch64__
-    return receive_registers(EWOK_MB_REG_RECV, endpoint, env);
-#else
-    return request(EWOK_MB_RECEIVE, endpoint, env);
-#endif
+    return mbx_user_call(EWOK_MB_RECEIVE, endpoint, env);
 }
 
 int ipc_try_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env) {
@@ -192,12 +180,7 @@ int ipc_try_receive(ipc_endpoint_t endpoint, ipc_envelope_t* env) {
 }
 
 int ipc_reply_scalar(ipc_reply_t reply, ewokos_addr_t value) {
-#ifdef __aarch64__
-    return (int)syscall3(SYS_IPC_MSG, EWOK_MB_REG_REPLY, reply, value);
-#else
-    ipc_msg_result_t result = {reply, value};
-    return request(EWOK_MB_REPLY, 0, &result);
-#endif
+    return mbx_user_call(EWOK_MB_REG_REPLY, reply, (void*)(uintptr_t)value);
 }
 
 static int submit(uint32_t op, ipc_conn_t conn, const ipc_message_t* msg,
