@@ -57,3 +57,15 @@
 - P20 的 [主题设置](Wayland-Desktop-v2-results/p20-themes.png) 预览、取消、保存和重载，以及 P18 终端、文档、文件搜索和 UTF-8 往返通过。[拼音搜索](Wayland-Desktop-v2-results/p20-search.png) 通过后，旧 P15 脚本按固定坐标点击计算器时实际激活便笺。P17 默认新增固定项导致图标位置变化。仅在临时副本移出 P17 开关后，原始 P15 套件通过。新版 Dock 需要单独测量命中。
 - P20 [本机采样](Wayland-Desktop-v2-results/p20-baseline.json)。`test_wayland_p20_perf.py --hvf --samples 100 --idle 10`，来宾处理输入至首帧被显示输出接受，启动器、控制中心、工作区、窗口激活 P95 分别 22.815、21.525、8.012、10.847 ms。宿主机另有编译任务，结果供参考。
 - P21 原生主题第一批 `1a1d08b99`。P16、P19、P21 主机主题测试在 ASan 和 UBSan 下通过。交叉构建与发布校验通过；旧布局临时副本通过 P16 四窗口、主题预览取消、损坏配置、用户覆盖及重启保持测试。尚需与新版 Shell 一起复测。
+
+### 第一批集成
+
+`70878b49d` 构建的 `release-wg4e28c0` 通过发布校验、三项专项和 P17 模式测试。以下图像是 QEMU 客户机帧缓冲的原始截图。审查后另合入 `4f248b4f0` 扩大布局菜单数字缓冲，下一批重新构建。
+
+| 阶段 | QEMU 验收 | 截图 |
+| --- | --- | --- |
+| [P21](Wayland-P21.md) | 六套配色、高对比度、受限 TOML、取消和三个 Gallery 页面。第一次深色选择控件的背景错误，修复后同时验证前景、底色、悬停和键盘焦点 | [组件](Wayland-Desktop-v2-results/p21-controls.png) |
+| [P22](Wayland-P22.md) | 行中输入、选区、复制粘贴、拼音、失焦、440 个文件的列表。首测发现 virtio 滚轮方向反转，修复后滚动和回到首屏一致 | [拼音](Wayland-Desktop-v2-results/p22-ime.png) · [列表](Wayland-Desktop-v2-results/p22-list.png) |
+| [P23](Wayland-P23.md) | 顶栏、布局、Dock、总览、焦点、自动隐藏与重启；小屏浮窗从遮挡等号修正为完整显示，1280×720、1200×900、1280×900 均从指针输入验证 1+1=2 | [桌面](Wayland-Desktop-v2-results/p23-desktop.png) · [分屏](Wayland-Desktop-v2-results/p23-hybrid.png) · [总览](Wayland-Desktop-v2-results/p23-overview.png) · [小屏](Wayland-Desktop-v2-results/p23-compact.png) |
+
+同批中间镜像已验证 P15 启动器、常驻恢复和缩放，P16 应用换肤与设置，P17 快捷键和输入法，P18 终端与文档往返，P19 插件操作与资源撤销。P22 以 Unicode 码点为编辑边界，文档有容量限制。P23 分屏图中终端和编辑器仍是过渡版，完整内容区分别由 P26 和 P28 替换。
