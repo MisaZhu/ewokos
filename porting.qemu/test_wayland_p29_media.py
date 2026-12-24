@@ -110,6 +110,10 @@ def exercise(proc, work, _, timeout):
     sought = frame()
     if not changed(paused, sought) or not changed(initial, sought):
         raise RuntimeError('Timeline did not seek')
+    # The 14 dp round thumb protrudes above the 6 dp track. A correct
+    # fill alone can conceal a thumb stuck at the origin.
+    ink = crop(200, 462, 1, 1)[:3]
+    expect(crop(900, 456, 50, 2), ink, 32)
     tap(505, 510)
     seat.shot('restart')
     if changed(initial, frame()):
