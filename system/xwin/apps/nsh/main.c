@@ -73,7 +73,7 @@ static const p11_app_t apps[]={ EW_APPS(ENTRY) };
  * not a separate weight, for each text primitive. */
 static font_t *text_face(const char *s,int size) {
     enum text_role role=size>=sp(18) ? TITLE_TEXT:BODY_TEXT;
-    if(mono_face && size==sp(16)) role=TERM_TEXT;
+    if(mono_face) role=TERM_TEXT;
     font_t *result=app_face(role,0);
     while(s && *s) {
         uint32_t cp=app_next(&s);

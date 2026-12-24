@@ -29,6 +29,7 @@ Object.assign(globalThis,{
   p11Service:()=>({rows:[],message,available:true,address:"Offline",state:"Offline"}),
   nativeFeature(name){assert.equal(name,"media");require("../res/media.js");}
 });
+if(app==="terminal")require("./p26-terminal-mock");
 delete globalThis.setInterval;
 delete globalThis.setTimeout;
 for(const file of ["compiler","api","base","runtime"])require("../res/"+file+".js");
@@ -64,13 +65,13 @@ assert(generation);
 nshCommit("",2);
 nshCommit("Aé中🙂",0);
 wide();
-assert.equal(field().value,"Aé中🙂");
+assert.equal(app==="terminal"?nshCopyText():field().value,"Aé中🙂");
 nshCommit("",2);
 small();
 // P21 removed the duplicate application title. Only the toolbar-paging
-// editor and terminal are expected to move their input to a different id.
-if(app==="editor"||app==="terminal")assert.notEqual(field().id,target);
-else assert.equal(field().id,target);
+// editor are expected to move their input to a different id.
+if(app==="editor")assert.notEqual(field().id,target);
+else if(app!=="terminal")assert.equal(field().id,target);
 assert.equal(nshEditor(),generation);
 if(app==="browser"){
   let status=list.find(n=>n.label===message);
@@ -82,6 +83,18 @@ if(app==="media")assert(button("Play") && button("Unmute") && button("Open"));
 if(app==="network")assert(button("Rescan") && button("Connect"));
 nshCommit("保留",0);
 wide();
+if(app==="terminal"){
+  assert.equal(nshCopyText(),"Aé中🙂保留");
+  assert.equal(nshEditor(),generation);
+  keyEvent(84,true,true,true);
+  wide();
+  assert.notEqual(nshEditor(),generation);
+  assert.equal(nshCopyText(),"");
+  keyEvent(87,true,true,true);
+  wide();
+  assert.equal(nshCopyText(),"Aé中🙂保留");
+  return;
+}
 assert.equal(field().value,"保留");
 assert.equal(nshCopyText(),app==="network"?null:"保留");
 assert.equal(nshEditor(),generation);

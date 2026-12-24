@@ -850,6 +850,7 @@
     };
     globalThis.nshCopyText=()=>{
       const n=editor();
+      if(n?.props.__pty)return n.props.__pty.copyText();
       if(n?.editor && n.editor.pos!==n.editor.anchor)
         return n.value.slice(Math.min(n.editor.pos,n.editor.anchor),Math.max(n.editor.pos,n.editor.anchor));
       return n && !n.props.masked ? n.value:null;
@@ -858,6 +859,7 @@
       const n=editor();
       if(!n)return;
       const p=n.props;
+      if(p.__pty)return p.__pty.commit(text,command);
       if(n.editor)return nativeEdit(n,command,text);
       if(command===2) {
         tree.selectAll=true;
@@ -898,6 +900,8 @@
       } else if(kind===2) {
         if(dy)scrollAt(x,y,-Math.round(dy/256));
       } else if(kind===3 && dx>0) {
+        const term=nodes.findLast(n=>n.props.__pty && inside(n.visible,x,y));
+        if(term)return term.props.__pty.pinch(dx/256);
         const n=nodes.findLast(n=>n.type==="Scroll" && n.props.maximumZoomScale>1 && inside(n.visible,x,y));
         if(!n)return;
         const old=zooms.get(n.scroll), scale=old?.scale??1;
@@ -1522,7 +1526,7 @@
     const press=p.onPress||p.desktop?.windowControl;
     const scroll=n.editor?.limit>0||n.max>0||p.onWheel||p.__terminal||n.type==="WebSurface";
     const flags=(n.liveSurface && paint?128:0)|(press?1:0)|(input?2:0)|(scroll?4:0)|
-      (n.editor||p.dragValue!=null||(nodes.controls&&p.__control==="Slider"&&press)?8:0)|
+      (n.editor||p.__pty||p.dragValue!=null||(nodes.controls&&p.__control==="Slider"&&press)?8:0)|
       (p.onDrop?(nodes.controls?64:8):0)|
       (inputId===n.id?16:0)|(nodes.controls&&(p.__hover||n.tip)?32:0);
     let type=input?"EditLine":n.type===Text?"Label":p.__list||p.__extent?"List":
@@ -2320,6 +2324,48 @@
     if(paint)paint.rects.push([x,y,w,h,r,c]);
     else nativeRect(x,y,w,h,r,c);
   }
+  // Submit each grid row as a retained record. A changed cursor or short
+  // echo need not recompose the rest of the terminal. Anchor every glyph to
+  // its cell even when a fallback face has a different natural advance.
+  function paintGridRow(n,paint,tint) {
+    const {runs,cell,theme,cursor}=n.props.__ptyRow;
+    const [x,y,,height]=n.box, dx=cell*density, top=y+Math.max(0,(height-n.size)>>1);
+    const line=(cx,ink,glyph)=>{
+      if(paint)paint.lines.push([cx,top,n.size,ink,glyph]);
+      else nativeText(cx,top,n.size,ink,glyph);
+    };
+    for(const [,start,count,text,fg,bg,flags] of runs) {
+      const left=x+Math.round(start*dx),width=Math.round(count*dx);
+      let ink=tint(fg||theme.terminal_fg,0xffffffff),paper=tint(bg||theme.terminal_bg,0xff000000);
+      if(flags&4)[ink,paper]=[paper,ink];
+      if(flags&8) {
+        ink=tint(theme.selection_ink??theme.on_accent,ink);
+        paper=tint(theme.selection,paper);
+      }
+      if(bg||(flags&12))addRect(paint,left,y,width,height,0,paper);
+      if(flags&2)addRect(paint,left,y+height-2*density,width,density,0,ink);
+      let at=0;
+      for(const c of text) {
+        const cp=c.codePointAt(0);
+        const combining=(cp>=0x300&&cp<=0x36f)||(cp>=0x1ab0&&cp<=0x1aff)||
+          (cp>=0x20d0&&cp<=0x20ff)||(cp>=0xfe00&&cp<=0xfe0f);
+        const span=flags&16?2:1;
+        if(combining){
+          if(at&&cp<0xfe00)line(left+Math.round((at-span/2)*dx),ink,c);
+          continue;
+        }
+        if(at>=count)break;
+        if(c!==" ") {
+          const cx=left+Math.round((at+span/2)*dx);
+          const glyph=cp>65535?"□":c;
+          line(cx,ink,glyph);
+          if((flags&1)||theme.font)line(cx+1,ink,glyph);
+        }
+        at+=span;
+      }
+    }
+    if(cursor>=0)addRect(paint,x+Math.round(cursor*dx),y,2*density,height,0,tint(theme.cursor,0xffffffff));
+  }
   function makeRenderer(start,widgetApp) {
     return (w,h,owner)=>{
       viewHeight=h;
@@ -2367,6 +2413,9 @@
         }
         inputId=matches.length===1?matches[0].id:-1;
       }
+      // A PTY always owns keyboard input, including after a tab or a
+      // touch command. The per-tab testID still revokes stale IME replies.
+      if(inputId<0 && globalThis.nativePty)inputId=nodes.find(n=>n.props.__pty)?.id??-1;
       previousInputs=null;
       nodes.stableSpans=!!(nodes.edits && !nodes.structural && nodes.length===previous?.length &&
         nodes.edits.every(e=>!e.delta));
@@ -2735,7 +2784,8 @@
           else paintSurface(n);
         }
         const input=n.type==="Input";
-        const editing=input&&inputId===n.id&&!n.props.__terminal;
+        if(n.props.__ptyRow)paintGridRow(n,paint,tint);
+        const editing=input&&inputId===n.id&&!n.props.__terminal&&!n.props.__pty;
         const selected=editing && tree.selectAll && n.value && s.selectionColor!=null;
         if(editing) {
           addRect(paint,x,y+height-2*density,width,2*density,0,tint(s.focusColor,0xff366af6));
@@ -2880,6 +2930,10 @@
       stopCoast();
       cancelDrag();
       tree.scrollRelease=null;
+      if(hit?.props.__pty) {
+        drag={x,y,term:hit.id,identity:hit.identity};
+        return;
+      }
       if(hit?.editor && !hit.props.disabled && !hit.editor.oversized) {
         drag={x,y,field:hit.id,identity:hit.identity};
         return;
@@ -2900,6 +2954,16 @@
       return;
     }
     if(!drag)return;
+    if(drag.term!=null) {
+      const n=nodes[drag.term];
+      if(n?.props.__pty && n.identity===drag.identity && (drag.active||Math.hypot(x-drag.x,y-drag.y)>=5)) {
+        drag.active=true;
+        n.props.__pty.select((drag.x-n.box[0])/density,(drag.y-n.box[1])/density,
+                            (x-n.box[0])/density,(y-n.box[1])/density);
+      }
+      if(phase===2)drag=null;
+      return;
+    }
     if(drag.field!=null) {
       const n=nodes[drag.field];
       if(n?.editor && drag.identity===n.identity && !n.props.disabled &&
@@ -2997,7 +3061,7 @@
     for(const n of targets("press",x,y,0)){
       if(!inside(n.visible,x,y)) continue;
       if(n.type==="Scroll"&&n.max>0)recentScroll=n.scroll;
-      if(n.type==="Input"){focusInput(n);if(n.editor)editorPoint(n,x,y);return;}
+      if(n.type==="Input"){focusInput(n);n.props.__pty?.tap();if(n.editor)editorPoint(n,x,y);return;}
       const control=n.props.desktop?.windowControl;
       if(control){
         const win=modules["nsh/desktop"].currentWindow();
@@ -3061,6 +3125,11 @@
     else held.delete(physical);
     shift = held.has(leftShift) || held.has(rightShift) || (!modifier && !!shift);
     ctrl = held.has(control) || (!modifier && !!ctrl);
+    const term=nodes[inputId]?.props.__pty;
+    if(term) {
+      if(down && !modifier)term.key(value,ctrl,shift,repeat);
+      return false;
+    }
     if(down && ctrl && (value===11||key==="k"||key==="b")) {
       globalThis.dispatchKey?.("mod+"+(value===11?"k":key));
       invalidate();
