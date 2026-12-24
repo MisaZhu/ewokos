@@ -1117,7 +1117,12 @@ static void iterate(xwin_t *w) {
             }
             memset(c->frames+pending,0,(CALLBACKS-pending)*sizeof(callback_t));
         }
-        next_frame=scheduled ? now+16:0;
+        /* Keep the previous slot during a continuous native burst. Poll
+         * wakeup rounding must not compound on each frame. Limit recovery
+         * to four ms and start a fresh cadence after a stall or idle. */
+        if(!scheduled) next_frame=0;
+        else if(native_mode && next_frame && now-next_frame<=4) next_frame+=16;
+        else next_frame=now+16;
     }
 #ifndef EWWAYD_LEGACY
     if(native_mode) desktop_publish();

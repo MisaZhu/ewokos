@@ -129,7 +129,7 @@ def exercise(proc, work, _, timeout):
                 qmp(proc, 'input-send-event', events=[
                     dict(type='btn',data=dict(button='wheel-'+direction,down=down))])
         after = rows(direction)
-        if (after==before) != (direction=='up'):
+        if len(set(after))<8 or (after==before) != (direction=='up'):
             raise RuntimeError('Row positions did not advance or recover')
         frames = [list(map(int,r)) for r in re.findall(record.format(8,r'(\d+)'),seat.log()[start:])]
         traces[direction] = frames
