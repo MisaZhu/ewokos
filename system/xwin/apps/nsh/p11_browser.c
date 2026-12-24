@@ -23,6 +23,7 @@ JSValue p11_reader(JSContext *ctx,JSValueConst self,int argc,JSValueConst *argv)
     JSValue out=JS_NewObject(ctx),rows=JS_NewArray(ctx);
     NUM(out,"loading",loading);
     NUM(out,"back",depth);
+    NUM(out,"total",total);
     NUM(out,"prev",first);
     NUM(out,"next",first+8<total);
     STR(out,"url",url);
