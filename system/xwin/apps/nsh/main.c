@@ -455,7 +455,9 @@ __asm__(".text\n"
 
 int main(int argc, char **argv) {
 #ifdef NSH_WAYLAND
-    if(dpi_init(argv[0])<0) {
+    extern int nsh_resident(int,char **);
+    int resident=argc>1 && !strcmp(argv[1],"--resident");
+    if(!resident && dpi_init(argv[0])<0) {
         fprintf(stderr,"NSH: could not read the active Wayland display profile\n");
         return 1;
     }
@@ -470,7 +472,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     void *end = (void *)((uintptr_t)(stack + size + 15) & ~(uintptr_t)15);
-    int status = nsh_stack_call(argc, argv, end, run_window);
+    int (*entry)(int,char **)=run_window;
+#ifdef NSH_WAYLAND
+    if(resident) entry=nsh_resident;
+#endif
+    int status = nsh_stack_call(argc, argv, end, entry);
     free(stack);
     return status;
 }

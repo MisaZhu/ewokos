@@ -1,4 +1,5 @@
 #include "wm.h"
+#include "resident.h"
 #include "native.h"
 #include "shell.h"
 #include "services.h"
@@ -53,7 +54,8 @@ static int page_for(int app) {
 
 static int page_app(int page,int row) {
     for(int i=0;i<row_count;i++)
-        if(page_for(rows[i])==page && !row--) return rows[i];
+        if((rows[i]!=DESKTOP_APP || !resident_requested()) &&
+           page_for(rows[i])==page && !row--) return rows[i];
     return -1;
 }
 
@@ -94,6 +96,8 @@ int shell_p4_path;
 #endif
 static font_t *font,*medium,*chinese,*regular_cn;
 static int menu,pressed,ime,offset,soft,shift;
+static int resident_chinese,open_fonts;
+static void policy_tick(uint64_t now);
 static char composition[25];
 static const char *choices="";
 static const struct { const char *key,*value; } table[]={
@@ -214,6 +218,9 @@ static int p11_resources(int app) {
 
 static void spaces_init(void);
 void shell_init(void) {
+    const char *lang=getenv("NSH_LANG");
+    if(!lang) lang=getenv("LANG");
+    resident_chinese=lang && !strncmp(lang,"zh",2);
     if(!shell_enabled()) return;
     spaces_init();
     int prefs=native_mode ? prefs_load():-1;
@@ -373,6 +380,7 @@ void shell_init(void) {
 }
 
 void shell_finish(void) {
+    resident_finish();
     if(wall) graph_free(wall);
     if(logo) graph_free(logo);
     for(int i=0;i<APP_COUNT;i++) if(icons[i]) graph_free(icons[i]);
@@ -640,7 +648,12 @@ static void panel_failed(uint64_t now) {
 }
 
 void shell_window(peer_t *p,int mapped) {
+    static unsigned next_window;
     connection_t *c=p->conn;
+    if(mapped) {
+        if(next_window>=0x7fffffff) next_window=0;
+        c->resident_id=++next_window;
+    } else c->resident_id=0;
     if(!c->app) return;
     int i=(int)c->app-1;
     if(i==DESKTOP_APP) {
@@ -691,6 +704,7 @@ static void cancel_start(void) {
 
 void shell_tick(uint64_t now) {
     panel_tick(now);
+    policy_tick(now);
     /* Focus and text tokens can change during a commit. Defer restoring the
      * covered tile to the main loop, outside the input and map callbacks. */
     static peer_t *inset;
@@ -815,6 +829,7 @@ static int activate(unsigned op,int app) {
 #ifndef EWWAYD_LEGACY
         if(native_mode) native_child_close();
 #endif
+        resident_child_close();
         services_child_close();
         input_child_close();
         server_child_close();
@@ -822,6 +837,7 @@ static int activate(unsigned op,int app) {
             klog("SHELL_STDIO_FAIL\n");
             _exit(1);
         }
+        if(open_fonts && app==SETTINGS_APP) setenv("EW_SETTINGS_PAGE","fonts");
         char token[16],id[16];
         snprintf(token,sizeof(token),"%u",l->token);
         snprintf(id,sizeof(id),"%u",l->id);
@@ -844,11 +860,20 @@ static int activate(unsigned op,int app) {
     }
 }
 
+static void palette_open(int module);
+
 /* Native menu, Dock, shortcuts, CLI and panel share admission. A
  * successful launch acknowledges a reservation, not the first frame. */
 int shell_action(unsigned op,unsigned id) {
     if(!shell_enabled() || shell_blocked() || !id || id>APP_COUNT) return 0;
     int app=(int)id-1;
+    /* Treat the P13 panel as a launcher alias in a P15 session, including
+     * when the launcher is currently using the native fallback. */
+    if(app==DESKTOP_APP && resident_requested()) {
+        if(op!=DESK_LAUNCH && op!=DESK_FOCUS) return 0;
+        palette_open(RS_LAUNCHER);
+        return 1;
+    }
     int row=0;
     while(row<row_count && rows[row]!=app) row++;
     if(row==row_count) return 0;
@@ -1151,6 +1176,37 @@ static void spaces_popup(graph_t *g,int x,int y) {
     if(!g) space_menu=0;
 }
 
+static void space_contents(graph_t *g,peer_t **layers,int i,int x,int y,int w,int h) {
+    ui_rect(g,x,y,w,h,0xff192d46);
+    for(int j=0;j<wm_count;j++) {
+        peer_t *p=layers[j];
+        connection_t *c=p->conn;
+        if(c->workspace!=i || !c->pixels || c->minimized || c->tab_hidden) continue;
+        /* Crop the source to the visible portion of a scrolling column. */
+        int l=p->x,t=p->y,b=t+(int)p->h,a=l+(int)p->w;
+        if(l<0) l=0;
+        if(t<0) t=0;
+        if(a>desktop_w) a=desktop_w;
+        if(b>desktop_h) b=desktop_h;
+        if(a<=l || b<=t) continue;
+        int dw=dp((a-l)*w/desktop_w),dh=dp((b-t)*h/desktop_h);
+        if(!dw || !dh) continue;
+        graph_t src={.buffer=c->pixels,.w=p->w,.h=p->h,.clip={0,0,p->w,p->h}};
+        graph_blt_fit_cpu(&src,l-p->x,t-p->y,a-l,b-t,g,
+                          dp(x+l*w/desktop_w),dp(y+t*h/desktop_h),dw,dh);
+    }
+}
+
+static void toggle_keys(void);
+#include "resident-policy.inc"
+
+static void policy_tick(uint64_t now) {
+    if(!native_mode) return;
+    resident_tick(now,shell_blocked());
+    palette.changed=0;
+    palette_enter();
+}
+
 void shell_paint(graph_t *g) {
     int dark=panel_dark();
     const word ink=dark ? 0xffeaf2fb:0xff1e3049,muted=dark ? 0xffacc0d7:0xff66758a;
@@ -1158,38 +1214,48 @@ void shell_paint(graph_t *g) {
     dock_layout();
     int mid=ui_width()/2,base=ui_height()-50;
     int large=dpi_active();
+    unsigned modules=resident_active();
     ui_rect(g,0,0,ui_width(),bar_height(),dark ? 0xff0d1522:0xff152539);
-    image(g,16,large ? 9:7,logo);
-    if(ui_width()>=620) shell_heading(g,50,9,85,"EwokOS",large ? 18:17,0xffffffff);
-    if(ui_width()>=976) shell_heading(g,145,10,123,"Applications",large ? 16:14,0xffc9d6e7);
-    spaces_bar(g);
-    panel_bar(g);
-    shell_heading(g,ui_width()-235,10,94,ime ? "Pinyin":"ABC",large ? 16:15,0xff8bdccd);
-    if(text_enabled(focus) && focus->id[EW_INPUT]) {
-        ui_round(g,ui_width()-132,5,120,large ? 34:30,8,soft ? 0xff246bd3:0xff344863);
-        shell_button(g,ui_width()-132,11,120,soft ? "Hide keys":"Keyboard",large ? 16:14,0xffe9edf6);
-    } else if(desktop_available) {
-        ui_round(g,ui_width()-132,5,120,large ? 34:30,8,0xff246bd3);
-        shell_button(g,ui_width()-132,11,120,"Desktop",large ? 16:14,0xffffffff);
-    } else shell_label(g,ui_width()-120,10,"Wayland",15,0xffe9edf6);
-    if(half_width) ui_round(g,mid-half_width,base-31,2*half_width,large ? 68:72,24,0x340b1727);
-    if(half_width) ui_round(g,mid-half_width,base-35,2*half_width,large ? 68:72,24,paper);
-    for(int r=0;r<row_count;r++) {
-        int i=rows[r];
-        if(!dock[i]) continue;
-        int x=mid+dock[i];
-        peer_t *p=find_app(i);
-        if(!icons[i]) shell_button(g,x-32,base-8,64,i==1 ? "Calc":apps[i].title,14,ink);
-        image(g,x-(large ? 24:22),base-(large ? 26:24),icons[i]);
-        if(p && p->conn->minimized) {
-            ui_round(g,x-10,base+24,8,4,2,0xffcb721b);
-            ui_round(g,x+2,base+24,8,4,2,0xffcb721b);
-        } else if(p) ui_round(g,x-8,base+24,16,4,2,p==focus ? 0xff246bd3:muted);
+    if(!(modules&RS_BAR)) {
+        image(g,16,large ? 9:7,logo);
+        if(ui_width()>=620) shell_heading(g,50,9,85,"EwokOS",large ? 18:17,0xffffffff);
+        if(ui_width()>=976) shell_heading(g,145,10,123,"Applications",large ? 16:14,0xffc9d6e7);
     }
-    if(dock_pages>1) {
-        shell_label(g,mid-half_width+20,base-10,"<",20,ink);
-        shell_label(g,mid+half_width-34,base-10,">",20,ink);
+    resident_paint(g,modules&RS_BAR);
+    if(modules&RS_SPACES) resident_paint(g,RS_SPACES);
+    else spaces_bar(g);
+    if(!(modules&RS_BAR)) {
+        panel_bar(g);
+        shell_heading(g,ui_width()-235,10,94,ime ? "Pinyin":"ABC",large ? 16:15,0xff8bdccd);
+        if(text_enabled(focus) && focus->id[EW_INPUT]) {
+            ui_round(g,ui_width()-132,5,120,large ? 34:30,8,soft ? 0xff246bd3:0xff344863);
+            shell_button(g,ui_width()-132,11,120,soft ? "Hide keys":"Keyboard",large ? 16:14,0xffe9edf6);
+        } else if(desktop_available || resident_requested()) {
+            ui_round(g,ui_width()-132,5,120,large ? 34:30,8,0xff246bd3);
+            shell_button(g,ui_width()-132,11,120,resident_requested() ? "Search":"Desktop",large ? 16:14,0xffffffff);
+        } else shell_label(g,ui_width()-120,10,"Wayland",15,0xffe9edf6);
     }
+    if(!(modules&RS_DOCK)) {
+        if(half_width) ui_round(g,mid-half_width,base-31,2*half_width,large ? 68:72,24,0x340b1727);
+        if(half_width) ui_round(g,mid-half_width,base-35,2*half_width,large ? 68:72,24,paper);
+        for(int r=0;r<row_count;r++) {
+            int i=rows[r];
+            if(!dock[i]) continue;
+            int x=mid+dock[i];
+            peer_t *p=find_app(i);
+            if(!icons[i]) shell_button(g,x-32,base-8,64,i==1 ? "Calc":apps[i].title,14,ink);
+            image(g,x-(large ? 24:22),base-(large ? 26:24),icons[i]);
+            if(p && p->conn->minimized) {
+                ui_round(g,x-10,base+24,8,4,2,0xffcb721b);
+                ui_round(g,x+2,base+24,8,4,2,0xffcb721b);
+            } else if(p) ui_round(g,x-8,base+24,16,4,2,p==focus ? 0xff246bd3:muted);
+        }
+        if(dock_pages>1) {
+            shell_label(g,mid-half_width+20,base-10,"<",20,ink);
+            shell_label(g,mid+half_width-34,base-10,">",20,ink);
+        }
+    }
+    resident_paint(g,modules&RS_DOCK);
     if(menu) {
         int paged=next_page(1)!=menu_page;
         int height=paged ? MENU_FOOT+6:88+54*row_count;
@@ -1229,7 +1295,8 @@ void shell_paint(graph_t *g) {
             }
         }
     }
-    if(message) {
+    if(message && (modules&RS_OSD)) resident_paint(g,RS_OSD);
+    else if(message) {
         int x=mid-210,y=base-98;
         ui_round(g,x,y,420,50,14,0xff152539);
         char status[80];
@@ -1303,6 +1370,7 @@ static const char *const caps[5][10]={
 
 void shell_overlay_paint(graph_t *g) {
     if(!shell_enabled()) return;
+    if(palette.overlay) { resident_paint(g,palette.overlay); return; }
     if(space_menu) { spaces_popup(g,0,0); return; }
     if(panel_open()) { panel_paint(g); return; }
     if(!text_enabled(focus)) return;
@@ -1363,6 +1431,15 @@ static int keyboard_hit(int x,int y) {
 }
 
 int shell_overlay_hit(int x,int y) {
+    if(palette.overlay) return 1;
+    if(resident_active() && !wm_full_at(x,y)) {
+        int u=ui_logical(x),v=ui_logical(y),op,arg;
+        if(v<bar_height()) return 1;
+        if(v>=ui_height()-88 && (resident_active()&RS_DOCK) &&
+           resident_hit(RS_DOCK,u,v,&op,&arg)) return 1;
+        if(message && v>=ui_height()-156 && v<ui_height()-104 && (resident_active()&RS_OSD) &&
+           resident_hit(RS_OSD,u,v,&op,&arg)) return 1;
+    }
     return pressed || menu || space_menu || panel_open() || keyboard_hit(ui_logical(x),ui_logical(y));
 }
 
@@ -1422,7 +1499,24 @@ int shell_mouse(int x,int y,int down) {
         if(down>0) { spaces_popup(NULL,x,y); pressed=redraw=1; }
         return 1;
     }
+    unsigned modules=resident_active();
+    if(palette.overlay) {
+        if(down>0) { palette_click(palette.overlay,x,y); pressed=!shell_blocked(); }
+        return 1;
+    }
+    if(!menu && !panel_open() && modules && down>0 && y>=0 && y<bar_height()) {
+        int spaces=(x>=space_button_x() && x<space_button_x()+space_button_w()) ||
+                   (ui_width()>=752 && x>=378 && x<(ui_width()>=976 ? 566:470));
+        int module=spaces ? RS_SPACES:RS_BAR;
+        if(modules & module) {
+            palette_click(module,x,y);
+            pressed=!shell_blocked();
+            return 1;
+        }
+    }
     if(down>0 && panel_mouse(x,y)) {
+        if(panel_history() && (modules&RS_NOTICES)) palette_open(RS_NOTICES);
+        else if(panel_open() && !panel_history() && (modules&RS_CONTROL)) palette_open(RS_CONTROL);
         if(*composition && text_enabled(focus)) text_preedit(focus,"");
         if(dark!=panel_dark()) save_preferences();
         menu=soft=0;
@@ -1441,7 +1535,7 @@ int shell_mouse(int x,int y,int down) {
         pressed=1;
         return 1;
     }
-    if(desktop_available && y>=0 && y<bar_height() && x>=ui_width()-132 && x<ui_width()) {
+    if((desktop_available || resident_requested()) && y>=0 && y<bar_height() && x>=ui_width()-132 && x<ui_width()) {
         launch(DESKTOP_APP);
         pressed=1;
         return 1;
@@ -1460,7 +1554,12 @@ int shell_mouse(int x,int y,int down) {
         pressed=redraw=1;
         return 1;
     }
-    if(message && !*composition && y>=ui_height()-148 && y<ui_height()-98 &&
+    if(!menu && message && !*composition && y>=ui_height()-156 && y<ui_height()-104 &&
+       (modules&RS_OSD) && palette_click(RS_OSD,x,y)) {
+        pressed=1;
+        return 1;
+    }
+    if(!(modules&RS_OSD) && message && !*composition && y>=ui_height()-148 && y<ui_height()-98 &&
        x>=ui_width()/2-210 && x<ui_width()/2+210) {
         if(notice>=0 && pending[notice].pid) {
             if(x>=ui_width()/2+110) cancel_start();
@@ -1475,6 +1574,11 @@ int shell_mouse(int x,int y,int down) {
         if(*composition && text_enabled(focus)) text_preedit(focus,"");
         shell_text_reset();
         soft=0;
+        if(modules&RS_LAUNCHER) {
+            palette_open(RS_LAUNCHER);
+            pressed=1;
+            return 1;
+        }
         menu_page=0;
         menu=!menu;
         klog("SHELL_MENU %d\n",menu);
@@ -1500,6 +1604,8 @@ int shell_mouse(int x,int y,int down) {
             klog("SHELL_RECENT %d\n",i);
             launch(i);
         }
+    } else if(modules&RS_DOCK) {
+        if(y<ui_height()-88 || !palette_click(RS_DOCK,x,y)) return 0;
     } else if(y>=ui_height()-85 && y<ui_height()-13 &&
               x>=ui_width()/2-half_width && x<ui_width()/2+half_width) {
         int u=x-ui_width()/2;
@@ -1524,6 +1630,7 @@ void shell_text_reset(void) {
 }
 
 void shell_focus(peer_t *p) {
+    if(palette.overlay || wm_overview) palette_clear();
     space_menu=0;
     panel_close();
     if(!p) pressed=0;
@@ -1536,6 +1643,7 @@ void shell_focus(peer_t *p) {
 
 int shell_key(unsigned code,int down,unsigned mods) {
     if(!shell_enabled() || !down) return 0;
+    if(palette_key(code,mods)) return 1;
     if(space_menu) { space_menu=0; redraw=1; if(code==1) return 1; }
     if(panel_open()) { panel_close(); return 1; }
     if(code==37 && (mods&12)==12) { toggle_keys(); return 1; }
@@ -1596,6 +1704,22 @@ static grect_t space_preview(int i) {
 
 int shell_pick_space(int x,int y) {
     if(!wm_overview || shell_blocked()) return 0;
+    if(resident_active()&RS_OVERVIEW) {
+        if(y>=0 && y<bar_height()) {
+            /* The bar remains visible in Overview. Exit the modal layer
+             * before resolving the bar action (including native modules). */
+            wm_toggle();
+            if(x>=270 && x<378 && ui_width()>=752) return 1;
+            int op,arg;
+            if(resident_hit(RS_BAR|RS_SPACES,x,y,&op,&arg)>0) palette_action(op,arg);
+            else if(!(resident_active()&RS_BAR) || !(resident_active()&RS_SPACES)) {
+                shell_mouse(dp(x),dp(y),1);
+                shell_mouse(dp(x),dp(y),-1);
+            }
+            return 1;
+        }
+        return palette_click(RS_OVERVIEW,x,y);
+    }
     for(int i=0;i<wm_spaces;i++) {
         grect_t r=space_preview(i);
         if(x>=r.x && x<r.x+r.w && y>=r.y && y<r.y+r.h) {
@@ -1617,28 +1741,12 @@ static void space_previews(graph_t *g) {
         snprintf(caption,sizeof(caption),"%d %s",i+1,shell_layout.prefs.names[i]);
         shell_heading(g,r.x+7,r.y+44,r.w-12,caption,14,0xffe9edf6);
         int x=r.x+6,y=r.y+4,w=r.w-12,h=38;
-        ui_rect(g,x,y,w,h,0xff192d46);
-        for(int j=0;j<wm_count;j++) {
-            peer_t *p=layers[j];
-            connection_t *c=p->conn;
-            if(c->workspace!=i || !c->pixels || c->minimized || c->tab_hidden) continue;
-            /* Crop the source to the visible portion of a scrolling column. */
-            int l=p->x,t=p->y,b=t+(int)p->h,a=l+(int)p->w;
-            if(l<0) l=0;
-            if(t<0) t=0;
-            if(a>desktop_w) a=desktop_w;
-            if(b>desktop_h) b=desktop_h;
-            if(a<=l || b<=t) continue;
-            int dw=dp((a-l)*w/desktop_w),dh=dp((b-t)*h/desktop_h);
-            if(!dw || !dh) continue;
-            graph_t src={.buffer=c->pixels,.w=p->w,.h=p->h,.clip={0,0,p->w,p->h}};
-            graph_blt_fit_cpu(&src,l-p->x,t-p->y,a-l,b-t,g,
-                              dp(x+l*w/desktop_w),dp(y+t*h/desktop_h),dw,dh);
-        }
+        space_contents(g,layers,i,x,y,w,h);
     }
 }
 
 void shell_overview(graph_t *g) {
+    if(resident_active()&RS_OVERVIEW) { resident_paint(g,RS_OVERVIEW); return; }
     ui_rect(g,0,0,ui_width(),ui_height(),0xff122138);
     space_previews(g);
     shell_heading(g,48,24,ui_width()-180,"Windows   /   Choose a window to restore it",20,0xffe9edf6);

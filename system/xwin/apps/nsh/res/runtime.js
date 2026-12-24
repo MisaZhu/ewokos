@@ -1,6 +1,12 @@
 // EwokOS single-window NSH host. TSX compiles inside QuickJS; the application
 // is evaluated once. A repaint reconciles signal slots in creation order.
 (() => {
+  // The resident shell reuses NSH element construction, without exposing
+  // the module loader, application input methods or native widget APIs.
+  if (globalThis.nativeResident) {
+    globalThis.__nshJSX=h;
+    return;
+  }
   // TSX styles and component viewports use dp. Resolve dimensions exactly
   // once, before Taffy, so glyphs, clips, widget hits and damage all share
   // the backing store's physical coordinates. Never scale cached styles.

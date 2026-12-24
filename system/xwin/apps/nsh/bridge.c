@@ -765,6 +765,8 @@ static void p11_install(JSValue global) {
     dark=dark_pref();
     const char *lang=getenv("NSH_LANG");
     if(!lang) lang=getenv("LANG");
+    const char *page=getenv("EW_SETTINGS_PAGE");
+    JS_SetPropertyStr(ctx,global,"p15Fonts",JS_NewBool(ctx,page && !strcmp(page,"fonts")));
     JS_SetPropertyStr(ctx,global,"p11Dark",JS_NewBool(ctx,dark));
     JS_SetPropertyStr(ctx,global,"p11Chinese",JS_NewBool(ctx,lang && !strncmp(lang,"zh",2)));
     if(p11_daily_install) p11_daily_install(ctx,global,p11->key);

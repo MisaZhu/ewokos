@@ -37,3 +37,7 @@ typedef struct {
 } space_prefs_t;
 enum { DESK_SPACES_INFO=8, DESK_LAYOUT, DESK_SPACES, DESK_SWITCH, DESK_MOVE,
        DESK_DIRECTION, DESK_SWAP, DESK_STEP, DESK_FLOAT, DESK_ASSIGN, DESK_RENAME };
+/* P15 only exposes module ownership. No process IDs, titles or private
+ * command data are returned by the public desktop query. */
+enum { DESK_MODULES=19, DESK_MODULE=20 };
+typedef struct { unsigned requested,active; } module_info_t;

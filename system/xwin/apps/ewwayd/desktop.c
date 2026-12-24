@@ -3,6 +3,7 @@
 #include "shell.h"
 #include "native.h"
 #include "lock.h"
+#include "resident.h"
 
 #ifndef EWWAYD_LEGACY
 /* Existing single-session sockets have no SO_PEERCRED. Expose only fixed
@@ -41,6 +42,14 @@ int desktop_request(peer_t *p,const word *a,unsigned n) {
     connection_t *link=p->conn->owner;
     int accepted=0;
     switch(op) {
+    case DESK_MODULES:
+        if(!blocked() && !app)
+            return queue(p,p->id[EW_TEXT],DESK_STATE,
+                         (word[]){nonce,resident_requested(),resident_active()},3);
+        break;
+    case DESK_MODULE:
+        if(!blocked() && app<512) accepted=resident_control(app&255,app>>8);
+        break;
     case DESK_SPACES_INFO: {
         if(blocked() || app) break;
         space_prefs_t prefs;

@@ -44,6 +44,7 @@ enum { WM_NORMAL, WM_MAX, WM_FULL, WM_LEFT, WM_RIGHT, WM_TILED };
  * Only the link owns its fd. The window copies it as a liveness marker. */
 typedef struct connection {
     struct connection *owner;
+    int resident_id;
     int mode, minimized, workspace, previous, head, initial_state, sent_minimized;
     grect_t normal;
     grect_t tile;

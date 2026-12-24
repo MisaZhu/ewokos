@@ -1,0 +1,119 @@
+// Run the same NSH element constructor and TSX compiler as wlnsh. Reuse the
+// C registry and enum values so additions exercise the real command budget.
+const fs=require('node:fs'),assert=require('node:assert/strict'),vm=require('node:vm');
+process.chdir(__dirname+'/..');
+const read=file=>fs.readFileSync(file,'utf8');
+let frame;
+const shell=vm.createContext({nativeResident:true,emit(...args){frame.push(args);}});
+for(const [,body] of read('../ewwayd/resident-api.h').matchAll(/enum\s*\{([^}]+)\}/g)){
+  let n=0;
+  for(const item of body.split(',')){
+    const [name,value]=item.trim().split('=');
+    if(value)n=Number(value);
+    shell[name]=n++;
+  }
+}
+const apps=shell.apps=[...read('../ewwayd/app-registry.h').matchAll(/ X\((\w+), "[^"]+", "([^"]+)", "([^"]+)"/g)]
+  .map(([,name,english,chinese],i)=>({id:i+1,name,english,chinese,multiple:name==='terminal'}));
+assert.equal(apps.length,17);
+vm.runInContext(read('res/runtime.js'),shell);
+assert.equal(typeof shell.__nshJSX,'function');
+assert.equal(shell.loadApp,undefined);
+vm.runInContext(require('../compiler/resident.cjs')(),shell);
+const text='中🙂'.repeat(40);
+const base={
+  width:1280,height:720,bar:44,dock:88,modules:255,query:'',page:0,selected:0,
+  spaces:Array(10).fill(text),modes:[0,3,1,2,2,1,2,1,3,1],workspace:2,
+  instances:apps.map(()=>2),icons:apps.slice(0,16).map(a=>a.id),
+  available:0x1ffff,running:0x1ffff,starting:0,pinned:0xaaaa,dock_page:0,
+  focused:1,keyboard:-1,search_keys:0,ime:0,dark:0,language:0,
+  network:text,clock:'09:58',date:'2026/12/24',battery:87,brightness_control:1,
+  brightness:35,volume:10,lock_available:1,unread:8,
+  osd:text,osd_app:1,osd_cancel:1,
+  windows:Array.from({length:32},(_,i)=>({id:i+1,app:1+i%16,space:i%10+1,title:text})),
+  notices:Array(8).fill({time:'10:55',title:text,body:text})
+};
+let peak=0,tests=0;
+function paint(overrides){
+  const state={...base,...overrides};
+  frame=[];
+  shell.paint(state);
+  assert(frame.length<=shell.RS_COMMANDS);
+  peak=Math.max(peak,frame.length);
+  const hits=[];
+  for(const cmd of frame) {
+    const [m,k,x,y,w,h,color,size,op,arg]=cmd;
+    assert(cmd.slice(0,10).every(Number.isInteger),cmd);
+    assert(m&state.modules);
+    assert(x>=0 && y>=0 && w>0 && h>0 && x+w<=state.width && y+h<=state.height);
+    if(m===shell.RS_BAR||m===shell.RS_SPACES)assert(y+h<=state.bar);
+    else if(m===shell.RS_DOCK)assert(y>=state.height-state.dock);
+    else if(m!==shell.RS_OSD)assert.equal(m,state.overlay);
+    if(k!==shell.RD_HIT)continue;
+    for(const [other,,a,b,u,v] of hits) {
+      if(m!==other && ((m|other)&~7))continue;
+      assert(x+w<=a||a+u<=x||y+h<=b||b+v<=y,
+             'overlapping '+m+'/'+other+' '+[x,y,w,h]+' and '+[a,b,u,v]);
+    }
+    hits.push(cmd);
+  }
+  tests++;
+  return hits;
+}
+for(const [width,height] of [[640,450],[1280,720],[1280,800],[1707,960],[2560,1440],[751,450],[752,450],[975,450],[976,450]]) {
+  for(const overlay of [0,8,16,32,64])for(const options of [
+    {},{page:-1,selected:-1,keyboard:1,language:1,dark:1,search_keys:1,dock_page:-1},
+    {page:10,selected:96,keyboard:0,focused:0,windows:[],notices:[],search_keys:1,icons:[],query:text}
+  ])paint({width,height,overlay,...options});
+}
+for(let modules=0;modules<=255;modules++)paint({modules,overlay:shell.RS_LAUNCHER});
+function first(query){
+  const selected=paint({query,overlay:shell.RS_LAUNCHER}).filter(c=>c[7]===1&&c[0]===shell.RS_LAUNCHER);
+  assert.equal(selected.length,1,query);
+  return selected[0].slice(8,10);
+}
+for(const [query,id] of [['term',9],['wifi',14],['笔记',1],['终端',9],['zhongduan',9],['biji',1],['TERM',9]])
+  assert.deepEqual(first(query),[shell.RA_LAUNCH,id]);
+assert.deepEqual(first('font'),[shell.RA_FONT,0]);
+assert.deepEqual(first('left'),[shell.RA_LEFT,0]);
+assert.deepEqual(first('锁屏'),[shell.RA_LOCK,0]);
+assert.deepEqual(first('shengyin'),[shell.RA_OPEN,shell.RS_CONTROL]);
+assert(!paint({query:'/bin/sh',overlay:8}).some(c=>c[7]===1));
+assert.deepEqual(first('new terminal'),[shell.RA_NEW,9]);
+for(const [width,height] of [[640,450],[1280,720],[1280,800]]) {
+  for(let n=1;n<=4;n++) {
+    const cards=paint({width,height,overlay:16,windows:base.windows.slice(0,n)}).filter(c=>c[8]===shell.RA_PICK);
+    assert.equal(cards.length,n);
+    if(n===1) {
+      const [,,x,y,w,h]=cards[0];
+      assert(x<width/2 && x+w>width/2 && y<height/2 && y+h>height/2);
+      assert(h>=height/2);
+    }
+    if(n>1)assert.equal(cards[0][3],cards[1][3]);
+    if(n>2)assert(cards[2][3]>cards[0][3]);
+  }
+}
+for(const [overlay,expected] of [[32,9],[64,3]]) {
+  const entries=new Set();
+  for(let selected=0;selected<expected;selected++) {
+    const row=paint({overlay,selected}).filter(c=>c[0]===overlay&&c[7]===1);
+    assert.equal(row.length,1);
+    entries.add(row[0].slice(8,10).join(':'));
+  }
+  assert.equal(entries.size,expected);
+}
+for(const [width,height] of [[640,450],[1280,720],[1280,800]]) {
+  let keys;
+  for(const query of ['', 'biji', 'not-a-command']) {
+    const hits=paint({overlay:8,width,height,query,search_keys:1});
+    const current=hits.filter(c=>c[8]===shell.RA_SEARCH&&c[9]>=97);
+    assert.equal(current.length,26);
+    if(keys)assert.deepEqual(current,keys);
+    keys=current;
+    const panel=frame.find(c=>c[0]===8&&c[1]===shell.RD_RECT);
+    if(query)assert.equal(panel[5],136);
+  }
+}
+const dock=page=>paint({width:640,height:450,dock_page:page}).filter(c=>c[0]===2&&c[8]===shell.RA_LAUNCH).map(c=>c[9]);
+assert.deepEqual([...dock(0),...dock(1),...dock(2)],base.icons);
+console.log('PASS resident NSH modules, geometry, search, paging and frame budget',tests,'snapshots, peak',peak);

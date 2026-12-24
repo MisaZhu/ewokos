@@ -82,7 +82,11 @@ def scenario(proc, work, _, timeout):
 
     wait('WL_DPI scale=200 font=100 touch=1 large=1')
     wait('SHELL_READY 2560x1440')
-    expect('desktop', [(8, 87, '152539'), (8, 88, '!152539')])
+    bar = '152539'
+    if (args.root/'etc/wayland-p15').is_file() and not (args.root/'home/misa/.ewwayd-native-shell').exists():
+        wait('P15_READY modules=255 ')
+        bar = '142238'
+    expect('desktop', [(8, 87, bar), (8, 88, '!'+bar)])
     tap(W//2-70, H-100)
     x, y, w, h = map(int, wait(r'SHELL_WINDOW 0 1 (\d+) (\d+) (\d+) (\d+)'))
     wait('P11_READY key=notes ')

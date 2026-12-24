@@ -71,13 +71,18 @@ resources: $(APP_DIR)/res/plot.js $(APP_DIR)/res/terminal.js
 resources: $(APP_DIR)/res/standard.js $(APP_DIR)/res/standard-web.js $(APP_DIR)/res/LICENSE-STANDARD
 
 clean:
-	rm -f $(ARCH)/wltrace.cfg* $(ARCH)/wlbridge.d $(ARCH)/wlcache.d $(ARCH)/wlbridge.o $(ARCH)/wlcache.o $(ARCH)/wlcache*.inc $(ARCH)/wlmain.o $(ARCH)/wayland.o $(ARCH)/wlmain.d $(ARCH)/wayland.d $(ARCH)/shaders.inc $(OBJS) $(OBJS:.o=.d)
+	rm -f $(ARCH)/resident.o $(ARCH)/resident.d $(ARCH)/resident.inc* $(ARCH)/wltrace.cfg* $(ARCH)/wlbridge.d $(ARCH)/wlcache.d $(ARCH)/wlbridge.o $(ARCH)/wlcache.o $(ARCH)/wlcache*.inc $(ARCH)/wlmain.o $(ARCH)/wayland.o $(ARCH)/wlmain.d $(ARCH)/wayland.d $(ARCH)/shaders.inc $(OBJS) $(OBJS:.o=.d)
 	rm -rf $(NSH_CARGO_DIR) $(APP_DIR)
 
 # An independent executable. Share QuickJS, Taffy and the software widget
 # renderer with nsh, but use Wayland for all window and input operations.
 WL_OBJS = $(filter-out $(ARCH)/main.o $(ARCH)/desktop.o $(ARCH)/bridge.o,$(OBJS)) \
-    $(ARCH)/wlmain.o $(ARCH)/wayland.o $(ARCH)/wlbridge.o $(ARCH)/wlcache.o
+    $(ARCH)/wlmain.o $(ARCH)/wayland.o $(ARCH)/wlbridge.o $(ARCH)/wlcache.o $(ARCH)/resident.o
+$(ARCH)/resident.inc: compiler/resident.cjs res/resident.tsx res/compiler.js
+	@mkdir -p $(dir $@)
+	$(NODE) $< > $@.tmp && mv $@.tmp $@
+$(ARCH)/resident.o: CFLAGS += -I$(ARCH)
+$(ARCH)/resident.o: $(ARCH)/resident.inc ../ewwayd/resident-api.h ../ewwayd/resident-client.h ../ewwayd/app-registry.h ../ewwayd/services.h ../ewwayd/desktop-api.h
 ifeq ($(EW_P5_TRACE),yes)
 $(ARCH)/wayland.o $(ARCH)/wlbridge.o $(ARCH)/wlcache.o: CFLAGS += -DEW_P5_TRACE
 endif

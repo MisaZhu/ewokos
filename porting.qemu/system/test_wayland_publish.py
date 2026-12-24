@@ -33,6 +33,19 @@ class ReleaseTest(unittest.TestCase):
             'mkdir -p sdk/rootfs/$$(dirname $$p); echo app >sdk/rootfs/$$p; '
             'chmod 755 sdk/rootfs/$$p; done\n')
 
+    def test_resident_profile(self):
+        with self.assertRaisesRegex(RuntimeError, 'P15 needs P12'):
+            wl.build(SimpleNamespace(p15='yes', p12='no', nsh='yes'), Path('.'))
+        with self.assertRaisesRegex(RuntimeError, 'P12 needs NSH'):
+            wl.build(SimpleNamespace(p15='yes', p12='yes', nsh='no'), Path('.'))
+        flag = Path('etc/wayland-p15')
+        flag.write_bytes(b'0\n')
+        with self.assertRaisesRegex(RuntimeError, 'invalid P15'):
+            wl.p11_policy(Path('.'), True)
+        flag.write_bytes(b'1\n')
+        with self.assertRaisesRegex(RuntimeError, 'P15 needs P12 selector'):
+            wl.p11_policy(Path('.'), True)
+
     def publish(self, target='wayland'):
         wl.publish(SimpleNamespace(target=target, arch='test', sdk='sdk', make='make', nsh='no'), self.store)
 

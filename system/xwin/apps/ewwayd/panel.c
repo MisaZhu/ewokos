@@ -36,6 +36,16 @@ void panel_tick(uint64_t now) {
 void panel_theme(int enabled) { dark=!!enabled; }
 int panel_dark(void) { return dark; }
 int panel_open(void) { return opened; }
+int panel_history(void) { return opened && history; }
+void panel_show(int notices) {
+    since=kernel_tic_ms(0);
+    progress=spare>=2 ? 0:96;
+    opened=redraw=1;
+    history=!!notices;
+    page=0;
+    if(history) services_read();
+    klog("SHELL_PANEL 1\n");
+}
 void panel_close(void) {
     if(!opened) return;
     opened=history=page=0;
@@ -149,12 +159,7 @@ int panel_mouse(int x,int y) {
     const service_state_t *s=services_get();
     if(y>=0 && y<bar_height() && x>=ui_width()-248-bar_width() && x<ui_width()-248) {
         if(opened) panel_close();
-        else {
-            since=kernel_tic_ms(0);
-            progress=spare>=2 ? 0:96;
-            opened=redraw=1;
-            klog("SHELL_PANEL 1\n");
-        }
+        else panel_show(0);
         return 1;
     }
     if(!opened) return 0;

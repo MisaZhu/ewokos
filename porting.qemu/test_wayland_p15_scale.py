@@ -1,0 +1,114 @@
+"""P15 QMP pointer at each display scale. Reuse P14's private display + DPI disk."""
+import argparse
+import json
+from pathlib import Path
+import re
+import tempfile
+import time
+
+from test_desktop import qmp
+from test_wayland_native import PORT, boot_image
+import test_wayland_p14 as p14
+
+
+def exercise(proc, work, _, timeout):
+    if 'QMP' not in json.loads(proc.stdout.readline()):
+        raise RuntimeError('No QMP greeting')
+    qmp(proc, 'qmp_capabilities')
+    serial = work / 'serial.log'
+    width, height = p14.W, p14.H
+    w, h = ((n*100+args.scale-1)//args.scale for n in (width, height))
+
+    def log():
+        data = serial.read_text(errors='replace')
+        if proc.poll() is not None or re.search(
+                r'panic|P15_(RESTART|INVALID|REJECT|NATIVE|JS_ERROR)|SHELL_EXEC_FAIL|'
+                r'EWWAYD_REJECT|NSH_WL_DISCONNECT|P11_FALLBACK', data):
+            raise RuntimeError('Unexpected guest or resident failure')
+        return data
+
+    def wait(pattern, start=0):
+        deadline = time.monotonic()+timeout
+        while time.monotonic() < deadline:
+            if re.search(pattern, log()[start:]):
+                return
+            time.sleep(.05)
+        raise TimeoutError(pattern)
+
+    def tap(x, y):
+        start = len(log())
+        qmp(proc, 'input-send-event', events=[
+            dict(type='abs', data=dict(axis=axis, value=round(dp*args.scale*32767/(100*size))))
+            for axis, dp, size in [('x', x, width), ('y', y, height)]])
+        time.sleep(.10)
+        for down in (True, False):
+            qmp(proc, 'input-send-event', events=[dict(type='btn', data=dict(button='left', down=down))])
+            time.sleep(.14)
+        return start
+
+    def frame(name):
+        time.sleep(.18)
+        qmp(proc, 'screendump', filename=str(work/(name+'.png')), format='png')
+
+    def search_tap(x, y):
+        start = tap(x, y)
+        wait('P15_ACTION source=8 op=27 ', start)
+        wait(r'P15_FRAME epoch=\d+ overlay=8 ', start)
+
+    wait(f'SHELL_READY {width}x{height}')
+    wait(f'WL_DPI scale={args.scale} ')
+    wait('P15_READY modules=255 ')
+    frame('desktop')
+    # The compact menu is on the logo. At 640dp the layout occupies x=146.
+    wait(r'P15_FRAME epoch=\d+ overlay=8 ', tap(160 if w >= 976 else 24, 22))
+    search_tap(w//2+206, 91)
+    frame('keyboard')
+    cap = max(1, min(8, (h-56-138-138)//52))
+    for ch in 'calc':
+        row, letters = next((i, text) for i, text in enumerate(('qwertyuiop', 'asdfghjkl', 'zxcvbnm'))
+                            if ch in text)
+        search_tap(w//2+(letters.index(ch)-(len(letters)-1)/2)*54, 56+72+52*cap+54+46*row+24)
+    frame('filtered')
+    start = tap(w//2-100, 154)
+    wait('P15_ACTION source=8 op=1 arg=2', start)
+    wait('P11_READY key=calc ', start)
+    frame('calculator')
+    start = tap(w//2-35, h-50)
+    wait('P15_ACTION source=0 op=1 arg=1', start)
+    wait('P11_READY key=notes ', start)
+    frame('notes')
+    for _ in range(2):
+        wait('P15_ACTION source=0 op=1 arg=2', tap(w//2+35, h-50))
+    frame('returned')
+    for pattern in ('P15_START ', 'P15_READY ', 'P11_START key=calc\n', 'P11_START key=notes\n',
+                    'SHELL_WINDOW 1 1 ', 'SHELL_WINDOW 0 1 '):
+        if log().count(pattern) != 1:
+            raise RuntimeError('Unexpected instance count for '+pattern)
+    print(f'PASS {width}x{height} {args.scale}% resident, pointer search, launch, Dock and dedup', flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--kernel', type=Path, default=PORT/'kernel/kernel8.img')
+    parser.add_argument('--image', type=Path, default=PORT/'system/root_aarch64_wayland.img')
+    parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--scale', type=int, choices=[100, 150, 200])
+    parser.add_argument('--compact', action='store_true')
+    parser.add_argument('--hvf', action='store_true')
+    parser.add_argument('--timeout', type=int, default=30)
+    args = parser.parse_args()
+    if args.compact and args.scale not in (None, 200):
+        parser.error('--compact requires 200%')
+    cases = [(1280, 900, 200)] if args.compact else [(2560, 1600, n) for n in (100, 150, 200)]
+    if args.scale:
+        cases = [case for case in cases if case[-1] == args.scale]
+    elif not args.compact:
+        cases.append((1280, 900, 200))
+    output = args.output
+    args.inject = None
+    for p14.W, p14.H, args.scale in cases:
+        args.output = output/f'{p14.W}x{p14.H}-{args.scale}'
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            disk = p14.private_disk(args, work)
+            boot_image(args, work, exercise, disk, snapshot=False)

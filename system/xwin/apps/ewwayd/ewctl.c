@@ -110,7 +110,37 @@ static int space_command(int argc,char **argv) {
     return rc==1 ? 0:1;
 }
 
+static int modules(int argc,char **argv) {
+    static const char *const names[]={
+        "bar","dock","spaces","launcher","overview","control","notices","osd"
+    };
+    if(argc==2 && !strcmp(argv[1],"modules")) {
+        module_info_t info;
+        if(desktop_exchange(DESK_MODULES,0,NULL,&info,sizeof(info))!=1) {
+            printf("EWCTL modules unavailable\n");
+            return 1;
+        }
+        printf("EWCTL modules requested=%u active=%u\n",info.requested,info.active);
+        for(unsigned i=0;i<8;i++)
+            printf("%s %s\n",names[i],info.active&(1u<<i) ? "resident":
+                   info.requested&(1u<<i) ? "fallback":"native");
+        return 0;
+    }
+    if(argc==4 && !strcmp(argv[1],"module")) {
+        unsigned mask=!strcmp(argv[2],"all") ? 255:0;
+        for(unsigned i=0;i<8;i++) if(!strcmp(argv[2],names[i])) mask=1u<<i;
+        int on=!strcmp(argv[3],"on");
+        if(!mask || (!on && strcmp(argv[3],"off"))) return 2;
+        int rc=desktop_action(DESK_MODULE,mask|(on<<8));
+        printf("EWCTL module %s %s %s\n",argv[2],argv[3],rc==1 ? "accepted":"rejected");
+        return rc==1 ? 0:1;
+    }
+    return 2;
+}
+
 int main(int argc,char **argv) {
+    int module=modules(argc,argv);
+    if(module!=2) return module;
     desktop_state_t s;
     if(argc==2 && !strcmp(argv[1],"list")) {
         if(desktop_call(DESK_LIST,0,&s)!=1) {
@@ -148,6 +178,7 @@ int main(int argc,char **argv) {
     int result=space_command(argc,argv);
     if(result!=2) return result;
     printf("usage: ewctl list | watch | {launch|focus|new-window|pin|unpin} APP\n"
+           "       ewctl modules | module {bar|dock|spaces|launcher|overview|control|notices|osd|all} on|off\n"
            "       ewctl layout [floating|tile|scroll|smart] | float | step next|prev\n"
            "       ewctl {workspace|move|spaces} N | {swap|direction} left|up|right|down\n"
            "       ewctl rename N NAME | assign APP N (0 clears assignment)\n");

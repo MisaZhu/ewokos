@@ -4,7 +4,7 @@ import { Page, Button, Label, Row, Card, tr } from "./ui";
 
 const call=(globalThis as any).nativeDaily;
 const enabled=!!(globalThis as any).p12Active;
-const display=signal(false),draft=signal(enabled?call("dpi"):3111),message=signal("");
+const display=signal(enabled && !!(globalThis as any).p15Fonts),draft=signal(enabled?call("dpi"):3111),message=signal("");
 function choose(place:number,n:number) {
   draft.set(draft()+(n-Math.floor(draft()/place)%10)*place);
   message.set("");
@@ -54,6 +54,7 @@ function App() {
   const values=signal([-1,-1,-1,0]),initial=signal<number[]|null>(null);
   function refresh() {
     const next=call("query");
+    if(enabled && next[4])display.set(true);
     if(next[0]>=0&&!initial()) initial.set(next);
     if(next.join()!==values().join()) values.set(next);
   }

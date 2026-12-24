@@ -32,6 +32,7 @@ static graph_t *image;
 static int preview_dirty;
 extern void p12_preview_closed(void);
 static char paste[2048];
+static int fonts_requested;
 static int current[4]={-1,-1,-1,0};
 static void status(const char *s) { snprintf(message,sizeof(message),"%s",s); }
 static int previous_char(const char *s,int i) {
@@ -159,7 +160,8 @@ void p11_daily_settings(const ewwl_event_t *e) {
     current[0]=e->dark;
     current[1]=e->volume;
     current[2]=e->brightness;
-    current[3]=e->brightness_control;
+    current[3]=e->brightness_control&1;
+    if(e->brightness_control&2) fonts_requested=1;
 }
 int p11_daily_blit(graph_t *canvas,const ewwl_rect_t *damage,unsigned count,
                    int force,grect_t *area) {
@@ -353,6 +355,10 @@ static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,co
         if(!strcmp(op,"query")) ewwl_settings(p11_window(),-1,0);
         JSValue a=JS_NewArray(ctx);
         for(int i=0;i<4;i++) JS_SetPropertyUint32(ctx,a,i,JS_NewInt32(ctx,current[i]));
+        if(fonts_requested && !strcmp(op,"query")) {
+            fonts_requested=0;
+            JS_SetPropertyUint32(ctx,a,4,JS_TRUE);
+        }
         return a;
     }
     if(mode==CALENDAR) {

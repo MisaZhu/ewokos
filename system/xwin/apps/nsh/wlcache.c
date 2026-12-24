@@ -118,9 +118,12 @@ void nsh_cache_init(JSContext *ctx,JSValueConst global,const char *dir) {
     JS_SetPropertyStr(ctx,global,"nativeTSX",JS_NewCFunction(ctx,cached,"nativeTSX",2));
 }
 
+JSValue nsh_runtime_core(JSContext *ctx) {
+    return JS_Eval(ctx,(const char*)runtime_js,sizeof(runtime_js)-1,
+                   "/apps/nsh/res/runtime.js",JS_EVAL_TYPE_GLOBAL);
+}
 JSValue nsh_runtime(JSContext *ctx) {
-    JSValue result=JS_Eval(ctx,(const char*)runtime_js,sizeof(runtime_js)-1,
-                           "/apps/nsh/res/runtime.js",JS_EVAL_TYPE_GLOBAL);
+    JSValue result=nsh_runtime_core(ctx);
     if(JS_IsException(result)) return result;
     JS_FreeValue(ctx,result);
     return JS_Eval(ctx,(const char*)desktop_js,sizeof(desktop_js)-1,
