@@ -44,58 +44,9 @@ void p11_daily_document(const char *path) {
 static int fonts_requested;
 static int current[4]={-1,-1,-1,0};
 static void status(const char *s) { snprintf(message,sizeof(message),"%s",s); }
-static int previous_char(const char *s,int i) {
-    if(i>0) --i;
-    while(i>0 && (s[i]&192)==128) --i;
-    return i;
-}
-
+static int paste_slot=-1;
 #include "daily-pty.inc"
 
-static void append(unsigned char ch) {
-    if(ch==27) { escape=1; return; }
-    if(escape) {
-        if(escape==1 && ch=='[') escape=2;
-        else if(escape==1 || ch>=64) escape=0;
-        return;
-    }
-    if(ch==8) { used=previous_char(output,used); output[used]=0; return; }
-    if(ch=='\t') ch=' ';
-    if(ch<' ' && ch!='\n') return;
-    if(used+1>=(int)sizeof(output)) {
-        int cut=8192;
-        while(cut<used && (output[cut]&0xc0)==0x80) cut++;
-        memmove(output,output+cut,used-cut);
-        used-=cut;
-    }
-    output[used++]=ch;
-    output[used]=0;
-}
-static int private_input;
-static int terminal_tick(const char *line) {
-    if(slave<0) return 0;
-    proto_t in,out;
-    PF->init(&in);
-    PF->init(&out);
-    if(line) PF->add(&in,line,strlen(line));
-    int ok=!dev_cntl_by_pid(driver,MASTER_IO,&in,&out);
-    int n=0;
-    const char *buf=proto_read(&out,&n);
-    if(ok && buf && n>0) {
-        if(!private_input) {
-            for(int j=0;j<n;j++) append(buf[j]);
-            updated=1;
-        }
-    } else if(child>0 && waitpid(child,NULL,WNOHANG)==child) {
-        child=-1;
-        klog("DAILY_SHELL_REAPED\n");
-        terminal_close();
-        exited=1;
-    }
-    PF->clear(&in);
-    PF->clear(&out);
-    return ok;
-}
 void p11_daily_finish(void) {
     for(int i=0;i<TAB_LIMIT;i++) {
         free(tabs[i].original);
@@ -105,21 +56,7 @@ void p11_daily_finish(void) {
     document=NULL;
     if(image) graph_free(image);
     image=NULL;
-    if(slave>=0) dev_cntl_by_pid(driver,MASTER_END,NULL,NULL);
-    /* EOF lets an idle shell exit normally. Bound teardown for a long
-     * foreground command. The kernel stops attached descendants when
-     * the parent exits, without risking signalling an already reused pid. */
-    for(int i=0;child>0 && i<50;i++) {
-        int pid=waitpid(child,NULL,WNOHANG);
-        if(pid==child) {
-            child=-1;
-            klog("DAILY_SHELL_REAPED\n");
-            break;
-        }
-        if(pid<0 && errno!=EINTR) break;
-        usleep(10000);
-    }
-    terminal_close();
+    for(int slot=0;slot<PTY_LIMIT;slot++) terminal_close(&sessions[slot]);
 }
 int p11_daily_close(void) {
     if(changed) closing=1;
@@ -128,12 +65,13 @@ int p11_daily_close(void) {
 int p11_daily_paste(const char *text) {
     if(!text) {
         waiting=0;
-        paste[0]=0;
+        paste_slot=-1;
+        memset(paste,0,sizeof(paste));
         return 0;
     }
     if(!waiting) return 0;
     waiting=0;
-    snprintf(paste,sizeof(paste),"%s",text);
+    if(paste_slot!=-2) snprintf(paste,sizeof(paste),"%s",text);
     return 1;
 }
 void p11_daily_settings(const ewwl_event_t *e) {
@@ -444,35 +382,6 @@ static JSValue request(JSContext *ctx,int mode,const char *op,const char *arg,co
         *paste=0;
         return s;
     }
-    if(mode==TERMINAL) {
-        if(!strcmp(op,"start") && child<0 && !exited) {
-            terminal_start(atoi(arg),atoi(value));
-            return JS_NewBool(ctx,child>0);
-        }
-        if(!strcmp(op,"resize")) return JS_NewBool(ctx,resize_pty(atoi(arg),atoi(value)));
-        if(!strcmp(op,"run")) {
-            if(strlen(arg)>1023 || strpbrk(arg,"\r\n")) return JS_FALSE;
-            char line[1025];
-            snprintf(line,sizeof(line),"%s\n",arg);
-            return JS_NewBool(ctx,terminal_tick(line));
-        }
-        if(!strcmp(op,"send") && strlen(arg)<=1024) return JS_NewBool(ctx,terminal_tick(arg));
-        if(!strcmp(op,"private")) {
-            /* A raw shell can echo even when ECHO is disabled. Discard
-             * output, including queued echo, while the user opts out. */
-            if(private_input) for(int i=0;i<4;i++) terminal_tick(NULL);
-            private_input=*arg=='1';
-            used=escape=0;
-            memset(output,0,sizeof(output));
-            return JS_TRUE;
-        }
-        if(!strcmp(op,"clear")) { used=0; *output=0; updated=1; }
-        terminal_tick(NULL);
-        if(exited || *message) return JS_FALSE;
-        if(!updated) return JS_NULL;
-        updated=0;
-        return JS_NewString(ctx,output);
-    }
     if(mode==DOCUMENTS) {
         if(!strcmp(op,"dirty")) {
             changed=*arg=='1';
@@ -519,5 +428,9 @@ void p11_daily_install(JSContext *ctx,JSValueConst global,const char *key) {
     else return;
     const char *h=getenv("HOME");
     snprintf(home,sizeof(home),"%s",h && *h=='/' ? h:"/home/misa");
+    if(mode==TERMINAL) {
+        JS_SetPropertyStr(ctx,global,"nativePty",JS_NewCFunction(ctx,pty_call,"nativePty",4));
+        return;
+    }
     JS_SetPropertyStr(ctx,global,"nativeDaily",JS_NewCFunctionMagic(ctx,daily,"nativeDaily",0,JS_CFUNC_generic_magic,mode));
 }

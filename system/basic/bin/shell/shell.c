@@ -469,6 +469,11 @@ int main(int argc, char* argv[]) {
 
     int argind = has_c ? argc : doargs(argc, argv);
 
+    /* A closed graphical PTY is not an Enter key. Consume the opt-in
+     * here so it never changes the behaviour of scripts or child shells. */
+    bool discard_partial = getenv("EW_PTY_DISCARD_PARTIAL") != NULL;
+    if(discard_partial)
+        unsetenv("EW_PTY_DISCARD_PARTIAL");
     int fd_in = 0;
     if(!has_c && argind < argc) {
         fd_in = open(argv[argind], O_RDONLY);
@@ -509,7 +514,7 @@ int main(int argc, char* argv[]) {
         }
 
         int gets_res = cmd_gets(fd_in, cmdstr);
-        if(gets_res != 0 && cmdstr->len == 0)
+        if(gets_res != 0 && (cmdstr->len == 0 || (discard_partial && !_script_mode)))
             break;
 
         char* cmd = cmdstr->cstr;
