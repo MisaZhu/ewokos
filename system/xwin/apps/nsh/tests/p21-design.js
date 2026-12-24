@@ -50,7 +50,26 @@ tap("Notifications");
 assert(button("Show badges").props.onPress);
 tap("Add");
 assert(nodes.some(n=>n.label==="Level · 47%"));
+function chord(code) {
+  assert.equal(keyEvent(code,true),false);
+  assert.equal(keyEvent(code,false),false);
+  draw();
+}
+tap("Restore");
+assert(nodes.dialog && button("OK"));
+tap("Close"); // A stale native target behind the dialog is rejected.
+assert(!globalThis.closed);
+chord(27);
+assert(!nodes.dialog);
+tap("Save");chord(9);chord(13);
+assert(!nodes.dialog && !button("Saved in memory"));
 tap("Save");tap("Confirm");
+assert(button("Saved in memory"));
+tap("Add");
+assert(nodes.some(n=>n.label==="Level · 52%"));
+tap("Restore");
+assert(nodes.some(n=>n.label==="Level · 47%"));
+tap("Save");chord(13);
 assert(button("Saved in memory"));
 tap("Lists");tap("Go to");tap("Files");
 tap("Search");tap("Home");
