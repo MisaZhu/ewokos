@@ -47,7 +47,12 @@ static void status(const char *s) { snprintf(message,sizeof(message),"%s",s); }
 static int paste_slot=-1;
 #include "daily-pty.inc"
 
+static int utf8(const unsigned char *);
+#include "p27-files.inc"
+#include "p27-files-js.inc"
+
 void p11_daily_finish(void) {
+    file_stop(1);
     for(int i=0;i<TAB_LIMIT;i++) {
         free(tabs[i].original);
         tabs[i].original=NULL;
@@ -191,6 +196,7 @@ static JSValue recent(JSContext *ctx,const char *add) {
     struct stat st;
     int len=snprintf(file,sizeof(file),"%s/.wlnsh-recent",home);
     if(len<1 || len>=MAXPATH) return JS_NULL;
+    if(file_manager && !files_home_ok)return JS_NULL;
     int create=lstat(file,&st)!=0;
     if(!create && (!S_ISREG(st.st_mode) || st.st_uid!=getuid() ||
                    (st.st_mode&077) || st.st_size<0 || st.st_size>=(int)sizeof(buf))) return JS_NULL;
@@ -266,6 +272,14 @@ static JSValue files(JSContext *ctx,const char *op,const char *name,const char *
         return JS_TRUE;
     }
     if(*name!='/' || strlen(name)>=MAXPATH) return JS_NULL;
+    if(file_manager) {
+        struct stat st;
+        int writing=!strcmp(op,"save") || !strcmp(op,"mkdir");
+        if(writing && (job || !file_path(name,1,1,&st) ||
+           (!lstat(name,&st) && (!S_ISREG(st.st_mode) || st.st_uid!=getuid()))))
+            return !strcmp(op,"save") ? JS_NewString(ctx,"Use a writable file inside your home folder"):JS_FALSE;
+        if(!writing && !file_path(name,0,0,&st))return JS_NULL;
+    }
     if(!strcmp(op,"list")) {
         DIR *d=opendir(name);
         if(!d) return JS_NULL;
@@ -428,6 +442,7 @@ void p11_daily_install(JSContext *ctx,JSValueConst global,const char *key) {
     else return;
     const char *h=getenv("HOME");
     snprintf(home,sizeof(home),"%s",h && *h=='/' ? h:"/home/misa");
+    if(!strcmp(key,"files"))file_install(ctx,global);
     if(mode==TERMINAL) {
         JS_SetPropertyStr(ctx,global,"nativePty",JS_NewCFunction(ctx,pty_call,"nativePty",4));
         return;
