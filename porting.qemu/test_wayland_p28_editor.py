@@ -76,7 +76,7 @@ def exercise(proc, work, _, timeout):
     s.wait('DAILY_SAVED verified=1',s.key('ctrl','s'))
     tap(1248,26)
     s.shot('menu')
-    start = tap(526,335)
+    start = tap(526,411)  # sixth action row, measured from the client origin
     tap(527,72)
     s.key('end')
     s.key('z')
