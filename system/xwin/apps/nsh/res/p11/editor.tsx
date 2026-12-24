@@ -156,7 +156,11 @@ function run(op){
   if(op==="new")return add();
   if(op==="drop")return closeTab();
   if(op==="auto"){auto.set(!auto());return notify(auto()?tr("Auto-save · named files","自动保存 · 仅已命名文件"):tr("Auto-save off","已关闭自动保存"));}
-  if(op==="find"){search.set(true);return;}
+  if(op==="find"){
+    search.set(true);
+    setTimeout(()=>{if(search()&&!dialog())globalThis.nshEdit?.("find","focus");},50);
+    return;
+  }
   if(op==="copy")return notify(call("copy",edit("copy")??t.text)?tr("Copied","已复制"):tr("Empty or too long","为空或过长"));
   if(op==="paste"){if(call("paste"))pasting=t;else notify(tr("Clipboard unavailable","剪贴板不可用"));return;}
   if(op==="saveas"||op==="open")return show(op==="saveas"?"save":"open");
@@ -273,7 +277,8 @@ function App(){
         <Row style={{flex:1,gap:2}}>
           {tabs().slice(start,start+slots).map(a=><Button key={a.id} primary={a===t} label={title(a)} onPress={()=>change(a)}
             style={{flex:1,height:44,paddingHorizontal:6,borderWidth:0,borderRadius:4,backgroundColor:a===t?c.editor_bg:c.panel}}>
-            <Label text={(changed(a)?"● ":"")+title(a)} style={{...one,flex:1,color:a===t?c.accent:c.muted}}/>
+            {changed(a)&&<View style={{width:8,height:8,borderRadius:4,backgroundColor:c.accent,pointerEvents:"none"}}/>}
+            <Label text={title(a)} style={{...one,flex:1,color:a===t?c.accent:c.muted}}/>
           </Button>)}
           {tabs().length>slots&&icon("right",tr("Next tab","下一标签"),()=>shortcut({key:"tab"}))}
         </Row>
