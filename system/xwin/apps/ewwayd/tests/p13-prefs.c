@@ -31,7 +31,9 @@ static int file_info(const char *path,struct stat *st) {
 #define EW_PREFS_HOST_TEST
 #define getuid() 100
 #define stat(path,st) file_info(path,st)
+#define lstat(path,st) file_info(path,st)
 #include "../prefs.h"
+#undef lstat
 #undef stat
 #undef getuid
 
@@ -40,9 +42,45 @@ static void put(const char *file,const char *text) {
     assert(f && fputs(text,f)>=0 && !fclose(f));
 }
 
+static void check_spaces(void) {
+    const char *path=".ewwayd-spaces-v1";
+    static space_record_t saved,readback;
+    saved.prefs.count=4;
+    saved.prefs.mode[1]=3;
+    saved.prefs.ratio[1]=560;
+    assert(!space_save(&saved) && !memcmp(saved.version,"WS1:",4));
+    assert(!space_load(&readback) && !memcmp(&readback,&saved,sizeof(saved)));
+    saved.nested[1][0][2]=615;
+    saved.nested[3][7][31]=100;
+    assert(!space_save(&saved) && !memcmp(saved.version,"WS2:",4));
+    assert(!space_load(&readback) && !memcmp(&readback,&saved,sizeof(saved)));
+    wrong_owner=1;
+    assert(space_load(&readback)<0 && space_save(&saved)<0);
+    wrong_owner=0;
+    saved.prefs.count=3;
+    assert(space_save(&saved)<0);
+    saved.prefs.count=4;
+    saved.nested[1][0][2]=901;
+    assert(space_save(&saved)<0);
+    int fd=open(path,O_WRONLY);
+    assert(fd>=0 && write(fd,&saved,sizeof(saved))==sizeof(saved));
+    assert(space_load(&readback)<0);
+    saved.nested[1][0][2]=615;
+    assert(pwrite(fd,&saved,sizeof(saved),0)==sizeof(saved));
+    assert(pwrite(fd,"WS1:",4,0)==4 && space_load(&readback)<0);
+    assert(pwrite(fd,"WS2:",4,0)==4 && !space_load(&readback));
+    assert(!ftruncate(fd,WS1_BYTES) && !close(fd) && space_load(&readback)<0);
+    memset(saved.nested,0,sizeof(saved.nested));
+    assert(!space_save(&saved) && !space_load(&readback));
+    assert(!memcmp(readback.version,"WS1:",4) && !readback.nested[1][0][2]);
+    assert(!unlink(path));
+    puts("PASS WS1 and WS2 divider migration, invalid sizes, versions, owners and ratios");
+}
+
 int main(void) {
     const char *native=".ewwayd-native-shell",*v1=".ewwayd-shell-v1",*v2=".ewwayd-shell-v2";
     assert(mkdtemp(home) && !chdir(home));
+    check_spaces();
     assert(!prefs_native_shell() && prefs_load()==-1);
     put(v1,"EW1:11110001\n");
     assert(prefs_load()==0x1000f);

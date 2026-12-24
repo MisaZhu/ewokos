@@ -24,14 +24,14 @@ function connect() {
 function App() {
   setInterval(() => update(), 2500);
   const state = model();
-  return <Page title={tr("Network", "网络")}>
+  return <Page compactBelow={400} title={tr("Network", "网络")}>
     <Row>
       <Label text={state.state} style={{flex:1}} />
       <Button label={tr("Rescan", "重新扫描")} onPress={() => update(1)} />
     </Row>
     <Label muted text={state.address} />
     <Row>
-      <Field masked value={password()} onChange={password.set} style={{flex:1}}
+      <Field testID="network-password" masked value={password()} onChange={password.set} style={{flex:1}}
         placeholder={selected() ? tr("Passphrase", "密码") : tr("Choose a network", "请选择网络")} />
       <Button primary disabled={!selected()} label={tr("Connect", "连接")} onPress={connect} />
     </Row>

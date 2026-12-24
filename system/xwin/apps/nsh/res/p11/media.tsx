@@ -43,9 +43,9 @@ function App() {
   const elapsed=movie() ? position() : pcm()?.position;
   const length=movie() ? duration() : pcm()?.length;
   const width=Math.max(1,Math.floor(Math.min(bounds().width,bounds().height*aspect())));
-  return <Page title={tr("Media","媒体")}>
+  return <Page compactBelow={420} title={tr("Media","媒体")}>
     <Row>
-      <Field style={{flex:1}} value={path()} onChange={path.set} onSubmit={() => openFile(path())} placeholder={tr("Local WAV or MP4","本地 WAV 或 MP4 文件")} />
+      <Field testID="media-path" style={{flex:1}} value={path()} onChange={path.set} onSubmit={() => openFile(path())} placeholder={tr("Local WAV or MP4","本地 WAV 或 MP4 文件")} />
       <Button primary label={tr("Open","打开")} onPress={() => openFile(path())} />
     </Row>
     <Row>

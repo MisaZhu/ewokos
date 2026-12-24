@@ -1,5 +1,6 @@
 #include "wm.h"
 #include "shell.h"
+#include "services.h"
 #include "native.h"
 #include "chrome.h"
 #include "app-layout.h"
@@ -11,7 +12,9 @@ int wm_spaces=4,wm_modes[WM_SPACES],wm_ratios[WM_SPACES];
 /* Activation changes z-order, never the order of the leaves. */
 static peer_t *order[CLIENTS];
 static int total;
-static int nested[WM_SPACES][CLIENTS][CLIENTS],scroll[WM_SPACES][CLIENTS];
+_Static_assert((int)WM_SPACES==(int)SPACE_COUNT && (int)CLIENTS==(int)SPACE_CUTS,
+               "workspace record dimensions must match the layout tree");
+static int scroll[WM_SPACES][CLIENTS];
 typedef struct {
     branch_t branch;
     int primary,head;
@@ -122,7 +125,8 @@ static void arrange(int head,peer_t *target) {
     tree.smart=mode==WM_SMART;
     if(mode==WM_SCROLL || (tree.smart && n>4)) columns(head,n,active,area);
     else {
-        memcpy(tree.ratio,nested[wm_space][head],sizeof(tree.ratio));
+        for(int i=0;i<n;i++)
+            tree.ratio[i]=shell_layout.nested[wm_space][head][i];
         tree.ratio[tree.smart && n==4 ? 2:1]=wm_ratios[wm_space];
         split_build(&tree,0,n,area,0);
         for(int j=0;j<tree.count;j++) handles[handle_count++]=(divider_t){tree.branches[j],!j,head};
@@ -145,6 +149,7 @@ static void arrange(int head,peer_t *target) {
         hide_tab(p,hidden);
         c->tab_count=a<0 ? 0:b-a;
         c->tab_index=i-a;
+        c->tab_group=a;
         c->tab_hidden=hidden;
         c->tile=tile;
         if(!hidden && (c->mode==WM_NORMAL || c->mode==WM_TILED) &&
@@ -158,7 +163,7 @@ void wm_reflow(peer_t *reveal) {
     if(!shell_enabled()) return;
     int heads=1;
 #ifndef EWWAYD_LEGACY
-    if(native_mode) heads=split_clamp(native_count(),1,CLIENTS);
+    if(native_mode) heads=split_clamp(native_count(),1,SPACE_OUTPUTS);
 #endif
     handle_count=0;
     wm_divider_cancel();
@@ -214,7 +219,7 @@ int wm_set_spaces(int count) {
     for(int j=count;j<wm_spaces;j++) {
         wm_modes[j]=WM_FLOAT;
         wm_ratios[j]=0;
-        memset(nested[j],0,sizeof(nested[j]));
+        memset(shell_layout.nested[j],0,sizeof(shell_layout.nested[j]));
         memset(scroll[j],0,sizeof(scroll[j]));
     }
     wm_spaces=count;
@@ -260,7 +265,10 @@ static int step(int delta,int swap,int tabs) {
         peer_t *q=order[(start+total+(delta>0 ? j:-j))%total];
         connection_t *c=q->conn;
         if(c->workspace!=wm_space || c->parent || c->minimized) continue;
-        if(tabs && (!p || c->tab_count<2 || memcmp(&p->conn->tile,&c->tile,sizeof(c->tile)))) continue;
+        /* Bounds may differ within one group due to client limits or
+         * keyboard insets. The identity is local to its output. */
+        if(tabs && (!p || c->tab_count<2 || p->conn->layout_head!=c->layout_head ||
+                    p->conn->tab_group!=c->tab_group)) continue;
         if(!tabs && wm_modes[wm_space] && c->mode!=WM_TILED && !c->tab_hidden) continue;
         return navigate(p,q,swap);
     }
@@ -335,10 +343,10 @@ int wm_divider_drag(int x,int y,int down) {
         dragging=0;
         int ratio=split_clamp((preview*1000+span(b)/2)/span(b),100,900);
         if(moving.primary) wm_ratios[wm_space]=ratio;
-        else nested[wm_space][moving.head][b.cut]=ratio;
+        else shell_layout.nested[wm_space][moving.head][b.cut]=ratio;
         klog("P14_RATIO space=%d ratio=%d\n",wm_space+1,ratio);
         wm_reflow(focus);
-        if(moving.primary) shell_save_layout();
+        shell_save_layout();
     }
     return 1;
 }

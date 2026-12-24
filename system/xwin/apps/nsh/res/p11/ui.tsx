@@ -27,11 +27,11 @@ export function Card({children,style={}}) {
   return <View class="transition-colors duration-150" style={{padding:12,borderRadius:12,
     backgroundColor:colors().panel,gap:8,...style}}>{children}</View>;
 }
-export function Page({title,children,style={}}) {
-  const narrow=signal(false),short=windowSize().height<320;
+export function Page({title,children,style={},compactBelow=320}) {
+  const narrow=signal(false),short=windowSize().height<compactBelow;
   return <View onLayout={e=>{const small=e.bounds.size.width<420;if(small!==narrow())narrow.set(small);}}
     style={{flex:1,padding:short||narrow()?8:12,gap:short?5:8,backgroundColor:colors().bg,...style}}>
-    {!short&&<Label size={narrow()?18:22} text={title}/>}
+    {!short&&<Label key="page-title" size={narrow()?18:22} text={title}/>}
     {children}
   </View>;
 }

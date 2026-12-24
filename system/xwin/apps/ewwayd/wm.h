@@ -4,6 +4,7 @@
 extern peer_t *wm_stack[CLIENTS];
 extern int wm_count, wm_space, wm_overview;
 
+void wm_layers(peer_t **layers);
 peer_t *wm_modal(peer_t *p);
 void wm_insert(peer_t *p);
 void wm_remove(peer_t *p);

@@ -21,7 +21,7 @@ function App() {
       <Button label={tr("Paste","粘贴")} onPress={paste}/>
       <Label muted style={{flex:1,numberOfLines:1}} text={message()}/>
     </Row>
-    <Field multiline value={text()} placeholder={tr("Start typing...","开始输入…")} onChange={v=>{text.set(v);message.set("");}} style={{flex:1,fontSize:17}}/>
+    <Field testID="notes-text" multiline value={text()} placeholder={tr("Start typing...","开始输入…")} onChange={v=>{text.set(v);message.set("");}} style={{flex:1,fontSize:17}}/>
     {windowSize().height>=260&&<Label muted text={tr("Ctrl + Space   Pinyin","Ctrl + Space   拼音")}/>}
   </Page>;
 }

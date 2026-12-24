@@ -2189,6 +2189,14 @@
       const old=previousInputs.get(inputId);
       if(old && nodes[inputId]?.identity!==old.identity){
         const matches=nodes.filter(n=>n.type===old.type && n.identity===old.identity);
+        // A compact toolbar or a hidden title moves the editor to another
+        // paint slot. Preserve its pending IME replies and selection only
+        // on resize, for a uniquely identified, unchanged controlled field.
+        if(!previous && matches.length===1 && previousInputs.size===1 &&
+           old.type==="Input" && old.props.testID && old.props.value!=null &&
+           old.value===matches[0].value && old.props.masked===matches[0].props.masked &&
+           tree.editorKey===inputId+":"+old.identity)
+          tree.editorKey=matches[0].id+":"+old.identity;
         inputId=matches.length===1?matches[0].id:-1;
       }
       previousInputs=null;

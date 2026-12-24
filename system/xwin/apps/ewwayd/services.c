@@ -67,11 +67,11 @@ static const sample_t unavailable={.battery=-1,.charging=-1,.volume=-1,.brightne
  * Independent control slots coalesce slider motion. Zero means no request. */
 typedef struct {
     int ready,stop,request[4],spaces_ready;
-    space_prefs_t spaces;
+    space_record_t spaces;
     sample_t sample;
 } channel_t;
 static channel_t *channel;
-static space_prefs_t latest;
+static space_record_t latest;
 static int pending_spaces;
 
 /* Only the compositor updates latest. While the worker owns the shared
@@ -311,7 +311,8 @@ static void *collect(void *arg) {
             break;
         }
         if(__atomic_load_n(&page->spaces_ready,__ATOMIC_ACQUIRE)) {
-            space_prefs_t prefs=page->spaces;
+            static space_record_t prefs;
+            prefs=page->spaces;
             __atomic_store_n(&page->spaces_ready,0,__ATOMIC_RELEASE);
             if(!space_save(&prefs)) klog("P14_PREFS_SAVED\n");
             else s.failed=PREFS;
@@ -421,8 +422,8 @@ static int adjust(int op,int percent) {
     return 0;
 }
 
-int services_save_spaces(const space_prefs_t *value) {
-    if(!channel || next_reap || !space_valid(value)) return -1;
+int services_save_spaces(const space_record_t *value) {
+    if(!channel || next_reap || !space_valid(&value->prefs)) return -1;
     latest=*value;
     pending_spaces=1;
     send_spaces();
@@ -448,7 +449,7 @@ void services_init(const char *exe) {}
 void services_child_close(void) {}
 void services_finish(void) {}
 int services_save(unsigned value) { return -1; }
-int services_save_spaces(const space_prefs_t *value) { return -1; }
+int services_save_spaces(const space_record_t *value) { return -1; }
 int services_set_volume(int percent) { return -1; }
 int services_set_brightness(int percent) { return -1; }
 #endif

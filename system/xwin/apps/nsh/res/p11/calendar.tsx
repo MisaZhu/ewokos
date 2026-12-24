@@ -17,7 +17,7 @@ function App() {
   const y=year-1;
   const start=(1+y+Math.floor(y/4)-Math.floor(y/100)+Math.floor(y/400)+lengths.slice(0,m).reduce((a,b)=>a+b,0))%7;
   const selected=Math.min(lengths[m],day());
-  return <Page title={tr("Calendar","日历")}>
+  return <Page compactBelow={525} title={tr("Calendar","日历")}>
     <Row>
       <Button label="<" onPress={()=>month.update(v=>Math.max(12,v-1))}/>
       <Label size={18} text={year+" / "+(m+1)+" / "+selected} style={{flex:1}}/>

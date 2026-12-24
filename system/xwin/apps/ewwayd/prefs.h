@@ -85,13 +85,11 @@ static inline int prefs_save(unsigned value) {
     return n==sizeof(data)-1 && prefs_read(path,2)==(int)value ? 0:-1;
 }
 
-#include "desktop-api.h"
-/* WS1 is separate from pins/theme and DPI. No window identity or state is
- * restored. The complete fixed-width record is validated before use. */
-typedef struct {
-    char version[4];
-    space_prefs_t prefs;
-} space_record_t;
+#include "services.h"
+#include <stddef.h>
+/* WS2 appends per-output ratios to the WS1 prefix. No app content,
+ * client identity, or restore commands are persisted. */
+enum { WS1_BYTES=offsetof(space_record_t,nested) };
 
 static inline int space_name_valid(const char name[SPACE_NAME]) {
     const unsigned char *p=(const unsigned char *)name,*end=p+SPACE_NAME;
@@ -126,33 +124,51 @@ static inline int space_path(char path[96]) {
     return n>0 && n<96 ? 0:-1;
 }
 
-static inline int space_load(space_prefs_t *s) {
+/* Return the shortest compatible format or reject the entire snapshot.
+ * Cut zero is reserved. Retired spaces cannot retain hidden preferences. */
+static inline int space_bytes(const space_record_t *r) {
+    if(!space_valid(&r->prefs)) return -1;
+    int bytes=WS1_BYTES;
+    for(unsigned i=0;i<SPACE_COUNT;i++)
+        for(int h=0;h<SPACE_OUTPUTS;h++)
+            for(int j=0;j<SPACE_CUTS;j++) {
+                unsigned v=r->nested[i][h][j];
+                if(!v) continue;
+                if(i>=r->prefs.count || !j || v<100 || v>900) return -1;
+                bytes=sizeof(*r);
+            }
+    return bytes;
+}
+
+static inline int space_load(space_record_t *r) {
     struct stat st;
     char path[96];
-    space_record_t r;
     if(space_path(path) || lstat(path,&st) || !S_ISREG(st.st_mode) ||
-       st.st_uid!=getuid() || st.st_size!=sizeof(r)) return -1;
+       st.st_uid!=getuid() || (st.st_size!=WS1_BYTES && st.st_size!=sizeof(*r))) return -1;
     int fd=open(path,O_RDONLY|O_NONBLOCK);
     if(fd<0) return -1;
-    int n=read(fd,&r,sizeof(r));
+    memset(r,0,sizeof(*r));
+    int n=read(fd,r,st.st_size);
     close(fd);
-    if(n!=sizeof(r) || memcmp(r.version,"WS1:",4) || !space_valid(&r.prefs)) return -1;
-    *s=r.prefs;
+    if(n!=st.st_size || memcmp(r->version,n==WS1_BYTES ? "WS1:":"WS2:",4) ||
+       space_bytes(r)!=n) return -1;
     return 0;
 }
 
-static inline int space_save(const space_prefs_t *s) {
+/* Worker only. Keep both the write buffer and readback off the thread stack. */
+static inline int space_save(space_record_t *r) {
     struct stat st;
     char path[96];
-    if(space_path(path) || !space_valid(s)) return -1;
+    int bytes=space_bytes(r);
+    if(space_path(path) || bytes<0) return -1;
     int create=lstat(path,&st)!=0;
     if(!create && (!S_ISREG(st.st_mode) || st.st_uid!=getuid())) return -1;
     int fd=open(path,O_WRONLY|O_NONBLOCK|(create ? O_CREAT|O_EXCL:
-                st.st_size==sizeof(space_record_t) ? 0:O_TRUNC),0600);
+                st.st_size==bytes ? 0:O_TRUNC),0600);
     if(fd<0) return -1;
-    space_record_t r={{'W','S','1',':'},*s};
-    int n=write(fd,&r,sizeof(r));
+    memcpy(r->version,bytes==WS1_BYTES ? "WS1:":"WS2:",4);
+    int n=write(fd,r,bytes);
     close(fd);
-    space_prefs_t check;
-    return n==sizeof(r) && !space_load(&check) && !memcmp(&check,s,sizeof(check)) ? 0:-1;
+    static space_record_t check;
+    return n==bytes && !space_load(&check) && !memcmp(&check,r,sizeof(check)) ? 0:-1;
 }

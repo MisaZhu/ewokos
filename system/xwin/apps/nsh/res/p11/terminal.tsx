@@ -48,7 +48,7 @@ function App() {
       {lines.slice(Math.max(0,end-rows),end).map((s,i)=><Text key={i} style={{color:"#daf4e9",fontSize:16,height:rowHeight,numberOfLines:1}}>{s||" "}</Text>)}
     </View>
     <Row>
-      <Field style={{flex:1,fontSize:16}} value={cmd()} placeholder="$" onChange={v=>cmd.set(v)} onSubmit={run}/>
+      <Field testID="terminal-command" style={{flex:1,fontSize:16}} value={cmd()} placeholder="$" onChange={v=>cmd.set(v)} onSubmit={run}/>
       <Button label={ended()?tr("Close","关闭"):tr("Run","运行")} primary onPress={()=>ended()?currentWindow()?.close():run()}/>
     </Row>
     {(!short||!!msg())&&<Label muted style={{numberOfLines:1}} text={msg()||tr("Enter to run","回车运行")}/>}

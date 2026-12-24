@@ -85,8 +85,10 @@ int scene_occluded(peer_t *p) {
 #ifndef EW_P5_FULL
     if(!native_mode || p==focus || p->conn->popup.pixels) return 0;
     grect_t r={p->x,p->y,visible_width(p),visible_height(p)};
-    for(int i=wm_count-1;i>=0 && wm_stack[i]!=p;i--) {
-        peer_t *top=wm_stack[i];
+    peer_t *layers[CLIENTS];
+    wm_layers(layers);
+    for(int i=wm_count-1;i>=0 && layers[i]!=p;i--) {
+        peer_t *top=layers[i];
         if(!scene_visible(top) || !top->conn->opaque) continue;
         grect_t a=intersection(r,(grect_t){top->x,top->y,visible_width(top),visible_height(top)});
         if(a.w==r.w && a.h==r.h) return 1;
@@ -153,8 +155,10 @@ static int grip_size(void) { return dpi_active() ? touch_dp(24):16; }
 static peer_t *locate(int x,int y,int *part) {
     *part=CONTENT;
     if(wm_overview) return NULL;
+    peer_t *layers[CLIENTS];
+    wm_layers(layers);
     for(int i=wm_count-1;i>=0;i--) {
-        peer_t *p=wm_stack[i];
+        peer_t *p=layers[i];
         if(!scene_visible(p)) continue;
         if(popup_hit(p,x,y)) {
             if(wm_modal(p)!=p) *part=BLOCKED;
@@ -402,12 +406,14 @@ void scene_clip(graph_t *g,grect_t r) {
     grect_t old=g->clip;
     g->clip=r;
     if(lock_active()) { lock_paint(g); g->clip=old; return; }
+    peer_t *layers[CLIENTS];
+    wm_layers(layers);
     int start=0,covered=0;
 #ifndef EW_P5_FULL
     /* A fully opaque surface covering this entire damaged rectangle
      * makes the background and every lower layer irrelevant. */
     for(int i=wm_count-1;i>=0;i--) {
-        peer_t *p=wm_stack[i];
+        peer_t *p=layers[i];
         if(!scene_visible(p) || !p->conn->opaque) continue;
         grect_t a=intersection(r,(grect_t){p->x,p->y,visible_width(p),visible_height(p)});
         if(a.w==r.w && a.h==r.h) { start=i; covered=1; break; }
@@ -420,11 +426,11 @@ void scene_clip(graph_t *g,grect_t r) {
         } else graph_fill_rect(g,r.x,r.y,r.w,r.h,0xff162435);
     }
     int full=0;
-    for(int i=0;i<wm_count;i++) if(scene_visible(wm_stack[i]) && wm_stack[i]->conn->mode==WM_FULL) full=1;
+    for(int i=0;i<wm_count;i++) if(scene_visible(layers[i]) && layers[i]->conn->mode==WM_FULL) full=1;
     if(shell_enabled() && full) shell_paint(g);
     int guides=0;
     for(int i=start;i<wm_count;i++) {
-        peer_t *p=wm_stack[i];
+        peer_t *p=layers[i];
         if(!scene_visible(p)) continue;
         if(!guides && !full && (p->conn->mode!=WM_TILED || p->conn->popup.pixels)) { wm_divider_paint(g); guides=1; }
         int fullscreen=p->conn->mode==WM_FULL;

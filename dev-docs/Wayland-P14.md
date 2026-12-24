@@ -52,7 +52,11 @@ ewctl assign editor 0
 - `system/xwin/apps/ewwayd/layout.c` 与 `split.h` 按输出构建有界分割树。叶子顺序独立于前后叠放顺序。关闭、移动和最小化后按剩余窗口重建，分隔线按两侧尺寸限制夹紧。拖动仅绘制预览，松手统一发送尺寸请求。
 - `app-layout.h` 登记应用最小客户区、宽高比和浮动偏好。结合客户端提交的 xdg 约束，单窗也无法容纳时回退浮动。计算器保持浮动，模态子窗跟随主窗口，弹出菜单不单独占格。
 - NSH 便笺、文件、编辑器、终端和设置按实际画布收紧布局。窄工具栏可用省略号翻页，放大后恢复。分组或滚出视口保留应用内存状态。
-- `~/.ewwayd-spaces-v1` 单独保存工作区数、名称、模式、主分隔比例和应用默认归属。异步写入并回读校验。嵌套分隔比例、滚动位置、窗口和文档内容仅在本次会话内有效。偏好无效时使用默认配置。
+- 分隔线限位会为整棵子树保留空间。在既定叶子顺序和拆分规则下，先尽量让更多窗口可见，再应用首选方向和比例。可用尺寸恢复后重新使用保存的比例。
+- 绘制与指针命中使用相同的窗口层次，独立记录激活顺序。点击平铺窗口后，浮动计算器仍在上层。标签组按输出和组号识别，允许同组客户区因尺寸约束或键盘避让而不同。
+- `~/.ewwayd-spaces-v1` 以异步方式保存工作区数、名称、模式、主分隔比例和应用默认归属，并回读校验。次级分隔比例按工作区、输出序号和拆分位置恢复。滚动位置、窗口和文档内容只在当前会话内保留。
+- 没有次级比例时使用 WS1，有次级比例时写 WS2。新版读取两种记录，公开桌面接口不变。旧版无法读取 WS2，降级前应备份该偏好文件。版本、长度、归属或数值校验失败时使用默认配置。
+- NSH 跨尺寸切换时，仅在可唯一识别且内容未变的受控输入框上延续选择及输入法上下文。切换到另一个字段会使旧输入请求失效。小窗口可滚动查看浏览器长提示，网络、媒体和日历页压缩标题区，图片预览回收标题空间。
 - 平铺窗口启用软键盘时优先将键盘与拼音候选停靠到另一侧，必要时改到上方或临时缩小焦点窗口。收起时恢复。极小屏幕若连最小客户区都无法同时容纳，优先保留最小尺寸，仍可能遮挡部分内容。
 
 ## 构建和复测
@@ -65,12 +69,19 @@ make -C porting.qemu/system wayland-verify ARCH=aarch64
 cc -std=c11 -Wall -Wextra -Werror system/xwin/apps/ewwayd/tests/p14-split.c -o /tmp/p14-split
 /tmp/p14-split
 node system/xwin/apps/nsh/tests/p14-compact.js
+node system/xwin/apps/nsh/tests/p14-resize.js
+cc -std=c11 -Wall -Wextra -Werror system/xwin/apps/ewwayd/tests/p13-prefs.c -o /tmp/p14-prefs
+/tmp/p14-prefs
 for s in 100 150 200
 do
   python3 -B porting.qemu/test_wayland_p14.py --hvf --scale "$s" --output "/tmp/p14-$s"
 done
 python3 -B porting.qemu/test_wayland_p14_spaces.py --hvf --output /tmp/p14-spaces
 python3 -B porting.qemu/test_wayland_p14_spaces.py --hvf --compact --output /tmp/p14-compact
+python3 -B porting.qemu/test_wayland_p14_input.py --hvf --output /tmp/p14-input
+python3 -B porting.qemu/test_wayland_p14_lifecycle.py --hvf --output /tmp/p14-life
+python3 -B porting.qemu/test_wayland_p14_lifecycle.py --hvf --group --output /tmp/p14-group
+python3 -B porting.qemu/test_wayland_p14_lifecycle.py --hvf --row --output /tmp/p14-row
 ```
 
 触摸回放和协议跟踪只在单独的测试构建中开启。以下示例在支持写时复制的 macOS 文件系统上使用单独的系统目录。
@@ -80,9 +91,9 @@ qa=$(mktemp -d)
 cp -cR system "$qa/system"
 make -j6 -C "$qa/system/xwin/apps/ewwayd" ARCH=aarch64 HW=virt EW_P5_TRACE=yes EW_P7_INJECT=yes all
 server="$qa/system/build_aarch64/virt/rootfs/apps/ewwayd/ewwayd"
-python3 -B porting.qemu/test_wayland_p14.py --hvf --scale 200 --height 1600 --inject "$server" --output "$qa/touch"
 for s in 100 150 200
 do
+  python3 -B porting.qemu/test_wayland_p14.py --hvf --scale "$s" --height 1600 --inject "$server" --nested --output "$qa/touch-$s"
   python3 -B system/xwin/apps/ewwayd/tests/test_p6_protocol.py --smart --hvf --scale "$s" --sdk "$PWD/system/build_aarch64/virt" --server "$server" --output "$qa/modal-$s"
 done
 ```
@@ -94,7 +105,9 @@ done
 | 主机 | 1～32 叶子、两种拆分策略、比例限位、最小尺寸分组、无重叠、工具栏翻页和宽屏还原 |
 | AArch64 QEMU，2560×1440，100%、150%、200% | 依次打开便笺、文件、终端、编辑器和设置，核对实际客户区与合成器布局，调整分隔线、交换、最大化还原、跨区移动、滚动、逐个关闭和重启恢复 |
 | 三档缩放协议测试 | 主窗口、模态子窗和锚定弹窗共用一格，切走关闭弹窗，返回后恢复子窗焦点 |
-| 2560×1600，200% | 测试版触摸回放拖动分隔线，重启后左右客户区宽 1379 和 1157 像素，中间间隙 24 像素。四格下便笺可从侧边键盘输入，单窗收起键盘后恢复尺寸 |
+| 2560×1600，三档缩放 | 触摸回放调整主分隔线，指针调整次级分隔线，重启再开相同布局。200% 下左右客户区宽 1379 和 1157 像素，间隙 24 像素，终端上沿恢复至 y=900。四格下便笺可从侧边键盘输入，单窗收起键盘后恢复尺寸 |
+| 2240×1024 和 1280×1200，200% | 前者从误分组的两列恢复为宽 752、720、720 像素的三列。后者空间不足时可用标题栏切换标签、最小化并恢复 |
+| 2560×1440，200% | 滚动列找回、跨区焦点、浮动计算器遮挡分隔线及点击顺序。便笺全选后在平铺与浮动间往返，输入单字符后以截图像素确认成功替换，原实例保留 |
 | 2560×1440 和 1280×900，200% | 创建第十工作区、命名、应用归属、拒绝缩减非空空间、移窗、布局菜单、Overview 选择空工作区、跨启动保存及清理失效归属 |
 | 回归 | P6 双输出、七应用与两子窗三轮开关、12 个协议角色，P12 标题栏与 Overview 指针和触摸恢复、应用启动、设置重启和局部绘制，P13 IPC、面板恢复与锁屏隐私 |
 

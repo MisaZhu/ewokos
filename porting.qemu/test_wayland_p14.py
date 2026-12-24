@@ -175,6 +175,14 @@ def exercise(proc, work, _, timeout):
     if restart:
         if abs(pair['notes'][2] - args.saved_width) > 3:
             raise RuntimeError(f'Divider not restored: {pair}')
+        if args.nested:
+            for mode in (2, 3):
+                wait(f'P14_MODE space=2 mode={mode}', key('alt', 'l'))
+            launch('terminal')
+            triple = layout(names[:3])
+            if abs(triple['terminal'][1] - args.saved_y) > 3:
+                raise RuntimeError(f'Secondary divider not restored: {triple}')
+            print('PASS persisted secondary divider', triple, flush=True)
         shot('restored')
         print('PASS persisted layout and split ratio', pair, flush=True)
         return
@@ -213,6 +221,21 @@ def exercise(proc, work, _, timeout):
     for n in (3, 4, 5):
         launch(names[n-1])
         visible = layout(names[:n])
+        if n == 3 and args.nested:
+            x, y, w, h = visible['notes']
+            cx, cy = x+w//2, y+h+dp(6)
+            offset = len(log())
+            move(cx, cy)
+            button(True)
+            move(cx, cy+18)
+            move(cx, cy+40)
+            button(False)
+            wait('P14_RATIO space=2 ratio=', offset)
+            wait('P14_PREFS_SAVED', offset)
+            visible = layout(names[:3], offset=offset)
+            args.saved_y = visible['terminal'][1]
+            if args.saved_y < cy+dp(50)+30 or visible['files'][2] != args.saved_width:
+                raise RuntimeError(f'Secondary drag did not preserve primary split: {visible}')
         if n == 4 and args.scale == 200:
             x, y, w, h = visible['notes']
             tap(x+dp(70), y+dp(130))
@@ -284,6 +307,7 @@ if __name__ == '__main__':
     p.add_argument('--image', type=Path, default=PORT / 'system/root_aarch64_wayland.img')
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--inject', type=Path)
+    p.add_argument('--nested', action='store_true', help='drag and restore a secondary divider')
     p.add_argument('--scale', type=int, choices=[100, 150, 200], default=200)
     p.add_argument('--height', type=int, choices=[1440, 1600], default=1440)
     p.add_argument('--hvf', action='store_true')

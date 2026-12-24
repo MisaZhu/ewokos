@@ -47,7 +47,7 @@ typedef struct connection {
     int mode, minimized, workspace, previous, head, initial_state, sent_minimized;
     grect_t normal;
     grect_t tile;
-    int tab_hidden,tab_count,tab_index,tile_choice,layout_head;
+    int tab_hidden,tab_count,tab_index,tab_group,tile_choice,layout_head;
 
     char app_id[80];
     peer_t *parent;

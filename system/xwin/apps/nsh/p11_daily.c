@@ -164,7 +164,9 @@ void p11_daily_settings(const ewwl_event_t *e) {
 int p11_daily_blit(graph_t *canvas,const ewwl_rect_t *damage,unsigned count,
                    int force,grect_t *area) {
     if(!image || !visible || !canvas) return 0;
-    int top=dp(140),side=dp(12);
+    /* Match Page's compact breakpoint. No title above the 44 dp
+     * toolbar on short tiles, so give the space back to the preview. */
+    int top=canvas->h<dp(320) ? dp(64):dp(140),side=dp(12);
     int w=canvas->w,width=w-side*2,height=canvas->h-top-dp(16);
     if(height<1 || width<1) return 0;
     *area=(grect_t){side,top,width,height};

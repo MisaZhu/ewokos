@@ -953,23 +953,24 @@ void shell_background(graph_t *g) {
 
 /* Each setting is scoped to the current session owner. Protocol space
  * numbers are one-based; the WM uses zero-based indexes internally. */
-static space_prefs_t spaces;
+space_record_t shell_layout;
 static int space_menu;
 static const char *const layouts[]={"Floating","Tile","Scroll","Smart"};
 
 static void spaces_init(void) {
-    if(!native_mode || space_load(&spaces)) {
-        spaces=(space_prefs_t){.count=4};
+    if(!native_mode || space_load(&shell_layout)) {
+        memset(&shell_layout,0,sizeof(shell_layout));
+        shell_layout.prefs.count=4;
         if(dpi_active()) {
-            spaces.mode[1]=WM_SMART;
-            spaces.mode[2]=WM_TILE;
-            spaces.mode[3]=WM_SCROLL;
+            shell_layout.prefs.mode[1]=WM_SMART;
+            shell_layout.prefs.mode[2]=WM_TILE;
+            shell_layout.prefs.mode[3]=WM_SCROLL;
         }
     }
-    wm_spaces=spaces.count;
+    wm_spaces=shell_layout.prefs.count;
     for(int i=0;i<WM_SPACES;i++) {
-        wm_modes[i]=spaces.mode[i];
-        wm_ratios[i]=spaces.ratio[i];
+        wm_modes[i]=shell_layout.prefs.mode[i];
+        wm_ratios[i]=shell_layout.prefs.ratio[i];
     }
     klog("P14_PREFS spaces=%d modes=%d,%d,%d,%d ratio=%d,%d,%d,%d\n",
          wm_spaces,wm_modes[0],wm_modes[1],wm_modes[2],wm_modes[3],
@@ -978,23 +979,23 @@ static void spaces_init(void) {
 
 int shell_default_space(unsigned app) {
     if(!app || app>DESK_APPS) return -1;
-    unsigned home=spaces.home[app-1];
+    unsigned home=shell_layout.prefs.home[app-1];
     return home && home<=(unsigned)wm_spaces ? (int)home-1:-1;
 }
 
-void shell_space_info(space_prefs_t *prefs) { *prefs=spaces; }
+void shell_space_info(space_prefs_t *prefs) { *prefs=shell_layout.prefs; }
 
 void shell_save_layout(void) {
     if(!native_mode) return;
-    spaces.count=wm_spaces;
+    shell_layout.prefs.count=wm_spaces;
     for(int i=0;i<WM_SPACES;i++) {
-        spaces.mode[i]=i<wm_spaces ? wm_modes[i]:0;
-        spaces.ratio[i]=i<wm_spaces ? wm_ratios[i]:0;
-        if(i>=wm_spaces) memset(spaces.names[i],0,SPACE_NAME);
+        shell_layout.prefs.mode[i]=i<wm_spaces ? wm_modes[i]:0;
+        shell_layout.prefs.ratio[i]=i<wm_spaces ? wm_ratios[i]:0;
+        if(i>=wm_spaces) memset(shell_layout.prefs.names[i],0,SPACE_NAME);
     }
     for(int i=0;i<DESK_APPS;i++)
-        if(spaces.home[i]>spaces.count) spaces.home[i]=0;
-    if(services_save_spaces(&spaces)) services_notify("Workspaces","Preferences not saved");
+        if(shell_layout.prefs.home[i]>shell_layout.prefs.count) shell_layout.prefs.home[i]=0;
+    if(services_save_spaces(&shell_layout)) services_notify("Workspaces","Preferences not saved");
     redraw=1;
 }
 
@@ -1022,12 +1023,12 @@ int shell_space_action(unsigned op,unsigned arg,const char *name) {
     case DESK_ASSIGN: {
         unsigned id=arg>>8,home=arg&255;
         if(!id || id>=EW_APP_desktop || home>(unsigned)wm_spaces) return 0;
-        spaces.home[id-1]=home;
+        shell_layout.prefs.home[id-1]=home;
         break;
     }
     case DESK_RENAME:
         if(!arg || arg>(unsigned)wm_spaces || !name || !space_name_valid(name)) return 0;
-        memcpy(spaces.names[arg-1],name,SPACE_NAME);
+        memcpy(shell_layout.prefs.names[arg-1],name,SPACE_NAME);
         break;
     default: return 0;
     }
@@ -1085,7 +1086,7 @@ static void spaces_popup(graph_t *g,int x,int y) {
         word ink=panel_dark() ? 0xffeaf2fb:0xff182e48;
         ui_round(g,left,50,w,7*row+10,14,panel_dark() ? 0xff1d2c40:0xfff7f9fc);
         char title[64];
-        snprintf(title,sizeof(title),"Workspace %d  %s",wm_space+1,spaces.names[wm_space]);
+        snprintf(title,sizeof(title),"Workspace %d  %s",wm_space+1,shell_layout.prefs.names[wm_space]);
         if(ui_width()<752)
             space_tile(g,left+6,top,w-184,row,"Overview",0,1);
         else shell_heading(g,left+14,top+row/2-11,w-206,title,17,ink);
@@ -1606,17 +1607,19 @@ int shell_pick_space(int x,int y) {
 }
 
 static void space_previews(graph_t *g) {
+    peer_t *layers[CLIENTS];
+    wm_layers(layers);
     for(int i=0;i<wm_spaces;i++) {
         grect_t r=space_preview(i);
         if(r.w<16) continue;
         ui_round(g,r.x+2,r.y,r.w-4,r.h,8,i==wm_space ? 0xff246bd3:0xff294567);
         char caption[40];
-        snprintf(caption,sizeof(caption),"%d %s",i+1,spaces.names[i]);
+        snprintf(caption,sizeof(caption),"%d %s",i+1,shell_layout.prefs.names[i]);
         shell_heading(g,r.x+7,r.y+44,r.w-12,caption,14,0xffe9edf6);
         int x=r.x+6,y=r.y+4,w=r.w-12,h=38;
         ui_rect(g,x,y,w,h,0xff192d46);
         for(int j=0;j<wm_count;j++) {
-            peer_t *p=wm_stack[j];
+            peer_t *p=layers[j];
             connection_t *c=p->conn;
             if(c->workspace!=i || !c->pixels || c->minimized || c->tab_hidden) continue;
             /* Crop the source to the visible portion of a scrolling column. */

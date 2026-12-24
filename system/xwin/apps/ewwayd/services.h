@@ -26,7 +26,16 @@ void services_finish(void);
 
 /* Asynchronous. Only driver readback changes the displayed level. */
 int services_save(unsigned value);
-int services_save_spaces(const space_prefs_t *value);
+/* Internal worker snapshot only. The public desktop protocol continues
+ * to expose space_prefs_t and never transfers per-output divider state. */
+enum { SPACE_OUTPUTS=8, SPACE_CUTS=32 };
+typedef struct {
+    char version[4];
+    space_prefs_t prefs;
+    unsigned short nested[SPACE_COUNT][SPACE_OUTPUTS][SPACE_CUTS];
+} space_record_t;
+extern space_record_t shell_layout;
+int services_save_spaces(const space_record_t *value);
 int services_set_volume(int percent);
 int services_set_brightness(int percent);
 void services_notify(const char *title,const char *body);

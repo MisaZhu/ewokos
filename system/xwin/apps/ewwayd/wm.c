@@ -122,6 +122,26 @@ int scene_visible(peer_t *p) {
     return 1;
 }
 
+/* wm_stack records activation order for workspace focus, cycling and Dock.
+ * Raising a tile must not bury the floating controls that overlap it.
+ * Keep transients above tile contents, and preserve normal MRU semantics
+ * when a maximized or fullscreen surface takes over the output. */
+void wm_layers(peer_t **layers) {
+    int tiled=0;
+    for(int i=0;i<wm_count;i++) {
+        peer_t *p=wm_stack[i];
+        if(p->conn->mode==WM_TILED && !p->conn->popup.pixels) layers[tiled++]=p;
+        if((p->conn->mode==WM_MAX || p->conn->mode==WM_FULL) && scene_visible(p)) {
+            memcpy(layers,wm_stack,wm_count*sizeof(*layers));
+            return;
+        }
+    }
+    for(int i=0;i<wm_count;i++) {
+        peer_t *p=wm_stack[i];
+        if(p->conn->mode!=WM_TILED || p->conn->popup.pixels) layers[tiled++]=p;
+    }
+}
+
 /* A dialog blocks only its own parent tree, never unrelated applications. */
 peer_t *wm_modal(peer_t *p) {
     for(int i=wm_count-1;i>=0;i--) {
@@ -330,7 +350,10 @@ void wm_switch(int space,int move) {
     }
     wm_space=space;
     wm_overview=0;
-    wm_reflow(moved);
+    /* The remembered column index can shift if a background client
+     * closes while this workspace is hidden. Reveal its last active
+     * window before selecting the new visible front. */
+    wm_reflow(moved ? moved:front());
     hide_inputs();
     set_focus(moved ? moved:front());
     klog("P14_SPACE space=%d move=%d\n",space+1,!!moved);

@@ -78,7 +78,7 @@ export function Documents({kind}:{kind:string}) {
       <Button danger label={tr("Discard","放弃")} onPress={()=>leave(pending(),true)}/>
     </View>:<View style={{gap:small?5:12}}>
       <Label text={dialog()==="new"?tr("File name","文件名"):dialog()==="folder"?tr("Folder name","目录名"):tr("Absolute path","完整路径")}/>
-      <Field value={entry()} onChange={v=>entry.set(v)} onSubmit={accept}/>
+      <Field testID={"document-"+dialog()} value={entry()} onChange={v=>entry.set(v)} onSubmit={accept}/>
     </View>}
     <Row>
       {dialog()!=="discard"&&<Button primary label={tr("OK","确定")} onPress={accept}/>}
@@ -105,7 +105,7 @@ export function Documents({kind}:{kind:string}) {
       <Button label={tr("Paste","粘贴")} onPress={()=>call("paste")}/>
     </Toolbar>
     <Label muted style={single} text={(draft()?"* ":"")+(path()||tr("Untitled","未命名"))}/>
-    <Field multiline value={data()} onChange={input} style={{flex:1}} placeholder={tr("Start typing...","开始输入…")}/>
+    <Field testID="editor-text" multiline value={data()} onChange={input} style={{flex:1}} placeholder={tr("Start typing...","开始输入…")}/>
     <Label style={single} text={alert()}/>
   </Page>;
   return <Page title={title}>
