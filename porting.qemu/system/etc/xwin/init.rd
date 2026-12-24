@@ -28,7 +28,7 @@
 
 @/bin/splash -m "start /dev/keyb0" -p 50
 @/bin/ipcserv /drivers/virt/keybd   /dev/keyb0
-@/bin/ipcserv /drivers/vkeybd   /dev/vkeyb
+@/bin/ipcserv /drivers/vkeybd -q -f 200 /dev/vkeyb
 
 @/bin/splash -m "start /dev/mouse0" -p 60
 @/bin/ipcserv /drivers/virt/moused  /dev/mouse0

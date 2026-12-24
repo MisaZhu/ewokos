@@ -9,16 +9,28 @@
 #include <arch/virt/sd.h>
 #include <arch/virt/virtio.h>
 
-virtio_dev_t dev;
+static virtio_dev_t dev;
+static int owner = -1;
+
+void bsp_sd_quit(void) {
+    if(dev && owner == getpid())
+        virtio_free(dev);
+    dev = NULL;
+    owner = -1;
+}
 
 int32_t virt_sd_init(void) {
+    /* A forked loader inherits the pointer, not the DMA or MMIO maps. */
+    bsp_sd_quit();
     /* virtio_get() maps the virtio-mmio region itself (narrowed) */
     dev = virtio_get(VIRTIO_ID_BLOCK);
     if (!dev) {
         klog("virt_sd: virtio_get(BLOCK) failed\n");
         return -1;
     }
+    owner = getpid();
     if (virtio_init(dev, (1u << 9)) != 0) {
+        bsp_sd_quit();
         klog("virt_sd: virtio_init failed\n");
         return -1;
     }

@@ -6,12 +6,23 @@
 #include <graph/graph.h>
 #include <graph/graph_png.h>
 #include <bsp/bsp_fb.h>
+#include <arch/virt/framebuffer.h>
 
 static uint32_t flush(const disp_info_t* fbinfo, const graph_t* g) {
-    uint32_t sz = 4 * g->w * g->h;
-    if(fbinfo->pointer != g->buffer)
-        memcpy((void*)fbinfo->pointer, g->buffer, sz);
-    return sz;
+    if((uint32_t)g->w != fbinfo->width || (uint32_t)g->h != fbinfo->height)
+        return 0;
+    return virt_fb_publish(g->buffer, fbinfo->size);
+}
+
+static uint32_t flush_batch(const disp_info_t* info, const graph_t* g,
+        const grect_t* rects, uint32_t count) {
+    if((uint32_t)g->w != info->width || (uint32_t)g->h != info->height ||
+            count > VIRT_FB_DAMAGE_MAX)
+        return 0;
+    virt_fb_rect_t damage[VIRT_FB_DAMAGE_MAX];
+    for(uint32_t i = 0; i < count; i++)
+        damage[i] = (virt_fb_rect_t){rects[i].x, rects[i].y, rects[i].w, rects[i].h};
+    return virt_fb_publish_damage(g->buffer, info->size, damage, count);
 }
 
 static disp_info_t* get_info(void) {
@@ -57,7 +68,7 @@ int main(int argc, char** argv) {
     fbdisplayd.flush = flush;
     fbdisplayd.init = init;
     fbdisplayd.get_info = get_info;
-    fbdisplayd_set_flush_rect(fbdisplayd_flush_rect_to);
+    fbdisplayd_set_flush_batch(flush_batch);
 
     int res = fbdisplayd_run(&fbdisplayd, mnt_point, 640, 480, _conf_file, _display_index);
     return res;
