@@ -105,3 +105,5 @@ P17、P18、P19 的独立触摸注入副本均通过，覆盖手势、输入、�
 - [主题与壁纸](Wayland-Desktop-v2-results/p25-appearance.png)实测 Endor、纯色、Dawn、图标颜色和字体粗细。重置测试最初误计了两次鼠标指针的 202 个像素，修订脚本 `0a444e2e7` 将指针移出采样区，中央 921,600 个像素逐一相同。
 - [显示与字体](Wayland-Desktop-v2-results/p25-display.png)缩放从 200% 改为 150%，字号从 100% 改为 110%。同一会话中新开应用保持原比例，在测试副本二次登录后切换。P12、P15、P16、P16 Settings、P17 Keys、P21、P23、P24 Panels 回归通过。
 - `test_wayland_p25_bridge.py` 验证独立连接无设置权限，桌面启动且获得焦点的设置窗口能修改偏好，冲突绑定被拒绝，重启后回读并恢复原值。设置写入采用回读与失败回写，不能保证掉电时原子更新。
+
+[设置使用说明](Wayland-P25-settings.md) · [分屏输入页](Wayland-Desktop-v2-results/p25-compact.png)。首次 QEMU 操作发现 Ctrl+, 被 NSH 的按键过滤器拦截。修复后 `8d2f5fa9d` 发布的 `release-yj3jxfwu` 通过 P25 Settings、Bridge、Appearance 三个专项，以及 P22、P17 IME 回归。实测主题撤销、顶栏、布局、输入法、搜索、固定、快捷键重载、Ctrl+, 及窄屏导航。图中右侧终端是 P26 改版前的对照。
