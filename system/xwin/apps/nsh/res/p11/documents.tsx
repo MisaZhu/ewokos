@@ -115,6 +115,7 @@ export function Documents({kind,explorer}) {
     else if(kind==="files" && !dialog() && !explorer?.modal()) {
       const requested=call("requested");
       if(requested){
+        explorer?.resetNavigation();
         const existing=tabs().find(t=>t.id===active()?path()===requested:t.path===requested);
         if(existing)select(existing);
         else if((draft()||path())&&tabs().length>=6)
