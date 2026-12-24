@@ -8,7 +8,9 @@ const one={numberOfLines:1},control={height:44,paddingHorizontal:8};
 function update(action=0){
   try {
     const next=action===2?p11Service(2,selected(),password()):p11Service(action);
-    if(!next.available||!next.rows.some(r=>r.ssid===selected())||next.message==="Wi-Fi connected"){
+    // A completed request can leave the success notice visible for several polls.
+    const connected=(action===2||model().pending)&&next.message==="Wi-Fi connected";
+    if(!next.available||!next.rows.some(r=>r.ssid===selected())||connected){
       selected.set("");password.set("");
     }
     if(JSON.stringify(model())!==JSON.stringify(next))model.set(next);
