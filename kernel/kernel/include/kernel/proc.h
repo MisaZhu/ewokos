@@ -12,6 +12,7 @@
 #include <procinfo.h>
 #include <sysinfo.h>
 #include <cap.h>
+#include <ipc_msg.h>
 #include <stdbool.h>
 #include <queue.h>
 
@@ -45,6 +46,10 @@ typedef struct {
 	bool               ready_ping;
 	
 	int32_t            shms[SHM_MAX];
+    struct px_ref* px_refs;
+    uint64_t region_maps, region_reuses;
+    struct ipc_mem_object* ipc_buffers; /* owned by this space, never cloned */
+    struct ipc_mem_object* ipc_borrows; /* temporary views, no ownership */
 	proc_block_event_t block_events[BLOCK_EVT_MAX];
 
 #if DL_WINDOW_SLOTS > 0
@@ -73,12 +78,38 @@ typedef struct {
 	 */
 	ewokos_addr_t     fork_stack_base;
 	ewokos_addr_t     user_stack[STACK_PAGES];
+    /* Owner SID captured at creation. Threads and exec retain the space;
+     * fork creates a new one even when a task slot or ASID is recycled. */
+    uint64_t process_id;
 
 	/* Deferred-free link: the space outlives its task-table slot by one
 	 * RCU grace period so a lockless reader holding an old proc pointer
 	 * never dereferences recycled memory (see kernel/rcu.h). */
 	rcu_head_t        rcu;
 } proc_space_t;
+
+/* One allocation-free synchronous mailbox transaction per task. */
+struct mailbox_call {
+    struct mailbox_call *next, **prev, *hash_next;
+    struct mailbox_call *donor_next;
+    uint32_t remaining_us, priority;
+    uint32_t fraction; /* elapsed sub-us numerator, denominator CNTFRQ */
+    bool synchronous, funded;
+    uint64_t dispatched, service_start;
+    bool embedded;
+    struct st_proc* caller;
+    struct st_proc* receiver;
+    struct endpoint* ep;
+    ipc_reply_t token;
+    ewokos_addr_t value;
+    uint64_t deadline;
+    bool waiting, cancel_requested;
+    struct ipc_mem_object* loan; /* exclusive until the first terminal transition */
+    /* Byte storage avoids imposing cap_t's 16-byte alignment on kmalloc. */
+    unsigned char grant[sizeof(cap_t)];
+    ipc_packet_t* packet;
+    int status; /* 0 pending, 1 replied, negative IPC_MSG_* failure */
+};
 
 typedef struct st_proc {
 	procinfo_t        info;
@@ -91,6 +122,15 @@ typedef struct st_proc {
 	int32_t           wait_owner_pid;
 
 	uint32_t          priority_count;
+	struct mailbox_call mb_call;
+    struct mailbox_call *mb_donors;
+    uint64_t mb_cpu_ticks, mb_start_ticks, mb_stamp;
+    uint32_t mb_credit, mb_priority, mb_quota, mb_period;
+    uint64_t mb_refill_at, mb_posted, mb_drained;
+    unsigned mb_direction;
+    bool mb_lent, mb_boosted, mb_urgent, mb_lock_wait;
+	struct waiter*    mb_wait;
+	unsigned          mb_live, mb_frame;
 	/*
 	 * Embedded links for the scheduler queues (ready queue of the task's
 	 * core, interrupt/ipc watchdog lists, priority ageing list). Making a
@@ -170,6 +210,10 @@ typedef struct st_proc {
 	 * never depends on a heap allocation that could fail. */
 	rcu_head_t        rcu;
 } proc_t;
+
+static inline uint64_t proc_process_id(const proc_t* proc) {
+    return proc && proc->space ? proc->space->process_id : 0;
+}
 
 extern proc_t* get_current_core_proc(uint32_t core);
 extern proc_t* get_current_proc(void);
@@ -284,6 +328,13 @@ extern void    proc_wakeup_by(proc_t* proc, ewokos_addr_t token);
 
 /* Force-resume token: releases any scoped park (timeout/IRQ recovery). */
 #define PROC_WAKE_FORCE ((ewokos_addr_t)0xFFFFFFFFu)
+extern uint64_t proc_mailbox_runtime(proc_t* p);
+extern void    proc_mailbox_remote(proc_t* p, unsigned direction);
+extern void    proc_mailbox_notify(proc_t* p, unsigned direction);
+extern bool    proc_irq_pause_and_drain(void);
+extern unsigned proc_mailbox_load(unsigned core);
+extern unsigned proc_mailbox_pending(unsigned core);
+extern void    proc_mailbox_handoff(context_t* ctx, proc_t* caller, proc_t* receiver);
 extern void    proc_park_clone(proc_t* proc, uint32_t token);
 extern void    proc_waitpid(context_t* ctx, int32_t pid);
 extern proc_t* proc_get(int32_t pid);
@@ -328,6 +379,7 @@ extern void    proc_set_core_pid_safe(int32_t pid);
 extern void    proc_refresh_runtime_stats(void);
 extern void    proc_refresh_idle_runtime_stats(void);
 extern void    proc_get_core_runtime_stats(uint32_t* core_procs, uint32_t* core_idles, uint32_t* core_kernels, uint32_t cores);
+extern void    proc_budget_lock_wait(bool waiting);
 extern void    proc_account_pause_current(void);
 extern void    proc_account_resume_current(void);
 extern void    proc_track_interrupt_timeout(proc_t* proc);

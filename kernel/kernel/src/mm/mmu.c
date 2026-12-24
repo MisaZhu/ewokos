@@ -7,6 +7,7 @@
 #include <kprintf.h>
 #include <stddef.h>
 #include <kernel/proc.h>
+#include <mm/ipc_buffer.h>
 #include <kernel/system.h>
 #include <kernel/hw_info.h>
 #include <kernel/kernel.h>
@@ -355,38 +356,34 @@ static int32_t dl_map_page(page_dir_entry_t* vm, ewokos_addr_t vaddr,
     return 0;
 }
 
-ewokos_addr_t dl_window_alloc(proc_space_t* space, uint32_t size, uint32_t prot) {
-    uint32_t slots, pages, i, p, start;
-    ewokos_addr_t vaddr;
-
-    if(space == NULL || space->vm == NULL)
+/* The bitmap describes anonymous mappings only. IPC reservations are
+ * separate so fork and dl_window_release never clone or free object pages.
+ * Callers hold kernel_lock through lookup and publication. */
+ewokos_addr_t dl_window_find(proc_space_t* space, uint32_t size) {
+    if(!space || !space->vm || !size || size > DL_WINDOW_SIZE)
         return 0;
+    uint32_t slots = (size + DL_WINDOW_SLOT - 1) / DL_WINDOW_SLOT;
+    uint32_t run = 0;
+    for(uint32_t i = 0; i < DL_WINDOW_SLOTS; i++) {
+        ewokos_addr_t va = DL_WINDOW_BASE + (ewokos_addr_t)i * DL_WINDOW_SLOT;
+        if(dl_slot_used(space, i) || ipc_buffer_overlaps(space, va, va + DL_WINDOW_SLOT))
+            run = 0;
+        else if(++run == slots)
+            return va - (ewokos_addr_t)(slots - 1) * DL_WINDOW_SLOT;
+    }
+    return 0;
+}
+
+ewokos_addr_t dl_window_alloc(proc_space_t* space, uint32_t size, uint32_t prot) {
     if(!dl_prot_ok(prot))
         return 0;
-    /* Also guards the round-up below against overflowing a uint32_t. */
-    if(size == 0 || size > DL_WINDOW_SIZE)
+    ewokos_addr_t vaddr = dl_window_find(space, size);
+    if(!vaddr)
         return 0;
-
-    slots = (size + DL_WINDOW_SLOT - 1) / DL_WINDOW_SLOT;
-
-    /* first fit over the slot bitmap; on a miss skip past the slot that broke
-       the run rather than restarting the inner scan one slot later */
-    start = DL_WINDOW_SLOTS;              /* DL_WINDOW_SLOTS means "none found" */
-    for(i = 0; i + slots <= DL_WINDOW_SLOTS; i++) {
-        uint32_t k = 0;
-        while(k < slots && !dl_slot_used(space, i + k))
-            k++;
-        if(k == slots) {
-            start = i;
-            break;
-        }
-        i += k;
-    }
-    if(start >= DL_WINDOW_SLOTS)
-        return 0;
-
-    pages = slots * DL_WINDOW_PAGES_PER_SLOT;
-    vaddr = DL_WINDOW_BASE + (ewokos_addr_t)start * DL_WINDOW_SLOT;
+    uint32_t slots = (size + DL_WINDOW_SLOT - 1) / DL_WINDOW_SLOT;
+    uint32_t start = (vaddr - DL_WINDOW_BASE) / DL_WINDOW_SLOT;
+    uint32_t pages = slots * DL_WINDOW_PAGES_PER_SLOT;
+    uint32_t i, p;
 
     for(p = 0; p < pages; p++) {
         void* page = kalloc_page();
@@ -427,7 +424,7 @@ int32_t dl_window_protect(proc_space_t* space, ewokos_addr_t vaddr,
         return -1;
     if(!dl_prot_ok(prot))
         return -1;
-    if(!dl_range_ok(vaddr, size, &end))
+    if(!dl_range_ok(vaddr, size, &end) || ipc_buffer_overlaps(space, vaddr, end))
         return -1;
 
     /* Validate the whole range before touching any PTE: a caller that gets
@@ -463,7 +460,7 @@ int32_t dl_window_free(proc_space_t* space, ewokos_addr_t vaddr, uint32_t size) 
 
     if(space == NULL || space->vm == NULL)
         return -1;
-    if(!dl_range_ok(vaddr, size, &end))
+    if(!dl_range_ok(vaddr, size, &end) || ipc_buffer_overlaps(space, vaddr, end))
         return -1;
 
     for(v = vaddr; v < end; v += PAGE_SIZE) {
