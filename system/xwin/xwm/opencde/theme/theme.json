@@ -1,0 +1,22 @@
+{
+    "desktop_fg_color": "0xff6f92bd",
+    "desktop_bg_color": "0xff4b729d",
+
+    "frame_bg_color": "0xffaa5555",
+    "frame_fg_color": "0xff000000",
+
+    "title_h": 22,
+    "frame_width": 6,
+    "shadow": 3,
+    "round": 0,
+
+    "#bg_effect": "0: none; 1: transparent; 2: dots; 3: gaussian",
+    "bg_effect": 0,
+    "frame_alpha": 0,
+    "frame_blur": 0,
+    "ws_blur": 0,
+
+    "pattern": "/usr/system/images/patterns/pattern1.png",
+    "#pattern_mode": "0 auto, 1 tile, 2 center, 3 fit",
+    "pattern_mode": 0
+}

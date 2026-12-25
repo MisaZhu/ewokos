@@ -3,23 +3,24 @@ TARGET_DIR = $(BUILD_DIR)/rootfs
 ROOT_DIR = ..
 
 
-DIRS = libs drivers bin sbin xwm/misa apps
+DIRS = libs drivers bin sbin xwm/opencde xwm/misa apps
 all: mkdirs $(DIRS) theme_default
 	@echo "all done."
 
 # everything else links against the x libs
-drivers bin sbin xwm/misa apps: libs
+drivers bin sbin xwm/opencde xwm/misa apps: libs
 $(DIRS): mkdirs
 	@$(MAKE) -C $@
 
 # "default" x server theme fallback: a copy of opencde, for configs with no
-# "theme" key. The opencde x-server pack now lives in projects/usr/x/themes
-# (installed into rootfs by the projs phase); reach into its source tree here
-# so the fallback stays a copy of opencde. The xwm side has no "default":
-# every WM installs its own pack under usr/x/xwm/<name> via theme_install.
+# "theme" key. The opencde x-server pack lives in usr/x/themes alongside the
+# other system packs (installed into rootfs by mkdirs); copy it over the
+# staged default here so the fallback stays a copy of opencde. The xwm side
+# has no "default": every WM installs its own pack under usr/x/xwm/<name>
+# via theme_install.
 theme_default: $(DIRS)
 	@mkdir -p ${TARGET_DIR}/usr/x/themes/default
-	@cp -Rp ../../projects/usr/x/themes/opencde/. ${TARGET_DIR}/usr/x/themes/default/
+	@cp -Rp usr/x/themes/opencde/. ${TARGET_DIR}/usr/x/themes/default/
 
 .PHONY: all mkdirs clean theme_default $(DIRS)
 
