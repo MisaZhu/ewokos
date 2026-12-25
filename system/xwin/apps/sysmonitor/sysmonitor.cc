@@ -910,7 +910,7 @@ protected:
 			}
 			lw += iw;
 		}
-		int bh = S(9);
+		int bh = S(20); /* composition bar height */
 		int noteH = txtH(f, S(8)) + S(2);
 		int legendH = bh + S(4) + lines*lh + S(2) + noteH;
 		int gap = S(6);
