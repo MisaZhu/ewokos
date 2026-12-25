@@ -52,7 +52,18 @@ enum {
 	/* GPU raw clear: overwrite a canvas rect with color verbatim (no alpha
 	   blending); implemented only on hardware back ends with a GPU fill path,
 	   never with a CPU fallback. Appended last to preserve command values. */
-	G2D_DEV_CNTL_CLEAN_RECT
+	G2D_DEV_CNTL_CLEAN_RECT,
+	/* KUDA raw-kernarg compute dispatch: unlike CL_DISPATCH (whose pgl_karg
+	   layout is fixed by the mesa-compiled shader ABI), this carries the
+	   kernel's native 512-byte kernarg block verbatim plus a list of the
+	   8-byte pointer slots inside it.  The back end maps each slot's
+	   physical base into the GPU address space, patches the slot, and
+	   launches with the per-dispatch work-group AND local sizes (CUDA
+	   launches vary the block shape per call, so it cannot be baked into
+	   the program).  Only the strix.halo back end implements this; every
+	   other machine declines with the sticky G2D_ERR_NOT_SUPPORTED.
+	   Appended last to preserve command values. */
+	G2D_DEV_CNTL_CL_DISPATCH_KARG
 };
 
 /* portablegl GPU (V3D 3D-pipeline) offload.  Only the raspi5 back end
@@ -776,6 +787,32 @@ typedef struct {
 	int32_t prog_handle;
 } g2d_cl_program_free_req_t;
 
+/* --- KUDA raw-kernarg compute dispatch (G2D_DEV_CNTL_CL_DISPATCH_KARG) -----
+   The CUDA-style kernarg block travels inline (no shm canvas): pointer
+   arguments hold the PHYSICAL base of a device shm segment (as returned by
+   g2d_shm_alloc_phy) at their kernel-declared offset, scalar arguments are
+   packed verbatim.  ptrs[] names every 8-byte pointer slot the back end must
+   translate: it maps ptrs[i].size bytes starting at the physical base found
+   in karg[ptrs[i].offset], patches the slot with the GPU address, launches
+   prog_handle over wg_count work-groups of local_size work-items each, then
+   unmaps.  A slot whose physical base is 0 is left untouched (NULL argument).
+   Answers G2D_OK, a transient G2D_ERR_FAILED, or the sticky
+   G2D_ERR_NOT_SUPPORTED (no raw-karg back end / unknown program / bad shape). */
+#define G2D_CL_KARG_BYTES    512u
+#define G2D_CL_KARG_MAX_PTRS 16u
+typedef struct {
+	uint32_t offset;   /* byte offset of the 8-byte pointer slot in karg */
+	uint32_t size;     /* byte span of the buffer to map from that base */
+} g2d_cl_karg_ptr_t;
+typedef struct {
+	int32_t prog_handle;
+	uint32_t wg_count[3];
+	uint32_t local_size[3];
+	uint32_t num_ptrs;
+	g2d_cl_karg_ptr_t ptrs[G2D_CL_KARG_MAX_PTRS];
+	uint8_t karg[G2D_CL_KARG_BYTES];
+} g2d_cl_dispatch_karg_req_t;
+
 static inline g2d_rect_t g2d_rect(int32_t x, int32_t y, int32_t w, int32_t h) {
 	g2d_rect_t rect;
 	rect.x = x;
@@ -1158,6 +1195,7 @@ int g2d_pgl_program(const g2d_pgl_program_req_t* req);
    launch; g2d_cl_program_free() releases a handle and its GPU dma. */
 int g2d_cl_program(const g2d_cl_program_req_t* req);
 int g2d_cl_dispatch(const g2d_cl_dispatch_req_t* req);
+int g2d_cl_dispatch_karg(const g2d_cl_dispatch_karg_req_t* req);
 /* Queue one launch: it may still be running when this returns.  Until
    g2d_cl_finish() (or the next g2d_cl_dispatch_deferred) returns, the caller
    must not read, write or free any buffer the launch references.  A failure of

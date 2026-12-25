@@ -374,6 +374,14 @@ int g2d_cl_dispatch_deferred(const g2d_cl_dispatch_req_t* req) {
     return g2d_send_struct(G2D_DEV_CNTL_CL_DISPATCH_DEFER, req, sizeof(*req));
 }
 
+/* KUDA raw-kernarg launch: a plain single-int status round trip like
+   CL_DISPATCH (the kernarg block and pointer-slot list travel inline). */
+int g2d_cl_dispatch_karg(const g2d_cl_dispatch_karg_req_t* req) {
+    if(req == NULL)
+        return G2D_ERR_FAILED;
+    return g2d_send_struct(G2D_DEV_CNTL_CL_DISPATCH_KARG, req, sizeof(*req));
+}
+
 int g2d_cl_finish(void) {
     int32_t zero = 0;
     return g2d_send_struct(G2D_DEV_CNTL_CL_FINISH, &zero, sizeof(zero));
