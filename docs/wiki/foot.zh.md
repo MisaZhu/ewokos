@@ -6,6 +6,8 @@
 `ewctl new-window terminal`。默认命令解释器为 `/bin/shell`，支持
 [Shell 工具](shell-tools.zh.md)，包括 `ff` 和 Ctrl+R。
 
+需要分屏或在关闭终端后保留会话时，参阅 [tmux 使用指南](tmux.zh.md)。
+
 | 操作 | 按键 |
 | --- | --- |
 | 新建、关闭标签 | Ctrl+Shift+T、Ctrl+Shift+W |

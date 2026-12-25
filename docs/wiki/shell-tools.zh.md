@@ -4,6 +4,8 @@
 `/bin/shell` 内建命令提供，操作参考 [Omarchy Shell Tools](https://github.com/omacom/omarchy/blob/quattro/manual/27-shell-tools.md)。
 基本系统安装文件工具和交互命令，网络构建另含下载器。
 
+使用 [tmux](tmux.zh.md) 可以在多个分屏中独立运行这些命令，并在关闭终端后接回会话。
+
 ## 从一个例子开始
 
 ```sh
