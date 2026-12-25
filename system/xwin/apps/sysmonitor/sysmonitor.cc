@@ -297,8 +297,23 @@ static void refresh_sample(uint32_t step) {
 	if(num > 0 && procs != NULL) {
 		int* tnum = (int*)calloc(num, sizeof(int));
 		uint32_t* tusec = (uint32_t*)calloc(num, sizeof(uint32_t));
+		/* dominant core: the owner's CPU% folds in every thread, so the CORE
+		   column must name the core that actually burns the most cycles (the
+		   owner or whichever thread has the largest run_usec), not merely the
+		   owner's own core - otherwise a process whose hot thread sits on
+		   another core reads as "C2 100%" while the CORES grid lights up C6. */
+		uint32_t* tcore = (uint32_t*)calloc(num, sizeof(uint32_t));
+		uint32_t* tmax = (uint32_t*)calloc(num, sizeof(uint32_t));
 		row_t* rows = (row_t*)calloc(num, sizeof(row_t));
-		if(tnum != NULL && tusec != NULL && rows != NULL) {
+		if(tnum != NULL && tusec != NULL && tcore != NULL &&
+				tmax != NULL && rows != NULL) {
+			for(int i=0; i<num; i++) {
+				procinfo_t* p = &procs[i];
+				if(p->type == TASK_TYPE_THREAD)
+					continue;
+				tcore[i] = p->core;
+				tmax[i] = p->run_usec;
+			}
 			for(int i=0; i<num; i++) {
 				procinfo_t* p = &procs[i];
 				if(p->type != TASK_TYPE_THREAD)
@@ -308,6 +323,10 @@ static void refresh_sample(uint32_t step) {
 					if(o->type != TASK_TYPE_THREAD && o->pid == p->father_pid) {
 						tnum[j]++;
 						tusec[j] += p->run_usec;
+						if(p->run_usec > tmax[j]) {
+							tmax[j] = p->run_usec;
+							tcore[j] = p->core;
+						}
 						break;
 					}
 				}
@@ -322,7 +341,7 @@ static void refresh_sample(uint32_t step) {
 				r->uid = p->uid;
 				r->state = p->state;
 				r->wait_for = p->wait_for;
-				r->core = p->core;
+				r->core = tcore[i];
 				r->priority = p->priority;
 				r->age = S_.uptime > p->start_sec ? S_.uptime - p->start_sec : 0;
 				uint64_t usec = (uint64_t)tusec[i] + p->run_usec;
@@ -368,6 +387,10 @@ static void refresh_sample(uint32_t step) {
 			free(tnum);
 		if(tusec != NULL)
 			free(tusec);
+		if(tcore != NULL)
+			free(tcore);
+		if(tmax != NULL)
+			free(tmax);
 	}
 	if(procs != NULL)
 		free(procs);
@@ -1048,22 +1071,25 @@ protected:
 		int x = r.x+pad+S(19)+txtW(f, "HISTORY", S(11))+S(6);
 		txt(g, f, x, hy+(S(16)-txtH(f, S(8)))/2, "60s", S(8), INK3);
 
-		/* legend right */
+		/* legend right (sized up to read at a glance; swatch centered on text) */
 		char s[96];
+		int lsz = S(10);
+		int lty = hy + (S(16)-txtH(f, lsz))/2;
+		int swy = lty + txtH(f, lsz)/2;
 		int rx = r.x + r.w - pad;
 		snprintf(s, sizeof(s), "MEM %d%%",
 				S_.histNum ? (int)(S_.memHist[S_.histNum-1]+0.5f) : 0);
-		rx -= txtW(f, s, S(8));
-		txt(g, f, rx, hy+(S(16)-txtH(f, S(8)))/2, s, S(8), MAGENTA);
+		rx -= txtW(f, s, lsz);
+		txt(g, f, rx, lty, s, lsz, MAGENTA);
 		rx -= S(12);
-		graph_fill_rect(g, rx, hy+S(7), S(8), LW(), MAGENTA);
+		graph_fill_rect(g, rx, swy, S(8), S(2), MAGENTA);
 		rx -= S(8);
 		snprintf(s, sizeof(s), "CPU %d%%",
 				S_.histNum ? (int)(S_.cpuHist[S_.histNum-1]+0.5f) : 0);
-		rx -= txtW(f, s, S(8));
-		txt(g, f, rx, hy+(S(16)-txtH(f, S(8)))/2, s, S(8), CYAN);
+		rx -= txtW(f, s, lsz);
+		txt(g, f, rx, lty, s, lsz, CYAN);
 		rx -= S(12);
-		graph_fill_rect(g, rx, hy+S(7), S(8), LW(), CYAN);
+		graph_fill_rect(g, rx, swy, S(8), S(2), CYAN);
 
 		int cx0 = r.x + pad;
 		int cy0 = hy + S(18) + S(4);
