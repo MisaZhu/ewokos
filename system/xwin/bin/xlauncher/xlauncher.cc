@@ -9,6 +9,7 @@
 #include <ewoksys/basic_math.h>
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/proc.h>
+#include <ewoksys/syscall.h>
 #include <tinyjson/tinyjson.h>
 #include <graph/graph_png.h>
 #include <iconbuf/iconbuf.h>
@@ -28,9 +29,73 @@ typedef struct {
 	string fname;
 	string icon;
 	graph_t* iconImg;
+	bool pinned;  /*configured in xlauncher.json: stays in the dock forever*/
+	bool running; /*a live process matches this entry: show the bottom pill*/
 } item_t;
 
 #define ITEM_MAX 128
+
+static int32_t _scr_margin = 0; //gap beyond the frame+shadow band; 0 = shadow flush to the screen edge
+static int32_t _scr_pos = 0; //0: bottom, 1: left, 2: right
+
+/*dock placement, shared by main (initial open) and AppList (regrow/shrink
+  when running apps join/leave). Seeded once in main after the theme and
+  desktop queries.*/
+static grect_t _desk = {0, 0, 0, 0};
+static int _frameW = 0, _bandR = 0, _bandB = 0;
+static uint32_t _itemSize = 64;
+
+/*the WM wraps the workspace in a frame ring plus a right/bottom shadow
+  band (XWM::getWinSpace: frameW on every side, shadow extra on
+  right/bottom). The shadow fades to transparent at the band's outer
+  edge, so a flush winr leaves a visible gap; let the docked edge
+  overshoot the screen by the fade's dead half (shadow/2) so visible
+  shadow reaches the edge while the frame ring stays fully on screen.
+  _scr_margin is an extra gap on top of that (0 = shadow at the edge).*/
+static grect_t dockRect(uint32_t view) {
+	grect_t wr;
+	if(_scr_pos == 1) {
+		wr.x = _scr_margin + _frameW;
+		wr.y = (int32_t)(_desk.h-_itemSize*view)/2,
+		wr.w = _itemSize;
+		wr.h = _itemSize*view;
+	}
+	else if(_scr_pos == 2) {
+		wr.x = _desk.w - _itemSize - _scr_margin - _bandR;
+		wr.y = (int32_t)(_desk.h-_itemSize*view)/2,
+		wr.w = _itemSize;
+		wr.h = _itemSize*view;
+	}
+	else {
+		wr.x = (int32_t)(_desk.w-_itemSize*view)/2;
+		wr.y = _desk.h-_itemSize-_scr_margin-_bandB;
+		wr.w = _itemSize*view;
+		wr.h = _itemSize;
+	}
+	/*the centered axis must respect the frame margins too*/
+	if(wr.x < _frameW)
+		wr.x = _frameW;
+	if(wr.y < _frameW)
+		wr.y = _frameW;
+	if(wr.x + wr.w + _bandR > _desk.w)
+		wr.x = _desk.w - wr.w - _bandR;
+	if(wr.y + wr.h + _bandB > _desk.h)
+		wr.y = _desk.h - wr.h - _bandB;
+	return wr;
+}
+
+static const char* baseName(const char* path) {
+	const char* s = strrchr(path, '/');
+	return s != NULL ? s+1 : path;
+}
+
+/*a live process belongs to a dock entry when the exe path matches, or
+  (PATH-launched / regrouped binaries) at least the executable name does*/
+static bool sameApp(const char* exe, const char* fname) {
+	if(strcmp(exe, fname) == 0)
+		return true;
+	return strcmp(baseName(exe), baseName(fname)) == 0;
+}
 
 class AppList: public List {
 	item_t items[ITEM_MAX];	
@@ -44,6 +109,14 @@ class AppList: public List {
 	  /usr/x/themes/<name>/<app>/icon.png, so paths and cached images
 	  must be rebuilt when it changes*/
 	string themeName;
+	/*items[0..pinnedNum-1] come from xlauncher.json; running apps that
+	  are not pinned are appended after them and removed on exit*/
+	uint32_t pinnedNum;
+	uint64_t lastPoll; /*last process-table scan (ms)*/
+
+	/*bottom strip reserved for the running pill; icon+title center in
+	  the remaining space so the marker never overlaps the label*/
+	static uint32_t runBand() { return X::hidpiSize(7); }
 
 	string getIconFname(const char* appName, const char* file) {
 		//try theme icon first
@@ -89,7 +162,7 @@ class AppList: public List {
 		}
 
 		int dx = (w - img->w)/2;
-		int dy = (h - (int)(iconSize + titleMargin + theme->basic.fontSize)) / 2;
+		int dy = (h - (int)(runBand() + iconSize + titleMargin + theme->basic.fontSize)) / 2;
 		if(at == itemSelected)
 			dy -= 4;
 		graph_blt_alpha(img, 0, 0, img->w, img->h,
@@ -101,10 +174,33 @@ class AppList: public List {
 		uint32_t tw, th;
 		font_text_size(title, theme->getFont(), theme->basic.fontSize, &tw, &th);
 		x += (w - (int32_t)tw)/2;
-		y += (h - (int)(iconSize + titleMargin + (int32_t)th)) /2 +
+		y += (h - (int)(runBand() + iconSize + titleMargin + (int32_t)th)) /2 +
 				iconSize + titleMargin;
 
 		graph_draw_text_font(g, x, y, title, theme->getFont(), theme->basic.fontSize, theme->basic.fgColor);
+	}
+
+	/*running marker: a small accent capsule centered in the reserved
+	  bottom band, over a faint wider halo so it reads on busy backdrops*/
+	void drawRunning(graph_t* g, XTheme* theme, const grect_t& r) {
+		int band = (int)runBand();
+		int ph = (int)X::hidpiSize(3);
+		if(ph < 2)
+			ph = 2;
+		int pw = (int)X::hidpiSize(12);
+		if(pw < 6)
+			pw = 6;
+		int px = r.x + (r.w - pw)/2;
+		int py = r.y + r.h - band + (band - ph)/2;
+
+		uint32_t accent = theme->basic.titleBGColor & 0x00ffffff;
+		int hw = pw + (int)X::hidpiSize(8);
+		int hh = ph + (int)X::hidpiSize(2);
+		if(hh > band)
+			hh = band;
+		graph_fill_round(g, px - (hw - pw)/2, py - (hh - ph)/2,
+				hw, hh, hh/2, accent | 0x33000000);
+		graph_fill_round(g, px, py, pw, ph, ph/2, accent | 0xff000000);
 	}
 
 	bool loadApps(json_var_t* var) {
@@ -129,7 +225,10 @@ class AppList: public List {
 			items[i].app = name;
 			items[i].fname = file;
 			items[i].icon = getIconFname(name, file);
+			items[i].pinned = true;
+			items[i].running = false;
 		}
+		pinnedNum = sz < ITEM_MAX ? sz : ITEM_MAX;
 		setItemNum(sz);
 		
 		if(dockItemNum == 0)
@@ -163,10 +262,52 @@ protected:
 
 		drawIcon(g, index, theme, r.x , r.y, r.w, r.h);
 		drawTitle(g, index, theme, r.x , r.y, r.w, r.h);
+		if(items[index].running)
+			drawRunning(g, theme, r);
 	}
 
 	void onEnter(int index) {
 		x_exec(items[index].fname.c_str());
+	}
+
+	void onTimer(uint32_t timerFPS, uint32_t timerSteps) {
+		uint64_t now = kernel_tic_ms(0);
+		if((now - lastPoll) < 500)
+			return;
+		lastPoll = now;
+		refreshRunning();
+	}
+
+	/*grow/shrink the dock window to the item count (view capped by the
+	  screen along the dock axis; a configured item_num keeps the dock
+	  fixed and overflow scrolls). Same layout pass main uses at open.*/
+	void fitWindow() {
+		if(_itemSize == 0)
+			return;
+
+		uint32_t view = itemNum;
+		if(dockItemNum > 0)
+			view = dockItemNum;
+		uint32_t axis = (_scr_pos == 0) ?
+				(uint32_t)(_desk.w - _frameW - _bandR) :
+				(uint32_t)(_desk.h - _frameW - _bandB);
+		uint32_t maxView = axis / _itemSize;
+		if(maxView == 0)
+			maxView = 1;
+		if(view > maxView)
+			view = maxView;
+		if(view == 0)
+			view = 1;
+		itemNumInView = view;
+
+		WidgetWin* win = getWin();
+		if(win == NULL)
+			return;
+		grect_t wr = dockRect(view);
+		if(win->getRoot() != NULL)
+			win->getRoot()->resizeTo(wr.w, wr.h);
+		win->resizeTo(wr.w, wr.h);
+		win->moveTo(wr.x, wr.y);
 	}
 
 public:
@@ -174,6 +315,8 @@ public:
 		dockItemNum = 0;
 		iconSize = 32;
 		selRound = 12;
+		pinnedNum = 0;
+		lastPoll = 0;
 		for(int i=0; i<ITEM_MAX; i++)
 			memset(&items[i], 0, sizeof(item_t));
 	}
@@ -223,10 +366,153 @@ public:
 		onResize();
 		update();
 	}
+
+	/*scan the process table: pinned entries light their running pill,
+	  unpinned GUI apps (exe under /apps/, the app-bundle convention) are
+	  appended while alive and dropped on exit. Pinned entries are never
+	  removed, only their pill is cleared.*/
+	void refreshRunning() {
+		int num = syscall0(SYS_GET_PROCS_NUM);
+		if(num <= 0)
+			return;
+		procinfo_t* procs = (procinfo_t*)malloc(sizeof(procinfo_t)*num);
+		if(procs == NULL)
+			return;
+		int got = syscall2(SYS_GET_PROCS, (ewokos_addr_t)num, (ewokos_addr_t)procs);
+		if(got < 0) {
+			free(procs);
+			return;
+		}
+		num = got;
+
+		bool run[ITEM_MAX] = {0};
+		string dyn[ITEM_MAX];
+		int dynNum = 0;
+		int self = getpid();
+
+		for(int i=0; i<num; i++) {
+			procinfo_t* p = &procs[i];
+			if(p->type != TASK_TYPE_PROC ||
+					p->state == UNUSED || p->state == ZOMBIE ||
+					p->pid == self)
+				continue;
+
+			/*procinfo.cmd carries the exec command line; the exe path is
+			  its first token*/
+			char exe[FS_FULL_NAME_MAX+1];
+			int j = 0;
+			while(p->cmd[j] != 0 && p->cmd[j] != ' ' && p->cmd[j] != '\t' &&
+					j < FS_FULL_NAME_MAX) {
+				exe[j] = p->cmd[j];
+				j++;
+			}
+			exe[j] = 0;
+			if(exe[0] != '/')
+				continue;
+
+			bool matched = false;
+			for(int k=0; k<(int)pinnedNum; k++) {
+				if(sameApp(exe, items[k].fname.c_str())) {
+					run[k] = true;
+					matched = true;
+				}
+			}
+			if(!matched && strncmp(exe, "/apps/", 6) == 0) {
+				bool dup = false;
+				for(int k=0; k<dynNum; k++) {
+					if(dyn[k] == exe) {
+						dup = true;
+						break;
+					}
+				}
+				if(!dup && dynNum < ITEM_MAX)
+					dyn[dynNum++] = exe;
+			}
+		}
+		free(procs);
+
+		bool changed = false;
+		for(int k=0; k<(int)pinnedNum; k++) {
+			if(items[k].running != run[k]) {
+				items[k].running = run[k];
+				changed = true;
+			}
+		}
+
+		/*compact the dynamic tail, dropping entries whose app exited*/
+		int n = (int)pinnedNum;
+		for(int i=(int)pinnedNum; i<(int)itemNum; i++) {
+			bool alive = false;
+			for(int k=0; k<dynNum; k++) {
+				if(dyn[k] == items[i].fname) {
+					alive = true;
+					break;
+				}
+			}
+			if(alive) {
+				if(n != i)
+					items[n] = items[i];
+				n++;
+			}
+			else {
+				if(items[i].iconImg != NULL)
+					graph_free(items[i].iconImg);
+				changed = true;
+			}
+		}
+		for(int i=n; i<(int)itemNum; i++) {
+			items[i].app = "";
+			items[i].fname = "";
+			items[i].icon = "";
+			items[i].iconImg = NULL;
+			items[i].pinned = false;
+			items[i].running = false;
+		}
+		if(n != (int)itemNum) {
+			itemNum = n;
+			changed = true;
+		}
+
+		/*append newly seen apps after the pinned block and the survivors*/
+		for(int k=0; k<dynNum && itemNum < ITEM_MAX; k++) {
+			bool exists = false;
+			for(int i=(int)pinnedNum; i<(int)itemNum; i++) {
+				if(items[i].fname == dyn[k]) {
+					exists = true;
+					break;
+				}
+			}
+			if(exists)
+				continue;
+			item_t* it = &items[itemNum];
+			it->fname = dyn[k];
+			it->app = baseName(dyn[k].c_str());
+			it->icon = getIconFname(it->app.c_str(), it->fname.c_str());
+			it->iconImg = NULL;
+			it->pinned = false;
+			it->running = true;
+			itemNum++;
+			changed = true;
+		}
+
+		if(!changed)
+			return;
+
+		if(itemNum > 0 && itemSelected >= (int32_t)itemNum)
+			itemSelected = itemNum - 1;
+		setItemNum(itemNum);
+		fitWindow();
+		int32_t maxStart = (int32_t)itemNum - (int32_t)itemNumInView;
+		if(maxStart < 0)
+			maxStart = 0;
+		if(itemStart > maxStart) {
+			itemStart = maxStart;
+			pixelOffset = 0;
+		}
+		update();
+	}
 };
 
-static int32_t _scr_margin = 0; //gap beyond the frame+shadow band; 0 = shadow flush to the screen edge
-static int32_t _scr_pos = 0; //0: bottom, 1: left, 2: right
 static int doargs(int argc, char* argv[]) {
 	int c = 0;
 	while (c != -1) {
@@ -277,16 +563,8 @@ int main(int argc, char** argv) {
 	grect_t desk;
 	x.getDesktopSpace(desk, 0);
 
-	uint32_t itemSize = apps->getItemSize();
-	uint32_t itemNum = apps->getItemNumInView();
-
 	/*the WM wraps the workspace in a frame ring plus a right/bottom shadow
-	  band (XWM::getWinSpace: frameW on every side, shadow extra on
-	  right/bottom). The shadow fades to transparent at the band's outer
-	  edge, so a flush winr leaves a visible gap; let the docked edge
-	  overshoot the screen by the fade's dead half (shadow/2) so visible
-	  shadow reaches the edge while the frame ring stays fully on screen.
-	  _scr_margin is an extra gap on top of that (0 = shadow at the edge).*/
+	  band; dockRect seeds from these live theme metrics (see above)*/
 	xwm_theme_t wt;
 	int frameW = 0, shadow = 0;
 	if(x_get_xwm_theme(&wt) == 0) {
@@ -297,35 +575,28 @@ int main(int argc, char** argv) {
 	int bandR = frameW + shadow - fade;
 	int bandB = frameW + shadow - fade;
 
-	grect_t wr;
-	if(_scr_pos == 1) {
-		wr.x = _scr_margin + frameW;
-		wr.y = (int32_t)(desk.h-itemSize*itemNum)/2,
-		wr.w = itemSize;
-		wr.h = itemSize*itemNum;
-	}
-	else if(_scr_pos == 2) {
-		wr.x = desk.w - itemSize - _scr_margin - bandR;
-		wr.y = (int32_t)(desk.h-itemSize*itemNum)/2,
-		wr.w = itemSize;
-		wr.h = itemSize*itemNum;
-	}
-	else {
-		wr.x = (int32_t)(desk.w-itemSize*itemNum)/2;
-		wr.y = desk.h-itemSize-_scr_margin-bandB;
-		wr.w = itemSize*itemNum;
-		wr.h = itemSize;
+	_desk = desk;
+	_frameW = frameW;
+	_bandR = bandR;
+	_bandB = bandB;
+	/*capture the configured item size BEFORE switching the scroll axis:
+	  setDefaultScrollType -> onResize -> setItemNumInView re-derives
+	  itemSize from the widget area, which is still 0 pre-open and would
+	  zero it (a 0x0 dockRect then makes XWin::open auto-size/random-place
+	  the window). fitWindow/dockRect run off _itemSize, and the first
+	  real layout after open restores the list's own itemSize.*/
+	_itemSize = apps->getItemSize();
+	if(_itemSize == 0)
+		_itemSize = X::hidpiSize(64);
+	if(_scr_pos == 0)
 		apps->setDefaultScrollType(Scrollable::SCROLL_TYPE_H);
-	}
-	/*the centered axis must respect the frame margins too*/
-	if(wr.x < frameW)
-		wr.x = frameW;
-	if(wr.y < frameW)
-		wr.y = frameW;
-	if(wr.x + wr.w + bandR > desk.w)
-		wr.x = desk.w - wr.w - bandR;
-	if(wr.y + wr.h + bandB > desk.h)
-		wr.y = desk.h - wr.h - bandB;
+
+	/*initial process scan: apps already running at boot light their pill
+	  (and join the dock) before the window is sized and opened*/
+	apps->refreshRunning();
+
+	uint32_t itemNum = apps->getItemNumInView();
+	grect_t wr = dockRect(itemNum);
 
 	win.open(&x, -1, wr, "xlauncher",
 				XWIN_STYLE_NO_TITLE | XWIN_STYLE_LAUNCHER | XWIN_STYLE_NO_RESIZE | XWIN_STYLE_NO_BG_EFFECT);
