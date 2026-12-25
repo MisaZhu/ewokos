@@ -32,6 +32,9 @@ FINAL_DIR = build_$(ARCH)
 final:
 	@mkdir -p $(FINAL_DIR)
 	@cp -r $(BUILD_DIR)/rootfs/* $(FINAL_DIR)/
+# Ship the projects usr tree (theme packs, fonts, filetypes) straight into
+# the final dir as one whole-directory copy at the end.
+	@cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(FINAL_DIR)/
 	@rm -fr $(BUILD_DIR)/rootfs
 # Permission normalization: init runs the boot profiles as uid 'sys' once a
 # cap policy is present, so every packed file must be other-readable and
