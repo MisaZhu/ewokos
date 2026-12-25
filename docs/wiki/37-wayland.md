@@ -853,7 +853,7 @@ Available apps are defined in
 | Notes | `org.ewokos.notes` | Markdown/plain notes, autosave, search, recent, confirmation delete; 64 notes/user, 65,535 bytes each |
 | Calculator | `org.ewokos.calc` | Arithmetic, history, theme colours; copy/paste to Notes |
 | Files | `org.ewokos.files` | Tree/path/list/grid, thumbnails, multi-select, drag/drop, rename/copy/move/delete, properties; bounded to user home and explicit limits |
-| Terminal | `org.ewokos.terminal` | Native character grid, ANSI/UTF-8, tabs (up to 4 PTYs/window), selection/copy/paste, scrollback 256 lines; `Alt+Enter` opens a terminal |
+| Terminal | `org.ewokos.terminal` | [Foot terminal](../../system/xwin/apps/foot/VT-PORT.md), native character grid, ANSI/UTF-8, tabs (up to 4 PTYs/window), selection/copy/paste, scrollback 256 lines; `Alt+Enter` opens a terminal |
 | Settings | `org.ewokos.settings` | Searchable appearance/theme/wallpaper/fonts/icons/top bar/dock/workspace/layout/display/input/shortcuts/network/power/apps/plugins/session/about |
 | Editor | `org.ewokos.editor` | Project tree, tabs, line numbers, syntax colouring, find/replace, undo/redo, indentation, autosave option |
 | Images / Media / Calendar / Palette | `org.ewokos.images/media/calendar/palette` | Image viewer/zoom/pan, media player with seek, calendar, palette colour picker |

@@ -772,7 +772,7 @@ PageDown 选择，Enter 执行，Esc 关闭，`Ctrl+P` 固定/取消固定应用
 | 便笺 Notes | `org.ewokos.notes` | Markdown/纯文本便笺、自动保存、搜索、最近、删除确认；每用户 64 篇、每篇 65,535 字节 |
 | 计算器 Calculator | `org.ewokos.calc` | 算术、历史、主题颜色；可复制粘贴到便笺 |
 | 文件 Files | `org.ewokos.files` | 树/路径/列表/网格、缩略图、多选、拖放、改名/复制/移动/删除、属性；限制在用户主目录与显式边界内 |
-| [终端 Terminal](shell-tools.zh.md) | `org.ewokos.terminal` | 原生字符网格、ANSI/UTF-8、标签页（每窗口最多 4 个 PTY）、选区/复制粘贴、256 行回滚；`Alt+Enter` 打开终端 |
+| [终端 Terminal](shell-tools.zh.md) | `org.ewokos.terminal` | [Foot 默认终端](foot.zh.md)、原生字符网格、ANSI/UTF-8、标签页（每窗口最多 4 个 PTY）、选区/复制粘贴、256 行回滚；`Alt+Enter` 打开终端 |
 | 设置 Settings | `org.ewokos.settings` | 可搜索的外观/主题/壁纸/字体/图标/顶栏/Dock/工作区/布局/显示/输入/快捷键/网络/电源/应用/插件/会话/关于 |
 | 编辑器 Editor | `org.ewokos.editor` | 项目树、标签、行号、语法着色、查找替换、撤销重做、缩进、可选自动保存 |
 | 图片 / 媒体 / 日历 / 调色板 | `org.ewokos.images/media/calendar/palette` | 图片缩放平移、媒体播放/定位、日历、调色板取色 |
