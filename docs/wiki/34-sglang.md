@@ -17,11 +17,13 @@ the model forward, GGUF/HF/npz loaders, tokenizers, sampler and sequence
 state are imported from the `vllm` package (dependency direction follows
 ownership: SGLang → vLLM → PyTorch → Python). Verified on the QEMU
 `virt` aarch64 guest and on real 8gen3 hardware (Snapdragon 8 Gen 3,
-Adreno 690) — unit suite and host→guest/board HTTP both green. The
-board build of the Python stack links the same portable KUDA CPU-sim
-backend as QEMU, so board verification covers the serving surface on
-real hardware; the Adreno BSP operator image remains the compute path
-of the native `llm`/kudacc stack.
+Adreno 690) — unit suite and host→guest/board HTTP both green — and on
+AMD Strix Halo (Radeon 8060S, gfx1151) with the **real GPU**: a
+BSP-linked `_torch.so` dispatches through `TORCH_KUDA_IMAGE` over g2dd's
+CL transport while the GUI keeps rendering. The 8gen3 board build links
+the same portable KUDA CPU-sim backend as QEMU, so that verification
+covers the serving surface on real hardware; the Adreno BSP operator
+image remains the compute path of the native `llm`/kudacc stack there.
 
 ## 34.1 What was ported (and what was not)
 
@@ -176,6 +178,16 @@ or use the native `/generate` route.
   operator image via `TORCH_KUDA_IMAGE` requires a BSP-linked KUDA
   runtime — the Adreno path of the native `llm`/kudacc stack
   ([31](31-kudacc.md)).
+- **Real GPU board (Strix Halo, Radeon 8060S gfx1151)**: the same 39
+  cases ran on the *actual GPU* — `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151`
+  with a BSP-linked `_torch.so` whose KUDA backend rides g2dd's CL
+  transport (`CL_DISPATCH_KARG`), so compute coexists with the live GUI
+  instead of taking the GPU exclusively. `Ran 39 tests ... OK` in
+  0.939 s (device `AMD Radeon 8060S (gfx1151, Strix Halo)`); torch
+  `matmul` correctness was checked separately (ones(256)² = 256 exact,
+  arange(4)² matches a pure-Python reference). `g2dd` idles at 0% CPU
+  before and after, and the window system keeps rendering throughout
+  ([28.6](28-kuda.md)).
 
 Guest loopback HTTP *clients* are limited by the EwokOS TCP stack, so
 in-guest server verification is host→guest as for the vLLM subset; the

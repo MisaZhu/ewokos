@@ -17,7 +17,10 @@ image — the GA10B `ops.cubin` already covers every dispatched kernel, and
 Adreno 690's `ops.q8b` covers the LLM-shaped subset with per-op CPU
 fallback. The serving stack has since run on real 8gen3 hardware through
 the SGLang subset's board verification ([34](34-sglang.md)) with the
-portable CPU-sim backend; BSP-linked board compute remains future work.
+portable CPU-sim backend — and on AMD Strix Halo (Radeon 8060S, gfx1151)
+with BSP-linked board compute dispatching real GPU kernels through
+`TORCH_KUDA_IMAGE`, coexisting with the live GUI over the g2dd CL
+transport ([28.6](28-kuda.md)).
 
 ## 30.1 What was ported (and what was not)
 

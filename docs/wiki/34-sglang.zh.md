@@ -14,10 +14,12 @@ continuous batching；这次移植补上的是定义上游 SGLang 的特性：�
 加载器、tokenizer、采样器与序列状态全部从 `vllm` 包导入（依赖方向跟随
 归属：SGLang → vLLM → PyTorch → Python）。已在 QEMU `virt`
 aarch64 guest 与 8gen3 真机（骁龙 8 Gen 3，Adreno 690）上验证 ——
-单元套件与宿主→guest/真机 HTTP 全绿。Python 栈的真机构建链接与
-QEMU 相同的可移植 KUDA CPU 模拟后端，因此上板验证覆盖的是真实
-硬件上的服务面；Adreno BSP 算子镜像仍是 native `llm`/kudacc 栈的
-计算路径。
+单元套件与宿主→guest/真机 HTTP 全绿 —— 并在 AMD Strix Halo
+（Radeon 8060S，gfx1151）上以**真实 GPU** 验证：BSP 链接的
+`_torch.so` 经 `TORCH_KUDA_IMAGE`、走 g2dd CL 通道派发，GUI 持续
+渲染。8gen3 的真机构建链接与 QEMU 相同的可移植 KUDA CPU 模拟后端，
+因此该验证覆盖的是真实硬件上的服务面；Adreno BSP 算子镜像仍是
+那里 native `llm`/kudacc 栈的计算路径。
 
 ## 34.1 移植了什么（以及没移植什么）
 
@@ -149,6 +151,15 @@ python3 -m sglang.launch_server --model-path MODEL --host 0.0.0.0 --port 30000
   `EwokOS KUDA sim (CPU)`），故真机上的 `kuda` 与 QEMU 同为模拟后端；
   经 `TORCH_KUDA_IMAGE` 加载 BSP 算子镜像需要 BSP 链接的 KUDA 运行时
   —— 属 native `llm`/kudacc 栈的 Adreno 路径（[31](31-kudacc.zh.md)）。
+- **真实 GPU 真机（Strix Halo，Radeon 8060S gfx1151）**：同样 39 用例
+  跑在*真实 GPU* 上 —— `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151`，
+  BSP 链接的 `_torch.so` 其 KUDA 后端搭乘 g2dd CL 通道
+  （`CL_DISPATCH_KARG`），计算与存活的 GUI 共存而非独占 GPU。
+  `Ran 39 tests ... OK`，0.939s（设备名
+  `AMD Radeon 8060S (gfx1151, Strix Halo)`）；torch `matmul` 正确性
+  另行核对（ones(256)² = 256 精确，arange(4)² 与纯 Python 参考一致）。
+  跑前跑后 `g2dd` 空闲 0% CPU，窗口系统全程持续渲染
+  （[28.6](28-kuda.zh.md)）。
 
 Guest 回环 HTTP *客户端*受 EwokOS TCP 栈限制，因此 guest 侧服务器验证
 与 vLLM 子集一样采用宿主→guest；服务器通过跳过不支持的

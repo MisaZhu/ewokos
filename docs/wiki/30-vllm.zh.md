@@ -14,7 +14,9 @@
 镜像 —— GA10B 的 `ops.cubin` 已覆盖全部 dispatch kernel，Adreno 690 的
 `ops.q8b` 覆盖 LLM 形态算子子集、其余逐算子回退 CPU。服务栈已随
 SGLang 子集的上板验证（[34](34-sglang.zh.md)）在 8gen3 真机以可移植
-CPU 模拟后端运行；BSP 链接的上板计算仍是后续工作。
+CPU 模拟后端运行——并在 AMD Strix Halo（Radeon 8060S，gfx1151）上以
+BSP 链接构建经 `TORCH_KUDA_IMAGE` dispatch 真实 GPU kernel，经 g2dd
+CL 通道与存活的 GUI 共存（[28.6](28-kuda.zh.md)）。
 
 ## 30.1 移植了什么（以及没移植什么）
 

@@ -14,8 +14,10 @@ QEMU `virt`，本子集目前在此验证）上加载内置的 CPU 模拟器算�
 经 `TORCH_KUDA_IMAGE` 加载 BSP 镜像 —— GA10B 的 `ops.cubin` 已覆盖子集
 dispatch 的全部 kernel，Adreno 690 的 `ops.q8b` 覆盖 LLM 形态的算子子集，
 其余按文档化契约逐算子回退 CPU。torch/vLLM 栈已随 SGLang 子集的上板
-验证（[34](34-sglang.zh.md)）在 8gen3 真机以可移植 CPU 模拟后端运行；
-经 `TORCH_KUDA_IMAGE` dispatch 的 BSP 链接上板构建仍是后续工作。
+验证（[34](34-sglang.zh.md)）在 8gen3 真机以可移植 CPU 模拟后端运行——
+并在 AMD Strix Halo（Radeon 8060S，gfx1151）上以 **BSP 链接构建经
+`TORCH_KUDA_IMAGE` dispatch 真实 GPU kernel**，经 g2dd CL 通道与存活的
+GUI 共存（[28.6](28-kuda.zh.md)）。
 
 ## 29.1 移植了什么（以及没移植什么）
 
@@ -94,6 +96,12 @@ python3 /lib/python3.12/site-packages/torch/examples/mlp.py    # 固定权重 ML
   （工厂、索引、归约、nn 往返、npz I/O、cpu↔kuda 等价）—— 宿主 shim 与
   QEMU `virt` guest 均全绿。
 - **Demo**：MLP 示例在 `cpu` 与 `kuda` 两个 device 上均 PASS。
+- **真实 GPU 真机（Strix Halo，gfx1151）**：设置
+  `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151` 后，`matmul` 经 g2dd CL
+  通道派发到 Radeon 8060S 并返回精确结果（ones(256)² = 256；arange(4)²
+  与纯 Python 参考一致）；小 elementwise 算子按文档化契约回退 CPU。
+  SGLang 39 用例套件在同一路径上 0.94s 通过，GUI 全程存活
+  （[34](34-sglang.zh.md)）。
 
 guest 套件放在独立目录（`/data/test/pytorch`），与 CPython 移植套件
 （`/data/test/python`，119 个测试）互不影响。

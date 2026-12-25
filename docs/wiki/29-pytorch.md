@@ -17,8 +17,10 @@ boards it loads the BSP image via `TORCH_KUDA_IMAGE` — the GA10B
 690's `ops.q8b` carries the LLM-shaped subset with the documented per-op
 CPU fallback for the rest. The torch/vLLM stack has since run on real
 8gen3 hardware through the SGLang subset's board verification
-([34](34-sglang.md)) with the portable CPU-sim backend; a BSP-linked
-board build dispatching through `TORCH_KUDA_IMAGE` remains future work.
+([34](34-sglang.md)) with the portable CPU-sim backend — and on AMD
+Strix Halo (Radeon 8060S, gfx1151) with a **BSP-linked build dispatching
+real GPU kernels** through `TORCH_KUDA_IMAGE`, coexisting with the live
+GUI over the g2dd CL transport ([28.6](28-kuda.md)).
 
 ## 29.1 What was ported (and what was not)
 
@@ -101,6 +103,13 @@ outputs against a hand-computed pure-Python reference (tolerance 1e-4).
   (factories, indexing, reductions, nn round-trips, npz I/O, cpu↔kuda
   equivalence) — green on the host shim and on the QEMU `virt` guest.
 - **Demo**: the MLP example passes on both `cpu` and `kuda` devices.
+- **Real GPU board (Strix Halo, gfx1151)**: with
+  `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151`, `matmul` dispatches to the
+  Radeon 8060S through g2dd's CL transport and returns exact results
+  (ones(256)² = 256; arange(4)² matches a pure-Python reference); small
+  elementwise ops take the documented CPU fallback. The SGLang 39-case
+  suite passes on the same path in 0.94 s with the GUI live
+  ([34](34-sglang.md)).
 
 The guest suite lives in its own directory (`/data/test/pytorch`) so the
 CPython port suite (`/data/test/python`, 119 tests) stays independent.

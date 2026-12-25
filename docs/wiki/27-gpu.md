@@ -2,10 +2,11 @@
 
 > Language: **English** | [中文](27-gpu.zh.md)
 >
-> Goal: see how one and the same EwokOS graphics stack drives **four real GPU
+> Goal: see how one and the same EwokOS graphics stack drives **five real GPU
 > families** — Broadcom VideoCore IV/VI (Raspberry Pi 1..4), VideoCore VII
-> (Raspberry Pi 5), Qualcomm Adreno 690 (SC8280XP / 8gen3) and NVIDIA GA10B
-> (Jetson Orin Nano) — through a shared daemon/IPC shape, per-machine shader
+> (Raspberry Pi 5), Qualcomm Adreno 690 (SC8280XP / 8gen3), NVIDIA GA10B
+> (Jetson Orin Nano) and AMD Radeon 8060S (Strix Halo, gfx1151) — through a
+> shared daemon/IPC shape, per-machine shader
 > compilers, and a CPU-first fallback contract; and know what is verified on
 > each board today.
 >
@@ -87,6 +88,7 @@ Three properties are shared by all ports:
 | `hardwares/raspi5/` | VideoCore VII, V3D 7.1 (12 QPUs) | CSD, 8 kernels, banding/tiling | two-pass compute rasterizer | `bsp_cl` → V3D CSD | `v3dcompiler` (mesa V3D: NIR→VIR→QPU) |
 | `hardwares/qcom/8gen3/` | Adreno 690 (a6xx) | `adreno_2d` | two-pass compute rasterizer | `bsp_cl` → `CP_EXEC_CS` on the CP ring; KUDA BSP | `adrenocompiler` (mesa freedreno/ir3) |
 | `hardwares/nvidia/orin.nano/` | GA10B (Ampere, 1 GPC / 4 TPC / 8 SM, sm_87) | CE blit + **VIC** 2D engine | two-pass compute rasterizer | nvcc cubin → QMD launch on GR compute channels | `nvcompiler` (hand-written NIR→SASS→cubin) |
+| `hardwares/amd/strix.halo/` | Radeon 8060S (RDNA 3.5, gfx1151, 40 CU) | MES + CP ring compute kernels | portablegl offload (two-pass geometry + per-pixel compute) | `bsp_cl` → CP ring dispatch; KUDA BSP rides the g2dd CL transport so compute coexists with the GUI | `kudacc` (AMDGPU gfx1151 target); `gfx1151compiler` for portablegl |
 
 The Raspberry Pi family also carries the deepest **2D** acceleration (fill,
 blit, alpha blend, rotate, scale, copy on ARGB8888, in place); the full
