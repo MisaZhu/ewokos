@@ -3,7 +3,14 @@ import { Window, currentWindow } from "nsh/desktop";
 import { Button, IconButton, Label, Row, colors, tr } from "./ui";
 
 const grid=globalThis.nativeTerm, pty=globalThis.nativePty;
-const tabs=signal([]), active=signal(0), zoom=signal(16), menu=signal(false);
+const preferences=grid("config",0);
+const foot=preferences?.background ? preferences:null;
+const baseSize=foot?.size||16;
+function terminalTheme(){
+  const c=colors();
+  return foot ? {...c,terminal_bg:foot.background,terminal_fg:foot.foreground,cursor:foot.foreground}:c;
+}
+const tabs=signal([]), active=signal(0), zoom=signal(baseSize), menu=signal(false);
 const revision=signal(0), notice=signal("");
 let expires=0, pinchScale=1;
 const current=()=>tabs().find(t=>t.id===active());
@@ -125,7 +132,43 @@ function scale(step){
 function scroll(delta){
   if(!current().hidden&&grid("scroll",active(),delta))repaint();
 }
+// Adapted from dnkl/foot 48bd13b keymap.h (MIT, ../foot/LICENSE).
+// Compress DEFAULT_MODS_FOR_SINGLE, _TILDE and _KP for our US evdev seat.
+// Preserve EwokOS LF for Enter and bare page navigation for scrollback.
+const keypad={55:"*j",71:"7w",72:"8x",73:"9y",74:"-m",75:"4t",76:"5u",77:"6v",
+              78:"+k",79:"1q",80:"2r",81:"3s",82:"0p",83:".n",96:"\nM",98:"/o"};
+function footKey(value,ctrl,shift,alt,repeat){
+  const v=current().screen;
+  const mod=1+(shift?1:0)+(alt?2:0)+(ctrl?4:0);
+  const raw=value-512;
+  const pad=keypad[raw];
+  if(pad){
+    if(ctrl&&!alt&&!shift){
+      if(raw===78)return scale(2);
+      if(raw===74)return scale(-2);
+      if(raw===82)return zoom.set(baseSize);
+    }
+    return send(v?.keypad?"\x1bO"+(mod===1?"":mod)+pad[1]:(alt?"\x1b":"")+pad[0]);
+  }
+  const fn=raw>=59&&raw<=68?raw-58:raw===87?11:raw===88?12:0;
+  const single=fn&&fn<=4?"PQRS"[fn-1]:{4:"C",5:"A",19:"D",24:"B",256:"H",257:"F"}[value];
+  if(single)return send(mod!==1?"\x1b[1;"+mod+single:(fn||v?.application?"\x1bO":"\x1b[")+single);
+  if(raw===110&&mod===2){if(!repeat)paste();return;}
+  if((value===259||value===260)&&!ctrl&&!alt)return scroll((value===259?1:-1)*current().rows);
+  const tilde=fn>=5?[15,17,18,19,20,21,23,24][fn-5]:raw===110?2:{258:3,259:5,260:6}[value];
+  if(tilde)return send("\x1b["+tilde+(mod===1?"":";"+mod)+"~");
+  const prefix=alt?"\x1b":"";
+  if(value===8)return send(prefix+(ctrl?"\x08":"\x7f"));
+  if(value===9&&shift&&!alt)return send("\x1b[Z");
+  if(value===9||value===13||value===27){
+    if(mod===1||mod===3)return send(prefix+(value===13?"\n":String.fromCharCode(value)));
+    return send("\x1b[27;"+mod+";"+value+"~");
+  }
+  if(ctrl&&value>=64&&value<=127)return send(prefix+String.fromCharCode(value&31));
+  if(alt&&value>=32&&value<=126)return send(prefix+String.fromCharCode(value));
+}
 function key(value,ctrl,shift,repeat){
+  if(foot&&(value&1024))return footKey(value&~1024,ctrl,shift,true,repeat);
   const ch=String.fromCharCode(value).toLowerCase();
   if(value===27&&menu())return menu.set(false);
   if(ctrl&&value===9){
@@ -138,7 +181,8 @@ function key(value,ctrl,shift,repeat){
   }
   if(ctrl&&(ch==="="||ch==="+"))return scale(2);
   if(ctrl&&ch==="-")return scale(-2);
-  if(ctrl&&ch==="0")return zoom.set(16);
+  if(ctrl&&ch==="0")return zoom.set(baseSize);
+  if(foot)return footKey(value,ctrl,shift,false,repeat);
   if(value===259||value===260)return scroll((value===259?1:-1)*current().rows);
   const arrow={4:"C",5:"A",19:"D",24:"B"}[value];
   if(arrow)return send((current().screen?.application?"\x1bO":"\x1b[")+arrow);
@@ -151,11 +195,11 @@ function key(value,ctrl,shift,repeat){
 }
 function Grid({rows,cols,cell,height}){
   revision();
-  const t=current(),theme=colors();
+  const t=current(),theme=terminalTheme();
   resize(t,rows,cols);
   const v=grid("view",t.id);
   t.screen=v?{x:v.x,y:v.y,offset:v.offset,selected:v.selected,
-    application:v.application,bracketed:v.bracketed}:null;
+    application:v.application,keypad:v.keypad,bracketed:v.bracketed}:null;
   const lines=Array.from({length:rows},()=>[]);
   if(!t.hidden&&v)for(const run of v.runs)lines[run[0]]?.push(run);
   const clamp=(a,n)=>Math.min(n-1,Math.max(0,Math.floor(a)));
@@ -192,7 +236,7 @@ const square={width:44,height:44,paddingHorizontal:0};
 function App(){
   if(!tabs().length)openTab();
   setInterval(poll,48);
-  const t=current(),c=colors(),{width,height:h}=windowSize();
+  const t=current(),c=terminalTheme(),{width,height:h}=windowSize();
   const factor=(globalThis.p12Font||100)*zoom()/1600;
   const cell=Math.ceil(10*factor),height=Math.ceil(22*factor);
   const rows=Math.max(1,Math.min(160,Math.floor((h-60)/height)));
@@ -204,7 +248,7 @@ function App(){
     [tr("Recall","历史"),()=>send("\x1b[A")],["Tab",()=>send("\t")],["Esc",()=>send("\x1b")],
     ["Ctrl+D",()=>send("\x04")],["/",()=>send("/")],
     [t.hidden?tr("Show","显示"):tr("Hide","隐藏"),privacy],
-    ["−",()=>scale(-2)],[zoom()+" px",()=>zoom.set(16)],["+",()=>scale(2)]];
+    ["−",()=>scale(-2)],[zoom()+" px",()=>zoom.set(baseSize)],["+",()=>scale(2)]];
   return <View style={{flex:1,backgroundColor:c.panel}}>
     <Row style={{height:48,gap:2,paddingHorizontal:4}}>
       {tabs().map(tab=><Button key={tab.id} label={tr("Shell ","终端 ")+(tab.id+1)}

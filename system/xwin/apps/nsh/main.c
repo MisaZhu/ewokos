@@ -47,6 +47,12 @@ void nsh_damage(const grect_t *area) {
 
 #else
 #include "wayland.h"
+#include <ewoksys/klog.h>
+#ifdef EW_FOOT
+int ew_foot_active=1;
+#else
+int ew_foot_active=0;
+#endif
 int nsh_workspace_id(void) { return nsh_wl_workspace(); }
 void nsh_damage(const grect_t *area) { nsh_wl_damage(area); }
 void nsh_wl_render(graph_t *g) {
@@ -450,7 +456,7 @@ static int run_window(int argc,char **argv) {
                          !strncmp(argv[0],P11_STAGE,sizeof(P11_STAGE)-1) ? P11_TRIAL:P11_RES;
         snprintf(entry,sizeof(entry),"%s%s.tsx",base,p11->key);
         source=entry;
-        title=p11->title;
+        title=ew_foot_active ? "Foot":p11->title;
         width=p11->w;
         height=p11->h;
     } else if(gallery) {
@@ -505,6 +511,22 @@ __asm__(".text\n"
 
 int main(int argc, char **argv) {
 #ifdef NSH_WAYLAND
+#ifdef EW_FOOT
+    /* Keep the public executable native and argument-free. Select the
+     * terminal UI internally, without exec or accepting arbitrary TSX. */
+    if(argc!=1) {
+        int help=argc==2 && (!strcmp(argv[1],"--help") || !strcmp(argv[1],"-h"));
+        fprintf(help ? stdout:stderr,"Usage: foot\nOpen a Wayland terminal running /bin/shell.\n");
+        return help ? 0:1;
+    }
+    char *terminal_args[]={argv[0],"--p11","terminal",NULL};
+    argv=terminal_args;
+    argc=3;
+    setenv("TERM","xterm-256color");
+    setenv("TERM_PROGRAM","foot");
+    setenv("COLORTERM","truecolor");
+    klog("FOOT_START backend=ewokos\n");
+#endif
     extern int nsh_resident(int,char **);
     int resident=argc>1 && !strcmp(argv[1],"--resident");
     if(!resident && dpi_init(argv[0])<0) {

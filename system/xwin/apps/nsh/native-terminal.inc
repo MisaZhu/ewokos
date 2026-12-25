@@ -1,7 +1,16 @@
 #include "../../libs/widget++/include/Widget/TerminalGrid.h"
 
+#ifdef EW_FOOT
+#include "../foot/FootGrid.h"
+#include "../foot/foot_config.h"
+#endif
+
 namespace {
+#ifdef EW_FOOT
+using TerminalGrid=Ewok::FootGrid;
+#else
 using Ewok::TerminalGrid;
+#endif
 TerminalGrid *terminalSlots[4]{};
 
 void closeTerminals() {
@@ -38,6 +47,13 @@ JSValue termView(JSContext *ctx,const TerminalGrid &t) {
     JSValue view=JS_NewObjectProto(ctx,JS_NULL);
     if(JS_IsException(view)) { JS_FreeValue(ctx,runs); return view; }
     auto put=[&](const char *key,JSValue value) { return JS_SetPropertyStr(ctx,view,key,value)>=0; };
+#ifdef EW_FOOT
+    if(!put("foot",JS_TRUE) || !put("keypad",JS_NewBool(ctx,t.keypad()))) {
+        JS_FreeValue(ctx,runs);
+        JS_FreeValue(ctx,view);
+        return JS_EXCEPTION;
+    }
+#endif
     if(!put("runs",runs) || !put("cols",JS_NewInt32(ctx,t.cols())) ||
        !put("rows",JS_NewInt32(ctx,t.rows())) || !put("x",JS_NewInt32(ctx,t.x())) ||
        !put("y",JS_NewInt32(ctx,t.y())) || !put("offset",JS_NewInt32(ctx,t.offset())) ||
@@ -67,6 +83,9 @@ JSValue nativeTerm(JSContext *ctx,JSValueConst,int argc,JSValueConst *args) {
     char op[16]={};
     if(len<sizeof(op) && !memchr(name,0,len))memcpy(op,name,len);
     JS_FreeCString(ctx,name);
+#ifdef EW_FOOT
+    if(!strcmp(op,"config") && argc==2)return foot_config(ctx);
+#endif
     TerminalGrid *&slot=terminalSlots[v[0]];
     if(!strcmp(op,"close") && argc==2) {
         delete slot; slot=nullptr;

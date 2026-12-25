@@ -72,6 +72,7 @@ resources: $(APP_DIR)/res/plot.js $(APP_DIR)/res/terminal.js
 resources: $(APP_DIR)/res/standard.js $(APP_DIR)/res/standard-web.js $(APP_DIR)/res/LICENSE-STANDARD
 
 clean:
+	rm -f $(ARCH)/foot-main.o $(ARCH)/foot-main.d $(ARCH)/foot-widgets.o $(ARCH)/foot-widgets.d $(FOOT) $(FOOT_LICENSE)
 	rm -f $(ARCH)/resident.o $(ARCH)/resident.d $(ARCH)/resident.inc* $(ARCH)/wltrace.cfg* $(ARCH)/wlbridge.d $(ARCH)/wlcache.d $(ARCH)/wlbridge.o $(ARCH)/wlcache.o $(ARCH)/wlcache*.inc $(ARCH)/wlmain.o $(ARCH)/wayland.o $(ARCH)/wlmain.d $(ARCH)/wayland.d $(ARCH)/shaders.inc $(OBJS) $(OBJS:.o=.d)
 	rm -rf $(NSH_CARGO_DIR) $(APP_DIR)
 
@@ -107,12 +108,31 @@ $(ARCH)/wlmain.o: main.c nsh.h wayland.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -DNSH_WAYLAND -c $< -o $@
 $(ARCH)/wayland.o: wayland.h nsh.h frame_clock.h frame_scheduler.h $(BUILD_DIR)/include/ewwl.h
+# Foot uses its own entry point and VT backend. Never switch compiler flags
+# on the existing NSH objects: both executables must coexist in the image.
+FOOT = $(BUILD_DIR)/rootfs/bin/foot
+FOOT_LICENSE = $(BUILD_DIR)/rootfs/apps/foot/LICENSE
+FOOT_OBJS = $(filter-out $(ARCH)/widgets.o $(ARCH)/wlmain.o,$(WL_OBJS)) $(ARCH)/foot-main.o $(ARCH)/foot-widgets.o
+$(ARCH)/foot-main.o: main.c nsh.h wayland.h p11.h dpi.h ../ewwayd/app-registry.h p27-thumbnail.inc
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -DNSH_WAYLAND -DEW_FOOT -c $< -o $@
+$(ARCH)/foot-widgets.o: widgets.cpp native-terminal.inc native-surface.inc nsh.h wayland.h \
+		../foot/FootGrid.h ../foot/vt.inc ../foot/foot_config.h ../../libs/widget++/include/Widget/TerminalGrid.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -I$(BUILD_DIR)/include -Iqjs -DEW_FOOT -c $< -o $@
+$(FOOT_LICENSE): ../foot/LICENSE
+	@mkdir -p $(dir $@)
+	cp $< $@
+
 .PHONY: wayland
-wayland: resources $(APP_DIR)/wlnsh
+wayland: resources $(APP_DIR)/wlnsh $(FOOT) $(FOOT_LICENSE)
 	@mkdir -p $(APP_DIR)/res
 	cp -R res/p11 $(APP_DIR)/res/
-$(APP_DIR)/wlnsh: $(WL_OBJS) $(RUST_LIB) $(BUILD_DIR)/lib/libewwl.a $(BUILD_DIR)/lib/libsocket.a $(BUILD_DIR)/lib/libewoksys.a $(BUILD_DIR)/lib/libc.a $(BUILD_DIR)/lib/libgloss.a
-	$(LD) -Ttext=100 $(WL_OBJS) $(RUST_LIB) -o $@ -L $(BUILD_DIR)/lib \
+$(APP_DIR)/wlnsh: $(WL_OBJS)
+$(FOOT): $(FOOT_OBJS)
+$(FOOT) $(APP_DIR)/wlnsh: $(RUST_LIB) $(BUILD_DIR)/lib/libewwl.a $(BUILD_DIR)/lib/libsocket.a $(BUILD_DIR)/lib/libewoksys.a $(BUILD_DIR)/lib/libc.a $(BUILD_DIR)/lib/libgloss.a
+	@mkdir -p $(dir $@)
+	$(LD) -Ttext=100 $(if $(filter $(FOOT),$@),$(FOOT_OBJS),$(WL_OBJS)) $(RUST_LIB) -o $@ -L $(BUILD_DIR)/lib \
 		-lavformat -lavcodec -lswscale -lswresample --whole-archive -lavutil --no-whole-archive $(EWOK_LIB_X) $(WEB_LIBS) $(EWOK_LIB_GRAPH) -lz -lwolfssl -lewwl -ltinyjson -lsocket -lopenlibm $(EWOK_LIBC) -lcxx $(shell $(CC) -print-libgcc-file-name)
 
 # GNU Make 3.81 compares whole seconds. Force recompilation and relinking
@@ -124,7 +144,7 @@ P5_MODE = trace=$(EW_P5_TRACE) gk_system=$(WAYLAND_GK_SYSTEM)
 P5_CONFIG = $(ARCH)/wltrace.cfg
 ifneq ($(shell cat $(P5_CONFIG) 2>/dev/null),$(P5_MODE))
 .PHONY: changed-p5-mode
-$(ARCH)/wayland.o $(ARCH)/wlcache.o $(ARCH)/wlbridge.o $(ARCH)/p11_daily.o $(APP_DIR)/wlnsh: changed-p5-mode
+$(ARCH)/wayland.o $(ARCH)/wlcache.o $(ARCH)/wlbridge.o $(ARCH)/p11_daily.o $(APP_DIR)/wlnsh $(FOOT): changed-p5-mode
 changed-p5-mode:
 	@mkdir -p $(ARCH)
 	@echo "$(P5_MODE)" > $(P5_CONFIG)

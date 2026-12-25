@@ -88,6 +88,7 @@ static launch_t pending[APP_COUNT];
 static unsigned last_mapped[APP_COUNT];
 static const char *nsh_path=NSH;
 static char p11_cmd[APP_COUNT][96];
+static const char foot_cmd[]="/bin/foot";
 static const char *fallback[APP_COUNT];
 static int desktop_available;
 static struct {
@@ -376,6 +377,14 @@ void shell_init(void) {
             if(native) fallback[i]=apps[i].command;
             snprintf(p11_cmd[i],sizeof(p11_cmd[i]),"%s --p11 %s",nsh_path,strrchr(ids[i],'.')+1);
             apps[i].command=p11_cmd[i];
+#ifndef GK_USER_TRIAL
+            /* Keep the terminal wire ID, launch tokens, hotkeys, pins and
+             * explicit-new-window policy. An older root can still use NSH. */
+            if(i==EW_APP_terminal-1 && installed(foot_cmd)) {
+                apps[i].command=foot_cmd;
+                klog("FOOT_DEFAULT %s\n",foot_cmd);
+            }
+#endif
             if(i==DESKTOP_APP) desktop_available=1;
             klog("P11_ENTRY %d %s\n",i,ids[i]);
         } else if(!native) continue;
@@ -538,7 +547,16 @@ static int matches(int i,const char *cmd) {
     if(!expected) return 0;
     size_t len=strlen(expected);
     if(!strncmp(cmd,expected,len) && !cmd[len+strspn(cmd+len," ")]) return 1;
-    if(expected==p11_cmd[i]) return 0;
+    /* Allow direct use of the original terminal after a Foot install and
+     * reconnection of already running clients. Never substitute another
+     * executable while a compositor-issued launch token is outstanding. */
+#ifndef GK_USER_TRIAL
+    if(i==EW_APP_terminal-1 && p11_cmd[i][0] && !pending[i].token) {
+        if(!strcmp(cmd,p11_cmd[i]) || (fallback[i] && !strcmp(cmd,fallback[i]))) return 1;
+        if(!strcmp(cmd,foot_cmd)) return 1;
+    }
+#endif
+    if(expected==p11_cmd[i] || expected==foot_cmd) return 0;
     if(i>=FIRST_DAILY && !strncmp(cmd,expected,len) && cmd[len]==' ') {
         const char *arg=cmd+len+strspn(cmd+len," ");
         return *arg!=0; /* An optional initial path belongs to the same app. */
@@ -796,7 +814,10 @@ void shell_tick(uint64_t now) {
         if(proc_info(l->pid,&info) || !live(&info) ||
            (info.uuid!=l->uuid && !matches(i,info.cmd))) {
             trace_start(i,l->cancel ? "cancelled":"failed");
-            if(!l->cancel && fallback[i] && apps[i].command==p11_cmd[i]) {
+            if(!l->cancel && apps[i].command==foot_cmd) {
+                apps[i].command=p11_cmd[i];
+                klog("FOOT_FALLBACK retry\n");
+            } else if(!l->cancel && fallback[i] && apps[i].command==p11_cmd[i]) {
                 /* No surface mapped. A deliberate retry uses the original
                  * application. Never relaunch after a user cancellation. */
                 apps[i].command=fallback[i];
@@ -861,6 +882,10 @@ static int activate(unsigned op,int app) {
     if(l->pid) {
         show(app,l->cancel ? "Cancelling":l->slow ? "Still loading":"Loading",0);
         return op!=DESK_NEW_WINDOW && !l->cancel;
+    }
+    if(apps[app].command==foot_cmd && (!installed(foot_cmd) || !p11_resources(app))) {
+        apps[app].command=p11_cmd[app];
+        klog("FOOT_FALLBACK missing\n");
     }
     if(apps[app].command==p11_cmd[app] && !p11_resources(app)) {
         if(!fallback[app]) { show(app,"Missing resources",4000); return 0; }
@@ -1911,6 +1936,18 @@ int shell_key(unsigned code,int down,unsigned mods) {
     if(space_menu) { space_menu=0; redraw=1; if(code==1) return 1; }
     if(panel_open()) { panel_close(); return 1; }
     if(code==37 && (mods&12)==12) { toggle_keys(); return 1; }
+    /* F2-F8 launch desktop tools and F11 normally toggles fullscreen.
+     * Route bare function keys to a focused Foot PTY, after explicit desktop
+     * bindings. The original terminal shares its app ID, so check the live
+     * process and generation rather than a title or the preferred launcher. */
+    if(!mods && !menu && focus && ((code>=60 && code<=66) || code==87)) {
+        connection_t *c=focus->conn;
+        if(!c->app && c->owner)c=c->owner;
+        procinfo_t info;
+        if(c->app==EW_APP_terminal && c->app_uuid &&
+           !proc_info(c->app_pid,&info) && live(&info) && info.uuid==c->app_uuid &&
+           !strcmp(info.cmd,"/bin/foot"))return 0;
+    }
     if(wm_key(code,mods)) return 1;
     if((mods&8) && code==15) { shell_cycle(); return 1; }
     for(int r=0;r<row_count;r++)

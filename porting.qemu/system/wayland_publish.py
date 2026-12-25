@@ -83,7 +83,23 @@ def p11_policy(root, nsh, compare_source=False):
                 'stale P11 resources')
 
 
+def foot_policy(root, nsh, compare_source=False):
+    executable = root / 'bin/foot'
+    license_file = root / 'apps/foot/LICENSE'
+    # A pre-port release can be rolled back. Never admit a partial install.
+    if not executable.exists() and not license_file.exists() and not (nsh and compare_source):
+        return
+    require(nsh, 'Foot needs NSH=yes')
+    require(executable.is_file() and executable.stat().st_size and executable.stat().st_mode & 1,
+            'missing executable bin/foot')
+    require(license_file.is_file() and license_file.stat().st_size, 'missing Foot LICENSE')
+    if compare_source:
+        require(digest(license_file) == digest(Path('../../system/xwin/apps/foot/LICENSE')),
+                'stale Foot LICENSE')
+
+
 def policy(root, nsh, compare_source=False, daily=True):
+    foot_policy(root, nsh, compare_source)
     p11_policy(root, nsh, compare_source)
     commands = ['bin/wlsession', 'apps/ewwayd/ewwayd', 'apps/palette/palette']
     # Require the CLI on new builds without invalidating older rollback images.

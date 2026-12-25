@@ -14,6 +14,7 @@
 
 namespace Ewok {
 class TerminalGrid {
+    friend class FootGrid; // Alternate VT frontend, same cell, resize and paint operations.
 public:
     enum { MaxRows=160, MaxCols=320, History=256,
            Bold=1, Underline=2, Inverse=4, Selected=8, Wide=16, Tail=32 };

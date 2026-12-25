@@ -87,6 +87,27 @@ class ReleaseTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'invalid guest home'):
                 wl.manifest(dest, 'no')
 
+    def test_foot_install_and_rollback(self):
+        root = self.sdk
+        wl.foot_policy(root, True)  # older manifest without Foot
+        with self.assertRaisesRegex(RuntimeError, 'missing executable bin/foot'):
+            wl.foot_policy(root, True, compare_source=True)
+        binary = root / 'bin/foot'
+        binary.parent.mkdir()
+        binary.write_bytes(b'foot')
+        binary.chmod(0o755)
+        with self.assertRaisesRegex(RuntimeError, 'missing Foot LICENSE'):
+            wl.foot_policy(root, True)
+        license_file = root / 'apps/foot/LICENSE'
+        license_file.parent.mkdir(parents=True)
+        license_file.write_text('MIT')
+        wl.foot_policy(root, True)
+        with self.assertRaisesRegex(RuntimeError, 'Foot needs NSH'):
+            wl.foot_policy(root, False)
+        binary.chmod(0o644)
+        with self.assertRaisesRegex(RuntimeError, 'missing executable bin/foot'):
+            wl.foot_policy(root, True)
+
     def test_p11_opt_in(self):
         self.publish()
         selected = self.current.resolve()

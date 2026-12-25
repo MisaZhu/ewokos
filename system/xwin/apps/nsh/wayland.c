@@ -237,6 +237,8 @@ int p11_toolbar_paste(void) {
     return rc;
 }
 
+extern int ew_foot_active;
+
 static int keyboard(surface_t *s,const ewwl_event_t *e) {
     static const unsigned char special[128]={
         [1]=27,[14]=8,[15]=9,[28]=13,[29]=17,[42]=162,[54]=163,
@@ -244,6 +246,33 @@ static int keyboard(surface_t *s,const ewwl_event_t *e) {
     };
     if(e->code<0 || e->code>=128) return 0;
     int terminal=p11 && !strcmp(p11->key,"terminal");
+    if(terminal && ew_foot_active) {
+        // terminal.tsx: 512+evdev identifies function / keypad keys, bit
+        // 1024 carries Alt. Release the same value even if Alt went up first.
+        if(!e->down && s->keys[e->code]) {
+            int code=s->keys[e->code];
+            s->keys[e->code]=0;
+            return key(s,code,0,e->mods);
+        }
+        if(e->down && !(e->mods&EWWL_SUPER)) {
+            int raw=e->code;
+            int extra=(raw>=59 && raw<=68) || (raw>=71 && raw<=83) ||
+                      raw==55 || raw==87 || raw==88 || raw==96 || raw==98 || raw==110;
+            int value=extra ? 512+raw:0;
+            if(e->mods&EWWL_ALT) {
+                if(!value && raw!=29 && raw!=97 && raw!=42 && raw!=54) {
+                    value=raw==102 ? 256:raw==107 ? 257:raw==111 ? 258:
+                          raw==104 ? 259:raw==109 ? 260:special[raw];
+                    if(!value)value=ewwl_printable(raw,e->mods&~(EWWL_CTRL|EWWL_ALT));
+                }
+                if(value)value|=1024;
+            }
+            if(value) {
+                s->keys[raw]=value;
+                return key(s,value,1,e->mods);
+            }
+        }
+    }
     if(terminal && (e->code==104 || e->code==109))
         return key(s,e->code==104 ? 259:260,e->down,e->mods);
     // Distinguish the physical Delete key from the legacy DEL/Backspace.
