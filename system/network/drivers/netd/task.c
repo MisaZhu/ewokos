@@ -480,7 +480,9 @@ static void task_recv_done(net_task_t *task) {
  * libs/socket/src/socket.c and must not change.
  */
 int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
-    (void)from_pid;
+    /* fcntl is an alternative to the router's read/write path. Account
+     * only the payload accepted by the stack, never retry notices. */
+    activity_io_t owner = activity_owner(from_pid);
     int sock = -1;
     net_task_t *task = task_begin_op(node, &sock);
     if (task == NULL)
@@ -622,6 +624,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             ret = 0;
             sock_errno = 0;
         }
+        activity_record(&socket_stats, owner, 0, ret);
         if (ret > 0)
             net_tx_tryflush();
         PF->addi(out, ret);
@@ -646,6 +649,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             if (ret < 0 && sock_errno == 0)
                 sock_errno = (ret == -17) ? EBADF : EIO;
         }
+        activity_record(&socket_stats, owner, 0, ret);
         if (ret > 0)
             net_tx_tryflush();
         PF->addi(out, ret);
@@ -697,6 +701,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             res = VFS_ERR_RETRY;
             break;
         }
+        activity_record(&socket_stats, owner, ret, 0);
         task_recv_done(task);
         /* Same non-blocking window-update ACK flush as task_read(); do it
          * before building the reply so the ACK reaches the wire ahead of our
@@ -784,6 +789,7 @@ int task_cntl(uint32_t node, int from_pid, int cmd, proto_t *in, proto_t *out) {
             res = VFS_ERR_RETRY;
             break;
         }
+        activity_record(&socket_stats, owner, used, 0);
         task_recv_done(task);
         net_tx_tryflush();
         /* negative length terminates the record list, then errno */

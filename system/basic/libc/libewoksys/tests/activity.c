@@ -7,6 +7,8 @@
 
 /* Stand-ins for the kernel's shared task table and proto output buffer.
  * Thread 11 belongs to process 10. A zero UUID means that slot is free. */
+#define SYS_H
+static uint32_t sys_get_max_task_num(void) { return 512; }
 #define PROC_H
 #define PROTO_H
 static unsigned uuid = 15;
@@ -43,6 +45,8 @@ static void *run(void *unused) {
 int main(void) {
     proto_t p;
     pthread_t threads[4];
+    activity_stats_init(&stats);
+    assert(stats.rows && stats.capacity == sys_get_max_task_num());
     activity_record(&stats, activity_owner(10), -1, 0);
     assert(!activity_snapshot(&stats, &p) && p.count == 1);
     for (int i = 0; i < 4; ++i)
@@ -64,5 +68,6 @@ int main(void) {
     assert(!activity_snapshot(&stats, &p) && p.count == 2);
     assert(p.rows[1].bytesOut == 67 && p.rows[1].bytesIn == 0 && p.rows[1].uuid == 20);
     assert(p.rows[0].bytesOut == 109 && p.rows[0].bytesIn == 20000000000ULL);
+    free(stats.rows);
     puts("IO_COUNTERS_OK");
 }

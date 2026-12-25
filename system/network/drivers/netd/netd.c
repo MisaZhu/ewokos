@@ -385,6 +385,7 @@ int main(int argc, char** argv) {
     strcpy(ETHER_TAP_NAME, net_dev);
 
     pthread_mutex_init(&task_list_lock, NULL);
+    activity_stats_init(&socket_stats);
         
     dev.mounted = network_mounted;
     dev.dev_cntl = network_dev_cntl;

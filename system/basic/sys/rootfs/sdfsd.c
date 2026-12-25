@@ -2,6 +2,7 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <ewoksys/wait.h>
+#include <ewoksys/activity_stats.h>
 #include <string.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/vfs.h>
@@ -51,6 +52,10 @@
 static pthread_rwlock_t _fs_lock = {0};
 static void ra_invalidate(void);
 static usbfs_stats_t _io_stats;
+/* File payload returned by read/write, including cache hits, excluding
+ * prefetch and journal traffic. Capture identity before blocking and
+ * publish once per request, after releasing the filesystem lock. */
+static activity_stats_t _file_stats;
 /* VFS mount point of this daemon; path-based ops (unlink/rmdir) receive
  * absolute VFS paths and must strip this prefix before resolving inside
  * the ext3 namespace, whose root IS the mount point. */
@@ -1280,6 +1285,7 @@ static int ra_read(ext3_t* ext3, EXT3_INODE* inode, int32_t ino,
 static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         void* buf, uint64_t buf_phys, int size, off_t offset, void* p) {
     (void)dev;
+    activity_io_t owner = activity_owner(from_pid);
 
     ext3_t* ext3 = (ext3_t*)p;
     int32_t ino = (int32_t)info->data;
@@ -1314,6 +1320,7 @@ static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
             size = ra_read(ext3, &inode, ino, buf, size, offset, file_size);
     }
     fs_unlock();
+    activity_record(&_file_stats, owner, size, 0);
     return size;
 }
 
@@ -1356,6 +1363,7 @@ static uint32_t sdext_write_chunk_cap(void) {
 static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         const void* buf, int size, off_t offset, void* p) {
     (void)dev;
+    activity_io_t owner = activity_owner(from_pid);
 
     ext3_t* ext3 = (ext3_t*)p;
     int32_t ino = (int32_t)info->data;
@@ -1397,6 +1405,7 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         if(wr < chunk)
             break;
     }
+    activity_record(&_file_stats, owner, 0, done);
     return done;
 }
 
@@ -1407,6 +1416,7 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
 static int sdext_write_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         const void* buf, uint64_t buf_phys, int size, off_t offset, void* p) {
     (void)dev;
+    activity_io_t owner = activity_owner(from_pid);
 
     ext3_t* ext3 = (ext3_t*)p;
     int32_t ino = (int32_t)info->data;
@@ -1448,6 +1458,7 @@ static int sdext_write_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         if(wr < chunk)
             break;
     }
+    activity_record(&_file_stats, owner, 0, done);
     return done;
 }
 
@@ -1587,6 +1598,8 @@ static int sdext_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
     (void)dev; (void)from_pid; (void)in; (void)p;
     if (cmd >= SDFSD_CMD_BLK_INFO && cmd <= SDFSD_CMD_BLK_WRITE)
         return _nvme_mode ? nvme_blk_cntl(from_pid, cmd, in, out) : -1;
+    if (cmd == ACTIVITY_CMD_IO)
+        return activity_snapshot(&_file_stats, out);
     if (cmd != USBFS_CMD_STATS)
         return -1;
     usbfs_stats_t stats;
@@ -1804,6 +1817,7 @@ int main(int argc, char** argv) {
      * worker can exist; multi_task serves each request in its own
      * kernel-spawned thread, the rwlock keeps writes exclusive */
     pthread_rwlock_init(&_fs_lock, NULL);
+    activity_stats_init(&_file_stats);
     _sdfsd_mnt = mount_point;
     klog("sdfsd: entering device_run mnt=%s\n", mount_point);
     device_run(&dev, mount_point, FS_TYPE_DIR, 0777, true);
