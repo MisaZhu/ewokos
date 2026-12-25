@@ -1,7 +1,10 @@
 // Exercise the TSX key adapter through real NSH dispatch with a synthetic PTY.
 const assert=require("node:assert/strict"),fs=require("node:fs");
 let list,application=false,keypad=false;
-const sent=[],scrolls=[];
+const sent=[],scrolls=[],starts=[],early=[],live=new Set();
+let now=1000,polls=0;
+Date.now=()=>now;
+function tick(){now+=50;runTimers();}
 Object.assign(globalThis,{
   nativeWayland:true,p11Dark:false,p12Scale:200,p12Font:100,p12Touch:true,p12Active:true,
   nativeLog(){},nativeMeasure:(size,s)=>Math.ceil(s.length*size*.6),
@@ -9,7 +12,19 @@ Object.assign(globalThis,{
   nativeXwinEnd(){},nativeXwinNode(){},nativeXwinBegin(){},nativeXwinBatch(){return true;},nativeXwinValue(){},
   nativeXwinEvent(){},inspectGalleryFrame(nodes){list=nodes;},
   nativeModule:name=>fs.readFileSync(__dirname+"/../res/p11/"+name,"utf8"),
-  nativeDaily(){},nativePty(id,op,arg){if(op==="send")sent.push(arg);return op!=="poll"?true:null;},
+  nativeDaily(){},
+  nativePty(id,op,arg){
+    if(op==="start"){starts.push(id);live.add(id);}
+    if(op==="close")live.delete(id);
+    if(op==="poll")polls++;
+    if(op==="poll"||op==="take"){
+      // Mirror daily-pty.inc: a missing driver makes poll indistinguishable from EOF.
+      if(!live.has(id)){early.push([id,op]);return false;}
+      return null;
+    }
+    if(op==="send"){assert(live.has(id));sent.push(arg);}
+    return true;
+  },
   nativeTerm(op,id,arg){
     if(op==="config")return {size:18,foreground:"#113355",background:"#331155"};
     if(op==="view")return {x:0,y:0,offset:0,cursor:true,runs:[],application,keypad};
@@ -55,3 +70,26 @@ press(512+96,"\x1bOM");
 press(512+71,"\x1bO5w",true);
 press(97,null); // Delivered once, via Wayland text commit.
 console.log("PASS foot keys, modifier sequences, scrollback, keypad and configured colors/size");
+
+// Ctrl+Shift+T publishes a tab before the next paint creates its PTY.
+// Drive the real NSH timer deliberately between those two events.
+for(const id of [1,2,3]){
+  press(84,null,true,true);
+  const previous=polls;
+  tick();
+  tick();
+  assert(polls>=previous+2*id); // Existing tabs continue draining.
+  draw();
+  assert.deepEqual(early,[]);
+  assert.deepEqual(starts,Array.from({length:id+1},(_,i)=>i));
+  tick();
+  press(114,"\x12",true);
+}
+press(87,null,true,true);
+draw();
+press(84,null,true,true);
+tick();
+draw();
+assert.deepEqual(starts,[0,1,2,3,3]);
+assert.deepEqual(early,[]);
+console.log("PASS PTY timer before first paint, four tabs and closed-slot reuse");

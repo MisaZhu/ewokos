@@ -57,8 +57,11 @@ function resize(t,rows,cols){
   t.cols=cols;
   t.anchor=null;
 }
+// A new tab is visible to timers before its first Grid layout calls start.
+// Polling a missing slave returns false, the same value as a real shell exit.
+const running=t=>t&&t.rows>0&&!t.ended;
 function drain(t){
-  if(t.ended)return;
+  if(!running(t))return;
   const data=pty(t.id,"poll");
   if(data===false)t.ended=true;
   else if(data==null||t.hidden)return;
@@ -69,7 +72,7 @@ function poll(){
   if(notice()&&Date.now()>expires)notice.set("");
   for(const t of tabs())drain(t);
   const t=current();
-  if(t&&!t.ended){
+  if(running(t)){
     const s=pty(t.id,"take");
     if(s){
       const text=s.replace(/[\x00-\x1f\x7f]/g," ");
@@ -79,7 +82,7 @@ function poll(){
 }
 function send(text){
   const t=current();
-  if(!text||t.ended)return;
+  if(!text||!running(t))return;
   const id=t.id;
   if(!t.hidden){
     const v=t.screen;
@@ -103,7 +106,7 @@ function send(text){
 }
 function selectInput(){
   const t=current();
-  if(t.hidden)return;
+  if(!t.rows||t.hidden)return;
   const v=grid("view",t.id), a=t.anchor;
   if(a&&!v.offset&&(v.y>a.y||(v.y===a.y&&v.x>a.x))){
     grid("select",t.id,a.x,a.y,v.x?v.x-1:v.cols-1,v.x?v.y:v.y-1);
