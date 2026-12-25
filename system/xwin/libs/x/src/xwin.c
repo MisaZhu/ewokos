@@ -217,16 +217,12 @@ xwin_t* xwin_open(x_t* xp, int32_t disp_index, int x, int y, int w, int h, const
     ret->x = xp;
     ret->ws_g_shm_id = -1;
     ret->ws_g2_shm_id = -1;
+    ret->repaint_tid = -1;
 
     key_t key = 0;
     uint32_t uuid = proc_get_uuid(getpid());
     int32_t xinfo_shm_id = xwin_alloc_shm(uuid, sizeof(xinfo_t), 0666 |IPC_CREAT|IPC_EXCL, &key);
     if(xinfo_shm_id == -1) {
-        /* #region debug-point B:shmget-xinfo */
-        slog("[DEBUG][B] xwin_open shmget failed pid=%d uuid=%u key=%x title=%s ptr=%llx size=%d\n",
-                        getpid(), uuid, (uint32_t)key,
-                        title == NULL ? "<null>" : title, (unsigned long long)(ewokos_addr_t)ret, (int)sizeof(xinfo_t));
-        /* #endregion */
         close(fd);
         free(ret);
         return NULL;
@@ -234,11 +230,6 @@ xwin_t* xwin_open(x_t* xp, int32_t disp_index, int x, int y, int w, int h, const
 
     xinfo_t* xinfo = (xinfo_t*)shmat(xinfo_shm_id, 0, 0);
     if(xinfo == (void*)-1) {
-        /* #region debug-point C:shmat-xinfo */
-        slog("[DEBUG][C] xwin_open shmat failed pid=%d uuid=%u key=%x shm_id=%d title=%s ptr=%llx\n",
-                        getpid(), uuid, (uint32_t)key, xinfo_shm_id,
-                        title == NULL ? "<null>" : title, (unsigned long long)(ewokos_addr_t)ret);
-        /* #endregion */
         /* destroy the never-attached xinfo segment so it cannot leak a
            scattered-window slot (mirrors graph_new_shm_row / g2dd cleanup);
            IPC_RMID is a no-op if somebody else attached it meanwhile */
@@ -649,11 +640,7 @@ graph_t* xwin_fetch_graph(xwin_t* xwin, graph_t* g) {
     return x_get_graph(xwin, g);
 }
 
-void xwin_repaint(xwin_t* xwin) {
-    if(xwin == NULL || xwin->fd <= 0 || xwin->xinfo == NULL)
-        return;
-
-    pthread_mutex_lock(&xwin->painting_lock);
+static void xwin_repaint_locked(xwin_t* xwin) {
     if(xwin->xinfo != NULL &&
             xwin->xinfo->update_theme &&
             xwin->on_update_theme != NULL) {
@@ -693,10 +680,8 @@ void xwin_repaint(xwin_t* xwin) {
             }
         }
     }
-    if(xwin->fd <= 0 || xwin->xinfo == NULL) {
-        pthread_mutex_unlock(&xwin->painting_lock);
+    if(xwin->fd <= 0 || xwin->xinfo == NULL)
         return;
-    }
 
     /*A window can be resized/maximized while it is still hidden (the normal
       startup path creates the surface before xwin_set_visible).  There is no
@@ -707,7 +692,6 @@ void xwin_repaint(xwin_t* xwin) {
     if(!xwin->xinfo->visible) {
         xwin->xinfo->painting = 0;
         xwin->xinfo->update_theme = false;
-        pthread_mutex_unlock(&xwin->painting_lock);
         return;
     }
 
@@ -748,7 +732,6 @@ void xwin_repaint(xwin_t* xwin) {
             xwin->present_ws_g_id = xwin->xinfo->ws_g_shm_id;
         }
         xwin->xinfo->update_theme = false;
-        pthread_mutex_unlock(&xwin->painting_lock);
         return;
     }
 
@@ -785,6 +768,30 @@ void xwin_repaint(xwin_t* xwin) {
           the server bounds that wait with X_PAINT_TIMEOUT_MS.*/
         xwin->xinfo->painting = 1;
     }
+}
+
+void xwin_repaint(xwin_t* xwin) {
+    if(xwin == NULL || xwin->fd <= 0 || xwin->xinfo == NULL)
+        return;
+
+    /*Re-entrancy guard: on_resize runs inside xwin_fetch_graph under this very
+      lock, so an app calling resizeTo/max from that callback would re-enter
+      xwin_repaint and self-deadlock on the non-recursive painting_lock. Defer
+      the nested repaint to the event loop instead: xwin_repaint_req queues an
+      XEVT_WIN_REPAINT that runs once this outer repaint releases the lock. It
+      remaps the rebuilt canvas (fresh ws_g shm id) and paints the settled
+      geometry - skipping the repaint outright would leave the freshly cleared
+      rebuild buffer unpainted (black workspace). Covers every repaint caller
+      (resize_to, max, WM resize events) from one choke point.*/
+    if(xwin->repaint_tid == thread_get_id()) {
+        xwin_repaint_req(xwin);
+        return;
+    }
+
+    pthread_mutex_lock(&xwin->painting_lock);
+    xwin->repaint_tid = thread_get_id();
+    xwin_repaint_locked(xwin);
+    xwin->repaint_tid = -1;
     pthread_mutex_unlock(&xwin->painting_lock);
 }
 

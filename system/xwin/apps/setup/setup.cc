@@ -12,6 +12,7 @@
 
 #include <x++/X.h>
 #include <stdlib.h>
+#include <ewoksys/klog.h>
 
 #include "SetupUI.h"
 #include "WifiPane.h"
@@ -112,28 +113,37 @@ class SetupWin: public WidgetWin {
 	Pane* panes[6];
 	int current;
 	bool ready;
+	/*deferred min-size clamp: on_resize runs under the paint lock, so it
+	  only records the target; onTimer (event loop) performs the resize*/
+	bool clampPending;
+	int32_t clampW, clampH;
 protected:
 	void onTimer(uint32_t timerFPS, uint32_t timerSteps) {
+		/*the deferred min-size clamp runs here in the event loop, never
+		  under the paint lock (see clampMinSize)*/
+		if(clampPending) {
+			clampPending = false;
+			if(getRoot() != NULL)
+				getRoot()->resizeTo(clampW, clampH);
+			resizeTo(clampW, clampH);
+		}
 		if(ready && current >= 0)
 			panes[current]->poll(timerFPS, timerSteps);
 	}
 
 	void onResize(void) {
-		/*clamp before any painting: libx repaints right after on_resize,
-		  so an undersized geometry must never reach a paint pass*/
-		if(clampMinSize())
-			return;
+		/*schedule the min-size clamp; the resize itself is deferred to
+		  onTimer so it never runs under the paint lock*/
+		clampMinSize();
 		WidgetWin::onResize();
 	}
 
 	/*the pane layout needs room to unfold: never let the window shrink
-	  below 600x400 logical pixels. Returns true when it resized (and
-	  already repainted) at the minimum. The minimum is capped by the
-	  desktop space so the target is always reachable: an unreachable
-	  target would re-fire from the paint-context on_resize (painting
-	  lock held) where a resize round-trip self-deadlocks. Maximized
-	  windows are exempt, the screen itself may be smaller on tiny
-	  devices.*/
+	  below 600x400 logical pixels, capped to what the screen can actually
+	  grant so the clamp converges in a single resize. on_resize runs under
+	  the paint lock, so this only RECORDS the target (clampPending) and the
+	  actual resize is performed by onTimer in the event loop. Maximized
+	  windows are exempt, the screen itself may be smaller on tiny devices.*/
 	bool clampMinSize() {
 		xwin_t* cw = getCWin();
 		if(cw->xinfo->state == XWIN_STATE_MAX)
@@ -141,12 +151,33 @@ protected:
 		grect_t desk;
 		if(x_get_desktop_space(getDisplayIndex(), &desk) != 0)
 			return false;
+		/*geometry not published yet: decoration overhead unknown, skip
+		  clamping to avoid an unreachable resize target*/
+		if(cw->xinfo->winr.h <= 0)
+			return false;
 		int32_t minW = X::hidpiSize(600);
 		int32_t minH = X::hidpiSize(400);
-		if(minW > desk.w)
-			minW = desk.w;
-		if(minH > desk.h)
-			minH = desk.h;
+		/*Cap the minimum to the REACHABLE workspace so the target is always
+		  attainable and the clamp cannot re-fire forever. The decoration
+		  (title bar/frame) eats into the desktop; and once the outer rect
+		  already spans the desktop the window cannot grow at all, so the
+		  current workspace is the hard ceiling there. An unreachable minimum
+		  would otherwise request a resize from on_resize on every rebuild
+		  (recursive resize churn).*/
+		int32_t decoH = cw->xinfo->winr.h - cw->xinfo->wsr.h;
+		int32_t decoW = cw->xinfo->winr.w - cw->xinfo->wsr.w;
+		if(decoH < 0)
+			decoH = 0;
+		if(decoW < 0)
+			decoW = 0;
+		if(minW > desk.w - decoW)
+			minW = desk.w - decoW;
+		if(minH > desk.h - decoH)
+			minH = desk.h - decoH;
+		if(cw->xinfo->winr.w >= desk.w && minW > cw->xinfo->wsr.w)
+			minW = cw->xinfo->wsr.w;
+		if(cw->xinfo->winr.h >= desk.h && minH > cw->xinfo->wsr.h)
+			minH = cw->xinfo->wsr.h;
 		int32_t w = cw->xinfo->wsr.w;
 		int32_t h = cw->xinfo->wsr.h;
 		if(w >= minW && h >= minH)
@@ -155,11 +186,12 @@ protected:
 			w = minW;
 		if(h < minH)
 			h = minH;
-		/*lay out at the target first so the resize repaint shows the
-		  final layout instead of a stale one clipped into the new canvas*/
-		if(getRoot() != NULL)
-			getRoot()->resizeTo(w, h);
-		resizeTo(w, h);
+		/*defer the resize to the event loop: resizing here would re-enter
+		  xwin_repaint under the paint lock. Record the target; onTimer
+		  applies it once.*/
+		clampW = w;
+		clampH = h;
+		clampPending = true;
 		return true;
 	}
 
@@ -170,7 +202,8 @@ protected:
 		}
 	}
 public:
-	SetupWin(): sidebar(NULL), content(NULL), current(-1), ready(false) {
+	SetupWin(): sidebar(NULL), content(NULL), current(-1), ready(false),
+			clampPending(false), clampW(0), clampH(0) {
 		for(int i=0; i<6; i++)
 			panes[i] = NULL;
 	}

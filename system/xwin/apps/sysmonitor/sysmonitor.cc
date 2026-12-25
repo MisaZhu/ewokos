@@ -1853,6 +1853,10 @@ public:
 class SysMonWin: public WidgetWin {
 	graph_t* frame;
 	Dashboard* dash;
+	/*deferred min-size clamp: on_resize runs under the paint lock, so it
+	  only records the target; onTimer (event loop) performs the resize*/
+	bool clampPending;
+	int32_t clampW, clampH;
 protected:
 	/* The dashboard is expensive to render (supersampled rounded corners,
 	   per-pixel donut arcs, per-scanline gradients, per-cell text measurement)
@@ -1901,10 +1905,20 @@ protected:
 		xwin_set_damage(xwin, NULL);
 		r->clearDamage();
 	}
+	void onTimer(uint32_t timerFPS, uint32_t timerSteps) {
+		/*the deferred min-size clamp runs here in the event loop, never
+		  under the paint lock (see clampMinSize)*/
+		if(clampPending) {
+			clampPending = false;
+			if(getRoot() != NULL)
+				getRoot()->resizeTo(clampW, clampH);
+			resizeTo(clampW, clampH);
+		}
+	}
 	void onResize(void) {
-		/* clamp before any painting: libx repaints right after on_resize */
-		if(clampMinSize())
-			return;
+		/*schedule the min-size clamp; the resize itself is deferred to
+		  onTimer so it never runs under the paint lock*/
+		clampMinSize();
 		WidgetWin::onResize();
 	}
 	bool clampMinSize() {
@@ -1914,12 +1928,32 @@ protected:
 		grect_t desk;
 		if(x_get_desktop_space(getDisplayIndex(), &desk) != 0)
 			return false;
+		/*geometry not published yet: decoration overhead unknown, skip
+		  clamping to avoid an unreachable resize target (see setup)*/
+		if(cw->xinfo->winr.h <= 0)
+			return false;
 		int32_t minW = S(640);
 		int32_t minH = S(480);
-		if(minW > desk.w)
-			minW = desk.w;
-		if(minH > desk.h)
-			minH = desk.h;
+		/*Cap the minimum to the REACHABLE workspace so the target is always
+		  attainable and the clamp converges in a single resize instead of
+		  re-firing from on_resize on every rebuild (recursive resize churn).
+		  The decoration eats into the desktop; once the outer rect already
+		  spans the desktop the window cannot grow, so the current workspace
+		  is the hard ceiling there. (see setup.cc clampMinSize)*/
+		int32_t decoH = cw->xinfo->winr.h - cw->xinfo->wsr.h;
+		int32_t decoW = cw->xinfo->winr.w - cw->xinfo->wsr.w;
+		if(decoH < 0)
+			decoH = 0;
+		if(decoW < 0)
+			decoW = 0;
+		if(minW > desk.w - decoW)
+			minW = desk.w - decoW;
+		if(minH > desk.h - decoH)
+			minH = desk.h - decoH;
+		if(cw->xinfo->winr.w >= desk.w && minW > cw->xinfo->wsr.w)
+			minW = cw->xinfo->wsr.w;
+		if(cw->xinfo->winr.h >= desk.h && minH > cw->xinfo->wsr.h)
+			minH = cw->xinfo->wsr.h;
 		int32_t w = cw->xinfo->wsr.w;
 		int32_t h = cw->xinfo->wsr.h;
 		if(w >= minW && h >= minH)
@@ -1928,15 +1962,21 @@ protected:
 			w = minW;
 		if(h < minH)
 			h = minH;
-		if(getRoot() != NULL)
-			getRoot()->resizeTo(w, h);
-		resizeTo(w, h);
+		/*defer the resize to the event loop: resizing here would re-enter
+		  xwin_repaint under the paint lock. Record the target; onTimer
+		  applies it once. (see setup.cc clampMinSize)*/
+		clampW = w;
+		clampH = h;
+		clampPending = true;
 		return true;
 	}
 public:
 	SysMonWin() {
 		frame = NULL;
 		dash = NULL;
+		clampPending = false;
+		clampW = 0;
+		clampH = 0;
 	}
 	~SysMonWin() {
 		if(frame != NULL)
