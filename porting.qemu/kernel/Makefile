@@ -130,12 +130,18 @@ else
 	OS_IMG = kernel7.img
 	OS_ELF = kernel7.elf
 	QEMU_CMD = qemu-system-arm
-	QEMU_RUN_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a15 -m 1024 -serial mon:stdio -nographic
-	QEMU_GUI_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a15 -m 1024 \
+	# arm32 virt tops out well below the aarch64 default; keep 1 GB unless
+	# overridden (e.g. QEMU_MEM=128 to emulate a miyoo-sized board). Plain =
+	# so a command-line QEMU_MEM still wins.
+	QEMU_MEM = 1024
+	QEMU_RUN_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a15 -m $(QEMU_MEM) -serial mon:stdio -nographic
+	QEMU_GUI_FLAGS = -M $(QEMU_MACHINE) -cpu cortex-a15 -m $(QEMU_MEM) \
 		-chardev socket,id=ser0,path=$(QEMU_SERIAL_SOCK),server=on,wait=off,logfile=$(QEMU_SERIAL_LOG) \
 		-serial chardev:ser0 -monitor unix:$(QEMU_MONITOR_SOCK),server=on,wait=off -device ramfb \
 		-display $(QEMU_GUI_DISPLAY)
-	ARCH_CFLAGS = -march=armv7ve -DEWOKOS_MACHINE_VIRT_ARM32
+	# The BSP must size physical RAM to what QEMU backs (-m), or the boot
+	# allocator walks past backed memory; rebuild after changing QEMU_MEM.
+	ARCH_CFLAGS = -march=armv7ve -DEWOKOS_MACHINE_VIRT_ARM32 -DVIRT_ARM_RAM_MB=$(QEMU_MEM)
 endif
 
 # Cores QEMU backs. The kernel BSP reads the actual count at boot via PSCI

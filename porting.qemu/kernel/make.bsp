@@ -1,6 +1,5 @@
 ARCH_OBJS += $(BSP_DIR)/hw_info_arch.o \
 	$(BSP_DIR)/irq.o \
-	$(BSP_DIR)/gic_v3.o \
 	$(BSP_DIR)/timer.o \
 	$(BSP_DIR)/sd.o  \
 	$(BSP_DIR)/uart.o \
@@ -9,5 +8,8 @@ ARCH_OBJS += $(BSP_DIR)/hw_info_arch.o \
 	$(BSP_DIR)/start.o
 
 ifeq ($(ARCH),aarch64)
+# gic_v3.c is pure aarch64 (ICC sysregs + %w operands); arm32 virt uses the
+# common GICv2 driver (kernel/platform/arm/arch/common/src/gic.c).
+ARCH_OBJS += $(BSP_DIR)/gic_v3.o
 ARCH_OBJS += $(BSP_DIR)/early_hooks.o
 endif
