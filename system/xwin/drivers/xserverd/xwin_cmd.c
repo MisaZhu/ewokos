@@ -16,7 +16,7 @@
 #include "xtheme.h"
 
 static int x_update_frame_areas(x_t* x, xwin_t* win) {
-    if(!check_xwm(x)) {
+    if(!xwm_usable(x)) {
         win->frame_areas_valid = false;
         return -1;
     }
@@ -39,7 +39,8 @@ static int x_update_frame_areas(x_t* x, xwin_t* win) {
     proto_t in, out;
     PF->init(&out);
     PF->init(&in)->add(&in, win->xinfo, sizeof(xinfo_t));
-    int res = ipc_call(x->xwm_pid, XWM_CNTL_GET_FRAME_AREAS, &in, &out);
+    int res = ipc_call_bounded(x->xwm_pid, XWM_CNTL_GET_FRAME_AREAS, &in, &out,
+            X_XWM_STRUCT_BUDGET_US);
     PF->clear(&in);
 
     if(res == 0) {
@@ -50,6 +51,7 @@ static int x_update_frame_areas(x_t* x, xwin_t* win) {
         proto_read_to(&out, &win->r_resize, sizeof(grect_t));
         proto_read_to(&out, &win->r_resize_left, sizeof(grect_t));
         win->frame_areas_valid = true;
+        xwm_draw_ok(x); //an answered structural call heals the breaker too
     }
     else {
         /*xwm refused: drop what is cached instead of keeping it. These are
@@ -75,34 +77,39 @@ void x_get_min_size(x_t* x, xwin_t* win, int *w, int* h) {
     *w = 100;
     *h = 100;
 
-    if(!check_xwm(x))
+    if(!xwm_usable(x))
         return;
 
     proto_t in, out;
     PF->init(&out);
     PF->init(&in)->add(&in, win->xinfo, sizeof(xinfo_t));
-    int res = ipc_call(x->xwm_pid, XWM_CNTL_GET_MIN_SIZE, &in, &out);
+    int res = ipc_call_bounded(x->xwm_pid, XWM_CNTL_GET_MIN_SIZE, &in, &out,
+            X_XWM_STRUCT_BUDGET_US);
     PF->clear(&in);
     if(res == 0) { 
         *w = proto_read_int(&out);
         *h = proto_read_int(&out);
+        xwm_draw_ok(x);
     }
     PF->clear(&out);
 }
 
 static int get_xwm_win_space(x_t* x, int style, int state, grect_t* rin, grect_t* rout) {
     memcpy(rout, rin, sizeof(grect_t));
-    if(!check_xwm(x))
+    if(!xwm_usable(x))
         return 0;
 
     proto_t in, out;
     PF->init(&out);
     PF->format(&in, "i,i,m", style, state, rin, sizeof(grect_t));
 
-    int res = ipc_call(x->xwm_pid, XWM_CNTL_GET_WIN_SPACE, &in, &out);
+    int res = ipc_call_bounded(x->xwm_pid, XWM_CNTL_GET_WIN_SPACE, &in, &out,
+            X_XWM_STRUCT_BUDGET_US);
     PF->clear(&in);
-    if(res == 0)
+    if(res == 0) {
         proto_read_to(&out, rout, sizeof(grect_t));
+        xwm_draw_ok(x);
+    }
     else {
         /*xwm died or refused in flight: fall back to the undecorated
           geometry exactly like the no-xwm case instead of failing the
@@ -185,6 +192,7 @@ void xwin_revalidate_geometry(x_t* x, xwin_t* win) {
       middle of a resize burst: retry here every step instead of leaving the
       window blank for good, which is what the old early return did.*/
     if(win->frame_g != NULL) {
+        x_drain_frame_draw(x, win); //no late DRAW_FRAME into the freed canvas
         x_free_canvas(x, win->frame_g);
         win->frame_g = NULL;
     }
@@ -504,6 +512,7 @@ int xwin_apply_geometry(x_t* x, xwin_t* win, uint8_t type,
           the wakeup itself is a plain syscall and needs no extra locking.*/
         x_update_release(x, win);
         win->backdrop_valid = false;
+        x_drain_frame_draw(x, win); //no late DRAW_FRAME into the freed canvases
 
         if(win->ws_g != NULL) {
             x_free_canvas(x, win->ws_g);
@@ -686,7 +695,7 @@ int x_dev_set_theme(x_t* x, proto_t* in, proto_t* out) {
 }
 
 static int xwm_theme_update(x_t* x) {
-    if(!check_xwm(x))
+    if(!xwm_usable(x))
         return 0;
 
     proto_t in;
@@ -694,7 +703,10 @@ static int xwm_theme_update(x_t* x) {
       name) for handler-context file lookups - a GET_THEME callback here
       would deadlock, since this handler goes on to wait for GET_WIN_SPACE*/
     PF->init(&in)->add(&in, &x->config.xwm_theme, sizeof(xwm_theme_t));
-    int res = ipc_call(x->xwm_pid, XWM_CNTL_SET_THEME, &in, NULL);
+    /*fire-and-forget, but the hand-over itself is bounded: a wedged xwm must
+      not park this handler (and the setup client waiting on it) forever*/
+    int res = ipc_call_bounded(x->xwm_pid, XWM_CNTL_SET_THEME, &in, NULL,
+            X_XWM_STRUCT_BUDGET_US);
     PF->clear(&in);
 
     /*the outer size of every window depends on the theme, so all of them

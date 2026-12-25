@@ -109,6 +109,7 @@ int xserver_win_open(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, int o
         return -1;
 
     memset(win, 0, sizeof(xwin_t));
+    win->frame_draw_ipc_id = -1; //no DRAW_FRAME pending (0 is a valid ipc id)
     win->fd = fd;
     win->from_pid = from_pid;
     win->from_main_pid = proc_getpid(from_pid);
@@ -206,6 +207,10 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
         x->xwm_pid = from_pid;
         x->xwm_uuid = proc_get_uuid(from_pid);
         x->xwm_changed = true;
+        /*a fresh registration is a fresh peer: whatever the old one did to
+          the breaker must not keep the new one locked out*/
+        x->xwm_fail_streak = 0;
+        x->xwm_down_ms = 0;
         x_dirty(x, -1);
     }
     else if(cmd == X_DCNTL_UNSET_XWM) {
@@ -213,6 +218,8 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
         x->xwm_retained_decorations = false;
         x->xwm_pid = -1;
         x->xwm_changed = false;
+        x->xwm_fail_streak = 0;
+        x->xwm_down_ms = 0;
         x_dirty(x, -1);
     }
     else if(cmd == X_DCNTL_INPUT) {
@@ -343,6 +350,8 @@ int xserver_step(vdevice_t* dev, void* p) {
         x->xwm_pid = -1;
         x->xwm_uuid = 0;
         x->xwm_changed = false;
+        x->xwm_fail_streak = 0;
+        x->xwm_down_ms = 0;
         x_dirty(x, -1);
         x_step_unlock(x);
 
@@ -468,6 +477,32 @@ int xserver_step(vdevice_t* dev, void* p) {
                     w = w->next;
                 }
                 x_dirty(x, -1);
+            }
+        }
+
+        /*breaker probe: while xwm is held down nothing issues DRAW_FRAME on
+          its own (prepare skips it, the entry gate only collects), so a wedged
+          xwm that comes back would never be noticed. Once per probe window,
+          force one decorated window's ring dirty: the render path then issues
+          a real bounded DRAW_FRAME whose answer either heals the breaker
+          (xwm_draw_ok) or re-arms it (xwm_draw_failed resets the down clock).
+          Drop the xwm mapping cache first - a respawned xwm has new shm.*/
+        if(x->xwm_down_ms != 0 && check_xwm(x) &&
+                (kernel_tic_ms(0) - x->xwm_down_ms) >= X_XWM_PROBE_MS) {
+            xwin_t* probe = x->win_head;
+            while(probe != NULL) {
+                if(probe->ready && probe->xinfo != NULL &&
+                        probe->xinfo->visible && !win_decoration_less(probe) &&
+                        probe->frame_draw_ipc_id < 0)
+                    break;
+                probe = probe->next;
+            }
+            if(probe != NULL) {
+                x_release_canvases(x, 0, NULL, -1);
+                probe->dirty = true;
+                probe->frame_dirty = true;
+                probe->frame_full = true;
+                x_repaint_req(x, probe->xinfo->display_index);
             }
         }
 

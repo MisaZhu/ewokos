@@ -25,6 +25,36 @@
    paces x_poll_updates asking such a window for its picture again. */
 #define X_NOT_READY_TIMEOUT_MS 500
 
+/* wall-clock budget for EVERY xserverd -> xwm call. xwm is a separate
+   single-task daemon: a slow or wedged handler (GPU wait, a bug, a deadlock
+   cycle) must never park xserverd - and with it input and every client -
+   indefinitely, so no call into it uses the unbounded ipc_call/ipc_call_wait.
+   ipc_call_bounded gives up after this budget and the caller degrades: the
+   render path defers the window untouched (last complete frame stays on the
+   panel) and retries next step. Normal draws answer in well under a
+   millisecond; the budget only fires on a genuinely stuck peer. */
+#define X_XWM_CALL_BUDGET_US 30000
+
+/* structural queries (win space / frame areas / min size / theme hand-over)
+   are rare, client-blocking, and have visible fallbacks (undecorated
+   geometry, zeroed hit areas): a busy-but-alive xwm must answer them, not
+   trigger a resize jump. They queue behind at most one in-flight render, so
+   a wider budget still bounds a wedged peer while never firing under load. */
+#define X_XWM_STRUCT_BUDGET_US 250000
+
+/*circuit breaker: bounding every single call is not enough on its own - a
+  LIVE but permanently wedged xwm (spinning handler, lost wakeup, deadlock
+  cycle) fails every budget, and a render path that defers the window on
+  each failure re-arms forever: nothing composites, clients never get their
+  buffers back, and X freezes exactly as if the calls were unbounded. After
+  this many consecutive DRAW_FRAME failures the compositor declares xwm
+  unresponsive and degrades exactly like a dead one (retained decoration
+  rings, undecorated fallbacks, clients released), then probes once per
+  X_XWM_PROBE_MS; any successful call restores full service. Transient
+  slowness never trips it: one answered draw resets the streak. */
+#define X_XWM_FAIL_LIMIT 6
+#define X_XWM_PROBE_MS 2000
+
 /* cadence for probing every /dev/keyb* daemon for a physical-keyboard
    connection: while one is attached the on-screen XIM stays hidden. The
    probe issues bounded dev_cmd round-trips, so it is paced well above the
@@ -131,6 +161,21 @@ typedef struct st_xwin {
 	  tests describing the old, smaller frame - they land inside the workspace
 	  after a resize. xwin_revalidate_geometry retries until this is true.*/
 	bool frame_areas_valid;
+
+	/*the last DRAW_FRAME into xwm timed out or was refused while xwm is
+	  alive: the decoration ring was cleared but never repainted, so
+	  draw_win defers the whole window (dirty flags kept, back buffer
+	  untouched) and retries on the next step instead of flashing an
+	  undecorated composite. Cleared once a draw completes or xwm dies.*/
+	bool frame_draw_failed;
+
+	/*DRAW_FRAME handed to xwm but not answered within the budget. The
+	  request stays in flight (xwm may still serve it), so its id is kept:
+	  the next steps collect the reply with ipc_reply_try before issuing a
+	  new draw, and no new DRAW_FRAME goes out while one is pending - a late
+	  write into frame_g must never race the composite, and stacked requests
+	  would each carry a backdrop shm that may be long recycled.*/
+	int frame_draw_ipc_id; //-1 = none pending
 
 	grect_t r_title;
 	grect_t r_close;
@@ -239,6 +284,11 @@ typedef struct {
 	bool cursor_task;
 	bool need_repaint;
 	bool pending_flush; //flush is issued outside the server lock section
+	/*a full rebuild was held because a window's decoration draw overran its
+	  budget: the back buffer is missing that window's picture, so the input
+	  handler's fast cursor redraw must not push any of it to the panel until
+	  a complete rebuild lands (the frame path retries via cursor_task)*/
+	bool rebuild_held;
 	/*full rebuilds spent waiting for a window's painter to finish: a rebuild
 	  paints the desktop over everything, so a mid-frame window cannot simply
 	  be skipped the way an incremental repaint skips it*/
@@ -304,6 +354,15 @@ typedef struct {
 	  stages config.xwm_fname and raises this flag; xserver_step does the
 	  kill + fork in the clean main context, never inside an IPC handler*/
 	bool xwm_spawn_pending;
+
+	/*circuit breaker state (see X_XWM_FAIL_LIMIT): consecutive DRAW_FRAME
+	  failures, and the tic (ms) xwm was declared unresponsive (0 = it is
+	  answering). While down, the render path keeps the last good decoration
+	  rings and composites fresh content without live glass effects, the
+	  structural getters fall back at once, and no step spends its budget
+	  polling a peer that is not answering. */
+	uint32_t xwm_fail_streak;
+	uint64_t xwm_down_ms;
 
 	bool show_cursor;
 	cursor_t cursor;
@@ -411,7 +470,10 @@ static inline bool frame_cuts_ws(x_t* x, xwin_t* win) {
 static inline bool win_bg_effect_active(x_t* x, xwin_t* win) {
 	return x->config.xwm_theme.bgEffect != 0 &&
 			!win->xinfo->focused &&
-			(win->xinfo->style & XWIN_STYLE_NO_BG_EFFECT) == 0;
+			(win->xinfo->style & XWIN_STYLE_NO_BG_EFFECT) == 0 &&
+			x->xwm_down_ms == 0; /*the blend lives in xwm's DRAW_FRAME: while
+			  the breaker holds it down, composite the published buffer
+			  directly instead of a stale blended ring*/
 }
 
 /*small rectangle helpers shared between the compositor modules*/
@@ -451,7 +513,15 @@ static inline bool rect_clip_to_graph(graph_t* g, grect_t* r) {
 
 /*core state helpers living in xserverd.c*/
 bool check_xwm(x_t* x);
+/*circuit breaker: xwm_usable is check_xwm plus the unresponsive gate (true
+  again for one probe attempt per X_XWM_PROBE_MS while down). Every answered
+  call reports xwm_draw_ok; every failed DRAW_FRAME reports xwm_draw_failed,
+  which trips the breaker after X_XWM_FAIL_LIMIT consecutive failures. */
+bool xwm_usable(x_t* x);
+void xwm_draw_ok(x_t* x);
+void xwm_draw_failed(x_t* x);
 void x_release_canvases(x_t* x, ewokos_addr_t win, const int32_t* ids, int count);
+void x_drain_frame_draw(x_t* x, xwin_t* win);
 void x_free_canvas(x_t* x, graph_t* g);
 void x_dirty(x_t* x, int32_t display_index);
 void x_repaint_req(x_t* x, int32_t display_index);

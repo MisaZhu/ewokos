@@ -2,6 +2,7 @@
   blits that put window pictures onto the display graph*/
 #include <string.h>
 #include <ewoksys/ipc.h>
+#include <ewoksys/syscall.h> //IPC_ERROR_RETRY
 #include <x/xwm.h>
 #include "xrender.h"
 #include "xwin.h"
@@ -35,10 +36,16 @@ static bool ws_blur_active(x_t* x, xwin_t* win) {
       XWIN_STYLE_NO_WS_EFFECT never gets its published buffer blended into
       frame_g, so the compositor must not source its client area from
       frame_g either - otherwise the content is dropped and the window goes
-      invisible (e.g. an alpha XWIN_STYLE_SPRITE window).*/
+      invisible (e.g. an alpha XWIN_STYLE_SPRITE window).
+
+      While the breaker holds xwm down the glass blend cannot run (it lives
+      in xwm's DRAW_FRAME), so the compositor sources the published buffer
+      directly instead of compositing a stale ring: fresh content without
+      the frost, exactly the degradation a dead xwm gives.*/
     return x->config.xwm_theme.wsBlur != 0 &&
             win->xinfo != NULL && win->xinfo->alpha &&
-            (win->xinfo->style & XWIN_STYLE_NO_WS_EFFECT) == 0;
+            (win->xinfo->style & XWIN_STYLE_NO_WS_EFFECT) == 0 &&
+            x->xwm_down_ms == 0;
 }
 
 /*whether the compositor should maintain a clean per-window backdrop snapshot.
@@ -198,7 +205,12 @@ static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
     bool content_only = x->xwm_retained_decorations &&
             win->frame_dirty && !win->frame_full && backdrop_stable &&
             win->xinfo->alpha && !win_bg_effect_active(x, win);
-    if(win->frame_dirty && !corners_only && !content_only)
+    /*while the breaker holds a LIVE xwm down, keep the last good decoration
+      ring: no DRAW_FRAME will repaint it, and clearing it would flash every
+      window undecorated. A dead xwm keeps the old behaviour (cleared ring,
+      decoration-less composite).*/
+    bool keep_ring = x->xwm_down_ms != 0 && check_xwm(x);
+    if(win->frame_dirty && !corners_only && !content_only && !keep_ring)
         clear_frame_ring(win);
 
     /*two kinds of windows need their content inside frame_g:
@@ -244,7 +256,7 @@ static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
             !win_bg_effect_active(x, win) && !ws_blur_active(x, win))
         return;
 
-    if(!check_xwm(x))
+    if(!xwm_usable(x))
         return;
 
     proto_t in;
@@ -293,8 +305,52 @@ static void prepare_win_content(x_t* x, xwin_t* win, bool backdrop_stable,
     }
     PF->add(&in, &meta, sizeof(meta));
 
-    ipc_call_wait(x->xwm_pid, XWM_CNTL_DRAW_FRAME, &in);
-    win->backdrop_drawn_generation = win->backdrop_generation;
+    /*bounded: a wedged xwm must not park the compositor (and with it input
+      and every client). Hand-over and reply are polled separately so the
+      request id survives a budget expiry: the draw stays in flight and
+      draw_win collects it before the next composite (frame_draw_ipc_id),
+      never stacking a second request on it. On refusal/timeout draw_win
+      defers the whole window (dirty flags kept) instead of compositing the
+      cleared ring, so an incomplete decoration never reaches the panel.*/
+    proto_t out;
+    PF->init(&out);
+    ipc_poll_t poll = {0, 0};
+    uint32_t waited = 0;
+    int ipc_id = ipc_call_try(x->xwm_pid, XWM_CNTL_DRAW_FRAME, &in, true);
+    while(ipc_id == IPC_ERROR_RETRY) {
+        if(waited >= X_XWM_CALL_BUDGET_US)
+            break;
+        waited += ipc_poll_pause(&poll);
+        ipc_id = ipc_call_try(x->xwm_pid, XWM_CNTL_DRAW_FRAME, &in, true);
+    }
+    int res = -1;
+    if(ipc_id >= 0) {
+        poll.tries = 0;
+        poll.step = 0;
+        while(true) {
+            res = ipc_reply_try(x->xwm_pid, ipc_id, &out);
+            if(res != IPC_ERROR_RETRY)
+                break;
+            if(waited >= X_XWM_CALL_BUDGET_US) {
+                /*handed over but unanswered: keep it pending, draw_win
+                  collects the reply before the next composite*/
+                win->frame_draw_ipc_id = ipc_id;
+                res = IPC_ERROR_RETRY;
+                break;
+            }
+            waited += ipc_poll_pause(&poll);
+        }
+    }
+    PF->clear(&out);
+    if(res == 0) {
+        win->backdrop_drawn_generation = win->backdrop_generation;
+        win->frame_draw_failed = false;
+        xwm_draw_ok(x);
+    }
+    else {
+        win->frame_draw_failed = true;
+        xwm_draw_failed(x);
+    }
     PF->clear(&in);
 }
 
@@ -323,7 +379,9 @@ int draw_desktop(x_t* x, uint32_t display_index) {
     if(display->g == NULL)
         return -1;
 
-    if(!check_xwm(x)) {
+    if(!check_xwm(x) || x->xwm_down_ms != 0) {
+        /*no xwm, or the breaker holds it down: the fallback desktop keeps
+          the rebuild complete without waiting on a peer that is not answering*/
         draw_init_desktop(x, display);
         return 0;
     }	
@@ -338,7 +396,11 @@ int draw_desktop(x_t* x, uint32_t display_index) {
         display->g->w,
         display->g->h);
 
-    int res = ipc_call_wait(x->xwm_pid, XWM_CNTL_DRAW_DESKTOP, &in);
+    proto_t out;
+    PF->init(&out);
+    int res = ipc_call_bounded(x->xwm_pid, XWM_CNTL_DRAW_DESKTOP, &in, &out,
+            X_XWM_CALL_BUDGET_US);
+    PF->clear(&out);
     PF->clear(&in);
     if(res != 0)
         return -1;
@@ -392,8 +454,17 @@ void draw_drag_frame(x_t* xp, uint32_t display_index) {
         display->g->h,
         &r, sizeof(grect_t));
 
-    if(check_xwm(xp))
-        ipc_call_wait(xp->xwm_pid, XWM_CNTL_DRAW_DRAG_FRAME, &in);
+    /*bounded and cosmetic: on timeout the outline is simply missing for this
+      step (the saved scene band is still restored), never a parked server.
+      The reply is collected so a successful draw is complete before the
+      band below is flushed.*/
+    if(xwm_usable(xp)) {
+        proto_t out;
+        PF->init(&out);
+        ipc_call_bounded(xp->xwm_pid, XWM_CNTL_DRAW_DRAG_FRAME, &in, &out,
+                X_XWM_CALL_BUDGET_US);
+        PF->clear(&out);
+    }
     PF->clear(&in);
 }
 
@@ -549,8 +620,75 @@ static void blit_win_part(x_t* x, xwin_t* win, graph_t* disp_g,
     }
 }
 
-/*out_dmg gets the area of disp_g the window actually touched*/
+/*out_dmg gets the area of disp_g the window actually touched.
+  returns 0 on a completed composite, 1 when the decoration draw is still in
+  flight or did not complete within the budget: frame_g is cleared or being
+  written by xwm, so the window is left untouched (dirty flags kept, no
+  commit, disp_g unmodified) and owed to the next step - compositing an
+  incomplete ring would flash an undecorated window, and compositing over a
+  live decoration write would tear the frame.*/
 int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
+    /*collect a pending DRAW_FRAME before anything else: no ring clear, no
+      backdrop restore, no composite while xwm may still write frame_g, and
+      no second request stacked on it (its backdrop shm may be recycled by
+      the time a stacked draw runs). Bounded like every xwm call: a wedged
+      peer defers this window step after step, never parks the server.*/
+    if(win->frame_draw_ipc_id >= 0) {
+        proto_t out;
+        PF->init(&out);
+        int res;
+        if(x->xwm_down_ms != 0 && check_xwm(x)) {
+            /*degraded: a wedged peer gets one non-blocking collect, never
+              the budget. Still in flight -> skip this window (its ring may
+              be written late); the rest of the scene composites and flushes
+              without it instead of the whole display freezing.*/
+            res = ipc_reply_try(x->xwm_pid, win->frame_draw_ipc_id, &out);
+            if(res == IPC_ERROR_RETRY) {
+                PF->clear(&out);
+                return 1;
+            }
+        }
+        else {
+            ipc_poll_t poll = {0, 0};
+            uint32_t waited = 0;
+            while(true) {
+                res = ipc_reply_try(x->xwm_pid, win->frame_draw_ipc_id, &out);
+                if(res != IPC_ERROR_RETRY)
+                    break;
+                if(waited >= X_XWM_CALL_BUDGET_US) {
+                    PF->clear(&out);
+                    xwm_draw_failed(x);
+                    return 1; //still in flight: defer the whole window
+                }
+                waited += ipc_poll_pause(&poll);
+            }
+        }
+        PF->clear(&out);
+        win->frame_draw_ipc_id = -1;
+        if(res == 0) {
+            /*the late draw painted the backdrop of ITS request, which may
+              already be superseded: do NOT claim the current generation was
+              drawn - the mismatch keeps the next step rebuilding fresh*/
+            win->frame_draw_failed = false;
+            xwm_draw_ok(x);
+        }
+        else {
+            /*the late draw died or was aborted: the ring may be half painted.
+              A responsive xwm owes a full rebuild - defer now (the ring is not
+              compositable), the flags are kept for the next step. A dead or
+              degraded one falls through to the decoration-less composite with
+              the half-painted ring dropped; nothing is owed to a WM that is
+              gone or not answering.*/
+            win->frame_full = true;
+            if(xwm_usable(x)) {
+                win->frame_draw_failed = true;
+                xwm_draw_failed(x);
+                return 1;
+            }
+            clear_frame_ring(win);
+        }
+    }
+
     win_mark_frame_dirty(x, win);
     win->bands_kept = false;
 
@@ -613,6 +751,30 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
         }
     }
 
+    /*the backdrop handed to xwm is only byte-stable across frames when it was
+      not recaptured here; a fresh capture means what sits below changed, so
+      the frost has to be rebuilt and the decoration cannot be reduced to
+      corners-only. Issued BEFORE the backdrop restore below: on a budget
+      expiry the window is deferred with disp_g untouched, so no half-drawn
+      or decoration-less picture can ever reach the panel. The restore only
+      writes disp_g, which nothing here reads back (an alpha window's
+      DRAW_FRAME source is its private backdrop, never the display).*/
+    prepare_win_content(x, win, win->backdrop_valid &&
+            win->backdrop_drawn_generation == win->backdrop_generation,
+            band_ok ? &band : NULL);
+
+    /*the decoration draw did not complete within the budget: frame_g is
+      cleared or still being written by xwm, so compositing it now would flash
+      an undecorated window (or tear over the live write). Defer the whole
+      window - dirty flags kept, no commit, disp_g untouched - and owe it to
+      the next step. A dead xwm falls through to the decoration-less
+      composite; so does the breaker's degraded mode (retained ring, fresh
+      content) - a wedged peer must not hold the window hostage forever.*/
+    if(win->frame_draw_ipc_id >= 0 ||
+            (win->frame_draw_failed && xwm_usable(x)))
+        return 1;
+    win->frame_draw_failed = false;
+
     if(restored) {
         grect_t rr = win->backdrop_visible;
         if(band_ok) {
@@ -628,14 +790,6 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
                     rr.y - win->xinfo->winr.y, rr.w, rr.h,
                     disp_g, rr.x, rr.y, rr.w, rr.h);
     }
-
-    /*the backdrop handed to xwm is only byte-stable across frames when it was
-      not recaptured here; a fresh capture means what sits below changed, so
-      the frost has to be rebuilt and the decoration cannot be reduced to
-      corners-only*/
-    prepare_win_content(x, win, win->backdrop_valid &&
-            win->backdrop_drawn_generation == win->backdrop_generation,
-            band_ok ? &band : NULL);
 
     /*the published frame is accepted whole on every update, so the whole
       window gets recomposited (in frame_g coordinates) - unless the damage
@@ -669,8 +823,9 @@ int draw_win(graph_t* disp_g, x_t* x, xwin_t* win, grect_t* out_dmg) {
             dmg.h = 0;
         }
         else if(win->xinfo->alpha || restored) {
-            /*The full visible backdrop was restored before preparing the
-              frame. Blend every pixel exactly once, including shadow/corners.*/
+            /*The full visible backdrop was restored above (after the
+              decoration draw completed). Blend every pixel exactly once,
+              including shadow/corners.*/
             blit_win_part(x, win, disp_g, &dmg, true);
             win->shadow_valid = true;
             win->shadow_rect = win->xinfo->winr;
