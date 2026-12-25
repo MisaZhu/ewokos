@@ -65,26 +65,20 @@ static int32_t find_exec(char* cmd, char* fname, char* full_cmd) {
         i++;
     }
     at = i;
-    //if cmd file is fullpath.
-    if(cmd[0] == '/') {
-        strcpy(fname, cmd);
-        if(vfs_get_by_name(fname, &info) == 0 &&
-                FS_IS_TYPE(info.type, FS_TYPE_FILE)) {
-            cmd[at] = c;
-            strcpy(full_cmd, cmd);
-            return 0;
+    /* Explicit paths never fall back to PATH. In particular, bin/task is
+       project-local without implicitly trusting a project's bin directory. */
+    if(strchr(cmd, '/')) {
+        char *resolved = realpath(cmd, NULL);
+        cmd[at] = c;
+        if(!resolved || strlen(resolved) + strlen(cmd+at) >= FS_FULL_NAME_MAX ||
+                vfs_get_by_name(resolved, &info) || !FS_IS_TYPE(info.type, FS_TYPE_FILE)) {
+            free(resolved);
+            return -1;
         }
-    }
-    else if(cmd[0] == '.' && cmd[1] == '/') { //current path
-        char cwd[FS_FULL_NAME_MAX+1];
-        const char* path = getcwd(cwd, FS_FULL_NAME_MAX);
-        snprintf(fname, FS_FULL_NAME_MAX-1, "%s/%s", path, cmd+2);
-        if(vfs_get_by_name(fname, &info) == 0 &&
-                FS_IS_TYPE(info.type, FS_TYPE_FILE)) {
-            cmd[at] = c;
-            snprintf(full_cmd, FS_FULL_NAME_MAX-1, "%s/%s", path, cmd+2);
-            return 0;
-        }
+        strcpy(fname, resolved);
+        snprintf(full_cmd, FS_FULL_NAME_MAX, "%s%s", resolved, cmd+at);
+        free(resolved);
+        return 0;
     }
     //search executable file in PATH dirs.
     const char* paths = getenv(ENV_PATH);

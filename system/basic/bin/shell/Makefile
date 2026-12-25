@@ -18,3 +18,6 @@ $(SHELL_PROC): $(SHELL_OBJS) \
 
 clean:
 	rm -f $(SHELL_OBJS)
+
+$(ARCH)/gets.o: ../fuzzy/picker.h
+$(ARCH)/cmd.o: navigation.h ../fuzzy/picker.h

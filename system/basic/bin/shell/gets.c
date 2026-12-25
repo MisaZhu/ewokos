@@ -14,6 +14,7 @@
 #include <poll.h>
 #include <utils/telnet_console.h>
 #include "shell.h"
+#include "../fuzzy/picker.h"
 #include "../../libc/libewoksys/ewoksys/include/ewoksys/terminal_cells.h"
 
 void add_history(const char* cmd) {
@@ -493,7 +494,27 @@ int32_t cmd_gets(int fd, str_t* buf) {
         if(!tab_now)
             tab_again = false;
 
-        if (tab_now) {
+        if(show && !telnet && c == 18 && _history) { /* Ctrl-R: edit before executing. */
+            choice_t *items = malloc(512 * sizeof(*items));
+            if(!items) continue;
+            int count = 0;
+            for(old_cmd_t *it = _history; it && count < 512; it = it->next) {
+                if(!it->cmd->len) continue;
+                items[count] = (choice_t){it->cmd->cstr, 0, count};
+                count++;
+            }
+            const char *selected = pick(items, count, "History", 0);
+            if(selected) {
+                clear_buf(buf, pos, true);
+                str_cpy(buf, selected);
+                write_all_retry(1, buf->cstr, buf->len);
+                pos = buf->len;
+                head = tail = NULL;
+                first_up = true;
+            }
+            free(items);
+        }
+        else if (tab_now) {
             bool changed = false;
             int n = tab_complete(buf, &pos, show, tab_again, &changed);
             tab_again = (n > 1 && !changed);

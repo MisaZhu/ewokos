@@ -15,78 +15,7 @@
 #include <setenv.h>
 #include "shell.h"
 
-static int cd(const char* arg) {
-    char cwd[FS_FULL_NAME_MAX];
-    char dir[FS_FULL_NAME_MAX];
-    if(getcwd(cwd, FS_FULL_NAME_MAX-1) == NULL)
-        return -1;
-    while(*arg == ' ') /*skip all space*/
-        arg++;
-
-    /*copy arg and trim trailing '/' (except root), so "cd xxx/"
-      or "cd ../" behaves the same as without the trailing slash*/
-    strncpy(dir, arg, FS_FULL_NAME_MAX-1);
-    dir[FS_FULL_NAME_MAX-1] = 0;
-    int dlen = strlen(dir);
-    while(dlen > 1 && dir[dlen-1] == '/')
-        dir[--dlen] = 0;
-
-    if(strcmp(dir, ".") == 0)
-        return 0;
-    if(dir[0] == 0) {
-        chdir("/");
-        return 0;
-    }
-
-    if(strcmp(dir, "..") == 0) {
-        if(strcmp(cwd, "/") == 0)
-            return 0;
-
-        int len = strlen(cwd)  - 1;
-        for(int i=len; i>=0; i--) {
-            if(cwd[i] == '/') {
-                cwd[i] = 0;
-                break;
-            }
-        }
-        if(cwd[0] == 0) {
-            chdir("/");
-            return 0;
-        }
-    }
-    else if(dir[0] == '/') {
-        strcpy(cwd, dir);
-    }
-    else {
-        int len = strlen(cwd);
-        if(cwd[len-1] != '/') {
-            cwd[len] = '/';
-            len++;
-        }
-        strcpy(cwd+len, dir);
-    }
-
-    /*trim trailing '/' (except root), or "cd xxx/" leaves cwd
-      ending with '/' and the next "cd .." goes one level wrong*/
-    int clen = strlen(cwd);
-    while(clen > 1 && cwd[clen-1] == '/')
-        cwd[--clen] = 0;
-
-    fsinfo_t info;
-    if(vfs_get_by_name(cwd, &info) != 0)
-        printf("[%s] not exist!\n", dir);	
-    else if(!FS_IS_TYPE(info.type, FS_TYPE_DIR))
-        printf("[%s] is not a directory!\n", dir);	
-    else if(chdir(cwd) != 0) {
-        if(errno == ENOENT)
-            printf("[%s] not exist!\n", dir);	
-        else if(errno == EPERM)
-            printf("[%s] access denied!\n", dir);	
-        else
-            printf("[%s] denied!\n", dir);	
-    }
-    return 0;
-}
+#include "navigation.h"
 
 static int write_all_retry(int fd, const void* buf, size_t len) {
     const char* p = (const char*)buf;
@@ -226,14 +155,13 @@ int32_t handle_shell_cmd(const char* cmd) {
         _terminated = true;
         return 0;
     }
-    else if(strcmp(cmd, "cd") == 0) {
-        const char* home = getenv("HOME");
-        if(home == NULL || home[0] == 0)
-            home = "/";
-        return cd(home);
+    else if(!strcmp(cmd, "cd") || !strncmp(cmd, "cd ", 3)) {
+        jump_to(cmd+2, !_script_mode);
+        return 0;
     }
-    else if(strncmp(cmd, "cd ", 3) == 0) {
-        return cd(cmd + 3);
+    else if(!strcmp(cmd, "try") || !strncmp(cmd, "try ", 4)) {
+        try_project(cmd+3, !_script_mode);
+        return 0;
     }
     else if(strcmp(cmd, "export") == 0) {
         export_all();
