@@ -10,6 +10,14 @@ EwokOS 是一个**为 AI 时代边缘计算准备的**轻量级微内核操作�
 
 **→ [EwokOS 在线封面](https://misazhu.github.io/ewokos/webpages/)** —— 数据驱动的双入口封面页：运行中系统的截图画廊，以及 kuda/kudacc 平台全景（5 个 BSP、4 个编译器后端、编译/加载管线与上层工具集）（[源码](docs/webpages/index.html)）。
 
+## Ewok Wayland Desktop
+
+[![QEMU 中运行的 Ewok Wayland Desktop](docs/wayland/images/desktop-home.jpg)](docs/wayland/README.zh.md)
+
+Ewok Wayland Desktop 是 EwokOS 的原生 Wayland 桌面：包含真正的 Wayland 服务端（`ewwayd`）、`ewwl` 客户端库，以及带启动器、工作区、Dock、控制中心、设置、日常应用和 NSH/TSX 应用的完整桌面 Shell。它不运行 X 服务器，不依赖 Linux 用户态，也不修改内核；通过带脏区追踪、快照复用和每输出缩放的 CPU 软件合成完成渲染。
+
+**→ [查看完整的 Ewok Wayland Desktop 文档](docs/wayland/README.zh.md)**（[English](docs/wayland/README.md)）—— 点击截图或链接查看架构设计、实现方式、界面截图、构建步骤与完整使用说明。
+
 ## 作者
 
 Misa.Z 

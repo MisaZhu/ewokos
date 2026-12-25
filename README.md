@@ -10,6 +10,14 @@ EwokOS is a lightweight microkernel operating system **built for edge computing 
 
 **→ [EwokOS live cover](https://misazhu.github.io/ewokos/webpages/)** — a data-driven cover with two entries: screenshots of the running system, and the kuda/kudacc platform map (five BSPs, four compiler backends, the build/load path and the toolset on top) ([source](docs/webpages/index.html)).
 
+## Ewok Wayland Desktop
+
+[![Ewok Wayland Desktop running in QEMU](docs/wayland/images/desktop-home.jpg)](docs/wayland/README.md)
+
+Ewok Wayland Desktop is EwokOS's native Wayland desktop: a real Wayland server (`ewwayd`), the `ewwl` client library, and a complete shell with launcher, workspaces, dock, control centre, settings, daily apps and NSH/TSX applications. It runs without an X server or Linux userspace and keeps the kernel unmodified, rendering through CPU software composition with damage tracking, snapshot reuse and per-output scaling.
+
+**→ [Read the full Ewok Wayland Desktop guide](docs/wayland/README.md)** ([中文](docs/wayland/README.zh.md)) — click the screenshot or the link for architecture, implementation, screenshots, build instructions and the complete user guide.
+
 ## Author
 
 Misa.Z 
