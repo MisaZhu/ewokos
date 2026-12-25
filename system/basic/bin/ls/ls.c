@@ -53,6 +53,15 @@ static int fmt_mode = FMT_COLUMNS;
 static int color_mode = COLOR_AUTO;
 static int use_color = 0;
 
+static int icons, tree;
+static const char* icon(const file_entry_t* e) {
+    if(!icons) return "";
+    if(S_ISDIR(e->st.st_mode)) return "[+] ";
+    if(e->is_link) return "[@] ";
+    if(e->st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) return "[*] ";
+    return "[-] ";
+}
+
 static int term_width = 80;
 
 /* ─── ANSI color codes ─── */
@@ -417,6 +426,7 @@ static void print_long_entry(const file_entry_t* e) {
     printf("%s ", timebuf);
 
     /* Name with color and classify */
+    fputs(icon(e), stdout);
     if(use_color) {
         const char* c = get_color(e);
         if(c) printf("%s%s%s", c, e->name, CLR_RESET);
@@ -447,6 +457,11 @@ static void print_long_entry(const file_entry_t* e) {
 /* ─── Get display string for an entry (with classify/color prefix) ─── */
 static int get_display_name(const file_entry_t* e, char* buf, size_t bufsz) {
     int len = 0;
+    if(icons) {
+        memcpy(buf, icon(e), 4);
+        buf += 4;
+        bufsz -= 4;
+    }
 
     if(use_color) {
         const char* c = get_color(e);
@@ -473,7 +488,7 @@ static int get_display_name(const file_entry_t* e, char* buf, size_t bufsz) {
 
 /* ─── Plain name length (without ANSI escape codes) ─── */
 static int plain_name_len(const file_entry_t* e) {
-    int len = (int)strlen(e->name);
+    int len = (int)strlen(e->name) + (icons ? 4 : 0);
     if(opt_classify || opt_dir_slash) {
         char cc = classify_char(e);
         if(opt_dir_slash && cc != '/') cc = 0;
@@ -510,7 +525,7 @@ static void print_columns(file_entry_t* entries, int count) {
 
             if(idx >= count) break;
 
-            char disp[256];
+            char disp[FS_NODE_NAME_MAX + 32];
             get_display_name(&entries[idx], disp, sizeof(disp));
 
             if(opt_inode && entries[idx].stat_ok)
@@ -532,7 +547,7 @@ static void print_columns(file_entry_t* entries, int count) {
 /* ─── Print comma-separated (-m) ─── */
 static void print_commas(file_entry_t* entries, int count) {
     for(int i = 0; i < count; i++) {
-        char disp[256];
+        char disp[FS_NODE_NAME_MAX + 32];
         get_display_name(&entries[i], disp, sizeof(disp));
         if(opt_inode && entries[i].stat_ok)
             printf("%7llu ", (unsigned long long)entries[i].st.st_ino);
@@ -540,6 +555,29 @@ static void print_commas(file_entry_t* entries, int count) {
         if(i < count - 1) printf(", ");
     }
     printf("\n");
+}
+
+/* lt/lta include direct children and one more level, even with -R. */
+static int list_tree(const char* dir, const char* indent) {
+    int count, rc = 0;
+    file_entry_t* entries = read_dir_entries(dir, &count);
+    if(!entries) return 1;
+    sort_entries(entries, count);
+    for(int i = 0; i < count; i++) {
+        file_entry_t* e = entries + i;
+        int last = i == count - 1;
+        printf("%s%s", indent, last ? "`-- " : "|-- ");
+        if(opt_long) print_long_entry(e);
+        else {
+            char disp[FS_NODE_NAME_MAX + 32];
+            get_display_name(e, disp, sizeof(disp));
+            puts(disp);
+        }
+        if(!*indent && e->stat_ok && S_ISDIR(e->st.st_mode))
+            rc |= list_tree(e->path, last ? "    " : "|   ");
+    }
+    free(entries);
+    return rc;
 }
 
 /* ─── List a single directory ─── */
@@ -580,7 +618,7 @@ static void list_dir(const char* dir, int show_header, int* total_blocks) {
                     format_block_size(&entries[i], blkbuf, sizeof(blkbuf));
                     printf("%5s ", blkbuf);
                 }
-                char disp[256];
+                char disp[FS_NODE_NAME_MAX + 32];
                 get_display_name(&entries[i], disp, sizeof(disp));
                 printf("%s\n", disp);
             }
@@ -642,11 +680,11 @@ static void list_file(const char* path) {
             format_block_size(&e, blkbuf, sizeof(blkbuf));
             printf("%5s ", blkbuf);
         }
-        char disp[256];
+        char disp[FS_NODE_NAME_MAX + 32];
         get_display_name(&e, disp, sizeof(disp));
         printf("%s\n", disp);
     } else if(fmt_mode == FMT_COMMAS) {
-        char disp[256];
+        char disp[FS_NODE_NAME_MAX + 32];
         get_display_name(&e, disp, sizeof(disp));
         printf("%s\n", disp);
     }
@@ -656,6 +694,8 @@ static void list_file(const char* path) {
 static void usage(void) {
     printf("Usage: ls [OPTION]... [FILE]...\n");
     printf("List information about the FILEs (the current directory by default).\n\n");
+    printf("  -T, --tree                 show two levels (lt, lta with hidden)\n");
+    printf("      --icons, --no-icons    show or hide file type icons\n");
     printf("  -a, --all                  do not ignore entries starting with .\n");
     printf("  -A, --almost-all           do not list implied . and ..\n");
     printf("  -c                         sort by ctime; with -l show ctime\n");
@@ -691,6 +731,9 @@ static void usage(void) {
 
 /* ─── Long options ─── */
 static struct option long_options[] = {
+    {"tree",            no_argument,       0, 'T'},
+    {"icons",           no_argument,       0,  5 },
+    {"no-icons",        no_argument,       0,  6 },
     {"all",             no_argument,       0, 'a'},
     {"almost-all",      no_argument,       0, 'A'},
     {"classify",        no_argument,       0, 'F'},
@@ -729,9 +772,12 @@ static int parse_block_size(const char* arg) {
 /* ─── Option parsing ─── */
 static int doargs(int argc, char* argv[]) {
     int c;
-    while((c = getopt_long(argc, argv, "aAcCdFgGhiklLmnoPrRsStuUxX1",
+    while((c = getopt_long(argc, argv, "TaAcCdFgGhiklLmnoPrRsStuUxX1",
                     long_options, NULL)) != -1) {
         switch(c) {
+            case 'T': tree = 1; break;
+            case 5: icons = 1; break;
+            case 6: icons = 0; break;
             case 'a': opt_all = 1; break;
             case 'A': opt_almost_all = 1; break;
             case 'c': time_field = 1; sort_mode = SORT_TIME; break;
@@ -823,7 +869,17 @@ static int doargs(int argc, char* argv[]) {
 }
 
 int main(int argc, char* argv[]) {
+    const char* name = strrchr(argv[0], '/');
+    name = name ? name + 1 : argv[0];
+    tree = !strcmp(name, "lt") || !strcmp(name, "lta");
+    opt_almost_all = !strcmp(name, "lsa") || !strcmp(name, "lta");
+    icons = isatty(STDOUT_FILENO);
     int argind = doargs(argc, argv);
+    if(tree && opt_all) {
+        opt_almost_all = 1;
+        opt_all = 0;
+    }
+    int status = 0;
 
     /* No arguments: list current directory */
     if(argind >= argc) {
@@ -833,6 +889,7 @@ int main(int argc, char* argv[]) {
             return 1;
         }
         int dummy = 0;
+        if(tree) return list_tree(cwd, "");
         list_dir(cwd, 0, &dummy);
         return 0;
     }
@@ -849,6 +906,7 @@ int main(int argc, char* argv[]) {
         int r = opt_deref ? stat(path, &st) : lstat(path, &st);
         if(r != 0) {
             fprintf(stderr, "ls: cannot access '%s': %s\n", path, strerror(errno));
+            status = 1;
             continue;
         }
         if(S_ISDIR(st.st_mode) && !opt_dir_entry)
@@ -890,7 +948,7 @@ int main(int argc, char* argv[]) {
                 for(int i = 0; i < cnt; i++) {
                     if(opt_inode && entries[i].stat_ok)
                         printf("%7llu ", (unsigned long long)entries[i].st.st_ino);
-                    char disp[256];
+                    char disp[FS_NODE_NAME_MAX + 32];
                     get_display_name(&entries[i], disp, sizeof(disp));
                     printf("%s\n", disp);
                 }
@@ -909,10 +967,13 @@ int main(int argc, char* argv[]) {
         if(show_hdr && (i > 0 || nfiles > 0))
             printf("\n");
         int dummy = 0;
-        list_dir(dirs[i], show_hdr, &dummy);
+        if(tree) {
+            if(show_hdr) printf("%s:\n", dirs[i]);
+            status |= list_tree(dirs[i], "");
+        } else list_dir(dirs[i], show_hdr, &dummy);
     }
 
     free(files);
     free(dirs);
-    return 0;
+    return status;
 }

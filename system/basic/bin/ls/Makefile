@@ -12,6 +12,13 @@ LS_OBJS = $(ARCH)/ls.o
 
 LS = $(TARGET_DIR)/bin/ls
 
+.DEFAULT_GOAL := all
+ALIASES = $(addprefix $(TARGET_DIR)/bin/,eza lt lsa lta)
+.PHONY: all clean
+all: $(LS) $(ALIASES)
+$(ALIASES): $(LS)
+	cp $< $@
+
 $(LS): $(LS_OBJS) \
 		$(BUILD_DIR)/lib/libewoksys.a 
 	$(LD) -Ttext=100 $(LS_OBJS) -o $(LS) $(LDFLAGS) $(EWOK_LIBC)
