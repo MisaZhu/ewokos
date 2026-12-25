@@ -730,8 +730,7 @@ python3 -B porting.qemu/system/test_wayland_publish.py
 ```
 
 其他测试（设置、终端、文件、编辑器/便笺、日常应用、输入法、锁屏、
-触摸注入、性能）位于 `porting.qemu/`；验收历史记录在
-`dev-docs/Wayland-*.md`。
+触摸注入、性能）位于 `porting.qemu/`。
 
 ---
 
@@ -915,4 +914,4 @@ Ewok Wayland Desktop 现在是一个完整的 EwokOS 原生 Wayland 会话：
   而不是内核 `SYS_IPC_MSG` 邮箱和零拷贝借用。桌面所需的语义已覆盖并有界，
   但不提供内核级零拷贝/region/DMA 特性。
 - 完整的独立 Wayland 工具包栈、每块板子的硬件触摸校准和真实显示器热插拔
-  是单独的移植任务；具体验收历史见 `dev-docs/` 下的功能验收记录。
+  是单独的移植任务。

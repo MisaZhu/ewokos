@@ -803,8 +803,7 @@ python3 -B porting.qemu/system/test_wayland_publish.py
 ```
 
 Additional suites (settings, terminal, files, editor/notes, daily apps, IME,
-lock, touch injection, performance) live under `porting.qemu/`;
-`dev-docs/Wayland-*.md` documents their acceptance history.
+lock, touch injection, performance) live under `porting.qemu/`.
 
 ---
 
@@ -1012,5 +1011,4 @@ Limits to keep in mind:
   mailboxes and zero-copy loans. Semantics needed by the desktop are covered
   and bounded, but kernel-level zero-copy/region/DMA features are not.
 - A complete standalone Wayland toolkit stack, hardware touch calibration on
-  every board and real-display hotplug are separate porting tasks;
-  see the feature acceptance notes under `dev-docs/` for the exact history.
+  every board and real-display hotplug are separate porting tasks.

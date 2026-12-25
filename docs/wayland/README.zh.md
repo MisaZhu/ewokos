@@ -456,7 +456,6 @@ NSH 应用通过 `wlnsh` 后端运行在 Wayland 上：
 | `porting.qemu/run_wayland_desktop.py` | QEMU 启动器 |
 | `porting.qemu/system/wayland_publish.py` | 发布暂存、manifest 与回滚 |
 | `docs/wiki/37-wayland.zh.md` | 完整架构与使用说明章节 |
-| `dev-docs/Wayland-*.md` | 设计文档与验收历史 |
 
 ---
 
@@ -495,7 +494,6 @@ Ewok Wayland Desktop 是一个 Wayland **协议服务端与桌面环境**，不�
 
 - [Wiki 第 37 章 —— EwokOS 原生 Wayland](../wiki/37-wayland.zh.md)（[English](../wiki/37-wayland.md)）—— 架构、协议、常驻 Shell 与验收参考
 - [EwokOS 根 README](../../README.zh.md)（[English](../../README.md)）
-- `dev-docs/Wayland-*.md` —— 设计说明与功能验收历史
 - [上游 Wayland 客户端一致性测试](../../system/xwin/apps/ewwayd/tests/README.md)
 
 ---

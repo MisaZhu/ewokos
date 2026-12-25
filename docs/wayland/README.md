@@ -456,7 +456,6 @@ NSH applications run on Wayland through the `wlnsh` backend:
 | `porting.qemu/run_wayland_desktop.py` | QEMU launcher |
 | `porting.qemu/system/wayland_publish.py` | Release staging, manifests and rollback |
 | `docs/wiki/37-wayland.md` | Full architecture and user guide chapter |
-| `dev-docs/Wayland-*.md` | Design notes and acceptance history |
 
 ---
 
@@ -495,7 +494,6 @@ Ewok Wayland Desktop is a Wayland **protocol server and desktop environment**, n
 
 - [Wiki chapter 37 — Native Wayland on EwokOS](../wiki/37-wayland.md) ([中文](../wiki/37-wayland.zh.md)) — architecture, protocol, resident shell and acceptance reference
 - [EwokOS root README](../../README.md) ([中文](../../README.zh.md))
-- `dev-docs/Wayland-*.md` — design notes and feature acceptance history
 - [Upstream Wayland client conformance](../../system/xwin/apps/ewwayd/tests/README.md)
 
 ---

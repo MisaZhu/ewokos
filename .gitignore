@@ -45,3 +45,4 @@ system/basic/libs/dl/arm/gen/dl_export.c
 system/network/libs/socket/*/unixsocktest
 system/network/libs/socket/*/wlshmtest
 system/network/libs/socket/*/servicecheck
+dev-docs/
