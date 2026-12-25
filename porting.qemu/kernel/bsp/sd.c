@@ -128,15 +128,24 @@ struct virtio_device {
 
 /* Plain ldr/str [reg] only: Apple hvf cannot decode post-index/pre-index
  * MMIO accesses (ISV=0 data abort, QEMU asserts).  See gic_v3.c.
- * %0 prints w-regs for 32-bit operands on aarch64 and r-regs on arm32
- * (%w0 is aarch64-only and breaks the arm build). */
+ * aarch64 needs the %w modifier: plain %0 expands to a 64-bit x register,
+ * which turns virtio MMIO accesses into 8-byte loads/stores.  arm32 has no
+ * %w modifier, its plain %0 is already a 32-bit r register. */
 static inline void mmio_write(uintptr_t addr, uint32_t value) {
+#ifdef __aarch64__
+    __asm__ volatile("str %w0, [%1]" :: "r"(value), "r"(addr) : "memory");
+#else
     __asm__ volatile("str %0, [%1]" :: "r"(value), "r"(addr) : "memory");
+#endif
 }
 
 static inline uint32_t mmio_read(uintptr_t addr) {
     uint32_t v;
+#ifdef __aarch64__
+    __asm__ volatile("ldr %w0, [%1]" : "=r"(v) : "r"(addr) : "memory");
+#else
     __asm__ volatile("ldr %0, [%1]" : "=r"(v) : "r"(addr) : "memory");
+#endif
     return v;
 }
 
