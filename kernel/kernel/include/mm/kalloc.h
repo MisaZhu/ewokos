@@ -22,6 +22,11 @@ extern pages_ref_t _pages_ref;
 uint32_t page_ref_index(ewokos_addr_t paddr);
 
 void kalloc_reset(void);
+/* Boot-only: allow the allocator spinlocks to take mcore_lock. Must be called
+ * after the CPU has switched to the real (Normal memory) kernel page dir; the
+ * early boot page table maps the image Strongly-ordered, where LDREX/STREX is
+ * undefined (see kalloc.c). */
+void kalloc_locks_enable(void);
 /* Boot-only: drain the free lists after the direct map is built so leftover
  * early page-table pool pages never stay available as general RAM. */
 void kalloc_free_list_reset(void);
