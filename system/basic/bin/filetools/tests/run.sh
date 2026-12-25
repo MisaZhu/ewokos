@@ -35,6 +35,16 @@ test "$(./rg Controller . -H -l)" = '.hidden/person.rb'
 test "$(./bat -n src/main.c | tail -1)" = '    3 | }'
 ./bat --color=always src/main.c | grep -F "$(printf '\033[35mint')"
 ./tldr tar | grep -F 'tar -cf'
+./tldr --list | tail -n +3 >pages
+test "$(sort -u pages | wc -l)" -ge 40
+while read -r name; do
+    example=$name
+    test "$name" != zoxide || example=cd
+    ./tldr "$name" | grep -Eq "(^  |[|] )$example( |$)"
+done <pages
+./tldr shell | grep -F 'wc -c < greeting.txt'
+./tldr dump | grep -F 'dump < image.png'
+./tldr unknown 2>/dev/null && exit 1 || test "$?" = 1
 ./lt >tree
 grep main.c tree
 if grep -E 'deep|person.rb' tree; then exit 1; fi
