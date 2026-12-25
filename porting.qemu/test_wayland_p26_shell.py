@@ -17,20 +17,21 @@ def exercise(proc, work, _, timeout):
     move(proc, 2250, 1280)
     time.sleep(.55)
 
-    def first_line():
+    def input_area():
         time.sleep(.4)
         path = work/'screen.ppm'
         qmp(proc, 'screendump', filename=str(path), format='ppm')
         pixels = path.read_bytes().split(b'\n', 3)[3]
         if len(pixels) != 3*W*H:
             raise RuntimeError('Unexpected framebuffer dimensions')
-        return pixels[3*W*292:3*W*336]
+        # Include both lines of the default Starship prompt and the edit cursor.
+        return pixels[3*W*292:3*W*424]
 
     # Insert a double-width character in the middle of the shell's real
     # command line and check that the tail and cursor are exactly restored.
     seat.key('a')
     seat.key('b')
-    original = first_line()
+    original = input_area()
     seat.key('left')
     seat.wait('IME_MODE 1', seat.key('ctrl', 'spc'))
     for c in 'zhong':
@@ -38,14 +39,14 @@ def exercise(proc, work, _, timeout):
     seat.wait('IME_COMMIT', seat.key('spc'))
     seat.wait('IME_MODE 0', seat.key('ctrl', 'spc'))
     seat.shot('inline')
-    inserted = first_line()
+    inserted = input_area()
     seat.key('left')
     seat.key('right')
-    if first_line() != inserted:
+    if input_area() != inserted:
         raise RuntimeError('Left and right through wide glyph changed the line')
     seat.key('backspace')
     seat.key('right')
-    if inserted == original or first_line() != original:
+    if inserted == original or input_area() != original:
         raise RuntimeError('Wide deletion left a shifted cursor or stale pixels')
     seat.shot('deleted')
 
@@ -59,7 +60,7 @@ def exercise(proc, work, _, timeout):
         raise RuntimeError('Fifth PTY unexpectedly started')
     for slot in (3, 2, 1):
         seat.wait(f'P26_PTY closed slot={slot}', seat.key('ctrl', 'shift', 'w'))
-    if first_line() != original:
+    if input_area() != original:
         raise RuntimeError('Initial PTY lost its command line')
     seat.wait(size+'1', seat.key('ctrl', 'shift', 't'))
     time.sleep(.5)

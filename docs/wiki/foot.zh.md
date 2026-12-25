@@ -7,6 +7,7 @@
 [Shell 工具](shell-tools.zh.md)，包括 `ff` 和 Ctrl+R。
 
 需要分屏或在关闭终端后保留会话时，参阅 [tmux 使用指南](tmux.zh.md)。
+图形 Shell 默认使用 [Starship 彩色提示符](starship.zh.md)，可自定义配色和模块。
 
 | 操作 | 按键 |
 | --- | --- |
