@@ -467,8 +467,13 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 		/* dma canvas: addr is the dma buffer address in the allocator's
 		   sys_dma v window; map it into this process before use.
 		   Serialized by _g2d_dma_lock (not map_lock) so different
-		   dma addresses still overlap with shm cache work. */
-		if(!g2d_addr_aligned(canvas->addr))
+		   dma addresses still overlap with shm cache work.
+		   Only dword alignment is required: g2d_dma_map resolves the
+		   exact physical base linearly inside the sys_dma window and
+		   the compute route feeds that base to the QPU as an SSBO
+		   uniform (vec4 loads need 4 bytes, not the 2D path's 64-byte
+		   G2D_DATA_ALIGN), so interior 4-aligned pointers are legal. */
+		if(canvas->addr == 0 || (canvas->addr & 3u) != 0)
 			return G2D_ERR_FAILED;
 		g2d_dma_lock();
 		rc = g2d_dma_map(canvas->addr, canvas->size, &at->phy);
@@ -476,8 +481,10 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 			g2d_dma_unlock();
 			return G2D_ERR_FAILED;
 		}
-		if(!g2d_addr_aligned(at->phy)) {
-			syscall2(SYS_MEM_UNMAP, (ewokos_addr_t)canvas->addr, canvas->size);
+		if((at->phy & 3u) != 0) {
+			/* no SYS_MEM_UNMAP here: the mapping belongs to the
+			   client's dma_alloc run in the shared kernel-half tables
+			   (see g2d_detach), the daemon only borrows it. */
 			g2d_dma_unlock();
 			return G2D_ERR_FAILED;
 		}
@@ -661,15 +668,17 @@ static void g2d_detach(const g2d_attached_t* at) {
 		return;
 	if(at->dma != 0) {
 		/*
-		 * dma canvas: drop the cross-proc mapping g2d_dma_map() installed
-		 * via SYS_MEM_MAP_NOCACHE. Every dma attach is paired with a detach,
-		 * mirroring the shmdt path below, so the mapping never outlives
-		 * its use. Serialized by _g2d_dma_lock so no in-flight blit
-		 * shares this mapping.
+		 * dma canvas: the buffer is a client dma_alloc() run in the
+		 * sys_dma v window. On aarch64 that window lives in the kernel
+		 * high-half tables every process shares by reference (see
+		 * arch_set_proc_vm), so the client's dma_alloc already mapped it
+		 * here and its dma_free owns the teardown. The daemon only borrows
+		 * the mapping for the dispatch: unmapping it on detach would clear
+		 * the SHARED leaf PTEs and pull the buffer out from under the
+		 * client (its next CPU read of the run would translation-fault).
+		 * So a dma attach installs no mapping the daemon owns, and the
+		 * detach is a no-op - the client keeps the run until dma_free.
 		 */
-		g2d_dma_lock();
-		syscall2(SYS_MEM_UNMAP, (ewokos_addr_t)at->buffer, at->size);
-		g2d_dma_unlock();
 		return;
 	}
 	g2d_map_lock();
@@ -2218,7 +2227,16 @@ static int32_t g2dd_handle_cl_finish(void) {
 	return ret;
 }
 #else
+/* No launch queue on this back end, but the drain is still owed: a client that
+   is about to hand GPU-visible memory back to the allocator asks for it through
+   CL_FINISH.  Machines whose back end has nothing to drain leave bsp_cl_finish
+   undefined, so it is wired as a weak extern here (exactly like
+   bsp_cl_dispatch_karg below) and CL_FINISH stays the historical no-op there. */
+extern int32_t bsp_cl_finish(void) __attribute__((weak));
+
 static int32_t g2dd_handle_cl_finish(void) {
+	if(bsp_cl_finish != NULL)
+		return bsp_cl_finish();
 	return G2D_OK;
 }
 #endif
