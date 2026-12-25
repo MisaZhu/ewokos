@@ -1,5 +1,5 @@
 
-DIRS = ipconfig ping host telnet ssh scp ws_test wificonf
+DIRS = ipconfig ping host telnet ssh scp ws_test wificonf yt-dlp
 all: $(DIRS)
 
 $(DIRS):
