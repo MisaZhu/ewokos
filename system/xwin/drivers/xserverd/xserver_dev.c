@@ -16,12 +16,23 @@
 #include "xtheme.h"
 
 /*serializes every access to the server state (x_t, window list, event
-  pools, cursor): IPC_MULTI_TASK serves the requests on concurrent kernel
-  worker threads inside this proc, and the main thread's loop_step shares
-  the very same state. The lock is held across the handlers' outbound IPC
-  to xwm/vfsd too - those servers answer without needing this lock, so no
-  cycle can form - but released before the blocking fb flush and the step
-  pacing sleep, which must not stall input delivery.*/
+  pools, cursor). In IPC_MULTI_TASK the requests are served on concurrent
+  kernel worker threads inside this proc and the main thread's loop_step
+  shares the very same state, so the mutex is held across the handlers'
+  outbound IPC to xwm/vfsd too - those servers answer without needing this
+  lock, so no cycle can form - but released before the blocking fb flush and
+  the step pacing sleep, which must not stall input delivery.
+
+  In single-task mode the handlers run BORROWED on the main context (the
+  kernel hijacks it), so a handler can never preempt another handler (the
+  kernel only dispatches a request when it becomes the queue head) and the
+  mutex there is just belt-and-braces. The main loop, however, runs with no
+  IPC task active and IS hijackable: any loop_step section that holds the
+  non-recursive mutex across a hijack point self-deadlocks - the hijacked
+  handler blocks on the very lock the suspended main frame holds, and that
+  frame can never resume to release it. Such sections must bar the hijack
+  with ipc_disable() instead (outbound IPC still completes under it); see
+  x_step_lock/x_step_unlock below, used by every loop_step critical section.*/
 pthread_mutex_t x_server_lock;
 
 void x_server_lock_enter(void) {
@@ -30,6 +41,26 @@ void x_server_lock_enter(void) {
 
 void x_server_lock_leave(void) {
     pthread_mutex_unlock(&x_server_lock);
+}
+
+/*guard for a loop_step (main context) critical section. multi_task: the
+  mutex serializes against the concurrent handler workers. single-task:
+  ipc_disable bars the kernel from hijacking this context into a handler
+  that would block on the same state - a plain mutex here would self-deadlock
+  (see the file head). Never use this inside an IPC handler: ipc_disable is
+  refused while a task is being served and would spin forever.*/
+static void x_step_lock(x_t* x) {
+    if(x->config.multi_task)
+        x_server_lock_enter();
+    else
+        ipc_disable();
+}
+
+static void x_step_unlock(x_t* x) {
+    if(x->config.multi_task)
+        x_server_lock_leave();
+    else
+        ipc_enable();
 }
 
 int xserver_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
@@ -303,7 +334,7 @@ int xserver_step(vdevice_t* dev, void* p) {
     if(x->xwm_spawn_pending) {
         char fname[FS_FULL_NAME_MAX];
         int old_pid = -1;
-        x_server_lock_enter();
+        x_step_lock(x);
         x->xwm_spawn_pending = false;
         memset(fname, 0, sizeof(fname));
         strncpy(fname, x->config.xwm_fname, FS_FULL_NAME_MAX-1);
@@ -313,7 +344,7 @@ int xserver_step(vdevice_t* dev, void* p) {
         x->xwm_uuid = 0;
         x->xwm_changed = false;
         x_dirty(x, -1);
-        x_server_lock_leave();
+        x_step_unlock(x);
 
         if(old_pid > 0)
             kill(old_pid, SIGKILL);
@@ -352,7 +383,7 @@ int xserver_step(vdevice_t* dev, void* p) {
             int conn = x_probe_keyboard_connected();
             if(conn >= 0) {
                 bool now = (conn == 1);
-                x_server_lock_enter();
+                x_step_lock(x);
                 bool prev = x->im_state.phys_kbd_connected;
                 x->im_state.phys_kbd_connected = now;
                 if(x->im_state.win_xim != NULL && now != prev) {
@@ -369,7 +400,7 @@ int xserver_step(vdevice_t* dev, void* p) {
                         show_win(x, x->im_state.win_xim);
                     }
                 }
-                x_server_lock_leave();
+                x_step_unlock(x);
             }
         }
     }
@@ -378,10 +409,7 @@ int xserver_step(vdevice_t* dev, void* p) {
       hold a winr equal to their wsr (the fallback of get_xwm_win_space),
       which no decorated window can have. Re-fetch their geometry before
       anything gets drawn with it*/
-    if(x->config.multi_task)
-        x_server_lock_enter();
-    else
-        ipc_disable();
+    x_step_lock(x);
 
     if(x->sleeping) {
         /*sleep entry: blank the scan-out once. The flush itself runs
@@ -475,10 +503,7 @@ int xserver_step(vdevice_t* dev, void* p) {
         }
     }
 
-    if(x->config.multi_task)
-        x_server_lock_leave();
-    else
-        ipc_enable();
+    x_step_unlock(x);
 
     /*the flush is a plain outbound IPC to the fb daemon and touches no
       window state, so it runs with the server lock released. It waits for
