@@ -178,7 +178,15 @@ or use the native `/generate` route.
   there is the same simulation backend as on QEMU; loading a BSP
   operator image via `TORCH_KUDA_IMAGE` requires a BSP-linked KUDA
   runtime — the Adreno path of the native `llm`/kudacc stack
-  ([31](31-kudacc.md)).
+  ([31](31-kudacc.md)). Re-verified with the device-resident-generation
+  stack (device-only torch storages, chunked-upload GGUF loader,
+  `attn_output`/`attn_o` name alias): the rebuilt aarch64 CPU-sim
+  `_torch.so`/`_vllm.so` and all three packages were deployed with
+  per-file md5 verification — `Ran 39 tests ... OK` (0.961 s), the
+  vLLM guest suite `Ran 67 tests ... OK` (5.5 s), and 16/16 host→board
+  HTTP checks including page-granular radix reuse (`cached_tokens=80`
+  on a 90-token prompt), a clean 400 for over-context prompts, and
+  cumulative SSE.
 - **Real GPU board (Strix Halo, Radeon 8060S gfx1151)**: the same 39
   cases ran on the *actual GPU* — `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151`
   with a BSP-linked `_torch.so` whose KUDA backend rides g2dd's CL

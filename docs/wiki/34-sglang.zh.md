@@ -152,6 +152,13 @@ python3 -m sglang.launch_server --model-path MODEL --host 0.0.0.0 --port 30000
   `EwokOS KUDA sim (CPU)`），故真机上的 `kuda` 与 QEMU 同为模拟后端；
   经 `TORCH_KUDA_IMAGE` 加载 BSP 算子镜像需要 BSP 链接的 KUDA 运行时
   —— 属 native `llm`/kudacc 栈的 Adreno 路径（[31](31-kudacc.zh.md)）。
+  已用 device-resident 一代栈（device-only torch 存储、分块上传 GGUF
+  加载器、`attn_output`/`attn_o` 名称别名）复验：重建 aarch64 CPU 模拟
+  `_torch.so`/`_vllm.so` 与三个包逐文件 md5 校验部署 ——
+  `Ran 39 tests ... OK`（0.961s），vLLM 客端套件 `Ran 67 tests ... OK`
+  （5.5s），宿主→真机 HTTP 16/16 项通过，含页粒度 radix 复用
+  （90 token 提示 `cached_tokens=80`）、超上下文提示干净返回 400、
+  累积式 SSE。
 - **真实 GPU 真机（Strix Halo，Radeon 8060S gfx1151）**：同样 39 用例
   跑在*真实 GPU* 上 —— `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151`，
   BSP 链接的 `_torch.so` 其 KUDA 后端搭乘 g2dd CL 通道
