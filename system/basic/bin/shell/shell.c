@@ -370,10 +370,26 @@ static void exec_segment(char* cmd) {
     }
 }
 
+/* Keep CONSOLE_ID as the device path for applications. Only show a short
+ * pane number in graphical tmux prompts, including TAB redraws. */
+static const char* tmux_pane_id(void) {
+    if(!_graphical_pty || !getenv("TMUX"))
+        return NULL;
+    const char* id = getenv("TMUX_PANE");
+    if(!id || id[0] != '%' || !id[1])
+        return NULL;
+    for(int i = 1; id[i]; ++i)
+        if(i > 2 || id[i] < '0' || id[i] > '9')
+            return NULL;
+    return id;
+}
+
 /* Not static: cmd_gets reprints the prompt after listing TAB candidates. */
 void prompt(void) {
     int uid = getuid();
-    const char* cid = getenv("CONSOLE_ID");
+    const char* cid = tmux_pane_id();
+    if(cid == NULL)
+        cid = getenv("CONSOLE_ID");
     const char* user = getenv("USER");
     if(cid == NULL || cid[0] == 0)
         cid = "unknown";
@@ -483,7 +499,9 @@ int main(int argc, char* argv[]) {
     const char* home = getenv("HOME");
     if(home == NULL || home[0] == 0)
         home = "/";
-    chdir(home);
+    /* New tmux panes inherit the server's working directory. */
+    if(!tmux_pane_id())
+        chdir(home);
     str_t* cmdstr = str_new("");
     if(oneshot != NULL) {
         /* same segment loop as the interactive path, over the -c string */
