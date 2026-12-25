@@ -7,12 +7,13 @@ window.KUDA_MAP = {
   repo: "MisaZhu/ewokos",
   updated: "2026-12",
 
-  /* top navigation: hash routes #/screenshots, #/hardware, #/kuda, #/related;
+  /* Top navigation uses hash routes. Articles are listed under updates.items;
      the cover (#/home) is reached by clicking the EWOKOS brand, not a tab */
   nav: [
     { id: "screenshots", label: "Screenshots" },
     { id: "hardware", label: "Real Hardware" },
     { id: "kuda", label: "KUDA Platform Map" },
+    { id: "updates", label: "Updates" },
     { id: "related", label: "Related Projects" }
   ],
 
@@ -21,7 +22,7 @@ window.KUDA_MAP = {
     title: "A microkernel OS, from boot log to GPU compute",
     lines: [
       "Written from scratch: kernel, user-space services, native libc and an X-like desktop.",
-      "Pick an entry — the running system, the boards it runs on, the CUDA-compatible compute story, or the projects around it."
+      "Explore the running system, real hardware, the CUDA-compatible platform, related projects and the latest updates."
     ],
     entries: [
       {
@@ -56,6 +57,33 @@ window.KUDA_MAP = {
         desc: "Open-source projects built on or around EwokOS, each in its own repository: framework ports, ready-to-boot images and more — what they are and where to find them.",
         image: "images/related/ewokos-desktop-ui.png",
         foot: "4 projects · Qt port / VM images / desktop / Wayland"
+      },
+      {
+        view: "updates",
+        kicker: "ENTRY 05 · PROJECT NEWS",
+        name: "Updates",
+        desc: "Follow EwokOS development through engineering notes, hardware reports and benchmarks.",
+        image: "images/shots/desktop.jpg",
+        foot: "EwokOS project updates"
+      }
+    ]
+  },
+
+  updates: {
+    eyebrow: "EWOKOS · PROJECT NEWS",
+    title: "Updates",
+    lines: ["Engineering notes, hardware reports and benchmarks from the EwokOS project."],
+    /* Prepend new articles here. Keep id stable for #/id links.
+       Dates use YYYY-MM or YYYY-MM-DD. The preview image is optional. */
+    items: [
+      {
+        id: "kuda-amd",
+        href: "kuda-amd.html",
+        date: "2026-12",
+        name: "KUDA on AMD",
+        title: "No ROCm. No Linux. The entire CUDA-compatible edge inference chain on an AMD chip.",
+        summary: "Kudacc and KUDA run Llama-3.2-1B on the Radeon 8060S at 247.29 tokens per second after warm-up.",
+        image: "images/kuda-amd-layers.svg"
       }
     ]
   },
@@ -241,7 +269,8 @@ window.KUDA_MAP = {
       image: "images/ryzen-ai.png",
       kuda:   { supported: true, text: "BSP: gfx1151 compute channel" },
       kudacc: { supported: true, text: "backend amdgpu -> ops.gfx1151" },
-      measured: "Llama-3.2-1B Q4_K_M decode 81.5 tok/s (fused Q4K, 1 GiB GART); kuda_op_check all PASS."
+      measured: "Llama-3.2-1B Q4_K_M decode 81.5 tok/s (fused Q4K, 1 GiB GART); kuda_op_check all PASS.",
+      article: "kuda-amd"
     }
   ],
 

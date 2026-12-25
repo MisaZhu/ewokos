@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KUDA on AMD — CUDA-compatible edge inference on EwokOS</title>
+<meta name="description" content="How EwokOS, KUDA and Kudacc ran Llama-3.2-1B on the AMD Radeon 8060S at 247.29 tokens per second after warm-up, with benchmarks and reproduction steps.">
+<link rel="stylesheet" href="site.css">
+<link rel="stylesheet" href="kuda-amd.css">
+<script src="data.js"></script>
+<script src="site.js"></script>
+</head>
+<body id="top">
+<a class="skip" href="#article">Skip to article</a>
+<nav class="site-nav" aria-label="Main">
+  <div class="navin" id="nav">
+    <noscript><a class="brand" href="index.html">EWOK<em>OS</em></a></noscript>
+  </div>
+</nav>
+<header class="srcbar"><div class="srcin" id="srcbar"></div></header>
+<script>
+  initSite(window.KUDA_MAP, "updates");
+  // Opt in before the hero is painted. Deep links open on the finished article.
+  if (!location.hash && matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+    document.documentElement.classList.add("intro");
+  }
+</script>
+
+<main id="article">
+<article>
+  <header class="hero">
+    <div class="byline"><span>EwokOS · KUDA</span><time datetime="2026-12">December 2026</time></div>
+    <div class="overview">
+      <div>
+        <h1>
+          <span>No ROCm. No Linux.</span>
+          <span>The entire <span>CUDA-compatible</span> edge inference chain</span>
+          <em>on an AMD chip.</em>
+        </h1>
+        <p>From one <code>.cu</code> source file to <strong class="speed">247 tokens per second</strong>: compiler, runtime and operators all built in-house — no ROCm, no HIP, no PyTorch, no Linux in between. <strong>12% above AMD’s own stack at 220, level with the community ceiling of 244.8.</strong></p>
+      </div>
+
+      <figure class="layers" aria-label="Software layers and generation speed in tokens per second">
+        <img src="images/kuda-amd-layers.svg" width="480" height="270" alt="">
+        <figcaption>
+          <span>7 layers <b>90 /s</b></span>
+          <span>2 layers <b>247.3 /s</b></span>
+        </figcaption>
+      </figure>
+    </div>
+    <div class="specs">
+      <span>AMD Ryzen AI Max+ 395 · Radeon 8060S · gfx1151</span>
+      <span>Llama-3.2-1B · 4-bit</span>
+    </div>
+  </header>
+
+  <div class="reading">
+    <nav class="contents" aria-label="Article contents">
+      <h2>In this article</h2>
+      <ol>
+        <li><a href="#numbers">Benchmarks</a></li>
+        <li><a href="#layers">Software layers</a></li>
+        <li><a href="#roles">Who handles what</a></li>
+        <li><a href="#memory">GPU speed</a></li>
+        <li><a href="#graphics">Graphics</a></li>
+        <li><a href="#industry">Industry impact</a></li>
+        <li><a href="#conclusion">Conclusion</a></li>
+      </ol>
+      <a href="#reproduce">Reproduce the results</a>
+      <a href="#quotes">Quotable lines</a>
+    </nav>
+
+    <div class="story">
+      <p>For the past few years, the answer to “can CUDA leave NVIDIA?” has stalled at a single operator, a single model, a single demo: some matrix multiply runs on someone else’s card, some sample spits out a few words.</p>
+      <p>This time is different. <strong>The entire chain moved over together</strong> — compilation, runtime, operators, model loading, all the way through to emitting tokens, all of it on an AMD chip.</p>
+      <p>In December 2026, EwokOS ran this path end to end on an AMD Ryzen AI Max+ 395 / Radeon 8060S (codename gfx1151, Strix Halo): a single <code>.cu</code> source file is compiled by the in-house compiler Kudacc into an image the GPU can execute; the in-house runtime KUDA opens the GPU inside EwokOS, allocates VRAM and submits commands; it loads Llama-3.2-1B, a one-billion-parameter model, and after warm-up reaches <strong>247.29 tokens per second</strong>.</p>
+      <p class="callout">The point of this news isn’t “the port succeeded.” It’s the words <em>full chain</em>.</p>
+
+      <section id="numbers">
+        <h2><span>01</span> First, pin the numbers down</h2>
+        <p>Same board, same weights, same precision tier — line up every engine that can run:</p>
+        <table>
+          <caption>One board, one model, one ladder</caption>
+          <thead>
+            <tr><th scope="col">Reference</th><th scope="col">Software stack</th><th scope="col">Precision</th><th scope="col">Speed</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">AMD’s own stack</th>
+              <td>Vendor solution, same board, same model basis</td>
+              <td>official</td>
+              <td>220 /s</td>
+            </tr>
+            <tr>
+              <th scope="row">vLLM (default)</th>
+              <td>Ubuntu + AMD ROCm compute stack</td>
+              <td>16-bit</td>
+              <td>90.1 /s</td>
+            </tr>
+            <tr>
+              <th scope="row">vLLM (tuned)</th>
+              <td>Same, every official and community switch tried</td>
+              <td>16-bit</td>
+              <td>90.4 /s</td>
+            </tr>
+            <tr>
+              <th scope="row">vLLM (4-bit)</th>
+              <td>Same, via the 4-bit quantization path</td>
+              <td>4-bit</td>
+              <td>41.2 /s</td>
+            </tr>
+            <tr>
+              <th scope="row">llama.cpp</th>
+              <td>Ubuntu + Vulkan GPU backend</td>
+              <td>4-bit</td>
+              <td>244.5–244.8 /s</td>
+            </tr>
+            <tr class="highlight">
+              <th scope="row">EwokOS</th>
+              <td>In-house microkernel + KUDA + Kudacc</td>
+              <td>4-bit</td>
+              <td>247.3 /s</td>
+            </tr>
+          </tbody>
+        </table>
+        <p><strong>This is a ladder, not a scatter plot: 220 → 244.8 → 247.3.</strong> The vendor’s own figure is 220; give the community seven or eight years on Vulkan and you get 244.8; a machine with no Linux, running a driver, runtime and compiler written from scratch, reaches 247.3.</p>
+        <ul class="metrics">
+          <li><b>1.12×</b>247.3 vs. 220 — same board, same model, against the vendor’s figure</li>
+          <li><b>1.010×</b>247.3 vs. 244.8 — same model file, same precision, same 120-token continuation</li>
+          <li><b>0 <small>failures</small></b>boot self-check, every run</li>
+        </ul>
+      </section>
+
+      <section id="layers">
+        <h2><span>02</span> What got cut wasn’t code — it was layers</h2>
+        <p>Running inference on Linux normally means seven layers of software stacked between the GPU and the model: the GPU subsystem in the OS kernel, the vendor driver, the GPU runtime, the compute acceleration libraries, the deep learning framework, the scheduling layer of the inference framework, and on top of that the weight-file parser. Each layer is maintained by a different team, each layer makes a correct abstraction, and each layer takes its own tax.</p>
+        <p>EwokOS has only two: the compute functions the compiler produces, and the runtime that drops them straight into the GPU’s command queue. Those middle pieces weren’t optimized away — they simply don’t exist. And whatever disappeared has to be rebuilt by hand, in the three most tedious places — the ones press releases skip.</p>
+        <h3>Keeping VRAM continuously supplied</h3>
+        <p>The GPU wants one contiguous block of memory it can address directly; the OS hands out fragmented paged virtual memory. The fix is to carve out a <strong>1 GB</strong> window, pin the model weights into it as one block, and let address translation handle the rest. Shrink the window to 512 MB and speed drops to <strong>70.5</strong>.</p>
+        <h3>Making sure the data isn’t stale</h3>
+        <p>Once the CPU writes to VRAM, the GPU may still read old data; the symptom is random garbage and intermittent boot failures. The fix is to force-flush the CPU-side cache before every submission — one line of code to write, several days to track down.</p>
+        <h3>Steady hands</h3>
+        <p>Compute jobs are submitted one at a time, and the next is only issued after the previous finishes; but the CPU has to have the next one ready while the previous is still running. Measured: one submission costs <strong>14.1 μs</strong> while the GPU’s actual dispatch takes <strong>8.8 μs</strong> — stacking up that wait is worth 25% of generation speed.</p>
+        <p class="callout">People who use PyTorch never need to know any of this. <small>The people who build this layer must.</small></p>
+      </section>
+
+      <section id="roles">
+        <h2><span>03</span> Every name answers exactly one question</h2>
+        <p>The industry debate over “can CUDA leave NVIDIA” suffers from lumping everything together. In fact, every name on this chain answers exactly one question:</p>
+        <table aria-label="Software responsibilities">
+          <thead>
+            <tr><th scope="col">What you want to know</th><th scope="col">Who handles it</th><th scope="col">The EwokOS answer</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Can the code I wrote run on this chip?</th>
+              <td>The compiler, nvcc</td>
+              <td><strong>Kudacc</strong></td>
+            </tr>
+            <tr>
+              <th scope="row">Is it fast? Is there enough VRAM?</th>
+              <td>The runtime</td>
+              <td><strong>KUDA</strong></td>
+            </tr>
+            <tr>
+              <th scope="row">Can I describe a model in Python?</th>
+              <td>PyTorch</td>
+              <td>Not needed — read the model file</td>
+            </tr>
+            <tr>
+              <th scope="row">Can one card serve more people?</th>
+              <td>vLLM / SGLang</td>
+              <td><strong>kllm (slim, single-request)</strong></td>
+            </tr>
+            <tr>
+              <th scope="row">Where does all of that get installed?</th>
+              <td>Linux + vendor driver</td>
+              <td><strong>EwokOS</strong></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h3>The compiler: the only translator, and the only lock</h3>
+        <p>A GPU only understands its own machine code. For CUDA source to become machine code, a compiler has to translate it. The CUDA language is open, the documentation is open, but the step of “translating into NVIDIA machine code” is done only by NVIDIA’s nvcc. So the real bar for “supporting a piece of hardware” was never whether someone writes a driver — it’s <strong>whether someone is willing and able to write a translator for it</strong>.</p>
+        <p>That is exactly where Kudacc’s value lies: the same CUDA source, translated into machine code for an AMD GPU, with output that can still be compared byte for byte. <strong>It doesn’t replace the CUDA language; it replaces that translator.</strong> From here on, one body of code can ship to two vendors’ chips without being rewritten for each.</p>
+        <p class="callout">Not “CUDA was moved onto AMD” — but the CUDA ecosystem has gone from “must be tied to NVIDIA” to “can be distributed across architectures.”</p>
+
+        <h3>The runtime: the steward of VRAM and queues</h3>
+        <p>A GPU doesn’t know on its own where a piece of data goes, when a job should be issued, or who to notify when it’s done. The runtime is that steward. NVIDIA’s is called the CUDA runtime; this system’s own is called KUDA. Swapping in your own steward means you no longer accommodate someone else’s process — and the cost is that you decide everything yourself: where VRAM goes, when the cache gets flushed, how jobs are ordered, how long counts as a timeout. Writing these down doesn’t take much; tracking them down takes days.</p>
+        <p><strong>Its value is that it frees the layer above: you only say “what to compute,” never “how to get it there.”</strong></p>
+
+        <h3>PyTorch: where you write code, and where the cost is highest</h3>
+        <p>It lets you describe a neural network in Python without worrying about the GPU — that’s its most valuable property. The price is hidden behind it: to let “any model run,” it ships with over a thousand compute functions, and every GPU vendor has to rewrite all thousand of them. “PyTorch supports some hardware” translates to “all thousand of these functions have been written for it, and tested.”</p>
+        <p>So “supporting PyTorch” can never be solved by a runtime compatibility layer. <strong>The runtime handles “how jobs get dispatched”; PyTorch needs “how each of these thousand jobs is done.”</strong> The former is driver engineering, the latter is algorithm engineering, and neither substitutes for the other.</p>
+
+        <h3>vLLM / SGLang: where you sell service</h3>
+        <p>Running a single request on one machine and serving a thousand users at once are two different problems. vLLM manages the cache in pages and batches multiple requests; SGLang turns shared prefixes into a reusable tree so the same system prompt is computed once. Their value is “the same card, serving more people.” But they do almost no mathematics themselves — <strong>what they save is redundant computation, and they save not a single real matrix multiply.</strong></p>
+        <p>Hence the three numbers on this board: same framework, same model, 16-bit gives 90, switch to 4-bit quantization and it falls to 41.2, switch to a quantization plugin and it’s 28.6 with degraded text. <strong>Not a line of the framework changed, yet the result changed three times — what’s stuck isn’t the framework, it’s the layer underneath it.</strong></p>
+        <p class="callout">The ceiling of a framework is the ceiling of the compute functions beneath it.</p>
+        <p>What ran through is four layers: driver, runtime, compilation chain, operators. All four used to belong entirely to the vendor, and that is exactly where the real cost of “supporting a piece of hardware” lives.</p>
+      </section>
+
+      <section id="memory">
+        <h2><span>04</span> What really decides GPU speed isn’t compute</h2>
+        <p>The most counterintuitive set of numbers on this board has nothing to do with compute throughput. Same program, same weights, same prompt — only the VRAM page size changes:</p>
+        <figure class="chart">
+          <figcaption>VRAM page size · tokens per second</figcaption>
+          <dl>
+            <div><dt>4 KB</dt><dd><span style="--rate: 82"></span>82 /s</dd></div>
+            <div class="best"><dt>64 KB</dt><dd><span style="--rate: 154"></span>154 /s</dd></div>
+            <div><dt>2 MB</dt><dd><span style="--rate: 140"></span>140 /s</dd></div>
+          </dl>
+        </figure>
+        <p><strong>Change one memory parameter and the result differs by 1.9×.</strong> 64 KB wins because it happens to keep the address-translation table inside the fastest cache level; scale up to 2 MB and it falls back. Corroborating evidence comes from the window size: a 1 GB VRAM window lets the weights stay resident as one block, while at 512 MB it’s only 70.5 — <strong>2.2×, all of it from “swapping pages over and over or not.”</strong></p>
+        <p>That’s why parameters like “256 GB/s of memory bandwidth” explain less and less. In the real world, generation speed is decided by three things: whether the weights can stay in VRAM, whether address translation keeps hitting, and whether commands keep getting fed in.</p>
+        <p>The submission side works the same way. In the same 3D scene, waiting for an event notification each frame costs 5.35 ms; after the change, 0.01 ms — not faster compute, just no longer waiting on a single-threaded compositor at 60 frames. Per-frame presentation submission drops from 28.8 ms to 0.89 ms for the same reason: vertex data is no longer copied point by point into non-cacheable memory, but goes through cacheable memory with a single forced write-back. The GPU-side geometry math was only 0.58 ms to begin with.</p>
+        <p class="callout">Out of 28 ms, 0.58 ms is computing and 27.4 ms is queuing.</p>
+        <p>That sentence explains nearly every on-device inference performance problem in 2026. The ceiling for pure data movement is <strong>196 GB/s</strong>, while the heaviest compute reaches only <strong>74</strong> — that gap means the compute isn’t fully squeezed yet, which is to say 247 is only today’s position, and there’s room above it.</p>
+      </section>
+
+      <section id="graphics">
+        <h2><span>05</span> And 60× on the graphics side, along the way</h2>
+        <p>Beyond inference there’s another set of numbers that is just as unreasonable. A 640×480 3D scene with nearly twenty thousand vertices:</p>
+        <table aria-label="3D graphics performance">
+          <thead>
+            <tr><th scope="col">Metric</th><th scope="col">Before</th><th scope="col">After</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">Frame rate</th>
+              <td>28</td>
+              <td>1678 (headless) / 1370–1400 (with UI)</td>
+            </tr>
+            <tr>
+              <th scope="row">Per-frame CPU lighting</th>
+              <td>6.0 ms</td>
+              <td>0.04 ms</td>
+            </tr>
+            <tr>
+              <th scope="row">Per-frame presentation submit</th>
+              <td>28.8 ms</td>
+              <td>0.89 ms</td>
+            </tr>
+            <tr>
+              <th scope="row">Per-frame presentation swap</th>
+              <td>29.2 ms</td>
+              <td>0.39 ms</td>
+            </tr>
+            <tr>
+              <th scope="row">Per-frame event wait</th>
+              <td>5.35 ms</td>
+              <td>0.01 ms</td>
+            </tr>
+          </tbody>
+        </table>
+        <p>A full-screen 4K compute scene goes from 107 fps to 199–215 fps. On the 2D side, a 90-degree rotation goes from 404 μs to 76 μs, and a single 4K back-buffer copy from 6.81 ms to 0.72 ms.</p>
+        <p>And one more I deliberately saved for last: <strong>same scene, in-house Vulkan driver 1906 fps, in-house OpenGL driver 1671 fps.</strong> The Vulkan path didn’t rewrite the rendering pipeline; it reuses the compute OpenGL had already compiled and only replaced how work is described and submitted.</p>
+        <p>28 fps was never what this GPU could do — it was where this software path stood at the time; 1678 is where it stands today. That 60× measures how far we were from the silicon, not someone else’s score.</p>
+        <p class="callout">One OS, one driver stack, one rendering pipeline, one Vulkan implementation — all written by the same project — and on the same board Vulkan comes out 14% faster than OpenGL. The layers aren’t necessary. They’re just habit.</p>
+      </section>
+
+      <section id="industry">
+        <h2><span>06</span> What this means for the industry</h2>
+        <h3>1 · One ladder: vendor 220, community 244.8, EwokOS 247.3</h3>
+        <p>Those three numbers belong in the same picture. 220 is the vendor’s best face; 244.8 is what the community got after seven or eight years on an open-source backend; 247.3 comes from EwokOS, a system with no Linux.</p>
+        <p>Two conclusions: <strong>the vendor’s own stack is not this board’s ceiling</strong> — the community path is 11% above the official figure; and <strong>one person’s stack is not the ceiling either</strong> — it’s only 1% above the community limit. Together: the hardware’s capability sits far above all the software, and whoever stands closer to the silicon gets the harder number.</p>
+
+        <h3>2 · CUDA’s moat is in distribution, not in instructions</h3>
+        <p>The instruction set is open, the compiler is proprietary; the hardware is purchasable, the interface is locked. So the real moat was never “other chips can’t compute” — it’s “nobody compiles for other chips.” Kudacc brings “nobody compiles for it” down to the cost of one project. That is far less a threat to NVIDIA than a temptation to every company building non-NVIDIA accelerators: what you’ve been missing was never hardware, it’s that distribution chain.</p>
+
+        <h3>3 · The “layer tax” of big-vendor stacks can be quantified</h3>
+        <p>On this board, AMD’s official path (16-bit) is 90, and trying every ROCm tuning switch circulating online gets 90.4 — <strong>under 0.5% of tuning headroom.</strong> On the same hardware, the community path at the same precision is 244.8; the vendor’s own figure is 220. This isn’t a team failing to try hard; it’s the fixed cost of seven layers of abstraction amplified to its extreme — a one-billion-parameter model is bottlenecked by submission and scheduling to begin with, and that is precisely where a deep stack suffers most.</p>
+        <p class="callout">The deeper the stack, the worse small models fare. And on-device is all small models.</p>
+
+        <h3>4 · “Frameworks are portable” is false; “compute functions are portable” is true</h3>
+        <p>Same framework, same model, and changing the precision tier changes the result. The scheduler is written in Python and imports just fine on another board; the compute functions do not. So portability really rests with the layer that can generate compute functions. That’s the significance of Kudacc: it doesn’t adapt at the framework layer, it adapts at the <strong>compilation layer</strong> — which is also why it costs an order of magnitude less than “write yet another backend for every framework.”</p>
+
+        <h3>5 · The cost structure has been repriced</h3>
+        <p>The most stinging part of this isn’t the performance, it’s the <strong>denominator</strong>. On the other side are AMD’s driver team, compute stack team, the vLLM community, the llama.cpp community and the Vulkan open-source driver community — thousands of person-years and hundreds of millions of dollars combined. On this side is one eight-year personal project: 7,800+ commits, 600,000 lines of code.</p>
+        <ul class="metrics">
+          <li><b>+12%</b>vs. the vendor’s own figure</li>
+          <li><b>+1%</b>vs. the community limit</li>
+          <li><b>1 <small>person</small></b>8 years · 7,800+ commits · 600k lines</li>
+        </ul>
+        <p>This won’t bankrupt any company, but it demotes every architecture decision of the form “we must depend on some vendor’s software stack” from <strong>technical inevitability</strong> to <strong>organizational choice</strong>.</p>
+      </section>
+
+      <section id="conclusion">
+        <h2><span>07</span> A bridge isn’t a road, but it proves the river can be bridged</h2>
+        <p>Ten years ago, asking “can CUDA leave NVIDIA” got you a whole grand narrative about ecosystems, toolchains and developer inertia. Today this board answers with four numbers:</p>
+        <ul class="metrics">
+          <li><b>4 <small>ms</small></b>per token</li>
+          <li><b>247.3</b>tokens per second</li>
+          <li><b>1.12×</b>vs. the vendor stack</li>
+          <li><b>0</b>failures</li>
+        </ul>
+        <p>What it proves is not “AMD is stronger than NVIDIA,” nor “one person can beat the giants.” It proves something much smaller and much more important:</p>
+        <p class="callout">That moat, described as impassable, has its width held up by software layers — not by silicon.</p>
+        <ol>
+          <li><strong>Seven layers compressed into two</strong>, and generation speed goes from 90 to 247.</li>
+          <li><strong>VRAM pages from 4 KB to 64 KB</strong>, and the same code goes from 82 to 154.</li>
+          <li><strong>Submission and compute offset from each other</strong>, the command queue filled to 96 entries, and the wait cut from 28 ms to 0.89.</li>
+          <li><strong>The compiler swapped from nvcc to kudacc</strong>, and the same source begins compiling for another vendor’s chip.</li>
+        </ol>
+        <p>None of these steps needed new hardware — only someone willing to stand close enough to the silicon. And “close enough to the silicon” used to be considered something only vendors could do, because only vendors had the documentation, the toolchain and the internal builds. This board proves: the docs are public, the formats are public, the compilation path is public, and all that’s left is someone willing to spend eight years connecting those public pieces one by one.</p>
+        <p>And right now, it’s still one person’s miracle.</p>
+        <p class="closing">So let those three numbers hang there for now — <strong>220, 244.8, 247.3</strong> — and let everyone still writing “CUDA only” look up for a moment.</p>
+      </section>
+
+      <section class="appendix" id="reproduce">
+        <h2>Appendix · For those who want to reproduce it</h2>
+        <p>The complete build and self-check path is in the repo at <a href="https://github.com/MisaZhu/ewokos">https://github.com/MisaZhu/ewokos</a>, under <a href="https://github.com/MisaZhu/ewokos/blob/master/docs/benchmark/strix-halo-step-by-step.md"><code>docs/benchmark/strix-halo-step-by-step.md</code></a>. Three core steps: build the kernel and userland; use kudacc to generate a GPU image from <code>ops_all.cu</code>; verify the image is byte-for-byte identical to the version checked into the repo. Run a self-check after boot, ending with zero failures; then run the model with <code>--cubin</code> pointing at the image, and generate at least 8 tokens when measuring speed.</p>
+        <p><code>--prof</code> is only for attributing time per compute function; its absolute times cannot be compared with non-prof runs.</p>
+      </section>
+
+      <section class="appendix" id="quotes">
+        <h2>Appendix · Quotable lines</h2>
+        <blockquote>
+          <p>The CUDA language is public; the “source → machine code” segment is not. That’s the segment <strong>Kudacc</strong> replaces.</p>
+          <p>PyTorch’s “supports some hardware” translates to <strong>“someone rewrote and tested a thousand functions on that hardware.”</strong></p>
+          <p>The ceiling of a framework is the ceiling of the <strong>compute functions</strong> beneath it.</p>
+          <p>Out of 28 ms, <strong>0.58 ms</strong> is computing and <strong>27.4 ms</strong> is queuing.</p>
+          <p>Change one memory parameter and performance differs by <strong>1.9×</strong> — half of 2026’s GPU problems live in address translation.</p>
+          <p>The deeper the stack, the worse small models fare; and on-device is <strong>all small models</strong>.</p>
+          <p>220, 244.8, 247.3: the vendor, the community, and <strong>one person’s operating system</strong>.</p>
+        </blockquote>
+      </section>
+
+      <div class="repository">
+        <span>Code · Drivers · Compiler · Benchmarks</span>
+        <a href="https://github.com/MisaZhu/ewokos">github.com/MisaZhu/ewokos</a>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <span>EwokOS · KUDA · Kudacc</span>
+    <a href="index.html#/updates">← All updates</a>
+    <a href="https://raw.githubusercontent.com/MisaZhu/ewokos/master/docs/images/kuda-amd-en.png">Original infographic (PNG)</a>
+    <a href="#top">Back to top ↑</a>
+    <span>Strix Halo / gfx1151</span>
+  </footer>
+</article>
+</main>
+</body>
+</html>
