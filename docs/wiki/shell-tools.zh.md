@@ -7,6 +7,8 @@
 使用 [tmux](tmux.zh.md) 可以在多个分屏中独立运行这些命令，并在关闭终端后接回会话。
 图形 Shell 默认使用 [Starship 彩色提示符](starship.zh.md)，可自定义配色和模块。
 
+运行 [btop](btop.zh.md) 可以查看 CPU、内存、磁盘读写、网络和进程。
+
 ## 从一个例子开始
 
 ```sh

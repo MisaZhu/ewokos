@@ -17,7 +17,7 @@ def verify(root, kernel, work):
         drivers/nulld bin/bgrun bin/session bin/ipcserv bin/login bin/shell bin/echo
         bin/pwd sbin/sessiond sbin/init sbin/core sbin/boot sbin/vfsd sbin/switchroot
         sbin/sudod sbin/sdfsd sbin/cron""".split()
-    tools = "ls eza lt lsa lta fd rg bat tldr ff fzf yt-dlp".split()
+    tools = "ls eza lt lsa lta fd rg bat tldr ff fzf yt-dlp btop".split()
     for name in files + ["bin/" + tool for tool in tools]:
         dest = tree / name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -50,6 +50,9 @@ def verify(root, kernel, work):
         ("cd ~/omarchy/src; cd ..; pwd", "/home/root/omarchy"),
         ("export TRY_DATE=2028-02-29; try smoke; pwd", "/Work/tries/2028-02-29-smoke"),
         ("yt-dlp --help", "yt-dlp"),
+        ("btop -V", "EwokOS compatible"),
+        ("btop --once -f btop", "PID  PPID"),
+        ("btop --update 0", "Usage: btop"),
     ]
     script = "".join(f"@echo CHECK-{i}-BEGIN\n@{cmd.replace('; ', '; @')}\n"
                      for i, (cmd, _) in enumerate(checks))
@@ -69,6 +72,12 @@ def verify(root, kernel, work):
         raise RuntimeError("incomplete shell transcript")
     failures = [cmd for (cmd, token), body in zip(checks, sections[1:])
                 if token not in body or (token != "not found!" and "not found!" in body)]
+    snapshot = sections[1 + next(i for i, (cmd, _) in enumerate(checks) if cmd.startswith("btop --once"))]
+    if not (re.search(r"CPU [0-9.]+% \(4 cores\)", snapshot) and
+            re.search(r"Memory [0-9]+ / [1-9][0-9]* KiB", snapshot) and
+            re.search(r"Disk read [0-9]+ B/s write [0-9]+ B/s", snapshot) and
+            re.search(r"\d+ +\d+ +.* +btop\s*$", snapshot) and "sdfsd" not in snapshot):
+        raise RuntimeError(f"Invalid btop snapshot {snapshot!r}")
     if failures:
         raise RuntimeError(f"missing command results {failures}")
     print(f"PASS {len(checks)} shell scenarios")
