@@ -12,8 +12,9 @@
 端点 —— 跑在了 EwokOS 上。它继承 torch 子集与后端无关的 dispatch：目前
 在 QEMU `virt` 的 CPU 模拟器上验证；在板卡上同一份代码加载 KUDA BSP 算子
 镜像 —— GA10B 的 `ops.cubin` 已覆盖全部 dispatch kernel，Adreno 690 的
-`ops.q8b` 覆盖 LLM 形态算子子集、其余逐算子回退 CPU。服务栈本身的上板
-运行是下一步验证。
+`ops.q8b` 覆盖 LLM 形态算子子集、其余逐算子回退 CPU。服务栈已随
+SGLang 子集的上板验证（[34](34-sglang.zh.md)）在 8gen3 真机以可移植
+CPU 模拟后端运行；BSP 链接的上板计算仍是后续工作。
 
 ## 30.1 移植了什么（以及没移植什么）
 

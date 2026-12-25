@@ -15,10 +15,13 @@ requests *and turns* through a shared radix tree, and scheduling that
 exploits it. The port is **pure Python with no C module of its own**:
 the model forward, GGUF/HF/npz loaders, tokenizers, sampler and sequence
 state are imported from the `vllm` package (dependency direction follows
-ownership: SGLang → vLLM → PyTorch → Python). Verified today on the QEMU
-`virt` aarch64 guest — unit suite and host→guest HTTP both green; board
-runs inherit the same KUDA BSP path as the vLLM subset and are the next
-verification step.
+ownership: SGLang → vLLM → PyTorch → Python). Verified on the QEMU
+`virt` aarch64 guest and on real 8gen3 hardware (Snapdragon 8 Gen 3,
+Adreno 690) — unit suite and host→guest/board HTTP both green. The
+board build of the Python stack links the same portable KUDA CPU-sim
+backend as QEMU, so board verification covers the serving surface on
+real hardware; the Adreno BSP operator image remains the compute path
+of the native `llm`/kudacc stack.
 
 ## 34.1 What was ported (and what was not)
 
@@ -159,6 +162,20 @@ or use the native `/generate` route.
   `cached_tokens=4` radix reuse), `/flush_cache` (`flushed_pages=3`),
   `/v1/models`, `/v1/completions`, `/v1/chat/completions`, and both SSE
   modes (cumulative native `/generate`, delta chat chunks).
+- **Real board (8gen3, Adreno 690)**: the pure-Python package and test
+  suite were deployed onto a board already running the torch/vLLM
+  stack; `/data/test/sglang/run_all.py` ran the same 39 cases
+  in-process — `Ran 39 tests ... OK` (2.98 s), including the cpu↔kuda
+  equivalence. The server was verified host→board over WLAN with 17/17
+  checks: health/model_info/server_info, greedy determinism, radix
+  reuse (`cached_tokens=4`), flush_cache reset, input_ids, cumulative
+  native SSE, OpenAI models/completions/chat (non-stream + delta SSE),
+  usage arithmetic, 400/404. The board's `_torch.so` links the portable
+  KUDA CPU-sim runtime (device name `EwokOS KUDA sim (CPU)`), so `kuda`
+  there is the same simulation backend as on QEMU; loading a BSP
+  operator image via `TORCH_KUDA_IMAGE` requires a BSP-linked KUDA
+  runtime — the Adreno path of the native `llm`/kudacc stack
+  ([31](31-kudacc.md)).
 
 Guest loopback HTTP *clients* are limited by the EwokOS TCP stack, so
 in-guest server verification is host→guest as for the vLLM subset; the

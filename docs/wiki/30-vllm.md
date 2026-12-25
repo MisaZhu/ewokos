@@ -12,10 +12,12 @@ on KUDA; `projects/PyTorch` brought a framework-level tensor API; with this
 port the *engine* around them — scheduling, paged attention blocks, an
 offline batch API and an OpenAI endpoint — runs on EwokOS. It inherits the
 torch subset's back-end-agnostic dispatch: verified on the QEMU `virt` CPU
-simulator today, while on boards the same code loads the KUDA BSP operator
+simulator, while on boards the same code loads the KUDA BSP operator
 image — the GA10B `ops.cubin` already covers every dispatched kernel, and
 Adreno 690's `ops.q8b` covers the LLM-shaped subset with per-op CPU
-fallback. Board runs of the serving stack are the next verification step.
+fallback. The serving stack has since run on real 8gen3 hardware through
+the SGLang subset's board verification ([34](34-sglang.md)) with the
+portable CPU-sim backend; BSP-linked board compute remains future work.
 
 ## 30.1 What was ported (and what was not)
 
