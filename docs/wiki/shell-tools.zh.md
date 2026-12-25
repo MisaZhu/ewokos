@@ -1,6 +1,6 @@
 # EwokOS 终端工具
 
-在 Desktop 2 按 `Alt+Enter` 打开终端。以下命令由 EwokOS 原生程序和
+在 Ewok Wayland Desktop 按 `Alt+Enter` 打开终端。以下命令由 EwokOS 原生程序和
 `/bin/shell` 内建命令提供，操作参考 [Omarchy Shell Tools](https://github.com/omacom/omarchy/blob/quattro/manual/27-shell-tools.md)。
 基本系统安装文件工具和交互命令，网络构建另含下载器。
 

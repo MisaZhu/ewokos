@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="560" viewBox="0 0 1200 560" role="img" aria-labelledby="title desc">
+  <title id="title">Ewok Wayland Desktop session model and security boundary</title>
+  <desc id="desc">init.rd starts wlsession, the only setuid boundary, which drops to the misa desktop account and starts ewwayd native after verifying the user and that /dev/x is absent. Fixed tables, session budgets and recovery rules bound every client.</desc>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="558" rx="22" fill="#0e1b17" stroke="#2b5749" stroke-width="2"/>
+
+  <text x="40" y="48" class="sans" font-size="29" font-weight="700" fill="#f1f7f2">Session Model &amp; Security Boundary</text>
+  <text x="40" y="76" class="sans" font-size="14.5" fill="#91b3a5">One setuid entry point, one unprivileged compositor, fixed resource tables and bounded buffers</text>
+
+  <text x="40" y="116" class="sans" font-size="11.5" font-weight="700" letter-spacing="2" fill="#7fa193">BOOT TO DESKTOP</text>
+
+  <!-- Flow boxes -->
+  <rect x="40" y="132" width="250" height="164" rx="12" fill="#17332b" stroke="#356a57"/>
+  <text x="56" y="158" class="mono" font-size="11" fill="#7fa193">START</text>
+  <text x="56" y="184" class="mono" font-size="14" font-weight="700" fill="#f2e8cf">init.rd</text>
+  <text x="56" y="210" class="sans" font-size="11.5" fill="#9bb8ab">device services start first</text>
+  <text x="56" y="229" class="sans" font-size="11.5" fill="#9bb8ab">displayd · fbdisplayd · keybd</text>
+  <text x="56" y="248" class="sans" font-size="11.5" fill="#9bb8ab">moused · fontd · netd · g2dd</text>
+  <text x="56" y="277" class="mono" font-size="11" fill="#b9f0d0">@/bin/bgrun /bin/wlsession</text>
+
+  <rect x="310" y="132" width="250" height="164" rx="12" fill="#1a2c24" stroke="#d2a45f" stroke-width="1.5"/>
+  <text x="326" y="158" class="mono" font-size="11" fill="#d2a45f">SETUID BOUNDARY</text>
+  <text x="326" y="184" class="mono" font-size="14" font-weight="700" fill="#f6d7a0">wlsession</text>
+  <text x="326" y="210" class="sans" font-size="11.5" fill="#d9c5a3">resolve misa (uid 100)</text>
+  <text x="326" y="229" class="sans" font-size="11.5" fill="#d9c5a3">setgid / setuid drop</text>
+  <text x="326" y="248" class="sans" font-size="11.5" fill="#d9c5a3">HOME · USER · WAYLAND_DISPLAY</text>
+  <text x="326" y="277" class="mono" font-size="11" fill="#f6d7a0">exec ewwayd native</text>
+
+  <rect x="580" y="132" width="250" height="164" rx="12" fill="#17332b" stroke="#4e9c82"/>
+  <text x="596" y="158" class="mono" font-size="11" fill="#7fa193">COMPOSITOR</text>
+  <text x="596" y="184" class="mono" font-size="14" font-weight="700" fill="#b9f0d0">ewwayd native</text>
+  <text x="596" y="210" class="sans" font-size="11.5" fill="#9bb8ab">verifies uid 100 &amp; /dev/x absent</text>
+  <text x="596" y="229" class="sans" font-size="11.5" fill="#9bb8ab">owns display and input devices</text>
+  <text x="596" y="248" class="sans" font-size="11.5" fill="#9bb8ab">one process · one event loop</text>
+  <text x="596" y="277" class="mono" font-size="11" fill="#b9f0d0">/tmp/wayland-0 listener</text>
+
+  <rect x="850" y="132" width="250" height="164" rx="12" fill="#17332b" stroke="#356a57"/>
+  <text x="866" y="158" class="mono" font-size="11" fill="#7fa193">UNPRIVILEGED CLIENTS</text>
+  <text x="866" y="184" class="mono" font-size="14" font-weight="700" fill="#f2e8cf">applications</text>
+  <text x="866" y="210" class="sans" font-size="11.5" fill="#9bb8ab">ewwl · wlnsh · daily apps</text>
+  <text x="866" y="229" class="sans" font-size="11.5" fill="#9bb8ab">ewctl control client</text>
+  <text x="866" y="248" class="sans" font-size="11.5" fill="#9bb8ab">object / buffer quotas per link</text>
+  <text x="866" y="277" class="mono" font-size="11" fill="#b9f0d0">malformed request → close</text>
+
+  <line x1="290" y1="214" x2="300" y2="214" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="298,209 298,219 310,214" fill="#6db99c"/>
+  <line x1="560" y1="214" x2="570" y2="214" stroke="#d2a45f" stroke-width="2"/>
+  <polygon points="568,209 568,219 580,214" fill="#d2a45f"/>
+  <line x1="830" y1="214" x2="840" y2="214" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="838,209 838,219 850,214" fill="#6db99c"/>
+
+  <text x="40" y="344" class="sans" font-size="11.5" font-weight="700" letter-spacing="2" fill="#7fa193">BOUNDED BY DESIGN</text>
+
+  <rect x="40" y="360" width="360" height="134" rx="12" fill="#17332b" stroke="#356a57"/>
+  <text x="58" y="388" class="sans" font-size="14" font-weight="700" fill="#f2e8cf">Fixed protocol tables</text>
+  <text x="58" y="414" class="mono" font-size="11.5" fill="#c9ddd3">LINKS 16 · CLIENTS 32</text>
+  <text x="58" y="437" class="mono" font-size="11.5" fill="#c9ddd3">WINDOWS 12 · POOLS 16</text>
+  <text x="58" y="460" class="mono" font-size="11.5" fill="#c9ddd3">BUFFERS 32 · MAX_SIDE 4096</text>
+  <text x="58" y="483" class="mono" font-size="11.5" fill="#c9ddd3">MAX_POOL 16 MiB</text>
+
+  <rect x="420" y="360" width="360" height="134" rx="12" fill="#17332b" stroke="#356a57"/>
+  <text x="438" y="388" class="sans" font-size="14" font-weight="700" fill="#f2e8cf">Session budgets</text>
+  <text x="438" y="414" class="sans" font-size="11.5" fill="#9bb8ab">maps 64 MiB · images 64 MiB</text>
+  <text x="438" y="437" class="sans" font-size="11.5" fill="#9bb8ab">total 96 MiB per session</text>
+  <text x="438" y="460" class="sans" font-size="11.5" fill="#9bb8ab">bounded input / output queues</text>
+  <text x="438" y="483" class="sans" font-size="11.5" fill="#9bb8ab">timeouts disconnect stalled clients</text>
+
+  <rect x="800" y="360" width="360" height="134" rx="12" fill="#17332b" stroke="#356a57"/>
+  <text x="818" y="388" class="sans" font-size="14" font-weight="700" fill="#f2e8cf">Recovery &amp; isolation</text>
+  <text x="818" y="414" class="sans" font-size="11.5" fill="#9bb8ab">a client crash does not block others</text>
+  <text x="818" y="437" class="sans" font-size="11.5" fill="#9bb8ab">resident worker failure → native UI</text>
+  <text x="818" y="460" class="sans" font-size="11.5" fill="#9bb8ab">lock screen isolates shortcuts</text>
+  <text x="818" y="483" class="sans" font-size="11.5" fill="#9bb8ab">standby preserves lock state</text>
+
+  <text x="600" y="536" text-anchor="middle" class="sans" font-size="12" fill="#7fa193">setuid only at wlsession · compositor runs as the desktop user · /dev/x absent in native mode</text>
+</svg>

@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="750" viewBox="0 0 1200 750" role="img" aria-labelledby="title desc">
+  <title id="title">Ewok Wayland Desktop frame pipeline from wl_shm buffer to display</title>
+  <desc id="desc">A client commits a wl_shm buffer; damage rectangles and frame callbacks drive snapshot reuse and CPU composition, which presents through displayd and fbdisplayd to ramfb. An optional resident NSH worker supplies validated draw records, with native fallback.</desc>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="748" rx="22" fill="#0e1b17" stroke="#2b5749" stroke-width="2"/>
+
+  <text x="40" y="48" class="sans" font-size="29" font-weight="700" fill="#f1f7f2">Frame Pipeline — From wl_shm Buffer to Scanout</text>
+  <text x="40" y="76" class="sans" font-size="14.5" fill="#91b3a5">Damage-driven CPU composition, snapshot reuse, per-output scaling and an optional resident NSH UI layer</text>
+
+  <text x="40" y="118" class="sans" font-size="11.5" font-weight="700" letter-spacing="2" fill="#7fa193">COMPOSITION PIPELINE</text>
+
+  <!-- Stage 1 -->
+  <rect x="40" y="136" width="200" height="164" rx="12" fill="#17332b" stroke="#356a57"/>
+  <text x="56" y="162" class="mono" font-size="11" fill="#7fa193">01</text>
+  <text x="56" y="188" class="mono" font-size="13.5" font-weight="700" fill="#f2e8cf">wl_shm buffer</text>
+  <text x="56" y="214" class="sans" font-size="11.5" fill="#9bb8ab">client pixels in a shared</text>
+  <text x="56" y="233" class="sans" font-size="11.5" fill="#9bb8ab">memory pool</text>
+  <text x="56" y="266" class="mono" font-size="11" fill="#b9f0d0">attach + commit</text>
+
+  <!-- Stage 2 -->
+  <rect x="270" y="136" width="200" height="164" rx="12" fill="#17332b" stroke="#356a57"/>
+  <text x="286" y="162" class="mono" font-size="11" fill="#7fa193">02</text>
+  <text x="286" y="188" class="mono" font-size="13.5" font-weight="700" fill="#f2e8cf">damage &amp; callbacks</text>
+  <text x="286" y="214" class="sans" font-size="11.5" fill="#9bb8ab">damage rectangles (≤ 16)</text>
+  <text x="286" y="233" class="sans" font-size="11.5" fill="#9bb8ab">wl_callback.done</text>
+  <text x="286" y="266" class="mono" font-size="11" fill="#b9f0d0">wl_buffer.release</text>
+
+  <!-- Stage 3 -->
+  <rect x="500" y="136" width="200" height="164" rx="12" fill="#17332b" stroke="#356a57"/>
+  <text x="516" y="162" class="mono" font-size="11" fill="#7fa193">03</text>
+  <text x="516" y="188" class="mono" font-size="13.5" font-weight="700" fill="#f2e8cf">snapshot cache</text>
+  <text x="516" y="214" class="sans" font-size="11.5" fill="#9bb8ab">clean surfaces reuse the</text>
+  <text x="516" y="233" class="sans" font-size="11.5" fill="#9bb8ab">last committed snapshot</text>
+  <text x="516" y="266" class="mono" font-size="11" fill="#b9f0d0">bounded allocation</text>
+
+  <!-- Stage 4 -->
+  <rect x="730" y="136" width="200" height="164" rx="12" fill="#1a2c24" stroke="#d2a45f" stroke-width="1.5"/>
+  <text x="746" y="162" class="mono" font-size="11" fill="#d2a45f">04</text>
+  <text x="746" y="188" class="mono" font-size="13.5" font-weight="700" fill="#f6d7a0">scene + CPU raster</text>
+  <text x="746" y="214" class="sans" font-size="11.5" fill="#d9c5a3">windows · decorations</text>
+  <text x="746" y="233" class="sans" font-size="11.5" fill="#d9c5a3">panels · popups · cursor</text>
+  <text x="746" y="266" class="mono" font-size="11" fill="#f6d7a0">scale / rotate / split</text>
+
+  <!-- Stage 5 -->
+  <rect x="960" y="136" width="200" height="164" rx="12" fill="#17332b" stroke="#356a57"/>
+  <text x="976" y="162" class="mono" font-size="11" fill="#7fa193">05</text>
+  <text x="976" y="188" class="mono" font-size="13.5" font-weight="700" fill="#f2e8cf">display present</text>
+  <text x="976" y="214" class="sans" font-size="11.5" fill="#9bb8ab">damage-aware submit to</text>
+  <text x="976" y="233" class="sans" font-size="11.5" fill="#9bb8ab">/dev/displayman</text>
+  <text x="976" y="266" class="mono" font-size="11" fill="#b9f0d0">displayd → fbdisplayd</text>
+
+  <!-- arrows between stages -->
+  <line x1="240" y1="218" x2="258" y2="218" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="256,213 256,223 268,218" fill="#6db99c"/>
+  <line x1="470" y1="218" x2="488" y2="218" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="486,213 486,223 498,218" fill="#6db99c"/>
+  <line x1="700" y1="218" x2="718" y2="218" stroke="#d2a45f" stroke-width="2"/>
+  <polygon points="716,213 716,223 728,218" fill="#d2a45f"/>
+  <line x1="930" y1="218" x2="948" y2="218" stroke="#d2a45f" stroke-width="2"/>
+  <polygon points="946,213 946,223 958,218" fill="#d2a45f"/>
+
+  <text x="40" y="332" class="sans" font-size="12" fill="#9bb8ab">Client: keep at most one frame outstanding · use surface-pixel damage for partial updates · handle <tspan class="mono" fill="#c9ddd3">wl_buffer.release</tspan> before reusing a buffer.</text>
+  <text x="40" y="354" class="sans" font-size="12" fill="#9bb8ab">Compositor: non-blocking receive → protocol dispatch → composite only dirty regions on a 16 ms frame budget → present and wake callbacks.</text>
+
+  <!-- resident shell panel -->
+  <rect x="40" y="384" width="1120" height="264" rx="16" fill="#142a24" stroke="#4e9c82" stroke-width="1.5"/>
+  <text x="64" y="418" class="sans" font-size="18" font-weight="700" fill="#b9f0d0">Resident NSH shell</text>
+  <text x="276" y="418" class="sans" font-size="12.5" fill="#99b8aa">optional · UI described as declarative draw records, validated and composited by ewwayd</text>
+
+  <!-- resident shell stages -->
+  <rect x="64" y="440" width="196" height="138" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="78" y="464" class="mono" font-size="12.5" font-weight="700" fill="#f2e8cf">desktop snapshot</text>
+  <text x="78" y="486" class="sans" font-size="11" fill="#9bb8ab">desktop_publish()</text>
+  <text x="78" y="506" class="sans" font-size="11" fill="#9bb8ab">windows · spaces · dock</text>
+  <text x="78" y="524" class="sans" font-size="11" fill="#9bb8ab">notices · overlay state</text>
+  <text x="78" y="556" class="mono" font-size="10.5" fill="#b9f0d0">compositor-owned</text>
+
+  <rect x="283" y="440" width="196" height="138" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="297" y="464" class="mono" font-size="12.5" font-weight="700" fill="#f2e8cf">wlnsh --resident</text>
+  <text x="297" y="486" class="sans" font-size="11" fill="#9bb8ab">Resident worker process</text>
+  <text x="297" y="506" class="sans" font-size="11" fill="#9bb8ab">renders UI modules into</text>
+  <text x="297" y="524" class="sans" font-size="11" fill="#9bb8ab">draw records + hit areas</text>
+  <text x="297" y="556" class="mono" font-size="10.5" fill="#b9f0d0">NSH / TSX</text>
+
+  <rect x="502" y="440" width="196" height="138" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="516" y="464" class="mono" font-size="12.5" font-weight="700" fill="#f2e8cf">draw records</text>
+  <text x="516" y="486" class="sans" font-size="11" fill="#9bb8ab">up to 384 records</text>
+  <text x="516" y="506" class="sans" font-size="11" fill="#9bb8ab">rects · text · icons</text>
+  <text x="516" y="524" class="sans" font-size="11" fill="#9bb8ab">bounded payload</text>
+  <text x="516" y="556" class="mono" font-size="10.5" fill="#b9f0d0">declarative</text>
+
+  <rect x="721" y="440" width="196" height="138" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="735" y="464" class="mono" font-size="12.5" font-weight="700" fill="#f2e8cf">validate &amp; compose</text>
+  <text x="735" y="486" class="sans" font-size="11" fill="#9bb8ab">modules · bounds · kinds</text>
+  <text x="735" y="506" class="sans" font-size="11" fill="#9bb8ab">PID + UUID authentication</text>
+  <text x="735" y="524" class="sans" font-size="11" fill="#9bb8ab">hit-testing stays in ewwayd</text>
+  <text x="735" y="556" class="mono" font-size="10.5" fill="#b9f0d0">no trust in worker</text>
+
+  <rect x="940" y="440" width="196" height="138" rx="10" fill="#1a2c24" stroke="#d2a45f"/>
+  <text x="954" y="464" class="mono" font-size="12.5" font-weight="700" fill="#f6d7a0">native fallback</text>
+  <text x="954" y="486" class="sans" font-size="11" fill="#d9c5a3">4 s deadline · 1.5 s pulse</text>
+  <text x="954" y="506" class="sans" font-size="11" fill="#d9c5a3">retries 250 / 500 ms</text>
+  <text x="954" y="524" class="sans" font-size="11" fill="#d9c5a3">3 failures → native UI</text>
+  <text x="954" y="556" class="mono" font-size="10.5" fill="#f6d7a0">60 s stable reset</text>
+
+  <!-- resident shell arrows -->
+  <line x1="260" y1="509" x2="271" y2="509" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="269,504 269,514 281,509" fill="#6db99c"/>
+  <line x1="479" y1="509" x2="490" y2="509" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="488,504 488,514 500,509" fill="#6db99c"/>
+  <line x1="698" y1="509" x2="709" y2="509" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="707,504 707,514 719,509" fill="#6db99c"/>
+  <line x1="917" y1="509" x2="928" y2="509" stroke="#d2a45f" stroke-width="2"/>
+  <polygon points="926,504 926,514 938,509" fill="#d2a45f"/>
+
+  <text x="64" y="618" class="sans" font-size="11.5" fill="#8fb0a2">Compositor remains the source of truth: it owns input, hit-testing, focus, workspace switches and can always draw the shell itself when the resident worker is unavailable.</text>
+
+  <text x="40" y="694" class="sans" font-size="12" fill="#91b3a5">Kernel unmodified: Wayland transport and the resident-shell mailbox use userland SysV shared memory in <tspan class="mono" fill="#c9ddd3">posix_ipc.c</tspan> and <tspan class="mono" fill="#c9ddd3">resident-client.h / resident.c</tspan>.</text>
+  <text x="40" y="722" class="sans" font-size="12" fill="#7fa193">CPU software rendering keeps the desktop portable to QEMU and touch panels without requiring a GPU Wayland / dmabuf stack.</text>
+</svg>

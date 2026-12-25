@@ -1,8 +1,8 @@
-# 37 Desktop 2：EwokOS 原生 Wayland 桌面——架构、技术原理与使用说明
+# 37 Ewok Wayland Desktop：原生 Wayland 桌面架构、技术原理与使用说明
 
 > 语言：[English](37-wayland.md) | **中文**
 >
-> 目标：理解 EwokOS 的 **Desktop 2** 原生 Wayland 会话如何工作：
+> 目标：理解 EwokOS 的 **Ewok Wayland Desktop** 原生 Wayland 会话如何工作：
 > wire 协议服务端、`ewwl` 客户端库、共享内存缓冲区、软件合成与显示管线、
 > 桌面 Shell 与常驻 NSH、输入/输入法/触摸/锁屏处理，以及会话安全模型。
 > 同时介绍如何在 QEMU 上构建、发布、运行和测试该桌面，以及如何使用
@@ -29,13 +29,13 @@
 | 桌面 Shell、启动器与面板 | [`shell.c`](../../system/xwin/apps/ewwayd/shell.c)、[`panel.c`](../../system/xwin/apps/ewwayd/panel.c)、[`desktop.c`](../../system/xwin/apps/ewwayd/desktop.c)、[`app-registry.h`](../../system/xwin/apps/ewwayd/app-registry.h) |
 | 原生显示与输入后端 | [`native.c`](../../system/xwin/apps/ewwayd/native.c)、[`input.c`](../../system/xwin/apps/ewwayd/input.c)、[`touch.c`](../../system/xwin/apps/ewwayd/touch.c) |
 | 会话、权限与限额 | [`wlsession.c`](../../system/xwin/apps/ewwayd/wlsession.c)、[`session.c`](../../system/xwin/apps/ewwayd/session.c)、[`lock.c`](../../system/xwin/apps/ewwayd/lock.c) |
-| 常驻 Shell（P15） | [`resident.c`](../../system/xwin/apps/ewwayd/resident.c)、[`resident-client.h`](../../system/xwin/apps/ewwayd/resident-client.h)、[`resident-api.h`](../../system/xwin/apps/ewwayd/resident-api.h) |
+| 常驻 Shell | [`resident.c`](../../system/xwin/apps/ewwayd/resident.c)、[`resident-client.h`](../../system/xwin/apps/ewwayd/resident-client.h)、[`resident-api.h`](../../system/xwin/apps/ewwayd/resident-api.h) |
 | 桌面控制 CLI | [`ewctl.c`](../../system/xwin/apps/ewwayd/ewctl.c)、[`desktop-client.h`](../../system/xwin/apps/ewwayd/desktop-client.h) |
 | NSH 原生 Wayland 后端 | [`system/xwin/apps/nsh/wayland.c`](../../system/xwin/apps/nsh/wayland.c)、[`main.c`](../../system/xwin/apps/nsh/main.c) |
-| Desktop 2 应用与资源 | [`daily.c`](../../system/xwin/libs/ewwl/daily.c)、[`daily.h`](../../system/xwin/libs/ewwl/daily.h)、[`palette.c`](../../system/xwin/libs/ewwl/palette.c)、[`system/xwin/apps/online/`](../../system/xwin/apps/online/)、[`system/xwin/apps/nsh/res/p11/`](../../system/xwin/apps/nsh/res/p11/) |
+| Ewok Wayland Desktop 应用与资源 | [`daily.c`](../../system/xwin/libs/ewwl/daily.c)、[`daily.h`](../../system/xwin/libs/ewwl/daily.h)、[`palette.c`](../../system/xwin/libs/ewwl/palette.c)、[`system/xwin/apps/online/`](../../system/xwin/apps/online/)、[`system/xwin/apps/nsh/res/`](../../system/xwin/apps/nsh/res/) |
 | Wayland 启动配置 | [`porting.qemu/system/etc/wayland/init.rd`](../../porting.qemu/system/etc/wayland/init.rd) |
 | 构建/发布与清单校验 | [`porting.qemu/system/wayland_publish.py`](../../porting.qemu/system/wayland_publish.py)、[`porting.qemu/system/Makefile`](../../porting.qemu/system/Makefile) |
-| QEMU 启动与测试 | [`run_wayland_desktop.py`](../../porting.qemu/run_wayland_desktop.py)、[`test_wayland.py`](../../porting.qemu/test_wayland.py)、[`test_wayland_p15.py`](../../porting.qemu/test_wayland_p15.py)、[`test_wayland_p15_recovery.py`](../../porting.qemu/test_wayland_p15_recovery.py)、[`test_wayland_p30_matrix.py`](../../porting.qemu/test_wayland_p30_matrix.py) |
+| QEMU 启动与测试 | [`run_wayland_desktop.py`](../../porting.qemu/run_wayland_desktop.py)、[`test_wayland.py`](../../porting.qemu/test_wayland.py)、[`test_wayland_native.py`](../../porting.qemu/test_wayland_native.py) 以及其他 `test_wayland_*.py` 套件 |
 | 上游 Wayland 客户端一致性测试 | [`system/xwin/apps/ewwayd/tests/README.md`](../../system/xwin/apps/ewwayd/tests/README.md)、[`test_upstream.py`](../../system/xwin/apps/ewwayd/tests/test_upstream.py) |
 | 未修改内核上的用户态 POSIX IPC 后端 | [`posix_ipc.c`](../../system/basic/libc/libewoksys/ewoksys/src/posix_ipc.c)、[`proc.c`](../../system/basic/libc/libewoksys/ewoksys/src/proc.c) |
 
@@ -47,7 +47,7 @@ EwokOS 原有桌面使用 **xserverd** 作为合成器、**xwm**（MisaWM）负�
 **libx/libx++/Widget++** 负责 X 风格客户端。这套栈紧凑且成熟，但使用自己的
 窗口协议，无法直接与上游 Wayland 客户端互通。
 
-**Desktop 2** 增加了一个独立的、可选的本地 Wayland 会话：
+**Ewok Wayland Desktop** 增加了一个独立的、可选的本地 Wayland 会话：
 
 - **标准 Wayland wire 语义。** 一个真正的 Wayland 服务端实现了对象/版本模型
   （`wl_display`、`wl_registry`、`wl_compositor`、`wl_shm`、`xdg_wm_base`、
@@ -61,10 +61,10 @@ EwokOS 原有桌面使用 **xserverd** 作为合成器、**xwm**（MisaWM）负�
 - **面向 QEMU 与触摸屏调优的软件合成。** CPU 光栅器按输出脏矩形合成窗口、
   装饰、弹窗、Shell 面板和光标，复用快照，并支持逻辑/物理缩放
   （100%/150%/200%、旋转与拆分逻辑输出）。
-- **完整的桌面 Shell。** Desktop 2 包含启动器/搜索、三段式顶栏、Dock、
+- **完整的桌面 Shell。** Ewok Wayland Desktop 包含启动器/搜索、三段式顶栏、Dock、
   动态工作区与智能平铺、总览、控制中心、通知、设置、主题、锁屏、显示
   待机、剪贴板/拖放、插件、截图以及日常应用。
-- **可选的常驻 NSH Shell。** P15 常驻 NSH worker 根据合成器快照渲染
+- **可选的常驻 NSH Shell。** 常驻 NSH worker 根据合成器快照渲染
   面板/启动器/总览 UI，而所有校验、命中测试、输入与回退都留在 `ewwayd`。
 - **权限分离与有界资源。** `wlsession` 是唯一的 setuid 边界；它在 exec
   合成器前降权到桌面用户。客户端表、缓冲区大小、连接数、会话内存预算与
@@ -72,7 +72,7 @@ EwokOS 原有桌面使用 **xserverd** 作为合成器、**xwm**（MisaWM）负�
 
 ### 范围与非目标
 
-Desktop 2 是 Wayland **协议服务端 + 桌面环境**，不是 Linux 用户态发行版。
+Ewok Wayland Desktop 是 Wayland **协议服务端 + 桌面环境**，不是 Linux 用户态发行版。
 它不运行 Linux ELF 二进制、GTK、Qt、完整 `libwayland` 工具包，也不支持
 `linux-dmabuf` 等 GPU Wayland 协议。内置 `ewwl` 客户端只实现 EwokOS 应用
 和一致性探针所需的子集；完整工具包支持需要单独移植。
@@ -94,7 +94,7 @@ Desktop 2 是 Wayland **协议服务端 + 桌面环境**，不是 Linux 用户�
   │  scene.c    窗口场景、装饰、裁剪、合成                                 │
   │  wm.c/layout.c  焦点、平铺、工作区、模式、标签页                       │
   │  shell.c/panel.c/desktop.c  启动器、顶栏、Dock、设置、状态             │
-  │  resident.c P15 常驻 NSH 校验、快照、回退                              │
+  │  resident.c 常驻 NSH 校验、快照、回退                              │
   │  input.c/touch.c  seat、指针、键盘、IME、触摸/手势                     │
   │  native.c   显示输出、缩放、脏区、present、待机                        │
   │  services.c / plugins.c / capture / lock / session                    │
@@ -102,7 +102,7 @@ Desktop 2 是 Wayland **协议服务端 + 桌面环境**，不是 Linux 用户�
           │                          │                    │
           ▼                          ▼                    ▼
   /dev/displayman → displayd    /dev/keyb0 /dev/mouse0   /apps/nsh/wlnsh
-  → fbdisplayd → ramfb/面板     evdev 输入驱动           --resident（P15）
+  → fbdisplayd → ramfb/面板     evdev 输入驱动           --resident
 ```
 
 ### 37.2.1 桌面启动配置与会话进程
@@ -123,7 +123,7 @@ Desktop 2 是 Wayland **协议服务端 + 桌面环境**，不是 Linux 用户�
 1. 解析 `misa` 账户；
 2. 校验 uid/gid，并使用 `setgid`/`setuid` 切换到该用户；
 3. 设置 `HOME`、`USER` 以及 `WAYLAND_DISPLAY=/tmp/wayland-0`；
-4. 可选地运行受监督配置（`WL_P10_BOOT` 下的 `supervisor.h`），或直接
+4. 可选地运行受监督配置（使用 `supervisor.h`），或直接
    `proc_exec("/apps/ewwayd/ewwayd native")`。
 
 在 `ewwayd` 内部，`native_init()` 会拒绝启动：除非进程确实对应当前会话用户，
@@ -143,7 +143,7 @@ Desktop 2 是 Wayland **协议服务端 + 桌面环境**，不是 Linux 用户�
   iterate():
     accept_one()           接受新的 AF_UNIX 客户端连接
     drag_tick()            拖放动画
-    shell_tick()           面板、启动器、通知、P15 常驻 tick
+    shell_tick()           面板、启动器、通知、常驻 Shell tick
     receive()              对每个客户端链接非阻塞 recvmsg
     input_refresh()        指针/键盘/触摸事件分发
     if now >= next_frame:
@@ -173,7 +173,7 @@ Desktop 2 是 Wayland **协议服务端 + 桌面环境**，不是 Linux 用户�
 | [`wm.c` / `layout.c`](../../system/xwin/apps/ewwayd/wm.c) | 焦点/堆叠、工作区分配、智能平铺、浮动/平铺/滚动布局、模态规则 |
 | [`shell.c` / `panel.c`](../../system/xwin/apps/ewwayd/shell.c) | 启动器搜索、顶栏、Dock、总览、控制中心、通知、键盘/输入法、应用启动 |
 | [`desktop.c` / `desktop-api.h`](../../system/xwin/apps/ewwayd/desktop.c) | 供 NSH、`ewctl` 和测试使用的版本化桌面状态快照与控制动作 |
-| [`resident.c` / `resident-client.h`](../../system/xwin/apps/ewwayd/resident.c) | P15 常驻 NSH 子进程生命周期、指令校验、快照交接、回退 |
+| [`resident.c` / `resident-client.h`](../../system/xwin/apps/ewwayd/resident.c) | 常驻 NSH 子进程生命周期、指令校验、快照交接、回退 |
 | [`input.c` / `touch.c`](../../system/xwin/apps/ewwayd/input.c) | evdev 转换、焦点/抓取/seat 绑定、IME/preedit/commit、触摸转指针、手势 |
 | [`native.c`](../../system/xwin/apps/ewwayd/native.c) | 显示 head、缩放/旋转/拆分输出、输出脏区、CPU present、光标/待机/输入轮询 |
 | [`services.c`](../../system/xwin/apps/ewwayd/services.c) | 设备状态采样器（时钟、网络、电池、音量、亮度），运行在辅助进程 |
@@ -344,8 +344,7 @@ attach(buffer) + damage(rects) + commit ── 挂起的 surface 状态
 
 快照可复用时服务端跳过完整复制；光标移动只保存/恢复小光标矩形，不会重绘
 壁纸或其他窗口。输出脏区成批提交；如果某个 head 忙碌，会稍后重试而不会
-覆盖在途扫描缓冲区。`EW_P5_TRACE` 会记录 `P5_FRAME`/`P5_RESOURCE` 日志，
-包含复制字节数、矩形数量和呈现耗时。
+覆盖在途扫描缓冲区。启用跟踪日志时会记录复制字节数、矩形数量和呈现耗时。
 
 ### 37.4.3 场景合成与显示管线
 
@@ -355,18 +354,18 @@ attach(buffer) + damage(rects) + commit ── 挂起的 surface 状态
 2. 按堆叠顺序绘制窗口，包括圆角、阴影、标题栏和窗口控制；
 3. 焦点框、覆盖层、弹窗/菜单/工具提示与拖动图标；
 4. Shell 面板（顶栏、Dock、OSD、总览、锁屏），由
-   `shell.c`/`panel.c`/`lock.c` 或 P15 常驻 NSH 结果绘制；
+   `shell.c`/`panel.c`/`lock.c` 或常驻 NSH 结果绘制；
 5. 软件光标（保存在场景快照之外）。
 
 `native.c` 处理通过 `/dev/displayman` 发现的一个或多个显示 head：
 
-- `/etc/display.json` 的 `wayland_scale` 选择 100%、150% 或 200%；
-  存在 `wayland-p12` 时由 DPI profile 驱动逻辑尺寸、字体缩放和触摸目标；
+- `/etc/display.json` 的 `wayland_scale` 选择 100%、150% 或 200%；启用
+  显示缩放偏好时，由 DPI profile 驱动逻辑尺寸、字体缩放和触摸目标；
 - `rotate` 旋转输出，`wayland_split=2` 把同一个物理 framebuffer 拆成两个
   逻辑输出（各自作为独立 `wl_output` 暴露）；
 - `display_fetch_graph()` 获取输出画布；`display_set_dirty()` +
   `display_flush()` 把脏矩形提交给 `displayd`/`fbdisplayd`；
-- 合成器使用 **CPU 软件渲染**（`P20_RENDER backend=cpu`），不会将私有
+- 合成器使用 **CPU 软件渲染**，不会将私有
   桌面像素交给 G2D；
 - `native_sleeping()`/待机会熄灭输出并降低循环频率。
 
@@ -409,7 +408,7 @@ attach(buffer) + damage(rects) + commit ── 挂起的 surface 状态
   任意命令行；
 - 启动时检查已有窗口/实例、待处理启动 token、进程 PID/UUID 身份和一次性
   `EW_START_TOKEN`；重复启动会聚焦已有窗口，而不是生成重复实例；
-- 启动反馈（`SHELL_LAUNCH`、`SHELL_WINDOW`、`P11_START`、`P11_READY`）与
+- 启动反馈标记（`SHELL_LAUNCH`、`SHELL_WINDOW` 及相关就绪事件）与
   失败/重试计数显示在 Shell 中；
 - 启动器搜索应用、中文/拼音名称、窗口、已注册命令、本地文件（有界的
   主目录一级扫描）、最近文档、设置、主题、计算表达式和插件；
@@ -425,9 +424,9 @@ attach(buffer) + damage(rects) + commit ── 挂起的 surface 状态
 对话框和系统 surface 由合成器绘制；NSH 常驻 Shell 被禁用或失败时，原生
 回退仍可工作。
 
-### 37.5.3 P15 常驻 NSH Shell
+### 37.5.3 常驻 NSH Shell
 
-P15 是可选的优化与共享设计系统：与其由合成器用 C++ 绘制每个 Shell 像素，
+常驻 NSH Shell 是可选的优化与共享设计系统：与其由合成器用 C++ 绘制每个 Shell 像素，
 不如由受控的 `wlnsh --resident` worker 根据合成器快照生成面板/启动器/
 总览绘制命令。
 
@@ -457,18 +456,18 @@ P15 是可选的优化与共享设计系统：与其由合成器用 C++ 绘制�
 - 同一时间只允许一个在途快照/借用；响应截止时间 4 秒；
 - 空闲时 1.5 秒存活 pulse；稳定运行 60 秒后清除失败计数；
 - 连续失败在 250 ms/500 ms 后重试，第三次失败后 `resident.c` 切换原生
-  Shell 回退（`P15_NATIVE reason=...`）；
-- 锁屏/待机暂停 worker；`P15_START`、`P15_READY`、`P15_FRAME`、
-  `P15_REJECT`、`P15_RESTART` 日志使状态对测试可见；
+  Shell 回退；
+- 锁屏/待机暂停 worker；启动、就绪、帧、拒绝与重启标记会写入日志，
+  便于测试跟踪状态；
 - 每次交付都校验发送方 PID/uuid 以及缓冲区大小/权限；非法发送方会立即收到
-  被拒绝的回复（`P15_REJECT`）。
+  被拒绝的回复。
 
 在未修改内核（`origin-kernel`/当前分支）上，内核的 `SYS_IPC_MSG` 不可用。
 因此常驻邮箱改在既有应用代码中实现：
 [`resident-client.h`](../../system/xwin/apps/ewwayd/resident-client.h) 与
 [`resident.c`](../../system/xwin/apps/ewwayd/resident.c) 使用带 key 的
 SysV 共享内存队列、本地 buffer handle、`shmget`/`shmat`/`shmdt`、PID/UUID
-认证以及相同的 borrow/reply 校验。它保留了 P15 协议语义，同时只使用现有
+认证以及相同的 borrow/reply 校验。它保留了常驻 Shell 协议语义，同时只使用现有
 内核能力；验证流程见 37.8 节。
 
 ---
@@ -503,7 +502,7 @@ SysV 共享内存队列、本地 buffer handle、`shmget`/`shmat`/`shmdt`、PID/
 - 三指工作区滑动与边缘手势；与客户端 `ew_gesture_v1` 订阅进行手势仲裁；
 - 触摸捕获/取消、指针所有权与 Shell 手势动作（切换工作区、总览、显示
   Dock）与键盘快捷键共用同一动作表；
-- `EW_P7_INJECT` 构建可以回放录制的触摸流用于测试；生产合成器不会暴露
+- 专用测试构建可以回放录制的触摸流用于测试；生产合成器不会暴露
   该注入路径。
 
 `ewwl_enable_touch()` 使客户端接收来自 `ew_gesture_v1` 的逻辑触摸坐标与
@@ -526,7 +525,7 @@ Shell 拥有中文拼音输入法和软键盘：
 `lock.c` 实现 Shell 拥有的锁屏：
 
 - `Ctrl+Alt+L` 锁定；锁屏期间快捷键、启动器、菜单和桌面动作均被拒绝
-  （P15 常驻路径打印 `P15_LOCK_ISOLATED`）；
+  （常驻 Shell 路径同样遵守该隔离）；
 - 锁屏通过会话/认证服务校验密码；失败和成功尝试有界记录，但不打印密码；
 - 锁屏/待机期间桌面状态快照脱敏（revision 0）；
 - `Ctrl+Alt+S` 进入显示待机；任意键/指针唤醒；锁屏状态保持到登录，
@@ -551,7 +550,7 @@ Shell 拥有中文拼音输入法和软键盘：
 | 重载快捷键 | `Ctrl+Alt+R` | 快捷键帮助 | `Alt+F1` |
 | 锁屏 | `Ctrl+Alt+L` | 显示待机 | `Ctrl+Alt+S` |
 
-用户可在设置界面（`Ctrl+,`）修改快捷键，并检测冲突：交换两个键只有在最终
+用户可在设置界面修改快捷键，并检测冲突：交换两个键只有在最终
 映射没有重复组合时才允许。启动器中 `Ctrl+P` 切换所选应用的固定状态；
 工作区快捷切换使用顶栏或 `Alt+PageUp`/`Alt+PageDown`。
 
@@ -567,11 +566,11 @@ Shell 拥有中文拼音输入法和软键盘：
 - `native_session()`/`native_init()` 校验进程 uid/gid 与 `misa` 账户一致，
   且 `/dev/x` 不存在；Wayland 会话不能藏在 X 会话里。
 - 客户端代码运行在独立进程和独立 Wayland 连接中。合成器不向普通客户端
-  泄露桌面状态或私有像素；P15 Shell 状态只发给经过认证的常驻子进程。
+  泄露桌面状态或私有像素；常驻 Shell 状态只发给经过认证的常驻子进程。
 - 启动器/`ewctl` 只操作应用 ID 和注册动作，不传入任意 Shell 命令字符串；
   文件操作限制在用户主目录和显式对话框内；主题只接受校验过的颜色/样式
   数据，不执行第三方脚本。
-- `EW_P7_INJECT` / 测试触摸回放只存在于专用测试构建，不在生产配置中。
+- 触摸回放只存在于专用测试构建，不在生产配置中。
 
 ### 37.7.2 固定资源表与预算
 
@@ -591,20 +590,20 @@ CALLBACKS=16  CONFIGS=64  MAX_SIDE=4096  MAX_POOL=16 MiB
 
 ### 37.7.3 恢复与发布校验
 
-- `wlsession` 可构建可选的受监督配置（`WL_P10_BOOT`）；合成器自身拥有会话
-  恢复状态（P10/P20），并在待机/锁屏时释放显示状态。
-- P15 常驻失败被隔离：最多两次重试，之后切回原生桌面；`ewctl module all on`
+- `wlsession` 可构建可选的受监督配置；合成器自身拥有会话恢复状态，并在
+  待机/锁屏时释放显示状态。
+- 常驻 Shell 失败被隔离：最多两次重试，之后切回原生桌面；`ewctl module all on`
   可在恢复后重新启用；卡住的渲染器在 4 秒截止后被取消，不丢失应用窗口。
 - `wayland_publish.py` 对每次发布做暂存和校验：用 `WAYLAND=yes` 构建全新
-  rootfs，应用 `etc/wayland/init.rd`，重写能力策略，写入 P11/P12/P15/P17
-  选择文件，校验策略与文件清单，生成 1024 MiB ext3 镜像并写入
+  rootfs，应用 `etc/wayland/init.rd`，重写能力策略，写入桌面功能选择
+  文件，校验策略与文件清单，生成 1024 MiB ext3 镜像并写入
   `manifest.json`。`wayland-verify` 重新校验文件树与镜像哈希；更新通过
   原子指针切换，并保留 `previous` 回退目标；`wayland-prune` 只清理旧的
   已校验发布。
 
 ---
 
-## 37.8 构建 Desktop 2 镜像
+## 37.8 构建 Ewok Wayland Desktop 镜像
 
 ### 37.8.1 前置条件
 
@@ -622,9 +621,10 @@ CALLBACKS=16  CONFIGS=64  MAX_SIDE=4096  MAX_POOL=16 MiB
 make -C porting.qemu/kernel ARCH=aarch64 PAGE_SIZE=16k QEMU_MEM=1024 -j4
 make -C porting.qemu/system ARCH=aarch64 x NSH=yes WAYLAND=yes -j4
 
-# 构建启用 P11/P12/P15/P17 的原生 Desktop 2 镜像：
+# 构建 Ewok Wayland Desktop 原生镜像。完整桌面选项见
+# porting.qemu/system/Makefile（启用后包含本文的全部功能）：
 make -C porting.qemu/system ARCH=aarch64 FS=ext3 \
-  NSH=yes P11=yes P12=yes P15=yes P17=yes wayland-sd
+  NSH=yes WAYLAND=yes wayland-sd
 
 # 校验发布树与镜像清单：
 make -C porting.qemu/system ARCH=aarch64 wayland-verify
@@ -637,15 +637,15 @@ make -C porting.qemu/system ARCH=aarch64 wayland-verify
 - `porting.qemu/system/build_aarch64_wayland` → 当前 `rootfs`
 - `porting.qemu/system/wayland_aarch64.manifest.json` → 当前 manifest
 
-选择器是 rootfs 中的小文件：`/etc/wayland-p11`、`/etc/wayland-p12`、
-`/etc/wayland-p15`、`/etc/wayland-p17`（内容 `1\n`），含义：
+发布流程通过在 rootfs 的 `/etc/` 中写入小型选择文件来启用可选桌面能力。
+完整桌面配置启用：
 
-- P11：日常应用/启动器集成（`notes`、`calc`、`palette`、`files`、
+- 日常应用/启动器集成（`notes`、`calc`、`palette`、`files`、
   `terminal`、`settings`、`images`、`editor`、`calendar`、`network`、
   `browser`、`media`）；
-- P12：DPI/缩放与显示偏好处理；
-- P15：常驻 NSH Shell（需要 P12 与 NSH=yes）；
-- P17：扩展快捷键、触摸/手势交互与 IME/输入模式（需要 P15）。
+- DPI/缩放与显示偏好处理；
+- 常驻 NSH Shell（需要显示偏好与 `NSH=yes`）；
+- 扩展快捷键、触摸/手势交互与 IME/输入模式（需要常驻 Shell）。
 
 `wayland` 只构建发布树不生成磁盘镜像；`wayland-sd` 另外生成 1024 MiB
 ext3 镜像并设置 misa 主目录所有权/权限；`wayland-update`、
@@ -672,7 +672,7 @@ python3 porting.qemu/run_wayland_desktop.py
 --kernel PATH     kernel8.img（默认 porting.qemu/kernel/kernel8.img）
 --image PATH      Wayland root 镜像（默认 porting.qemu/system/root_aarch64_wayland.img）
 --hvf             使用 Apple Silicon HVF 替代 TCG
---headless        等待 Desktop 2 启动标记后退出
+--headless        等待 Ewok Wayland Desktop 启动标记后退出
 --timeout SEC     --headless 超时时间（默认 120）
 ```
 
@@ -702,13 +702,10 @@ WL_OUTPUT 0 x=0 w=2560 h=1440
 SHELL_READY 2560x1440
 EWWAYD_READY
 WL_SERVICES_READY ...
-P15_START attempt=1
-P15_READY modules=255 epoch=2
-P15_FRAME epoch=2 overlay=0 count=51 selected=0
 ```
 
-`--headless` 检查 `WL_NATIVE`、`SHELL_READY`、`P15_READY`/`P15_FRAME` 后
-退出；交互测试请使用带窗口的启动方式。
+`--headless` 检查 `WL_NATIVE`、`SHELL_READY` 以及常驻 Shell 的就绪标记
+后退出；交互测试请使用带窗口的启动方式。
 
 ---
 
@@ -724,22 +721,16 @@ python3 -B porting.qemu/test_wayland.py --output /tmp/wayland-test
 # 原生态势启动/标记
 python3 -B porting.qemu/test_wayland_native.py --hvf --output /tmp/wayland-native
 
-# P15 常驻 Shell 交互
-python3 -B porting.qemu/test_wayland_p15.py --hvf --output /tmp/p15-ui
-
-# P15 混合原生/常驻归属以及恢复/锁屏/待机
-python3 -B porting.qemu/test_wayland_p15.py --hvf --mixed --output /tmp/p15-mixed
-python3 -B porting.qemu/test_wayland_p15_recovery.py --hvf --output /tmp/p15-recovery
-
-# 显示矩阵（100%/150%/200%，横/竖屏，中/英文）
-python3 -B porting.qemu/test_wayland_p30_matrix.py --hvf --output /tmp/p30-matrix
+# 更多测试套件覆盖 Shell 交互、原生/常驻混合归属、恢复、锁屏/待机与显示矩阵；
+# 传入具体套件名运行，例如：
+python3 -B porting.qemu/test_wayland_<suite>.py --hvf --output /tmp/wayland-<suite>
 
 # 发布清单与策略校验
 python3 -B porting.qemu/system/test_wayland_publish.py
 ```
 
-P11–P30 的其他测试（设置、终端、文件、编辑器/便笺、日常应用、输入法、
-锁屏、触摸注入、性能）位于 `porting.qemu/`；验收历史记录在
+其他测试（设置、终端、文件、编辑器/便笺、日常应用、输入法、锁屏、
+触摸注入、性能）位于 `porting.qemu/`；验收历史记录在
 `dev-docs/Wayland-*.md`。
 
 ---
@@ -832,7 +823,7 @@ ewctl action launcher              # 分发命名快捷键动作
 ewctl theme                        # 当前主题
 ewctl theme preview forest
 ewctl theme apply forest | theme cancel | theme reload
-ewctl modules                      # P15 请求/生效模块
+ewctl modules                      # 常驻 Shell 请求/生效模块
 ewctl module dock off | module dock on | module all on
 ewctl layout smart | layout tile | float
 ewctl step next | step prev
@@ -894,7 +885,7 @@ configure 再 present；同一时间最多一个在途帧；局部刷新调用
 
 NSH 应用通过 `wlnsh` 面向 Wayland：`/apps/nsh/wlnsh path.tsx`，它使用同一
 `ewwl` 库和 `wl_shm` surface 模型。`system/xwin/apps/nsh/Makefile` 的
-`WAYLAND=yes NSH=yes` 构建生成 `wlnsh` 与 P11–P30 资源。
+`WAYLAND=yes NSH=yes` 构建生成 `wlnsh` 与完整桌面资源。
 
 要增加内置桌面应用，在 `app-registry.h` 追加一行，在 `shell.c` 注册
 可执行文件/资源，然后运行发布流程，确保 manifest/策略校验包含其文件。
@@ -903,14 +894,14 @@ NSH 应用通过 `wlnsh` 面向 Wayland：`/apps/nsh/wlnsh path.tsx`，它使用
 
 ## 37.11 总结与限制
 
-Desktop 2 现在是一个完整的 EwokOS 原生 Wayland 会话：
+Ewok Wayland Desktop 现在是一个完整的 EwokOS 原生 Wayland 会话：
 
 - 标准 wire 协议服务端，并覆盖上游客户端一致性测试；
 - `ewwl` 客户端库与 NSH 原生 Wayland 后端；
 - 支持脏矩形、快照复用、DPI 缩放、旋转与拆分逻辑输出的软件合成；
 - 完整 Shell：启动器/搜索、顶栏、Dock、工作区/智能平铺、总览、控制中心、
   通知、设置、主题、锁屏、待机、截图、插件与日常应用；
-- P15 常驻 NSH 渲染：认证快照、严格校验与原生回退；
+- 常驻 NSH Shell 渲染：认证快照、严格校验与原生回退；
 - 有界资源与 setuid 最小化的会话模型。
 
 需要了解的限制：
@@ -919,9 +910,9 @@ Desktop 2 现在是一个完整的 EwokOS 原生 Wayland 会话：
   二进制不在范围内。
 - 合成为 CPU 软件渲染；没有暴露 GPU Wayland/dmabuf 路径，QEMU 结果不代表
   板级功耗/性能测量。
-- 在未修改的上游内核上，POSIX IPC/Wayland 传输和 P15 常驻邮箱使用用户态
+- 在未修改的上游内核上，POSIX IPC/Wayland 传输和常驻 Shell 邮箱使用用户态
   SysV 共享内存模拟（`posix_ipc.c` 与 `resident-client.h`/`resident.c`），
   而不是内核 `SYS_IPC_MSG` 邮箱和零拷贝借用。桌面所需的语义已覆盖并有界，
   但不提供内核级零拷贝/region/DMA 特性。
 - 完整的独立 Wayland 工具包栈、每块板子的硬件触摸校准和真实显示器热插拔
-  是单独的移植任务；具体验收历史见 `dev-docs/` 下的 P11–P30 记录。
+  是单独的移植任务；具体验收历史见 `dev-docs/` 下的功能验收记录。

@@ -590,6 +590,7 @@ If you want to understand the codebase quickly, start here:
 
 ## Documentation
 
+- [Ewok Wayland Desktop](docs/wayland/README.md) ([中文](docs/wayland/README.zh.md)) — architecture, implementation and complete user guide for EwokOS's native Wayland desktop, with SVG diagrams and QEMU screenshots
 - Wiki chapter [29 PyTorch on KUDA](docs/wiki/29-pytorch.md) ([中文](docs/wiki/29-pytorch.zh.md)) — the PyTorch-compatible inference subset milestone on the KUDA compute layer
 - Wiki chapter [30 vLLM on KUDA](docs/wiki/30-vllm.md) ([中文](docs/wiki/30-vllm.zh.md)) — the vLLM-compatible serving subset milestone: continuous batching, paged KV cache and an OpenAI-compatible HTTP server on the microkernel
 - Wiki chapter [31 kudacc: A Fully In-House, Cross-Platform CUDA Compiler](docs/wiki/31-kudacc.md) ([中文](docs/wiki/31-kudacc.zh.md)) — one CUDA source to sm_87 + Adreno 690 + V3D 7.1 + RV64+RVV/IME2 binaries with no NVIDIA toolchain; GA10B board-verified bit-exact operator parity, raspi5 board-verified `ops.v3d` (0 FAIL / 504 PASS selftest, q6k pad repack +38% decode), RV path QEMU- and K3-board-verified

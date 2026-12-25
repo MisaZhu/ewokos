@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="820" viewBox="0 0 1200 820" role="img" aria-labelledby="title desc">
+  <title id="title">Ewok Wayland Desktop native Wayland architecture</title>
+  <desc id="desc">Applications speak the Wayland wire protocol over an AF_UNIX socket to the single-process ewwayd compositor, which drives the display stack, input stack and optional resident NSH worker.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#6db99c"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#d2a45f"/>
+    </marker>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="818" rx="22" fill="#0e1b17" stroke="#2b5749" stroke-width="2"/>
+
+  <text x="40" y="48" class="sans" font-size="29" font-weight="700" fill="#f1f7f2">Ewok Wayland Desktop — Native Wayland Architecture</text>
+  <text x="40" y="76" class="sans" font-size="14.5" fill="#91b3a5">A real Wayland server inside a microkernel OS: clients, compositor, display path, input path and resident shell</text>
+
+  <rect x="930" y="24" width="230" height="34" rx="17" fill="#17332b" stroke="#4e9c82"/>
+  <text x="1045" y="46" text-anchor="middle" class="sans" font-size="12.5" font-weight="600" fill="#b9f0d0">kernel unmodified · userland stack</text>
+
+  <!-- Clients -->
+  <text x="40" y="118" class="sans" font-size="11.5" font-weight="700" letter-spacing="2" fill="#7fa193">CLIENTS</text>
+
+  <g>
+    <rect x="40" y="130" width="205" height="76" rx="12" fill="#17332b" stroke="#356a57"/>
+    <text x="56" y="161" class="mono" font-size="15.5" font-weight="700" fill="#f2e8cf">ewwl</text>
+    <text x="56" y="184" class="sans" font-size="11.8" fill="#95b5a8">Wayland client library</text>
+  </g>
+  <g>
+    <rect x="262" y="130" width="205" height="76" rx="12" fill="#17332b" stroke="#356a57"/>
+    <text x="278" y="161" class="mono" font-size="15.5" font-weight="700" fill="#f2e8cf">wlnsh</text>
+    <text x="278" y="184" class="sans" font-size="11.8" fill="#95b5a8">NSH / TSX on Wayland</text>
+  </g>
+  <g>
+    <rect x="484" y="130" width="205" height="76" rx="12" fill="#17332b" stroke="#356a57"/>
+    <text x="500" y="161" class="sans" font-size="15.5" font-weight="700" fill="#f2e8cf">Daily apps</text>
+    <text x="500" y="184" class="sans" font-size="11.8" fill="#95b5a8">notes · files · editor</text>
+  </g>
+  <g>
+    <rect x="706" y="130" width="205" height="76" rx="12" fill="#17332b" stroke="#356a57"/>
+    <text x="722" y="161" class="mono" font-size="15.5" font-weight="700" fill="#f2e8cf">ewctl</text>
+    <text x="722" y="184" class="sans" font-size="11.8" fill="#95b5a8">desktop control CLI</text>
+  </g>
+  <g>
+    <rect x="928" y="130" width="205" height="76" rx="12" fill="#17332b" stroke="#356a57"/>
+    <text x="944" y="161" class="mono" font-size="13.5" font-weight="700" fill="#f2e8cf">libwayland-client</text>
+    <text x="944" y="184" class="sans" font-size="11.8" fill="#95b5a8">upstream 1.23.1 probe</text>
+  </g>
+
+  <!-- Client to wire arrows -->
+  <line x1="142" y1="206" x2="142" y2="224" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="137,222 147,222 142,231" fill="#6db99c"/>
+  <line x1="364" y1="206" x2="364" y2="224" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="359,222 369,222 364,231" fill="#6db99c"/>
+  <line x1="586" y1="206" x2="586" y2="224" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="581,222 591,222 586,231" fill="#6db99c"/>
+  <line x1="808" y1="206" x2="808" y2="224" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="803,222 813,222 808,231" fill="#6db99c"/>
+  <line x1="1030" y1="206" x2="1030" y2="224" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="1025,222 1035,222 1030,231" fill="#6db99c"/>
+
+  <!-- Wire protocol -->
+  <rect x="40" y="236" width="1120" height="94" rx="14" fill="#1a2c24" stroke="#d2a45f" stroke-width="1.5"/>
+  <text x="64" y="267" class="sans" font-size="18" font-weight="700" fill="#f6d7a0">Wayland wire protocol</text>
+  <text x="286" y="267" class="mono" font-size="12.5" fill="#d9c5a3">AF_UNIX /tmp/wayland-0 · word stream · SCM_RIGHTS fds</text>
+  <text x="64" y="292" class="mono" font-size="11.5" fill="#b7c9bf">wl_display · wl_registry · wl_compositor · wl_shm · xdg_wm_base · wl_output · wl_seat · wl_data_device_manager</text>
+  <text x="64" y="313" class="mono" font-size="11.5" fill="#b7c9bf">EwokOS extensions:  ew_window_v1 · ew_text_v1 · ew_input_v1 · ew_gesture_v1</text>
+
+  <line x1="600" y1="330" x2="600" y2="349" stroke="#d2a45f" stroke-width="2"/>
+  <polygon points="595,347 605,347 600,356" fill="#d2a45f"/>
+
+  <!-- ewwayd container -->
+  <rect x="40" y="362" width="1120" height="286" rx="16" fill="#142a24" stroke="#4e9c82" stroke-width="1.5"/>
+  <text x="64" y="395" class="mono" font-size="21" font-weight="700" fill="#b9f0d0">ewwayd</text>
+  <text x="172" y="395" class="sans" font-size="13" fill="#99b8aa">one compositor process · one non-blocking event loop</text>
+
+  <rect x="64" y="412" width="1072" height="44" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="78" y="439" class="sans" font-size="12.5" fill="#c9ddd3"><tspan class="mono" font-weight="700" fill="#eef7f1">server.c</tspan>  wire framing · object tables · dispatch · bounded queues · non-blocking recvmsg / sendmsg</text>
+
+  <!-- row B -->
+  <rect x="64" y="468" width="344" height="78" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="78" y="491" class="mono" font-size="13" font-weight="700" fill="#eef7f1">scene.c</text>
+  <text x="78" y="512" class="sans" font-size="11.5" fill="#9bb8ab">window scene · decorations · clipping</text>
+  <text x="78" y="531" class="sans" font-size="11.5" fill="#9bb8ab">damage rectangles · snapshot cache</text>
+
+  <rect x="426" y="468" width="344" height="78" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="440" y="491" class="mono" font-size="13" font-weight="700" fill="#eef7f1">wm.c / layout.c</text>
+  <text x="440" y="512" class="sans" font-size="11.5" fill="#9bb8ab">focus · tiling · workspaces · modes</text>
+  <text x="440" y="531" class="sans" font-size="11.5" fill="#9bb8ab">tabs · smart layout · window policy</text>
+
+  <rect x="788" y="468" width="348" height="78" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="802" y="491" class="mono" font-size="13" font-weight="700" fill="#eef7f1">shell.c / panel.c / desktop.c</text>
+  <text x="802" y="512" class="sans" font-size="11.5" fill="#9bb8ab">launcher · search · top bar · dock</text>
+  <text x="802" y="531" class="sans" font-size="11.5" fill="#9bb8ab">control centre · settings · notifications</text>
+
+  <!-- row C -->
+  <rect x="64" y="558" width="344" height="76" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="78" y="582" class="mono" font-size="13" font-weight="700" fill="#eef7f1">resident.c</text>
+  <text x="78" y="602" class="sans" font-size="11.5" fill="#9bb8ab">Resident NSH validation</text>
+  <text x="78" y="620" class="sans" font-size="11.5" fill="#9bb8ab">snapshot → draw records → fallback</text>
+
+  <rect x="426" y="558" width="344" height="76" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="440" y="582" class="mono" font-size="13" font-weight="700" fill="#eef7f1">input.c / touch.c</text>
+  <text x="440" y="602" class="sans" font-size="11.5" fill="#9bb8ab">seat · keyboard · pointer · IME</text>
+  <text x="440" y="620" class="sans" font-size="11.5" fill="#9bb8ab">touch · gestures · lock · standby</text>
+
+  <rect x="788" y="558" width="348" height="76" rx="10" fill="#1b382f" stroke="#2d5a4c"/>
+  <text x="802" y="582" class="mono" font-size="13" font-weight="700" fill="#eef7f1">native.c</text>
+  <text x="802" y="602" class="sans" font-size="11.5" fill="#9bb8ab">outputs · scale / rotate · damage</text>
+  <text x="802" y="620" class="sans" font-size="11.5" fill="#9bb8ab">present → display path</text>
+
+  <!-- ewwayd to backend arrows -->
+  <line x1="236" y1="648" x2="236" y2="666" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="231,664 241,664 236,673" fill="#6db99c"/>
+  <line x1="598" y1="648" x2="598" y2="666" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="593,664 603,664 598,673" fill="#6db99c"/>
+  <line x1="962" y1="648" x2="962" y2="666" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="957,664 967,664 962,673" fill="#6db99c"/>
+
+  <!-- backend row -->
+  <rect x="64" y="680" width="344" height="78" rx="10" fill="#17332b" stroke="#356a57"/>
+  <text x="78" y="704" class="sans" font-size="14" font-weight="700" fill="#f2e8cf">Resident NSH worker</text>
+  <text x="78" y="725" class="mono" font-size="11.5" fill="#9bb8ab">/apps/nsh/wlnsh --resident</text>
+  <text x="78" y="744" class="sans" font-size="11.5" fill="#9bb8ab">validated draw records · native fallback</text>
+
+  <rect x="426" y="680" width="344" height="78" rx="10" fill="#17332b" stroke="#356a57"/>
+  <text x="440" y="704" class="sans" font-size="14" font-weight="700" fill="#f2e8cf">Input stack</text>
+  <text x="440" y="725" class="mono" font-size="11.5" fill="#9bb8ab">/dev/keyb0 · /dev/mouse0 · evdev</text>
+  <text x="440" y="744" class="sans" font-size="11.5" fill="#9bb8ab">touch / gestures → ewwayd</text>
+
+  <rect x="788" y="680" width="348" height="78" rx="10" fill="#17332b" stroke="#356a57"/>
+  <text x="802" y="704" class="sans" font-size="14" font-weight="700" fill="#f2e8cf">Display stack</text>
+  <text x="802" y="725" class="mono" font-size="11.5" fill="#9bb8ab">/dev/displayman → displayd</text>
+  <text x="802" y="744" class="sans" font-size="11.5" fill="#9bb8ab">→ fbdisplayd → ramfb / panel</text>
+
+  <text x="600" y="794" text-anchor="middle" class="sans" font-size="12.5" fill="#7fa193">No X server · no Linux userspace · CPU software compositor · kernel unmodified</text>
+</svg>

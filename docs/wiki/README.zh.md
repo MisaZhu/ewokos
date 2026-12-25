@@ -110,7 +110,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [25 运行时动态加载（dlopen）](25-dlopen.zh.md) | 为什么静态操作系统没有 `ld.so`；三部件设计——具备真正 W^X 的内核匿名窗口 + 缓存同步系统调用、`libdl` ELF 加载器、编译期生成的宿主 ABI 导出表；对象图、作用域与搜索路径；构建插件；`dltest` 自测 | `system/basic/libs/dl/`、`kernel/kernel/src/mm/mmu.c` |
 | [35 EwokOS 上的 txiki.js：架构、能力与应用开发](35-txiki-js.zh.md) | 可选静态 JavaScript 运行时：QuickJS-ng 0.18.0 / libuv / 上游 libwebsockets v5.1.0 / EwokOS libc–socket–netd 栈、`tjsXwin` 画布绑定、能力与明确限制；构建与 QEMU 冒烟测试；以贪吃蛇游戏和原生俄罗斯方块模型的 txiki.js 移植为主线的分步应用教程 | `projects/txiki/`、`system/basic/libs/quickjs/`、`system/network/libs/libwebsockets-upstream/`、`system/xwin/apps/tetris/` |
 | [36 EwokOS 上的 Native Shell（NSH）：架构、Widget++ Tailwind CSS 与应用开发](36-nsh.zh.md) | 可选 TSX/TypeScript 应用运行时：QuickJS-ng + Sucrase 编译器、Rust 响应式图/Taffy/Naga、Widget++ nsh-xwin 后端、平台服务与限制；原生 C++ 与 TSX 共享的 Widget++ Tailwind 风格工具类（状态变体、断点、选择器、渐变、阴影、动画、过渡、`stylec`）；构建与 QEMU 验证；两个完整五子棋教程——TSX/Canvas NSH 应用与独立 C++ Widget++ Tailwind 应用 | `system/xwin/apps/nsh/`、`system/xwin/libs/widget++/`、`system/xwin/apps/gomoku/`、`system/xwin/apps/GomokuNative/` |
-| [37 EwokOS 原生 Wayland 桌面（Desktop 2）：架构、技术原理与使用说明](37-wayland.zh.md) | 原生 Wayland 桌面会话：wire 协议服务端与 `ewwl` 客户端、共享内存缓冲区、脏区/软件合成与显示管线、窗口管理、Shell 与 P15 常驻 NSH、输入/输入法/触摸/锁屏、会话安全与限额；构建发布、QEMU 启动以及启动器/应用/工作区/设置/`ewctl`/客户端开发使用说明 | `system/xwin/apps/ewwayd/`、`system/xwin/libs/ewwl/`、`porting.qemu/system/wayland_publish.py` |
+| [37 Ewok Wayland Desktop：原生 Wayland 桌面架构、技术原理与使用说明](37-wayland.zh.md) | 原生 Wayland 桌面会话：wire 协议服务端与 `ewwl` 客户端、共享内存缓冲区、脏区/软件合成与显示管线、窗口管理、Shell 与常驻 NSH Shell、输入/输入法/触摸/锁屏、会话安全与限额；构建发布、QEMU 启动以及启动器/应用/工作区/设置/`ewctl`/客户端开发使用说明 | `system/xwin/apps/ewwayd/`、`system/xwin/libs/ewwl/`、`porting.qemu/system/wayland_publish.py` |
 
 ### 第 6 部分：GPU 与计算
 

@@ -1,8 +1,8 @@
-# 37 Desktop 2: Native Wayland on EwokOS — Architecture, Technical Principles and User Guide
+# 37 Ewok Wayland Desktop: Native Wayland on EwokOS — Architecture, Technical Principles and User Guide
 
 > Language: **English** | [中文](37-wayland.zh.md)
 >
-> Goal: understand how EwokOS's **Desktop 2** native Wayland session works:
+> Goal: understand how EwokOS's **Ewok Wayland Desktop** native Wayland session works:
 > the wire protocol server, the `ewwl` client library, shared-memory
 > buffers, the software compositor and display pipeline, desktop shell and
 > resident NSH, input/IME/touch/lock handling, and the session security
@@ -31,13 +31,13 @@ Every reference below points to a real file in this repository:
 | Desktop shell, launcher, panels | [`shell.c`](../../system/xwin/apps/ewwayd/shell.c), [`panel.c`](../../system/xwin/apps/ewwayd/panel.c), [`desktop.c`](../../system/xwin/apps/ewwayd/desktop.c), [`app-registry.h`](../../system/xwin/apps/ewwayd/app-registry.h) |
 | Native display and input backend | [`native.c`](../../system/xwin/apps/ewwayd/native.c), [`input.c`](../../system/xwin/apps/ewwayd/input.c), [`touch.c`](../../system/xwin/apps/ewwayd/touch.c) |
 | Session, privilege and limits | [`wlsession.c`](../../system/xwin/apps/ewwayd/wlsession.c), [`session.c`](../../system/xwin/apps/ewwayd/session.c), [`lock.c`](../../system/xwin/apps/ewwayd/lock.c) |
-| Resident shell (P15) | [`resident.c`](../../system/xwin/apps/ewwayd/resident.c), [`resident-client.h`](../../system/xwin/apps/ewwayd/resident-client.h), [`resident-api.h`](../../system/xwin/apps/ewwayd/resident-api.h) |
+| Resident shell | [`resident.c`](../../system/xwin/apps/ewwayd/resident.c), [`resident-client.h`](../../system/xwin/apps/ewwayd/resident-client.h), [`resident-api.h`](../../system/xwin/apps/ewwayd/resident-api.h) |
 | Desktop control CLI | [`ewctl.c`](../../system/xwin/apps/ewwayd/ewctl.c), [`desktop-client.h`](../../system/xwin/apps/ewwayd/desktop-client.h) |
 | NSH native Wayland backend | [`system/xwin/apps/nsh/wayland.c`](../../system/xwin/apps/nsh/wayland.c), [`main.c`](../../system/xwin/apps/nsh/main.c) |
-| Desktop 2 applications and resources | [`daily.c`](../../system/xwin/libs/ewwl/daily.c), [`daily.h`](../../system/xwin/libs/ewwl/daily.h), [`palette.c`](../../system/xwin/libs/ewwl/palette.c), [`system/xwin/apps/online/`](../../system/xwin/apps/online/), [`system/xwin/apps/nsh/res/p11/`](../../system/xwin/apps/nsh/res/p11/) |
+| Ewok Wayland Desktop applications and resources | [`daily.c`](../../system/xwin/libs/ewwl/daily.c), [`daily.h`](../../system/xwin/libs/ewwl/daily.h), [`palette.c`](../../system/xwin/libs/ewwl/palette.c), [`system/xwin/apps/online/`](../../system/xwin/apps/online/), [`system/xwin/apps/nsh/res/`](../../system/xwin/apps/nsh/res/) |
 | Wayland init profile | [`porting.qemu/system/etc/wayland/init.rd`](../../porting.qemu/system/etc/wayland/init.rd) |
 | Build/publish and manifest verification | [`porting.qemu/system/wayland_publish.py`](../../porting.qemu/system/wayland_publish.py), [`porting.qemu/system/Makefile`](../../porting.qemu/system/Makefile) |
-| QEMU launcher and tests | [`run_wayland_desktop.py`](../../porting.qemu/run_wayland_desktop.py), [`test_wayland.py`](../../porting.qemu/test_wayland.py), [`test_wayland_p15.py`](../../porting.qemu/test_wayland_p15.py), [`test_wayland_p15_recovery.py`](../../porting.qemu/test_wayland_p15_recovery.py), [`test_wayland_p30_matrix.py`](../../porting.qemu/test_wayland_p30_matrix.py) |
+| QEMU launcher and tests | [`run_wayland_desktop.py`](../../porting.qemu/run_wayland_desktop.py), [`test_wayland.py`](../../porting.qemu/test_wayland.py), [`test_wayland_native.py`](../../porting.qemu/test_wayland_native.py), and additional `test_wayland_*.py` suites |
 | Upstream Wayland client conformance | [`system/xwin/apps/ewwayd/tests/README.md`](../../system/xwin/apps/ewwayd/tests/README.md), [`test_upstream.py`](../../system/xwin/apps/ewwayd/tests/test_upstream.py) |
 | Userland POSIX IPC backend for the unchanged kernel | [`posix_ipc.c`](../../system/basic/libc/libewoksys/ewoksys/src/posix_ipc.c), [`proc.c`](../../system/basic/libc/libewoksys/ewoksys/src/proc.c) |
 
@@ -50,7 +50,7 @@ for window policy, and **libx/libx++/Widget++** for X-style clients. That stack
 is compact and proven, but it has its own window protocol and cannot speak the
 Wayland protocol to upstream clients.
 
-**Desktop 2** adds an independent, optional native Wayland session:
+**Ewok Wayland Desktop** adds an independent, optional native Wayland session:
 
 - **Standard Wayland wire semantics.** A real Wayland server implements the
   object/revision model (`wl_display`, `wl_registry`, `wl_compositor`,
@@ -67,11 +67,11 @@ Wayland protocol to upstream clients.
   composites windows, decorations, popups, shell panels and the cursor with
   per-output damage rectangles, snapshot reuse and logical/physical scaling
   (100%/150%/200%, rotation and split logical outputs).
-- **A complete desktop shell.** Desktop 2 adds launcher/search, a three-part
+- **A complete desktop shell.** Ewok Wayland Desktop adds launcher/search, a three-part
   top bar, a dock, dynamic workspaces with smart tiling, overview, control
   centre, notifications, settings, themes, lock screen, display standby,
   clipboard/drag-and-drop, plugins, screenshots and daily applications.
-- **An optional resident NSH shell.** The P15 resident NSH worker renders the
+- **An optional resident NSH shell.** The resident NSH worker renders the
   panel/launcher/overview UI from compositor snapshots while all validation,
   hit-testing, input and fallback stay in `ewwayd`.
 - **Privilege separation and bounded resources.** `wlsession` is the only
@@ -81,7 +81,7 @@ Wayland protocol to upstream clients.
 
 ### Scope and non-goals
 
-Desktop 2 is a Wayland **protocol server + desktop environment**, not a Linux
+Ewok Wayland Desktop is a Wayland **protocol server + desktop environment**, not a Linux
 userspace distribution. It does not run Linux ELF binaries, GTK, Qt, a
 full `libwayland` toolkit or GPU Wayland protocols such as `linux-dmabuf`.
 The built-in `ewwl` client speaks the subset needed by EwokOS applications
@@ -104,7 +104,7 @@ and the conformance probe; full toolkit support requires separate ports.
   │  scene.c    window scene, decorations, clipping, composition         │
   │  wm.c/layout.c  focus, tiling, workspaces, modes, tabs               │
   │  shell.c/panel.c/desktop.c  launcher, bar, dock, settings, state     │
-  │  resident.c P15 resident NSH validation, snapshot, fallback          │
+  │  resident.c resident NSH validation, snapshot, fallback          │
   │  input.c/touch.c  seat, pointer, keyboard, IME, touch/gestures       │
   │  native.c   display outputs, scaling, damage, present, standby       │
   │  services.c / plugins.c / capture / lock / session                   │
@@ -112,7 +112,7 @@ and the conformance probe; full toolkit support requires separate ports.
           │                          │                    │
           ▼                          ▼                    ▼
   /dev/displayman → displayd    /dev/keyb0 /dev/mouse0   /apps/nsh/wlnsh
-  → fbdisplayd → ramfb/panel    evdev input drivers      --resident (P15)
+  → fbdisplayd → ramfb/panel    evdev input drivers      --resident
 ```
 
 ### 37.2.1 The desktop profile and the session process
@@ -152,7 +152,7 @@ loop:
   iterate():
     accept_one()           accept new AF_UNIX client connections
     drag_tick()            drag/drop animation
-    shell_tick()           panels, launcher, notifications, P15 resident tick
+    shell_tick()           panels, launcher, notifications, resident shell tick
     receive()              nonblocking recvmsg from every client link
     input_refresh()        pointer/keyboard/touch event delivery
     if now >= next_frame:
@@ -185,7 +185,7 @@ desktop. The native profile does not use it.
 | [`wm.c` / `layout.c`](../../system/xwin/apps/ewwayd/wm.c) | Focus/stacking, workspace assignment, smart tiling, floating/tile/scroll layouts, modal rules |
 | [`shell.c` / `panel.c`](../../system/xwin/apps/ewwayd/shell.c) | Launcher search, top bar, dock, overview, control centre, notifications, keyboard/IME, app launch |
 | [`desktop.c` / `desktop-api.h`](../../system/xwin/apps/ewwayd/desktop.c) | Versioned desktop state snapshots and control actions used by NSH, `ewctl` and tests |
-| [`resident.c` / `resident-client.h`](../../system/xwin/apps/ewwayd/resident.c) | P15 resident NSH child lifecycle, command validation, snapshot handoff, fallback |
+| [`resident.c` / `resident-client.h`](../../system/xwin/apps/ewwayd/resident.c) | Resident NSH child lifecycle, command validation, snapshot handoff, fallback |
 | [`input.c` / `touch.c`](../../system/xwin/apps/ewwayd/input.c) | evdev translation, focus/grab/seat bindings, IME/preedit/commit, touch-to-pointer emulation, gestures |
 | [`native.c`](../../system/xwin/apps/ewwayd/native.c) | Display heads, scaling/rotation/split outputs, output damage, CPU presentation, cursor/standby/input polling |
 | [`services.c`](../../system/xwin/apps/ewwayd/services.c) | Device status sampler (clock, network, battery, volume, brightness) in a helper process |
@@ -369,9 +369,8 @@ null/empty list for a full frame. The server maintains:
 If a snapshot can be reused, the server skips a full copy; a cursor move only
 saves/restores the small cursor rectangle and does not redraw the wallpaper or
 other windows. Output damage is batched; if a head is busy, it is retried
-later without overwriting an in-flight scanout buffer. `EW_P5_TRACE` logs
-`P5_FRAME`/`P5_RESOURCE` records for copying bytes, rectangle count and
-presentation timing.
+later without overwriting an in-flight scanout buffer. When trace logging is
+enabled it records copied bytes, rectangle count and presentation timing.
 
 ### 37.4.3 Scene composition and display pipeline
 
@@ -382,21 +381,21 @@ presentation timing.
    window controls;
 3. focus outline, overlays, popups/menus/tooltips and drag icons;
 4. shell panels (top bar, dock, OSD, overview, lock screen) painted by
-   `shell.c`/`panel.c`/`lock.c` or by the P15 resident NSH result;
+   `shell.c`/`panel.c`/`lock.c` or by the resident NSH result;
 5. the software cursor (kept outside the scene snapshot).
 
 `native.c` handles one or more display heads discovered through
 `/dev/displayman`:
 
-- `wayland_scale` in `/etc/display.json` selects 100%, 150% or 200%; with
-  `wayland-p12` the DPI profile drives logical size, font scale and touch
-  targets;
+- `wayland_scale` in `/etc/display.json` selects 100%, 150% or 200%; when
+  display scaling preferences are enabled the DPI profile drives logical size,
+  font scale and touch targets;
 - `rotate` rotates the output and `wayland_split=2` splits one physical
   framebuffer into two logical outputs (each exposed as a separate
   `wl_output`);
 - `display_fetch_graph()` gives the output canvas; `display_set_dirty()` +
   `display_flush()` submit dirty rectangles to `displayd`/`fbdisplayd`;
-- the compositor is **CPU software rendering** (`P20_RENDER backend=cpu`);
+- the compositor uses **CPU software rendering**;
   it never hands private desktop pixels to G2D;
 - `native_sleeping()`/standby blanks output and throttles the loop.
 
@@ -444,8 +443,8 @@ Window behaviour is implemented in `wm.c`, `layout.c` and `scene.c`:
 - launching checks for an existing window/instance, pending launch tokens,
   process PID/UUID identity and a one-time `EW_START_TOKEN`; repeated
   launches focus the existing window instead of spawning duplicates;
-- launch feedback (`SHELL_LAUNCH`, `SHELL_WINDOW`, `P11_START`, `P11_READY`)
-  and failure/retry accounting are shown in the shell;
+- launch feedback markers (`SHELL_LAUNCH`, `SHELL_WINDOW` and related readiness
+  events) and failure/retry accounting are shown in the shell;
 - the launcher searches applications, Chinese/Pinyin names, windows,
   registered commands, local files (bounded first-level home scan), recent
   documents, settings, themes, calculator expressions and plugins;
@@ -463,9 +462,9 @@ Window behaviour is implemented in `wm.c`, `layout.c` and `scene.c`:
 Dialogs and system surfaces are drawn by the compositor; native fallback
 continues to work if the NSH resident shell is disabled or fails.
 
-### 37.5.3 The P15 resident NSH shell
+### 37.5.3 The resident NSH shell
 
-P15 is an optional optimisation and shared design system: instead of the
+The resident shell is an optional optimisation and shared design system: instead of the
 compositor drawing every shell pixel in C++, a controlled `wlnsh --resident`
 worker produces the panel/launcher/overview draw list from a compositor
 snapshot.
@@ -500,12 +499,11 @@ disabling a module makes the native C++ implementation take over that area.
 - 1.5 s keepalive pulse when idle; stable operation for 60 s clears failure
   count;
 - consecutive failures retry after 250 ms/500 ms, and after the third failure
-  `resident.c` switches to native shell fallback (`P15_NATIVE reason=...`);
-- lock/standby suspends the worker; `P15_START`, `P15_READY`,
-  `P15_FRAME`, `P15_REJECT`, `P15_RESTART` log lines make the state visible to
-  tests;
+  `resident.c` switches to native shell fallback;
+- lock/standby suspends the worker; startup, ready, frame, reject and restart
+  markers are logged so tests can follow the state;
 - sender PID/uuid and buffer size/rights are checked on every delivery;
-  invalid senders receive an immediate rejected reply (`P15_REJECT`).
+  invalid senders receive an immediate rejected reply.
 
 On the unchanged kernel (`origin-kernel`/current branch), the kernel's
 `SYS_IPC_MSG` is unavailable. The resident mailbox is therefore implemented
@@ -513,7 +511,7 @@ in existing application code in
 [`resident-client.h`](../../system/xwin/apps/ewwayd/resident-client.h) and
 [`resident.c`](../../system/xwin/apps/ewwayd/resident.c): keyed SysV shared
 memory queues, local buffer handles and `shmget`/`shmat`/`shmdt`, PID/UUID
-authentication and the same borrow/reply validation. This keeps the P15
+authentication and the same borrow/reply validation. This keeps the resident-shell
 protocol semantics while using only existing kernel facilities; see
 section 37.8 for the validation workflow.
 
@@ -557,8 +555,8 @@ virtio-tablet/touch test feed):
 - touch capture/cancel, pointer ownership and shell gesture actions
   (workspace switch, overview, dock reveal) share the same action table as
   keyboard shortcuts;
-- `EW_P7_INJECT` builds can replay a recorded touch stream for tests; a
-  production compositor never exposes that injection path.
+- Dedicated test builds can replay a recorded touch stream; a production
+  compositor never exposes that injection path.
 
 `ewwl_enable_touch()` makes a client receive logical touch coordinates and
 gesture events from `ew_gesture_v1`.
@@ -583,8 +581,7 @@ The shell owns the Chinese Pinyin input method and soft keyboard:
 `lock.c` implements a shell-owned lock screen:
 
 - `Ctrl+Alt+L` locks; keyboard shortcuts, launcher, menus and desktop
-  actions are rejected while locked (`P15_LOCK_ISOLATED` on the resident
-  shell path);
+  actions are rejected while locked, including on the resident shell path;
 - the lock screen asks the session/auth service for password verification;
   failed and successful attempts are bounded and logged without printing the
   password;
@@ -611,8 +608,8 @@ dispatch, `ewctl`, and tests. Defaults include:
 | Reload shortcuts | `Ctrl+Alt+R` | Shortcut guide | `Alt+F1` |
 | Lock | `Ctrl+Alt+L` | Display standby | `Ctrl+Alt+S` |
 
-Users can edit shortcuts through `~/.config/.../keyboard.json`-style settings
-UI (`Ctrl+,`), with conflict detection: swapping two keys is allowed only if
+Users can edit shortcuts through the settings UI or a
+`keyboard.json`-style configuration file, with conflict detection: swapping two keys is allowed only if
 the final map has no duplicate chord. `Ctrl+P` in launcher toggles pin for
 the selected application; use the top-bar workspace buttons or
 `Alt+PageUp`/`Alt+PageDown` to switch workspaces.
@@ -631,13 +628,13 @@ the selected application; use the top-bar workspace buttons or
   hidden inside an X session.
 - Client code runs in separate processes and separate Wayland connections.
   The compositor never passes desktop state or private pixels to ordinary
-  clients; P15 shell state goes only to the authenticated resident child.
+  clients; resident-shell state goes only to the authenticated resident child.
 - The launcher/`ewctl` operate on app IDs and registered actions, not arbitrary
   shell command strings; file operations are bounded to the user home and
   explicit dialogs; themes accept only validated colour/style data, never
   external scripts.
-- `EW_P7_INJECT` / test touch replay exists only in dedicated test builds,
-  never in the production profile.
+- Touch replay exists only in dedicated test builds, never in the production
+  profile.
 
 ### 37.7.2 Fixed resource tables and budgets
 
@@ -659,16 +656,16 @@ timeout and its session budget is returned.
 
 ### 37.7.3 Recovery and release verification
 
-- `wlsession` can be built with the optional supervised profile (`WL_P10_BOOT`);
-  the compositor itself owns session recovery state (P10/P20) and releases
-  display state on standby/lock.
-- P15 resident failures are contained: up to two retries, then native
+- `wlsession` can be built with the optional supervised profile; the
+  compositor itself owns session recovery state and releases display state on
+  standby/lock.
+- Resident-shell failures are contained: up to two retries, then native
   desktop fallback; `ewctl module all on` re-arms after recovery; a stalled
   renderer is cancelled after the 4 s deadline without losing application
   windows.
 - `wayland_publish.py` stages and validates each published release: it builds
   a fresh rootfs with `WAYLAND=yes`, applies `etc/wayland/init.rd`, rewrites
-  the capability policy, adds P11/P12/P15/P17 selector files, checks policy
+  the capability policy, writes desktop feature selector files, checks policy
   and file inventory, creates a 1024 MiB ext3 image, and writes
   `manifest.json`. `wayland-verify` re-hashes the tree and image; updates are
   atomic pointer switches with a `previous` rollback target and prune only
@@ -676,7 +673,7 @@ timeout and its session budget is returned.
 
 ---
 
-## 37.8 Building the Desktop 2 image
+## 37.8 Building the Ewok Wayland Desktop image
 
 ### 37.8.1 Prerequisites
 
@@ -695,9 +692,10 @@ From the repository root:
 make -C porting.qemu/kernel ARCH=aarch64 PAGE_SIZE=16k QEMU_MEM=1024 -j4
 make -C porting.qemu/system ARCH=aarch64 x NSH=yes WAYLAND=yes -j4
 
-# Build a native Desktop 2 image with P11/P12/P15/P17 features enabled:
+# Build the native Ewok Wayland Desktop image. Enable the full desktop
+# option set from porting.qemu/system/Makefile for all features in this guide.
 make -C porting.qemu/system ARCH=aarch64 FS=ext3 \
-  NSH=yes P11=yes P12=yes P15=yes P17=yes wayland-sd
+  NSH=yes WAYLAND=yes wayland-sd
 
 # Verify the published tree/image manifest:
 make -C porting.qemu/system ARCH=aarch64 wayland-verify
@@ -710,16 +708,15 @@ The publish script places staged releases under
 - `porting.qemu/system/build_aarch64_wayland` → current `rootfs`
 - `porting.qemu/system/wayland_aarch64.manifest.json` → current manifest
 
-Selectors are tiny files in the rootfs: `/etc/wayland-p11`,
-`/etc/wayland-p12`, `/etc/wayland-p15`, `/etc/wayland-p17` (contents `1\n`).
-They opt into:
-- P11: daily apps/launcher integration (`notes`, `calc`, `palette`, `files`,
+The publish workflow records optional desktop capabilities through small
+selector files in `/etc/`. The complete desktop profile enables:
+- daily apps and launcher integration (`notes`, `calc`, `palette`, `files`,
   `terminal`, `settings`, `images`, `editor`, `calendar`, `network`,
   `browser`, `media`);
-- P12: DPI/scale and display preference handling;
-- P15: resident NSH shell (requires P12 and NSH=yes);
-- P17: extended shortcuts, touch/gesture interaction and IME/input modes
-  (requires P15).
+- DPI/scale and display preferences;
+- the resident NSH shell (requires display preferences and `NSH=yes`);
+- extended shortcuts, touch/gesture interaction and IME/input modes
+  (requires the resident shell).
 
 `wayland` builds the release tree without creating a disk image;
 `wayland-sd` also builds the 1024 MiB ext3 image and sets the misa home
@@ -748,7 +745,7 @@ network and no listening ports. Options:
 --kernel PATH     kernel8.img (default porting.qemu/kernel/kernel8.img)
 --image PATH      Wayland root image (default porting.qemu/system/root_aarch64_wayland.img)
 --hvf             use Apple Silicon HVF instead of TCG
---headless        wait for Desktop 2 startup markers and exit
+--headless        wait for Ewok Wayland Desktop startup markers and exit
 --timeout SEC     timeout for --headless (default 120)
 ```
 
@@ -778,13 +775,10 @@ WL_OUTPUT 0 x=0 w=2560 h=1440
 SHELL_READY 2560x1440
 EWWAYD_READY
 WL_SERVICES_READY ...
-P15_START attempt=1
-P15_READY modules=255 epoch=2
-P15_FRAME epoch=2 overlay=0 count=51 selected=0
 ```
 
-`--headless` checks for `WL_NATIVE`, `SHELL_READY`, `P15_READY`/`P15_FRAME`
-and exits; use the windowed launch to interact.
+`--headless` checks for `WL_NATIVE`, `SHELL_READY` and the resident-shell
+readiness markers, then exits; use the windowed launch to interact.
 
 ---
 
@@ -800,22 +794,16 @@ python3 -B porting.qemu/test_wayland.py --output /tmp/wayland-test
 # Native session startup/markers
 python3 -B porting.qemu/test_wayland_native.py --hvf --output /tmp/wayland-native
 
-# P15 resident shell interaction
-python3 -B porting.qemu/test_wayland_p15.py --hvf --output /tmp/p15-ui
-
-# P15 mixed native/resident ownership and recovery/lock/standby
-python3 -B porting.qemu/test_wayland_p15.py --hvf --mixed --output /tmp/p15-mixed
-python3 -B porting.qemu/test_wayland_p15_recovery.py --hvf --output /tmp/p15-recovery
-
-# Display matrix (100%/150%/200%, landscape/portrait, English/Chinese)
-python3 -B porting.qemu/test_wayland_p30_matrix.py --hvf --output /tmp/p30-matrix
+# Additional suites cover shell interaction, mixed native/resident ownership,
+# recovery, lock/standby and the display matrix. Pass the suite name, for example:
+python3 -B porting.qemu/test_wayland_<suite>.py --hvf --output /tmp/wayland-<suite>
 
 # Publish manifest and policy validation
 python3 -B porting.qemu/system/test_wayland_publish.py
 ```
 
-Additional P11–P30 suites (settings, terminal, files, editor/notes, daily
-apps, IME, lock, touch injection, performance) live under `porting.qemu/`;
+Additional suites (settings, terminal, files, editor/notes, daily apps, IME,
+lock, touch injection, performance) live under `porting.qemu/`;
 `dev-docs/Wayland-*.md` documents their acceptance history.
 
 ---
@@ -885,7 +873,7 @@ Click the right side of the top bar (or `Alt+C`) to open the control centre:
 dark/light/theme selection, volume and brightness (when the device reports
 them; unavailable devices show an explicit reason), network, workspaces
 layout, notifications, keyboard/IME, lock and standby. `Alt+N` opens the
-notification list. Settings (`Ctrl+,` or `ewctl launch settings`) manages:
+notification list. Settings (from the launcher or `ewctl launch settings`) manages:
 theme preview/apply/cancel, wallpaper, fonts, icons, top bar, dock, workspace
 layout/names, display scaling/DPI, input/shortcuts, network, power, app
 assignments, plugins, session and about. Theme previews are transactional:
@@ -923,7 +911,7 @@ ewctl action launcher              # dispatch a named shortcut action
 ewctl theme                        # current theme
 ewctl theme preview forest
 ewctl theme apply forest | theme cancel | theme reload
-ewctl modules                      # requested/active P15 modules
+ewctl modules                      # requested / active resident shell modules
 ewctl module dock off | module dock on | module all on
 ewctl layout smart | layout tile | float
 ewctl step next | step prev
@@ -989,7 +977,7 @@ main window is normally one connection.
 NSH applications target Wayland through `wlnsh` (`/apps/nsh/wlnsh path.tsx`),
 which uses the same `ewwl` library and `wl_shm` surface model. Build flags in
 `system/xwin/apps/nsh/Makefile` (`WAYLAND=yes NSH=yes`) produce `wlnsh` and the
-P11–P30 resources.
+full desktop resources.
 
 To add a built-in desktop app, add an append-only row to
 `app-registry.h`, register its executable/resources in `shell.c`, and run the
@@ -999,7 +987,7 @@ publish workflow so the manifest/policy checks include its files.
 
 ## 37.11 Summary and limits
 
-Desktop 2 is now a complete native EwokOS Wayland session with:
+Ewok Wayland Desktop is now a complete native EwokOS Wayland session with:
 
 - a standard wire-protocol server and upstream-client conformance coverage;
 - an `ewwl` client library and NSH native Wayland backend;
@@ -1008,7 +996,7 @@ Desktop 2 is now a complete native EwokOS Wayland session with:
 - a full shell: launcher/search, top bar, dock, workspaces/smart tiling,
   overview, control centre, notifications, settings, themes, lock, standby,
   capture, plugins and daily apps;
-- P15 resident NSH rendering with authenticated snapshots, strict validation
+- Resident NSH shell rendering with authenticated snapshots, strict validation
   and native fallback;
 - bounded resources and a setuid-minimal session model.
 
@@ -1018,11 +1006,11 @@ Limits to keep in mind:
   stack; GTK/Qt/toolkit ports and Linux ELF binaries are out of scope.
 - Composition is CPU software rendering; no GPU Wayland/dmabuf path is
   exposed and QEMU results are not board power/performance measurements.
-- On the unmodified upstream kernel, the POSIX IPC/Wayland transport and P15
-  resident mailbox use userland SysV shared-memory emulation (`posix_ipc.c`
+- On the unmodified upstream kernel, the POSIX IPC/Wayland transport and the
+  resident-shell mailbox use userland SysV shared-memory emulation (`posix_ipc.c`
   and `resident-client.h`/`resident.c`) instead of kernel `SYS_IPC_MSG`
   mailboxes and zero-copy loans. Semantics needed by the desktop are covered
   and bounded, but kernel-level zero-copy/region/DMA features are not.
 - A complete standalone Wayland toolkit stack, hardware touch calibration on
   every board and real-display hotplug are separate porting tasks;
-  see the P11–P30 notes under `dev-docs/` for the exact acceptance history.
+  see the feature acceptance notes under `dev-docs/` for the exact history.

@@ -1,6 +1,6 @@
-# Desktop 2 的默认终端 Foot
+# Ewok Wayland Desktop 的默认终端 Foot
 
-在 Wayland Desktop 2 按 **Alt+Enter** 或从启动器打开“终端”。
+在 Ewok Wayland Desktop 按 **Alt+Enter** 或从启动器打开“终端”。
 窗口标题为 Foot，桌面仍使用 `org.ewokos.terminal` 标识，已有固定项和快捷键继续生效。
 在已登录的 Wayland 会话中也可以运行 `/bin/foot`。需要新窗口时可运行
 `ewctl new-window terminal`。默认命令解释器为 `/bin/shell`，支持
@@ -41,10 +41,10 @@ background=182532
 
 ## 构建与兼容
 
-使用 [Desktop 2 构建流程](37-wayland.zh.md#378-构建-desktop-2-镜像)，启用
-`NSH=yes WAYLAND=yes`，在发布镜像时启用 P11、P12、P15、P17。
+使用 [Ewok Wayland Desktop 构建流程](37-wayland.zh.md#378-构建-ewok-wayland-desktop-镜像)，启用
+`NSH=yes WAYLAND=yes`，并在发布镜像时启用完整桌面功能。
 镜像包含独立的 `/bin/foot` 和 `/apps/foot/LICENSE`。
-旧镜像缺少 Foot 时仍可运行原来的 `/apps/nsh/wlnsh --p11 terminal`。
+旧镜像缺少 Foot 时仍可运行原来的 NSH 终端入口。
 如果 Foot 进程在显示窗口前失败，下一次打开会重试旧后端。
 XWin 的 xterm 和板级维护启动路径保持原样。
 
@@ -62,6 +62,4 @@ CSI/SGR 和按键映射移植到 EwokOS，使用本地的 NSH、Widget++、Wayla
 sh system/xwin/apps/foot/tests/run-vt.sh
 sh system/xwin/apps/foot/tests/keys.sh
 python3 -B porting.qemu/test_wayland_foot.py --output /tmp/foot-check
-python3 -B porting.qemu/test_wayland_p26.py --output /tmp/foot-grid
-python3 -B porting.qemu/test_wayland_p26_shell.py --output /tmp/foot-shell
 ```

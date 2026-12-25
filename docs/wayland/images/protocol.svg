@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="730" viewBox="0 0 1200 730" role="img" aria-labelledby="title desc">
+  <title id="title">Wayland wire framing and object graph in Ewok Wayland Desktop</title>
+  <desc id="desc">Requests and events use 32-bit word framing with a connection-local object id, size and opcode, and arguments. The standard Wayland globals and EwokOS extensions form the object graph.</desc>
+  <defs>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="728" rx="22" fill="#0e1b17" stroke="#2b5749" stroke-width="2"/>
+
+  <text x="40" y="48" class="sans" font-size="29" font-weight="700" fill="#f1f7f2">Wayland Protocol — Wire Framing &amp; Object Graph</text>
+  <text x="40" y="76" class="sans" font-size="14.5" fill="#91b3a5">A standard word-stream protocol with EwokOS desktop extensions, validated on every request</text>
+
+  <!-- wire frame -->
+  <text x="40" y="118" class="sans" font-size="11.5" font-weight="700" letter-spacing="2" fill="#7fa193">WIRE FRAME</text>
+
+  <rect x="60" y="132" width="200" height="58" rx="10" fill="#17332b" stroke="#4a8d76"/>
+  <text x="160" y="156" text-anchor="middle" class="mono" font-size="13" font-weight="700" fill="#f2e8cf">object_id</text>
+  <text x="160" y="176" text-anchor="middle" class="sans" font-size="11" fill="#9bb8ab">32-bit · connection-local</text>
+
+  <rect x="270" y="132" width="300" height="58" rx="10" fill="#17332b" stroke="#4a8d76"/>
+  <text x="420" y="156" text-anchor="middle" class="mono" font-size="13" font-weight="700" fill="#f2e8cf">size_words &lt;&lt; 16 | opcode</text>
+  <text x="420" y="176" text-anchor="middle" class="sans" font-size="11" fill="#9bb8ab">32-bit · includes the 2-word header</text>
+
+  <rect x="590" y="132" width="530" height="58" rx="10" fill="#1a2c24" stroke="#d2a45f" stroke-dasharray="6 5"/>
+  <text x="855" y="156" text-anchor="middle" class="mono" font-size="13" font-weight="700" fill="#f6d7a0">arguments…</text>
+  <text x="855" y="176" text-anchor="middle" class="sans" font-size="11" fill="#d9c5a3">ids · ints · fixed · strings · arrays · fds passed via SCM_RIGHTS</text>
+
+  <text x="60" y="216" class="sans" font-size="12.5" fill="#9bb8ab">Transport: <tspan class="mono" fill="#c9ddd3">AF_UNIX /tmp/wayland-0</tspan> · non-blocking <tspan class="mono" fill="#c9ddd3">recvmsg / sendmsg</tspan> · bounded per-client input/output queues and object tables.</text>
+  <text x="60" y="238" class="sans" font-size="12.5" fill="#9bb8ab">Every message length, object id, interface and opcode is checked before dispatch; a malformed or stalled client is disconnected without affecting other clients.</text>
+
+  <!-- object graph -->
+  <text x="40" y="282" class="sans" font-size="11.5" font-weight="700" letter-spacing="2" fill="#7fa193">OBJECT GRAPH</text>
+
+  <rect x="60" y="296" width="1080" height="44" rx="10" fill="#1b382f" stroke="#4e9c82"/>
+  <text x="78" y="323" class="mono" font-size="14" font-weight="700" fill="#b9f0d0">wl_display</text>
+  <text x="204" y="323" class="sans" font-size="12.5" fill="#c9ddd3">root object · <tspan class="mono">wl_registry</tspan> binds globals · request/reply and event dispatch share one server loop</text>
+
+  <line x1="300" y1="340" x2="300" y2="362" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="295,360 305,360 300,369" fill="#6db99c"/>
+  <line x1="880" y1="340" x2="880" y2="362" stroke="#6db99c" stroke-width="2"/>
+  <polygon points="875,360 885,360 880,369" fill="#6db99c"/>
+
+  <text x="60" y="384" class="sans" font-size="13.5" font-weight="700" fill="#e8f3ec">Standard Wayland globals</text>
+  <text x="620" y="384" class="sans" font-size="13.5" font-weight="700" fill="#e8f3ec">EwokOS extensions &amp; desktop helpers</text>
+
+  <!-- left cards -->
+  <rect x="60" y="398" width="160" height="86" rx="10" fill="#17332b" stroke="#356a57"/>
+  <text x="73" y="420" class="mono" font-size="12" font-weight="700" fill="#f2e8cf">wl_compositor</text>
+  <text x="73" y="441" class="mono" font-size="11" fill="#a8c5b7">wl_surface</text>
+  <text x="73" y="458" class="sans" font-size="10.5" fill="#8fb0a2">wl_region · attach / commit</text>
+  <text x="73" y="474" class="sans" font-size="10.5" fill="#8fb0a2">damage · frame callback</text>
+
+  <rect x="238" y="398" width="160" height="86" rx="10" fill="#17332b" stroke="#356a57"/>
+  <text x="251" y="420" class="mono" font-size="12" font-weight="700" fill="#f2e8cf">wl_shm</text>
+  <text x="251" y="441" class="mono" font-size="11" fill="#a8c5b7">wl_shm_pool</text>
+  <text x="251" y="458" class="sans" font-size="10.5" fill="#8fb0a2">wl_buffer · release</text>
+  <text x="251" y="474" class="sans" font-size="10.5" fill="#8fb0a2">pixel pool / memfd fd</text>
+
+  <rect x="416" y="398" width="160" height="86" rx="10" fill="#17332b" stroke="#356a57"/>
+  <text x="429" y="420" class="mono" font-size="12" font-weight="700" fill="#f2e8cf">xdg_wm_base</text>
+  <text x="429" y="441" class="mono" font-size="11" fill="#a8c5b7">xdg_surface</text>
+  <text x="429" y="458" class="sans" font-size="10.5" fill="#8fb0a2">xdg_toplevel</text>
+  <text x="429" y="474" class="sans" font-size="10.5" fill="#8fb0a2">role · configure · close</text>
+
+  <rect x="60" y="496" width="160" height="86" rx="10" fill="#17332b" stroke="#356a57"/>
+  <text x="73" y="518" class="mono" font-size="12" font-weight="700" fill="#f2e8cf">wl_output</text>
+  <text x="73" y="539" class="sans" font-size="10.5" fill="#8fb0a2">logical / physical geometry</text>
+  <text x="73" y="556" class="sans" font-size="10.5" fill="#8fb0a2">scale 100 / 150 / 200 %</text>
+  <text x="73" y="572" class="sans" font-size="10.5" fill="#8fb0a2">rotation · split outputs</text>
+
+  <rect x="238" y="496" width="160" height="86" rx="10" fill="#17332b" stroke="#356a57"/>
+  <text x="251" y="518" class="mono" font-size="12" font-weight="700" fill="#f2e8cf">wl_seat</text>
+  <text x="251" y="539" class="mono" font-size="11" fill="#a8c5b7">wl_pointer · wl_keyboard</text>
+  <text x="251" y="556" class="mono" font-size="11" fill="#a8c5b7">wl_touch</text>
+  <text x="251" y="572" class="sans" font-size="10.5" fill="#8fb0a2">capabilities · focus · keymap</text>
+
+  <rect x="416" y="496" width="160" height="86" rx="10" fill="#17332b" stroke="#356a57"/>
+  <text x="429" y="518" class="mono" font-size="12" font-weight="700" fill="#f2e8cf">data_device</text>
+  <text x="429" y="539" class="sans" font-size="10.5" fill="#8fb0a2">wl_data_device_manager</text>
+  <text x="429" y="556" class="sans" font-size="10.5" fill="#8fb0a2">clipboard · drag &amp; drop</text>
+  <text x="429" y="572" class="sans" font-size="10.5" fill="#8fb0a2">selection offers</text>
+
+  <!-- right cards -->
+  <rect x="620" y="398" width="250" height="76" rx="10" fill="#1b382f" stroke="#d2a45f" stroke-width="1.2"/>
+  <text x="634" y="420" class="mono" font-size="12" font-weight="700" fill="#f6d7a0">ew_window_v1</text>
+  <text x="634" y="441" class="sans" font-size="10.8" fill="#c9b89a">window role · state · bounds</text>
+  <text x="634" y="458" class="sans" font-size="10.8" fill="#c9b89a">focus · workspaces · tiling metadata</text>
+
+  <rect x="890" y="398" width="250" height="76" rx="10" fill="#1b382f" stroke="#d2a45f" stroke-width="1.2"/>
+  <text x="904" y="420" class="mono" font-size="12" font-weight="700" fill="#f6d7a0">ew_text_v1</text>
+  <text x="904" y="441" class="sans" font-size="10.8" fill="#c9b89a">IME / text input · Unicode commit</text>
+  <text x="904" y="458" class="sans" font-size="10.8" fill="#c9b89a">composition · candidate list</text>
+
+  <rect x="620" y="486" width="250" height="76" rx="10" fill="#1b382f" stroke="#d2a45f" stroke-width="1.2"/>
+  <text x="634" y="508" class="mono" font-size="12" font-weight="700" fill="#f6d7a0">ew_input_v1</text>
+  <text x="634" y="529" class="sans" font-size="10.8" fill="#c9b89a">keyboard mode · soft keyboard</text>
+  <text x="634" y="546" class="sans" font-size="10.8" fill="#c9b89a">desktop / tablet / hybrid hints</text>
+
+  <rect x="890" y="486" width="250" height="76" rx="10" fill="#1b382f" stroke="#d2a45f" stroke-width="1.2"/>
+  <text x="904" y="508" class="mono" font-size="12" font-weight="700" fill="#f6d7a0">ew_gesture_v1</text>
+  <text x="904" y="529" class="sans" font-size="10.8" fill="#c9b89a">touch gestures · swipe / drag</text>
+  <text x="904" y="546" class="sans" font-size="10.8" fill="#c9b89a">edges · workspace navigation</text>
+
+  <rect x="620" y="574" width="250" height="76" rx="10" fill="#1b382f" stroke="#d2a45f" stroke-width="1.2"/>
+  <text x="634" y="596" class="mono" font-size="12" font-weight="700" fill="#f6d7a0">wl_callback</text>
+  <text x="634" y="617" class="sans" font-size="10.8" fill="#c9b89a">frame pacing · done events</text>
+  <text x="634" y="634" class="sans" font-size="10.8" fill="#c9b89a">one outstanding frame per surface</text>
+
+  <rect x="890" y="574" width="250" height="76" rx="10" fill="#1b382f" stroke="#d2a45f" stroke-width="1.2"/>
+  <text x="904" y="596" class="mono" font-size="12" font-weight="700" fill="#f6d7a0">wl_buffer.release</text>
+  <text x="904" y="617" class="sans" font-size="10.8" fill="#c9b89a">buffer recycling after composition</text>
+  <text x="904" y="634" class="sans" font-size="10.8" fill="#c9b89a">bounded buffers · timeouts</text>
+
+  <text x="60" y="704" class="sans" font-size="12" fill="#7fa193">Protocol subset: Wayland core plus EwokOS desktop extensions · upstream libwayland-client 1.23.1 conformance probe · no GTK/Qt toolkit layer</text>
+</svg>

@@ -590,6 +590,7 @@ QEMU_HOSTFWD='hostfwd=tcp:127.0.0.1:2022-:22' make run
 
 ## 文档
 
+- [Ewok Wayland Desktop](docs/wayland/README.zh.md) ([English](docs/wayland/README.md)) —— EwokOS 原生 Wayland 桌面的架构设计、实现方式与完整使用说明，含 SVG 架构图和 QEMU 截图
 - wiki 章节 [29 KUDA 上的 PyTorch](docs/wiki/29-pytorch.zh.md) —— KUDA 计算层上的 PyTorch 兼容推理子集重大节点
 - wiki 章节 [30 KUDA 上的 vLLM](docs/wiki/30-vllm.zh.md) —— vLLM 兼容推理服务子集重大节点：微内核上的 continuous batching、paged KV cache 与 OpenAI 兼容 HTTP 服务器
 - wiki 章节 [31 kudacc：全自研的跨平台 CUDA 编译器](docs/wiki/31-kudacc.zh.md) —— 一份 CUDA 源码到 sm_87 + Adreno 690 + V3D 7.1 + RV64+RVV/IME2 二进制，无需 NVIDIA 工具链；GA10B 板级验证的算子逐位对拍，raspi5 板级验证的 `ops.v3d`（selftest 0 FAIL / 504 PASS，q6k pad 重排 decode +38%），RV 路径经 QEMU 与 K3 板级验证
