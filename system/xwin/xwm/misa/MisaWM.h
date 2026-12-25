@@ -32,6 +32,11 @@ class MisaWM : public XWM {
 	  fresh backdrop. Returns true when at least one pixel was refreshed.*/
 	bool decontam(graph_t* sharp, graph_t* pred, graph_t* desktop_g, xinfo_t* info,
 			int gx, int gy, int gw, int gh, uint32_t tint);
+	/*height of the backdrop region the glass actually reads: the title strip
+	  plus blur bleed for a thin frame edge without client-area glass, the
+	  whole window otherwise. EVERY ensureFrost branch must maintain exactly
+	  this height, so no path ever copies/blurs unread interior rows*/
+	int frostMaintH(xinfo_t* info, int fh);
 	/*(re)build frostCache from the real backdrop behind the window*/
 	void ensureFrost(graph_t* desktop_g, xinfo_t* info);
 	/*blit the cached frost into frame_g at (gx,gy,gw,gh) and wash it with a
