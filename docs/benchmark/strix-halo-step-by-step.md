@@ -446,9 +446,11 @@ greedy on prompt `Count`, with coherent output (`ing the number of times a
 word appears in a text can be a useful task, ...`). `enforce_eager=True`
 gives 85.6 tok/s. The vLLM GGUF plugin path (`quantization="gguf"`) ran at
 28.6 tok/s but produced degraded text, so it is excluded; the valid Linux
-baseline is **90.1 tok/s**. The PyPI SGLang 0.5.10.post1 wheel imports but
-cannot start on gfx1151 because it requires the CUDA-built `sgl_kernel`
-extension (no ROCm wheel). The EwokOS SGLang subset, in contrast, runs on
+baseline is **90.1 tok/s**. The PyPI SGLang 0.5.10.post1 wheel (tested
+2026-12-24) imports but cannot start on gfx1151 because it requires the
+CUDA-built `sgl_kernel` extension (no ROCm wheel); upstream also ships
+`rocm/sgl-dev:*-gfx1151*` container images, a channel that bypasses wheels
+entirely (not yet tested on this board). The EwokOS SGLang subset, in contrast, runs on
 this board's real GPU with the GUI live (6.7).
 
 The GGUF-to-HF conversion must undo llama.cpp's interleaved-RoPE row
@@ -482,6 +484,11 @@ on the board with the same 120-token greedy `Count` run:
   pp2 449-461 tok/s and **tg120 244.50-244.83 tok/s** (threads 6/8/16/32,
   `RADV_PERFTEST=nogttspill`; stable within ±0.15). This is the highest
   measured Linux decode on the same weights and quantization.
+- Pending comparison: the official `rocm/sgl-dev:*-gfx1151*` image with
+  `--attention-backend triton`, same greedy 120-token `Count` prompt, as a
+  second Linux-side engine baseline (a more meaningful comparison than the
+  90 tok/s vLLM; not yet tested on this board, excluded from current
+  conclusions).
 - The current `/proc/cmdline` has no `amd_iommu=off`; online reports
   <2% tg / ~6% memory-read impact for that reboot-level change, not
   applied here.
@@ -499,9 +506,10 @@ daemon: `libs/kuda` builds a second backend variant with
 `make KUDA_BACKEND=backend_g2d` (`src/backend_g2d.c`) that dispatches through
 g2dd's CL channel via the `G2D_DEV_CNTL_CL_DISPATCH_KARG` verb instead of
 re-initializing the hardware. Compute and rendering share the MES queue
-g2dd owns from boot; `kuMemAlloc` returns client shm VAs, the backend
-translates them to physical pool addresses before dispatch, and the daemon
-maps the physical bases into the GART. Fence waits park on the timer, so an
+g2dd owns from boot; `kuMemAlloc` returns client VAs backed by the kernel's
+`sys_dma` pool (`dma_alloc`), the backend resolves them to physical bases
+before dispatch, and the daemon maps the physical bases into the GART.
+Fence waits park on the timer, so an
 idle g2dd stays at ~0% CPU.
 
 Build/run:
@@ -522,6 +530,26 @@ idle):
   `Ran 39 tests in 0.939s OK`.
 - g2dd before and after compute: 0% CPU, 3 threads, sleeping — no load
   regression from the compute path.
+
+Follow-up round — end-to-end `generate` is now verified on the same board.
+The vLLM/SGLang loader streams GGUF weights into device-only torch
+storages (chunked `torch._kuda_upload_at`) and keeps the KV cache and
+rope tables on device (`zeros_device`); `backend_g2d`'s device memory
+moved from the GUI's shm window to the kernel's `sys_dma` pool
+(`dma_alloc`, capacity = `kernel.conf contig_phy_range`, 8G on this board,
+raisable toward board RAM for much larger models). A real ~800 MB
+Llama-3.2-1B GGUF (`/llama.gguf`) loads in ~28 s and greedy decode of
+`Count` matches the §6.5 Linux vLLM reference;
+`sglang.launch_server --model-path /llama.gguf --device cuda` serves it
+over HTTP: `/health`, `/get_model_info` and `/generate` verified
+host→board, a 24-token `/generate` returns the reference continuation
+exactly, and three consecutive requests return identical text. The
+python3 process stays at 43 MB heap / 2 MB shm — the ~1.1 GB of
+weights+KV+rope all live in sys_dma — with the GUI alive throughout.
+Artifacts for this round: `_torch.so` md5
+`03d77894affecab954de0df4ef539350`, `vllm/model_executor/loader.py` md5
+`58b70ff9cc6fe4656c2b10724bc8bd56` (maps llama.cpp's standard
+`attn_output.weight` GGUF spelling alongside the older `attn_o.weight`).
 
 MES accepts one queue setup per boot: swapping the g2dd binary requires a
 reboot, not a hot restart. Artifacts for this verification: `g2dd` md5

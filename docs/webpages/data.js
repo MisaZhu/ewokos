@@ -269,7 +269,7 @@ window.KUDA_MAP = {
       image: "images/ryzen-ai.png",
       kuda:   { supported: true, text: "BSP: gfx1151 compute channel" },
       kudacc: { supported: true, text: "backend amdgpu -> ops.gfx1151" },
-      measured: "Llama-3.2-1B Q4_K_M decode 81.5 tok/s (fused Q4K, 1 GiB GART); kuda_op_check all PASS.",
+      measured: "Llama-3.2-1B Q4_K_M decode 81.5 tok/s (fused Q4K, 1 GiB GART); kuda_op_check all PASS. SGLang serves a device-resident 1B GGUF over HTTP with the GUI live (sys_dma device memory, 43 MB python heap).",
       article: "kuda-amd"
     }
   ],
@@ -293,7 +293,7 @@ window.KUDA_MAP = {
       { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the six BSPs.",       foot: "the floor everything else stands on" },
       { path: "projects/kudacc", name: "kudacc",  desc: "Retargetable CUDA compiler: one .cu to five images, packed into kfatbin.",            foot: "nv · qc · v3d · rv · amdgpu" },
       { path: "projects/llm",    name: "llm",     desc: "Hand-written GGUF inference; CLI plus llm_server with an OpenAI-compatible API.",     foot: "10 arch traits: llama / qwen / gemma / phi3 families" },
-      { path: "projects/PyTorch",name: "PyTorch", desc: "A torch subset: tensors, matmul, norms, nn; device \"kuda\" (\"cuda\" aliases it).",  foot: "q4_k / q6_k weights via KUDA GEMV" },
+      { path: "projects/PyTorch",name: "PyTorch", desc: "A torch subset: tensors, matmul, norms, nn; device \"kuda\" (\"cuda\" aliases it).",  foot: "q4_k / q6_k weights via KUDA GEMV · device-only storages for device-resident models" },
       { path: "projects/vLLM",   name: "vLLM",    desc: "A serving subset: continuous batching, paged KV, prefix cache, OpenAI HTTP server.",  foot: "7 dense archs (llama → gemma2 / phi3) on the torch subset" },
       { path: "projects/SGLang", name: "SGLang",  desc: "RadixAttention serving: page-granular radix KV cache, cache-aware LPM scheduler, native /generate + OpenAI routes.", foot: "pure Python importing vLLM — no C module of its own" }
     ]

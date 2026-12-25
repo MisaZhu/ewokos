@@ -362,9 +362,14 @@ KUDA 后端。板子带 GUI 启动，`g2dd` 已持有 MES compute 队列；MES �
   （[`bsp_cl_dispatch_karg`](../../hardwares/amd/strix.halo/system/libs/bsp/src/bsp_cl.c)）
   把指针基址映射进 GPU 的 GART，并在共享 CP ring 上发射——与 GUI 的
   2D/3D 工作同一条 ring。
-- **客户端 VA，物理地址发射。** `kuMemAlloc` 返回客户端 shm VA（零拷贝
-  池）。torch 子集把原始 dptr 直接填进 kernel 指针参数，因此后端的发射
-  路径先经池表把 VA→物理转换后再发送；daemon 映射的是*物理*基址。漏掉
+- **客户端 VA，物理地址发射。** `kuMemAlloc` 返回由内核 **`sys_dma`
+  池**（`dma_alloc`）支撑的客户端 VA：≥1MB 的分配独占一段物理连续
+  run，小分配共享 32MB 的 dma bump 池，最后一个切片释放时整池归还
+  内核。这块内存在 GUI 的 shm 窗口之外，容量即 `kernel.conf
+  contig_phy_range` 跨度（经 `sys_get_sys_info` 运行时查询，可上调至
+  接近板载 RAM）—— 足以承载设备常驻的多 GB 模型。torch 子集把原始
+  dptr 直接填进 kernel 指针参数，因此后端的发射路径先经自身的分配表
+  把每个指针解析到物理基址后再发送；daemon 映射的是*物理*基址。漏掉
   这步转换会让 shader 读到垃圾并卡死队列。
 - **算子镜像。** `ops.gfx1151` 由 kudacc 的 AMDGPU 目标从共享
   `ops_all.cu` 编译（[31](31-kudacc.zh.md)）；BSP 解析与 native `llm`
@@ -377,7 +382,10 @@ KUDA 后端。板子带 GUI 启动，`g2dd` 已持有 MES compute 队列；MES �
 （ones(256)² = 256；arange(4)² 与纯 Python 参考一致），SGLang 子集
 39 用例套件在真实 GPU 上 0.94s 通过（设备名
 `AMD Radeon 8060S (gfx1151, Strix Halo)`），期间 `g2dd` 空闲 0% CPU、
-窗口系统持续渲染（[34](34-sglang.zh.md)）。
+窗口系统持续渲染（[34](34-sglang.zh.md)）。vLLM/SGLang 子集还把真实的
+~800MB Llama-3.2-1B GGUF 完整设备常驻在这块 `sys_dma` 内存里 —— 权重、
+KV cache 与 rope 表全程不进进程堆（python3 堆 43MB）—— 并从板上经
+HTTP 对外服务（[30](30-vllm.zh.md)、[34](34-sglang.zh.md)）。
 
 ## 28.7 动手试试
 

@@ -17,7 +17,8 @@ aarch64 guest 与 8gen3 真机（骁龙 8 Gen 3，Adreno 690）上验证 ——
 单元套件与宿主→guest/真机 HTTP 全绿 —— 并在 AMD Strix Halo
 （Radeon 8060S，gfx1151）上以**真实 GPU** 验证：BSP 链接的
 `_torch.so` 经 `TORCH_KUDA_IMAGE`、走 g2dd CL 通道派发，GUI 持续
-渲染。8gen3 的真机构建链接与 QEMU 相同的可移植 KUDA CPU 模拟后端，
+渲染 —— 包括一个设备常驻的 1B GGUF 经 HTTP 端到端对外服务。8gen3 的
+真机构建链接与 QEMU 相同的可移植 KUDA CPU 模拟后端，
 因此该验证覆盖的是真实硬件上的服务面；Adreno BSP 算子镜像仍是
 那里 native `llm`/kudacc 栈的计算路径。
 
@@ -129,7 +130,7 @@ python3 -m sglang.launch_server --model-path MODEL --host 0.0.0.0 --port 30000
   复用 + flush_cache + input_ids + 累积 SSE、OpenAI models/chat/
   completions 非流式 + SSE、usage 算术、400/404 处理、并发 batching
   （16 项检查）。
-- **vLLM 回归**：底层 vLLM 子集的 67 用例套件保持全绿（顺带修复了
+- **vLLM 回归**：底层 vLLM 子集的 82 用例宿主套件保持全绿（顺带修复了
   `fence.cu` / `q46k_gemv.cu` 里两个既有的 KUDA CPU-sim 守卫 bug）。
 - **Guest（QEMU virt，aarch64）**：`/data/test/sglang/run_all.py`
   在进程内跑同样 39 用例 —— cpu 与 kuda 上 `Ran 39 tests ... OK`；
@@ -160,6 +161,17 @@ python3 -m sglang.launch_server --model-path MODEL --host 0.0.0.0 --port 30000
   另行核对（ones(256)² = 256 精确，arange(4)² 与纯 Python 参考一致）。
   跑前跑后 `g2dd` 空闲 0% CPU，窗口系统全程持续渲染
   （[28.6](28-kuda.zh.md)）。
+- **设备常驻 1B 端到端（同一块板）**：`sglang.Engine` 以 `--device cuda`
+  把真实的 ~800MB GGUF（Llama-3.2-1B，`/llama.gguf`）完整装入内核的
+  `sys_dma` 设备内存 —— 权重、KV cache 与 rope 表全程不进进程堆，由
+  vLLM 子集的分块设备 loader 流式上传（[30.2](30-vllm.zh.md)）。模型
+  加载约 28s；离线 greedy decode "Count" prompt 与原生 Linux vLLM 参照
+  一致（generate 2.78s）。随后 `python3 -m sglang.launch_server
+  --model-path /llama.gguf --device cuda` 经网络对外服务同一模型：
+  `/health`、`/get_model_info`、`/generate` 以宿主→真机方式验证 ——
+  24 token 的 `/generate` 与参照续写逐字一致，连续三次请求返回相同
+  文本（设备内存回收稳定），python3 进程保持 43MB 堆 / 2MB shm，
+  GUI 全程存活。
 
 Guest 回环 HTTP *客户端*受 EwokOS TCP 栈限制，因此 guest 侧服务器验证
 与 vLLM 子集一样采用宿主→guest；服务器通过跳过不支持的

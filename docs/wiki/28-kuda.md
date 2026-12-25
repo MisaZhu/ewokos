@@ -411,12 +411,19 @@ CL transport (selected with `make KUDA_BACKEND=backend_g2d`; the default
   ([`bsp_cl_dispatch_karg`](../../hardwares/amd/strix.halo/system/libs/bsp/src/bsp_cl.c))
   maps the pointer bases into the GPU's GART and launches on the shared
   CP ring — the same ring the GUI's 2D/3D work uses.
-- **Client VAs, physical launches.** `kuMemAlloc` returns a client-side
-  shm VA (zero-copy pool). The torch subset fills kernel pointer
-  parameters with that raw dptr, so the backend's launch path translates
-  VA→physical through the pool table before sending; the daemon maps
-  *physical* bases. Skipping this translation makes the shader read
-  garbage and wedges the queue.
+- **Client VAs, physical launches.** `kuMemAlloc` returns a client VA
+  backed by the kernel's **`sys_dma` pool** (`dma_alloc`): allocations
+  ≥1 MB get a dedicated physically-contiguous run, smaller ones share
+  32 MB dma-backed bump pools that are returned to the kernel when the
+  last slice frees. This memory lives outside the GUI's shm window, and
+  its capacity is the `kernel.conf contig_phy_range` span (queried at
+  runtime via `sys_get_sys_info`, raisable toward board RAM) — large
+  enough for device-resident multi-GB models. The torch subset fills
+  kernel pointer parameters with that raw dptr, so the backend's launch
+  path resolves each pointer to its physical base through its
+  allocation table before sending; the daemon maps *physical* bases.
+  Skipping this translation makes the shader read garbage and wedges
+  the queue.
 - **Operator image.** `ops.gfx1151` is compiled by kudacc's AMDGPU
   target from the shared `ops_all.cu` ([31](31-kudacc.md)); the BSP
   parses the same record format as the native `llm` path.
@@ -431,7 +438,11 @@ CL transport (selected with `make KUDA_BACKEND=backend_g2d`; the default
 pure-Python reference), and the SGLang subset's 39-case suite passes in
 0.94 s on the real GPU (device `AMD Radeon 8060S (gfx1151, Strix Halo)`)
 while `g2dd` idles at 0% CPU and the window system keeps rendering
-([34](34-sglang.md)).
+([34](34-sglang.md)). The vLLM/SGLang subsets also run a real ~800 MB
+Llama-3.2-1B GGUF fully device-resident in this `sys_dma` memory —
+weights, KV cache and rope tables stay out of the process heap
+(python3 heap 43 MB) — served over HTTP from the board
+([30](30-vllm.md), [34](34-sglang.md)).
 
 ## 28.7 Trying it
 
