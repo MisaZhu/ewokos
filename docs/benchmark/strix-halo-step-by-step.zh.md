@@ -405,7 +405,8 @@ vLLM 0.35.0+rocm101、torch 2.13.0+rocm10.1.0）上，用转换后的 bf16 HF �
 `enforce_eager=True` 为 85.6 tok/s；vLLM GGUF 插件路径
 （`quantization="gguf"`）仅 28.6 tok/s 且输出退化，不计入，因此 Linux 最佳
 基准为 **90.1 tok/s**。PyPI 的 SGLang 0.5.10.post1 可导入但无法在 gfx1151
-启动，因为依赖 CUDA 编译的 `sgl_kernel` 扩展（无 ROCm wheel）。
+启动，因为依赖 CUDA 编译的 `sgl_kernel` 扩展（无 ROCm wheel）。相比之下，
+EwokOS 的 SGLang 子集已在本板真 GPU 上运行且 GUI 保持存活（6.7）。
 
 GGUF 转 HF 时必须撤销 llama.cpp 对 `attn_q`/`attn_k` 的交错 RoPE 行排列
 （`reshape(nh, head_dim/2, 2, in)` 后 `transpose(0,2,1,3)`），否则即使形状正确
@@ -444,6 +445,38 @@ Linux vLLM 最佳为 90.4 tok/s（kllm 预热 247.3 tok/s 为其 2.735 倍），
 跨引擎平台实测最佳为 llama.cpp Vulkan **244.8 tok/s**；kllm 预热
 247.3 tok/s 为其 **1.010 倍**，kudacc 超过平台最佳的目标已达成。
 
+### 6.7 GUI 共存下的框架栈：g2dd 传输 KUDA
+
+上文的原生 `llm`/kllm 独占打开 GPU（测试 init 不启动 `g2dd`）。
+PyTorch/vLLM/SGLang 框架栈则改走 GUI 守护进程：`libs/kuda` 用
+`make KUDA_BACKEND=backend_g2d`（`src/backend_g2d.c`）构建第二个后端
+变体，通过 `G2D_DEV_CNTL_CL_DISPATCH_KARG` 动词经 g2dd 的 CL 通道派发，
+不再重新初始化硬件。计算与渲染共享 g2dd 从启动起持有的 MES 队列；
+`kuMemAlloc` 返回客户端 shm 虚拟地址，后端在派发前翻译为物理池地址，
+守护进程把物理基址映射进 GART。fence 等待挂在定时器上，空闲 g2dd 保持
+约 0% CPU。
+
+构建/运行：
+
+- `make -C hardwares/amd/strix.halo/system/libs/kuda KUDA_BACKEND=backend_g2d`
+  产出的 `libkudabsp.a` 会把 `_torch` 从可移植 CPU 模拟运行时切换到真实
+  硬件派发（`projects/Python/3.12/Makefile` 在链接期按能力探测；无 BSP
+  的构建不受影响）。
+- 客户机通过 `TORCH_KUDA_IMAGE` 加载同一份 `/lib/kuda/ops.gfx1151`
+  镜像；小规模逐元素算子仍走 CPU 快路径。
+
+板级验证（GUI 存活，xserverd 运行中，32 核全部 93-99% 空闲）：
+
+- torch 报告设备 `AMD Radeon 8060S (gfx1151, Strix Halo)`；ones(256)
+  矩阵乘精确（min=max=256），5 次 matmul-256 共 0.084 s。
+- SGLang 子集 39 用例套件在真 GPU 上通过：`Ran 39 tests in 0.939s OK`。
+- 计算前后 g2dd 均为 0% CPU、3 线程、休眠态——计算路径无负载回归。
+
+MES 每次启动只接受一次队列建立：更换 g2dd 二进制需要重启，不能热重启。
+本次验证产物：`g2dd` md5 `23b5880ee8ed3522dfebb6a3eb5572b2`、
+`_torch.so` md5 `5acd11f5075dc48c89ceb83adc6f519f`、`ops.gfx1151` md5
+`fb2b73e91ba891a32d8147ab1264a244`。
+
 ## 7. 产物与验证
 
 - 每个性能数字都要同时记录 `kernel.elf`、`initramfs.img`、`root_x86.img`
@@ -466,7 +499,9 @@ Linux vLLM 最佳为 90.4 tok/s（kllm 预热 247.3 tok/s 为其 2.735 倍），
 ### 8.2 GPU 初始化
 
 - `MES set_hw_rsrc failed` 或 `kiq timeout`：本次启动已经冷初始化过 GPU。
-  每个启动只跑一个 LLM/测试进程，切换配置要重启。
+  独占直连路径（`backend`）每个启动只跑一个 LLM/测试进程，切换配置要
+  重启；g2dd 传输后端（6.7）由 g2dd 持有冷初始化，计算客户端可自由
+  来去——但更换 g2dd 二进制本身仍需重启。
 - `set_resources ok=0` 是该固件的已知非致命结果。
 - 映射大量张量后失败：检查 GART 容量、`GART_FRAG` 与其他 GPU 客户端映射。
 
@@ -488,5 +523,6 @@ Linux vLLM 最佳为 90.4 tok/s（kllm 预热 247.3 tok/s 为其 2.735 倍），
 ## 参考
 
 - 本机目录下的 `README.md`。
+- `docs/wiki/28-kuda.zh.md` §28.6（g2dd 传输 KUDA 路径详解）。
 - `docs/benchmark/q8b-kuda-step-by-step.zh.md`（Q8B 同结构文档）。
 - `docs/benchmark/orin-nano-step-by-step.zh.md`（Orin Nano 同结构文档）。

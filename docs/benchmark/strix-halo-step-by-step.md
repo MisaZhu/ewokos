@@ -448,13 +448,14 @@ gives 85.6 tok/s. The vLLM GGUF plugin path (`quantization="gguf"`) ran at
 28.6 tok/s but produced degraded text, so it is excluded; the valid Linux
 baseline is **90.1 tok/s**. The PyPI SGLang 0.5.10.post1 wheel imports but
 cannot start on gfx1151 because it requires the CUDA-built `sgl_kernel`
-extension (no ROCm wheel).
+extension (no ROCm wheel). The EwokOS SGLang subset, in contrast, runs on
+this board's real GPU with the GUI live (6.7).
 
 The GGUF-to-HF conversion must undo llama.cpp's interleaved-RoPE row
 permutation for `attn_q`/`attn_k` (`reshape(nh, head_dim/2, 2, in)`,
 `transpose(0,2,1,3)`), otherwise the text degrades despite correct tensor
 shapes; after this fix vLLM and kllm produce the same output. kllm on
-kllm on EwokOS at 247.3 tok/s warmed is **2.73-2.75x** this vLLM metric.
+EwokOS at 247.3 tok/s warmed is **2.73-2.75x** this vLLM metric.
 
 ### 6.6 Online tuning audit and platform ceiling
 
@@ -490,6 +491,44 @@ the measured platform best across engines is llama.cpp Vulkan **244.8
 tok/s**; kllm at 247.3 tok/s warmed is **1.010x** that platform ceiling, so
 the kudacc target is exceeded.
 
+### 6.7 Framework stack with the GUI live: g2dd-transport KUDA
+
+The native `llm`/kllm runs above open the GPU exclusively (test init without
+`g2dd`). The PyTorch/vLLM/SGLang framework stack instead rides the GUI
+daemon: `libs/kuda` builds a second backend variant with
+`make KUDA_BACKEND=backend_g2d` (`src/backend_g2d.c`) that dispatches through
+g2dd's CL channel via the `G2D_DEV_CNTL_CL_DISPATCH_KARG` verb instead of
+re-initializing the hardware. Compute and rendering share the MES queue
+g2dd owns from boot; `kuMemAlloc` returns client shm VAs, the backend
+translates them to physical pool addresses before dispatch, and the daemon
+maps the physical bases into the GART. Fence waits park on the timer, so an
+idle g2dd stays at ~0% CPU.
+
+Build/run:
+
+- `make -C hardwares/amd/strix.halo/system/libs/kuda KUDA_BACKEND=backend_g2d`
+  stages a `libkudabsp.a` that switches `_torch` from the portable CPU-sim
+  runtime to real hardware dispatch (capability-probed at link time in
+  `projects/Python/3.12/Makefile`; BSP-less builds are unaffected).
+- The guest loads the same `/lib/kuda/ops.gfx1151` image through
+  `TORCH_KUDA_IMAGE`; small elementwise ops stay on the CPU fast path.
+
+Board-verified with the GUI live (xserverd running, all 32 cores 93-99%
+idle):
+
+- torch reports device `AMD Radeon 8060S (gfx1151, Strix Halo)`;
+  ones(256) matmul is exact (min=max=256) and 5x matmul-256 runs in 0.084 s.
+- The SGLang subset's 39-case suite passes on the real GPU:
+  `Ran 39 tests in 0.939s OK`.
+- g2dd before and after compute: 0% CPU, 3 threads, sleeping — no load
+  regression from the compute path.
+
+MES accepts one queue setup per boot: swapping the g2dd binary requires a
+reboot, not a hot restart. Artifacts for this verification: `g2dd` md5
+`23b5880ee8ed3522dfebb6a3eb5572b2`, `_torch.so` md5
+`5acd11f5075dc48c89ceb83adc6f519f`, `ops.gfx1151` md5
+`fb2b73e91ba891a32d8147ab1264a244`.
+
 ## 7. Artifacts and verification
 
 - Keep the exact `kernel.elf`, `initramfs.img`, `root_x86.img` and
@@ -515,8 +554,10 @@ the kudacc target is exceeded.
 ### 8.2 GPU init
 
 - `MES set_hw_rsrc failed` or `kiq timeout`: the GPU was already cold-started
-  once in this boot. Run one LLM/test process per boot and reboot between
-  configurations.
+  once in this boot. On the exclusive direct path (`backend`), run one
+  LLM/test process per boot and reboot between configurations. With the
+  g2dd-transport backend (6.7), g2dd owns the cold init and compute clients
+  come and go freely — but swapping the g2dd binary itself needs a reboot.
 - `set_resources ok=0` is expected on this firmware and is non-fatal.
 - Map failures after many tensors: check GART capacity, `GART_FRAG` and that
   no other GPU client holds mappings.
@@ -542,5 +583,6 @@ the kudacc target is exceeded.
 ## References
 
 - `README.md` in this machine directory.
+- `docs/wiki/28-kuda.md` §28.6 (the g2dd-transport KUDA path in depth).
 - `docs/benchmark/q8b-kuda-step-by-step.md` (same structure for Q8B).
 - `docs/benchmark/orin-nano-step-by-step.md` (same structure for Orin Nano).
