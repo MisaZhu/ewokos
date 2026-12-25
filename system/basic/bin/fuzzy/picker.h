@@ -47,29 +47,95 @@ static int rank_choices(choice_t *items, int count, const char *query) {
     return count;
 }
 
-/* Only render printable content. Untrusted filenames and preview data must
- * not be allowed to inject terminal controls. */
-static void picker_print(const char *s, int width) {
-    char line[512];
-    int bytes = 0;
-    while(s[bytes] && s[bytes] != '\n' && width > 0) {
-        unsigned char c = s[bytes];
-        int n = c < 128 ? 1 : c < 224 ? 2 : c < 240 ? 3 : 4;
-        if(width < (n > 1 ? 2 : 1)) break;
-        if(c < 32 || c == 127 || (n > 1 && c < 194) || c > 244) {
-            line[bytes] = ' ';
-            ++bytes;
+#include "../../libc/libewoksys/ewoksys/include/ewoksys/terminal_cells.h"
+
+/* Clip before styling. Use the same cell policy as the graphical PTY and
+ * discard escape characters, encoded controls and invalid UTF-8. */
+static int clip_text(char out[512], const char *s, int width) {
+    int used = 0;
+    while(*s && *s != '\n' && used < 508) {
+        unsigned char c = *s;
+        if(c < 0xc2 || c > 0xf4) {
+            if(width < 1) break;
+            out[used++] = c >= 32 && c < 127 ? c : ' ';
             --width;
+            ++s;
             continue;
         }
-        int len = 1;
-        while(len < n && (s[bytes+len] & 192) == 128) ++len;
-        if(n != len) break;
-        memcpy(line+bytes, s+bytes, n);
-        width -= n > 1 ? 2 : 1;
-        bytes += n;
+        int n = c < 224 ? 2 : c < 240 ? 3 : 4;
+        uint32_t u = c & (127u >> n);
+        int i = 1;
+        for(; i < n && (s[i]&192) == 128; ++i)
+            u = (u << 6) | (s[i]&63);
+        if(i != n) break;
+        if(u < 160 || (n == 3 && u < 0x800) || (n == 4 && u < 0x10000) ||
+           (u >= 0xd800 && u <= 0xdfff) || u > 0x10ffff) {
+            s += n;
+            continue;
+        }
+        int cells = terminal_cell_width(u);
+        if(width < cells) break;
+        memcpy(out + used, s, n);
+        used += n;
+        s += n;
+        width -= cells;
     }
+    out[used] = 0;
+    return used;
+}
+
+static void picker_print(const char *s, int width) {
+    char line[512];
+    int bytes = clip_text(line, s, width);
     if(bytes) fwrite(line, 1, bytes, stderr);
+}
+
+static int token_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_';
+}
+
+/* Small line-local lexer. Only our own fixed SGR sequences reach the PTY. */
+static void preview_print(const char *s, int width) {
+    static const char *const keywords[] = {
+        "if","for","while","else","return","break","continue","class","import",
+        "def","function","const","let","var","int","char","void","static","struct"
+    };
+    char line[512];
+    int n = clip_text(line, s, width);
+    int plain = 0;
+    for(int i=0; i<n;) {
+        int start = i;
+        const char *style = NULL;
+        if(line[i]=='#' || (line[i]=='/' && line[i+1]=='/')) {
+            style = "\033[32m";
+            i = n;
+        } else if(line[i]=='"' || line[i]==39) {
+            style = "\033[33m";
+            char quote = line[i++];
+            while(i<n) {
+                char c = line[i++];
+                if(c==quote) break;
+                if(c=='\\' && i<n) ++i;
+            }
+        } else if(token_char(line[i])) {
+            while(token_char(line[i])) ++i;
+            for(size_t j=0; j<sizeof(keywords)/sizeof(*keywords); ++j) {
+                if(strlen(keywords[j]) == (size_t)(i-start) &&
+                   !memcmp(line+start, keywords[j], i-start)) {
+                    style = "\033[36m";
+                    break;
+                }
+            }
+        } else ++i;
+        if(!style) continue;
+        if(start > plain) fwrite(line+plain, 1, start-plain, stderr);
+        fputs(style, stderr);
+        fwrite(line+start, 1, i-start, stderr);
+        fputs("\033[0m", stderr);
+        plain = i;
+    }
+    if(plain < n) fwrite(line+plain, 1, n-plain, stderr);
 }
 
 static int picker_byte(void) {
@@ -120,7 +186,7 @@ static const char *pick(choice_t *items, int count, const char *label, int previ
                 char line[256];
                 if(fgets(line, sizeof(line), file)) {
                     fprintf(stderr, "\033[%d;%dH| ", row+2, split);
-                    picker_print(line, cols-split-2);
+                    preview_print(line, cols-split-2);
                 }
             }
         }

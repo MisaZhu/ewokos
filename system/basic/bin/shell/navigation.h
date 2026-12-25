@@ -99,6 +99,38 @@ static int ensure_dir(const char *path) {
     return is_directory(path) || mkdir(path, 0700) == 0;
 }
 
+static int valid_try_date(const char *date) {
+    static const int days[] = {0,31,28,31,30,31,30,31,31,30,31,30,31};
+    if(strlen(date) != 10) return 0;
+    for(int i=0; i<10; ++i) {
+        if(i==4 || i==7) {
+            if(date[i]!='-') return 0;
+        } else if(date[i]<'0' || date[i]>'9') return 0;
+    }
+    int y = atoi(date), m = atoi(date+5), d = atoi(date+8);
+    if(!y || !m || m>12 || !d) return 0;
+    int leap = !(y%4) && (y%100 || !(y%400));
+    return d <= days[m] + (m == 2 && leap);
+}
+
+static int try_date(char date[11], const char *override, time_t now) {
+    if(override && *override) {
+        if(!valid_try_date(override)) {
+            puts("try: invalid TRY_DATE. Use YYYY-MM-DD");
+            return 0;
+        }
+        strcpy(date, override);
+        return 1;
+    }
+    struct tm *t = localtime(&now);
+    if(t && t->tm_year >= 100 && t->tm_year <= 8099 &&
+       snprintf(date, 11, "%04d-%02d-%02d", t->tm_year+1900, t->tm_mon+1, t->tm_mday) == 10 &&
+       valid_try_date(date)) return 1;
+    puts("try: system clock unset. Using undated-. To set the date, run export TRY_DATE=YYYY-MM-DD");
+    strcpy(date, "undated");
+    return 1;
+}
+
 static void try_project(const char *arg, int interactive) {
     char work[NAV_SIZE], root[NAV_SIZE], path[NAV_SIZE];
     const char *home = getenv("HOME");
@@ -112,12 +144,9 @@ static void try_project(const char *arg, int interactive) {
         puts("try: cannot open ~/Work/tries"); return;
     }
     if(*arg) {
-        char name[64];
-        time_t now = time(NULL);
-        struct tm *t = localtime(&now);
-        if(!t) { puts("try: date unavailable"); return; }
-        int len = snprintf(name, sizeof(name), "%04d-%02d-%02d-%s",
-            t->tm_year+1900, t->tm_mon+1, t->tm_mday, arg);
+        char name[64], date[11];
+        if(!try_date(date, getenv("TRY_DATE"), time(NULL))) return;
+        int len = snprintf(name, sizeof(name), "%s-%s", date, arg);
         if(len < 0 || len >= (int)sizeof(name) || !join_path(path, root, name) || !ensure_dir(path))
             puts("try: cannot create experiment");
         else jump_to(path, interactive);

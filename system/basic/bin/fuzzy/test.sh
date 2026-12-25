@@ -10,7 +10,7 @@ cd "$tmp"
 ln -s ff fzf
 ./test_navigation
 mkdir -p src/.hidden
-echo alpha >src/demo.txt
+printf 'int alpha; // note\033[31m\n' >src/demo.txt
 echo secret >src/.hidden/demo.txt
 test "$(./ff DmT)" = src/demo.txt
 test "$(./ff -H DmT | wc -l)" -eq 2
@@ -29,7 +29,7 @@ def expect(pattern):
 try:
     expect(b"Files")
     os.write(master, b"dmt")
-    expect(b"alpha")
+    expect(b"\x1b[36mint\x1b[0m alpha; \x1b[32m// note [31m\x1b[0m")
     os.write(master, b"\r")
     assert proc.communicate(timeout=3)[0].strip() == b"src/demo.txt"
     after = termios.tcgetattr(slave)
