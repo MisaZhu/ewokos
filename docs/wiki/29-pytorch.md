@@ -15,8 +15,10 @@ is verified today) it loads the built-in CPU-simulator operator image; on
 boards it loads the BSP image via `TORCH_KUDA_IMAGE` — the GA10B
 `ops.cubin` already carries every kernel the subset dispatches, and Adreno
 690's `ops.q8b` carries the LLM-shaped subset with the documented per-op
-CPU fallback for the rest. Board runs of the torch/vLLM stack itself are
-the next verification step.
+CPU fallback for the rest. The torch/vLLM stack has since run on real
+8gen3 hardware through the SGLang subset's board verification
+([34](34-sglang.md)) with the portable CPU-sim backend; a BSP-linked
+board build dispatching through `TORCH_KUDA_IMAGE` remains future work.
 
 ## 29.1 What was ported (and what was not)
 

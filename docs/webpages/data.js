@@ -56,7 +56,7 @@ window.KUDA_MAP = {
         name: "Third-party & Related Projects",
         desc: "Open-source projects built on or around EwokOS, each in its own repository: framework ports, ready-to-boot images and more — what they are and where to find them.",
         image: "images/related/ewokos-desktop-ui.png",
-        foot: "3 projects · Qt port / VM images / desktop"
+        foot: "4 projects · Qt port / VM images / desktop / Wayland"
       },
       {
         view: "updates",
@@ -182,6 +182,21 @@ window.KUDA_MAP = {
           "xdeskd exposes desk surfaces as X shared memory, so unmodified EwokOS X applications run natively on deskd"
         ],
         foot: "C11 / Rust / TSX · builds against a read-only EwokOS SDK"
+      },
+      {
+        name: "Ewok Wayland Desktop",
+        url: "https://github.com/itmuse/EwokOS/tree/feature/wayland",
+        image: "images/related/ewokos-wayland.jpg",
+        tag: "COMMUNITY · NATIVE WAYLAND",
+        by: "itmuse · community-maintained",
+        desc: "A native Wayland desktop on the feature/wayland branch of the EwokOS tree: a real Wayland compositor (ewwayd), the ewwl client library and a complete shell with launcher, workspaces, dock, control centre, settings and daily apps. Runs without an X server or Linux userspace, on the unmodified EwokOS kernel.",
+        points: [
+          "ewwayd speaks the standard Wayland wire protocol (wl_compositor, wl_shm, xdg_wm_base, wl_seat, ...) plus EwokOS desktop extensions — exercised by an upstream libwayland-client 1.23.1 conformance probe",
+          "CPU software composition with damage tracking, snapshot reuse and per-output 100% / 150% / 200% scaling; drives displayd directly, no xserverd or /dev/x",
+          "Full shell: dynamic workspaces with floating / tiled / scrolling layouts, overview, notifications, themes, lock screen, Pinyin IME and touch gestures",
+          "NSH/TSX apps run alongside native apps through wlnsh; boots straight into a Wayland session on QEMU AArch64"
+        ],
+        foot: "C · kernel unmodified · full guide in docs/wayland"
       }
     ],
     note: "Third-party projects are maintained by their own authors in their own repositories; check each project for its license, status and support."

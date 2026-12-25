@@ -13,7 +13,9 @@ LLM decode 循环（`projects/llm`）；而这次移植之后，普通的 `torch
 QEMU `virt`，本子集目前在此验证）上加载内置的 CPU 模拟器算子镜像；在板卡上
 经 `TORCH_KUDA_IMAGE` 加载 BSP 镜像 —— GA10B 的 `ops.cubin` 已覆盖子集
 dispatch 的全部 kernel，Adreno 690 的 `ops.q8b` 覆盖 LLM 形态的算子子集，
-其余按文档化契约逐算子回退 CPU。torch/vLLM 栈本身的上板运行是下一步验证。
+其余按文档化契约逐算子回退 CPU。torch/vLLM 栈已随 SGLang 子集的上板
+验证（[34](34-sglang.zh.md)）在 8gen3 真机以可移植 CPU 模拟后端运行；
+经 `TORCH_KUDA_IMAGE` dispatch 的 BSP 链接上板构建仍是后续工作。
 
 ## 29.1 移植了什么（以及没移植什么）
 

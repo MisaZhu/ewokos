@@ -400,32 +400,39 @@ head argmax with the next-token embedding (`head_argmax_next` /
 `argmax_q6k_embed`), avoiding the 128256-logit round trip. The BSP caches
 unchanged compute-state PM4 registers between dispatches.
 
-A batched prefill path (`prefill.cu`) adds Q4_K/Q6_K GEMMs tiled by prompt
-size (2/4/16 tokens so one weight read covers up to 16 tokens), RoPE and
-causal GQA prefill attention, matching sequential decode output. The async
-staged submit now writes back/invalidates caches for each dispatch's kernarg
-slot and carries a release barrier, with the in-flight window capped at 96
-to fit the 32 KiB CP ring; this fixes nondeterministic prefill output,
-intermittent `unspecified launch failure` and long-run hangs.
+The batched prefill path (`prefill.cu`) defaults to WMMA: Q4_K GEMMs use a
+compact-p-loop M16xN48 WMMA kernel, Q/K/V are fused into one grid
+(`q4k_qkv_wmma_k4`), and o/down (rows <= 2048) use 4-warp K-split with a
+shared-memory reduction (`q4k_gemm_wmma_k4`). Q6_K down/v use the NT39
+single-group F2 dot2 kernel with row-interleaved dual-dot2 scheduling.
+RMSNorm is fused with WMMA contiguous-half activation packing
+(`rmsadd_pack_wh`), and SwiGLU is fused with down-input packing
+(`silu_mul_pack`). RoPE and causal GQA prefill attention match sequential
+decode output. The async staged submit writes back/invalidates caches for
+each dispatch's kernarg slot and carries a release barrier, with the
+in-flight window capped at 96 to fit the 32 KiB CP ring; this fixes
+nondeterministic prefill output, intermittent `unspecified launch failure`
+and long-run hangs.
 
 A warmed run (`KLLM_WARMUP=8`: one prefill + 8 decode tokens on the same
 prompt, then reset before timing) on prompt `Count` (context 512) measures
-prefill 2 tokens **5.1 ms (388.73 tok/s)** and decode 120 tokens
-**485.3 ms (247.29 tok/s, 4.04 ms/token)**, with the exact expected output
+prefill 2 tokens **8.7 ms (229.52 tok/s)** and decode 120 tokens
+**489.9 ms (244.96 tok/s, 4.08 ms/token)**, with the exact expected output
 text (`ing the number of times a word appears in a text can be a useful
-task, ...`). The same build regressed the prose/code/repeat scenarios from
-Orin §7.1 (all warmed with `KLLM_WARMUP=8`; code prompt is "Write a Python
+task, ...`). The same build on the prose/code/repeat scenarios from Orin
+§7.1 (all warmed with `KLLM_WARMUP=8`; code prompt is "Write a Python
 function that checks whether a number is prime."):
 
 | scenario | prompt tok | prefill ms | prefill tok/s | decode tok | decode ms | decode tok/s | decode ms/token |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| prose (`-n 96 --ctx 512`) | 35 | 44.4 | 787.54 | 96 | 400.5 | 239.72 | 4.17 |
-| code (`-n 96 --ignore-eos --ctx 512`) | 33 | 38.8 | 849.60 | 96 | 389.3 | 246.61 | 4.05 |
-| repeat (`-n 64 --ignore-eos --ctx 512`) | 37 | 45.0 | 822.57 | 64 | 261.3 | 244.91 | 4.08 |
+| prose (`-n 96 --ctx 512`) | 35 | 8.6 | 4071.19 | 96 | 397.5 | 241.51 | 4.14 |
+| code (`-n 96 --ignore-eos --ctx 512`) | 33 | 8.5 | 3861.91 | 96 | 389.3 | 246.61 | 4.06 |
+| repeat (`-n 64 --ignore-eos --ctx 512`) | 37 | 9.2 | 4021.30 | 64 | 262.1 | 244.21 | 4.09 |
 
-Decode varies about ±0.5% with board clock state. Final artifacts for this
-version: `kllm` md5 `963d56d753e62b46fb672220798c0e37`, `ops.gfx1151` md5
-`6c1de4a3f477c29e9c91de9c0de3028e`.
+All three outputs match the sequential-decoding baseline character for
+character. Decode varies about ±0.5% with board clock state. Final artifacts
+for this version: `kllm` md5 `8eb7dc044039b5d6405f891a8c3167dd`,
+`ops.gfx1151` md5 `fb2b73e91ba891a32d8147ab1264a244`.
 
 ### 6.5 Linux vLLM baseline
 
