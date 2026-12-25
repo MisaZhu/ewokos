@@ -2,9 +2,7 @@
 
 > 语言： [English](README.md) | **中文**
 
-![原生 Wayland](https://img.shields.io/badge/Wayland-native%20server-2f6f5b?style=flat-square)
-![显示](https://img.shields.io/badge/display-CPU%20software%20composition-2f6f5b?style=flat-square)
-![内核](https://img.shields.io/badge/kernel-unmodified-2f6f5b?style=flat-square)
+**原生 Wayland 服务端 · CPU 软件合成 · 内核未修改**
 
 **为 EwokOS 微内核从零打造的原生 Wayland 桌面环境。**
 
@@ -195,28 +193,13 @@ QEMU 窗口会直接显示 Ewok Wayland Desktop 主界面。由于启动器使�
 
 ## 界面截图
 
-<table>
-<tr>
-<td width="50%"><img src="images/launcher.jpg" alt="带搜索和终端入口的 Ewok Wayland Desktop 启动器"><br><b>启动器与搜索</b> —— 一个搜索框查找应用、文件、计算器表达式和命令</td>
-<td width="50%"><img src="images/tiling.jpg" alt="终端和编辑器左右平铺"><br><b>智能平铺</b> —— 内置 Foot 终端和编辑器并排，标题栏由合成器绘制</td>
-</tr>
-<tr>
-<td width="50%"><img src="images/overview.jpg" alt="带实时窗口预览和工作区条的总览"><br><b>总览</b> —— 实时窗口预览、工作区切换与窗口激活</td>
-<td width="50%"><img src="images/control-center.jpg" alt="控制中心面板：主题、模式、音量、亮度和会话操作"><br><b>控制中心</b> —— 主题、混合/桌面/平板模式、通知、锁屏、睡眠与设置</td>
-</tr>
-<tr>
-<td width="50%"><img src="images/appearance.jpg" alt="外观设置：主题卡片和壁纸选项"><br><b>外观</b> —— 内置主题、壁纸、图标、字重与 TOML 主题导入</td>
-<td width="50%"><img src="images/display-scaling.jpg" alt="显示与字体设置：缩放、文字大小和触摸目标"><br><b>显示与字体</b> —— 100/150/200% 缩放、文字大小、触摸目标和大控件</td>
-</tr>
-<tr>
-<td width="50%"><img src="images/editor.jpg" alt="带项目树、标签页、语法着色和查找替换的编辑器"><br><b>编辑器</b> —— 项目树、标签页、查找替换、撤销重做和语法着色</td>
-<td width="50%"><img src="images/notes-ime.jpg" alt="便笺应用与拼音输入模式"><br><b>便笺与拼音输入法</b> —— 自动保存的便笺与中文/拼音输入</td>
-</tr>
-<tr>
-<td width="50%"><img src="images/activity.jpg" alt="活动监视器：进程列表和进程详情面板"><br><b>活动监视器</b> —— 进程 CPU、内存、线程、网络视图与进程详情</td>
-<td width="50%"><img src="images/desktop-home.jpg" alt="Ewok Wayland Desktop 主界面"><br><b>主界面</b> —— 森林壁纸、工作区切换、时钟、控制图标和 Dock</td>
-</tr>
-</table>
+| | |
+|:---:|:---:|
+| ![带搜索和终端入口的 Ewok Wayland Desktop 启动器](images/launcher.jpg)<br>**启动器与搜索** —— 一个搜索框查找应用、文件、计算器表达式和命令 | ![终端和编辑器左右平铺](images/tiling.jpg)<br>**智能平铺** —— 内置 Foot 终端和编辑器并排，标题栏由合成器绘制 |
+| ![带实时窗口预览和工作区条的总览](images/overview.jpg)<br>**总览** —— 实时窗口预览、工作区切换与窗口激活 | ![控制中心面板：主题、模式、音量、亮度和会话操作](images/control-center.jpg)<br>**控制中心** —— 主题、混合/桌面/平板模式、通知、锁屏、睡眠与设置 |
+| ![外观设置：主题卡片和壁纸选项](images/appearance.jpg)<br>**外观** —— 内置主题、壁纸、图标、字重与 TOML 主题导入 | ![显示与字体设置：缩放、文字大小和触摸目标](images/display-scaling.jpg)<br>**显示与字体** —— 100/150/200% 缩放、文字大小、触摸目标和大控件 |
+| ![带项目树、标签页、语法着色和查找替换的编辑器](images/editor.jpg)<br>**编辑器** —— 项目树、标签页、查找替换、撤销重做和语法着色 | ![便笺应用与拼音输入模式](images/notes-ime.jpg)<br>**便笺与拼音输入法** —— 自动保存的便笺与中文/拼音输入 |
+| ![活动监视器：进程列表和进程详情面板](images/activity.jpg)<br>**活动监视器** —— 进程 CPU、内存、线程、网络视图与进程详情 | ![Ewok Wayland Desktop 主界面](images/desktop-home.jpg)<br>**主界面** —— 森林壁纸、工作区切换、时钟、控制图标和 Dock |
 
 所有截图均直接取自 QEMU 中运行的 Ewok Wayland Desktop（EwokOS AArch64，2560×1440）。
 

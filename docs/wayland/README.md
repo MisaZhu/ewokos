@@ -2,9 +2,7 @@
 
 > Language: **English** | [中文](README.zh.md)
 
-![Native Wayland](https://img.shields.io/badge/Wayland-native%20server-2f6f5b?style=flat-square)
-![Display](https://img.shields.io/badge/display-CPU%20software%20composition-2f6f5b?style=flat-square)
-![Kernel](https://img.shields.io/badge/kernel-unmodified-2f6f5b?style=flat-square)
+**Native Wayland server · CPU software compositing · Kernel unmodified**
 
 **A native Wayland desktop environment, built from the ground up for the EwokOS microkernel.**
 
@@ -195,28 +193,13 @@ The QEMU window opens directly on the Ewok Wayland Desktop home screen. Because 
 
 ## Screenshots
 
-<table>
-<tr>
-<td width="50%"><img src="images/launcher.jpg" alt="Ewok Wayland Desktop launcher with search and terminal entry"><br><b>Launcher &amp; search</b> — apps, files, calculator expressions and commands in one search box</td>
-<td width="50%"><img src="images/tiling.jpg" alt="Terminal and Editor tiled side by side"><br><b>Smart tiling</b> — the bundled Foot terminal and Editor side by side, with compositor-drawn decorations</td>
-</tr>
-<tr>
-<td width="50%"><img src="images/overview.jpg" alt="Overview with live window previews and workspace strip"><br><b>Overview</b> — live window previews, workspace switching and window activation</td>
-<td width="50%"><img src="images/control-center.jpg" alt="Control centre panel with theme, mode, volume, brightness and session actions"><br><b>Control centre</b> — theme, hybrid/desktop/tablet modes, notifications, lock, sleep and settings</td>
-</tr>
-<tr>
-<td width="50%"><img src="images/appearance.jpg" alt="Appearance settings with theme cards and wallpaper options"><br><b>Appearance</b> — built-in themes, wallpaper, icons, font weight and TOML theme import</td>
-<td width="50%"><img src="images/display-scaling.jpg" alt="Display and fonts settings with scale, text size and touch-target controls"><br><b>Display &amp; fonts</b> — 100/150/200% scale, text size, touch targets and large controls</td>
-</tr>
-<tr>
-<td width="50%"><img src="images/editor.jpg" alt="Editor with project tree, tabs, syntax colouring and find/replace"><br><b>Editor</b> — project tree, tabs, find/replace, undo/redo and syntax colouring</td>
-<td width="50%"><img src="images/notes-ime.jpg" alt="Notes application with Pinyin input mode"><br><b>Notes &amp; Pinyin IME</b> — autosaving notes with Chinese/Pinyin text input</td>
-</tr>
-<tr>
-<td width="50%"><img src="images/activity.jpg" alt="Activity Monitor showing processes and a per-process detail panel"><br><b>Activity Monitor</b> — process CPU, memory, thread and network views with per-process details</td>
-<td width="50%"><img src="images/desktop-home.jpg" alt="Ewok Wayland Desktop home screen"><br><b>Home</b> — forest wallpaper, workspace switcher, clock, control icons and dock</td>
-</tr>
-</table>
+| | |
+|:---:|:---:|
+| ![Ewok Wayland Desktop launcher with search and terminal entry](images/launcher.jpg)<br>**Launcher & search** — apps, files, calculator expressions and commands in one search box | ![Terminal and Editor tiled side by side](images/tiling.jpg)<br>**Smart tiling** — the bundled Foot terminal and Editor side by side, with compositor-drawn decorations |
+| ![Overview with live window previews and workspace strip](images/overview.jpg)<br>**Overview** — live window previews, workspace switching and window activation | ![Control centre panel with theme, mode, volume, brightness and session actions](images/control-center.jpg)<br>**Control centre** — theme, hybrid/desktop/tablet modes, notifications, lock, sleep and settings |
+| ![Appearance settings with theme cards and wallpaper options](images/appearance.jpg)<br>**Appearance** — built-in themes, wallpaper, icons, font weight and TOML theme import | ![Display and fonts settings with scale, text size and touch-target controls](images/display-scaling.jpg)<br>**Display & fonts** — 100/150/200% scale, text size, touch targets and large controls |
+| ![Editor with project tree, tabs, syntax colouring and find/replace](images/editor.jpg)<br>**Editor** — project tree, tabs, find/replace, undo/redo and syntax colouring | ![Notes application with Pinyin input mode](images/notes-ime.jpg)<br>**Notes & Pinyin IME** — autosaving notes with Chinese/Pinyin text input |
+| ![Activity Monitor showing processes and a per-process detail panel](images/activity.jpg)<br>**Activity Monitor** — process CPU, memory, thread and network views with per-process details | ![Ewok Wayland Desktop home screen](images/desktop-home.jpg)<br>**Home** — forest wallpaper, workspace switcher, clock, control icons and dock |
 
 All screenshots come directly from Ewok Wayland Desktop running in QEMU (2560×1440) on EwokOS AArch64.
 
