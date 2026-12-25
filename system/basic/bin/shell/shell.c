@@ -14,7 +14,10 @@
 #include <ewoksys/keydef.h>
 #include <sys/errno.h>
 #include <setenv.h>
+#include <sys/ioctl.h>
+#include <time.h>
 #include "shell.h"
+#include "../starship/prompt.h"
 
 bool _script_mode = false;
 bool _graphical_pty = false;
@@ -152,16 +155,16 @@ static int do_cmd(char* cmd) {
     char full_cmd[FS_FULL_NAME_MAX];
     if(find_exec(cmd, fname, full_cmd) != 0) {
         printf("'%s' not found!\n", cmd);
-        return -1;
+        return 127;
     }
 
     if(access(fname, X_OK) != 0) {
         printf("'%s' inexecutable!\n", fname);
-        return -1;
+        return 126;
     }
 
     proc_exec(full_cmd);
-    return 0;
+    return 126; /* successful exec never returns */
 }
 
 static void close_exec_fds(void) {
@@ -307,10 +310,10 @@ static int do_pipe_cmd(char* cmd) {
     if(prev_read >= 0)
         close(prev_read);
 
-    for(int i = 0; i < stage_num; i++) {
-        ewok_waitpid(pids[i]);
-    }
-    return 0;
+    int status = 0;
+    for(int i = 0; i < stage_num; i++)
+        status = ewok_waitpid(pids[i]);
+    return status; /* pipeline status is the last stage */
 }
 
 static int run_cmd(char* cmd) {
@@ -324,23 +327,15 @@ static int run_cmd(char* cmd) {
  * waits (or lets the child detach). Mirrors the previous top-level body
  * of main() so each segment behaves like a standalone command line. */
 static void wait_child_detached(int32_t pid); /* fwd: defined below */
-static void exec_segment(char* cmd) {
-    while(*cmd == ' ' || *cmd == '\t')
-        cmd++;
-    if(cmd[0] == 0)
-        return;
-    if(cmd[0] == '#') /* comment: skip to end of segment */
-        return;
-
+static int run_segment(char* cmd) {
     if(cmd[0] == '@')
         cmd++;
     else if(_script_mode)
         printf("%s\n", cmd);
 
-    if(handle_shell_cmd(cmd) == 0)
-        return;
-    if(_terminated) /* builtin (exit) may have set this */
-        return;
+    int builtin = handle_shell_cmd(cmd);
+    if(builtin >= 0)
+        return builtin;
 
     int len = (int)strlen(cmd)-1;
     int fg = 1;
@@ -359,14 +354,39 @@ static void exec_segment(char* cmd) {
     }
     else if(child_pid < 0) {
         printf("fork failed! errno=%d\n", errno);
+        return 1;
     }
     else if(fg != 0) {
-        ewok_waitpid(child_pid);
+        return ewok_waitpid(child_pid);
     }
     else {
         /* background: make sure the child has detached before we go on
          * (and possibly exit), or the kernel kills it with us. */
         wait_child_detached(child_pid);
+        return 0;
+    }
+}
+
+static int last_status;
+static unsigned long duration_ms;
+
+static unsigned long monotonic_ms(void) {
+    struct timespec now;
+    if(clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return 0;
+    return (unsigned long)now.tv_sec * 1000UL + now.tv_nsec / 1000000;
+}
+
+static void exec_segment(char* cmd) {
+    while(*cmd == ' ' || *cmd == '\t')
+        cmd++;
+    if(!*cmd || *cmd == '#')
+        return;
+    unsigned long start = _graphical_pty ? monotonic_ms() : 0;
+    last_status = run_segment(cmd);
+    if(_graphical_pty) {
+        unsigned long end = monotonic_ms();
+        duration_ms = start && end ? end - start : 0;
     }
 }
 
@@ -386,6 +406,20 @@ static const char* tmux_pane_id(void) {
 
 /* Not static: cmd_gets reprints the prompt after listing TAB candidates. */
 void prompt(void) {
+    if(_graphical_pty) {
+        const char *enabled = getenv("EW_STARSHIP");
+        if(!enabled || strcmp(enabled, "0")) {
+            static char rendered[4096];
+            struct winsize ws = {0};
+            ioctl(0, TIOCGWINSZ, &ws);
+            int n = star_prompt(rendered, sizeof(rendered), last_status,
+                                duration_ms, ws.ws_col ? ws.ws_col : 80);
+            if(n > 0 && n <= (int)sizeof(rendered)) {
+                write_all_retry(1, rendered, n);
+                return;
+            }
+        }
+    }
     int uid = getuid();
     const char* cid = tmux_pane_id();
     if(cid == NULL)

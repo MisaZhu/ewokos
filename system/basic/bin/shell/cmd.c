@@ -86,11 +86,11 @@ static void export_get(const char* arg) {
     printf("%s=%s\n", arg, value);
 }
 
-static void export_set(const char* arg) {
+static int export_set(const char* arg) {
     char name[64] = {0};
     char* v = strchr(arg, '=');
     if(v == NULL)
-        return;
+        return 1;
     int len = v-arg;
     strncpy(name, arg, len < 64 ? len : 63);
 
@@ -108,7 +108,7 @@ static void export_set(const char* arg) {
     while(*v == ' ' || *v == '\t')
         v++;
 
-    setenv(name, v);
+    return setenv(name, v) != 0;
 }
 
 static int export(const char* arg) {
@@ -116,7 +116,7 @@ static int export(const char* arg) {
     if(v == NULL)
         export_get(arg);
     else
-        export_set(arg);
+        return export_set(arg);
     return 0;
 }
 
@@ -156,12 +156,10 @@ int32_t handle_shell_cmd(const char* cmd) {
         return 0;
     }
     else if(!strcmp(cmd, "cd") || !strncmp(cmd, "cd ", 3)) {
-        jump_to(cmd+2, !_script_mode);
-        return 0;
+        return jump_to(cmd+2, !_script_mode);
     }
     else if(!strcmp(cmd, "try") || !strncmp(cmd, "try ", 4)) {
-        try_project(cmd+3, !_script_mode);
-        return 0;
+        return try_project(cmd+3, !_script_mode);
     }
     else if(strcmp(cmd, "export") == 0) {
         export_all();
@@ -174,7 +172,7 @@ int32_t handle_shell_cmd(const char* cmd) {
         return history();
     }
     else if(strncmp(cmd, "set_stdio ", 10) == 0) {
-        return set_stdio(cmd+10);
+        return set_stdio(cmd+10) != 0;
     }
 
     return -1; /*not shell internal command*/

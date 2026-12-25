@@ -59,13 +59,13 @@ static void remember(const char *db, const char *path, choice_t *visits, int cou
     fclose(out);
 }
 
-static void jump_to(const char *arg, int interactive) {
+static int jump_to(const char *arg, int interactive) {
     const char *home = getenv("HOME");
     char db[NAV_SIZE], path[NAV_SIZE];
     while(*arg == ' ') ++arg;
     if(!*arg || !strcmp(arg, "~")) arg = home && *home ? home : "/";
     else if(!strncmp(arg, "~/", 2)) {
-        if(!home || !join_path(path, home, arg+2)) { puts("cd: invalid home path"); return; }
+        if(!home || !join_path(path, home, arg+2)) { puts("cd: invalid home path"); return 1; }
         arg = path;
     }
     int history = interactive && home && *home == '/' && strcmp(home, "/")
@@ -88,11 +88,13 @@ static void jump_to(const char *arg, int interactive) {
         }
         if(target) puts(target);
     }
-    if(!target || strlen(target) >= NAV_SIZE || !is_directory(target) || chdir(target))
+    int failed = !target || strlen(target) >= NAV_SIZE || !is_directory(target) || chdir(target);
+    if(failed)
         printf("cd: cannot enter %s\n", arg);
     else if(history) remember(db, target, visits, count);
     free(target);
     for(int i = 0; i < count; ++i) free((void*)visits[i].text);
+    return failed;
 }
 
 static int ensure_dir(const char *path) {
@@ -131,29 +133,30 @@ static int try_date(char date[11], const char *override, time_t now) {
     return 1;
 }
 
-static void try_project(const char *arg, int interactive) {
+static int try_project(const char *arg, int interactive) {
     char work[NAV_SIZE], root[NAV_SIZE], path[NAV_SIZE];
     const char *home = getenv("HOME");
     while(*arg == ' ') ++arg;
     if(!strcmp(arg, "--help") || strchr(arg, '/') || strlen(arg) > 52 || !valid_component(arg)) {
         puts("Usage: try [experiment-name]   (~/Work/tries/YYYY-MM-DD-name)");
-        return;
+        return strcmp(arg, "--help") != 0;
     }
     if(!home || *home != '/' || !join_path(work, home, "Work") || !join_path(root, work, "tries")
             || !ensure_dir(work) || !ensure_dir(root)) {
-        puts("try: cannot open ~/Work/tries"); return;
+        puts("try: cannot open ~/Work/tries"); return 1;
     }
     if(*arg) {
         char name[64], date[11];
-        if(!try_date(date, getenv("TRY_DATE"), time(NULL))) return;
+        if(!try_date(date, getenv("TRY_DATE"), time(NULL))) return 1;
         int len = snprintf(name, sizeof(name), "%s-%s", date, arg);
-        if(len < 0 || len >= (int)sizeof(name) || !join_path(path, root, name) || !ensure_dir(path))
+        if(len < 0 || len >= (int)sizeof(name) || !join_path(path, root, name) || !ensure_dir(path)) {
             puts("try: cannot create experiment");
-        else jump_to(path, interactive);
-        return;
+            return 1;
+        }
+        return jump_to(path, interactive);
     }
     DIR *d = opendir(root);
-    if(!d) { puts("try: cannot list experiments"); return; }
+    if(!d) { puts("try: cannot list experiments"); return 1; }
     struct dirent *e;
     int count = 0;
     choice_t entries[MAX_TRIES];
@@ -166,13 +169,15 @@ static void try_project(const char *arg, int interactive) {
         count++;
     }
     closedir(d);
+    int status = 0;
     if(!count) puts("No experiments yet. Run try NAME");
     else if(interactive && isatty(0) && isatty(2)) {
         const char *name = pick(entries, count, "Try", 0);
-        if(name && join_path(path, root, name)) jump_to(path, interactive);
+        if(name) status = join_path(path, root, name) ? jump_to(path, interactive) : 1;
     } else {
         for(int i=0; i<count; ++i) puts(entries[i].text);
     }
     for(int i=0; i<count; ++i) free((void*)entries[i].text);
+    return status;
 }
 #endif
