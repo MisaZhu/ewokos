@@ -121,7 +121,10 @@ class AppGrid: public Grid {
 		const char* title = items[at].app.c_str();
 		uint32_t tw, th;
 		font_text_size(title, theme->getFont(), theme->basic.fontSize, &tw, &th);
-		x += (w - (int32_t)tw)/2;
+		/*centre only when the title fits; a too-long title stays left-aligned
+		  so the clipped view keeps its beginning instead of spilling both ends*/
+		if((int32_t)tw < w)
+			x += (w - (int32_t)tw)/2;
 		y += h - (int32_t)(th + titleMargin); /*title pinned to bottom, margin below it*/
 		graph_draw_text_font(g, x, y, title, theme->getFont(), theme->basic.fontSize, theme->basic.fgColor);
 	}

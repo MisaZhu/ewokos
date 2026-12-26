@@ -498,9 +498,13 @@ void graph_draw_text_font_align(graph_t* g, int32_t x, int32_t y, int32_t w, int
     int32_t top = 0, bot = 0;
     bool ink = measure_run(out, n, font, size, &fw, &fh, &top, &bot);
 
-    /* horizontal: advance-width box; LEFT/NONE keep x */
-    if((align & FONT_ALIGN_H_CENTER) != 0)
-        x = x + (w - (int32_t)fw)/2;
+    /* horizontal: advance-width box; LEFT/NONE keep x. A centred run that
+     * does not fit falls back to left alignment so the clipped text keeps
+     * its beginning visible instead of spilling past both edges. */
+    if((align & FONT_ALIGN_H_CENTER) != 0) {
+        if((int32_t)fw < w)
+            x = x + (w - (int32_t)fw)/2;
+    }
     else if((align & FONT_ALIGN_RIGHT) != 0)
         x = x + w - (int32_t)fw;
 

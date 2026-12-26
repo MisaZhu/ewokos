@@ -173,7 +173,10 @@ class AppList: public List {
 		const char* title = items[at].app.c_str();
 		uint32_t tw, th;
 		font_text_size(title, theme->getFont(), theme->basic.fontSize, &tw, &th);
-		x += (w - (int32_t)tw)/2;
+		/*centre only when the label fits; a too-long label stays left-aligned
+		  so the clipped view keeps its beginning instead of spilling both ends*/
+		if((int32_t)tw < w)
+			x += (w - (int32_t)tw)/2;
 		y += (h - (int)(runBand() + iconSize + titleMargin + (int32_t)th)) /2 +
 				iconSize + titleMargin;
 

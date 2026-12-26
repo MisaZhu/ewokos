@@ -448,9 +448,10 @@ class FileGrid: public Grid {
 		const char* title = files[at].d_name;
 		uint32_t tw, th;
 		font_text_size(title, theme->getFont(), theme->basic.fontSize, &tw, &th);
-		int xto = x + (w - (int32_t)tw)/2;
-		if(xto > x)
-			x = xto;
+		/*centre only when the title fits; a too-long title stays left-aligned
+		  so the clipped view keeps its beginning instead of spilling both ends*/
+		if((int32_t)tw < w)
+			x += (w - (int32_t)tw)/2;
 		
 		font_t* font = theme->getFont();
 		if(font == NULL)
