@@ -4,8 +4,6 @@
 namespace Ewok {
 
 RootWidget::RootWidget() {
-	dark = false;
-	palette = StyleTheme::defaults(false);
 	doRefresh = false;
 	focusedWidget = NULL;
 	dragedWidget= NULL;
@@ -25,18 +23,8 @@ void RootWidget::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 	if(color_a(theme->basic.bgColor) != 0xff)
 		setAlpha(true);
 
-	if(hasStyle()) {
-		paintStyle(g, theme, r, true);
-		return;
-	}
 	//if(!theme->basic.noWindowBG || !alpha)
 	graph_fill_rect(g, r.x, r.y, r.w, r.h, theme->basic.bgColor);
-}
-
-void RootWidget::setStyleTheme(bool value, const StyleTheme* colors) {
-	dark = value;
-	palette = colors != NULL ? *colors : StyleTheme::defaults(value);
-	markFull();
 }
  
 RootWidget* RootWidget::getRoot(void) {
@@ -45,12 +33,7 @@ RootWidget* RootWidget::getRoot(void) {
 
 void RootWidget::focus(Widget* wd) {
 	if(wd == NULL) {
-		Widget* old = focusedWidget;
 		focusedWidget = NULL;
-		if(old != NULL) {
-			old->onUnfocus();
-			old->update();
-		}
 		return;
 	}
 
@@ -164,8 +147,6 @@ const touch_evt_t* RootWidget::getTouch(uint32_t id) {
 }
 
 bool RootWidget::sendEvent(xevent_t* ev) {
-	if(styledTree && ev->type == XEVT_MOUSE)
-		pointerStyles(ev);
 	if(ev->type == XEVT_MOUSE && ev->state == MOUSE_STATE_DOWN) {
 		/* the server only presses a mouse button with at most one finger
 		   down and no multi-touch gesture running, so any contact still

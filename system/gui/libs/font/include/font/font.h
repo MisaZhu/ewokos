@@ -69,12 +69,6 @@ void font_text_size(const char* str, font_t* font , uint32_t size, uint32_t *w, 
 
 void graph_draw_unicode_font(graph_t* g, int32_t x, int32_t y, uint32_t c,
 		font_t* font, uint32_t size, uint32_t color, uint32_t* w, uint32_t* h);
-/* Same as graph_draw_unicode_font() plus synthetic bold (a 1px second
- * pass) and oblique italic (per-row horizontal shear), so rich text
- * renderers can emphasize glyphs without extra font files. */
-void graph_draw_unicode_font_ex(graph_t* g, int32_t x, int32_t y, uint32_t c,
-		font_t* font, uint32_t size, uint32_t color, int bold, int italic,
-		uint32_t* w, uint32_t* h);
 void graph_draw_char_font_fixed(graph_t* g, int32_t x, int32_t y, uint32_t c,
 		font_t* font, uint32_t size, uint32_t color, uint32_t w, uint32_t h);
 void graph_draw_text_font(graph_t* g, int32_t x, int32_t y, const char* str,

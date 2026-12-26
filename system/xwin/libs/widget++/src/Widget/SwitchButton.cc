@@ -30,28 +30,6 @@ void SwitchButton::paintDisabled(graph_t* g, XTheme* theme, const grect_t& rect)
 	paintKnob(g, theme, rect, theme->basic.bgDisableColor, false);
 }
 
-void SwitchButton::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
-	if(hasStyle()) {
-		paintStyle(g, theme, r, true);
-		int inset = 4;
-		int dia = r.h - inset * 2;
-		if(dia > r.w / 2) dia = r.w / 2;
-		if(dia < 4) dia = 4;
-		int x = on ? (r.x + r.w - dia - inset) : (r.x + inset);
-		int y = r.y + (r.h - dia) / 2;
-		uint32_t knob = theme != NULL ? theme->basic.bgColor : 0xffffffff;
-		if(knob == 0) knob = 0xffffffff;
-		graph_fill_circle(g, x + dia / 2, y + dia / 2, dia / 2, knob);
-		return;
-	}
-	if(disabled)
-		paintDisabled(g, theme, r);
-	else if(state == STATE_DOWN)
-		paintDown(g, theme, r);
-	else
-		paintUp(g, theme, r);
-}
-
 bool SwitchButton::onMouse(xevent_t* ev) {
 	if(ev->state == MOUSE_STATE_CLICK) {
 		setOn(!on);

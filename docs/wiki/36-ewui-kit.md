@@ -8,11 +8,11 @@ EWUI design catalog that the pre-existing Widget++ controls did not provide:
 display widgets, form widgets, layout containers, overlays and advanced
 controls.
 
-- Public header: [`system/xwin/libs/widget++/include/Widget/Kit.h`](../../system/xwin/libs/widget++/include/Widget/Kit.h)
-- Shared helpers: [`src/Widget/KitInternal.h`](../../system/xwin/libs/widget++/src/Widget/KitInternal.h)
-- Dropdown overlay infrastructure: [`src/Widget/KitChoice.h`](../../system/xwin/libs/widget++/src/Widget/KitChoice.h)
-- Implementations: `src/Widget/KitBasic.cc`, `KitForm.cc`, `KitLayout.cc`
-- Showcase application: [`system/xwin/apps/ewuiKitDemo`](../../system/xwin/apps/ewuiKitDemo/README.md)
+- Public header: [`projects/ewuikit/libs/ewuikit/include/ewui/Kit.h`](../../projects/ewuikit/libs/ewuikit/include/ewui/Kit.h)
+- Shared helpers: [`src/ewui/KitInternal.h`](../../projects/ewuikit/libs/ewuikit/src/KitInternal.h)
+- Dropdown overlay infrastructure: [`src/ewui/KitChoice.h`](../../projects/ewuikit/libs/ewuikit/src/KitChoice.h)
+- Implementations: `projects/ewuikit/libs/ewuikit/src/KitBasic.cc`, `KitForm.cc`, `KitLayout.cc`
+- Showcase application: [`projects/ewuikit/demo/ewuiKitDemo`](../../projects/ewuikit/demo/ewuiKitDemo/README.md)
 - Core Widget++ controls not repeated here: [Chapter 35](35-widget-tailwind.md)
 
 Every chapter-35 concept (EWUI `Element` builder, Tailwind classes, event
@@ -25,18 +25,19 @@ widgets.
 
 ### Files and compilation
 
-The Kit classes are compiled into `libwidget++`, so any application that links
-`libwidget++` can use them:
+The Kit classes are compiled into the standalone `libewuikit.a`
+(`projects/ewuikit`, library `libs/ewuikit`). Applications link `libewuikit.a` (not system `libwidget++`; see
+`demo/demo.mk`) and include:
 
 ```cpp
-#include <Widget/Ewui.h>     // Element builders, Label, Button, ...
-#include <Widget/Kit.h>      // all EWUI Kit components
-#include <Widget/ScrollView.h>
+#include <ewui/Ewui.h>     // Element builders, Label, Button, ...
+#include <ewui/Kit.h>      // all EWUI Kit components
+#include <ewui/ScrollView.h>
 using namespace Ewok;
 ```
 
-`Kit.h` includes `<Widget/Widget.h>`, `<Widget/Container.h>`, `<Widget/LabelButton.h>`,
-`<Widget/EditLine.h>`, `<Widget/Button.h>`, and `<Widget/Label.h>`.
+`Kit.h` includes `<ewui/Widget.h>`, `<ewui/Container.h>`, `<ewui/LabelButton.h>`,
+`<ewui/EditLine.h>`, `<ewui/Button.h>`, and `<ewui/Label.h>`.
 
 ### Visual conventions
 
@@ -1008,11 +1009,11 @@ slate-400. The header shows three dots and the language label.
 This is the core pattern used by `ewuiKitDemo` (simplified):
 
 ```cpp
-#include <Widget/Ewui.h>
-#include <Widget/Kit.h>
-#include <Widget/ScrollView.h>
-#include <Widget/WidgetWin.h>
-#include <Widget/WidgetX.h>
+#include <ewui/Ewui.h>
+#include <ewui/Kit.h>
+#include <ewui/ScrollView.h>
+#include <ewui/WidgetWin.h>
+#include <ewui/WidgetX.h>
 #include <x++/X.h>
 using namespace Ewok;
 
@@ -1089,7 +1090,8 @@ Key points:
 
 ## 36.8 The `ewuiKitDemo` showcase
 
-`system/xwin/apps/ewuiKitDemo/` (listed in `system/xwin/apps/Makefile`) has
+`projects/ewuikit/demo/ewuiKitDemo/` (part of the standalone EWUI Kit
+project, registered in `projects/Makefile`) has
 four pages switched from a `Sidebar`:
 
 | Page | Cards |
@@ -1102,11 +1104,12 @@ four pages switched from a `Sidebar`:
 Build and run:
 
 ```sh
-make -C porting.qemu/system ARCH=aarch64 x -j8
+make -C projects/ewuikit ARCH=aarch64 HW=virt   # SDK (if not built yet)
+make -C projects/ewuikit ARCH=aarch64 HW=virt            # libewuikit.a + demo
 # in QEMU: /apps/ewuiKitDemo/ewuiKitDemo
 ```
 
-See [`system/xwin/apps/ewuiKitDemo/README.md`](../../system/xwin/apps/ewuiKitDemo/README.md)
+See [`projects/ewuikit/demo/ewuiKitDemo/README.md`](../../projects/ewuikit/demo/ewuiKitDemo/README.md)
 for the full per-card breakdown, interaction details, and the "add a page"
 tutorial.
 
@@ -1125,11 +1128,11 @@ Known simplifications (documented for users):
 
 To add a new EWUI Kit component:
 
-1. Declare the class in `include/Widget/Kit.h` (public section `styleType()`,
+1. Declare the class in `projects/ewuikit/libs/ewuikit/include/ewui/Kit.h` (public section `styleType()`,
    constructor, setters/getters, `std::function` callbacks; protected
    `onRepaint`, `onMouse`, `onIM`, `doTimer` as needed);
-2. Implement it in `KitBasic.cc` (visual/display), `KitForm.cc` (forms) or
-   `KitLayout.cc` (layout/advanced), using the helpers in `KitInternal.h`
+2. Implement it in `projects/ewuikit/libs/ewuikit/src/KitBasic.cc` (visual/display),
+   `KitForm.cc` (forms) or `KitLayout.cc` (layout/advanced), using the helpers in `KitInternal.h`
    (`font()`, `text()`, `textW()`, `textIn()`, `fillR()`, `strokeR()`, `mix()`,
    `styleTextColor()`, `chipText()`, `drawSwitchTrack()`);
 3. follow the painting convention:
@@ -1152,8 +1155,9 @@ void MyWidget::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 5. for dropdown-style widgets, reuse `ChoiceController` from `KitChoice.h`;
    for modals, follow the `DialogBox`/`Sheet` overlay pattern
    (`open(RootWidget*)` / destructor `removeOverlay`);
-6. rebuild `libwidget++` and `porting.qemu/system` and add the component to
-   `ewuiKitDemo` (or a new card in the corresponding page).
+6. rebuild `libewuikit.a` (`make -C projects/ewuikit ARCH=aarch64 HW=virt`) and
+   add the component to `projects/ewuikit/demo/ewuiKitDemo` (or a new card in the
+   corresponding page).
 
 Continue to [Chapter 35](35-widget-tailwind.md) for the core Widget++ toolkit
 and the EWUI builder.

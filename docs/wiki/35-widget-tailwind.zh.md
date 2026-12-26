@@ -4,8 +4,8 @@
 
 本章是 **Widget++**（EwokOS 原生 C++ GUI 工具包）及构建在其上的两层的开发教程：
 
-- **Tailwind CSS 样式引擎** —— `Widget/Style.h`、`Widget/Style.cc`；
-- **EWUI 声明式构建器** —— `Widget/Ewui.h`。
+- **Tailwind CSS 样式引擎** —— `ewui/Style.h`、`ewui/Style.cc`；
+- **EWUI 声明式构建器** —— `ewui/Ewui.h`。
 
 本章逐一介绍 EWUI 工作之前就存在的所有基础控件（头文件、关键 API 与使用片段）。EWUI
 新增的 59 个 Tailwind 风格 **EWUI Kit** 组件在
@@ -15,14 +15,18 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `system/xwin/libs/widget++/include/Widget/` | 公共头文件（`Widget.h`、`Container.h`、`RootWidget.h`、`Style.h`、`Ewui.h`、`ScrollView.h`、`Markdown.h`、`Kit.h` 等） |
-| `system/xwin/libs/widget++/src/Widget/` | 实现（`Style.cc`、`KitBasic.cc`、`KitForm.cc`、`KitLayout.cc`、`Markdown.cc` 等） |
+| `projects/ewuikit/libs/ewuikit/include/ewui/` | 公共头文件（`Widget.h`、`Container.h`、`RootWidget.h`、`Style.h`、`Ewui.h`、`ScrollView.h`、`Markdown.h` 等） |
+| `projects/ewuikit/libs/ewuikit/src/` | 实现（`Style.cc`、`Markdown.cc`、`MarkdownMath.cc`、核心控件等） |
+| `projects/ewuikit/` | 独立 EWUI 项目：`libs/ewuikit`（扩展工具包 + EWUI Kit → `libewuikit.a`）、`docs/`、`demo/`（全部 5 个 demo 应用） |
+| `system/xwin/libs/widget++/` | 原版上游 Widget++（与 master 完全一致、未修改；EWUI 应用不链接） |
 | `system/xwin/libs/widget++/include/WidgetEx/` | 传统扩展控件（对话框、弹出层、菜单、文件浏览、JSON 布局） |
-| `system/xwin/apps/tailwindDemo/` | 最小 Tailwind + EWUI 示例 |
-| `system/xwin/apps/widgetLab/` | 所有核心控件的交互式参考：实时预览、代码、属性、样式、事件与组合说明 |
-| `system/xwin/apps/markdownDemo/` | Markdown 控件示例 |
-| `system/xwin/apps/ewuiKitDemo/` | 全部 EWUI Kit 组件展示（见第 36 章） |
-| `system/xwin/libs/widget++/README.md` | 样式引擎、构建器与 EWUI Kit 速查 |
+| `projects/ewuikit/demo/tailwindDemo/` | 最小 Tailwind + EWUI 示例 |
+| `projects/ewuikit/demo/widgetGallery/` | 核心控件总览 |
+| `projects/ewuikit/demo/widgetLab/` | 所有核心控件的交互式参考：实时预览、代码、属性、样式、事件与组合说明 |
+| `projects/ewuikit/demo/markdownDemo/` | Markdown 控件示例 |
+| `projects/ewuikit/demo/ewuiKitDemo/` | 全部 EWUI Kit 组件展示（见第 36 章） |
+| `projects/ewuikit/docs/ewui-core.md` | 样式引擎、构建器与核心控件速查 |
+| `projects/ewuikit/docs/README.md` | EWUI Kit 组件参考 |
 
 ---
 
@@ -80,58 +84,39 @@
 
 ---
 
-## 35.2 最小 Widget++ 应用
+## 35.2 最小 EWUI 应用
 
-每个 Widget++ 应用都是普通 EwokOS 用户态程序，链接 `libwidget++`、`libx++`、
-`libx`、`libfont`、`libgraph`、`libewoksys` 与 `libcxx`。
+每个 EWUI 应用都是普通 EwokOS 用户态程序，链接 `libewuikit.a`（自包含的 EWUI
+工具包）以及标准 SDK 库 `libx++`、`libx`、`libfont`、`libgraph`、`libewoksys`、
+`libewokstl`、`libtinyjson`、`libclipboard` 与 `libcxx`；**不**链接系统
+`libwidget++`。
 
-### `apps/helloWidget/Makefile`
+### `projects/ewuikit/demo/helloWidget/Makefile`
 
 ```make
 TASK = helloWidget
-TASK_OBJS = $(ARCH)/helloWidget.o
-
-SYS_DIR=../../..
-include $(SYS_DIR)/platform/$(ARCH)/make.rule
-
-BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
-TARGET_ROOT_DIR = $(BUILD_DIR)/rootfs
-
-LDFLAGS = -L $(BUILD_DIR)/lib
-CXXFLAGS += -I $(BUILD_DIR)/include
-
-APP_DIR = $(TARGET_ROOT_DIR)/apps/$(TASK)
-
-all: $(TASK)
-
-$(TASK): $(TASK_OBJS) \
-		$(BUILD_DIR)/lib/libewoksys.a \
-		$(BUILD_DIR)/lib/libewokstl.a \
-		$(BUILD_DIR)/lib/libx++.a \
-		$(BUILD_DIR)/lib/libx.a \
-		$(BUILD_DIR)/lib/libfont.a \
-		$(BUILD_DIR)/lib/libgraph.a \
-		$(BUILD_DIR)/lib/libwidget++.a \
-		$(BUILD_DIR)/lib/libcxx.a
-	mkdir -p $(APP_DIR)
-	$(LD) -Ttext=100 $(TASK_OBJS) -o $(APP_DIR)/$(TASK) $(LDFLAGS) \
-		$(EWOK_LIB_X) $(EWOK_LIB_GRAPH) $(EWOK_LIBC) -lcxx
-	if [ -d res ]; then mkdir -p $(APP_DIR)/res; cp -r res/. $(APP_DIR)/res; fi
-
-clean:
-	rm -f $(TASK_OBJS)
-	rm -fr $(APP_DIR)
+include ../demo.mk
 ```
 
-把目录名加入 `system/xwin/apps/Makefile` 的 `DIRS`
-（`DIRS = xterm xapps ... ewuiKitDemo helloWidget`）。
+把应用目录放到 `projects/ewuikit/demo/` 下，在 `projects/ewuikit/demo/Makefile`
+的 `DIRS` 中加入 `helloWidget`，然后从项目顶层构建：
+
+```sh
+make -C projects/ewuikit ARCH=aarch64 HW=virt
+# QEMU 中运行：/apps/helloWidget/helloWidget
+```
+
+`demo/demo.mk` 提供共享构建规则：`include make.inc`、使用 SDK 的 `<ewui/...>`
+头文件编译、链接 `libewuikit.a`（以 `-lx++ -lx -ltinyjson -lclipboard -lewokstl`
+替代 `-lwidget++`），以及安装到 `$(SDK_DIR)/rootfs/apps/$(TASK)/$(TASK)` 并复制
+`res/`。
 
 ### `helloWidget.cc`
 
 ```cpp
-#include <Widget/Ewui.h>
-#include <Widget/WidgetWin.h>
-#include <Widget/WidgetX.h>
+#include <ewui/Ewui.h>
+#include <ewui/WidgetWin.h>
+#include <ewui/WidgetX.h>
 #include <x++/X.h>
 #include <cstdio>
 
@@ -177,7 +162,7 @@ int main(int argc, char** argv) {
 构建并运行：
 
 ```sh
-make -C system/xwin/libs/widget++ ARCH=aarch64 HW=virt
+make -C projects/ewuikit ARCH=aarch64 HW=virt
 make -C porting.qemu/system ARCH=aarch64 x -j8
 # QEMU 中执行：/apps/helloWidget/helloWidget
 ```
@@ -259,12 +244,12 @@ Element b = button("Save")
 
 ---
 
-## 35.4 EWUI 声明式构建器（`Widget/Ewui.h`）
+## 35.4 EWUI 声明式构建器（`ewui/Ewui.h`）
 
-`Widget/Ewui.h` 提供类似 EWUI 声明式写法的流畅链式 API：
+`ewui/Ewui.h` 提供类似 EWUI 声明式写法的流畅链式 API：
 
 ```cpp
-#include <Widget/Ewui.h>
+#include <ewui/Ewui.h>
 using namespace Ewok;
 
 Element rootEl = root().flex().flex_col().size_full().p_6().gap_4()
@@ -354,7 +339,7 @@ win.setRoot(static_cast<RootWidget*>(view.release()));
 `Widget::repaint()` 通过 `paintClip`/`hasPaintClip` 向下传递，`paintStyle` 会将
 阴影与渐变与裁剪区求交。用于视口与滚动区域。
 
-### `ScrollView`（`Widget/ScrollView.h`）
+### `ScrollView`（`ewui/ScrollView.h`）
 
 `ScrollView` 是一个 `Container`：带裁剪视口、内容控件、可拖动滚动条以及滚轮/拖拽
 滚动。
@@ -387,14 +372,14 @@ scroll->update();
 
 | 控件 | 头文件 | 作用 |
 | --- | --- | --- |
-| `Scrollable` | `Widget/Scrollable.h` | 抽象滚动基类；子类实现 `onScroll()` 与 `updateScroller()` |
-| `Scroller` | `Widget/Scroller.h` | 独立滚动条，通过 `setScrollerV()/setScrollerH()` 挂接 |
-| `List` / `ListBase` | `Widget/List.h` | 虚拟化列表（`setItemNum`、子类 `drawItem`、`select(index)`） |
-| `Grid` | `Widget/Grid.h` | 网格（`setItemSize(w, h)`） |
-| `Tree` | `Widget/Tree.h` | 树控件基类（自定义 `TreeNode::draw`） |
-| `Columns` | `Widget/Columns.h` | 表格型虚拟化列（`add(title, width)`、`drawItem`） |
-| `Splitter` / `Split` | `Widget/Splitter.h` | 可拖动分隔条与分栏 |
-| `Stage` | `Widget/Stage.h` | 只显示一个活动子控件的容器（`active(widget)`） |
+| `Scrollable` | `ewui/Scrollable.h` | 抽象滚动基类；子类实现 `onScroll()` 与 `updateScroller()` |
+| `Scroller` | `ewui/Scroller.h` | 独立滚动条，通过 `setScrollerV()/setScrollerH()` 挂接 |
+| `List` / `ListBase` | `ewui/List.h` | 虚拟化列表（`setItemNum`、子类 `drawItem`、`select(index)`） |
+| `Grid` | `ewui/Grid.h` | 网格（`setItemSize(w, h)`） |
+| `Tree` | `ewui/Tree.h` | 树控件基类（自定义 `TreeNode::draw`） |
+| `Columns` | `ewui/Columns.h` | 表格型虚拟化列（`add(title, width)`、`drawItem`） |
+| `Splitter` / `Split` | `ewui/Splitter.h` | 可拖动分隔条与分栏 |
+| `Stage` | `ewui/Stage.h` | 只显示一个活动子控件的容器（`active(widget)`） |
 
 ---
 
@@ -404,7 +389,7 @@ scroll->update();
 
 ### Label
 
-头文件：`Widget/Label.h` · `styleType() == "Label"`。
+头文件：`ewui/Label.h` · `styleType() == "Label"`。
 
 ```cpp
 Label* l = new Label("Status: ready");
@@ -422,8 +407,8 @@ const std::string& text = l->getLabel();
 
 ### Button、LabelButton、RoundButton、RoundLabelButton
 
-头文件：`Widget/Button.h`、`Widget/LabelButton.h`、`Widget/RoundButton.h`、
-`Widget/RoundLabelButton.h`。
+头文件：`ewui/Button.h`、`ewui/LabelButton.h`、`ewui/RoundButton.h`、
+`ewui/RoundLabelButton.h`。
 
 `Button` 是可按下控件基类；`LabelButton` 在其上绘制文字；
 `RoundButton`/`RoundLabelButton` 是圆形变体。
@@ -451,7 +436,7 @@ round->setClass("w-11 h-11 bg-indigo-500");
 
 ### EditLine（Input）
 
-头文件：`Widget/EditLine.h` · `styleType() == "Input"`。
+头文件：`ewui/EditLine.h` · `styleType() == "Input"`。
 
 ```cpp
 EditLine* e = new EditLine();
@@ -468,7 +453,7 @@ e->setOnSubmit([](const std::string& s) { /* 回车提交 */ });
 
 ### Checkbox
 
-头文件：`Widget/Checkbox.h`。
+头文件：`ewui/Checkbox.h`。
 
 ```cpp
 Checkbox* c = new Checkbox();
@@ -483,7 +468,7 @@ c->setOnChange([](bool on) { /* ... */ });
 
 ### Radio 与 RadioGroup
 
-头文件：`Widget/Radio.h`。
+头文件：`ewui/Radio.h`。
 
 ```cpp
 RadioGroup* g = new RadioGroup();
@@ -499,7 +484,7 @@ g->setOnChange([](int index) { /* ... */ });
 
 ### Toggle 与 ToggleGroup
 
-头文件：`Widget/Toggle.h`。
+头文件：`ewui/Toggle.h`。
 
 ```cpp
 ToggleGroup* group = new ToggleGroup();
@@ -515,7 +500,7 @@ group->add(bold);
 
 ### SwitchButton
 
-头文件：`Widget/SwitchButton.h` · `styleType() == "SwitchButton"`。
+头文件：`ewui/SwitchButton.h` · `styleType() == "SwitchButton"`。
 
 ```cpp
 SwitchButton* sw = new SwitchButton();
@@ -528,7 +513,7 @@ sw->setOnSwitch([](bool on) { /* ... */ });  // 子类或 setSwitchFunc()
 
 ### Slider
 
-头文件：`Widget/Slider.h`。
+头文件：`ewui/Slider.h`。
 
 ```cpp
 Slider* s = new Slider(true);      // true = 横向
@@ -541,7 +526,7 @@ s->setClass("h-7");
 
 ### Progress
 
-头文件：`Widget/Progress.h`。
+头文件：`ewui/Progress.h`。
 
 ```cpp
 Progress* p = new Progress(0.62f);  // 0..1
@@ -552,7 +537,7 @@ p->setIndeterminate(true);          // 不确定状态动画
 
 ### NumberInput
 
-头文件：`Widget/NumberInput.h`（包含减号按钮、EditLine、加号按钮的容器）。
+头文件：`ewui/NumberInput.h`（包含减号按钮、EditLine、加号按钮的容器）。
 
 ```cpp
 NumberInput* n = new NumberInput();
@@ -566,7 +551,7 @@ n->getPlusButton()->setClass("w-10 h-full bg-slate-200");
 
 ### OtpInput
 
-头文件：`Widget/OtpInput.h`。
+头文件：`ewui/OtpInput.h`。
 
 ```cpp
 OtpInput* o = new OtpInput();
@@ -579,7 +564,7 @@ o->setOnChange([](const std::string& v) { /* ... */ });
 
 ### Pagination
 
-头文件：`Widget/Pagination.h`。
+头文件：`ewui/Pagination.h`。
 
 ```cpp
 Pagination* pg = new Pagination();
@@ -591,7 +576,7 @@ pg->setOnChange([](int page) { /* ... */ });
 
 ### Tabs 与 Tab
 
-头文件：`Widget/Tabs.h`。
+头文件：`ewui/Tabs.h`。
 
 ```cpp
 Tabs* tabs = new Tabs();
@@ -604,7 +589,7 @@ tabs->setOnChange([](int index) { /* 切换页面 */ });
 
 ### Accordion 与 AccordionItem
 
-头文件：`Widget/Accordion.h`。
+头文件：`ewui/Accordion.h`。
 
 ```cpp
 Accordion* acc = new Accordion();
@@ -624,7 +609,7 @@ acc->setOnChange([](const std::vector<std::string>& open) { /* ... */ });
 
 ### Collapsible
 
-头文件：`Widget/Collapsible.h`。
+头文件：`ewui/Collapsible.h`。
 
 ```cpp
 Collapsible* col = new Collapsible();
@@ -635,7 +620,7 @@ col->setOnChange([](bool open) { /* ... */ });
 
 ### Avatar 与 AvatarGroup
 
-头文件：`Widget/Avatar.h`。
+头文件：`ewui/Avatar.h`。
 
 ```cpp
 Avatar* av = new Avatar();
@@ -652,7 +637,7 @@ group->add(av);
 
 ### Link
 
-头文件：`Widget/Link.h`。
+头文件：`ewui/Link.h`。
 
 ```cpp
 Link* l = new Link();
@@ -665,7 +650,7 @@ l->setOnPress([]() { /* 点击 */ });
 
 ### Canvas
 
-头文件：`Widget/Canvas.h` —— 自定义绘制回调。
+头文件：`ewui/Canvas.h` —— 自定义绘制回调。
 
 ```cpp
 Element cv = canvas().w_full().h_32();
@@ -677,7 +662,7 @@ cv.widgetAs<Canvas>()->setPainter([](graph_t* g, XTheme* theme, const grect_t& r
 
 ### Toolbar、ToolbarGroup、ToolbarSeparator
 
-头文件：`Widget/Toolbar.h`。工具栏容器与 1px 分隔线。
+头文件：`ewui/Toolbar.h`。工具栏容器与 1px 分隔线。
 
 ```cpp
 Element tb = toolbar().flex().flex_row().items_center().gap_1().h_10().px_2()
@@ -689,7 +674,7 @@ tb.children(group, toolbarSeparator(), button("Help"));
 
 ### TitleBar
 
-头文件：`Widget/TitleBar.h`。
+头文件：`ewui/TitleBar.h`。
 
 ```cpp
 TitleBar* tb = new TitleBar();
@@ -700,7 +685,7 @@ tb->setClass("w-full h-12");
 
 ### Toast 与 ToastStack
 
-头文件：`Widget/Toast.h`。
+头文件：`ewui/Toast.h`。
 
 ```cpp
 ToastStack* stack = new ToastStack(3);
@@ -734,7 +719,7 @@ public:
 
 ### Image
 
-头文件：`Widget/Image.h`。
+头文件：`ewui/Image.h`。
 
 ```cpp
 Image* img = new Image();
@@ -744,15 +729,15 @@ img->setClass("w-24 h-24 rounded-xl bg-slate-100");
 
 ### Text 与 RichText
 
-- `Widget/Text.h` —— 可滚动的多行文本（`setContent`、`setFont`、
+- `ewui/Text.h` —— 可滚动的多行文本（`setContent`、`setFont`、
   `setFontSize`、`setClass`）。
 - 同文件还提供 `RichText`（widgetLab 用于富文本内联文本与代码卡片）。
 
 ### Markdown
 
-头文件：`Widget/Markdown.h`，实现为 `Markdown.cc` + `MarkdownMath.cc`。
+头文件：`ewui/Markdown.h`，实现为 `Markdown.cc` + `MarkdownMath.cc`。
 完整的 CommonMark/GFM 子集渲染器，支持数学公式与 SVG。完整语法与 API 见
-widget++ README 与 `system/xwin/apps/markdownDemo/README.md`：
+widget++ README 与 `projects/ewuikit/demo/markdownDemo/README.md`：
 
 ```cpp
 Element mdEl = markdown(doc).flex_1().w_full().rounded_2xl().bg("white").p_6();
@@ -766,11 +751,11 @@ md->setMarkdown(newDoc);
 
 | 控件 | 头文件 | 说明 |
 | --- | --- | --- |
-| `Splitter` | `Widget/Splitter.h` | 可拖动分隔条：`attach(widget, after)`、`setWidth()`、`setBarSize()`、`setStep()` |
-| `Split` | `Widget/Split.h` | 固定宽度的简单分栏 |
-| `Stage` | `Widget/Stage.h` | 只显示一个活动子控件：`active(widget)` |
-| `SpriteAnim` | `Widget/SpriteAnim.h` | 动画精灵控件（`setSprite(file, steps, zoom, fps)`、`setSpriteByScript(file)`） |
-| `SpriteWin` | `Widget/SpriteWin.h` | 精灵类应用的窗口基类 |
+| `Splitter` | `ewui/Splitter.h` | 可拖动分隔条：`attach(widget, after)`、`setWidth()`、`setBarSize()`、`setStep()` |
+| `Split` | `ewui/Split.h` | 固定宽度的简单分栏 |
+| `Stage` | `ewui/Stage.h` | 只显示一个活动子控件：`active(widget)` |
+| `SpriteAnim` | `ewui/SpriteAnim.h` | 动画精灵控件（`setSprite(file, steps, zoom, fps)`、`setSpriteByScript(file)`） |
+| `SpriteWin` | `ewui/SpriteWin.h` | 精灵类应用的窗口基类 |
 
 ### WidgetEx 传统扩展控件
 
@@ -844,7 +829,7 @@ root->removeOverlay(popupWidget);         // 仅摘除，不删除
 
 - 浮层比普通子控件**更早**收到鼠标事件（后添加的先）。
 - 需要一个全窗口不可见的 `ChoiceCatcher` 式控件来响应“点击外部关闭”（参考
-  第 36 章的 `KitChoice.h`）。
+  第 36 章的 `projects/ewuikit/libs/ewuikit/src/KitChoice.h`）。
 - `Container::clear()` 会删除普通子控件**和**浮层；若浮层由其他对象持有，务必
   自行先移除。
 
@@ -872,11 +857,11 @@ void MyWidget::doTimer(uint32_t fps, uint32_t timerSteps) {
 EWUI Kit 组件的约定：
 
 ```cpp
-// include/Widget/Chip.h
+// include/ewui/Chip.h
 #ifndef MY_CHIP_HH
 #define MY_CHIP_HH
-#include <Widget/Widget.h>
-#include <Widget/ControlUtil.h>
+#include <ewui/Widget.h>
+#include <ewui/ControlUtil.h>
 namespace Ewok {
 class Chip: public Widget {
     std::string text;
@@ -922,8 +907,10 @@ protected:
    控件定位，重写 `onRepaint()` 绘制边框；别忘了为子控件调用
    `Container::onEvent(ev)`。
 6. 可键盘操作的控件在 `onMouse` 中 `getRoot()->focus(this)` 并实现 `onIM`。
-7. 把 `.o` 加入 `system/xwin/libs/widget++/Makefile` 的 `LIB_WIDGET_OBJS`。
-8. 如有需要，在 `include/Widget/Ewui.h` 注册 EWUI 工厂：
+7. 把 `.cc` 放入 `projects/ewuikit/libs/ewuikit/src/`，头文件放入
+   `projects/ewuikit/libs/ewuikit/include/ewui/`；Makefile 会自动编译
+   `src/*.cc` 并安装 `include/ewui/*.h`。
+8. 如有需要，在 `include/ewui/Ewui.h` 注册 EWUI 工厂：
 
 ```cpp
 inline Element chip(const std::string& text = std::string()) { return Element(new Chip(text)); }
@@ -955,18 +942,21 @@ protected:
 
 | 应用 | 路径 | 展示内容 |
 | --- | --- | --- |
-| `tailwindDemo` | `system/xwin/apps/tailwindDemo` | 计数器、调色板、渐变、阴影、hover/active/disabled 状态、浅色/深色主题 |
-| `widgetLab` | `system/xwin/apps/widgetLab` | 22 个核心控件：按字母排序的侧栏、实时预览、代码示例、属性 / 样式 / 事件 / 组合说明手风琴、可滚动详情页、组合工作台 |
-| `markdownDemo` | `system/xwin/apps/markdownDemo` | 完整 Markdown 渲染：标题、列表、表格、代码、图片、SVG 流程图、数学公式 |
-| `ewuiKitDemo` | `system/xwin/apps/ewuiKitDemo` | 四大分类的全部 59 个 EWUI Kit 组件（第 36 章） |
+| `tailwindDemo` | `projects/ewuikit/demo/tailwindDemo` | 计数器、调色板、渐变、阴影、hover/active/disabled 状态、浅色/深色主题 |
+| `widgetGallery` | `projects/ewuikit/demo/widgetGallery` | 核心 Widget++ 控件总览 |
+| `widgetLab` | `projects/ewuikit/demo/widgetLab` | 22 个核心控件：按字母排序的侧栏、实时预览、代码示例、属性 / 样式 / 事件 / 组合说明手风琴、可滚动详情页、组合工作台 |
+| `markdownDemo` | `projects/ewuikit/demo/markdownDemo` | 完整 Markdown 渲染：标题、列表、表格、代码、图片、SVG 流程图、数学公式 |
+| `ewuiKitDemo` | `projects/ewuikit/demo/ewuiKitDemo` | 四大分类的全部 59 个 EWUI Kit 组件（第 36 章） |
 
 构建并验证：
 
 ```sh
-make -C system/xwin/libs/widget++ ARCH=aarch64 HW=virt test-style
+make -C projects/ewuikit/libs/ewuikit ARCH=aarch64 HW=virt test-style
 make -C porting.qemu/system ARCH=aarch64 x -j8
+make -C projects/ewuikit ARCH=aarch64 HW=virt     # EWUI 工具包 + 全部 5 个 demo
 # 之后启动 QEMU，从 xapps 打开应用，或在 xterm 中运行：
 #   /apps/widgetLab/widgetLab
+#   /apps/widgetGallery/widgetGallery
 #   /apps/ewuiKitDemo/ewuiKitDemo
 #   /apps/markdownDemo/markdownDemo
 #   /apps/tailwindDemo/tailwindDemo
@@ -980,9 +970,12 @@ make -C porting.qemu/system ARCH=aarch64 x -j8
 ## 35.10 测试与排错
 
 - **主机端样式测试**：
-  `make -C system/xwin/libs/widget++ ARCH=aarch64 HW=virt test-style` 输出
+  `make -C projects/ewuikit/libs/ewuikit ARCH=aarch64 HW=virt test-style` 输出
   `WIDGET_STYLE_OK`。
-- **交叉构建**：`make -C porting.qemu/system ARCH=aarch64 x -j8`。
+- **交叉构建**：`make -C porting.qemu/system ARCH=aarch64 x -j8` 构建系统 SDK
+  （含原版 widget++）；`make -C projects/ewuikit ARCH=aarch64 HW=virt` 构建
+  `libewuikit.a` 与 5 个 demo。`system/xwin/libs/widget++` 与 master 完全一致
+  （`git diff master -- system/xwin/libs/widget++` 为空）。
 - **QEMU**：运行标准桌面镜像（`porting.qemu/system/root.img`），从 `xapps` /
   `xterm` 启动应用；路径为 `/apps/<task>/<task>`。
 - **切换页面后出现旧像素残留**：替换内容前先 `scroll->clearContent()`；发生结构

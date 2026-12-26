@@ -6,11 +6,11 @@
 它新增 59 个类，覆盖 EWUI 组件目录中原有 Widget++ 控件尚未提供的全部类别：
 基础显示、表单、布局容器、浮层与高级控件。
 
-- 公共头文件：[`system/xwin/libs/widget++/include/Widget/Kit.h`](../../system/xwin/libs/widget++/include/Widget/Kit.h)
-- 公共绘制辅助：[`src/Widget/KitInternal.h`](../../system/xwin/libs/widget++/src/Widget/KitInternal.h)
-- 下拉浮层基础设施：[`src/Widget/KitChoice.h`](../../system/xwin/libs/widget++/src/Widget/KitChoice.h)
-- 实现：`src/Widget/KitBasic.cc`、`KitForm.cc`、`KitLayout.cc`
-- 展示应用：[`system/xwin/apps/ewuiKitDemo`](../../system/xwin/apps/ewuiKitDemo/README.md)
+- 公共头文件：[`projects/ewuikit/libs/ewuikit/include/ewui/Kit.h`](../../projects/ewuikit/libs/ewuikit/include/ewui/Kit.h)
+- 公共绘制辅助：[`src/ewui/KitInternal.h`](../../projects/ewuikit/libs/ewuikit/src/KitInternal.h)
+- 下拉浮层基础设施：[`src/ewui/KitChoice.h`](../../projects/ewuikit/libs/ewuikit/src/KitChoice.h)
+- 实现：`projects/ewuikit/libs/ewuikit/src/KitBasic.cc`、`KitForm.cc`、`KitLayout.cc`
+- 展示应用：[`projects/ewuikit/demo/ewuiKitDemo`](../../projects/ewuikit/demo/ewuiKitDemo/README.md)
 - 未在本章重复的核心 Widget++ 控件：[第 35 章](35-widget-tailwind.zh.md)
 
 第 35 章中的所有概念（EWUI `Element` 构建器、Tailwind 类、事件路由、
@@ -22,17 +22,18 @@
 
 ### 文件与编译
 
-Kit 类编译进 `libwidget++`，任何链接了 `libwidget++` 的应用都可直接使用：
+Kit 类编译进独立的 `libewuikit.a`（项目 `projects/ewuikit`，库目录 `libs/ewuikit`）。
+应用链接 `libewuikit.a`（不链接系统 `libwidget++`，见 `demo/demo.mk`），并包含：
 
 ```cpp
-#include <Widget/Ewui.h>     // Element 构建器、Label、Button 等
-#include <Widget/Kit.h>      // 全部 EWUI Kit 组件
-#include <Widget/ScrollView.h>
+#include <ewui/Ewui.h>     // Element 构建器、Label、Button 等
+#include <ewui/Kit.h>      // 全部 EWUI Kit 组件
+#include <ewui/ScrollView.h>
 using namespace Ewok;
 ```
 
-`Kit.h` 已包含 `<Widget/Widget.h>`、`<Widget/Container.h>`、`<Widget/LabelButton.h>`、
-`<Widget/EditLine.h>`、`<Widget/Button.h>` 与 `<Widget/Label.h>`。
+`Kit.h` 已包含 `<ewui/Widget.h>`、`<ewui/Container.h>`、`<ewui/LabelButton.h>`、
+`<ewui/EditLine.h>`、`<ewui/Button.h>` 与 `<ewui/Label.h>`。
 
 ### 视觉约定
 
@@ -983,11 +984,11 @@ amber、关键字 violet、其他代码 slate-200、标点 slate-400。标题栏
 下面是 `ewuiKitDemo` 使用的核心模式（简化版）：
 
 ```cpp
-#include <Widget/Ewui.h>
-#include <Widget/Kit.h>
-#include <Widget/ScrollView.h>
-#include <Widget/WidgetWin.h>
-#include <Widget/WidgetX.h>
+#include <ewui/Ewui.h>
+#include <ewui/Kit.h>
+#include <ewui/ScrollView.h>
+#include <ewui/WidgetWin.h>
+#include <ewui/WidgetX.h>
 #include <x++/X.h>
 using namespace Ewok;
 
@@ -1063,7 +1064,8 @@ int main(int argc, char** argv) {
 
 ## 36.8 `ewuiKitDemo` 展示应用
 
-`system/xwin/apps/ewuiKitDemo/`（已加入 `system/xwin/apps/Makefile`）包含四个
+`projects/ewuikit/demo/ewuiKitDemo/`（属于独立 EWUI Kit 项目，已在
+`projects/Makefile` 注册）包含四个
 页面，由 `Sidebar` 切换：
 
 | 页面 | 卡片 |
@@ -1076,12 +1078,13 @@ int main(int argc, char** argv) {
 构建与运行：
 
 ```sh
-make -C porting.qemu/system ARCH=aarch64 x -j8
+make -C projects/ewuikit ARCH=aarch64 HW=virt   # SDK（如尚未构建）
+make -C projects/ewuikit ARCH=aarch64 HW=virt            # libewuikit.a + demo
 # QEMU 中运行：/apps/ewuiKitDemo/ewuiKitDemo
 ```
 
 完整逐卡片说明、交互细节与“新增页面”教程见
-[`system/xwin/apps/ewuiKitDemo/README.md`](../../system/xwin/apps/ewuiKitDemo/README.md)。
+[`projects/ewuikit/demo/ewuiKitDemo/README.md`](../../projects/ewuikit/demo/ewuiKitDemo/README.md)。
 
 已知简化（对使用者说明）：
 
@@ -1096,11 +1099,11 @@ make -C porting.qemu/system ARCH=aarch64 x -j8
 
 新增一个 EWUI Kit 组件：
 
-1. 在 `include/Widget/Kit.h` 中声明类（public 区：`styleType()`、构造函数、
+1. 在 `projects/ewuikit/libs/ewuikit/include/ewui/Kit.h` 中声明类（public 区：`styleType()`、构造函数、
    setter/getter、`std::function` 回调；protected：按需的 `onRepaint`、`onMouse`、
    `onIM`、`doTimer`）；
-2. 在 `KitBasic.cc`（基础显示）、`KitForm.cc`（表单）或 `KitLayout.cc`
-   （布局/高级）中实现，使用 `KitInternal.h` 的辅助函数（`font()`、`text()`、
+2. 在 `projects/ewuikit/libs/ewuikit/src/KitBasic.cc`（基础显示）、`KitForm.cc`（表单）或
+   `KitLayout.cc`（布局/高级）中实现，使用 `KitInternal.h` 的辅助函数（`font()`、`text()`、
    `textW()`、`textIn()`、`fillR()`、`strokeR()`、`mix()`、`styleTextColor()`、
    `chipText()`、`drawSwitchTrack()`）；
 3. 遵循绘制约定：
@@ -1121,7 +1124,7 @@ void MyWidget::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 4. 使用 `KitInternal.h` 中的 `C_*` 调色板常量，让新组件与 Kit 其他组件保持一致；
 5. 下拉类控件可复用 `KitChoice.h` 的 `ChoiceController`；模态控件遵循
    `DialogBox`/`Sheet` 的浮层模式（`open(RootWidget*)` / 析构中 `removeOverlay`）；
-6. 重新构建 `libwidget++` 与 `porting.qemu/system`，并把组件加入 `ewuiKitDemo`
-   （或在对应页面新增卡片）。
+6. 重新构建 `libewuikit.a`（`make -C projects/ewuikit ARCH=aarch64 HW=virt`），
+   并把组件加入 `projects/ewuikit/demo/ewuiKitDemo`（或在对应页面新增卡片）。
 
 返回 [第 35 章](35-widget-tailwind.zh.md)了解核心 Widget++ 工具包与 EWUI 构建器。

@@ -10,8 +10,6 @@ class WidgetWin;
 class RootWidget: public Container {
 	WidgetWin* xwin;
 	bool doRefresh;
-	bool dark;
-	StyleTheme palette;
 	Widget* focusedWidget;
 	Widget* dragedWidget;
 	Widget* touchedWidget;              /* owner of the multi-touch gesture in progress */
@@ -30,12 +28,6 @@ class RootWidget: public Container {
 public:
 	friend WidgetWin;
 	RootWidget();
-	const char* styleType() const override { return "RootWidget"; }
-
-	// Theme palette for semantic color utilities and the dark: variant.
-	void setStyleTheme(bool value, const StyleTheme* colors = NULL);
-	bool isStyleDark() const { return dark; }
-	const StyleTheme* styleTheme() const { return &palette; }
 
 	RootWidget* getRoot(void);
 	inline WidgetWin* getWin() { return xwin; }

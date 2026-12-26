@@ -108,21 +108,7 @@ void  Container::layout() {
 		onLayout();
 		return;
 	}
-	bool useStyles = hasStyle();
-	if(styledTree && !useStyles)
-		for(Widget* child = children; child != NULL; child = child->next)
-			if(child->hasStyle() || child->styledTree) {
-				useStyles = true;
-				break;
-			}
-	if(useStyles && (type == VERTICAL || type == HORIZONTAL)) {
-		if(arranging)
-			return;
-		arranging = true;
-		layoutStyled();
-		arranging = false;
-	}
-	else if(type == VERTICAL)
+	if(type == VERTICAL)
 		layoutV();
 	else if(type == HORIZONTAL)
 		layoutH();
@@ -132,10 +118,7 @@ void  Container::layout() {
 }
 
 void  Container::onResize() { 
-	if(beRoot && styledTree)
-		relayoutStyles();
-	else
-		layout();
+	layout();
 	/* overlays own their area but may anchor to it (drop-down lists clamp
 	   to the workspace): let them react to the container's new size */
 	Widget* wd = overlays;
@@ -168,9 +151,6 @@ bool  Container::onEvent(xevent_t* ev) {
 
 void  Container::add(Widget* child) {
 	child->father = this;
-	if(child->hasStyle() || child->styledTree)
-		for(Widget* p = this; p != NULL; p = p->father)
-			p->styledTree = true;
 	if(childrenEnd != NULL) {
 		childrenEnd->next = child;
 		child->prev = childrenEnd;
@@ -182,11 +162,6 @@ void  Container::add(Widget* child) {
 	child->onAdd();
 
 	layout();
-	if(styledTree) {
-		RootWidget* root = getRoot();
-		if(root != NULL)
-			root->markFull();
-	}
 }
 
 void  Container::addOverlay(Widget* child) {
@@ -243,8 +218,7 @@ void  Container::doTimer(uint32_t fps, uint32_t timerSteps) {
 }
 
 void Container::repaintChild(graph_t* g, XTheme* theme, Widget* wd,
-		const grect_t& r, const grect_t& clip, bool partial,
-		const grect_t& bounds) {
+		const grect_t& r, const grect_t& clip, bool partial) {
 	if(dirty)
 		wd->dirty = true;
 	bool doRepaint = true;
@@ -264,10 +238,6 @@ void Container::repaintChild(graph_t* g, XTheme* theme, Widget* wd,
 			grect_t wa = wd->getRootArea(false);
 			graph_set_clip(g, wa.x, wa.y, wa.w, wa.h);
 			onRepaint(g, theme, r);
-		}
-		if(clipChildren || hasPaintClip) {
-			wd->hasPaintClip = true;
-			wd->paintClip = bounds;
 		}
 		wd->repaint(g, theme);
 	}
@@ -289,11 +259,7 @@ void  Container::repaint(graph_t* g, XTheme* theme) {
 	RootWidget* root = getRoot();
 	bool partial = (root != NULL && root->isPartialRepaint() && !root->isDmgFull());
 	grect_t r = getRootArea();
-	grect_t bounds = r;
-	if(hasPaintClip && (!grect_insect(&bounds, &paintClip) ||
-			bounds.w <= 0 || bounds.h <= 0))
-		return;
-	grect_t clip = bounds;
+	grect_t clip = r;
 	if(partial) {
 		if(!root->hasDamage() || !grect_insect(&root->getDamage(), &clip))
 			return;   /* outside the damage: stay dirty for a later frame */
@@ -306,13 +272,13 @@ void  Container::repaint(graph_t* g, XTheme* theme) {
 
 	Widget* wd = children;
 	while(wd != NULL) {
-		repaintChild(g, theme, wd, r, clip, partial, bounds);
+		repaintChild(g, theme, wd, r, clip, partial);
 		wd = wd->next;
 	}
 	/* overlays paint above every regular child, in add order */
 	wd = overlays;
 	while(wd != NULL) {
-		repaintChild(g, theme, wd, r, clip, partial, bounds);
+		repaintChild(g, theme, wd, r, clip, partial);
 		wd = wd->next;
 	}
 	dirty = false;
@@ -376,8 +342,6 @@ Widget* Container::getChild(const string& name) {
 
 Container::Container() {
 	beContainer = true;
-	arranging = false;
-	clipChildren = false;
 	children = NULL;
 	childrenEnd = NULL;
 	overlays = NULL;
@@ -437,175 +401,4 @@ void  Container::clear() {
 Container::~Container() {
 	clear();
 }
-void Container::pointerStyles(xevent_t* ev) {
-	if(!visible || !styledTree)
-		return;
-	pointerStyle(ev);
-	for(Widget* w = children; w != NULL; w = w->next) {
-		if(w->beContainer)
-			static_cast<Container*>(w)->pointerStyles(ev);
-		else if(w->binding != NULL)
-			w->pointerStyle(ev);
-	}
-	for(Widget* w = overlays; w != NULL; w = w->next) {
-		if(w->beContainer)
-			static_cast<Container*>(w)->pointerStyles(ev);
-		else if(w->binding != NULL)
-			w->pointerStyle(ev);
-	}
-}
-
-void Container::relayoutStyles() {
-	if(!styledTree)
-		return;
-	layout();
-	for(Widget* w = children; w != NULL; w = w->next)
-		if(w->beContainer)
-			static_cast<Container*>(w)->relayoutStyles();
-}
-
-static int stylePositive(int n) { return n < 0 ? 0 : n; }
-
-static int styleBound(int n, int min, int max) {
-	if(max >= 0 && n > max)
-		n = max;
-	return stylePositive(n < min ? min : n);
-}
-
-/* Flexbox-like layout driven by resolved Tailwind styles. Fixed dimensions and
- * outer margins consume space first; remaining length is shared among flexible
- * children using flex weights. Without any styles this is never reached. */
-void Container::layoutStyled() {
-	const Style* p = computedStyle();
-	bool row = p != NULL && p->row >= 0 ? p->row != 0 : type == HORIZONTAL;
-	int edge = p != NULL ? stylePositive(p->borderWidth) : 0;
-	int left = edge + (p != NULL ? stylePositive(p->paddingLeft) : 0);
-	int top = edge + (p != NULL ? stylePositive(p->paddingTop) : 0);
-	int w = stylePositive(area.w - left - edge - (p != NULL ? stylePositive(p->paddingRight) : 0));
-	int h = stylePositive(area.h - top - edge - (p != NULL ? stylePositive(p->paddingBottom) : 0));
-	int gap = p != NULL ? stylePositive(p->gap) : 0;
-	int align = p != NULL ? p->align : -1;
-	int justify = p != NULL ? p->justify : -1;
-
-	if(p != NULL && p->columns > 0 && num > 0) {
-		int count = 0;
-		for(Widget* child = children; child != NULL; child = child->next)
-			if(child->visible)
-				++count;
-		if(!count)
-			return;
-		int cols = p->columns;
-		int rows = (count - 1) / cols + 1;
-		int cw = stylePositive(w - (cols - 1) * gap);
-		int ch = stylePositive(h - (rows - 1) * gap);
-		int i = 0;
-		for(Widget* child = children; child != NULL; child = child->next) {
-			if(!child->visible)
-				continue;
-			int col = i % cols;
-			int line = i / cols;
-			int x = cw * col / cols;
-			int y = ch * line / rows;
-			int width = cw * (col + 1) / cols - x;
-			int height = ch * (line + 1) / rows - y;
-			x += left + col * gap;
-			y += top + line * gap;
-			const Style* s = child->computedStyle();
-			if(s != NULL) {
-				x += stylePositive(s->marginLeft);
-				y += stylePositive(s->marginTop);
-				width -= stylePositive(s->marginLeft) + stylePositive(s->marginRight);
-				height -= stylePositive(s->marginTop) + stylePositive(s->marginBottom);
-				width = styleBound(s->width >= 0 ? s->width : width, s->minWidth, s->maxWidth);
-				height = styleBound(s->height >= 0 ? s->height : height, s->minHeight, s->maxHeight);
-			}
-			child->setArea(x, y, width, height);
-			++i;
-		}
-		return;
-	}
-
-	int length = row ? w : h;
-	int breadth = row ? h : w;
-	int count = 0;
-	int flex = 0;
-	int available = length;
-	for(int pass = 0; pass <= 1; pass++) {
-		int pos = row ? left : top;
-		if(pass && !flex && available > 0) {
-			if(justify == Style::Center)
-				pos += available / 2;
-			else if(justify == Style::End)
-				pos += available;
-			else if(justify == Style::Between && count > 1)
-				gap += available / (count - 1);
-			else if(justify == Style::Evenly && count) {
-				pos += available / (count + 1);
-				gap += available / (count + 1);
-			}
-			else if(justify == Style::Around && count) {
-				pos += available / count / 2;
-				gap += available / count;
-			}
-		}
-		for(Widget* child = children; child != NULL; child = child->next) {
-			if(!child->visible)
-				continue;
-			const Style* s = child->computedStyle();
-			int before = 0, after = 0, start = 0, end = 0, main = -1, cross = -1;
-			if(s != NULL) {
-				before = stylePositive(row ? s->marginLeft : s->marginTop);
-				after = stylePositive(row ? s->marginRight : s->marginBottom);
-				start = stylePositive(row ? s->marginTop : s->marginLeft);
-				end = stylePositive(row ? s->marginBottom : s->marginRight);
-				main = row ? s->width : s->height;
-				cross = row ? s->height : s->width;
-			}
-			if(main == -2)
-				main = stylePositive(length - before - after);
-			if(main < 0 && child->fixed)
-				main = row ? child->area.w : child->area.h;
-			if(main >= 0 && s != NULL)
-				main = styleBound(main, row ? s->minWidth : s->minHeight,
-						row ? s->maxWidth : s->maxHeight);
-			int weight = s != NULL && s->flex > 0 ? s->flex : 1;
-			if(!pass) {
-				if(count++)
-					available -= gap;
-				available -= before + after;
-				if(main < 0)
-					flex += weight;
-				else
-					available -= main;
-				continue;
-			}
-			if(main < 0) {
-				main = flex ? (int)((int64_t)stylePositive(available) * weight / flex) : 0;
-				if(s != NULL)
-					main = styleBound(main, row ? s->minWidth : s->minHeight,
-							row ? s->maxWidth : s->maxHeight);
-				flex -= weight;
-				available -= main;
-			}
-			int room = stylePositive(breadth - start - end);
-			if(cross < 0)
-				cross = room;
-			if(s != NULL)
-				cross = styleBound(cross, row ? s->minHeight : s->minWidth,
-						row ? s->maxHeight : s->maxWidth);
-			int offset = (row ? top : left) + start;
-			if(align == Style::Center)
-				offset += (room - cross) / 2;
-			if(align == Style::End)
-				offset += room - cross;
-			pos += before;
-			if(row)
-				child->setArea(pos, offset, main, cross);
-			else
-				child->setArea(offset, pos, cross, main);
-			pos += main + after + gap;
-		}
-	}
-}
-
 }

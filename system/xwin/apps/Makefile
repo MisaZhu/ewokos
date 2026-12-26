@@ -1,4 +1,4 @@
-DIRS = xterm xapps xfinder setup utils sysmonitor tailwindDemo widgetGallery widgetLab markdownDemo ewuiKitDemo
+DIRS = xterm xapps xfinder setup utils sysmonitor
 all: $(DIRS)
 
 $(DIRS):

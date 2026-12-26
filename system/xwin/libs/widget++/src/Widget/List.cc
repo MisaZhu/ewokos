@@ -157,10 +157,6 @@ void List::select(int sel) {
 		bool horiz = (defaultScrollType == SCROLL_TYPE_H);
 		int32_t unit = (int32_t)itemSize;
 		int32_t viewLen = horiz ? area.w : area.h;
-		if(viewLen <= 0) {
-			ListBase::select(sel);
-			return;
-		}
 		int32_t pos = itemStart * unit + pixelOffset;
 		int32_t itemTop = sel * unit;
 		int32_t itemBottom = itemTop + unit;

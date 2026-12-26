@@ -5,8 +5,8 @@
 This chapter is the developer guide to **Widget++**, EwokOS's native C++ GUI
 toolkit, and to the two layers built on top of it:
 
-- the **Tailwind CSS style engine** — `Widget/Style.h`, `Widget/Style.cc`;
-- the **EWUI declarative builders** — `Widget/Ewui.h`.
+- the **Tailwind CSS style engine** — `ewui/Style.h`, `ewui/Style.cc`;
+- the **EWUI declarative builders** — `ewui/Ewui.h`.
 
 Every control that existed before the EWUI work is covered here, one by one,
 with its header, key API and a small usage snippet. The 59 new Tailwind-styled
@@ -17,14 +17,18 @@ Source map:
 
 | Path | What it is |
 | --- | --- |
-| `system/xwin/libs/widget++/include/Widget/` | Public headers (`Widget.h`, `Container.h`, `RootWidget.h`, `Style.h`, `Ewui.h`, `ScrollView.h`, `Markdown.h`, `Kit.h`, ...) |
-| `system/xwin/libs/widget++/src/Widget/` | Implementations (`Style.cc`, `KitBasic.cc`, `KitForm.cc`, `KitLayout.cc`, `Markdown.cc`, ...) |
+| `projects/ewuikit/libs/ewuikit/include/ewui/` | Public headers (`Widget.h`, `Container.h`, `RootWidget.h`, `Style.h`, `Ewui.h`, `ScrollView.h`, `Markdown.h`, ...) |
+| `projects/ewuikit/libs/ewuikit/src/` | Implementations (`Style.cc`, `Markdown.cc`, `MarkdownMath.cc`, core controls, ...) |
+| `projects/ewuikit/` | Standalone EWUI project: `libs/ewuikit` (extended toolkit + EWUI Kit → `libewuikit.a`), `docs/`, `demo/` (all five demo apps) |
+| `system/xwin/libs/widget++/` | Original upstream Widget++ (identical to master, untouched; not linked by EWUI apps) |
 | `system/xwin/libs/widget++/include/WidgetEx/` | Legacy extended widgets (dialogs, popups, menus, file console, JSON layout) |
-| `system/xwin/apps/tailwindDemo/` | Minimal Tailwind + EWUI demo |
-| `system/xwin/apps/widgetLab/` | Interactive reference for every core control with live preview, code, properties, styles, events and composition notes |
-| `system/xwin/apps/markdownDemo/` | Markdown control demo |
-| `system/xwin/apps/ewuiKitDemo/` | Showcase for every EWUI Kit component (see Chapter 36) |
-| `system/xwin/libs/widget++/README.md` | Quick reference for the style engine, builders and EWUI Kit |
+| `projects/ewuikit/demo/tailwindDemo/` | Minimal Tailwind + EWUI demo |
+| `projects/ewuikit/demo/widgetGallery/` | Core control overview |
+| `projects/ewuikit/demo/widgetLab/` | Interactive reference for every core control with live preview, code, properties, styles, events and composition notes |
+| `projects/ewuikit/demo/markdownDemo/` | Markdown control demo |
+| `projects/ewuikit/demo/ewuiKitDemo/` | Showcase for every EWUI Kit component (see Chapter 36) |
+| `projects/ewuikit/docs/ewui-core.md` | Quick reference for the style engine, builders and core controls |
+| `projects/ewuikit/docs/README.md` | EWUI Kit component reference |
 
 ---
 
@@ -88,59 +92,40 @@ Key runtime mechanics:
 
 ---
 
-## 35.2 A minimal Widget++ application
+## 35.2 A minimal EWUI application
 
-Every Widget++ application is a normal EwokOS userland program linked against
-`libwidget++`, `libx++`, `libx`, `libfont`, `libgraph`, `libewoksys` and
-`libcxx`.
+Every EWUI application is a normal EwokOS userland program linked against
+`libewuikit.a` (the standalone EWUI toolkit) plus the standard SDK libraries
+`libx++`, `libx`, `libfont`, `libgraph`, `libewoksys`, `libewokstl`,
+`libtinyjson`, `libclipboard` and `libcxx`. It does **not** link the system
+`libwidget++`.
 
-### `apps/helloWidget/Makefile`
+### `projects/ewuikit/demo/helloWidget/Makefile`
 
 ```make
 TASK = helloWidget
-TASK_OBJS = $(ARCH)/helloWidget.o
-
-SYS_DIR=../../..
-include $(SYS_DIR)/platform/$(ARCH)/make.rule
-
-BUILD_DIR = $(SYS_DIR)/build_$(ARCH)/$(HW)
-TARGET_ROOT_DIR = $(BUILD_DIR)/rootfs
-
-LDFLAGS = -L $(BUILD_DIR)/lib
-CXXFLAGS += -I $(BUILD_DIR)/include
-
-APP_DIR = $(TARGET_ROOT_DIR)/apps/$(TASK)
-
-all: $(TASK)
-
-$(TASK): $(TASK_OBJS) \
-		$(BUILD_DIR)/lib/libewoksys.a \
-		$(BUILD_DIR)/lib/libewokstl.a \
-		$(BUILD_DIR)/lib/libx++.a \
-		$(BUILD_DIR)/lib/libx.a \
-		$(BUILD_DIR)/lib/libfont.a \
-		$(BUILD_DIR)/lib/libgraph.a \
-		$(BUILD_DIR)/lib/libwidget++.a \
-		$(BUILD_DIR)/lib/libcxx.a
-	mkdir -p $(APP_DIR)
-	$(LD) -Ttext=100 $(TASK_OBJS) -o $(APP_DIR)/$(TASK) $(LDFLAGS) \
-		$(EWOK_LIB_X) $(EWOK_LIB_GRAPH) $(EWOK_LIBC) -lcxx
-	if [ -d res ]; then mkdir -p $(APP_DIR)/res; cp -r res/. $(APP_DIR)/res; fi
-
-clean:
-	rm -f $(TASK_OBJS)
-	rm -fr $(APP_DIR)
+include ../demo.mk
 ```
 
-Add the directory name to `DIRS` in `system/xwin/apps/Makefile`
-(`DIRS = xterm xapps ... ewuiKitDemo helloWidget`).
+Put the app directory under `projects/ewuikit/demo/`, add `helloWidget` to
+`DIRS` in `projects/ewuikit/demo/Makefile`, and build from the project:
+
+```sh
+make -C projects/ewuikit ARCH=aarch64 HW=virt
+# in QEMU: /apps/helloWidget/helloWidget
+```
+
+`demo/demo.mk` supplies the shared rules: `include make.inc`, compilation with
+the SDK `<ewui/...>` headers, linking `libewuikit.a` (with `-lx++ -lx
+-ltinyjson -lclipboard -lewokstl` instead of `-lwidget++`), and installation to
+`$(SDK_DIR)/rootfs/apps/$(TASK)/$(TASK)` plus `res/` if present.
 
 ### `helloWidget.cc`
 
 ```cpp
-#include <Widget/Ewui.h>
-#include <Widget/WidgetWin.h>
-#include <Widget/WidgetX.h>
+#include <ewui/Ewui.h>
+#include <ewui/WidgetWin.h>
+#include <ewui/WidgetX.h>
 #include <x++/X.h>
 #include <cstdio>
 
@@ -186,7 +171,7 @@ int main(int argc, char** argv) {
 Build and run:
 
 ```sh
-make -C system/xwin/libs/widget++ ARCH=aarch64 HW=virt
+make -C projects/ewuikit ARCH=aarch64 HW=virt
 make -C porting.qemu/system ARCH=aarch64 x -j8
 # in QEMU: /apps/helloWidget/helloWidget
 ```
@@ -272,13 +257,13 @@ has classes. Rules of thumb:
 
 ---
 
-## 35.4 The EWUI declarative builder (`Widget/Ewui.h`)
+## 35.4 The EWUI declarative builder (`ewui/Ewui.h`)
 
-`Widget/Ewui.h` provides a fluent, chainable API in the style of EWUI-style
+`ewui/Ewui.h` provides a fluent, chainable API in the style of EWUI-style
 declarative UI code:
 
 ```cpp
-#include <Widget/Ewui.h>
+#include <ewui/Ewui.h>
 using namespace Ewok;
 
 Element rootEl = root().flex().flex_col().size_full().p_6().gap_4()
@@ -369,7 +354,7 @@ container rectangle. `Widget::repaint()` propagates it through
 `paintClip`/`hasPaintClip`, and `paintStyle` intersects shadows and gradients
 with the clip. Use it for viewports and scroll areas.
 
-### `ScrollView` (`Widget/ScrollView.h`)
+### `ScrollView` (`ewui/ScrollView.h`)
 
 `ScrollView` is a `Container` with a clipped viewport, a content widget, a
 draggable scrollbar and wheel/drag scrolling.
@@ -404,14 +389,14 @@ Rules:
 
 | Widget | Header | Role |
 | --- | --- | --- |
-| `Scrollable` | `Widget/Scrollable.h` | Abstract base with scrollbars; subclasses implement `onScroll()` and `updateScroller()` |
-| `Scroller` | `Widget/Scroller.h` | Standalone scrollbar attached via `setScrollerV()/setScrollerH()` |
-| `List` / `ListBase` | `Widget/List.h` | Virtualized list of items (`setItemNum`, `drawItem` in subclass, `select(index)`) |
-| `Grid` | `Widget/Grid.h` | `Grid` of items (`setItemSize(w, h)`) |
-| `Tree` | `Widget/Tree.h` | Tree view base (custom `TreeNode::draw`) |
-| `Columns` | `Widget/Columns.h` | Table-like virtualized columns (`add(title, width)`, `drawItem`) |
-| `Splitter` / `Split` | `Widget/Splitter.h` | Draggable splitter bar and split pane |
-| `Stage` | `Widget/Stage.h` | Container that shows one active child (`active(widget)`) |
+| `Scrollable` | `ewui/Scrollable.h` | Abstract base with scrollbars; subclasses implement `onScroll()` and `updateScroller()` |
+| `Scroller` | `ewui/Scroller.h` | Standalone scrollbar attached via `setScrollerV()/setScrollerH()` |
+| `List` / `ListBase` | `ewui/List.h` | Virtualized list of items (`setItemNum`, `drawItem` in subclass, `select(index)`) |
+| `Grid` | `ewui/Grid.h` | `Grid` of items (`setItemSize(w, h)`) |
+| `Tree` | `ewui/Tree.h` | Tree view base (custom `TreeNode::draw`) |
+| `Columns` | `ewui/Columns.h` | Table-like virtualized columns (`add(title, width)`, `drawItem`) |
+| `Splitter` / `Split` | `ewui/Splitter.h` | Draggable splitter bar and split pane |
+| `Stage` | `ewui/Stage.h` | Container that shows one active child (`active(widget)`) |
 
 ---
 
@@ -421,7 +406,7 @@ Each section lists the header, `styleType()`, key API and an example.
 
 ### Label
 
-Header: `Widget/Label.h` · `styleType() == "Label"`.
+Header: `ewui/Label.h` · `styleType() == "Label"`.
 
 ```cpp
 Label* l = new Label("Status: ready");
@@ -440,8 +425,8 @@ Typical classes: `h-*`, `text-left/center/right`, `text-xs…text-6xl`,
 
 ### Button, LabelButton, RoundButton, RoundLabelButton
 
-Headers: `Widget/Button.h`, `Widget/LabelButton.h`, `Widget/RoundButton.h`,
-`Widget/RoundLabelButton.h`.
+Headers: `ewui/Button.h`, `ewui/LabelButton.h`, `ewui/RoundButton.h`,
+`ewui/RoundLabelButton.h`.
 
 `Button` is the base pressable widget; `LabelButton` paints a label on it;
 `RoundButton`/`RoundLabelButton` are the circular variants.
@@ -469,7 +454,7 @@ round->setClass("w-11 h-11 bg-indigo-500");
 
 ### EditLine (Input)
 
-Header: `Widget/EditLine.h` · `styleType() == "Input"`.
+Header: `ewui/EditLine.h` · `styleType() == "Input"`.
 
 ```cpp
 EditLine* e = new EditLine();
@@ -486,7 +471,7 @@ Other APIs: `setContent()`, `getContent()`, `setReadonly(true)`,
 
 ### Checkbox
 
-Header: `Widget/Checkbox.h`.
+Header: `ewui/Checkbox.h`.
 
 ```cpp
 Checkbox* c = new Checkbox();
@@ -501,7 +486,7 @@ focused; style variants `checked:bg-indigo-500`, `indeterminate:...`.
 
 ### Radio and RadioGroup
 
-Header: `Widget/Radio.h`.
+Header: `ewui/Radio.h`.
 
 ```cpp
 RadioGroup* g = new RadioGroup();
@@ -518,7 +503,7 @@ when focused.
 
 ### Toggle and ToggleGroup
 
-Header: `Widget/Toggle.h`.
+Header: `ewui/Toggle.h`.
 
 ```cpp
 ToggleGroup* group = new ToggleGroup();
@@ -534,7 +519,7 @@ Single `Toggle` exposes `setPressed(bool)`, `isPressed()`, `setOnChange(bool)`.
 
 ### SwitchButton
 
-Header: `Widget/SwitchButton.h` · `styleType() == "SwitchButton"`.
+Header: `ewui/SwitchButton.h` · `styleType() == "SwitchButton"`.
 
 ```cpp
 SwitchButton* sw = new SwitchButton();
@@ -547,7 +532,7 @@ sw->setOnSwitch([](bool on) { /* ... */ });  // subclass or setSwitchFunc()
 
 ### Slider
 
-Header: `Widget/Slider.h`.
+Header: `ewui/Slider.h`.
 
 ```cpp
 Slider* s = new Slider(true);      // true = horizontal
@@ -560,7 +545,7 @@ Subclass hooks: `drawBG()`, `drawPos()`, `onPosChange()`.
 
 ### Progress
 
-Header: `Widget/Progress.h`.
+Header: `ewui/Progress.h`.
 
 ```cpp
 Progress* p = new Progress(0.62f);  // 0..1
@@ -571,7 +556,7 @@ p->setIndeterminate(true);          // animated unknown state
 
 ### NumberInput
 
-Header: `Widget/NumberInput.h` (Container with minus button, EditLine and plus
+Header: `ewui/NumberInput.h` (Container with minus button, EditLine and plus
 button).
 
 ```cpp
@@ -586,7 +571,7 @@ n->getPlusButton()->setClass("w-10 h-full bg-slate-200");
 
 ### OtpInput
 
-Header: `Widget/OtpInput.h`.
+Header: `ewui/OtpInput.h`.
 
 ```cpp
 OtpInput* o = new OtpInput();
@@ -599,7 +584,7 @@ Click to focus, type digits; `setCount` controls the number of boxes.
 
 ### Pagination
 
-Header: `Widget/Pagination.h`.
+Header: `ewui/Pagination.h`.
 
 ```cpp
 Pagination* pg = new Pagination();
@@ -611,7 +596,7 @@ pg->setOnChange([](int page) { /* ... */ });
 
 ### Tabs and Tab
 
-Header: `Widget/Tabs.h`.
+Header: `ewui/Tabs.h`.
 
 ```cpp
 Tabs* tabs = new Tabs();
@@ -624,7 +609,7 @@ tabs->setOnChange([](int index) { /* switch page */ });
 
 ### Accordion and AccordionItem
 
-Header: `Widget/Accordion.h`.
+Header: `ewui/Accordion.h`.
 
 ```cpp
 Accordion* acc = new Accordion();
@@ -644,7 +629,7 @@ The header is a `LabelButton`; Chinese titles need a `system-cn` theme.
 
 ### Collapsible
 
-Header: `Widget/Collapsible.h`.
+Header: `ewui/Collapsible.h`.
 
 ```cpp
 Collapsible* col = new Collapsible();
@@ -655,7 +640,7 @@ col->setOnChange([](bool open) { /* ... */ });
 
 ### Avatar and AvatarGroup
 
-Header: `Widget/Avatar.h`.
+Header: `ewui/Avatar.h`.
 
 ```cpp
 Avatar* av = new Avatar();
@@ -672,7 +657,7 @@ group->add(av);
 
 ### Link
 
-Header: `Widget/Link.h`.
+Header: `ewui/Link.h`.
 
 ```cpp
 Link* l = new Link();
@@ -685,7 +670,7 @@ l->setOnPress([]() { /* clicked */ });
 
 ### Canvas
 
-Header: `Widget/Canvas.h` — custom drawing callback.
+Header: `ewui/Canvas.h` — custom drawing callback.
 
 ```cpp
 Element cv = canvas().w_full().h_32();
@@ -697,7 +682,7 @@ cv.widgetAs<Canvas>()->setPainter([](graph_t* g, XTheme* theme, const grect_t& r
 
 ### Toolbar, ToolbarGroup, ToolbarSeparator
 
-Header: `Widget/Toolbar.h`. Containers for toolbars; the separator draws a
+Header: `ewui/Toolbar.h`. Containers for toolbars; the separator draws a
 1-px divider.
 
 ```cpp
@@ -710,7 +695,7 @@ tb.children(group, toolbarSeparator(), button("Help"));
 
 ### TitleBar
 
-Header: `Widget/TitleBar.h`.
+Header: `ewui/TitleBar.h`.
 
 ```cpp
 TitleBar* tb = new TitleBar();
@@ -721,7 +706,7 @@ tb->setClass("w-full h-12");
 
 ### Toast and ToastStack
 
-Header: `Widget/Toast.h`.
+Header: `ewui/Toast.h`.
 
 ```cpp
 ToastStack* stack = new ToastStack(3);
@@ -757,7 +742,7 @@ public:
 
 ### Image
 
-Header: `Widget/Image.h`.
+Header: `ewui/Image.h`.
 
 ```cpp
 Image* img = new Image();
@@ -767,16 +752,16 @@ img->setClass("w-24 h-24 rounded-xl bg-slate-100");
 
 ### Text and RichText
 
-- `Widget/Text.h` — scrolling multi-line text (`setContent`, `setFont`,
+- `ewui/Text.h` — scrolling multi-line text (`setContent`, `setFont`,
   `setFontSize`, `setClass`).
 - `Text.h` also provides `RichText` (used by widgetLab for rich inline/bold
   runs and code cards).
 
 ### Markdown
 
-Header: `Widget/Markdown.h`, implementation `Markdown.cc` + `MarkdownMath.cc`.
+Header: `ewui/Markdown.h`, implementation `Markdown.cc` + `MarkdownMath.cc`.
 Full CommonMark/GFM-subset renderer with math and SVG. See the widget++
-README and `system/xwin/apps/markdownDemo/README.md` for the complete syntax
+README and `projects/ewuikit/demo/markdownDemo/README.md` for the complete syntax
 and API reference:
 
 ```cpp
@@ -791,11 +776,11 @@ md->setMarkdown(newDoc);
 
 | Widget | Header | Summary |
 | --- | --- | --- |
-| `Splitter` | `Widget/Splitter.h` | Draggable divider: `attach(widget, after)`, `setWidth()`, `setBarSize()`, `setStep()` |
-| `Split` | `Widget/Split.h` | Simple split pane with settable width |
-| `Stage` | `Widget/Stage.h` | Shows one active child: `active(widget)` |
-| `SpriteAnim` | `Widget/SpriteAnim.h` | Animated sprite widget (`setSprite(file, steps, zoom, fps)`, `setSpriteByScript(file)`) |
-| `SpriteWin` | `Widget/SpriteWin.h` | Window base for sprite-based apps |
+| `Splitter` | `ewui/Splitter.h` | Draggable divider: `attach(widget, after)`, `setWidth()`, `setBarSize()`, `setStep()` |
+| `Split` | `ewui/Split.h` | Simple split pane with settable width |
+| `Stage` | `ewui/Stage.h` | Shows one active child: `active(widget)` |
+| `SpriteAnim` | `ewui/SpriteAnim.h` | Animated sprite widget (`setSprite(file, steps, zoom, fps)`, `setSpriteByScript(file)`) |
+| `SpriteWin` | `ewui/SpriteWin.h` | Window base for sprite-based apps |
 
 ### WidgetEx legacy extended widgets
 
@@ -872,7 +857,7 @@ root->removeOverlay(popupWidget);         // unlink without deleting
 
 - Overlays receive mouse events **before** normal children (last added first).
 - Use an invisible full-window `ChoiceCatcher`-style widget first to dismiss on
-  outside clicks (see `KitChoice.h` in Chapter 36).
+  outside clicks (see `projects/ewuikit/libs/ewuikit/src/KitChoice.h` in Chapter 36).
 - `Container::clear()` deletes normal children **and** overlays; remove overlays
   yourself first if they are owned elsewhere.
 
@@ -901,11 +886,11 @@ A new widget has two choices: subclass `Widget` (leaf) or `Container` (holds
 children). Follow the conventions of the EWUI Kit components:
 
 ```cpp
-// include/Widget/Chip.h
+// include/ewui/Chip.h
 #ifndef MY_CHIP_HH
 #define MY_CHIP_HH
-#include <Widget/Widget.h>
-#include <Widget/ControlUtil.h>
+#include <ewui/Widget.h>
+#include <ewui/ControlUtil.h>
 namespace Ewok {
 class Chip: public Widget {
     std::string text;
@@ -954,8 +939,10 @@ Checklist:
    to paint the frame; remember to call `Container::onEvent(ev)` for children.
 6. Keyboard widgets call `getRoot()->focus(this)` in `onMouse` and implement
    `onIM`.
-7. Add the `.o` to `LIB_WIDGET_OBJS` in `system/xwin/libs/widget++/Makefile`.
-8. Register an EWUI factory in `include/Widget/Ewui.h` if desired:
+7. Put the `.cc` under `projects/ewuikit/libs/ewuikit/src/` and the header under
+   `projects/ewuikit/libs/ewuikit/include/ewui/`; the Makefile compiles
+   `src/*.cc` and stages `include/ewui/*.h` automatically.
+8. Register an EWUI factory in `include/ewui/Ewui.h` if desired:
 
 ```cpp
 inline Element chip(const std::string& text = std::string()) { return Element(new Chip(text)); }
@@ -987,18 +974,21 @@ protected:
 
 | App | Path | Shows |
 | --- | --- | --- |
-| `tailwindDemo` | `system/xwin/apps/tailwindDemo` | Counters, palette, gradients, shadows, hover/active/disabled states, light/dark theme |
-| `widgetLab` | `system/xwin/apps/widgetLab` | All 22 core controls: alphabetical sidebar, live preview, code sample, properties / styles / events / composition accordions, scrollable detail page, composite workspace |
-| `markdownDemo` | `system/xwin/apps/markdownDemo` | Full Markdown rendering: headings, lists, tables, code, images, SVG flowcharts, math |
-| `ewuiKitDemo` | `system/xwin/apps/ewuiKitDemo` | All 59 EWUI Kit components in four categories (Chapter 36) |
+| `tailwindDemo` | `projects/ewuikit/demo/tailwindDemo` | Counters, palette, gradients, shadows, hover/active/disabled states, light/dark theme |
+| `widgetGallery` | `projects/ewuikit/demo/widgetGallery` | Core Widget++ controls overview |
+| `widgetLab` | `projects/ewuikit/demo/widgetLab` | All 22 core controls: alphabetical sidebar, live preview, code sample, properties / styles / events / composition accordions, scrollable detail page, composite workspace |
+| `markdownDemo` | `projects/ewuikit/demo/markdownDemo` | Full Markdown rendering: headings, lists, tables, code, images, SVG flowcharts, math |
+| `ewuiKitDemo` | `projects/ewuikit/demo/ewuiKitDemo` | All 59 EWUI Kit components in four categories (Chapter 36) |
 
 Build and verify:
 
 ```sh
-make -C system/xwin/libs/widget++ ARCH=aarch64 HW=virt test-style
+make -C projects/ewuikit/libs/ewuikit ARCH=aarch64 HW=virt test-style
 make -C porting.qemu/system ARCH=aarch64 x -j8
+make -C projects/ewuikit ARCH=aarch64 HW=virt     # EWUI toolkit + all five demos
 # then boot QEMU and open the app from xapps, or run in xterm:
 #   /apps/widgetLab/widgetLab
+#   /apps/widgetGallery/widgetGallery
 #   /apps/ewuiKitDemo/ewuiKitDemo
 #   /apps/markdownDemo/markdownDemo
 #   /apps/tailwindDemo/tailwindDemo
@@ -1013,9 +1003,13 @@ and **composition** accordions on the right.
 ## 35.10 Testing and troubleshooting
 
 - **Host-side style test**:
-  `make -C system/xwin/libs/widget++ ARCH=aarch64 HW=virt test-style` prints
+  `make -C projects/ewuikit/libs/ewuikit ARCH=aarch64 HW=virt test-style` prints
   `WIDGET_STYLE_OK`.
-- **Cross build**: `make -C porting.qemu/system ARCH=aarch64 x -j8`.
+- **Cross build**: `make -C porting.qemu/system ARCH=aarch64 x -j8` builds the
+  system SDK (including original widget++); `make -C projects/ewuikit
+  ARCH=aarch64 HW=virt` builds `libewuikit.a` and all five demos. System
+  `system/xwin/libs/widget++` stays identical to master (`git diff master --
+  system/xwin/libs/widget++` is empty).
 - **QEMU**: run the standard desktop image (`porting.qemu/system/root.img`) and
   start apps from `xapps` / `xterm`; `/apps/<task>/<task>`.
 - **Ghost pixels after switching pages**: call `scroll->clearContent()` before

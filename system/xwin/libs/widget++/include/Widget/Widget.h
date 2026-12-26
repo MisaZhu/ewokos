@@ -2,8 +2,6 @@
 #define WIDGET_HH
 
 #include <x++/XWin.h>
-#include <Widget/Style.h>
-#include <functional>
 #include <string.h>
 #include <tinyjson/tinyjson.h>
 #include <ewoksys/klog.h>
@@ -16,8 +14,6 @@ class RootWidget;
 class Stage;
 class WidgetWin;
 class Widget;
-class Element;
-class StyleWriter;
 
 typedef void (*WidgetEventFuncT)(Widget* wd, xevent_t* evt, void* arg);
 class Widget :public UniObject {
@@ -26,19 +22,10 @@ class Widget :public UniObject {
 
 	bool beContainer;
 	bool beRoot;
-	struct Binding;
-	Binding* binding;
-	bool styledTree;
-	void invalidateStyle();
-	void pointerStyle(xevent_t* ev);
-	std::function<void()> onClickFunc;
 protected:
-	void paintStyle(graph_t* g, XTheme* theme, grect_t r, bool button=false);
-	void paintCaption(graph_t* g, XTheme* theme, grect_t r, const char* caption);
 	XTheme* themePrivate;
 	uint32_t id;
 	string   name;
-	string   classes;
 	int32_t marginH;
 	int32_t marginV;
 
@@ -51,12 +38,6 @@ protected:
 	bool visible;
 
 	grect_t area;
-
-	/* Inherited repaint clip (root coordinates). Set by a parent that clips
-	   its children (e.g. a scrolling viewport) before calling repaint();
-	   painting is restricted to area ∩ paintClip. */
-	grect_t paintClip;
-	bool hasPaintClip;
 
 	virtual void onResize() { }
 	virtual void onMove() { }
@@ -94,22 +75,6 @@ public:
 
 	void setAlpha(bool alpha);
 
-	// Tailwind-style utility classes. An empty class string restores legacy painting.
-	void setClass(const char* classes);
-	void addClass(const char* classes);
-	const string& getClasses() const { return classes; }
-	const Style* computedStyle();
-	bool hasStyle() const;
-	void setOnClick(const std::function<void()>& fn);
-	virtual const char* styleType() const { return "Widget"; }
-	virtual bool styleChecked() const { return false; }
-	virtual bool styleIndeterminate() const { return false; }
-	virtual bool styleSelected() const { return false; }
-	virtual bool styleExpanded() const { return false; }
-	virtual bool stylePressed() const { return false; }
-	unsigned computedState();
-	Style resolveStyle(const char* classes);
-
 	inline bool isContainer() { return beContainer; }
 	inline bool isRoot() { return beRoot; }
 
@@ -137,7 +102,6 @@ public:
 	void setArea(int x, int y, int w, int h);
 	void show();
 	void hide();
-	void setVisible(bool value) { if(value) show(); else hide(); }
 
 	bool isFixed() { return fixed; }
 	bool isVisible() { return visible; }

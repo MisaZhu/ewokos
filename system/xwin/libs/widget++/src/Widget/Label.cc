@@ -5,11 +5,6 @@ using namespace std;
 namespace Ewok {
 
 void Label::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
-	if(hasStyle()) {
-		paintStyle(g, theme, r);
-		paintCaption(g, theme, r, label.c_str());
-		return;
-	}
 	font_t* font = theme->getFont();
 	if(font == NULL)
 		return;
