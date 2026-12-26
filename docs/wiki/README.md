@@ -116,6 +116,13 @@ wonder "which library do I use for X", look here.
 | [19 Extra Libraries](19-extra-libs.md) | Optional libraries in `projects` (SDL2/litehtml/portablegl/imgui/ffmpeg/widget++ extended widgets); the former `sw.extra` is gone — curses is now a core gui library | `projects/` |
 | [25 Runtime Dynamic Loading (dlopen)](25-dlopen.md) | Why a static OS has no `ld.so`; the three-piece design — kernel anonymous window with real W^X + cache-sync syscall, the `libdl` ELF loader, and the build-time host ABI table; object graph, scope & search path; building a plugin; the `dltest` self-test | `system/basic/libs/dl/`, `kernel/kernel/src/mm/mmu.c` |
 
+### GUI Toolkit: Widget++, Tailwind CSS and EWUI Kit
+
+| Chapter | Contents | Source |
+|------|------|----------|
+| [35 Widget++, Tailwind CSS and the EWUI Builder: Application and Core Control Development](35-widget-tailwind.md) | Architecture of the native C++ GUI toolkit (`Widget`/`Container`/`RootWidget`/`WidgetWin`), the Tailwind style engine (`Style::resolve`, utilities, state variants, theme), the EWUI declarative `Element` builders (`Widget/Ewui.h`, all factories), layout/clipping/`ScrollView`, a tutorial for every pre-EWUI-Kit control (Label, Button/LabelButton/RoundButton, EditLine, Checkbox, Radio/RadioGroup, Toggle/ToggleGroup, SwitchButton, Slider, Progress, NumberInput, OtpInput, Pagination, Tabs/Tab, Accordion/AccordionItem, Collapsible, Avatar/AvatarGroup, Link, Canvas, Toolbar*, TitleBar, Toast/ToastStack, List/Tree/Grid/Columns, Image, Text/RichText, Markdown, Splitter/Split/Stage/SpriteAnim, WidgetEx dialogs/popups/menus/ComboBox/LayoutWin), events/focus/overlays/timers, writing custom widgets, sample apps and troubleshooting | `system/xwin/libs/widget++/` |
+| [36 EWUI Kit Component Reference and Development Tutorial](36-ewui-kit.md) | All 59 Tailwind-styled EWUI Kit components (`Widget/Kit.h`, `KitBasic.cc`, `KitForm.cc`, `KitLayout.cc`): vector icons, basic display components, form components (Select/Combobox/Calendar/DatePicker overlays, FormItem, Settings, Questionnaire), layout components (ItemList/VirtualList, Table/DataTable, TreeView, Dock, GridLayout, Carousel, Resizable, Chart, Plot) and advanced components (MessageScroller, Notification, DialogBox/AlertDialogBox/Sheet modals, MenuList, DropdownButton, CommandPalette, Popover/HoverCard, Tooltip, FocusTrap, ThemeSwitcher, Editor); shared conventions, composite page example, `ewuiKitDemo` walkthrough and extension guide | `system/xwin/libs/widget++/`, `system/xwin/apps/ewuiKitDemo/` |
+
 ### Part 6: GPU & Compute
 
 The graphics stack of [13](13-graphics.md) goes deeper here: how one user-space

@@ -109,6 +109,13 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [19 EwokOS 扩展库](19-extra-libs.zh.md) | `projects`（SDL2/litehtml/portablegl/imgui/ffmpeg/widget++ 扩展控件）等选装库；原 `sw.extra` 已移除，curses 现为核心 gui 库 | `projects/` |
 | [25 运行时动态加载（dlopen）](25-dlopen.zh.md) | 为什么静态操作系统没有 `ld.so`；三部件设计——具备真正 W^X 的内核匿名窗口 + 缓存同步系统调用、`libdl` ELF 加载器、编译期生成的宿主 ABI 导出表；对象图、作用域与搜索路径；构建插件；`dltest` 自测 | `system/basic/libs/dl/`、`kernel/kernel/src/mm/mmu.c` |
 
+### GUI 工具包：Widget++、Tailwind CSS 与 EWUI Kit
+
+| 章节 | 内容 | 对应源码 |
+|------|------|----------|
+| [35 Widget++、Tailwind CSS 与 EWUI 构建器：应用与核心控件开发](35-widget-tailwind.zh.md) | 原生 C++ GUI 工具包架构（`Widget`/`Container`/`RootWidget`/`WidgetWin`）、Tailwind 样式引擎（`Style::resolve`、工具类、状态变体、主题）、EWUI 声明式 `Element` 构建器（`Widget/Ewui.h` 与全部工厂函数）、布局/裁剪/`ScrollView`、所有 EWUI Kit 之前核心控件的教程（Label、Button/LabelButton/RoundButton、EditLine、Checkbox、Radio/RadioGroup、Toggle/ToggleGroup、SwitchButton、Slider、Progress、NumberInput、OtpInput、Pagination、Tabs/Tab、Accordion/AccordionItem、Collapsible、Avatar/AvatarGroup、Link、Canvas、Toolbar*、TitleBar、Toast/ToastStack、List/Tree/Grid/Columns、Image、Text/RichText、Markdown、Splitter/Split/Stage/SpriteAnim、WidgetEx 对话框/弹出层/菜单/ComboBox/LayoutWin）、事件/焦点/浮层/定时器、自定义控件编写、示例应用与排错 | `system/xwin/libs/widget++/` |
+| [36 EWUI Kit 组件参考与开发教程](36-ewui-kit.zh.md) | 全部 59 个 Tailwind 风格 EWUI Kit 组件（`Widget/Kit.h`、`KitBasic.cc`、`KitForm.cc`、`KitLayout.cc`）：矢量图标、基础显示组件、表单组件（Select/Combobox/Calendar/DatePicker 浮层、FormItem、Settings、Questionnaire）、布局组件（ItemList/VirtualList、Table/DataTable、TreeView、Dock、GridLayout、Carousel、Resizable、Chart、Plot）与高级组件（MessageScroller、Notification、DialogBox/AlertDialogBox/Sheet 模态框、MenuList、DropdownButton、CommandPalette、Popover/HoverCard、Tooltip、FocusTrap、ThemeSwitcher、Editor）；公共约定、组合页面示例、`ewuiKitDemo` 走查与扩展指南 | `system/xwin/libs/widget++/`、`system/xwin/apps/ewuiKitDemo/` |
+
 ### 第 6 部分：GPU 与计算
 
 [13](13-graphics.zh.md) 的图形栈在这里继续深入：同一套用户态栈如何驱动四个
