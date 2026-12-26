@@ -6,6 +6,14 @@
 #include <ewokos_config.h>
 
 #define IPC_TIMEOUT_USEC 10000000 //ipc timeout as 10s
+/*
+ * Absolute cap on how long one in-flight request may stay parked (server or
+ * worker blocked in a nested IPC/sleep/wait) even though the runnable-only
+ * IPC_TIMEOUT_USEC counter is frozen for parked tasks. Without it a chain of
+ * parked servers deadlocks forever: each waits on the next and no individual
+ * request ever looks like a runaway.
+ */
+#define IPC_BLOCK_TIMEOUT_USEC 60000000 //parked ipc timeout as 60s
 #define INTERRUPT_TIMEOUT_USEC 3000000 //interrupt timeout as 3s
 #define KERNEL_PROC_RUN_RECOUNT_SEC   2
 #define SCHEDULE_FREQ_DEF     512 // usecs (timer/schedule)

@@ -113,7 +113,7 @@ tcp_seq_between(uint32_t seq, uint32_t first, uint32_t last)
  * so the peer fails fast and the slot is reclaimed. Orphans (owning sock
  * already gone) get a much shorter grace: nobody is left to service them.
  */
-#define TCP_IDLE_TIMEOUT_SECS 180 /* live connection idle close */
+#define TCP_IDLE_TIMEOUT_SECS 900 /* live connection idle close (15min) */
 #define TCP_ORPHAN_IDLE_TIMEOUT_SECS 60 /* sock-gone ESTABLISHED/CLOSE_WAIT */
 /*
  * Half-open (SYN_RECEIVED) cap. A handshake that never completes otherwise

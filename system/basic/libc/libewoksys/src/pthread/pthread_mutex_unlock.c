@@ -17,8 +17,9 @@ int pthread_mutex_unlock(pthread_mutex_t* mutex) {
             return EINVAL;   /* not locked (mirrors the old binary-sem refusal) */
 
         if(st == MTX_HELD) {
-            /* No waiters: clear the state bits, keep the sem id. No syscall. */
-            if(mtx_cas_state(w, cur, MTX_FREE))
+            /* No waiters: clear state and owner, keep the sem id. No syscall. */
+            int32_t nw = (cur & (int32_t)MTX_SEM_MASK);
+            if(__sync_bool_compare_and_swap(w, cur, nw))
                 return 0;
             continue;
         }
@@ -31,7 +32,8 @@ int pthread_mutex_unlock(pthread_mutex_t* mutex) {
          * post to is always the live one.
          */
         int sem = mtx_sem(cur);
-        if(mtx_cas_state(w, cur, MTX_FREE)) {
+        int32_t nw = (cur & (int32_t)MTX_SEM_MASK);
+        if(__sync_bool_compare_and_swap(w, cur, nw)) {
             if(sem != 0)
                 semaphore_quit(sem);   /* wakes the oldest waiter */
             return 0;

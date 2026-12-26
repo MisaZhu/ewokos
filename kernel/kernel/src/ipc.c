@@ -285,6 +285,7 @@ static inline void ipc_task_reset(ipc_task_t* ipc) {
     ipc_proto_drop(&ipc->arg_ret);
     ipc->uid = 0;
     ipc->counter = 0;
+    ipc->block_counter = 0;
     ipc->state = IPC_IDLE;
     ipc->client_pid = 0;
     ipc->client_uuid = 0;
@@ -610,6 +611,7 @@ ipc_task_t* proc_ipc_req(proc_t* serv_proc, proc_t* client_proc, int32_t call_id
             client_proc->space->interrupt.state == INTR_STATE_WORKING) ? 1 : 0;
     ipc->call_id = call_id;
     ipc->counter = 0;
+    ipc->block_counter = 0;
     if(data != NULL && size > 0 &&
             proto_copy(&ipc->arg_ret, data, size) != 0) {
         /* not queued yet (the push is below): just hand the slot back */

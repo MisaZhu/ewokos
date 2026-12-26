@@ -3,11 +3,22 @@
 #include <stdio.h>
 #include <string.h>
 #include <errno.h>
+#include <signal.h>
 #include <ewoksys/mstr.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/ipc.h>
 #include <unistd.h>
 #include <sys/stat.h>
+
+/*
+ * A driver that stays alive but never reaches ipc_ready() used to freeze the
+ * whole init.rd line here: shell runs ipcserv synchronously, so every later
+ * service (wland, netd, sshd, ...) was never started and the board went
+ * silent on the network while a splash message stayed on screen. Wait with a
+ * cap and kill the stuck child so the profile can move on (the retry loop
+ * below still re-attempts it).
+ */
+#define IPCSERV_READY_BUDGET_US (8 * 1000 * 1000)
 
 static int run(const char* cmd) {
     int pid = fork();
@@ -20,7 +31,14 @@ static int run(const char* cmd) {
         }
     }
     else {
-        if(ipc_wait_ready(pid) != 0)
+        int r = ipc_wait_ready_timeout(pid, IPCSERV_READY_BUDGET_US);
+        if(r == -2) {
+            fprintf(stderr, "ipcserv: %s not ready after %dms, killing pid %d\n",
+                    cmd, IPCSERV_READY_BUDGET_US / 1000, pid);
+            kill(pid, SIGKILL);
+            return -2;   /* stuck alive: retrying would only stall boot again */
+        }
+        if(r != 0)
             return -1;
     }
     return 0;
@@ -37,8 +55,11 @@ static int run(const char* cmd) {
 
 static int run_retry(const char* cmd) {
     for(int i = 0; i < IPCSERV_TRIES; i++) {
-        if(run(cmd) == 0)
+        int r = run(cmd);
+        if(r == 0)
             return 0;
+        if(r == -2)
+            return -1;
         fprintf(stderr, "ipcserv: %s died before ready (try %d/%d)\n",
                 cmd, i + 1, IPCSERV_TRIES);
         if(i + 1 < IPCSERV_TRIES)

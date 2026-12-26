@@ -36,6 +36,24 @@ extern "C"
         syscall0(SYS_IPC_READY);
     }
 
+    int ipc_wait_ready_timeout(int pid, uint32_t budget_usec)
+    {
+        procinfo_t info;
+        uint32_t waited = 0;
+
+        while (1)
+        {
+            if (ipc_ping(pid) == 0)
+                return 0;
+            if (proc_info(pid, &info) != 0 || info.state == UNUSED || info.state == ZOMBIE)
+                return -1;
+            if (waited >= budget_usec)
+                return -2;
+            usleep(10000);
+            waited += 10000;
+        }
+    }
+
     int ipc_wait_ready(int pid)
     {
         procinfo_t info;

@@ -32,12 +32,18 @@ int dev_set(int dev_pid, fsinfo_t* info, int update_kind) {
     return res;
 }
 
+/* vfs_get_by_name() calls dev_stat() on every path lookup. An unbounded
+ * ipc_call() here parked the caller forever when the mount daemon stopped
+ * answering (seen with sdfsd on the raspi5 SD path), taking down every
+ * shared service that resolves a path. Keep the wait inside a budget; the
+ * caller keeps the vfsd node info when the stat update is skipped. */
+#define DEV_STAT_BUDGET_US 2000000U
+
 int dev_stat(int dev_pid,  fsinfo_t* info, node_stat_t* stat) {
     proto_t in, out;
     PF->init(&out);
-    PF->init(&out);
     PF->init(&in)->add(&in, info, sizeof(fsinfo_t));
-    int res = ipc_call(dev_pid, FS_CMD_STAT, &in, &out);
+    int res = ipc_call_bounded(dev_pid, FS_CMD_STAT, &in, &out, DEV_STAT_BUDGET_US);
     PF->clear(&in);
     if(res != 0) {
         PF->clear(&out);
@@ -47,7 +53,6 @@ int dev_stat(int dev_pid,  fsinfo_t* info, node_stat_t* stat) {
     if(res == 0)
         proto_read_to(&out, stat, sizeof(node_stat_t));
 
-    PF->clear(&in);
     PF->clear(&out);
     return res;
 }

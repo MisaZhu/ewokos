@@ -72,6 +72,12 @@ int      ipc_call_bounded(int to_pid, int call_id, const proto_t* ipkg, proto_t*
 
 void     ipc_ready(void);
 int      ipc_wait_ready(int pid);
+/*
+ * Same as ipc_wait_ready(), but gives up after budget_usec: 0 when ready,
+ * -1 when the process died before ready, -2 on timeout (the process is
+ * still alive, so the caller can kill it before retrying).
+ */
+int      ipc_wait_ready_timeout(int pid, uint32_t budget_usec);
 
 int      ipc_disable(void);
 void     ipc_enable(void);

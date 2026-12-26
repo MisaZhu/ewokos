@@ -4114,12 +4114,32 @@ static int32_t renew_ipc_multi_counter(proc_t* proc, uint32_t usec) {
          * while the worker is parked on a nested IPC/sleep/wait or the
          * server is preempted by an interrupt - those are legitimate,
          * recoverable stalls. Only a continuous runnable stall times out.
+         * block_counter accumulates cumulative parked time over the life of
+         * the request and is NOT cleared by brief runnable slices: a handler
+         * stuck in a sleep/poll loop (e.g. semaphore_enter refused with
+         * SEM_RES_OCCUPIED -> usleep) would otherwise reset both counters on
+         * every tick and never trip either timeout.
          */
         if(proc->space->interrupt.state == INTR_STATE_WORKING ||
                 worker->info.state == BLOCK ||
                 worker->info.state == SLEEPING ||
                 worker->info.state == WAIT) {
             ipc->counter = 0;
+            ipc->block_counter += usec;
+            if(ipc->block_counter >= IPC_BLOCK_TIMEOUT_USEC) {
+                proc_t* client = proc_get(ipc->client_pid);
+                printf("ipc(multi) parked timeout: uid:%u clt:%d(%s), srv:%d(%s), worker:%d, call:%d/0x%x\n",
+                        ipc->uid,
+                        ipc->client_pid,
+                        client ? client->info.cmd : "?",
+                        proc->info.pid,
+                        proc->info.cmd,
+                        worker->info.pid,
+                        ipc->call_id,
+                        ipc->call_id);
+                proc_ipc_task_abort(proc, ipc);
+                res = 0;
+            }
             continue;
         }
 
@@ -4181,12 +4201,30 @@ static int32_t renew_ipc_counter(uint32_t usec) {
          * the ctask here would drop the client's reply just because an
          * interrupt ran during the service. Freeze (reset) the counter so the
          * timeout only measures a continuous runnable service stall.
+         * block_counter is the cumulative parked-time cap: it is only cleared
+         * when the request slot is released (ipc_task_reset), not by brief
+         * runnable wakes, so a handler oscillating between sleep and run (or
+         * a chain of servers each parked on the next) still trips it.
          */
         if(proc->space->interrupt.state == INTR_STATE_WORKING ||
                 proc->info.state == BLOCK ||
                 proc->info.state == SLEEPING ||
                 proc->info.state == WAIT) {
             ipc->counter = 0;
+            ipc->block_counter += usec;
+            if(ipc->block_counter >= IPC_BLOCK_TIMEOUT_USEC) {
+                proc_t* client = proc_get(ipc->client_pid);
+                printf("ipc parked timeout: uid:%u clt:%d(%s), srv:%d(%s), call:%d/0x%x\n",
+                        ipc->uid,
+                        ipc->client_pid,
+                        client ? client->info.cmd : "?",
+                        proc->info.pid,
+                        proc->info.cmd,
+                        ipc->call_id,
+                        ipc->call_id);
+                proc_ipc_timeout(proc);
+                res = 0;
+            }
             it = next;
             continue;
         }

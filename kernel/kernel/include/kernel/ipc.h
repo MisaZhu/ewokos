@@ -55,6 +55,7 @@ typedef struct {
 typedef	struct {
 	uint32_t  uid;
 	uint32_t  counter;
+	uint32_t  block_counter; //usec this request has been continuously parked
 	uint32_t  state;
 	proto_t   arg_ret;
 	int32_t   client_pid;

@@ -21,7 +21,9 @@ static int splash(uint32_t persantage, const char* msg, const char* img_fname) {
 
     proto_t out;
     PF->init(&out);
-    int res = ipc_call(pid, 0, &in, &out);
+    /* Best-effort boot progress: a splashd stuck on displayman must not freeze
+     * the init.rd line (every later service would never start). */
+    int res = ipc_call_bounded(pid, 0, &in, &out, 1000000U);
     /* Older splashd versions acknowledge with an empty reply. */
     if(res == 0 && out.size >= sizeof(int32_t))
         res = proto_read_int(&out);

@@ -1451,6 +1451,11 @@ int dev_cntl_by_pid(int pid, int cmd, proto_t* in, proto_t* out) {
     return res;
 }
 
+/* xserverd and other shared callers query mount-driver state through
+ * dev_cmd_by_pid(); an unbounded ipc_call() parked them forever behind a
+ * driver that stopped answering. Keep the wait bounded. */
+#define DEV_CMD_BUDGET_US 8000000U
+
 char* dev_cmd_by_pid(int pid, const char* cmd) {
     proto_t in_arg;
     PF->init(&in_arg)->adds(&in_arg, cmd);
@@ -1458,7 +1463,7 @@ char* dev_cmd_by_pid(int pid, const char* cmd) {
     int res = -1;
     proto_t out;
     PF->init(&out);
-    res = ipc_call(pid, FS_CMD_CMD, &in_arg, &out);
+    res = ipc_call_bounded(pid, FS_CMD_CMD, &in_arg, &out, DEV_CMD_BUDGET_US);
     PF->clear(&in_arg);
     if(res != 0) {
         PF->clear(&out);
