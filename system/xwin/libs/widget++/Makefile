@@ -9,6 +9,23 @@ LDFLAGS = -L $(TARGET_DIR)/lib
 CXXFLAGS += -Iinclude -I $(TARGET_DIR)/include -I $(TARGET_DIR)/include/litehtml
 
 LIB_WIDGET_OBJS =  $(ARCH)/src/Widget/Widget.o \
+		$(ARCH)/src/Widget/Style.o \
+		$(ARCH)/src/Widget/Accordion.o \
+		$(ARCH)/src/Widget/Avatar.o \
+		$(ARCH)/src/Widget/Checkbox.o \
+		$(ARCH)/src/Widget/Collapsible.o \
+		$(ARCH)/src/Widget/Canvas.o \
+		$(ARCH)/src/Widget/Link.o \
+		$(ARCH)/src/Widget/NumberInput.o \
+		$(ARCH)/src/Widget/OtpInput.o \
+		$(ARCH)/src/Widget/Pagination.o \
+		$(ARCH)/src/Widget/Progress.o \
+		$(ARCH)/src/Widget/Radio.o \
+		$(ARCH)/src/Widget/Tabs.o \
+		$(ARCH)/src/Widget/TitleBar.o \
+		$(ARCH)/src/Widget/Toast.o \
+		$(ARCH)/src/Widget/Toggle.o \
+		$(ARCH)/src/Widget/Toolbar.o \
 		$(ARCH)/src/Widget/Blank.o \
 		$(ARCH)/src/Widget/Splitter.o \
 		$(ARCH)/src/Widget/Split.o \
@@ -28,6 +45,11 @@ LIB_WIDGET_OBJS =  $(ARCH)/src/Widget/Widget.o \
 		$(ARCH)/src/Widget/RootWidget.o \
 		$(ARCH)/src/Widget/EditLine.o \
 		$(ARCH)/src/Widget/Text.o \
+		$(ARCH)/src/Widget/MarkdownMath.o \
+		$(ARCH)/src/Widget/Markdown.o \
+		$(ARCH)/src/Widget/KitBasic.o \
+		$(ARCH)/src/Widget/KitForm.o \
+		$(ARCH)/src/Widget/KitLayout.o \
 		$(ARCH)/src/Widget/Stage.o \
 		$(ARCH)/src/Widget/Columns.o \
 		$(ARCH)/src/Widget/WidgetWin.o \
@@ -60,3 +82,13 @@ $(WIDGET): $(LIB_WIDGET_OBJS)
 clean:
 	rm -f $(LIB_WIDGET_OBJS)
 	rm -f $(WIDGET)
+
+# Optional host-side Tailwind resolver test.
+HOSTCXX ?= c++
+.PHONY: test-style
+test-style: $(ARCH)/test-style
+	$(ARCH)/test-style
+
+$(ARCH)/test-style: tests/style.cc src/Widget/Style.cc include/Widget/Style.h
+	mkdir -p $(@D)
+	$(HOSTCXX) -std=c++14 -Iinclude tests/style.cc src/Widget/Style.cc -o $@

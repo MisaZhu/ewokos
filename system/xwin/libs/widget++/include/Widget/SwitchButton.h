@@ -19,6 +19,7 @@ protected:
 	virtual void paintDown(graph_t* g, XTheme* theme, const grect_t& r);
 	virtual void paintUp(graph_t* g, XTheme* theme, const grect_t& r);
 	virtual void paintDisabled(graph_t* g, XTheme* theme, const grect_t& r);
+	void onRepaint(graph_t* g, XTheme* theme, const grect_t& r);
 	virtual bool onMouse(xevent_t* ev);
 	virtual void onSwitch(bool on) { }
 	void setAttr(const string& attr, json_var_t* value);
@@ -26,6 +27,8 @@ protected:
 	SwitchedFuncT onSwitchFunc;
 	void* onSwitchFuncArg;
 public:
+	const char* styleType() const override { return "SwitchButton"; }
+	bool styleChecked() const override { return on; }
 	SwitchButton();
 
 	void setOn(bool on);

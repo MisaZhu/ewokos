@@ -2,6 +2,12 @@
 
 namespace Ewok {
 
+void LabelButton::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
+	Button::onRepaint(g, theme, r);
+	if(hasStyle())
+		paintCaption(g, theme, r, label.c_str());
+}
+
 void LabelButton::paintDown(graph_t* g, XTheme* theme, const grect_t& r) {
 	Button::paintDown(g, theme, r);
 

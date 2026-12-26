@@ -42,6 +42,10 @@ void Button::paintDisabled(graph_t* g, XTheme* theme, const grect_t& rect) {
 }
 
 void Button::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
+	if(hasStyle()) {
+		paintStyle(g, theme, r, true);
+		return;
+	}
 	if(disabled) {
 		paintDisabled(g, theme, r);
 		return;
@@ -55,6 +59,10 @@ void Button::onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
 
 Button::Button() {
 	state = STATE_UP;
+	selectedFlag = false;
+	busyFlag = false;
+	expandedFlag = false;
+	hasPopupFlag = false;
 }
 
 }

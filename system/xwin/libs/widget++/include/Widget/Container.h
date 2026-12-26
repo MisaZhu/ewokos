@@ -5,12 +5,20 @@
 namespace Ewok {
 
 class Container: public Blank {
+	bool arranging;
+	bool clipChildren;
+	void layoutStyled();
 	void layoutV();
 	void layoutH();
 	void layoutO();
 	void repaintChild(graph_t* g, XTheme* theme, Widget* wd,
-			const grect_t& r, const grect_t& clip, bool partial);
+			const grect_t& r, const grect_t& clip, bool partial,
+			const grect_t& bounds);
 protected:
+	friend class Widget;
+	friend class RootWidget;
+	void pointerStyles(xevent_t* ev);
+	void relayoutStyles();
 	Widget* children;
 	Widget* childrenEnd;
 	/* overlay layer: floating children (drop-down lists, in-window popups)
@@ -28,13 +36,17 @@ protected:
 	void doTimer(uint32_t fps, uint32_t timerSteps);
 	void setAttr(const string& attr, json_var_t* value);
 public:
+	const char* styleType() const override { return "Container"; }
 	static const uint8_t FIXED = 0;
 	static const uint8_t VERTICAL = 1;
 	static const uint8_t HORIZONTAL = 2;
 	static const uint8_t OVERLAP = 3;
 
 	void layout();
-	void add(Widget* child);
+	virtual void add(Widget* child);
+	/* restrict descendant painting to this container's own rect (used by
+	   scrolling viewports so scrolled-out content is clipped) */
+	void setClipChildren(bool value) { clipChildren = value; }
 	/* float a child above everything else without touching the layout;
 	   it receives events before the regular children (last added first) */
 	void addOverlay(Widget* child);
