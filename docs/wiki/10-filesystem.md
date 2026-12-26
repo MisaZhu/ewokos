@@ -326,7 +326,63 @@ ceiling), and only tasks that actually hold fds pay the array's cost:
   (logged) while the fork itself — already completed in the kernel —
   still succeeds. Same policy as the kernel's OOM handling (Ch. 07).
 
-## 10.5 Follow Along: Observing the Filesystem
+## 10.5 Overwrite, Truncate, and Cache Consistency
+
+Reading is the easy half; the hard half is overwriting a file with fewer
+bytes than it already has. A write path that merely stores new data at
+offset 0 leaves the old tail in place, so `open(O_TRUNC)`,
+`truncate()`/`ftruncate()` and a protocol-level "set size" request must
+reach the filesystem — and the metadata caches must not serve stale inode
+or block pointers afterwards.
+
+Three paths cooperate:
+
+1. **`open(..., O_TRUNC)`** — `libc`'s `_open()` forwards the flag through
+   `FS_CMD_OPEN` to `sdfsd`; `sdext_open()` calls `ext3_truncate()` and
+   refreshes the cached inode. A VFS `fd` carries the open flags and an
+   open-file descriptor id (`odid`) returned by `vfsd`, so later
+   `ftruncate()`/`fstat()` know how the file was opened. (In the SFTP
+   server, opening an existing file with `SSH_FXF_TRUNC` also has to
+   dispatch `dev_open()` to the mount service for the same reason —
+   `vfsd` alone only clears its cached `stat.size`.)
+2. **`truncate(path, size)` / `ftruncate(fd, size)`** — EwokOS has no
+   dedicated "set size" IPC command, so `libc`'s `ftruncate` keeps the
+   lower-level contract simple: shrinking saves the kept prefix, reopens
+   the file with `O_WRONLY | O_TRUNC`, and writes the prefix back. It
+   reads the prefix through a separate `O_RDONLY` descriptor instead of
+   the caller's `fd`, because a descriptor opened `O_WRONLY` cannot be
+   read back.
+3. **SFTP `SETSTAT` / `FSETSTAT`** — OpenSSH 9.9 `scp` (SFTP mode) opens an
+   existing target with `WRITE | CREAT` *without* `TRUNC`, writes the new
+   bytes, then sends `FSETSTAT` with `SSH_FILEXFER_ATTR_SIZE` to cut the
+   file at the new length. The EwokOS SFTP server therefore parses the
+   whole attribute block (size, uid/gid, permissions, times) and handles
+   `ATTR_SIZE` in both requests, flushing the handle before calling
+   `ftruncate()`/`truncate()`.
+
+On the filesystem side `sdfsd`/`ext3` keep several read caches (inode
+cache, indirect-block cache, journal/deferred-write block cache). Their
+coherence follows the same "no stale metadata after a mutation" rule as
+§10.2.1:
+
+- an inode cache hit is valid only if the cached inode number matches; a
+  freed/unlinked inode (`i_links_count == 0`, `i_dtime != 0`) is refused
+  instead of reopened;
+- a node still referenced by an open fd refuses unlink (`EBUSY`; ext3 has
+  no orphan list, so the disk entry is kept for retry); a successful unlink
+  or an already-stale VFS node whose on-disk entry is gone drops the inode
+  cache entry and retires the node instead of retrying forever;
+- the indirect-block read cache never caches a block whose journal copy is
+  still pending, and a cached indirect block is bypassed when a dirty
+  journal copy exists.
+
+Verified on the 8gen3 board: overwriting a 200000-byte file with 19 bytes
+leaves a 19-byte file (no tail); 19 B → 5000 B → 19 B overwrites and a
+fresh upload match the host's md5 in both directions. The shell's `>`
+redirection (Ch. 11) uses the same `O_TRUNC` path — `echo B > t.txt` on a
+5000-byte file reads back 1 byte.
+
+## 10.6 Follow Along: Observing the Filesystem
 
 After booting the system:
 
@@ -341,7 +397,7 @@ After booting the system:
 Behind every command are multiple IPC calls. You can use `svcinfo` to see
 the service process list and match commands against the mount table.
 
-## 10.6 Exercises
+## 10.7 Exercises
 
 1. Use `df` to view the mount table and draw this system's "mount tree";
 2. Read the mount-table structure in
@@ -352,7 +408,7 @@ the service process list and match commands against the mount table.
    simple, but a microkernel would rather have one more process than break
    the consistency of "device = independent service".)
 
-## 10.7 Summary
+## 10.8 Summary
 
 - Three storage layers: block device (sectors) → filesystem
   (inodes/directories) → VFS (paths);
@@ -362,6 +418,10 @@ the service process list and match commands against the mount table.
   during boot (to load the config and init);
 - At runtime, every file operation is an IPC chain of app → `vfsd` → the
   concrete filesystem process;
+- Overwriting a shorter file needs real truncation: `O_TRUNC` is forwarded
+  to `sdfsd`, `ftruncate` rewrites the kept prefix, SFTP honors `ATTR_SIZE`
+  (OpenSSH `scp` sends it via `FSETSTAT`), and the inode/indirect/journal
+  caches are kept coherent across truncate and unlink;
 - `vfsd`'s per-task fd state lives in a pid-indexed slot table (O(1)
   lookup); the 128-entry fd arrays are allocated lazily on first open /
   fork inheritance and freed when the slot is reaped;

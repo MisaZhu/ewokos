@@ -293,7 +293,53 @@ fd 数组（`MAX_OPEN_FILE_PER_PROC` = 128 个 `file_t`）是**惰性分配**的
   而 fork 本身——内核里已经完成——依然成功。
   与内核的 OOM 策略（第 07 章）一致。
 
-## 10.5 跟着做：观察文件系统
+## 10.5 覆盖写、截断与缓存一致性
+
+读文件是简单的一半；难的是用更短的字节数覆盖已有文件。
+如果写路径只是从偏移 0 写入新数据，旧尾部会留在磁盘上，因此
+`open(O_TRUNC)`、`truncate()`/`ftruncate()` 以及协议层的“设置大小”
+请求都必须真正到达文件系统——同时元数据缓存不能在变更后继续
+返回旧 inode 或旧块指针。
+
+三条路径配合完成：
+
+1. **`open(..., O_TRUNC)`** —— `libc` 的 `_open()` 通过 `FS_CMD_OPEN`
+   把标志转给 `sdfsd`；`sdext_open()` 调 `ext3_truncate()` 并刷新缓存的
+   inode。VFS 的 `fd` 会带上打开标志和由 `vfsd` 分配的打开文件描述符
+   编号（`odid`），后续 `ftruncate()`/`fstat()` 才知道文件是怎么打开的。
+   （SFTP 服务器对已存在文件带 `SSH_FXF_TRUNC` 打开时同样要向挂载服务
+   下发 `dev_open()`——只清 `vfsd` 缓存里的 `stat.size` 不够。）
+2. **`truncate(path, size)` / `ftruncate(fd, size)`** —— EwokOS 没有专门
+   的“设置大小”IPC 命令，`libc` 的 `ftruncate` 走一条简单直接的路：
+   缩小时先保存要保留的前缀，再以 `O_WRONLY | O_TRUNC` 重新打开文件，
+   把前缀写回。读取前缀时用另外打开的 `O_RDONLY` 描述符，而不是调用者
+   的 `fd`——因为以 `O_WRONLY` 打开的 `fd` 无法回读。
+3. **SFTP `SETSTAT` / `FSETSTAT`** —— OpenSSH 9.9 的 `scp`（SFTP 模式）
+   覆盖已存在目标时用 `WRITE | CREAT` 打开，**不带 `TRUNC`**，写完新
+   数据后再发一条带 `SSH_FILEXFER_ATTR_SIZE` 的 `FSETSTAT` 把文件截到
+   新长度。EwokOS 的 SFTP 服务器因此完整解析整个属性块（大小、uid/gid、
+   权限、时间），并在两种请求里都处理 `ATTR_SIZE`：先 flush 句柄，再调
+   `ftruncate()`/`truncate()`。
+
+文件系统侧 `sdfsd`/`ext3` 有多层读缓存（inode 缓存、间接块缓存、
+日志/延迟写块缓存），一致性遵循与 §10.2.1 相同的“变更后绝不返回旧
+元数据”原则：
+
+- inode 缓存命中仅在缓存的 inode 号匹配时有效；已被释放/解除链接的
+  inode（`i_links_count == 0`、`i_dtime != 0`）拒绝重新打开，而不是
+  复用；
+- 仍有打开引用的节点不允许 unlink（ext3 没有 orphan list，返回 `EBUSY`，
+  保留磁盘项供重试）；成功 unlink 或磁盘项已消失的陈旧节点会丢掉
+  VFS 节点的 inode 缓存项并回收节点，而不是无限重试；
+- 间接块读缓存不会缓存仍有日志副本悬挂的块；存在脏日志副本时绕过
+  已缓存的旧间接块。
+
+在 8gen3 真机上实测：用 19 字节覆盖 200000 字节的文件后文件为 19 字节
+（无旧尾）；19 B → 5000 B → 19 B 双向覆盖与新建上传的远端 md5 均与
+宿主一致。shell 的 `>` 重定向（第 11 章）走同一条 `O_TRUNC` 路径——
+对 5000 字节文件执行 `echo B > t.txt` 后读回 1 字节。
+
+## 10.6 跟着做：观察文件系统
 
 启动系统后：
 
@@ -308,7 +354,7 @@ fd 数组（`MAX_OPEN_FILE_PER_PROC` = 128 个 `file_t`）是**惰性分配**的
 每个命令背后都是多次 IPC 调用。可以用 `svcinfo` 看服务进程列表，
 把命令和挂载表对上。
 
-## 10.6 动手练习
+## 10.7 动手练习
 
 1. 用 `df` 查看挂载表，画出本系统的"挂载树"；
 2. 读 [vfsd.c](../../system/basic/sys/vfsd/vfsd.c) 的挂载表结构，
@@ -317,12 +363,16 @@ fd 数组（`MAX_OPEN_FILE_PER_PROC` = 128 个 `file_t`）是**惰性分配**的
    有没有更省的办法？（提示：`nulld` 极简，
    但微内核宁可多一个进程也要保持"设备=独立服务"的一致性。）
 
-## 10.7 本章小结
+## 10.8 本章小结
 
 - 存储三层：块设备（扇区）→ 文件系统（inode/目录）→ VFS（路径）；
 - SD 卡驱动就是按手册操作控制器寄存器；
 - ext2 用 inode + 目录组织文件；内核只在启动阶段读它（加载配置和 init）；
 - 运行期文件操作全部是应用 → `vfsd` → 具体文件系统进程的 IPC 链；
+- 用更短内容覆盖文件需要真正的截断：`O_TRUNC` 要转发到 `sdfsd`，
+  `ftruncate` 重写保留前缀，SFTP 要处理 `ATTR_SIZE`（OpenSSH `scp`
+  通过 `FSETSTAT` 发），并且 inode/间接块/日志缓存在截断与 unlink 后
+  保持一致；
 - `vfsd` 的每任务 fd 状态放在按 pid 索引的槽位表里（O(1) 查找）；
   128 项的 fd 数组在首次 open / fork 继承时惰性分配，槽位回收时释放；
 - 设备也是文件，每个 `/dev/*` 背后是一个驱动进程。

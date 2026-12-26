@@ -239,8 +239,14 @@ step 的诸发射构建进同一个 IB，且上一次提交还在执行时就开
 `silu_mul`、`rope_*`（Rotary Position Embedding，旋转位置编码的各变体）、
 `argmax_f32`、`attention_decode_gqa(_sc)`（Grouped-Query Attention，分组
 查询注意力），以及面向 llama.cpp K-quant 权重的量化 GEMV kernel
-`q4k_gemv(3)` / `q6k_gemv(3)` / `q4k_row` / `q6k_row`。在 Radxa Dragon
-Q8B（Adreno 690）上的实测（来自上文链接的板级报告）：
+`q4k_gemv(3)` / `q6k_gemv(3)` / `q4k_row` / `q6k_row`。新模型家族又补了四个
+shader：`ssm_conv_silu`（因果卷积 + SiLU 门控）、`gdn_step`（gated
+delta-net 单步）、`rope_neox_part`（部分 GPT-NeoX 旋转编码）与
+`sigmoid_mul`（输出门控）；加上它们后镜像共 42 个 kernel（`ops.q8b`
+210440 B，md5 `ac54ebe3…`），Q8B 上 `LLM_ONLY=qwen4exp llm --selftest
+/lib/kuda/ops.q8b` 以 `selftest: 478 passed, 0 failed` 跑完该段
+（`LLM_SPEC_K=2`）。在 Radxa Dragon Q8B（Adreno 690）上的实测（来自
+上文链接的板级报告）：
 
 | 负载 | 结果 |
 |---|---|

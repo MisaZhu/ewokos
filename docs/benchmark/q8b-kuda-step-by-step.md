@@ -291,6 +291,10 @@ out and never starts `nfsfsd`):
 
 - Use `model.gguf` for Qwen and `g4.gguf` for Gemma, and Gemma requires `export LLM_Q4F=2`;
   **`llm --selftest` must run with `LLM_Q4F` off** (the knob would quantize the synthetic model).
+- For a quick correctness re-check, restrict to the qwen4exp subset:
+  `LLM_ONLY=qwen4exp LLM_SPEC_K=2 /bin/llm --selftest /lib/kuda/ops.q8b`
+  (board run 2026-12-26: 478 passed / 0 failed, covering F32 + all i-quant expert
+  types + long ctx=100).
 - At most 3 large allocations per boot; **two Gemma loads in one boot are not possible**, two
   Llama loads are.
 
@@ -325,17 +329,17 @@ A healthy start prints `kuda: g2d probe rc=0 version=690` → `llm: device 0: Ad
 
 ---
 
-## 5. Expected results (measured 2026-12-07)
+## 5. Expected results (measured 2026-12-07, updated 2026-12-26)
 
 ### 5.1 Platform state and correctness
 
 | Check | Expected |
 |---|---|
 | `kuda_vec_add /lib/kuda/ops.q8b` (self test) | all `... : OK`, no `mismatch` (includes the attention cross-checks: 4 heads/kv/dim sets × 10 lengths × softcap on/off) |
-| `llm --selftest /lib/kuda/ops.q8b` (`LLM_SPEC_K=2`) | **865 passed / 17 failed** (16 pre-existing `batch==incr` tolerances + 1 quantized near-tie argmax; compare the failure set, not the total) |
+| `llm --selftest /lib/kuda/ops.q8b` (`LLM_SPEC_K=2`) | 2026-12-26 engine (q4e prefetch thread off by default) + new `ops.q8b`, `LLM_ONLY=qwen4exp`: **478 passed / 0 failed** (F32 + IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/IQ4_XS/IQ4_NL ten variants + long top_k=16 ctx=100; pool ON==OFF bit-identical). Old full baseline (2026-12-07): 865 passed / 17 failed (16 `batch==incr` tolerances + 1 quantized near-tie argmax) |
 | the `vec_add` row of `kuda_vec_add … --bench` | **55.5–55.9 GB/s** (55.91 this time) |
 | read-only stream (`gemv_f32` / `g4f_ple`) | 58.7–60.5 GB/s |
-| `ops.q8b` | 38 kernels / 199268 B / sha `0fcb77ea` |
+| `ops.q8b` | 42 kernels / 210440 B / md5 `ac54ebe3` (2026-12-26; old: 38 kernels / 199268 B / `0fcb77ea`) |
 | attention microbench (`KUDA_BENCH_FILTER=attention`) | plen 30/128/512/1203/2048 → 0.0191 / 0.0408 / 0.1323 / 0.2987 / 0.4951 ms/iter |
 
 > `KUDA_BENCH_FILTER` matches shape names by substring: `attention` skips every regular bench shape,
@@ -637,7 +641,8 @@ The three fixes made along the way are committed: hardwares `adeb24d6` (SD slot 
   169.254 address, `nfsfsd` errors out, `cannot parse GGUF`, and the whole run ends in seconds.
 - **Every kernel uniformly slower = platform state**: all prof categories, including byte-identical
   old kernels, slow down ~4× together while an adjacent boot of the same image is normal. Quick
-  check = `llm --selftest` duration (~15–25s healthy vs ~100s in the slow state).
+  check = `llm --selftest` duration (~15–25s healthy vs ~100s in the slow state); the
+  `LLM_ONLY=qwen4exp` subset's all-pass baseline is 478 passed / 0 failed (2026-12-26).
 - **Unstable power causes silent hard resets** (sensitive to single ~215MB allocations and the
   1.94GB Gemma PLE allocation); unrelated to software.
 - **Absolute numbers across boots**: re-run the `vec_add` bench after any BIOS/environment change

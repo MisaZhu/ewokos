@@ -82,7 +82,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 
 | 章节 | 内容 | 对应源码 |
 |------|------|----------|
-| [10 文件系统与存储](10-filesystem.zh.md) | SD 卡驱动、ext2、VFS 守护进程 | `kernel/lib/ext2/`、`system/basic/sys/vfsd/` |
+| [10 文件系统与存储](10-filesystem.zh.md) | SD 卡驱动、ext2、VFS 守护进程、覆盖截断与缓存一致性 | `kernel/lib/ext2/`、`system/basic/sys/vfsd/` |
 | [11 启动流程 init 与 shell](11-init.zh.md) | init 进程、`.rd` 启动脚本、终端会话 | `system/basic/sys/init/init.c` |
 | [12 编写自己的应用](12-apps.zh.md) | 用户态构建体系、写一个自己的命令并跑起来 | `system/basic/bin/` |
 
@@ -121,7 +121,7 @@ vLLM 兼容的服务子集与一个 SGLang 兼容的 RadixAttention 层如何把
 | 章节 | 内容 | 对应源码 |
 |------|------|----------|
 | [27 主流平台的 GPU 支持](27-gpu.zh.md) | 一套守护进程/IPC 形态驱动 VideoCore IV/VI/VII、Adreno 690 与 GA10B；零拷贝、粘性诚实 CPU 回退、缓存纪律；每机器着色器编译器与 `PGL_G3D`；各平台板级验证现状 | `system/gui/drivers/g2dd/`、`hardwares/*/system/libs/{videocore,adreno,ga10b,*compiler}` |
-| [28 KUDA：CUDA 兼容的计算层](28-kuda.zh.md) | `ku*`/`KU_*` driver API 子集（M0）；核心/BSP 分层与链接契约；模块/发射走查；内置 CPU 模拟器；Adreno 690 `ops.q8b` 后端的延迟批处理与 LLM 算子集；GA10B、SpacemiT K3 RVV、raspi5 VideoCore VII（`ops.v3d`）与 AMD Strix Halo gfx1151（g2dd 通道、GUI 共存、`sys_dma` 设备内存）的 BSP 路径；实测 decode 吞吐 | `projects/kuda/libs/kuda/`、`hardwares/{qcom/8gen3,nvidia/orin.nano,spacemit/k3,raspi5,amd/strix.halo}/system/libs/kuda/` |
+| [28 KUDA：CUDA 兼容的计算层](28-kuda.zh.md) | `ku*`/`KU_*` driver API 子集（M0）；核心/BSP 分层与链接契约；模块/发射走查；内置 CPU 模拟器；Adreno 690 `ops.q8b` 后端的延迟批处理与 LLM 算子集（42 核，含 qwen35/qwen4exp 算子）；GA10B、SpacemiT K3 RVV、raspi5 VideoCore VII（`ops.v3d`）与 AMD Strix Halo gfx1151（g2dd 通道、GUI 共存、`sys_dma` 设备内存）的 BSP 路径；实测 decode 吞吐 | `projects/kuda/libs/kuda/`、`hardwares/{qcom/8gen3,nvidia/orin.nano,spacemit/k3,raspi5,amd/strix.halo}/system/libs/kuda/` |
 | [29 KUDA 上的 PyTorch：推理优先的 torch 子集](29-pytorch.zh.md) | **重大节点**：`torch`/`torch.nn` 推理面（libtorch.a C 核心 + 静态 `_torch` builtin + 纯 Python 包）在 CPython 3.12 移植上经 KUDA dispatch；host-master tensor 加面向设备常驻模型的 device-only 存储、npz save/load、仅权重 Q4_K/Q6_K dtype、与上游的偏差；构建运行与 109 断言 C 自测 + 23 用例 guest 套件 | `projects/PyTorch/`、`projects/python/3.12/` |
 | [30 KUDA 上的 vLLM：vLLM 兼容的推理服务子集](30-vllm.zh.md) | **重大节点**：vLLM 服务面（`LLM`/`SamplingParams` 离线 API、带 paged KV 块 + CoW + 前缀缓存的 continuous-batching 引擎、GGUF/HF/npz 加载（KUDA 设备上分块设备常驻上传 + 设备 KV）、带 SSE 的 OpenAI 兼容 HTTP 服务器）以纯 Python 构建在 torch 子集之上；构建运行与 82 用例宿主 / 67 用例 guest 套件 + 13 项 OpenAI 协议检查 | `projects/vLLM/` |
 | [34 vLLM 子集上的 SGLang：EwokOS 上的 RadixAttention 服务](34-sglang.zh.md) | **重大节点**：SGLang 服务面（RadixAttention 页粒度基数树 KV 前缀缓存：lock 引用 + LRU 驱逐 + 去重；带 chunked prefill 与 retract 抢占的缓存感知 LPM 调度器；报告 `cached_tokens` 的 `sglang.Engine` 离线 API；`python3 -m sglang.launch_server` 原生 `/generate` + OpenAI 路由与 SSE）以纯 Python 导入 vLLM 子集 —— 没有任何自己的 C 模块；构建运行与 39 用例宿主/guest 套件 + 16 项 HTTP 协议检查，guest 服务器经 QEMU hostfwd 以宿主→guest 方式验证，并在 8gen3 真机以宿主→真机方式验证（39 用例套件 + 17 项 HTTP 检查，可移植 CPU 模拟后端），以及在 AMD Strix Halo 真 GPU 上验证（39 用例 0.94s OK，GUI 存活，g2dd 通道 KUDA BSP；设备常驻 1B GGUF 端到端 + HTTP `/generate` 与原生参照一致，python 堆 43MB） | `projects/SGLang/` |

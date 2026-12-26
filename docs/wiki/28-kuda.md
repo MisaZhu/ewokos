@@ -274,8 +274,14 @@ numbers are in
 (rotary position embedding variants), `argmax_f32`,
 `attention_decode_gqa(_sc)` (grouped-query attention), and quantized GEMV
 kernels `q4k_gemv(3)` / `q6k_gemv(3)` / `q4k_row` / `q6k_row` for llama.cpp
-K-quant weights. Measured on the Radxa Dragon Q8B (Adreno 690), from the
-board reports linked above:
+K-quant weights. Four more shaders cover the newer families:
+`ssm_conv_silu` (causal conv + SiLU gate), `gdn_step` (gated delta-net
+step), `rope_neox_part` (partial GPT-NeoX rotary) and `sigmoid_mul`
+(output gate); with them the image holds 42 kernels (`ops.q8b` 210440 B,
+md5 `ac54ebe3…`), and `LLM_ONLY=qwen4exp llm --selftest
+/lib/kuda/ops.q8b` completes that section on the Q8B with
+`selftest: 478 passed, 0 failed` (`LLM_SPEC_K=2`). Measured on the Radxa
+Dragon Q8B (Adreno 690), from the board reports linked above:
 
 | Workload | Result |
 |---|---|

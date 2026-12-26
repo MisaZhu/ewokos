@@ -173,15 +173,22 @@ program you interact with behind the prompt. What it does is familiar to
 every Unix veteran:
 
 1. Read a line from standard input;
-2. Parse the command and arguments (supporting `|` pipes, `>` redirection,
-   `&` background);
+2. Parse the command and arguments (supporting `|` pipes, `<`/`>`/`>>`
+   redirection with optional fd prefixes such as `2>` and `N>&M`
+   duplication, `;` command segments, and `&` background);
 3. `fork()` a child, `exec()` the target program;
 4. Without `&`, `waitpid` for the child to finish;
 5. Print the next prompt.
 
 Pipes are implemented with `/dev/pipe0` (the piped process), and
 redirection is just `open`ing a file and replacing standard input/output —
-all built on the mechanisms of chapters 09 and 10.
+all built on the mechanisms of chapters 09 and 10. The redirection syntax
+is split from the command before `fork` and applied in the child before
+`exec`: `>` opens with `O_TRUNC`, `>>` with `O_APPEND`, `<` with `O_RDONLY`,
+and `N>&M` duplicates descriptors with `dup2`. The parser stops the target
+token at whitespace or the next shell operator, so `echo hi > out.txt 2>&1`
+redirects stdout and stderr instead of treating the tail of the line as a
+filename.
 
 ## 11.4 The Complete Boot Sequence Diagram
 

@@ -277,6 +277,8 @@ export LLM_SPEC_AB=off,lk2,lk3
 
 - Qwen 用 `model.gguf`，Gemma 用 `g4.gguf` 且必须 `export LLM_Q4F=2`；
   **`llm --selftest` 必须关掉 `LLM_Q4F`**（旋钮会量化合成模型）。
+- 快速正确性复测可限 qwen4exp 子集：`LLM_ONLY=qwen4exp LLM_SPEC_K=2 /bin/llm --selftest /lib/kuda/ops.q8b`
+  （2026-12-26 板测 478 passed / 0 failed，覆盖 F32 + 全部 i-quant 专家类型 + long ctx=100）。
 - 每启动大块分配 ≤3 次；**Gemma 双加载同启动不可行**，Llama 双加载可行。
 
 ### 4.4 交互聊天模式
@@ -305,17 +307,17 @@ export LLM_SPEC_AB=off,lk2,lk3
 
 ---
 
-## 5. 预期结果（2026-12-07 实测）
+## 5. 预期结果（2026-12-07 实测，2026-12-26 更新）
 
 ### 5.1 平台态与正确性
 
 | 检查 | 预期 |
 |---|---|
 | `kuda_vec_add /lib/kuda/ops.q8b`（自检） | 全部 `... : OK`，无 `mismatch`（含 4 组 heads/kv/dim × 10 长度 × softcap 的 attention 交叉检查） |
-| `llm --selftest /lib/kuda/ops.q8b`（`LLM_SPEC_K=2`） | **865 passed / 17 failed**（16 条既有 `batch==incr` 容差 + 1 条量化近并列 argmax；判回归比失败集合，不比总数） |
+| `llm --selftest /lib/kuda/ops.q8b`（`LLM_SPEC_K=2`） | 2026-12-26 新引擎（q4e 预取线程默认关）+ 新 `ops.q8b`，`LLM_ONLY=qwen4exp`：**478 passed / 0 failed**（F32 + IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ1_S/IQ1_M/IQ4_XS/IQ4_NL 十个变体 + long top_k=16 ctx=100；pool ON==OFF 逐位一致）。旧全量基线（2026-12-07）：865 passed / 17 failed（16 条 `batch==incr` 容差 + 1 条量化近并列 argmax） |
 | `kuda_vec_add … --bench` 的 `vec_add` 行 | **55.5–55.9 GB/s**（本次 55.91） |
 | 只读流（`gemv_f32` / `g4f_ple`） | 58.7–60.5 GB/s |
-| `ops.q8b` | 38 核 / 199268 B / sha `0fcb77ea` |
+| `ops.q8b` | 42 核 / 210440 B / md5 `ac54ebe3`（2026-12-26；旧：38 核 / 199268 B / `0fcb77ea`） |
 | attention microbench（`KUDA_BENCH_FILTER=attention`） | plen 30/128/512/1203/2048 → 0.0191 / 0.0408 / 0.1323 / 0.2987 / 0.4951 ms/iter |
 
 > `KUDA_BENCH_FILTER` 按形状名子串过滤：填 `attention` 会把常规 bench 的形状全跳过、带宽表静默消失。
@@ -576,7 +578,7 @@ MT/s 与 SBL 打印的 MHz 是双倍数据率关系：`4184 ÷ 2 = 2092 MHz`（=
 - **网卡 endpoint 偶发缺失**：`qcom8gen3 eth: no 1179:0220 endpoint` → 板端拿 169.254 地址、
   `nfsfsd` ERR、`cannot parse GGUF`，整套几十秒就结束。
 - **全核一致变慢 = 平台态**：所有 prof 类别含逐字节相同的旧核一起慢 ~4×，同镜像相邻启动正常。
-  快判 = `llm --selftest` 时长（~15–25s 健康 vs ~100s 慢态）。
+  快判 = `llm --selftest` 时长（~15–25s 健康 vs ~100s 慢态）；`LLM_ONLY=qwen4exp` 子集全过基线为 478 passed / 0 failed（2026-12-26）。
 - **供电不稳会静默硬复位**（单块 ~215MB、Gemma PLE 1.94GB 分配敏感），与软件无关。
 - **跨启动绝对值**：任何 BIOS/环境变更后先重跑 `vec_add` bench 再比。
 
