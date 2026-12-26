@@ -40,6 +40,98 @@ static fsfile_t _fsfiles[MAX_OPEN_FILE_PER_PROC];
 static shm_pipe_t* _pipe_shm[MAX_OPEN_FILE_PER_PROC];
 static uint32_t vfs_get_poll_events_by_node(ewokos_addr_t node_id);
 
+/*
+ * Open file description table. fds created by dup()/dup2()/fork (and across
+ * exec, via the vfsd-recorded odid) share one description and therefore one
+ * file offset, like POSIX. The offset stays client-side; this table only
+ * links the local fds that belong to the same description. Entries are not
+ * freed on close (a sibling fd may not be materialized yet after exec); an
+ * entry not referenced by any loaded fd is reclaimed on demand.
+ */
+#define ODESC_MAX (MAX_OPEN_FILE_PER_PROC * 2)
+typedef struct {
+    uint32_t odid;
+    off_t offset;
+} odesc_t;
+static odesc_t _odescs[ODESC_MAX];
+static uint32_t _next_local_odid = 0x80000000u;
+
+static odesc_t* odesc_find(uint32_t odid) {
+    if(odid == 0)
+        return NULL;
+    for(int i = 0; i < ODESC_MAX; i++) {
+        if(_odescs[i].odid == odid)
+            return &_odescs[i];
+    }
+    return NULL;
+}
+
+static bool odesc_in_use(uint32_t odid) {
+    for(uint32_t i = 0; i < MAX_OPEN_FILE_PER_PROC; i++) {
+        if(_fsfiles[i].info.node != 0 && _fsfiles[i].odid == odid)
+            return true;
+    }
+    return false;
+}
+
+static odesc_t* odesc_acquire(uint32_t odid, off_t init_off) {
+    if(odid == 0)
+        return NULL;
+    odesc_t* d = odesc_find(odid);
+    if(d != NULL)
+        return d;
+    int slot = -1;
+    for(int i = 0; i < ODESC_MAX; i++) {
+        if(_odescs[i].odid == 0) {
+            slot = i;
+            break;
+        }
+    }
+    if(slot < 0) {
+        for(int i = 0; i < ODESC_MAX; i++) {
+            if(!odesc_in_use(_odescs[i].odid)) {
+                slot = i;
+                break;
+            }
+        }
+    }
+    if(slot < 0)
+        return NULL;
+    _odescs[slot].odid = odid;
+    _odescs[slot].offset = init_off;
+    return &_odescs[slot];
+}
+
+/* Id for an fd group when vfsd does not provide one (old vfsd) or when a
+ * local dup/dup2 has to link fds in-process. Kept in a range that cannot
+ * collide with vfsd ids. */
+static uint32_t odesc_local_new(off_t init_off) {
+    uint32_t id = _next_local_odid++;
+    if(_next_local_odid == 0)
+        _next_local_odid = 0x80000000u;
+    if(odesc_acquire(id, init_off) == NULL)
+        return 0;
+    return id;
+}
+
+/* Optional [flags][odid] tail appended by newer vfsd replies. Older vfsd
+ * servers send nothing after the fsinfo: leave the outputs at 0. */
+static void vfs_read_fd_meta(proto_t* out, uint32_t* flags, uint32_t* odid) {
+    if(flags != NULL)
+        *flags = 0;
+    if(odid != NULL)
+        *odid = 0;
+    if(out->offset >= out->size)
+        return;
+    int32_t f = proto_read_int(out);
+    if(flags != NULL)
+        *flags = (uint32_t)f;
+    if(out->offset >= out->size)
+        return;
+    if(odid != NULL)
+        *odid = (uint32_t)proto_read_int(out);
+}
+
 typedef struct {
         fsinfo_t info;
         bool valid;
@@ -66,7 +158,7 @@ typedef struct {
  */
 #define VFS_POLL_BACKOFF_START_US 200U
 
-static int vfs_get_by_fd_raw(int fd, fsinfo_t* info) {
+static int vfs_get_by_fd_raw(int fd, fsinfo_t* info, uint32_t* flags, uint32_t* odid) {
     proto_t in, out;
     PF->init(&in)->addi(&in, fd);
     PF->init(&out);
@@ -78,6 +170,7 @@ static int vfs_get_by_fd_raw(int fd, fsinfo_t* info) {
         if(res != 0) {
             if(info != NULL)
                 proto_read_to(&out, info, sizeof(fsinfo_t));
+            vfs_read_fd_meta(&out, flags, odid);
             res = 0;
         }
         else
@@ -106,6 +199,9 @@ void  vfs_init(void) {
         memset(&_fsfiles[i], 0, sizeof(fsfile_t));
         _pipe_shm[i] = NULL;
     }
+    for(int i=0; i<ODESC_MAX; i++)
+        _odescs[i].odid = 0;
+    _next_local_odid = 0x80000000u;
 }
 
 void  vfs_on_fork(void) {
@@ -186,9 +282,19 @@ static fsfile_t* vfs_get_file(int fd) {
         return ret;
 
     fsinfo_t info;
-    if(vfs_get_by_fd_raw(fd, &info) != 0)
+    uint32_t flags = 0, odid = 0;
+    if(vfs_get_by_fd_raw(fd, &info, &flags, &odid) != 0)
         return NULL;
-    return vfs_set_file(fd, &info);
+    fsfile_t* file = vfs_set_file(fd, &info);
+    if(file != NULL) {
+        file->flags = flags;
+        if(odid == 0)
+            odid = odesc_local_new(0);
+        file->odid = odid;
+        if(odid != 0)
+            odesc_acquire(odid, 0);
+    }
+    return file;
 }
 
 int vfs_get_flags(int fd) {
@@ -476,12 +582,19 @@ int vfs_open(fsinfo_t* info, int oflag) {
         //slog("vfs_open: %s, fd: %d, oflag: %d, mount_pid: %d\n", info->name, res, oflag, info->mount_pid);
         if(res >= 0) {
             proto_read_to(&out, info, sizeof(fsinfo_t));
+            uint32_t rflags = 0, odid = 0;
+            vfs_read_fd_meta(&out, &rflags, &odid);
             fsfile_t* file = vfs_set_file(res, info);	
             if(file != NULL) {
                 file->flags = oflag;
                 if((oflag & O_APPEND) != 0 &&
                         FS_IS_TYPE(info->type, FS_TYPE_FILE))
                     file->offset = info->stat.size;
+                if(odid == 0)
+                    odid = odesc_local_new(file->offset);
+                file->odid = odid;
+                if(odid != 0)
+                    odesc_acquire(odid, file->offset);
             }
         }
         else {
@@ -692,9 +805,21 @@ static int write_pipe(int fd, const void* buf, uint32_t size, bool block) {
 }
 
 int vfs_close_info(int fd) {
-    proto_t in;
-    PF->init(&in)->addi(&in, fd);
-    int res = ipc_call(get_vfsd_pid(), VFS_CLOSE, &in, NULL);
+    /* Ship the owning pid alongside the fd: a worker thread can exit before
+     * vfsd serves this request, after which the kernel requester tid no
+     * longer resolves to its process.  Waiting synchronously also guarantees
+     * the fd slot and node reference are dropped before close() returns, so
+     * the next open() cannot reuse the fd while its close is still queued. */
+    int close_pid = getpid();
+    int owner_pid = proc_getpid_or_raw(close_pid);
+    proto_t in, out;
+    PF->init(&in)->format(&in, "i,i",
+        (ewokos_addr_t)fd, (ewokos_addr_t)owner_pid);
+    PF->init(&out);
+    int res = ipc_call(get_vfsd_pid(), VFS_CLOSE, &in, &out);
+    if(res == 0)
+        res = proto_read_int(&out);
+    PF->clear(&out);
     PF->clear(&in);
     return res;
 }
@@ -745,8 +870,24 @@ int vfs_dup(int fd) {
         if(res >= 0) {
             fsinfo_t info;
             proto_read_to(&out, &info, sizeof(fsinfo_t));
+            uint32_t rflags = 0, rodid = 0;
+            vfs_read_fd_meta(&out, &rflags, &rodid);
             fsfile_t* file_to = vfs_set_file(res, &info);
-            file_to->flags = file->flags;
+            if(file_to != NULL) {
+                file_to->flags = file->flags;
+                uint32_t odid = (rodid != 0) ? rodid : file->odid;
+                if(odid == 0)
+                    odid = odesc_local_new(file->offset);
+                if(odid != 0 && file->odid == 0)
+                    file->odid = odid;
+                file_to->odid = odid;
+                if(odid != 0) {
+                    odesc_t* d = odesc_acquire(odid, file->offset);
+                    if(d != NULL)
+                        file->offset = d->offset;
+                }
+                file_to->offset = file->offset;
+            }
             /* Propagate shm pipe mapping on dup */
             if(fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC &&
                res >= 0 && res < MAX_OPEN_FILE_PER_PROC)
@@ -761,6 +902,8 @@ int vfs_dup2(int fd, int to) {
     fsfile_t* file = vfs_get_file(fd);
     if(file == NULL)
         return -1;
+    if(fd == to)
+        return fd;
     vfs_clear_file(to);	
 
     proto_t in, out;
@@ -774,9 +917,25 @@ int vfs_dup2(int fd, int to) {
         if(res >= 0) {
             fsinfo_t info;
             proto_read_to(&out, &info, sizeof(fsinfo_t));
+            uint32_t rflags = 0, rodid = 0;
+            vfs_read_fd_meta(&out, &rflags, &rodid);
             fsfile_t* file_to = vfs_set_file(res, &info);
-            file_to->flags = file->flags;
-            /* Propagate shm pipe mapping on dup */
+            if(file_to != NULL) {
+                file_to->flags = file->flags;
+                uint32_t odid = (rodid != 0) ? rodid : file->odid;
+                if(odid == 0)
+                    odid = odesc_local_new(file->offset);
+                if(odid != 0 && file->odid == 0)
+                    file->odid = odid;
+                file_to->odid = odid;
+                if(odid != 0) {
+                    odesc_t* d = odesc_acquire(odid, file->offset);
+                    if(d != NULL)
+                        file->offset = d->offset;
+                }
+                file_to->offset = file->offset;
+            }
+            /* Propagate shm pipe mapping on dup2 */
             if(fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC &&
                res >= 0 && res < MAX_OPEN_FILE_PER_PROC)
                 _pipe_shm[res] = _pipe_shm[fd];
@@ -1087,6 +1246,27 @@ int vfs_del_node(ewokos_addr_t node) {
     return res;
 }
 
+int vfs_get_node_refs(ewokos_addr_t node, int* refs, int* refs_w) {
+    proto_t in, out;
+    PF->init(&in)->addi(&in, node);
+    PF->init(&out);
+    int res = ipc_call(get_vfsd_pid(), VFS_GET_NODE_REFS, &in, &out);
+    PF->clear(&in);
+    if(res == 0) {
+        res = proto_read_int(&out);
+        if(res == 0) {
+            int r = proto_read_int(&out);
+            int rw = proto_read_int(&out);
+            if(refs != NULL)
+                *refs = r;
+            if(refs_w != NULL)
+                *refs_w = rw;
+        }
+    }
+    PF->clear(&out);
+    return res;
+}
+
 /*
 int vfs_get_mount(fsinfo_t* info, mount_t* mount) {
     proto_t in, out;
@@ -1139,6 +1319,13 @@ off_t vfs_tell(int fd) {
     fsfile_t* buffer = vfs_get_file(fd);
     if(buffer == NULL)
         return 0;
+    if(buffer->odid != 0) {
+        odesc_t* d = odesc_find(buffer->odid);
+        if(d != NULL) {
+            buffer->offset = d->offset;
+            return d->offset;
+        }
+    }
     return buffer->offset;
 }
 
@@ -1146,7 +1333,13 @@ int vfs_seek(int fd, off_t offset) {
     fsfile_t* buffer = vfs_get_file(fd);
     if(buffer == NULL)
         return -1;
-    
+    if(buffer->odid != 0) {
+        odesc_t* d = odesc_find(buffer->odid);
+        if(d == NULL)
+            d = odesc_acquire(buffer->odid, offset);
+        if(d != NULL)
+            d->offset = offset;
+    }
     buffer->offset = offset;
     return 0;
 }

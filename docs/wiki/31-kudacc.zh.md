@@ -3,13 +3,15 @@
 > 语言: [English](31-kudacc.md) | **中文**
 >
 > 目标：读懂 `projects/kudacc`——一个 nvcc 形态的设备编译器，把**同一份**
-> CUDA 源码编译成**四个目标家族**（NVIDIA GA10B / sm_87、Qualcomm
-> Adreno 690、raspi5 上的 Broadcom VideoCore VII / V3D 7.1，以及 K3 A100
-> 核上的 RV64+RVV / SpacemiT IME2）的设备二进制；
+> CUDA 源码编译成**五个目标家族**（NVIDIA GA10B / sm_87、Qualcomm
+> Adreno 690、raspi5 上的 Broadcom VideoCore VII / V3D 7.1、K3 A100
+> 核上的 RV64+RVV / SpacemiT IME2，以及 Strix Halo 上的 AMD Radeon
+> 8060S / gfx1151）的设备二进制；
 > 整条 CUDA 编译流水线全自研，**不依赖 NVIDIA
-> 的专有工具链**。本章逐阶段走查这套统一编译架构，并给出具体架构图。
+> 的专有工具链**（AMD 路径借助 LLVM 的 AMDGPU 设备编译）。
+> 本章逐阶段走查这套统一编译架构，并给出具体架构图。
 >
-> **状态：仍在开发中，GA10B、raspi5 与 Adreno 690 均已板级验证。** M1 设备编译流水线
+> **状态：仍在开发中，GA10B、raspi5、Adreno 690 与 AMD Strix Halo 均已板级验证。** M1 设备编译流水线
 > 已实现并
 > 通过宿主验证（整个在树算子子集在两个目标上都能编译，每个产物都通过其
 > 加载器的结构契约）。在 GA10B（Orin Nano）上，kudacc 编译的算子集已对照
@@ -28,7 +30,12 @@
 > （`kudacc-rv`，`--target riscv64|spacemit.k3`）已经 QEMU 端到端验证
 > （内置算子 + 57 个自定义 CUDA kernel，VLEN=1024 与 VLEN=256 双档），
 > 并在 SpacemiT K3 上经 `k3_rvk_check` 板级验证，GGUF LLM 推理已跑在
-> 编译产物上。宿主编译/发射 lowering
+> 编译产物上。AMD 后端（`kudacc-amdgpu`，`--target strix.halo|gfx1151`）
+> 把预处理后的 CUDA TU 经 LLVM AMDGPU 设备编译（clang HIP 设备模式 +
+> llvm-mc，LLVM ≥ 23）编成独立的 `ops.gfx1151` 镜像——不在默认 `all`
+> 的 kfatbin 打包内——已在 Radeon 8060S 上板级验证：既驱动 native
+> `llm` 解码路径，也经 g2dd 通道 KUDA BSP 驱动 torch/vLLM/SGLang
+> 框架栈且 GUI 存活（[28.6](28-kuda.zh.md)）。宿主编译/发射 lowering
 > 等里程碑还在后面。请把本章当作一份正在演进的设计报告，而非已完成产品。
 >
 > 请先读 [28 KUDA](28-kuda.zh.md) 了解本编译器喂入的 driver API 层与各

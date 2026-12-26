@@ -44,6 +44,7 @@ Every code reference below points at a real file:
 | raspi5 VideoCore VII KUDA BSP | [`hardwares/raspi5/system/libs/kuda/src/backend.c`](../../hardwares/raspi5/system/libs/kuda/src/backend.c), [`image.c`](../../hardwares/raspi5/system/libs/kuda/src/image.c) |
 | `ops.v3d` image format | [`hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h) |
 | raspi5 board test / graph test | [`hardwares/raspi5/system/libs/kuda/test/vec_add.c`](../../hardwares/raspi5/system/libs/kuda/test/vec_add.c), [`test/graph.c`](../../hardwares/raspi5/system/libs/kuda/test/graph.c) |
+| Strix Halo gfx1151 KUDA BSP (g2dd transport) | [`hardwares/amd/strix.halo/system/libs/kuda/src/backend_g2d.c`](../../hardwares/amd/strix.halo/system/libs/kuda/src/backend_g2d.c), [`bsp_cl.c`](../../hardwares/amd/strix.halo/system/libs/bsp/src/bsp_cl.c) |
 | raspi5 board flow & measured results | [`raspi5-kuda-step-by-step.md`](../benchmark/raspi5-kuda-step-by-step.md) |
 | Board test flow & measured results | [`q8b-kuda-test-flow.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-test-flow.md), [`q8b-kuda-gemv-optimization.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md), [`q8b-rebuild-llm-report-20261201.md`](../../hardwares/qcom/8gen3/docs/q8b-rebuild-llm-report-20261201.md) |
 
@@ -115,7 +116,7 @@ that to the caller).
    binary image parsing, device model, hardware submission, operator set
    today: qcom/8gen3 (Adreno 690), nvidia/orin.nano (GA10B),
           spacemit/k3 (A100 RVV), raspi5 (VideoCore VII V3D 7.1),
-          zhihe/a210 (TORQ RVV)
+          zhihe/a210 (TORQ RVV), amd/strix.halo (Radeon 8060S gfx1151)
 ```
 
 The core talks to a backend only through `struct kuda_backend` — a vtable
@@ -273,8 +274,14 @@ numbers are in
 (rotary position embedding variants), `argmax_f32`,
 `attention_decode_gqa(_sc)` (grouped-query attention), and quantized GEMV
 kernels `q4k_gemv(3)` / `q6k_gemv(3)` / `q4k_row` / `q6k_row` for llama.cpp
-K-quant weights. Measured on the Radxa Dragon Q8B (Adreno 690), from the
-board reports linked above:
+K-quant weights. Four more shaders cover the newer families:
+`ssm_conv_silu` (causal conv + SiLU gate), `gdn_step` (gated delta-net
+step), `rope_neox_part` (partial GPT-NeoX rotary) and `sigmoid_mul`
+(output gate); with them the image holds 42 kernels (`ops.q8b` 210440 B,
+md5 `ac54ebe3…`), and `LLM_ONLY=qwen4exp llm --selftest
+/lib/kuda/ops.q8b` completes that section on the Q8B with
+`selftest: 478 passed, 0 failed` (`LLM_SPEC_K=2`). Measured on the Radxa
+Dragon Q8B (Adreno 690), from the board reports linked above:
 
 | Workload | Result |
 |---|---|
@@ -391,6 +398,58 @@ word-load + affine-factoring A/B, the q6k 212-byte pad repack, `csdsgid`,
 and the compiler fix + online softmax): the
 [raspi5 KUDA step-by-step guide](../benchmark/raspi5-kuda-step-by-step.md).
 
+### The Strix Halo gfx1151 path: KUDA riding the GUI daemon's CL transport
+
+The AMD Strix Halo BSP
+([`backend_g2d.c`](../../hardwares/amd/strix.halo/system/libs/kuda/src/backend_g2d.c))
+adds the Radeon 8060S (RDNA 3.5, gfx1151) — and the first KUDA backend
+that **does not own the GPU**. The board boots with the GUI enabled and
+`g2dd` already owns the MES compute queue; MES accepts one queue setup
+per boot, so a second exclusive owner is impossible. Instead of
+re-initializing the hardware, this backend rides the daemon's existing
+CL transport (selected with `make KUDA_BACKEND=backend_g2d`; the default
+`backend` remains the exclusive direct path used by the native
+`llm`/kudacc stack):
+
+- **New verb, same channel.** `G2D_DEV_CNTL_CL_DISPATCH_KARG`
+  ([`g2dclient.h`](../../system/gui/libs/g2dclient/include/g2dclient/g2dclient.h))
+  carries a raw kernel-argument block to `g2dd`, whose handler
+  ([`bsp_cl_dispatch_karg`](../../hardwares/amd/strix.halo/system/libs/bsp/src/bsp_cl.c))
+  maps the pointer bases into the GPU's GART and launches on the shared
+  CP ring — the same ring the GUI's 2D/3D work uses.
+- **Client VAs, physical launches.** `kuMemAlloc` returns a client VA
+  backed by the kernel's **`sys_dma` pool** (`dma_alloc`): allocations
+  ≥1 MB get a dedicated physically-contiguous run, smaller ones share
+  32 MB dma-backed bump pools that are returned to the kernel when the
+  last slice frees. This memory lives outside the GUI's shm window, and
+  its capacity is the `kernel.conf contig_phy_range` span (queried at
+  runtime via `sys_get_sys_info`, raisable toward board RAM) — large
+  enough for device-resident multi-GB models. The torch subset fills
+  kernel pointer parameters with that raw dptr, so the backend's launch
+  path resolves each pointer to its physical base through its
+  allocation table before sending; the daemon maps *physical* bases.
+  Skipping this translation makes the shader read garbage and wedges
+  the queue.
+- **Operator image.** `ops.gfx1151` is compiled by kudacc's AMDGPU
+  target from the shared `ops_all.cu` ([31](31-kudacc.md)); the BSP
+  parses the same record format as the native `llm` path.
+- **Coexistence contract.** Compute dispatches and GUI rendering share
+  one queue and one submit lock; fence waits park on the timer (a short
+  spin, then 1 ms sleeps) so an idle daemon costs ~0% CPU. Because MES
+  state is set up once per boot, swapping the daemon binary requires a
+  reboot, not a hot restart.
+
+**Board-verified.** On the Strix Halo board with the GUI live: torch
+`matmul` results are exact (ones(256)² = 256; arange(4)² matches a
+pure-Python reference), and the SGLang subset's 39-case suite passes in
+0.94 s on the real GPU (device `AMD Radeon 8060S (gfx1151, Strix Halo)`)
+while `g2dd` idles at 0% CPU and the window system keeps rendering
+([34](34-sglang.md)). The vLLM/SGLang subsets also run a real ~800 MB
+Llama-3.2-1B GGUF fully device-resident in this `sys_dma` memory —
+weights, KV cache and rope tables stay out of the process heap
+(python3 heap 43 MB) — served over HTTP from the board
+([30](30-vllm.md), [34](34-sglang.md)).
+
 ## 28.7 Trying it
 
 Build (8gen3, from the repository root):
@@ -450,7 +509,8 @@ removes both external dependencies: it compiles the **same single-source
 (`projects/kuda/libs/kuda/ops/*.cu`) straight to per-platform GPU binaries
 with **no NVIDIA toolchain and no hand-written `kernel_spec[]` tables**.
 **Status: GA10B board-verified, raspi5 board-verified, Adreno 690
-board-signed-off, RV64+RVV QEMU- and K3-board-verified** — the compiled
+board-signed-off, RV64+RVV QEMU- and K3-board-verified, AMD gfx1151
+board-verified** — the compiled
 operator set is bit-exact against an nvcc reference on Orin Nano (opseq) and
 decodes Llama at ~19 tok/s; on raspi5 the V3D image passes the on-board
 correctness suite and drives quantized LLM decoding (28.6); on Adreno 690
@@ -458,7 +518,11 @@ on-device numerical equivalence is board-signed-off (68-kernel image greedy
 ids bit-exact, pp/tg matching and beating the baseline; real-model speed
 pending); the RV path (`kudacc-rv`) passes
 QEMU verification at VLEN=1024/256 plus `k3_rvk_check` on the K3 A100
-cores, with GGUF LLM inference on the compiled images; see
+cores, with GGUF LLM inference on the compiled images; the AMD backend
+(`kudacc-amdgpu`, `--target strix.halo|gfx1151`) compiles the preprocessed
+CUDA TU through LLVM's AMDGPU device path into a standalone `ops.gfx1151`
+image, board-verified on the Radeon 8060S for both the native `llm` path
+and the g2dd-transport framework stack (28.6); see
 [31 kudacc](31-kudacc.md) for the current verification status.
 
 ```
@@ -469,11 +533,12 @@ cores, with GGUF LLM inference on the compiled images; see
     ── kudacc-qc  pglcompiler FE + adrenocompiler → ir3/a6xx  → Adreno image
     ── kudacc-v3d pglcompiler FE + v3dcompiler    → V3D 7.1 QPU → v3d image
     ── kudacc-rv  RV64/RVV C99 codegen + cross cc + ld.lld → .rvk PIC image
+    ── kudacc-amdgpu  LLVM AMDGPU device cc (HIP mode) + llvm-mc → gfx1151 image
     ── kfatbin pack {sm_87 entry, adreno entry, v3d entry, rvk entry}
 libkuda: kfatbin probe/select by backend arch → existing module_load_image
 ```
 
-**One frontend, four backends, one container.** The driver
+**One frontend, five backends, one container.** The driver
 ([`src/driver.c`](../../projects/kudacc/src/driver.c)) mirrors nvcc's phase
 design: preprocess with freestanding stub headers, parse CUDA with `kfe`,
 emit GLSL ES 3.10 plus a binary metadata sidecar
@@ -485,8 +550,12 @@ they compile the
 embedded GLSL through the shared `pglcompiler` frontend, reflect scalar
 uniforms (`p<ordinal>`) to dword offsets, remap SSBO bindings, and pack the
 artifact. The RV backend (`kudacc-rv`) skips the GLSL stage and emits
-freestanding RV64/RVV C99 instead ([31.2](31-kudacc.md)). The default
-output is a `.kfatbin` holding the per-target entries; `libkuda`
+freestanding RV64/RVV C99 instead ([31.2](31-kudacc.md)). The AMD
+backend (`kudacc-amdgpu`) also bypasses the GLSL waist: it takes the
+preprocessed CUDA TU through LLVM's AMDGPU device compilation into a
+standalone `ops.gfx1151` image, outside the default `all` pack (28.6).
+The default output is a `.kfatbin` holding the per-target entries;
+`libkuda`
 selects the one matching the active backend arch at load time, so a single
 image runs on Orin Nano, 8gen3, raspi5 *and* the SpacemiT K3.
 

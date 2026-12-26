@@ -16,12 +16,23 @@
 #include "xtheme.h"
 
 /*serializes every access to the server state (x_t, window list, event
-  pools, cursor): IPC_MULTI_TASK serves the requests on concurrent kernel
-  worker threads inside this proc, and the main thread's loop_step shares
-  the very same state. The lock is held across the handlers' outbound IPC
-  to xwm/vfsd too - those servers answer without needing this lock, so no
-  cycle can form - but released before the blocking fb flush and the step
-  pacing sleep, which must not stall input delivery.*/
+  pools, cursor). In IPC_MULTI_TASK the requests are served on concurrent
+  kernel worker threads inside this proc and the main thread's loop_step
+  shares the very same state, so the mutex is held across the handlers'
+  outbound IPC to xwm/vfsd too - those servers answer without needing this
+  lock, so no cycle can form - but released before the blocking fb flush and
+  the step pacing sleep, which must not stall input delivery.
+
+  In single-task mode the handlers run BORROWED on the main context (the
+  kernel hijacks it), so a handler can never preempt another handler (the
+  kernel only dispatches a request when it becomes the queue head) and the
+  mutex there is just belt-and-braces. The main loop, however, runs with no
+  IPC task active and IS hijackable: any loop_step section that holds the
+  non-recursive mutex across a hijack point self-deadlocks - the hijacked
+  handler blocks on the very lock the suspended main frame holds, and that
+  frame can never resume to release it. Such sections must bar the hijack
+  with ipc_disable() instead (outbound IPC still completes under it); see
+  x_step_lock/x_step_unlock below, used by every loop_step critical section.*/
 pthread_mutex_t x_server_lock;
 
 void x_server_lock_enter(void) {
@@ -30,6 +41,26 @@ void x_server_lock_enter(void) {
 
 void x_server_lock_leave(void) {
     pthread_mutex_unlock(&x_server_lock);
+}
+
+/*guard for a loop_step (main context) critical section. multi_task: the
+  mutex serializes against the concurrent handler workers. single-task:
+  ipc_disable bars the kernel from hijacking this context into a handler
+  that would block on the same state - a plain mutex here would self-deadlock
+  (see the file head). Never use this inside an IPC handler: ipc_disable is
+  refused while a task is being served and would spin forever.*/
+static void x_step_lock(x_t* x) {
+    if(x->config.multi_task)
+        x_server_lock_enter();
+    else
+        ipc_disable();
+}
+
+static void x_step_unlock(x_t* x) {
+    if(x->config.multi_task)
+        x_server_lock_leave();
+    else
+        ipc_enable();
 }
 
 int xserver_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
@@ -78,6 +109,7 @@ int xserver_win_open(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, int o
         return -1;
 
     memset(win, 0, sizeof(xwin_t));
+    win->frame_draw_ipc_id = -1; //no DRAW_FRAME pending (0 is a valid ipc id)
     win->fd = fd;
     win->from_pid = from_pid;
     win->from_main_pid = proc_getpid(from_pid);
@@ -175,6 +207,10 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
         x->xwm_pid = from_pid;
         x->xwm_uuid = proc_get_uuid(from_pid);
         x->xwm_changed = true;
+        /*a fresh registration is a fresh peer: whatever the old one did to
+          the breaker must not keep the new one locked out*/
+        x->xwm_fail_streak = 0;
+        x->xwm_down_ms = 0;
         x_dirty(x, -1);
     }
     else if(cmd == X_DCNTL_UNSET_XWM) {
@@ -182,6 +218,8 @@ int xserver_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t
         x->xwm_retained_decorations = false;
         x->xwm_pid = -1;
         x->xwm_changed = false;
+        x->xwm_fail_streak = 0;
+        x->xwm_down_ms = 0;
         x_dirty(x, -1);
     }
     else if(cmd == X_DCNTL_INPUT) {
@@ -303,7 +341,7 @@ int xserver_step(vdevice_t* dev, void* p) {
     if(x->xwm_spawn_pending) {
         char fname[FS_FULL_NAME_MAX];
         int old_pid = -1;
-        x_server_lock_enter();
+        x_step_lock(x);
         x->xwm_spawn_pending = false;
         memset(fname, 0, sizeof(fname));
         strncpy(fname, x->config.xwm_fname, FS_FULL_NAME_MAX-1);
@@ -312,8 +350,10 @@ int xserver_step(vdevice_t* dev, void* p) {
         x->xwm_pid = -1;
         x->xwm_uuid = 0;
         x->xwm_changed = false;
+        x->xwm_fail_streak = 0;
+        x->xwm_down_ms = 0;
         x_dirty(x, -1);
-        x_server_lock_leave();
+        x_step_unlock(x);
 
         if(old_pid > 0)
             kill(old_pid, SIGKILL);
@@ -352,7 +392,7 @@ int xserver_step(vdevice_t* dev, void* p) {
             int conn = x_probe_keyboard_connected();
             if(conn >= 0) {
                 bool now = (conn == 1);
-                x_server_lock_enter();
+                x_step_lock(x);
                 bool prev = x->im_state.phys_kbd_connected;
                 x->im_state.phys_kbd_connected = now;
                 if(x->im_state.win_xim != NULL && now != prev) {
@@ -369,7 +409,7 @@ int xserver_step(vdevice_t* dev, void* p) {
                         show_win(x, x->im_state.win_xim);
                     }
                 }
-                x_server_lock_leave();
+                x_step_unlock(x);
             }
         }
     }
@@ -378,10 +418,7 @@ int xserver_step(vdevice_t* dev, void* p) {
       hold a winr equal to their wsr (the fallback of get_xwm_win_space),
       which no decorated window can have. Re-fetch their geometry before
       anything gets drawn with it*/
-    if(x->config.multi_task)
-        x_server_lock_enter();
-    else
-        ipc_disable();
+    x_step_lock(x);
 
     if(x->sleeping) {
         /*sleep entry: blank the scan-out once. The flush itself runs
@@ -443,6 +480,32 @@ int xserver_step(vdevice_t* dev, void* p) {
             }
         }
 
+        /*breaker probe: while xwm is held down nothing issues DRAW_FRAME on
+          its own (prepare skips it, the entry gate only collects), so a wedged
+          xwm that comes back would never be noticed. Once per probe window,
+          force one decorated window's ring dirty: the render path then issues
+          a real bounded DRAW_FRAME whose answer either heals the breaker
+          (xwm_draw_ok) or re-arms it (xwm_draw_failed resets the down clock).
+          Drop the xwm mapping cache first - a respawned xwm has new shm.*/
+        if(x->xwm_down_ms != 0 && check_xwm(x) &&
+                (kernel_tic_ms(0) - x->xwm_down_ms) >= X_XWM_PROBE_MS) {
+            xwin_t* probe = x->win_head;
+            while(probe != NULL) {
+                if(probe->ready && probe->xinfo != NULL &&
+                        probe->xinfo->visible && !win_decoration_less(probe) &&
+                        probe->frame_draw_ipc_id < 0)
+                    break;
+                probe = probe->next;
+            }
+            if(probe != NULL) {
+                x_release_canvases(x, 0, NULL, -1);
+                probe->dirty = true;
+                probe->frame_dirty = true;
+                probe->frame_full = true;
+                x_repaint_req(x, probe->xinfo->display_index);
+            }
+        }
+
         /*revalidate every window's outer geometry and frame hit-test areas. A new
           xwm leaves windows sized while the previous one was down holding a winr
           equal to their wsr (the get_xwm_win_space fallback), which no decorated
@@ -475,10 +538,7 @@ int xserver_step(vdevice_t* dev, void* p) {
         }
     }
 
-    if(x->config.multi_task)
-        x_server_lock_leave();
-    else
-        ipc_enable();
+    x_step_unlock(x);
 
     /*the flush is a plain outbound IPC to the fb daemon and touches no
       window state, so it runs with the server lock released. It waits for

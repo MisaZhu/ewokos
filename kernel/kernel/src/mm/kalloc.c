@@ -12,6 +12,22 @@
 #include <stddef.h>
 #include <stdbool.h>
 
+/* mcore_lock() is LDREX/STREX (__smp_lock), which is architecturally only
+ * defined on Normal memory. Until init_kernel_vm() switches TTBR the kernel
+ * runs on the boot page table whose sections have TEX=C=B=0, i.e.
+ * Strongly-ordered memory; a STREX there never succeeds on Cortex-A7, so the
+ * lock spins forever. That window is single-core with IRQs masked and the
+ * first allocator user is map_page()->kalloc1k() while set_kernel_vm() is
+ * still building the real tables - well before the first console output, so
+ * the board hangs with a backlit black screen. Skip the locks until the real page dir
+ * (kernel image mapped WB) is active; kalloc_locks_enable() is called right
+ * after set_translation_table_base() in init_kernel_vm(). */
+static int32_t _locks_enabled = 0;
+
+void kalloc_locks_enable(void) {
+    _locks_enabled = 1;
+}
+
 /* The page free list is global and is touched from process, syscall and IRQ
  * context on every core.  Callers do not uniformly hold kernel_lock (dma /
  * shm / kalloc_contig paths), so the list needs its own IRQ-save spinlock;
@@ -20,11 +36,13 @@
 static int32_t _page_lock;
 static inline uint32_t page_lock(void) {
     uint32_t f = __int_off();
-    mcore_lock(&_page_lock);
+    if(_locks_enabled)
+        mcore_lock(&_page_lock);
     return f;
 }
 static inline void page_unlock(uint32_t f) {
-    mcore_unlock(&_page_lock);
+    if(_locks_enabled)
+        mcore_unlock(&_page_lock);
     __int_on(f);
 }
 
@@ -36,11 +54,13 @@ static inline void page_unlock(uint32_t f) {
 static int32_t _1k_lock;
 static inline uint32_t k1k_lock(void) {
     uint32_t f = __int_off();
-    mcore_lock(&_1k_lock);
+    if(_locks_enabled)
+        mcore_lock(&_1k_lock);
     return f;
 }
 static inline void k1k_unlock(uint32_t f) {
-    mcore_unlock(&_1k_lock);
+    if(_locks_enabled)
+        mcore_unlock(&_1k_lock);
     __int_on(f);
 }
 

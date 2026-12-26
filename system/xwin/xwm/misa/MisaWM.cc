@@ -104,6 +104,36 @@ MisaWM::FrostSlot* MisaWM::frostSlotFor(ewokos_addr_t win) {
 	return slot;
 }
 
+int MisaWM::frostMaintH(xinfo_t* info, int fh) {
+	/*Only the pixels the glass actually shows need to be kept blurred. With a
+	  1-logical-px frame edge (too thin to frost, so drawFrame skips the border
+	  bands) and no client-area ws_blur, the ONLY region ever read back is the
+	  title strip drawn by drawTitle, so maintaining (copy + blur) the whole
+	  window every frame is ~95% waste - and ensureFrost runs twice per
+	  DRAW_FRAME (drawTitle and drawFrame both call it). Limit the maintained
+	  height to the title strip plus the blur bleed unless the client area is
+	  glass (alpha + ws_blur) or the frame edge is thick enough to be read, both
+	  of which still need the full window.
+
+	  The thin-edge test compares against the HiDPI-scaled 1px, not the raw
+	  device value: theme.frameW arrives in device pixels, so at scale 2 a
+	  1-logical-px edge is 2 and a bare frameW<=1 would wrongly keep the whole
+	  window for every framed window (two full-window NOCACHE shm canvases
+	  each). X::hidpiSize(1) is that scaled logical pixel.*/
+	uint32_t thinEdge = (uint32_t)X::hidpiSize(1);
+	if(thinEdge < 1)
+		thinEdge = 1;
+	if(xwm.theme.frameW <= thinEdge && !(info->alpha && xwm.theme.wsBlur > 0)) {
+		int fhM = (int)xwm.theme.titleH + 2*(int)xwm.theme.frameBlur + 2;
+		if(fhM > fh)
+			fhM = fh;
+		if(fhM < 1)
+			fhM = fh;
+		return fhM;
+	}
+	return fh;
+}
+
 void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 	/*the shadow bands only exist in winr where getWinSpace reserved them: a
 	  maximized window carries none (edge to edge), and a frameless one
@@ -121,23 +151,17 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 	if(desktop_g == NULL || desktop_g->buffer == NULL)
 		return;
 
-	/*Only the pixels the glass actually shows need to be kept blurred. With a
-	  1px frame edge (frostRegion early-returns on gw/gh<=1) and no client-area
-	  ws_blur, the ONLY region ever read back is the title strip drawn by
-	  drawTitle, so maintaining (memcmp + copy + blur) the whole window every
-	  frame is ~95% waste - and ensureFrost runs twice per DRAW_FRAME (drawTitle
-	  and drawFrame both call it). Limit the maintained height to the title strip
-	  plus the blur bleed unless the client area is glass (alpha + ws_blur) or the
-	  frame edge is thick enough to be read, both of which still need the full
-	  window.*/
-	int fhM = fh;
-	if(xwm.theme.frameW <= 1 && !(info->alpha && xwm.theme.wsBlur > 0)) {
-		fhM = (int)xwm.theme.titleH + 2*(int)xwm.theme.frameBlur + 2;
-		if(fhM > fh)
-			fhM = fh;
-		if(fhM < 1)
-			fhM = fh;
-	}
+	/*maintain exactly the rows the glass reads (see frostMaintH); every
+	  branch below sizes, compares, copies and blurs to fhM, never fh, so a
+	  fallback path can never escalate back to whole-window work*/
+	int fhM = frostMaintH(info, fh);
+	/*the g2d blur engine only accepts a canvas whose packed pitch is a
+	  multiple of 64 bytes (bsp_g2d declines anything else, and the client
+	  then silently CPU-blurs the whole window every frame - the exact
+	  freeze this WM caused on 8gen3). Pad the canvas width to 16 pixels;
+	  every blit/blur/decontam rect below stays the logical fw, only the
+	  allocation stride grows.*/
+	int cw = (fw + 15) & ~15;
 
 	/*this window's own frost slot: stable across frames, so a full-screen
 	  rebuild no longer frees/re-allocates the shm canvases per window*/
@@ -168,14 +192,14 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 		  actually changed, so idle frames cost a compare only. Only the top fhM
 		  rows (the region the glass reads) are kept, compared and blurred.*/
 		bool sameSize = backdropSharp != NULL && frostCache != NULL &&
-				backdropSharp->w == fw && backdropSharp->h == fhM &&
-				frostCache->w == fw && frostCache->h == fhM;
+				backdropSharp->w == cw && backdropSharp->h == fhM &&
+				frostCache->w == cw && frostCache->h == fhM;
 		if(!sameSize) {
 			if(backdropSharp != NULL) { graph_free(backdropSharp); backdropSharp = NULL; }
 			if(frostCache != NULL) { graph_free(frostCache); frostCache = NULL; }
 			slot->frostValid = false;
-			backdropSharp = graph_new_shm(fw, fhM);
-			frostCache = graph_new_shm(fw, fhM);
+			backdropSharp = graph_new_shm(cw, fhM);
+			frostCache = graph_new_shm(cw, fhM);
 			slot->backdropSharp = backdropSharp;
 			slot->frostCache = frostCache;
 			if(backdropSharp == NULL || frostCache == NULL) {
@@ -210,12 +234,16 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 
 	bool same = slot->frostValid && frostCache != NULL && backdropSharp != NULL &&
 			slot->frostX == info->winr.x && slot->frostY == info->winr.y &&
-			slot->frostW == fw && slot->frostH == fh;
+			slot->frostW == fw && slot->frostH == fhM;
 	if(same) {
 		/*same placement: the display under the glass still holds our own last
 		  output, except where a window below (or the desktop) repainted over
 		  it. Accept only those overwritten pixels as backdrop and keep the
-		  cached backdrop elsewhere, so our tint is never read back in.*/
+		  cached backdrop elsewhere, so our tint is never read back in. All
+		  bands are clamped to fhM: rows below the maintained region are never
+		  read by the glass, so scanning them would be pure waste (decontam
+		  skips rows past sharp->h anyway, but the bottom band would sit
+		  entirely outside a title-strip cache).*/
 		uint32_t tint = glassTint();
 		int wd = (int)xwm.theme.frameW;
 		if(wd <= 0)
@@ -223,9 +251,10 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 		int th = (int)xwm.theme.titleH;
 		bool changed = false;
 		changed |= decontam(backdropSharp, frostCache, desktop_g, info, 0, 0, fw, wd, tint);             //top
-		changed |= decontam(backdropSharp, frostCache, desktop_g, info, 0, fh-wd, fw, wd, tint);        //bottom
-		changed |= decontam(backdropSharp, frostCache, desktop_g, info, 0, wd, wd, fh-2*wd, tint);      //left
-		changed |= decontam(backdropSharp, frostCache, desktop_g, info, fw-wd, wd, wd, fh-2*wd, tint);  //right
+		if(fhM == fh)
+			changed |= decontam(backdropSharp, frostCache, desktop_g, info, 0, fh-wd, fw, wd, tint);    //bottom
+		changed |= decontam(backdropSharp, frostCache, desktop_g, info, 0, wd, wd, fhM-2*wd, tint);      //left
+		changed |= decontam(backdropSharp, frostCache, desktop_g, info, fw-wd, wd, wd, fhM-2*wd, tint);  //right
 		/*title band: refresh everywhere except under the opaque paint (the two
 		  buttons and the centred title text), which would otherwise be read
 		  back as backdrop and ghost into the glass*/
@@ -240,18 +269,22 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 		changed |= decontam(backdropSharp, frostCache, desktop_g, info, 0, wd+strip+(int)sz.h, fw, th-strip-(int)sz.h, tint);
 		if(changed) {
 			/*blur FROM the sharp backdrop, never from the previous blur, so the
-			  frost cannot accumulate smear frame over frame*/
-			memcpy(frostCache->buffer, backdropSharp->buffer, (size_t)fw*fh*4);
-			graph_gaussian_blur(frostCache, 0, 0, fw, fh, xwm.theme.frameBlur);
+			  frost cannot accumulate smear frame over frame. The copy goes
+			  through graph_blt (routed to g2dd for two shm canvases), never a
+			  raw memcpy: both buffers are NOCACHE, so a CPU copy here would
+			  stall the single-task WM - and xserverd blocks on DRAW_FRAME -
+			  for every pixel of the region on each changed frame.*/
+			graph_blt(backdropSharp, 0, 0, fw, fhM, frostCache, 0, 0, fw, fhM);
+			graph_gaussian_blur(frostCache, 0, 0, fw, fhM, xwm.theme.frameBlur);
 		}
 		return;
 	}
 
-	if(frostCache != NULL && (frostCache->w != fw || frostCache->h != fh)) {
+	if(frostCache != NULL && (frostCache->w != cw || frostCache->h != fhM)) {
 		graph_free(frostCache);
 		frostCache = NULL;
 	}
-	if(backdropSharp != NULL && (backdropSharp->w != fw || backdropSharp->h != fh)) {
+	if(backdropSharp != NULL && (backdropSharp->w != cw || backdropSharp->h != fhM)) {
 		graph_free(backdropSharp);
 		backdropSharp = NULL;
 	}
@@ -263,9 +296,10 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 	  under the window holds only what is really behind it.
 	  frostCache must be shm-backed (graph_new_shm): only those canvases can
 	  route to the g2d device, a plain graph_new here blurs the whole window
-	  on the cpu every placement.*/
-	if(backdropSharp == NULL) backdropSharp = graph_new_shm(fw, fh);
-	if(frostCache == NULL) frostCache = graph_new_shm(fw, fh);
+	  on the cpu every placement. Sized to fhM like every other branch, and
+	  the sharp->frost copy is a g2d-routed graph_blt, not a NOCACHE memcpy.*/
+	if(backdropSharp == NULL) backdropSharp = graph_new_shm(cw, fhM);
+	if(frostCache == NULL) frostCache = graph_new_shm(cw, fhM);
 	slot->backdropSharp = backdropSharp;
 	slot->frostCache = frostCache;
 	if(backdropSharp == NULL || frostCache == NULL) {
@@ -273,14 +307,14 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 		if(frostCache != NULL) { graph_free(frostCache); slot->frostCache = NULL; }
 		return;
 	}
-	graph_blt(desktop_g, info->winr.x, info->winr.y, fw, fh,
-			backdropSharp, 0, 0, fw, fh);
-	memcpy(frostCache->buffer, backdropSharp->buffer, (size_t)fw*fh*4);
-	graph_gaussian_blur(frostCache, 0, 0, fw, fh, xwm.theme.frameBlur);
+	graph_blt(desktop_g, info->winr.x, info->winr.y, fw, fhM,
+			backdropSharp, 0, 0, fw, fhM);
+	graph_blt(backdropSharp, 0, 0, fw, fhM, frostCache, 0, 0, fw, fhM);
+	graph_gaussian_blur(frostCache, 0, 0, fw, fhM, xwm.theme.frameBlur);
 	slot->frostX = info->winr.x;
 	slot->frostY = info->winr.y;
 	slot->frostW = fw;
-	slot->frostH = fh;
+	slot->frostH = fhM;
 	slot->frostValid = true;
 }
 
@@ -479,11 +513,15 @@ void MisaWM::drawFrame(graph_t* desktop_g, graph_t* frame_g, graph_t* ws_g, xinf
 	  backdrop scan here replaces the five this method used to trigger.*/
 	ensureFrost(desktop_g, info);
 
-    if(!contentOnly && (info->style & XWIN_STYLE_NO_FRAME) == 0) {
+    if(!contentOnly && (info->style & XWIN_STYLE_NO_FRAME) == 0 &&
+			(int)xwm.theme.frameW > X::hidpiSize(1)) {
 		/*the border ring: frost the four bands that make up the frame edge. The
 		title band is frosted in drawTitle, which runs before this and already
 		carries the title text and the buttons, so the ring stops at the title
-		and never paints over it.*/
+		and never paints over it. A 1-logical-px edge is too thin to frost (the
+		original frostRegion skipped gw/gh<=1), so it is skipped here too -
+		otherwise the bands would read past the title-strip-only frost cache
+		ensureFrost keeps for such a thin edge and fade out below the title.*/
 		frostRegion(desktop_g, frame_g, info, r->x, r->y, fw, wd, tint, xwm.theme.frameBlur);               //top
 		frostRegion(desktop_g, frame_g, info, r->x, r->y+fh-wd, fw, wd, tint, xwm.theme.frameBlur);         //bottom
 		frostRegion(desktop_g, frame_g, info, r->x, r->y+wd, wd, fh-wd*2, tint, xwm.theme.frameBlur);       //left

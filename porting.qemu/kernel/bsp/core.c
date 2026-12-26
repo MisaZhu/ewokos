@@ -1,14 +1,23 @@
 #include <kernel/core.h>
 #include <kernel/system.h>
+#include <mm/mmu.h>
+#ifndef __aarch64__
+#include <gic.h>
+#endif
 #include "virt_mpidr.h"
 
 #ifdef KERNEL_SMP
 
-extern void gic_v3_core_init(uint32_t core);
 extern uint32_t psci_affinity_info(uint32_t mpidr);
 
 void cpu_core_ready(uint32_t core_id) {
+#ifdef __aarch64__
+    extern void gic_v3_core_init(uint32_t core);
     gic_v3_core_init(core_id);
+#else
+    /* arm32 GICv2: re-run distributor/CPU-interface init on the AP. */
+    gic_init((void*)MMIO_BASE, (void*)(MMIO_BASE + 0x10000));
+#endif
     set_vector_table(&interrupt_table_start);
     ipi_enable(core_id);
     __irq_enable();

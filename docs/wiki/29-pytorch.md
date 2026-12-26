@@ -11,12 +11,16 @@ operator set served hand-written LLM decode loops (`projects/llm`); with this
 port, ordinary `torch` Python code — tensors, `nn.Module`, `state_dict`,
 `torch.save`/`torch.load` — runs unchanged on EwokOS. The dispatch is
 back-end agnostic: on BSP-less machines (like QEMU `virt`, where the subset
-is verified today) it loads the built-in CPU-simulator operator image; on
+runs on the CPU simulator) it loads the built-in CPU-simulator operator image; on
 boards it loads the BSP image via `TORCH_KUDA_IMAGE` — the GA10B
 `ops.cubin` already carries every kernel the subset dispatches, and Adreno
 690's `ops.q8b` carries the LLM-shaped subset with the documented per-op
-CPU fallback for the rest. Board runs of the torch/vLLM stack itself are
-the next verification step.
+CPU fallback for the rest. The torch/vLLM stack has since run on real
+8gen3 hardware through the SGLang subset's board verification
+([34](34-sglang.md)) with the portable CPU-sim backend — and on AMD
+Strix Halo (Radeon 8060S, gfx1151) with a **BSP-linked build dispatching
+real GPU kernels** through `TORCH_KUDA_IMAGE`, coexisting with the live
+GUI over the g2dd CL transport ([28.6](28-kuda.md)).
 
 ## 29.1 What was ported (and what was not)
 
@@ -52,11 +56,25 @@ explicitly, never silently mis-compute.
 
 ## 29.2 How KUDA carries the ops
 
-Tensors are host-master: the data always lives in process memory and the
-device tag selects the execution path. A KUDA-dispatched op is a synchronous
-upload → `kuLaunchKernel` → download round trip over the loaded operator
-image (the built-in CPU-sim descriptor on BSP-less machines, the BSP image
-on boards); `.to(device)` retags and clones. The dispatch table maps `add/mul` to
+Tensors default to host-master: the data lives in process memory and the
+device tag selects the execution path. A KUDA-dispatched op on such a tensor
+is a synchronous upload → `kuLaunchKernel` → download round trip over the
+loaded operator image (the built-in CPU-sim descriptor on BSP-less machines,
+the BSP image on boards); `.to(device)` retags and clones.
+
+For model-scale data there is also a **device-only storage** mode: the
+storage carries `data=NULL` plus a KUDA device pointer, so the bytes live
+only in device memory — on the Strix Halo g2d backend that is the kernel's
+`sys_dma` pool, sized by `kernel.conf contig_phy_range`, not the process
+heap. The vLLM/SGLang loader uses `torch._kuda_alloc` / `_kuda_upload_at` /
+`_kuda_free` / `_kuda_download_rows` and `torch.from_device` to stream GGUF
+weights into device memory in chunks, and keeps KV caches and rope tables
+device-resident (`zeros_device`). Ops on device-only tensors launch against
+the resident buffers without re-uploading the weight bytes; host-facing
+paths (`contiguous`, element access) materialize on demand. Model size is
+then bounded by device memory, not the process heap.
+
+The dispatch table maps `add/mul` to
 `vec_add/vec_mul`, `mm` to `gemm`, `matvec/linear` to `gemv/gemm`, and
 `softmax/layer_norm/rms_norm/gelu/silu/argmax` to their fused kernels — the
 same operator family that powers LLM decode on Adreno 690
@@ -92,13 +110,32 @@ outputs against a hand-computed pure-Python reference (tolerance 1e-4).
 
 ## 29.4 Verification
 
-- **C selftest**: 83 known-value assertions including CPU↔KUDA equivalence
-  and Q4_K/Q6_K dequantize + quantized-linear checks
+- **C selftest**: 109 known-value assertions including CPU↔KUDA equivalence,
+  Q4_K/Q6_K dequantize + quantized-linear checks and device-only storage
+  (alloc/upload/download/free) checks
   (`tests/test_torch.c`, host runner `scripts/run_host_selftest.sh`).
 - **Python suite**: `data/test/pytorch/test_torch.py`, 23 unittest cases
   (factories, indexing, reductions, nn round-trips, npz I/O, cpu↔kuda
   equivalence) — green on the host shim and on the QEMU `virt` guest.
 - **Demo**: the MLP example passes on both `cpu` and `kuda` devices.
+- **Real board (8gen3, Adreno 690)**: the 23-case guest suite
+  (`/data/test/pytorch/run_all.py`) passed in-process on a board running
+  the torch/vLLM stack with the portable CPU-sim backend (cpu↔kuda
+  equivalence included); re-verified on 2026-12-26 together with the
+  SGLang suite after the vfs/vfsd/sdfsd/shell fixes ([34](34-sglang.md)).
+- **Real GPU board (Strix Halo, gfx1151)**: with
+  `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151`, `matmul` dispatches to the
+  Radeon 8060S through g2dd's CL transport and returns exact results
+  (ones(256)² = 256; arange(4)² matches a pure-Python reference); small
+  elementwise ops take the documented CPU fallback. The SGLang 39-case
+  suite passes on the same path in 0.94 s with the GUI live
+  ([34](34-sglang.md)).
+- **Device-resident 1B model (same board)**: the vLLM/SGLang subsets load a
+  real ~800 MB GGUF (Llama-3.2-1B) entirely into `sys_dma` device memory via
+  device-only storages — weights, KV cache and rope tables never touch the
+  process heap. Greedy decode matches the native reference while the
+  python3 heap stays at 43 MB and the GUI stays alive
+  ([30](30-vllm.md), [34](34-sglang.md)).
 
 The guest suite lives in its own directory (`/data/test/pytorch`) so the
 CPython port suite (`/data/test/python`, 119 tests) stays independent.

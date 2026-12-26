@@ -11,6 +11,7 @@
 #include <ewoksys/klog.h>
 #include <ewoksys/kernel_tic.h>
 #include <fcntl.h>
+#include <sys/errno.h>
 #include <sd/sd.h>
 #include <sd/partition.h>
 #include <ext3/ext3fs.h>
@@ -680,8 +681,19 @@ static inode_cache_t* inode_cache_find_by_node(ewokos_addr_t node) {
 static inode_cache_t* inode_cache_get(ext3_t* ext3, ewokos_addr_t node, uint32_t ino) {
     inode_cache_t* entry = inode_cache_find_by_node(node);
 
-    if(entry != NULL)
+    if(entry != NULL) {
+        if(entry->ino == ino)
+            return entry;
+        /* the node now names a different inode: the cached copy belongs
+         * to a recycled inode number and must be reloaded */
+        EXT3_INODE inode;
+        if(ext3_node_by_ino(ext3, ino, &inode) != 0)
+            return NULL;
+        memcpy(&entry->inode, &inode, sizeof(EXT3_INODE));
+        entry->ino = ino;
+        entry->dirty = 0;
         return entry;
+    }
 
     entry = (inode_cache_t*)calloc(1, sizeof(inode_cache_t));
     if(entry == NULL)
@@ -708,7 +720,7 @@ static inode_cache_t* inode_cache_seed(ewokos_addr_t node, uint32_t ino, const E
 
     if(entry != NULL) {
         entry->refs++;
-        if(refresh != 0) {
+        if(refresh != 0 || entry->ino != ino) {
             memcpy(&entry->inode, inode, sizeof(EXT3_INODE));
             entry->ino = ino;
             entry->dirty = 0;
@@ -1024,17 +1036,32 @@ static int sdext_open(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info, int 
     ext3_t* ext3 = (ext3_t*)p;
 
     if(ext3_is_readonly(ext3) &&
-            ((oflag & (O_WRONLY | O_RDWR | O_TRUNC)) != 0))
+            ((oflag & (O_WRONLY | O_RDWR | O_TRUNC)) != 0)) {
+        errno = EACCES;
         return -1;
+    }
 
     int32_t ino = (int32_t)info->data;
-    if(ino == 0)
+    if(ino == 0) {
+        errno = ENOENT;
         return -1;
+    }
 
     fs_wrlock();
     EXT3_INODE inode;
     if(ext3_node_by_ino(ext3, ino, &inode) != 0) {
         fs_unlock();
+        errno = ENOENT;
+        return -1;
+    }
+    /* A node whose backing inode was already freed (unlinked while a VFS
+     * reference outlived it, or left over from an interrupted remove) must
+     * never be reopened: its inode number may already belong to another
+     * file.  Refuse instead of truncating/attaching to a freed inode. */
+    if((inode.i_mode & 0xF000) == 0 || inode.i_links_count == 0 ||
+            inode.i_dtime != 0) {
+        fs_unlock();
+        errno = ENOENT;
         return -1;
     }
 
@@ -1513,6 +1540,17 @@ static int sdext_unlink(vdevice_t* dev, fsinfo_t* info, const char* fname, void*
     (void)dev;
     ext3_t* ext3 = (ext3_t*)p;
 
+    /* ext3 has no orphan-list deferred delete: freeing the inode while a
+     * VFS fd still holds a reference would let the inode number be reused
+     * and silently attach the old fd/node to an unrelated new file.  Refuse
+     * while open (leaving the disk entry intact so the caller can retry)
+     * instead of deleting first and failing the vfsd removal afterwards. */
+    int refs = 0;
+    if(vfs_get_node_refs(info->node, &refs, NULL) == 0 && refs > 0) {
+        errno = EBUSY;
+        return -1;
+    }
+
     fs_wrlock();
     ra_invalidate();
     /* fname is an absolute VFS path; strip the mount prefix so ext3
@@ -1526,17 +1564,30 @@ static int sdext_unlink(vdevice_t* dev, fsinfo_t* info, const char* fname, void*
         if(rel[0] == 0)
             rel = "/";
     }
+    bool existed = (ext3_ino_by_fname(ext3, rel, NULL) != 0);
     int ret = FS_IS_TYPE(info->type, FS_TYPE_DIR) ? ext3_rmdir(ext3, rel) : ext3_unlink(ext3, rel);
+    bool stale = (ret != 0 && !existed);
     if(ret == 0) {
         /* best effort: the node must go away in vfsd regardless; on ext3
          * the removal is already durable in the journal once this commit
          * succeeds, so a crash cannot resurrect the entry */
         (void)ext3_commit(ext3);
     }
+    if(ret == 0 || stale)
+        inode_cache_drop(info->node);
     fs_unlock();
 
-    if(ret != 0)
+    if(ret != 0) {
+        if(stale) {
+            /* Stale VFS node: the on-disk entry is already gone (a previous
+             * unlink removed it before vfsd refused to drop a still-open
+             * node).  Drop the orphan node so a later lookup cannot resolve
+             * it to a recycled inode. */
+            return vfs_del_node(info->node);
+        }
+        errno = FS_IS_TYPE(info->type, FS_TYPE_DIR) ? ENOTEMPTY : EIO;
         return -1;
+    }
     /* synchronous IPC back into vfsd: outside the lock */
     return vfs_del_node(info->node);
 }

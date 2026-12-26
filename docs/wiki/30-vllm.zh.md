@@ -12,8 +12,11 @@
 端点 —— 跑在了 EwokOS 上。它继承 torch 子集与后端无关的 dispatch：目前
 在 QEMU `virt` 的 CPU 模拟器上验证；在板卡上同一份代码加载 KUDA BSP 算子
 镜像 —— GA10B 的 `ops.cubin` 已覆盖全部 dispatch kernel，Adreno 690 的
-`ops.q8b` 覆盖 LLM 形态算子子集、其余逐算子回退 CPU。服务栈本身的上板
-运行是下一步验证。
+`ops.q8b` 覆盖 LLM 形态算子子集、其余逐算子回退 CPU。服务栈已随
+SGLang 子集的上板验证（[34](34-sglang.zh.md)）在 8gen3 真机以可移植
+CPU 模拟后端运行——并在 AMD Strix Halo（Radeon 8060S，gfx1151）上以
+BSP 链接构建经 `TORCH_KUDA_IMAGE` dispatch 真实 GPU kernel，经 g2dd
+CL 通道与存活的 GUI 共存（[28.6](28-kuda.zh.md)）。
 
 ## 30.1 移植了什么（以及没移植什么）
 
@@ -67,7 +70,16 @@ query_pre_attn_scalar 缩放，以及 phi3 的融合投影，都是同一张图�
 - **量化权重。** 行长为 256 倍数的 GGUF Q4_K/Q6_K 层投影保持为原始 ggml
   super-block；`torch.linear` 把它们 dispatch 到 KUDA 的
   `q4k_gemv`/`q6k_gemv` 内核（与 `projects/llm` decode 用的是同一批块）。
-  其余权重反量化为 fp32。
+  其余权重反量化为 fp32。attention 输出投影的两种 GGUF 拼写 —— llama.cpp
+  标准的 `attn_output.weight` 与较旧的 `attn_o.weight` —— 都映射到
+  `self_attn.o_proj.weight`。
+- **设备常驻加载。** 在 KUDA 设备上，loader 把 GGUF 张量按行分块流式装入
+  device-only 的 torch storage（[29.2](29-pytorch.zh.md)，
+  `torch._kuda_alloc` + `_kuda_upload_at`），几百 MB 的权重全程不经过
+  进程堆；KV cache 与 rope 表直接在设备上分配（`zeros_device`）。在
+  Strix Halo 的 g2d 后端上，这块设备内存即内核的 `sys_dma` 池
+  （[28.6](28-kuda.zh.md)），容量由 `kernel.conf contig_phy_range`
+  决定 —— 模型容量随设备内存扩展，而非受限于堆。
 - **服务并发。** HTTP 服务器的全局锁按**每个引擎 step**持有，而非按请求：
   HTTP 线程并发地解析/序列化，但每次 `engine.step()` 都串行执行，因为
   torch 子集与 KUDA context 都是单线程的。并发请求因此通过同一个 batching
@@ -97,13 +109,15 @@ ELF 镜像（没有 `/bin/sh`，不支持 shebang），所以
 
 ## 30.4 验证
 
-- **torch C 自测**：83 条已知值断言，含 Q4_K/Q6_K 反量化与量化 linear 的
-  CPU↔KUDA 等价性。
-- **vLLM 宿主套件**：67 个 unittest 用例 —— paged 块管理器（CoW、前缀
+- **torch C 自测**：109 条已知值断言，含 Q4_K/Q6_K 反量化、量化 linear 的
+  CPU↔KUDA 等价性与 device-only 存储检查。
+- **vLLM 宿主套件**：82 个 unittest 用例 —— paged 块管理器（CoW、前缀
   缓存）、continuous-batching 调度器、采样器、GGUF/HF/npz 加载器与
-  tokenizer、Q4_K/Q6_K 量化 linear 与保持量化的 GGUF 加载、
-  gemma/gemma2/phi3 架构变体（特征配置、跨格式权重一致、softcap/post-norm
-  logits、chat 模板），以及 cpu 与
+  tokenizer（含 `attn_output`/`attn_o` GGUF 拼写回归）、Q4_K/Q6_K 量化
+  linear 与保持量化的 GGUF 加载、gemma/gemma2/phi3 架构变体（特征配置、
+  跨格式权重一致、softcap/post-norm logits、chat 模板）、设备常驻套件
+  （分块设备上传、设备量化 linear、`zeros_device` KV/rope、设备到设备的
+  CoW 块拷贝、device-only 操作数上的算子），以及 cpu 与
   kuda 上对照纯 Python 参考 forward 的端到端 generate。
 - **OpenAI 协议（宿主）**：`scripts/test_openai.sh` 驱动真实子进程服务器 ——
   models、chat/completions 非流式 + SSE、greedy 确定性、stop 字符串、
@@ -113,6 +127,10 @@ ELF 镜像（没有 `/bin/sh`，不支持 shebang），所以
   23 OK、`/data/test/python` 119 OK。OpenAI 服务器另经 QEMU user-net
   hostfwd 以宿主→guest 方式验证（`/v1/models`、chat 非流式、
   chat/completions SSE）。
+- **真实 GPU 真机（Strix Halo，gfx1151）**：真实的 ~800MB Llama-3.2-1B
+  GGUF 完整设备常驻装入 `sys_dma` 内存，greedy decode 与原生 Linux vLLM
+  参照逐 token 一致；python3 堆保持 43MB，GUI 全程存活。SGLang 子集在板上
+  经 HTTP 对外服务同一引擎（[34](34-sglang.zh.md)）。
 
 Guest 回环 HTTP *客户端*受 EwokOS TCP 栈限制（无 `getsockname`、无临时
 `bind(0)`、connect 完成前非阻塞 send 返回 `EAGAIN`），因此 guest 侧的

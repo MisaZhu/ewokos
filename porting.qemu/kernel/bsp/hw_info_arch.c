@@ -118,7 +118,13 @@ void sys_info_init_arch(void) {
     strcpy(_sys_info.arch, "aarch64");
 #else
     _sys_info.phy_offset = 0x40000000;
-    _sys_info.total_phy_mem_size = 1024*MB;
+    /* Match QEMU's -m: the Makefile passes -DVIRT_ARM_RAM_MB=$(QEMU_MEM).
+       Overstating RAM makes the allocator walk page tables past backed
+       memory and hang early in boot (same failure as the aarch64 note). */
+#ifndef VIRT_ARM_RAM_MB
+#define VIRT_ARM_RAM_MB 1024
+#endif
+    _sys_info.total_phy_mem_size = (ewokos_addr_t)VIRT_ARM_RAM_MB*MB;
     strcpy(_sys_info.arch, "armv7");
 #endif
     _sys_info.vector_base = 0x40000000;
@@ -255,7 +261,7 @@ uint32_t psci_affinity_info(uint32_t core_id) {
     __asm__ volatile(
         "mov r0, %1\n"
         "mov r1, %2\n"
-        "mov r2, 0\n"
+        "mov r2, #0\n"
         "hvc #0\n"
         "mov %0, r0\n"
         : "=r" (ret)

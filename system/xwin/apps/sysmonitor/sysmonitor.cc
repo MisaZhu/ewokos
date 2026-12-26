@@ -297,8 +297,23 @@ static void refresh_sample(uint32_t step) {
 	if(num > 0 && procs != NULL) {
 		int* tnum = (int*)calloc(num, sizeof(int));
 		uint32_t* tusec = (uint32_t*)calloc(num, sizeof(uint32_t));
+		/* dominant core: the owner's CPU% folds in every thread, so the CORE
+		   column must name the core that actually burns the most cycles (the
+		   owner or whichever thread has the largest run_usec), not merely the
+		   owner's own core - otherwise a process whose hot thread sits on
+		   another core reads as "C2 100%" while the CORES grid lights up C6. */
+		uint32_t* tcore = (uint32_t*)calloc(num, sizeof(uint32_t));
+		uint32_t* tmax = (uint32_t*)calloc(num, sizeof(uint32_t));
 		row_t* rows = (row_t*)calloc(num, sizeof(row_t));
-		if(tnum != NULL && tusec != NULL && rows != NULL) {
+		if(tnum != NULL && tusec != NULL && tcore != NULL &&
+				tmax != NULL && rows != NULL) {
+			for(int i=0; i<num; i++) {
+				procinfo_t* p = &procs[i];
+				if(p->type == TASK_TYPE_THREAD)
+					continue;
+				tcore[i] = p->core;
+				tmax[i] = p->run_usec;
+			}
 			for(int i=0; i<num; i++) {
 				procinfo_t* p = &procs[i];
 				if(p->type != TASK_TYPE_THREAD)
@@ -308,6 +323,10 @@ static void refresh_sample(uint32_t step) {
 					if(o->type != TASK_TYPE_THREAD && o->pid == p->father_pid) {
 						tnum[j]++;
 						tusec[j] += p->run_usec;
+						if(p->run_usec > tmax[j]) {
+							tmax[j] = p->run_usec;
+							tcore[j] = p->core;
+						}
 						break;
 					}
 				}
@@ -322,7 +341,7 @@ static void refresh_sample(uint32_t step) {
 				r->uid = p->uid;
 				r->state = p->state;
 				r->wait_for = p->wait_for;
-				r->core = p->core;
+				r->core = tcore[i];
 				r->priority = p->priority;
 				r->age = S_.uptime > p->start_sec ? S_.uptime - p->start_sec : 0;
 				uint64_t usec = (uint64_t)tusec[i] + p->run_usec;
@@ -368,6 +387,10 @@ static void refresh_sample(uint32_t step) {
 			free(tnum);
 		if(tusec != NULL)
 			free(tusec);
+		if(tcore != NULL)
+			free(tcore);
+		if(tmax != NULL)
+			free(tmax);
 	}
 	if(procs != NULL)
 		free(procs);
@@ -910,7 +933,7 @@ protected:
 			}
 			lw += iw;
 		}
-		int bh = S(9);
+		int bh = S(20); /* composition bar height */
 		int noteH = txtH(f, S(8)) + S(2);
 		int legendH = bh + S(4) + lines*lh + S(2) + noteH;
 		int gap = S(6);
@@ -1048,22 +1071,25 @@ protected:
 		int x = r.x+pad+S(19)+txtW(f, "HISTORY", S(11))+S(6);
 		txt(g, f, x, hy+(S(16)-txtH(f, S(8)))/2, "60s", S(8), INK3);
 
-		/* legend right */
+		/* legend right (sized up to read at a glance; swatch centered on text) */
 		char s[96];
+		int lsz = S(10);
+		int lty = hy + (S(16)-txtH(f, lsz))/2;
+		int swy = lty + txtH(f, lsz)/2;
 		int rx = r.x + r.w - pad;
 		snprintf(s, sizeof(s), "MEM %d%%",
 				S_.histNum ? (int)(S_.memHist[S_.histNum-1]+0.5f) : 0);
-		rx -= txtW(f, s, S(8));
-		txt(g, f, rx, hy+(S(16)-txtH(f, S(8)))/2, s, S(8), MAGENTA);
+		rx -= txtW(f, s, lsz);
+		txt(g, f, rx, lty, s, lsz, MAGENTA);
 		rx -= S(12);
-		graph_fill_rect(g, rx, hy+S(7), S(8), LW(), MAGENTA);
+		graph_fill_rect(g, rx, swy, S(8), S(2), MAGENTA);
 		rx -= S(8);
 		snprintf(s, sizeof(s), "CPU %d%%",
 				S_.histNum ? (int)(S_.cpuHist[S_.histNum-1]+0.5f) : 0);
-		rx -= txtW(f, s, S(8));
-		txt(g, f, rx, hy+(S(16)-txtH(f, S(8)))/2, s, S(8), CYAN);
+		rx -= txtW(f, s, lsz);
+		txt(g, f, rx, lty, s, lsz, CYAN);
 		rx -= S(12);
-		graph_fill_rect(g, rx, hy+S(7), S(8), LW(), CYAN);
+		graph_fill_rect(g, rx, swy, S(8), S(2), CYAN);
 
 		int cx0 = r.x + pad;
 		int cy0 = hy + S(18) + S(4);
@@ -1827,6 +1853,10 @@ public:
 class SysMonWin: public WidgetWin {
 	graph_t* frame;
 	Dashboard* dash;
+	/*deferred min-size clamp: on_resize runs under the paint lock, so it
+	  only records the target; onTimer (event loop) performs the resize*/
+	bool clampPending;
+	int32_t clampW, clampH;
 protected:
 	/* The dashboard is expensive to render (supersampled rounded corners,
 	   per-pixel donut arcs, per-scanline gradients, per-cell text measurement)
@@ -1875,10 +1905,20 @@ protected:
 		xwin_set_damage(xwin, NULL);
 		r->clearDamage();
 	}
+	void onTimer(uint32_t timerFPS, uint32_t timerSteps) {
+		/*the deferred min-size clamp runs here in the event loop, never
+		  under the paint lock (see clampMinSize)*/
+		if(clampPending) {
+			clampPending = false;
+			if(getRoot() != NULL)
+				getRoot()->resizeTo(clampW, clampH);
+			resizeTo(clampW, clampH);
+		}
+	}
 	void onResize(void) {
-		/* clamp before any painting: libx repaints right after on_resize */
-		if(clampMinSize())
-			return;
+		/*schedule the min-size clamp; the resize itself is deferred to
+		  onTimer so it never runs under the paint lock*/
+		clampMinSize();
 		WidgetWin::onResize();
 	}
 	bool clampMinSize() {
@@ -1888,12 +1928,32 @@ protected:
 		grect_t desk;
 		if(x_get_desktop_space(getDisplayIndex(), &desk) != 0)
 			return false;
+		/*geometry not published yet: decoration overhead unknown, skip
+		  clamping to avoid an unreachable resize target (see setup)*/
+		if(cw->xinfo->winr.h <= 0)
+			return false;
 		int32_t minW = S(640);
 		int32_t minH = S(480);
-		if(minW > desk.w)
-			minW = desk.w;
-		if(minH > desk.h)
-			minH = desk.h;
+		/*Cap the minimum to the REACHABLE workspace so the target is always
+		  attainable and the clamp converges in a single resize instead of
+		  re-firing from on_resize on every rebuild (recursive resize churn).
+		  The decoration eats into the desktop; once the outer rect already
+		  spans the desktop the window cannot grow, so the current workspace
+		  is the hard ceiling there. (see setup.cc clampMinSize)*/
+		int32_t decoH = cw->xinfo->winr.h - cw->xinfo->wsr.h;
+		int32_t decoW = cw->xinfo->winr.w - cw->xinfo->wsr.w;
+		if(decoH < 0)
+			decoH = 0;
+		if(decoW < 0)
+			decoW = 0;
+		if(minW > desk.w - decoW)
+			minW = desk.w - decoW;
+		if(minH > desk.h - decoH)
+			minH = desk.h - decoH;
+		if(cw->xinfo->winr.w >= desk.w && minW > cw->xinfo->wsr.w)
+			minW = cw->xinfo->wsr.w;
+		if(cw->xinfo->winr.h >= desk.h && minH > cw->xinfo->wsr.h)
+			minH = cw->xinfo->wsr.h;
 		int32_t w = cw->xinfo->wsr.w;
 		int32_t h = cw->xinfo->wsr.h;
 		if(w >= minW && h >= minH)
@@ -1902,15 +1962,21 @@ protected:
 			w = minW;
 		if(h < minH)
 			h = minH;
-		if(getRoot() != NULL)
-			getRoot()->resizeTo(w, h);
-		resizeTo(w, h);
+		/*defer the resize to the event loop: resizing here would re-enter
+		  xwin_repaint under the paint lock. Record the target; onTimer
+		  applies it once. (see setup.cc clampMinSize)*/
+		clampW = w;
+		clampH = h;
+		clampPending = true;
 		return true;
 	}
 public:
 	SysMonWin() {
 		frame = NULL;
 		dash = NULL;
+		clampPending = false;
+		clampW = 0;
+		clampH = 0;
 	}
 	~SysMonWin() {
 		if(frame != NULL)

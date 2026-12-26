@@ -404,8 +404,11 @@ vLLM 0.35.0+rocm101、torch 2.13.0+rocm10.1.0）上，用转换后的 bf16 HF �
 （`ing the number of times a word appears in a text can be a useful task, ...`）。
 `enforce_eager=True` 为 85.6 tok/s；vLLM GGUF 插件路径
 （`quantization="gguf"`）仅 28.6 tok/s 且输出退化，不计入，因此 Linux 最佳
-基准为 **90.1 tok/s**。PyPI 的 SGLang 0.5.10.post1 可导入但无法在 gfx1151
-启动，因为依赖 CUDA 编译的 `sgl_kernel` 扩展（无 ROCm wheel）。
+基准为 **90.1 tok/s**。PyPI 的 SGLang 0.5.10.post1（2026-12-24 测）可导入
+但无法在 gfx1151 启动，因为依赖 CUDA 编译的 `sgl_kernel` 扩展（无 ROCm
+wheel）；官方另有 `rocm/sgl-dev:*-gfx1151*` 容器通道，不走 wheel（本板
+未测）。相比之下，
+EwokOS 的 SGLang 子集已在本板真 GPU 上运行且 GUI 保持存活（6.7）。
 
 GGUF 转 HF 时必须撤销 llama.cpp 对 `attn_q`/`attn_k` 的交错 RoPE 行排列
 （`reshape(nh, head_dim/2, 2, in)` 后 `transpose(0,2,1,3)`），否则即使形状正确
@@ -437,12 +440,66 @@ attention、`tcmalloc`、CPU/GPU 性能档、内核参数 `amd_iommu=off` + GTT
   pp2 449-461 tok/s，**tg120 244.50-244.83 tok/s**（线程 6/8/16/32、
   `RADV_PERFTEST=nogttspill`，波动 ±0.15）。这是同权重同量化下实测
   Linux 最高 decode 指标。
+- 待补对照：官方 `rocm/sgl-dev:*-gfx1151*` 镜像 +
+  `--attention-backend triton`，同一 `Count` 提示词 greedy 120 token，
+  作为 Linux 侧第二个引擎基线（比 90 tok/s 的 vLLM 更值得对比；本板
+  未测，不计入当前结论）。
 - 当前 `/proc/cmdline` 未启用 `amd_iommu=off`；在线报告该重启级配置对
   tg 影响 <2%、对访存读约 6%，本次未改动。
 
 Linux vLLM 最佳为 90.4 tok/s（kllm 预热 247.3 tok/s 为其 2.735 倍），
 跨引擎平台实测最佳为 llama.cpp Vulkan **244.8 tok/s**；kllm 预热
 247.3 tok/s 为其 **1.010 倍**，kudacc 超过平台最佳的目标已达成。
+
+### 6.7 GUI 共存下的框架栈：g2dd 传输 KUDA
+
+上文的原生 `llm`/kllm 独占打开 GPU（测试 init 不启动 `g2dd`）。
+PyTorch/vLLM/SGLang 框架栈则改走 GUI 守护进程：`libs/kuda` 用
+`make KUDA_BACKEND=backend_g2d`（`src/backend_g2d.c`）构建第二个后端
+变体，通过 `G2D_DEV_CNTL_CL_DISPATCH_KARG` 动词经 g2dd 的 CL 通道派发，
+不再重新初始化硬件。计算与渲染共享 g2dd 从启动起持有的 MES 队列；
+`kuMemAlloc` 返回由内核 `sys_dma` 池（`dma_alloc`）支撑的客户端虚拟
+地址，后端在派发前把每个指针解析到物理基址，
+守护进程把物理基址映射进 GART。fence 等待挂在定时器上，空闲 g2dd 保持
+约 0% CPU。
+
+构建/运行：
+
+- `make -C hardwares/amd/strix.halo/system/libs/kuda KUDA_BACKEND=backend_g2d`
+  产出的 `libkudabsp.a` 会把 `_torch` 从可移植 CPU 模拟运行时切换到真实
+  硬件派发（`projects/Python/3.12/Makefile` 在链接期按能力探测；无 BSP
+  的构建不受影响）。
+- 客户机通过 `TORCH_KUDA_IMAGE` 加载同一份 `/lib/kuda/ops.gfx1151`
+  镜像；小规模逐元素算子仍走 CPU 快路径。
+
+板级验证（GUI 存活，xserverd 运行中，32 核全部 93-99% 空闲）：
+
+- torch 报告设备 `AMD Radeon 8060S (gfx1151, Strix Halo)`；ones(256)
+  矩阵乘精确（min=max=256），5 次 matmul-256 共 0.084 s。
+- SGLang 子集 39 用例套件在真 GPU 上通过：`Ran 39 tests in 0.939s OK`。
+- 计算前后 g2dd 均为 0% CPU、3 线程、休眠态——计算路径无负载回归。
+
+后续一轮 —— 端到端 generate 已在同一块板上验证。vLLM/SGLang 的 loader
+把 GGUF 权重分块流式装入 device-only 的 torch storage
+（`torch._kuda_upload_at`），KV cache 与 rope 表常驻设备
+（`zeros_device`）；`backend_g2d` 的设备内存已从 GUI 的 shm 窗口切换到
+内核的 `sys_dma` 池（`dma_alloc`，容量 = `kernel.conf contig_phy_range`，
+本板 8G，更大模型可上调至接近板载 RAM）。真实的 ~800MB Llama-3.2-1B
+GGUF（`/llama.gguf`）加载约 28s，`Count` 的 greedy decode 与 §6.5 的
+Linux vLLM 参照一致；`sglang.launch_server --model-path /llama.gguf
+--device cuda` 经 HTTP 对外服务：`/health`、`/get_model_info`、
+`/generate` 以宿主→真机方式验证，24 token 的 `/generate` 与参照续写
+逐字一致，连续三次请求返回相同文本。python3 进程保持 43MB 堆 /
+2MB shm —— 约 1.1GB 的权重+KV+rope 全在 sys_dma —— GUI 全程存活。
+本轮产物：`_torch.so` md5 `03d77894affecab954de0df4ef539350`、
+`vllm/model_executor/loader.py` md5 `58b70ff9cc6fe4656c2b10724bc8bd56`
+（在旧拼写 `attn_o.weight` 之外补映射 llama.cpp 标准的
+`attn_output.weight` GGUF 拼写）。
+
+MES 每次启动只接受一次队列建立：更换 g2dd 二进制需要重启，不能热重启。
+本次验证产物：`g2dd` md5 `23b5880ee8ed3522dfebb6a3eb5572b2`、
+`_torch.so` md5 `5acd11f5075dc48c89ceb83adc6f519f`、`ops.gfx1151` md5
+`fb2b73e91ba891a32d8147ab1264a244`。
 
 ## 7. 产物与验证
 
@@ -466,7 +523,9 @@ Linux vLLM 最佳为 90.4 tok/s（kllm 预热 247.3 tok/s 为其 2.735 倍），
 ### 8.2 GPU 初始化
 
 - `MES set_hw_rsrc failed` 或 `kiq timeout`：本次启动已经冷初始化过 GPU。
-  每个启动只跑一个 LLM/测试进程，切换配置要重启。
+  独占直连路径（`backend`）每个启动只跑一个 LLM/测试进程，切换配置要
+  重启；g2dd 传输后端（6.7）由 g2dd 持有冷初始化，计算客户端可自由
+  来去——但更换 g2dd 二进制本身仍需重启。
 - `set_resources ok=0` 是该固件的已知非致命结果。
 - 映射大量张量后失败：检查 GART 容量、`GART_FRAG` 与其他 GPU 客户端映射。
 
@@ -488,5 +547,6 @@ Linux vLLM 最佳为 90.4 tok/s（kllm 预热 247.3 tok/s 为其 2.735 倍），
 ## 参考
 
 - 本机目录下的 `README.md`。
+- `docs/wiki/28-kuda.zh.md` §28.6（g2dd 传输 KUDA 路径详解）。
 - `docs/benchmark/q8b-kuda-step-by-step.zh.md`（Q8B 同结构文档）。
 - `docs/benchmark/orin-nano-step-by-step.zh.md`（Orin Nano 同结构文档）。

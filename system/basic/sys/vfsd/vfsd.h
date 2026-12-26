@@ -68,6 +68,10 @@ typedef struct vfs_node {
 typedef struct {
     vfs_node_t *node;
     uint32_t flags;
+    /* Open file description id: assigned once by open(), copied by
+     * dup()/dup2()/fork so fds that share one file description can be
+     * identified by the libc offset/flag tracking across exec. */
+    uint32_t odid;
     /*
      * Tracks whether this fd owns a driver-side reference that must be
      * returned with FS_CMD_CLOSE when the fd dies without an explicit
@@ -305,9 +309,10 @@ extern file_t* vfs_fds_ensure(proc_fds_t* slot);
 extern file_t* vfs_get_file(int32_t pid, int32_t fd);
 extern file_t* vfs_check_fd(int32_t pid, int32_t fd);
 extern int32_t vfsd_open(int32_t pid, vfs_node_t* node, int32_t flags);
+extern uint32_t vfsd_new_odid(void);
 extern vfs_node_t* vfs_open_announimous(int32_t pid, vfs_node_t* node);
 extern vfs_node_t* vfsd_get_by_fd(int32_t pid, int32_t fd);
-extern void vfsd_close(int32_t pid, int32_t fd);
+extern int32_t vfsd_close(int32_t pid, int32_t owner_hint, int32_t fd);
 extern vfs_node_t* vfsd_dup(int32_t pid, int32_t from, int32_t *ret);
 extern vfs_node_t* vfsd_dup2(int32_t pid, int32_t from, int32_t to,
         driver_close_task_t** pipe_victim);

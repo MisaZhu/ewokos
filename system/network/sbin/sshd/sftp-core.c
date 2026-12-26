@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 #include <ewoksys/vfs.h>
+#include <ewoksys/devcmd.h>
 
 #define SFTP_VERSION 3
 
@@ -271,18 +272,23 @@ static void encode_attrs_empty(sftp_server_t *srv) {
     out_u32(srv, 0);
 }
 
-static uint32_t parse_attrs_mode(const uint8_t *buf, size_t buf_len, size_t *off,
-        int *has_mode) {
-    uint32_t flags;
-    uint32_t mode = 0;
+typedef struct {
+    int has_size;
+    uint64_t size;
+    int has_mode;
+    uint32_t mode;
+} sftp_attrs_t;
 
-    if (has_mode)
-        *has_mode = 0;
+static void parse_attrs(const uint8_t *buf, size_t buf_len, size_t *off,
+        sftp_attrs_t *a) {
+    uint32_t flags = 0;
+
+    memset(a, 0, sizeof(*a));
     if (get_uint32(buf, buf_len, off, &flags) < 0)
-        return 0;
+        return;
     if (flags & SSH_FILEXFER_ATTR_SIZE) {
-        uint64_t dummy64;
-        get_uint64(buf, buf_len, off, &dummy64);
+        if (get_uint64(buf, buf_len, off, &a->size) == 0)
+            a->has_size = 1;
     }
     if (flags & SSH_FILEXFER_ATTR_UIDGID) {
         uint32_t dummy32;
@@ -290,11 +296,24 @@ static uint32_t parse_attrs_mode(const uint8_t *buf, size_t buf_len, size_t *off
         get_uint32(buf, buf_len, off, &dummy32);
     }
     if (flags & SSH_FILEXFER_ATTR_PERMISSIONS) {
-        get_uint32(buf, buf_len, off, &mode);
-        if (has_mode)
-            *has_mode = 1;
+        if (get_uint32(buf, buf_len, off, &a->mode) == 0)
+            a->has_mode = 1;
     }
-    return mode;
+    if (flags & SSH_FILEXFER_ATTR_ACMODTIME) {
+        uint32_t dummy32;
+        get_uint32(buf, buf_len, off, &dummy32);
+        get_uint32(buf, buf_len, off, &dummy32);
+    }
+}
+
+static uint32_t parse_attrs_mode(const uint8_t *buf, size_t buf_len,
+        size_t *off, int *has_mode) {
+    sftp_attrs_t a;
+
+    parse_attrs(buf, buf_len, off, &a);
+    if (has_mode)
+        *has_mode = a.has_mode;
+    return a.mode;
 }
 
 static mode_t infer_type_bits(mode_t current_mode, mode_t fallback_type) {
@@ -526,6 +545,7 @@ static int handle_open(sftp_server_t *srv, const uint8_t *buf, size_t len) {
     int st_rc;
     int st_errno;
     int open_flags;
+    int created = 0;
     fsinfo_t finfo;
     int fd;
     int h;
@@ -580,6 +600,7 @@ static int handle_open(sftp_server_t *srv, const uint8_t *buf, size_t len) {
             errno = err;
             return send_status(srv, id, errno_to_status(), strerror(err));
         }
+        created = 1;
     }
 
     open_flags = flags & ~O_CREAT;
@@ -603,6 +624,26 @@ static int handle_open(sftp_server_t *srv, const uint8_t *buf, size_t len) {
         int err = errno ? errno : EIO;
         errno = err;
         return send_status(srv, id, errno_to_status(), strerror(err));
+    }
+
+    /* Like libc _open(): O_TRUNC on an already existing file has to reach
+     * the mounted driver through FS_CMD_OPEN, otherwise the open only
+     * sets the flag client-side and the old bytes stay past the new EOF
+     * (scp overwriting a larger file left the stale tail behind). */
+    {
+        uint32_t ftype = FS_BASE_TYPE(finfo.type);
+        int needs_dev_open = (ftype == FS_TYPE_FILE ||
+                ftype == FS_TYPE_DIR || ftype == FS_TYPE_LINK) &&
+                !created && (open_flags & O_TRUNC) != 0;
+        if (needs_dev_open) {
+            if (dev_open(finfo.mount_pid, fd, &finfo, open_flags) != 0 ||
+                    vfs_set_by_fd(fd, &finfo) != 0) {
+                int err = errno ? errno : EIO;
+                close(fd);
+                errno = err;
+                return send_status(srv, id, errno_to_status(), strerror(err));
+            }
+        }
     }
 
     h = alloc_handle_file(srv, fd, pathbuf);
@@ -820,8 +861,7 @@ static int handle_setstat(sftp_server_t *srv, const uint8_t *buf, size_t len) {
     uint32_t id, slen;
     const char *path;
     char pathbuf[512];
-    uint32_t mode;
-    int has_mode;
+    sftp_attrs_t attrs;
 
     if (get_uint32(buf, len, &off, &id) < 0)
         return -1;
@@ -832,10 +872,12 @@ static int handle_setstat(sftp_server_t *srv, const uint8_t *buf, size_t len) {
         return send_status(srv, id, SSH_FX_FAILURE, "path too long");
     memcpy(pathbuf, path, slen);
     pathbuf[slen] = '\0';
-    mode = parse_attrs_mode(buf, len, &off, &has_mode);
-    if (!has_mode)
+    parse_attrs(buf, len, &off, &attrs);
+    if (!attrs.has_size && !attrs.has_mode)
         return send_status(srv, id, SSH_FX_OK, "");
-    if (chmod_preserve_type(pathbuf, mode, S_IFREG) < 0)
+    if (attrs.has_size && truncate(pathbuf, (off_t)attrs.size) < 0)
+        return send_status(srv, id, errno_to_status(), strerror(errno));
+    if (attrs.has_mode && chmod_preserve_type(pathbuf, attrs.mode, S_IFREG) < 0)
         return send_status(srv, id, errno_to_status(), strerror(errno));
     return send_status(srv, id, SSH_FX_OK, "");
 }
@@ -844,22 +886,27 @@ static int handle_fsetstat(sftp_server_t *srv, const uint8_t *buf, size_t len) {
     size_t off = 0;
     uint32_t id;
     int h;
-    uint32_t mode;
-    int has_mode;
+    sftp_attrs_t attrs;
 
     if (get_uint32(buf, len, &off, &id) < 0)
         return -1;
     h = get_handle_from_pkt(srv, buf, len, &off);
     if (h < 0)
         return send_status(srv, id, SSH_FX_FAILURE, "invalid handle");
-    mode = parse_attrs_mode(buf, len, &off, &has_mode);
-    if (!has_mode)
+    parse_attrs(buf, len, &off, &attrs);
+    if (!attrs.has_size && !attrs.has_mode)
         return send_status(srv, id, SSH_FX_OK, "");
-    if (srv->handles[h].type == HANDLE_FILE && flush_handle_idx(srv, h) < 0)
-        return send_status(srv, id, errno_to_status(), strerror(errno));
     if (srv->handles[h].type == HANDLE_FILE &&
+            (attrs.has_size || attrs.has_mode) &&
+            flush_handle_idx(srv, h) < 0)
+        return send_status(srv, id, errno_to_status(), strerror(errno));
+    if (attrs.has_size && srv->handles[h].type == HANDLE_FILE &&
             srv->handles[h].fd >= 0 &&
-            fchmod_preserve_type(srv->handles[h].fd, mode, S_IFREG) < 0)
+            ftruncate(srv->handles[h].fd, (off_t)attrs.size) < 0)
+        return send_status(srv, id, errno_to_status(), strerror(errno));
+    if (attrs.has_mode && srv->handles[h].type == HANDLE_FILE &&
+            srv->handles[h].fd >= 0 &&
+            fchmod_preserve_type(srv->handles[h].fd, attrs.mode, S_IFREG) < 0)
         return send_status(srv, id, errno_to_status(), strerror(errno));
     return send_status(srv, id, SSH_FX_OK, "");
 }

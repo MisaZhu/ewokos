@@ -265,6 +265,10 @@ void x_del_win(x_t* x, xwin_t* win) {
       below and before shmdt(win->xinfo) at the end.*/
     x_update_release(x, win);
 
+    /*a DRAW_FRAME may still be in flight in xwm: drain it bounded before the
+      canvases are freed, so the late draw cannot write into a recycled shm*/
+    x_drain_frame_draw(x, win);
+
     x_release_canvases(x, win->xinfo != NULL ? win->xinfo->win : 0, NULL, 0);
     remove_win(x, win);
     if(win == x->current.win_drag) {

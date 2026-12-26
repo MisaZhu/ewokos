@@ -883,6 +883,7 @@ static void do_unlink(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, v
     }
 
     int res = 0;
+    errno = 0;
     if(dev != NULL && dev->unlink != NULL)
         res = dev->unlink(dev, &info, fname, p);
     else if(!FS_IS_TYPE(info.type, FS_TYPE_FILE) &&
@@ -892,7 +893,16 @@ static void do_unlink(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, v
     }
     else
         res = vfs_del_node(info.node);
-    PF->addi(out, res);
+    if(res == 0) {
+        PF->addi(out, 0);
+        return;
+    }
+    /* dev_unlink() reads a second int (errno) whenever the first is non-zero:
+     * omitting it left the caller with whatever stale errno it had. */
+    int err = errno;
+    if(err <= 0)
+        err = (res > 0) ? res : EIO;
+    PF->addi(out, -1)->addi(out, err);
 }
 
 static void do_set(vdevice_t* dev, int from_pid, proto_t *in, proto_t* out, void* p) {

@@ -21,7 +21,9 @@
 #include <unistd.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/ipc.h>
+#include <ewoksys/syscall.h> //IPC_ERROR_RETRY
 #include <ewoksys/klog.h>
+#include <ewoksys/kernel_tic.h>
 #include <tinyjson/tinyjson.h>
 #include <graph/graph_png.h>
 #include <displayman/displayman.h>
@@ -45,6 +47,43 @@ bool check_xwm(x_t* x) {
     return false;
 }
 
+/*circuit breaker (see X_XWM_FAIL_LIMIT in xserver.h): a live xwm that keeps
+  failing its draw budget is wedged, not slow - degrade exactly like a dead
+  one instead of deferring every window forever. Any answered call heals it.*/
+void xwm_draw_ok(x_t* x) {
+    if(x->xwm_down_ms != 0) {
+        slog("xserverd: xwm answering again, decorations restored\n");
+        /*the degraded steps skipped RELEASE_CANVASES notifications, so xwm
+          may still map shm ids that were freed and recycled meanwhile: drop
+          its whole mapping cache before the next decoration draw reads it*/
+        x_release_canvases(x, 0, NULL, -1);
+    }
+    x->xwm_fail_streak = 0;
+    x->xwm_down_ms = 0;
+}
+
+void xwm_draw_failed(x_t* x) {
+    if(x->xwm_fail_streak < X_XWM_FAIL_LIMIT)
+        x->xwm_fail_streak++;
+    if(x->xwm_fail_streak >= X_XWM_FAIL_LIMIT) {
+        if(x->xwm_down_ms == 0)
+            slog("xserverd: xwm unresponsive (%u consecutive draws), degrading\n",
+                    x->xwm_fail_streak);
+        uint64_t now = kernel_tic_ms(0);
+        x->xwm_down_ms = (now == 0) ? 1 : now;
+    }
+}
+
+bool xwm_usable(x_t* x) {
+    if(!check_xwm(x))
+        return false;
+    if(x->xwm_down_ms == 0)
+        return true;
+    /*down: let one bounded attempt through per probe interval - the call
+      itself is the probe, its answer (ok or failed) re-arms or heals*/
+    return (kernel_tic_ms(0) - x->xwm_down_ms) >= X_XWM_PROBE_MS;
+}
+
 void x_release_canvases(x_t* x, ewokos_addr_t win, const int32_t* ids, int count) {
     if(!check_xwm(x))
         return;
@@ -52,7 +91,11 @@ void x_release_canvases(x_t* x, ewokos_addr_t win, const int32_t* ids, int count
     PF->init(&in)->add(&in, &win, sizeof(win))->addi(&in, count);
     for(int i = 0; i < count; i++)
         PF->addi(&in, ids[i]);
-    ipc_call_wait(x->xwm_pid, XWM_CNTL_RELEASE_CANVASES, &in);
+    /*bounded: a wedged xwm must not park the release path either; the
+      notification is cosmetic (xwm drops its cached mappings), losing it
+      only costs xwm some stale cache entries until its next theme reload*/
+    ipc_call_bounded(x->xwm_pid, XWM_CNTL_RELEASE_CANVASES, &in, NULL,
+            X_XWM_CALL_BUDGET_US);
     PF->clear(&in);
 }
 
@@ -62,6 +105,27 @@ void x_free_canvas(x_t* x, graph_t* g) {
     if(g->shm_id >= 0)
         x_release_canvases(x, 0, &g->shm_id, 1);
     graph_free(g);
+}
+
+/*a DRAW_FRAME handed to xwm may still be in flight (its budget expired and
+  the reply was not collected). Drain it bounded before the window's canvases
+  are freed or rebuilt, so the late draw cannot write into a shm id that gets
+  recycled right after. A wedged xwm costs at most the budget, never parks
+  the caller.*/
+void x_drain_frame_draw(x_t* x, xwin_t* win) {
+    if(win->frame_draw_ipc_id < 0)
+        return;
+    proto_t out;
+    PF->init(&out);
+    ipc_poll_t poll = {0, 0};
+    uint32_t waited = 0;
+    while(waited < X_XWM_CALL_BUDGET_US) {
+        if(ipc_reply_try(x->xwm_pid, win->frame_draw_ipc_id, &out) != IPC_ERROR_RETRY)
+            break;
+        waited += ipc_poll_pause(&poll);
+    }
+    PF->clear(&out);
+    win->frame_draw_ipc_id = -1;
 }
 
 void x_dirty(x_t* x, int32_t display_index) {

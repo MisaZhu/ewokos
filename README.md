@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/ewokos_1280_transparent.png">
+    <img alt="EwokOS logo" src="docs/images/ewokos_1280_white.png" width="200">
+  </picture>
+</p>
+
 # EwokOS
 
 > Language: **English** | [中文](README.zh.md)

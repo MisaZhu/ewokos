@@ -2,9 +2,10 @@
 
 > 语言: [English](27-gpu.md) | **中文**
 >
-> 目标：看清同一套 EwokOS 图形栈如何驱动**四个真实 GPU 家族**——
+> 目标：看清同一套 EwokOS 图形栈如何驱动**五个真实 GPU 家族**——
 > Broadcom VideoCore IV/VI（树莓派 1..4）、VideoCore VII（树莓派 5）、
-> Qualcomm Adreno 690（SC8280XP / 8gen3）与 NVIDIA GA10B（Jetson Orin Nano）——
+> Qualcomm Adreno 690（SC8280XP / 8gen3）、NVIDIA GA10B（Jetson Orin Nano）
+> 与 AMD Radeon 8060S（Strix Halo，gfx1151）——
 > 靠的是共享的守护进程/IPC 形态、每机器各自的着色器编译器，以及"CPU 优先"的
 > 回退契约；并了解每块板子今天已经验证到什么程度。
 >
@@ -84,6 +85,7 @@ Package，板级支持包）库把芯片点亮，共享守护进程（`g2dd`）�
 | `hardwares/raspi5/` | VideoCore VII，V3D 7.1（12 个 QPU） | CSD，8 个 kernel，banding/tiling | 两遍 compute 光栅化器 | `bsp_cl` → V3D CSD | `v3dcompiler`（mesa V3D：NIR→VIR→QPU） |
 | `hardwares/qcom/8gen3/` | Adreno 690（a6xx） | `adreno_2d` | 两遍 compute 光栅化器 | `bsp_cl` → CP ring 上的 `CP_EXEC_CS`；KUDA BSP | `adrenocompiler`（mesa freedreno/ir3） |
 | `hardwares/nvidia/orin.nano/` | GA10B（Ampere，1 GPC / 4 TPC / 8 SM，sm_87） | CE blit + **VIC** 2D 引擎 | 两遍 compute 光栅化器 | nvcc cubin → GR compute 通道上的 QMD 发射 | `nvcompiler`（手写 NIR→SASS→cubin） |
+| `hardwares/amd/strix.halo/` | Radeon 8060S（RDNA 3.5，gfx1151，40 CU） | MES + CP ring compute kernel | portablegl offload（两遍几何 + 逐像素 compute） | `bsp_cl` → CP ring 派发；KUDA BSP 走 g2dd CL 通道，计算与 GUI 共存 | `kudacc`（AMDGPU gfx1151 目标）；portablegl 用 `gfx1151compiler` |
 
 表中的缩写：QPU（V3D 的 SIMD 向量处理单元）、SRQ（V3D 2.1 时代的 QPU
 启动器）、CSD（Compute Shader Dispatch，计算着色器派发）、CP（Command

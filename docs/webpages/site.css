@@ -1,0 +1,77 @@
+:root {
+  --bg: #faf9f5;
+  --card: #ffffff;
+  --ink: #1c1917;
+  --secondary: #605d57;
+  --muted: #78716c;
+  --faint: #a8a29e;
+  --line: #e7e5e0;
+  --accent: #0e7c6b;
+  --accent-soft: #f0f7f4;
+  --accent-line: #bcd9cf;
+  --amber: #b45309;
+  --radius: 14px;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "Helvetica Neue", Helvetica, Arial, "PingFang SC", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+/* ---------- top nav ---------- */
+.site-nav {
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(250, 249, 245, .92); backdrop-filter: blur(6px);
+  border-bottom: 1px solid var(--line);
+}
+.navin {
+  max-width: 1840px; margin: 0 auto; padding: 12px 48px;
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.brand {
+  font-weight: 800; letter-spacing: .14em; font-size: 14px;
+  color: var(--ink); text-decoration: none; margin-right: 14px;
+}
+.brand em { font-style: normal; color: var(--accent); }
+.tab {
+  font-size: 13.5px; font-weight: 600; color: var(--secondary);
+  text-decoration: none; border: 1px solid var(--line);
+  background: var(--card); border-radius: 999px; padding: 6px 16px;
+  transition: border-color .15s;
+}
+.tab:hover { color: var(--accent); border-color: var(--accent-line); }
+.tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+/* ---------- source strip (right below the toolbar) ---------- */
+.srcbar { border-bottom: 1px solid var(--line); }
+.srcin {
+  max-width: 1840px; margin: 0 auto; padding: 7px 48px;
+  text-align: right; font-size: 12.5px; color: var(--secondary);
+}
+.srcin a { color: inherit; text-decoration: none; }
+.srcin a:hover { color: var(--accent); }
+
+@media (max-width: 1000px) {
+  .navin { padding: 10px 22px; }
+  .srcin { padding: 7px 22px; }
+}
+@media (max-width: 860px) {
+  .site-nav { position: static; }
+  .navin { padding: 10px 16px; justify-content: center; gap: 7px; }
+  .brand { margin-right: 0; padding: 6px; }
+  .tab { padding: 7px 9px; font-size: 12px; }
+}
+@media (max-width: 700px) {
+  .navin {
+    display: grid; grid-template-columns: 1.25fr 1fr 1.1fr; gap: 6px;
+    padding-inline: 12px; text-align: center;
+  }
+  .tab { padding-inline: 2px; }
+}
+@media (max-width: 360px) {
+  .navin { grid-template-columns: 1fr 1fr; }
+}

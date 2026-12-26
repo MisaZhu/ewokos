@@ -11,10 +11,15 @@ inline void *memcpy(void *target, const void *source, uint32_t n) {
 
     char *target_buffer = (char *) target;
     char *source_buffer = (char *) source;
-    uint32_t m = (n / 32);
-    if(m > 0) {
-        m *= 32;
-        __memcpy32(target_buffer, source_buffer, m);
+    uint32_t m = 0;
+    /* __memcpy32 copies 32-byte blocks with ldm/stm on arm32, which faults
+     * on unaligned addresses (e.g. the kout ring buffer at an arbitrary
+     * head offset). Only take the block path when both sides are
+     * word-aligned; everything else falls through to the byte loop. */
+    if((((uintptr_t)target | (uintptr_t)source) & 3) == 0) {
+        m = (n / 32) * 32;
+        if(m > 0)
+            __memcpy32(target_buffer, source_buffer, m);
     }
 
     while(m < n) {

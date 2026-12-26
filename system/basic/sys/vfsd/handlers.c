@@ -34,17 +34,25 @@ static void do_vfs_get_by_fd(int pid, proto_t* in, proto_t* out) {
 
     fsinfo_t info;
     uint32_t node_id = 0;
+    uint32_t fd_flags = 0;
+    uint32_t fd_odid = 0;
     pthread_rwlock_rdlock(&_vfs_lock);
     file_t* file = vfs_check_fd(pid, fd);
     if(file != NULL && file->node != NULL) {
         node_id = vfs_get_node_id(file->node);
         vfs_fill_file_fsinfo(file, &info);
+        fd_flags = file->flags;
+        fd_odid = file->odid;
     }
     pthread_rwlock_unlock(&_vfs_lock);
 
     if(node_id == 0)
         return;
     PF->clear(out)->addi(out, node_id)->add(out, &info, sizeof(fsinfo_t));
+    /* Optional tail (ignored by old clients): open flags and the open file
+     * description id so a freshly exec'd process can restore O_APPEND and
+     * share one file offset between dup'ed fds. */
+    PF->addi(out, (int32_t)fd_flags)->addi(out, (int32_t)fd_odid);
 }
 
 static void do_vfs_get_by_node(int32_t pid, proto_t* in, proto_t* out) {
@@ -278,6 +286,8 @@ static void do_vfs_open(int32_t pid, proto_t* in, proto_t* out) {
     int32_t res = -1;
     fsinfo_t out_info;
     bool have_info = false;
+    uint32_t fd_flags = 0;
+    uint32_t fd_odid = 0;
 
     pthread_rwlock_wrlock(&_vfs_lock);
     vfs_node_t* node = vfs_get_node_by_id(info.node);
@@ -336,8 +346,11 @@ static void do_vfs_open(int32_t pid, proto_t* in, proto_t* out) {
         vfs_fill_node_fsinfo(node, &out_info);
         have_info = true;
         file_t* file = vfs_check_fd(pid, res);
-        if(file != NULL)
+        if(file != NULL) {
             vfs_fill_file_fsinfo(file, &out_info);
+            fd_flags = file->flags;
+            fd_odid = file->odid;
+        }
     }
     pthread_rwlock_unlock(&_vfs_lock);
 
@@ -349,17 +362,26 @@ static void do_vfs_open(int32_t pid, proto_t* in, proto_t* out) {
 
     PF->clear(out);
     PF->addi(out, res);
-    if(have_info)
+    if(have_info) {
         PF->add(out, &out_info, sizeof(fsinfo_t));
+        PF->addi(out, (int32_t)fd_flags)->addi(out, (int32_t)fd_odid);
+    }
 }
 
-static void do_vfs_close(int32_t pid, proto_t* in) {
+static void do_vfs_close(int32_t pid, proto_t* in, proto_t* out) {
+    int32_t res = 0;
     int fd = proto_read_int(in);
     if(fd < 0)
-        return;
-    pthread_rwlock_wrlock(&_vfs_lock);
-    vfsd_close(pid, fd);
-    pthread_rwlock_unlock(&_vfs_lock);
+        res = -1;
+    else {
+        int32_t owner_hint = 0;
+        if(in->offset < in->size)
+            owner_hint = proto_read_int(in);
+        pthread_rwlock_wrlock(&_vfs_lock);
+        res = vfsd_close(pid, owner_hint, fd);
+        pthread_rwlock_unlock(&_vfs_lock);
+    }
+    PF->clear(out)->addi(out, res);
 }
 
 /*
@@ -400,10 +422,15 @@ static void do_vfs_dup(int32_t pid, proto_t* in, proto_t* out) {
 
     fsinfo_t out_info;
     bool have_info = false;
+    uint32_t out_flags = 0;
+    uint32_t out_odid = 0;
     pthread_rwlock_rdlock(&_vfs_lock);
     file_t* file = vfs_check_fd(pid, fdto);
-    if(file != NULL)
+    if(file != NULL) {
         have_info = (vfs_fill_file_fsinfo(file, &out_info) == 0);
+        out_flags = file->flags;
+        out_odid = file->odid;
+    }
     pthread_rwlock_unlock(&_vfs_lock);
 
     if(!have_info) {
@@ -411,6 +438,7 @@ static void do_vfs_dup(int32_t pid, proto_t* in, proto_t* out) {
         return;
     }
     PF->addi(out, fdto)->add(out, &out_info, sizeof(fsinfo_t));
+    PF->addi(out, (int32_t)out_flags)->addi(out, (int32_t)out_odid);
 }
 
 static void do_vfs_dup2(int32_t pid, proto_t* in, proto_t* out) {
@@ -462,10 +490,15 @@ static void do_vfs_dup2(int32_t pid, proto_t* in, proto_t* out) {
 
     fsinfo_t out_info;
     bool have_info = false;
+    uint32_t out_flags = 0;
+    uint32_t out_odid = 0;
     pthread_rwlock_rdlock(&_vfs_lock);
     file_t* file = vfs_check_fd(pid, fdto);
-    if(file != NULL)
+    if(file != NULL) {
         have_info = (vfs_fill_file_fsinfo(file, &out_info) == 0);
+        out_flags = file->flags;
+        out_odid = file->odid;
+    }
     pthread_rwlock_unlock(&_vfs_lock);
 
     if(!have_info) {
@@ -473,6 +506,7 @@ static void do_vfs_dup2(int32_t pid, proto_t* in, proto_t* out) {
         return;
     }
     PF->addi(out, fdto)->add(out, &out_info, sizeof(fsinfo_t));
+    PF->addi(out, (int32_t)out_flags)->addi(out, (int32_t)out_odid);
 }
 
 static void do_vfs_set_fsinfo(int32_t pid, proto_t* in, proto_t* out) {
@@ -571,6 +605,9 @@ static void do_vfs_del_node(int32_t pid, proto_t* in, proto_t* out) {
     if(node_id == 0)
         return;
 
+    /* A worker thread's pod is its process: normalize once so the mount-owner
+     * shortcut and the uid checks look at the same caller as the fd table. */
+    int32_t caller = vfs_fd_owner_pid(pid);
     pthread_rwlock_wrlock(&_vfs_lock);
     vfs_node_t* node = vfs_get_node_by_id(node_id);
     if(node == NULL) {
@@ -592,9 +629,9 @@ static void do_vfs_del_node(int32_t pid, proto_t* in, proto_t* out) {
     }
     if(node->father != NULL &&
             (node->father->fsinfo.stat.mode & S_ISVTX) != 0 &&
-            get_mount_pid(node) != pid) {
+            get_mount_pid(node) != caller) {
         procinfo_t procinfo;
-        if(proc_info(pid, &procinfo) != 0 ||
+        if(proc_info(caller, &procinfo) != 0 ||
                 (procinfo.uid > 0 &&
                  procinfo.uid != node->father->fsinfo.stat.uid &&
                  procinfo.uid != node->fsinfo.stat.uid)) {
@@ -603,10 +640,10 @@ static void do_vfs_del_node(int32_t pid, proto_t* in, proto_t* out) {
             return;
         }
     }
-    if(vfsd_check_owner(pid, &node->fsinfo) != 0 &&
-            get_mount_pid(node) != pid &&
+    if(vfsd_check_owner(caller, &node->fsinfo) != 0 &&
+            get_mount_pid(node) != caller &&
             (node->father == NULL ||
-             vfsd_check_access(pid, &node->father->fsinfo, W_OK) != 0)) {
+             vfsd_check_access(caller, &node->father->fsinfo, W_OK) != 0)) {
         pthread_rwlock_unlock(&_vfs_lock);
         PF->addi(out, EPERM);
         return;
@@ -614,6 +651,24 @@ static void do_vfs_del_node(int32_t pid, proto_t* in, proto_t* out) {
     int res = vfsd_del_node(node);
     pthread_rwlock_unlock(&_vfs_lock);
     PF->clear(out)->addi(out, res);
+}
+
+static void do_vfs_get_node_refs(int32_t pid, proto_t* in, proto_t* out) {
+    (void)pid;
+    PF->addi(out, -1);
+    uint32_t node_id = (uint32_t)proto_read_int(in);
+    if(node_id == 0)
+        return;
+    pthread_rwlock_rdlock(&_vfs_lock);
+    vfs_node_t* node = vfs_get_node_by_id(node_id);
+    if(node == NULL) {
+        pthread_rwlock_unlock(&_vfs_lock);
+        return;
+    }
+    int32_t refs = (int32_t)node->refs;
+    int32_t refs_w = (int32_t)node->refs_w;
+    pthread_rwlock_unlock(&_vfs_lock);
+    PF->clear(out)->addi(out, 0)->addi(out, refs)->addi(out, refs_w);
 }
 
 static void do_vfs_mount(int32_t pid, proto_t* in, proto_t* out) {
@@ -707,7 +762,7 @@ void handle(int pid, int cmd, proto_t* in, proto_t* out, void* p) {
         do_vfs_dup2(pid, in, out);
         break;
     case VFS_CLOSE:
-        do_vfs_close(pid, in);
+        do_vfs_close(pid, in, out);
         break;
     case VFS_GET_BY_NAME:
         do_vfs_get_by_name(pid, in, out);
@@ -717,6 +772,9 @@ void handle(int pid, int cmd, proto_t* in, proto_t* out, void* p) {
         break;
     case VFS_GET_PARENT:
         do_vfs_get_parent(pid, in, out);
+        break;
+    case VFS_GET_NODE_REFS:
+        do_vfs_get_node_refs(pid, in, out);
         break;
     case VFS_GET_BY_FD:
         do_vfs_get_by_fd(pid, in, out);

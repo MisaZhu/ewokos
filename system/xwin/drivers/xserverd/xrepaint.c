@@ -230,7 +230,7 @@ static bool x_is_hide_cursor_on_win(x_t* x) {
 bool x_cursor_redraw_now(x_t* x, uint32_t display_index) {
     x_display_t* display = &x->displays[display_index];
     if(!display->active || display->g == NULL ||
-            display->flush_inflight ||
+            display->flush_inflight || display->rebuild_held ||
             display_busy(&display->display))
         return false;
     if(x->current_display != display_index)
@@ -372,6 +372,10 @@ void x_repaint(x_t* x, uint32_t display_index) {
 
     display->need_repaint = false;
     bool do_flush = false;
+    /*a window deferred during a full rebuild leaves its picture missing from
+      the back buffer: the flush must be held so the panel keeps the last
+      COMPLETE frame instead of flashing a window-less scene*/
+    bool deferred_full = false;
 
     if(display->cursor_task || x->mouse_state.busy) {
         display->cursor_task = false;
@@ -469,7 +473,8 @@ void x_repaint(x_t* x, uint32_t display_index) {
                 }
                 else {
                     grect_t win_dirty;
-                    if(draw_win(display->g, x, win, &win_dirty) == 0) {
+                    int dres = draw_win(display->g, x, win, &win_dirty);
+                    if(dres == 0) {
                         /*the refresh repairs whatever this fresh repaint
                           wiped of the translucent parts of the windows
                           above: shadow bands, and for rounded frames the
@@ -482,10 +487,30 @@ void x_repaint(x_t* x, uint32_t display_index) {
                         x_repaint_add_dirty(display->g, dirty_rects, &dirty_num, &win_dirty);
                         do_flush = true;
                     }
+                    else if(dres == 1) {
+                        /*the decoration draw is still in flight in xwm (or
+                          overran its budget): the window was left untouched
+                          (flags kept, no commit, back buffer unmodified) and
+                          is owed to the next step, exactly like a mid-frame
+                          painter - never composite over a live write.
+
+                          While the breaker holds xwm down the hold is
+                          released: the deferred window is simply skipped
+                          (its area keeps the last complete picture, or the
+                          fresh desktop on a rebuild) and the rest of the
+                          scene flushes - a wedged peer must never freeze the
+                          whole display, which is exactly what an eternal
+                          deferred_full did.*/
+                        paint_retry = true;
+                        if(display->dirty && x->xwm_down_ms == 0)
+                            deferred_full = true;
+                    }
                     /*draw_win is the last reader of the published buffer - it
                       also handed it to xwm for the decorations - so the painter
-                      may have it back now, and not a moment earlier*/
-                    x_update_commit(x, win);
+                      may have it back now, and not a moment earlier. A deferred
+                      window (dres == 1) keeps it: its draw has not run yet.*/
+                    if(dres != 1)
+                        x_update_commit(x, win);
                 }
             }
         }
@@ -563,7 +588,7 @@ void x_repaint(x_t* x, uint32_t display_index) {
       the frame's pending flush is guaranteed to consume them. A fast path
       that runs between this point and the flush landing re-sets them if its
       own flush is skipped again.*/
-    if(display->cursor_pending_num > 0) {
+    if(display->cursor_pending_num > 0 && !deferred_full) {
         for(uint32_t i = 0; i < display->cursor_pending_num; i++)
             x_repaint_add_dirty(display->g, dirty_rects, &dirty_num,
                     &display->cursor_pending[i]);
@@ -571,11 +596,16 @@ void x_repaint(x_t* x, uint32_t display_index) {
         do_flush = true;
     }
 
-    display->dirty = desktop_retry;
+    /*a deferred window keeps the display dirty: the next step rebuilds the
+      whole scene again (the desktop and every window are idempotent) and
+      only a complete picture is ever flushed. rebuild_held tells the fast
+      cursor path the back buffer is incomplete until that rebuild lands.*/
+    display->dirty = desktop_retry || deferred_full;
+    display->rebuild_held = deferred_full;
     /*a window skipped because its painter was mid-frame still owes its picture*/
     if(paint_retry)
         display->need_repaint = true;
-    if(do_flush && dirty_num > 0) {
+    if(do_flush && dirty_num > 0 && !deferred_full) {
         /*tell the fb daemon what changed so it only pushes those areas to
           the scan-out buffer instead of the whole frame*/
         grect_t display_dirty[DISPLAY_DIRTY_MAX];

@@ -16,6 +16,7 @@ typedef struct {
 	uint32_t flags;
 	uint32_t fd_flags;
 	off_t offset;
+	uint32_t odid;
 	fsinfo_t info;
 } fsfile_t;
 
@@ -47,6 +48,7 @@ int       vfs_close(int fd);
 int       vfs_new_node(fsinfo_t* info, ewokos_addr_t node_to, bool vfs_node_only, bool vfs_write_over);
 int       vfs_new_nodes(fsinfo_t* infos, uint32_t num, ewokos_addr_t node_to);
 int       vfs_del_node(ewokos_addr_t node);
+int       vfs_get_node_refs(ewokos_addr_t node, int* refs, int* refs_w);
 int       vfs_get_by_name(const char* fname, fsinfo_t* info);
 int       vfs_get_by_node(ewokos_addr_t node, fsinfo_t* info);
 int       vfs_get_parent_by_node(ewokos_addr_t node, fsinfo_t* info);

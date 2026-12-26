@@ -10,10 +10,14 @@
 LLM decode 循环（`projects/llm`）；而这次移植之后，普通的 `torch` Python
 代码 —— tensor、`nn.Module`、`state_dict`、`torch.save`/`torch.load` ——
 可以原样在 EwokOS 上运行。dispatch 与后端无关：在没有 BSP 的机器（如
-QEMU `virt`，本子集目前在此验证）上加载内置的 CPU 模拟器算子镜像；在板卡上
+QEMU `virt`，本子集在 CPU 模拟器上验证）上加载内置的 CPU 模拟器算子镜像；在板卡上
 经 `TORCH_KUDA_IMAGE` 加载 BSP 镜像 —— GA10B 的 `ops.cubin` 已覆盖子集
 dispatch 的全部 kernel，Adreno 690 的 `ops.q8b` 覆盖 LLM 形态的算子子集，
-其余按文档化契约逐算子回退 CPU。torch/vLLM 栈本身的上板运行是下一步验证。
+其余按文档化契约逐算子回退 CPU。torch/vLLM 栈已随 SGLang 子集的上板
+验证（[34](34-sglang.zh.md)）在 8gen3 真机以可移植 CPU 模拟后端运行——
+并在 AMD Strix Halo（Radeon 8060S，gfx1151）上以 **BSP 链接构建经
+`TORCH_KUDA_IMAGE` dispatch 真实 GPU kernel**，经 g2dd CL 通道与存活的
+GUI 共存（[28.6](28-kuda.zh.md)）。
 
 ## 29.1 移植了什么（以及没移植什么）
 
@@ -47,10 +51,22 @@ pickle**；RNG 是确定性的移植友好生成器；`gelu` 为 tanh 近似；�
 
 ## 29.2 KUDA 如何承载算子
 
-tensor 是 host-master：数据始终住在进程内存里，device 标签只选择执行路径。
-一次 KUDA dispatch 的算子是同步的 上传 → `kuLaunchKernel` → 下载 往返，
-跑在已加载的算子镜像上（无 BSP 机器用内置 CPU sim 描述符，板卡用 BSP
-镜像）；`.to(device)` 重打标签并克隆。dispatch 表把
+tensor 默认是 host-master：数据住在进程内存里，device 标签只选择执行路径。
+这类 tensor 上一次 KUDA dispatch 的算子是同步的 上传 → `kuLaunchKernel` →
+下载 往返，跑在已加载的算子镜像上（无 BSP 机器用内置 CPU sim 描述符，板卡用
+BSP 镜像）；`.to(device)` 重打标签并克隆。
+
+面向模型规模的数据还有 **device-only 存储**模式：storage 携带 `data=NULL`
+加一个 KUDA 设备指针，字节只住在设备内存里 —— 在 Strix Halo 的 g2d 后端上
+即内核的 `sys_dma` 池（容量由 `kernel.conf contig_phy_range` 决定），而非
+进程堆。vLLM/SGLang 的 loader 用 `torch._kuda_alloc` / `_kuda_upload_at` /
+`_kuda_free` / `_kuda_download_rows` 与 `torch.from_device` 把 GGUF 权重
+分块流式上传进设备内存，并让 KV cache 与 rope 表常驻设备
+（`zeros_device`）。device-only tensor 上的算子直接对常驻 buffer 发起
+launch，不再重复上传权重字节；面向 host 的路径（`contiguous`、逐元素访问）
+按需物化。模型大小从此受限于设备内存，而不是进程堆。
+
+dispatch 表把
 `add/mul` 映到 `vec_add/vec_mul`、`mm` 映到 `gemm`、`matvec/linear` 映到
 `gemv/gemm`、`softmax/layer_norm/rms_norm/gelu/silu/argmax` 映到各自的融合
 kernel —— 与在 Adreno 690 上驱动 LLM decode 的是同一族算子
@@ -85,13 +101,28 @@ python3 /lib/python3.12/site-packages/torch/examples/mlp.py    # 固定权重 ML
 
 ## 29.4 验证
 
-- **C 自测**：83 条已知值断言，含 CPU↔KUDA 等价性与 Q4_K/Q6_K 反量化 +
-  量化 linear 检查
+- **C 自测**：109 条已知值断言，含 CPU↔KUDA 等价性、Q4_K/Q6_K 反量化 +
+  量化 linear 检查，以及 device-only 存储（alloc/upload/download/free）检查
   （`tests/test_torch.c`，宿主 runner `scripts/run_host_selftest.sh`）。
 - **Python 套件**：`data/test/pytorch/test_torch.py`，23 个 unittest 用例
   （工厂、索引、归约、nn 往返、npz I/O、cpu↔kuda 等价）—— 宿主 shim 与
   QEMU `virt` guest 均全绿。
 - **Demo**：MLP 示例在 `cpu` 与 `kuda` 两个 device 上均 PASS。
+- **真机（8gen3，Adreno 690）**：在已运行 torch/vLLM 栈、使用可移植
+  CPU 模拟后端的真机上，23 用例客端套件
+  （`/data/test/pytorch/run_all.py`）进程内全过（含 cpu↔kuda 等价）；
+  2026-12-26 随 vfs/vfsd/sdfsd/shell 修复后与 SGLang 套件一同复测通过
+  （[34](34-sglang.zh.md)）。
+- **真实 GPU 真机（Strix Halo，gfx1151）**：设置
+  `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151` 后，`matmul` 经 g2dd CL
+  通道派发到 Radeon 8060S 并返回精确结果（ones(256)² = 256；arange(4)²
+  与纯 Python 参考一致）；小 elementwise 算子按文档化契约回退 CPU。
+  SGLang 39 用例套件在同一路径上 0.94s 通过，GUI 全程存活
+  （[34](34-sglang.zh.md)）。
+- **设备常驻 1B 模型（同一块板）**：vLLM/SGLang 子集经 device-only 存储把
+  真实的 ~800MB GGUF（Llama-3.2-1B）完整装入 `sys_dma` 设备内存 —— 权重、
+  KV cache 与 rope 表全程不进进程堆。greedy decode 与原生参照一致，python3
+  堆保持 43MB，GUI 全程存活（[30](30-vllm.zh.md)、[34](34-sglang.zh.md)）。
 
 guest 套件放在独立目录（`/data/test/pytorch`），与 CPython 移植套件
 （`/data/test/python`，119 个测试）互不影响。

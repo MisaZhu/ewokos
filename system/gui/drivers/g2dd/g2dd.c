@@ -55,9 +55,10 @@ static uint64_t _g2dd_req_cnt = 0;
    the attach/clip/CPU share of a request. Plain atomics: a stat, like
    _g2dd_req_cnt. */
 /* FILL_ALPHA is a synthetic slot (fill_triangle with a<0xff), so it must
-   sit past the last real command slot - now CL_PROGRAM_FREE (the OpenCL
-   compute commands were appended after GET_VERSION), not GET_VERSION. */
-#define G2DD_STAT_FILL_ALPHA (G2D_DEV_CNTL_CLEAN_RECT + 1) /* FILL_RECT, a<0xff */
+   sit past the last real command slot - now CL_DISPATCH_KARG (the KUDA
+   raw-kernarg compute command was appended after CLEAN_RECT), not
+   CL_PROGRAM_FREE. */
+#define G2DD_STAT_FILL_ALPHA (G2D_DEV_CNTL_CL_DISPATCH_KARG + 1) /* FILL_RECT, a<0xff */
 #define G2DD_STAT_CMDS (G2DD_STAT_FILL_ALPHA + 1)
 static uint64_t _g2dd_stat_cnt[G2DD_STAT_CMDS];
 static uint64_t _g2dd_stat_ns[G2DD_STAT_CMDS];
@@ -65,7 +66,7 @@ static const char* const _g2dd_stat_name[G2DD_STAT_CMDS] = {
 	"fill", "blit", "blit_alpha", "rotate", "scale", "clock", "blit_phy", "blur",
 	"rotate_phy", "fill_tri", "pgl_clear", "pgl_draw", "pgl_program", "version",
 	"cl_program", "cl_dispatch", "cl_free", "cl_defer", "cl_finish", "cl_batch",
-	"clean", "fill_alpha"
+	"clean", "cl_karg", "fill_alpha"
 };
 
 /* g2dd runs multi-task (device_run with multi_task=true): dev_cntl
@@ -466,8 +467,13 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 		/* dma canvas: addr is the dma buffer address in the allocator's
 		   sys_dma v window; map it into this process before use.
 		   Serialized by _g2d_dma_lock (not map_lock) so different
-		   dma addresses still overlap with shm cache work. */
-		if(!g2d_addr_aligned(canvas->addr))
+		   dma addresses still overlap with shm cache work.
+		   Only dword alignment is required: g2d_dma_map resolves the
+		   exact physical base linearly inside the sys_dma window and
+		   the compute route feeds that base to the QPU as an SSBO
+		   uniform (vec4 loads need 4 bytes, not the 2D path's 64-byte
+		   G2D_DATA_ALIGN), so interior 4-aligned pointers are legal. */
+		if(canvas->addr == 0 || (canvas->addr & 3u) != 0)
 			return G2D_ERR_FAILED;
 		g2d_dma_lock();
 		rc = g2d_dma_map(canvas->addr, canvas->size, &at->phy);
@@ -475,8 +481,10 @@ static int32_t g2d_attach_base(const g2d_canvas_t* canvas, g2d_attached_t* at) {
 			g2d_dma_unlock();
 			return G2D_ERR_FAILED;
 		}
-		if(!g2d_addr_aligned(at->phy)) {
-			syscall2(SYS_MEM_UNMAP, (ewokos_addr_t)canvas->addr, canvas->size);
+		if((at->phy & 3u) != 0) {
+			/* no SYS_MEM_UNMAP here: the mapping belongs to the
+			   client's dma_alloc run in the shared kernel-half tables
+			   (see g2d_detach), the daemon only borrows it. */
 			g2d_dma_unlock();
 			return G2D_ERR_FAILED;
 		}
@@ -660,15 +668,17 @@ static void g2d_detach(const g2d_attached_t* at) {
 		return;
 	if(at->dma != 0) {
 		/*
-		 * dma canvas: drop the cross-proc mapping g2d_dma_map() installed
-		 * via SYS_MEM_MAP_NOCACHE. Every dma attach is paired with a detach,
-		 * mirroring the shmdt path below, so the mapping never outlives
-		 * its use. Serialized by _g2d_dma_lock so no in-flight blit
-		 * shares this mapping.
+		 * dma canvas: the buffer is a client dma_alloc() run in the
+		 * sys_dma v window. On aarch64 that window lives in the kernel
+		 * high-half tables every process shares by reference (see
+		 * arch_set_proc_vm), so the client's dma_alloc already mapped it
+		 * here and its dma_free owns the teardown. The daemon only borrows
+		 * the mapping for the dispatch: unmapping it on detach would clear
+		 * the SHARED leaf PTEs and pull the buffer out from under the
+		 * client (its next CPU read of the run would translation-fault).
+		 * So a dma attach installs no mapping the daemon owns, and the
+		 * detach is a no-op - the client keeps the run until dma_free.
 		 */
-		g2d_dma_lock();
-		syscall2(SYS_MEM_UNMAP, (ewokos_addr_t)at->buffer, at->size);
-		g2d_dma_unlock();
 		return;
 	}
 	g2d_map_lock();
@@ -2217,7 +2227,16 @@ static int32_t g2dd_handle_cl_finish(void) {
 	return ret;
 }
 #else
+/* No launch queue on this back end, but the drain is still owed: a client that
+   is about to hand GPU-visible memory back to the allocator asks for it through
+   CL_FINISH.  Machines whose back end has nothing to drain leave bsp_cl_finish
+   undefined, so it is wired as a weak extern here (exactly like
+   bsp_cl_dispatch_karg below) and CL_FINISH stays the historical no-op there. */
+extern int32_t bsp_cl_finish(void) __attribute__((weak));
+
 static int32_t g2dd_handle_cl_finish(void) {
+	if(bsp_cl_finish != NULL)
+		return bsp_cl_finish();
 	return G2D_OK;
 }
 #endif
@@ -2238,6 +2257,45 @@ static int32_t g2dd_handle_cl_dispatch(proto_t* in, int defer, int from_pid) {
 		return -10;
 	}
 	return g2dd_cl_dispatch_one(&req, NULL, defer, 0, from_pid);
+}
+
+/* KUDA raw-kernarg dispatch: an OPTIONAL back-end hook (only strix.halo's
+   bsp_cl implements it), so it is wired as a weak extern rather than a
+   universal contract symbol - machines without it resolve NULL and decline
+   with the sticky G2D_ERR_NOT_SUPPORTED, keeping their libbsp untouched.
+   The back end maps each named pointer slot's physical base into the GPU
+   address space, patches the inline kernarg block, and launches with the
+   per-dispatch work-group and local sizes (the CUDA block shape varies per
+   launch, so it cannot live in the uploaded program). */
+extern int32_t bsp_cl_dispatch_karg(int32_t handle, const uint8_t* karg,
+		uint32_t karg_bytes, const uint32_t* ptr_offsets,
+		const uint32_t* ptr_sizes, uint32_t num_ptrs,
+		const uint32_t* wg_count, const uint32_t* local_size) __attribute__((weak));
+
+static int32_t g2dd_handle_cl_dispatch_karg(proto_t* in) {
+	g2d_cl_dispatch_karg_req_t req;
+	uint32_t offs[G2D_CL_KARG_MAX_PTRS];
+	uint32_t sizes[G2D_CL_KARG_MAX_PTRS];
+
+	if(bsp_cl_dispatch_karg == NULL)
+		return G2D_ERR_NOT_SUPPORTED;
+	if(in == NULL) {
+		klog("cl_dispatch_karg: null input\n");
+		return G2D_ERR_FAILED;
+	}
+	if(proto_read_to(in, &req, sizeof(req)) != sizeof(req)) {
+		klog("cl_dispatch_karg: short request size=%u expected=%u\n",
+				in->size, sizeof(req));
+		return -10;
+	}
+	if(req.num_ptrs > G2D_CL_KARG_MAX_PTRS)
+		return G2D_ERR_FAILED;
+	for(uint32_t i = 0; i < req.num_ptrs; i++) {
+		offs[i] = req.ptrs[i].offset;
+		sizes[i] = req.ptrs[i].size;
+	}
+	return bsp_cl_dispatch_karg(req.prog_handle, req.karg, G2D_CL_KARG_BYTES,
+			offs, sizes, req.num_ptrs, req.wg_count, req.local_size);
 }
 
 #ifdef BSP_CL_DEFERRED
@@ -2529,6 +2587,9 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 		break;
 	case G2D_DEV_CNTL_CL_DISPATCH_DEFER:
 		res = g2dd_handle_cl_dispatch(in, 1, from_pid);
+		break;
+	case G2D_DEV_CNTL_CL_DISPATCH_KARG:
+		res = g2dd_handle_cl_dispatch_karg(in);
 		break;
 	case G2D_DEV_CNTL_CL_FINISH:
 		res = g2dd_handle_cl_finish();

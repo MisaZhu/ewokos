@@ -76,6 +76,15 @@ typedef struct st_xwin {
 	void (*on_event)(struct st_xwin* xwin, xevent_t* ev);
 
 	struct st_xwin* reg_next; //process-wide registry link (xwin_open/xwin_close)
+
+	/*thread id currently inside xwin_repaint (holding painting_lock), -1 when
+	  none. A repaint requested from the paint-context on_resize callback must
+	  not re-enter the non-recursive painting_lock (self-deadlock); the wrapper
+	  defers it to the event loop via xwin_repaint_req instead.
+	  APPENDED AT THE END: inserting mid-struct shifts every field after it
+	  (notably the on_* callbacks) and silently breaks prebuilt libx++/widget++
+	  objects that were compiled against the old layout.*/
+	int32_t repaint_tid;
 } xwin_t;
 
 xwin_t*  xwin_open(x_t* xp, int32_t disp_index, int x, int y, int w, int h, const char* title, int style);

@@ -174,6 +174,11 @@ static void init_kernel_vm(void) {
     set_kernel_vm(_kernel_info.kernel_vm);
     //Use physical address of kernel virtual memory as the new virtual memory page dir table base.
     set_translation_table_base(V2P((ewokos_addr_t)_kernel_info.kernel_vm));
+    /* The boot page table mapped the image Strongly-ordered, where LDREX/STREX
+     * (mcore_lock) is undefined. The real page dir maps the kernel WB, so the
+     * kalloc spinlocks (first used by set_kernel_vm's map_page->kalloc1k) are
+     * only valid from here on. */
+    kalloc_locks_enable();
 
     /* This reserved region is outside the image's BSS.  In particular, the
      * fine-clock seqlock must start even; stale odd RAM would make every

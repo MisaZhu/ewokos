@@ -7,6 +7,7 @@
 #include <ewoksys/fsinfo.h>
 #include <string.h>
 #include <stdio.h>
+#include <unistd.h>
 
 namespace Ewok {
 
@@ -252,9 +253,10 @@ void WmPane::wmPick(ComboBox* box, int32_t index, void* arg) {
 void WmPane::selectWm(const char* name) {
 	if(name == NULL || name[0] == 0)
 		return;
-	/*persist + apply through the server conf: only the xwm key moves.
-	  The server loads the new WM's own theme pack and respawns it; the
-	  x theme selection stays untouched*/
+	/*persist + apply through the server conf: the xwm key moves and the
+	  server loads the new WM's own theme pack and respawns it. A same-named
+	  x theme pack follows the WM choice; the reverse never happens (the
+	  Appearance page leaves the xwm key untouched)*/
 	x_conf_info_t c;
 	if(!setupLoadConf(&c))
 		return;
@@ -265,6 +267,14 @@ void WmPane::selectWm(const char* name) {
 	}
 	memset(c.xwm, 0, sizeof(c.xwm));
 	strncpy(c.xwm, name, sizeof(c.xwm)-1);
+	/*if /usr/x/themes carries a pack named after the WM, select it too so
+	  the window colors/font match the new desktop in one switch*/
+	char tpath[FS_FULL_NAME_MAX];
+	snprintf(tpath, FS_FULL_NAME_MAX, "%s/%s/x/theme.json", X_THEME_ROOT, name);
+	if(access(tpath, F_OK) == 0) {
+		memset(c.theme, 0, sizeof(c.theme));
+		strncpy(c.theme, name, sizeof(c.theme)-1);
+	}
 	if(setupSaveConf(&c) != 0)
 		return;
 	wmCombo->setSelected(name);

@@ -12,10 +12,15 @@ on KUDA; `projects/PyTorch` brought a framework-level tensor API; with this
 port the *engine* around them — scheduling, paged attention blocks, an
 offline batch API and an OpenAI endpoint — runs on EwokOS. It inherits the
 torch subset's back-end-agnostic dispatch: verified on the QEMU `virt` CPU
-simulator today, while on boards the same code loads the KUDA BSP operator
+simulator, while on boards the same code loads the KUDA BSP operator
 image — the GA10B `ops.cubin` already covers every dispatched kernel, and
 Adreno 690's `ops.q8b` covers the LLM-shaped subset with per-op CPU
-fallback. Board runs of the serving stack are the next verification step.
+fallback. The serving stack has since run on real 8gen3 hardware through
+the SGLang subset's board verification ([34](34-sglang.md)) with the
+portable CPU-sim backend — and on AMD Strix Halo (Radeon 8060S, gfx1151)
+with BSP-linked board compute dispatching real GPU kernels through
+`TORCH_KUDA_IMAGE`, coexisting with the live GUI over the g2dd CL
+transport ([28.6](28-kuda.md)).
 
 ## 30.1 What was ported (and what was not)
 
@@ -78,6 +83,18 @@ KUDA exactly as in
   is a multiple of 256 stay as raw ggml super-blocks; `torch.linear`
   dispatches them to the KUDA `q4k_gemv`/`q6k_gemv` kernels (the same
   blocks `projects/llm` decodes with). Everything else dequantizes to fp32.
+  Both GGUF spellings of the attention output projection — llama.cpp's
+  standard `attn_output.weight` and the older `attn_o.weight` — map to
+  `self_attn.o_proj.weight`.
+- **Device-resident loading.** On KUDA devices the loader streams GGUF
+  tensors into device-only torch storages
+  ([29.2](29-pytorch.md)) in row chunks (`torch._kuda_alloc` +
+  `_kuda_upload_at`), so hundreds of MB of weights never pass through the
+  process heap; the KV cache and rope tables are allocated directly on
+  device (`zeros_device`). On the Strix Halo g2d backend that device
+  memory is the kernel's `sys_dma` pool ([28.6](28-kuda.md)), sized by
+  `kernel.conf contig_phy_range` — model capacity scales with device
+  memory, not with the heap.
 - **Serving concurrency.** The HTTP server holds a global lock **per
   engine step**, not per request: HTTP threads parse/serialize
   concurrently, but every `engine.step()` is serialized because the torch
@@ -108,15 +125,19 @@ OpenAI-compatible client at the guest's `http://HOST:8080/v1`.
 
 ## 30.4 Verification
 
-- **torch C selftest**: 83 known-value assertions including Q4_K/Q6_K
-  dequantize and quantized-linear CPU↔KUDA equivalence.
-- **vLLM host suite**: 67 unittest cases — paged block manager (CoW,
+- **torch C selftest**: 109 known-value assertions including Q4_K/Q6_K
+  dequantize, quantized-linear CPU↔KUDA equivalence and device-only
+  storage checks.
+- **vLLM host suite**: 82 unittest cases — paged block manager (CoW,
   prefix cache), continuous-batching scheduler, sampler, GGUF/HF/npz
-  loaders + tokenizers, Q4_K/Q6_K quantized linear and keep-quantized GGUF
+  loaders + tokenizers (including the `attn_output`/`attn_o` GGUF spelling
+  regression), Q4_K/Q6_K quantized linear and keep-quantized GGUF
   loading, gemma/gemma2/phi3 arch variants (trait configs, cross-format
-  weight identity, softcap/post-norm logits, chat templates), and
-  end-to-end generate on cpu and kuda against a pure-Python reference
-  forward.
+  weight identity, softcap/post-norm logits, chat templates), a
+  device-resident suite (chunked device upload, device quantized linear,
+  `zeros_device` KV/rope, device-to-device CoW block copies, ops on
+  device-only operands), and end-to-end generate on cpu and kuda against a
+  pure-Python reference forward.
 - **OpenAI protocol (host)**: `scripts/test_openai.sh` drives a real
   subprocess server — models, chat/completions non-stream + SSE, greedy
   determinism, stop strings, usage arithmetic, concurrent batching,
@@ -125,6 +146,11 @@ OpenAI-compatible client at the guest's `http://HOST:8080/v1`.
   23 OK, `/data/test/python` 119 OK. The OpenAI server is additionally
   verified host→guest over QEMU user-net hostfwd (`/v1/models`, chat
   non-stream, chat/completions SSE).
+- **Real GPU board (Strix Halo, gfx1151)**: a real ~800 MB Llama-3.2-1B
+  GGUF loads fully device-resident into `sys_dma` memory and greedy decode
+  matches the native Linux vLLM reference token-for-token; the python3
+  heap stays at 43 MB with the GUI live. The SGLang subset serves this
+  same engine over HTTP from the board ([34](34-sglang.md)).
 
 Guest loopback HTTP *clients* are limited by the EwokOS TCP stack (no
 `getsockname`, no ephemeral `bind(0)`, non-blocking send returns `EAGAIN`

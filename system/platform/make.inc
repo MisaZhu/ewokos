@@ -32,6 +32,9 @@ FINAL_DIR = build_$(ARCH)
 final:
 	@mkdir -p $(FINAL_DIR)
 	@cp -r $(BUILD_DIR)/rootfs/* $(FINAL_DIR)/
+# The projects usr tree (theme packs, fonts, filetypes) is staged into the
+# rootfs by projs_build / the clean-projs branch only: a plain system build
+# without `make projs` must not ship it.
 	@rm -fr $(BUILD_DIR)/rootfs
 # Permission normalization: init runs the boot profiles as uid 'sys' once a
 # cap policy is present, so every packed file must be other-readable and
@@ -90,10 +93,11 @@ ifeq ($(CLEAN_PROJS_ONLY),)
 	$(MAKE) HW=$(HW) projs_build PROJS_SEL="$$goals"
 else
 	@:
-	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
-	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
-	mkdir -p $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/data/books
-	cp $(EWOKOS_ROOT_DIR)/docs/papers/* $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/data/books/
+	mkdir -p $(BUILD_DIR)/rootfs
+	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(BUILD_DIR)/rootfs/
+	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(BUILD_DIR)/rootfs/
+	mkdir -p $(BUILD_DIR)/rootfs/data/books
+	cp $(EWOKOS_ROOT_DIR)/docs/papers/* $(BUILD_DIR)/rootfs/data/books/
 	@$(MAKE) final
 endif
 
@@ -104,10 +108,11 @@ endif
 .PHONY: projs_build
 projs_build:
 	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects PROJS_NOSEL=1 $(PROJS_SEL)
-	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
-	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/
-	mkdir -p $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/data/books
-	cp $(EWOKOS_ROOT_DIR)/docs/papers/* $(EWOKOS_ROOT_DIR)/system/build_$(ARCH)/$(HW)/rootfs/data/books/
+	mkdir -p $(BUILD_DIR)/rootfs
+	cp -r $(EWOKOS_ROOT_DIR)/projects/usr $(BUILD_DIR)/rootfs/
+	cp -r $(EWOKOS_ROOT_DIR)/projects/data $(BUILD_DIR)/rootfs/
+	mkdir -p $(BUILD_DIR)/rootfs/data/books
+	cp $(EWOKOS_ROOT_DIR)/docs/papers/* $(BUILD_DIR)/rootfs/data/books/
 	@$(MAKE) final
 
 # Projects-only clean, driven from the machine clean recipe.  PROJ_CLEAN_DIRS

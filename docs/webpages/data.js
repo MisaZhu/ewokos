@@ -7,12 +7,13 @@ window.KUDA_MAP = {
   repo: "MisaZhu/ewokos",
   updated: "2026-12",
 
-  /* top navigation: hash routes #/screenshots, #/hardware, #/kuda, #/related;
+  /* Top navigation uses hash routes. Articles are listed under updates.items;
      the cover (#/home) is reached by clicking the EWOKOS brand, not a tab */
   nav: [
     { id: "screenshots", label: "Screenshots" },
     { id: "hardware", label: "Real Hardware" },
     { id: "kuda", label: "KUDA Platform Map" },
+    { id: "updates", label: "Updates" },
     { id: "related", label: "Related Projects" }
   ],
 
@@ -21,7 +22,7 @@ window.KUDA_MAP = {
     title: "A microkernel OS, from boot log to GPU compute",
     lines: [
       "Written from scratch: kernel, user-space services, native libc and an X-like desktop.",
-      "Pick an entry — the running system, the boards it runs on, the CUDA-compatible compute story, or the projects around it."
+      "Explore the running system, real hardware, the CUDA-compatible platform, related projects and the latest updates."
     ],
     entries: [
       {
@@ -55,7 +56,34 @@ window.KUDA_MAP = {
         name: "Third-party & Related Projects",
         desc: "Open-source projects built on or around EwokOS, each in its own repository: framework ports, ready-to-boot images and more — what they are and where to find them.",
         image: "images/related/ewokos-desktop-ui.png",
-        foot: "3 projects · Qt port / VM images / desktop"
+        foot: "4 projects · Qt port / VM images / desktop / Wayland"
+      },
+      {
+        view: "updates",
+        kicker: "ENTRY 05 · PROJECT NEWS",
+        name: "Updates",
+        desc: "Follow EwokOS development through engineering notes, hardware reports and benchmarks.",
+        image: "images/shots/desktop.jpg",
+        foot: "EwokOS project updates"
+      }
+    ]
+  },
+
+  updates: {
+    eyebrow: "EWOKOS · PROJECT NEWS",
+    title: "Updates",
+    lines: ["Engineering notes, hardware reports and benchmarks from the EwokOS project."],
+    /* Prepend new articles here. Keep id stable for #/id links.
+       Dates use YYYY-MM or YYYY-MM-DD. The preview image is optional. */
+    items: [
+      {
+        id: "kuda-amd",
+        href: "kuda-amd.html",
+        date: "2026-12",
+        name: "KUDA on AMD",
+        title: "No ROCm. No Linux. The entire CUDA-compatible edge inference chain on an AMD chip.",
+        summary: "Kudacc and KUDA run Llama-3.2-1B on the Radeon 8060S at 247.29 tokens per second after warm-up.",
+        image: "images/kuda-amd-layers.svg"
       }
     ]
   },
@@ -154,6 +182,21 @@ window.KUDA_MAP = {
           "xdeskd exposes desk surfaces as X shared memory, so unmodified EwokOS X applications run natively on deskd"
         ],
         foot: "C11 / Rust / TSX · builds against a read-only EwokOS SDK"
+      },
+      {
+        name: "Ewok Wayland Desktop",
+        url: "https://github.com/itmuse/EwokOS/tree/feature/wayland",
+        image: "images/related/ewokos-wayland.jpg",
+        tag: "COMMUNITY · NATIVE WAYLAND",
+        by: "itmuse · community-maintained",
+        desc: "A native Wayland desktop on the feature/wayland branch of the EwokOS tree: a real Wayland compositor (ewwayd), the ewwl client library and a complete shell with launcher, workspaces, dock, control centre, settings and daily apps. Runs without an X server or Linux userspace, on the unmodified EwokOS kernel.",
+        points: [
+          "ewwayd speaks the standard Wayland wire protocol (wl_compositor, wl_shm, xdg_wm_base, wl_seat, ...) plus EwokOS desktop extensions — exercised by an upstream libwayland-client 1.23.1 conformance probe",
+          "CPU software composition with damage tracking, snapshot reuse and per-output 100% / 150% / 200% scaling; drives displayd directly, no xserverd or /dev/x",
+          "Full shell: dynamic workspaces with floating / tiled / scrolling layouts, overview, notifications, themes, lock screen, Pinyin IME and touch gestures",
+          "NSH/TSX apps run alongside native apps through wlnsh; boots straight into a Wayland session on QEMU AArch64"
+        ],
+        foot: "C · kernel unmodified · full guide in docs/wayland"
       }
     ],
     note: "Third-party projects are maintained by their own authors in their own repositories; check each project for its license, status and support."
@@ -226,7 +269,8 @@ window.KUDA_MAP = {
       image: "images/ryzen-ai.png",
       kuda:   { supported: true, text: "BSP: gfx1151 compute channel" },
       kudacc: { supported: true, text: "backend amdgpu -> ops.gfx1151" },
-      measured: "Llama-3.2-1B Q4_K_M decode 81.5 tok/s (fused Q4K, 1 GiB GART); kuda_op_check all PASS."
+      measured: "Llama-3.2-1B Q4_K_M decode 81.5 tok/s (fused Q4K, 1 GiB GART); kuda_op_check all PASS. SGLang serves a device-resident 1B GGUF over HTTP with the GUI live (sys_dma device memory, 43 MB python heap).",
+      article: "kuda-amd"
     }
   ],
 
@@ -249,7 +293,7 @@ window.KUDA_MAP = {
       { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the six BSPs.",       foot: "the floor everything else stands on" },
       { path: "projects/kudacc", name: "kudacc",  desc: "Retargetable CUDA compiler: one .cu to five images, packed into kfatbin.",            foot: "nv · qc · v3d · rv · amdgpu" },
       { path: "projects/llm",    name: "llm",     desc: "Hand-written GGUF inference; CLI plus llm_server with an OpenAI-compatible API.",     foot: "10 arch traits: llama / qwen / gemma / phi3 families" },
-      { path: "projects/PyTorch",name: "PyTorch", desc: "A torch subset: tensors, matmul, norms, nn; device \"kuda\" (\"cuda\" aliases it).",  foot: "q4_k / q6_k weights via KUDA GEMV" },
+      { path: "projects/PyTorch",name: "PyTorch", desc: "A torch subset: tensors, matmul, norms, nn; device \"kuda\" (\"cuda\" aliases it).",  foot: "q4_k / q6_k weights via KUDA GEMV · device-only storages for device-resident models" },
       { path: "projects/vLLM",   name: "vLLM",    desc: "A serving subset: continuous batching, paged KV, prefix cache, OpenAI HTTP server.",  foot: "7 dense archs (llama → gemma2 / phi3) on the torch subset" },
       { path: "projects/SGLang", name: "SGLang",  desc: "RadixAttention serving: page-granular radix KV cache, cache-aware LPM scheduler, native /generate + OpenAI routes.", foot: "pure Python importing vLLM — no C module of its own" }
     ]
