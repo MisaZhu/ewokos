@@ -344,6 +344,10 @@ A healthy start prints `kuda: g2d probe rc=0 version=690` → `llm: device 0: Ad
 
 > `KUDA_BENCH_FILTER` matches shape names by substring: `attention` skips every regular bench shape,
 > so the bandwidth table silently disappears.
+>
+> Re-verified on Q8B on 2026-12-26 after the same round of fixes (vfs/vfsd/sdfsd/shell
+> redirection): the PyTorch subset suite and the SGLang suite (cpu↔kuda included) both pass
+> (see wiki chapters [29](../wiki/29-pytorch.md) and [34](../wiki/34-sglang.md)).
 
 ### 5.2 Three-model decode (ctx512, greedy temp 0, Gemma `LLM_Q4F=2`, token ids identical throughout)
 

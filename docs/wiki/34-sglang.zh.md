@@ -158,7 +158,9 @@ python3 -m sglang.launch_server --model-path MODEL --host 0.0.0.0 --port 30000
   `Ran 39 tests ... OK`（0.961s），vLLM 客端套件 `Ran 67 tests ... OK`
   （5.5s），宿主→真机 HTTP 16/16 项通过，含页粒度 radix 复用
   （90 token 提示 `cached_tokens=80`）、超上下文提示干净返回 400、
-  累积式 SSE。
+  累积式 SSE。2026-12-26 在 vfs/vfsd/sdfsd/shell 修复后复测通过：
+  `/data/test/sglang/run_all.py` 39 用例（含 cpu↔kuda 等价）全过，
+  torch 子集套件同步通过（[29](29-pytorch.zh.md)）。
 - **真实 GPU 真机（Strix Halo，Radeon 8060S gfx1151）**：同样 39 用例
   跑在*真实 GPU* 上 —— `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151`，
   BSP 链接的 `_torch.so` 其 KUDA 后端搭乘 g2dd CL 通道

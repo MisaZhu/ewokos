@@ -11,7 +11,7 @@ operator set served hand-written LLM decode loops (`projects/llm`); with this
 port, ordinary `torch` Python code — tensors, `nn.Module`, `state_dict`,
 `torch.save`/`torch.load` — runs unchanged on EwokOS. The dispatch is
 back-end agnostic: on BSP-less machines (like QEMU `virt`, where the subset
-is verified today) it loads the built-in CPU-simulator operator image; on
+runs on the CPU simulator) it loads the built-in CPU-simulator operator image; on
 boards it loads the BSP image via `TORCH_KUDA_IMAGE` — the GA10B
 `ops.cubin` already carries every kernel the subset dispatches, and Adreno
 690's `ops.q8b` carries the LLM-shaped subset with the documented per-op
@@ -118,6 +118,11 @@ outputs against a hand-computed pure-Python reference (tolerance 1e-4).
   (factories, indexing, reductions, nn round-trips, npz I/O, cpu↔kuda
   equivalence) — green on the host shim and on the QEMU `virt` guest.
 - **Demo**: the MLP example passes on both `cpu` and `kuda` devices.
+- **Real board (8gen3, Adreno 690)**: the 23-case guest suite
+  (`/data/test/pytorch/run_all.py`) passed in-process on a board running
+  the torch/vLLM stack with the portable CPU-sim backend (cpu↔kuda
+  equivalence included); re-verified on 2026-12-26 together with the
+  SGLang suite after the vfs/vfsd/sdfsd/shell fixes ([34](34-sglang.md)).
 - **Real GPU board (Strix Halo, gfx1151)**: with
   `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151`, `matmul` dispatches to the
   Radeon 8060S through g2dd's CL transport and returns exact results

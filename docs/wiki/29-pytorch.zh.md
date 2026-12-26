@@ -10,7 +10,7 @@
 LLM decode 循环（`projects/llm`）；而这次移植之后，普通的 `torch` Python
 代码 —— tensor、`nn.Module`、`state_dict`、`torch.save`/`torch.load` ——
 可以原样在 EwokOS 上运行。dispatch 与后端无关：在没有 BSP 的机器（如
-QEMU `virt`，本子集目前在此验证）上加载内置的 CPU 模拟器算子镜像；在板卡上
+QEMU `virt`，本子集在 CPU 模拟器上验证）上加载内置的 CPU 模拟器算子镜像；在板卡上
 经 `TORCH_KUDA_IMAGE` 加载 BSP 镜像 —— GA10B 的 `ops.cubin` 已覆盖子集
 dispatch 的全部 kernel，Adreno 690 的 `ops.q8b` 覆盖 LLM 形态的算子子集，
 其余按文档化契约逐算子回退 CPU。torch/vLLM 栈已随 SGLang 子集的上板
@@ -108,6 +108,11 @@ python3 /lib/python3.12/site-packages/torch/examples/mlp.py    # 固定权重 ML
   （工厂、索引、归约、nn 往返、npz I/O、cpu↔kuda 等价）—— 宿主 shim 与
   QEMU `virt` guest 均全绿。
 - **Demo**：MLP 示例在 `cpu` 与 `kuda` 两个 device 上均 PASS。
+- **真机（8gen3，Adreno 690）**：在已运行 torch/vLLM 栈、使用可移植
+  CPU 模拟后端的真机上，23 用例客端套件
+  （`/data/test/pytorch/run_all.py`）进程内全过（含 cpu↔kuda 等价）；
+  2026-12-26 随 vfs/vfsd/sdfsd/shell 修复后与 SGLang 套件一同复测通过
+  （[34](34-sglang.zh.md)）。
 - **真实 GPU 真机（Strix Halo，gfx1151）**：设置
   `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151` 后，`matmul` 经 g2dd CL
   通道派发到 Radeon 8060S 并返回精确结果（ones(256)² = 256；arange(4)²

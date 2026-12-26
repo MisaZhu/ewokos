@@ -320,7 +320,9 @@ export LLM_SPEC_AB=off,lk2,lk3
 | `ops.q8b` | 42 核 / 210440 B / md5 `ac54ebe3`（2026-12-26；旧：38 核 / 199268 B / `0fcb77ea`） |
 | attention microbench（`KUDA_BENCH_FILTER=attention`） | plen 30/128/512/1203/2048 → 0.0191 / 0.0408 / 0.1323 / 0.2987 / 0.4951 ms/iter |
 
-> `KUDA_BENCH_FILTER` 按形状名子串过滤：填 `attention` 会把常规 bench 的形状全跳过、带宽表静默消失。
+> `KUDA_BENCH_FILTER` 按形状名子串过滤：填 `attention` 会把常 规 bench 的形状全跳过、带宽表静默消失。
+>
+> 2026-12-26 同批修复（vfs/vfsd/sdfsd/shell 重定向）后在 Q8B 上复测：PyTorch 子集套件与 SGLang 套件（含 cpu↔kuda 等价）均全绿（见 [wiki 29 章](../wiki/29-pytorch.zh.md)、[34 章](../wiki/34-sglang.zh.md)）。
 
 ### 5.2 三模型 decode（ctx512，贪心 temp 0，gemma `LLM_Q4F=2`，id 全部逐位一致）
 

@@ -186,7 +186,9 @@ or use the native `/generate` route.
   vLLM guest suite `Ran 67 tests ... OK` (5.5 s), and 16/16 host→board
   HTTP checks including page-granular radix reuse (`cached_tokens=80`
   on a 90-token prompt), a clean 400 for over-context prompts, and
-  cumulative SSE.
+  cumulative SSE. Re-verified on 2026-12-26 after the vfs/vfsd/sdfsd/shell
+  fixes: `/data/test/sglang/run_all.py` passes again (39 cases, cpu↔kuda
+  included), alongside the torch subset suite ([29](29-pytorch.md)).
 - **Real GPU board (Strix Halo, Radeon 8060S gfx1151)**: the same 39
   cases ran on the *actual GPU* — `TORCH_KUDA_IMAGE=/lib/kuda/ops.gfx1151`
   with a BSP-linked `_torch.so` whose KUDA backend rides g2dd's CL
