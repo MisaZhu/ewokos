@@ -312,8 +312,18 @@ spill 尺寸），以及纯 compute 的 QPU 程序 blob。镜像由 **kudacc 自
 （`kudacc --target raspi5`，见 [31.2](31-kudacc.zh.md)）：同一份
 `ops/*.cu` 源码，经共享 `pglcompiler` 前端与本机的 `v3dcompiler`
 （NIR → V3D 7.1 QPU）。超出 V3D CL 子集的 kernel（共享内存、warp shuffle、
->4 个指针、>256 线程）在编译期带明确提示被略去——出货镜像含 39 个 kernel
-（37 核基础集，加上两个 q6k pad 布局整字加载孪生核 `q6k_gemvw`/`q6k_roww`）。
+>4 个指针、>256 线程）在编译期带明确提示被略去——当前 ops 源码略去 19 核，
+出货镜像含 55 个 kernel（含两个 q6k pad 布局整字加载孪生核
+`q6k_gemvw`/`q6k_roww`，以及下文无共享内存的 `argmax_f32_parts`）。
+
+**无共享内存的设备端 argmax。** 经典 `argmax_f32` 的归约依赖共享内存，
+在 V3D 上被略去；`#ifdef KUDACC_V3D` 孪生核 `argmax_f32_parts`
+（`__launch_bounds__(256)`，无共享内存）让 1024 个线程跨步扫描 logits，
+各自经局部 union bitcast（kudacc 无 `__float_as_int` 内建）写出一对
+`(值比特, 索引)`；llm 引擎在 `argmax_f32` 缺失时别名到该核，并在 host 以相同
+的 NaN/平局规则归约这 1024 对。加载到 argmax 核后贪心解码留在设备端
+（`gpu_greedy`），MTP 投机起草随之开启；仅有 host 贪心解码的平台，其 llm
+selftest 会跳过 MTP 起草与 MTP 检查点检查，而不是报失败。
 
 **发射：同步，带 grid 折叠。** 与 Adreno 的延迟 ring 不同，V3D CSD 引擎
 是同步提交/等待引擎——每次 `g2d_cl_dispatch` 都跑到底，且本机的 `bsp_cl`
@@ -341,7 +351,10 @@ graph 回调已填充：回放走同一条 `v3d_launch` dispatch
 ——含 q6k pad 整字加载孪生核的 15 个差分用例（结尾
 `RASPI5 V3D KUDA vec_add PASS`），`/bin/kuda_graph` 打印
 `RASPI5_V3D_GRAPH_OK`，`projects/llm` 已在同一镜像上跑 GGUF 推理：
-`llm --selftest` 在 14 个模型家族上 **0 FAIL / 504 PASS**。引擎在上传时把
+14 家族基线为 **0 FAIL / 504 PASS**；加入无共享内存的 `argmax_f32_parts` 孪生核后
+（55 核镜像，218844 B，md5 `8c409ba4…`），贪心解码留在设备端、MTP 投机起草开启——
+2026-12-26 复测子集 **432/0**（`qwen35`）与 **700/0**（`llama,gemma4,qwen3`，子串
+同时选中 qwen35），起草/验证与 MTP 检查点步骤全绿。引擎在上传时把
 Q6_K 权重重排为 212 字节 4 对齐块布局（`LLM_Q6PAD=0` 可回退），q6k 整字
 加载核因此流式达 **1.06 GB/s，对逐字节的 0.43**——小合成模型解码在重排后
 约 15.5 tok/s，多核 CSD 发射窗口（`csdsgid`，默认开启）后约 **18.6 tok/s**，
@@ -432,7 +445,7 @@ make -C hardwares/raspi5/system/libs/kuda ARCH=aarch64 HW=raspi5 test
 # 板上（g2dd 已运行，V3D 7.1）：
 kuda_vec_add /lib/kuda/ops.v3d            # 正确性 + 性能 harness
 kuda_graph                                # 打印 RASPI5_V3D_GRAPH_OK
-llm --selftest /lib/kuda/ops.v3d          # 14 家族 GPU vs double 门禁
+llm --selftest /lib/kuda/ops.v3d          # GPU vs double 门禁（含 qwen35/qwen4exp）
 ```
 
 该层的第一个框架级消费者是 PyTorch 兼容推理子集（`projects/PyTorch`）：

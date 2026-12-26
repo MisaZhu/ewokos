@@ -28,12 +28,15 @@
 > baseline (pp −0.1%, tg +0.6%; §31.7). The V3D backend (`kudacc-v3d`,
 > `--target raspi5`) compiles the subset that fits the V3D CSD CL route
 > (≤4 SSBO pointers, no shared memory, no shuffle, ≤256 threads) into a
-> 39-kernel `ops.v3d` image that is **board-verified on raspi5**: the
-> on-board correctness suite passes, `llm --selftest` is 0 FAIL / 504 PASS
-> across 14 model families, and quantized LLM decoding runs on the compiled
-> image at ~23.4 tok/s on the small synthetic model after the q6k pad
-> repack, multi-core CSD issuance and the word-index fix + attention
-> online softmax (§31.7). The RV64+RVV backend (`kudacc-rv`,
+> 55-kernel `ops.v3d` image (19 kernels omitted; including the
+> no-shared-memory `argmax_f32_parts` twin that keeps greedy argmax on device
+> and enables MTP speculative drafting) that is **board-verified on raspi5**:
+> the on-board correctness suite passes, the 14-family baseline selftest was
+> 0 FAIL / 504 PASS and the 2026-12-26 re-tested subsets pass with 0 FAIL
+> (qwen35 432 PASS; llama+gemma4+qwen3 700 PASS), and quantized LLM decoding
+> runs on the compiled image at ~23.4 tok/s on the small synthetic model
+> after the q6k pad repack, multi-core CSD issuance and the word-index fix +
+> attention online softmax (§31.7). The RV64+RVV backend (`kudacc-rv`,
 > `--target riscv64|spacemit.k3`) is QEMU-verified end to end (built-in ops
 > plus 57 custom CUDA kernels at VLEN=1024 and VLEN=256) and board-verified
 > on the SpacemiT K3 by `k3_rvk_check`, with GGUF LLM inference running on
@@ -206,7 +209,15 @@ Two things are genuinely V3D-specific:
   are **omitted with an explicit notice — never silently miscompiled**;
   consumers guard the NULL function handle. Every emitted kernel runs on
   the GPU; this is not a CPU downgrade. `verify_v3d` cross-checks both
-  directions of the policy against the sidecar.
+  directions of the policy against the sidecar. The kernel set fills this
+  gap where it matters: classic `argmax_f32` is omitted (its reduction uses
+  shared memory), so `argmax_f32.cu` adds a `#ifdef KUDACC_V3D` twin
+  `argmax_f32_parts` (`__launch_bounds__(256)`, no shared memory) in which
+  1024 threads stride over the logits and each write a `(value bits, index)`
+  pair via a local union bitcast (kudacc has no `__float_as_int` builtin);
+  the llm engine aliases it when `argmax_f32` is absent and reduces the
+  1024 pairs on the host with the same NaN/tie rules — keeping greedy
+  decode on device and enabling MTP speculative drafting.
 - **No gridDim NIR rewrite.** The CSD QUNIFORM interpreter has no
   num-workgroups / workgroup-size slot, so `u_gdim*`/`u_bdim*` stay ordinary
   uniforms: the record carries their reflected dword offsets (`0xffff` for
@@ -482,16 +493,21 @@ the rootfs** — do not look for it there.
   and every in-subset sidecar kernel is present in the image.
 - `--target all` produces one `ops.kfatbin` carrying every built entry.
 - **The V3D path is board-verified on raspi5** (2026-12-16 measurements,
-  full log in the
-  [raspi5 benchmark guide](../benchmark/raspi5-kuda-step-by-step.md)):
-  the 39-kernel `ops.v3d` passes `/bin/kuda_vec_add` (independent CPU
-  references incl. the q6k pad word-load twins, `RASPI5 V3D KUDA vec_add
-  PASS`) and `/bin/kuda_graph` (`RASPI5_V3D_GRAPH_OK`); `llm --selftest` is
-  **0 FAIL / 504 PASS** across 14 model families (quantized logits max_diff
-  ≲ 1e-3 against a double reference, tol 2e-3); streaming `vec_add` measures
-  ~11.1 GB/s with multi-core CSD issuance (`csdsgid`); a small synthetic model
-  decodes at **~23.4 tok/s** (prefill ~39.1 tok/s) after the q6k pad repack,
-  multi-core issuance and the word-index fix + attention online softmax below.
+  refreshed 2026-12-26; full log in the
+  [raspi5 benchmark guide](../benchmark/raspi5-kuda-step-by-step.md)): the
+  current 55-kernel `ops.v3d` (19 omitted, 218844 B, md5 `8c409ba4…`, adding
+  the no-shared-memory `argmax_f32_parts` twin) passes the on-board suite;
+  the 2026-12-26 re-tested subsets pass `llm --selftest` with **qwen35 432
+  PASS / 0 FAIL** and **llama+gemma4+qwen3 700 PASS / 0 FAIL** with MTP
+  speculative drafting active, while the 39-kernel 2026-12-16 baseline
+  passed `/bin/kuda_vec_add` (independent CPU references incl. the q6k pad
+  word-load twins, `RASPI5 V3D KUDA vec_add PASS`), `/bin/kuda_graph`
+  (`RASPI5_V3D_GRAPH_OK`) and `llm --selftest` **0 FAIL / 504 PASS** across
+  14 model families (quantized logits max_diff ≲ 1e-3 against a double
+  reference, tol 2e-3); streaming `vec_add` measures ~11.1 GB/s with
+  multi-core CSD issuance (`csdsgid`); a small synthetic model decodes at
+  **~23.4 tok/s** (prefill ~39.1 tok/s) after the q6k pad repack, multi-core
+  issuance and the word-index fix + attention online softmax below.
 - **The Adreno path is board-signed-off on 8gen3** (2026-12-17
   measurements, see the
   [q8b benchmark guide §5.4](../benchmark/q8b-kuda-step-by-step.md)):

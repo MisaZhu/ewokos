@@ -21,10 +21,12 @@
 > 基线逐位一致，合成模型 pp/tg 与手写基线持平（pp −0.1%、tg +0.6%；
 > §31.7）。V3D 后端
 > （`kudacc-v3d`，`--target raspi5`）把适配 V3D CSD CL 路径的子集
-> （≤4 个 SSBO 指针、无共享内存、无 shuffle、≤256 线程）编译成 39 kernel
-> 的 `ops.v3d` 镜像，并**已在 raspi5 上板级验证**：板上正确性套件通过，
-> `llm --selftest` 在 14 个模型家族上 0 FAIL / 504 PASS，量化 LLM 解码
-> 已跑在编译产物上，q6k pad 重排、多核 CSD 发射与字索引修复 + attention
+> （≤4 个 SSBO 指针、无共享内存、无 shuffle、≤256 线程）编译成 55 kernel
+> 的 `ops.v3d` 镜像（略去 19 核，含无共享内存的 `argmax_f32_parts` 孪生核，
+> 让贪心 argmax 留在设备端并开启 MTP 投机起草），并**已在 raspi5 上板级验证**：
+> 板上正确性套件通过，14 家族基线 selftest 为 0 FAIL / 504 PASS，2026-12-26
+> 复测子集均 0 FAIL（qwen35 432 PASS；llama+gemma4+qwen3 700 PASS），量化 LLM
+> 解码已跑在编译产物上，q6k pad 重排、多核 CSD 发射与字索引修复 + attention
 > 在线 softmax 后小合成模型约 23.4 tok/s
 > （§31.7）。RV64+RVV 后端
 > （`kudacc-rv`，`--target riscv64|spacemit.k3`）已经 QEMU 端到端验证
@@ -185,7 +187,13 @@ ABI v5 携带 `hw_caps`：镜像在加载时探测 IME2 支持，因此新 `.kfa
   workgroup 上限 256 线程。子集之外的 kernel（共享/屏障、shuffle 仿真、
   >4 指针、>256 线程）**带明确提示被略去——绝不悄悄误编译**；消费方
   对 NULL 函数句柄设防。每个发射出的 kernel 都跑在 GPU 上；这不是 CPU
-  降级。`verify_v3d` 把该策略与旁车双向交叉核对。
+  降级。`verify_v3d` 把该策略与旁车双向交叉核对。算子集在要紧处补上了
+  缺口：经典 `argmax_f32` 依赖共享内存归约而被略去，`argmax_f32.cu` 因此
+  加了 `#ifdef KUDACC_V3D` 孪生核 `argmax_f32_parts`（`__launch_bounds__(256)`，
+  无共享内存）：1024 个线程跨步扫描 logits，各自经局部 union bitcast
+  （kudacc 无 `__float_as_int` 内建）写出一对 `(值比特, 索引)`；llm 引擎在
+  `argmax_f32` 缺失时别名到该核，并在 host 以相同的 NaN/平局规则归约这
+  1024 对——贪心解码得以留在设备端，MTP 投机起草随之开启。
 - **不做 gridDim NIR 重写。** CSD 的 QUNIFORM 解释器没有
   num-workgroups / workgroup-size 槽位，所以 `u_gdim*`/`u_bdim*` 保留为
   普通 uniform：记录携带它们反射出的 dword 偏移（被死代码消除的分量记
@@ -433,11 +441,16 @@ kudacc 在**宿主**（macOS/Linux）上构建并运行。它被刻意排除在
   v3d_module_parse`），并在给定旁车时双向交叉核对 V3D 子集策略：每条
   记录都能在旁车里解析，每个在子集内的旁车 kernel 都在镜像里。
 - `--target all` 产出一个携带所有已构建条目的 `ops.kfatbin`。
-- **V3D 路径已在 raspi5 上板级验证**（2026-12-16 实测，完整日志见
-  [raspi5 基准指南](../benchmark/raspi5-kuda-step-by-step.zh.md)）：
-  39 kernel 的 `ops.v3d` 通过 `/bin/kuda_vec_add`（独立 CPU 参照，含
-  q6k pad 整字加载孪生核，`RASPI5 V3D KUDA vec_add PASS`）与
-  `/bin/kuda_graph`（`RASPI5_V3D_GRAPH_OK`）；`llm --selftest` 在
+- **V3D 路径已在 raspi5 上板级验证**（2026-12-16 实测，2026-12-26 刷新；
+  完整日志见
+  [raspi5 基准指南](../benchmark/raspi5-kuda-step-by-step.zh.md)）：当前
+  55 核 `ops.v3d`（略去 19 核，218844 B，md5 `8c409ba4…`，新增无共享内存的
+  `argmax_f32_parts` 孪生核）通过板上套件；2026-12-26 复测子集 `llm --selftest`
+  为 **qwen35 432 PASS / 0 FAIL** 与 **llama+gemma4+qwen3 700 PASS / 0 FAIL**，
+  MTP 投机起草已启用；而 39 核的 2026-12-16 基线通过 `/bin/kuda_vec_add`
+  （独立 CPU 参照，含 q6k pad 整字加载孪生核，
+  `RASPI5 V3D KUDA vec_add PASS`）与 `/bin/kuda_graph`
+  （`RASPI5_V3D_GRAPH_OK`），`llm --selftest` 在
   14 个模型家族上 **0 FAIL / 504 PASS**（量化 logits 对 double 参照
   max_diff ≲ 1e-3，容差 2e-3）；流式 `vec_add` 多核 CSD 发射（`csdsgid`）
   实测约 11.1 GB/s；小型合成模型在下述 q6k pad 重排、多核发射与

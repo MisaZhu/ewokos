@@ -294,7 +294,7 @@ devcmd /dev/g2d csdsgid 0            # A/B fallback; the next dispatch picks it 
 
 ---
 
-## 5. Expected results (measured 2026-12-16; 2026-12-17 refresh in §5.7, multi-core dispatch in §5.8, compiler fix + attention online softmax in §5.9)
+## 5. Expected results (measured 2026-12-16; 2026-12-17 refresh in §5.7, multi-core dispatch in §5.8, compiler fix + attention online softmax in §5.9, device argmax + MTP drafting in §5.10)
 
 ### 5.1 Platform state and correctness
 
@@ -305,6 +305,12 @@ devcmd /dev/g2d csdsgid 0            # A/B fallback; the next dispatch picks it 
 | `ops.v3d` (deployed) | **39 kernels / 153348 B / md5 `182935e0…`** (12-17 compiler fix + attention online softmax, §5.9); previous pad image 165436 B / md5 `3884187b…` (12-16); latest-kudacc re-measurement image md5 `911f3f42…` (§5.7) |
 | `llm` | 715944 B / md5 `373f98fa…` (12-16); 12-17 build 719880 B / md5 `e0bfe491…` |
 | `kuda_vec_add` | 319112 B / md5 `99f6cc7a…` (12-16); 12-17 build md5 `b982aeac…` (same size) |
+
+> **2026-12-26 refresh (§5.10):** the deployed `ops.v3d` is now 55 kernels (19 omitted) /
+> 218844 B / md5 `8c409ba4…`, carrying the no-shared-memory `argmax_f32_parts` twin; the llm
+> selftest also covers qwen35 / qwen4exp. Re-tested subsets after the argmax fix: `LLM_ONLY=qwen35`
+> **432 passed / 0 failed**, `LLM_ONLY=llama,gemma4,qwen3` (substring also matches qwen35) **700
+> passed / 0 failed** — MTP speculative drafting actually drafts and verifies now.
 
 > The trailing `gemma4` synthetic in `--selftest` can print `device alloc failed … rc=2` on a
 > fragmented GPU-physical region (8.5); that is an allocation failure, **not** a kernel correctness
@@ -593,6 +599,48 @@ GPU pool limit, dispatch-disjoint). **Deployed**: canonical `/lib/kuda/ops.v3d` 
 `q6k_gemv` (`f834108d`), so a HEAD-source image is name-incompatible with the engine
 (`kuModuleGetFunction … named item not found`). The shipped image is therefore built from the
 pre-rename source snapshot; reconciling the kernel names with the engine contract is pending.
+
+---
+
+### 5.10 V3D device argmax twin + MTP drafting enabled (2026-12-26)
+
+Without a device argmax kernel the llm engine kept greedy decode on the host
+(`gpu_greedy = 0`) and never drafted in MTP speculative decoding: the full
+`--selftest` run before this fix ended **1528 passed / 10 failed**, and all 10
+failures were MTP drafting (0 drafted) or MTP checkpoint checks that assume
+drafting. The classic `argmax_f32` reduces via shared memory, which the V3D
+subset gate declines, so `ops.v3d` had omitted it.
+
+**Fix.** `argmax_f32.cu` gained a `#ifdef KUDACC_V3D` twin `argmax_f32_parts`:
+`__launch_bounds__(256)`, no shared memory (4 workgroups × 256 = 1024 threads for
+the 1024-thread dispatch), a 1024-thread stride over the logits, and one
+`(value bits, index)` pair written per thread through a local union bitcast
+(kudacc has no `__float_as_int` builtin). The llm engine looks up
+`argmax_f32_parts`, aliases `f_argmax` to it when classic `argmax_f32` is absent
+(`argmax_parts = 1`), sizes the greedy rows for 2×1024 ints and reduces the 1024
+pairs on the host with the same NaN/tie rules; with a device argmax loaded,
+`gpu_greedy = 1` and MTP speculative drafting turn on. `llm_has_device_argmax()`
+also makes the selftest skip the MTP-drafting and MTP-checkpoint checks on
+platforms whose greedy decode is host-only (e.g. `LLM_HOST_ARGMAX=1`), instead
+of reporting false failures.
+
+**Artifacts.** `ops.v3d` = **55 kernels (19 omitted) / 218844 B / md5
+`8c409ba43b5c3bba97d73862ae7a8a05`**; `llm` = 748784 B / md5
+`2ebd882583f247f6d549dce7ff033291`; deployed to `/lib/kuda/ops.v3d` and
+`/home/root/llm_v3d` (old copies saved as `/home/root/ops_v3d.bak` and
+`/home/root/llm_v3d.bak`; both md5s verified on device).
+
+**Board verification (raspi5, 2026-12-26).**
+
+| Run | Result |
+|---|---|
+| `LLM_ONLY=qwen35 /home/root/llm_argmax --selftest /home/root/ops_argmax.v3d` | **432 passed / 0 failed**; MTP drafting ran (`mtp drafts k=1: verified (23 drafted, 0 accepted)`, `replayed drafts k=1, catch-up on: ids same (9/14 accepted)`) and the MTP checkpoint steps pass |
+| `LLM_ONLY=llama,gemma4,qwen3 ... --selftest /home/root/ops_argmax.v3d` (substring also selects qwen35) | **700 passed / 0 failed** — covers every rewritten argmax call site |
+
+The test copies `/home/root/llm_argmax` and `/home/root/ops_argmax.v3d` are
+byte-identical to the deployed files (same md5s). The full 16-minute suite was
+not re-run after the fix; the two subsets cover all changed paths (all pre-fix
+failures lived in the qwen35 MTP sections).
 
 ---
 

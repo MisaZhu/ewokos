@@ -283,7 +283,7 @@ devcmd /dev/g2d csdsgid 0            # A/B 回退；下一次派发即生效
 
 ---
 
-## 5. 预期结果（2026-12-16 实测；2026-12-17 复测刷新见 §5.7，多核派发见 §5.8，编译器修复 + attention 在线 softmax 见 §5.9）
+## 5. 预期结果（2026-12-16 实测；2026-12-17 复测刷新见 §5.7，多核派发见 §5.8，编译器修复 + attention 在线 softmax 见 §5.9，设备端 argmax + MTP 起草见 §5.10）
 
 ### 5.1 平台状态与正确性
 
@@ -294,6 +294,12 @@ devcmd /dev/g2d csdsgid 0            # A/B 回退；下一次派发即生效
 | `ops.v3d`（部署镜像） | **39 核 / 153348 B / md5 `182935e0…`**（12-17 编译器修复 + attention 在线 softmax，§5.9）；此前 pad 镜像 165436 B / md5 `3884187b…`（12-16）；最新 kudacc 复测镜像 md5 `911f3f42…`（§5.7） |
 | `llm` | 715944 B / md5 `373f98fa…`（12-16）；12-17 构建 719880 B / md5 `e0bfe491…` |
 | `kuda_vec_add` | 319112 B / md5 `99f6cc7a…`（12-16）；12-17 构建 md5 `b982aeac…`（尺寸同） |
+
+> **2026-12-26 刷新（§5.10）：** 部署的 `ops.v3d` 现为 55 核（略去 19 核）/ 218844 B /
+> md5 `8c409ba4…`，含无共享内存的 `argmax_f32_parts` 孪生核；llm selftest 也已覆盖
+> qwen35 / qwen4exp。argmax 修复后复测子集：`LLM_ONLY=qwen35` **432 passed / 0 failed**，
+> `LLM_ONLY=llama,gemma4,qwen3`（子串也命中 qwen35）**700 passed / 0 failed**——MTP 投机起草
+> 已真实起草并验证。
 
 > `--selftest` 末尾的 `gemma4` 合成在 GPU 物理区碎片化时可能打印 `device alloc failed … rc=2`（8.5）；
 > 那是分配失败，**不是**核正确性失败——看 14 族的 PASS/FAIL 集合，别看末尾那次加载。
@@ -551,6 +557,41 @@ canonical `/lib/kuda/ops.v3d` = `182935e0…`；canonical 路径 bench 确认 23
 **命名遗留（后续）**：HEAD `ops_all.cu` 把 `q4k_gemv` 改名为 `q4k_gemvr8s1` 并去掉
 `q6k_gemv`（`f834108d`），HEAD 源码镜像与引擎名字不兼容（`kuModuleGetFunction … named item
 not found`）。因此交付镜像用改名前的源码快照构建；核名与引擎契约的对齐是待办。
+
+---
+
+### 5.10 V3D 设备端 argmax 孪生核 + 启用 MTP 起草（2026-12-26）
+
+没有设备端 argmax 核时，llm 引擎把贪心解码留在 host（`gpu_greedy = 0`），MTP 投机
+起草从不触发：修复前的完整 `--selftest` 结果为 **1528 passed / 10 failed**，10 条失败全是
+MTP 起草（0 drafted）或依赖起草的 MTP 检查点检查。经典 `argmax_f32` 的归约依赖共享
+内存，被 V3D 子集门禁拒绝，因此 `ops.v3d` 此前略去了它。
+
+**修复。** `argmax_f32.cu` 新增 `#ifdef KUDACC_V3D` 孪生核 `argmax_f32_parts`：
+`__launch_bounds__(256)`、无共享内存（1024 线程发射 = 4 workgroup × 256），1024 线程
+跨步扫描 logits，每线程经局部 union bitcast（kudacc 无 `__float_as_int` 内建）写出一对
+`(值比特, 索引)`。llm 引擎查找 `argmax_f32_parts`，在经典 `argmax_f32` 缺失时把
+`f_argmax` 别名到它（`argmax_parts = 1`），按 2×1024 个 int 扩每行贪心缓冲，并在 host
+以相同的 NaN/平局规则归约这 1024 对；有设备 argmax 后 `gpu_greedy = 1`，MTP 投机起草
+随之开启。`llm_has_device_argmax()` 还让 selftest 在贪心解码仅走 host 的平台（如
+`LLM_HOST_ARGMAX=1`）跳过 MTP 起草与 MTP 检查点检查，而不是误报失败。
+
+**产物。** `ops.v3d` = **55 核（略去 19 核）/ 218844 B / md5
+`8c409ba43b5c3bba97d73862ae7a8a05`**；`llm` = 748784 B / md5
+`2ebd882583f247f6d549dce7ff033291`；已部署到 `/lib/kuda/ops.v3d` 与
+`/home/root/llm_v3d`（旧版备份 `/home/root/ops_v3d.bak`、`/home/root/llm_v3d.bak`；
+两处 md5 均在设备上核验）。
+
+**板端验证（raspi5，2026-12-26）。**
+
+| 运行 | 结果 |
+|---|---|
+| `LLM_ONLY=qwen35 /home/root/llm_argmax --selftest /home/root/ops_argmax.v3d` | **432 passed / 0 failed**；MTP 起草实际运行（`mtp drafts k=1: verified (23 drafted, 0 accepted)`、`replayed drafts k=1, catch-up on: ids same (9/14 accepted)`），MTP 检查点步骤全部通过 |
+| `LLM_ONLY=llama,gemma4,qwen3 ... --selftest /home/root/ops_argmax.v3d`（子串同时选中 qwen35） | **700 passed / 0 failed**——覆盖所有改写的 argmax 调用点 |
+
+测试副本 `/home/root/llm_argmax` 与 `/home/root/ops_argmax.v3d` 与部署文件逐字节一致
+（md5 相同）。修复后未重跑完整的 16 分钟套件；这两个子集已覆盖全部改动路径（修复前
+失败均在 qwen35 的 MTP 段落）。
 
 ---
 

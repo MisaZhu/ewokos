@@ -353,8 +353,20 @@ blobs. The image is compiled **by kudacc itself** (`kudacc --target raspi5`,
 `pglcompiler` frontend and the machine's `v3dcompiler` (NIR → V3D 7.1 QPU).
 Kernels outside the V3D CL subset (shared memory, warp shuffle, >4 pointers,
 >256 threads) are omitted at compile time with an explicit notice — the
-shipping image carries 39 kernels (the 37-kernel base plus the two q6k
-pad-layout word-load twins `q6k_gemvw`/`q6k_roww`).
+current ops source omits 19 kernels and the shipping image carries 55
+(including the q6k pad-layout word-load twins `q6k_gemvw`/`q6k_roww` and
+the no-shared-memory `argmax_f32_parts` below).
+
+**Device argmax without shared memory.** The classic `argmax_f32` is omitted
+on V3D because its reduction uses shared memory. A `#ifdef KUDACC_V3D` twin,
+`argmax_f32_parts` (`__launch_bounds__(256)`, no shared memory), has 1024
+threads stride over the logits and each write one `(value bits, index)` pair
+via a local union bitcast (kudacc has no `__float_as_int` builtin); the llm
+engine aliases it when `argmax_f32` is absent and reduces the 1024 pairs on
+the host with the same NaN/tie rules. With an argmax kernel loaded, greedy
+decode stays on the device (`gpu_greedy`) and MTP speculative drafting turns
+on; on platforms with host-only greedy decode the llm selftest gates the
+MTP-drafting and MTP-checkpoint checks off instead of reporting failures.
 
 **Launch: synchronous, with grid collapse.** Unlike Adreno's deferred ring,
 the V3D CSD engine is a synchronous submit/wait engine — every
@@ -385,8 +397,12 @@ callbacks are filled: replay rides the same `v3d_launch` dispatch
 against independent CPU references — including 15 differential cases for the
 q6k pad word-load twins (ends `RASPI5 V3D KUDA vec_add PASS`),
 `/bin/kuda_graph` prints `RASPI5_V3D_GRAPH_OK`, and `projects/llm` runs GGUF
-inference on the same image: `llm --selftest` is **0 FAIL / 504 PASS** across
-14 model families. The engine repacks Q6_K weights to a 212-byte 4-aligned
+inference on the same image: the 14-family baseline was **0 FAIL / 504 PASS**;
+after the no-shared-memory `argmax_f32_parts` twin (55-kernel image, 218844 B,
+md5 `8c409ba4…`) greedy decode runs on device and MTP speculative drafting is
+on — the 2026-12-26 re-tested subsets pass **432/0** (`qwen35`) and **700/0**
+(`llama,gemma4,qwen3`, substring also selects qwen35), with draft/verify and
+the MTP checkpoint steps green. The engine repacks Q6_K weights to a 212-byte 4-aligned
 block layout at upload (`LLM_Q6PAD=0` falls back), so the q6k word-load
 kernels stream at **1.06 GB/s vs the byte-wise 0.43** — a small synthetic
 model decoded at ~15.5 tok/s after the repack, then **~18.6 tok/s** with the
@@ -491,7 +507,7 @@ make -C hardwares/raspi5/system/libs/kuda ARCH=aarch64 HW=raspi5 test
 # on the board (g2dd running, V3D 7.1):
 kuda_vec_add /lib/kuda/ops.v3d            # correctness + perf harness
 kuda_graph                                # prints RASPI5_V3D_GRAPH_OK
-llm --selftest /lib/kuda/ops.v3d          # 14-family GPU-vs-double gate
+llm --selftest /lib/kuda/ops.v3d          # GPU-vs-double gate (incl. qwen35/qwen4exp)
 ```
 
 The first framework-level consumer of this layer is the PyTorch-compatible
