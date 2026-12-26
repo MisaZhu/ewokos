@@ -440,6 +440,108 @@ void graph_draw_unicode_font(graph_t* g, int32_t x, int32_t y, uint32_t c,
     if(h != NULL) *h = dh;
 }
 
+/* Slanted variant of glyph_blit(): every bitmap row is shifted right by a
+ * per-row offset (top rows shifted further) to synthesize an oblique face. */
+static void glyph_blit_slanted(graph_t* g, int32_t x, int32_t y,
+        const FT_Bitmap* bmp, uint32_t color, int32_t slant) {
+    if(g == NULL || bmp == NULL || bmp->buffer == NULL ||
+            bmp->width == 0 || bmp->rows == 0 || slant <= 0)
+        return;
+    int32_t cx0 = 0, cy0 = 0, cx1 = g->w, cy1 = g->h;
+    if(g->clip.w != 0 && g->clip.h != 0) {
+        cx0 = g->clip.x;
+        cy0 = g->clip.y;
+        cx1 = cx0 + g->clip.w;
+        cy1 = cy0 + g->clip.h;
+        if(cx0 < 0) cx0 = 0;
+        if(cy0 < 0) cy0 = 0;
+        if(cx1 > g->w) cx1 = g->w;
+        if(cy1 > g->h) cy1 = g->h;
+    }
+    int32_t bw = (int32_t)bmp->width;
+    int32_t bh = (int32_t)bmp->rows;
+    int32_t sy0 = (y < cy0) ? cy0 - y : 0;
+    int32_t sy1 = (y + bh > cy1) ? cy1 - y : bh;
+    if(sy0 >= sy1)
+        return;
+
+    uint32_t row_bytes = bitmap_row_bytes(bmp);
+    uint32_t ca = (color >> 24) & 0xff;
+    uint32_t cr = (color >> 16) & 0xff;
+    uint32_t cg = (color >> 8) & 0xff;
+    uint32_t cb = color & 0xff;
+    uint32_t solid = 0xff000000 | (cr << 16) | (cg << 8) | cb;
+    uint32_t rgb = (cr << 16) | (cg << 8) | cb;
+
+    for(int32_t j = sy0; j < sy1; j++) {
+        int32_t shift = ((bh - 1 - j) * slant) / bh;
+        int32_t rowx = x + shift;
+        int32_t sx0 = (rowx < cx0) ? cx0 - rowx : 0;
+        int32_t sx1 = (rowx + bw > cx1) ? cx1 - rowx : bw;
+        if(sx0 >= sx1)
+            continue;
+        const uint8_t* src = bmp->buffer + (uint32_t)j * row_bytes + sx0;
+        uint32_t* dst = g->buffer + (y + j) * g->w + (rowx + sx0);
+        int32_t n = sx1 - sx0;
+        for(int32_t i = 0; i < n; i++) {
+            uint32_t a = ca & src[i];
+            if(a == 0)
+                continue;
+            if(a == 0xff) {
+                dst[i] = solid;
+                continue;
+            }
+            uint32_t oc = dst[i];
+            uint32_t oa = oc >> 24;
+            if(oa == 0) {
+                dst[i] = (a << 24) | rgb;
+                continue;
+            }
+            uint32_t inv_a = 255 - a;
+            uint32_t na = oa + (255 - oa) * a / 255;
+            uint32_t nr = (cr * a + ((oc >> 16) & 0xff) * inv_a) / 255;
+            uint32_t ng = (cg * a + ((oc >> 8) & 0xff) * inv_a) / 255;
+            uint32_t nb = (cb * a + (oc & 0xff) * inv_a) / 255;
+            dst[i] = (na << 24) | (nr << 16) | (ng << 8) | nb;
+        }
+    }
+}
+
+void graph_draw_unicode_font_ex(graph_t* g, int32_t x, int32_t y, uint32_t c,
+        font_t* font, uint32_t size, uint32_t color, int bold, int italic,
+        uint32_t* w, uint32_t* h) {
+    uint32_t dw = size/2;
+    uint32_t dh = size;
+
+    FT_GlyphSlotRec scratch;
+    FT_GlyphSlot slot = font_get_glyph(font, size, c, &scratch);
+    if(slot != NULL) {
+        dw = glyph_advance(slot, size, c);
+        face_info_t* faceinfo = (face_info_t*)slot->other;
+        int32_t asc = 0;
+        if(faceinfo != NULL) {
+            dh = faceinfo->height/FACE_PIXEL_DENT;
+            if(dh == 0) dh = size;
+            asc = faceinfo->ascender/FACE_PIXEL_DENT;
+        }
+        int32_t slant = italic ? (int32_t)(size / 4) : 0;
+        if(slant < 1) slant = 0;
+        int dx_max = bold ? 1 : 0;
+        if(c != '\t') {
+            for(int dx = 0; dx <= dx_max; dx++) {
+                int32_t gx = x + slot->bitmap_left + dx;
+                int32_t gy = y - slot->bitmap_top + asc;
+                if(slant > 0)
+                    glyph_blit_slanted(g, gx, gy, &slot->bitmap, color, slant);
+                else
+                    glyph_blit(g, gx, gy, &slot->bitmap, color);
+            }
+        }
+    }
+    if(w != NULL) *w = dw;
+    if(h != NULL) *h = dh;
+}
+
 void graph_draw_char_font_fixed(graph_t* g, int32_t x, int32_t y, uint32_t c,
         font_t* font, uint32_t size, uint32_t color, uint32_t w, uint32_t h) {
     (void)h;
