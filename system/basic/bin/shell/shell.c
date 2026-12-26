@@ -116,37 +116,156 @@ static int32_t find_exec(char* cmd, char* fname, char* full_cmd) {
     return -1;
 }
 
-static void redir(const char* fname, int in) {
-    while(*fname == ' ')
-        fname++;
+static bool is_all_digits(const char* s) {
+    if(*s == 0)
+        return false;
+    while(*s != 0) {
+        if(*s < '0' || *s > '9')
+            return false;
+        s++;
+    }
+    return true;
+}
 
+/* Read one redirection target token from s: either a "double quoted"
+ * string or a bare word ending at unquoted whitespace or a shell operator.
+ * Returns the position right after the token. */
+static char* read_redir_token(char* s, char* out, int outsz) {
+    while(*s == ' ' || *s == '\t')
+        s++;
+    int n = 0;
+    if(*s == '"') {
+        s++;
+        while(*s != 0 && *s != '"') {
+            if(n < outsz-1)
+                out[n++] = *s;
+            s++;
+        }
+        if(*s == '"')
+            s++;
+    }
+    else {
+        while(*s != 0 && *s != ' ' && *s != '\t' &&
+                *s != '>' && *s != '<' && *s != '|' && *s != ';') {
+            if(n < outsz-1)
+                out[n++] = *s;
+            s++;
+        }
+    }
+    out[n] = 0;
+    return s;
+}
+
+/* Open fname relative to cwd and dup it onto target_fd. */
+static int open_redir_file(const char* fname, int target_fd, int flags) {
     char full_name[FS_FULL_NAME_MAX] = { 0 };
     char cwd[FS_FULL_NAME_MAX] = { 0 };
     if(fname[0] != '/')
-        snprintf(full_name, FS_FULL_NAME_MAX-1, "%s/%s", 
-                getcwd(cwd, FS_FULL_NAME_MAX-1),
-                fname);
+        snprintf(full_name, FS_FULL_NAME_MAX-1, "%s/%s",
+                getcwd(cwd, FS_FULL_NAME_MAX-1), fname);
     else
         strncpy(full_name, fname, FS_FULL_NAME_MAX-1);
-
-    if(in != 0) {
-        int32_t fd = open(full_name, O_RDONLY);
-        if(fd < 0) {
-            printf("error: '%s' open failed!\n", fname);
-            exit(-1);
-        }
-        dup2(fd, 0);
+    int32_t fd = open(full_name, flags, 0666);
+    if(fd < 0)
+        return -1;
+    if(fd != target_fd) {
+        int32_t r = dup2(fd, target_fd);
         close(fd);
+        if(r < 0)
+            return -1;
     }
-    else {
+    return 0;
+}
 
-        int32_t fd = open(full_name, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-        if(fd < 0) {
-            printf("error: '%s' open failed!\n", fname);
-            exit(-1);
+/* Apply every redirection in s in order, left to right: `<`, `>`, `>>`,
+ * `>&N`/`N>&M` and optional fd prefixes such as `2>`.  Runs in the child
+ * before exec, so the fd overrides survive into the executed command. */
+static void apply_redirs(char* s) {
+    while(*s != 0) {
+        while(*s == ' ' || *s == '\t')
+            s++;
+        if(*s == 0)
+            break;
+
+        int fd = -1;
+        if(*s >= '0' && *s <= '9') {
+            char* d = s;
+            while(*d >= '0' && *d <= '9')
+                d++;
+            if(*d != '>' && *d != '<') { /* stray word, not a redirection */
+                while(*s != 0 && *s != ' ' && *s != '\t')
+                    s++;
+                continue;
+            }
+            char num[16];
+            int nl = (int)(d - s);
+            if(nl > (int)sizeof(num)-1)
+                nl = (int)sizeof(num)-1;
+            memcpy(num, s, (size_t)nl);
+            num[nl] = 0;
+            fd = atoi(num);
+            s = d;
         }
-        dup2(fd, 1);
-        close(fd);
+
+        char op = *s++;
+        if(op == '>') {
+            if(*s == '>') { /* append */
+                s++;
+                if(fd < 0)
+                    fd = 1;
+                char name[FS_FULL_NAME_MAX] = { 0 };
+                s = read_redir_token(s, name, sizeof(name));
+                if(name[0] == 0 ||
+                        open_redir_file(name, fd, O_WRONLY | O_CREAT | O_APPEND) != 0) {
+                    printf("error: '%s' open failed!\n", name);
+                    exit(-1);
+                }
+            }
+            else if(*s == '&') { /* fd duplication: >&N / N>&M */
+                s++;
+                char tok[32] = { 0 };
+                s = read_redir_token(s, tok, sizeof(tok));
+                if(fd < 0)
+                    fd = 1;
+                if(tok[0] == '-') {
+                    close(fd);
+                }
+                else if(is_all_digits(tok)) {
+                    int src = atoi(tok);
+                    if(dup2(src, fd) < 0) {
+                        printf("error: dup2(%d, %d) failed!\n", src, fd);
+                        exit(-1);
+                    }
+                }
+                else if(tok[0] != 0 &&
+                        open_redir_file(tok, fd, O_WRONLY | O_CREAT | O_TRUNC) != 0) {
+                    printf("error: '%s' open failed!\n", tok);
+                    exit(-1);
+                }
+            }
+            else {
+                if(fd < 0)
+                    fd = 1;
+                char name[FS_FULL_NAME_MAX] = { 0 };
+                s = read_redir_token(s, name, sizeof(name));
+                if(name[0] == 0 ||
+                        open_redir_file(name, fd, O_WRONLY | O_CREAT | O_TRUNC) != 0) {
+                    printf("error: '%s' open failed!\n", name);
+                    exit(-1);
+                }
+            }
+        }
+        else if(op == '<') {
+            if(fd < 0)
+                fd = 0;
+            char name[FS_FULL_NAME_MAX] = { 0 };
+            s = read_redir_token(s, name, sizeof(name));
+            if(name[0] == 0 ||
+                    open_redir_file(name, fd, O_RDONLY) != 0) {
+                printf("error: '%s' open failed!\n", name);
+                exit(-1);
+            }
+        }
     }
 }
 
@@ -205,34 +324,55 @@ static char* find_unquoted_semicolon(char* cmd) {
 }
 
 static int do_stage_cmd(char* cmd) {
-    char* proc = NULL;
     bool inQ = false;
-    while(*cmd != 0) {
-        char c = *cmd++;
+    char* p = cmd;
+    while(*p == ' ' || *p == '\t')
+        p++;
+
+    /* Find the first unquoted redirection operator: everything before it is
+     * the command, everything from there on is redirection syntax. */
+    char* redir_at = NULL;
+    char* scan = p;
+    while(*scan != 0) {
+        char c = *scan;
         if(c == '"')
             inQ = !inQ;
-
-        if(!inQ && proc == NULL && c == ' ')
-            continue;
-
-        if(!inQ && c == '>') {
-            *(cmd-1) = 0;
-            redir(cmd, 0);
-            return do_cmd(proc);
+        else if(!inQ && (c == '>' || c == '<')) {
+            redir_at = scan;
+            break;
         }
-        else if(!inQ && c == '<') {
-            *(cmd-1) = 0;
-            redir(cmd, 1);
-            return do_cmd(proc);
-        }
-        else if(proc == NULL) {
-            proc = cmd-1;
-        }
+        scan++;
     }
+    if(redir_at == NULL)
+        return (*p == 0) ? 0 : do_cmd(p);
 
-    if(proc != NULL)
-        return do_cmd(proc);
-    return 0;
+    /* A run of digits glued directly in front of the operator is an fd
+     * prefix (`2>err`, `0<input`) only when it forms its own token. */
+    char* fd_start = redir_at;
+    while(fd_start > p && fd_start[-1] >= '0' && fd_start[-1] <= '9')
+        fd_start--;
+    bool has_fd = (fd_start < redir_at) &&
+        (fd_start == p || fd_start[-1] == ' ' || fd_start[-1] == '\t');
+    char* redir_src = has_fd ? fd_start : redir_at;
+    char* cmd_end = redir_src;
+    while(cmd_end > p && (cmd_end[-1] == ' ' || cmd_end[-1] == '\t'))
+        cmd_end--;
+
+    char redirs[FS_FULL_NAME_MAX];
+    int rlen = (int)strlen(redir_src);
+    if(rlen > FS_FULL_NAME_MAX-1)
+        rlen = FS_FULL_NAME_MAX-1;
+    memcpy(redirs, redir_src, (size_t)rlen);
+    redirs[rlen] = 0;
+
+    char saved = *cmd_end;
+    *cmd_end = 0;
+    apply_redirs(redirs);
+    int res = 0;
+    if(p[0] != 0)
+        res = do_cmd(p);
+    *cmd_end = saved;
+    return res;
 }
 
 static int run_cmd(char* cmd);

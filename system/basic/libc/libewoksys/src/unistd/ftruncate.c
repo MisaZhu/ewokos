@@ -39,8 +39,6 @@ static int shrink(int fd, off_t length) {
     save = lseek(fd, 0, SEEK_CUR);
     if(save < 0)
         return -1;
-    if(lseek(fd, 0, SEEK_SET) < 0)
-        return -1;
 
     buf = (unsigned char *)malloc(length > 0 ? (size_t)length : 1);
     if(buf == NULL) {
@@ -49,19 +47,29 @@ static int shrink(int fd, off_t length) {
         return -1;
     }
 
-    /* Read the prefix BEFORE truncating: once the node size is 0 the
-     * read path would see EOF through this fd. */
+    /* Read the kept prefix through a separate O_RDONLY fd: POSIX allows
+     * ftruncate() on an O_WRONLY descriptor, where read(fd) would fail. */
     got = 0;
-    while(got < length) {
-        ssize_t n = read(fd, buf + got, (size_t)(length - got));
-        if(n < 0) {
+    {
+        int src = open(path, O_RDONLY);
+        if(src < 0) {
             free(buf);
-            lseek(fd, save, SEEK_SET);
             return -1;
         }
-        if(n == 0)
-            break;
-        got += n;
+        while(got < length) {
+            ssize_t n = read(src, buf + got, (size_t)(length - got));
+            if(n < 0) {
+                if(errno == EINTR)
+                    continue;
+                close(src);
+                free(buf);
+                return -1;
+            }
+            if(n == 0)
+                break;
+            got += n;
+        }
+        close(src);
     }
 
     tmp = open(path, O_WRONLY | O_TRUNC);

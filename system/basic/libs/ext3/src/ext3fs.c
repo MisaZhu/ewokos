@@ -499,6 +499,13 @@ static int32_t ext3_read_indirect_block(ext3_t* ext3, uint32_t blk, uint32_t* bu
         memcpy(buf, _cached_indirect_block, ext3_block_size(ext3));
         return 0;
     }
+    /* pending journal copy must win over the raw read cache: the device
+     * still holds the pre-transaction bytes until checkpoint */
+    ext3_blkcache_t* pending = ext3_cache_find(ext3, blk);
+    if(pending != NULL) {
+        memcpy(buf, pending->data, ext3_block_size(ext3));
+        return 0;
+    }
     uint32_t bs = ext3_block_size(ext3);
     pthread_mutex_lock(&_ind_cache_lock);
     uint32_t slot = ind_cache_slot(blk, _ind_cap);
@@ -561,7 +568,8 @@ static void ext3_prefetch_indirect(ext3_t* ext3, const uint32_t* ptrs,
     /* never cache a raw copy of a block whose deferred write is still
      * pending: ext3_read_indirect_block must keep seeing the dirty version */
     for(uint32_t i = 0; i < cnt; i++)
-        if(blks[i] == _cached_indirect_blk)
+        if(blks[i] == _cached_indirect_blk ||
+                ext3_cache_find(ext3, blks[i]) != NULL)
             return;
     uint32_t missing[EXT3_IND_PREFETCH];
     uint32_t nmiss = 0;
@@ -579,6 +587,15 @@ static void ext3_prefetch_indirect(ext3_t* ext3, const uint32_t* ptrs,
     pthread_mutex_unlock(&_ind_cache_lock);
     if(nmiss == 0)
         return;
+    if(ext3->read_scatter == NULL) {
+        /* the contiguous-run branch reads nmiss blocks starting at
+         * missing[0]; a block already cached in the middle would make the
+         * remaining ones non-contiguous, so only take a contiguous prefix */
+        uint32_t run = 1;
+        while(run < nmiss && missing[run] == missing[0] + run)
+            run++;
+        nmiss = run;
+    }
     char tmp[EXT3_IND_PREFETCH * EXT3_MAX_BLOCK_SIZE];
     int32_t rc;
     if(ext3->read_scatter != NULL)
@@ -948,6 +965,7 @@ static int32_t ext3_bdealloc(ext3_t* ext3, uint32_t block) {
         _cached_indirect_dirty = 0;
         memset(_cached_indirect_block, 0, sizeof(_cached_indirect_block));
     }
+    ext3_ind_cache_invalidate_blk(block);
 
         /* drop a pending journal copy of the block and revoke it so the
          * current transaction's replay cannot restore the old content
@@ -2605,6 +2623,7 @@ static int32_t ext3_init_mode_ex2(ext3_t* ext3, read_block_func_t read_block, re
     _cached_indirect_blk = 0;
     _cached_indirect_dirty = 0;
     memset(_cached_indirect_block, 0, sizeof(_cached_indirect_block));
+    ext3_ind_cache_invalidate();
 
     if(_cached_block_bitmap == NULL)
         _cached_block_bitmap = (char*)malloc(EXT3_MAX_BLOCK_SIZE);

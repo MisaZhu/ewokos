@@ -65,6 +65,17 @@ static int32_t get_free_fd(int32_t pid) {
 }
 
 /* caller must hold _vfs_lock (write) */
+uint32_t vfsd_new_odid(void) {
+    static uint32_t next_odid = 1;
+    uint32_t id = next_odid++;
+    if(next_odid == 0)
+        next_odid = 1;
+    if(id == 0)
+        id = next_odid++;
+    return id;
+}
+
+/* caller must hold _vfs_lock (write) */
 int32_t vfsd_open(int32_t pid, vfs_node_t* node, int32_t flags) {
     int32_t owner = vfs_fd_owner_pid(pid);
     if(node == NULL)
@@ -83,6 +94,7 @@ int32_t vfsd_open(int32_t pid, vfs_node_t* node, int32_t flags) {
 
     _proc_fds_table[owner].fds[fd].node = node;
     _proc_fds_table[owner].fds[fd].flags = flags;
+    _proc_fds_table[owner].fds[fd].odid = vfsd_new_odid();
     _proc_fds_table[owner].fds[fd].driver_ref = 1;
     memcpy(&_proc_fds_table[owner].fds[fd].fsinfo, &node->fsinfo, sizeof(fsinfo_t));
     _proc_fds_table[owner].fds[fd].fsinfo.node = vfs_get_node_id(node);
@@ -160,12 +172,23 @@ int32_t vfs_fill_file_fsinfo(file_t* file, fsinfo_t* out) {
 }
 
 /* caller must hold _vfs_lock (write) */
-void vfsd_close(int32_t pid, int32_t fd) {
-    int32_t owner = vfs_fd_owner_pid(pid);
+int32_t vfsd_close(int32_t pid, int32_t owner_hint, int32_t fd) {
     if(pid < 0 || fd < 0 || fd >= MAX_OPEN_FILE_PER_PROC)
-        return;
+        return -1;
+    int32_t owner = proc_getpid(pid);
+    if(owner < 0) {
+        /* The requester task is already gone (e.g. a worker thread closed an
+         * fd and exited before this request was served). Use the owner pid the
+         * client recorded at close time, but only when it names a live
+         * process; a live requester always resolves above so the hint can
+         * never redirect a close to another process's fd table. */
+        if(owner_hint > 0 && proc_getpid(owner_hint) == owner_hint)
+            owner = owner_hint;
+        else
+            owner = pid;
+    }
     if(owner < 0 || (uint32_t)owner >= _max_proc_table_num)
-        return;
+        return -1;
     _proc_fds_table[owner].owner_pid = owner;
 
     file_t* f = vfs_get_file(owner, fd);
@@ -174,7 +197,7 @@ void vfsd_close(int32_t pid, int32_t fd) {
             /* corrupt slot: neutralize it instead of dereferencing garbage */
             vfsd_note_corruption("close", owner, fd, f->node);
             memset(f, 0, sizeof(file_t));
-            return;
+            return -1;
         }
         /*
          * Do NOT send FS_CMD_CLOSE here — the user-space vfsd_close() already
@@ -188,6 +211,7 @@ void vfsd_close(int32_t pid, int32_t fd) {
         proc_file_close(owner, fd, f);
         memset(f, 0, sizeof(file_t));
     }
+    return 0;
 }
 
 /* caller must hold _vfs_lock (write) */
@@ -283,7 +307,7 @@ vfs_node_t* vfsd_dup2(int32_t pid, int32_t from, int32_t to,
             }
         }
     }
-    vfsd_close(owner, to);
+    vfsd_close(owner, 0, to);
     file_t* f_to = vfs_get_file(owner, to);
     if(f_to == NULL)
         return NULL;
