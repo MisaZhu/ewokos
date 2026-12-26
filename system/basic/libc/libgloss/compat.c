@@ -756,6 +756,10 @@ long atol(const char *nptr) {
     return strtol(nptr, NULL, 10);
 }
 
+long long atoll(const char *nptr) {
+    return strtoll(nptr, NULL, 10);
+}
+
 long strtol(const char *nptr, char **endptr, int base) {
     return (long)strtoul(nptr, endptr, base);
 }

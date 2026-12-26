@@ -43,6 +43,7 @@ long labs(long j);
 long long llabs(long long j);
 int atoi(const char *nptr);
 long atol(const char *nptr);
+long long atoll(const char *nptr);
 div_t div(int numer, int denom);
 ldiv_t ldiv(long numer, long denom);
 lldiv_t lldiv(long long numer, long long denom);
