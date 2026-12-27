@@ -33,15 +33,20 @@ typedef struct {
 #define LOAD_BUDGET_MS 50 /*time budget per timer tick for progressive loading*/
 static bool _launcher = false;
 
-/*NSH app packages carry a precompiled .nshb bundle instead of a native
-  executable; they are owned by the NSH desktop, so xapps ignores them*/
-static bool hasNshbBundle(const string& path) {
+/*NSH app packages are marked by package.json and/or a precompiled .nshb
+  bundle instead of a native executable; they are owned by the NSH desktop,
+  so xapps ignores them (including library/skill-only packages like shared)*/
+static bool isNshPackage(const string& path) {
 	DIR* d = opendir(path.c_str());
 	if(d == NULL)
 		return false;
 	bool found = false;
 	struct dirent* e;
 	while((e = readdir(d)) != NULL) {
+		if(strcmp(e->d_name, "package.json") == 0) {
+			found = true;
+			break;
+		}
 		const char* dot = strrchr(e->d_name, '.');
 		if(dot != NULL && strcmp(dot, ".nshb") == 0) {
 			found = true;
@@ -275,8 +280,8 @@ public:
 				continue;
 
 			string path = cwd + "/" + it->d_name;
-			/*skip NSH app directories (holding a .nshb bundle)*/
-			if(hasNshbBundle(path))
+			/*skip NSH package directories (package.json / .nshb bundle)*/
+			if(isNshPackage(path))
 				continue;
 			/*an app directory holds an executable named after itself;
 			  other directories are multi-level app groups shown as folders*/
