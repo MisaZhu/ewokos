@@ -92,35 +92,51 @@ static bool _bt_mode = false;
    for the whole mount, so the wait path does not pay a VFS_GET_BY_FD IPC */
 static fsinfo_t _hid_info;
 
-/* current held-key state, refreshed by each HID report snapshot */
+/* current held-key state, refreshed by each HID report snapshot. This is
+ * the live level a caught-up reader keeps polling (see the fallback serve
+ * in keyb_read) for its hold/repeat timers */
 static uint8_t _mod = 0;
 static uint8_t _keys[MAX_KEY];
 static int _key_count = 0;
 /*
- * Transient ("tap") keys. One drain pass spans several HID snapshots, and a
- * key pressed AND released inside that burst is already gone from the newest
- * snapshot. Exposing only the newest snapshot drops it entirely: /dev/keyb0
- * reports no held key, so keyb_check_poll_events() never signals RD, the
- * consumer's blocking read is never woken, and keyb.c's diff never sees the
- * press -- the whole keystroke is lost (fast taps, and every key of a quick
- * multi-key burst). Latch such keys here and expose them on exactly ONE read
- * so the consumer diffs a clean press; its release follows on the next key,
- * exactly like a normally-held key's deferred release.
+ * SNAPSHOT-TRANSITION QUEUE (loss-proof serve path).
+ *
+ * /dev/keyb0 readers diff CONSECUTIVE reads: bytes that appear are presses,
+ * bytes that vanish are releases, an empty read releases everything. The old
+ * serve path handed them the CURRENT held level plus a single-shot
+ * "empty read" release latch. That model loses data whenever the reader is
+ * away for an entire state change: a press served as the held level is gone
+ * the moment the release report lands, so a reader that was busy elsewhere
+ * (deskd's kbd_thread parked on its compositor lock, or asleep in its idle
+ * poll) misses the press and only ever sees the release -- the keystroke
+ * vanishes. A tap latch only closes this for press+release pairs that
+ * collapse inside ONE drain pass, which human typing (30-60ms per key,
+ * 4ms passes) never produces -- exactly the missing letters seen under
+ * fast typing.
+ *
+ * Instead every DISTINCT snapshot the drain sees is APPENDED to a queue:
+ * press, chord change, mod change, release, in order. A read pops exactly
+ * one snapshot, so no matter how long a reader was away it replays the
+ * missed transitions and diffs every press and release. Caught-up readers
+ * fall back to the held level below, which keeps the level-driven
+ * auto-repeat stream intact (keyb.c/deskd generate repeats from their own
+ * hold timers while the held snapshot keeps the node readable). The queue
+ * can only overflow for a reader 16+ keystrokes behind; drop the oldest
+ * then, any other policy loses keystrokes anyway.
  */
-static uint8_t _tap_keys[MAX_KEY];
-static uint8_t _tap_mods[MAX_KEY];
-static int _tap_count = 0;
-/*
- * Full-release latch (mirrors hid_joystickd). keyb.c diffs CONSECUTIVE reads
- * and only emits a key RELEASE once it observes a snapshot where that key is
- * absent. When the last held key goes up _key_count drops to 0; if keyb_read
- * then returns VFS_ERR_RETRY the blocking reader (xim_none) parks and never
- * observes the empty snapshot, so the final RELEASE never reaches X and
- * xim_none's shift/ctrl latch stays set until an unrelated key forces a diff.
- * Set this on the active->idle transition and serve exactly ONE empty
- * (0-length) read so keyb.c emits the deferred release, then park again.
- */
-static bool _release_pending = false;
+#define SNAP_QUEUE_MAX 32
+typedef struct {
+    uint8_t mod;
+    uint8_t keys[MAX_KEY];
+    int count;
+} kbd_snapshot_t;
+static kbd_snapshot_t _snap_q[SNAP_QUEUE_MAX];
+static int _snap_count = 0;
+/* dedupe consecutive identical snapshots (keyboard repeat reports while a
+ * key is held must not enqueue a press per report) */
+static kbd_snapshot_t _last_enq;
+/* TEMP: gate the live-serve diagnostic so it logs once per transition */
+static bool _fallback_logged = false;
 /* timestamp of the last drain pass, for the KEYB_PASS_MS rate cap */
 static uint64_t _last_pass_ms = 0;
 /*
@@ -179,12 +195,14 @@ uint8_t getKeyChar(uint8_t alt, uint8_t keycode){
     return 0;
 }
 
-/* Produce the byte stream for the currently-held snapshot.
+/* Produce the byte stream for one serve.
  *
  * IMPORTANT: this must return >0 bytes whenever keyb_check_poll_events()
  * reports VFS_EVT_RD, otherwise a blocking reader of /dev/keyb0 enters a
  * vfsd sticky-event busy-spin (vfs_block returns immediately because the
  * RD bit is sticky, but read returns VFS_ERR_RETRY -> EAGAIN -> loop).
+ * A served EMPTY queued snapshot returns 0 (a valid diff: "release all"),
+ * never VFS_ERR_RETRY.
  *
  * Aligned with machine.virt keybd: when getKeyChar() cannot map a held
  * HID keycode (e.g. CapsLock, F-keys, Del, Home/End/PgUp/PgDn, media
@@ -192,35 +210,6 @@ uint8_t getKeyChar(uint8_t alt, uint8_t keycode){
  * raw HID keycode so the consumer sees *something* and the read/poll
  * contract stays consistent.
  */
-static int get_key_code(char *buf, int size) {
-    int num = 0;
-    for (int i = 0; i < _key_count && num < size; i++) {
-        uint8_t c = getKeyChar(_mod, _keys[i]);
-        if (c != 0) {
-            buf[num++] = (char)c;
-        } else {
-            /* unmapped keycode: pass through raw so poll/read stay
-               consistent (matches machine.virt keybd behavior) */
-            buf[num++] = (char)_keys[i];
-        }
-    }
-    /* Expose each latched transient tap once, then drop it: the next read
-       shows it gone, so keyb.c turns the appear/disappear into a press then
-       a (deferred) release instead of never seeing the press at all. */
-    if (_tap_count > 0) {
-        for (int i = 0; i < _tap_count && num < size; i++) {
-            uint8_t c = getKeyChar(_tap_mods[i], _tap_keys[i]);
-            if (c != 0) {
-                buf[num++] = (char)c;
-            } else {
-                buf[num++] = (char)_tap_keys[i];
-            }
-        }
-        _tap_count = 0;
-    }
-    return num;
-}
-
 static int keyb_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node, 
         void* buf, int size, off_t offset, void* p) {
     (void)dev;
@@ -230,21 +219,55 @@ static int keyb_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
     (void)p;
     (void)node;
 
-    int num = get_key_code(buf, size);
-    if (num > 0) {
-        /* a transient tap served with nothing held leaves the consumer in
-           the same spot as a full release: it must see one empty snapshot
-           next, or the tap stays in HOLD until an unrelated key is pressed */
-        if (_key_count == 0) {
-            _release_pending = true;
+    if (_snap_count > 0) {
+        /* Pop exactly one queued transition snapshot. A reader that was
+           away for several transitions replays them one read at a time, so
+           every press AND release is diffed no matter how late it reads.
+           An empty snapshot serves a legal 0-length read ("release all"). */
+        kbd_snapshot_t s = _snap_q[0];
+        _snap_count--;
+        if (_snap_count > 0) {
+            memmove(_snap_q, _snap_q + 1,
+                    (size_t)_snap_count * sizeof(kbd_snapshot_t));
         }
+        _fallback_logged = false;
+        int num = 0;
+        for (int i = 0; i < s.count && num < size; i++) {
+            uint8_t c = getKeyChar(s.mod, s.keys[i]);
+            if (c != 0) {
+                ((char*)buf)[num] = (char)c;
+            } else {
+                ((char*)buf)[num] = (char)s.keys[i];
+            }
+            num++;
+        }
+        slog("hidkeybd: serve q=%d n=%d held=%d\n",
+                _snap_count, num, _key_count);
         return num;
     }
-    /* idle: hand the blocking consumer ONE empty snapshot after a full
-       release so keyb.c can emit the deferred RELEASE, then park again */
-    if (_release_pending) {
-        _release_pending = false;
-        return 0;
+    /* Caught up: re-serve the live held level. Diffing readers need this
+       continuous stream for their hold/repeat timers (auto-repeat is
+       generated consumer-side at 150ms hold / 50ms repeat), and it is
+       what keeps the sticky RD contract above satisfied while keys are
+       held. */
+    int num = 0;
+    for (int i = 0; i < _key_count && num < size; i++) {
+        uint8_t c = getKeyChar(_mod, _keys[i]);
+        if (c != 0) {
+            ((char*)buf)[num] = (char)c;
+        } else {
+            /* unmapped keycode: pass through raw so poll/read stay
+               consistent (matches machine.virt keybd behavior) */
+            ((char*)buf)[num] = (char)_keys[i];
+        }
+        num++;
+    }
+    if (num > 0) {
+        if (!_fallback_logged) {
+            slog("hidkeybd: serve-live n=%d held=%d\n", num, _key_count);
+            _fallback_logged = true;
+        }
+        return num;
     }
     return VFS_ERR_RETRY;
 }
@@ -256,7 +279,7 @@ static uint32_t keyb_check_poll_events(vdevice_t* dev, int fd, int from_pid, fsi
     (void)node;
     (void)p;
 
-    return (_key_count > 0 || _tap_count > 0 || _release_pending) ?
+    return (_snap_count > 0 || _key_count > 0) ?
             VFS_EVT_RD : 0;
 }
 
@@ -424,9 +447,9 @@ static int loop(vdevice_t* dev, void* p) {
      * previous one, so a 1000Hz keyboard cannot drive the loop above 100Hz.
      * Reports arriving during this paced sleep queue up on /dev/usb0 (the
      * edge wakeup is latched, so the next hid_wait_report() returns at
-     * once). Batching is safe because the drain below keeps the newest held
-     * snapshot AND latches every key touched during the burst, so a press
-     * that was already released inside the batch is still delivered. The
+     * once). Batching is safe because the drain below appends every distinct
+     * snapshot transition to the serve queue, so a press that was already
+     * released inside the batch is still delivered. The
      * keys-held path already sleeps 20ms in hid_wait_report(), so this is
      * a no-op there and only bites on the idle/edge-driven path.
      */
@@ -437,19 +460,14 @@ static int loop(vdevice_t* dev, void* p) {
 
     /*
      * Drain every queued snapshot in one pass: reads are O_NONBLOCK, so the
-     * loop stops at the first EAGAIN. The LAST snapshot is the current held
-     * state; the union of all snapshots in the burst feeds the transient-tap
-     * latch below so a quick press/release is not collapsed away.
+     * loop stops at the first EAGAIN. Every DISTINCT transition (press,
+     * chord change, mod change, release) is appended to the serve queue, so
+     * a reader that was away while this burst happened replays the whole
+     * sequence instead of collapsing it into the newest snapshot.
      */
     ipc_disable();
     bool failed = false;
     bool got_state = false;
-    int prev_key_count = _key_count;
-    /* union of every keycode seen across this burst, with the modifier it was
-       pressed under, so a key released before the newest snapshot is kept */
-    uint8_t burst_keys[MAX_KEY];
-    uint8_t burst_mods[MAX_KEY];
-    int burst_count = 0;
     uint8_t buf[KEYB_DRAIN_SIZE];
     while(true) {
         int res = read(hid, buf, sizeof(buf));
@@ -466,22 +484,35 @@ static int loop(vdevice_t* dev, void* p) {
                         keys[count++] = rep[i];
                     }
                 }
+                /* live held state (level re-served to caught-up readers) */
                 _mod = rep[0];
                 _key_count = count;
                 memcpy(_keys, keys, sizeof(keys));
-                for (int i = 0; i < count && burst_count < MAX_KEY; i++) {
-                    bool dup = false;
-                    for (int j = 0; j < burst_count; j++) {
-                        if (burst_keys[j] == keys[i]) {
-                            dup = true;
-                            break;
-                        }
+
+                /* append the transition unless it repeats the previous one
+                   (keyboards repeat identical snapshots while a key is held,
+                   and those must not enqueue a press per report) */
+                kbd_snapshot_t s;
+                s.mod = rep[0];
+                s.count = count;
+                memcpy(s.keys, keys, sizeof(keys));
+                bool same = (s.count == _last_enq.count && s.mod == _last_enq.mod &&
+                        memcmp(s.keys, _last_enq.keys, sizeof(keys)) == 0);
+                /* mod-only flips while nothing is held render no bytes:
+                   skip the unobservable noise */
+                bool noise = (s.count == 0 && _last_enq.count == 0 && s.mod != 0);
+                if (!same && !noise) {
+                    if (_snap_count >= SNAP_QUEUE_MAX) {
+                        slog("hidkeybd: queue full, dropped oldest\n");
+                        memmove(_snap_q, _snap_q + 1,
+                                (SNAP_QUEUE_MAX - 1) * sizeof(kbd_snapshot_t));
+                        _snap_count = SNAP_QUEUE_MAX - 1;
                     }
-                    if (!dup) {
-                        burst_keys[burst_count] = keys[i];
-                        burst_mods[burst_count] = rep[0];
-                        burst_count++;
-                    }
+                    _snap_q[_snap_count++] = s;
+                    _last_enq = s;
+                    _fallback_logged = false;
+                    slog("hidkeybd: enq n=%d q=%d held=%d\n",
+                            s.count, _snap_count, _key_count);
                 }
             }
             if (res < (int)sizeof(buf)) {
@@ -498,37 +529,6 @@ static int loop(vdevice_t* dev, void* p) {
     ipc_enable();
     _last_pass_ms = kernel_tic_ms(0);
 
-    /*
-     * Latch the burst's transient taps: keys that were pressed at some point
-     * but are absent from the newest held snapshot. Only replace a still
-     * pending latch when this burst actually produced taps, so a later empty
-     * drain cannot clear a tap the consumer has not read yet.
-     */
-    if (!failed && burst_count > 0) {
-        uint8_t taps[MAX_KEY];
-        uint8_t tap_mods[MAX_KEY];
-        int n = 0;
-        for (int i = 0; i < burst_count && n < MAX_KEY; i++) {
-            bool held = false;
-            for (int j = 0; j < _key_count; j++) {
-                if (_keys[j] == burst_keys[i]) {
-                    held = true;
-                    break;
-                }
-            }
-            if (!held) {
-                taps[n] = burst_keys[i];
-                tap_mods[n] = burst_mods[i];
-                n++;
-            }
-        }
-        if (n > 0) {
-            memcpy(_tap_keys, taps, sizeof(taps));
-            memcpy(_tap_mods, tap_mods, sizeof(tap_mods));
-            _tap_count = n;
-        }
-    }
-
     if (failed) {
         close(hid);
         hid = -1;
@@ -537,12 +537,18 @@ static int loop(vdevice_t* dev, void* p) {
            showed as held is released, and the consumer must see that too */
         _dev_connected = false;
         if (_key_count > 0) {
-            _release_pending = true;
+            kbd_snapshot_t s = { 0 };
+            if (_snap_count >= SNAP_QUEUE_MAX) {
+                memmove(_snap_q, _snap_q + 1,
+                        (SNAP_QUEUE_MAX - 1) * sizeof(kbd_snapshot_t));
+                _snap_count = SNAP_QUEUE_MAX - 1;
+            }
+            _snap_q[_snap_count++] = s;
+            _last_enq = s;
         }
         _key_count = 0;
         _mod = 0;
-        _tap_count = 0;
-        if (_release_pending) {
+        if (_snap_count > 0) {
             vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
         }
         usleep(HID_CONNECT_SLEEP_US);
@@ -577,13 +583,20 @@ static int loop(vdevice_t* dev, void* p) {
                  * /dev/keyb0 readable forever and the consumer (keyb.c under
                  * xim_none) auto-repeating a key nobody is pressing. btd
                  * synthesizes the release on teardown; this is the backstop
-                 * for a release that never reached us. A latched tap is left
-                 * alone: it is a real keystroke and clears itself on one read.
+                 * for a release that never reached us. Queued transitions are
+                 * left alone: they are real keystrokes and clear on one read.
                  */
                 if (_key_count > 0) {
                     _key_count = 0;
                     _mod = 0;
-                    _release_pending = true;
+                    kbd_snapshot_t s = { 0 };
+                    if (_snap_count >= SNAP_QUEUE_MAX) {
+                        memmove(_snap_q, _snap_q + 1,
+                                (SNAP_QUEUE_MAX - 1) * sizeof(kbd_snapshot_t));
+                        _snap_count = SNAP_QUEUE_MAX - 1;
+                    }
+                    _snap_q[_snap_count++] = s;
+                    _last_enq = s;
                 }
                 bt_try_attach_hid();
             }
@@ -608,27 +621,19 @@ static int loop(vdevice_t* dev, void* p) {
         }
     }
 
-    /* full release (had keys, now none): latch so the next idle read serves
-       one empty snapshot and the diffing consumer emits the deferred RELEASE */
-    if (got_state && prev_key_count > 0 && _key_count == 0) {
-        _release_pending = true;
-    }
-
     /*
-     * Level-triggered wakeup: re-assert VFS_EVT_RD whenever keys are still
-     * held, not only on the edge when a new report arrives. /dev/keyb0
-     * readers see held keys as a continuously readable stream
-     * (keyb_check_poll_events reports RD while _key_count > 0); if the only
-     * edge they were woken by got consumed while keys remain held, they
-     * could sleep with data still visible. Re-asserting on every pass where
-     * keys are held keeps them fed - at the bounded hid_wait_report()
-     * cadence, not a busy loop. A pending transient tap wakes the reader too:
-     * it is the only signal that a press/release burst produced a keystroke,
-     * and without it a blocked reader would sleep straight through the tap.
-     * So does a pending full release: it is the only way the reader ever
-     * observes the empty snapshot that closes out the last held key.
+     * Level-triggered wakeup: re-assert VFS_EVT_RD whenever a queued
+     * transition is pending or keys are still held, not only on the edge
+     * when a new report arrives. /dev/keyb0 readers see held keys as a
+     * continuously readable stream (keyb_check_poll_events reports RD while
+     * _key_count > 0); if the only edge they were woken by got consumed
+     * while keys remain held, they could sleep with data still visible.
+     * Re-asserting on every pass where keys are held keeps them fed - at the
+     * bounded hid_wait_report() cadence, not a busy loop. A queued snapshot
+     * wakes the reader too: it is the only signal that a press/release burst
+     * produced transitions the reader has not consumed yet.
      */
-    if(_key_count > 0 || _tap_count > 0 || _release_pending) {
+    if(_snap_count > 0 || _key_count > 0) {
         vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
     }
     return 0;
