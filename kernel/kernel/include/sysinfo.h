@@ -149,6 +149,17 @@ typedef struct {
 	 * physical range is [allocable_phy_mem_base - core, allocable_phy_mem_base).
 	 */
 	ewokos_addr_t kernel_ram;
+	/*
+	 * Appended last (same ABI rule): per-core interrupt + kernel-lock span
+	 * in usec-per-second (clamped to 1e6), same window as the core_* arrays
+	 * in sys_info_t. IRQ entry pauses task accounting, so this time belongs
+	 * to no task; it is EXCLUDED from core_kernels, making
+	 * core_procs + core_kernels the real per-core work load. Reporters show
+	 * this field separately as overhead (large on oversubscribed SMP
+	 * guests whose vCPUs wait on the host runqueue mid-handler, tiny on
+	 * real hardware).
+	 */
+	uint32_t core_irqs[SYS_INFO_MAX_CORES];
 } sys_state_t;
 
 /*

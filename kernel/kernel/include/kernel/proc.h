@@ -328,6 +328,8 @@ extern void    proc_set_core_pid_safe(int32_t pid);
 extern void    proc_refresh_runtime_stats(void);
 extern void    proc_refresh_idle_runtime_stats(void);
 extern void    proc_get_core_runtime_stats(uint32_t* core_procs, uint32_t* core_idles, uint32_t* core_kernels, uint32_t cores);
+extern void    proc_get_core_irq_usec(uint32_t* core_irqs, uint32_t cores);
+extern void    proc_account_irq_span(uint32_t core, uint64_t start_usec, uint64_t end_usec);
 extern void    proc_account_pause_current(void);
 extern void    proc_account_resume_current(void);
 extern void    proc_track_interrupt_timeout(proc_t* proc);

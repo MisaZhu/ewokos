@@ -199,9 +199,13 @@ inline void irq_handler(context_t* ctx) {
      * initiator holds that lock while compacting, so taking it first
      * would deadlock the rendezvous. No-op outside a rendezvous. */
     rcu_expedite_gate(cid);
+    uint64_t irq_t0 = irq_accounting_now_usec();
     proc_account_pause_current();
     kernel_lock();
     _irq_handler(cid, ctx);
+    /* interrupt + lock span: overhead owned by no task, kept out of the
+       per-core load residual (see proc_account_irq_span) */
+    proc_account_irq_span(cid, irq_t0, irq_accounting_now_usec());
     kernel_unlock();
     proc_account_resume_current();
 
