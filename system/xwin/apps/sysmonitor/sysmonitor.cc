@@ -610,25 +610,19 @@ protected:
 		graph_round(g, r.x, r.y, r.w, r.h, S(7), LW(), LINE());
 		int cy = r.y + r.h/2;
 		int x = r.x + S(8);
-		char v[64], a[32], b[32];
 		struct { const char* label; const char* val; uint32_t dot; } items[5];
-		snprintf(v, sizeof(v), "%d%%", (int)(S_.avgCpu + 0.5f));
-		items[0] = {"CPU", v, CYAN};
-		char mv[96];
-		fmtSize(S_.used, a, sizeof(a));
-		fmtSize(S_.managed, b, sizeof(b));
-		snprintf(mv, sizeof(mv), "%s/%s %d%%", a, b, (int)(S_.memPct + 0.5f));
-		items[1] = {"MEM", mv, INDIGO};
-		char sv[32];
-		fmtSize(S_.shmSum, sv, sizeof(sv));
-		items[2] = {"SHM", sv, 0};
+		int num = 0;
+		/* cpu/memory details live in the panels below; the strip shows
+		   the netd unicast, only once a real address exists */
+		if(S_.ip[0] != 0)
+			items[num++] = {"IP", S_.ip, GREEN};
 		char tv[48];
 		snprintf(tv, sizeof(tv), "%u/%u", S_.taskNum, S_.maxTask);
-		items[3] = {"TASK", tv, 0};
+		items[num++] = {"TASK", tv, 0};
 		char uv[32];
 		fmtAge(S_.uptime, uv, sizeof(uv));
-		items[4] = {"UP", uv, 0};
-		for(int i=0; i<5; i++) {
+		items[num++] = {"UP", uv, 0};
+		for(int i=0; i<num; i++) {
 			if(items[i].dot != 0) {
 				graph_fill_circle(g, x+S(3), cy, S(3), items[i].dot);
 				x += S(10);
@@ -637,41 +631,31 @@ protected:
 			x += txtW(f, items[i].label, S(9)) + S(4);
 			txt(g, f, x, cy - txtH(f, S(10))/2, items[i].val, S(10), INK);
 			x += txtW(f, items[i].val, S(10)) + S(7);
-			if(i < 4) {
+			if(i < num-1) {
 				graph_fill_rect(g, x, r.y+S(4), LW(), r.h-S(8), LINE2());
 				x += S(7);
 			}
 		}
-		/* right: live pulse + host + ip. The pulse dot is a drawLive
+		/* right: live pulse + host. The pulse dot is a drawLive
 		   overlay, not part of the cached base frame: it animates every
 		   timer tick while the base only re-renders when data changes.
-		   The ip only appears once netd reports a real unicast; host and
-		   ip are dropped (host first) if they would reach the left items. */
+		   The ip lives in the left items; host is dropped if it would
+		   reach them. */
 		int rx = r.x + r.w - S(8);
 		txt(g, f, rx - txtW(f, "1s", S(9)), cy - txtH(f, S(9))/2, "1s", S(9), GREEN);
 		rx -= txtW(f, "1s", S(9)) + S(5) + S(8);
-		char host[96], ips[24];
-		int hostW = 0, ipW = 0;
+		char host[96];
+		int hostW = 0;
 		if(wide) {
 			snprintf(host, sizeof(host), "%s · %s · %uC",
 					S_.info.machine, S_.info.arch, S_.cores);
 			hostW = txtW(f, host, S(9)) + S(8);
 		}
-		if(S_.ip[0] != 0) {
-			snprintf(ips, sizeof(ips), "IP %s", S_.ip);
-			ipW = txtW(f, ips, S(9)) + S(8);
-		}
-		if(rx - hostW - ipW < x + S(6))
+		if(rx - hostW < x + S(6))
 			hostW = 0;
-		if(rx - hostW - ipW < x + S(6))
-			ipW = 0;
 		if(hostW > 0) {
 			rx -= hostW;
 			txt(g, f, rx, cy - txtH(f, S(9))/2, host, S(9), INK3);
-		}
-		if(ipW > 0) {
-			rx -= ipW;
-			txt(g, f, rx, cy - txtH(f, S(9))/2, ips, S(9), GREEN);
 		}
 		scanlines(g, r);
 	}
