@@ -47,6 +47,9 @@ Part 6: GPU & Compute / 第 6 部分：GPU 与计算
 * 32. [KUDA Graphs: Launch Orchestration](32-kuda-graph) · [KUDA Graph：CUDA 兼容的发射编排](32-kuda-graph.zh)
 * [Live cover (screenshots + platform map)](https://misazhu.github.io/ewokos/webpages/) · [在线封面（截图 + 平台全景）](https://misazhu.github.io/ewokos/webpages/)
 
+Part 7: Developer CLI Tooling / 第 7 部分：开发命令行工具
+* 35. [clitools: Linux-Compatible CLI Utilities](35-clitools) · [clitools：Linux 兼容命令行工具](35-clitools.zh)
+
 Appendix / 附录
 * 99. [Glossary](99-glossary) · [术语表·专业名词速查](99-glossary.zh)
 * [Q8B Step by Step](https://github.com/MisaZhu/ewokos/blob/master/docs/benchmark/q8b-kuda-step-by-step.md) · [Q8B 手把手：构建、SD 卡与启动测试](https://github.com/MisaZhu/ewokos/blob/master/docs/benchmark/q8b-kuda-step-by-step.zh.md)

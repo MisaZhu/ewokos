@@ -301,7 +301,7 @@ ewokos/
 
 ### 额外软件
 
-- `projects/` 容纳较大的独立项目：web 浏览器、`ereader` TXT/PDF 阅读器、`macemu` 和 `minivmac` Macintosh 模拟器、`nesemu`、`re3`、`opengl` / `vulkan` / `opencl` / `kuda` GPU 栈、`sdl2`、`imgui`、`nx11`、`games`、`git`、`lighttpd`、`camera`、`cube`、`kllm`、`llm`、`PyTorch`、`vLLM`、`video` 和 `saver`
+- `projects/` 容纳较大的独立项目：web 浏览器、`ereader` TXT/PDF 阅读器、`macemu` 和 `minivmac` Macintosh 模拟器、`nesemu`、`re3`、`opengl` / `vulkan` / `opencl` / `kuda` GPU 栈、`sdl2`、`imgui`、`nx11`、`games`、`git`、`lighttpd`、`camera`、`cube`、`kllm`、`llm`、`PyTorch`、`vLLM`、`video`、`saver`，以及 **clitools**（`projects/clitools`，33 个 Linux 兼容命令行工具，逐工具教程见 [wiki 35](docs/wiki/35-clitools.zh.md)、[English](docs/wiki/35-clitools.md)）
 - `hardwares/qcom/8gen3/system/bin/nputest/` 提供 QCOM8GEN3 原生 HTP 测试窗口和 `npudemo` CLI，附带模型资源
 - 部分安装依赖本地 checkout 的子模块
 

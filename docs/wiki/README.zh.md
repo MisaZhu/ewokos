@@ -52,6 +52,8 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 第 5 部分  ewokos 系列（库生态总览 → libc → 常用库 → 扩展库 → dlopen）
    │
 第 6 部分  GPU 与计算（主流平台 GPU 支持 → KUDA CUDA 兼容层 → KUDA 上的 PyTorch → KUDA 上的 vLLM 服务 → vLLM 子集上的 SGLang RadixAttention 服务 → 全自研 kudacc 编译器 → KUDA graph）
+   │
+第 7 部分  开发命令行工具（clitools：构建与架构 → 33 个工具逐个使用教程 → 测试）
 ```
 
 ## 章节目录
@@ -127,6 +129,17 @@ vLLM 兼容的服务子集与一个 SGLang 兼容的 RadixAttention 层如何把
 | [34 vLLM 子集上的 SGLang：EwokOS 上的 RadixAttention 服务](34-sglang.zh.md) | **重大节点**：SGLang 服务面（RadixAttention 页粒度基数树 KV 前缀缓存：lock 引用 + LRU 驱逐 + 去重；带 chunked prefill 与 retract 抢占的缓存感知 LPM 调度器；报告 `cached_tokens` 的 `sglang.Engine` 离线 API；`python3 -m sglang.launch_server` 原生 `/generate` + OpenAI 路由与 SSE）以纯 Python 导入 vLLM 子集 —— 没有任何自己的 C 模块；构建运行与 39 用例宿主/guest 套件 + 16 项 HTTP 协议检查，guest 服务器经 QEMU hostfwd 以宿主→guest 方式验证，并在 8gen3 真机以宿主→真机方式验证（39 用例套件 + 17 项 HTTP 检查，可移植 CPU 模拟后端；2026-12-26 修复后复测全过），以及在 AMD Strix Halo 真 GPU 上验证（39 用例 0.94s OK，GUI 存活，g2dd 通道 KUDA BSP；设备常驻 1B GGUF 端到端 + HTTP `/generate` 与原生参照一致，python 堆 43MB） | `projects/SGLang/` |
 | [31 kudacc：全自研的跨平台 CUDA 编译器](31-kudacc.zh.md) | **开发中，GA10B、raspi5、Adreno 690 与 AMD Strix Halo 已板级验证**：一份 CUDA 源码 → sm_87 cubin + Adreno 690 `ops.q8b` + V3D 7.1 `ops.v3d` + RV64/RVV rvk + AMD gfx1151 `ops.gfx1151`（独立镜像，LLVM AMDGPU 设备路径），经自研前端（`kfe`）→ GLSL ES 3.10 + `kmeta` 旁车（RV 分支改发 RVV C）→ 逐目标后端 → `kfatbin`；统一编译架构、所有目标共用一套参数 ABI、无需升级格式的 gridDim/blockDim、“全自研”的诚实含义；构建测试、GA10B 板级验证的算子逐位对拍（LLM 约 19 tok/s）、raspi5 板级验证的 55-kernel `ops.v3d`（无共享内存 `argmax_f32_parts` 让设备端贪心解码 + MTP 起草启用；2026-12-26 复测子集 selftest 0 FAIL——qwen35 432 PASS、llama+gemma4+qwen3 700 PASS；kudacc 字索引修复 + attention 在线 softmax 后解码约 23.4 tok/s）、QEMU 与 K3 板上验证的 RV 路径，以及 kcaps 能力声明／失败即整体失败的覆盖设计 | `projects/kudacc/`、`projects/kuda/libs/kuda/src/kfatbin.h` |
 | [32 KUDA Graph：CUDA 兼容的发射编排](32-kuda-graph.zh.md) | M0 之上的 CUDA graph 面：`CUgraph`/`CUgraphExec`/`CUgraphNode` 对象模型、带参数快照与拒环的显式建图、唯一发射入口上的流捕获与 event fork/join、实例化预构建 GA10B QMD 模板实现一次门铃的批次回放、各 BSP 的有序回放路径（K3、8gen3、A210 TORQ、raspi5 V3D）、无 graph 路径后端的诚实 `NOT_SUPPORTED` 降级；宿主 + sanitizer + 8gen3 板载验证，raspi5 graph 回放已板级验证（`RASPI5_V3D_GRAPH_OK`） | `projects/kuda/libs/kuda/src/graph.c`、`hardwares/nvidia/orin.nano/system/libs/{kuda,ga10b}/` |
+
+### 第 7 部分：开发命令行工具
+
+`clitools` 是 `projects/clitools/` 下的独立项目，在不修改 `system/basic/bin`
+和内核的前提下为 EwokOS 增加 33 个 Linux/POSIX 兼容命令行工具。每个工具都是
+由公共 `tool.mk` 构建的独立子项目；本章介绍架构、构建与测试流程、EwokOS
+能力边界，并给出每个工具的完整使用教程。
+
+| 章节 | 内容 | 对应源码 |
+|------|------|----------|
+| [35 clitools：EwokOS 的 Linux 兼容命令行工具集](35-clitools.zh.md) | 架构与构建（`tool.mk`、`include/clitools.h`、共享 zlib 辅助），四类共 33 个工具（文本处理、文件操作、归档压缩、系统管理），每个工具的命令形式/选项/示例教程，EwokOS 兼容性说明（`ln` 复制回退、`df` 的 Used/iused 统计、`umount` 经 `DEV_CMD_UMOUNT`、`date -s` 限制），共 153 个用例的宿主测试套件及 `tests/shims/`、AArch64 交叉构建验证 | `projects/clitools/` |
 
 ### 附录
 

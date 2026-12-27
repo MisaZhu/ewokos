@@ -58,6 +58,8 @@ Part 4  The full system (graphics → building images → flashing real hardware
 Part 5  The ewokos library series (ecosystem overview → libc → common libs → extra libs → dlopen)
    │
 Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer → PyTorch on KUDA → vLLM serving on KUDA → SGLang RadixAttention serving on the vLLM subset → the in-house kudacc compiler → KUDA graphs)
+   │
+Part 7  Developer CLI tooling (clitools: build & architecture → per-tool tutorials for all 33 utilities → testing)
 ```
 
 ## Table of Contents
@@ -137,6 +139,18 @@ doorbell.
 | [34 SGLang on the vLLM Subset: RadixAttention Serving on EwokOS](34-sglang.md) | **Milestone**: the SGLang serving surface (RadixAttention page-granular radix-tree KV prefix cache with lock refs + LRU eviction + dedup, cache-aware LPM scheduler with chunked prefill and retract preemption, `sglang.Engine` offline API reporting `cached_tokens`, `python3 -m sglang.launch_server` with native `/generate` + OpenAI routes and SSE) in pure Python importing the vLLM subset — no C module of its own; build/run and the 39-test host/guest suites + 16-check HTTP protocol test, guest server verified host→guest over QEMU hostfwd and host→board on real 8gen3 hardware (39-test suite + 17-check HTTP, portable CPU-sim backend; re-verified 2026-12-26 after the vfs/sdfsd/shell fixes), and on AMD Strix Halo with the real GPU (39-test suite OK in 0.94 s, GUI live, g2dd-transport KUDA BSP; device-resident 1B GGUF e2e + HTTP `/generate` matching the native reference, 43 MB python heap) | `projects/SGLang/` |
 | [31 kudacc: A Fully In-House, Cross-Platform CUDA Compiler](31-kudacc.md) | **In development, GA10B, raspi5, Adreno 690 & AMD Strix Halo board-verified**: one CUDA source → sm_87 cubin + Adreno 690 `ops.q8b` + V3D 7.1 `ops.v3d` + RV64/RVV rvk + AMD gfx1151 `ops.gfx1151` (standalone, LLVM AMDGPU device path) through an in-house frontend (`kfe`) → GLSL ES 3.10 + `kmeta` sidecar (the RV branch emits RVV C instead) → per-target backends → `kfatbin`; the unified-compilation architecture, one parameter ABI for every target, gridDim/blockDim without a format bump, what "fully in-house" honestly means; build/test, the GA10B bit-exact operator parity (~19 tok/s LLM), the raspi5 board-verified 55-kernel `ops.v3d` (no-shared-memory `argmax_f32_parts` enables device greedy decode + MTP drafting; selftest 0 FAIL on the 2026-12-26 subsets — qwen35 432 PASS, llama+gemma4+qwen3 700 PASS; ~23.4 tok/s decode after the kudacc word-index fix + attention online softmax), the QEMU- and K3-board-verified RV path, and the kcaps capability-declaration / fail-closed coverage design | `projects/kudacc/`, `projects/kuda/libs/kuda/src/kfatbin.h` |
 | [32 KUDA Graphs: CUDA-Compatible Launch Orchestration](32-kuda-graph.md) | The CUDA-graph surface on top of M0: the `CUgraph`/`CUgraphExec`/`CUgraphNode` object model, explicit build with parameter snapshots and cycle refusal, stream capture at the single launch entry with event fork/join, instantiation pre-building GA10B QMD templates for one-doorbell batch replay, ordered-replay BSP paths (K3, 8gen3, A210 TORQ, raspi5 V3D), honest `NOT_SUPPORTED` degradation on backends without a graph path; host + sanitizer + 8gen3 board verification, raspi5 graph replay board-verified (`RASPI5_V3D_GRAPH_OK`) | `projects/kuda/libs/kuda/src/graph.c`, `hardwares/nvidia/orin.nano/system/libs/{kuda,ga10b}/` |
+
+### Part 7: Developer CLI Tooling
+
+`clitools` is a standalone project under `projects/clitools/` that adds 33
+Linux/POSIX-compatible command-line utilities to EwokOS without touching
+`system/basic/bin` or the kernel. Each utility is an independent subproject
+built by the shared `tool.mk`; the chapter documents the architecture, build
+and test flow, EwokOS limits, and a complete usage tutorial for every tool.
+
+| Chapter | Contents | Source |
+|------|------|----------|
+| [35 clitools: Linux-Compatible CLI Utilities for EwokOS](35-clitools.md) | Architecture and build (`tool.mk`, `include/clitools.h`, shared zlib helpers), 33 tools in four categories (text processing, file operations, archive/compression, system management), per-tool tutorials with synopses/options/recipes, EwokOS compatibility notes (`ln` copy fallback, `df` Used/iused accounting, `umount` via `DEV_CMD_UMOUNT`, `date -s` limitation), 153-test host suite with `tests/shims/` and AArch64 cross-build verification | `projects/clitools/` |
 
 ### Appendix
 
