@@ -402,8 +402,6 @@ int xserver_step(vdevice_t* dev, void* p) {
     (void)dev;
     x_t* x = (x_t*)p;
 
-    uint64_t tik = kernel_tic_ms(0);
-    uint32_t tm = 1000/x->config.fps;
 
     /*pending xwm switch staged by X_DCNTL_SET_CONF (setup X pane): kill the
       old WM and spawn the new one here in the clean main context, the same
@@ -653,14 +651,31 @@ int xserver_step(vdevice_t* dev, void* p) {
     /*a window drag tracks the pointer: pace tighter than the frame fps
       while one is active, so the drag frame doesn't lag a whole frame
       period behind*/
-    uint32_t quantum = tm;
+    uint32_t fps = x->config.fps > 0 ? x->config.fps : 30;
+    uint64_t period_us = 1000000ULL / fps;
     if(x->current.win_drag != NULL && x->current.drag_state != 0)
-        quantum = X_DRAG_STEP_MS;
+        period_us = X_DRAG_STEP_MS * 1000ULL;
 
-    uint32_t gap = (uint32_t)(kernel_tic_ms(0) - tik);
-    if(gap < quantum) {
-        gap = quantum - gap;
-        usleep(gap*1000);
+    /* Pace against an absolute microsecond deadline: the old ms-quantized
+      gap calculation drifted the server above its configured fps (the
+      final presentation cap). Missed slots are dropped, never caught up
+      with a burst, so the scanout update rate never exceeds config.fps.*/
+    uint64_t now_us = 0;
+    if(kernel_tic(NULL, &now_us) == 0) {
+        if(x->next_step_us == 0 ||
+                x->next_step_us + period_us * 4ULL < now_us)
+            x->next_step_us = now_us;
+        uint64_t next = x->next_step_us + period_us;
+        if(next > now_us) {
+            x->next_step_us = next;
+            usleep((useconds_t)(next - now_us));
+        }
+        else {
+            /* already past the next slot: start the next step immediately
+               rather than sleeping another full period (which would halve
+               the frame rate whenever a step overruns) */
+            x->next_step_us = now_us;
+        }
     }
     return 0;
 }

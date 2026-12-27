@@ -143,6 +143,22 @@ __attribute__((weak)) int32_t arch_retarget_ptes(page_dir_entry_t* vm,
     return -1;
 }
 
+/* Generic batch fallback: loop over the single-page hook. Validation and
+ * apply remain two separate full passes over all spaces, so a refusal in
+ * validation still changes nothing. */
+__attribute__((weak)) int32_t arch_retarget_ptes_batch(page_dir_entry_t* vm,
+        const ewokos_addr_t* from, const ewokos_addr_t* to,
+        uint32_t count, int apply) {
+    int32_t total = 0;
+    for(uint32_t i = 0; i < count; i++) {
+        int32_t n = arch_retarget_ptes(vm, from[i], to[i], apply);
+        if(n < 0)
+            return -1;
+        total += n;
+    }
+    return total;
+}
+
 /* Weak no-op: arches without a leaf-PTE revoke walk report "nothing revoked"
  * (0), so SYS_FREE_PHY_CONTIG still returns the run but the caller must drop
  * its own SYS_MEM_MAP_NOCACHE mapping first. aarch64 overrides it to invalidate user
@@ -163,6 +179,26 @@ __attribute__((weak)) void arch_set_direct_map_attr(ewokos_addr_t paddr,
 /* Walk the kernel vm plus every process address space. Threads share their
  * owner's space, so visiting TASK_TYPE_PROC entries only covers each space
  * exactly once. */
+static int32_t page_move_walk_batch(const ewokos_addr_t* from,
+        const ewokos_addr_t* to, uint32_t count, int apply) {
+    int32_t total = arch_retarget_ptes_batch(_kernel_info.kernel_vm,
+            from, to, count, apply);
+    if(total < 0)
+        return -1;
+    for(int32_t pid = 0; pid < (int32_t)_kernel_config.max_task_num; pid++) {
+        proc_t* p = proc_get(pid);
+        if(p == NULL || p->info.type != TASK_TYPE_PROC ||
+                p->space == NULL || p->space->vm == NULL ||
+                p->space->vm == _kernel_info.kernel_vm)
+            continue;
+        int32_t n = arch_retarget_ptes_batch(p->space->vm, from, to, count, apply);
+        if(n < 0)
+            return -1;
+        total += n;
+    }
+    return total;
+}
+
 static int32_t page_move_walk(ewokos_addr_t phy_from, ewokos_addr_t phy_to,
         int apply) {
     int32_t total = arch_retarget_ptes(_kernel_info.kernel_vm,
@@ -202,7 +238,10 @@ static int32_t page_move_walk(ewokos_addr_t phy_from, ewokos_addr_t phy_to,
  * physical runs are tracked by the DMA/shm allocators, which a PTE retarget
  * alone cannot update.
  */
-int32_t page_move(ewokos_addr_t phy_from, ewokos_addr_t phy_to) {
+static int32_t page_move_impl(ewokos_addr_t phy_from, ewokos_addr_t phy_to,
+        void** deferred_source) {
+    if(deferred_source != NULL)
+        *deferred_source = NULL;
     if((phy_from & (PAGE_SIZE - 1)) != 0 || (phy_to & (PAGE_SIZE - 1)) != 0)
         return -1;
     if(phy_from == phy_to || _pages_ref.refs == NULL)
@@ -212,7 +251,7 @@ int32_t page_move(ewokos_addr_t phy_from, ewokos_addr_t phy_to) {
     if(fi >= _pages_ref.max || ti >= _pages_ref.max)
         return -1;
     /* DMA-owned or device-pinned storage cannot be retargeted by PTE alone */
-    if(!dma_page_movable(phy_from))
+    if(!dma_page_movable(phy_from) || !phy_contig_page_movable(phy_from))
         return -1;
     /* nor can a run backing a live shm segment */
     if(!shm_page_movable(phy_from))
@@ -241,8 +280,51 @@ int32_t page_move(ewokos_addr_t phy_from, ewokos_addr_t phy_to) {
        are ASID-tagged, so an address-space switch alone would not drop the
        stale translations. */
     flush_tlb_local();
-    kfree_page((void*)P2V(phy_from));
+    if(deferred_source != NULL)
+        *deferred_source = (void*)P2V(phy_from);
+    else
+        kfree_page((void*)P2V(phy_from));
     return total;
+}
+
+int32_t page_move(ewokos_addr_t phy_from, ewokos_addr_t phy_to) {
+    return page_move_impl(phy_from, phy_to, NULL);
+}
+
+int32_t page_move_defer(ewokos_addr_t phy_from, ewokos_addr_t phy_to,
+        void** source_page) {
+    return page_move_impl(phy_from, phy_to, source_page);
+}
+
+int32_t page_move_batch(const ewokos_addr_t* phy_from,
+        const ewokos_addr_t* phy_to, uint32_t count) {
+    if(count == 0 || count > PAGE_MOVE_BATCH_MAX || _pages_ref.refs == NULL)
+        return -1;
+    for(uint32_t i = 0; i < count; i++) {
+        ewokos_addr_t f = phy_from[i], t = phy_to[i];
+        if((f & (PAGE_SIZE - 1)) != 0 || (t & (PAGE_SIZE - 1)) != 0 || f == t)
+            return -1;
+        if(page_ref_index(f) >= _pages_ref.max ||
+                page_ref_index(t) >= _pages_ref.max)
+            return -1;
+        if(!dma_page_movable(f) || !shm_page_movable(f) ||
+                !phy_contig_page_movable(f))
+            return -1;
+    }
+    if(page_move_walk_batch(phy_from, phy_to, count, 0) < 0)
+        return -1;
+    for(uint32_t i = 0; i < count; i++)
+        memcpy((void*)P2V(phy_to[i]), (void*)P2V(phy_from[i]), PAGE_SIZE);
+    if(page_move_walk_batch(phy_from, phy_to, count, 1) < 0)
+        return -1;
+    for(uint32_t i = 0; i < count; i++) {
+        uint32_t fi = page_ref_index(phy_from[i]);
+        uint32_t ti = page_ref_index(phy_to[i]);
+        _pages_ref.refs[ti] += _pages_ref.refs[fi];
+        _pages_ref.refs[fi] = 0;
+    }
+    flush_tlb_local();
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */

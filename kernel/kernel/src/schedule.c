@@ -24,6 +24,15 @@ int32_t schedule(context_t* ctx) {
     }
 
     if(next != NULL) {
+        if(core == 0 && !next->is_core_idle_proc) {
+            static int _first_sched_printed = 0;
+            if(!_first_sched_printed) {
+                _first_sched_printed = 1;
+                printf("kernel: first schedule pid=%d core=%d pc=%x\n",
+                        next->info.pid, core, (uint32_t)next->ctx.pc);
+                arch_diag_stage(5);
+            }
+        }
         next->info.state = RUNNING;
         proc_switch(ctx, next, false);
         return 0;

@@ -2,6 +2,7 @@
 #include <ewoksys/ipc.h>
 #include <ewoksys/vfs.h>
 #include <ewoksys/dma.h>
+#include <ewoksys/sys.h>
 #include <sys/shm.h>
 #include <sys/errno.h>
 #include <unistd.h>
@@ -258,26 +259,42 @@ void dev_io_on_fork(void) {
     }
 }
 
+#define DEV_DMA_SYNC_CHUNK (4u * 1024u * 1024u)
+static void dev_dma_cache_sync(void* buf, uint32_t size, int op) {
+    uint8_t* p = (uint8_t*)buf;
+    while(size > 0) {
+        uint32_t n = size > DEV_DMA_SYNC_CHUNK ? DEV_DMA_SYNC_CHUNK : size;
+        sys_cache_op(p, n, op);
+        p += n;
+        size -= n;
+    }
+}
+
 static void* io_copy_half(void* arg) {
     struct { char* d; const char* s; size_t n; }* j = arg;
     memcpy(j->d, j->s, j->n);
     return NULL;
 }
 
-static int dev_read_min_zc(int dev_pid, int fd, fsinfo_t* info, off_t offset,
-        void* buf, uint32_t size, uint32_t zc_min) {
+static int dev_read_min_zc_inner(int dev_pid, int fd, fsinfo_t* info,
+        off_t offset, void* buf, uint32_t size, uint32_t zc_min,
+        int allow_zc) {
     int32_t shm_id = -1;
     void* shm = NULL;
     io_shm_t* io = NULL;
     ewokos_addr_t bphys = 0;
     /* SHM_MAX bounds the bounce segment, not the transfer: a zero-copy read
      * into a caller DMA buffer never touches shm, so it may be larger. */
-    int zc = (size >= zc_min &&
+    int zc = (allow_zc && size >= zc_min && offset >= 0 &&
+            ((offset & 4095) == 0) && ((size & 4095) == 0) &&
             dma_range_cached((ewokos_addr_t)buf, size, &bphys));
     if(!zc && size > SHM_MAX)
         size = SHM_MAX;
-    /* zc: the device fills this DMA buffer directly, and DMA memory is
-     * coherent by contract, so there is nothing to maintain or bounce. */
+    /* zc: the device fills this caller DMA buffer directly. Invalidate any
+     * dirty/stale CPU lines around the device write so cached DMA buffers
+     * stay correct on non-coherent platforms too. */
+    if(zc)
+        dev_dma_cache_sync(buf, size, SYS_CACHE_OP_CLEAN_INVAL);
     if(!zc && size > SHM_ON && fd >= 0 && fd < MAX_OPEN_FILE_PER_PROC) {
         io = &_io_shm[fd][IO_SHM_READ];
         pthread_mutex_lock(&io->lock);
@@ -302,12 +319,15 @@ static int dev_read_min_zc(int dev_pid, int fd, fsinfo_t* info, off_t offset,
     PF->addi64(&in, bphys);
 
     int res = -1;
+    int retry_buffered = 0;
     if(ipc_call(dev_pid, FS_CMD_READ, &in, &out) == 0) {
         int rd = proto_read_int(&out);
         res = rd;
         if(rd > 0) {
             if(bphys != 0) {
-                /* already in the caller's buffer */
+                /* already in the caller's buffer; drop stale cache lines */
+                uint32_t inv = rd < (int)size ? (uint32_t)rd : size;
+                dev_dma_cache_sync(buf, inv, SYS_CACHE_OP_INVAL);
             }
             else if(shm_id != -1 && shm != NULL) {
                 /* A single core copies at ~4 GB/s; two halve the time on a
@@ -334,14 +354,27 @@ static int dev_read_min_zc(int dev_pid, int fd, fsinfo_t* info, off_t offset,
                 proto_read_to(&out, buf, rd);
         }
         else if(rd < 0 && out.size > out.offset) {
-            errno = proto_read_int(&out);
+            int e = proto_read_int(&out);
+            if(zc && e == EINVAL)
+                retry_buffered = 1;
+            else
+                errno = e;
         }
     }
     PF->clear(&in);
     PF->clear(&out);
     if(io != NULL)
         pthread_mutex_unlock(&io->lock);
+    if(retry_buffered)
+        return dev_read_min_zc_inner(dev_pid, fd, info, offset, buf, size,
+                zc_min, 0);
     return res;
+}
+
+static int dev_read_min_zc(int dev_pid, int fd, fsinfo_t* info, off_t offset,
+        void* buf, uint32_t size, uint32_t zc_min) {
+    return dev_read_min_zc_inner(dev_pid, fd, info, offset, buf, size,
+            zc_min, 1);
 }
 
 int dev_read(int dev_pid, int fd, fsinfo_t* info, off_t offset, void* buf, uint32_t size) {
@@ -360,8 +393,12 @@ int dev_write(int dev_pid, int fd, fsinfo_t* info, off_t offset, const void* buf
      * straight to the device (shm_id=-2 sentinel), no shm bounce copy */
     ewokos_addr_t bphys = 0;
     int zc = (size >= 4194304 &&
+            offset >= 0 && ((offset & 4095) == 0) &&
+            ((size & 4095) == 0) &&
             dma_range_cached((ewokos_addr_t)buf, size, &bphys));
     if(zc) {
+        /* Push CPU-written data out before the device reads it. */
+        dev_dma_cache_sync((void*)buf, size, SYS_CACHE_OP_CLEAN);
         shm_id = -2;
     }
     else {

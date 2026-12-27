@@ -97,15 +97,18 @@ void dcache_inval_range(const void* start, uint32_t size) {
     __dcache_inval_poc_range((uint64_t)start, (uint64_t)start + size);
 }
 
-#define AARCH64_CACHE_LINE 64u
-
 int arch_cache_op(const void* start, uint32_t size, uint32_t op) {
     if(op > ARCH_CACHE_OP_CLEAN_INVAL)
         return -1;
-    uint64_t a = (uint64_t)start & ~(uint64_t)(AARCH64_CACHE_LINE - 1u);
-    uint64_t e = ((uint64_t)start + size + AARCH64_CACHE_LINE - 1u) &
-                 ~(uint64_t)(AARCH64_CACHE_LINE - 1u);
-    for(; a < e; a += AARCH64_CACHE_LINE) {
+    uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    uint32_t line = 4u << ((ctr >> 16) & 0xfu); /* CTR_EL0.DminLine */
+    if(line < 16u || (line & (line - 1u)) != 0)
+        line = 64u;
+    uint64_t a = (uint64_t)start & ~(uint64_t)(line - 1u);
+    uint64_t e = ((uint64_t)start + size + line - 1u) &
+                 ~(uint64_t)(line - 1u);
+    for(; a < e; a += line) {
         if(op == ARCH_CACHE_OP_CLEAN)
             __asm__ volatile("dc cvac, %0" :: "r"(a) : "memory");
         else if(op == ARCH_CACHE_OP_INVAL)
@@ -176,5 +179,20 @@ void flush_tlb_asid(uint32_t asid) {
 }
 
 void wfi(void) {
+#ifdef APPLE_M4_BOARD
+    /*
+     * The arch timer FIQ does not reliably wake WFI on secondary cores.
+     * Core 0 keeps WFI; APs park on WFE and are woken by core 0's timer FIQ
+     * broadcasting SEV (see bsp/irq.c) and the event stream.
+     */
+    uint64_t mpidr;
+    __asm__ volatile("mrs %0, mpidr_el1" : "=r"(mpidr));
+    if ((mpidr & 0xffffffULL) == 0x10100ULL) {
+        __asm__("WFI");
+        return;
+    }
+    __asm__ volatile("WFE" ::: "memory");
+#else
     __asm__("WFI");
+#endif
 }

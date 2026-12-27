@@ -9,6 +9,8 @@
 
 #include <ewoksys/klog.h>
 #include <ewoksys/ipc.h>
+#include <ewoksys/ipc_serv.h>
+#include <ewoksys/session.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/wait.h>
 #include <dirent.h>
@@ -551,7 +553,8 @@ static void rescue_shell(void) {
     snprintf(cmd, sizeof(cmd), "/drivers/%s/%s /dev/tty0",
             bsp_init_driver_dir(), bsp_init_serial_driver());
     run_before_vfs(cmd);
-    run_before_vfs("/sbin/sessiond");
+    if(ipc_serv_get(IPC_SERV_SESSIOND) < 0)
+        run_before_vfs("/sbin/sessiond");
     run_before_vfs_sync("/bin/bgrun /bin/session -r -t /dev/tty0");
     while(true)
         usleep(100000);

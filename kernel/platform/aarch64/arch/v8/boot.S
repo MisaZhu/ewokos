@@ -14,6 +14,7 @@ __entry:
      * callee-saved and survives the calls below. */
     bl arch_boot_entry
     mov x20, x0
+    msr tpidr_el1, x20
 
 	# Check if we are running in EL2 and switch to EL1
     mrs x0, CurrentEL
@@ -30,11 +31,13 @@ __entry:
     bfi x1, x0, #31, #1
     orr x1, x1, #0x2
     msr HCR_EL2, x1
+    isb
 
     # Switch to EL1
     mov x0, #0x3c5
     msr SPSR_EL2, x0
-    adr x2, __el1_entry 
+    adrp x2, __el1_entry
+    add x2, x2, :lo12:__el1_entry
     msr ELR_EL2, x2
     eret
 	nop
@@ -68,7 +71,8 @@ __el1_entry:
 
     # Set the el1 stack
     msr spsel, #0x1	
-	adr x0, #_svc_start_stack
+	adrp x0, _svc_start_stack
+	add x0, x0, :lo12:_svc_start_stack
     mov sp, x0
 
     cbnz x20, 7f
@@ -133,7 +137,7 @@ slave_core:
 	ldr x0, =_ap_boot_stack
 	msr spsel, #0x1
 	mov sp, x0
-	mov x0, #0
+	mov x0, x20
 
     ldr x1, =_slave_kernel_entry_c 
     br x1
@@ -164,7 +168,7 @@ slave_core:
 
  #define TCREL1VAL  ((0x0ul << 37) | /* TBI=0, no tagging */\
                      (0x1ul << 36) | /* AS=1, 16-bit ASID in TTBR0[63:48] (RES0 on 8-bit-ASID cores, see asid_bits()) */\
-                     (0x2ul << 32) | /* IPS= 32 bit ... 000 = 32bit, 001 = 36bit, 010 = 40bit */\
+                     /* IPS bits [34:32] are filled at runtime from PARange */\
                      TCR_TG1_VAL   | /* options are 10=4KB, 01=16KB, 11=64KB ... take care differs from TG0 */\
                      (0x3ul << 28) | /* SH1=3 inner ... options 00 = Non-shareable, 01 = INVALID, 10 = Outer Shareable, 11 = Inner Shareable */\
                      (0x1ul << 26) | /* ORGN1=1 write back .. options 00 = Non-cacheable, 01 = Write back cacheable, 10 = Write thru cacheable, 11 = Write Back Non-cacheable */\
@@ -195,7 +199,17 @@ load_boot_pgt:
     msr ttbr0_el1, x0 
 	isb
 
+    /* TCR.IPS must cover the platform's physical address width. Boards whose
+     * DRAM lives above 1TiB (Apple M4: 0x10001384000..) cannot use a hardcoded
+     * 40-bit IPS; derive it from ID_AA64MMFR0_EL1.PARange (clamp to 48-bit,
+     * avoiding the 52-bit DS requirement). */
     ldr x0, =TCREL1VAL
+    mrs x1, id_aa64mmfr0_el1
+    and x1, x1, #0xf
+    cmp x1, #6
+    mov x2, #5
+    csel x1, x1, x2, lo
+    orr x0, x0, x1, lsl #32
     msr tcr_el1, x0
     isb sy
     dsb sy

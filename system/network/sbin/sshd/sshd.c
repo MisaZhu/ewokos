@@ -308,6 +308,7 @@ struct sshd_session {
     int child_control[2];
     int close_notify[2];
     pid_t child_pid;
+    int child_status;
     int child_io_thread_started;
     int child_is_sftp;
     int internal_sftp_active;
@@ -2801,21 +2802,30 @@ static void drain_child_output(sshd_session_t* s) {
          */
         if(!s->pipe_hup) {
             if(s->child_pid > 1) {
+                int st = 0;
                 pid_t child = s->child_pid;
-                pid_t wrc = waitpid(child, NULL, WNOHANG);
+                pid_t wrc = waitpid(child, &st, WNOHANG);
                 if(wrc == 0)
                     break;  /* child still running: temporarily no data */
                 /* Only a successful reap proves child exit. Wait errors must
                  * not turn an empty pipe into EOF and truncate future output. */
                 if(wrc != child)
                     break;
+                s->child_status = st & 0xff;
+                s->child_pid = -1;
+            }
+        }
+        else if(s->child_pid > 1) {
+            int st = 0;
+            if(waitpid(s->child_pid, &st, WNOHANG) == s->child_pid) {
+                s->child_status = st & 0xff;
                 s->child_pid = -1;
             }
         }
         /* EOF: shell exited */
         s->child_eof_seen = 1;
         close_fd_if_valid(&s->child_stdout[CHILD_STDOUT_READ]);
-        if(send_channel_request_exit_status(s, 0) < 0 ||
+        if(send_channel_request_exit_status(s, (uint32_t)(s->child_status & 0xff)) < 0 ||
                 send_channel_eof_and_close(s) < 0) {
             pthread_mutex_lock(&s->state_lock);
             s->closing = 1;

@@ -18,7 +18,7 @@
  * cap and kill the stuck child so the profile can move on (the retry loop
  * below still re-attempts it).
  */
-#define IPCSERV_READY_BUDGET_US (8 * 1000 * 1000)
+#define IPCSERV_READY_BUDGET_US (20 * 1000 * 1000)
 
 static int run(const char* cmd) {
     int pid = fork();

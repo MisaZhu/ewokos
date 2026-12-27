@@ -246,6 +246,13 @@ int32_t unmap_page_ref_commit(void);
  */
 int32_t arch_retarget_ptes(page_dir_entry_t *vm, ewokos_addr_t phy_from,
 	ewokos_addr_t phy_to, int apply);
+/* Batch form of arch_retarget_ptes: retarget every leaf PTE of vm whose
+ * output address equals one of from[0..count) to the paired to[i]. Returns
+ * the total hits, or -1 (nothing modified) when any block descriptor covers
+ * a source page. count is capped by the caller (see page_move_batch). */
+int32_t arch_retarget_ptes_batch(page_dir_entry_t *vm,
+	const ewokos_addr_t *from, const ewokos_addr_t *to,
+	uint32_t count, int apply);
 /*
  * Revoke user mappings of a physical run. Arch hook: walk the leaf PTEs of vm
  * and invalidate (EntryType = 0) every one whose output address falls inside
@@ -262,6 +269,23 @@ int32_t arch_unmap_ptes_phy(page_dir_entry_t *vm, ewokos_addr_t phy_base,
  * address space accordingly; phy_from is returned to the page allocator.
  * Returns the number of retargeted PTEs, or -1 (nothing changed). */
 int32_t page_move(ewokos_addr_t phy_from, ewokos_addr_t phy_to);
+/* Same migration, but does not put phy_from back on the free list; the
+ * kernel direct-map VA of the source page is returned in *source_page and
+ * the caller must kfree_page() it once the compaction window completes.
+ * Deferring keeps the LIFO free-list head from refilling with window pages
+ * while the window is still being evacuated. */
+int32_t page_move_defer(ewokos_addr_t phy_from, ewokos_addr_t phy_to,
+        void** source_page);
+/* Move a batch of up to PAGE_MOVE_BATCH_MAX pages in one page-table walk set.
+ * All sources/destinations are validated before anything changes; on -1
+ * nothing moved. Source pages stay owned by the caller (refs cleared, busy
+ * bit still set), exactly like page_move_defer(). */
+#define PAGE_MOVE_BATCH_MAX 512
+int32_t page_move_batch(const ewokos_addr_t *phy_from,
+        const ewokos_addr_t *phy_to, uint32_t count);
+/* Raw SYS_ALLOC_PHY_CONTIG runs are device-owned even though they carry no
+ * dma_t node; compaction must never relocate them. */
+int32_t phy_contig_page_movable(ewokos_addr_t paddr);
 
 /*
  * Allocate size bytes of physically-contiguous memory inside the physical

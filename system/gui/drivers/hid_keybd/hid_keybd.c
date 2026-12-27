@@ -56,11 +56,11 @@
  * USB mode: an unplug does NOT fail our subscriber reads -- usbhostd keeps
  * /dev/usb0 mounted and simply stops delivering keyboard reports -- so the
  * idle wait is bounded and the loop polls usbhostd's "kbd_state" for real
- * keyboard presence. This is what lets a removed keyboard be noticed (and
- * a present-but-idle one be reported connected). 500ms keeps the cost at
- * ~2 wakeups/sec, far below the per-report polling this driver replaced.
+ * keyboard presence. A 20ms bound matches the mouse driver so a stale
+ * switchroot waiter token can never add a long wake-up stall; the presence
+ * query itself stays at 500ms.
  */
-#define USB_KBD_WAIT_US 500000u
+#define USB_KBD_WAIT_US 20000u
 #define USB_KBD_POLL_MS 500u
 
 /*
@@ -74,16 +74,16 @@
 #define KEYB_DRAIN_SIZE (HID_QUEUE_DEPTH * HID_KEYBOARD_REPORT_SIZE)
 
 /*
- * Cap the drain/wakeup pass rate at 250Hz: gaming keyboards report at up
+ * Cap the drain/wakeup pass rate at 500Hz: gaming keyboards report at up
  * to 1000Hz, and without pacing every report would wake the loop for a
  * full drain pass. Pacing is lossless here - every report is a complete
  * state snapshot and the drain keeps only the newest one anyway, so
- * coalescing passes changes nothing the reader could observe. 4ms keeps
+ * coalescing passes changes nothing the reader could observe. 2ms keeps
  * key latency low on a 1ms-report keyboard while bounding loop wakeups.
  * The keys-held repeat stream runs at the slower HID_WAIT_FALLBACK_US
  * cadence and is unaffected.
  */
-#define KEYB_PASS_MS 4u
+#define KEYB_PASS_MS 2u
 
 static int hid = -1;
 static const char* _dev_point = "/dev/usb0";
@@ -139,6 +139,7 @@ static kbd_snapshot_t _last_enq;
 static bool _fallback_logged = false;
 /* timestamp of the last drain pass, for the KEYB_PASS_MS rate cap */
 static uint64_t _last_pass_ms = 0;
+static bool _last_pass_had_report = false;
 /*
  * Whether a physical keyboard is currently attached upstream. USB mode
  * latches it on the first report drained and clears it when the upstream
@@ -356,6 +357,31 @@ static bool hid_connect(void) {
  * bounded timed block instead: it still keeps the cadence when the keyboard
  * goes silent, but a report edge (release/new press) wakes us early.
  */
+static uint64_t _node_sync_ms = 0;
+
+/* After switchroot the boot-RAMFS mount of /dev/usb0 is remounted at a new
+   vfs node id.  Our open fd keeps working, but a block on the old node token
+   is no longer woken by usbhostd's node-scoped edge; sync the waiter token to
+   the new /dev/usb0 node so input keeps low-latency wakeups. */
+static void hid_node_sync(void) {
+    if (_bt_mode)
+        return;
+    uint64_t now = kernel_tic_ms(0);
+    if (now - _node_sync_ms < 100u)
+        return;
+    _node_sync_ms = now;
+    fsinfo_t cur;
+    memset(&cur, 0, sizeof(cur));
+    if (vfs_get_by_name(_dev_point, &cur) != 0 || cur.node == 0 ||
+            cur.node == _hid_info.node)
+        return;
+    _hid_info = cur;
+    proto_t in;
+    PF->init(&in)->addi(&in, _hid_info.node)->addi(&in, VFS_EVT_RD);
+    ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
+    PF->clear(&in);
+}
+
 static void hid_wait_report(void) {
     if (_key_count > 0) {
         /*
@@ -440,7 +466,9 @@ static int loop(vdevice_t* dev, void* p) {
      * busy-spin nor wedge us forever; while keys are held it keeps a
      * bounded cadence for the level-triggered wakeups below.
      */
+    hid_node_sync();
     hid_wait_report();
+    hid_node_sync();
 
     /*
      * Rate cap: never run a drain pass sooner than KEYB_PASS_MS after the
@@ -455,7 +483,9 @@ static int loop(vdevice_t* dev, void* p) {
      */
     uint64_t now = kernel_tic_ms(0);
     uint64_t next = _last_pass_ms + KEYB_PASS_MS;
-    if (now < next)
+    /* Like mouse button edges, the first report after an idle timeout must
+       not wait for the rate grid: only cap a pass that follows a report. */
+    if (now < next && _last_pass_had_report)
         usleep((uint32_t)((next - now) * 1000u));
 
     /*
@@ -528,6 +558,7 @@ static int loop(vdevice_t* dev, void* p) {
     }
     ipc_enable();
     _last_pass_ms = kernel_tic_ms(0);
+    _last_pass_had_report = got_state && !failed;
 
     if (failed) {
         close(hid);

@@ -51,6 +51,7 @@ extern bool bsp_usb_uvc_attached(bsp_usb_dev_t* dev) __attribute__((weak));
 extern int  bsp_usb_uvc_cntl(vdevice_t* vdev, int from_pid, int cmd,
         proto_t* in, proto_t* out) __attribute__((weak));
 extern void bsp_usb_uvc_poll(void) __attribute__((weak));
+extern void bsp_usb_prescan(void) __attribute__((weak));
 extern bool bsp_usb_uvc_streaming(void) __attribute__((weak));
 
 /* ---- multi-task serialization ----
@@ -145,7 +146,12 @@ static uint32_t usb_poll_locked(vdevice_t* dev, int fd, int from_pid,
    completing after a quiet period is drained on the next tick instead of
    waiting out the multi-tick park; non-x86 BSPs keep their 8ms poll floor
    and idle ceiling. */
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(USB_INPUT_FAST_POLL)
+/* Orin's 1024Hz tick makes usleep(400) land on a single tick; polling at
+   ~1ms instead of backing off to 8ms cuts idle keyboard wake latency. */
+#define USB_IDLE_SLEEP_MIN_US 400u
+#define USB_IDLE_SLEEP_MAX_US 900u
+#elif defined(__x86_64__) || defined(__i386__)
 #define USB_IDLE_SLEEP_MIN_US 400u
 #define USB_IDLE_SLEEP_MAX_US 900u
 #else
@@ -159,7 +165,7 @@ static uint32_t usb_poll_locked(vdevice_t* dev, int fd, int from_pid,
    A real report still snaps the backoff to the 2ms floor. */
 #define USB_SLEEP_IDLE_MAX_US 500000u
 #define USB_SLEEP_SCAN_INTERVAL_MS 5000u
-#define USB_MAX_HUB_DEPTH 2
+#define USB_MAX_HUB_DEPTH 5
 
 /* A touchpad that goes silent for this long while a contact was active is
    treated as lifted: some pads never send the final all-up report. Kept
@@ -173,6 +179,7 @@ static uint32_t usb_poll_locked(vdevice_t* dev, int fd, int from_pid,
 #define USB_HUB_PWR_WAIT_MAX_MS 500u
 #define USB_HUB_CONNECT_GRACE_MS 300u
 #define USB_HUB_RETRY_INTERVAL_MS 500u
+#define USB_HUB_RETRY_MAX_MS      30000u
 /* a hub that answers no port status at all for this many consecutive scan
    passes is treated as gone (see usb_hub_scan). More than one, because a
    single control transfer can fail on a busy bus and dropping a working
@@ -210,6 +217,7 @@ typedef struct {
     int root_port;       /* bsp flat root port this tree hangs off */
     int speed;           /* BSP_USB_SPEED_* */
     uint64_t port_retry_ms[9]; /* per hub port: next allowed attach retry */
+    uint32_t port_retry_delay_ms[9]; /* exponential backoff per hub port */
     uint8_t hub_dead_polls;    /* consecutive scans the hub answered nothing */
     bsp_usb_dev_t* hdev;
 } usb_dev_t;
@@ -1837,6 +1845,26 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
     return ret;
 }
 
+static void usb_hub_retry_fail(usb_dev_t* dev, uint8_t port, uint64_t now) {
+    if (port > 8)
+        return;
+    uint32_t d = dev->port_retry_delay_ms[port];
+    if (d < USB_HUB_RETRY_INTERVAL_MS)
+        d = USB_HUB_RETRY_INTERVAL_MS;
+    dev->port_retry_ms[port] = now + d;
+    d *= 2u;
+    if (d > USB_HUB_RETRY_MAX_MS)
+        d = USB_HUB_RETRY_MAX_MS;
+    dev->port_retry_delay_ms[port] = d;
+}
+
+static void usb_hub_retry_ok(usb_dev_t* dev, uint8_t port) {
+    if (port > 8)
+        return;
+    dev->port_retry_ms[port] = 0;
+    dev->port_retry_delay_ms[port] = 0;
+}
+
 static int usb_enumerate_hub(int dev_idx) {
     usb_dev_t* dev = &_devs[dev_idx];
     usb_setup_pkt_t setup;
@@ -1934,7 +1962,7 @@ static int usb_enumerate_hub(int dev_idx) {
             }
             else {
                 /* bring-up failed: pace the recovery retries in usb_hub_scan */
-                dev->port_retry_ms[port] = kernel_tic_ms(0) + USB_HUB_RETRY_INTERVAL_MS;
+                usb_hub_retry_fail(dev, port, kernel_tic_ms(0));
             }
         }
         if (all_done || kernel_tic_ms(0) >= grace_deadline) {
@@ -1984,12 +2012,20 @@ static void usb_hub_scan(int dev_idx) {
                 }
             }
             if (status & USB_HUB_PS_CONNECTION) {
-                if (usb_hub_attach_port(dev_idx, port) <= 0) {
-                    dev->port_retry_ms[port] = now + USB_HUB_RETRY_INTERVAL_MS;
+                /* a failed attach can itself set C_PORT_CONNECTION again;
+                   keep the same exponential backoff instead of treating
+                   that as a fresh hotplug and re-enumerating in a loop */
+                if (now >= dev->port_retry_ms[port]) {
+                    if (usb_hub_attach_port(dev_idx, port) <= 0) {
+                        usb_hub_retry_fail(dev, port, now);
+                    }
+                    else {
+                        usb_hub_retry_ok(dev, port);
+                    }
                 }
-                else {
-                    dev->port_retry_ms[port] = 0;
-                }
+            }
+            else {
+                usb_hub_retry_ok(dev, port);
             }
             continue;
         }
@@ -2000,9 +2036,11 @@ static void usb_hub_scan(int dev_idx) {
         if ((status & USB_HUB_PS_CONNECTION) != 0 &&
                 !hub_port_has_child(dev_idx, port) &&
                 now >= dev->port_retry_ms[port]) {
-            dev->port_retry_ms[port] = now + USB_HUB_RETRY_INTERVAL_MS;
             if (usb_hub_attach_port(dev_idx, port) > 0) {
-                dev->port_retry_ms[port] = 0;
+                usb_hub_retry_ok(dev, port);
+            }
+            else {
+                usb_hub_retry_fail(dev, port, now);
             }
         }
     }
@@ -2572,6 +2610,8 @@ static int usb_step(vdevice_t* dev, void* p) {
     if (now >= _next_scan_ms) {
         _next_scan_ms = now + (_usb_sleeping ?
             USB_SLEEP_SCAN_INTERVAL_MS : USB_SCAN_INTERVAL_MS);
+        if (bsp_usb_prescan != NULL)
+            bsp_usb_prescan();
         usb_scan_root_ports();
         for (int i = 0; i < USB_MAX_DEVS; ++i) {
             if (_devs[i].present && _devs[i].is_hub) {

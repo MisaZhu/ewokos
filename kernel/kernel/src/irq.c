@@ -108,6 +108,11 @@ static inline void irq_do_raw(context_t* ctx, uint32_t irq) {
 }
 
 static inline void irq_do_timer0(context_t* ctx) {
+    static int _first_tick_printed = 0;
+    if (!_first_tick_printed) {
+        _first_tick_printed = 1;
+        printf("kernel: timer0 first tick\n");
+    }
     uint64_t usec = timer_read_sys_usec();
     /*
      * Sample the free-running counter back-to-back with the usec it will be
@@ -182,6 +187,14 @@ inline void irq_handler(context_t* ctx) {
     __irq_disable();
     arch_irq_prologue(ctx);
     uint32_t cid = get_core_id();
+    {
+        static int _first_irq_entry = 0;
+        if(cid == 0 && !_first_irq_entry) {
+            _first_irq_entry = 1;
+            printf("kernel: first irq entry cid=%d\n", cid);
+            arch_diag_stage(4);
+        }
+    }
     /* RCU expedited rendezvous park point, BEFORE the kernel lock: the
      * initiator holds that lock while compacting, so taking it first
      * would deadlock the rendezvous. No-op outside a rendezvous. */

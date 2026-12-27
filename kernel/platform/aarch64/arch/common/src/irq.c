@@ -170,6 +170,18 @@ void sync_exception_handle(uint64_t esr, uint64_t far, context_t* ctx){
 
 /* ---- arch hooks declared in <kernel/irq.h> (see common kernel/src/irq.c) ---- */
 
+/*
+ * FIQ handler hook for interrupt.S. Platforms that deliver interrupts as FIQ
+ * (Apple AIC: arch timer, fast IPI, PMU) override this in their BSP; the
+ * default reports the unexpected FIQ instead of silently returning into a
+ * FIQ storm.
+ */
+__attribute__((weak)) void arch_fiq_handler(context_t* ctx) {
+    (void)ctx;
+    printf("\nkernel: unexpected FIQ\n");
+    for (;;) { __asm__ volatile("wfi"); }
+}
+
 uint32_t arch_irq_raw(context_t* ctx) {
     (void)ctx;
     return irq_get_arch();
@@ -184,6 +196,10 @@ void arch_irq_prologue(context_t* ctx) {
 }
 
 void arch_irq_idle(void) {
+#ifdef APPLE_M4_BOARD
+    /* Secondary cores idle in halt(), not in the masked FIQ tail. */
+    return;
+#endif
 #ifdef QCOM8GEN3_BOARD
     /* SC8280XP: secondary cores may park via PSCI CPU_SUSPEND when powerd
      * has opted in (flag defaults off -> plain WFI).  Core 0 always WFIs. */

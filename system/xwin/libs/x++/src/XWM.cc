@@ -534,6 +534,19 @@ void XWM::updateTheme(bool loadFromX) {
 			if(img != NULL) graph_free(img);
 			return;
 		}
+		float ratio = x_hidpi_ratio();
+		if(ratio > 1.0f) {
+			/* Scale the background artwork with the UI density so it is laid
+			 * out against the same logical screen size as the hidpi chrome. */
+			int sw = (int)(img->w * ratio + 0.5f);
+			int sh = (int)(img->h * ratio + 0.5f);
+			graph_t* scaled = graph_new_shm(sw, sh);
+			if(scaled != NULL) {
+				graph_scale_fit_tof(img, scaled);
+				graph_free(img);
+				img = scaled;
+			}
+		}
 		desktopPattern = graph_new_shm(img->w, img->h);
 		if(desktopPattern != NULL) {
 			memcpy(desktopPattern->buffer, img->buffer, img->w * img->h * 4);

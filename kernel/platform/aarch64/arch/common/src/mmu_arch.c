@@ -281,6 +281,128 @@ int32_t arch_retarget_ptes(page_dir_entry_t* vm, ewokos_addr_t phy_from,
     return count;
 }
 
+#define PM_BATCH_MAX 512
+#define PM_HASH_SZ   1024u
+typedef struct {
+    ewokos_addr_t from;
+    ewokos_addr_t to;
+    uint8_t used;
+} pm_slot_t;
+static pm_slot_t _pm_slots[PM_HASH_SZ];
+
+static inline uint32_t pm_hash(ewokos_addr_t pa) {
+    return (uint32_t)((pa >> PAGE_SHIFT) * 2654435761u) & (PM_HASH_SZ - 1u);
+}
+
+static pm_slot_t* pm_find(ewokos_addr_t pa) {
+    uint32_t idx = pm_hash(pa);
+    for(uint32_t n = 0; n < PM_HASH_SZ; n++) {
+        pm_slot_t* s = &_pm_slots[idx];
+        if(!s->used)
+            return NULL;
+        if(s->from == pa)
+            return s;
+        idx = (idx + 1u) & (PM_HASH_SZ - 1u);
+    }
+    return NULL;
+}
+
+static int32_t retarget_leaf_pte_batch(page_table_entry_t* pte,
+        ewokos_addr_t va, int apply) {
+    if(pte->EntryType != TYPE_PAGE)
+        return 0;
+    ewokos_addr_t pa = pte_get_address(pte) << PAGE_SHIFT;
+    pm_slot_t* s = pm_find(pa);
+    if(s == NULL)
+        return 0;
+    /* identity / direct-map aliases are physical windows, not references */
+    if(va == pa || va == P2V(pa))
+        return 0;
+    if(apply)
+        pte_set_address(pte, s->to >> PAGE_SHIFT);
+    return 1;
+}
+
+static int32_t block_covers_any(const page_table_entry_t* pte,
+        ewokos_addr_t block_shift, const ewokos_addr_t* from, uint32_t count) {
+    ewokos_addr_t base = pte_get_address(pte) << PAGE_SHIFT;
+    ewokos_addr_t size = (ewokos_addr_t)1 << block_shift;
+    ewokos_addr_t top = base + size;
+    for(uint32_t i = 0; i < count; i++)
+        if(from[i] >= base && from[i] < top)
+            return 1;
+    return 0;
+}
+
+int32_t arch_retarget_ptes_batch(page_dir_entry_t* vm,
+        const ewokos_addr_t* from, const ewokos_addr_t* to,
+        uint32_t count, int apply) {
+    if(count == 0)
+        return 0;
+    if(count > PM_BATCH_MAX)
+        return -1;
+    memset(_pm_slots, 0, sizeof(_pm_slots));
+    for(uint32_t i = 0; i < count; i++) {
+        uint32_t idx = pm_hash(from[i]);
+        while(_pm_slots[idx].used)
+            idx = (idx + 1u) & (PM_HASH_SZ - 1u);
+        _pm_slots[idx].used = 1;
+        _pm_slots[idx].from = from[i];
+        _pm_slots[idx].to = to[i];
+    }
+    int32_t hits = 0;
+    uint32_t root_end = (vm == _kernel_info.kernel_vm) ?
+            PAGE_DIR_NUM : PAGE_ROOT_INDEX(KERNEL_BASE);
+#ifdef PAGE_SIZE_64K
+    for(uint32_t i = 0; i < root_end; i++) {
+        if(vm[i].EntryType == 0)
+            continue;
+        if(vm[i].EntryType == TYPE_BLOCK) {
+            if(block_covers_any(&vm[i], PAGE_ROOT_SHIFT + PAGE_LEVEL_BITS, from, count))
+                return -1;
+            continue;
+        }
+        page_table_entry_t* l3_table =
+            (page_table_entry_t*)P2V(pte_get_address(&vm[i]) << PAGE_SHIFT);
+        for(uint32_t k = 0; k < PAGE_DIR_NUM; k++) {
+            ewokos_addr_t va = ((ewokos_addr_t)i << PAGE_ROOT_SHIFT) +
+                ((ewokos_addr_t)k << PAGE_L3_SHIFT);
+            hits += retarget_leaf_pte_batch(&l3_table[k], va, apply);
+        }
+    }
+#else
+    for(uint32_t i = 0; i < root_end; i++) {
+        if(vm[i].EntryType == 0)
+            continue;
+        if(vm[i].EntryType == TYPE_BLOCK) {
+            if(block_covers_any(&vm[i], PAGE_L1_SHIFT + PAGE_LEVEL_BITS, from, count))
+                return -1;
+            continue;
+        }
+        page_table_entry_t* l2_table =
+            (page_table_entry_t*)P2V(pte_get_address(&vm[i]) << PAGE_SHIFT);
+        for(uint32_t j = 0; j < PAGE_DIR_NUM; j++) {
+            if(l2_table[j].EntryType == 0)
+                continue;
+            if(l2_table[j].EntryType == TYPE_BLOCK) {
+                if(block_covers_any(&l2_table[j], PAGE_BLOCK_SHIFT, from, count))
+                    return -1;
+                continue;
+            }
+            page_table_entry_t* l3_table =
+                (page_table_entry_t*)P2V(pte_get_address(&l2_table[j]) << PAGE_SHIFT);
+            for(uint32_t k = 0; k < PAGE_DIR_NUM; k++) {
+                ewokos_addr_t va = ((ewokos_addr_t)i << PAGE_L1_SHIFT) +
+                    ((ewokos_addr_t)j << PAGE_L2_SHIFT) +
+                    ((ewokos_addr_t)k << PAGE_L3_SHIFT);
+                hits += retarget_leaf_pte_batch(&l3_table[k], va, apply);
+            }
+        }
+    }
+#endif
+    return hits;
+}
+
 /*
  * Strong override of the weak hook in mm/mmu.c (see its contract there):
  * invalidate every user leaf PTE whose output address falls inside the

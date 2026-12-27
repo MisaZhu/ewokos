@@ -23,6 +23,7 @@
 
 
 
+
 kernel_info_t _kernel_info;
 
 /*
@@ -220,6 +221,12 @@ static void init_allocable_mem(void) {
     kmalloc_page_mode_enable();
 }
 
+__attribute__((weak)) void arch_early_log_dump(void) {
+}
+__attribute__((weak)) void arch_diag_stage(uint32_t stage) {
+    (void)stage;
+}
+
 #ifdef KERNEL_SMP
 /*
  * Resolve which logical core a secondary (AP) core binds to during bring-up.
@@ -234,9 +241,17 @@ __attribute__((weak)) uint32_t arch_slave_resolve_core(uint32_t boot_core_id, ui
 
 __attribute__((weak)) void arch_smp_report(void) {
 }
+__attribute__((weak)) void arch_smp_ap_stage(uint32_t cid, uint32_t st) {
+    (void)cid; (void)st;
+}
+__attribute__((weak)) uint32_t arch_smp_ap_stage_get(uint32_t cid) {
+    (void)cid; return 0;
+}
 
 static void __attribute__((optimize("O0"), noreturn)) slave_kernel_continue(uint32_t cid) {
+    arch_smp_ap_stage(cid, 4);
     cpu_core_ready(cid);
+    arch_smp_ap_stage(cid, 5);
     /*
      * The counter-access enable is a per-core control register (CNTKCTL_EL1 on
      * arm/aarch64, scounteren on riscv), so a task migrated to this AP would
@@ -245,6 +260,24 @@ static void __attribute__((optimize("O0"), noreturn)) slave_kernel_continue(uint
      */
     arch_enable_user_cnt();
     arch_enable_user_cache_maint();
+    flush_dcache();
+    proc_t* idle_proc = _cpu_cores[cid].idle_proc;
+
+    /*
+     * Keep each AP attached to its idle task even before the first real task is
+     * dispatched. The global run_usec accounting uses the idle task to infer per
+     * core idle time, and the scheduler also expects an idle current task when
+     * an AP wakes on IPI. This MUST happen before the local tick is armed: an
+     * early FIQ with no current proc lets schedule() switch from NULL to the
+     * idle proc, restoring its inherited (never-run) context on this core.
+     */
+    if(idle_proc != NULL) {
+        idle_proc->info.state = RUNNING;
+        idle_proc->info.wait_for = 0;
+        set_current_proc(idle_proc);
+        proc_account_resume_current();
+    }
+
     /*
      * Arm this AP's own per-core virtual timer (CNTV) and unmask its PPI in
      * the GIC. Without a local tick a CPU-bound task on this core is never
@@ -254,24 +287,10 @@ static void __attribute__((optimize("O0"), noreturn)) slave_kernel_continue(uint
      */
     timer_set_interval(0, _kernel_config.timer_freq);
     irq_enable_core_arch(cid, IRQ_TIMER0);
-    _cpu_cores[cid].actived = true;
-    flush_dcache();
-    proc_t* idle_proc = _cpu_cores[cid].idle_proc;
-
-    /*
-     * Keep each AP attached to its idle task even before the first real task is
-     * dispatched. The global run_usec accounting uses the idle task to infer per
-     * core idle time, and the scheduler also expects an idle current task when
-     * an AP wakes on IPI.
-     */
-    if(idle_proc != NULL) {
-        idle_proc->info.state = RUNNING;
-        idle_proc->info.wait_for = 0;
-        set_current_proc(idle_proc);
-        proc_account_resume_current();
-    }
-
     __irq_enable();
+    arch_smp_ap_stage(cid, 6);
+    _cpu_cores[cid].actived = true;
+    arch_smp_ap_stage(cid, 7);
     halt();
 }
 
@@ -281,8 +300,11 @@ void __attribute__((optimize("O0"))) _slave_kernel_entry_c(uint32_t boot_core_id
      * kernel VM before cpu_core_ready() touches LAPIC/GIC/MMIO state - the AP
      * trampoline runs on bootstrap tables that map only early kernel memory.
      */
+    arch_smp_ap_stage(boot_core_id, 1);
     uint32_t cid = arch_slave_resolve_core(boot_core_id, get_core_id());
+    arch_smp_ap_stage(cid, 2);
     set_translation_table_base(V2P((ewokos_addr_t)_kernel_info.kernel_vm));
+    arch_smp_ap_stage(cid, 3);
     /*
      * The bootstrap tables do not map the runtime per-core SVC stacks, so
      * every AP enters on the shared static _ap_boot_stack (bring-up is
@@ -396,7 +418,6 @@ void _kernel_entry_c(void) {
         kout_str("[FAILED]\n");
     else
         kout_str("[OK]\n");
-
     kout_str("kernel: load kernel config     ... ");
     load_kernel_config();
     sys_info_config();
@@ -440,6 +461,7 @@ void _kernel_entry_c(void) {
 
     logo();
     arch_show_config();
+    arch_early_log_dump();
 
     kout_str("kernel: init kernel event      ... ");
     if(kev_init() != 0) {
@@ -454,7 +476,6 @@ void _kernel_entry_c(void) {
 
     //printf("kernel: init irq               ... ");
     irq_init();
-    //printf("[ok]\n");
 
     /* grace-period machinery for deferred reclamation; must precede any
      * proc creation so call_rcu() never runs against an uninitialized core */
@@ -540,13 +561,15 @@ void _kernel_entry_c(void) {
         if(_cpu_cores[i].actived)
             printf(" %d", i);
         else
-            printf(" %d:FAIL", i);
+            printf(" %d:FAIL(st%d)", i, (int)arch_smp_ap_stage_get(i));
     }
     printf("\n");
 #endif
+    printf("kernel: SMP bring-up done\n");
 
     //printf("kernel: set timer(fps): %6d ... ", _kernel_config.timer_freq);
     timer_set_interval(0, _kernel_config.timer_freq); 
+    printf("kernel: timer armed\n");
     //printf("[ok]\n");
     //printf("kernel: start init process     ...\n"
         //   "---------------------------------------------------\n");
@@ -554,7 +577,10 @@ void _kernel_entry_c(void) {
 #ifdef KERNEL_SMP
     arch_smp_report();
 #endif
+    arch_diag_stage(3);
+    printf("kernel: enabling irq\n");
     __irq_enable();
+    printf("kernel: irq enabled, parking boot core\n");
     halt();
 
     kfree_page(_kernel_info.vsyscall_info);

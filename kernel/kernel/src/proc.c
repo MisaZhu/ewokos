@@ -3700,8 +3700,9 @@ proc_t* proc_ipc_pool_spawn(proc_t* serv_proc, uint32_t core) {
         return NULL;
 
     proc_t* worker = kfork_raw(NULL, TASK_TYPE_THREAD, serv_proc);
-    if(worker == NULL)
+    if(worker == NULL) {
         return NULL;
+    }
 
     if(worker->thread_stack_base == 0) { //no thread stack slot left
         proc_terminate(NULL, worker);

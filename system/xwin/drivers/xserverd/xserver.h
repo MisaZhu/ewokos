@@ -33,7 +33,7 @@
    render path defers the window untouched (last complete frame stays on the
    panel) and retries next step. Normal draws answer in well under a
    millisecond; the budget only fires on a genuinely stuck peer. */
-#define X_XWM_CALL_BUDGET_US 30000
+#define X_XWM_CALL_BUDGET_US 80000
 
 /* structural queries (win space / frame areas / min size / theme hand-over)
    are rare, client-blocking, and have visible fallbacks (undecorated
@@ -276,6 +276,7 @@ typedef struct {
 	                    1: double-buffered, client repaint never blocks and keeps its own fps.*/
 	bool hidpi;
 	float hidpi_scale;
+	bool hidpi_auto;   /*hidpi=-1 in x.json: derive from the actual display size*/
 } x_conf_t;
 
 typedef struct {
@@ -397,6 +398,9 @@ typedef struct {
 	  display dirty so the first frame back is a full rebuild.*/
 	bool sleeping;
 	bool sleep_blank;
+	/* absolute microsecond deadline of the next loop step; the step loop
+	   paces itself to config.fps without integer-ms truncation drift */
+	uint64_t next_step_us;
 
 	xwin_t* win_head;
 	xwin_t* win_tail;
