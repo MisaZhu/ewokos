@@ -62,6 +62,9 @@
 @/bin/splash -m "start lighttpd" -p 76
 @/bin/bgrun /sbin/lighttpd -D -f /etc/lighttpd.conf
 
+@/bin/splash -m "start /dev/vnc" -p 78
+@/bin/ipcserv /drivers/virt/vncd /dev/vnc
+
 #@/bin/splash -m "mount /mnt/share" -p 78
 #@/bin/ipcserv /drivers/virt/virtfsd
 
@@ -74,6 +77,10 @@
 @/bin/splash -m "start xim" -p 95
 @/bin/bgrun /sbin/x/xim_none /dev/vkeyb
 #@/bin/bgrun /sbin/x/xim_vkey /dev/vkeyb 
+
+#remote VNC input: /dev/vnc doubles as a mouse + keyboard device
+@/bin/bgrun /sbin/x/xmouse /dev/vnc
+@/bin/bgrun /sbin/x/xim_none /dev/vnc
 
 @/bin/splash -m "startx" -p 100
 @/bin/ipcserv /drivers/xserverd        /dev/x

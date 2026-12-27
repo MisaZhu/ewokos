@@ -55,6 +55,11 @@
 #define X_XWM_FAIL_LIMIT 6
 #define X_XWM_PROBE_MS 2000
 
+/* cadence for probing /dev/vnc (projects/vncd, the VNC display-mirror +
+   remote-input driver): while absent the probe is one paced vfs lookup;
+   once attached every presented frame is mirrored into its framebuffer. */
+#define X_VNC_PROBE_MS 2000
+
 /* cadence for probing every /dev/keyb* daemon for a physical-keyboard
    connection: while one is attached the on-screen XIM stays hidden. The
    probe issues bounded dev_cmd round-trips, so it is paced well above the
@@ -350,6 +355,23 @@ typedef struct {
 	uint32_t xwm_uuid;
 	bool xwm_changed; //a new xwm registered: window geometry must be revalidated
 	bool xwm_retained_decorations;
+
+	/*vnc mirror (projects/vncd): /dev/vnc implements the libdisplay contract
+	  with disp0's geometry. When present, every frame presented to the panel
+	  is blitted into its pixel shm in parallel and flushed, so its RFB server
+	  ships the same desktop to remote viewers. Probed/mirrored only in the
+	  step main context OUTSIDE the server lock, like the panel flush.*/
+	display_t vnc_display;
+	graph_t* vnc_g;       /*vncd pixel shm canvas (mirror blit target)*/
+	bool vnc_active;
+	int vnc_pid;
+	uint32_t vnc_uuid;
+	uint64_t vnc_probe_ms; /*tic (ms) of the last /dev/vnc probe*/
+	/*the input handler's cursor fast path presented a frame outside the
+	  step flush loop: the next step must mirror it even with no
+	  pending_flush (only a bool is written under the server lock; the
+	  mirror IPC itself stays in the main context)*/
+	bool vnc_mirror_req;
 	/*setup asked for a different xwm (X_DCNTL_SET_CONF): the handler only
 	  stages config.xwm_fname and raises this flag; xserver_step does the
 	  kill + fork in the clean main context, never inside an IPC handler*/

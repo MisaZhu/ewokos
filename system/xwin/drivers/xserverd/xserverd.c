@@ -281,6 +281,8 @@ static int32_t read_config(x_t* x, const char* fname) {
 static int x_init(x_t* x, const char* display_man) {
     memset(x, 0, sizeof(x_t));
     x->xwm_pid = -1;
+    x->vnc_pid = -1;
+    x->vnc_display.fd = -1;
     for(uint32_t i = 0; i < DISP_MAX; i++) {
         x->displays[i].g_shm_id = -1;
     }
@@ -308,6 +310,8 @@ static int x_init(x_t* x, const char* display_man) {
 
 static void x_close(x_t* x) {
     x_release_canvases(x, 0, NULL, -1);
+    if(x->vnc_active)
+        display_close(&x->vnc_display);
     for(uint32_t i=0; i<DISP_MAX; i++) {
         x_display_t* display = &x->displays[i];
         if(!display->active)

@@ -286,6 +286,10 @@ bool x_cursor_redraw_now(x_t* x, uint32_t display_index) {
     }
     /*the sync covered all pending rects, so they are repaired on the fb*/
     display->cursor_pending_num = 0;
+    /*this cursor-only frame bypassed the step flush loop: ask the next
+      step to mirror it to /dev/vnc too (bool only - the mirror IPC stays
+      in the main context, never under the server lock)*/
+    x->vnc_mirror_req = true;
     return true;
 }
 
