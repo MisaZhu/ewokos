@@ -93,6 +93,7 @@ EwokOS 是一个真实存在的、可运行的微内核操作系统，**完全�
 | [13 图形系统](13-graphics.zh.md) | Framebuffer、图形库、X 风格窗口系统 | `system/gui/`、`system/xwin/` |
 | [20 xwm 窗口管理器](20-xwm.zh.md) | 机制/策略分离、xwm↔xserverd IPC 协议、共享内存装饰绘制、写一个自己的 WM | `system/xwin/xwm/`、`system/xwin/libs/x/src/xwm.c` |
 | [22 xserverd 合成器：绘制流程与脏区机制](22-xserverd-render.zh.md) | 共享内存 UPDATE 握手、两级脏标记、`x_repaint` 逐步拆解、`draw_win` 合成路径、脏矩形打包与 flush、光标/拖拽快速路径 | `system/xwin/drivers/xserverd/` |
+| [35 VNC：远程显示、远程输入与无头运行](35-vnc.zh.md) | vncd 在 `/dev/vnc` 上的三重身份、display.json 与命令行配置、面板镜像、vncdisplayd 无头显示驱动、连接方法与 QEMU 端口转发 | `system/gui/drivers/vncd/`、`system/gui/drivers/vncdisplayd/` |
 | [14 烧录到树莓派](14-raspi-image.zh.md) | SD 卡镜像、分区、烧录、真机启动（以树莓派为实操示例） | `tools/makesd.sh`、`tools/bootfs/` |
 | [15 调试与进阶](15-debug.zh.md) | GDB 调试、日志体系、接下来做什么 | — |
 
