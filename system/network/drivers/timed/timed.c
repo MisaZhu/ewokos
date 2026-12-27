@@ -74,7 +74,17 @@ static time_t rtc_epoch(void) {
 }
 #else
 static time_t rtc_epoch(void) {
-    return 0;
+    char* r = dev_cmd("/dev/rtc0", "epoch");
+    unsigned long long v = 0;
+    const char* p;
+    if (r == NULL)
+        return 0;
+    for (p = r; *p >= '0' && *p <= '9'; p++)
+        v = v * 10ULL + (unsigned long long)(*p - '0');
+    free(r);
+    if (v < 1700000000ULL)
+        return 0;
+    return (time_t)v;
 }
 #endif
 

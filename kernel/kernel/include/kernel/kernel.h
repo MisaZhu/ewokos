@@ -71,5 +71,20 @@ extern uint32_t arch_slave_resolve_core(uint32_t boot_core_id, uint32_t detected
 extern void arch_ap_stack_handoff(uint32_t cid, void (*cont)(uint32_t)) __attribute__((noreturn));
 /* initial user program; weak default in kernel/loadinit/sd/loadinit.c */
 extern const char* arch_init_program(void);
+/*
+ * Bring-up stage/early-log hooks used by the shared kernel.  Weak no-op
+ * defaults live in kernel/kernel/src/kernel.c; boards may override them to
+ * record stage progress (arch_diag_stage: 3 timer armed, 4 first irq entry,
+ * 5 first schedule) or dump an early board log buffer (arch_early_log_dump,
+ * called once after arch_show_config()).
+ */
+extern void arch_early_log_dump(void);
+extern void arch_diag_stage(uint32_t stage);
+#ifdef KERNEL_SMP
+/* Per-AP bring-up stage markers (1..7 from _slave_kernel_entry_c /
+ * slave_kernel_continue); reported in the SMP core summary on failure. */
+extern void arch_smp_ap_stage(uint32_t cid, uint32_t st);
+extern uint32_t arch_smp_ap_stage_get(uint32_t cid);
+#endif
 
 #endif

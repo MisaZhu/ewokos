@@ -34,6 +34,12 @@ bt_wait_debug_t _wait_debug;
    IPC before mounted, but starts loop_step only after mounted returns.
    0 = not yet run, 1 = initialized, 2 = waiting to retry a failed attempt.
    The single-threaded initialization sequence still waits for HCI replies. */
+/* Optional per-machine hook: some transports (PCIe BCM4388) must send
+   calibration/PTB vendor commands after the controller reset and before
+   normal configuration. Platforms without it resolve the weak reference
+   to NULL. */
+extern int bsp_bt_hci_setup(void) __attribute__((weak));
+
 static int      _init_state    = 0;
 static uint64_t _init_retry_ms = 0;
 static int      _init_retry_count = 0;
@@ -769,6 +775,13 @@ static int bt_driver_init(void) {
     }
 
     usleep(100000); /* settle the successful post-firmware Reset */
+    if (bsp_bt_hci_setup != NULL) {
+        ret = bsp_bt_hci_setup();
+        if (ret != 0) {
+            slog("bluetooth init hci_setup_failed ret=%d\n", ret);
+            return ret;
+        }
+    }
     ret = bt_configure_controller();
     if (ret != 0) {
         slog("bluetooth init configure_controller_failed ret=%d\n", ret);

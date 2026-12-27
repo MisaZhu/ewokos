@@ -41,18 +41,17 @@ int play_with_file(const char *fileName)
 
     FILE *file = fopen(fileName, "r");
     if (!file) {
-        LOGE("fopen() error:%d\n", errno);
-        return 0;
+        printf("wavplayer: fopen(%s) failed errno=%d\n", fileName, errno);
+        return -1;
     }
 
     struct chunk_fmt wavFormat;
     ret = parse_wav_header(file, &wavFormat);
     if (ret < 0) {
-        LOGE("%s() can't parse this WAV format!\n", __func__);
+        printf("wavplayer: parse_wav_header failed\n");
         fclose(file);
-        return 0;
+        return -1;
     }
-
     rate = wavFormat.sample_rate;
     bit_depth = wavFormat.bits_per_sample;
     channels = wavFormat.num_channels;
@@ -92,10 +91,10 @@ int play_with_file(const char *fileName)
 
     struct pcm *pcm = pcm_open("/dev/sound0", &config);
     if (pcm == NULL) {
-        LOGE("pcm_open() fail, return!");
+        printf("wavplayer: pcm_open failed bit=%d rate=%d ch=%d\n",
+                bit_depth, rate, channels);
         return -1;
     }
-
     dump_pcm_config(&config);
 
     buffer_size = (size_t)data_size;
@@ -198,6 +197,7 @@ void *push_data_to_pcm(void *data)
 
 int main(int argc, char *argv[])
 {
+    int ret;
     UNUSED(argc);
     UNUSED(sineTone1KBuf);
     char wavFileName[128] = {0};
@@ -240,8 +240,8 @@ int main(int argc, char *argv[])
     }
     */
 
-    play_with_file(wavFileName);
+    ret = play_with_file(wavFileName);
 
     LOGD("main() end pcm_close()\n");
-    return 0;
+    return ret == 0 ? 0 : 1;
 }

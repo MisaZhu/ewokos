@@ -2,6 +2,9 @@
 #include <g2dclient/g2dclient.h>
 #include <ewoksys/shm.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdlib.h>
 
 #ifdef __cplusplus 
 extern "C" { 
@@ -221,6 +224,27 @@ int graph_triangle_g2d(graph_t* g, int32_t x1, int32_t y1, int32_t x2, int32_t y
 	return G2D_ERR_NOT_SUPPORTED;
 }
 
+
+static uint32_t g2d_blit_px_cap(void) {
+	static int inited = 0;
+	static uint32_t cap = 0;
+	if(!inited) {
+		inited = 1;
+		int fd = open("/etc/desk/g2d_max_blit_pixels", O_RDONLY);
+		if(fd >= 0) {
+			char b[32];
+			int n = read(fd, b, sizeof(b) - 1);
+			close(fd);
+			if(n > 0) {
+				b[n] = 0;
+				int v = atoi(b);
+				if(v > 0) cap = (uint32_t)v;
+			}
+		}
+	}
+	return cap;
+}
+
 static int g2d_do_blt(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
 		graph_t* dst, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
 		uint8_t alpha, uint8_t use_alpha) {
@@ -230,6 +254,9 @@ static int g2d_do_blt(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t 
 	if(!g2d_op_supported(cap))
 		return G2D_ERR_NOT_SUPPORTED;
 	if(sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
+		return G2D_ERR_FAILED;
+	uint32_t pcap = g2d_blit_px_cap();
+	if(pcap > 0 && (uint64_t)(uint32_t)dw * (uint64_t)(uint32_t)dh > pcap)
 		return G2D_ERR_FAILED;
 
 	g2d_blit_req_init_ex(&blit,

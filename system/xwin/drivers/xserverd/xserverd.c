@@ -238,10 +238,14 @@ static int32_t read_config(x_t* x, const char* fname) {
     x->config.fps = json_get_int_def(conf_var, "fps", 30);
     x->config.multi_task = json_get_int_def(conf_var, "multi_task", 0);
     x->config.fps_async = json_get_int_def(conf_var, "fps_async", 0);
-    x->config.hidpi = json_get_int_def(conf_var, "hidpi", 0);
-    x->config.hidpi_scale = json_get_float_def(conf_var, "hidpi_scale", 2.0);
-    x->cursor.hidpi = x->config.hidpi;
-    x_set_hidpi(x->config.hidpi, x->config.hidpi_scale);
+    int hidpi_cfg = json_get_int_def(conf_var, "hidpi", 0);
+    x->config.hidpi_auto = hidpi_cfg < 0;
+    if(!x->config.hidpi_auto) {
+        x->config.hidpi = hidpi_cfg != 0;
+        x->config.hidpi_scale = json_get_float_def(conf_var, "hidpi_scale", 2.0);
+        x->cursor.hidpi = x->config.hidpi;
+        x_set_hidpi(x->config.hidpi, x->config.hidpi_scale);
+    }
     x->config.bg_proc_priority = json_get_int_def(conf_var, "bg_proc_priority", 2);
 
     x->show_cursor = true;
@@ -296,6 +300,22 @@ static int x_init(x_t* x, const char* display_man) {
         return -1;
     x->current_display = display_index;
     x_display_t* display = &x->displays[display_index];
+    if(x->config.hidpi_auto && display->g != NULL) {
+        uint32_t w = (uint32_t)display->g->w;
+        uint32_t h = (uint32_t)display->g->h;
+        float scale = 1.0f;
+        if(w >= 3840u || h >= 2160u)
+            scale = 2.0f;
+        else if(w >= 2560u || h >= 1440u)
+            scale = 1.5f;
+        x->config.hidpi = scale > 1.0f;
+        x->config.hidpi_scale = scale;
+        x->cursor.hidpi = x->config.hidpi;
+        x_set_hidpi(x->config.hidpi, x->config.hidpi_scale);
+        slog("xserverd: auto hidpi %ux%u -> enabled=%d scale=%.2f\n",
+                (unsigned)w, (unsigned)h, x->config.hidpi ? 1 : 0,
+                (double)x->config.hidpi_scale);
+    }
 
     x->cursor.cpos.x = display->g->w/2;
     x->cursor.cpos.y = display->g->h/2;

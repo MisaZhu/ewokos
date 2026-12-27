@@ -111,7 +111,8 @@ public:
  * while cutting the worst-case consumer-side latency from 20ms to 2ms.
  * Idle cost is unchanged because read() parks in vfsd regardless.
  */
-static uint32_t _timer = 5000;
+#define XIM_POLL_US 2000u
+static uint32_t _timer = XIM_POLL_US;
 
 static int doargs(int argc, char* argv[]) {
 	int c = 0;
@@ -133,7 +134,7 @@ static int doargs(int argc, char* argv[]) {
 }
 
 int main(int argc, char* argv[]) {
-	_timer = 5000;
+	_timer = XIM_POLL_US;
 	int argind = doargs(argc, argv);
 
 	const char* keyb_dev = "/dev/keyb0";

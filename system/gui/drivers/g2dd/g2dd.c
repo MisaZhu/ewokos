@@ -1146,6 +1146,7 @@ static int32_t g2d_blit_render(const g2d_attached_t* dst,
    temp buffers first, then the rotated result is scaled into the dst
    rect */
 static int32_t g2dd_handle_blit(proto_t* in, uint8_t use_alpha) {
+
 	g2d_blit_req_t req;
 	g2d_attached_t dst;
 	g2d_attached_t src;

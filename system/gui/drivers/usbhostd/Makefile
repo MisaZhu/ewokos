@@ -14,6 +14,7 @@ CFLAGS += -I $(BUILD_DIR)/include \
 # kernel console so they are visible on the serial rig.
 ifeq ($(HW),orin.nano)
 CFLAGS += -D'slog(...)=klog(__VA_ARGS__)'
+CFLAGS += -DUSB_INPUT_FAST_POLL=1
 endif
 
 USBHOSTD_OBJS = $(ARCH)/usbhostd.o

@@ -110,8 +110,9 @@ static int32_t sys_kprint(const char* s, uint32_t len) {
     /* s is a user buffer of len bytes; never let the kernel read kernel VA on
        the caller's behalf (isolation invariant, see user_ptr_ok), nor fault on
        an unmapped page while it holds the uart lock */
-    if(!user_read_ok(get_current_proc(), (ewokos_addr_t)s, len))
+    if(!user_read_ok(get_current_proc(), (ewokos_addr_t)s, len)) {
         return -1;
+    }
     kout(s, len);
     return (int32_t)len;
 }
@@ -306,7 +307,6 @@ static void sys_load_elf(context_t* ctx, const char* cmd, int32_t shm_id, uint32
         return;
     memcpy(kcmd, cmd, (uint32_t)len);
     kcmd[len] = 0;
-
     int32_t res = proc_load_elf(cproc, kcmd, shm_id, elf_size);
     if(res != 0) {
         /* A rejected image leaves the caller untouched and just fails the
@@ -436,16 +436,14 @@ static int32_t sys_klock_stats(klock_stats_t* stats, ewokos_addr_t size, int res
 }
 
 static int32_t sys_shm_get(int32_t id, uint32_t size, int32_t flag) {
-    int32_t res = (int32_t)shm_get(id, size, flag);
-    return res;
+    return (int32_t)shm_get(id, size, flag);
 }
 
 static void* sys_shm_map(int32_t id) {
     proc_t* cproc = proc_get_proc(get_current_proc());
     if(cproc == NULL || cproc->space == NULL)
         return NULL;
-    void* ret = shm_proc_map(cproc, id);
-    return ret;
+    return shm_proc_map(cproc, id);
 }
 
 static int32_t sys_shm_unmap(void* p) {
@@ -535,6 +533,12 @@ static ewokos_addr_t sys_dma_alloc_attr(uint32_t size, uint32_t attr) {
     /* dma_alloc rounded the run up to whole pages; map (and on failure
        unmap) exactly what it tracks */
     uint32_t msize = dma_size(cproc->info.pid, paddr);
+    /* A cached DMA allocation keeps its kernel direct-map alias write-back
+       too, otherwise sys_cache_op() through the alias (CLEAN/INVAL) would
+       operate on a non-cacheable mapping and leave the WRBACK user lines
+       stale or dirty. */
+    if(attr == PTE_ATTR_WRBACK && msize != 0)
+        dma_pages_set_attr(paddr, msize / PAGE_SIZE, PTE_ATTR_WRBACK);
     if(vaddr == 0 || msize == 0 ||
             map_pages_size(cproc->space->vm, vaddr, paddr, msize, AP_RW_RW, attr) != 0) {
         /* page-table OOM part way through: never hand out a half-mapped
@@ -603,6 +607,45 @@ typedef struct st_phy_contig {
 } phy_contig_t;
 static phy_contig_t* _phy_contig_head = NULL;
 
+/* O(1) lookup for compaction: one bitmap bit per allocable 16K page marking
+ * raw SYS_ALLOC_PHY_CONTIG ownership, instead of walking the node list for
+ * every validated candidate page. */
+static uint8_t* _phy_contig_pages = NULL;
+static ewokos_addr_t _phy_contig_pages_base = 0;
+static uint32_t _phy_contig_pages_max = 0;
+
+static void phy_contig_bitmap_init(void) {
+    if(_phy_contig_pages != NULL)
+        return;
+    ewokos_addr_t base = _sys_info.allocable_phy_mem_base;
+    ewokos_addr_t top = _sys_info.allocable_phy_mem_top;
+    if(top <= base)
+        return;
+    uint32_t max = (uint32_t)((top - base) / PAGE_SIZE);
+    uint32_t bytes = (max + 7u) / 8u;
+    uint8_t* bm = (uint8_t*)kmalloc(bytes);
+    if(bm == NULL)
+        return;
+    memset(bm, 0, bytes);
+    _phy_contig_pages_base = base;
+    _phy_contig_pages_max = max;
+    _phy_contig_pages = bm;
+}
+
+static void phy_contig_bitmap_mark(ewokos_addr_t pa, uint32_t size, int on) {
+    if(_phy_contig_pages == NULL || pa < _phy_contig_pages_base)
+        return;
+    uint64_t start = (pa - _phy_contig_pages_base) / PAGE_SIZE;
+    uint64_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    for(uint64_t i = start; i < start + pages && i < _phy_contig_pages_max; i++) {
+        uint32_t idx = (uint32_t)i;
+        if(on)
+            _phy_contig_pages[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+        else
+            _phy_contig_pages[idx >> 3] &= (uint8_t)~(1u << (idx & 7));
+    }
+}
+
 /* Claim a physically-contiguous run inside [phy_base, phy_base + phy_size)
  * (phy_size == 0 = open upper end) and return its physical base, or 0. Same
  * contiguous-physical primitive dma_alloc uses, but with a caller-specified
@@ -637,6 +680,8 @@ static ewokos_addr_t sys_alloc_phy_contig(uint32_t size, ewokos_addr_t phy_base,
     if(_phy_contig_head != NULL)
         _phy_contig_head->prev = n;
     _phy_contig_head = n;
+    phy_contig_bitmap_init();
+    phy_contig_bitmap_mark(n->base, n->size, 1);
     return base;
 }
 
@@ -664,6 +709,7 @@ static int32_t sys_free_phy_contig(ewokos_addr_t phy_base) {
             return -1;
         if(revoked > 0)
             flush_tlb();
+        phy_contig_bitmap_mark(n->base, n->size, 0);
         dma_pages_set_attr(n->base, n->size / PAGE_SIZE, PTE_ATTR_WRBACK);
         kfree_contig((void*)P2V(n->base), n->size / PAGE_SIZE);
         if(n->prev != NULL)
@@ -678,6 +724,22 @@ static int32_t sys_free_phy_contig(ewokos_addr_t phy_base) {
     return -1;
 }
 
+int32_t phy_contig_page_movable(ewokos_addr_t paddr) {
+    if(_phy_contig_pages != NULL) {
+        if(paddr < _phy_contig_pages_base)
+            return 1;
+        uint64_t idx = (paddr - _phy_contig_pages_base) / PAGE_SIZE;
+        if(idx >= _phy_contig_pages_max)
+            return 1;
+        return ((_phy_contig_pages[idx >> 3] >> (idx & 7)) & 1u) ? 0 : 1;
+    }
+    for(phy_contig_t* n = _phy_contig_head; n != NULL; n = n->next) {
+        if(paddr >= n->base && paddr < n->base + n->size)
+            return 0;
+    }
+    return 1;
+}
+
 /* Reclaim every raw contig run owned by a dying process (proc_funeral,
  * TASK_TYPE_PROC branch). The process's page tables are torn down by
  * free_page_tables() right after, so its user mappings of these runs die with
@@ -688,6 +750,7 @@ void phy_contig_release_owner(int32_t pid) {
     while(n != NULL) {
         phy_contig_t* next = n->next;
         if(n->pid == pid) {
+            phy_contig_bitmap_mark(n->base, n->size, 0);
             dma_pages_set_attr(n->base, n->size / PAGE_SIZE, PTE_ATTR_WRBACK);
             kfree_contig((void*)P2V(n->base), n->size / PAGE_SIZE);
             if(n->prev != NULL)

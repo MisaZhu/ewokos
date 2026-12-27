@@ -60,18 +60,24 @@ static int pcm_buf_avail(struct pcm *pcm)
 static int support_rate(unsigned int rate) {
     switch (rate) {
     case 8000:
+    case 11025:
     case 16000:
+    case 22050:
+    case 24000:
     case 32000:
     case 44100:
     case 48000:
+    case 88200:
     case 96000:
+    case 176400:
+    case 192000:
         return true;
     }
     return false;
 }
 
 static int support_channels(unsigned int channels) {
-    if (channels != 2) {
+    if (channels < 1 || channels > 8) {
         return false;
     }
     return true;
@@ -80,7 +86,9 @@ static int support_channels(unsigned int channels) {
 static int support_bit_depth(unsigned int bit_depth) {
     switch (bit_depth)
     {
+    case 8:
     case 16:
+    case 20:
     case 24:
     case 32:
         return true;
@@ -131,18 +139,20 @@ struct pcm* pcm_open(const char *name, struct pcm_config *config)
 
     strncpy(pcm->name, name, 31);
     memcpy(&pcm->config, config, sizeof(struct pcm_config));
-    pcm->framesize = config->channels * config->bit_depth / 8;
+    pcm->framesize = config->channels * ((config->bit_depth + 7) / 8);
 
     pcm->fd = open(name, O_RDWR);
     if (pcm->fd < 0) {
+        printf("wavplayer: open %s failed errno=%d\n", name, errno);
         free(pcm);
-        LOGE("can not open pcm device:%s\n", name);
         return NULL;
     }
 
     int temp = pcm_param_set(pcm, &pcm->config);
     if (temp != 0) {
-        LOGE("hw_parm() fail! return!\n");
+        printf("wavplayer: hw_params %dHz %dbit %dch failed rc=%d\n",
+                pcm->config.rate, pcm->config.bit_depth,
+                pcm->config.channels, temp);
         close(pcm->fd);
         free(pcm);
         return NULL;

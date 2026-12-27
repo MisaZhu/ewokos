@@ -7,6 +7,7 @@
 #include <ewoksys/vfs.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/syscall.h>
+#include <ewoksys/sys.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/klog.h>
 #include <ewoksys/kernel_tic.h>
@@ -372,9 +373,12 @@ static int32_t nvme_ext_read_scatter(const uint32_t* blocks, uint32_t n, void* b
         segs[i].buf_phys = _meta_bounce_phys + (uint64_t)i * fs_block;
         segs[i].bytes = fs_block;
     }
+    sys_cache_op(_meta_bounce, (unsigned)total, SYS_CACHE_OP_CLEAN_INVAL);
     int32_t rc = bsp_nvme_read_sg(segs, n);
-    if (rc == (int32_t)total)
+    if (rc == (int32_t)total) {
+        sys_cache_op(_meta_bounce, (unsigned)total, SYS_CACHE_OP_INVAL);
         memcpy(buf, _meta_bounce, (size_t)total);
+    }
     pthread_mutex_unlock(&_meta_lock);
     return rc == (int32_t)total ? 0 : -1;
 }
@@ -445,14 +449,40 @@ static int32_t nvme_ext_write_blocks_phys(int32_t block, const void* buf,
  * (0xef53) at +56.  Partition starts are in device-LBA units; read the
  * 512-byte window around the superblock through the byte-addressed path so
  * this works for both 512-byte and 4K logical-block namespaces. */
+static uint32_t nvme_sb_le32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
 static int nvme_probe_ext3_magic(uint64_t start_lba) {
     uint8_t buf[SECTOR_SIZE];
     uint32_t lba_size = nvme_lba_size();
     if (lba_size == 0 || start_lba >= bsp_nvme_get_block_count() ||
             nvme_read_range(start_lba * lba_size + 1024, buf, SECTOR_SIZE) != 0)
         return 0;
-    if (buf[56] == 0x53 && buf[57] == 0xef)
-        return 1;
+    if (buf[56] == 0x53 && buf[57] == 0xef) {
+        /* Match ext3_validate_super(): ext2/ext3 only; ext4 extent/64bit/
+         * flex_bg/metadata_csum partitions are not mountable by this daemon
+         * and must not shadow a later ext3 rootfs partition. */
+        uint32_t log_bs = nvme_sb_le32(buf + 24);
+        uint32_t compat = nvme_sb_le32(buf + 92);
+        uint32_t incompat = nvme_sb_le32(buf + 96);
+        uint32_t ro_compat = nvme_sb_le32(buf + 100);
+        uint32_t inode_size = (uint32_t)buf[88] | ((uint32_t)buf[89] << 8);
+        uint32_t desc_size = (uint32_t)buf[254] | ((uint32_t)buf[255] << 8);
+        if (log_bs <= 2u &&
+                (compat & ~0x3cu) == 0u &&
+                (incompat & ~0x6u) == 0u &&
+                (ro_compat & ~0x3u) == 0u &&
+                (inode_size == 0u || inode_size >= 128u) &&
+                (desc_size == 0u || desc_size == 32u))
+            return 1;
+        klog("sdfsd: nvme part lba=%llu ext super incompatible "
+             "(compat=0x%x incompat=0x%x ro=0x%x)\n",
+             (unsigned long long)start_lba,
+             (unsigned)compat, (unsigned)incompat, (unsigned)ro_compat);
+        return 0;
+    }
     /* Diagnostics: name what occupies the partition so a missed rootfs
      * is visible in the boot log (boot signature / OEM name). */
     klog("sdfsd: nvme part lba=%llu not ext3 (sig=%02x%02x '%.4s')\n",
@@ -461,11 +491,11 @@ static int nvme_probe_ext3_magic(uint64_t start_lba) {
     return 0;
 }
 
-/* Pick the first ext3 partition on the NVMe disk: GPT entries in table
- * order, then MBR entries in table order, then a raw whole-disk ext image
- * (partition table absent).  GUID-based rootfs typing is deliberately NOT
- * used as the primary rule -- the volume is identified by its filesystem,
- * not by the partition label. */
+/* Pick the first ext3-compatible partition on the NVMe disk: GPT entries in
+ * table order, then MBR entries in table order, then a raw whole-disk ext
+ * image (partition table absent).  ext4 partitions are skipped by the
+ * superblock feature validation above, so a Linux root partition cannot
+ * shadow a later ext3 EwokOS rootfs partition. */
 static int nvme_find_first_ext3(uint64_t* start_lba) {
     uint8_t buf[SECTOR_SIZE];
     uint32_t lba_size = nvme_lba_size();
@@ -1285,9 +1315,16 @@ static int ra_read(ext3_t* ext3, EXT3_INODE* inode, int32_t ino,
         want = (uint32_t)size;
     if((uint64_t)offset + want > (uint64_t)fsize)
         want = (uint32_t)((uint64_t)fsize - (uint64_t)offset);
-    int got = (_ra.buf_dma && ext3->read_blocks_phys != NULL)
-        ? ext3_read_phys(ext3, inode, _ra.buf, _ra.buf_phys, (int)want, offset)
-        : ext3_read(ext3, inode, _ra.buf, (int)want, offset);
+    int got;
+    if(_ra.buf_dma && ext3->read_blocks_phys != NULL) {
+        /* The RA window is dma_alloc_cached(); invalidate stale/dirty CPU
+         * lines before the device writes it (non-coherent DMA platforms). */
+        sys_cache_op(_ra.buf, want, SYS_CACHE_OP_CLEAN_INVAL);
+        got = ext3_read_phys(ext3, inode, _ra.buf, _ra.buf_phys,
+                (int)want, offset);
+    }
+    else
+        got = ext3_read(ext3, inode, _ra.buf, (int)want, offset);
     if(got <= 0) {
         _ra.ino = -1;
         _ra.len = 0;
@@ -1335,8 +1372,20 @@ static int sdext_read_inner(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
     if(size > 0) {
         if(_boot_mode)
             size = ext3_read(ext3, &inode, buf, size, offset);
-        else if(buf_phys != 0 && ext3->read_blocks_phys != NULL)
+        else if(buf_phys != 0 && ext3->read_blocks_phys != NULL) {
+            uint32_t fs_block = sd_get_block_size();
+            if(fs_block != 0 &&
+                    (((offset % (off_t)fs_block) != 0) ||
+                     (size % (int)fs_block) != 0)) {
+                /* No client VA here: an unaligned/partial block cannot be
+                 * copied to the caller's DMA buffer from this process. Tell
+                 * devcmd to retry through the normal buffered path. */
+                fs_unlock();
+                errno = EINVAL;
+                return -1;
+            }
             size = ext3_read_phys(ext3, &inode, buf, buf_phys, size, offset);
+        }
         else
             size = ra_read(ext3, &inode, ino, buf, size, offset, file_size);
     }

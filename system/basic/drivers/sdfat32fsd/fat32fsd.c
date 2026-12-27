@@ -14,9 +14,162 @@
 #include <fat32/fat32fs.h>
 #include <stdio.h>
 #include <bsp/bsp_sd.h>
+#include <bsp/bsp_nvme.h>
 
 static uint32_t _partition_start = 0;
 static fat32_node_t _root_node;
+
+/* optional NVMe backend (-n): serve the first FAT32/ESP partition found
+ * on the NVMe disk through bsp_nvme instead of the SD card. */
+static int _nvme_mode = 0;
+static uint64_t _nvme_part_byte = 0;
+
+static uint32_t nvme_lba_size(void) {
+    uint32_t bs = bsp_nvme_get_block_size();
+    return bs != 0 ? bs : SECTOR_SIZE;
+}
+
+static int nvme_read_range(uint64_t off, void* buf, uint32_t len) {
+    uint32_t lba = nvme_lba_size();
+    uint8_t* out = (uint8_t*)buf;
+    uint8_t bounce[4096];
+    if (lba < SECTOR_SIZE || lba > sizeof(bounce) || (lba & (lba - 1)) != 0)
+        return -1;
+    while (len > 0) {
+        uint64_t slba = off / lba;
+        uint32_t o = (uint32_t)(off % lba);
+        if (o == 0 && len >= lba) {
+            uint32_t n = len / lba;
+            if (n > 0x7fffffffu) n = 0x7fffffffu;
+            if (bsp_nvme_read(slba, out, n) != (int32_t)n)
+                return -1;
+            uint32_t bytes = n * lba;
+            out += bytes; off += bytes; len -= bytes;
+        } else {
+            uint32_t n = lba - o;
+            if (n > len) n = len;
+            if (bsp_nvme_read(slba, bounce, 1) != 1)
+                return -1;
+            memcpy(out, bounce + o, n);
+            out += n; off += n; len -= n;
+        }
+    }
+    return 0;
+}
+
+static int nvme_write_range(uint64_t off, const void* buf, uint32_t len) {
+    uint32_t lba = nvme_lba_size();
+    const uint8_t* in = (const uint8_t*)buf;
+    uint8_t bounce[4096];
+    if (lba < SECTOR_SIZE || lba > sizeof(bounce) || (lba & (lba - 1)) != 0)
+        return -1;
+    while (len > 0) {
+        uint64_t slba = off / lba;
+        uint32_t o = (uint32_t)(off % lba);
+        if (o == 0 && len >= lba) {
+            uint32_t n = len / lba;
+            if (n > 0x7fffffffu) n = 0x7fffffffu;
+            if (bsp_nvme_write(slba, in, n) != (int32_t)n)
+                return -1;
+            uint32_t bytes = n * lba;
+            in += bytes; off += bytes; len -= bytes;
+        } else {
+            uint32_t n = lba - o;
+            if (n > len) n = len;
+            if (bsp_nvme_read(slba, bounce, 1) != 1)
+                return -1;
+            memcpy(bounce + o, in, n);
+            if (bsp_nvme_write(slba, bounce, 1) != 1)
+                return -1;
+            in += n; off += n; len -= n;
+        }
+    }
+    return 0;
+}
+
+static int32_t fat_nvme_read_sector(int32_t sector, void* buf) {
+    if (sector < 0) return -1;
+    return nvme_read_range(_nvme_part_byte + (uint64_t)(uint32_t)sector * SECTOR_SIZE,
+            buf, SECTOR_SIZE);
+}
+
+static int32_t fat_nvme_read_sectors(int32_t sector, void* buf, uint32_t count) {
+    if (sector < 0 || count == 0) return -1;
+    return nvme_read_range(_nvme_part_byte + (uint64_t)(uint32_t)sector * SECTOR_SIZE,
+            buf, count * SECTOR_SIZE);
+}
+
+static int32_t fat_nvme_write_sector(int32_t sector, const void* buf) {
+    if (sector < 0) return -1;
+    return nvme_write_range(_nvme_part_byte + (uint64_t)(uint32_t)sector * SECTOR_SIZE,
+            buf, SECTOR_SIZE);
+}
+
+static int nvme_probe_fat32(uint64_t byte_off) {
+    uint8_t sec[SECTOR_SIZE];
+    if (nvme_read_range(byte_off, sec, SECTOR_SIZE) != 0)
+        return 0;
+    if (sec[510] != 0x55 || sec[511] != 0xaa)
+        return 0;
+    if (sec[82] != 'F' || sec[83] != 'A' || sec[84] != 'T' ||
+            sec[85] != '3' || sec[86] != '2')
+        return 0;
+    return 1;
+}
+
+static int find_fat32_partition_nvme(void) {
+    uint32_t lba = nvme_lba_size();
+    uint8_t sec[SECTOR_SIZE];
+    if (nvme_read_range(lba, sec, SECTOR_SIZE) == 0 &&
+            memcmp(sec, "EFI PART", 8) == 0) {
+        uint64_t entry_lba = 0;
+        uint32_t entry_count = 0, entry_size = 0;
+        for (int i = 7; i >= 0; i--) entry_lba = (entry_lba << 8) | sec[72 + i];
+        for (int i = 3; i >= 0; i--) {
+            entry_count = (entry_count << 8) | sec[80 + i];
+            entry_size = (entry_size << 8) | sec[84 + i];
+        }
+        if (entry_count != 0 && entry_count <= 256 && entry_size >= 128 &&
+                entry_size <= 1024) {
+            uint8_t* ents = (uint8_t*)malloc((size_t)entry_count * entry_size);
+            if (ents != NULL) {
+                if (nvme_read_range(entry_lba * lba, ents,
+                        entry_count * entry_size) == 0) {
+                    for (uint32_t i = 0; i < entry_count; i++) {
+                        uint8_t* e = ents + (size_t)i * entry_size;
+                        int used = 0;
+                        for (int j = 0; j < 16; j++) used |= e[j];
+                        if (!used) continue;
+                        uint64_t first = 0;
+                        for (int j = 7; j >= 0; j--) first = (first << 8) | e[32 + j];
+                        if (first != 0 && nvme_probe_fat32(first * lba)) {
+                            _nvme_part_byte = first * lba;
+                            free(ents);
+                            return 0;
+                        }
+                    }
+                }
+                free(ents);
+            }
+        }
+    }
+    /* MBR fallback: boot signature + FAT/ESP type, then verify boot sector. */
+    if (nvme_read_range(0, sec, SECTOR_SIZE) == 0 &&
+            sec[510] == 0x55 && sec[511] == 0xaa) {
+        for (int i = 0; i < 4; i++) {
+            uint8_t* e = sec + 0x1be + i * 16;
+            if (e[4] != 0xef && e[4] != 0x0b && e[4] != 0x0c)
+                continue;
+            uint32_t start512 = 0;
+            for (int j = 3; j >= 0; j--) start512 = (start512 << 8) | e[8 + j];
+            if (start512 != 0 && nvme_probe_fat32((uint64_t)start512 * 512ULL)) {
+                _nvme_part_byte = (uint64_t)start512 * 512ULL;
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
 
 static int32_t fat_sd_read_sector(int32_t sector, void* buf) {
     return (sd_read_sector(sector + (int32_t)_partition_start, buf) == SECTOR_SIZE) ? 0 : -1;
@@ -311,24 +464,47 @@ static int32_t find_fat32_partition(int32_t forced_index) {
 }
 
 int main(int argc, char** argv) {
-    const char* mnt_point = argc > 1 ? argv[1] : "/mnt/fat32";
-    int32_t part_index = argc > 2 ? atoi(argv[2]) : -1;
-
-    if(bsp_sd_init() != 0) {
-        slog("fat32fsd: sd init failed!\n");
-        return -1;
+    int argi = 1;
+    int nvme = 0;
+    if(argc > 1 && strcmp(argv[1], "-n") == 0) {
+        nvme = 1;
+        _nvme_mode = 1;
+        argi = 2;
     }
+    const char* mnt_point = argc > argi ? argv[argi] : (nvme ? "/boot" : "/mnt/fat32");
+    int32_t part_index = argc > argi + 1 ? atoi(argv[argi + 1]) : -1;
 
-    if(find_fat32_partition(part_index) != 0) {
-        slog("fat32fsd: no fat32 partition found!\n");
-        sd_quit();
-        return -1;
+    if(nvme) {
+        if(bsp_nvme_init() != 0) {
+            slog("fat32fsd: nvme init failed!\n");
+            return -1;
+        }
+        if(find_fat32_partition_nvme() != 0) {
+            slog("fat32fsd: no fat32 partition found on nvme!\n");
+            return -1;
+        }
+        slog("fat32fsd: nvme fat32 partition byte_off=0x%llx lba=%u\n",
+                (unsigned long long)_nvme_part_byte, nvme_lba_size());
+    }
+    else {
+        if(bsp_sd_init() != 0) {
+            slog("fat32fsd: sd init failed!\n");
+            return -1;
+        }
+        if(find_fat32_partition(part_index) != 0) {
+            slog("fat32fsd: no fat32 partition found!\n");
+            sd_quit();
+            return -1;
+        }
     }
 
     fat32_t fat;
-    if(fat32_init_ex(&fat, fat_sd_read_sector, fat_sd_read_sectors, fat_sd_write_sector) != 0) {
+    int fres = nvme ?
+        fat32_init_ex(&fat, fat_nvme_read_sector, fat_nvme_read_sectors, fat_nvme_write_sector) :
+        fat32_init_ex(&fat, fat_sd_read_sector, fat_sd_read_sectors, fat_sd_write_sector);
+    if(fres != 0) {
         slog("fat32fsd: not a valid fat32 volume!\n");
-        sd_quit();
+        if(!nvme) sd_quit();
         return -1;
     }
 
@@ -348,6 +524,7 @@ int main(int argc, char** argv) {
     dev.extra_data = &fat;
     device_run(&dev, mnt_point, FS_TYPE_DIR, 0777, false);
     fat32_quit(&fat);
-    sd_quit();
+    if(!nvme)
+        sd_quit();
     return 0;
 }

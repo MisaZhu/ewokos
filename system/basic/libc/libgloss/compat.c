@@ -3999,6 +3999,27 @@ static void random_seed(void) {
     random_seeded = 1;
 }
 
+static int random_hw_read(unsigned char *out, size_t len) {
+    static const char* paths[] = { "/dev/urandom", "/dev/random", "/dev/hwrng" };
+    unsigned int k;
+    for (k = 0; k < 3; k++) {
+        int fd = open(paths[k], O_RDONLY);
+        size_t done = 0;
+        if (fd < 0)
+            continue;
+        while (done < len) {
+            ssize_t n = read(fd, out + done, len - done);
+            if (n <= 0)
+                break;
+            done += (size_t)n;
+        }
+        close(fd);
+        if (done == len)
+            return 0;
+    }
+    return -1;
+}
+
 ssize_t getrandom(void *buf, size_t buflen, unsigned int flags) {
     unsigned char *out = (unsigned char *)buf;
     size_t total = buflen;
@@ -4008,6 +4029,8 @@ ssize_t getrandom(void *buf, size_t buflen, unsigned int flags) {
         errno = EFAULT;
         return -1;
     }
+    if (total > 0 && random_hw_read(out, total) == 0)
+        return (ssize_t)total;
     if (!random_seeded)
         random_seed();
     while (buflen > 0) {

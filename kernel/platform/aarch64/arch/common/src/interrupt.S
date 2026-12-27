@@ -120,16 +120,16 @@ _exc_debug_mark:
 .balign 0x800
 interrupt_table_start: /*interrupt table, with syscall and irq items*/
 /*Synchronous*/
-    DEBUG #0x30
+    #DEBUG #0x30
 	b _undef_exception_entry
 .balign 0x80	/*IRQ*/ 
-    DEBUG #0x31
+    #DEBUG #0x31
 	b _undef_exception_entry
 .balign 0x80	/*FIQ*/
-    DEBUG #0x32
-	b _undef_exception_entry
+    #DEBUG #0x32
+	b fiq_entry
 .balign 0x80	/*sError*/
-    DEBUG #0x33
+    #DEBUG #0x33
 	b serror_swallow
 .balign 0x80	/*Synchronous*/
     #DEBUG #0x34
@@ -138,10 +138,10 @@ interrupt_table_start: /*interrupt table, with syscall and irq items*/
     #DEBUG #0x35
 	b irq_entry
 .balign 0x80    /*FIQ*/
-    DEBUG #0x36
-	b _undef_exception_entry
+    #DEBUG #0x36
+	b fiq_entry
 .balign 0x80	/*sError*/
-    DEBUG #0x37
+    #DEBUG #0x37
 	b serror_swallow
 .balign 0x80	 /*Synchronous*/
     #DEBUG #0x38
@@ -150,26 +150,38 @@ interrupt_table_start: /*interrupt table, with syscall and irq items*/
     #DEBUG #0x39
 	b irq_entry
 .balign 0x80	/*FIQ*/
-    DEBUG #0x3A
-	b _undef_exception_entry
+    #DEBUG #0x3A
+	b fiq_entry
 .balign 0x80	/*sError*/
-    DEBUG #0x3B
+    #DEBUG #0x3B
 	b	serror_swallow
 .balign 0x80	 /*Synchronous*/
-    DEBUG #0x3C
+    #DEBUG #0x3C
 	b _undef_exception_entry
 .balign 0x80   /*IRQ*/
     #DEBUG #0x3D
 	b irq_entry
 .balign 0x80	/*FIQ*/
-    DEBUG #0x3E
-	b _undef_exception_entry
+    #DEBUG #0x3E
+	b fiq_entry
 .balign 0x80	/*sError*/
-    DEBUG #0x3F
+    #DEBUG #0x3F
 	b serror_swallow 
 
 interrupt_table_end:
 .balign 0x80
+
+/*
+ * FIQ vector: platforms with an FIQ-delivered interrupt source (Apple AIC
+ * arch timer/PMU/IPI) implement the strong arch_fiq_handler; the weak
+ * default in irq.c reports unexpected FIQs on the other boards.
+ */
+fiq_entry:
+	SAVE_IRQ_CONTEXT
+	mov x0, sp
+	bl arch_fiq_handler
+	RESTORE_IRQ_CONTEXT
+	eret
 
 sync_entry:
 	SAVE_IRQ_CONTEXT
@@ -203,7 +215,6 @@ irq_entry:
 	RESTORE_IRQ_CONTEXT
 	eret
 
-fiq_entry:
 serror_entry:
 _undef_exception_entry:
 	SAVE_IRQ_CONTEXT

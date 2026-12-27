@@ -981,6 +981,7 @@ static void* kalloc_page_outside(ewokos_addr_t lo, ewokos_addr_t hi) {
  * The wrapper adds npages so a huge request still gets move room after
  * its (proportionally expensive) validation. */
 #define COMPACT_MOVE_WORK 512
+#define COMPACT_BATCH_PAGE_WORK 4
 #define COMPACT_SCAN_WORK 32768
 /* Liveness bound: other cores may refill evacuated holes between quanta,
  * so cap the retries and degrade to "no run" exactly like a rendezvous
@@ -1024,6 +1025,51 @@ static void* kalloc_page_outside(ewokos_addr_t lo, ewokos_addr_t hi) {
  * Returns 1 with *out set when a run was claimed, 0 when the budget ran
  * out (resume at cursor), -1 when the range is exhausted.
  */
+/* Temporarily remove every free page of the window from the global free list.
+ * During evacuation those pages would otherwise be the first pops from the
+ * LIFO head, starving kalloc_page_outside(). Holding them as owned pages
+ * (busy set, off the free list) keeps both allocators and the visibility to
+ * other threads honest; the caller releases the list with kfree_page(). */
+static void hold_free_pages_in_window(uint32_t start, uint32_t npages, void** held) {
+    uint32_t f = page_lock();
+    for(uint32_t j = 0; j < npages; j++) {
+        uint32_t i = start + j;
+        if(busy_test(i))
+            continue;
+        ewokos_addr_t pa = _pages_ref.phy_base + (ewokos_addr_t)i * PAGE_SIZE;
+        page_list_t* node = (page_list_t*)P2V(pa);
+        if(node == _dma_res_head)
+            _dma_res_head = node->next;
+        if(node->prev != NULL)
+            node->prev->next = node->next;
+        else
+            _free_list_page = node->next;
+        if(node->next != NULL)
+            node->next->prev = node->prev;
+        else
+            _free_list_page_tail = node->prev;
+        node->next = (page_list_t*)*held;
+        node->prev = NULL;
+        *held = node;
+        busy_set(i);
+        _free_mem_size_page -= PAGE_SIZE;
+    }
+    page_unlock(f);
+}
+
+static void release_held_pages(void* list) {
+    while(list != NULL) {
+        struct moved_src_node { struct moved_src_node* next; };
+        struct moved_src_node* node = (struct moved_src_node*)list;
+        list = node->next;
+        kfree_page(node);
+    }
+}
+
+static ewokos_addr_t _compact_batch_from[PAGE_MOVE_BATCH_MAX];
+static ewokos_addr_t _compact_batch_to[PAGE_MOVE_BATCH_MAX];
+static void* _compact_batch_dest[PAGE_MOVE_BATCH_MAX];
+
 static int kalloc_contig_compact_scan(uint32_t npages, ewokos_addr_t phy_lo,
         ewokos_addr_t phy_hi, uint32_t* cursor, uint32_t* work_left, void** out) {
     if(npages == 0 || _page_busy == NULL || _pages_ref.refs == NULL)
@@ -1064,7 +1110,9 @@ static int kalloc_contig_compact_scan(uint32_t npages, ewokos_addr_t phy_lo,
             if(!busy_test(i))
                 continue;
             ewokos_addr_t pa = _pages_ref.phy_base + (ewokos_addr_t)i * PAGE_SIZE;
-            if(_pages_ref.refs[i] == 0 || !dma_page_movable(pa)) {
+            if(_pages_ref.refs[i] == 0 ||
+                    !dma_page_movable(pa) || !phy_contig_page_movable(pa) ||
+                    !shm_page_movable(pa)) {
                 ok = 0;
                 break;
             }
@@ -1076,30 +1124,69 @@ static int kalloc_contig_compact_scan(uint32_t npages, ewokos_addr_t phy_lo,
          * raised 'base' is only a scan bound, never the address origin. */
         ewokos_addr_t win_lo = _pages_ref.phy_base + (ewokos_addr_t)start * PAGE_SIZE;
         ewokos_addr_t win_hi = win_lo + (ewokos_addr_t)npages * PAGE_SIZE;
+        struct moved_src_node { struct moved_src_node* next; };
+        struct moved_src_node* moved_src_list = NULL;
+        void* held_list = NULL;
+        hold_free_pages_in_window(start, npages, &held_list);
         int fail = 0;
-        for(uint32_t j = 0; j < npages; j++) {
-            uint32_t i = start + j;
-            if(!busy_test(i))
-                continue;
-            /* Budget check BEFORE drawing a destination page: a quantum
-             * boundary must never strand an owned-but-unmoved page. Charge
-             * the attempt up front - a failed draw still walked the free
-             * list, and that cost must count against the quantum. */
-            if(*work_left < COMPACT_MOVE_WORK)
+        uint32_t j = 0;
+        while(j < npages) {
+            /* Free pages (original or already evacuated) are refs == 0 and
+             * were held off the free list above; only occupied pages move. */
+            while(j < npages && _pages_ref.refs[start + j] == 0)
+                j++;
+            if(j >= npages)
+                break;
+            if(*work_left < COMPACT_MOVE_WORK + COMPACT_BATCH_PAGE_WORK) {
+                release_held_pages(held_list);
+                release_held_pages(moved_src_list);
                 return 0;
-            *work_left -= COMPACT_MOVE_WORK;
-            ewokos_addr_t pa = _pages_ref.phy_base + (ewokos_addr_t)i * PAGE_SIZE;
-            void* pb = kalloc_page_outside(win_lo, win_hi);
-            if(pb == NULL) {
+            }
+            uint32_t afford = (*work_left - COMPACT_MOVE_WORK) / COMPACT_BATCH_PAGE_WORK;
+            uint32_t want = afford < PAGE_MOVE_BATCH_MAX ? afford : PAGE_MOVE_BATCH_MAX;
+            uint32_t count = 0;
+            while(j < npages && count < want) {
+                uint32_t i = start + j;
+                j++;
+                if(_pages_ref.refs[i] == 0)
+                    continue;
+                ewokos_addr_t pa = _pages_ref.phy_base + (ewokos_addr_t)i * PAGE_SIZE;
+                void* pb = kalloc_page_outside(win_lo, win_hi);
+                if(pb == NULL) {
+                    fail = 1;
+                    break;
+                }
+                ewokos_addr_t pbpa = V2P((ewokos_addr_t)pb);
+                _compact_batch_from[count] = pa;
+                _compact_batch_to[count] = pbpa;
+                _compact_batch_dest[count] = pb;
+                count++;
+            }
+            if(fail || count == 0) {
+                for(uint32_t k = 0; k < count; k++)
+                    kfree_page(_compact_batch_dest[k]);
+                if(fail)
+                    break;
+                continue;
+            }
+            *work_left -= COMPACT_MOVE_WORK + count * COMPACT_BATCH_PAGE_WORK;
+            if(page_move_batch(_compact_batch_from, _compact_batch_to, count) < 0) {
+                for(uint32_t k = 0; k < count; k++)
+                    kfree_page(_compact_batch_dest[k]);
                 fail = 1;
                 break;
             }
-            if(page_move(pa, V2P((ewokos_addr_t)pb)) < 0) {
-                kfree_page(pb);
-                fail = 1;
-                break;
+            /* Keep the evacuated source pages off the LIFO free list until
+             * the whole window is free. */
+            for(uint32_t k = 0; k < count; k++) {
+                struct moved_src_node* node =
+                    (struct moved_src_node*)P2V(_compact_batch_from[k]);
+                node->next = moved_src_list;
+                moved_src_list = node;
             }
         }
+        release_held_pages(held_list);
+        release_held_pages(moved_src_list);
         if(fail)
             continue;
         void* p = kalloc_contig(npages, phy_lo, phy_hi);
@@ -1116,6 +1203,11 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo,
     void* p = kalloc_contig(npages, phy_lo, phy_hi);
     if(p != NULL)
         return p;
+    /* Compaction only shuffles pages; it cannot conjure a run when even the
+     * total free pool is smaller than the request. Fail fast instead of
+     * spending hundreds of quanta scanning an impossible request. */
+    if(get_free_mem_size() < (ewokos_addr_t)npages * PAGE_SIZE)
+        return NULL;
     /*
      * page_move needs every core quiescent: no concurrent alloc/free and no
      * stale TLB walk of a retargeted page. The expedited rendezvous parks
@@ -1147,30 +1239,23 @@ void* kalloc_contig_compact(uint32_t npages, ewokos_addr_t phy_lo,
         void* out = NULL;
         int r = kalloc_contig_compact_scan(npages, phy_lo, phy_hi,
                 &cursor, &work_left, &out);
-        if(parked) {
-            if(r == 1)
-                printf("kalloc: contig run won by compaction (RCU rendezvous)\n");
+        if(parked)
             rcu_expedite_end();
-        }
         return (r == 1) ? out : NULL;
     }
     uint32_t cursor = 0;
     for(uint32_t q = 0; q < COMPACT_MAX_QUANTA; q++) {
-        if(!rcu_expedite_begin()) {
+        if(!rcu_expedite_begin())
             return NULL;
-        }
         uint32_t work_left = COMPACT_SCAN_WORK + npages;
         void* out = NULL;
         int r = kalloc_contig_compact_scan(npages, phy_lo, phy_hi,
                 &cursor, &work_left, &out);
         rcu_expedite_end();
-        if(r == 1) {
-            printf("kalloc: contig run won by compaction (RCU rendezvous)\n");
+        if(r == 1)
             return out;
-        }
-        if(r < 0) {
+        if(r < 0)
             return NULL;
-        }
         /* Budget spent mid-scan: let the parked cores resume and the BKL
          * spinners (and this core's pending IRQs, on the next hold) run
          * before opening the next quantum. The allocator free list has its

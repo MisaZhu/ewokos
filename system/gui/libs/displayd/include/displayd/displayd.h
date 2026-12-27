@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <ewoksys/dispinfo.h>
 #include <graph/graph_ex.h>
+#include <ewoksys/proto.h>
 
 
 #ifdef __cplusplus
@@ -64,6 +65,16 @@ extern uint32_t fbdisplayd_flush_rect_to(const disp_info_t* fbinfo, const graph_
  * returned string is malloc'ed and freed by the caller; NULL means the
  * command is not supported. */
 extern void fbdisplayd_set_dev_cmd(char* (*dev_cmd)(int from_pid, int argc, char** argv));
+/* Opt-in custom dev_cntl dispatcher for vendor commands not used by the
+ * generic display control interface. Return 0 when handled, -1 otherwise. */
+extern void fbdisplayd_set_dev_cntl(int (*dev_cntl)(int cmd, proto_t* in, proto_t* out));
+
+/* Cap physical scan-out pushes to the panel refresh period (microseconds,
+   0 = unthrottled). Drivers that discovered the actual timing (EDID/DCP)
+   call this once; the gate coalesces/delays pushes inside do_flush so the
+   final onscreen frame rate never exceeds the panel refresh, independent of
+   how fast clients or the compositor produce frames. */
+extern void fbdisplayd_set_frame_period_us(uint32_t period_us);
 
 /* Re-push the frame the client last drew, without waiting for it to redraw.
  * Needed by drivers whose dev.cmd changes how pixels reach the panel (a
