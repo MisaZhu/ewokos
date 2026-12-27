@@ -135,8 +135,6 @@ static int _snap_count = 0;
 /* dedupe consecutive identical snapshots (keyboard repeat reports while a
  * key is held must not enqueue a press per report) */
 static kbd_snapshot_t _last_enq;
-/* TEMP: gate the live-serve diagnostic so it logs once per transition */
-static bool _fallback_logged = false;
 /* timestamp of the last drain pass, for the KEYB_PASS_MS rate cap */
 static uint64_t _last_pass_ms = 0;
 static bool _last_pass_had_report = false;
@@ -231,7 +229,6 @@ static int keyb_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
             memmove(_snap_q, _snap_q + 1,
                     (size_t)_snap_count * sizeof(kbd_snapshot_t));
         }
-        _fallback_logged = false;
         int num = 0;
         for (int i = 0; i < s.count && num < size; i++) {
             uint8_t c = getKeyChar(s.mod, s.keys[i]);
@@ -242,8 +239,6 @@ static int keyb_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
             }
             num++;
         }
-        slog("hidkeybd: serve q=%d n=%d held=%d\n",
-                _snap_count, num, _key_count);
         return num;
     }
     /* Caught up: re-serve the live held level. Diffing readers need this
@@ -264,10 +259,6 @@ static int keyb_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
         num++;
     }
     if (num > 0) {
-        if (!_fallback_logged) {
-            slog("hidkeybd: serve-live n=%d held=%d\n", num, _key_count);
-            _fallback_logged = true;
-        }
         return num;
     }
     return VFS_ERR_RETRY;
@@ -540,9 +531,6 @@ static int loop(vdevice_t* dev, void* p) {
                     }
                     _snap_q[_snap_count++] = s;
                     _last_enq = s;
-                    _fallback_logged = false;
-                    slog("hidkeybd: enq n=%d q=%d held=%d\n",
-                            s.count, _snap_count, _key_count);
                 }
             }
             if (res < (int)sizeof(buf)) {
