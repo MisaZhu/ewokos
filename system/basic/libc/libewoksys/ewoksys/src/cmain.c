@@ -28,11 +28,7 @@ static int _off_cmd;
 static const char* _argv0;
 
 static char* read_cmain_arg(void) {
-    int quoted = 0;
     int read_off = _off_cmd;
-    int write_off;
-    char* arg;
-
     while(_cmd[read_off] == ' ' || _cmd[read_off] == '\t' ||
           _cmd[read_off] == '\n')
         read_off++;
@@ -41,20 +37,54 @@ static char* read_cmain_arg(void) {
         return NULL;
     }
 
-    arg = _cmd + read_off;
-    write_off = read_off;
+    char* arg = _cmd + read_off;
+    int write_off = read_off;
+    char quote = 0; /* 0 = none, single or double quote */
+
     while(_cmd[read_off] != 0) {
         char c = _cmd[read_off++];
-        if(!quoted && (c == ' ' || c == '\t' || c == '\n'))
-            break;
-        if(c == '"') {
-            quoted = !quoted;
+
+        if(quote == '\'') {
+            /* POSIX single quotes: everything is literal until the
+               closing quote; the quote characters are removed. */
+            if(c == '\'') { quote = 0; continue; }
+            _cmd[write_off++] = c;
             continue;
         }
-        if(c == '\\' && _cmd[read_off] != 0)
-            c = _cmd[read_off++];
+
+        if(quote == '"') {
+            /* POSIX double quotes: whitespace and single quotes are
+               literal; backslash only escapes ", \, $ and `, so sequences
+               such as \n stay intact for the command (printf/sed/echo). */
+            if(c == '"') { quote = 0; continue; }
+            if(c == '\\' && _cmd[read_off] != 0) {
+                char n = _cmd[read_off];
+                if(n == '"' || n == '\\' || n == '$' || n == '`') {
+                    _cmd[write_off++] = n;
+                    read_off++;
+                    continue;
+                }
+                _cmd[write_off++] = '\\';
+                continue;
+            }
+            _cmd[write_off++] = c;
+            continue;
+        }
+
+        if(c == '"' || c == '\'') {
+            quote = c;
+            continue;
+        }
+        if(c == ' ' || c == '\t' || c == '\n')
+            break;
+        if(c == '\\' && _cmd[read_off] != 0) {
+            /* outside quotes backslash escapes the next character */
+            _cmd[write_off++] = _cmd[read_off++];
+            continue;
+        }
         _cmd[write_off++] = c;
     }
+
     _cmd[write_off] = 0;
     _off_cmd = read_off;
     return arg;

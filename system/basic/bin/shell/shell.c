@@ -127,21 +127,21 @@ static bool is_all_digits(const char* s) {
     return true;
 }
 
-/* Read one redirection target token from s: either a "double quoted"
- * string or a bare word ending at unquoted whitespace or a shell operator.
- * Returns the position right after the token. */
+/* Read one redirection target token from s: either a double- or
+ * single-quoted string or a bare word ending at unquoted whitespace or a
+ * shell operator. Returns the position right after the token. */
 static char* read_redir_token(char* s, char* out, int outsz) {
     while(*s == ' ' || *s == '\t')
         s++;
     int n = 0;
-    if(*s == '"') {
-        s++;
-        while(*s != 0 && *s != '"') {
+    if(*s == '"' || *s == '\'') {
+        char quote = *s++;
+        while(*s != 0 && *s != quote) {
             if(n < outsz-1)
                 out[n++] = *s;
             s++;
         }
-        if(*s == '"')
+        if(*s == quote)
             s++;
     }
     else {
@@ -296,12 +296,26 @@ static void close_exec_fds(void) {
     }
 }
 
+/* Track shell quoting for operator scanners. Returns true while the
+ * current character is a quote delimiter or lies inside a quoted string, so
+ * callers only treat operators outside both "..." and '...' as syntax. */
+static bool shell_quote_char(char c, char* quote) {
+    if(*quote != 0) {
+        if(c == *quote)
+            *quote = 0;
+        return true;
+    }
+    if(c == '"' || c == '\'') {
+        *quote = c;
+        return true;
+    }
+    return false;
+}
+
 static char* find_unquoted_pipe(char* cmd) {
-    bool inQ = false;
+    char quote = 0;
     while(*cmd != 0) {
-        if(*cmd == '"')
-            inQ = !inQ;
-        else if(!inQ && *cmd == '|')
+        if(!shell_quote_char(*cmd, &quote) && *cmd == '|')
             return cmd;
         cmd++;
     }
@@ -309,14 +323,12 @@ static char* find_unquoted_pipe(char* cmd) {
 }
 
 /* Locate the next unquoted ';' command separator (bash-style). A ';'
- * inside double quotes is treated as a literal character. Returns NULL
- * when no separator remains. */
+ * inside single or double quotes is treated as a literal character. Returns
+ * NULL when no separator remains. */
 static char* find_unquoted_semicolon(char* cmd) {
-    bool inQ = false;
+    char quote = 0;
     while(*cmd != 0) {
-        if(*cmd == '"')
-            inQ = !inQ;
-        else if(!inQ && *cmd == ';')
+        if(!shell_quote_char(*cmd, &quote) && *cmd == ';')
             return cmd;
         cmd++;
     }
@@ -324,7 +336,7 @@ static char* find_unquoted_semicolon(char* cmd) {
 }
 
 static int do_stage_cmd(char* cmd) {
-    bool inQ = false;
+    char quote = 0;
     char* p = cmd;
     while(*p == ' ' || *p == '\t')
         p++;
@@ -335,9 +347,7 @@ static int do_stage_cmd(char* cmd) {
     char* scan = p;
     while(*scan != 0) {
         char c = *scan;
-        if(c == '"')
-            inQ = !inQ;
-        else if(!inQ && (c == '>' || c == '<')) {
+        if(!shell_quote_char(c, &quote) && (c == '>' || c == '<')) {
             redir_at = scan;
             break;
         }
