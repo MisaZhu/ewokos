@@ -121,10 +121,16 @@ public:
 		return (free > total) ? total : free;
 	}
 
-	/* core_idles[] is a fixed-capacity kernel ABI slot array; cores beyond
-	   that capacity have no occupancy data and read as fully idle. */
-	uint32_t coreIdle(uint32_t i) const {
-		return (i < MAX_CORE_NUM) ? sysInfo.core_idles[i] : 1000000;
+	/* Real per-core work load: task run time + kernel-on-behalf time.
+	   The kernel excludes irq/lock overhead from core_kernels (reported
+	   separately in sys_state_t.core_irqs), so an idle core reads ~0
+	   instead of tick noise. core_*[] are fixed-capacity ABI slots;
+	   cores beyond that capacity have no data and read as idle. */
+	uint32_t coreLoad(uint32_t i) const {
+		if(i >= MAX_CORE_NUM)
+			return 0;
+		uint64_t load = (uint64_t)sysInfo.core_procs[i] + sysInfo.core_kernels[i];
+		return load > 1000000 ? 1000000 : (uint32_t)load;
 	}
 
 	void updateCores() {
@@ -143,7 +149,7 @@ public:
 		}
 
 		for(uint32_t i=0; i<sysInfo.cores; i++) {
-			coreData[i*HEART_BIT_NUM + index] = coreIdle(i);
+			coreData[i*HEART_BIT_NUM + index] = coreLoad(i);
 		}
 
 		// Update memory data
@@ -183,9 +189,9 @@ protected:
 		graph_fill_rect(g, x, swatchY, X::hidpiSize(10), X::hidpiSize(10), color);
 
 		char s[16];
-		int32_t perc = 100 - (coreIdle(i)/10000);
-		if(perc < 0)
-			perc = 0;
+		int32_t perc = coreLoad(i)/10000;
+		if(perc > 100)
+			perc = 100;
 		snprintf(s, 15, "%d%%", perc);
 		int tx = x + X::hidpiSize(12);
 		int off = X::hidpiSize(1);
@@ -204,9 +210,9 @@ protected:
 			if(k >= HEART_BIT_NUM)
 				k -= HEART_BIT_NUM;
 
-			int32_t perc = 100 - (coreData[i*HEART_BIT_NUM + k] / 10000);
-			if(perc < 0)
-				perc = 0;
+			int32_t perc = coreData[i*HEART_BIT_NUM + k] / 10000;
+			if(perc > 100)
+				perc = 100;
 
 			int x = (j+1) * xstep;
 			int y = r.h - y_off_bottom - yzoom*(perc); //percentage

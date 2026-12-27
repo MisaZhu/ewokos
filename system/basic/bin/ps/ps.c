@@ -232,10 +232,11 @@ int main(int argc, char* argv[]) {
         }
     }
     printf("\n\033[1mtask_num: %d, memory: total %d MB, used %d MB, free %d MB, shm %d MB\n", num, t_mem, used_mem, fr_mem, shm_mem);
-    printf("cpu idle:");
+    printf("cpu load:");
     for(uint32_t i=0; i<sys_info.cores; i++) {
-        int idle = sys_info.core_idles[i]/10000;
-        printf("  %d%%", idle > 100 ? 100 : idle);
+        /* real work only: irq/lock overhead is excluded from core_kernels */
+        int load = (sys_info.core_procs[i] + sys_info.core_kernels[i])/10000;
+        printf("  %d%%", load > 100 ? 100 : load);
     }
     printf("\033[0m\n");
 

@@ -106,6 +106,14 @@ static uint32_t _proc_uuid = 0;
 static inline void proc_kick_ready_core(proc_t* proc);
 static int32_t _last_create_pid = 0;
 static uint64_t _run_window_start_usec = 0;
+/* Per-core interrupt + kernel-lock span, accumulated by irq_handler inside
+ * the BKL (the same lock the window reset runs under) and cleared with the
+ * run window. This time belongs to no task - irq entry pauses task
+ * accounting - so it is reported separately (sys_state_t.core_irqs) and
+ * subtracted from the core_kernels residual: per-core load must reflect
+ * real work, not tick/lock overhead (huge on oversubscribed SMP guests). */
+static uint64_t _core_irq_counter[CPU_MAX_CORES];
+static uint32_t core_irq_snapshot(uint32_t core, uint64_t window_usec);
 static void proc_wakeup_all_state(proc_t* proc);
 static inline void proc_ready_with_order(proc_t* proc, bool push_head);
 static inline void proc_queue_remove_all(proc_t* proc);
@@ -322,6 +330,8 @@ void proc_get_core_runtime_stats(uint32_t* core_procs, uint32_t* core_idles, uin
     }
 
     if(core_kernels != NULL) {
+        uint64_t window = now_usec > _run_window_start_usec ?
+            now_usec - _run_window_start_usec : 0;
         for(uint32_t core = 0; core < cores; core++) {
             uint32_t idle = core_idles != NULL ? core_idles[core] : 0;
             uint32_t proc = core_procs != NULL ? core_procs[core] : 0;
@@ -334,7 +344,12 @@ void proc_get_core_runtime_stats(uint32_t* core_procs, uint32_t* core_idles, uin
 
             if(idle + proc < 1000000U)
                 residual = 1000000U - idle - proc;
-            core_kernels[core] = residual;
+            /* interrupt/lock overhead is not load: keep it out of the
+               kernel band so procs+kernels == real per-core work */
+            uint32_t irq = core_irq_snapshot(core, window);
+            if(irq > residual)
+                irq = residual;
+            core_kernels[core] = residual - irq;
         }
     }
 
@@ -532,6 +547,36 @@ void proc_account_resume_current(void) {
     if(cproc == NULL || cproc->info.state != RUNNING || cproc->run_accounting_active)
         return;
     proc_account_switch_in(cproc, proc_account_now_usec());
+}
+
+/* Called by irq_handler with the BKL held: the span from irq entry (task
+ * accounting paused) to handler exit is interrupt/lock overhead, not work
+ * for any task. Only the owning core writes its slot, and IRQs are masked
+ * for the whole span, so no atomic is needed. */
+void proc_account_irq_span(uint32_t core, uint64_t start_usec, uint64_t end_usec) {
+    if(core >= CPU_MAX_CORES || end_usec <= start_usec)
+        return;
+    _core_irq_counter[core] += end_usec - start_usec;
+}
+
+/* usec-per-second normalized against the same window as run_usec */
+static uint32_t core_irq_snapshot(uint32_t core, uint64_t window_usec) {
+    if(window_usec == 0 || core >= CPU_MAX_CORES)
+        return 0;
+    uint64_t v = (_core_irq_counter[core] * 1000000ULL) / window_usec;
+    return v > 1000000ULL ? 1000000U : (uint32_t)v;
+}
+
+void proc_get_core_irq_usec(uint32_t* core_irqs, uint32_t cores) {
+    if(core_irqs == NULL)
+        return;
+    uint64_t now_usec = proc_account_now_usec();
+    uint64_t window = now_usec > _run_window_start_usec ?
+        now_usec - _run_window_start_usec : 0;
+    proc_lock_enter();
+    for(uint32_t i = 0; i < cores; i++)
+        core_irqs[i] = core_irq_snapshot(i, window);
+    proc_lock_leave();
 }
 
 static inline uint32_t proc_get_user_stack_pages(proc_t* proc) {
@@ -4417,6 +4462,8 @@ void renew_kernel_sec(void) {
                     proc->run_last_start_usec = now_usec;
             }
         }
+        for(uint32_t core = 0; core < CPU_MAX_CORES; core++)
+            _core_irq_counter[core] = 0;
         _run_window_start_usec = now_usec;
     }
 }

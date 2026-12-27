@@ -408,6 +408,10 @@ static int32_t	sys_get_sys_state(sys_state_t* info) {
     arch_kernel_core_range(&kc_base, &kc_top);
     info->kernel_ram = (kc_top > kc_base) ? (kc_top - kc_base) : 0;
     info->kernel_usec = _kernel_info.uptime_usec;
+    uint32_t cores = _sys_info.cores;
+    if(cores > SYS_INFO_MAX_CORES)
+        cores = SYS_INFO_MAX_CORES;
+    proc_get_core_irq_usec(info->core_irqs, cores);
     svc_stat_lock();
     info->svc_total = _svc_total;
     memcpy(info->svc_counter, _svc_counter, SYS_CALL_NUM*4);

@@ -26,6 +26,8 @@
 #include <ewoksys/sys.h>
 #include <ewoksys/session.h>
 #include <ewoksys/syscall.h>
+#include <ewoksys/vdevice.h>
+#include <tinyjson/tinyjson.h>
 #include <procinfo.h>
 
 #include <string>
@@ -223,6 +225,7 @@ typedef struct {
 	float    avgCpu, memPct;
 	uint32_t uptime, taskNum, maxTask, pageSize;
 	uint32_t svcRate, svcTotal, lastSvc;
+	char     ip[16]; /* netd unicast, empty until a real address exists */
 	row_t*   rows;
 	int      rowNum;
 	uint32_t step;
@@ -289,6 +292,30 @@ static void refresh_sample(uint32_t step) {
 	S_.uptime = (uint32_t)(S_.st.kernel_usec / 1000000ULL);
 	S_.maxTask = S_.info.max_task_num;
 	S_.pageSize = S_.info.page_size;
+
+	/* network: netd owns the DHCP/static address (the wlan driver never
+	   knows its own ip). Show it only once a real unicast exists -
+	   0.0.0.0 means the lease is still being negotiated. */
+	S_.ip[0] = 0;
+	char* nret = dev_cmd("/dev/net0", "ip");
+	if(nret != NULL) {
+		json_var_t* arr = json_parse_str(nret);
+		free(nret);
+		if(arr != NULL) {
+			uint32_t n = json_var_array_size(arr);
+			for(uint32_t i=0; i<n; i++) {
+				json_var_t* it = json_var_array_get_var(arr, i);
+				if(it == NULL)
+					continue;
+				const char* ip = json_get_str_def(it, "ip", "");
+				if(ip[0] != 0 && strcmp(ip, "0.0.0.0") != 0) {
+					snprintf(S_.ip, sizeof(S_.ip), "%s", ip);
+					break;
+				}
+			}
+			json_var_unref(arr);
+		}
+	}
 
 	/* processes: list procs only, fold threads into their owner */
 	int num = 0;
@@ -496,30 +523,80 @@ static uint32_t stateColor(int state) {
 	return INK3;
 }
 
-/* ---- core grid tiers: L <=8 big tiles, M >8 four columns, 16 per page
-   (pager engages past 16 cores so tiles keep room for label + percent) ---- */
+/* ---- core grid geometry: L <=8 big tiles in the left column; above that
+   the grid grows in 16-core blocks (4x4 roomy tiles). Blocks spread
+   horizontally first while the window is wide enough (the left column
+   widens, the process list keeps the right side at full height), then
+   stack vertically while height allows; only what still doesn't fit is
+   paginated. Dashboard::onLayout picks the geometry and CoresPanel reads
+   it back from g_coresLay. ---- */
 static inline int coreTier(uint32_t cores) {
 	return cores <= 8 ? 0 : 1;
 }
-static inline int coreCols(uint32_t cores) {
-	if(coreTier(cores) == 0)
-		return cores < 4 ? (int)cores : 4;
-	return 4;
+typedef struct {
+	int cols;   /* tile columns */
+	int per;    /* cores per page */
+	int panelH; /* header + grid + footer */
+	int leftW;  /* chosen left-column width */
+} cores_layout_t;
+static cores_layout_t g_coresLay = {4, 16, 0, 0};
+
+/* minimum process-panel width: every fixed table column + a readable
+   NAME floor + panel chrome (pads + scroller). The cores column may only
+   grow into space left over after this, so the process list never gets
+   squeezed into clipped/overlapping columns. */
+static int procMinW(bool wide) {
+	int fixed = wide ?
+		S(30)+S(44)+S(56)+S(76)+S(36)+S(46)+S(46)+S(32)+S(56) :
+		S(26)+S(44)+S(74)+S(38)+S(44);
+	return fixed + S(80) + S(20);
 }
-static inline int corePerPage(uint32_t cores) {
-	return coreTier(cores) == 0 ? (int)cores : 16;
-}
-static int coresPanelH(uint32_t cores) {
+
+static cores_layout_t coresLayout(uint32_t cores, int baseW, int maxW, int bodyH) {
+	cores_layout_t L;
 	if(cores == 0)
 		cores = 1;
-	int t = coreTier(cores);
-	int per = corePerPage(cores);
-	int shown = (int)cores < per ? (int)cores : per;
-	int cols = coreCols(cores);
-	int rows = (shown + cols - 1) / cols;
-	int tileH = t == 0 ? S(70) : S(48);
-	int gridH = rows*tileH + (rows-1)*S(3);
-	return S(4) + S(18) + S(4) + gridH + S(3) + S(13) + S(5);
+	int gap = S(3);
+	int tileH = coreTier(cores) == 0 ? S(70) : S(48);
+	int overhead = S(4) + S(18) + S(4) + S(3) + S(13) + S(5);
+	L.leftW = baseW;
+	if(coreTier(cores) == 0) {
+		L.cols = cores < 4 ? (int)cores : 4;
+		L.per = (int)cores;
+	}
+	else {
+		int blocks = ((int)cores + 15) / 16;
+		/* horizontal blocks: keep tiles >= S(60) wide so the C%02u label
+		   + percent never collide; maxW already reserves procMinW */
+		int hMax = (maxW - S(12) + gap) / (4*(S(60) + gap));
+		if(hMax < 1)
+			hMax = 1;
+		/* vertical blocks: leave the lower bands their S(232) minimum */
+		int maxGridH = bodyH - S(232) - S(4)*2 - overhead;
+		int vMax = (maxGridH + gap) / (tileH + gap) / 4;
+		if(vMax < 1)
+			vMax = 1;
+		int h = blocks < hMax ? blocks : hMax;
+		int v = (blocks + h - 1) / h;
+		if(v > vMax)
+			v = vMax;
+		L.cols = 4*h;
+		L.per = 16*h*v;
+		if(L.per > (int)cores)
+			L.per = (int)cores;
+		if(h > 1) {
+			/* roomy ~S(72) tiles for the extra blocks, capped by the
+			   space the process column can spare */
+			int want = S(12) + 4*h*S(72) + (4*h-1)*gap;
+			L.leftW = want < maxW ? want : maxW;
+			if(L.leftW < baseW)
+				L.leftW = baseW;
+		}
+	}
+	int shown = (int)cores < L.per ? (int)cores : L.per;
+	int rows = (shown + L.cols - 1) / L.cols;
+	L.panelH = overhead + rows*tileH + (rows-1)*gap;
+	return L;
 }
 
 /* ---- top strip ---- */
@@ -565,18 +642,36 @@ protected:
 				x += S(7);
 			}
 		}
-		/* right: live pulse + host. The pulse dot is a drawLive overlay,
-		   not part of the cached base frame: it animates every timer tick
-		   while the base only re-renders when data changes. */
+		/* right: live pulse + host + ip. The pulse dot is a drawLive
+		   overlay, not part of the cached base frame: it animates every
+		   timer tick while the base only re-renders when data changes.
+		   The ip only appears once netd reports a real unicast; host and
+		   ip are dropped (host first) if they would reach the left items. */
 		int rx = r.x + r.w - S(8);
 		txt(g, f, rx - txtW(f, "1s", S(9)), cy - txtH(f, S(9))/2, "1s", S(9), GREEN);
 		rx -= txtW(f, "1s", S(9)) + S(5) + S(8);
+		char host[96], ips[24];
+		int hostW = 0, ipW = 0;
 		if(wide) {
-			char host[96];
 			snprintf(host, sizeof(host), "%s · %s · %uC",
 					S_.info.machine, S_.info.arch, S_.cores);
-			rx -= txtW(f, host, S(9)) + S(8);
+			hostW = txtW(f, host, S(9)) + S(8);
+		}
+		if(S_.ip[0] != 0) {
+			snprintf(ips, sizeof(ips), "IP %s", S_.ip);
+			ipW = txtW(f, ips, S(9)) + S(8);
+		}
+		if(rx - hostW - ipW < x + S(6))
+			hostW = 0;
+		if(rx - hostW - ipW < x + S(6))
+			ipW = 0;
+		if(hostW > 0) {
+			rx -= hostW;
 			txt(g, f, rx, cy - txtH(f, S(9))/2, host, S(9), INK3);
+		}
+		if(ipW > 0) {
+			rx -= ipW;
+			txt(g, f, rx, cy - txtH(f, S(9))/2, ips, S(9), GREEN);
 		}
 		scanlines(g, r);
 	}
@@ -757,8 +852,8 @@ protected:
 		if(cores == 0)
 			cores = 1;
 		int tier = coreTier(cores);
-		int cols = coreCols(cores);
-		int per = corePerPage(cores);
+		int cols = g_coresLay.cols;
+		int per = g_coresLay.per;
 		int pages = ((int)cores + per - 1) / per;
 		if(page >= pages)
 			page = pages - 1;
@@ -769,13 +864,37 @@ protected:
 		int hy = r.y + S(4);
 		drawBadge(g, r.x+pad, hy, 0, CYAN);
 		txt(g, f, r.x+pad+S(19), hy+(S(16)-txtH(f, S(11)))/2, "CORES", S(11), INK);
-		grect_t head = {r.x+pad+S(60), hy, r.w-pad*2-S(60), S(18)};
+		/* irq/lock overhead is excluded from the tiles' load (the kernel
+		   subtracts it from the residual); show the average here so the
+		   number stays visible without inflating any core's load. Placed
+		   after the measured title so the two never collide; the pager
+		   head starts after it (pager content is right-aligned). */
+		int hx = r.x+pad+S(60);
+		if(S_.cores > 0) {
+			float irqAvg = 0;
+			for(uint32_t i=0; i<S_.cores; i++)
+				irqAvg += S_.st.core_irqs[i]/10000.0f;
+			irqAvg /= S_.cores;
+			char iq[24];
+			snprintf(iq, sizeof(iq), "irq %d%%", (int)(irqAvg+0.5f));
+			int tx = r.x+pad+S(19)+txtW(f, "CORES", S(11))+S(8);
+			txt(g, f, tx, hy+(S(18)-txtH(f, S(8)))/2, iq, S(8), ORANGE);
+			hx = tx + txtW(f, iq, S(8)) + S(8);
+		}
+		grect_t head = {hx, hy, r.x+r.w-pad-hx, S(18)};
 		drawPager(g, f, head, cores, pages, per);
 
 		int gy = hy + S(18) + S(4);
 		int innerW = r.w - pad*2;
 		int gap = S(3);
 		int tileW = (innerW - (cols-1)*gap) / cols;
+		int gx = r.x + pad;
+		if(tileW > S(120)) {
+			/* ultra-wide band: cap the tile and center the grid instead
+			   of stretching one tile across half the window */
+			tileW = S(120);
+			gx += (innerW - (cols*tileW + (cols-1)*gap)) / 2;
+		}
 		int tileH = tier == 0 ? S(70) : S(48);
 		int start = page * per;
 		int end = start + per;
@@ -783,7 +902,7 @@ protected:
 			end = cores;
 		for(int i=start; i<end; i++) {
 			int k = i - start;
-			grect_t tr = {r.x+pad+(k%cols)*(tileW+gap),
+			grect_t tr = {gx+(k%cols)*(tileW+gap),
 				gy+(k/cols)*(tileH+gap), tileW, tileH};
 			drawTile(g, f, i, tr, tier);
 		}
@@ -809,7 +928,8 @@ protected:
 		txt(g, f, fx, fcy, s, S(8), INK3);
 		fx += txtW(f, s, S(8));
 		txt(g, f, fx, fcy, s2, S(8), RED);
-		/* legend right */
+		/* legend right: K is kernel-on-behalf time only; irq/lock overhead
+		   is excluded from load and shown as "irq N%" in the header */
 		int lx = r.x + r.w - pad;
 		lx -= txtW(f, "kernel", S(8));
 		txt(g, f, lx, fcy, "kernel", S(8), INK3);
@@ -1581,7 +1701,10 @@ protected:
 		char ha[32], sa[32], s[160];
 		fmtSize(heap, ha, sizeof(ha));
 		fmtSize(shm, sa, sizeof(sa));
-		snprintf(s, sizeof(s), "%s %s · CPU %d%% · heap %s · shm %s · thr %d",
+		/* "procs" not "CPU": this sums task run time only. The CORES grid
+		   and the strip additionally count kernel-on-behalf time (irq/lock
+		   overhead is excluded there too), so the totals can differ. */
+		snprintf(s, sizeof(s), "%s %s · procs %d%% · heap %s · shm %s · thr %d",
 				sn, sortDir < 0 ? "desc" : "asc", (int)(cpuSum+0.5f), ha, sa, thr);
 		txt(g, f, r.x+S(3), r.y+S(3), s, S(8), INK3);
 		scanlines(g, r);
@@ -1798,18 +1921,26 @@ protected:
 		int padX = S(6), padY = S(5), gap = S(4);
 		int stripH = S(24);
 		int leftW = wide ? S(348) : S(306);
-		if(leftW > area.w - padX*2 - S(200))
-			leftW = area.w - padX*2 - S(200);
+		/* the process list keeps every column intact: reserve its full
+		   minimum (plus the column gap) before the cores column may grow */
+		int maxLeftW = area.w - padX*2 - gap - procMinW(wide);
+		if(maxLeftW < S(108))
+			maxLeftW = S(108); /* tiny-screen floor: keep the left column alive */
+		if(leftW > maxLeftW)
+			leftW = maxLeftW;
 		strip->setArea(padX, padY, area.w-padX*2, stripH);
 		int bodyY = padY + stripH + gap;
 		int bodyH = area.h - bodyY - S(6);
 		if(bodyH < 0)
 			bodyH = 0;
-		int coresH = coresPanelH(S_.cores);
+		g_coresLay = coresLayout(S_.cores, leftW, maxLeftW, bodyH);
+		leftW = g_coresLay.leftW;
+		int coresH = g_coresLay.panelH;
 		/* left column below the core grid is shared by memory + history.
 		   History is an auxiliary trend band, so keep it compact (it used to
 		   swallow all remaining height and dominate the column); the memory
-		   panel centers its donut/bar and absorbs the rest gracefully. */
+		   panel centers its donut/bar and absorbs the rest gracefully.
+		   The process list always keeps the right side at full height. */
 		int avail = bodyH - coresH - gap*2;
 		if(avail < S(232))
 			avail = S(232);

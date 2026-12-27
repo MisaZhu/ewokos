@@ -180,10 +180,11 @@ static void plain_list(int8_t thread) {
 
 	printf("tasks: %d, up %02d:%02d:%02d, memory: total %d MB, used %d MB, free %d MB, shm %d MB\n",
 			num, csec/3600, (csec%3600)/60, csec%60, t_mem, used_mem, fr_mem, shm_mem);
-	printf("cpu idle:");
+	printf("cpu load:");
 	for(uint32_t i=0; i<sys_info.cores; i++) {
-		int idle = sys_info.core_idles[i]/10000;
-		printf("  %d%%", idle > 100 ? 100 : idle);
+		/* real work only: irq/lock overhead is excluded from core_kernels */
+		int load = (sys_info.core_procs[i] + sys_info.core_kernels[i])/10000;
+		printf("  %d%%", load > 100 ? 100 : load);
 	}
 	printf("\n");
 	printf("OWNER    PID  FATH  CORE   STATE     TIME     HEAP    SHM    PROC\n");
@@ -518,10 +519,11 @@ static void refresh(int8_t thread) {
 	printf(ESC_CURSOR_TOPLEFT);
 	printf("\033[1mtasks: %d, up %02d:%02d:%02d, memory: total %d MB, used %d MB, free %d MB, shm %d MB" ESC_CLEAR2EOL "\n",
 			num, csec/3600, (csec%3600)/60, csec%60, t_mem, used_mem, fr_mem, shm_mem);
-	printf("cpu idle:");
+	printf("cpu load:");
 	for(uint32_t i=0; i<sys_info.cores; i++) {
-		int idle = sys_info.core_idles[i]/10000;
-		printf("  %d%%", idle > 100 ? 100 : idle);
+		/* real work only: irq/lock overhead is excluded from core_kernels */
+		int load = (sys_info.core_procs[i] + sys_info.core_kernels[i])/10000;
+		printf("  %d%%", load > 100 ? 100 : load);
 	}
 	printf("      ('q' quit, 't' threads)\033[0m" ESC_CLEAR2EOL "\n");
 	printf("\033[7mOWNER    PID  FATH  CORE   STATE     TIME     HEAP    SHM    PROC" ESC_CLEAR2EOL "\033[0m\n");
