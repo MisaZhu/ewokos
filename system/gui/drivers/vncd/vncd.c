@@ -50,6 +50,7 @@
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/keydef.h>
 #include <ewoksys/proto.h>
+#include <ewoksys/sys.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/vfs.h>
 #include <display/display.h>
@@ -309,9 +310,7 @@ static int32_t vnc_shm(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
 
 /* public-key segments (same scheme as displayd's shm_new_segment): the
  * compositor attaching our pixel buffer runs in another process, so an
- * IPC_PRIVATE family-only segment would be unreachable for it. Cached
- * mapping: every consumer of this canvas (xserverd blit, RFB diff/encode)
- * is CPU-side. */
+ * IPC_PRIVATE family-only segment would be unreachable for it. */
 static uint32_t _shm_seq = 1;
 static int32_t shm_new_segment(uint32_t sz) {
 	for(int i = 0; i < 8; i++) {
@@ -327,6 +326,27 @@ static int32_t shm_new_segment(uint32_t sz) {
 	return -1;
 }
 
+/* the pixel shm must stay cacheable WRBACK: the RFB thread memcpys the whole
+ * frame into its snapshot buffer on every update, and an uncached read of
+ * that range is far too slow (interactive HDMI-class frame drops). On boards
+ * with a hardware g2d, xserverd's mirror blit is issued by the GPU, which
+ * writes the physical run by address and bypasses the CPU caches, so the
+ * snapshot must invalidate our own CPU lines first: stale lines from the
+ * previous frame (64-byte = 16-pixel stripes) would otherwise be read back
+ * and locked into prev_fb by the tile diff. Invalidate runs on whichever core
+ * does the copy, before every copy, so no stale line on any core is ever
+ * consumed. CPU-issued mirror blits are coherent and unaffected. */
+static void fb_cache_op(int op) {
+	uint8_t* p = (uint8_t*)_fb;
+	uint32_t left = _fb_size;
+	while(left > 0) {
+		uint32_t n = left > (4u * 1024u * 1024u) ? (4u * 1024u * 1024u) : left;
+		sys_cache_op(p, n, op);
+		p += n;
+		left -= n;
+	}
+}
+
 static int fb_alloc(void) {
 	_fb_size = (uint32_t)_w * (uint32_t)_h * 4u;
 	_fb_shm_id = shm_new_segment(_fb_size);
@@ -339,6 +359,10 @@ static int fb_alloc(void) {
 		return -1;
 	}
 	memset(_fb, 0, _fb_size);
+	/* publish the zeroed frame to DRAM: the per-snapshot invalidate drops
+	 * our cache lines, so an update before the first mirror blit still
+	 * reads zeros instead of whatever the physical run held */
+	fb_cache_op(SYS_CACHE_OP_CLEAN);
 
 	/* private snapshot buffer: diff/encode/prev-copy must all read the same
 	 * stable frame, never the live shm xserverd writes concurrently */
@@ -1217,6 +1241,7 @@ static int send_fb_update(vnc_client_t* cl) {
 	 * bumps seq and forces a re-diff next round. */
 	int tries;
 	for(tries = 0; tries < 3; tries++) {
+		fb_cache_op(SYS_CACHE_OP_INVAL);
 		memcpy(_scan_fb, _fb, _fb_size);
 		uint32_t seq2 = _frame_seq;
 		if(seq2 == seq)
