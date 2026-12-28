@@ -224,7 +224,7 @@ window.KUDA_MAP = {
       image: "images/orin-nano.png",
       kuda:   { supported: true, text: "BSP: GA10B CUDA command channel" },
       kudacc: { supported: true, text: "backend nv -> sm_87 cubin" },
-      measured: "~19 tok/s end-to-end Llama decode; bit-identical to the nvcc reference."
+      measured: "kllm: Llama-3.2-1B 98.6 tok/s, Qwen3-4B 33.2, Gemma-4-E4B 27.3 (77-81% of the 102.4 GB/s HBM roofline). kudacc 88-kernel image 96.5 / 29.7 / 21.5 vs nvcc 99.1 / 29.5 / 21.5."
     },
     {
       name: "NVIDIA Jetson Orin NX",
@@ -242,16 +242,16 @@ window.KUDA_MAP = {
       image: "images/q8b.png",
       kuda:   { supported: true, text: "BSP: Adreno 690 batch submit" },
       kudacc: { supported: true, text: "backend qc -> ops.q8b" },
-      measured: "Llama-3.2-1B Q4_K_M ~50 tok/s; Qwen3-4B ~15.6 tok/s."
+      measured: "Llama-3.2-1B Q4_K_M 54.7 tok/s, Qwen3-4B 17.1, Gemma-4-E4B 14.1 (prose); prompt-lookup spec k3 lifts repeat to 87.3 / 27.0 / 24.1; vec_add 55.9 GB/s, selftest 478/0."
     },
     {
       name: "Raspberry Pi 5",
       tag: "GPU · EMBEDDED",
       specs: ["BCM2712 · 4-core A76 · V3D 7.1", "VideoCore VII · LPDDR4X"],
       image: "images/raspi5.png",
-      kuda:   { supported: true, text: "BSP: V3D 7.1 (KVD7, 39 kernels)" },
+      kuda:   { supported: true, text: "BSP: V3D 7.1 (KVD7, 55 kernels)" },
       kudacc: { supported: true, text: "backend v3d -> ops.v3d" },
-      measured: "selftest 504 PASS / 0 FAIL; prefill 23.33, decode 15.5 tok/s."
+      measured: "55-kernel ops.v3d + device argmax, MTP drafting on: small synthetic model decode 23.4 tok/s, prefill 39.1; selftest 432/0 (qwen35) + 700/0 (llama/gemma4/qwen3); vec_add ~11.1 GB/s."
     },
     {
       name: "SpacemiT K3",
@@ -260,7 +260,7 @@ window.KUDA_MAP = {
       image: "images/k3.png",
       kuda:   { supported: true, text: "BSP: RVV + IME2" },
       kudacc: { supported: true, text: "backend rv -> .rvk (zero-reloc)" },
-      measured: "QEMU-validated built-ins + 57 custom CUDA kernels; runs on-board."
+      measured: "Qwen3-0.6B Q4_0 pp128/tg64 703.7 / 55.8 tok/s; Qwen3.5-2B 378.8 / 19.2; k3_rvk_check all PASS on board."
     },
     {
       name: "AMD Strix Halo",
@@ -269,7 +269,7 @@ window.KUDA_MAP = {
       image: "images/ryzen-ai.png",
       kuda:   { supported: true, text: "BSP: gfx1151 compute channel" },
       kudacc: { supported: true, text: "backend amdgpu -> ops.gfx1151" },
-      measured: "Llama-3.2-1B Q4_K_M decode 81.5 tok/s (fused Q4K, 1 GiB GART); kuda_op_check all PASS. SGLang serves a device-resident 1B GGUF over HTTP with the GUI live (sys_dma device memory, 43 MB python heap).",
+      measured: "kllm Llama-3.2-1B Q4_K_M: 247.3 tok/s warmed decode (4.08 ms/token; 1.12× AMD's 220, 1.010× llama.cpp Vulkan 244.8), prefill ~4.0k tok/s, copy ceiling 196.4 GB/s; kuda_op_check all PASS. SGLang serves a device-resident 1B GGUF over HTTP with the GUI live (sys_dma, 43 MB python heap).",
       article: "kuda-amd"
     }
   ],
