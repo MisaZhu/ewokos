@@ -172,16 +172,29 @@ static bool hid_connect(void) {
     if (hid >= 0) {
         return true;
     }
+    /*
+     * Single-task loop_step can be hijacked by an incoming IPC request at any
+     * preemption point. The injected handler may allocate (vdevice do_read on
+     * a reader buffer larger than READ_BUF_SIZE, do_cmd), and the heap lock is
+     * a non-recursive process-local spinlock: a main frame saved inside
+     * malloc/free would hold it while the handler spins forever in
+     * trunk_lock_heap. Mask IPC across the heap-using helpers; outbound IPC
+     * still completes while disabled.
+     */
+    ipc_disable();
     fd = open(_dev_point, O_RDONLY | O_NONBLOCK);
     if (fd < 0) {
+        ipc_enable();
         return false;
     }
     if (set_report_id(fd, HID_TOUCH_REPORT_ID) != 0) {
         close(fd);
+        ipc_enable();
         return false;
     }
     if (vfs_get_by_fd(fd, &_hid_info) != 0 || _hid_info.node == 0) {
         close(fd);
+        ipc_enable();
         return false;
     }
     /*
@@ -197,6 +210,7 @@ static bool hid_connect(void) {
     ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
     PF->clear(&in);
     hid = fd;
+    ipc_enable();
     return true;
 }
 
@@ -266,15 +280,19 @@ static int touch_loop(vdevice_t* dev, void* p) {
         }
         break;
     }
-    ipc_enable();
-
+    /*
+     * Keep IPC masked through the post-drain state updates below: touch_read()
+     * pops _mt from a handler that can be injected at any preemption point, so
+     * the edge queue/coalescing state must not be modified while reachable.
+     * ipc_enable() is released before any sleep so requests are not held off
+     * while parked.
+     */
     if (failed) {
         close(hid);
         hid = -1;
         memset(&_hid_info, 0, sizeof(fsinfo_t));
         /* the report source died: lift whatever the readers still hold,
            then forget the device's slot layout along with the connection */
-        ipc_disable();
         hid_mt_update(&_mt, NULL, NULL);
         hid_touch_map_init(&_map);
         memset(_last, 0, sizeof(_last));
@@ -296,11 +314,12 @@ static int touch_loop(vdevice_t* dev, void* p) {
     if (_pend_valid) {
         uint64_t now = kernel_tic_ms(0);
         uint64_t next = last_flush_ms + TOUCH_FLUSH_MS;
-        if (now < next)
+        if (now < next) {
+            ipc_enable();
             usleep((uint32_t)((next - now) * 1000u));
-        ipc_disable();
+            ipc_disable();
+        }
         touch_flush_pending();
-        ipc_enable();
     }
 
     /*
@@ -312,6 +331,7 @@ static int touch_loop(vdevice_t* dev, void* p) {
     if (touch_has_data()) {
         vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
     }
+    ipc_enable();
     return 0;
 }
 

@@ -245,19 +245,32 @@ static bool hid_connect(void) {
     if (hid >= 0)
         return true;
     /*
+     * Single-task loop_step can be hijacked by an incoming IPC request at any
+     * preemption point. The injected handler may allocate (vdevice do_read/
+     * do_cmd, dev_cmd replies), and the heap lock is a non-recursive
+     * process-local spinlock: a main frame saved inside malloc/free would hold
+     * it while the handler spins forever in trunk_lock_heap. Mask IPC across
+     * the heap-using helpers; outbound IPC still completes while disabled.
+     */
+    ipc_disable();
+    /*
      * O_NONBLOCK: this driver waits in hid_wait_report() instead of inside
      * read(). Empty-queue reads must return EAGAIN immediately so the drain
      * loop terminates and the wait path stays in control of when to sleep.
      */
     fd = open(_dev_point, O_RDONLY | O_NONBLOCK);
-    if (fd < 0)
+    if (fd < 0) {
+        ipc_enable();
         return false;
+    }
     if (set_report_id(fd, 1) != 0) {
         close(fd);
+        ipc_enable();
         return false;
     }
     if (vfs_get_by_fd(fd, &_hid_info) != 0 || _hid_info.node == 0) {
         close(fd);
+        ipc_enable();
         return false;
     }
     /*
@@ -272,6 +285,7 @@ static bool hid_connect(void) {
     ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
     PF->clear(&in);
     hid = fd;
+    ipc_enable();
     return true;
 }
 
@@ -309,16 +323,21 @@ static void hid_node_sync(void) {
     if (now - _node_sync_ms < 100u)
         return;
     _node_sync_ms = now;
+    /* heap-using helpers: mask IPC hijack, see hid_connect() */
+    ipc_disable();
     fsinfo_t cur;
     memset(&cur, 0, sizeof(cur));
     if (vfs_get_by_name(_dev_point, &cur) != 0 || cur.node == 0 ||
-            cur.node == _hid_info.node)
+            cur.node == _hid_info.node) {
+        ipc_enable();
         return;
+    }
     _hid_info = cur;
     proto_t in;
     PF->init(&in)->addi(&in, _hid_info.node)->addi(&in, VFS_EVT_RD);
     ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
     PF->clear(&in);
+    ipc_enable();
 }
 
 static void hid_wait_report(void) {
@@ -434,12 +453,19 @@ static int _loop(vdevice_t* dev, void* p) {
         }
         break;
     }
-    ipc_enable();
-
+    /*
+     * Keep IPC masked through the post-drain bookkeeping and the upstream
+     * probes below: they share the event queue/pending deltas with _read and
+     * the BT attach path allocates through dev_cmd/PF (malloc/free, which may
+     * also hit try_release/try_shrink syscalls inside the heap lock).
+     * ipc_enable() is released before any sleep so requests are not held off
+     * while parked.
+     */
     if (failed) {
         close(hid);
         hid = -1;
         memset(&_hid_info, 0, sizeof(fsinfo_t));
+        ipc_enable();
         usleep(HID_CONNECT_SLEEP_US);
         return 0;
     }
@@ -480,8 +506,11 @@ static int _loop(vdevice_t* dev, void* p) {
         }
         else {
             uint64_t next = last_flush_ms + _flush_ms;
-            if (now < next)
+            if (now < next) {
+                ipc_enable();
                 usleep((uint32_t)((next - now) * 1000u));
+                ipc_disable();
+            }
             mouse_flush_pending();
         }
     }
@@ -495,6 +524,7 @@ static int _loop(vdevice_t* dev, void* p) {
     if(mouse_data_count > 0) {
         vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
     }
+    ipc_enable();
     return 0;
 }
 

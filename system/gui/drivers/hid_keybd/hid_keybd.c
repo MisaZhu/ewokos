@@ -298,16 +298,30 @@ static bool hid_connect(void) {
     if (hid >= 0) {
         return true;
     }
+    /*
+     * The connect path allocates (proto buffers, VFS lookups) while running
+     * in the single-task loop_step, which the kernel may hijack for an IPC
+     * request at any preemption point. The injected handler allocates too
+     * (keyb_dev_cmd returns a malloc'd string; do_read mallocs large reads),
+     * and the heap lock is a non-recursive process-local spinlock: a main
+     * frame saved inside malloc/free would hold it while the handler spins
+     * forever in trunk_lock_heap. Mask IPC across the heap-using helpers;
+     * outbound IPC (open/vfsd calls) still completes while disabled.
+     */
+    ipc_disable();
     fd = open(_dev_point, O_RDONLY | O_NONBLOCK);
     if (fd < 0) {
+        ipc_enable();
         return false;
     }
     if (set_report_id(fd, 2) != 0) {
         close(fd);
+        ipc_enable();
         return false;
     }
     if (vfs_get_by_fd(fd, &_hid_info) != 0 || _hid_info.node == 0) {
         close(fd);
+        ipc_enable();
         return false;
     }
     /*
@@ -323,6 +337,7 @@ static bool hid_connect(void) {
     ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
     PF->clear(&in);
     hid = fd;
+    ipc_enable();
     return true;
 }
 
@@ -361,16 +376,21 @@ static void hid_node_sync(void) {
     if (now - _node_sync_ms < 100u)
         return;
     _node_sync_ms = now;
+    /* heap-using helpers: mask IPC hijack, see hid_connect() */
+    ipc_disable();
     fsinfo_t cur;
     memset(&cur, 0, sizeof(cur));
     if (vfs_get_by_name(_dev_point, &cur) != 0 || cur.node == 0 ||
-            cur.node == _hid_info.node)
+            cur.node == _hid_info.node) {
+        ipc_enable();
         return;
+    }
     _hid_info = cur;
     proto_t in;
     PF->init(&in)->addi(&in, _hid_info.node)->addi(&in, VFS_EVT_RD);
     ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
     PF->clear(&in);
+    ipc_enable();
 }
 
 static void hid_wait_report(void) {
@@ -544,7 +564,14 @@ static int loop(vdevice_t* dev, void* p) {
         }
         break;
     }
-    ipc_enable();
+    /*
+     * Keep IPC masked through the post-drain bookkeeping and the upstream
+     * probes below: they share _snap_q/_key_count with the handlers and the
+     * BT/USB dev_cmd path allocates through dev_cmd_by_pid/PF (malloc/free,
+     * which may also hit try_release/try_shrink syscalls inside the heap
+     * lock). ipc_enable() is released before any sleep so requests are not
+     * held off while parked.
+     */
     _last_pass_ms = kernel_tic_ms(0);
     _last_pass_had_report = got_state && !failed;
 
@@ -570,6 +597,7 @@ static int loop(vdevice_t* dev, void* p) {
         if (_snap_count > 0) {
             vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
         }
+        ipc_enable();
         usleep(HID_CONNECT_SLEEP_US);
         return 0;
     }
@@ -655,6 +683,7 @@ static int loop(vdevice_t* dev, void* p) {
     if(_snap_count > 0 || _key_count > 0) {
         vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
     }
+    ipc_enable();
     return 0;
 }
 
