@@ -24,7 +24,7 @@ and run the regression check → record the performance baseline**.
 | GPU daemon dependency | OpenRM 580 source tree (`NVSRC=...`); `gpu/nv-kernel-aarch64.o` is checked in |
 | GB10 GSP firmware | `gsp_ga10x.bin` (NVIDIA proprietary, not committed); pass `GSP_FW=...` or place it in `firmware/` |
 | WiFi credentials | `system/drivers/wlan/network.json` is an empty template; prepare a local json with real SSID/PSK and pass `WLAN_CFG=...` |
-| Device | Boot media with a FAT32 ESP (`<esp>`) accessible from the build/recovery environment; disable Secure Boot for the unsigned debug bundle |
+| Device | Boot media with a FAT32 ESP (`<esp>`) accessible from the build/recovery environment; the development bundle is unsigned and must be signed with platform Secure Boot keys for verified-boot deployments |
 | Guard rail | Keep a recovery boot path (UEFI shell or removable boot media); install EwokOS as the boot entry on the target media |
 
 ---

@@ -22,7 +22,7 @@
 | GPU 守护依赖 | OpenRM 580 源码树（通过 `NVSRC=...` 指定）；`gpu/nv-kernel-aarch64.o` 已在仓库内 |
 | GB10 GSP 固件 | `gsp_ga10x.bin`（NVIDIA 专有，不入库）；通过 `GSP_FW=...` 指定或放入 `firmware/` |
 | WiFi 凭据 | 仓库内 `system/drivers/wlan/network.json` 为空模板；本地准备含真实 SSID/口令的 json，通过 `WLAN_CFG=...` 传入 |
-| 设备 | 带 FAT32 ESP 的启动介质（`<esp>`），可在构建/恢复环境中挂载；未签名调试镜像需在固件中关闭 Secure Boot |
+| 设备 | 带 FAT32 ESP 的启动介质（`<esp>`），可在构建/恢复环境中挂载；开发镜像未签名，启用 Secure Boot 验证时须先用平台密钥签名 |
 | 守卫 | 保留恢复引导路径（UEFI Shell 或可移动启动介质）；在目标启动介质上安装 EwokOS 引导项 |
 
 ---
