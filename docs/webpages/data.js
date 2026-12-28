@@ -317,10 +317,10 @@ window.KUDA_MAP = {
         desc: "BSP bring-up about to start; a kuda target, not yet implemented."
       },
       {
-        name: "Apple Mac mini (M4)", status: "starting", statusLabel: "starting",
+        name: "Apple Mac mini (M4)", status: "in-tree", statusLabel: "in-tree",
         image: "images/macmini-m4.png",
-        specs: "Apple M4 / M4 Pro · ARMv9 aarch64 · 10-core Apple GPU",
-        desc: "EwokOS port about to start: iBoot/ADT boot chain, Apple AIC, ANS NVMe; nothing implemented yet."
+        specs: "Apple M4 (Mac16,10) · 10-core 4P+6E · 16 GiB · 10-core Apple GPU",
+        desc: "EwokOS port in tree, board-verified near-complete baseline: UEFI loader + bootstrap initramfs -> ANS2 NVMe ext3 rootfs, 10-core SMP (16K pages, AICv3), HDMI and Type-C DP 5120x2160@60 HiDPI desktop, AGX 2D/3D and 8 kllm compute shaders, BCM4388 Wi-Fi/BT, DWC3 USB host, CS42L84/TAS2764 audio, H.264/HEVC/VP9 hardware decode. Remaining: ANE, multi-display/DP MST, physical hotplug checks."
       },
       {
         name: "Sony PlayStation 5 Slim", status: "starting", statusLabel: "starting",
