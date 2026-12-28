@@ -68,7 +68,14 @@ enum {
 	   and submit a batch of compute jobs whose descriptors/params live in a
 	   client dma command buffer. Appended last to preserve command values. */
 	G2D_DEV_CNTL_KLLM_MAP,
-	G2D_DEV_CNTL_KLLM_SUBMIT
+	G2D_DEV_CNTL_KLLM_SUBMIT,
+	/* kllm dynamic shader registration (kuda m4k images): the main/launch
+	   blobs plus their ABI metadata travel in a client dma command buffer;
+	   the back end copies them into free AGX code slots and answers the
+	   shader id as the reply's second int (the CL_PROGRAM two-int pattern).
+	   Only the apple/m4 back end implements this. Appended last to preserve
+	   command values. */
+	G2D_DEV_CNTL_KLLM_REGISTER
 };
 
 /* ---- kllm AGX compute graph IPC ------------------------------------------ */
@@ -110,6 +117,41 @@ typedef struct {
 
 int g2d_kllm_map(uint64_t gpu_va, uint64_t dma_va, uint32_t bytes);
 int g2d_kllm_submit(uint64_t cmd_va, uint32_t cmd_bytes);
+
+/* ---- kllm dynamic shader registration (kuda m4k) ------------------------- */
+#define G2D_KLLM_REG_REQ_MAGIC  0x524c4c4bu
+#define G2D_KLLM_REG_CMD_MAGIC  0x474c4c4bu
+
+typedef struct {
+	uint32_t magic;
+	uint32_t cmd_bytes;
+	uint64_t cmd_va;
+} g2d_kllm_register_req_t;
+
+/* dma command buffer layout: this header, then the main blob at main_off
+   and the launch blob at launch_off (both 8-byte aligned, inside
+   total_bytes).  name is NUL-terminated; resource_binding follows the
+   agx_kjob convention (binding 3 = per-job params page).  code_entry is the
+   preamble offset within the main blob (the launch branch targets it); the
+   header is kept 8-byte aligned so main_off = sizeof(header) stays aligned. */
+typedef struct {
+	uint32_t magic;
+	uint32_t total_bytes;
+	uint32_t main_off;
+	uint32_t main_size;
+	uint32_t launch_off;
+	uint32_t launch_size;
+	uint32_t code_entry;
+	uint32_t reserved;
+	uint16_t local[3];
+	uint8_t resource_count;
+	uint8_t pad0;
+	uint8_t resource_binding[8];
+	char name[128];
+} g2d_kllm_reg_cmd_t;
+
+/* answers the registered shader id (>= 0) or a negative G2D_ERR code */
+int g2d_kllm_register(uint64_t cmd_va, uint32_t cmd_bytes);
 
 /* portablegl GPU (V3D 3D-pipeline) offload.  Only the raspi5 back end
    implements these; every other machine declines both ops with the sticky
