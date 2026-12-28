@@ -3,11 +3,11 @@
 > Language: **English** | [中文](31-kudacc.zh.md)
 >
 > Goal: understand `projects/kudacc` — an nvcc-shaped device compiler that
-> turns **one** CUDA source into device binaries for **five target
+> turns **one** CUDA source into device binaries for **six target
 > families** (NVIDIA GA10B / sm_87, Qualcomm Adreno 690, Broadcom
 > VideoCore VII / V3D 7.1 on raspi5, RV64+RVV /
-> SpacemiT IME2 on the K3 A100 cores, and AMD Radeon 8060S / gfx1151 on
-> Strix Halo), with the entire CUDA compilation
+> SpacemiT IME2 on the K3 A100 cores, AMD Radeon 8060S / gfx1151 on
+> Strix Halo, and Apple AGX / Apple9 on the M4), with the entire CUDA compilation
 > pipeline written in-house and **no dependency on NVIDIA's proprietary
 > toolchain** (the AMD route rides LLVM's AMDGPU device compilation).
 > This chapter walks the unified-compilation
@@ -47,6 +47,12 @@
 > `all` kfatbin pack — board-verified on the Radeon 8060S: it drives the
 > native `llm` decode path and, through the g2dd-transport KUDA BSP, the
 > torch/vLLM/SGLang framework stack with the GUI live ([28.6](28-kuda.md)).
+> The Apple backend (`kudacc-m4`, `--target apple.m4`) is the sixth: it
+> drives the same kmeta sidecar through the shared `pglcompiler` frontend
+> and the vendored Apple9 `agxcompiler` into an `m4k` image and is
+> **host-validated only** — the 57-kernel `ops.m4` builds and passes the
+> loader's structural contract, but nothing has been measured on the board
+> (§31.7).
 > The host-compilation / launch-lowering
 > milestones are still ahead. Read this as a working design report, not a
 > finished product.
@@ -153,6 +159,8 @@ Every box maps to a real file:
 | V3D backend | [`backends/v3d/main.c`](../../projects/kudacc/backends/v3d/main.c) (`kudacc-v3d`) |
 | v3d image format | [`hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h) |
 | v3d host structural check | [`tests/verify_v3d.c`](../../projects/kudacc/tests/verify_v3d.c) |
+| Apple M4 backend | [`backends/m4/main.c`](../../projects/kudacc/backends/m4/main.c) (`kudacc-m4`) |
+| m4 image format | [`hardwares/apple/m4/system/libs/kuda/include/m4_kuda_image.h`](../../hardwares/apple/m4/system/libs/kuda/include/m4_kuda_image.h) (`KAGX` magic; kfatbin kind 6 / arch 1100) |
 | RV codegen + passes | [`src/codegen/rv_analysis.c`](../../projects/kudacc/src/codegen/rv_analysis.c), `rv_emit_base.c`, `rv_pass_spmd.c`, `rv_pass_sm.c`, `rv_pass_red.c`, `rv_pass_qdot.c`, [`targets/spacemit_ime2.c`](../../projects/kudacc/src/codegen/targets/spacemit_ime2.c) |
 | RISC-V backend | [`backends/rv/main.c`](../../projects/kudacc/backends/rv/main.c) (`kudacc-rv`) |
 | RVK image format | [`libs/kuda/src/rvk_image.h`](../../projects/kuda/libs/kuda/src/rvk_image.h) (libkuda, ABI v5) |
@@ -241,6 +249,66 @@ factoring; the q6k GEMV/row kernels gained word-load twins over a 212-byte
 4-aligned padded block layout the engine repacks to at upload. The measured
 A/Bs are in §31.7 and the
 [raspi5 benchmark guide](../benchmark/raspi5-kuda-step-by-step.md).
+
+### The Apple M4 branch: a sixth target on the V3D macro set
+
+`kudacc-m4` ([`backends/m4/main.c`](../../projects/kudacc/backends/m4/main.c))
+is selected with `--target apple.m4` (alias `m4`) and, like the AMD and
+Vulkan routes, is a **standalone** target: `--target all` still means
+nv + qc + rv + v3d, so an M4 image never enters the default kfatbin pack by
+accident. It consumes the same kmeta sidecar, compiles each kernel's
+embedded GLSL through the shared `pglcompiler` frontend plus the board's
+vendored Apple9 `agxcompiler`
+([`hardwares/apple/m4/system/libs/agxcompiler/`](../../hardwares/apple/m4/system/libs/agxcompiler/),
+wrapped by `m4_pglc.c` / `m4_blob.c`; `VENDORED.txt` records GravityLinux
+mesa, branch `apple9-driver-split-20260912-231747`, commit `5742ecc`), and
+packs an `m4k` image — magic `KAGX` (`M4_KUDA_MAGIC 0x5847414B`) — carried in
+the `KFAT` container as kind 6 / arch 1100 and unwrapped by libkuda's
+`kfatbin_select` before `m4_module_parse` ever sees it.
+
+**Macro set.** The driver preprocesses the M4 TU with the portable set
+**plus both `KUDACC_V3D` and `KUDACC_M4`**
+(`run_preprocess(..., define_v3d = (t == 2 || t == 5), define_m4 = (t == 5))`),
+and says why in the source: *"Apple M4 (AGX Apple9) shares the V3D scalar
+portable macro set (no warp shuffle / `__shared__` in the compute subset) and
+adds `KUDACC_M4` for target-specific gating."*
+
+**The Apple9 subset, probe-verified.** Two synthetic kernels compiled through
+`--target apple.m4` show exactly what that gate buys:
+
+| Construct | Apple9 result |
+|---|---|
+| `__shfl_down_sync` warp reduction | **omitted** — "warp shuffle (shared-memory emulation)" |
+| `__shared__` tile + `__syncthreads()` | **omitted** — "shared memory (the Apple9 compute subset declines it)" |
+| `float4` vector loads, 4 accumulators | **emitted** — 2372 B `main` vs 3058 B for the scalar twin (−22% AGX code) |
+
+So the `KUDACC_V3D` gate is factually right about shuffle and shared memory
+but **broader than the hardware requires**: it also switches off bodies whose
+only requirement is a vector load. The float4 lowering itself is already
+vector-friendly — `glsl.c` emits
+`vec4(b0[t0/4u+0u], b0[t0/4u+1u], b0[t0/4u+2u], b0[t0/4u+3u])` from a hoisted
+whole-word base; what blocks the NIR load/store vectorizer in the byte model
+is the `* 4u` / `/ 4u` pair, not the Apple9 backend.
+
+**What the ops TU emits today.** 57 of the 82 kernels in the M4 TU make it
+into `ops.m4` (846338 bytes); 17 are omitted, each with a reason — 10 for
+shared memory (`attention_decode`, `attention_decode_gqa_rows`,
+`attention_decode_gqa2`, `attention_decode_gqa3`, `argmax_q6k_embed`,
+`argmax_f32_v2`, `rms_add_scale`, `rms_rope_qk`, `route_topk`,
+`idx_scores`), 2 for warp shuffle (`q5k_gemv`, `gemv_f32_gelu`), 3 for NIR
+shapes the Apple9 buffer compiler does not support (`fence_probe`,
+`iq1m_gemv`, `ssm_conv_silu`), and 2 for resource caps
+(`rms_add_scale_norm` — a 274-byte launch blob against the 256-byte dynamic
+slot; `gdn_step` — 9 package resources against the 8-slot window). As on
+V3D, omission is a compile-time notice, never a silent miscompile, and
+consumers guard the NULL function handle.
+
+**Declared width narrowing.** kudacc has no int64/fp64 lowering, so `size_t`
+weight offsets are computed in 32 bits — correct below 4 GB per tensor,
+overflowing above it.
+
+The efficiency consequences of this subset, and the static decode projection
+against Strix Halo, are in §31.7.
 
 ## 31.3 Stage by stage: how one source becomes two binaries
 
@@ -711,14 +779,76 @@ bench_c256 model):
   (vector `?:` condition), attributed to the extensions branch before
   the merge; real-model (1B GGUF) speed is not yet measured on board.
 
+### The Apple M4 target: host-validated, not board-measured
+
+What is verified is narrow and worth stating exactly: the 57-kernel
+`ops.m4` (846338-byte `m4k` payload in the `KFAT` wrapper, md5
+`8cab1a6b…`) builds on the host, passes the loader's structural contract,
+and every one of the 17 omitted kernels carries an explicit reason. **No
+decode has been run on the board.** What follows is a static analysis of
+the gap against Strix Halo, derived from the source and the AMD
+measurement — not a benchmark.
+
+**Kernel coverage.** The M4 kllm build sets `-DKLLM_SHARED_OPS=1`, which
+forces `amd_ = true` and therefore takes the *same* shared-ops binding path
+as Strix Halo. That branch looks up **125** distinct kernel names — 15
+required `LOOKUP`s and 110 optional `LOOKUP_OPT`s — of which **22** exist in
+`ops.m4`. All 15 required ones resolve, so init succeeds; the AMD fused fast
+paths (the `q6k_gemv_v2_*` ladder, `q4k_gemv_res*`, `q4k_gate_*`,
+`q4k_qkv_norm_rope*`, `q4k_gemm_bt*` / `q4k_gemm_wmma*`, `prefill_*`,
+`attention_prefill_gqa_h64`, `attn_o_fuse`, `q4k_gemv16` / `q6k_gemv16`, …)
+are `LOOKUP_OPT`, decline gracefully, and kllm silently runs the unfused
+fallbacks. The AMD translation unit carries 125 kernels against the M4 TU's
+82; 57 of them exist only under `KUDACC_AMDGPU`.
+
+**What the surviving bodies look like.** Per-kernel, from the preprocessed
+M4 TU:
+
+- `q4k_gemv` takes the `q4k_row_dot_w` body under
+  `KUDACC_PORTABLE && !KUDACC_RV` — a `uint4` header plus eight `uint4`
+  quant loads and four accumulators — so **loads are vectorized**; what is
+  missing is cross-lane cooperation, not vectorization. `q4k_gemvr8s1` is a
+  byte-identical duplicate of that body.
+- `q6k_gemv` stays byte-wise over the 210-byte block layout (28698 B). The
+  padded 212-byte word-load twin `q6k_gemvw` (12794 B) **is** emitted but is
+  never bound by the shared-ops path — `q6k_gemvw` appears nowhere in
+  `kuda_backend.cpp`.
+- f32 `gemv` is fully scalar with a single accumulator (1202 B) — and the
+  AMD build gets the same body, since its gate excludes only RV/QC/VK.
+
+**Launch geometry.** The `amd_` path sizes Q4_K as `warps = rows`,
+`blk = 128`, `wpb = 4`, `max_blocks = sms × 7`. The M4 BSP hardcodes
+`MULTIPROCESSOR_COUNT = 10`, so for 2048 rows: `warps = 280` (capped),
+`grid = 70`, `block = 128` — 8960 threads for 2048 units of work, **22.9%
+lane utilization**, and 70 workgroups where 16 would do. The runtime's
+normalization makes that *safe*, not *efficient*.
+
+**Launch count.** AMD measures ~145 fused (~185 unfused) launches per token
+at 14.1 µs with round trip, 8.8 µs GPU-side. The M4 image has no fused
+kernels and `hdr.count = 1` makes every launch a blocking round trip, so the
+~185 unfused launches serialize with no overlap to hide them.
+
+**Static projection.** For Llama-3.2-1B-Instruct Q4_K_M (0.74 GiB on
+device), AMD's 247.3 tok/s × 0.7946 GB = 196.5 GB/s — exactly 100.0% of its
+measured 196.4 GB/s copy roofline. The base M4's 120 GB/s of memory
+bandwidth puts the same arithmetic at a ~126 tok/s ceiling (95–105 GB/s
+achievable). With the unfused serial launch count and the geometry mismatch
+on top, the projection is **~45–75 tok/s, central ~60 — roughly a quarter of
+AMD**. Two sensitivities dominate: the hardcoded
+`MULTIPROCESSOR_COUNT = 10` (an M4 Pro's 273 GB/s would lift the ceiling to
+~110–160 tok/s), and the unmeasured per-launch round-trip cost on the daemon
+transport.
+
 ## 31.8 The CLI, shaped like nvcc from day one
 
 The driver accepts the nvcc device-compilation surface so existing build
 lines port with minimal change: `-o/-I/-D/-U/-E`, `-std=c++11/14/17`,
 `-arch=sm_87`, `-gencode arch=compute_87,code=sm_87`, `-cubin`, `-fatbin`,
 plus the kudacc extension
-`--target qcom8gen3|orin.nano|raspi5|riscv64|spacemit.k3|all`
-(default `all`; the RV entry is added when `kudacc-rv` is built),
+`--target qcom8gen3|orin.nano|dgx.spark|raspi5|riscv64|spacemit.k3|strix.halo|vulkan|apple.m4|gpu|all`
+(default `all` = nv + qc + rv + v3d, the RV entry being added when
+`kudacc-rv` is built; `strix.halo`, `vulkan` and `apple.m4` are standalone
+single-target routes),
 `--kfatbin` (the default multi-arch mode) and the RV-path flags `--rvk`,
 `--rv-march=<isa>`, `--strict-fp32`, `--trace-passes`. Benign flags (`-lineinfo`,
 `-G`, `-w`, …) warn-and-ignore; semantics-changing flags (`-use_fast_math`,

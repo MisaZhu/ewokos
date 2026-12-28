@@ -45,6 +45,8 @@ Every code reference below points at a real file:
 | `ops.v3d` image format | [`hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h) |
 | raspi5 board test / graph test | [`hardwares/raspi5/system/libs/kuda/test/vec_add.c`](../../hardwares/raspi5/system/libs/kuda/test/vec_add.c), [`test/graph.c`](../../hardwares/raspi5/system/libs/kuda/test/graph.c) |
 | Strix Halo gfx1151 KUDA BSP (g2dd transport) | [`hardwares/amd/strix.halo/system/libs/kuda/src/backend_g2d.c`](../../hardwares/amd/strix.halo/system/libs/kuda/src/backend_g2d.c), [`bsp_cl.c`](../../hardwares/amd/strix.halo/system/libs/bsp/src/bsp_cl.c) |
+| Apple M4 AGX KUDA BSP (g2dd transport) | [`hardwares/apple/m4/system/libs/kuda/src/backend.c`](../../hardwares/apple/m4/system/libs/kuda/src/backend.c), [`image.c`](../../hardwares/apple/m4/system/libs/kuda/src/image.c) |
+| `ops.m4` image format | [`hardwares/apple/m4/system/libs/kuda/include/`](../../hardwares/apple/m4/system/libs/kuda/include/) |
 | raspi5 board flow & measured results | [`raspi5-kuda-step-by-step.md`](../benchmark/raspi5-kuda-step-by-step.md) |
 | Board test flow & measured results | [`q8b-kuda-test-flow.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-test-flow.md), [`q8b-kuda-gemv-optimization.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md), [`q8b-rebuild-llm-report-20261201.md`](../../hardwares/qcom/8gen3/docs/q8b-rebuild-llm-report-20261201.md) |
 
@@ -116,7 +118,8 @@ that to the caller).
    binary image parsing, device model, hardware submission, operator set
    today: qcom/8gen3 (Adreno 690), nvidia/orin.nano (GA10B),
           spacemit/k3 (A100 RVV), raspi5 (VideoCore VII V3D 7.1),
-          zhihe/a210 (TORQ RVV), amd/strix.halo (Radeon 8060S gfx1151)
+          zhihe/a210 (TORQ RVV), amd/strix.halo (Radeon 8060S gfx1151),
+          apple/m4 (AGX Apple9)
 ```
 
 The core talks to a backend only through `struct kuda_backend` — a vtable
@@ -465,6 +468,76 @@ Llama-3.2-1B GGUF fully device-resident in this `sys_dma` memory —
 weights, KV cache and rope tables stay out of the process heap
 (python3 heap 43 MB) — served over HTTP from the board
 ([30](30-vllm.md), [34](34-sglang.md)).
+
+### The Apple M4 AGX path: dynamic shader registration on the daemon transport
+
+The M4 BSP
+([`backend.c`](../../hardwares/apple/m4/system/libs/kuda/src/backend.c),
+[`image.c`](../../hardwares/apple/m4/system/libs/kuda/src/image.c)) is the
+second backend that **does not own the GPU** — like Strix Halo it rides
+`g2dd`, which already holds the AGX submission queue from boot. What is new
+is that compute shaders are **registered at runtime, not baked into a fixed
+table**.
+
+- **The `m4k` image.** `kudacc --target apple.m4` produces `ops.m4`: a
+  header (magic, version, kernel count) plus one record per kernel carrying
+  the main/launch blobs, resource bindings, uniform dword indices and the
+  compiled local shape. `m4_module_parse` validates the whole structure
+  before anything reaches the GPU: record bounds, 8-byte alignment of
+  `main`/`launch`, `resource_count ≤ 7`, `uniform_dwords ≤ 64` with every
+  dword index inside that window, pointer/scalar ordinals, params inside
+  `param_total`, and `code_entry < main_bytes`.
+- **Lazy registration.** `m4_shader_register` allocates an AGX dynamic slot
+  per kernel on first use, through the `KLLM_REGISTER` verb on the g2dd
+  transport. `g2dd_handle_kllm_register`
+  ([`g2dd.c`](../../system/gui/drivers/g2dd/g2dd.c)) treats the client blob as
+  untrusted and re-validates it — magic, `cmd_bytes` in
+  `[sizeof(hdr), 1 MB]`, `cmd_va` inside the `sys_dma` window, then a
+  `g2d_dma_map` of the rounded size — before `bsp_g2d_kllm_register`
+  re-checks offsets, sizes, alignment, `code_entry`, local size ≤ 1024 and a
+  NUL-terminated name, and `agx_shader_register` re-checks
+  `resource_binding[i] ≤ 7`. The launch blob shape must equal
+  `82 + 24 × N` exactly.
+- **Launch normalization.** `m4_launch` re-derives the workgroup count as
+  `ceil(grid × block / compiled local_size)`, where `local_size` comes from
+  `__launch_bounds__` (default **128**), and exposes `gridDim`/`blockDim`
+  through the params UBO (`u_gdim` = group count, `u_bdim` = compiled local
+  shape) so `gridDim × blockDim` still equals the total thread count for
+  grid-stride bodies. `rows_per_group` kernels are sized from their ROWS
+  parameter instead. This makes a caller's wave64-tuned launch *safe*, but
+  not necessarily *efficient* — see §31.7.
+- **No fixed shader-table limit is enforced.** The dynamic table holds 64
+  slots (`AGX_DYN_SHADER_MAX`) with no content or name dedup and no
+  unregister verb, so repeated registration of distinct kernels in one
+  `g2dd` lifetime eventually returns `LAUNCH_OUT_OF_RESOURCES`.
+- **Fully synchronous, one job per round trip.** `hdr.count = 1`: each
+  `kuLaunchKernel` packs one header, one job and its params into the context
+  command buffer and does one blocking `g2d_kllm_submit`. Streams, events and
+  timestamps are no-ops; `m4_graph_exec` loops `m4_launch` per node. The
+  shared-ops backend kllm uses here has 318 `kuLaunchKernel` call sites, and
+  on this path every one of them is a full round trip — there is no batching
+  or deferral to amortize them.
+- **Device memory.** `m4_mem_alloc` returns 16 KiB-aligned `dma_alloc`
+  memory, and `m4_gpu_map` hands out GPU VAs from a bump window at
+  `0x4000000000`. `m4_module_unload` frees only the client id table.
+- **Declared width narrowing.** kudacc has no int64/fp64 lowering, so
+  `size_t` weight offsets are computed in 32 bits. That is fine below 4 GB
+  per tensor and overflows above it.
+
+**kllm routing.** The M4 build uses `-DKLLM_SHARED_OPS=1` (which forces
+`amd_ = true`, selecting the shared-ops binding path) and
+`-DKLLM_NO_SHARED_POOL=1`, with `GPU_LIBS=-lkudabsp -lg2dclient`; `ops.m4`
+is staged as `/models/kllm_ops.cubin`. That path looks up **125** kernel
+names — 15 required `LOOKUP`s plus 110 optional `LOOKUP_OPT`s — of which
+**22** exist in `ops.m4`: all 15 required ones resolve (so init succeeds),
+but every AMD fused fast path is absent and kllm silently runs the unfused
+fallbacks.
+
+**Status: in-tree, host-validated, not board-measured.** The 57-kernel
+`ops.m4` builds and passes the image parser's structural contract; the
+17 omitted kernels each carry an explicit reason. No LLM decode has been run
+on the board — the efficiency gap against Strix Halo is analysed in
+[31 kudacc](31-kudacc.md).
 
 ## 28.7 Trying it
 

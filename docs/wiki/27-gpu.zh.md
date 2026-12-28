@@ -2,10 +2,10 @@
 
 > 语言: [English](27-gpu.md) | **中文**
 >
-> 目标：看清同一套 EwokOS 图形栈如何驱动**五个真实 GPU 家族**——
+> 目标：看清同一套 EwokOS 图形栈如何驱动**六个真实 GPU 家族**——
 > Broadcom VideoCore IV/VI（树莓派 1..4）、VideoCore VII（树莓派 5）、
-> Qualcomm Adreno 690（SC8280XP / 8gen3）、NVIDIA GA10B（Jetson Orin Nano）
-> 与 AMD Radeon 8060S（Strix Halo，gfx1151）——
+> Qualcomm Adreno 690（SC8280XP / 8gen3）、NVIDIA GA10B（Jetson Orin Nano）、
+> AMD Radeon 8060S（Strix Halo，gfx1151）与 Apple AGX（M4，Apple9）——
 > 靠的是共享的守护进程/IPC 形态、每机器各自的着色器编译器，以及"CPU 优先"的
 > 回退契约；并了解每块板子今天已经验证到什么程度。
 >
@@ -39,6 +39,9 @@ Package，板级支持包）库把芯片点亮，共享守护进程（`g2dd`）�
 | Adreno 着色器编译器（ir3） | [`hardwares/qcom/8gen3/system/libs/adrenocompiler/`](../../hardwares/qcom/8gen3/system/libs/adrenocompiler/) |
 | GA10B 驱动库 | [`hardwares/nvidia/orin.nano/system/libs/ga10b/`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/) |
 | GA10B 着色器编译器（sm_87 SASS） | [`hardwares/nvidia/orin.nano/system/libs/nvcompiler/`](../../hardwares/nvidia/orin.nano/system/libs/nvcompiler/) |
+| AGX 驱动库（Apple9） | [`hardwares/apple/m4/system/libs/agx/`](../../hardwares/apple/m4/system/libs/agx/) |
+| AGX 着色器编译器（Apple9） | [`hardwares/apple/m4/system/libs/agxcompiler/`](../../hardwares/apple/m4/system/libs/agxcompiler/)（vendored asahi 引擎，见 `VENDORED.txt`） |
+| AGX KUDA BSP | [`hardwares/apple/m4/system/libs/kuda/`](../../hardwares/apple/m4/system/libs/kuda/)（`backend.c`、`image.c`） |
 
 ---
 
@@ -86,6 +89,7 @@ Package，板级支持包）库把芯片点亮，共享守护进程（`g2dd`）�
 | `hardwares/qcom/8gen3/` | Adreno 690（a6xx） | `adreno_2d` | 两遍 compute 光栅化器 | `bsp_cl` → CP ring 上的 `CP_EXEC_CS`；KUDA BSP | `adrenocompiler`（mesa freedreno/ir3） |
 | `hardwares/nvidia/orin.nano/` | GA10B（Ampere，1 GPC / 4 TPC / 8 SM，sm_87） | CE blit + **VIC** 2D 引擎 | 两遍 compute 光栅化器 | nvcc cubin → GR compute 通道上的 QMD 发射 | `nvcompiler`（手写 NIR→SASS→cubin） |
 | `hardwares/amd/strix.halo/` | Radeon 8060S（RDNA 3.5，gfx1151，40 CU） | MES + CP ring compute kernel | portablegl offload（两遍几何 + 逐像素 compute） | `bsp_cl` → CP ring 派发；KUDA BSP 走 g2dd CL 通道，计算与 GUI 共存 | `kudacc`（AMDGPU gfx1151 目标）；portablegl 用 `gfx1151compiler` |
+| `hardwares/apple/m4/` | Apple AGX（Apple9，10 核基础版 M4） | 经 `agx` 的 AGX 2D/3D | AGX 3D 桌面路径 | KUDA BSP → AGX 动态着色器注册 + g2dd 通道上的 `KLLM_REGISTER` 动词 | `kudacc`（apple.m4 目标）→ `agxcompiler`（vendored asahi Apple9 引擎） |
 
 表中的缩写：QPU（V3D 的 SIMD 向量处理单元）、SRQ（V3D 2.1 时代的 QPU
 启动器）、CSD（Compute Shader Dispatch，计算着色器派发）、CP（Command
@@ -216,6 +220,46 @@ Orin 基础移植（UEFI（Unified Extensible Firmware Interface，统一可扩�
 接口）加载器、ramfs 救援 shell、以太网）见
 [`hardwares/nvidia/orin.nano/README.md`](../../hardwares/nvidia/orin.nano/README.md)。
 
+## 27.5a Apple M4：AGX（Apple9）
+
+M4 移植是第六个 GPU 家族，也是第二个计算路径**不独占 GPU** 的家族：板子带 GUI
+启动，`g2dd` 已经持有 AGX 提交队列，所以 KUDA BSP
+（[`backend.c`](../../hardwares/apple/m4/system/libs/kuda/src/backend.c)）
+走守护进程已有的通道，而不是重新初始化芯片。
+
+- **AGX 驱动库。** [`hardwares/apple/m4/system/libs/agx/`](../../hardwares/apple/m4/system/libs/agx/)
+  点亮 GPU（`agx_boot.c`），持有 UAT 页表与动态着色器表，并暴露桌面使用的
+  2D/3D 路径。
+- **着色器编译器。** [`agxcompiler`](../../hardwares/apple/m4/system/libs/agxcompiler/)
+  是 vendored 的 GravityLinux Apple9 计算引擎（上游分支与 commit 记录在
+  `VENDORED.txt`），由 `m4_pglc.c` / `m4_blob.c` 包装，把 kudacc 生成的 GLSL
+  编译成 Apple9 机器码。桌面 3D 路径**不用**它：`PGL_G3D_COMPILER_DIR` 指向
+  [`libs/m4pglc/`](../../hardwares/apple/m4/system/libs/m4pglc/)，那是一个
+  预编译核后端，按源码精确匹配把 portablegl 固定的几何 GLSL 映射到内嵌的
+  Apple9 kernel id，其余一律拒绝——这正是该机器导出 `PGL_G3D_FRONTEND=no`
+  的原因。
+- **动态着色器注册。** AGX 驱动确实带一套固定的预注册 kllm compute 基线着色器
+  （[`shaders/*.comp`](../../hardwares/apple/m4/system/libs/agx/shaders/)，以
+  `agx_kllm_shaders_gen.h` 内嵌并按 id 查表），但 KUDA BSP 不用它们：
+  `m4_shader_register` 通过 g2dd 通道上的 `KLLM_REGISTER` 动词按需懒注册
+  kudacc 镜像里的每个 kernel，而 `g2dd_handle_kllm_register` 会先重新校验这份
+  不可信的客户端 blob（magic、`cmd_bytes` ≤ 1 MB、DMA 窗口边界、偏移/尺寸/对齐、
+  `code_entry`、local size ≤ 1024、NUL 结尾的名字），再交给
+  `agx_shader_register`。该表只有 **64** 个动态槽位（`AGX_DYN_SHADER_MAX`），
+  没有去重也没有注销动词，所以长期运行的 `g2dd` 若持续注册不同 kernel，最终
+  会返回 `LAUNCH_OUT_OF_RESOURCES`。
+- **计算子集。** Apple9 计算子集拒绝 `__shared__` 与 warp shuffle，并把动态
+  launch 槽限制在 256 字节（`82 + 24 × resources`，即最多 7 个 package
+  resource）。子集之外的 kernel 会**带明确原因被省略**——绝不静默错编。
+
+**验证状态。** 板级移植本身已验证（UEFI 加载器 → ANS2 NVMe ext3 rootfs、
+10 核 SMP、HDMI 与 Type-C DP 5120×2160@60 HiDPI 桌面、AGX 2D/3D、BCM4388
+Wi-Fi/BT、DWC3 USB host、音频、H.264/HEVC/VP9 解码）。其上的 KUDA/kudacc
+计算栈是**已在树内并通过主机侧校验**——57 个 kernel 的 `ops.m4` 镜像能构建并
+通过镜像解析器的结构契约——但**板上尚未测过任何 LLM decode**。后端见
+[28 KUDA](28-kuda.zh.md)，目标、被省略 kernel 清单以及与 Strix Halo 的效率
+对比见 [31 kudacc](31-kudacc.zh.md)。
+
 ## 27.6 共享编译器前端与 `PGL_G3D`
 
 四台具备 3D 能力的机器共享同一个 vendored mesa **GLSL→NIR 前端**
@@ -228,6 +272,10 @@ PGL_G3D_COMPILER_DIR := .../libs/v3dcompiler      # raspi5（V3D 7.1）/ raspix�
 #                       .../libs/adrenocompiler   # qcom/8gen3
 #                       .../libs/nvcompiler       # nvidia/orin.nano
 ```
+
+后端自身不带编译器的机器（只有预编译 kernel）会导出 `PGL_G3D_FRONTEND=no`，
+此时共享前端既不构建也不合并——M4 正是这样，而 kudacc 宿主侧的 `kudacc-m4`
+仍然链接共享前端加 vendored 的 Apple9 引擎（[31](31-kudacc.zh.md)）。
 
 引擎适配器（`gles/src/engine/pgl_engine.c`）逐 draw 决定 CPU 还是 GPU；
 Vulkan 与 OpenCL 运行时复用同一份编译器契约（`pglcompiler.h`）服务各自的

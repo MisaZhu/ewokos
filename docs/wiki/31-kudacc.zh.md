@@ -3,10 +3,10 @@
 > 语言: [English](31-kudacc.md) | **中文**
 >
 > 目标：读懂 `projects/kudacc`——一个 nvcc 形态的设备编译器，把**同一份**
-> CUDA 源码编译成**五个目标家族**（NVIDIA GA10B / sm_87、Qualcomm
+> CUDA 源码编译成**六个目标家族**（NVIDIA GA10B / sm_87、Qualcomm
 > Adreno 690、raspi5 上的 Broadcom VideoCore VII / V3D 7.1、K3 A100
-> 核上的 RV64+RVV / SpacemiT IME2，以及 Strix Halo 上的 AMD Radeon
-> 8060S / gfx1151）的设备二进制；
+> 核上的 RV64+RVV / SpacemiT IME2、Strix Halo 上的 AMD Radeon
+> 8060S / gfx1151，以及 M4 上的 Apple AGX / Apple9）的设备二进制；
 > 整条 CUDA 编译流水线全自研，**不依赖 NVIDIA
 > 的专有工具链**（AMD 路径借助 LLVM 的 AMDGPU 设备编译）。
 > 本章逐阶段走查这套统一编译架构，并给出具体架构图。
@@ -37,7 +37,11 @@
 > llvm-mc，LLVM ≥ 23）编成独立的 `ops.gfx1151` 镜像——不在默认 `all`
 > 的 kfatbin 打包内——已在 Radeon 8060S 上板级验证：既驱动 native
 > `llm` 解码路径，也经 g2dd 通道 KUDA BSP 驱动 torch/vLLM/SGLang
-> 框架栈且 GUI 存活（[28.6](28-kuda.zh.md)）。宿主编译/发射 lowering
+> 框架栈且 GUI 存活（[28.6](28-kuda.zh.md)）。Apple 后端（`kudacc-m4`，
+> `--target apple.m4`）是第六个：它把同一份 kmeta 旁车经共享
+> `pglcompiler` 前端与 vendored 的 Apple9 `agxcompiler` 编成 `m4k` 镜像，
+> 且**仅宿主验证**——57 核 `ops.m4` 能构建并通过加载器的结构契约，但板上
+> 没有任何实测（§31.7）。宿主编译/发射 lowering
 > 等里程碑还在后面。请把本章当作一份正在演进的设计报告，而非已完成产品。
 >
 > 请先读 [28 KUDA](28-kuda.zh.md) 了解本编译器喂入的 driver API 层与各
@@ -138,6 +142,8 @@ lowering、参数布局、work-group 形状）只发生**一次**，以机器无
 | V3D 后端 | [`backends/v3d/main.c`](../../projects/kudacc/backends/v3d/main.c)（`kudacc-v3d`） |
 | v3d 镜像格式 | [`hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h`](../../hardwares/raspi5/system/libs/kuda/include/v3d_kuda_image.h) |
 | v3d 宿主结构校验 | [`tests/verify_v3d.c`](../../projects/kudacc/tests/verify_v3d.c) |
+| Apple M4 后端 | [`backends/m4/main.c`](../../projects/kudacc/backends/m4/main.c)（`kudacc-m4`） |
+| m4 镜像格式 | [`hardwares/apple/m4/system/libs/kuda/include/m4_kuda_image.h`](../../hardwares/apple/m4/system/libs/kuda/include/m4_kuda_image.h)（`KAGX` magic；kfatbin kind 6 / arch 1100） |
 | RV codegen + 优化 pass | [`src/codegen/rv_analysis.c`](../../projects/kudacc/src/codegen/rv_analysis.c)、`rv_emit_base.c`、`rv_pass_spmd.c`、`rv_pass_sm.c`、`rv_pass_red.c`、`rv_pass_qdot.c`、[`targets/spacemit_ime2.c`](../../projects/kudacc/src/codegen/targets/spacemit_ime2.c) |
 | RISC-V 后端 | [`backends/rv/main.c`](../../projects/kudacc/backends/rv/main.c)（`kudacc-rv`） |
 | RVK 镜像格式 | [`libs/kuda/src/rvk_image.h`](../../projects/kuda/libs/kuda/src/rvk_image.h)（libkuda，ABI v5） |
@@ -216,6 +222,58 @@ scratch spill）加 affine 尺度因子分解；q6k GEMV/row 核新增了整字�
 孪生核，消费引擎在上传时重排出的 212 字节 4 对齐 pad 块布局——实测
 A/B 见 §31.7 与
 [raspi5 基准指南](../benchmark/raspi5-kuda-step-by-step.zh.md)。
+
+### Apple M4 分支：跑在 V3D 宏集上的第六个目标
+
+`kudacc-m4`（[`backends/m4/main.c`](../../projects/kudacc/backends/m4/main.c)）
+以 `--target apple.m4`（别名 `m4`）选择，与 AMD、Vulkan 路线一样是
+**独立**目标：`--target all` 仍然是 nv + qc + rv + v3d，所以 M4 镜像不会
+被误拉进默认 kfatbin 打包。它消费同一份 kmeta 旁车，把每个 kernel 内嵌的
+GLSL 经共享 `pglcompiler` 前端加板上 vendored 的 Apple9 `agxcompiler`
+（[`hardwares/apple/m4/system/libs/agxcompiler/`](../../hardwares/apple/m4/system/libs/agxcompiler/)，
+由 `m4_pglc.c` / `m4_blob.c` 包装；`VENDORED.txt` 记录 GravityLinux mesa、
+分支 `apple9-driver-split-20260912-231747`、commit `5742ecc`）编译，再打包
+成 `m4k` 镜像——magic `KAGX`（`M4_KUDA_MAGIC 0x5847414B`），以 kind 6 /
+arch 1100 装进 `KFAT` 容器，由 libkuda 的 `kfatbin_select` 解包后才交给
+`m4_module_parse`。
+
+**宏集。** 驱动器用 portable 宏集**外加 `KUDACC_V3D` 与 `KUDACC_M4` 两者**
+预处理 M4 TU
+（`run_preprocess(..., define_v3d = (t == 2 || t == 5), define_m4 = (t == 5))`），
+源码注释说明了原因：*"Apple M4 (AGX Apple9) shares the V3D scalar portable
+macro set (no warp shuffle / `__shared__` in the compute subset) and adds
+`KUDACC_M4` for target-specific gating."*
+
+**Apple9 子集，已用探针验证。** 把两个合成 kernel 过一遍
+`--target apple.m4`，正好看出这道门禁换来了什么：
+
+| 构造 | Apple9 结果 |
+|---|---|
+| `__shfl_down_sync` warp 归约 | **略去**——"warp shuffle (shared-memory emulation)" |
+| `__shared__` tile + `__syncthreads()` | **略去**——"shared memory (the Apple9 compute subset declines it)" |
+| `float4` 向量加载、4 个累加器 | **发射**——`main` 2372B，对照标量孪生体 3058B（AGX 代码 −22%） |
+
+所以 `KUDACC_V3D` 门禁在 shuffle 与共享内存上是对的，但**比硬件要求更宽**：
+它连只要求向量加载的函数体也一并关掉。float4 lowering 本身已经对向量化
+友好——`glsl.c` 从提升出的整字基址发射
+`vec4(b0[t0/4u+0u], b0[t0/4u+1u], b0[t0/4u+2u], b0[t0/4u+3u])`；在字节模型里
+挡住 NIR load/store 向量化器的是 `* 4u` / `/ 4u` 这一对，而不是 Apple9 后端。
+
+**当前算子 TU 发射了什么。** M4 TU 的 82 个 kernel 中有 57 个进入
+`ops.m4`（846338 字节）；17 个被略去，各带理由——10 个因共享内存
+（`attention_decode`、`attention_decode_gqa_rows`、`attention_decode_gqa2`、
+`attention_decode_gqa3`、`argmax_q6k_embed`、`argmax_f32_v2`、
+`rms_add_scale`、`rms_rope_qk`、`route_topk`、`idx_scores`），2 个因 warp
+shuffle（`q5k_gemv`、`gemv_f32_gelu`），3 个因 Apple9 buffer 编译器不支持的
+NIR 形态（`fence_probe`、`iq1m_gemv`、`ssm_conv_silu`），2 个因资源上限
+（`rms_add_scale_norm`——274 字节 launch blob 超过 256 字节动态槽；
+`gdn_step`——9 个 package 资源超过 8 槽窗口）。与 V3D 一样，略去是编译期
+提示，绝不悄悄误编译，消费方对 NULL 函数句柄设防。
+
+**已声明的位宽收窄。** kudacc 没有 int64/fp64 降级，因此 `size_t` 权重偏移
+按 32 位计算——每张张量低于 4GB 时正确，超过则溢出。
+
+该子集带来的效率后果，以及对照 Strix Halo 的静态解码推算，见 §31.7。
 
 ## 31.3 逐阶段：一份源码如何变成两个二进制
 
@@ -622,13 +680,65 @@ Adreno 一侧的板上签核同样伴随一轮 kernel 级优化战役：kudacc �
   预存 GLSL 前端失败（向量 `?:` 条件），已归因为 extensions 分支预存
   问题，与合并无关；真模型（1B GGUF）速度板上未测。
 
+### Apple M4 目标：仅宿主验证，未上板实测
+
+已验证的范围很窄，值得精确说明：57 核 `ops.m4`（`KFAT` 包装内 846338
+字节的 `m4k` 载荷，md5 `8cab1a6b…`）能在宿主上构建、通过加载器的结构
+契约，17 个被略去的 kernel 各自带明确理由。**板上没有跑过任何解码。**
+下面是对照 Strix Halo 差距的静态分析，依据是源码加 AMD 的实测——不是
+基准测试。
+
+**kernel 覆盖。** M4 的 kllm 构建设 `-DKLLM_SHARED_OPS=1`，它强制
+`amd_ = true`，因而走与 Strix Halo **同一条** shared-ops 绑定路径。该
+分支查找 **125** 个不同的 kernel 名——15 个必需 `LOOKUP` 加 110 个可选
+`LOOKUP_OPT`——其中 **22** 个存在于 `ops.m4`。15 个必需项全部解析成功，
+所以初始化通过；而 AMD 的融合快路径（`q6k_gemv_v2_*` 阶梯、
+`q4k_gemv_res*`、`q4k_gate_*`、`q4k_qkv_norm_rope*`、
+`q4k_gemm_bt*` / `q4k_gemm_wmma*`、`prefill_*`、
+`attention_prefill_gqa_h64`、`attn_o_fuse`、`q4k_gemv16` / `q6k_gemv16`……）
+都是 `LOOKUP_OPT`，优雅缺席，kllm 静默走未融合回退。AMD 翻译单元带 125 个
+kernel，M4 TU 只有 82 个；其中 57 个仅在 `KUDACC_AMDGPU` 下存在。
+
+**活下来的函数体长什么样。** 逐 kernel 看预处理后的 M4 TU：
+
+- `q4k_gemv` 在 `KUDACC_PORTABLE && !KUDACC_RV` 下取 `q4k_row_dot_w`
+  函数体——一个 `uint4` 头加 8 次 `uint4` 量化加载加 4 个累加器——所以
+  **加载是向量化的**；缺的是跨 lane 协作，不是向量化。`q4k_gemvr8s1`
+  是该函数体的逐字节重复。
+- `q6k_gemv` 仍按 210 字节块布局逐字节走（28698B）。212 字节 pad 的整字
+  加载孪生核 `q6k_gemvw`（12794B）**确实**被发射，但 shared-ops 路径从不
+  绑定它——`q6k_gemvw` 在 `kuda_backend.cpp` 里一次都没出现。
+- f32 `gemv` 是彻底标量、单个累加器（1202B）——而 AMD 构建拿到的是同一个
+  函数体，因为它的门禁只排除 RV/QC/VK。
+
+**发射几何。** `amd_` 路径对 Q4_K 取 `warps = rows`、`blk = 128`、
+`wpb = 4`、`max_blocks = sms × 7`。M4 BSP 把
+`MULTIPROCESSOR_COUNT` 硬编码为 10，于是 2048 行时：`warps = 280`（被
+封顶）、`grid = 70`、`block = 128`——8960 个线程做 2048 份工作，
+**lane 利用率 22.9%**，70 个 workgroup 而其实 16 个就够。运行时的归一化
+让这**安全**，而非**高效**。
+
+**发射次数。** AMD 实测每 token 约 145 次融合（约 185 次未融合）发射，
+含往返 14.1 µs、GPU 侧 8.8 µs。M4 镜像没有融合 kernel，且 `hdr.count = 1`
+让每次发射都是一次阻塞往返，于是约 185 次未融合发射串行叠加，没有重叠
+可藏。
+
+**静态推算。** 对 Llama-3.2-1B-Instruct Q4_K_M（设备上 0.74 GiB），AMD 的
+247.3 tok/s × 0.7946 GB = 196.5 GB/s——正好是其 196.4 GB/s 拷贝 roofline 的
+100.0%。基础款 M4 的 120 GB/s 内存带宽把同样算术的屋顶压到约 126 tok/s
+（可达 95–105 GB/s）。再叠加未融合的串行发射次数与几何错配，推算为
+**约 45–75 tok/s，中心值约 60——大约是 AMD 的四分之一**。两个敏感项主导
+结果：硬编码的 `MULTIPROCESSOR_COUNT = 10`（M4 Pro 的 273 GB/s 会把屋顶
+抬到约 110–160 tok/s），以及守护进程通道上尚未实测的每次发射往返开销。
+
 ## 31.8 从第一天起就形似 nvcc 的 CLI
 
 驱动器接受 nvcc 的设备编译面，让既有构建行以最小改动迁移：
 `-o/-I/-D/-U/-E`、`-std=c++11/14/17`、`-arch=sm_87`、
 `-gencode arch=compute_87,code=sm_87`、`-cubin`、`-fatbin`，外加 kudacc 扩展
-`--target qcom8gen3|orin.nano|raspi5|riscv64|spacemit.k3|all`（默认 `all`；
-构建了 `kudacc-rv` 时自动追加 RV 条目）、`--kfatbin`（默认的
+`--target qcom8gen3|orin.nano|dgx.spark|raspi5|riscv64|spacemit.k3|strix.halo|vulkan|apple.m4|gpu|all`
+（默认 `all` = nv + qc + rv + v3d，构建了 `kudacc-rv` 时自动追加 RV 条目；
+`strix.halo`、`vulkan` 与 `apple.m4` 是独立的单目标路线）、`--kfatbin`（默认的
 多 arch 模式）与 RV 路径 flag `--rvk`、`--rv-march=<isa>`、
 `--strict-fp32`、`--trace-passes`。良性 flag（`-lineinfo`、`-G`、`-w`……）警告并忽略；改变
 语义的 flag（`-use_fast_math`、`--fmad=false`、`-ftz=true`……）与宿主阶段

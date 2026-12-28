@@ -2,10 +2,11 @@
 
 > Language: **English** | [中文](27-gpu.zh.md)
 >
-> Goal: see how one and the same EwokOS graphics stack drives **five real GPU
+> Goal: see how one and the same EwokOS graphics stack drives **six real GPU
 > families** — Broadcom VideoCore IV/VI (Raspberry Pi 1..4), VideoCore VII
 > (Raspberry Pi 5), Qualcomm Adreno 690 (SC8280XP / 8gen3), NVIDIA GA10B
-> (Jetson Orin Nano) and AMD Radeon 8060S (Strix Halo, gfx1151) — through a
+> (Jetson Orin Nano), AMD Radeon 8060S (Strix Halo, gfx1151) and Apple AGX
+> (M4, Apple9) — through a
 > shared daemon/IPC shape, per-machine shader
 > compilers, and a CPU-first fallback contract; and know what is verified on
 > each board today.
@@ -41,6 +42,9 @@ Every code reference below points at a real file:
 | Adreno shader compiler (ir3) | [`hardwares/qcom/8gen3/system/libs/adrenocompiler/`](../../hardwares/qcom/8gen3/system/libs/adrenocompiler/) |
 | GA10B driver library | [`hardwares/nvidia/orin.nano/system/libs/ga10b/`](../../hardwares/nvidia/orin.nano/system/libs/ga10b/) |
 | GA10B shader compiler (sm_87 SASS) | [`hardwares/nvidia/orin.nano/system/libs/nvcompiler/`](../../hardwares/nvidia/orin.nano/system/libs/nvcompiler/) |
+| AGX driver library (Apple9) | [`hardwares/apple/m4/system/libs/agx/`](../../hardwares/apple/m4/system/libs/agx/) |
+| AGX shader compiler (Apple9) | [`hardwares/apple/m4/system/libs/agxcompiler/`](../../hardwares/apple/m4/system/libs/agxcompiler/) (vendored asahi engine, see `VENDORED.txt`) |
+| AGX KUDA BSP | [`hardwares/apple/m4/system/libs/kuda/`](../../hardwares/apple/m4/system/libs/kuda/) (`backend.c`, `image.c`) |
 
 ---
 
@@ -89,6 +93,7 @@ Three properties are shared by all ports:
 | `hardwares/qcom/8gen3/` | Adreno 690 (a6xx) | `adreno_2d` | two-pass compute rasterizer | `bsp_cl` → `CP_EXEC_CS` on the CP ring; KUDA BSP | `adrenocompiler` (mesa freedreno/ir3) |
 | `hardwares/nvidia/orin.nano/` | GA10B (Ampere, 1 GPC / 4 TPC / 8 SM, sm_87) | CE blit + **VIC** 2D engine | two-pass compute rasterizer | nvcc cubin → QMD launch on GR compute channels | `nvcompiler` (hand-written NIR→SASS→cubin) |
 | `hardwares/amd/strix.halo/` | Radeon 8060S (RDNA 3.5, gfx1151, 40 CU) | MES + CP ring compute kernels | portablegl offload (two-pass geometry + per-pixel compute) | `bsp_cl` → CP ring dispatch; KUDA BSP rides the g2dd CL transport so compute coexists with the GUI | `kudacc` (AMDGPU gfx1151 target); `gfx1151compiler` for portablegl |
+| `hardwares/apple/m4/` | Apple AGX (Apple9, 10-core base M4) | AGX 2D/3D via `agx` | AGX 3D desktop path | KUDA BSP → dynamic AGX shader registration + `KLLM_REGISTER` verb on the g2dd transport | `kudacc` (apple.m4 target) → `agxcompiler` (vendored asahi Apple9 engine) |
 
 The Raspberry Pi family also carries the deepest **2D** acceleration (fill,
 blit, alpha blend, rotate, scale, copy on ARGB8888, in place); the full
@@ -218,6 +223,54 @@ On top of that foundation:
 The base Orin port (UEFI loader, ramfs rescue shell, Ethernet) is described
 in [`hardwares/nvidia/orin.nano/README.md`](../../hardwares/nvidia/orin.nano/README.md).
 
+## 27.5a Apple M4: AGX (Apple9)
+
+The M4 port is the sixth GPU family and the second one whose compute path
+**does not own the GPU**: the board boots with the GUI enabled and `g2dd`
+already owns the AGX submission queue, so the KUDA BSP
+([`backend.c`](../../hardwares/apple/m4/system/libs/kuda/src/backend.c))
+rides the daemon's transport instead of re-initializing the silicon.
+
+- **AGX driver library.** [`hardwares/apple/m4/system/libs/agx/`](../../hardwares/apple/m4/system/libs/agx/)
+  brings the GPU up (`agx_boot.c`), owns the UAT page tables and the dynamic
+  shader table, and exposes the 2D/3D paths the desktop uses.
+- **Shader compiler.** [`agxcompiler`](../../hardwares/apple/m4/system/libs/agxcompiler/)
+  is a vendored GravityLinux Apple9 compute engine (`VENDORED.txt` records the
+  upstream branch and commit) wrapped by `m4_pglc.c` / `m4_blob.c`. It compiles
+  the GLSL that kudacc emits into Apple9 machine code. The desktop 3D path does
+  **not** use it: `PGL_G3D_COMPILER_DIR` points at
+  [`libs/m4pglc/`](../../hardwares/apple/m4/system/libs/m4pglc/), a
+  precompiled-kernel back end that maps portablegl's fixed geometry GLSL to an
+  embedded Apple9 kernel id by exact source match and declines everything else
+  — which is why the machine exports `PGL_G3D_FRONTEND=no`.
+- **Dynamic shader registration.** The AGX driver does carry a fixed baseline of
+  eight pre-registered kllm compute shaders
+  ([`shaders/*.comp`](../../hardwares/apple/m4/system/libs/agx/shaders/),
+  embedded as `agx_kllm_shaders_gen.h` and looked up by id), but the KUDA BSP
+  does not use them: `m4_shader_register`
+  registers each kernel of the kudacc image lazily through the `KLLM_REGISTER`
+  verb on the g2dd transport, and `g2dd_handle_kllm_register` re-validates the
+  untrusted client blob (magic, `cmd_bytes` ≤ 1 MB, DMA window bounds,
+  offsets/sizes/alignment, `code_entry`, local size ≤ 1024, NUL-terminated name)
+  before it reaches `agx_shader_register`. The table holds **64** dynamic slots
+  (`AGX_DYN_SHADER_MAX`) with no dedup and no unregister verb, so a long-lived
+  `g2dd` that keeps re-registering distinct kernels eventually returns
+  `LAUNCH_OUT_OF_RESOURCES`.
+- **Compute subset.** The Apple9 compute subset declines `__shared__` and warp
+  shuffle, and caps the dynamic launch slot at 256 bytes (`82 + 24 × resources`,
+  i.e. at most 7 package resources). Kernels outside the subset are **omitted
+  with an explicit reason** — never silently miscompiled.
+
+**Verification status.** The board port itself is verified (UEFI loader →
+ANS2 NVMe ext3 rootfs, 10-core SMP, HDMI + Type-C DP 5120×2160@60 HiDPI
+desktop, AGX 2D/3D, BCM4388 Wi-Fi/BT, DWC3 USB host, audio, H.264/HEVC/VP9
+decode). The KUDA/kudacc compute stack on top of it is **in-tree and
+host-validated** — the 57-kernel `ops.m4` image builds and passes the image
+parser's structural contract — but **no LLM decode has been measured on the
+board**. See [28 KUDA](28-kuda.md) for the backend and
+[31 kudacc](31-kudacc.md) for the target, the omitted-kernel list and the
+efficiency comparison against Strix Halo.
+
 ## 27.6 The shared compiler front end and `PGL_G3D`
 
 All four 3D-capable machines share one vendored mesa **GLSL→NIR front end**
@@ -231,6 +284,12 @@ PGL_G3D_COMPILER_DIR := .../libs/v3dcompiler      # raspi5 (V3D 7.1) / raspix (V
 #                       .../libs/adrenocompiler   # qcom/8gen3
 #                       .../libs/nvcompiler       # nvidia/orin.nano
 ```
+
+A machine whose back end carries no compiler of its own (precompiled kernels
+only) exports `PGL_G3D_FRONTEND=no`, and the shared front end is then neither
+built nor merged — the M4 does exactly that, while kudacc's host-side
+`kudacc-m4` still links the shared front end plus the vendored Apple9 engine
+([31](31-kudacc.md)).
 
 The engine adapter (`gles/src/engine/pgl_engine.c`) picks CPU vs GPU per
 draw; the Vulkan and OpenCL runtimes reuse the same compiler contract

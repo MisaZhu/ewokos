@@ -204,16 +204,16 @@ window.KUDA_MAP = {
 
   header: {
     eyebrow: ["EWOKOS", "KUDA RUNTIME", "KUDACC COMPILER"],
-    title: "One CUDA source, six real boards",
+    title: "One CUDA source, seven real boards",
     lines: [
-      "kuda is the driver-level runtime that already covers six shipped boards.",
-      "kudacc is the vendor-independent, retargetable compiler whose five backends cover all six of them."
+      "kuda is the driver-level runtime that already covers seven boards.",
+      "kudacc is the vendor-independent, retargetable compiler whose six backends cover all seven of them — the M4 compute path is host-validated, not yet board-measured."
     ],
     legend: { yes: "supported", no: "not applicable / outside this layer" }
   },
 
   /* distinct kudacc backends (the two Orins share nv) - drives the stat chip */
-  backends: ["nv", "qc", "v3d", "rv", "amdgpu"],
+  backends: ["nv", "qc", "v3d", "rv", "amdgpu", "m4"],
 
   /* supported:false renders the hollow dot + muted style */
   boards: [
@@ -271,17 +271,26 @@ window.KUDA_MAP = {
       kudacc: { supported: true, text: "backend amdgpu -> ops.gfx1151" },
       measured: "kllm Llama-3.2-1B Q4_K_M: 247.3 tok/s warmed decode (4.08 ms/token; 1.12× AMD's 220, 1.010× llama.cpp Vulkan 244.8), prefill ~4.0k tok/s, copy ceiling 196.4 GB/s; kuda_op_check all PASS. SGLang serves a device-resident 1B GGUF over HTTP with the GUI live (sys_dma, 43 MB python heap).",
       article: "kuda-amd"
+    },
+    {
+      name: "Apple Mac mini (M4)",
+      tag: "GPU · APPLE",
+      specs: ["Apple M4 (Mac16,10) · 10-core 4P+6E", "AGX Apple9 · 10-core GPU · 16 GiB"],
+      image: "images/macmini-m4.png",
+      kuda:   { supported: true, text: "BSP: AGX dynamic shader registration on the g2dd transport" },
+      kudacc: { supported: true, text: "backend m4 -> ops.m4 (KAGX, 57 kernels)" },
+      measured: "Board port verified (UEFI -> ANS2 NVMe ext3 rootfs, 10-core SMP, 5120x2160@60 HiDPI desktop, AGX 2D/3D plus the 8 baseline kllm compute shaders, BCM4388 Wi-Fi/BT, DWC3 USB host, audio, H.264/HEVC/VP9 decode). The kudacc path on top is in-tree and host-validated only: the 57-kernel ops.m4 builds and passes the loader contract (17 kernels omitted, each with a reason), but kllm's shared-ops path finds just 22 of the 125 kernels it looks up, so no fused fast paths. No LLM decode measured on board; static projection ~45-75 tok/s for Llama-3.2-1B Q4_K_M (Strix Halo measures 247.3). Remaining on the port: ANE, multi-display / DP MST, physical hotplug checks."
     }
   ],
 
   pipeline: {
     title: "Build and load path",
-    subtitle: "one .cu goes through five backends, lands in one container, is picked by the runtime",
+    subtitle: "one .cu goes through six backends, lands in one container, is picked by the runtime",
     steps: [
       { name: ".cu source", desc: "one translation unit",              foot: "platform-neutral" },
-      { name: "kudacc",     desc: "front-end · mid-end · five backends", foot: "nv / qc / v3d / rv / amdgpu", accent: true },
-      { name: "kfatbin",    desc: "sm_87 | ops.q8b | ops.v3d | .rvk | ops.gfx1151", foot: "five image types, one file" },
-      { name: "libkuda",    desc: "selects and loads by arch",           foot: "one API across six boards", accent: true },
+      { name: "kudacc",     desc: "front-end · mid-end · six backends", foot: "nv / qc / v3d / rv / amdgpu / m4", accent: true },
+      { name: "kfatbin",    desc: "sm_87 | ops.q8b | ops.v3d | .rvk | ops.gfx1151 | ops.m4", foot: "six image types, one file" },
+      { name: "libkuda",    desc: "selects and loads by arch",           foot: "one API across seven boards", accent: true },
       { name: "boards",     desc: "same calls, no recompile",            foot: "source unchanged" }
     ]
   },
@@ -290,8 +299,8 @@ window.KUDA_MAP = {
     title: "The toolset on top of it",
     subtitle: "each layer promises a subset and fails honestly — no silent emulation",
     items: [
-      { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the six BSPs.",       foot: "the floor everything else stands on" },
-      { path: "projects/kudacc", name: "kudacc",  desc: "Retargetable CUDA compiler: one .cu to five images, packed into kfatbin.",            foot: "nv · qc · v3d · rv · amdgpu" },
+      { path: "projects/kuda",   name: "libkuda", desc: "CUDA-compatible runtime: context, streams, events, graphs and the seven BSPs.",     foot: "the floor everything else stands on" },
+      { path: "projects/kudacc", name: "kudacc",  desc: "Retargetable CUDA compiler: one .cu to six images, packed into kfatbin.",            foot: "nv · qc · v3d · rv · amdgpu · m4" },
       { path: "projects/llm",    name: "llm",     desc: "Hand-written GGUF inference; CLI plus llm_server with an OpenAI-compatible API.",     foot: "10 arch traits: llama / qwen / gemma / phi3 families" },
       { path: "projects/PyTorch",name: "PyTorch", desc: "A torch subset: tensors, matmul, norms, nn; device \"kuda\" (\"cuda\" aliases it).",  foot: "q4_k / q6_k weights via KUDA GEMV · device-only storages for device-resident models" },
       { path: "projects/vLLM",   name: "vLLM",    desc: "A serving subset: continuous batching, paged KV, prefix cache, OpenAI HTTP server.",  foot: "7 dense archs (llama → gemma2 / phi3) on the torch subset" },
@@ -317,12 +326,6 @@ window.KUDA_MAP = {
         desc: "BSP bring-up about to start; a kuda target, not yet implemented."
       },
       {
-        name: "Apple Mac mini (M4)", status: "in-tree", statusLabel: "in-tree",
-        image: "images/macmini-m4.png",
-        specs: "Apple M4 (Mac16,10) · 10-core 4P+6E · 16 GiB · 10-core Apple GPU",
-        desc: "EwokOS port in tree, board-verified near-complete baseline: UEFI loader + bootstrap initramfs -> ANS2 NVMe ext3 rootfs, 10-core SMP (16K pages, AICv3), HDMI and Type-C DP 5120x2160@60 HiDPI desktop, AGX 2D/3D and 8 kllm compute shaders, BCM4388 Wi-Fi/BT, DWC3 USB host, CS42L84/TAS2764 audio, H.264/HEVC/VP9 hardware decode. Remaining: ANE, multi-display/DP MST, physical hotplug checks."
-      },
-      {
         name: "Sony PlayStation 5 Slim", status: "starting", statusLabel: "starting",
         image: "images/ps5-slim.png",
         specs: "AMD Oberon Plus APU (6 nm) · 8× Zen 2 · RDNA 2 36 CU · 16 GB GDDR6",
@@ -339,7 +342,7 @@ window.KUDA_MAP = {
   },
 
   notes: [
-    "All six kuda BSPs implement the CUDA Graph callbacks (build / capture / instantiate / launch); there is no NOT_SUPPORTED degradation path.",
+    "All seven kuda BSPs implement the CUDA Graph callbacks (build / capture / instantiate / launch); there is no NOT_SUPPORTED degradation path.",
     "Not implemented: PTX JIT, arrays / textures, graphics interop, unified memory, IPC; the context is process-wide and not thread-safe."
   ],
 
