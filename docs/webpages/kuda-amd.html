@@ -8,10 +8,19 @@
 <link rel="icon" type="image/png" sizes="64x64" href="images/ewokos-icon-64.png">
 <link rel="icon" type="image/png" sizes="180x180" href="images/ewokos-icon-180.png">
 <link rel="apple-touch-icon" href="images/ewokos-icon-180.png">
-<link rel="stylesheet" href="site.css">
-<link rel="stylesheet" href="kuda-amd.css">
-<script src="data.js"></script>
-<script src="site.js"></script>
+<script>
+/* Same per-load asset stamp as index.html: GitHub Pages' 10-minute cache
+   would otherwise replay old data.js/site.js/site.css after a deploy. */
+(function () {
+  var v = Date.now();
+  document.write(
+    '<link rel="stylesheet" href="site.css?v=' + v + '">' +
+    '<link rel="stylesheet" href="kuda-amd.css?v=' + v + '">' +
+    '<script src="data.js?v=' + v + '"><\/script>' +
+    '<script src="site.js?v=' + v + '"><\/script>'
+  );
+})();
+</script>
 </head>
 <body id="top">
 <a class="skip" href="#article">Skip to article</a>

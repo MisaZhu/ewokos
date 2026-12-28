@@ -43,3 +43,13 @@ function initSite(data, parentSection) {
   src.append("source: ", repo);
   return { href: href, markNav: markNav, article: article };
 }
+
+/* GitHub Pages serves assets with Cache-Control: max-age=600; a
+   network-first worker keeps refreshes fresh in browsers where it is
+   allowed. Best-effort: failures (private mode, blocked storage) leave
+   plain HTTP loading intact. */
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+  });
+}

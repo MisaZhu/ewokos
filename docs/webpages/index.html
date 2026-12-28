@@ -8,7 +8,20 @@
 <link rel="icon" type="image/png" sizes="64x64" href="images/ewokos-icon-64.png">
 <link rel="icon" type="image/png" sizes="180x180" href="images/ewokos-icon-180.png">
 <link rel="apple-touch-icon" href="images/ewokos-icon-180.png">
-<link rel="stylesheet" href="site.css">
+<script>
+/* GitHub Pages serves every file with Cache-Control: max-age=600 and this
+   site may run inside a third-party frame, so a normal refresh can replay
+   cached HTML/JS/CSS. Stamp local assets with a per-load version so each
+   visit fetches the deployed copies instead of the 10-minute-old cache. */
+(function () {
+  var v = Date.now();
+  document.write(
+    '<link rel="stylesheet" href="site.css?v=' + v + '">' +
+    '<script src="data.js?v=' + v + '"><\/script>' +
+    '<script src="site.js?v=' + v + '"><\/script>'
+  );
+})();
+</script>
 <style>
   .page { max-width: 1840px; margin: 0 auto; padding: 40px 48px; }
 
@@ -314,8 +327,6 @@
   <figure><img id="lb-img" alt=""><figcaption id="lb-cap"></figcaption></figure>
 </div>
 
-<script src="data.js"></script>
-<script src="site.js"></script>
 <script>
 (function () {
   "use strict";
@@ -688,15 +699,6 @@
   window.addEventListener("hashchange", route);
   route();
 })();
-</script>
-<script>
-/* Pages caches assets for 10 minutes; the network-first worker keeps
-   refreshes fresh (see sw.js). Registration is best-effort. */
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", function () {
-    navigator.serviceWorker.register("sw.js").catch(function () {});
-  });
-}
 </script>
 </body>
 </html>
