@@ -25,7 +25,7 @@ function initSite(data, parentSection) {
   var brand = document.createElement("a");
   brand.className = "brand";
   brand.href = href("home");
-  brand.innerHTML = "EWOK<em>OS</em>";
+  brand.innerHTML = '<img class="brand-icon" src="images/ewokos-icon-64.png" alt="EwokOS mascot">EWOK<em>OS</em>';
   nav.appendChild(brand);
   data.nav.forEach(function (item) {
     var link = document.createElement("a");

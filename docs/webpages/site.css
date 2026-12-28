@@ -33,9 +33,11 @@ body {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
 }
 .brand {
+  display: inline-flex; align-items: center; gap: 7px;
   font-weight: 800; letter-spacing: .14em; font-size: 14px;
   color: var(--ink); text-decoration: none; margin-right: 14px;
 }
+.brand-icon { width: 26px; height: 26px; display: block; border-radius: 6px; }
 .brand em { font-style: normal; color: var(--accent); }
 .tab {
   font-size: 13.5px; font-weight: 600; color: var(--secondary);
