@@ -1053,6 +1053,15 @@ static gterm_paint_plan_t paint_plan(gterminal_t* terminal, int h) {
 
     textgrid_t* tg = terminal->textgrid;
     int32_t chh = (int32_t)terminal->char_h;
+    /* Align the painted/scrolled viewport to the bottom of the last FULL
+     * character row. The widget height can carry a sub-row remainder; if it
+     * took part in the scroll self-blit, that partial bottom row would be
+     * moved up into view while the grid-aligned exposed band never covers it,
+     * leaving a sliver of the old row (ghost text). The remainder is a
+     * background-only strip handled by gterminal_paint. */
+    int32_t ah = (int32_t)terminal->rows * chh;
+    if(ah > 0 && ah < h)
+        h = ah;
     int32_t first = terminal->textgrid_start_row + terminal->scroll_offset;
     if(first < 0)
         first = 0;
@@ -1138,10 +1147,15 @@ void gterminal_paint(gterminal_t* terminal, graph_t* g, int x, int y, int w, int
 
     int32_t lo = plan.lo;
     int32_t hi = plan.hi;
+    /* scroll/paint only the full-row viewport; the sub-row remainder of the
+     * widget height is a background strip, never part of the self-blit */
+    int32_t ah = (int32_t)terminal->rows * chh;
+    if(ah <= 0 || ah > h)
+        ah = h;
     if(plan.scroll > 0) {
         /* move the kept rows up in one overlap-safe self-blit instead of
          * repainting every glyph; only the exposed band below is redrawn */
-        int32_t move_h = h - plan.scroll * chh;
+        int32_t move_h = ah - plan.scroll * chh;
         if(move_h > 0)
             graph_blt(g, x, y + plan.scroll * chh, w, move_h,
                     g, x, y, w, move_h);
@@ -1150,6 +1164,8 @@ void gterminal_paint(gterminal_t* terminal, graph_t* g, int x, int y, int w, int
         graph_set(g, x, y + (lo - first) * chh, w, (hi - lo) * chh,
                 terminal->bg_color);
     }
+    if(h > ah)
+        graph_set(g, x, y + ah, w, h - ah, terminal->bg_color);
 
     int32_t paint_end = hi > (int32_t)tg->rows ? (int32_t)tg->rows : hi;
     if(lo < paint_end) {
@@ -1159,7 +1175,7 @@ void gterminal_paint(gterminal_t* terminal, graph_t* g, int x, int y, int w, int
                 x, y + (lo - first) * chh,
                 w, (uint32_t)(paint_end - lo) * terminal->char_h);
     }
-    draw_curs(terminal, g, x, y, w, h);
+    draw_curs(terminal, g, x, y, w, ah);
 
     if(plan.full || (tg->dirty_start >= lo && tg->dirty_end <= hi))
         textgrid_clean_dirty(tg);

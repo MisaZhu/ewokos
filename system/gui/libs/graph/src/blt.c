@@ -354,7 +354,16 @@ inline void graph_blt(graph_t* src, int32_t sx, int32_t sy, int32_t sw, int32_t 
 	if(src == NULL || dst == NULL || src->buffer == NULL || dst->buffer == NULL)
 		return;
 
-    if(graph_g2d_avaliable(src) == 0 && graph_g2d_avaliable(dst) == 0) {
+    /* An overlapping in-place copy (the terminal scrollback self-blit moves
+       the kept rows up within one canvas) must stay on the overlap-safe
+       in-process copy: the g2d device blitter is not memmove-safe and would
+       read rows it has already overwritten, leaving ghosted/duplicated text.
+       The arch/CPU passes below order the rows for the copy direction. */
+    bool self_overlap = (src == dst) &&
+        (sx < dx + dw && dx < sx + sw && sy < dy + dh && dy < sy + sh);
+
+    if(!self_overlap &&
+            graph_g2d_avaliable(src) == 0 && graph_g2d_avaliable(dst) == 0) {
         if(graph_blt_g2d(src, sx, sy, sw, sh, dst, dx, dy, dw, dh) == 0)
             return;
     }
