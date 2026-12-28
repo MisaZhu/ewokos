@@ -323,6 +323,12 @@ window.KUDA_MAP = {
         desc: "EwokOS port about to start: iBoot/ADT boot chain, Apple AIC, ANS NVMe; nothing implemented yet."
       },
       {
+        name: "Sony PlayStation 5 Slim", status: "starting", statusLabel: "starting",
+        image: "images/ps5-slim.png",
+        specs: "AMD Oberon Plus APU (6 nm) · 8× Zen 2 · RDNA 2 36 CU · 16 GB GDDR6",
+        desc: "EwokOS port about to start: signed/encrypted boot chain with no UEFI/ACPI handoff, custom 1 TB SSD plus M.2 NVMe; nothing implemented yet."
+      },
+      {
         name: "MThreads MTT E300", status: "in-tree", statusLabel: "in-tree",
         image: "images/mtt-e300.png",
         specs: "M1000 Changjiang SoC · 12× Cortex-A78 · MUSA GPU + dual NPU",
