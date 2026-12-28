@@ -415,3 +415,22 @@ int g2d_cl_program_free(const g2d_cl_program_free_req_t* req) {
         return G2D_ERR_FAILED;
     return g2d_send_struct(G2D_DEV_CNTL_CL_PROGRAM_FREE, req, sizeof(*req));
 }
+
+int g2d_kllm_map(uint64_t gpu_va, uint64_t dma_va, uint32_t bytes) {
+    g2d_kllm_map_req_t req;
+    memset(&req, 0, sizeof(req));
+    req.magic = G2D_KLLM_MAP_REQ_MAGIC;
+    req.gpu_va = gpu_va;
+    req.dma_va = dma_va;
+    req.bytes = bytes;
+    return g2d_send_struct(G2D_DEV_CNTL_KLLM_MAP, &req, sizeof(req));
+}
+
+int g2d_kllm_submit(uint64_t cmd_va, uint32_t cmd_bytes) {
+    g2d_kllm_submit_req_t req;
+    memset(&req, 0, sizeof(req));
+    req.magic = G2D_KLLM_SUBMIT_REQ_MAGIC;
+    req.cmd_va = cmd_va;
+    req.cmd_bytes = cmd_bytes;
+    return g2d_send_struct(G2D_DEV_CNTL_KLLM_SUBMIT, &req, sizeof(req));
+}

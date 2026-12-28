@@ -58,7 +58,7 @@ static uint64_t _g2dd_req_cnt = 0;
    sit past the last real command slot - now CL_DISPATCH_KARG (the KUDA
    raw-kernarg compute command was appended after CLEAN_RECT), not
    CL_PROGRAM_FREE. */
-#define G2DD_STAT_FILL_ALPHA (G2D_DEV_CNTL_CL_DISPATCH_KARG + 1) /* FILL_RECT, a<0xff */
+#define G2DD_STAT_FILL_ALPHA (G2D_DEV_CNTL_KLLM_SUBMIT + 1) /* FILL_RECT, a<0xff */
 #define G2DD_STAT_CMDS (G2DD_STAT_FILL_ALPHA + 1)
 static uint64_t _g2dd_stat_cnt[G2DD_STAT_CMDS];
 static uint64_t _g2dd_stat_ns[G2DD_STAT_CMDS];
@@ -66,7 +66,7 @@ static const char* const _g2dd_stat_name[G2DD_STAT_CMDS] = {
 	"fill", "blit", "blit_alpha", "rotate", "scale", "clock", "blit_phy", "blur",
 	"rotate_phy", "fill_tri", "pgl_clear", "pgl_draw", "pgl_program", "version",
 	"cl_program", "cl_dispatch", "cl_free", "cl_defer", "cl_finish", "cl_batch",
-	"clean", "cl_karg", "fill_alpha"
+	"clean", "cl_karg", "kllm_map", "kllm_submit", "fill_alpha"
 };
 
 /* g2dd runs multi-task (device_run with multi_task=true): dev_cntl
@@ -2496,6 +2496,55 @@ static int32_t g2dd_handle_cl_program_free(proto_t* in, int from_pid) {
 	return ret;
 }
 
+
+__attribute__((weak)) int32_t bsp_g2d_kllm_map(uint64_t gpu_va, uint64_t phy, uint32_t bytes) {
+	(void)gpu_va; (void)phy; (void)bytes;
+	return G2D_ERR_NOT_SUPPORTED;
+}
+__attribute__((weak)) int32_t bsp_g2d_kllm_submit(const void* cmd, uint32_t bytes) {
+	(void)cmd; (void)bytes;
+	return G2D_ERR_NOT_SUPPORTED;
+}
+
+static int32_t g2dd_handle_kllm_map(proto_t* in) {
+	g2d_kllm_map_req_t req;
+	sys_info_t si;
+	if(in == NULL || proto_read_to(in, &req, sizeof(req)) != (int32_t)sizeof(req))
+		return G2D_ERR_FAILED;
+	if(req.magic != G2D_KLLM_MAP_REQ_MAGIC || req.bytes == 0 ||
+			(req.gpu_va & 0x3fffu) != 0)
+		return G2D_ERR_FAILED;
+	sys_get_sys_info(&si);
+	if(req.dma_va < si.sys_dma.v_base ||
+			req.dma_va + req.bytes > si.sys_dma.v_base + si.sys_dma.size)
+		return G2D_ERR_FAILED;
+	uint64_t phy = req.dma_va - si.sys_dma.v_base + si.sys_dma.phy_base;
+	uint32_t bytes = (req.bytes + 0x3fffu) & ~0x3fffu;
+	return bsp_g2d_kllm_map(req.gpu_va, phy, bytes);
+}
+
+static int32_t g2dd_handle_kllm_submit(proto_t* in) {
+	g2d_kllm_submit_req_t req;
+	sys_info_t si;
+	if(in == NULL || proto_read_to(in, &req, sizeof(req)) != (int32_t)sizeof(req))
+		return G2D_ERR_FAILED;
+	if(req.magic != G2D_KLLM_SUBMIT_REQ_MAGIC || req.cmd_bytes == 0 ||
+			req.cmd_bytes > (1u << 20))
+		return G2D_ERR_FAILED;
+	sys_get_sys_info(&si);
+	uint32_t map_bytes = (req.cmd_bytes + 0x3fffu) & ~0x3fffu;
+	if(req.cmd_va < si.sys_dma.v_base ||
+			req.cmd_va + map_bytes > si.sys_dma.v_base + si.sys_dma.size)
+		return G2D_ERR_FAILED;
+	ewokos_addr_t phy = 0;
+	g2d_dma_lock();
+	int32_t drc = g2d_dma_map((ewokos_addr_t)req.cmd_va, map_bytes, &phy);
+	g2d_dma_unlock();
+	if(drc != 0)
+		return G2D_ERR_FAILED;
+	return bsp_g2d_kllm_submit((const void*)(uintptr_t)req.cmd_va, req.cmd_bytes);
+}
+
 static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, proto_t* ret, void* p) {
 	(void)dev;
 	(void)ret;
@@ -2591,6 +2640,12 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 		break;
 	case G2D_DEV_CNTL_CL_DISPATCH_KARG:
 		res = g2dd_handle_cl_dispatch_karg(in);
+		break;
+	case G2D_DEV_CNTL_KLLM_MAP:
+		res = g2dd_handle_kllm_map(in);
+		break;
+	case G2D_DEV_CNTL_KLLM_SUBMIT:
+		res = g2dd_handle_kllm_submit(in);
 		break;
 	case G2D_DEV_CNTL_CL_FINISH:
 		res = g2dd_handle_cl_finish();
