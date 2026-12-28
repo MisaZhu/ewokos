@@ -43,6 +43,7 @@
 #include <setenv.h>
 #include <signal.h>
 #include "sftp-core.h"
+#include "ssh_hwcrypto.h"
 
 #define SSH_DEFAULT_PORT        22
 #define SSH_CHANNEL_DATA_MAX    32768
@@ -516,6 +517,10 @@ static void sha256_hash(const uint8_t* data, size_t len, uint8_t* out) {
 static void hmac_sha256(const uint8_t* key, size_t key_len,
         const uint8_t* data, size_t data_len, uint8_t* out) {
     unsigned int mac_len = 32;
+    if(ssh_hwcrypto_available()) {
+        ssh_hwcrypto_hmac_sha256(key, key_len, data, data_len, out);
+        return;
+    }
     HMAC(EVP_sha256(), key, key_len, data, data_len, out, &mac_len);
 }
 
@@ -536,8 +541,11 @@ static int ssh_aes_ctr_crypt(uint8_t* data, size_t len,
     uint8_t stream[16];
     size_t off = 0;
 
-    if((key_bits != 128 && key_bits != 256) ||
-            wolfSSL_AES_set_encrypt_key(key, key_bits, &aes_key) != 0)
+    if(key_bits != 128 && key_bits != 256)
+        return -1;
+    if(ssh_hwcrypto_available())
+        return ssh_hwcrypto_aes_ctr(data, len, key, key_bits, iv);
+    if(wolfSSL_AES_set_encrypt_key(key, key_bits, &aes_key) != 0)
         return -1;
 
     memcpy(counter, iv, sizeof(counter));

@@ -288,6 +288,14 @@ void intr_step(void) {
          * TX resumes within one busy round of the device becoming writable.
          */
         net_tx_tryflush();
+        /*
+         * The flush above may have drained batch room: re-emit, in order,
+         * any TCP segments the device refused earlier and wake their
+         * writers. Doing it here (not only from the 10ms TCP timer) bounds
+         * an upload stall to one protocol round. Push what it queued.
+         */
+        tcp_tx_resume();
+        net_tx_tryflush();
 
         kernel_tic(NULL, NULL);
 
@@ -392,16 +400,20 @@ void intr_step(void) {
          */
         did_work = (tap_pending || tap_drained || protocol_more_pending || event_ready);
         if (g_tap_poll_fd >= 0) {
-            struct pollfd pfd;
-            int timeout_ms = (int)((sleep_us + 999) / 1000);
-            int pr;
-            if (timeout_ms < 1)
-                timeout_ms = 1;
-            pfd.fd = g_tap_poll_fd;
-            pfd.events = POLLIN;
-            pfd.revents = 0;
-            pr = poll(&pfd, 1, timeout_ms);
-            if (pr > 0 && !did_work) {
+            /*
+             * Microsecond-resolution wait. poll() takes milliseconds, so the
+             * 400us busy cadence was rounded up to 1000us and, because the
+             * kernel decrements a timed block once per 976us tick, cost TWO
+             * ticks per round -- the same two-tick tax the usleep() comment
+             * above describes, re-introduced through poll(). That doubled
+             * the per-packet software RTT during bulk transfers (measured
+             * srtt 12-13ms on a 5.6ms-ping link). vfs_block_by_fd_timeout()
+             * parks on the tap node like poll() did (wland's VFS_EVT_RD edge
+             * still breaks the wait at once) but honours the usec request,
+             * so a 400us cadence wakes on the first tick.
+             */
+            int pr = vfs_block_by_fd_timeout(g_tap_poll_fd, VFS_EVT_RD, sleep_us) == 0;
+            if (pr && !did_work) {
                 /* Ready, yet nothing was serviced this round: bound the rate
                  * so a persistently-ready fd cannot spin the loop. Once the
                  * threshold is reached every such round parks for sleep_us

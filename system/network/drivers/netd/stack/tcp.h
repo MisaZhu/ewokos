@@ -61,4 +61,6 @@ extern int
 tcp_timer_active(void);
 extern int
 tcp_inflight_pending(void);
+extern void
+tcp_tx_resume(void);
 #endif

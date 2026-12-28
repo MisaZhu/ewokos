@@ -19,11 +19,46 @@
 
 #define SPLIT_ADDR(x) ((uint32_t)(((uint64_t)(x)) >> 32)), ((uint32_t)(x))
 
+/*
+ * SYS_CPU_FEAT_* bits from the boot CPU's ID registers (ARM ARM D23.2.61
+ * ID_AA64ISAR0_EL1, D23.2.62 ID_AA64ISAR1_EL1). Every field is a 4-bit
+ * "0 = not implemented, >0 = level", so the tests below are >= checks.
+ */
+uint32_t arch_cpu_features(void) {
+    uint64_t isar0, isar1;
+    uint32_t f = 0;
+
+    __asm__ __volatile__("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+    __asm__ __volatile__("mrs %0, id_aa64isar1_el1" : "=r"(isar1));
+
+    uint32_t aes = (isar0 >> 4) & 0xf;      /* 1: AESE/AESD, 2: + PMULL */
+    uint32_t sha1 = (isar0 >> 8) & 0xf;
+    uint32_t sha2 = (isar0 >> 12) & 0xf;    /* 1: SHA256, 2: + SHA512 */
+    uint32_t crc32 = (isar0 >> 16) & 0xf;
+    uint32_t atomic = (isar0 >> 20) & 0xf;
+    uint32_t sha3 = (isar0 >> 32) & 0xf;
+    uint32_t dp = (isar0 >> 44) & 0xf;
+    uint32_t i8mm = (isar1 >> 52) & 0xf;
+
+    if(aes >= 1) f |= SYS_CPU_FEAT_AES;
+    if(aes >= 2) f |= SYS_CPU_FEAT_PMULL;
+    if(sha1 >= 1) f |= SYS_CPU_FEAT_SHA1;
+    if(sha2 >= 1) f |= SYS_CPU_FEAT_SHA2;
+    if(sha2 >= 2) f |= SYS_CPU_FEAT_SHA512;
+    if(sha3 >= 1) f |= SYS_CPU_FEAT_SHA3;
+    if(crc32 >= 1) f |= SYS_CPU_FEAT_CRC32;
+    if(atomic >= 2) f |= SYS_CPU_FEAT_ATOMICS;
+    if(dp >= 1) f |= SYS_CPU_FEAT_DOTPROD;
+    if(i8mm >= 1) f |= SYS_CPU_FEAT_I8MM;
+    return f;
+}
+
 void arch_show_config(void) {
     printf("\n"
           "  machine              %s\n" 
           "  arch                 %s-%dk\n"
           "  cores                %d\n"
+          "  cpu_features         0x%08x\n"
           "  kernel_timer_freq    %d\n"
           "  mem_offset           0x%08x%08x\n"
           "  phy mem size         %d MB\n"
@@ -42,6 +77,7 @@ void arch_show_config(void) {
             _sys_info.machine,
             _sys_info.arch, PAGE_SIZE/1024,
             _kernel_config.cores,
+            _sys_info.cpu_features,
             _kernel_config.timer_freq,
             SPLIT_ADDR(_sys_info.phy_offset),
             _sys_info.total_phy_mem_size/(1*MB),

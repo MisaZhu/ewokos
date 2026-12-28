@@ -45,6 +45,9 @@ extern void       arch_kernel_core_range(ewokos_addr_t* base, ewokos_addr_t* top
  * map only real DRAM runs (8gen3: 16GB hole left unmapped) override to usable
  * RAM size so the pool skips tables for the never-mapped hole. */
 extern ewokos_addr_t arch_allocable_pt_span(void);
+/* Arch hook: SYS_CPU_FEAT_* bits of the boot CPU, read from the ID registers
+ * (EL0 cannot). Weak default 0 = no optional ISA extensions advertised. */
+extern uint32_t   arch_cpu_features(void);
 extern void       arch_vm(page_dir_entry_t* vm);
 extern int32_t    arch_clone_proc_vm(page_dir_entry_t* vm, page_dir_entry_t* kernel_vm);
 extern void       kalloc_arch(void);

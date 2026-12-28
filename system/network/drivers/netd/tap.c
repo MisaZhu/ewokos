@@ -504,13 +504,21 @@ ether_tap_write(struct net_device *dev, const uint8_t *frame, size_t flen)
         /*
          * Push a full batch promptly, but non-blocking: on congestion it is
          * retained and rides the next intr_step() flush instead of parking
-         * here and starving the main thread's inbound RX drain. Report
-         * TX_AGAIN so upper layers back off; the batch content is retained.
+         * here and starving the main thread's inbound RX drain.
+         *
+         * The frame IS accepted at this point -- it sits in the batch and
+         * will reach the wire in order on the next flush. Reporting the
+         * flush's TX_AGAIN here made tcp_output() mark a segment that was
+         * already queued for the device as "never sent": tcp_send() stopped
+         * the write, the timer retransmitted a duplicate, and every ring
+         * depth-cap hit during an upload cost a stall plus a spurious
+         * retransmit. Only the capacity guard above (frame NOT appended)
+         * may report TX_AGAIN; a hard fd error is still surfaced.
          */
         ret = ether_tap_flush_locked(tap, 1);
         mutex_unlock(&tap->lock);
         TRACE();
-        return (ret == 0) ? (ssize_t)flen : ret;
+        return (ret == -1) ? -1 : (ssize_t)flen;
     }
     mutex_unlock(&tap->lock);
     TRACE();

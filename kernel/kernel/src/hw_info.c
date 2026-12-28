@@ -22,6 +22,11 @@ int32_t arch_reserve_memory_pools(void) {
     return 0;
 }
 
+__attribute__((weak))
+uint32_t arch_cpu_features(void) {
+    return 0;
+}
+
 /*
  * Physical base of the general-RAM heap. Weak default: right after the
  * kmalloc bootstrap carve-out, so the kernel core (image + page-table pool
@@ -145,6 +150,7 @@ void sys_info_config(void) {
        limit.  Runtime scheduling and secondary-core bring-up use
        _sys_info.cores, so keep it in sync with the configured active count. */
     _sys_info.cores = _kernel_config.cores;
+    _sys_info.cpu_features = arch_cpu_features();
 
     /* general RAM starts at the BSP heap base (weak default: right after the
        kmalloc bootstrap carve-out); the kmalloc main window is a VA-only cap

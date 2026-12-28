@@ -135,8 +135,19 @@ tcp_seq_between(uint32_t seq, uint32_t first, uint32_t last)
  * safe for the WLAN TX-credit pool: during a download credits refill from
  * the very RX frames being ACKed, and delayed ACK emits at most one ACK per
  * two inbound segments, so ACKs can never outrun credit refresh. Upload is
- * unaffected - it is gated by the PEER's advertised window, not ours. */
+ * unaffected - it is gated by the PEER's advertised window, not ours.
+ *
+ * 64-bit targets (8gen3/raspi5/virt, GBs of RAM) advertise 512KB: with the
+ * wlan link at ~20MB/s and the IPC-chain RTT around 12-20ms under load, the
+ * bandwidth-delay product is ~250-400KB and a 256KB window was the measured
+ * single-stream download ceiling (~15MB/s with two streams reaching ~20MB/s).
+ * 65535 << 3 = 524280 still fits the scaled wire field. 32-bit boards keep
+ * 256KB: 64 PCBs x 512KB would be 32MB of BSS on a 512MB-1GB system. */
+#if UINTPTR_MAX > 0xffffffffu
+#define TCP_RCV_BUF_SIZE (1024*512)
+#else
 #define TCP_RCV_BUF_SIZE (1024*256)
+#endif
 #define TCP_RCV_WSCALE   3
 #define TCP_SOURCE_PORT_MIN 49152
 #define TCP_SOURCE_PORT_MAX 65535
@@ -228,6 +239,19 @@ struct tcp_pcb {
     struct sched_ctx send_ctx;
     struct sched_ctx recv_ctx;
     struct queue_head queue; /* retransmit queue */
+    /*
+     * Local TX backpressure bookkeeping. tx_pending_num counts queue
+     * entries whose last output attempt was refused by the device (batch
+     * full + ring congested). While it is non-zero tcp_send() must not emit
+     * younger data: doing so puts a hole in the peer's sequence space, the
+     * peer answers every later segment with a dup ACK, fast retransmit
+     * halves cwnd, and the upload collapses to a fraction of the link rate
+     * even though no frame was lost on the air. tcp_tx_resume_pcb() re-emits
+     * the refused entries in order once the device drains and, when
+     * tx_blocked records that a writer was turned away, raises VFS_EVT_WR.
+     */
+    uint32_t tx_pending_num;
+    uint8_t tx_blocked;
     struct timeval tw_timer;
     struct timeval close_timer;   /* delayed FIN queue retry */
     int close_state;              /* state to enter after FIN is queued */
@@ -280,6 +304,51 @@ static uint32_t
 tcp_send_window(const struct tcp_pcb *pcb)
 {
     return MIN(pcb->snd.wnd, pcb->cwnd);
+}
+
+/*
+ * Single definition of "a write can make progress right now", shared by
+ * tcp_send(), tcp_writable()/tcp_poll_writable() and the ACK-path edge
+ * detector so that none of them can disagree and park or spin a client.
+ */
+static int
+tcp_can_send(const struct tcp_pcb *pcb)
+{
+    uint32_t inflight = pcb->snd.nxt - pcb->snd.una;
+
+    return inflight < tcp_send_window(pcb) &&
+           pcb->queue.num < TCP_RETRANSMIT_QUEUE_MAX &&
+           pcb->tx_pending_num == 0;
+}
+
+/* Maintain pcb->tx_pending_num alongside the per-entry flag. */
+static void
+tcp_entry_set_pending(struct tcp_pcb *pcb, struct tcp_queue_entry *entry, int pending)
+{
+    if (pending && !entry->tx_pending) {
+        pcb->tx_pending_num++;
+    } else if (!pending && entry->tx_pending && pcb->tx_pending_num) {
+        pcb->tx_pending_num--;
+    }
+    entry->tx_pending = pending ? 1 : 0;
+}
+
+static void
+tcp_entry_free(struct tcp_pcb *pcb, struct tcp_queue_entry *entry)
+{
+    tcp_entry_set_pending(pcb, entry, 0);
+    memory_free(entry);
+}
+
+static void
+tcp_retransmit_queue_drain(struct tcp_pcb *pcb)
+{
+    struct tcp_queue_entry *entry;
+
+    while ((entry = queue_pop(&pcb->queue)) != NULL) {
+        memory_free(entry);
+    }
+    pcb->tx_pending_num = 0;
 }
 
 static void
@@ -548,7 +617,6 @@ tcp_pcb_alloc(void)
 static void
 tcp_pcb_release(struct tcp_pcb *pcb)
 {
-    struct queue_entry *entry;
     struct tcp_pcb *est;
     char ep1[IP_ENDPOINT_STR_LEN];
     char ep2[IP_ENDPOINT_STR_LEN];
@@ -581,9 +649,7 @@ tcp_pcb_release(struct tcp_pcb *pcb)
 
     // First, clean up all resources regardless of sched_ctx_destroy result
     // Clean up retransmit queue
-    while ((entry = queue_pop(&pcb->queue)) != NULL) {
-        memory_free(entry);
-    }
+    tcp_retransmit_queue_drain(pcb);
     // Clean up backlog connections
     while ((est = queue_pop(&pcb->backlog)) != NULL) {
         tcp_pcb_release(est);
@@ -778,7 +844,7 @@ tcp_retransmit_queue_cleanup(struct tcp_pcb *pcb)
         }
         entry = queue_pop(&pcb->queue);
         debugf("remove, seq=%u, flags=%s, len=%zu", entry->seq, tcp_flg_ntoa(entry->flg), entry->len);
-        memory_free(entry);
+        tcp_entry_free(pcb, entry);
     }
     return;
 }
@@ -793,8 +859,85 @@ tcp_retransmit_head(struct tcp_pcb *pcb)
         tcp_wire_window(pcb, entry->flg), (uint8_t *)(entry + 1), entry->len,
         &pcb->local, &pcb->foreign);
     gettimeofday(&entry->last, NULL);
-    entry->tx_pending = ret < 0;
+    tcp_entry_set_pending(pcb, entry, ret < 0);
     entry->rto = ret < 0 ? TCP_TX_RETRY : TCP_DEFAULT_RTO;
+}
+
+/*
+ * Re-emit, in sequence order, the entries the device refused earlier. Stops
+ * at the first entry the device still refuses so ordering is preserved. When
+ * the backlog clears and a writer was turned away meanwhile, raise WR.
+ * Caller holds the stack mutex.
+ */
+struct tcp_tx_resume_ctx {
+    struct tcp_pcb *pcb;
+    struct timeval now;
+    int stop;
+};
+
+static void
+tcp_tx_resume_entry(void *arg, void *data)
+{
+    struct tcp_tx_resume_ctx *ctx = (struct tcp_tx_resume_ctx *)arg;
+    struct tcp_queue_entry *entry = (struct tcp_queue_entry *)data;
+    struct tcp_pcb *pcb = ctx->pcb;
+    ssize_t ret;
+
+    if (ctx->stop || !entry->tx_pending) {
+        return;
+    }
+    ret = tcp_output_segment(entry->seq, pcb->rcv.nxt, entry->flg,
+        tcp_wire_window(pcb, entry->flg), (uint8_t *)(entry + 1), entry->len,
+        &pcb->local, &pcb->foreign);
+    entry->last = ctx->now;
+    if (ret < 0) {
+        ctx->stop = 1;
+        return;
+    }
+    /* First attempt that actually reached the device: start a normal RTO. */
+    tcp_entry_set_pending(pcb, entry, 0);
+    entry->rto = TCP_DEFAULT_RTO;
+}
+
+static void
+tcp_tx_resume_pcb(struct tcp_pcb *pcb)
+{
+    struct tcp_tx_resume_ctx ctx;
+
+    if (pcb->tx_pending_num == 0) {
+        return;
+    }
+    ctx.pcb = pcb;
+    ctx.stop = 0;
+    gettimeofday(&ctx.now, NULL);
+    queue_foreach(&pcb->queue, tcp_tx_resume_entry, &ctx);
+    if (pcb->tx_pending_num == 0 && pcb->tx_blocked) {
+        pcb->tx_blocked = 0;
+        task_wakeup_tcp_writers(indexof(pcbs, pcb));
+    }
+}
+
+/*
+ * Called by the protocol loop every round (after the device batch flush) so a
+ * backpressured upload resumes within one round of the ring draining instead
+ * of waiting for the 10ms TCP timer. Cheap when nothing is pending.
+ */
+void
+tcp_tx_resume(void)
+{
+    struct tcp_pcb *pcb;
+
+    mutex_lock(&mutex);
+    if (pcb_alloc_count == pcb_release_count) {
+        mutex_unlock(&mutex);
+        return;
+    }
+    for (pcb = pcbs; pcb < tailof(pcbs); pcb++) {
+        if (pcb->state != TCP_PCB_STATE_FREE && pcb->tx_pending_num) {
+            tcp_tx_resume_pcb(pcb);
+        }
+    }
+    mutex_unlock(&mutex);
 }
 
 /* NewReno keeps repairing holes on partial ACKs instead of waiting an RTO
@@ -816,13 +959,24 @@ tcp_cc_ack(struct tcp_pcb *pcb, uint32_t acked)
                             MAX(pcb->snd.nxt - pcb->snd.una, mss) + mss);
         }
     } else if (pcb->cwnd < pcb->ssthresh) {
-        pcb->cwnd = MIN(limit, pcb->cwnd + MIN(acked, mss));
+        /*
+         * Appropriate byte counting (RFC 3465) with the full ACKed amount,
+         * as Linux does. Peers with LRO/GRO (macOS, Linux) coalesce inbound
+         * segments and answer a whole burst with one stretch ACK -- measured
+         * 1 ACK per ~27 segments from a Mac at 866Mbps. Counting one MSS per
+         * ACK then grew cwnd ~27x slower than the standard and the upload
+         * never recovered between backpressure events.
+         */
+        pcb->cwnd = MIN(limit, pcb->cwnd + acked);
     } else {
         /* Byte counting prevents tiny/duplicate ACKs inflating cwnd. */
-        pcb->ca_acked += MIN(acked, mss);
-        if (pcb->ca_acked >= pcb->cwnd) {
+        pcb->ca_acked += acked;
+        while (pcb->ca_acked >= pcb->cwnd && pcb->cwnd < limit) {
             pcb->ca_acked -= pcb->cwnd;
             pcb->cwnd = MIN(limit, pcb->cwnd + mss);
+        }
+        if (pcb->ca_acked >= pcb->cwnd) {
+            pcb->ca_acked = pcb->cwnd;
         }
     }
 }
@@ -856,10 +1010,17 @@ tcp_retransmit_queue_emit(void *arg, void *data)
          * the orphan reaper only reclaims sock-less slots. The blocked app
          * was already woken below; freeing the copies cannot lose data.
          */
-        while ((entry = queue_pop(&pcb->queue)) != NULL) {
-            memory_free(entry);
-        }
+        tcp_retransmit_queue_drain(pcb);
         tcp_sched_wakeup_all(pcb);
+        return;
+    }
+    /*
+     * Device-refused entries are re-emitted in order by tcp_tx_resume_pcb()
+     * (every protocol round and from tcp_send); they are not wire loss and
+     * must neither back off nor shrink cwnd. The deadline above still covers
+     * a device that never drains.
+     */
+    if (entry->tx_pending) {
         return;
     }
     timeout = entry->last;
@@ -876,13 +1037,11 @@ tcp_retransmit_queue_emit(void *arg, void *data)
             pcb->state = TCP_PCB_STATE_CLOSED;
             pcb->close_reason = 2;
             tcp_log_close_event("tcp_syn retries exhausted close", pcb);
-            while ((entry = queue_pop(&pcb->queue)) != NULL) {
-                memory_free(entry);
-            }
+            tcp_retransmit_queue_drain(pcb);
             tcp_sched_wakeup_all(pcb);
             return;
         }
-        if (!entry->tx_pending && entry->len && pcb->mss) {
+        if (entry->len && pcb->mss) {
             tcp_cc_loss(pcb);
             pcb->cwnd = pcb->mss;
             pcb->fast_recovery = pcb->dupacks = 0;
@@ -892,13 +1051,8 @@ tcp_retransmit_queue_emit(void *arg, void *data)
             &pcb->local, &pcb->foreign);
         entry->last = now;
         if (ret < 0) {
-            entry->tx_pending = 1;
+            tcp_entry_set_pending(pcb, entry, 1);
             entry->rto = TCP_TX_RETRY;
-        } else if (entry->tx_pending) {
-            /* This successful attempt is the first one that actually reached
-             * the wire after local backpressure; start a normal RTO now. */
-            entry->tx_pending = 0;
-            entry->rto = TCP_DEFAULT_RTO;
         } else {
             entry->rto *= 2;
             if (entry->rto > TCP_RTO_MAX)
@@ -1066,7 +1220,7 @@ tcp_output(struct tcp_pcb *pcb, uint8_t flg, uint8_t *data, size_t len)
     if (entry && ret < 0) {
         /* The segment never reached the wire. Retry promptly when the local
          * device drains instead of charging a wireless-loss RTO. */
-        entry->tx_pending = 1;
+        tcp_entry_set_pending(pcb, entry, 1);
         entry->rto = TCP_TX_RETRY;
         gettimeofday(&entry->last, NULL);
     }
@@ -1467,12 +1621,12 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data, 
             uint32_t acked_bytes = seg->ack - pcb->snd.una;
             /*
              * Snapshot writability (same formula as tcp_writable(): window
-             * capacity AND retransmit-queue room) before this ACK mutates
-             * snd.una/snd.wnd/queue, so the wakeup below can fire on the
-             * blocked->writable EDGE only.
+             * capacity AND retransmit-queue room AND no device-refused
+             * segment outstanding) before this ACK mutates snd.una/snd.wnd/
+             * queue, so the wakeup below can fire on the blocked->writable
+             * EDGE only.
              */
-            int was_writable = ((pcb->snd.nxt - pcb->snd.una) < tcp_send_window(pcb)) &&
-                               (pcb->queue.num < TCP_RETRANSMIT_QUEUE_MAX);
+            int was_writable = tcp_can_send(pcb);
 
             pcb->snd.una = seg->ack;
             if (ack_advanced) {
@@ -1534,9 +1688,7 @@ tcp_segment_arrives(struct tcp_segment_info *seg, uint8_t flags, uint8_t *data, 
              * the raspi5 "output resumes only after the client types" stall.
              */
             {
-                uint32_t inflight_now = pcb->snd.nxt - pcb->snd.una;
-                int now_writable = (inflight_now < tcp_send_window(pcb)) &&
-                                   (pcb->queue.num < TCP_RETRANSMIT_QUEUE_MAX);
+                int now_writable = tcp_can_send(pcb);
                 if (now_writable) {
                     tcp_persist_disarm(pcb);
                     if (!was_writable) {
@@ -1977,8 +2129,13 @@ tcp_timer(void)
          * bulk WiFi transfers, so drive the timer from the queue head only.
          */
         if (pcb->queue.num > 0) {
-            struct tcp_queue_entry *entry = queue_peek(&pcb->queue);
+            struct tcp_queue_entry *entry;
 
+            /* Device-refused segments first, in order; this also covers a
+             * round where the protocol loop's own resume call found the
+             * device still congested. */
+            tcp_tx_resume_pcb(pcb);
+            entry = queue_peek(&pcb->queue);
             debugf("tcp_timer: processing queue for pcb state=%d, queue.num=%u", pcb->state, pcb->queue.num);
             if (entry) {
                 tcp_retransmit_queue_emit(pcb, entry);
@@ -2496,7 +2653,6 @@ tcp_writable(int id)
 {
     struct tcp_pcb *pcb;
     int writable = 1;
-    uint32_t inflight = 0;
     mutex_lock(&mutex);
     pcb = tcp_pcb_get(id);
     if (!pcb) {
@@ -2516,14 +2672,11 @@ tcp_writable(int id)
      */
     if (pcb->state == TCP_PCB_STATE_ESTABLISHED ||
         pcb->state == TCP_PCB_STATE_CLOSE_WAIT) {
-        inflight = pcb->snd.nxt - pcb->snd.una;
-        writable = (inflight < tcp_send_window(pcb)) ? 1 : 0;
-        if (writable && pcb->queue.num >= TCP_RETRANSMIT_QUEUE_MAX) {
-            /* tcp_send() also stops when the retransmit queue is full;
-             * report not-writable as well or poll()-driven clients
-             * busy-spin on EAGAIN instead of blocking for the wakeup. */
-            writable = 0;
-        }
+        /* tcp_can_send() also folds in the retransmit-queue-room and
+         * device-backpressure conditions tcp_send() stops on; reporting
+         * writable while any of them holds makes poll()-driven clients
+         * busy-spin on EAGAIN instead of blocking for the wakeup. */
+        writable = tcp_can_send(pcb);
     }
     mutex_unlock(&mutex);
     return writable;
@@ -2534,7 +2687,6 @@ tcp_poll_writable(int id)
 {
     struct tcp_pcb *pcb;
     int writable = 1;
-    uint32_t inflight = 0;
 
     mutex_lock(&mutex);
     pcb = tcp_pcb_get(id);
@@ -2544,11 +2696,7 @@ tcp_poll_writable(int id)
     }
     if (pcb->state == TCP_PCB_STATE_ESTABLISHED ||
         pcb->state == TCP_PCB_STATE_CLOSE_WAIT) {
-        inflight = pcb->snd.nxt - pcb->snd.una;
-        writable = (inflight < tcp_send_window(pcb)) ? 1 : 0;
-        if (writable && pcb->queue.num >= TCP_RETRANSMIT_QUEUE_MAX) {
-            writable = 0;
-        }
+        writable = tcp_can_send(pcb);
     }
     mutex_unlock(&mutex);
     return writable;
@@ -2800,6 +2948,12 @@ RETRY:
             return -1;
         }
         mss = pcb->mss;
+        /*
+         * Device-refused segments go out first, in order. A writer retrying
+         * after EAGAIN thereby makes progress the moment the ring drains
+         * instead of waiting for the next protocol round to notice.
+         */
+        tcp_tx_resume_pcb(pcb);
         // Send multiple segments without waiting for ACK (pipelining)
         while (sent < (ssize_t)len) {
             inflight = pcb->snd.nxt - pcb->snd.una;
@@ -2816,6 +2970,18 @@ RETRY:
                  * RTO retransmits of backed entries are the backstop when
                  * ACKs pause.
                  */
+                cap = 0;
+            }
+            if (cap && pcb->tx_pending_num) {
+                /*
+                 * The device refused an earlier segment that is still
+                 * waiting to go out. Emitting younger data now would open
+                 * a hole at the peer (dup ACKs -> fast retransmit -> cwnd
+                 * halved on every ring depth-cap hit, the measured ~9MB/s
+                 * upload ceiling). Stop like a closed window; the resume
+                 * path raises WR once the backlog has drained.
+                 */
+                pcb->tx_blocked = 1;
                 cap = 0;
             }
             if (!cap) {
@@ -2872,13 +3038,15 @@ RETRY:
                     return -1;
                 }
                 if (out < 0) {
-                    /* The copy is queued, so a failed wire attempt is ordinary
-                     * packet loss/TX backpressure. Account the segment once
-                     * and let the RTO path retransmit it. */
+                    /* The copy is queued and marked device-refused, so no
+                     * data is lost. Account the segment once; the next loop
+                     * iteration stops on tx_pending_num, and the resume path
+                     * re-emits it in order and wakes the writer. */
                     debugf("tx deferred (link backpressure), retransmit pending seq=%u len=%zu",
                            pcb->snd.nxt, slen);
                     pcb->snd.nxt += slen;
                     sent += slen;
+                    pcb->tx_blocked = 1;
                     break;
                 }
             }

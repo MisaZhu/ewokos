@@ -89,9 +89,29 @@ typedef union {
 		 * is reserved for explicit AI threads (SYS_BIND_CORE) and excluded
 		 * from default general-purpose scheduling. Zero on homogeneous SoCs. */
 		uint32_t       core_ai_mask;
+		/* ISA feature bits (SYS_CPU_FEAT_*), filled by the arch at boot from
+		 * the CPU ID registers so user space can pick hardware-accelerated
+		 * code paths at run time. EL0 cannot read the ID registers itself
+		 * (the trap kills the process), and the same ARCH binary runs on
+		 * SoCs with and without the extensions (8gen3 has AES/SHA2, the
+		 * Raspberry Pi BCM27xx parts do not). Zero on kernels predating the
+		 * field (the copy is a zeroed static), so a missing bit always means
+		 * "use the portable path". */
+		uint32_t       cpu_features;
 	};
 	uint8_t raw[SYS_INFO_SIZE];
 } sys_info_t;
+
+#define SYS_CPU_FEAT_AES      (1u << 0)  /* AESE/AESD/AESMC/AESIMC */
+#define SYS_CPU_FEAT_PMULL    (1u << 1)  /* PMULL/PMULL2 (64x64 -> 128) */
+#define SYS_CPU_FEAT_SHA1     (1u << 2)
+#define SYS_CPU_FEAT_SHA2     (1u << 3)  /* SHA256H/SHA256H2/SHA256SU0/SU1 */
+#define SYS_CPU_FEAT_SHA512   (1u << 4)
+#define SYS_CPU_FEAT_SHA3     (1u << 5)
+#define SYS_CPU_FEAT_CRC32    (1u << 6)
+#define SYS_CPU_FEAT_ATOMICS  (1u << 7)  /* LSE */
+#define SYS_CPU_FEAT_DOTPROD  (1u << 8)  /* SDOT/UDOT */
+#define SYS_CPU_FEAT_I8MM     (1u << 9)
 
 #ifdef __cplusplus
 static_assert(sizeof(sys_info_t) == SYS_INFO_SIZE,

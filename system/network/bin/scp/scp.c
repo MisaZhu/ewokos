@@ -28,6 +28,14 @@
 #include "../ssh/ssh.h"
 
 #define BUF_SIZE 4096
+/*
+ * File payloads stream through 32KB heap buffers to match sshd's relay read
+ * and channel packet size. With 4KB chunks each pipe write becomes a 4KB SSH
+ * packet, multiplying per-packet crypto/IPC overhead ~8x and capping scp far
+ * below the raw TCP rate. Heap instead of stack: scp runs deep call chains
+ * and EwokOS stacks have no guard pages.
+ */
+#define XFER_BUF_SIZE (32*1024)
 
 static int verbose = 0;
 
@@ -600,7 +608,7 @@ static int scp_ssh_connect(ssh_session_t **out_session, const char *host, const 
 static int scp_send_file_channel(scp_channel_reader_t *reader, const char *path, const char *name) {
     struct stat st;
     char header[512];
-    char buf[BUF_SIZE];
+    char *buf;
     int fd;
     int hlen;
     scp_progress_t progress;
@@ -625,12 +633,19 @@ static int scp_send_file_channel(scp_channel_reader_t *reader, const char *path,
         scp_channel_error(reader->session, "cannot open file");
         return -1;
     }
+    buf = (char *)malloc(XFER_BUF_SIZE);
+    if (buf == NULL) {
+        close(fd);
+        scp_channel_error(reader->session, "out of memory");
+        return -1;
+    }
 
     scp_progress_start(&progress, path, (unsigned long)st.st_size);
 
     for (;;) {
-        ssize_t n = read(fd, buf, sizeof(buf));
+        ssize_t n = read(fd, buf, XFER_BUF_SIZE);
         if (n < 0) {
+            free(buf);
             close(fd);
             scp_progress_abort(&progress);
             scp_channel_error(reader->session, "read error");
@@ -639,6 +654,7 @@ static int scp_send_file_channel(scp_channel_reader_t *reader, const char *path,
         if (n == 0)
             break;
         if (scp_channel_write_all(reader->session, buf, (size_t)n) < 0) {
+            free(buf);
             close(fd);
             scp_progress_abort(&progress);
             return -1;
@@ -646,6 +662,7 @@ static int scp_send_file_channel(scp_channel_reader_t *reader, const char *path,
         scp_progress_advance(&progress, (size_t)n);
     }
 
+    free(buf);
     close(fd);
     scp_progress_finish(&progress);
 
@@ -881,9 +898,16 @@ static int scp_do_sink_channel(scp_channel_reader_t *reader, const char *target,
 
             remaining = size;
             scp_progress_start(&progress, filepath, size);
+            char *buf = (char *)malloc(XFER_BUF_SIZE);
+            if (buf == NULL) {
+                fchmod(fd, mode & 0777);
+                close(fd);
+                scp_progress_abort(&progress);
+                scp_channel_error(reader->session, "out of memory");
+                return -1;
+            }
             while (remaining > 0) {
-                char buf[BUF_SIZE];
-                size_t chunk = remaining > sizeof(buf) ? sizeof(buf) : (size_t)remaining;
+                size_t chunk = remaining > XFER_BUF_SIZE ? XFER_BUF_SIZE : (size_t)remaining;
 
                 if (scp_channel_read_exact(reader, buf, chunk) < 0) {
                     err = 1;
@@ -896,6 +920,7 @@ static int scp_do_sink_channel(scp_channel_reader_t *reader, const char *target,
                 remaining -= (unsigned long)chunk;
                 scp_progress_advance(&progress, chunk);
             }
+            free(buf);
 
             if (err) {
                 char drain[BUF_SIZE];
@@ -1275,10 +1300,16 @@ static int do_sink(const char *target, int recursive, int target_is_dir) {
 
             /* Receive file data */
             unsigned long remaining = size;
-            char buf[BUF_SIZE];
+            char *buf = (char *)malloc(XFER_BUF_SIZE);
             int err = 0;
+            if (buf == NULL) {
+                fchmod(fd, mode & 0777);
+                close(fd);
+                scp_error("out of memory");
+                return -1;
+            }
             while (remaining > 0) {
-                size_t chunk = remaining > sizeof(buf) ? sizeof(buf) : remaining;
+                size_t chunk = remaining > XFER_BUF_SIZE ? XFER_BUF_SIZE : remaining;
                 if (read_exact(STDIN_FILENO, buf, chunk) < 0) {
                     err = 1;
                     break;
@@ -1289,6 +1320,7 @@ static int do_sink(const char *target, int recursive, int target_is_dir) {
                 }
                 remaining -= chunk;
             }
+            free(buf);
 
             fchmod(fd, mode & 0777);
             close(fd);
@@ -1321,7 +1353,7 @@ static int send_file(const char *path, const char *name) {
     struct stat st;
     char header[512];
     int hlen;
-    char buf[BUF_SIZE];
+    char *buf;
 
     if (stat(path, &st) != 0) {
         scp_error("cannot stat file");
@@ -1346,22 +1378,31 @@ static int send_file(const char *path, const char *name) {
         scp_error("cannot open file");
         return -1;
     }
+    buf = (char *)malloc(XFER_BUF_SIZE);
+    if (buf == NULL) {
+        close(fd);
+        scp_error("out of memory");
+        return -1;
+    }
 
     unsigned long remaining = (unsigned long)st.st_size;
     while (remaining > 0) {
-        size_t chunk = remaining > sizeof(buf) ? sizeof(buf) : remaining;
+        size_t chunk = remaining > XFER_BUF_SIZE ? XFER_BUF_SIZE : remaining;
         ssize_t n = read(fd, buf, chunk);
         if (n <= 0) {
+            free(buf);
             close(fd);
             scp_error("read error");
             return -1;
         }
         if (write_all(STDOUT_FILENO, buf, (size_t)n) < 0) {
+            free(buf);
             close(fd);
             return -1;
         }
         remaining -= (size_t)n;
     }
+    free(buf);
     close(fd);
 
     /* Send trailing NUL */
