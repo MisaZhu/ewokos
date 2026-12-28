@@ -78,7 +78,7 @@ static int32_t fat32_read_sectors_io(fat32_t* fat, uint32_t sector, void* buf, u
     if(fat->read_sectors != NULL)
         return fat->read_sectors((int32_t)sector, buf, count);
     for(uint32_t i = 0; i < count; i++) {
-        if(fat->read_sector((int32_t)(sector + i), p + (i * FAT32_SECTOR_SIZE)) != 0)
+        if(fat->read_sector((int32_t)(sector + i), p + (i * fat->sector_size)) != 0)
             return -1;
     }
     return 0;
@@ -87,7 +87,7 @@ static int32_t fat32_read_sectors_io(fat32_t* fat, uint32_t sector, void* buf, u
 static int32_t fat32_write_sectors_io(fat32_t* fat, uint32_t sector, const void* buf, uint32_t count) {
     const char* p = (const char*)buf;
     for(uint32_t i = 0; i < count; i++) {
-        if(fat->write_sector((int32_t)(sector + i), p + (i * FAT32_SECTOR_SIZE)) != 0)
+        if(fat->write_sector((int32_t)(sector + i), p + (i * fat->sector_size)) != 0)
             return -1;
     }
     return 0;
@@ -142,10 +142,10 @@ static int32_t fat_get(fat32_t* fat, uint32_t cluster, uint32_t* val) {
     if(!cluster_valid(fat, cluster))
         return -1;
     uint32_t offset = cluster * 4;
-    if(fat_cache_load(fat, offset / FAT32_SECTOR_SIZE) != 0)
+    if(fat_cache_load(fat, offset / fat->sector_size) != 0)
         return -1;
     uint32_t v;
-    memcpy(&v, fat->fat_cache + (offset % FAT32_SECTOR_SIZE), 4);
+    memcpy(&v, fat->fat_cache + (offset % fat->sector_size), 4);
     *val = v & FAT32_ENTRY_MASK;
     return 0;
 }
@@ -154,12 +154,12 @@ static int32_t fat_set(fat32_t* fat, uint32_t cluster, uint32_t val) {
     if(!cluster_valid(fat, cluster))
         return -1;
     uint32_t offset = cluster * 4;
-    if(fat_cache_load(fat, offset / FAT32_SECTOR_SIZE) != 0)
+    if(fat_cache_load(fat, offset / fat->sector_size) != 0)
         return -1;
     uint32_t v;
-    memcpy(&v, fat->fat_cache + (offset % FAT32_SECTOR_SIZE), 4);
+    memcpy(&v, fat->fat_cache + (offset % fat->sector_size), 4);
     v = (v & ~FAT32_ENTRY_MASK) | (val & FAT32_ENTRY_MASK);
-    memcpy(fat->fat_cache + (offset % FAT32_SECTOR_SIZE), &v, 4);
+    memcpy(fat->fat_cache + (offset % fat->sector_size), &v, 4);
     fat->fat_cache_dirty = 1;
     return 0;
 }
@@ -183,8 +183,8 @@ static int32_t chain_get(fat32_t* fat, uint32_t first, uint32_t seq, uint32_t* o
 }
 
 static int32_t cluster_zero(fat32_t* fat, uint32_t cluster) {
-    uint8_t sector[FAT32_SECTOR_SIZE];
-    memset(sector, 0, sizeof(sector));
+    uint8_t sector[FAT32_MAX_SECTOR_SIZE];
+    memset(sector, 0, fat->sector_size);
     uint32_t start = fat32_cluster_to_sector(fat, cluster);
     for(uint32_t i = 0; i < fat->bpb.sectors_per_cluster; i++) {
         if(fat->write_sector((int32_t)(start + i), sector) != 0)
@@ -580,13 +580,13 @@ static int32_t dirent_locate(fat32_t* fat, uint32_t dir_cluster, uint32_t index,
     if(chain_get(fat, dir_cluster, index / epc, &cluster) != 0)
         return -1;
     uint32_t in_cluster = (index % epc) * FAT32_DIRENT_SIZE;
-    *sector = fat32_cluster_to_sector(fat, cluster) + in_cluster / FAT32_SECTOR_SIZE;
-    *offset = in_cluster % FAT32_SECTOR_SIZE;
+    *sector = fat32_cluster_to_sector(fat, cluster) + in_cluster / fat->sector_size;
+    *offset = in_cluster % fat->sector_size;
     return 0;
 }
 
 static int32_t dirent_read_at(fat32_t* fat, uint32_t dir_cluster, uint32_t index, fat32_dirent_t* e) {
-    uint8_t sector_buf[FAT32_SECTOR_SIZE];
+    uint8_t sector_buf[FAT32_MAX_SECTOR_SIZE];
     uint32_t sector, offset;
     if(dirent_locate(fat, dir_cluster, index, &sector, &offset) != 0)
         return -1;
@@ -597,7 +597,7 @@ static int32_t dirent_read_at(fat32_t* fat, uint32_t dir_cluster, uint32_t index
 }
 
 static int32_t dirent_write_at(fat32_t* fat, uint32_t dir_cluster, uint32_t index, const fat32_dirent_t* e) {
-    uint8_t sector_buf[FAT32_SECTOR_SIZE];
+    uint8_t sector_buf[FAT32_MAX_SECTOR_SIZE];
     uint32_t sector, offset;
     if(dirent_locate(fat, dir_cluster, index, &sector, &offset) != 0)
         return -1;
@@ -1223,7 +1223,9 @@ static int32_t fat32_validate(fat32_t* fat, const uint8_t* sector0) {
     const fat32_bpb_t* bpb = &fat->bpb;
     if(sector0[510] != 0x55 || sector0[511] != 0xAA)
         return -1;
-    if(bpb->bytes_per_sector != FAT32_SECTOR_SIZE)
+    uint16_t bps = bpb->bytes_per_sector;
+    if(bps < FAT32_SECTOR_SIZE || bps > FAT32_MAX_SECTOR_SIZE ||
+            (bps & (bps - 1)) != 0)
         return -1;
     uint8_t spc = bpb->sectors_per_cluster;
     if(spc == 0 || (spc & (spc - 1)) != 0 || spc > 128)
@@ -1244,7 +1246,10 @@ static int32_t fat32_validate(fat32_t* fat, const uint8_t* sector0) {
 
 int32_t fat32_init_ex(fat32_t* fat, fat32_read_sector_func_t read_sector,
         fat32_read_sectors_func_t read_sectors, fat32_write_sector_func_t write_sector) {
-    uint8_t sector0[FAT32_SECTOR_SIZE];
+    /* One BPB sector; sized for the largest accepted sector size since the
+     * BPB itself tells us the real size (the callback transfers one sector
+     * of the volume's own bytes_per_sector). */
+    uint8_t sector0[FAT32_MAX_SECTOR_SIZE];
 
     memset(fat, 0, sizeof(fat32_t));
     fat->read_sector = read_sector;
@@ -1257,6 +1262,7 @@ int32_t fat32_init_ex(fat32_t* fat, fat32_read_sector_func_t read_sector,
     memcpy(&fat->bpb, sector0, sizeof(fat32_bpb_t));
     if(fat32_validate(fat, sector0) != 0)
         return -1;
+    fat->sector_size = fat->bpb.bytes_per_sector;
 
     uint32_t total_sectors = (fat->bpb.total_sectors32 != 0) ?
             fat->bpb.total_sectors32 : fat->bpb.total_sectors16;
@@ -1264,13 +1270,17 @@ int32_t fat32_init_ex(fat32_t* fat, fat32_read_sector_func_t read_sector,
     fat->data_start_sector = fat->fat_start_sector + fat->bpb.num_fats * fat->bpb.fat_size32;
     if(fat->data_start_sector >= total_sectors)
         return -1;
-    fat->bytes_per_cluster = (uint32_t)fat->bpb.sectors_per_cluster * FAT32_SECTOR_SIZE;
+    fat->bytes_per_cluster = (uint32_t)fat->bpb.sectors_per_cluster * fat->sector_size;
     fat->total_clusters = (total_sectors - fat->data_start_sector) / fat->bpb.sectors_per_cluster;
-    if(fat->total_clusters < 65525) /* smaller volumes are FAT12/16 */
+    /* No cluster-count floor here: fat32_validate already rejects FAT12/16
+     * via the BPB signature (fat_size16/root_entry_count), and forced small
+     * FAT32 volumes (e.g. macOS newfs_msdos -F 32 on the apple/m4 ESP) are
+     * legal with far fewer than 65525 clusters. */
+    if(fat->total_clusters < 2)
         return -1;
     fat->free_hint = 2;
 
-    fat->fat_cache = (uint8_t*)malloc(FAT32_SECTOR_SIZE);
+    fat->fat_cache = (uint8_t*)malloc(fat->sector_size);
     if(fat->fat_cache == NULL)
         return -1;
     return 0;

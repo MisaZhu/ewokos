@@ -4,6 +4,9 @@
 #include <stdint.h>
 
 #define FAT32_SECTOR_SIZE     512
+/* Largest BPB sector size accepted (macOS newfs_msdos formats the apple/m4
+ * ESP with 4096-byte sectors); all sizing comes from the BPB at init. */
+#define FAT32_MAX_SECTOR_SIZE 4096
 #define FAT32_DIRENT_SIZE     32
 #define FAT32_NAME_MAX        256
 
@@ -96,6 +99,7 @@ typedef int32_t (*fat32_write_sector_func_t)(int32_t sector, const void* buf);
 
 typedef struct {
 	fat32_bpb_t bpb;
+	uint32_t sector_size;         /* BPB bytes_per_sector (512..4096) */
 	uint32_t fat_start_sector;    /* partition-relative */
 	uint32_t data_start_sector;   /* partition-relative */
 	uint32_t bytes_per_cluster;
