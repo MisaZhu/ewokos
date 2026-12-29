@@ -2606,12 +2606,16 @@ static int usb_step(vdevice_t* dev, void* p) {
     bool got;
     (void)p;
 
+    /* PD/SPMI port management runs on usb_prescan_thread(), off this poll
+       thread: its ~140ms SPMI probe used to sit ahead of usb_poll_inputs()
+       here and stalled HID dispatch for that whole window once per scan tick
+       (a periodic ~1s mouse stutter). */
+    bool do_scan = (now >= _next_scan_ms);
+
     usb_lock();
-    if (now >= _next_scan_ms) {
+    if (do_scan) {
         _next_scan_ms = now + (_usb_sleeping ?
             USB_SLEEP_SCAN_INTERVAL_MS : USB_SCAN_INTERVAL_MS);
-        if (bsp_usb_prescan != NULL)
-            bsp_usb_prescan();
         usb_scan_root_ports();
         for (int i = 0; i < USB_MAX_DEVS; ++i) {
             if (_devs[i].present && _devs[i].is_hub) {
@@ -2732,6 +2736,28 @@ static char* __usb_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, 
     return ret;
 }
 
+/*
+ * PD/SPMI port-management poll on its own thread. bsp_usb_prescan() probes
+ * the USB-C PD controllers over SPMI (~140ms per pass on apple/m4); running
+ * it inside usb_step stalled HID report dispatch for that whole window once
+ * per scan tick, because usb_poll_inputs() runs after it on the same thread.
+ * It touches no USB transfer state: the only controller mutation it can
+ * trigger is bsp_usb_reorient_pd_port(), which refuses to run while any
+ * device is attached (_xhc_dev_count > 0), so it never disturbs a controller
+ * that is serving HID traffic. Keeping it off the poll thread (and off
+ * usb_lock) leaves input latency unaffected by the slow SPMI probe.
+ */
+static void* usb_prescan_thread(void* p) {
+    (void)p;
+    for (;;) {
+        usleep((_usb_sleeping ? USB_SLEEP_SCAN_INTERVAL_MS :
+            USB_SCAN_INTERVAL_MS) * 1000u);
+        if (bsp_usb_prescan != NULL)
+            bsp_usb_prescan();
+    }
+    return NULL;
+}
+
 int main(int argc, char** argv) {
     const char* mnt_point = "/dev/usb0";
     bool rootfs_probe = false;
@@ -2789,5 +2815,11 @@ int main(int argc, char** argv) {
     _host_dev = &dev;
     if (bsp_usb_set_yield_hook != NULL)
         bsp_usb_set_yield_hook(usb_msc_yield);
+    /* PD/SPMI port management off the HID poll thread (see usb_prescan_thread) */
+    if (bsp_usb_prescan != NULL) {
+        pthread_t prescan_tid;
+        if (pthread_create(&prescan_tid, NULL, usb_prescan_thread, NULL) == 0)
+            pthread_detach(prescan_tid);
+    }
     return device_run(&dev, mnt_point, FS_TYPE_CHAR, 0444, true);
 }
