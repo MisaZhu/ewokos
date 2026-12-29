@@ -161,9 +161,17 @@ static int graph_shm_nocache(void) {
             uint32_t ver = 0;
             /* only a hardware 2d engine needs uncontended non-cacheable
                canvases; a software/NEON backend runs on the cpu and gains
-               from cached mappings */
-            if(g2d_get_version(&ver) == 0 && ver != 0)
-                cached = 1;
+               from cached mappings. Backends that do their own cache
+               maintenance around accelerator access (Orin GA10B/VIC) opt
+               out of NOCACHE and keep canvases cacheable for fast CPU
+               compositing. */
+            if(g2d_get_version(&ver) == 0 && ver != 0) {
+                int cacheable = 0;
+                if(g2d_get_canvas_cacheable(&cacheable) == 0 && cacheable == 1)
+                    cached = 0;
+                else
+                    cached = 1;
+            }
         }
     }
     return cached;

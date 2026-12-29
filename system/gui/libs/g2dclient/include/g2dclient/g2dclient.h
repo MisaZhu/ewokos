@@ -75,7 +75,12 @@ enum {
 	   shader id as the reply's second int (the CL_PROGRAM two-int pattern).
 	   Only the apple/m4 back end implements this. Appended last to preserve
 	   command values. */
-	G2D_DEV_CNTL_KLLM_REGISTER
+	G2D_DEV_CNTL_KLLM_REGISTER,
+	/* Canvas backing-memory policy: 1 when the back end tolerates cached
+	   (WRBACK) shm canvases and performs its own cache maintenance around
+	   accelerator access; 0/unsupported keeps the legacy NOCACHE canvases.
+	   Appended last to preserve command values. */
+	G2D_DEV_CNTL_GET_CANVAS_CACHE
 };
 
 /* ---- kllm AGX compute graph IPC ------------------------------------------ */
@@ -1306,6 +1311,11 @@ int g2d_get_clock(uint32_t* hz);
    target is available. The shared app-side compiler selects its backend
    through pglc_version_supported(), without board-specific client code. */
 int g2d_get_version(uint32_t* ver);
+
+/* Query whether shm canvases should be allocated cacheable (WRBACK) on this
+   board. Returns 0 with *cacheable set to 1/0, or negative when the daemon
+   does not implement the query (treat as 0 = keep NOCACHE canvases). */
+int g2d_get_canvas_cacheable(int* cacheable);
 
 #ifdef __cplusplus
 }

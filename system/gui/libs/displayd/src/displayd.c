@@ -565,9 +565,12 @@ static uint32_t fbdisplayd_rotate_rect_to(const disp_info_t* fbi, const graph_t*
     uint32_t pitch = disp_pitch32(fbi);
     uint8_t* base = (uint8_t*)(ewokos_addr_t)fbi->pointer +
             fbi->yoffset * pitch + fbi->xoffset * 4;
-    graph_t dst;
-    graph_init(&dst, (uint32_t*)base, fbi->width, fbi->height);
-    graph_blt(rot_cache, 0, 0, dw, dh, &dst, dx0, dy0, dw, dh);
+    /* A firmware scan-out FB can be row-padded (e.g. Orin NX adopts
+     * 1920x1080 with pitch 8192): copy row by row with the real pitch. */
+    for(int32_t y = 0; y < dh; y++)
+        fb_copy32(base + (uint32_t)(dy0 + y) * pitch + (uint32_t)dx0 * 4u,
+                rot_cache->buffer + (uint32_t)y * (uint32_t)dw,
+                (uint32_t)dw * 4u);
     return (uint32_t)rw * (uint32_t)rh * 4;
 }
 
@@ -725,9 +728,16 @@ static int disp_shm_nocache(void) {
             uint32_t ver = 0;
             /* only a hardware 2d engine needs uncontended non-cacheable
                canvases; a software/NEON backend runs on the cpu and gains
-               from cached mappings */
-            if(g2d_get_version(&ver) == 0 && ver != 0)
-                cached = 1;
+               from cached mappings. Backends that maintain cache
+               coherency themselves (Orin) keep the scan-out canvas
+               cacheable so CPU pushes/flushes run at cached speed. */
+            if(g2d_get_version(&ver) == 0 && ver != 0) {
+                int cacheable = 0;
+                if(g2d_get_canvas_cacheable(&cacheable) == 0 && cacheable == 1)
+                    cached = 0;
+                else
+                    cached = 1;
+            }
         }
     }
     return cached;

@@ -38,6 +38,12 @@ extern int32_t bsp_g2d_clean(uint32_t* argb, ewokos_addr_t argb_phy, int32_t arg
    client stops offloading just that op. */
 #define G2DD_DEBUG 0
 
+/* Opt-in: the back end manages cache coherency for cacheable shm canvases
+   (Orin). Platforms that leave this weak default keep NOCACHE canvases. */
+__attribute__((weak)) int32_t bsp_g2d_canvas_cacheable(void) {
+	return 0;
+}
+
 
 /* g2d request counter: each debug line reports how many requests were
    served in the ~1s window since the previous line at that call site
@@ -180,6 +186,26 @@ typedef struct {
 	int32_t shm_id; /* segment a cached mapping is bound to */
 	ewokos_addr_t phy; /* physical base of the buffer (device-reachable) */
 } g2d_attached_t;
+
+/* Flush/invalidate a cacheable shm canvas around an accelerator access.
+   DMA canvases use the uncached sys_dma window and shm canvases on other
+   boards stay NOCACHE, so both are skipped. sys_cache_op is capped at
+   16MiB per call; chunk larger canvases. */
+static void g2d_att_cache_sync(const g2d_attached_t* at, int op) {
+	if(at == NULL || at->buffer == NULL || at->size == 0 ||
+			at->dma != 0 || at->shm_id <= 0)
+		return;
+	if(bsp_g2d_canvas_cacheable() == 0)
+		return;
+	uint8_t* p = (uint8_t*)at->buffer;
+	uint32_t left = at->size;
+	while(left > 0) {
+		uint32_t n = left > (16u << 20) ? (16u << 20) : left;
+		sys_cache_op(p, n, op);
+		p += n;
+		left -= n;
+	}
+}
 
 static int32_t g2d_norm_degree(int32_t degree) {
 	return ((degree % 360) + 360) % 360;
@@ -1679,7 +1705,10 @@ static int32_t g2dd_handle_pgl_clear(proto_t* in) {
 	}
 
 	stride = req.stride ? req.stride : dst.width * 4u;
+	g2d_att_cache_sync(&dst, SYS_CACHE_OP_CLEAN);
 	ret = bsp_g3d_clear(dst.buffer, dst.phy, (int32_t)dst.width, (int32_t)dst.height, stride, req.fmt, req.color, req.rb_swap);
+	if(ret == G2D_OK)
+		g2d_att_cache_sync(&dst, SYS_CACHE_OP_INVAL);
 	g2d_detach(&dst);
 	return ret;
 }
@@ -1891,7 +1920,29 @@ static int32_t g2dd_handle_pgl_draw(proto_t* in, int from_pid) {
 	}
 
 	stride = req.stride ? req.stride : dst.width * 4u;
+	/* Cacheable canvases: flush CPU-written inputs/dst to DRAM before the
+	   GPU reads/writes them, then drop stale CPU lines after dst is written. */
+	g2d_att_cache_sync(&dst, SYS_CACHE_OP_CLEAN);
+	g2d_att_cache_sync(&pos, SYS_CACHE_OP_CLEAN);
+	if(!col_absent)
+		g2d_att_cache_sync(&col, SYS_CACHE_OP_CLEAN);
+	if(have_z)
+		g2d_att_cache_sync(&z, SYS_CACHE_OP_CLEAN);
+	if(have_tex)
+		g2d_att_cache_sync(&tex, SYS_CACHE_OP_CLEAN);
+	if(have_uv)
+		g2d_att_cache_sync(&uv, SYS_CACHE_OP_CLEAN);
+	if(have_unif)
+		g2d_att_cache_sync(&unif, SYS_CACHE_OP_CLEAN);
+	{
+		uint32_t ci;
+		for(ci = 0; ci < G2D_PGL_MAX_TEX_UNITS; ci++)
+			if(have_ctex[ci])
+				g2d_att_cache_sync(&ctex[ci], SYS_CACHE_OP_CLEAN);
+	}
 	ret = bsp_g3d_draw(dst.phy, (int32_t)dst.width, (int32_t)dst.height, stride, req.fmt, req.mode, req.nverts, pos.phy, col.phy, req.fs_id, req.color, req.rb_swap, req.depth_func, req.depth_mask, req.blend_en, req.cull_en, z_phy, req.z_stride, req.first_frame, req.clear_rgba, req.clear_z, &req.ext, use_tex ? &texreq : NULL, req.prog_handle, unif_ptr, req.num_uniforms, use_ctex ? &ctexreq : NULL);
+	if(ret == G2D_OK)
+		g2d_att_cache_sync(&dst, SYS_CACHE_OP_INVAL);
 done:
 	{
 		uint32_t i;
@@ -2204,16 +2255,20 @@ static uint32_t _g2dd_cl_defer_n = 0;
 static uint32_t _g2dd_cl_defer_run = 0;
 
 static void g2dd_cl_defer_release(void) {
-	for(uint32_t i = 0; i < _g2dd_cl_defer_n; i++)
+	for(uint32_t i = 0; i < _g2dd_cl_defer_n; i++) {
+		g2d_att_cache_sync(&_g2dd_cl_defer_at[i], SYS_CACHE_OP_INVAL);
 		g2d_detach(&_g2dd_cl_defer_at[i]);
+	}
 	_g2dd_cl_defer_n = 0;
 	_g2dd_cl_defer_run = 0;
 }
 
 static void g2dd_cl_defer_release_earlier(void) {
 	uint32_t run = _g2dd_cl_defer_run;
-	for(uint32_t i = 0; i < run; i++)
+	for(uint32_t i = 0; i < run; i++) {
+		g2d_att_cache_sync(&_g2dd_cl_defer_at[i], SYS_CACHE_OP_INVAL);
 		g2d_detach(&_g2dd_cl_defer_at[i]);
+	}
 	_g2dd_cl_defer_n -= run;
 	memmove(_g2dd_cl_defer_at, _g2dd_cl_defer_at + run,
 			_g2dd_cl_defer_n * sizeof(_g2dd_cl_defer_at[0]));
@@ -2432,6 +2487,11 @@ static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
 	pthread_mutex_lock(&_g2dd_cl_defer_lock);
 	d.defer = defer ? 1 : 0;
 	d.more = defer && more;
+	for(i = 0; i < req.num_args; i++)
+		if(have[i])
+			g2d_att_cache_sync(&at[i], SYS_CACHE_OP_CLEAN);
+	if(have_unif)
+		g2d_att_cache_sync(&unif, SYS_CACHE_OP_CLEAN);
 	ret = bsp_cl_dispatch(req.prog_handle, &d);
 	if(ret != G2D_OK) {
 		bsp_cl_finish();
@@ -2440,6 +2500,9 @@ static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
 	else if(!defer) {
 		/* a synchronous launch runs behind everything queued */
 		g2dd_cl_defer_release();
+		for(i = 0; i < req.num_args; i++)
+			if(have[i])
+				g2d_att_cache_sync(&at[i], SYS_CACHE_OP_INVAL);
 	}
 	else {
 		for(i = 0; i < req.num_args; i++) {
@@ -2454,7 +2517,17 @@ static int32_t g2dd_cl_dispatch_one(const g2d_cl_dispatch_req_t* rq,
 	pthread_mutex_unlock(&_g2dd_cl_defer_lock);
 #else
 	(void)defer; (void)more;
+	for(i = 0; i < req.num_args; i++)
+		if(have[i])
+			g2d_att_cache_sync(&at[i], SYS_CACHE_OP_CLEAN);
+	if(have_unif)
+		g2d_att_cache_sync(&unif, SYS_CACHE_OP_CLEAN);
 	ret = bsp_cl_dispatch(req.prog_handle, &d);
+	if(ret == G2D_OK) {
+		for(i = 0; i < req.num_args; i++)
+			if(have[i])
+				g2d_att_cache_sync(&at[i], SYS_CACHE_OP_INVAL);
+	}
 #endif
 done:
 	if(have_unif)
@@ -2584,6 +2657,8 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 	uint32_t ver = 0;
 	int is_clock = (cmd == G2D_DEV_CNTL_GET_CLOCK);
 	int is_version = (cmd == G2D_DEV_CNTL_GET_VERSION);
+	int is_cacheable = (cmd == G2D_DEV_CNTL_GET_CANVAS_CACHE);
+	int cacheable = 0;
 	int is_program = (cmd == G2D_DEV_CNTL_PGL_PROGRAM);
 	int is_cl_program = (cmd == G2D_DEV_CNTL_CL_PROGRAM);
 	int is_kllm_register = (cmd == G2D_DEV_CNTL_KLLM_REGISTER);
@@ -2638,6 +2713,10 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 		   binary across chip generations (raspix). */
 		ver = bsp_g2d_version();
 		res = (ver > 0) ? G2D_OK : G2D_ERR_NOT_SUPPORTED;
+		break;
+	case G2D_DEV_CNTL_GET_CANVAS_CACHE:
+		cacheable = bsp_g2d_canvas_cacheable() ? 1 : 0;
+		res = G2D_OK;
 		break;
 	case G2D_DEV_CNTL_BLIT_TO_PHY:
 		res = g2dd_handle_blit_to_phy(in);
@@ -2702,7 +2781,7 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 		__atomic_add_fetch(&_g2dd_stat_ns[slot], t1 - t0, __ATOMIC_RELAXED);
 	}
 
-	if(res != 0 && !is_clock && !is_version && !is_program && !is_cl_program) {
+	if(res != 0 && !is_clock && !is_version && !is_cacheable && !is_program && !is_cl_program) {
 		G2DD_LOG("g2d_dev_cntl: cmd %d res %d\n", cmd, res);
 	}
 	PF->clear(ret)->addi(ret, res);
@@ -2710,6 +2789,8 @@ static int g2d_dev_cntl(vdevice_t* dev, int from_pid, int cmd, proto_t* in, prot
 		PF->addi(ret, clock_hz);
 	if(is_version && res == 0)
 		PF->addi(ret, ver);
+	if(is_cacheable && res == 0)
+		PF->addi(ret, cacheable);
 	/* a successful program upload (pgl or cl) appends the non-negative handle
 	   as the reply's second int (the client's g2d_pgl_program / g2d_cl_program
 	   reads it there); the status int stays 0 so dev_cntl_by_pid does not
