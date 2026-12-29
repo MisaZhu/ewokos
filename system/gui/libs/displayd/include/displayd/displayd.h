@@ -69,12 +69,17 @@ extern void fbdisplayd_set_dev_cmd(char* (*dev_cmd)(int from_pid, int argc, char
  * generic display control interface. Return 0 when handled, -1 otherwise. */
 extern void fbdisplayd_set_dev_cntl(int (*dev_cntl)(int cmd, proto_t* in, proto_t* out));
 
-/* Opt-in atomic page-flip. flip_begin() must make the back buffer safe to
- * draw into (wait out any pending flip) and retarget get_info() at it;
- * libfbdisplayd then re-reads the fbinfo snapshot and pushes a FULL frame
- * (dirty rects cannot be honoured: the back buffer holds the frame from two
- * flips ago). flip_commit() presents the back buffer atomically (hardware
- * page-flip at vblank) and is only called when the push wrote pixels.
+/* Opt-in atomic page-flip, used ONLY for full-frame pushes. flip_begin()
+ * must make the back buffer safe to draw into (wait out any pending flip)
+ * and retarget get_info() at it; libfbdisplayd then re-reads the fbinfo
+ * snapshot and pushes a FULL frame (dirty rects cannot be honoured on a
+ * flip: the back buffer holds the frame from two flips ago). Dirty-rect
+ * pushes (cursor, partial repaints) stay on the legacy rect path into the
+ * scanned front buffer, so they never pay the flip wait or a full copy.
+ * flip_commit() presents the back buffer atomically (hardware page-flip
+ * at vblank) and is only called when the push wrote pixels; the library
+ * re-reads the fbinfo snapshot afterwards so a failed commit (driver
+ * restores the front) keeps legacy pushes on the scanned buffer.
  * flip_begin returning non-zero keeps the legacy single-buffer push for
  * that frame. Separate registration for the same reason as
  * fbdisplayd_set_flush_rect(). NULL hooks = legacy behaviour. */

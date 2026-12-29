@@ -1022,18 +1022,12 @@ static int32_t do_flush(disp_shm_t* shm) {
        onscreen frame rate stays capped even if clients/compositor run
        faster (busy is already set, so async cursor flushes coalesce) */
     presentation_gate();
-    /* page-flip drivers: draw into the off-screen back buffer, then flip.
-       a flipped push is always full-frame - the back buffer holds the
-       frame from two flips ago, so dirty rects would leave stale pixels
-       everywhere outside the damage. */
-    int flipped = flip_begin();
-    int32_t res = -1;
     /*dirty-rect flushing: rotate 0 needs the driver's rect hook or the
       g2d physical-blit path (small rects on a hook-less gpu board must
       not cost a full-frame push); a rotated panel is handled in-library,
       but only when it uses the generic fbdisplayd_rotate_to (so the rect
       rotate matches its full-frame model).*/
-    int dirty_ok = (num > 0) && !is_zoomed() && !flipped;
+    int dirty_ok = (num > 0) && !is_zoomed();
     if(dirty_ok) {
         if(_rotate == G_ROTATE_0)
             dirty_ok = (_flush_rect != NULL || g2d_rect_capable());
@@ -1041,12 +1035,30 @@ static int32_t do_flush(disp_shm_t* shm) {
             dirty_ok = (_fbdisplayd->flush_rotate == fbdisplayd_rotate_to) &&
                     (_fbinfo.depth == 32);
     }
+    /* page-flip only for full-frame pushes: the back buffer holds the
+       frame from two flips ago, so a flipped push must be full-frame.
+       small dirty pushes (cursor, partial repaints) go straight to the
+       scanned front buffer via the rect path - making them flip would
+       cost a flip wait plus a full-frame copy per cursor move. */
+    int flipped = 0;
+    if(!dirty_ok)
+        flipped = flip_begin();
+    int32_t res = -1;
     if(dirty_ok)
         res = flush_dirty(shm, rects, num);
-    if(res < 0)
+    if(res < 0) {
+        /*rect path refused (merged area too big / hook refused geometry):
+          fall back to a full push, taking the flip path if not already on it */
+        if(!flipped)
+            flipped = flip_begin();
         res = flush(&_fbinfo, shm, _rotate);
-    if(flipped && res > 0)
+    }
+    if(flipped && res > 0) {
         _flip_commit();
+        /*re-sync the snapshot: on a failed commit the driver restores its
+          fbinfo to the scanned front, and legacy pushes must follow it */
+        disp_get_info();
+    }
     ctrl->busy = 0;
     return res;
 }
@@ -1080,8 +1092,11 @@ int fbdisplayd_refresh(void) {
     ctrl->busy = 1;
     int flipped = flip_begin();
     uint32_t res = flush(&_fbinfo, _cur_shm, _rotate);
-    if(flipped && res > 0)
+    if(flipped && res > 0) {
         _flip_commit();
+        /*keep the snapshot on the scanned front even if the commit failed */
+        disp_get_info();
+    }
     ctrl->busy = 0;
     return res > 0 ? 0 : -1;
 }
