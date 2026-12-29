@@ -433,15 +433,19 @@ static int _loop(vdevice_t* dev, void* p) {
      */
     bool failed = false;
     uint8_t buf[MOUSE_DRAIN_SIZE];
-    ipc_disable();
     while (true) {
         int res = read(hid, buf, sizeof(buf));
         if (res >= HID_EVT_SIZE) {
+            /* Mask IPC only over the shared-queue/state update itself: the
+               outbound read above may block behind usbhostd/rootfs I/O and
+               disabling IPC across it parks every consumer request. */
+            ipc_disable();
             /* payload per event: buttons, dx, dy, wheel (deltas signed) */
             for (int off = 0; off + HID_EVT_SIZE <= res; off += HID_EVT_SIZE) {
                 mouse_handle_report(buf[off], (int8_t)buf[off + 1],
                         (int8_t)buf[off + 2], (int8_t)buf[off + 3]);
             }
+            ipc_enable();
             if (res < (int)sizeof(buf)) {
                 break; /* short batch: the queue ran dry */
             }
@@ -454,14 +458,12 @@ static int _loop(vdevice_t* dev, void* p) {
         break;
     }
     /*
-     * Keep IPC masked through the post-drain bookkeeping and the upstream
-     * probes below: they share the event queue/pending deltas with _read and
-     * the BT attach path allocates through dev_cmd/PF (malloc/free, which may
-     * also hit try_release/try_shrink syscalls inside the heap lock).
-     * ipc_enable() is released before any sleep so requests are not held off
-     * while parked.
+     * IPC stays enabled through the post-drain bookkeeping; mask only the
+     * short sections that allocate (dev_cmd) or mutate the shared event
+     * queue / pending deltas (flush, reconnect reset).
      */
     if (failed) {
+        ipc_disable();
         close(hid);
         hid = -1;
         memset(&_hid_info, 0, sizeof(fsinfo_t));
@@ -479,12 +481,14 @@ static int _loop(vdevice_t* dev, void* p) {
         uint64_t now = kernel_tic_ms(0);
         if (now - last_attach_ms >= BT_ATTACH_POLL_MS) {
             last_attach_ms = now;
+            ipc_disable();
             char* st = dev_cmd(_dev_point, "hid_state");
             bool session_up = st != NULL && strstr(st, "active=1") != NULL;
             if (st != NULL)
                 free(st);
             if (!session_up)
                 bt_try_attach_hid();
+            ipc_enable();
         }
     }
 
@@ -501,17 +505,19 @@ static int _loop(vdevice_t* dev, void* p) {
     if (pend_dx != 0 || pend_dy != 0 || pend_wheel != 0) {
         uint64_t now = kernel_tic_ms(0);
         if (_bt_mode) {
-            if (now - last_flush_ms >= _flush_ms)
+            if (now - last_flush_ms >= _flush_ms) {
+                ipc_disable();
                 mouse_flush_pending();
+                ipc_enable();
+            }
         }
         else {
             uint64_t next = last_flush_ms + _flush_ms;
-            if (now < next) {
-                ipc_enable();
+            if (now < next)
                 usleep((uint32_t)((next - now) * 1000u));
-                ipc_disable();
-            }
+            ipc_disable();
             mouse_flush_pending();
+            ipc_enable();
         }
     }
 
@@ -524,7 +530,6 @@ static int _loop(vdevice_t* dev, void* p) {
     if(mouse_data_count > 0) {
         vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
     }
-    ipc_enable();
     return 0;
 }
 

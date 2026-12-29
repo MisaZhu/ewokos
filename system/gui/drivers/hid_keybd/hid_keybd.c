@@ -506,13 +506,16 @@ static int loop(vdevice_t* dev, void* p) {
      * a reader that was away while this burst happened replays the whole
      * sequence instead of collapsing it into the newest snapshot.
      */
-    ipc_disable();
     bool failed = false;
     bool got_state = false;
     uint8_t buf[KEYB_DRAIN_SIZE];
     while(true) {
         int res = read(hid, buf, sizeof(buf));
         if (res >= HID_KEYBOARD_REPORT_SIZE) {
+            /* Mask IPC only over the shared-queue/state update itself: the
+               outbound read above may block behind usbhostd/rootfs I/O and
+               disabling IPC across it parks every consumer request. */
+            ipc_disable();
             got_state = true;
             /* each report is a full snapshot: mod, reserved, keycodes */
             for (int off = 0; off + HID_KEYBOARD_REPORT_SIZE <= res;
@@ -553,6 +556,7 @@ static int loop(vdevice_t* dev, void* p) {
                     _last_enq = s;
                 }
             }
+            ipc_enable();
             if (res < (int)sizeof(buf)) {
                 break; /* short batch: the queue ran dry */
             }
@@ -565,17 +569,15 @@ static int loop(vdevice_t* dev, void* p) {
         break;
     }
     /*
-     * Keep IPC masked through the post-drain bookkeeping and the upstream
-     * probes below: they share _snap_q/_key_count with the handlers and the
-     * BT/USB dev_cmd path allocates through dev_cmd_by_pid/PF (malloc/free,
-     * which may also hit try_release/try_shrink syscalls inside the heap
-     * lock). ipc_enable() is released before any sleep so requests are not
-     * held off while parked.
+     * IPC stays enabled through the post-drain bookkeeping so consumers
+     * are not parked while we are running; mask only the short sections
+     * that allocate (dev_cmd) or mutate the shared serve queue.
      */
     _last_pass_ms = kernel_tic_ms(0);
     _last_pass_had_report = got_state && !failed;
 
     if (failed) {
+        ipc_disable();
         close(hid);
         hid = -1;
         memset(&_hid_info, 0, sizeof(fsinfo_t));
@@ -615,6 +617,7 @@ static int loop(vdevice_t* dev, void* p) {
         uint64_t now = kernel_tic_ms(0);
         if (now - last_attach_ms >= BT_ATTACH_POLL_MS) {
             last_attach_ms = now;
+            ipc_disable();
             char* st = dev_cmd(_dev_point, "hid_state");
             bool session_up = st != NULL && strstr(st, "active=1") != NULL;
             if (st != NULL)
@@ -647,6 +650,7 @@ static int loop(vdevice_t* dev, void* p) {
                 }
                 bt_try_attach_hid();
             }
+            ipc_enable();
         }
     }
     else {
@@ -659,12 +663,14 @@ static int loop(vdevice_t* dev, void* p) {
         uint64_t nowk = kernel_tic_ms(0);
         if (nowk - last_kbd_ms >= USB_KBD_POLL_MS) {
             last_kbd_ms = nowk;
+            ipc_disable();
             char* st = dev_cmd(_dev_point, "kbd_state");
             if (st != NULL) {
                 bool kbd = strstr(st, "keyboard=1") != NULL;
                 free(st);
                 _dev_connected = kbd || got_state;
             }
+            ipc_enable();
         }
     }
 
@@ -683,7 +689,6 @@ static int loop(vdevice_t* dev, void* p) {
     if(_snap_count > 0 || _key_count > 0) {
         vfs_wakeup(dev->mnt_info.node, VFS_EVT_RD);
     }
-    ipc_enable();
     return 0;
 }
 
