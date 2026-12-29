@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KUDA on Apple M4 — CUDA-compatible compute on the AGX GPU under EwokOS</title>
+<meta name="description" content="How EwokOS, KUDA and Kudacc brought CUDA-source compute to the Apple M4's AGX Apple9 GPU: 70 kernels, dynamic shader registration, and a 7.2x decode optimization campaign with bit-exact token ids.">
+<link rel="icon" type="image/png" sizes="64x64" href="images/ewokos-icon-64.png">
+<link rel="icon" type="image/png" sizes="180x180" href="images/ewokos-icon-180.png">
+<link rel="apple-touch-icon" href="images/ewokos-icon-180.png">
+<script>
+/* Same per-load asset stamp as index.html: GitHub Pages' 10-minute cache
+   would otherwise replay old data.js/site.js/site.css after a deploy. */
+(function () {
+  var v = Date.now();
+  document.write(
+    '<link rel="stylesheet" href="site.css?v=' + v + '">' +
+    '<link rel="stylesheet" href="kuda-amd.css?v=' + v + '">' +
+    '<link rel="stylesheet" href="kuda-m4.css?v=' + v + '">' +
+    '<script src="data.js?v=' + v + '"><\/script>' +
+    '<script src="site.js?v=' + v + '"><\/script>'
+  );
+})();
+</script>
+</head>
+<body id="top">
+<a class="skip" href="#article">Skip to article</a>
+<nav class="site-nav" aria-label="Main">
+  <div class="navin" id="nav">
+    <noscript><a class="brand" href="index.html"><img class="brand-icon" src="images/ewokos-icon-64.png" alt="EwokOS mascot">EWOK<em>OS</em></a></noscript>
+  </div>
+</nav>
+<header class="srcbar"><div class="srcin" id="srcbar"></div></header>
+<script>initSite(window.KUDA_MAP, "updates");</script>
+
+<main id="article">
+<article>
+  <header class="hero">
+    <div class="byline"><span>EwokOS · KUDA</span><time datetime="2026-12-30">December 30, 2026</time></div>
+    <div class="overview">
+      <div>
+        <h1>
+          <span>No Metal. No macOS.</span>
+          <span>CUDA-compatible compute</span>
+          <em>on Apple’s own GPU.</em>
+        </h1>
+        <p>The sixth Kudacc backend is <strong>board-verified</strong>: 70 kernels compiled from CUDA source run on the M4’s AGX Apple9 GPU under EwokOS, lifting synthetic llama decode from 28.19 to <strong class="speed">204–206 tokens per second</strong> — <strong>7.2×, with greedy token ids bit-exact at every optimization step.</strong></p>
+      </div>
+
+      <figure class="layers" aria-label="Mac mini M4 and decode speed before and after the optimization campaign">
+        <img src="images/macmini-m4.png" width="480" height="270" alt="Apple Mac mini (M4)">
+        <figcaption>
+          <span>baseline <b>28.2 /s</b></span>
+          <span>optimized <b>204–206 /s</b></span>
+        </figcaption>
+      </figure>
+    </div>
+    <div class="specs">
+      <span>Apple Mac mini (M4, Mac16,10) · AGX Apple9 · 10-core GPU · 16 GiB</span>
+      <span>Synthetic llama decode shape · split-K 4-bit GEMV</span>
+    </div>
+  </header>
+
+  <div class="reading">
+    <nav class="contents" aria-label="Article contents">
+      <h2>In this article</h2>
+      <ol>
+        <li><a href="#numbers">The 7.2× ladder</a></li>
+        <li><a href="#subset">The Apple9 subset</a></li>
+        <li><a href="#transport">Dynamic shaders on g2dd</a></li>
+        <li><a href="#method">How every win was proven</a></li>
+        <li><a href="#compiler">The sixth backend</a></li>
+        <li><a href="#conclusion">What this settles</a></li>
+      </ol>
+      <a href="#reproduce">Reproduce the results</a>
+    </nav>
+
+    <div class="story">
+      <p>The AMD story proved the CUDA-compatible chain could leave NVIDIA for a PC GPU. The Apple question is harder in a different direction: Apple publishes no compute driver interface, ships no CUDA path, and its GPU is normally reachable only through Metal on macOS.</p>
+      <p>EwokOS now boots on the Mac mini M4 — UEFI → ANS2 NVMe → ext3 rootfs — and runs the same chain there: one <code>.cu</code> source, compiled by the in-house Kudacc into an AGX image, loaded by the in-house KUDA runtime, dispatched to the Apple9 GPU by the same <code>g2dd</code> daemon that already drives the desktop. <strong>No Metal, no macOS, no vendor compute stack anywhere in the path.</strong></p>
+      <p class="callout">Seven boards, six backends — and the newest one is the chip Apple never offered a CUDA path to.</p>
+
+      <section id="numbers">
+        <h2><span>01</span> The 7.2× ladder, one rung at a time</h2>
+        <p>The starting point was honest but slow: the shared-ops kernels ran one thread per row, with serial one-thread reductions — 28.19 tokens per second on the synthetic decode shape. Every rung below was ABBA-measured on the physical board, and every rung had to emit <strong>byte-identical greedy token ids</strong> before it counted:</p>
+        <figure class="chart">
+          <figcaption>Decode · tg127 tokens per second</figcaption>
+          <dl>
+            <div><dt>28.2</dt><dd><span style="--rate: 28"></span>baseline</dd></div>
+            <div><dt>98.6</dt><dd><span style="--rate: 99"></span>+ split-K GEMV</dd></div>
+            <div><dt>112.5</dt><dd><span style="--rate: 112"></span>+ split rmsnorm</dd></div>
+            <div><dt>190.2</dt><dd><span style="--rate: 190"></span>+ parallel residual add</dd></div>
+            <div class="best"><dt>204–206</dt><dd><span style="--rate: 205"></span>+ split softmax</dd></div>
+          </dl>
+        </figure>
+        <ul class="metrics">
+          <li><b>7.2×</b>28.19 → 204.18 / 205.96 tok/s tg127, two back-to-back runs of the final clean build</li>
+          <li><b>218</b>pp128 prefill tok/s (215.8 / 218.2), same build</li>
+          <li><b>0 <small>id diffs</small></b>96 greedy token ids bit-exact at every step; kuda_vec_add suite PASS</li>
+        </ul>
+        <p>The single biggest win after split-K was not a new algorithm — it was deleting a serialization. The fused <code>add_rmsnorm</code> body did its reduction on thread 0, eight times per token, hiding <strong>~3.2 ms per token</strong> that batched kernel sweeps had attributed to “overhead.” Routing the residual add through parallel <code>vec_add</code> plus the split rmsnorm took decode from 112.55 to 190.20 tok/s — <strong>+69% from one dispatch-path change</strong>.</p>
+        <p>Scope, stated plainly: these numbers are the <strong>synthetic decode shape</strong> (E=1024, L=4, FF=4096, V=4096, CTX=256), not a real 1B model — the on-board 1B run is still pending, so the M4’s 204–206 and Strix Halo’s 247.3 tok/s on Llama-3.2-1B are <strong>not directly comparable</strong>. What is proven is the full path: compile, load, dispatch, decode, bit-exact output.</p>
+      </section>
+
+      <section id="subset">
+        <h2><span>02</span> Writing for the subset Apple actually exposes</h2>
+        <p>The Apple9 compute path accepts <strong>no shared memory, no warp shuffle, no barriers</strong>. Kernels get SSBO pointers, atomics and grid-stride loops — and nothing else. Every kernel in this campaign is designed around that constraint: split-K GEMV reduces partials through a fixed-order serial reduce kernel so the sums stay bit-identical; softmax splits into parallel exp precompute plus an ascending-order serial sum, again bit-identical.</p>
+        <p>The compiler is honest about the boundary. Of the 87 shared-ops kernels, <strong>70 make it into <code>ops.m4</code></strong> (915,258 bytes); each of the 17 omissions carries an explicit reason:</p>
+        <table>
+          <caption>Why 17 kernels stay out — no silent emulation</caption>
+          <thead>
+            <tr><th scope="col">Reason</th><th scope="col">Kernels</th><th scope="col">Count</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Shared memory</th><td>attention_decode variants, rms_rope_qk, route_topk, …</td><td>10</td></tr>
+            <tr><th scope="row">Warp shuffle</th><td>q5k_gemv, gemv_f32_gelu</td><td>2</td></tr>
+            <tr><th scope="row">Unsupported NIR shapes</th><td>fence_probe, iq1m_gemv, ssm_conv_silu</td><td>3</td></tr>
+            <tr><th scope="row">Resource caps</th><td>launch blob &gt; 256 B slot; 9 resources vs 8-slot window</td><td>2</td></tr>
+          </tbody>
+        </table>
+        <p>The remaining headroom is structural, not effort: the measured <code>vec_add</code> streaming wall is 35–54 GB/s while the quantized GEMV kernels run at ~15–17 GB/s effective weight bandwidth. Without shared memory or shuffle, per-thread scalar accumulation and global-atomic partials are the only legal tools — both levers that could close the gap were measured and falsified (§04). <strong>Within this subset, 204–206 tok/s is the measured optimum.</strong></p>
+      </section>
+
+      <section id="transport">
+        <h2><span>03</span> Shaders registered at runtime, jobs chained by the hundred</h2>
+        <p>Like Strix Halo, the M4 KUDA BSP does not own the GPU — it rides <code>g2dd</code>, which holds the AGX submission queue from boot. What’s new is that compute shaders are <strong>registered at runtime, not baked into a fixed table</strong>: on first use, each kernel is validated and installed into a dynamic AGX slot through a <code>KLLM_REGISTER</code> verb, deduplicated by content hash, into a 2 MiB dynamic code region.</p>
+        <p>Submission is where the decode path lives or dies. <code>kuLaunchKernel</code> appends jobs to a per-context batch; the queue flushes as a single submit carrying up to <strong>195 chained jobs</strong> in one firmware Work. The measured contrast:</p>
+        <ul class="metrics">
+          <li><b>~1.4 <small>ms</small></b>per-launch submit round trip, one job at a time</li>
+          <li><b>~6.3 <small>µs</small></b>marginal cost per job inside a batched Work</li>
+          <li><b>~123</b>kernel launches per token (12,778 / 104 tokens), batched into roughly one round trip</li>
+        </ul>
+        <p class="callout">At ~123 launches per token, per-job submission would cost more than the token itself. Batching is what makes the decode path usable at all.</p>
+      </section>
+
+      <section id="method">
+        <h2><span>04</span> Every win proven, every dead end measured</h2>
+        <p>The campaign discipline: <strong>A(baseline) B(opt) B(opt) A(baseline)</strong> in one boot, so drift cannot masquerade as a win; the 96-id greedy sequence must be byte-identical between A and B; md5 gates after every deploy and every reboot, because a stale binary invalidates a whole session. Toggling any optimization off reproduces its baseline throughput <em>and</em> the same ids.</p>
+        <p>Just as important are the levers that were tried, measured and rejected — recorded so nobody retries them without new evidence:</p>
+        <table>
+          <caption>Measured-and-rejected levers</caption>
+          <thead>
+            <tr><th scope="col">Lever</th><th scope="col">Result</th><th scope="col">Verdict</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Finer split-K chunks</th><td>Neutral at the real FF=4096 shape; the probe “win” was last-chunk remainder imbalance</td><td>reverted, md5-identical</td></tr>
+            <tr><th scope="row">2-row GEMV, x-reuse (two variants)</th><td>Both regress at real shapes — falsifies the x-traffic hypothesis; GEMV is thread-count / latency-hiding bound</td><td>reverted</td></tr>
+            <tr><th scope="row">Prompt-lookup speculative decode</th><td>0 drafts on this workload</td><td>neutral, opt-in only</td></tr>
+          </tbody>
+        </table>
+        <p class="callout">Probe shapes can lie. Always re-measure at the deployed shape — and close the kernel-sum vs end-to-end gap before believing a roofline.</p>
+      </section>
+
+      <section id="compiler">
+        <h2><span>05</span> The sixth backend: same front end, Apple’s machine code</h2>
+        <p><code>kudacc --target apple.m4</code> consumes the same kmeta sidecar as every other target, compiles each kernel through the shared <code>pglcompiler</code> front end plus the vendored Apple9 <code>agxcompiler</code> engine, and packs an <code>m4k</code> image — magic <code>KAGX</code>, carried in the <code>KFAT</code> container as kind 6 / arch 1100, selected by libkuda at load time. It is a <strong>standalone target</strong>: <code>--target all</code> never pulls an M4 image into the default pack by accident.</p>
+        <p>The M4 shares the V3D scalar portable macro set — the same “no shuffle, no <code>__shared__</code>” gating — plus <code>KUDACC_M4</code> for target-specific bodies. That is the retargetable-compiler claim made concrete: the CUDA source, the front end, the mid-end and the container are shared; only the last translation step knows it is talking to Apple silicon.</p>
+        <p>And the same split holds on the graphics side: the desktop’s 3D path and the compute path are separate routes through the same AGX driver — this article’s numbers are the compute path, device-verified end to end.</p>
+      </section>
+
+      <section id="conclusion">
+        <h2><span>06</span> What this settles</h2>
+        <p>The static projections are gone. The per-launch round-trip cost is amortized by batching (~6.3 µs/job); the dominant gap was serial reduction inside kernels, not the launch transport; and the decode path now runs at the practical optimum of the Apple9 compute subset, with correctness pinned by bit-exact ids at every step.</p>
+        <ul class="metrics">
+          <li><b>70</b>kernels in ops.m4, 17 honest omissions</li>
+          <li><b>7.2×</b>decode, ABBA-verified on the physical board</li>
+          <li><b>6 <small>backends</small></b>nv · qc · v3d · rv · amdgpu · m4 — seven boards, one CUDA source</li>
+        </ul>
+        <p>The AMD board showed the moat was software layers, not silicon. The M4 extends the claim to the hardest vendor of all: a company that publishes no compute driver interface and intends its GPU to be reached only through its own stack. The docs that exist are public, the formats that matter can be learned, and the translation step — the one vendors keep to themselves — is once again replaceable by a project willing to do the work.</p>
+        <p class="closing">Next on this board: a real 1B-model run, and compiler-level subset expansion for the structural 2× that kernel tuning cannot reach. The ladder so far — <strong>28.19 → 98.58 → 190.20 → 204–206</strong> — was climbed without changing a single token of output.</p>
+      </section>
+
+      <section class="appendix" id="reproduce">
+        <h2>Appendix · For those who want to reproduce it</h2>
+        <p>The complete build, deploy and measurement flow is in the repo at <a href="https://github.com/MisaZhu/ewokos">github.com/MisaZhu/ewokos</a>, under <a href="https://github.com/MisaZhu/ewokos/blob/master/docs/benchmark/apple-m4-kuda-step-by-step.md"><code>docs/benchmark/apple-m4-kuda-step-by-step.md</code></a>. Core steps: build <code>ops.m4</code> (expect “70 kernels (17 omitted), 915258 bytes”) and the <code>llm</code> stack; deploy and md5-gate every binary; run <code>kuda_vec_add</code> to PASS; gate the 96 greedy ids with <code>--gen-ids</code>; then <code>--bench --pp 128 --tg 128 --cubin</code> twice back-to-back. Do not quote <code>--prof</code> runs as the headline number, and re-measure any probe at the real deployed shape.</p>
+      </section>
+
+      <div class="repository">
+        <span>Code · Drivers · Compiler · Benchmarks</span>
+        <a href="https://github.com/MisaZhu/ewokos">github.com/MisaZhu/ewokos</a>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <span>EwokOS · KUDA · Kudacc</span>
+    <a href="index.html#/updates">← All updates</a>
+    <a href="#top">Back to top ↑</a>
+    <span>Apple M4 / AGX Apple9</span>
+  </footer>
+</article>
+</main>
+</body>
+</html>

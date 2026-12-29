@@ -542,7 +542,7 @@
             '<div class="val' + (b.kudacc.supported ? "" : " off") + '">' + dot(b.kudacc.supported) + esc(b.kudacc.text) + '</div></div>' +
           '<div class="layer"><div class="lbl">MEASURED</div>' +
             '<div class="measured">' + esc(b.measured) + '</div>' +
-            (b.article ? '<a class="article-link" href="' + esc(site.href(b.article)) + '">Read the AMD benchmarks →</a>' : '') +
+            (b.article ? '<a class="article-link" href="' + esc(site.href(b.article)) + '">' + esc(b.articleLabel || "Read the benchmarks →") + '</a>' : '') +
           '</div>' +
         '</article>'
       ));

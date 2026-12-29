@@ -1,0 +1,18 @@
+/* M4 article deltas on top of the shared long-form reader (kuda-amd.css). */
+
+/* Hero photo instead of the AMD layers SVG: keep it contained, no intro swap. */
+.layers img { max-height: 270px; object-fit: contain; }
+
+/* Ladder chart: bars scale to 206 tok/s and the right column is a text label. */
+.chart dl div { grid-template-columns: 9ch 1fr; }
+.chart dd { grid-template-columns: 1fr auto; }
+.chart dd span { min-width: 0; }
+.chart span::before { width: calc(100% * var(--rate) / 206); }
+
+@media (max-width: 690px) {
+  /* Column labels for this article's tables in the stacked card layout. */
+  #subset td:nth-child(2)::before { content: "Kernels" / ""; }
+  #subset td:last-child::before { content: "Count" / ""; }
+  #method td:nth-child(2)::before { content: "Result" / ""; }
+  #method td:last-child::before { content: "Verdict" / ""; }
+}

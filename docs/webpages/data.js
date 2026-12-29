@@ -77,6 +77,15 @@ window.KUDA_MAP = {
        Dates use YYYY-MM or YYYY-MM-DD. The preview image is optional. */
     items: [
       {
+        id: "kuda-m4",
+        href: "kuda-m4.html",
+        date: "2026-12-30",
+        name: "KUDA on Apple M4",
+        title: "No Metal. No macOS. CUDA-compatible compute on Apple's own GPU.",
+        summary: "The sixth kudacc backend is board-verified: 70 kernels run on the M4's AGX Apple9 GPU, lifting synthetic llama decode from 28.19 to 204–206 tokens per second (7.2×) with bit-exact token ids at every step.",
+        image: "images/macmini-m4.png"
+      },
+      {
         id: "kuda-amd",
         href: "kuda-amd.html",
         date: "2026-12",
@@ -270,7 +279,8 @@ window.KUDA_MAP = {
       kuda:   { supported: true, text: "BSP: gfx1151 compute channel" },
       kudacc: { supported: true, text: "backend amdgpu -> ops.gfx1151" },
       measured: "Llama-3.2-1B Q4_K_M 247.3 tok/s decode (1.12× AMD's 220, 1.01× llama.cpp Vulkan 244.8), prefill ~4.0k tok/s; kuda_op_check all PASS; device-resident SGLang HTTP serving.",
-      article: "kuda-amd"
+      article: "kuda-amd",
+      articleLabel: "Read the AMD benchmarks →"
     },
     {
       name: "Apple Mac mini (M4)",
@@ -279,7 +289,9 @@ window.KUDA_MAP = {
       image: "images/macmini-m4.png",
       kuda:   { supported: true, text: "BSP: AGX dynamic shader registration on the g2dd transport" },
       kudacc: { supported: true, text: "backend m4 -> ops.m4 (KAGX, 70 kernels)" },
-      measured: "Synthetic llama decode tg127 204-206 tok/s (7.2x the 28.2 baseline), pp128 216-218; greedy ids bit-exact, kuda_vec_add suite PASS."
+      measured: "Synthetic llama decode tg127 204-206 tok/s (7.2x the 28.2 baseline), pp128 216-218; greedy ids bit-exact, kuda_vec_add suite PASS.",
+      article: "kuda-m4",
+      articleLabel: "Read the M4 benchmarks →"
     }
   ],
 
