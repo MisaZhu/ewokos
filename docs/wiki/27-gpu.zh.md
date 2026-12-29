@@ -246,8 +246,10 @@ M4 移植是第六个 GPU 家族，也是第二个计算路径**不独占 GPU** 
   不可信的客户端 blob（magic、`cmd_bytes` ≤ 1 MB、DMA 窗口边界、偏移/尺寸/对齐、
   `code_entry`、local size ≤ 1024、NUL 结尾的名字），再交给
   `agx_shader_register`。该表只有 **64** 个动态槽位（`AGX_DYN_SHADER_MAX`），
-  没有去重也没有注销动词，所以长期运行的 `g2dd` 若持续注册不同 kernel，最终
-  会返回 `LAUNCH_OUT_OF_RESOURCES`。
+  注册按内容哈希去重（FNV-1a 覆盖名字 + main + launch + ABI 字段，与 BSP
+  bench 缓存同一套做法），重复的客户端进程复用槽位而不再泄漏。仍没有注销
+  动词：一次 `g2dd` 生命周期内 **64 个不同 kernel** 仍是硬上限，超出会返回
+  `LAUNCH_OUT_OF_RESOURCES`。
 - **计算子集。** Apple9 计算子集拒绝 `__shared__` 与 warp shuffle，并把动态
   launch 槽限制在 256 字节（`82 + 24 × resources`，即最多 7 个 package
   resource）。子集之外的 kernel 会**带明确原因被省略**——绝不静默错编。

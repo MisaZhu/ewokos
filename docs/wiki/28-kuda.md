@@ -506,10 +506,11 @@ table**.
   grid-stride bodies. `rows_per_group` kernels are sized from their ROWS
   parameter instead. This makes a caller's wave64-tuned launch *safe*, but
   not necessarily *efficient* — see §31.7.
-- **No fixed shader-table limit is enforced.** The dynamic table holds 64
-  slots (`AGX_DYN_SHADER_MAX`) with no content or name dedup and no
-  unregister verb, so repeated registration of distinct kernels in one
-  `g2dd` lifetime eventually returns `LAUNCH_OUT_OF_RESOURCES`.
+- **Shader-table cap: 64 distinct kernels per daemon lifetime.** The dynamic
+  table holds 64 slots (`AGX_DYN_SHADER_MAX`); identical re-registrations are
+  deduplicated by content hash, but there is no unregister verb, so
+  registering more than 64 distinct kernels in one `g2dd` lifetime eventually
+  returns `LAUNCH_OUT_OF_RESOURCES`.
 - **Fully synchronous, one job per round trip.** `hdr.count = 1`: each
   `kuLaunchKernel` packs one header, one job and its params into the context
   command buffer and does one blocking `g2d_kllm_submit`. Streams, events and

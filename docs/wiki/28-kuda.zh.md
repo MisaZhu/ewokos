@@ -441,10 +441,10 @@ AGX 提交队列。新东西在于计算着色器是**运行时注册**的，而
   使 grid-stride 体里 `gridDim × blockDim` 仍等于总线程数。
   `rows_per_group` 类 kernel 改按其 ROWS 参数定尺寸。这让调用者按 wave64
   调好的发射**安全**，但未必**高效**——见 §31.7。
-- **没有强制的固定着色器表上限。** 动态表有 64 个槽位
-  （`AGX_DYN_SHADER_MAX`），无内容/名字去重，也没有 unregister verb，因此
-  在一次 `g2dd` 生命周期内反复注册不同 kernel 最终会返回
-  `LAUNCH_OUT_OF_RESOURCES`。
+- **着色器表上限：一次 daemon 生命周期 64 个不同 kernel。** 动态表有 64 个
+  槽位（`AGX_DYN_SHADER_MAX`）；完全相同的重复注册按内容哈希去重，但没有
+  unregister verb，因此在一次 `g2dd` 生命周期内注册超过 64 个不同 kernel
+  最终会返回 `LAUNCH_OUT_OF_RESOURCES`。
 - **完全同步，一次往返一个 job。** `hdr.count = 1`：每次
   `kuLaunchKernel` 把一个头、一个 job 及其参数打进上下文命令缓冲，然后做
   一次阻塞式 `g2d_kllm_submit`。流、事件与时间戳都是空操作；

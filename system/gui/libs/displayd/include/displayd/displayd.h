@@ -69,6 +69,17 @@ extern void fbdisplayd_set_dev_cmd(char* (*dev_cmd)(int from_pid, int argc, char
  * generic display control interface. Return 0 when handled, -1 otherwise. */
 extern void fbdisplayd_set_dev_cntl(int (*dev_cntl)(int cmd, proto_t* in, proto_t* out));
 
+/* Opt-in atomic page-flip. flip_begin() must make the back buffer safe to
+ * draw into (wait out any pending flip) and retarget get_info() at it;
+ * libfbdisplayd then re-reads the fbinfo snapshot and pushes a FULL frame
+ * (dirty rects cannot be honoured: the back buffer holds the frame from two
+ * flips ago). flip_commit() presents the back buffer atomically (hardware
+ * page-flip at vblank) and is only called when the push wrote pixels.
+ * flip_begin returning non-zero keeps the legacy single-buffer push for
+ * that frame. Separate registration for the same reason as
+ * fbdisplayd_set_flush_rect(). NULL hooks = legacy behaviour. */
+extern void fbdisplayd_set_page_flip(int (*flip_begin)(void), void (*flip_commit)(void));
+
 /* Cap physical scan-out pushes to the panel refresh period (microseconds,
    0 = unthrottled). Drivers that discovered the actual timing (EDID/DCP)
    call this once; the gate coalesces/delays pushes inside do_flush so the

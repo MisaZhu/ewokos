@@ -385,6 +385,27 @@ uint32_t fbdisplayd_rotate_to(const disp_info_t* fbinfo, const graph_t* g, int r
 static uint32_t (*_flush_rect)(const disp_info_t*, const graph_t*, const grect_t*) = NULL;
 static char* (*_dev_cmd)(int from_pid, int argc, char** argv) = NULL;
 static int (*_dev_cntl)(int cmd, proto_t* in, proto_t* out) = NULL;
+static int (*_flip_begin)(void) = NULL;
+static void (*_flip_commit)(void) = NULL;
+
+void fbdisplayd_set_page_flip(int (*flip_begin)(void), void (*flip_commit)(void)) {
+    _flip_begin = flip_begin;
+    _flip_commit = flip_commit;
+}
+
+/*retarget the push at the driver's back buffer. the fbinfo snapshot must
+  be re-read because get_info() now describes the other buffer (pointer
+  and phy_base both moved). returns 1 when the frame must end with a
+  flip commit, 0 for the legacy single-buffer push. */
+static void disp_get_info(void);
+static int flip_begin(void) {
+    if(_flip_begin == NULL || _flip_commit == NULL)
+        return 0;
+    if(_flip_begin() != 0)
+        return 0;
+    disp_get_info();
+    return 1;
+}
 
 void fbdisplayd_set_flush_rect(uint32_t (*flush_rect)(const disp_info_t* fbinfo,
         const graph_t* g, const grect_t* r)) {
@@ -1001,13 +1022,18 @@ static int32_t do_flush(disp_shm_t* shm) {
        onscreen frame rate stays capped even if clients/compositor run
        faster (busy is already set, so async cursor flushes coalesce) */
     presentation_gate();
+    /* page-flip drivers: draw into the off-screen back buffer, then flip.
+       a flipped push is always full-frame - the back buffer holds the
+       frame from two flips ago, so dirty rects would leave stale pixels
+       everywhere outside the damage. */
+    int flipped = flip_begin();
     int32_t res = -1;
     /*dirty-rect flushing: rotate 0 needs the driver's rect hook or the
       g2d physical-blit path (small rects on a hook-less gpu board must
       not cost a full-frame push); a rotated panel is handled in-library,
       but only when it uses the generic fbdisplayd_rotate_to (so the rect
       rotate matches its full-frame model).*/
-    int dirty_ok = (num > 0) && !is_zoomed();
+    int dirty_ok = (num > 0) && !is_zoomed() && !flipped;
     if(dirty_ok) {
         if(_rotate == G_ROTATE_0)
             dirty_ok = (_flush_rect != NULL || g2d_rect_capable());
@@ -1019,6 +1045,8 @@ static int32_t do_flush(disp_shm_t* shm) {
         res = flush_dirty(shm, rects, num);
     if(res < 0)
         res = flush(&_fbinfo, shm, _rotate);
+    if(flipped && res > 0)
+        _flip_commit();
     ctrl->busy = 0;
     return res;
 }
@@ -1050,7 +1078,10 @@ int fbdisplayd_refresh(void) {
     display_ctrl_t* ctrl = _cur_shm->ctrl;
     ctrl->dirty_num = 0;
     ctrl->busy = 1;
+    int flipped = flip_begin();
     uint32_t res = flush(&_fbinfo, _cur_shm, _rotate);
+    if(flipped && res > 0)
+        _flip_commit();
     ctrl->busy = 0;
     return res > 0 ? 0 : -1;
 }

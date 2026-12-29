@@ -253,8 +253,11 @@ rides the daemon's transport instead of re-initializing the silicon.
   untrusted client blob (magic, `cmd_bytes` ≤ 1 MB, DMA window bounds,
   offsets/sizes/alignment, `code_entry`, local size ≤ 1024, NUL-terminated name)
   before it reaches `agx_shader_register`. The table holds **64** dynamic slots
-  (`AGX_DYN_SHADER_MAX`) with no dedup and no unregister verb, so a long-lived
-  `g2dd` that keeps re-registering distinct kernels eventually returns
+  (`AGX_DYN_SHADER_MAX`); registrations are deduplicated by content hash
+  (FNV-1a over name + main + launch + ABI fields, the same idiom as the BSP
+  bench cache), so repeated client processes reuse slots instead of leaking
+  them. There is still no unregister verb: 64 *distinct* kernels per `g2dd`
+  lifetime remain the hard cap, and exceeding it returns
   `LAUNCH_OUT_OF_RESOURCES`.
 - **Compute subset.** The Apple9 compute subset declines `__shared__` and warp
   shuffle, and caps the dynamic launch slot at 256 bytes (`82 + 24 × resources`,
