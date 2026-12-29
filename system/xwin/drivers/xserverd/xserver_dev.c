@@ -151,6 +151,18 @@ static int x_set_top(x_t* x, const char* name, proto_t* out) {
     xwin_t* win = x_get_win_by_name(x, name);
     PF->clear(out)->addi(out, -1);
     if(win != NULL) {
+        if(win->xinfo != NULL && !win->xinfo->visible) {
+            /*the app is minimized (hidden but alive): a dock click restores
+              it. Push VISIBLE=1 directly instead of show_win - that helper
+              also flips the XIM session state, which belongs to the input
+              method window alone. The client's set_visible(true) repaints
+              and asks for focus itself.*/
+            xevent_t e;
+            e.type = XEVT_WIN;
+            e.value.window.event = XEVT_WIN_VISIBLE;
+            e.value.window.v0 = 1;
+            x_push_event(x, win, &e);
+        }
         xwin_top(x, win);
         PF->clear(out)->addi(out, 0);
     }

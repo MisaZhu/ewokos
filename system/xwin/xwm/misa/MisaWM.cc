@@ -268,14 +268,14 @@ void MisaWM::ensureFrost(graph_t* desktop_g, xinfo_t* info) {
 			changed |= decontam(backdropSharp, frostCache, desktop_g, info, 0, fh-wd, fw, wd, tint);    //bottom
 		changed |= decontam(backdropSharp, frostCache, desktop_g, info, 0, wd, wd, fhM-2*wd, tint);      //left
 		changed |= decontam(backdropSharp, frostCache, desktop_g, info, fw-wd, wd, wd, fhM-2*wd, tint);  //right
-		/*title band: refresh everywhere except under the opaque paint (the two
+		/*title band: refresh everywhere except under the opaque paint (the three
 		  buttons and the centred title text), which would otherwise be read
 		  back as backdrop and ghost into the glass*/
 		gsize_t sz;
 		font_text_size(info->title, font, xwm.theme.fontSize, (uint32_t*)&sz.w, (uint32_t*)&sz.h);
 		int tx = (fw - (int)sz.w)/2;
 		int strip = (th - (int)sz.h)/2;
-		int bx = wd + 2*th; //right edge of the max button
+		int bx = wd + 3*th; //right edge of the max button (close, min, max)
 		int right_tx = fw - (tx + (int)sz.w);
 		/*with frame_blur=0 the "frost" is the sharp backdrop itself; compare
 		  the display against our tint over the existing sharp pixels and
@@ -627,9 +627,25 @@ void MisaWM::getClose(xinfo_t* info, grect_t* rect) {
 	rect->h = xwm.theme.titleH;
 }
 
-void MisaWM::getMax(xinfo_t* info, grect_t* rect) {
+void MisaWM::getMin(xinfo_t* info, grect_t* rect) {
+	/*the traffic-light middle slot: between close and max. The draw dispatch
+	  gates draw_min on NO_RESIZE (like max) while get_frame_areas always asks
+	  for the min area, so drop the hit rect here for a non-resizable window -
+	  otherwise an invisible clickable band would sit where no button is drawn.*/
+	if(info->style & XWIN_STYLE_NO_RESIZE) {
+		memset(rect, 0, sizeof(grect_t));
+		return;
+	}
 	int frameW = (info->style & XWIN_STYLE_NO_FRAME) ? 0 : (int)xwm.theme.frameW;
 	rect->x = frameW + xwm.theme.titleH;
+	rect->y = frameW;
+	rect->w = xwm.theme.titleH;
+	rect->h = xwm.theme.titleH;
+}
+
+void MisaWM::getMax(xinfo_t* info, grect_t* rect) {
+	int frameW = (info->style & XWIN_STYLE_NO_FRAME) ? 0 : (int)xwm.theme.frameW;
+	rect->x = frameW + 2*xwm.theme.titleH;
 	rect->y = frameW;
 	rect->w = xwm.theme.titleH;
 	rect->h = xwm.theme.titleH;
@@ -642,7 +658,9 @@ void MisaWM::drawResize(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
 }
 
 void MisaWM::drawMin(graph_t* g, xinfo_t* info, grect_t* r, bool top) {
-	(void)g; (void)info; (void)r; (void)top;
+	(void)info; (void)top;
+	graph_fill_circle_3d(g, r->x+r->w/2, r->y+r->h/2, r->w/2-3, 1, 0xffddaa22,
+			xwm.pressed == XWM_PRESS_MIN);
 }
 
 void MisaWM::drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top) {

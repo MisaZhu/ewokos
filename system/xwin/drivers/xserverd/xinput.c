@@ -157,7 +157,7 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
             x->current.old_pos.y = x->cursor.cpos.y;
             x->current.drag_state = X_win_DRAG_RESIZE_LEFT;
         }
-        else if(pos == FRAME_R_MAX || pos == FRAME_R_CLOSE) {
+        else if(pos == FRAME_R_MAX || pos == FRAME_R_CLOSE || pos == FRAME_R_MIN) {
             /*hold the pointer until release so a lift outside the button
               still routes here and clears the pressed look*/
             x->current.mouse_grab = win;
@@ -294,6 +294,10 @@ static void mouse_xwin_handle(x_t* x, xwin_t* win, int pos, xevent_t* ev) {
             else if(pos == FRAME_R_MAX) {
                 ev->type = XEVT_WIN;
                 ev->value.window.event = XEVT_WIN_MAX;
+            }
+            else if(pos == FRAME_R_MIN) { //window minimize
+                ev->type = XEVT_WIN;
+                ev->value.window.event = XEVT_WIN_MIN;
             }
         }
         x->current.win_drag = NULL;

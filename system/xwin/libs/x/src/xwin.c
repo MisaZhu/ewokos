@@ -951,6 +951,12 @@ int xwin_event_handle(xwin_t* xwin, xevent_t* ev) {
     else if(ev->value.window.event == XEVT_WIN_VISIBLE) {
         xwin_set_visible(xwin, ev->value.window.v0 == 1);
     }
+    else if(ev->value.window.event == XEVT_WIN_MIN) {
+        /*title-bar minimize: hide the window. The update path re-homes the
+          server focus off a window that went invisible, and a dock click on
+          the still-running app shows it again (x_set_top pushes VISIBLE=1).*/
+        xwin_set_visible(xwin, false);
+    }
     else if(ev->value.window.event == XEVT_WIN_REPAINT) {
         xwin_repaint(xwin);
     }

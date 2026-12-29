@@ -89,6 +89,7 @@ protected:
 	void releaseWindow(ewokos_addr_t win);
 	void updateTheme(bool loadFromX);
 	void getMax(xinfo_t* info, grect_t* rect);
+	void getMin(xinfo_t* info, grect_t* rect);
 	void getClose(xinfo_t* info, grect_t* rect);
 
 	void drawMax(graph_t* g, xinfo_t* info, grect_t* r, bool top);

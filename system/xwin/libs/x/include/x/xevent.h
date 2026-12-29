@@ -37,6 +37,10 @@ enum {
 	  right, shrinking the width; the right edge stays anchored), v1 =
 	  bottom-edge travel. Appended last so existing event numbers stay put.*/
 	XEVT_WIN_RESIZE_LEFT,
+	/*title-bar minimize button clicked: the client hides the window
+	  (visible=false); a dock click on the running app shows it again.
+	  Appended last so existing event numbers stay put.*/
+	XEVT_WIN_MIN,
 };
 
 enum {
