@@ -196,15 +196,6 @@ static uint32_t usb_poll_locked(vdevice_t* dev, int fd, int from_pid,
    never fires */
 #define USB_WAKE_REASSERT_MS 30u
 
-/* enumeration / bring-up logging; per-report traffic stays silent */
-#define USB_LOG_ENABLE 1
-#if USB_LOG_ENABLE
-//#define slog(...) slog(__VA_ARGS__)
-#else
-static inline void usb_log_none(const char* fmt, ...) { (void)fmt; }
-//#define slog(...) usb_log_none(__VA_ARGS__)
-#endif
-
 /* an enumerated USB device (input device or hub) */
 typedef struct {
     bool present;
@@ -2308,19 +2299,6 @@ static bool usb_poll_inputs(vdevice_t* dev) {
                 in->tp_silence_fired = true;
             }
             continue;
-        }
-
-        {
-            static uint32_t input_report_logs;
-            if (input_report_logs < 16) {
-                slog("usbhostd: input report slot=%d type=%s dev=%d ep=%02x len=%d subs(k=%d t=%d m=%d)\n",
-                        i, hid_input_type_name(in->type), in->dev_idx,
-                        in->ep_addr, ret,
-                        hid_srv_count(HID_REPORT_ID_KEYBOARD),
-                        hid_srv_count(HID_REPORT_ID_TOUCH),
-                        hid_srv_count(HID_REPORT_ID_MOUSE));
-                input_report_logs++;
-            }
         }
 
         if (in->type == HID_INPUT_KEYBOARD) {
