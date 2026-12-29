@@ -207,7 +207,7 @@ window.KUDA_MAP = {
     title: "One CUDA source, seven real boards",
     lines: [
       "kuda is the driver-level runtime that already covers seven boards.",
-      "kudacc is the vendor-independent, retargetable compiler whose six backends cover all seven of them — the M4 compute path is host-validated, not yet board-measured."
+      "kudacc is the vendor-independent, retargetable compiler whose six backends cover all seven of them — the M4 compute path is now device-verified on the real AGX GPU."
     ],
     legend: { yes: "supported", no: "not applicable / outside this layer" }
   },
@@ -279,7 +279,7 @@ window.KUDA_MAP = {
       image: "images/macmini-m4.png",
       kuda:   { supported: true, text: "BSP: AGX dynamic shader registration on the g2dd transport" },
       kudacc: { supported: true, text: "backend m4 -> ops.m4 (KAGX, 57 kernels)" },
-      measured: "Board port verified (UEFI -> ANS2 NVMe ext3 rootfs, 10-core SMP, 5120x2160@60 HiDPI desktop, AGX 2D/3D plus the 8 baseline kllm compute shaders, BCM4388 Wi-Fi/BT, DWC3 USB host, audio, H.264/HEVC/VP9 decode). The kudacc path on top is in-tree and host-validated only: the 57-kernel ops.m4 builds and passes the loader contract (17 kernels omitted, each with a reason), but kllm's shared-ops path finds just 22 of the 125 kernels it looks up, so no fused fast paths. No LLM decode measured on board; static projection ~45-75 tok/s for Llama-3.2-1B Q4_K_M (Strix Halo measures 247.3). Remaining on the port: ANE, multi-display / DP MST, physical hotplug checks."
+      measured: "Board port verified (UEFI -> ANS2 NVMe ext3 rootfs, 10-core SMP, 5120x2160@60 HiDPI desktop, AGX 2D/3D, BCM4388 Wi-Fi/BT, DWC3 USB host, audio, H.264/HEVC/VP9 decode). The kuda/kudacc compute path is device-verified on the real AGX GPU: the full kuda_vec_add suite PASS (66 functional checks — vec_add, eltwise, rope, gelu, q4_k/q6_k/q5_k GEMV, scale_f32, q8_0/q4_0, silu_mul, rope_qk), including a run after the llm bench in the same g2dd lifetime on the 2 MiB code-region build (24 unique kernels registered, clean slog), with content-hash shader dedup in g2dd across runs. LLM decode measured on the real AGX GPU (llm --bench, synthetic llama E=1024 L=4 KV=4 HD=64 FF=4096 V=4096 CTX=256, ops.m4) after client-side deferred launch batching (up to 195 launches per AGX firmware submit) and the AGX binding-3 params-page collision fix: pp16 85.4-86.8 tok/s, tg126 29.7-30.2 tok/s across repeat runs (vs 29.8/16.5 with per-launch sync), L=1 tiny model pp8 ~200-210 tok/s, tg7 ~151-171 tok/s, greedy token ids deterministic across reboot, short-context decode 68.6-68.8 tok/s at 48.2 launches/token. AGX dynamic code region enlarged 1->2 MiB (57-kernel ops.m4 set ~806 KiB) and entry blocks [0x340,0x7f80) reserved from dynamic main/launch allocation so vk_g3d + llm + suite kernels coexist (previously 701 at dyn=18). Earlier per-launch-sync measurements: vec_add n=1M up to 21.5 GB/s, q4k_gemv N=14336 K=4096 2.48 ms (13.3 GB/s weights), memcpy 4MB HtoD up to 27.8 GB/s; under batching, event-timed per-launch perf in the suite reads 0.000 ms (all work completes at flush). Real 1B-model decode pending a donor board (Strix Halo measures 247.3 tok/s on Llama-3.2-1B Q4_K_M). Remaining on the port: ANE, multi-display / DP MST, physical hotplug checks."
     }
   ],
 

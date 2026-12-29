@@ -67,7 +67,9 @@ static int write_png(const char* path, const graph_t* g) {
 }
 
 int main(int argc, char** argv) {
-    const char* path = (argc > 1 && argv[1][0] != 0) ? argv[1] : "fbshot.png";
+    /* Default to tmpfs so a bare invocation never drops a PNG onto the
+       persistent rootfs (NVMe); an explicit path argument still wins. */
+    const char* path = (argc > 1 && argv[1][0] != 0) ? argv[1] : "/tmp/fbshot.png";
 
     display_t disp;
     if(displayman_open("/dev/displayman", 0, &disp) != 0) {

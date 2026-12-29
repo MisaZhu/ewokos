@@ -144,13 +144,6 @@ static int warm_inherited_socket(int sync_fd, int client_sock) {
          * under us and the first write fails EBADF. Instead signal the parent
          * by closing sync_fd (EOF: never send "ready") and let the caller
          * exit; the parent cleans the connection up. Record why it failed. */
-        int _dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-        if(_dfd >= 0) {
-            char _dbuf[80];
-            int _dl = snprintf(_dbuf, sizeof(_dbuf), "warm dup failed errno=%d\n", errno);
-            if(_dl > 0) { ssize_t _wr = write(_dfd, _dbuf, (size_t)_dl); (void)_wr; }
-            close(_dfd);
-        }
         return -1;
     }
 
@@ -974,26 +967,17 @@ static __attribute__((unused)) int read_fd_all(int fd, void* buf, size_t len) {
 }
 
 /*
- * Record a login-child setup failure to the persistent fail log. The shell /
+ * Record a login-child setup failure to the system log. The shell /
  * exec child runs become_login_process() after fork(); every failure there
  * (dup2 / setenv / setuid / exec) previously called exit() with ZERO logging.
  * A child that died before printing its prompt left the client with a live
  * transport but a blank terminal (the anyscp "connected, no prompt" symptom)
  * and no server-side trace. This makes each silent exit self-identifying:
- * pid + stage + errno land in /sshd_fail.log alongside the connection-stage
+ * pid + stage + errno are logged via slog alongside the connection-stage
  * failures, so the blank-terminal root cause is no longer a blind spot.
  */
 static void log_child_stage_fail(const char* stage) {
     int saved_errno = errno;
-    int dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if(dfd >= 0) {
-        char dbuf[160];
-        int dlen = snprintf(dbuf, sizeof(dbuf),
-                "login child(pid=%d) failed at %s: %s (errno=%d)\n",
-                (int)getpid(), stage, strerror(saved_errno), saved_errno);
-        if(dlen > 0) { ssize_t wr = write(dfd, dbuf, (size_t)dlen); (void)wr; }
-        close(dfd);
-    }
     slog("sshd: login child(pid=%d) failed at %s: errno=%d\n",
             (int)getpid(), stage, saved_errno);
     errno = saved_errno;
@@ -1305,26 +1289,6 @@ static int ssh_packet_receive(sshd_session_t* s, ssh_packet_t* packet) {
             return -1;
         packet_len = ssh_read_uint32(len_buf);
         if(packet_len > SSH_PACKET_LENGTH_MAX || packet_len < 5) {
-            /* DEBUG: the peer should never produce a 0-length SSH packet;
-             * dump the raw header bytes to find how the stream desyncs. */
-            int _dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-            if(_dfd >= 0) {
-                uint8_t peek[16];
-                ssize_t pn = read(s->socket, peek, sizeof(peek));
-                char _dbuf[192];
-                int _dl = snprintf(_dbuf, sizeof(_dbuf),
-                        "badlen: len=%u, lenbuf=%02x%02x%02x%02x, nxt(n=%zd)=%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x\n",
-                        packet_len, len_buf[0], len_buf[1], len_buf[2], len_buf[3],
-                        pn, peek[0], peek[1], peek[2], peek[3],
-                        pn > 4 ? peek[4] : 0, pn > 5 ? peek[5] : 0,
-                        pn > 6 ? peek[6] : 0, pn > 7 ? peek[7] : 0,
-                        pn > 8 ? peek[8] : 0, pn > 9 ? peek[9] : 0,
-                        pn > 10 ? peek[10] : 0, pn > 11 ? peek[11] : 0,
-                        pn > 12 ? peek[12] : 0, pn > 13 ? peek[13] : 0,
-                        pn > 14 ? peek[14] : 0, pn > 15 ? peek[15] : 0);
-                if(_dl > 0) { ssize_t _wr = write(_dfd, _dbuf, (size_t)_dl); (void)_wr; }
-                close(_dfd);
-            }
             sshd_set_error("invalid packet length: %u", packet_len);
             return -1;
         }
@@ -3108,17 +3072,6 @@ static int spawn_child_with_retry(sshd_session_t* s, const char* command, int is
      * The session is left with child_started == 0 unless a partial child
      * leaked, in which case it was SIGKILLed and reaped there. Try once more. */
     int rc = spawn_child_session(s, command, is_shell);
-    if(rc != 0) {
-        int _dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-        if(_dfd >= 0) {
-            char _dbuf[160];
-            int _dl = snprintf(_dbuf, sizeof(_dbuf),
-                    "spawn retry failed: %s\n",
-                    g_error[0] ? g_error : "unknown");
-            if(_dl > 0) { ssize_t _wr = write(_dfd, _dbuf, (size_t)_dl); (void)_wr; }
-            close(_dfd);
-        }
-    }
     return rc;
 }
 
@@ -3233,17 +3186,6 @@ static int handle_channel_request(sshd_session_t* s, const ssh_packet_t* packet)
         return 0;
 
 subsystem_fail:
-        {
-            int _dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-            if(_dfd >= 0) {
-                char _dbuf[160];
-                int _dl = snprintf(_dbuf, sizeof(_dbuf),
-                        "subsystem spawn failed: child_started=%d gerr=%s\n",
-                        s->child_started, g_error[0] ? g_error : "-");
-                if(_dl > 0) { ssize_t _wr = write(_dfd, _dbuf, (size_t)_dl); (void)_wr; }
-                close(_dfd);
-            }
-        }
         if(want_reply)
             return send_channel_status(s, SSH_MSG_CHANNEL_FAILURE);
         return 0;
@@ -4015,13 +3957,6 @@ static int serve_client(int sock, int sync_fd) {
 
     session = (sshd_session_t*)calloc(1, sizeof(*session));
     if(session == NULL) {
-        int _dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-        if(_dfd >= 0) {
-            char _dbuf[80];
-            int _dl = snprintf(_dbuf, sizeof(_dbuf), "FAIL calloc session errno=%d\n", errno);
-            if(_dl > 0) { ssize_t _wr = write(_dfd, _dbuf, (size_t)_dl); (void)_wr; }
-            close(_dfd);
-        }
         if(sync_fd >= 0)
             close(sync_fd);
         close(sock);
@@ -4029,14 +3964,6 @@ static int serve_client(int sock, int sync_fd) {
     }
 
     if(session_init(session, sock) < 0) {
-        int _dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-        if(_dfd >= 0) {
-            char _dbuf[80];
-            int _dl = snprintf(_dbuf, sizeof(_dbuf), "FAIL session_init errno=%d gerr=%s\n",
-                    errno, g_error[0] ? g_error : "-");
-            if(_dl > 0) { ssize_t _wr = write(_dfd, _dbuf, (size_t)_dl); (void)_wr; }
-            close(_dfd);
-        }
         if(sync_fd >= 0)
             close(sync_fd);
         close(sock);
@@ -4099,20 +4026,6 @@ out:
     if(ret < 0) {
         slog("sshd: client failed at %s: %s\n", fail_step ? fail_step : "-",
                 g_error[0] ? g_error : "session setup");
-        /* DEBUG: record failure reason to a readable file so the host can
-         * diagnose burst failures without serial access. */
-        int dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-        if(dfd >= 0) {
-            char dbuf[220];
-            int dlen = snprintf(dbuf, sizeof(dbuf), "client failed at %s: %s\n",
-                    fail_step ? fail_step : "-",
-                    g_error[0] ? g_error : "session setup");
-            if(dlen > 0) {
-                ssize_t wr = write(dfd, dbuf, (size_t)dlen);
-                (void)wr;
-            }
-            close(dfd);
-        }
     }
     if(sync_fd >= 0)
         close(sync_fd); /* phase 2 never sent: EOF releases the parent's close */
@@ -4229,14 +4142,6 @@ int main(int argc, char* argv[]) {
 
         int pid = fork();
         if(pid < 0) {
-            int _dfd = open("/sshd_fail.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
-            if(_dfd >= 0) {
-                char _dbuf[100];
-                int _dl = snprintf(_dbuf, sizeof(_dbuf), "LISTENER fork failed: %s\n",
-                        strerror(errno));
-                if(_dl > 0) { ssize_t _wr = write(_dfd, _dbuf, (size_t)_dl); (void)_wr; }
-                close(_dfd);
-            }
             if(sync_pipe[0] >= 0)
                 close(sync_pipe[0]);
             if(sync_pipe[1] >= 0)

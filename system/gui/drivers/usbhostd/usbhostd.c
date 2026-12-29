@@ -1460,8 +1460,6 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     }
     usb_dev_t* dev = &_devs[dev_idx];
     memset(dev, 0, sizeof(*dev));
-    slog("usbhostd: enumerate begin root=%d speed=%d parent=%d hub_port=%u\n",
-            root_port, speed, parent, hub_port);
 
     dev->hdev = bsp_usb_device_attach(root_port, speed,
             parent >= 0 ? _devs[parent].hdev : NULL, hub_port);
@@ -1469,11 +1467,16 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
         /* the bsp layer refuses or fails SET_ADDRESS here, and for a device
            behind a hub this used to be the one silent spot in the whole
            walk: the hub stays registered, the child is simply never seen
-           again, and "keyboard does nothing" arrives with no log at all */
-        slog("usbhostd: enumerate attach_failed root=%d speed=%d parent=%d hub_port=%u\n",
-                root_port, speed, parent, hub_port);
-        slog("usbhostd: enumerate attach_failed root=%d speed=%d parent=%d hub_port=%u\n",
-                root_port, speed, parent, hub_port);
+           again, and "keyboard does nothing" arrives with no log at all.
+           A permanently-failing port retries forever, so rate-limit this
+           failure to one line per window instead of flooding /dev/log. */
+        static uint64_t last_attach_fail_ms;
+        uint64_t now_ms = kernel_tic_ms(0);
+        if (now_ms - last_attach_fail_ms >= 5000u) {
+            last_attach_fail_ms = now_ms;
+            slog("usbhostd: enumerate attach_failed root=%d speed=%d parent=%d hub_port=%u\n",
+                    root_port, speed, parent, hub_port);
+        }
         return -1;
     }
     dev->present = true;
@@ -1487,7 +1490,6 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     memset(&dev_desc, 0, sizeof(dev_desc));
     if (usb_get_descriptor(dev->hdev, USB_REQTYPE_STD_IN,
             USB_DESC_DEVICE, 0, 0, &dev_desc, 8) < 8) {
-        slog("usbhostd: enumerate get_desc8_failed\n");
         slog("usbhostd: enumerate get_desc8_failed root=%d\n", root_port);
         usb_dev_remove(dev_idx);
         return -1;
@@ -1500,14 +1502,10 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     }
     if (usb_get_descriptor(dev->hdev, USB_REQTYPE_STD_IN,
             USB_DESC_DEVICE, 0, 0, &dev_desc, sizeof(dev_desc)) < (int)sizeof(dev_desc)) {
-        slog("usbhostd: enumerate get_device_desc_failed\n");
         slog("usbhostd: enumerate get_device_desc_failed root=%d\n", root_port);
         usb_dev_remove(dev_idx);
         return -1;
     }
-    slog("usbhostd: dev=%d vid=%04x pid=%04x class=%02x mps0=%u speed=%d depth=%u\n",
-            dev_idx, dev_desc.idVendor, dev_desc.idProduct,
-            dev_desc.bDeviceClass, dev_desc.bMaxPacketSize0, speed, depth);
     slog("usbhostd: dev=%d root=%d vid=%04x pid=%04x class=%02x speed=%d depth=%u\n",
             dev_idx, root_port, dev_desc.idVendor, dev_desc.idProduct,
             dev_desc.bDeviceClass, speed, depth);
@@ -2106,13 +2104,10 @@ static void usb_scan_root_ports(void) {
             int speed = bsp_usb_root_port_reset(p);
             if (speed < 0) {
                 slog("usbhostd: root port=%d reset_failed\n", p);
-                slog("usbhostd: root port=%d reset_failed\n", p);
                 usb_enum_failed();
                 continue;
             }
             slog("usbhostd: root port=%d connected speed=%d\n", p, speed);
-            slog("usbhostd: root port=%d connected speed=%d enumerate\n", p,
-                    speed);
             if (usb_enumerate_device(p, speed, -1, 0) < 0) {
                 slog("usbhostd: root port=%d enumerate_failed\n", p);
                 usb_enum_failed();
