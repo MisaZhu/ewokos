@@ -1,6 +1,6 @@
 # Apple M4 kuda Step by Step: Build, Deploy, Decode Benchmark and Expected Results
 
-> Language: **English** | [中文](m4-kuda-step-by-step.zh.md)
+> Language: **English** | [中文](apple-m4-kuda-step-by-step.zh.md)
 
 Board: Apple M4 (AGX G16G GPU) running EwokOS, booted UEFI → ANS2 NVMe ext3 rootfs. The flow is:
 **build → scp deploy → correctness suite → synthetic model → bit-exact ids gate → benchmark →

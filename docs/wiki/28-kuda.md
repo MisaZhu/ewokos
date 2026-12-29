@@ -48,6 +48,7 @@ Every code reference below points at a real file:
 | Apple M4 AGX KUDA BSP (g2dd transport) | [`hardwares/apple/m4/system/libs/kuda/src/backend.c`](../../hardwares/apple/m4/system/libs/kuda/src/backend.c), [`image.c`](../../hardwares/apple/m4/system/libs/kuda/src/image.c) |
 | `ops.m4` image format | [`hardwares/apple/m4/system/libs/kuda/include/`](../../hardwares/apple/m4/system/libs/kuda/include/) |
 | raspi5 board flow & measured results | [`raspi5-kuda-step-by-step.md`](../benchmark/raspi5-kuda-step-by-step.md) |
+| M4 board flow & measured results | [`apple-m4-kuda-step-by-step.md`](../benchmark/apple-m4-kuda-step-by-step.md) |
 | Board test flow & measured results | [`q8b-kuda-test-flow.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-test-flow.md), [`q8b-kuda-gemv-optimization.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md), [`q8b-rebuild-llm-report-20261201.md`](../../hardwares/qcom/8gen3/docs/q8b-rebuild-llm-report-20261201.md) |
 
 ---
@@ -511,13 +512,17 @@ table**.
   deduplicated by content hash, but there is no unregister verb, so
   registering more than 64 distinct kernels in one `g2dd` lifetime eventually
   returns `LAUNCH_OUT_OF_RESOURCES`.
-- **Fully synchronous, one job per round trip.** `hdr.count = 1`: each
-  `kuLaunchKernel` packs one header, one job and its params into the context
-  command buffer and does one blocking `g2d_kllm_submit`. Streams, events and
-  timestamps are no-ops; `m4_graph_exec` loops `m4_launch` per node. The
-  shared-ops backend kllm uses here has 318 `kuLaunchKernel` call sites, and
-  on this path every one of them is a full round trip — there is no batching
-  or deferral to amortize them.
+- **Deferred batching: one round trip per token, not per launch.** Each
+  `kuLaunchKernel` appends its job and params page to a per-context batch
+  command buffer; the queue is flushed as a single `g2d_kllm_submit`
+  carrying up to **195 chained jobs** (`M4_KLLM_BATCH_MAX`) in one firmware
+  Work, which `g2dd` runs to completion inside its `agx_dispatch_kllm`.
+  The flush happens at every sync, device-memory access or when the batch
+  is full. A per-launch submit was measured at ~1.4 ms per round trip;
+  batched, the marginal cost is **~6.3 µs per job** — batching the whole
+  decode token (~123 launches) into one round trip is what makes the
+  compute path usable. Streams, events and timestamps are no-ops;
+  `m4_graph_exec` loops `m4_launch` per node into the same batch.
 - **Device memory.** `m4_mem_alloc` returns 16 KiB-aligned `dma_alloc`
   memory, and `m4_gpu_map` hands out GPU VAs from a bump window at
   `0x4000000000`. `m4_module_unload` frees only the client id table.
@@ -534,11 +539,14 @@ names — 15 required `LOOKUP`s plus 110 optional `LOOKUP_OPT`s — of which
 but every AMD fused fast path is absent and kllm silently runs the unfused
 fallbacks.
 
-**Status: in-tree, host-validated, not board-measured.** The 57-kernel
-`ops.m4` builds and passes the image parser's structural contract; the
-17 omitted kernels each carry an explicit reason. No LLM decode has been run
-on the board — the efficiency gap against Strix Halo is analysed in
-[31 kudacc](31-kudacc.md).
+**Status: device-verified.** The 70-kernel `ops.m4` (915258-byte `m4k`
+payload) passes the on-board `kuda_vec_add` CPU-twin suite, and the `llm`
+decode path runs on the AGX with bit-exact token ids at **204–206 tok/s**
+tg127 (7.2× over the 28.19 tok/s unoptimized baseline); the 17 omitted
+kernels each carry an explicit reason. Build, deploy, expected results and
+the full optimization ladder are in the
+[M4 benchmark guide](../benchmark/apple-m4-kuda-step-by-step.md); the efficiency
+comparison against Strix Halo is in [31 kudacc](31-kudacc.md).
 
 ## 28.7 Trying it
 

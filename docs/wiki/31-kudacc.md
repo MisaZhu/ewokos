@@ -13,8 +13,8 @@
 > This chapter walks the unified-compilation
 > architecture stage by stage, with concrete diagrams.
 >
-> **Status: in development, with GA10B, raspi5, Adreno 690 and AMD
-> Strix Halo board-verified.**
+> **Status: in development, with GA10B, raspi5, Adreno 690, AMD
+> Strix Halo and Apple M4 board-verified.**
 > The M1
 > device-compilation pipeline is implemented and host-validated (the whole
 > in-tree operator subset compiles on both targets and every artifact passes
@@ -49,10 +49,11 @@
 > torch/vLLM/SGLang framework stack with the GUI live ([28.6](28-kuda.md)).
 > The Apple backend (`kudacc-m4`, `--target apple.m4`) is the sixth: it
 > drives the same kmeta sidecar through the shared `pglcompiler` frontend
-> and the vendored Apple9 `agxcompiler` into an `m4k` image and is
-> **host-validated only** — the 57-kernel `ops.m4` builds and passes the
-> loader's structural contract, but nothing has been measured on the board
-> (§31.7).
+> and the vendored Apple9 `agxcompiler` into an `m4k` image and is now
+> **board-verified** — the 70-kernel `ops.m4` drives `llm` decode on the
+> M4's AGX with bit-exact token ids at 204–206 tok/s tg127 after the
+> split-K / split-reduction optimization campaign (§31.7,
+> [M4 benchmark guide](../benchmark/apple-m4-kuda-step-by-step.md)).
 > The host-compilation / launch-lowering
 > milestones are still ahead. Read this as a working design report, not a
 > finished product.
@@ -290,8 +291,8 @@ vector-friendly — `glsl.c` emits
 whole-word base; what blocks the NIR load/store vectorizer in the byte model
 is the `* 4u` / `/ 4u` pair, not the Apple9 backend.
 
-**What the ops TU emits today.** 57 of the 82 kernels in the M4 TU make it
-into `ops.m4` (846338 bytes); 17 are omitted, each with a reason — 10 for
+**What the ops TU emits today.** 70 of the 95 kernels in the M4 TU make it
+into `ops.m4` (915258 bytes); 17 are omitted, each with a reason — 10 for
 shared memory (`attention_decode`, `attention_decode_gqa_rows`,
 `attention_decode_gqa2`, `attention_decode_gqa3`, `argmax_q6k_embed`,
 `argmax_f32_v2`, `rms_add_scale`, `rms_rope_qk`, `route_topk`,
@@ -299,7 +300,10 @@ shared memory (`attention_decode`, `attention_decode_gqa_rows`,
 shapes the Apple9 buffer compiler does not support (`fence_probe`,
 `iq1m_gemv`, `ssm_conv_silu`), and 2 for resource caps
 (`rms_add_scale_norm` — a 274-byte launch blob against the 256-byte dynamic
-slot; `gdn_step` — 9 package resources against the 8-slot window). As on
+slot; `gdn_step` — 9 package resources against the 8-slot window). The
+remaining 8 are NVIDIA inline-PTX fused kernels declined at the frontend
+(the three GPU-only research GEMM probes — `tiled_gemm`, `wmma_gemm`,
+`tf32rate_gemm` — are skipped as out-of-subset before kernel counting). As on
 V3D, omission is a compile-time notice, never a silent miscompile, and
 consumers guard the NULL function handle.
 
@@ -307,8 +311,8 @@ consumers guard the NULL function handle.
 weight offsets are computed in 32 bits — correct below 4 GB per tensor,
 overflowing above it.
 
-The efficiency consequences of this subset, and the static decode projection
-against Strix Halo, are in §31.7.
+The efficiency consequences of this subset, and the measured decode
+comparison against Strix Halo, are in §31.7.
 
 ## 31.3 Stage by stage: how one source becomes two binaries
 
@@ -658,8 +662,8 @@ out-of-tree builds of the KUDA images and the host LLM simulator, and
 Apache-2.0 SPDX alignment across the kudacc sources.
 
 Treat the current state as a working M1 device compiler — host-validated on
-every target, board-verified on GA10B, raspi5 and Adreno 690 — inside a larger,
-still-evolving nvcc-compatibility effort.
+every target, board-verified on GA10B, raspi5, Adreno 690, Strix Halo and
+Apple M4 — inside a larger, still-evolving nvcc-compatibility effort.
 
 ### The raspi5 V3D kernel campaign (2026-12-16)
 
@@ -779,15 +783,18 @@ bench_c256 model):
   (vector `?:` condition), attributed to the extensions branch before
   the merge; real-model (1B GGUF) speed is not yet measured on board.
 
-### The Apple M4 target: host-validated, not board-measured
+### The Apple M4 target: board-verified (2026-12-30)
 
-What is verified is narrow and worth stating exactly: the 57-kernel
-`ops.m4` (846338-byte `m4k` payload in the `KFAT` wrapper, md5
-`8cab1a6b…`) builds on the host, passes the loader's structural contract,
-and every one of the 17 omitted kernels carries an explicit reason. **No
-decode has been run on the board.** What follows is a static analysis of
-the gap against Strix Halo, derived from the source and the AMD
-measurement — not a benchmark.
+The 70-kernel `ops.m4` (915258-byte `m4k` payload in the `KFAT` wrapper,
+md5 `57a3f33b…`) is now **measured on the board**: the on-board
+`kuda_vec_add` CPU-twin suite passes, and the `llm` decode path runs on the
+AGX with bit-exact token ids at **204–206 tok/s** tg127 / **215.8–218.2
+tok/s** pp128 on the synthetic decode shape (E=1024, L=4, KV=4, HD=64,
+FF=4096, V=4096, CTX=256) — **7.2×** over the 28.19 tok/s unoptimized
+starting point. Build, deploy, expected results and the full ABBA-verified
+optimization ladder are in the
+[M4 benchmark guide](../benchmark/apple-m4-kuda-step-by-step.md). Real-model
+(1B GGUF) speed on the board is still unmeasured.
 
 **Kernel coverage.** The M4 kllm build sets `-DKLLM_SHARED_OPS=1`, which
 forces `amd_ = true` and therefore takes the *same* shared-ops binding path
@@ -798,11 +805,31 @@ paths (the `q6k_gemv_v2_*` ladder, `q4k_gemv_res*`, `q4k_gate_*`,
 `q4k_qkv_norm_rope*`, `q4k_gemm_bt*` / `q4k_gemm_wmma*`, `prefill_*`,
 `attention_prefill_gqa_h64`, `attn_o_fuse`, `q4k_gemv16` / `q6k_gemv16`, …)
 are `LOOKUP_OPT`, decline gracefully, and kllm silently runs the unfused
-fallbacks. The AMD translation unit carries 125 kernels against the M4 TU's
-82; 57 of them exist only under `KUDACC_AMDGPU`.
+fallbacks. The AMD translation unit carries 138 kernels against the M4 TU's
+95; 56 of them exist only under `KUDACC_AMDGPU`.
 
-**What the surviving bodies look like.** Per-kernel, from the preprocessed
-M4 TU:
+**The optimization campaign.** The 7.2× came from replacing serial
+one-thread reductions with subset-legal split kernels, each step
+ABBA-measured with a bit-exact token-id gate (guide §5.2):
+
+- **Split-K quantized GEMV** (`q4k_gemv_sk` / `q6k_gemv_sk` + `gemv_sk_red`):
+  28.19 → 98.58 tok/s (+250%). The base `q4k_gemv` / `q6k_gemv` bodies are
+  one-thread-per-row; splitting K across threads and reducing the partials
+  is what unlocks the AGX's lanes without shared memory or shuffle.
+- **Split rmsnorm + parts argmax** (`rmsnorm_ss`/`rmsnorm_inv`/`rmsnorm_apply`,
+  `argmax_f32_parts`): → ~112.5 tok/s.
+- **Residual add via `vec_add` + split norm** (replacing the serial
+  thread-0 `add_rmsnorm`, 8×/token, ~3.2 ms/token): → 190.20 tok/s (+69%).
+- **Split softmax** (parallel exp + ascending-order serial sum, bit-exact):
+  → 204.45 tok/s; final clean build 204.18–205.96.
+
+Tested and rejected (guide §5.5): 64-way split-K (neutral at the real
+FF=4096 shape), multi-row GEMV x-reuse (both variants regress), and
+`LLM_SPEC` prompt-lookup speculation (0 drafts on this workload).
+
+**What the base bodies look like.** Per-kernel, from the preprocessed
+M4 TU (these are the fallbacks kllm binds; the `llm` path binds the split
+variants above):
 
 - `q4k_gemv` takes the `q4k_row_dot_w` body under
   `KUDACC_PORTABLE && !KUDACC_RV` — a `uint4` header plus eight `uint4`
@@ -821,23 +848,33 @@ M4 TU:
 `MULTIPROCESSOR_COUNT = 10`, so for 2048 rows: `warps = 280` (capped),
 `grid = 70`, `block = 128` — 8960 threads for 2048 units of work, **22.9%
 lane utilization**, and 70 workgroups where 16 would do. The runtime's
-normalization makes that *safe*, not *efficient*.
+normalization makes that *safe*, not *efficient*; the `llm` split kernels
+launch subset-tuned shapes instead.
 
-**Launch count.** AMD measures ~145 fused (~185 unfused) launches per token
-at 14.1 µs with round trip, 8.8 µs GPU-side. The M4 image has no fused
-kernels and `hdr.count = 1` makes every launch a blocking round trip, so the
-~185 unfused launches serialize with no overlap to hide them.
+**Launch count and batching.** The BSP defers launches into a per-context
+batch and flushes up to 195 chained jobs in one `KLLM_SUBMIT` firmware Work
+([28.6](28-kuda.md)): a per-launch submit measured ~1.4 ms per round trip,
+while the batched marginal cost is **~6.3 µs per job**. `llm` decode issues
+~123 launches per token (12778 launches / 104 tokens measured), batched
+into roughly one round trip per token — batching is what makes the decode
+path usable at all.
 
-**Static projection.** For Llama-3.2-1B-Instruct Q4_K_M (0.74 GiB on
-device), AMD's 247.3 tok/s × 0.7946 GB = 196.5 GB/s — exactly 100.0% of its
-measured 196.4 GB/s copy roofline. The base M4's 120 GB/s of memory
-bandwidth puts the same arithmetic at a ~126 tok/s ceiling (95–105 GB/s
-achievable). With the unfused serial launch count and the geometry mismatch
-on top, the projection is **~45–75 tok/s, central ~60 — roughly a quarter of
-AMD**. Two sensitivities dominate: the hardcoded
-`MULTIPROCESSOR_COUNT = 10` (an M4 Pro's 273 GB/s would lift the ceiling to
-~110–160 tok/s), and the unmeasured per-launch round-trip cost on the daemon
-transport.
+**Roofline.** The measured `vec_add` wall is 35.3–53.9 GB/s (shape
+dependent) while the quantized GEMV kernels run at ~15–17 GB/s effective
+weight bandwidth — ALU/occupancy-bound dequant-dot, not the copy wall.
+GEMV is ~80% of the token; the remaining ~2× headroom against the copy
+roofline was attacked with multi-row x-reuse and falsified by measurement
+(both variants regressed). Within the Apple9 subset (no shared memory, no
+shuffle) and this kernel family, 204–206 tok/s is the measured optimum.
+
+**Against Strix Halo.** AMD's board number (247.3 tok/s on
+Llama-3.2-1B-Instruct Q4_K_M, at 100% of its measured 196.4 GB/s copy
+roofline) is a real 1B model; the M4's 204–206 tok/s is the much smaller
+synthetic decode shape, so the two are not directly comparable. What the
+M4 measurement does settle is the old static projection's inputs: the
+per-launch round-trip cost is amortized by batching (~6.3 µs/job), and the
+serial-reduction bottleneck — not the launch transport — was the dominant
+gap. A like-for-like real-model comparison awaits an on-board 1B run.
 
 ## 31.8 The CLI, shaped like nvcc from day one
 

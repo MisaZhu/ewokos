@@ -257,8 +257,11 @@ M4 移植是第六个 GPU 家族，也是第二个计算路径**不独占 GPU** 
 **验证状态。** 板级移植本身已验证（UEFI 加载器 → ANS2 NVMe ext3 rootfs、
 10 核 SMP、HDMI 与 Type-C DP 5120×2160@60 HiDPI 桌面、AGX 2D/3D、BCM4388
 Wi-Fi/BT、DWC3 USB host、音频、H.264/HEVC/VP9 解码）。其上的 KUDA/kudacc
-计算栈是**已在树内并通过主机侧校验**——57 个 kernel 的 `ops.m4` 镜像能构建并
-通过镜像解析器的结构契约——但**板上尚未测过任何 LLM decode**。后端见
+计算栈现已**上板验证**：70 核 `ops.m4` 镜像通过板上 `kuda_vec_add` CPU 孪生
+套件，`llm` 解码路径在 AGX 上以逐位一致的 token id 运行，合成解码形状下
+tg127 达 **204–206 tok/s**——相对 28.19 tok/s 的起点提升 7.2 倍，来自
+split-K / 拆归约优化战役，全程记录见
+[M4 benchmark 指南](../benchmark/apple-m4-kuda-step-by-step.zh.md)。后端见
 [28 KUDA](28-kuda.zh.md)，目标、被省略 kernel 清单以及与 Strix Halo 的效率
 对比见 [31 kudacc](31-kudacc.zh.md)。
 

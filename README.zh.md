@@ -179,6 +179,7 @@ ewokos/
 | `hardwares/raspi5/` | AArch64 | Raspberry Pi 5 | 活跃且持续推进 | WLAN、USB host、蓝牙 HID（键盘/鼠标/手柄）、风扇控制、NVMe FS 守护进程、LCD HAT 集成；VideoCore VII GPU 2D/3D + KUDA 跑 kudacc 编译的 V3D 计算（`ops.v3d`，已板级验证）；见[跑分指南](docs/benchmark/raspi5-kuda-step-by-step.zh.md) |
 | `hardwares/qcom/8gen3/` | AArch64 | Radxa Dragon QCOM8GEN3（SC8280XP / 8cx Gen3） | 活跃硬件移植 | Adreno 690 GPU（GLES/Vulkan/OpenCL/KUDA）、Hexagon NPU、UEFI + PXE 启动、NVMe ext3 rootfs、WLAN/BT/USB |
 | `hardwares/nvidia/orin.nano/` | AArch64 | NVIDIA Jetson Orin Nano（Tegra234） | Bring-up 移植 | GA10B GPU（安全启动 + 计算 + 3D 已板卡验证）、UEFI loader、ramfs 救援 shell、以太网、BPMP/PCIe/I2C/GPIO/SDHCI/xHCI 基础 |
+| `hardwares/apple/m4/` | AArch64 | Apple Mac mini M4（AGX G16G，Apple9） | 活跃硬件移植 | UEFI → ANS2 NVMe ext3 rootfs、10 核 SMP、HDMI + Type-C DP 5120×2160@60 HiDPI 桌面、AGX 2D/3D + KUDA/kudacc `ops.m4`（板测 LLM 解码 204–206 tok/s）、BCM4388 Wi-Fi/BT、DWC3 USB host、音频、H.264/HEVC/VP9 解码 |
 | `hardwares/x86/` | x86 / x86_64 | PC 风格 QEMU 目标 | 强 | 完整的机器本地内核与系统配方，含 GUI/X 栈 |
 | `hardwares/qemu.riscv/` | RISC-V 64 | QEMU RISC-V virt | 内核与桌面 bring-up 良好 | 基础、GUI 和 X 流程齐备；网络集成比 `porting.qemu` 轻 |
 | `hardwares/spacemit/k3/` | RISC-V 64 | SpacemiT K3（8× X100 + 8× A100） | 已在硬件上点亮 | 16 核 HMP；KUDA + kudacc 编译的 CUDA（RV64GCV/IME2 `.rvk`）跑在 A100 核上，`k3_rvk_check` 算子套件，GGUF LLM 推理；见[快速上手](hardwares/spacemit/k3/docs/QUICKSTART.zh.md) |
@@ -282,12 +283,13 @@ ewokos/
 - 在 **知合 A210**（`hardwares/zhihe/a210`）上，TORQ 后端把 `.torq` 模块中的算子绑定到 TORQ-Tile 微内核和配套 RVV 实现。用户态 RVV 可用时才注册计算设备。Q4_K/Q6_K GEMV 会在运行时将激活量化为 INT8，可能改变 logits。[A210 接入指南](docs/a210/README.md)。
 - 在 **SpacemiT K3**（`hardwares/spacemit/k3`）上，KUDA BSP 把 **kudacc 编译的 `.rvk`/`.kfatbin` 模块**（RV64+RVV PIC 镜像，ABI v5 `hw_caps` 探测 IME2，配旧 BSP 时回退纯 RVV）加载到 8× A100 AI 核上，配合 FDT 发现的 TCM 与 IME2 权重 tile 缓存；`k3_rvk_check` 在板上验证算子集，`projects/llm` 已在同一批镜像上跑 GGUF 推理。[K3 快速上手](hardwares/spacemit/k3/docs/QUICKSTART.zh.md)。
 - 在 **Raspberry Pi 5**（`hardwares/raspi5`）上，KUDA BSP 加载 **kudacc 编译的 `ops.v3d` 镜像**（V3D 7.1 QPU 计算，`KVD7` 格式），以 CSD 控制列表派发到 VideoCore VII：声明式设备模型（256 线程/块、4 个 SSBO binding）、`v3d_grid_stride` kernel 的 grid 塌缩到 24 个常驻 workgroup、物理连续的设备内存池，graph 回放走同一发射路径。已在 Pi 5 上板级验证：`kuda_vec_add` 流式约 8.99 GB/s，`llm --selftest` 在 14 个模型家族上 **0 FAIL / 504 PASS**，引擎侧 Q6_K 212 字节 pad 重排把 q6k 整字加载核从 0.43 提到 1.06 GB/s 后，小型合成模型量化解码约 15.5 tok/s（decode +38%；`LLM_Q6PAD=0` 可回退）（[跑分指南](docs/benchmark/raspi5-kuda-step-by-step.zh.md)）。
+- 在 **Apple Mac mini M4**（`hardwares/apple/m4`）上，KUDA BSP 搭乘 GUI 守护进程的 g2dd 通道（AGX 自启动起由 `g2dd` 持有）：kudacc 编译的 **70 核 `ops.m4`** 镜像中的 kernel 懒注册进 AGX 动态着色器表，发射批进单次固件提交、最多链 195 个 job。已在 M4 上板级验证：`kuda_vec_add` CPU 孪生套件 PASS，`llm` 在小型合成模型上以逐位一致的 token id 解码，tg127 达 **204–206 tok/s**——经 split-K GEMV / 拆归约战役后相对未优化基线提升 7.2 倍（[跑分指南](docs/benchmark/apple-m4-kuda-step-by-step.zh.md)）。
 
 实现详解（核心/BSP 划分、CPU 模拟器、`ops.q8b` 格式、launch 批处理和 LLM 算子集）见 wiki 章节 [28 KUDA：CUDA 兼容计算层](docs/wiki/28-kuda.zh.md)；CUDA 兼容 graph 特性有专章 [32 KUDA Graph：CUDA 兼容的发射编排](docs/wiki/32-kuda-graph.zh.md)。
 
 **kudacc**（`projects/kudacc`）是为全部四个计算后端供料的自研 nvcc 兼容设备编译器：一份 CUDA 源码经自建 `kfe` 前端 → GLSL ES 3.10 + `kmeta` 元数据旁车 → 项目自有的 `nvcompiler` / `adrenocompiler` / `v3dcompiler` 着色器后端（RISC-V 则走 RV64/RVV C99 直接 codegen + `kudacc-rv` PIC 链接）→ 一个同时携带 sm_87 cubin、Adreno 镜像、V3D 7.1 `v3d` 镜像与 RV64+RVV `.rvk` 条目的 `kfatbin` 容器，加载时按后端 arch 选择 —— 全程不需要 `nvcc`、`ptxas` 或虚拟机。在[此前的 Orin Nano 真机对照（§8.130）](docs/benchmark/orin-nano-step-by-step.zh.md#orin-kudacc-prefill)中，优化 Q4_K、Q6_K 多列核后，Gemma-4-E4B-It 和 Qwen3-4B-Instruct-2507 的 128 token 预填充耗时比上一版 kudacc 分别降低 **13.20% 和 17.15%**，吞吐达到 **43.51 和 60.13 tok/s**，固定 nvcc 镜像则为 57.77 和 88.84 tok/s。用 `Count` 生成 1000 个 token 时，kudacc 解码达到 **17.91 和 27.54 tok/s**，分别领先 nvcc 4.53% 和 1.34%，正文均逐字节一致。在 raspi5 上，39 kernel 的 `ops.v3d` 子集镜像已**板级验证**（板上正确性套件、`llm --selftest` 0 FAIL / 504 PASS，经 grid 塌缩、q4k 整字加载/仿射因式分解与 q6k 212 字节 pad 重排优化战役后量化解码约 15.5 tok/s）；Adreno 一侧已通过加载器契约验证，设备数值对拍仍受硬件限制；RV 路径已经 QEMU 端到端验证（内置算子 + 57 个自定义 CUDA kernel，VLEN=1024/256 双档）并经 `k3_rvk_check` 在 K3 上板级验证，GGUF LLM 推理已跑在编译模块上。见 wiki 章节 [31 kudacc：全自研的跨平台 CUDA 编译器](docs/wiki/31-kudacc.zh.md)。
 
-要端到端复现板卡实测数字（构建 → 制作 SD 卡 → 上板启动 → 跑模型 → 对照预期结果），请按手把手跑分指南操作：[Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)、[Orin Nano（GA10B）LLM 跑分](docs/benchmark/orin-nano-step-by-step.zh.md)、[raspi5（VideoCore VII，V3D 7.1）KUDA 跑分](docs/benchmark/raspi5-kuda-step-by-step.zh.md) 与 [Strix Halo（Radeon 8060S，gfx1151）LLM 跑分](docs/benchmark/strix-halo-step-by-step.zh.md)。
+要端到端复现板卡实测数字（构建 → 制作 SD 卡 → 上板启动 → 跑模型 → 对照预期结果），请按手把手跑分指南操作：[Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)、[Orin Nano（GA10B）LLM 跑分](docs/benchmark/orin-nano-step-by-step.zh.md)、[raspi5（VideoCore VII，V3D 7.1）KUDA 跑分](docs/benchmark/raspi5-kuda-step-by-step.zh.md)、[Strix Halo（Radeon 8060S，gfx1151）LLM 跑分](docs/benchmark/amd-strix-halo-step-by-step.zh.md) 与 [Apple M4（AGX G16G）KUDA 跑分](docs/benchmark/apple-m4-kuda-step-by-step.zh.md)。
 
 **封面网页：**[`docs/webpages/`](docs/webpages/index.html) 是数据驱动的封面站点 —— 双入口主页分别通往 EwokOS 截图画廊与上述 kuda/kudacc 平台全景（可深链 `#/kuda`）：五张板卡卡片、编译/加载管线、工具集与进行中列表全部在加载时从单一可编辑的 [`data.js`](docs/webpages/data.js) 动态渲染（不是一张定死的大图），在线时还会实时显示 GitHub 仓库状态；更新全景图只需改这一个数据文件。通过 GitHub Pages 发布的方式：在仓库 **Settings → Pages → Build and deployment → Deploy from a branch** 中选择 `master` 分支的 `/docs` 目录，页面即发布到 `https://misazhu.github.io/ewokos/webpages/`。本地预览可运行 `python3 -m http.server -d docs/webpages` 后打开 `http://localhost:8000`。
 
@@ -599,14 +601,15 @@ QEMU_HOSTFWD='hostfwd=tcp:127.0.0.1:2022-:22' make run
 
 - wiki 章节 [29 KUDA 上的 PyTorch](docs/wiki/29-pytorch.zh.md) —— KUDA 计算层上的 PyTorch 兼容推理子集重大节点
 - wiki 章节 [30 KUDA 上的 vLLM](docs/wiki/30-vllm.zh.md) —— vLLM 兼容推理服务子集重大节点：微内核上的 continuous batching、paged KV cache 与 OpenAI 兼容 HTTP 服务器
-- wiki 章节 [31 kudacc：全自研的跨平台 CUDA 编译器](docs/wiki/31-kudacc.zh.md) —— 一份 CUDA 源码到 sm_87 + Adreno 690 + V3D 7.1 + RV64+RVV/IME2 二进制，无需 NVIDIA 工具链；GA10B 板级验证的算子逐位对拍，raspi5 板级验证的 `ops.v3d`（selftest 0 FAIL / 504 PASS，q6k pad 重排 decode +38%），RV 路径经 QEMU 与 K3 板级验证
+- wiki 章节 [31 kudacc：全自研的跨平台 CUDA 编译器](docs/wiki/31-kudacc.zh.md) —— 一份 CUDA 源码到 sm_87 + Adreno 690 + V3D 7.1 + RV64+RVV/IME2 + AMD gfx1151 + Apple9 `ops.m4` 二进制，无需 NVIDIA 工具链；GA10B 板级验证的算子逐位对拍，raspi5 板级验证的 `ops.v3d`（selftest 0 FAIL / 504 PASS，q6k pad 重排 decode +38%），RV 路径经 QEMU 与 K3 板级验证，Apple M4 板级验证解码（split-K/拆归约战役后 204–206 tok/s）
 - wiki 章节 [32 KUDA Graph：CUDA 兼容的发射编排](docs/wiki/32-kuda-graph.zh.md) —— KUDA 上的 CUDA graph 面：显式建图与流捕获、实例化预构建 GA10B QMD 模板实现一次门铃的批次回放、Adreno 690 / SpacemiT K3 / A210 TORQ / raspi5 V3D 经各自发射分发的有序回放，核心对无 graph 路径后端诚实返回 `NOT_SUPPORTED`；宿主 + sanitizer 验证，raspi5 graph 回放已板级验证
 - [A210 CPU RVV 与 TORQ-Tile](docs/a210/README.md) 介绍构建、RAM 启动和模型验证。
 - `docs/benchmark/` 下的板卡跑分手把手指南 —— 构建 → 制作 SD 卡 → 上板启动 → 跑端侧 LLM 基准 → 对照预期结果，踩坑与诊断集中在独立章节：
   - [Q8B（高通 8gen3，Adreno 690）KUDA 跑分](docs/benchmark/q8b-kuda-step-by-step.zh.md)
   - [Orin Nano（GA10B）LLM 跑分](docs/benchmark/orin-nano-step-by-step.zh.md)
   - [raspi5（VideoCore VII，V3D 7.1）KUDA 跑分](docs/benchmark/raspi5-kuda-step-by-step.zh.md)
-  - [Strix Halo（Radeon 8060S，gfx1151）LLM 跑分](docs/benchmark/strix-halo-step-by-step.zh.md)
+  - [Strix Halo（Radeon 8060S，gfx1151）LLM 跑分](docs/benchmark/amd-strix-halo-step-by-step.zh.md)
+  - [Apple M4（AGX G16G，Apple9）KUDA 跑分](docs/benchmark/apple-m4-kuda-step-by-step.zh.md)
 - `porting.qemu/` 和 `hardwares/*/`：目标特定构建文件
 - `kernel/platform/` 和 `system/platform/`：架构和构建规则
 - `hardwares/README.md` 和按目标的 `docs/` 树：板卡笔记和截图

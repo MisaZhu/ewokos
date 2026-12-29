@@ -1,6 +1,6 @@
 # Apple M4 kuda 逐步指南：构建、部署、解码基准与预期结果
 
-> 语言: [English](m4-kuda-step-by-step.md) | **中文**
+> 语言: [English](apple-m4-kuda-step-by-step.md) | **中文**
 
 板卡：Apple M4（AGX G16G GPU），运行 EwokOS，经 UEFI → ANS2 NVMe ext3 根文件系统启动。流程为：
 **构建 → scp 部署 → 正确性套件 → 合成模型 → ids 位精确门禁 → 基准测试 → 单 job 开销探针**。

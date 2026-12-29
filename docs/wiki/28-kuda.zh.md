@@ -48,6 +48,7 @@ KUDA 让 CUDA driver API 代码在 EwokOS 上**源码级原样**编译运行：�
 | Apple M4 AGX KUDA BSP（g2dd 通道） | [`hardwares/apple/m4/system/libs/kuda/src/backend.c`](../../hardwares/apple/m4/system/libs/kuda/src/backend.c)、[`image.c`](../../hardwares/apple/m4/system/libs/kuda/src/image.c) |
 | `ops.m4` 镜像格式 | [`hardwares/apple/m4/system/libs/kuda/include/`](../../hardwares/apple/m4/system/libs/kuda/include/) |
 | raspi5 上板流程与实测结果 | [`raspi5-kuda-step-by-step.zh.md`](../benchmark/raspi5-kuda-step-by-step.zh.md) |
+| M4 上板流程与实测结果 | [`apple-m4-kuda-step-by-step.zh.md`](../benchmark/apple-m4-kuda-step-by-step.zh.md) |
 | 板级测试流程与实测结果 | [`q8b-kuda-test-flow.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-test-flow.md)、[`q8b-kuda-gemv-optimization.md`](../../hardwares/qcom/8gen3/docs/q8b-kuda-gemv-optimization.md)、[`q8b-rebuild-llm-report-20261201.md`](../../hardwares/qcom/8gen3/docs/q8b-rebuild-llm-report-20261201.md) |
 
 ---
@@ -445,12 +446,14 @@ AGX 提交队列。新东西在于计算着色器是**运行时注册**的，而
   槽位（`AGX_DYN_SHADER_MAX`）；完全相同的重复注册按内容哈希去重，但没有
   unregister verb，因此在一次 `g2dd` 生命周期内注册超过 64 个不同 kernel
   最终会返回 `LAUNCH_OUT_OF_RESOURCES`。
-- **完全同步，一次往返一个 job。** `hdr.count = 1`：每次
-  `kuLaunchKernel` 把一个头、一个 job 及其参数打进上下文命令缓冲，然后做
-  一次阻塞式 `g2d_kllm_submit`。流、事件与时间戳都是空操作；
-  `m4_graph_exec` 逐节点循环 `m4_launch`。kllm 在这里使用的 shared-ops
-  后端有 318 处 `kuLaunchKernel` 调用点，而在这条路径上每一处都是一次完整
-  往返——没有批处理或延迟提交来摊薄它们。
+- **延迟批处理：一次往返一个 token，而不是一次一个 launch。** 每次
+  `kuLaunchKernel` 把 job 及其参数页追加进每上下文的批命令缓冲；队列以一次
+  `g2d_kllm_submit` 刷出，单个固件 Work 里最多链 **195 个 job**
+  （`M4_KLLM_BATCH_MAX`），由 `g2dd` 在其 `agx_dispatch_kllm` 内跑到完成。
+  每次 sync、设备内存访问或批满时刷出。逐 launch 提交实测每次往返约
+  ~1.4 ms；批处理后边际成本仅 **~6.3 µs/job**——把整个 decode token
+  （~123 次 launch）批进一次往返，正是让这条计算路径可用的关键。流、事件
+  与时间戳都是空操作；`m4_graph_exec` 逐节点循环 `m4_launch` 进同一个批。
 - **显存。** `m4_mem_alloc` 返回 16 KiB 对齐的 `dma_alloc` 内存，
   `m4_gpu_map` 从 `0x4000000000` 处的 bump 窗口发放 GPU VA。
   `m4_module_unload` 只释放客户端 id 表。
@@ -465,10 +468,12 @@ AGX 提交队列。新东西在于计算着色器是**运行时注册**的，而
 15 个必需项全部解析成功（所以初始化通过），但所有 AMD 融合快路径都不在，
 kllm 静默走未融合的回退。
 
-**状态：已在树内、宿主已验证、未上板实测。** 57 核 `ops.m4` 能构建并通过
-镜像解析器的结构契约；17 个被略去的 kernel 各自带明确理由。板上尚未跑过
-任何 LLM 解码——与 Strix Halo 的效率差距分析见
-[31 kudacc](31-kudacc.zh.md)。
+**状态：已上板验证。** 70 核 `ops.m4`（915258 字节 `m4k` 载荷）通过板上
+`kuda_vec_add` CPU 孪生套件，`llm` 解码路径在 AGX 上以逐位一致的 token id
+运行，tg127 达 **204–206 tok/s**（相对未优化的 28.19 tok/s 基线提升
+7.2 倍）；17 个被略去的 kernel 各自带明确理由。构建、部署、预期结果与完整
+优化阶梯见 [M4 benchmark 指南](../benchmark/apple-m4-kuda-step-by-step.zh.md)；
+与 Strix Halo 的效率对比见 [31 kudacc](31-kudacc.zh.md)。
 
 ## 28.7 动手试试
 

@@ -267,12 +267,16 @@ rides the daemon's transport instead of re-initializing the silicon.
 **Verification status.** The board port itself is verified (UEFI loader →
 ANS2 NVMe ext3 rootfs, 10-core SMP, HDMI + Type-C DP 5120×2160@60 HiDPI
 desktop, AGX 2D/3D, BCM4388 Wi-Fi/BT, DWC3 USB host, audio, H.264/HEVC/VP9
-decode). The KUDA/kudacc compute stack on top of it is **in-tree and
-host-validated** — the 57-kernel `ops.m4` image builds and passes the image
-parser's structural contract — but **no LLM decode has been measured on the
-board**. See [28 KUDA](28-kuda.md) for the backend and
-[31 kudacc](31-kudacc.md) for the target, the omitted-kernel list and the
-efficiency comparison against Strix Halo.
+decode). The KUDA/kudacc compute stack on top of it is now
+**device-verified**: the 70-kernel `ops.m4` image passes the on-board
+`kuda_vec_add` CPU-twin suite, and the `llm` decode path runs on the AGX
+with bit-exact token ids at **204–206 tok/s** tg127 on the synthetic decode
+shape — 7.2× over the 28.19 tok/s starting point, reached by the split-K /
+split-reduction optimization campaign documented in the
+[M4 benchmark guide](../benchmark/apple-m4-kuda-step-by-step.md). See
+[28 KUDA](28-kuda.md) for the backend and [31 kudacc](31-kudacc.md) for the
+target, the omitted-kernel list and the efficiency comparison against
+Strix Halo.
 
 ## 27.6 The shared compiler front end and `PGL_G3D`
 
