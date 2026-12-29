@@ -224,7 +224,7 @@ window.KUDA_MAP = {
       image: "images/orin-nano.png",
       kuda:   { supported: true, text: "BSP: GA10B CUDA command channel" },
       kudacc: { supported: true, text: "backend nv -> sm_87 cubin" },
-      measured: "kllm: Llama-3.2-1B 98.6 tok/s, Qwen3-4B 33.2, Gemma-4-E4B 27.3 (77-81% of the 102.4 GB/s HBM roofline). kudacc 88-kernel image 96.5 / 29.7 / 21.5 vs nvcc 99.1 / 29.5 / 21.5."
+      measured: "kllm decode: Llama-3.2-1B 98.6 tok/s, Qwen3-4B 33.2, Gemma-4-E4B 27.3; kudacc 96.5 / 29.7 / 21.5 vs nvcc 99.1 / 29.5 / 21.5."
     },
     {
       name: "NVIDIA Jetson Orin NX",
@@ -242,7 +242,7 @@ window.KUDA_MAP = {
       image: "images/q8b.png",
       kuda:   { supported: true, text: "BSP: Adreno 690 batch submit" },
       kudacc: { supported: true, text: "backend qc -> ops.q8b" },
-      measured: "Llama-3.2-1B Q4_K_M 54.7 tok/s, Qwen3-4B 17.1, Gemma-4-E4B 14.1 (prose); prompt-lookup spec k3 lifts repeat to 87.3 / 27.0 / 24.1; vec_add 55.9 GB/s, selftest 478/0."
+      measured: "Llama-3.2-1B Q4_K_M 54.7 tok/s, Qwen3-4B 17.1, Gemma-4-E4B 14.1; spec k3 87.3 / 27.0 / 24.1; vec_add 55.9 GB/s, selftest 478/0."
     },
     {
       name: "Raspberry Pi 5",
@@ -251,7 +251,7 @@ window.KUDA_MAP = {
       image: "images/raspi5.png",
       kuda:   { supported: true, text: "BSP: V3D 7.1 (KVD7, 55 kernels)" },
       kudacc: { supported: true, text: "backend v3d -> ops.v3d" },
-      measured: "55-kernel ops.v3d + device argmax, MTP drafting on: small synthetic model decode 23.4 tok/s, prefill 39.1; selftest 432/0 (qwen35) + 700/0 (llama/gemma4/qwen3); vec_add ~11.1 GB/s."
+      measured: "Small synthetic model decode 23.4 tok/s, prefill 39.1; selftest 432/0 + 700/0; vec_add ~11.1 GB/s."
     },
     {
       name: "SpacemiT K3",
@@ -269,7 +269,7 @@ window.KUDA_MAP = {
       image: "images/ryzen-ai.png",
       kuda:   { supported: true, text: "BSP: gfx1151 compute channel" },
       kudacc: { supported: true, text: "backend amdgpu -> ops.gfx1151" },
-      measured: "kllm Llama-3.2-1B Q4_K_M: 247.3 tok/s warmed decode (4.08 ms/token; 1.12× AMD's 220, 1.010× llama.cpp Vulkan 244.8), prefill ~4.0k tok/s, copy ceiling 196.4 GB/s; kuda_op_check all PASS. SGLang serves a device-resident 1B GGUF over HTTP with the GUI live (sys_dma, 43 MB python heap).",
+      measured: "Llama-3.2-1B Q4_K_M 247.3 tok/s decode (1.12× AMD's 220, 1.01× llama.cpp Vulkan 244.8), prefill ~4.0k tok/s; kuda_op_check all PASS; device-resident SGLang HTTP serving.",
       article: "kuda-amd"
     },
     {
@@ -279,7 +279,7 @@ window.KUDA_MAP = {
       image: "images/macmini-m4.png",
       kuda:   { supported: true, text: "BSP: AGX dynamic shader registration on the g2dd transport" },
       kudacc: { supported: true, text: "backend m4 -> ops.m4 (KAGX, 70 kernels)" },
-      measured: "Board port verified (UEFI -> ANS2 NVMe ext3 rootfs, 10-core SMP, 5120x2160@60 HiDPI desktop, AGX 2D/3D, BCM4388 Wi-Fi/BT, DWC3 USB host, audio, H.264/HEVC/VP9 decode). The kuda/kudacc compute path is device-verified on the real AGX GPU: full kuda_vec_add suite PASS, 2 MiB dynamic code region with content-hash shader dedup in g2dd. After the decode optimization campaign — split-K q4k/q6k GEMV + serial partial reduce, split rmsnorm (chunked sum-of-squares), bit-identical split softmax (parallel exp precompute + ascending-p sum), parallel parts argmax, and residual-add + split norm replacing the serial thread-0 add_rmsnorm — synthetic llama (E=1024 L=4 KV=4 HD=64 FF=4096 V=4096 CTX=256) decode tg127 204.2-206.0 tok/s vs the 28.2 tok/s campaign baseline (7.2x), pp128 215.8-218.2 tok/s, greedy ids bit-exact at every step, 122.9 launches/token batched into AGX firmware submits. All split paths default-on for AGX with per-feature env opt-outs; ABBA toggles reproduce the baseline. GEMV runs ~15-17 GB/s of weight traffic against a 35-54 GB/s streaming wall; the residual gap is structural to the Apple9 no-shared-memory/no-shuffle compute subset — more-threads (sk64) and multi-row x-reuse variants both measured neutral-or-worse at the real shapes and were reverted. Real 1B-model decode pending a donor board (Strix Halo measures 247.3 tok/s on Llama-3.2-1B Q4_K_M). Remaining on the port: ANE, multi-display / DP MST, physical hotplug checks."
+      measured: "Synthetic llama decode tg127 204-206 tok/s (7.2x the 28.2 baseline), pp128 216-218; greedy ids bit-exact, kuda_vec_add suite PASS."
     }
   ],
 
