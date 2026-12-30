@@ -399,3 +399,61 @@ p64 292 → 426 tok/s。产物：`/tmp/llm_rows` md5 `5143ac0bfd4cec63ff92775d82
 （≤6.1e-5），因为仿真 decode 走 `gqa3` 蝶形孪生而 rows kernel 保持升序；设备镜像省略
 `gqa3`，故设备 decode 与 rows 位精确一致（独立探针：0/512 位不匹配）。全部 greedy/token
 检查通过。
+
+
+---
+
+## 10. 真实 Llama-3.2-1B 上板与 GPU VA 窗口冲突修复（2026-12-30）
+
+真实模型：Llama-3.2-1B-Instruct Q4_K_M（设备侧 0.75 GiB，16 层，embd 2048，FF 8192，
+vocab 128256，Q6_K/Q4_K 混合）。前面的合成模型门禁位精确，但真实模型最初生成 `!`/乱码，
+并间歇出现层内 NaN 和 `1e9` 量级 logits。
+
+### 10.1 根因：kllm GPU VA 基址与 AGX 2D alias 窗口重叠
+
+- `kuda` 把设备分配映射到 `M4_GPU_VA_BASE = 0x4000000000+`。
+- AGX 2D 缓冲别名周时也使用 `AGX_ALIAS_BASE = 0x4000000000`（DST/SRC/TMP 变体占用
+  `0x4000000000..0x40c0000000`，每个变体 64 MiB）。
+- 桌面/合成器把 2D 缓冲重映射到某个 alias 变体时，其 PTE 更新会静默覆盖同 VA 的 kllm
+  权重/激活 PTE（`agx_kllm_map` 只校验对齐与范围，不检查窗口交叉）。
+- 典型症状：`d12` 出现 134 个 NaN 或随机层损坏，输出头（位于 bump 窗口起始处的
+  `token_embd`）把 2D 缓冲字节当 Q6_K 权重读出，产生 `1e9` 级 logits。小合成模型容量
+  小于第一个 64 MiB alias 变体，因此此前合成门禁一直通过。
+
+### 10.2 修复：GPU VA 窗口互不重叠
+
+| 窗口 | 用途 |
+|---|---|
+| `0x3000000000..` | AGX 固定 2D/compute 槽（DST/SRC/TMP/VOUT/.../PARAMS） |
+| `0x4000000000..0x40c0000000` | AGX 2D alias 变体（DST/SRC/TMP） |
+| `0x5000000000..` | `bsp_m4_kllm` 固定角色槽（Vulkan/CL） |
+| `0x6000000000..` | `kuda` kllm 设备映射 bump 窗口（**原 `0x4000000000`**） |
+| `0x8000000000..` | `projects/kllm` M4 arena（**原 `0x4000000000`**） |
+| `0x10000000000..` | AGX 代码区（低于 42-bit UAT 上限） |
+
+改动文件：`hardwares/apple/m4/system/libs/kuda/src/backend.c`（`M4_GPU_VA_BASE`）、
+`projects/kllm/src/backend/cpu_backend.cpp`（`KLLM_M4_ARENA_VA`）。
+
+### 10.3 验证（修复后二进制，板端 `10.91.9.68`）
+
+- **单 token BOS 与 `spark01` `llama-eval-callback` 对拍**（同一 GGUF）：
+  - `embd sum`：M4 `0.9484657` vs 参考 `0.948465`
+  - `ffn_out-0 sum`：M4 `38.56914` vs 参考 `38.5802`
+  - `result_norm sum`：M4 `-64.731` vs 参考 `-64.394`
+  - `result_output` 前三个值：M4 `2.15485 / 2.78974 / 6.55613` vs 参考 `2.1410 / 2.7942 / 6.5551`
+  - 差异仅来自浮点累加顺序；无 NaN、无 `1e9` 级 logits。
+- **贪心正确性**：
+  - `The capital of France is`（16 token）：` Paris. The capital of France is Paris. The capital of France is Paris.`（重复运行一致）
+  - `1+1=`（8 token）：`2` / `2+2=4`
+  - BOS 单 token 贪心 id 稳定为 `16309`。
+- **性能（真实 1B 模型）**：
+
+| 运行 | load | prefill | decode |
+|---|---:|---:|---:|
+| pp64 / tg31 | 2566.3 ms | 1676.6 ms（38.17 tok/s） | 960.9 ms（32.26 tok/s） |
+| pp128 / tg63 run1 | 2564.7 ms | 3347.7 ms（38.24 tok/s） | 2001.8 ms（31.47 tok/s） |
+| pp128 / tg63 run2 | 2039.1 ms | 3330.5 ms（38.43 tok/s） | 1991.8 ms（31.63 tok/s） |
+
+约 0.75 GiB 权重/token 下 32 tok/s 对应约 24 GB/s 有效带宽。部署产物：
+`ops.m4` md5 `704df4ea874e4ba02263fc6dbdded4a9`，修复版 `llm` md5
+`8c6cac477220a5bcc1b039926699523d`（已复制到板端 `/bin/llm` 与 `/home/root/llm`）。

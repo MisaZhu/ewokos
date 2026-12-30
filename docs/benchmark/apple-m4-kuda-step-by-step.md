@@ -426,3 +426,64 @@ Sim note: with `LLM_GQA_ROWS_SPLIT=1` the host selftest shows 9 tolerance-only p
 diffs (≤6.1e-5) because sim decode uses the `gqa3` butterfly twin while the rows kernels
 keep ascending order; the device image omits `gqa3`, so device decode and rows are
 bit-identical (standalone probe: 0/512 bit mismatches). All greedy/token checks pass.
+
+
+---
+
+## 10. Real Llama-3.2-1B bring-up and GPU VA window collision fix (2026-12-30)
+
+Real-model test: Llama-3.2-1B-Instruct Q4_K_M (0.75 GiB on device), 16 layers, 2048 embd,
+8192 FF, vocab 128256, 16 Q6_K/Q4_K layers. Synthetic tests above were bit-exact, but the
+real model initially produced `!`/garbage tokens with intermittent NaNs and `1e9`-scale
+logits.
+
+### 10.1 Root cause: kllm GPU VA base overlapped AGX 2D alias slots
+
+- `kuda` mapped every device allocation at `M4_GPU_VA_BASE = 0x4000000000+`.
+- AGX 2D buffer aliasing also uses `AGX_ALIAS_BASE = 0x4000000000` (DST/SRC/TMP variants
+  occupy `0x4000000000..0x40c0000000`, 64 MiB per variant).
+- When the desktop/compositor remapped a 2D buffer into an alias variant, its PTE update
+  silently overwrote the kllm weight/activation PTE at the same VA (`agx_kllm_map` only
+  checks alignment and range, not cross-window overlap).
+- Typical symptoms: finite `d12` failure / random layer NaNs, and the output head
+  (`token_embd` at the start of the bump window) reading 2D buffer bytes as Q6_K weights,
+  producing huge logits. Small synthetic models stay below the first 64 MiB alias variant,
+  which is why earlier synthetic gates passed.
+
+### 10.2 Fix: disjoint GPU VA windows
+
+| Window | Use |
+|---|---|
+| `0x3000000000..` | AGX fixed 2D/compute slots (DST/SRC/TMP/VOUT/.../PARAMS) |
+| `0x4000000000..0x40c0000000` | AGX 2D alias variants (DST/SRC/TMP) |
+| `0x5000000000..` | `bsp_m4_kllm` fixed role slots (Vulkan/CL) |
+| `0x6000000000..` | `kuda` kllm device map bump window (**was `0x4000000000`**) |
+| `0x8000000000..` | `projects/kllm` M4 arena (**was `0x4000000000`**) |
+| `0x10000000000..` | AGX code region (below the 42-bit UAT ceiling) |
+
+Changed: `hardwares/apple/m4/system/libs/kuda/src/backend.c` (`M4_GPU_VA_BASE`) and
+`projects/kllm/src/backend/cpu_backend.cpp` (`KLLM_M4_ARENA_VA`).
+
+### 10.3 Verification (fixed binary, board `10.91.9.68`)
+
+- **Single-token BOS comparison vs `spark01` `llama-eval-callback`** (same GGUF):
+  - `embd sum`: M4 `0.9484657` vs ref `0.948465`
+  - `ffn_out-0 sum`: M4 `38.56914` vs ref `38.5802`
+  - `result_norm sum`: M4 `-64.731` vs ref `-64.394`
+  - `result_output` first 3: M4 `2.15485 / 2.78974 / 6.55613` vs ref `2.1410 / 2.7942 / 6.5551`
+  - differences are FP association/accumulation order only; no NaNs and no `1e9` logits.
+- **Greedy correctness**:
+  - `The capital of France is` (16 tokens): ` Paris. The capital of France is Paris. The capital of France is Paris.` (same output on repeated runs)
+  - `1+1=` (8 tokens): `2` / `2+2=4`
+  - BOS single-token greedy id consistently `16309`.
+- **Performance (real 1B model)**:
+
+| Run | load | prefill | decode |
+|---|---:|---:|---:|
+| pp64 / tg31 | 2566.3 ms | 1676.6 ms (38.17 tok/s) | 960.9 ms (32.26 tok/s) |
+| pp128 / tg63 run1 | 2564.7 ms | 3347.7 ms (38.24 tok/s) | 2001.8 ms (31.47 tok/s) |
+| pp128 / tg63 run2 | 2039.1 ms | 3330.5 ms (38.43 tok/s) | 1991.8 ms (31.63 tok/s) |
+
+~32 tok/s at ~0.75 GiB weights/token is ~24 GB/s effective bandwidth. Deployed artifacts:
+`ops.m4` md5 `704df4ea874e4ba02263fc6dbdded4a9`, fixed `llm` md5
+`8c6cac477220a5bcc1b039926699523d` (copied to board `/bin/llm` and `/home/root/llm`).
