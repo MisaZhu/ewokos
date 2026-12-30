@@ -18,6 +18,7 @@ Widget::Widget(void)  {
 	id = 0;
 	beContainer = false;
 	beRoot = false;
+	beCanvasOwner = false;
 	disabled = false;
 	themePrivate = NULL;
 	visible = true;

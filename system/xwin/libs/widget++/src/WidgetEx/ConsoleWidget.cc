@@ -69,6 +69,9 @@ bool ConsoleWidget::config(const char* fontName,
 ConsoleWidget::ConsoleWidget() {
 	gterminal_init(&terminal);
 	scrollW = 8;
+	/* the terminal canvas persists across frames: a container background
+	   restore under us would wipe the rows a scroll self-blit keeps */
+	beCanvasOwner = true;
 }
 
 ConsoleWidget::~ConsoleWidget() {

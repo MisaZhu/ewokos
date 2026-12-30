@@ -36,6 +36,10 @@ protected:
 	bool disabled;
 	bool alpha;
 	bool visible;
+	/* keeps a persistent canvas across frames (ConsoleWidget's terminal
+	   surface): a parent surface restore would wipe the pixels a scroll
+	   self-blit reads, so canvas owners are exempt from it */
+	bool beCanvasOwner;
 
 	grect_t area;
 
@@ -77,6 +81,7 @@ public:
 
 	inline bool isContainer() { return beContainer; }
 	inline bool isRoot() { return beRoot; }
+	inline bool isCanvasOwner() { return beCanvasOwner; }
 
 	inline void setMarginH(int32_t v) { marginH = v; }
 	inline void setMarginV(int32_t v) { marginV = v; }

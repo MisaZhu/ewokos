@@ -233,8 +233,10 @@ void Container::repaintChild(graph_t* g, XTheme* theme, Widget* wd,
 		   Restore our own background clipped to the child first, so
 		   the surface stays owned by whoever paints it, not guessed
 		   by the child. Alpha children dirty us on update (legacy
-		   propagation) or manage their own canvas (ConsoleWidget). */
-		if(!dirty && !wd->isAlpha() && wd->isDirty() && wd->isVisible()) {
+		   propagation); canvas owners (ConsoleWidget) keep persistent
+		   pixels a scroll self-blit reads and must never be wiped. */
+		if(!dirty && !wd->isAlpha() && !wd->isCanvasOwner() &&
+				wd->isDirty() && wd->isVisible()) {
 			grect_t wa = wd->getRootArea(false);
 			graph_set_clip(g, wa.x, wa.y, wa.w, wa.h);
 			onRepaint(g, theme, r);
