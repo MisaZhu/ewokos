@@ -237,6 +237,9 @@ Both reverts were proven byte-identical: `ops.m4` md5 returned to `57a3f33b…`,
 | `LLM_GQA_SM_SPLIT` | bit-identical split softmax inside gqa |
 | `LLM_ARGMAX_PARTS` | parts argmax preference |
 | `LLM_SPEC` | opt-in prompt-lookup speculative decode (neutral here) |
+| `LLM_GEMM_SK` | split-K multi-x q4k/q6k prefill GEMV (§9; default on for AGX) |
+| `LLM_GEMM_MX` | naive weight-reuse multi-x GEMV (§9; proven regression, kept only as fallback when sk is off) |
+| `LLM_GQA_ROWS_SPLIT` | batched causal prefill attention rows (§9; default on for AGX) |
 
 Toggling any of them off must reproduce the corresponding baseline throughput **and** the same
 ids — that is the ABBA gate.
@@ -350,3 +353,76 @@ DRAM wall is 35–54 GB/s, so the 4MB figure is partly cache-assisted) there is 
 structural headroom**, and it sits in the reduction/atomic structure — i.e. behind the blocked
 shuffle/smem subset levers, not load width. ~297 tg synthetic is the practical subset optimum;
 the remaining gap is compiler-subset work, not kernel tuning.
+---
+
+## 9. Prefill campaign: pp≈tg root cause and the +50% fix (2026-12-30)
+
+User report: "prefill should be far faster than tg", yet pp128 ≈ tg127 ≈ 300.
+
+### 9.1 Root cause (proven, two layers)
+
+1. **No batched prefill kernels in the Apple9 image.** The no-smem/no-shuffle subset omits
+   every `gemm`/`gemvc*`/`prefill_rows` kernel, so `w_gemvN` and `k_gqa_rows` fall back to
+   serial per-token launches — prefill *is* decode by construction.
+2. **Plain llama `forward_batch` never called `w_gemvN` anyway**: it looped per-token
+   `w_gemv` for every projection. Rerouted q/k/v/o/gate/up/down/head through `w_gemvN`
+   (selftest 1582/0, throughput-neutral with all batched gates off).
+
+Red herring closed on the way: the p48/p64 "crash" was the kernel exec cmdline cap
+(`PROC_INFO_MAX_CMD_LEN` = 256) failing `exec` silently — not a GPU bug. Fixed with a libc
+`E2BIG` guard + shell exec error print; long specs must go through script files
+(`/tmp/shell_fix /tmp/script.sh`).
+
+### 9.2 What regressed and what worked
+
+- **Naive weight-reuse mx** (`q4k_gemm_mx`, one thread per row × 4 tokens): pp 275 < 302 —
+  a regression. The scalar full-row dot is latency-bound (~1.35 GB/s); 4× weight reuse
+  cannot compensate. Kept as fallback only (`LLM_GEMM_MX`, shadowed by sk).
+- **Split-K multi-x** (`q4k_gemm_sk`/`q6k_gemm_sk` + `gemm_sk_red`): thread per
+  (row, K-chunk, tile-of-4-tokens) — decode-level K-parallelism *plus* weight amortization.
+  Quiet ABBA: pp128 302.7/302.3 → 404.1/411.0 (**+35%**), tg neutral, ids bit-exact.
+  Gate `LLM_GEMM_SK` (AGX default on). Must gate on `!q4_packed` (gemvr repack layout).
+- **Batched causal attention rows** (`attention_gqa_rows_{scores,sm_max,sm_exp,sm_sum,
+  sm_apply,out}`): six no-smem grid-stride phases mirroring the decode split trio with the
+  same per-row FP order (d ascending dot, p ascending max/exp/sum/apply/out) — each row is
+  bit-identical to its serial decode launch, but T rows ride one launch per phase. Row t
+  attends plen+t KV entries; scratch sub-batches by a 1M-float (4 MiB) budget. Gate
+  `LLM_GQA_ROWS_SPLIT` (AGX default on). Prefill chunk cap raised 8 → 32 when sk/mx kernels
+  exist (clamped by the 16M-float (64 MiB) sk-partials budget).
+
+### 9.3 Final quiet-board ABBA (baseline `llm_e2e`+`ops_e2e.m4` vs `llm_rows`+`ops_rows.m4`)
+
+| Run | pp128 tok/s | tg126 tok/s |
+|---|---|---|
+| A1 baseline | 299.99 | 295.32 |
+| B1 rows+sk | **453.55** | 295.20 |
+| B2 rows+sk | **451.02** | 294.06 |
+| A2 baseline | 302.94 | 294.15 |
+
+**pp +50%** (301.5 → 452.3 avg), tg neutral. Correctness: genids bit-exact vs baseline —
+p16 (spec 100..115, 16 out) ids `1019 3977 …`, p64 (spec 0..63, 8 out) ids `681 342 3977 …`;
+launches p16 3285 → 2146, p64 6271 → **1277** (4.9× fewer); genids prefill p16 233 → 413,
+p64 292 → 426 tok/s. Artifacts: `/tmp/llm_rows` md5 `5143ac0bfd4cec63ff92775d82bd0127`,
+`/tmp/ops_rows.m4` md5 `d904c0b5f3c1053cd64fa3506b1c91ac` (82 kernels, +6 rows phases).
+
+### 9.4 Profile shift (`--prof` pp128; sync distorts absolutes, shares are the signal)
+
+| Category | before (sk image) | after (rows image) |
+|---|---|---|
+| attention | 3072 calls, 1153.6 ms, **56.1%** | 120 calls, 52.4 ms, **10.0%** |
+| gemv q4k | 424.7 ms, 20.6% | 247.3 ms, 47.3% |
+| gemv q6k | 176.2 ms, 8.6% | 88.6 ms, 17.0% |
+| emb row | 67.1 ms, 3.3% (128 serial launches) | 66.6 ms, 12.7% (still serial) |
+| total kernel time | 2060 ms | 522.6 ms |
+
+Remaining pp anchors, in order: sk GEMV reads weights ceil(T/4)× per T-token chunk (4×
+amortization at TT=4; larger token tiles need more named-scalar accumulators — Apple9
+rejects local arrays), and the 128 serial `emb row` launches (a batched gather would remove
+~12% of prof time). pp/tg is now 1.53×; on this 4-layer synthetic the per-row norms/rope and
+launch floor keep the realistic ceiling near ~2× tg — real models with larger batched
+matmuls show the usual pp≫tg.
+
+Sim note: with `LLM_GQA_ROWS_SPLIT=1` the host selftest shows 9 tolerance-only pair==incr
+diffs (≤6.1e-5) because sim decode uses the `gqa3` butterfly twin while the rows kernels
+keep ascending order; the device image omits `gqa3`, so device decode and rows are
+bit-identical (standalone probe: 0/512 bit mismatches). All greedy/token checks pass.

@@ -13,6 +13,7 @@
 #include <malloc.h>
 #include <fcntl.h>
 #include <sys/shm.h>
+#include <sys/errno.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -293,6 +294,14 @@ int proc_exec_with_cmdline(const char *path, const char *cmd_line) {
 
     if(path == NULL || path[0] == 0 || cmd_line == NULL)
         return -1;
+    /* The kernel copies the command line into procinfo.cmd
+       (PROC_INFO_MAX_CMD_LEN) and refuses anything longer; proc_exec_elf
+       would exit(-1) on that refusal, silently killing the calling shell.
+       Reject it here instead, like _execve does. */
+    if(strlen(cmd_line) >= PROC_INFO_MAX_CMD_LEN) {
+        errno = E2BIG;
+        return -1;
+    }
     saveenv();
     if(vfs_get_by_name(path, &info) != 0 || info.stat.size <= 0)
         return -1;

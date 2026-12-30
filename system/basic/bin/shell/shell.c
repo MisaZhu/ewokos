@@ -284,7 +284,10 @@ static int do_cmd(char* cmd) {
         return -1;
     }
 
-    proc_exec(full_cmd);
+    if(proc_exec(full_cmd) != 0) {
+        printf("'%s' exec failed: %s\n", fname, strerror(errno));
+        return -1;
+    }
     return 0;
 }
 
