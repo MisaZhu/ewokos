@@ -21,3 +21,4 @@ $(TASK): $(TASK_OBJS) \
 
 clean:
 	rm -f $(TASK_OBJS)
+	rm -f $(TASK)
