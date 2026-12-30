@@ -32,14 +32,14 @@
  *                    physical buttons ............. LEFT/RIGHT/MID clicks;
  *                                                   holding one while moving
  *                                                   drags
- *                  Two fingers: the ported gesture engine converts them
- *                  (still two-finger tap = right click, vertical swipe =
- *                  wheel notches); the single-finger machine is suspended
- *                  until every finger lifts again.
+ *                  Two fingers: the gesture engine converts them (still
+ *                  two-finger tap = right click, vertical/horizontal swipe
+ *                  = wheel notches); three fingers add middle click and
+ *                  three/four-finger scrolling; optional double-tap drag
+ *                  and scroll inversion come from xtouchpad.json.
  *
  *  The still/hold decision is driven by a timer in the main loop, so it
  *  works even when the pad stops reporting while a finger is parked.
- *  Double taps are folded into a single click.
  *
  *  Contacts are tracked by the pad's logical ranges (x_max/y_max carried
  *  in the frame) for pointer scaling. Events go to xserverd through
@@ -372,6 +372,10 @@ static int32_t read_config(const char* fname) {
 
 typedef struct {
     bool tap_enable;
+    bool tap_drag;
+    bool scroll_invert;
+    bool four_finger_enable;
+    bool pinch_enable;
     int  tap_time;      /* ms: still-hold that long starts a drag; a lift
                            sooner is a click */
     int  tap_move;      /* logical units: still vs moving threshold */
@@ -386,6 +390,9 @@ static bool _mouse_mode = false;
 static void tp_load_config(const char* fname) {
     memset(&_cfg, 0, sizeof(_cfg));
     _cfg.tap_enable = true;
+    _cfg.tap_drag = false;
+    _cfg.four_finger_enable = true;
+    _cfg.pinch_enable = true;
     _cfg.tap_time = 300;
     _cfg.tap_move = 5;      /* ~5 logical units counts as "still" */
     _cfg.move_threshold = 20; /* travel past this counts as "moving" */
@@ -397,6 +404,10 @@ static void tp_load_config(const char* fname) {
         return;
 
     _cfg.tap_enable = json_get_bool_def(conf, "tap_enable", _cfg.tap_enable);
+    _cfg.tap_drag = json_get_bool_def(conf, "tap_drag", _cfg.tap_drag);
+    _cfg.scroll_invert = json_get_bool_def(conf, "scroll_invert", _cfg.scroll_invert);
+    _cfg.four_finger_enable = json_get_bool_def(conf, "four_finger_enable", _cfg.four_finger_enable);
+    _cfg.pinch_enable = json_get_bool_def(conf, "pinch_enable", _cfg.pinch_enable);
     _cfg.tap_time = json_get_int_def(conf, "tap_time", _cfg.tap_time);
     _cfg.tap_move = json_get_int_def(conf, "tap_move", _cfg.tap_move);
     _cfg.move_threshold = json_get_int_def(conf, "move_threshold", _cfg.move_threshold);
@@ -427,6 +438,16 @@ static int tp_move_threshold(int x_max) {
         if (v < 4)
             v = 4;
     }
+    return v;
+}
+
+/* physical press jitter tolerance in touchpad units: about 1% of the axis
+   range (roughly 1mm on this pad), independent of the config's logical
+   tap_move units */
+static int tp_click_slop(int max) {
+    int v = max > 0 ? max / 60 : 128;
+    if (v < 48)
+        v = 48;
     return v;
 }
 
@@ -497,8 +518,29 @@ static void tp_mouse(int state, int button, int rx, int ry) {
  * Single-finger click/drag/move stays with the PTP state machine below. */
 static bool _two_active = false; /* engine is tracking a two-finger gesture */
 static bool _two_rest = false;   /* leftover finger suppressed until all lift */
+static bool _tap_drag_armed = false; /* second tap may turn into a drag */
 
 static void tp_end_drag(void); /* defined with the single-finger machine */
+
+static void tp_x_cntl(int cmd) {
+    if (_x_pid <= 0)
+        return;
+    if (dev_cntl_by_pid(_x_pid, cmd, NULL, NULL) != 0)
+        _x_pid = -1;
+}
+
+static void tp_send_zoom_key(uint8_t key) {
+    xevent_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = XEVT_IM;
+    ev.value.im.ctrl = KEY_CTRL;
+    ev.value.im.key_code = key;
+    ev.value.im.value = key;
+    ev.state = 1; /* press */
+    tp_send(&ev);
+    ev.state = 0; /* release */
+    tp_send(&ev);
+}
 
 static void tp_gesture_emit(gesture_evt_t evt, uint16_t x, uint16_t y) {
     (void)x;
@@ -516,11 +558,46 @@ static void tp_gesture_emit(gesture_evt_t evt, uint16_t x, uint16_t y) {
     case GESTURE_EVT_RIGHT_UP:
         tp_mouse(MOUSE_STATE_UP, MOUSE_BUTTON_RIGHT, 0, 0);
         break;
+    case GESTURE_EVT_MIDDLE_DOWN:
+        tp_mouse(MOUSE_STATE_DOWN, MOUSE_BUTTON_MID, 0, 0);
+        break;
+    case GESTURE_EVT_MIDDLE_UP:
+        tp_mouse(MOUSE_STATE_UP, MOUSE_BUTTON_MID, 0, 0);
+        break;
     case GESTURE_EVT_SCROLL_UP:
-        tp_mouse(MOUSE_STATE_MOVE, MOUSE_BUTTON_SCROLL_UP, 0, 0);
+        tp_mouse(MOUSE_STATE_MOVE, _cfg.scroll_invert ?
+                MOUSE_BUTTON_SCROLL_DOWN : MOUSE_BUTTON_SCROLL_UP, 0, 0);
         break;
     case GESTURE_EVT_SCROLL_DOWN:
-        tp_mouse(MOUSE_STATE_MOVE, MOUSE_BUTTON_SCROLL_DOWN, 0, 0);
+        tp_mouse(MOUSE_STATE_MOVE, _cfg.scroll_invert ?
+                MOUSE_BUTTON_SCROLL_UP : MOUSE_BUTTON_SCROLL_DOWN, 0, 0);
+        break;
+    case GESTURE_EVT_SCROLL_LEFT:
+        tp_mouse(MOUSE_STATE_MOVE, _cfg.scroll_invert ?
+                MOUSE_BUTTON_SCROLL_RIGHT : MOUSE_BUTTON_SCROLL_LEFT, 0, 0);
+        break;
+    case GESTURE_EVT_SCROLL_RIGHT:
+        tp_mouse(MOUSE_STATE_MOVE, _cfg.scroll_invert ?
+                MOUSE_BUTTON_SCROLL_LEFT : MOUSE_BUTTON_SCROLL_RIGHT, 0, 0);
+        break;
+    case GESTURE_EVT_PINCH_OUT:
+        if (_cfg.pinch_enable)
+            tp_send_zoom_key('+');
+        break;
+    case GESTURE_EVT_PINCH_IN:
+        if (_cfg.pinch_enable)
+            tp_send_zoom_key('-');
+        break;
+    case GESTURE_EVT_FOUR_TAP:
+    case GESTURE_EVT_FOUR_SWIPE_UP:
+        if (_cfg.four_finger_enable)
+            tp_x_cntl(X_DCNTL_LAUNCHER);
+        break;
+    case GESTURE_EVT_FOUR_SWIPE_LEFT:
+    case GESTURE_EVT_FOUR_SWIPE_RIGHT:
+    case GESTURE_EVT_FOUR_SWIPE_DOWN:
+        if (_cfg.four_finger_enable)
+            tp_x_cntl(X_DCNTL_NEXT_FOCUS);
         break;
     default:
         break;
@@ -623,8 +700,18 @@ static int _down_x = 0, _down_y = 0; /* first-contact down position */
 static double _acc_x = 0, _acc_y = 0;
 /* physical buttons */
 static uint8_t _last_buttons = 0;
-/* double-tap folding: a second click landing within this window, near the
-   first click point, is swallowed so a double tap reports as one click */
+/* A hardware press/release already emitted the click. Keep the contact that
+   produced it from being judged again as a synthetic tap when the finger
+   finally lifts (single physical click otherwise becomes click + tap). */
+static bool _phys_click_latch = false;
+/* Physical click slop: a finger always jitters slightly while pressing the
+   Force Touch surface. Movement below this radius must not move the cursor
+   or turn the click into a DRAG, or xserverd sees the lift away from the
+   down point and emits no CLICK event. */
+static bool _btn_anchor_valid = false;
+static bool _btn_dragging = false;
+static int _btn_anchor_x = 0, _btn_anchor_y = 0;
+/* last synthetic tap, kept for optional double-tap-drag arming */
 #define TP_DOUBLE_CLICK_MS 300u
 static uint64_t _last_click_ms = 0;
 static int _last_click_x = 0, _last_click_y = 0;
@@ -641,6 +728,7 @@ static bool tp_two_finger(const touchpad_evt_t* evt) {
     uint64_t now = kernel_tic_ms(0);
 
     if(n >= 2) {
+        _tap_drag_armed = false;
         if(!_two_active) {
             /* second finger landed: cancel any pending single-finger
                gesture so it cannot fire a phantom click/drag later */
@@ -680,6 +768,10 @@ static void tp_reset_gesture(void) {
     _first_down = false;
     _two_active = false;
     _two_rest = false;
+    _tap_drag_armed = false;
+    _phys_click_latch = false;
+    _btn_anchor_valid = false;
+    _btn_dragging = false;
     gesture_reset();
 }
 
@@ -768,6 +860,7 @@ static void tp_tick(void) {
         _state = TP_ST_IDLE;
         _two_active = false;
         _two_rest = false;
+        _phys_click_latch = false;
         gesture_reset();
         /* re-arm: while the pad stays silent the release runs at most once
            per TP_STUCK_MS instead of on every poll tick */
@@ -806,16 +899,53 @@ static void tp_process_frame(const touchpad_evt_t* evt) {
 
     _last_frame_ms = kernel_tic_ms(0);
     tp_update_first(evt);
+    uint8_t prev_buttons = _last_buttons;
     tp_handle_buttons(evt->buttons);
+    bool button_edge = (evt->buttons ^ prev_buttons) != 0;
+    if (prev_buttons == 0 && evt->buttons != 0) {
+        _btn_anchor_valid = false;
+        _btn_dragging = false;
+        _acc_x = 0;
+        _acc_y = 0;
+    }
+    if (evt->buttons == 0) {
+        _btn_anchor_valid = false;
+        _btn_dragging = false;
+    }
+    if (evt->buttons != 0 || button_edge)
+        _phys_click_latch = true;
 
     /* physical buttons held: plain drag of the first contact, no click /
        drag / move arbitration (the button edges were emitted above) */
     if (evt->buttons != 0) {
+        _tap_drag_armed = false;
         int held = (evt->buttons & 0x1) ? MOUSE_BUTTON_LEFT :
                 ((evt->buttons & 0x2) ? MOUSE_BUTTON_RIGHT : MOUSE_BUTTON_MID);
         if (_first_down) {
-            tp_pointer_move(_fx - _flx, _fy - _fly,
-                    x_max, y_max, MOUSE_STATE_DRAG, held);
+            if (!_btn_anchor_valid) {
+                _btn_anchor_valid = true;
+                _btn_anchor_x = _fx;
+                _btn_anchor_y = _fy;
+                _btn_dragging = false;
+            }
+            int dx = _fx - _btn_anchor_x;
+            int dy = _fy - _btn_anchor_y;
+            if (!_btn_dragging) {
+                int slop = tp_click_slop(x_max);
+                int sx = slop;
+                int sy = slop;
+                if (abs(dx) > sx || abs(dy) > sy) {
+                    _btn_dragging = true;
+                    tp_pointer_move(dx, dy, x_max, y_max,
+                            MOUSE_STATE_DRAG, held);
+                    _flx = _fx;
+                    _fly = _fy;
+                }
+            }
+            else {
+                tp_pointer_move(_fx - _flx, _fy - _fly,
+                        x_max, y_max, MOUSE_STATE_DRAG, held);
+            }
         }
         _state = TP_ST_IDLE;
         _two_active = false;
@@ -830,11 +960,24 @@ static void tp_process_frame(const touchpad_evt_t* evt) {
 
     switch (_state) {
     case TP_ST_IDLE:
-        if (_first_down) {
+        if (!_first_down) {
+            _phys_click_latch = false;
+            break;
+        }
+        if (_phys_click_latch)
+            break;
+        {
+            uint64_t now = kernel_tic_ms(0);
             _state = TP_ST_WAIT;
-            _down_ms = kernel_tic_ms(0);
+            _down_ms = now;
             _down_x = _fx;
             _down_y = _fy;
+            int tol = tp_tap_move(x_max) * 2;
+            _tap_drag_armed = _cfg.tap_drag && _cfg.tap_enable &&
+                    _last_click_ms != 0 &&
+                    now - _last_click_ms <= (uint64_t)TP_DOUBLE_CLICK_MS &&
+                    abs(_down_x - _last_click_x) <= tol &&
+                    abs(_down_y - _last_click_y) <= tol;
         }
         break;
 
@@ -849,26 +992,19 @@ static void tp_process_frame(const touchpad_evt_t* evt) {
             tap2 = tp_tap_move(x_max) * tp_tap_move(x_max);
             if ((now - _down_ms) < (uint64_t)_cfg.tap_time &&
                     move2 <= tap2) {
-                /* click, with double-tap folding */
-                int tol = tp_tap_move(x_max) * 2;
-                if (_last_click_ms != 0 &&
-                        (now - _last_click_ms) <= (uint64_t)TP_DOUBLE_CLICK_MS &&
-                        abs(_down_x - _last_click_x) <= tol &&
-                        abs(_down_y - _last_click_y) <= tol) {
-                    _last_click_ms = 0; /* swallow the repeat */
-                }
-                else {
-                    tp_do_click();
-                    _last_click_ms = now;
-                    _last_click_x = _down_x;
-                    _last_click_y = _down_y;
-                }
+                /* every real tap is a click; double-tap folding is not
+                   configured, since it swallowed legitimate fast clicks */
+                tp_do_click();
+                _last_click_ms = now;
+                _last_click_x = _down_x;
+                _last_click_y = _down_y;
             }
             else if (_cfg.tap_enable) {
                 /* held past the tap window without intermediate frames:
                    press+release so the button state stays balanced */
                 tp_do_click();
             }
+            _tap_drag_armed = false;
             _state = TP_ST_IDLE;
             break;
         }
@@ -880,8 +1016,20 @@ static void tp_process_frame(const touchpad_evt_t* evt) {
         {
             int dx = _fx - _down_x;
             int dy = _fy - _down_y;
+            int move2 = dx * dx + dy * dy;
+            int tap2 = tp_tap_move(x_max) * tp_tap_move(x_max);
+            if (_tap_drag_armed && move2 > tap2) {
+                _state = TP_ST_DRAG;
+                tp_start_drag();
+                tp_pointer_move(dx, dy, x_max, y_max,
+                        MOUSE_STATE_DRAG, MOUSE_BUTTON_LEFT);
+                _flx = _fx;
+                _fly = _fy;
+                _tap_drag_armed = false;
+                break;
+            }
             int m2 = tp_move_threshold(x_max) * tp_move_threshold(x_max);
-            if (dx * dx + dy * dy > m2) {
+            if (move2 > m2) {
                 /* moved past the debounce threshold: pointer mode (no
                    button) */
                 _state = TP_ST_MOVE;

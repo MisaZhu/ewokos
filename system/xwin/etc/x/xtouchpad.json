@@ -1,5 +1,9 @@
 {
     "tap_enable": true,
+    "tap_drag": false,
+    "scroll_invert": false,
+    "four_finger_enable": true,
+    "pinch_enable": true,
     "tap_time": 300,
     "tap_move": 5,
     "move_threshold": 20,

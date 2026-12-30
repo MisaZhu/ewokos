@@ -139,7 +139,8 @@ static void refresh_data(void) {
        the whole reserved prefix below the heap. The firmware hand-off gap
        below the core is NOT kernel memory. */
     cur.core = sys_state.kernel_ram ? sys_state.kernel_ram : cur.kernel_span;
-    cur.core_base = sys_info.allocable_phy_mem_base - cur.core;
+    cur.core_base = sys_info.kernel_core_base ? sys_info.kernel_core_base :
+        (sys_info.allocable_phy_mem_base - cur.core);
     cur.gap = (sys_state.kernel_ram != 0 && cur.kernel_span > cur.core) ?
         (cur.kernel_span - cur.core) : 0;
     cur.allocable_span = sys_info.allocable_phy_mem_top - sys_info.allocable_phy_mem_base;
@@ -217,8 +218,7 @@ static void plain_list(void) {
         s[2], s[13], percent(cur.used_total, cur.managed));
     printf("kernel mem         phy:0x%08x%08x ~ 0x%08x%08x (%s)\n",
         addr_hi(cur.core_base), addr_lo(cur.core_base),
-        addr_hi(sys_info->allocable_phy_mem_base),
-        addr_lo(sys_info->allocable_phy_mem_base),
+        addr_hi(cur.core_base + cur.core), addr_lo(cur.core_base + cur.core),
         s[3]);
     if(cur.fw_reserved > 0) {
         /* firmware-owned, never managed by the OS: an address-map fact,
@@ -555,8 +555,7 @@ static void draw(void) {
     mem_desc(cur.core, a, sizeof(a));
     snprintf(line, sizeof(line), " kernel    0x%08x%08x ~ 0x%08x%08x (%s)",
             addr_hi(cur.core_base), addr_lo(cur.core_base),
-            addr_hi(cur.info.allocable_phy_mem_base),
-            addr_lo(cur.info.allocable_phy_mem_base), a);
+            addr_hi(cur.core_base + cur.core), addr_lo(cur.core_base + cur.core), a);
     draw_line(13, 0, line);
 
     mem_desc(cur.free_allocable, a, sizeof(a));

@@ -25,6 +25,7 @@ typedef struct {
 } disp_shm_t;
 
 static disp_info_t _fbinfo = {0};
+static int _g2d_scanout_enabled = 1;
 static int32_t _rotate = 0;
 static float _zoom = 1.0;
 static int32_t _zwidth;
@@ -213,6 +214,8 @@ static void fb_copy32(uint8_t* dst, const void* src, size_t bytes) {
   origin inside the fb segment and *phy with the canvas base. */
 static int g2d_scanout_ok(const disp_info_t* fbinfo, const graph_t* g,
         uint32_t* off, ewokos_addr_t* phy) {
+    if(!_g2d_scanout_enabled)
+        return 0;
     if(has_g2d() != 0)
         return 0;
     if(g == NULL || g->buffer == NULL || g->shm_id <= 0)
@@ -418,6 +421,10 @@ void fbdisplayd_set_dev_cmd(char* (*dev_cmd)(int from_pid, int argc, char** argv
 
 void fbdisplayd_set_dev_cntl(int (*dev_cntl)(int cmd, proto_t* in, proto_t* out)) {
     _dev_cntl = dev_cntl;
+}
+
+void fbdisplayd_set_g2d_scanout(int enable) {
+    _g2d_scanout_enabled = enable ? 1 : 0;
 }
 
 uint32_t fbdisplayd_flush_rect_to(const disp_info_t* fbinfo, const graph_t* g, const grect_t* r) {

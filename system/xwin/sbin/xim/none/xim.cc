@@ -106,7 +106,7 @@ public:
  * and this sleep is what keeps that loop at a sane cadence and paces
  * keyb.c's KEY_REPEAT state machine.
  *
- * 2ms floor: KEY_REPEAT_TIMEOUT is 50ms and KEY_HOLD_TIMEOUT is 150ms, so
+ * 2ms floor: KEY_REPEAT_TIMEOUT is 50ms and KEY_HOLD_TIMEOUT is 500ms, so
  * a 2ms tick gives 25 checks per repeat period -- plenty of resolution --
  * while cutting the worst-case consumer-side latency from 20ms to 2ms.
  * Idle cost is unchanged because read() parks in vfsd regardless.

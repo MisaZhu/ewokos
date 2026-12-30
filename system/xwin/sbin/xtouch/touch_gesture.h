@@ -12,10 +12,10 @@
  * for timeouts; recognized gestures are returned through the emit callback
  * as button/scroll events in the source device's coordinates.
  *
- * xtouch runs it in -m (touchpad) mode for the two-finger gestures only:
- * frames are fed while two or more fingers are down, plus one final frame
- * when they lift so the right-click decision runs; single-finger click /
- * drag / move stays with the precision-touchpad state machine. */
+ * xtouch runs it in -m (touchpad) mode for multi-finger gestures: frames
+ * are fed while two or more fingers are down, plus one final frame when
+ * they lift so the right-click/middle-click decisions run; single-finger
+ * click / drag / move stays with the precision-touchpad state machine. */
 
 #define GESTURE_MAX_TOUCH 10U
 
@@ -41,14 +41,31 @@
  * magnitude, so a swipe is quantized into notches at this granularity. */
 #define GESTURE_SCROLL_NOTCH_PX 25U
 
+/* Inter-finger distance change that produces one pinch zoom step. */
+#define GESTURE_PINCH_NOTCH_PX 90U
+
+/* Four-finger midpoint travel that triggers one directional swipe. */
+#define GESTURE_FOUR_SWIPE_PX 120U
+
 typedef enum {
     GESTURE_EVT_NONE = 0,
     GESTURE_EVT_LEFT_DOWN,
     GESTURE_EVT_LEFT_UP,
     GESTURE_EVT_RIGHT_DOWN,
     GESTURE_EVT_RIGHT_UP,
+    GESTURE_EVT_MIDDLE_DOWN,
+    GESTURE_EVT_MIDDLE_UP,
     GESTURE_EVT_SCROLL_UP,
     GESTURE_EVT_SCROLL_DOWN,
+    GESTURE_EVT_SCROLL_LEFT,
+    GESTURE_EVT_SCROLL_RIGHT,
+    GESTURE_EVT_PINCH_IN,
+    GESTURE_EVT_PINCH_OUT,
+    GESTURE_EVT_FOUR_TAP,
+    GESTURE_EVT_FOUR_SWIPE_LEFT,
+    GESTURE_EVT_FOUR_SWIPE_RIGHT,
+    GESTURE_EVT_FOUR_SWIPE_UP,
+    GESTURE_EVT_FOUR_SWIPE_DOWN,
 } gesture_evt_t;
 
 typedef struct {

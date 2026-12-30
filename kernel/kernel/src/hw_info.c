@@ -157,6 +157,11 @@ void sys_info_config(void) {
        above the direct map, its pages come from this allocable span on demand
        (see mm/kmalloc.c) */
     _sys_info.allocable_phy_mem_base = arch_allocable_phy_base();
+    {
+        ewokos_addr_t cb = 0, ct = 0;
+        arch_kernel_core_range(&cb, &ct);
+        _sys_info.kernel_core_base = (ct > cb) ? cb : 0;
+    }
 
     if(arch_reserve_memory_pools()) {
         /* BSP fully manages the physical layout (reserved GPU / firmware

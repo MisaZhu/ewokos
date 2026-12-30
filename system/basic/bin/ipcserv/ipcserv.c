@@ -19,6 +19,16 @@
  * below still re-attempts it).
  */
 #define IPCSERV_READY_BUDGET_US (20 * 1000 * 1000)
+/* displayd's DCP/USB-PD bring-up can exceed the default budget when no
+ * monitor is attached (it waits for HPD before falling back to the firmware
+ * framebuffer); allow it to finish the fallback instead of being killed. */
+#define IPCSERV_DISPLAY_READY_BUDGET_US (45 * 1000 * 1000)
+
+static uint32_t ready_budget_us(const char* cmd) {
+    if(cmd != NULL && strstr(cmd, "displayd") != NULL)
+        return IPCSERV_DISPLAY_READY_BUDGET_US;
+    return IPCSERV_READY_BUDGET_US;
+}
 
 static int run(const char* cmd) {
     int pid = fork();
@@ -31,10 +41,11 @@ static int run(const char* cmd) {
         }
     }
     else {
-        int r = ipc_wait_ready_timeout(pid, IPCSERV_READY_BUDGET_US);
+        uint32_t budget = ready_budget_us(cmd);
+        int r = ipc_wait_ready_timeout(pid, budget);
         if(r == -2) {
             fprintf(stderr, "ipcserv: %s not ready after %dms, killing pid %d\n",
-                    cmd, IPCSERV_READY_BUDGET_US / 1000, pid);
+                    cmd, budget / 1000, pid);
             kill(pid, SIGKILL);
             return -2;   /* stuck alive: retrying would only stall boot again */
         }

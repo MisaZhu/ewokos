@@ -98,6 +98,11 @@ typedef union {
 		 * field (the copy is a zeroed static), so a missing bit always means
 		 * "use the portable path". */
 		uint32_t       cpu_features;
+		/* Physical base of the kernel core from arch_kernel_core_range().
+		   Zero when the BSP uses the legacy prefix layout (core directly
+		   below allocable_phy_mem_base); lets reporters locate the core
+		   when the allocable span starts below it (e.g. M4 reclaimed gap). */
+		ewokos_addr_t  kernel_core_base;
 	};
 	uint8_t raw[SYS_INFO_SIZE];
 } sys_info_t;

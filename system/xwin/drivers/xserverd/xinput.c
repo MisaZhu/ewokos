@@ -898,7 +898,10 @@ void handle_input(x_t* x, int32_t from_pid, xevent_t* ev) {
         cursor_type_switch(x, CURSOR_TOUCH);
 
     if(ev->type == XEVT_IM || ev->type == XEVT_IM_VKEYB) {
-        if(ev->type == XEVT_IM) //virtual keyboard events don't arm the suppression
+        /* On-screen keyboard taps arm the short touchpad palm-reject window.
+           Physical keyboard events (XEVT_IM) must not: otherwise typing
+           followed by a trackpad click drops the click for 300ms. */
+        if(ev->type == XEVT_IM_VKEYB)
             x->im_state.last_im_ms = kernel_tic_ms(0);
         ev->type = XEVT_IM;
         im_handle(x, from_pid, ev);

@@ -69,6 +69,11 @@ extern void fbdisplayd_set_dev_cmd(char* (*dev_cmd)(int from_pid, int argc, char
  * generic display control interface. Return 0 when handled, -1 otherwise. */
 extern void fbdisplayd_set_dev_cntl(int (*dev_cntl)(int cmd, proto_t* in, proto_t* out));
 
+/* Enable/disable direct g2d scan-out blits into the framebuffer.  Drivers
+ * that need a CPU pixel pass (e.g. software brightness scaling) can disable
+ * the g2d scan-out path so all pushes go through their flush hooks. */
+extern void fbdisplayd_set_g2d_scanout(int enable);
+
 /* Opt-in atomic page-flip, used ONLY for full-frame pushes. flip_begin()
  * must make the back buffer safe to draw into (wait out any pending flip)
  * and retarget get_info() at it; libfbdisplayd then re-reads the fbinfo
