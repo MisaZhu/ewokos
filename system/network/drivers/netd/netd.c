@@ -4,6 +4,8 @@
 #include <sys/wait.h>
 #include <string.h>
 #include <sys/errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/klog.h>
 #include <ewoksys/vfs.h>
@@ -23,6 +25,8 @@
 #include "stack/net.h"
 #include "stack/ether.h"
 #include "stack/ip.h"
+#include "stack/arp.h"
+#include "stack/dhcp.h"
 #include "stack/loopback.h"
 #include "stack/ether_tap.h"
 
@@ -187,10 +191,185 @@ static char ETHER_TAP_NETMASK[16] = ETHER_TAP_NETMASK_DEFAULT;
 static char DEFAULT_GATEWAY[16] = DEFAULT_GATEWAY_DEFAULT;
 static bool ETHER_TAP_USE_DHCP = true;
 
+#define NET_CFG_DIR "/etc/network"
+
+typedef struct {
+    bool is_static;
+    char ip[16];
+    char netmask[16];
+    char gateway[16];
+} net_cfg_t;
+
+typedef struct {
+    net_cfg_t cfg;
+    uint32_t ip;
+    uint32_t netmask;
+    uint32_t gateway;
+    volatile int pending;
+} net_cfg_req_t;
+
+static struct net_device* g_eth_dev = NULL;
+static struct ip_iface* g_eth_iface = NULL;
+static char g_cfg_path[FS_FULL_NAME_MAX];
+static volatile bool g_static_mode = false;
+static net_cfg_req_t g_cfg_req;
+static pthread_mutex_t g_cfg_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void net_cfg_path(const char* net_dev, char* path, size_t size) {
+    const char* base = strrchr(net_dev, '/');
+    base = base != NULL ? base + 1 : net_dev;
+    snprintf(path, size, NET_CFG_DIR "/%s.json", base);
+}
+
+static bool netmask_contiguous(uint32_t mask) {
+    const uint8_t* b = (const uint8_t*)&mask;
+    bool zero_seen = false;
+    for(int i = 0; i < 4; i++) {
+        for(int bit = 7; bit >= 0; bit--) {
+            bool one = ((b[i] >> bit) & 1) != 0;
+            if(one) {
+                if(zero_seen)
+                    return false;
+            }
+            else
+                zero_seen = true;
+        }
+    }
+    return true;
+}
+
+static bool parse_static_cfg(const char* ips, const char* masks,
+        const char* gws, uint32_t* ip, uint32_t* mask, uint32_t* gw) {
+    if(ips == NULL || masks == NULL)
+        return false;
+    if(ip_addr_pton(ips, ip) != 0 || ip_addr_pton(masks, mask) != 0)
+        return false;
+    if(*ip == IP_ADDR_ANY || *mask == IP_ADDR_ANY ||
+            !netmask_contiguous(*mask))
+        return false;
+    *gw = IP_ADDR_ANY;
+    if(gws != NULL && gws[0] != 0 && strcmp(gws, "0.0.0.0") != 0) {
+        if(ip_addr_pton(gws, gw) != 0)
+            return false;
+        if((*gw & *mask) != (*ip & *mask))
+            return false;
+    }
+    return true;
+}
+
+static bool load_net_config(const char* path, net_cfg_t* cfg) {
+    memset(cfg, 0, sizeof(*cfg));
+    json_var_t* obj = json_parse_file(path);
+    if(obj == NULL)
+        return false;
+    const char* mode = json_get_str_def(obj, "mode", "dhcp");
+    if(strcmp(mode, "static") == 0) {
+        const char* ips = json_get_str_def(obj, "ip", "");
+        const char* masks = json_get_str_def(obj, "netmask", "");
+        const char* gws = json_get_str_def(obj, "gateway", "0.0.0.0");
+        uint32_t ip, mask, gw;
+        if(parse_static_cfg(ips, masks, gws, &ip, &mask, &gw)) {
+            cfg->is_static = true;
+            snprintf(cfg->ip, sizeof(cfg->ip), "%s", ips);
+            snprintf(cfg->netmask, sizeof(cfg->netmask), "%s", masks);
+            snprintf(cfg->gateway, sizeof(cfg->gateway), "%s",
+                    gws[0] != 0 ? gws : "0.0.0.0");
+        } else {
+            slog("netd: invalid static config in %s, using DHCP\n", path);
+        }
+    }
+    json_var_unref(obj);
+    return true;
+}
+
+static bool save_net_config(const char* path, const net_cfg_t* cfg) {
+    mkdir(NET_CFG_DIR, 0755);
+    json_var_t* obj = json_var_new_obj(NULL, NULL);
+    if(cfg->is_static) {
+        json_var_add(obj, "mode", json_var_new_str("static"));
+        json_var_add(obj, "ip", json_var_new_str(cfg->ip));
+        json_var_add(obj, "netmask", json_var_new_str(cfg->netmask));
+        json_var_add(obj, "gateway", json_var_new_str(cfg->gateway));
+    } else {
+        json_var_add(obj, "mode", json_var_new_str("dhcp"));
+    }
+    char* s = json_var_to_cstr(obj);
+    json_var_unref(obj);
+    if(s == NULL)
+        return false;
+    int fd = open(path, O_WRONLY|O_CREAT|O_TRUNC, 0644);
+    if(fd < 0) {
+        slog("netd: cannot write %s errno=%d\n", path, errno);
+        free(s);
+        return false;
+    }
+    int len = (int)strlen(s);
+    bool ok = write(fd, s, len) == len;
+    close(fd);
+    free(s);
+    if(!ok)
+        slog("netd: short write on %s\n", path);
+    return ok;
+}
+
+/* Runs on the main protocol thread (net_event_handler -> SIGINT softirq),
+ * so DHCP list/iface/route changes never race the RX/timer engine. */
+static int net_config_event(void* arg) {
+    (void)arg;
+    net_cfg_req_t req;
+    pthread_mutex_lock(&g_cfg_lock);
+    if(!g_cfg_req.pending) {
+        pthread_mutex_unlock(&g_cfg_lock);
+        return 0;
+    }
+    req = g_cfg_req;
+    g_cfg_req.pending = 0;
+    pthread_mutex_unlock(&g_cfg_lock);
+
+    if(g_eth_dev == NULL || g_eth_iface == NULL)
+        return 1;
+    arp_cache_flush();
+    if(req.cfg.is_static) {
+        dhcp_enable(g_eth_dev, 0);
+        if(ip_iface_configure(g_eth_iface, req.ip, req.netmask,
+                req.gateway) != 0) {
+            slog("netd: apply static config failed\n");
+            return 1;
+        }
+        g_static_mode = true;
+    } else {
+        ip_iface_clear(g_eth_iface);
+        g_static_mode = false;
+        dhcp_enable(g_eth_dev, 1);
+    }
+    save_net_config(g_cfg_path, &req.cfg);
+    slog("netd: mode=%s ip=%s netmask=%s gateway=%s\n",
+            req.cfg.is_static ? "static" : "dhcp",
+            req.cfg.is_static ? req.cfg.ip : "-",
+            req.cfg.is_static ? req.cfg.netmask : "-",
+            req.cfg.is_static ? req.cfg.gateway : "-");
+    return 1;
+}
+
 static int setup(void)
 {
     struct net_device *dev;
     struct ip_iface *iface;
+    bool static_mode = !ETHER_TAP_USE_DHCP;
+    net_cfg_t saved;
+
+    net_cfg_path(ETHER_TAP_NAME, g_cfg_path, sizeof(g_cfg_path));
+    if(ETHER_TAP_USE_DHCP && load_net_config(g_cfg_path, &saved) &&
+            saved.is_static) {
+        static_mode = true;
+        memset(ETHER_TAP_IP_ADDR, 0, sizeof(ETHER_TAP_IP_ADDR));
+        memset(ETHER_TAP_NETMASK, 0, sizeof(ETHER_TAP_NETMASK));
+        memset(DEFAULT_GATEWAY, 0, sizeof(DEFAULT_GATEWAY));
+        snprintf(ETHER_TAP_IP_ADDR, sizeof(ETHER_TAP_IP_ADDR), "%s", saved.ip);
+        snprintf(ETHER_TAP_NETMASK, sizeof(ETHER_TAP_NETMASK), "%s", saved.netmask);
+        snprintf(DEFAULT_GATEWAY, sizeof(DEFAULT_GATEWAY), "%s",
+                saved.gateway[0] ? saved.gateway : "0.0.0.0");
+    }
 
     if (net_init() == -1) {
         slog("net_init() failure");
@@ -230,14 +409,15 @@ static int setup(void)
         return -1;
     }
 
-    if (ETHER_TAP_USE_DHCP) {
-        if(dhcp_run(dev) == -1){
-            slog("dhcp_run() failure");
-            return -1;
-        }
+    g_eth_dev = dev;
+    g_eth_iface = iface;
+    g_static_mode = static_mode;
+    if(dhcp_run(dev) == -1) {
+        slog("dhcp_run() failure");
+        return -1;
     }
-    else if (ip_route_set_default_gateway(iface, DEFAULT_GATEWAY) == -1) {
-        slog("ip_route_set_default_gateway() failure");
+    if(net_event_subscribe(net_config_event, NULL) == -1) {
+        slog("net_event_subscribe() failure");
         return -1;
     }
 
@@ -246,6 +426,20 @@ static int setup(void)
     if (net_run() == -1) {
         slog("net_run() failure");
         return -1;
+    }
+
+    if(static_mode) {
+        uint32_t ipaddr, netmask, gateway;
+        if(!parse_static_cfg(ETHER_TAP_IP_ADDR, ETHER_TAP_NETMASK,
+                DEFAULT_GATEWAY, &ipaddr, &netmask, &gateway) ||
+                ip_iface_configure(iface, ipaddr, netmask, gateway) != 0) {
+            slog("netd: static config invalid or failed, using DHCP\n");
+            ip_iface_clear(iface);
+            g_static_mode = false;
+            dhcp_enable(dev, 1);
+        }
+    } else {
+        dhcp_enable(dev, 1);
     }
 
     return 0;
@@ -282,9 +476,52 @@ void mac2str(uint8_t *mac,  char* str){
 char* network_devcmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* p) {
     (void)dev;
     (void)from_pid;
-    (void)argc;
     (void)p;
     json_var_t* json_var = json_var_new_array();
+    if(strcmp(argv[0], "set") == 0) {
+        if(argc < 2) {
+            json_var_unref(json_var);
+            return strdup("err usage\n");
+        }
+        if(strcmp(argv[1], "dhcp") == 0) {
+            pthread_mutex_lock(&g_cfg_lock);
+            memset(&g_cfg_req, 0, sizeof(g_cfg_req));
+            g_cfg_req.cfg.is_static = false;
+            g_cfg_req.pending = 1;
+            pthread_mutex_unlock(&g_cfg_lock);
+            raise_softirq(SIGINT);
+            json_var_unref(json_var);
+            return strdup("ok\n");
+        }
+        if(strcmp(argv[1], "static") == 0) {
+            const char* ips = argc > 2 ? argv[2] : "";
+            const char* masks = argc > 3 ? argv[3] : "";
+            const char* gws = argc > 4 ? argv[4] : "";
+            uint32_t ip, mask, gw;
+            if(!parse_static_cfg(ips, masks, gws, &ip, &mask, &gw)) {
+                json_var_unref(json_var);
+                return strdup("err invalid\n");
+            }
+            pthread_mutex_lock(&g_cfg_lock);
+            memset(&g_cfg_req, 0, sizeof(g_cfg_req));
+            g_cfg_req.cfg.is_static = true;
+            snprintf(g_cfg_req.cfg.ip, sizeof(g_cfg_req.cfg.ip), "%s", ips);
+            snprintf(g_cfg_req.cfg.netmask, sizeof(g_cfg_req.cfg.netmask),
+                    "%s", masks);
+            snprintf(g_cfg_req.cfg.gateway, sizeof(g_cfg_req.cfg.gateway),
+                    "%s", gw != IP_ADDR_ANY ? gws : "0.0.0.0");
+            g_cfg_req.ip = ip;
+            g_cfg_req.netmask = mask;
+            g_cfg_req.gateway = gw;
+            g_cfg_req.pending = 1;
+            pthread_mutex_unlock(&g_cfg_lock);
+            raise_softirq(SIGINT);
+            json_var_unref(json_var);
+            return strdup("ok\n");
+        }
+        json_var_unref(json_var);
+        return strdup("err mode\n");
+    }
     /* powerd sleep/wake fan-out: raise the idle poll cadence while the board
      * sleeps so this core can stay PSCI-parked; real traffic keeps the fast
      * path and the tap poll still wakes on the RX edge. */
@@ -314,6 +551,9 @@ char* network_devcmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* 
             ip_addr_ntop(iface->broadcast, broadcast, sizeof(broadcast));
             ip_addr_ntop(iface->gateway, gateway, sizeof(gateway));
             ether_addr_ntop(iface->iface.dev->addr, mac, sizeof(mac));
+            const char* mode = "none";
+            if(iface == g_eth_iface)
+                mode = g_static_mode ? "static" : "dhcp";
 
             json_var_t* var_ip = json_var_new_obj(NULL, NULL);
             json_var_add(var_ip, "ip", json_var_new_str(unicast));
@@ -321,6 +561,7 @@ char* network_devcmd(vdevice_t* dev, int from_pid, int argc, char** argv, void* 
             json_var_add(var_ip, "broadcast", json_var_new_str(broadcast));
             json_var_add(var_ip, "gateway", json_var_new_str(gateway));
             json_var_add(var_ip, "mac", json_var_new_str(mac));
+            json_var_add(var_ip, "mode", json_var_new_str(mode));
             json_var_array_add(json_var, var_ip);
         }
     }

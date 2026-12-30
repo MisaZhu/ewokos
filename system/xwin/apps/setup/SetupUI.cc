@@ -44,6 +44,24 @@ void drawWifiGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t co
 	graph_arc(g, cx, dy, size*62/100, lw, 45, 135, color);
 }
 
+void drawEthGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color) {
+	int32_t lw = X::hidpiSize(1);
+	if(size/10 > lw)
+		lw = size/10;
+	int32_t ww = size*84/100;
+	int32_t wh = size*64/100;
+	int32_t wx = cx - ww/2;
+	int32_t wy = cy - wh/2;
+	graph_round(g, wx, wy, ww, wh, X::hidpiSize(2), lw, color);
+	/* contact pins inside the jack */
+	int32_t py0 = wy + wh*24/100;
+	int32_t py1 = wy + wh*56/100;
+	for(int i=0; i<4; i++) {
+		int32_t px = wx + ww*(22 + i*19)/100;
+		graph_wline(g, px, py0, px, py1, lw, color);
+	}
+}
+
 void drawBtGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color) {
 	int32_t lw = X::hidpiSize(1);
 	if(size/10 > lw)
@@ -104,8 +122,9 @@ void drawGearGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t co
 	}
 }
 
-static const uint32_t badgeHues[6] = {
+static const uint32_t badgeHues[7] = {
 	0xff0a84ff, /* wifi: system blue */
+	0xff30b0c7, /* ethernet: system teal */
 	0xff5e5ce6, /* bluetooth: indigo */
 	0xffbf5af2, /* appearance: purple */
 	0xff8e8e93, /* window manager: gray */
@@ -114,7 +133,7 @@ static const uint32_t badgeHues[6] = {
 };
 
 void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
-	if(kind < 0 || kind > 5)
+	if(kind < 0 || kind > 6)
 		kind = 0;
 	uint32_t hue = badgeHues[kind];
 	graph_fill_round(g, x, y, size, size, size*28/100, hue);
@@ -128,6 +147,9 @@ void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
 	switch(kind) {
 	case ICON_WIFI:
 		drawWifiGlyph(g, cx, cy, gs, white);
+		break;
+	case ICON_ETHERNET:
+		drawEthGlyph(g, cx, cy, gs, white);
 		break;
 	case ICON_BT:
 		drawBtGlyph(g, cx, cy, gs, white);

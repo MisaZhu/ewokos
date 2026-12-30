@@ -14,6 +14,7 @@
 #include "sock.h"
 #include "ip.h"
 #include "udp.h"
+#include "dhcp.h"
 
 #define DHCP_CHADDR_LEN                     16
 #define DHCP_SNAME_LEN                      64
@@ -132,6 +133,7 @@ typedef struct dhcp_client{
     int   state;
     int   retries;   /* REQUEST retries within the current xid */
     int   renew_retry; /* current RENEWING retry interval in seconds */
+    int   enabled;   /* admin mode: 0 stops DHCP timer/input, 1 runs */
 
 }dhcp_client_t;
 
@@ -506,7 +508,7 @@ static void dhcp_input(const uint8_t *data, size_t len, struct net_device *dev)
 
     //hexdump(stderr, data, len);
     dhcp_client_t *dhc =  get_client(dev);
-    if(!dhc)
+    if(!dhc || !dhc->enabled)
         return;
     old_ip = dhc->ip;
     old_netmask = dhc->netmask;
@@ -714,6 +716,10 @@ dhcp_timer(void)
     gettimeofday(&now, NULL);
     dhcp_client_t *dhc = dhcp_client_list;
     while(dhc){
+        if(!dhc->enabled) {
+            dhc = dhc->next;
+            continue;
+        }
         timersub(&now, &dhc->update, &diff);
         if (dhc->state == DHCP_STATE_BOUND || dhc->state == DHCP_STATE_RENEWING) {
             timersub(&now, &dhc->lease_start, &lease_diff);
@@ -775,11 +781,46 @@ dhcp_run(struct net_device* dev){
     dhc->dev = dev;
     dhc->validity = DHCP_RETRY_INTERVAL;
     dhc->state = DHCP_STATE_INIT;
+    dhc->enabled = 0;
     dhc->next = dhcp_client_list;
     dhcp_client_list = dhc;
     gettimeofday(&dhc->update, NULL);
     dhc->lease_start = dhc->update;
     return 0;
+}
+
+void
+dhcp_enable(struct net_device* dev, int on){
+    dhcp_client_t *dhc = get_client(dev);
+
+    if (dhc == NULL) {
+        if (!on)
+            return;
+        if (dhcp_run(dev) != 0)
+            return;
+        dhc = get_client(dev);
+        if (dhc == NULL)
+            return;
+    }
+    dhc->requested_ip = 0;
+    dhc->server_id = 0;
+    dhc->ip = 0;
+    dhc->netmask = 0;
+    dhc->gateway = 0;
+    dhc->dns1 = 0;
+    dhc->dns2 = 0;
+    dhc->validity = DHCP_RETRY_INTERVAL;
+    dhc->retries = 0;
+    dhc->renew_retry = 0;
+    dhc->state = DHCP_STATE_INIT;
+    gettimeofday(&dhc->update, NULL);
+    dhc->lease_start = dhc->update;
+    if (on) {
+        dhc->enabled = 1;
+        dhcp_discovery(dev);
+    } else {
+        dhc->enabled = 0;
+    }
 }
 
 int

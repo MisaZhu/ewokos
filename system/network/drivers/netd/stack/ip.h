@@ -62,6 +62,12 @@ extern struct ip_iface *
 ip_iface_alloc(const char *addr, const char *netmask);
 extern int
 ip_iface_register(struct net_device *dev, struct ip_iface *iface);
+extern int
+ip_iface_update(struct ip_iface *iface, uint32_t ipaddr, uint32_t netmask, uint32_t gateway);
+extern int
+ip_iface_configure(struct ip_iface *iface, uint32_t ipaddr, uint32_t netmask, uint32_t gateway);
+extern void
+ip_iface_clear(struct ip_iface *iface);
 extern struct ip_iface *
 ip_iface_select(ip_addr_t addr);
 

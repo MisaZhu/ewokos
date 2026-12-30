@@ -1,7 +1,7 @@
 /* setup: macOS System Settings style preferences app.
-   Left sidebar picks a page; the right side hosts Wi-Fi, Bluetooth,
-   Appearance (xtheme), Window Manager (xwm theme), Terminal (xterm)
-   and X Server (x.json config) panes. */
+   Left sidebar picks a page; the right side hosts Wi-Fi, Ethernet,
+   Bluetooth, Appearance (xtheme), Window Manager (xwm theme),
+   Terminal (xterm) and X Server (x.json config) panes. */
 #include <Widget/WidgetWin.h>
 #include <Widget/WidgetX.h>
 #include <Widget/List.h>
@@ -16,6 +16,7 @@
 
 #include "SetupUI.h"
 #include "WifiPane.h"
+#include "EthernetPane.h"
 #include "BtPane.h"
 #include "ThemePane.h"
 #include "WmPane.h"
@@ -24,8 +25,9 @@
 
 using namespace Ewok;
 
-static const char* itemLabels[6] = {
-	"Wi-Fi", "Bluetooth", "Appearance", "Window Manager", "Terminal", "X Server"
+static const char* itemLabels[7] = {
+	"Wi-Fi", "Ethernet", "Bluetooth", "Appearance",
+	"Window Manager", "Terminal", "X Server"
 };
 
 class SetupWin;
@@ -40,7 +42,7 @@ protected:
 	}
 
 	void drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r) {
-		if(index < 0 || index >= 6)
+		if(index < 0 || index >= 7)
 			return;
 		uint32_t fg = theme->basic.fgColor;
 		int32_t inset = X::hidpiSize(3);
@@ -63,7 +65,7 @@ protected:
 public:
 	SidebarList(SetupWin* w): win(w) {
 		setItemSize(X::hidpiSize(36));
-		setItemNum(6);
+		setItemNum(7);
 	}
 };
 
@@ -74,7 +76,7 @@ protected:
 		if(list == NULL)
 			return;
 		list->setArea(0, X::hidpiSize(84), area.w,
-				6*X::hidpiSize(36) + X::hidpiSize(8));
+				7*X::hidpiSize(36) + X::hidpiSize(8));
 	}
 public:
 	Sidebar(SetupWin* win): list(NULL) {
@@ -110,7 +112,7 @@ public:
 class SetupWin: public WidgetWin {
 	Sidebar* sidebar;
 	Container* content;
-	Pane* panes[6];
+	Pane* panes[7];
 	int current;
 	bool ready;
 	/*deferred min-size clamp: on_resize runs under the paint lock, so it
@@ -196,7 +198,7 @@ protected:
 	}
 
 	void onDialoged(XWin* from, int res, void* arg) {
-		for(int i=0; i<6; i++) {
+		for(int i=0; i<7; i++) {
 			if(panes[i]->handleDialog(from, res, arg))
 				return;
 		}
@@ -204,24 +206,26 @@ protected:
 public:
 	SetupWin(): sidebar(NULL), content(NULL), current(-1), ready(false),
 			clampPending(false), clampW(0), clampH(0) {
-		for(int i=0; i<6; i++)
+		for(int i=0; i<7; i++)
 			panes[i] = NULL;
 	}
 
 	void setPanes(Sidebar* sb, Container* ct,
-			Pane* wifi, Pane* bt, Pane* theme, Pane* wm, Pane* term, Pane* xsrv) {
+			Pane* wifi, Pane* eth, Pane* bt, Pane* theme, Pane* wm,
+			Pane* term, Pane* xsrv) {
 		sidebar = sb;
 		content = ct;
 		panes[0] = wifi;
-		panes[1] = bt;
-		panes[2] = theme;
-		panes[3] = wm;
-		panes[4] = term;
-		panes[5] = xsrv;
+		panes[1] = eth;
+		panes[2] = bt;
+		panes[3] = theme;
+		panes[4] = wm;
+		panes[5] = term;
+		panes[6] = xsrv;
 	}
 
 	void selectPane(int index) {
-		if(!ready || index < 0 || index >= 6 || index == current)
+		if(!ready || index < 0 || index >= 7 || index == current)
 			return;
 		if(current >= 0) {
 			panes[current]->deactivate();
@@ -239,7 +243,7 @@ public:
 
 	void start(int initial) {
 		ready = true;
-		if(initial < 0 || initial >= 6)
+		if(initial < 0 || initial >= 7)
 			initial = 0;
 		selectPane(initial);
 	}
@@ -276,6 +280,7 @@ int main(int argc, char** argv) {
 	FileDialog* fileDialog = new FileDialog();
 
 	WifiPane* wifi = new WifiPane();
+	EthernetPane* eth = new EthernetPane();
 	BtPane* bt = new BtPane();
 	ThemePane* theme = new ThemePane(colorDialog, fontDialog);
 	WmPane* wm = new WmPane(colorDialog, fontDialog, fileDialog);
@@ -283,22 +288,24 @@ int main(int argc, char** argv) {
 	XPane* xsrv = new XPane(fileDialog);
 
 	content->add(wifi);
+	content->add(eth);
 	content->add(bt);
 	content->add(theme);
 	content->add(wm);
 	content->add(term);
 	content->add(xsrv);
 	/* all panes start hidden; start() reveals exactly the requested one.
-	   Leaving wifi visible by default would ghost it under pane 1..5 on
+	   Leaving wifi visible by default would ghost it under pane 1..6 on
 	   the first selectPane() (current<0 skips hiding the old pane). */
 	wifi->hide();
+	eth->hide();
 	bt->hide();
 	theme->hide();
 	wm->hide();
 	term->hide();
 	xsrv->hide();
 
-	win.setPanes(sidebar, content, wifi, bt, theme, wm, term, xsrv);
+	win.setPanes(sidebar, content, wifi, eth, bt, theme, wm, term, xsrv);
 	win.open(&x, -1, -1, -1, X::hidpiSize(780), X::hidpiSize(580),
 			"Setup", XWIN_STYLE_NORMAL | XWIN_STYLE_NO_BG_EFFECT);
 	win.setTimer(4);

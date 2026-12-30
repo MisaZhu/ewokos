@@ -235,6 +235,19 @@ arp_cache_delete(struct arp_cache *cache)
     timerclear(&cache->timestamp);
 }
 
+void
+arp_cache_flush(void)
+{
+    struct arp_cache *entry;
+
+    mutex_lock(&mutex);
+    for (entry = caches; entry < tailof(caches); entry++) {
+        if (entry->state != ARP_CACHE_STATE_FREE)
+            arp_cache_delete(entry);
+    }
+    mutex_unlock(&mutex);
+}
+
 static int
 arp_request_due(struct arp_cache *cache)
 {

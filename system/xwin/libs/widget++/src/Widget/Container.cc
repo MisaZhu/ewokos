@@ -277,9 +277,15 @@ void  Container::repaint(graph_t* g, XTheme* theme) {
 		repaintChild(g, theme, wd, r, clip, partial);
 		wd = wd->next;
 	}
-	/* overlays paint above every regular child, in add order */
+	/* overlays paint above every regular child, in add order. A regular
+	   child that repaints while an overlay is open (e.g. a blinking
+	   EditLine under a ComboBox list) would otherwise draw over the
+	   overlay, because only dirty widgets repaint and the overlay itself
+	   was not dirtied; always repaint visible overlays on top. */
 	wd = overlays;
 	while(wd != NULL) {
+		if(wd->isVisible())
+			wd->dirty = true;
 		repaintChild(g, theme, wd, r, clip, partial);
 		wd = wd->next;
 	}

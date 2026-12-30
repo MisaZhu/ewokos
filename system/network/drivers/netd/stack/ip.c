@@ -166,15 +166,11 @@ ip_dump(const uint8_t *data, size_t len)
 #endif
 }
 
-/* NOTE: must not be call after net_run() */
 static struct ip_route *
-ip_route_add(ip_addr_t network, ip_addr_t netmask, ip_addr_t nexthop, struct ip_iface *iface)
+ip_route_alloc_node(ip_addr_t network, ip_addr_t netmask, ip_addr_t nexthop, struct ip_iface *iface)
 {
     struct ip_route *route;
-    char addr1[IP_ADDR_STR_LEN];
-    char addr2[IP_ADDR_STR_LEN];
-    char addr3[IP_ADDR_STR_LEN];
-    char addr4[IP_ADDR_STR_LEN];
+
     route = memory_alloc(sizeof(*route));
     if (!route) {
         errorf("memory_alloc() failure");
@@ -184,6 +180,23 @@ ip_route_add(ip_addr_t network, ip_addr_t netmask, ip_addr_t nexthop, struct ip_
     route->netmask = netmask;
     route->nexthop = nexthop;
     route->iface = iface;
+    route->next = NULL;
+    return route;
+}
+
+/* NOTE: must not be call after net_run() */
+static struct ip_route *
+ip_route_add(ip_addr_t network, ip_addr_t netmask, ip_addr_t nexthop, struct ip_iface *iface)
+{
+    struct ip_route *route;
+    char addr1[IP_ADDR_STR_LEN];
+    char addr2[IP_ADDR_STR_LEN];
+    char addr3[IP_ADDR_STR_LEN];
+    char addr4[IP_ADDR_STR_LEN];
+
+    route = ip_route_alloc_node(network, netmask, nexthop, iface);
+    if (!route)
+        return NULL;
     /* Publish atomically: see ip_mutex. A concurrent lock-free-unsafe reader
      * on an IPC worker must never see the new head before route->next. */
     mutex_lock(&ip_mutex);
@@ -198,6 +211,35 @@ ip_route_add(ip_addr_t network, ip_addr_t netmask, ip_addr_t nexthop, struct ip_
         NET_IFACE(iface)->dev->name
     );
     return route;
+}
+
+/* Replace every route owned by iface with net_route/gw_route under one
+ * ip_mutex hold. Unlinked nodes are intentionally not freed: a concurrent
+ * ip_output() may still be reading a route it fetched before the swap. */
+static void
+ip_route_replace_iface(struct ip_iface *iface, struct ip_route *net_route,
+        struct ip_route *gw_route)
+{
+    struct ip_route **pp;
+
+    mutex_lock(&ip_mutex);
+    pp = &routes;
+    while (*pp) {
+        if ((*pp)->iface == iface) {
+            *pp = (*pp)->next;
+        } else {
+            pp = &(*pp)->next;
+        }
+    }
+    if (gw_route) {
+        gw_route->next = routes;
+        routes = gw_route;
+    }
+    if (net_route) {
+        net_route->next = routes;
+        routes = net_route;
+    }
+    mutex_unlock(&ip_mutex);
 }
 
 static struct ip_route *
@@ -273,30 +315,37 @@ ip_iface_alloc(const char *unicast, const char *netmask)
     return iface;
 }
 
-// Keep the function signature aligned with the implementation.
-int ip_iface_update(struct ip_iface *iface, uint32_t ipaddr, uint32_t netmask, uint32_t gateway){
-    if(iface == NULL)
+int
+ip_iface_configure(struct ip_iface *iface, uint32_t ipaddr, uint32_t netmask, uint32_t gateway)
+{
+    struct ip_route *net_route;
+    struct ip_route *gw_route;
+
+    if (iface == NULL || ipaddr == IP_ADDR_ANY || netmask == IP_ADDR_ANY)
         return -1;
-    
-    // Update the interface IP address and subnet mask.
+
+    net_route = ip_route_alloc_node(ipaddr & netmask, netmask,
+            IP_ADDR_ANY, iface);
+    if (!net_route) {
+        errorf("ip_route_alloc_node() failure for network route");
+        return -1;
+    }
+    gw_route = NULL;
+    if (gateway != IP_ADDR_ANY) {
+        gw_route = ip_route_alloc_node(IP_ADDR_ANY, IP_ADDR_ANY,
+                gateway, iface);
+        if (!gw_route) {
+            errorf("ip_route_alloc_node() failure for default gateway");
+            memory_free(net_route);
+            return -1;
+        }
+    }
+
     iface->unicast = ipaddr;
     iface->netmask = netmask;
     iface->broadcast = (iface->unicast & iface->netmask) | ~iface->netmask;
     iface->gateway = gateway;
-
-    // Add the directly connected network route.
-    if (!ip_route_add(iface->unicast & iface->netmask, iface->netmask, IP_ADDR_ANY, iface)) {
-        errorf("ip_route_add() failure for network route");
-        return -1;
-    }
-    
-    // Configure the default gateway if a non-zero gateway was provided.
-    if (gateway != IP_ADDR_ANY) {
-        if (!ip_route_add(IP_ADDR_ANY, IP_ADDR_ANY, gateway, iface)) {
-            errorf("ip_route_add() failure for default gateway");
-            return -1;
-        }
-    }
+    ip_route_replace_iface(iface, net_route, gw_route);
 
     /*
      * The lease may have been reused from a previous owner, or the board may
@@ -320,6 +369,26 @@ int ip_iface_update(struct ip_iface *iface, uint32_t ipaddr, uint32_t netmask, u
     }
 
     return 0;
+}
+
+// Keep the function signature aligned with the implementation.
+int ip_iface_update(struct ip_iface *iface, uint32_t ipaddr, uint32_t netmask, uint32_t gateway){
+    return ip_iface_configure(iface, ipaddr, netmask, gateway);
+}
+
+/* Drop the interface address and all of its routes; used when switching
+ * back to DHCP so the old static address cannot keep answering traffic
+ * while the lease is being negotiated. */
+void
+ip_iface_clear(struct ip_iface *iface)
+{
+    if (iface == NULL)
+        return;
+    iface->unicast = IP_ADDR_ANY;
+    iface->netmask = IP_ADDR_ANY;
+    iface->broadcast = IP_ADDR_ANY;
+    iface->gateway = IP_ADDR_ANY;
+    ip_route_replace_iface(iface, NULL, NULL);
 }
 
 /* NOTE: must not be call after net_run() */

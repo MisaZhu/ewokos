@@ -42,6 +42,7 @@ uint32_t cardBG(XTheme* t);
 
 enum {
 	ICON_WIFI = 0,
+	ICON_ETHERNET,
 	ICON_BT,
 	ICON_APPEARANCE,
 	ICON_WM,
@@ -52,6 +53,7 @@ enum {
 /* sidebar icon badge: rounded square in the item hue + white glyph */
 void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind);
 void drawWifiGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color);
+void drawEthGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color);
 void drawBtGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color);
 void drawCheckGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color);
 void drawLockGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color);

@@ -34,6 +34,10 @@ arp_announce(struct net_iface *iface);
  */
 extern int
 arp_probe(struct net_iface *iface, ip_addr_t pa);
+/* drop every cached neighbour entry (IP reconfiguration); queued pending
+ * datagrams from the old address are discarded */
+extern void
+arp_cache_flush(void);
 extern int
 arp_init(void);
 
