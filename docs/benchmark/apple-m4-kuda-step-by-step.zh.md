@@ -226,6 +226,9 @@ GEMV 占单 token 时间的 ~80%。
 | `LLM_GQA_SM_SPLIT` | gqa 内的位精确 split softmax |
 | `LLM_ARGMAX_PARTS` | 分片 argmax 偏好 |
 | `LLM_SPEC` | opt-in prompt-lookup 投机解码（此处中性） |
+| `LLM_GEMM_SK` | split-K 多 x prefill GEMV（§9；AGX 默认开启） |
+| `LLM_GEMM_MX` | 朴素权重复用多 x GEMV（§9；已证明回退，仅作 sk 关闭时的兜底） |
+| `LLM_GQA_ROWS_SPLIT` | 批处理因果 prefill 注意力行（§9；AGX 默认开启） |
 
 关掉任何一个都必须复现对应基线吞吐**且** ids 一致 —— 这就是 ABBA 门禁。
 
@@ -326,3 +329,73 @@ ALU 喂入的源读先前 kernel 的陈旧斜坡，且 src hint 不在寄存器�
 8MB×3 DRAM 墙为 35–54 GB/s，故 4MB 数字部分受缓存助力）约有 **2× 结构性余量**，且它位于
 归约/原子结构——即被阻塞的 shuffle/smem 子集杠杆之后，而非加载宽度。~297 tg 合成是子集内
 实际最优；剩余差距是编译器子集工作，而非 kernel 调优。
+---
+
+## 9. Prefill 战役：pp≈tg 根因与 +50% 修复（2026-12-30）
+
+用户报告："prefill 速度应该远高于 tg"，但实测 pp128 ≈ tg127 ≈ 300。
+
+### 9.1 根因（已证明，两层）
+
+1. **Apple9 镜像里没有任何批处理 prefill kernel。** 无 smem/无 shuffle 子集省略了全部
+   `gemm`/`gemvc*`/`prefill_rows`，于是 `w_gemvN` 与 `k_gqa_rows` 回退到逐 token 串行
+   发射 —— prefill 在构造上就等于 decode。
+2. **普通 llama `forward_batch` 根本没调用 `w_gemvN`**：每个投影都在逐 token 循环
+   `w_gemv`。已把 q/k/v/o/gate/up/down/head 改走 `w_gemvN`（selftest 1582/0，批处理
+   门禁全关时吞吐中性）。
+
+途中关闭的干扰项：p48/p64 "崩溃"是内核 exec 命令行上限（`PROC_INFO_MAX_CMD_LEN` = 256）
+导致 `exec` 静默失败 —— 不是 GPU bug。已用 libc `E2BIG` 守卫 + shell exec 报错修复；超长
+spec 必须走脚本文件（`/tmp/shell_fix /tmp/script.sh`）。
+
+### 9.2 什么回退了、什么有效
+
+- **朴素权重复用 mx**（`q4k_gemm_mx`，每线程 1 行 × 4 token）：pp 275 < 302，回退。
+  标量整行点积是延迟受限（~1.35 GB/s），4× 权重复用补不回来。仅保留为兜底
+  （`LLM_GEMM_MX`，被 sk 遮蔽）。
+- **Split-K 多 x**（`q4k_gemm_sk`/`q6k_gemm_sk` + `gemm_sk_red`）：每线程
+  (行, K 分块, 4-token 瓦片) —— decode 级 K 并行 + 权重摊销。安静板 ABBA：
+  pp128 302.7/302.3 → 404.1/411.0（**+35%**），tg 中性，ids 位精确。门禁
+  `LLM_GEMM_SK`（AGX 默认开）。必须以 `!q4_packed` 为门禁（gemvr 重排布局）。
+- **批处理因果注意力行**（`attention_gqa_rows_{scores,sm_max,sm_exp,sm_sum,sm_apply,out}`）：
+  六个无 smem grid-stride 阶段，镜像 decode split 三件套并保持每行相同 FP 顺序
+  （d 升序点积、p 升序 max/exp/sum/apply/out）—— 每行与其串行 decode 发射位精确一致，
+  但 T 行共享每阶段一次发射。第 t 行注意 plen+t 个 KV 项；scratch 按 1M float（4 MiB）
+  预算分批。门禁 `LLM_GQA_ROWS_SPLIT`（AGX 默认开）。存在 sk/mx kernel 时 prefill
+  分块上限 8 → 32（受 16M float（64 MiB）sk 部分和预算钳制）。
+
+### 9.3 最终安静板 ABBA（基线 `llm_e2e`+`ops_e2e.m4` 对 `llm_rows`+`ops_rows.m4`）
+
+| 运行 | pp128 tok/s | tg126 tok/s |
+|---|---|---|
+| A1 基线 | 299.99 | 295.32 |
+| B1 rows+sk | **453.55** | 295.20 |
+| B2 rows+sk | **451.02** | 294.06 |
+| A2 基线 | 302.94 | 294.15 |
+
+**pp +50%**（均值 301.5 → 452.3），tg 中性。正确性：genids 对基线位精确 ——
+p16（spec 100..115，16 出）ids `1019 3977 …`，p64（spec 0..63，8 出）ids `681 342 3977 …`；
+发射数 p16 3285 → 2146，p64 6271 → **1277**（少 4.9×）；genids prefill p16 233 → 413、
+p64 292 → 426 tok/s。产物：`/tmp/llm_rows` md5 `5143ac0bfd4cec63ff92775d82bd0127`，
+`/tmp/ops_rows.m4` md5 `d904c0b5f3c1053cd64fa3506b1c91ac`（82 kernel，+6 行阶段）。
+
+### 9.4 剖面变化（`--prof` pp128；同步扭曲绝对值，占比才是信号）
+
+| 类别 | 之前（sk 镜像） | 之后（rows 镜像） |
+|---|---|---|
+| attention | 3072 次，1153.6 ms，**56.1%** | 120 次，52.4 ms，**10.0%** |
+| gemv q4k | 424.7 ms，20.6% | 247.3 ms，47.3% |
+| gemv q6k | 176.2 ms，8.6% | 88.6 ms，17.0% |
+| emb row | 67.1 ms，3.3%（128 次串行发射） | 66.6 ms，12.7%（仍串行） |
+| kernel 总时间 | 2060 ms | 522.6 ms |
+
+剩余 pp 锚点（按大小）：sk GEMV 每 T-token 分块读权重 ceil(T/4) 次（TT=4 时 4× 摊销；
+更大 token 瓦片需要更多具名标量累加器 —— Apple9 拒绝局部数组）；以及 128 次串行
+`emb row` 发射（批处理 gather 可去掉约 12% 剖面时间）。pp/tg 现为 1.53×；在这个 4 层
+合成模型上，逐行 norm/rope 与发射地板把现实上限压在 ~2× tg 附近 —— 真实模型的批处理
+矩阵更大，自然呈现 pp≫tg。
+
+仿真注记：`LLM_GQA_ROWS_SPLIT=1` 时主机 selftest 有 9 个仅容差级 pair==incr 差异
+（≤6.1e-5），因为仿真 decode 走 `gqa3` 蝶形孪生而 rows kernel 保持升序；设备镜像省略
+`gqa3`，故设备 decode 与 rows 位精确一致（独立探针：0/512 位不匹配）。全部 greedy/token
+检查通过。
