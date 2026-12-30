@@ -362,25 +362,45 @@ GEMV 及精确两行 warp 划分（`q4k_gemv_res` / `q6k_gemv_res_w32`）、
 `argmax_q6k_embed`），省去 128256 维 logits 往返；BSP 在相邻 dispatch
 间缓存未变化的 compute-state PM4 寄存器。
 
-批量 prefill 路径（`prefill.cu`）默认走 WMMA：Q4_K GEMM 使用紧凑 p 循环的
-M16×N48 WMMA kernel，Q/K/V 合并为单 grid（`q4k_qkv_wmma_k4`），o/down
-（rows≤2048）采用 4-warp K-split 与共享归约（`q4k_gemm_wmma_k4`）；
-Q6_K down/v 使用 NT39 单组 F2 dot2（行间交错以提升 dual-dot2 配对）；
-RMSNorm 与 WMMA 连续 half 激活打包融合（`rmsadd_pack_wh`），SwiGLU 与
-down 输入打包融合（`silu_mul_pack`）。RoPE 与因果 GQA prefill attention
-输出与逐 token 解码一致。异步 staged 提交为每个 dispatch 的 kernarg
-槽位做缓存写回/失效并带 release 屏障，在飞窗口限制为 96（适配 32 KiB CP
-环），修复了此前 prefill 结果随轮次漂移、偶发 `unspecified launch
-failure` 以及长序列挂死的问题。
+批量 prefill 路径（`prefill.cu`）默认按 64 token 分块走 WMMA。激活打包为
+fragment-major 布局，按 `(chunk, kb, ntile, ks, tl, part)` 索引
+（`prefill_pack_wmma_x`、`rmsadd_pack_wh` 与每 warp 8 token 的
+`silu_mul_pack`），让每个 lane 读取连续 fragment。Q4_K/Q6_K 投影使用
+256 线程共享 B tile 的 WMMA kernel（`q4k_gemm_wmma_sb`、
+`q6k_gemm_wmma_sb`；每 block 128 输出行、8 warp 共享 B tile），Q4_K
+gate/up 融合为 16 warp 共享 B 的 `q4k_gate_up_wmma_sb`，大尺寸 Q4_K down
+在 `grid.x` 上做 4 路 K-split 并由 `prefill_sum4_f32` 归约。因果 GQA
+prefill attention 使用共享 Q/K/V/P tile 与 online softmax 的 WMMA kernel
+（`attention_prefill_gqa_h64_wmma`）。prefill workspace、KV cache 和
+scratch 缓冲在分配时预分配、引擎内缓存并清零；`preload` 预热 embedding
+行 kernel。BSP 侧 `wait_fence_ge` 改为带超时的紧凑自旋，不再退化到
+500 us `usleep` 轮询，消除了相邻 dispatch 的等待延迟。RoPE 与因果 GQA
+prefill attention 输出仍与逐 token 解码一致。异步 staged 提交为每个
+dispatch 的 kernarg 槽位做缓存写回/失效并带 release 屏障，在飞窗口限制
+为 96（适配 32 KiB CP 环），修复了此前 prefill 结果随轮次漂移、偶发
+`unspecified launch failure` 以及长序列挂死的问题。
 
-预热（`KLLM_WARMUP=8`：先对同一 prompt 跑一次 prefill + 8 token decode 再
-`reset`，随后再计时）后 `Count` 提示词 120 token greedy 实测（ctx 512）：
-prefill 2 token 为 **8.7 ms（229.52 tok/s）**，decode 120 token 为
-**489.9 ms（244.96 tok/s，4.08 ms/token）**，输出文本与预期一致
-（`ing the number of times a word appears in a text can be a useful task, ...`）。
-同一构建下按 Orin §7.1 场景做散文/代码/复述回归（均先 `KLLM_WARMUP=8`
-预热；代码场景 prompt 为 "Write a Python function that checks whether a
-number is prime."）：
+同板同模型的非 prof 511 token prefill 实测（`/bin/kllm /llama.gguf
+--raw -n 1 --ctx 1024 --temp 0 --ignore-eos --quiet --cubin
+/models/kllm_ops.cubin < prompt512.txt`）：**prefill: 511 tokens in 59.5 ms
+（8586.07 tok/s）**，下一 token 为 ` The`（同一构建较早运行 60.7-60.8
+ms）。对照同 GGUF 在 Linux 上 Vulkan RADV 的 `llama-bench`（`-ngl 999
+-fa on -p 512 -n 0`）：同轮实测 **7994.39 ± 0.00 tok/s**（较早参考运行
+8175.8 ± 339.4 tok/s），EwokOS kllm 已超过实测 Linux pp512 吞吐
+（约 1.07 倍）。本次构建产物：`kllm` md5
+`3ecf9e759f6e8513b304f79936a894b2`、`kllm_ops.cubin` md5
+`b6dbea613dca0abd504cd928ca6efee6`。
+
+较早构建上的预热运行（`KLLM_WARMUP=8`：先对同一 prompt 跑一次 prefill +
+8 token decode 再 `reset`，随后再计时）中 `Count` 提示词 120 token greedy
+实测（ctx 512）：prefill 2 token 为 **8.7 ms（229.52 tok/s）**，decode
+120 token 为 **489.9 ms（244.96 tok/s，4.08 ms/token）**，输出文本与预期
+一致（`ing the number of times a word appears in a text can be a useful
+task, ...`）。该旧构建产物为 `kllm` md5
+`8eb7dc044039b5d6405f891a8c3167dd`、`ops.gfx1151` md5
+`fb2b73e91ba891a32d8147ab1264a244`；其按 Orin §7.1 场景的散文/代码/复述
+回归（均先 `KLLM_WARMUP=8` 预热；代码场景 prompt 为 "Write a Python
+function that checks whether a number is prime."）：
 
 | 场景 | prompt tok | prefill ms | prefill tok/s | decode tok | decode ms | decode tok/s | decode ms/token |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -389,9 +409,7 @@ number is prime."）：
 | 复述（`-n 64 --ignore-eos --ctx 512`） | 37 | 9.2 | 4021.30 | 64 | 262.1 | 244.21 | 4.09 |
 
 三个场景的完整输出均与逐 token 解码基线逐字符一致。decode 随板卡时钟
-状态波动约 ±0.5%。本次结果对应产物：`kllm` md5
-`8eb7dc044039b5d6405f891a8c3167dd`，`ops.gfx1151` md5
-`fb2b73e91ba891a32d8147ab1264a244`。
+状态波动约 ±0.5%（该旧构建产物见上）。
 
 ### 6.5 Linux vLLM 基准
 

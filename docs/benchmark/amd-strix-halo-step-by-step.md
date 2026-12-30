@@ -400,27 +400,49 @@ head argmax with the next-token embedding (`head_argmax_next` /
 `argmax_q6k_embed`), avoiding the 128256-logit round trip. The BSP caches
 unchanged compute-state PM4 registers between dispatches.
 
-The batched prefill path (`prefill.cu`) defaults to WMMA: Q4_K GEMMs use a
-compact-p-loop M16xN48 WMMA kernel, Q/K/V are fused into one grid
-(`q4k_qkv_wmma_k4`), and o/down (rows <= 2048) use 4-warp K-split with a
-shared-memory reduction (`q4k_gemm_wmma_k4`). Q6_K down/v use the NT39
-single-group F2 dot2 kernel with row-interleaved dual-dot2 scheduling.
-RMSNorm is fused with WMMA contiguous-half activation packing
-(`rmsadd_pack_wh`), and SwiGLU is fused with down-input packing
-(`silu_mul_pack`). RoPE and causal GQA prefill attention match sequential
-decode output. The async staged submit writes back/invalidates caches for
-each dispatch's kernarg slot and carries a release barrier, with the
-in-flight window capped at 96 to fit the 32 KiB CP ring; this fixes
-nondeterministic prefill output, intermittent `unspecified launch failure`
-and long-run hangs.
+The batched prefill path (`prefill.cu`) defaults to 64-token WMMA chunks.
+Activations are packed into a fragment-major layout indexed by
+`(chunk, kb, ntile, ks, tl, part)` (`prefill_pack_wmma_x`, `rmsadd_pack_wh`,
+and an 8-token-per-warp `silu_mul_pack`) so each lane reads contiguous
+fragments. Q4_K and Q6_K projections use 256-thread shared-B WMMA kernels
+(`q4k_gemm_wmma_sb`, `q6k_gemm_wmma_sb`; 128 output rows per block with an
+8-warp shared B tile), Q4_K gate/up is a fused 16-warp shared-B launch
+(`q4k_gate_up_wmma_sb`), and large Q4_K down projections split K four ways
+across `grid.x` and reduce with `prefill_sum4_f32`. Causal GQA prefill
+attention uses a WMMA tile with shared Q/K/V/P tiles and online softmax
+(`attention_prefill_gqa_h64_wmma`). The prefill workspace, KV caches and
+scratch buffers are preallocated, cached on the engine, and zero-filled at
+allocation; `preload` warms the embedding row kernel. On the BSP side,
+`wait_fence_ge` now spins with a bounded timeout instead of falling into
+500 us `usleep` polls, removing launch-to-launch stall latency. RoPE and
+causal GQA prefill attention output still matches sequential decode. The
+async staged submit writes back/invalidates caches for each dispatch's
+kernarg slot and carries a release barrier, with the in-flight window
+capped at 96 to fit the 32 KiB CP ring; this fixes nondeterministic prefill
+output, intermittent `unspecified launch failure` and long-run hangs.
 
-A warmed run (`KLLM_WARMUP=8`: one prefill + 8 decode tokens on the same
-prompt, then reset before timing) on prompt `Count` (context 512) measures
-prefill 2 tokens **8.7 ms (229.52 tok/s)** and decode 120 tokens
-**489.9 ms (244.96 tok/s, 4.08 ms/token)**, with the exact expected output
-text (`ing the number of times a word appears in a text can be a useful
-task, ...`). The same build on the prose/code/repeat scenarios from Orin
-§7.1 (all warmed with `KLLM_WARMUP=8`; code prompt is "Write a Python
+A non-profiled 511-token prefill run on the same board/model
+(`/bin/kllm /llama.gguf --raw -n 1 --ctx 1024 --temp 0 --ignore-eos
+--quiet --cubin /models/kllm_ops.cubin < prompt512.txt`) measures
+**prefill: 511 tokens in 59.5 ms (8586.07 tok/s)** and next token ` The`
+(earlier runs on the same build: 60.7-60.8 ms). For comparison, Linux
+`llama-bench` on the same GGUF with Vulkan RADV
+(`llama-bench -ngl 999 -fa on -p 512 -n 0`) measured **7994.39 ± 0.00
+tok/s** in the same comparison (earlier reference run 8175.8 ± 339.4
+tok/s), so EwokOS kllm exceeds the measured Linux pp512 throughput
+(~1.07x). Final artifacts for this build: `kllm` md5
+`3ecf9e759f6e8513b304f79936a894b2`, `kllm_ops.cubin` md5
+`b6dbea613dca0abd504cd928ca6efee6`.
+
+An earlier warmed run on the preceding build (`KLLM_WARMUP=8`: one prefill
++ 8 decode tokens on the same prompt, then reset before timing) on prompt
+`Count` (context 512) measures prefill 2 tokens **8.7 ms (229.52 tok/s)**
+and decode 120 tokens **489.9 ms (244.96 tok/s, 4.08 ms/token)**, with the
+exact expected output text (`ing the number of times a word appears in a
+text can be a useful task, ...`). That build's artifacts were `kllm` md5
+`8eb7dc044039b5d6405f891a8c3167dd`, `ops.gfx1151` md5
+`fb2b73e91ba891a32d8147ab1264a244`; its prose/code/repeat scenarios from
+Orin §7.1 (all warmed with `KLLM_WARMUP=8`; code prompt is "Write a Python
 function that checks whether a number is prime."):
 
 | scenario | prompt tok | prefill ms | prefill tok/s | decode tok | decode ms | decode tok/s | decode ms/token |
@@ -430,9 +452,8 @@ function that checks whether a number is prime."):
 | repeat (`-n 64 --ignore-eos --ctx 512`) | 37 | 9.2 | 4021.30 | 64 | 262.1 | 244.21 | 4.09 |
 
 All three outputs match the sequential-decoding baseline character for
-character. Decode varies about ±0.5% with board clock state. Final artifacts
-for this version: `kllm` md5 `8eb7dc044039b5d6405f891a8c3167dd`,
-`ops.gfx1151` md5 `fb2b73e91ba891a32d8147ab1264a244`.
+character. Decode varies about ±0.5% with board clock state (artifacts for
+this earlier build are listed above).
 
 ### 6.5 Linux vLLM baseline
 
