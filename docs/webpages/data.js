@@ -82,7 +82,7 @@ window.KUDA_MAP = {
         date: "2026-12-30",
         name: "KUDA on Apple M4",
         title: "No Metal. No macOS. CUDA-compatible compute on Apple's own GPU.",
-        summary: "The sixth kudacc backend is board-verified: 70 kernels run on the M4's AGX Apple9 GPU, lifting synthetic llama decode from 28.19 to 204–206 tokens per second (7.2×) with bit-exact token ids at every step.",
+        summary: "The sixth kudacc backend is board-verified: 71 kernels run on the M4's AGX Apple9 GPU, lifting synthetic llama decode from 28.19 to ~297 tokens per second (10.5×) with bit-exact token ids at every step.",
         image: "images/macmini-m4.png"
       },
       {
@@ -288,8 +288,8 @@ window.KUDA_MAP = {
       specs: ["Apple M4 (Mac16,10) · 10-core 4P+6E", "AGX Apple9 · 10-core GPU · 16 GiB"],
       image: "images/macmini-m4.png",
       kuda:   { supported: true, text: "BSP: AGX dynamic shader registration on the g2dd transport" },
-      kudacc: { supported: true, text: "backend m4 -> ops.m4 (KAGX, 70 kernels)" },
-      measured: "Synthetic llama decode tg127 204-206 tok/s (7.2x the 28.2 baseline), pp128 216-218; greedy ids bit-exact, kuda_vec_add suite PASS.",
+      kudacc: { supported: true, text: "backend m4 -> ops.m4 (KAGX, 71 kernels)" },
+      measured: "Synthetic llama decode tg127 296-298 tok/s (10.5x the 28.2 baseline), pp128 302-304; greedy ids bit-exact, kuda_vec_add suite PASS.",
       article: "kuda-m4",
       articleLabel: "Read the M4 benchmarks →"
     }

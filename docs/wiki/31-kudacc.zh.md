@@ -261,6 +261,20 @@ macro set (no warp shuffle / `__shared__` in the compute subset) and adds
 `vec4(b0[t0/4u+0u], b0[t0/4u+1u], b0[t0/4u+2u], b0[t0/4u+3u])`；在字节模型里
 挡住 NIR load/store 向量化器的是 `* 4u` / `/ 4u` 这一对，而不是 Apple9 后端。
 
+**Shuffle：编码已就位，但默认门禁关闭（板上已证实的阻塞点）。** Apple9
+引擎现在带有一个 `{window}shuffle*` 编码（`AGX_APPLE9_ENC_SHUFFLE`，xor/up/down
+变体），由 `agx_opcodes.py`、`agx2_disasm.c print_shuffle` 与 `agx_pack.c
+agx_pack_alu` 交叉推导而来。在 M4（AGX G16）上的 lane 图案探针证实了 shuffle
+仍不能上线的*原因*：交换指令从寄存器**缓存**（cache）而非寄存器堆读取源操作数。
+由 load 喂入的源读到 0（空缓存行），由 ALU 喂入的源读到先前 kernel 留下的陈旧
+浮点斜坡；而且源 hint 并**不**在寄存器堆与缓存之间做选择——hint 1、2、3 返回
+逐字节相同的陈旧内容。tiny 引擎的 compact-ALU 与自编 load 生产者从不写该缓存
+（compact 形式没有目的缓存位）。曾尝试用 full-form bitop IOR 置 `dst.cache=1`
+（即完整驱动的 `agx_opt_register_cache` 机制）作为寄存器堆→缓存的桥接，在本硬件
+上**未能**修复。因此 shuffle 保持默认门禁关闭（`KUDACC_M4_SHUFFLE`，默认 off；
+`subset_skip` 拒绝依旧生效），直到有一条可用的缓存发布路径在板上被证实。门禁关闭
+时，无论该编码是否存在，`ops.m4` 都逐字节一致，故已上线路径不受影响。
+
 **当前算子 TU 发射了什么。** M4 TU 的 95 个 kernel 中有 70 个进入
 `ops.m4`（915258 字节）；17 个被略去，各带理由——10 个因共享内存
 （`attention_decode`、`attention_decode_gqa_rows`、`attention_decode_gqa2`、

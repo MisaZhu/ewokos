@@ -291,6 +291,24 @@ vector-friendly — `glsl.c` emits
 whole-word base; what blocks the NIR load/store vectorizer in the byte model
 is the `* 4u` / `/ 4u` pair, not the Apple9 backend.
 
+**Shuffle: encoding present, gated fail-closed (device-proven blocker).** The
+Apple9 engine now carries a `{window}shuffle*` encoding
+(`AGX_APPLE9_ENC_SHUFFLE`, xor/up/down variants) cross-derived from
+`agx_opcodes.py`, `agx2_disasm.c print_shuffle` and `agx_pack.c agx_pack_alu`.
+Lane-pattern probes on the M4 (AGX G16) proved *why* shuffle still cannot ship:
+the exchange reads its source from the register **cache**, not the register
+file. Load-fed sources read 0 (an empty cache line) and ALU-fed sources read
+stale float ramps left by prior kernels, and the source hint does **not** select
+register-file vs cache — hint 1, 2 and 3 return byte-identical stale content.
+The tiny engine's compact-ALU and authored-load producers never write that
+cache (the compact form has no destination cache bit). A full-form bitop IOR
+with `dst.cache=1` — the full driver's `agx_opt_register_cache` mechanism — was
+tried as a register-file→cache bridge and did **not** fix it on this hardware.
+Shuffle therefore stays fail-closed gated (`KUDACC_M4_SHUFFLE`, default off; the
+`subset_skip` reject stands) until a working cache-publish path is device-proven.
+With the gate off, `ops.m4` is byte-identical whether or not the encoding is
+present, so the shipped path is unaffected.
+
 **What the ops TU emits today.** 70 of the 95 kernels in the M4 TU make it
 into `ops.m4` (915258 bytes); 17 are omitted, each with a reason — 10 for
 shared memory (`attention_decode`, `attention_decode_gqa_rows`,

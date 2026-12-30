@@ -262,3 +262,91 @@ ids — that is the ABBA gate.
    resolves relative and fails to load.
 7. **`--bench` clamps ctx to the model's trained ctx**: synth with `CTX=256` so `pp128+tg128`
    fits; omitting `--ctx` auto-sizes to `pp+tg+64`.
+8. **A running 3D app halves decode throughput.** With the GUI compositor plus a Vulkan app
+   (`towerbuilder`) alive, the *known-good* `llm_final`+`ops_opt5.m4` baseline measured tg127
+   **91.9** instead of 204. Closing the 3D app restored 204.25 the same minute. Always `ps` for
+   GPU contenders and close them (with the user's go-ahead) before trusting a number; a depressed
+   baseline is environmental contention until proven otherwise.
+
+---
+
+## 8. Compiler-codegen gain to ~297 tok/s; wide-load and shuffle levers closed (2026-12-30)
+
+### 8.1 Current verified throughput (gain isolated to the image)
+
+Rebuilt the canonical image with the current `agxcompiler`
+(`make -C hardwares/apple/m4/system/libs/kuda ARCH=aarch64 HW=m4 … all`) and the m4 `llm`:
+
+| Artifact | md5 | Size | Kernels |
+|---|---|---|---|
+| new `ops.m4` | `704df4ea874e4ba02263fc6dbdded4a9` | 735786 B | 71 |
+| new `llm` | `a88782b54c88fe5a4b06b17bca0f0c77` | 753576 B | — |
+| old `ops_opt5.m4` | `57a3f33b…` | 915298 B | 70 |
+| old `llm_final` | `fca9d59b…` | 753104 B | — |
+
+Quiet-board ABBA on the new image+binary (`--pp 128 --tg 128`, two runs each):
+
+| Gate | tg127 tok/s | pp128 tok/s |
+|---|---|---|
+| `LLM_GEMV_W=0` (default) | 296.71 / 297.55 | 303.50 / 302.88 |
+| `LLM_GEMV_W=1` (`sk_w`) | 293.86 / 295.03 | 302.23 / 302.46 |
+
+Attribution (same quiet board, `LLM_GEMV_W=0`):
+
+| Binary × Image | tg127 | pp128 |
+|---|---|---|
+| old `llm_final` × old `ops_opt5` (reference) | 204.25 | 217.74 |
+| new `llm` × old `ops_opt5` | 205.64 | 216.83 |
+| old `llm_final` × new `ops.m4` | 295.85 | 304.36 |
+
+The **+45% gain lives entirely in the image** (compiler codegen): the new image is *smaller*
+(735786 vs 915298 B) yet ~1.45× faster, with the llm binary essentially neutral. Correctness:
+greedy `ids:` line **bit-exact** vs the reference for both gate-off and `sk_w` gate-on, identical
+launch count **12778**, and `kuda_vec_add /tmp/ops_e2e.m4` ends `APPLE M4 AGX KUDA vec_add PASS`
+with **0 FAIL**. Headline: synthetic llama decode **tg127 ~297 / pp128 ~303 tok/s** (10.5× the
+28.19 campaign baseline).
+
+### 8.2 Wide-load split-K `q4k_gemv_sk_w` — neutral at the real shape
+
+`LLM_GEMV_W=1` routes q4k decode through the 128-bit-load twin `q4k_gemv_sk_w`. At the deployed
+synthetic shape (FF=4096) it is **~1% slower** than scalar `q4k_gemv_sk` (tg 294.4 vs 297.1 avg),
+bit-exact ids. This confirms the roofline verdict (5.3): GEMV is thread-level latency-hiding bound,
+not load-width bound — wider loads do not move real-shape decode. The kernel stays **default-off**
+(`LLM_GEMV_W=0`); it is retained as an opt-in probe, not a shipped speedup.
+
+### 8.3 SIMD shuffle — register-cache blocker proven, gated fail-closed
+
+The Apple9 engine carries a `{window}shuffle*` encoding (`AGX_APPLE9_ENC_SHUFFLE`, xor/up/down),
+but lane-pattern probes on G16/M4 proved the exchange reads its source from the register **cache**,
+not the register file: load-fed sources read 0 (empty cache line), ALU-fed sources read stale ramps
+from prior kernels, and the src hint does not select register-file vs cache (hint 1==2==3 return
+byte-identical stale content). The tiny engine's compact-ALU/authored-load producers never write
+that cache. A full-form bitop IOR with `dst.cache=1` (the full driver's `agx_opt_register_cache`
+bridge) was built, byte-verified and device-tested — it did **not** fix it on this hardware, and was
+reverted. Shuffle stays fail-closed (`KUDACC_M4_SHUFFLE`, default off; `subset_skip` reject stands).
+With the gate off, `ops.m4` is byte-identical with or without the encoding present (md5 `704df4ea…`),
+so the shipped path is unaffected. Closing this needs a working register-cache publish path, not
+kernel tuning.
+
+### 8.4 Roofline at the real decode shapes (new compiler, `kuda_jobcost`)
+
+`kuda_jobcost /tmp/ops_e2e.m4` (md5 `b5466c2a…`), batched N=128, S=8, ABBA per shape; weight
+traffic `nr*(kk/256)*144` bytes:
+
+| Llama-3.2-1B shape | `sk` GB/s | `sk_w` GB/s |
+|---|---|---|
+| q/o 2048×2048 | 28.7 | 28.7 |
+| k/v 512×2048 | 18.5 | 18.5 (launch-bound) |
+| gate/up 8192×2048 | 32.3–32.5 | 32.6–32.7 |
+| down 2048×8192 | 33.3 | 33.3 |
+
+Safe streaming wall `vec_add` 4MB×3 (valid `now_ms` timing, not the suite's quantized perf timer):
+**72.2 GB/s** (174.3 µs/launch). `q4k_gemv_sk_ws` is absent in the gate-off image (skipped).
+
+Read-out: at the real shapes the larger row counts give 4×+ more threads than the small synthetic,
+so scalar split-K already hides load latency and reaches **28–33 GB/s**; wide loads add ≤0.5%
+(re-confirms 8.2 with the new compiler). Against the 4MB×3 wall (~72 GB/s; the historical 8MB×3
+DRAM wall is 35–54 GB/s, so the 4MB figure is partly cache-assisted) there is roughly **2×
+structural headroom**, and it sits in the reduction/atomic structure — i.e. behind the blocked
+shuffle/smem subset levers, not load width. ~297 tg synthetic is the practical subset optimum;
+the remaining gap is compiler-subset work, not kernel tuning.
