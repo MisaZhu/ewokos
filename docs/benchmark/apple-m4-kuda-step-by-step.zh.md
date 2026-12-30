@@ -38,14 +38,14 @@ barrier**；内核只能用 SSBO 指针、原子操作和 grid-stride 循环。�
 ```bash
 # 在仓库根目录；m4 的 makefile 通过 ewokos= 解析 SDK
 make -C hardwares/apple/m4/system/libs/kuda \
-     ARCH=aarch64 HW=m4 ewokos=$PWD MAKEINC_DIR=../../ all test jobcost
+     ARCH=aarch64 HW=macmini.m4 ewokos=$PWD MAKEINC_DIR=../../ all test jobcost
 # -> "ops_all.m4k: 70 kernels (17 omitted), 915258 bytes"
 
 # llm：必须按 gguf -> tok -> engine -> bin 顺序构建（每个库把头文件装进 SDK）
 for d in gguf tok engine; do
-    make -C projects/llm/libs/$d ARCH=aarch64 HW=m4 ewokos=$PWD
+    make -C projects/llm/libs/$d ARCH=aarch64 HW=macmini.m4 ewokos=$PWD
 done
-make -C projects/llm/bin/llm ARCH=aarch64 HW=m4 ewokos=$PWD
+make -C projects/llm/bin/llm ARCH=aarch64 HW=macmini.m4 ewokos=$PWD
 ```
 
 | 产物 | 生成位置（`system/build_aarch64/m4/rootfs/` 下） |
@@ -262,7 +262,7 @@ GEMV 占单 token 时间的 ~80%。
 ### 8.1 当前已验证吞吐（增益定位到镜像）
 
 用当前 `agxcompiler` 重建规范镜像
-（`make -C hardwares/apple/m4/system/libs/kuda ARCH=aarch64 HW=m4 … all`）及 m4 `llm`：
+（`make -C hardwares/apple/m4/system/libs/kuda ARCH=aarch64 HW=macmini.m4 … all`）及 m4 `llm`：
 
 | 产物 | md5 | 大小 | kernel 数 |
 |---|---|---|---|

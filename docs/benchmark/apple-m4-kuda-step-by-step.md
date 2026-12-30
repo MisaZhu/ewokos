@@ -38,14 +38,14 @@ kernel in this campaign is designed around that constraint.
 ```bash
 # from the repo root; m4 makefiles resolve the SDK through ewokos=
 make -C hardwares/apple/m4/system/libs/kuda \
-     ARCH=aarch64 HW=m4 ewokos=$PWD MAKEINC_DIR=../../ all test jobcost
+     ARCH=aarch64 HW=macmini.m4 ewokos=$PWD MAKEINC_DIR=../../ all test jobcost
 # -> "ops_all.m4k: 70 kernels (17 omitted), 915258 bytes"
 
 # llm: must be built gguf -> tok -> engine -> bin (each lib installs headers into the SDK)
 for d in gguf tok engine; do
-    make -C projects/llm/libs/$d ARCH=aarch64 HW=m4 ewokos=$PWD
+    make -C projects/llm/libs/$d ARCH=aarch64 HW=macmini.m4 ewokos=$PWD
 done
-make -C projects/llm/bin/llm ARCH=aarch64 HW=m4 ewokos=$PWD
+make -C projects/llm/bin/llm ARCH=aarch64 HW=macmini.m4 ewokos=$PWD
 ```
 
 | Artifact | Produced at (under `system/build_aarch64/m4/rootfs/`) |
@@ -278,7 +278,7 @@ ids — that is the ABBA gate.
 ### 8.1 Current verified throughput (gain isolated to the image)
 
 Rebuilt the canonical image with the current `agxcompiler`
-(`make -C hardwares/apple/m4/system/libs/kuda ARCH=aarch64 HW=m4 … all`) and the m4 `llm`:
+(`make -C hardwares/apple/m4/system/libs/kuda ARCH=aarch64 HW=macmini.m4 … all`) and the m4 `llm`:
 
 | Artifact | md5 | Size | Kernels |
 |---|---|---|---|
