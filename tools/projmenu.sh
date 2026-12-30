@@ -42,7 +42,7 @@ done
 # machine table: "arch hw system-dir" lines.  hardwares first so a HW name
 # declared by both a real machine and porting.qemu keeps the real machine.
 entries=()
-for mk in "$root"/hardwares/*/system/make.inc "$root"/hardwares/*/*/system/make.inc; do
+for mk in "$root"/hardwares/*/system/make.inc "$root"/hardwares/*/*/system/make.inc "$root"/hardwares/*/*/skus/*/make.inc; do
     [ -f "$mk" ] || continue
     m_hw=$(sed -n 's/^export HW=//p' "$mk" | head -1)
     m_arch=$(sed -n 's/^export ARCH=//p' "$mk" | head -1)
