@@ -40,6 +40,7 @@
 /* Older BSPs do not implement the QCOM8GEN3 MSC auto-mount policy hook. */
 extern void bsp_usb_set_msc_auto_mount(bool enabled) __attribute__((weak));
 extern void bsp_usb_set_yield_hook(void (*fn)(void)) __attribute__((weak));
+extern void bsp_usb_set_wait_hook(void (*fn)(void)) __attribute__((weak));
 
 /* UVC webcam claim hooks: only BSPs with isochronous support (orin.nano)
  * provide them; every other platform links them as NULL and the guarded
@@ -92,50 +93,39 @@ static void usb_unlock(void) {
     pthread_mutex_unlock(&_usb_m);
 }
 
-/* Locked vdevice callbacks. The HID callbacks are non-blocking (queue_pop
- * returns EAGAIN on an empty queue); the consumer's wait happens outside in
- * vfsd, so holding the lock across them cannot deadlock usb_step. */
-static int usb_open_locked(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
+/* HID vdevice callbacks. These deliberately do NOT take usb_lock: usb_step
+ * holds that lock for the whole duration of a failed hub attach (reset +
+ * address timeouts, ~2s), and a consumer read blocked behind it would stall
+ * report delivery for the entire window -- the mouse stutters even though
+ * the wait-drain hook keeps polling reports into the queues. The subscriber
+ * list and queues are serialized by libhid's own leaf mutex instead, so
+ * reads/polls stay responsive while the transport lock is held. */
+static int usb_hid_open(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
         int oflag, void* p) {
-    usb_lock();
-    int r = hid_vdev_open(dev, fd, from_pid, node, oflag, p);
-    usb_unlock();
-    return r;
+    return hid_vdev_open(dev, fd, from_pid, node, oflag, p);
 }
-static int usb_close_locked(vdevice_t* dev, int fd, int from_pid,
+static int usb_hid_close(vdevice_t* dev, int fd, int from_pid,
         ewokos_addr_t node, fsinfo_t* fsinfo, void* p) {
-    usb_lock();
-    int r = hid_vdev_close(dev, fd, from_pid, node, fsinfo, p);
-    usb_unlock();
-    return r;
+    return hid_vdev_close(dev, fd, from_pid, node, fsinfo, p);
 }
-static int usb_read_locked(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
+static int usb_hid_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
         void* buf, int size, off_t offset, void* p) {
-    usb_lock();
-    int r = hid_vdev_read(dev, fd, from_pid, node, buf, size, offset, p);
-    usb_unlock();
-    return r;
+    return hid_vdev_read(dev, fd, from_pid, node, buf, size, offset, p);
 }
-static int usb_fcntl_locked(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
+static int usb_hid_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         int cmd, proto_t* in, proto_t* out, void* p) {
-    usb_lock();
-    int r = hid_vdev_fcntl(dev, fd, from_pid, info, cmd, in, out, p);
-    usb_unlock();
-    return r;
+    return hid_vdev_fcntl(dev, fd, from_pid, info, cmd, in, out, p);
 }
-static uint32_t usb_poll_locked(vdevice_t* dev, int fd, int from_pid,
+static uint32_t usb_hid_poll(vdevice_t* dev, int fd, int from_pid,
         fsinfo_t* node, void* p) {
-    usb_lock();
-    uint32_t r = hid_vdev_check_poll_events(dev, fd, from_pid, node, p);
-    usb_unlock();
-    return r;
+    return hid_vdev_check_poll_events(dev, fd, from_pid, node, p);
 }
 
 #ifndef USB_MAX_INPUTS
 #define USB_MAX_INPUTS 8
 #endif
 #ifndef USB_MAX_DEVS
-#define USB_MAX_DEVS 8
+#define USB_MAX_DEVS 16
 #endif
 #define USB_SCAN_INTERVAL_MS 1000u
 /* active-loop pacing floor. Fast HID endpoints request 1-2ms reports and
@@ -180,6 +170,20 @@ static uint32_t usb_poll_locked(vdevice_t* dev, int fd, int from_pid,
 #define USB_HUB_CONNECT_GRACE_MS 300u
 #define USB_HUB_RETRY_INTERVAL_MS 500u
 #define USB_HUB_RETRY_MAX_MS      30000u
+/* consecutive attach failures before a hub port is parked until a genuine
+   replug: a permanently-dead device must not keep running the reset/address
+   cycle on the HID poll thread forever */
+#define USB_HUB_ATTACH_FAIL_MAX   8u
+/* wall-clock bound on a failure streak: a dead port is parked within this
+   window of its first failure no matter how slowly each attempt fails.
+   The count alone (8 failures over 0.5->30s backoff) took ~90s to park. */
+#define USB_HUB_ATTACH_FAIL_WINDOW_MS 10000u
+/* scans of sustained absence before a reconnect counts as a genuine replug
+   that fully re-arms (unparks) a port. Hub scans run at USB_SCAN_INTERVAL_MS
+   (1s), so this is ~10s: the electrically flaky dead device drops only 2-3s
+   after each failed reset and pops back, and treating that flap as a replug
+   kept clearing the failure streak/window so the port never parked. */
+#define USB_HUB_REPLUG_ABSENT_SCANS 10u
 /* a hub that answers no port status at all for this many consecutive scan
    passes is treated as gone (see usb_hub_scan). More than one, because a
    single control transfer can fail on a busy bus and dropping a working
@@ -209,6 +213,10 @@ typedef struct {
     int speed;           /* BSP_USB_SPEED_* */
     uint64_t port_retry_ms[9]; /* per hub port: next allowed attach retry */
     uint32_t port_retry_delay_ms[9]; /* exponential backoff per hub port */
+    uint8_t port_fail_streak[9]; /* consecutive attach failures per hub port */
+    uint64_t port_fail_first_ms[9]; /* first failure of the current streak */
+    uint8_t port_disc_scans[9]; /* consecutive scans a hub port saw no connection */
+    uint16_t port_conn_seen;   /* ports seen connected on the previous scan */
     uint8_t hub_dead_polls;    /* consecutive scans the hub answered nothing */
     bsp_usb_dev_t* hdev;
 } usb_dev_t;
@@ -1453,17 +1461,9 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     int dev_idx;
     uint8_t depth = parent >= 0 ? _devs[parent].depth + 1 : 0;
 
-    dev_idx = usb_dev_alloc();
-    if (dev_idx < 0) {
-        slog("usbhostd: enumerate no_dev_slot\n");
-        return -1;
-    }
-    usb_dev_t* dev = &_devs[dev_idx];
-    memset(dev, 0, sizeof(*dev));
-
-    dev->hdev = bsp_usb_device_attach(root_port, speed,
+    bsp_usb_dev_t* hdev = bsp_usb_device_attach(root_port, speed,
             parent >= 0 ? _devs[parent].hdev : NULL, hub_port);
-    if (dev->hdev == NULL) {
+    if (hdev == NULL) {
         /* the bsp layer refuses or fails SET_ADDRESS here, and for a device
            behind a hub this used to be the one silent spot in the whole
            walk: the hub stays registered, the child is simply never seen
@@ -1479,6 +1479,20 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
         }
         return -1;
     }
+    /* claim a slot only AFTER attach succeeded: usb_dev_alloc() reclaims a
+       parked unsupported device when the table is full, and doing that for
+       an attach that then fails evicted the parked device on every retry
+       cycle, forcing the hub scan to re-enumerate it each time (periodic
+       poll-thread stalls while a dead port kept retrying). */
+    dev_idx = usb_dev_alloc();
+    if (dev_idx < 0) {
+        bsp_usb_device_detach(hdev);
+        slog("usbhostd: enumerate no_dev_slot\n");
+        return -1;
+    }
+    usb_dev_t* dev = &_devs[dev_idx];
+    memset(dev, 0, sizeof(*dev));
+    dev->hdev = hdev;
     dev->present = true;
     dev->parent = (int8_t)parent;
     dev->parent_port = (uint8_t)(parent >= 0 ? hub_port : 0);
@@ -1776,6 +1790,42 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
     return registered;
 }
 
+static bool usb_poll_inputs(vdevice_t* dev);
+
+/* Drain HID reports without touching usb_lock. Registered as the BSP
+ * wait hook so the BSP-level command/transfer/reset timeouts (up to 1s
+ * each, not covered by usb_attach_wait) keep dispatching input while a
+ * dead device sits out its attach on this same thread. Unlike
+ * usb_msc_yield() this must NOT drop the lock: it runs inside usb_step's
+ * own lock scope, and unlocking would let an IPC worker enter the BSP
+ * mid-command. _host_dev is NULL during the boot-time first scan. */
+static void usb_wait_drain(void) {
+    if (_host_dev == NULL)
+        return;
+    bsp_usb_poll();
+    if (usb_poll_inputs(_host_dev))
+        _next_reassert_ms = kernel_tic_ms(0) + USB_WAKE_REASSERT_MS;
+}
+
+/* Sleep in small steps while draining HID reports. Hub bring-up runs on the
+ * same thread that dispatches input (usb_step), so a bare usleep() here
+ * freezes the mouse for the whole window -- the same failure class as the
+ * SPMI prescan stall that moved to usb_prescan_thread(). Mirrors the drain
+ * in usb_msc_yield(); _host_dev is NULL during the boot-time first scan. */
+static void usb_attach_wait(uint32_t ms) {
+    uint64_t deadline = kernel_tic_ms(0) + ms;
+    for (;;) {
+        uint64_t now = kernel_tic_ms(0);
+        if (now >= deadline)
+            break;
+        uint32_t step = (uint32_t)(deadline - now);
+        if (step > 10u)
+            step = 10u;
+        usleep(step * 1000u);
+        usb_wait_drain();
+    }
+}
+
 /* reset one hub port and enumerate whatever shows up behind it */
 static int usb_hub_attach_port(int dev_idx, uint8_t port) {
     usb_dev_t* dev = &_devs[dev_idx];
@@ -1790,7 +1840,7 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
             return -1;
         }
         for (int waited = 0; waited < 50; ++waited) {
-            usleep(10000);
+            usb_attach_wait(10);
             if (usb_hub_port_status(dev->hdev, port, &status, &change) != 0) {
                 return -1;
             }
@@ -1805,7 +1855,7 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
             break;
         }
         usb_hub_port_feature(dev->hdev, port, USB_HUB_FEAT_C_PORT_RESET, false);
-        usleep(50000);
+        usb_attach_wait(50);
     }
     if (!enabled) {
         slog("usbhostd: hub dev=%d port=%u reset_failed status=%04x\n",
@@ -1814,7 +1864,7 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
     }
     /* TRSTRCY recovery: SuperSpeed link training / device state settle
      * before the first control transfer (Linux waits ~50ms here). */
-    usleep(50000);
+    usb_attach_wait(50);
 
     if (dev->speed >= BSP_USB_SPEED_SUPER) {
         /* SS/SS+ hub downstream port status carries the link rate in bits
@@ -1834,9 +1884,29 @@ static int usb_hub_attach_port(int dev_idx, uint8_t port) {
     return ret;
 }
 
+static void usb_hub_park(usb_dev_t* dev, uint8_t port) {
+    /* permanently failing device: park the port so the reset/address
+       cycle stops stalling HID dispatch; only a genuine replug (sustained
+       absence >= USB_HUB_REPLUG_ABSENT_SCANS, then reconnect) re-arms it */
+    if (dev->port_retry_ms[port] != (uint64_t)-1) {
+        slog("usbhostd: hub dev=%d port=%u failed %u attaches, parked until replug\n",
+                (int)(dev - _devs), port, dev->port_fail_streak[port]);
+    }
+    dev->port_retry_ms[port] = (uint64_t)-1;
+}
+
 static void usb_hub_retry_fail(usb_dev_t* dev, uint8_t port, uint64_t now) {
     if (port > 8)
         return;
+    if (dev->port_fail_streak[port] == 0)
+        dev->port_fail_first_ms[port] = now;
+    if (dev->port_fail_streak[port] < 0xffu)
+        dev->port_fail_streak[port]++;
+    if (dev->port_fail_streak[port] >= USB_HUB_ATTACH_FAIL_MAX ||
+            now - dev->port_fail_first_ms[port] >= USB_HUB_ATTACH_FAIL_WINDOW_MS) {
+        usb_hub_park(dev, port);
+        return;
+    }
     uint32_t d = dev->port_retry_delay_ms[port];
     if (d < USB_HUB_RETRY_INTERVAL_MS)
         d = USB_HUB_RETRY_INTERVAL_MS;
@@ -1852,6 +1922,23 @@ static void usb_hub_retry_ok(usb_dev_t* dev, uint8_t port) {
         return;
     dev->port_retry_ms[port] = 0;
     dev->port_retry_delay_ms[port] = 0;
+    dev->port_fail_streak[port] = 0;
+    dev->port_fail_first_ms[port] = 0;
+}
+
+/* retry gate for a failing hub port: parked ports never retry, and a
+   streak that has run out its wall-clock window is parked here before
+   another attempt starts (an in-flight attempt may still finish, but no
+   new reset/address cycle begins after the window) */
+static bool usb_hub_retry_due(usb_dev_t* dev, uint8_t port, uint64_t now) {
+    if (dev->port_retry_ms[port] == (uint64_t)-1)
+        return false;
+    if (dev->port_fail_streak[port] > 0 &&
+            now - dev->port_fail_first_ms[port] >= USB_HUB_ATTACH_FAIL_WINDOW_MS) {
+        usb_hub_park(dev, port);
+        return false;
+    }
+    return now >= dev->port_retry_ms[port];
 }
 
 static int usb_enumerate_hub(int dev_idx) {
@@ -1915,7 +2002,7 @@ static int usb_enumerate_hub(int dev_idx) {
     if (pwr_ms > USB_HUB_PWR_WAIT_MAX_MS) {
         pwr_ms = USB_HUB_PWR_WAIT_MAX_MS;
     }
-    usleep(pwr_ms * 1000u);
+    usb_attach_wait(pwr_ms);
 
     /* Scan ports until every port is handled, with a bounded grace window
        for devices that debounce slowly after power-good: a device missed
@@ -1957,7 +2044,7 @@ static int usb_enumerate_hub(int dev_idx) {
         if (all_done || kernel_tic_ms(0) >= grace_deadline) {
             break;
         }
-        usleep(20000);
+        usb_attach_wait(20);
     }
     /* the hub device itself stays registered even with no children yet:
        the periodic scan keeps watching its ports */
@@ -1989,6 +2076,38 @@ static void usb_hub_scan(int dev_idx) {
             continue;
         }
         probed++;
+        /* track connection presence across scans. A failed attach can itself
+           raise C_PORT_CONNECTION while presence never changed -- that must
+           not re-arm a parked port. Reconnect after a SHORT absence (>= 2
+           scans, i.e. the flaky device dropping 2-3s during our own reset
+           and popping back) only re-opens the retry gate: the failure streak
+           and the 10s window start survive, so a dead port still parks within
+           the window no matter how often it flaps. Only a sustained absence
+           (>= USB_HUB_REPLUG_ABSENT_SCANS, ~10s -- a real unplug/replug) fully
+           re-arms and unparks; a parked port ignores short flaps entirely. */
+        {
+            bool conn = (status & USB_HUB_PS_CONNECTION) != 0;
+            uint16_t bit = (uint16_t)(1u << port);
+            if (conn) {
+                if (!(dev->port_conn_seen & bit) &&
+                        dev->port_disc_scans[port] >= 2) {
+                    if (dev->port_disc_scans[port] >= USB_HUB_REPLUG_ABSENT_SCANS) {
+                        usb_hub_retry_ok(dev, port);
+                    }
+                    else if (dev->port_retry_ms[port] != (uint64_t)-1) {
+                        dev->port_retry_ms[port] = 0;
+                        dev->port_retry_delay_ms[port] = 0;
+                    }
+                }
+                dev->port_disc_scans[port] = 0;
+                dev->port_conn_seen = (uint16_t)(dev->port_conn_seen | bit);
+            }
+            else {
+                if (dev->port_disc_scans[port] < 0xffu)
+                    dev->port_disc_scans[port]++;
+                dev->port_conn_seen = (uint16_t)(dev->port_conn_seen & (uint16_t)~bit);
+            }
+        }
         if ((change & USB_HUB_PC_CONNECTION) != 0) {
             usb_hub_port_feature(dev->hdev, port, USB_HUB_FEAT_C_PORT_CONNECTION, false);
 
@@ -2004,7 +2123,7 @@ static void usb_hub_scan(int dev_idx) {
                 /* a failed attach can itself set C_PORT_CONNECTION again;
                    keep the same exponential backoff instead of treating
                    that as a fresh hotplug and re-enumerating in a loop */
-                if (now >= dev->port_retry_ms[port]) {
+                if (usb_hub_retry_due(dev, port, now)) {
                     if (usb_hub_attach_port(dev_idx, port) <= 0) {
                         usb_hub_retry_fail(dev, port, now);
                     }
@@ -2013,18 +2132,22 @@ static void usb_hub_scan(int dev_idx) {
                     }
                 }
             }
-            else {
-                usb_hub_retry_ok(dev, port);
-            }
+            /* no connection: do NOT clear retry/park state here. A flaky
+               device drops for a moment during our own reset and latches
+               C_PORT_CONNECTION; clearing the failure streak on that event
+               let a dead port retry forever. Re-arm is owned by the presence
+               tracking above: short flaps only re-open the retry gate, only
+               a sustained absence (~10s, a real replug) unparks. */
             continue;
         }
         /* a connected port with no child failed its bring-up earlier (its
            connection change bit was already consumed during enumeration):
            keep retrying at a paced interval instead of leaving the device
-           dead until a physical replug */
+           dead until a physical replug, until the failure streak parks the
+           port for good (usb_hub_retry_fail) */
         if ((status & USB_HUB_PS_CONNECTION) != 0 &&
                 !hub_port_has_child(dev_idx, port) &&
-                now >= dev->port_retry_ms[port]) {
+                usb_hub_retry_due(dev, port, now)) {
             if (usb_hub_attach_port(dev_idx, port) > 0) {
                 usb_hub_retry_ok(dev, port);
             }
@@ -2772,11 +2895,11 @@ int main(int argc, char** argv) {
     /* poll loop on its own thread so a MSC/BT transfer held under usb_lock
      * by an IPC worker never stalls HID polling indefinitely */
     dev.loop_step_threaded = true;
-    dev.open = usb_open_locked;
-    dev.close = usb_close_locked;
-    dev.read = usb_read_locked;
-    dev.fcntl = usb_fcntl_locked;
-    dev.check_poll_events = usb_poll_locked;
+    dev.open = usb_hid_open;
+    dev.close = usb_hid_close;
+    dev.read = usb_hid_read;
+    dev.fcntl = usb_hid_fcntl;
+    dev.check_poll_events = usb_hid_poll;
     /* USBMSC_CMD_* sector I/O for a claimed mass-storage device;
        platforms without MSC always return -1 */
     dev.dev_cntl = usb_dev_cntl;
@@ -2788,6 +2911,10 @@ int main(int argc, char** argv) {
     _host_dev = &dev;
     if (bsp_usb_set_yield_hook != NULL)
         bsp_usb_set_yield_hook(usb_msc_yield);
+    /* BSP-level waits (command/transfer/reset timeouts) drain HID in place;
+       see usb_wait_drain for why this hook must keep usb_lock held. */
+    if (bsp_usb_set_wait_hook != NULL)
+        bsp_usb_set_wait_hook(usb_wait_drain);
     /* PD/SPMI port management off the HID poll thread (see usb_prescan_thread) */
     if (bsp_usb_prescan != NULL) {
         pthread_t prescan_tid;

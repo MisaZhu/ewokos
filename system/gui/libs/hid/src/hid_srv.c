@@ -13,11 +13,23 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include <pthread.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/vfs.h>
 #include <ewoksys/proc.h>
 #include <hid/hid_defs.h>
 #include <hid/hid_srv.h>
+
+/* Leaf mutex guarding the subscriber list and every per-fd queue. The
+   producer (daemon poll thread, e.g. usbhostd's usb_step) may hold its own
+   big transport lock for seconds at a time during a failed attach; taking
+   that same lock on the consumer's read path would stall report delivery
+   for the whole window and stutter the mouse. So the HID fan-out state is
+   serialized here instead, independently of any transport lock: consumers
+   only ever take this mutex, and it is never held while acquiring another
+   userspace lock (proc_wakeup_by is a plain kernel call). Lock order is
+   strictly transport-lock -> _hid_m, never the reverse. */
+static pthread_mutex_t _hid_m = PTHREAD_MUTEX_INITIALIZER;
 
 static fd_info_t* _fds = NULL;
 /* node id of the daemon's own char device, cached after mount. Every
@@ -155,20 +167,25 @@ static void fd_del(int fd, int from_pid) {
 }
 
 uint8_t hid_srv_report_id(int fd, int from_pid) {
+    pthread_mutex_lock(&_hid_m);
     fd_info_t* info = fd_find(fd, from_pid);
-    return info == NULL ? 0 : info->report_id;
+    uint8_t rid = info == NULL ? 0 : info->report_id;
+    pthread_mutex_unlock(&_hid_m);
+    return rid;
 }
 
 int hid_srv_count(uint8_t report_id) {
-    fd_info_t* cur = _fds;
     int n = 0;
 
+    pthread_mutex_lock(&_hid_m);
+    fd_info_t* cur = _fds;
     while (cur != NULL) {
         if (cur->report_id == report_id) {
             ++n;
         }
         cur = cur->next;
     }
+    pthread_mutex_unlock(&_hid_m);
     return n;
 }
 
@@ -188,8 +205,9 @@ int hid_srv_count(uint8_t report_id) {
  * Returns true when at least one edge wake fired.
  */
 bool hid_dispatch_evt(uint8_t report_id, const uint8_t* data, uint8_t len) {
-    fd_info_t* cur = _fds;
     bool woke = false;
+    pthread_mutex_lock(&_hid_m);
+    fd_info_t* cur = _fds;
     while (cur != NULL) {
         if (cur->report_id == report_id) {
             bool was_empty = !queue_has_data(&cur->queue);
@@ -201,6 +219,7 @@ bool hid_dispatch_evt(uint8_t report_id, const uint8_t* data, uint8_t len) {
         }
         cur = cur->next;
     }
+    pthread_mutex_unlock(&_hid_m);
     return woke;
 }
 
@@ -218,14 +237,18 @@ void hid_dispatch(uint8_t report_id, const uint8_t* data, uint8_t len) {
  * reports would sit there forever.
  */
 bool hid_backlog(void) {
+    bool has = false;
+    pthread_mutex_lock(&_hid_m);
     fd_info_t* cur = _fds;
     while (cur != NULL) {
         if (queue_has_data(&cur->queue)) {
-            return true;
+            has = true;
+            break;
         }
         cur = cur->next;
     }
-    return false;
+    pthread_mutex_unlock(&_hid_m);
+    return has;
 }
 
 /*
@@ -236,9 +259,11 @@ bool hid_backlog(void) {
  * whole node wait queue. Returns true when at least one wake fired.
  */
 bool hid_rewake_backlog(void) {
-    fd_info_t* cur = _fds;
     bool woke = false;
+    pthread_mutex_lock(&_hid_m);
+    fd_info_t* cur = _fds;
     if (_node == 0) {
+        pthread_mutex_unlock(&_hid_m);
         return false;
     }
     while (cur != NULL) {
@@ -248,6 +273,7 @@ bool hid_rewake_backlog(void) {
         }
         cur = cur->next;
     }
+    pthread_mutex_unlock(&_hid_m);
     return woke;
 }
 
@@ -268,7 +294,9 @@ int hid_vdev_open(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
     info->fd = fd;
     info->from_pid = from_pid;
     queue_init(&info->queue);
+    pthread_mutex_lock(&_hid_m);
     fd_add(info);
+    pthread_mutex_unlock(&_hid_m);
     return 0;
 }
 
@@ -278,53 +306,59 @@ int hid_vdev_close(vdevice_t* dev, int fd, int from_pid, ewokos_addr_t node,
     (void)node;
     (void)fsinfo;
     (void)p;
+    pthread_mutex_lock(&_hid_m);
     fd_del(fd, from_pid);
+    pthread_mutex_unlock(&_hid_m);
     return 0;
 }
 
 int hid_vdev_read(vdevice_t* dev, int fd, int from_pid, fsinfo_t* node,
         void* buf, int size, off_t offset, void* p) {
     fd_info_t* info;
+    int r;
     (void)dev;
     (void)node;
     (void)offset;
     (void)p;
+    pthread_mutex_lock(&_hid_m);
     info = fd_find(fd, from_pid);
-    if (info == NULL) {
-        return VFS_ERR_RETRY;
-    }
-    return queue_pop(&info->queue, buf, size);
+    r = info == NULL ? VFS_ERR_RETRY : queue_pop(&info->queue, buf, size);
+    pthread_mutex_unlock(&_hid_m);
+    return r;
 }
 
 int hid_vdev_fcntl(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
         int cmd, proto_t* in, proto_t* out, void* p) {
     fd_info_t* item;
+    int r = -1;
     (void)dev;
     (void)info;
     (void)out;
     (void)p;
+    pthread_mutex_lock(&_hid_m);
     item = fd_find(fd, from_pid);
-    if (item == NULL) {
-        return -1;
-    }
-    if (cmd == 0) {
+    if (item != NULL && cmd == 0) {
         item->report_id = (uint8_t)proto_read_int(in);
         queue_clear(&item->queue);
-        return 0;
+        r = 0;
     }
-    return -1;
+    pthread_mutex_unlock(&_hid_m);
+    return r;
 }
 
 uint32_t hid_vdev_check_poll_events(vdevice_t* dev, int fd, int from_pid,
         fsinfo_t* node, void* p) {
     fd_info_t* info;
+    uint32_t r = 0;
     (void)dev;
     (void)node;
     (void)p;
 
+    pthread_mutex_lock(&_hid_m);
     info = fd_find(fd, from_pid);
     if (info != NULL && queue_has_data(&info->queue)) {
-        return VFS_EVT_RD;
+        r = VFS_EVT_RD;
     }
-    return 0;
+    pthread_mutex_unlock(&_hid_m);
+    return r;
 }
