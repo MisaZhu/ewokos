@@ -241,8 +241,24 @@ inline void proc_wakeup_by(int32_t pid, ewokos_addr_t token) {
 }
 
 
-inline void proc_exec_elf(const char* cmd_line, int32_t shm_id, int32_t size) {
-    int r = syscall3(SYS_EXEC_ELF, (ewokos_addr_t)cmd_line, (ewokos_addr_t)shm_id, (ewokos_addr_t)size);
+/* exec with an already-parsed image descriptor. Returns the syscall result
+   (0 = new image running, -1 = refused, caller untouched); does not exit. */
+int proc_exec_img(const char* cmd_line, int32_t shm_id, const exec_img_t* img) {
+    return syscall3(SYS_EXEC_IMG, (ewokos_addr_t)cmd_line, (ewokos_addr_t)shm_id, (ewokos_addr_t)img);
+}
+
+/* The kernel is ELF-free: parse the image here in user space and hand the
+   kernel a format-agnostic descriptor. The shm is already attached by the
+   caller (shmat is idempotent for an attached id); on failure it stays
+   attached and the caller owns the cleanup, exactly as before. */
+void proc_exec_elf(const char* cmd_line, int32_t shm_id, int32_t size) {
+    exec_img_t img;
+    const uint8_t* image = (const uint8_t*)shmat(shm_id, NULL, 0);
+    if(image == NULL || image == (const uint8_t*)(void*)-1)
+        exit(-1);
+    if(exec_img_parse(image, (uint32_t)size, &img) != 0)
+        exit(-1);
+    int r = proc_exec_img(cmd_line, shm_id, &img);
     if(r != 0)
         exit(-1);
 }

@@ -27,9 +27,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/shm.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <dlfcn.h>
 #include <dl/dl.h>
+#include <ewoksys/proc.h>
+#include <ewoksys/vfs.h>
 
 /* plugin entry points, named as dlsym() sees them */
 typedef const char*  (*a_hello_fn)(const char*);
@@ -503,9 +507,133 @@ static void run_all(void) {
 		check(dl_object_count() == 0,
 		      "and released cleanly a second time - no slot leak");
 	}
+
+	section("15. exec image descriptor (SYS_EXEC_IMG)");
+	{
+		/*
+		 * The kernel is ELF-free: SYS_EXEC_IMG takes a parsed image
+		 * descriptor and must refuse a malformed one BEFORE tearing the
+		 * old image down, leaving the caller untouched. Each negative
+		 * case below mutates one field of an otherwise loadable-looking
+		 * descriptor; a -1 return plus this process still running (and
+		 * its shm still readable) is the proof the rejection happened
+		 * ahead of the point of no return.
+		 */
+		int shm_id = shmget(0, 4096, 0666);
+		check(shm_id > 0, "shmget for a dummy exec image");
+		if(shm_id > 0) {
+			uint8_t* buf = (uint8_t*)shmat(shm_id, NULL, 0);
+			exec_img_t img;
+			memset(&img, 0, sizeof(img));
+			img.entry = 0x100;
+			img.image_size = 4096;
+			img.seg_num = 1;
+			img.segs[0].vaddr = 0x100;
+			img.segs[0].span = 0x1000;
+			img.segs[0].filesz = 0x100;
+			img.segs[0].offset = 0;
+			img.segs[0].flags = EXEC_IMG_PF_X;
+			if(buf != NULL && buf != (uint8_t*)(void*)-1)
+				buf[0] = 0x5A;
+
+			img.seg_num = 0;
+			check(proc_exec_img("x", shm_id, &img) == -1,
+			      "seg_num = 0 is refused");
+			img.seg_num = EXEC_IMG_SEG_MAX + 1;
+			check(proc_exec_img("x", shm_id, &img) == -1,
+			      "seg_num past EXEC_IMG_SEG_MAX is refused");
+			img.seg_num = 1;
+
+			/*
+			 * User space must not know DL_WINDOW_BASE (it differs per
+			 * arch: ~0x0C000000 on 32-bit, ~0x3F8C000000 on aarch64),
+			 * so use UINT64_MAX: above the heap range on EVERY arch.
+			 * A fixed guess like 0x7F000000 is in-range on aarch64 -
+			 * the kernel would rightly accept it and exec into the
+			 * unmapped dummy entry, killing this process.
+			 */
+			img.entry = UINT64_MAX;
+			check(proc_exec_img("x", shm_id, &img) == -1,
+			      "entry outside the heap range is refused");
+			img.entry = 0x100;
+
+			img.segs[0].vaddr = UINT64_MAX;
+			check(proc_exec_img("x", shm_id, &img) == -1,
+			      "segment vaddr outside the heap range is refused");
+			img.segs[0].vaddr = 0x100;
+
+			img.segs[0].filesz = 0x2000; /* > span */
+			check(proc_exec_img("x", shm_id, &img) == -1,
+			      "filesz larger than span is refused");
+			img.segs[0].filesz = 0x100;
+
+			img.image_size = 0x100000; /* > the 4096-byte shm segment */
+			check(proc_exec_img("x", shm_id, &img) == -1,
+			      "image_size past the shm segment is refused");
+			img.image_size = 4096;
+
+			check(proc_exec_img("x", -1, &img) == -1,
+			      "a non-positive shm id is refused");
+			check(proc_exec_img("x", shm_id, NULL) == -1,
+			      "a NULL descriptor is refused");
+
+			check(buf != NULL && buf != (uint8_t*)(void*)-1 && buf[0] == 0x5A,
+			      "the caller survived every rejection with its shm intact");
+			if(buf != NULL && buf != (uint8_t*)(void*)-1)
+				shmdt(buf);
+			shmctl(shm_id, IPC_RMID, NULL);
+		}
+
+		/*
+		 * Positive round-trip: a forked child re-execs THIS binary through
+		 * the new ABI (parse in user space, SYS_EXEC_IMG in the kernel) and
+		 * the new image reports in execok mode. A zero exit status proves
+		 * the descriptor was accepted, the image loaded and the entry ran.
+		 */
+		fflush(stdout);
+		int pid = fork();
+		if(pid == 0) {
+			fsinfo_t info;
+			if(vfs_get_by_name("/bin/dltest", &info) != 0 || info.stat.size <= 0)
+				exit(2);
+			int sz = (int)info.stat.size;
+			int sid = shmget(0, sz, 0666);
+			if(sid <= 0)
+				exit(2);
+			uint8_t* ibuf = (uint8_t*)shmat(sid, NULL, 0);
+			if(ibuf == NULL || ibuf == (uint8_t*)(void*)-1)
+				exit(2);
+			if(vfs_readfile_to_buf("/bin/dltest", ibuf, sz) < 0)
+				exit(2);
+			exec_img_t* himg = (exec_img_t*)malloc(sizeof(exec_img_t));
+			if(himg == NULL)
+				exit(2);
+			if(exec_img_parse(ibuf, (uint32_t)sz, himg) != 0)
+				exit(2);
+			if(proc_exec_img("/bin/dltest execok", sid, himg) != 0)
+				exit(2);
+			exit(2); /* not reached: exec replaces the image */
+		}
+		check(pid > 0, "fork for the exec round-trip");
+		if(pid > 0) {
+			int status = -1;
+			check(waitpid(pid, &status, 0) == pid && status == 0,
+			      "child re-exec'd itself via SYS_EXEC_IMG and exited 0");
+		}
+	}
 }
 
 int main(int argc, char** argv) {
+	/*
+	 * execok mode: the image section 15's forked child re-exec'd into. Its
+	 * mere existence proves the SYS_EXEC_IMG descriptor was accepted, the
+	 * segments loaded and the new entry point ran.
+	 */
+	if(argc > 1 && strcmp(argv[1], "execok") == 0) {
+		printf("EXECOK: re-exec through SYS_EXEC_IMG reached the new image\n");
+		return 0;
+	}
+
 	/*
 	 * wxfault mode: deliberately store into a plugin's executable text page.
 	 * With W^X enforced by the kernel window that store takes a permission

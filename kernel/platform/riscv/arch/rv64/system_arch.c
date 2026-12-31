@@ -103,7 +103,7 @@ void flush_tlb(void) {
        + one remote sfence.vma broadcast. No D-cache sweep (riscv walks coherent
        memory; __flush_dcache_all is only fence.i) and no I-cache drop here -
        code publication does its own dcache_clean_code_range + invalidate_icache_all
-       (proc_load_elf / the svc cache-flush call), so a data-page edit must not
+       (proc_load_image / the svc cache-flush call), so a data-page edit must not
        pay a second synchronous remote fence.i round-trip. */
     __flush_tlb();
 #ifdef KERNEL_SMP

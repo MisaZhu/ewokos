@@ -14,7 +14,7 @@
 #include <kstring.h>
 #include <kprintf.h>
 #include <queue.h>
-#include <kernel/elf.h>
+#include <kernel/exec_img.h>
 #include <kernel/hw_info.h>
 #include <kernel/core.h>
 #include <kernel/irq.h>
@@ -2700,21 +2700,6 @@ static inline void proc_free_heap(proc_t* proc) {
     proc->space->heap_used = 0;
 }
 
-/*
- * One program header, copied out of the image before anything is acted on:
- * the image sits in a shm segment the caller (and whoever else has it
- * attached) can still write, so what was validated must be what is loaded.
- */
-typedef struct {
-    ewokos_addr_t vaddr;
-    ewokos_addr_t span;    /* address space covered: max(memsz, filesz) */
-    ewokos_addr_t filesz;  /* bytes taken from the image, clamped to it */
-    uint32_t      offset;  /* of those bytes inside the image */
-    uint32_t      flags;
-} elf_seg_t;
-
-#define ELF_PHNUM_MAX 64
-
 static int32_t proc_load_segment(proc_t* proc,
         ewokos_addr_t vaddr,
         const uint8_t* src,
@@ -2745,7 +2730,7 @@ static int32_t proc_load_segment(proc_t* proc,
             /*
              * Code written through the kernel alias sits in this core's L1 D;
              * push it to the point of unification so instruction fetch (after
-             * the I-cache drop at the end of proc_load_elf) reads the new image.
+             * the I-cache drop at the end of proc_load_image) reads the new image.
              */
             if(exec)
                 dcache_clean_code_range((const void*)kaddr, chunk);
@@ -2756,135 +2741,6 @@ static int32_t proc_load_segment(proc_t* proc,
         done += chunk;
     }
     return 0;
-}
-
-/*
- * Read and check everything the loader will rely on, without touching the
- * process: ELF header, program header table and every header's address
- * range. Returns the kmalloc'ed segment table (caller frees) or NULL.
- */
-static elf_seg_t* proc_elf_parse(const uint8_t* image, uint32_t size,
-        uint32_t* seg_num, ewokos_addr_t* entry) {
-    struct elf_header h32;
-    struct elf64_header h64;
-    bool is32;
-    uint64_t phoff, ph_entry;
-    uint32_t phnum, phsize, i;
-
-    if(size < sizeof(struct elf_header))
-        return NULL;
-    memcpy(&h32, image, sizeof(h32));
-    if(h32.ident.magic != ELF_MAGIC)
-        return NULL;
-
-    if(h32.ident.class == ELFCLASS_32) {
-        is32 = true;
-        if(h32.type != ELFTYPE_EXECUTABLE)
-            return NULL;
-        phoff = h32.phoff;
-        phnum = h32.phnum;
-        ph_entry = h32.entry;
-        phsize = sizeof(struct elf_program_header);
-    }
-    else if(h32.ident.class == ELFCLASS_64) {
-        is32 = false;
-        if(size < sizeof(struct elf64_header))
-            return NULL;
-        memcpy(&h64, image, sizeof(h64));
-        if(h64.type != ELFTYPE_EXECUTABLE)
-            return NULL;
-        phoff = h64.phoff;
-        phnum = h64.phnum;
-        ph_entry = h64.entry;
-        phsize = sizeof(struct elf64_program_header);
-    }
-    else {
-        return NULL;
-    }
-
-    /* the whole header table must lie inside the image */
-    if(phnum == 0 || phnum > ELF_PHNUM_MAX)
-        return NULL;
-    if(phoff > size || (uint64_t)phnum * phsize > (uint64_t)size - phoff)
-        return NULL;
-    /* the entry point has to be an address the heap can hold */
-    if(ph_entry >= (uint64_t)DL_WINDOW_BASE)
-        return NULL;
-
-    elf_seg_t* segs = (elf_seg_t*)kmalloc(phnum * sizeof(elf_seg_t));
-    if(segs == NULL)
-        return NULL;
-
-    uint32_t nseg = 0;
-    for(i = 0; i < phnum; i++) {
-        const uint8_t* ph = image + (uint32_t)phoff + i * phsize;
-        uint64_t vaddr, memsz, filesz, offset, span;
-        uint32_t flags, type;
-
-        if(is32) {
-            struct elf_program_header p;
-            memcpy(&p, ph, sizeof(p));
-            type = p.type;
-            vaddr = p.vaddr;
-            memsz = p.memsz;
-            filesz = p.filesz;
-            offset = p.off;
-            flags = p.flags;
-        }
-        else {
-            struct elf64_program_header p;
-            memcpy(&p, ph, sizeof(p));
-            type = p.type;
-            vaddr = p.vaddr;
-            memsz = p.memsz;
-            filesz = p.filesz;
-            offset = p.off;
-            flags = p.flags;
-        }
-
-        /* Only PT_LOAD describes memory to map.  Treating the metadata
-         * headers as segments is not harmless: PT_GNU_STACK carries
-         * vaddr 0 with PF_W, which would drag rw_heap_base down to 0 and
-         * make the COW / lazy-backing range cover the read-only text. */
-        if(type != ELF_PT_LOAD)
-            continue;
-
-        /* file bytes that are not in the image are not loaded */
-        if(offset >= size) {
-            offset = 0;
-            filesz = 0;
-        }
-        else if(filesz > (uint64_t)size - offset) {
-            filesz = (uint64_t)size - offset;
-        }
-
-        /*
-         * The segment has to fit in the heap range [0, DL_WINDOW_BASE). It
-         * covers whichever of memsz/filesz is larger, so the copy below can
-         * never run past the pages the heap was grown by.
-         */
-        span = (memsz > filesz) ? memsz : filesz;
-        if(vaddr > (uint64_t)DL_WINDOW_BASE ||
-                span > (uint64_t)DL_WINDOW_BASE - vaddr) {
-            kfree(segs);
-            return NULL;
-        }
-
-        segs[nseg].vaddr = (ewokos_addr_t)vaddr;
-        segs[nseg].span = (ewokos_addr_t)span;
-        segs[nseg].filesz = (ewokos_addr_t)filesz;
-        segs[nseg].offset = (uint32_t)offset;
-        segs[nseg].flags = flags;
-        nseg++;
-    }
-
-    if(nseg == 0) {
-        kfree(segs);
-        return NULL;
-    }
-    *seg_num = nseg;
-    *entry = (ewokos_addr_t)ph_entry;
-    return segs;
 }
 
 static inline bool proc_shm_attached(proc_t* proc, int32_t shm_id) {
@@ -2945,49 +2801,64 @@ static void proc_exec_reset_handlers(proc_t* proc) {
     }
 }
 
-/* proc_load loads the given ELF process image into the given process.
+/* proc_load_image loads a parsed process image into the given process.
+ * The kernel does not know executable formats: user space (or the boot
+ * loader) parses the ELF and hands over a format-agnostic descriptor.
  * cmd: new command line, NULL keeps the current one.
- * shm_id: shared memory id containing the ELF image (already populated by caller).
- * size: size of the ELF image.
+ * shm_id: shared memory id containing the image bytes (already populated).
+ * img: kernel-resident copy of the image descriptor (entry + segments).
  *
  * Returns 0 on success. -1 means the image was refused and the process is
  * exactly as it was (still attached to the shm if it was before), so the
- * caller simply fails the exec. PROC_LOAD_ELF_FATAL means the old image has
+ * caller simply fails the exec. PROC_LOAD_IMG_FATAL means the old image has
  * already been torn down: the process has nothing left to run and must be
  * ended by the caller. */
-int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t size) {
-    uint32_t prog_header_count = 0;
+int32_t proc_load_image(proc_t *proc, const char* cmd, int32_t shm_id, const exec_img_t* img) {
     uint32_t i = 0;
-    ewokos_addr_t entry = 0;
 
-    if(proc == NULL || proc->space == NULL || shm_id <= 0)
+    if(proc == NULL || proc->space == NULL || shm_id <= 0 || img == NULL)
         return -1;
 
-    /* Map the shm containing the ELF image directly - no memcpy needed */
+    /*
+     * Validate the descriptor before touching the process. img is already
+     * a kernel copy (the shm the image lives in stays writable by whoever
+     * has it attached), so what is validated is what is loaded. image_size
+     * is the caller's claim; it must not reach past the segment itself:
+     * the next thing in the shm window is somebody else's segment, or
+     * nothing at all.
+     */
+    if(img->seg_num == 0 || img->seg_num > EXEC_IMG_SEG_MAX)
+        return -1;
+    if(img->image_size > shm_size(shm_id))
+        return -1;
+    /* the entry point has to be an address the heap can hold */
+    if(img->entry >= (uint64_t)DL_WINDOW_BASE)
+        return -1;
+    for(i = 0; i < img->seg_num; i++) {
+        const exec_seg_t* s = &img->segs[i];
+        /*
+         * Each segment has to fit in the heap range [0, DL_WINDOW_BASE).
+         * span covers whichever of memsz/filesz was larger, so the copy
+         * below can never run past the pages the heap is grown by.
+         */
+        if(s->filesz > s->span)
+            return -1;
+        if(s->vaddr > (uint64_t)DL_WINDOW_BASE ||
+                s->span > (uint64_t)DL_WINDOW_BASE - s->vaddr)
+            return -1;
+    }
+
+    /* Map the shm containing the image directly - no memcpy needed */
     bool was_attached = proc_shm_attached(proc, shm_id);
     uint8_t* proc_image = (uint8_t*)shm_proc_map(proc, shm_id);
     if(proc_image == NULL)
         return -1;
 
-    /*
-     * size is the caller's claim. Every offset below is checked against it,
-     * so it must not reach past the segment itself: the next thing in the
-     * shm window is somebody else's segment, or nothing at all.
-     */
-    elf_seg_t* segs = NULL;
-    if((ewokos_addr_t)size <= shm_size(shm_id))
-        segs = proc_elf_parse(proc_image, size, &prog_header_count, &entry);
-    if(segs == NULL) {
-        if(!was_attached)
-            shm_proc_unmap(proc, (void*)proc_image);
-        return -1;
-    }
-
     /* ---- point of no return: the old image goes now ---- */
 
     /* before the uuid changes: the irq table is keyed by the old one */
     proc_exec_reset_handlers(proc);
-    proc->info.uuid = ++_proc_uuid; //load elf means a totally new proc
+    proc->info.uuid = ++_proc_uuid; //a new image means a totally new proc
     if(cmd != NULL)
         sstrncpy(proc->info.cmd, cmd, PROC_INFO_MAX_CMD_LEN - 1);
 
@@ -3010,15 +2881,27 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
     }
 
     int32_t res = 0;
-    for (i = 0; i < prog_header_count && res == 0; i++) {
+    for (i = 0; i < img->seg_num && res == 0; i++) {
+        const exec_seg_t* s = &img->segs[i];
         /* make enough room for this section */
-        ewokos_addr_t vaddr = segs[i].vaddr;
-        ewokos_addr_t span = segs[i].span;
-        uint32_t flags = segs[i].flags;
+        ewokos_addr_t vaddr = (ewokos_addr_t)s->vaddr;
+        ewokos_addr_t span = (ewokos_addr_t)s->span;
+        uint32_t flags = s->flags;
+
+        /* image bytes that are not in the shm segment are not loaded */
+        ewokos_addr_t offset = (ewokos_addr_t)s->offset;
+        ewokos_addr_t filesz = (ewokos_addr_t)s->filesz;
+        if(offset >= img->image_size) {
+            offset = 0;
+            filesz = 0;
+        }
+        else if(filesz > img->image_size - offset) {
+            filesz = (ewokos_addr_t)(img->image_size - offset);
+        }
 
         uint8_t rdonly = 0;
-        bool exec = (flags & 0x1) != 0; /* PF_X */
-        if((flags & 0x2) == 0) {
+        bool exec = (flags & EXEC_IMG_PF_X) != 0;
+        if((flags & EXEC_IMG_PF_W) == 0) {
             rdonly = 1;
         }
         else {
@@ -3034,15 +2917,15 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
             ewokos_addr_t expand_pages = (need_heap_size - proc->space->heap_size) / PAGE_SIZE;
             if(expand_pages > 0x7fffffffu ||
                     proc_expand_mem(proc, (int32_t)expand_pages) != 0) {
-                res = PROC_LOAD_ELF_FATAL;
+                res = PROC_LOAD_IMG_FATAL;
                 break;
             }
             proc->space->heap_used += expand_pages * PAGE_SIZE;
         }
 
-        if(proc_load_segment(proc, vaddr, proc_image + segs[i].offset,
-                segs[i].filesz, span, exec) != 0) {
-            res = PROC_LOAD_ELF_FATAL;
+        if(proc_load_segment(proc, vaddr, proc_image + offset,
+                filesz, span, exec) != 0) {
+            res = PROC_LOAD_IMG_FATAL;
             break;
         }
 
@@ -3054,7 +2937,7 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
                             old_heap_size,
                             phy_page,
                             AP_RW_R, PTE_ATTR_WRBACK) != 0) {
-                    res = PROC_LOAD_ELF_FATAL;
+                    res = PROC_LOAD_IMG_FATAL;
                     break;
                 }
                 old_heap_size += PAGE_SIZE;
@@ -3067,7 +2950,6 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
             flush_tlb();
         }
     }
-    kfree(segs);
 
     if(res != 0) {
         /* half an image: the caller ends the process, which also drops
@@ -3089,8 +2971,8 @@ int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t si
     ewokos_addr_t user_stack_base =  proc_get_user_stack_base(proc);
     uint32_t pages = proc_get_user_stack_pages(proc);
     proc->ctx.sp = ALIGN_DOWN(user_stack_base + pages*PAGE_SIZE, EWOK_STACK_ALIGN) - EWOK_STACK_INIT_BIAS;
-    proc->ctx.pc = entry;
-    proc->ctx.lr = entry;
+    proc->ctx.pc = (ewokos_addr_t)img->entry;
+    proc->ctx.lr = (ewokos_addr_t)img->entry;
     /*
      * A new image gets new thread_locals: the block the previous image hung
      * off TPIDR_EL0 belongs to the old heap, and the new program must start

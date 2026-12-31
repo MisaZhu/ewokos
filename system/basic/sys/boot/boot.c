@@ -85,11 +85,20 @@ static int32_t exec_from_storage(const char* prog, const char* cmdline,
     }
     memcpy(shm_buf, elf, size);
     free(elf);
+    /* The kernel is ELF-free: parse the image here and hand it a
+     * format-agnostic descriptor. */
+    exec_img_t img;
+    if(exec_img_parse(shm_buf, (uint32_t)size, &img) != 0) {
+        klog("boot: bad ELF image (%s)\n", prog);
+        shmdt(shm_buf);
+        shmctl(shm_id, IPC_RMID, NULL);
+        exec_ready_notify(ready_fd, 0);
+        return -1;
+    }
     exec_ready_notify(ready_fd, 1);
-    int res = syscall3(SYS_EXEC_ELF, (ewokos_addr_t)cmdline,
-            (ewokos_addr_t)shm_id, (ewokos_addr_t)size);
+    int res = proc_exec_img(cmdline, shm_id, &img);
     if(res != 0)
-        klog("boot: SYS_EXEC_ELF failed %d (%s)\n", res, prog);
+        klog("boot: SYS_EXEC_IMG failed %d (%s)\n", res, prog);
     shmdt(shm_buf);
     shmctl(shm_id, IPC_RMID, NULL);
     return res;

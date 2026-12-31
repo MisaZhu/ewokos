@@ -77,16 +77,27 @@ static int32_t exec_from_storage(const char* prog, const char* cmdline,
     memcpy(shm_buf, elf, sz);
     free(elf);
 
+    /* The kernel is ELF-free: parse the image here and hand it a
+     * format-agnostic descriptor. */
+    exec_img_t img;
+    if(exec_img_parse(shm_buf, (uint32_t)sz, &img) != 0) {
+        klog("init: bad ELF image (%s)\n", prog);
+        shmdt(shm_buf);
+        shmctl(shm_id, IPC_RMID, NULL);
+        exec_ready_notify(ready_fd, 0);
+        return -1;
+    }
+
     /* The ELF is now independent of the source filesystem.  Notify the
-     * parent before entering SYS_EXEC_ELF. */
+     * parent before entering SYS_EXEC_IMG. */
     exec_ready_notify(ready_fd, 1);
 
     /* Keep the original command line so early daemons receive their options
      * (for example the USB block device and mount point).  The first argument
      * still identifies the ELF image loaded from the filesystem. */
-    int res = syscall3(SYS_EXEC_ELF, (ewokos_addr_t)cmdline, (ewokos_addr_t)shm_id, (ewokos_addr_t)sz);
+    int res = proc_exec_img(cmdline, shm_id, &img);
     if(res != 0)
-        klog("init: SYS_EXEC_ELF failed %d (%s)\n", res, prog);
+        klog("init: SYS_EXEC_IMG failed %d (%s)\n", res, prog);
     /* If exec fails, clean up shm */
     shmdt(shm_buf);
     shmctl(shm_id, IPC_RMID, NULL);

@@ -46,7 +46,9 @@ enum {
 	SYS_MALLOC_SIZE,
 	SYS_FREE,
 
-	SYS_EXEC_ELF,
+	/* exec: (cmd, shm_id, const exec_img_t*). The kernel is ELF-free;
+	   user space parses the executable into an image descriptor. */
+	SYS_EXEC_IMG,
 	SYS_FORK,
 	SYS_THREAD,
 	SYS_YIELD,

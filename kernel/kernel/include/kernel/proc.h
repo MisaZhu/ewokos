@@ -6,6 +6,7 @@
 #include <kernel/interrupt.h>
 #include <kernel/kevqueue.h>
 #include <kernel/rcu.h>
+#include <kernel/exec_img.h>
 //#include <kernel/core.h>
 #include <mm/mmu.h>
 #include <mm/trunkmem.h>
@@ -178,9 +179,9 @@ extern int32_t _core_proc_pid;
 extern uint32_t _ipc_uid;
 
 extern int32_t procs_init(void);
-/* proc_load_elf: the old image is already gone, the proc cannot continue */
-#define PROC_LOAD_ELF_FATAL (-2)
-extern int32_t proc_load_elf(proc_t *proc, const char* cmd, int32_t shm_id, uint32_t size);
+/* proc_load_image: the old image is already gone, the proc cannot continue */
+#define PROC_LOAD_IMG_FATAL (-2)
+extern int32_t proc_load_image(proc_t *proc, const char* cmd, int32_t shm_id, const exec_img_t* img);
 extern int32_t proc_start(proc_t* proc, uint32_t entry);
 
 /*
