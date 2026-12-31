@@ -2,6 +2,7 @@
 #include <x/x.h>
 #include <tinyjson/tinyjson.h>
 #include <ewoksys/vfs.h>
+#include <ewoksys/session.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -11,22 +12,53 @@
 
 namespace Ewok {
 
-/* the session user's home: xsession exports HOME (and USER); fall back to
-   /home/$USER, then root, so a save never lands in a random cwd */
+/* the session account's home, resolved from USER first (/home/$USER, or the
+   account's recorded home for non-/home accounts like guest): a root shell
+   may carry HOME=/home/root while the desktop session belongs to another
+   user, and the store must follow the session user, not the invoking shell.
+   Falls back to HOME, then /home/root, so a save never lands in a random cwd */
 const char* setupUserHome(void) {
 	static char home[FS_FULL_NAME_MAX];
+	const char* user = getenv("USER");
+	if(user != NULL && user[0] != 0) {
+		session_info_t info;
+		if(session_get_by_name(user, &info) == 0 && info.home[0] != 0) {
+			memset(home, 0, sizeof(home));
+			strncpy(home, info.home, FS_FULL_NAME_MAX-1);
+		}
+		else
+			snprintf(home, FS_FULL_NAME_MAX, "/home/%s", user);
+		return home;
+	}
 	const char* h = getenv("HOME");
 	if(h != NULL && h[0] != 0) {
 		memset(home, 0, sizeof(home));
 		strncpy(home, h, FS_FULL_NAME_MAX-1);
 	}
-	else {
-		const char* user = getenv("USER");
-		if(user == NULL || user[0] == 0)
-			user = "root";
-		snprintf(home, FS_FULL_NAME_MAX, "/home/%s", user);
-	}
+	else
+		snprintf(home, FS_FULL_NAME_MAX, "/home/root");
 	return home;
+}
+
+/* the uid/gid the .setup tree must belong to: the session account named by
+   USER (so a root-invoked setup still hands the files to the desktop user),
+   otherwise the invoking process itself */
+static void setupOwner(int* uid, int* gid) {
+	const char* user = getenv("USER");
+	if(user != NULL && user[0] != 0) {
+		session_info_t info;
+		if(session_get_by_name(user, &info) == 0) {
+			*uid = info.uid;
+			*gid = info.gid;
+			return;
+		}
+	}
+	*uid = (int)geteuid();
+	session_info_t info;
+	if(session_get_by_uid((int)getuid(), &info) == 0)
+		*gid = info.gid;
+	else
+		*gid = *uid;
 }
 
 /* mkdir is not recursive here; the home itself is ensured by sessiond */
@@ -35,15 +67,38 @@ static void ensureDir(const char* path) {
 		mkdir(path, 0755);
 }
 
+/* a .setup tree first created by a root shell (e.g. setup launched over ssh)
+   stays root-owned and locks the desktop user out of its own settings; when
+   running as root, hand the dirs/file back to the session account and open
+   the permissions so the user can read and rewrite them */
+static void fixOwner(const char* path, int uid, int gid, bool isDir) {
+	if(geteuid() != 0)
+		return;
+	struct stat st;
+	if(stat(path, &st) != 0)
+		return;
+	if((int)st.st_uid != uid || (int)st.st_gid != gid)
+		chown(path, uid, gid);
+	mode_t want = isDir ? 0755 : 0644;
+	if((st.st_mode & 0777) != want)
+		chmod(path, want);
+}
+
 static bool writeConf(const char* sub, const char* fname, json_var_t* conf) {
+	int uid, gid;
+	setupOwner(&uid, &gid);
+
 	char dir[FS_FULL_NAME_MAX];
 	snprintf(dir, FS_FULL_NAME_MAX, "%s/.setup", setupUserHome());
 	ensureDir(dir);
-	snprintf(dir, FS_FULL_NAME_MAX, "%s/.setup/%s", setupUserHome(), sub);
-	ensureDir(dir);
+	fixOwner(dir, uid, gid, true);
+	char subDir[FS_FULL_NAME_MAX];
+	snprintf(subDir, FS_FULL_NAME_MAX, "%s/.setup/%s", setupUserHome(), sub);
+	ensureDir(subDir);
+	fixOwner(subDir, uid, gid, true);
 
 	char path[FS_FULL_NAME_MAX];
-	snprintf(path, FS_FULL_NAME_MAX, "%s/%s", dir, fname);
+	snprintf(path, FS_FULL_NAME_MAX, "%s/%s", subDir, fname);
 
 	char* s = json_var_to_cstr(conf);
 	if(s == NULL)
@@ -57,6 +112,7 @@ static bool writeConf(const char* sub, const char* fname, json_var_t* conf) {
 	bool ok = write(fd, s, len) == len;
 	close(fd);
 	free(s);
+	fixOwner(path, uid, gid, false);
 	return ok;
 }
 

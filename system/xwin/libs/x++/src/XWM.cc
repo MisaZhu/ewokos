@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <ewoksys/vdevice.h>
+#include <ewoksys/session.h>
 #include <ewoksys/klog.h>
 #include <sys/shm.h>
 
@@ -568,14 +569,28 @@ void XWM::updateTheme(bool loadFromX) {
   and its xwm theme, so the settings survive into every new session.*/
 
 static void setup_conf_fname(const char* sub, char* fname, uint32_t len) {
-	const char* home = getenv("HOME");
 	char homeBuf[FS_FULL_NAME_MAX];
-	if(home == NULL || home[0] == 0) {
-		const char* user = getenv("USER");
-		if(user == NULL || user[0] == 0)
-			user = "root";
-		snprintf(homeBuf, sizeof(homeBuf), "/home/%s", user);
+	const char* home = NULL;
+	/*USER first (/home/$USER, or the account's recorded home): the WM may be
+	  respawned from a root context whose HOME points elsewhere, but the saved
+	  tweaks belong to the desktop session account (same rule as setup's store)*/
+	const char* user = getenv("USER");
+	if(user != NULL && user[0] != 0) {
+		session_info_t info;
+		if(session_get_by_name(user, &info) == 0 && info.home[0] != 0) {
+			memset(homeBuf, 0, sizeof(homeBuf));
+			strncpy(homeBuf, info.home, FS_FULL_NAME_MAX-1);
+		}
+		else
+			snprintf(homeBuf, sizeof(homeBuf), "/home/%s", user);
 		home = homeBuf;
+	}
+	if(home == NULL) {
+		home = getenv("HOME");
+		if(home == NULL || home[0] == 0) {
+			snprintf(homeBuf, sizeof(homeBuf), "/home/root");
+			home = homeBuf;
+		}
 	}
 	snprintf(fname, len, "%s/.setup/%s", home, sub);
 }

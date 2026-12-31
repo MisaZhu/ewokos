@@ -13,6 +13,7 @@
 #include <ewoksys/vdevice.h>
 #include <ewoksys/proto.h>
 #include <ewoksys/vfs.h>
+#include <ewoksys/session.h>
 #include <tinyjson/tinyjson.h>
 #include <graph/graph_png.h>
 #include <iconbuf/iconbuf.h>
@@ -100,21 +101,29 @@ static bool sameApp(const char* exe, const char* fname) {
 	return strcmp(baseName(exe), baseName(fname)) == 0;
 }
 
-/*the session user's home: xsession exports HOME (and USER); fall back to
-  /home/$USER, then root (same resolution as the setup app's store)*/
+/*the session account's home: USER first (/home/$USER, or the account's
+  recorded home), then HOME, then root — same resolution as the setup app's
+  store, so a root shell's HOME never redirects the user's overlay*/
 static const char* userHome(void) {
 	static char home[FS_FULL_NAME_MAX];
+	const char* user = getenv("USER");
+	if(user != NULL && user[0] != 0) {
+		session_info_t info;
+		if(session_get_by_name(user, &info) == 0 && info.home[0] != 0) {
+			memset(home, 0, sizeof(home));
+			strncpy(home, info.home, FS_FULL_NAME_MAX-1);
+		}
+		else
+			snprintf(home, FS_FULL_NAME_MAX, "/home/%s", user);
+		return home;
+	}
 	const char* h = getenv("HOME");
 	if(h != NULL && h[0] != 0) {
 		memset(home, 0, sizeof(home));
 		strncpy(home, h, FS_FULL_NAME_MAX-1);
 	}
-	else {
-		const char* user = getenv("USER");
-		if(user == NULL || user[0] == 0)
-			user = "root";
-		snprintf(home, FS_FULL_NAME_MAX, "/home/%s", user);
-	}
+	else
+		snprintf(home, FS_FULL_NAME_MAX, "/home/root");
 	return home;
 }
 
