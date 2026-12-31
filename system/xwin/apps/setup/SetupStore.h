@@ -16,9 +16,12 @@ namespace Ewok {
    xterm/config.json holds the terminal settings in the same schema as
    apps/xterm/res/config.json; xterm overlays it onto its own defaults.
    xlauncher/config.json holds the dock item/icon sizes in the same schema
-   as /usr/x/xlauncher/xlauncher.json; xlauncher overlays them live. */
+   as /usr/x/xlauncher/xlauncher.json; xlauncher overlays them live.
+   The x/xwm theme files also record the pack/WM name they were saved under
+   ("theme" / "wm"): XWM only overlays them back onto that same pack/WM, so
+   a saved tweak from one WM never overrides the next WM's own theme. */
 bool setupSaveXTheme(const x_theme_t* theme);
-bool setupSaveXwmTheme(const xwm_theme_t* theme);
+bool setupSaveXwmTheme(const xwm_theme_t* theme, const char* wm);
 
 /* terminal settings, logical (pre-hidpi) font size like the xterm res config */
 typedef struct {

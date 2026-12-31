@@ -81,6 +81,8 @@ bool setupSaveXTheme(const x_theme_t* theme) {
 	if(theme == NULL)
 		return false;
 	json_var_t* conf = json_var_new_obj(NULL, NULL);
+	/*the pack this file belongs to: XWM only overlays it onto the same name*/
+	json_var_add(conf, "theme", json_var_new_str(theme->name));
 	json_var_add(conf, "font", json_var_new_str(theme->fontName));
 	json_var_add(conf, "font_size", json_var_new_int(logicalSize(theme->fontSize)));
 	json_var_add(conf, "fg_color", colorVar(theme->fgColor));
@@ -99,10 +101,12 @@ bool setupSaveXTheme(const x_theme_t* theme) {
 	return ok;
 }
 
-bool setupSaveXwmTheme(const xwm_theme_t* theme) {
+bool setupSaveXwmTheme(const xwm_theme_t* theme, const char* wm) {
 	if(theme == NULL)
 		return false;
 	json_var_t* conf = json_var_new_obj(NULL, NULL);
+	/*the WM this theme belongs to: XWM skips it when another WM starts*/
+	json_var_add(conf, "wm", json_var_new_str(wm != NULL ? wm : ""));
 	json_var_add(conf, "font", json_var_new_str(theme->fontName));
 	json_var_add(conf, "pattern", json_var_new_str(theme->patternName));
 	json_var_add(conf, "pattern_mode", json_var_new_int(theme->desktopPatternMode));

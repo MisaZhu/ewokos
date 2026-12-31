@@ -603,6 +603,15 @@ static void load_user_x_theme(int xserv_pid, x_theme_t* theme) {
 	json_var_t* conf = json_parse_file(fname);
 	if(conf == NULL)
 		return;
+	/*only overlay onto the pack it was saved under: a stale file from an
+	  earlier theme must not undo a theme/WM switch (an unkeyed legacy file
+	  is treated as stale)*/
+	const char* saved = json_get_str_def(conf, "theme", "");
+	if(theme->name[0] == 0 || saved[0] == 0 ||
+			strcmp(saved, theme->name) != 0) {
+		json_var_unref(conf);
+		return;
+	}
 
 	conf_overlay_str(conf, "font", theme->fontName, FONT_NAME_MAX);
 	conf_overlay_int(conf, "font_size", &theme->fontSize, true);
@@ -627,12 +636,22 @@ static void load_user_x_theme(int xserv_pid, x_theme_t* theme) {
 	PF->clear(&in);
 }
 
-static void load_user_xwm_theme(int xserv_pid) {
+static void load_user_xwm_theme(int xserv_pid, const char* own_name) {
 	char fname[FS_FULL_NAME_MAX];
 	setup_conf_fname("xwm/theme.json", fname, FS_FULL_NAME_MAX);
 	json_var_t* conf = json_parse_file(fname);
 	if(conf == NULL)
 		return;
+	/*the saved tweaks belong to the WM they were saved under: starting a
+	  different WM (setup's xwm switch respawns it) must keep that WM's own
+	  theme pack instead of re-applying the previous WM's colors/metrics*
+	*/
+	const char* saved = json_get_str_def(conf, "wm", "");
+	if(own_name == NULL || own_name[0] == 0 || saved[0] == 0 ||
+			strcmp(saved, own_name) != 0) {
+		json_var_unref(conf);
+		return;
+	}
 
 	xwm_theme_t theme;
 	proto_t out;
@@ -705,7 +724,7 @@ void XWM::loadTheme(const char* own_name) {
 	/*user config wins over the system theme for the x server theme and the
 	  WM theme alike, overlay scales sizes exactly the way the server does.*/
 	load_user_x_theme(xserv_pid, &cur);
-	load_user_xwm_theme(xserv_pid);
+	load_user_xwm_theme(xserv_pid, xwm.theme_name);
 
 	onLoadTheme();
 }

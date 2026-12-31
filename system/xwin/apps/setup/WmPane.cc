@@ -413,8 +413,11 @@ void WmPane::applyTheme() {
 	PF->clear(&in);
 
 	/* keep the settings across reboots: xwm picks them up from the user's
-	   .setup dir at the next session start */
-	setupSaveXwmTheme(&themeCopy);
+	   .setup dir at the next session start (tagged with the WM name so a
+	   later WM switch does not inherit this WM's tweaks)*/
+	x_conf_info_t c;
+	const char* wm = setupLoadConf(&c) ? c.xwm : "";
+	setupSaveXwmTheme(&themeCopy, wm);
 }
 
 bool WmPane::handleDialog(XWin* from, int res, void* arg) {
