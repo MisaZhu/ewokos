@@ -95,13 +95,18 @@ run:
 
 CLEAN_DIRS = libs drivers $(SYS_ROOT_DIR)/xwin $(SYS_ROOT_DIR)/gui $(SYS_ROOT_DIR)/network $(SYS_ROOT_DIR)/basic $(SYS_ROOT_DIR)/basic/sys/boot
 clean:
-ifneq ($(CLEAN_PROJS_ONLY),)
+ifneq ($(CLEAN_DEV_ONLY),)
+	@$(MAKE) dev_clean
+else ifneq ($(CLEAN_PROJS_ONLY),)
 	@$(MAKE) projs_clean PROJ_CLEAN_DIRS="$(PROJ_GOALS)"
 else
 	@for dir in $(CLEAN_DIRS); do \
 		$(MAKE) -C $$dir clean; \
 	done
 	@$(MAKE) -C $(EWOKOS_ROOT_DIR)/projects HW=$(HW) clean
+	@if [ -f $(EWOKOS_ROOT_DIR)/devtools/Makefile ]; then \
+		$(MAKE) HW=$(HW) ARCH=$(ARCH) ewokos=$(abspath $(EWOKOS_ROOT_DIR)) -C $(EWOKOS_ROOT_DIR)/devtools clean; \
+	fi
 	rm -fr $(BUILD_DIR)
 	rm -fr $(FINAL_DIR)
 endif
@@ -109,14 +114,13 @@ endif
 SD = root_$(ARCH).img
 sd:
 	@echo "\n====building ${FS} format sdcard image===="
-#512M ext2/ext3 sd
-	rm -fr ${SD}
-	dd if=/dev/zero of=${SD} bs=1k count=1024k
+#1G ext2/ext3 sd.  Populate directly with mke2fs -d instead of
+#dd+mke2fs+e2cp: e2tools' e2cp fails ("No free space in the directory")
+#once a directory grows past one 4k block, which the staged toolchain
+#trees (/bin, /include, /usr/include) now do.
 #make ext2/ext3 fs with: block_size=4096 inode_size=128
-	mke2fs -t ${FS} -b 4096 -I 128 ${SD}
-
-	cd $(FINAL_DIR); \
-	find . -type f | e2cp -ap -G0 -O0 -d ../${SD}:/
+	rm -fr ${SD}
+	mke2fs -q -t ${FS} -b 4096 -I 128 -d $(FINAL_DIR) ${SD} 1G
 	@e2fsck -fy "${SD}" || test $$? -eq 1
 
 	@echo "==== ${FS} format sdcard image created  ====\n"

@@ -90,6 +90,14 @@ EwokOS 的 Makefile 用环境变量 `ewokos` 定位源码根目录，**默认值
 
 建议先用 `porting.qemu` 跑通全流程，再编译 `raspix`。
 
+### 原生开发工具（可选）
+
+`devtools/` 子模块把 GNU make、binutils 与 GCC/G++ 移植到 EwokOS *内部*运行
+（aarch64）。系统构建完成后，在机器的 `system/` 目录执行 `make dev` 即可构建
+并暂存；guest 里就有可直接使用的 `gcc`、`g++` 与 `make`，链接 SDK 与
+EWOK_STL。初始化：`git submodule update --init devtools`。详见
+[devtools/README.zh.md](../../devtools/README.zh.md)。
+
 ## 2.6 跟着做：第一次编译并运行
 
 ```bash

@@ -32,12 +32,15 @@ This repository is the main EwokOS source tree. It contains:
 - Networking tools and services such as SSH, SCP, Telnet, HTTP, and ping
 - Machine-specific ports for QEMU, Raspberry Pi, x86, RISC-V, handhelds, and board variants
 - Extra software through the `projects/` submodule (browser, emulators, games, GPU API stacks), plus machine-local apps under `hardwares/*/`
+- A native GNU development toolchain through the `devtools/` submodule (GNU make, binutils, GCC/G++ running inside EwokOS itself)
 
 The build is intentionally machine-centric. Instead of one monolithic top-level build, each target under `porting.qemu/` or `hardwares/*/` provides its own kernel and rootfs recipes.
 
 ## Latest Progress
 
 Recent work visible in the current branch includes:
+
+- **Native GNU toolchain** (`devtools/` submodule): GNU make 4.4.1, binutils 2.43.1 and GCC/G++ 14.2.0 now run *inside* EwokOS (aarch64) — `gcc -o test test.c` and `make` work in the guest against the SDK and EWOK_STL, no host cross-compiler needed. Build it with `make dev` from any machine's `system/` directory (see [devtools/README.md](devtools/README.md), [中文](devtools/README.zh.md))
 
 - **lighttpd web console** (`projects/lighttpd`): a static port of upstream lighttpd 1.4.85 with native wolfSSL TLS (`mod_wolfssl`, no OpenSSL anywhere); the bundled `www` docroot serves live `sysinfo`/`top`/`svcinfo` dashboards (fed by the new `-j` JSON output modes) plus a browser-based terminal, wired into the `virt` boot
 - `xeyes`: the classic X11 eyes demo rebuilt as a frameless, transparent `XWIN_STYLE_SPRITE` window whose pupils follow the screen-wide pointer through the new `X_DCNTL_GET_POINTER` xserverd control
@@ -140,10 +143,12 @@ ewokos/
 │   ├── qemu.riscv/           # QEMU RISC-V virt target
 │   ├── x86/                  # x86 PC-style target
 │   └── zhihe/a210/           # Zhihe A210 RV64 board support
-└── projects/                 # Larger standalone projects: browser, camera, cube,
+├── projects/                 # Larger standalone projects: browser, camera, cube,
                               # ereader, games, git, imgui, kllm, kuda, llm, macemu,
                               # minivmac, nesemu, nx11, opencl, opengl, PyTorch,
                               # re3, saver, sdl2, video, vLLM, vulkan
+└── devtools/                 # Native GNU toolchain port: make, binutils, gcc/g++
+                              # running inside EwokOS (build with `make dev`)
 ```
 
 ### Key Source Directories
@@ -539,10 +544,12 @@ make gui      # framebuffer GUI stack
 make x        # full desktop stack
 make projs    # build the projects/ apps (after the system build)
 make projs vulkan opengl  # build only the named projects
+make dev      # build the devtools/ native toolchain (after the system build)
 make sd       # generate ext3 rootfs image (FS=ext2 / FS=ext4 supported)
 make clean
 make clean projs          # clean only projects/, keep the system build
 make clean projs vulkan   # clean only the named projects
+make clean dev            # clean only devtools/, keep the system build
 ```
 
 ### `porting.qemu/kernel`

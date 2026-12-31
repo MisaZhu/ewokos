@@ -100,6 +100,15 @@ The repository has several buildable targets:
 
 Get the full flow working with `porting.qemu` first, then build `raspix`.
 
+### Native Development Tools (optional)
+
+The `devtools/` submodule ports GNU make, binutils and GCC/G++ to run *inside*
+EwokOS (aarch64). After the system build, `make dev` in the machine's `system/`
+directory builds and stages them; the guest then has working `gcc`, `g++` and
+`make` against the SDK and EWOK_STL. Initialize it with
+`git submodule update --init devtools`. See
+[devtools/README.md](../../devtools/README.md) for details.
+
 ## 2.6 Follow Along: First Build and Run
 
 ```bash

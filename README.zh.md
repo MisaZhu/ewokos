@@ -32,12 +32,15 @@ Misa.Z
 - 网络工具与服务，如 SSH、SCP、Telnet、HTTP 和 ping
 - 面向 QEMU、Raspberry Pi、x86、RISC-V、掌机及各种板卡变体的机器移植
 - 通过 `projects/` 子模块提供的额外软件（浏览器、模拟器、游戏、GPU API 栈），以及 `hardwares/*/` 下的机器本地应用
+- 通过 `devtools/` 子模块提供的原生 GNU 开发工具链（GNU make、binutils、GCC/G++ 在 EwokOS 内部运行）
 
 构建方式刻意以机器为中心：没有一个单体式的顶层构建，而是 `porting.qemu/` 或 `hardwares/*/` 下的每个目标各自提供内核与 rootfs 配方。
 
 ## 最新进展
 
 当前分支中可见的近期工作包括：
+
+- **原生 GNU 工具链**（`devtools/` 子模块）：GNU make 4.4.1、binutils 2.43.1 与 GCC/G++ 14.2.0 现已在 EwokOS *内部*运行（aarch64）——guest 里 `gcc -o test test.c` 与 `make` 直接链接 SDK 与 EWOK_STL，无需宿主交叉编译器。在任意机器的 `system/` 目录执行 `make dev` 构建（见 [devtools/README.zh.md](devtools/README.zh.md)，[English](devtools/README.md)）
 
 - **lighttpd Web 控制台**（`projects/lighttpd`）：上游 lighttpd 1.4.85 的静态移植，原生 wolfSSL TLS（`mod_wolfssl`，全程无 OpenSSL）；自带 `www` 根目录提供实时 `sysinfo`/`top`/`svcinfo` 仪表盘（由新增的 `-j` JSON 输出模式供数）和浏览器内终端，已接入 `virt` 启动流程
 - `xeyes`：经典 X11 眼睛演示，重建为无边框透明的 `XWIN_STYLE_SPRITE` 窗口，瞳孔通过新增的 `X_DCNTL_GET_POINTER` xserverd 控制项跟随全屏指针
@@ -140,10 +143,12 @@ ewokos/
 │   ├── qemu.riscv/           # QEMU RISC-V virt 目标
 │   ├── x86/                  # x86 PC 风格目标
 │   └── zhihe/a210/           # 知合 A210 RV64 板级支持
-└── projects/                 # 较大的独立项目：browser、camera、cube、
+├── projects/                 # 较大的独立项目：browser、camera、cube、
                               # ereader、games、git、imgui、kllm、kuda、llm、macemu、
                               # minivmac、nesemu、nx11、opencl、opengl、PyTorch、
                               # re3、saver、sdl2、video、vLLM、vulkan
+└── devtools/                 # 原生 GNU 工具链移植：make、binutils、gcc/g++
+                              # 在 EwokOS 内部运行（用 `make dev` 构建）
 ```
 
 ### 关键源码目录
@@ -539,10 +544,12 @@ make gui      # framebuffer GUI 栈
 make x        # 完整桌面栈
 make projs    # 构建 projects/ 应用（在系统构建之后）
 make projs vulkan opengl  # 只构建指定项目
+make dev      # 构建 devtools/ 原生工具链（在系统构建之后）
 make sd       # 生成 ext3 rootfs 镜像（支持 FS=ext2 / FS=ext4）
 make clean
 make clean projs          # 只清理 projects/，保留系统构建
 make clean projs vulkan   # 只清理指定项目
+make clean dev            # 只清理 devtools/，保留系统构建
 ```
 
 ### `porting.qemu/kernel`

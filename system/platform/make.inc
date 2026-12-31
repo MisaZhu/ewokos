@@ -32,6 +32,19 @@ FINAL_DIR = build_$(ARCH)
 final:
 	@mkdir -p $(FINAL_DIR)
 	@cp -r $(BUILD_DIR)/rootfs/* $(FINAL_DIR)/
+# GNU make runs compound recipes (&&, ;, |) via /bin/sh -c; the rootfs ships
+# bash but no sh.  Guarantee the alias here, after every overlay copy, so it
+# holds no matter which project staged bash (the native toolchain lives in
+# the root-level devtools submodule and stages separately).  Only copies an
+# already-built binary; no projects build is triggered from the system layer.
+	@if [ -f $(FINAL_DIR)/bin/bash ] && [ ! -f $(FINAL_DIR)/bin/sh ]; then \
+		cp -p $(FINAL_DIR)/bin/bash $(FINAL_DIR)/bin/sh; \
+	fi
+# Stage the SDK headers and archives at the FINAL_DIR root too, so the
+# finished build dir holds the full SDK alongside the rootfs contents.
+	@mkdir -p $(FINAL_DIR)/include $(FINAL_DIR)/usr/lib
+	@cp -Rp $(BUILD_DIR)/include/. $(FINAL_DIR)/usr/include/
+	@cp -Rp $(BUILD_DIR)/lib/. $(FINAL_DIR)/usr/lib/
 # The projects usr tree (theme packs, fonts, filetypes) is staged into the
 # rootfs by projs_build / the clean-projs branch only: a plain system build
 # without `make projs` must not ship it.
@@ -75,6 +88,7 @@ endif
 # Each machine's clean recipe branches on CLEAN_PROJS_ONLY to projs_clean.
 ifneq ($(filter clean,$(MAKECMDGOALS)),)
 CLEAN_PROJS_ONLY = $(filter projs,$(MAKECMDGOALS))
+CLEAN_DEV_ONLY = $(filter dev,$(MAKECMDGOALS))
 endif
 
 projs:
@@ -126,6 +140,33 @@ ifneq ($(PROJ_CLEAN_DIRS),)
 else
 	$(MAKE) HW=$(HW) -C $(EWOKOS_ROOT_DIR)/projects clean
 endif
+
+# `make dev` builds the root-level devtools submodule (the native EwokOS
+# toolchain: GNU make + binutils + gcc/g++) and overlays its staged rootfs
+# into FINAL_DIR via `final`, exactly like projs_build does for projects/.
+# devtools is a single fixed submodule, so there is no selection menu; its
+# own Makefile takes the ewokos root as a parameter (projects/make.inc idiom).
+# Requires a prior system build: devtools compiles/links against the SDK
+# headers/libs staged in $(BUILD_DIR), and stages its output into
+# $(BUILD_DIR)/rootfs which `final` then consumes.  The recipe is $(MAKE)-only
+# so `make -n dev` stays a dry run (sub-makes inherit -n).
+.PHONY: dev dev_clean
+dev:
+ifeq ($(CLEAN_DEV_ONLY),)
+	@if [ ! -f $(EWOKOS_ROOT_DIR)/devtools/Makefile ]; then \
+		echo "dev: devtools submodule missing -- run 'git submodule update --init devtools'"; \
+		exit 1; \
+	fi
+	$(MAKE) HW=$(HW) ARCH=$(ARCH) ewokos=$(abspath $(EWOKOS_ROOT_DIR)) -C $(EWOKOS_ROOT_DIR)/devtools
+	@$(MAKE) final
+else
+	@:
+endif
+
+# `make clean dev` cleans only devtools (system outputs and the staged SDK are
+# kept); the machine clean recipe branches on CLEAN_DEV_ONLY, like projs.
+dev_clean:
+	$(MAKE) HW=$(HW) ARCH=$(ARCH) ewokos=$(abspath $(EWOKOS_ROOT_DIR)) -C $(EWOKOS_ROOT_DIR)/devtools clean
 
 # Swallow the forwarded project-name goals here; otherwise the outer make
 # would die with "No rule to make target 'vulkan'" after projs finishes.

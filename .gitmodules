@@ -4,3 +4,6 @@
 [submodule "hardwares"]
 	path = hardwares
 	url = https://github.com/MisaZhu/ewokos.hardwares.git
+[submodule "devtools"]
+	path = devtools
+	url = https://github.com/misazhu/ewokos.dev
