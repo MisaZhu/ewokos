@@ -10,6 +10,8 @@
 #include <ewoksys/kernel_tic.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/syscall.h>
+#include <ewoksys/vdevice.h>
+#include <ewoksys/proto.h>
 #include <tinyjson/tinyjson.h>
 #include <graph/graph_png.h>
 #include <iconbuf/iconbuf.h>
@@ -97,10 +99,103 @@ static bool sameApp(const char* exe, const char* fname) {
 	return strcmp(baseName(exe), baseName(fname)) == 0;
 }
 
+/*hover label: a tiny borderless alpha window parked outside the dock,
+  above (bottom dock) or beside (left/right dock) the hovered item. It is
+  opened once, hidden, and only shown while the pointer rests on an item.
+  NO_FOCUS|LAZY keeps it out of the focus/mouse-owner paths, SYSTOP keeps
+  it over the dock and any app window.*/
+class TipRoot: public RootWidget {
+public:
+	string text;
+protected:
+	void onRepaint(graph_t* g, XTheme* theme, const grect_t& r) {
+		graph_fill_round(g, r.x, r.y, r.w, r.h,
+				(int)X::hidpiSize(6), 0xe0202028);
+		graph_draw_text_font_align(g, r.x, r.y, r.w, r.h, text.c_str(),
+				theme->getFont(), theme->basic.fontSize,
+				0xffffffff, FONT_ALIGN_CENTER);
+	}
+};
+
+class TipWin: public WidgetWin {
+	TipRoot* tipRoot;
+	bool shown;
+public:
+	TipWin() {
+		tipRoot = new TipRoot();
+		tipRoot->setAlpha(true);
+		setRoot(tipRoot);
+		shown = false;
+	}
+
+	void openTip(X* xp) {
+		open(xp, -1, 0, 0, X::hidpiSize(16), X::hidpiSize(16), "xlauncher-tip",
+				XWIN_STYLE_NO_FRAME | XWIN_STYLE_NO_TITLE | XWIN_STYLE_NO_RESIZE |
+				XWIN_STYLE_NO_FOCUS | XWIN_STYLE_LAZY | XWIN_STYLE_SYSTOP |
+				XWIN_STYLE_NO_BG_EFFECT | XWIN_STYLE_NO_WS_EFFECT, false);
+	}
+
+	void hideTip() {
+		if(!shown)
+			return;
+		shown = false;
+		setVisible(false);
+	}
+
+	/*item: the hovered dock item's screen rect; the tip hugs its outer edge*/
+	void showTip(const string& text, const grect_t& item) {
+		if(xwin == NULL)
+			return;
+		XTheme* theme = getTheme();
+		if(theme->getFont() == NULL)
+			theme->loadSystem();
+		uint32_t tw, th;
+		font_text_size(text.c_str(), theme->getFont(), theme->basic.fontSize, &tw, &th);
+		int padX = (int)X::hidpiSize(8);
+		int padY = (int)X::hidpiSize(4);
+		int gap = (int)X::hidpiSize(6);
+		int w = (int)tw + padX*2;
+		int h = (int)th + padY*2;
+
+		int tx, ty;
+		if(_scr_pos == 1) {
+			tx = item.x + item.w + gap;
+			ty = item.y + (item.h - h)/2;
+		}
+		else if(_scr_pos == 2) {
+			tx = item.x - gap - w;
+			ty = item.y + (item.h - h)/2;
+		}
+		else {
+			tx = item.x + (item.w - w)/2;
+			ty = item.y - gap - h;
+		}
+		/*stay inside the desktop's frame/shadow margins*/
+		if(tx < _frameW)
+			tx = _frameW;
+		if(ty < _frameW)
+			ty = _frameW;
+		if(tx + w > _desk.w - _bandR)
+			tx = _desk.w - _bandR - w;
+		if(ty + h > _desk.h - _bandB)
+			ty = _desk.h - _bandB - h;
+
+		tipRoot->text = text;
+		tipRoot->resizeTo(w, h);
+		resizeTo(w, h);
+		moveTo(tx, ty);
+		if(!shown) {
+			shown = true;
+			setVisible(true);
+		}
+		else
+			repaint();
+	}
+};
+
 class AppList: public List {
 	item_t items[ITEM_MAX];	
 	uint32_t iconSize;
-	static const uint32_t titleMargin = 4;
 	uint32_t dockItemNum;
 	/*selection highlight radius: the WM theme's frame corner radius, so the
 	  select rounded rect matches the dock window's own rounded corners*/
@@ -113,9 +208,12 @@ class AppList: public List {
 	  are not pinned are appended after them and removed on exit*/
 	uint32_t pinnedNum;
 	uint64_t lastPoll; /*last process-table scan (ms)*/
+	TipWin* tip; /*hover label window; owned by main, NULL until wired up*/
+	int32_t hoverIndex; /*item the tip currently labels, -1 = none*/
+	uint64_t lastPointerCheck; /*last global-pointer poll while hovering (ms)*/
 
-	/*bottom strip reserved for the running pill; icon+title center in
-	  the remaining space so the marker never overlaps the label*/
+	/*bottom strip reserved for the running pill; the icon itself centers
+	  in the full item now that no label is drawn under it*/
 	static uint32_t runBand() { return X::hidpiSize(7); }
 
 	string getIconFname(const char* appName, const char* file) {
@@ -162,25 +260,69 @@ class AppList: public List {
 		}
 
 		int dx = (w - img->w)/2;
-		int dy = (h - (int)(runBand() + iconSize + titleMargin + theme->basic.fontSize)) / 2;
+		int dy = (h - img->h)/2;
 		if(at == itemSelected)
 			dy -= 4;
 		graph_blt_alpha(img, 0, 0, img->w, img->h,
 				g, x+dx, y+dy, img->w, img->h, 0xff);
 	}
 
-	void drawTitle(graph_t* g, int at, XTheme* theme, int x, int y, int w, int h) {
-		const char* title = items[at].app.c_str();
-		uint32_t tw, th;
-		font_text_size(title, theme->getFont(), theme->basic.fontSize, &tw, &th);
-		/*centre only when the label fits; a too-long label stays left-aligned
-		  so the clipped view keeps its beginning instead of spilling both ends*/
-		if((int32_t)tw < w)
-			x += (w - (int32_t)tw)/2;
-		y += (h - (int)(runBand() + iconSize + titleMargin + (int32_t)th)) /2 +
-				iconSize + titleMargin;
+	/*screen rect of item `index`, mirroring List::onRepaint's layout so the
+	  tip anchors to exactly what is drawn (scroll offset included)*/
+	grect_t itemRect(int32_t index) {
+		gpos_t sp = getScreenPos();
+		int32_t i = index - itemStart;
+		grect_t r;
+		if(defaultScrollType == Scrollable::SCROLL_TYPE_H) {
+			r.x = sp.x + i*(int32_t)itemSize - pixelOffset + itemMargin;
+			r.y = sp.y + itemMargin;
+			r.w = itemSize - itemMargin*2;
+			r.h = area.h - itemMargin*2;
+		}
+		else {
+			r.x = sp.x + itemMargin;
+			r.y = sp.y + i*(int32_t)itemSize - pixelOffset + itemMargin;
+			r.w = area.w - itemMargin*2;
+			r.h = itemSize - itemMargin*2;
+		}
+		return r;
+	}
 
-		graph_draw_text_font(g, x, y, title, theme->getFont(), theme->basic.fontSize, theme->basic.fgColor);
+	int32_t indexAt(int32_t screenX, int32_t screenY) {
+		if(itemSize == 0)
+			return -1;
+		gpos_t ipos = getInsidePos(screenX, screenY);
+		if(ipos.x < 0 || ipos.y < 0 ||
+				ipos.x >= (int32_t)area.w || ipos.y >= (int32_t)area.h)
+			return -1;
+		int32_t sel;
+		if(defaultScrollType == Scrollable::SCROLL_TYPE_H)
+			sel = (ipos.x + pixelOffset) / itemSize + itemStart;
+		else
+			sel = (ipos.y + pixelOffset) / itemSize + itemStart;
+		if(sel < 0 || sel >= (int32_t)itemNum)
+			return -1;
+		return sel;
+	}
+
+	void updateHover(int32_t screenX, int32_t screenY) {
+		if(tip == NULL)
+			return;
+		int32_t index = indexAt(screenX, screenY);
+		if(index == hoverIndex)
+			return;
+		hoverIndex = index;
+		if(index < 0) {
+			tip->hideTip();
+			return;
+		}
+		tip->showTip(items[index].app, itemRect(index));
+	}
+
+	void clearHover() {
+		hoverIndex = -1;
+		if(tip != NULL)
+			tip->hideTip();
 	}
 
 	/*running marker: a small accent capsule centered in the reserved
@@ -264,7 +406,6 @@ protected:
 			graph_fill_round(g, r.x, r.y, r.w, r.h, (int)selRound, theme->basic.selectBGColor);
 
 		drawIcon(g, index, theme, r.x , r.y, r.w, r.h);
-		drawTitle(g, index, theme, r.x , r.y, r.w, r.h);
 		if(items[index].running)
 			drawRunning(g, theme, r);
 	}
@@ -273,8 +414,43 @@ protected:
 		x_exec(items[index].fname.c_str());
 	}
 
+	bool onMouse(xevent_t* ev) {
+		bool ret = ListBase::onMouse(ev);
+		if(tip == NULL)
+			return ret;
+		if(ev->state == MOUSE_STATE_MOVE) {
+			if(ev->value.mouse.button == MOUSE_BUTTON_SCROLL_UP ||
+					ev->value.mouse.button == MOUSE_BUTTON_SCROLL_DOWN ||
+					ev->value.mouse.button == MOUSE_BUTTON_SCROLL_LEFT ||
+					ev->value.mouse.button == MOUSE_BUTTON_SCROLL_RIGHT) {
+				/*items slid under the pointer: relabel the new one*/
+				clearHover();
+			}
+			updateHover(ev->value.mouse.x, ev->value.mouse.y);
+		}
+		else if(ev->state == MOUSE_STATE_DOWN || ev->state == MOUSE_STATE_CLICK ||
+				ev->state == MOUSE_STATE_DOUBLE_CLICK || ev->state == MOUSE_STATE_DRAG) {
+			clearHover();
+		}
+		return ret;
+	}
+
 	void onTimer(uint32_t timerFPS, uint32_t timerSteps) {
 		uint64_t now = kernel_tic_ms(0);
+		/*no mouse-leave event is delivered: while a tip is up, poll the
+		  global pointer so the tip hides when the cursor leaves the dock*/
+		if(hoverIndex >= 0 && (now - lastPointerCheck) >= 80) {
+			lastPointerCheck = now;
+			proto_t out;
+			PF->init(&out);
+			if(dev_cntl("/dev/x", X_DCNTL_GET_POINTER, NULL, &out) == 0 &&
+					proto_read_int(&out) == 1) {
+				int32_t px = proto_read_int(&out);
+				int32_t py = proto_read_int(&out);
+				updateHover(px, py);
+			}
+			PF->clear(&out);
+		}
 		if((now - lastPoll) < 500)
 			return;
 		lastPoll = now;
@@ -320,6 +496,9 @@ public:
 		selRound = 12;
 		pinnedNum = 0;
 		lastPoll = 0;
+		tip = NULL;
+		hoverIndex = -1;
+		lastPointerCheck = 0;
 		for(int i=0; i<ITEM_MAX; i++)
 			memset(&items[i], 0, sizeof(item_t));
 	}
@@ -368,6 +547,10 @@ public:
 		iconSize = size;
 		onResize();
 		update();
+	}
+
+	void setTipWin(TipWin* t) {
+		tip = t;
 	}
 
 	/*scan the process table: pinned entries light their running pill,
@@ -501,6 +684,8 @@ public:
 		if(!changed)
 			return;
 
+		/*items/geometry shifted: drop any stale tip before the relayout*/
+		clearHover();
 		if(itemNum > 0 && itemSelected >= (int32_t)itemNum)
 			itemSelected = itemNum - 1;
 		setItemNum(itemNum);
@@ -604,6 +789,12 @@ int main(int argc, char** argv) {
 	win.open(&x, -1, wr, "xlauncher",
 				XWIN_STYLE_NO_TITLE | XWIN_STYLE_LAUNCHER | XWIN_STYLE_NO_RESIZE | XWIN_STYLE_NO_BG_EFFECT);
 				//XWIN_STYLE_NO_TITLE | XWIN_STYLE_LAUNCHER | XWIN_STYLE_SYSBOTTOM  | XWIN_STYLE_NO_BG_EFFECT);
+
+	/*hover label window: opened after the dock so the dock stays main_win*/
+	TipWin tip;
+	tip.openTip(&x);
+	apps->setTipWin(&tip);
+
 	widgetXRun(&x, &win);
 	return 0;
 }
