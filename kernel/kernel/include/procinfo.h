@@ -5,7 +5,11 @@
 #include <stdbool.h>
 #include <ewokos_config.h>
 
-#define PROC_INFO_MAX_CMD_LEN 256
+/* Command-line ceiling for execve(): argv is serialized into procinfo.cmd.
+ * 4096 (was 256) so a native GCC can exec cc1/cc1plus with a full flag set;
+ * a typical EWOK_STL compile line is ~390 chars and GCC adds internal options
+ * on top.  Keep CAP_POLICY_CMD_MAX (cap.h) equal to this. */
+#define PROC_INFO_MAX_CMD_LEN 1024
 
 enum {
 	UNUSED = 0,

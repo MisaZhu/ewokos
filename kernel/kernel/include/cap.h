@@ -104,7 +104,7 @@ typedef struct {
  * after the exec cnode reset - so a rule takes effect no matter when the
  * process starts (or restarts). a/b follow the cap_mint_arg_t conventions.
  */
-#define CAP_POLICY_CMD_MAX 256 /* keep == PROC_INFO_MAX_CMD_LEN (procinfo.h) */
+#define CAP_POLICY_CMD_MAX 1024 /* keep == PROC_INFO_MAX_CMD_LEN (procinfo.h) */
 typedef struct {
     /* see the alignment note on cap_t: the kernel reads a/b as 64-bit
      * units, keep them 16-aligned at the head of the struct. */

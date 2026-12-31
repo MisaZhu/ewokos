@@ -653,27 +653,27 @@ void stable_sort_impl(Iterator first, Iterator last, Compare comp) {
 
     while (left < middle && right < last) {
         if (comp(*right, *left)) {
-            new (&temp[i++]) value_type(*right);
+            new (&temp[i++]) value_type(std::move(*right));
             ++right;
         } else {
-            new (&temp[i++]) value_type(*left);
+            new (&temp[i++]) value_type(std::move(*left));
             ++left;
         }
     }
 
     while (left < middle) {
-        new (&temp[i++]) value_type(*left);
+        new (&temp[i++]) value_type(std::move(*left));
         ++left;
     }
 
     while (right < last) {
-        new (&temp[i++]) value_type(*right);
+        new (&temp[i++]) value_type(std::move(*right));
         ++right;
     }
 
-    // Copy back
+    // Move back
     for (size_t j = 0; j < n; j++) {
-        first[j] = temp[j];
+        first[j] = std::move(temp[j]);
         temp[j].~value_type();
     }
 

@@ -3,6 +3,10 @@
 
 #include "iterator"
 #include <stdlib.h>
+/* libstdc++'s <vector> pulls in <bits/stl_algobase.h>, so code that only
+   includes <vector> still sees std::min/std::max (GCC's text-art/table.h
+   relies on that).  Bring in EWOK_STL's <algorithm> for parity. */
+#include <algorithm>
 
 /* Placement operator new/delete used to be declared here, at global scope, in a
    container header.  They live in <new> now, which is where the standard puts
@@ -1136,6 +1140,45 @@ void vector<T, Alloc>::swap(vector& other) {
     other.data_ = tmpData;
     other.length_ = tmpLength;
     other.capacity_ = tmpCapacity;
+}
+
+template <typename T, typename Alloc>
+inline bool operator==(const vector<T, Alloc>& a, const vector<T, Alloc>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); i++) {
+        if (!(a[i] == b[i])) return false;
+    }
+    return true;
+}
+
+template <typename T, typename Alloc>
+inline bool operator!=(const vector<T, Alloc>& a, const vector<T, Alloc>& b) {
+    return !(a == b);
+}
+
+template <typename T, typename Alloc>
+inline bool operator<(const vector<T, Alloc>& a, const vector<T, Alloc>& b) {
+    size_t n = a.size() < b.size() ? a.size() : b.size();
+    for (size_t i = 0; i < n; i++) {
+        if (a[i] < b[i]) return true;
+        if (b[i] < a[i]) return false;
+    }
+    return a.size() < b.size();
+}
+
+template <typename T, typename Alloc>
+inline bool operator>(const vector<T, Alloc>& a, const vector<T, Alloc>& b) {
+    return b < a;
+}
+
+template <typename T, typename Alloc>
+inline bool operator<=(const vector<T, Alloc>& a, const vector<T, Alloc>& b) {
+    return !(b < a);
+}
+
+template <typename T, typename Alloc>
+inline bool operator>=(const vector<T, Alloc>& a, const vector<T, Alloc>& b) {
+    return !(a < b);
 }
 
 }

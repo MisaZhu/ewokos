@@ -78,6 +78,8 @@ class list {
             Node* prev;
             Node* next;
             Node(const T& val, Node* p = nullptr, Node* n = nullptr) : data(val), prev(p), next(n) {}
+            template <typename... Args>
+            Node(Args&&... args) : data(std::forward<Args>(args)...), prev(nullptr), next(nullptr) {}
         };
 
         Node* head_;
@@ -180,6 +182,23 @@ class list {
 
         void push_front(const T& val) { link_before(head_, new Node(val)); }
         void push_back(const T& val) { link_before(nullptr, new Node(val)); }
+
+        template <typename... Args>
+        iterator emplace(iterator position, Args&&... args) {
+            Node* n = new Node(std::forward<Args>(args)...);
+            link_before(position.node(), n);
+            return iterator(n);
+        }
+
+        template <typename... Args>
+        void emplace_front(Args&&... args) {
+            link_before(head_, new Node(std::forward<Args>(args)...));
+        }
+
+        template <typename... Args>
+        void emplace_back(Args&&... args) {
+            link_before(nullptr, new Node(std::forward<Args>(args)...));
+        }
 
         void pop_front() {
             if (head_ == nullptr)

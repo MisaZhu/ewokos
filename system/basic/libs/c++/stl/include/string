@@ -15,6 +15,7 @@
    stop existing at global scope and libewoksys's <sys/types.h> fails to
    compile in every translation unit that includes <string> before <stdio.h>. */
 #include "wstring"
+#include "type_traits"
 
 namespace std {
 
@@ -29,6 +30,16 @@ class string {
         string(const char* s);
         string(const char* s, size_t n);
         string(size_t n, char c);
+        /* Iterator-pair constructor (libstdc++'s basic_string has it): GCC's
+           c++tools/resolver.cc builds strings with std::string(first, last)
+           over const char* endpoints.  Without it those calls resolve to
+           (const char*, size_t) and fail to convert the second pointer. */
+        template <typename InputIt,
+                  typename = typename enable_if<!is_integral<InputIt>::value>::type>
+        string(InputIt first, InputIt last) : string() {
+            for (; first != last; ++first)
+                push_back((char)*first);
+        }
         ~string();
 
         string& operator=(const string& str);

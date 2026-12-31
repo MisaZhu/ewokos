@@ -153,13 +153,16 @@ class unique_ptr {
 
         explicit operator bool() const noexcept { return ptr_ != nullptr; }
 
-        T& operator*() const {
+        /* add_lvalue_reference<T>::type rather than T& so unique_ptr<void,
+           ...> can be instantiated (libstdc++ does the same); operator* and
+           operator[] are never called for void. */
+        typename add_lvalue_reference<T>::type operator*() const {
             return *ptr_;
         }
         T* operator->() const {
             return ptr_;
         }
-        T& operator[](size_t i) const {
+        typename add_lvalue_reference<T>::type operator[](size_t i) const {
             return ptr_[i];
         }
 

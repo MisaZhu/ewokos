@@ -177,7 +177,9 @@ static int report_cannot(const char* disp, int err) {
    repeated '/' and strip trailing '/' (except for a bare "/"). Returns 0 on
    success or -1 when nothing usable remains (empty operand / too long). */
 static int normalize_operand(const char* arg, char* out, size_t outsz) {
+    int stripped_dot = 0;
     while(arg[0] == '.' && arg[1] == '/') {
+        stripped_dot = 1;
         arg += 2;
         while(*arg == '/')
             arg++;
@@ -201,7 +203,18 @@ static int normalize_operand(const char* arg, char* out, size_t outsz) {
     out[o] = 0;
     while(o > 1 && out[o - 1] == '/')
         out[--o] = 0;
-    return (o == 0) ? -1 : 0;
+    if(o == 0) {
+        /* "./" (or ".//" etc.) normalizes to nothing but still refers to the
+         * current directory: emit "." so `mkdir -p ./` is a no-op success
+         * (POSIX) instead of failing.  A truly empty operand stays invalid. */
+        if(stripped_dot && outsz >= 2) {
+            out[0] = '.';
+            out[1] = 0;
+            return 0;
+        }
+        return -1;
+    }
+    return 0;
 }
 
 /* Create the directory described by 'path' (already normalized, mutable).

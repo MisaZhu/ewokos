@@ -15,8 +15,14 @@ using namespace Ewok;
 
 static void run_xinit(session_info_t* info) {
 	if(info != NULL) {
-		setgid(info->gid);
-		setuid(info->uid);
+		/* The whole desktop inherits this identity. If we cannot assume the
+		   session account, fail closed instead of exec'ing xinit.rd with the
+		   launcher's (root) uid and turning every session app into root. */
+		if(setgid(info->gid) != 0 || setuid(info->uid) != 0) {
+			slog("xsession: cannot assume user %s (uid %d): setgid/setuid failed\n",
+					info->user, info->uid);
+			exit(-1);
+		}
 		setenv("HOME", info->home);
 		/* USER lets session apps (e.g. setup's /home/$USER/.setup store)
 		   resolve the account the same way login/sshd sessions do */

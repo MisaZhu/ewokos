@@ -86,6 +86,10 @@
             {"type":"dma", "block":0, "rights":"rw"}
         ]},
 
+        { "cmd": "/sbin/sessiond", "desc": "account daemon: creates/chowns per-user home dirs at login (ensure_home_dir)", "caps": [
+            {"type":"root", "rights":"rwxg"}
+        ]},
+
         { "cmd": "/bin/login", "desc": "setuid boundary: switches uid/gid after auth (setuid-root equivalent)", "caps": [
             {"type":"root", "rights":"rwxg"}
         ]},

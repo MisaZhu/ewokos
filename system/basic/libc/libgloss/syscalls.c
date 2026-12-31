@@ -601,6 +601,12 @@ _fstat (int fd, struct stat * st)
   st->st_ctime = info.stat.ctime;
   st->st_mtime = info.stat.mtime;
   st->st_nlink = info.stat.links_count;
+  /* Identity: the vfs node address is unique per node, the mount pid
+   * separates filesystems.  Leaving these zero made every file look like
+   * the same inode, so tools that dedup by (st_dev,st_ino) -- e.g. GCC's
+   * include-path remove_duplicates() -- collapsed distinct dirs/files. */
+  st->st_ino = (ino_t)info.node;
+  st->st_dev = (dev_t)info.mount_pid;
   return 0;
 }
 
@@ -623,6 +629,9 @@ _stat (const char *fname, struct stat *st)
   st->st_ctime = info.stat.ctime;
   st->st_mtime = info.stat.mtime;
   st->st_nlink = info.stat.links_count;
+  /* See _fstat: unique (dev,ino) per node, needed by GCC include dedup. */
+  st->st_ino = (ino_t)info.node;
+  st->st_dev = (dev_t)info.mount_pid;
   /* Not interested in the error.  */
   return 0;
 }
