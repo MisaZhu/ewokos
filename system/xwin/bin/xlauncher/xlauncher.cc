@@ -41,6 +41,20 @@ typedef struct {
 
 static int32_t _scr_margin = 0; //gap beyond the frame+shadow band; 0 = shadow flush to the screen edge
 static int32_t _scr_pos = 0; //0: bottom, 1: left, 2: right
+/*launcher form: floating dock or full-width bottom toolbar*/
+#define LAUNCHER_MODE_DOCK 0
+#define LAUNCHER_MODE_TOOLBAR 1
+static int32_t _mode = LAUNCHER_MODE_DOCK;
+
+/*the dock keeps the WM frame/shadow ring; the bottom toolbar is a
+  frameless strip flush with the desktop edges*/
+static uint32_t windowStyle(int mode) {
+	uint32_t style = XWIN_STYLE_NO_TITLE | XWIN_STYLE_LAUNCHER |
+		XWIN_STYLE_NO_RESIZE | XWIN_STYLE_NO_BG_EFFECT;
+	if(mode == LAUNCHER_MODE_TOOLBAR)
+		style |= XWIN_STYLE_NO_FRAME;
+	return style;
+}
 
 /*dock placement, shared by main (initial open) and AppList (regrow/shrink
   when running apps join/leave). Seeded once in main after the theme and
@@ -58,7 +72,18 @@ static uint32_t _itemSize = 64;
   _scr_margin is an extra gap on top of that (0 = shadow at the edge).*/
 static grect_t dockRect(uint32_t view) {
 	grect_t wr;
-	if(_scr_pos == 1) {
+	if(_mode == LAUNCHER_MODE_TOOLBAR) {
+		/*bottom toolbar: frameless (NO_FRAME), spans the desktop width so
+		  the list lays its items out from the left edge; height follows
+		  the item size*/
+		wr.x = _scr_margin;
+		wr.w = _desk.w - 2*_scr_margin;
+		if(wr.w < 1)
+			wr.w = 1;
+		wr.y = _desk.h - _itemSize - _scr_margin;
+		wr.h = _itemSize;
+	}
+	else if(_scr_pos == 1) {
 		wr.x = _scr_margin + _frameW;
 		wr.y = (int32_t)(_desk.h-_itemSize*view)/2,
 		wr.w = _itemSize;
@@ -76,15 +101,18 @@ static grect_t dockRect(uint32_t view) {
 		wr.w = _itemSize*view;
 		wr.h = _itemSize;
 	}
-	/*the centered axis must respect the frame margins too*/
-	if(wr.x < _frameW)
-		wr.x = _frameW;
-	if(wr.y < _frameW)
-		wr.y = _frameW;
-	if(wr.x + wr.w + _bandR > _desk.w)
-		wr.x = _desk.w - wr.w - _bandR;
-	if(wr.y + wr.h + _bandB > _desk.h)
-		wr.y = _desk.h - wr.h - _bandB;
+	/*the centered axis must respect the frame margins too; the toolbar
+	  has no frame ring or shadow band to stay inside*/
+	if(_mode != LAUNCHER_MODE_TOOLBAR) {
+		if(wr.x < _frameW)
+			wr.x = _frameW;
+		if(wr.y < _frameW)
+			wr.y = _frameW;
+		if(wr.x + wr.w + _bandR > _desk.w)
+			wr.x = _desk.w - wr.w - _bandR;
+		if(wr.y + wr.h + _bandB > _desk.h)
+			wr.y = _desk.h - wr.h - _bandB;
+	}
 	return wr;
 }
 
@@ -154,9 +182,30 @@ static int clampInt(int v, int mn, int mx) {
 }
 
 #define ITEM_SIZE_MIN 16
+#define ITEM_SIZE_TOOLBAR_MIN 24
 #define ITEM_SIZE_MAX 256
 #define ICON_SIZE_MIN 8
 #define ICON_SIZE_MAX 256
+
+static const char* userStr(json_var_t* user, const char* key, const char* def) {
+	if(user == NULL)
+		return def;
+	json_var_t* v = json_var_find_var(user, key);
+	if(v == NULL)
+		return def;
+	const char* s = json_var_get_str(v);
+	return (s != NULL && s[0] != 0) ? s : def;
+}
+
+static int parseMode(const char* s) {
+	if(s != NULL && strcmp(s, "toolbar") == 0)
+		return LAUNCHER_MODE_TOOLBAR;
+	return LAUNCHER_MODE_DOCK;
+}
+
+static int itemSizeMin(int mode) {
+	return (mode == LAUNCHER_MODE_TOOLBAR) ? ITEM_SIZE_TOOLBAR_MIN : ITEM_SIZE_MIN;
+}
 
 /*hover label: a tiny borderless alpha window parked outside the dock,
   above (bottom dock) or beside (left/right dock) the hovered item. It is
@@ -217,7 +266,11 @@ public:
 		int h = (int)th + padY*2;
 
 		int tx, ty;
-		if(_scr_pos == 1) {
+		if(_mode == LAUNCHER_MODE_TOOLBAR || _scr_pos == 0) {
+			tx = item.x + (item.w - w)/2;
+			ty = item.y - gap - h;
+		}
+		else if(_scr_pos == 1) {
 			tx = item.x + item.w + gap;
 			ty = item.y + (item.h - h)/2;
 		}
@@ -229,15 +282,20 @@ public:
 			tx = item.x + (item.w - w)/2;
 			ty = item.y - gap - h;
 		}
-		/*stay inside the desktop's frame/shadow margins*/
-		if(tx < _frameW)
-			tx = _frameW;
-		if(ty < _frameW)
-			ty = _frameW;
-		if(tx + w > _desk.w - _bandR)
-			tx = _desk.w - _bandR - w;
-		if(ty + h > _desk.h - _bandB)
-			ty = _desk.h - _bandB - h;
+		/*stay inside the desktop's frame/shadow margins; the frameless
+		  toolbar has none*/
+		bool toolbar = (_mode == LAUNCHER_MODE_TOOLBAR);
+		int fw = toolbar ? 0 : _frameW;
+		int bandR = toolbar ? 0 : _bandR;
+		int bandB = toolbar ? 0 : _bandB;
+		if(tx < fw)
+			tx = fw;
+		if(ty < fw)
+			ty = fw;
+		if(tx + w > _desk.w - bandR)
+			tx = _desk.w - bandR - w;
+		if(ty + h > _desk.h - bandB)
+			ty = _desk.h - bandB - h;
 
 		tipRoot->text = text;
 		tipRoot->resizeTo(w, h);
@@ -443,6 +501,18 @@ class AppList: public List {
 	}
 
 protected:
+	void onResize() {
+		uint32_t size = (defaultScrollType == Scrollable::SCROLL_TYPE_H) ? area.w : area.h;
+		if(_itemSize > 0 && size > 0) {
+			/*keep the configured cell size: the full-width toolbar window
+			  must lay items out at _itemSize from the left edge instead of
+			  stretching area/itemNumInView across the whole desktop*/
+			itemSize = _itemSize;
+			fixedItemSize = true;
+		}
+		List::onResize();
+	}
+
 	void drawBG(graph_t* g, XTheme* theme, const grect_t& r) {
 		//graph_fill_rect(g, r.x, r.y, r.w, r.h, theme->basic.bgColor);
 		/*live theme switch: the server flags update_theme and the window
@@ -500,16 +570,33 @@ protected:
 		json_var_t* user = loadUserConf();
 		if(user == NULL)
 			return;
+		const char* modeStr = userStr(user, "mode", NULL);
 		int itemLg = userInt(user, "item_size", -1);
 		int iconLg = userInt(user, "icon_size", -1);
+		int newMode = modeStr != NULL ? parseMode(modeStr) : _mode;
 		json_var_unref(user);
 
+		bool changed = false;
+		bool modeChanged = (newMode != _mode);
+		if(modeChanged) {
+			_mode = newMode;
+			/*restyle the live window: dock keeps its frame, toolbar
+			  drops the frame ring and shadow*/
+			WidgetWin* win = getWin();
+			if(win != NULL && win->getCWin() != NULL &&
+					win->getCWin()->xinfo != NULL)
+				win->getCWin()->xinfo->style = windowStyle(_mode);
+			changed = true;
+		}
+		int minLg = itemSizeMin(_mode);
 		uint32_t newItem = itemLg >= 0 ?
-			X::hidpiSize(clampInt(itemLg, ITEM_SIZE_MIN, ITEM_SIZE_MAX)) : 0;
+			X::hidpiSize(clampInt(itemLg, minLg, ITEM_SIZE_MAX)) : 0;
+		if(newItem == 0 && modeChanged &&
+						_itemSize < (uint32_t)X::hidpiSize(minLg))
+			newItem = X::hidpiSize(minLg);
 		uint32_t newIcon = iconLg >= 0 ?
 			X::hidpiSize(clampInt(iconLg, ICON_SIZE_MIN, ICON_SIZE_MAX)) : 0;
 
-		bool changed = false;
 		if(newIcon > 0 && newIcon != iconSize) {
 			iconSize = newIcon;
 			/*cached icon images are sized: drop them so drawIcon
@@ -525,6 +612,10 @@ protected:
 		if(!changed)
 			return;
 
+		uint8_t wantScroll = (_mode == LAUNCHER_MODE_TOOLBAR ||
+				_scr_pos == 0) ? Scrollable::SCROLL_TYPE_H : Scrollable::SCROLL_TYPE_V;
+		if(defaultScrollType != wantScroll)
+			setDefaultScrollType(wantScroll);
 		clearHover();
 		fitWindow();
 		update();
@@ -560,10 +651,18 @@ protected:
 		if(_itemSize == 0)
 			return;
 
+		bool toolbar = (_mode == LAUNCHER_MODE_TOOLBAR);
+		bool horiz = toolbar || (_scr_pos == 0);
 		uint32_t view = itemNum;
 		if(dockItemNum > 0)
 			view = dockItemNum;
-		uint32_t axis = (_scr_pos == 0) ?
+		uint32_t axis;
+		if(toolbar) {
+			int32_t w = _desk.w - 2*_scr_margin;
+			axis = w > 0 ? (uint32_t)w : 1;
+		}
+		else
+			axis = horiz ?
 				(uint32_t)(_desk.w - _frameW - _bandR) :
 				(uint32_t)(_desk.h - _frameW - _bandB);
 		uint32_t maxView = axis / _itemSize;
@@ -632,15 +731,19 @@ public:
 
 		loadApps(var);
 
+		const char* modeStr = json_get_str_def(var, "mode", "dock");
 		int itemSz = json_get_int_def(var, "item_size", 64);
 		int iconSz = json_get_int_def(var, "icon_size", 32);
 		json_var_t* user = loadUserConf();
 		if(user != NULL) {
+			modeStr = userStr(user, "mode", modeStr);
 			itemSz = userInt(user, "item_size", itemSz);
 			iconSz = userInt(user, "icon_size", iconSz);
-			json_var_unref(user);
 		}
-		itemSize = X::hidpiSize(clampInt(itemSz, ITEM_SIZE_MIN, ITEM_SIZE_MAX));
+		_mode = parseMode(modeStr);
+		if(user != NULL)
+			json_var_unref(user);
+		itemSize = X::hidpiSize(clampInt(itemSz, itemSizeMin(_mode), ITEM_SIZE_MAX));
 		iconSize = X::hidpiSize(clampInt(iconSz, ICON_SIZE_MIN, ICON_SIZE_MAX));
 
 		json_var_unref(var);
@@ -880,7 +983,7 @@ int main(int argc, char** argv) {
 	_itemSize = apps->getItemSize();
 	if(_itemSize == 0)
 		_itemSize = X::hidpiSize(64);
-	if(_scr_pos == 0)
+	if(_mode == LAUNCHER_MODE_TOOLBAR || _scr_pos == 0)
 		apps->setDefaultScrollType(Scrollable::SCROLL_TYPE_H);
 
 	/*initial process scan: apps already running at boot light their pill
@@ -890,8 +993,7 @@ int main(int argc, char** argv) {
 	uint32_t itemNum = apps->getItemNumInView();
 	grect_t wr = dockRect(itemNum);
 
-	win.open(&x, -1, wr, "xlauncher",
-				XWIN_STYLE_NO_TITLE | XWIN_STYLE_LAUNCHER | XWIN_STYLE_NO_RESIZE | XWIN_STYLE_NO_BG_EFFECT);
+	win.open(&x, -1, wr, "xlauncher", windowStyle(_mode));
 				//XWIN_STYLE_NO_TITLE | XWIN_STYLE_LAUNCHER | XWIN_STYLE_SYSBOTTOM  | XWIN_STYLE_NO_BG_EFFECT);
 
 	/*hover label window: opened after the dock so the dock stays main_win*/
