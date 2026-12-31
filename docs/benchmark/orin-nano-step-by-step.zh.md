@@ -9239,6 +9239,19 @@ sudo /bin/kllm /models/llama.gguf --raw -p Count -n 64 --temp 0 --ignore-eos --q
 
 ---
 
+## 显示热插拔（HPD，Orin Nano DP / Orin NX HDMI）
+
+`fbdisplayd` 在两平台统一接管 DCE 显示（loader 不再对 NX 复用 UEFI 扫描输出），drain 线程每秒
+轮询 `SYSTEM_GET_CONNECT_STATE`：拔掉时关闭 head，重插时重读 EDID/DPCD 并重做 modeset。
+NX（HDMI/TMDS_A，displayId 0x200）走 `GET_EDID_V2` 读 EDID，在 head shutdown 前
+`SET_HDMI_ENABLE`，SOR 协议设 `SINGLE_TMDS_A (0x101)`，窗口 flip 后经 `SET_OD_PACKET` 发送
+AVI InfoFrame（实测 3840x2160@297MHz / VIC 95）；Nano（DP_A，displayId 0x100）沿用原 DP 链路
+训练与 modeset 路径。NX 已板级验证亮屏、拔插恢复与多次拔插；Nano 复用同一框架但暂无硬件实测。
+详见 `hardwares/nvidia/orin.nano/docs/display-hotplug.md`。
+
+
+---
+
 ## 参考
 
 - `hardwares/nvidia/orin.nano/README.md`（构建/部署/预期串口/看门狗）

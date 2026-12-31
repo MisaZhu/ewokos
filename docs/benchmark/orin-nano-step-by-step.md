@@ -9372,6 +9372,22 @@ Append after the xsession line in the root `/etc/init.rd`:
 
 ---
 
+## Display hotplug (HPD: Orin Nano DP / Orin NX HDMI)
+
+`fbdisplayd` owns DCE display bring-up on both boards (the loader no longer adopts
+UEFI scan-out on NX) and polls `SYSTEM_GET_CONNECT_STATE` every second: disconnect
+shuts the head down, reconnect re-reads EDID/DPCD and re-runs the modeset.  On NX
+(HDMI/TMDS_A, displayId 0x200) EDID comes from `GET_EDID_V2`, `SET_HDMI_ENABLE` is
+issued before head shutdown, SOR uses `SINGLE_TMDS_A (0x101)` and an AVI InfoFrame
+is sent via `SET_OD_PACKET` (verified 3840x2160@297MHz / VIC 95); Nano (DP_A,
+displayId 0x100) keeps the existing DP link-training/modeset path.  Board-verified
+on NX (light-up, unplug/replug recovery, repeated cycles); Nano shares the same
+framework but has no hardware test yet.  See
+`hardwares/nvidia/orin.nano/docs/display-hotplug.md`.
+
+
+---
+
 ## References
 
 - `hardwares/nvidia/orin.nano/README.md` (build / deploy / expected serial / watchdog)
