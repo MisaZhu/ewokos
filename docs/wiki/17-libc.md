@@ -124,6 +124,7 @@ standard POSIX:
 |--------|----------|
 | `syscall.h` | bare syscall wrappers `syscall0~syscall3` (Ch. 08's `svc`) |
 | `ipc.h` / `ipc_serv.h` | the IPC client calls and server loop (Ch. 09) |
+| `ipc_fast.h` | register-fast client helpers (`ipc_fast_call`/`_nb`) and the unified server entry (Ch. 09) |
 | `proto.h` | `proto_t` — serialization/deserialization of IPC messages |
 | `vfs.h` / `vfsc.h` | the file interface for talking to vfsd |
 | `vdevice.h` / `devcmd.h` | the framework for writing "virtual character device" drivers (Ch. 12's driver routine) |

@@ -186,10 +186,7 @@ void do_vfs_proc_clone(int32_t pid, proto_t* in) {
     }
 }
 
-void do_vfs_block(int32_t pid, proto_t* in) {
-    int node_id = proto_read_int(in);
-    int events = proto_read_int(in);
-
+void do_vfs_block_words(int32_t pid, int node_id, int events) {
     if(node_id == 0)
         return;
 
@@ -240,10 +237,13 @@ void do_vfs_block(int32_t pid, proto_t* in) {
     pthread_rwlock_unlock(&_vfs_lock);
 }
 
-void do_vfs_wakeup(int32_t pid, proto_t* in) {
-    (void)pid;
+void do_vfs_block(int32_t pid, proto_t* in) {
     int node_id = proto_read_int(in);
     int events = proto_read_int(in);
+    do_vfs_block_words(pid, node_id, events);
+}
+
+void do_vfs_wakeup_words(int node_id, int events) {
     if(node_id == 0)
         return;
 
@@ -253,6 +253,13 @@ void do_vfs_wakeup(int32_t pid, proto_t* in) {
     pthread_rwlock_unlock(&_vfs_lock);
 }
 
+void do_vfs_wakeup(int32_t pid, proto_t* in) {
+    (void)pid;
+    int node_id = proto_read_int(in);
+    int events = proto_read_int(in);
+    do_vfs_wakeup_words(node_id, events);
+}
+
 /*
  * Remove the caller's waiter from a single node's queues. A process must be
  * registered on a node ONLY while it is actually blocked waiting on it;
@@ -260,8 +267,7 @@ void do_vfs_wakeup(int32_t pid, proto_t* in) {
  * spuriously wake a process now blocked elsewhere (e.g. a shell write), because
  * the kernel proc_wakeup() is unconditional and not tied to any node.
  */
-void do_vfs_unblock(int32_t pid, proto_t* in) {
-    int node_id = proto_read_int(in);
+void do_vfs_unblock_words(int32_t pid, int node_id) {
     if(node_id == 0)
         return;
 
@@ -292,41 +298,53 @@ void do_vfs_unblock(int32_t pid, proto_t* in) {
     pthread_rwlock_unlock(&_vfs_lock);
 }
 
-void do_vfs_get_poll_events(int32_t pid, proto_t* in, proto_t* out) {
-    PF->addi(out, 0);
-    if(pid < 0 || (uint32_t)pid >= _max_proc_table_num) {
-        return;
-    }
-    uint32_t node_id = (uint32_t)proto_read_int(in);
-
-    uint32_t events = 0;
-    bool have = false;
-    pthread_rwlock_rdlock(&_vfs_lock);
-    vfs_node_t* node = vfs_get_node_by_id(node_id);
-    if(node != NULL) {
-        events = node->events;
-        have = true;
-    }
-    pthread_rwlock_unlock(&_vfs_lock);
-    if(have)
-        PF->clear(out)->addi(out, events);
+void do_vfs_unblock(int32_t pid, proto_t* in) {
+    int node_id = proto_read_int(in);
+    do_vfs_unblock_words(pid, node_id);
 }
 
-void do_vfs_clear_poll_events(int32_t pid, proto_t* in, proto_t* out) {
-    PF->addi(out, -1);
-    if(pid < 0 || (uint32_t)pid >= _max_proc_table_num) {
-        return;
-    }
+uint32_t do_vfs_get_poll_events_words(int32_t pid, uint32_t node_id) {
+    if(pid < 0 || (uint32_t)pid >= _max_proc_table_num)
+        return 0;
+
+    uint32_t events = 0;
+    pthread_rwlock_rdlock(&_vfs_lock);
+    vfs_node_t* node = vfs_get_node_by_id(node_id);
+    if(node != NULL)
+        events = node->events;
+    pthread_rwlock_unlock(&_vfs_lock);
+    return events;
+}
+
+void do_vfs_get_poll_events(int32_t pid, proto_t* in, proto_t* out) {
     uint32_t node_id = (uint32_t)proto_read_int(in);
-    uint32_t events = (uint32_t)proto_read_int(in);
+    /* 32-byte reply word block (events in word 0): the register-fastpath
+       answer shape, shared with the ipc_fast_call non-aarch64 fallback */
+    ewokos_addr_t w[4] = {do_vfs_get_poll_events_words(pid, node_id), 0, 0, 0};
+    PF->clear(out)->add(out, w, sizeof(w));
+}
+
+int do_vfs_clear_poll_events_words(int32_t pid, uint32_t node_id, uint32_t events) {
+    if(pid < 0 || (uint32_t)pid >= _max_proc_table_num)
+        return -1;
 
     pthread_rwlock_wrlock(&_vfs_lock);
     vfs_node_t* node = vfs_get_node_by_id(node_id);
     if(node == NULL) {
         pthread_rwlock_unlock(&_vfs_lock);
-        return;
+        return -1;
     }
     node->events &= ~events;
     pthread_rwlock_unlock(&_vfs_lock);
-    PF->addi(out, 0);
+    return 0;
+}
+
+void do_vfs_clear_poll_events(int32_t pid, proto_t* in, proto_t* out) {
+    uint32_t node_id = (uint32_t)proto_read_int(in);
+    uint32_t events = (uint32_t)proto_read_int(in);
+    /* 32-byte reply word block (result in word 0), see do_vfs_get_poll_events */
+    ewokos_addr_t w[4] = {
+        (ewokos_addr_t)(int64_t)do_vfs_clear_poll_events_words(pid, node_id, events),
+        0, 0, 0};
+    PF->clear(out)->add(out, w, sizeof(w));
 }

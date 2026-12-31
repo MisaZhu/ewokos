@@ -38,6 +38,7 @@ extern void mcore_unlock(int32_t* v);
 
 static ewokos_addr_t shmem_tail = 0;
 static int32_t id_counter = 1;
+static uint32_t uuid_counter = 0;
 static int32_t _shm_spin = 0;
 
 typedef struct share_mem {
@@ -48,6 +49,7 @@ typedef struct share_mem {
     uint32_t used; //used or free
     int32_t flag; 
     int32_t owner_pid; //process id which alloced this shm
+    uint32_t uuid; //per-boot instance id: caps pin it so a recycled id never matches
     int32_t refs;
     uint32_t pins;   // DMA-pinned while hardware may still reference it
     uint32_t nocache; // device-backed segment: NOCACHE aliases; 0 = cacheable CPU-only
@@ -230,6 +232,7 @@ static int32_t shm_map_pages(ewokos_addr_t addr, ewokos_addr_t paddr, uint32_t p
 }
 
 static share_mem_t* shm_item_by_id(int32_t id);
+static void* shm_proc_map_it(proc_t* proc, share_mem_t* it, uint32_t access);
 
 static int32_t shm_alloc(int32_t key, uint32_t size, int32_t flag) {
     uint32_t nocache = (flag & SHM_NOCACHE) != 0;
@@ -338,8 +341,16 @@ static int32_t shm_alloc(int32_t key, uint32_t size, int32_t flag) {
     i->used = 1;
     i->key = key;
     i->id = nid;
+    /* uuid 0 is reserved for "no segment"; monotonic per boot so a CAP_SHM
+       minted for one instance can never authorize a later occupant of the
+       same id (mirrors the proc uuid rule) */
+    i->uuid = ++uuid_counter;
+    if(i->uuid == 0)
+        i->uuid = ++uuid_counter;
     i->phy_base = paddr;
-    proc_t* current_proc = get_current_proc();
+    /* ownership belongs to the PROCESS, not a worker thread: cap mint and
+       orphan reaping both match against the main pid */
+    proc_t* current_proc = proc_get_proc(get_current_proc());
     i->owner_pid = current_proc ? current_proc->info.pid : -1;
     i->flag = flag & 0666;
     i->nocache = nocache;
@@ -401,6 +412,25 @@ static share_mem_t* shm_item_by_addr(void* addr) { //get shm item by addr.
         i = i->next;
     }
     return NULL;
+}
+
+/* Live-segment instance uuid, 0 when the id names no live segment. Used by
+   the cap layer to pin a CAP_SHM to the exact segment it was minted for. */
+uint32_t shm_get_uuid(int32_t id) {
+    shm_lock();
+    share_mem_t* it = shm_item_by_id(id);
+    uint32_t ret = (it != NULL) ? it->uuid : 0;
+    shm_unlock();
+    return ret;
+}
+
+/* Owner pid of a live segment, -1 when none (cap mint ownership check). */
+int32_t shm_get_owner(int32_t id) {
+    shm_lock();
+    share_mem_t* it = shm_item_by_id(id);
+    int32_t ret = (it != NULL) ? it->owner_pid : -1;
+    shm_unlock();
+    return ret;
 }
 
 uint64_t shm_alloced_size(void) {
@@ -512,26 +542,51 @@ void* shm_proc_map(proc_t* proc, int32_t id) {
         return NULL;
     }
 
+    void* ret = shm_proc_map_it(proc, it, access);
+    shm_unlock();
+    return ret;
+}
+
+/* Capability-authorized attach (SYS_PROC_SHM_MAP_CAP): authority was proven
+   by a CAP_SHM slot in the caller's cnode (svc.c), so the uid/key access
+   rules are bypassed. The segment is resolved by id AND uuid: a cap minted
+   for a segment that has since been freed cannot attach an unrelated later
+   occupant of the same id. CAP_W grants a writable view, otherwise RO. */
+void* shm_proc_map_cap(proc_t* proc, int32_t id, uint32_t uuid, uint32_t cap_rights) {
+    if(proc == NULL || proc->space == NULL || uuid == 0)
+        return NULL;
+    shm_lock();
+    share_mem_t* it = shm_item_by_id(id);
+    if(it == NULL || it->uuid != uuid) {
+        shm_unlock();
+        return NULL;
+    }
+    uint32_t access = ((cap_rights & CAP_W) != 0) ? (SHM_R | SHM_W) : SHM_R;
+    void* ret = shm_proc_map_it(proc, it, access);
+    shm_unlock();
+    return ret;
+}
+
+/* The attach body shared by the uid-checked and cap-checked map paths.
+   Called with the shm lock held and access already resolved to SHM_R/SHM_W;
+   the caller unlocks. */
+static void* shm_proc_map_it(proc_t* proc, share_mem_t* it, uint32_t access) {
     uint32_t i;
     //check if mapped , keep it and return
     for (i = 0; i < SHM_MAX; i++) {
-        if(proc->space->shms[i] == id) {
-            shm_unlock();
+        if(proc->space->shms[i] == it->id)
             return (void*)it->addr;
-        }
     }
 
     //do real map
     for (i = 0; i < SHM_MAX; i++) {
         if(proc->space->shms[i] == 0) {
-            proc->space->shms[i] = id;
+            proc->space->shms[i] = it->id;
             break;
         }
     }
-    if(i >= SHM_MAX) {
-        shm_unlock();
+    if(i >= SHM_MAX)
         return NULL;
-    }
 
     if((access & SHM_W) != 0)
         access = AP_RW_RW;
@@ -561,11 +616,10 @@ void* shm_proc_map(proc_t* proc, int32_t id) {
                 unmap_page(proc->space->vm, it->addr + j * PAGE_SIZE);
             flush_tlb_range(it->addr, mapped);
             for(uint32_t j = 0; j < SHM_MAX; j++)
-                if(proc->space->shms[j] == id) {
+                if(proc->space->shms[j] == it->id) {
                     proc->space->shms[j] = 0;
                     break;
                 }
-            shm_unlock();
             return NULL;
         }
         addr += PAGE_SIZE;
@@ -573,7 +627,6 @@ void* shm_proc_map(proc_t* proc, int32_t id) {
     flush_tlb_range(it->addr, it->pages);
     proc->info.shm_size += (uint64_t)it->pages * PAGE_SIZE;
     it->refs++;
-    shm_unlock();
     return (void*)it->addr;
 }
 

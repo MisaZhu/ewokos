@@ -68,13 +68,14 @@ Compared with traditional Unix:
 
 ## 21.3 EwokOS's cap Types and Rights Bits
 
-[cap.h](../../kernel/kernel/include/cap.h) defines 7 ticket types:
+[cap.h](../../kernel/kernel/include/cap.h) defines 8 ticket types:
 
 | Type | Object guarded | Typical holder |
 |---|---|---|
 | `CAP_FRAME` | a physical address range (RAM / MMIO) | drivers (mapping device registers) |
 | `CAP_IRQ` | an interrupt number | drivers, timerd |
 | `CAP_DMA` | a DMA memory block | drivers using `dma_user_alloc()` |
+| `CAP_SHM` | a shared-memory segment (id + instance uuid) | segment owners delegating attach rights (§21.6) |
 | `CAP_EP` | an IPC endpoint (a service process) | a service's clients |
 | `CAP_PROCESS` | a target process | processes needing to signal across users / adjust priorities |
 | `CAP_AS` | an address space | (reserved, address-space-level operations) |
@@ -94,6 +95,8 @@ There are only 4 rights bits; their semantics depend on the type:
 - An irq's `W`: allows registering that interrupt number; `X`: allows
   sending soft interrupts;
 - An ep's `X`: allows issuing IPC calls to that service;
+- A shm's `R`/`W`: allows attaching that segment read-only / writable via
+  `SYS_PROC_SHM_MAP_CAP`;
 - `CAP_GRANT`: allows forwarding this ticket to other processes (§21.6).
 
 ## 21.4 Kernel Check Points: Which Syscalls Are Guarded
@@ -107,6 +110,7 @@ Ticket checking happens at the syscall entrances
 | `SYS_INT_SETUP` (register an interrupt) | `CAP_IRQ` + W | interrupt numbers matched one by one |
 | `SYS_SOFT_INT` (send a soft interrupt) | `CAP_IRQ` + X | the X bit of any irq ticket suffices |
 | `SYS_DMA_*` (DMA alloc/map) | `CAP_DMA` + W | block number matched |
+| `SYS_PROC_SHM_MAP_CAP` (attach shm by ticket) | `CAP_SHM` + R/W | segment id **and instance uuid** matched; W selects a writable view |
 | `SYS_SIGNAL` / adjust priority / cross-user wakeup | `CAP_PROCESS` + W | matched by target pid |
 | `SYS_PROC_SET_UID` / `SET_GID` | `CAP_ROOT` | the only channel for switching user identity |
 | `SYS_CORE_PROC_READY` | `CAP_ROOT` | only the core process should call it |
@@ -180,6 +184,34 @@ Two hard rules:
 This mechanism is called **delegation**: the root authority needn't do
 everything in person — it can deliver "access to a small piece of device
 memory" precisely and safely into the hands of the process that needs it.
+
+### CAP_SHM: Owner-Minted Attach Rights
+
+`CAP_SHM` is the one ticket type that **cannot come from static policy**:
+a shm segment is a dynamic runtime object, so its ticket is minted by the
+segment's owner at runtime (userland helpers in
+[cap.c](../../system/basic/libc/libewoksys/ewoksys/src/cap.c)):
+
+```c
+int32_t shm_cap_mint(int32_t shm_id, uint32_t rights); /* a live segment you own */
+void*   shm_cap_map(int32_t slot);                     /* attach -> segment VA or NULL */
+```
+
+Two extra rules on top of the general ones:
+
+1. **The minter must own the live segment** — `cap_mint(CAP_SHM, ...)`
+   fails unless the segment exists and its owner is the caller;
+2. **The ticket pins the segment's instance uuid** — it dies with that
+   segment instance. A freed id recycled by an unrelated later segment can
+   never be authorized by the old ticket (the same pid+uuid rule as
+   `CAP_PROCESS`, §21.4).
+
+The owner then `cap_grant`s the attach right to a client (attenuated to
+R/W), and the client attaches with `shm_cap_map(slot)` — capability-
+authorized zero-copy bulk transfer, the natural companion of the IPC
+fastpaths (Ch. 09). The `ipcecho`/`ipcbench` pilot pair exercises exactly
+this flow: the server creates a segment, mints `CAP_SHM`, grants it to the
+benchmark client, and verifies the pattern the client writes.
 
 ## 21.7 /etc/cap.json: Declarative Permission Policy
 
@@ -362,6 +394,8 @@ institutionally locked in a small box that can be audited**.
   everything;
 - The three delegation operations mint/grant/revoke: minting is
   centralized, forwarding only attenuates, and what's given is a copy;
+  `CAP_SHM` extends this to shared memory — owner-minted, uuid-pinned,
+  granted attach rights (`shm_cap_mint`/`shm_cap_map`);
 - `/etc/cap.json` is declarative policy: init pours it into the kernel, and
   the kernel automatically issues tickets by matching cmd on every exec —
   independent of boot order, re-issued automatically on restart;

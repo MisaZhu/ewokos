@@ -293,6 +293,8 @@ static inline void ipc_task_reset(ipc_task_t* ipc) {
     ipc->call_id = 0;
     ipc->handler_pid = 0;
     ipc->handler_uuid = 0;
+    ipc->src_data = 0;
+    ipc->src_size = 0;
 }
 
 /*
@@ -493,8 +495,13 @@ int32_t proc_ipc_do_task(context_t* ctx, proc_t* serv_proc, uint32_t core) {
          * same-core branch hands the cpu over directly and bypasses the
          * latch; FORCE keeps cross-core dispatch equivalent. Stray generic
          * edges still latch, so the fork-clone park keeps its protection.
+         *
+         * Register-fast calls are only FORCE-woken here: the caller blocks
+         * right after and hands the cpu over itself via proc_block_switch()
+         * (same-core direct handoff), or falls back to the scheduler pass.
          */
-        if(serv_proc->info.core != core)
+        bool handoff = (ipc->call_id & IPC_FAST) == 0;
+        if(!handoff || serv_proc->info.core != core)
             proc_wakeup_by(serv_proc, PROC_WAKE_FORCE);
         else
             proc_switch_multi_core(ctx, serv_proc, core);
@@ -733,9 +740,25 @@ void proc_ipc_task_abort(proc_t* serv_proc, ipc_task_t* ipc) {
     proc_t* client_proc = proc_ipc_get_client(ipc);
     ipc_res_t* cres = proc_ipc_client_res(client_proc, ipc);
     if(cres != NULL && cres->uid == uid) {
-        cres->uid = 0;
-        cres->state = IPC_IDLE;
-        proto_clear(&cres->data);
+        if(cres->fast) {
+            /* a blocked fast client must resume with an error status, not
+             * just a wake - its registers are the reply channel */
+            ipc_fast_deliver(client_proc, cres, (ewokos_addr_t)IPC_ERROR_NO_READY, NULL);
+        }
+        else if(cres->fast_buf) {
+            /* a blocked fast_buf client resumes with an error status in CALL;
+             * finish the slot so a userspace retry starts fresh */
+            ipc_fast_buf_deliver(client_proc, cres, (ewokos_addr_t)IPC_ERROR_NO_READY);
+            cres->uid = 0;
+            cres->state = IPC_IDLE;
+            ipc_res_reset_extra(cres);
+            proto_clear(&cres->data);
+        }
+        else {
+            cres->uid = 0;
+            cres->state = IPC_IDLE;
+            proto_clear(&cres->data);
+        }
     }
 
     ipc_free(ipc);
@@ -778,9 +801,21 @@ void proc_ipc_clear(proc_t* serv_proc) {
                 ipc_res_t* res = proc_ipc_client_res(client, ipc);
                 if(res != NULL && res->uid == ipc->uid &&
                         res->state != IPC_RETURN) {
-                    res->uid = 0;
-                    res->state = IPC_IDLE;
-                    proto_clear(&res->data);
+                    if(res->fast) {
+                        ipc_fast_deliver(client, res, (ewokos_addr_t)IPC_ERROR_NO_READY, NULL);
+                    }
+                    else if(res->fast_buf) {
+                        ipc_fast_buf_deliver(client, res, (ewokos_addr_t)IPC_ERROR_NO_READY);
+                        res->uid = 0;
+                        res->state = IPC_IDLE;
+                        ipc_res_reset_extra(res);
+                        proto_clear(&res->data);
+                    }
+                    else {
+                        res->uid = 0;
+                        res->state = IPC_IDLE;
+                        proto_clear(&res->data);
+                    }
                 }
                 clients[client_num++] = client;
             }
@@ -958,6 +993,20 @@ static void ipc_pool_bind_locked(ipc_server_t* server, proc_t* worker, ipc_task_
     worker->ctx.lr = server->entry;
     worker->ctx.gpr[0] = ipc->uid;
     worker->ctx.gpr[1] = server->extra_data;
+    if((ipc->call_id & IPC_FAST) != 0 && ipc->arg_ret.data != NULL) {
+        /* register-fast entry: (uid, p, w0, w1, w2, w3, call_id, client_pid) */
+        const ewokos_addr_t* w = (const ewokos_addr_t*)ipc->arg_ret.data;
+        worker->ctx.gpr[2] = w[0];
+        worker->ctx.gpr[3] = w[1];
+        worker->ctx.gpr[4] = w[2];
+        worker->ctx.gpr[5] = w[3];
+        worker->ctx.gpr[6] = (ewokos_addr_t)ipc->call_id;
+        worker->ctx.gpr[7] = (ewokos_addr_t)ipc->client_pid;
+    }
+    else {
+        for(uint32_t i = 2; i < 8; i++)
+            worker->ctx.gpr[i] = 0;
+    }
     worker->ctx.sp = ALIGN_DOWN(worker->thread_stack_base +
             THREAD_STACK_PAGES*PAGE_SIZE, EWOK_STACK_ALIGN) - EWOK_STACK_INIT_BIAS;
     proc_lock_leave();
@@ -1356,17 +1405,180 @@ void proc_ipc_wakeup_all(struct st_proc* serv_proc) {
  * dispatches into these.
  * ====================================================================== */
 
+/* ----------------------------------------------------------------------
+ * Cross-space single-copy helpers (direct user-to-user transfer).
+ *
+ * The kernel can dereference the CURRENT proc's user VAs directly, but the
+ * peer's pages are only reachable through its page tables: resolve each
+ * page's physical address and copy via the kernel alias (P2V). Syscalls
+ * hold kernel_lock, so neither side's mappings can change underneath.
+ * `buf` is a kernel address OR the current proc's user VA. Any unmapped
+ * page fails the whole copy.
+ * ---------------------------------------------------------------------- */
+static int32_t ipc_copy_cross(proc_t* proc, ewokos_addr_t uva, void* buf, uint32_t size, bool to_user) {
+    if(size == 0)
+        return 0;
+    if(proc == NULL || proc->space == NULL ||
+            proc->info.state == UNUSED || proc->info.state == ZOMBIE)
+        return -1;
+    uint32_t done = 0;
+    while(done < size) {
+        ewokos_addr_t va = uva + done;
+        ewokos_addr_t pa = resolve_phy_address(proc->space->vm, va);
+        if(pa == 0)
+            return -1;
+        uint32_t chunk = PAGE_SIZE - (uint32_t)(va & (PAGE_SIZE - 1));
+        if(chunk > size - done)
+            chunk = size - done;
+        if(to_user)
+            memcpy((void*)P2V(pa), (const char*)buf + done, chunk);
+        else
+            memcpy((char*)buf + done, (const void*)P2V(pa), chunk);
+        done += chunk;
+    }
+    return 0;
+}
+
+static inline int32_t ipc_copy_from_proc(proc_t* src, ewokos_addr_t src_va, void* dst, uint32_t size) {
+    return ipc_copy_cross(src, src_va, dst, size, false);
+}
+
+static inline int32_t ipc_copy_to_proc(proc_t* dst, ewokos_addr_t dst_va, const void* src, uint32_t size) {
+    return ipc_copy_cross(dst, dst_va, (void*)src, size, true);
+}
+
+/*
+ * Access check for the PEER's user buffer: unlike user_read_ok/write_ok
+ * this never faults pages in - the peer is not the current proc, so a COW
+ * break or lazy backing here would leave its own core's TLB stale. Only
+ * pages already mapped for user access qualify; anything else fails the
+ * transfer (the reply path then falls back to kernel staging).
+ */
+static bool ipc_peer_access_ok(proc_t* proc, ewokos_addr_t ptr, uint32_t size, bool write) {
+    if(!user_ptr_ok(proc, ptr, size))
+        return false;
+    if(size == 0)
+        return true;
+    if(proc->space->vm == NULL)
+        return false;
+    ewokos_addr_t page = ALIGN_DOWN(ptr, PAGE_SIZE);
+    ewokos_addr_t last = ALIGN_DOWN(ptr + size - 1, PAGE_SIZE);
+    while(true) {
+        int32_t access = arch_user_page_access(proc->space->vm, page);
+        if(access == 0 || (write && access != 2))
+            return false;
+        if(page == last)
+            break;
+        page += PAGE_SIZE;
+    }
+    return true;
+}
+
+/*
+ * Deliver a register-fast reply (or an abort status) to the client. When
+ * the client is BLOCK on its own reply slot the words go straight into its
+ * saved frame - it resumes with the answer in gpr[0..4]. Otherwise (stray
+ * wake, signal handler on top, ...) they land in res->fast_ret with state
+ * IPC_RETURN and the client's next fast-call reentry collects them. The
+ * res == &client->ipc_res guard keeps a parked slot (a handler running on
+ * the client's main context) from having its live frame overwritten.
+ */
+void ipc_fast_deliver(proc_t* client, ipc_res_t* res, ewokos_addr_t status, const ewokos_addr_t words[4]) {
+    if(client == NULL || res == NULL)
+        return;
+    ewokos_addr_t w[4] = {0, 0, 0, 0};
+    if(words != NULL) {
+        for(uint32_t i = 0; i < 4; i++)
+            w[i] = words[i];
+    }
+    proc_lock_enter();
+    if(client->info.state == BLOCK && res == &client->ipc_res) {
+        client->ctx.gpr[0] = status;
+        client->ctx.gpr[1] = w[0];
+        client->ctx.gpr[2] = w[1];
+        client->ctx.gpr[3] = w[2];
+        client->ctx.gpr[4] = w[3];
+        res->uid = 0;
+        res->state = IPC_IDLE;
+        ipc_res_reset_extra(res);
+        ipc_proto_drop(&res->data);
+    }
+    else {
+        res->fast_ret[0] = status;
+        res->fast_ret[1] = w[0];
+        res->fast_ret[2] = w[1];
+        res->fast_ret[3] = w[2];
+        res->fast_ret[4] = w[3];
+        res->state = IPC_RETURN;
+    }
+    proc_lock_leave();
+}
+
+/*
+ * Fix up the captured reply proto_t's header in the client's space so the
+ * folded CALL resumes with a ready-to-read package. The legacy GET_RETURN
+ * does this in the client's own context; here the server writes it cross-
+ * space. Only size/offset/pre_alloc are touched - the buffer pointer and
+ * capacity the client set up stay as they are.
+ */
+static int32_t ipc_fast_buf_proto_header(proc_t* client, ewokos_addr_t uproto, uint32_t size) {
+    uint32_t tail[2] = {0, 0}; /* offset = 0, pre_alloc = false */
+    ewokos_addr_t size_va = uproto + offsetof(proto_t, size);
+    ewokos_addr_t tail_va = uproto + offsetof(proto_t, offset);
+    if(!ipc_peer_access_ok(client, size_va, sizeof(uint32_t), true) ||
+            !ipc_peer_access_ok(client, tail_va, sizeof(tail), true))
+        return -1;
+    if(ipc_copy_to_proc(client, size_va, &size, sizeof(size)) != 0)
+        return -1;
+    return ipc_copy_to_proc(client, tail_va, tail, sizeof(tail));
+}
+
+/*
+ * Hand a blocked fast_buf CALL its result: gpr[0] = status (0 = reply already
+ * in the captured buffer, >0 = staged reply size, negative = error), gpr[1] =
+ * the request uid (for the staged-resize GET_RETURN fallback). Only writes
+ * the saved frame when the client is BLOCK on its own reply slot; otherwise
+ * the slot keeps state IPC_RETURN and the CALL reentry collects it. A direct
+ * (0) or error (<0) result finishes the slot; a staged (>0) reply stays
+ * IPC_RETURN so libc's fallback GET_RETURN can fill the resized buffer.
+ */
+void ipc_fast_buf_deliver(proc_t* client, ipc_res_t* res, ewokos_addr_t status) {
+    if(client == NULL || res == NULL)
+        return;
+    proc_lock_enter();
+    if(client->info.state == BLOCK && res == &client->ipc_res) {
+        client->ctx.gpr[0] = status;
+        client->ctx.gpr[1] = res->uid;
+        if(status == 0 || (int32_t)status < 0) {
+            res->uid = 0;
+            res->state = IPC_IDLE;
+            ipc_res_reset_extra(res);
+            ipc_proto_drop(&res->data);
+        }
+    }
+    proc_lock_leave();
+}
+
 /*
  * The calling context's reply slot now waits for exactly this request.
  * SYS_IPC_SET_RETURN only delivers into a slot still waiting for its uid,
  * so a reply that comes in after the client gave the request up (or moved
  * on to another one) cannot be taken for the answer to a later call.
+ * For a fast_buf call the reply buffer is captured here (at CALL time)
+ * instead of at GET_RETURN block time: SET_RETURN single-copies into it.
  */
-static inline void ipc_call_mark_busy(proc_t* client_proc, ipc_task_t* ipc) {
+static inline void ipc_call_mark_busy(proc_t* client_proc, ipc_task_t* ipc,
+        ewokos_addr_t reply_uproto, ewokos_addr_t reply_udata, uint32_t reply_ucapacity) {
     ipc_res_t* res = proc_cur_ipc_res(client_proc);
     res->uid = ipc->uid;
     res->state = IPC_BUSY;
     ipc_proto_drop(&res->data);
+    ipc_res_reset_extra(res);
+    res->fast = ((ipc->call_id & IPC_FAST) != 0) ? 1 : 0;
+    res->fast_buf = ((ipc->call_id & IPC_FAST_BUF) != 0) ? 1 : 0;
+    res->uproto = reply_uproto;
+    res->udata = reply_udata;
+    res->ucapacity = reply_ucapacity;
 }
 
 /*
@@ -1388,10 +1600,32 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
     }
     /* arg is a caller-owned proto_t (struct + nested data buffer) that
        proc_ipc_req() copies OUT of: take one validated view of it and use
-       only that from here on. NULL arg (no payload) is legal. */
+       only that from here on. NULL arg (no payload) is legal.
+       A fast call's arg slot carries the client's raw reply-word buffer,
+       NOT a proto_t - it must never be peeked as one (the request words
+       ride in gpr[4..7] and the reply goes straight back to registers). */
+    bool fast = (call_id & IPC_FAST) != 0;
+    /* buffered rendezvous: capture the reply buffer (arg3) at CALL time and
+     * block the client inside CALL. Mutually exclusive with the register
+     * fastpath; IPC_NO_FAST_BUF is the runtime opt-out (bench baseline). */
+    bool fast_buf = !fast && (call_id & IPC_FAST_BUF) != 0 &&
+            (call_id & IPC_NO_FAST_BUF) == 0;
+    if(fast_buf)
+        ctx->gpr[1] = 0; /* uid out: stays 0 on any pre-task refusal (libc
+                          * falls back to legacy); armed/aborted calls carry
+                          * the real uid so libc treats NO_READY as terminal */
     user_proto_view_t arg_view;
+    user_proto_view_t reply_view;
+    reply_view.data = NULL;
+    reply_view.size = 0;
+    reply_view.total_size = 0;
     bool nomem = false;
-    if(!user_proto_src(client_proc, arg, &arg_view)) {
+    if(fast) {
+        arg_view.data = NULL;
+        arg_view.size = 0;
+        arg_view.total_size = 0;
+    }
+    else if(!user_proto_src(client_proc, arg, &arg_view)) {
         ctx->gpr[0] = IPC_ERROR_NO_READY;
         return;
     }
@@ -1454,6 +1688,131 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
         return;
     }
 
+    /* register-fast request words: arg3..arg6 of the syscall (gpr[4..7]).
+     * proto_copy keeps 32 bytes in the slot's inline buffer - no kmalloc */
+    ewokos_addr_t fast_words[4] = {ctx->gpr[4], ctx->gpr[5], ctx->gpr[6], ctx->gpr[7]};
+    const void* req_data = fast ? (const void*)fast_words : arg_view.data;
+    uint32_t req_size = fast ? (uint32_t)sizeof(fast_words) : arg_view.size;
+    if(fast) {
+        /* v1 scope: plain synchronous or fire-and-forget task-context call */
+        if((call_id & (IPC_LAZY | IPC_NO_WAIT)) != 0 ||
+                (client_proc->info.type == TASK_TYPE_PROC &&
+                 client_proc->space != NULL &&
+                 client_proc->space->interrupt.state == INTR_STATE_WORKING)) {
+            ctx->gpr[0] = IPC_ERROR_NO_READY;
+            return;
+        }
+        /*
+         * Level-triggered reentry: a fast client whose block was cut short
+         * (stray wake) resumes with IPC_ERROR_RETRY and re-issues the same
+         * call. The reply slot still names the in-flight request: collect
+         * a landed reply or park again - never queue a duplicate request.
+         */
+        ipc_res_t* res = proc_cur_ipc_res(client_proc);
+        if(res->fast && res->uid != 0) {
+            if(res->state == IPC_RETURN) {
+                ctx->gpr[0] = res->fast_ret[0];
+                ctx->gpr[1] = res->fast_ret[1];
+                ctx->gpr[2] = res->fast_ret[2];
+                ctx->gpr[3] = res->fast_ret[3];
+                ctx->gpr[4] = res->fast_ret[4];
+                res->uid = 0;
+                res->state = IPC_IDLE;
+                ipc_res_reset_extra(res);
+                ipc_proto_drop(&res->data);
+                return;
+            }
+            ipc_task_t* ipc = proc_ipc_find_task(serv_proc, res->uid);
+            if(ipc == NULL || proc_ipc_get_client(ipc) != client_proc) {
+                res->uid = 0;
+                res->state = IPC_IDLE;
+                ipc_res_reset_extra(res);
+                ipc_proto_drop(&res->data);
+                ctx->gpr[0] = IPC_ERROR_NO_READY;
+                return;
+            }
+            ctx->gpr[0] = IPC_ERROR_RETRY;
+            client_proc->info.wait_for = serv_pid;
+            proc_block(ctx, client_proc);
+            return;
+        }
+    }
+    if(fast_buf) {
+        /* v1 scope: plain synchronous task-context call (no LAZY/NO_WAIT/
+         * NON_RETURN, not issued from an interrupt handler) */
+        if((call_id & (IPC_LAZY | IPC_NO_WAIT | IPC_NON_RETURN)) != 0 ||
+                (client_proc->info.type == TASK_TYPE_PROC &&
+                 client_proc->space != NULL &&
+                 client_proc->space->interrupt.state == INTR_STATE_WORKING)) {
+            ctx->gpr[0] = IPC_ERROR_NO_READY;
+            return;
+        }
+        /*
+         * Level-triggered reentry: a fast_buf client whose block was cut
+         * short (stray wake) resumes with IPC_ERROR_RETRY and re-issues the
+         * same call. The reply slot still names the in-flight request:
+         * collect a landed reply or park again - never queue a duplicate.
+         */
+        ipc_res_t* res = proc_cur_ipc_res(client_proc);
+        if(res->fast_buf && res->uid != 0) {
+            if(res->state == IPC_RETURN) {
+                if(res->direct) {
+                    /* reply already single-copied into the captured buffer */
+                    ctx->gpr[0] = 0;
+                    ctx->gpr[1] = res->uid;
+                    res->uid = 0;
+                    res->state = IPC_IDLE;
+                    ipc_res_reset_extra(res);
+                    ipc_proto_drop(&res->data);
+                }
+                else {
+                    /* staged too-small reply: report size + uid and KEEP the
+                     * slot for libc's fallback GET_RETURN (resize dance) */
+                    ctx->gpr[0] = res->data.size;
+                    ctx->gpr[1] = res->uid;
+                }
+                return;
+            }
+            ipc_task_t* ipc = proc_ipc_find_task(serv_proc, res->uid);
+            if(ipc == NULL || proc_ipc_get_client(ipc) != client_proc) {
+                res->uid = 0;
+                res->state = IPC_IDLE;
+                ipc_res_reset_extra(res);
+                ipc_proto_drop(&res->data);
+                ctx->gpr[0] = IPC_ERROR_NO_READY;
+                return;
+            }
+            ctx->gpr[0] = IPC_ERROR_RETRY;
+            client_proc->info.wait_for = serv_pid;
+            proc_block(ctx, client_proc);
+            return;
+        }
+        /* capture the reply buffer: SET_RETURN copies the answer straight
+         * into it (single copy) while this context is parked in CALL. A
+         * package with no writable buffer cannot be captured: refuse so libc
+         * falls back to the legacy CALL+GET_RETURN path. */
+        if(!user_proto_peek(client_proc, (proto_t*)ctx->gpr[4], true, &reply_view) ||
+                reply_view.data == NULL) {
+            ctx->gpr[0] = IPC_ERROR_NO_READY;
+            return;
+        }
+    }
+    /*
+     * Synchronous legacy calls defer the request copy to SYS_IPC_GET_ARG:
+     * the payload stays in the client's buffer and is copied straight into
+     * the server's (one copy, no kernel staging). Async/LAZY/NO_WAIT and
+     * interrupt-originated calls keep the copy-at-call-time staging.
+     */
+    bool defer_copy = !fast && arg_view.size > 0 &&
+            (call_id & (IPC_LAZY | IPC_NON_RETURN | IPC_NO_WAIT)) == 0 &&
+            !(client_proc->info.type == TASK_TYPE_PROC &&
+              client_proc->space != NULL &&
+              client_proc->space->interrupt.state == INTR_STATE_WORKING);
+    if(defer_copy) {
+        req_data = NULL;
+        req_size = 0;
+    }
+
     if(serv_proc->space->ipc_server.multi_task) {
         /*
          * Pool server (IPC_MULTI_TASK / IPC_MULTI_CORE): the server's
@@ -1482,7 +1841,7 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
          */
         uint32_t serv_uuid = serv_proc->info.uuid;
         while(true) {
-            ipc_task_t* ipc = proc_ipc_req(serv_proc, client_proc, call_id, arg_view.data, arg_view.size, &nomem);
+            ipc_task_t* ipc = proc_ipc_req(serv_proc, client_proc, call_id, req_data, req_size, &nomem);
             if(ipc == NULL && nomem) {
                 /* no kernel memory for the argument: an error, not a wait -
                  * no slot frees up to wake a client parked for this */
@@ -1508,10 +1867,32 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
                     return;
             }
             else {
-                ipc_call_mark_busy(client_proc, ipc);
-                ctx->gpr[0] = ipc->uid;
+                if(defer_copy) {
+                    ipc->src_data = (ewokos_addr_t)arg_view.data;
+                    ipc->src_size = arg_view.size;
+                }
+                if(!fast || (call_id & IPC_NON_RETURN) == 0)
+                    ipc_call_mark_busy(client_proc, ipc,
+                            fast_buf ? (ewokos_addr_t)ctx->gpr[4] : 0,
+                            fast_buf ? (ewokos_addr_t)reply_view.data : 0,
+                            fast_buf ? reply_view.total_size : 0);
+                ctx->gpr[0] = fast ? 0 : ipc->uid;
                 proc_t* worker = ipc_pool_assign(serv_proc, ipc, client_proc->info.core);
                 if(worker != NULL) {
+                    if(fast || fast_buf) {
+                        if((call_id & IPC_NON_RETURN) != 0)
+                            return; //fire-and-forget: the worker is already woken
+                        /* block-first rendezvous with a same-core direct
+                         * handoff to the (core-pinned) worker: the reply
+                         * lands in this context's registers (fast) or its
+                         * captured buffer (fast_buf) */
+                        ctx->gpr[0] = IPC_ERROR_RETRY;
+                        client_proc->info.wait_for = serv_pid;
+                        if(proc_block_switch(ctx, client_proc, worker))
+                            return;
+                        proc_block(ctx, client_proc);
+                        return;
+                    }
                     /*
                      * Real-time dispatch: pool workers are pinned to the
                      * requesting client's core (requests never cross
@@ -1530,6 +1911,18 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
                 }
                 proc_ipc_close(serv_proc, ipc);
                 ctx->gpr[0] = IPC_ERROR_RETRY; //the closed uid must not leak to the client
+                if(fast_buf) {
+                    /* the slot was armed but the task is gone: clear it so the
+                     * userspace retry starts fresh instead of reentry seeing a
+                     * stale uid and failing the call */
+                    ipc_res_t* cres = proc_cur_ipc_res(client_proc);
+                    cres->uid = 0;
+                    cres->state = IPC_IDLE;
+                    ipc_res_reset_extra(cres);
+                    ipc_proto_drop(&cres->data);
+                }
+                if(fast || fast_buf)
+                    return; //fast callers wait by retrying from userspace
                 if((serv_proc->space->ipc_server.flags & IPC_MULTI_CORE) != 0) {
                     /*
                      * The core's one worker is busy (or cannot be
@@ -1586,25 +1979,47 @@ void proc_ipc_call(context_t* ctx, int32_t serv_pid, int32_t call_id, proto_t* a
 
     if(serv_proc->space->interrupt.state != INTR_STATE_IDLE) {
         ctx->gpr[0] = IPC_ERROR_RETRY; // blocked if proc is on interrupt task, should retry
-        if(!no_wait)
+        if(!no_wait && !fast && !fast_buf)
             proc_interrupt_wait(ctx, serv_proc, client_proc);
         return;
     }
 
-    ipc_task_t* ipc = proc_ipc_req(serv_proc, client_proc, call_id, arg_view.data, arg_view.size, &nomem);
+    ipc_task_t* ipc = proc_ipc_req(serv_proc, client_proc, call_id, req_data, req_size, &nomem);
     if(ipc == NULL) {
         if(nomem) {
             ctx->gpr[0] = IPC_ERROR_NO_READY;
             return;
         }
         ctx->gpr[0] = IPC_ERROR_RETRY;
-        if(!no_wait)
+        if(!no_wait && !fast && !fast_buf)
             proc_ipc_wait(ctx, serv_proc, client_proc);
         return;
     }
 
-    ipc_call_mark_busy(client_proc, ipc);
-    ctx->gpr[0] = ipc->uid;
+    if(defer_copy) {
+        ipc->src_data = (ewokos_addr_t)arg_view.data;
+        ipc->src_size = arg_view.size;
+    }
+    if(!fast || (call_id & IPC_NON_RETURN) == 0)
+        ipc_call_mark_busy(client_proc, ipc,
+                fast_buf ? (ewokos_addr_t)ctx->gpr[4] : 0,
+                fast_buf ? (ewokos_addr_t)reply_view.data : 0,
+                fast_buf ? reply_view.total_size : 0);
+    if((fast || fast_buf) && (call_id & IPC_NON_RETURN) == 0) {
+        /* block-first rendezvous on a single-task server: arm the handler
+         * (FORCE-wake), then block and hand the cpu straight to it on the
+         * same core; the reply comes back in this context's registers
+         * (fast) or its captured buffer (fast_buf) */
+        ctx->gpr[0] = IPC_ERROR_RETRY;
+        client_proc->info.wait_for = serv_pid;
+        if(ipc == proc_ipc_get_task(serv_proc))
+            proc_ipc_do_task(ctx, serv_proc, client_proc->info.core);
+        if(proc_block_switch(ctx, client_proc, serv_proc))
+            return;
+        proc_block(ctx, client_proc);
+        return;
+    }
+    ctx->gpr[0] = fast ? 0 : ipc->uid;
     if(ipc == proc_ipc_get_task(serv_proc))
         proc_ipc_do_task(ctx, serv_proc, client_proc->info.core);
 }
@@ -1634,6 +2049,12 @@ void proc_ipc_get_return(context_t* ctx, int32_t serv_pid, uint32_t uid, proto_t
     serv_pid = get_proc_pid(serv_pid);
 
     ipc_res_t* res = proc_cur_ipc_res(client_proc);
+    if(res->fast) {
+        /* register-fast replies are collected by re-issuing SYS_IPC_CALL,
+         * never through a proto_t package */
+        ctx->gpr[0] = -2;
+        return;
+    }
     if(res->state != IPC_RETURN) { //block retry for serv return
         proc_t* serv_proc = proc_get(serv_pid);
         /* An aborted request must not wait on an unrelated queue head,
@@ -1651,6 +2072,12 @@ void proc_ipc_get_return(context_t* ctx, int32_t serv_pid, uint32_t uid, proto_t
             /* Record the server we are parked on so BLOCK-state wait graphs
              * are observable (top reads procinfo.wait_for via vsyscall). */
             client_proc->info.wait_for = serv_pid;
+            /* capture the reply buffer: SET_RETURN copies the answer straight
+             * into it (single copy) while this context is parked */
+            if(data != NULL && view.data != NULL) {
+                res->udata = (ewokos_addr_t)view.data;
+                res->ucapacity = view.total_size;
+            }
             proc_block(ctx, client_proc);
             return;
         }
@@ -1663,19 +2090,34 @@ void proc_ipc_get_return(context_t* ctx, int32_t serv_pid, uint32_t uid, proto_t
     }
 
     if(data != NULL && view.data != NULL) {
-        uint32_t size = (res->data.data != NULL) ? res->data.size : 0;
+        uint32_t size = res->direct ? res->data.size :
+                ((res->data.data != NULL) ? res->data.size : 0);
         if(view.total_size < size) {
             ctx->gpr[0] = size; //return ret_arg size if input pkg not big enought
             return;
         }
+        if(res->direct) {
+            /* the payload was copied straight into this buffer at
+             * SET_RETURN time; a different/too-small buffer now cannot
+             * be filled (the server's data is gone) - fail the call */
+            if((ewokos_addr_t)view.data != res->udata) {
+                ctx->gpr[0] = -2;
+            }
+            else {
+                data->size = size;
+                data->offset = 0;
+                data->pre_alloc = false;
+            }
+        }
         /* a buffer that cannot take the reply fails the call; the reply is
          * dropped with it rather than left to answer some later request */
-        if(user_proto_fill(client_proc, data, &view, res->data.data, size) != 0)
+        else if(user_proto_fill(client_proc, data, &view, res->data.data, size) != 0)
             ctx->gpr[0] = -2;
     }
 
     res->uid = 0;
     res->state = IPC_IDLE;
+    ipc_res_reset_extra(res);
     ipc_proto_drop(&res->data);
 }
 
@@ -1707,7 +2149,8 @@ int32_t proc_ipc_get_arg(uint32_t uid, int32_t* ipc_info, proto_t* arg) {
     ipc_info[1] = ipc->call_id;
 
     if(arg != NULL) {
-        uint32_t size = (ipc->arg_ret.data != NULL) ? ipc->arg_ret.size : 0;
+        uint32_t size = (ipc->src_size > 0) ? ipc->src_size :
+                ((ipc->arg_ret.data != NULL) ? ipc->arg_ret.size : 0);
         bool use_inline = false;
         if(view.data == NULL && view.total_size == 0) {
             /* an initialized-but-empty package: its inline buffer serves */
@@ -1717,6 +2160,30 @@ int32_t proc_ipc_get_arg(uint32_t uid, int32_t* ipc_info, proto_t* arg) {
         }
         if(view.total_size < size)
             return size;
+        if(ipc->src_size > 0) {
+            /* deferred request: copy client-user -> server-user in one go
+             * (the server is the current proc, its buffer is derefable).
+             * Any failure aborts the request cleanly: the handler sees -1
+             * and ends, the client's GET_RETURN reports the request gone. */
+            proc_t* client = proc_ipc_get_client(ipc);
+            if(client == NULL ||
+                    client->info.state == UNUSED || client->info.state == ZOMBIE ||
+                    !ipc_peer_access_ok(client, ipc->src_data, ipc->src_size, false) ||
+                    !user_write_ok(cproc, (ewokos_addr_t)view.data, size) ||
+                    ipc_copy_from_proc(client, ipc->src_data, view.data, size) != 0) {
+                ipc->src_size = 0;
+                return -1;
+            }
+            ipc->src_size = 0;
+            arg->size = size;
+            arg->offset = 0;
+            arg->pre_alloc = false;
+            if(use_inline) {
+                arg->data = arg->buffer;
+                arg->total_size = PROTO_BUFFER;
+            }
+            return 0;
+        }
         if(user_proto_fill(cproc, arg, &view, ipc->arg_ret.data, size) != 0)
             return -1;
         if(use_inline) {
@@ -1763,14 +2230,60 @@ int32_t proc_ipc_set_return(uint32_t uid, proto_t* data) {
     if(res == NULL || res->uid != ipc->uid ||
             (res->state != IPC_BUSY && res->state != IPC_RETURN))
         return -1;
+    if(res->fast) {
+        /* legacy server answering a register-fast client: the first 32
+         * bytes of the reply payload become the client's register words */
+        ewokos_addr_t words[4] = {0, 0, 0, 0};
+        if(view.data != NULL && view.size > 0) {
+            uint32_t n = (view.size < sizeof(words)) ? view.size : (uint32_t)sizeof(words);
+            memcpy(words, view.data, n);
+        }
+        ipc_fast_deliver(client_proc, res, 0, words);
+        return 0;
+    }
+    /*
+     * Single-copy reply: the client captured its buffer at GET_RETURN
+     * block time. When the reply fits and the pages are still writable,
+     * copy server-user -> client-user directly - no kernel staging. The
+     * too-small-buffer resize dance keeps working via the staging fallback.
+     */
+    if(res->udata != 0 && view.size <= res->ucapacity &&
+            ipc_peer_access_ok(client_proc, res->udata, view.size, true) &&
+            ipc_copy_to_proc(client_proc, res->udata, view.data, view.size) == 0) {
+        ipc_proto_drop(&res->data);
+        res->data.size = view.size;
+        res->direct = 1;
+        res->state = IPC_RETURN;
+        if(res->fast_buf) {
+            /* folded CALL: fix up the client's proto header cross-space and
+             * hand the blocked frame its status (0 = reply in the buffer).
+             * A header that cannot be written fails the call cleanly. */
+            if(ipc_fast_buf_proto_header(client_proc, res->uproto, view.size) == 0)
+                ipc_fast_buf_deliver(client_proc, res, 0);
+            else
+                ipc_fast_buf_deliver(client_proc, res, (ewokos_addr_t)IPC_ERROR_NO_READY);
+        }
+        return 0;
+    }
+    res->udata = 0;
+    res->ucapacity = 0;
+    bool was_fast_buf = res->fast_buf;
     if(proto_copy(&res->data, view.data, view.size) != 0) {
         /* no kernel memory for the reply: the request fails on the client
          * side (GET_RETURN reports it gone) instead of returning nothing */
         res->uid = 0;
         res->state = IPC_IDLE;
+        ipc_res_reset_extra(res);
+        if(was_fast_buf)
+            ipc_fast_buf_deliver(client_proc, res, (ewokos_addr_t)IPC_ERROR_NO_READY);
         return -1;
     }
     res->state = IPC_RETURN;
+    if(was_fast_buf) {
+        /* too-small reply staged: the folded CALL resumes with the size and
+         * uid; libc reserves the buffer and fetches via one GET_RETURN */
+        ipc_fast_buf_deliver(client_proc, res, (ewokos_addr_t)res->data.size);
+    }
     return 0;
 }
 
@@ -1855,6 +2368,30 @@ void proc_ipc_end(context_t* ctx) {
             serv_proc->space->ipc_server.entry == 0) {
         ctx->gpr[0] = (ewokos_addr_t)-1;
         return;
+    }
+
+    /*
+     * Register-fast reply: a fast handler ends with the request uid in
+     * arg0 (gpr[1]) and the 4 reply words in arg1..arg4 (gpr[2..5]).
+     * Deliver them into the blocked client's frame (or its reply slot)
+     * before the regular END flow wakes it. Legacy ipc_end() passes no
+     * uid, and a fast client already answered via SET_RETURN interop has
+     * its slot cleared - both skip this.
+     */
+    uint32_t fast_uid = (uint32_t)ctx->gpr[1];
+    if(fast_uid != 0) {
+        ipc_task_t* fipc = proc_ipc_serving_task(cproc, fast_uid);
+        if(fipc != NULL && (fipc->call_id & IPC_FAST) != 0) {
+            proc_t* fclient = proc_ipc_get_client(fipc);
+            if(fclient != NULL &&
+                    fclient->info.state != UNUSED && fclient->info.state != ZOMBIE) {
+                ipc_res_t* fres = proc_ipc_client_res(fclient, fipc);
+                if(fres != NULL && fres->fast && fres->uid == fipc->uid) {
+                    ewokos_addr_t words[4] = {ctx->gpr[2], ctx->gpr[3], ctx->gpr[4], ctx->gpr[5]};
+                    ipc_fast_deliver(fclient, fres, 0, words);
+                }
+            }
+        }
     }
 
     if(serv_proc->space->ipc_server.multi_task) {

@@ -412,12 +412,7 @@ static bool hid_connect(void) {
         return false;
     }
     /* register on the node's read wait queue once and keep it permanently */
-    proto_t in;
-    PF->init(&in)->
-        addi(&in, _hid_info.node)->
-        addi(&in, VFS_EVT_RD);
-    ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
-    PF->clear(&in);
+    vfs_block_raw(_hid_info.node, VFS_EVT_RD);
     hid = fd;
     ipc_enable();
     return true;

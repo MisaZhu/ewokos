@@ -40,6 +40,8 @@ Misa.Z
 
 当前分支中可见的近期工作包括：
 
+- **IPC 快速路径**（aarch64）：`IPC_FAST` 寄存器会合（参数直接坐系统调用寄存器、同核直接交接给服务工作线程、回复写回调用方寄存器——零负载拷贝）与 `IPC_FAST_BUF` 折叠等待（同步回复单拷贝进调用方捕获的缓冲，GET_RETURN 折进 CALL）透明加速每一次同步 IPC，`IPC_NO_FAST_BUF` 为退出基线；vfsd 等待队列调用、sessiond reload 与 HID 驱动已迁移到寄存器路径，`CAP_SHM` 新增能力授权的共享内存附着（`shm_cap_mint`/`shm_cap_map`，主人铸造、uuid 钉住）——新增的 `ipcbench`/`ipcecho` 试验对覆盖这些路径（见 [wiki 09](docs/wiki/09-ipc.zh.md)，[English](docs/wiki/09-ipc.md)）
+
 - **原生 GNU 工具链**（`devtools/` 子模块）：GNU make 4.4.1、binutils 2.43.1 与 GCC/G++ 14.2.0 现已在 EwokOS *内部*运行（aarch64）——guest 里 `gcc -o test test.c` 与 `make` 直接链接 SDK 与 EWOK_STL，无需宿主交叉编译器。在任意机器的 `system/` 目录执行 `make dev` 构建（见 [devtools/README.zh.md](devtools/README.zh.md)，[English](devtools/README.md)）
 
 - **lighttpd Web 控制台**（`projects/lighttpd`）：上游 lighttpd 1.4.85 的静态移植，原生 wolfSSL TLS（`mod_wolfssl`，全程无 OpenSSL）；自带 `www` 根目录提供实时 `sysinfo`/`top`/`svcinfo` 仪表盘（由新增的 `-j` JSON 输出模式供数）和浏览器内终端，已接入 `virt` 启动流程

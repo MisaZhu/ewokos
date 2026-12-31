@@ -90,6 +90,14 @@
             {"type":"root", "rights":"rwxg"}
         ]},
 
+        { "cmd": "/sbin/ipcecho", "desc": "IPC fastpath pilot server: mints CAP_EP/CAP_SHM and grants them to benchmark clients", "caps": [
+            {"type":"root", "rights":"rwxg"}
+        ]},
+
+        { "cmd": "/bin/ipcbench", "desc": "IPC fastpath pilot benchmark: spawns ipcecho, grants caps to de-rooted children", "caps": [
+            {"type":"root", "rights":"rwxg"}
+        ]},
+
         { "cmd": "/bin/login", "desc": "setuid boundary: switches uid/gid after auth (setuid-root equivalent)", "caps": [
             {"type":"root", "rights":"rwxg"}
         ]},

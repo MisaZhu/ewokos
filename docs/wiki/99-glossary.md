@@ -123,6 +123,8 @@
 | **call_id** | — | The IPC command number, identifying which function of the service is being called. | Ch. 09 |
 | **IPC_LAZY / IPC_NON_RETURN** | — | Call modifier bits: lazy scheduling / no return value needed (one-way notification). | Ch. 09 |
 | **IPC_MULTI_TASK / MULTI_CORE** | — | The multithreaded/multicore service flags, deciding that requests are handled concurrently with a thread pool. | Ch. 09 |
+| **IPC_FAST** | — | Register-argument rendezvous fastpath: 4 request words ride in the syscall registers, the reply is written back into the caller's registers — zero payload copy, same-core direct handoff (aarch64). | Ch. 09 |
+| **IPC_FAST_BUF / IPC_NO_FAST_BUF** | — | Folded-wait synchronous fastpath: the reply is single-copied into the client buffer captured at CALL time, GET_RETURN folded into CALL / the per-call opt-out flag. | Ch. 09 |
 | **single-task service** | — | A service where the kernel hijacks the main context to handle requests serially (like most drivers). | Ch. 09 |
 | **thread pool** | — | A set of worker threads a multithreaded service hatches on demand and reuses. | Ch. 09 |
 | **microkernel** | — | The kernel keeps only minimal functionality (scheduling/memory/interrupts/IPC); everything else lives in userland. | Ch. 01 |
@@ -131,6 +133,7 @@
 | **capability** | — | A ticket of "object type + rights bits + object identifier"; a process may perform the corresponding privileged operation only by holding it — the microkernel's fine-grained permission mechanism. | Ch. 21 |
 | **cnode** | capability node | Each process's capability table (64 slots); the kernel checks tickets slot by slot on privileged operations. | Ch. 21 |
 | **CAP_ROOT** | — | The root-authority master ticket; holding it passes every capability check directly. Only issued to kernel processes and trust boundaries like login. | Ch. 21 |
+| **CAP_SHM** | — | Owner-minted ticket on a live shm segment (id + instance uuid); the holder attaches via SYS_PROC_SHM_MAP_CAP, W selects a writable view. | Ch. 21 |
 | **mint / grant / revoke** | — | The three syscalls for minting / forwarding / revoking capabilities; minting is centralized in CAP_ROOT, forwarding can only attenuate, and what's given is a copy. | Ch. 21 |
 | **cap.json** | — | The declarative permission policy under `/etc`: init pours it into the kernel, and the kernel automatically grants caps by matching cmd on every exec. | Ch. 21 |
 | **Principle of Least Privilege** | — | Every component gets only the minimum permissions necessary for its job, so the damage from a failure is also fenced into the minimum range. | Ch. 21 |

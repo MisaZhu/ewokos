@@ -1,6 +1,7 @@
 #include <ewoksys/session.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/ipc_serv.h>
+#include <ewoksys/ipc_fast.h>
 #include <string.h>
 
 #ifdef __cplusplus
@@ -135,18 +136,14 @@ int session_reload(void) {
     if(pid < 0)
         return -1;
 
-    proto_t in, out;
-    PF->init(&out);
-    PF->init(&in);
-
-    int res = -1;
-    if(ipc_call(pid, SESSION_SET, &in, &out) == 0) {
-        res = proto_read_int(&out);
-    }
-
-    PF->clear(&in);
-    PF->clear(&out);
-    return res;
+    /* Register fastpath on aarch64 (ipc_fast_call ORs in IPC_FAST itself);
+       on other arches the same API falls back to a legacy proto call whose
+       32-byte word reply sessiond's do_session_reload packs - platform
+       independent, no arch guard needed here. */
+    ewokos_addr_t out[4] = {0, 0, 0, 0};
+    if(ipc_fast_call(pid, SESSION_SET, NULL, out) != 0)
+        return -1;
+    return (int)out[0];
 }
 
 

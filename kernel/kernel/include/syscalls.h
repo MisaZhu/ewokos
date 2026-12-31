@@ -270,6 +270,10 @@ enum {
 	 * taken under the lock, so it is consistent without atomics. UP kernels
 	 * return an all-zero struct. Returns 0 or -1. */
 	SYS_KLOCK_STATS,
+
+	/* Attach a shm segment via a CAP_SHM slot in the caller's cnode:
+	   arg0 = cap slot. Returns the segment VA or 0 (see cap.h CAP_SHM). */
+	SYS_PROC_SHM_MAP_CAP,
 	SYS_CALL_NUM
 };
 

@@ -40,6 +40,13 @@ int      ipc_call(int to_pid, int call_id, const proto_t* ipkg, proto_t* opkg);
 int      ipc_call_wait(int to_pid, int call_id, const proto_t* ipkg);
 
 /*
+ * Capability-addressed call: `slot` is a CAP_EP slot in the caller's cnode;
+ * the server pid is read from the cap (SYS_CAP_GET) and the call proceeds
+ * as ipc_call. -1 when the slot holds no endpoint cap.
+ */
+int      ipc_call_cap(int slot, int call_id, const proto_t* ipkg, proto_t* opkg);
+
+/*
  * The same call for a caller that must not hang on its peer: nothing here
  * waits inside the kernel.
  *

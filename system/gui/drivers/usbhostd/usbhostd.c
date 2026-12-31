@@ -28,6 +28,7 @@
 #include <ewoksys/syscall.h>
 #include <ewoksys/usbhci.h>
 #include <ewoksys/usb_uvc.h>
+#include <ewoksys/usbnet.h>
 #include <ewoksys/mtp.h>
 #include <usb/bsp_usb.h>
 #include <usb/usb_defs.h>
@@ -54,6 +55,17 @@ extern int  bsp_usb_uvc_cntl(vdevice_t* vdev, int from_pid, int cmd,
 extern void bsp_usb_uvc_poll(void) __attribute__((weak));
 extern void bsp_usb_prescan(void) __attribute__((weak));
 extern bool bsp_usb_uvc_streaming(void) __attribute__((weak));
+
+/* CDC Ethernet (ECM) claim hooks: only BSPs with bulk support provide
+ * them (raspix dwc2 serves the QEMU usb-net device); every other
+ * platform links them as NULL and the guarded calls degrade to "no usb
+ * network". Frames are served to a board net driver over dev_cntl
+ * (USBNET_CMD_*). */
+extern int  bsp_usb_net_probe(bsp_usb_dev_t* dev, const uint8_t* cfg,
+        int cfg_len) __attribute__((weak));
+extern void bsp_usb_net_detach(bsp_usb_dev_t* dev) __attribute__((weak));
+extern int  bsp_usb_net_cntl(vdevice_t* vdev, int from_pid, int cmd,
+        proto_t* in, proto_t* out) __attribute__((weak));
 
 /* ---- multi-task serialization ----
  * usbhostd runs multi-task: MSC/BT dev_cntl does synchronous xHCI I/O on
@@ -396,6 +408,8 @@ static void usb_dev_remove(int idx) {
     usb_mtp_detach(_devs[idx].hdev);
     if (bsp_usb_uvc_detach != NULL)
         bsp_usb_uvc_detach(_devs[idx].hdev);
+    if (bsp_usb_net_detach != NULL)
+        bsp_usb_net_detach(_devs[idx].hdev);
     bsp_usb_device_detach(_devs[idx].hdev);
     memset(&_devs[idx], 0, sizeof(_devs[idx]));
 }
@@ -1612,6 +1626,15 @@ static int usb_enumerate_device(int root_port, int speed, int parent, int hub_po
         registered++;
     }
 
+    /* CDC Ethernet (ECM) network claim (platforms with bulk support only):
+       the bsp selects the data alt-setting and serves frames to a board
+       net driver over dev_cntl (USBNET_CMD_*) */
+    if (bsp_usb_net_probe != NULL &&
+            bsp_usb_net_probe(dev->hdev, cfg_buf, total_len) == 0) {
+        slog("usbhostd: usb net claimed dev=%d\n", dev_idx);
+        registered++;
+    }
+
     memset(candidates, 0, sizeof(candidates));
     cand_count = usb_parse_candidates(cfg_buf, total_len, candidates, USB_MAX_CANDIDATES);
     slog("usbhostd: hid candidates dev=%d count=%d\n", dev_idx, cand_count);
@@ -2693,6 +2716,11 @@ static int __usb_dev_cntl(vdevice_t* dev, int from_pid, int cmd,
     }
     if (cmd >= MTP_CMD_INFO && cmd <= MTP_CMD_SEND_END)
         return mtp_dev_cntl(dev, from_pid, cmd, in, out);
+    if (cmd >= USBNET_CMD_INFO && cmd <= USBNET_CMD_TX) {
+        if (bsp_usb_net_cntl != NULL)
+            return bsp_usb_net_cntl(dev, from_pid, cmd, in, out);
+        return -1;
+    }
     return bsp_usb_msc_cntl(dev, from_pid, cmd, in, out);
 }
 

@@ -330,12 +330,7 @@ static bool hid_connect(void) {
      * wait_queue_push dedupes a same-waiter same-node entry, so reconnects
      * cannot pile up.
      */
-    proto_t in;
-    PF->init(&in)->
-        addi(&in, _hid_info.node)->
-        addi(&in, VFS_EVT_RD);
-    ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
-    PF->clear(&in);
+    vfs_block_raw(_hid_info.node, VFS_EVT_RD);
     hid = fd;
     ipc_enable();
     return true;
@@ -386,10 +381,7 @@ static void hid_node_sync(void) {
         return;
     }
     _hid_info = cur;
-    proto_t in;
-    PF->init(&in)->addi(&in, _hid_info.node)->addi(&in, VFS_EVT_RD);
-    ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
-    PF->clear(&in);
+    vfs_block_raw(_hid_info.node, VFS_EVT_RD);
     ipc_enable();
 }
 

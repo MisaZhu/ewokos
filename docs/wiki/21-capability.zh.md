@@ -57,13 +57,14 @@ capability（能力）就是解法：**不问"你是谁"，只问"你手里有�
 
 ## 21.3 EwokOS 的 cap 类型与权限位
 
-[cap.h](../../kernel/kernel/include/cap.h) 里定义了 7 种票据类型：
+[cap.h](../../kernel/kernel/include/cap.h) 里定义了 8 种票据类型：
 
 | 类型 | 守护的对象 | 典型持有者 |
 |---|---|---|
 | `CAP_FRAME` | 一段物理地址区间（RAM / MMIO） | 驱动（映射设备寄存器） |
 | `CAP_IRQ` | 一个中断号 | 驱动、timerd |
 | `CAP_DMA` | 一个 DMA 内存块 | 用 `dma_user_alloc()` 的驱动 |
+| `CAP_SHM` | 一个共享内存段（id + 实例 uuid） | 委派附着权的段主人（21.6 节） |
 | `CAP_EP` | 一个 IPC 端点（服务进程） | 服务的客户端 |
 | `CAP_PROCESS` | 一个目标进程 | 需要跨用户发信号/调优先级的进程 |
 | `CAP_AS` | 一个地址空间 | （保留，地址空间级操作） |
@@ -81,6 +82,7 @@ capability（能力）就是解法：**不问"你是谁"，只问"你手里有�
 - frame 的 `W`：允许把这段物理地址 `SYS_MEM_MAP_NOCACHE` 进自己的地址空间；
 - irq 的 `W`：允许注册这个中断号；`X`：允许发送软中断；
 - ep 的 `X`：允许向这个服务发起 IPC 调用；
+- shm 的 `R`/`W`：允许通过 `SYS_PROC_SHM_MAP_CAP` 以只读/可写方式附着这个段；
 - `CAP_GRANT`：允许把这张票转发给别的进程（21.6 节）。
 
 ## 21.4 内核检查点：把守哪些系统调用
@@ -94,6 +96,7 @@ capability（能力）就是解法：**不问"你是谁"，只问"你手里有�
 | `SYS_INT_SETUP`（注册中断） | `CAP_IRQ` + W | 中断号逐号匹配 |
 | `SYS_SOFT_INT`（发软中断） | `CAP_IRQ` + X | 有任意 irq 票的 X 位即可 |
 | `SYS_DMA_*`（DMA 申请/映射） | `CAP_DMA` + W | 块号匹配 |
+| `SYS_PROC_SHM_MAP_CAP`（凭票附着 shm） | `CAP_SHM` + R/W | 段 id **与实例 uuid** 都要匹配；W 选择可写视图 |
 | `SYS_SIGNAL` / 调优先级 / 跨用户唤醒 | `CAP_PROCESS` + W | 按目标 pid 匹配 |
 | `SYS_PROC_SET_UID` / `SET_GID` | `CAP_ROOT` | 切换用户身份的唯一通道 |
 | `SYS_CORE_PROC_READY` | `CAP_ROOT` | 只有 core 进程该调 |
@@ -156,6 +159,31 @@ int32_t cap_revoke(slot);                      /* 撕掉自己的一张票 */
 
 这套机制叫**委派（delegation）**：根 authority 不必事必躬亲，
 可以把"一小段设备内存的访问权"精确地、安全地递到需要它的进程手里。
+
+### CAP_SHM：主人铸造的附着权
+
+`CAP_SHM` 是唯一**不能来自静态策略**的票据类型：shm 段是动态的
+运行时对象，所以它的票由段的主人在运行时铸造（用户态封装在
+[cap.c](../../system/basic/libc/libewoksys/ewoksys/src/cap.c)）：
+
+```c
+int32_t shm_cap_mint(int32_t shm_id, uint32_t rights); /* 你拥有的活段 */
+void*   shm_cap_map(int32_t slot);                     /* 附着 -> 段 VA 或 NULL */
+```
+
+在通用规则之上还有两条额外规则：
+
+1. **铸造者必须拥有这个活段**——段不存在、或主人不是调用者，
+   `cap_mint(CAP_SHM, ...)` 就失败；
+2. **票里钉住段的实例 uuid**——票随这个段实例一起死。被释放的 id
+   被后来无关的段复用后，旧票绝不能授权新段（与 `CAP_PROCESS` 的
+   pid+uuid 规则同理，21.4 节）。
+
+主人随后用 `cap_grant` 把附着权递给客户端（衰减为 R/W），客户端用
+`shm_cap_map(slot)` 附着——能力授权的零拷贝大块传输，正是 IPC
+快速路径（第 09 章）的天然搭档。`ipcecho`/`ipcbench` 试验对跑的
+就是这个流程：服务端建段、铸 `CAP_SHM`、授予基准客户端，再校验
+客户端写进的图案。
 
 ## 21.7 /etc/cap.json：声明式权限策略
 
@@ -313,6 +341,8 @@ MMIO `0x09030000` 一页、中断 40、一块 DMA。
 - 生命周期：内核进程持通票 → fork 继承 → exec 重置并按策略重建 →
   setuid 到普通用户时清零；
 - 委派三操作 mint/grant/revoke，铸造集中、转发只能衰减、给的是拷贝；
+  `CAP_SHM` 把这延伸到共享内存——主人铸造、uuid 钉住、授予附着权
+  （`shm_cap_mint`/`shm_cap_map`）；
 - `/etc/cap.json` 是声明式策略：init 灌进内核，内核在每次 exec
   按 cmd 匹配自动发票——启动顺序无关、重启自动重发；
 - login 是唯一持 CAP_ROOT 的用户态程序，系统的 setuid 信任边界。
