@@ -53,7 +53,7 @@ Misa.Z
 - **OpenCL 1.2**（`projects/opencl`）和 **Vulkan 1.0**（`projects/vulkan`）栈：标准 Khronos 风格 API，始终存在一个 CPU 设备，在有 CL 计算路径的机器（V3D CSD / Adreno）上再加一个 GPU 设备；SPIR-V 在 CPU 上解释执行或转译为片上 GLSL 计算着色器，GPU 子集之外像素级精确地回退到 CPU
 - 新机器移植：`hardwares/qcom/8gen3/`（Radxa Dragon SC8280XP，UEFI + PXE 启动，NVMe rootfs，Adreno 690 GPU + Hexagon NPU）和 `hardwares/nvidia/orin.nano/`（Jetson Orin Nano Tegra234，UEFI 启动，GA10B GPU，完整安全启动链，计算/3D 已板卡验证）
 - AArch64 上的运行时动态加载（`dlopen`/`dlsym`/`dlclose`）：用户空间 ELF 动态加载器（`libdl`），基于新的内核匿名映射窗口，具备真正的按页 **W^X** 权限、cache 同步 syscall，以及构建期生成的宿主 ABI 导出表 —— 已在 `porting.qemu` 上通过自测试启动验证（见[动态库支持](#动态库支持dlopen)）
-- Ext3 移植为默认根文件系统：`sdfsd` 现在提供带日志、崩溃安全的 ext3，无日志时自动以 ext2 兼容模式回退；内核 boot loader 直接读取 ext2/ext3
+- Ext3 移植为默认根文件系统，并扩展 ext4 支持（extent 树、64 位组描述符/flex_bg、metadata_csum）：`sdfsd` 提供带日志、崩溃安全的 ext3/ext4，无日志时自动以 ext2 兼容模式回退；内核 boot loader 直接读取 ext2/ext3/ext4
 - SD 卡写入性能改进，包括 Raspberry Pi SD 驱动提速、移除逐次写入校验，以及针对 ext3 调优的写缓存刷写；Raspberry Pi 5 的 SD 总线还在启动后切换到 50 MHz 高速模式
 - 通过架构加速的 `graph_rotate_to_arch` 路径（ARM、AArch64、x86）和更快的显示守护进程提升显示旋转速度
 - 较大的项目（browser、`macemu`、`minivmac`、`nesemu`、`opengl`、`video`、`saver`）迁入新的 `projects/` 树
@@ -198,7 +198,7 @@ ewokos/
 ### 存储与文件系统
 
 - Ext3 根文件系统镜像生成是默认构建流程，带日志保证崩溃安全；无日志的卡以 ext2 兼容模式服务
-- 内核 boot loader 可直接读取 ext2/ext3 加载 init
+- 内核 boot loader 可直接读取 ext2/ext3/ext4 加载 init
 - FAT32 支持也已移植进栈中
 - 多个机器 BSP 支持 SD 和 MMC，近期有写路径提速（更快的 Raspberry Pi SD 传输、移除逐次写入校验）
 - Raspberry Pi 5 的系统驱动中包含 `nvmefsd`
@@ -484,7 +484,7 @@ make x
 make sd
 ```
 
-这会把根文件系统暂存到 `system/build_aarch64/virt/rootfs/`，并在 `porting.qemu/system/` 下生成 `root_aarch64.img`。镜像默认 ext3；给 `make sd` 传 `FS=ext2` 可生成 ext2 镜像。
+这会把根文件系统暂存到 `system/build_aarch64/virt/rootfs/`，并在 `porting.qemu/system/` 下生成 `root_aarch64.img`。镜像默认 ext3；给 `make sd` 传 `FS=ext2` 或 `FS=ext4` 可生成 ext2/ext4 镜像。
 
 ### 2. 构建内核
 
@@ -539,7 +539,7 @@ make gui      # framebuffer GUI 栈
 make x        # 完整桌面栈
 make projs    # 构建 projects/ 应用（在系统构建之后）
 make projs vulkan opengl  # 只构建指定项目
-make sd       # 生成 ext3 rootfs 镜像（支持 FS=ext2）
+make sd       # 生成 ext3 rootfs 镜像（支持 FS=ext2 / FS=ext4）
 make clean
 make clean projs          # 只清理 projects/，保留系统构建
 make clean projs vulkan   # 只清理指定项目

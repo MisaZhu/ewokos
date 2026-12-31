@@ -43,16 +43,29 @@
 
 static int32_t ext3_bdealloc(ext3_t* ext3, uint32_t block);
 static int32_t need_len(int32_t len);
-static int32_t ext3_ensure_data_block(ext3_t* ext3, EXT3_INODE* node, int32_t lbk, int32_t* blk, int32_t* is_new);
+static int32_t ext3_ensure_data_block(ext3_t* ext3, uint32_t ino, EXT3_INODE* node, int32_t lbk, int32_t* blk, int32_t* is_new);
 static int32_t ext3_flush_meta(ext3_t* ext3);
 static int32_t ext3_checkpoint_cache(ext3_t* ext3);
-static char* ext3_get_block_bitmap(ext3_t* ext3, uint32_t blk);
-static char* ext3_get_inode_bitmap(ext3_t* ext3, uint32_t blk);
+static char* ext3_get_block_bitmap(ext3_t* ext3, uint32_t blk, int32_t group);
+static char* ext3_get_inode_bitmap(ext3_t* ext3, uint32_t blk, int32_t group);
+static int32_t ext3_init_block_bitmap(ext3_t* ext3, uint32_t group);
 static uint32_t* ext3_get_cached_indirect_block(ext3_t* ext3, uint32_t blk);
 static int32_t ext3_get_data_block(ext3_t* ext3, EXT3_INODE* node, int32_t lbk, int32_t* blk);
 static int32_t ext3_read_indirect_block(ext3_t* ext3, uint32_t blk, uint32_t* buf);
+static uint32_t ext3_inode_reserved_sectors(ext3_t* ext3, const EXT3_INODE* node);
 static void ext3_prefetch_indirect(ext3_t* ext3, const uint32_t* ptrs,
         uint32_t idx, uint32_t entries);
+static uint32_t ext3_dir_usable(const ext3_t* ext3);
+static int32_t ext3_write_dir_block(ext3_t* ext3, uint32_t dir_ino, const EXT3_INODE* dir_node,
+        uint32_t blk, char* buf);
+static int32_t ext4_ext_lookup(ext3_t* ext3, const EXT3_INODE* node, uint32_t lbk,
+        uint64_t* pblk, uint32_t* avail, int* uninit);
+static int32_t ext4_ext_free_all(ext3_t* ext3, EXT3_INODE* node);
+static uint32_t ext4_ext_count_sectors(ext3_t* ext3, const EXT3_INODE* node);
+static int32_t ext4_ext_write_run(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+        int32_t lbk, int32_t max_blocks, int32_t* first_blk);
+static int32_t ext4_ext_ensure_block(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+        int32_t lbk, int32_t* blk, int32_t* is_new);
 
 /* A read may block in device IO while another reader maps another inode.
  * Keep its indirect-pointer snapshot private to this read, rather than
@@ -68,9 +81,11 @@ typedef struct {
  * keeps that at one write per flush.  Their write-back is routed through
  * ext3_write_meta_blk so journal mode defers it to the commit. */
 static uint32_t _cached_block_bitmap_blk = 0;
+static int32_t _cached_block_bitmap_grp = -1;
 static uint8_t _cached_block_bitmap_dirty = 0;
 static char* _cached_block_bitmap = NULL;
 static uint32_t _cached_inode_bitmap_blk = 0;
+static int32_t _cached_inode_bitmap_grp = -1;
 static uint8_t _cached_inode_bitmap_dirty = 0;
 static char* _cached_inode_bitmap = NULL;
 static uint32_t _cached_indirect_blk = 0;
@@ -166,30 +181,157 @@ static void ext3_ind_cache_invalidate_blk(uint32_t blk) {
  * auto-commit of ext3_cache_set() while flushing deferred metadata */
 static uint8_t _in_commit = 0;
 
-static int32_t ext3_validate_super(ext3_t* ext3) {
-    uint32_t unsupported_incompat = ext3->super.s_feature_incompat &
-        ~(EXT2_FEATURE_INCOMPAT_FILETYPE | EXT3_FEATURE_INCOMPAT_RECOVER);
-    uint32_t unsupported_ro = ext3->super.s_feature_ro_compat &
-        ~(EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER | EXT2_FEATURE_RO_COMPAT_LARGE_FILE);
-    uint32_t unsupported_compat = ext3->super.s_feature_compat &
-        ~(EXT3_FEATURE_COMPAT_HAS_JOURNAL | EXT2_FEATURE_COMPAT_EXT_ATTR |
-          EXT2_FEATURE_COMPAT_RESIZE_INODE | EXT2_FEATURE_COMPAT_DIR_INDEX);
+/* ---------- crc32c metadata checksums (ext4 metadata_csum) ---------- */
 
-    if(ext3->super.s_magic != EXT3_SUPER_MAGIC)
+static uint32_t ext3_crc32c(uint32_t crc, const void* data, size_t len) {
+    const uint8_t* p = (const uint8_t*)data;
+    for(size_t i = 0; i < len; i++) {
+        crc ^= p[i];
+        for(int b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ (0x82F63B78u & (0u - (crc & 1u)));
+    }
+    return crc;
+}
+
+static void ext3_put_le16(uint8_t* p, uint16_t v) {
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void ext3_put_le32(uint8_t* p, uint32_t v) {
+    p[0] = (uint8_t)(v & 0xFF);
+    p[1] = (uint8_t)((v >> 8) & 0xFF);
+    p[2] = (uint8_t)((v >> 16) & 0xFF);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static uint16_t ext3_get_le16(const uint8_t* p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t ext3_get_le32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+        ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t ext3_crc32c_le32(uint32_t crc, uint32_t v) {
+    uint8_t b[4];
+    ext3_put_le32(b, v);
+    return ext3_crc32c(crc, b, 4);
+}
+
+static uint32_t ext3_super_csum(const EXT3_SUPER* sb) {
+    return ext3_crc32c(~0u, sb, offsetof(EXT3_SUPER, s_checksum));
+}
+
+/* inode-bound metadata seed: crc32c(csum_seed, ino) then crc32c(crc, gen) */
+static uint32_t ext3_inode_meta_seed(const ext3_t* ext3, uint32_t ino, uint32_t gen) {
+    uint32_t crc = ext3_crc32c_le32(ext3->csum_seed, ino);
+    return ext3_crc32c_le32(crc, gen);
+}
+
+/* compute/store the inode checksum into a raw inode record (inode_size bytes) */
+static void ext3_inode_set_csum(const ext3_t* ext3, uint32_t ino, uint8_t* rec,
+        uint32_t inode_size) {
+    if(!ext3->has_metadata_csum)
+        return;
+    uint32_t extra = 0;
+    int has_hi = 0;
+    if(inode_size > sizeof(EXT3_INODE)) {
+        extra = ext3_get_le16(rec + sizeof(EXT3_INODE));
+        if(extra > inode_size - sizeof(EXT3_INODE))
+            extra = inode_size - sizeof(EXT3_INODE);
+        if(extra >= 4)
+            has_hi = 1;
+    }
+    rec[0x7C] = 0;
+    rec[0x7D] = 0;
+    if(has_hi) {
+        rec[0x82] = 0;
+        rec[0x83] = 0;
+    }
+    uint32_t gen = ext3_get_le32(rec + 0x64);
+    uint32_t crc = ext3_inode_meta_seed(ext3, ino, gen);
+    crc = ext3_crc32c(crc, rec, inode_size);
+    ext3_put_le16(rec + 0x7C, (uint16_t)(crc & 0xFFFFu));
+    if(has_hi)
+        ext3_put_le16(rec + 0x82, (uint16_t)(crc >> 16));
+}
+
+static uint32_t ext3_inode_extra_isize(const ext3_t* ext3) {
+    uint32_t inode_size = ext3_inode_size(ext3);
+    if(inode_size <= sizeof(EXT3_INODE))
+        return 0;
+    uint32_t extra = ext3->super.s_want_extra_isize;
+    if(extra < ext3->super.s_min_extra_isize)
+        extra = ext3->super.s_min_extra_isize;
+    if(extra > inode_size - sizeof(EXT3_INODE))
+        extra = inode_size - sizeof(EXT3_INODE);
+    if(extra < 4 && inode_size > sizeof(EXT3_INODE))
+        extra = 4;
+    return extra;
+}
+
+static int32_t ext3_validate_super(ext3_t* ext3) {
+    const EXT3_SUPER* sb = &ext3->super;
+    const uint32_t allowed_compat =
+        EXT3_FEATURE_COMPAT_HAS_JOURNAL | EXT2_FEATURE_COMPAT_EXT_ATTR |
+        EXT2_FEATURE_COMPAT_RESIZE_INODE | EXT2_FEATURE_COMPAT_DIR_INDEX |
+        EXT4_FEATURE_COMPAT_SPARSE_SUPER2 | EXT4_FEATURE_COMPAT_STABLE_INODES |
+        EXT4_FEATURE_COMPAT_ORPHAN_FILE;
+    const uint32_t allowed_incompat =
+        EXT2_FEATURE_INCOMPAT_FILETYPE | EXT3_FEATURE_INCOMPAT_RECOVER |
+        EXT4_FEATURE_INCOMPAT_EXTENTS | EXT4_FEATURE_INCOMPAT_64BIT |
+        EXT4_FEATURE_INCOMPAT_FLEX_BG | EXT4_FEATURE_INCOMPAT_CSUM_SEED;
+    const uint32_t allowed_ro =
+        EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER | EXT2_FEATURE_RO_COMPAT_LARGE_FILE |
+        EXT4_FEATURE_RO_COMPAT_HUGE_FILE | EXT4_FEATURE_RO_COMPAT_DIR_NLINK |
+        EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE | EXT4_FEATURE_RO_COMPAT_METADATA_CSUM;
+
+    if(sb->s_magic != EXT3_SUPER_MAGIC)
         return -1;
     uint32_t block_size = ext3_block_size(ext3);
     if(block_size != 1024 && block_size != 2048 && block_size != 4096)
         return -1;
     if(ext3_inode_size(ext3) < sizeof(EXT3_INODE))
         return -1;
-    /* we read/write whole 32-byte group descriptors */
-    if(ext3->super.s_desc_size != 0 && ext3->super.s_desc_size != sizeof(EXT3_GD))
+    if(sb->s_blocks_per_group == 0 || sb->s_inodes_per_group == 0)
+        return -1;
+    if(ext3_blocks_count(ext3) > 0x7FFFFFFFULL)
+        return -1;
+    if((sb->s_feature_incompat & EXT4_FEATURE_INCOMPAT_64BIT) != 0) {
+        if(sb->s_desc_size < 64 || sb->s_desc_size > block_size)
+            return -1;
+    }
+    if(sb->s_desc_size != 0 &&
+            ((sb->s_feature_incompat & EXT4_FEATURE_INCOMPAT_64BIT) != 0 ?
+             sb->s_desc_size != 64 : sb->s_desc_size != 32))
         return -1;
     /* RECOVER is accepted: it just means the previous mount did not
-     * finish cleanly and the journal must be replayed (ext2 images
-     * carry none of the ext3 features, so they still validate) */
-    if(unsupported_incompat != 0 || unsupported_ro != 0 || unsupported_compat != 0)
+     * finish cleanly and the journal must be replayed */
+    if((sb->s_feature_incompat & ~allowed_incompat) != 0 ||
+            (sb->s_feature_ro_compat & ~allowed_ro) != 0 ||
+            (sb->s_feature_compat & ~allowed_compat) != 0)
         return -1;
+    if((sb->s_feature_ro_compat & EXT4_FEATURE_RO_COMPAT_METADATA_CSUM) != 0 &&
+            sb->s_checksum_type != 0 && sb->s_checksum_type != 1)
+        return -1;
+    if((sb->s_feature_ro_compat & EXT4_FEATURE_RO_COMPAT_METADATA_CSUM) != 0 &&
+            ext3_super_csum(sb) != sb->s_checksum)
+        return -1;
+
+    ext3->has_64bit = (sb->s_feature_incompat & EXT4_FEATURE_INCOMPAT_64BIT) != 0;
+    ext3->has_metadata_csum =
+        (sb->s_feature_ro_compat & EXT4_FEATURE_RO_COMPAT_METADATA_CSUM) != 0;
+    ext3->has_extents =
+        (sb->s_feature_incompat & EXT4_FEATURE_INCOMPAT_EXTENTS) != 0;
+    ext3->has_flex_bg =
+        (sb->s_feature_incompat & EXT4_FEATURE_INCOMPAT_FLEX_BG) != 0;
+    ext3->desc_size = ext3->has_64bit ? 64U : 32U;
+    if((sb->s_feature_incompat & EXT4_FEATURE_INCOMPAT_CSUM_SEED) != 0)
+        ext3->csum_seed = sb->s_checksum_seed;
+    else
+        ext3->csum_seed = ext3_crc32c(~0u, sb->s_uuid, 16);
     return 0;
 }
 
@@ -373,6 +515,201 @@ static int32_t ext3_write_blocks_io(ext3_t* ext3, int32_t block, const void* buf
     return 0;
 }
 
+/* ---------- ext4 extent tree mapping ---------- */
+
+static uint32_t ext4_ext_block_max(const ext3_t* ext3) {
+    return (ext3_block_size(ext3) - (uint32_t)sizeof(EXT4_EXT_HEADER) - 4u) /
+        (uint32_t)sizeof(EXT4_EXTENT);
+}
+
+static void ext4_ext_init_root(EXT3_INODE* node) {
+    memset(node->i_block, 0, sizeof(node->i_block));
+    EXT4_EXT_HEADER* h = (EXT4_EXT_HEADER*)node->i_block;
+    h->eh_magic = EXT4_EXT_MAGIC;
+    h->eh_entries = 0;
+    h->eh_max = EXT4_EXT_ROOT_INODE_MAX;
+    h->eh_depth = 0;
+    h->eh_generation = 0;
+}
+
+/* lookup logical block lbk; returns 0 with *avail==0 for a hole */
+static int32_t ext4_ext_lookup(ext3_t* ext3, const EXT3_INODE* node, uint32_t lbk,
+        uint64_t* pblk, uint32_t* avail, int* uninit) {
+    char buf[EXT3_MAX_BLOCK_SIZE];
+    const char* base = (const char*)node->i_block;
+    uint32_t cap = EXT4_EXT_ROOT_INODE_MAX;
+    uint32_t blk_size = ext3_block_size(ext3);
+    if(pblk != NULL)
+        *pblk = 0;
+    if(avail != NULL)
+        *avail = 0;
+    if(uninit != NULL)
+        *uninit = 0;
+    if(!ext3_inode_is_extent(node))
+        return -1;
+    for(int level = 0; level < 8; level++) {
+        const EXT4_EXT_HEADER* h = (const EXT4_EXT_HEADER*)base;
+        if(h->eh_magic != EXT4_EXT_MAGIC || h->eh_depth > 5 ||
+                h->eh_entries > h->eh_max || h->eh_max > cap)
+            return -1;
+        if(h->eh_depth == 0) {
+            const EXT4_EXTENT* ex = (const EXT4_EXTENT*)(base + sizeof(EXT4_EXT_HEADER));
+            for(uint32_t i = 0; i < h->eh_entries; i++) {
+                uint32_t elen = ext3_extent_actual_len(ex[i].ee_len);
+                if(elen == 0)
+                    continue;
+                if(lbk >= ex[i].ee_block && (uint64_t)lbk < (uint64_t)ex[i].ee_block + elen) {
+                    uint32_t off = lbk - ex[i].ee_block;
+                    uint64_t phys = ((uint64_t)ex[i].ee_start_hi << 32) | ex[i].ee_start;
+                    if(pblk != NULL)
+                        *pblk = phys + off;
+                    if(avail != NULL)
+                        *avail = elen - off;
+                    if(uninit != NULL)
+                        *uninit = ext3_extent_uninit(&ex[i]);
+                    return 0;
+                }
+            }
+            return 0; /* hole */
+        }
+        if(h->eh_entries == 0)
+            return 0;
+        const EXT4_EXTENT_IDX* ix = (const EXT4_EXTENT_IDX*)(base + sizeof(EXT4_EXT_HEADER));
+        int pick = -1;
+        for(uint32_t i = 0; i < h->eh_entries; i++) {
+            if(ix[i].ei_block <= lbk)
+                pick = (int)i;
+            else
+                break;
+        }
+        if(pick < 0)
+            pick = 0;
+        uint64_t child = ((uint64_t)ix[pick].ei_leaf_hi << 32) | ix[pick].ei_leaf;
+        if(child == 0 || child > 0x7FFFFFFFULL)
+            return -1;
+        if(ext3_read_blk(ext3, (uint32_t)child, buf) != 0)
+            return -1;
+        base = buf;
+        cap = ext4_ext_block_max(ext3);
+        if(blk_size == 0)
+            return -1;
+    }
+    return -1;
+}
+
+static int32_t ext4_ext_free_node(ext3_t* ext3, uint64_t blk, int depth) {
+    if(blk == 0 || blk > 0x7FFFFFFFULL || depth > 5)
+        return -1;
+    char buf[EXT3_MAX_BLOCK_SIZE];
+    if(ext3_read_blk(ext3, (uint32_t)blk, buf) != 0)
+        return -1;
+    const EXT4_EXT_HEADER* h = (const EXT4_EXT_HEADER*)buf;
+    if(h->eh_magic != EXT4_EXT_MAGIC || h->eh_depth > 5 || h->eh_entries > h->eh_max)
+        return -1;
+    if(h->eh_depth == 0) {
+        const EXT4_EXTENT* ex = (const EXT4_EXTENT*)(buf + sizeof(EXT4_EXT_HEADER));
+        for(uint32_t i = 0; i < h->eh_entries; i++) {
+            uint32_t elen = ext3_extent_actual_len(ex[i].ee_len);
+            uint64_t phys = ((uint64_t)ex[i].ee_start_hi << 32) | ex[i].ee_start;
+            for(uint32_t j = 0; j < elen; j++) {
+                if(phys + j > 0x7FFFFFFFULL)
+                    return -1;
+                if(ext3_bdealloc(ext3, (uint32_t)(phys + j)) != 0)
+                    return -1;
+            }
+        }
+    }
+    else {
+        const EXT4_EXTENT_IDX* ix = (const EXT4_EXTENT_IDX*)(buf + sizeof(EXT4_EXT_HEADER));
+        for(uint32_t i = 0; i < h->eh_entries; i++) {
+            uint64_t child = ((uint64_t)ix[i].ei_leaf_hi << 32) | ix[i].ei_leaf;
+            if(ext4_ext_free_node(ext3, child, depth + 1) != 0)
+                return -1;
+        }
+    }
+    return ext3_bdealloc(ext3, (uint32_t)blk);
+}
+
+static int32_t ext4_ext_free_all(ext3_t* ext3, EXT3_INODE* node) {
+    const EXT4_EXT_HEADER* h = (const EXT4_EXT_HEADER*)node->i_block;
+    if(!ext3_inode_is_extent(node))
+        return -1;
+    if(h->eh_magic != EXT4_EXT_MAGIC || h->eh_depth > 5 || h->eh_entries > h->eh_max)
+        return -1;
+    if(h->eh_depth == 0) {
+        const EXT4_EXTENT* ex = (const EXT4_EXTENT*)(node->i_block + (sizeof(EXT4_EXT_HEADER) / 4));
+        for(uint32_t i = 0; i < h->eh_entries; i++) {
+            uint32_t elen = ext3_extent_actual_len(ex[i].ee_len);
+            uint64_t phys = ((uint64_t)ex[i].ee_start_hi << 32) | ex[i].ee_start;
+            for(uint32_t j = 0; j < elen; j++) {
+                if(phys + j > 0x7FFFFFFFULL)
+                    return -1;
+                if(ext3_bdealloc(ext3, (uint32_t)(phys + j)) != 0)
+                    return -1;
+            }
+        }
+    }
+    else {
+        const EXT4_EXTENT_IDX* ix = (const EXT4_EXTENT_IDX*)(node->i_block + (sizeof(EXT4_EXT_HEADER) / 4));
+        for(uint32_t i = 0; i < h->eh_entries; i++) {
+            uint64_t child = ((uint64_t)ix[i].ei_leaf_hi << 32) | ix[i].ei_leaf;
+            if(ext4_ext_free_node(ext3, child, 1) != 0)
+                return -1;
+        }
+    }
+    ext4_ext_init_root(node);
+    node->i_blocks = 0;
+    ext3_inode_set_file_size(node, 0);
+    return 0;
+}
+
+static uint32_t ext4_ext_count_node(ext3_t* ext3, uint64_t blk, int depth) {
+    if(blk == 0 || blk > 0x7FFFFFFFULL || depth > 5)
+        return 0;
+    char buf[EXT3_MAX_BLOCK_SIZE];
+    if(ext3_read_blk(ext3, (uint32_t)blk, buf) != 0)
+        return 1;
+    const EXT4_EXT_HEADER* h = (const EXT4_EXT_HEADER*)buf;
+    if(h->eh_magic != EXT4_EXT_MAGIC || h->eh_entries > h->eh_max)
+        return 1;
+    uint32_t count = 1;
+    if(h->eh_depth == 0) {
+        const EXT4_EXTENT* ex = (const EXT4_EXTENT*)(buf + sizeof(EXT4_EXT_HEADER));
+        for(uint32_t i = 0; i < h->eh_entries; i++)
+            count += ext3_extent_actual_len(ex[i].ee_len);
+    }
+    else {
+        const EXT4_EXTENT_IDX* ix = (const EXT4_EXTENT_IDX*)(buf + sizeof(EXT4_EXT_HEADER));
+        for(uint32_t i = 0; i < h->eh_entries; i++) {
+            uint64_t child = ((uint64_t)ix[i].ei_leaf_hi << 32) | ix[i].ei_leaf;
+            count += ext4_ext_count_node(ext3, child, depth + 1);
+        }
+    }
+    return count;
+}
+
+static uint32_t ext4_ext_count_sectors(ext3_t* ext3, const EXT3_INODE* node) {
+    if(!ext3_inode_is_extent(node))
+        return ext3_inode_reserved_sectors(ext3, node);
+    const EXT4_EXT_HEADER* h = (const EXT4_EXT_HEADER*)node->i_block;
+    if(h->eh_magic != EXT4_EXT_MAGIC || h->eh_entries > h->eh_max || h->eh_depth > 5)
+        return 0;
+    uint32_t blocks = 0;
+    if(h->eh_depth == 0) {
+        const EXT4_EXTENT* ex = (const EXT4_EXTENT*)(node->i_block + (sizeof(EXT4_EXT_HEADER) / 4));
+        for(uint32_t i = 0; i < h->eh_entries; i++)
+            blocks += ext3_extent_actual_len(ex[i].ee_len);
+    }
+    else {
+        const EXT4_EXTENT_IDX* ix = (const EXT4_EXTENT_IDX*)(node->i_block + (sizeof(EXT4_EXT_HEADER) / 4));
+        for(uint32_t i = 0; i < h->eh_entries; i++) {
+            uint64_t child = ((uint64_t)ix[i].ei_leaf_hi << 32) | ix[i].ei_leaf;
+            blocks += ext4_ext_count_node(ext3, child, 1);
+        }
+    }
+    return blocks * (ext3_block_size(ext3) / SECTOR_SIZE);
+}
+
 /* ---------- logical block mapping ---------- */
 
 /*
@@ -387,6 +724,19 @@ static int32_t ext3_map_data_block(ext3_t* ext3, EXT3_INODE* node, int32_t lbk,
     *blk = 0;
     if(lbk < 0)
         return -1;
+    if(ext3_inode_is_extent(node)) {
+        uint64_t phys = 0;
+        uint32_t avail = 0;
+        int uninit = 0;
+        if(ext4_ext_lookup(ext3, node, (uint32_t)lbk, &phys, &avail, &uninit) != 0)
+            return -1;
+        if(avail == 0 || uninit)
+            return 0;
+        if(phys > 0x7FFFFFFFULL)
+            return -1;
+        *blk = (int32_t)phys;
+        return 0;
+    }
     if(lbk < 12) {
         *blk = node->i_block[lbk];
         return 0;
@@ -439,7 +789,7 @@ static uint32_t* ext3_map_leaf(ext3_t* ext3, EXT3_INODE* node, int32_t lbk,
         uint32_t* avail, ext3_read_map_t* map) {
     uint32_t entries = ext3_indirect_entries(ext3);
     *avail = 0;
-    if(lbk < 0)
+    if(lbk < 0 || ext3_inode_is_extent(node))
         return NULL;
     if(lbk < 12) {
         *avail = 12u - (uint32_t)lbk;
@@ -641,6 +991,8 @@ static uint32_t ext3_inode_reserved_sectors(ext3_t* ext3, const EXT3_INODE* node
     uint32_t blocks = 0;
     uint32_t sectors_per_block = ext3_block_size(ext3) / SECTOR_SIZE;
 
+    if(ext3_inode_is_extent(node))
+        return ext4_ext_count_sectors(ext3, node);
     for(int32_t i = 0; i < 12; i++) {
         if(node->i_block[i] != 0)
             blocks++;
@@ -676,6 +1028,8 @@ static int32_t ext3_free_indirect_tree(ext3_t* ext3, uint32_t blk, int32_t depth
 }
 
 static int32_t ext3_free_inode_data(ext3_t* ext3, EXT3_INODE* node) {
+    if(ext3_inode_is_extent(node))
+        return ext4_ext_free_all(ext3, node);
     for(int32_t i = 0; i < 12; i++) {
         if(node->i_block[i] == 0)
             continue;
@@ -771,9 +1125,28 @@ static inline uint32_t get_block_in_group(ext3_t* ext3, uint32_t block, uint32_t
     return block - ext3_group_start_block(ext3, index);
 }
 
+static void mark_gd_dirty(ext3_t* ext3, uint32_t index) {
+        if(ext3->dirty_gds != NULL && index < (uint32_t)ext3->group_num)
+                ext3->dirty_gds[index] = 1;
+}
+
+static void ext3_gd_set_csum(ext3_t* ext3, uint32_t index) {
+    if(!ext3->has_metadata_csum || index >= (uint32_t)ext3->group_num)
+        return;
+    EXT3_GD* gd = &ext3->gds[index];
+    uint8_t raw[sizeof(EXT3_GD)];
+    memset(raw, 0, sizeof(raw));
+    memcpy(raw, gd, ext3->desc_size);
+    raw[offsetof(EXT3_GD, bg_checksum)] = 0;
+    raw[offsetof(EXT3_GD, bg_checksum) + 1] = 0;
+    uint32_t crc = ext3_crc32c_le32(ext3->csum_seed, index);
+    crc = ext3_crc32c(crc, raw, ext3->desc_size);
+    gd->bg_checksum = (uint16_t)(crc & 0xFFFFu);
+}
+
 /*write back group descriptor block holding descriptor `index`*/
 static int32_t set_gd(ext3_t* ext3, uint32_t index) {
-    uint32_t gd_size = sizeof(EXT3_GD);
+    uint32_t gd_size = ext3->desc_size;
     uint32_t block_size = ext3_block_size(ext3);
     uint32_t gd_num = (block_size / gd_size);
     char buf[EXT3_MAX_BLOCK_SIZE];
@@ -785,7 +1158,11 @@ static int32_t set_gd(ext3_t* ext3, uint32_t index) {
     if(count > gd_num)
         count = gd_num;
     memset(buf, 0, block_size);
-    memcpy(buf, &ext3->gds[first], count * gd_size);
+    for(uint32_t j = 0; j < count; j++) {
+        if(ext3->has_metadata_csum)
+            ext3_gd_set_csum(ext3, first + j);
+        memcpy(buf + (j * gd_size), &ext3->gds[first + j], gd_size);
+    }
     return ext3_write_meta_blk(ext3, ext3_gdt_start_block(ext3) + blk_index, buf);
 }
 
@@ -796,6 +1173,8 @@ static int32_t ext3_write_super_block(ext3_t* ext3) {
     char buf[EXT3_MAX_BLOCK_SIZE];
     int32_t super_block = (block_size == EXT3_MIN_BLOCK_SIZE) ? 1 : 0;
 
+    if(ext3->has_metadata_csum)
+        ext3->super.s_checksum = ext3_super_csum(&ext3->super);
     if(ext3_read_blk(ext3, (uint32_t)super_block, buf) != 0)
         return -1;
     if(block_size == EXT3_MIN_BLOCK_SIZE)
@@ -805,9 +1184,41 @@ static int32_t ext3_write_super_block(ext3_t* ext3) {
     return ext3_write_meta_blk(ext3, (uint32_t)super_block, buf);
 }
 
-static void mark_gd_dirty(ext3_t* ext3, uint32_t index) {
-        if(ext3->dirty_gds != NULL && index < (uint32_t)ext3->group_num)
-                ext3->dirty_gds[index] = 1;
+/* flush a cached dirty bitmap block (if any) and update its ext4 checksum
+ * in the owning group descriptor */
+static int32_t ext3_flush_dirty_bitmap(ext3_t* ext3, int is_inode) {
+    char* buf = is_inode ? _cached_inode_bitmap : _cached_block_bitmap;
+    uint32_t blk = is_inode ? _cached_inode_bitmap_blk : _cached_block_bitmap_blk;
+    int32_t grp = is_inode ? _cached_inode_bitmap_grp : _cached_block_bitmap_grp;
+    uint8_t dirty = is_inode ? _cached_inode_bitmap_dirty : _cached_block_bitmap_dirty;
+    if(buf == NULL || blk == 0 || dirty == 0)
+        return 0;
+    if(ext3->has_metadata_csum && grp >= 0 && grp < ext3->group_num) {
+        uint32_t bytes = is_inode ? (ext3->super.s_inodes_per_group / 8) :
+            (ext3->super.s_blocks_per_group / 8);
+        if(bytes > ext3_block_size(ext3))
+            bytes = ext3_block_size(ext3);
+        uint32_t crc = ext3_crc32c(ext3->csum_seed, buf, bytes);
+        EXT3_GD* gd = &ext3->gds[grp];
+        if(is_inode) {
+            gd->bg_inode_bitmap_csum_lo = (uint16_t)(crc & 0xFFFFu);
+            if(ext3->desc_size >= 60)
+                gd->bg_inode_bitmap_csum_hi = (uint16_t)(crc >> 16);
+        }
+        else {
+            gd->bg_block_bitmap_csum_lo = (uint16_t)(crc & 0xFFFFu);
+            if(ext3->desc_size >= 58)
+                gd->bg_block_bitmap_csum_hi = (uint16_t)(crc >> 16);
+        }
+        mark_gd_dirty(ext3, (uint32_t)grp);
+    }
+    if(ext3_write_meta_blk(ext3, blk, buf) != 0)
+        return -1;
+    if(is_inode)
+        _cached_inode_bitmap_dirty = 0;
+    else
+        _cached_block_bitmap_dirty = 0;
+    return 0;
 }
 
 static int32_t ext3_flush_meta(ext3_t* ext3) {
@@ -817,21 +1228,10 @@ static int32_t ext3_flush_meta(ext3_t* ext3) {
                 _cached_indirect_dirty = 0;
         }
 
-        if(_cached_block_bitmap != NULL &&
-                        _cached_block_bitmap_blk != 0 &&
-                        _cached_block_bitmap_dirty != 0) {
-                if(ext3_write_meta_blk(ext3, _cached_block_bitmap_blk, _cached_block_bitmap) != 0)
-                        return -1;
-                _cached_block_bitmap_dirty = 0;
-        }
-
-        if(_cached_inode_bitmap != NULL &&
-                        _cached_inode_bitmap_blk != 0 &&
-                        _cached_inode_bitmap_dirty != 0) {
-                if(ext3_write_meta_blk(ext3, _cached_inode_bitmap_blk, _cached_inode_bitmap) != 0)
-                        return -1;
-                _cached_inode_bitmap_dirty = 0;
-        }
+        if(ext3_flush_dirty_bitmap(ext3, 0) != 0)
+                return -1;
+        if(ext3_flush_dirty_bitmap(ext3, 1) != 0)
+                return -1;
 
         if(ext3->dirty_gds != NULL) {
                 for(uint32_t i = 0; i < (uint32_t)ext3->group_num; i++) {
@@ -851,34 +1251,36 @@ static int32_t ext3_flush_meta(ext3_t* ext3) {
         return 0;
 }
 
-static char* ext3_get_block_bitmap(ext3_t* ext3, uint32_t blk) {
+static char* ext3_get_block_bitmap(ext3_t* ext3, uint32_t blk, int32_t group) {
         if(_cached_block_bitmap == NULL)
                 return NULL;
         if(_cached_block_bitmap_blk != blk) {
-                if(_cached_block_bitmap_blk != 0 && _cached_block_bitmap_dirty != 0) {
-                        if(ext3_write_meta_blk(ext3, _cached_block_bitmap_blk, _cached_block_bitmap) != 0)
-                                return NULL;
-                        _cached_block_bitmap_dirty = 0;
-                }
+                if(ext3_flush_dirty_bitmap(ext3, 0) != 0)
+                        return NULL;
                 if(ext3_read_blk(ext3, blk, _cached_block_bitmap) != 0)
                         return NULL;
                 _cached_block_bitmap_blk = blk;
+                _cached_block_bitmap_grp = group;
+        }
+        else if(group >= 0) {
+                _cached_block_bitmap_grp = group;
         }
         return _cached_block_bitmap;
 }
 
-static char* ext3_get_inode_bitmap(ext3_t* ext3, uint32_t blk) {
+static char* ext3_get_inode_bitmap(ext3_t* ext3, uint32_t blk, int32_t group) {
         if(_cached_inode_bitmap == NULL)
                 return NULL;
         if(_cached_inode_bitmap_blk != blk) {
-                if(_cached_inode_bitmap_blk != 0 && _cached_inode_bitmap_dirty != 0) {
-                        if(ext3_write_meta_blk(ext3, _cached_inode_bitmap_blk, _cached_inode_bitmap) != 0)
-                                return NULL;
-                        _cached_inode_bitmap_dirty = 0;
-                }
+                if(ext3_flush_dirty_bitmap(ext3, 1) != 0)
+                        return NULL;
                 if(ext3_read_blk(ext3, blk, _cached_inode_bitmap) != 0)
                         return NULL;
                 _cached_inode_bitmap_blk = blk;
+                _cached_inode_bitmap_grp = group;
+        }
+        else if(group >= 0) {
+                _cached_inode_bitmap_grp = group;
         }
         return _cached_inode_bitmap;
 }
@@ -901,52 +1303,70 @@ static uint32_t* ext3_get_cached_indirect_block(ext3_t* ext3, uint32_t blk) {
         return _cached_indirect_block;
 }
 
-static void inc_free_blocks(ext3_t* ext3, uint32_t block) {
-    int32_t index = get_gd_index_by_block(ext3, block);
-    ext3->gds[index].bg_free_blocks_count++;
-        mark_gd_dirty(ext3, (uint32_t)index);
+static void ext3_set_super_free_blocks(ext3_t* ext3, uint64_t n) {
+    ext3->super.s_free_blocks_count = (uint32_t)n;
+    ext3->super.s_free_blocks_hi = (uint32_t)(n >> 32);
+    ext3->dirty_super = 1;
+}
 
-    ext3->super.s_free_blocks_count++;
-        ext3->dirty_super = 1;
+static uint64_t ext3_super_free_blocks(const ext3_t* ext3) {
+    return (uint64_t)ext3->super.s_free_blocks_count |
+        ((uint64_t)ext3->super.s_free_blocks_hi << 32);
+}
+
+static void inc_free_blocks(ext3_t* ext3, uint32_t block) {
+    uint32_t index = get_gd_index_by_block(ext3, block);
+    ext3_gd_set_free_blocks(ext3, &ext3->gds[index],
+            ext3_gd_free_blocks(ext3, &ext3->gds[index]) + 1);
+    mark_gd_dirty(ext3, index);
+    ext3_set_super_free_blocks(ext3, ext3_super_free_blocks(ext3) + 1);
 }
 
 static void inc_free_inodes(ext3_t* ext3, uint32_t ino) {
     uint32_t index = get_gd_index_by_ino(ext3, ino);
-    ext3->gds[index].bg_free_inodes_count++;
-        mark_gd_dirty(ext3, index);
-
+    ext3_gd_set_free_inodes(ext3, &ext3->gds[index],
+            ext3_gd_free_inodes(ext3, &ext3->gds[index]) + 1);
+    mark_gd_dirty(ext3, index);
     ext3->super.s_free_inodes_count++;
-        ext3->dirty_super = 1;
+    ext3->dirty_super = 1;
 }
 
 static void dec_free_blocks(ext3_t* ext3, uint32_t block) {
     uint32_t index = get_gd_index_by_block(ext3, block);
-    ext3->gds[index].bg_free_blocks_count--;
-        mark_gd_dirty(ext3, index);
-
-    ext3->super.s_free_blocks_count--;
+    uint32_t fb = ext3_gd_free_blocks(ext3, &ext3->gds[index]);
+    if(fb > 0)
+        ext3_gd_set_free_blocks(ext3, &ext3->gds[index], fb - 1);
+    mark_gd_dirty(ext3, index);
+    uint64_t sfb = ext3_super_free_blocks(ext3);
+    if(sfb > 0)
+        ext3_set_super_free_blocks(ext3, sfb - 1);
+    else
         ext3->dirty_super = 1;
 }
 
 static void dec_free_inodes(ext3_t* ext3, uint32_t ino) {
     uint32_t index = get_gd_index_by_ino(ext3, ino);
-    ext3->gds[index].bg_free_inodes_count--;
-        mark_gd_dirty(ext3, index);
-
-    ext3->super.s_free_inodes_count--;
-        ext3->dirty_super = 1;
+    uint32_t fi = ext3_gd_free_inodes(ext3, &ext3->gds[index]);
+    if(fi > 0)
+        ext3_gd_set_free_inodes(ext3, &ext3->gds[index], fi - 1);
+    mark_gd_dirty(ext3, index);
+    if(ext3->super.s_free_inodes_count > 0)
+        ext3->super.s_free_inodes_count--;
+    ext3->dirty_super = 1;
 }
 
 static int32_t ext3_idealloc(ext3_t* ext3, uint32_t ino) {
-    if (ino > ext3->super.s_inodes_count)
+    if (ino == 0 || ino > ext3->super.s_inodes_count)
         return -1;
 
     // get inode bitmap block
     uint32_t index = get_gd_index_by_ino(ext3, ino);
     uint32_t ino_g = get_ino_in_group(ext3, ino, index);
-
-    uint32_t blk = ext3->gds[index].bg_inode_bitmap;
-        char* buf = ext3_get_inode_bitmap(ext3, blk);
+    uint64_t bm64 = ext3_gd_inode_bitmap(ext3, &ext3->gds[index]);
+    if(bm64 > 0x7FFFFFFFULL)
+        return -1;
+    uint32_t blk = (uint32_t)bm64;
+        char* buf = ext3_get_inode_bitmap(ext3, blk, (int32_t)index);
         if(buf == NULL)
         return -1;
 
@@ -975,9 +1395,13 @@ static int32_t ext3_bdealloc(ext3_t* ext3, uint32_t block) {
 
     uint32_t index = get_gd_index_by_block(ext3, block);
     uint32_t block_g = get_block_in_group(ext3, block, index);
-
-    uint32_t blk = ext3->gds[index].bg_block_bitmap;
-        char* buf = ext3_get_block_bitmap(ext3, blk);
+    if(index >= (uint32_t)ext3->group_num)
+        return -1;
+    uint64_t bm64 = ext3_gd_block_bitmap(ext3, &ext3->gds[index]);
+    if(bm64 > 0x7FFFFFFFULL)
+        return -1;
+    uint32_t blk = (uint32_t)bm64;
+        char* buf = ext3_get_block_bitmap(ext3, blk, (int32_t)index);
         if(buf == NULL)
         return -1;
 
@@ -998,64 +1422,711 @@ static int32_t ext3_bdealloc(ext3_t* ext3, uint32_t block) {
 }
 
 static uint32_t ext3_ialloc(ext3_t* ext3) {  //alloc a node, inode start with 1 not 0!!
-    uint32_t index = 0;
-    uint32_t i, blk = 0, ino = 0;
-    for (i=0; i < ext3->super.s_inodes_count; i++){
-        ino = i + 1;
-        if((i % ext3->super.s_inodes_per_group) == 0) {
-            index = get_gd_index_by_ino(ext3, ino);
-            blk = ext3->gds[index].bg_inode_bitmap;
-                        if(ext3_get_inode_bitmap(ext3, blk) == NULL)
-                return 0;
+    uint32_t inodes_per_group = ext3->super.s_inodes_per_group;
+    uint32_t block_size = ext3_block_size(ext3);
+    for(uint32_t index = 0; index < (uint32_t)ext3->group_num; index++) {
+        uint32_t base_ino = index * inodes_per_group;
+        if(base_ino >= ext3->super.s_inodes_count)
+            break;
+        uint64_t bm64 = ext3_gd_inode_bitmap(ext3, &ext3->gds[index]);
+        if(bm64 > 0x7FFFFFFFULL)
+            return 0;
+        char* buf = ext3_get_inode_bitmap(ext3, (uint32_t)bm64, (int32_t)index);
+        if(buf == NULL)
+            return 0;
+        /* lazy_itable_init leaves groups INODE_UNINIT: their inode bitmap was
+         * never written.  Materialize it (all free) before allocating. */
+        if((ext3->gds[index].bg_flags & EXT2_BG_INODE_UNINIT) != 0) {
+            uint32_t used_bytes = (inodes_per_group + 7) / 8;
+            if(used_bytes > block_size)
+                used_bytes = block_size;
+            memset(buf, 0, used_bytes);
+            if(used_bytes < block_size)
+                memset(buf + used_bytes, 0xFF, block_size - used_bytes);
+            if((inodes_per_group % 8) != 0 && used_bytes > 0)
+                buf[used_bytes - 1] |= (uint8_t)(0xFFu << (inodes_per_group % 8));
+            _cached_inode_bitmap_dirty = 1;
+            ext3->gds[index].bg_flags &= (uint16_t)~EXT2_BG_INODE_UNINIT;
+            mark_gd_dirty(ext3, index);
         }
-
-        uint32_t ino_g = get_ino_in_group(ext3, ino, index);
-                        char* buf = _cached_inode_bitmap;
-        if (tst_bit(buf, ino_g-1) == 0){
-            set_bit(buf, (int32_t)(ino_g - 1));
-                        _cached_inode_bitmap_dirty = 1;
-            // update free inode count in EXT3_SUPER and EXT3_GD
-            dec_free_inodes(ext3, ino);
-            return ino;
+        for(uint32_t bit = 0; bit < inodes_per_group; bit++) {
+            uint32_t ino = base_ino + bit + 1;
+            if(ino > ext3->super.s_inodes_count)
+                break;
+            if(tst_bit(buf, (int32_t)bit) == 0) {
+                set_bit(buf, (int32_t)bit);
+                _cached_inode_bitmap_dirty = 1;
+                /* keep bg_itable_unused covering the never-used inode tail
+                 * consistent with the bitmap: fsck treats allocated inodes
+                 * beyond that boundary as unused/corrupt */
+                uint32_t unused = (uint32_t)ext3->gds[index].bg_itable_unused |
+                    (ext3->has_64bit ? ((uint32_t)ext3->gds[index].bg_itable_unused_hi << 16) : 0);
+                uint32_t tail = inodes_per_group - (bit + 1);
+                if(unused > tail) {
+                    ext3->gds[index].bg_itable_unused = (uint16_t)(tail & 0xFFFFu);
+                    if(ext3->has_64bit)
+                        ext3->gds[index].bg_itable_unused_hi = (uint16_t)(tail >> 16);
+                    mark_gd_dirty(ext3, index);
+                }
+                dec_free_inodes(ext3, ino);
+                return ino;
+            }
         }
     }
     return 0;
 }
 
+static int ext3_group_has_super(const ext3_t* ext3, uint32_t group) {
+    if(group == 0)
+        return 1;
+    if((ext3->super.s_feature_compat & EXT4_FEATURE_COMPAT_SPARSE_SUPER2) != 0)
+        return group == ext3->super.s_backup_bgs[0] ||
+            group == ext3->super.s_backup_bgs[1];
+    if((ext3->super.s_feature_ro_compat & EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER) == 0)
+        return 1;
+    if(group == 1)
+        return 1;
+    uint32_t n = group;
+    while(n > 1 && (n % 3) == 0) n /= 3;
+    if(n == 1)
+        return 1;
+    n = group;
+    while(n > 1 && (n % 5) == 0) n /= 5;
+    if(n == 1)
+        return 1;
+    n = group;
+    while(n > 1 && (n % 7) == 0) n /= 7;
+    return n == 1;
+}
+
+static void ext3_bitmap_mark_range(char* buf, uint32_t bits,
+        uint64_t grp_start, uint64_t grp_end, uint64_t start, uint64_t count) {
+    if(count == 0)
+
+        return;
+    uint64_t end = start + count;
+    if(end < start)
+        end = UINT64_MAX;
+    if(end <= grp_start || start >= grp_end)
+        return;
+    if(start < grp_start)
+        start = grp_start;
+    if(end > grp_end)
+        end = grp_end;
+    for(uint64_t b = start; b < end; b++) {
+        uint64_t bit = b - grp_start;
+        if(bit < bits)
+            set_bit(buf, (int32_t)bit);
+    }
+}
+
+/* lazy block bitmap init: a BLOCK_UNINIT group's bitmap was never written by
+ * mke2fs, but bg_free_blocks_count is authoritative.  Materialize the bitmap
+ * by marking every metadata block that lives in this group (any group's
+ * block/inode bitmap + inode table under flex_bg, plus a backup super/GDT for
+ * sparse_super groups) and unused tail bits of a partial last group. */
+static int32_t ext3_init_block_bitmap(ext3_t* ext3, uint32_t group) {
+    if(group >= (uint32_t)ext3->group_num)
+        return -1;
+    if((ext3->gds[group].bg_flags & EXT2_BG_BLOCK_UNINIT) == 0)
+        return 0;
+    uint64_t bm64 = ext3_gd_block_bitmap(ext3, &ext3->gds[group]);
+    if(bm64 == 0 || bm64 > 0x7FFFFFFFULL)
+        return -1;
+    uint32_t bs = ext3_block_size(ext3);
+    char* buf = ext3_get_block_bitmap(ext3, (uint32_t)bm64, (int32_t)group);
+    if(buf == NULL)
+        return -1;
+    memset(buf, 0, bs);
+    uint32_t bits = bs * 8;
+    uint64_t grp_start = (uint64_t)ext3->super.s_first_data_block +
+        (uint64_t)group * ext3->super.s_blocks_per_group;
+    uint64_t grp_end = grp_start + ext3->super.s_blocks_per_group;
+    uint64_t total = ext3_blocks_count(ext3);
+    if(grp_end > total)
+        grp_end = total;
+    if(grp_end <= grp_start)
+        return -1;
+    uint64_t actual = grp_end - grp_start;
+    if(actual < bits) {
+        for(uint64_t b = actual; b < bits; b++)
+            set_bit(buf, (int32_t)b);
+    }
+
+    uint32_t inode_size = ext3_inode_size(ext3);
+    uint32_t it_blocks = (uint32_t)(((uint64_t)ext3->super.s_inodes_per_group *
+                inode_size + bs - 1) / bs);
+    for(uint32_t g = 0; g < (uint32_t)ext3->group_num; g++) {
+        EXT3_GD* gd = &ext3->gds[g];
+        uint64_t bb = ext3_gd_block_bitmap(ext3, gd);
+        uint64_t ib = ext3_gd_inode_bitmap(ext3, gd);
+        uint64_t it = ext3_gd_inode_table(ext3, gd);
+        ext3_bitmap_mark_range(buf, bits, grp_start, grp_end, bb, 1);
+        ext3_bitmap_mark_range(buf, bits, grp_start, grp_end, ib, 1);
+        ext3_bitmap_mark_range(buf, bits, grp_start, grp_end, it, it_blocks);
+    }
+    if(ext3_group_has_super(ext3, group)) {
+        uint32_t gdt_blocks = (uint32_t)(((uint64_t)ext3->group_num *
+                    ext3->desc_size + bs - 1) / bs);
+        uint32_t reserved = 0;
+        if((ext3->super.s_feature_compat & EXT2_FEATURE_COMPAT_RESIZE_INODE) != 0)
+            reserved = ext3->super.s_reserved_gdt_blocks;
+        ext3_bitmap_mark_range(buf, bits, grp_start, grp_end,
+                grp_start, 1 + (uint64_t)gdt_blocks + reserved);
+    }
+    _cached_block_bitmap_dirty = 1;
+    ext3->gds[group].bg_flags &= (uint16_t)~EXT2_BG_BLOCK_UNINIT;
+    mark_gd_dirty(ext3, group);
+    return 0;
+}
+
 static int32_t ext3_balloc(ext3_t* ext3) { //alloc a block
+    uint64_t total64 = ext3_blocks_count(ext3);
+    if(total64 > 0x7FFFFFFFULL)
+        total64 = 0x7FFFFFFFULL;
+    uint32_t total = (uint32_t)total64;
+    uint32_t first_data = ext3->super.s_first_data_block;
     uint32_t start = ext3->next_alloc_block;
-    if(start < ext3->super.s_first_data_block || start >= ext3->super.s_blocks_count)
-        start = ext3->super.s_first_data_block;
+    if(start < first_data || start >= total)
+        start = first_data;
 
     for(uint32_t pass = 0; pass < 2; pass++) {
-        uint32_t begin = (pass == 0) ? start : ext3->super.s_first_data_block;
-        uint32_t end = (pass == 0) ? ext3->super.s_blocks_count : start;
-
-        for(uint32_t block = begin; block < end; block++) {
-            /* resolve the group for EVERY block: the scan may start in
-             * the middle of a group (next_alloc_block continuation) and
-             * the bitmap cache may have been retargeted by a free/dealloc
-             * since the last call; relying on a group-boundary-only
-             * reload tested bits of the wrong group (out of the cached
-             * bitmap buffer) and double-allocated live blocks */
+        uint32_t begin = (pass == 0) ? start : first_data;
+        uint32_t end = (pass == 0) ? total : start;
+        uint32_t block = begin;
+        while(block < end) {
             uint32_t index = get_gd_index_by_block(ext3, block);
-            uint32_t blk = ext3->gds[index].bg_block_bitmap;
-            char* buf = ext3_get_block_bitmap(ext3, blk);
+            if(index >= (uint32_t)ext3->group_num)
+                break;
+            /* lazy block bitmap: materialize the group's metadata bits on
+             * first allocation so large files can use every group */
+            if((ext3->gds[index].bg_flags & EXT2_BG_BLOCK_UNINIT) != 0) {
+                if(ext3_init_block_bitmap(ext3, index) != 0)
+                    return 0;
+            }
+            uint64_t bm64 = ext3_gd_block_bitmap(ext3, &ext3->gds[index]);
+            if(bm64 > 0x7FFFFFFFULL)
+                return 0;
+            char* buf = ext3_get_block_bitmap(ext3, (uint32_t)bm64, (int32_t)index);
             if(buf == NULL)
                 return 0;
 
             uint32_t block_g = get_block_in_group(ext3, block, index);
+            if(block_g >= ext3->super.s_blocks_per_group) {
+                block++;
+                continue;
+            }
             if(tst_bit(buf, (int32_t)block_g) == 0) {
                 set_bit(buf, (int32_t)block_g);
                 _cached_block_bitmap_dirty = 1;
                 dec_free_blocks(ext3, block);
                 ext3->next_alloc_block = block + 1;
-                if(ext3->next_alloc_block >= ext3->super.s_blocks_count)
-                    ext3->next_alloc_block = ext3->super.s_first_data_block;
-                return block;
+                if(ext3->next_alloc_block >= total)
+                    ext3->next_alloc_block = first_data;
+                return (int32_t)block;
             }
+            block++;
         }
     }
+    return 0;
+}
+
+/* allocate a specific block when its group bitmap is already initialized;
+ * used to extend a physically contiguous run without leaking a rejected block */
+static int32_t ext3_balloc_at(ext3_t* ext3, uint32_t block) {
+    uint64_t total64 = ext3_blocks_count(ext3);
+    if(total64 > 0x7FFFFFFFULL)
+        total64 = 0x7FFFFFFFULL;
+    if(block < ext3->super.s_first_data_block || block >= (uint32_t)total64)
+        return 0;
+    uint32_t index = get_gd_index_by_block(ext3, block);
+    if(index >= (uint32_t)ext3->group_num)
+        return 0;
+    if((ext3->gds[index].bg_flags & EXT2_BG_BLOCK_UNINIT) != 0) {
+        if(ext3_init_block_bitmap(ext3, index) != 0)
+            return 0;
+    }
+    uint64_t bm64 = ext3_gd_block_bitmap(ext3, &ext3->gds[index]);
+    if(bm64 > 0x7FFFFFFFULL)
+        return 0;
+    char* buf = ext3_get_block_bitmap(ext3, (uint32_t)bm64, (int32_t)index);
+    if(buf == NULL)
+        return 0;
+    uint32_t block_g = get_block_in_group(ext3, block, index);
+    if(block_g >= ext3->super.s_blocks_per_group || tst_bit(buf, (int32_t)block_g) != 0)
+        return 0;
+    set_bit(buf, (int32_t)block_g);
+    _cached_block_bitmap_dirty = 1;
+    dec_free_blocks(ext3, block);
+    ext3->next_alloc_block = block + 1;
+    if(ext3->next_alloc_block >= (uint32_t)total64)
+        ext3->next_alloc_block = ext3->super.s_first_data_block;
+    return 1;
+}
+
+/* ---------- ext4 extent tree mutation ---------- */
+
+#define EXT4_EXT_MAX_DEPTH 5
+
+typedef struct {
+    int height;
+    uint64_t blk[EXT4_EXT_MAX_DEPTH];
+    char* buf[EXT4_EXT_MAX_DEPTH];
+    char* leaf;
+    EXT4_EXT_HEADER* leaf_hdr;
+} ext4_ext_path_t;
+
+static void ext4_ext_path_free(ext4_ext_path_t* p) {
+    for(int i = 0; i < EXT4_EXT_MAX_DEPTH; i++) {
+        free(p->buf[i]);
+        p->buf[i] = NULL;
+    }
+}
+
+static int32_t ext4_ext_write_block(ext3_t* ext3, uint32_t ino, const EXT3_INODE* node,
+        uint32_t blk, char* buf) {
+    if(ext3->has_metadata_csum) {
+        uint32_t bs = ext3_block_size(ext3);
+        uint32_t crc = ext3_inode_meta_seed(ext3, ino, node->i_generation);
+        crc = ext3_crc32c(crc, buf, bs - 4);
+        ext3_put_le32((uint8_t*)buf + (bs - 4), crc);
+    }
+    return ext3_write_meta_blk(ext3, blk, buf);
+}
+
+static int32_t ext4_ext_alloc_meta_block(ext3_t* ext3, EXT3_INODE* node, uint32_t* out) {
+    int32_t blk = ext3_balloc(ext3);
+    if(blk <= 0)
+        return -1;
+    *out = (uint32_t)blk;
+    node->i_blocks += ext3_block_size(ext3) / SECTOR_SIZE;
+    return 0;
+}
+
+static int32_t ext4_ext_path_find(ext3_t* ext3, const EXT3_INODE* node, uint32_t lbk,
+        ext4_ext_path_t* p) {
+    memset(p, 0, sizeof(*p));
+    if(!ext3_inode_is_extent(node))
+        return -1;
+    const EXT4_EXT_HEADER* root = (const EXT4_EXT_HEADER*)node->i_block;
+    if(root->eh_magic != EXT4_EXT_MAGIC || root->eh_depth > EXT4_EXT_MAX_DEPTH ||
+            root->eh_entries > root->eh_max || root->eh_max > EXT4_EXT_ROOT_INODE_MAX)
+        return -1;
+    p->height = root->eh_depth;
+    const char* base = (const char*)node->i_block;
+    uint32_t cap = EXT4_EXT_ROOT_INODE_MAX;
+    uint32_t bs = ext3_block_size(ext3);
+    for(int i = 0; i < p->height; i++) {
+        const EXT4_EXT_HEADER* h = (const EXT4_EXT_HEADER*)base;
+        if(h->eh_magic != EXT4_EXT_MAGIC || h->eh_depth != (uint16_t)(p->height - i) ||
+                h->eh_entries > h->eh_max || h->eh_max > cap || h->eh_entries == 0)
+            goto fail;
+        const EXT4_EXTENT_IDX* ix = (const EXT4_EXTENT_IDX*)(base + sizeof(EXT4_EXT_HEADER));
+        int pick = -1;
+        for(uint32_t j = 0; j < h->eh_entries; j++) {
+            if(ix[j].ei_block <= lbk)
+                pick = (int)j;
+            else
+                break;
+        }
+        if(pick < 0)
+            pick = 0;
+        uint64_t child = ((uint64_t)ix[pick].ei_leaf_hi << 32) | ix[pick].ei_leaf;
+        if(child == 0 || child > 0x7FFFFFFFULL)
+            goto fail;
+        p->blk[i] = child;
+        p->buf[i] = (char*)malloc(bs);
+        if(p->buf[i] == NULL)
+            goto fail;
+        if(ext3_read_blk(ext3, (uint32_t)child, p->buf[i]) != 0)
+            goto fail;
+        base = p->buf[i];
+        cap = ext4_ext_block_max(ext3);
+    }
+    p->leaf = (char*)base;
+    p->leaf_hdr = (EXT4_EXT_HEADER*)base;
+    if(p->leaf_hdr->eh_magic != EXT4_EXT_MAGIC || p->leaf_hdr->eh_depth != 0 ||
+            p->leaf_hdr->eh_entries > p->leaf_hdr->eh_max || p->leaf_hdr->eh_max > cap)
+        goto fail;
+    return 0;
+fail:
+    ext4_ext_path_free(p);
+    return -1;
+}
+
+static int32_t ext4_ext_path_write_leaf(ext3_t* ext3, uint32_t ino, const EXT3_INODE* node,
+        ext4_ext_path_t* p) {
+    if(p->height == 0)
+        return 0;
+    return ext4_ext_write_block(ext3, ino, node, (uint32_t)p->blk[p->height - 1], p->leaf);
+}
+
+/* propagate a newly split child (sep_key -> new_blk) up the path */
+static int32_t ext4_ext_insert_index_up(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+        ext4_ext_path_t* p, int child_level, uint32_t sep_key, uint32_t new_blk) {
+    uint32_t bs = ext3_block_size(ext3);
+    uint32_t bmax = ext4_ext_block_max(ext3);
+    for(;;) {
+        if(child_level == 0) {
+            EXT4_EXT_HEADER* rh = (EXT4_EXT_HEADER*)node->i_block;
+            EXT4_EXTENT_IDX* rix = (EXT4_EXTENT_IDX*)((char*)node->i_block + sizeof(EXT4_EXT_HEADER));
+            uint32_t entries = rh->eh_entries;
+            uint32_t pos = 0;
+            while(pos < entries && rix[pos].ei_block <= sep_key)
+                pos++;
+            if(entries < rh->eh_max) {
+                memmove(&rix[pos + 1], &rix[pos], (entries - pos) * sizeof(EXT4_EXTENT_IDX));
+                rix[pos].ei_block = sep_key;
+                rix[pos].ei_leaf = new_blk;
+                rix[pos].ei_leaf_hi = 0;
+                rix[pos].ei_unused = 0;
+                rh->eh_entries = (uint16_t)(entries + 1);
+                return 0;
+            }
+            /* root index array is full: grow a new level */
+            uint16_t old_depth = rh->eh_depth;
+            uint32_t nb = 0;
+            if(ext4_ext_alloc_meta_block(ext3, node, &nb) != 0)
+                return -1;
+            char* nbuf = (char*)malloc(bs);
+            if(nbuf == NULL) {
+                ext3_bdealloc(ext3, nb);
+                return -1;
+            }
+            memset(nbuf, 0, bs);
+            EXT4_EXT_HEADER* nh = (EXT4_EXT_HEADER*)nbuf;
+            nh->eh_magic = EXT4_EXT_MAGIC;
+            nh->eh_max = (uint16_t)bmax;
+            nh->eh_depth = old_depth;
+            nh->eh_generation = 0;
+            EXT4_EXTENT_IDX* nix = (EXT4_EXTENT_IDX*)(nbuf + sizeof(EXT4_EXT_HEADER));
+            uint32_t k = 0;
+            for(uint32_t i = 0; i < entries; i++) {
+                if(k == pos) {
+                    nix[k].ei_block = sep_key;
+                    nix[k].ei_leaf = new_blk;
+                    nix[k].ei_leaf_hi = 0;
+                    nix[k].ei_unused = 0;
+                    k++;
+                }
+                nix[k++] = rix[i];
+            }
+            if(k == pos) {
+                nix[k].ei_block = sep_key;
+                nix[k].ei_leaf = new_blk;
+                nix[k].ei_leaf_hi = 0;
+                nix[k].ei_unused = 0;
+                k++;
+            }
+            nh->eh_entries = (uint16_t)k;
+            uint32_t first_key = nix[0].ei_block;
+            int32_t rc = ext4_ext_write_block(ext3, ino, node, nb, nbuf);
+            free(nbuf);
+            if(rc != 0) {
+                ext3_bdealloc(ext3, nb);
+                return -1;
+            }
+            memset(node->i_block, 0, sizeof(node->i_block));
+            rh = (EXT4_EXT_HEADER*)node->i_block;
+            rh->eh_magic = EXT4_EXT_MAGIC;
+            rh->eh_entries = 1;
+            rh->eh_max = EXT4_EXT_ROOT_INODE_MAX;
+            rh->eh_depth = (uint16_t)(old_depth + 1);
+            rh->eh_generation = 0;
+            rix = (EXT4_EXTENT_IDX*)((char*)node->i_block + sizeof(EXT4_EXT_HEADER));
+            rix[0].ei_block = first_key;
+            rix[0].ei_leaf = nb;
+            rix[0].ei_leaf_hi = 0;
+            rix[0].ei_unused = 0;
+            return 0;
+        }
+        int pi = child_level - 1;
+        char* pbase = p->buf[pi];
+        EXT4_EXT_HEADER* ph = (EXT4_EXT_HEADER*)pbase;
+        EXT4_EXTENT_IDX* pix = (EXT4_EXTENT_IDX*)(pbase + sizeof(EXT4_EXT_HEADER));
+        uint32_t entries = ph->eh_entries;
+        uint32_t pos = 0;
+        while(pos < entries && pix[pos].ei_block <= sep_key)
+            pos++;
+        if(entries < ph->eh_max) {
+            memmove(&pix[pos + 1], &pix[pos], (entries - pos) * sizeof(EXT4_EXTENT_IDX));
+            pix[pos].ei_block = sep_key;
+            pix[pos].ei_leaf = new_blk;
+            pix[pos].ei_leaf_hi = 0;
+            pix[pos].ei_unused = 0;
+            ph->eh_entries = (uint16_t)(entries + 1);
+            return ext4_ext_write_block(ext3, ino, node, (uint32_t)p->blk[pi], pbase);
+        }
+        /* split index node */
+        char tmp[EXT3_MAX_BLOCK_SIZE + 32];
+        EXT4_EXTENT_IDX* tix = (EXT4_EXTENT_IDX*)(tmp + sizeof(EXT4_EXT_HEADER));
+        uint32_t k = 0;
+        for(uint32_t i = 0; i < entries; i++) {
+            if(k == pos) {
+                tix[k].ei_block = sep_key;
+                tix[k].ei_leaf = new_blk;
+                tix[k].ei_leaf_hi = 0;
+                tix[k].ei_unused = 0;
+                k++;
+            }
+            tix[k++] = pix[i];
+        }
+        if(k == pos) {
+            tix[k].ei_block = sep_key;
+            tix[k].ei_leaf = new_blk;
+            tix[k].ei_leaf_hi = 0;
+            tix[k].ei_unused = 0;
+            k++;
+        }
+        uint32_t total = k;
+        uint32_t mid = total / 2;
+        uint32_t nb = 0;
+        if(ext4_ext_alloc_meta_block(ext3, node, &nb) != 0)
+            return -1;
+        char* nbuf = (char*)malloc(bs);
+        if(nbuf == NULL) {
+            ext3_bdealloc(ext3, nb);
+            return -1;
+        }
+        memset(nbuf, 0, bs);
+        EXT4_EXT_HEADER* nh = (EXT4_EXT_HEADER*)nbuf;
+        nh->eh_magic = EXT4_EXT_MAGIC;
+        nh->eh_entries = (uint16_t)(total - mid);
+        nh->eh_max = (uint16_t)bmax;
+        nh->eh_depth = ph->eh_depth;
+        nh->eh_generation = 0;
+        EXT4_EXTENT_IDX* nix = (EXT4_EXTENT_IDX*)(nbuf + sizeof(EXT4_EXT_HEADER));
+        memcpy(nix, &tix[mid], (total - mid) * sizeof(EXT4_EXTENT_IDX));
+        memcpy(pix, tix, mid * sizeof(EXT4_EXTENT_IDX));
+        ph->eh_entries = (uint16_t)mid;
+        uint32_t next_sep = nix[0].ei_block;
+        int32_t rc = ext4_ext_write_block(ext3, ino, node, (uint32_t)p->blk[pi], pbase);
+        if(rc == 0)
+            rc = ext4_ext_write_block(ext3, ino, node, nb, nbuf);
+        free(nbuf);
+        if(rc != 0) {
+            ext3_bdealloc(ext3, nb);
+            return -1;
+        }
+        sep_key = next_sep;
+        new_blk = nb;
+        child_level = pi;
+    }
+}
+
+static int32_t ext4_ext_insert_extent(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+        uint32_t lbk, uint32_t phys, uint32_t len) {
+    uint32_t bs = ext3_block_size(ext3);
+    uint32_t bmax = ext4_ext_block_max(ext3);
+    ext4_ext_path_t p;
+    if(ext4_ext_path_find(ext3, node, lbk, &p) != 0)
+        return -1;
+    EXT4_EXT_HEADER* lh = p.leaf_hdr;
+    EXT4_EXTENT* ex = (EXT4_EXTENT*)(p.leaf + sizeof(EXT4_EXT_HEADER));
+    uint32_t entries = lh->eh_entries;
+    for(uint32_t i = 0; i < entries; i++) {
+        uint32_t eb = ex[i].ee_block;
+        uint32_t el = ext3_extent_actual_len(ex[i].ee_len);
+        if((uint64_t)lbk < (uint64_t)eb + el && (uint64_t)eb < (uint64_t)lbk + len) {
+            ext4_ext_path_free(&p);
+            return -1;
+        }
+    }
+    uint32_t pos = 0;
+    while(pos < entries && ex[pos].ee_block < lbk)
+        pos++;
+    if(pos > 0 && !ext3_extent_uninit(&ex[pos - 1])) {
+        EXT4_EXTENT* pe = &ex[pos - 1];
+        uint32_t plen = ext3_extent_actual_len(pe->ee_len);
+        uint64_t pphys = ((uint64_t)pe->ee_start_hi << 32) | pe->ee_start;
+        if((uint64_t)pe->ee_block + plen == lbk && pphys + plen == phys &&
+                plen + len <= EXT4_EXT_INIT_MAX_LEN) {
+            pe->ee_len = (uint16_t)(plen + len);
+            int32_t rc = ext4_ext_path_write_leaf(ext3, ino, node, &p);
+            ext4_ext_path_free(&p);
+            return rc;
+        }
+    }
+    EXT4_EXTENT ne;
+    ne.ee_block = lbk;
+    ne.ee_len = (uint16_t)len;
+    ne.ee_start_hi = (uint16_t)((uint64_t)phys >> 32);
+    ne.ee_start = (uint32_t)phys;
+    if(entries < lh->eh_max) {
+        memmove(&ex[pos + 1], &ex[pos], (entries - pos) * sizeof(EXT4_EXTENT));
+        ex[pos] = ne;
+        lh->eh_entries = (uint16_t)(entries + 1);
+        int32_t rc = ext4_ext_path_write_leaf(ext3, ino, node, &p);
+        ext4_ext_path_free(&p);
+        return rc;
+    }
+    if(p.height == 0) {
+        /* inode root full: move all extents into a new leaf block */
+        uint32_t nb = 0;
+        if(ext4_ext_alloc_meta_block(ext3, node, &nb) != 0) {
+            ext4_ext_path_free(&p);
+            return -1;
+        }
+        char* nbuf = (char*)malloc(bs);
+        if(nbuf == NULL) {
+            ext3_bdealloc(ext3, nb);
+            ext4_ext_path_free(&p);
+            return -1;
+        }
+        memset(nbuf, 0, bs);
+        EXT4_EXT_HEADER* nh = (EXT4_EXT_HEADER*)nbuf;
+        nh->eh_magic = EXT4_EXT_MAGIC;
+        nh->eh_entries = (uint16_t)(entries + 1);
+        nh->eh_max = (uint16_t)bmax;
+        nh->eh_depth = 0;
+        nh->eh_generation = 0;
+        EXT4_EXTENT* nex = (EXT4_EXTENT*)(nbuf + sizeof(EXT4_EXT_HEADER));
+        uint32_t k = 0;
+        for(uint32_t i = 0; i < entries; i++) {
+            if(k == pos)
+                nex[k++] = ne;
+            nex[k++] = ex[i];
+        }
+        if(k == pos)
+            nex[k++] = ne;
+        uint32_t first_key = nex[0].ee_block;
+        int32_t rc = ext4_ext_write_block(ext3, ino, node, nb, nbuf);
+        free(nbuf);
+        if(rc != 0) {
+            ext3_bdealloc(ext3, nb);
+            ext4_ext_path_free(&p);
+            return -1;
+        }
+        memset(node->i_block, 0, sizeof(node->i_block));
+        EXT4_EXT_HEADER* rh = (EXT4_EXT_HEADER*)node->i_block;
+        rh->eh_magic = EXT4_EXT_MAGIC;
+        rh->eh_entries = 1;
+        rh->eh_max = EXT4_EXT_ROOT_INODE_MAX;
+        rh->eh_depth = 1;
+        rh->eh_generation = 0;
+        EXT4_EXTENT_IDX* rix = (EXT4_EXTENT_IDX*)((char*)node->i_block + sizeof(EXT4_EXT_HEADER));
+        rix[0].ei_block = first_key;
+        rix[0].ei_leaf = nb;
+        rix[0].ei_leaf_hi = 0;
+        rix[0].ei_unused = 0;
+        ext4_ext_path_free(&p);
+        return 0;
+    }
+    /* external leaf full: split it */
+    char tmp[EXT3_MAX_BLOCK_SIZE + 32];
+    EXT4_EXTENT* tex = (EXT4_EXTENT*)(tmp + sizeof(EXT4_EXT_HEADER));
+    uint32_t k = 0;
+    for(uint32_t i = 0; i < entries; i++) {
+        if(k == pos)
+            tex[k++] = ne;
+        tex[k++] = ex[i];
+    }
+    if(k == pos)
+        tex[k++] = ne;
+    uint32_t total = k;
+    uint32_t mid = total / 2;
+    uint32_t nb = 0;
+    if(ext4_ext_alloc_meta_block(ext3, node, &nb) != 0) {
+        ext4_ext_path_free(&p);
+        return -1;
+    }
+    char* nbuf = (char*)malloc(bs);
+    if(nbuf == NULL) {
+        ext3_bdealloc(ext3, nb);
+        ext4_ext_path_free(&p);
+        return -1;
+    }
+    memset(nbuf, 0, bs);
+    EXT4_EXT_HEADER* nh = (EXT4_EXT_HEADER*)nbuf;
+    nh->eh_magic = EXT4_EXT_MAGIC;
+    nh->eh_entries = (uint16_t)(total - mid);
+    nh->eh_max = (uint16_t)bmax;
+    nh->eh_depth = 0;
+    nh->eh_generation = 0;
+    EXT4_EXTENT* nex = (EXT4_EXTENT*)(nbuf + sizeof(EXT4_EXT_HEADER));
+    memcpy(nex, &tex[mid], (total - mid) * sizeof(EXT4_EXTENT));
+    memcpy(ex, tex, mid * sizeof(EXT4_EXTENT));
+    lh->eh_entries = (uint16_t)mid;
+    uint32_t sep_key = nex[0].ee_block;
+    int32_t rc = ext4_ext_write_block(ext3, ino, node, (uint32_t)p.blk[p.height - 1], p.leaf);
+    if(rc == 0)
+        rc = ext4_ext_write_block(ext3, ino, node, nb, nbuf);
+    free(nbuf);
+    if(rc != 0) {
+        ext3_bdealloc(ext3, nb);
+        ext4_ext_path_free(&p);
+        return -1;
+    }
+    rc = ext4_ext_insert_index_up(ext3, ino, node, &p, p.height - 1, sep_key, nb);
+    ext4_ext_path_free(&p);
+    return rc;
+}
+
+static int32_t ext4_ext_write_run(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+        int32_t lbk, int32_t max_blocks, int32_t* first_blk) {
+    if(lbk < 0 || max_blocks <= 0)
+        return -1;
+    uint64_t phys = 0;
+    uint32_t avail = 0;
+    int uninit = 0;
+    if(ext4_ext_lookup(ext3, node, (uint32_t)lbk, &phys, &avail, &uninit) != 0)
+        return -1;
+    if(avail > 0) {
+        /* writing into an unwritten (preallocated) extent is not supported:
+         * fail instead of overwriting blocks that must read back as zeroes */
+        if(uninit || phys > 0x7FFFFFFFULL)
+            return -1;
+        uint32_t run = avail;
+        if(run > (uint32_t)max_blocks)
+            run = (uint32_t)max_blocks;
+        *first_blk = (int32_t)phys;
+        return (int32_t)run;
+    }
+    uint32_t maxlen = (uint32_t)max_blocks;
+    if(maxlen > EXT4_EXT_INIT_MAX_LEN)
+        maxlen = EXT4_EXT_INIT_MAX_LEN;
+    int32_t first = ext3_balloc(ext3);
+    if(first <= 0)
+        return -1;
+    uint32_t count = 1;
+    while(count < maxlen) {
+        uint32_t next = (uint32_t)first + count;
+        if(next > 0x7FFFFFFFULL || ext3_balloc_at(ext3, next) == 0)
+            break;
+        count++;
+    }
+    if(ext4_ext_insert_extent(ext3, ino, node, (uint32_t)lbk, (uint32_t)first, count) != 0) {
+        for(uint32_t i = 0; i < count; i++)
+            ext3_bdealloc(ext3, (uint32_t)first + i);
+        return -1;
+    }
+    node->i_blocks += count * (ext3_block_size(ext3) / SECTOR_SIZE);
+    *first_blk = first;
+    return (int32_t)count;
+}
+
+static int32_t ext4_ext_ensure_block(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+        int32_t lbk, int32_t* blk, int32_t* is_new) {
+    if(is_new != NULL)
+        *is_new = 0;
+    uint64_t phys = 0;
+    uint32_t avail = 0;
+    int uninit = 0;
+    if(ext4_ext_lookup(ext3, node, (uint32_t)lbk, &phys, &avail, &uninit) != 0)
+        return -1;
+    if(avail > 0) {
+        if(uninit || phys > 0x7FFFFFFFULL)
+            return -1;
+        *blk = (int32_t)phys;
+        return 0;
+    }
+    int32_t first = 0;
+    int32_t run = ext4_ext_write_run(ext3, ino, node, lbk, 1, &first);
+    if(run <= 0)
+        return -1;
+    *blk = first;
+    if(is_new != NULL)
+        *is_new = 1;
     return 0;
 }
 
@@ -1063,10 +2134,34 @@ static int32_t need_len(int32_t len) {
     return 4 * ((8 + len + 3) / 4);
 }
 
-static int32_t write_child(ext3_t* ext3, EXT3_INODE* pip, uint32_t ino, const char *name, int32_t ftype) {
+static uint32_t ext3_dir_usable(const ext3_t* ext3) {
+    return ext3_block_size(ext3) -
+        (ext3->has_metadata_csum ? EXT4_DIRENT_TAIL_LEN : 0);
+}
+
+static int32_t ext3_write_dir_block(ext3_t* ext3, uint32_t dir_ino,
+        const EXT3_INODE* dir_node, uint32_t blk, char* buf) {
+    uint32_t block_size = ext3_block_size(ext3);
+    if(ext3->has_metadata_csum) {
+        uint32_t tail = block_size - EXT4_DIRENT_TAIL_LEN;
+        EXT3_DIR_T* dp = (EXT3_DIR_T*)(buf + tail);
+        dp->inode = 0;
+        dp->rec_len = EXT4_DIRENT_TAIL_LEN;
+        dp->name_len = 0;
+        dp->file_type = EXT4_DIRENT_TAIL_FT;
+        uint32_t crc = ext3_inode_meta_seed(ext3, dir_ino, dir_node->i_generation);
+        crc = ext3_crc32c(crc, buf, tail);
+        ext3_put_le32((uint8_t*)buf + tail + 8, crc);
+    }
+    return ext3_write_meta_blk(ext3, blk, buf);
+}
+
+static int32_t write_child(ext3_t* ext3, uint32_t dir_ino, EXT3_INODE* pip,
+        uint32_t ino, const char *name, int32_t ftype) {
     int32_t nlen, ideal_len, remain, blk;
     uint32_t now = ext3_now();
     uint32_t block_size = ext3_block_size(ext3);
+    uint32_t usable = ext3_dir_usable(ext3);
     uint32_t name_len = strlen(name);
     uint32_t blocks = ext3_dir_block_count(ext3, pip);
     char buf[EXT3_MAX_BLOCK_SIZE];
@@ -1076,12 +2171,12 @@ static int32_t write_child(ext3_t* ext3, EXT3_INODE* pip, uint32_t ino, const ch
     nlen = need_len((int32_t)name_len);
     for(uint32_t lbk = 0; ; lbk++) {
         if(lbk >= blocks) {
-            if(ext3_ensure_data_block(ext3, pip, (int32_t)lbk, &blk, NULL) != 0)
+            if(ext3_ensure_data_block(ext3, dir_ino, pip, (int32_t)lbk, &blk, NULL) != 0)
                 return -1;
             memset(buf, 0, block_size);
             dp = (EXT3_DIR_T *)buf;
             dp->inode = ino;
-            dp->rec_len = (uint16_t)block_size;
+            dp->rec_len = (uint16_t)usable;
             dp->name_len = (uint8_t)name_len;
             dp->file_type = (uint8_t)ftype;
             strcpy(dp->name, name);
@@ -1090,7 +2185,7 @@ static int32_t write_child(ext3_t* ext3, EXT3_INODE* pip, uint32_t ino, const ch
             pip->i_mtime = now;
             pip->i_ctime = now;
             /* directory blocks are metadata: journaled */
-            return ext3_write_meta_blk(ext3, (uint32_t)blk, buf);
+            return ext3_write_dir_block(ext3, dir_ino, pip, (uint32_t)blk, buf);
         }
 
         if(ext3_get_data_block(ext3, pip, (int32_t)lbk, &blk) != 0 || blk == 0)
@@ -1101,13 +2196,13 @@ static int32_t write_child(ext3_t* ext3, EXT3_INODE* pip, uint32_t ino, const ch
         dp = (EXT3_DIR_T *)cp;
         if(dp->inode == 0) {
             dp->inode = ino;
-            dp->rec_len = (uint16_t)block_size;
+            dp->rec_len = (uint16_t)usable;
             dp->name_len = (uint8_t)name_len;
             dp->file_type = (uint8_t)ftype;
             strcpy(dp->name, name);
             pip->i_mtime = now;
             pip->i_ctime = now;
-            return ext3_write_meta_blk(ext3, (uint32_t)blk, buf);
+            return ext3_write_dir_block(ext3, dir_ino, pip, (uint32_t)blk, buf);
         }
 
         //(4) get last entry in block
@@ -1115,14 +2210,14 @@ static int32_t write_child(ext3_t* ext3, EXT3_INODE* pip, uint32_t ino, const ch
         //sd write) can leave rec_len==0 in the middle of the block, which
         //would spin this walk forever. Stop at the corrupted entry and
         //self-heal by extending it to cover the rest of the block.
-        while((cp + dp->rec_len) < (buf + block_size)) {
+        while((cp + dp->rec_len) < (buf + usable)) {
             if(dp->rec_len == 0 || dp->rec_len < need_len(dp->name_len))
                 break;
             cp += dp->rec_len;
             dp = (EXT3_DIR_T *)cp;
         }
-        if(dp->rec_len == 0 || dp->rec_len < need_len(dp->name_len) || (cp + dp->rec_len) > (buf + block_size))
-            dp->rec_len = (uint16_t)((buf + block_size) - cp);
+        if(dp->rec_len == 0 || dp->rec_len < need_len(dp->name_len) || (cp + dp->rec_len) > (buf + usable))
+            dp->rec_len = (uint16_t)((buf + usable) - cp);
         if(dp->inode == 0) {
             /* deleted/hole entry at the tail: reuse it in place. Splitting
              * it like a live entry would carve off need_len(0)==8 bytes,
@@ -1135,7 +2230,7 @@ static int32_t write_child(ext3_t* ext3, EXT3_INODE* pip, uint32_t ino, const ch
                 strcpy(dp->name, name);
                 pip->i_mtime = now;
                 pip->i_ctime = now;
-                return ext3_write_meta_blk(ext3, (uint32_t)blk, buf);
+                return ext3_write_dir_block(ext3, dir_ino, pip, (uint32_t)blk, buf);
             }
         }
         else {
@@ -1152,18 +2247,19 @@ static int32_t write_child(ext3_t* ext3, EXT3_INODE* pip, uint32_t ino, const ch
                 strcpy(dp->name, name);
                 pip->i_mtime = now;
                 pip->i_ctime = now;
-                return ext3_write_meta_blk(ext3, (uint32_t)blk, buf);
+                return ext3_write_dir_block(ext3, dir_ino, pip, (uint32_t)blk, buf);
             }
         }
     }
     return -1;
 }
 
-static int32_t ext3_rm_child(ext3_t* ext3, EXT3_INODE *ip, const char *name) {
+static int32_t ext3_rm_child(ext3_t* ext3, uint32_t dir_ino, EXT3_INODE *ip, const char *name) {
     int32_t rec_len, found, first_len, blk;
     char *cp = NULL, *precp = NULL;
     EXT3_DIR_T *dp = NULL;
     uint32_t block_size = ext3_block_size(ext3);
+    uint32_t usable = ext3_dir_usable(ext3);
     uint32_t blocks = ext3_dir_block_count(ext3, ip);
     char buf[EXT3_MAX_BLOCK_SIZE];
 
@@ -1177,26 +2273,26 @@ static int32_t ext3_rm_child(ext3_t* ext3, EXT3_INODE *ip, const char *name) {
             return -1;
         cp = buf;
         precp = NULL;
-        while(cp < (buf + block_size)) {
+        while(cp < (buf + usable)) {
             dp = (EXT3_DIR_T *)cp;
             if(dp->name_len == 0 || dp->rec_len < 12 || dp->rec_len < need_len(dp->name_len) ||
-                    (cp + dp->rec_len) > (buf + block_size))
+                    (cp + dp->rec_len) > (buf + usable))
                 break;
             if(found == 0 && dp->inode != 0 && ext3_dirent_name_equals(dp, name)) {
                 //(2).1. if (first and only entry in a data block){
-                if(dp->rec_len == block_size){
+                if(dp->rec_len == usable){
                     dp->inode = 0;
                     ip->i_mtime = ext3_now();
                     ip->i_ctime = ip->i_mtime;
-                    return ext3_write_meta_blk(ext3, (uint32_t)blk, buf);
+                    return ext3_write_dir_block(ext3, dir_ino, ip, (uint32_t)blk, buf);
                 }
                 //(2).2. else if LAST entry in block
-                else if(precp != NULL && (cp + dp->rec_len) == (buf + block_size)){
+                else if(precp != NULL && (cp + dp->rec_len) == (buf + usable)){
                     dp = (EXT3_DIR_T *)precp;
-                    dp->rec_len = (uint16_t)(block_size - (precp - buf));
+                    dp->rec_len = (uint16_t)(usable - (precp - buf));
                     ip->i_mtime = ext3_now();
                     ip->i_ctime = ip->i_mtime;
-                    return ext3_write_meta_blk(ext3, (uint32_t)blk, buf);
+                    return ext3_write_dir_block(ext3, dir_ino, ip, (uint32_t)blk, buf);
                 }
                 //(2).3. else: entry is first but not the only entry or in the middle of a block:
                 else{
@@ -1215,15 +2311,15 @@ static int32_t ext3_rm_child(ext3_t* ext3, EXT3_INODE *ip, const char *name) {
             char cpbuf[EXT3_MAX_BLOCK_SIZE];
             memset(cpbuf, 0, block_size);
             memcpy(cpbuf, buf, first_len);
-            memcpy(cpbuf + first_len, buf + first_len + rec_len, block_size - (first_len + rec_len));
-            /* After the shift the entries tile exactly [0, block_size -
+            memcpy(cpbuf + first_len, buf + first_len + rec_len, usable - (first_len + rec_len));
+            /* After the shift the entries tile exactly [0, usable -
              * rec_len): extend the LAST one over the freed tail. Walking
              * with "cp + rec_len < block end" here stepped PAST the moved
              * last entry into the zeroed tail and minted a phantom inode-0
              * entry there, which write_child then mistook for a full block
              * (needlessly growing the directory) and later split into an
              * illegal 8-byte entry. */
-            char* used_end = cpbuf + block_size - rec_len;
+            char* used_end = cpbuf + usable - rec_len;
             cp = cpbuf;
             while(cp < used_end) {
                 dp = (EXT3_DIR_T *)cp;
@@ -1232,10 +2328,10 @@ static int32_t ext3_rm_child(ext3_t* ext3, EXT3_INODE *ip, const char *name) {
                     break;
                 cp += dp->rec_len;
             }
-            ((EXT3_DIR_T *)cp)->rec_len = (uint16_t)(block_size - (cp - cpbuf));
+            ((EXT3_DIR_T *)cp)->rec_len = (uint16_t)(usable - (cp - cpbuf));
             ip->i_mtime = ext3_now();
             ip->i_ctime = ip->i_mtime;
-            return ext3_write_meta_blk(ext3, (uint32_t)blk, cpbuf);
+            return ext3_write_dir_block(ext3, dir_ino, ip, (uint32_t)blk, cpbuf);
         }
     }
     return -1;
@@ -1339,26 +2435,63 @@ static int32_t ext3_read_inner(ext3_t* ext3, EXT3_INODE* node, char *buf,
             if(max_blocks > full_blocks)
                 max_blocks = full_blocks;
             if(max_blocks > 0) {
-                uint32_t avail = 0;
-                uint32_t* leaf = ext3_map_leaf(ext3, node, start_lbk, &avail, &map);
-                if(leaf != NULL && leaf[0] != 0) {
-                    int32_t first_blk = (int32_t)leaf[0];
-                    int32_t blocks = 1;
-                    uint32_t used = 1;
-                    while(blocks < max_blocks) {
-                        if(used >= avail) {
-                            leaf = ext3_map_leaf(ext3, node, start_lbk + blocks,
-                                    &avail, &map);
-                            if(leaf == NULL)
-                                break;
-                            used = 0;
-                        }
-                        if(leaf[used] != (uint32_t)(first_blk + blocks))
-                            break;
-                        used++;
-                        blocks++;
+                int32_t first_blk = 0;
+                int32_t blocks = 0;
+                int fill_zero = 0;
+                if(ext3_inode_is_extent(node)) {
+                    uint64_t phys = 0;
+                    uint32_t avail = 0;
+                    int uninit = 0;
+                    if(ext4_ext_lookup(ext3, node, (uint32_t)start_lbk,
+                            &phys, &avail, &uninit) != 0)
+                        return ret - nbytes - queued;
+                    if(avail == 0) {
+                        fill_zero = 1;
+                        blocks = 1;
                     }
-
+                    else if(uninit || phys > 0x7FFFFFFFULL) {
+                        fill_zero = 1;
+                        blocks = (int32_t)avail;
+                    }
+                    else {
+                        first_blk = (int32_t)phys;
+                        blocks = (int32_t)avail;
+                    }
+                    if(blocks > max_blocks)
+                        blocks = max_blocks;
+                }
+                else {
+                    uint32_t avail = 0;
+                    uint32_t* leaf = ext3_map_leaf(ext3, node, start_lbk, &avail, &map);
+                    if(leaf != NULL && leaf[0] != 0) {
+                        first_blk = (int32_t)leaf[0];
+                        blocks = 1;
+                        uint32_t used = 1;
+                        while(blocks < max_blocks) {
+                            if(used >= avail) {
+                                leaf = ext3_map_leaf(ext3, node, start_lbk + blocks,
+                                        &avail, &map);
+                                if(leaf == NULL)
+                                    break;
+                                used = 0;
+                            }
+                            if(leaf[used] != (uint32_t)(first_blk + blocks))
+                                break;
+                            used++;
+                            blocks++;
+                        }
+                    }
+                }
+                if(fill_zero && blocks > 0) {
+                    int32_t rd = blocks * (int32_t)block_size;
+                    memset(p, 0, (size_t)rd);
+                    nbytes -= rd;
+                    offset += rd;
+                    avil -= rd;
+                    p += rd;
+                    continue;
+                }
+                if(blocks > 0) {
                     int32_t rd = blocks * (int32_t)block_size;
                     int rc = 0;
                     if(use_sg) {
@@ -1422,35 +2555,69 @@ int32_t ext3_read_phys(ext3_t* ext3, EXT3_INODE* node, char *buf, uint64_t buf_p
     return ext3_read_inner(ext3, node, buf, buf_phys, nbytes, offset);
 }
 
-static EXT3_INODE* get_node_by_ino(ext3_t* ext3, uint32_t ino, char* buf) {
+static int32_t ext3_inode_blk_offset(ext3_t* ext3, uint32_t ino,
+        uint32_t* blk_out, uint32_t* off_out) {
     if(ino == 0 || ino > ext3->super.s_inodes_count)
-        return NULL;
+        return -1;
     uint32_t bgid = get_gd_index_by_ino(ext3, ino);
-    ino = get_ino_in_group(ext3, ino, bgid);
+    if(bgid >= (uint32_t)ext3->group_num)
+        return -1;
+    uint32_t ino_g = get_ino_in_group(ext3, ino, bgid);
     uint32_t inode_size = ext3_inode_size(ext3);
-    uint32_t inodes_per_block = ext3_block_size(ext3) / inode_size;
-    uint32_t offset = (ino - 1) % inodes_per_block;
+    uint32_t block_size = ext3_block_size(ext3);
+    if(inode_size == 0 || inode_size > block_size)
+        return -1;
+    uint32_t inodes_per_block = block_size / inode_size;
+    uint64_t table = ext3_gd_inode_table(ext3, &ext3->gds[bgid]);
+    uint64_t blk = table + ((ino_g - 1) / inodes_per_block);
+    if(blk > 0x7FFFFFFFULL)
+        return -1;
+    *blk_out = (uint32_t)blk;
+    *off_out = ((ino_g - 1) % inodes_per_block) * inode_size;
+    return 0;
+}
 
+static EXT3_INODE* get_node_by_ino(ext3_t* ext3, uint32_t ino, char* buf) {
+    uint32_t blk = 0, offset = 0;
+    if(ext3_inode_blk_offset(ext3, ino, &blk, &offset) != 0)
+        return NULL;
     /* inode table blocks are journaled metadata: cache-aware read */
-    uint32_t blk = ext3->gds[bgid].bg_inode_table + ((ino - 1) / inodes_per_block);
     if(ext3_read_blk(ext3, blk, buf) != 0)
         return NULL;
-    return (EXT3_INODE *)(buf + (offset * inode_size));
+    return (EXT3_INODE *)(buf + offset);
+}
+
+/* materialize a fresh inode record (ext4 inodes carry extra fields beyond
+ * the 128-byte legacy part, and the inode table may hold stale garbage) */
+static int32_t ext3_zero_inode(ext3_t* ext3, uint32_t ino) {
+    uint32_t blk = 0, off = 0;
+    if(ext3_inode_blk_offset(ext3, ino, &blk, &off) != 0)
+        return -1;
+    uint32_t inode_size = ext3_inode_size(ext3);
+    char buf[EXT3_MAX_BLOCK_SIZE];
+    if(ext3_read_blk(ext3, blk, buf) != 0)
+        return -1;
+    memset(buf + off, 0, inode_size);
+    if(inode_size > sizeof(EXT3_INODE)) {
+        uint32_t extra = ext3_inode_extra_isize(ext3);
+        ext3_put_le16((uint8_t*)buf + off + sizeof(EXT3_INODE), (uint16_t)extra);
+    }
+    return ext3_write_meta_blk(ext3, blk, buf);
 }
 
 int32_t ext3_put_node(ext3_t* ext3, uint32_t ino, EXT3_INODE *node) {
-    uint32_t bgid = get_gd_index_by_ino(ext3, ino);
-    ino = get_ino_in_group(ext3, ino, bgid);
+    uint32_t blk = 0, off = 0;
+    if(ext3_inode_blk_offset(ext3, ino, &blk, &off) != 0)
+        return -1;
     uint32_t inode_size = ext3_inode_size(ext3);
-    uint32_t inodes_per_block = ext3_block_size(ext3) / inode_size;
-    uint32_t offset = (ino - 1) % inodes_per_block;
-    uint32_t blk = ext3->gds[bgid].bg_inode_table + ((ino - 1) / inodes_per_block);
     char buf[EXT3_MAX_BLOCK_SIZE];
     /* read-modify-write through the journal path so the whole inode
      * table block is committed atomically */
     if(ext3_read_blk(ext3, blk, buf) != 0)
         return -1;
-    memcpy(buf + (offset * inode_size), node, sizeof(EXT3_INODE));
+    uint8_t* rec = (uint8_t*)buf + off;
+    memcpy(rec, node, sizeof(EXT3_INODE));
+    ext3_inode_set_csum(ext3, ino, rec, inode_size);
     if(ext3_write_meta_blk(ext3, blk, buf) != 0)
         return -1;
     return ext3_flush_meta(ext3);
@@ -1470,6 +2637,8 @@ int32_t ext3_create_dir(ext3_t* ext3, uint32_t father_ino, EXT3_INODE* father_in
     blk = ext3_balloc(ext3); //alloc a block
     if(blk == 0) //disk full: nothing committed to the parent dir yet, roll back
         goto fail_ino;
+    if(ext3_zero_inode(ext3, ino) != 0)
+        goto fail;
 
     inp = get_node_by_ino(ext3, ino, buf); //read inode from block
     if(inp == NULL)
@@ -1488,13 +2657,29 @@ int32_t ext3_create_dir(ext3_t* ext3, uint32_t father_ino, EXT3_INODE* father_in
     inp->i_mtime = now;
     inp->i_dtime = 0;
     inp->i_blocks = block_size / SECTOR_SIZE; // # of 512-byte blocks reserved for this inode
-    inp->i_block[0] = blk;
-    for(i=1; i<15; i++){
+    inp->i_flags = 0;
+    for(i=0; i<15; i++){
         inp->i_block[i] = 0;
+    }
+    if(ext3->has_extents) {
+        inp->i_flags = EXT4_EXTENTS_FL;
+        ext4_ext_init_root(inp);
+        EXT4_EXT_HEADER* eh = (EXT4_EXT_HEADER*)inp->i_block;
+        eh->eh_entries = 1;
+        EXT4_EXTENT* ex = (EXT4_EXTENT*)((char*)inp->i_block + sizeof(EXT4_EXT_HEADER));
+        ex->ee_block = 0;
+        ex->ee_len = 1;
+        ex->ee_start_hi = (uint16_t)((uint64_t)blk >> 32);
+        ex->ee_start = (uint32_t)blk;
+    }
+    else {
+        inp->i_block[0] = blk;
     }
 
     if(ext3_put_node(ext3, ino, inp) != 0)
         goto fail; //write inode back to block
+    EXT3_INODE dir_copy;
+    memcpy(&dir_copy, inp, sizeof(dir_copy));
 
     /* Initialize the new directory's data block ON DISK with "." and
      * "..". The old code left the freshly allocated block holding
@@ -1511,16 +2696,16 @@ int32_t ext3_create_dir(ext3_t* ext3, uint32_t father_ino, EXT3_INODE* father_in
     dp->name[0] = '.';
     dp = (EXT3_DIR_T*)(buf + 12);
     dp->inode = father_ino;
-    dp->rec_len = (uint16_t)(block_size - 12);
+    dp->rec_len = (uint16_t)(ext3_dir_usable(ext3) - 12);
     dp->name_len = 2;
     dp->file_type = EXT3_FT_DIR;
     dp->name[0] = '.';
     dp->name[1] = '.';
     /* directory blocks are journaled metadata */
-    if(ext3_write_meta_blk(ext3, blk, buf) != 0)
+    if(ext3_write_dir_block(ext3, ino, &dir_copy, blk, buf) != 0)
         goto fail;
 
-    if(write_child(ext3, father_inp, ino, name, EXT3_FT_DIR) < 0) //write dir info (name, type)
+    if(write_child(ext3, father_ino, father_inp, ino, name, EXT3_FT_DIR) < 0) //write dir info (name, type)
         goto fail;
 
     /* write_child may have grown the parent (new i_block/i_size) and
@@ -1531,7 +2716,8 @@ int32_t ext3_create_dir(ext3_t* ext3, uint32_t father_ino, EXT3_INODE* father_in
     father_inp->i_ctime = now;
     /* keep bg_used_dirs_count in sync so external tools (fsck) stay happy */
     uint32_t gidx = get_gd_index_by_ino(ext3, ino);
-    ext3->gds[gidx].bg_used_dirs_count++;
+    ext3_gd_set_used_dirs(ext3, &ext3->gds[gidx],
+            ext3_gd_used_dirs(ext3, &ext3->gds[gidx]) + 1);
     mark_gd_dirty(ext3, gidx);
     if(ext3_put_node(ext3, father_ino, father_inp) != 0)
         return -1; //the dirent is already committed; only the parent's inode update was lost
@@ -1555,6 +2741,8 @@ int32_t ext3_create_file(ext3_t* ext3, uint32_t father_ino, EXT3_INODE* father_i
     ino = ext3_ialloc(ext3);
     if(ino == 0)
         return -1;
+    if(ext3_zero_inode(ext3, ino) != 0)
+        goto fail;
 
     inp = get_node_by_ino(ext3, ino, buf);
     if(inp == NULL)
@@ -1569,13 +2757,18 @@ int32_t ext3_create_file(ext3_t* ext3, uint32_t father_ino, EXT3_INODE* father_i
     inp->i_mtime = now;
     inp->i_dtime = 0;
     inp->i_blocks = 0;        // # of 512-byte blocks reserved for this inode
+    inp->i_flags = 0;
     for(i=0; i<15; i++){
         inp->i_block[i] = 0;
+    }
+    if(ext3->has_extents) {
+        inp->i_flags = EXT4_EXTENTS_FL;
+        ext4_ext_init_root(inp);
     }
     if(ext3_put_node(ext3, ino, inp) != 0)
         goto fail;
 
-    if(write_child(ext3, father_inp, ino, name, EXT3_FT_FILE) < 0)
+    if(write_child(ext3, father_ino, father_inp, ino, name, EXT3_FT_FILE) < 0)
         goto fail;
 
     /* Persist parent inode changes made by write_child (see above). */
@@ -1591,7 +2784,7 @@ fail: //no dirent written yet: release the allocated inode
     return -1;
 }
 
-static int32_t ext3_ensure_data_block(ext3_t* ext3, EXT3_INODE* node, int32_t lbk, int32_t* blk, int32_t* is_new) {
+static int32_t ext3_ensure_data_block(ext3_t* ext3, uint32_t ino, EXT3_INODE* node, int32_t lbk, int32_t* blk, int32_t* is_new) {
     uint32_t entries_per_block = ext3_indirect_entries(ext3);
     uint32_t indirect1[EXT3_MAX_BLOCK_SIZE / sizeof(uint32_t)];
     uint32_t indirect2[EXT3_MAX_BLOCK_SIZE / sizeof(uint32_t)];
@@ -1601,6 +2794,8 @@ static int32_t ext3_ensure_data_block(ext3_t* ext3, EXT3_INODE* node, int32_t lb
 
     if(is_new != NULL)
         *is_new = 0;
+    if(ext3_inode_is_extent(node))
+        return ext4_ext_ensure_block(ext3, ino, node, lbk, blk, is_new);
 
     if(lbk < 12) {
         if(node->i_block[lbk] == 0) {
@@ -1771,7 +2966,7 @@ static int32_t ext3_ensure_data_block(ext3_t* ext3, EXT3_INODE* node, int32_t lb
  * (measured: 1.5 ms of ext3 overhead per 1MB chunk, 87% of file write time);
  * here each level is read once per leaf crossing and the leaf is journaled
  * once after the batch allocation. */
-static int32_t ext3_leaf_run(ext3_t* ext3, EXT3_INODE* node, int32_t lbk,
+static int32_t ext3_leaf_run(ext3_t* ext3, uint32_t ino, EXT3_INODE* node, int32_t lbk,
         int32_t max_blocks, int32_t* first_blk) {
     uint32_t bs = ext3_block_size(ext3);
     uint32_t entries = ext3_indirect_entries(ext3);
@@ -1783,6 +2978,9 @@ static int32_t ext3_leaf_run(ext3_t* ext3, EXT3_INODE* node, int32_t lbk,
     uint32_t leaf_blk = 0;
     int32_t cnt = 0, pos = 0;
     int dirty = 0;
+
+    if(ext3_inode_is_extent(node))
+        return ext4_ext_write_run(ext3, ino, node, lbk, max_blocks, first_blk);
 
     if(lbk < 12) {
         lf = node->i_block;
@@ -1919,7 +3117,7 @@ static int32_t ext3_leaf_run(ext3_t* ext3, EXT3_INODE* node, int32_t lbk,
     return run;
 }
 
-static int32_t ext3_write_inner(ext3_t* ext3, EXT3_INODE* node,
+static int32_t ext3_write_inner(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
         const char *data, uint64_t buf_phys, int32_t nbytes, off_t offset) {
     static char buf[EXT3_MAX_BLOCK_SIZE];
     const char *cq = data;
@@ -1935,7 +3133,7 @@ static int32_t ext3_write_inner(ext3_t* ext3, EXT3_INODE* node,
         if(start_byte == 0 && nbytes >= (int32_t)block_size) {
             int32_t max_blocks = nbytes / (int32_t)block_size;
             int32_t first_blk = 0;
-            int32_t run_blocks = ext3_leaf_run(ext3, node, lbk, max_blocks,
+            int32_t run_blocks = ext3_leaf_run(ext3, ino, node, lbk, max_blocks,
                     &first_blk);
 
             int wrc = -1;
@@ -1963,7 +3161,7 @@ static int32_t ext3_write_inner(ext3_t* ext3, EXT3_INODE* node,
              * cannot be read-modify-written, stop at the full-block boundary */
             if(buf_phys != 0)
                 return nbytes_copy;
-            if(ext3_ensure_data_block(ext3, node, lbk, &blk, NULL) != 0)
+            if(ext3_ensure_data_block(ext3, ino, node, lbk, &blk, NULL) != 0)
                 return nbytes_copy;
             if(ext3_write_data_blk(ext3, (uint32_t)blk, cq) != 0)
                 return nbytes_copy;
@@ -1978,7 +3176,7 @@ static int32_t ext3_write_inner(ext3_t* ext3, EXT3_INODE* node,
             int32_t fresh = 0;
             if(buf_phys != 0)
                 return nbytes_copy;
-            if(ext3_ensure_data_block(ext3, node, lbk, &blk, &fresh) != 0)
+            if(ext3_ensure_data_block(ext3, ino, node, lbk, &blk, &fresh) != 0)
                 return nbytes_copy;
             /* A freshly allocated block may still hold stale data from a
              * previously deleted file (freed blocks are no longer zeroed
@@ -2025,7 +3223,12 @@ static int32_t ext3_write_inner(ext3_t* ext3, EXT3_INODE* node,
 }
 
 int32_t ext3_write(ext3_t* ext3, EXT3_INODE* node, const char *data, int32_t nbytes, off_t offset) {
-    return ext3_write_inner(ext3, node, data, 0, nbytes, offset);
+    return ext3_write_ino(ext3, 0, node, data, nbytes, offset);
+}
+
+int32_t ext3_write_ino(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+        const char *data, int32_t nbytes, off_t offset) {
+    return ext3_write_inner(ext3, ino, node, data, 0, nbytes, offset);
 }
 
 /* Zero-copy write: data lives in a caller DMA buffer at buf_phys; full-block
@@ -2033,7 +3236,12 @@ int32_t ext3_write(ext3_t* ext3, EXT3_INODE* node, const char *data, int32_t nby
  * Sub-block tails are not handled (return short); callers align large writes. */
 int32_t ext3_write_phys(ext3_t* ext3, EXT3_INODE* node, const char *data,
         uint64_t buf_phys, int32_t nbytes, off_t offset) {
-    return ext3_write_inner(ext3, node, data, buf_phys, nbytes, offset);
+    return ext3_write_phys_ino(ext3, 0, node, data, buf_phys, nbytes, offset);
+}
+
+int32_t ext3_write_phys_ino(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+        const char *data, uint64_t buf_phys, int32_t nbytes, off_t offset) {
+    return ext3_write_inner(ext3, ino, node, data, buf_phys, nbytes, offset);
 }
 
 static uint32_t ext3_search(ext3_t* ext3, EXT3_INODE *ip, const char *name, EXT3_DIR_T* dirp) {
@@ -2198,7 +3406,7 @@ static int32_t ext3_remove_path(ext3_t* ext3, const char* fname, int32_t want_di
         return -1;
     }
 
-    if(ext3_rm_child(ext3, fnode, name) != 0)
+    if(ext3_rm_child(ext3, fino, fnode, name) != 0)
         return -1;
     if(want_dir && fnode->i_links_count > 0)
         fnode->i_links_count--;
@@ -2226,8 +3434,9 @@ static int32_t ext3_remove_path(ext3_t* ext3, const char* fname, int32_t want_di
         return -1;
     if(want_dir) { //keep bg_used_dirs_count in sync (see ext3_create_dir)
         uint32_t gidx = get_gd_index_by_ino(ext3, ino);
-        if(ext3->gds[gidx].bg_used_dirs_count > 0)
-            ext3->gds[gidx].bg_used_dirs_count--;
+        uint32_t ud = ext3_gd_used_dirs(ext3, &ext3->gds[gidx]);
+        if(ud > 0)
+            ext3_gd_set_used_dirs(ext3, &ext3->gds[gidx], ud - 1);
         mark_gd_dirty(ext3, gidx);
     }
     if(ext3_flush_meta(ext3) != 0)
@@ -2253,23 +3462,25 @@ int32_t ext3_rmdir(ext3_t* ext3, const char *fname) {
 }
 
 static inline int32_t ext3_get_gd_num(ext3_t* ext3) {
-    uint32_t count = ext3->super.s_blocks_count - ext3->super.s_first_data_block;
-    int32_t ret = (int32_t)(count / ext3->super.s_blocks_per_group);
+    uint64_t count = ext3_blocks_count(ext3) - ext3->super.s_first_data_block;
+    uint64_t ret = count / ext3->super.s_blocks_per_group;
     if((count % ext3->super.s_blocks_per_group) != 0)
         ret++;
-    return ret;
+    return (int32_t)ret;
 }
 
 static int32_t ext3_get_gds(ext3_t* ext3) {
-    int32_t gd_size = sizeof(EXT3_GD);
+    uint32_t gd_size = ext3->desc_size ? ext3->desc_size : 32u;
     uint32_t block_size = ext3_block_size(ext3);
     uint32_t gdt_block = ext3_gdt_start_block(ext3);
     ext3->group_num = ext3_get_gd_num(ext3);
-    ext3->gds = (EXT3_GD*)malloc(gd_size * ext3->group_num);
+    if(ext3->group_num <= 0)
+        return -1;
+    ext3->gds = (EXT3_GD*)malloc(sizeof(EXT3_GD) * (size_t)ext3->group_num);
     if(ext3->gds == NULL)
         return -1;
 
-    int32_t gd_num = (int32_t)(block_size / gd_size);
+    uint32_t gd_num = block_size / gd_size;
     int32_t index = 0;
     while(1) {
         char buf[EXT3_MAX_BLOCK_SIZE];
@@ -2277,7 +3488,8 @@ static int32_t ext3_get_gds(ext3_t* ext3) {
          * this runs (mount time / post-recovery reload) */
         if(ext3->read_block((int32_t)gdt_block, buf) != 0)
             return -1;
-        for(int32_t j = 0; j < gd_num; j++) {
+        for(uint32_t j = 0; j < gd_num; j++) {
+            memset(&ext3->gds[index], 0, sizeof(EXT3_GD));
             memcpy(&ext3->gds[index], buf + (j * gd_size), gd_size);
             index++;
             if(index >= ext3->group_num)
@@ -2309,6 +3521,17 @@ static int32_t ext3_jbd_map(void* ctx, uint32_t jblock, uint32_t* fs_block) {
 
     if(lbk < 0)
         return -1;
+    if(ext3_inode_is_extent(node)) {
+        uint64_t phys = 0;
+        uint32_t avail = 0;
+        int uninit = 0;
+        if(ext4_ext_lookup(ext3, node, (uint32_t)lbk, &phys, &avail, &uninit) != 0)
+            return -1;
+        if(avail == 0 || uninit || phys == 0 || phys > 0x7FFFFFFFULL)
+            return -1;
+        *fs_block = (uint32_t)phys;
+        return 0;
+    }
     if(lbk < 12) {
         blk = node->i_block[lbk];
     }
@@ -2435,6 +3658,8 @@ static int32_t ext3_journal_replay(ext3_t* ext3) {
             goto failed;
         memcpy(&ext3->super, buf + ((block_size == EXT3_MIN_BLOCK_SIZE) ? 0 : EXT3_MIN_BLOCK_SIZE),
                 sizeof(EXT3_SUPER));
+        if(ext3_validate_super(ext3) != 0)
+            goto failed;
         free(ext3->gds);
         ext3->gds = NULL;
         if(ext3_get_gds(ext3) != 0)
@@ -2617,8 +3842,10 @@ static int32_t ext3_init_mode_ex2(ext3_t* ext3, read_block_func_t read_block, re
     ext3->readonly = readonly ? 1 : 0;
 
     _cached_block_bitmap_blk = 0;
+    _cached_block_bitmap_grp = -1;
     _cached_block_bitmap_dirty = 0;
     _cached_inode_bitmap_blk = 0;
+    _cached_inode_bitmap_grp = -1;
     _cached_inode_bitmap_dirty = 0;
     _cached_indirect_blk = 0;
     _cached_indirect_dirty = 0;
@@ -2659,7 +3886,12 @@ static int32_t ext3_init_mode_ex2(ext3_t* ext3, read_block_func_t read_block, re
         goto failed;
     }
     ext3->next_alloc_block = ext3->super.s_first_data_block;
-    sd_set_max_sector_index(ext3->super.s_blocks_count * (ext3_block_size(ext3) / SECTOR_SIZE));
+    {
+        uint64_t sectors = ext3_blocks_count(ext3) * (ext3_block_size(ext3) / SECTOR_SIZE);
+        if(sectors > 0xFFFFFFFFULL)
+            sectors = 0xFFFFFFFFULL;
+        sd_set_max_sector_index((uint32_t)sectors);
+    }
     sd_set_buffer_size(buffer_size);
 
     /* A read-only block backend cannot safely replay or mark an ext3
@@ -2726,13 +3958,30 @@ int32_t ext3_probe(read_block_func_t read_block) {
     memcpy(&super, buf, sizeof(EXT3_SUPER));
 
     if(super.s_magic == EXT3_SUPER_MAGIC) {
-        /* ext3 first: a usable internal journal makes it ext3 */
-        if((super.s_feature_compat & EXT3_FEATURE_COMPAT_HAS_JOURNAL) != 0 &&
-                super.s_journal_inum != 0 &&
-                (super.s_feature_incompat & EXT3_FEATURE_INCOMPAT_JOURNAL_DEV) == 0)
-            ret = EXT3_PROBE_EXT3;
-        else
-            ret = EXT3_PROBE_EXT2;
+        ext3_t probe;
+        memset(&probe, 0, sizeof(probe));
+        probe.super = super;
+        if(ext3_validate_super(&probe) == 0) {
+            uint32_t ext4_incompat = EXT4_FEATURE_INCOMPAT_EXTENTS |
+                EXT4_FEATURE_INCOMPAT_64BIT | EXT4_FEATURE_INCOMPAT_FLEX_BG |
+                EXT4_FEATURE_INCOMPAT_CSUM_SEED;
+            uint32_t ext4_ro = EXT4_FEATURE_RO_COMPAT_HUGE_FILE |
+                EXT4_FEATURE_RO_COMPAT_DIR_NLINK | EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE |
+                EXT4_FEATURE_RO_COMPAT_METADATA_CSUM;
+            uint32_t ext4_compat = EXT4_FEATURE_COMPAT_SPARSE_SUPER2 |
+                EXT4_FEATURE_COMPAT_ORPHAN_FILE | EXT4_FEATURE_COMPAT_STABLE_INODES;
+            if((super.s_feature_incompat & ext4_incompat) != 0 ||
+                    (super.s_feature_ro_compat & ext4_ro) != 0 ||
+                    (super.s_feature_compat & ext4_compat) != 0)
+                ret = EXT3_PROBE_EXT4;
+            /* ext3 first: a usable internal journal makes it ext3 */
+            else if((super.s_feature_compat & EXT3_FEATURE_COMPAT_HAS_JOURNAL) != 0 &&
+                    super.s_journal_inum != 0 &&
+                    (super.s_feature_incompat & EXT3_FEATURE_INCOMPAT_JOURNAL_DEV) == 0)
+                ret = EXT3_PROBE_EXT3;
+            else
+                ret = EXT3_PROBE_EXT2;
+        }
         /* leave the device at the filesystem's block size */
         (void)sd_set_block_size(EXT3_MIN_BLOCK_SIZE << super.s_log_block_size);
     }
@@ -2767,7 +4016,9 @@ void ext3_quit(ext3_t* ext3) {
     _cached_block_bitmap = NULL;
     _cached_inode_bitmap = NULL;
     _cached_block_bitmap_blk = 0;
+    _cached_block_bitmap_grp = -1;
     _cached_inode_bitmap_blk = 0;
+    _cached_inode_bitmap_grp = -1;
     _cached_block_bitmap_dirty = 0;
     _cached_inode_bitmap_dirty = 0;
     _cached_indirect_blk = 0;

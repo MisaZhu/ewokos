@@ -162,21 +162,23 @@ int32_t jbd_load(jbd_t* j, jbd_read_block_func_t read_block, jbd_write_block_fun
 				JBD_FEATURE_INCOMPAT_CSUM_V3 |
 				JBD_FEATURE_INCOMPAT_FAST_COMMIT))
 			return -19;
-		if(incompat & (JBD_FEATURE_INCOMPAT_64BIT |
-				JBD_FEATURE_INCOMPAT_FAST_COMMIT))
+		if(incompat & JBD_FEATURE_INCOMPAT_FAST_COMMIT)
 			return -20;
-		/* EwokOS currently writes the classic unchecksummed descriptor
-		 * format.  A clean Linux journal can be downgraded in place: no
-		 * transaction is pending, so clearing checksum flags cannot discard
-		 * committed data.  A dirty checksummed journal must be recovered by
-		 * Linux/e2fsck instead of being replayed without verification. */
-		if((incompat & (JBD_FEATURE_INCOMPAT_CSUM_V2 |
+		/* EwokOS currently writes the classic 8-byte, unchecksummed
+		 * descriptor format.  A clean ext4 journal can be downgraded in
+		 * place: no transaction is pending, so dropping the 64bit-tag and
+		 * checksum flags cannot discard committed data.  A dirty journal
+		 * must be recovered by Linux/e2fsck instead of being replayed
+		 * without verification. */
+		if((incompat & (JBD_FEATURE_INCOMPAT_64BIT |
+				JBD_FEATURE_INCOMPAT_CSUM_V2 |
 				JBD_FEATURE_INCOMPAT_CSUM_V3)) != 0 || (compat & 1U) != 0) {
 			if(start != 0)
 				return -21;
 			jbd_set_be32(j->sb, JSB_OFF_COMPAT, compat & ~1U);
 			jbd_set_be32(j->sb, JSB_OFF_INCOMPAT,
-				incompat & ~(JBD_FEATURE_INCOMPAT_CSUM_V2 |
+				incompat & ~(JBD_FEATURE_INCOMPAT_64BIT |
+				JBD_FEATURE_INCOMPAT_CSUM_V2 |
 				JBD_FEATURE_INCOMPAT_CSUM_V3));
 			if(jbd_write_super(j) != 0)
 				return -22;

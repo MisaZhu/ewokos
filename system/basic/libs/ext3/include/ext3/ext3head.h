@@ -5,12 +5,13 @@
 #include <stddef.h>
 
 /*
- * ext3 on-disk structures.
+ * ext2/ext3/ext4 on-disk structures.
  *
- * ext3 is a strict superset of ext2: the first 200 bytes of the superblock
- * are identical, and the area ext2 leaves reserved holds the journal
- * related fields (journal inode, uuid, ...).  Everything below follows the
- * layout used by Linux ext3 / e2fsprogs so images are interchangeable.
+ * ext4 is an extension of ext3: the superblock grows into the reserved
+ * area, group descriptors grow to 64 bytes (64bit feature), file data is
+ * mapped by an extent tree (EXT4_EXTENTS_FL) and metadata blocks carry
+ * crc32c checksums (METADATA_CSUM).  Everything below follows the layout
+ * used by Linux ext4 / e2fsprogs so images are interchangeable.
  */
 
 #define EXT3_FT_FILE 1
@@ -25,19 +26,96 @@
 #define EXT3_SUPER_MAGIC 0xEF53
 
 /* compatible features (safe to ignore) */
+#define EXT3_FEATURE_COMPAT_DIR_PREALLOC  0x0001
+#define EXT3_FEATURE_COMPAT_IMAGIC_INODES 0x0002
 #define EXT3_FEATURE_COMPAT_HAS_JOURNAL   0x0004
 #define EXT2_FEATURE_COMPAT_EXT_ATTR      0x0008
 #define EXT2_FEATURE_COMPAT_RESIZE_INODE  0x0010
 #define EXT2_FEATURE_COMPAT_DIR_INDEX     0x0020
+#define EXT3_FEATURE_COMPAT_LAZY_BG       0x0040
+#define EXT4_FEATURE_COMPAT_SPARSE_SUPER2 0x0200
+#define EXT4_FEATURE_COMPAT_FAST_COMMIT   0x0400
+#define EXT4_FEATURE_COMPAT_STABLE_INODES 0x0800
+#define EXT4_FEATURE_COMPAT_ORPHAN_FILE   0x1000
 
 /* incompatible features (must understand to mount) */
+#define EXT2_FEATURE_INCOMPAT_COMPRESSION 0x0001
 #define EXT2_FEATURE_INCOMPAT_FILETYPE    0x0002
 #define EXT3_FEATURE_INCOMPAT_RECOVER     0x0004
 #define EXT3_FEATURE_INCOMPAT_JOURNAL_DEV 0x0008
+#define EXT2_FEATURE_INCOMPAT_META_BG     0x0010
+#define EXT4_FEATURE_INCOMPAT_EXTENTS     0x0040
+#define EXT4_FEATURE_INCOMPAT_64BIT       0x0080
+#define EXT4_FEATURE_INCOMPAT_MMP         0x0100
+#define EXT4_FEATURE_INCOMPAT_FLEX_BG     0x0200
+#define EXT4_FEATURE_INCOMPAT_EA_INODE    0x0400
+#define EXT4_FEATURE_INCOMPAT_DIRDATA     0x1000
+#define EXT4_FEATURE_INCOMPAT_CSUM_SEED   0x2000
+#define EXT4_FEATURE_INCOMPAT_LARGEDIR    0x4000
+#define EXT4_FEATURE_INCOMPAT_INLINE_DATA 0x8000
+#define EXT4_FEATURE_INCOMPAT_ENCRYPT     0x10000
+#define EXT4_FEATURE_INCOMPAT_CASEFOLD    0x20000
 
 /* readonly-compatible features */
 #define EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER 0x0001
 #define EXT2_FEATURE_RO_COMPAT_LARGE_FILE   0x0002
+#define EXT4_FEATURE_RO_COMPAT_HUGE_FILE    0x0008
+#define EXT4_FEATURE_RO_COMPAT_GDT_CSUM     0x0010
+#define EXT4_FEATURE_RO_COMPAT_DIR_NLINK    0x0020
+#define EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE  0x0040
+#define EXT4_FEATURE_RO_COMPAT_QUOTA        0x0100
+#define EXT4_FEATURE_RO_COMPAT_BIGALLOC     0x0200
+#define EXT4_FEATURE_RO_COMPAT_METADATA_CSUM 0x0400
+#define EXT4_FEATURE_RO_COMPAT_READONLY     0x1000
+#define EXT4_FEATURE_RO_COMPAT_PROJECT      0x2000
+#define EXT4_FEATURE_RO_COMPAT_SHARED_BLOCKS 0x4000
+#define EXT4_FEATURE_RO_COMPAT_VERITY       0x8000
+#define EXT4_FEATURE_RO_COMPAT_ORPHAN_PRESENT 0x10000
+
+/* inode flags */
+#define EXT4_EXTENTS_FL   0x00080000
+#define EXT4_HUGE_FILE_FL 0x00040000
+
+/* group descriptor flags */
+#define EXT2_BG_INODE_UNINIT 0x0001
+#define EXT2_BG_BLOCK_UNINIT 0x0002
+#define EXT2_BG_INODE_ZEROED 0x0004
+
+/* extent tree on-disk format (all fields little endian like the rest) */
+#define EXT4_EXT_MAGIC 0xF30A
+#define EXT4_EXT_ROOT_INODE_MAX 4
+#define EXT4_EXT_INIT_MAX_LEN (1U << 15)
+#define EXT4_EXT_UNINIT_FLAG 0x8000
+
+typedef struct __attribute__((packed)) ext4_extent_header {
+	uint16_t	eh_magic;
+	uint16_t	eh_entries;
+	uint16_t	eh_max;
+	uint16_t	eh_depth;
+	uint32_t	eh_generation;
+} EXT4_EXT_HEADER;
+
+typedef struct __attribute__((packed)) ext4_extent {
+	uint32_t	ee_block;
+	uint16_t	ee_len;
+	uint16_t	ee_start_hi;
+	uint32_t	ee_start;
+} EXT4_EXTENT;
+
+typedef struct __attribute__((packed)) ext4_extent_idx {
+	uint32_t	ei_block;
+	uint32_t	ei_leaf;
+	uint16_t	ei_leaf_hi;
+	uint16_t	ei_unused;
+} EXT4_EXTENT_IDX;
+
+_Static_assert(sizeof(EXT4_EXT_HEADER) == 12, "extent header layout");
+_Static_assert(sizeof(EXT4_EXTENT) == 12, "extent layout");
+_Static_assert(sizeof(EXT4_EXTENT_IDX) == 12, "extent index layout");
+
+/* ext4 directory entry tail (present when METADATA_CSUM is set) */
+#define EXT4_DIRENT_TAIL_LEN 12
+#define EXT4_DIRENT_TAIL_FT  0xDE
 
 /* s_state values */
 #define EXT2_VALID_FS 1
@@ -78,10 +156,6 @@ typedef struct ext3_super_block {
 	uint8_t	s_uuid[16];		/* 128-bit uuid for volume */
 	char	s_volume_name[16]; 	/* volume name */
 	char	s_last_mounted[64]; 	/* directory where last mounted */
-	/*
-	 * ext3 journal fields: they live inside what ext2 calls
-	 * s_reserved[] (offsets 200..1023 of the superblock).
-	 */
 	uint32_t	s_algorithm_usage_bitmap;	/* 200 */
 	uint8_t	s_prealloc_blocks;		/* 204 */
 	uint8_t	s_prealloc_dir_blocks;		/* 205 */
@@ -93,22 +167,104 @@ typedef struct ext3_super_block {
 	uint32_t	s_hash_seed[4];			/* 236 */
 	uint8_t	s_def_hash_version;		/* 252 */
 	uint8_t	s_jnl_backup_type;		/* 253 */
-	uint16_t	s_desc_size;			/* 254: group desc size (ext3, 64bit) */
+	uint16_t	s_desc_size;			/* 254: group desc size */
 	uint32_t	s_default_mount_opts;		/* 256 */
 	uint32_t	s_first_meta_bg;		/* 260 */
-	uint32_t	s_reserved[190];	/* 264: Padding to the end of the block */
+	/* ext4 fields inside what ext2/ext3 called s_reserved[] */
+	uint32_t	s_mkfs_time;			/* 264 */
+	uint32_t	s_jnl_blocks[17];		/* 268..335: journal inode backup */
+	uint32_t	s_blocks_count_hi;		/* 336 */
+	uint32_t	s_r_blocks_count_hi;		/* 340 */
+	uint32_t	s_free_blocks_hi;		/* 344 */
+	uint16_t	s_min_extra_isize;		/* 348 */
+	uint16_t	s_want_extra_isize;		/* 350 */
+	uint32_t	s_flags;			/* 352 */
+	uint16_t	s_raid_stride;			/* 356 */
+	uint16_t	s_mmp_update_interval;		/* 358 */
+	uint64_t	s_mmp_block;			/* 360 */
+	uint32_t	s_raid_stripe_width;		/* 368 */
+	uint8_t	s_log_groups_per_flex;		/* 372 */
+	uint8_t	s_checksum_type;		/* 373 */
+	uint8_t	s_encryption_level;		/* 374 */
+	uint8_t	s_reserved_pad;			/* 375 */
+	uint64_t	s_kbytes_written;		/* 376 */
+	uint32_t	s_snapshot_inum;		/* 384 */
+	uint32_t	s_snapshot_id;			/* 388 */
+	uint64_t	s_snapshot_r_blocks_count;	/* 392 */
+	uint32_t	s_snapshot_list;		/* 400 */
+	uint32_t	s_error_count;			/* 404 */
+	uint32_t	s_first_error_time;		/* 408 */
+	uint32_t	s_first_error_ino;		/* 412 */
+	uint64_t	s_first_error_block;		/* 416 */
+	uint8_t	s_first_error_func[32];		/* 424 */
+	uint32_t	s_first_error_line;		/* 456 */
+	uint32_t	s_last_error_time;		/* 460 */
+	uint32_t	s_last_error_ino;		/* 464 */
+	uint32_t	s_last_error_line;		/* 468 */
+	uint64_t	s_last_error_block;		/* 472 */
+	uint8_t	s_last_error_func[32];		/* 480 */
+	uint8_t	s_mount_opts[64];		/* 512 */
+	uint32_t	s_usr_quota_inum;		/* 576 */
+	uint32_t	s_grp_quota_inum;		/* 580 */
+	uint32_t	s_overhead_clusters;		/* 584 */
+	uint32_t	s_backup_bgs[2];		/* 588 */
+	uint8_t	s_encrypt_algos[4];		/* 596 */
+	uint8_t	s_encrypt_pw_salt[16];		/* 600 */
+	uint32_t	s_lpf_ino;			/* 616 */
+	uint32_t	s_prj_quota_inum;		/* 620 */
+	uint32_t	s_checksum_seed;		/* 624 */
+	uint8_t	s_wtime_hi;			/* 628 */
+	uint8_t	s_mtime_hi;			/* 629 */
+	uint8_t	s_mkfs_time_hi;			/* 630 */
+	uint8_t	s_lastcheck_hi;			/* 631 */
+	uint8_t	s_first_error_time_hi;		/* 632 */
+	uint8_t	s_last_error_time_hi;		/* 633 */
+	uint8_t	s_first_error_errcode;		/* 634 */
+	uint8_t	s_last_error_errcode;		/* 635 */
+	uint16_t	s_encoding;			/* 636 */
+	uint16_t	s_encoding_flags;		/* 638 */
+	uint32_t	s_orphan_file_inum;		/* 640 */
+	uint32_t	s_reserved[94];			/* 644..1019 */
+	uint32_t	s_checksum;			/* 1020 */
 } EXT3_SUPER;
 
+_Static_assert(sizeof(EXT3_SUPER) == 1024, "ext4 superblock layout");
+_Static_assert(offsetof(EXT3_SUPER, s_blocks_count_hi) == 336, "super blocks_count_hi");
+_Static_assert(offsetof(EXT3_SUPER, s_checksum_seed) == 624, "super checksum_seed");
+_Static_assert(offsetof(EXT3_SUPER, s_orphan_file_inum) == 640, "super orphan_file_inum");
+_Static_assert(offsetof(EXT3_SUPER, s_checksum) == 1020, "super checksum");
+
 typedef struct ext3_group_desc {
-	uint32_t	bg_block_bitmap;	/* block group, Blocks bitmap block */
+	uint32_t	bg_block_bitmap;	/* Blocks bitmap block */
 	uint32_t	bg_inode_bitmap;	/* Inodes bitmap block */
 	uint32_t	bg_inode_table;		/* Inodes table block */
 	uint16_t	bg_free_blocks_count;	/* Free blocks count */
 	uint16_t	bg_free_inodes_count;	/* Free inodes count */
 	uint16_t	bg_used_dirs_count;	/* Directories count */
-	uint16_t	bg_pad;
-	uint32_t	bg_reserved[3];
+	uint16_t	bg_flags;		/* INODE_UNINIT / BLOCK_UNINIT ... */
+	uint32_t	bg_exclude_bitmap_lo;
+	uint16_t	bg_block_bitmap_csum_lo;
+	uint16_t	bg_inode_bitmap_csum_lo;
+	uint16_t	bg_itable_unused;
+	uint16_t	bg_checksum;
+	/* ext4 64-byte descriptor extension (64bit feature) */
+	uint32_t	bg_block_bitmap_hi;
+	uint32_t	bg_inode_bitmap_hi;
+	uint32_t	bg_inode_table_hi;
+	uint16_t	bg_free_blocks_count_hi;
+	uint16_t	bg_free_inodes_count_hi;
+	uint16_t	bg_used_dirs_count_hi;
+	uint16_t	bg_itable_unused_hi;
+	uint32_t	bg_exclude_bitmap_hi;
+	uint16_t	bg_block_bitmap_csum_hi;
+	uint16_t	bg_inode_bitmap_csum_hi;
+	uint32_t	bg_reserved;
 } EXT3_GD;
+
+_Static_assert(sizeof(EXT3_GD) == 64, "ext4 group descriptor layout");
+_Static_assert(offsetof(EXT3_GD, bg_checksum) == 30, "gd checksum offset");
+_Static_assert(offsetof(EXT3_GD, bg_block_bitmap_csum_hi) == 56, "gd block csum hi");
+_Static_assert(offsetof(EXT3_GD, bg_inode_bitmap_csum_hi) == 58, "gd inode csum hi");
 
 typedef struct ext3_inode {
 	uint16_t	i_mode;		/* File mode */
@@ -123,14 +279,14 @@ typedef struct ext3_inode {
 	uint32_t	i_blocks;	/* Blocks count */
 	uint32_t	i_flags;	/* File flags */
 	uint32_t	dummy;
-	uint32_t	i_block[15];    /* Pointers to blocks */
+	uint32_t	i_block[15];    /* Pointers to blocks (or extent tree root) */
 	uint32_t	i_generation;   /* 0x64 */
 	uint32_t	i_file_acl;     /* 0x68 */
 	uint32_t	i_size_high;    /* 0x6C: dirs=dir_acl; regular files=high 32 bits of size (LARGE_FILE) */
 	uint32_t	i_faddr;        /* 0x70 */
 	uint32_t	i_osd2;         /* 0x74 */
-	uint32_t	i_date;         /* MTX date */
-	uint32_t	i_time;         /* MTX time */
+	uint32_t	i_date;         /* 0x78 */
+	uint32_t	i_time;         /* 0x7C (also l_i_checksum_lo) */
 } EXT3_INODE;
 
 _Static_assert(sizeof(EXT3_INODE) == 128, "ext3 inode layout");
@@ -204,6 +360,14 @@ typedef struct {
 	EXT3_GD* gds;
 	uint32_t next_alloc_block;
 
+	/* ext2/ext3/ext4 geometry decoded at mount */
+	uint32_t desc_size;		/* 32 or 64 */
+	uint32_t csum_seed;		/* crc32c seed for metadata_csum */
+	uint8_t has_64bit;
+	uint8_t has_metadata_csum;
+	uint8_t has_extents;		/* EXTENTS feature: new inodes use extents */
+	uint8_t has_flex_bg;
+
 	/* deferred metadata write-back (batched like the ext2 library until
 	 * put_node/commit merge the bitmap/GDT/super writes) */
 	uint8_t* dirty_gds;
@@ -262,6 +426,72 @@ static inline uint32_t ext3_gdt_start_block(const ext3_t* ext3) {
 
 static inline uint32_t ext3_has_journal(const ext3_t* ext3) {
 	return ext3->journal != NULL;
+}
+
+static inline int ext3_inode_is_extent(const EXT3_INODE* node) {
+	return (node->i_flags & EXT4_EXTENTS_FL) != 0;
+}
+
+static inline uint64_t ext3_blocks_count(const ext3_t* ext3) {
+	return (uint64_t)ext3->super.s_blocks_count |
+		((uint64_t)ext3->super.s_blocks_count_hi << 32);
+}
+
+static inline uint64_t ext3_gd_block_bitmap(const ext3_t* ext3, const EXT3_GD* gd) {
+	return (uint64_t)gd->bg_block_bitmap |
+		(ext3->has_64bit ? ((uint64_t)gd->bg_block_bitmap_hi << 32) : 0);
+}
+
+static inline uint64_t ext3_gd_inode_bitmap(const ext3_t* ext3, const EXT3_GD* gd) {
+	return (uint64_t)gd->bg_inode_bitmap |
+		(ext3->has_64bit ? ((uint64_t)gd->bg_inode_bitmap_hi << 32) : 0);
+}
+
+static inline uint64_t ext3_gd_inode_table(const ext3_t* ext3, const EXT3_GD* gd) {
+	return (uint64_t)gd->bg_inode_table |
+		(ext3->has_64bit ? ((uint64_t)gd->bg_inode_table_hi << 32) : 0);
+}
+
+static inline uint32_t ext3_gd_free_blocks(const ext3_t* ext3, const EXT3_GD* gd) {
+	return (uint32_t)gd->bg_free_blocks_count |
+		(ext3->has_64bit ? ((uint32_t)gd->bg_free_blocks_count_hi << 16) : 0);
+}
+
+static inline void ext3_gd_set_free_blocks(const ext3_t* ext3, EXT3_GD* gd, uint32_t n) {
+	gd->bg_free_blocks_count = (uint16_t)(n & 0xFFFFu);
+	if(ext3->has_64bit)
+		gd->bg_free_blocks_count_hi = (uint16_t)(n >> 16);
+}
+
+static inline uint32_t ext3_gd_free_inodes(const ext3_t* ext3, const EXT3_GD* gd) {
+	return (uint32_t)gd->bg_free_inodes_count |
+		(ext3->has_64bit ? ((uint32_t)gd->bg_free_inodes_count_hi << 16) : 0);
+}
+
+static inline void ext3_gd_set_free_inodes(const ext3_t* ext3, EXT3_GD* gd, uint32_t n) {
+	gd->bg_free_inodes_count = (uint16_t)(n & 0xFFFFu);
+	if(ext3->has_64bit)
+		gd->bg_free_inodes_count_hi = (uint16_t)(n >> 16);
+}
+
+static inline uint32_t ext3_gd_used_dirs(const ext3_t* ext3, const EXT3_GD* gd) {
+	return (uint32_t)gd->bg_used_dirs_count |
+		(ext3->has_64bit ? ((uint32_t)gd->bg_used_dirs_count_hi << 16) : 0);
+}
+
+static inline void ext3_gd_set_used_dirs(const ext3_t* ext3, EXT3_GD* gd, uint32_t n) {
+	gd->bg_used_dirs_count = (uint16_t)(n & 0xFFFFu);
+	if(ext3->has_64bit)
+		gd->bg_used_dirs_count_hi = (uint16_t)(n >> 16);
+}
+
+static inline uint32_t ext3_extent_actual_len(uint16_t ee_len) {
+	return (ee_len > EXT4_EXT_UNINIT_FLAG) ?
+		(uint32_t)(ee_len - EXT4_EXT_UNINIT_FLAG) : (uint32_t)ee_len;
+}
+
+static inline int ext3_extent_uninit(const EXT4_EXTENT* e) {
+	return e->ee_len > EXT4_EXT_UNINIT_FLAG;
 }
 
 #endif

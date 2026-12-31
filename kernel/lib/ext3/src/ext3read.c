@@ -33,6 +33,7 @@ static uint8_t  _file_buf[EXT3_MAX_BLOCK_SIZE] __attribute__((aligned(4))); /* f
 static uint32_t _ind_buf[EXT3_MAX_BLOCK_SIZE / sizeof(uint32_t)];           /* single-indirect */
 static uint32_t _dind_buf1[EXT3_MAX_BLOCK_SIZE / sizeof(uint32_t)];         /* double-indirect level 1 */
 static uint32_t _dind_buf2[EXT3_MAX_BLOCK_SIZE / sizeof(uint32_t)];         /* double-indirect level 2 */
+static uint8_t  _ext_buf[EXT3_MAX_BLOCK_SIZE] __attribute__((aligned(4)));  /* ext4 extent index block */
 static ext3_t   _ext3;                                                      /* fs context (holds 1KB super) */
 
 static partition_t _partition;
@@ -94,13 +95,19 @@ static int32_t sd_read(int32_t block, void* buf) {
 }
 
 static int32_t ext3_validate_super(ext3_t* ext3) {
-    uint32_t unsupported_incompat = ext3->super.s_feature_incompat &
-        ~(EXT3_FEATURE_INCOMPAT_FILETYPE | EXT3_FEATURE_INCOMPAT_RECOVER);
-    uint32_t unsupported_ro = ext3->super.s_feature_ro_compat &
-        ~(EXT3_FEATURE_RO_COMPAT_SPARSE_SUPER | EXT3_FEATURE_RO_COMPAT_LARGE_FILE);
-    uint32_t unsupported_compat = ext3->super.s_feature_compat &
-        ~(EXT3_FEATURE_COMPAT_HAS_JOURNAL | EXT3_FEATURE_COMPAT_EXT_ATTR |
-          EXT3_FEATURE_COMPAT_RESIZE_INODE | EXT3_FEATURE_COMPAT_DIR_INDEX);
+    const uint32_t allowed_compat =
+        EXT3_FEATURE_COMPAT_HAS_JOURNAL | EXT3_FEATURE_COMPAT_EXT_ATTR |
+        EXT3_FEATURE_COMPAT_RESIZE_INODE | EXT3_FEATURE_COMPAT_DIR_INDEX |
+        EXT4_FEATURE_COMPAT_SPARSE_SUPER2 | EXT4_FEATURE_COMPAT_STABLE_INODES |
+        EXT4_FEATURE_COMPAT_ORPHAN_FILE;
+    const uint32_t allowed_incompat =
+        EXT3_FEATURE_INCOMPAT_FILETYPE | EXT3_FEATURE_INCOMPAT_RECOVER |
+        EXT4_FEATURE_INCOMPAT_EXTENTS | EXT4_FEATURE_INCOMPAT_64BIT |
+        EXT4_FEATURE_INCOMPAT_FLEX_BG | EXT4_FEATURE_INCOMPAT_CSUM_SEED;
+    const uint32_t allowed_ro =
+        EXT3_FEATURE_RO_COMPAT_SPARSE_SUPER | EXT3_FEATURE_RO_COMPAT_LARGE_FILE |
+        EXT4_FEATURE_RO_COMPAT_HUGE_FILE | EXT4_FEATURE_RO_COMPAT_DIR_NLINK |
+        EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE | EXT4_FEATURE_RO_COMPAT_METADATA_CSUM;
 
     if(ext3->super.s_magic != EXT3_SUPER_MAGIC)
         return -1;
@@ -109,14 +116,20 @@ static int32_t ext3_validate_super(ext3_t* ext3) {
         return -1;
     if(ext3_inode_size(ext3) < sizeof(EXT3_INODE))
         return -1;
-    /* whole 32-byte group descriptors only */
-    if(ext3->super.s_desc_size != 0 && ext3->super.s_desc_size != sizeof(EXT3_GD))
+    ext3->has_64bit = (ext3->super.s_feature_incompat & EXT4_FEATURE_INCOMPAT_64BIT) != 0;
+    ext3->has_extents = (ext3->super.s_feature_incompat & EXT4_FEATURE_INCOMPAT_EXTENTS) != 0;
+    ext3->desc_size = ext3->has_64bit ? 64u : 32u;
+    if(ext3->has_64bit && ext3->super.s_desc_size != 64)
+        return -1;
+    if(!ext3->has_64bit && ext3->super.s_desc_size != 0 && ext3->super.s_desc_size != 32)
         return -1;
     /* RECOVER is accepted: it just means the previous mount did not finish
      * cleanly and the journal should be replayed (read-only mount skips
-     * replay; plain ext2 images carry none of these features and validate
-     * here too, the probe decides which reader read_fs() calls) */
-    if(unsupported_incompat != 0 || unsupported_ro != 0 || unsupported_compat != 0)
+     * replay).  ext4 extents/64bit/flex_bg/metadata_csum are read-only
+     * features for this boot path. */
+    if((ext3->super.s_feature_incompat & ~allowed_incompat) != 0 ||
+            (ext3->super.s_feature_ro_compat & ~allowed_ro) != 0 ||
+            (ext3->super.s_feature_compat & ~allowed_compat) != 0)
         return -1;
     return 0;
 }
@@ -126,7 +139,7 @@ static inline uint32_t get_gd_index_by_ino(ext3_t* ext3, uint32_t ino) {
 }
 
 static inline int32_t get_gd_num(ext3_t* ext3) {
-    uint32_t count = ext3->super.s_blocks_count - ext3->super.s_first_data_block;
+    uint64_t count = ext3_blocks_count(ext3) - ext3->super.s_first_data_block;
     int32_t ret = (int32_t)(count / ext3->super.s_blocks_per_group);
     if((count % ext3->super.s_blocks_per_group) != 0)
         ret++;
@@ -134,22 +147,25 @@ static inline int32_t get_gd_num(ext3_t* ext3) {
 }
 
 static int32_t get_gds(ext3_t* ext3) {
-    uint32_t gd_size = sizeof(EXT3_GD);
+    uint32_t gd_size = ext3->desc_size ? ext3->desc_size : 32u;
     uint32_t block_size = ext3_block_size(ext3);
     uint32_t gdt_block = ext3_gdt_start_block(ext3);
     ext3->group_num = get_gd_num(ext3);
-    ext3->gds = (EXT3_GD*)kmalloc(gd_size * (uint32_t)ext3->group_num);
+    if(ext3->group_num <= 0)
+        return -1;
+    ext3->gds = (EXT3_GD*)kmalloc(sizeof(EXT3_GD) * (uint32_t)ext3->group_num);
     if (ext3->gds == NULL) {
         return -1;
     }
 
-    int32_t gd_num = (int32_t)(block_size / gd_size);
+    uint32_t gd_num = block_size / gd_size;
     int32_t index = 0;
     while(1) {
         if (ext3->read_block((int32_t)gdt_block, (char*)_io_buf) != 0) {
             return -1;
         }
-        for(int32_t j=0; j<gd_num; j++) {
+        for(uint32_t j=0; j<gd_num; j++) {
+            memset(&ext3->gds[index], 0, sizeof(EXT3_GD));
             memcpy(&ext3->gds[index], _io_buf+(j*gd_size), gd_size);
             index++;
             if(index >= ext3->group_num)
@@ -196,14 +212,74 @@ static void ext3_quit(ext3_t* ext3) {
     }
 }
 
+/* ext4 extent tree lookup: 0 = hole, -1 = corrupt/unsupported */
+static int32_t ext3_ext_get_data_block(ext3_t* ext3, EXT3_INODE* node, uint32_t lbk, int32_t* blk) {
+    const char* base = (const char*)node->i_block;
+    uint32_t cap = 4;
+    uint32_t block_max = (ext3_block_size(ext3) - (uint32_t)sizeof(EXT4_EXT_HEADER) - 4u) /
+        (uint32_t)sizeof(EXT4_EXTENT);
+    for(int level = 0; level < 8; level++) {
+        const EXT4_EXT_HEADER* h = (const EXT4_EXT_HEADER*)base;
+        if(h->eh_magic != EXT4_EXT_MAGIC || h->eh_depth > 5 ||
+                h->eh_entries > h->eh_max || h->eh_max > cap)
+            return -1;
+        if(h->eh_depth == 0) {
+            const EXT4_EXTENT* ex = (const EXT4_EXTENT*)(base + sizeof(EXT4_EXT_HEADER));
+            for(uint32_t i = 0; i < h->eh_entries; i++) {
+                if(ex[i].ee_len == 0)
+                    continue;
+                uint32_t len = ext3_extent_actual_len(ex[i].ee_len);
+                if(lbk >= ex[i].ee_block && (uint64_t)lbk < (uint64_t)ex[i].ee_block + len) {
+                    if(ex[i].ee_len > EXT4_EXT_UNINIT_FLAG) {
+                        *blk = 0;
+                        return 0;
+                    }
+                    uint64_t phys = ((uint64_t)ex[i].ee_start_hi << 32) | ex[i].ee_start;
+                    phys += (uint64_t)(lbk - ex[i].ee_block);
+                    if(phys > 0x7FFFFFFFULL)
+                        return -1;
+                    *blk = (int32_t)phys;
+                    return 0;
+                }
+            }
+            *blk = 0;
+            return 0;
+        }
+        if(h->eh_entries == 0) {
+            *blk = 0;
+            return 0;
+        }
+        const EXT4_EXTENT_IDX* ix = (const EXT4_EXTENT_IDX*)(base + sizeof(EXT4_EXT_HEADER));
+        int pick = -1;
+        for(uint32_t i = 0; i < h->eh_entries; i++) {
+            if(ix[i].ei_block <= lbk)
+                pick = (int)i;
+            else
+                break;
+        }
+        if(pick < 0)
+            pick = 0;
+        uint64_t child = ((uint64_t)ix[pick].ei_leaf_hi << 32) | ix[pick].ei_leaf;
+        if(child == 0 || child > 0x7FFFFFFFULL)
+            return -1;
+        if(ext3->read_block((int32_t)child, (char*)_ext_buf) != 0)
+            return -1;
+        base = (const char*)_ext_buf;
+        cap = block_max;
+    }
+    return -1;
+}
+
 /* logical file block -> physical block: direct, single- and
- * double-indirect (0 = sparse hole, -1 = out of supported range/error) */
+ * double-indirect, or ext4 extent tree (0 = sparse hole, -1 = error) */
 static int32_t ext3_get_data_block(ext3_t* ext3, EXT3_INODE* node, int32_t lbk, int32_t* blk) {
     uint32_t entries_per_block = ext3_indirect_entries(ext3);
 
     *blk = 0;
     if(lbk < 0)
         return -1;
+    if(node->i_flags & EXT4_EXTENTS_FL)
+        return ext3_ext_get_data_block(ext3, node, (uint32_t)lbk, blk);
     if(lbk < 12) {
         *blk = (int32_t)node->i_block[lbk];
         return 0;
@@ -244,8 +320,11 @@ static EXT3_INODE* get_node_by_ino(ext3_t* ext3, uint32_t ino) {
     uint32_t inode_size = ext3_inode_size(ext3);
     uint32_t inodes_per_block = ext3_block_size(ext3) / inode_size;
     uint32_t offset = (ino_in_group - 1) % inodes_per_block;
-    uint32_t blk = ext3->gds[bgid].bg_inode_table + ((ino_in_group - 1) / inodes_per_block);
-    if(ext3->read_block((int32_t)blk, (char*)_io_buf) != 0)
+    uint64_t blk64 = ext3_gd_inode_table(ext3, &ext3->gds[bgid]) +
+        ((ino_in_group - 1) / inodes_per_block);
+    if(blk64 > 0x7FFFFFFFULL)
+        return NULL;
+    if(ext3->read_block((int32_t)blk64, (char*)_io_buf) != 0)
         return NULL;
     return (EXT3_INODE *)(_io_buf + (offset * inode_size));
 }

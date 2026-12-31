@@ -45,8 +45,9 @@ ssize_t pread(int fd, void *buf, size_t count, off_t offset) {
         return ret;
     }
     bool block = (flags & O_NONBLOCK) == 0;
+    uint32_t req = count > 0x7fffffffu ? 0x7fffffffu : (uint32_t)count;
     for (;;) {
-        int res = vfs_pread(fd, &info, buf, (uint32_t)count, offset);
+        int res = vfs_pread(fd, &info, buf, req, offset);
         if (res >= 0)
             return (ssize_t)res;
         if (errno != EAGAIN || !block)

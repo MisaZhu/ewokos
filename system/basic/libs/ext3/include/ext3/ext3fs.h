@@ -24,6 +24,7 @@
 #define EXT3_PROBE_NONE		0
 #define EXT3_PROBE_EXT2		2
 #define EXT3_PROBE_EXT3		3
+#define EXT3_PROBE_EXT4		4
 
 int32_t ext3_init(ext3_t* ext3, read_block_func_t read_block, write_block_func_t write_block, uint32_t buffer_size);
 int32_t ext3_init_ex(ext3_t* ext3, read_block_func_t read_block, read_blocks_func_t read_blocks,
@@ -89,10 +90,18 @@ int32_t ext3_read_block(ext3_t* ext3, EXT3_INODE* node, char *buf, int32_t nbyte
 
 int32_t ext3_write(ext3_t* ext3, EXT3_INODE* node, const char *data, int32_t nbytes, off_t offset);
 
+/* ext4 metadata checksums bind extent/dir blocks to the owning inode (number
+ * and generation): path callers that have the inode number use these, the
+ * plain variants serve legacy ext2/ext3 callers. */
+int32_t ext3_write_ino(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+		const char *data, int32_t nbytes, off_t offset);
+
 /* Zero-copy write from a caller DMA buffer (buf_phys); full-block runs go
  * straight to the device.  Returns bytes written (short on sub-block tail). */
 int32_t ext3_write_phys(ext3_t* ext3, EXT3_INODE* node, const char *data,
 		uint64_t buf_phys, int32_t nbytes, off_t offset);
+int32_t ext3_write_phys_ino(ext3_t* ext3, uint32_t ino, EXT3_INODE* node,
+		const char *data, uint64_t buf_phys, int32_t nbytes, off_t offset);
 
 int32_t ext3_truncate(ext3_t* ext3, uint32_t ino, EXT3_INODE* node);
 

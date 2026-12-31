@@ -454,6 +454,8 @@ static uint32_t nvme_sb_le32(const uint8_t* p) {
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/* probe result: 0 = not usable, 1 = legacy ext2/ext3 compatible,
+ * 2 = ext4 compatible (needs extents/64bit/flex_bg/metadata_csum support) */
 static int nvme_probe_ext3_magic(uint64_t start_lba) {
     uint8_t buf[SECTOR_SIZE];
     uint32_t lba_size = nvme_lba_size();
@@ -461,22 +463,31 @@ static int nvme_probe_ext3_magic(uint64_t start_lba) {
             nvme_read_range(start_lba * lba_size + 1024, buf, SECTOR_SIZE) != 0)
         return 0;
     if (buf[56] == 0x53 && buf[57] == 0xef) {
-        /* Match ext3_validate_super(): ext2/ext3 only; ext4 extent/64bit/
-         * flex_bg/metadata_csum partitions are not mountable by this daemon
-         * and must not shadow a later ext3 rootfs partition. */
+        /* Match ext3_validate_super(): ext2/ext3/ext4 (extent/64bit/
+         * flex_bg/metadata_csum) feature set accepted by this daemon;
+         * partitions using unsupported features must not shadow a later
+         * usable rootfs partition. */
         uint32_t log_bs = nvme_sb_le32(buf + 24);
         uint32_t compat = nvme_sb_le32(buf + 92);
         uint32_t incompat = nvme_sb_le32(buf + 96);
         uint32_t ro_compat = nvme_sb_le32(buf + 100);
         uint32_t inode_size = (uint32_t)buf[88] | ((uint32_t)buf[89] << 8);
         uint32_t desc_size = (uint32_t)buf[254] | ((uint32_t)buf[255] << 8);
+        int is64 = (incompat & 0x80u) != 0;
         if (log_bs <= 2u &&
-                (compat & ~0x3cu) == 0u &&
-                (incompat & ~0x6u) == 0u &&
-                (ro_compat & ~0x3u) == 0u &&
+                (compat & ~0x1a3cu) == 0u &&
+                (incompat & ~0x22c6u) == 0u &&
+                (ro_compat & ~0x046bu) == 0u &&
                 (inode_size == 0u || inode_size >= 128u) &&
-                (desc_size == 0u || desc_size == 32u))
-            return 1;
+                (is64 ? desc_size == 64u : (desc_size == 0u || desc_size == 32u))) {
+            uint32_t ext4_incompat = 0x40u | 0x80u | 0x200u | 0x2000u;
+            uint32_t ext4_ro = 0x8u | 0x20u | 0x40u | 0x400u;
+            uint32_t ext4_compat = 0x200u | 0x800u | 0x1000u;
+            int is_ext4 = (incompat & ext4_incompat) != 0 ||
+                    (ro_compat & ext4_ro) != 0 ||
+                    (compat & ext4_compat) != 0;
+            return is_ext4 ? 2 : 1;
+        }
         klog("sdfsd: nvme part lba=%llu ext super incompatible "
              "(compat=0x%x incompat=0x%x ro=0x%x)\n",
              (unsigned long long)start_lba,
@@ -491,14 +502,17 @@ static int nvme_probe_ext3_magic(uint64_t start_lba) {
     return 0;
 }
 
-/* Pick the first ext3-compatible partition on the NVMe disk: GPT entries in
+/* Pick an ext3-compatible partition on the NVMe disk: GPT entries in
  * table order, then MBR entries in table order, then a raw whole-disk ext
- * image (partition table absent).  ext4 partitions are skipped by the
- * superblock feature validation above, so a Linux root partition cannot
- * shadow a later ext3 EwokOS rootfs partition. */
+ * image (partition table absent).  Legacy ext2/ext3 partitions are preferred
+ * over ext4 ones so a Linux ext4 root partition (e.g. Ubuntu p2) cannot
+ * shadow a later ext3 EwokOS rootfs partition; an ext4 partition is used
+ * when no legacy partition is present. */
 static int nvme_find_first_ext3(uint64_t* start_lba) {
     uint8_t buf[SECTOR_SIZE];
     uint32_t lba_size = nvme_lba_size();
+    uint64_t leg_first = 0, leg_last = 0, e4_first = 0, e4_last = 0;
+    int leg_found = 0, e4_found = 0;
 
     if (lba_size < SECTOR_SIZE)
         return -1;
@@ -525,15 +539,14 @@ static int nvme_find_first_ext3(uint64_t* start_lba) {
             table_bytes = (uint64_t)entry_count * entry_size;
             entries = (uint8_t*)malloc((size_t)table_bytes);
             if (entries != NULL) {
-                int found = 0;
                 if (nvme_read_range(entry_lba * lba_size, entries,
                         table_bytes) != 0) {
                     free(entries);
                     return -1;
                 }
-                for (uint32_t i = 0; i < entry_count && !found; i++) {
+                for (uint32_t i = 0; i < entry_count; i++) {
                     const uint8_t* e = entries + (size_t)i * entry_size;
-                    uint64_t first = 0;
+                    uint64_t first = 0, last = 0;
                     int used = 0;
                     for (int j = 0; j < 16; j++)
                         used |= e[j];
@@ -541,19 +554,38 @@ static int nvme_find_first_ext3(uint64_t* start_lba) {
                         continue;
                     for (int j = 7; j >= 0; j--)
                         first = (first << 8) | e[32 + j];
-                    if (first != 0 && nvme_probe_ext3_magic(first)) {
-                        uint64_t last = 0;
-                        for (int j = 7; j >= 0; j--)
-                            last = (last << 8) | e[40 + j];
-                        *start_lba = first;
-                        _nvme_partition_end = last >= first ? last : first;
-                        found = 1;
+                    if (first == 0)
+                        continue;
+                    int kind = nvme_probe_ext3_magic(first);
+                    if (kind == 0)
+                        continue;
+                    for (int j = 7; j >= 0; j--)
+                        last = (last << 8) | e[40 + j];
+                    if (last < first)
+                        last = first;
+                    if (kind == 1 && !leg_found) {
+                        leg_first = first;
+                        leg_last = last;
+                        leg_found = 1;
+                    }
+                    else if (kind == 2 && !e4_found) {
+                        e4_first = first;
+                        e4_last = last;
+                        e4_found = 1;
                     }
                 }
                 free(entries);
-                if (found)
+                if (leg_found) {
+                    *start_lba = leg_first;
+                    _nvme_partition_end = leg_last;
                     return 0;
-                return -1; /* GPT present but no ext3 partition */
+                }
+                if (e4_found) {
+                    *start_lba = e4_first;
+                    _nvme_partition_end = e4_last;
+                    return 0;
+                }
+                return -1; /* GPT present but no usable ext partition */
             }
         }
     }
@@ -577,18 +609,34 @@ static int nvme_find_first_ext3(uint64_t* start_lba) {
             uint64_t first = first512 / ratio;
             uint64_t count = count512 != 0 ?
                     ((uint64_t)count512 + ratio - 1) / ratio : 0;
-            if (nvme_probe_ext3_magic(first)) {
-                *start_lba = first;
-                _nvme_partition_end = count != 0 ?
-                        first + count - 1 : first;
-                return 0;
+            uint64_t last = count != 0 ? first + count - 1 : first;
+            int kind = nvme_probe_ext3_magic(first);
+            if (kind == 1 && !leg_found) {
+                leg_first = first;
+                leg_last = last;
+                leg_found = 1;
             }
+            else if (kind == 2 && !e4_found) {
+                e4_first = first;
+                e4_last = last;
+                e4_found = 1;
+            }
+        }
+        if (leg_found) {
+            *start_lba = leg_first;
+            _nvme_partition_end = leg_last;
+            return 0;
+        }
+        if (e4_found) {
+            *start_lba = e4_first;
+            _nvme_partition_end = e4_last;
+            return 0;
         }
     }
 
     /* No partition table matched: a raw ext image spanning the whole
      * namespace. */
-    if (nvme_probe_ext3_magic(0)) {
+    if (nvme_probe_ext3_magic(0) != 0) {
         uint64_t total = bsp_nvme_get_block_count();
         *start_lba = 0;
         _nvme_partition_end = total != 0 ? total - 1 : 0;
@@ -1457,7 +1505,7 @@ static int sdext_write(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info,
          * indirect/bitmap updates are journaled by the next commit, which
          * flush/close issue (a crash then only loses the tail of the file,
          * never corrupts the fs) */
-        int wr = ext3_write(ext3, &entry->inode, src + done, chunk,
+        int wr = ext3_write_ino(ext3, (uint32_t)ino, &entry->inode, src + done, chunk,
                 offset + done);
         if(wr > 0) {
             entry->dirty = 1;
@@ -1508,12 +1556,12 @@ static int sdext_write_phys(vdevice_t* dev, int fd, int from_pid, fsinfo_t* info
         if(buf != NULL && block_size != 0 &&
                 (((offset + done) % (off_t)block_size) != 0 ||
                  (chunk % (int)block_size) != 0)) {
-            wr = ext3_write(ext3, &entry->inode, (const char*)buf + done,
-                    chunk, offset + done);
+            wr = ext3_write_ino(ext3, (uint32_t)ino, &entry->inode,
+                    (const char*)buf + done, chunk, offset + done);
         }
         else {
-            wr = ext3_write_phys(ext3, &entry->inode, (const char*)buf,
-                    buf_phys + (uint64_t)done, chunk, offset + done);
+            wr = ext3_write_phys_ino(ext3, (uint32_t)ino, &entry->inode,
+                    (const char*)buf, buf_phys + (uint64_t)done, chunk, offset + done);
         }
         if(wr > 0) {
             entry->dirty = 1;

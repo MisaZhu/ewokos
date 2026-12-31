@@ -24,15 +24,52 @@
 #define EXT3_FEATURE_COMPAT_EXT_ATTR      0x0008
 #define EXT3_FEATURE_COMPAT_RESIZE_INODE  0x0010
 #define EXT3_FEATURE_COMPAT_DIR_INDEX     0x0020
+#define EXT4_FEATURE_COMPAT_SPARSE_SUPER2 0x0200
+#define EXT4_FEATURE_COMPAT_STABLE_INODES 0x0800
+#define EXT4_FEATURE_COMPAT_ORPHAN_FILE   0x1000
 
 /* incompatible features */
 #define EXT3_FEATURE_INCOMPAT_FILETYPE    0x0002
 #define EXT3_FEATURE_INCOMPAT_RECOVER     0x0004
 #define EXT3_FEATURE_INCOMPAT_JOURNAL_DEV 0x0008
+#define EXT4_FEATURE_INCOMPAT_EXTENTS     0x0040
+#define EXT4_FEATURE_INCOMPAT_64BIT       0x0080
+#define EXT4_FEATURE_INCOMPAT_FLEX_BG     0x0200
+#define EXT4_FEATURE_INCOMPAT_CSUM_SEED   0x2000
 
 /* readonly-compatible features */
 #define EXT3_FEATURE_RO_COMPAT_SPARSE_SUPER 0x0001
 #define EXT3_FEATURE_RO_COMPAT_LARGE_FILE   0x0002
+#define EXT4_FEATURE_RO_COMPAT_HUGE_FILE    0x0008
+#define EXT4_FEATURE_RO_COMPAT_DIR_NLINK    0x0020
+#define EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE  0x0040
+#define EXT4_FEATURE_RO_COMPAT_METADATA_CSUM 0x0400
+
+#define EXT4_EXTENTS_FL 0x00080000
+#define EXT4_EXT_MAGIC 0xF30A
+#define EXT4_EXT_UNINIT_FLAG 0x8000
+
+typedef struct __attribute__((packed)) ext4_extent_header {
+	uint16_t	eh_magic;
+	uint16_t	eh_entries;
+	uint16_t	eh_max;
+	uint16_t	eh_depth;
+	uint32_t	eh_generation;
+} EXT4_EXT_HEADER;
+
+typedef struct __attribute__((packed)) ext4_extent {
+	uint32_t	ee_block;
+	uint16_t	ee_len;
+	uint16_t	ee_start_hi;
+	uint32_t	ee_start;
+} EXT4_EXTENT;
+
+typedef struct __attribute__((packed)) ext4_extent_idx {
+	uint32_t	ei_block;
+	uint32_t	ei_leaf;
+	uint16_t	ei_leaf_hi;
+	uint16_t	ei_unused;
+} EXT4_EXTENT_IDX;
 
 typedef struct ext3_super_block {
 	uint32_t	s_inodes_count;		/* Inodes count */
@@ -87,8 +124,63 @@ typedef struct ext3_super_block {
 	uint16_t	s_desc_size;			/* 254: group desc size (ext3, 64bit) */
 	uint32_t	s_default_mount_opts;		/* 256 */
 	uint32_t	s_first_meta_bg;		/* 260 */
-	uint32_t	s_reserved[190];		/* 264: Padding to the end of the block */
+	uint32_t	s_mkfs_time;			/* 264 */
+	uint32_t	s_jnl_blocks[17];		/* 268..335 */
+	uint32_t	s_blocks_count_hi;		/* 336 */
+	uint32_t	s_r_blocks_count_hi;		/* 340 */
+	uint32_t	s_free_blocks_hi;		/* 344 */
+	uint16_t	s_min_extra_isize;		/* 348 */
+	uint16_t	s_want_extra_isize;		/* 350 */
+	uint32_t	s_flags;			/* 352 */
+	uint16_t	s_raid_stride;			/* 356 */
+	uint16_t	s_mmp_update_interval;		/* 358 */
+	uint64_t	s_mmp_block;			/* 360 */
+	uint32_t	s_raid_stripe_width;		/* 368 */
+	uint8_t		s_log_groups_per_flex;		/* 372 */
+	uint8_t		s_checksum_type;		/* 373 */
+	uint8_t		s_encryption_level;		/* 374 */
+	uint8_t		s_reserved_pad;			/* 375 */
+	uint64_t	s_kbytes_written;		/* 376 */
+	uint32_t	s_snapshot_inum;		/* 384 */
+	uint32_t	s_snapshot_id;			/* 388 */
+	uint64_t	s_snapshot_r_blocks_count;	/* 392 */
+	uint32_t	s_snapshot_list;		/* 400 */
+	uint32_t	s_error_count;			/* 404 */
+	uint32_t	s_first_error_time;		/* 408 */
+	uint32_t	s_first_error_ino;		/* 412 */
+	uint64_t	s_first_error_block;		/* 416 */
+	uint8_t		s_first_error_func[32];		/* 424 */
+	uint32_t	s_first_error_line;		/* 456 */
+	uint32_t	s_last_error_time;		/* 460 */
+	uint32_t	s_last_error_ino;		/* 464 */
+	uint32_t	s_last_error_line;		/* 468 */
+	uint64_t	s_last_error_block;		/* 472 */
+	uint8_t		s_last_error_func[32];		/* 480 */
+	uint8_t		s_mount_opts[64];		/* 512 */
+	uint32_t	s_usr_quota_inum;		/* 576 */
+	uint32_t	s_grp_quota_inum;		/* 580 */
+	uint32_t	s_overhead_clusters;		/* 584 */
+	uint32_t	s_backup_bgs[2];		/* 588 */
+	uint8_t		s_encrypt_algos[4];		/* 596 */
+	uint8_t		s_encrypt_pw_salt[16];		/* 600 */
+	uint32_t	s_lpf_ino;			/* 616 */
+	uint32_t	s_prj_quota_inum;		/* 620 */
+	uint32_t	s_checksum_seed;		/* 624 */
+	uint8_t		s_wtime_hi;			/* 628 */
+	uint8_t		s_mtime_hi;			/* 629 */
+	uint8_t		s_mkfs_time_hi;			/* 630 */
+	uint8_t		s_lastcheck_hi;			/* 631 */
+	uint8_t		s_first_error_time_hi;		/* 632 */
+	uint8_t		s_last_error_time_hi;		/* 633 */
+	uint8_t		s_first_error_errcode;		/* 634 */
+	uint8_t		s_last_error_errcode;		/* 635 */
+	uint16_t	s_encoding;			/* 636 */
+	uint16_t	s_encoding_flags;		/* 638 */
+	uint32_t	s_orphan_file_inum;		/* 640 */
+	uint32_t	s_reserved[94];			/* 644..1019 */
+	uint32_t	s_checksum;			/* 1020 */
 } EXT3_SUPER;
+
 
 typedef struct ext3_group_desc {
 	uint32_t	bg_block_bitmap;	/* bg:block group, Blocks bitmap block */
@@ -97,9 +189,25 @@ typedef struct ext3_group_desc {
 	uint16_t	bg_free_blocks_count;	/* Free blocks count */
 	uint16_t	bg_free_inodes_count;	/* Free inodes count */
 	uint16_t	bg_used_dirs_count;	/* Directories count */
-	uint16_t	bg_pad;
-	uint32_t	bg_reserved[3];
+	uint16_t	bg_flags;
+	uint32_t	bg_exclude_bitmap_lo;
+	uint16_t	bg_block_bitmap_csum_lo;
+	uint16_t	bg_inode_bitmap_csum_lo;
+	uint16_t	bg_itable_unused;
+	uint16_t	bg_checksum;
+	uint32_t	bg_block_bitmap_hi;
+	uint32_t	bg_inode_bitmap_hi;
+	uint32_t	bg_inode_table_hi;
+	uint16_t	bg_free_blocks_count_hi;
+	uint16_t	bg_free_inodes_count_hi;
+	uint16_t	bg_used_dirs_count_hi;
+	uint16_t	bg_itable_unused_hi;
+	uint32_t	bg_exclude_bitmap_hi;
+	uint16_t	bg_block_bitmap_csum_hi;
+	uint16_t	bg_inode_bitmap_csum_hi;
+	uint32_t	bg_reserved;
 } EXT3_GD;
+
 
 typedef struct ext3_inode {
 	uint16_t	i_mode;		/* File mode */
@@ -138,6 +246,9 @@ typedef struct {
 	int32_t group_num;
 	EXT3_SUPER super;
 	EXT3_GD* gds;
+	uint32_t desc_size;
+	uint8_t has_64bit;
+	uint8_t has_extents;
 
 	ext3_read_block_func_t read_block;
 } ext3_t;
@@ -156,6 +267,21 @@ static inline uint32_t ext3_indirect_entries(const ext3_t* ext3) {
 
 static inline uint32_t ext3_gdt_start_block(const ext3_t* ext3) {
 	return ext3->super.s_first_data_block + 1;
+}
+
+static inline uint64_t ext3_blocks_count(const ext3_t* ext3) {
+	return (uint64_t)ext3->super.s_blocks_count |
+		((uint64_t)ext3->super.s_blocks_count_hi << 32);
+}
+
+static inline uint64_t ext3_gd_inode_table(const ext3_t* ext3, const EXT3_GD* gd) {
+	return (uint64_t)gd->bg_inode_table |
+		(ext3->has_64bit ? ((uint64_t)gd->bg_inode_table_hi << 32) : 0);
+}
+
+static inline uint32_t ext3_extent_actual_len(uint16_t ee_len) {
+	return (ee_len > EXT4_EXT_UNINIT_FLAG) ?
+		(uint32_t)(ee_len - EXT4_EXT_UNINIT_FLAG) : (uint32_t)ee_len;
 }
 
 #endif

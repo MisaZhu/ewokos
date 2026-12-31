@@ -277,6 +277,11 @@ _read (int fd, void * buf, size_t size)
     bool block = true;
     if(flags & O_NONBLOCK)
         block = false;
+    /* keep every per-call request inside signed 32-bit wire fields
+     * (the server's read/write callbacks take int); larger requests
+     * return a legal short read/write and the caller loops. */
+    if(size > 0x7fffffffu)
+        size = 0x7fffffffu;
 
     int res = -1;
     if(FS_IS_TYPE(info.type, FS_TYPE_PIPE)) {
@@ -341,6 +346,10 @@ _write (int fd, const void * buf, size_t size)
     bool block = true;
     if(flags & O_NONBLOCK)
         block = false;
+    /* bound one call to the signed 32-bit IPC size/return fields; a larger
+     * request is a legal short write (callers loop), not a wrapped negative */
+    if(size > 0x7fffffffu)
+        size = 0x7fffffffu;
 
     int res = -1;
     size_t total_written = 0;

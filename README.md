@@ -53,7 +53,7 @@ Recent work visible in the current branch includes:
 - **OpenCL 1.2** (`projects/opencl`) and **Vulkan 1.0** (`projects/vulkan`) stacks: standard Khronos-style APIs with an always-present CPU device plus a GPU device on machines with a CL compute path (V3D CSD / Adreno); SPIR-V is interpreted on CPU or transpiled to on-device GLSL compute, with pixel-exact CPU fallback outside the GPU subset
 - New machine ports: `hardwares/qcom/8gen3/` (Radxa Dragon SC8280XP, UEFI + PXE boot, NVMe rootfs, Adreno 690 GPU + Hexagon NPU) and `hardwares/nvidia/orin.nano/` (Jetson Orin Nano Tegra234, UEFI boot, GA10B GPU with the full secure-boot chain and board-verified compute/3D)
 - Runtime dynamic loading (`dlopen`/`dlsym`/`dlclose`) on AArch64: a user-space ELF dynamic loader (`libdl`) over a new kernel anonymous-mapping window with real per-page **W^X** permissions, a cache-sync syscall, and a build-time generated host ABI export table — boot-verified by a self-test on `porting.qemu` (see [Dynamic Library Support](#dynamic-library-support-dlopen))
-- Ext3 ported as the default root filesystem: `sdfsd` now serves journaled, crash-safe ext3, with automatic ext2-compatible fallback when no journal is present; the kernel boot loader reads ext2/ext3 directly
+- Ext3 ported as the default root filesystem with ext4 support (extent tree, 64-bit group descriptors/flex_bg, metadata_csum): `sdfsd` serves journaled, crash-safe ext3/ext4, with automatic ext2-compatible fallback when no journal is present; the kernel boot loader reads ext2/ext3/ext4 directly
 - SD card write performance improvements, including Raspberry Pi SD driver speed-ups, removal of per-write verification, and write-cache flushing tuned for ext3; the Raspberry Pi 5 SD bus additionally switches to 50 MHz high-speed mode after startup
 - Display rotation speed-ups via arch-accelerated `graph_rotate_to_arch` paths (ARM, AArch64, x86) and a faster display daemon
 - Larger projects (browser, `macemu`, `minivmac`, `nesemu`, `opengl`, `video`, `saver`) moved into the new `projects/` tree
@@ -198,7 +198,7 @@ The tree already includes a large amount of board-specific and peripheral work.
 ### Storage and Filesystems
 
 - Ext3 root filesystem image generation is the default build flow, with journaling for crash safety; cards without a journal are served in ext2-compatible mode
-- The kernel boot loader can read ext2/ext3 directly to load init
+- The kernel boot loader can read ext2/ext3/ext4 directly to load init
 - FAT32 support has also been ported into the stack
 - SD and MMC support exist across many machine BSPs, with recent write-path speed-ups (faster Raspberry Pi SD transfers, removed per-write verification)
 - Raspberry Pi 5 includes `nvmefsd` in its system drivers
@@ -484,7 +484,7 @@ make x
 make sd
 ```
 
-This stages the root filesystem under `system/build_aarch64/virt/rootfs/` and creates `root_aarch64.img` under `porting.qemu/system/`. The image is ext3 by default; pass `FS=ext2` to `make sd` for an ext2 image instead.
+This stages the root filesystem under `system/build_aarch64/virt/rootfs/` and creates `root_aarch64.img` under `porting.qemu/system/`. The image is ext3 by default; pass `FS=ext2` or `FS=ext4` to `make sd` for an ext2/ext4 image instead.
 
 ### 2. Build the Kernel
 
@@ -539,7 +539,7 @@ make gui      # framebuffer GUI stack
 make x        # full desktop stack
 make projs    # build the projects/ apps (after the system build)
 make projs vulkan opengl  # build only the named projects
-make sd       # generate ext3 rootfs image (FS=ext2 supported)
+make sd       # generate ext3 rootfs image (FS=ext2 / FS=ext4 supported)
 make clean
 make clean projs          # clean only projects/, keep the system build
 make clean projs vulkan   # clean only the named projects

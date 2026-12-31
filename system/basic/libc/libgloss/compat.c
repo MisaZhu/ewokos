@@ -3872,19 +3872,27 @@ char *fgets(char *s, int size, FILE *stream) {
 }
 
 size_t fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream) {
-    size_t total;
-    ssize_t ret;
+    size_t total, done;
+    const char* p;
 
     if (stream == NULL || ptr == NULL || size == 0 || nmemb == 0) {
         return 0;
     }
 
     total = size * nmemb;
-    ret = write(stream->fd, ptr, total);
-    if (ret <= 0) {
-        return 0;
+    done = 0;
+    p = (const char*)ptr;
+    while (done < total) {
+        ssize_t ret = write(stream->fd, p + done, total - done);
+        if (ret > 0) {
+            done += (size_t)ret;
+            continue;
+        }
+        if (ret < 0 && (errno == EAGAIN || errno == EINTR))
+            continue;
+        break;
     }
-    return (size == 0) ? 0 : ((size_t)ret / size);
+    return (size == 0) ? 0 : (done / size);
 }
 
 int ferror(FILE *stream) {

@@ -247,8 +247,8 @@ static int write_ramfs_file(ext3_t* fs, const boot_file_t* file) {
     EXT3_INODE node;
     if(ext3_node_by_ino(fs, (uint32_t)ino, &node) != 0)
         return -1;
-    int32_t written = ext3_write(fs, &node, (const char*)file->data,
-            (int32_t)file->size, 0);
+    int32_t written = ext3_write_ino(fs, (uint32_t)ino, &node,
+            (const char*)file->data, (int32_t)file->size, 0);
     if(written != (int32_t)file->size)
         return -1;
     return ext3_put_node(fs, (uint32_t)ino, &node);

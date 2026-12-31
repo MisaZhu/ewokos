@@ -12,9 +12,19 @@ static partition_t _partition;
 static uint32_t _ext2_block_size = EXT2_DEFAULT_BLOCK_SIZE;
 
 static int32_t ext2_validate_super(ext2_t* ext2) {
-    uint32_t unsupported_incompat = ext2->super.s_feature_incompat & ~EXT2_FEATURE_INCOMPAT_FILETYPE;
-    uint32_t unsupported_ro = ext2->super.s_feature_ro_compat &
-        ~(EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER | EXT2_FEATURE_RO_COMPAT_LARGE_FILE);
+    const uint32_t allowed_compat =
+        EXT3_FEATURE_COMPAT_HAS_JOURNAL | EXT2_FEATURE_COMPAT_EXT_ATTR |
+        EXT2_FEATURE_COMPAT_RESIZE_INODE | EXT2_FEATURE_COMPAT_DIR_INDEX |
+        EXT4_FEATURE_COMPAT_SPARSE_SUPER2 | EXT4_FEATURE_COMPAT_STABLE_INODES |
+        EXT4_FEATURE_COMPAT_ORPHAN_FILE;
+    const uint32_t allowed_incompat =
+        EXT2_FEATURE_INCOMPAT_FILETYPE | EXT3_FEATURE_INCOMPAT_RECOVER |
+        EXT4_FEATURE_INCOMPAT_EXTENTS | EXT4_FEATURE_INCOMPAT_64BIT |
+        EXT4_FEATURE_INCOMPAT_FLEX_BG | EXT4_FEATURE_INCOMPAT_CSUM_SEED;
+    const uint32_t allowed_ro =
+        EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER | EXT2_FEATURE_RO_COMPAT_LARGE_FILE |
+        EXT4_FEATURE_RO_COMPAT_HUGE_FILE | EXT4_FEATURE_RO_COMPAT_DIR_NLINK |
+        EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE | EXT4_FEATURE_RO_COMPAT_METADATA_CSUM;
 
     if(ext2->super.s_magic != EXT2_SUPER_MAGIC)
         return -1;
@@ -23,7 +33,16 @@ static int32_t ext2_validate_super(ext2_t* ext2) {
         return -1;
     if(ext2_inode_size(ext2) < sizeof(INODE))
         return -1;
-    if(unsupported_incompat != 0 || unsupported_ro != 0)
+    ext2->has_64bit = (ext2->super.s_feature_incompat & EXT4_FEATURE_INCOMPAT_64BIT) != 0;
+    ext2->has_extents = (ext2->super.s_feature_incompat & EXT4_FEATURE_INCOMPAT_EXTENTS) != 0;
+    ext2->desc_size = ext2->has_64bit ? 64u : 32u;
+    if(ext2->has_64bit && ext2->super.s_desc_size != 64)
+        return -1;
+    if(!ext2->has_64bit && ext2->super.s_desc_size != 0 && ext2->super.s_desc_size != 32)
+        return -1;
+    if((ext2->super.s_feature_incompat & ~allowed_incompat) != 0 ||
+            (ext2->super.s_feature_ro_compat & ~allowed_ro) != 0 ||
+            (ext2->super.s_feature_compat & ~allowed_compat) != 0)
         return -1;
     return 0;
 }
@@ -123,109 +142,197 @@ static inline int32_t get_gd_index_by_block(ext2_t* ext2, uint32_t block) {
     return (int32_t)((block - ext2->super.s_first_data_block) / ext2->super.s_blocks_per_group);
 }
 
+static int32_t ext2_ext_map(ext2_t* ext2, INODE* node, uint32_t lbk, int32_t* blk) {
+    char buf[EXT2_MAX_BLOCK_SIZE];
+    const char* base = (const char*)node->i_block;
+    uint32_t cap = 4;
+    uint32_t block_max = (ext2_block_size(ext2) - (uint32_t)sizeof(EXT4_EXT_HEADER) - 4u) /
+        (uint32_t)sizeof(EXT4_EXTENT);
+    for(int level = 0; level < 8; level++) {
+        const EXT4_EXT_HEADER* h = (const EXT4_EXT_HEADER*)base;
+        if(h->eh_magic != EXT4_EXT_MAGIC || h->eh_depth > 5 ||
+                h->eh_entries > h->eh_max || h->eh_max > cap)
+            return -1;
+        if(h->eh_depth == 0) {
+            const EXT4_EXTENT* ex = (const EXT4_EXTENT*)(base + sizeof(EXT4_EXT_HEADER));
+            for(uint32_t i = 0; i < h->eh_entries; i++) {
+                if(ex[i].ee_len == 0)
+                    continue;
+                uint32_t len = ext2_extent_actual_len(ex[i].ee_len);
+                if(lbk >= ex[i].ee_block && (uint64_t)lbk < (uint64_t)ex[i].ee_block + len) {
+                    if(ex[i].ee_len > EXT4_EXT_UNINIT_FLAG) {
+                        *blk = 0; /* unwritten extent reads as zeroes */
+                        return 0;
+                    }
+                    uint64_t phys = ((uint64_t)ex[i].ee_start_hi << 32) | ex[i].ee_start;
+                    phys += (uint64_t)(lbk - ex[i].ee_block);
+                    if(phys > 0x7FFFFFFFULL)
+                        return -1;
+                    *blk = (int32_t)phys;
+                    return 0;
+                }
+            }
+            *blk = 0;
+            return 0;
+        }
+        if(h->eh_entries == 0) {
+            *blk = 0;
+            return 0;
+        }
+        const EXT4_EXTENT_IDX* ix = (const EXT4_EXTENT_IDX*)(base + sizeof(EXT4_EXT_HEADER));
+        int pick = -1;
+        for(uint32_t i = 0; i < h->eh_entries; i++) {
+            if(ix[i].ei_block <= lbk)
+                pick = (int)i;
+            else
+                break;
+        }
+        if(pick < 0)
+            pick = 0;
+        uint64_t child = ((uint64_t)ix[pick].ei_leaf_hi << 32) | ix[pick].ei_leaf;
+        if(child == 0 || child > 0x7FFFFFFFULL)
+            return -1;
+        if(ext2->read_block((int32_t)child, buf) != 0)
+            return -1;
+        base = buf;
+        cap = block_max;
+    }
+    return -1;
+}
+
+static int32_t ext2_get_block(ext2_t* ext2, INODE* node, uint32_t lbk, int32_t* blk) {
+    uint32_t entries = ext2_indirect_entries(ext2);
+    uint32_t ptr[EXT2_MAX_BLOCK_SIZE / sizeof(uint32_t)];
+    *blk = 0;
+    if(node->i_flags & EXT4_EXTENTS_FL)
+        return ext2_ext_map(ext2, node, lbk, blk);
+    if(lbk < 12) {
+        *blk = (int32_t)node->i_block[lbk];
+        return 0;
+    }
+    uint32_t idx = lbk - 12;
+    if(idx < entries) {
+        if(node->i_block[12] == 0)
+            return 0;
+        if(ext2->read_block((int32_t)node->i_block[12], ptr) != 0)
+            return -1;
+        *blk = (int32_t)ptr[idx];
+        return 0;
+    }
+    idx -= entries;
+    if((uint64_t)idx < (uint64_t)entries * entries) {
+        uint32_t i1 = idx / entries, i2 = idx % entries;
+        if(node->i_block[13] == 0)
+            return 0;
+        if(ext2->read_block((int32_t)node->i_block[13], ptr) != 0)
+            return -1;
+        uint32_t b1 = ptr[i1];
+        if(b1 == 0)
+            return 0;
+        if(ext2->read_block((int32_t)b1, ptr) != 0)
+            return -1;
+        *blk = (int32_t)ptr[i2];
+        return 0;
+    }
+    idx -= entries * entries;
+    if((uint64_t)idx < (uint64_t)entries * entries * entries) {
+        uint32_t i1 = idx / (entries * entries);
+        uint32_t rem = idx % (entries * entries);
+        uint32_t i2 = rem / entries, i3 = rem % entries;
+        if(node->i_block[14] == 0)
+            return 0;
+        if(ext2->read_block((int32_t)node->i_block[14], ptr) != 0)
+            return -1;
+        uint32_t b1 = ptr[i1];
+        if(b1 == 0)
+            return 0;
+        if(ext2->read_block((int32_t)b1, ptr) != 0)
+            return -1;
+        uint32_t b2 = ptr[i2];
+        if(b2 == 0)
+            return 0;
+        if(ext2->read_block((int32_t)b2, ptr) != 0)
+            return -1;
+        *blk = (int32_t)ptr[i3];
+        return 0;
+    }
+    return -1;
+}
+
 static int32_t ext2_read(ext2_t* ext2, INODE* node, char *buf, int32_t nbytes, int32_t offset) {
-    //(2) count = 0
-    // avil = fileSize - OFT's offset // number of bytes still available in file.
     int32_t count_read = 0;
     char *cq = buf;
-    int32_t avil = node->i_size - offset;
-    int32_t blk =0, lbk = 0, start_byte = 0, remain = 0;
+    int32_t avil = (int32_t)node->i_size - offset;
+    int32_t blk = 0, lbk = 0, start_byte = 0, remain = 0;
     uint32_t block_size = ext2_block_size(ext2);
-    uint32_t entries_per_block = ext2_indirect_entries(ext2);
-    //(3)
-    /*(4) Compute LOGICAL BLOCK number lbk and start_byte in that block from offset;
-        lbk       = oftp->offset / EXT2_BLOCK_SIZE;
-        start_byte = oftp->offset % EXT2_BLOCK_SIZE;*/	
-    lbk = offset / (int32_t)block_size;
-    start_byte = offset % (int32_t)block_size;
+
+    if(offset < 0 || avil <= 0 || nbytes <= 0)
+        return 0;
+    lbk = (uint32_t)offset / block_size;
+    start_byte = (int32_t)((uint32_t)offset % block_size);
     if(nbytes > ((int32_t)block_size - start_byte))
         nbytes = (int32_t)block_size - start_byte;
-    //(5) READ
-    //(5).1 direct blocks
-    if(lbk < 12) {
-        blk = node->i_block[lbk];
-    }
-    //(5).2 Indirect blocks contains 256 block number 
-    else if(lbk>=12 && lbk < (int32_t)(entries_per_block + 12)){
-        uint32_t indirect_buf[EXT2_MAX_BLOCK_SIZE / sizeof(uint32_t)];
-        ext2->read_block(node->i_block[12], (char*)indirect_buf);
-        blk = (int32_t)indirect_buf[lbk-12];
-    }
-    //(5).3 Double indiirect blocks
-    else{
-        int32_t count = lbk - 12 - (int32_t)entries_per_block;
-        int32_t num = count / (int32_t)entries_per_block;
-        int32_t pos_offset = count % (int32_t)entries_per_block;
-        uint32_t double_buf1[EXT2_MAX_BLOCK_SIZE / sizeof(uint32_t)];
-        ext2->read_block(node->i_block[13], (char*)double_buf1);
-        uint32_t double_buf2[EXT2_MAX_BLOCK_SIZE / sizeof(uint32_t)];
-        ext2->read_block((int32_t)double_buf1[num], (char*)double_buf2);
-        blk = (int32_t)double_buf2[pos_offset];
-    }
+    if(nbytes > avil)
+        nbytes = avil;
+    if(ext2_get_block(ext2, node, (uint32_t)lbk, &blk) != 0)
+        return -1;
 
     char readbuf[EXT2_MAX_BLOCK_SIZE];
-    ext2->read_block(blk, readbuf);
-    char *cp = readbuf + start_byte;
-    remain = (int32_t)block_size - start_byte;
-    //(6)
-    while(remain){
-        int32_t min = 0;
-        if(avil <= nbytes){
-            min = avil;
-        }
-        else{
-            min = nbytes;
-        }
-        memcpy(cq, cp, min);
-        offset += min;
-        count_read += min;
-        avil -= min;
-        nbytes -= min;
-        remain -= min;
-        if(nbytes == 0 || avil == 0){
-            break;
-        }	
+    if(blk == 0) {
+        memset(readbuf, 0, block_size);
     }
+    else if(ext2->read_block(blk, readbuf) != 0) {
+        return -1;
+    }
+    memcpy(cq, readbuf + start_byte, (size_t)nbytes);
+    count_read = nbytes;
+    (void)remain;
     return count_read;
-}	
+}
 
 static INODE* get_node_by_ino(ext2_t* ext2, uint32_t ino, char* buf) {
     if(ino == 0 || ino > ext2->super.s_inodes_count)
         return NULL;
-    int32_t bgid = get_gd_index_by_ino(ext2, ino);
-    ino = get_ino_in_group(ext2, ino, bgid);
+    uint32_t bgid = get_gd_index_by_ino(ext2, ino);
+    if(bgid >= (uint32_t)ext2->group_num)
+        return NULL;
+    ino = get_ino_in_group(ext2, ino, (int32_t)bgid);
     uint32_t inode_size = ext2_inode_size(ext2);
     uint32_t inodes_per_block = ext2_block_size(ext2) / inode_size;
     uint32_t offset = (ino - 1) % inodes_per_block;
-    int32_t blk = (int32_t)(ext2->gds[bgid].bg_inode_table + ((ino - 1) / inodes_per_block));
-    ext2->read_block(blk, buf);
+    uint64_t blk64 = ext2_gd_inode_table(ext2, &ext2->gds[bgid]) +
+        ((ino - 1) / inodes_per_block);
+    if(blk64 > 0x7FFFFFFFULL)
+        return NULL;
+    if(ext2->read_block((int32_t)blk64, buf) != 0)
+        return NULL;
     return (INODE *)(buf + (offset * inode_size));
 }
 
 static uint32_t search(ext2_t* ext2, INODE *ip, const char *name) {
-    int32_t i; 
-    char c, *cp;
+    char *cp;
     DIR  *dp;
     uint32_t block_size = ext2_block_size(ext2);
     char buf[EXT2_MAX_BLOCK_SIZE];
+    uint32_t blocks = (ip->i_size + block_size - 1) / block_size;
 
-    for (i=0; i<12; i++){
-        if ( ip->i_block[i] ){
-            ext2->read_block(ip->i_block[i], buf);
-            dp = (DIR *)buf;
-            cp = buf;
-            while (cp < (buf + block_size)){
-                if(dp->name_len == 0 || dp->rec_len == 0)
-                    break;
-                c = dp->name[dp->name_len];  // save last byte
-                dp->name[dp->name_len] = 0;   
-                if (strcmp(dp->name, name) == 0 ){
-                    return dp->inode;
-                }
-                dp->name[dp->name_len] = c; // restore that last byte
-                cp += dp->rec_len;
-                dp = (DIR *)cp;
-            }
+    for(uint32_t lbk = 0; lbk < blocks; lbk++) {
+        int32_t blk = 0;
+        if(ext2_get_block(ext2, ip, lbk, &blk) != 0 || blk == 0)
+            continue;
+        if(ext2->read_block(blk, buf) != 0)
+            continue;
+        dp = (DIR *)buf;
+        cp = buf;
+        while(cp < (buf + block_size)) {
+            if(dp->name_len == 0 || dp->rec_len < 12 ||
+                    (cp + dp->rec_len) > (buf + block_size))
+                break;
+            if(strlen(name) == dp->name_len &&
+                    memcmp(dp->name, (void*)name, dp->name_len) == 0)
+                return dp->inode;
+            cp += dp->rec_len;
+            dp = (DIR *)cp;
         }
     }
     return 0;
@@ -306,7 +413,7 @@ static int32_t ext2_node_by_ino(ext2_t* ext2, uint32_t ino, INODE* node) {
 }
 
 static inline int32_t get_gd_num(ext2_t* ext2) {
-    uint32_t count = ext2->super.s_blocks_count - ext2->super.s_first_data_block;
+    uint64_t count = ext2_blocks_count(ext2) - ext2->super.s_first_data_block;
     int32_t ret = (int32_t)(count / ext2->super.s_blocks_per_group);
     if((count % ext2->super.s_blocks_per_group) != 0)
         ret++;
@@ -314,23 +421,26 @@ static inline int32_t get_gd_num(ext2_t* ext2) {
 }
 
 static int32_t get_gds(ext2_t* ext2) {
-    int32_t gd_size = sizeof(GD);
+    uint32_t gd_size = ext2->desc_size ? ext2->desc_size : 32u;
     uint32_t block_size = ext2_block_size(ext2);
     uint32_t gdt_block = ext2_gdt_start_block(ext2);
     ext2->group_num = get_gd_num(ext2);
-    ext2->gds = (GD*)kmalloc(gd_size * ext2->group_num);
+    if(ext2->group_num <= 0)
+        return -1;
+    ext2->gds = (GD*)kmalloc(sizeof(GD) * (uint32_t)ext2->group_num);
     if (ext2->gds == NULL) {
         return -1;
     }
 
-    int32_t gd_num = (int32_t)(block_size / gd_size);
+    uint32_t gd_num = block_size / gd_size;
     int32_t index = 0;
     while(1) {
         char buf[EXT2_MAX_BLOCK_SIZE];
         if (ext2->read_block((int32_t)gdt_block, buf) != 0) {
             return -1;
         }
-        for(int32_t j=0; j<gd_num; j++) {
+        for(uint32_t j=0; j<gd_num; j++) {
+            memset(&ext2->gds[index], 0, sizeof(GD));
             memcpy(&ext2->gds[index], buf+(j*gd_size), gd_size);
             index++;
             if(index >= ext2->group_num)
