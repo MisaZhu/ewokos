@@ -2,6 +2,7 @@
 #define PROC_H
 
 #include <ewoksys/ewokdef.h>
+#include <ewoksys/exec_img.h>
 #include <procinfo.h>
 
 #ifdef __cplusplus
@@ -14,6 +15,7 @@ int      get_vfsd_pid(void);
 int      get_cored_pid(void);
 
 void     proc_exec_elf(const char* cmd_line, int32_t shm_id, int32_t size);
+int      proc_exec_img(const char* cmd_line, int32_t shm_id, const exec_img_t* img);
 int      proc_getpid(int pid);
 int      proc_getpid_or_raw(int pid);
 int      proc_info(int pid, procinfo_t* info);

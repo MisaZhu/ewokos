@@ -288,7 +288,7 @@ static void sys_waitpid(context_t* ctx, int32_t pid) {
     proc_waitpid(ctx, pid);
 }
 
-static void sys_load_elf(context_t* ctx, const char* cmd, int32_t shm_id, uint32_t elf_size) {
+static void sys_exec_img(context_t* ctx, const char* cmd, int32_t shm_id, const exec_img_t* uimg) {
     proc_t* cproc = get_current_proc();
     char kcmd[PROC_INFO_MAX_CMD_LEN];
     ctx->gpr[0] = -1;
@@ -307,12 +307,25 @@ static void sys_load_elf(context_t* ctx, const char* cmd, int32_t shm_id, uint32
         return;
     memcpy(kcmd, cmd, (uint32_t)len);
     kcmd[len] = 0;
-    int32_t res = proc_load_elf(cproc, kcmd, shm_id, elf_size);
+
+    /* the descriptor is a user struct: copy it out before anything is
+       acted on, so what is validated is what is loaded even if the caller
+       (or another thread) rewrites it afterwards. Too big for the SVC
+       stack - heap-copy it. */
+    if(!user_ptr_ok(cproc, (ewokos_addr_t)uimg, sizeof(exec_img_t)))
+        return;
+    exec_img_t* kimg = (exec_img_t*)kmalloc(sizeof(exec_img_t));
+    if(kimg == NULL)
+        return;
+    memcpy(kimg, uimg, sizeof(exec_img_t));
+
+    int32_t res = proc_load_image(cproc, kcmd, shm_id, kimg);
+    kfree(kimg);
     if(res != 0) {
         /* A rejected image leaves the caller untouched and just fails the
            call. Once the old image has been torn down there is nothing to
            return to: end the process instead of resuming it on freed pages. */
-        if(res == PROC_LOAD_ELF_FATAL)
+        if(res == PROC_LOAD_IMG_FATAL)
             proc_exit(ctx, cproc, -1);
         return;
     }
@@ -1093,7 +1106,7 @@ static inline void sys_mmio_rw(ewokos_addr_t arg0, uint32_t arg1, uint32_t arg2,
  * at all - the attempt traps. A dynamic loader (dlopen) or a JIT that has just
  * written machine code therefore has no way to make it executable on its own.
  * The kernel already performs exactly this sequence when it installs a new
- * process image (see proc_load_segment / proc_load_elf in proc.c: clean each
+ * process image (see proc_load_segment / proc_load_image in proc.c: clean each
  * executable chunk to PoU through the kernel alias, then drop the I-cache on
  * every core); this exposes the same sequence for an arbitrary user range.
  *
@@ -1274,8 +1287,8 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
     case SYS_USLEEP:
         sys_usleep(ctx, (uint32_t)arg0);
         return;
-    case SYS_EXEC_ELF:
-        sys_load_elf(ctx, (const char*)arg0, (int32_t)arg1, (uint32_t)arg2);
+    case SYS_EXEC_IMG:
+        sys_exec_img(ctx, (const char*)arg0, (int32_t)arg1, (const exec_img_t*)arg2);
         return;
     case SYS_FORK:
         sys_fork(ctx);

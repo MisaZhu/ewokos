@@ -54,8 +54,8 @@ static const char* svc_name(int32_t code) {
         return "malloc_size";
     case SYS_FREE:
         return "free";
-    case SYS_EXEC_ELF:
-        return "exec_elf";
+    case SYS_EXEC_IMG:
+        return "exec_img";
     case SYS_FORK:
         return "fork";
     case SYS_THREAD:

@@ -5,8 +5,9 @@
  * Dynamic-linking ELF definitions.
  *
  * elf/elf.h only describes the static image (header + program headers) that
- * proc_load_elf() consumes, and its elf_type enum stops at EXECUTABLE. A
- * shared object is ET_DYN and carries a PT_DYNAMIC segment full of DT_* tags
+ * the libewoksys exec parser (exec_img_parse) consumes, and its elf_type enum
+ * stops at EXECUTABLE. A shared object is ET_DYN and carries a PT_DYNAMIC
+ * segment full of DT_* tags
  * plus relocation tables, none of which are described there. This header adds
  * exactly that, so libdl can parse a .so without duplicating the whole ELF
  * ABI. All structures are the on-disk layouts; both classes are provided

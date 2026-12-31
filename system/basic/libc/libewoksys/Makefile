@@ -32,6 +32,7 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/ewoksys/src/kernel_tic.o \
 	$(ARCH)/ewoksys/src/trunkmem.o \
 	$(ARCH)/ewoksys/src/proc.o \
+	$(ARCH)/ewoksys/src/exec_img.o \
 	$(ARCH)/ewoksys/src/wait.o \
 	$(ARCH)/ewoksys/src/md5.o \
 	$(ARCH)/ewoksys/src/buffer.o \

@@ -48,7 +48,7 @@ void invalidate_dcache(void) {
 }
 
 void invalidate_icache_all(void) {
-    /* The ELF may run on another core, so every core must drop stale
+    /* The new image may run on another core, so every core must drop stale
      * instructions cached from reused physical pages. */
     __invalidate_icache_all_is();
 }

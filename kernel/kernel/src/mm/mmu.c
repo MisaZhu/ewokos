@@ -530,7 +530,7 @@ int32_t dl_window_protect(proc_space_t* space, ewokos_addr_t vaddr,
     /*
      * A permission change on a live PTE does not publish itself. User-half
      * entries are ASID-tagged, so an address-space switch will not drop the
-     * stale translation - the same reason proc_load_elf's RW->RO downgrade of
+     * stale translation - the same reason proc_load_image's RW->RO downgrade of
      * the process image ends in a full flush_tlb(). Without it a downgrade to
      * read-only can be ignored for as long as the entry stays cached, which is
      * the whole guarantee W^X is here to provide.

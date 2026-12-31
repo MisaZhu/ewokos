@@ -36,7 +36,7 @@ void invalidate_dcache(void) {
 
 void invalidate_icache_all(void) {
     /*
-     * Called once at the end of proc_load_elf. The loader cleaned only the
+     * Called once at the end of proc_load_image. The loader cleaned only the
      * executable segments by range; the RW segments it wrote through the
      * kernel alias still sit dirty under alias VAs where user-VA loads never
      * hit. Push the whole D-cache out first so the image is complete in

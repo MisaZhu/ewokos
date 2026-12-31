@@ -73,7 +73,7 @@ void flush_tlb_nosweep(void) {
      * __flush_tlb() leaves the freshly written descriptors dirty in the D-cache
      * and invisible to the walker -> intermittent translation faults on the
      * exec/fork path (proc_expand_mem heap growth and map_stack both call
-     * map_page_ref + flush_tlb_nosweep via proc_load_elf). On real Cortex-A7
+     * map_page_ref + flush_tlb_nosweep via proc_load_image). On real Cortex-A7
      * (miyoo) this is the same only-some-boots failure the flush_tlb_addr()
      * comment below documents; QEMU virt arm32 does not model walker/D-cache
      * incoherence so it never reproduces. Do the full publish (whole-D-cache
@@ -112,7 +112,7 @@ void flush_tlb_addr(ewokos_addr_t addr) {
      * snoop the D-cache. A PTE store made through the cacheable kernel mapping
      * stays in the D-cache, and a bare dsb + scoped TLBIMVAA here never
      * publishes it to the walker -> intermittent translation faults during
-     * early boot (shm.c map/unmap, proc_load_elf). On real Cortex-A7 (miyoo)
+     * early boot (shm.c map/unmap, proc_load_image). On real Cortex-A7 (miyoo)
      * this is the pre-logo black screen that only some power-on boots hit;
      * QEMU virt arm32 does not model walker/D-cache incoherence so it never
      * reproduces. Keep the historical full flush (whole-D-cache clean to PoC +
