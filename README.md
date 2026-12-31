@@ -40,6 +40,8 @@ The build is intentionally machine-centric. Instead of one monolithic top-level 
 
 Recent work visible in the current branch includes:
 
+- **IPC fastpaths** (aarch64): `IPC_FAST` register rendezvous (arguments ride in syscall registers, same-core direct handoff to the server worker, reply written back to caller registers — zero payload copy) and `IPC_FAST_BUF` folded wait (synchronous replies single-copied into the caller's captured buffer, GET_RETURN folded into CALL) now accelerate every synchronous IPC transparently, with `IPC_NO_FAST_BUF` as the opt-out baseline; vfsd's wait-queue calls, sessiond reload and the HID drivers migrated to the register path, and `CAP_SHM` adds capability-authorized shared-memory attach (`shm_cap_mint`/`shm_cap_map`, owner-minted and uuid-pinned) — exercised by the new `ipcbench`/`ipcecho` pilot pair (see [wiki 09](docs/wiki/09-ipc.md), [中文](docs/wiki/09-ipc.zh.md))
+
 - **Native GNU toolchain** (`devtools/` submodule): GNU make 4.4.1, binutils 2.43.1 and GCC/G++ 14.2.0 now run *inside* EwokOS (aarch64) — `gcc -o test test.c` and `make` work in the guest against the SDK and EWOK_STL, no host cross-compiler needed. Build it with `make dev` from any machine's `system/` directory (see [devtools/README.md](devtools/README.md), [中文](devtools/README.zh.md))
 
 - **lighttpd web console** (`projects/lighttpd`): a static port of upstream lighttpd 1.4.85 with native wolfSSL TLS (`mod_wolfssl`, no OpenSSL anywhere); the bundled `www` docroot serves live `sysinfo`/`top`/`svcinfo` dashboards (fed by the new `-j` JSON output modes) plus a browser-based terminal, wired into the `virt` boot

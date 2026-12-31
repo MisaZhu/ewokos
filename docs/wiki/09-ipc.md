@@ -116,23 +116,27 @@ Data is packed with `proto_t`
 ([proto.c](../../system/basic/libc/libewoksys/ewoksys/src/proto.c)): a
 length-prefixed byte packet supporting integers, strings, and binary blobs.
 Why not pass structs directly? Because the two processes' memory spaces are
-mutually invisible — the data must first be **copied into a kernel staging
-area** and then copied into the other side's space. Packing into a byte
-stream is the simplest and most reliable.
+mutually invisible — the data must be **copied across by the kernel**
+(staged in a kernel slot for async calls; copied directly between the two
+spaces for synchronous ones, see below). Packing into a byte stream is the
+simplest and most reliable.
 
 ### The Efficiency of Inter-Process Data Exchange
 
-Be honest about the cost: an ordinary `ipc_call`'s data goes through at
+Be honest about the cost: a *legacy staged* call's data goes through at
 least two copies of **user → kernel → user**, plus two context switches.
 For small requests like "open a file", the overhead is negligible; but for
 big data like "send an 800×480 bitmap to the display driver", copying is a
 disaster.
 
-EwokOS's answer is **tiering**:
+EwokOS's answer is **tiering** — and on aarch64 the hot tiers are now
+L4-style rendezvous rather than staged messages (the fast paths in §9.5):
 
 | Data size | Means | Number of copies |
 |---|---|---|
-| tens of bytes of arguments | `proto_t` messages | 2 — no big deal |
+| ≤ 4 machine words of arguments | **register fastpath** (`IPC_FAST`): the words ride in syscall registers; the reply is written back into the caller's registers | 0 |
+| synchronous buffered calls | **folded wait** (`IPC_FAST_BUF`): request copied client→server at GET_ARG, reply copied server→client at SET_RETURN — no kernel staging, no second client syscall | 1 per direction |
+| async / one-way / interrupt-context calls | `proto_t` messages staged in the kernel task slot | 2 — the legacy price |
 | large blocks (images / buffers) | **shared memory** (`SYS_PROC_SHM_*`): both sides' page tables map the same physical pages; the IPC only passes a "handle" | 0 |
 | buffers needing direct kernel/device access | contiguous physical memory mapping (DMA scenarios) | 0 |
 
@@ -165,13 +169,21 @@ typedef struct {
     int32_t   call_id;      // the command number (including flags like IPC_LAZY)
     int32_t   handler_pid;  // multi-task mode: which worker thread is serving me
     uint32_t  handler_uuid;
+    uint8_t   fast;         // fastpath: reply goes to the client's registers, not data
+    uint8_t   fast_buf;     // folded wait: reply goes to the captured client buffer
+    uint8_t   direct;       // reply already copied into the client's user buffer
+    ewokos_addr_t udata;    // captured client reply buffer (user VA)
+    uint32_t  ucapacity;    // its capacity at capture time
+    ewokos_addr_t uproto;   // captured client reply proto_t header (user VA)
 } ipc_task_t;
 ```
 
 Key point: the `arg_ret` buffer **first holds the arguments the client
 sent, and is overwritten by the result after handling**. In other words,
 "arguments" and "return value" reuse the same memory, with `state`
-distinguishing the phases.
+distinguishing the phases. The `fast*`/`udata`/`uproto` fields are the
+fastpath bookkeeping (§9.5): they record where the reply must land so the
+kernel can deliver it without a second rendezvous.
 
 ### ② A Service's Ledger (ipc_server_t)
 
@@ -246,8 +258,9 @@ proceeds in two modes.
 ```
 A: SYS_IPC_CALL(B, cmd, arg)
    ├─ kernel proc_ipc_req: occupy a slot at the tail of B's task-slot ring
-   │   queue; proto_copy copies A's arguments into the slot; if full, hang A
-   │   on the wait queue
+   │   queue; synchronous calls defer the payload copy to GET_ARG (the data
+   │   stays in A's buffer); async/LAZY/NO_WAIT calls proto_copy into the
+   │   slot right away; if full, hang A on the wait queue
    ├─ kernel proc_ipc_do_task:
    │   ① save B's current context into B->saved_state (the restore point)
    │   ② set B->do_switch = true
@@ -267,6 +280,11 @@ A: wakes from the block; ipc_get_return picks up the result
 **Note the cost of single-task mode**: B's entire process serves only one
 request at a time; a slow request blocks everyone behind it. It's just
 right for "in and out fast" services like drivers.
+
+On aarch64 a synchronous call actually rides the folded fastpath by
+default (below): A blocks inside CALL itself and wakes with the reply
+already copied into its own buffer — the separate `ipc_get_return` step
+disappears.
 
 ### Multi-Task Mode (`IPC_MULTI_TASK`; xserverd / the filesystem)
 
@@ -305,6 +323,70 @@ blocks inside the kernel until a worker parks again. Blocked/parked clients
 hold **no** task slot, so a server's connection ceiling is set by its own
 resource tables (e.g. netd's `TCP_PCB_SIZE`/`SOCKS_MAX`), not by `IPC_CTX_MAX`.
 
+### Fast Path 1: Register Rendezvous (IPC_FAST)
+
+For services whose arguments fit in **4 machine words**, EwokOS skips the
+proto_t machinery entirely — an L4/seL4-style register rendezvous layered
+under the same ABI:
+
+```
+A: ipc_fast_call(B, cmd, w0..w3, out)
+   ├─ the 4 request words ride in the syscall registers (gpr[4..7]);
+   │   no proto_t payload, no payload copy
+   ├─ the kernel hands the CPU straight to B's worker on the same core
+   │   (proc_block_switch — same-core direct handoff)
+   └─ A blocks inside CALL
+B's worker: the unified fast handler receives the words directly
+   ├─ handles the request…
+   └─ ipc_fast_reply(uid, r0..r3): the kernel writes the reply words into
+      A's saved trap-frame registers and wakes A — zero copies
+A: wakes from CALL with the result already in out[0..3]
+```
+
+- Client: `ipc_fast_call()` / `ipc_fast_call_nb()`
+  ([ipc_fast.c](../../system/basic/libc/libewoksys/ewoksys/src/ipc_fast.c));
+  the `_nb` variant is one-way (no reply wait).
+- Server: `ipc_serv_run_unified()` installs a **fast handler** beside the
+  legacy proto handler; scalar methods run in the fast handler, everything
+  else falls through to the legacy one. vfsd's wait-queue calls
+  (block/wakeup/unblock/poll) and sessiond's reload use this path; the HID
+  drivers block via `vfs_block_raw()`.
+- Scope: aarch64 only (the wide trap stubs fill gpr[4..7]); on other
+  arches `ipc_fast_call` falls back to a legacy 32-byte word-block call.
+  LAZY/NO_WAIT/NON_RETURN combinations and interrupt-originated calls are
+  refused with `IPC_ERROR_NO_READY` — the wrappers fall back to legacy.
+
+### Fast Path 2: Folded Wait (IPC_FAST_BUF)
+
+Buffered synchronous calls keep the proto_t ABI but fold the second
+syscall away. Historically a round trip was CALL (block) + GET_RETURN
+(block again); now libc's `ipc_call` routes synchronous aarch64 calls
+through `IPC_FAST_BUF` automatically:
+
+```
+A: ipc_call(B, cmd, &in, &out)        [aarch64, synchronous]
+   ├─ CALL captures &out's buffer address + capacity + proto header
+   │   (the reply "rendezvous point") and blocks A inside CALL itself
+   ├─ request payload: copied straight from A's buffer into the server's
+   │   at GET_ARG (one copy, no kernel staging)
+B: handles → SYS_IPC_SET_RETURN:
+   ├─ reply fits the captured buffer? → single copy straight into A's
+   │   buffer, fix up A's proto_t header cross-space, wake A with status 0
+   └─ reply too big? → stage it as legacy, wake A with the needed size;
+      libc reserves a bigger buffer and fetches with one GET_RETURN
+A: wakes inside CALL — no second client syscall on the common path
+```
+
+- `IPC_NO_FAST_BUF` opts a call out (the baseline for benchmarks and for
+  the non-aarch64 fallback).
+- Watchdog/abort edges deliver `IPC_ERROR_NO_READY` into the blocked
+  frame; the uid out-register distinguishes "refused before the task was
+  armed" (uid 0 → libc falls back to legacy) from "armed call aborted"
+  (uid ≠ 0 → terminal error, never re-issued to a hung server).
+- Net effect: a synchronous buffered round trip costs **one copy per
+  direction and one client syscall**, with zero service migration —
+  servers keep their proto handlers unchanged.
+
 ### Error Codes
 
 [syscalls.h](../../kernel/kernel/include/syscalls.h) defines three
@@ -313,12 +395,14 @@ sentinel values, all returned to userland via `ctx->gpr[0]`:
 ```c
 #define IPC_ERROR_RETRY      -1   // server busy/disabled; the kernel blocks the caller for a later retry
 #define IPC_ERROR_SELF       -2   // cannot call yourself (would deadlock)
-#define IPC_ERROR_NO_READY   -3   // the peer hasn't registered an ipc service yet
+#define IPC_ERROR_NO_READY   -3   // peer not serving / fastpath refused / armed call aborted
 ```
 
 `IPC_ERROR_RETRY` is not a "failure" but a "come back in a moment" — libc
 automatically re-issues the call after being woken. This is the most common
-flow-control protocol in a microkernel.
+flow-control protocol in a microkernel. On the folded fastpath
+`IPC_ERROR_NO_READY` also reports a watchdog-aborted call; libc tells the
+cases apart by the uid out-register (Fast Path 2 above).
 
 ## 9.6 How to Find a Service: the Name Service (core)
 
@@ -410,6 +494,11 @@ each other**. That is the essence of a microkernel operating system.
   that hatches on demand and parks for reuse;
 - Arguments transit as `proto_t` self-describing byte streams; the
   efficiency rule: small data as messages, big data as shared memory;
+- aarch64 fastpaths: `IPC_FAST` register rendezvous (0 copies, same-core
+  direct handoff, reply to caller registers) and `IPC_FAST_BUF` folded
+  wait (one copy per direction, one client syscall) accelerate synchronous
+  calls transparently; async and interrupt-context calls keep the staged
+  legacy path;
 - The `core` process provides the name service, decoupling service
   discovery from pids;
 - The microkernel worldview: communication is service — the filesystem,

@@ -108,6 +108,7 @@ sys/types.h  sys/ioctl.h  sys/time.h  sys/uio.h  sys/resource.h  sys/utsname.h .
 |--------|----------|
 | `syscall.h` | 裸系统调用封装 `syscall0~syscall3`（第 08 章的 `svc`） |
 | `ipc.h` / `ipc_serv.h` | IPC 客户端调用与服务端循环（第 09 章） |
+| `ipc_fast.h` | 寄存器快速路径客户端封装（`ipc_fast_call`/`_nb`）与统一服务端入口（第 09 章） |
 | `proto.h` | `proto_t`——IPC 消息的序列化/反序列化 |
 | `vfs.h` / `vfsc.h` | 访问 vfsd 的文件接口 |
 | `vdevice.h` / `devcmd.h` | 写"虚拟字符设备"驱动的框架（第 12 章的驱动套路） |
