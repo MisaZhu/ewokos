@@ -1,5 +1,6 @@
 #include <ewoksys/ipc.h>
 #include <ewoksys/ipc_serv.h>
+#include <ewoksys/ipc_fast.h>
 #include <ewoksys/syscall.h>
 #include <ewoksys/thread.h>
 #include <ewoksys/core.h>
@@ -99,6 +100,7 @@ extern "C"
 
     static ipc_serv_handle_t _ipc_serv_handle;
     static ipc_handled_t _ipc_handled;
+    static ipc_fast_handle_t _ipc_fast_handle;
 
     static void handle_ipc(uint32_t ipc_id, void *p)
     {
@@ -135,7 +137,10 @@ extern "C"
 
         proto_t out;
         PF->init(&out);
-        _ipc_serv_handle(pid, (cmd & IPC_NON_RETURN_MASK), &in, &out, p);
+        /* strip the ABI flags: a fast-class method can also arrive through
+           the legacy proto path (non-aarch64 fallback), and a buffered-fast
+           (IPC_FAST_BUF) call rides this same legacy handler */
+        _ipc_serv_handle(pid, (cmd & IPC_NON_RETURN_MASK & ~IPC_FAST & ~IPC_FAST_BUF), &in, &out, p);
 
         PF->clear(&in);
 
@@ -159,6 +164,75 @@ extern "C"
         if (ret == 0)
             ipc_ready();
         return ret;
+    }
+
+    /*
+     * Fast entry: the kernel injects (uid, p, w0..w3, call_id, client_pid)
+     * into x0..x7, so this 8-arg C function IS the registered handler. The
+     * fast handler answers via ipc_fast_reply + ipc_serv_fast_end itself.
+     */
+    static void handle_ipc_fast(uint32_t uid, void *p,
+            ewokos_addr_t w0, ewokos_addr_t w1, ewokos_addr_t w2, ewokos_addr_t w3,
+            int32_t call_id, int32_t client_pid)
+    {
+        /* pool workers never pass through thread_entry(): cache the tid the
+           same way handle_ipc does (free once cached) */
+        if(__ewok_tls_get_tid() < 0)
+            __ewok_tls_init_tid((int32_t)syscall0(SYS_GET_THREAD_ID));
+
+        if(_ipc_fast_handle != NULL)
+            _ipc_fast_handle(uid, p, w0, w1, w2, w3, call_id, client_pid);
+        else
+            ipc_serv_fast_end(); /* nobody answers: END aborts the task */
+
+        if(_ipc_handled != NULL)
+            _ipc_handled(p);
+    }
+
+    int ipc_serv_run_fast(ipc_fast_handle_t handle, ipc_handled_t handled, void *p, int flags)
+    {
+        _ipc_fast_handle = handle;
+        _ipc_handled = handled;
+
+        int ret = ipc_setup((ipc_handle_t)handle_ipc_fast, p, flags);
+        if(ret == 0)
+            ipc_ready();
+        return ret;
+    }
+
+    /*
+     * Unified entry: one 8-arg handler serves both ABIs. Fast tasks carry
+     * IPC_FAST in the injected call_id; legacy tasks see the extra register
+     * args zeroed and only use (uid, p).
+     */
+    static void handle_ipc_unified(uint32_t uid, void *p,
+            ewokos_addr_t w0, ewokos_addr_t w1, ewokos_addr_t w2, ewokos_addr_t w3,
+            int32_t call_id, int32_t client_pid)
+    {
+        if((call_id & IPC_FAST) != 0) {
+            handle_ipc_fast(uid, p, w0, w1, w2, w3, call_id, client_pid);
+            return;
+        }
+        handle_ipc(uid, p);
+    }
+
+    int ipc_serv_run_unified(ipc_fast_handle_t fast_handle,
+            ipc_serv_handle_t legacy_handle,
+            ipc_handled_t handled, void *p, int flags)
+    {
+        _ipc_fast_handle = fast_handle;
+        _ipc_serv_handle = legacy_handle;
+        _ipc_handled = handled;
+
+        int ret = ipc_setup((ipc_handle_t)handle_ipc_unified, p, flags);
+        if(ret == 0)
+            ipc_ready();
+        return ret;
+    }
+
+    void ipc_serv_fast_end(void)
+    {
+        ipc_end();
     }
 
 #ifdef __cplusplus

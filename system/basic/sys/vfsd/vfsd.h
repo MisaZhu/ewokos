@@ -27,6 +27,7 @@
 #include <pthread.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/ipc_serv.h>
+#include <ewoksys/ipc_fast.h>
 #include <ewoksys/klog.h>
 #include <ewoksys/vfsc.h>
 #include <ewoksys/proc.h>
@@ -370,8 +371,17 @@ extern void do_vfs_wakeup(int32_t pid, proto_t* in);
 extern void do_vfs_unblock(int32_t pid, proto_t* in);
 extern void do_vfs_get_poll_events(int32_t pid, proto_t* in, proto_t* out);
 extern void do_vfs_clear_poll_events(int32_t pid, proto_t* in, proto_t* out);
+/* register-fastpath word cores (shared by the proto wrappers above) */
+extern void do_vfs_block_words(int32_t pid, int node_id, int events);
+extern void do_vfs_wakeup_words(int node_id, int events);
+extern void do_vfs_unblock_words(int32_t pid, int node_id);
+extern uint32_t do_vfs_get_poll_events_words(int32_t pid, uint32_t node_id);
+extern int do_vfs_clear_poll_events_words(int32_t pid, uint32_t node_id, uint32_t events);
 
 /* ---- handlers.c ---- */
 extern void handle(int pid, int cmd, proto_t* in, proto_t* out, void* p);
+extern void handle_fast(uint32_t uid, void* p,
+    ewokos_addr_t w0, ewokos_addr_t w1, ewokos_addr_t w2, ewokos_addr_t w3,
+    int32_t call_id, int32_t client_pid);
 
 #endif

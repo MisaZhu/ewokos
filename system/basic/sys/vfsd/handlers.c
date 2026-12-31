@@ -831,3 +831,44 @@ void handle(int pid, int cmd, proto_t* in, proto_t* out, void* p) {
         break;
     }
 }
+
+/*
+ * Register-fastpath entry: the wait-queue control calls are pure scalar
+ * (node id + event bits), so they ride IPC_FAST with zero payload copy.
+ * BLOCK/WAKEUP/UNBLOCK are fire-and-forget (IPC_NON_RETURN, no reply);
+ * GET/CLEAR_POLL_EVENTS answer in reply word 0. Everything else keeps the
+ * legacy proto flow above (single-copy / folded-wait applies there).
+ */
+void handle_fast(uint32_t uid, void* p,
+        ewokos_addr_t w0, ewokos_addr_t w1, ewokos_addr_t w2, ewokos_addr_t w3,
+        int32_t call_id, int32_t client_pid) {
+    (void)p; (void)w2; (void)w3;
+    if(client_pid < 0)
+        return;
+    vfs_drain_driver_kids_results();
+
+    ewokos_addr_t out[4] = {0, 0, 0, 0};
+    switch(call_id & IPC_NON_RETURN_MASK & ~IPC_FAST & ~IPC_FAST_BUF) {
+    case VFS_BLOCK:
+        do_vfs_block_words(client_pid, (int)w0, (int)w1);
+        break;
+    case VFS_WAKEUP:
+        do_vfs_wakeup_words((int)w0, (int)w1);
+        break;
+    case VFS_UNBLOCK:
+        do_vfs_unblock_words(client_pid, (int)w0);
+        break;
+    case VFS_GET_POLL_EVENTS:
+        out[0] = do_vfs_get_poll_events_words(client_pid, (uint32_t)w0);
+        break;
+    case VFS_CLEAR_POLL_EVENTS:
+        out[0] = (ewokos_addr_t)(int64_t)do_vfs_clear_poll_events_words(
+                client_pid, (uint32_t)w0, (uint32_t)w1);
+        break;
+    default:
+        break;
+    }
+    if((call_id & IPC_NON_RETURN) == 0)
+        ipc_fast_reply(uid, out[0], out[1], out[2], out[3]);
+    ipc_serv_fast_end();
+}

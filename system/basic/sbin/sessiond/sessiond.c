@@ -8,6 +8,7 @@
 #include <ewoksys/mstr.h>
 #include <ewoksys/ipc.h>
 #include <ewoksys/ipc_serv.h>
+#include <ewoksys/ipc_fast.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/keydef.h>
 #include <ewoksys/session.h>
@@ -366,7 +367,10 @@ static void do_session_reload(int pid, proto_t* in, proto_t* out) {
     (void)pid;
     (void)in;
     int res = load_session_db();
-    PF->clear(out)->addi(out, res);
+    /* 32-byte reply word block (result in word 0): matches the ipc_fast_call
+       non-aarch64 fallback, which packs the request words the same way */
+    ewokos_addr_t w[4] = {(ewokos_addr_t)(int64_t)res, 0, 0, 0};
+    PF->clear(out)->add(out, w, sizeof(w));
 }
 
 static void handle_ipc(int pid, int cmd, proto_t* in, proto_t* out, void* p) {
@@ -395,6 +399,21 @@ static void handle_ipc(int pid, int cmd, proto_t* in, proto_t* out, void* p) {
     }
 }
 
+/* Register-fastpath reload (SESSION_SET | IPC_FAST): no payload, the
+   load_session_db() result comes back in reply word 0. All other commands
+   keep the legacy proto flow above (single-copy via the kernel's direct
+   transfer). */
+static void handle_ipc_fast(uint32_t uid, void* p,
+        ewokos_addr_t w0, ewokos_addr_t w1, ewokos_addr_t w2, ewokos_addr_t w3,
+        int32_t call_id, int32_t client_pid) {
+    (void)p; (void)w0; (void)w1; (void)w2; (void)w3; (void)client_pid;
+    if((call_id & IPC_NON_RETURN_MASK & ~IPC_FAST & ~IPC_FAST_BUF) == SESSION_SET) {
+        int res = load_session_db();
+        ipc_fast_reply(uid, (ewokos_addr_t)(int64_t)res, 0, 0, 0);
+    }
+    ipc_serv_fast_end();
+}
+
 int main(int argc, char** argv) {
     int recovery = argc > 1 && strcmp(argv[1], "--recovery") == 0;
 
@@ -421,7 +440,7 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    if(ipc_serv_run(handle_ipc, NULL, NULL, 0) != 0) {
+    if(ipc_serv_run_unified(handle_ipc_fast, handle_ipc, NULL, NULL, 0) != 0) {
         slog("sessiond: IPC setup refused\n");
         return -1;
     }

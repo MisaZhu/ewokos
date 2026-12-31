@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <ewoksys/mstr.h>
 #include <ewoksys/ipc.h>
+#include <ewoksys/ipc_fast.h>
 #include <ewoksys/proc.h>
 #include <ewoksys/vfsc.h>
 #include <ewoksys/kernel_tic.h>
@@ -1732,26 +1733,37 @@ int vfs_write(int fd, fsinfo_t* info, const void* buf, uint32_t size) {
     return res;
 }
 
-static int vfs_block_raw(ewokos_addr_t node, int event) {
-    proto_t in;
-    PF->init(&in)->
-        addi(&in, node)->
-        addi(&in, event);
-    int res = ipc_call(get_vfsd_pid(), VFS_BLOCK, &in, NULL);
-    PF->clear(&in);
+int vfs_block_raw(ewokos_addr_t node, int event) {
+    /* scalar wait-queue registration: register-fastpath fire-and-forget.
+       NO_READY (interrupt-context caller, absent server) falls back to the
+       legacy proto path; other arches fall back inside ipc_fast_call_nb. */
+    ewokos_addr_t in[4] = {node, (ewokos_addr_t)event, 0, 0};
+    int res = ipc_fast_call_nb(get_vfsd_pid(), VFS_BLOCK, in);
+    if(res != IPC_ERROR_NO_READY)
+        return res;
+    proto_t pkg;
+    PF->init(&pkg)->
+        addi(&pkg, node)->
+        addi(&pkg, event);
+    res = ipc_call(get_vfsd_pid(), VFS_BLOCK, &pkg, NULL);
+    PF->clear(&pkg);
     return res;
 }
 
 static uint32_t vfs_get_poll_events_by_node(ewokos_addr_t node_id) {
-    proto_t in, out;
-    PF->init(&in)->
-        addi(&in, node_id);
-    PF->init(&out);
-    ipc_call(get_vfsd_pid(), VFS_GET_POLL_EVENTS, &in, &out);
-    PF->clear(&in);
-    uint32_t res = (uint32_t)proto_read_int(&out);
-    PF->clear(&out);
-    return res;
+    ewokos_addr_t in[4] = {node_id, 0, 0, 0};
+    ewokos_addr_t out[4] = {0, 0, 0, 0};
+    if(ipc_fast_call(get_vfsd_pid(), VFS_GET_POLL_EVENTS, in, out) == 0)
+        return (uint32_t)out[0];
+    /* refusal fallback: legacy packed-words round trip (reply word 0) */
+    proto_t ipkg, opkg;
+    PF->init(&ipkg)->add(&ipkg, in, sizeof(in));
+    PF->init(&opkg);
+    if(ipc_call(get_vfsd_pid(), VFS_GET_POLL_EVENTS | IPC_NO_FAST_BUF, &ipkg, &opkg) == 0)
+        proto_read_to(&opkg, out, sizeof(out));
+    PF->clear(&ipkg);
+    PF->clear(&opkg);
+    return (uint32_t)out[0];
 }
 
 int  vfs_block_by_fd(int fd, int event) {
@@ -1900,37 +1912,48 @@ int  vfs_block_by_node_timeout(ewokos_addr_t node, int event, uint32_t timeout_u
 }
 
 int  vfs_unblock(ewokos_addr_t node) {
-    proto_t in;
-    PF->init(&in)->
-        addi(&in, node);
-    ipc_call(get_vfsd_pid(), VFS_UNBLOCK, &in, NULL);
-    PF->clear(&in);
+    ewokos_addr_t in[4] = {node, 0, 0, 0};
+    if(ipc_fast_call_nb(get_vfsd_pid(), VFS_UNBLOCK, in) != IPC_ERROR_NO_READY)
+        return 0;
+    proto_t pkg;
+    PF->init(&pkg)->
+        addi(&pkg, node);
+    ipc_call(get_vfsd_pid(), VFS_UNBLOCK, &pkg, NULL);
+    PF->clear(&pkg);
     return 0;
 }
 
 int  vfs_wakeup(ewokos_addr_t node, int events) {
-    proto_t in;
-    PF->init(&in)->
-        addi(&in, node)->
-        addi(&in, events);
-
-    ipc_call(get_vfsd_pid(), VFS_WAKEUP, &in, NULL);
-    PF->clear(&in);
+    /* drivers fire this from interrupt context too: NO_READY there means
+       the register fastpath refused, the legacy proto path still wakes */
+    ewokos_addr_t in[4] = {node, (ewokos_addr_t)events, 0, 0};
+    if(ipc_fast_call_nb(get_vfsd_pid(), VFS_WAKEUP, in) != IPC_ERROR_NO_READY)
+        return 0;
+    proto_t pkg;
+    PF->init(&pkg)->
+        addi(&pkg, node)->
+        addi(&pkg, events);
+    ipc_call(get_vfsd_pid(), VFS_WAKEUP, &pkg, NULL);
+    PF->clear(&pkg);
     return 0;
 }
 
 int  vfs_clear_poll_events(ewokos_addr_t node_id, uint32_t events) {
-    proto_t in, out;
-    PF->init(&in)->
-        addi(&in, node_id)->
-        addi(&in, events);
-    PF->init(&out);
-    
-    int res = ipc_call(get_vfsd_pid(), VFS_CLEAR_POLL_EVENTS, &in, &out);
-    PF->clear(&in);
-    if(res == 0)
-        res = proto_read_int(&out);
-    PF->clear(&out);
+    ewokos_addr_t in[4] = {node_id, events, 0, 0};
+    ewokos_addr_t out[4] = {0, 0, 0, 0};
+    if(ipc_fast_call(get_vfsd_pid(), VFS_CLEAR_POLL_EVENTS, in, out) == 0)
+        return (int)out[0];
+    /* refusal fallback: legacy packed-words round trip (reply word 0) */
+    proto_t ipkg, opkg;
+    PF->init(&ipkg)->add(&ipkg, in, sizeof(in));
+    PF->init(&opkg);
+    int res = ipc_call(get_vfsd_pid(), VFS_CLEAR_POLL_EVENTS | IPC_NO_FAST_BUF, &ipkg, &opkg);
+    if(res == 0) {
+        proto_read_to(&opkg, out, sizeof(out));
+        res = (int)out[0];
+    }
+    PF->clear(&ipkg);
+    PF->clear(&opkg);
     return res;
 }
 

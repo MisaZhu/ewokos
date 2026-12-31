@@ -46,9 +46,11 @@ int main(int argc, char** argv) {
     /*
      * IPC_MULTI_TASK: every request is served by its own kernel-spawned
      * worker thread inside this proc; all shared state is guarded by
-     * _vfs_lock (see the lock rules in vfsd.h).
+     * _vfs_lock (see the lock rules in vfsd.h). Unified entry: the scalar
+     * wait-queue calls ride the register fastpath (handle_fast), everything
+     * else keeps the legacy proto flow (handle).
      */
-    if(ipc_serv_run(handle, clear_pending_zombies, NULL, IPC_MULTI_TASK) != 0) {
+    if(ipc_serv_run_unified(handle_fast, handle, clear_pending_zombies, NULL, IPC_MULTI_TASK) != 0) {
         klog("vfsd: ipc setup refused!\n");
         return -1;
     }

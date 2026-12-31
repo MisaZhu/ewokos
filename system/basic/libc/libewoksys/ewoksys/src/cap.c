@@ -37,6 +37,14 @@ int32_t cap_policy_add(const char* cmd, uint32_t type, uint32_t rights, uint64_t
     return (int32_t)syscall1(SYS_CAP_POLICY_ADD, (ewokos_addr_t)&arg);
 }
 
+int32_t shm_cap_mint(int32_t shm_id, uint32_t rights) {
+    return cap_mint(CAP_SHM, rights, (uint64_t)shm_id, 0);
+}
+
+void* shm_cap_map(int32_t slot) {
+    return (void*)syscall1(SYS_PROC_SHM_MAP_CAP, (ewokos_addr_t)slot);
+}
+
 #ifdef __cplusplus
 }
 #endif

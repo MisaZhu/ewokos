@@ -1,6 +1,7 @@
 #include <ewoksys/ipc.h>
 #include <ewoksys/syscall.h>
 #include <ewoksys/proc.h>
+#include <ewoksys/cap.h>
 #include <unistd.h>
 
 #ifdef __cplusplus
@@ -96,6 +97,58 @@ extern "C"
     {
         if (to_pid < 0)
             return -1;
+
+#ifdef __aarch64__
+        /* Folded-wait fast path: the reply buffer is captured at CALL time
+         * and the caller blocks inside CALL, so a synchronous round trip
+         * costs ONE syscall instead of CALL+GET_RETURN. The kernel single-
+         * copies the reply straight into opkg (status 0), or stages a too-
+         * small reply and returns its size (>0) for a one-shot resize +
+         * GET_RETURN. Async / LAZY / NO_WAIT / NON_RETURN calls and the
+         * IPC_NO_FAST_BUF opt-out keep the legacy path; NO_READY (interrupt
+         * context, uncapturable buffer, or a genuinely absent server) falls
+         * back to it too - the refusal happens before any task is queued, so
+         * the legacy retry never duplicates a request. */
+        if (opkg != NULL &&
+                (call_id & (IPC_LAZY | IPC_NO_WAIT | IPC_NON_RETURN | IPC_NO_FAST_BUF)) == 0) {
+            uint32_t fbackoff = 500;
+            uint32_t fretries = 0;
+            PF->clear(opkg);
+            while (true) {
+                ewokos_addr_t uid = 0;
+                int res = (int)syscall4_2(SYS_IPC_CALL, to_pid, call_id | IPC_FAST_BUF,
+                        ipkg, opkg, &uid);
+                if (res == 0)
+                    return 0; /* reply already single-copied into opkg */
+                if (res > 0) {
+                    /* staged too-small reply: resize and fetch it once */
+                    PF->reserve(opkg, res);
+                    int r = syscall3(SYS_IPC_GET_RETURN, (ewokos_addr_t)to_pid,
+                            (ewokos_addr_t)uid, (ewokos_addr_t)opkg);
+                    return (r == 0) ? 0 : -1;
+                }
+                if (res == IPC_ERROR_RETRY) {
+                    if (++fretries > IPC_CALL_SPIN_RETRIES) {
+                        usleep(fbackoff);
+                        if (fbackoff < 20000)
+                            fbackoff *= 2;
+                    }
+                    continue;
+                }
+                if (res == IPC_ERROR_NO_READY) {
+                    /* uid != 0: the call WAS armed and blocked, then aborted
+                       (watchdog / server death) - a terminal error, never
+                       re-issue it to the same hung server. uid == 0: pre-task
+                       refusal (interrupt context, uncapturable buffer, absent
+                       server) - fall back to the legacy CALL+GET_RETURN. */
+                    if (uid != 0)
+                        return res;
+                    break;
+                }
+                return res;
+            }
+        }
+#endif
 
         int ipc_id = 0;
         uint32_t backoff = 500;
@@ -251,6 +304,14 @@ extern "C"
         int res = ipc_call(to_pid, call_id, ipkg, &out);
         PF->clear(&out);
         return res;
+    }
+
+    int ipc_call_cap(int slot, int call_id, const proto_t *ipkg, proto_t *opkg)
+    {
+        cap_info_t info;
+        if (cap_get(slot, &info) != 0 || info.cap.type != CAP_EP)
+            return -1;
+        return ipc_call(info.cap.obj.ep.pid, call_id, ipkg, opkg);
     }
 
 #ifdef __cplusplus

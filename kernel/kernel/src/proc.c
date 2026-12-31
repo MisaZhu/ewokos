@@ -447,8 +447,9 @@ void proc_track_ipc_timeout(proc_t* proc) {
 
 void proc_untrack_ipc_timeout(proc_t* proc) {
     proc_lock_enter();
-    if(proc != NULL)
+    if(proc != NULL) {
         queue_unlink(&proc->ipc_timeout_item);
+    }
     proc_lock_leave();
 }
 
@@ -1020,6 +1021,7 @@ static inline void proc_ipc_res_snapshot_clear(ipc_res_t* ipc_res) {
     proto_clear(&ipc_res->data);
     ipc_res->uid = 0;
     ipc_res->state = IPC_IDLE;
+    ipc_res_reset_extra(ipc_res);
 }
 
 static inline void proc_ipc_res_snapshot_release(ipc_res_t* ipc_res) {
@@ -1028,6 +1030,7 @@ static inline void proc_ipc_res_snapshot_release(ipc_res_t* ipc_res) {
     proto_release(&ipc_res->data);
     ipc_res->uid = 0;
     ipc_res->state = IPC_IDLE;
+    ipc_res_reset_extra(ipc_res);
 }
 
 /*
@@ -1053,9 +1056,17 @@ static inline void proc_ipc_res_park(proc_t* proc, saved_state_t* saved_state, i
     ipc_res_t* live = proc_cur_ipc_res(proc);
     saved_ipc_res->uid = live->uid;
     saved_ipc_res->state = live->state;
+    saved_ipc_res->fast = live->fast;
+    saved_ipc_res->fast_buf = live->fast_buf;
+    saved_ipc_res->direct = live->direct;
+    saved_ipc_res->udata = live->udata;
+    saved_ipc_res->ucapacity = live->ucapacity;
+    saved_ipc_res->uproto = live->uproto;
+    memcpy(saved_ipc_res->fast_ret, live->fast_ret, sizeof(live->fast_ret));
     proto_move(&saved_ipc_res->data, &live->data);
     live->uid = 0;
     live->state = IPC_IDLE;
+    ipc_res_reset_extra(live);
     saved_state->ipc_res_parked = (live == &proc->ipc_res) ? IPC_RES_PARKED_TASK : IPC_RES_PARKED_INTR;
 }
 
@@ -1065,9 +1076,17 @@ static inline void proc_ipc_res_unpark(proc_t* proc, saved_state_t* saved_state,
         live = &proc->space->interrupt.ipc_res;
     live->uid = saved_ipc_res->uid;
     live->state = saved_ipc_res->state;
+    live->fast = saved_ipc_res->fast;
+    live->fast_buf = saved_ipc_res->fast_buf;
+    live->direct = saved_ipc_res->direct;
+    live->udata = saved_ipc_res->udata;
+    live->ucapacity = saved_ipc_res->ucapacity;
+    live->uproto = saved_ipc_res->uproto;
+    memcpy(live->fast_ret, saved_ipc_res->fast_ret, sizeof(live->fast_ret));
     proto_move(&live->data, &saved_ipc_res->data);
     saved_ipc_res->uid = 0;
     saved_ipc_res->state = IPC_IDLE;
+    ipc_res_reset_extra(saved_ipc_res);
 }
 
 static inline void proc_resume_after_timeout(proc_t* proc) {
@@ -1241,9 +1260,23 @@ static void proc_ipc_timeout(proc_t* proc) {
             client_proc->info.state != ZOMBIE) {
         ipc_res_t* cres = proc_ipc_client_res(client_proc, ipc);
         if(cres != NULL && cres->uid == client_uid) {
-            cres->uid = 0;
-            cres->state = IPC_IDLE;
-            proto_clear(&cres->data);
+            if(cres->fast) {
+                /* a blocked fast client must resume with an error status */
+                ipc_fast_deliver(client_proc, cres, (ewokos_addr_t)IPC_ERROR_NO_READY, NULL);
+            }
+            else if(cres->fast_buf) {
+                /* a blocked fast_buf client resumes with an error status in CALL */
+                ipc_fast_buf_deliver(client_proc, cres, (ewokos_addr_t)IPC_ERROR_NO_READY);
+                cres->uid = 0;
+                cres->state = IPC_IDLE;
+                ipc_res_reset_extra(cres);
+                proto_clear(&cres->data);
+            }
+            else {
+                cres->uid = 0;
+                cres->state = IPC_IDLE;
+                proto_clear(&cres->data);
+            }
         }
     }
 
@@ -1409,6 +1442,20 @@ void proc_switch(context_t* ctx, proc_t* to, bool quick){
             to->space->ipc_server.working = true;
             to->ctx.gpr[0] = ipc->uid;
             to->ctx.gpr[1] = to->space->ipc_server.extra_data;
+            if((ipc->call_id & IPC_FAST) != 0 && ipc->arg_ret.data != NULL) {
+                /* register-fast entry: (uid, p, w0, w1, w2, w3, call_id, client_pid) */
+                const ewokos_addr_t* w = (const ewokos_addr_t*)ipc->arg_ret.data;
+                to->ctx.gpr[2] = w[0];
+                to->ctx.gpr[3] = w[1];
+                to->ctx.gpr[4] = w[2];
+                to->ctx.gpr[5] = w[3];
+                to->ctx.gpr[6] = (ewokos_addr_t)ipc->call_id;
+                to->ctx.gpr[7] = (ewokos_addr_t)ipc->client_pid;
+            }
+            else {
+                for(uint32_t i = 2; i < 8; i++)
+                    to->ctx.gpr[i] = 0;
+            }
             to->ctx.pc = to->ctx.lr = to->space->ipc_server.entry;
             to->ctx.sp = ALIGN_DOWN(to->space->ipc_server.stack + THREAD_STACK_PAGES * PAGE_SIZE, EWOK_STACK_ALIGN) - EWOK_STACK_INIT_BIAS;
             to->space->ipc_server.do_switch = false; // clear ipc request mask
@@ -3191,6 +3238,40 @@ void proc_block(context_t* ctx, proc_t* proc) {
 }
 
 /*
+ * Block the CURRENT context and hand the cpu straight to `to` on the same
+ * core, skipping the scheduler pass proc_block() would take. Used by the
+ * register-fast call rendezvous: the client must be BLOCK before the
+ * handler runs (the reply lands in its saved frame), but the handler can
+ * start immediately instead of waiting for a reschedule.
+ *
+ * Returns false WITHOUT touching any state when a wake is already pending
+ * or the proc was made READY (the caller falls back to proc_block(), which
+ * consumes the wake and returns to userspace to retry), or when `to` is on
+ * another core / gone (the caller falls back to the wake + block path).
+ * The block itself mirrors proc_block_by(token 0); proc_switch() saves the
+ * blocked frame and does not requeue it (only RUNNING procs are requeued).
+ */
+bool proc_block_switch(context_t* ctx, proc_t* proc, proc_t* to) {
+    if(proc == NULL || to == NULL || proc == to ||
+            proc != get_current_proc() ||
+            to->info.core != proc->info.core ||
+            to->info.state == UNUSED || to->info.state == ZOMBIE)
+        return false;
+    proc_lock_enter();
+    if(proc->wake_pending || proc->info.state == READY) {
+        proc_lock_leave();
+        return false;
+    }
+    proc->block_by = 0;
+    proc->sleep_counter = 0;
+    proc_unready_locked(proc, BLOCK);
+    proc_lock_leave();
+    proc_account_pause_current();
+    proc_switch_multi_core(ctx, to, proc->info.core);
+    return true;
+}
+
+/*
  * Timed block used to emulate poll()/select() with a finite timeout.
  *
  * Differences from proc_block_by():
@@ -4206,8 +4287,9 @@ static int32_t renew_ipc_multi_counter(proc_t* proc, uint32_t usec) {
         }
     }
 
-    if(proc_ipc_task_count(proc) == 0)
+    if(proc_ipc_task_count(proc) == 0) {
         proc_untrack_ipc_timeout(proc);
+    }
     return res;
 }
 

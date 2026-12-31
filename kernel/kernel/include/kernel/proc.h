@@ -278,6 +278,7 @@ extern int32_t proc_release_mem(proc_t* proc, ewokos_addr_t addr, ewokos_addr_t 
 
 extern void    proc_block(context_t* text, proc_t* proc);
 extern void    proc_block_by(context_t* ctx, proc_t* proc, ewokos_addr_t token);
+extern bool    proc_block_switch(context_t* ctx, proc_t* proc, proc_t* to);
 extern void    proc_block_by_timeout(context_t* ctx, proc_t* proc, ewokos_addr_t token, uint32_t timeout_usec);
 extern void    proc_wakeup(proc_t* proc);
 extern void    proc_wakeup_by(proc_t* proc, ewokos_addr_t token);

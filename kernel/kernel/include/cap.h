@@ -28,6 +28,7 @@ enum cap_type {
     CAP_ROOT,       /* system root authority */
     CAP_IRQ,        /* interrupt */
     CAP_DMA,        /* DMA controller/block */
+    CAP_SHM,        /* shm segment attach (minted by the segment owner) */
 };
 
 /* capability rights */
@@ -45,6 +46,7 @@ typedef struct { int32_t pid; uint32_t uuid; }      cap_ep_obj_t;   /* ipc serve
 typedef struct { int32_t pid; uint32_t uuid; }      cap_proc_obj_t; /* control target */
 typedef struct { uint32_t irq; }                    cap_irq_obj_t;
 typedef struct { int32_t block; }                   cap_dma_obj_t;
+typedef struct { int32_t id; uint32_t uuid; }       cap_shm_obj_t;  /* shm segment */
 
 /*
  * Alignment note: the object union is forced to 16-byte alignment (so cap_t
@@ -66,6 +68,7 @@ typedef struct {
         cap_proc_obj_t  proc;
         cap_irq_obj_t   irq;
         cap_dma_obj_t   dma;
+        cap_shm_obj_t   shm;
     } obj;
 } cap_t;
 
@@ -82,6 +85,7 @@ typedef struct {
  *   CAP_PROCESS: a = target pid
  *   CAP_AS:      a = owner pid
  *   CAP_DMA:     a = dma block id
+ *   CAP_SHM:     a = shm id (caller must own the live segment)
  */
 typedef struct {
     /* see the alignment note on cap_t: the kernel reads this as one

@@ -1,6 +1,7 @@
 #include <kernel/cap.h>
 #include <kernel/proc.h>
 #include <kernel/system.h>
+#include <mm/shm.h>
 #include <kstring.h>
 #include <stddef.h>
 
@@ -173,6 +174,30 @@ bool proc_cap_check_ep(proc_t* proc, int32_t serv_pid, uint32_t rights) {
     return cnode_check_pid(&proc->cnode, CAP_EP, serv_pid, rights);
 }
 
+/*
+ * Match a CAP_SHM against a live segment: the stored uuid must equal the
+ * segment's current instance uuid, so a cap minted for a freed segment
+ * cannot authorize an unrelated later occupant of the same id (same rule
+ * as cnode_check_pid for process-flavoured caps).
+ */
+bool proc_cap_check_shm(proc_t* proc, int32_t id, uint32_t rights) {
+    proc = cap_owner(proc);
+    if(proc == NULL)
+        return false;
+    if(cnode_has_root(&proc->cnode))
+        return true;
+    uint32_t uuid = shm_get_uuid(id);
+    if(uuid == 0)
+        return false;
+    for(uint32_t i = 0; i < CNODE_SLOTS; i++) {
+        const cap_t* c = &proc->cnode.slots[i];
+        if(c->type == CAP_SHM && c->obj.shm.id == id &&
+                c->obj.shm.uuid == uuid && cap_rights_ok(c, rights))
+            return true;
+    }
+    return false;
+}
+
 /* ======================================================================
  * Exec-time capability policy.
  *
@@ -241,6 +266,8 @@ static bool cap_policy_build_cap(const cap_policy_entry_t* e, cap_t* c) {
         return true;
     }
     default:
+        /* CAP_SHM is not policy-materializable: the id names a dynamic
+           segment instance, only the owner can mint it at runtime */
         return false;
     }
 }
@@ -351,6 +378,16 @@ int32_t proc_cap_mint(uint32_t type, uint32_t rights, cap_mint_arg_t* uarg) {
     case CAP_DMA:
         c.obj.dma.block = (int32_t)a;
         break;
+    case CAP_SHM: {
+        /* the segment must be live and the minter must be its owner; the
+           uuid is pinned so the cap dies with that segment instance */
+        uint32_t uuid = shm_get_uuid((int32_t)a);
+        if(uuid == 0 || shm_get_owner((int32_t)a) != cproc->info.pid)
+            return -1;
+        c.obj.shm.id = (int32_t)a;
+        c.obj.shm.uuid = uuid;
+        break;
+    }
     default: /* CAP_ROOT and CAP_INVALID are not mintable */
         return -1;
     }
@@ -440,7 +477,7 @@ int32_t proc_cap_policy_add(const cap_policy_add_t* user_arg) {
     karg.cmd[CAP_POLICY_CMD_MAX - 1] = 0;
     const cap_policy_add_t* uarg = &karg;
     if(uarg->cmd[0] == 0 || uarg->type == CAP_INVALID || uarg->type > CAP_DMA)
-        return -1; /* CAP_INVALID/unknown types are not installable */
+        return -1; /* CAP_INVALID/unknown/dynamic types (CAP_SHM) not installable */
 
     cap_policy_rule_t* rule = NULL;
     for(uint32_t i = 0; i < _cap_policy_num; i++) {

@@ -48,7 +48,17 @@ enum {
    server that cannot take it answers IPC_ERROR_RETRY, a reply that is not
    there yet answers -1, and the caller polls on its own clock */
 #define IPC_NO_WAIT          0x20000000
-#define IPC_NON_RETURN_MASK  0x1fffffff
+/* caller-side: register-argument rendezvous fastpath - the 4 request words
+   travel in gpr[4..7] of SYS_IPC_CALL (no proto_t payload), the reply comes
+   back in the client's gpr[0..4] instead of an ipc_res_t payload */
+#define IPC_FAST             0x10000000
+/* caller-side: buffered rendezvous fastpath - the client's reply buffer is
+   captured at SYS_IPC_CALL time (arg3) and the client blocks inside CALL;
+   the reply is single-copied straight into it, folding GET_RETURN away */
+#define IPC_FAST_BUF         0x08000000
+/* caller-side opt-out of IPC_FAST_BUF (bench baseline / bisect switch) */
+#define IPC_NO_FAST_BUF      0x04000000
+#define IPC_NON_RETURN_MASK  0x03ffffff
 
 typedef struct {
 	uint32_t uuid;

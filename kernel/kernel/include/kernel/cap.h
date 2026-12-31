@@ -32,6 +32,7 @@ extern bool proc_cap_check_frame(struct st_proc* proc, uint64_t paddr, uint64_t 
 extern bool proc_cap_check_irq(struct st_proc* proc, uint32_t irq, uint32_t rights);
 extern bool proc_cap_check_proc(struct st_proc* proc, int32_t target_pid, uint32_t rights);
 extern bool proc_cap_check_ep(struct st_proc* proc, int32_t serv_pid, uint32_t rights);
+extern bool proc_cap_check_shm(struct st_proc* proc, int32_t id, uint32_t rights);
 
 /*
  * Lifecycle hooks.

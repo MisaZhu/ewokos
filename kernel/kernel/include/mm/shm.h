@@ -11,6 +11,13 @@ uint64_t shm_alloced_size(void);
 //void*   shm_raw(int32_t id);
 
 void*   shm_proc_map(proc_t* proc, int32_t id);
+/* Capability-authorized attach (SYS_PROC_SHM_MAP_CAP): resolves the segment
+   by id AND instance uuid; CAP_W -> writable view, otherwise read-only. */
+void*   shm_proc_map_cap(proc_t* proc, int32_t id, uint32_t uuid, uint32_t cap_rights);
+/* Live-segment instance uuid (0 = no live segment) and owner pid (-1 = none),
+   for the cap layer's mint/check paths. */
+uint32_t shm_get_uuid(int32_t id);
+int32_t shm_get_owner(int32_t id);
 int32_t shm_proc_unmap(proc_t* proc, void *p);
 int32_t shm_proc_unmap_by_id(proc_t* proc, uint32_t id, bool free_it);
 int32_t shm_ctrl(int32_t id, int32_t cmd);

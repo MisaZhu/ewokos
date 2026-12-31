@@ -50,7 +50,29 @@ typedef struct {
 	uint32_t  uid;
 	uint32_t  state;
 	proto_t   data;
+	uint8_t   fast;      //reply goes to the client's registers, not data
+	uint8_t   fast_buf;  //reply goes to the captured user buffer; client blocked in CALL
+	uint8_t   direct;    //reply already copied into the client's user buffer
+	ewokos_addr_t udata;     //captured client reply buffer (user VA)
+	uint32_t  ucapacity;   //its capacity at capture time
+	ewokos_addr_t uproto;    //captured client reply proto_t struct (user VA, fast_buf)
+	/* level-triggered register reply: [0] = status, [1..4] = words. Used
+	 * when the client is not BLOCK at delivery time; its next fast-call
+	 * reentry collects them (see proc_ipc_call). */
+	ewokos_addr_t fast_ret[5];
 } ipc_res_t;
+
+/* clear the fastpath/direct-transfer fields (every ipc_res_t reset site) */
+static inline void ipc_res_reset_extra(ipc_res_t* res) {
+	res->fast = 0;
+	res->fast_buf = 0;
+	res->direct = 0;
+	res->udata = 0;
+	res->ucapacity = 0;
+	res->uproto = 0;
+	for(uint32_t i = 0; i < 5; i++)
+		res->fast_ret[i] = 0;
+}
 
 typedef	struct {
 	uint32_t  uid;
@@ -64,6 +86,8 @@ typedef	struct {
 	int32_t   call_id;
 	int32_t   handler_pid;  //multi_task mode: worker thread serving this task
 	uint32_t  handler_uuid; //uuid of the worker thread (pid slot reuse guard)
+	ewokos_addr_t src_data; //deferred request copy: client user VA (0 = none)
+	uint32_t  src_size;   //> 0: payload still in the client's buffer
 } ipc_task_t;
 
 typedef struct ipc_queue_item {
@@ -169,5 +193,14 @@ extern void        proc_ipc_end(context_t* ctx);
 extern int32_t     proc_ipc_disable(void);
 extern int32_t     proc_ipc_enable(void);
 extern bool        proc_ipc_sync_serving(struct st_proc* proc);
+/* deliver a register-fast reply (or abort status) into the client: straight
+ * into its saved frame when BLOCK, else into res->fast_ret for its next
+ * fast-call reentry. words may be NULL (all zero). */
+extern void        ipc_fast_deliver(struct st_proc* client, ipc_res_t* res, ewokos_addr_t status, const ewokos_addr_t words[4]);
+/* deliver a buffered-fast (fast_buf) result into a client blocked in CALL:
+ * gpr[0]=status (0 direct / >0 staged size / <0 error), gpr[1]=uid. Writes the
+ * saved frame only when BLOCK on its own slot; a direct/error result finishes
+ * the slot, a staged reply keeps IPC_RETURN for the fallback GET_RETURN. */
+extern void        ipc_fast_buf_deliver(struct st_proc* client, ipc_res_t* res, ewokos_addr_t status);
 
 #endif

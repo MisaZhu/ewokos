@@ -102,6 +102,9 @@ int       vfs_fcntl(int fd, int cmd, proto_t* in, proto_t* out);
 int       vfs_fcntl_wait(int fd, int cmd, proto_t* in);
 
 int       vfs_block(ewokos_addr_t node, int event);
+/* one-shot wait-queue registration (no sleep): drivers that run their own
+   proc_block_by() loop use this; register fastpath with legacy fallback */
+int       vfs_block_raw(ewokos_addr_t node, int event);
 int       vfs_block_by_node_timeout(ewokos_addr_t node, int event, uint32_t timeout_usec);
 int       vfs_unblock(ewokos_addr_t node);
 int       vfs_wakeup(ewokos_addr_t node, int event);

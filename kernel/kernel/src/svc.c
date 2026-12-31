@@ -464,6 +464,20 @@ static int32_t sys_shm_ctrl(int32_t id, int32_t cmd) {
     /* access to the segment (and CAP_DMA for the pin hold) is checked there */
     return shm_proc_ctrl(cproc, id, cmd);
 }
+
+/* SYS_PROC_SHM_MAP_CAP: attach via a CAP_SHM slot. The slot itself is the
+   authority proof (CAP_R required, CAP_W selects a writable view); the
+   segment uuid pinned in the cap is revalidated against the live segment
+   inside shm_proc_map_cap. */
+static void* sys_shm_map_cap(int32_t slot) {
+    proc_t* cproc = proc_get_proc(get_current_proc());
+    if(cproc == NULL || cproc->space == NULL || slot < 0 || slot >= CNODE_SLOTS)
+        return NULL;
+    const cap_t* c = &cproc->cnode.slots[slot];
+    if(c->type != CAP_SHM || (c->rights & CAP_R) == 0)
+        return NULL;
+    return shm_proc_map_cap(cproc, c->obj.shm.id, c->obj.shm.uuid, c->rights);
+}
         
 #define CACHE_OP_MAX_SIZE     (16u << 20)
 
@@ -1337,6 +1351,9 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         return;
     case SYS_PROC_SHM_CTRL:
         ctx->gpr[0] = sys_shm_ctrl(arg0, arg1);
+        return;
+    case SYS_PROC_SHM_MAP_CAP:
+        ctx->gpr[0] = (ewokos_addr_t)sys_shm_map_cap((int32_t)arg0);
         return;
     case SYS_SHM_PHY_ADDR:
         ctx->gpr[0] = sys_shm_phy(arg0, (ewokos_addr_t)arg1);
