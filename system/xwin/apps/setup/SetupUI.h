@@ -47,7 +47,8 @@ enum {
 	ICON_APPEARANCE,
 	ICON_WM,
 	ICON_TERM,
-	ICON_X
+	ICON_X,
+	ICON_LAUNCHER
 };
 
 /* sidebar icon badge: rounded square in the item hue + white glyph */

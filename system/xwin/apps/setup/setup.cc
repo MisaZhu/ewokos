@@ -1,7 +1,8 @@
 /* setup: macOS System Settings style preferences app.
    Left sidebar picks a page; the right side hosts Wi-Fi, Ethernet,
    Bluetooth, Appearance (xtheme), Window Manager (xwm theme),
-   Terminal (xterm) and X Server (x.json config) panes. */
+   Terminal (xterm), X Server (x.json config) and Launcher (dock sizes)
+   panes. */
 #include <Widget/WidgetWin.h>
 #include <Widget/WidgetX.h>
 #include <Widget/List.h>
@@ -22,12 +23,13 @@
 #include "WmPane.h"
 #include "XtermPane.h"
 #include "XPane.h"
+#include "XlauncherPane.h"
 
 using namespace Ewok;
 
-static const char* itemLabels[7] = {
+static const char* itemLabels[8] = {
 	"Wi-Fi", "Ethernet", "Bluetooth", "Appearance",
-	"Window Manager", "Terminal", "X Server"
+	"Window Manager", "Terminal", "X Server", "Launcher"
 };
 
 class SetupWin;
@@ -42,7 +44,7 @@ protected:
 	}
 
 	void drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r) {
-		if(index < 0 || index >= 7)
+		if(index < 0 || index >= 8)
 			return;
 		uint32_t fg = theme->basic.fgColor;
 		int32_t inset = X::hidpiSize(3);
@@ -64,8 +66,8 @@ protected:
 	void onSelect(int32_t index);
 public:
 	SidebarList(SetupWin* w): win(w) {
-		setItemSize(X::hidpiSize(36));
-		setItemNum(7);
+		setItemSize(X::hidpiSize(34));
+		setItemNum(8);
 	}
 };
 
@@ -76,7 +78,7 @@ protected:
 		if(list == NULL)
 			return;
 		list->setArea(0, X::hidpiSize(84), area.w,
-				7*X::hidpiSize(36) + X::hidpiSize(8));
+				8*X::hidpiSize(34) + X::hidpiSize(8));
 	}
 public:
 	Sidebar(SetupWin* win): list(NULL) {
@@ -112,7 +114,7 @@ public:
 class SetupWin: public WidgetWin {
 	Sidebar* sidebar;
 	Container* content;
-	Pane* panes[7];
+	Pane* panes[8];
 	int current;
 	bool ready;
 	/*deferred min-size clamp: on_resize runs under the paint lock, so it
@@ -198,7 +200,7 @@ protected:
 	}
 
 	void onDialoged(XWin* from, int res, void* arg) {
-		for(int i=0; i<7; i++) {
+		for(int i=0; i<8; i++) {
 			if(panes[i]->handleDialog(from, res, arg))
 				return;
 		}
@@ -206,13 +208,13 @@ protected:
 public:
 	SetupWin(): sidebar(NULL), content(NULL), current(-1), ready(false),
 			clampPending(false), clampW(0), clampH(0) {
-		for(int i=0; i<7; i++)
+		for(int i=0; i<8; i++)
 			panes[i] = NULL;
 	}
 
 	void setPanes(Sidebar* sb, Container* ct,
 			Pane* wifi, Pane* eth, Pane* bt, Pane* theme, Pane* wm,
-			Pane* term, Pane* xsrv) {
+			Pane* term, Pane* xsrv, Pane* launcher) {
 		sidebar = sb;
 		content = ct;
 		panes[0] = wifi;
@@ -222,10 +224,11 @@ public:
 		panes[4] = wm;
 		panes[5] = term;
 		panes[6] = xsrv;
+		panes[7] = launcher;
 	}
 
 	void selectPane(int index) {
-		if(!ready || index < 0 || index >= 7 || index == current)
+		if(!ready || index < 0 || index >= 8 || index == current)
 			return;
 		if(current >= 0) {
 			panes[current]->deactivate();
@@ -243,7 +246,7 @@ public:
 
 	void start(int initial) {
 		ready = true;
-		if(initial < 0 || initial >= 7)
+		if(initial < 0 || initial >= 8)
 			initial = 0;
 		selectPane(initial);
 	}
@@ -286,6 +289,7 @@ int main(int argc, char** argv) {
 	WmPane* wm = new WmPane(colorDialog, fontDialog, fileDialog);
 	XtermPane* term = new XtermPane(colorDialog, fontDialog);
 	XPane* xsrv = new XPane(fileDialog);
+	XlauncherPane* launcher = new XlauncherPane();
 
 	content->add(wifi);
 	content->add(eth);
@@ -294,8 +298,9 @@ int main(int argc, char** argv) {
 	content->add(wm);
 	content->add(term);
 	content->add(xsrv);
+	content->add(launcher);
 	/* all panes start hidden; start() reveals exactly the requested one.
-	   Leaving wifi visible by default would ghost it under pane 1..6 on
+	   Leaving wifi visible by default would ghost it under pane 1..7 on
 	   the first selectPane() (current<0 skips hiding the old pane). */
 	wifi->hide();
 	eth->hide();
@@ -304,8 +309,10 @@ int main(int argc, char** argv) {
 	wm->hide();
 	term->hide();
 	xsrv->hide();
+	launcher->hide();
 
-	win.setPanes(sidebar, content, wifi, eth, bt, theme, wm, term, xsrv);
+	win.setPanes(sidebar, content, wifi, eth, bt, theme, wm, term, xsrv,
+			launcher);
 	win.open(&x, -1, -1, -1, X::hidpiSize(780), X::hidpiSize(580),
 			"Setup", XWIN_STYLE_NORMAL | XWIN_STYLE_NO_BG_EFFECT);
 	win.setTimer(4);

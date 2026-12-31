@@ -122,18 +122,19 @@ void drawGearGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t co
 	}
 }
 
-static const uint32_t badgeHues[7] = {
+static const uint32_t badgeHues[8] = {
 	0xff0a84ff, /* wifi: system blue */
 	0xff30b0c7, /* ethernet: system teal */
 	0xff5e5ce6, /* bluetooth: indigo */
 	0xffbf5af2, /* appearance: purple */
 	0xff8e8e93, /* window manager: gray */
 	0xff30d158, /* terminal: green */
-	0xff64d2ff  /* x server: cyan */
+	0xff64d2ff, /* x server: cyan */
+	0xffff9f0a  /* launcher: orange */
 };
 
 void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
-	if(kind < 0 || kind > 6)
+	if(kind < 0 || kind > 7)
 		kind = 0;
 	uint32_t hue = badgeHues[kind];
 	graph_fill_round(g, x, y, size, size, size*28/100, hue);
@@ -205,6 +206,21 @@ void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
 		int32_t hs = gs*36/100;
 		graph_wline(g, cx-hs, cy-hs, cx+hs, cy+hs, lw, white);
 		graph_wline(g, cx+hs, cy-hs, cx-hs, cy+hs, lw, white);
+		break;
+	}
+	case ICON_LAUNCHER: {
+		/* dock grid: four mini app tiles */
+		int32_t ts = gs*38/100;
+		int32_t gap = gs*12/100;
+		int32_t ox = cx - ts - gap/2;
+		int32_t oy = cy - ts - gap/2;
+		int32_t r = X::hidpiSize(2);
+		if(r > ts/3)
+			r = ts/3;
+		for(int ty=0; ty<2; ty++)
+			for(int tx=0; tx<2; tx++)
+				graph_fill_round(g, ox + tx*(ts+gap), oy + ty*(ts+gap),
+						ts, ts, r, white);
 		break;
 	}
 	}

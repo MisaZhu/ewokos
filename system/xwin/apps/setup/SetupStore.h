@@ -14,7 +14,9 @@ namespace Ewok {
    and the WM theme alike. Sizes are stored in logical (pre-hidpi) pixels,
    exactly like the system theme files.
    xterm/config.json holds the terminal settings in the same schema as
-   apps/xterm/res/config.json; xterm overlays it onto its own defaults. */
+   apps/xterm/res/config.json; xterm overlays it onto its own defaults.
+   xlauncher/config.json holds the dock item/icon sizes in the same schema
+   as /usr/x/xlauncher/xlauncher.json; xlauncher overlays them live. */
 bool setupSaveXTheme(const x_theme_t* theme);
 bool setupSaveXwmTheme(const xwm_theme_t* theme);
 
@@ -30,6 +32,13 @@ typedef struct {
 	uint32_t maxRows;
 } xterm_conf_t;
 bool setupSaveXtermConf(const xterm_conf_t* conf);
+
+/* launcher/dock settings, logical (pre-hidpi) pixels like xlauncher.json */
+typedef struct {
+	uint32_t itemSize;
+	uint32_t iconSize;
+} xlauncher_conf_t;
+bool setupSaveXlauncherConf(const xlauncher_conf_t* conf);
 
 /* the session user's home dir (HOME, then /home/$USER, then /home/root) */
 const char* setupUserHome(void);

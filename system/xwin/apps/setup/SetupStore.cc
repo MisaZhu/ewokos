@@ -141,4 +141,15 @@ bool setupSaveXtermConf(const xterm_conf_t* conf) {
 	return ok;
 }
 
+bool setupSaveXlauncherConf(const xlauncher_conf_t* conf) {
+	if(conf == NULL)
+		return false;
+	json_var_t* j = json_var_new_obj(NULL, NULL);
+	json_var_add(j, "item_size", json_var_new_int((int)conf->itemSize));
+	json_var_add(j, "icon_size", json_var_new_int((int)conf->iconSize));
+	bool ok = writeConf("xlauncher", "config.json", j);
+	json_var_unref(j);
+	return ok;
+}
+
 }

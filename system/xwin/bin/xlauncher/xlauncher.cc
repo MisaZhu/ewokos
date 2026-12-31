@@ -12,6 +12,7 @@
 #include <ewoksys/syscall.h>
 #include <ewoksys/vdevice.h>
 #include <ewoksys/proto.h>
+#include <ewoksys/vfs.h>
 #include <tinyjson/tinyjson.h>
 #include <graph/graph_png.h>
 #include <iconbuf/iconbuf.h>
@@ -98,6 +99,55 @@ static bool sameApp(const char* exe, const char* fname) {
 		return true;
 	return strcmp(baseName(exe), baseName(fname)) == 0;
 }
+
+/*the session user's home: xsession exports HOME (and USER); fall back to
+  /home/$USER, then root (same resolution as the setup app's store)*/
+static const char* userHome(void) {
+	static char home[FS_FULL_NAME_MAX];
+	const char* h = getenv("HOME");
+	if(h != NULL && h[0] != 0) {
+		memset(home, 0, sizeof(home));
+		strncpy(home, h, FS_FULL_NAME_MAX-1);
+	}
+	else {
+		const char* user = getenv("USER");
+		if(user == NULL || user[0] == 0)
+			user = "root";
+		snprintf(home, FS_FULL_NAME_MAX, "/home/%s", user);
+	}
+	return home;
+}
+
+/*setup's Launcher page stores the dock sizes under ~/.setup; the user
+  overlay wins per key over /usr/x/xlauncher/xlauncher.json*/
+static json_var_t* loadUserConf(void) {
+	char path[FS_FULL_NAME_MAX];
+	snprintf(path, FS_FULL_NAME_MAX, "%s/.setup/xlauncher/config.json",
+			userHome());
+	return json_parse_file(path);
+}
+
+static int userInt(json_var_t* user, const char* key, int def) {
+	if(user == NULL)
+		return def;
+	json_var_t* v = json_var_find_var(user, key);
+	if(v == NULL)
+		return def;
+	return json_var_get_int(v);
+}
+
+static int clampInt(int v, int mn, int mx) {
+	if(v < mn)
+		return mn;
+	if(v > mx)
+		return mx;
+	return v;
+}
+
+#define ITEM_SIZE_MIN 16
+#define ITEM_SIZE_MAX 256
+#define ICON_SIZE_MIN 8
+#define ICON_SIZE_MAX 256
 
 /*hover label: a tiny borderless alpha window parked outside the dock,
   above (bottom dock) or beside (left/right dock) the hovered item. It is
@@ -435,6 +485,42 @@ protected:
 		return ret;
 	}
 
+	/*setup's Launcher page writes ~/.setup/xlauncher/config.json; poll it
+	  so size changes resize the live dock without restarting it*/
+	void reloadUserConf() {
+		json_var_t* user = loadUserConf();
+		if(user == NULL)
+			return;
+		int itemLg = userInt(user, "item_size", -1);
+		int iconLg = userInt(user, "icon_size", -1);
+		json_var_unref(user);
+
+		uint32_t newItem = itemLg >= 0 ?
+			X::hidpiSize(clampInt(itemLg, ITEM_SIZE_MIN, ITEM_SIZE_MAX)) : 0;
+		uint32_t newIcon = iconLg >= 0 ?
+			X::hidpiSize(clampInt(iconLg, ICON_SIZE_MIN, ICON_SIZE_MAX)) : 0;
+
+		bool changed = false;
+		if(newIcon > 0 && newIcon != iconSize) {
+			iconSize = newIcon;
+			/*cached icon images are sized: drop them so drawIcon
+			  re-fetches at the new size*/
+			clearItem();
+			changed = true;
+		}
+		if(newItem > 0 && newItem != _itemSize) {
+			_itemSize = newItem;
+			setItemSize(newItem);
+			changed = true;
+		}
+		if(!changed)
+			return;
+
+		clearHover();
+		fitWindow();
+		update();
+	}
+
 	void onTimer(uint32_t timerFPS, uint32_t timerSteps) {
 		uint64_t now = kernel_tic_ms(0);
 		/*no mouse-leave event is delivered: while a tip is up, poll the
@@ -454,6 +540,7 @@ protected:
 		if((now - lastPoll) < 500)
 			return;
 		lastPoll = now;
+		reloadUserConf();
 		refreshRunning();
 	}
 
@@ -536,8 +623,16 @@ public:
 
 		loadApps(var);
 
-		itemSize = X::hidpiSize(json_get_int_def(var, "item_size", 64));
-		iconSize = X::hidpiSize(json_get_int_def(var, "icon_size", 32));
+		int itemSz = json_get_int_def(var, "item_size", 64);
+		int iconSz = json_get_int_def(var, "icon_size", 32);
+		json_var_t* user = loadUserConf();
+		if(user != NULL) {
+			itemSz = userInt(user, "item_size", itemSz);
+			iconSz = userInt(user, "icon_size", iconSz);
+			json_var_unref(user);
+		}
+		itemSize = X::hidpiSize(clampInt(itemSz, ITEM_SIZE_MIN, ITEM_SIZE_MAX));
+		iconSize = X::hidpiSize(clampInt(iconSz, ICON_SIZE_MIN, ICON_SIZE_MAX));
 
 		json_var_unref(var);
 		return true;
