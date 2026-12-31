@@ -398,6 +398,16 @@ static void handle_ipc(int pid, int cmd, proto_t* in, proto_t* out, void* p) {
 int main(int argc, char** argv) {
     int recovery = argc > 1 && strcmp(argv[1], "--recovery") == 0;
 
+    /* With /etc/cap.json present init runs the boot profile as uid 'sys'
+     * and the policy grants this daemon CAP_ROOT at exec time.  Reclaim
+     * uid 0 here: ensure_home_dir() must mkdir under root-owned /home and
+     * chown the result to the account's uid, and vfsd's permission checks
+     * are uid-based -- CAP_ROOT alone does not pass them.  On a legacy
+     * root boot this is a no-op; without the cap grant both calls fail
+     * and the daemon just keeps the uid it was started with. */
+    setuid(0);
+    setgid(0);
+
     if(load_session_db() != 0) {
         if(!recovery) {
             slog("sessiond: load session database failed\n");
