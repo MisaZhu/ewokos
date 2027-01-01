@@ -127,6 +127,67 @@ static bool is_all_digits(const char* s) {
     return true;
 }
 
+/* One bash-style VAR=val prefix assignment; value is malloc'd. */
+typedef struct {
+    char name[64];
+    char* value;
+} assign_t;
+
+/* Parse leading NAME=value prefix tokens (bash-style). Values may be
+ * double quoted so VAR="a b" keeps its space; the quotes are stripped.
+ * *rest is left at the first token that is not an assignment. */
+static int parse_assigns(char* cmd, assign_t* assigns, int max, char** rest) {
+    int n = 0;
+    char* s = cmd;
+    while(n < max) {
+        while(*s == ' ' || *s == '\t')
+            s++;
+        char* p = s;
+        if(!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_'))
+            break;
+        while((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                (*p >= '0' && *p <= '9') || *p == '_')
+            p++;
+        if(*p != '=')
+            break;
+
+        int nl = (int)(p - s);
+        if(nl > (int)sizeof(assigns[n].name)-1)
+            nl = (int)sizeof(assigns[n].name)-1;
+        memcpy(assigns[n].name, s, (size_t)nl);
+        assigns[n].name[nl] = 0;
+
+        /* value: up to unquoted whitespace or a shell operator */
+        p++;
+        char* v = p;
+        bool inQ = false;
+        while(*p != 0) {
+            if(*p == '"')
+                inQ = !inQ;
+            else if(!inQ && (*p == ' ' || *p == '\t' ||
+                        *p == '|' || *p == '>' || *p == '<'))
+                break;
+            p++;
+        }
+        char* value = (char*)malloc((size_t)(p - v) + 1);
+        if(value == NULL)
+            break;
+        int out = 0;
+        for(char* q = v; q < p; q++) {
+            if(*q != '"')
+                value[out++] = *q;
+        }
+        value[out] = 0;
+        assigns[n].value = value;
+        n++;
+        s = p;
+    }
+    while(*s == ' ' || *s == '\t')
+        s++;
+    *rest = s;
+    return n;
+}
+
 /* Read one redirection target token from s: either a "double quoted"
  * string or a bare word ending at unquoted whitespace or a shell operator.
  * Returns the position right after the token. */
@@ -332,6 +393,18 @@ static int do_stage_cmd(char* cmd) {
     while(*p == ' ' || *p == '\t')
         p++;
 
+    /* VAR=val prefix: apply here, in the command's own process, so the
+     * values reach the exec'd image via saveenv() without touching the
+     * shell's environment. Per stage, so `A=1 x | y` scopes A to x. */
+    assign_t assigns[8];
+    char* rest = p;
+    int na = parse_assigns(p, assigns, 8, &rest);
+    for(int i = 0; i < na; i++) {
+        setenv(assigns[i].name, assigns[i].value);
+        free(assigns[i].value);
+    }
+    p = rest;
+
     /* Find the first unquoted redirection operator: everything before it is
      * the command, everything from there on is redirection syntax. */
     char* redir_at = NULL;
@@ -485,8 +558,47 @@ static void exec_segment(char* cmd) {
     else if(_script_mode)
         printf("%s\n", cmd);
 
-    if(handle_shell_cmd(cmd) == 0)
+    /* bash-style VAR=val prefix assignments. With no command word the
+     * values persist in this shell; otherwise they belong to the command
+     * alone: builtins get them applied/restored around the call, external
+     * commands keep the prefix in the text so do_stage_cmd() applies it
+     * inside the forked child. */
+    assign_t assigns[8];
+    char* rest = cmd;
+    int na = parse_assigns(cmd, assigns, 8, &rest);
+    if(na > 0 && *rest == 0) {
+        for(int i = 0; i < na; i++) {
+            setenv(assigns[i].name, assigns[i].value);
+            free(assigns[i].value);
+        }
         return;
+    }
+
+    if(na > 0) {
+        char* saved[8];
+        for(int i = 0; i < na; i++) {
+            const char* old = getenv(assigns[i].name);
+            saved[i] = (old != NULL) ? strdup(old) : NULL;
+            setenv(assigns[i].name, assigns[i].value);
+        }
+        int res = handle_shell_cmd(rest);
+        for(int i = 0; i < na; i++) {
+            if(saved[i] != NULL) {
+                setenv(assigns[i].name, saved[i]);
+                free(saved[i]);
+            }
+            else {
+                unsetenv(assigns[i].name);
+            }
+            free(assigns[i].value);
+        }
+        if(res == 0 || _terminated)
+            return;
+        /* not a builtin: fall through with the prefix still in cmd */
+    }
+    else if(handle_shell_cmd(cmd) == 0) {
+        return;
+    }
     if(_terminated) /* builtin (exit) may have set this */
         return;
 
