@@ -419,7 +419,9 @@ causal GQA prefill attention output still matches sequential decode. The
 async staged submit writes back/invalidates caches for each dispatch's
 kernarg slot and carries a release barrier, with the in-flight window
 capped at 96 to fit the 32 KiB CP ring; this fixes nondeterministic prefill
-output, intermittent `unspecified launch failure` and long-run hangs.
+output, intermittent `unspecified launch failure` and long-run hangs (the
+final 2027-01-01 build raises the CP ring to 64 KiB and lifts the in-flight
+window cap to 2048, relying on the BSP ring-full guard; see §6.4.1).
 
 A non-profiled 511-token prefill run on the same board/model
 (`/bin/kllm /llama.gguf --raw -n 1 --ctx 1024 --temp 0 --ignore-eos
@@ -454,6 +456,55 @@ function that checks whether a number is prime."):
 All three outputs match the sequential-decoding baseline character for
 character. Decode varies about ±0.5% with board clock state (artifacts for
 this earlier build are listed above).
+
+### 6.4.1 2027-01-01 default-build closeout: 1B/3B correctness and decode/prefill gains
+
+Root causes fixed and optimizations landed:
+
+- Fixed the `q6k_gemm_wmma_sb` shared-B tile load stride overrun (root cause
+  of 1B/3B batch-prefill wrong output) and the missing `return` in the
+  `gqa_decode` h64 dispatch (which launched both attention kernels per layer).
+- Fused output head (`head_fused_argmax_q6k16`: RMSNorm + packed Q6_K head
+  GEMV + argmax + next-token embedding dequant) removes the two-kernel race
+  and intermediate round trip; the 3B packed-head path was extended from
+  `cols<=2048` to `cols<=3072`.
+- Fast decode path: after `DenseEngine` clears strict order, non-strict
+  dispatches skip the per-kernel global `ACQUIRE_MEM` (keeping partial flush
+  and release fence; `KLLM_DECODE_INV=1` restores full invalidation).
+  Prefill still invalidates every dispatch and now defaults to async
+  submission (`KLLM_PF_STRICT=1` restores strict WAIT ordering).
+- Prefill: fused `q4k_gate_up_silu_wmma_sb` is default; its `blockIdx` is
+  chunk-major for weight L2 reuse; Q6_K down projection uses split-K=2 with
+  `prefill_sum4_f32` reduction.
+- Wide QKV kernel `q4k_qkv_norm_rope_w` is now default for `cols<=3072`
+  (previously only 3B `cols==3072`), so 1B also uses wide `uint4` loads.
+- BSP CP ring enlarged 32 KiB -> 64 KiB; kuda in-flight window cap raised
+  96 -> 2048, relying on the BSP ring-full guard, reducing decode batch-boundary
+  stalls.
+
+Final default build (no environment variables; `/etc/x/kllm` +
+`/models/kllm_ops.cubin`) versus same-session Linux llama.cpp Vulkan RADV:
+
+| model / item | EwokOS kllm default | Linux same session |
+|---|---:|---:|
+| 1B `Count` decode 120 | **248.62 tok/s** (482.7 ms, 4.02 ms/token) | 241.75 ± 0.92 (`-p2 -r10`); 240.08 ± 2.61 (`-p512 -r3`) |
+| 3B `Count` decode 120 | **101.69 tok/s** (1180.0 ms, 9.83 ms/token) | 98.15 ± 0.28 (`-p2 -r5`); 98.08 ± 0.34 (`-p512 -r3`) |
+| 1B prefill 511 | **51.3 ms / 9965.09 tok/s** | pp512 8176.22 ± 107.57 |
+| 3B prefill 510 | **143.9 ms / 3543.81 tok/s** | pp512 3090.98 ± 9.78 |
+
+1B decode exceeds the previous historical best of 247.3 tok/s. Correctness:
+1B/3B `Count` 120-token outputs match the CPU reference character-for-character
+(544 / 433 chars); 1B/3B 511/510-token prompt outputs match the strict-prefill
+baseline character for character. Final deployed artifacts: `kllm` md5
+`9bf61bdde4cf52e3a19bc987fca562e7`, `kllm_ops.cubin` md5
+`14500fe427ebeb27f1aeb51cc9db8a96`.
+
+AMD official comparison note: the AMD Ryzen AI Max+ 395 blog chart for
+Llama-3.2-3B-Instruct Q4_K_M (LM Studio) publishes relative multipliers only
+(vs Intel Core Ultra 7 258V / Arc 140V: up to 2.1x tokens/s, up to 4x faster
+TTFT, AMD TTFT about 25.3% of Intel), with no absolute tok/s; absolute
+same-model comparison therefore uses the CPU reference and same-board Linux
+llama.cpp Vulkan measurements above.
 
 ### 6.5 Linux vLLM baseline
 

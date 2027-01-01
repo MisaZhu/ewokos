@@ -378,7 +378,8 @@ scratch 缓冲在分配时预分配、引擎内缓存并清零；`preload` 预�
 prefill attention 输出仍与逐 token 解码一致。异步 staged 提交为每个
 dispatch 的 kernarg 槽位做缓存写回/失效并带 release 屏障，在飞窗口限制
 为 96（适配 32 KiB CP 环），修复了此前 prefill 结果随轮次漂移、偶发
-`unspecified launch failure` 以及长序列挂死的问题。
+`unspecified launch failure` 以及长序列挂死的问题（最终构建已将 CP 环扩至
+64 KiB 并把在飞窗口上限提升到 2048，改由 BSP 环满保护等待，见 §6.4.1）。
 
 同板同模型的非 prof 511 token prefill 实测（`/bin/kllm /llama.gguf
 --raw -n 1 --ctx 1024 --temp 0 --ignore-eos --quiet --cubin
@@ -410,6 +411,50 @@ function that checks whether a number is prime."）：
 
 三个场景的完整输出均与逐 token 解码基线逐字符一致。decode 随板卡时钟
 状态波动约 ±0.5%（该旧构建产物见上）。
+
+#### 6.4.1 2027-01-01 默认构建收口：1B/3B 正确性修复与 decode/prefill 提速
+
+本轮修正的根因与优化：
+
+- 修复 `q6k_gemm_wmma_sb` 共享 B tile 加载步长越界（1B/3B 批量 prefill
+  错值的根因之一）；修复 `gqa_decode` h64 分支缺 `return` 导致同一层同时
+  启动两套 attention kernel。
+- 输出头改为融合单核 `head_fused_argmax_q6k16`（RMSNorm + packed Q6_K
+  head GEMV + argmax + 下一 token embedding 反量化），消除两核竞态与中间
+  往返；3B packed head 路径从 `cols<=2048` 扩展到 `cols<=3072`。
+- decode 快速路径：`DenseEngine` 清除 strict order 后，非严格 dispatch
+  跳过每 kernel 的全局 `ACQUIRE_MEM`（保留 partial flush / release fence，
+  `KLLM_DECODE_INV=1` 可回退完整失效）；prefill 仍逐核 INVALIDATE，默认
+  由严格 WAIT 顺序切换为异步提交（`KLLM_PF_STRICT=1` 回退严格顺序）。
+- prefill：`q4k_gate_up_silu_wmma_sb` 融合 gate/up+SwiGLU 设默认；
+  `q4k_gate_up_silu_wmma_sb` 的 `blockIdx` 改为 token chunk 快维以提升
+  权重 L2 复用；Q6_K down 投影使用 split-K=2 + `prefill_sum4_f32` 归约。
+- QKV 宽加载核 `q4k_qkv_norm_rope_w` 的默认启用范围从 `cols==3072` 扩展
+  到 `cols<=3072`，1B（2048）也走宽 `uint4` 权重路径。
+- BSP CP 命令环 32 KiB → 64 KiB；kuda in-flight 窗口上限 96 → 2048，
+  改由 BSP 环满保护等待，减少 decode 批次边界整批等待气泡。
+
+最终默认构建（无环境变量；板端 `/etc/x/kllm` + `/models/kllm_ops.cubin`）
+与同轮 Linux llama.cpp Vulkan RADV 实测：
+
+| 模型 / 项目 | EwokOS kllm 默认构建 | Linux 同轮实测 |
+|---|---:|---:|
+| 1B `Count` decode 120 | **248.62 tok/s**（482.7 ms，4.02 ms/token） | 241.75 ± 0.92（`-p2 -r10`）；240.08 ± 2.61（`-p512 -r3`） |
+| 3B `Count` decode 120 | **101.69 tok/s**（1180.0 ms，9.83 ms/token） | 98.15 ± 0.28（`-p2 -r5`）；98.08 ± 0.34（`-p512 -r3`） |
+| 1B prefill 511 | **51.3 ms / 9965.09 tok/s** | pp512 8176.22 ± 107.57 |
+| 3B prefill 510 | **143.9 ms / 3543.81 tok/s** | pp512 3090.98 ± 9.78 |
+
+1B decode 已超过此前历史最高 247.3 tok/s。正确性复验：1B/3B `Count`
+120-token 正文分别与 CPU 参考实现逐字符一致（544 / 433 字符）；1B/3B
+511/510-token prompt 输出与严格 prefill 基线逐字符一致。最终部署产物：
+`kllm` md5 `9bf61bdde4cf52e3a19bc987fca562e7`、`kllm_ops.cubin` md5
+`14500fe427ebeb27f1aeb51cc9db8a96`。
+
+AMD 官方对标口径说明：AMD Ryzen AI Max+ 395 官方博客中
+Llama-3.2-3B-Instruct Q4_K_M 的 LM Studio 对比图只公布相对倍数（对比
+Intel Core Ultra 7 258V / Arc 140V：Tokens/s 最高 2.1×，TTFT 最高 4×，
+AMD TTFT 约为 Intel 的 25.3%），未公布该模型绝对 tok/s；同模型绝对吞吐
+对比采用同 GGUF、同量化的 CPU 参考与同板 Linux llama.cpp Vulkan 实测。
 
 ### 6.5 Linux vLLM 基准
 
