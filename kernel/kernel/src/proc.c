@@ -2365,10 +2365,12 @@ static inline void core_load_locked(uint32_t core, const proc_t* self,
     *total_out = total;
 }
 
-static inline uint32_t core_fetch(proc_t* proc) {
-    if(_sys_info.cores == 1 || proc->info.uid < 0)
-        return 0;
-
+/* Scan candidate cores with the load scoring below. only_mask != 0 restricts
+ * the scan to that core set (the performance-core preference pass);
+ * require_idle additionally rejects cores that already have runnable work,
+ * so a busy P-core never wins over a free E-core. Returns UINT32_MAX when no
+ * candidate qualifies. Caller holds proc_lock and has refreshed the stats. */
+static uint32_t core_fetch_scan(proc_t* proc, uint32_t only_mask, bool require_idle) {
     /*
      * Spread sibling threads of the same process 1-per-core across active
      * non-AI cores first (skipping cores reserved in core_ai_mask), then
@@ -2386,19 +2388,17 @@ static inline uint32_t core_fetch(proc_t* proc) {
     uint32_t best_idle = 0;
     bool found = false;
 
-    proc_lock_enter();
-    proc_refresh_runtime_stats_internal(true, false, proc_account_now_usec());
-
     for(uint32_t off = 0; off < _sys_info.cores; off++) {
         uint32_t i = (start + off) % _sys_info.cores;
         if(!_cpu_cores[i].actived || _cpu_cores[i].idle_proc == NULL)
             continue;
         if((_sys_info.core_ai_mask & (1U << i)) != 0U)
             continue;
+        if(only_mask != 0 && (only_mask & (1U << i)) == 0U)
+            continue;
 
         if(_cpu_cores[i].idle_proc->info.state == CREATED) {
             _use_core_id = (i + 1) % _sys_info.cores;
-            proc_lock_leave();
             return i;
         }
 
@@ -2406,6 +2406,8 @@ static inline uint32_t core_fetch(proc_t* proc) {
         uint32_t runnable = 0;
         uint32_t task_count = 0;
         core_load_locked(i, proc, &same_space, &runnable, &task_count);
+        if(require_idle && runnable > 0)
+            continue;
         uint32_t idle_usec = _cpu_cores[i].idle_proc->info.run_usec;
         bool better = !found ||
                 (same_space < best_same) ||
@@ -2423,13 +2425,34 @@ static inline uint32_t core_fetch(proc_t* proc) {
             found = true;
         }
     }
-    proc_lock_leave();
 
     if(!found)
-        return 0;
+        return 0xffffffffU;
 
     _use_core_id = (ret + 1) % _sys_info.cores;
     return ret;
+}
+
+static inline uint32_t core_fetch(proc_t* proc) {
+    if(_sys_info.cores == 1 || proc->info.uid < 0)
+        return 0;
+
+    proc_lock_enter();
+    proc_refresh_runtime_stats_internal(true, false, proc_account_now_usec());
+
+    /* big.LITTLE: a new task goes to a free performance core first, so a
+     * single-threaded heavy workload (VM, compiler, inference) never lands
+     * on an efficiency core by load-balancing accident. Once every
+     * performance core has runnable work, fall back to the unrestricted
+     * scan, which spreads the load onto the efficiency cores as before. */
+    uint32_t ret = 0xffffffffU;
+    if(_sys_info.core_perf_mask != 0)
+        ret = core_fetch_scan(proc, _sys_info.core_perf_mask, true);
+    if(ret == 0xffffffffU)
+        ret = core_fetch_scan(proc, 0, false);
+    proc_lock_leave();
+
+    return ret == 0xffffffffU ? 0 : ret;
 }
 
 static int32_t core_fetch_domain_locked(proc_t* proc, bool want_ai) {

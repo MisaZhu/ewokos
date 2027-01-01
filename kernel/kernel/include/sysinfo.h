@@ -103,6 +103,14 @@ typedef union {
 		   below allocable_phy_mem_base); lets reporters locate the core
 		   when the allocable span starts below it (e.g. M4 reclaimed gap). */
 		ewokos_addr_t  kernel_core_base;
+		/* Bitmask of high-performance cores on big.LITTLE parts (e.g. Apple
+		   M4: P-cores at logical 0 and 7..9, E-cores at 1..6). Bit i == 1
+		   means core i is a performance core; the scheduler places new
+		   tasks on a free performance core first and falls back to the
+		   efficiency cores once every performance core has runnable work.
+		   Zero on homogeneous SoCs (no preference) and on kernels predating
+		   the field (the copy is a zeroed static). */
+		uint32_t       core_perf_mask;
 	};
 	uint8_t raw[SYS_INFO_SIZE];
 } sys_info_t;
