@@ -108,6 +108,7 @@ arch_fpu_save:
     addi    t5, a0, 0x140
     csrr    t6, vlenb
     slli    t6, t6, 3           /* 8 * vlenb bytes per vs8r */
+    csrwi   vstart, 0           /* vs8r.v skips bytes < vstart */
     vs8r.v  v0,  (t5)
     add     t5, t5, t6
     vs8r.v  v8,  (t5)
@@ -177,6 +178,7 @@ arch_fpu_restore:
     addi    t5, a0, 0x140
     csrr    t6, vlenb
     slli    t6, t6, 3           /* 8 * vlenb bytes per vl8r */
+    csrwi   vstart, 0           /* vl8r.v skips bytes < vstart */
     vl8r.v  v0,  (t5)
     add     t5, t5, t6
     vl8r.v  v8,  (t5)
