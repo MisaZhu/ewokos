@@ -47,6 +47,7 @@ LIB_EWOKSYS_OBJS =  \
 	$(ARCH)/ewoksys/src/queue.o  \
 	$(ARCH)/ewoksys/src/timer.o \
 	$(ARCH)/ewoksys/src/sys.o \
+	$(ARCH)/ewoksys/src/trace.o \
 	$(ARCH)/ewoksys/src/tty.o \
 	\
 	$(ARCH)/src/unistd/getuid.o \

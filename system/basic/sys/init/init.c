@@ -255,6 +255,21 @@ static int run_before_vfs(const char* cmd) {
     return run_before_vfs_mode(cmd, 0);
 }
 
+/* Start a daemon through the mounted VFS (after switchroot): unlike
+ * run_before_vfs(), do not go through read_fs()/the raw boot storage path. */
+static int start_driver_vfs(const char* cmd) {
+    int pid = fork();
+    if(pid == 0) {
+        proc_detach();
+        if(proc_exec(cmd) != 0)
+            exit(-1);
+    }
+    else if(pid > 0) {
+        (void)ipc_wait_ready_timeout(pid, 5 * 1000 * 1000);
+    }
+    return pid < 0 ? -1 : 0;
+}
+
 static int run_before_vfs_sync(const char* cmd) {
     return run_before_vfs_mode(cmd, 1);
 }
@@ -530,6 +545,12 @@ static void switch_sys(int32_t u_id, int32_t g_id) {
 
     setuid(u_id);
     setgid(g_id);
+
+    /* Expose the kernel trace ring as tracefs for every boot profile
+     * (basic/gui/xwin) when the generic driver is present. */
+    if(access("/drivers/tracefsd", X_OK) == 0 &&
+       access("/sys/kernel/tracing/tracing_on", R_OK) != 0)
+        (void)start_driver_vfs("/drivers/tracefsd /sys/kernel/tracing");
 
     while(i < 8) {
         snprintf(initfile, 31, "/etc/init%d.rd", i);
