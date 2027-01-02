@@ -274,12 +274,12 @@ enum {
 	/* Attach a shm segment via a CAP_SHM slot in the caller's cnode:
 	   arg0 = cap slot. Returns the segment VA or 0 (see cap.h CAP_SHM). */
 	SYS_PROC_SHM_MAP_CAP,
-	SYS_CALL_NUM,
-	/* Kernel trace ring.  Deliberately numbered above SYS_CALL_NUM so
-	 * adding it does not change sys_state_t.svc_counter[SYS_CALL_NUM] for
-	 * existing rootfs binaries.  SYS_TRACE(op, arg1, arg2); see
-	 * <trace_abi.h> for the TRACE_OP_* operations and request structs. */
-	SYS_TRACE
+	/* Kernel trace ring: SYS_TRACE(op, arg1, arg2); see <trace_abi.h>
+	 * for the TRACE_OP_* operations and request structs.  Keep this before
+	 * SYS_CALL_NUM like every other real syscall so syscall accounting
+	 * (svc_counter / klock_site) covers it normally. */
+	SYS_TRACE,
+	SYS_CALL_NUM
 };
 
 #endif
