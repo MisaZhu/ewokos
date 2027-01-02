@@ -13,6 +13,7 @@
 #include <ewoksys/proc.h>
 #include <graph/graph_png.h>
 #include <iconbuf/iconbuf.h>
+#include <tinyjson/tinyjson.h>
 #include <dirent.h>
 
 #include <getopt.h>
@@ -27,6 +28,7 @@ typedef struct {
 	string icon;
 	graph_t* iconImg;
 	bool isDir; /*folder entry (app group or ".."), fname is a directory*/
+	bool isNsh; /*NSH app package, fname is the package dir, run via nshrt*/
 } item_t;
 
 #define ITEM_MAX 128
@@ -34,8 +36,8 @@ typedef struct {
 static bool _launcher = false;
 
 /*NSH app packages are marked by package.json and/or a precompiled .nshb
-  bundle instead of a native executable; they are owned by the NSH desktop,
-  so xapps ignores them (including library/skill-only packages like shared)*/
+  bundle instead of a native executable; launchable ones run directly via
+  nshrt, library/skill-only packages (like shared) stay hidden*/
 static bool isNshPackage(const string& path) {
 	DIR* d = opendir(path.c_str());
 	if(d == NULL)
@@ -55,6 +57,37 @@ static bool isNshPackage(const string& path) {
 	}
 	closedir(d);
 	return found;
+}
+
+/*a NSH package is launchable when package.json declares an "app" entity
+  or a standalone widget (same rule as the NSH desktop); a bare .nshb
+  bundle without a manifest is launchable too*/
+static bool isNshApp(const string& path) {
+	string manifest = path + "/package.json";
+	if(access(manifest.c_str(), R_OK) != 0)
+		return isNshPackage(path);
+
+	json_var_t* pkg = json_parse_file(manifest.c_str());
+	if(pkg == NULL)
+		return false;
+	bool launchable = false;
+	json_var_t* entities = json_get_obj(pkg, "entities");
+	if(entities != NULL) {
+		uint32_t num = json_var_array_size(entities);
+		for(uint32_t i=0; i<num; i++) {
+			json_var_t* ent = json_var_array_get_var(entities, i);
+			const char* type = json_get_str(ent, "type");
+			if(type == NULL)
+				continue;
+			if(strcmp(type, "app") == 0 ||
+					(strcmp(type, "widget") == 0 && json_get_bool_def(ent, "standalone", false))) {
+				launchable = true;
+				break;
+			}
+		}
+	}
+	json_var_unref(pkg);
+	return launchable;
 }
 
 class AppGrid: public Grid {
@@ -96,6 +129,16 @@ class AppGrid: public Grid {
 		if(access(ret.c_str(), R_OK) == 0)
 			return ret;
 		return X::getResFullName("icons/app.png");
+	}
+
+	string getNshIconFname() {
+		//default icon for NSH apps without their own res/icon.png
+		char fname[FS_FULL_NAME_MAX+1] = {0};
+		x_get_theme_fname(X_THEME_ROOT, "xapps", "icons/nsh.png", fname, FS_FULL_NAME_MAX);
+		string ret = fname;
+		if(access(ret.c_str(), R_OK) == 0)
+			return ret;
+		return X::getResFullName("icons/nsh.png");
 	}
 
 	void clearItem() {
@@ -189,7 +232,14 @@ protected:
 			return;
 		}
 
-		x_exec(items[index].fname.c_str());
+		if(items[index].isNsh) {
+			/*NSH app package: run the runtime on the package directory
+			  instead of entering it*/
+			string cmd = "/bin/nshrt " + items[index].fname;
+			x_exec(cmd.c_str());
+		}
+		else
+			x_exec(items[index].fname.c_str());
 		if(!_launcher)
 			getWin()->close();
 	}
@@ -280,22 +330,31 @@ public:
 				continue;
 
 			string path = cwd + "/" + it->d_name;
-			/*skip NSH package directories (package.json / .nshb bundle)*/
-			if(isNshPackage(path))
-				continue;
+			/*launchable NSH packages become app items run via nshrt;
+			  library/skill-only packages (like shared) stay hidden*/
+			bool isNsh = false;
+			if(isNshPackage(path)) {
+				if(!isNshApp(path))
+					continue;
+				isNsh = true;
+			}
 			/*an app directory holds an executable named after itself;
 			  other directories are multi-level app groups shown as folders*/
 			string exe = path + "/" + it->d_name;
-			bool isApp = access(exe.c_str(), F_OK) == 0;
+			bool isApp = isNsh || access(exe.c_str(), F_OK) == 0;
 			if(!isApp && it->d_type != DT_DIR)
 				continue;
 
 			int i = loadCount;
 			items[i].app = it->d_name;
 			items[i].isDir = !isApp;
+			items[i].isNsh = isNsh;
 			if(isApp) {
-				items[i].fname = exe;
+				items[i].fname = isNsh ? path : exe;
 				items[i].icon = getIconFname(it->d_name);
+				/*NSH apps often ship no res/icon.png: use the default nsh icon*/
+				if(isNsh && access(items[i].icon.c_str(), R_OK) != 0)
+					items[i].icon = getNshIconFname();
 			}
 			else {
 				items[i].fname = path;

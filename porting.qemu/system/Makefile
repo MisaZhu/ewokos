@@ -120,7 +120,7 @@ sd:
 #trees (/bin, /include, /usr/include) now do.
 #make ext2/ext3 fs with: block_size=4096 inode_size=128
 	rm -fr ${SD}
-	mke2fs -q -t ${FS} -b 4096 -I 128 -d $(FINAL_DIR) ${SD} 1G
+	mke2fs -q -t ${FS} -b 4096 -I 128 -d $(FINAL_DIR) ${SD} 8G
 	@e2fsck -fy "${SD}" || test $$? -eq 1
 
 	@echo "==== ${FS} format sdcard image created  ====\n"

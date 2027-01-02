@@ -848,6 +848,95 @@ bool gterminal_scroll(gterminal_t* terminal, int direction) {
     return false;
 }
 
+/* Synthesize block elements (U+2580..U+2593) and single-line box drawing
+ * (U+2500..U+253C) as filled rects/lines: console fonts typically lack
+ * these glyphs, which otherwise render blank (installer progress bars).
+ * Returns true when the cell was drawn without a font glyph. */
+static bool draw_block_char(graph_t* g, int chx, int chy,
+        uint32_t chw, uint32_t chh, UNICODE16 c, uint32_t fg) {
+    uint32_t mx = chx + chw / 2, my = chy + chh / 2;
+    switch(c) {
+    case 0x2588: /* full block */
+        graph_fill_rect(g, chx, chy, chw, chh, fg);
+        return true;
+    case 0x2580: /* upper half */
+        graph_fill_rect(g, chx, chy, chw, chh / 2, fg);
+        return true;
+    case 0x2584: /* lower half */
+        graph_fill_rect(g, chx, chy + chh / 2, chw, chh - chh / 2, fg);
+        return true;
+    case 0x258C: /* left half */
+        graph_fill_rect(g, chx, chy, chw / 2, chh, fg);
+        return true;
+    case 0x2590: /* right half */
+        graph_fill_rect(g, chx + chw / 2, chy, chw - chw / 2, chh, fg);
+        return true;
+    case 0x2591: /* light shade: sparse dots */
+        for(uint32_t y = 0; y < chh; y += 3)
+            for(uint32_t x = (y / 3) % 2; x < chw; x += 3)
+                graph_fill_rect(g, chx + x, chy + y, 1, 1, fg);
+        return true;
+    case 0x2592: /* medium shade: 2px checker */
+        for(uint32_t y = 0; y < chh; y += 2)
+            for(uint32_t x = ((y / 2) % 2) * 2; x < chw; x += 4)
+                graph_fill_rect(g, chx + x, chy + y, 2, 2, fg);
+        return true;
+    case 0x2593: /* dark shade: near-solid */
+        graph_fill_rect(g, chx, chy, chw, chh, fg);
+        return true;
+    case 0x2500: case 0x2501: /* horizontal */
+        graph_line(g, chx, my, chx + chw, my, fg);
+        return true;
+    case 0x2502: case 0x2503: /* vertical */
+        graph_line(g, mx, chy, mx, chy + chh, fg);
+        return true;
+    case 0x250C: /* down+right */
+        graph_line(g, mx, my, mx, chy + chh, fg);
+        graph_line(g, mx, my, chx + chw, my, fg);
+        return true;
+    case 0x2510: /* down+left */
+        graph_line(g, mx, my, mx, chy + chh, fg);
+        graph_line(g, chx, my, mx, my, fg);
+        return true;
+    case 0x2514: /* up+right */
+        graph_line(g, mx, chy, mx, my, fg);
+        graph_line(g, mx, my, chx + chw, my, fg);
+        return true;
+    case 0x2518: /* up+left */
+        graph_line(g, mx, chy, mx, my, fg);
+        graph_line(g, chx, my, mx, my, fg);
+        return true;
+    case 0x251C: /* up+down+right */
+        graph_line(g, mx, chy, mx, chy + chh, fg);
+        graph_line(g, mx, my, chx + chw, my, fg);
+        return true;
+    case 0x2524: /* up+down+left */
+        graph_line(g, mx, chy, mx, chy + chh, fg);
+        graph_line(g, chx, my, mx, my, fg);
+        return true;
+    case 0x252C: /* down+left+right */
+        graph_line(g, chx, my, chx + chw, my, fg);
+        graph_line(g, mx, my, mx, chy + chh, fg);
+        return true;
+    case 0x2534: /* up+left+right */
+        graph_line(g, chx, my, chx + chw, my, fg);
+        graph_line(g, mx, chy, mx, my, fg);
+        return true;
+    case 0x253C: /* cross */
+        graph_line(g, chx, my, chx + chw, my, fg);
+        graph_line(g, mx, chy, mx, chy + chh, fg);
+        return true;
+    default:
+        break;
+    }
+    if(c >= 0x2589 && c <= 0x258F) { /* left n/8 blocks */
+        uint32_t w = chw * (8u - (uint32_t)(c - 0x2588)) / 8u;
+        graph_fill_rect(g, chx, chy, w, chh, fg);
+        return true;
+    }
+    return false;
+}
+
 static void gterminal_draw_char(graph_t* g,
         textchar_t* tch,
         int chx, int chy,
@@ -909,11 +998,13 @@ static void gterminal_draw_char(graph_t* g,
             /* spaces have no ink: skip the glyph lookup/render entirely
              * (underlined spaces still drew their line above) */
             if(tch->c != ' ') {
-                graph_draw_char_font_fixed(g, chx, chy, tch->c,
-                        terminal->font, terminal->font_size, fg, chw, 0);
-                if((tch->state & TERM_STATE_HIGH_LIGHT) != 0)
-                    graph_draw_char_font_fixed(g, chx+1, chy, tch->c,
+                if(!draw_block_char(g, chx, chy, chw, chh, tch->c, fg)) {
+                    graph_draw_char_font_fixed(g, chx, chy, tch->c,
                             terminal->font, terminal->font_size, fg, chw, 0);
+                    if((tch->state & TERM_STATE_HIGH_LIGHT) != 0)
+                        graph_draw_char_font_fixed(g, chx+1, chy, tch->c,
+                                terminal->font, terminal->font_size, fg, chw, 0);
+                }
             }
         }
     }
