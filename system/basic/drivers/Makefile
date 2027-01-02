@@ -1,7 +1,7 @@
 all: basic_drivers
 	@echo "all done."
 
-DIRS = nulld piped logd ramfsd timerd sdfat32fsd
+DIRS = nulld piped logd ramfsd timerd sdfat32fsd tracefsd
 basic_drivers: $(DIRS)
 
 $(DIRS):

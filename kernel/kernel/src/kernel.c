@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <sysinfo.h>
 #include <kernel/semaphore.h>
+#include <kernel/trace.h>
 
 
 
@@ -488,6 +489,11 @@ void _kernel_entry_c(void) {
 #ifndef __arm__
     kalloc_pt_pool_init();
 #endif
+
+    /* Kernel trace ring: a fixed page-backed buffer used by the scheduler
+     * hooks and the user marker syscall.  Allocation failure only disables
+     * tracing (the boot continues). */
+    trace_init();
 
     //printf("kernel: init processes table   ... ");
     if(procs_init() != 0)

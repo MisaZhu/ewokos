@@ -11,6 +11,7 @@
 #include <kernel/signal.h>
 #include <kernel/core.h>
 #include <kernel/cap.h>
+#include <kernel/trace.h>
 #include <mm/kalloc.h>
 #include <mm/shm.h>
 #include <mm/dma.h>
@@ -1535,6 +1536,10 @@ static inline void _svc_handler(int32_t code, ewokos_addr_t arg0, ewokos_addr_t 
         return;
     case SYS_BIND_CORE:
         proc_bind_core(ctx, (int32_t)arg0);
+        return;
+    case SYS_TRACE:
+        ctx->gpr[0] = (ewokos_addr_t)sys_trace((uint32_t)arg0,
+                (uint64_t)arg1, (uint64_t)arg2);
         return;
     }
 }

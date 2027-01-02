@@ -18,6 +18,7 @@
 #include <kernel/hw_info.h>
 #include <kernel/core.h>
 #include <kernel/irq.h>
+#include <kernel/trace.h>
 #include <kernel/fine_clock.h>
 #include <dev/timer.h>
 #include <stddef.h>
@@ -1339,6 +1340,18 @@ void proc_switch(context_t* ctx, proc_t* to, bool quick){
         return;
     }
 
+    /* Emit the ftrace sched_switch event before any state is rewritten.
+     * prev_queued reflects whether the outgoing task is still on a ready
+     * queue (normally false for a running task; true for a re-queued one). */
+    {
+        int prev_queued = 0;
+        if(cproc != NULL && cproc->info.state == READY &&
+                cproc->info.core < CPU_MAX_CORES)
+            prev_queued = queue_linked_on(&cproc->ready_item,
+                    &_ready_queue[cproc->info.core]) ? 1 : 0;
+        kernel_trace_switch(cproc, to, prev_queued);
+    }
+
     /* schedule() pops its target, but IPC dispatch and pool completion can
      * hand off directly after proc_wakeup() enqueues it. Consume membership
      * here for every switch path, including a switch back to the same task. */
@@ -1541,11 +1554,17 @@ static inline void proc_ready_with_order(proc_t* proc, bool push_head) {
     if(proc->priority_count == 0)
         proc->priority_count = proc->info.priority;
 
-    proc_queue_remove_all(proc);
-    if(push_head)
-        queue_link_head(&_ready_queue[proc->info.core], &proc->ready_item, proc);
-    else
-        queue_link(&_ready_queue[proc->info.core], &proc->ready_item, proc);
+    {
+        bool was_linked = queue_linked_on(&proc->ready_item,
+                &_ready_queue[proc->info.core]);
+        proc_queue_remove_all(proc);
+        if(push_head)
+            queue_link_head(&_ready_queue[proc->info.core], &proc->ready_item, proc);
+        else
+            queue_link(&_ready_queue[proc->info.core], &proc->ready_item, proc);
+        if(!was_linked)
+            kernel_trace_wakeup(proc);
+    }
 #else
     if(proc->priority_count == 0)
         proc->priority_count = proc->info.priority;
@@ -1568,6 +1587,7 @@ static inline void proc_ready_with_order(proc_t* proc, bool push_head) {
         queue_link_head(ready_queue, &proc->ready_item, proc);
     else
         queue_link(ready_queue, &proc->ready_item, proc);
+    kernel_trace_wakeup(proc);
 #endif
     proc_lock_leave();
     /*

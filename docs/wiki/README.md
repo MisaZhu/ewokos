@@ -100,6 +100,7 @@ Part 6  GPU & compute (platform GPU support → the KUDA CUDA-compatible layer �
 | [20 The xwm Window Manager](20-xwm.md) | Mechanism/policy separation, the xwm↔xserverd IPC protocol, shared-memory decoration rendering, writing your own WM | `system/xwin/xwm/`, `system/xwin/libs/x/src/xwm.c` |
 | [22 The xserverd Compositor: Rendering Flow & Dirty Regions](22-xserverd-render.md) | The shared-memory UPDATE handshake, two-level dirty flags, `x_repaint` step by step, `draw_win` composite paths, dirty-rect packing and flush, cursor/drag fast paths | `system/xwin/drivers/xserverd/` |
 | [35 VNC: Remote Display, Remote Input, and Headless Operation](35-vnc.md) | vncd's three roles on `/dev/vnc`, display.json and command-line configuration, panel mirroring, the vncdisplayd headless display driver, connecting and QEMU port forwarding | `system/gui/drivers/vncd/`, `system/gui/drivers/vncdisplayd/` |
+| [36 Trace: tracefs, Scheduling Events and User Markers](36-trace.md) | `tracefsd` files at `/sys/kernel/tracing` (`trace_marker`, `trace`, `trace_pipe`, `events/sched/*/enable`), kernel ftrace-text ring, user markers, `trace` CLI, ftrace/Perfetto export | `kernel/kernel/src/trace.c`, `system/basic/drivers/tracefsd/`, `system/basic/bin/trace/` |
 | [14 Images & Flashing to a Pi](14-raspi-image.md) | SD card images, partitioning, flashing, booting real hardware (Raspberry Pi as the worked example) | `tools/makesd.sh`, `tools/bootfs/` |
 | [15 Debugging & the Road Ahead](15-debug.md) | GDB debugging, the logging stack, what to do next | — |
 
