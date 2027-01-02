@@ -45,10 +45,12 @@ enum {
 	ICON_ETHERNET,
 	ICON_BT,
 	ICON_APPEARANCE,
+	ICON_DISPLAY,
 	ICON_WM,
 	ICON_TERM,
 	ICON_X,
-	ICON_LAUNCHER
+	ICON_LAUNCHER,
+	ICON_COUNT
 };
 
 /* sidebar icon badge: rounded square in the item hue + white glyph */
@@ -60,6 +62,7 @@ void drawCheckGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t c
 void drawLockGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color);
 void drawKeyGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color);
 void drawGearGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color);
+void drawDisplayGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color);
 /* classic stepped signal bars, right-aligned at rightX, baseline baseY */
 void drawSignalBars(graph_t* g, int32_t rightX, int32_t baseY, int32_t level,
 		uint32_t fg, uint32_t dim);

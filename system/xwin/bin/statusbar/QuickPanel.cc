@@ -4,6 +4,7 @@
 #include <Widget/Slider.h>
 #include <x++/X.h>
 #include <stdio.h>
+#include <string.h>
 #include <stdlib.h>
 #include <ewoksys/vdevice.h>
 #include <graph/graph_ex.h>
@@ -268,8 +269,17 @@ void QuickPanel::applyBrightness() {
 	if(slider->pending < 0)
 		return;
 	char cmd[32];
-	snprintf(cmd, sizeof(cmd), "brightness %d", slider->pending);
-	char* ret = dev_cmd(DISP_DEV, cmd);
+	/*prefer powerd's screen setting so the level is persisted and survives
+	  sleep/reboot; fall back to the raw display driver on boards whose
+	  powerd has no screen command*/
+	snprintf(cmd, sizeof(cmd), "screen brightness %d", slider->pending);
+	char* ret = dev_cmd("/dev/power0", cmd);
+	if(ret == NULL || strncmp(ret, "brightness=", 11) != 0) {
+		if(ret != NULL)
+			free(ret);
+		snprintf(cmd, sizeof(cmd), "brightness %d", slider->pending);
+		ret = dev_cmd(DISP_DEV, cmd);
+	}
 	if(ret != NULL)
 		free(ret);
 	slider->applied = slider->pending;

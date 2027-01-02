@@ -398,6 +398,10 @@ typedef struct {
 	  display dirty so the first frame back is a full rebuild.*/
 	bool sleeping;
 	bool sleep_blank;
+	/*tic (ms) of the last delivered input event (mouse/touch/key/IME),
+	  stamped by handle_input; powerd's auto screen-off reads it through
+	  the "idle" dev command to know when the desktop has been idle.*/
+	uint64_t last_input_ms;
 	/* absolute microsecond deadline of the next loop step; the step loop
 	   paces itself to config.fps without integer-ms truncation drift */
 	uint64_t next_step_us;

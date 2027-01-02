@@ -59,11 +59,21 @@ final:
 	@find $(FINAL_DIR) -type f -exec chmod a+r {} +
 	@find $(FINAL_DIR) -type d -exec chmod a+rx {} +
 	@find $(FINAL_DIR) -type f -perm -u+x -exec chmod a+x {} +
-# xserverd (uid 'sys') persists the setup X pane's changes to /etc/x/x.json;
-# the dir/file must be daemon-writable regardless of the provisioning uid
-# (same pattern as /etc/wlan). Runs here, after every board overlay copy.
+# Daemon-writable config trees: xserverd (uid 'sys') persists the setup X
+# pane's changes to /etc/x/x.json, wland (uid 'sys') persists setup Wi-Fi
+# joins to /etc/wlan/network.json, netd (uid 'sys') persists setup Ethernet
+# mode to /etc/network/<if>.json, and btd (uid 'sys') persists pairings to
+# /etc/bt/bt.json.  The cp -r above masks 0777/0666 to 0755/0644 under umask
+# 022, so restore daemon-writable dirs/files here after every overlay copy.
 	@if [ -d $(FINAL_DIR)/etc/x ]; then chmod 0777 $(FINAL_DIR)/etc/x; fi
 	@if [ -f $(FINAL_DIR)/etc/x/x.json ]; then chmod 0666 $(FINAL_DIR)/etc/x/x.json; fi
+	@if [ -d $(FINAL_DIR)/etc/wlan ]; then chmod 0777 $(FINAL_DIR)/etc/wlan; fi
+	@if [ -f $(FINAL_DIR)/etc/wlan/network.json ]; then chmod 0666 $(FINAL_DIR)/etc/wlan/network.json; fi
+	@mkdir -p $(FINAL_DIR)/etc/network $(FINAL_DIR)/etc/bt
+	@chmod 0777 $(FINAL_DIR)/etc/network $(FINAL_DIR)/etc/bt
+	@if [ -f $(FINAL_DIR)/etc/bt/bt.json ]; then chmod 0666 $(FINAL_DIR)/etc/bt/bt.json; fi
+	@touch $(FINAL_DIR)/etc/powerd.screen
+	@chmod 0666 $(FINAL_DIR)/etc/powerd.screen
 	@echo "all done."
 
 # `make projs` with no project goals opens an interactive checkbox menu

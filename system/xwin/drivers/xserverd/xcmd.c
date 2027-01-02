@@ -30,6 +30,7 @@ char* xserver_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void*
             "          and the per-window publish/paint handshake state\n"
             "  sleep   blank the panel and pause compositing/input (power key)\n"
             "  wake    restore the display from sleep\n"
+            "  idle    milliseconds since the last input event\n"
             "  help    show this help\n"));
     }
 
@@ -59,6 +60,23 @@ char* xserver_dev_cmd(vdevice_t* dev, int from_pid, int argc, char** argv, void*
         }
         x_server_lock_leave();
         return str_detach(str_new("awake\n"));
+    }
+
+    /*Idle hint for powerd's auto screen-off: milliseconds since the last
+      accepted input event.  No input since boot reads as an idle since the
+      boot tic; powerd clamps it to the current awake episode anyway.*/
+    if(strcmp(argv[0], "idle") == 0) {
+        uint64_t last, now, idle;
+        char buf[48];
+
+        x_server_lock_enter();
+        last = x->last_input_ms;
+        x_server_lock_leave();
+        now = kernel_tic_ms(0);
+        idle = (now >= last) ? (now - last) : 0;
+        snprintf(buf, sizeof(buf), "idle_ms=%llu\n",
+                (unsigned long long)idle);
+        return str_detach(str_new(buf));
     }
 
     /*graph_blt falls back to a full cpu pass in THIS process whenever a

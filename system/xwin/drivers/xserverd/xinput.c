@@ -892,6 +892,11 @@ void handle_input(x_t* x, int32_t from_pid, xevent_t* ev) {
     if(x->sleeping)
         return;
 
+    /* Any accepted input event keeps the desktop active for powerd's
+       auto screen-off: mouse/touchpad, touch, multi-touch, physical
+       keyboard and on-screen keyboard all arrive here. */
+    x->last_input_ms = kernel_tic_ms(0);
+
     if(ev->type == XEVT_MOUSE || ev->type == XEVT_MOUSE_TPAD)
         cursor_type_switch(x, CURSOR_MOUSE);
     else if(ev->type == XEVT_TOUCH || ev->type == XEVT_TOUCH_MT)

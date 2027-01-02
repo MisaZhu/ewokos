@@ -20,6 +20,7 @@
 #include "EthernetPane.h"
 #include "BtPane.h"
 #include "ThemePane.h"
+#include "DisplayPane.h"
 #include "WmPane.h"
 #include "XtermPane.h"
 #include "XPane.h"
@@ -27,10 +28,11 @@
 
 using namespace Ewok;
 
-static const char* itemLabels[8] = {
-	"Wi-Fi", "Ethernet", "Bluetooth", "Appearance",
+static const char* itemLabels[9] = {
+	"Wi-Fi", "Ethernet", "Bluetooth", "Appearance", "Display",
 	"Window Manager", "Terminal", "X Server", "Launcher"
 };
+#define SETUP_ITEM_NUM 9
 
 class SetupWin;
 
@@ -44,7 +46,7 @@ protected:
 	}
 
 	void drawItem(graph_t* g, XTheme* theme, int32_t index, const grect_t& r) {
-		if(index < 0 || index >= 8)
+		if(index < 0 || index >= SETUP_ITEM_NUM)
 			return;
 		uint32_t fg = theme->basic.fgColor;
 		int32_t inset = X::hidpiSize(3);
@@ -67,7 +69,7 @@ protected:
 public:
 	SidebarList(SetupWin* w): win(w) {
 		setItemSize(X::hidpiSize(34));
-		setItemNum(8);
+		setItemNum(SETUP_ITEM_NUM);
 	}
 };
 
@@ -78,7 +80,7 @@ protected:
 		if(list == NULL)
 			return;
 		list->setArea(0, X::hidpiSize(84), area.w,
-				8*X::hidpiSize(34) + X::hidpiSize(8));
+				SETUP_ITEM_NUM*X::hidpiSize(34) + X::hidpiSize(8));
 	}
 public:
 	Sidebar(SetupWin* win): list(NULL) {
@@ -102,10 +104,14 @@ public:
 				theme->basic.fontSize + X::hidpiSize(4), "System Setup",
 				theme->getFont(), theme->basic.fontSize, sideSub(theme));
 
-		graph_draw_text_font(g, r.x + X::hidpiSize(16),
-				r.y + r.h - X::hidpiSize(24), "setup  ·  EwokOS",
-				theme->getFont(), theme->basic.fontSize - X::hidpiSize(2),
-				mixColor(sideInk(theme), sideBG(theme), 55));
+		/*the footer needs a clear band below the last item: at the
+		  window's minimum height the 9-item list reaches the bottom*/
+		if(r.h >= X::hidpiSize(84) + SETUP_ITEM_NUM*X::hidpiSize(34) +
+				X::hidpiSize(8) + X::hidpiSize(24))
+			graph_draw_text_font(g, r.x + X::hidpiSize(16),
+					r.y + r.h - X::hidpiSize(24), "setup  ·  EwokOS",
+					theme->getFont(), theme->basic.fontSize - X::hidpiSize(2),
+					mixColor(sideInk(theme), sideBG(theme), 55));
 	}
 };
 
@@ -114,7 +120,7 @@ public:
 class SetupWin: public WidgetWin {
 	Sidebar* sidebar;
 	Container* content;
-	Pane* panes[8];
+	Pane* panes[SETUP_ITEM_NUM];
 	int current;
 	bool ready;
 	/*deferred min-size clamp: on_resize runs under the paint lock, so it
@@ -200,7 +206,7 @@ protected:
 	}
 
 	void onDialoged(XWin* from, int res, void* arg) {
-		for(int i=0; i<8; i++) {
+		for(int i=0; i<SETUP_ITEM_NUM; i++) {
 			if(panes[i]->handleDialog(from, res, arg))
 				return;
 		}
@@ -208,27 +214,28 @@ protected:
 public:
 	SetupWin(): sidebar(NULL), content(NULL), current(-1), ready(false),
 			clampPending(false), clampW(0), clampH(0) {
-		for(int i=0; i<8; i++)
+		for(int i=0; i<SETUP_ITEM_NUM; i++)
 			panes[i] = NULL;
 	}
 
 	void setPanes(Sidebar* sb, Container* ct,
-			Pane* wifi, Pane* eth, Pane* bt, Pane* theme, Pane* wm,
-			Pane* term, Pane* xsrv, Pane* launcher) {
+			Pane* wifi, Pane* eth, Pane* bt, Pane* theme, Pane* display,
+			Pane* wm, Pane* term, Pane* xsrv, Pane* launcher) {
 		sidebar = sb;
 		content = ct;
 		panes[0] = wifi;
 		panes[1] = eth;
 		panes[2] = bt;
 		panes[3] = theme;
-		panes[4] = wm;
-		panes[5] = term;
-		panes[6] = xsrv;
-		panes[7] = launcher;
+		panes[4] = display;
+		panes[5] = wm;
+		panes[6] = term;
+		panes[7] = xsrv;
+		panes[8] = launcher;
 	}
 
 	void selectPane(int index) {
-		if(!ready || index < 0 || index >= 8 || index == current)
+		if(!ready || index < 0 || index >= SETUP_ITEM_NUM || index == current)
 			return;
 		if(current >= 0) {
 			panes[current]->deactivate();
@@ -246,7 +253,7 @@ public:
 
 	void start(int initial) {
 		ready = true;
-		if(initial < 0 || initial >= 8)
+		if(initial < 0 || initial >= SETUP_ITEM_NUM)
 			initial = 0;
 		selectPane(initial);
 	}
@@ -286,6 +293,7 @@ int main(int argc, char** argv) {
 	EthernetPane* eth = new EthernetPane();
 	BtPane* bt = new BtPane();
 	ThemePane* theme = new ThemePane(colorDialog, fontDialog);
+	DisplayPane* display = new DisplayPane();
 	WmPane* wm = new WmPane(colorDialog, fontDialog, fileDialog);
 	XtermPane* term = new XtermPane(colorDialog, fontDialog);
 	XPane* xsrv = new XPane(fileDialog);
@@ -295,6 +303,7 @@ int main(int argc, char** argv) {
 	content->add(eth);
 	content->add(bt);
 	content->add(theme);
+	content->add(display);
 	content->add(wm);
 	content->add(term);
 	content->add(xsrv);
@@ -306,13 +315,14 @@ int main(int argc, char** argv) {
 	eth->hide();
 	bt->hide();
 	theme->hide();
+	display->hide();
 	wm->hide();
 	term->hide();
 	xsrv->hide();
 	launcher->hide();
 
-	win.setPanes(sidebar, content, wifi, eth, bt, theme, wm, term, xsrv,
-			launcher);
+	win.setPanes(sidebar, content, wifi, eth, bt, theme, display, wm,
+			term, xsrv, launcher);
 	win.open(&x, -1, -1, -1, X::hidpiSize(780), X::hidpiSize(580),
 			"Setup", XWIN_STYLE_NORMAL | XWIN_STYLE_NO_BG_EFFECT);
 	win.setTimer(4);

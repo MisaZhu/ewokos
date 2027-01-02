@@ -1,5 +1,5 @@
 TASK = setup
-TASK_OBJS = $(ARCH)/setup.o $(ARCH)/SetupUI.o $(ARCH)/SetupStore.o $(ARCH)/WifiPane.o $(ARCH)/EthernetPane.o $(ARCH)/BtPane.o $(ARCH)/ThemePane.o $(ARCH)/WmPane.o $(ARCH)/XtermPane.o $(ARCH)/XPane.o $(ARCH)/XlauncherPane.o
+TASK_OBJS = $(ARCH)/setup.o $(ARCH)/SetupUI.o $(ARCH)/SetupStore.o $(ARCH)/WifiPane.o $(ARCH)/EthernetPane.o $(ARCH)/BtPane.o $(ARCH)/ThemePane.o $(ARCH)/DisplayPane.o $(ARCH)/WmPane.o $(ARCH)/XtermPane.o $(ARCH)/XPane.o $(ARCH)/XlauncherPane.o
 
 SYS_DIR=../../..
 include $(SYS_DIR)/platform/$(ARCH)/make.rule
@@ -28,13 +28,14 @@ $(TASK): $(TASK_OBJS) \
 	if [ -d res ]; then cp -r res $(APP_DIR); fi
 
 # header deps must stay BELOW the link rule (first target wins default goal)
-$(ARCH)/setup.o: SetupUI.h WifiPane.h EthernetPane.h BtPane.h ThemePane.h WmPane.h XtermPane.h XPane.h XlauncherPane.h
+$(ARCH)/setup.o: SetupUI.h WifiPane.h EthernetPane.h BtPane.h ThemePane.h DisplayPane.h WmPane.h XtermPane.h XPane.h XlauncherPane.h
 $(ARCH)/SetupUI.o: SetupUI.h
 $(ARCH)/SetupStore.o: SetupStore.h
 $(ARCH)/WifiPane.o: WifiPane.h SetupUI.h
 $(ARCH)/EthernetPane.o: EthernetPane.h SetupUI.h
 $(ARCH)/BtPane.o: BtPane.h SetupUI.h
 $(ARCH)/ThemePane.o: ThemePane.h SetupUI.h SetupStore.h
+$(ARCH)/DisplayPane.o: DisplayPane.h SetupUI.h
 $(ARCH)/WmPane.o: WmPane.h SetupUI.h SetupStore.h
 $(ARCH)/XtermPane.o: XtermPane.h SetupUI.h SetupStore.h
 $(ARCH)/XPane.o: XPane.h SetupUI.h

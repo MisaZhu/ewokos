@@ -122,11 +122,26 @@ void drawGearGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t co
 	}
 }
 
-static const uint32_t badgeHues[8] = {
+void drawDisplayGlyph(graph_t* g, int32_t cx, int32_t cy, int32_t size, uint32_t color) {
+	int32_t lw = X::hidpiSize(1);
+	if(size/10 > lw)
+		lw = size/10;
+	int32_t ww = size*88/100;
+	int32_t wh = size*58/100;
+	int32_t wx = cx - ww/2;
+	int32_t wy = cy - wh/2 - size*10/100;
+	graph_round(g, wx, wy, ww, wh, X::hidpiSize(2), lw, color);
+	graph_wline(g, cx, wy+wh, cx, wy+wh+size*12/100, lw, color);
+	graph_wline(g, cx-ww*26/100, wy+wh+size*12/100,
+			cx+ww*26/100, wy+wh+size*12/100, lw, color);
+}
+
+static const uint32_t badgeHues[ICON_COUNT] = {
 	0xff0a84ff, /* wifi: system blue */
 	0xff30b0c7, /* ethernet: system teal */
 	0xff5e5ce6, /* bluetooth: indigo */
 	0xffbf5af2, /* appearance: purple */
+	0xffffd60a, /* display: system yellow */
 	0xff8e8e93, /* window manager: gray */
 	0xff30d158, /* terminal: green */
 	0xff64d2ff, /* x server: cyan */
@@ -134,7 +149,7 @@ static const uint32_t badgeHues[8] = {
 };
 
 void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
-	if(kind < 0 || kind > 7)
+	if(kind < 0 || kind >= ICON_COUNT)
 		kind = 0;
 	uint32_t hue = badgeHues[kind];
 	graph_fill_round(g, x, y, size, size, size*28/100, hue);
@@ -154,6 +169,9 @@ void drawIconBadge(graph_t* g, int32_t x, int32_t y, int32_t size, int kind) {
 		break;
 	case ICON_BT:
 		drawBtGlyph(g, cx, cy, gs, white);
+		break;
+	case ICON_DISPLAY:
+		drawDisplayGlyph(g, cx, cy, gs, white);
 		break;
 	case ICON_APPEARANCE: {
 		/* color wheel: six pie slices with a badge-colored hub */
